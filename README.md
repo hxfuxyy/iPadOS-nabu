@@ -17,8 +17,8 @@ userland. A reboot gives Android back as it was.
 | Step | Status |
 | :--- | :--- |
 | UEFI firmware for the Pad 5, built from this repository | ✅ builds: current Project Silicium (`42fe563`, Mu_Basecore `3c9c7b2`) with the HackIOS menu |
-| UEFI started on the tablet from RAM | ⏳ next: first boot |
-| USB loader for XNU | ⏳ |
+| UEFI started on the tablet from RAM | ✅ boots with `fastboot boot`, the HackIOS menu on screen (v0.2) |
+| | ⏳ next: the USB loader for XNU |
 | XNU on SM8150: CPU, interrupts, timers, display | ⏳ |
 | iPadOS userland: SpringBoard on the 2560 × 1600 screen | ⏳ |
 | Touch, GPU, Wi-Fi, battery, sound | ⏳ |
