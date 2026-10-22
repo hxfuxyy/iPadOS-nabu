@@ -88,6 +88,8 @@ READ_LOCK_STATUS   = TRUE
   # RAM Manager
   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
 
+  INF nabuPkg/Applications/DarwinMenu/DarwinMenu.inf
+
   # SmBios
   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
   INF SiliciumPkg/Drivers/SmBiosTableDxe/SmBiosTableDxe.inf

@@ -16,7 +16,7 @@ userland. A reboot gives Android back as it was.
 
 | Step | Status |
 | :--- | :--- |
-| UEFI firmware for the Pad 5, built from this repository | ✅ builds (`uefi/mu`, complete source, no external checkout) |
+| UEFI firmware for the Pad 5, built from this repository | ✅ builds: current Project Silicium (`42fe563`, Mu_Basecore `3c9c7b2`) with the HackIOS menu |
 | UEFI started on the tablet from RAM | ⏳ next: first boot |
 | USB loader for XNU | ⏳ |
 | XNU on SM8150: CPU, interrupts, timers, display | ⏳ |
@@ -73,7 +73,8 @@ cd iPadOS-nabu
 | | |
 | :--- | :--- |
 | `hackios`, `hackios.bat` | the entry point (Linux, Windows) |
-| `uefi/mu` | the complete UEFI firmware source: Project Mu / Silicium with the Pad 5 platform (`Platforms/Xiaomi/nabuPkg`), SM8150 (`Silicon/Qualcomm/HanaPkg`), its ACPI tables and binaries |
+| `uefi/mu` | the complete UEFI firmware source: Project Silicium with the Pad 5 platform (`Platforms/Xiaomi/nabuPkg`), SM8150 (`Silicon/Qualcomm/HanaPkg`), its ACPI tables and binaries, with our overlay applied |
+| `uefi/overlay`, `uefi/apply-overlay.py` | the HackIOS menu and boot logo, and the script that puts them into a fresh Silicium tree |
 | `scripts/` | boot and download helpers |
 | `.github/workflows/` | the release build |
 

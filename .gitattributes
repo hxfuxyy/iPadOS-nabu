@@ -1,8 +1,3 @@
 * text=auto eol=lf
 *.bat text eol=crlf
-*.img binary
-*.efi binary
-*.bin binary
-*.aml binary
-*.dtb binary
-*.bmp binary
+uefi/** -text

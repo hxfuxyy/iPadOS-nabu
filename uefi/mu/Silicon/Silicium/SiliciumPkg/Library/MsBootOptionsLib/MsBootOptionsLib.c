@@ -166,6 +166,7 @@ CreateFvBootOption (
   return EFI_SUCCESS;
 }
 
+#if !defined(HACKIOS_PROJECT)
 STATIC
 UINTN
 RegisterFvBootOption (
@@ -235,10 +236,15 @@ RegisterFvBootOption (
   return NewOption.OptionNumber;
 }
 
+#endif
+
 VOID
 EFIAPI
 MsBootOptionsLibRegisterDefaultBootOptions ()
 {
+#if defined(HACKIOS_PROJECT)
+  return;
+#else
   EFI_PLATFORM_BOOT_OPTION *BootOption;
   UINT8                     BootOptionCount;
 
@@ -259,6 +265,7 @@ MsBootOptionsLibRegisterDefaultBootOptions ()
   if (BootOption != NULL) {
     FreePool (BootOption);
   }
+#endif
 }
 
 EFI_BOOT_MANAGER_LOAD_OPTION*

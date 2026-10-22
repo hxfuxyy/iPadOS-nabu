@@ -153,7 +153,11 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   UnregisterKeyCallback ();
 
   // Get Boot Manager Flag
+#if defined(HACKIOS_PROJECT)
+  BootManagerFlag = TRUE;
+#else
   BootManagerFlag = EnterBootManager ();
+#endif
   if (BootManagerFlag == FALSE) {
     return;
   }

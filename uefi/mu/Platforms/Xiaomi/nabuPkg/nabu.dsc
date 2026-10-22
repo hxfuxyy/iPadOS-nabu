@@ -36,7 +36,11 @@
 
 !include HanaPkg/HanaPkg.dsc.inc
 
+[BuildOptions]
+  *_*_*_CC_FLAGS = -DHACKIOS_PROJECT=1
+
 [PcdsFixedAtBuild]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdBootManagerMenuFile|{ 0xAC, 0xC4, 0x34, 0x86, 0x2D, 0x43, 0x57, 0x4D, 0x97, 0x14, 0x6C, 0x02, 0xD4, 0xF5, 0xD9, 0xBD }
   #
   # DDR Memory
   #
@@ -81,6 +85,7 @@
   ConfigurationMapLib|nabuPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
 
 [Components]
+  nabuPkg/Applications/DarwinMenu/DarwinMenu.inf
   #
   # ACPI Tables
   #
