@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+cd "$ROOT"
+MU=$ROOT/uefi/mu
+MU_VENV=${MU_VENV:-$ROOT/work/uefi-venv}
+
+say() { printf '\033[1;36mhackios:\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31mhackios:\033[0m %s\n' "$*" >&2; exit 1; }
+tool() { python3 "$ROOT/scripts/hackios_tool.py" "$@"; }
+
+usage() {
+	cat <<USAGE
+usage: ./hackios COMMAND
+
+  --get       the UEFI image from the latest release
+  --build     build the UEFI image from uefi/mu (Linux: clang, lld, llvm, python3)
+  --boot      the tablet (Android or fastboot) into the UEFI image, from RAM
+  --android   back to Android
+  --status    what is connected and what is ready
+USAGE
+}
+
+build() {
+	if [ ! -x "$MU_VENV/bin/python3" ]; then
+		say "Python tools for the UEFI build"
+		python3 -m venv "$MU_VENV" && "$MU_VENV/bin/pip" install -q -r "$MU/pip-requirements.txt"
+	fi
+	mkdir -p "$MU/Build" work/logs
+	say "UEFI"
+	( cd "$MU" && "$MU_VENV/bin/python3" build_uefi.py -d nabu -r RELEASE ) > work/logs/uefi-build.log 2>&1 ||
+		die "the UEFI build failed: work/logs/uefi-build.log"
+	cp "$MU/Mu-nabu.img" work/Mu-nabu.img
+	say "ready: work/Mu-nabu.img"
+}
+
+[ $# -gt 0 ] || { usage; exit 0; }
+case "$1" in
+	--build) build ;;
+	--get) tool get ;;
+	--boot) tool boot ;;
+	--android) tool android ;;
+	--status) tool status ;;
+	-h|--help) usage ;;
+	*) usage >&2; exit 2 ;;
+esac

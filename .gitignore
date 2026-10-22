@@ -1,0 +1,7 @@
+/work/
+__pycache__/
+*.pyc
+/uefi/mu/Build/
+/uefi/mu/Mu-nabu*.img
+/uefi/mu/BootShim/BootShim.bin
+/uefi/mu/BootShim/BootShim.elf
