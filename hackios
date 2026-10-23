@@ -14,10 +14,12 @@ usage() {
 usage: ./hackios COMMAND
 
   --get       the UEFI image from the latest release
-  --build     build the UEFI image from uefi/mu (Linux: clang, lld, llvm, python3)
   --boot      the tablet (Android or fastboot) into the UEFI image, from RAM
-  --android   back to Android
+  --android   back to Android (from fastboot)
   --status    what is connected and what is ready
+  --build     build the UEFI image yourself from uefi/mu (clang, lld, llvm, make, python3-venv)
+  --tools     download adb and fastboot into work/platform-tools (done automatically when missing)
+  --udev      let adb and fastboot use the tablet without root (asks for sudo once)
 USAGE
 }
 
@@ -34,6 +36,15 @@ build() {
 	say "ready: work/Mu-nabu.img"
 }
 
+udev() {
+	local rule=/etc/udev/rules.d/51-hackios.rules
+	say "writing $rule (18d1: fastboot; 2717: Xiaomi adb)"
+	printf '%s\n' 'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0666", TAG+="uaccess"' \
+		'SUBSYSTEM=="usb", ATTR{idVendor}=="2717", MODE="0666", TAG+="uaccess"' | sudo tee "$rule" > /dev/null
+	sudo udevadm control --reload-rules && sudo udevadm trigger
+	say "done: unplug and plug the tablet back in"
+}
+
 [ $# -gt 0 ] || { usage; exit 0; }
 case "$1" in
 	--build) build ;;
@@ -41,6 +52,8 @@ case "$1" in
 	--boot) tool boot ;;
 	--android) tool android ;;
 	--status) tool status ;;
+	--tools) tool tools ;;
+	--udev) udev ;;
 	-h|--help) usage ;;
 	*) usage >&2; exit 2 ;;
 esac
