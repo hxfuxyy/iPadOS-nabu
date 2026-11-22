@@ -1,8 +1,0 @@
-/dts-v1/;
-/ {
-	name = "phone-osm";
-	description = "Host test of SM8150 OSM CPU frequency";
-	soc = "sm8150-test";
-	features = "cpufreq-osm";
-	backlight { type = "soft"; };
-};
