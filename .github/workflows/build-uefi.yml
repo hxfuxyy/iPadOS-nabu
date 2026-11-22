@@ -1,0 +1,42 @@
+name: Build Nabu UEFI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uefi:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, linux, x64, nabu-build]
+    timeout-minutes: 90
+    env:
+      NABU_BUILD_ROOT: ${{ vars.NABU_BUILD_ROOT }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build UEFI and BootShim
+        run: |
+          : "${NABU_BUILD_ROOT:?Set the NABU_BUILD_ROOT repository variable}"
+          inputs="$NABU_BUILD_ROOT/inputs"
+          out="$NABU_BUILD_ROOT/output/uefi/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -d "$inputs/uefi-overlay"
+          test -s "$inputs/device-tree.dtb"
+          bash arch/arm64/boot/uefi/apply.sh "$inputs/uefi-overlay"
+          cd arch/arm64/boot/Mu-Silicium
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python3 -m pip install -r pip-requirements.txt
+          python3 build_uefi.py -d nabu -r RELEASE
+          make -B -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0x9FC00000 FD_SIZE=0x300000 \
+            CFLAGS='--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xF0000000'
+          test -s Build/nabuPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
+          test -s BootShim/BootShim.bin
+          mkdir -p "$out"
+          cp Build/nabuPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd BootShim/BootShim.bin "$inputs/device-tree.dtb" "$out/"
+          printf 'UEFI inputs written to %s\n' "$out"

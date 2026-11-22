@@ -1,0 +1,68 @@
+name: Build iPadOS system image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  system:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: [self-hosted, linux, x64, nabu-build]
+    timeout-minutes: 180
+    env:
+      NABU_BUILD_ROOT: ${{ vars.NABU_BUILD_ROOT }}
+      BOARD: nabu
+      TOOLCHAIN: cctools
+      GIT_AUTHOR_NAME: hxfuxyy
+      GIT_AUTHOR_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+      GIT_COMMITTER_NAME: hxfuxyy
+      GIT_COMMITTER_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare build paths
+        run: |
+          : "${NABU_BUILD_ROOT:?Set the NABU_BUILD_ROOT repository variable}"
+          inputs="$NABU_BUILD_ROOT/inputs"
+          work="$NABU_BUILD_ROOT/work/system/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          out="$NABU_BUILD_ROOT/output/system/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test -s "$inputs/iPad12,1_27.2_24B119_Restore.ipsw"
+          test -s "$inputs/novatek_nt36523_k82_fw01.bin"
+          test -d "$inputs/fw"
+          mkdir -p "$work" "$out" firmware/nabu
+          ln -s "$inputs/fw" firmware/nabu/fw
+          {
+            printf 'NABU_INPUTS=%s\n' "$inputs"
+            printf 'NABU_OUTPUT=%s\n' "$out"
+            printf 'IOS=%s\n' "$work/ios"
+            printf 'XNU_SRC=%s\n' "$work/xnu"
+          } >> "$GITHUB_ENV"
+      - name: Build XNU
+        run: |
+          kernel/assemble.sh "$XNU_SRC"
+          python3 tools/mk-nt36523-fw.py "$NABU_INPUTS/novatek_nt36523_k82_fw01.bin" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
+          kernel/build.sh
+      - name: Prepare iPadOS files
+        run: |
+          darwin/tools/unpack.sh "$NABU_INPUTS/iPad12,1_27.2_24B119_Restore.ipsw" "$IOS"
+          cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
+          arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
+          python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
+            E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
+            55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
+      - name: Build APFS images
+        run: |
+          BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
+          bash darwin/userland/metal.sh
+          bash darwin/userland/root26-darwin.sh
+          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
+            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system27-ipad.apfs"
+          test -s "$NABU_OUTPUT/system27-ipad.apfs"
+          install -m 600 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
+          printf 'APFS images written to %s\n' "$NABU_OUTPUT"

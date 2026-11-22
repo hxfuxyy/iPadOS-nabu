@@ -1,0 +1,9 @@
+/dts-v1/;
+/ {
+	name = "sm8150-test";
+	description = "SM8150 OSM test domains";
+	cpufreq {
+		osm = <0x18323000 0x18325800 0x18327800>;
+		domain-cores = <4 3 1>;
+	};
+};

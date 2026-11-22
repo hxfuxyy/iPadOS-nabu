@@ -1,0 +1,1876 @@
+/*
+ * Process 1 of the Darwin bring-up, until it hands over to the real launchd.
+ *
+ * It lives in the small image mounted on /hakios (see stage0.c) and
+ *   - mounts the data filesystem on /private/var and creates the directories
+ *     a system expects there;
+ *   - checks what the kernel can do for user space, one line per check;
+ *   - runs the commands listed in etc/rc of its image: usually just
+ *     "exec /sbin/launchd.darwin", which turns process 1 into the Darwin launchd;
+ *   - halts the machine if it is still process 1 after that.
+ *
+ * Started with a file name by anything else, it is a command runner: that is
+ * how a launchd job (LaunchDaemons/com.hakios.demo.plist) runs a list of
+ * commands.
+ */
+#include "mini.h"
+
+#define PATTERN_SIZE    300000
+#define RB_HALT         0x08
+
+static int checks, failures;
+
+/* Where this program's own image is mounted ("" when it is the root itself). */
+static const char *base = "";
+
+/* A path inside our own image; the result is valid until the next call. */
+static const char *
+in_image(const char *path)
+{
+	static char buf[256];
+
+	strcpy(buf, base);
+	strcpy(buf + strlen(buf), path);
+	return buf;
+}
+
+/* ---- the Darwin root volume on the phone's flash as the root (boot-arg root_apfs=DEV) ---- */
+
+/* the root is the Darwin volume: its /sbin/launchd is Apple's, there is no launchd.darwin */
+static int flash_root_mode;
+static int var_on_hfs;
+static int var_hfs_diagnostics;
+
+static void check(int ok, const char *what);
+
+/* dst = a + b + c (each call's result only until the next) */
+static const char *
+join(const char *a, const char *b, const char *c)
+{
+	static char buf[1200];
+	size_t la = strlen(a), lb = strlen(b), lc = strlen(c);
+
+	if (la + lb + lc >= sizeof(buf)) {
+		buf[0] = 0;
+		return buf;
+	}
+	memcpy(buf, a, la);
+	memcpy(buf + la, b, lb);
+	memcpy(buf + la + lb, c, lc + 1);
+	return buf;
+}
+
+/* The value of boot-arg NAME on the kernel's command line, or NULL. */
+static const char *
+boot_arg(const char *name)
+{
+	static char args[1024], value[sizeof(args)];
+	size_t len = sizeof(args) - 1, n = strlen(name);
+
+	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) != 0) {
+		return NULL;
+	}
+	args[len < sizeof(args) ? len : sizeof(args) - 1] = 0;
+	for (char *p = args; *p;) {
+		while (*p == ' ') {
+			p++;
+		}
+		if (strncmp(p, name, n) == 0 && p[n] == '=') {
+			size_t i = 0;
+
+			for (p += n + 1; *p && *p != ' ' && i < sizeof(value) - 1; p++) {
+				value[i++] = *p;
+			}
+			value[i] = 0;
+			return value;
+		}
+		while (*p && *p != ' ') {
+			p++;
+		}
+	}
+	return NULL;
+}
+
+/* A directory of this image (or anything else) shown in place of one of the volume's: bindfs. */
+static int
+bind_dir(const char *from, const char *to)
+{
+	int ok = mount("bindfs", to, MNT_RDONLY, (void *)from) == 0;
+
+	if (!ok) {
+		printf("  bindfs %s on %s: %s\n", from, to, strerror(errno));
+	}
+	return ok;
+}
+
+/* An empty directory that is not on the volume, for a mount point (sysctl kern.apfs_synthetic). */
+static int
+synthetic_dir(const char *path)
+{
+	int ok = sysctlbyname("kern.apfs_synthetic", NULL, NULL, (void *)path, strlen(path)) == 0;
+
+	if (!ok) {
+		printf("  synthetic directory %s: %s\n", path, strerror(errno));
+	}
+	return ok;
+}
+
+/*
+ * root_apfs=DEV: the root is to be the Darwin root volume on /dev/DEV -- the phone's flash, read
+ * only.  The kernel has started off the boot volume of flashboot.apfs (the resident image, md0,
+ * its first container: stage0, firmware, mount points; the OS cryptex with the dyld shared cache
+ * is its second container) and stage0 has mounted this image on /hakios.  What the big system image changes in Darwin (userland/userland/build.sh) is put in place on
+ * the volume instead, without writing to it:
+ *   - our choice of launchd jobs instead of Darwin's 500 (this image's LaunchDaemons, and
+ *     nothing for NanoLaunchDaemons, LaunchAngels, nor xpc's launchd.plist, which launchd
+ *     would read instead of the directory);
+ *   - only our audio device among the audio server's plug-ins;
+ *   - the applications Darwin installs on its first boot (private/var/staged_system_apps)
+ *     among the system's own in /Applications: another name for each there (a synthetic
+ *     entry of the volume -- not a mount, which whatever registers the system's
+ *     applications passed over), made before /private/var is covered by a memory
+ *     filesystem.
+ * Then the volume becomes the root (sysctl kern.hakios_switch_root) and the boot volume
+ * goes to its /private/preboot, the cryptexes onto that volume's Cryptexes/OS and App: the Darwin
+ * volume's /System/Cryptexes/OS and App point to /private/preboot/Cryptexes/OS and App, and the
+ * kernel takes a shared cache from the first.  This
+ * image goes along with it, to /private/preboot/hakios, and is bound back on /hakios, a
+ * synthetic directory of the volume.  The boot-args stay those of a RAM disk (rd=md0),
+ * which is what launchd reads to leave out the boot tasks of a real device.
+ */
+#ifndef EINVAL
+#define EINVAL 22
+#define EEXIST 17
+#endif
+/*
+ * Mount a cryptex on /private/preboot/Cryptexes/NAME: container C (",c=N") of md0, or, when md0 has
+ * no such container (EINVAL: the RAM part of the boot is the boot volume alone), the same container
+ * of the device the Darwin volume came from.  Neither: said, and a check fails.
+ */
+static void
+mount_cryptex(const char *name, const char *container, const char *flashdev)
+{
+	char at[64], spec[128], what[200];
+	int err;
+
+	strcpy(at, join("/private/preboot/Cryptexes/", name, ""));
+	strcpy(spec, join("/dev/md0", container, ""));
+	if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
+		err = errno;
+		if (err != EINVAL) {
+			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(err));
+		}
+		strcpy(spec, join(flashdev, container, ""));
+		if (mount("apfs", at, MNT_RDONLY, (void *)spec) != 0) {
+			printf("  the %s cryptex from %s: %s\n", name, spec, strerror(errno));
+			strcpy(what, join("the ", name, " cryptex: in neither md0 nor the flash"));
+			check(0, what);
+			return;
+		}
+	}
+	strcpy(what, join("the ", name, " cryptex ("));
+	strcpy(what, join(what, spec, ") on "));
+	strcpy(what, join(what, at, ""));
+	check(1, what);
+}
+
+static void
+flash_root(const char *dev)
+{
+	static char buf[8192];
+	char devpath[96], name[256], from[800], to[400];
+	struct stat fw_st;
+	off_t pos = 0;
+	ssize_t n;
+	int fd, ok, apps = 0, bound = 0;
+
+	printf("\n-- the Darwin root volume on /dev/%s as the root --\n", dev);
+	strcpy(devpath, join("/dev/", dev, ""));
+	ok = mount("apfs", "/flash", MNT_RDONLY, devpath) == 0;
+	if (!ok) {
+		printf("  mount %s: %s\n", devpath, strerror(errno));
+	}
+	check(ok, "mount the Darwin volume read only");
+	if (!ok) {
+		return;
+	}
+	/*
+	 * A system image of ours (darwin/tools/mkimage26.py: /sbin/launchd is stage0, Apple's is launchd.darwin) has in
+	 * it what is put in place below on Apple's own volume: our launchd jobs, which Darwin 26 and 27 take for
+	 * system services only from the system volume itself, the audio device, the applications in
+	 * /Applications, the dyld shared cache, a /hakios. It only becomes the root.
+	 */
+	if (stat("/flash/sbin/launchd.darwin", &fw_st) == 0) {
+		printf("  a system image of ours: its jobs, applications and shared cache are in it\n");
+		ok = sysctlbyname("kern.hakios_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
+		if (!ok) {
+			printf("  switching the root: %s\n", strerror(errno));
+		}
+		check(ok, "the system image is the root, the RAM part of the boot on /private/preboot");
+		if (ok) {
+			chdir("/");
+			check(bind_dir("/private/preboot/hakios", "/hakios"), "this image back on /hakios");
+		}
+		return;
+	}
+	check(synthetic_dir("/flash/hakios"), "a synthetic /hakios on it, for this image");
+	check(bind_dir(in_image("/LaunchDaemons"), "/flash/System/Library/LaunchDaemons") &&
+	    bind_dir(in_image("/empty"), "/flash/System/Library/NanoLaunchDaemons") &&
+	    bind_dir(in_image("/empty"), "/flash/System/Library/LaunchAngels") &&
+	    bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"), "our launchd jobs, not Darwin's");
+	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
+	    "our audio device, not Apple's plug-ins");
+	if (stat("/fw", &fw_st) == 0) {
+		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
+		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
+	}
+	if (stat("/jb-bin", &fw_st) == 0) {
+		/*
+		 * The package manager's prefix is in the boot volume (/jb), and Sileo runs mv, cp, rm, mkdir
+		 * and chmod from /bin, where Darwin has df and ps alone (userland/userland/build.sh, SILEO_BIN): the boot
+		 * volume's jb-bin -- those five, links into the prefix -- over the volume's /bin as a union
+		 * mount, through which what it does not have is found in the /bin below.
+		 */
+		ok = mount("bindfs", "/flash/bin", MNT_RDONLY | MNT_UNION, (void *)"/jb-bin") == 0;
+		if (!ok) {
+			printf("  bindfs /jb-bin on /flash/bin, union: %s\n", strerror(errno));
+		}
+		check(ok, "Sileo's programs in /bin, over the volume's own");
+	}
+
+	fd = open("/flash/private/var/staged_system_apps", O_RDONLY | O_DIRECTORY, 0);
+	while (fd >= 0 && (n = getdirentries(fd, buf, sizeof(buf), &pos)) > 0) {
+		for (char *p = buf; p < buf + n;) {
+			struct dirent *de = (struct dirent *)(void *)p;
+			size_t len = de->d_namlen;
+
+			if (de->d_reclen == 0) {
+				break;
+			}
+			p += de->d_reclen;
+			if (len < 5 || len >= sizeof(name) || strncmp(de->d_name + len - 4, ".app", 4) != 0) {
+				continue;
+			}
+			memcpy(name, de->d_name, len);
+			name[len] = 0;
+			apps++;
+			/* another name for it in /Applications, on the same volume: no mount point to skip */
+			strcpy(to, join("/flash/Applications/", name, "="));
+			strcpy(from, join(to, "/flash/private/var/staged_system_apps/", name));
+			if (synthetic_dir(from)) {
+				bound++;
+			}
+		}
+	}
+	if (fd >= 0) {
+		close(fd);
+	}
+	printf("  %d applications waiting to be installed, %d of them in /Applications\n", apps, bound);
+	check(apps > 0 && bound == apps, "the first boot's applications in /Applications");
+
+	ok = sysctlbyname("kern.hakios_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
+	if (!ok) {
+		printf("  switching the root: %s\n", strerror(errno));
+	}
+	check(ok, "the Darwin volume is the root, the RAM part of the boot on /private/preboot");
+	if (!ok) {
+		return;
+	}
+	chdir("/");
+	/*
+	 * The cryptexes, where Darwin grafts them: the boot volume's empty Cryptexes/OS and Cryptexes/App,
+	 * now /private/preboot/Cryptexes/OS and App, where the Darwin volume's /System/Cryptexes/OS and App
+	 * point (and the kernel takes a shared cache from the first, bsd/vm/vm_unix.c).  Each from md0 when
+	 * the RAM part of the boot has it (flashboot.apfs: the second and third containers), else from
+	 * the flash -- darwin, where Apple's images lie as they are after the Darwin volume (containers 1 and 2
+	 * of the root's own device).
+	 */
+	mount_cryptex("OS", ",c=1", devpath);
+	mount_cryptex("App", ",c=2", devpath);
+	check(bind_dir("/private/preboot/hakios", "/hakios"), "this image back on /hakios");
+	flash_root_mode = 1;
+}
+
+static void
+check(int ok, const char *what)
+{
+	checks++;
+	if (!ok) {
+		failures++;
+	}
+	printf("[%s] %s\n", ok ? " ok " : "FAIL", what);
+}
+
+/* Same formula as build.sh uses to generate the file. */
+static unsigned char
+pattern(unsigned long i)
+{
+	return (unsigned char)(i * 31 + (i >> 8));
+}
+
+static void
+show_system(void)
+{
+	char type[32] = "?", release[32] = "?", machine[32] = "?", version[256] = "?";
+	unsigned long long memsize = 0, pagesize = 0;
+	int ncpu = 0;
+	size_t len;
+
+	len = sizeof(type), sysctlbyname("kern.ostype", type, &len, NULL, 0);
+	len = sizeof(release), sysctlbyname("kern.osrelease", release, &len, NULL, 0);
+	len = sizeof(version), sysctlbyname("kern.version", version, &len, NULL, 0);
+	len = sizeof(machine), sysctlbyname("hw.machine", machine, &len, NULL, 0);
+	len = sizeof(memsize), sysctlbyname("hw.memsize", &memsize, &len, NULL, 0);
+	len = sizeof(pagesize), sysctlbyname("hw.pagesize", &pagesize, &len, NULL, 0);
+	len = sizeof(ncpu), sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0);
+
+	printf("%s %s %s\n%s\n", type, release, machine, version);
+	printf("memory %llu MB, page size %llu, %d cpu\n\n", memsize >> 20, pagesize, ncpu);
+	check(strcmp(type, "Darwin") == 0 && memsize != 0, "sysctl: kernel identifies itself");
+}
+
+static void
+mode_string(unsigned mode, char *out)
+{
+	static const char bits[] = "rwxrwxrwx";
+
+	out[0] = (mode & S_IFMT) == S_IFDIR ? 'd' : (mode & S_IFMT) == S_IFLNK ? 'l' :
+	    (mode & S_IFMT) == S_IFCHR ? 'c' : (mode & S_IFMT) == S_IFBLK ? 'b' : (mode & S_IFMT) == S_IFSOCK ? 's' : '-';
+	for (int i = 0; i < 9; i++) {
+		out[1 + i] = (mode & (0400 >> i)) ? bits[i] : '-';
+	}
+	out[10] = 0;
+}
+
+/* ls -lR; returns the number of entries seen, or -1 */
+static int
+list_tree(const char *path, int depth)
+{
+	static char buf[8192];          /* one directory at a time: the contents are copied out before recursing */
+	char names[32][64];
+	int count = 0, subdirs = 0, total = 0;
+	off_t position = 0;
+	ssize_t n;
+	int fd = open(path, O_RDONLY | O_DIRECTORY, 0);
+
+	if (fd < 0) {
+		printf("  %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+		for (ssize_t at = 0; at < n;) {
+			struct dirent *de = (struct dirent *)(buf + at);
+			char full[256], mode[12], target[128];
+			struct stat st;
+
+			at += de->d_reclen;
+			if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+				continue;
+			}
+			strcpy(full, path);
+			if (full[strlen(full) - 1] != '/') {
+				strcpy(full + strlen(full), "/");
+			}
+			strcpy(full + strlen(full), de->d_name);
+			if (lstat(full, &st) != 0) {
+				printf("  %s: %s\n", full, strerror(errno));
+				close(fd);
+				return -1;
+			}
+			mode_string(st.st_mode, mode);
+			printf("  %s %2u %8lld %s", mode, st.st_nlink, st.st_size, full);
+			if ((st.st_mode & S_IFMT) == S_IFLNK) {
+				ssize_t t = readlink(full, target, sizeof(target) - 1);
+
+				target[t > 0 ? t : 0] = 0;
+				printf(" -> %s", target);
+			}
+			printf("\n");
+			count++;
+			if (de->d_type == DT_DIR && depth > 0 && subdirs < 32 && strlen(full) < 64) {
+				strcpy(names[subdirs++], full);
+			}
+		}
+	}
+	close(fd);
+	if (n < 0) {
+		return -1;
+	}
+	total = count;
+	for (int i = 0; i < subdirs; i++) {
+		int sub = list_tree(names[i], depth - 1);
+
+		if (sub < 0) {
+			return -1;
+		}
+		total += sub;
+	}
+	return total;
+}
+
+static void
+test_files(void)
+{
+	static unsigned char buf[65536];
+	char text[128];
+	struct stat st;
+	int fd, good;
+	ssize_t n;
+	unsigned long done;
+	unsigned char *map;
+
+	printf("\n-- read-only filesystem --\n");
+	check(list_tree(*base ? base : "/", 3) >= 8, "walk our image (readdir, lstat, readlink)");
+	check(stat("/usr/lib/dyld", &st) != 0 || st.st_size > 100000, "the system image has the dynamic linker");
+
+	fd = open(in_image("/etc/motd"), O_RDONLY, 0);
+	n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+	text[n > 0 ? n : 0] = 0;
+	close(fd);
+	printf("  etc/motd: %s", text);
+	check(n > 0 && strncmp(text, "Darwin", 6) == 0, "read a small file");
+
+	check(stat("/tmp", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR, "follow a symlink to a directory");
+	check(open("/nonexistent", O_RDONLY, 0) < 0 && errno == 2, "missing file gives ENOENT");
+	check(open(in_image("/etc/newfile"), O_WRONLY | O_CREAT, 0644) < 0 && errno == 30, "creating a file gives EROFS");
+
+	fd = open(in_image("/share/pattern.bin"), O_RDONLY, 0);
+	good = fd >= 0 && fstat(fd, &st) == 0 && st.st_size == PATTERN_SIZE;
+	for (done = 0; good && done < PATTERN_SIZE; done += (unsigned long)n) {
+		n = read(fd, buf, sizeof(buf));
+		if (n <= 0) {
+			good = 0;
+			break;
+		}
+		for (ssize_t i = 0; i < n; i++) {
+			if (buf[i] != pattern(done + (unsigned long)i)) {
+				good = 0;
+			}
+		}
+	}
+	check(good && done == PATTERN_SIZE, "read a 300 KB file and verify every byte");
+
+	good = fd >= 0 && lseek(fd, 123457, SEEK_SET) == 123457 && read(fd, buf, 1000) == 1000;
+	for (int i = 0; good && i < 1000; i++) {
+		good = buf[i] == pattern(123457 + (unsigned long)i);
+	}
+	check(good, "seek into the middle and read");
+
+	map = fd >= 0 ? mmap(NULL, PATTERN_SIZE, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+	good = map != MAP_FAILED;
+	for (unsigned long i = 0; good && i < PATTERN_SIZE; i++) {
+		good = map[i] == pattern(i);
+	}
+	check(good, "mmap the file and verify every byte (page-in)");
+	if (map != MAP_FAILED) {
+		munmap(map, PATTERN_SIZE);
+	}
+	close(fd);
+}
+
+static void
+test_memory(void)
+{
+	const size_t size = 64u << 20, step = 4096;
+	unsigned long *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+	int good = mem != MAP_FAILED;
+
+	printf("\n-- memory --\n");
+	for (size_t off = 0; good && off < size; off += step) {
+		mem[off / sizeof(*mem)] = off ^ 0x5a5a5a5a5a5a5a5aUL;
+	}
+	for (size_t off = 0; good && off < size; off += step) {
+		good = mem[off / sizeof(*mem)] == (off ^ 0x5a5a5a5a5a5a5a5aUL);
+	}
+	check(good, "64 MB of anonymous memory: touch every page, read it back");
+	check(good && munmap(mem, size) == 0, "unmap it");
+}
+
+static void
+test_processes(void)
+{
+	char program[128];
+	char *argv[] = { program, "one", "two", NULL };
+	char *envp[] = { "GREETING=hello from init", NULL };
+	int status = 0, fds[2];
+	char text[16] = "";
+	pid_t pid;
+
+	strcpy(program, in_image("/bin/child"));
+	printf("\n-- processes --\n");
+	pid = fork();
+	if (pid == 0) {
+		execve(argv[0], argv, envp);
+		printf("  execve: %s\n", strerror(errno));
+		_exit(127);
+	}
+	check(pid > 1, "fork");
+	check(pid > 0 && wait4(pid, &status, 0, NULL) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 42,
+	    "exec a second program from the image, collect its exit status");
+
+	if (pipe(fds) == 0) {
+		pid = fork();
+		if (pid == 0) {
+			close(fds[0]);
+			write(fds[1], "ping", 4);
+			_exit(0);
+		}
+		close(fds[1]);
+		read(fds[0], text, sizeof(text) - 1);
+		close(fds[0]);
+		wait4(pid, &status, 0, NULL);
+	}
+	check(strcmp(text, "ping") == 0, "pipe from a child process");
+}
+
+/*
+ * Present only in the image that carries the Darwin dyld and shared cache:
+ * an ordinary dynamically linked program.
+ */
+static void
+test_dynamic(void)
+{
+	char program[128];
+	char *argv[] = { program, "from", "init", NULL };
+	char *envp[] = { "PATH=/bin:/usr/bin", "HOME=/", NULL };
+	struct stat st;
+	int status = 0;
+	pid_t pid;
+
+	strcpy(program, in_image("/bin/hello_dyn"));
+	if (stat(argv[0], &st) != 0 || stat("/usr/lib/dyld", &st) != 0) {
+		return;
+	}
+	printf("\n-- dynamic linking --\n");
+	pid = fork();
+	if (pid == 0) {
+		execve(argv[0], argv, envp);
+		printf("  execve: %s\n", strerror(errno));
+		_exit(127);
+	}
+	if (pid > 0 && wait4(pid, &status, 0, NULL) == pid) {
+		if (WIFEXITED(status)) {
+			printf("  %s exited with status %d\n", argv[0], WEXITSTATUS(status));
+		} else {
+			printf("  %s was killed by signal %d\n", argv[0], WTERMSIG(status));
+		}
+	}
+	check(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 7, "run a program through dyld and the shared cache");
+}
+
+/* One line of the skeleton list: fields are separated by tabs. Returns the number of fields found. */
+static int
+split_tabs(char *line, char **fields, int max)
+{
+	int n = 0;
+
+	while (n < max) {
+		fields[n++] = line;
+		line = strchr(line, '\t');
+		if (line == NULL) {
+			break;
+		}
+		*line++ = 0;
+	}
+	return n;
+}
+
+static long
+parse_number(const char *text, int radix)
+{
+	long value = 0;
+
+	for (; *text >= '0' && *text < '0' + radix; text++) {
+		value = value * radix + (*text - '0');
+	}
+	return value;
+}
+
+/*
+ * /private/var is an empty directory of the read-only root: give it a
+ * memory-backed filesystem and the directories a system expects there.
+ * (/tmp is a symlink to /private/var/tmp, as on Darwin.)
+ */
+static int
+copy_file(const char *from, const char *to, int mode, int uid, int gid)
+{
+	static char buf[4096];
+	int in = open(from, O_RDONLY, 0), out, ok = 0;
+	ssize_t n;
+
+	if (in < 0) {
+		return 0;
+	}
+	out = open(to, O_WRONLY | O_CREAT | O_TRUNC, mode);
+	if (out >= 0) {
+		ok = 1;
+		while ((n = read(in, buf, sizeof(buf))) > 0) {
+			ok = ok && write(out, buf, (size_t)n) == n;
+		}
+		close(out);
+		ok = ok && n == 0 && chown(to, uid, gid) == 0 && chmod(to, mode) == 0;
+	}
+	close(in);
+	return ok;
+}
+
+/*
+ * Everything under a directory to one owner: the user's corner of the prefix belongs to mobile, and
+ * what an application of the prefix makes there later (caches, databases) must belong to it too.
+ */
+static int
+own_tree(const char *path, int uid)
+{
+	char buf[4096], child[512];
+	struct stat st;
+	off_t position = 0;
+	ssize_t n;
+	int ok, fd;
+
+	/*
+	 * A link is left alone: there is no lchown here, and the only links in a grafted tree point
+	 * into the image, which is read only (the user's corner is copied for real, GRAFT_COPY).
+	 */
+	if (lstat(path, &st) != 0 || (st.st_mode & S_IFMT) == S_IFLNK) {
+		return 1;
+	}
+	ok = chown(path, uid, uid) == 0;
+	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+		return ok;
+	}
+	if ((fd = open(path, O_RDONLY | O_DIRECTORY, 0)) < 0) {
+		return ok;
+	}
+	while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+		for (ssize_t at = 0; at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+			const char *name = ((struct dirent *)(buf + at))->d_name;
+
+			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+				continue;
+			}
+			if (strlen(path) + strlen(name) + 2 > sizeof(child)) {
+				continue;
+			}
+			strcpy(child, path);
+			strcpy(child + strlen(child), "/");
+			strcpy(child + strlen(child), name);
+			ok = own_tree(child, uid) && ok;
+		}
+	}
+	close(fd);
+	return ok;
+}
+
+/*
+ * The rootless prefix of a package manager, /var/jb: the Procursus bootstrap with Sileo in it
+ * (components/tweaks/tools/mk-jb.sh) rides in the system image as /jb (or in the boot volume, /private/preboot/jb,
+ * with the root on the flash), an APFS image that cannot be written to, while dpkg and apt must be
+ * able to write anywhere in their own prefix.
+ *
+ * Copying all 124 MB of it into the memory filesystem is more than this machine has to spare (the
+ * system image is already 2.8 GB of its 4.3 GB), so the prefix is grafted instead: every directory
+ * is made for real, and every file and link in it becomes a symbolic link to its twin in /jb. The
+ * directories are then writable -- a package that puts a file in /var/jb/usr/bin puts it in memory,
+ * next to the links -- while the 114 MB of programs and libraries stay where they are, read only
+ * and shared. What dpkg and apt write over rather than beside (their databases and settings) is
+ * copied for real: GRAFT_COPY below.
+ */
+static int
+copy_tree(const char *from, const char *to, int *files)
+{
+	char buf[4096], f[512], t[512], target[512];
+	struct stat st;
+	off_t position = 0;
+	ssize_t n;
+	int ok = 1, fd, mode;
+
+	/* The mode of this directory, kept aside: st is used for its entries below. */
+	if (lstat(from, &st) != 0) {
+		return 0;
+	}
+	mode = st.st_mode & 07777;
+	if (mkdir(to, mode) != 0 || chown(to, 0, 0) != 0) {
+		return 0;
+	}
+	if ((fd = open(from, O_RDONLY | O_DIRECTORY, 0)) < 0) {
+		return 0;
+	}
+	while (ok && (n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+		for (ssize_t at = 0; ok && at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+			const char *name = ((struct dirent *)(buf + at))->d_name;
+
+			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+				continue;
+			}
+			if (strlen(from) + strlen(name) + 2 > sizeof(f) || strlen(to) + strlen(name) + 2 > sizeof(t)) {
+				printf("  %s/%s: the path is too long\n", from, name);
+				ok = 0;
+				break;
+			}
+			strcpy(f, from);
+			strcpy(f + strlen(f), "/");
+			strcpy(f + strlen(f), name);
+			strcpy(t, to);
+			strcpy(t + strlen(t), "/");
+			strcpy(t + strlen(t), name);
+			if (lstat(f, &st) != 0) {
+				ok = 0;
+			} else if ((st.st_mode & S_IFMT) == S_IFDIR) {
+				ok = copy_tree(f, t, files);
+			} else if ((st.st_mode & S_IFMT) == S_IFLNK) {
+				ssize_t length = readlink(f, target, sizeof(target) - 1);
+
+				target[length > 0 ? length : 0] = 0;
+				ok = length > 0 && symlink(target, t) == 0;
+				(*files)++;
+			} else {
+				ok = copy_file(f, t, st.st_mode & 07777, 0, 0);
+				(*files)++;
+			}
+			if (!ok) {
+				printf("  %s: %s\n", f, strerror(errno));
+			}
+		}
+	}
+	close(fd);
+	return ok && chmod(to, mode) == 0;
+}
+
+/* Mutable state and app bundles (LaunchServices refuses bundles of symlinked files).
+ * Executables/libraries outside these directories stay shared with the read-only image.
+ * This is a graft, not a copy-on-write filesystem: in-place edits to linked binaries fail. */
+static const char *const graft_copy[] = { "Applications", "Library", "etc", "var", "tmp" };
+
+static int
+graft_tree(const char *from, const char *to, int top, int *made, int *linked)
+{
+	char buf[4096], f[512], t[512];
+	struct stat st;
+	off_t position = 0;
+	ssize_t n;
+	int ok = 1, fd, mode;
+
+	/* The mode of this directory, kept aside: st is used for its entries below. */
+	if (lstat(from, &st) != 0) {
+		return 0;
+	}
+	mode = st.st_mode & 07777;
+	if (mkdir(to, mode) != 0 || chown(to, 0, 0) != 0) {
+		return 0;
+	}
+	(*made)++;
+	if ((fd = open(from, O_RDONLY | O_DIRECTORY, 0)) < 0) {
+		return 0;
+	}
+	while (ok && (n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+		for (ssize_t at = 0; ok && at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+			const char *name = ((struct dirent *)(buf + at))->d_name;
+			int copy_it = 0;
+
+			if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+				continue;
+			}
+			if (strlen(from) + strlen(name) + 2 > sizeof(f) || strlen(to) + strlen(name) + 2 > sizeof(t)) {
+				printf("  %s/%s: the path is too long\n", from, name);
+				ok = 0;
+				break;
+			}
+			strcpy(f, from);
+			strcpy(f + strlen(f), "/");
+			strcpy(f + strlen(f), name);
+			strcpy(t, to);
+			strcpy(t + strlen(t), "/");
+			strcpy(t + strlen(t), name);
+			for (unsigned i = 0; top && i < sizeof(graft_copy) / sizeof(graft_copy[0]); i++) {
+				copy_it = copy_it || strcmp(name, graft_copy[i]) == 0;
+			}
+			if (lstat(f, &st) != 0) {
+				ok = 0;
+			} else if (copy_it) {
+				ok = copy_tree(f, t, linked);
+			} else if ((st.st_mode & S_IFMT) == S_IFDIR) {
+				ok = graft_tree(f, t, 0, made, linked);
+			} else {
+				ok = symlink(f, t) == 0;
+				(*linked)++;
+			}
+			if (!ok) {
+				printf("  %s: %s\n", f, strerror(errno));
+			}
+		}
+	}
+	close(fd);
+	return ok && chmod(to, mode) == 0;
+}
+
+/*
+ * A configuration file read whole into a fixed buffer, and loudly when it does not fit.
+ *
+ * Three places here read a file of ours this way, and all three used to do it with one
+ * read() and no check at all, so a file longer than its buffer simply lost its tail. What
+ * that looks like is different every time and never looks like a short read: half a program
+ * name handed to kern.exec_inject, which then matches nothing and the insertion quietly does
+ * not happen; directories of /private/var that are merely absent, which is what cost the
+ * package manager's work a long hunt for a missing /var/mobile/tmp; job lines that do not
+ * run, which reads as a test that found nothing.
+ *
+ * The loop matters as much as the size: read() is allowed to return less than it was asked
+ * for without being at the end of the file, so a single read() is not enough even when the
+ * file does fit. The buffers are still fixed -- this is an init with no allocator worth the
+ * name -- but a file that does not fit now says so instead of going quiet.
+ *
+ * The length, or -1 if there is no such file.
+ */
+static ssize_t
+read_whole(const char *path, char *buf, size_t size)
+{
+	int fd = open(path, O_RDONLY, 0);
+	size_t got = 0;
+	ssize_t n = 0;
+	char over;
+
+	if (fd < 0) {
+		return -1;
+	}
+	while (got < size - 1 && (n = read(fd, buf + got, size - 1 - got)) > 0) {
+		got += (size_t)n;
+	}
+	/* one byte left to read means the buffer ended, not the file */
+	if (got == size - 1 && (n = read(fd, &over, 1)) > 0) {
+		printf("init: %s does not fit in %zu bytes: the rest of it is not used\n", path, size - 1);
+	}
+	close(fd);
+	if (n < 0) {
+		buf[0] = 0;
+		return -1;
+	}
+	buf[got] = 0;
+	return (ssize_t)got;
+}
+
+#define VAR_MOUNT "/private/var"
+#define VAR_SEEDED VAR_MOUNT "/.hakios-var-seeded"
+
+static void
+reset_var_paths(void)
+{
+	enum { renameatx_np_syscall = 488, rename_excl = 4, nofollow_any = 0x20000000 };
+	static const char suffix[] = ".hk-old";
+	static const char marker[] = ".hakios-var-seeded";
+	const char *list = boot_arg("var_reset");
+
+	if (list == NULL)
+		return;
+	if (!var_on_hfs || var_hfs_diagnostics) {
+		printf("init: var_reset requires writable HFS+ data\n");
+		return;
+	}
+
+	do {
+		char path[1024], backup[256];
+		const char *end = strchr(list, ',');
+		size_t length = end ? (size_t)(end - list) : strlen(list);
+		const char *part = list, *leaf = list;
+		int valid = length != 0 && length < sizeof(path) - sizeof(VAR_MOUNT);
+
+		for (size_t i = 0; valid && i <= length; i++) {
+			if (i != length && list[i] != '/')
+				continue;
+			size_t n = (size_t)(list + i - part);
+			valid = n != 0 && !(n == 1 && part[0] == '.') &&
+			    !(n == 2 && part[0] == '.' && part[1] == '.') &&
+			    !(part == list && n == sizeof(marker) - 1 &&
+			    strncmp(part, marker, n) == 0) &&
+			    !(n >= sizeof(suffix) - 1 &&
+			    strncmp(part + n - (sizeof(suffix) - 1), suffix, sizeof(suffix) - 1) == 0);
+			leaf = part;
+			part = list + i + 1;
+		}
+		size_t leaf_len = length - (size_t)(leaf - list);
+		if (!valid || leaf_len + sizeof(suffix) > sizeof(backup)) {
+			printf("init: var_reset: invalid relative subpath\n");
+		} else {
+			size_t prefix = (size_t)(leaf - list);
+			memcpy(path, VAR_MOUNT "/", sizeof(VAR_MOUNT));
+			memcpy(path + sizeof(VAR_MOUNT), list, prefix);
+			path[sizeof(VAR_MOUNT) + prefix] = 0;
+			int parent = open(path, O_RDONLY | O_DIRECTORY | nofollow_any, 0);
+			/* Keep both names relative to the same opened, symlink-free parent. */
+			char name[256];
+			memcpy(name, leaf, leaf_len);
+			name[leaf_len] = 0;
+			memcpy(backup, leaf, leaf_len);
+			memcpy(backup + leaf_len, suffix, sizeof(suffix));
+			if (parent < 0 || mini_syscall(renameatx_np_syscall, parent, (long)name,
+			    parent, (long)backup, rename_excl, 0) != 0) {
+				printf("init: var_reset: %s%s: %s\n", path, name, strerror(errno));
+			} else {
+				printf("init: var_reset: %s%s -> %s%s\n", path, name, path, backup);
+			}
+			if (parent >= 0)
+				close(parent);
+		}
+		list = end ? end + 1 : NULL;
+	} while (list != NULL);
+}
+
+static int
+seed_var(int persistent)
+{
+	static char skeleton[16384];
+	static const char *const markers[] = { "/private/var/db/diagnostics/.migrated",
+	                                     "/private/var/db/diagnostics/timesync/.migrated",
+	                                     "/private/var/db/uuidtext/.migrated" };
+	int ok = 1, made = 0, files = 0;
+
+	/* the directories of the data volume, as listed in the template that ships with Darwin (darwin165/mkvarskel.py) */
+	skeleton[0] = 0;
+	ssize_t len = read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
+	if (persistent && (len <= 0 || len == sizeof(skeleton) - 1)) {
+		printf("init: HFS+ /private/var skeleton missing or too large\n");
+		return 0;
+	}
+	for (char *line = skeleton; ok && *line;) {
+		char *end = strchr(line, '\n'), *f[6];
+		int count;
+
+		if (end) {
+			*end = 0;
+		}
+		count = split_tabs(line, f, 6);
+		if (count == 5 && f[0][0] == 'd') {
+			int mode = (int)parse_number(f[1], 8);
+
+			/* (one that is there already is not a failure: a template with a directory twice once
+			 * stopped every line after it, and none of the files of ours were made) */
+			ok = (mkdir(f[4], mode) == 0 || errno == EEXIST) && chmod(f[4], mode) == 0 &&
+			    chown(f[4], (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
+			if (!ok) {
+				printf("  %s: %s\n", f[4], strerror(errno));
+			}
+			made++;
+		} else if (count == 3 && f[0][0] == 'l') {
+			if (symlink(f[1], f[2]) != 0 && persistent) {
+				struct stat st;
+				ok = errno == 17 && lstat(f[2], &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK;
+			}
+		} else if (count == 6 && f[0][0] == 'f') {
+			/* a file of ours to start with (build.sh: the var/ directory): mode, owner, group, path, source in the image */
+			if (!copy_file(in_image(f[5]), f[4], (int)parse_number(f[1], 8), (int)parse_number(f[2], 10),
+			    (int)parse_number(f[3], 10))) {
+				printf("  %s: %s\n", f[4], strerror(errno));
+				ok = !persistent;
+			}
+			files++;
+		}
+		if (!end) {
+			break;
+		}
+		line = end + 1;
+	}
+	/*
+	 * logd takes a log directory without this marker for one left by an
+	 * older system, to be converted by logd_helper; these are brand new.
+	 */
+	for (unsigned i = 0; ok && i < sizeof(markers) / sizeof(markers[0]); i++) {
+		int fd = open(markers[i], O_WRONLY | O_CREAT, 0644);
+		ok = fd >= 0 && chown(markers[i], 272, 272) == 0;
+		if (fd >= 0)
+			ok = close(fd) == 0 && ok;
+	}
+	printf("  %d directories, %d files\n", made, files);
+	check(ok && made > 50, "create the directories of the data volume");
+
+	return ok && made > 50;
+}
+
+static int
+hfs_repair_requested(void)
+{
+	const char *repair = boot_arg("hfs_repair");
+	return repair && strcmp(repair, "1") == 0;
+}
+
+static int
+hfs_var_requested(void)
+{
+	static const char *const gates[] = {"hfs", "dsudata"};
+	for (unsigned i = 0; i < sizeof(gates) / sizeof(gates[0]); i++) {
+		const char *arg = boot_arg(gates[i]);
+		if (!arg || strcmp(arg, "1") != 0)
+			return 0;
+	}
+	const char *write = boot_arg("ufs_write");
+	return (write && strcmp(write, "1") == 0) || hfs_repair_requested();
+}
+
+/*
+ * boot-arg glass=0: iPadOS 27's Liquid Glass ("Solarium") off through its feature flags, for the older,
+ * much cheaper materials -- its fragment programs run 600-2800 instructions a pixel on the A640
+ */
+static void
+configure_glass(void)
+{
+	static const char *const dirs[] = {
+		VAR_MOUNT "/preferences",
+		VAR_MOUNT "/preferences/FeatureFlags",
+		VAR_MOUNT "/preferences/FeatureFlags/Domain",
+	};
+	static const char *const domains[] = { "SwiftUI", "UIKit", "SpringBoard", "CoreAnimation" };
+	static const char plist[] =
+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	    "<plist version=\"1.0\"><dict><key>Solarium</key><dict><key>Enabled</key><false/></dict></dict></plist>\n";
+	const char *arg = boot_arg("glass");
+	char path[160];
+
+	if (!arg || strcmp(arg, "0") != 0) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		if (mkdir(dirs[i], 0755) != 0 && errno != EEXIST) {
+			printf("init: glass=0: %s: %s\n", dirs[i], strerror(errno));
+			return;
+		}
+	}
+	for (unsigned i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
+		static const char prefix[] = VAR_MOUNT "/preferences/FeatureFlags/Domain/";
+		size_t n = 0;
+		for (const char *c = prefix; *c && n < sizeof(path) - 8; c++) path[n++] = *c;
+		for (const char *c = domains[i]; *c && n < sizeof(path) - 8; c++) path[n++] = *c;
+		for (const char *c = ".plist"; *c; c++) path[n++] = *c;
+		path[n] = 0;
+		int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0 || write(fd, plist, sizeof(plist) - 1) != (ssize_t)(sizeof(plist) - 1)) {
+			printf("init: glass=0: %s: %s\n", path, strerror(errno));
+		}
+		if (fd >= 0) {
+			close(fd);
+		}
+	}
+	printf("init: glass=0: Liquid Glass (Solarium) feature flag off\n");
+}
+
+/* Apply the image's local-indexer override after the data mount is ready. */
+static void
+configure_file_indexer(void)
+{
+	static const char *const dirs[] = {
+		VAR_MOUNT "/preferences",
+		VAR_MOUNT "/preferences/FeatureFlags",
+		VAR_MOUNT "/preferences/FeatureFlags/Domain",
+	};
+	static const char path[] = VAR_MOUNT "/preferences/FeatureFlags/Domain/FileIndexer.plist";
+	static const char pending[] = VAR_MOUNT "/preferences/FeatureFlags/Domain/FileIndexer.plist.hakios-new";
+	const char *source = in_image("/etc/FileIndexer.plist");
+	struct stat st;
+
+	if (var_hfs_diagnostics || lstat(source, &st) != 0) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		if (mkdir(dirs[i], 0755) != 0 && errno != EEXIST) {
+			printf("init: FileIndexer override: %s: %s\n", dirs[i], strerror(errno));
+			return;
+		}
+	}
+	if (copy_file(source, pending, 0644, 0, 0) && rename(pending, path) == 0) {
+		printf("init: FileIndexer/IndexerDaemon disabled on %s\n", var_on_hfs ? "HFS+" : "ramfs");
+	} else {
+		printf("init: FileIndexer override failed: %s\n", strerror(errno));
+		unlink(pending);
+	}
+}
+
+/* The Files shim can use this directory when the local provider has no root. */
+static void
+prepare_local_documents(void)
+{
+	static const char path[] = VAR_MOUNT "/mobile/Documents";
+	if (!var_on_hfs || var_hfs_diagnostics) {
+		return;
+	}
+	if (mkdir(path, 0700) != 0) {
+		if (errno != EEXIST) {
+			printf("init: %s: %s\n", path, strerror(errno));
+		}
+		return;
+	}
+	if (chown(path, 501, 501) != 0) {
+		printf("init: %s ownership: %s\n", path, strerror(errno));
+		rmdir(path);
+	}
+}
+
+static int
+mount_var(int (*seed)(int))
+{
+	/* XNU consumes fspec before passing the remaining 40 bytes to HFS. */
+	struct {
+		const char *fspec;
+		uint32_t uid, gid;
+		uint16_t mask;
+		uint32_t encoding;
+		int timezone[2], flags, journal[3];
+	} args = { "/dev/ufs_dsudata", -1u, -1u, (uint16_t)-1, -1u, {0, 0}, 4, {0, 0, 0} };
+	_Static_assert(sizeof(args) == 48, "HFS arm64 mount ABI");
+
+	if (hfs_var_requested()) {
+		int readonly = hfs_repair_requested();
+		if (mount("hfs", VAR_MOUNT, readonly ? MNT_RDONLY : 0, &args) == 0) {
+			if (readonly) {
+				printf("init: HFS+ /private/var mounted read-only for diagnostics\n");
+				var_on_hfs = 1;
+				var_hfs_diagnostics = 1;
+				return 1;
+			}
+			struct stat st;
+			int found = lstat(VAR_SEEDED, &st);
+			if (found == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+				printf("init: HFS+ /private/var mounted (existing data)\n");
+				var_on_hfs = 1;
+				return 1;
+			}
+			if (found != 0 && errno == 2 && seed(1) && mkdir(VAR_SEEDED, 0700) == 0) {
+				printf("init: HFS+ /private/var mounted (seeded)\n");
+				var_on_hfs = 1;
+				return 1;
+			}
+			printf("init: HFS+ /private/var seed or marker failed\n");
+			if (mini_syscall(SYS_unmount, (long)VAR_MOUNT, 0, 0, 0, 0, 0) != 0 &&
+			    mini_syscall(SYS_unmount, (long)VAR_MOUNT, MNT_FORCE, 0, 0, 0, 0) != 0) {
+				printf("init: HFS+ /private/var could not be unmounted: %s\n", strerror(errno));
+				return -1;
+			}
+		} else {
+			printf("init: HFS+ /private/var mount failed: %s\n", strerror(errno));
+		}
+		printf("init: falling back to ramfs on /private/var\n");
+	}
+	int ok = mount("ramfs", VAR_MOUNT, 0, NULL) == 0;
+	if (!ok)
+		printf("  mount: %s\n", strerror(errno));
+	check(ok, "mount a memory filesystem on /private/var");
+	return ok && seed(0);
+}
+
+static void
+mount_hfs_tmp(void)
+{
+	static const char path[] = VAR_MOUNT "/tmp";
+	struct stat st;
+
+	/*
+	 * dirs_cleaner cannot swap directories on HFS+. Its fallback can leave
+	 * stale scratch files behind after an interrupted boot. Cover the
+	 * backing directory so both launchd and the Metal cache start clean.
+	 */
+	if (lstat(path, &st) != 0) {
+		printf("init: HFS+ %s: %s\n", path, strerror(errno));
+		return;
+	}
+	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+		printf("init: HFS+ %s is not a directory\n", path);
+		return;
+	}
+	if (mount("ramfs", path, 0, NULL) != 0) {
+		printf("init: ramfs on %s: %s\n", path, strerror(errno));
+		return;
+	}
+	if (chown(path, 0, 0) == 0 && chmod(path, 01777) == 0) {
+		printf("init: fresh ramfs on %s over HFS+\n", path);
+		return;
+	}
+	printf("init: permissions for ramfs on %s: %s\n", path, strerror(errno));
+	if (mini_syscall(SYS_unmount, (long)path, 0, 0, 0, 0, 0) != 0) {
+		printf("init: unmount ramfs on %s: %s\n", path, strerror(errno));
+	}
+}
+
+static void
+mount_writable(void)
+{
+	const char *jb;
+	struct stat st;
+	printf("\n-- writable filesystem --\n");
+	int ok = mount_var(seed_var);
+	if (ok < 0) {
+		reboot(RB_HALT);
+		_exit(1);
+	}
+	check(ok, "prepare the data volume");
+	reset_var_paths();
+	if (var_hfs_diagnostics)
+		return;
+	if (var_on_hfs)
+		mount_hfs_tmp();
+
+	/*
+	 * dark=1: the system in dark appearance (UIKit's UserInterfaceStyleMode 2), written before
+	 * cfprefsd starts -- the lock screen's wallpaper has a light and a dark rendering
+	 */
+	{
+		const char *d = boot_arg("dark");
+
+		if (d && *d == '1') {
+			static const char path[] =
+			    "/private/var/mobile/Library/Preferences/com.apple.uikitservices.userInterfaceStyleMode.plist";
+			static const char plist[] =
+			    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+			    "<plist version=\"1.0\">\n<dict>\n\t<key>UserInterfaceStyleMode</key>\n\t<integer>2</integer>\n</dict>\n</plist>\n";
+			int pfd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			int good = pfd >= 0 && write(pfd, plist, sizeof(plist) - 1) == (long)(sizeof(plist) - 1) && chown(path, 501, 501) == 0;
+
+			if (pfd >= 0) {
+				close(pfd);
+			}
+			printf("  dark appearance: %s\n", good ? "set" : strerror(errno));
+		}
+	}
+
+	/*
+	 * btnolpcore=1: bluetoothd (which takes our Qualcomm chip for an Apple one, BT_CHIP=ACI BT) scans through the
+	 * plain HCI LE scan, not Apple's low-power-core one (vendor command 0xfdd7: "Could not start LE scan
+	 * (leScanParamsLPCoreCb): STATUS 712", run w91w1): its debug preferences, before cfprefsd starts
+	 */
+	{
+		const char *d = boot_arg("btnolpcore");
+
+		if (d && *d == '1') {
+			static const char path[] = "/private/var/mobile/Library/Preferences/com.apple.MobileBluetooth.debug.plist";
+			static const char plist[] =
+			    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+			    "<plist version=\"1.0\">\n<dict>\n"
+			    "\t<key>DisableLowPowerCoreScan</key>\n\t<true/>\n"
+			    "\t<key>LowPowerCoreScan</key>\n\t<false/>\n"
+			    "\t<key>EnableScanCore</key>\n\t<false/>\n"
+			    "</dict>\n</plist>\n";
+			int pfd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+			int good = pfd >= 0 && write(pfd, plist, sizeof(plist) - 1) == (long)(sizeof(plist) - 1) && chown(path, 501, 501) == 0;
+
+			if (pfd >= 0) {
+				close(pfd);
+			}
+			printf("  bluetoothd's low-power-core scan off: %s\n", good ? "set" : strerror(errno));
+		}
+	}
+
+	/*
+	 * the wall clock: the phone has no RTC driver here, so the date stays at 1 Jan 1970 and the lock
+	 * screen's wallpaper (Mercury, which follows the time of day) and every calendar are wrong; the
+	 * host passes its time as epoch=SECONDS, a little before the kernel starts
+	 */
+	{
+		const char *e = boot_arg("epoch");
+		struct timeval tv = { 0, 0 };
+
+		for (; e && *e >= '0' && *e <= '9'; e++) {
+			tv.tv_sec = tv.tv_sec * 10 + (*e - '0');
+		}
+
+		if (tv.tv_sec > 1600000000) {
+			printf("  wall clock set to %ld: %s\n", (long)tv.tv_sec, settimeofday(&tv, NULL) == 0 ? "ok" : strerror(errno));
+		}
+	}
+
+	/*
+	 * and the package manager's prefix, when the image was built with one (components/tweaks/tools/mk-jb.sh): /jb of
+	 * the system image in RAM, or, with the Darwin volume on the flash as the root, /private/preboot/jb
+	 * -- the boot volume, where a rootless jailbreak on an iPhone keeps its Procursus too
+	 * (/var/jb leads into /private/preboot there)
+	 */
+	jb = stat("/jb", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? "/jb" :
+	    stat("/private/preboot/jb", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? "/private/preboot/jb" : NULL;
+	if (ok && jb != NULL && var_on_hfs && lstat("/private/var/jb", &st) == 0 &&
+	    (st.st_mode & S_IFMT) == S_IFLNK) {
+		static const char old_prefix[] = "/private/preboot/jb-rw/procursus";
+		char target[sizeof(old_prefix)];
+		ssize_t length = readlink("/private/var/jb", target, sizeof(target));
+
+		/* Older images put the prefix on preboot ramfs even when /var was HFS+. */
+		if (length == sizeof(old_prefix) - 1 && memcmp(target, old_prefix, (size_t)length) == 0 &&
+		    unlink("/private/var/jb") != 0) {
+			printf("  /var/jb: could not remove stale preboot link: %s\n", strerror(errno));
+		}
+	}
+	if (ok && jb != NULL && lstat("/private/var/jb", &st) != 0 && errno == 2) {
+		const char *to = "/private/var/jb";
+		int dirs = 0, entries = 0, grafted;
+
+		/* Keep the preboot alias on RAM boots. With HFS+ keep the prefix on /var across reboots.
+		 * The iPadOS image exposes Sileo itself from /Applications on either boot path. */
+		if (!var_on_hfs && stat("/private/preboot/jb-rw", &st) == 0) {
+			if (mount("ramfs", "/private/preboot/jb-rw", 0, NULL) == 0 &&
+			    symlink("/private/preboot/jb-rw/procursus", "/private/var/jb") == 0) {
+				to = "/private/preboot/jb-rw/procursus";
+			} else {
+				printf("  the prefix on /private/preboot/jb-rw: %s\n", strerror(errno));
+			}
+		}
+		grafted = graft_tree(jb, to, 1, &dirs, &entries);
+
+		/*
+		 * All of it belongs to root, as it does on a phone, but for the user's corner of it: an
+		 * application of the prefix runs as mobile and keeps its data there (Sileo's database).
+		 */
+		static const char *const mobiles[] = { "/private/var/jb/var/mobile", "/private/var/jb/var/mobile/Library",
+			                               "/private/var/jb/var/mobile/Library/Caches",
+			                               "/private/var/jb/var/mobile/Library/Preferences",
+			                               "/private/var/jb/var/mobile/Documents",
+			                               /*
+			                                * Sileo keeps the indexes of its repositories apart from
+			                                * apt's own (it runs apt with -oDir::State::lists=
+			                                * sileolists/), and it is mobile who writes them.
+			                                */
+			                               "/private/var/jb/var/lib/apt/sileolists",
+			                               "/private/var/jb/var/lib/apt/sileolists/partial" };
+
+		for (unsigned i = 0; i < sizeof(mobiles) / sizeof(mobiles[0]); i++) {
+			mkdir(mobiles[i], 0755);
+			grafted = chown(mobiles[i], 501, 501) == 0 && grafted;
+		}
+		grafted = own_tree("/private/var/jb/var/mobile", 501) && grafted;
+		printf("  /var/jb from %s, in %s: %d directories, %d files and links\n", jb, to, dirs, entries);
+		check(grafted, "graft the package manager's prefix onto the data volume");
+	}
+}
+
+/* Procursus uses its own user database. Prepare it before Sileo or apt can start. */
+static void
+prepare_jb(void)
+{
+	struct stat st;
+	char script[256], config[256];
+	char *envp[] = { "PATH=/var/jb/usr/sbin:/var/jb/usr/bin:/usr/bin:/bin", "HOME=/var/root", NULL };
+	int status = 0;
+	pid_t pid;
+
+	if (stat("/var/jb/usr/sbin/pwd_mkdb", &st) != 0) {
+		return;
+	}
+	strcpy(script, in_image("/etc/jb-apt-setup.sh"));
+	strcpy(config, in_image("/etc/jb-apt.conf"));
+	pid = fork();
+	if (pid == 0) {
+		char *apt[] = { "/var/jb/bin/sh", script, config, NULL };
+		char *db[] = { "/var/jb/usr/sbin/pwd_mkdb", "-p", "/var/jb/etc/master.passwd", NULL };
+		char **argv = stat(script, &st) == 0 ? apt : db;
+
+		execve(argv[0], argv, envp);
+		printf("  %s: %s\n", argv[0], strerror(errno));
+		_exit(127);
+	}
+	int ready = pid > 0 && wait4(pid, &status, 0, NULL) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	check(ready, "prepare Procursus accounts and APT directories");
+}
+
+/*
+ * What the last boot left in /private/var, back out of the phone's flash (var_store=1): the
+ * memory filesystem is empty at every boot, so everything Darwin writes -- the home screen's layout,
+ * the applications' own data, the snapshots and the baked wallpaper -- would otherwise be new
+ * again every time. init/var_store.c keeps a copy in the partition darwin, past the Darwin
+ * volume and the cryptexes, and puts it back here, over the skeleton: a name the skeleton has and
+ * the store has too comes out as the store has it. A store that is not there or does not check
+ * out leaves what the skeleton made, and the boot goes on either way -- so a bad store cannot
+ * keep the phone from starting.
+ */
+static void
+restore_var(void)
+{
+	if (hfs_var_requested())
+		return;
+	const char *wanted = boot_arg("var_store");
+	char *argv[3];
+	int status = 0;
+	pid_t pid;
+
+	if (wanted != NULL && strcmp(wanted, "new") == 0) {
+		/* var_store=new: begun anew, the store not read -- what another system left in it (iOS 16.5's data
+		 * volume under iOS 27 has its data migrator run instead of SpringBoard) -- and saved at the end as with 1 */
+		printf("\n-- the data volume: a new one (var_store=new), the store not read --\n");
+		return;
+	}
+	if (wanted == NULL || strcmp(wanted, "1") != 0) {
+		return;
+	}
+	printf("\n-- the data volume of the last boot --\n");
+	argv[0] = (char *)in_image("/bin/var_store");
+	argv[1] = (char *)"load";
+	argv[2] = NULL;
+	pid = fork();
+	if (pid == 0) {
+		execve(argv[0], argv, environ);
+		printf("  %s: %s\n", argv[0], strerror(errno));
+		_exit(127);
+	}
+	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid || !WIFEXITED(status)) {
+		printf("  var_store did not run\n");
+	}
+}
+
+static int
+count_entries(const char *path)
+{
+	static char buf[4096];
+	off_t position = 0;
+	ssize_t n;
+	int count = 0, fd = open(path, O_RDONLY | O_DIRECTORY, 0);
+
+	if (fd < 0) {
+		return -1;
+	}
+	while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+		for (ssize_t at = 0; at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+			const char *name = ((struct dirent *)(buf + at))->d_name;
+
+			count += strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
+		}
+	}
+	close(fd);
+	return n < 0 ? -1 : count;
+}
+
+static void
+test_writable(void)
+{
+	static unsigned char buf[65536];
+	const unsigned long total = 100000;
+	struct sockaddr_un sun = { .sun_len = sizeof(sun), .sun_family = AF_UNIX, .sun_path = "/tmp/t/socket" };
+	struct stat st;
+	char text[64];
+	unsigned char *map;
+	unsigned long done;
+	int fd, fd2, good, s;
+	ssize_t n;
+
+	if (mkdir("/tmp/t", 0755) != 0) {
+		return;         /* no writable filesystem in this configuration */
+	}
+	printf("\n-- writing files --\n");
+
+	fd = open("/tmp/t/file", O_RDWR | O_CREAT | O_EXCL, 0644);
+	good = fd >= 0;
+	for (done = 0; good && done < total; done += (unsigned long)n) {
+		unsigned long piece = total - done < 7777 ? total - done : 7777;
+
+		for (unsigned long i = 0; i < piece; i++) {
+			buf[i] = pattern(done + i);
+		}
+		n = write(fd, buf, piece);
+		good = n == (ssize_t)piece;
+	}
+	good = good && fstat(fd, &st) == 0 && st.st_size == (off_t)total && lseek(fd, 0, SEEK_SET) == 0;
+	for (done = 0; good && done < total; done += (unsigned long)n) {
+		n = read(fd, buf, sizeof(buf));
+		good = n > 0;
+		for (ssize_t i = 0; good && i < n; i++) {
+			good = buf[i] == pattern(done + (unsigned long)i);
+		}
+	}
+	check(good && done == total, "create a file, write 100 KB, read it back");
+
+	good = pwrite(fd, "0123456789", 10, 50000) == 10 && pread(fd, text, 12, 49999) == 12 &&
+	    (unsigned char)text[0] == pattern(49999) && memcmp(text + 1, "0123456789", 10) == 0 &&
+	    (unsigned char)text[11] == pattern(50010);
+	check(good, "overwrite in the middle");
+
+	fd2 = open("/tmp/t/file", O_WRONLY | O_APPEND, 0);
+	good = fd2 >= 0 && write(fd2, "tail!", 5) == 5 && fstat(fd, &st) == 0 && st.st_size == (off_t)total + 5 &&
+	    pread(fd, text, 5, (off_t)total) == 5 && memcmp(text, "tail!", 5) == 0;
+	close(fd2);
+	check(good, "append");
+
+	good = ftruncate(fd, 1000) == 0 && fstat(fd, &st) == 0 && st.st_size == 1000 && ftruncate(fd, 40000) == 0 &&
+	    pread(fd, buf, 2000, 0) == 2000;
+	for (int i = 0; good && i < 2000; i++) {
+		good = buf[i] == (i < 1000 ? pattern((unsigned long)i) : 0);
+	}
+	good = good && pread(fd, buf, 100, 30000) == 100 && buf[0] == 0 && buf[99] == 0 && pread(fd, buf, 10, 40000) == 0;
+	check(good, "truncate, then extend: the new part reads as zeros");
+
+	good = rename("/tmp/t/file", "/tmp/t/renamed") == 0 && stat("/tmp/t/file", &st) != 0 && errno == 2 &&
+	    stat("/tmp/t/renamed", &st) == 0 && st.st_size == 40000;
+	check(good, "rename");
+
+	good = link("/tmp/t/renamed", "/tmp/t/hard") == 0 && fstat(fd, &st) == 0 && st.st_nlink == 2 &&
+	    unlink("/tmp/t/renamed") == 0 && fstat(fd, &st) == 0 && st.st_nlink == 1;
+	check(good, "hard link, remove the first name");
+
+	good = unlink("/tmp/t/hard") == 0 && stat("/tmp/t/hard", &st) != 0 && fstat(fd, &st) == 0 && st.st_nlink == 0 &&
+	    pread(fd, buf, 100, 0) == 100 && buf[5] == pattern(5) && pwrite(fd, "x", 1, 0) == 1;
+	close(fd);
+	check(good, "a removed file stays usable while it is open");
+
+	n = symlink("some/where else", "/tmp/t/symlink") == 0 ? readlink("/tmp/t/symlink", text, sizeof(text) - 1) : -1;
+	text[n > 0 ? n : 0] = 0;
+	check(n == 15 && strcmp(text, "some/where else") == 0 && lstat("/tmp/t/symlink", &st) == 0 &&
+	    (st.st_mode & S_IFMT) == S_IFLNK, "symbolic link");
+
+	good = mkdir("/tmp/t/a", 0700) == 0 && mkdir("/tmp/t/a/b", 0700) == 0 && rmdir("/tmp/t/a") != 0 && errno == 66 &&
+	    rename("/tmp/t/a", "/tmp/t/c") == 0 && stat("/tmp/t/c/b", &st) == 0 && stat("/tmp/t/c/b/..", &st) == 0 &&
+	    rename("/tmp/t/c", "/tmp/t/c/b/inside") != 0 && rmdir("/tmp/t/c/b") == 0 && rmdir("/tmp/t/c") == 0 &&
+	    stat("/tmp/t/c", &st) != 0;
+	check(good, "directories: nest, refuse to remove a full one, rename, remove");
+
+	fd = open("/tmp/t/mapped", O_RDWR | O_CREAT, 0600);
+	map = fd >= 0 && ftruncate(fd, 65536) == 0 ? mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+	good = map != MAP_FAILED;
+	if (good) {
+		memset(map + 1000, 'M', 100);
+		good = pread(fd, buf, 102, 999) == 102 && buf[0] == 0 && buf[1] == 'M' && buf[100] == 'M' && buf[101] == 0;
+	}
+	check(good, "shared mapping: what is stored through memory is seen by read()");
+	good = good && pwrite(fd, "WWWW", 4, 40000) == 4 && map[40000] == 'W' && map[40003] == 'W' && map[1000] == 'M';
+	check(good, "and what write() stores is seen through the mapping");
+	if (map != MAP_FAILED) {
+		munmap(map, 65536);
+	}
+	close(fd);
+
+	s = socket(AF_UNIX, SOCK_STREAM, 0);
+	good = s >= 0 && bind(s, &sun, sizeof(sun)) == 0 && stat(sun.sun_path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFSOCK;
+	close(s);
+	check(good, "bind a local socket to a name");
+
+	good = mkdir("/tmp/t/many", 0755) == 0;
+	for (int i = 0; good && i < 300; i++) {
+		char name[32] = "/tmp/t/many/f000";
+
+		name[13] = (char)('0' + i / 100), name[14] = (char)('0' + i / 10 % 10), name[15] = (char)('0' + i % 10);
+		fd = open(name, O_WRONLY | O_CREAT, 0644);
+		good = fd >= 0 && write(fd, name, 16) == 16;
+		close(fd);
+	}
+	good = good && count_entries("/tmp/t/many") == 300;
+	for (int i = 0; good && i < 300; i++) {
+		char name[32] = "/tmp/t/many/f000";
+
+		name[13] = (char)('0' + i / 100), name[14] = (char)('0' + i / 10 % 10), name[15] = (char)('0' + i % 10);
+		good = unlink(name) == 0;
+	}
+	check(good && count_entries("/tmp/t/many") == 0 && rmdir("/tmp/t/many") == 0, "300 files in one directory: create, list, remove");
+
+	list_tree("/tmp/t", 1);
+}
+
+/* Run one line of /etc/rc: words separated by blanks, no quoting; a last word "&" = do not wait. */
+static void
+run_command(char *line)
+{
+	char *argv[64];
+	/* /var/jb/... first: a package manager's own programs call one another by name (dpkg, dpkg-query) */
+	char *envp[] = { "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/bin:/sbin:/usr/bin:/usr/sbin",
+		         "HOME=/var/mobile", "TERM=dumb", NULL };
+	const char *append_to = NULL;
+	int argc = 0, status = 0, background = 0;
+	struct stat st;
+	pid_t pid;
+
+	for (char *p = line; *p && argc < 63;) {
+		while (*p == ' ' || *p == '\t') {
+			*p++ = 0;
+		}
+		if (!*p) {
+			break;
+		}
+		argv[argc++] = p;
+		while (*p && *p != ' ' && *p != '\t') {
+			p++;
+		}
+	}
+	argv[argc] = NULL;
+	if (argc == 0) {
+		return;
+	}
+
+	printf("\n$");
+	for (int i = 0; i < argc; i++) {
+		printf(" %s", argv[i]);
+	}
+	printf("\n");
+	if (argc > 1 && strcmp(argv[argc - 1], "&") == 0) {
+		background = 1;
+		argv[--argc] = NULL;
+	}
+	/* "... >> FILE": its output added to FILE (a list keeps results there and shows them at its end) */
+	if (argc > 2 && strcmp(argv[argc - 2], ">>") == 0) {
+		append_to = argv[argc - 1];
+		argc -= 2;
+		argv[argc] = NULL;
+	}
+
+	/* "sleep seconds": nothing for that long, without starting a program (a list's pause during a boot) */
+	if (strcmp(argv[0], "sleep") == 0 && argc > 1) {
+		int seconds = 0;
+
+		for (const char *d = argv[1]; *d >= '0' && *d <= '9'; d++) {
+			seconds = seconds * 10 + (*d - '0');
+		}
+		for (int left = seconds * 5; left > 0; left--) {
+			usleep(200000);
+		}
+		return;
+	}
+
+	/* "exec program args": become that program, keeping process number 1 */
+	if (strcmp(argv[0], "exec") == 0 && argc > 1) {
+		/*
+		 * With etc/quiet in our image (build.sh QUIET=1), what this program says on its
+		 * standard error is dropped. It is meant for launchd, which says a few thousand lines
+		 * about its own business in a couple of minutes and pushes everything else out of the
+		 * kernel's log; the daemons it starts keep their own standard error on the console
+		 * (mkjobs.py sets it), and so does everything the job runner runs.
+		 */
+		if (stat(in_image("/etc/quiet"), &st) == 0) {
+			int null = open("/dev/null", O_WRONLY, 0);
+
+			if (null >= 0) {
+				dup2(null, 2);
+				close(null);
+			}
+		}
+		if (flash_root_mode && strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
+			argv[1] = "/sbin/launchd";      /* the root is Darwin's own volume: its launchd is that */
+		}
+		execve(argv[1], argv + 1, envp);
+		printf("%s: %s\n", argv[1], strerror(errno));
+		return;
+	}
+
+	pid = fork();
+	if (pid == 0) {
+		if (append_to != NULL) {
+			int fd = open(append_to, O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+			if (fd >= 0) {
+				dup2(fd, 1);
+				dup2(fd, 2);
+				close(fd);
+			}
+		}
+		execve(argv[0], argv, envp);
+		printf("%s: %s\n", argv[0], strerror(errno));
+		_exit(127);
+	}
+	if (background && pid > 0) {
+		return;
+	}
+	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid) {
+		printf("[could not run: %s]\n", strerror(errno));
+	} else if (!WIFEXITED(status)) {
+		printf("[killed by signal %d]\n", WTERMSIG(status));
+	} else if (WEXITSTATUS(status) != 0) {
+		printf("[exit status %d]\n", WEXITSTATUS(status));
+	}
+}
+
+static void
+run_rc(const char *path)
+{
+	/*
+	 * 64 KB and not 8 KB: a generated job list is one line per case, and
+	 * components/metal/tools/air/intrincheck.py --emit writes 226 of them, 21 KB. At 8 KB this read the
+	 * first 94 lines and the rest was not there -- no error, no short line, simply jobs
+	 * that did not run, which looks exactly like a test that found nothing.
+	 */
+	static char script[65536];
+
+	if (read_whole(path, script, sizeof(script)) < 0) {
+		return;
+	}
+
+	printf("\n=== %s ===\n", path);
+	for (char *line = script; *line;) {
+		char *end = strchr(line, '\n');
+
+		if (end) {
+			*end = 0;
+		}
+		if (*line != '#') {
+			run_command(line);
+		}
+		if (!end) {
+			break;
+		}
+		line = end + 1;
+	}
+}
+
+static void
+test_devices(void)
+{
+	unsigned char buf[16];
+	unsigned sum = 0;
+	int fd, good;
+
+	printf("\n-- devices --\n");
+	check(list_tree("/dev", 0) > 3, "devfs is mounted on /dev");
+
+	fd = open("/dev/zero", O_RDONLY, 0);
+	memset(buf, 0xff, sizeof(buf));
+	good = fd >= 0 && read(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf);
+	for (unsigned i = 0; i < sizeof(buf); i++) {
+		sum += buf[i];
+	}
+	close(fd);
+	check(good && sum == 0, "/dev/zero");
+
+	fd = open("/dev/null", O_WRONLY, 0);
+	check(fd >= 0 && write(fd, "x", 1) == 1, "/dev/null");
+	close(fd);
+
+	fd = open("/dev/random", O_RDONLY, 0);
+	memset(buf, 0, sizeof(buf));
+	good = fd >= 0 && read(fd, buf, sizeof(buf)) == (ssize_t)sizeof(buf);
+	close(fd);
+	printf("  /dev/random:");
+	for (unsigned i = 0; i < sizeof(buf); i++) {
+		printf(" %02x", buf[i]);
+		sum += buf[i];
+	}
+	printf("\n");
+	check(good && sum != 0, "/dev/random");
+}
+
+static void
+test_time(void)
+{
+	struct timeval before = { 0 }, after = { 0 };
+	long elapsed;
+
+	printf("\n-- time --\n");
+	gettimeofday(&before, NULL);
+	usleep(200000);
+	gettimeofday(&after, NULL);
+	elapsed = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_usec - before.tv_usec) / 1000;
+	printf("  slept 200 ms, the clock advanced %ld ms\n", elapsed);
+	check(elapsed >= 190 && elapsed < 1000, "sleep and wall clock agree");
+}
+
+/*
+ * etc/inject.conf is one line, "LIBRARY NAME NAME ...": the kernel starts the programs with
+ * these file names with the library inserted (sysctl kern.exec_inject, see libhakios).
+ */
+static void
+configure_inject(void)
+{
+	/*
+	 * 4 KB and not 512 bytes: the file was already 267 bytes with three insertions in it,
+	 * half the buffer, and what overflowing it does is the worst of the three places this
+	 * pattern was in. The tail is not dropped -- it is handed to kern.exec_inject as half a
+	 * program name, which then matches nothing, so the insertion simply never happens and
+	 * nothing says why.
+	 */
+	char conf[4096];
+	long n = (long)read_whole(in_image("/etc/inject.conf"), conf, sizeof(conf));
+
+	if (n < 0) {
+		return;
+	}
+	while (n > 0 && (conf[n - 1] == '\n' || conf[n - 1] == ' ')) {
+		n--;
+	}
+	if (n <= 0) {
+		return;
+	}
+	conf[n] = 0;
+	/* one "LIBRARY NAME..." per line in the file; the kernel wants them separated by ";" */
+	for (long i = 0; i < n; i++) {
+		if (conf[i] == '\n') {
+			conf[i] = ';';
+		}
+	}
+	if (sysctlbyname("kern.exec_inject", NULL, NULL, conf, (size_t)n + 1) == 0) {
+		printf("init: library insertion: %s\n", conf);
+	} else {
+		printf("init: kern.exec_inject: error %d\n", errno);
+	}
+}
+
+/*
+ * The kernel is configured for a very small machine (the size class "xsmall" of
+ * config/MASTER.arm64.bcm2837) and so stops at 1024 vnodes, whatever the memory. A Darwin system
+ * with an application open needs more: the table fills ("vnode: table is full"), opens wait and
+ * idle daemons are killed to free vnodes. Give it what the kernel's own rule gives a bigger
+ * configuration -- one for every 64 KB of memory, and 1024 -- up to MAX_VNODES.
+ */
+#define MAX_VNODES      32768
+
+static void
+configure_vnodes(void)
+{
+	unsigned long long memsize = 0;
+	size_t len = sizeof(memsize);
+	int vnodes;
+
+	if (sysctlbyname("hw.memsize", &memsize, &len, NULL, 0) != 0) {
+		return;
+	}
+	vnodes = memsize / 65536 + 1024 > MAX_VNODES ? MAX_VNODES : (int)(memsize / 65536) + 1024;
+	if (sysctlbyname("kern.maxvnodes", NULL, NULL, &vnodes, sizeof(vnodes)) == 0) {
+		printf("init: up to %d vnodes\n", vnodes);
+	} else {
+		printf("init: kern.maxvnodes: error %d\n", errno);
+	}
+}
+
+int
+main(int argc, char **argv, char **envp)
+{
+	int fd = open("/dev/console", O_RDWR, 0);
+
+	dup2(fd, 0);
+	dup2(fd, 1);
+	dup2(fd, 2);
+	if (fd > 2) {
+		close(fd);
+	}
+
+	(void)envp;
+	if (argc > 0 && strncmp(argv[0], "/hakios/", sizeof("/hakios/") - 1) == 0) {
+		base = "/hakios";
+	}
+	/* Not process 1: a command runner, "init FILE" (this is how a launchd job runs a list of commands). */
+	if (getpid() != 1) {
+		if (argc > 1) {
+			run_rc(argv[1]);
+		}
+		return 0;
+	}
+
+	printf("\n=== init: process %d, started as %s ===\n", getpid(), argc > 0 ? argv[0] : "?");
+	{
+		const char *dev = boot_arg("root_apfs");
+
+		if (dev != NULL) {
+			flash_root(dev);
+		}
+	}
+
+	show_system();
+	mount_writable();
+	restore_var();
+	prepare_jb();
+	prepare_local_documents();
+	configure_file_indexer();
+	configure_glass();
+	test_files();
+	test_writable();
+	test_memory();
+	test_processes();
+	test_dynamic();
+	test_devices();
+	test_time();
+
+	printf("\n=== %d checks, %d failed ===\n", checks, failures);
+	/* daemons that do not run as root get the console as their standard error too */
+	chmod("/dev/console", 0666);
+	configure_inject();
+	configure_vnodes();
+	run_rc(in_image("/etc/rc"));
+	printf("\n=== init: done ===\n");
+	reboot(RB_HALT);
+	return failures != 0;
+}

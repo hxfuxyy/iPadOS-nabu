@@ -1,0 +1,34 @@
+name: Build Android installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - tools/android/hakios-installer/**
+      - .github/workflows/build-apk.yml
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;36.0.0"
+      - name: Build and verify APK
+        run: bash tools/android/hakios-installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-installer
+          path: tools/android/hakios-installer/out/hakios-installer.apk
+          if-no-files-found: error

@@ -1,0 +1,463 @@
+/*
+ * Find the tweaks named by adjacent TweakInject/Substrate plists. The tweak
+ * supplies its own ElleKit dependency when it links to libsubstrate/libhooker.
+ * The iPadOS 27 injection rules select SpringBoard and eligible app bundles.
+ */
+#include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/utils.h>
+#include <objc/runtime.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/*
+ * Both places a package may put a tweak: the one ElleKit uses now, and the one Cydia Substrate used,
+ * which is a symbolic link to it on a phone -- but a package unpacked on this machine can leave it a
+ * real directory, and some packages still write there. Looking in both costs nothing.
+ */
+static const char *const tweak_dirs[] = {
+	"/var/jb/usr/lib/TweakInject",
+	"/var/jb/Library/MobileSubstrate/DynamicLibraries",
+};
+static const char springboard_path[] = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+
+static void
+say(const char *format, ...)
+{
+	char line[512];
+	va_list args;
+	int n, fd;
+
+	va_start(args, format);
+	n = vsnprintf(line, sizeof(line), format, args);
+	va_end(args);
+	if (n <= 0) {
+		return;
+	}
+	fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (fd >= 0) {
+		(void)write(fd, line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
+		close(fd);
+	}
+}
+
+/* A stock or installed app, with the executable directly inside its bundle. */
+static bool
+eligible_path(const char *path)
+{
+	static const char *const stock_roots[] = {
+		"/Applications/", "/private/var/staged_system_apps/", "/var/staged_system_apps/",
+	};
+	static const char *const installed_roots[] = {
+		"/private/var/containers/Bundle/Application/", "/var/containers/Bundle/Application/",
+	};
+	const char *app = NULL;
+
+	if (strcmp(path, springboard_path) == 0) {
+		return true;
+	}
+	for (unsigned i = 0; i < sizeof(stock_roots) / sizeof(stock_roots[0]); i++) {
+		size_t len = strlen(stock_roots[i]);
+		if (strncmp(path, stock_roots[i], len) == 0) {
+			app = path + len;
+			break;
+		}
+	}
+	for (unsigned i = 0; app == NULL && i < sizeof(installed_roots) / sizeof(installed_roots[0]); i++) {
+		size_t len = strlen(installed_roots[i]);
+		if (strncmp(path, installed_roots[i], len) == 0) {
+			const char *container = strchr(path + len, '/');
+			if (container != NULL && container - (path + len) == 36) {
+				app = container + 1;
+			}
+		}
+	}
+	const char *slash = app != NULL ? strchr(app, '/') : NULL;
+	return slash != NULL && slash - app > 4 && strncmp(slash - 4, ".app", 4) == 0 &&
+	    slash[1] != '\0' && strchr(slash + 1, '/') == NULL;
+}
+
+static bool
+eligible_bundle(CFBundleRef bundle, const char *name)
+{
+	CFDictionaryRef info = bundle != NULL ? CFBundleGetInfoDictionary(bundle) : NULL;
+	if (info == NULL) {
+		return false;
+	}
+	CFTypeRef executable = CFDictionaryGetValue(info, CFSTR("CFBundleExecutable"));
+	CFTypeRef type = CFDictionaryGetValue(info, CFSTR("CFBundlePackageType"));
+	CFTypeRef tags = CFDictionaryGetValue(info, CFSTR("SBAppTags"));
+	CFTypeRef background = CFDictionaryGetValue(info, CFSTR("LSBackgroundOnly"));
+	CFTypeRef agent = CFDictionaryGetValue(info, CFSTR("LSUIElement"));
+	char main_name[PATH_MAX];
+
+	return executable != NULL && CFGetTypeID(executable) == CFStringGetTypeID() &&
+	    CFStringGetCString(executable, main_name, sizeof(main_name), kCFStringEncodingUTF8) &&
+	    strcmp(name, main_name) == 0 && type != NULL && CFEqual(type, CFSTR("APPL")) &&
+	    (tags == NULL || (CFGetTypeID(tags) == CFArrayGetTypeID() &&
+	    !CFArrayContainsValue(tags, CFRangeMake(0, CFArrayGetCount(tags)), CFSTR("hidden")))) &&
+	    (background == NULL || CFEqual(background, kCFBooleanFalse)) &&
+	    (agent == NULL || CFEqual(agent, kCFBooleanFalse)) &&
+	    !CFDictionaryContainsKey(info, CFSTR("NSExtension")) &&
+	    !CFDictionaryContainsKey(info, CFSTR("XPCService"));
+}
+
+static bool
+bundle_matches(CFArrayRef array, CFBundleRef bundle)
+{
+	CFStringRef identifier = bundle != NULL ? CFBundleGetIdentifier(bundle) : NULL;
+	return identifier != NULL && CFArrayContainsValue(array, CFRangeMake(0, CFArrayGetCount(array)), identifier);
+}
+
+/* Does this array of strings hold `want`? */
+static bool
+array_has(CFArrayRef array, const char *want)
+{
+	CFIndex count = array != NULL ? CFArrayGetCount(array) : 0;
+
+	for (CFIndex i = 0; i < count; i++) {
+		CFStringRef string = CFArrayGetValueAtIndex(array, i);
+		char text[256];
+
+		if (CFGetTypeID(string) == CFStringGetTypeID() &&
+		    CFStringGetCString(string, text, sizeof(text), kCFStringEncodingUTF8) && strcmp(text, want) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+array_has_class(CFArrayRef array)
+{
+	CFIndex count = array != NULL ? CFArrayGetCount(array) : 0;
+
+	for (CFIndex i = 0; i < count; i++) {
+		CFStringRef string = CFArrayGetValueAtIndex(array, i);
+		char text[256];
+
+		if (CFGetTypeID(string) == CFStringGetTypeID() &&
+		    CFStringGetCString(string, text, sizeof(text), kCFStringEncodingUTF8) && objc_getClass(text) != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+array_has_bundle(CFArrayRef array, CFBundleRef main_bundle)
+{
+	if (bundle_matches(array, main_bundle)) {
+		return true;
+	}
+	for (CFIndex i = 0, count = CFArrayGetCount(array); i < count; i++) {
+		CFTypeRef identifier = CFArrayGetValueAtIndex(array, i);
+		if (CFGetTypeID(identifier) == CFStringGetTypeID()) {
+			CFBundleRef bundle = CFBundleGetBundleWithIdentifier(identifier);
+			if (bundle != NULL && CFBundleIsExecutableLoaded(bundle)) {
+				return true;
+			}
+		}
+	}
+	for (uint32_t i = 0, count = _dyld_image_count(); i < count; i++) {
+		const char *path = _dyld_get_image_name(i);
+		const char *framework = path != NULL ? strstr(path, ".framework/") : NULL;
+		if (framework == NULL) {
+			continue;
+		}
+		CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
+		    (CFIndex)(framework - path + sizeof(".framework") - 1), true);
+		CFBundleRef bundle = url != NULL ? CFBundleCreate(NULL, url) : NULL;
+		bool match = bundle_matches(array, bundle);
+
+		if (bundle != NULL) {
+			CFRelease(bundle);
+		}
+		if (url != NULL) {
+			CFRelease(url);
+		}
+		if (match) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Evaluate the optional lower bound and exclusive upper bound before any target match. */
+static bool
+version_matches(CFArrayRef bounds)
+{
+	CFIndex count = CFArrayGetCount(bounds);
+	double values[2];
+
+	if (count < 1 || count > 2) {
+		return false;
+	}
+	for (CFIndex i = 0; i < count; i++) {
+		CFTypeRef n = CFArrayGetValueAtIndex(bounds, i);
+		if (CFGetTypeID(n) != CFNumberGetTypeID() || !CFNumberGetValue(n, kCFNumberDoubleType, &values[i])) {
+			return false;
+		}
+	}
+	return kCFCoreFoundationVersionNumber >= values[0] &&
+	    (count == 1 || kCFCoreFoundationVersionNumber < values[1]);
+}
+
+/* Whether the list at `path` names this program. */
+static bool
+wanted_here(const char *path, const char *name, CFBundleRef bundle)
+{
+	CFTypeRef plist, filter, mode;
+	bool any, wanted = false;
+	struct stat st;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		return false;
+	}
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size >= 65536) {
+		close(fd);
+		return false;
+	}
+	CFMutableDataRef contents = CFDataCreateMutable(NULL, (CFIndex)st.st_size);
+	if (contents == NULL) {
+		close(fd);
+		return false;
+	}
+	CFDataSetLength(contents, (CFIndex)st.st_size);
+	UInt8 *buffer = CFDataGetMutableBytePtr(contents);
+	size_t total = 0;
+
+	while (total < (size_t)st.st_size) {
+		ssize_t n = read(fd, buffer + total, (size_t)st.st_size - total);
+		if (n < 0 && errno == EINTR) {
+			continue;
+		}
+		if (n <= 0) {
+			break;
+		}
+		total += (size_t)n;
+	}
+	close(fd);
+	if (total != (size_t)st.st_size) {
+		CFRelease(contents);
+		return false;
+	}
+	plist = CFPropertyListCreateWithData(NULL, contents, kCFPropertyListImmutable, NULL, NULL);
+	CFRelease(contents);
+	if (plist == NULL || CFGetTypeID(plist) != CFDictionaryGetTypeID()) {
+		if (plist != NULL) {
+			CFRelease(plist);
+		}
+		say("hakios: tweaks: %s is not a property list\n", path);
+		return false;
+	}
+	filter = CFDictionaryGetValue(plist, CFSTR("Filter"));
+	if (filter == NULL || CFGetTypeID(filter) != CFDictionaryGetTypeID()) {
+		goto done;
+	}
+	CFArrayRef targets[] = {
+		CFDictionaryGetValue(filter, CFSTR("Bundles")),
+		CFDictionaryGetValue(filter, CFSTR("Executables")),
+		CFDictionaryGetValue(filter, CFSTR("Classes")),
+		CFDictionaryGetValue(filter, CFSTR("CoreFoundationVersion")),
+	};
+	for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+		if (targets[i] != NULL && CFGetTypeID(targets[i]) != CFArrayGetTypeID()) {
+			goto done;
+		}
+		if (i < 3 && targets[i] != NULL) {
+			CFIndex count = CFArrayGetCount(targets[i]);
+			if (count == 0) {
+				goto done;
+			}
+			for (CFIndex j = 0; j < count; j++) {
+				if (CFGetTypeID(CFArrayGetValueAtIndex(targets[i], j)) != CFStringGetTypeID()) {
+					goto done;
+				}
+			}
+		}
+	}
+	if (targets[3] != NULL && !version_matches(targets[3])) {
+		goto done;
+	}
+	mode = CFDictionaryGetValue(filter, CFSTR("Mode"));
+	any = mode != NULL && CFEqual(mode, CFSTR("Any"));
+	if (mode != NULL && !any && !CFEqual(mode, CFSTR("All"))) {
+		goto done;
+	}
+	bool executable_hit = targets[1] != NULL && array_has(targets[1], name);
+	if (any && executable_hit) {
+		wanted = true;
+		goto done;
+	}
+	if (!any && targets[1] != NULL && !executable_hit) {
+		goto done;
+	}
+	bool bundle_hit = targets[0] != NULL && array_has_bundle(targets[0], bundle);
+
+	if (!executable_hit && !bundle_hit) {
+		goto done;
+	}
+	wanted = any || ((targets[0] == NULL || bundle_hit) &&
+	    (targets[2] == NULL || array_has_class(targets[2])));
+done:
+	CFRelease(plist);
+	return wanted;
+}
+
+/* Use the slice dyld would load, and let XNU validate and register its signature. */
+static bool
+signed_slice(int fd)
+{
+	__block bool signed_code = false;
+
+	if (__builtin_available(iOS 16.0, macOS 13.0, *)) {
+		int status = macho_best_slice_in_fd(fd, ^(const struct mach_header *slice, uint64_t offset, size_t size) {
+			if (size < sizeof(struct mach_header_64) || slice->magic != MH_MAGIC_64 ||
+			    slice->filetype != MH_DYLIB || slice->sizeofcmds > size - sizeof(struct mach_header_64)) {
+				return;
+			}
+			const uint8_t *command = (const uint8_t *)slice + sizeof(struct mach_header_64);
+			size_t remaining = slice->sizeofcmds;
+
+			for (uint32_t i = 0; i < slice->ncmds && remaining >= sizeof(struct load_command); i++) {
+				struct load_command header;
+				memcpy(&header, command, sizeof(header));
+				if (header.cmdsize < sizeof(header) || header.cmdsize > remaining) {
+					return;
+				}
+				if (header.cmd == LC_CODE_SIGNATURE && header.cmdsize == sizeof(struct linkedit_data_command)) {
+					struct linkedit_data_command signature;
+					memcpy(&signature, command, sizeof(signature));
+					if (signature.datasize != 0 && signature.dataoff <= size &&
+					    signature.datasize <= size - signature.dataoff) {
+						fsignatures_t attachment = {
+							.fs_file_start = (off_t)offset,
+							.fs_blob_start = (void *)(uintptr_t)signature.dataoff,
+							.fs_blob_size = signature.datasize,
+						};
+						signed_code = fcntl(fd, F_ADDFILESIGS_RETURN, &attachment) == 0 &&
+						    attachment.fs_file_start >= (off_t)signature.dataoff;
+					}
+					return;
+				}
+				command += header.cmdsize;
+				remaining -= header.cmdsize;
+			}
+		});
+		return status == 0 && signed_code;
+	}
+	return false;
+}
+
+static void *
+open_tweak(const char *path)
+{
+	struct stat st, current;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		say("hakios: tweaks: skipping %s: %s\n", path, strerror(errno));
+		return NULL;
+	}
+	void *handle = NULL;
+	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && signed_slice(fd) &&
+	    stat(path, &current) == 0 && st.st_dev == current.st_dev && st.st_ino == current.st_ino) {
+		handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+		if (handle == NULL) {
+			const char *reason = dlerror();
+			say("hakios: tweaks: skipping %s: %s\n", path, reason != NULL ? reason : "dlopen failed");
+		}
+	} else {
+		say("hakios: tweaks: skipping %s: no usable signed dylib\n", path);
+	}
+	close(fd);
+	return handle;
+}
+
+static void
+load_the_tweaks(const char *path)
+{
+	struct stat first;
+	bool have_first = stat(tweak_dirs[0], &first) == 0;
+	struct stat legacy;
+	bool have_legacy = stat(tweak_dirs[1], &legacy) == 0;
+	int opened = 0, tried = 0;
+
+	if (!have_first && !have_legacy) {
+		return;
+	}
+	const char *name = strrchr(path, '/') + 1;
+	CFBundleRef bundle = CFBundleGetMainBundle();
+	if (strcmp(path, springboard_path) != 0 && !eligible_bundle(bundle, name)) {
+		return;
+	}
+	for (unsigned d = 0; d < sizeof(tweak_dirs) / sizeof(tweak_dirs[0]); d++) {
+		const char *where = tweak_dirs[d];
+		struct dirent *entry;
+		DIR *dir;
+
+		/* the second is usually a link to the first: then it is the same directory, done already */
+		if (d > 0 && have_first && have_legacy &&
+		    first.st_dev == legacy.st_dev && first.st_ino == legacy.st_ino) {
+			continue;
+		}
+		dir = opendir(where);
+		if (dir == NULL) {
+			continue;                       /* no prefix, or no tweaks in it */
+		}
+		while ((entry = readdir(dir)) != NULL) {
+			char plist[1024], dylib[1024];
+			size_t length = strlen(entry->d_name);
+
+			if (length < 7 || strcmp(entry->d_name + length - 6, ".plist") != 0) {
+				continue;
+			}
+			snprintf(plist, sizeof(plist), "%s/%s", where, entry->d_name);
+			snprintf(dylib, sizeof(dylib), "%s/%.*s.dylib", where, (int)(length - 6), entry->d_name);
+			if (!wanted_here(plist, name, bundle)) {
+				continue;
+			}
+			tried++;
+			if (open_tweak(dylib) != NULL) {
+				opened++;
+				say("hakios: tweaks: %s\n", dylib);
+			}
+		}
+		closedir(dir);
+	}
+	if (tried > 0) {
+		say("hakios: tweaks: %s: %d of %d opened\n", name, opened, tried);
+	}
+}
+
+static void
+load_after_startup(void *unused)
+{
+	(void)unused;
+	char path[PATH_MAX];
+	uint32_t size = sizeof(path);
+	struct stat st;
+
+	if (_NSGetExecutablePath(path, &size) != 0 || !eligible_path(path) ||
+	    stat(path, &st) != 0 || (st.st_mode & (S_ISUID | S_ISGID)) != 0) {
+		return;
+	}
+	load_the_tweaks(path);
+}
+
+static void __attribute__((constructor))
+hakios_tweaks_init(void)
+{
+	dispatch_async_f(dispatch_get_main_queue(), NULL, load_after_startup);
+}
