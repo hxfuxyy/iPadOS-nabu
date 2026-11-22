@@ -1,3 +1,0 @@
-Arch=AARCH64
-BuildDir=/tmp/claude-1000/nabufresh/Build/nabuPkg/RELEASE_CLANGPDB
-PlatformGuid=C613F7A8-7FF8-42A8-92F7-FF34EA2B9866

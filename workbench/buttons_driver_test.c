@@ -1,0 +1,697 @@
+/*
+ * The buttons' driver itself (drivers/board/buttons.c), run as a host program: the
+ * kernel's interfaces are workbench/fakekernel, the registers a model of the SoC's PMIC arbiter (version 5,
+ * as Linux's spmi-pmic-arb.c has it) with the two peripherals the keys are on behind it. Where the
+ * arbiter is and which peripherals the keys are on is the board's data, so the model is built from
+ * the same board the driver reads: a wrong address or a wrong peripheral in the driver is a read of
+ * nothing here.
+ *
+ *   buttons_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ */
+#include <time.h>
+#include <unistd.h>
+
+#include "fakekernel.h"
+
+extern char log_text[];
+
+/* ---- the hardware's model: the arbiter (spmi_model.h) and the two peripherals the keys are on ---- */
+
+#include "spmi_model.h"
+
+#define PON_KPDPWR      0x80
+#define PON_RESIN       0x40
+
+static struct spmi_peripheral pon_model, pin_model, other_model;
+static vm_offset_t hall_cfg_address;
+static uint32_t hall_cfg, hall_io;
+
+uint32_t hakios_test_rd(vm_offset_t address)
+{
+	if (hall_cfg_address && address == hall_cfg_address) return hall_cfg;
+	if (hall_cfg_address && address == hall_cfg_address + 4) return hall_io;
+	return spmi_model_rd(address);
+}
+void hakios_test_wr(vm_offset_t address, uint32_t value) { spmi_model_wr(address, value); }
+
+vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
+
+/* the driver's includes are the kernel's: the fake kernel answers for them, the input queue is below.
+ * (The kernel's uint64_t is an unsigned long long, which is what the driver prints it as; the host's is
+ * not everywhere, and what is tested here is not the spelling of a format.) */
+#pragma GCC diagnostic ignored "-Wformat"
+#define KERNEL 1
+#define HAKIOS_MMIO_TEST 1
+#include "board/board.c"
+#include "board/buttons.c"
+
+/* ---- what the driver reports: the records it posts to the input queue --------------------------- */
+
+static struct { uint32_t type, button; } posted[64];
+static unsigned posted_n;
+static pthread_mutex_t posted_lock = PTHREAD_MUTEX_INITIALIZER;
+static int rotation_requests;
+
+int
+hakios_orientation_advance(void)
+{
+	return __atomic_add_fetch(&rotation_requests, 1, __ATOMIC_RELAXED) % 4;
+}
+
+void
+hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x __unused, uint32_t y __unused)
+{
+	pthread_mutex_lock(&posted_lock);
+	if (posted_n < 64) {
+		posted[posted_n].type = type;
+		posted[posted_n].button = finger;
+		posted_n++;
+	}
+	pthread_mutex_unlock(&posted_lock);
+}
+
+static unsigned
+posts(void)
+{
+	unsigned n;
+
+	pthread_mutex_lock(&posted_lock);
+	n = posted_n;
+	pthread_mutex_unlock(&posted_lock);
+	return n;
+}
+
+static int failures;
+/* (to stderr: this driver also prints every line of its log, which main() sends nowhere) */
+#define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
+#define WAIT_FOR(cond, ms) do { for (int waited = 0; !(cond) && waited < (ms); waited += 5) usleep(5000); } while (0)
+
+/* ---- a phone: the arbiter and the keys where its board says, in the state the firmware leaves ----- */
+
+static void
+set_pon(uint8_t status)
+{
+	spmi_set(&pon_model, 0x10, status);
+}
+
+static void
+set_volume_up(bool held)
+{
+	spmi_set(&pin_model, 0x10, held ? 0 : 1);       /* the key pulls the pin low */
+}
+
+static void
+phone(const char *name)
+{
+	const struct hakios_board *b;
+
+	board = name;
+	b = hakios_board();
+	if (b == NULL) {
+		return;
+	}
+	spmi.core = b->spmi.core;
+	spmi.cnfg = b->spmi.cnfg;
+	spmi.channels = b->spmi.channels;
+	spmi.ee = b->spmi.ee;
+	spmi.observer = b->spmi.observer + 0x10000 * spmi.ee;
+	pon_model.id = b->buttons.pon;
+	pin_model.id = b->buttons.volume_up;
+	other_model.id = 0x3c0;                 /* somebody else's peripheral, in the table between the two */
+	/* channels 3, 7 and 9; the pin also has a channel of another system's, as real tables do */
+	spmi_channel(3, &pon_model, spmi.ee);
+	spmi_channel(5, &pin_model, 3);
+	spmi_channel(7, &other_model, spmi.ee);
+	spmi_channel(9, &pin_model, spmi.ee);
+	pon_model.reg[0x04] = 0x01;             /* a power-on block, the half for the operating system */
+	pon_model.reg[0x05] = 0x09;
+	pin_model.reg[0x04] = 0x10;             /* a GPIO of the low voltage kind */
+	pin_model.reg[0x05] = 0x10;
+	pin_model.reg[0x40] = 0x00;             /* an input */
+	pin_model.reg[0x42] = 0x00;             /* pulled up */
+	pin_model.reg[0x46] = 0x80;             /* switched on */
+	set_pon(0);
+	set_volume_up(false);
+}
+
+static void
+press_and_release(void (*press)(void), void (*release)(void), uint32_t button, const char *name)
+{
+	unsigned before = posts();
+
+	press();
+	WAIT_FOR(posts() == before + 1, 2000);
+	CHECK(posts() == before + 1 && posted[before].type == HAKIOS_BUTTON_DOWN && posted[before].button == button,
+	    "%s pressed: %u records, the last of type %u for button %u", name, posts() - before, posted[before].type,
+	    posted[before].button);
+	release();
+	WAIT_FOR(posts() == before + 2, 2000);
+	CHECK(posts() == before + 2 && posted[before + 1].type == HAKIOS_BUTTON_UP && posted[before + 1].button == button,
+	    "%s released", name);
+}
+
+static void power_down(void) { set_pon(PON_KPDPWR); }
+static void volume_down_down(void) { set_pon(PON_RESIN); }
+static void pon_up(void) { set_pon(0); }
+static void volume_up_down(void) { set_volume_up(true); }
+static void volume_up_up(void) { set_volume_up(false); }
+
+static void
+no_write(void)
+{
+	CHECK(spmi.writes == 0 && spmi.denied == 0, "the driver wrote to a PMIC (%u writes, %u refused)", spmi.writes, spmi.denied);
+	CHECK(spmi.elsewhere == 0, "the driver read or wrote where nothing of the arbiter is (%u)", spmi.elsewhere);
+}
+
+/* ---- scenarios ---------------------------------------------------------------------------------- */
+
+/* the three keys, each pressed and released, read where the board says they are */
+static void
+three_keys(void)
+{
+	phone("phone-cmd");
+	set_pon(0x03); /* gen2 status bits are unrelated inputs on gen3 */
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	CHECK(logged("step 5: watching power volume-up volume-down"), "the driver watches all three: %s", log_text);
+	CHECK(logged("channel 3 is the PMK8350's power-on block"), "the power-on block's channel, by the board's name for it");
+	CHECK(logged("channel 5 is GPIO6 of the PM8350 (0x18d00); written by system 3"), "the pin's channel of another system");
+	CHECK(logged("channel 9 is GPIO6 of the PM8350 (0x18d00); written by system 0"), "... and the one that is this system's");
+	CHECK(logged("read the type of GPIO6 of the PM8350 through channel 9"), "which is the one read through");
+	usleep(100 * 1000);
+	CHECK(posts() == 0, "nothing is reported while nothing is pressed (%u)", posts());
+	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
+	press_and_release(volume_down_down, pon_up, HAKIOS_BUTTON_VOLUME_DOWN, "volume down");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	CHECK(spmi.past_the_table == 0, "no channel looked at past the %u the arbiter has (%u)", SPMI_CHANNELS, spmi.past_the_table);
+	no_write();
+}
+
+/* PM8150 gen2 primary: the actual nabu board data, with independently specified status bits. */
+static void gen2_power_down(void) { set_pon(0x01); }
+static void gen2_volume_down_down(void) { set_pon(0x02); }
+
+static void
+nabu_gen2(bool held_at_start)
+{
+	phone("nabu");
+	CHECK(pon_model.id == 0x008 && pin_model.id == 0x0c5, "nabu: PON and GPIO6 on slave 0");
+	pon_model.reg[0x05] = 0x04;
+	set_pon(held_at_start ? 0x03 : 0xc0); /* gen3 bits must not be interpreted as keys */
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	CHECK(logged("channel 3 is the PM8150's power-on block"), "PM8150 found: %s", log_text);
+	CHECK(logged("step 5: watching power volume-up volume-down"), "all three watched: %s", log_text);
+	CHECK(logged(held_at_start ? "status 0x3 (power HELD, volume down HELD)" :
+	    "status 0xc0 (power released, volume down released)"), "initial status decoded with gen2 bits: %s", log_text);
+	usleep(100 * 1000);
+	CHECK(posts() == 0, "initial state produces no events");
+	pon_up();
+	if (held_at_start) {
+		WAIT_FOR(logged("power is released now") && logged("volume down is released now"), 2000);
+		CHECK(logged("power is released now") && logged("volume down is released now"), "both believed after release");
+	}
+	usleep(100 * 1000);
+	CHECK(posts() == 0, "initial release produces no events");
+	press_and_release(gen2_power_down, pon_up, HAKIOS_BUTTON_LOCK, "gen2 power");
+	press_and_release(gen2_volume_down_down, pon_up, HAKIOS_BUTTON_VOLUME_DOWN, "gen2 volume down");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "PM8150 GPIO6 volume up");
+	no_write();
+}
+
+static void nabu_keys(void) { nabu_gen2(false); }
+static void nabu_held_at_start(void) { nabu_gen2(true); }
+
+/* Secondary/PBS/unknown blocks and a non-PON type must never acquire key masks. */
+static void
+unsupported_pon(uint8_t type, uint8_t subtype)
+{
+	phone("phone-cmd");
+	pon_model.reg[0x04] = type;
+	pon_model.reg[0x05] = subtype;
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching volume-up,"), 3000);
+	CHECK(logged("which is not what this driver knows"), "unsupported identity diagnosed: %s", log_text);
+	CHECK(logged("step 5: watching volume-up,"), "only GPIO watched: %s", log_text);
+	set_pon(0xff);
+	usleep(100 * 1000);
+	CHECK(posts() == 0, "unsupported PON produces no events");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	no_write();
+}
+
+static void pon_gen2_secondary(void) { unsupported_pon(0x01, 0x05); }
+static void pon_gen3_pbs(void) { unsupported_pon(0x01, 0x08); }
+static void pon_unknown_subtype(void) { unsupported_pon(0x01, 0x06); }
+static void pon_unknown_type(void) { unsupported_pon(0x02, 0x04); }
+
+/* the pin's only channel is another system's: reading takes no channel of one's own, so it is read
+ * through that one (and nothing is written through it) */
+static void
+only_another_systems_channel(void)
+{
+	phone("phone-cmd");
+	spmi.map[9] = 0;
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	CHECK(logged("step 5: watching power volume-up volume-down"), "all three watched: %s", log_text);
+	CHECK(logged("read the type of GPIO6 of the PM8350 through channel 5"), "the pin read through the other system's channel");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	CHECK(spmi.denied == 0, "nothing tried through a channel that is not this system's (%u)", spmi.denied);
+	no_write();
+}
+
+/* another phone: the arbiter elsewhere, this system its third, the keys on other peripherals. All of it
+ * is the board's and its SoC's data, so the same driver reads the same three keys. */
+static void
+another_wiring(void)
+{
+	phone("phone-keys");
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	CHECK(logged("map the PMIC arbiter (0x4440000, 0x440a000, 0x6600000)"), "the arbiter where the SoC file has it: %s", log_text);
+	CHECK(logged("channel 3 is the PMX200's power-on block (0x20800); written by system 2"), "its power-on block");
+	CHECK(logged("channel 9 is GPIO9 of the PMX200 (0x2c800); written by system 2"), "its pin, through this system's channel");
+	CHECK(logged("registers 0xc840 to 0xc847, 0xc810"), "the registers said are the peripheral's own");
+	CHECK(logged("step 5: watching power volume-up volume-down"), "all three are watched");
+	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
+	press_and_release(volume_down_down, pon_up, HAKIOS_BUTTON_VOLUME_DOWN, "volume down");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	no_write();
+}
+
+/* on with the touch screen when nothing is said of the buttons, off when buttons=0 says so */
+static void
+with_the_touch_screen(void)
+{
+	phone("phone-cmd");
+	boot_args = "touchscreen=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("step 5: watching"), "the keys come with the touch screen");
+}
+
+/* touchscreen=0 and no buttons=: no keys either */
+static void
+not_with_the_touch_screen_off(void)
+{
+	phone("phone-cmd");
+	boot_args = "touchscreen=0";
+	hakios_buttons_init();
+	usleep(200 * 1000);
+	CHECK(spmi.transfers == 0 && log_text[0] == 0, "not a read, not a word: %s", log_text);
+}
+
+/* power and volume down held when it first looks (the power-on block's status says both): neither believed */
+static void
+two_held_at_start(void)
+{
+	phone("phone-cmd");
+	set_pon(PON_KPDPWR | PON_RESIN);
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("a key reads as held before anything was watched: power volume-down"), "said: %s", log_text);
+	usleep(200 * 1000);
+	CHECK(posts() == 0, "neither taken for a press (%u records)", posts());
+}
+
+/* power alone held: said as well */
+static void
+power_held_at_start(void)
+{
+	phone("phone-cmd");
+	set_pon(PON_KPDPWR);
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("a key reads as held before anything was watched: power."), "said: %s", log_text);
+}
+
+static void
+off_when_told(void)
+{
+	phone("phone-cmd");
+	boot_args = "touchscreen=1 buttons=0";
+	hakios_buttons_init();
+	usleep(200 * 1000);
+	CHECK(spmi.transfers == 0 && log_text[0] == 0, "buttons=0: not a read, not a word (%u transfers)", spmi.transfers);
+}
+
+/* a key that is held when the driver first looks is not believed until it has been seen released */
+static void
+held_at_start(void)
+{
+	phone("phone-cmd");
+	set_volume_up(true);
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("a key reads as held before anything was watched: volume-up"), "said in the log");
+	usleep(200 * 1000);
+	CHECK(posts() == 0, "a pin that reads low from the start is not a key held down (%u records)", posts());
+	set_volume_up(false);
+	WAIT_FOR(logged("volume up is released now"), 2000);
+	CHECK(logged("volume up is released now: believed from here on"), "believed once released");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	no_write();
+}
+
+/*
+ * What the power-on block says at each of the driver's looks, one after another: for what a key that
+ * bounces, or a read that comes out wrong once, must not be taken for.
+ */
+static const uint8_t *plan;
+static unsigned plan_length, plan_at;
+
+static void
+pon_looked_at(struct spmi_peripheral *p, uint8_t reg)
+{
+	if (reg == 0x10 && plan_at < plan_length) {
+		p->reg[0x10] = plan[plan_at++];
+	}
+}
+
+static unsigned
+said_times(const char *text)
+{
+	unsigned count = 0;
+
+	for (const char *at = log_text; (at = strstr(at, text)) != NULL; at += strlen(text)) {
+		count++;
+	}
+	return count;
+}
+
+/* a key is believed when two looks in a row agree: one look that differs is nothing, pressed or released */
+static void
+one_look_is_not_a_press(void)
+{
+	static const uint8_t looks[] = {
+		0, PON_KPDPWR, 0, 0,                    /* pressed at one look only: nothing */
+		PON_KPDPWR, PON_KPDPWR,                 /* at two: pressed */
+		0, PON_KPDPWR, PON_KPDPWR,              /* released at one look only while held: still held */
+		0, 0,                                   /* at two: released */
+		PON_RESIN, 0, PON_RESIN, 0, 0,          /* the other key of the block, never twice in a row: nothing */
+	};
+
+	phone("phone-cmd");
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	usleep(100 * 1000);
+	CHECK(posts() == 0, "nothing before (%u)", posts());
+	plan = looks;
+	plan_length = sizeof(looks);
+	pon_model.looked_at = pon_looked_at;
+	WAIT_FOR(plan_at == sizeof(looks), 3000);
+	usleep(100 * 1000);
+	CHECK(plan_at == sizeof(looks), "every look of the plan was taken: %u", plan_at);
+	CHECK(posts() == 2 && posted[0].type == HAKIOS_BUTTON_DOWN && posted[0].button == HAKIOS_BUTTON_LOCK &&
+	    posted[1].type == HAKIOS_BUTTON_UP && posted[1].button == HAKIOS_BUTTON_LOCK, "one press and one release of power, and nothing else: %u records",
+	    posts());
+	no_write();
+}
+
+/* what the driver says of a run: how many presses of each key, in the summary it gives early on */
+static void
+presses_are_counted(void)
+{
+	phone("phone-cmd");
+	fake_delay_divisor = 2;                 /* the summary comes once, after 10 s of looks: five seconds here, for the
+	                                         * three presses to be made before it on a busy machine as well (two
+	                                         * seconds were too few with other tests running beside it) */
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
+	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
+	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
+	WAIT_FOR(logged("buttons: so far"), 30000);       /* (as many looks as 10 s hold: long on a busy machine) */
+	CHECK(logged("buttons: so far 2 presses of power, 1 of volume up, 0 of volume down; now none held"), "the summary: %s", log_text);
+	no_write();
+}
+
+/* a PMIC that stops answering while its keys are watched: said a few times, not at every look; then the driver gives up */
+static void
+bus_stops_answering(void)
+{
+	unsigned transfers;
+
+	phone("phone-cmd");
+	fake_delay_divisor = 40;
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+	pon_model.silent = true;
+	pin_model.silent = true;
+	WAIT_FOR(logged("giving up"), 20000);
+	CHECK(logged("more than half of") && logged("reads have failed: giving up"), "said: gives up");
+	CHECK(said_times("buttons: reading ") == 8, "the failing reads are said 8 times, not %u", said_times("buttons: reading "));
+	CHECK(posts() == 0, "a read that fails is no key (%u records)", posts());
+	transfers = spmi.transfers;
+	usleep(200 * 1000);
+	CHECK(spmi.transfers == transfers, "and the bus is left alone after that (%u more transfers)", spmi.transfers - transfers);
+	no_write();
+}
+
+/* a peripheral that is not of the kind the driver knows is left alone; the other keys work */
+static void
+another_part_at_the_pin(void)
+{
+	phone("phone-cmd");
+	pin_model.reg[0x04] = 0x21;                 /* not a GPIO */
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-down,"), 3000);
+	CHECK(logged("which is not what this driver knows"), "said in the log");
+	CHECK(logged("step 5: watching power volume-down,"), "power and volume down are watched, volume up is not");
+	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
+	set_volume_up(true);
+	usleep(200 * 1000);
+	CHECK(posts() == 2, "nothing is believed of a pin that is something else (%u records)", posts());
+	no_write();
+}
+
+/* a pin that is not an enabled input with a pull-up is not made one: that would be a write to the PMIC */
+static void
+pin_not_set_up(void)
+{
+	phone("phone-cmd");
+	pin_model.reg[0x42] = 0x05;                 /* no pull */
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("volume up is left alone"), "said in the log");
+	no_write();
+}
+
+/* an arbiter of another version has other registers: nothing is read through it */
+static void
+another_arbiter(void)
+{
+	phone("phone-cmd");
+	spmi.version = 0x70000000;
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("no buttons"), 3000);
+	CHECK(logged("this driver knows version 5 of the arbiter only"), "said in the log: %s", log_text);
+	usleep(100 * 1000);
+	CHECK(spmi.transfers == 0, "not one transfer on the bus (%u)", spmi.transfers);
+	no_write();
+}
+
+/* nobody at the power-on block's address: its keys are left out, the read is said to have failed */
+static void
+nobody_there(void)
+{
+	phone("phone-cmd");
+	pon_model.silent = true;
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching volume-up,"), 3000);
+	CHECK(logged("the transfer failed"), "said in the log");
+	CHECK(logged("step 5: watching volume-up,"), "volume up alone is watched");
+	no_write();
+}
+
+/* only the first steps: the arbiter is looked at, nothing is read from a PMIC */
+static void
+first_steps_only(void)
+{
+	phone("phone-cmd");
+	boot_args = "buttons=1 buttons_steps=2";
+	hakios_buttons_init();
+	WAIT_FOR(logged("stopping here (buttons_steps=2)"), 3000);
+	CHECK(logged("stopping here (buttons_steps=2)"), "stops where told");
+	CHECK(logged("buttons: step 2:") && !logged("buttons: step 3:"), "after step 2, not before it or after 3: %s", log_text);
+	CHECK(spmi.transfers == 0, "no transfer on the bus yet (%u)", spmi.transfers);
+}
+
+/* buttons_steps=3 and 4: step 3 made, not 4; step 4 made, not 5 */
+static void
+stops_after(unsigned n)
+{
+	char args[64], made[32], not_made[32];
+
+	phone("phone-cmd");
+	snprintf(args, sizeof(args), "buttons=1 buttons_steps=%u", n);
+	snprintf(made, sizeof(made), "buttons: step %u:", n);
+	snprintf(not_made, sizeof(not_made), "buttons: step %u:", n + 1);
+	boot_args = args;
+	hakios_buttons_init();
+	WAIT_FOR(logged("stopping here"), 3000);
+	CHECK(logged(made) && !logged(not_made), "after step %u: %s", n, log_text);
+}
+
+static void three_steps(void) { stops_after(3); }
+static void four_steps(void) { stops_after(4); }
+
+/* the emulator's board lists no keys: the driver says which line is missing and touches nothing */
+static void
+board_without_keys(void)
+{
+	phone("qemu-virt");
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	usleep(100 * 1000);
+	CHECK(logged("lists no \"buttons-pmic\""), "said in the log: %s", log_text);
+	CHECK(spmi.transfers == 0 && spmi.elsewhere == 0 && spmi.writes == 0, "nothing read or written");
+}
+
+static void
+unknown_board(void)
+{
+	board = "a-phone-nobody-described";
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	usleep(100 * 1000);
+	CHECK(logged("lists no \"buttons-pmic\""), "said in the log: %s", log_text);
+	CHECK(spmi.elsewhere == 0 && spmi.writes == 0, "nothing read or written");
+}
+
+static void
+rotate_volume_chord(void)
+{
+	phone("nabu");
+	pon_model.reg[0x05] = 0x04;
+	boot_args = "buttons=1 rotate=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching"), 3000);
+	CHECK(logged("hold both volume buttons"), "chord enabled on nabu");
+
+	set_volume_up(true);
+	WAIT_FOR(posts() == 1, 1000);
+	set_pon(PON_GEN2_RESIN);
+	WAIT_FOR(posts() == 2, 1000);
+	CHECK(!logged("requested orientation"), "early samples do not rotate");
+	WAIT_FOR(logged("requested orientation 1"), 2000);
+	CHECK(logged("requested orientation 1"), "holding both keys rotates");
+	CHECK(posts() == 2 && posted[0].button == HAKIOS_BUTTON_VOLUME_UP &&
+	    posted[1].button == HAKIOS_BUTTON_VOLUME_DOWN, "ordinary volume events still pass");
+
+	set_volume_up(false);
+	WAIT_FOR(posts() == 3, 1000);
+	set_volume_up(true);
+	usleep((ROTATE_HOLD_MS + 150) * 1000);
+	CHECK(posts() == 4 && said_times("requested orientation") == 1, "one released key does not rearm");
+
+	set_volume_up(false);
+	set_pon(0);
+	WAIT_FOR(posts() == 6, 1000);
+	set_volume_up(true);
+	set_pon(PON_GEN2_RESIN);
+	WAIT_FOR(logged("requested orientation 2"), 2000);
+	CHECK(said_times("requested orientation") == 2, "releasing both keys rearms the chord");
+}
+
+static void
+hall_edges(void)
+{
+	phone("nabu");
+	hall_tlmm = hakios_board()->pins.tlmm;
+	hall_cfg_address = GPIO_CFG(HALL_GPIO);
+	hall_io = 1;
+	hall_poll();
+	hall_poll();
+	CHECK(posts() == 0, "baseline is silent");
+	hall_io = 0;
+	hall_poll();
+	hall_io = 1;
+	hall_poll();
+	CHECK(posts() == 0, "bounce is ignored");
+	hall_io = 0;
+	hall_poll();
+	hall_poll();
+	hall_poll();
+	CHECK(posts() == 1 && posted[0].type == HAKIOS_COVER_STATE && posted[0].button == 1, "one close");
+	hall_io = 1;
+	hall_poll();
+	hall_poll();
+	CHECK(posts() == 2 && posted[1].type == HAKIOS_COVER_STATE && posted[1].button == 0, "one open");
+}
+
+static void
+hall_gate(void)
+{
+	phone("nabu");
+	boot_args = "sleep_key=1";
+	hakios_hall_init();
+	CHECK(hall_tlmm == 0, "default off");
+	boot_args = "hall=1";
+	hakios_hall_init();
+	CHECK(hall_tlmm == 0, "sleep_key required");
+	const struct hakios_board *b = hakios_board();
+	hall_cfg_address = b->pins.tlmm + b->pins.offsets[9];
+	hall_cfg = CFG_FUNCTION(1);
+	boot_args = "sleep_key=1 hall=1";
+	hakios_hall_init();
+	CHECK(logged("is not a GPIO input") && posts() == 0 && spmi.writes == 0, "leave mux alone");
+}
+
+int
+main(int argc, char **argv)
+{
+	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "nabu_keys", nabu_keys }, { "nabu_held_at_start", nabu_held_at_start },
+		{ "pon_gen2_secondary", pon_gen2_secondary }, { "pon_gen3_pbs", pon_gen3_pbs },
+		{ "pon_unknown_subtype", pon_unknown_subtype }, { "pon_unknown_type", pon_unknown_type },
+		{ "three_keys", three_keys }, { "only_another_systems_channel", only_another_systems_channel }, { "another_wiring", another_wiring }, { "with_the_touch_screen", with_the_touch_screen }, { "off_when_told", off_when_told },
+		{ "not_with_the_touch_screen_off", not_with_the_touch_screen_off }, { "two_held_at_start", two_held_at_start },
+		{ "power_held_at_start", power_held_at_start },
+		{ "held_at_start", held_at_start }, { "one_look_is_not_a_press", one_look_is_not_a_press },
+		{ "presses_are_counted", presses_are_counted }, { "bus_stops_answering", bus_stops_answering }, { "another_part_at_the_pin", another_part_at_the_pin },
+		{ "pin_not_set_up", pin_not_set_up }, { "another_arbiter", another_arbiter }, { "nobody_there", nobody_there },
+		{ "first_steps_only", first_steps_only }, { "three_steps", three_steps }, { "four_steps", four_steps },
+		{ "board_without_keys", board_without_keys },
+		{ "unknown_board", unknown_board },
+		{ "rotate_volume_chord", rotate_volume_chord },
+		{ "hall_edges", hall_edges }, { "hall_gate", hall_gate },
+	};
+
+	if (argc < 2) {
+		for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+			printf("%s\n", scenarios[i].name);
+		}
+		return 0;
+	}
+	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
+		if (strcmp(argv[1], scenarios[i].name) == 0) {
+			/* the driver's own printing of its log is not the test's result (the log is kept: logged()) */
+			if (freopen("/dev/null", "w", stdout) == NULL) {
+				return 2;
+			}
+			scenarios[i].run();
+			fprintf(stderr, "%-20s %s\n", argv[1], failures ? "FAILED" : "ok");
+			return failures ? 1 : 0;
+		}
+	}
+	fprintf(stderr, "no scenario %s\n", argv[1]);
+	return 2;
+}

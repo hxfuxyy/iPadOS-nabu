@@ -1,0 +1,23 @@
+#!/bin/bash
+# Host checks for the Nabu loader, boot image, WLAN and board drivers.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+for test in mkboot_test hakios_img_test identity_test darwin_tools_test bootargs_test wcn3990_services_test; do
+    python3 "workbench/$test.py"
+done
+workbench/apfs_image_test.sh
+workbench/qmi/run.sh
+
+scratch=$(mktemp -d)
+trap 'rm -r "$scratch"' EXIT
+cc_bin=${CC:-clang}
+flags=(-std=c11 -Wall -Wextra -Werror -O2)
+"$cc_bin" "${flags[@]}" workbench/slpi_test.c drivers/board/sensors_see.c -o "$scratch/slpi"
+"$scratch/slpi"
+for test in usbhost_pm8150b_test venus_hfi_test; do
+    "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
+    "$scratch/$test"
+done
+
+arch/arm64/boot/build.sh

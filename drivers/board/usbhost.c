@@ -1,0 +1,210 @@
+/* nabu Type-C and PD diagnostics while firmware owns the USB port. */
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
+#include <sys/board/input.h>
+#include <sys/systm.h>
+
+#include "board.h"
+#include "kernel.h"
+#include "log.h"
+#include "pd_pm8150b.h"
+#include "typec_pm8150b.h"
+
+static uint32_t
+rd(vm_offset_t address)
+{
+	return *(volatile uint32_t *)address;
+}
+
+static void
+wr(vm_offset_t address, uint32_t value)
+{
+	*(volatile uint32_t *)address = value;
+}
+
+#include "spmi.h"
+
+#define PM8150B_DCDC          0x211u
+#define PM8150B_TYPEC         0x215u
+#define PM8150B_PDPHY         0x217u
+#define DCDC_OTG_COMMAND      0x40
+#define DCDC_OTG_ENABLE       (1u << 0)
+#define USB_POLL_MS           100u
+
+static struct hakios_spmi arb;
+static vm_offset_t typec_observer, dcdc_observer, pd_observer;
+static bool monitor_host, monitor_pd;
+
+void hakios_usbhost_init(void);
+
+static vm_offset_t
+find_observer(uint32_t peripheral)
+{
+	for (uint32_t n = 0; n < arb.channels; n++) {
+		if (SPMI_ID_OF(hakios_spmi_channel_map(&arb, n)) == peripheral) {
+			return hakios_spmi_observer(&arb, n);
+		}
+	}
+	return 0;
+}
+
+static bool
+read_registers(vm_offset_t observer, uint8_t reg, uint8_t *bytes, uint32_t count)
+{
+	if (observer == 0) {
+		return false;
+	}
+	hakios_spmi_lock();
+	const char *problem = hakios_spmi_read(observer, reg, bytes, count);
+	hakios_spmi_unlock();
+	return problem == NULL;
+}
+
+static bool
+read_pd(void *context, uint8_t reg, uint8_t *bytes, uint32_t count)
+{
+	return read_registers(*(vm_offset_t *)context, reg, bytes, count);
+}
+
+static const char *
+attachment_name(enum typec_attachment attachment)
+{
+	switch (attachment) {
+	case TYPEC_DETACHED:       return "detached";
+	case TYPEC_UNSTABLE:       return "CC debounce in progress";
+	case TYPEC_FAULT:          return "Type-C fault";
+	case TYPEC_PARTNER_SOURCE: return "source partner, tablet is sink";
+	case TYPEC_PARTNER_SINK:   return "Rd sink partner, OTG candidate";
+	case TYPEC_ACCESSORY:      return "accessory or unknown termination";
+	}
+	return "unknown";
+}
+
+static void
+report_pd(const struct pd_frame *frame)
+{
+	uint16_t header = pd_header(frame);
+	if (header & 0x8000u) {
+		return; /* Extended messages are outside these diagnostics. */
+	}
+	if (pd_source_caps(header)) {
+		for (unsigned i = 0; i < pd_object_count(header); i++) {
+			unsigned mv, ma;
+			if (pd_fixed_supply(frame, i, &mv, &ma)) {
+				hakios_say("usbpd: source offer PDO %u: %u mV, %u mA\n", i + 1, mv, ma);
+			}
+		}
+	} else if ((header & 0xf100u) == 0x0100u) {
+		unsigned type = header & 0x1fu;
+		if (type == 3 || type == 6) {
+			hakios_say("usbpd: source sent %s; contract voltage and current unavailable\n",
+			    type == 3 ? "Accept" : "PS_RDY");
+		}
+	}
+}
+
+static void
+usb_monitor(void *arg __unused, wait_result_t result __unused)
+{
+	struct pd_frame last_frame = {0};
+	bool typec_failed = false, pd_failed = false;
+	int last_state = -1;
+	uint8_t last_misc = 0, last_sm = 0;
+	int last_boost = -2;
+
+	thread_set_thread_name(current_thread(), "nabu USB port monitor");
+	for (;;) {
+		/* A single arbiter transaction samples both CC status registers and VBUS. */
+		uint8_t status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
+		if (!read_registers(typec_observer, TYPEC_SINK_STATUS, status, sizeof(status))) {
+			if (!typec_failed) {
+				hakios_say("%s: PM8150B Type-C status read failed\n", monitor_host ? "usbhost" : "usbpd");
+			}
+			typec_failed = true;
+			last_state = -1;
+			last_frame.length = 0;
+			goto sleep;
+		}
+		typec_failed = false;
+		uint8_t misc = status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
+		uint8_t sm = status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS] & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
+		enum typec_attachment attachment = typec_attachment(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS]);
+		if (monitor_host) {
+			uint8_t command;
+			int boost = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1) ?
+			    !!(command & DCDC_OTG_ENABLE) : -1;
+			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
+				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost command=%s\n",
+				    attachment_name(attachment), !!(misc & TYPEC_CC2), !!(misc & TYPEC_VBUS_PRESENT),
+				    !!(sm & TYPEC_VSAFE0V), !!(sm & TYPEC_VSAFE5V),
+				    boost < 0 ? "unavailable" : boost ? "on" : "off");
+			}
+			last_state = attachment;
+			last_misc = misc;
+			last_sm = sm;
+			last_boost = boost;
+		}
+		if (monitor_pd && attachment == TYPEC_PARTNER_SOURCE && (misc & TYPEC_VBUS_PRESENT)) {
+			struct pd_frame frame;
+			enum pd_capture capture = pd_peek(read_pd, &pd_observer, &frame);
+			if (capture == PD_READ_ERROR && !pd_failed) {
+				hakios_say("usbpd: PM8150B PD PHY read failed\n");
+			}
+			pd_failed = capture == PD_READ_ERROR;
+			if (capture == PD_FRAME && (frame.length != last_frame.length ||
+			    memcmp(frame.bytes, last_frame.bytes, frame.length) != 0)) {
+				report_pd(&frame);
+				memcpy(last_frame.bytes, frame.bytes, frame.length);
+				last_frame.length = frame.length;
+			}
+		} else {
+			last_frame.length = 0;
+		}
+sleep:
+		delay_for_interval(USB_POLL_MS, NSEC_PER_MSEC);
+	}
+}
+
+void
+hakios_usbhost_init(void)
+{
+	uint32_t host = 0, pd = 0;
+	monitor_host = PE_parse_boot_argn("usbhost", &host, sizeof(host)) && host == 1;
+	monitor_pd = PE_parse_boot_argn("usbpd", &pd, sizeof(pd)) && pd == 1;
+	if (!monitor_host && !monitor_pd) {
+		return;
+	}
+	const char *prefix = monitor_host ? "usbhost" : "usbpd";
+	const struct hakios_board *board = hakios_board();
+	if (board == NULL || strcmp(board->name, "nabu") != 0) {
+		hakios_say("%s: PM8150B monitor requires nabu\n", prefix);
+		return;
+	}
+	if (!hakios_spmi_map(&arb) || !(typec_observer = find_observer(PM8150B_TYPEC))) {
+		hakios_say("%s: PM8150B Type-C channel unavailable\n", prefix);
+		return;
+	}
+	if (monitor_host) {
+		dcdc_observer = find_observer(PM8150B_DCDC);
+		hakios_say("usbhost: monitoring CC and VBUS; DWC3 and boost are firmware-owned\n");
+	}
+	if (monitor_pd) {
+		pd_observer = find_observer(PM8150B_PDPHY);
+		if (pd_observer == 0) {
+			hakios_say("usbpd: PM8150B PD PHY channel unavailable\n");
+			monitor_pd = false;
+		} else {
+			hakios_say("usbpd: monitoring pending RX; 9 V requires authorization from firmware charger policy\n");
+		}
+	}
+	if (monitor_host || monitor_pd) {
+		thread_t thread;
+		if (kernel_thread_start(usb_monitor, NULL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		} else {
+			hakios_say("%s: could not start USB monitor\n", prefix);
+		}
+	}
+}

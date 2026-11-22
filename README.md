@@ -1,65 +1,52 @@
-<h1 align="center">iPadOS-nabu</h1>
+# iPadOS on Xiaomi Pad 5
 
-<p align="center"><strong>Apple's XNU and the iPadOS userland on the Xiaomi Pad 5</strong><br>
-RAM-only boot</p>
-
-<p align="center">No emulator &nbsp;·&nbsp; nothing flashed &nbsp;·&nbsp; one reboot and Android is back</p>
-
----
-
-## What is this
-
-`nabu` is the Xiaomi Pad 5 (Snapdragon 860 / SM8150, Adreno 640). This repository brings iPadOS to it the same
-way [ios-macan](https://github.com/hxfuxyy/ios-macan) runs iOS 16.5 on the OnePlus Ace 6T: our UEFI image
-starts from RAM with `fastboot boot`, loads Apple's XNU kernel and starts the iPadOS userland. A reboot gives
-Android back as it was.
+HakiOS runs iPadOS 27.2 (24B119, iPad12,1) on the Xiaomi Pad 5 (`nabu`, Snapdragon 860). Android stores the iPadOS system image as a Dynamic System Update (DSU). The PC starts the loader and kernel from RAM over fastboot. A normal reboot returns to Android.
 
 ## Quick start
 
-You need a **Xiaomi Pad 5 with an unlocked bootloader** and USB debugging on (or the tablet in fastboot:
-**Volume Down + Power**), and a **Linux PC** with Python 3.8+.
+You need a Pad 5 with an unlocked bootloader, root in Android for the one-time DSU installation, and a Linux PC with `adb` and `fastboot`. Prepare matching `system27-ipad.apfs` and `hakios.img` files using the [build guide](Documentation/building.md).
 
-```sh
-git clone https://github.com/hxfuxyy/iPadOS-nabu.git && cd iPadOS-nabu
-./hackios --get     # the UEFI image from the latest release
-./hackios --boot    # the tablet goes to fastboot, then into the UEFI image from RAM
-```
+1. With the tablet in Android and USB debugging authorized, install the system image once.
 
-- `adb` and `fastboot` are downloaded into `work/` by themselves if they are missing.
-- While the repository is private, `--get` downloads the release with `gh` (sign in once with `gh auth login`).
-- Back to Android: hold the power button until the tablet restarts, or `./hackios --android` from fastboot.
-- To build the UEFI image yourself: `./hackios --build` (clang, lld, llvm, make, python3-venv).
+   ```sh
+   bash darwin/tools/dsu-install.sh system27-ipad.apfs
+   ```
 
-## State
+   Replacing a DSU deletes the previous DSU and can erase its iPadOS data. Keep an existing working DSU when updating only `hakios.img`. Installation needs space for the temporarily copied image, the DSU system image and DSU userdata. The [Android installer](tools/android/hakios-installer/) is also available as source. Its compatibility varies by Android build. If installation returns to Android, check `adb shell su -c 'gsi_tool status'` for an installed image before starting iPadOS.
 
-| Step | Status |
-| :--- | :---: |
-| UEFI firmware for the Pad 5, built from this repository | ✅ |
-| UEFI started on the tablet from RAM, the HackIOS menu on screen | ✅ |
-| The USB loader for XNU | ⏳ next |
-| XNU on SM8150: CPU, interrupts, timers, display | ⏳ |
-| iPadOS userland: SpringBoard on the 2560 × 1600 screen | ⏳ |
-| Touch, GPU, Wi-Fi, battery, sound | ⏳ |
+2. Put the tablet in fastboot with `adb reboot bootloader` if Android is still running. Then start iPadOS.
 
-## If something goes wrong
+   ```sh
+   fastboot boot hakios.img
+   ```
 
-- **"no tablet over USB"**: check the cable and that USB debugging is on; allow the PC on the tablet.
-- **"no permissions"**: `./hackios --udev` once, then plug the tablet in again.
-- **Anything else**: the message says what to do; unexpected errors go to `work/logs/hackios.log`.
+3. To return to Android, run `fastboot -s xnuloader reboot`. The loader lets XNU finish writing the HFS+ data volume before resetting.
 
-## Inside
+## Status on the tablet
 
-| | |
-| :--- | :--- |
-| `hackios` | the one entry point |
-| `uefi/mu` | the complete UEFI firmware source: Project Silicium with the Pad 5 platform (`Platforms/Xiaomi/nabuPkg`), SM8150 (`Silicon/Qualcomm/HanaPkg`), its ACPI tables and binaries, with our overlay applied |
-| `uefi/overlay`, `uefi/apply-overlay.py` | the HackIOS menu and boot logo, and the script that puts them into a fresh Silicium tree |
-| `scripts/` | download and boot |
-| `.github/workflows/` | the release build |
+| Feature | State |
+| --- | --- |
+| Boot and display | Home screen reached. The LCD runs at 120 Hz. Frame rate varies. |
+| Touch, buttons, brightness and sleep/wake | Working. Touch requires the tablet's Novatek firmware when building XNU. |
+| GPU and Metal | Adreno 640 renders Core Animation, including Liquid Glass. |
+| Sensors | Auto-rotation and ambient light readings verified. Gyroscope and compass data remain unverified. |
+| Storage | APFS system image and persistent HFS+ data volume. |
+| Bluetooth | Nearby device discovery verified. |
+| Wi-Fi | Scans and returns after toggling. Joining a network still fails. |
+| USB networking | Internet access through the Linux host is available. See the [Nabu notes](devices/nabu/README.md#usb-networking). |
+| Audio | CoreAudio sends PCM to the ADSP. Speakers are silent, and microphone recording remains unverified. |
+| Sileo and tweaks | Sileo opens. Registration of newly installed apps and tweak injection remain unresolved. |
+| Other peripherals and services | Camera, hardware video decoding, USB host mode and Apple Account/App Store are pending. |
 
-## Credits
+## Source layout
 
-@netusd · @wannqn · @oodze
+| Path | Contents |
+| --- | --- |
+| [devices/nabu](devices/nabu/) | Board configuration, boot defaults and device notes |
+| [arch/arm64/boot](arch/arm64/boot/) | UEFI integration, USB loader and boot image tools |
+| [kernel](kernel/), [drivers](drivers/), [fs](fs/) | XNU assembly, system and device drivers |
+| [darwin](darwin/), [components](components/) | iPadOS image tooling and runtime components |
+| [tools/android/hakios-installer](tools/android/hakios-installer/) | Android DSU installer source |
+| [workbench](workbench/) | Host-side tests |
 
-The UEFI firmware is [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) on Microsoft's Project
-Mu (BSD-2-Clause-Patent). Not affiliated with Apple or Xiaomi.
+This port builds on `xnu-12377.121.6`. The build uses your own iPadOS IPSW and tablet firmware locally. See [licenses and upstream credits](NOTICE.md).

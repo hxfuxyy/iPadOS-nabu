@@ -1,0 +1,498 @@
+{
+  "upstream_url": "https://github.com/apple-oss-distributions/hfs",
+  "upstream_commit": "d1bac2f062e6e9c0dfcce302d9aacb10173d0eea",
+  "upstream_tag": "hfs-715.100.10",
+  "modification_date": "2026-11-18",
+  "license": "APPLE_LICENSE (APSL 2.0; per-file notices retained)",
+  "build_units": [
+    "core/BTree.c",
+    "core/BTreeAllocate.c",
+    "core/BTreeMiscOps.c",
+    "core/BTreeNodeOps.c",
+    "core/BTreeNodeReserve.c",
+    "core/BTreeScanner.c",
+    "core/BTreeTreeOps.c",
+    "core/BTreeWrapper.c",
+    "core/CatalogUtilities.c",
+    "core/FileExtentMapping.c",
+    "core/FileIDsServices.c",
+    "core/MacOSStubs.c",
+    "core/UnicodeWrappers.c",
+    "core/VolumeAllocation.c",
+    "core/hfs_attrlist.c",
+    "core/hfs_btreeio.c",
+    "core/hfs_catalog.c",
+    "core/hfs_chash.c",
+    "core/hfs_cnode.c",
+    "core/hfs_cprotect.c",
+    "core/hfs_endian.c",
+    "core/hfs_extents.c",
+    "core/hfs_fsinfo.c",
+    "core/hfs_hotfiles.c",
+    "core/hfs_journal.c",
+    "core/hfs_link.c",
+    "core/hfs_lookup.c",
+    "core/hfs_notification.c",
+    "core/hfs_quota.c",
+    "core/hfs_readwrite.c",
+    "core/hfs_resize.c",
+    "core/hfs_search.c",
+    "core/hfs_vfsops.c",
+    "core/hfs_vfsutils.c",
+    "core/hfs_vnops.c",
+    "core/hfs_xattr.c",
+    "core/rangelist.c",
+    "port/hfs_builtin.c"
+  ],
+  "excluded_units": {
+    "core/hfs_iokit.cpp": "replaced IOService/AKS startup by port/hfs_builtin.c; no kext lifecycle",
+    "hfs_encodings": "only required header imported; no classic HFS kext"
+  },
+  "local_changes": "README.md describes all source/configuration changes and explicit stubs. Every core C file includes the port configuration first.",
+  "files": [
+    {
+      "path": "APPLE_LICENSE",
+      "upstream_sha256": "addd5652908b2add7ba13bda59afa667580fa5732d41a4b65d2ce33bec6c5cb3",
+      "local_sha256": "addd5652908b2add7ba13bda59afa667580fa5732d41a4b65d2ce33bec6c5cb3",
+      "modified": false
+    },
+    {
+      "path": "core/BTree.c",
+      "upstream_sha256": "5e5218841483cad27b726ddb3236ec338193703317a896bf35fe954bb2557f85",
+      "local_sha256": "f475d3f7f39b3080eae8d765b373dcce1ac25a4eaa3328a7dc4899511ac793b4",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeAllocate.c",
+      "upstream_sha256": "d3b93c18ab2b4288ce7db1bfe06b19062d0a5534c28ea68727f24187b7b5d46f",
+      "local_sha256": "7db9985e1d21674b02d459343d6d39e032670a823dfa301440c94de64a5f5f52",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeMiscOps.c",
+      "upstream_sha256": "b1c05e1fd329ec78d2a969272894808ebf4524690728aaa74a516007078f1114",
+      "local_sha256": "7d67c5ee46f95b319aff262029ab03ca4b352dc38b8da9629f902b0b0fb755cd",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeNodeOps.c",
+      "upstream_sha256": "e6d6fb45246196a812578d04a120d66b514f382417c397aee3ed4de7006b7c76",
+      "local_sha256": "bac159e9203865e4301b205d8601b18a94050f21323ebe91b3d08e7019103b20",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeNodeReserve.c",
+      "upstream_sha256": "a661629c2f3b880a1b11df76b2be5f2a3bc89a771051a1d4a64868f8ffaa7449",
+      "local_sha256": "98ff49ecf8596928a5afac104719b8d3b8458fcf95356c8c3133628fbcd8fe93",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeScanner.c",
+      "upstream_sha256": "53830b590cdee4d5b2573673ceb34dbd9047ffe9a7a888f89438b7fff4dd624d",
+      "local_sha256": "575d78df90ab7ffc74cb7bd167784d03e8ca888b7f6a9355a7742c13656be477",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeScanner.h",
+      "upstream_sha256": "d699b9d97fb8e34ea21877c4c5b211fa3d299113b5e850068dca865b3d9d92f1",
+      "local_sha256": "d699b9d97fb8e34ea21877c4c5b211fa3d299113b5e850068dca865b3d9d92f1",
+      "modified": false
+    },
+    {
+      "path": "core/BTreeTreeOps.c",
+      "upstream_sha256": "0f2e99ba6787de63a10c1bd3f77114b6620524b6988d70f453a61854cc4f6581",
+      "local_sha256": "bfe188a23eccb1a59888d632edcaf3ed23c08710232877e9f90e32eae8ee4ca7",
+      "modified": true
+    },
+    {
+      "path": "core/BTreeWrapper.c",
+      "upstream_sha256": "eef9a2c0134413831985d4c9634a901bb06b686f8e8c6c340c33b60595882a9c",
+      "local_sha256": "f7471c35b1401e8aee4114b3a0b1eb8224568f98bcb30d20b7c4f2d610fd190d",
+      "modified": true
+    },
+    {
+      "path": "core/BTreesInternal.h",
+      "upstream_sha256": "5570f580314567526391af167015177dd6b49fc06506993fdbb9c1e3d0cc3d95",
+      "local_sha256": "5570f580314567526391af167015177dd6b49fc06506993fdbb9c1e3d0cc3d95",
+      "modified": false
+    },
+    {
+      "path": "core/BTreesPrivate.h",
+      "upstream_sha256": "7dd82baf612edde7f0ffc61f705eb80e5d837e0e3457f5d6174261753234b2b8",
+      "local_sha256": "7dd82baf612edde7f0ffc61f705eb80e5d837e0e3457f5d6174261753234b2b8",
+      "modified": false
+    },
+    {
+      "path": "core/CatalogPrivate.h",
+      "upstream_sha256": "27a50b7eb29d0b5ff82e148f6bf7aeaacdb05c3fbe31bf56eab26ba8c567f156",
+      "local_sha256": "27a50b7eb29d0b5ff82e148f6bf7aeaacdb05c3fbe31bf56eab26ba8c567f156",
+      "modified": false
+    },
+    {
+      "path": "core/CatalogUtilities.c",
+      "upstream_sha256": "bcae7633c94db0e67676e8364fd6b72ac67128423ebb4ab4b42f97a3a38457dc",
+      "local_sha256": "5d69c92724aa1df3928a2cb1471ff0622218db692356ec389700f1349797537f",
+      "modified": true
+    },
+    {
+      "path": "core/FileExtentMapping.c",
+      "upstream_sha256": "ff09aa78dff0a31e54bbbfc13f092c191e38fc82b847120f928823f674408fe8",
+      "local_sha256": "0c5332409796b24d630742bbd87202c4d4682e510175b0f6652cbbbc68c2414a",
+      "modified": true
+    },
+    {
+      "path": "core/FileIDsServices.c",
+      "upstream_sha256": "6c1d9ed2f250424aa260f456acc2256b4fa75660d22642bceebd6b7ff00320d3",
+      "local_sha256": "4b12fe069020381fd77584a2e2bfe61fac3526d6716b9b4f49ce067626c1f1dd",
+      "modified": true
+    },
+    {
+      "path": "core/FileMgrInternal.h",
+      "upstream_sha256": "ff6ac958aea92ea62626b4d099c06ffdacf6ef276da7617bdb94e6e6c6a1cb12",
+      "local_sha256": "ff6ac958aea92ea62626b4d099c06ffdacf6ef276da7617bdb94e6e6c6a1cb12",
+      "modified": false
+    },
+    {
+      "path": "core/HFSUnicodeWrappers.h",
+      "upstream_sha256": "d5ef6fe1d30a4737a80f39e99cc52b193105fd1f7bb56e5166a434cc65b037f1",
+      "local_sha256": "d5ef6fe1d30a4737a80f39e99cc52b193105fd1f7bb56e5166a434cc65b037f1",
+      "modified": false
+    },
+    {
+      "path": "core/MacOSStubs.c",
+      "upstream_sha256": "74c63f0a0ef5b5a4fdcab572a3c75941395d4e4868611758c7f9671405f28c3e",
+      "local_sha256": "4d41ea3ea6047d60611efff4874f299632ab5f5bf1c35b89cd9c94b4947faca0",
+      "modified": true
+    },
+    {
+      "path": "core/UCStringCompareData.h",
+      "upstream_sha256": "88773669ce79ebe2d6bcc84d3341c3c2586e649984ac97453adb1b8706440464",
+      "local_sha256": "88773669ce79ebe2d6bcc84d3341c3c2586e649984ac97453adb1b8706440464",
+      "modified": false
+    },
+    {
+      "path": "core/UnicodeWrappers.c",
+      "upstream_sha256": "7300de813b94d41d14faf9aa2a0ddf436010bb43d258f81fc92ab841bc7157f2",
+      "local_sha256": "173174d4bfff5ab5c3f417dc15b48dd7ba2b7a1a96a70775c66a78f6aa2cbc17",
+      "modified": true
+    },
+    {
+      "path": "core/VolumeAllocation.c",
+      "upstream_sha256": "7432017a062974b79e250d3b85854e1ad0b426dd3e7d17033bdc3f0b76c606b1",
+      "local_sha256": "24db8eefeb385da13eba56ebf6abc2d84449f6d990dee86dbd3ac7deb43c5577",
+      "modified": true
+    },
+    {
+      "path": "core/hfs.h",
+      "upstream_sha256": "931731027ac0a9dfb1254a36aea47dfb4c2af843d7c4093c7806b56454a7d1f1",
+      "local_sha256": "f50701e5e68bb0adf9e8aebde6c372ee88305bf37141cc15abe06d1048b47759",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_alloc_trace.h",
+      "upstream_sha256": "75cf3c92ba0669326db3564604829f6c7172643f3ebef7a3cb816010b579407e",
+      "local_sha256": "75cf3c92ba0669326db3564604829f6c7172643f3ebef7a3cb816010b579407e",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_attrlist.c",
+      "upstream_sha256": "7b235015840726cf9e8ae9f964cde5c440f50ace9f2c4f959368f68bfc1f7781",
+      "local_sha256": "7384d193e0aaac5426e61141cefab9168cd32762d1c2dab4376d58070fc97457",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_attrlist.h",
+      "upstream_sha256": "0a0077a26583fc92d3a11d2889d17d79e08b4897c73bdc3cb27dfb6771a03708",
+      "local_sha256": "0a0077a26583fc92d3a11d2889d17d79e08b4897c73bdc3cb27dfb6771a03708",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_btreeio.c",
+      "upstream_sha256": "a31b4e9e1e88f9be39abb93d9cfb5cc833db6098452e8d918a041f32b3c6df16",
+      "local_sha256": "e7ebaf673a185e5440a8231666293404928a7ec2b257c4429ca3f5c8bdcce3e4",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_btreeio.h",
+      "upstream_sha256": "41a1a2cb48727b5491c87e2aa1dc9fa36906c8b551c4ff61fe5ac8e4b3cb6998",
+      "local_sha256": "41a1a2cb48727b5491c87e2aa1dc9fa36906c8b551c4ff61fe5ac8e4b3cb6998",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_catalog.c",
+      "upstream_sha256": "a459793a5f38d05ad3b5a8e6f9761aefb3d9dfeb077962a7a190b6812bd37dd6",
+      "local_sha256": "8aa3a50a618836b19bed162f33695a237be986c65889d3fc15c83fac77310f1b",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_catalog.h",
+      "upstream_sha256": "912f082970cdf33777644d9e6202e01cdb138dacbf01f8457e0e06d83ea7fb9a",
+      "local_sha256": "0edfef7a6ce6a4f799f1696de5bcbdcb6ed354e75b9372f46df90f3a6bee2ea0",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_chash.c",
+      "upstream_sha256": "e6a19187d3541ad0bd9bc728d6f5aff2cfa7f5f0b34ff34d1c5d021f8185cfac",
+      "local_sha256": "7b34067dd2dec129638a0d4b59b02b3d8bfd42412c076baa69e65928695b4583",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_cnode.c",
+      "upstream_sha256": "d9fffdcd7cf157ba1fb9b804f27fef7e2dc712054452fd48c7baeab0966eb109",
+      "local_sha256": "2c0ee7e878eae3117457773ea943e41628e687788d2bb57b2c07cbf767af37ac",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_cnode.h",
+      "upstream_sha256": "10b5461ba5d69f9e417576a8e3f06d8f82e0983dd72e265d35cbfb2aac79c1d9",
+      "local_sha256": "10b5461ba5d69f9e417576a8e3f06d8f82e0983dd72e265d35cbfb2aac79c1d9",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_cprotect.c",
+      "upstream_sha256": "867541e6b464e715f8149651b92a6b4b9a0561d7181d4cb2497f55c01ffa85ab",
+      "local_sha256": "eecdea316ddf87b98eb1ad39f129cdb4f94ca6f3e1d5be2701f0393616ee15fa",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_cprotect.h",
+      "upstream_sha256": "0a3fc13e26803138580a0755e9f4c8fe49c576950b3aca9725ea1d6a79cd0f26",
+      "local_sha256": "0a3fc13e26803138580a0755e9f4c8fe49c576950b3aca9725ea1d6a79cd0f26",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_dbg.h",
+      "upstream_sha256": "f3e4c64d62058b4df85357894a13e8782befb63e87a2f7ed6ce5d38cbf07c723",
+      "local_sha256": "f3e4c64d62058b4df85357894a13e8782befb63e87a2f7ed6ce5d38cbf07c723",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_endian.c",
+      "upstream_sha256": "5b2d6fef8acc45bc6d2317639a8a9f3a1ecb6f3fb1cc5dc19bb50101be003749",
+      "local_sha256": "3a10f132a77640d74a97a7910be48101c550f83333f61b825f635a90555e6816",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_endian.h",
+      "upstream_sha256": "dcdada4fd78a1b4e48856ecb2361a6caf953f6f69e800ef9e20862c15e1a6899",
+      "local_sha256": "dcdada4fd78a1b4e48856ecb2361a6caf953f6f69e800ef9e20862c15e1a6899",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_extents.c",
+      "upstream_sha256": "26dcef3c47b4cda7c8b0a5b8dd8dac0eb5cd1ba6808eedc51835ac9ac6adc249",
+      "local_sha256": "2ff20b7b74e0dc72efd625ae551d879b089f68f2417e3faef21849df7749a895",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_extents.h",
+      "upstream_sha256": "434a0089a7517e926398708fcbff3269283260653452fe61be53614c97a76dc8",
+      "local_sha256": "434a0089a7517e926398708fcbff3269283260653452fe61be53614c97a76dc8",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_format.h",
+      "upstream_sha256": "114e5349032cd7169331760a5c601b5dea5d0cb9f955cc00e8f53577e74b36db",
+      "local_sha256": "114e5349032cd7169331760a5c601b5dea5d0cb9f955cc00e8f53577e74b36db",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_fsctl.h",
+      "upstream_sha256": "6ab11993c5bdccc67612e8c724cfad256425c970095c64749b0b5ced012bea80",
+      "local_sha256": "6ab11993c5bdccc67612e8c724cfad256425c970095c64749b0b5ced012bea80",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_fsinfo.c",
+      "upstream_sha256": "c1c23045f259a2ee32628d103a49b7ccd3e60f3be47ffa1b2ce2f60916921079",
+      "local_sha256": "b4c261fd788f762f6eaf81cebdab5b99fc83a11b5c95fd8a2c91bfbf3ee89b47",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_hotfiles.c",
+      "upstream_sha256": "b9e935d6915a5dc5386542801b8b15a951a2b02973e6ec3ef27d583eb3d3788e",
+      "local_sha256": "04edf584969c4cc19ece042ce8faea1af02cbf9f1d97f1185196f3f98952c62e",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_hotfiles.h",
+      "upstream_sha256": "6e23cb4821193d2056c070f4022087484a8843d767ec29d94420bf518248dfd1",
+      "local_sha256": "6e23cb4821193d2056c070f4022087484a8843d767ec29d94420bf518248dfd1",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_iokit.cpp",
+      "upstream_sha256": "8047883b94d16833af4b69e017eeeaf5778cbaab5f433ae0313034d6931e20ea",
+      "local_sha256": "8047883b94d16833af4b69e017eeeaf5778cbaab5f433ae0313034d6931e20ea",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_iokit.h",
+      "upstream_sha256": "77791c554eea4d6763062524195ec4845c6e2bf6a7a4ac589f49f891ababcd85",
+      "local_sha256": "3d5109f4f345a9838fdacde9ce256e4c23f0affbc3084eaa9c9b6b8b1b72f6e3",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_journal.c",
+      "upstream_sha256": "eac32a0de4fb36d2cbe391ebc31c5917ba058c342c5997bb464eb772b75e6d9c",
+      "local_sha256": "a688dabc81b2a5103b30c1373beae2407537f8a3035d58564a9a0304dc0731aa",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_journal.h",
+      "upstream_sha256": "1de7e23acb743775d99970ce83ddad68d2f56200ab52f5dfd7aafa8038b4aa40",
+      "local_sha256": "1de7e23acb743775d99970ce83ddad68d2f56200ab52f5dfd7aafa8038b4aa40",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_kdebug.h",
+      "upstream_sha256": "2af9d6c3c9e7e0d7edd0994317ebb23a0b1429e9dcd870c9ad050a9bc6c2bdc7",
+      "local_sha256": "2af9d6c3c9e7e0d7edd0994317ebb23a0b1429e9dcd870c9ad050a9bc6c2bdc7",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_link.c",
+      "upstream_sha256": "1238abcd80ada12e254a8d0e45dd82d990693f3dea047ecd7c7345c7a1410078",
+      "local_sha256": "38cf66d30fc8ddc1f3e6d8923ba841f3c3ac7c869f6a3c17bf950a207a379e3a",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_lookup.c",
+      "upstream_sha256": "5babbc098fd439b440621c9e92fe9f6ceb7129e998500ca159277fa7548dad62",
+      "local_sha256": "158527180dcae64e53b2e4b6ee1745636eb9f728088805f9a126c310b6db0687",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_macos_defs.h",
+      "upstream_sha256": "2a0091093935d41f154ea4ce0cecbbd321175329e06e801591337de38c8b663b",
+      "local_sha256": "2a0091093935d41f154ea4ce0cecbbd321175329e06e801591337de38c8b663b",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_mount.h",
+      "upstream_sha256": "665c064e92254bb2537c9a42c644cf937f9b4e28eeff03324394d484a3d4f40d",
+      "local_sha256": "665c064e92254bb2537c9a42c644cf937f9b4e28eeff03324394d484a3d4f40d",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_notification.c",
+      "upstream_sha256": "8a11e181d759080627a3b8520b1cf6fe2b007a5cb2310d0afb588af8fb599135",
+      "local_sha256": "dc014188049c650417bed86dd1027811b5557557ea6f4e9a7e0d2de7d2fd4c2b",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_quota.c",
+      "upstream_sha256": "cd4fb914264324da7cede2b3d47b5f5875e112ee5769fd805c4a174e0a7119ed",
+      "local_sha256": "a7202d91e06b38a920f917abc56def22206828fb52129f608862d44102347e95",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_quota.h",
+      "upstream_sha256": "88b8708d537e9cd61cf00cfac51f5185a5323022112edc8f90018897aa6b546a",
+      "local_sha256": "88b8708d537e9cd61cf00cfac51f5185a5323022112edc8f90018897aa6b546a",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_readwrite.c",
+      "upstream_sha256": "f9d361c0d8ee6ae09ec7c4ea3f7630cc77165295146d8965216aa1f07c4d8ac8",
+      "local_sha256": "0c56ad61689ab1701f65e45b5f3e8f6d7dc13b82198bf08e733164afe17b5a32",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_resize.c",
+      "upstream_sha256": "e161ecbf698af1389376452cb4aade774533ccf3eeca7f8b5d750b81994a5828",
+      "local_sha256": "e2366be7a824338f92d9f26ce9f7bd8c2b726a7b19c4af4b2096d7d234e3c7f9",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_search.c",
+      "upstream_sha256": "fe2f6b93601d9f465aabb792c924f08f884ccb2b0b9329a7b462d1604bd7cca8",
+      "local_sha256": "6c01c4d71ee102bd9e8a823fd8b50cf5238beeb29ab5ba8a25cbf469d95050bf",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_unistr.h",
+      "upstream_sha256": "fe22ca3ff255369fe5d45e4b749bfb4e1e7cac320e2269ced432890953752d81",
+      "local_sha256": "fe22ca3ff255369fe5d45e4b749bfb4e1e7cac320e2269ced432890953752d81",
+      "modified": false
+    },
+    {
+      "path": "core/hfs_vfsops.c",
+      "upstream_sha256": "070d63b5defcfc32c074197d85eb6c1913f894f5d453f923b07bc03bd0c15b15",
+      "local_sha256": "17ead5ae70a0c5f5ed2ea079dd5242582eeaf3c9f817f4ae652d18ca9310c844",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_vfsutils.c",
+      "upstream_sha256": "85916866504e2db3ad8784129c588af8e375c3631de5d01cb28f13c4c8426c27",
+      "local_sha256": "dcf897d29ed9cc8d105960d94200b17f39f17d4c6c5118e8387f90c1a5cf43c4",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_vnops.c",
+      "upstream_sha256": "a07a8cd9bad0e485a6c7248facac3edcf66736727777715f8cf6a86fb77f3f44",
+      "local_sha256": "ce8b4b99362dbeb176042378fa71e2def2108db43b4c7f5ac9c0dd502344400e",
+      "modified": true
+    },
+    {
+      "path": "core/hfs_xattr.c",
+      "upstream_sha256": "22413ad83654198946ad26797c074fc9c64500a9fe75abbfcff426731ddce117",
+      "local_sha256": "5d5c1c9655e57e0e75c0ada3cc3dc4a0359d078baaa800a87f5b12fa4d971166",
+      "modified": true
+    },
+    {
+      "path": "core/install",
+      "upstream_sha256": "9882e2857a4ccb552d8410a07bee5fe857bfaadd98d74bc8ac45ad0c891fbe10",
+      "local_sha256": "9882e2857a4ccb552d8410a07bee5fe857bfaadd98d74bc8ac45ad0c891fbe10",
+      "modified": false
+    },
+    {
+      "path": "core/iphoneos-Info.plist",
+      "upstream_sha256": "38764baff46d25fce47366978ba9aa5c10d3cb40bf40e411dbff5d7b6ad2899f",
+      "local_sha256": "38764baff46d25fce47366978ba9aa5c10d3cb40bf40e411dbff5d7b6ad2899f",
+      "modified": false
+    },
+    {
+      "path": "core/kext-config.h",
+      "upstream_sha256": "db2bbd846901863cd8d25f1502354703de69f9ec3c7ed114dfb8988e1719bd8f",
+      "local_sha256": "db2bbd846901863cd8d25f1502354703de69f9ec3c7ed114dfb8988e1719bd8f",
+      "modified": false
+    },
+    {
+      "path": "core/kext.xcconfig",
+      "upstream_sha256": "74befcc4f3d673078ec284aecbad986e58f033ee29bebb630cb6d3d99e1c7b92",
+      "local_sha256": "74befcc4f3d673078ec284aecbad986e58f033ee29bebb630cb6d3d99e1c7b92",
+      "modified": false
+    },
+    {
+      "path": "core/macosx-Info.plist",
+      "upstream_sha256": "4a4406827295ed01cafa5ef94de8dbebe09905c7c517c98b7422f950f34b1cf6",
+      "local_sha256": "4a4406827295ed01cafa5ef94de8dbebe09905c7c517c98b7422f950f34b1cf6",
+      "modified": false
+    },
+    {
+      "path": "core/mk-root.sh",
+      "upstream_sha256": "05d404eb58219cd15d5494452fcd26629acc1a084e7b711979b0d62cfd3b1902",
+      "local_sha256": "05d404eb58219cd15d5494452fcd26629acc1a084e7b711979b0d62cfd3b1902",
+      "modified": false
+    },
+    {
+      "path": "core/rangelist.c",
+      "upstream_sha256": "68be20c590f8560cefed9d019e59334f9003bc2d206bee06ddaf3deff9c31ec6",
+      "local_sha256": "3b0a5413f5d0298acd9de49d0a5e352a4e6b9680dcd252303a9dd9d980106e9c",
+      "modified": true
+    },
+    {
+      "path": "core/rangelist.h",
+      "upstream_sha256": "fe6db3c57b781b570bb892d45da09c339ee3f2f904b9fc8501111081921baf31",
+      "local_sha256": "fe6db3c57b781b570bb892d45da09c339ee3f2f904b9fc8501111081921baf31",
+      "modified": false
+    },
+    {
+      "path": "hfs_encodings/hfs_encodings.h",
+      "upstream_sha256": "8045a6f3d2bea7ee5a6646308fc6196df280d8fc418b3a1d5dbe05961fdb88e6",
+      "local_sha256": "8045a6f3d2bea7ee5a6646308fc6196df280d8fc418b3a1d5dbe05961fdb88e6",
+      "modified": false
+    }
+  ]
+}
