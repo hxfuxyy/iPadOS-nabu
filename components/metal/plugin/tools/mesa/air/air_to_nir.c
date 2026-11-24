@@ -1,5 +1,5 @@
 /*
- * Copyright © 2026 Darwin on redwood contributors
+ * Copyright © 2026 iPadOS-nabu contributors
  * SPDX-License-Identifier: MIT
  */
 
@@ -366,7 +366,6 @@ slot_cell(struct air_ctx *c, unsigned s, uint64_t off, const struct air_type *wa
    }
    return NULL;
 }
-
 
 /* -- values ------------------------------------------------------------- */
 
@@ -2279,7 +2278,7 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
     * -[_MTLDevice initGPUFamilySupport] (0x181a1be1c) builds that list from
     * -featureProfile through a jump table at 0x181b5bc7c: profile 0 claims
     * Apple1, profile 1 adds Apple2, and Apple4 first appears at profile 5
-    * (0x181a1c424). This port answers 0 or 1 (userland/src/redwoodmetal.m,
+    * (0x181a1c424). This port answers 0 or 1 (components/metal/plugin/plugin/HakiosMetal.m,
     * boot-arg metal_profile=), and the phone itself has printed
     * supportsFamily:Apple4 = 0.
     *

@@ -2,7 +2,7 @@
  * Copyright (c) 2004-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -45,7 +45,6 @@ struct hfs_backingstoreinfo {
 	int  bandsize;    /* sparse disk image band size */
 };
 
-
 typedef char pathname_t[MAXPATHLEN];
 
 struct hfs_journal_info {
@@ -53,8 +52,6 @@ struct hfs_journal_info {
 	off_t	jsize;
 };
 
-
-// Will be deprecated and replaced by hfs_fsinfo
 struct hfsinfo_metadata {
 	uint32_t total;
 	uint32_t extents;
@@ -125,7 +122,7 @@ struct hfsinfo_metadata {
  * ensure that the clients and kernel are reading/writing correctly.
  */
 
-/* 
+/*
  * The header includes the user input fields.
  */
 typedef struct hfs_fsinfo_header {
@@ -210,31 +207,31 @@ typedef union hfs_fsinfo hfs_fsinfo;
 enum {
 	/* Information about number of allocation blocks for each metadata file, returns struct hfs_fsinfo_metadata */
 	HFS_FSINFO_METADATA_BLOCKS_INFO	= 1,
-	
+
 	/* Information about number of extents for each metadata file, returns struct hfs_fsinfo_metadata */
 	HFS_FSINFO_METADATA_EXTENTS		= 2,
-	
+
 	/* Information about percentage of free nodes vs used nodes in metadata btrees, returns struct hfs_fsinfo_metadata */
 	HFS_FSINFO_METADATA_PERCENTFREE	= 3,
-	
+
 	/* Distribution of number of extents for data files (data fork, no rsrc fork, no xattr), returns struct hfs_fsinfo_data */
 	HFS_FSINFO_FILE_EXTENT_COUNT	= 4,
-	
+
 	/* Distribution of extent sizes for data files (data fork, no rsrc fork, no xattr), returns struct hfs_fsinfo_data */
 	HFS_FSINFO_FILE_EXTENT_SIZE		= 5,
-	
+
 	/* Distribution of file sizes for data files (data fork, no rsrc fork, no xattr), returns struct hfs_fsinfo_data */
 	HFS_FSINFO_FILE_SIZE			= 6,
 
 	/* Distribution of valence for all directories, returns struct hfs_fsinfo_data */
 	HFS_FSINFO_DIR_VALENCE			= 7,
-	
+
 	/* Distribution of file/directory name size in unicode characters, returns struct hfs_fsinfo_name */
 	HFS_FSINFO_NAME_SIZE			= 8,
-	
+
 	/* Distribution of extended attribute sizes, returns hfs_fsinfo_data */
 	HFS_FSINFO_XATTR_SIZE			= 9,
-	
+
 	/* Distribution of free space for the entire file system, returns struct hfs_fsinfo_data */
 	HFS_FSINFO_FREE_EXTENTS			= 10,
 
@@ -247,7 +244,6 @@ enum {
 	 */
 	HFS_FSINFO_SYMLINK_SIZE			= 12,
 };
-
 
 /* HFS FS CONTROL COMMANDS */
 
@@ -272,8 +268,6 @@ enum {
 
 #define HFSIOC_CLRBACKINGSTOREINFO  _IO('h', 8)
 
-// 'h', 9 used to be HFSIOC_BULKACCESS which is now deprecated
-
 /* Unsupported - Previously used to enable/disable ACLs */
 #define HFSIOC_UNSUPPORTED  _IOW('h', 10, int32_t)
 
@@ -282,8 +276,8 @@ enum {
 #define HFSIOC_NEXT_LINK  _IOWR('h', 12, u_int32_t)
 
 #define HFSIOC_GETPATH  _IOWR('h', 13, pathname_t)
-/* By default, the path returned by HFS_GETPATH is an absolute path, 
- * i.e. it also contains the mount point of the volume on which the 
+/* By default, the path returned by HFS_GETPATH is an absolute path,
+ * i.e. it also contains the mount point of the volume on which the
  * fileID exists.  If the following bit is set, the path returned is
  * relative to the root of the volume.
  */
@@ -322,7 +316,7 @@ enum {
 #define HFSIOC_CHANGE_NEXTCNID	_IOWR('h', 26, u_int32_t)
 	/* XXXJRT Keep until 31866920 is resolved. */
 #define HFS_CHANGE_NEXTCNID		IOCBASECMD(HFSIOC_CHANGE_NEXTCNID)
-	
+
 /* Get the low disk space values */
 #define	HFSIOC_GET_VERY_LOW_DISK	_IOR('h', 27, u_int32_t)
 
@@ -337,20 +331,18 @@ enum {
 /* revisiond only uses this when something transforms in a way the kernel can't track such as "foo.rtf" -> "foo.rtfd" */
 #define HFSIOC_TRANSFER_DOCUMENT_ID  _IOW('h', 32, u_int32_t)
 
-
-/* 
+/*
  * XXX: Will be deprecated and replaced by HFSIOC_GET_FSINFO
  *
- * Get information about number of file system allocation blocks used by metadata 
- * files on the volume, including individual btrees and journal file.  The caller 
- * can determine the size of file system allocation block using value returned as 
+ * Get information about number of file system allocation blocks used by metadata
+ * files on the volume, including individual btrees and journal file.  The caller
+ * can determine the size of file system allocation block using value returned as
  * f_bsize by statfs(2).
  */
 #define HFSIOC_FSINFO_METADATA_BLOCKS  _IOWR('h', 38, struct hfsinfo_metadata)
 
 /* Send TRIMs for all free blocks to the underlying device */
 #define HFSIOC_CS_FREESPACE_TRIM _IOWR('h', 39, u_int32_t)
-
 
 /* Get file system information for the given volume */
 #define HFSIOC_GET_FSINFO        _IOWR('h', 45, hfs_fsinfo)
@@ -374,7 +366,6 @@ enum {
 #define HFSIOC_FORCE_ENABLE_DEFRAG _IOWR('h', 49, u_int32_t)
 
 /* NOTE: fsctl selector 'h' 50 is defined in XNU  */
-
 
 /* These fsctls are ported from apfs. */
 #ifndef APFSIOC_SET_NEAR_LOW_DISK

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2026 Darwin on redwood contributors
+ * Copyright © 2026 iPadOS-nabu contributors
  * SPDX-License-Identifier: MIT
  */
 
@@ -2035,7 +2035,6 @@ set_tex_result(struct air_ctx *c, const struct air_inst *in, nir_def *value)
    }
    air_set(c, &in->base, agg);
 }
-
 
 /* A query: a size, a level count or a sample count, of a texture or an image. */
 static nir_def *

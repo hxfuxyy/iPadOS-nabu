@@ -19,12 +19,10 @@ COMPACT_MAGIC = b"HakiOS HFSX compact v1\0"
 HELLO = b"HakiOS HFS+ read-only mount test\n"
 MARKER = b"userdata_gsi persistence fixture\n"
 XATTR = b"hfs-step-6"
-STAMP = 3856809600  # 2026-03-20 02:00 UTC, HFS epoch; deterministic image bytes
-
+STAMP = 3856809600
 
 def pack(fmt, *values):
     return struct.pack('>' + fmt, *values)
-
 
 def unistr(name):
     raw = unicodedata.normalize('NFD', name).encode('utf-16-be')
@@ -32,12 +30,10 @@ def unistr(name):
         raise ValueError('HFS+ names must fit 255 UTF-16 code units')
     return pack('H', len(raw) // 2) + raw
 
-
 def fork(start=0, blocks=0, size=0, clump=None):
     if clump is None:
         clump = blocks
     return pack('QIIII', size, clump * BLOCK, blocks, start, blocks) + bytes(56)
-
 
 def node(kind, height, records, size):
     b = bytearray(size)
@@ -56,7 +52,6 @@ def node(kind, height, records, size):
         b[size - 2*i:size - 2*i + 2] = pack('H', offset)
     return b
 
-
 def btree(size, count, maxkey, clump, records=(), compare=0, attributes=2):
     used = 2 if records else 1
     header = pack('HIIIIHHIIHIBBI', int(bool(records)), int(bool(records)),
@@ -64,7 +59,6 @@ def btree(size, count, maxkey, clump, records=(), compare=0, attributes=2):
                   size, maxkey, count, count-used, 0, clump * BLOCK, 0, compare,
                   attributes) + bytes(64)
     assert len(header) == 106
-    # Header node: BTHeaderRec, 128-byte user record, node allocation map.
     bitmap = bytearray(size - 14 - 106 - 128 - 8)
     assert count <= len(bitmap) * 8
     bitmap[0] = 0xc0 if records else 0x80
@@ -73,30 +67,24 @@ def btree(size, count, maxkey, clump, records=(), compare=0, attributes=2):
         result += node(-1, 1, records, size)
     return result
 
-
 def key(parent, name):
     body = pack('I', parent) + unistr(name)
     return pack('H', len(body)) + body
 
-
 def bsd(mode, uid=0, gid=0):
     return pack('IIBBHI', uid, gid, 0, 0, mode, 0)
-
 
 def folder(cnid, valence, subfolders=0):
     return (pack('HHII5I', 1, 0x10, valence, cnid, *([STAMP]*4), 0) +
             bsd(stat.S_IFDIR | 0o755) + bytes(32) + pack('II', 0, subfolders))
-
 
 def file_record(cnid, start, content, uid=501, gid=501):
     return (pack('HHII5I', 2, 2 | (4 if cnid == 16 else 0), 0, cnid, *([STAMP]*4), 0) +
             bsd(stat.S_IFREG | 0o644, uid, gid) + bytes(40) +
             fork(start, 1, len(content)) + fork())
 
-
 def thread(kind, parent, name):
     return pack('HHI', kind, 0, parent) + unistr(name)
-
 
 def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
     if dsudata_id is not None and (fixture or len(dsudata_id) != 64 or
@@ -124,7 +112,7 @@ def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
     hello = attr + attr_blocks
     marker = hello + 1
     next_block = marker + 1 if fixture else hello
-    used = next_block + 1  # includes final backup-header block
+    used = next_block + 1
     bitmap = bytearray(bitmap_blocks * BLOCK)
     for block in range(next_block):
         bitmap[block//8] |= 0x80 >> (block % 8)
@@ -148,7 +136,6 @@ def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
     attrkey = pack('H', len(attrkey)) + attrkey
     attrval = pack('IIII', 0x10, 0, 0, len(XATTR)) + XATTR
     attrval += bytes(len(attrval) % 2)
-    # VolumeHeader fixed portion = 112 bytes, followed by five 80-byte forks.
     vh = (pack('HHIII', 0x4858, 5, 0x100, 0x31302e30, 0) +
           pack('4I', STAMP, STAMP, 0, STAMP) + pack('II', 2 if fixture else 0, 1 if fixture else 0) +
           pack('IIIII', BLOCK, total, total-used, next_block, BLOCK) +
@@ -158,7 +145,6 @@ def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
           fork(cat, cat_blocks, cat_blocks * BLOCK, cat_clump) +
           fork(attr, attr_blocks, attr_blocks * BLOCK, attr_clump) + fork())
     assert len(vh) == 512
-    # O_EXCL prevents replacement, symlink following, or formatting a device.
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, 'r+b') as out:
@@ -168,8 +154,6 @@ def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
                                [attrkey + attrval] if fixture else (), 0xbc, 6)
             compact = large and dsudata_id is not None
             if compact:
-                # Fit in the loader's 63 MiB staging window. It zeroes the
-                # remaining nodes in each contiguous fork on installation.
                 nodes = ext_nodes + cat_nodes + attr_nodes
                 tail = ext * BLOCK + len(nodes)
                 spans = [(0, COMPACT_MAGIC), (ext * BLOCK, nodes)]
@@ -192,7 +176,6 @@ def create(path, size, label='HakiOSData', *, fixture=False, dsudata_id=None):
         Path(path).unlink()
         raise
     return total-used
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# Make bsd/dev/board/nt36523_fw.h, the firmware board/nt36523.c loads into a Novatek NT36523 controller that
-# boots without its own, from your phone's file (Android's /vendor/firmware/novatek_nt36523_k82_fw01.bin); the
-# firmware is the vendor's and not ours to publish. A board with another controller needs none.
-#   mk-nt36523-fw.py novatek_nt36523_k82_fw01.bin XNU_TREE/bsd/dev/board/nt36523_fw.h
 import sys
 
 data = open(sys.argv[1], 'rb').read()

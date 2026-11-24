@@ -349,7 +349,6 @@ struct function {
 
 static struct library *libraryOf(id self);
 
-
 static void **
 stateOf(id self)
 {

@@ -1,5 +1,4 @@
-// uniform_id: the bitcode of tools/kernels/uniform_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/uniform_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -181,4 +180,4 @@ constexpr uint8_t uniform_id_bc[] = {
 
 constexpr size_t uniform_id_bc_size = sizeof uniform_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

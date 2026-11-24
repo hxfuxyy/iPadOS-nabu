@@ -40,9 +40,6 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ATTEMPTS = 30
 
-
-# ---- the IPSW: a ZIP64 archive, local or on a web server -------------------------------------------------
-
 class Source:
     """Bytes of an IPSW by position, from a file or by HTTP range requests"""
     def __init__(self, where):
@@ -67,7 +64,6 @@ class Source:
         with self.stream(start, start + size - 1) as s:
             return s.read(size)
 
-
 class _Limited:
     def __init__(self, f, left):
         self.f, self.left = f, left
@@ -83,7 +79,6 @@ class _Limited:
 
     def __exit__(self, *_):
         return False
-
 
 def members(source):
     """(name, method, compressed size, offset of the local header) of every member"""
@@ -114,7 +109,6 @@ def members(source):
         yield name, method, csize, offset
         p += 46 + nl + el + cl
 
-
 def member(source, name):
     """(method, compressed size, where its data starts)"""
     for n, method, csize, offset in members(source):
@@ -122,7 +116,6 @@ def member(source, name):
             nl, el = struct.unpack_from('<HH', source.read(offset + 26, 4))
             return method, csize, offset + 30 + nl + el
     sys.exit(f'aea: no member {name}')
-
 
 class Member:
     """A stored member read in order, taken up again where a request broke off; seek() moves on"""
@@ -155,7 +148,6 @@ class Member:
                 self.stream = None
         sys.exit('aea: the reads keep breaking off')
 
-
 def get(source, name, out_path):
     method, csize, data = member(source, name)
     inflater = zlib.decompressobj(-15) if method == 8 else None
@@ -165,12 +157,8 @@ def get(source, name, out_path):
         if inflater:
             out.write(inflater.flush())
 
-
-# ---- HKDF and HPKE (RFC 5869, RFC 9180 base mode, the recipient's side) ---------------------------------
-
 def hkdf_extract(salt, ikm):
     return hmac.new(salt or b'\0' * 32, ikm, hashlib.sha256).digest()
-
 
 def hkdf_expand(prk, info, length):
     out, block, i = b'', b'', 0
@@ -180,13 +168,10 @@ def hkdf_expand(prk, info, length):
         out += block
     return out[:length]
 
-
 def hkdf(ikm, salt, info, length):
     return hkdf_expand(hkdf_extract(salt, ikm), info, length)
 
-
-KEM_ID, KDF_ID, AEAD_ID = 0x0010, 0x0001, 0x0002     # DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM
-
+KEM_ID, KDF_ID, AEAD_ID = 0x0010, 0x0001, 0x0002
 
 def hpke_open(private_key, enc, ciphertext):
     def extract(suite, salt, label, ikm):
@@ -205,9 +190,6 @@ def hpke_open(private_key, enc, ciphertext):
     key, nonce = expand(suite, secret, b'key', context, 32), expand(suite, secret, b'base_nonce', context, 12)
     return AESGCM(key).decrypt(nonce, ciphertext, b'')
 
-
-# ---- the archive ----------------------------------------------------------------------------------------
-
 def header(f):
     magic, profile, auth_size = struct.unpack('<4sII', f.read(12))
     if magic != b'AEA1':
@@ -221,24 +203,20 @@ def header(f):
         p += length
     return profile, auth, meta
 
-
 def symmetric_key(meta):
     with urllib.request.urlopen(meta['com.apple.wkms.fcs-key-url'].decode(), timeout=60) as response:
         private_key = serialization.load_pem_private_key(response.read(), None)
     wrapped = json.loads(meta['com.apple.wkms.fcs-response'])
     return hpke_open(private_key, base64.b64decode(wrapped['enc-request']), base64.b64decode(wrapped['wrapped-key']))
 
-
 def ctr(data, key, iv):
     d = Cipher(algorithms.AES(key), modes.CTR(iv)).decryptor()
     return d.update(data) + d.finalize()
-
 
 def key_material(key, info, extract=True):
     """MAC key, AES key and IV"""
     m = hkdf(key, b'', info, 80) if extract else hkdf_expand(key, info, 80)
     return m[:32], m[32:64], m[64:80]
-
 
 def open_archive(source, name):
     f = Member(source, name)
@@ -258,7 +236,6 @@ def open_archive(source, name):
                 segments_per_cluster=per_cluster, compression=chr(root[24]), checksum=root[25])
     return f, meta, main, cluster_mac, info
 
-
 def lzfse():
     path = os.environ.get('LZFSE_LIB') or ctypes.util.find_library('lzfse')
     if not path:
@@ -267,7 +244,6 @@ def lzfse():
     lib.lzfse_decode_buffer.restype = ctypes.c_size_t
     lib.lzfse_decode_buffer.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
     return lib
-
 
 def decrypt(source, name, out_path, start=0):
     f, meta, main, cluster_mac, info = open_archive(source, name)
@@ -294,7 +270,7 @@ def decrypt(source, name, out_path, start=0):
             cluster_mac = macs[:32]
             headers = ctr(headers, h_aes, h_iv)
             sizes = [struct.unpack_from('<II', headers, i * entry) for i in range(per)]
-            if cluster < start:                         # walked: its segments skipped, not fetched
+            if cluster < start:
                 written += sum(usize for usize, _ in sizes)
                 f.seek(f.at + sum(csize for _, csize in sizes))
                 cluster += 1
@@ -328,7 +304,6 @@ def decrypt(source, name, out_path, start=0):
     if written != info['file_size']:
         sys.exit(f"aea: {written} bytes written, the archive says {info['file_size']}")
 
-
 def main():
     if len(sys.argv) < 3 or sys.argv[1] not in ('list', 'get', 'info', 'decrypt'):
         sys.exit(__doc__)
@@ -345,7 +320,6 @@ def main():
         print(info)
     else:
         decrypt(source, sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 0)
-
 
 if __name__ == '__main__':
     main()

@@ -235,7 +235,6 @@ static unsigned long entered[COUNT_last];
 static unsigned long returned[COUNT_last];
 static unsigned serial;
 
-
 /* Each line of ours alone on the console: it drops them under the start's flood (see rc.jobs.store). */
 /*
  * To the console itself, not to standard error. A launchd job of ours has /dev/console on fd 2
@@ -5045,7 +5044,7 @@ new_##name(id self, SEL cmd, void *a, void *b, void *c) \
  * refused. A daemon that is absent fails fast; a daemon launchd keeps restarting makes its clients
  * wait for ever. That is the README's "look at what launchd restarts" bullet seen from the client.
  */
-#define FAIRPLAY_DEVICE_TYPE "REDWOOD-INJECTED-NOT-A-FAIRPLAY-DEVICE"
+#define FAIRPLAY_DEVICE_TYPE "NABU-INJECTED-NOT-A-FAIRPLAY-DEVICE"
 
 static CFStringRef fairplay_device_type;
 

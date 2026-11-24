@@ -44,15 +44,14 @@ import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
-import boards  # noqa: E402
+import boards
 
 NAME = 'darwin'
 BS = 4096
-SYSTEM_END = 2042368            # where the kernel's part begins: UFS_WRITE_FIRST of bsd/dev/board/ufs.c
+SYSTEM_END = 2042368
 DEV = '/dev/block/by-name/darwin'
 TMP = '/data/local/tmp/darwin-write.img'
 LOG = os.path.join(ROOT, 'logs', 'darwin-write.log')
-
 
 def the_board():
     named = os.environ.get('HAKIOS_BOARD')
@@ -62,7 +61,6 @@ def the_board():
     if len(found) != 1:
         sys.exit('darwin-write: which phone? HAKIOS_BOARD=NAME')
     return found[0]
-
 
 def load_identity():
     """darwin as the port's set-up found it on this phone: firmware/BOARD/darwin.json"""
@@ -75,23 +73,19 @@ def load_identity():
                  f'port is set up (lun, partition, first, last, type, unique, node)')
     return (d['lun'], d['partition'], d['first'], d['last'], d['type'].upper(), d['unique'].upper(), d['node'])
 
-
 LUN, PARTN, FIRST, LAST, TYPE, UNIQUE, NODE = load_identity()
 BLOCKS = LAST - FIRST + 1
-UNIT = NODE.rstrip('0123456789')                        # /dev/block/sda34 -> /dev/block/sda
+UNIT = NODE.rstrip('0123456789')
 UNIT_NAME = os.path.basename(UNIT)
-
 
 class Refused(Exception):
     pass
-
 
 def log(line):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     with open(LOG, 'a') as f:
         f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), line))
     print('darwin-write: ' + line)
-
 
 def phone(script, binary=False):
     """Run a script in the phone's root shell (on its standard input, as flash-fingerprint.sh does)."""
@@ -100,13 +94,11 @@ def phone(script, binary=False):
         raise Refused('the phone said %d: %s' % (r.returncode, (r.stdout + r.stderr).decode(errors='replace')[-400:]))
     return r.stdout if binary else r.stdout.decode(errors='replace')
 
-
 def phone_bytes(command):
     r = subprocess.run(['adb', 'exec-out', 'su -c "%s"' % command], capture_output=True, timeout=600)
     if r.returncode != 0:
         raise Refused('reading from the phone: exit %d' % r.returncode)
     return r.stdout
-
 
 def check_gpt(raw):
     """raw: LUN 0's blocks 1.. (header, then the table). Returns the problems found."""
@@ -151,7 +143,6 @@ def check_gpt(raw):
             bad.append('darwin\'s %s is %s, not %s' % (what, got, want))
     return bad
 
-
 def identity():
     """darwin's identity, read now. Raises Refused on anything that is not as it was."""
     out = phone('''
@@ -174,7 +165,6 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
     lun = facts.get('lun', '')
     if 'ufshc' not in lun or not lun.endswith(':%d' % LUN):
         bad.append('%s is %r, not logical unit %d of the UFS controller' % (UNIT_NAME, lun, LUN))
-    # the GPT: LBA 1 (header) and the table after it (64 entries of 128 bytes: LBA 2..3)
     raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
     if len(raw) != 3 * BS:
         bad.append('read %d bytes of the GPT, not %d' % (len(raw), 3 * BS))
@@ -184,7 +174,6 @@ echo "ss=$(blockdev --getss %(unitdev)s)"
         raise Refused('darwin is not what it was: ' + '; '.join(bad))
     return 'darwin is %s, entry %d of logical unit %d, LBA %d..%d (%d blocks of %d), %s, %s' % (
         NODE, PARTN, LUN, FIRST, LAST, BLOCKS, BS, TYPE, UNIQUE)
-
 
 def blocks_ok(block, count):
     """The range rule; raises Refused."""
@@ -196,12 +185,10 @@ def blocks_ok(block, count):
         raise Refused('blocks %d..%d are not inside the system part (blocks 0..%d): past it is the kernel\'s'
                       % (block, block + count - 1, SYSTEM_END - 1))
 
-
 def number(s):
     if not s.isdigit():
         raise Refused('%r is not a block number' % s)
     return int(s)
-
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -212,7 +199,6 @@ def sha256_file(path):
                 return h.hexdigest()
             h.update(b)
 
-
 def sha256_zeros(n):
     h = hashlib.sha256()
     z = b'\0' * (1 << 20)
@@ -221,24 +207,20 @@ def sha256_zeros(n):
         n -= len(z)
     return h.hexdigest()
 
-
 def phone_sum(block, count):
     blocks_ok_read(block, count)
     out = phone('dd if=%s bs=%d skip=%d count=%d 2>/dev/null | sha256sum\n' % (DEV, BS, block, count))
     return out.split()[0]
 
-
 def blocks_ok_read(block, count):
     if count <= 0 or block < 0 or block + count > BLOCKS:
         raise Refused('blocks %d..%d are not inside darwin' % (block, block + count - 1))
-
 
 def guarded(command):
     """command, run only if the name still leads to darwin, checked in the same shell right before it."""
     return ('t=$(readlink -f %(dev)s); s=$(blockdev --getsize64 %(dev)s)\n'
             'if [ "$t" = %(node)s ] && [ "$s" = %(bytes)d ]; then %(cmd)s 2>&1; else echo "REFUSED: $t $s"; exit 3; fi\n'
             % {'dev': DEV, 'node': NODE, 'bytes': BLOCKS * BS, 'cmd': command})
-
 
 def prepare(image, block):
     size = os.path.getsize(image)
@@ -247,7 +229,6 @@ def prepare(image, block):
     count = size // BS
     blocks_ok(block, count)
     return count
-
 
 def cmd_plan(image, block, write=False):
     count = prepare(image, block)
@@ -268,7 +249,7 @@ def cmd_plan(image, block, write=False):
         there = phone('sha256sum %s\n' % TMP).split()[0]
         if there != digest:
             raise Refused('the copy on the phone has sha256 %s, not %s' % (there, digest))
-        identity()                                   # once more, right before the write
+        identity()
         out = phone(guarded(dd))
         log('dd: ' + ' '.join(out.split()))
         back = phone_sum(block, count)
@@ -278,7 +259,6 @@ def cmd_plan(image, block, write=False):
             raise Refused('what was read back is not what was written')
     finally:
         phone('rm -f %s\n' % TMP)
-
 
 def cmd_zero(block, count):
     blocks_ok(block, count)
@@ -293,7 +273,6 @@ def cmd_zero(block, count):
     log('read back blocks %d..%d: %s' % (block, block + count - 1, 'zeros' if back == want else 'NOT ZEROS ' + back))
     if back != want:
         raise Refused('what was read back is not zeros')
-
 
 def cmd_selftest():
     """The refusals: each must refuse, and none of them reaches the phone's dd."""
@@ -318,7 +297,6 @@ def cmd_selftest():
     raw = phone_bytes('dd if=%s bs=%d skip=1 count=3 2>/dev/null' % (UNIT, BS))
     log('selftest: the GPT read now: %s' % ('; '.join(check_gpt(raw)) or 'darwin as it was'))
     ok &= not check_gpt(raw)
-    # the same GPT changed in one place at a time: each must be refused
     def entry_off(field):
         return BS + (PARTN - 1) * 128 + field
     for what, off, value in (('a type GUID byte', entry_off(0), None), ('a unique GUID byte', entry_off(20), None),
@@ -330,7 +308,6 @@ def cmd_selftest():
             bad[off] ^= 0x01
         else:
             bad[off:off + len(value)] = value
-        # with the table's CRC made right again, so that the field itself is what is caught
         n = struct.unpack_from('<I', bad, 80)[0]
         struct.pack_into('<I', bad, 88, binascii.crc32(bytes(bad[BS:BS + n * 128])) & 0xffffffff)
         h = bytearray(bad[:struct.unpack_from('<I', bad, 12)[0]])
@@ -340,13 +317,12 @@ def cmd_selftest():
         log('selftest: GPT with %s changed: %s' % (what, '; '.join(problems) if problems else 'NOT refused'))
         ok &= bool(problems)
     bad = bytearray(raw)
-    bad[BS + (PARTN - 1) * 128 + 40] ^= 0x01                 # without fixing the CRC: the CRC catches it
+    bad[BS + (PARTN - 1) * 128 + 40] ^= 0x01
     problems = check_gpt(bytes(bad))
     log('selftest: GPT with a byte changed and the CRC left: %s' % ('; '.join(problems) or 'NOT refused'))
     ok &= bool(problems)
     log('selftest: %s' % ('every refusal refused, the GPT as it was' if ok else 'FAILED'))
     return ok
-
 
 def main():
     a = sys.argv[1:]
@@ -370,7 +346,6 @@ def main():
     except Refused as e:
         log('REFUSED %s: %s' % (' '.join(a), e))
         sys.exit(2)
-
 
 if __name__ == '__main__':
     main()

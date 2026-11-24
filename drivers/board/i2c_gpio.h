@@ -94,7 +94,7 @@ i2c_gpio_bit(struct i2c_gpio *bus, bool out)
 	if (!i2c_gpio_level(bus->scl)) {
 		bus->clock_timeout = true;
 		i2c_gpio_line(bus, I2C_GPIO_SCL, false);
-		return true; // never mistake SDA held low during a timeout for ACK
+		return true;
 	}
 	i2c_gpio_half_bit();
 	in = i2c_gpio_level(bus->sda);

@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2021 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -47,60 +47,59 @@ Public routines:
 
 	BlockDeallocate
 					Deallocate a contiguous run of allocation blocks.
- 
+
 	BlockMarkAllocated
 					Exported wrapper to mark blocks as in-use.  This will correctly determine
-					whether or not the red-black tree is enabled and call the appropriate function 
+					whether or not the red-black tree is enabled and call the appropriate function
 					if applicable.
 	BlockMarkFree
 					Exported wrapper to mark blocks as freed.  This will correctly determine whether or
 					not the red-black tree is enabled and call the appropriate function if applicable.
 
- 
 	ResetVCBFreeExtCache
 					Since the red-black tree obviates the need to maintain the free extent cache, we do
 					not update it if the tree is also live.  As a result, if we ever need to destroy the trees
 					we should reset the free extent cache so it doesn't confuse us when we need to fall back to the
 					bitmap scanning allocator.
-					We also reset and disable the free extent cache when volume resizing is 
+					We also reset and disable the free extent cache when volume resizing is
 					in flight.
- 
-	UpdateAllocLimit 
+
+	UpdateAllocLimit
 					Adjusts the AllocLimit field in the hfs mount point.  This is used when we need to prevent
-					allocations from occupying space in the region we are modifying during a filesystem resize.  
-					At other times, it should be consistent with the total number of allocation blocks in the 
+					allocations from occupying space in the region we are modifying during a filesystem resize.
+					At other times, it should be consistent with the total number of allocation blocks in the
 					filesystem.  It is also used to shrink or grow the number of blocks that the red-black tree should
 					know about. If growing, scan the new range of bitmap, and if shrinking, reduce the
 					number of items in the tree that we can allocate from.
 
-	ScanUnmapBlocks	
-					Traverse the entire allocation bitmap.  Potentially issue DKIOCUNMAPs to the device as it 
+	ScanUnmapBlocks
+					Traverse the entire allocation bitmap.  Potentially issue DKIOCUNMAPs to the device as it
 					tracks unallocated ranges when iterating the volume bitmap.  Additionally, build up the in-core
 					summary table of the allocation bitmap.
- 
+
 Internal routines:
 	BlockMarkFreeInternal
 					Mark a contiguous range of blocks as free.  The corresponding
 					bits in the volume bitmap will be cleared.  This will actually do the work
 					of modifying the bitmap for us.
-					
+
 	BlockMarkAllocatedInternal
 					Mark a contiguous range of blocks as allocated.  The cor-
 					responding bits in the volume bitmap are set.  Also tests to see
-					if any of the blocks were previously unallocated.  
+					if any of the blocks were previously unallocated.
 	BlockFindContiguous
 					Find a contiguous range of blocks of a given size.  The caller
 					specifies where to begin the search (by block number).  The
 					block number of the first block in the range is returned.  This is only
 					called by the bitmap scanning logic as the red-black tree should be able
-					to do this internally by searching its tree. 
+					to do this internally by searching its tree.
 	BlockFindAny
 					Find and allocate a contiguous range of blocks up to a given size.  The
 					first range of contiguous free blocks found are allocated, even if there
 					are fewer blocks than requested (and even if a contiguous range of blocks
 					of the given size exists elsewhere).
 	BlockFindAnyBitmap
-					Finds a range of blocks per the above requirements without using the 
+					Finds a range of blocks per the above requirements without using the
 					Allocation RB Tree.  This relies on the bitmap-scanning logic in order to find
 					any valid range of free space needed.
 	BlockFindContig
@@ -116,7 +115,7 @@ Internal routines:
 
 	ReleaseBitmapBlock
 					Release a bitmap block back into the buffer cache.
-	
+
 	ReadBitmapRange
 					Given an allocation block number, read a range of bitmap that
 					must begin at that allocation block into a caller supplied buffer.
@@ -130,7 +129,7 @@ Internal routines:
 					with multiple extents in the cache, and handles splitting an
 					extent in the cache if the extent to be removed is in the middle
 					of a cached extent.
-	
+
 	add_free_extent_cache
 					Add an extent to the free extent cache.  It will merge the
 					input extent with extents already in the cache.
@@ -138,32 +137,29 @@ Internal routines:
 					Check whether or not the current transaction
 					has allocated blocks that were recently freed. This may have data safety implications.
 
-
- 
 Debug/Test Routines
 	hfs_isallocated
 					Test to see if any blocks in a range are allocated.  Journal or
 					allocation file lock must be held.
- 
+
 	hfs_isallocated_scan
 					Test to see if any blocks in a range are allocated.  Releases and
 					invalidates the block used when finished.
-	 
-Optimization Routines 
+
+Optimization Routines
 	hfs_alloc_scan_block
-					Given a starting allocation block number, figures out which physical block contains that 
+					Given a starting allocation block number, figures out which physical block contains that
 					allocation block's bit, and scans it from the starting bit until either the ending bit or
 					the end of the block.  Free space extents are inserted into the appropriate red-black tree.
-					
-*/
 
+*/
 
 #include <sys/types.h>
 #include <sys/buf.h>
 
 #if HFS_ALLOC_TEST
 #define KERNEL_DEBUG_CONSTANT(x, a, b, c, d, e) do {} while (0)
-#else // !HFS_ALLOC_TEST
+#else
 
 #include "hfs_macos_defs.h"
 #include <sys/systm.h>
@@ -175,7 +171,7 @@ Optimization Routines
 #include "hfs_endian.h"
 #include "FileMgrInternal.h"
 
-#endif // !HFS_ALLOC_TEST
+#endif
 
 #include <sys/sysctl.h>
 #include <sys/disk.h>
@@ -316,22 +312,21 @@ static OSErr BlockMarkAllocatedInternal (
 static OSErr BlockMarkFreeInternal(
 		ExtendedVCB	*vcb,
 		u_int32_t	startingBlock,
-		u_int32_t	numBlocks, 
+		u_int32_t	numBlocks,
 		Boolean 	do_validate);
-
 
 static OSErr ReadBitmapRange (struct hfsmount *hfsmp, uint32_t offset, uint32_t iosize,
 		uint32_t **buffer, struct buf **blockRef);
 
 static OSErr ReleaseScanBitmapRange( struct buf *bp );
 
-static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t offset, 
+static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t offset,
 		u_int32_t numBlocks, struct jnl_trim_list *list);
 
 static int hfs_issue_unmap (struct hfsmount *hfsmp, struct jnl_trim_list *list);
 
-static int hfs_alloc_scan_range(struct hfsmount *hfsmp, 
-		u_int32_t startbit, 
+static int hfs_alloc_scan_range(struct hfsmount *hfsmp,
+		u_int32_t startbit,
 		u_int32_t *bitToScan,
 		struct jnl_trim_list *list);
 
@@ -343,7 +338,6 @@ static inline int extents_overlap (uint32_t start1, uint32_t len1,
 		uint32_t start2, uint32_t len2) {
 	return !( ((start1 + len1) <= start2) || ((start2 + len2) <= start1) );
 }
-
 
 int hfs_isallocated_scan (struct hfsmount *hfsmp,
 		u_int32_t startingBlock,
@@ -365,10 +359,9 @@ static int hfs_get_next_summary (struct hfsmount *hfsmp, uint32_t block, uint32_
 /* Used in external mount code to initialize the summary table */
 int hfs_init_summary (struct hfsmount *hfsmp);
 
-#if ALLOC_DEBUG 
+#if ALLOC_DEBUG
 void hfs_validate_summary (struct hfsmount *hfsmp);
 #endif
-
 
 /* Functions for manipulating free extent cache */
 static void remove_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBlock, u_int32_t blockCount);
@@ -380,17 +373,16 @@ static void hfs_release_reserved(hfsmount_t *hfsmp, struct rl_entry *range, int 
 /* Functions for getting free exents */
 
 typedef struct bitmap_context {
-	void			*bitmap;				// current bitmap chunk
-	uint32_t		run_offset;				// offset (in bits) from start of bitmap to start of current run
-	uint32_t		chunk_current;			// next bit to scan in the chunk
-	uint32_t		chunk_end;				// number of valid bits in this chunk
+	void			*bitmap;
+	uint32_t		run_offset;
+	uint32_t		chunk_current;
+	uint32_t		chunk_end;
 	struct hfsmount *hfsmp;
 	struct buf		*bp;
-	uint32_t		last_free_summary_bit;	// last marked free summary bit
+	uint32_t		last_free_summary_bit;
 	int				lockflags;
 	uint64_t		lock_start;
 } bitmap_context_t;
-
 
 static errno_t get_more_bits(bitmap_context_t *bitmap_ctx);
 static int bit_count_set(void *bitmap, int start, int end);
@@ -406,7 +398,7 @@ static int clzll(uint64_t x);
  * Validation Routine to verify that the TRIM list maintained by the journal
  * is in good shape relative to what we think the bitmap should have.  We should
  * never encounter allocated blocks in the TRIM list, so if we ever encounter them,
- * we panic.  
+ * we panic.
  */
 int trim_validate_bitmap (struct hfsmount *hfsmp);
 int trim_validate_bitmap (struct hfsmount *hfsmp) {
@@ -444,7 +436,6 @@ int trim_validate_bitmap (struct hfsmount *hfsmp) {
 }
 
 #endif
-
 
 /*
  ;________________________________________________________________________________
@@ -517,10 +508,10 @@ static void hfs_unmap_free_extent(struct hfsmount *hfsmp, u_int32_t startingBloc
  ;				previous contents.  For example, a solid state disk may reuse
  ;				the underlying storage for other blocks.
  ;
- ;				This routine is only supported for journaled volumes.  
- ; 
- ;              *****NOTE*****: 
- ;              This function should *NOT* be used when the volume is fully 
+ ;				This routine is only supported for journaled volumes.
+ ;
+ ;              *****NOTE*****:
+ ;              This function should *NOT* be used when the volume is fully
  ;              mounted.  This function is intended to support a bitmap iteration
  ;              at mount time to fully inform the SSD driver of the state of all blocks
  ;              at mount time, and assumes that there is no allocation/deallocation
@@ -533,7 +524,7 @@ static void hfs_unmap_free_extent(struct hfsmount *hfsmp, u_int32_t startingBloc
  ;  list            - The list of currently tracked trim ranges.
  ;________________________________________________________________________________
  */
-static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t start, 
+static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t start,
 		u_int32_t numBlocks, struct jnl_trim_list *list) {
 
 	u_int64_t offset;
@@ -544,7 +535,6 @@ static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t start,
 		int extent_no = list->extent_count;
 		offset = (u_int64_t) start * hfsmp->blockSize + (u_int64_t) hfsmp->hfsPlusIOPosOffset;
 		length = (u_int64_t) numBlocks * hfsmp->blockSize;
-
 
 		list->extents[extent_no].offset = offset;
 		list->extents[extent_no].length = length;
@@ -570,7 +560,7 @@ static int hfs_track_unmap_blocks (struct hfsmount *hfsmp, u_int32_t start,
  ;________________________________________________________________________________
  */
 
-static int hfs_issue_unmap (struct hfsmount *hfsmp, struct jnl_trim_list *list) 
+static int hfs_issue_unmap (struct hfsmount *hfsmp, struct jnl_trim_list *list)
 {
 	dk_unmap_t unmap;
 	int error = 0;
@@ -587,15 +577,15 @@ static int hfs_issue_unmap (struct hfsmount *hfsmp, struct jnl_trim_list *list)
 		if (hfs_kdebug_allocation & HFSDBG_UNMAP_ENABLED) {
 			KERNEL_DEBUG_CONSTANT(HFSDBG_UNMAP_SCAN_TRIM | DBG_FUNC_NONE, hfsmp->hfs_raw_dev, unmap.extentsCount, 0, 0, 0);
 		}
-	
+
 #if CONFIG_PROTECT
-		/* 
+		/*
 		 * If we have not yet completed the first scan through the bitmap, then
 		 * optionally inform the block driver below us that this is an initialization
 		 * TRIM scan, if it can deal with this information.
 		 */
 		if ((hfsmp->scan_var & HFS_ALLOCATOR_SCAN_COMPLETED) == 0) {
-			unmap.options |= _DK_UNMAP_INITIALIZE;	
+			unmap.options |= _DK_UNMAP_INITIALIZE;
 		}
 #endif
 		/* Issue a TRIM and flush them out */
@@ -653,7 +643,6 @@ static void hfs_unmap_alloc_extent(struct hfsmount *hfsmp, u_int32_t startingBlo
 		KERNEL_DEBUG_CONSTANT(HFSDBG_UNMAP_ALLOC | DBG_FUNC_END, err, 0, 0, 0, 0);
 }
 
-
 /*
 ;________________________________________________________________________________
 ;
@@ -704,15 +693,14 @@ hfs_trim_callback(void *arg, uint32_t extent_count, const dk_extent_t *extents)
 		KERNEL_DEBUG_CONSTANT(HFSDBG_UNMAP_CALLBACK | DBG_FUNC_END, 0, 0, 0, 0, 0);
 }
 
-
 /*
    ;________________________________________________________________________________
    ;
    ; Routine:		CheckUnmappedBytes
    ;
-   ; Function:	From the specified inputs, determine if the extent in question overlaps 
+   ; Function:	From the specified inputs, determine if the extent in question overlaps
    ;				space that was recently freed, where the recently freed space may still be
-   ;				lingering in an uncommitted journal transaction.  This may have data safety 
+   ;				lingering in an uncommitted journal transaction.  This may have data safety
    ;				implications.  The intended use is to decide whether or not to force a journal flush
    ;				before allowing file data I/O to be issued.  If we did not do this
    ;				then it would be possible to issue the file I/O ahead of the
@@ -755,7 +743,7 @@ CheckUnmappedBytes (struct hfsmount *hfsmp, uint64_t blockno, uint64_t numblocks
 		device_offset += hfsmp->hfsPlusIOPosOffset;
 		numbytes = (((uint64_t)hfsmp->blockSize) * numblocks);
 
-		/* 
+		/*
 		 * Since we check that the device_offset isn't too large, it's safe to subtract it
 		 * from the size in the second check.
 		 */
@@ -785,7 +773,6 @@ CheckUnmappedBytes (struct hfsmount *hfsmp, uint64_t blockno, uint64_t numblocks
 
 }
 
-
 /*
  ;________________________________________________________________________________
  ;
@@ -796,21 +783,21 @@ CheckUnmappedBytes (struct hfsmount *hfsmp, uint64_t blockno, uint64_t numblocks
  ;				up-to-date as possible with which blocks are unmapped.
  ;				Additionally build up the summary table as needed.
  ;
- ;				This function reads the bitmap in large block size 
- ; 				(up to 1MB) unlike the runtime which reads the bitmap 
- ; 				in 4K block size.  So if this function is being called 
- ;				after the volume is mounted and actively modified, the 
- ;				caller needs to invalidate all of the existing buffers 
- ;				associated with the bitmap vnode before calling this 
- ; 				function.  If the buffers are not invalidated, it can 
+ ;				This function reads the bitmap in large block size
+ ; 				(up to 1MB) unlike the runtime which reads the bitmap
+ ; 				in 4K block size.  So if this function is being called
+ ;				after the volume is mounted and actively modified, the
+ ;				caller needs to invalidate all of the existing buffers
+ ;				associated with the bitmap vnode before calling this
+ ; 				function.  If the buffers are not invalidated, it can
  ;				cause buf_t collision and potential data corruption.
- ;  
+ ;
  ; Input Arguments:
  ;	hfsmp			- The volume containing the allocation blocks.
  ;________________________________________________________________________________
  */
 
-u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp) 
+u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 {
 	u_int32_t blocks_scanned = 0;
 	int error = 0;
@@ -829,7 +816,7 @@ u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 	 */
 	bzero (&trimlist, sizeof(trimlist));
 
-	/* 
+	/*
 	 * Any trim related work should be tied to whether the underlying
 	 * storage media supports UNMAP, as any solid state device would
 	 * on desktop or embedded.
@@ -837,12 +824,12 @@ u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 	 * We do this because we may want to scan the full bitmap on
 	 * desktop for spinning media for the purposes of building up the
 	 * summary table.
-	 * 
+	 *
 	 * We also avoid sending TRIMs down to the underlying media if the
 	 * mount is read-only.
 	 */
 
-	if ((hfsmp->hfs_flags & HFS_UNMAP) && 
+	if ((hfsmp->hfs_flags & HFS_UNMAP) &&
 			((hfsmp->hfs_flags & HFS_READ_ONLY) == 0)) {
 		/* If the underlying device supports unmap and the mount is read-write, initialize */
 		int alloc_count = PAGE_SIZE / sizeof(dk_extent_t);
@@ -862,7 +849,7 @@ u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 		}
 	}
 
-	if ((hfsmp->hfs_flags & HFS_UNMAP) && 
+	if ((hfsmp->hfs_flags & HFS_UNMAP) &&
 			((hfsmp->hfs_flags & HFS_READ_ONLY) == 0)) {
 		if (error == 0) {
 			hfs_issue_unmap(hfsmp, &trimlist);
@@ -872,7 +859,7 @@ u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 		}
 	}
 
-	/* 
+	/*
 	 * This is in an #if block because hfs_validate_summary prototype and function body
 	 * will only show up if ALLOC_DEBUG is on, to save wired memory ever so slightly.
 	 */
@@ -892,15 +879,14 @@ u_int32_t ScanUnmapBlocks (struct hfsmount *hfsmp)
 	return error;
 }
 
-static void add_to_reserved_list(hfsmount_t *hfsmp, uint32_t start, 
-								 uint32_t count, int list, 
+static void add_to_reserved_list(hfsmount_t *hfsmp, uint32_t start,
+								 uint32_t count, int list,
 								 struct rl_entry **reservation)
 {
 	struct rl_entry *range, *next_range;
 
 	if (list == HFS_TENTATIVE_BLOCKS) {
 		int nranges = 0;
-		// Don't allow more than 4 tentative reservations
 		TAILQ_FOREACH_SAFE(range, &hfsmp->hfs_reserved_ranges[HFS_TENTATIVE_BLOCKS],
 						   rl_link, next_range) {
 			if (++nranges > 3)
@@ -1019,7 +1005,7 @@ errno_t hfs_block_alloc(hfsmount_t *hfsmp,
  ; Function:   Allocate space on a volume.	If contiguous allocation is requested,
  ;			   at least the requested number of bytes will be allocated or an
  ;			   error will be returned.	If contiguous allocation is not forced,
- ;			   the space will be allocated with the first largest extent available 
+ ;			   the space will be allocated with the first largest extent available
  ;			   at the requested starting allocation block.  If there is not enough
  ;			   room there, a block allocation of less than the requested size will be
  ;			   allocated.
@@ -1091,7 +1077,7 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 {
 	u_int32_t  freeBlocks;
 	OSErr			err = 0;
-	Boolean			updateAllocPtr = false;		//	true if nextAllocation needs to be updated
+	Boolean			updateAllocPtr = false;
 	Boolean forceContiguous = false;
 	Boolean forceFlush;
 
@@ -1128,7 +1114,6 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 				extent->startBlock = range->rl_start;
 				extent->blockCount = count;
 
-				// Should we go straight to commit?
 				if (!ISSET(flags, HFS_ALLOC_LOCKED))
 					SET(flags, HFS_ALLOC_COMMIT);
 
@@ -1156,24 +1141,22 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 
 	hfs_assert(hfsmp->freeBlocks >= hfsmp->tentativeBlocks);
 
-	// See if we have to steal tentative blocks
 	if (freeBlocks < hfsmp->tentativeBlocks + minBlocks)
 		SET(flags, HFS_ALLOC_IGNORE_TENTATIVE);
 
-	/* Skip free block check if blocks are being allocated for relocating 
+	/* Skip free block check if blocks are being allocated for relocating
 	 * data during truncating a volume.
-	 * 
-	 * During hfs_truncatefs(), the volume free block count is updated 
-	 * before relocating data to reflect the total number of free blocks 
-	 * that will exist on the volume after resize is successful.  This 
-	 * means that we have reserved allocation blocks required for relocating 
+	 *
+	 * During hfs_truncatefs(), the volume free block count is updated
+	 * before relocating data to reflect the total number of free blocks
+	 * that will exist on the volume after resize is successful.  This
+	 * means that we have reserved allocation blocks required for relocating
 	 * the data and hence there is no need to check the free blocks.
-	 * It will also prevent resize failure when the number of blocks in 
-	 * an extent being relocated is more than the free blocks that will 
+	 * It will also prevent resize failure when the number of blocks in
+	 * an extent being relocated is more than the free blocks that will
 	 * exist after the volume is resized.
 	 */
 	if ((flags & HFS_ALLOC_SKIPFREEBLKS) == 0) {
-		//	If the disk is already full, don't bother.
 		if (freeBlocks == 0) {
 			err = dskFulErr;
 			goto exit;
@@ -1202,17 +1185,13 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 		goto mark_allocated;
 	}
 
-	//
-	//	If caller didn't specify a starting block number, then use the volume's
-	//	next block to allocate from.
-	//
 	if (startingBlock == 0) {
 		hfs_lock_mount (hfsmp);
 
 		/* Sparse Allocation and nextAllocation are both used even if the R/B Tree is on */
 		if (hfsmp->hfs_flags & HFS_HAS_SPARSE_DEVICE) {
 			startingBlock = hfsmp->sparseAllocation;
-		} 
+		}
 		else {
 			startingBlock = hfsmp->nextAllocation;
 		}
@@ -1220,23 +1199,18 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 		updateAllocPtr = true;
 	}
 
-
 	if (startingBlock >= hfsmp->allocLimit) {
 		startingBlock = 0; /* overflow so start at beginning */
 	}
 
-	//
-	//	If the request must be contiguous, then find a sequence of free blocks
-	//	that is long enough.  Otherwise, find the first free block.
-	//
 	if (forceContiguous) {
 		err = BlockFindContig(hfsmp, startingBlock, minBlocks, maxBlocks,
 				flags, &extent->startBlock, &extent->blockCount);
 		/*
-		 * If we allocated from a new position then also update the roving allocator.  
-		 * This will keep the roving allocation pointer up-to-date even 
+		 * If we allocated from a new position then also update the roving allocator.
+		 * This will keep the roving allocation pointer up-to-date even
 		 * if we are using the new R/B tree allocator, since
-		 * it doesn't matter to us here, how the underlying allocator found 
+		 * it doesn't matter to us here, how the underlying allocator found
 		 * the block to vend out.
 		 */
 		if ((err == noErr) &&
@@ -1245,7 +1219,7 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 				 (extent->startBlock > hfsmp->hfs_metazone_end))) {
 			updateAllocPtr = true;
 		}
-	} else {					
+	} else {
 		/*
 		 * Scan the bitmap once, gather the N largest free extents, then
 		 * allocate from these largest extents.  Repeat as needed until
@@ -1254,7 +1228,7 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 		 * contiguous allocation first.
 		 *
 		 * Note that the free-extent cache will be cease to be updated if
-		 * we are using the red-black tree for allocations.  If we jettison 
+		 * we are using the red-black tree for allocations.  If we jettison
 		 * the tree, then we will reset the free-extent cache and start over.
 		 */
 
@@ -1263,7 +1237,7 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 			flags &= ~HFS_ALLOC_FLUSHTXN;
 		}
 
-		/* 
+		/*
 		 * BlockFindKnown only examines the free extent cache; anything in there will
 		 * have been committed to stable storage already.
 		 */
@@ -1273,40 +1247,40 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 		/* dskFulErr out of BlockFindKnown indicates an empty Free Extent Cache */
 
 		if (err == dskFulErr) {
-			/* 
+			/*
 			 * Now we have to do a bigger scan.  Start at startingBlock and go up until the
 			 * allocation limit.  We 'trust' the summary bitmap in this call, if it tells us
 			 * that it could not find any free space.
 			 */
 			err = BlockFindAny(hfsmp, startingBlock, hfsmp->allocLimit,
-					maxBlocks, flags, true, 
+					maxBlocks, flags, true,
 					&extent->startBlock, &extent->blockCount);
 		}
 		if (err == dskFulErr) {
 			/*
-			 * Vary the behavior here if the summary table is on or off.  
+			 * Vary the behavior here if the summary table is on or off.
 			 * If it is on, then we don't trust it it if we get into this case and
 			 * basically do a full scan for maximum coverage.
 			 * If it is off, then we trust the above and go up until the startingBlock.
 			 */
 			if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 				err = BlockFindAny(hfsmp, 1, hfsmp->allocLimit, maxBlocks,
-						flags, false, 
+						flags, false,
 						&extent->startBlock, &extent->blockCount);
 			}
 			else {
 				err = BlockFindAny(hfsmp, 1, startingBlock, maxBlocks,
-						flags, false, 
+						flags, false,
 						&extent->startBlock, &extent->blockCount);
-			}	
+			}
 
 			/*
 		     * Last Resort: Find/use blocks that may require a journal flush.
-	 		 */		 
+	 		 */
 			if (err == dskFulErr && forceFlush) {
 				flags |= HFS_ALLOC_FLUSHTXN;
 				err = BlockFindAny(hfsmp, 1, hfsmp->allocLimit, maxBlocks,
-						flags, false, 
+						flags, false,
 						&extent->startBlock, &extent->blockCount);
 			}
 		}
@@ -1317,7 +1291,6 @@ OSErr hfs_block_alloc_int(hfsmount_t *hfsmp,
 
 mark_allocated:
 
-	// Handle alignment
 	if (ap && ap->alignment && extent->blockCount < ap->max_blocks) {
 		/*
 		 * See the comment in FileMgrInternal.h for alignment
@@ -1326,7 +1299,6 @@ mark_allocated:
 		uint32_t rounding = ((extent->blockCount + ap->alignment_offset)
 							 % ap->alignment);
 
-		// @minBlocks is still the minimum
 		if (extent->blockCount >= minBlocks + rounding)
 			extent->blockCount -= rounding;
 	}
@@ -1374,20 +1346,7 @@ mark_allocated:
 		}
 	}
 
-	// if we actually allocated something then go update the
-	// various bits of state that we maintain regardless of
-	// whether there was an error (i.e. partial allocations
-	// still need to update things like the free block count).
-	//
 	if (extent->blockCount != 0) {
-		//
-		//	If we used the volume's roving allocation pointer, then we need to update it.
-		//	Adding in the length of the current allocation might reduce the next allocate
-		//	call by avoiding a re-scan of the already allocated space.  However, the clump
-		//	just allocated can quite conceivably end up being truncated or released when
-		//	the file is closed or its EOF changed.  Leaving the allocation pointer at the
-		//	start of the last allocation will avoid unnecessary fragmentation in this case.
-		//
 		hfs_lock_mount (hfsmp);
 
 		if (!ISSET(flags, HFS_ALLOC_USE_TENTATIVE | HFS_ALLOC_COMMIT)) {
@@ -1417,17 +1376,16 @@ mark_allocated:
 			if (rl_len(*ap->reservation_in) <= 0)
 				hfs_free_tentative(hfsmp, ap->reservation_in);
 		} else if (ISSET(flags, HFS_ALLOC_COMMIT)) {
-			// Handle committing locked extents
 			hfs_assert(hfsmp->lockedBlocks >= extent->blockCount);
 			(*ap->reservation_in)->rl_start += extent->blockCount;
 			hfsmp->lockedBlocks -= extent->blockCount;
 			hfs_free_locked(hfsmp, ap->reservation_in);
 		}
 
-		/* 
-		 * Update the number of free blocks on the volume 
+		/*
+		 * Update the number of free blocks on the volume
 		 *
-		 * Skip updating the free blocks count if the block are 
+		 * Skip updating the free blocks count if the block are
 		 * being allocated to relocate data as part of hfs_truncatefs()
 		 */
 
@@ -1449,7 +1407,7 @@ mark_allocated:
 								 0, ap->reservation_out);
 		} else if (ISSET(flags, HFS_ALLOC_LOCKED)) {
 			hfs_assert(ap);
-			add_to_reserved_list(hfsmp, extent->startBlock, extent->blockCount, 
+			add_to_reserved_list(hfsmp, extent->startBlock, extent->blockCount,
 								 1, ap->reservation_out);
 		}
 
@@ -1476,16 +1434,13 @@ mark_allocated:
 			TAILQ_FOREACH_SAFE(range, ranges, rl_link, next_range) {
 				switch (rl_overlap(range, start, end)) {
 					case RL_OVERLAPCONTAINSRANGE:
-						// Keep the bigger part
 						if (start - range->rl_start > range->rl_end - end) {
-							// Discard the tail
 							hfsmp->tentativeBlocks -= range->rl_end + 1 - start;
 							hfs_release_summary(hfsmp, end + 1, range->rl_end - end);
 							const uint32_t old_end = range->rl_end;
 							range->rl_end = start - 1;
 							add_free_extent_cache(hfsmp, end + 1, old_end - end);
 						} else {
-							// Discard the head
 							hfsmp->tentativeBlocks -= end + 1 - range->rl_start;
 							hfs_release_summary(hfsmp, range->rl_start,
 												start - range->rl_start);
@@ -1530,18 +1485,17 @@ exit:
 				panic ("BlockAllocate: vending block past allocLimit!");
 			}
 
-			if ((extent->startBlock + extent->blockCount) >= hfsmp->totalBlocks) {	
+			if ((extent->startBlock + extent->blockCount) >= hfsmp->totalBlocks) {
 				panic ("BlockAllocate: vending too many invalid blocks!");
 			}
 
-			if ((extent->startBlock + extent->blockCount) >= hfsmp->allocLimit) {	
+			if ((extent->startBlock + extent->blockCount) >= hfsmp->allocLimit) {
 				panic ("BlockAllocate: vending too many invalid blocks past allocLimit!");
 			}
 		}
 	}
 
 	if (err) {
-		// Just to be safe...
 		extent->startBlock = 0;
 		extent->blockCount = 0;
 	}
@@ -1551,7 +1505,6 @@ exit:
 
 	return err;
 }
-
 
 /*
 ;________________________________________________________________________________
@@ -1576,9 +1529,9 @@ exit:
 */
 
 OSErr BlockDeallocate (
-		ExtendedVCB		*vcb,			//	Which volume to deallocate space on
-		u_int32_t		firstBlock,		//	First block in range to deallocate
-		u_int32_t		numBlocks, 		//	Number of contiguous blocks to deallocate
+		ExtendedVCB		*vcb,
+		u_int32_t		firstBlock,
+		u_int32_t		numBlocks,
 		hfs_block_alloc_flags_t flags)
 {
 	if (ISSET(flags, HFS_ALLOC_TENTATIVE | HFS_ALLOC_LOCKED))
@@ -1591,23 +1544,19 @@ OSErr BlockDeallocate (
 	if (hfs_kdebug_allocation & HFSDBG_ALLOC_ENABLED)
 		KERNEL_DEBUG_CONSTANT(HFSDBG_BLOCK_DEALLOCATE | DBG_FUNC_START, firstBlock, numBlocks, flags, 0, 0);
 
-	//
-	//	If no blocks to deallocate, then exit early
-	//
 	if (numBlocks == 0) {
 		err = noErr;
 		goto Exit;
 	}
-
 
 	if (ALLOC_DEBUG) {
 		if (firstBlock >= hfsmp->totalBlocks) {
 			panic ("BlockDeallocate: freeing invalid blocks!");
 		}
 
-		if ((firstBlock + numBlocks) >= hfsmp->totalBlocks) {	
+		if ((firstBlock + numBlocks) >= hfsmp->totalBlocks) {
 			panic ("BlockDeallocate: freeing too many invalid blocks!");
-		}			
+		}
 	}
 
 	/*
@@ -1624,13 +1573,10 @@ OSErr BlockDeallocate (
 		goto Exit;
 	}
 
-	//
-	//	Update the volume's free block count, and mark the VCB as dirty.
-	//
 	hfs_lock_mount(hfsmp);
-	/* 
-	 * Do not update the free block count.  This flags is specified 
-	 * when a volume is being truncated.  
+	/*
+	 * Do not update the free block count.  This flags is specified
+	 * when a volume is being truncated.
 	 */
 	if ((flags & HFS_ALLOC_SKIPFREEBLKS) == 0) {
 		vcb->freeBlocks += numBlocks;
@@ -1673,7 +1619,6 @@ Exit:
 	return err;
 }
 
-
 u_int8_t freebitcount[16] = {
 	4, 3, 3, 2, 3, 2, 2, 1,  /* 0 1 2 3 4 5 6 7 */
 	3, 2, 2, 1, 2, 1, 1, 0,  /* 8 9 A B C D E F */
@@ -1714,7 +1659,7 @@ MetaZoneFreeBlocks(ExtendedVCB *vcb)
 				(void) ReleaseBitmapBlock(vcb, blockRef, false);
 				blockRef = 0;
 			}
-			if (ReadBitmapBlock(vcb, bit, &currCache, &blockRef, 
+			if (ReadBitmapBlock(vcb, bit, &currCache, &blockRef,
 								HFS_ALLOC_IGNORE_TENTATIVE) != 0) {
 				return (0);
 			}
@@ -1732,7 +1677,6 @@ MetaZoneFreeBlocks(ExtendedVCB *vcb)
 
 	return (freeblocks);
 }
-
 
 /*
  * Obtain the next allocation block (bit) that's
@@ -1756,8 +1700,6 @@ static u_int32_t NextBitmapBlock(
 	return (bit);
 }
 
-
-// Assumes @bitmap is aligned to 8 bytes and multiple of 8 bytes.
 static void bits_set(void *bitmap, int start, int end)
 {
 	const int start_bit = start & 63;
@@ -1769,7 +1711,6 @@ static void bits_set(void *bitmap, int start, int end)
 	uint64_t *p = (uint64_t *)bitmap + start / 64;
 
 	if ((start & ~63) == (end & ~63)) {
-		// Start and end in same 64 bits
 		*p |= RIGHT_MASK(start_bit) & LEFT_MASK(end_bit);
 	} else {
 		*p++ |= RIGHT_MASK(start_bit);
@@ -1784,7 +1725,6 @@ static void bits_set(void *bitmap, int start, int end)
 	}
 }
 
-// Modifies the buffer and applies any reservations that we might have
 static buf_t process_reservations(hfsmount_t *hfsmp, buf_t bp, off_t offset,
 								  hfs_block_alloc_flags_t flags,
 								  bool always_copy)
@@ -1847,10 +1787,9 @@ static buf_t process_reservations(hfsmount_t *hfsmp, buf_t bp, off_t offset,
 			hfs_assert(b < buf_count(bp) * 8);
 			hfs_assert(b >= a);
 
-			// b is inclusive
 			bits_set(buffer, a, b + 1);
 		}
-	} // for (;;)
+	}
 
 	return bp;
 }
@@ -1890,7 +1829,7 @@ static OSErr ReadBitmapBlock(ExtendedVCB		*vcb,
 	/*
 	 * volume bitmap blocks are protected by the allocation file lock
 	 */
-	REQUIRE_FILE_LOCK(vcb->hfs_allocation_vp, false);	
+	REQUIRE_FILE_LOCK(vcb->hfs_allocation_vp, false);
 
 	blockSize = (u_int32_t)vcb->vcbVBMIOSize;
 	block = (daddr64_t)(bit / (blockSize * kBitsPerByte));
@@ -1898,7 +1837,7 @@ static OSErr ReadBitmapBlock(ExtendedVCB		*vcb,
 	/* HFS+ / HFSX */
 	if (vcb->vcbSigWord != kHFSSigWord) {
 		vp = vcb->hfs_allocation_vp;	/* use allocation file vnode */
-	} 
+	}
 
 	err = (int)buf_meta_bread(vp, block, blockSize, NOCRED, &bp);
 
@@ -1927,19 +1866,18 @@ static OSErr ReadBitmapBlock(ExtendedVCB		*vcb,
 	return err;
 }
 
-
 /*
 ;_______________________________________________________________________
 ;
 ; Routine:	ReadBitmapRange
 ;
-; Function:	Read in a range of the bitmap starting at the given offset. 
+; Function:	Read in a range of the bitmap starting at the given offset.
 ;			Use the supplied size to determine the amount of I/O to generate
 ;			against the bitmap file. Return a pointer to the bitmap block.
 ;
 ; Inputs:
 ;	hfsmp		--	Pointer to hfs mount
-;	offset		--	byte offset into the bitmap file 
+;	offset		--	byte offset into the bitmap file
 ;	size		--  How much I/O to generate against the bitmap file.
 ;
 ; Outputs:
@@ -1973,16 +1911,16 @@ static OSErr ReadBitmapRange(struct hfsmount *hfsmp, uint32_t offset,
 	vp = hfsmp->hfs_allocation_vp;	/* use allocation file vnode */
 
 	/*
-	 * The byte offset argument must be converted into bitmap-relative logical 
+	 * The byte offset argument must be converted into bitmap-relative logical
 	 * block numbers before using it in buf_meta_bread.
-	 * 
+	 *
 	 * buf_meta_bread (and the things it calls) will eventually try to
-	 * reconstruct the byte offset into the file by multiplying the logical 
+	 * reconstruct the byte offset into the file by multiplying the logical
 	 * block number passed in below by the vcbVBMIOSize field in the mount
 	 * point.  So we prepare for that by converting the byte offset back into
 	 * logical blocks in terms of VBMIOSize units.
-	 * 
-	 * The amount of I/O requested and the byte offset should be computed 
+	 *
+	 * The amount of I/O requested and the byte offset should be computed
 	 * based on the helper function in the frame that called us, so we can
 	 * get away with just doing a simple divide here.
 	 */
@@ -2011,13 +1949,12 @@ static OSErr ReadBitmapRange(struct hfsmount *hfsmp, uint32_t offset,
 	return err;
 }
 
-
 /*
 ;_______________________________________________________________________
 ;
 ; Routine:	ReleaseBitmapBlock
 ;
-; Function:	Relase a bitmap block. 
+; Function:	Relase a bitmap block.
 ;
 ; Inputs:
 ;	vcb
@@ -2069,14 +2006,14 @@ static OSErr ReleaseBitmapBlock(
 /*
  * ReleaseScanBitmapRange
  *
- * This is used to release struct bufs that were created for use by 
+ * This is used to release struct bufs that were created for use by
  * bitmap scanning code.  Because they may be of sizes different than the
- * typical runtime manipulation code, we want to force them to be purged out 
- * of the buffer cache ASAP, so we'll release them differently than in the 
- * ReleaseBitmapBlock case.  
+ * typical runtime manipulation code, we want to force them to be purged out
+ * of the buffer cache ASAP, so we'll release them differently than in the
+ * ReleaseBitmapBlock case.
  *
  * Additionally, because we know that we're only reading the blocks and that they
- * should have been clean prior to reading them, we will never 
+ * should have been clean prior to reading them, we will never
  * issue a write to them (thus dirtying them).
  */
 
@@ -2101,7 +2038,7 @@ static OSErr ReleaseScanBitmapRange(struct buf *bp ) {
 	return (0);
 }
 
-/* 
+/*
  * @extent.startBlock, on input, contains a preferred block for the
  * allocation.  @extent.blockCount, on input, contains the minimum
  * number of blocks acceptable.  Upon success, the result is conveyed
@@ -2116,7 +2053,6 @@ static OSErr hfs_alloc_try_hard(hfsmount_t *hfsmp,
 
 	const uint32_t min_blocks = extent->blockCount;
 
-	// It's > rather than >= because the last block is always reserved
 	if (extent->startBlock > 0 && extent->startBlock < hfsmp->allocLimit
 		&& hfsmp->allocLimit - extent->startBlock > max_blocks) {
 		/*
@@ -2142,7 +2078,6 @@ static OSErr hfs_alloc_try_hard(hfsmount_t *hfsmp,
 	} else if (err != dskFulErr)
 		return err;
 
-	// Try a more exhaustive search
 	return BlockFindContiguous(hfsmp, 1, hfsmp->allocLimit,
 							   min_blocks, max_blocks,
 							   /* useMetaZone: */ true,
@@ -2185,10 +2120,10 @@ static OSErr BlockFindContig(
 	OSErr retval = noErr;
 	uint32_t currentStart = startingBlock;
 
-	uint32_t foundStart = 0; // values to emit to caller
+	uint32_t foundStart = 0;
 	uint32_t foundCount = 0;
 
-	uint32_t collision_start = 0;  // if we have to re-allocate a recently deleted extent, use this
+	uint32_t collision_start = 0;
 	uint32_t collision_count = 0;
 
 	int err;
@@ -2213,7 +2148,7 @@ static OSErr BlockFindContig(
 		 * with the free extent cache, this can lead to duplicate entries
 		 * in the cache, causing the same blocks to be allocated twice.
 		 */
-		retval = BlockFindContiguous(vcb, currentStart, vcb->allocLimit, minBlocks, 
+		retval = BlockFindContiguous(vcb, currentStart, vcb->allocLimit, minBlocks,
 				maxBlocks, useMetaZone, true, &foundStart, &foundCount, flags);
 
 		if (retval == dskFulErr && currentStart != 0) {
@@ -2224,7 +2159,7 @@ static OSErr BlockFindContig(
 			 * -worthy and do a full scan.
 			 */
 			if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
-				retval = BlockFindContiguous(vcb, 1, vcb->allocLimit, minBlocks, 
+				retval = BlockFindContiguous(vcb, 1, vcb->allocLimit, minBlocks,
 						maxBlocks, useMetaZone, false, &foundStart, &foundCount, flags);
 			}
 			else {
@@ -2240,13 +2175,13 @@ static OSErr BlockFindContig(
 		/* Do we overlap with the recently found collision extent? */
 		if (collision_start) {
 			if (extents_overlap (foundStart, foundCount, collision_start, collision_count)) {
-				/* 
+				/*
 				 * We've looped around, and the only thing we could use was the collision extent.
 				 * Since we are allowed to use it, go ahead and do so now.
 				 */
 				if(allowReuse) {
-					/* 
-					 * then we couldn't find anything except values which might have been 
+					/*
+					 * then we couldn't find anything except values which might have been
 					 * recently deallocated. just return our cached value if we are allowed to.
 					 */
 					foundStart = collision_start;
@@ -2257,7 +2192,7 @@ static OSErr BlockFindContig(
 					/* Otherwise, we looped around and couldn't find anything that wouldn't require a journal flush. */
 					retval = dskFulErr;
 					goto bailout;
-				}	
+				}
 			}
 		}
 
@@ -2269,9 +2204,9 @@ static OSErr BlockFindContig(
 					(uint64_t) foundCount, &recently_deleted, &nextStart);
 			if (err == 0) {
 				if(recently_deleted != 0) {
-					/* 
+					/*
 					 * these blocks were recently deleted/deallocated.  Cache the extent, but
-					 * but keep searching to see if we can find one that won't collide here. 
+					 * but keep searching to see if we can find one that won't collide here.
 					 */
 					if (collision_start == 0) {
 						collision_start = foundStart;
@@ -2279,8 +2214,8 @@ static OSErr BlockFindContig(
 					}
 					recently_deleted = 0;
 
-					/* 
-					 * advance currentStart to the point just past the overlap we just found. Note that 
+					/*
+					 * advance currentStart to the point just past the overlap we just found. Note that
 					 * we will automatically loop around to start of the bitmap as needed.
 					 */
 					currentStart = nextStart;
@@ -2289,14 +2224,14 @@ static OSErr BlockFindContig(
 					foundCount = 0;
 				}
 			}
-		} // end jnl/deleted case
+		}
 
-		/* 
+		/*
 		 * If we found something good, we'd break out of the loop at the top; foundCount
 		 * and foundStart should be set.
 		 */
 
-	} // end while loop. 
+	}
 
 bailout:
 
@@ -2311,7 +2246,6 @@ bailout:
 	return retval;
 
 }
-
 
 /*
 _______________________________________________________________________
@@ -2361,12 +2295,12 @@ static OSErr BlockFindAny(
 	if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 		uint32_t suggested_start;
 
-		/* 
-		 * If the summary table is enabled, scan through it to find the first free 
+		/*
+		 * If the summary table is enabled, scan through it to find the first free
 		 * block.  If there was an error, or we couldn't find anything free in the
 		 * summary table, then just leave the start_blk fields unmodified. We wouldn't
 		 * have gotten to this point if the mount point made it look like there was possibly
-		 * free space in the FS. 
+		 * free space in the FS.
 		 */
 		err = hfs_find_summary_free (hfsmp, startingBlock, &suggested_start);
 		if (err == 0) {
@@ -2375,18 +2309,18 @@ static OSErr BlockFindAny(
 		else {
 			/* Differentiate between ENOSPC and a more esoteric error in the above call. */
 			if ((err == ENOSPC) && (trustSummary)) {
-				/* 
+				/*
 				 * The 'trustSummary' argument is for doing a full scan if we really
 				 * really, need the space and we think it's somewhere but can't find it in the
-				 * summary table. If it's true, then we trust the summary table and return 
+				 * summary table. If it's true, then we trust the summary table and return
 				 * dskFulErr if we couldn't find it above.
 				 */
 				return dskFulErr;
 			}
-			/* 
+			/*
 			 * If either trustSummary was false or we got a different errno, then we
 			 * want to fall through to the real bitmap single i/o code...
-			 */ 
+			 */
 		}
 	}
 
@@ -2395,7 +2329,6 @@ static OSErr BlockFindAny(
 
 	return err;
 }
-
 
 /*
  * BlockFindAnyBitmap finds free ranges by scanning the bitmap to
@@ -2413,10 +2346,10 @@ static OSErr BlockFindAnyBitmap(
 		u_int32_t		*actualNumBlocks)
 {
 	OSErr			err;
-	register u_int32_t	block = 0;		//	current block number
-	register u_int32_t	currentWord;	//	Pointer to current word within bitmap block
-	register u_int32_t	bitMask;		//	Word with given bits already set (ready to OR in)
-	register u_int32_t	wordsLeft;		//	Number of words left in this bitmap block
+	register u_int32_t	block = 0;
+	register u_int32_t	currentWord;
+	register u_int32_t	bitMask;
+	register u_int32_t	wordsLeft;
 	u_int32_t  *buffer = NULL;
 	u_int32_t  *currCache = NULL;
 	uintptr_t  blockRef = 0;
@@ -2433,7 +2366,7 @@ restartSearchAny:
 
 	/*
 	 * When we're skipping the metadata zone and the start/end
-	 * range overlaps with the metadata zone then adjust the 
+	 * range overlaps with the metadata zone then adjust the
 	 * start to be outside of the metadata zone.  If the range
 	 * is entirely inside the metadata zone then we can deny the
 	 * request (dskFulErr).
@@ -2449,21 +2382,14 @@ restartSearchAny:
 		}
 	}
 
-	//	Since this routine doesn't wrap around
 	if (maxBlocks > (endingBlock - startingBlock)) {
 		maxBlocks = endingBlock - startingBlock;
 	}
 
-	//
-	//	Pre-read the first bitmap block
-	//
 	err = ReadBitmapBlock(vcb, startingBlock, &currCache, &blockRef, flags);
 	if (err != noErr) goto Exit;
 	buffer = currCache;
 
-	//
-	//	Set up the current position within the block
-	//
 	{
 		u_int32_t wordIndexInBlock;
 
@@ -2488,25 +2414,22 @@ restartSearchAny:
 		if ((currentWord & bitMask) == 0)
 			break;
 
-		//	Next bit
 		++block;
 		bitMask >>= 1;
 		if (bitMask == 0) {
-			//	Next word
 			bitMask = kHighBitInWordMask;
 			++buffer;
 
 			if (--wordsLeft == 0) {
-				//	Next block
 				buffer = currCache = NULL;
 				if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 					/*
 					 * If summary_block_scan is non-zero, then we must have
 					 * pulled a bitmap file block into core, and scanned through
-					 * the entire thing.  Because we're in this loop, we are 
+					 * the entire thing.  Because we're in this loop, we are
 					 * implicitly trusting that the bitmap didn't have any knowledge
 					 * about this particular block.  As a result, update the bitmap
-					 * (lazily, now that we've scanned it) with our findings that 
+					 * (lazily, now that we've scanned it) with our findings that
 					 * this particular block is completely used up.
 					 */
 					if (summary_block_scan != 0) {
@@ -2540,19 +2463,16 @@ restartSearchAny:
 		}
 	}
 
-	//	Did we get to the end of the bitmap before finding a free block?
-	//	If so, then couldn't allocate anything.
 	if (block >= endingBlock) {
 		err = dskFulErr;
 		goto Exit;
 	}
 
-
-	/* 
+	/*
 	 * Don't move forward just yet.  Verify that either one of the following
 	 * two conditions is true:
 	 * 1) journaling is not enabled
-	 * 2) block is not currently on any pending TRIM list. 
+	 * 2) block is not currently on any pending TRIM list.
 	 */
 	if (hfsmp->jnl != NULL && (forceFlush == false)) {
 		int recently_deleted = 0;
@@ -2572,16 +2492,10 @@ restartSearchAny:
 		}
 	}
 
-
-	//	Return the first block in the allocated range
 	*actualStartBlock = block;
 
-	//	If we could get the desired number of blocks before hitting endingBlock,
-	//	then adjust endingBlock so we won't keep looking.  Ideally, the comparison
-	//	would be (block + maxBlocks) < endingBlock, but that could overflow.  The
-	//	comparison below yields identical results, but without overflow.
 	if (block < (endingBlock-maxBlocks)) {
-		endingBlock = block + maxBlocks;	//	if we get this far, we've found enough
+		endingBlock = block + maxBlocks;
 	}
 
 	/*
@@ -2591,24 +2505,20 @@ restartSearchAny:
 	 * 		either we hit an allocated block, or until we have accumuluated
 	 *		maxBlocks worth of bitmap.
 	 */
-	
+
 	/* Continue until we see an allocated block */
-	while ((currentWord & bitMask) == 0) {	
-		//	Move to the next block.  If no more, then exit.
+	while ((currentWord & bitMask) == 0) {
 		++block;
 		if (block == endingBlock) {
 			break;
 		}
 
-		//	Next bit
 		bitMask >>= 1;
 		if (bitMask == 0) {
-			//	Next word
 			bitMask = kHighBitInWordMask;
 			++buffer;
 
 			if (--wordsLeft == 0) {
-				//	Next block
 				buffer = currCache = NULL;
 
 				/* We're only reading the bitmap here, so mark it as clean */
@@ -2652,8 +2562,7 @@ Exit:
 
 	if (err == noErr) {
 		*actualNumBlocks = block - *actualStartBlock;
-	
-		// sanity check
+
 		if ((*actualStartBlock + *actualNumBlocks) > vcb->allocLimit) {
 			panic("hfs: BlockFindAnyBitmap: allocation overflow on \"%s\"", vcb->vcbVN);
 		}
@@ -2668,7 +2577,6 @@ Exit:
 
 	return err;
 }
-
 
 /*
 _______________________________________________________________________
@@ -2698,7 +2606,7 @@ static OSErr BlockFindKnown(
 		u_int32_t		*actualStartBlock,
 		u_int32_t		*actualNumBlocks)
 {
-	OSErr			err;	
+	OSErr			err;
 	u_int32_t		foundBlocks;
 	struct hfsmount *hfsmp = VCBTOHFS(vcb);
 
@@ -2707,7 +2615,7 @@ static OSErr BlockFindKnown(
 
 	hfs_lock_mount (hfsmp);
 	lck_spin_lock(&vcb->vcbFreeExtLock);
-	if ( vcb->vcbFreeExtCnt == 0 || 
+	if ( vcb->vcbFreeExtCnt == 0 ||
 			vcb->vcbFreeExt[0].blockCount == 0) {
 		lck_spin_unlock(&vcb->vcbFreeExtLock);
 		hfs_unlock_mount(hfsmp);
@@ -2720,7 +2628,6 @@ static OSErr BlockFindKnown(
 
 	lck_spin_lock(&vcb->vcbFreeExtLock);
 
-	//	Just grab up to maxBlocks of the first (largest) free exent.
 	*actualStartBlock = vcb->vcbFreeExt[0].startBlock;
 	foundBlocks = vcb->vcbFreeExt[0].blockCount;
 	if (foundBlocks > maxBlocks)
@@ -2729,8 +2636,7 @@ static OSErr BlockFindKnown(
 
 	lck_spin_unlock(&vcb->vcbFreeExtLock);
 
-	// sanity check
-	if ((*actualStartBlock + *actualNumBlocks) > vcb->allocLimit) 
+	if ((*actualStartBlock + *actualNumBlocks) > vcb->allocLimit)
 	{
 		printf ("hfs: BlockAllocateKnown() found allocation overflow on \"%s\"", vcb->vcbVN);
 		hfs_mark_inconsistent(vcb, HFS_INCONSISTENCY_DETECTED);
@@ -2746,9 +2652,9 @@ static OSErr BlockFindKnown(
 
 /*
  * BlockMarkAllocated
- * 
+ *
  * This is a wrapper function around the internal calls which will actually mark the blocks
- * as in-use.  It will mark the blocks in the red-black tree if appropriate.  We need to do 
+ * as in-use.  It will mark the blocks in the red-black tree if appropriate.  We need to do
  * this logic here to avoid callers having to deal with whether or not the red-black tree
  * is enabled.
  */
@@ -2760,7 +2666,6 @@ OSErr BlockMarkAllocated(
 {
 	return BlockMarkAllocatedInternal(vcb, startingBlock, numBlocks, 0);
 }
-
 
 /*
 _______________________________________________________________________
@@ -2781,7 +2686,7 @@ Inputs:
 	numBlocks		Number of blocks to mark as allocated
 _______________________________________________________________________
 */
-static 
+static
 OSErr BlockMarkAllocatedInternal (
 								  ExtendedVCB		*vcb,
 								  u_int32_t		startingBlock,
@@ -2789,16 +2694,15 @@ OSErr BlockMarkAllocatedInternal (
 								  hfs_block_alloc_flags_t flags)
 {
 	OSErr			err;
-	register u_int32_t	*currentWord;	//	Pointer to current word within bitmap block
-	register u_int32_t	wordsLeft;		//	Number of words left in this bitmap block
-	register u_int32_t	bitMask;		//	Word with given bits already set (ready to OR in)
-	u_int32_t		firstBit;		//	Bit index within word of first bit to allocate
-	u_int32_t		numBits;		//	Number of bits in word to allocate
+	register u_int32_t	*currentWord;
+	register u_int32_t	wordsLeft;
+	register u_int32_t	bitMask;
+	u_int32_t		firstBit;
+	u_int32_t		numBits;
 	u_int32_t		*buffer = NULL;
 	uintptr_t  blockRef = 0;
 	u_int32_t  bitsPerBlock;
 	u_int32_t  wordsPerBlock;
-	// XXXdbg
 	struct hfsmount *hfsmp = VCBTOHFS(vcb);
 
 	if (hfs_kdebug_allocation & HFSDBG_BITMAP_ENABLED)
@@ -2819,20 +2723,20 @@ OSErr BlockMarkAllocatedInternal (
 
 	int force_flush = 0;
 	/*
-	 * Since we are about to mark these bits as in-use 
+	 * Since we are about to mark these bits as in-use
 	 * in the bitmap, decide if we need to alert the caller
-	 * that a journal flush might be appropriate. It's safe to 
-	 * poke at the journal pointer here since we MUST have 
-	 * called start_transaction by the time this function is invoked.  
-	 * If the journal is enabled, then it will have taken the requisite 
-	 * journal locks.  If it is not enabled, then we have taken 
+	 * that a journal flush might be appropriate. It's safe to
+	 * poke at the journal pointer here since we MUST have
+	 * called start_transaction by the time this function is invoked.
+	 * If the journal is enabled, then it will have taken the requisite
+	 * journal locks.  If it is not enabled, then we have taken
 	 * a shared lock on the global lock.
 	 */
 	if (hfsmp->jnl) {
 		uint32_t ignore;
 		err = CheckUnmappedBytes (hfsmp, (uint64_t) startingBlock, (uint64_t)numBlocks, &force_flush, &ignore);
 		if ((err == 0) && (force_flush)) {
-			journal_request_immediate_flush (hfsmp->jnl);		
+			journal_request_immediate_flush (hfsmp->jnl);
 		}
 	}
 
@@ -2850,16 +2754,9 @@ OSErr BlockMarkAllocatedInternal (
 		goto Exit;
 	}
 
-	//
-	//	Pre-read the bitmap block containing the first word of allocation
-	//
-
 	err = ReadBitmapBlock(vcb, startingBlock, &buffer, &blockRef,
 						  HFS_ALLOC_IGNORE_RESERVED);
 	if (err != noErr) goto Exit;
-	//
-	//	Initialize currentWord, and wordsLeft.
-	//
 	{
 		u_int32_t wordIndexInBlock;
 
@@ -2871,46 +2768,34 @@ OSErr BlockMarkAllocatedInternal (
 		wordsLeft = wordsPerBlock - wordIndexInBlock;
 	}
 
-	// XXXdbg
 	if (hfsmp->jnl) {
 		journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 	}
 
-	//
-	//	If the first block to allocate doesn't start on a word
-	//	boundary in the bitmap, then treat that first word
-	//	specially.
-	//
-
 	firstBit = startingBlock % kBitsPerWord;
 	if (firstBit != 0) {
-		bitMask = kAllBitsSetInWord >> firstBit;	//	turn off all bits before firstBit
-		numBits = kBitsPerWord - firstBit;			//	number of remaining bits in this word
+		bitMask = kAllBitsSetInWord >> firstBit;
+		numBits = kBitsPerWord - firstBit;
 		if (numBits > numBlocks) {
-			numBits = numBlocks;					//	entire allocation is inside this one word
-			bitMask &= ~(kAllBitsSetInWord >> (firstBit + numBits));	//	turn off bits after last
+			numBits = numBlocks;
+			bitMask &= ~(kAllBitsSetInWord >> (firstBit + numBits));
 		}
 #if DEBUG
 		if ((*currentWord & SWAP_BE32 (bitMask)) != 0) {
 			panic("hfs: BlockMarkAllocatedInternal: blocks already allocated!");
 		}
 #endif
-		*currentWord |= SWAP_BE32 (bitMask);		//	set the bits in the bitmap
-		numBlocks -= numBits;						//	adjust number of blocks left to allocate
+		*currentWord |= SWAP_BE32 (bitMask);
+		numBlocks -= numBits;
 
-		++currentWord;								//	move to next word
-		--wordsLeft;								//	one less word left in this block
+		++currentWord;
+		--wordsLeft;
 	}
 
-	//
-	//	Allocate whole words (32 blocks) at a time.
-	//
-
-	bitMask = kAllBitsSetInWord;					//	put this in a register for 68K
+	bitMask = kAllBitsSetInWord;
 	while (numBlocks >= kBitsPerWord) {
 		if (wordsLeft == 0) {
-			//	Read in the next bitmap block
-			startingBlock += bitsPerBlock;			//	generate a block number in the next bitmap block
+			startingBlock += bitsPerBlock;
 
 			buffer = NULL;
 			err = ReleaseBitmapBlock(vcb, blockRef, true);
@@ -2920,12 +2805,10 @@ OSErr BlockMarkAllocatedInternal (
 								  HFS_ALLOC_IGNORE_RESERVED);
 			if (err != noErr) goto Exit;
 
-			// XXXdbg
 			if (hfsmp->jnl) {
 				journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 			}
 
-			//	Readjust currentWord and wordsLeft
 			currentWord = buffer;
 			wordsLeft = wordsPerBlock;
 		}
@@ -2937,19 +2820,14 @@ OSErr BlockMarkAllocatedInternal (
 		*currentWord = SWAP_BE32 (bitMask);
 		numBlocks -= kBitsPerWord;
 
-		++currentWord;								//	move to next word
-		--wordsLeft;								//	one less word left in this block
+		++currentWord;
+		--wordsLeft;
 	}
 
-	//
-	//	Allocate any remaining blocks.
-	//
-
 	if (numBlocks != 0) {
-		bitMask = ~(kAllBitsSetInWord >> numBlocks);	//	set first numBlocks bits
+		bitMask = ~(kAllBitsSetInWord >> numBlocks);
 		if (wordsLeft == 0) {
-			//	Read in the next bitmap block
-			startingBlock += bitsPerBlock;				//	generate a block number in the next bitmap block
+			startingBlock += bitsPerBlock;
 
 			buffer = NULL;
 			err = ReleaseBitmapBlock(vcb, blockRef, true);
@@ -2959,7 +2837,6 @@ OSErr BlockMarkAllocatedInternal (
 								  HFS_ALLOC_IGNORE_RESERVED);
 			if (err != noErr) goto Exit;
 
-			// XXXdbg
 			if (hfsmp->jnl) {
 				journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 			}
@@ -2971,9 +2848,8 @@ OSErr BlockMarkAllocatedInternal (
 			panic("hfs: BlockMarkAllocatedInternal: blocks already allocated!");
 		}
 #endif
-		*currentWord |= SWAP_BE32 (bitMask);			//	set the bits in the bitmap
+		*currentWord |= SWAP_BE32 (bitMask);
 
-		//	No need to update currentWord or wordsLeft
 	}
 
 Exit:
@@ -2987,12 +2863,11 @@ Exit:
 	return err;
 }
 
-
 /*
  * BlockMarkFree
- * 
+ *
  * This is a wrapper function around the internal calls which will actually mark the blocks
- * as freed.  It will mark the blocks in the red-black tree if appropriate.  We need to do 
+ * as freed.  It will mark the blocks in the red-black tree if appropriate.  We need to do
  * this logic here to avoid callers having to deal with whether or not the red-black tree
  * is enabled.
  *
@@ -3005,24 +2880,23 @@ OSErr BlockMarkFree(
 	return BlockMarkFreeInternal(vcb, startingBlock, numBlocks, true);
 }
 
-
 /*
  * BlockMarkFreeUnused
- * 
- * Scan the bitmap block beyond end of current file system for bits 
+ *
+ * Scan the bitmap block beyond end of current file system for bits
  * that are marked as used.  If any of the bits are marked as used,
  * this function marks them free.
  *
- * Note:  This was specifically written to mark all bits beyond 
+ * Note:  This was specifically written to mark all bits beyond
  * end of current file system during hfs_extendfs(), which makes
- * sure that all the new blocks added to the file system are 
+ * sure that all the new blocks added to the file system are
  * marked as free.   We expect that all the blocks beyond end of
- * current file system are always marked as free, but there might 
- * be cases where are marked as used.  This function assumes that 
+ * current file system are always marked as free, but there might
+ * be cases where are marked as used.  This function assumes that
  * the number of blocks marked as used incorrectly are relatively
  * small, otherwise this can overflow journal transaction size
- * on certain file system configurations (example, large unused 
- * bitmap with relatively small journal). 
+ * on certain file system configurations (example, large unused
+ * bitmap with relatively small journal).
  *
  * Input:
  * 	startingBlock: First block of the range to mark unused
@@ -3041,14 +2915,14 @@ OSErr BlockMarkFreeUnused(ExtendedVCB *vcb, u_int32_t startingBlock, register u_
 	/* Use the optimal bitmap I/O size instead of bitmap block size */
 	bitsPerBlock  = hfsmp->vcbVBMIOSize * kBitsPerByte;
 
-	/* 
+	/*
 	 * First clear any non bitmap allocation block aligned bits
 	 *
-	 * Calculate the first bit in the bitmap block next to 
+	 * Calculate the first bit in the bitmap block next to
 	 * the bitmap block containing the bit for startingBlock.
-	 * Using this value, we calculate the total number of 
-	 * bits to be marked unused from startingBlock to the 
-	 * end of bitmap block containing startingBlock. 
+	 * Using this value, we calculate the total number of
+	 * bits to be marked unused from startingBlock to the
+	 * end of bitmap block containing startingBlock.
 	 */
 	lastBit = ((startingBlock + (bitsPerBlock - 1))/bitsPerBlock) * bitsPerBlock;
 	curNumBlocks = lastBit - startingBlock;
@@ -3062,17 +2936,17 @@ OSErr BlockMarkFreeUnused(ExtendedVCB *vcb, u_int32_t startingBlock, register u_
 	startingBlock += curNumBlocks;
 	numBlocks -= curNumBlocks;
 
-	/* 
+	/*
 	 * Check a full bitmap block for any 'used' bit.  If any bit is used,
 	 * mark all the bits only in that bitmap block as free.  This ensures
-	 * that we do not write unmodified bitmap blocks and do not 
-	 * overwhelm the journal. 
+	 * that we do not write unmodified bitmap blocks and do not
+	 * overwhelm the journal.
 	 *
-	 * The code starts by checking full bitmap block at a time, and 
-	 * marks entire bitmap block as free only if any bit in that bitmap 
-	 * block is marked as used.  In the end, it handles the last bitmap 
-	 * block which might be partially full by only checking till the 
-	 * caller-specified last bit and if any bit is set, only mark that 
+	 * The code starts by checking full bitmap block at a time, and
+	 * marks entire bitmap block as free only if any bit in that bitmap
+	 * block is marked as used.  In the end, it handles the last bitmap
+	 * block which might be partially full by only checking till the
+	 * caller-specified last bit and if any bit is set, only mark that
 	 * range as free.
 	 */
 	while (numBlocks) {
@@ -3107,13 +2981,13 @@ Inputs:
 	vcb				Pointer to volume where space is to be freed
 	startingBlock	First block number to mark as freed
 	numBlocks		Number of blocks to mark as freed
-	do_validate 	If true, validate that the blocks being 
+	do_validate 	If true, validate that the blocks being
 					deallocated to check if they are within totalBlocks
 					for current volume and whether they were allocated
 					before they are marked free.
 _______________________________________________________________________
 */
-static 
+static
 OSErr BlockMarkFreeInternal(
 		ExtendedVCB		*vcb,
 		u_int32_t		startingBlock_in,
@@ -3126,16 +3000,15 @@ OSErr BlockMarkFreeInternal(
 	uint32_t	unmapStart = startingBlock_in;
 	uint32_t	unmapCount = numBlocks_in;
 	uint32_t	wordIndexInBlock;
-	u_int32_t	*currentWord;	//	Pointer to current word within bitmap block
-	u_int32_t	wordsLeft;		//	Number of words left in this bitmap block
-	u_int32_t	bitMask;		//	Word with given bits already set (ready to OR in)
-	u_int32_t	currentBit;		//	Bit index within word of current bit to allocate
-	u_int32_t	numBits;		//	Number of bits in word to allocate
+	u_int32_t	*currentWord;
+	u_int32_t	wordsLeft;
+	u_int32_t	bitMask;
+	u_int32_t	currentBit;
+	u_int32_t	numBits;
 	u_int32_t	*buffer = NULL;
 	uintptr_t	blockRef = 0;
 	u_int32_t	bitsPerBlock;
 	u_int32_t	wordsPerBlock;
-	// XXXdbg
 	struct hfsmount *hfsmp = VCBTOHFS(vcb);
 
 	if (hfs_kdebug_allocation & HFSDBG_BITMAP_ENABLED)
@@ -3145,7 +3018,7 @@ OSErr BlockMarkFreeInternal(
 	 * NOTE: We use vcb->totalBlocks instead of vcb->allocLimit because we
 	 * need to be able to free blocks being relocated during hfs_truncatefs.
 	 */
-	if ((do_validate == true) && 
+	if ((do_validate == true) &&
 			(startingBlock + numBlocks > vcb->totalBlocks)) {
 #if ALLOC_DEBUG || DEBUG
 		panic ("BlockMarkFreeInternal() free non-existent blocks at %u (numBlock=%u) on vol %s\n", startingBlock, numBlocks, vcb->vcbVN);
@@ -3158,21 +3031,15 @@ OSErr BlockMarkFreeInternal(
 #endif
 	}
 
-	//
-	//	Pre-read the bitmap block containing the first word of allocation
-	//
-
-	err = ReadBitmapBlock(vcb, startingBlock, &buffer, &blockRef, 
+	err = ReadBitmapBlock(vcb, startingBlock, &buffer, &blockRef,
 						  HFS_ALLOC_IGNORE_RESERVED);
 	if (err != noErr) goto Exit;
-	// XXXdbg
 	if (hfsmp->jnl) {
 		journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 	}
 
 	uint32_t min_unmap = 0, max_unmap = UINT32_MAX;
 
-	// Work out the bounds of any unmap we can send down
 	struct rl_entry *range;
 	for (int i = 0; i < 2; ++i) {
 		TAILQ_FOREACH(range, &hfsmp->hfs_reserved_ranges[i], rl_link) {
@@ -3187,23 +3054,14 @@ OSErr BlockMarkFreeInternal(
 		}
 	}
 
-	//
-	//	Figure out how many bits and words per bitmap block.
-	//
 	bitsPerBlock  = vcb->vcbVBMIOSize * kBitsPerByte;
 	wordsPerBlock = vcb->vcbVBMIOSize / kBytesPerWord;
 	wordIndexInBlock = (startingBlock & (bitsPerBlock-1)) / kBitsPerWord;
 
-	//
-	// Look for a range of free blocks immediately before startingBlock
-	// (up to the start of the current bitmap block).  Set unmapStart to
-	// the first free block.
-	//
 	currentWord = buffer + wordIndexInBlock;
 	currentBit = startingBlock % kBitsPerWord;
 	bitMask = kHighBitInWordMask >> currentBit;
 	while (unmapStart > min_unmap) {
-		// Move currentWord/bitMask back by one bit
 		bitMask <<= 1;
 		if (bitMask == 0) {
 			if (--currentWord < buffer)
@@ -3212,46 +3070,35 @@ OSErr BlockMarkFreeInternal(
 		}
 
 		if (*currentWord & SWAP_BE32(bitMask))
-			break;	// Found an allocated block.  Stop searching.
+			break;
 		--unmapStart;
 		++unmapCount;
 	}
-
-	//
-	//	If the first block to free doesn't start on a word
-	//	boundary in the bitmap, then treat that first word
-	//	specially.
-	//
 
 	currentWord = buffer + wordIndexInBlock;
 	wordsLeft = wordsPerBlock - wordIndexInBlock;
 	currentBit = startingBlock % kBitsPerWord;
 	if (currentBit != 0) {
-		bitMask = kAllBitsSetInWord >> currentBit;	//	turn off all bits before currentBit
-		numBits = kBitsPerWord - currentBit;		//	number of remaining bits in this word
+		bitMask = kAllBitsSetInWord >> currentBit;
+		numBits = kBitsPerWord - currentBit;
 		if (numBits > numBlocks) {
-			numBits = numBlocks;					//	entire allocation is inside this one word
-			bitMask &= ~(kAllBitsSetInWord >> (currentBit + numBits));	//	turn off bits after last
+			numBits = numBlocks;
+			bitMask &= ~(kAllBitsSetInWord >> (currentBit + numBits));
 		}
-		if ((do_validate == true) && 
+		if ((do_validate == true) &&
 				(*currentWord & SWAP_BE32 (bitMask)) != SWAP_BE32 (bitMask)) {
 			goto Corruption;
 		}
-		*currentWord &= SWAP_BE32 (~bitMask);		//	clear the bits in the bitmap
-		numBlocks -= numBits;						//	adjust number of blocks left to free
+		*currentWord &= SWAP_BE32 (~bitMask);
+		numBlocks -= numBits;
 
-		++currentWord;								//	move to next word
-		--wordsLeft;								//	one less word left in this block
+		++currentWord;
+		--wordsLeft;
 	}
-
-	//
-	//	Free whole words (32 blocks) at a time.
-	//
 
 	while (numBlocks >= kBitsPerWord) {
 		if (wordsLeft == 0) {
-			//	Read in the next bitmap block
-			startingBlock += bitsPerBlock;			//	generate a block number in the next bitmap block
+			startingBlock += bitsPerBlock;
 
 			buffer = NULL;
 			err = ReleaseBitmapBlock(vcb, blockRef, true);
@@ -3261,71 +3108,57 @@ OSErr BlockMarkFreeInternal(
 								  HFS_ALLOC_IGNORE_RESERVED);
 			if (err != noErr) goto Exit;
 
-			// XXXdbg
 			if (hfsmp->jnl) {
 				journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 			}
 
-			//	Readjust currentWord and wordsLeft
 			currentWord = buffer;
 			wordsLeft = wordsPerBlock;
 		}
-		if ((do_validate == true) && 
+		if ((do_validate == true) &&
 				(*currentWord != SWAP_BE32 (kAllBitsSetInWord))) {
 			goto Corruption;
 		}
-		*currentWord = 0;							//	clear the entire word
+		*currentWord = 0;
 		numBlocks -= kBitsPerWord;
 
-		++currentWord;								//	move to next word
-		--wordsLeft;									//	one less word left in this block
+		++currentWord;
+		--wordsLeft;
 	}
 
-	//
-	//	Free any remaining blocks.
-	//
-
 	if (numBlocks != 0) {
-		bitMask = ~(kAllBitsSetInWord >> numBlocks);	//	set first numBlocks bits
+		bitMask = ~(kAllBitsSetInWord >> numBlocks);
 		if (wordsLeft == 0) {
-			//	Read in the next bitmap block
-			startingBlock += bitsPerBlock;				//	generate a block number in the next bitmap block
+			startingBlock += bitsPerBlock;
 
 			buffer = NULL;
 			err = ReleaseBitmapBlock(vcb, blockRef, true);
 			if (err != noErr) goto Exit;
 
-			err = ReadBitmapBlock(vcb, startingBlock, &buffer, &blockRef, 
+			err = ReadBitmapBlock(vcb, startingBlock, &buffer, &blockRef,
 								  HFS_ALLOC_IGNORE_RESERVED);
 			if (err != noErr) goto Exit;
 
-			// XXXdbg
 			if (hfsmp->jnl) {
 				journal_modify_block_start(hfsmp->jnl, (struct buf *)blockRef);
 			}
 
 			currentWord = buffer;
 		}
-		if ((do_validate == true) && 
+		if ((do_validate == true) &&
 				(*currentWord & SWAP_BE32 (bitMask)) != SWAP_BE32 (bitMask)) {
 			goto Corruption;
 		}
-		*currentWord &= SWAP_BE32 (~bitMask);			//	clear the bits in the bitmap
+		*currentWord &= SWAP_BE32 (~bitMask);
 
-		//	No need to update currentWord or wordsLeft
 	}
 
-	//
-	// Look for a range of free blocks immediately after the range we just freed
-	// (up to the end of the current bitmap block).
-	//
 	wordIndexInBlock = ((startingBlock_in + numBlocks_in - 1) & (bitsPerBlock-1)) / kBitsPerWord;
 	wordsLeft = wordsPerBlock - wordIndexInBlock;
 	currentWord = buffer + wordIndexInBlock;
 	currentBit = (startingBlock_in + numBlocks_in - 1) % kBitsPerWord;
 	bitMask = kHighBitInWordMask >> currentBit;
 	while (unmapStart + unmapCount < max_unmap) {
-		// Move currentWord/bitMask/wordsLeft forward one bit
 		bitMask >>= 1;
 		if (bitMask == 0) {
 			if (--wordsLeft == 0)
@@ -3335,7 +3168,7 @@ OSErr BlockMarkFreeInternal(
 		}
 
 		if (*currentWord & SWAP_BE32(bitMask))
-			break;	// Found an allocated block.  Stop searching.
+			break;
 		++unmapCount;
 	}
 
@@ -3365,7 +3198,6 @@ Corruption:
 	goto Exit;
 #endif
 }
-
 
 /*
 _______________________________________________________________________
@@ -3410,10 +3242,10 @@ static OSErr BlockFindContiguous(
 		hfs_block_alloc_flags_t flags)
 {
 	OSErr			err;
-	register u_int32_t	currentBlock;		//	Block we're currently looking at.
-	u_int32_t			firstBlock;			//	First free block in current extent.
-	u_int32_t			stopBlock;			//	If we get to this block, stop searching for first free block.
-	u_int32_t			foundBlocks;		//	Number of contiguous free blocks in current extent.
+	register u_int32_t	currentBlock;
+	u_int32_t			firstBlock;
+	u_int32_t			stopBlock;
+	u_int32_t			foundBlocks;
 	u_int32_t			*buffer = NULL;
 	register u_int32_t	*currentWord;
 	register u_int32_t	bitMask;
@@ -3430,7 +3262,7 @@ static OSErr BlockFindContiguous(
 
 	/*
 	 * When we're skipping the metadata zone and the start/end
-	 * range overlaps with the metadata zone then adjust the 
+	 * range overlaps with the metadata zone then adjust the
 	 * start to be outside of the metadata zone.  If the range
 	 * is entirely inside the metadata zone then we can deny the
 	 * request (dskFulErr).
@@ -3446,8 +3278,6 @@ static OSErr BlockFindContiguous(
 
 	if ((endingBlock - startingBlock) < minBlocks)
 	{
-		//	The set of blocks we're checking is smaller than the minimum number
-		//	of blocks, so we couldn't possibly find a good range.
 		goto DiskFull;
 	}
 
@@ -3477,19 +3307,12 @@ static OSErr BlockFindContiguous(
 		currentBlock = suggestion;
 	}
 
-
-	//
-	//	Pre-read the first bitmap block.
-	//
 	err = ReadBitmapBlock(vcb, currentBlock, &buffer, &blockRef, flags);
 	if ( err != noErr ) goto ErrorExit;
 
-	//
-	//	Figure out where currentBlock is within the buffer.
-	//
 	wordsPerBlock = vcb->vcbVBMIOSize / kBytesPerWord;
 
-	wordsLeft = (currentBlock / kBitsPerWord) & (wordsPerBlock-1);	// Current index into buffer
+	wordsLeft = (currentBlock / kBitsPerWord) & (wordsPerBlock-1);
 	currentWord = buffer + wordsLeft;
 	wordsLeft = wordsPerBlock - wordsLeft;
 
@@ -3498,7 +3321,7 @@ static OSErr BlockFindContiguous(
 							 ? 0 : hfsmp->tentativeBlocks));
 
 	/*
-	 * This outer do-while loop is the main body of this function.  Its job is 
+	 * This outer do-while loop is the main body of this function.  Its job is
 	 * to search through the blocks (until we hit 'stopBlock'), and iterate
 	 * through swaths of allocated bitmap until it finds free regions.
 	 */
@@ -3523,8 +3346,8 @@ static OSErr BlockFindContiguous(
 		 */
 		bitMask = currentBlock & kBitsWithinWordMask;
 		if (bitMask)
-		{			
-			tempWord = SWAP_BE32(*currentWord);			//	Fetch the current word only once
+		{
+			tempWord = SWAP_BE32(*currentWord);
 			bitMask = kHighBitInWordMask >> bitMask;
 			while (tempWord & bitMask)
 			{
@@ -3532,21 +3355,15 @@ static OSErr BlockFindContiguous(
 				++currentBlock;
 			}
 
-			//	Did we find an unused bit (bitMask != 0), or run out of bits (bitMask == 0)? 
 			if (bitMask)
 				goto FoundUnused;
 
-			//	Didn't find any unused bits, so we're done with this word.
 			++currentWord;
 			--wordsLeft;
 		}
 
-		//
-		//	Check whole words
-		//
 		while (currentBlock < stopBlock)
 		{
-			//	See if it's time to read another block.
 			if (wordsLeft == 0)
 			{
 				buffer = NULL;
@@ -3554,10 +3371,10 @@ static OSErr BlockFindContiguous(
 					/*
 					 * If summary_block_scan is non-zero, then we must have
 					 * pulled a bitmap file block into core, and scanned through
-					 * the entire thing.  Because we're in this loop, we are 
+					 * the entire thing.  Because we're in this loop, we are
 					 * implicitly trusting that the bitmap didn't have any knowledge
 					 * about this particular block.  As a result, update the bitmap
-					 * (lazily, now that we've scanned it) with our findings that 
+					 * (lazily, now that we've scanned it) with our findings that
 					 * this particular block is completely used up.
 					 */
 					if (summary_block_scan != 0) {
@@ -3598,18 +3415,16 @@ static OSErr BlockFindContiguous(
 				 *
 				 * At this point, we've just read an allocation block worth of bitmap file
 				 * into the buffer above, but we don't know if it is completely allocated or not.
-				 * If we find that it is completely allocated/full then we will jump 
+				 * If we find that it is completely allocated/full then we will jump
 				 * through this loop again and set the appropriate summary bit as fully allocated.
-				 */	
+				 */
 				summary_block_scan = currentBlock;
 				currentWord = buffer;
 				wordsLeft = wordsPerBlock;
 			}
 
-			//	See if any of the bits are clear
-			if ((tempWord = SWAP_BE32(*currentWord)) + 1)	//	non-zero if any bits were clear
+			if ((tempWord = SWAP_BE32(*currentWord)) + 1)
 			{
-				//	Figure out which bit is clear
 				bitMask = kHighBitInWordMask;
 				while (tempWord & bitMask)
 				{
@@ -3617,38 +3432,34 @@ static OSErr BlockFindContiguous(
 					++currentBlock;
 				}
 
-				break;		//	Found the free bit; break out to FoundUnused.
+				break;
 			}
 
-			//	Keep looking at the next word
 			currentBlock += kBitsPerWord;
 			++currentWord;
 			--wordsLeft;
 		}
 
 FoundUnused:
-		//	Make sure the unused bit is early enough to use
 		if (currentBlock >= stopBlock)
 		{
 			break;
 		}
 
-		//	Remember the start of the extent
 		firstBlock = currentBlock;
-
 
 		/*
 		 * Inner while loop 2:
 		 *		We get here if we find a free block. Count the number
 		 * 		of contiguous free blocks observed.
-		 * 
+		 *
 		 * Initialization starts with checking the initial partial word
 		 * if applicable.
 		 */
 		bitMask = currentBlock & kBitsWithinWordMask;
 		if (bitMask)
 		{
-			tempWord = SWAP_BE32(*currentWord);			//	Fetch the current word only once
+			tempWord = SWAP_BE32(*currentWord);
 			bitMask = kHighBitInWordMask >> bitMask;
 			while (bitMask && !(tempWord & bitMask))
 			{
@@ -3656,21 +3467,15 @@ FoundUnused:
 				++currentBlock;
 			}
 
-			//	Did we find a used bit (bitMask != 0), or run out of bits (bitMask == 0)? 
 			if (bitMask)
 				goto FoundUsed;
 
-			//	Didn't find any used bits, so we're done with this word.
 			++currentWord;
 			--wordsLeft;
 		}
 
-		//
-		//	Check whole words
-		//
 		while (currentBlock < endingBlock)
 		{
-			//	See if it's time to read another block.
 			if (wordsLeft == 0)
 			{
 				buffer = NULL;
@@ -3696,10 +3501,8 @@ FoundUnused:
 				wordsLeft = wordsPerBlock;
 			}
 
-			//	See if any of the bits are set
 			if ((tempWord = SWAP_BE32(*currentWord)) != 0)
 			{
-				//	Figure out which bit is set
 				bitMask = kHighBitInWordMask;
 				while (!(tempWord & bitMask))
 				{
@@ -3707,27 +3510,21 @@ FoundUnused:
 					++currentBlock;
 				}
 
-				break;		//	Found the used bit; break out to FoundUsed.
+				break;
 			}
 
-			//	Keep looking at the next word
 			currentBlock += kBitsPerWord;
 			++currentWord;
 			--wordsLeft;
 
-			//	If we found at least maxBlocks, we can quit early.
 			if ((currentBlock - firstBlock) >= maxBlocks)
 				break;
 		}
 
 FoundUsed:
-		//	Make sure we didn't run out of bitmap looking for a used block.
-		//	If so, pin to the end of the bitmap.
 		if (currentBlock > endingBlock)
 			currentBlock = endingBlock;
 
-		//	Figure out how many contiguous free blocks there were.
-		//	Pin the answer to maxBlocks.
 		foundBlocks = currentBlock - firstBlock;
 		if (foundBlocks > maxBlocks)
 			foundBlocks = maxBlocks;
@@ -3755,14 +3552,13 @@ FoundUsed:
 			 * decide to use this extent.
 			 */
 		} else if (foundBlocks >= minBlocks)
-			break;		//	Found what we needed!
+			break;
 
 		/*
 		 * We did not find the total blocks we were looking for, but
 		 * add this free block run to our free extent cache list, if possible.
 		 */
 
-		// If we're ignoring tentative ranges, we need to account for them here
 		if (ISSET(flags, HFS_ALLOC_IGNORE_TENTATIVE)) {
 			struct rl_entry free_extent = rl_make(firstBlock, firstBlock + foundBlocks - 1);
 			struct rl_entry *range;;
@@ -3784,11 +3580,11 @@ FoundUsed:
 				/*
 				 * If journaled, only add to the free extent cache if this block is not
 				 * waiting for a TRIM to complete; that implies that the transaction that freed it
-				 * has not yet been committed to stable storage. 
+				 * has not yet been committed to stable storage.
 				 */
 				int recently_deleted = 0;
 				uint32_t nextblock;
-				err = CheckUnmappedBytes(hfsmp, (uint64_t)firstBlock, 
+				err = CheckUnmappedBytes(hfsmp, (uint64_t)firstBlock,
 						(uint64_t)foundBlocks, &recently_deleted, &nextblock);
 				if ((err) || (recently_deleted == 0))  {
 					/* if we hit an error, or the blocks not recently freed, go ahead and insert it */
@@ -3804,7 +3600,6 @@ LoopExit:
 		foundBlocks = best.blockCount;
 	}
 
-	//	Return the outputs.
 	if (foundBlocks < minBlocks)
 	{
 DiskFull:
@@ -3832,8 +3627,6 @@ ErrorExit:
 		int i;
 		u_int32_t min_start = vcb->totalBlocks;
 
-		// set the nextAllocation pointer to the smallest free block number
-		// we've seen so on the next mount we won't rescan unnecessarily
 		lck_spin_lock(&vcb->vcbFreeExtLock);
 		for(i=0; i < (int)vcb->vcbFreeExtCnt; i++) {
 			if (vcb->vcbFreeExt[i].startBlock < min_start) {
@@ -3860,14 +3653,13 @@ ErrorExit:
 	return err;
 }
 
-
-/* 
- * Count number of bits set in the given 32-bit unsigned number 
+/*
+ * Count number of bits set in the given 32-bit unsigned number
  *
  * Returns:
  * 	Number of bits set
  */
-static int num_bits_set(u_int32_t num) 
+static int num_bits_set(u_int32_t num)
 {
 	int count;
 
@@ -3878,11 +3670,11 @@ static int num_bits_set(u_int32_t num)
 	return count;
 }
 
-/* 
- * For a given range of blocks, find the total number of blocks 
- * allocated.  If 'stop_on_first' is true, it stops as soon as it 
- * encounters the first allocated block.  This option is useful 
- * to determine if any block is allocated or not. 
+/*
+ * For a given range of blocks, find the total number of blocks
+ * allocated.  If 'stop_on_first' is true, it stops as soon as it
+ * encounters the first allocated block.  This option is useful
+ * to determine if any block is allocated or not.
  *
  * Inputs:
  * 	startingBlock	First allocation block number of the range to be scanned.
@@ -3892,25 +3684,25 @@ static int num_bits_set(u_int32_t num)
  * Output:
  * 	allocCount	Total number of allocation blocks allocated in the given range.
  *
- * 			On error, it is the number of allocated blocks found 
- * 			before the function got an error. 
+ * 			On error, it is the number of allocated blocks found
+ * 			before the function got an error.
  *
- * 			If 'stop_on_first' is set, 
+ * 			If 'stop_on_first' is set,
  * 				allocCount = 1 if any allocated block was found.
  * 				allocCount = 0 if no allocated block was found.
  *
  * Returns:
- * 	0 on success, non-zero on failure. 
+ * 	0 on success, non-zero on failure.
  */
-static int 
-hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock, 
+static int
+hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock,
 		u_int32_t numBlocks, Boolean stop_on_first, u_int32_t *allocCount)
 {
-	u_int32_t  *currentWord;   // Pointer to current word within bitmap block
-	u_int32_t  wordsLeft;      // Number of words left in this bitmap block
-	u_int32_t  bitMask;        // Word with given bits already set (ready to test)
-	u_int32_t  firstBit;       // Bit index within word of first bit to allocate
-	u_int32_t  numBits;        // Number of bits in word to allocate
+	u_int32_t  *currentWord;
+	u_int32_t  wordsLeft;
+	u_int32_t  bitMask;
+	u_int32_t  firstBit;
+	u_int32_t  numBits;
 	u_int32_t  *buffer = NULL;
 	uintptr_t  blockRef;
 	u_int32_t  bitsPerBlock;
@@ -3924,7 +3716,7 @@ hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock,
 	/*
 	 * Pre-read the bitmap block containing the first word of allocation
 	 */
-	error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef, 
+	error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef,
 							HFS_ALLOC_IGNORE_TENTATIVE);
 	if (error)
 		goto JustReturn;
@@ -3978,7 +3770,7 @@ hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock,
 			error = ReleaseBitmapBlock(hfsmp, blockRef, false);
 			if (error) goto Exit;
 
-			error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef, 
+			error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef,
 									HFS_ALLOC_IGNORE_TENTATIVE);
 			if (error) goto Exit;
 
@@ -3990,7 +3782,7 @@ hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock,
 			if (stop_on_first) {
 				blockCount = 1;
 				goto Exit;
-			} 
+			}
 			blockCount += num_bits_set(*currentWord);
 		}
 		numBlocks -= kBitsPerWord;
@@ -4011,7 +3803,7 @@ hfs_isallocated_internal(struct hfsmount *hfsmp, u_int32_t startingBlock,
 			error = ReleaseBitmapBlock(hfsmp, blockRef, false);
 			if (error) goto Exit;
 
-			error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef, 
+			error = ReadBitmapBlock(hfsmp, startingBlock, &buffer, &blockRef,
 									HFS_ALLOC_IGNORE_TENTATIVE);
 			if (error) goto Exit;
 
@@ -4040,16 +3832,16 @@ JustReturn:
 	return (error);
 }
 
-/* 
- * Count total number of blocks that are allocated in the given 
- * range from the bitmap.  This is used to preflight total blocks 
- * that need to be relocated during volume resize.  
+/*
+ * Count total number of blocks that are allocated in the given
+ * range from the bitmap.  This is used to preflight total blocks
+ * that need to be relocated during volume resize.
  *
  * The journal or allocation file lock must be held.
  *
  * Returns:
- * 	0 on success, non-zero on failure.  
- * 	On failure, allocCount is zero. 
+ * 	0 on success, non-zero on failure.
+ * 	On failure, allocCount is zero.
  */
 	int
 hfs_count_allocated(struct hfsmount *hfsmp, u_int32_t startBlock,
@@ -4060,41 +3852,41 @@ hfs_count_allocated(struct hfsmount *hfsmp, u_int32_t startBlock,
 
 /*
  * Test to see if any blocks in a range are allocated.
- * 
- * Note:  On error, this function returns 1, which means that 
- * one or more blocks in the range are allocated.  This function 
- * is primarily used for volume resize and we do not want 
- * to report to the caller that the blocks are free when we 
- * were not able to deterministically find it out.  So on error, 
- * we always report that the blocks are allocated.  
+ *
+ * Note:  On error, this function returns 1, which means that
+ * one or more blocks in the range are allocated.  This function
+ * is primarily used for volume resize and we do not want
+ * to report to the caller that the blocks are free when we
+ * were not able to deterministically find it out.  So on error,
+ * we always report that the blocks are allocated.
  *
  * The journal or allocation file lock must be held.
  *
- * Returns 
+ * Returns
  *	0 if all blocks in the range are free.
  *	1 if blocks in the range are allocated, or there was an error.
  */
-	int 
+	int
 hfs_isallocated(struct hfsmount *hfsmp, u_int32_t startingBlock, u_int32_t numBlocks)
 {
-	int error; 
+	int error;
 	u_int32_t allocCount;
 
 	error = hfs_isallocated_internal(hfsmp, startingBlock, numBlocks, true, &allocCount);
 	if (error) {
-		/* On error, we always say that the blocks are allocated 
+		/* On error, we always say that the blocks are allocated
 		 * so that volume resize does not return false success.
 		 */
 		return 1;
 	} else {
-		/* The function was deterministically able to find out 
+		/* The function was deterministically able to find out
 		 * if there was any block allocated or not.  In that case,
-		 * the value in allocCount is good enough to be returned 
+		 * the value in allocCount is good enough to be returned
 		 * back to the caller.
 		 */
 		return allocCount;
 	}
-} 
+}
 
 /*
  * CONFIG_HFS_RBTREE
@@ -4102,7 +3894,7 @@ hfs_isallocated(struct hfsmount *hfsmp, u_int32_t startingBlock, u_int32_t numBl
  * shared or exclusive to call this function. Note that we may call this even if
  * HFS is built without activating the red-black tree code.
  */
-int 
+int
 hfs_isrbtree_active(struct hfsmount *hfsmp){
 
 #pragma unused (hfsmp)
@@ -4111,12 +3903,10 @@ hfs_isrbtree_active(struct hfsmount *hfsmp){
 	return 0;
 }
 
-
-
 /* Summary Table Functions */
 /*
  * hfs_check_summary:
- * 
+ *
  * This function should be used to query the summary table to see if we can
  * bypass a bitmap block or not when we're trying to find a free allocation block.
  *
@@ -4124,16 +3914,16 @@ hfs_isrbtree_active(struct hfsmount *hfsmp){
  * Inputs:
  * 		allocblock - allocation block number. Will be used to infer the correct summary bit.
  * 		hfsmp -- filesystem in question.
- * 
+ *
  * Output Arg:
  *		*freeblocks - set to 1 if we believe at least one free blocks in this vcbVBMIOSize
  * 		page of bitmap file.
- * 
+ *
  *
  * Returns:
  * 		0 on success
  *		EINVAL on error
- * 	
+ *
  */
 
 static int hfs_check_summary (struct hfsmount *hfsmp, uint32_t allocblock, uint32_t *freeblocks) {
@@ -4153,12 +3943,12 @@ static int hfs_check_summary (struct hfsmount *hfsmp, uint32_t allocblock, uint3
 			uint8_t bit_in_byte = index % kBitsPerByte;
 
 			if (current_byte & (1 << bit_in_byte)) {
-				/* 
+				/*
 				 * We do not believe there is anything free in the
 				 * entire vcbVBMIOSize'd block.
 				 */
 				*freeblocks = 0;
-			}	
+			}
 			else {
 				/* Looks like there might be a free block here... */
 				*freeblocks = 1;
@@ -4170,38 +3960,37 @@ static int hfs_check_summary (struct hfsmount *hfsmp, uint32_t allocblock, uint3
 	return err;
 }
 
-
 #if 0
 /*
  * hfs_get_next_summary
  *
  * From a given allocation block, jump to the allocation block at the start of the
  * next vcbVBMIOSize boundary.  This is useful when trying to quickly skip over
- * large swaths of bitmap once we have determined that the bitmap is relatively full. 
+ * large swaths of bitmap once we have determined that the bitmap is relatively full.
  *
  * Inputs: hfsmount, starting allocation block number
  * Output Arg: *newblock will contain the allocation block number to start
  * querying.
- * 
+ *
  * Returns:
  *		0 on success
  * 		EINVAL if the block argument is too large to be used, or the summary table not live.
  * 		EFBIG if there are no more summary bits to be queried
  */
-static int 
+static int
 hfs_get_next_summary (struct hfsmount *hfsmp, uint32_t block, uint32_t *newblock) {
 
 	u_int32_t bits_per_iosize = hfsmp->vcbVBMIOSize * kBitsPerByte;
 	u_int32_t start_offset;
 	u_int32_t next_offset;
-	int err = EINVAL; 
+	int err = EINVAL;
 
 	if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 		if ((err = hfs_get_summary_index(hfsmp, block, &start_offset))) {
 			return err;
 		}
 
-		next_offset = start_offset++;	
+		next_offset = start_offset++;
 
 		if ((start_offset >= hfsmp->hfs_summary_size) || (next_offset >= hfsmp->hfs_summary_size)) {
 			/* Can't jump to the next summary bit. */
@@ -4222,8 +4011,8 @@ hfs_get_next_summary (struct hfsmount *hfsmp, uint32_t block, uint32_t *newblock
 #endif
 
 /*
- * hfs_release_summary 
- * 
+ * hfs_release_summary
+ *
  * Given an extent that is about to be de-allocated on-disk, determine the number
  * of summary bitmap bits that need to be marked as 'potentially available'.
  * Then go ahead and mark them as free.
@@ -4232,7 +4021,7 @@ hfs_get_next_summary (struct hfsmount *hfsmp, uint32_t block, uint32_t *newblock
  * 		hfsmp 		- hfs mount
  * 		block 		- starting allocation block.
  * 		length		- length of the extent.
- * 
+ *
  * 	Returns:
  *		EINVAL upon any errors.
  */
@@ -4262,7 +4051,7 @@ static int hfs_release_summary(struct hfsmount *hfsmp, uint32_t start_blk, uint3
 		}
 		current_bit = start_bit;
 		while (current_bit <= end_bit) {
-			err = hfs_set_summary (hfsmp, current_bit, 0); 
+			err = hfs_set_summary (hfsmp, current_bit, 0);
 			current_bit++;
 		}
 	}
@@ -4273,20 +4062,20 @@ release_err:
 
 /*
  * hfs_find_summary_free
- * 
- * Given a allocation block as input, returns an allocation block number as output as a 
+ *
+ * Given a allocation block as input, returns an allocation block number as output as a
  * suggestion for where to start scanning the bitmap in order to find free blocks.  It will
  * determine the vcbVBMIOsize of the input allocation block, convert that into a summary
  * bit, then keep iterating over the summary bits in order to find the first free one.
- * 
+ *
  * Inputs:
  *		hfsmp 		- hfs mount
  * 		block		- starting allocation block
  * 		newblock 	- output block as suggestion
- * 
+ *
  * Returns:
  * 		0 on success
- * 		ENOSPC if we could not find a free block 
+ * 		ENOSPC if we could not find a free block
  */
 
 int hfs_find_summary_free (struct hfsmount *hfsmp, uint32_t block,  uint32_t *newblock) {
@@ -4301,12 +4090,12 @@ int hfs_find_summary_free (struct hfsmount *hfsmp, uint32_t block,  uint32_t *ne
 		uint8_t bit_in_byte;
 		uint32_t summary_cap;
 
-		/* 
+		/*
 		 * We generate a cap for the summary search because the summary table
 		 * always represents a full summary of the bitmap FILE, which may
-		 * be way more bits than are necessary for the actual filesystem 
+		 * be way more bits than are necessary for the actual filesystem
 		 * whose allocations are mapped by the bitmap.
-		 * 
+		 *
 		 * Compute how much of hfs_summary_size is useable for the given number
 		 * of allocation blocks eligible on this FS.
 		 */
@@ -4322,8 +4111,8 @@ int hfs_find_summary_free (struct hfsmount *hfsmp, uint32_t block,  uint32_t *ne
 		}
 
 		if (maybe_has_blocks) {
-			/* 
-			 * It looks like the initial start block could have something.  
+			/*
+			 * It looks like the initial start block could have something.
 			 * Short-circuit and just use that.
 			 */
 			*newblock = block;
@@ -4331,8 +4120,8 @@ int hfs_find_summary_free (struct hfsmount *hfsmp, uint32_t block,  uint32_t *ne
 		}
 
 		/*
-		 * OK, now we know that the first block was useless.  
-		 * Get the starting summary bit, and find it in the array 
+		 * OK, now we know that the first block was useless.
+		 * Get the starting summary bit, and find it in the array
 		 */
 		maybe_has_blocks = 0;
 		err = hfs_get_summary_index (hfsmp, block, &bit_index);
@@ -4351,13 +4140,13 @@ int hfs_find_summary_free (struct hfsmount *hfsmp, uint32_t block,  uint32_t *ne
 				bit_index++;
 			}
 			else {
-				/* 
-				 * found something! convert bit_index back into 
+				/*
+				 * found something! convert bit_index back into
 				 * an allocation block for use. 'newblock' will now
 				 * contain the proper allocation block # based on the bit
 				 * index.
 				 */
-				err = hfs_get_summary_allocblock (hfsmp, bit_index, newblock);	
+				err = hfs_get_summary_allocblock (hfsmp, bit_index, newblock);
 				if (err) {
 					goto summary_exit;
 				}
@@ -4383,12 +4172,12 @@ summary_exit:
 
 /*
  * hfs_get_summary_allocblock
- * 
+ *
  * Convert a summary bit into an allocation block number to use to start searching for free blocks.
- * 
+ *
  * Inputs:
  *		hfsmp 			- hfs mount
- * 		summarybit 		- summmary bit index 
+ * 		summarybit 		- summmary bit index
  *		*alloc			- allocation block number in the bitmap file.
  *
  * Output:
@@ -4412,11 +4201,10 @@ int hfs_get_summary_allocblock (struct hfsmount *hfsmp, uint32_t
 	return 0;
 }
 
-
 /*
  * hfs_set_summary:
- * 
- * This function should be used to manipulate the summary table 
+ *
+ * This function should be used to manipulate the summary table
  *
  * The argument 'inuse' will set the value of the bit in question to one or zero
  * depending on its value.
@@ -4429,14 +4217,14 @@ int hfs_get_summary_allocblock (struct hfsmount *hfsmp, uint32_t
  * Returns:
  * 		0 on success
  *		EINVAL on error
- * 	
+ *
  */
 
 static int hfs_set_summary (struct hfsmount *hfsmp, uint32_t summarybit, uint32_t inuse) {
 
 	int err = EINVAL;
 	if (hfsmp->vcbVBMIOSize) {
-		if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {	
+		if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 
 			if (ALLOC_DEBUG) {
 				if (hfsmp->hfs_summary_table == NULL) {
@@ -4464,13 +4252,12 @@ static int hfs_set_summary (struct hfsmount *hfsmp, uint32_t summarybit, uint32_
 	return err;
 }
 
-
 /*
  * hfs_get_summary_index:
  *
  * This is a helper function which determines what summary bit represents the vcbVBMIOSize worth
  * of IO against the bitmap file.
- * 
+ *
  * Returns:
  *		0 on success
  * 		EINVAL on failure
@@ -4504,7 +4291,7 @@ static int hfs_get_summary_index (struct hfsmount *hfsmp, uint32_t block, uint32
 
 /*
  * hfs_init_summary
- * 
+ *
  * From a given mount structure, compute how big the summary table should be for the given
  * filesystem, then allocate and bzero the memory.
  *
@@ -4515,7 +4302,7 @@ static int hfs_get_summary_index (struct hfsmount *hfsmp, uint32_t block, uint32
 int
 hfs_init_summary (struct hfsmount *hfsmp) {
 
-	uint32_t summary_size;	
+	uint32_t summary_size;
 	uint32_t summary_size_bytes;
 	uint8_t *summary_table;
 
@@ -4525,16 +4312,16 @@ hfs_init_summary (struct hfsmount *hfsmp) {
 		}
 		return EINVAL;
 	}
-	/* 
-	 * The practical maximum size of the summary table is 16KB:  
+	/*
+	 * The practical maximum size of the summary table is 16KB:
 	 *
 	 *		(512MB maximum bitmap size / (4k -- min alloc block size)) / 8 bits/byte.
-	 * 
+	 *
 	 * HFS+ will allow filesystems with allocation block sizes smaller than 4k, but
 	 * the end result is that we'll start to issue I/O in 2k or 1k sized chunks, which makes
 	 * supporting this much worse.  The math would instead look like this:
-	 * (512MB / 2k) / 8 == 32k. 
-	 * 
+	 * (512MB / 2k) / 8 == 32k.
+	 *
 	 * So, we will disallow the summary table if the allocation block size is < 4k.
 	 */
 
@@ -4546,16 +4333,16 @@ hfs_init_summary (struct hfsmount *hfsmp) {
 	summary_size = hfsmp->hfs_allocation_cp->c_blocks;
 
 	if (ALLOC_DEBUG) {
-		printf("HFS Summary Table Initialization: Bitmap %u blocks\n", 
+		printf("HFS Summary Table Initialization: Bitmap %u blocks\n",
 				hfsmp->hfs_allocation_cp->c_blocks);
 	}
 
 	/*
 	 * If the bitmap IO size is not the same as the allocation block size then
-	 * then re-compute the number of summary bits necessary.  Note that above, the 
-	 * the default size is the number of allocation blocks in the bitmap *FILE* 
+	 * then re-compute the number of summary bits necessary.  Note that above, the
+	 * the default size is the number of allocation blocks in the bitmap *FILE*
 	 * (not the number of bits in the bitmap itself).  If the allocation block size
-	 * is large enough though, we may need to increase this. 
+	 * is large enough though, we may need to increase this.
 	 */
 	if (hfsmp->blockSize != hfsmp->vcbVBMIOSize) {
 		uint64_t lrg_size = (uint64_t) hfsmp->hfs_allocation_cp->c_blocks * (uint64_t) hfsmp->blockSize;
@@ -4565,7 +4352,7 @@ hfs_init_summary (struct hfsmount *hfsmp) {
 		summary_size = (uint32_t) lrg_size;
 	}
 
-	/* 
+	/*
 	 * If the block size is the same as the IO Size, then the total number of blocks
 	 * is already equal to the number of IO units, which is our number of summary bits.
 	 */
@@ -4575,8 +4362,8 @@ hfs_init_summary (struct hfsmount *hfsmp) {
 	summary_size_bytes++;
 
 	if (ALLOC_DEBUG) {
-		printf("HFS Summary Table: vcbVBMIOSize %d summary bits %d \n", hfsmp->vcbVBMIOSize, summary_size); 
-		printf("HFS Summary Table Size (in bytes) %d \n", summary_size_bytes); 
+		printf("HFS Summary Table: vcbVBMIOSize %d summary bits %d \n", hfsmp->vcbVBMIOSize, summary_size);
+		printf("HFS Summary Table Size (in bytes) %d \n", summary_size_bytes);
 	}
 
 	/* Store the field in the mount point */
@@ -4604,12 +4391,12 @@ hfs_init_summary (struct hfsmount *hfsmp) {
  * table, then copy the existing data into it.  We use it whenever the filesystem's size
  * changes.  When a resize is in progress, you can still use the extant summary
  * table if it is active.
- * 
+ *
  * Inputs:
  * 		hfsmp 		-- FS in question
  * 		newlength	-- new length of the FS in allocation blocks.
  *
- * Outputs: 
+ * Outputs:
  *		0 on success, EINVAL on failure.  If this function fails,  the summary table
  * 		will be disabled for future use.
  *
@@ -4620,16 +4407,15 @@ static int hfs_rebuild_summary (struct hfsmount *hfsmp) {
 
 	new_summary_size = hfsmp->hfs_allocation_cp->c_blocks;
 
-
 	if (ALLOC_DEBUG) {
 		printf("HFS Summary Table Re-init: bitmap %u blocks\n", new_summary_size);
 	}
 
-	/* 
+	/*
 	 * If the bitmap IO size is not the same as the allocation block size, then re-compute
 	 * the number of summary bits necessary.  Note that above, the default size is the number
 	 * of allocation blocks in the bitmap *FILE* (not the number of bits that the bitmap manages).
-	 * If the allocation block size is large enough though, we may need to increase this, as 
+	 * If the allocation block size is large enough though, we may need to increase this, as
 	 * bitmap IO is capped at 64k per IO
 	 */
 	if (hfsmp->blockSize != hfsmp->vcbVBMIOSize) {
@@ -4640,8 +4426,8 @@ static int hfs_rebuild_summary (struct hfsmount *hfsmp) {
 		new_summary_size = (uint32_t) lrg_size;
 	}
 
-	/* 
-	 * Ok, we have the new summary bitmap theoretical max size.  See if it's the same as 
+	/*
+	 * Ok, we have the new summary bitmap theoretical max size.  See if it's the same as
 	 * what we've got already...
 	 */
 	if (new_summary_size != hfsmp->hfs_summary_size) {
@@ -4658,37 +4444,36 @@ static int hfs_rebuild_summary (struct hfsmount *hfsmp) {
 
 		newtable = hfs_malloc_zero_data(summarybytes);
 
-		/* 
+		/*
 		 * The new table may be smaller than the old one. If this is true, then
 		 * we can't copy the full size of the existing summary table into the new
-		 * one. 
-		 * 
-		 * The converse is not an issue since we bzeroed the table above. 
-		 */ 
+		 * one.
+		 *
+		 * The converse is not an issue since we bzeroed the table above.
+		 */
 		copysize = hfsmp->hfs_summary_bytes;
-		if (summarybytes < hfsmp->hfs_summary_bytes) {	
+		if (summarybytes < hfsmp->hfs_summary_bytes) {
 			copysize = summarybytes;
 		}
-		memcpy (newtable, hfsmp->hfs_summary_table, copysize); 
+		memcpy (newtable, hfsmp->hfs_summary_table, copysize);
 
 		/* We're all good.  Destroy the old copy and update ptrs */
 		hfs_free_data(hfsmp->hfs_summary_table, hfsmp->hfs_summary_bytes);
 
 		hfsmp->hfs_summary_table = newtable;
-		hfsmp->hfs_summary_size = new_summary_size;	
+		hfsmp->hfs_summary_size = new_summary_size;
 		hfsmp->hfs_summary_bytes = summarybytes;
 	}
 
 	return 0;
 }
 
-
 #if ALLOC_DEBUG
-/* 
+/*
  * hfs_validate_summary
- * 
+ *
  * Validation routine for the summary table.  Debug-only function.
- * 
+ *
  * Bitmap lock must be held.
  *
  */
@@ -4696,15 +4481,15 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
 	uint32_t i;
 	int err;
 
-	/* 
-	 * Iterate over all of the bits in the summary table, and verify if 
+	/*
+	 * Iterate over all of the bits in the summary table, and verify if
 	 * there really are free blocks in the pages that we believe may
 	 * may contain free blocks.
 	 */
 
 	if (hfsmp->hfs_summary_table == NULL) {
 		panic ("HFS Summary: No HFS summary table!");
-	}	
+	}
 
 	/* 131072 bits == 16384 bytes.  This is the theoretical max size of the summary table. we add 1 byte for slop */
 	if (hfsmp->hfs_summary_size == 0 || hfsmp->hfs_summary_size > 131080) {
@@ -4718,7 +4503,6 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
 	printf("hfs: summary validation beginning on %s\n", hfsmp->vcbVN);
 	printf("hfs: summary validation %d summary bits, %d summary blocks\n", hfsmp->hfs_summary_size, hfsmp->totalBlocks);
 
-
 	/* iterate through all possible summary bits */
 	for (i = 0; i < hfsmp->hfs_summary_size ; i++) {
 
@@ -4728,9 +4512,9 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
 		/* Compute the corresponding allocation block for the summary bit. */
 		uint32_t alloc_block = i * bits_per_iosize;
 
-		/* 
-		 * We use a uint32_t pointer here because it will speed up 
-		 * access to the real bitmap data on disk. 
+		/*
+		 * We use a uint32_t pointer here because it will speed up
+		 * access to the real bitmap data on disk.
 		 */
 		uint32_t *block_data;
 		struct buf *bp;
@@ -4768,7 +4552,7 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
 		}
 
 		if (maybe_has_free_blocks && (saw_free_bits == 0)) {
-			panic ("HFS Summary: did not see free bits !");	
+			panic ("HFS Summary: did not see free bits !");
 		}
 
 		/* Release the block. */
@@ -4788,24 +4572,24 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
  *
  * This function should be used to scan large ranges of the allocation bitmap
  * at one time.  It makes two key assumptions:
- * 
+ *
  * 		1) Bitmap lock is held during the duration of the call (exclusive)
- * 		2) There are no pages in the buffer cache for any of the bitmap 
+ * 		2) There are no pages in the buffer cache for any of the bitmap
  * 		blocks that we may encounter.  It *MUST* be completely empty.
- * 
- * The expected use case is when we are scanning the bitmap in full while we are 
- * still mounting the filesystem in order to issue TRIMs or build up the summary 
+ *
+ * The expected use case is when we are scanning the bitmap in full while we are
+ * still mounting the filesystem in order to issue TRIMs or build up the summary
  * table for the mount point. It should be done after any potential journal replays
  * are completed and their I/Os fully issued.
- * 
- * The key reason for assumption (2) above is that this function will try to issue 
- * I/O against the bitmap file in chunks as large a possible -- essentially as 
- * much as the buffer layer will handle (1MB).  Because the size of these I/Os 
- * is larger than what would be expected during normal runtime we must invalidate 
- * the buffers as soon as we are done with them so that they do not persist in 
- * the buffer cache for other threads to find, as they'll typically be doing 
+ *
+ * The key reason for assumption (2) above is that this function will try to issue
+ * I/O against the bitmap file in chunks as large a possible -- essentially as
+ * much as the buffer layer will handle (1MB).  Because the size of these I/Os
+ * is larger than what would be expected during normal runtime we must invalidate
+ * the buffers as soon as we are done with them so that they do not persist in
+ * the buffer cache for other threads to find, as they'll typically be doing
  * allocation-block size I/Os instead.
- * 
+ *
  * Input Args:
  *		hfsmp 		- hfs mount data structure
  * 		startbit 	- allocation block # to start our scan. It must be aligned
@@ -4813,12 +4597,12 @@ void hfs_validate_summary (struct hfsmount *hfsmp) {
  *		list		- journal trim list data structure for issuing TRIMs
  *
  * Output Args:
- *		bitToScan 	- Return the next bit to scan if this function is called again. 
+ *		bitToScan 	- Return the next bit to scan if this function is called again.
  *					Caller will supply this into the next invocation
- *					of this call as 'startbit'. 	
+ *					of this call as 'startbit'.
  */
 
-static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit, 
+static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 		u_int32_t *bitToScan, struct jnl_trim_list *list) {
 
 	int error;
@@ -4826,14 +4610,14 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 	u_int32_t curAllocBlock;
 	struct buf *blockRef = NULL;
 	u_int32_t *buffer = NULL;
-	u_int32_t free_offset = 0; //tracks the start of the current free range
-	u_int32_t size = 0; // tracks the length of the current free range.
-	u_int32_t iosize = 0; //how much io we should generate against the bitmap
-	u_int32_t byte_off; // byte offset into the bitmap file.
-	u_int32_t completed_size; // how much io was actually completed
+	u_int32_t free_offset = 0;
+	u_int32_t size = 0;
+	u_int32_t iosize = 0;
+	u_int32_t byte_off;
+	u_int32_t completed_size;
 	u_int32_t last_bitmap_block;
-	u_int32_t current_word;	
-	u_int32_t word_index = 0;	
+	u_int32_t current_word;
+	u_int32_t word_index = 0;
 
 	/* summary table building */
 	uint32_t summary_bit = 0;
@@ -4844,11 +4628,11 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 		readwrite = 0;
 	}
 
-	/* 
+	/*
 	 * Compute how much I/O we should generate here.
-	 * hfs_scan_range_size will validate that the start bit 
+	 * hfs_scan_range_size will validate that the start bit
 	 * converted into a byte offset into the bitmap file,
-	 * is aligned on a VBMIOSize boundary. 
+	 * is aligned on a VBMIOSize boundary.
 	 */
 	error = hfs_scan_range_size (hfsmp, startbit, &iosize);
 	if (error) {
@@ -4872,18 +4656,18 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 	 * When the journal replays blocks, it does so by writing directly to the disk
 	 * device (bypassing any filesystem vnodes and such).  When it finishes its I/Os
 	 * it also immediately re-reads and invalidates the range covered by the bp so
-	 * it does not leave anything lingering in the cache (for iosize reasons).  
-	 * 
-	 * As such, it is safe to do large I/Os here with ReadBitmapRange. 
+	 * it does not leave anything lingering in the cache (for iosize reasons).
+	 *
+	 * As such, it is safe to do large I/Os here with ReadBitmapRange.
 	 *
 	 * NOTE: It is not recommended, but it is possible to call the function below
 	 * on sections of the bitmap that may be in core already as long as the pages are not
 	 * dirty.  In that case, we'd notice that something starting at that
-	 * logical block of the bitmap exists in the metadata cache, and we'd check 
-	 * if the iosize requested is the same as what was already allocated for it.  
-	 * Odds are pretty good we're going to request something larger.  In that case, 
-	 * we just free the existing memory associated with the buf and reallocate a 
-	 * larger range. This function should immediately invalidate it as soon as we're 
+	 * logical block of the bitmap exists in the metadata cache, and we'd check
+	 * if the iosize requested is the same as what was already allocated for it.
+	 * Odds are pretty good we're going to request something larger.  In that case,
+	 * we just free the existing memory associated with the buf and reallocate a
+	 * larger range. This function should immediately invalidate it as soon as we're
 	 * done scanning, so this shouldn't cause any coherency issues.
 	 */
 
@@ -4895,7 +4679,7 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 		return error;
 	}
 
-	/* 
+	/*
 	 * At this point, we have a giant wired buffer that represents some portion of
 	 * the bitmap file that we want to analyze.   We may not have gotten all 'iosize'
 	 * bytes though, so clip our ending bit to what we actually read in.
@@ -4907,10 +4691,10 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 	/* Cap the last block to the total number of blocks if required */
 	if (last_bitmap_block > hfsmp->totalBlocks) {
 		last_bitmap_block = hfsmp->totalBlocks;
-	}	
+	}
 
 	/* curAllocBlock represents the logical block we're analyzing. */
-	curAllocBlock = startbit;	
+	curAllocBlock = startbit;
 	word_index = 0;
 	size = 0;
 
@@ -4922,10 +4706,10 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 			}
 			return error;
 		}
-		/* 
+		/*
 		 * summary_bit should now be set to the summary bit corresponding to
 		 * the allocation block of the first bit that we're supposed to scan
-		 */ 
+		 */
 	}
 	saw_free_blocks = 0;
 
@@ -4938,7 +4722,7 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 				if (hfsmp->hfs_summary_table == NULL) {
 					panic ("hfs_alloc_scan_range: no summary table!");
 				}
-			}	
+			}
 
 			uint32_t temp_summary;
 			error = hfs_get_summary_index (hfsmp, curAllocBlock, &temp_summary);
@@ -4955,12 +4739,12 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 				}
 			}
 
-			/* 
+			/*
 			 * If temp_summary is greater than summary_bit, then this
 			 * means that the next allocation block crosses a vcbVBMIOSize boundary
 			 * and we should treat this range of on-disk data as part of a new summary
 			 * bit.
-			 */ 
+			 */
 			if (temp_summary > summary_bit) {
 				if (saw_free_blocks == 0) {
 					/* Mark the bit as totally consumed in the summary table */
@@ -4971,10 +4755,10 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 					hfs_set_summary (hfsmp, summary_bit, 0);
 				}
 				last_marked = summary_bit;
-				/* 
+				/*
 				 * Any time we set the summary table, update our counter which tracks
-				 * what the last bit that was fully marked in the summary table. 
-				 *  
+				 * what the last bit that was fully marked in the summary table.
+				 *
 				 * Then reset our marker which says we haven't seen a free bit yet.
 				 */
 				saw_free_blocks = 0;
@@ -4990,7 +4774,7 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 			}
 			u_int32_t allocated = (current_word & (kHighBitInWordMask >> bit));
 
-			if (allocated) { 
+			if (allocated) {
 				if (size != 0) {
 					if (readwrite) {
 						/* Insert the previously tracked range of free blocks to the trim list */
@@ -5020,19 +4804,18 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 
 	} /* End while loop (iterates through last_bitmap_block) */
 
-
-	/* 
-	 * We've (potentially) completed our pass through this region of bitmap, 
-	 * but one thing we may not have done is updated that last summary bit for 
-	 * the last page we scanned, because we would have never transitioned across 
+	/*
+	 * We've (potentially) completed our pass through this region of bitmap,
+	 * but one thing we may not have done is updated that last summary bit for
+	 * the last page we scanned, because we would have never transitioned across
 	 * a vcbVBMIOSize boundary again.  Check for that and update the last bit
 	 * as needed.
-	 * 
+	 *
 	 * Note that 'last_bitmap_block' is *not* inclusive WRT the very last bit in the bitmap
 	 * for the region of bitmap on-disk that we were scanning. (it is one greater).
 	 */
-	if ((curAllocBlock >= last_bitmap_block) && 
-			(hfsmp->hfs_flags & HFS_SUMMARY_TABLE)) { 
+	if ((curAllocBlock >= last_bitmap_block) &&
+			(hfsmp->hfs_flags & HFS_SUMMARY_TABLE)) {
 		uint32_t temp_summary;
 		/* temp_block should be INSIDE the region we just scanned, so subtract 1 */
 		uint32_t temp_block = last_bitmap_block - 1;
@@ -5055,9 +4838,9 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 		}
 	}
 
-	/* 
-	 * We may have been tracking a range of free blocks that hasn't been inserted yet. 
-	 * Keep the logic for the TRIM and free extent separate from that of the summary 
+	/*
+	 * We may have been tracking a range of free blocks that hasn't been inserted yet.
+	 * Keep the logic for the TRIM and free extent separate from that of the summary
 	 * table management even though they are closely linked.
 	 */
 	if (size != 0) {
@@ -5067,9 +4850,9 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 		add_free_extent_cache (hfsmp, free_offset, size);
 	}
 
-	/* 
+	/*
 	 * curAllocBlock represents the next block we need to scan when we return
-	 * to this function. 
+	 * to this function.
 	 */
 	*bitToScan = curAllocBlock;
 	ReleaseScanBitmapRange(blockRef);
@@ -5078,21 +4861,19 @@ static int hfs_alloc_scan_range(struct hfsmount *hfsmp, u_int32_t startbit,
 
 }
 
-
-
 /*
  * Compute the maximum I/O size to generate against the bitmap file
- * Will attempt to generate at LEAST VBMIOsize I/Os for interior ranges of the bitmap. 
- * 
+ * Will attempt to generate at LEAST VBMIOsize I/Os for interior ranges of the bitmap.
+ *
  * Inputs:
- *		hfsmp		-- hfsmount to look at 
+ *		hfsmp		-- hfsmount to look at
  *		bitmap_off 	-- bit offset into the bitmap file
- *	
+ *
  * Outputs:
  * 		iosize	-- iosize to generate.
  *
  * Returns:
- *		0 on success; EINVAL otherwise 
+ *		0 on success; EINVAL otherwise
  */
 static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint32_t *iosize) {
 
@@ -5100,7 +4881,7 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 	uint64_t bitmap64;
 	uint32_t remaining_bitmap;
 	uint32_t target_iosize;
-	uint32_t bitmap_off; 
+	uint32_t bitmap_off;
 
 	/* Is this bit index not word aligned?  If so, immediately fail. */
 	if (bitmap_st % kBitsPerWord) {
@@ -5120,16 +4901,16 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 		return EINVAL;
 	}
 
-	/* 
+	/*
 	 * Also invalid if it's not at least aligned to HFS bitmap logical
-	 * block boundaries.  We don't have to emit an iosize that's an 
-	 * exact multiple of the VBMIOSize, but it must start on such 
+	 * block boundaries.  We don't have to emit an iosize that's an
+	 * exact multiple of the VBMIOSize, but it must start on such
 	 * a boundary.
 	 *
 	 * The vcbVBMIOSize may be SMALLER than the allocation block size
 	 * on a FS with giant allocation blocks, but it will never be
 	 * greater than it, so it should be safe to start I/O
-	 * aligned on a VBMIOsize boundary. 
+	 * aligned on a VBMIOsize boundary.
 	 */
 	if (bitmap_off & (hfsmp->vcbVBMIOSize - 1)) {
 		if (ALLOC_DEBUG) {
@@ -5138,7 +4919,7 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 		return EINVAL;
 	}
 
-	/* 
+	/*
 	 * Round the total useable bitmap to the nearest allocation block
 	 * boundary (in bits).  Then convert that value to bytes.  Normally,
 	 * the bitmap file will be less than its maximum (512MB), and so we
@@ -5154,7 +4935,7 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 	 * overflow with the roundup on large blocksize HFS.
 	 */
 	bitmap64 = roundup((uint64_t)hfsmp->totalBlocks, (uint64_t)hfsmp->blockSize * 8);
-   	bitmap64 = bitmap64 / 8; // convert to bytes.
+   	bitmap64 = bitmap64 / 8;
 
 	if (bitmap64 >= (512 * 1024 * 1024)){
 		/*
@@ -5166,7 +4947,7 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 	bitmap_len = (uint32_t)bitmap64;
 	remaining_bitmap = bitmap_len - bitmap_off;
 
-	/* 
+	/*
 	 * io size is the MIN of the maximum I/O we can generate or the
 	 * remaining amount of bitmap. Note that due to rounding, we expect
 	 * that the bitmap will likely be rounded to at least the next 4K.
@@ -5177,11 +4958,8 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
 	return 0;
 }
 
-
-
-
 /*
- * This function is basically the same as hfs_isallocated, except it's designed for 
+ * This function is basically the same as hfs_isallocated, except it's designed for
  * use with the red-black tree validation code.  It assumes we're only checking whether
  * one bit is active, and that we're going to pass in the buf to use, since GenerateTree
  * calls ReadBitmapBlock and will have that buf locked down for the duration of its operation.
@@ -5190,10 +4968,10 @@ static int hfs_scan_range_size (struct hfsmount *hfsmp, uint32_t bitmap_st, uint
  */
 int hfs_isallocated_scan(struct hfsmount *hfsmp, u_int32_t startingBlock, u_int32_t *bp_buf) {
 
-	u_int32_t  *currentWord;   // Pointer to current word within bitmap block
-	u_int32_t  bitMask;        // Word with given bits already set (ready to test)
-	u_int32_t  firstBit;       // Bit index within word of first bit to allocate
-	u_int32_t  numBits;        // Number of bits in word to allocate
+	u_int32_t  *currentWord;
+	u_int32_t  bitMask;
+	u_int32_t  firstBit;
+	u_int32_t  numBits;
 	u_int32_t  bitsPerBlock;
 	uintptr_t  blockRef = 0;
 	u_int32_t  numBlocks = 1;
@@ -5201,7 +4979,6 @@ int hfs_isallocated_scan(struct hfsmount *hfsmp, u_int32_t startingBlock, u_int3
 
 	int  inuse = 0;
 	int error;
-
 
 	if (bp_buf) {
 		/* just use passed-in buffer if avail. */
@@ -5251,24 +5028,22 @@ Exit:
 	}
 	return (inuse);
 
-
-
 }
 
 /*
  * This function resets all of the data structures relevant to the
- * free extent cache stored in the hfsmount struct.  
- * 
- * If we are using the red-black tree code then we need to account for the fact that 
- * we may encounter situations where we need to jettison the tree.  If that is the 
- * case, then we fail-over to the bitmap scanning logic, but we need to ensure that 
- * the free ext cache is zeroed before we start using it.  
+ * free extent cache stored in the hfsmount struct.
  *
- * We also reset and disable the cache when allocLimit is updated... which 
- * is when a volume is being resized (via hfs_truncatefs() or hfs_extendfs()). 
+ * If we are using the red-black tree code then we need to account for the fact that
+ * we may encounter situations where we need to jettison the tree.  If that is the
+ * case, then we fail-over to the bitmap scanning logic, but we need to ensure that
+ * the free ext cache is zeroed before we start using it.
+ *
+ * We also reset and disable the cache when allocLimit is updated... which
+ * is when a volume is being resized (via hfs_truncatefs() or hfs_extendfs()).
  * It is independent of the type of allocator being used currently.
  */
-void ResetVCBFreeExtCache(struct hfsmount *hfsmp) 
+void ResetVCBFreeExtCache(struct hfsmount *hfsmp)
 {
 	int bytes;
 	void *freeExt;
@@ -5297,15 +5072,15 @@ void ResetVCBFreeExtCache(struct hfsmount *hfsmp)
 
 /*
  * This function is used to inform the allocator if we have to effectively shrink
- * or grow the total number of allocation blocks via hfs_truncatefs or hfs_extendfs. 
+ * or grow the total number of allocation blocks via hfs_truncatefs or hfs_extendfs.
  *
  * The bitmap lock must be held when calling this function.  This function also modifies the
- * allocLimit field in the hfs mount point structure in the general case. 
- * 
+ * allocLimit field in the hfs mount point structure in the general case.
+ *
  * In the shrinking case, we'll have to remove all free extents from the red-black
  * tree past the specified offset new_end_block.  In the growth case, we'll have to force
  * a re-scan of the new allocation blocks from our current allocLimit to the new end block.
- * 
+ *
  * new_end_block represents the total number of blocks available for allocation in the resized
  * filesystem.  Block #new_end_block should not be allocatable in the resized filesystem since it
  * will be out of the (0, n-1) range that are indexable in the bitmap.
@@ -5315,13 +5090,13 @@ void ResetVCBFreeExtCache(struct hfsmount *hfsmp)
  */
 u_int32_t UpdateAllocLimit (struct hfsmount *hfsmp, u_int32_t new_end_block) {
 
-	/* 
+	/*
 	 * Update allocLimit to the argument specified
 	 */
 	hfsmp->allocLimit = new_end_block;
 
-	/* Invalidate the free extent cache completely so that 
-	 * it does not have any extents beyond end of current 
+	/* Invalidate the free extent cache completely so that
+	 * it does not have any extents beyond end of current
 	 * volume.
 	 */
 	ResetVCBFreeExtCache(hfsmp);
@@ -5329,7 +5104,6 @@ u_int32_t UpdateAllocLimit (struct hfsmount *hfsmp, u_int32_t new_end_block) {
 	/* Force a rebuild of the summary table. */
 	(void) hfs_rebuild_summary (hfsmp);
 
-	// Delete any tentative ranges that are in the area we're shrinking
 	struct rl_entry *range, *next_range;
 	TAILQ_FOREACH_SAFE(range, &hfsmp->hfs_reserved_ranges[HFS_TENTATIVE_BLOCKS],
 					   rl_link, next_range) {
@@ -5371,7 +5145,6 @@ static void remove_free_extent_list(struct hfsmount *hfsmp, int index)
 	hfsmp->vcbFreeExtCnt--;
 }
 
-
 /*
  * Add an extent to the list of free extents.
  *
@@ -5406,7 +5179,7 @@ static int add_free_extent_list(struct hfsmount *hfsmp, u_int32_t startBlock, u_
 			panic("hfs: add_free_extent_list: %p: extent(%u %u) overlaps existing extent (%u %u) at index %d",
 					hfsmp, startBlock, blockCount, hfsmp->vcbFreeExt[i].startBlock, hfsmp->vcbFreeExt[i].blockCount, i);
 		}
-	}	 
+	}
 
 	/* Figure out what index the new extent should be inserted at. */
 	for (i = 0; i < hfsmp->vcbFreeExtCnt; ++i) {
@@ -5452,7 +5225,6 @@ static int add_free_extent_list(struct hfsmount *hfsmp, u_int32_t startBlock, u_
 	return i;
 }
 
-
 /*
  * Remove an entry from free extent cache after it has been allocated.
  *
@@ -5462,9 +5234,9 @@ static int add_free_extent_list(struct hfsmount *hfsmp, u_int32_t startBlock, u_
  * also handles removing an extent that overlaps multiple extents in
  * the cache.
  *
- * Inputs: 
- *	hfsmp		- mount point structure 
- *	startBlock	- starting block of the extent to be removed. 
+ * Inputs:
+ *	hfsmp		- mount point structure
+ *	startBlock	- starting block of the extent to be removed.
  *	blockCount	- number of blocks of the extent to be removed.
  */
 static void remove_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBlock, u_int32_t blockCount)
@@ -5565,9 +5337,8 @@ static void remove_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBloc
 	return;
 }
 
-
 /*
- * Add an entry to free extent cache after it has been deallocated.	 
+ * Add an entry to free extent cache after it has been deallocated.
  *
  * This is a high-level routine.  It will merge overlapping or contiguous
  * extents into a single, larger extent.
@@ -5576,15 +5347,15 @@ static void remove_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBloc
  * clipped to allocLimit (so that we won't accidentally find and allocate
  * space beyond allocLimit).
  *
- * Inputs: 
- *	hfsmp		- mount point structure 
- *	startBlock	- starting block of the extent to be removed. 
+ * Inputs:
+ *	hfsmp		- mount point structure
+ *	startBlock	- starting block of the extent to be removed.
  *	blockCount	- number of blocks of the extent to be removed.
  *
  * Returns:
  *	true		- if the extent was added successfully to the list
- *	false		- if the extent was not added to the list, maybe because 
- *			  the extent was beyond allocLimit, or is not best 
+ *	false		- if the extent was not added to the list, maybe because
+ *			  the extent was beyond allocLimit, or is not best
  *			  candidate to be put in the cache.
  */
 static Boolean add_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBlock, u_int32_t blockCount)
@@ -5592,7 +5363,7 @@ static Boolean add_free_extent_cache(struct hfsmount *hfsmp, u_int32_t startBloc
 	Boolean retval = false;
 	uint32_t endBlock;
 	uint32_t currentEnd;
-	uint32_t i; 
+	uint32_t i;
 
 	if (hfs_kdebug_allocation & HFSDBG_EXT_CACHE_ENABLED)
 		KERNEL_DEBUG_CONSTANT(HFSDBG_ADD_EXTENT_CACHE | DBG_FUNC_START, startBlock, blockCount, 0, 0, 0);
@@ -5676,7 +5447,7 @@ static void sanity_check_free_ext(struct hfsmount *hfsmp, int check_allocated)
 	if (hfsmp->vcbFreeExtCnt > kMaxFreeExtents)
 		panic("hfs: %p: free extent count (%u) is too large", hfsmp, hfsmp->vcbFreeExtCnt);
 
-	/* 
+	/*
 	 * Iterate the Free extent cache and ensure no entries are bogus or refer to
 	 * allocated blocks.
 	 */
@@ -5686,8 +5457,8 @@ static void sanity_check_free_ext(struct hfsmount *hfsmp, int check_allocated)
 		start   = hfsmp->vcbFreeExt[i].startBlock;
 		nblocks = hfsmp->vcbFreeExt[i].blockCount;
 
-		/* Check if any of the blocks in free extent cache are allocated.  
-		 * This should not be enabled always because it might take 
+		/* Check if any of the blocks in free extent cache are allocated.
+		 * This should not be enabled always because it might take
 		 * very long for large extents that get added to the list.
 		 *
 		 * We have to drop vcbFreeExtLock while we call hfs_isallocated
@@ -5715,8 +5486,8 @@ static void sanity_check_free_ext(struct hfsmount *hfsmp, int check_allocated)
 		/* Check if there are any duplicate start blocks */
 		for(j=i+1; j < hfsmp->vcbFreeExtCnt; j++) {
 			if (start == hfsmp->vcbFreeExt[j].startBlock) {
-				panic("hfs: %p: slot %d:(%u,%u) and %d:(%u,%u) are duplicate\n", 
-						hfsmp, i, start, nblocks, j, hfsmp->vcbFreeExt[j].startBlock, 
+				panic("hfs: %p: slot %d:(%u,%u) and %d:(%u,%u) are duplicate\n",
+						hfsmp, i, start, nblocks, j, hfsmp->vcbFreeExt[j].startBlock,
 						hfsmp->vcbFreeExt[j].blockCount);
 			}
 		}
@@ -5726,15 +5497,15 @@ static void sanity_check_free_ext(struct hfsmount *hfsmp, int check_allocated)
 			if (hfsmp->hfs_flags & HFS_HAS_SPARSE_DEVICE) {
 				/* sparse devices are sorted by starting block number (ascending) */
 				if (hfsmp->vcbFreeExt[i].startBlock > hfsmp->vcbFreeExt[i+1].startBlock) {
-					panic ("hfs: %p: SPARSE %d:(%u,%u) and %d:(%u,%u) are out of order\n", 
-							hfsmp, i, start, nblocks, i+1, hfsmp->vcbFreeExt[i+1].startBlock, 
+					panic ("hfs: %p: SPARSE %d:(%u,%u) and %d:(%u,%u) are out of order\n",
+							hfsmp, i, start, nblocks, i+1, hfsmp->vcbFreeExt[i+1].startBlock,
 							hfsmp->vcbFreeExt[i+1].blockCount);
 				}
 			} else {
 				/* normally sorted by block count (descending) */
 				if (hfsmp->vcbFreeExt[i].blockCount < hfsmp->vcbFreeExt[i+1].blockCount) {
-					panic ("hfs: %p: %d:(%u,%u) and %d:(%u,%u) are out of order\n", 
-							hfsmp, i, start, nblocks, i+1, hfsmp->vcbFreeExt[i+1].startBlock, 
+					panic ("hfs: %p: %d:(%u,%u) and %d:(%u,%u) are out of order\n",
+							hfsmp, i, start, nblocks, i+1, hfsmp->vcbFreeExt[i+1].startBlock,
 							hfsmp->vcbFreeExt[i+1].blockCount);
 				}
 			}
@@ -5767,10 +5538,9 @@ static errno_t get_more_bits(bitmap_context_t *bitmap_ctx)
 	uint64_t	lock_elapsed;
 #endif
 
-
 	if (bitmap_ctx->bp)
 		ReleaseScanBitmapRange(bitmap_ctx->bp);
-	
+
 	if (msleep(NULL, NULL, PINOD | PCATCH,
 			   "hfs_fsinfo", NULL) == EINTR) {
 		return EINTR;
@@ -5786,7 +5556,7 @@ static errno_t get_more_bits(bitmap_context_t *bitmap_ctx)
 	if (lock_elapsed >= HFS_FSINFO_MAX_LOCKHELD_TIME) {
 
 		hfs_systemfile_unlock(hfsmp, bitmap_ctx->lockflags);
-		
+
 		/* add tsleep here to force context switch and fairness */
 		tsleep((caddr_t)get_more_bits, PRIBIO, "hfs_fsinfo", 1);
 
@@ -5888,15 +5658,14 @@ static errno_t get_more_bits(bitmap_context_t *bitmap_ctx)
 	if (last_bitmap_block > bitmap_ctx->hfsmp->totalBlocks)
 		last_bitmap_block = bitmap_ctx->hfsmp->totalBlocks;
 
-	bitmap_ctx->chunk_current = 0;  // new chunk of bitmap
+	bitmap_ctx->chunk_current = 0;
 	bitmap_ctx->chunk_end = last_bitmap_block - start_bit;
 
 	return 0;
 }
 
-#endif // !HFS_ALLOC_TEST
+#endif
 
-// Returns number of contiguous bits set at start
 static int bit_count_set(void *bitmap, int start, int end)
 {
 	if (start == end)
@@ -5911,18 +5680,15 @@ static int bit_count_set(void *bitmap, int start, int end)
 	uint64_t x = ~OSSwapBigToHostInt64(*p);
 
 	if ((start & ~63) == (end & ~63)) {
-		// Start and end in same 64 bits
 		x = (x & BIT_RIGHT_MASK(start_bit)) | BIT_RIGHT_MASK(end_bit);
 		return clzll(x) - start_bit;
 	}
 
-	// Deal with initial unaligned bit
 	x &= BIT_RIGHT_MASK(start_bit);
 
 	if (x)
 		return clzll(x) - start_bit;
 
-	// Go fast
 	++p;
 	int count = 64 - start_bit;
 	int nquads = (end - end_bit - start - 1) / 64;
@@ -5963,19 +5729,16 @@ static int bit_count_clr(void *bitmap, int start, int end)
 	uint64_t x = OSSwapBigToHostInt64(*p);
 
 	if ((start & ~63) == (end & ~63)) {
-		// Start and end in same 64 bits
 		x = (x & BIT_RIGHT_MASK(start_bit)) | BIT_RIGHT_MASK(end_bit);
 
 		return clzll(x) - start_bit;
 	}
 
-	// Deal with initial unaligned bit
 	x &= BIT_RIGHT_MASK(start_bit);
 
 	if (x)
 		return clzll(x) - start_bit;
 
-	// Go fast
 	++p;
 	int count = 64 - start_bit;
 	int nquads = (end - end_bit - start - 1) / 64;
@@ -6021,7 +5784,6 @@ static errno_t update_summary_table(bitmap_context_t *bitmap_ctx, uint32_t start
 		goto out;
 	}
 
-	// if summary table bit has been updated with free block previously, leave it.
 	if ((start_summary_bit == bitmap_ctx->last_free_summary_bit) && set)
 		start_summary_bit++;
 
@@ -6035,7 +5797,7 @@ out:
 	return error;
 
 }
-#endif //!HFS_ALLOC_TEST
+#endif
 
 /*
  * Read in chunks of the bitmap into memory, and find a run of cleared/set bits;
@@ -6072,13 +5834,11 @@ out:
 
 }
 
-// Returns count of number of bits clear
 static errno_t hfs_bit_count_clr(bitmap_context_t *bitmap_ctx, uint32_t *count)
 {
 	return hfs_bit_count(bitmap_ctx, bit_count_clr, count);
 }
 
-// Returns count of number of bits set
 static errno_t hfs_bit_count_set(bitmap_context_t *bitmap_ctx, uint32_t *count)
 {
 	return hfs_bit_count(bitmap_ctx, bit_count_set, count);
@@ -6202,4 +5962,3 @@ out:
 
 	return error;
 }
-

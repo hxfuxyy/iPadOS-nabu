@@ -3,7 +3,7 @@
 /* Running the kernel                                                       */
 
 static efi_gop *GOP;
-/* The display handed to the kernel: the firmware's, or one we set up ourselves (QEMU). base 0 = none. */
+/* The display handed to the kernel: the firmware's, or one we set up ourselves. base 0 = none. */
 static struct {
 	uint64_t base;
 	uint32_t width, height, stride;

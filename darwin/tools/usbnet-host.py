@@ -31,7 +31,6 @@ HOST_IP = bytes((10, 77, 0, 1))
 BROADCAST = b"\xff" * 4
 COOKIE = bytes.fromhex("63825363")
 
-
 def encode(frames, op=DATA):
     batch = array("B", HEADER.pack(len(frames), 0, 0, op))
     for frame in frames:
@@ -40,7 +39,6 @@ def encode(frames, op=DATA):
     if len(batch) % 64 == 0:
         batch.append(0)
     return batch
-
 
 def decode(batch):
     if not HEADER.size <= len(batch) <= WIRE_MAX:
@@ -67,12 +65,10 @@ def decode(batch):
         raise ValueError("trailing USB Ethernet data")
     return op, accepted, credits, frames
 
-
 def checksum(header):
     total = sum(struct.unpack(f"!{len(header) // 2}H", header))
     total = (total & 0xffff) + (total >> 16)
     return (~((total & 0xffff) + (total >> 16))) & 0xffff
-
 
 def dhcp_options(data):
     options = {}
@@ -91,7 +87,6 @@ def dhcp_options(data):
         options[code] = data[offset:offset + length]
         offset += length
     return {}
-
 
 def dhcp_reply(frame):
     """Answer DISCOVER and REQUEST for the tablet's fixed MAC and lease."""
@@ -130,9 +125,9 @@ def dhcp_reply(frame):
     destination, mac = BROADCAST, b"\xff" * 6
     if reply_type != 6:
         bootp[16:20] = TABLET_IP
-        options += b"\x01\x04\xff\xff\xff\x00"   # /24
-        options += b"\x03\x04" + HOST_IP              # default route
-        options += b"\x06\x04\x01\x01\x01\x01"   # DNS
+        options += b"\x01\x04\xff\xff\xff\x00"
+        options += b"\x03\x04" + HOST_IP
+        options += b"\x06\x04\x01\x01\x01\x01"
         options += b"\x33\x04" + struct.pack("!I", 3600)
         if current == TABLET_IP and not (request[10] & 0x80):
             bootp[12:16] = current
@@ -144,7 +139,6 @@ def dhcp_reply(frame):
                      0, 0, 64, 17, 0, HOST_IP, destination)
     ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
     return reply_type, mac + HOST_MAC + b"\x08\x00" + ip + udp + payload
-
 
 class Loader:
     def __init__(self, device):
@@ -163,7 +157,6 @@ class Loader:
             return False
         if reply != b"OKAYHKN2":
             raise OSError(f"net-start 2: {reply!r}")
-        # The first exchange fetches credits and any frames already queued.
         self.credits = 0
         return True
 
@@ -180,7 +173,6 @@ class Loader:
         self.credits = credits
         return incoming, accepted
 
-
 @contextmanager
 def open_loader(serial):
     import usb.core
@@ -196,16 +188,13 @@ def open_loader(serial):
         usb.util.claim_interface(device, 0)
         yield Loader(device)
 
-
 def command(*args):
     subprocess.run(args, check=True)
-
 
 def cleanup_rule(table, chain, rule):
     result = subprocess.run(("iptables", "-w", "-t", table, "-D", chain, *rule))
     if result.returncode:
         print(f"usbnet-host: failed to remove {table}/{chain} rule", flush=True)
-
 
 @contextmanager
 def open_tap(name, uplink):
@@ -216,8 +205,6 @@ def open_tap(name, uplink):
         fd = os.open("/dev/net/tun", os.O_RDWR | os.O_NONBLOCK)
         cleanup.callback(os.close, fd)
         fcntl.ioctl(fd, 0x400454ca, struct.pack("16sH22x", name.encode(), 0x1002))
-        # DHCP and NAT on this link provide IPv4 only. Keep the TAP out of IPv6
-        # router discovery, even when the host has IPv6 enabled elsewhere.
         disable_ipv6 = Path(f"/proc/sys/net/ipv6/conf/{name}/disable_ipv6")
         if disable_ipv6.exists():
             disable_ipv6.write_text("1\n")
@@ -228,9 +215,6 @@ def open_tap(name, uplink):
         incoming = ("-i", uplink, "-o", name, "-d", "10.77.0.2/32")
         syn = ("-p", "tcp", "--tcp-flags", "SYN,RST", "SYN")
         clamp = ("TCPMSS", "--clamp-mss-to-pmtu")
-        # Clamp the tablet's SYN (downloads) and the server's SYN-ACK (uploads).
-        # The TAP MTU also bounds the inbound route when the reverse route lookup
-        # uses a different policy route from the packet's actual WARP uplink.
         rules = (
             ("mangle", "FORWARD", (*outgoing, *syn), clamp),
             ("mangle", "FORWARD", (*incoming, *syn), clamp),
@@ -251,7 +235,6 @@ def open_tap(name, uplink):
             cleanup.callback(forwarding.write_text, previous)
         print(f"usbnet-host: {name} 10.77.0.1/24 MTU {mtu}, NAT via {uplink}", flush=True)
         yield fd
-
 
 def bridge(loader, tap, stopping):
     deadline = time.monotonic() + 60
@@ -311,15 +294,12 @@ def bridge(loader, tap, stopping):
                   f"TAP drops={drops}", flush=True)
             last_report, prev_up, prev_down = now, up_bytes, down_bytes
         if not (frames or accepted or (pending and loader.credits)) and not stopping():
-            # TAP readability wakes outbound traffic. Briefly poll at full
-            # speed after progress, then back off when the link goes quiet.
             quiet = now - last_work
             if quiet >= 0.002:
                 wait = 0.00025 if quiet < 0.05 else 0.002
                 select.select([tap] if len(pending) < SLOTS else [], [], [], wait)
 
     loader.exchange([], STOP)
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -339,7 +319,6 @@ def main():
 
     def stop(_signum, _frame):
         nonlocal stopping
-        # Finish the bulk exchange and close the session before releasing interface 0.
         stopping = True
 
     signal.signal(signal.SIGINT, stop)
@@ -351,7 +330,6 @@ def main():
         return 0
     except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"usbnet-host: {exc}\n")
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

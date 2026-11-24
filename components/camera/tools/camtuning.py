@@ -38,7 +38,6 @@ import sys
 
 GRID = 17 * 13
 
-
 def symbols(data):
     count = struct.unpack_from('<I', data, 0xa4)[0]
     entries = [struct.unpack_from('<3I', data, 0xa8 + 12 * i) for i in range(count)]
@@ -51,7 +50,6 @@ def symbols(data):
         syms[sid] = (name, data[pool + ref:pool + ref + size])
         at += 0x38
     return syms
-
 
 def module(syms, name, floats):
     """[(lux from, lux to, [(cct from, cct to, values)])] of the module's first tree, without the flash"""
@@ -69,10 +67,7 @@ def module(syms, name, floats):
         out.append((lux_from, lux_to, ranges))
     return out
 
-
-# the colour temperature each of the ten reference lights picks the tables by (see above)
 REFERENCE_CCTS = (10000, 7500, 6500, 5000, 4150, 4000, 3800, 2850, 2300, 1900)
-
 
 def references(syms):
     """[(R/G, B/G, CCT)] of the AWB's reference lights, or [] where they are not the ten known"""
@@ -84,7 +79,6 @@ def references(syms):
     if len(points) != len(REFERENCE_CCTS):
         return []
     return [(rg, bg, cct) for (rg, bg), cct in zip(points, REFERENCE_CCTS)]
-
 
 def main():
     if len(sys.argv) < 3:
@@ -122,6 +116,5 @@ def main():
     for ref in refs:
         out += struct.pack('<3f', *ref)
     open(sys.argv[2], 'wb').write(out)
-
 
 main()

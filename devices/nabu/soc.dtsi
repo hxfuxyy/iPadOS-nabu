@@ -1,52 +1,41 @@
 /dts-v1/;
 
-// sm8150. Started by tools/boards.py new from nabu.dts.
-// What every board with this SoC shares: where its blocks are (Documentation/porting.md).
 / {
 	name = "sm8150";
 	description = "sm8150";
 
-	// The clocks the display block's registers need before they can be read: for a "dcs" backlight and
-	// the feature "display-scan". The addresses are in the tree; the offsets are not -- they are in Linux's
-	// clock drivers for the SoC (gcc-CODENAME.c, dispcc-CODENAME.c).
 	clocks {
-		gcc = <0x00100000>;             // clock-controller@100000 (qcom,CODENAME-gcc); the only key of this section
-		                                // that the part drivers need
-		gcc-disp-ahb-cbcr = <0xb00c>;   // gcc_disp_ahb_clk: its .halt_reg (Linux gcc-sm8150.c)
-		dispcc = <0x0af00000>;          // clock-controller@af00000 (qcom,CODENAME-dispcc)
-		dispcc-mdss-gdscr = <0x3000>;   // the display block's power switch: mdss_gdsc .gdscr (Linux dispcc-sm8250.c,
-		                                // which is also SM8150's)
-		dispcc-mdss-ahb-cbcr = <0x2080>; // disp_cc_mdss_ahb_clk
-		dispcc-mdss-pclk0-cbcr = <0x2004>; // disp_cc_mdss_pclk0_clk  } optional: only looked at, by display_probe=1
-		dispcc-mdss-mdp-cbcr = <0x200c>; // disp_cc_mdss_mdp_clk    }
+		gcc = <0x00100000>;
+		gcc-disp-ahb-cbcr = <0xb00c>;
+		dispcc = <0x0af00000>;
+		dispcc-mdss-gdscr = <0x3000>;
+		dispcc-mdss-ahb-cbcr = <0x2080>;
+		dispcc-mdss-pclk0-cbcr = <0x2004>;
+		dispcc-mdss-mdp-cbcr = <0x200c>;
 	};
 
 	display {
-		dsi0 = <0x0ae94000>;            // the first DSI controller (cell-index 0), reg "dsi_ctrl"
-		intf1 = <0x0ae6b800>;           // mdp_phys 0xae00000 + qcom,sde-intf-off[1] 0x6b800 (INTF_1, the first DSI's)
-		mdss = <0x0ae00000>;            // mdss_mdp, reg "mdp_phys", for fb_flip (INTF_2 at offset 0x6c000)
+		dsi0 = <0x0ae94000>;
+		intf1 = <0x0ae6b800>;
+		mdss = <0x0ae00000>;
 	};
 
 	smmu {
-		audio-stream = <0x1b21 0>;      // qcom,msm-audio-ion
-		apps = <0x15000000>;            // apps_smmu, reg "base", serves mdss_mdp SID 0x800 / mask 0x420
+		audio-stream = <0x1b21 0>;
+		apps = <0x15000000>;
 	};
 
 	ipc {
-		aoss = <0x0c300000>;            // qmp_aop message RAM
-		ipcc = <0>;                     // SM8150 uses APCS, not IPCC
-		apcs = <0x17c0000c>;            // QMP bit 0, GLINK bit 8, SMP2P bit 10
+		aoss = <0x0c300000>;
+		ipcc = <0>;
+		apcs = <0x17c0000c>;
 		smem = <0x86000000>;
 		smem-size = <0x00200000>;
-		smem-lock = <0x01f43000>;        // TCSR mutex 3
+		smem-lock = <0x01f43000>;
 	};
 
-	// The SoC's own pins (TLMM), for the part drivers that drive them: the touch controllers', the speaker
-	// amplifier's, the haptic motor's, the cameras'.
 	pins {
 		tlmm = <0x03000000>;
-		// Linux pinctrl-sm8150.c tiles; sm8150.dtsi: west +1, east +5, north +9, south +13 MiB.
-		// GPIO n keeps its 0x1000*n offset within its tile; entries 175..255 are unused.
 		gpio-offsets = <
 			0xd00000 0xd01000 0xd02000 0xd03000 0xd04000 0xd05000 0xd06000 0xd07000
 			0x908000 0x909000 0x90a000 0x90b000 0x90c000 0x90d000 0x90e000 0x90f000
@@ -83,9 +72,7 @@
 		>;
 	};
 
-	// nabu.dts: PCIe0 reg/reg-names, gdsc-vdd and PHY properties, lines 21888-21923.
 	pcie0 {
-		// nabu RC0: RID 01:00.0 -> SID 0x1d81; CNSS IOVA and direct GIC MSI.
 		dma = <0x15000000 0x100000 0x100 0x1d80 0x17a00040 800 0xa0000000 0x10000000>;
 		windows = <0x01c00000 0x4000 0x01c06000 0x1000
 		           0x60000000 0xf1d 0x60000f20 0xa8 0x60001000 0x1000
@@ -97,40 +84,30 @@
 		phy-version = <0x83e>;
 	};
 
-	// The PMIC arbiter (qcom,spmi-pmic-arb), by its reg-names: for the features "buttons-pmic",
-	// "torch-pm8350c" and "camera-sm7325".
 	spmi {
-		core = <0x0c440000>;            // "core"
-		cnfg = <0x0c40a000>;            // "cnfg"
-		observer = <0x0e600000>;        // "obsrvr": reads
-		ee = <0>;                       // qcom,ee; optional, 0 if left out
-		channels = <0x0c600000>;        // "chnls": writes; optional, needed only by the drivers that write to a PMIC
+		core = <0x0c440000>;
+		cnfg = <0x0c40a000>;
+		observer = <0x0e600000>;
+		ee = <0>;
+		channels = <0x0c600000>;
 	};
 
-	// RPMh: the application processor's RSC (apps_rsc, qcom,tcs-drv with drv-id 2: its registers, its
-	// TCSs 0xd00 further) and the AOP's command database. The vendor tree gives only the IMEM word the AOP
-	// writes the database's address into (qcom,cmd-db@c3f000c); the address is Linux's sm8150.dtsi's
-	// (aop_cmd_db: memory@85f20000).
 	rpmh {
 		cmd-db = <0x85f20000>;
 		cmd-db-size = <0x20000>;
 		rsc = <0x18220000>;
 		tcs-offset = <0xd00>;
-		tcs-counts = <2 3 3 1>;        // nabu.dts qcom,tcs-config: active, sleep, wake, control (16 commands each)
-		// Linux interconnect/qcom/sm8150.c: MC0 -> EBI, SH0 -> LLCC, ACV -> EBI, enable_mask BIT(3).
-		// Resource addresses, unit/width/vcd come from cmd-db at runtime, never from bwmon OPPs.
+		tcs-counts = <2 3 3 1>;
 		bcm-acv-mask = <8>;
-		ddr-rest = <1024>;             // inherited fallback; NOT measured on nabu or a restored firmware vote
-		ddr-default = <2>;             // the most, with cpufreq=1: seen on the tablet (GPU 12.7 -> 7 ms a submission)
+		ddr-rest = <1024>;
+		ddr-default = <2>;
 	};
 
-	// nabu.dts kgsl-3d0, gmu, kgsl-smmu and GPUCC register windows.
 	adreno {
 		gpu = <0x02c00000>;
 		gmu = <0x02c6a000>;
 		gpucc = <0x02c90000>;
-		// No cx-misc window is described: do not substitute cx_dbgc.
-		rscc = <0x02c8d000>; // derived: GMU + 0x23000, Linux a6xx_gmu.c
+		rscc = <0x02c8d000>;
 		smmu = <0x02ca0000>;
 		smmu-size = <0x10000>;
 		pdc = <0x0b290000>;
@@ -138,29 +115,25 @@
 		qfprom = <0x00780000>;
 	};
 
-	// OSM firmware, qcom,cpufreq-hw v1; the domains are not evenly spaced.
 	cpufreq {
 		osm = <0x18323000 0x18325800 0x18327800>;
 		domain-cores = <4 3 1>;
 	};
 
-	// Temperature, for a board's thermal { }.
 	thermal {
-		tsens = <0x0c263000 0x0c265000>; // the TSENS controllers (at most eight), reg "tsens_tm_physical"
+		tsens = <0x0c263000 0x0c265000>;
 	};
 
-	// What the loader (arch/arm64/boot/) tells the kernel of the machine, for boards with a loader { } section.
 	platform {
-		io-base = <0x00100000>;         // one window over the SoC's peripherals, never 0: from the GCC
-		io-size = <0x3ff00000>;         // (0x100000 on this SoC, below the 7-series' 0x400000) to 1 GiB
-		gic-dist = <0x17a00000>;        // the arm,gic-v3 node's reg: its first entry
-		gic-redist = <0x17a60000>;      // ... its second
-		timer-ppi = <19>;              // Android tree arm,armv8-timer node: third interrupt <1 3 0xf08>, PPI3
-		ufs = <0x01d84000>;             // optional: the UFS host controller (the ufshc node's reg "ufs_mem"), for the
-		                                // loader's and the kernel's own requests to the storage (ufs_native=)
-		psci = "smc";                   // the psci node's method: "smc" or "hvc"
-		cores = <8>;                    // the cpu@ nodes
-		core-shift = <8>;               // where the core's number is in its reg: 8 for 0x000, 0x100 ..., 0 for 0, 1 ...
-		small-cores = <0xf>;            // optional: a bit for each core of the lowest capacity-dmips-mhz
+		io-base = <0x00100000>;
+		io-size = <0x3ff00000>;
+		gic-dist = <0x17a00000>;
+		gic-redist = <0x17a60000>;
+		timer-ppi = <19>;
+		ufs = <0x01d84000>;
+		psci = "smc";
+		cores = <8>;
+		core-shift = <8>;
+		small-cores = <0xf>;
 	};
 };

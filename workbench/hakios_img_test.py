@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone image builder: synthetic inputs, independent unpacking, no device."""
 import os
-os.environ["SOURCE_DATE_EPOCH"] = "1795000000"   # (a reproducible image: the same time in both builds)
+os.environ["SOURCE_DATE_EPOCH"] = "1795000000"
 import importlib.util
 import struct
 import subprocess
@@ -19,7 +19,6 @@ hakios = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hakios)
 
 HFS_ARGS = ['dsudata=1', 'ufs_write=1', 'hfs=1', 'dsudata_id=' + 'a' * 64]
-
 
 class Image(unittest.TestCase):
     def setUp(self):
@@ -81,7 +80,7 @@ class Image(unittest.TestCase):
                     'launchd_unsecure_cache=1', 'loader_return_after=2592000',
                     'identity=0123456789abcdef', '-v', *hakios.DSU_DEFAULTS):
             self.assertIn(arg, args)
-        self.assertTrue(any(a.startswith('epoch=') for a in args))   # (the build time: the tablet's clock is not set)
+        self.assertTrue(any(a.startswith('epoch=') for a in args))
         self.assertEqual(self.run_builder().returncode, 0)
         self.assertEqual(self.out.read_bytes(), image)
 
@@ -152,7 +151,6 @@ class Image(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('62 MiB nabu limit', result.stderr)
         self.assertFalse(self.out.exists())
-
 
 if __name__ == '__main__':
     unittest.main()

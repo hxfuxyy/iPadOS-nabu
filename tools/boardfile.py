@@ -37,7 +37,6 @@ written, for the check to say so.
 """
 import re
 
-
 class FileError(Exception):
     """What is wrong with the syntax of a file, with the line it is on."""
 
@@ -45,19 +44,17 @@ class FileError(Exception):
         super().__init__(f'line {line}: {message}')
         self.line = line
 
-
 class Value:
     """A property as written: strings, numbers (cells), a 64-bit number, or a flag."""
 
     def __init__(self, kind, items, line):
-        self.kind, self.items, self.line = kind, items, line   # kind: 'strings', 'cells', 'bits64', 'flag'
+        self.kind, self.items, self.line = kind, items, line
 
     def plain(self):
         """What it is without a schema: one item alone, several as a list, a flag as True."""
         if self.kind == 'flag':
             return True
         return self.items[0] if len(self.items) == 1 else list(self.items)
-
 
 TOKEN = re.compile(r'''
     (?P<space>\s+)
@@ -70,7 +67,6 @@ TOKEN = re.compile(r'''
   | (?P<punct>[{};=,])
 ''', re.X | re.S)
 NUMBER = re.compile(r'0[xX][0-9a-fA-F]+|[0-9]+')
-
 
 def tokens(text):
     position, line = 0, 1
@@ -86,10 +82,8 @@ def tokens(text):
         position = match.end()
     yield 'end', '', line
 
-
 def unquote(text):
     return re.sub(r'\\(.)', r'\1', text[1:-1])
-
 
 def numbers(text, line):
     found = text[1:-1].split()
@@ -97,7 +91,6 @@ def numbers(text, line):
         if not NUMBER.fullmatch(item):
             raise FileError(line, f'<{text[1:-1]}>: only numbers in <> (decimal or 0x...), no {item!r}')
     return [int(item, 0) for item in found]
-
 
 def read_tree(text):
     """The file as nodes: {'props': {name: Value}, 'nodes': [(name, unit or None, node, line)]}."""
@@ -173,7 +166,6 @@ def read_tree(text):
     if token[:2] != ('word', '/'):
         raise FileError(token[2], 'the file is the root node: / { ... };')
     root = {'props': {}, 'nodes': []}
-    # (the root may be opened again further down, as dtc allows: what that block has is added to it)
     while token[:2] == ('word', '/'):
         expect('punct', '{', '"{" after /')
         more = node_body(0)
@@ -187,10 +179,8 @@ def read_tree(text):
         raise FileError(token[2], f'nothing but the root node / {{ ... }}; in the file, not {token[1]!r}')
     return root
 
-
 def key_of(name):
     return name.replace('-', '_')
-
 
 def typed(value, kind):
     """A value as its key's schema type wants it: a flag is True, a list's key gets a list even of one, any
@@ -200,7 +190,6 @@ def typed(value, kind):
     if isinstance(kind, list) and not isinstance(kind[0], dict):
         return list(value.items)
     return value.plain()
-
 
 def parse(text, schema):
     """The file as a dictionary of the schema's keys. Raises FileError on what is not this syntax."""
@@ -241,12 +230,8 @@ def parse(text, schema):
             {key_of(k): v.plain() for k, v in node['props'].items()}
     return data
 
-
-# ---- writing ---------------------------------------------------------------------------------------
-
 def name_of(key):
     return key.replace('_', '-')
-
 
 def value_text(value, number=None):
     """A value in this syntax. number(value) writes a number (hexadecimal or not); the default: decimal
@@ -262,7 +247,6 @@ def value_text(value, number=None):
         return ', '.join(value_text(v) for v in value)
     return '<' + ' '.join(number(v) for v in value) + '>'
 
-
 def property_line(key, value, number=None):
     """key = value; as a line (a flag: key; -- and nothing when it is false)."""
     if value is True:
@@ -270,9 +254,6 @@ def property_line(key, value, number=None):
     if value is False:
         return ''
     return f'{name_of(key)} = {value_text(value, number)};'
-
-
-# ---- from the files of before ----------------------------------------------------------------------
 
 def _toml_value(text):
     """A TOML value as this syntax writes it, keeping how each number was written (0x0ad00000 stays so)."""
@@ -289,7 +270,6 @@ def _toml_value(text):
         return ', '.join(value_text(v) for v in value)
     return '<' + ' '.join(w.replace('_', '') for w in written) + '>'
 
-
 def _split_comment(line):
     """(code, comment) of a TOML line: the # that is not inside a string."""
     quoted = False
@@ -300,19 +280,17 @@ def _split_comment(line):
             return line[:i].rstrip(), line[i + 1:]
     return line.rstrip(), None
 
-
 def from_toml(text):
     """A board.toml or SOC.toml of before as this format, with its comments where they were. Keys that
     were commented out (the templates' "# key = value") stay commented out, in the new syntax."""
-    out = []                    # (indent, text, is_content)
-    open_blocks = []            # ('real' | 'commented', depth)
+    out = []
+    open_blocks = []
     table_counts = {}
 
     def emit(depth, text_, content=False):
         out.append((depth, text_, content))
 
     def close_to(depth):
-        # close the blocks deeper than depth, right after the last line of content in them
         while open_blocks and open_blocks[-1][1] >= depth:
             kind, at = open_blocks.pop()
             where = len(out)
@@ -325,7 +303,7 @@ def from_toml(text):
         if commented:
             line = '// ' + line
         if comment is not None:
-            line += '\0//' + (comment if comment.startswith(' ') else ' ' + comment)     # (aligned at the end)
+            line += '\0//' + (comment if comment.startswith(' ') else ' ' + comment)
         emit(depth, line, True)
 
     lines = text.split('\n')
@@ -340,7 +318,6 @@ def from_toml(text):
         commented = stripped.startswith('#')
         body = stripped[1:].strip() if commented else stripped
         if commented and (raw[:1].isspace() or body.startswith('#')):
-            # the comment after a value, going on under it (as "# key = value  # ..." of a template does too)
             rest = body[1:].strip() if body.startswith('#') else body
             emit(depth, ('//\0// ' if body.startswith('#') else '\0// ') + rest, True)
             continue
@@ -351,7 +328,7 @@ def from_toml(text):
                 emit(0, '/ {', True)
                 root_open = True
             name = header[2]
-            if header[1]:                       # [[section.key]]: a table of the section
+            if header[1]:
                 section, key = name.split('.')
                 close_to(2)
                 unit = table_counts.get((section, key, commented), 0)
@@ -364,7 +341,6 @@ def from_toml(text):
                 emit(1, ('// ' if commented else '') + f'{name_of(name)} {{', True)
                 open_blocks.append(('commented' if commented else 'real', 1))
                 depth = 2
-            # the comments just above the header belong to it: at its level
             j = len(out) - 2
             while j >= 0 and not out[j][2] and out[j][1]:
                 out[j] = (depth - 1, out[j][1], False)
@@ -372,26 +348,24 @@ def from_toml(text):
             continue
         if keyed:
             code, comment = _split_comment(keyed[2]) if not commented else _split_comment(keyed[2])
-            while code.count('[') > code.count(']') and i < len(lines):  # an array over several lines
+            while code.count('[') > code.count(']') and i < len(lines):
                 more, more_comment = _split_comment(lines[i].strip())
                 code += ' ' + more
                 i += 1
             try:
                 value = _toml_value(code)
             except Exception:
-                value = f'<{code}>' if code.startswith('0x') else code     # (a template's "0x..." placeholder)
+                value = f'<{code}>' if code.startswith('0x') else code
             if value is None:
-                continue                        # false: not there
+                continue
             if not root_open:
                 emit(0, '/ {', True)
                 root_open = True
             statement(keyed[1], value, comment, commented, depth)
             continue
-        # a comment of its own
         emit(depth if root_open else 0, '//' + (body if not body or body.startswith(' ') else ' ' + body) if commented else stripped)
     open_blocks.insert(0, ('real', 0))
     close_to(0)
-    # the indentation: tabs, a level each; a comment after a value at the same column as its neighbours'
     lines_out = []
     for d, t, _ in out:
         line = ('\t' * d + t) if t else ''
@@ -403,5 +377,4 @@ def from_toml(text):
     text_out = '/dts-v1/;\n\n' + '\n'.join(lines_out).rstrip() + '\n'
     return re.sub(r'\n{3,}', '\n\n', text_out)
 
-
-COMMENT_COLUMN = 48     # where a comment after a value begins (tabs counted as 8)
+COMMENT_COLUMN = 48

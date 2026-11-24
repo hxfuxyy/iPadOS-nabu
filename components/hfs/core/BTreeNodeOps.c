@@ -3,7 +3,7 @@
  * Copyright (c) 2000, 2002, 2005-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -69,7 +69,6 @@
 	  <HFS2>	  1/3/97	djb		Added support for large keys.
 	  <HFS1>	12/19/96	djb		first checked in
 
-
 	History applicable to original Scarecrow Design:
 
 		 <6>	10/25/96	ser		Changing for new VFPI
@@ -109,40 +108,6 @@
 
 #include "BTreesPrivate.h"
 
-
-
-///////////////////////// BTree Module Node Operations //////////////////////////
-//
-//	GetNode 			- Call FS Agent to get node
-//	GetNewNode			- Call FS Agent to get a new node
-//	ReleaseNode			- Call FS Agent to release node obtained by GetNode.
-//	UpdateNode			- Mark a node as dirty and call FS Agent to release it.
-//
-//	ClearNode			- Clear a node to all zeroes.
-//
-//	InsertRecord		- Inserts a record into a BTree node.
-//	InsertKeyRecord		- Inserts a key and record pair into a BTree node.
-//	DeleteRecord		- Deletes a record from a BTree node.
-//
-//	SearchNode			- Return index for record that matches key.
-//	LocateRecord		- Return pointer to key and data, and size of data.
-//
-//	GetNodeDataSize		- Return the amount of space used for data in the node.
-//	GetNodeFreeSize		- Return the amount of free space in the node.
-//
-//	GetRecordOffset		- Return the offset for record "index".
-//	GetRecordAddress	- Return address of record "index".
-//	GetOffsetAddress	- Return address of offset for record "index".
-//
-//	InsertOffset		- Inserts a new offset into a node.
-//	DeleteOffset		- Deletes an offset from a node.
-//
-/////////////////////////////////////////////////////////////////////////////////
-
-
-
-////////////////////// Routines Internal To BTreeNodeOps.c //////////////////////
-
 u_int16_t	GetRecordOffset		(BTreeControlBlockPtr	 btree,
 								 NodeDescPtr			 node,
 								 u_int16_t				 index );
@@ -150,7 +115,7 @@ u_int16_t	GetRecordOffset		(BTreeControlBlockPtr	 btree,
 u_int16_t	*GetOffsetAddress	(BTreeControlBlockPtr	btreePtr,
 								 NodeDescPtr			 node,
 								 u_int16_t				index );
-								 
+
 void		InsertOffset		(BTreeControlBlockPtr	 btreePtr,
 								 NodeDescPtr			 node,
 								 u_int16_t				 index,
@@ -160,11 +125,7 @@ void		DeleteOffset		(BTreeControlBlockPtr	 btreePtr,
 								 NodeDescPtr			 node,
 								 u_int16_t				 index );
 
-
-/////////////////////////////////////////////////////////////////////////////////
-
 #define GetRecordOffset(btreePtr,node,index)		(*(short *) ((u_int8_t *)(node) + (btreePtr)->nodeSize - ((index) << 1) - kOffsetSize))
-
 
 /*-------------------------------------------------------------------------------
 
@@ -174,9 +135,9 @@ Function:	Gets an existing BTree node from FS Agent and verifies it.
 
 Input:		btreePtr	- pointer to BTree control block
 			nodeNum		- number of node to request
-			
+
 Output:		nodePtr		- pointer to beginning of node (nil if error)
-			
+
 Result:
 			noErr		- success
 			!= noErr	- failure
@@ -184,30 +145,28 @@ Result:
 
 OSStatus	GetNode		(BTreeControlBlockPtr	 btreePtr,
 						 u_int32_t				 nodeNum,
-			   			 u_int32_t				 flags, 
+			   			 u_int32_t				 flags,
 						 NodeRec				*nodePtr )
 {
 	OSStatus			err;
 	GetBlockProcPtr		getNodeProc;
 	u_int32_t			options;
-	
 
-	// is nodeNum within proper range?
 	if( nodeNum >= btreePtr->totalNodes )
 	{
 		Panic("GetNode:nodeNum >= totalNodes");
 		err = fsBTInvalidNodeErr;
 		goto ErrorExit;
 	}
-	
-	nodePtr->blockSize = btreePtr->nodeSize;	// indicate the size of a node
+
+	nodePtr->blockSize = btreePtr->nodeSize;
 
 	options = kGetBlock;
-	if ( flags & kGetNodeHint ) 
+	if ( flags & kGetNodeHint )
 	{
 		options |= kGetBlockHint;
 	}
-	
+
 	getNodeProc = btreePtr->getBlockProc;
 	err = getNodeProc (btreePtr->fileRefNum,
 					   nodeNum,
@@ -230,8 +189,6 @@ ErrorExit:
 	return	err;
 }
 
-
-
 /*-------------------------------------------------------------------------------
 
 Routine:	GetNewNode	-	Call FS Agent to get a new node
@@ -241,9 +198,9 @@ Function:	Gets a new BTree node from FS Agent and initializes it to an empty
 
 Input:		btreePtr		- pointer to BTree control block
 			nodeNum			- number of node to request
-			
+
 Output:		returnNodePtr	- pointer to beginning of node (nil if error)
-			
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -256,41 +213,31 @@ OSStatus	GetNewNode	(BTreeControlBlockPtr	 btreePtr,
 	NodeDescPtr			 node;
 	void				*pos;
 	GetBlockProcPtr		 getNodeProc;
-	
 
-	//////////////////////// get buffer for new node ////////////////////////////
-
-	returnNodePtr->blockSize = btreePtr->nodeSize;	// indicate the size of a node
+	returnNodePtr->blockSize = btreePtr->nodeSize;
 
 	getNodeProc = btreePtr->getBlockProc;
 	err = getNodeProc (btreePtr->fileRefNum,
 					   nodeNum,
 					   kGetBlock+kGetEmptyBlock,
 					   returnNodePtr );
-					   
+
 	if (err != noErr)
 	{
 		Panic ("GetNewNode: getNodeProc returned error.");
-	//	returnNodePtr->buffer = nil;
 		return err;
 	}
 	++btreePtr->numGetNewNodes;
-	
-
-	////////////////////////// initialize the node //////////////////////////////
 
 	node = returnNodePtr->buffer;
-	
-	ClearNode (btreePtr, node);						// clear the node
 
-	pos = (char *)node + btreePtr->nodeSize - 2;	// find address of last offset
-	*(u_int16_t *)pos = sizeof (BTNodeDescriptor);	// set offset to beginning of free space
+	ClearNode (btreePtr, node);
 
+	pos = (char *)node + btreePtr->nodeSize - 2;
+	*(u_int16_t *)pos = sizeof (BTNodeDescriptor);
 
 	return noErr;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
@@ -300,7 +247,7 @@ Function:	Informs the FS Agent that a BTree node may be released.
 
 Input:		btreePtr		- pointer to BTree control block
 			nodeNum			- number of node to release
-						
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -311,9 +258,8 @@ OSStatus	ReleaseNode	(BTreeControlBlockPtr	 btreePtr,
 	OSStatus			 err;
 	ReleaseBlockProcPtr	 releaseNodeProc;
 
-
 	err = noErr;
-	
+
 	if (nodePtr->buffer != nil)
 	{
 		releaseNodeProc = btreePtr->releaseBlockProc;
@@ -330,9 +276,6 @@ OSStatus	ReleaseNode	(BTreeControlBlockPtr	 btreePtr,
 	return err;
 }
 
-
-
-
 /*-------------------------------------------------------------------------------
 
 Routine:	TrashNode	-	Call FS Agent to release node obtained by GetNode, and
@@ -342,7 +285,7 @@ Function:	Informs the FS Agent that a BTree node may be released and thrown away
 
 Input:		btreePtr		- pointer to BTree control block
 			nodeNum			- number of node to release
-						
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -352,10 +295,9 @@ OSStatus	TrashNode	(BTreeControlBlockPtr	 btreePtr,
 {
 	OSStatus			 err;
 	ReleaseBlockProcPtr	 releaseNodeProc;
-	
 
 	err = noErr;
-	
+
 	if (nodePtr->buffer != nil)
 	{
 		releaseNodeProc = btreePtr->releaseBlockProc;
@@ -368,11 +310,9 @@ OSStatus	TrashNode	(BTreeControlBlockPtr	 btreePtr,
 
 	nodePtr->buffer			= nil;
 	nodePtr->blockHeader	= nil;
-	
+
 	return err;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
@@ -384,7 +324,7 @@ Input:		btreePtr		- pointer to BTree control block
 			nodeNum			- number of node to release
 			transactionID	- ID of transaction this node update is a part of
 			flags			- special flags to pass to ReleaseNodeProc
-						
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -398,11 +338,10 @@ OSStatus	UpdateNode	(BTreeControlBlockPtr	 btreePtr,
 
 	OSStatus			 err;
 	ReleaseBlockProcPtr	 releaseNodeProc;
-	
-	
+
 	err = noErr;
-		
-	if (nodePtr->buffer != nil)			// Why call UpdateNode if nil ?!?
+
+	if (nodePtr->buffer != nil)
 	{
 		releaseNodeProc = btreePtr->releaseBlockProc;
 		err = releaseNodeProc (btreePtr->fileRefNum,
@@ -411,14 +350,14 @@ OSStatus	UpdateNode	(BTreeControlBlockPtr	 btreePtr,
 		++btreePtr->numUpdateNodes;
 		M_ExitOnError (err);
 	}
-	
+
 	nodePtr->buffer			= nil;
 	nodePtr->blockHeader	= nil;
 
 	return	noErr;
 
 ErrorExit:
-	
+
 	return	err;
 }
 
@@ -430,7 +369,7 @@ Function:	Writes zeroes from beginning of node for nodeSize bytes.
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node to clear
-						
+
 Result:		none
 -------------------------------------------------------------------------------*/
 
@@ -443,7 +382,7 @@ void	ClearNode	(BTreeControlBlockPtr	btreePtr, NodeDescPtr	 node )
 
 Routine:	InsertRecord	-	Inserts a record into a BTree node.
 
-Function:	
+Function:
 
 Note:		Record size must be even!
 
@@ -468,18 +407,12 @@ Boolean		InsertRecord	(BTreeControlBlockPtr	btreePtr,
 	u_int16_t	bytesToMove;
 	void	   *src;
 	void	   *dst;
-	
-	//// will new record fit in node?
 
 	freeSpace = GetNodeFreeSize (btreePtr, node);
-											//€€ we could get freeOffset & calc freeSpace
 	if ( freeSpace < recSize + 2)
 	{
 		return false;
 	}
-
-	
-	//// make hole for new record
 
 	indexOffset = GetRecordOffset (btreePtr, node, index);
 	freeOffset	= GetRecordOffset (btreePtr, node, node->numRecords);
@@ -490,13 +423,7 @@ Boolean		InsertRecord	(BTreeControlBlockPtr	btreePtr,
 	if (bytesToMove)
 		MoveRecordsRight (src, dst, bytesToMove);
 
-
-	//// adjust offsets for moved records
-
 	InsertOffset (btreePtr, node, index, recSize);
-
-
-	//// move in the new record
 
 	dst = ((Ptr) node) + indexOffset;
 	MoveRecordsLeft (recPtr, dst, recSize);
@@ -504,13 +431,11 @@ Boolean		InsertRecord	(BTreeControlBlockPtr	btreePtr,
 	return true;
 }
 
-
-
 /*-------------------------------------------------------------------------------
 
 Routine:	InsertKeyRecord	-	Inserts a record into a BTree node.
 
-Function:	
+Function:
 
 Note:		Record size must be even!
 
@@ -543,29 +468,20 @@ Boolean		InsertKeyRecord		(BTreeControlBlockPtr	 btreePtr,
 	u_int16_t		keySize;
 	u_int16_t		rawKeyLength;
 	u_int16_t		sizeOfLength;
-	
-	//// calculate actual key size
 
 	if ( btreePtr->attributes & kBTBigKeysMask )
 		keySize = keyLength + sizeof(u_int16_t);
 	else
 		keySize = keyLength + sizeof(u_int8_t);
-	
+
 	if ( M_IsOdd (keySize) )
-		++keySize;			// add pad byte
-
-
-	//// will new record fit in node?
+		++keySize;
 
 	freeSpace = GetNodeFreeSize (btreePtr, node);
-											//€€ we could get freeOffset & calc freeSpace
 	if ( freeSpace < keySize + recSize + 2)
 	{
 		return false;
 	}
-
-	
-	//// make hole for new record
 
 	indexOffset = GetRecordOffset (btreePtr, node, index);
 	freeOffset	= GetRecordOffset (btreePtr, node, node->numRecords);
@@ -576,39 +492,29 @@ Boolean		InsertKeyRecord		(BTreeControlBlockPtr	 btreePtr,
 	if (bytesToMove)
 		MoveRecordsRight (src, dst, bytesToMove);
 
-
-	//// adjust offsets for moved records
-
 	InsertOffset (btreePtr, node, index, keySize + recSize);
-	
-
-	//// copy record key
 
 	dst = ((u_int8_t *) node) + indexOffset;
 
 	if ( btreePtr->attributes & kBTBigKeysMask )
 	{
-		*((u_int16_t *)dst) = keyLength;			// use keyLength rather than key.length
+		*((u_int16_t *)dst) = keyLength;
   		dst = (u_int8_t *) (((u_int16_t *)dst) + 1);
 		rawKeyLength = keyPtr->length16;
 		sizeOfLength = 2;
 	}
 	else
 	{
-		*dst++ = keyLength;					// use keyLength rather than key.length
+		*dst++ = keyLength;
 		rawKeyLength = keyPtr->length8;
 		sizeOfLength = 1;
 	}
-	
-	MoveRecordsLeft ( ((u_int8_t *) keyPtr) + sizeOfLength, dst, rawKeyLength);	// copy key
 
-	// any pad bytes?
+	MoveRecordsLeft ( ((u_int8_t *) keyPtr) + sizeOfLength, dst, rawKeyLength);
+
 	bytesToMove = keySize - rawKeyLength;
 	if (bytesToMove)
-		ClearMemory (dst + rawKeyLength, bytesToMove);	// clear pad bytes in index key
-
-
-	//// copy record data
+		ClearMemory (dst + rawKeyLength, bytesToMove);
 
 	dst = ((u_int8_t *) node) + indexOffset + keySize;
 	MoveRecordsLeft (recPtr, dst, recSize);
@@ -616,13 +522,11 @@ Boolean		InsertKeyRecord		(BTreeControlBlockPtr	 btreePtr,
 	return true;
 }
 
-
-
 /*-------------------------------------------------------------------------------
 
 Routine:	DeleteRecord	-	Deletes a record from a BTree node.
 
-Function:	
+Function:
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node to insert the record
@@ -641,8 +545,7 @@ void		DeleteRecord	(BTreeControlBlockPtr	btreePtr,
 	int16_t		bytesToMove;
 	void	   *src;
 	void	   *dst;
-	
-	//// compress records
+
 	indexOffset = GetRecordOffset (btreePtr, node, index);
 	nextOffset	= GetRecordOffset (btreePtr, node, index + 1);
 	freeOffset	= GetRecordOffset (btreePtr, node, node->numRecords);
@@ -653,16 +556,13 @@ void		DeleteRecord	(BTreeControlBlockPtr	btreePtr,
 	if (bytesToMove)
 		MoveRecordsLeft (src, dst, bytesToMove);
 
-	//// Adjust the offsets
 	DeleteOffset (btreePtr, node, index);
-	
+
 	/* clear out new free space */
 	bytesToMove = nextOffset - indexOffset;
 	ClearMemory(GetRecordAddress(btreePtr, node, node->numRecords), bytesToMove);
 
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
@@ -700,28 +600,27 @@ SearchNode( BTreeControlBlockPtr btreePtr,
 	lowerBound = 0;
 	upperBound = node->numRecords - 1;
 	offset = (u_int16_t *) ((u_int8_t *)(node) + (btreePtr)->nodeSize - kOffsetSize);
-	
+
 	while (lowerBound <= upperBound) {
 		index = (lowerBound + upperBound) >> 1;
 
 		trialKey = (KeyPtr) ((u_int8_t *)node + *(offset - index));
-		
+
 		result = compareProc(searchKey, trialKey);
 
 		if (result <  0) {
 			upperBound = index - 1;	  /* search < trial */
 		} else if (result >  0) {
 			lowerBound = index + 1;	  /* search > trial */
-		} else {	
+		} else {
 			*returnIndex = index;	  /* search == trial */
 			return true;
 		}
 	}
-	
+
 	*returnIndex = lowerBound;	/* lowerBound is insert index */
 	return false;
 }
-
 
 /*-------------------------------------------------------------------------------
 
@@ -752,33 +651,25 @@ OSStatus	GetRecordByIndex	(BTreeControlBlockPtr	 btreePtr,
 	u_int16_t		offset;
 	u_int16_t		nextOffset;
 	u_int16_t		keySize;
-	
-	//
-	//	Make sure index is valid (in range 0..numRecords-1)
-	//
+
 	if (index >= node->numRecords)
 		return fsBTRecordNotFoundErr;
 
-	//// find keyPtr
 	offset		= GetRecordOffset (btreePtr, node, index);
 	*keyPtr		= (KeyPtr) ((Ptr)node + offset);
 
-	//// find dataPtr
 	keySize	= CalcKeySize(btreePtr, *keyPtr);
 	if ( M_IsOdd (keySize) )
-		++keySize;	// add pad byte
+		++keySize;
 
-	offset += keySize;			// add the key length to find data offset
+	offset += keySize;
 	*dataPtr = (u_int8_t *) node + offset;
-	
-	//// find dataSize
+
 	nextOffset	= GetRecordOffset (btreePtr, node, index + 1);
 	*dataSize	= nextOffset - offset;
-	
+
 	return noErr;
 }
-								 
-
 
 /*-------------------------------------------------------------------------------
 
@@ -796,19 +687,17 @@ Result:		- number of bytes used for data and offsets in the node.
 u_int16_t	GetNodeDataSize	(BTreeControlBlockPtr	btreePtr, NodeDescPtr	 node )
 {
 	u_int16_t freeOffset;
-	
+
 	freeOffset = GetRecordOffset (btreePtr, node, node->numRecords);
-	
+
 	return	freeOffset + (node->numRecords << 1) - sizeof (BTNodeDescriptor);
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
 Routine:	GetNodeFreeSize	-	Return the amount of free space in the node.
 
-Function:	
+Function:
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node that contains the record
@@ -819,19 +708,17 @@ Result:		- number of bytes of free space in the node.
 u_int16_t		GetNodeFreeSize	(BTreeControlBlockPtr	btreePtr, NodeDescPtr	 node )
 {
 	u_int16_t	freeOffset;
-	
-	freeOffset = GetRecordOffset (btreePtr, node, node->numRecords);	//€€ inline?
-	
+
+	freeOffset = GetRecordOffset (btreePtr, node, node->numRecords);
+
 	return btreePtr->nodeSize - freeOffset - (node->numRecords << 1) - kOffsetSize;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
 Routine:	GetRecordOffset	-	Return the offset for record "index".
 
-Function:	
+Function:
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node that contains the record
@@ -839,28 +726,24 @@ Input:		btreePtr		- pointer to BTree control block
 
 Result:		- offset (in bytes) from beginning of node of record specified by index
 -------------------------------------------------------------------------------*/
-// make this a macro (for inlining)
 #if 0
 u_int16_t	GetRecordOffset	(BTreeControlBlockPtr	btreePtr,
 							 NodeDescPtr			node,
 							 u_int16_t				index )
 {
 	void	*pos;
-	
-		
+
 	pos = (u_int8_t *)node + btreePtr->nodeSize - (index << 1) - kOffsetSize;
-	
+
 	return *(short *)pos;
 }
 #endif
-
-
 
 /*-------------------------------------------------------------------------------
 
 Routine:	GetRecordAddress	-	Return address of record "index".
 
-Function:	
+Function:
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node that contains the record
@@ -868,27 +751,24 @@ Input:		btreePtr		- pointer to BTree control block
 
 Result:		- pointer to record "index".
 -------------------------------------------------------------------------------*/
-// make this a macro (for inlining)
 #if 0
 u_int8_t *	GetRecordAddress	(BTreeControlBlockPtr	btreePtr,
 								 NodeDescPtr			node,
 								 u_int16_t				index )
 {
 	u_int8_t *	pos;
-	
+
 	pos = (u_int8_t *)node + GetRecordOffset (btreePtr, node, index);
-	
+
 	return pos;
 }
 #endif
-
-
 
 /*-------------------------------------------------------------------------------
 
 Routine:	GetRecordSize	-	Return size of record "index".
 
-Function:	
+Function:
 
 Note:		This does not work on the FreeSpace index!
 
@@ -904,18 +784,16 @@ u_int16_t	GetRecordSize		(BTreeControlBlockPtr	btreePtr,
 								 u_int16_t				index )
 {
 	u_int16_t	*pos;
-		
+
 	pos = (u_int16_t *) ((Ptr)node + btreePtr->nodeSize - (index << 1) - kOffsetSize);
-	
+
 	return  *(pos-1) - *pos;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 Routine:	GetOffsetAddress	-	Return address of offset for record "index".
 
-Function:	
+Function:
 
 Input:		btreePtr		- pointer to BTree control block
 			node			- pointer to node that contains the record
@@ -929,13 +807,11 @@ u_int16_t	 *GetOffsetAddress	(BTreeControlBlockPtr	btreePtr,
 								 u_int16_t				index )
 {
 	void	*pos;
-	
+
 	pos = (Ptr)node + btreePtr->nodeSize - (index << 1) -2;
-	
+
 	return (u_int16_t *)pos;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 Routine:	GetChildNodeNum	-	Return child node number from index record "index".
@@ -957,14 +833,12 @@ u_int32_t	GetChildNodeNum			(BTreeControlBlockPtr	 btreePtr,
 									 u_int16_t				 index )
 {
 	u_int8_t *		pos;
-	
+
 	pos = GetRecordAddress (btreePtr, nodePtr, index);
-	pos += CalcKeySize(btreePtr, (BTreeKey *) pos);		// key.length + size of length field
-	
+	pos += CalcKeySize(btreePtr, (BTreeKey *) pos);
+
 	return	*(u_int32_t *)pos;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 Routine:	InsertOffset	-	Add an offset and adjust existing offsets by delta.
@@ -988,17 +862,15 @@ void		InsertOffset		(BTreeControlBlockPtr	 btreePtr,
 {
 	u_int16_t	*src, *dst;
 	u_int16_t	 numOffsets;
-	
-	src = GetOffsetAddress (btreePtr, node, node->numRecords);	// point to free offset
-	dst = src - 1; 												// point to new offset
-	numOffsets = node->numRecords++ - index;			// subtract index  & postincrement
-	
+
+	src = GetOffsetAddress (btreePtr, node, node->numRecords);
+	dst = src - 1;
+	numOffsets = node->numRecords++ - index;
+
 	do {
-		*dst++ = *src++ + delta;								// to tricky?
+		*dst++ = *src++ + delta;
 	} while (numOffsets--);
 }
-
-
 
 /*-------------------------------------------------------------------------------
 
@@ -1022,16 +894,14 @@ void		DeleteOffset		(BTreeControlBlockPtr	 btreePtr,
 	u_int16_t		*src, *dst;
 	u_int16_t		 numOffsets;
 	u_int16_t		 delta;
-	
+
 	dst			= GetOffsetAddress (btreePtr, node, index);
 	src			= dst - 1;
 	delta		= *src - *dst;
-	numOffsets	= --node->numRecords - index;	// predecrement numRecords & subtract index
-	
+	numOffsets	= --node->numRecords - index;
+
 	while (numOffsets--)
 	{
-		*--dst = *--src - delta;				// work our way left
+		*--dst = *--src - delta;
 	}
 }
-
-

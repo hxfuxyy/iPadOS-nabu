@@ -1,11 +1,11 @@
 /*
- * Copyright © 2026 Darwin on redwood contributors
+ * Copyright © 2026 iPadOS-nabu contributors
  * SPDX-License-Identifier: MIT
  */
 
 /*
  * AIR -> NIR: Metal shaders (the LLVM bitcode inside a .metallib) into NIR.
- * See components/metal/docs/air.md of Darwin on redwood for the design and the mapping
+ * See components/metal/plugin/ for the design and the mapping
  * tables this follows.
  */
 

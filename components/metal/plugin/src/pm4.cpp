@@ -35,7 +35,6 @@ void Stream::command(uint32_t opcode, uint32_t count) {
 }
 
 void Stream::registers(uint32_t reg, const uint32_t* values, uint32_t count) {
-    // Size once for all packets, then copy directly: this is also the hot path while making each draw's body.
     ready();
     const size_t at = words_.size();
     words_.resize(at + count + (size_t(count) + kMaxType4Count - 1) / kMaxType4Count);
@@ -95,4 +94,4 @@ void Stream::packet(uint32_t opcode, const uint32_t* words, uint32_t count) {
     if (count) std::memcpy(out, words, count * sizeof(uint32_t));
 }
 
-}  // namespace hakios::metal::pm4
+}

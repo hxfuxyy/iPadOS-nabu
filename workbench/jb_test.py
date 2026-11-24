@@ -15,17 +15,14 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def module(name, rel):
     spec = importlib.util.spec_from_file_location(name, ROOT / rel)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
-
 image = module('mkimage26', 'darwin/tools/mkimage26.py')
 packages = module('preinstall', 'components/tweaks/tools/jb-preinstall.py')
-
 
 class Packages(unittest.TestCase):
     def test_epoch_revision_and_tilde(self):
@@ -61,7 +58,6 @@ class Packages(unittest.TestCase):
             self.assertEqual(calls[0][-1], 'https://offline.invalid/pool/current.deb')
             self.assertFalse((tmp / 'current.deb').exists())
             self.assertIn('1:1.1.1', status.read_text())
-
 
 class Image(unittest.TestCase):
     def test_graft_image_layout_and_sileo_helper_mode(self):
@@ -127,12 +123,9 @@ class Image(unittest.TestCase):
             self.assertIn(b'/Applications/TrollStore.app/persona.dylib\0', (app/'TrollStore').read_bytes())
             self.assertFalse(list(app.rglob('._*')))
 
-
 @unittest.skipUnless(shutil.which('cc'), 'host C compiler')
 class InitGraft(unittest.TestCase):
     def test_real_init_functions_copy_state_apps_and_setid_link_other_files(self):
-        # Compile the actual freestanding init functions against host libc/dirent.
-        # This exercises the traversal rather than mirroring it in Python.
         source = (ROOT/'init/init.c').read_text()
         copyfile = source[source.index('static int\ncopy_file('):source.index('/*\n * Everything under a directory')]
         trees = source[source.index('static int\ncopy_tree('):source.index('/*\n * A configuration file read whole')]
@@ -166,11 +159,9 @@ class InitGraft(unittest.TestCase):
                 self.assertEqual((src/rel).read_text(), 'original')
             (dst/'Library/dpkg/status').write_text('changed')
             self.assertEqual((src/'Library/dpkg/status').read_text(), 'original')
-            # Normal dpkg replacement unlinks/renames, leaving the image untouched.
             (dst/'usr/bin/tool').unlink()
             (dst/'usr/bin/tool').write_text('upgrade')
             self.assertEqual((src/'usr/bin/tool').read_text(), 'original')
-
 
 @unittest.skipUnless(shutil.which('cc'), 'host C compiler')
 class ExecInjection(unittest.TestCase):
@@ -239,7 +230,6 @@ int main(void) {
             c.write_text(harness)
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
-
 
 if __name__ == '__main__':
     unittest.main()

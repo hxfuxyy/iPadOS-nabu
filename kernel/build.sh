@@ -1,23 +1,7 @@
 #!/bin/bash
-# Build the kernel on Linux: Apple's release (kernel/UPSTREAM) with kernel/overlay and kernel/patches,
-# as plain arm64 (no PAC), MACHINE=BCM2837, DEVELOPMENT. One kernel serves every board: which one it runs
-# on it learns at boot (/chosen/darwin-board; devices/).
-#
-#   kernel/build.sh [make args]      e.g. build.sh -j12 (default -j$(nproc))
-#
-# From scratch it makes, in order (each step is skipped when its result is already there):
-#   1. $XNU_SRC (default: next to the repository, named after the release): kernel/assemble.sh; a tree
-#      that is there already is brought up to date with the repository (only changed files are touched)
-#   2. $XNUDEPS ($XNU_SRC-deps): Apple's open sources and the host tools (kernel/deps/stage1.sh fetches
-#      and builds them there, unless a darwin-renoir checkout has them), kernel/deps' wrappers, its own
-#      SDK (links to theos' iPhoneOS16.5.sdk plus usr/local)
-#   3. the kernel's exported headers, then libfirehose_kernel.a and libpthread_kext.a built against them
-#   4. the kernel: $XNU_SRC/BUILD/obj/mach.development.bcm2837
-# Needs iPhoneOS16.5.sdk's headers, and Mach-O tools: theos' cctools, or LLVM's; see Documentation/building.md.
 set -e -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-# shellcheck source=lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"         # (focaltech_stub)
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 K=$HAKIOS_KERNEL
 BD=$K/deps
 JOBS=$(nproc)
@@ -26,7 +10,6 @@ die() { echo "build.sh: $*" >&2; exit 1; }
 link() { [ "$(readlink "$2" 2>/dev/null)" = "$1" ] || ln -sfn "$1" "$2"; }
 update() { cat > "$1.new"; if cmp -s "$1.new" "$1"; then rm "$1.new"; else mv "$1.new" "$1"; fi; }
 
-# --- 1. the tree ------------------------------------------------------------------------------
 if [ ! -e "$XNU_SRC" ]; then
 	"$K/assemble.sh" "$XNU_SRC"
 elif git -C "$XNU_SRC" rev-parse -q --verify refs/tags/upstream > /dev/null 2>&1; then
@@ -34,38 +17,20 @@ elif git -C "$XNU_SRC" rev-parse -q --verify refs/tags/upstream > /dev/null 2>&1
 else
 	die "$XNU_SRC is not a tree made by kernel/assemble.sh (one of the old apply.sh, perhaps): move it away or set XNU_SRC"
 fi
-# A FocalTech controller's firmware is not ours to publish (tools/mk-focaltech-fw.py makes it from a phone):
-# an empty one keeps board/goodix.c compiling; a board without such a controller needs none
-FW=$XNU_SRC/bsd/dev/board/focaltech_fw.h
-if [ ! -f "$FW" ]; then
-	log "stub $FW (no FocalTech firmware)"
-	focaltech_stub > "$FW"
-fi
-# Likewise a Novatek NT36523's (tools/mk-nt36523-fw.py): an empty one keeps board/nt36523.c compiling, and the
-# driver then says it has no firmware and stops
 FW=$XNU_SRC/bsd/dev/board/nt36523_fw.h
 if [ ! -f "$FW" ]; then
 	log "stub $FW (no NT36523 firmware)"
 	nt36523_stub > "$FW"
 fi
-# the board table: a row for every device package that is there now (devices/ of the repository and
-# HAKIOS_DEVICES). Made anew each build and put in the tree only when it differs, so that a build with
-# the same boards recompiles nothing for it.
 mkdir -p "$XNUDEPS/boards"
 "$HAKIOS/tools/boards.py" gen --out "$XNUDEPS/boards" | sed 's/^/build.sh: boards: /'
 update "$XNU_SRC/bsd/dev/board/board_table.h" < "$XNUDEPS/boards/board_table.h"
 
-# --- 2. the dependency directory --------------------------------------------------------------
-# Apple's open sources and the host tools (mig, tcsh, unifdef): a darwin-renoir checkout has them
-# fetched and built already; without one they are fetched and built once, beside the tree
 RD=$DARWIN_RENOIR/xnu-deps
 if [ ! -x "$RD/host/bin/migcom" ] || [ ! -x "$RD/host/bin/tcsh" ] || [ ! -d "$RD/libdispatch" ]; then
 	RD=$XNUDEPS/stage1
 	"$BD/stage1.sh" "$RD"
 fi
-# The Mach-O tools: theos' cctools (TOOLCHAIN=cctools), or LLVM's beside the clang the kernel is compiled
-# with (TOOLCHAIN=llvm: ld64.lld and its fellows in XNU_CLANG_DIR, through kernel/host/llvm). Unset: theos'
-# when it is there, else LLVM's when they are. The SDK's headers are theos' unless DARWIN_SDK says where.
 CCTOOLS=$THEOS/toolchain/linux/iphone/bin
 DARWIN_SDK=${DARWIN_SDK:-$THEOS/sdks/iPhoneOS16.5.sdk}
 export XNU_CLANG_DIR=${XNU_CLANG_DIR:-/usr/bin}
@@ -81,26 +46,18 @@ mkdir -p "$XNUDEPS/host/bin" "$XNUDEPS/build/firehose" "$XNUDEPS/build/pthread" 
 cd "$XNUDEPS"
 for d in AvailabilityVersions libdispatch libpthread MacOSX13.3.sdk; do link "$RD/$d" $d; done
 link "$BD/hostinc" hostinc
-# iig implementation stand-ins: kernel/deps', plus kernel/iig-impl for classes new in xnu-12377
 [ -L iig-impl ] && rm iig-impl
 mkdir -p iig-impl
 for f in "$BD"/iig-impl/* "$K"/iig-impl/*; do link "$f" "iig-impl/$(basename "$f")"; done
-# built on this machine (stage 1)
 for t in mig migcom tcsh unifdef unzbm; do link "$RD/host/bin/$t" host/bin/$t; done
-# GNU awk as awk: the syscall table's generator (bsd/kern/makesyscalls.sh) writes "\(" in a string, which
-# mawk -- Debian's and Ubuntu's awk -- keeps as it is, and init_sysent.c then does not compile
 GAWK=$(command -v gawk) || die "GNU awk (gawk) is needed: the kernel's syscall table is generated with it"
 link "$GAWK" host/bin/awk
 link tcsh host/bin/csh
-# kernel/deps' wrappers, and the iig and clang wrappers of this release (kernel/host: xnu-12377's DriverKit
-# headers, and the Apple-only flags xnu-12377 adds)
 for t in codesign install plutil sw_vers xcrun; do link "$BD/host/bin/$t" host/bin/$t; done
 chmod +x "$K/host/xnu-clang" "$K/host/iig"
 link "$K/host/iig" host/bin/iig
 link "$K/host/xnu-clang" host/bin/xnu-clang
 link xnu-clang host/bin/xnu-clang++
-# the iig output of xnu-12377.121 (what Apple's closed iig would generate for the kernel), as the
-# macOS 26.5 SDK ships it: only Kernel.framework is kept, outside the repository
 MACOS26=MacOSX26.5.sdk
 if [ ! -d $MACOS26/System/Library/Frameworks/Kernel.framework/Headers/DriverKit ]; then
 	log "downloading the macOS 26.5 SDK for its DriverKit headers"
@@ -149,10 +106,6 @@ chmod +x $SL/libexec/availability.pl
 	update $SL/include/kernel/os/firehose_buffer_private.h
 update $SL/include/kernel/os/firehose_types.defs < libdispatch/src/firehose/firehose_types.defs
 
-# make, with what the old workspace's xnu-build.sh passes. DEFAULT_TARGET=build
-# (as darwin-renoir/xnu-build.sh): the kernel, not the kext SDK's symbol sets (config/), whose
-# kextsymboltool check fails on the exports a BCM2837 kernel does not have. xnu-12377's MakeInc.cmd
-# names /usr/bin/plutil, so the no-op wrapper is passed as well.
 OBJECT=mach.${KERNEL_CONFIG,,}.${MACHINE_CONFIG,,}
 xnumake() {
 	(cd "$XNU_SRC" && make DEFAULT_TARGET=build SDKROOT=iphoneos ARCH_CONFIGS="$ARCH_CONFIG" MACHINE_CONFIGS="$MACHINE_CONFIG" \
@@ -162,14 +115,12 @@ xnumake() {
 		HOST_FLEX=flex HOST_BISON=bison HOST_GM4=m4 CC=xnu-clang CXX=xnu-clang++ LOGCOLORS=n "$@")
 }
 
-# objects of arm64 and arm64e builds share BUILD/obj (the old workspace did both): start over on a change
 if [ -f "$XNU_SRC/BUILD/obj/hakios-arch" ] && [ "$(cat "$XNU_SRC/BUILD/obj/hakios-arch")" != "$XNU_ARCH" ]; then
 	log "architecture changed: discarding BUILD/obj"
 	rm -rf "$XNU_SRC/BUILD/obj"
 fi
 mkdir -p "$XNU_SRC/BUILD/obj" && echo "$XNU_ARCH" > "$XNU_SRC/BUILD/obj/hakios-arch"
 
-# --- 3. the kernel's own static libraries, against this tree's headers -------------------------
 LIB=$SL/lib/kernel
 want="$XNU_SRC $XNU_ARCH"
 if [ ! -f $LIB/libfirehose_kernel.a ] || [ ! -f $LIB/libpthread_kext.a ] || [ "$(cat $LIB/.for 2>/dev/null)" != "$want" ]; then
@@ -178,8 +129,6 @@ if [ ! -f $LIB/libfirehose_kernel.a ] || [ ! -f $LIB/libpthread_kext.a ] || [ "$
 	xnumake -j$JOBS exporthdrs > "$XNUDEPS/exporthdrs.log" 2>&1 || die "exporthdrs failed, see $XNUDEPS/exporthdrs.log"
 	E=$XNU_SRC/BUILD/obj/EXPORT_HDRS
 	[ -d $E/osfmk ] || die "no exported headers in $E"
-	# setup.sh's -DXNU_KERNEL_PRIVATE=0 trips xnu-12377's headers (they test it both with #if and
-	# #ifdef: upsi.h, lock_rw.h), so it is left undefined; TargetConditionals.h comes from kernel/deps
 	log "building libfirehose_kernel.a"
 	xnu-clang -arch $XNU_ARCH -c -Os -mkernel -nostdinc -fno-builtin \
 		-DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -D__DARWIN_64_BIT_INO_T=1 \
@@ -204,11 +153,9 @@ if [ ! -f $LIB/libfirehose_kernel.a ] || [ ! -f $LIB/libpthread_kext.a ] || [ "$
 	echo "$want" > $LIB/.for
 fi
 
-# --- 4. the kernel ----------------------------------------------------------------------------
 cd "$XNU_SRC"
 [ $# -gt 0 ] || set -- -j$JOBS
 xnumake "$@" 2>&1 | tee "$XNUDEPS/build.log"
-# XNU_WARNINGS=1: of the compiler's warnings, those in HakiOS' own files (kernel/overlay), which are to have none
 if [ "${XNU_WARNINGS:-0}" = 1 ]; then
 	ours=$(cd "$K/overlay" && find . -type f -name '*.[ch]*' | sed "s|^\./|$XNU_SRC/|")
 	grep -F -f <(printf '%s:\n' $ours) "$XNUDEPS/build.log" | grep ': warning: ' | sort -u > "$XNUDEPS/warnings-ours.txt" || true

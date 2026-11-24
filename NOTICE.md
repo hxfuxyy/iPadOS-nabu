@@ -34,8 +34,8 @@ The Qualcomm Bluetooth driver follows the EDL wire protocol and register definit
 
 Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:
 Apple's Darwin files and shaders, Qualcomm/Xiaomi firmware (ADSP, GPU, Wi-Fi, Bluetooth, touch), device trees,
-prebuilt UEFI drivers, and the touch firmware header `focaltech_fw.h`
-(make it from your own phone with `tools/mk-focaltech-fw.py`).
+prebuilt UEFI drivers, and the touch firmware header `nt36523_fw.h`
+(make it from your own tablet with `tools/mk-nt36523-fw.py`).
 
 The Nabu source snapshot is based on HakiOS xnu-kernel-qcom revision `e468db28`.
 Upstream copyright and license notices remain in the sources.

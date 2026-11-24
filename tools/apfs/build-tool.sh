@@ -1,30 +1,18 @@
 #!/bin/bash
-# Build the kernel's APFS reading code as a program for this machine, so it can be run
-# against a real image before it goes anywhere near the kernel.  The .c files are taken from
-# the kernel tree unchanged; only apfs_lib.h's few allocation and logging macros differ
-# when KERNEL is not defined.  apfs_deflate.c is libdeflate's decompressor; host-shim/ stands
-# in for its x86 code, which is not in the kernel tree, so the host runs the kernel's decoder.
-#
-# usage: tools/apfs/build-tool.sh [OUT]       (default: apfs-work/apfs-tool)
 set -eu
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../../userland" && pwd)   # the first generation's workspace: apfs-work/, xnu-deps/, darwin165/
+ROOT=$(cd "$HERE/../../userland" && pwd)
 OUT=${1:-$ROOT/apfs-work/apfs-tool}
 
-# shellcheck source=tools/apfs/apfs-src.sh
 . "$HERE/apfs-src.sh"
 SRC=$(apfs_src_find "$ROOT")
 
 mkdir -p "$(dirname "$OUT")"
-# TOOL_CFLAGS: more for the compiler, e.g. "-fsanitize=thread -g" with APFS_TOOL_THREADS
 TOOL_CFLAGS=${TOOL_CFLAGS:-}
 OBJ=$(mktemp -d)
 trap 'rm -rf "$OBJ"' EXIT
-# (libdeflate as released compares signed with unsigned in a few places; -Wextra says so)
 cc -std=c11 -O2 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter $TOOL_CFLAGS -I"$HERE/host-shim" -c -o "$OBJ/apfs_deflate.o" \
 	"$SRC/apfs_deflate.c"
-# Names that are not plain ASCII are hashed and compared after Unicode decomposition (and folding):
-# with the kernel's own code for that, bsd/vfs/vfs_unicode.c, when the kernel tree is here.
 UNI=""
 XNUBSD=$(cd "$SRC/../.." && pwd)
 if [ -f "$XNUBSD/vfs/vfs_unicode.c" ] && [ -f "$XNUBSD/sys/unicode.h" ]; then

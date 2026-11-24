@@ -1,11 +1,3 @@
-//
-//  hfs_alloc_trace.h
-//  hfs
-//
-//  Created by Chris Suter on 8/19/15.
-//
-//
-
 #ifndef hfs_alloc_trace_h
 #define hfs_alloc_trace_h
 

@@ -1,33 +1,14 @@
 #!/bin/bash
-# Everything about the APFS reader that can be checked on the computer.
-#
-#   1. the on-disk structures in apfs_format.h against the offsets apfs.py reads at
-#   2. the UDIF reader against the image's own trailer and partition table
-#   3. the APFS reader against 7-Zip's, over every entry in the volume (needs darwin165/)
-#   4. file contents against the files 7-Zip extracted, byte for byte (needs darwin165/)
-#   5. the C the kernel is built from against apfs.py, over the whole volume
-#   6. the hash in directory records, worked out as the C lookup does (needs the image)
-#   7. every name looked up by name through the C, against its directory (needs the image)
-#
-# Steps 3 to 7 need the APFS partition unpacked out of darwin165/rootfs.dmg; pass it as
-# $1, or set APFS_IMAGE.  Without it only the first two steps run.
-#
-# APFS_SUBTREE=/some/path keeps step 5 to one subtree, which is the quick way to run it;
-# unset, it walks the whole volume and reads every file through both readers.
-#
-# usage: tools/apfs/run-tests.sh [APFS-PARTITION-OR-DMG]
 
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../../userland" && pwd)   # the first generation's workspace: apfs-work/, xnu-deps/, darwin165/
+ROOT=$(cd "$HERE/../../userland" && pwd)
 IMAGE=${1:-${APFS_IMAGE:-}}
 APFS_SUBTREE=${APFS_SUBTREE:-}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail=0
 
-# the header lives with the kernel's sources (apfs-src.sh says where)
-# shellcheck source=tools/apfs/apfs-src.sh
 . "$HERE/apfs-src.sh"
 HDR_DIR=$(apfs_src_find "$ROOT") || exit 1
 
@@ -83,10 +64,6 @@ else
 fi
 echo
 
-# The C in bsd/miscfs/apfs is what goes into the kernel, so it is run against the reader
-# that has already been checked against 7-Zip.  SUBTREE keeps it to part of the volume;
-# with no SUBTREE it walks all 318098 entries and reads every file, which takes a while
-# on the Python side.
 echo "== 5. the kernel's C against apfs.py${APFS_SUBTREE:+ over $APFS_SUBTREE}"
 if "$HERE/build-tool.sh" "$TMP/apfs-tool" > /dev/null; then
 	"$TMP/apfs-tool" census "$IMAGE" ${APFS_SUBTREE:+"$APFS_SUBTREE"} 2>/dev/null |

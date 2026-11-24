@@ -68,7 +68,7 @@ XNU_TREE=$XNU_SRC bash workbench/dsudata-check.sh
 ```
 
 This runs the real parser, map helpers, mailbox dispatcher and kernel driver
-under ASan/UBSan; optionally arm64 host tests under qemu if installed. It then
+under ASan/UBSan. It then
 compiles the complete loader C translation unit for AArch64 UEFI with warnings
 as errors, and checks the modified kernel driver against existing XNU headers
 for arm64 syntax/types/formats. It neither assembles nor links XNU and does not
@@ -107,7 +107,7 @@ access to the shared XNU build tree, the owner (not this worktree agent) can run
 
 ```sh
 # Owner only, in the integrated main checkout, using the staged toolchain.
-THEOS=$THEOS DARWIN_RENOIR=$DARWIN_RENOIR XNU_SRC=$XNU_SRC XNUDEPS=$XNUDEPS TOOLCHAIN=cctools bash kernel/build.sh -j12
+THEOS=$THEOS XNU_SRC=$XNU_SRC XNUDEPS=$XNUDEPS TOOLCHAIN=cctools bash kernel/build.sh -j12
 IDENTITY=$IDENTITY bash arch/arm64/boot/build.sh
 (cd arch/arm64/boot && python3 mkpayload.py -o $WORK/usb.payload --usb loader.efi=loader.efi && python3 mkboot.py --board nabu -p $WORK/usb.payload -o $WORK/nabu-loader-usb.img)
 ```

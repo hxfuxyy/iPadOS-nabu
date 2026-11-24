@@ -1,5 +1,4 @@
-// tri_pos_vs: the bitcode of tools/kernels/tri_pos_vs.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/tri_pos_vs_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -168,4 +167,4 @@ constexpr uint8_t tri_pos_vs_bc[] = {
 
 constexpr size_t tri_pos_vs_bc_size = sizeof tri_pos_vs_bc;
 
-}  // namespace hakios::metal::kernels
+}

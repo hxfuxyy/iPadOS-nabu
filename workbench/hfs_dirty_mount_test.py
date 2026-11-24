@@ -123,7 +123,6 @@ int main(int argc, char **argv)
 }
 """
 
-
 def build(temp):
     (temp / "sys").mkdir()
     (temp / "sys/appleapiopts.h").write_text("#define __APPLE_API_UNSTABLE 1\n")
@@ -136,30 +135,24 @@ def build(temp):
                     *extra, str(source), "-o", str(binary)], check=True)
     return binary
 
-
 def read(path, offset, size):
     with path.open("rb") as disk:
         disk.seek(offset)
         return disk.read(size)
-
 
 def write(path, offset, data):
     with path.open("r+b") as disk:
         disk.seek(offset)
         disk.write(data)
 
-
 def u32(path, offset):
     return struct.unpack(">I", read(path, offset, 4))[0]
-
 
 def fork_at(path, index):
     return u32(path, VH + FORK_FIELDS[index] + 16) * B
 
-
 def dirty(path):
     write(path, VH + 4, hfs.pack("I", 0))
-
 
 def bitmap_bit(path, block, value):
     offset = fork_at(path, 0) + block // 8
@@ -167,11 +160,9 @@ def bitmap_bit(path, block, value):
     mask = 0x80 >> (block % 8)
     write(path, offset, bytes([old | mask if value else old & ~mask]))
 
-
 def digest(path):
     with path.open("rb") as disk:
         return hashlib.file_digest(disk, "sha256").digest()
-
 
 def mount(binary, path, expected=0, *, wipe=False, **faults):
     result = subprocess.check_output([binary, path, str(int(wipe))], text=True,
@@ -181,13 +172,11 @@ def mount(binary, path, expected=0, *, wipe=False, **faults):
     assert int(stats["result"]) == expected
     return result, {k: int(v) for k, v in stats.items()}
 
-
 def records_at(path, offset, size):
     node = read(path, offset, size)
     count = struct.unpack_from(">H", node, 10)[0]
     offsets = [struct.unpack_from(">H", node, size - 2 * (i + 1))[0] for i in range(count + 1)]
     return [node[start:end] for start, end in zip(offsets, offsets[1:])]
-
 
 def fork(start, counts, allocated=None):
     total = sum(counts) if allocated is None else allocated
@@ -196,11 +185,9 @@ def fork(start, counts, allocated=None):
         extents.append(hfs.pack("II", start + 2 * i, count))
     return hfs.pack("QII", total * B, 0, total) + b"".join(extents).ljust(64, b"\0")
 
-
 def attr_key(file_id, start, name):
     raw = hfs.pack("HII", 0, file_id, start) + hfs.unistr(name)
     return hfs.pack("H", len(raw)) + raw
-
 
 def install_overflow_fixture(path):
     cat_at, attr_at, ext_at = (fork_at(path, i) for i in (2, 3, 1))
@@ -216,8 +203,6 @@ def install_overflow_fixture(path):
         elif i == 0:
             catalog[i] = record[:key_size + 4] + hfs.pack("I", 99) + record[key_size + 8:]
     write(path, cat_at + 2 * B, hfs.node(-1, 1, catalog, 2 * B))
-    # Move a 9-extent system fork and put the attributes leaf in its final
-    # inline block pair. The ninth extent comes from the overflow tree.
     attr_blocks = 10
     extents = b"".join(hfs.pack("II", new + 64 + 2 * n, 1) for n in range(8))
     write(path, VH + FORK_FIELDS[3], hfs.pack("QII", attr_blocks * B, 0, attr_blocks) + extents)
@@ -225,7 +210,6 @@ def install_overflow_fixture(path):
             attr_key(16, 8, "big") + hfs.pack("II", 0x30, 0) +
             hfs.pack("II", new + 40, 1) + bytes(56)]
     attr_tree = hfs.btree(2 * B, 5, 266, 32, attr, 0xbc, 6)
-    # A kernel-created attributes tree uses the reserved B-tree type.
     attr_tree = bytearray(attr_tree)
     attr_tree[14 + 36] = 0xff
     for i in range(4):
@@ -241,13 +225,11 @@ def install_overflow_fixture(path):
     claimed |= {new + i for i in range(64, 80, 2)} | {new + 80, new + 81}
     return claimed
 
-
 def expected_bitmap(claimed, total):
     data = bytearray((total + 7) // 8)
     for block in claimed:
         data[block // 8] |= 0x80 >> (block % 8)
     return bytes(data)
-
 
 def cases(temp, binary):
     base = temp / "base.hfs"
@@ -314,7 +296,6 @@ def cases(temp, binary):
         torn = temp / f"torn-{index}.hfs"
         shutil.copyfile(base, torn)
         dirty(torn)
-        # Extents fixture has no leaf. Tear its header.
         size = B if index == 1 else 2 * B
         write(torn, fork_at(torn, index) + (0 if index == 1 else size), bytes(size))
         before = digest(torn)
@@ -348,7 +329,6 @@ def cases(temp, binary):
     shutil.copyfile(base, malformed)
     dirty(malformed)
     catalog_leaf = fork_at(malformed, 2) + 2 * B
-    # The third offset points into the offset table instead of the record area.
     write(malformed, catalog_leaf + 2 * B - 6, hfs.pack("H", 2 * B - 2))
     before = digest(malformed)
     log, stats = mount(binary, malformed, 30)
@@ -367,7 +347,6 @@ def cases(temp, binary):
     log, _ = mount(binary, interrupted)
     assert "1 marked allocated" in log
 
-
 def build_checker(temp):
     checker = temp / "hfs-image-check"
     source = ROOT / "workbench/hfs_image_check.c"
@@ -375,7 +354,6 @@ def build_checker(temp):
                     "-I", str(temp), "-I", str(ROOT / "components/hfs/core"),
                     str(source), "-o", str(checker)], check=True)
     return checker
-
 
 def map_extension(temp, binary):
     image = temp / "map-extension.hfs"
@@ -401,12 +379,10 @@ def map_extension(temp, binary):
     assert "1 damaged nodes" in log and stats["writes"] == 0
     assert (read(image, VH, 512), read(image, B, 2 * B)) == before
 
-
 def linked_node(kind, height, records, size, prev, following):
     node = hfs.node(kind, height, records, size)
     struct.pack_into(">II", node, 0, following, prev)
     return node
-
 
 def catalog_records(files):
     yield hfs.key(1, "HakiOSData") + hfs.folder(2, files)
@@ -416,7 +392,6 @@ def catalog_records(files):
         yield hfs.key(2, f"file-{file:06d}") + entry
     for file in range(files):
         yield hfs.key(16 + file, "") + hfs.thread(4, 2, f"file-{file:06d}")
-
 
 def pack_nodes(records, size):
     batch = []
@@ -430,7 +405,6 @@ def pack_nodes(records, size):
         used += len(record) + 2
     if batch:
         yield batch
-
 
 def large_fixture(temp, binary):
     image = temp / "large.hfs"
@@ -485,11 +459,9 @@ def large_fixture(temp, binary):
     assert stats["read_bytes"] <= count * node_size + (4 << 20)
     print(f"PASS 30 GiB image, {count * node_size / 1e6:.1f} MB occupied catalog, "
           f"{height} levels, preflight {elapsed:.3f}s")
-    # Break a leaf sibling backlink without changing the index or map.
     write(image, start * B + 2 * node_size + 4, bytes(4))
     log, stats = mount(binary, image, 30)
     assert "1 damaged nodes" in log and stats["writes"] == 0
-
 
 def main():
     with tempfile.TemporaryDirectory(prefix="hfs-fsck-lite-") as directory:
@@ -500,7 +472,6 @@ def main():
         if os.environ.get("HFS_LARGE_TEST") == "1":
             large_fixture(temp, binary)
         print("PASS HFSX dirty-mount preflight and opt-in reformat")
-
 
 if __name__ == "__main__":
     main()

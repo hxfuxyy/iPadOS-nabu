@@ -1,5 +1,4 @@
 #!/bin/bash
-# Host checks for the Nabu loader, boot image, WLAN and board drivers.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

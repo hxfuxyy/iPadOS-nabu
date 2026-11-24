@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -54,7 +54,7 @@
 
 	Change History (most recent first):
 	   <MacOSX>	 3/19/99	djb		Disable MoveRecordsLeft/Right macros since bcopy is broken.
-	
+
 	   <MacOSX>	 8/10/98	djb		Removed unused BTreeIterator from BTreeControlBlock, fixed alignment.
 
 	   <CS5>	  9/4/97	djb		Convert MoveRecordsLeft and GetLeftSiblingNode to macros.
@@ -132,18 +132,12 @@
 #include "BTreesInternal.h"
 #endif
 
-
-/////////////////////////////////// Constants ///////////////////////////////////
-
 #define		kBTreeVersion		  1
 #define		kMaxTreeDepth		 16
-
 
 #define		kHeaderNodeNum		  0
 #define		kKeyDescRecord		  1
 
-
-// Header Node Record Offsets
 enum {
 	kHeaderRecOffset	=	0x000E,
 	kKeyDescRecOffset	=	0x0078,
@@ -153,25 +147,17 @@ enum {
 #define		kMinNodeSize		512
 
 #define		kMinRecordSize		  6
-										// where is minimum record size enforced?
 
-// miscellaneous BTree constants
 enum {
 			kOffsetSize				= 2
 };
 
-// Insert Operations
 typedef enum {
 			kInsertRecord			= 0,
 			kReplaceRecord			= 1
 } InsertType;
 
-// illegal string attribute bits set in mask
 #define		kBadStrAttribMask		0xCF
-
-
-
-//////////////////////////////////// Macros /////////////////////////////////////
 
 #define		M_NodesInMap(mapSize)				((mapSize) << 3)
 
@@ -186,14 +172,12 @@ typedef enum {
 #define		M_SWAP_BE16_ClearBitNum(integer,bitNumber)  ((integer) &= SWAP_BE16(~(1<<(bitNumber))))
 #define		M_SWAP_BE16_SetBitNum(integer,bitNumber)    ((integer) |= SWAP_BE16(1<<(bitNumber)))
 
-///////////////////////////////////// Types /////////////////////////////////////
-
-typedef struct BTreeControlBlock {					// fields specific to BTree CBs
+typedef struct BTreeControlBlock {
 
 	u_int8_t		keyCompareType;   /* Key string Comparison Type */
 	u_int8_t					 btreeType;
 	u_int16_t					 treeDepth;
-	FileReference				 fileRefNum;		// refNum of btree file
+	FileReference				 fileRefNum;
 	KeyCompareProcPtr			 keyCompareProc;
 	u_int32_t					 rootNode;
 	u_int32_t					 leafRecords;
@@ -204,12 +188,11 @@ typedef struct BTreeControlBlock {					// fields specific to BTree CBs
 	u_int32_t					 totalNodes;
 	u_int32_t					 freeNodes;
 
-	u_int16_t					 reserved3;			// 4-byte alignment
+	u_int16_t					 reserved3;
 
-	// new fields
 	int16_t						 version;
-	u_int32_t					 flags;				// dynamic flags
-	u_int32_t					 attributes;		// persistent flags
+	u_int32_t					 flags;
+	u_int32_t					 attributes;
 	u_int32_t					 writeCount;
 	u_int32_t					 lastfsync;		/* Last time that this was fsynced  */
 
@@ -217,17 +200,16 @@ typedef struct BTreeControlBlock {					// fields specific to BTree CBs
 	ReleaseBlockProcPtr			 releaseBlockProc;
 	SetEndOfForkProcPtr			 setEndOfForkProc;
 
-	// statistical information
 	u_int32_t					 numGetNodes;
 	u_int32_t					 numGetNewNodes;
 	u_int32_t					 numReleaseNodes;
 	u_int32_t					 numUpdateNodes;
-	u_int32_t					 numMapNodesRead;	// map nodes beyond header node
+	u_int32_t					 numMapNodesRead;
 	u_int32_t					 numHintChecks;
-	u_int32_t					 numPossibleHints;	// Looks like a formated hint
-	u_int32_t					 numValidHints;		// Hint used to find correct record.
+	u_int32_t					 numPossibleHints;
+	u_int32_t					 numValidHints;
 	u_int32_t					reservedNodes;
-	BTreeIterator   iterator; // useable when holding exclusive b-tree lock
+	BTreeIterator   iterator;
 
 #if DEBUG
 	void						*madeDirtyBy[2];
@@ -239,8 +221,6 @@ u_int32_t CalcKeySize(const BTreeControlBlock *btcb, const BTreeKey *key);
 
 u_int32_t KeyLength(const BTreeControlBlock *btcb, const BTreeKey *key);
 #define KeyLength(btcb, key)			( ((btcb)->attributes & kBTBigKeysMask) ? (key)->length16 : (key)->length8 )
-
-
 
 typedef enum {
 					kBTHeaderDirty	= 0x00000001
@@ -255,23 +235,15 @@ static inline void M_BTreeHeaderDirty(BTreeControlBlock *bt) {
 }
 
 typedef	int8_t				*NodeBuffer;
-typedef BlockDescriptor		 NodeRec, *NodePtr;		//€€ remove this someday...
-
-
-
-
-//// Tree Path Table - constructed by SearchTree, used by InsertTree and DeleteTree
+typedef BlockDescriptor		 NodeRec, *NodePtr;
 
 typedef struct {
-	u_int32_t				node;				// node number
+	u_int32_t				node;
 	u_int16_t				index;
-	u_int16_t				reserved;			// align size to a power of 2
+	u_int16_t				reserved;
 } TreePathRecord, *TreePathRecordPtr;
 
 typedef TreePathRecord		TreePathTable [kMaxTreeDepth];
-
-
-//// InsertKey - used by InsertTree, InsertLevel and InsertNode
 
 struct InsertKey {
 	BTreeKeyPtr		keyPtr;
@@ -284,18 +256,9 @@ struct InsertKey {
 
 typedef struct InsertKey InsertKey;
 
-
-//// For Notational Convenience
-
 typedef	BTNodeDescriptor*	 NodeDescPtr;
 typedef u_int8_t			*RecordPtr;
 typedef BTreeKeyPtr			 KeyPtr;
-
-
-//////////////////////////////////// Globals ////////////////////////////////////
-
-
-//////////////////////////////////// Macros /////////////////////////////////////
 
 #if DEBUG
 	#define Panic( message )					DebugStr( message )
@@ -305,19 +268,13 @@ typedef BTreeKeyPtr			 KeyPtr;
 	#define PanicIf( condition, message )	do { } while(0)
 #endif
 
-//	Exit function on error
 #define M_ExitOnError( result )	do { if ( ( result ) != noErr )	goto ErrorExit; } while(0)
 
-//	Test for passed condition and return if true
 #define	M_ReturnErrorIf( condition, error )	do { if ( condition )	return( error ); } while(0)
-
-//////////////////////////////// Key Operations /////////////////////////////////
 
 int32_t		CompareKeys				(BTreeControlBlockPtr	 btreePtr,
 									 KeyPtr					 searchKey,
 									 KeyPtr					 trialKey );
-
-//////////////////////////////// Map Operations /////////////////////////////////
 
 OSStatus	AllocateNode			(BTreeControlBlockPtr	 btreePtr,
 									 u_int32_t				*nodeNum);
@@ -330,11 +287,8 @@ OSStatus	ExtendBTree				(BTreeControlBlockPtr	 btreePtr,
 
 u_int32_t	CalcMapBits				(BTreeControlBlockPtr	 btreePtr);
 
-
 void 		BTUpdateReserve				(BTreeControlBlockPtr btreePtr,
                                                          int nodes);
-
-//////////////////////////////// Misc Operations ////////////////////////////////
 
 u_int16_t	CalcKeyRecordSize		(u_int16_t				 keySize,
 									 u_int16_t				 recSize );
@@ -366,19 +320,15 @@ OSStatus	TrySimpleReplace		(BTreeControlBlockPtr	 btreePtr,
 									 u_int16_t				 recordLen,
 									 Boolean				*recordInserted );
 
-OSStatus	IsItAHint				(BTreeControlBlockPtr 	 btreePtr, 
-									 BTreeIterator 			*iterator, 
+OSStatus	IsItAHint				(BTreeControlBlockPtr 	 btreePtr,
+									 BTreeIterator 			*iterator,
 									 Boolean 				*answer );
 
 extern OSStatus TreeIsDirty(BTreeControlBlockPtr btreePtr);
 
-//////////////////////////////// Node Operations ////////////////////////////////
-
-//// Node Operations
-
 OSStatus	GetNode					(BTreeControlBlockPtr	 btreePtr,
 									 u_int32_t				 nodeNum,
-									 u_int32_t 				 flags, 
+									 u_int32_t 				 flags,
 									 NodeRec				*returnNodePtr );
 
 /* Flags for GetNode() */
@@ -396,7 +346,6 @@ OSStatus	GetRightSiblingNode		(BTreeControlBlockPtr	 btreePtr,
 
 #define		GetRightSiblingNode(btree,node,right)		GetNode ((btree), ((NodeDescPtr)(node))->fLink, 0, (right))
 
-
 OSStatus	GetNewNode				(BTreeControlBlockPtr	 btreePtr,
 									 u_int32_t				 nodeNum,
 									 NodeRec				*returnNodePtr );
@@ -412,8 +361,6 @@ OSStatus	UpdateNode				(BTreeControlBlockPtr	 btreePtr,
 									 u_int32_t				 transactionID,
 									 u_int32_t				 flags );
 
-//// Node Buffer Operations
-
 void		ClearNode				(BTreeControlBlockPtr	 btreePtr,
 									 NodeDescPtr			 node );
 
@@ -422,9 +369,6 @@ u_int16_t	GetNodeDataSize			(BTreeControlBlockPtr	 btreePtr,
 
 u_int16_t	GetNodeFreeSize			(BTreeControlBlockPtr	 btreePtr,
 									 NodeDescPtr			 node );
-
-
-//// Record Operations
 
 Boolean		InsertRecord			(BTreeControlBlockPtr	 btreePtr,
 									 NodeDescPtr	 		 node,
@@ -444,7 +388,6 @@ void		DeleteRecord			(BTreeControlBlockPtr	btree,
 									 NodeDescPtr	 		node,
 									 u_int16_t	 			index );
 
-
 Boolean		SearchNode				(BTreeControlBlockPtr	 btree,
 									 NodeDescPtr			 node,
 									 KeyPtr					 searchKey,
@@ -462,7 +405,6 @@ u_int8_t *	GetRecordAddress		(BTreeControlBlockPtr	 btree,
 									 u_int16_t				 index );
 
 #define GetRecordAddress(btreePtr,node,index)		((u_int8_t *)(node) + (*(short *) ((u_int8_t *)(node) + (btreePtr)->nodeSize - ((index) << 1) - kOffsetSize)))
-
 
 u_int16_t	GetRecordSize			(BTreeControlBlockPtr	 btree,
 									 NodeDescPtr			 node,
@@ -483,9 +425,6 @@ void		MoveRecordsRight		(u_int8_t *				 src,
 									 u_int16_t				 bytesToMove );
 
 #define		MoveRecordsRight(src,dst,bytes)			bcopy((src),(dst),(bytes))
-
-
-//////////////////////////////// Tree Operations ////////////////////////////////
 
 OSStatus	SearchTree				(BTreeControlBlockPtr	 btreePtr,
 									 BTreeKeyPtr			 keyPtr,
@@ -513,4 +452,4 @@ OSStatus	DeleteTree				(BTreeControlBlockPtr	 btreePtr,
 
 #endif /* __APPLE_API_PRIVATE */
 #endif /* KERNEL */
-#endif //__BTREESPRIVATE__
+#endif

@@ -656,7 +656,6 @@ input_start(void)
 	}
 }
 
-
 /* ---- big thread stacks, and CoreAnimation switches from the boot-args ------------------------------- */
 
 /*

@@ -72,9 +72,7 @@ needs it.
    transfers), `workbench/i2c_device_model.h` (a chip on a bus of two pins), `workbench/rsc_model.h` (RPMh's
    sequencer), `workbench/cmd_db_image.h` (the command database). Write first the scenarios of what the
    driver must never do. Then break the driver on purpose, one line at a time, and see that a
-   scenario fails each time (`workbench/mutate.sh` does it in a copy and says which scenario caught the
-   change; `workbench/mutants.py TEST SOURCE` makes the simple changes itself and prints those nothing
-   caught): a test that passes whatever the driver does tests nothing. On the host the tests run under
+   scenario fails each time: a test that passes whatever the driver does tests nothing. On the host the tests run under
    the address and undefined-behaviour sanitizers: a read past a table, or an unaligned load, fails.
 5. **Add it to the build**: its line in `bsd/conf/files` of an assembled tree, and its start function
    as one more line of the list in `bsd/dev/board/drivers.c`, after what it needs (the list is

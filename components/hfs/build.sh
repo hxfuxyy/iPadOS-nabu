@@ -1,5 +1,4 @@
 #!/bin/bash
-# Object-only build: never assembles, changes, or links the shared XNU tree.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 X=${XNU_SRC:?set XNU_SRC to the existing assembled XNU tree}

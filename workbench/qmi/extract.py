@@ -16,7 +16,6 @@ src = sys.argv[1]
 c = open(src + '/qmi.c').read()
 h = open(src + '/qmi.h').read()
 
-# every table, in the file's order (a table is used by the ones after it)
 found = re.findall(r'static const struct qmi_elem_info \w+\[\] = \{.*?\n\};\n', c, re.S)
 tables = '\n'.join(found)
 print('/* from ath11k\'s qmi.c, by workbench/qmi/extract.py: not to be edited, not to be committed */')
@@ -29,7 +28,6 @@ for name, body in re.findall(r'static const struct qmi_elem_info (\w+)\[\] = \{(
     used = re.search(r'offsetof\(struct (\w+),', body)
     struct = used.group(1) if used else name[:-len('_ei')]
     if struct not in structs:
-        # the few tables with no element in them: the structure is named a little differently
         guess = [s for s in structs if s.replace('_fw_', '_').replace('wlfw', 'wlanfw') ==
                  name[:-len('_ei')].replace('_fw_', '_').replace('wlfw', 'wlanfw')]
         struct = guess[0] if guess else None

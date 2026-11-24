@@ -1,6 +1,5 @@
 /*
- * (hakios) This is vcvkk's plug-in (github.com/vcvkk/darwin-redwood, branch hakios-workspace, userland/src/HakiosMetal.m
- * at eb9fdf5), the one that serves CoreAnimation's window server, with what this tree adds for it: CoreAnimation's
+ * (hakios) CoreAnimation Metal plug-in for the window server, adding CoreAnimation's
  * shaders chosen by pipeline (hm_bitcode_for()), QuartzCore's pipeline library given a default.metallib, stand-ins for
  * functions the library lacks (hm_stand_ins), and the device shown to the window server alone (metal_all=1: all).
  * Built instead of hakios-metal's plug-in with METAL_PLUGIN=ca (userland/userland/build.sh); the library it needs comes from
@@ -8213,7 +8212,6 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
  * and the rest cut to some 53 rectangles each. The picture is the same to the pixel. Boot-arg metal_paths=0 draws them as
  * CoreAnimation asks. */
 #define HM_MASK_CUT_MAX 512         /* rectangles a cut draw may have; more and it goes as it is */
-
 
 static BOOL
 hm_paths_on(void)

@@ -8,7 +8,6 @@ from pathlib import Path
 
 MAX = 64 * 1024 * 1024
 
-
 def records(data):
     if len(data) > MAX or not data.startswith(b"HKPULL1\n"):
         raise ValueError("invalid pull archive magic or size")
@@ -35,9 +34,8 @@ def records(data):
         result.append((parts, at, size))
         at += size
 
-
 def unpack(data, destination):
-    entries = records(data)  # validate the entire stream before creating anything
+    entries = records(data)
     names = {"/".join(parts) for parts, _, _ in entries}
     for parts, _, _ in entries:
         if any("/".join(parts[:i]) in names for i in range(1, len(parts))):
@@ -70,7 +68,6 @@ def unpack(data, destination):
     finally:
         os.close(root)
     return len(entries)
-
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

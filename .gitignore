@@ -16,33 +16,28 @@ darwin/userland/obj26/
 darwin/userland/obj27/
 *.obj
 
-# what tools/boards.py gen writes (the tables the code is built with, for the boards that are there)
 /build/
-# the userland's own builds
 /userland/build/
-# Metal's builds (components/metal/tools/air/mk-host.sh: Mesa for this machine; mk-mesa26-linux.sh, mk-metal-linux.sh)
 /components/metal/build
-# device packages brought in with tools/device.py: they are kept on the devices branch, not here
 /devices/*/
 !/devices/_template/
 !/devices/nabu/
 
-# the package manager's prefix components/tweaks/tools/mk-jb.sh fetches (Procursus, Sileo, ElleKit): somebody else's packages
 /components/tweaks/jb/
 
-# a phone's own files, taken from it or built from its firmware (arch/arm64/boot/mkboot.py, arch/arm64/boot/uefi/README.md): never published
 /firmware/
 
-# local logs and generated boot images
 /logs/
 /resident.img
 /usb-payload.bin
 /run-payload.bin
 
-# made by arch/arm64/boot/build.sh from the device tree of your own IPSW (arch/arm64/boot/mkidentity.py): Apple's data
 /arch/arm64/boot/identity.h
 
 *.img
 *.fd
 *.apk
+*.raw
+*.log
+*.part
 /arch/arm64/boot/Mu-Silicium/

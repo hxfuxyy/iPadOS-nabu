@@ -2,7 +2,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #ifndef __HFS_CATALOG__
@@ -38,7 +38,6 @@
 
 /* HFS Catalog */
 
-
 /*
  * Catalog ADTs
  *
@@ -47,7 +46,7 @@
  * The fields in these structures are always in BSD
  * runtime format (e.g. dates and names).
  */
- 
+
 typedef u_int32_t	cnid_t;
 
 /*
@@ -69,7 +68,7 @@ struct cat_desc {
  * encountered during a directory enumeration.  When this flag is observed
  * on the next call to hfs_vnop_readdir it tells the caller that there's no
  * need to descend into the catalog as EOF was encountered during the last call.
- * This flag should only be set on the descriptor embedded in the directoryhint. 
+ * This flag should only be set on the descriptor embedded in the directoryhint.
  */
 
 #define	CD_HASBUF	0x01	/* allocated filename buffer */
@@ -121,7 +120,7 @@ struct cat_attr {
 };
 
 /* Aliases for common fields */
-#define	ca_rdev		ca_union1.cau_rdev	
+#define	ca_rdev		ca_union1.cau_rdev
 #define	ca_linkref	ca_union1.cau_linkref
 #define	ca_blocks	ca_union2.cau_blocks
 #define	ca_entries	ca_union2.cau_entries
@@ -175,7 +174,7 @@ struct directoryhint {
 };
 typedef struct directoryhint directoryhint_t;
 
-/* 
+/*
  * HFS_MAXDIRHINTS cannot be larger than 63 without reducing
  * HFS_INDEX_BITS, because given the 6-bit tag, at most 63 different
  * tags can exist.  When HFS_MAXDIRHINTS is larger than 63, the same
@@ -187,7 +186,6 @@ typedef struct directoryhint directoryhint_t;
 
 #define HFS_INDEX_MASK  0x03ffffff
 #define HFS_INDEX_BITS  26
-
 
 /*
  * Catalog Node Entry
@@ -229,18 +227,18 @@ struct cat_entrylist {
 struct hfsmount;
 
 /*
- * Catalog FileID/CNID Acquisition / Lookup 
+ * Catalog FileID/CNID Acquisition / Lookup
  *
  * Some use-cases require that we find a valid CNID
  * before we may be ready to enter the item into the namespace.
  * In order to resolve this, we support a hashtable attached to
- * the mount that is secured by the catalog lock.  
- * 
+ * the mount that is secured by the catalog lock.
+ *
  * Finding the next valid CNID is easy if the wraparound bit is
- * not set -- you just pull from the hfsmp next pointer.  
+ * not set -- you just pull from the hfsmp next pointer.
  * If it is set then you must find a free entry in the catalog
  * and also query the hashtable to see if the item is free or not.
- * 
+ *
  * If you want to request a CNID before there is a backing item
  * in the catalog, you must find one that is valid, then insert
  * it into the hash table until such time that the item is
@@ -266,10 +264,8 @@ extern void hfs_idhash_destroy (struct hfsmount *hfsmp);
 /* Get a new CNID for use */
 extern int cat_acquire_cnid (struct hfsmount *hfsmp, cnid_t *new_cnid);
 
-
 /* default size of ID hash is 64 entries */
 #define HFS_IDHASH_DEFAULT 64
-
 
 /*
  * Catalog Operations Hint
@@ -331,7 +327,6 @@ enum {
  * (please don't go around it)
  */
 
-
 extern void cat_releasedesc(struct cat_desc *descp);
 
 extern int cat_create (	struct hfsmount *hfsmp,
@@ -368,7 +363,7 @@ extern int cat_findname (struct hfsmount *hfsmp,
 extern int cat_getentriesattr(
 			struct hfsmount *hfsmp,
 			directoryhint_t *dirhint,
-			struct cat_entrylist *ce_list, 
+			struct cat_entrylist *ce_list,
 			int *reachedeof);
 
 extern int cat_rename (	struct hfsmount * hfsmp,
@@ -436,20 +431,20 @@ extern int cat_convertkey(
 			struct cat_desc *descp);
 
 extern int cat_getkeyplusattr(
-			struct hfsmount *hfsmp, 
-			cnid_t cnid, 
-			CatalogKey *key, 
+			struct hfsmount *hfsmp,
+			cnid_t cnid,
+			CatalogKey *key,
 			struct cat_attr *attrp);
 
 /* Hard link functions. */
 
 extern int cat_check_link_ancestry(
 			struct hfsmount *hfsmp,
-			cnid_t parentid, 
+			cnid_t parentid,
 			cnid_t pointed_at_cnid);
 
 extern int cat_set_childlinkbit(
-			struct hfsmount *hfsmp, 
+			struct hfsmount *hfsmp,
 			cnid_t cnid);
 
 #define HFS_IGNORABLE_LINK  0x00000001
@@ -495,17 +490,17 @@ extern int cat_lookup_lastlink( struct hfsmount *hfsmp,
                                cnid_t *nextlinkid,
 							   struct cat_desc *cdesc);
 
-extern int cat_lookup_dirlink(struct hfsmount *hfsmp, 
-			     cnid_t dirlink_id, 
-			     u_int8_t forktype, 
-			     struct cat_desc *outdescp, 
-			     struct cat_attr *attrp, 
+extern int cat_lookup_dirlink(struct hfsmount *hfsmp,
+			     cnid_t dirlink_id,
+			     u_int8_t forktype,
+			     struct cat_desc *outdescp,
+			     struct cat_attr *attrp,
 			     struct cat_fork *forkp);
 
-extern int cat_update_dirlink(struct hfsmount *hfsmp, 
-			      u_int8_t forktype, 
-			      struct cat_desc *descp, 
-			      struct cat_attr *attrp, 
+extern int cat_update_dirlink(struct hfsmount *hfsmp,
+			      u_int8_t forktype,
+			      struct cat_desc *descp,
+			      struct cat_attr *attrp,
 			      struct cat_fork *rsrcforkp);
 
 #endif /* __APPLE_API_PRIVATE */

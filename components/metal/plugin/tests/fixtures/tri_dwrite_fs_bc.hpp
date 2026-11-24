@@ -1,5 +1,4 @@
-// tri_dwrite_fs: the bitcode of tools/kernels/tri_dwrite_fs.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/tri_dwrite_fs_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -168,4 +167,4 @@ constexpr uint8_t tri_dwrite_fs_bc[] = {
 
 constexpr size_t tri_dwrite_fs_bc_size = sizeof tri_dwrite_fs_bc;
 
-}  // namespace hakios::metal::kernels
+}

@@ -2,7 +2,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #ifndef _HFS_ATTRLIST_H_
@@ -38,7 +38,6 @@
 #include "hfs_catalog.h"
 #include "hfs_cnode.h"
 
-
 struct attrblock {
 	struct attrlist * ab_attrlist;
 	void **		  ab_attrbufpp;
@@ -48,7 +47,7 @@ struct attrblock {
 	vfs_context_t	  ab_context;
 };
 
-/* 
+/*
  * The following define the attributes that HFS supports:
  */
 
@@ -72,9 +71,7 @@ struct attrblock {
 	 ATTR_CMN_ACCTIME | ATTR_CMN_BKUPTIME |	\
 	 ATTR_CMN_FNDRINFO | ATTR_CMN_OWNERID |	\
 	 ATTR_CMN_GRPID	| ATTR_CMN_ACCESSMASK | \
-	 ATTR_CMN_FILEID | ATTR_CMN_PARENTID ) 
-
-
+	 ATTR_CMN_FILEID | ATTR_CMN_PARENTID )
 
 #define HFS_ATTR_DIR_VALID				\
 	(ATTR_DIR_LINKCOUNT | ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS)

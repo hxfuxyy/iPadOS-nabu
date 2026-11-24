@@ -19,15 +19,12 @@ spec.loader.exec_module(mkimage26)
 
 ARM64, ARM64E = (0x0100000c, 0), (0x0100000c, 2)
 
-
 def thin(cpu, path):
     path.write_bytes(struct.pack('<III', 0xfeedfacf, *cpu) + bytes(4096))
-
 
 def fat(cpus, path, big=False):
     entries = b''.join(struct.pack('>ii', *cpu) + bytes(24 if big else 12) for cpu in cpus)
     path.write_bytes(struct.pack('>II', 0xcafebabf if big else 0xcafebabe, len(cpus)) + entries + bytes(64))
-
 
 class Stage0(unittest.TestCase):
     def setUp(self):
@@ -40,13 +37,11 @@ class Stage0(unittest.TestCase):
 
     def test_the_mount_point_is_where_it_runs_init_from(self):
         self.assertEqual(mkimage26.stage0_root(self.stage0([b'apfs', b'/hakios/sbin/init', b'/dev/md1'])), 'hakios')
-        # one built from a tree that still says another name: that name, which the system volume then links
         self.assertEqual(mkimage26.stage0_root(self.stage0([b'/older/sbin/init', b'/older'])), 'older')
 
     def test_without_one_it_is_the_image_root(self):
         self.assertEqual(mkimage26.stage0_root(str(self.dir / 'none')), mkimage26.IMAGE_ROOT)
         self.assertEqual(mkimage26.stage0_root(self.stage0([b'/bin/sh', b'/sbin/initx'])), mkimage26.IMAGE_ROOT)
-
 
 class Arm64e(unittest.TestCase):
     def setUp(self):
@@ -55,7 +50,7 @@ class Arm64e(unittest.TestCase):
     def test_a_thin_file_is_arm64e_by_its_subtype(self):
         thin(ARM64E, self.dir / 'e')
         thin(ARM64, self.dir / 'plain')
-        thin((0x0100000c, 0x80000002), self.dir / 'e-with-caps')     # (the capability bits are not the subtype)
+        thin((0x0100000c, 0x80000002), self.dir / 'e-with-caps')
         self.assertTrue(mkimage26.is_arm64e_macho(self.dir / 'e'))
         self.assertFalse(mkimage26.is_arm64e_macho(self.dir / 'plain'))
         self.assertTrue(mkimage26.is_arm64e_macho(self.dir / 'e-with-caps'))
@@ -69,14 +64,12 @@ class Arm64e(unittest.TestCase):
         self.assertTrue(mkimage26.is_arm64e_macho(self.dir / 'big'))
 
     def test_what_is_no_mach_o_is_not_one(self):
-        # a Java class file: the fat magic, then its version where the count of slices would be
         (self.dir / 'A.class').write_bytes(struct.pack('>IHH', 0xcafebabe, 0, 52) + bytes(30))
         (self.dir / 'short').write_bytes(struct.pack('>II', 0xcafebabe, 4) + bytes(24))
         (self.dir / 'text').write_text('#!/bin/sh\necho hello, this is long enough to be read\n')
         (self.dir / 'tiny').write_bytes(b'\xcf\xfa\xed\xfe')
         for name in ('A.class', 'short', 'text', 'tiny', 'missing'):
             self.assertFalse(mkimage26.is_arm64e_macho(self.dir / name), name)
-
 
 class Pruned(unittest.TestCase):
     def test_what_a_pruned_image_leaves_out(self):
@@ -93,7 +86,6 @@ class Pruned(unittest.TestCase):
                     'System/Library/Fonts/Core/SFUI.ttf', 'usr/lib/dyld'):
             self.assertFalse(mkimage26.pruned(rel), rel)
 
-
 class Loctable(unittest.TestCase):
     def test_only_english_base_and_the_loc_keys_stay(self):
         d = Path(tempfile.mkdtemp())
@@ -106,7 +98,6 @@ class Loctable(unittest.TestCase):
         (d / 'not.loctable').write_text('not a property list')
         self.assertFalse(mkimage26.trim_loctable(d / 'not.loctable', d / 'c.loctable'))
         self.assertFalse(os.path.exists(d / 'c.loctable'))
-
 
 if __name__ == '__main__':
     unittest.main()

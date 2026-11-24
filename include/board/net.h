@@ -3,9 +3,9 @@
  *
  * The network interface Darwin uses here is made in bsd/dev/board/net.c with the kernel's own
  * interface KPI: Ethernet as far as the rest of the kernel and user space can tell. What carries
- * the frames is a "link", a driver of its own that knows nothing about interfaces: QEMU's virtio
- * network device today (drivers/net/hakios_virtio_net.c), the phone's radio or frames carried over
- * the boot loader's USB channel tomorrow. This is all the two know of each other.
+ * What carries the frames is a link driver's business; sys/board/net.h is all that the two
+ * know of each other (the tablet's radio or frames carried over USB).
+ * This is all the two know of each other.
  *
  * A link driver
  *   - fills in a struct hakios_net_link and calls hakios_net_attach() once, when it is ready
@@ -25,7 +25,7 @@
 #include <sys/kpi_mbuf.h>
 
 #define HAKIOS_NET_FRAME_MAX   1514
-#define HAKIOS_NET_UNITS       2       /* en0: the radio (or virtio); en1: the modem's packets (hakios_cell.c) */
+#define HAKIOS_NET_UNITS       2       /* en0: primary network interface; en1: secondary link */
 
 struct hakios_net_link {
 	const char *    name;           /* for the log */
@@ -61,7 +61,6 @@ void hakios_net_link_state_unit(unsigned unit, bool up);
 void hakios_net_init(void);            /* the links there are: each looks for its hardware (or its boot-arg) */
 /* an Apple80211 request (SIOCGA80211, SIOCSA80211) for the interface of a radio: board/apple80211.c */
 errno_t hakios_apple80211_ioctl(u_long command, void *data);
-void hakios_virtio_net_init(void);     /* boot-arg virtio_net=1: QEMU's virtio network device */
 #endif /* KERNEL */
 
 #endif /* _SYS_HAKIOS_NET_H_ */

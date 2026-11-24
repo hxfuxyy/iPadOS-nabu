@@ -1,21 +1,4 @@
-// compiler-smoke: does Mesa's compiler link into a program of ours, and does
-// it compile an AIR kernel in-process -- the path src/compiler.cpp takes.
-//
-// SPDX-License-Identifier: MIT
-//
-//   compiler-smoke [--chip-id 0x06030500] kernel.bc
-//
-// It does, in order, what the driver will do: look the chip up in Mesa's
-// device table, create an ir3 compiler for it, translate the bitcode with the
-// AIR front end (air_to_nir, with the options the patched ir3_cmdline.c uses in
-// load_air), print the NIR, then lower it as ir3_cmdline.c does and compile and
-// assemble it with ir3, printing the listing. Every library of the link is
-// exercised: libair, libnir, libcompiler, libfreedreno_ir3 with its encoder and
-// decoder, libfreedreno_common, libmesa_util.
-//
-// The same source builds for the host (tools/compiler.mk: compiler-smoke) and
-// for iOS (ios-compiler-smoke), so it uses nothing but the C library and
-// Mesa; it does not run on the phone from here, the link is what is checked.
+/* SPDX-License-Identifier: MIT */
 
 #include <cstdint>
 #include <cstdio>
@@ -66,7 +49,7 @@ const char* resourceKind(enum air_resource_kind k)
     return "?";
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv)
 {
@@ -83,7 +66,6 @@ int main(int argc, char** argv)
     if (!path)
         die("usage: compiler-smoke [--chip-id ID] kernel.bc");
 
-    // 1. The device row (libfreedreno_common).
     struct fd_dev_id devId = {};
     devId.chip_id = chipId;
     const struct fd_dev_info* devInfo = fd_dev_info_raw(&devId);
@@ -93,7 +75,6 @@ int main(int argc, char** argv)
            static_cast<unsigned long long>(chipId), devInfo->chip, devInfo->threadsize_base,
            devInfo->num_sp_cores);
 
-    // 2. The compiler (libfreedreno_ir3).
     struct ir3_compiler_options copts = {};
     struct ir3_compiler* compiler = ir3_compiler_create(nullptr, &devId, devInfo, &copts);
     if (!compiler)
@@ -101,9 +82,6 @@ int main(int argc, char** argv)
     printf("ir3 compiler: gen %u, max_const_compute %u, branchstack %u\n", compiler->gen,
            compiler->max_const_compute, compiler->branchstack_size);
 
-    // 3. AIR -> NIR (libair), as load_air in the patched ir3_cmdline.c: the
-    // module's function constants taken as zero, and the library wrapper on,
-    // which is inert for a kernel entry point (it only wraps air.visible functions).
     std::string bc = readFile(path);
     struct air_constant_value* fc = nullptr;
     unsigned numFc = air_module_function_constants(nullptr, bc.data(), bc.size(), &fc);
@@ -132,8 +110,6 @@ int main(int argc, char** argv)
            nir->info.num_images, nir->info.num_textures);
     nir_print_shader(nir, stdout);
 
-    // 4. NIR -> ir3, the lowering ir3_cmdline.c applies after load_air, then the
-    // variant as ir3_shader.c's alloc_variant would set it up.
     nir_lower_system_values(nir);
     nir_lower_compute_system_values(nir, nullptr);
     nir_lower_io(nir, static_cast<nir_variable_mode>(nir_var_shader_in | nir_var_shader_out), ir3_glsl_type_size,

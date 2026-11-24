@@ -26,7 +26,6 @@ TEST(a640_presenter_full_panel_copy_and_guards) {
     AdrenoPresentCommands c;
     CHECK(c.copy(from->gpuAddress() + 64, to->gpuAddress() + 64, commands->gpuAddress() + 2048, 1600, 2560, 6400));
     CHECK(c.count * 4 < 2048);
-    // BoardGPU's outer hakios_gpu_submit emits this UCHE flush/fence after the IB.
     c.cmd(a6xx::CP_EVENT_WRITE, 4);
     c.words[c.count++] = a6xx::CACHE_FLUSH_TS;
     c.words[c.count++] = uint32_t(commands->gpuAddress() + 2052);
@@ -122,7 +121,7 @@ TEST(runtime_profile_compute_spills_and_sysmem) {
         CHECK(!render::gmemPlan(RenderPass{}, &plan, &why));
         CHECK(why.find("without colour attachment") != std::string::npos);
         CHECK(selectProfile(0x06040001));
-        CHECK(!selectProfile(0x06030500)); // no switching a live process
+        CHECK(!selectProfile(0x06030500));
         render::Options options;
         pm4::Stream start;
         auto rt = newBuffer(gpu, render::kTableBytes, &why);

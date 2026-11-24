@@ -15,7 +15,7 @@ import struct
 import sys
 
 RED = (0xE8, 0x17, 0x0F)
-SS = 4                                          # drawn this many times larger, then averaged
+SS = 4
 FONT = {
     "A": [" ### ", "#   #", "#   #", "#####", "#   #", "#   #", "#   #"],
     "B": ["#### ", "#   #", "#   #", "#### ", "#   #", "#   #", "#### "],
@@ -31,7 +31,6 @@ FONT = {
     "Y": ["#   #", "#   #", " # # ", "  #  ", "  #  ", "  #  ", "  #  "],
     " ": ["     "] * 7,
 }
-
 
 class Canvas:
     def __init__(self, size):
@@ -94,7 +93,7 @@ class Canvas:
                         q = self.px[base + dx]
                         acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2]
                 r, g, b = (v / (SS * SS) for v in acc)
-                if r > g + 24:                  # a red the dot made, on black
+                if r > g + 24:
                     index[y * size + x] = 128 + min(127, round(r / RED[0] * 127))
                 else:
                     index[y * size + x] = min(127, round((r + g + b) / 3 / 255 * 127))
@@ -106,7 +105,6 @@ class Canvas:
         info = struct.pack("<IiiHHIIiiII", 40, size, size, 1, 8, 0, len(rows), 3779, 3779, 256, 256)
         with open(path, "wb") as f:
             f.write(header + info + pal + rows)
-
 
 def main():
     if len(sys.argv) != 2:
@@ -128,7 +126,6 @@ def main():
     storage.text("USB MASS STORAGE", 372, 3, 150)
     storage.bmp(os.path.join(out, "MassStorage.bmp"))
     print("banner: BootLogo.bmp, NoBootOS.bmp, MassStorage.bmp written to %s" % out)
-
 
 if __name__ == "__main__":
     main()

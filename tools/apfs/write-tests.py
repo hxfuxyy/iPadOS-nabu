@@ -29,8 +29,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-import apfs                                                     # noqa: E402  (after sys.path)
-import mkapfs                                                   # noqa: E402
+import apfs
+import mkapfs
 
 BS = 4096
 WORK = os.path.join(ROOT, 'apfs-work', 'write-tests')
@@ -40,7 +40,6 @@ APFSCK = os.path.join(ROOT, 'xnu-deps', 'build', 'apfsprogs', 'apfsck', 'apfsck'
 failures = []
 done = 0
 
-
 def say(ok, what):
     global done
     done += 1
@@ -49,16 +48,11 @@ def say(ok, what):
         failures.append(what)
     return ok
 
-
 def run(*argv, **kw):
     """A command, with its output; never raises -- the caller judges the exit status."""
     p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
     return p.returncode, p.stdout.decode('utf-8', 'replace')
 
-
-# ---------------------------------------------------------------- the image under test
-
-#: the tree every test image is made of: the sizes a write has to get right
 TREE = {
     'empty': 0,
     'one': 1,
@@ -70,7 +64,6 @@ TREE = {
     'sub/text': 1300,
 }
 
-
 def make_tree(at):
     """Random bytes, the same every run: a file that compresses well would be stored
     compressed, which is a case of its own (test_compressed)."""
@@ -81,7 +74,6 @@ def make_tree(at):
     for name, size in sorted(TREE.items()):
         with open(os.path.join(at, name), 'wb') as f:
             f.write(bytes(rng.randrange(256) for _ in range(size)))
-
 
 def make_image(path, compress=False):
     tree = os.path.join(WORK, 'tree')
@@ -95,9 +87,6 @@ def make_image(path, compress=False):
         raise SystemExit('write-tests.py: mkapfs.py failed:\n' + out)
     return path
 
-
-# ---------------------------------------------------------------- the readers
-
 def read_apfsck(image, crash=True):
     """-w: is the container sound.  -c as well: and does it also look cleanly unmounted, which
     is a different question -- a container committed and not yet unmounted is sound but not
@@ -105,37 +94,30 @@ def read_apfsck(image, crash=True):
     rc, out = run(APFSCK, '-cw' if crash else '-w', image)
     return rc == 0, out
 
-
 def read_py(image, path):
     rc, out = run(sys.executable, os.path.join(HERE, 'apfs.py'), 'cat', image, path)
     return None if rc != 0 else out
-
 
 def read_py_bytes(image, path):
     p = subprocess.run([sys.executable, os.path.join(HERE, 'apfs.py'), 'cat', image, path],
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return None if p.returncode != 0 else p.stdout
 
-
 def read_tool_bytes(image, path):
     p = subprocess.run([TOOL, 'cat', image, path], stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return None if p.returncode != 0 else p.stdout
-
 
 def read_7z_bytes(image, path):
     p = subprocess.run(['7z', 'x', '-so', image, path.lstrip('/')], stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return None if p.returncode != 0 else p.stdout
 
-
 READERS = [('apfs.py', read_py_bytes), ('7-Zip', read_7z_bytes), ('apfs-tool', read_tool_bytes)]
-
 
 def contents(image, path):
     """What every reader says the file holds, as a dict reader -> bytes (or None)."""
     return dict((name, fn(image, path)) for name, fn in READERS)
-
 
 def all_agree(image, path, want):
     got = contents(image, path)
@@ -144,15 +126,11 @@ def all_agree(image, path, want):
                                           'sha %s' % hashlib.sha256(got[n]).hexdigest()[:12])
                               for n in bad)
 
-
 def census(image):
     """Every entry of the volume with a hash of its contents, by the Python reader: the
     witness that no other file was touched."""
     rc, out = run(sys.executable, os.path.join(HERE, 'verify.py'), 'clines', image)
     return out if rc == 0 else None
-
-
-# ---------------------------------------------------------------- which blocks changed
 
 def changed_blocks(a, b):
     """The blocks where two images differ.  No reader, no structure: just bytes."""
@@ -170,7 +148,6 @@ def changed_blocks(a, b):
     fb.close()
     return out
 
-
 def extents_of(image, path):
     """Where the file's bytes are, by the Python reader: [(logical, length, phys), ...]."""
     c = apfs.Container(image)
@@ -181,7 +158,6 @@ def extents_of(image, path):
     finally:
         c.close()
 
-
 def stream_of(image, path):
     c = apfs.Container(image)
     try:
@@ -191,16 +167,12 @@ def stream_of(image, path):
     finally:
         c.close()
 
-
 def blocks_of(image, path):
     s = set()
     for _logical, length, phys in extents_of(image, path):
         if phys:
             s.update(range(phys, phys + length // BS))
     return s
-
-
-# ---------------------------------------------------------------- poking an image
 
 def reseal(image, bno):
     """Put the Fletcher-64 of a block back after changing it, the way mkapfs.py seals one."""
@@ -210,7 +182,6 @@ def reseal(image, bno):
         struct.pack_into('<Q', blk, 0, mkapfs.fletcher64(bytes(blk)))
         f.seek(bno * BS)
         f.write(bytes(blk))
-
 
 def find_object(image, want_type, want_subtype=None, leaf_only=False):
     """Every block of the image that carries an object of this type: a scan, which is fine
@@ -234,14 +205,12 @@ def find_object(image, want_type, want_subtype=None, leaf_only=False):
             found.append(bno)
     return found
 
-
 def patch(image, bno, off, data, seal=True):
     with open(image, 'r+b') as f:
         f.seek(bno * BS + off)
         f.write(data)
     if seal:
         reseal(image, bno)
-
 
 def find_record(image, bno, key):
     """Where the value of the record with this key lives in this block, read with apfs.py's own
@@ -259,28 +228,19 @@ def find_record(image, bno, key):
             return n.val_end - voff, vlen
     return None, None
 
-
-
-# ---------------------------------------------------------------- the store, read independently
-
-#: a second reading of the store's format, from bsd/miscfs/apfs/apfs_store.h and nothing else, so
-#: that what the C writes is never checked only by the C that wrote it
 STORE_MAGIC = b'RDWSTOR\x00'
 STORE_PAYLOAD = 4096
 FNV_INIT = 0xcbf29ce484222325
 FNV_PRIME = 0x100000001b3
-
 
 def fnv1a(data, h=FNV_INIT):
     for b in data:
         h = ((h ^ b) * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
     return h
 
-
 def store_slot_bytes(image, slot):
     """A whole slot file, read by apfs.py."""
     return read_py_bytes(image, '/slot%d' % slot)
-
 
 def store_head_py(image, slot, payload_max):
     """The header of a slot, or None when it holds nothing good. Checks what apfs_store.c checks:
@@ -296,7 +256,6 @@ def store_head_py(image, slot, payload_max):
         return None
     return dict(slot=slot, generation=generation, bytes=nbytes, seconds=seconds, note=note,
                 sum=summ)
-
 
 def store_newest_py(image, payload_max):
     """The newest good slot and its payload, by this reader alone: the header sums right and the
@@ -314,7 +273,6 @@ def store_newest_py(image, payload_max):
             best = (h, payload)
     return best
 
-
 def store_image(name, slot_bytes='64K', slots=2):
     out = os.path.join(WORK, name + '.apfs')
     rc, out_text = run(sys.executable, os.path.join(HERE, 'mkstore.py'), '-o', out,
@@ -322,7 +280,6 @@ def store_image(name, slot_bytes='64K', slots=2):
     if rc != 0:
         raise SystemExit('write-tests.py: mkstore.py failed:\n' + out_text)
     return out
-
 
 def store_payload_max(image):
     c = apfs.Container(image)
@@ -333,7 +290,6 @@ def store_payload_max(image):
     finally:
         c.close()
 
-
 def store_save(image, data, note=0, fail_after=None):
     argv = [TOOL, 'store', 'save', image, '-', str(note)]
     if fail_after is not None:
@@ -341,16 +297,13 @@ def store_save(image, data, note=0, fail_after=None):
     p = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.returncode, p.stdout.decode('utf-8', 'replace')
 
-
 def store_load(image):
     p = subprocess.run([TOOL, 'store', 'load', image, '-'], stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return None if p.returncode != 0 else p.stdout
 
-
 def store_blocks(image):
     return blocks_of(image, '/slot0') | blocks_of(image, '/slot1')
-
 
 def test_store():
     """The store of fixed-length slot files: saves alternate between the slots, a load takes the
@@ -374,7 +327,6 @@ def test_store():
             break
         slots_seen.append(int(out.split('into slot ')[1].split()[0]))
         want = data
-        # the C's own load, the independent Python reader, and apfsck, after every save
         got = store_load(img)
         py = store_newest_py(img, payload_max)
         ck_ok, ck = read_apfsck(img)
@@ -397,17 +349,14 @@ def test_store():
         % (len(diff), len(target)) if diff <= target else
         'blocks outside the slots changed: %s' % sorted(diff - target)[:8])
 
-
 def test_store_refusals():
     """What the store refuses, and each is a way of being pointed at the wrong thing."""
-    # a volume that is not the store: the name is the gate
     base, img = fresh('store-notstore')
     rc, out = store_save(img, b'x' * 100)
     say(rc != 0 and 'not named' in out, 'refused: a volume that is not named HakiosStore' +
         ('' if rc != 0 else ':\n' + out.strip()))
     say(changed_blocks(base, img) == [], '  and nothing in it was written')
 
-    # a payload longer than a slot will hold
     img = store_image('store-full', slot_bytes='8K')
     payload_max = store_payload_max(img)
     rc, out = store_save(img, b'y' * (payload_max + 1))
@@ -416,14 +365,11 @@ def test_store_refusals():
     say(store_newest_py(img, payload_max) is None,
         '  and the slot it was going into holds nothing good afterwards')
 
-    # exactly as much as it will hold goes in
     rc, out = store_save(img, b'z' * payload_max)
     py = store_newest_py(img, payload_max)
     say(rc == 0 and py is not None and py[1] == b'z' * payload_max,
         'a payload of exactly the slot\'s length goes in and reads back')
 
-    # a volume shaped wrongly: slots of different lengths, a slot missing, a slot compressed.
-    # Built as such rather than poked into being such, so the refusal is for the stated reason.
     for what, sizes, compress, expect in (
             ('slots that are not the same length', {'slot0': 65536, 'slot1': 32768}, False,
              'not the same length'),
@@ -437,7 +383,7 @@ def test_store_refusals():
         os.makedirs(tree)
         for name, size in sizes.items():
             with open(os.path.join(tree, name), 'wb') as f:
-                f.truncate(size)        # all zeros, so -z stores it compressed
+                f.truncate(size)
         img = os.path.join(WORK, 'odd.apfs')
         argv = [sys.executable, os.path.join(HERE, 'mkapfs.py'), '-o', img]
         if compress:
@@ -484,7 +430,6 @@ def test_store_power_failure():
             good = say(False, '  stopped after %d blocks: blocks outside the slots changed: %s'
                        % (k, sorted(diff - store_blocks(base))[:6]))
             continue
-        # what both readers see now must be one of exactly two things
         py = store_newest_py(part, payload_max)
         c_bytes = store_load(part)
         if py is None:
@@ -506,9 +451,6 @@ def test_store_power_failure():
         'time, and what reads back is either the save before it or this one, never a mixture'
         % total)
 
-    # and the cold case: the very first save into an empty store, stopped partway.  There is no
-    # slot before it to fall back on, so a reader must say plainly that there is nothing, which
-    # is what init needs to hear to leave /private/var as it made it.
     cold = store_image('store-cold', slot_bytes='64K')
     cold_base = os.path.join(WORK, 'store-cold-base.apfs')
     shutil.copyfile(cold, cold_base)
@@ -522,15 +464,12 @@ def test_store_power_failure():
             good = say(False, '  cold, stopped after %d blocks: apfsck is unhappy:\n%s' % (k, ck))
             continue
         if rc == 0:
-            continue                    # it finished; the full sweep above covers that
+            continue
         if store_newest_py(part, payload_max) is not None or store_load(part) is not None:
             good = say(False, '  cold, stopped after %d blocks: a reader thinks there is '
                        'something good in there' % k)
     say(good, 'the first save into an empty store, stopped at each of its blocks: both readers '
         'say there is nothing rather than something half written')
-
-
-# ---------------------------------------------------------------- the tests
 
 def write(image, path, at, data, fail_after=None, corrupt_after=None):
     """apfs-tool write: the kernel's apfs_write.c on this image."""
@@ -542,7 +481,6 @@ def write(image, path, at, data, fail_after=None, corrupt_after=None):
     p = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.returncode, p.stdout.decode('utf-8', 'replace')
 
-
 def fresh(name, compress=False):
     """A pristine image and a copy of it to write on, so the two can be compared."""
     base = os.path.join(WORK, 'base%s.apfs' % ('-z' if compress else ''))
@@ -552,13 +490,11 @@ def fresh(name, compress=False):
     shutil.copyfile(base, out)
     return base, out
 
-
 def expect_contents(path, at, data):
     """What the file should hold after the write: its old bytes with `data` dropped in."""
     base = os.path.join(WORK, 'base.apfs')
     old = read_py_bytes(base, path)
     return old[:at] + data + old[at + len(data):]
-
 
 def test_baseline():
     """The image we start from is sound and all four readers agree about it."""
@@ -573,7 +509,6 @@ def test_baseline():
         if not agree:
             print('       /%s: %s' % (path, bad))
     say(good, 'every reader reads every file of the fresh image the same')
-
 
 def do_write(name, path, at, data, why=None):
     """One write that is expected to go through, judged every way there is."""
@@ -599,16 +534,14 @@ def do_write(name, path, at, data, why=None):
         '  of the whole volume only %s reads differently' % path if len(moved) == 1 else
         '  these entries changed, not just the one: %s' % moved[:4])
 
-
 def test_writes():
     do_write('w-aligned', '/block', 0, b'\xa5' * BS)
-    do_write('w-unaligned', '/block1', 4090, b'Z' * 7)       # across the block boundary, to EOF
+    do_write('w-unaligned', '/block1', 4090, b'Z' * 7)
     do_write('w-middle', '/big', 5000, bytes(range(256)) * 40)
     do_write('w-tail', '/small', BS - 2, b'\x01\x02'[:1])
     do_write('w-one', '/one', 0, b'!')
     do_write('w-whole', '/two', 0, b'\x5a' * (2 * BS))
     do_write('w-cross', '/two', BS - 3, b'\xee' * 6)
-
 
 def expect_refusal(name, path, at, data, what, compress=False):
     base, img = fresh(name, compress)
@@ -621,7 +554,6 @@ def expect_refusal(name, path, at, data, what, compress=False):
          (' -- and the image changed' if not unchanged else '')))
     return out
 
-
 def test_refusals():
     expect_refusal('r-past', '/block', BS, b'x', 'a write that starts at the end of the file')
     expect_refusal('r-over', '/block', BS - 1, b'xx', 'a write that would run past the end')
@@ -629,7 +561,6 @@ def test_refusals():
     expect_refusal('r-dir', '/sub', 0, b'x', 'a write into a directory')
     expect_refusal('r-zcomp', '/sub/text', 0, b'x', 'a write into a compressed file',
                    compress=True)
-
 
 def test_volume_gates():
     """The checks that are made of the volume before any file is named.  Each is tested by
@@ -641,7 +572,7 @@ def test_volume_gates():
                              ("Darwin's own system volume, by its role", 964, 1),
                              ('the preboot volume, by its role', 964, 0x10)):
         base, img = fresh('g-%d-%d' % (off, value))
-        sb = find_object(img, 0x0d)             # APFS_OBJECT_TYPE_FS: the volume superblock
+        sb = find_object(img, 0x0d)
         if len(sb) != 1:
             say(False, '%s: expected one volume superblock, found %d' % (what, len(sb)))
             continue
@@ -649,15 +580,13 @@ def test_volume_gates():
         rc, out = write(img, '/block', 0, b'q' * BS)
         say(rc != 0, 'refused: %s' % what + ('' if rc != 0 else ':\n' + out.strip()))
 
-
 def test_extent_gates():
     """The checks that are made of the blocks themselves.  Each one is set up by changing a
     record of a tree so that it says something a correct volume never says, and each one
     stands between a misread tree and somebody else's data."""
-    fresh('e-base')                             # so that base.apfs is there to read
+    fresh('e-base')
     stream = stream_of(os.path.join(WORK, 'base.apfs'), '/block')
 
-    # a hole: the file's own extent record saying there is no block here
     base, img = fresh('e-hole')
     leaves = find_object(img, 0x03, 0x0e, leaf_only=True) + find_object(img, 0x02, 0x0e)
     did = False
@@ -665,7 +594,7 @@ def test_extent_gates():
         key = struct.pack('<Q', (8 << 60) | stream) + struct.pack('<Q', 0)
         v_at, vl = find_record(img, bno, key)
         if v_at is not None and vl >= 24:
-            patch(img, bno, v_at + 8, struct.pack('<Q', 0))     # phys_block_num = 0
+            patch(img, bno, v_at + 8, struct.pack('<Q', 0))
             did = True
             break
     if did:
@@ -675,14 +604,13 @@ def test_extent_gates():
     else:
         say(False, 'could not find the file extent record to make a hole of')
 
-    # the extent pointed at the container's own structures: the bound that needs no tree
     base, img = fresh('e-ring')
     did = False
     for bno in leaves:
         key = struct.pack('<Q', (8 << 60) | stream) + struct.pack('<Q', 0)
         v_at, vl = find_record(img, bno, key)
         if v_at is not None and vl >= 24:
-            patch(img, bno, v_at + 8, struct.pack('<Q', 2))     # into the descriptor ring
+            patch(img, bno, v_at + 8, struct.pack('<Q', 2))
             did = True
             break
     if did:
@@ -693,7 +621,6 @@ def test_extent_gates():
     else:
         say(False, 'could not find the file extent record to move into the ring')
 
-    # shared blocks: the extent-reference tree saying something else refers to them too
     base, img = fresh('e-shared')
     phys = sorted(blocks_of(base, '/block'))[0]
     er = find_object(img, 0x03, 0x0f, leaf_only=True) + find_object(img, 0x02, 0x0f)
@@ -702,7 +629,7 @@ def test_extent_gates():
         key = struct.pack('<Q', (2 << 60) | phys)
         v_at, vl = find_record(img, bno, key)
         if v_at is not None and vl >= 20:
-            patch(img, bno, v_at + 16, struct.pack('<i', 2))    # refcnt = 2
+            patch(img, bno, v_at + 16, struct.pack('<i', 2))
             did = True
             break
     if did:
@@ -713,7 +640,6 @@ def test_extent_gates():
     else:
         say(False, 'could not find the extent-reference record to share')
 
-    # another owner: the same tree saying the blocks are a different stream's
     base, img = fresh('e-owner')
     did = False
     for bno in er:
@@ -730,7 +656,6 @@ def test_extent_gates():
     else:
         say(False, 'could not find the extent-reference record to give away')
 
-
 def test_lying_device():
     """The last of the four bounds: a device that says the write went through and puts something
     else there.  Nothing read before the write can catch that, which is why every block is read
@@ -746,7 +671,6 @@ def test_lying_device():
     say(diff <= target and len(diff) == 3,
         '  and it stopped at that block: %d of the file\'s own blocks changed, none other'
         % len(diff))
-
 
 def test_power_failure():
     """The power out in the middle of a write, at every block in turn.  What must hold after
@@ -779,14 +703,12 @@ def test_power_failure():
             good = say(False, '  stopped after %d blocks: %d blocks changed, expected %d (%s)'
                        % (k, len(diff), k, sorted(diff ^ set(want_blocks[:k]))[:6]))
             continue
-        # the file itself: the first k blocks new, the rest as they were, by every reader
         want = old[:at] + data[:k * BS] + old[at + k * BS:]
         agree, bad = all_agree(img, path, want)
         if not agree:
             good = say(False, '  stopped after %d blocks: the file is neither old nor new: %s'
                        % (k, bad))
             continue
-        # and nothing else in the volume moved: of every entry only this one reads differently
         moved = [l for l in (census(img) or '').splitlines()
                  if l not in (census(base) or '').splitlines()]
         if len(moved) > (1 if k else 0) or (moved and path not in moved[0]):
@@ -795,7 +717,6 @@ def test_power_failure():
             continue
     say(good, 'the power out after each of the %d blocks: the volume is sound every time, and '
         'exactly the blocks already written hold the new bytes' % (n // BS))
-
 
 def test_real_images():
     """What the gates say about the images this port really has.  The Darwin root volume is the one
@@ -829,7 +750,6 @@ def test_real_images():
         'one that refuses it, and where a write may go is what really keeps it safe')
     say(role == 0x0001, '  and it is refused: its role is the system volume')
 
-
 def mtime_of(image, path):
     c = apfs.Container(image)
     try:
@@ -838,7 +758,6 @@ def mtime_of(image, path):
         return vol.inode(oid).mod_time
     finally:
         c.close()
-
 
 def test_transaction():
     """txn-probe.py: one record changed and committed as a new checkpoint, which is the next
@@ -864,7 +783,6 @@ def test_transaction():
         if rc != 0:
             good = say(False, '  stopped after %d blocks: the probe itself failed:\n%s' % (k, out))
             continue
-        # before the commit block lands, the checkpoint before it is still the live one
         committed = mtime_of(part, '/block') != mtime_of(base, '/block')
         ck_ok, ck = read_apfsck(part, crash=False)
         if not ck_ok:
@@ -880,9 +798,6 @@ def test_transaction():
         'sound every time, and until the superblock lands the checkpoint before it is live'
         % total)
 
-    # One after another: the descriptor ring holds four of these checkpoints and the internal
-    # pool's bitmap ring sixteen, so going round them both is where a half-modelled space
-    # manager would come apart.
     _, many = fresh('txn-many')
     good = True
     for i in range(20):
@@ -892,7 +807,6 @@ def test_transaction():
             good = say(False, '  transaction %d: %s' % (i + 2, (out + ck).strip()))
             break
     say(good, 'twenty transactions one after another, each one clean: both rings go round')
-
 
 TESTS = {
     'baseline': test_baseline,
@@ -908,7 +822,6 @@ TESTS = {
     'store-power': test_store_power_failure,
     'real-images': test_real_images,
 }
-
 
 def main(argv):
     keep = '-k' in argv
@@ -927,7 +840,6 @@ def main(argv):
     if not keep:
         shutil.rmtree(WORK, ignore_errors=True)
     return 1 if failures else 0
-
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))

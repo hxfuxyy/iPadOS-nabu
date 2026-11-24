@@ -1,12 +1,5 @@
 #!/bin/bash
-# Check that the repository's kernel sources are consistent: the release assembles (every patch
-# applies), and exporting the assembled tree gives back exactly kernel/overlay and kernel/patches --
-# so nothing was edited in a patch by hand in a way the tools would not write, and no file sits in
-# the wrong place.
-#
-#   kernel/verify.sh [--from SRC]       SRC: a git repository with the release, instead of Apple's
 set -euo pipefail
-# shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 from=()

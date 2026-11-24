@@ -6,18 +6,16 @@
 namespace hakios::metal {
 
 namespace {
-constexpr uint64_t kPage = 0x4000;  // Darwin's page; the driver rounds to its own (4 KB) inside it
+constexpr uint64_t kPage = 0x4000;
 
 MsmTimespec deadline(Transport& t, int64_t ns) {
-    // the driver takes a deadline, not a length: a time of the clock that goes on while the machine sleeps
-    // (mach_continuous_time, which is Darwin's CLOCK_MONOTONIC), as Linux's msm takes one of CLOCK_MONOTONIC
     if (ns < 0) {
         ns = 0;
     }
     int64_t at = t.nowNs() + ns;
     return MsmTimespec{at / 1000000000, at % 1000000000};
 }
-}  // namespace
+}
 
 int Gpu::param(uint32_t which, uint64_t* value) {
     MsmParam p{};
@@ -142,7 +140,6 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
     if (words == 0 || offsetBytes % 4 != 0 || offsetBytes + 4ull * words > commands.size()) {
         return EINVAL;
     }
-    // the command buffer is the first of the buffers; the others follow it once each, read or written
     std::vector<MsmSubmitBo> bos;
     bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.gpuAddress()});
     for (const BoUse& u : uses) {
@@ -198,4 +195,4 @@ void Gpu::cpuFini(const Bo& bo) {
     t_->call(kGemCpuFini, &f, sizeof(f));
 }
 
-}  // namespace hakios::metal
+}

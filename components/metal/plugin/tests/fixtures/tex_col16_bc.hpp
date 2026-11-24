@@ -1,5 +1,4 @@
-// tex_col16: the bitcode of tools/kernels/tex_col16.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/tex_col16_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -255,4 +254,4 @@ constexpr uint8_t tex_col16_bc[] = {
 
 constexpr size_t tex_col16_bc_size = sizeof tex_col16_bc;
 
-}  // namespace hakios::metal::kernels
+}

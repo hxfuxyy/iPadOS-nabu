@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2003, 2005-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -115,9 +115,6 @@
 #include "BTreesPrivate.h"
 #include "hfs_btreeio.h"
 
-
-////////////////////////////// Routine Definitions //////////////////////////////
-
 /*-------------------------------------------------------------------------------
 Routine:	CalcKeyRecordSize	-	Return size of combined key/record structure.
 
@@ -128,32 +125,29 @@ Input:		keySize		- length of key (including length field)
 			recSize		- length of record data
 
 Output:		none
-			
+
 Result:		u_int16_t	- size of combined key/record that will be inserted in btree
 -------------------------------------------------------------------------------*/
 
 u_int16_t		CalcKeyRecordSize		(u_int16_t				 keySize,
 										 u_int16_t				 recSize )
 {
-	if ( M_IsOdd (keySize) )	keySize += 1;	// pad byte
-	
-	if (M_IsOdd (recSize) )		recSize += 1;	// pad byte
-	
+	if ( M_IsOdd (keySize) )	keySize += 1;
+
+	if (M_IsOdd (recSize) )		recSize += 1;
+
 	return	(keySize + recSize);
 }
-
-
 
 /*-------------------------------------------------------------------------------
 Routine:	VerifyHeader	-	Validate fields of the BTree header record.
 
 Function:	Examines the fields of the BTree header record to determine if the
 			fork appears to contain a valid BTree.
-			
+
 Input:		forkPtr		- pointer to fork control block
 			header		- pointer to BTree header
-			
-			
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -163,9 +157,8 @@ OSStatus	VerifyHeader	(FCB				*filePtr,
 {
 	u_int64_t		forkSize;
 	u_int32_t		totalNodes;
-	
 
-	switch (header->nodeSize)							// node size == 512*2^n
+	switch (header->nodeSize)
 	{
 		case   512:
 		case  1024:
@@ -174,65 +167,57 @@ OSStatus	VerifyHeader	(FCB				*filePtr,
 		case  8192:
 		case 16384:
 		case 32768:		break;
-		default:		return	fsBTInvalidHeaderErr;			//€€ E_BadNodeType
+		default:		return	fsBTInvalidHeaderErr;
 	}
-	
+
 	totalNodes = header->totalNodes;
 
 	forkSize = (u_int64_t)totalNodes * (u_int64_t)header->nodeSize;
-	
+
 	if ( forkSize > (u_int64_t)filePtr->fcbEOF )
 		return fsBTInvalidHeaderErr;
-	
+
 	if ( header->freeNodes >= totalNodes )
 		return fsBTInvalidHeaderErr;
-	
+
 	if ( header->rootNode >= totalNodes )
 		return fsBTInvalidHeaderErr;
-	
+
 	if ( header->firstLeafNode >= totalNodes )
 		return fsBTInvalidHeaderErr;
-	
+
 	if ( header->lastLeafNode >= totalNodes )
 		return fsBTInvalidHeaderErr;
-	
+
 	if ( header->treeDepth > kMaxTreeDepth )
 		return fsBTInvalidHeaderErr;
 
-
-	/////////////////////////// Check BTree Type ////////////////////////////////
-	
 	switch (header->btreeType)
 	{
-		case	0:					// HFS Type - no Key Descriptor
-		case	kUserBTreeType:		// with Key Descriptors etc.
-		case	kReservedBTreeType:	// Desktop Mgr BTree ?
+		case	0:
+		case	kUserBTreeType:
+		case	kReservedBTreeType:
 									break;
 
-		default:					return fsBTUnknownVersionErr;		
+		default:					return fsBTUnknownVersionErr;
 	}
-	
+
 	return noErr;
 }
-
-
 
 OSStatus TreeIsDirty(BTreeControlBlockPtr btreePtr)
 {
     return (btreePtr->flags & kBTHeaderDirty);
 }
 
-
-
 /*-------------------------------------------------------------------------------
 Routine:	UpdateHeader	-	Write BTreeInfoRec fields to Header node.
 
 Function:	Checks the kBTHeaderDirty flag in the BTreeInfoRec and updates the
 			header node if necessary.
-			
+
 Input:		btreePtr		- pointer to BTreeInfoRec
-			
-			
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -241,34 +226,31 @@ OSStatus UpdateHeader(BTreeControlBlockPtr btreePtr, Boolean forceWrite)
 {
 	OSStatus				err;
 	BlockDescriptor			node;
-	BTHeaderRec	*header;	
+	BTHeaderRec	*header;
 	u_int32_t options;
 
-	if ((btreePtr->flags & kBTHeaderDirty) == 0)			// btree info already flushed
+	if ((btreePtr->flags & kBTHeaderDirty) == 0)
 		return	noErr;
-	
+
 	err = GetNode (btreePtr, kHeaderNodeNum, 0, &node );
 	if (err != noErr) {
 		return	err;
 	}
-	
-	// XXXdbg
+
 	ModifyBlockStart(btreePtr->fileRefNum, &node);
 
 	header = (BTHeaderRec*) ((char *)node.buffer + sizeof(BTNodeDescriptor));
-	
+
 	header->treeDepth		= btreePtr->treeDepth;
 	header->rootNode		= btreePtr->rootNode;
 	header->leafRecords		= btreePtr->leafRecords;
 	header->firstLeafNode	= btreePtr->firstLeafNode;
 	header->lastLeafNode	= btreePtr->lastLeafNode;
-	header->nodeSize		= btreePtr->nodeSize;			//€€ this shouldn't change
-	header->maxKeyLength	= btreePtr->maxKeyLength;		//€€ neither should this
+	header->nodeSize		= btreePtr->nodeSize;
+	header->maxKeyLength	= btreePtr->maxKeyLength;
 	header->totalNodes		= btreePtr->totalNodes;
 	header->freeNodes		= btreePtr->freeNodes;
 	header->btreeType		= btreePtr->btreeType;
-
-	// ignore	header->clumpSize;							//€€ rename this field?
 
 	if (forceWrite)
 		options = kForceWriteBlock;
@@ -282,8 +264,6 @@ OSStatus UpdateHeader(BTreeControlBlockPtr btreePtr, Boolean forceWrite)
 	return	err;
 }
 
-
-
 /*-------------------------------------------------------------------------------
 Routine:	FindIteratorPosition	-	One_line_description.
 
@@ -295,7 +275,6 @@ Note:		//€€ document side-effects of bad node hints
 
 Input:		btreePtr		- description
 			iterator		- description
-			
 
 Output:		iterator		- description
 			left			- description
@@ -304,8 +283,7 @@ Output:		iterator		- description
 			nodeNum			- description
 			returnIndex		- description
 			foundRecord		- description
-			
-			
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -325,22 +303,16 @@ OSStatus	FindIteratorPosition	(BTreeControlBlockPtr	 btreePtr,
 	u_int16_t		leftIndex,	index,	rightIndex;
 	Boolean			validHint;
 
-	// assume btreePtr valid
-	// assume left, middle, right point to BlockDescriptors
-	// assume nodeNum points to u_int32_t
-	// assume index points to u_int16_t
-	// assume foundRecord points to Boolean
-	
 	left->buffer		= nil;
 	left->blockHeader   = nil;
 	middle->buffer		= nil;
 	middle->blockHeader	= nil;
 	right->buffer		= nil;
 	right->blockHeader	= nil;
-	
+
 	foundIt				= false;
-	
-	if (iterator == nil)						// do we have an iterator?
+
+	if (iterator == nil)
 	{
 		err = fsBTInvalidIteratorErr;
 		goto ErrorExit;
@@ -350,23 +322,23 @@ OSStatus	FindIteratorPosition	(BTreeControlBlockPtr	 btreePtr,
 	M_ExitOnError (err);
 
 	nodeNum = iterator->hint.nodeNum;
-	if (! validHint)							// does the hint appear to be valid?
+	if (! validHint)
 	{
 		goto SearchTheTree;
 	}
-	
+
 	err = GetNode (btreePtr, nodeNum, kGetNodeHint, middle);
-	if( err == fsBTInvalidNodeErr )	// returned if nodeNum is out of range
+	if( err == fsBTInvalidNodeErr )
 		goto SearchTheTree;
-		
+
 	M_ExitOnError (err);
-	
+
 	if ( ((NodeDescPtr) middle->buffer)->kind != kBTLeafNode ||
 		 ((NodeDescPtr) middle->buffer)->numRecords <= 0 )
-	{	
+	{
 		goto SearchTheTree;
-	}	
-	
+	}
+
 	foundIt = SearchNode (btreePtr, middle->buffer, &iterator->key, &index);
 	if (foundIt == true)
 	{
@@ -377,33 +349,28 @@ OSStatus	FindIteratorPosition	(BTreeControlBlockPtr	 btreePtr,
 
 	if (index == 0)
 	{
-		if (((NodeDescPtr) middle->buffer)->bLink == 0)		// before 1st btree record
+		if (((NodeDescPtr) middle->buffer)->bLink == 0)
 		{
 			goto SuccessfulExit;
 		}
-		
+
 		nodeNum = ((NodeDescPtr) middle->buffer)->bLink;
-		
-		// BTree nodes are always grabbed in left to right order.  
-		// Therefore release the current node before looking up the 
-		// left node.
+
 		err = ReleaseNode(btreePtr, middle);
 		M_ExitOnError(err);
 
-		// Look up the left node 
 		err = GetNode (btreePtr, nodeNum, 0, left);
 		M_ExitOnError (err);
 
-		// Look up the current node again
 		err = GetRightSiblingNode (btreePtr, left->buffer, middle);
 		M_ExitOnError (err);
 
 		if ( ((NodeDescPtr) left->buffer)->kind != kBTLeafNode ||
 			 ((NodeDescPtr) left->buffer)->numRecords <= 0 )
-		{	
+		{
 			goto SearchTheTree;
 		}
-		
+
 		foundIt = SearchNode (btreePtr, left->buffer, &iterator->key, &leftIndex);
 		if (foundIt == true)
 		{
@@ -411,19 +378,19 @@ OSStatus	FindIteratorPosition	(BTreeControlBlockPtr	 btreePtr,
 			*middle			= *left;
 			left->buffer	= nil;
 			index			= leftIndex;
-			
+
 			goto SuccessfulExit;
 		}
-		
-		if (leftIndex == 0)									// we're lost!
+
+		if (leftIndex == 0)
 		{
 			goto SearchTheTree;
 		}
 		else if (leftIndex >= ((NodeDescPtr) left->buffer)->numRecords)
 		{
 			nodeNum = ((NodeDescPtr) left->buffer)->fLink;
-			
-			PanicIf (index != 0, "FindIteratorPosition: index != 0");	//€€ just checking...
+
+			PanicIf (index != 0, "FindIteratorPosition: index != 0");
 			goto SuccessfulExit;
 		}
 		else
@@ -432,57 +399,54 @@ OSStatus	FindIteratorPosition	(BTreeControlBlockPtr	 btreePtr,
 			*middle			= *left;
 			left->buffer	= nil;
 			index			= leftIndex;
-			
+
 			goto SuccessfulExit;
 		}
 	}
 	else if (index >= ((NodeDescPtr) middle->buffer)->numRecords)
 	{
-		if (((NodeDescPtr) middle->buffer)->fLink == 0)	// beyond last record
+		if (((NodeDescPtr) middle->buffer)->fLink == 0)
 		{
 			goto SuccessfulExit;
 		}
-		
+
 		nodeNum = ((NodeDescPtr) middle->buffer)->fLink;
-		
+
 		err = GetRightSiblingNode (btreePtr, middle->buffer, right);
 		M_ExitOnError (err);
-		
+
 		if ( ((NodeDescPtr) right->buffer)->kind != kBTLeafNode ||
 			 ((NodeDescPtr) right->buffer)->numRecords <= 0 )
-		{	
+		{
 			goto SearchTheTree;
 		}
 
 		foundIt = SearchNode (btreePtr, right->buffer, &iterator->key, &rightIndex);
-		if (rightIndex >= ((NodeDescPtr) right->buffer)->numRecords)		// we're lost
+		if (rightIndex >= ((NodeDescPtr) right->buffer)->numRecords)
 		{
 			goto SearchTheTree;
 		}
-		else	// we found it, or rightIndex==0, or rightIndex<numRecs
+		else
 		{
 			*left			= *middle;
 			*middle			= *right;
 			right->buffer	= nil;
 			index			= rightIndex;
-			
+
 			goto SuccessfulExit;
 		}
 	}
 
-	
-	//////////////////////////// Search The Tree ////////////////////////////////	
-
 SearchTheTree:
 	{
-		TreePathTable	treePathTable;		// so we only use stack space if we need to
+		TreePathTable	treePathTable;
 
 		err = ReleaseNode (btreePtr, left);			M_ExitOnError (err);
 		err = ReleaseNode (btreePtr, middle);		M_ExitOnError (err);
 		err = ReleaseNode (btreePtr, right);		M_ExitOnError (err);
-	
+
 		err = SearchTree ( btreePtr, &iterator->key, treePathTable, &nodeNum, middle, &index);
-		switch (err)				//€€ separate find condition from exceptions
+		switch (err)
 		{
 			case noErr:			foundIt = true;				break;
 			case fsBTRecordNotFoundErr:						break;
@@ -490,18 +454,13 @@ SearchTheTree:
 		}
 	}
 
-	/////////////////////////////// Success! ////////////////////////////////////
-
 SuccessfulExit:
-	
+
 	*returnNodeNum	= nodeNum;
 	*returnIndex 	= index;
 	*foundRecord	= foundIt;
-	
+
 	return	noErr;
-	
-	
-	////////////////////////////// Error Exit ///////////////////////////////////
 
 ErrorExit:
 
@@ -516,32 +475,25 @@ ErrorExit:
 	return	err;
 }
 
-
-
-/////////////////////////////// CheckInsertParams ///////////////////////////////
-
 OSStatus	CheckInsertParams		(FCB						*filePtr,
 									 BTreeIterator				*iterator,
 									 FSBufferDescriptor			*record,
 									 u_int16_t					 recordLen )
 {
 	BTreeControlBlockPtr	btreePtr;
-	
+
 	if (filePtr == nil)									return	paramErr;
 	if (recordLen == 0)									return  paramErr;
 	btreePtr = (BTreeControlBlockPtr) filePtr->fcbBTCBPtr;
 	if (btreePtr == nil)								return	fsBTInvalidFileErr;
 	if (iterator == nil)								return	paramErr;
 	if (record	 == nil)								return	paramErr;
-	
-	//	check total key/record size limit
+
 	if ( CalcKeyRecordSize (CalcKeySize(btreePtr, &iterator->key), recordLen) > (btreePtr->nodeSize >> 1))
 		return	fsBTRecordTooLargeErr;
-	
+
 	return	noErr;
 }
-
-
 
 /*-------------------------------------------------------------------------------
 Routine:	TrySimpleReplace	-	Attempts a simple insert, set, or replace.
@@ -557,17 +509,14 @@ Function:	If a hint exitst for the iterator, attempt to find the key in the hint
 
 Assumptions:	iterator key has already been checked by CheckKey
 
-
 Input:		btreePtr		- description
 			iterator		- description
 			record			- description
 			recordLen		- description
 			operation		- description
-			
 
 Output:		recordInserted		- description
-			
-						
+
 Result:		noErr			- success
 			E_RecordExits		- insert operation failure
 			!= noErr		- GetNode, ReleaseNode, UpdateNode returned an error
@@ -586,24 +535,23 @@ OSStatus	TrySimpleReplace		(BTreeControlBlockPtr	 btreePtr,
 	u_int16_t			keySize;
 	Boolean				foundIt;
 	Boolean				didItFit;
-	
-	
-	*recordInserted	= false;								// we'll assume this won't work...
-	
-	if ( nodePtr->kind != kBTLeafNode )
-		return	noErr;	// we're in the weeds!
 
-	foundIt	= SearchNode (btreePtr, nodePtr, &iterator->key, &index);	
+	*recordInserted	= false;
+
+	if ( nodePtr->kind != kBTLeafNode )
+		return	noErr;
+
+	foundIt	= SearchNode (btreePtr, nodePtr, &iterator->key, &index);
 
 	if ( foundIt == false )
-		return	noErr;	// we might be lost...
-		
-	keySize = CalcKeySize(btreePtr, &iterator->key);	// includes length field
-	
+		return	noErr;
+
+	keySize = CalcKeySize(btreePtr, &iterator->key);
+
 	spaceNeeded	= CalcKeyRecordSize (keySize, recordLen);
-	
+
 	oldSpace = GetRecordSize (btreePtr, nodePtr, index);
-	
+
 	if ( spaceNeeded == oldSpace )
 	{
 		u_int8_t *		dst;
@@ -611,18 +559,18 @@ OSStatus	TrySimpleReplace		(BTreeControlBlockPtr	 btreePtr,
 		dst = GetRecordAddress (btreePtr, nodePtr, index);
 
 		if ( M_IsOdd (keySize) )
-			++keySize;			// add pad byte
-		
-		dst += keySize;		// skip over key to point at record
+			++keySize;
 
-		BlockMoveData(record->bufferAddress, dst, recordLen);	// blast away...
+		dst += keySize;
+
+		BlockMoveData(record->bufferAddress, dst, recordLen);
 
 		*recordInserted = true;
 	}
 	else if ( (GetNodeFreeSize(btreePtr, nodePtr) + oldSpace) >= spaceNeeded)
 	{
 		DeleteRecord (btreePtr, nodePtr, index);
-	
+
 		didItFit = InsertKeyRecord (btreePtr, nodePtr, index,
 										&iterator->key, KeyLength(btreePtr, &iterator->key),
 										record->bufferAddress, recordLen);
@@ -630,37 +578,34 @@ OSStatus	TrySimpleReplace		(BTreeControlBlockPtr	 btreePtr,
 
 		*recordInserted = true;
 	}
-	// else not enough space...
 
 	return	noErr;
 }
 
-
 /*-------------------------------------------------------------------------------
 Routine:	IsItAHint	-	checks the hint within a BTreeInterator.
 
-Function:	checks the hint within a BTreeInterator.  If it is non-zero, it may 
-			possibly be valid. 
+Function:	checks the hint within a BTreeInterator.  If it is non-zero, it may
+			possibly be valid.
 
 Input:		btreePtr	- pointer to control block for BTree file
 			iterator	- pointer to BTreeIterator
-			
+
 Output:		answer		- true if the hint looks reasonable
 						- false if the hint is 0
-			
+
 Result:		noErr			- success
 -------------------------------------------------------------------------------*/
-
 
 OSStatus	IsItAHint	(BTreeControlBlockPtr btreePtr, BTreeIterator *iterator, Boolean *answer)
 {
 	++btreePtr->numHintChecks;
-	
+
 #if DEBUG
 	if (iterator->hint.nodeNum >= btreePtr->totalNodes)
 	{
 		*answer = false;
-	} else 
+	} else
 
 #endif
 	if (iterator->hint.nodeNum == 0)
@@ -672,6 +617,6 @@ OSStatus	IsItAHint	(BTreeControlBlockPtr btreePtr, BTreeIterator *iterator, Bool
 		*answer = true;
 		++btreePtr->numPossibleHints;
 	}
-	
+
 	return noErr;
 }

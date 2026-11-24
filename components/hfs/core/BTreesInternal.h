@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2014 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -49,7 +49,7 @@
 		(djb)	Don Brady
 
 	Change History (most recent first):
-	
+
 	  <RHAP>	 9/22/99	ser		Added prototypes for BTGetLastSync and BTSetLastSync
 	  <RHAP>	 6/22/98	djb		Add ERR_BASE to btree error codes to make them negative (for MacOS X only).
 
@@ -122,12 +122,11 @@ struct BlockDescriptor{
 	daddr64_t	 blockNum;	/* logical block number (used by hfs_swap_BTNode) */
 	ByteCount	 blockSize;
 	Boolean		 blockReadFromDisk;
-	Byte         isModified;             // XXXdbg - for journaling
+	Byte         isModified;
 	Byte		 reserved[2];
 };
 typedef struct BlockDescriptor BlockDescriptor;
 typedef BlockDescriptor *BlockDescPtr;
-
 
 struct FSBufferDescriptor {
 	void *		bufferAddress;
@@ -138,14 +137,13 @@ typedef struct FSBufferDescriptor FSBufferDescriptor;
 
 typedef FSBufferDescriptor *FSBufferDescriptorPtr;
 
-
 /*
 	Fork Level Access Method Block get options
 */
 enum {
 		kGetBlock			= 0x00000000,
-		kGetBlockHint		= 0x00000001,	// if set, the block is being looked up using hint
-		kForceReadBlock		= 0x00000002,	//€€ how does this relate to Read/Verify? Do we need this?
+		kGetBlockHint		= 0x00000001,
+		kForceReadBlock		= 0x00000002,
 		kGetEmptyBlock		= 0x00000008
 };
 typedef u_int32_t	GetBlockOptions;
@@ -173,7 +171,6 @@ typedef	OSStatus	(* GetBlockProcPtr)		(FileReference				 fileRefNum,
 											 u_int32_t					 blockNum,
 											 GetBlockOptions			 options,
 											 BlockDescriptor			*block );
-							 
 
 typedef	OSStatus	(* ReleaseBlockProcPtr)	(FileReference				 fileRefNum,
 											 BlockDescPtr				 blockPtr,
@@ -182,13 +179,12 @@ typedef	OSStatus	(* ReleaseBlockProcPtr)	(FileReference				 fileRefNum,
 typedef	OSStatus	(* SetEndOfForkProcPtr)	(FileReference				 fileRefNum,
 											 FSSize						 minEOF,
 											 FSSize						 maxEOF );
-								 
+
 typedef	OSStatus	(* SetBlockSizeProcPtr)	(FileReference				 fileRefNum,
 											 ByteCount					 blockSize,
 											 ItemCount					 minBlockCount );
 
 OSStatus		SetEndOfForkProc ( FileReference fileRefNum, FSSize minEOF, FSSize maxEOF );
-
 
 /*
 	B*Tree Information Version
@@ -211,7 +207,6 @@ enum BTreeIterationOperations{
 };
 typedef u_int16_t BTreeIterationOperation;
 
-
 /*
 	Btree types: 0 is HFS CAT/EXT file, 1~127 are AppleShare B*Tree files, 128~254 unused
 	hfsBtreeType	EQU		0			; control file
@@ -220,16 +215,14 @@ typedef u_int16_t BTreeIterationOperation;
 */
 
 enum BTreeTypes{
-	kHFSBTreeType			=   0,		// control file
-	kUserBTreeType			= 128,		// user btree type starts from 128
-	kReservedBTreeType		= 255		//
+	kHFSBTreeType			=   0,
+	kUserBTreeType			= 128,
+	kReservedBTreeType		= 255
 };
 
 #define	kBTreeHeaderUserBytes	128
 
-
 typedef BTreeKey *BTreeKeyPtr;
-
 
 /*
 	BTreeInfoRec Structure - for BTGetInformation
@@ -255,8 +248,8 @@ typedef BTreeInfoRec *BTreeInfoPtr;
  */
 struct BTreeHint{
 	ItemCount				writeCount;
-	u_int32_t				nodeNum;			// node the key was last seen in
-	u_int16_t				index;				// index then key was last seen at
+	u_int32_t				nodeNum;
+	u_int16_t				index;
 	u_int16_t				reserved1;
 	u_int32_t				reserved2;
 };
@@ -270,13 +263,12 @@ struct BTreeIterator{
 	BTreeHint				hint;
 	u_int16_t				version;
 	u_int16_t				reserved;
-	u_int32_t				hitCount;			// Total number of leaf records hit
-	u_int32_t				maxLeafRecs;		// Max leaf records over iteration
+	u_int32_t				hitCount;
+	u_int32_t				maxLeafRecs;
 	BTreeKey				key;
 };
 typedef struct BTreeIterator BTreeIterator;
 typedef BTreeIterator *BTreeIteratorPtr;
-
 
 /*============================================================================
 	B*Tree SPI
@@ -285,16 +277,12 @@ typedef BTreeIterator *BTreeIteratorPtr;
 /*
 	Key Comparison Function ProcPtr Type - for BTOpenPath
 */
-//typedef int32_t 				(* KeyCompareProcPtr)(BTreeKeyPtr a, BTreeKeyPtr b);
-
 
 typedef int32_t (* IterateCallBackProcPtr)(BTreeKeyPtr key, void * record, void * state);
-
 
 extern OSStatus	BTOpenPath(FCB *filePtr, KeyCompareProcPtr keyCompareProc);
 
 extern OSStatus	BTClosePath			(FCB		 				*filePtr );
-
 
 extern OSStatus	BTSearchRecord		(FCB		 				*filePtr,
 									 BTreeIterator				*searchIterator,
@@ -307,7 +295,6 @@ extern OSStatus	BTIterateRecord		(FCB		 				*filePtr,
 									 BTreeIterator				*iterator,
 									 FSBufferDescriptor			*btRecord,
 									 u_int16_t					*recordLen );
-
 
 extern OSStatus BTIterateRecords(FCB *filePtr, BTreeIterationOperation operation, BTreeIterator *iterator,
 		 IterateCallBackProcPtr	 callBackProc, void * callBackState);
@@ -365,4 +352,4 @@ extern int  BTZeroUnusedNodes(FCB *file);
 
 #endif /* __APPLE_API_PRIVATE */
 #endif /* KERNEL */
-#endif // __BTREESINTERNAL__
+#endif

@@ -247,7 +247,6 @@ see_start_streams(void)
 	return !link.broken && !see_departed && (sensors[SENSOR_ACCEL].configured || sensors[SENSOR_ALS].configured);
 }
 
-
 static void
 see_start_consumers(void)
 {

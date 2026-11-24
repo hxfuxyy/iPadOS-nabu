@@ -31,20 +31,17 @@ import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]         # (the repository: this is arch/arm64/boot)
+REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'tools'))
-import boards  # noqa: E402  (devices/NAME/board.toml)
+import boards
 
 PAYLOAD_MAGIC = b'XNUP'
-PAYLOAD_MAX = 0x04000000         # what the payload reservation of the UEFI's memory map holds (loader.c PAYLOAD_MAX_SIZE)
-NABU_FDT_OFFSET = 0x03e00000     # nabu's BootShim keeps ABL's live FDT here
-# Android's boot image, version 0 to 2 (system/tools/mkbootimg): the addresses mkbootimg gives by default.
-# The bootloaders that start these UEFIs take the kernel from its place in the file and ignore them.
+PAYLOAD_MAX = 0x04000000
+NABU_FDT_OFFSET = 0x03e00000
 BASE, KERNEL_OFFSET, RAMDISK_OFFSET, TAGS_OFFSET, DTB_OFFSET = 0x10000000, 0x00008000, 0x01000000, 0x00000100, 0x01f00000
 PAGE = 2048
-RAMDISK = b'dummy'               # a bootloader may refuse an image without one; the UEFI never reads it
+RAMDISK = b'dummy'
 UEFI_FILES = ('SILICIUM_UEFI.fd', 'BootShim.bin', 'device-tree.dtb')
-
 
 def uefi_board(name):
     """(name, [uefi] of its board): the board named, or the only one here that has a [uefi] section."""
@@ -58,19 +55,18 @@ def uefi_board(name):
         raise SystemExit(f'mkboot.py: no board "{name}" with a [uefi] section (tools/boards.py list)')
     return name, found[name]
 
-
 def boot_image(kernel, header_version):
     """An Android boot image, version 0, 1 or 2, of a kernel and the placeholder ramdisk."""
     if header_version not in (0, 1, 2):
         raise SystemExit(f'mkboot.py: boot image header version {header_version}: only 0, 1 and 2 are made here')
     sha = hashlib.sha1()
-    for part in (kernel, RAMDISK, b''):                   # kernel, ramdisk, second stage
+    for part in (kernel, RAMDISK, b''):
         sha.update(part)
         sha.update(struct.pack('<I', len(part)))
     if header_version >= 1:
-        sha.update(struct.pack('<I', 0))                  # recovery DTBO
+        sha.update(struct.pack('<I', 0))
     if header_version >= 2:
-        sha.update(struct.pack('<I', 0))                  # DTB
+        sha.update(struct.pack('<I', 0))
     header = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(kernel), BASE + KERNEL_OFFSET,
                          len(RAMDISK), BASE + RAMDISK_OFFSET, 0, 0, BASE + TAGS_OFFSET,
                          PAGE, header_version, 0, b'', b'', sha.digest(), b'')
@@ -83,7 +79,6 @@ def boot_image(kernel, header_version):
     def page(data):
         return data + b'\0' * (-len(data) % PAGE)
     return page(header) + page(kernel) + page(RAMDISK)
-
 
 def strip_android_serial(dtb):
     """Drop any serial from a captured DTB so only ABL supplies it at boot."""
@@ -101,14 +96,11 @@ def strip_android_serial(dtb):
             raise SystemExit('mkboot.py: could not sanitize the DTB bootargs (requires fdtget and fdtput)') from None
         return path.read_bytes()
 
-
 def pack(shim, image, dtb, payload, uefi, *, nabu=False):
     """The boot image of a UEFI (its shim, image and device tree, as bytes) and a payload (b'' for none), checked
     against the board's [uefi]."""
     if len(image) != uefi['fd_size']:
         raise SystemExit(f'mkboot.py: the UEFI image is {len(image):#x} bytes, [uefi] fd_size says {uefi["fd_size"]:#x}')
-    # The shim is an arm64 Linux image whose header says where the UEFI goes and how big it is (text_offset,
-    # image_size): built for another memory map, it would copy this one where the phone's UEFI does not run.
     if len(shim) < 64 or shim[56:60] != b'ARMd':
         raise SystemExit('mkboot.py: the shim is not an arm64 image (no ARMd at 56)')
     if nabu and len(shim) % 16:
@@ -128,7 +120,6 @@ def pack(shim, image, dtb, payload, uefi, *, nabu=False):
     blob = shim + image + payload
     blob += b'\0' * (-len(blob) % 16)
     return boot_image(gzip.compress(blob, 6, mtime=0) + dtb, uefi.get('header_version', 1))
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -153,7 +144,6 @@ def main():
     print(f'{options.output}: {options.output.stat().st_size} bytes for {name}'
           + (f', payload {len(payload)} bytes' if payload else ''))
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

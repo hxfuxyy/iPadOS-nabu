@@ -1,5 +1,4 @@
-// ballot_id: the bitcode of tools/kernels/ballot_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/ballot_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -176,4 +175,4 @@ constexpr uint8_t ballot_id_bc[] = {
 
 constexpr size_t ballot_id_bc_size = sizeof ballot_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

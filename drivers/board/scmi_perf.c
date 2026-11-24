@@ -1,6 +1,5 @@
 /*
- * SM8845 CPU performance over SCMI.
- * Transport adapted from hakios-sm8845 (805567b), macan power driver.
+ * CPU performance over SCMI.
  * The firmware owns the clocks and its own (LMh) limits; it clamps every level asked for to them.
  *
  *   scmi_perf=1   the levels and limits are logged, nothing changed

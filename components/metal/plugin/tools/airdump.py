@@ -10,7 +10,6 @@ for line in open(sys.argv[1], errors='replace'):
     m = re.search(r'airdump: ([0-9a-f]{16}) (\d+) (\d+) ([0-9a-f]+)', line)
     if m:
         fnv, length, off, hexed = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
-        # (a line another process's output broke into is not its whole piece: the next copy of it may be)
         if len(hexed) != 2 * min(400, length - off):
             continue
         parts.setdefault((fnv, length), {})[off] = bytes.fromhex(hexed)

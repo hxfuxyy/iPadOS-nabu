@@ -14,10 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY = ('userland/',)
 LINK = re.compile(r'\[[^\]]*\]\(([^)\s]+)\)')
-# a path in backticks: starts at one of the repository's top-level directories and names a file or a directory
-TOP = ('arch', 'devices', 'kernel', 'loader', 'darwin', 'workbench', 'tools', 'Documentation', 'components', 'docs')
+TOP = ('arch', 'devices', 'kernel', 'loader', 'darwin', 'workbench', 'tools', 'Documentation', 'components', 'docs', 'scripts')
 PATH = re.compile(r'`((?:' + '|'.join(TOP) + r')/[A-Za-z0-9_./-]+)`')
-
 
 def main():
     files = subprocess.run(['git', 'ls-files', '*.md'], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
@@ -29,7 +27,6 @@ def main():
         text = path.read_text()
         past = False
         for number, line in enumerate(text.split('\n'), 1):
-            # between these two marks a document names paths that are gone on purpose (Documentation/migrating.md)
             if '<!-- paths of the old layout -->' in line:
                 past = True
             elif '<!-- end -->' in line:
@@ -40,13 +37,8 @@ def main():
                 if not (path.parent / target.split('#')[0]).exists():
                     problems.append(f'{name}:{number}: link to {target}, which is not there')
             for target in ([] if past else PATH.findall(line)):
-                # placeholders (NAME, SOC, …) and globs are not paths
                 if re.search(r'NAME|SOC|[*…]|\.\.\.', target):
                     continue
-                # (from the repository's top, or from the document's own directory: components/metal/plugin/README.md names components/metal/plugin/'s
-                # files as components/metal/plugin/ itself does, tools/ and tests/ of its own)
-                # (or from the top of the component the document is in: components/metal/docs/air.md names tools/air/ as
-                # components/metal's scripts are run, from components/metal)
                 parts = Path(name).parts
                 component = ROOT / parts[0] / parts[1] if len(parts) > 2 and parts[0] == 'components' else None
                 if not (ROOT / target.rstrip('/.')).exists() and not (path.parent / target.rstrip('/.')).exists() and \
@@ -57,7 +49,6 @@ def main():
     if not problems:
         print(f'check-links: {len([f for f in files if not f.startswith(LEGACY)])} documents, ok')
     return 1 if problems else 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

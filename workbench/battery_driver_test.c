@@ -501,7 +501,6 @@ the_dsp_knows_better(void)
 	CHECK(reported == 0, "nothing more from the firmware: %u", reported);
 }
 
-
 int
 main(int argc, char **argv)
 {

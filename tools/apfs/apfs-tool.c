@@ -1528,7 +1528,6 @@ cmd_writable(const char *path)
 	return error == 0 ? 0 : 1;
 }
 
-
 /* ---- the store of fixed-length slot files (bsd/miscfs/apfs/apfs_store.c) ---- */
 
 #define STORE_SCRATCH (1u << 20)

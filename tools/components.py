@@ -11,12 +11,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boardfile  # noqa: E402  (the board files' syntax, which this file is in)
+import boardfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'components/upstream.dts'
 KEYS = ('id', 'what', 'source', 'pins', 'pinned_in', 'used_for', 'licence')
-
 
 def load():
     """The components, in the order the file has them: one node each, its name the component's id."""
@@ -29,7 +28,6 @@ def load():
             component['pins'] = [component['pins']]
         components.append(component)
     return components
-
 
 def check(components):
     problems, seen = [], set()
@@ -51,7 +49,6 @@ def check(components):
                 problems.append(f'{name}: {component["pinned_in"]} does not pin "{pin}" (it changed there, or here)')
     return problems
 
-
 def main():
     components = load()
     if sys.argv[1:] == ['check']:
@@ -64,7 +61,6 @@ def main():
     for component in components:
         print(f'{component["id"]:22} {component["pins"][0][:14]:14}  {component["used_for"]:42} {component["pinned_in"]}')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

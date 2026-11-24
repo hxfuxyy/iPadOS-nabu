@@ -42,7 +42,7 @@ import java.util.zip.ZipInputStream;
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final String TEMP = "/data/local/tmp/hakios.img";
-    private static final long MARGIN = 5L * 1024 * 1024 * 1024;     // what Android keeps for itself
+    private static final long MARGIN = 5L * 1024 * 1024 * 1024;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Object processLock = new Object();
     private volatile boolean cancelled;
@@ -67,7 +67,6 @@ public final class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         body.setPadding(pad, pad, pad, pad);
-        // Target 35 draws edge-to-edge: keep every control outside system bars.
         body.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = insets.getInsets(
                     android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
@@ -195,7 +194,6 @@ public final class MainActivity extends Activity {
         install.setEnabled(trusted && !busy && selected != null);
         cancel.setEnabled(busy && trusted && allowCancel && !cancelled);
         reboot.setEnabled(trusted && !busy && installed);
-        // Also permits removing an old or partial DSU after an app restart.
         remove.setEnabled(trusted && !busy);
     }
     private void setBusy(boolean value, boolean keepScreen) {
@@ -320,7 +318,6 @@ public final class MainActivity extends Activity {
                         if (info.entry != null) throw new IOException(getString(R.string.bad_zip));
                         info.entry = path;
                         info.gzip = gzip(ext);
-                        // Do not let the decoder close the surrounding ZIP stream.
                         InputStream payload = new FilterInputStream(zip) {
                             @Override public void close() { }
                         };
@@ -349,7 +346,6 @@ public final class MainActivity extends Activity {
             }
             if (metadata.has("size")) {
                 Object value = metadata.get("size");
-                // Reject rounding, decimal values, strings, null, and overflow.
                 if (!(value instanceof Long) && !(value instanceof Integer))
                     throw new IOException(getString(R.string.bad_metadata));
                 declared = ((Number) value).longValue();
@@ -419,15 +415,12 @@ public final class MainActivity extends Activity {
             boolean touchedDsu = false;
             boolean tempAttempted = false;
             try {
-                // the old image first: its space counts as free for the new one
                 step(0);
                 String status = command("gsi_tool status", 15000, true).require();
                 touchedDsu = true;
                 if (status.startsWith("installed")) command("gsi_tool wipe", 120000, true).require();
                 checkSpace(info.size + dataBytes);
                 step(1);
-                // Android's gsid may refuse a size the free space allows (error 2: its own reserve; 3: free space too
-                // scattered): the next smaller size is tried, 2 GiB less each time, down to 2 GiB
                 long tryBytes = dataBytes;
                 String installCommand = null;
                 IOException lastRefusal = null;
@@ -456,7 +449,6 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> state.setText(R.string.fallback));
                     command("gsi_tool wipe", 120000, true).require();
                     checkSpace(2 * info.size + dataBytes);
-                    // Reserve with noclobber: do not overwrite or remove an existing file.
                     commandUncancelled("umask 077; set -C; : > " + TEMP, 15000).require();
                     tempAttempted = true;
                     pipe(info, "cat > " + TEMP);
@@ -527,7 +519,7 @@ public final class MainActivity extends Activity {
                 spaceInfo.setText(getString(R.string.space_info, free / (double) GIB, fe / (double) GIB,
                         image / (double) GIB, maxGb));
                 dataBar.setMax((int) Math.max(0, maxGb - 2));
-                dataGb.setText(String.valueOf(maxGb));           // the most, by default
+                dataGb.setText(String.valueOf(maxGb));
                 dataBar.setProgress((int) Math.max(0, maxGb - 2));
             });
         });
@@ -553,7 +545,6 @@ public final class MainActivity extends Activity {
         Thread drainErrors = new Thread(errors, "su-errors");
         drain.start();
         drainErrors.start();
-        // Bound even a stalled gsi_tool or a blocked stdin write.
         Thread watchdog = new Thread(() -> {
             try {
                 if (!process.waitFor(2, TimeUnit.HOURS)) process.destroyForcibly();
@@ -629,7 +620,6 @@ public final class MainActivity extends Activity {
             if (cancellable) checkCancelled();
             Process process = Runtime.getRuntime().exec(root
                     ? new String[]{"su", "-c", shell} : new String[]{"sh", "-c", shell});
-            // Runtime.exec has separate stderr; drain both without blocking stdin.
             if (cancellable) activeProcess = process;
             return process;
         }
@@ -700,7 +690,6 @@ public final class MainActivity extends Activity {
             if (activeProcess != null) activeProcess.destroyForcibly();
             input = activeInput;
         }
-        // Closing a provider stream may itself block, so keep it off the UI thread.
         if (input != null) new Thread(() -> {
             try { input.close(); } catch (IOException ignored) { }
         }, "cancel-input").start();
@@ -715,7 +704,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onDestroy() {
         requestCancel();
-        worker.shutdown(); // Let the installation worker finish its wipe/cleanup.
+        worker.shutdown();
         super.onDestroy();
     }
 }

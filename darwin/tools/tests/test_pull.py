@@ -13,15 +13,12 @@ spec = importlib.util.spec_from_file_location("unpack", ROOT / "darwin/tools/pul
 unpack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(unpack)
 
-
 def record(name, data=b""):
     name = os.fsencode(name)
     return struct.pack("<IQ", len(name), len(data)) + name + data
 
-
 def stream(*items):
     return b"HKPULL1\n" + b"".join(items) + bytes(12)
-
 
 class PullTest(unittest.TestCase):
     @classmethod
@@ -56,7 +53,7 @@ class PullTest(unittest.TestCase):
             self.assertEqual((out / "nested/a file").read_bytes(), data)
             self.assertEqual((out / "empty").read_bytes(), b"")
             self.assertFalse((out / "link").exists())
-            self.assertEqual(unpack.unpack(packed, out), 2)  # safe replacement
+            self.assertEqual(unpack.unpack(packed, out), 2)
 
     def test_bad_framing(self):
         good = stream(record("a", b"hello"))
@@ -94,7 +91,7 @@ class PullTest(unittest.TestCase):
             with oversized.open("wb") as f:
                 f.truncate(unpack.MAX)
             result = subprocess.run([self.packer, "--archive", oversized], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            self.assertNotEqual(result.returncode, 0)  # headers count toward the limit
+            self.assertNotEqual(result.returncode, 0)
             result = subprocess.run([self.packer, "--archive", root / "missing"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             self.assertNotEqual(result.returncode, 0)
 
@@ -132,7 +129,6 @@ elif args and args[0] == 'get_staged': shutil.copyfile(os.environ['FB_ARCHIVE'],
             userland = root / "darwin/userland"
             tools.mkdir(parents=True)
             userland.mkdir()
-            # Isolate the build-environment dependency; exercise the original script bytes.
             metal = tools / "metal-cache-pull.sh"
             metal.write_bytes((ROOT / "darwin/tools/metal-cache-pull.sh").read_bytes())
             metal.chmod(0o755)
@@ -159,7 +155,6 @@ elif args[0] == 'get_staged': shutil.copyfile(root / ((root / 'request').read_te
             subprocess.run([metal, "--usb"], env=env, check=True)
             out = root / "obj/metal-cache-seed"
             self.assertEqual({p.name for p in out.iterdir()}, {"old.stage", "db.stage", "tmp.stage"})
-
 
 if __name__ == "__main__":
     unittest.main()

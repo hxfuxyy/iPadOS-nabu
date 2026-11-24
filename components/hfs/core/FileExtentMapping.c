@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,10 +23,9 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
-
 
 #include "hfs.h"
 #include "hfs_format.h"
@@ -36,7 +35,7 @@
 #include "BTreesInternal.h"
 
 #include <sys/malloc.h>
- 
+
 /*
 ============================================================
 Public (Exported) Routines:
@@ -49,28 +48,27 @@ Public (Exported) Routines:
 					key).  Used by the BTree manager when searching for,
 					adding, or deleting keys in the extents file of an HFS
 					volume.
-					
+
 	CompareExtentKeysPlus
 					Compare two extents file keys (a search key and a trial
 					key).  Used by the BTree manager when searching for,
 					adding, or deleting keys in the extents file of an HFS+
 					volume.
-					
+
 	MapFileBlockC	Convert (map) an offset within a given file into a
 					physical disk address.
-					
+
 	TruncateFileC	Truncates the disk space allocated to a file.  The file
 					space is truncated to a specified new physical EOF, rounded
 					up to the next allocation block boundry.  There is an option
 					to truncate to the end of the extent containing the new EOF.
-	
+
 	FlushExtentFile
 					Flush the extents file for a given volume.
 
 	SearchExtentFile
 					Search the FCB and extents file for an extent record that
 					contains a given file position (in bytes).
-
 
 ============================================================
 Internal Routines:
@@ -101,7 +99,7 @@ enum
 {
 	kDataForkType			= 0,
 	kResourceForkType		= 0xFF,
-	
+
 	kPreviousRecord			= -1
 };
 
@@ -126,7 +124,6 @@ static OSErr CreateExtentRecord(
 	HFSPlusExtentKey		*key,
 	HFSPlusExtentRecord		extents,
 	u_int32_t				*hint);
-
 
 static OSErr GetFCBExtentRecord(
 	const FCB				*fcb,
@@ -175,28 +172,6 @@ static Boolean ExtentsAreIntegral(
 	u_int32_t	*blocksChecked,
 	Boolean		*checkedLastExtent);
 
-//_________________________________________________________________________________
-//
-//	Routine:	FindExtentRecord
-//
-//	Purpose:	Search the extents BTree for an extent record matching the given
-//				FileID, fork, and starting file allocation block number.
-//
-//	Inputs:
-//		vcb				Volume to search
-//		forkType		0 = data fork, -1 = resource fork
-//		fileID			File's FileID (CatalogNodeID)
-//		startBlock		Starting file allocation block number
-//		allowPrevious	If the desired record isn't found and this flag is set,
-//						then see if the previous record belongs to the same fork.
-//						If so, then return it.
-//
-//	Outputs:
-//		foundKey	The key data for the record actually found
-//		foundData	The extent record actually found (NOTE: on an HFS volume, the
-//					fourth entry will be zeroes.
-//		foundHint	The BTree hint to find the node again
-//_________________________________________________________________________________
 static OSErr FindExtentRecord(
 	const ExtendedVCB	*vcb,
 	u_int8_t			forkType,
@@ -212,7 +187,7 @@ static OSErr FindExtentRecord(
 	FSBufferDescriptor	btRecord;
 	OSErr				err;
 	u_int16_t			btRecordSize = 0;
-	
+
 	err = noErr;
 	if (foundHint)
 		*foundHint = 0;
@@ -231,7 +206,7 @@ static OSErr FindExtentRecord(
 		extentKeyPtr->pad		 = 0;
 		extentKeyPtr->fileID	 = fileID;
 		extentKeyPtr->startBlock = startBlock;
-		
+
 		btRecord.bufferAddress = &extentData;
 		btRecord.itemSize = sizeof(HFSPlusExtentRecord);
 		btRecord.itemCount = 1;
@@ -241,23 +216,18 @@ static OSErr FindExtentRecord(
 		if (err == btNotFound && allowPrevious) {
 			err = BTIterateRecord(fcb, kBTreePrevRecord, btIterator, &btRecord, &btRecordSize);
 
-			//	A previous record may not exist, so just return btNotFound (like we would if
-			//	it was for the wrong file/fork).
-			if (err == (OSErr) fsBTStartOfIterationErr)		//¥¥ fsBTStartOfIterationErr is type unsigned long
+			if (err == (OSErr) fsBTStartOfIterationErr)
 				err = btNotFound;
 
 			if (err == noErr) {
-				//	Found a previous record.  Does it belong to the same fork of the same file?
 				if (extentKeyPtr->fileID != fileID || extentKeyPtr->forkType != forkType)
 					err = btNotFound;
 			}
 		}
 
 		if (err == noErr) {
-			// Copy the found key back for the caller
 			if (foundKey)
 				BlockMoveData(extentKeyPtr, foundKey, sizeof(HFSPlusExtentKey));
-			// Copy the found data back for the caller
 			BlockMoveData(&extentData, foundData, sizeof(HFSPlusExtentRecord));
 		}
 	}
@@ -268,8 +238,6 @@ static OSErr FindExtentRecord(
 	hfs_free_type(btIterator, struct BTreeIterator);
 	return err;
 }
-
-
 
 static OSErr CreateExtentRecord(
 	ExtendedVCB	*vcb,
@@ -282,7 +250,7 @@ static OSErr CreateExtentRecord(
 	u_int16_t  btRecordSize = 0;
 	int  lockflags;
 	OSErr  err;
-	
+
 	err = noErr;
 	*hint = 0;
 
@@ -314,13 +282,12 @@ static OSErr CreateExtentRecord(
 		*hint = btIterator->hint.nodeNum;
 
 	(void) BTFlushPath(GetFileControlBlock(vcb->extentsRefNum));
-	
+
 	hfs_systemfile_unlock(vcb, lockflags);
 
 	hfs_free_type(btIterator, struct BTreeIterator);
 	return err;
 }
-
 
 static OSErr DeleteExtentRecord(
 	const ExtendedVCB	*vcb,
@@ -330,13 +297,13 @@ static OSErr DeleteExtentRecord(
 {
 	struct BTreeIterator *btIterator = NULL;
 	OSErr				err;
-	
+
 	err = noErr;
 
 	btIterator = hfs_malloc_type(struct BTreeIterator);
 
 	/* HFS+ / HFSX */
-	if (vcb->vcbSigWord != kHFSSigWord) {		//	HFS Plus volume
+	if (vcb->vcbSigWord != kHFSSigWord) {
 		HFSPlusExtentKey *	keyPtr;
 
 		keyPtr = (HFSPlusExtentKey*) &btIterator->key;
@@ -349,42 +316,31 @@ static OSErr DeleteExtentRecord(
 
 	err = BTDeleteRecord(GetFileControlBlock(vcb->extentsRefNum), btIterator);
 	(void) BTFlushPath(GetFileControlBlock(vcb->extentsRefNum));
-	
 
 	hfs_free_type(btIterator, struct BTreeIterator);
 	return err;
 }
 
-
-
-//_________________________________________________________________________________
-//
-// Routine:		MapFileBlock
-//
-// Function: 	Maps a file position into a physical disk address.
-//
-//_________________________________________________________________________________
-
 OSErr MapFileBlockC (
-	ExtendedVCB		*vcb,				// volume that file resides on
-	FCB				*fcb,				// FCB of file
-	size_t			numberOfBytes,		// number of contiguous bytes desired
-	off_t			offset,				// starting offset within file (in bytes)
-	daddr64_t		*startSector,		// first sector (NOT an allocation block)
-	size_t			*availableBytes)	// number of contiguous bytes (up to numberOfBytes)
+	ExtendedVCB		*vcb,
+	FCB				*fcb,
+	size_t			numberOfBytes,
+	off_t			offset,
+	daddr64_t		*startSector,
+	size_t			*availableBytes)
 {
 	OSErr				err;
-	u_int32_t			allocBlockSize;			//	Size of the volume's allocation block
+	u_int32_t			allocBlockSize;
 	u_int32_t			sectorSize;
 	HFSPlusExtentKey	foundKey;
 	HFSPlusExtentRecord	foundData;
 	u_int32_t			foundIndex;
 	u_int32_t			hint;
-	u_int32_t			firstFABN = 0;			// file allocation block of first block in found extent
-	u_int32_t			nextFABN;				// file allocation block of block after end of found extent
-	off_t				dataEnd;				// (offset) end of range that is contiguous
-	u_int32_t			sectorsPerBlock;		// Number of sectors per allocation block
-	u_int32_t			startBlock = 0;			// volume allocation block corresponding to firstFABN
+	u_int32_t			firstFABN = 0;
+	u_int32_t			nextFABN;
+	off_t				dataEnd;
+	u_int32_t			sectorsPerBlock;
+	u_int32_t			startBlock = 0;
 	daddr64_t			temp;
 	off_t				tmpOff;
 
@@ -396,28 +352,18 @@ OSErr MapFileBlockC (
 		startBlock = foundData[foundIndex].startBlock;
 		firstFABN = nextFABN - foundData[foundIndex].blockCount;
 	}
-	
+
 	if (err != noErr)
 	{
 		return err;
 	}
 
-	//
-	//	Determine the end of the available space.  It will either be the end of the extent,
-	//	or the file's PEOF, whichever is smaller.
-	//
-	dataEnd = (off_t)((off_t)(nextFABN) * (off_t)(allocBlockSize));   // Assume valid data through end of this extent
-	if (((off_t)fcb->ff_blocks * (off_t)allocBlockSize) < dataEnd)    // Is PEOF shorter?
-		dataEnd = (off_t)fcb->ff_blocks * (off_t)allocBlockSize;  // Yes, so only map up to PEOF
-	
-	//	Compute the number of sectors in an allocation block
-	sectorsPerBlock = allocBlockSize / sectorSize;	// sectors per allocation block
-	
-	//
-	//	Compute the absolute sector number that contains the offset of the given file
-	//	offset in sectors from start of the extent +
-	//      offset in sectors from start of allocation block space
-	//
+	dataEnd = (off_t)((off_t)(nextFABN) * (off_t)(allocBlockSize));
+	if (((off_t)fcb->ff_blocks * (off_t)allocBlockSize) < dataEnd)
+		dataEnd = (off_t)fcb->ff_blocks * (off_t)allocBlockSize;
+
+	sectorsPerBlock = allocBlockSize / sectorSize;
+
 	temp = (daddr64_t)((offset - (off_t)((off_t)(firstFABN) * (off_t)(allocBlockSize)))/sectorSize);
 	temp += (daddr64_t)startBlock * (daddr64_t)sectorsPerBlock;
 
@@ -426,14 +372,9 @@ OSErr MapFileBlockC (
 		temp += vcb->hfsPlusIOPosOffset / sectorSize;
 	else
 		temp += vcb->vcbAlBlSt;
-	
-	//	Return the desired sector for file position "offset"
+
 	*startSector = temp;
-	
-	//
-	//	Determine the number of contiguous bytes until the end of the extent
-	//	(or the amount they asked for, whichever comes first).
-	//
+
 	if (availableBytes)
 	{
 		tmpOff = dataEnd - offset;
@@ -447,7 +388,7 @@ OSErr MapFileBlockC (
 		}
 
 		if (tmpOff > (off_t)(numberOfBytes)) {
-			*availableBytes = numberOfBytes;  // more there than they asked for, so pin the output
+			*availableBytes = numberOfBytes;
 		}
 		else {
 			*availableBytes = tmpOff;
@@ -456,13 +397,6 @@ OSErr MapFileBlockC (
 
 	return noErr;
 }
-
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	ReleaseExtents
-//
-//	Function: 	Release the extents of a single extent data record.
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
 
 static OSErr ReleaseExtents(
 	ExtendedVCB 			*vcb,
@@ -473,10 +407,10 @@ static OSErr ReleaseExtents(
 	u_int32_t	extentIndex;
 	u_int32_t	numberOfExtents;
 	OSErr	err = noErr;
-	
+
 	*numReleasedAllocationBlocks = 0;
 	*releasedLastExtent = false;
-	
+
 	if (vcb->vcbSigWord == kHFSPlusSigWord)
 		numberOfExtents = kHFSPlusExtentDensity;
 	else
@@ -485,9 +419,7 @@ static OSErr ReleaseExtents(
 	for( extentIndex = 0; extentIndex < numberOfExtents; extentIndex++)
 	{
 		u_int32_t	numAllocationBlocks;
-		
-		// Loop over the extent record and release the blocks associated with each extent.
-		
+
 		numAllocationBlocks = extentRecord[extentIndex].blockCount;
 		if ( numAllocationBlocks == 0 )
 		{
@@ -498,28 +430,12 @@ static OSErr ReleaseExtents(
 		err = BlockDeallocate( vcb, extentRecord[extentIndex].startBlock, numAllocationBlocks , 0);
 		if ( err != noErr )
 			break;
-					
-		*numReleasedAllocationBlocks += numAllocationBlocks;		//	bump FABN to beg of next extent
+
+		*numReleasedAllocationBlocks += numAllocationBlocks;
 	}
 
 	return( err );
 }
-
-
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	TruncateExtents
-//
-//	Purpose:	Delete extent records whose starting file allocation block number
-//				is greater than or equal to a given starting block number.  The
-//				allocation blocks represented by the extents are deallocated.
-//
-//	Inputs:
-//		vcb			Volume to operate on
-//		fileID		Which file to operate on
-//		startBlock	Starting file allocation block number for first extent
-//					record to delete.
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
 
 static OSErr TruncateExtents(
 	ExtendedVCB		*vcb,
@@ -552,10 +468,10 @@ static OSErr TruncateExtents(
 				err = noErr;
 			break;
 		}
-		
+
 		err = ReleaseExtents( vcb, extents, &numberExtentsReleased, &releasedLastExtent );
 		if (err != noErr) break;
-		
+
 		err = DeleteExtentRecord(vcb, forkType, fileID, startBlock);
 		if (err != noErr) break;
 
@@ -563,17 +479,9 @@ static OSErr TruncateExtents(
 		startBlock += numberExtentsReleased;
 	}
 	hfs_systemfile_unlock(vcb, lockflags);
-	
+
 	return err;
 }
-
-
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	DeallocateFork
-//
-//	Function: 	De-allocates all disk space allocated to a specified fork.
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
 
 static OSErr DeallocateFork(
 	ExtendedVCB 		*vcb,
@@ -585,28 +493,20 @@ static OSErr DeallocateFork(
 	OSErr				err;
 	u_int32_t			numReleasedAllocationBlocks;
 	Boolean				releasedLastExtent;
-	
-	//	Release the catalog extents
+
 	err = ReleaseExtents( vcb, catalogExtents, &numReleasedAllocationBlocks, &releasedLastExtent );
-	// Release the extra extents, if present
 	if (err == noErr && !releasedLastExtent)
 		err = TruncateExtents(vcb, forkType, fileID, numReleasedAllocationBlocks, recordDeleted);
 
 	return( err );
 }
 
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	FlushExtentFile
-//
-//	Function: 	Flushes the extent file for a specified volume
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-
 OSErr FlushExtentFile( ExtendedVCB *vcb )
 {
 	FCB *	fcb;
 	OSErr	err;
 	int  lockflags;
-	
+
 	fcb = GetFileControlBlock(vcb->extentsRefNum);
 
 	lockflags = hfs_systemfile_lock(vcb, SFL_EXTENTS, HFS_EXCLUSIVE_LOCK);
@@ -615,77 +515,49 @@ OSErr FlushExtentFile( ExtendedVCB *vcb )
 
 	if ( err == noErr )
 	{
-		// If the FCB for the extent "file" is dirty, mark the VCB as dirty.
-		
+
         if (FTOC(fcb)->c_flag & C_MODIFIED)
 		{
 			MarkVCBDirty( vcb );
-		//	err = FlushVolumeControlBlock( vcb );
 		}
 	}
-	
+
 	return( err );
 }
 
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	CompareExtentKeysPlus
-//
-//	Function: 	Compares two extent file keys (a search key and a trial key) for
-//				an HFS volume.
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-
 int32_t CompareExtentKeysPlus( const HFSPlusExtentKey *searchKey, const HFSPlusExtentKey *trialKey )
 {
-	int32_t	result;		//	± 1
-	
+	int32_t	result;
+
 	#if DEBUG
 		if (searchKey->keyLength != kHFSPlusExtentKeyMaximumLength)
 			DebugStr("HFS: search Key is wrong length");
 		if (trialKey->keyLength != kHFSPlusExtentKeyMaximumLength)
 			DebugStr("HFS: trial Key is wrong length");
 	#endif
-	
-	result = -1;		//	assume searchKey < trialKey
-	
+
+	result = -1;
+
 	if (searchKey->fileID == trialKey->fileID) {
-		//
-		//	FileNum's are equal; compare fork types
-		//
 		if (searchKey->forkType == trialKey->forkType) {
-			//
-			//	Fork types are equal; compare allocation block number
-			//
 			if (searchKey->startBlock == trialKey->startBlock) {
-				//
-				//	Everything is equal
-				//
 				result = 0;
 			}
 			else {
-				//
-				//	Allocation block numbers differ; determine sign
-				//
 				if (searchKey->startBlock > trialKey->startBlock)
 					result = 1;
 			}
 		}
 		else {
-			//
-			//	Fork types differ; determine sign
-			//
 			if (searchKey->forkType > trialKey->forkType)
 				result = 1;
 		}
 	}
 	else {
-		//
-		//	FileNums differ; determine sign
-		//
 		if (searchKey->fileID > trialKey->fileID)
 			result = 1;
 	}
-	
+
 	return( result );
 }
 
@@ -699,30 +571,14 @@ should_pin_blocks(hfsmount_t *hfsmp, FCB *fcb)
 
 	int pin_blocks;
 
-	//
-	// File system metadata should get pinned
-	//
 	if (vnode_issystem(fcb->ff_cp->c_vp)) {
 		return 1;
 	}
 
-	//
-	// If a file is AutoCandidate, we should not pin its blocks because
-	// it was an automatically added file and this function is intended
-	// to pin new blocks being added to user-generated content.
-	//
 	if (fcb->ff_cp->c_attr.ca_recflags & kHFSAutoCandidateMask) {
 		return 0;
 	}
 
-	//
-	// If a file is marked FastDevPinned it is an existing pinned file 
-	// or a new file that should be pinned.
-	//
-	// If a file is marked FastDevCandidate it is a new file that is
-	// being written to for the first time so we don't want to pin it
-	// just yet as it may not meet the criteria (i.e. too large).
-	//
 	if ((fcb->ff_cp->c_attr.ca_recflags & (kHFSFastDevPinnedMask)) != 0) {
 		pin_blocks = 1;
 	} else {
@@ -731,26 +587,20 @@ should_pin_blocks(hfsmount_t *hfsmp, FCB *fcb)
 
 	return pin_blocks;
 }
-	
-
 
 static void
-pin_blocks_if_needed(ExtendedVCB *vcb, FCB *fcb, u_int32_t startBlock, u_int32_t blockCount)	
+pin_blocks_if_needed(ExtendedVCB *vcb, FCB *fcb, u_int32_t startBlock, u_int32_t blockCount)
 {
 	if (!should_pin_blocks(vcb, fcb)) {
 		return;
 	}
-	
-	// ask CoreStorage to pin the new blocks being added to this file
+
 	if (hfs_pin_block_range((struct hfsmount *)vcb, HFS_PIN_IT, startBlock, blockCount) == 0) {
 		struct vnode *vp = fcb->ff_cp->c_vp;
-		
-		// and make sure to keep our accounting in order
+
 		hfs_hotfile_adjust_blocks(vp, -blockCount);
 	}
 }
-
-
 
 /*
  * Add a file extent to a file.
@@ -790,10 +640,10 @@ AddFileExtent(ExtendedVCB *vcb, FCB *fcb, u_int32_t startBlock, u_int32_t blockC
 		foundKey.pad = 0;
 		foundKey.fileID = FTOC(fcb)->c_fileid;
 		foundKey.startBlock = nextBlock;
-		
+
 		foundData[0].startBlock = startBlock;
 		foundData[0].blockCount = blockCount;
-		
+
 		/* zero out remaining extents. */
 		for (i = 1; i < kHFSPlusExtentDensity; ++i) {
 			foundData[i].startBlock = 0;
@@ -808,9 +658,9 @@ AddFileExtent(ExtendedVCB *vcb, FCB *fcb, u_int32_t startBlock, u_int32_t blockC
 		} else if (error == 0) {
 			pin_blocks_if_needed(vcb, fcb, startBlock, blockCount);
 		}
-		
+
 	} else {
-		/* 
+		/*
 		 * Add a new extent into existing record.
 		 */
 		foundData[foundIndex].startBlock = startBlock;
@@ -825,22 +675,13 @@ AddFileExtent(ExtendedVCB *vcb, FCB *fcb, u_int32_t startBlock, u_int32_t blockC
 	return (error);
 }
 
-
-//_________________________________________________________________________________
-//
-// Routine:		Extendfile
-//
-// Function: 	Extends the disk space allocated to a file.
-//
-//_________________________________________________________________________________
-
 OSErr ExtendFileC (
-	ExtendedVCB		*vcb,				// volume that file resides on
-	FCB				*fcb,				// FCB of file to truncate
-	int64_t			bytesToAdd,			// number of bytes to allocate
-	u_int32_t		blockHint,			// desired starting allocation block
-	u_int32_t		flags,				// EFContig and/or EFAll
-	int64_t			*actualBytesAdded)	// number of bytes actually allocated
+	ExtendedVCB		*vcb,
+	FCB				*fcb,
+	int64_t			bytesToAdd,
+	u_int32_t		blockHint,
+	u_int32_t		flags,
+	int64_t			*actualBytesAdded)
 {
 	OSErr				err;
 	u_int32_t			volumeBlockSize;
@@ -867,7 +708,7 @@ OSErr ExtendFileC (
 	u_int32_t			prevblocks;
 	uint32_t			fastdev = 0;
 
-	struct hfsmount *hfsmp = (struct hfsmount*)vcb;	
+	struct hfsmount *hfsmp = (struct hfsmount*)vcb;
 	allowFlushTxns = 0;
 	needsFlush = false;
 	*actualBytesAdded = 0;
@@ -880,10 +721,6 @@ OSErr ExtendFileC (
 		numExtentsPerRecord = kHFSPlusExtentDensity;
 	}
 
-	//
-	//	Determine how many blocks need to be allocated.
-	//	Round up the number of desired bytes to add.
-	//
 	blocksToAdd = howmany(bytesToAdd, volumeBlockSize);
 	bytesToAdd = (int64_t)((int64_t)blocksToAdd * (int64_t)volumeBlockSize);
 
@@ -911,7 +748,7 @@ OSErr ExtendFileC (
 		*actualBytesAdded = bytesToAdd;
 		return (0);
 	}
-	/* 
+	/*
 	 * Give back any unallocated blocks before doing real allocations.
 	 */
 	if (fcb->ff_unallocblocks > 0) {
@@ -929,11 +766,6 @@ OSErr ExtendFileC (
 		hfs_unlock_mount(hfsmp);
 	}
 
-	//
-	//	If the file's clump size is larger than the allocation block size,
-	//	then set the maximum number of bytes to the requested number of bytes
-	//	rounded up to a multiple of the clump size.
-	//
 	if ((vcb->vcbClpSiz > (int32_t)volumeBlockSize)
 	&&  (bytesToAdd < (int64_t)HFS_MAX_DEFERED_ALLOC)
 	&&  (flags & kEFNoClumpMask) == 0) {
@@ -943,36 +775,24 @@ OSErr ExtendFileC (
 		maximumBytes = bytesToAdd;
 	}
 
-
-	//
-	//	If allocation is all-or-nothing, make sure there are
-	//	enough free blocks on the volume (quick test).
-	//
 	if (allOrNothing &&
 	    (blocksToAdd > hfs_freeblks(VCBTOHFS(vcb), flags & kEFReserveMask))) {
 		err = dskFulErr;
 		goto ErrorExit;
 	}
-	
-	//
-	//	See if there are already enough blocks allocated to the file.
-	//
-	peof = ((int64_t)fcb->ff_blocks * (int64_t)volumeBlockSize) + bytesToAdd;  // potential new PEOF
+
+	peof = ((int64_t)fcb->ff_blocks * (int64_t)volumeBlockSize) + bytesToAdd;
 	err = SearchExtentFile(vcb, fcb, peof-1, &foundKey, foundData, &foundIndex, &hint, &nextBlock);
 	if (err == noErr) {
-		//	Enough blocks are already allocated.  Just update the FCB to reflect the new length.
 		fcb->ff_blocks = peof / volumeBlockSize;
 		FTOC(fcb)->c_blocks += (bytesToAdd / volumeBlockSize);
 		FTOC(fcb)->c_flag |= C_MODIFIED;
 		goto Exit;
 	}
-	if (err != fxRangeErr)		// Any real error?
-		goto ErrorExit;				// Yes, so exit immediately
+	if (err != fxRangeErr)
+		goto ErrorExit;
 
-	//
-	//	Adjust the PEOF to the end of the last extent.
-	//
-	peof = (int64_t)((int64_t)nextBlock * (int64_t)volumeBlockSize);			// currently allocated PEOF
+	peof = (int64_t)((int64_t)nextBlock * (int64_t)volumeBlockSize);
 	bytesThisExtent = (int64_t)(nextBlock - fcb->ff_blocks) * (int64_t)volumeBlockSize;
 	if (bytesThisExtent != 0) {
 		fcb->ff_blocks = nextBlock;
@@ -980,15 +800,7 @@ OSErr ExtendFileC (
 		FTOC(fcb)->c_flag |= C_MODIFIED;
 		bytesToAdd -= bytesThisExtent;
 	}
-	
-	//
-	//	Allocate some more space.
-	//
-	//	First try a contiguous allocation (of the whole amount).
-	//	If that fails, get whatever we can.
-	//		If forceContig, then take whatever we got
-	//		else, keep getting bits and pieces (non-contig)
-	
+
 	/*
 	 * Note that for sparse devices (like sparse bundle dmgs), we
 	 * should only be aggressive with re-using once-allocated pieces
@@ -996,21 +808,21 @@ OSErr ExtendFileC (
 	 * on behalf of a system file, we need the maximum contiguous amount
 	 * possible.  For non-system files we favor locality and fragmentation over
 	 * contiguity as it can result in fewer blocks being needed from the underlying
-	 * filesystem that the sparse image resides upon. 
+	 * filesystem that the sparse image resides upon.
 	 */
 	err = noErr;
 	if (   (vcb->hfs_flags & HFS_HAS_SPARSE_DEVICE)
 			&& (fcb->ff_cp->c_fileid >= kHFSFirstUserCatalogNodeID)
 			&& (flags & kEFMetadataMask) == 0) {
 		/*
-		 * We want locality over contiguity so by default we set wantContig to 
+		 * We want locality over contiguity so by default we set wantContig to
 		 * false unless we hit one of the circumstances below.
-		 */ 
+		 */
 		wantContig = false;
 		if (hfs_isrbtree_active(VCBTOHFS(vcb))) {
-			/* 
+			/*
 			 * If the red-black tree is acive, we can always find a suitable contiguous
-			 * chunk.  So if the user specifically requests contiguous files,  we should 
+			 * chunk.  So if the user specifically requests contiguous files,  we should
 			 * honor that no matter what kind of device it is.
 			 */
 			if (forceContig) {
@@ -1018,19 +830,19 @@ OSErr ExtendFileC (
 			}
 		}
 		else {
-			/* 
+			/*
 			 * If the red-black tree is not active, then only set wantContig to true
 			 * if we have never done a contig scan on the device, which would populate
-			 * the free extent cache.  Note that the caller may explicitly unset the 
+			 * the free extent cache.  Note that the caller may explicitly unset the
 			 * DID_CONTIG_SCAN bit in order to force us to vend a contiguous extent here
 			 * if the caller wants to get a contiguous chunk.
 			 */
-			if ((vcb->hfs_flags & HFS_DID_CONTIG_SCAN) == 0) { 
-				vcb->hfs_flags |= HFS_DID_CONTIG_SCAN;	
+			if ((vcb->hfs_flags & HFS_DID_CONTIG_SCAN) == 0) {
+				vcb->hfs_flags |= HFS_DID_CONTIG_SCAN;
 				wantContig = true;
 			}
 		}
-	} 
+	}
 	else {
 		wantContig = true;
 	}
@@ -1047,7 +859,7 @@ OSErr ExtendFileC (
 
 		actualNumBlocks = 0;
 		actualStartBlock = 0;
-			
+
 		/* Find number of free blocks based on reserved block flag option */
 		availbytes = (int64_t)hfs_freeblks(VCBTOHFS(vcb), flags & kEFReserveMask) *
 		             (int64_t)volumeBlockSize;
@@ -1061,7 +873,7 @@ OSErr ExtendFileC (
 				uint32_t ba_flags = fastdev;
 
 				if (wantContig) {
-					ba_flags |= HFS_ALLOC_FORCECONTIG;	
+					ba_flags |= HFS_ALLOC_FORCECONTIG;
 				}
 				if (useMetaZone) {
 					ba_flags |= HFS_ALLOC_METAZONE;
@@ -1090,11 +902,10 @@ OSErr ExtendFileC (
 					continue;
 				}
 				else {
-					break;			// AllocContig failed because not enough contiguous space
+					break;
 				}
 			}
 			if (wantContig) {
-				//	Couldn't get one big chunk, so get whatever we can.
 				err = noErr;
 				wantContig = false;
 				continue;
@@ -1118,9 +929,7 @@ OSErr ExtendFileC (
 
 		}
 		if (err == noErr) {
-			//	Add the new extent to the existing extent record, or create a new one.
 			if ((actualStartBlock == startBlock) && (blockHint == 0)) {
-				//	We grew the file's last extent, so just adjust the number of blocks.
 				foundData[foundIndex].blockCount += actualNumBlocks;
 				err = UpdateExtentRecord(vcb, fcb, 0, &foundKey, foundData, hint);
 				if (err != noErr) break;
@@ -1128,17 +937,15 @@ OSErr ExtendFileC (
 			else {
 				u_int16_t	i;
 
-				//	Need to add a new extent.  See if there is room in the current record.
-				if (foundData[foundIndex].blockCount != 0)	//	Is current extent free to use?
-					++foundIndex;							// 	No, so use the next one.
+				if (foundData[foundIndex].blockCount != 0)
+					++foundIndex;
 				if (foundIndex == numExtentsPerRecord) {
-					//	This record is full.  Need to create a new one.
 					if (FTOC(fcb)->c_fileid == kHFSExtentsFileID) {
 						(void) BlockDeallocate(vcb, actualStartBlock, actualNumBlocks, 0);
-						err = dskFulErr;		// Oops.  Can't extend extents file past first record.
+						err = dskFulErr;
 						break;
 					}
-					
+
 					foundKey.keyLength = kHFSPlusExtentKeyMaximumLength;
 					if (FORK_IS_RSRC(fcb))
 						foundKey.forkType = kResourceForkType;
@@ -1147,11 +954,10 @@ OSErr ExtendFileC (
 					foundKey.pad = 0;
 					foundKey.fileID = FTOC(fcb)->c_fileid;
 					foundKey.startBlock = nextBlock;
-					
+
 					foundData[0].startBlock = actualStartBlock;
 					foundData[0].blockCount = actualNumBlocks;
-					
-					// zero out remaining extents...
+
 					for (i = 1; i < kHFSPlusExtentDensity; ++i)
 					{
 						foundData[i].startBlock = 0;
@@ -1159,21 +965,17 @@ OSErr ExtendFileC (
 					}
 
 					foundIndex = 0;
-					
+
 					err = CreateExtentRecord(vcb, &foundKey, foundData, &hint);
 					if (err == fxOvFlErr) {
-						//	We couldn't create an extent record because extents B-tree
-						//	couldn't grow.  Dellocate the extent just allocated and
-						//	return a disk full error.
 						(void) BlockDeallocate(vcb, actualStartBlock, actualNumBlocks, 0);
 						err = dskFulErr;
 					}
 					if (err != noErr) break;
 
-					needsFlush = true;		//	We need to update the B-tree header
+					needsFlush = true;
 				}
 				else {
-					//	Add a new extent into this record and update.
 					foundData[foundIndex].startBlock = actualStartBlock;
 					foundData[foundIndex].blockCount = actualNumBlocks;
 					err = UpdateExtentRecord(vcb, fcb, 0, &foundKey, foundData, hint);
@@ -1181,9 +983,6 @@ OSErr ExtendFileC (
 				}
 			}
 
-			// Figure out how many bytes were actually allocated.
-			// NOTE: BlockAllocate could have allocated more than we asked for.
-			// Don't set the PEOF beyond what our client asked for.
 			nextBlock += actualNumBlocks;
 			bytesThisExtent = (int64_t)((int64_t)actualNumBlocks * (int64_t)volumeBlockSize);
 			if (bytesThisExtent > bytesToAdd) {
@@ -1197,12 +996,10 @@ OSErr ExtendFileC (
 			FTOC(fcb)->c_blocks += (bytesThisExtent / volumeBlockSize);
 			FTOC(fcb)->c_flag |= C_MODIFIED;
 
-			//	If contiguous allocation was requested, then we've already got one contiguous
-			//	chunk.  If we didn't get all we wanted, then adjust the error to disk full.
 			if (forceContig) {
 				if (bytesToAdd != 0)
 					err = dskFulErr;
-				break;			//	We've already got everything that's contiguous
+				break;
 			}
 		}
 	} while (err == noErr && bytesToAdd);
@@ -1214,7 +1011,7 @@ Exit:
 		if (vcb->nextAllocation >= VCBTOHFS(vcb)->hfs_metazone_start &&
 		    vcb->nextAllocation <= VCBTOHFS(vcb)->hfs_metazone_end) {
 			hfs_lock_mount (hfsmp);
-			HFS_UPDATE_NEXT_ALLOCATION(vcb, VCBTOHFS(vcb)->hfs_metazone_end + 1);	
+			HFS_UPDATE_NEXT_ALLOCATION(vcb, VCBTOHFS(vcb)->hfs_metazone_end + 1);
 			MarkVCBDirty(vcb);
 			hfs_unlock_mount(hfsmp);
 		}
@@ -1226,7 +1023,7 @@ Exit:
 	}
 
 	if (fastdev) {
-		hfs_hotfile_adjust_blocks(fcb->ff_cp->c_vp, 
+		hfs_hotfile_adjust_blocks(fcb->ff_cp->c_vp,
 					  (int64_t)prevblocks - fcb->ff_blocks);
 	}
 
@@ -1236,75 +1033,54 @@ Exit:
 	return err;
 }
 
-
-
-//_________________________________________________________________________________
-//
-// Routine:		TruncateFileC
-//
-// Function: 	Truncates the disk space allocated to a file.  The file space is
-//				truncated to a specified new PEOF rounded up to the next allocation
-//				block boundry.  If the 'TFTrunExt' option is specified, the file is
-//				truncated to the end of the extent containing the new PEOF.
-//
-//_________________________________________________________________________________
-
 OSErr TruncateFileC (
-	ExtendedVCB		*vcb,				// volume that file resides on
-	FCB				*fcb,				// FCB of file to truncate
-	int64_t			peof,				// new physical size for file
-	int				deleted,			// if nonzero, the file's catalog record has already been deleted.
-	int				rsrc,				// does this represent a resource fork or not?
-	uint32_t		fileid,				// the fileid of the file we're manipulating.
-	Boolean			truncateToExtent)	// if true, truncate to end of extent containing newPEOF
+	ExtendedVCB		*vcb,
+	FCB				*fcb,
+	int64_t			peof,
+	int				deleted,
+	int				rsrc,
+	uint32_t		fileid,
+	Boolean			truncateToExtent)
 
 {
 	OSErr				err;
-	u_int32_t			nextBlock;		//	next file allocation block to consider
-	u_int32_t			startBlock;		//	Physical (volume) allocation block number of start of a range
-	u_int32_t			physNumBlocks;	//	Number of allocation blocks in file (according to PEOF)
+	u_int32_t			nextBlock;
+	u_int32_t			startBlock;
+	u_int32_t			physNumBlocks;
 	u_int32_t			numBlocks;
-	HFSPlusExtentKey	key;			//	key for current extent record; key->keyLength == 0 if FCB's extent record
-	u_int32_t			hint;			//	BTree hint corresponding to key
+	HFSPlusExtentKey	key;
+	u_int32_t			hint;
 	HFSPlusExtentRecord	extentRecord;
 	u_int32_t			extentIndex;
 	u_int32_t			extentNextBlock;
 	u_int32_t			numExtentsPerRecord;
 	int64_t             temp64;
 	u_int8_t			forkType;
-	Boolean				extentChanged;	// true if we actually changed an extent
-	Boolean				recordDeleted;	// true if an extent record got deleted
+	Boolean				extentChanged;
+	Boolean				recordDeleted;
 
 	recordDeleted = false;
-	
+
 	if (vcb->vcbSigWord == kHFSPlusSigWord) {
 		numExtentsPerRecord = kHFSPlusExtentDensity;
 	}
 	else {
 		numExtentsPerRecord = kHFSExtentDensity;
 	}
-	
+
 	if (rsrc) {
 		forkType = kResourceForkType;
 	}
 	else {
 		forkType = kDataForkType;
 	}
-	
+
 	temp64 = fcb->ff_blocks;
 	physNumBlocks = (u_int32_t)temp64;
 
-	//
-	//	Round newPEOF up to a multiple of the allocation block size.  If new size is
-	//	two gigabytes or more, then round down by one allocation block (??? really?
-	//	shouldn't that be an error?).
-	//
-	nextBlock = howmany(peof, vcb->blockSize);	// number of allocation blocks to remain in file
-	peof = (int64_t)((int64_t)nextBlock * (int64_t)vcb->blockSize);					// number of bytes in those blocks
+	nextBlock = howmany(peof, vcb->blockSize);
+	peof = (int64_t)((int64_t)nextBlock * (int64_t)vcb->blockSize);
 
-	//
-	//	Update FCB's length
-	//
 	/*
 	 * XXX Any errors could cause ff_blocks and c_blocks to get out of sync...
 	 */
@@ -1313,29 +1089,21 @@ OSErr TruncateFileC (
 		FTOC(fcb)->c_blocks -= (fcb->ff_blocks - numBlocks);
 	}
 	fcb->ff_blocks = numBlocks;
-	
-	// this catalog entry is modified and *must* get forced 
-	// to disk when hfs_update() is called
+
 	if (!deleted) {
-		/* 
+		/*
 		 * If the file is already C_NOEXISTS, then the catalog record
-		 * has been removed from disk already.  We wouldn't need to force 
+		 * has been removed from disk already.  We wouldn't need to force
 		 * another update
 		 */
 		FTOC(fcb)->c_flag |= C_MODIFIED;
 	}
-	//
-	//	If the new PEOF is 0, then truncateToExtent has no meaning (we should always deallocate
-	//	all storage).
-	//
 	if (peof == 0) {
 		int i;
-		
-		//	Deallocate all the extents for this fork
+
 		err = DeallocateFork(vcb, fileid, forkType, fcb->fcbExtents, &recordDeleted);
-		if (err != noErr) goto ErrorExit;	//	got some error, so return it
-		
-		//	Update the catalog extent record (making sure it's zeroed out)
+		if (err != noErr) goto ErrorExit;
+
 		if (err == noErr) {
 			for (i=0; i < kHFSPlusExtentDensity; i++) {
 				fcb->fcbExtents[i].startBlock = 0;
@@ -1344,79 +1112,44 @@ OSErr TruncateFileC (
 		}
 		goto Done;
 	}
-	
-	//
-	//	Find the extent containing byte (peof-1).  This is the last extent we'll keep.
-	//	(If truncateToExtent is true, we'll keep the whole extent; otherwise, we'll only
-	//	keep up through peof).  The search will tell us how many allocation blocks exist
-	//	in the found extent plus all previous extents.
-	//
+
 	err = SearchExtentFile(vcb, fcb, peof-1, &key, extentRecord, &extentIndex, &hint, &extentNextBlock);
 	if (err != noErr) goto ErrorExit;
 
-	extentChanged = false;		//	haven't changed the extent yet
-	
+	extentChanged = false;
+
 	if (!truncateToExtent) {
-		//
-		//	Shorten this extent.  It may be the case that the entire extent gets
-		//	freed here.
-		//
-		numBlocks = extentNextBlock - nextBlock;	//	How many blocks in this extent to free up
+		numBlocks = extentNextBlock - nextBlock;
 		if (numBlocks != 0) {
-			//	Compute first volume allocation block to free
 			startBlock = extentRecord[extentIndex].startBlock + extentRecord[extentIndex].blockCount - numBlocks;
-			//	Free the blocks in bitmap
 			err = BlockDeallocate(vcb, startBlock, numBlocks, 0);
 			if (err != noErr) goto ErrorExit;
-			//	Adjust length of this extent
 			extentRecord[extentIndex].blockCount -= numBlocks;
-			//	If extent is empty, set start block to 0
 			if (extentRecord[extentIndex].blockCount == 0)
 				extentRecord[extentIndex].startBlock = 0;
-			//	Remember that we changed the extent record
 			extentChanged = true;
 		}
 	}
-	
-	//
-	//	Now move to the next extent in the record, and set up the file allocation block number
-	//
-	nextBlock = extentNextBlock;		//	Next file allocation block to free
-	++extentIndex;						//	Its index within the extent record
-	
-	//
-	//	Release all following extents in this extent record.  Update the record.
-	//
+
+	nextBlock = extentNextBlock;
+	++extentIndex;
+
 	while (extentIndex < numExtentsPerRecord && extentRecord[extentIndex].blockCount != 0) {
 		numBlocks = extentRecord[extentIndex].blockCount;
-		//	Deallocate this extent
 		err = BlockDeallocate(vcb, extentRecord[extentIndex].startBlock, numBlocks, 0);
 		if (err != noErr) goto ErrorExit;
-		//	Update next file allocation block number
 		nextBlock += numBlocks;
-		//	Zero out start and length of this extent to delete it from record
 		extentRecord[extentIndex].startBlock = 0;
 		extentRecord[extentIndex].blockCount = 0;
-		//	Remember that we changed an extent
 		extentChanged = true;
-		//	Move to next extent in record
 		++extentIndex;
 	}
-	
-	//
-	//	If any of the extents in the current record were changed, then update that
-	//	record (in the FCB, or extents file).
-	//
+
 	if (extentChanged) {
 		err = UpdateExtentRecord(vcb, fcb, deleted, &key, extentRecord, hint);
 		if (err != noErr) goto ErrorExit;
 	}
-	
-	//
-	//	If there are any following allocation blocks, then we need
-	//	to seach for their extent records and delete those allocation
-	//	blocks.
-	//
+
 	if (nextBlock < physNumBlocks)
 		err = TruncateExtents(vcb, forkType, fileid, nextBlock, &recordDeleted);
 
@@ -1427,7 +1160,6 @@ ErrorExit:
 
 	return err;
 }
-
 
 /*
  * HFS Plus only
@@ -1448,7 +1180,6 @@ OSErr HeadTruncateFile (
 	int  i, j;
 	int  error = 0;
 	int  lockflags;
-
 
 	if (vcb->vcbSigWord != kHFSPlusSigWord)
 		return (-1);
@@ -1493,15 +1224,15 @@ OSErr HeadTruncateFile (
 			tailExtents[j].blockCount = blkcnt;
 			++j;
 		}
-		startblk += blkcnt;	
+		startblk += blkcnt;
 	}
-	
+
 	if (blkcnt == 0)
 		goto CopyExtents;
 
 	lockflags = hfs_systemfile_lock(vcb, SFL_EXTENTS, HFS_EXCLUSIVE_LOCK);
 
-	/* 
+	/*
 	 * Process overflow extents
 	 */
 	for (;;) {
@@ -1539,16 +1270,16 @@ OSErr HeadTruncateFile (
 				tailExtents[j].blockCount = blkcnt;
 				++j;
 			}
-			extblks += blkcnt;		
+			extblks += blkcnt;
 		}
-		
+
 		error = DeleteExtentRecord(vcb, forkType, fileID, startblk);
 		if (error) {
 			printf("hfs: HeadTruncateFile: problems deallocating %s (%d)\n",
 				FTOC(fcb)->c_desc.cd_nameptr ? (const char *)FTOC(fcb)->c_desc.cd_nameptr : "", error);
 			error = 0;
 		}
-		
+
 		if (blkcnt == 0)
 			break;  /* all done */
 
@@ -1569,33 +1300,9 @@ CopyExtents:
 		(void) FlushExtentFile(vcb);
 	}
 
-ErrorExit:	
+ErrorExit:
 	return MacToVFSError(error);
 }
-
-
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	SearchExtentRecord (was XRSearch)
-//
-//	Function: 	Searches extent record for the extent mapping a given file
-//				allocation block number (FABN).
-//
-//	Input:		searchFABN  			-  desired FABN
-//				extentData  			-  pointer to extent data record (xdr)
-//				extentDataStartFABN  	-  beginning FABN for extent record
-//
-//	Output:		foundExtentDataOffset  -  offset to extent entry within xdr
-//							result = noErr, offset to extent mapping desired FABN
-//							result = FXRangeErr, offset to last extent in record
-//				endingFABNPlusOne	-  ending FABN +1
-//				noMoreExtents		- True if the extent was not found, and the
-//									  extent record was not full (so don't bother
-//									  looking in subsequent records); false otherwise.
-//
-//	Result:		noErr = ok
-//				FXRangeErr = desired FABN > last mapped FABN in record
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
 
 static OSErr SearchExtentRecord(
 	ExtendedVCB		*vcb,
@@ -1612,7 +1319,7 @@ static OSErr SearchExtentRecord(
 	u_int32_t	numberOfExtents = kHFSExtentDensity;
 	u_int32_t	numAllocationBlocks;
 	Boolean	foundExtent;
-	
+
 	*endingFABNPlusOne 	= extentDataStartFABN;
 	*noMoreExtents		= false;
 	foundExtent			= false;
@@ -1621,12 +1328,10 @@ static OSErr SearchExtentRecord(
 	if (vcb->vcbSigWord != kHFSSigWord) {
 		numberOfExtents = kHFSPlusExtentDensity;
 	}
-	
+
 	for( extentIndex = 0; extentIndex < numberOfExtents; ++extentIndex )
 	{
-		
-		// Loop over the extent record and find the search FABN.
-		
+
 		numAllocationBlocks = extentData[extentIndex].blockCount;
 		if ( numAllocationBlocks == 0 )
 		{
@@ -1634,23 +1339,20 @@ static OSErr SearchExtentRecord(
 		}
 
 		*endingFABNPlusOne += numAllocationBlocks;
-		
+
 		if( searchFABN < *endingFABNPlusOne )
 		{
-			// Found the extent.
 			foundExtent = true;
 			break;
 		}
 	}
-	
+
 	if( foundExtent )
 	{
-		// Found the extent. Note the extent offset
 		*foundExtentIndex = extentIndex;
 	}
 	else
 	{
-		// Did not find the extent. Set foundExtentDataOffset accordingly
 		if( extentIndex > 0 )
 		{
 			*foundExtentIndex = extentIndex - 1;
@@ -1659,45 +1361,15 @@ static OSErr SearchExtentRecord(
 		{
 			*foundExtentIndex = 0;
 		}
-		
-		// If we found an empty extent, then set noMoreExtents.
+
 		if (extentIndex < numberOfExtents)
 			*noMoreExtents = true;
 
-		// Finally, return an error to the caller
 		err = fxRangeErr;
 	}
 
 	return( err );
 }
-
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
-//	Routine:	SearchExtentFile (was XFSearch)
-//
-//	Function: 	Searches extent file (including the FCB resident extent record)
-//				for the extent mapping a given file position.
-//
-//	Input:		vcb  			-  VCB pointer
-//				fcb  			-  FCB pointer
-//				filePosition  	-  file position (byte address)
-//
-// Output:		foundExtentKey  		-  extent key record (xkr)
-//							If extent was found in the FCB's resident extent record,
-//							then foundExtentKey->keyLength will be set to 0.
-//				foundExtentData			-  extent data record(xdr)
-//				foundExtentIndex  	-  index to extent entry in xdr
-//							result =  0, offset to extent mapping desired FABN
-//							result = FXRangeErr, offset to last extent in record
-//									 (i.e., kNumExtentsPerRecord-1)
-//				extentBTreeHint  		-  BTree hint for extent record
-//							kNoHint = Resident extent record
-//				endingFABNPlusOne  		-  ending FABN +1
-//
-//	Result:
-//		noErr			Found an extent that contains the given file position
-//		FXRangeErr		Given position is beyond the last allocated extent
-//		(other)			(some other internal I/O error)
-//‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹‹
 
 OSErr SearchExtentFile(
 	ExtendedVCB 	*vcb,
@@ -1714,38 +1386,29 @@ OSErr SearchExtentFile(
 	int64_t                         temp64;
 	Boolean				noMoreExtents;
 	int  lockflags;
-	
+
 	temp64 = filePosition / (int64_t)vcb->blockSize;
 	filePositionBlock = (u_int32_t)temp64;
 
     bcopy ( fcb->fcbExtents, foundExtentData, sizeof(HFSPlusExtentRecord));
-	
-	//	Search the resident FCB first.
+
     err = SearchExtentRecord( vcb, filePositionBlock, foundExtentData, 0,
 									foundExtentIndex, endingFABNPlusOne, &noMoreExtents );
 
 	if( err == noErr ) {
-		// Found the extent. Set results accordingly
-		*extentBTreeHint = kNoHint;			// no hint, because not in the BTree
-		foundExtentKey->keyLength = 0;		// 0 = the FCB itself
-		
+		*extentBTreeHint = kNoHint;
+		foundExtentKey->keyLength = 0;
+
 		goto Exit;
 	}
-	
-	//	Didn't find extent in FCB.  If FCB's extent record wasn't full, there's no point
-	//	in searching the extents file.  Note that SearchExtentRecord left us pointing at
-	//	the last valid extent (or the first one, if none were valid).  This means we need
-	//	to fill in the hint and key outputs, just like the "if" statement above.
+
 	if ( noMoreExtents ) {
-		*extentBTreeHint = kNoHint;			// no hint, because not in the BTree
-		foundExtentKey->keyLength = 0;		// 0 = the FCB itself
-		err = fxRangeErr;		// There are no more extents, so must be beyond PEOF
+		*extentBTreeHint = kNoHint;
+		foundExtentKey->keyLength = 0;
+		err = fxRangeErr;
 		goto Exit;
 	}
-	
-	//
-	//	Find the desired record, or the previous record if it is the same fork
-	//
+
 	lockflags = hfs_systemfile_lock(vcb, SFL_EXTENTS, HFS_EXCLUSIVE_LOCK);
 
 	err = FindExtentRecord(vcb, FORK_IS_RSRC(fcb) ? kResourceForkType : kDataForkType,
@@ -1753,26 +1416,14 @@ OSErr SearchExtentFile(
 	hfs_systemfile_unlock(vcb, lockflags);
 
 	if (err == btNotFound) {
-		//
-		//	If we get here, the desired position is beyond the extents in the FCB, and there are no extents
-		//	in the extents file.  Return the FCB's extents and a range error.
-		//
 		*extentBTreeHint = kNoHint;
 		foundExtentKey->keyLength = 0;
 		err = GetFCBExtentRecord(fcb, foundExtentData);
-		//	Note: foundExtentIndex and endingFABNPlusOne have already been set as a result of the very
-		//	first SearchExtentRecord call in this function (when searching in the FCB's extents, and
-		//	we got a range error).
-		
+
 		return fxRangeErr;
 	}
-	
-	//
-	//	If we get here, there was either a BTree error, or we found an appropriate record.
-	//	If we found a record, then search it for the correct index into the extents.
-	//
+
 	if (err == noErr) {
-		//	Find appropriate index into extent record
 		err = SearchExtentRecord(vcb, filePositionBlock, foundExtentData, foundExtentKey->startBlock,
 								 foundExtentIndex, endingFABNPlusOne, &noMoreExtents);
 	}
@@ -1781,36 +1432,14 @@ Exit:
 	return err;
 }
 
-
-
-//============================================================================
-//	Routine:	UpdateExtentRecord
-//
-//	Function: 	Write new extent data to an existing extent record with a given key.
-//				If all of the extents are empty, and the extent record is in the
-//				extents file, then the record is deleted.
-//
-//	Input:		vcb			  			-	the volume containing the extents
-//				fcb						-	the file that owns the extents
-//				deleted					-	whether or not the file is already deleted
-//				extentFileKey  			-	pointer to extent key record (xkr)
-//						If the key length is 0, then the extents are actually part
-//						of the catalog record, stored in the FCB.
-//				extentData  			-	pointer to extent data record (xdr)
-//				extentBTreeHint			-	hint for given key, or kNoHint
-//
-//	Result:		noErr = ok
-//				(other) = error from BTree
-//============================================================================
-
 static OSErr UpdateExtentRecord (ExtendedVCB *vcb, FCB  *fcb, int deleted,
 								 const HFSPlusExtentKey  *extentFileKey,
 								 const HFSPlusExtentRecord  extentData,
-								 u_int32_t  extentBTreeHint) 
+								 u_int32_t  extentBTreeHint)
 {
     OSErr err = noErr;
-	
-	if (extentFileKey->keyLength == 0) {	// keyLength == 0 means the FCB's extent record
+
+	if (extentFileKey->keyLength == 0) {
 		BlockMoveData(extentData, fcb->fcbExtents, sizeof(HFSPlusExtentRecord));
 		if (!deleted) {
 			FTOC(fcb)->c_flag |= C_MODIFIED;
@@ -1823,11 +1452,8 @@ static OSErr UpdateExtentRecord (ExtendedVCB *vcb, FCB  *fcb, int deleted,
 		FCB * btFCB;
 		int lockflags;
 
-		//
-		//	Need to find and change a record in Extents BTree
-		//
 		btFCB = GetFileControlBlock(vcb->extentsRefNum);
-		
+
 		btIterator = hfs_malloc_type(struct BTreeIterator);
 
 		/*
@@ -1840,8 +1466,8 @@ static OSErr UpdateExtentRecord (ExtendedVCB *vcb, FCB  *fcb, int deleted,
 		lockflags = hfs_systemfile_lock(vcb, SFL_EXTENTS, HFS_EXCLUSIVE_LOCK);
 
 		/* HFS+/HFSX */
-		if (vcb->vcbSigWord != kHFSSigWord) {		//	HFS Plus volume
-			HFSPlusExtentRecord	foundData;		// The extent data actually found
+		if (vcb->vcbSigWord != kHFSSigWord) {
+			HFSPlusExtentRecord	foundData;
 
 			BlockMoveData(extentFileKey, &btIterator->key, sizeof(HFSPlusExtentKey));
 
@@ -1853,7 +1479,7 @@ static OSErr UpdateExtentRecord (ExtendedVCB *vcb, FCB  *fcb, int deleted,
 			btRecord.itemCount = 1;
 
 			err = BTSearchRecord(btFCB, btIterator, &btRecord, &btRecordSize, btIterator);
-	
+
 			if (err == noErr) {
 				BlockMoveData(extentData, &foundData, sizeof(HFSPlusExtentRecord));
 				err = BTReplaceRecord(btFCB, btIterator, &btRecord, btRecordSize);
@@ -1865,29 +1491,19 @@ static OSErr UpdateExtentRecord (ExtendedVCB *vcb, FCB  *fcb, int deleted,
 
 		hfs_free_type(btIterator, struct BTreeIterator);
 	}
-	
+
 	return err;
 }
-
 
 static OSErr GetFCBExtentRecord(
 	const FCB			*fcb,
 	HFSPlusExtentRecord	extents)
 {
-	
+
 	BlockMoveData(fcb->fcbExtents, extents, sizeof(HFSPlusExtentRecord));
-	
+
 	return noErr;
 }
-
-
-//_________________________________________________________________________________
-//
-// Routine:		ExtentsAreIntegral
-//
-// Purpose:		Ensure that each extent can hold an integral number of nodes
-//				Called by the NodesAreContiguous function
-//_________________________________________________________________________________
 
 static Boolean ExtentsAreIntegral(
 	const HFSPlusExtentRecord extentRecord,
@@ -1900,11 +1516,11 @@ static Boolean ExtentsAreIntegral(
 
 	*blocksChecked = 0;
 	*checkedLastExtent = false;
-	
+
 	for(extentIndex = 0; extentIndex < kHFSPlusExtentDensity; extentIndex++)
-	{		
+	{
 		blocks = extentRecord[extentIndex].blockCount;
-		
+
 		if ( blocks == 0 )
 		{
 			*checkedLastExtent = true;
@@ -1916,18 +1532,9 @@ static Boolean ExtentsAreIntegral(
 		if (blocks & mask)
 			return false;
 	}
-	
+
 	return true;
 }
-
-
-//_________________________________________________________________________________
-//
-// Routine:		NodesAreContiguous
-//
-// Purpose:		Ensure that all b-tree nodes are contiguous on disk
-//				Called by BTOpenPath during volume mount
-//_________________________________________________________________________________
 
 Boolean NodesAreContiguous(
 	ExtendedVCB	*vcb,
@@ -1943,19 +1550,17 @@ Boolean NodesAreContiguous(
 	OSErr				result;
 	Boolean				lastExtentReached;
 	int  lockflags;
-	
 
 	if (vcb->blockSize >= nodeSize)
 		return TRUE;
 
 	mask = (nodeSize / vcb->blockSize) - 1;
 
-	// check the local extents
 	(void) GetFCBExtentRecord(fcb, extents);
 	if ( !ExtentsAreIntegral(extents, mask, &blocksChecked, &lastExtentReached) )
 		return FALSE;
 
-	if ( lastExtentReached || 
+	if ( lastExtentReached ||
 		 (int64_t)((int64_t)blocksChecked * (int64_t)vcb->blockSize) >= (int64_t)fcb->ff_size)
 		return TRUE;
 
@@ -1963,7 +1568,6 @@ Boolean NodesAreContiguous(
 
 	lockflags = hfs_systemfile_lock(vcb, SFL_EXTENTS, HFS_EXCLUSIVE_LOCK);
 
-	// check the overflow extents (if any)
 	while ( !lastExtentReached )
 	{
 		result = FindExtentRecord(vcb, kDataForkType, fcb->ff_cp->c_fileid, startBlock, FALSE, &key, extents, &hint);
@@ -1978,4 +1582,3 @@ Boolean NodesAreContiguous(
 	hfs_systemfile_unlock(vcb, lockflags);
 	return TRUE;
 }
-

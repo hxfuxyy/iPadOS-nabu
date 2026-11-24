@@ -3,7 +3,7 @@
  * Copyright (c) 1999-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,10 +23,9 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
-
 
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -43,7 +42,6 @@
 #include "hfs_format.h"
 #include "hfs_endian.h"
 
-
 static int cur_link_id = 0;
 
 /*
@@ -53,7 +51,6 @@ const char *hfs_private_names[] = {
 	HFSPLUSMETADATAFOLDER,      /* FILE HARDLINKS */
 	HFSPLUS_DIR_METADATA_FOLDER /* DIRECTORY HARDLINKS */
 };
-
 
 /*
  * Hardlink inodes save the head of their link chain in a
@@ -72,9 +69,9 @@ static int  getfirstlink(struct hfsmount * hfsmp, cnid_t fileid, cnid_t *firstli
  * All the indirect links for a given inode are chained
  * together in a doubly linked list.
  *
- * Pre-Leopard file hard links do not have kHFSHasLinkChainBit 
- * set and do not have first/prev/next link IDs i.e. the values 
- * are zero.  If a new link is being added to an existing 
+ * Pre-Leopard file hard links do not have kHFSHasLinkChainBit
+ * set and do not have first/prev/next link IDs i.e. the values
+ * are zero.  If a new link is being added to an existing
  * pre-Leopard file hard link chain, do not set kHFSHasLinkChainBit.
  */
 static int
@@ -91,7 +88,7 @@ createindirectlink(struct hfsmount *hfsmp, u_int32_t linknum, struct cat_desc *d
 
 	/* Setup the default attributes */
 	bzero(&attr, sizeof(attr));
-	
+
 	/* Links are matched to inodes by link ID and to volumes by create date */
 	attr.ca_linkref = linknum;
 	attr.ca_itime = hfsmp->hfs_metadata_createdate;
@@ -108,8 +105,8 @@ createindirectlink(struct hfsmount *hfsmp, u_int32_t linknum, struct cat_desc *d
 		fip->fdType    = SWAP_BE32 (kHardLinkFileType);
 		fip->fdCreator = SWAP_BE32 (kHFSPlusCreator);
 		fip->fdFlags   = SWAP_BE16 (kHasBeenInited);
-		/* If the file inode does not have kHFSHasLinkChainBit set 
-		 * and the next link chain ID is zero, assume that this 
+		/* If the file inode does not have kHFSHasLinkChainBit set
+		 * and the next link chain ID is zero, assume that this
 		 * is pre-Leopard file inode.  Therefore clear the bit.
 		 */
 		if ((is_inode_linkchain_set == 0) && (nextcnid == 0)) {
@@ -120,22 +117,21 @@ createindirectlink(struct hfsmount *hfsmp, u_int32_t linknum, struct cat_desc *d
 	return cat_createlink(hfsmp, descp, &attr, nextcnid, linkcnid);
 }
 
-
 /*
  * Make a link to the cnode cp in the directory dp
- * using the name in cnp.  src_vp is the vnode that 
+ * using the name in cnp.  src_vp is the vnode that
  * corresponds to 'cp' which was part of the arguments to
  * hfs_vnop_link.
  *
  * The cnodes cp and dcp must be locked.
  */
 static int
-hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp, 
+hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 		struct cnode *dcp, struct componentname *cnp, vfs_context_t ctx)
 {
 	struct proc *p = vfs_context_proc(ctx);
 	u_int32_t indnodeno = 0;
-	char inodename[32]; 
+	char inodename[32];
 	struct cat_desc to_desc;
 	struct cat_desc link_desc;
 	int newlink = 0;
@@ -152,7 +148,7 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 	if (cur_link_id == 0) {
 		cur_link_id = ((random() & 0x3fffffff) + 100);
 	}
-	
+
 	/* We don't allow link nodes in our private system directories. */
 	if (dcp->c_fileid == hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid ||
 	    dcp->c_fileid == hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid) {
@@ -205,7 +201,7 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 			/* Move original file/dir to data node directory */
 			to_desc.cd_nameptr = (const u_int8_t *)inodename;
 			to_desc.cd_namelen = strlen(inodename);
-		
+
 			retval = cat_rename(hfsmp, &cp->c_desc, &hfsmp->hfs_private_desc[type],
 					&to_desc, NULL);
 
@@ -220,7 +216,7 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 		/*
 		 * Replace original file/dir with a link record.
 		 */
-		
+
 		bzero(&link_desc, sizeof(link_desc));
 		link_desc.cd_nameptr = cp->c_desc.cd_nameptr;
 		link_desc.cd_namelen = cp->c_desc.cd_namelen;
@@ -264,7 +260,7 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 	/*
 	 * Create a catalog entry for the new link (parentID + name).
 	 */
-	
+
 	bzero(&link_desc, sizeof(link_desc));
 	link_desc.cd_nameptr = (const u_int8_t *)cnp->cn_nameptr;
 	link_desc.cd_namelen = strlen(cnp->cn_nameptr);
@@ -278,18 +274,18 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 		orig_firstlink = cp->c_attr.ca_firstlink;
 	}
 	if (retval == 0)
-		retval = createindirectlink(hfsmp, indnodeno, &link_desc, 
-				orig_firstlink, &linkcnid, 
+		retval = createindirectlink(hfsmp, indnodeno, &link_desc,
+				orig_firstlink, &linkcnid,
 				(cp->c_attr.ca_recflags & kHFSHasLinkChainMask));
 	if (retval && newlink) {
 		int err;
 
 		/* Get rid of new link */
 		(void) cat_delete(hfsmp, &cp->c_desc, &cp->c_attr);
-		
+
 		/* Restore the cnode's cnid. */
 		cp->c_desc.cd_cnid = orig_cnid;
-		
+
 		/* Put the original file back. */
 		err = cat_rename(hfsmp, &to_desc, &dcp->c_desc, &cp->c_desc, NULL);
 		if (err) {
@@ -326,10 +322,10 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 	     */
 	    if (newlink) {
 		vnode_t vp;
-		
+
 		hfsmp->hfs_private_attr[type].ca_entries++;
-		/* From application perspective, directory hard link is a 
-		 * normal directory.  Therefore count the new directory 
+		/* From application perspective, directory hard link is a
+		 * normal directory.  Therefore count the new directory
 		 * hard link for folder count calculation.
 		 */
 		if (type == DIR_HARDLINKS) {
@@ -350,17 +346,17 @@ hfs_makelink(struct hfsmount *hfsmp, struct vnode *src_vp, struct cnode *cp,
 		 * Now we need to mark the vnodes as being hardlinks via the vnode_setmultipath call.
 		 * Note that we're calling vnode_get here, which should simply add an iocount if possible, without
 		 * doing much checking.  It's safe to call this because we are protected by the cnode lock, which
-		 * ensures that anyone trying to reclaim it will block until we release it.  vnode_get will usually 
-		 * give us an extra iocount, unless the vnode is about to be reclaimed (and has no iocounts).  
-		 * In that case, we'd error out, but we'd also not care if we added the VISHARDLINK bit to the vnode.  
-		 * 
-		 * As for the iocount we're about to add, we can't necessarily always call vnode_put here.  
+		 * ensures that anyone trying to reclaim it will block until we release it.  vnode_get will usually
+		 * give us an extra iocount, unless the vnode is about to be reclaimed (and has no iocounts).
+		 * In that case, we'd error out, but we'd also not care if we added the VISHARDLINK bit to the vnode.
+		 *
+		 * As for the iocount we're about to add, we can't necessarily always call vnode_put here.
 		 * If the one we add is the only iocount on the vnode, and there was
 		 * sufficient vnode pressure, it could go through VNOP_INACTIVE immediately, which would
 		 * require the cnode lock and cause us to double-lock panic.  We can only call vnode_put if we know
 		 * that the vnode we're operating on is the one with which we came into hfs_vnop_link, because
-		 * that means VFS took an iocount on it for us.  If it's *not* the one that we came into the call 
-		 * with, then mark it as NEED_VNODE_PUT to have hfs_unlock drop it for us.  hfs_vnop_link will 
+		 * that means VFS took an iocount on it for us.  If it's *not* the one that we came into the call
+		 * with, then mark it as NEED_VNODE_PUT to have hfs_unlock drop it for us.  hfs_vnop_link will
 		 * unlock the cnode when it is finished.
 		 */
 		if ((vp = cp->c_vp) != NULLVP) {
@@ -394,13 +390,12 @@ out:
 	hfs_systemfile_unlock(hfsmp, lockflags);
 
 	cat_postflight(hfsmp, &cookie, p);
-	
+
 	if (retval == 0 && newlink) {
 		hfs_volupdate(hfsmp, VOL_MKFILE, 0);
 	}
 	return (retval);
 }
-
 
 /*
  * link vnode operation
@@ -437,7 +432,7 @@ hfs_vnop_link(struct vnop_link_args *ap)
 	}
 	/* Linking to a special file is not permitted. */
 	if (v_type == VBLK || v_type == VCHR) {
-		return (EPERM);  
+		return (EPERM);
 	}
 
 	/*
@@ -504,9 +499,9 @@ hfs_vnop_link(struct vnop_link_args *ap)
 	/* grab the parent CNID from originlist after grabbing cnode locks */
 	parentcnid = hfs_currentparent(cp, /* have_lock: */ true);
 
-	/* 
+	/*
 	 * Make sure we didn't race the src or dst parent directories with rmdir.
-	 * Note that we should only have a src parent directory cnode lock 
+	 * Note that we should only have a src parent directory cnode lock
 	 * if we're dealing with a directory hardlink here.
 	 */
 	if (fdcp) {
@@ -521,7 +516,7 @@ hfs_vnop_link(struct vnop_link_args *ap)
 		goto out;
 	}
 
-	/* Check the source for errors: 
+	/* Check the source for errors:
 	 * too many links, immutable, race with unlink
 	 */
 	if (cp->c_linkcount >= HFS_LINK_MAX) {
@@ -579,7 +574,7 @@ hfs_vnop_link(struct vnop_link_args *ap)
 			goto out;
 		}
 	}
-	/* 
+	/*
 	 * All directory links must reside in an non-ARCHIVED hierarchy.
 	 */
 	if (v_type == VDIR) {
@@ -589,7 +584,7 @@ hfs_vnop_link(struct vnop_link_args *ap)
 		 * - Parent of 'pointed at' directory is not the root directory
 		 * - The 'pointed at' directory (source) is not an ancestor
 		 *   of the new directory hard link (destination).
-		 * - No ancestor of the new directory hard link (destination) 
+		 * - No ancestor of the new directory hard link (destination)
 		 *   is a directory hard link.
 		 */
 		if ((parentcnid == tdcp->c_fileid) ||
@@ -645,8 +640,8 @@ hfs_vnop_link(struct vnop_link_args *ap)
 			hfs_mark_inconsistent(hfsmp, HFS_OP_INCOMPLETE);
 		}
 
-		if ((v_type == VDIR) && 
-		    (fdcp != NULL) && 
+		if ((v_type == VDIR) &&
+		    (fdcp != NULL) &&
 		    ((fdcp->c_attr.ca_recflags & kHFSHasChildLinkMask) == 0)) {
 
 			fdcp->c_attr.ca_recflags |= kHFSHasChildLinkMask;
@@ -656,7 +651,6 @@ hfs_vnop_link(struct vnop_link_args *ap)
 			if (error) {
 				if (error != EIO && error != ENXIO) {
 					printf("hfs_vnop_link: error %d updating fdvp %p\n", error, fdvp);
-					// No point changing error as it's set immediate below
 				}
 				hfs_mark_inconsistent(hfsmp, HFS_OP_INCOMPLETE);
 			}
@@ -700,7 +694,6 @@ out:
 	return (error);
 }
 
-
 /*
  * Remove a link to a hardlink file/dir.
  *
@@ -719,7 +712,7 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 	int lockflags = 0;
 	int started_tr;
 	int error;
-	
+
 	if (hfsmp->hfs_flags & HFS_STANDARD) {
 		return (EPERM);
 	}
@@ -727,7 +720,7 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 	dcp = VTOC(dvp);
 
 	dcp->c_flag |= C_DIR_MODIFICATION;
-	
+
 	/* Remove the entry from the namei cache: */
 	cache_purge(vp);
 
@@ -737,10 +730,10 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 	}
 	started_tr = 1;
 
-	/* 
+	/*
 	 * Protect against a race with rename by using the component
-	 * name passed in and parent id from dvp (instead of using 
-	 * the cp->c_desc which may have changed).  
+	 * name passed in and parent id from dvp (instead of using
+	 * the cp->c_desc which may have changed).
 	 *
 	 * Re-lookup the component name so we get the correct cnid
 	 * for the name (as opposed to the c_cnid in the cnode which
@@ -805,13 +798,13 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 		struct cat_desc from_desc;
 
 		/*
-		 * If a file inode or directory inode is being deleted, rename 
-		 * it to an open deleted file.  This ensures that deletion 
-		 * of inode and its corresponding extended attributes does 
-		 * not overflow the journal.  This inode will be deleted 
-		 * either in hfs_vnop_inactive() or in hfs_remove_orphans(). 
+		 * If a file inode or directory inode is being deleted, rename
+		 * it to an open deleted file.  This ensures that deletion
+		 * of inode and its corresponding extended attributes does
+		 * not overflow the journal.  This inode will be deleted
+		 * either in hfs_vnop_inactive() or in hfs_remove_orphans().
 		 * Note: a rename failure here is not fatal.
-		 */	
+		 */
 		bzero(&from_desc, sizeof(from_desc));
 		bzero(&to_desc, sizeof(to_desc));
 		if (vnode_isdir(vp)) {
@@ -823,7 +816,7 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 			from_desc.cd_parentcnid = hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid;
 			from_desc.cd_flags = CD_ISDIR;
 			to_desc.cd_flags = CD_ISDIR;
-		} else { 
+		} else {
 			MAKE_INODE_NAME(inodename, sizeof(inodename),
 					cp->c_attr.ca_linkref);
 			from_desc.cd_parentcnid = hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid;
@@ -902,7 +895,7 @@ hfs_unlink(struct hfsmount *hfsmp, struct vnode *dvp, struct vnode *vp, struct c
 	cp->c_cnid = cp->c_fileid;
 
 	/* Push new link count to disk. */
-	cp->c_ctime = tv.tv_sec;	
+	cp->c_ctime = tv.tv_sec;
 	(void) cat_update(hfsmp, &cp->c_desc, &cp->c_attr, NULL, NULL);
 
 	/* All done with the system files. */
@@ -935,7 +928,6 @@ out:
 	return (error);
 }
 
-
 /*
  * Initialize the HFS+ private system directories.
  *
@@ -959,7 +951,7 @@ hfs_privatedir_init(struct hfsmount * hfsmp, enum privdirtype type)
 	int lockflags;
 	int trans = 0;
 	int error;
-	
+
 	if (hfsmp->hfs_flags & HFS_STANDARD) {
 		return;
 	}
@@ -1011,7 +1003,7 @@ hfs_privatedir_init(struct hfsmount * hfsmp, enum privdirtype type)
 	priv_attrp->ca_linkcount = 1;
 	priv_attrp->ca_itime = hfsmp->hfs_itime;
 	priv_attrp->ca_recflags = kHFSHasFolderCountMask;
-	
+
 	/* init expanded times if the volume supports it */
 	if (hfsmp->hfs_flags & HFS_EXPANDED_TIMES) {
 		priv_attrp->ca_recflags |= kHFSCatExpandedTimesMask;
@@ -1020,7 +1012,7 @@ hfs_privatedir_init(struct hfsmount * hfsmp, enum privdirtype type)
 	fndrinfo = (struct FndrDirInfo *)&priv_attrp->ca_finderinfo;
 	fndrinfo->frLocation.v = SWAP_BE16(16384);
 	fndrinfo->frLocation.h = SWAP_BE16(16384);
-	fndrinfo->frFlags = SWAP_BE16(kIsInvisible + kNameLocked);		
+	fndrinfo->frFlags = SWAP_BE16(kIsInvisible + kNameLocked);
 
 	if (hfs_start_transaction(hfsmp) != 0) {
 		goto exit;
@@ -1042,7 +1034,7 @@ hfs_privatedir_init(struct hfsmount * hfsmp, enum privdirtype type)
 		hfs_systemfile_unlock (hfsmp, lockflags);
 		goto exit;
 	}
-	
+
 	/* Create the private directory on disk. */
 	error = cat_create(hfsmp, new_id, priv_descp, priv_attrp, NULL);
 	if (error == 0) {
@@ -1060,7 +1052,7 @@ hfs_privatedir_init(struct hfsmount * hfsmp, enum privdirtype type)
 	}
 
 	hfs_systemfile_unlock(hfsmp, lockflags);
-	
+
 	if (error) {
 		goto exit;
 	}
@@ -1080,7 +1072,6 @@ exit:
 		hfs_xattr_init(hfsmp);
 	}
 }
-
 
 /*
  * Lookup a hardlink link (from chain)
@@ -1108,29 +1099,27 @@ hfs_lookup_siblinglinks(struct hfsmount *hfsmp, cnid_t linkfileid, cnid_t *prevl
 	return (error);
 }
 
-
 /* Find the oldest / last hardlink in the link chain */
-int 
-hfs_lookup_lastlink (struct hfsmount *hfsmp, cnid_t linkfileid, 
+int
+hfs_lookup_lastlink (struct hfsmount *hfsmp, cnid_t linkfileid,
 		cnid_t *lastid, struct cat_desc *cdesc) {
 	int lockflags;
 	int error;
 
 	*lastid = 0;
-	
+
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_SHARED_LOCK);
 
 	error = cat_lookup_lastlink(hfsmp, linkfileid, lastid, cdesc);
-	
+
 	hfs_systemfile_unlock(hfsmp, lockflags);
-	
+
 	/*
 	 * cat_lookup_lastlink will zero out the lastid/cdesc arguments as needed
 	 * upon error cases.
-	 */ 	
+	 */
 	return error;
 }
-
 
 /*
  * Cache the origin of a directory or file hard link
@@ -1228,7 +1217,7 @@ hfs_haslinkorigin(cnode_t *cp)
 	if (cp->c_flag & C_HARDLINK) {
 		linkorigin_t *origin;
 		thread_t thread = current_thread();
-	
+
 		TAILQ_FOREACH(origin, &cp->c_originlist, lo_link) {
 			if (origin->lo_thread == thread) {
 				return origin->lo_cnid != 0;
@@ -1278,7 +1267,7 @@ hfs_currentcnid(cnode_t *cp)
 	if (cp->c_flag & C_HARDLINK) {
 		linkorigin_t *origin;
 		thread_t thread = current_thread();
-	
+
 		TAILQ_FOREACH(origin, &cp->c_originlist, lo_link) {
 			if (origin->lo_thread == thread) {
 				return (origin->lo_cnid);
@@ -1287,7 +1276,6 @@ hfs_currentcnid(cnode_t *cp)
 	}
 	return (cp->c_cnid);
 }
-
 
 /*
  * Set the first link attribute for a given file id.
@@ -1414,7 +1402,6 @@ errno_t hfs_first_link(hfsmount_t *hfsmp, cnode_t *cp, cnid_t *link_id)
 		if (cp->c_attr.ca_firstlink)
 			*link_id = cp->c_attr.ca_firstlink;
 		else {
-			// This can happen if the cnode has been deleted
 			error = ENOENT;
 		}
 	}

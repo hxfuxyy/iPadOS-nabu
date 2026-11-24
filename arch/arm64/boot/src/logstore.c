@@ -102,10 +102,9 @@ write_logs(const char *klog, uint64_t klog_len)
 {
 	efi_block_io *bio = logs_ram_only ? NULL : find_log_partition();
 
-
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
-		/* No log partition (QEMU): echo the returned kernel log on the console instead. */
+		/* No log partition: echo the returned kernel log on the console instead. */
 		if (klog != NULL) {
 			print("\n== KERNEL LOG ==\n");
 			for (uint64_t i = 0; i < klog_len; i++) {

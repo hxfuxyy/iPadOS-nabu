@@ -157,7 +157,6 @@ miniamfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
 	return error;
 }
 
-
 /*
  * exec_deny=NAME[,NAME...]: programs that are not let start, by the last component of their path
  * (BackgroundShortcutRunner, a widget extension ...). For background jobs that only burn the CPU on

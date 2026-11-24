@@ -188,12 +188,6 @@ STATIC
 VOID
 LogPersistence ()
 {
-  //
-  // Does RAM written before a reset survive it? The kernel bring-up needs a
-  // place for progress markers. Uses the tail of the reserved payload region.
-  // (Device registers are deliberately not probed here: an MMIO read of the
-  // IMEM / watchdog blocks took a synchronous exception on this platform.)
-  //
   UINT32 *Ram = (UINT32 *)(UINTN)(XNU_PAYLOAD_BASE + XNU_PAYLOAD_MAX_SIZE - SIZE_4KB);
 
   Log ("[persistence]\n");
@@ -228,11 +222,6 @@ FlushLog ()
   }
 }
 
-//
-// The payload is a list of named blobs. If it carries "loader.efi", that is
-// the real XNU loader: start it straight from memory, so the loader can be
-// iterated on without rebuilding this firmware.
-//
 STATIC
 VOID
 StartPayloadLoader ()
@@ -274,7 +263,6 @@ XnuLoaderMain ()
 {
   EFI_TIME Time;
 
-  // Normally does not return
   StartPayloadLoader ();
 
   mLog = AllocateZeroPool (LOG_SIZE);
@@ -299,6 +287,5 @@ XnuLoaderMain ()
     FlushLog ();
   }
 
-  // The phone is unattended: always come back to Android.
   gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
 }

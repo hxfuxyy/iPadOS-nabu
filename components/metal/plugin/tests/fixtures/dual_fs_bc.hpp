@@ -1,5 +1,4 @@
-// dual_fs: the bitcode of tools/kernels/dual_fs.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/dual_fs_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -167,4 +166,4 @@ constexpr uint8_t dual_fs_bc[] = {
 
 constexpr size_t dual_fs_bc_size = sizeof dual_fs_bc;
 
-}  // namespace hakios::metal::kernels
+}

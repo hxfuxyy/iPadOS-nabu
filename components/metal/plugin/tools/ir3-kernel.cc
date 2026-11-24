@@ -1,30 +1,4 @@
-// ir3-kernel: assemble a text ir3 kernel for the Adreno and write it out as a
-// hakios::metal::Kernel fixture.
-//
-// SPDX-License-Identifier: MIT
-//
-//   ir3-kernel [--chip-id 0x06030500] [--name NAME] [-o fixture.hpp] kernel.asm
-//
-// The assembler is Mesa's own (ir3_parse_asm, the one computerator uses), run
-// against the device table's row for the chip id, so the words and every
-// layout field are what Mesa's compiler would hand freedreno for this GPU.
-// What comes out:
-//
-//   * on stdout, the device row that matched and every field of the Kernel;
-//   * in the fixture, constexpr arrays of the words and the immediates, a
-//     constexpr Kernel filling every field of include/hakios-metal/kernel.hpp
-//     in order, and, as comments, the disassembly (ir3_shader_disasm) and the
-//     kernel text itself;
-//   * a round trip: the words are disassembled (ir3_isa_disasm) and the
-//     instructions compared with the source, so that an operand the assembler
-//     read differently from how it was written fails here and not on the phone.
-//
-// Why C++ and not C: the fixture is C++ and this tool is built by the same
-// Makefile with the same -std=c++17 -Wall -Wextra -Werror. Mesa's ir3 headers
-// compile as C++ (computerator is C++ too, and they are BEGINC/ENDC-wrapped),
-// but they are not warning-clean under -Wextra, so kernels.mk hands them in
-// with -isystem rather than -I: that keeps -Werror for this file and silences
-// nothing in it.
+/* SPDX-License-Identifier: MIT */
 
 #include <cctype>
 #include <cerrno>
@@ -71,8 +45,6 @@ std::string readFile(const char* path)
     return s;
 }
 
-// The kernel's name from its file name: the stem, with anything that is not
-// an identifier character turned into '_'.
 std::string nameFromPath(const char* path)
 {
     std::string s = path;
@@ -90,7 +62,6 @@ std::string nameFromPath(const char* path)
     return s;
 }
 
-// Everything a function that prints into a FILE* produced, as a string.
 template <typename F>
 std::string capture(F fn)
 {
@@ -106,11 +77,6 @@ std::string capture(F fn)
     return s;
 }
 
-// One instruction line, normalised for the round-trip comparison: the comment
-// cut off, lower-cased, whitespace removed, and the disassembler's "(nopN)"
-// delay annotation dropped (the source spells delays as nop instructions, and
-// the words carry them as such; the annotation is the decoder's reading of the
-// same field). Labels ("name:") and directives are skipped by the caller.
 std::string normalizeInstr(std::string line)
 {
     size_t semi = line.find(';');
@@ -146,9 +112,9 @@ std::vector<std::string> instructionsOf(const std::string& text, bool isSource)
         if (n.empty())
             continue;
         if (isSource && n[0] == '@')
-            continue; // a directive
+            continue;
         if (n.back() == ':')
-            continue; // a label
+            continue;
         v.push_back(n);
     }
     return v;
@@ -177,7 +143,7 @@ void emitCommentBlock(FILE* out, const std::string& text)
     }
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv)
 {
@@ -210,9 +176,6 @@ int main(int argc, char** argv)
     if (!inPath)
         die("usage: ir3-kernel [--chip-id ID] [--name NAME] [-o fixture.hpp] kernel.asm");
 
-    // The device row. gpu_id 0 makes the lookup go by chip id, where the
-    // 0xffff06030500 row matches any fuse id (freedreno_dev_info.c's
-    // WILDCARD_FUSE_ID), which is how 0x06030500 lands on the A635 family.
     struct fd_dev_id devId = {};
     devId.gpu_id = 0;
     devId.chip_id = chipId;
@@ -231,7 +194,6 @@ int main(int argc, char** argv)
     std::string source = readFile(inPath);
     std::string name = nameArg ? std::string(nameArg) : nameFromPath(inPath);
 
-    // The assembler reads a FILE*; fmemopen keeps the text in hand for the fixture.
     FILE* in = fmemopen(const_cast<char*>(source.data()), source.size(), "r");
     if (!in)
         die("fmemopen failed");
@@ -244,7 +206,6 @@ int main(int argc, char** argv)
     const struct ir3_const_state* cs = ir3_const_state(v);
     const uint32_t* bin = static_cast<const uint32_t*>(v->bin);
 
-    // --- the fields -------------------------------------------------------
     hakios::metal::Kernel k = {};
     k.words = bin;
     k.numWords = v->info.size / 4;
@@ -290,7 +251,7 @@ int main(int argc, char** argv)
         die("%u @bufs, the Kernel struct holds %u", kinfo.num_bufs, hakios::metal::kMaxBufs);
     k.numBufs = kinfo.num_bufs;
     for (uint32_t i = 0; i < k.numBufs; i++) {
-        k.bufs[i].sizeBytes = kinfo.buf_sizes[i] * 4; // the assembler counts dwords
+        k.bufs[i].sizeBytes = kinfo.buf_sizes[i] * 4;
         k.bufs[i].constRegid = kinfo.buf_addr_regs[i] == INVALID_REG
                                    ? hakios::metal::kNoConstRegid
                                    : kinfo.buf_addr_regs[i];
@@ -303,7 +264,6 @@ int main(int argc, char** argv)
     k.name = name.c_str();
     k.source = source.c_str();
 
-    // --- the listing and the round trip -----------------------------------
     std::string listing = capture([&](FILE* f) { ir3_shader_disasm(v, v->bin, f); });
     struct isa_decode_options dopts = {};
     dopts.gpu_id = compiler->gen * 100;
@@ -314,7 +274,6 @@ int main(int argc, char** argv)
     });
     std::vector<std::string> want = instructionsOf(source, true);
     std::vector<std::string> got = instructionsOf(disasm, false);
-    // The decoder reads the padding after `end` as nops; the source stops at end.
     while (got.size() > want.size() && got.back() == "nop")
         got.pop_back();
     bool roundTrip = want == got;
@@ -329,7 +288,6 @@ int main(int argc, char** argv)
         }
     }
 
-    // --- stdout -----------------------------------------------------------
     printf("kernel: %s (%s)\n", k.name, inPath);
     printf("  numWords %u (info.size %u bytes, %u instruction dwords)\n", k.numWords, v->info.size,
            v->info.sizedwords);
@@ -360,7 +318,6 @@ int main(int argc, char** argv)
                                            : "MISMATCH (see stderr)");
     fputs(listing.c_str(), stdout);
 
-    // --- the fixture ------------------------------------------------------
     if (outPath) {
         FILE* out = fopen(outPath, "w");
         if (!out)
@@ -427,7 +384,6 @@ int main(int argc, char** argv)
         fprintf(out, "    /* .constantDataSize = */ %u,\n", k.constantDataSize);
         fprintf(out, "    /* .name = */ \"%s\",\n", k.name);
         fprintf(out, "    /* .source = */ R\"ir3(%s)ir3\",\n", k.source);
-        // a text kernel addresses no textures: the fields are zero, but written so that -Wextra sees every member initialized
         fprintf(out, "    /* .textures = */ {},\n    /* .numTextureSlots = */ 0,\n    /* .samplerMask = */ 0,\n    /* .constantDataUbo = */ 0,\n");
         fputs("};\n\n", out);
 

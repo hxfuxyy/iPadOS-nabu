@@ -1,10 +1,7 @@
 #!/bin/bash
-# Pull a directory's regular files via the resident loader; boot with pull=1.
-# FASTBOOT, FASTBOOT_SERIAL, PULL_TIMEOUT (seconds, default 120) may be set.
 set -euo pipefail
 [ "$#" = 2 ] || { echo "usage: $0 DIR OUTDIR (tablet booted with pull=1)" >&2; exit 2; }
 RN=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# Standard fastboot commands are limited to 64 bytes including the terminator.
 python3 - "$1" <<'PY'
 import os, sys
 path = os.fsencode(sys.argv[1])
@@ -14,7 +11,6 @@ PY
 fb=("${FASTBOOT:-fastboot}" -s "${FASTBOOT_SERIAL:-xnuloader}")
 timeout=${PULL_TIMEOUT:-120}
 [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || { echo 'pull: invalid PULL_TIMEOUT' >&2; exit 2; }
-# A private staging directory prevents a failed transfer from being extracted.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "${fb[@]}" oem "pull request $1"

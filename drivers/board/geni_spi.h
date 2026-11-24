@@ -1,6 +1,6 @@
 /*
- * SPI through a serial engine (Qualcomm's GENI) in its FIFO mode, as a touch screen's driver uses it
- * (board/goodix.c, board/fts.c): the engine's registers, its setting up for SPI at a rate, a transfer
+ * SPI through a serial engine (Qualcomm's GENI) in its FIFO mode, as board/nt36523.c uses it:
+ * the engine's registers, its setting up for SPI at a rate, a transfer
  * of so many bytes each way, and getting it going again after one went wrong.
  *
  * The file that includes this one has defined first: `se', where the engine is mapped; se_source_hz and

@@ -15,7 +15,7 @@
 #define GENERIC_PSCI_SMP                  1 /* more cores are started through PSCI, see osfmk/arm64/psci_smp.c */
 
 /*
- * The cores this kernel really runs on (Cortex-A55/A78, QEMU cortex-a76) are
+ * The cores this kernel runs on (Kryo 485 / Cortex-A55/A76 on SM8150) are
  * ARMv8.2: they set PSTATE.PAN on every exception entry, so the kernel must
  * know to lift it around user memory accesses.
  */
@@ -44,7 +44,7 @@
 /*
  * xnu-12377's apple_arm64_cpu.h (pulled in by sleh.c, pcb.c, machine_routines_common.c) reads the
  * MPIDR core-type field, defined per-board in the Apple apple_arm64_regs.h a non-Apple board does
- * not include.  A Cortex/QEMU core has one core type; report it as an E-core.
+ * not include.  A Cortex core has one core type; report it as an E-core.
  */
 #define MPIDR_CORETYPE_SHIFT  (16)
 #define MPIDR_CORETYPE_WIDTH  (3)
@@ -55,7 +55,7 @@
 
 #ifndef ASSEMBLER
 
-#define PL011_UART                      /* pe_serial.c's PL011 driver: QEMU virt's console */
+#define PL011_UART                      /* pe_serial.c's PL011 driver */
 
 /*
  * No fixed PLATFORM_PANIC_LOG_PADDR: the Raspberry Pi address (0x3c0fc000) is

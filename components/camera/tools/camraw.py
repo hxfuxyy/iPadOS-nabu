@@ -23,7 +23,6 @@ import struct
 import sys
 import zlib
 
-
 def png(path, width, height, rows, channels):
     def chunk(kind, body):
         return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
@@ -32,7 +31,6 @@ def png(path, width, height, rows, channels):
     with open(path, 'wb') as f:
         f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, kind, 0, 0, 0)) +
                 chunk(b'IDAT', zlib.compress(data, 6)) + chunk(b'IEND', b''))
-
 
 def unpack_raw10(line, width):
     out = [0] * width
@@ -46,7 +44,6 @@ def unpack_raw10(line, width):
         out[i + 2] = b[2] << 2 | (low >> 4 & 3)
         out[i + 3] = b[3] << 2 | (low >> 6 & 3)
     return out
-
 
 def main():
     if len(sys.argv) < 3:
@@ -62,7 +59,6 @@ def main():
     print(f'camraw.py: {sensor}: {width}x{height}, stride {stride}, format {fmt}, bayer {bayer}, {frames} frame(s) written whole, '
           f'the last in place {last}')
     if fmt in (2, 3):
-        # a picture Darwin made of a frame (cam=5, camera_test or mediaserverd): NV12 (full range) or BGRA
         base = 4096
         rows = []
         for y in range(height):
@@ -89,7 +85,6 @@ def main():
             break
         lines = [unpack_raw10(data[base + y * stride:base + (y + 1) * stride], width) for y in range(height)]
         png(f'{sys.argv[2]}-{n}-raw.png', width, height, [[v >> 2 for v in line] for line in lines], 1)
-        # one pixel a 2x2 cell
         offsets = {0: ((0, 0), (0, 1), (1, 0), (1, 1)), 1: ((0, 1), (0, 0), (1, 1), (1, 0)),
                    2: ((1, 0), (0, 0), (1, 1), (0, 1)), 3: ((1, 1), (0, 1), (1, 0), (0, 0))}[bayer]
         (ry, rx), (g1y, g1x), (g2y, g2x), (by, bx) = offsets
@@ -118,6 +113,5 @@ def main():
             rows.append(out)
         png(f'{sys.argv[2]}-{n}.png', width // 2, height // 2, rows, 3)
         print(f'camraw.py: {sys.argv[2]}-{n}.png ({width // 2}x{height // 2}) and {sys.argv[2]}-{n}-raw.png')
-
 
 main()

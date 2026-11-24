@@ -1,6 +1,4 @@
 #!/bin/bash
-# Offline, no kernel assembly/linking; writes only a temporary worktree directory.
-# XNU_SRC=... DRIVERKIT=... workbench/nabu_sound_check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 X=${XNU_SRC:?set XNU_SRC to the existing XNU headers}

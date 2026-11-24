@@ -1,27 +1,13 @@
 #!/bin/bash
-# Fetch what Sileo needs into jb/ (never in the repository, like fw-*): the Procursus bootstrap for
-# Darwin and the Sileo package, both for arm64 and both "rootless" -- everything under /var/jb.
-#
-# Rootless is what fits this port: / is an APFS image that cannot be written to, and /private/var
-# is the only writable filesystem there is (a memory filesystem, made afresh at every boot), so the
-# whole prefix has to live under /var. The binaries of the rootless distribution are built for
-# Darwin 15 and up (dpkg 1.22.6, apt 2.9.4) and Sileo for Darwin 11 and up; the "1800" in the path is the
-# name of the distribution, not a demand for Darwin 18.
-#
-# What is left behind in jb/:
-#   root/var/jb/...      the bootstrap with Sileo unpacked into it, as the phone will have it
-#   debs/                the packages it was made of, for a look
-# userland/userland/build.sh puts root/var/jb into the system image (as /jb, read only) and init copies it
-# to /private/var/jb at every boot.
 set -eo pipefail
-SUITE=1800                                              # the rootless distribution of Procursus
+SUITE=1800
 SILEO=org.coolstar.sileo_2.5.1_iphoneos-arm64.deb
 MIRROR=https://apt.procurs.us
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 OUT=$ROOT/jb
 mkdir -p "$OUT/debs"
 
-get() {                                                 # fetch into jb/, once
+get() {
 	if [ ! -s "$OUT/debs/$2" ]; then
 		curl -sL --fail -o "$OUT/debs/$2.part" "$1"
 		mv "$OUT/debs/$2.part" "$OUT/debs/$2"
@@ -34,10 +20,6 @@ rm -rf "$OUT/root"
 mkdir -p "$OUT/root"
 zstd -dc "$OUT/debs/bootstrap.tar.zst" | tar --no-same-owner -C "$OUT/root" -xf -
 [ -d "$OUT/root/var/jb" ] || { echo "mk-jb.sh: the bootstrap has no var/jb in it" >&2; exit 1; }
-# Unpacking as an ordinary user drops the set-user-ID and set-group-ID bits; they are put back on what
-# the bootstrap has them on: login above all (NewTerm logs the user in with "login -fp mobile", which
-# without the bit ends at once -- "Session Ended"), su, sudo, passwd, chpass, newgrp, quota. In the
-# image these files belong to root, so the bits mean what they say there.
 zstd -dc "$OUT/debs/bootstrap.tar.zst" | tar -tvf - | awk '$1 ~ /^-/ && ($1 ~ /^-..[sS]/ || $1 ~ /^-.....[sS]/) {
 	print substr($1, 4, 1) substr($1, 7, 1), $NF }' | while read -r bits path; do
 	[ -f "$OUT/root/$path" ] || continue
@@ -46,7 +28,6 @@ zstd -dc "$OUT/debs/bootstrap.tar.zst" | tar -tvf - | awk '$1 ~ /^-/ && ($1 ~ /^
 	echo "mk-jb.sh: set-ID bits back on ${path#./}"
 done
 
-# Sileo on top of it: a .deb is an ar archive of control and data, and the data is the tree itself
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 (cd "$TMP" && ar x "$OUT/debs/sileo.deb")
@@ -54,14 +35,8 @@ tar --no-same-owner -C "$OUT/root" -xf "$TMP"/data.tar.* 2>/dev/null ||
 	zstd -dc "$TMP/data.tar.zst" | tar --no-same-owner -C "$OUT/root" -xf -
 [ -d "$OUT/root/var/jb/Applications/Sileo.app" ] || { echo "mk-jb.sh: no Sileo.app in the package" >&2; exit 1; }
 
-# The package ships Sileo's root helper as -rwsr-xr-x root/root: everything Sileo does to the system
-# (apt, dpkg, making its own list directory) it does by spawning giveMeRoot, which is set-user-ID.
-# Unpacking the archive as an ordinary user drops that bit, and without it Sileo can read the
-# repositories and queue packages but install nothing. In the image the file belongs to root, so the
-# bit means what it says there.
 chmod 4755 "$OUT/root/var/jb/Applications/Sileo.app/giveMeRoot"
 
-# dpkg is to know that Sileo is installed, or Sileo itself will offer to install it again
 mkdir -p "$TMP/control" && tar --no-same-owner -C "$TMP/control" -xf "$TMP"/control.tar.* 2>/dev/null ||
 	zstd -dc "$TMP/control.tar.zst" | tar --no-same-owner -C "$TMP/control" -xf -
 {
@@ -70,14 +45,6 @@ mkdir -p "$TMP/control" && tar --no-same-owner -C "$TMP/control" -xf "$TMP"/cont
 	echo
 } >> "$OUT/root/var/jb/Library/dpkg/status"
 
-# ElleKit: the tweak-injection framework (Cydia Substrate's modern replacement). It is what loads a
-# tweak's .dylib into a process and does the function and method hooking; on a rootless jailbreak the
-# jailbreak itself installs it, and it is not in the apt repository, so it is fetched here from its own
-# distribution. Its libraries are fat (arm64 and arm64e): the arm64 slice runs on this phone's
-# Qualcomm chip. mobilesubstrate and org.coolstar.libhooker are virtual packages it Provides, which is
-# what preferenceloader and nearly every tweak depend on. Hakios inserts libhakios-tweaks through
-# inject.conf. That loader matches the installed tweak plists and opens the dylibs. Tweaks link
-# against ElleKit through libellekit, the Substrate framework or its compatibility symlinks.
 EK=ellekit_${ELLEKIT:-0.4.5}_iphoneos-arm64.deb
 get "https://ellekit.space/pool/$EK" "$EK"
 EKTMP=$(mktemp -d); trap 'rm -rf "$TMP" "$EKTMP"' EXIT
@@ -86,11 +53,9 @@ mkdir -p "$EKTMP/data" && { tar --no-same-owner -C "$EKTMP/data" -xf "$EKTMP"/da
 	zstd -dc "$EKTMP"/data.tar.zst | tar --no-same-owner -C "$EKTMP/data" -xf -; }
 cp -a "$EKTMP/data/var/jb/." "$OUT/root/var/jb/"
 mkdir -p "$OUT/root/var/jb/usr/lib/TweakInject"
-# the old tweak directory, a symlink to the new one, as ElleKit's own preinst makes it
 mkdir -p "$OUT/root/var/jb/Library/MobileSubstrate"
 rm -rf "$OUT/root/var/jb/Library/MobileSubstrate/DynamicLibraries"
 ln -s /var/jb/usr/lib/TweakInject "$OUT/root/var/jb/Library/MobileSubstrate/DynamicLibraries"
-# dpkg is to know ElleKit is installed, with what it Provides, so apt satisfies tweaks' "mobilesubstrate"
 {
 	mkdir -p "$EKTMP/control" && { tar --no-same-owner -C "$EKTMP/control" -xf "$EKTMP"/control.tar.* 2>/dev/null ||
 		zstd -dc "$EKTMP"/control.tar.zst | tar --no-same-owner -C "$EKTMP/control" -xf -; }
@@ -99,25 +64,13 @@ ln -s /var/jb/usr/lib/TweakInject "$OUT/root/var/jb/Library/MobileSubstrate/Dyna
 	echo
 } >> "$OUT/root/var/jb/Library/dpkg/status"
 
-# Newer versions of what the bootstrap carries, and anything else worth having before the first boot:
-# the bootstrap is a snapshot, and some of it is older than the repository (debianutils, launchctl).
-# apt on the phone would upgrade them, but only over the network and only after a boot, while what is
-# in the image is what a first boot has. PREINSTALL names them; mobilesubstrate is not among them
-# because there is no such package -- ElleKit above Provides it.
-# OpenSSH among them: with the phone's radio up (wifi=1) a shell on the running system costs
-# seconds instead of a rebuilt image and a six-minute boot, which changes how the rest of this
-# port can be worked on. Nothing starts it -- a scenario does (userland/userland/rc.jobs.ssh) -- and the
-# key that lets anyone in is not in the repository. dropbear would have been smaller, but its
-# package here depends on libtomcrypt1 and libtommath1, which are in no suite of this repository.
 PREINSTALL=${PREINSTALL-"debianutils launchctl preferenceloader openssh-server openssh-client openssh-sftp-server libssl3 libmd0 ldid libplist3"}
 if [ -n "$PREINSTALL" ]; then
-	# Pool versions move: never reuse a cached index when preparing a new bootstrap.
 	curl -sL --fail -o "$OUT/debs/Packages.new" "$MIRROR/dists/iphoneos-arm64-rootless/$SUITE/main/binary-iphoneos-arm64/Packages"
 	mv "$OUT/debs/Packages.new" "$OUT/debs/Packages"
 	MIRROR="$MIRROR" python3 "$ROOT/tools/jb-preinstall.py" "$OUT/root" "$OUT/debs/Packages" "$OUT/debs" $PREINSTALL
 fi
 
-# the repositories Sileo starts with: Procursus itself, where everything here came from
 mkdir -p "$OUT/root/var/jb/etc/apt/sources.list.d"
 cat > "$OUT/root/var/jb/etc/apt/sources.list.d/procursus.sources" <<EOF
 Types: deb
@@ -126,19 +79,9 @@ Suites: iphoneos-arm64-rootless/$SUITE
 Components: main
 EOF
 
-# The certificates for apt. gnutls here is built to trust /var/jb/etc/ssl/certs/cacert.pem, which the
-# package ca-certificates of the bootstrap brings along, and yet apt says "No system certificates
-# available" and refuses the handshake with the repository: it asks the system trust store for them,
-# and in this port trustd's own connections go unanswered (it talks to Apple and gets nothing back).
-# So apt is pointed at that file directly, which needs no trust store at all.
 mkdir -p "$OUT/root/var/jb/etc/apt/apt.conf.d"
 install -m 0644 "$ROOT/tools/apt.conf" "$OUT/root/var/jb/etc/apt/apt.conf.d/10hakios.conf"
 
-# Three packages of the bootstrap have no meaning on this port and only break apt: libkrw0 and
-# libdimentio0 read and write the kernel of a jailbroken phone through a plug-in that a jailbreak
-# supplies (libkrw0-plugin), and shshd saves its signing blobs with them. Here the kernel is ours;
-# nothing provides the plug-in, and apt refuses to install anything at all while one dependency in
-# the database is unmet. They go, files and all.
 for package in shshd libkrw0 libdimentio0; do
 	list=$OUT/root/var/jb/Library/dpkg/info/$package.list
 	if [ -f "$list" ]; then
@@ -158,15 +101,6 @@ for package in shshd libkrw0 libdimentio0; do
 	mv "$OUT/root/var/jb/Library/dpkg/status.new" "$OUT/root/var/jb/Library/dpkg/status"
 done
 
-# The dependency on "firmware" is taken out of the records of the packages that carry it. That
-# package is not a package: usr/libexec/firmware writes it straight into dpkg's database (the Darwin
-# version, "firmware 16.5"), no repository has it and nothing provides it. apt on the command line
-# is content with that -- but Sileo asks apt with an index of its own making (it writes a reduced
-# Packages file into var/lib/apt/sileolists and runs "apt-get -sqf ... -oDir::State::lists=
-# sileolists/"), and against that index apt calls the same firmware "not installable" and reports
-# org.coolstar.sileo and snaputil as broken. Sileo then shows those as errors and refuses to install
-# anything at all. What the dependency says -- "this Darwin is new enough" -- is true here by
-# construction: the system is Darwin 16.5 and cannot be anything else.
 python3 - "$OUT/root/var/jb/Library/dpkg/status" <<'EOF'
 import re, sys
 
@@ -189,11 +123,6 @@ open(path, 'w', encoding='utf-8').write('\n\n'.join(stanzas))
 print(f"mk-jb.sh: the dependency on \"firmware\" taken out of {changed} records")
 EOF
 
-# What the bootstrap's own prep_bootstrap.sh does, less what this port has no use for: it asks for a
-# terminal password through a window of its own, and sets login shells in an /etc that is made anew
-# at every boot anyway. What is left matters: usr/libexec/firmware puts a package named "firmware"
-# in dpkg's database with the Darwin version in it, which is what every other package depends on
-# (Sileo: "firmware (>= 11.0)"), and the few postinst scripts settle the shells and apt's own state.
 cat > "$OUT/root/var/jb/prep.sh" <<'PREP'
 #!/var/jb/bin/sh
 # Run once per boot, after the prefix has been grafted onto /var/jb (rc.jobs.sileo does it).

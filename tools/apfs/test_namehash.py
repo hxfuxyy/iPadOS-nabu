@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-# The hash in a directory record's key, worked out the way apfs_lib.c's lookup works it
-# out, against the hash APFS stored with every name of a volume that is plain ASCII:
-# CRC-32C over the name as little-endian 32-bit code points, started at all ones and not
-# inverted at the end, low 22 bits.  (Other names are hashed after Unicode canonical
-# decomposition, which the lookup does not do: it reads the directory through for them.)
-# Also that the records of a directory sort by the word holding hash and length, then by
-# name -- what lets the lookup stop at the first record past the hash.
-#
-# usage: test_namehash.py IMAGE
 
 import os
 import struct
@@ -24,14 +15,12 @@ for _i in range(256):
         _c = (_c >> 1) ^ POLY if _c & 1 else _c >> 1
     TABLE.append(_c)
 
-
 def name_hash(name):
     crc = 0xFFFFFFFF
     for ch in name:
         for b in struct.pack("<I", ord(ch)):
             crc = TABLE[(crc ^ b) & 0xFF] ^ (crc >> 8)
     return crc & 0x3FFFFF
-
 
 def main():
     if len(sys.argv) != 2:
@@ -73,7 +62,6 @@ def main():
     for name, nlh in bad:
         print("   %r: stored %06x, worked out %06x" % (name, nlh >> 10, name_hash(name)))
     return 0 if good == ascii_n and disorder == 0 else 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,5 +1,4 @@
-// clz_id: the bitcode of tools/kernels/clz_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/clz_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -171,4 +170,4 @@ constexpr uint8_t clz_id_bc[] = {
 
 constexpr size_t clz_id_bc_size = sizeof clz_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

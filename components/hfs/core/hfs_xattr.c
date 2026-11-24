@@ -3,7 +3,7 @@
  * Copyright (c) 2004-2020 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -54,7 +54,6 @@
 
 #define  ATTRIBUTE_FILE_NODE_SIZE   8192
 
-
 /* State information for the listattr_callback callback function. */
 struct listattr_callback_state {
 	u_int32_t   fileID;
@@ -68,13 +67,12 @@ struct listattr_callback_state {
 #endif /* HFS_COMPRESSION */
 };
 
-
 /* HFS Internal Names */
 #define XATTR_XATTREXTENTS_NAME	      "system.xattrextents"
 
 static u_int32_t emptyfinfo[8] = {0};
 
-static int hfs_zero_hidden_fields (struct cnode *cp, u_int8_t *finderinfo); 
+static int hfs_zero_hidden_fields (struct cnode *cp, u_int8_t *finderinfo);
 
 const char hfs_attrdatafilename[] = "Attribute Data";
 
@@ -112,12 +110,11 @@ typedef struct {
 	size_t len;
 } xbm_iter_t;
 
-// xattr IO subsystem assertion
 #define xattr_assert(cond) if(!(cond)) do { \
 	panic("xattr_assert() failed: %s",#cond); \
 } while(0)
 
-#define xattr_infomsg(...) // errmsg(__VA_ARGS__)
+#define xattr_infomsg(...)
 
 /*
  * Purely for documentation purposes, simulate C++ const_cast<>() in the C
@@ -152,7 +149,6 @@ static bool fext2cluster_check(const HFSPlusExtentDescriptor *fext, uint32_t fs_
 		uint64_t *out);
 static uint32_t xattr_cluster_scale(uint32_t fs_bsize);
 
-// xattr fext thread local storage routines
 static const HFSPlusExtentDescriptor **_Nullable xattr_fext_alloc(
 		xattr_io_info_t *info) __attribute__((warn_unused_result));
 static void xattr_fext_free(xattr_io_info_t *info,
@@ -165,7 +161,6 @@ static void xattr_fext_clear(xattr_io_info_t *info,
 static size_t xattr_fext_index(const xattr_io_info_t *info,
 		const HFSPlusExtentDescriptor **xfext);
 
-// xattr fext free bitmap routines, namespace `xbm_'
 static bool xbm_find_free(const xattr_io_info_t *info, size_t *out);
 static void xbm_set_used(xattr_io_info_t *info, size_t i);
 static void xbm_clear_used(xattr_io_info_t *info, size_t i);
@@ -173,12 +168,10 @@ static void xbm_clear_used(xattr_io_info_t *info, size_t i);
 static bool xbm_valid_index(const xattr_io_info_t *info, int64_t i);
 static size_t xbm_size(const xattr_io_info_t *info);
 
-// bitmap iterator functions
 static xbm_iter_t xbm_make_iter(const uint64_t *bitmap, size_t len);
 static bool xbm_iter_next(xbm_iter_t *ier);
 static size_t xbm_iter_peek(const xbm_iter_t *ier);
 
-// bitmap_ wrappers under namespace bm_
 static bool bm_find(const uint64_t *bm,
 		size_t from, size_t len, bool value, size_t *out);
 static bool bm_valid_index(int64_t i, size_t len);
@@ -296,7 +289,6 @@ hfs_vnop_removenamedstream(struct vnop_removenamedstream_args* ap)
 
 	hfs_lock_truncate(scp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 	if (VTOF(svp)->ff_size) {
-		// hfs_truncate will deal with the cnode lock
 		error = hfs_truncate(svp, 0, IO_NDELAY, 0, ap->a_context);
 	}
 	hfs_unlock_truncate(scp, HFS_LOCK_DEFAULT);
@@ -305,15 +297,14 @@ hfs_vnop_removenamedstream(struct vnop_removenamedstream_args* ap)
 }
 #endif
 
-
 /* Zero out the date added field for the specified cnode */
-static int hfs_zero_hidden_fields (struct cnode *cp, u_int8_t *finderinfo) 
+static int hfs_zero_hidden_fields (struct cnode *cp, u_int8_t *finderinfo)
 {
 	u_int8_t *finfo = finderinfo;
-    
+
 	/* Advance finfo by 16 bytes to the 2nd half of the finderinfo */
 	finfo = finfo + 16;
-	
+
 	if (S_ISREG(cp->c_attr.ca_mode) || S_ISLNK(cp->c_attr.ca_mode)) {
 		struct FndrExtendedFileInfo *extinfo = (struct FndrExtendedFileInfo *)finfo;
 		extinfo->document_id = 0;
@@ -329,7 +320,7 @@ static int hfs_zero_hidden_fields (struct cnode *cp, u_int8_t *finderinfo)
 		return -1;
 	}
 	return 0;
-    
+
 }
 
 /*
@@ -363,7 +354,7 @@ hfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 		if (decmpfs_hide && !(ap->a_options & XATTR_SHOWCOMPRESSION))
 				return ENOATTR;
 #endif /* HFS_COMPRESSION */
-		
+
 		/* Get the Finder Info. */
 		if (strcmp(ap->a_name, XATTR_FINDERINFO_NAME) == 0) {
 			u_int8_t finderinfo[32];
@@ -375,7 +366,7 @@ hfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 			/* Make a copy since we may not export all of it. */
 			bcopy(cp->c_finderinfo, finderinfo, sizeof(finderinfo));
 			hfs_unlock(cp);
-			
+
 			/* Zero out the date added field in the local copy */
 			hfs_zero_hidden_fields (cp, finderinfo);
 
@@ -424,7 +415,7 @@ hfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 			if ((cp->c_flag & C_DELETED) && (namelen == 0)) {
 				openunlinked = 1;
 			}
-			
+
 			result = hfs_vgetrsrc(hfsmp, vp, &rvp);
 			hfs_unlock(cp);
 			if (result) {
@@ -448,11 +439,11 @@ hfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 					 * it can return an authorization/permission/etc. Error
 					 * based on ap->a_context and thus deny this operation;
 					 * in that case, result != 0 and we won't proceed.
-					 * 
+					 *
 					 * However, if result == 0, it will have returned no data
 					 * because hfs_vnop_read hid the resource fork
 					 * (hence uio_resid(uio) == uio_size, i.e. the uio is untouched)
-					 * 
+					 *
 					 * In that case, we try again with the decmpfs_ctx context
 					 * to get the actual data
 					 */
@@ -478,16 +469,15 @@ hfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 	if ((result = hfs_lock(cp, HFS_SHARED_LOCK, HFS_LOCK_DEFAULT))) {
 		return (result);
 	}
-	
+
 	/* Check for non-rsrc, non-finderinfo EAs */
 	result = hfs_getxattr_internal (cp, ap, VTOHFS(cp->c_vp), 0);
 
 	hfs_unlock(cp);
-	
+
 	return MacToVFSError(result);
 }
 
-// Has same limitations as hfs_getxattr_internal below
 int hfs_xattr_read(vnode_t vp, const char *name, void *data, size_t *size)
 {
 	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
@@ -510,10 +500,10 @@ int hfs_xattr_read(vnode_t vp, const char *name, void *data, size_t *size)
 /*
  * getxattr_internal
  *
- * We break out this internal function which searches the attributes B-Tree and the 
- * overflow extents file to find non-resource, non-finderinfo EAs.  There may be cases 
- * where we need to get EAs in contexts where we are already holding the cnode lock, 
- * and to re-enter hfs_vnop_getxattr would cause us to double-lock the cnode.  Instead, 
+ * We break out this internal function which searches the attributes B-Tree and the
+ * overflow extents file to find non-resource, non-finderinfo EAs.  There may be cases
+ * where we need to get EAs in contexts where we are already holding the cnode lock,
+ * and to re-enter hfs_vnop_getxattr would cause us to double-lock the cnode.  Instead,
  * we can just directly call this function.
  *
  * We pass the hfsmp argument directly here because we may not necessarily have a cnode to
@@ -521,12 +511,12 @@ int hfs_xattr_read(vnode_t vp, const char *name, void *data, size_t *size)
  * are operating on the root directory (id 1), then we may not have a cnode.  In this case, if hte
  * 'cp' argument is NULL, then we need to use the 'fileid' argument as the entry to manipulate
  *
- * NOTE: This function assumes the cnode lock for 'cp' is held exclusive or shared. 
- */ 
-int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap, 
-		struct hfsmount *hfsmp, u_int32_t fileid) 
+ * NOTE: This function assumes the cnode lock for 'cp' is held exclusive or shared.
+ */
+int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
+		struct hfsmount *hfsmp, u_int32_t fileid)
 {
-	
+
 	struct filefork *btfile;
 	struct BTreeIterator * iterator = NULL;
 	size_t bufsize = 0;
@@ -545,21 +535,20 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 		target_id = fileid;
 	}
 
-
 	/* Bail if we don't have an EA B-Tree. */
 	if ((hfsmp->hfs_attribute_vp == NULL) ||
 	   ((cp) &&  (cp->c_attr.ca_recflags & kHFSHasAttributesMask) == 0)) {
 		result = ENOATTR;
 		goto exit;
 	}
-	
+
 	/* Initialize the B-Tree iterator for searching for the proper EA */
 	btfile = VTOF(hfsmp->hfs_attribute_vp);
-	
+
 	iterator = hfs_malloc_type(struct BTreeIterator);
 
-	/* Allocate memory for reading in the attribute record.  This buffer is 
-	 * big enough to read in all types of attribute records.  It is not big 
+	/* Allocate memory for reading in the attribute record.  This buffer is
+	 * big enough to read in all types of attribute records.  It is not big
 	 * enough to read inline attribute data which is read in later.
 	 */
 	recp_size = sizeof(HFSPlusAttrRecord);
@@ -577,15 +566,15 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_ATTRIBUTE, HFS_SHARED_LOCK);
 	result = BTSearchRecord(btfile, iterator, &btdata, &datasize, NULL);
 	hfs_systemfile_unlock(hfsmp, lockflags);
-	
+
 	if (result) {
 		if (result == btNotFound) {
 			result = ENOATTR;
 		}
 		goto exit;
 	}
-	
-	/* 
+
+	/*
 	 * Operate differently if we have inline EAs that can fit in the attribute B-Tree or if
 	 * we have extent based EAs.
 	 */
@@ -600,7 +589,7 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 			 * has 2 bytes set aside for attribute data).
 			 */
 			if (datasize < (sizeof(HFSPlusAttrData) - 2)) {
-				printf("hfs_getxattr: vol=%s %d,%s invalid record size %d (expecting %lu)\n", 
+				printf("hfs_getxattr: vol=%s %d,%s invalid record size %d (expecting %lu)\n",
 					   hfsmp->vcbVN, target_id, ap->a_name, datasize, sizeof(HFSPlusAttrData));
 				result = ENOATTR;
 				break;
@@ -611,9 +600,9 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 					/* User provided buffer is not large enough for the xattr data */
 					result = ERANGE;
 				} else {
-					/* Previous BTreeSearchRecord() read in only the attribute record, 
-					 * and not the attribute data.  Now allocate enough memory for 
-					 * both attribute record and data, and read the attribute record again. 
+					/* Previous BTreeSearchRecord() read in only the attribute record,
+					 * and not the attribute data.  Now allocate enough memory for
+					 * both attribute record and data, and read the attribute record again.
 					 */
 					bufsize = sizeof(HFSPlusAttrData) - 2 + recp->attrData.attrSize;
 					hfs_free_data(recp, recp_size);
@@ -652,7 +641,7 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 		/* Extent-Based EAs */
 		case kHFSPlusAttrForkData: {
 			if (datasize < sizeof(HFSPlusAttrForkData)) {
-				printf("hfs_getxattr: vol=%s %d,%s invalid record size %d (expecting %lu)\n", 
+				printf("hfs_getxattr: vol=%s %d,%s invalid record size %d (expecting %lu)\n",
 					   hfsmp->vcbVN, target_id, ap->a_name, datasize, sizeof(HFSPlusAttrForkData));
 				result = ENOATTR;
 				break;
@@ -673,7 +662,7 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 				u_int32_t totalblocks;
 				u_int32_t blkcnt;
 				u_int32_t attrlen;
-				
+
 				totalblocks = recp->forkData.theFork.totalBlocks;
 				/* Ignore bogus block counts. */
 				if (totalblocks > howmany(HFS_XATTR_MAXSIZE, hfsmp->blockSize)) {
@@ -681,18 +670,18 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 					break;
 				}
 				attrlen = recp->forkData.theFork.logicalSize;
-				
+
 				/* Get a buffer to hold the worst case amount of extents. */
 				extentbufsize = totalblocks * sizeof(HFSPlusExtentDescriptor);
 				extentbufsize = roundup(extentbufsize, sizeof(HFSPlusExtentRecord));
 				extentbuf = hfs_malloc_zero_data(extentbufsize);
 				extentptr = extentbuf;
-				
+
 				/* Grab the first 8 extents. */
 				bcopy(&recp->forkData.theFork.extents[0], extentptr, sizeof(HFSPlusExtentRecord));
 				extentptr += kHFSPlusExtentDensity;
 				blkcnt = count_extent_blocks(totalblocks, recp->forkData.theFork.extents);
-				
+
 				/* Now lookup the overflow extents. */
 				lockflags = hfs_systemfile_lock(hfsmp, SFL_ATTRIBUTE, HFS_SHARED_LOCK);
 				while (blkcnt < totalblocks) {
@@ -711,37 +700,36 @@ int hfs_getxattr_internal (struct cnode *cp, struct vnop_getxattr_args *ap,
 					extentptr += kHFSPlusExtentDensity;
 					blkcnt += count_extent_blocks(totalblocks, recp->overflowExtents.extents);
 				}
-				
+
 				/* Release Attr B-Tree lock */
 				hfs_systemfile_unlock(hfsmp, lockflags);
-				
+
 				if (blkcnt < totalblocks) {
 					result = ENOATTR;
 				} else {
 					result = read_attr_data(hfsmp, uio, attrlen, extentbuf);
 				}
 				hfs_free_data(extentbuf, extentbufsize);
-				
+
 			} else { /* No overflow extents. */
 				result = read_attr_data(hfsmp, uio, recp->forkData.theFork.logicalSize, recp->forkData.theFork.extents);
 			}
 			break;
 		}
-			
+
 		default:
 			/* We only support Extent or inline EAs.  Default to ENOATTR for anything else */
 			result = ENOATTR;
-			break;		
+			break;
 	}
-	
-exit:	
+
+exit:
 	hfs_free_type(iterator, struct BTreeIterator);
 	hfs_free_data(recp, recp_size);
-	
-	return result;
-	
-}
 
+	return result;
+
+}
 
 /*
  * Set the data of an extended attribute.
@@ -826,17 +814,17 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 			if (fi.info.fdType == SWAP_BE32(kHardLinkFileType)) {
 				hfs_unlock(cp);
 				return (EPERM);
-			} 
+			}
 		}
 
 		/* Grab the current date added from the cnode */
 		dateadded = hfs_get_dateadded (cp);
 		if (S_ISREG(cp->c_attr.ca_mode) || S_ISLNK(cp->c_attr.ca_mode)) {
 			struct FndrExtendedFileInfo *extinfo = (struct FndrExtendedFileInfo *)((u_int8_t*)cp->c_finderinfo + 16);
-			/* 
-			 * Grab generation counter directly from the cnode 
-			 * instead of calling hfs_get_gencount(), because 
-			 * for zero generation count values hfs_get_gencount() 
+			/*
+			 * Grab generation counter directly from the cnode
+			 * instead of calling hfs_get_gencount(), because
+			 * for zero generation count values hfs_get_gencount()
 			 * lies and bumps it up to one.
 			 */
 			write_gen_counter = extinfo->write_gen_counter;
@@ -847,11 +835,11 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 			document_id = extinfo->document_id;
 		}
 
-		/* 
-		 * Zero out the finder info's reserved fields like date added, 
-		 * generation counter, and document id to ignore user's attempts 
-		 * to set it 
-		 */ 
+		/*
+		 * Zero out the finder info's reserved fields like date added,
+		 * generation counter, and document id to ignore user's attempts
+		 * to set it
+		 */
 		hfs_zero_hidden_fields(cp, fi.data);
 
 		if (bcmp(finderinfo_start, emptyfinfo, attrsize)) {
@@ -868,9 +856,9 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 			}
 		}
 
-		/* 
-		 * Now restore the date added and other reserved fields to the finderinfo to 
-		 * be written out.  Advance to the 2nd half of the finderinfo to write them 
+		/*
+		 * Now restore the date added and other reserved fields to the finderinfo to
+		 * be written out.  Advance to the 2nd half of the finderinfo to write them
 		 * out into the buffer.
 		 *
 		 * Make sure to endian swap the date added back into big endian.  When we used
@@ -896,7 +884,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 		} else {
 			bcopy(&fi.data[8], finderinfo_start, attrsize);
 		}
-	
+
 		/* Updating finderInfo updates change time and modified time */
 		cp->c_touch_chgtime = TRUE;
 		cp->c_flag |= C_MODIFIED;
@@ -948,7 +936,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 				return (ENOATTR);
 			}
 		}
-		
+
 		/*
 		 * Note that we could be called on to grab the rsrc fork vnode
 		 * for a file that has become open-unlinked.
@@ -964,7 +952,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 		}
 		/* VNOP_WRITE marks cnode as needing a modtime update */
 		result = VNOP_WRITE(rvp, uio, 0, ap->a_context);
-		
+
 		/* if open unlinked, force it inactive */
 		if (openunlinked) {
 			int vref;
@@ -972,7 +960,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 			if (vref == 0) {
 				vnode_rele(rvp);
 			}
-			vnode_recycle (rvp);	
+			vnode_recycle (rvp);
 		} else {
 			/* cnode is not open-unlinked, so re-lock cnode to sync */
 			if ((result = hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT))) {
@@ -980,7 +968,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 				vnode_put(rvp);
 				return result;
 			}
-			
+
 			/* hfs fsync rsrc fork to force to disk and update modtime */
 			result = hfs_fsync (rvp, MNT_NOWAIT, 0, vfs_context_proc (ap->a_context));
 			hfs_unlock (cp);
@@ -1000,7 +988,7 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 
 	/*
 	 * Attempt to copy the users attr data before taking any locks,
-	 * only if it will be an inline attribute.  For larger attributes, 
+	 * only if it will be an inline attribute.  For larger attributes,
 	 * the data will be directly read from the uio.
 	 */
 	if (attrsize > 0 &&
@@ -1019,8 +1007,8 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 		goto exit;
 	}
 	cp = VTOC(vp);
-	
-	/* 
+
+	/*
 	 * If we're trying to set a non-finderinfo, non-resourcefork EA, then
 	 * call the breakout function.
 	 */
@@ -1037,7 +1025,6 @@ hfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 	return (result == btNotFound ? ENOATTR : MacToVFSError(result));
 }
 
-// Has same limitations as hfs_setxattr_internal below
 int hfs_xattr_write(vnode_t vp, const char *name, const void *data, size_t size)
 {
 	struct vnop_setxattr_args args = {
@@ -1050,23 +1037,23 @@ int hfs_xattr_write(vnode_t vp, const char *name, const void *data, size_t size)
 
 /*
  * hfs_setxattr_internal
- * 
+ *
  * Internal function to set non-rsrc, non-finderinfo EAs to either the attribute B-Tree or
  * extent-based EAs.
  *
  * See comments from hfs_getxattr_internal on why we need to pass 'hfsmp' and fileid here.
  * The gist is that we could end up writing to the root folder which may not have a cnode.
  *
- * Assumptions: 
+ * Assumptions:
  *		1. cnode 'cp' is locked EXCLUSIVE before calling this function.
  *		2. data_ptr contains data to be written.  If gathering data from userland, this must be
- *			done before calling this function.  
- *		3. If data originates entirely in-kernel, use a null UIO, and ensure the size is less than 
- *			hfsmp->hfs_max_inline_attrsize bytes long. 
- */ 
+ *			done before calling this function.
+ *		3. If data originates entirely in-kernel, use a null UIO, and ensure the size is less than
+ *			hfsmp->hfs_max_inline_attrsize bytes long.
+ */
 int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsize,
-						   struct vnop_setxattr_args *ap, struct hfsmount *hfsmp, 
-						   u_int32_t fileid) 
+						   struct vnop_setxattr_args *ap, struct hfsmount *hfsmp,
+						   u_int32_t fileid)
 {
 	uio_t uio = ap->a_uio;
 	struct vnode *vp = ap->a_vp;
@@ -1090,14 +1077,14 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 	} else {
 		target_id = fileid;
 	}
-	
+
 	/* Start a transaction for our changes. */
 	if (hfs_start_transaction(hfsmp) != 0) {
 	    result = EINVAL;
 	    goto exit;
 	}
 	started_transaction = 1;
-	
+
 	/*
 	 * Once we started the transaction, nobody can compete
 	 * with us, so make sure this file is still there.
@@ -1106,7 +1093,7 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 		result = ENOENT;
 		goto exit;
 	}
-	
+
 	/*
 	 * If there isn't an attributes b-tree then create one.
 	 */
@@ -1129,32 +1116,32 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 	if (result) {
 		goto exit;
 	}
-	
+
 	/* Preflight for replace/create semantics. */
 	btfile = VTOF(hfsmp->hfs_attribute_vp);
 	btdata.bufferAddress = &attrdata;
 	btdata.itemSize = sizeof(attrdata);
 	btdata.itemCount = 1;
 	exists = BTSearchRecord(btfile, iterator, &btdata, NULL, NULL) == 0;
-	
+
 	/* Replace requires that the attribute already exists. */
 	if ((ap->a_options & XATTR_REPLACE) && !exists) {
 		result = ENOATTR;
-		goto exit;	
+		goto exit;
 	}
 	/* Create requires that the attribute doesn't exist. */
 	if ((ap->a_options & XATTR_CREATE) && exists) {
 		result = EEXIST;
-		goto exit;	
+		goto exit;
 	}
-	
+
 	/* If it won't fit inline then use extent-based attributes. */
 	if (attrsize > hfsmp->hfs_max_inline_attrsize) {
 		int blkcnt;
 		int extentblks;
 		u_int32_t *keystartblk;
 		int i;
-		
+
 		if (uio == NULL) {
 			/*
 			 * setxattrs originating from in-kernel are not supported if they are bigger
@@ -1164,7 +1151,7 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 			result = EPERM;
 			goto exit;
 		}
-		
+
 		/* Get some blocks. */
 		blkcnt = howmany(attrsize, hfsmp->blockSize);
 		extentbufsize = blkcnt * sizeof(HFSPlusExtentDescriptor);
@@ -1209,27 +1196,27 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 		btdata.bufferAddress = recp;
 		btdata.itemCount = 1;
 		btdata.itemSize = sizeof(HFSPlusAttrForkData);
-		
+
 		recp->recordType = kHFSPlusAttrForkData;
 		recp->forkData.reserved = 0;
 		recp->forkData.theFork.logicalSize = attrsize;
 		recp->forkData.theFork.clumpSize = 0;
 		recp->forkData.theFork.totalBlocks = blkcnt;
 		bcopy(extentptr, recp->forkData.theFork.extents, sizeof(HFSPlusExtentRecord));
-		
+
 		(void) hfs_buildattrkey(target_id, ap->a_name, (HFSPlusAttrKey *)&iterator->key);
-		
+
 		result = BTInsertRecord(btfile, iterator, &btdata, btdata.itemSize);
 		if (result) {
-			printf ("hfs_setxattr: BTInsertRecord(): vol=%s %d,%s err=%d\n", 
+			printf ("hfs_setxattr: BTInsertRecord(): vol=%s %d,%s err=%d\n",
 					hfsmp->vcbVN, target_id, ap->a_name, result);
-			goto exit; 
+			goto exit;
 		}
 		extentblks = count_extent_blocks(blkcnt, recp->forkData.theFork.extents);
 		blkcnt -= extentblks;
 		keystartblk = &((HFSPlusAttrKey *)&iterator->key)->startBlock;
 		i = 0;
-		
+
 		/* Create overflow extents as needed. */
 		while (blkcnt > 0) {
 			/* Initialize the key and record. */
@@ -1237,28 +1224,28 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 			btdata.itemSize = sizeof(HFSPlusAttrExtents);
 			recp->recordType = kHFSPlusAttrExtents;
 			recp->overflowExtents.reserved = 0;
-			
+
 			/* Copy the next set of extents. */
 			i += kHFSPlusExtentDensity;
 			bcopy(&extentptr[i], recp->overflowExtents.extents, sizeof(HFSPlusExtentRecord));
-			
+
 			result = BTInsertRecord(btfile, iterator, &btdata, btdata.itemSize);
 			if (result) {
-				printf ("hfs_setxattr: BTInsertRecord() overflow: vol=%s %d,%s err=%d\n", 
+				printf ("hfs_setxattr: BTInsertRecord() overflow: vol=%s %d,%s err=%d\n",
 						hfsmp->vcbVN, target_id, ap->a_name, result);
 				goto exit;
 			}
 			extentblks = count_extent_blocks(blkcnt, recp->overflowExtents.extents);
 			blkcnt -= extentblks;
 		}
-	} else { /* Inline data */ 
+	} else { /* Inline data */
 		if (exists) {
 			result = remove_attribute_records(hfsmp, iterator);
 			if (result) {
 				goto exit;
 			}
 		}
-		
+
 		/* Calculate size of record rounded up to multiple of 2 bytes. */
 		btdata.itemSize = sizeof(HFSPlusAttrData) - 2 + attrsize + ((attrsize & 1) ? 1 : 0);
 		recp_size = btdata.itemSize;
@@ -1268,14 +1255,14 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 		recp->attrData.reserved[0] = 0;
 		recp->attrData.reserved[1] = 0;
 		recp->attrData.attrSize = attrsize;
-		
+
 		/* Copy in the attribute data (if any). */
 		if (attrsize > 0) {
 			if (data_ptr) {
 				bcopy(data_ptr, (char *)&recp->attrData + offsetof(HFSPlusAttrData, attrData), attrsize);   /* attrData[2] is "variable length": copy past the declared 2 bytes through the record's base */
 			} else {
-				/* 
-				 * A null UIO meant it originated in-kernel.  If they didn't supply data_ptr 
+				/*
+				 * A null UIO meant it originated in-kernel.  If they didn't supply data_ptr
 				 * then deny the copy operation.
 				 */
 				if (uio == NULL) {
@@ -1284,19 +1271,19 @@ int hfs_setxattr_internal (struct cnode *cp, const void *data_ptr, size_t attrsi
 				}
 				result = uiomove((caddr_t)&recp->attrData.attrData, attrsize, uio);
 			}
-			
+
 			if (result) {
 				goto exit;
 			}
 		}
-		
+
 		(void) hfs_buildattrkey(target_id, ap->a_name, (HFSPlusAttrKey *)&iterator->key);
-		
+
 		btdata.bufferAddress = recp;
 		btdata.itemCount = 1;
 		result = BTInsertRecord(btfile, iterator, &btdata, btdata.itemSize);
 	}
-	
+
 exit:
 	if (btfile && started_transaction) {
 		(void) BTFlushPath(btfile);
@@ -1305,7 +1292,7 @@ exit:
 	if (result == 0) {
 		if (vp) {
 			cp = VTOC(vp);
-			/* Setting an attribute only updates change time and not 
+			/* Setting an attribute only updates change time and not
 			 * modified time of the file.
 			 */
 			cp->c_touch_chgtime = TRUE;
@@ -1323,16 +1310,13 @@ exit:
 		}
 		hfs_end_transaction(hfsmp);
 	}
-	
+
 	hfs_free_data(recp, recp_size);
 	hfs_free_data(extentptr, extentbufsize);
 	hfs_free_type(iterator, struct BTreeIterator);
-	
-	return result;	
+
+	return result;
 }
-
-
-
 
 /*
  * Remove an extended attribute.
@@ -1369,7 +1353,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 		return ENOATTR;
 	}
 #endif /* HFS_COMPRESSION */
-	
+
 	/* If Resource Fork is non-empty then truncate it. */
 	if (strcmp(ap->a_name, XATTR_RESOURCEFORK_NAME) == 0) {
 		struct vnode *rvp = NULL;
@@ -1392,7 +1376,6 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 
 		hfs_lock_truncate(VTOC(rvp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 
-		// Tell UBC now before we take the cnode lock and start the transaction
 		hfs_ubc_setsize(rvp, 0, false);
 
 		if ((result = hfs_lock(VTOC(rvp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT))) {
@@ -1401,7 +1384,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 			return (result);
 		}
 
-		/* Start a transaction for encapsulating changes in 
+		/* Start a transaction for encapsulating changes in
 		 * hfs_truncate() and hfs_update()
 		 */
 		if ((result = hfs_start_transaction(hfsmp))) {
@@ -1432,35 +1415,34 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 		u_int8_t finderinfo[32];
 		u_int32_t date_added = 0, write_gen_counter = 0, document_id = 0;
 		u_int8_t *finfo = NULL;
-        
+
 		if ((result = hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT))) {
 			return (result);
 		}
-		
+
 		/* Use the local copy to store our temporary changes. */
 		bcopy(cp->c_finderinfo, finderinfo, sizeof(finderinfo));
-		
-		
+
 		/* Zero out the date added field in the local copy */
 		hfs_zero_hidden_fields (cp, finderinfo);
-		
+
 		/* Don't expose a symlink's private type/creator. */
 		if (vnode_islnk(vp)) {
 			struct FndrFileInfo *fip;
-			
+
 			fip = (struct FndrFileInfo *)&finderinfo;
 			fip->fdType = 0;
 			fip->fdCreator = 0;
 		}
-		
+
 		/* Do the byte compare against the local copy */
 		if (bcmp(finderinfo, emptyfinfo, sizeof(emptyfinfo)) == 0) {
             hfs_unlock(cp);
 			return (ENOATTR);
 		}
-		
-		/* 
-		 * If there was other content, zero out everything except 
+
+		/*
+		 * If there was other content, zero out everything except
 		 * type/creator and date added.  First, save the date added.
 		 */
 		finfo = cp->c_finderinfo;
@@ -1476,7 +1458,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 			write_gen_counter = extinfo->write_gen_counter;
 			document_id = extinfo->document_id;
 		}
-		
+
 		if (vnode_islnk(vp)) {
 			/* Ignore type/creator */
 			finderinfo_start = &cp->c_finderinfo[8];
@@ -1486,8 +1468,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 			finderinfo_size = sizeof(cp->c_finderinfo);
 		}
 		bzero(finderinfo_start, finderinfo_size);
-		
-		
+
 		/* Now restore the date added */
 		if (S_ISREG(cp->c_attr.ca_mode) || S_ISLNK(cp->c_attr.ca_mode)) {
 			struct FndrExtendedFileInfo *extinfo = (struct FndrExtendedFileInfo *)finfo;
@@ -1500,14 +1481,14 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 			extinfo->write_gen_counter = write_gen_counter;
 			extinfo->document_id = document_id;
 		}
-        
+
 		/* Updating finderInfo updates change time and modified time */
 		cp->c_touch_chgtime = TRUE;
 		cp->c_flag |= C_MODIFIED;
 		hfs_update(vp, 0);
-        
+
 		hfs_unlock(cp);
-        
+
 		return (0);
 	}
 
@@ -1523,7 +1504,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 
 	result = hfs_buildattrkey(cp->c_fileid, ap->a_name, (HFSPlusAttrKey *)&iterator->key);
 	if (result) {
-		goto exit;	
+		goto exit;
 	}
 
 	if (hfs_start_transaction(hfsmp) != 0) {
@@ -1531,7 +1512,7 @@ hfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 	    goto exit;
 	}
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_ATTRIBUTE | SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-	
+
 	result = remove_attribute_records(hfsmp, iterator);
 
 	hfs_systemfile_unlock(hfsmp, lockflags);
@@ -1572,70 +1553,64 @@ exit_nolock:
 /*
  * Removes a non rsrc-fork, non-finderinfo EA from the specified file ID.
  * Note that this results in a bit of code duplication for the xattr removal
- * path.  This is done because it's a bit messy to deal with things without the 
+ * path.  This is done because it's a bit messy to deal with things without the
  * cnode.  This function is used by exchangedata to port XATTRS to alternate
- * fileIDs while everything is locked, and the cnodes are in a transitional state.  
+ * fileIDs while everything is locked, and the cnodes are in a transitional state.
  *
  * Assumes that the cnode backing the fileid specified is LOCKED.
- */ 
+ */
 
-int 
+int
 hfs_removexattr_by_id (struct hfsmount *hfsmp, uint32_t fileid, const char *xattr_name ) {
-	struct BTreeIterator iter; // allocated on the stack to avoid heap allocation mid-txn
+	struct BTreeIterator iter;
 	int ret = 0;
 	int started_txn = 0;
 	int lockflags;
 
 	memset (&iter, 0, sizeof(iter));
 
-	//position the B-Tree iter key before grabbing locks and starting a txn 	
 	ret = hfs_buildattrkey (fileid, xattr_name, (HFSPlusAttrKey*)&iter.key);
 	if (ret) {
 		goto xattr_out;
-	}	
+	}
 
-	//note: this is likely a nested transaction since there is a global transaction cover
 	if (hfs_start_transaction (hfsmp) != 0) {
-		ret = EINVAL;		
-		goto xattr_out;		
+		ret = EINVAL;
+		goto xattr_out;
 	}
 	started_txn = 1;
 
-
     lockflags = hfs_systemfile_lock(hfsmp, SFL_ATTRIBUTE | SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
 
-	//actually remove the EA from the tree
     ret = remove_attribute_records(hfsmp, &iter);
 
     hfs_systemfile_unlock(hfsmp, lockflags);
-	
+
 	/*
    	 * NOTE: Responsibility of the caller to remove the "has XATTRs" bit in the catalog record
-	 * if this was the last EA.  
-	 */	 
-
+	 * if this was the last EA.
+	 */
 
 xattr_out:
 	if (started_txn) {
 		hfs_end_transaction(hfsmp);
 	}
 
-	return MacToVFSError(ret);	
-		
+	return MacToVFSError(ret);
+
 }
 
-
-/* Check if any attribute record exist for given fileID.  This function 
- * is called by hfs_vnop_removexattr to determine if it should clear the 
+/* Check if any attribute record exist for given fileID.  This function
+ * is called by hfs_vnop_removexattr to determine if it should clear the
  * attribute bit in the catalog record or not.
- * 
+ *
  * Note - you must acquire a shared lock on the attribute btree before
  *        calling this function.
- * 
- * Output: 
+ *
+ * Output:
  * 	EEXIST	- If attribute record was found
  *	0	- Attribute was not found
- *	(other)	- Other error (such as EIO) 
+ *	(other)	- Other error (such as EIO)
  */
 int
 file_attribute_exist(struct hfsmount *hfsmp, uint32_t fileID)
@@ -1645,8 +1620,6 @@ file_attribute_exist(struct hfsmount *hfsmp, uint32_t fileID)
 	struct filefork *btfile;
 	int result = 0;
 
-	// if there's no attribute b-tree we sure as heck
-	// can't have any attributes!
 	if (hfsmp->hfs_attribute_vp == NULL) {
 	    return false;
 	}
@@ -1671,7 +1644,7 @@ file_attribute_exist(struct hfsmount *hfsmp, uint32_t fileID)
 	 * no more attributes exist for this fileID
 	 */
 	if ((result && (result == btNotFound)) || (key->fileID != fileID)) {
-		result = 0;	
+		result = 0;
 	} else {
 		result = EEXIST;
 	}
@@ -1680,7 +1653,6 @@ out:
 	hfs_free_type(iterator, struct BTreeIterator);
 	return result;
 }
-
 
 /*
  * Remove all the records for a given attribute.
@@ -1765,7 +1737,6 @@ exit:
 	return (result == btNotFound ? ENOATTR :  MacToVFSError(result));
 }
 
-
 /*
  * Retrieve the list of extended attribute names.
  */
@@ -1794,22 +1765,21 @@ hfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 	int result;
     u_int8_t finderinfo[32];
 
-
 	if (VNODE_IS_RSRC(vp)) {
 		return (EPERM);
 	}
-	
+
 #if HFS_COMPRESSION
 	int compressed = hfs_file_is_compressed(cp, 1); /* 1 == don't take the cnode lock */
 #endif /* HFS_COMPRESSION */
-	
+
 	hfsmp = VTOHFS(vp);
 	*ap->a_size = 0;
-	
-	/* 
+
+	/*
 	 * Take the truncate lock; this serializes us against the ioctl
 	 * to truncate data & reset the decmpfs state
-	 * in the compressed file handler. 
+	 * in the compressed file handler.
 	 */
 	hfs_lock_truncate(cp, HFS_SHARED_LOCK, HFS_LOCK_DEFAULT);
 
@@ -1819,24 +1789,23 @@ hfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 		return (result);
 	}
 
-	/* 
+	/*
 	 * Make a copy of the cnode's finderinfo to a local so we can
 	 * zero out the date added field.  Also zero out the private type/creator
 	 * for symlinks.
 	 */
 	bcopy(cp->c_finderinfo, finderinfo, sizeof(finderinfo));
 	hfs_zero_hidden_fields (cp, finderinfo);
-	
+
 	/* Don't expose a symlink's private type/creator. */
 	if (vnode_islnk(vp)) {
 		struct FndrFileInfo *fip;
-		
+
 		fip = (struct FndrFileInfo *)&finderinfo;
 		fip->fdType = 0;
 		fip->fdCreator = 0;
-	}	
+	}
 
-	
 	/* If Finder Info is non-empty then export it's name. */
 	if (bcmp(finderinfo, emptyfinfo, sizeof(emptyfinfo)) != 0) {
 		if (uio == NULL) {
@@ -1886,7 +1855,7 @@ hfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 
 	result = hfs_buildattrkey(cp->c_fileid, NULL, (HFSPlusAttrKey *)&iterator->key);
 	if (result)
-		goto exit;	
+		goto exit;
 
 	/*
 	 * Lock the user's buffer here so that we won't fault on
@@ -1939,10 +1908,9 @@ exit:
 	hfs_free_type(iterator, struct BTreeIterator);
 	hfs_unlock(cp);
 	hfs_unlock_truncate(cp, HFS_LOCK_DEFAULT);
-	
+
 	return MacToVFSError(result);
 }
-
 
 /*
  * Callback - called for each attribute record
@@ -1981,7 +1949,7 @@ listattr_callback(const HFSPlusAttrKey *key, __unused const HFSPlusAttrData *dat
 	if (!state->showcompressed && decmpfs_hides_xattr(state->ctx, VTOCMP(state->vp), attrname) )
 		return 1; /* continue */
 #endif /* HFS_COMPRESSION */
-	
+
 	if (state->uio == NULL) {
 		state->size += bytecount;
 	} else {
@@ -2016,7 +1984,7 @@ listattr_callback(const HFSPlusAttrKey *key, __unused const HFSPlusAttrData *dat
  * ending the transaction.
  */
 int
-hfs_removeallattr(struct hfsmount *hfsmp, u_int32_t fileid, 
+hfs_removeallattr(struct hfsmount *hfsmp, u_int32_t fileid,
 				  bool *open_transaction)
 {
 	BTreeIterator *iterator = NULL;
@@ -2105,8 +2073,8 @@ hfs_xattr_init(struct hfsmount * hfsmp)
 
 /*
  * Enable/Disable volume attributes stored as EA for root file system.
- * Supported attributes are - 
- *	1. Extent-based Extended Attributes 
+ * Supported attributes are -
+ *	1. Extent-based Extended Attributes
  */
 int
 hfs_set_volxattr(struct hfsmount *hfsmp, unsigned int xattrtype, int state)
@@ -2185,9 +2153,9 @@ hfs_set_volxattr(struct hfsmount *hfsmp, unsigned int xattrtype, int state)
 	/* Update the state in the mount point */
 	hfs_lock_mount (hfsmp);
 	if (state == 0) {
-		hfsmp->hfs_flags &= ~HFS_XATTR_EXTENTS; 
+		hfsmp->hfs_flags &= ~HFS_XATTR_EXTENTS;
 	} else {
-		hfsmp->hfs_flags |= HFS_XATTR_EXTENTS; 
+		hfsmp->hfs_flags |= HFS_XATTR_EXTENTS;
 	}
 	hfs_unlock_mount (hfsmp);
 
@@ -2196,11 +2164,10 @@ exit:
 	return MacToVFSError(result);
 }
 
-
 /*
  * hfs_attrkeycompare - compare two attribute b-tree keys.
  *
- * The name portion of the key is compared using a 16-bit binary comparison. 
+ * The name portion of the key is compared using a 16-bit binary comparison.
  * This is called from the b-tree code.
  */
 int
@@ -2212,7 +2179,7 @@ hfs_attrkeycompare(HFSPlusAttrKey *searchKey, HFSPlusAttrKey *trialKey)
 	searchFileID = searchKey->fileID;
 	trialFileID = trialKey->fileID;
 	result = 0;
-	
+
 	if (searchFileID > trialFileID) {
 		++result;
 	} else if (searchFileID < trialFileID) {
@@ -2224,7 +2191,7 @@ hfs_attrkeycompare(HFSPlusAttrKey *searchKey, HFSPlusAttrKey *trialKey)
 		int length2 = trialKey->attrNameLen;
 		u_int16_t c1, c2;
 		int length;
-	
+
 		if (length1 < length2) {
 			length = length1;
 			--result;
@@ -2234,11 +2201,11 @@ hfs_attrkeycompare(HFSPlusAttrKey *searchKey, HFSPlusAttrKey *trialKey)
 		} else {
 			length = length1;
 		}
-	
+
 		while (length--) {
 			c1 = *(str1++);
 			c2 = *(str2++);
-	
+
 			if (c1 > c2) {
 				result = 1;
 				break;
@@ -2263,7 +2230,6 @@ hfs_attrkeycompare(HFSPlusAttrKey *searchKey, HFSPlusAttrKey *trialKey)
 	return result;
 }
 
-
 /*
  * hfs_buildattrkey - build an Attribute b-tree key
  */
@@ -2276,7 +2242,7 @@ hfs_buildattrkey(u_int32_t fileID, const char *attrname, HFSPlusAttrKey *key)
 	if (attrname != NULL) {
 		/*
 		 * Convert filename from UTF-8 into Unicode
-		 */	
+		 */
 		result = utf8_decodestr((const u_int8_t *)attrname, strlen(attrname), key->attrName,
 					&unicodeBytes, sizeof(key->attrName), 0, 0);
 		if (result) {
@@ -2317,12 +2283,11 @@ getnodecount(struct hfsmount *hfsmp, size_t nodesize)
 	calcbytes = MIN(hfsmp->hfs_catalog_cp->c_datafork->ff_size / 5, 20 * 1024 * 1024);
 
 	calcbytes = MAX(calcbytes, hfsmp->hfs_catalog_cp->c_datafork->ff_clumpsize);
-	
+
 	calcbytes = MIN(calcbytes, freebytes / 10);
 
 	return (MAX(2, (int)(calcbytes / nodesize)));
 }
-
 
 /*
  * getmaxinlineattrsize - calculate maximum inline attribute size.
@@ -2349,22 +2314,22 @@ getmaxinlineattrsize(struct vnode * attrvp)
 	maxsize -= sizeof(HFSPlusAttrKey);       /* minus maximum key size */
 	maxsize -= sizeof(HFSPlusAttrData) - 2;  /* minus data header */
 	maxsize &= 0xFFFFFFFE;                   /* multiple of 2 bytes */
-	
+
 	return (maxsize);
 }
 
 /*
- * Initialize vnode for attribute data I/O.  
- * 
- * On success, 
+ * Initialize vnode for attribute data I/O.
+ *
+ * On success,
  * 	- returns zero
  * 	- the attrdata vnode is initialized as hfsmp->hfs_attrdata_vp
- * 	- an iocount is taken on the attrdata vnode which exists 
- * 	  for the entire duration of the mount.  It is only dropped 
+ * 	- an iocount is taken on the attrdata vnode which exists
+ * 	  for the entire duration of the mount.  It is only dropped
  * 	  during unmount
  * 	- the attrdata cnode is not locked
  *
- * On failure, 
+ * On failure,
  * 	- returns non-zero value
  * 	- the caller does not have to worry about any locks or references
  */
@@ -2383,7 +2348,7 @@ int init_attrdata_vnode(struct hfsmount *hfsmp)
 	cat_desc.cd_namelen = strlen(hfs_attrdatafilename);
 	cat_desc.cd_cnid = kHFSAttributeDataFileID;
 	/* Tag vnode as system file, note that we can still use cluster I/O */
-	cat_desc.cd_flags |= CD_ISMETA; 
+	cat_desc.cd_flags |= CD_ISMETA;
 
 	bzero(&cat_attr, sizeof(cat_attr));
 	cat_attr.ca_linkcount = 1;
@@ -2412,7 +2377,7 @@ int init_attrdata_vnode(struct hfsmount *hfsmp)
 	cat_fork.cf_extents[0].startBlock = 0;
 	cat_fork.cf_extents[0].blockCount = cat_fork.cf_blocks;
 
-	result = hfs_getnewvnode(hfsmp, NULL, NULL, &cat_desc, 0, &cat_attr, 
+	result = hfs_getnewvnode(hfsmp, NULL, NULL, &cat_desc, 0, &cat_attr,
 				 &cat_fork, &vp, &newvnode_flags);
 	if (result == 0) {
 		hfsmp->hfs_attrdata_vp = vp;
@@ -2471,13 +2436,11 @@ fext2cluster_check(const HFSPlusExtentDescriptor *fext, uint32_t fs_bsize,
 		uint64_t *out)
 {
 	const uint64_t pbn = fext->startBlock;
-	
-	// xattrs has invalid start block
+
 	if (!pbn) {
 		return false;
 	}
 
-	// scale pbn
 	uint64_t off;
 	if (__builtin_mul_overflow(pbn, xattr_cluster_scale(fs_bsize), &off)) {
 		return false;
@@ -2485,12 +2448,10 @@ fext2cluster_check(const HFSPlusExtentDescriptor *fext, uint32_t fs_bsize,
 
 	*out = off;
 
-	// the whole fext should be in range
 	if (__builtin_add_overflow(off, fext->blockCount * fs_bsize, &off)) {
 		return false;
 	}
 
-	// don't exceed signed 64bit precision
 	if (off > INT64_MAX) {
 		return false;
 	}
@@ -2581,15 +2542,12 @@ xattr_fext_alloc(xattr_io_info_t *info)
 	const HFSPlusExtentDescriptor **ret;
 	size_t i;
 
-	// search for the first free bit
 	lck_spin_lock(&info->lock);
 	if (!xbm_find_free(info, &i)) {
-		// no free fexts
 		ret = NULL;
 		goto fail;
 	}
 
-	// mark that position as allocated
 	xbm_set_used(info, i);
 	ret = &info->xattr_fexts[i];
 	xattr_assert(!*ret);
@@ -2659,14 +2617,12 @@ hfs_xattr_fext_find(xattr_io_info_t *info, uint32_t fs_bsize, uint64_t off,
 	bool found = false;
 	lck_spin_lock(&info->lock);
 
-	// search through all in-use fexts
 	xbm_iter_t iter = xbm_make_iter(info->free_bm, xbm_size(info));
 	while(xbm_iter_next(&iter)) {
 		const HFSPlusExtentDescriptor *fext = info->xattr_fexts[xbm_iter_peek(&iter)];
 		if (!fext || !cluster_off_in_fext(off, fext, fs_bsize)) {
 			continue;
 		}
-		// `off' intersects; return `fext'
 		*out = *fext;
 		found = true;
 		break;
@@ -2733,7 +2689,6 @@ bitmap_set_range(uint64_t *bm, int64_t index, int64_t count)
 		count -= 64;
 	}
 	if (count) {
-		// adjust dstmask to cover just the bits remaining
 		dstmask0 = ((1ULL << count) - 1) << (index % 64);
 		dstmask1 = (dstshift1 == 64) ? 0ULL : (((1ULL << count) - 1) >> (64 - (index % 64)));
 		bm[bmi] = (bm[bmi] & ~dstmask0) | ((~0ULL << dstshift0) & dstmask0);
@@ -2763,7 +2718,6 @@ bitmap_clear_range(uint64_t *bm, int64_t index, int64_t count)
 		count -= 64;
 	}
 	if (count) {
-		// adjust dstmask to cover just the bits remaining
 		dstmask0 = ((1ULL << count) - 1) << (index % 64);
 		dstmask1 = (dstshift1 == 64) ? 0ULL : (((1ULL << count) - 1) >> (64 - (index % 64)));
 		bm[bmi] = (bm[bmi] & ~dstmask0) | ((0ULL << dstshift0) & dstmask0);
@@ -2778,7 +2732,6 @@ ctzll(uint64_t val)
 	return (val == 0) ? 64 : __builtin_ctzll(val);
 }
 
-// search forwards through range and return index of first "bit" (0 or 1) encountered
 static int
 bitmap_range_find_first(int bit, const uint64_t *bm, int64_t index, int64_t count, int64_t *clear_index)
 {
@@ -2862,7 +2815,6 @@ xbm_valid_index(const xattr_io_info_t *info, int64_t i)
 static size_t
 xbm_size(const xattr_io_info_t *info)
 {
-	// one bit per xattr fext
 	return ARRAY_SIZE(info->xattr_fexts);
 }
 
@@ -2897,7 +2849,7 @@ xbm_make_iter(const uint64_t *bitmap, size_t len)
 	xattr_assert(len);
 	return (xbm_iter_t) {
 		.bitmap = bitmap,
-		.i = SIZE_MAX, // This will overflow-to-zero on the first call to xbm_iter_next()
+		.i = SIZE_MAX,
 		.len = len
 	};
 }
@@ -2917,10 +2869,8 @@ static bool
 xbm_iter_next(xbm_iter_t *iter)
 {
 	size_t i;
-	// find the next set bit > `i'
 	const bool found = bm_find(iter->bitmap, iter->i + 1, iter->len, true, &i);
 
-	// if no bit is found, invalidate the iterator by setting i=len
 	iter->i = found ? i : iter->len;
 	return found;
 }
@@ -2947,14 +2897,12 @@ bm_find(const uint64_t *bm, size_t from, size_t len, bool value, size_t *out)
 {
 	xattr_assert(bm_valid_index(from, len));
 
-	// search for `value' in [from, len)
 	int64_t i;
 	if (!bitmap_range_find_first(value,
 				const_cast(uint64_t *, bm), from, len, &i)) {
 		return false;
 	}
 
-	// some bit found; check the returned index is valid
 	xattr_assert(bm_valid_index(i, len));
 	*out = (size_t)i;
 	return true;
@@ -3077,14 +3025,13 @@ uio_set_fext(uio_t uio, const HFSPlusExtentDescriptor *fext, uint32_t fs_bsize)
 {
 	uint64_t off;
 	if (!fext2cluster_check(fext, fs_bsize, &off)) {
-		// `fext' is out of range
 		return false;
 	}
 
 	uio_setoffset(uio, off);
 	return true;
 }
-#endif  // NEW_XATTR
+#endif
 /*
  * Read an extent based attribute.
  */
@@ -3108,7 +3055,6 @@ read_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExtent
 	filesize = VTOF(evp)->ff_size;
 
 #if NEW_XATTR
-	// allocate an xattr fext for tls through the cluster layer
 	const HFSPlusExtentDescriptor **xattr_fext;
 	if (!(xattr_fext = xattr_fext_alloc(&hfsmp->hfs_xattr_io))) {
 		result = ENOMEM;
@@ -3125,17 +3071,13 @@ read_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExtent
 		iosize = MIN(iosize, bufsize);
 		uio_setresid(uio, iosize);
 #if NEW_XATTR
-		// virtualize the IO offset to target this fext
 		if (!uio_set_fext(uio, &extents[i], blksize)) {
-			// `fext' is corrupted
 			result = EILSEQ;
 			break;
 		}
 
-		// stage the next xattr fext for IO
 		xattr_fext_set(&hfsmp->hfs_xattr_io, xattr_fext, &extents[i]);
 
-		// Set filesize to end of data read to prevent cluster read-ahead
 		filesize = uio_offset(uio) + iosize;
 #else
 		uio_setoffset(uio, (u_int64_t)extents[i].startBlock * (u_int64_t)blksize);
@@ -3143,7 +3085,6 @@ read_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExtent
 		result = cluster_read(evp, uio, filesize, IO_SYNC | IO_UNIT);
 
 #if NEW_XATTR
-		// post IO, unstage this xattr fext
 		xattr_fext_clear(&hfsmp->hfs_xattr_io, xattr_fext);
 #endif
 
@@ -3191,7 +3132,6 @@ write_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExten
 	filesize = VTOF(evp)->ff_size;
 
 #if NEW_XATTR
-	// allocate an xattr fext for tls through the cluster layer
 	const HFSPlusExtentDescriptor **xattr_fext;
 	if (!(xattr_fext = xattr_fext_alloc(&hfsmp->hfs_xattr_io))) {
 		result = ENOMEM;
@@ -3208,14 +3148,11 @@ write_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExten
 		iosize = MIN(iosize, bufsize);
 		uio_setresid(uio, iosize);
 #if NEW_XATTR
-		// virtualize the IO offset to target this fext
 		if (!uio_set_fext(uio, &extents[i], blksize)) {
-			// `fext' is corrupted
 			result = EILSEQ;
 			break;
 		}
 
-		// stage the next xattr fext for IO
 		xattr_fext_set(&hfsmp->hfs_xattr_io, xattr_fext, &extents[i]);
 
 		filesize = uio_offset(uio) + iosize;
@@ -3226,7 +3163,6 @@ write_attr_data(struct hfsmount *hfsmp, uio_t uio, size_t datasize, HFSPlusExten
 		                       (off_t) 0, IO_SYNC | IO_UNIT);
 
 #if NEW_XATTR
-		// post IO, unstage this xattr fext
 		xattr_fext_clear(&hfsmp->hfs_xattr_io, xattr_fext);
 #endif
 
@@ -3278,7 +3214,7 @@ alloc_attr_blks(struct hfsmount *hfsmp, size_t attrsize, size_t extentbufsize, H
 		/* Try allocating and see if we find something decent */
 		result = BlockAllocate(hfsmp, startblk, blkcnt, blkcnt, 0,
 				       &extents[i].startBlock, &extents[i].blockCount);
-		/* 
+		/*
 		 * If we couldn't find anything, then re-try the allocation but allow
 		 * journal flushes.
 		 */
@@ -3287,7 +3223,6 @@ alloc_attr_blks(struct hfsmount *hfsmp, size_t attrsize, size_t extentbufsize, H
 					&extents[i].startBlock, &extents[i].blockCount);
 		}
 
-		
 #if HFS_XATTR_VERBOSE
 		printf("hfs: alloc_attr_blks: BA blkcnt %d [%d, %d] (%d)\n",
 			blkcnt, extents[i].startBlock, extents[i].blockCount, result);
@@ -3384,7 +3319,7 @@ has_overflow_extents(HFSPlusForkData *forkdata)
 		 forkdata->extents[4].blockCount +
 		 forkdata->extents[5].blockCount +
 		 forkdata->extents[6].blockCount +
-		 forkdata->extents[7].blockCount;	
+		 forkdata->extents[7].blockCount;
 
 	return (forkdata->totalBlocks > blocks);
 }
@@ -3405,4 +3340,3 @@ count_extent_blocks(int maxblks, HFSPlusExtentRecord extents)
 	}
 	return (blocks);
 }
-

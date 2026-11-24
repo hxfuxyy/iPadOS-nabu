@@ -36,8 +36,6 @@
 
 #include "hfs_extents.h"
 
-// In this file, group refers to a set of 8 extents
-
 static uint32_t hfs_total_blocks(const HFSPlusExtentDescriptor *ext, int count);
 static errno_t hfs_ext_iter_next_group(struct hfs_ext_iter *iter);
 static errno_t hfs_ext_iter_update(struct hfs_ext_iter *iter,
@@ -72,7 +70,6 @@ HFSPlusExtentKey *hfs_ext_iter_key_mut(hfs_ext_iter_t *iter)
 	return (HFSPlusExtentKey *)&iter->bt_iter.key;
 }
 
-// Returns the total number of blocks for the @count extents provided
 uint32_t hfs_total_blocks(const HFSPlusExtentDescriptor *extents, int count)
 {
 	uint32_t block_count = 0;
@@ -106,7 +103,6 @@ errno_t hfs_ext_iter_check_group(hfs_ext_iter_t *iter)
 		if (key->startBlock + count != ff_allocblocks(ff))
 			goto bad;
 
-		// Check remainder of extents
 		for (++i; i < kHFSPlusExtentDensity; ++i) {
 			if (iter->group[i].blockCount)
 				goto bad;
@@ -139,7 +135,6 @@ bad:
 	return ESTALE;
 }
 
-// NOTE: doesn't copy group data
 static void hfs_ext_iter_copy(const hfs_ext_iter_t *src, hfs_ext_iter_t *dst)
 {
 	dst->vp = src->vp;
@@ -186,7 +181,6 @@ errno_t hfs_ext_find(vnode_t vp, off_t offset, hfs_ext_iter_t *iter)
 	iter->file_block = end_block - iter->group[index].blockCount;
 
 	if (!key->keyLength) {
-		// We're pointing at the catalog record extents so fix up the key
 		key->keyLength	= kHFSPlusExtentKeyMaximumLength;
 		key->forkType	= (VNODE_IS_RSRC(iter->vp)
 						   ? kHFSResourceForkType : kHFSDataForkType);
@@ -245,7 +239,6 @@ static errno_t hfs_ext_iter_next_group(hfs_ext_iter_t *iter)
 		if (key->fileID != file_id
 			|| key->forkType != fork_type
 			|| key->startBlock != next_block) {
-			// This indicates an inconsistency
 			ret = ESTALE;
 			goto exit;
 		}
@@ -284,13 +277,11 @@ errno_t hfs_ext_iter_update(hfs_ext_iter_t *iter,
 		extents = iter->group;
 
 	if (count % kHFSPlusExtentDensity) {
-		// Zero out last group
 		bzero(&extents[count], (kHFSPlusExtentDensity
 								- (count % 8)) * sizeof(*extents));
 	}
 
 	if (hfs_ext_iter_is_catalog_extents(iter)) {
-		// Caller is responsible for in-memory updates
 
 		if (cat_extents)
 			hfs_ext_copy_rec(extents, cat_extents);
@@ -305,13 +296,11 @@ errno_t hfs_ext_iter_update(hfs_ext_iter_t *iter,
 						 is_rsrc ? NULL : &fork,
 						 is_rsrc ? &fork : NULL), ret, exit);
 
-		// Set the key to the next group
 		key->startBlock = hfs_total_blocks(extents, kHFSPlusExtentDensity);
 
 		ndx += 8;
 	}
 
-	// Deal with the remainder which must be overflow extents
 	for (; ndx < count; ndx += 8) {
 		filefork_t * const tree = hfsmp->hfs_extents_cp->c_datafork;
 
@@ -324,7 +313,6 @@ errno_t hfs_ext_iter_update(hfs_ext_iter_t *iter,
 		CHECK(BTInsertRecord(tree, &iter->bt_iter, &fbd,
 							 sizeof(HFSPlusExtentRecord)), ret, exit);
 
-		// Set the key to the next group
 		key->startBlock += hfs_total_blocks(&extents[ndx], kHFSPlusExtentDensity);
 	}
 
@@ -335,7 +323,7 @@ exit:
 	return ret;
 }
 
-#endif // !HFS_EXTENTS_TEST
+#endif
 
 static void push_ext(HFSPlusExtentDescriptor *extents, int *count,
 					 const HFSPlusExtentDescriptor *ext)
@@ -365,14 +353,13 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 	hfs_ext_iter_t				*iter_in = NULL, *iter_out;
 	HFSPlusExtentDescriptor		*extents = NULL;
 	int							 buffered_extents = 0;
-	const int					 max_roll_back_extents = 16384; // 128k
+	const int					 max_roll_back_extents = 16384;
 	HFSPlusExtentDescriptor		*roll_back_extents = NULL;
 	int							 roll_back_count = 0;
 	const uint32_t				 end_file_block = file_block + hfs_total_blocks(repl, repl_count);
 	filefork_t					*ff = VTOF(vp);
 	uint32_t					 start_group_block = 0, block = 0;
 
-	// Indicate we haven't touched catalog extents
 	catalog_extents[0].blockCount = 0;
 
 	if (end_file_block > ff_allocblocks(ff))
@@ -382,7 +369,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 	iter_out = iter_in + 1;
 	HFSPlusExtentKey *key_in = hfs_ext_iter_key_mut(iter_in);
 
-	// Get to where we want to start
 	off_t offset = hfs_blk_to_bytes(file_block, hfsmp->blockSize);
 
 	/*
@@ -399,12 +385,10 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 
 	roll_back_extents = hfs_new_data(HFSPlusExtentDescriptor, max_roll_back_extents);
 
-	// Move to the first extent in this group
 	iter_in->ndx = 0;
 
 	hfs_ext_iter_copy(iter_in, iter_out);
 
-	// Create a buffer for our extents
 	buffered_extents = roundup(3 * kHFSPlusExtentDensity + repl_count,
 							   kHFSPlusExtentDensity);
 	extents = hfs_new_data(HFSPlusExtentDescriptor, buffered_extents);
@@ -415,7 +399,7 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 	 * We cannot push more than 16 + repl_count extents here; 8 for the group
 	 * containing the replacement start, repl_count for the replacements and 8
 	 * for the group containing the end.  If we went back a group due to
-	 * decrementing the offset above, it's still the same because we know in 
+	 * decrementing the offset above, it's still the same because we know in
 	 * that case the replacement starts at the beginning of the next group.
 	 */
 	block = start_group_block;
@@ -425,7 +409,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			roll_back_count += kHFSPlusExtentDensity;
 
 			if (!hfs_ext_iter_is_catalog_extents(iter_in)) {
-				// Delete this extent group; we're going to replace it
 				CHECK(BTDeleteRecord(tree, &iter_in->bt_iter), ret, exit);
 			}
 		}
@@ -439,9 +422,7 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			goto finish;
 		}
 
-		// If the current extent does not overlap replacement...
 		if (block + ext->blockCount <= file_block || block >= end_file_block) {
-			// Keep the current extent exactly as it is
 			push_ext(extents, &count, ext);
 		} else {
 			HFSPlusExtentDescriptor dealloc_ext = *ext;
@@ -455,7 +436,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 				uint32_t trimmed_len = file_block - block;
 
 				if (trimmed_len) {
-					// Push (keep) non-overlapping head of current extent
 					push_ext(extents, &count,
 							 &(HFSPlusExtentDescriptor){ ext->startBlock,
 								 trimmed_len });
@@ -473,7 +453,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 					dealloc_ext.blockCount -= trimmed_len;
 				}
 
-				// Insert the replacements
 				for (int i = 0; i < repl_count; ++i)
 					push_ext(extents, &count, &repl[i]);
 			}
@@ -486,7 +465,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 				 */
 				uint32_t overlap = end_file_block - block;
 
-				// Push (keep) non-overlapping tail of current extent
 				push_ext(extents, &count,
 						 &(HFSPlusExtentDescriptor){ ext->startBlock + overlap,
 							 ext->blockCount - overlap });
@@ -503,15 +481,14 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 								  dealloc_ext.blockCount, 0), ret, exit);
 		}
 
-		// Move to next (existing) extent from iterator
 		block += ext->blockCount;
 
 		if (++iter_in->ndx >= kHFSPlusExtentDensity) {
 			if (block >= end_file_block) {
 				if (iter_in->last_in_fork || !(count % kHFSPlusExtentDensity)) {
 					/*
-					 * This is the easy case.  We've hit the end or we have a 
-					 * multiple of 8, so we can just write out the extents we 
+					 * This is the easy case.  We've hit the end or we have a
+					 * multiple of 8, so we can just write out the extents we
 					 * have and it should all fit within a transaction.
 					 */
 
@@ -531,7 +508,7 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 
 			CHECK(hfs_ext_iter_next_group(iter_in), ret, exit);
 		}
-	} // for (;;)
+	}
 
 	/*
 	 * We're not at the end so we need to try and pad to a multiple of 8
@@ -542,17 +519,14 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 	int stop_at = 0;
 
 	for (;;) {
-		// @in points to the record we're stealing from
 		int in = count - 1;
 
 		count = roundup(count, kHFSPlusExtentDensity);
 
-		// @out is where we put the stolen single blocks
 		int out = count - 1;
 
 		do {
 			if (out <= in) {
-				// We suceeded in padding; we're done
 				goto finish;
 			}
 
@@ -572,30 +546,24 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			--out;
 		} while (--extents[in].blockCount || --in >= stop_at);
 
-		// We ran out of extents
 		if (roll_back_count + kHFSPlusExtentDensity > max_roll_back_extents) {
 			ret = ENOSPC;
 			goto exit;
 		}
 
-		// Need to shift extents starting at out + 1
 		++out;
 		memmove(&extents[stop_at], &extents[out],
 				(count - out) * sizeof(*extents));
 		count -= out - stop_at;
 
-		// Pull in the next group
 		CHECK(hfs_ext_iter_next_group(iter_in), ret, exit);
 
-		// Take a copy of these extents for roll back purposes
 		hfs_ext_copy_rec(iter_in->group, &roll_back_extents[roll_back_count]);
 		roll_back_count += kHFSPlusExtentDensity;
 
-		// Delete this group; we're going to replace it
 		CHECK(BTDeleteRecord(tree, &iter_in->bt_iter), ret, exit);
 
 		if (iter_in->last_in_fork) {
-			// Great!  We've hit the end.  Coalesce and write out.
 			int old_count = count;
 			count = 0;
 
@@ -609,7 +577,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			for (int i = 0; i < old_count; ++i)
 				push_ext(extents, &count, &extents[i]);
 
-			// Make room if necessary
 			const int flush_count = buffered_extents - kHFSPlusExtentDensity;
 			if (count > flush_count) {
 				CHECK(hfs_ext_iter_update(iter_out, extents,
@@ -621,7 +588,6 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 				count -= flush_count;
 			}
 
-			// Add in the extents we just read in
 			for (int i = 0; i < kHFSPlusExtentDensity; ++i) {
 				HFSPlusExtentDescriptor *ext = &iter_in->group[i];
 				if (!ext->blockCount)
@@ -630,14 +596,13 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			}
 
 			goto finish;
-		} // if (iter_in->last_in_fork)
+		}
 
 		/*
 		 * Otherwise, we're not at the end, so we add these extents and then
 		 * try and pad out again to a multiple of 8.  We start by making room.
 		 */
 		if (count > buffered_extents - kHFSPlusExtentDensity) {
-			// Only write out one group here
 			CHECK(hfs_ext_iter_update(iter_out, extents,
 									  kHFSPlusExtentDensity,
 									  catalog_extents), ret, exit);
@@ -648,17 +613,14 @@ errno_t hfs_ext_replace(hfsmount_t *hfsmp, vnode_t vp,
 			count -= kHFSPlusExtentDensity;
 		}
 
-		// Record where to stop when padding above
 		stop_at = count;
 
-		// Copy in the new extents
 		hfs_ext_copy_rec(iter_in->group, &extents[count]);
 		count += kHFSPlusExtentDensity;
-	} // for (;;)
+	}
 
 finish:
 
-	// Write the remaining extents
 	CHECK(hfs_ext_iter_update(iter_out, extents, count,
 							  catalog_extents), ret, exit);
 
@@ -676,7 +638,6 @@ exit:
 		goto roll_back_failed;											\
 	} while (0)
 
-		// First delete any groups we inserted
 		HFSPlusExtentKey *key_out = hfs_ext_iter_key_mut(iter_out);
 
 		key_in->startBlock = start_group_block;
@@ -714,16 +675,13 @@ exit:
 			}
 		}
 
-		// Position iter_out
 		key_out->startBlock = start_group_block;
 
-		// Roll back all the extents
 		if (hfs_ext_iter_update(iter_out, roll_back_extents, roll_back_count,
 								catalog_extents)) {
 			RB_FAILED;
 		}
 
-		// And we need to reallocate the blocks we deallocated
 		const uint32_t end_block = hfs_min(block, end_file_block);
 		block = start_group_block;
 		for (int i = 0; i < roll_back_count && block < end_block; ++i) {
@@ -758,7 +716,7 @@ exit:
 			|| BTFlushPath(hfsmp->hfs_extents_cp->c_datafork)) {
 			RB_FAILED;
 		}
-	} // if (ret && roll_back_count)
+	}
 
 roll_back_failed:
 

@@ -1,12 +1,4 @@
 #!/bin/bash
-# The checks of form, for every file the repository tracks:
-#   - every shell script parses (bash -n), every Python script parses
-#   - the scripts of the current workflow (kernel/, arch/arm64/boot/, darwin/, workbench/, tools/) pass shellcheck
-#   - components pins what the fetching scripts pin (tools/components.py)
-#   - nothing that must not be published is there (tools/check-publishable.sh)
-#   - the copies of the kernel's device interfaces that the Darwin side compiles against
-#     (userland/userland/src/board/*.h of include/board/) say what the kernel's say
-# `make lint` runs this; it changes nothing.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 failed=0
@@ -20,8 +12,8 @@ while IFS= read -r script; do
 done < <(git ls-files '*.py')
 
 if command -v shellcheck > /dev/null; then
-	shellcheck -S warning kernel/*.sh kernel/deps/*.sh kernel/deps/build/*/*.sh arch/arm64/boot/*.sh darwin/userland/*.sh \
-		workbench/*.sh tools/*.sh build.config.* || failed=1
+	shellcheck -S warning kernel/*.sh kernel/deps/*.sh kernel/deps/build/*/*.sh arch/arm64/boot/*.sh darwin/tools/*.sh darwin/userland/*.sh \
+		scripts/*.sh workbench/*.sh tools/*.sh build.config.* || failed=1
 else
 	echo "lint: no shellcheck on this machine: only the syntax was checked"
 fi
@@ -31,8 +23,6 @@ tools/components.py check || failed=1
 
 tools/check-publishable.sh > /dev/null || { tools/check-publishable.sh; failed=1; }
 
-# (each copy's first comment may say where it is used, and its #ifdef KERNEL part is the kernel's own; the rest is
-# what a program sees, and is the kernel's word for word)
 seen_by_programs() {
 	sed '1,/^ \*\/$/d' "$1" | awk '/^#ifdef KERNEL$/ { skip = 1; next } skip && /^#endif/ { skip = 0; next } !skip'
 }

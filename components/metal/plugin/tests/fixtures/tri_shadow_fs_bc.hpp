@@ -1,5 +1,4 @@
-// tri_shadow_fs: the bitcode of tools/kernels/tri_shadow_fs.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/tri_shadow_fs_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -190,4 +189,4 @@ constexpr uint8_t tri_shadow_fs_bc[] = {
 
 constexpr size_t tri_shadow_fs_bc_size = sizeof tri_shadow_fs_bc;
 
-}  // namespace hakios::metal::kernels
+}

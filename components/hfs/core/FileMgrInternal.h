@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -99,7 +99,6 @@ enum {
 	fsDSIntErr					= -127							/* Internal file system error*/
 };
 
-
 /* internal flags*/
 
 enum {
@@ -121,7 +120,6 @@ enum {
 																/*	FileIDs variables*/
 	kNumExtentsToCache			= 4								/*	just guessing for ExchangeFiles*/
 };
-
 
 /* Universal Extent Key */
 
@@ -145,12 +143,9 @@ union ExtentRecord {
 };
 typedef union ExtentRecord				ExtentRecord;
 
-
 enum {
 	CMMaxCName					= kHFSMaxFileNameChars
 };
-
-
 
 /* Universal catalog name*/
 
@@ -159,7 +154,6 @@ union CatalogName {
 	HFSUniStr255 					ustr;
 };
 typedef union CatalogName CatalogName;
-
 
 /*
  * MacOS accessor routines
@@ -179,8 +173,6 @@ ExitOnError						(OSErr 					result);
 
 #define	ExitOnError( result )				do {	if ( ( result ) != noErr )	goto ErrorExit; } while(0)
 
-
-
 /* Catalog Manager Routines (IPI)*/
 
 EXTERN_API_C( OSErr )
@@ -199,7 +191,6 @@ MoveData( ExtendedVCB *vcb, HFSCatalogNodeID srcID, HFSCatalogNodeID destID, int
 
 typedef CALLBACK_API_C( int32_t , KeyCompareProcPtr )(void *a, void *b);
 
-
 EXTERN_API_C( OSErr )
 ReplaceBTreeRecord				(FileReference 				refNum,
 								 const void *			key,
@@ -208,28 +199,27 @@ ReplaceBTreeRecord				(FileReference 				refNum,
 								 u_int16_t 				dataSize,
 								 u_int32_t *			newHint);
 
-
 /*	Prototypes for exported routines in VolumeAllocation.c*/
 
-/* 
+/*
  * Flags for BlockAllocate(), BlockDeallocate() and hfs_block_alloc.
  * Some of these are for internal use only.  See the comment at the
  * top of hfs_alloc_int for more details on the semantics of these
  * flags.
- */ 
-#define HFS_ALLOC_FORCECONTIG		0x001	//force contiguous block allocation; minblocks must be allocated
-#define HFS_ALLOC_METAZONE			0x002	//can use metazone blocks
-#define HFS_ALLOC_SKIPFREEBLKS		0x004	//skip checking/updating freeblocks during alloc/dealloc
-#define HFS_ALLOC_FLUSHTXN			0x008	//pick best fit for allocation, even if a jnl flush is req'd
-#define HFS_ALLOC_TENTATIVE			0x010	//reserved allocation that can be claimed back
-#define HFS_ALLOC_LOCKED			0x020	//reserved allocation that can't be claimed back
-#define HFS_ALLOC_IGNORE_TENTATIVE	0x040	//Steal tentative blocks if necessary
-#define HFS_ALLOC_IGNORE_RESERVED	0x080	//Ignore tentative/committed blocks
-#define HFS_ALLOC_USE_TENTATIVE		0x100	//Use the supplied tentative range (if possible)
-#define HFS_ALLOC_COMMIT			0x200	//Commit the supplied extent to disk
-#define HFS_ALLOC_TRY_HARD			0x400	//Search hard to try and get maxBlocks; implies HFS_ALLOC_FLUSHTXN
-#define HFS_ALLOC_ROLL_BACK			0x800	//Reallocate blocks that were just deallocated
-#define HFS_ALLOC_FAST_DEV          0x1000  //Prefer fast device for allocation
+ */
+#define HFS_ALLOC_FORCECONTIG		0x001
+#define HFS_ALLOC_METAZONE			0x002
+#define HFS_ALLOC_SKIPFREEBLKS		0x004
+#define HFS_ALLOC_FLUSHTXN			0x008
+#define HFS_ALLOC_TENTATIVE			0x010
+#define HFS_ALLOC_LOCKED			0x020
+#define HFS_ALLOC_IGNORE_TENTATIVE	0x040
+#define HFS_ALLOC_IGNORE_RESERVED	0x080
+#define HFS_ALLOC_USE_TENTATIVE		0x100
+#define HFS_ALLOC_COMMIT			0x200
+#define HFS_ALLOC_TRY_HARD			0x400
+#define HFS_ALLOC_ROLL_BACK			0x800
+#define HFS_ALLOC_FAST_DEV          0x1000
 
 typedef uint32_t hfs_block_alloc_flags_t;
 
@@ -244,13 +234,10 @@ BlockAllocate					(ExtendedVCB *			 vcb,
 								 u_int32_t *			 actualBlocks);
 
 typedef struct hfs_alloc_extra_args {
-	// Used with HFS_ALLOC_TRY_HARD and HFS_ALLOC_FORCECONTIG
 	uint32_t				max_blocks;
 
-	// Used with with HFS_ALLOC_USE_TENTATIVE & HFS_ALLOC_COMMIT
 	struct rl_entry		  **reservation_in;
 
-	// Used with HFS_ALLOC_TENTATIVE & HFS_ALLOC_LOCKED
 	struct rl_entry		  **reservation_out;
 
 	/*
@@ -305,7 +292,7 @@ BlockMarkFreeUnused( ExtendedVCB *vcb, u_int32_t startingBlock, u_int32_t numBlo
 
 EXTERN_API_C( u_int32_t )
 MetaZoneFreeBlocks(ExtendedVCB *vcb);
-	
+
 EXTERN_API_C( u_int32_t )
 UpdateAllocLimit (struct hfsmount *hfsmp, u_int32_t new_end_block);
 
@@ -339,9 +326,9 @@ OSErr SearchExtentFile(ExtendedVCB			*vcb,
 					   u_int32_t			*endingFABNPlusOne );
 
 EXTERN_API_C( OSErr )
-TruncateFileC (ExtendedVCB *vcb, FCB *fcb, int64_t peof, int deleted, 
+TruncateFileC (ExtendedVCB *vcb, FCB *fcb, int64_t peof, int deleted,
 			   int rsrc, uint32_t fileid, Boolean truncateToExtent);
-	
+
 EXTERN_API_C( OSErr )
 ExtendFileC						(ExtendedVCB *			vcb,
 								 FCB *					fcb,
@@ -377,7 +364,6 @@ GetTimeUTC						(bool                   expanded_time);
 EXTERN_API_C( u_int32_t )
 UTCToLocal						(u_int32_t 				utcTime);
 
-
 #ifdef __cplusplus
 }
 #endif
@@ -385,4 +371,3 @@ UTCToLocal						(u_int32_t 				utcTime);
 #endif /* __APPLE_API_PRIVATE */
 #endif /* KERNEL */
 #endif /* __FILEMGRINTERNAL__ */
-

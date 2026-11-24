@@ -19,7 +19,7 @@ Auto-Brightness switch ────────────┤  ("DisplayBrightn
               ▼
      backend dcs:  MIPI DCS 0x51 through the Qualcomm DSI controller's command FIFO
      backend ktz8866: 11-bit brightness registers over GPIO I2C (nabu LCD)
-     backend soft: the display driver darkens each pixel on its way to the panel (QEMU, unknown panels)
+     backend soft: the display driver darkens each pixel on its way to the panel (unknown panels)
 ```
 
 The display mode follows Darwin too. `libhakios-backlight.dylib` already completes SpringBoard's display-mode
@@ -168,7 +168,7 @@ The driver has no table of its own. It reads the board's row (`hakios_board()`),
 | Board | Panel | Backend | DSI | Range | Order | Mode |
 | --- | --- | --- | --- | --- | --- | --- |
 | a phone's package | its panel | dcs or soft | its SoC's | its panel's | its panel's | command or video |
-| `qemu-virt` | framebuffer | soft | — | — | — | — |
+| `nabu` | ktz8866 | ktz8866 | `0x00880000` (I2C) | `0x11` | `24..2047` | — |
 | anything else | — | soft | — | — | — | — |
 
 Each phone's row is its package's, kept on the `devices` branch, whose README says which panel it has. A
@@ -209,7 +209,7 @@ When the kernel returns to the loader, the panel goes back to the profile's init
   TLMM addresses, inherited brightness, slider/power sysctls, explicit boot level, diagnostic/off modes,
   absent/busy/unlit devices, NACK during a partial pair, safety range and mux/enable/bias preservation.
 - The DCS/soft scenarios:
-  - a command-mode and a video-mode panel, on two of the tests' stand-in phones (`workbench/devices/`)
+  - a command-mode and a video-mode panel
   - `backlight=1` reads only
   - off by default
   - an unpowered display block
@@ -218,9 +218,7 @@ When the kernel returns to the loader, the panel goes back to the profile's init
   - automatic brightness: dark room, sun, ignored flicker, office, user offset, back to manual
   - display power: dark, slider moved while dark, lit at the new level, dimmed, the loader gets a lit panel; the same on `soft`
 
-The driver test runs twice: built for the host, and for aarch64 under `qemu-aarch64`, so the arm64 code runs
-with its barriers. The kernel sources were also checked with clang against xnu-12377's headers: no errors, no new
-warnings.
+The driver test runs on the host so the code runs with its barriers. The kernel sources were also checked with clang against xnu-12377's headers: no errors, no new warnings.
 
 On the phone, in order:
 1. `boot26.py` as usual (`backlight=1`). The loader log should have a line like

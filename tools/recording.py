@@ -24,7 +24,6 @@ import sys
 
 FPS = 30
 
-
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -40,17 +39,14 @@ def main():
             break
         raw = struct.unpack_from('<Q', data, at)[0]
         times.append((raw & ((1 << 40) - 1)) / 1e9)
-        tags.append((raw >> 40 & 0xffff, raw >> 56))   # (the kernel's surface id and the low bits of its GPU submission)
+        tags.append((raw >> 40 & 0xffff, raw >> 56))
         offsets.append(at + 8)
         at += 8 + size
     if magic == b'RWREC003' and 0 < oldest < len(times):
-        # (rec_ring: the memory went round; the oldest frame is at that place, the newest just before it)
         times = times[oldest:] + times[:oldest]
         offsets = offsets[oldest:] + offsets[:oldest]
         tags = tags[oldest:] + tags[:oldest]
     if '--frames' in sys.argv:
-        # every frame as a picture of its own (PPM), named by when it was shown in the kernel's time, in
-        # milliseconds: what the window server's lines with glframes=1 say ("f N at S.mmm s")
         folder = sys.argv[sys.argv.index('--frames') + 1]
         os.makedirs(folder, exist_ok=True)
         for t, o in zip(times, offsets):
@@ -93,7 +89,6 @@ def main():
     print(f'{out}: {len(times)} frames over {real:.1f} s ({len(times) / max(real, 0.001):.1f} a second on average'
           + (f', typically {1 / typical:.0f} a second while something moves' if typical else '') + f'), {width}x{height}'
           + (f'; the video is {times[-1]:.0f} s long' if times[-1] != real else ''))
-
 
 if __name__ == '__main__':
     main()

@@ -16,7 +16,6 @@ import re, sys, os
 undefined = [l.strip() for l in open(sys.argv[1]) if l.strip()]
 outdir = sys.argv[2]
 
-# class -> superclass, for classes whose OSMetaClass the generated code owns
 META = {
     'IODispatchSource': ('OSObject', True),
     'IOEventLink': ('OSObject', False),
@@ -57,18 +56,12 @@ for cls, (sup, abstract) in META.items():
         macro = 'OSDefineMetaClassAndAbstractStructors' if abstract else 'OSDefineMetaClassAndStructors'
         out.append('%s(%s, %s);' % (macro, cls, sup))
 out.append('')
-# Kernel-implemented methods: the real generated wrapper marshals the call into
-# an RPC and dispatches it back to Class::Method_Impl(). For objects that live
-# in the kernel that round trip is equivalent to calling _Impl directly, and
-# the kernel itself relies on it (e.g. IOService::StateNotificationItemCreate).
-# The wrapper only has one extra trailing argument (the "supermethod"), so a
-# tail branch is argument-compatible on arm64.
 SUPER = 'PFiP15OSMetaClassBase5IORPCE'
 defined = set()
 if len(sys.argv) > 3:
     for line in open(sys.argv[3]):
         parts = line.split()
-        if len(parts) == 3 and parts[1] in 'tTsS':  # kernel text lives in __TEXT_EXEC, which nm reports as 'S'
+        if len(parts) == 3 and parts[1] in 'tTsS':
             defined.add(parts[2])
 
 def impl_name(sym):
@@ -102,7 +95,6 @@ out.append('')
 out.append('/* everything else (RPC dispatch, user-space-only methods) is not available */')
 out.append('extern "C" {')
 for i, sym in enumerate(unsupported):
-    # sym carries the Mach-O leading underscore already
     out.append('kern_return_t __iig_stub_%d(void) __asm__("%s");' % (i, sym))
     out.append('kern_return_t __iig_stub_%d(void) { return kIOReturnUnsupported; }' % i)
 out.append('}')

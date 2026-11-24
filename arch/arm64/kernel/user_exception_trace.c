@@ -150,8 +150,7 @@ user_abort_trace(void)
  * Boot-args ustacks=NAME ustacks_at=SECONDS [ustacks_ms=MILLISECONDS]: that long after boot
  * (and then periodically) print where every thread of every process called NAME is -- pc, lr
  * and the return addresses up the stack. Shows what a daemon that "does nothing" waits for.
- * ustacks_now(NAME) does it at once: under QEMU, "qemu/touch.py stacks NAME" on the host.
- * The addresses are symbolized on the host (qemu/symstack.py).
+ * ustacks_now(NAME) prints the stack trace immediately.
  * The name "top" asks for something else: who has had the processor (see ustacks_top()).
  */
 #include <kern/recount.h>
@@ -409,7 +408,7 @@ again:
 	}
 }
 
-/* The same at once, for whoever asks (a debugging key sequence, see bsd/dev/board/virtio_input.c). */
+/* Trigger ustacks_now() on demand. */
 void ustacks_now(const char *name);
 
 void

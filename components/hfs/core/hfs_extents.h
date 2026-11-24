@@ -41,9 +41,9 @@
 #endif
 
 typedef struct hfs_ext_iter {
-	struct vnode		   *vp;			// If NULL, this is an xattr extent
+	struct vnode		   *vp;
 	BTreeIterator			bt_iter;
-	uint8_t					ndx;		// Index in group
+	uint8_t					ndx;
 	bool					last_in_fork;
 	uint32_t				file_block;
 	uint32_t				group_block_count;
@@ -71,4 +71,4 @@ static inline uint32_t hfs_ext_end(const HFSPlusExtentDescriptor *ext)
 	return ext->startBlock + ext->blockCount;
 }
 
-#endif // HFS_EXTENTS_H_
+#endif

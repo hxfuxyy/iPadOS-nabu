@@ -3,7 +3,7 @@
  * open-source arm64 XNU kernel on non-Apple hardware.
  *
  *   - finds the "XNUP" payload in RAM (placed there by the boot shim on the
- *     phone, by `-device loader` under QEMU) and the Mach-O kernel inside it
+ *     tablet) and the Mach-O kernel inside it
  *   - picks a block of free RAM to be XNU's [physBase, physBase + memSize)
  *   - copies the Mach-O segments there, builds an Apple-format device tree
  *     and a boot_args structure behind the kernel
@@ -17,7 +17,6 @@
 #else
 #include "identity.h"
 #endif
-
 
 /*
  * The loader is one compilation unit: the parts below are included here, in this order, and are not

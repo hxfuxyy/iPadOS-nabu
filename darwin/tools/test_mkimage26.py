@@ -12,10 +12,8 @@ spec = importlib.util.spec_from_file_location('mkimage26', Path(__file__).with_n
 image = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(image)
 
-
 class WallpaperTests(unittest.TestCase):
     def setUp(self):
-        # All writes stay in the worktree, including when TMPDIR is elsewhere.
         self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[2])
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -70,7 +68,6 @@ class WallpaperTests(unittest.TestCase):
     def test_unknown_wallpaper_is_rejected(self):
         with self.assertRaises(SystemExit):
             self.select('not-a-wallpaper')
-
 
 if __name__ == '__main__':
     unittest.main()

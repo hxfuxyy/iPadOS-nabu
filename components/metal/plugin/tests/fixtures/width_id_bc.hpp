@@ -1,5 +1,4 @@
-// width_id: the bitcode of tools/kernels/width_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/width_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -172,4 +171,4 @@ constexpr uint8_t width_id_bc[] = {
 
 constexpr size_t width_id_bc_size = sizeof width_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

@@ -1,11 +1,5 @@
 #!/bin/bash
 
-#  mk-root.sh
-#  hfs
-#
-#  Created by Chris Suter on 5/3/15.
-#
-
 shopt -s nocasematch
 
 set -e

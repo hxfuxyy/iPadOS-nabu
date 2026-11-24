@@ -37,40 +37,29 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boardfile  # noqa: E402
-from devicetree import from_dts  # noqa: E402  (what a device tree says of a board: tools/devicetree.py)
+import boardfile
+from devicetree import from_dts
 
 ROOT = Path(__file__).resolve().parents[1]
 DEVICES = ROOT / 'devices'
 BOARD_HEADER = ROOT / 'drivers/board/board.h'
-# What `gen` writes, into one directory (--out; build/boards unless told otherwise). None of it is kept
-# in the repository: it is made from whichever device packages are there when something is built.
 OUT = ROOT / 'build/boards'
-KERNEL_TABLE = 'board_table.h'   # the kernel's table (bsd/dev/board/board.c includes it)
-LOADER_TABLE = 'platforms.h'            # the loader's (arch/arm64/boot/src/platform.h includes it)
-USER_TABLE = 'user_boards.h'          # user space's (darwin/userland/)
-# Where else device packages are looked for, besides devices/: the directories of --devices and of
-# HAKIOS_DEVICES (as PATH is written). A package is DIR/NAME/board.dts with DIR/NAME/soc.dtsi.
+KERNEL_TABLE = 'board_table.h'
+LOADER_TABLE = 'platforms.h'
+USER_TABLE = 'user_boards.h'
 MORE_DEVICES = []
 
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]*$')
 
-
-
 class U64(int):
     """A number of up to 64 bits (an address the loader works with), where int means 32."""
 
-
-# key: (type, required). Types: str, int (32-bit), U64, bool, [int] and so on; a tuple of strings is a choice.
-TSENS_MAX = 8   # HAKIOS_TSENS_MAX (drivers/board/board.h)
-CAMERA_CLOCKS = 8       # HAKIOS_CAMERA_CLOCKS (the same)
-# where camcc has what the camera's driver switches (offsets in it, and the GCC's camera clocks in the GCC):
-# one each, and a list each of the MCLKs and of the CSI receivers' clocks
+TSENS_MAX = 8
+CAMERA_CLOCKS = 8
 CAMCC_OFFSETS = ('top_gdsc', 'pll0', 'pll2', 'slow_ahb_rcg', 'camnoc_axi_rcg', 'cphy_rx_rcg', 'ife_csid_rcg', 'ife_rcg',
                  'cpas_ahb_branch', 'camnoc_axi_branch', 'ife_csid_branch', 'ife_cphy_rx_branch', 'ife_branch',
                  'gcc_ahb_branch', 'gcc_xo_branch', 'gcc_hf_axi_branch', 'gcc_sf_axi_branch')
 CAMCC_LISTS = ('mclk_rcg', 'mclk_branch', 'csiphy_branch', 'csiphy_timer_rcg', 'csiphy_timer_branch')
-# ... and how its PLLs are configured (cam_cc_pllN_config: how many values each), and which RCG source each output is
 CAMCC_PLLS = {'pll0_config': 9, 'pll2_config': 5}
 CAMCC_SOURCES = ('pll0_even_source', 'pll0_odd_source', 'pll2_source')
 
@@ -108,17 +97,14 @@ SOC_SCHEMA = {
     'virtio': {'mmio': (int, True), 'transports': (int, True)},
     'cpufreq': {'epss': (int, False), 'epss_domain_size': (int, False), 'osm': ([int], False), 'domain_cores': ([int], True)},
 }
-# a camera sensor's supply: a regulator of the sensors' PMIC at a set point, or one that a pin of the SoC switches
 SUPPLY = re.compile(r'ldo([1-9]) (\d{3,4})mV|gpio(\d{1,3}) (\d{3,4})mV (\d{1,4})us')
-# the supply a lens motor may need switched on: an RPMh regulator by its name in the command database, at a voltage
 FOCUS_SUPPLY = re.compile(r'([a-z]{3,4}[a-z]?[0-9]{1,2}) (\d{3,4})mV')
-# the sensor chips the camera driver knows (board/camera.c, chips[]: their registers, colour order and gains)
 CAMERA_CHIPS = ('OV02B10', 'S5KHM2SD', 'OV16A1Q', 'S5K4H7')
 CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int], True), 'pins': ([int], True),
                  'reset': (int, True), 'mclk': (int, True), 'mclk_pin': (int, True), 'csiphy': (int, True),
                  'vana': (SUPPLY, False), 'vdig': (SUPPLY, False), 'vio': (SUPPLY, False),
                  'focus_motor': (('dw9800',), False), 'focus_supply': (FOCUS_SUPPLY, False), 'upside_down': (bool, False)}
-CAMERA_SENSORS_MOST = 4         # (struct hakios_board's room)
+CAMERA_SENSORS_MOST = 4
 BOARD_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True), 'soc': (str, True), 'features': ([str], True)},
     'qca6390': {'wlan_en': (int, True), 'clkreq': (int, True), 'ep_latency_ms': (int, True),
@@ -169,25 +155,18 @@ BOARD_SCHEMA = {
     'uefi': {'fd_base': (U64, True), 'fd_size': (int, True), 'header_version': (int, False)},
     'boot': {'fastboot_product': (str, True), 'cpus': (int, True), 'bootargs': ([str], True)},
 }
-# every key and section name with an underscore, as a word: what as_written() writes with dashes
 KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
     {key for schema in (SOC_SCHEMA, BOARD_SCHEMA) for section, keys in schema.items() for key in list(keys) + [section]
      if '_' in key} | {key for key in CAMERA_SENSOR if '_' in key}, key=len, reverse=True)) + r')(?![\w(=])')
-# what a feature needs of the SoC file: a board cannot list a feature its SoC has no addresses for
 FEATURE_NEEDS = {'wifi-qca6390-pcie': ('pcie0', 'pins', 'clocks', 'spmi', 'rpmh'), 'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'cpufreq-osm': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
                  'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',),
                  'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'), 'gpu-a640': ('adreno', 'clocks', 'rpmh'),
-                 # the part drivers that drive the SoC's pins, switch a bus's clocks on in the GCC, ask RPMh
-                 # for a part's supply, and give a device its addresses in the SMMU
                  'touch-nt36523': ('pins', 'clocks'), 'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'speaker-cs35l41': ('pins', 'smmu'), 'haptic-aw86927': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass')}
-# ... and the stream of the SMMU that a part's DMA comes in on: [stream ID, mask], from the device tree's iommus
 STREAM_OF = {'speaker-aw88261': 'audio_stream', 'speaker-cs35l41': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325')    # ... these through the arbiter's channels as well
-# The boot arguments that start a feature's driver, as a porter is to try them: the level that only looks
-# first where there is one. (Documentation/boot-args.md has every argument; a test holds these names to it.)
+WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325')
 FEATURE_BOOTARGS = {
     'bluetooth-wcn-uart': 'bluetooth=1 enables Darwin transport, bt=-1 inspects',
     'cpufreq-scmi': 'scmi_perf=1',
@@ -212,17 +191,13 @@ FEATURE_BOOTARGS = {
     'mic-wcd938x': 'mic=N with adsp=1',
     'modem-sm7325': 'modem=1',
 }
-# features that are a driver of one part as one phone has it wired, by the first word of their names
 PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'torch', 'camera', 'wifi', 'mic', 'modem')
-# ... and of the board's own file
 FEATURE_NEEDS_OF_BOARD = {'wifi-qca6390-pcie': 'qca6390', 'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'gpu-a640': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
                           'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'speaker-cs35l41': 'cs35l41', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
                           'touch-nt36523': 'touch', 'touch-ft3658u': 'touch', 'camera-sm7325': 'camera'}
-# ... and what a controller's driver uses of [touch] beyond what every one needs
 TOUCH_NEEDS = {'touch-goodix': ('reset', 'io_supply', 'analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('reset', 'io_supply', 'analog_supply'),
                'touch-nt36523': ('bus_functions', 'reset_address', 'spi_hz')}
-GPU_SPEEDS = 6          # (struct hakios_board: gpu.speeds_khz)
-
+GPU_SPEEDS = 6
 
 def shown(path):
     """A path as it is said to people: from the repository's top where it is inside it."""
@@ -230,7 +205,6 @@ def shown(path):
         return Path(path).resolve().relative_to(ROOT.resolve())
     except ValueError:
         return Path(path)
-
 
 def board_files():
     """Every device package's board file, devices/'s first (the template is not a board)."""
@@ -241,39 +215,31 @@ def board_files():
                 seen.setdefault(path.parent.name, path)
     return [seen[name] for name in sorted(seen)]
 
-
 def as_written(text):
     """What the tool says, in the files' own terms: a section is a node (`speaker { }`), a key is written with
     dashes (`dsp-memory`), a camera's sensors are its sensor@N nodes."""
     text = re.sub(r'\[([a-z][a-z0-9_]*)\](?!\()', lambda m: f'{m[1].replace("_", "-")} {{ }}', text)
     return KEY_WITH_UNDERSCORE.sub(lambda m: m[0].replace('_', '-'), text)
 
-
 class Problems(list):
     def add(self, where, what):
         self.append(as_written(f'{where}: {what}'))
-
 
 def feature_bits():
     """The features the kernel knows, HAKIOS_HAS_* of board/board.h: [(bit, name as board.dts spells it)]."""
     found = re.findall(r'^\s*HAKIOS_HAS_([A-Z0-9_]+)\s*=\s*1u\s*<<\s*(\d+)', BOARD_HEADER.read_text(), re.M)
     return sorted((int(bit), name.lower().replace('_', '-')) for name, bit in found)
 
-
 def features_of_header():
     """... as a dictionary from that spelling to the C name."""
     return {name: 'HAKIOS_HAS_' + name.upper().replace('-', '_') for _, name in feature_bits()}
 
-
-# what of [clocks] the display's registers need before they can be touched: asked for by what touches them
 DISPLAY_CLOCKS = ('gcc_disp_ahb_cbcr', 'dispcc', 'dispcc_mdss_gdscr', 'dispcc_mdss_ahb_cbcr')
-
 
 def clocks_missing(soc, keys=DISPLAY_CLOCKS):
     """The keys of the SoC file's [clocks] that are not there, as text; '' when all are (or the section is not)."""
     clocks = soc.get('clocks')
     return ', '.join(key for key in keys if key not in clocks) if isinstance(clocks, dict) else ''
-
 
 def feature_needs(feature, board, soc):
     """What a board that lists the feature must have and has not, in words; [] when it has everything."""
@@ -316,7 +282,6 @@ def feature_needs(feature, board, soc):
         needs.append('a command-mode panel ([backlight] says video)')
     return needs
 
-
 def feature_requirements(feature):
     """What feature_needs() asks for, as data: ({section of the SoC file: [keys it names beyond the section]},
     {section of the board file: [its keys]}). A test holds the two to each other."""
@@ -343,7 +308,6 @@ def feature_requirements(feature):
     if feature == 'wifi-wcn6750':
         of_board['wifi'] = ['radio_model', 'dsp_memory', 'dsp_memory_size']
     return of_soc, of_board
-
 
 def features_text():
     """Documentation/features.md: every feature a board can list, with what it needs written down first. Made from
@@ -372,7 +336,6 @@ def features_text():
             'is for a command-mode panel only.',
             '']
     return as_written('\n'.join(out))
-
 
 def status_text(name, board, soc):
     """One board as a porter wants it: what is on, what could be, what each of the rest waits for."""
@@ -413,7 +376,6 @@ def status_text(name, board, soc):
             'one worked.', '']
     return as_written('\n'.join(out))
 
-
 def check_table(where, table, schema, problems):
     for key, value in table.items():
         if isinstance(value, dict):
@@ -451,7 +413,6 @@ def check_table(where, table, schema, problems):
             tables = isinstance(kind, list) and isinstance(kind[0], dict)
             problems.add(where, f'"{key}" is missing' + (f': a node {key[:-1]}@0 {{ ... }} at least' if tables else ''))
 
-
 def check_file(path, data, schema, problems):
     rel = shown(path)
     check_table(rel, data, schema[''], problems)
@@ -463,7 +424,6 @@ def check_file(path, data, schema, problems):
         else:
             check_table(f'{rel} [{section}]', value, schema[section], problems)
 
-
 def supply_of(text):
     """A sensor's supply as the board says it: (kind, ldo, mV, gpio, ramp in us); kind 0 none, 1 an LDO, 2 a pin."""
     if text is None:
@@ -472,7 +432,6 @@ def supply_of(text):
     if found[1]:
         return (1, int(found[1]), int(found[2]), 0, 0)
     return (2, 0, int(found[4]), int(found[3]), int(found[5]))
-
 
 def camera_problems(where, cameras, problems):
     """What a board's [camera] says that cannot be: the values are of the right kinds already."""
@@ -502,7 +461,6 @@ def camera_problems(where, cameras, problems):
     for key in ('test_sensor', 'darwin_sensor', 'darwin_front'):
         if key in cameras and cameras[key] not in names:
             problems.add(where, f'{key} = {cameras[key]!r}: the name of one of its sensors ({", ".join(names)})')
-
 
 def bluetooth_problems(where, bt, problems):
     for key in ('serial_engine', 'wrapper'):
@@ -538,7 +496,6 @@ def bluetooth_problems(where, bt, problems):
         problems.add(where, 'wcn3990 selects both firmware files from the controller version')
     if ('nvm' in bt or ('firmware' in bt and not bt.get('wcn3990'))) and 'rampatch' not in bt:
         problems.add(where, 'nvm and firmware go with rampatch')
-
 
 def load_soc(path, problems):
     """A package's soc.dtsi, checked; None when it cannot be read."""
@@ -598,7 +555,6 @@ def load_soc(path, problems):
                              'two numbers of 15 bits')
     return data
 
-
 def load(problems=None):
     """Every board and its SoC, checked. Returns (socs, boards), both by the board's name; problems are collected
     or raised."""
@@ -616,7 +572,7 @@ def load(problems=None):
         name = path.parent.name
         before = len(problems)
         check_file(path, data, BOARD_SCHEMA, problems)
-        well_formed = len(problems) == before   # (what follows compares values: only if they are of the right kind)
+        well_formed = len(problems) == before
         if data.get('name') != name:
             problems.add(rel, f'name = {data.get("name")!r}: the directory is devices/{name}')
         if not NAME.match(name):
@@ -678,7 +634,6 @@ def load(problems=None):
             for key in ('type_guid', 'unique_guid'):
                 if not GUID.fullmatch(written[key]):
                     problems.add(f'{rel} [storage]', f'{key} is a GUID as a partition table prints it: 8-4-4-4-12 hexadecimal digits')
-            # (LBAs are the unit's blocks and so are the partition's: 4096 bytes on the storage this is for)
             if not 0 < written['first_lba'] < written['last_lba']:
                 problems.add(f'{rel} [storage]', 'first_lba and last_lba are where the partition begins and ends: the first is not 0 and before the last')
             elif not 0 < written['write_first'] <= written['last_lba'] - written['first_lba']:
@@ -782,7 +737,6 @@ def load(problems=None):
         keys = data.get('buttons')
         if keys is not None:
             for key in ('pon', 'volume_up'):
-                # slave << 8 | peripheral: sixteen slaves on the bus, and no peripheral 0 for a key
                 if not 0 < keys[key] <= 0xfff or keys[key] & 0xff == 0:
                     problems.add(f'{rel} [buttons]', f'{key} = {keys[key]:#x}: SPMI slave << 8 | the high byte of the '
                                                      "peripheral's registers (0x18d: slave 1, registers 0x8d00)")
@@ -849,7 +803,6 @@ def load(problems=None):
             if 'platform' not in soc:
                 problems.add(rel, f'[loader] needs [platform] in soc.dtsi')
             elif 'io_base' not in soc['platform'] or 'io_size' not in soc['platform']:
-                # (no device tree has them, so they are asked for when the loader is to know the board)
                 problems.add(rel, f'[loader] needs io_base and io_size in [platform] of soc.dtsi')
             elif soc['platform'].get('io_base') == 0:
                 problems.add(rel, f'soc.dtsi [platform]: io_base must not be 0 (XNU then takes the '
@@ -900,9 +853,7 @@ def load(problems=None):
         raise SystemExit('\n'.join(problems))
     return socs, boards
 
-
 GUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
-
 
 def c_guid(text):
     """A GUID as a partition table prints it, as the initialiser of the loader's efi_guid: three numbers, then eight bytes."""
@@ -910,10 +861,8 @@ def c_guid(text):
     rest = ', '.join(f'0x{byte}' for byte in re.findall('..', d + e))
     return f'{{ 0x{a}, 0x{b}, 0x{c}, {{ {rest} }} }}'
 
-
 def c_string(text):
     return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
-
 
 def table_text(socs, boards):
     known = features_of_header()
@@ -934,7 +883,7 @@ def table_text(socs, boards):
         clocks = soc.get('clocks', {})
         light = board.get('backlight', {})
         thermal = board.get('thermal', {})
-        has_thermal = 'thermal' in board         # (a section may be empty: SCMI needs no floors)
+        has_thermal = 'thermal' in board
         tsens = (soc.get('thermal', {}).get('tsens', []) + [0] * TSENS_MAX)[:TSENS_MAX] if has_thermal else [0] * TSENS_MAX
         cpufreq = soc.get('cpufreq', {})
         dcs = light.get('type') == 'dcs'
@@ -1176,7 +1125,7 @@ def table_text(socs, boards):
                 f'\t\t\t.model = {c_string(gpu["model"])}, .firmware = {c_string(gpu["firmware"])},',
             ]
             if 'alt_model' in gpu:
-                bins = (gpu['alt_bins'] * 2)[:2]        # (one bin: twice, an empty place would be bin 0)
+                bins = (gpu['alt_bins'] * 2)[:2]
                 out.append(f'\t\t\t.alt_model = {c_string(gpu["alt_model"])}, '
                            f'.alt_bins = {{ {bins[0]:#x}, {bins[1]:#x} }},')
             out += [
@@ -1216,7 +1165,6 @@ def table_text(socs, boards):
             '#endif /* _HAKIOS_BOARD_TABLE_H */',
             '']
     return '\n'.join(out)
-
 
 def platforms_text(socs, boards):
     """platforms.h: the loader's description of every board with a [loader] section."""
@@ -1266,7 +1214,6 @@ def platforms_text(socs, boards):
     out += ['};', '']
     return '\n'.join(out)
 
-
 def user_boards_text(socs, boards):
     """user_boards.h: what the libraries injected into Darwin's processes know of each board."""
     out = ['/*',
@@ -1292,12 +1239,10 @@ def user_boards_text(socs, boards):
             '']
     return '\n'.join(out)
 
-
 def generated(socs, boards):
     """What gen writes: {file name: text}."""
     return {KERNEL_TABLE: table_text(socs, boards), LOADER_TABLE: platforms_text(socs, boards),
             USER_TABLE: user_boards_text(socs, boards)}
-
 
 def write_generated(out, socs, boards):
     """Write the tables into the directory `out`; a file that is what it would be is left alone, so that
@@ -1311,7 +1256,6 @@ def write_generated(out, socs, boards):
             path.write_text(text)
             written.append(name)
     return written
-
 
 def board_to_boot(boards, name=None):
     """The board a boot tool is to start, as (name, board): the one named, or the only package here that has
@@ -1327,7 +1271,6 @@ def board_to_boot(boards, name=None):
                          f'with tools/device.py add {name}')
     return name, bootable[name]
 
-
 def boot_arguments(board, more=()):
     """The board's boot arguments of a plain run with `more` (NAME or NAME=VALUE each) added: one that
     names an argument the board has takes its place, the others follow in the order given."""
@@ -1338,14 +1281,12 @@ def boot_arguments(board, more=()):
         arguments[argument.split('=', 1)[0]] = argument
     return list(arguments.values())
 
-
 def dts_value(key, value, number=None):
     """A value as a board file writes it; a SoC file's numbers as soc_value() writes them."""
     if number is not None and isinstance(value, (int, list)) and not isinstance(value, bool) and \
             not (isinstance(value, list) and value and isinstance(value[0], str)):
         return boardfile.value_text(value, lambda v: number(key, v))
     return boardfile.value_text(value) if value is not True else '(set)'
-
 
 def show_text(data, depth=0):
     """A board or SoC as it was read, in the files' syntax (show)."""
@@ -1361,9 +1302,7 @@ def show_text(data, depth=0):
             out.append(pad + boardfile.property_line(key, value))
     return '\n'.join(line for line in out if line) + '\n'
 
-
-COUNTS = ('timer_ppi', 'cores', 'core_shift', 'ee', 'timeout_scale', 'domain_cores')     # numbers a person counts in
-
+COUNTS = ('timer_ppi', 'cores', 'core_shift', 'ee', 'timeout_scale', 'domain_cores')
 
 def soc_number(key, value):
     """A number of a SoC file as a person writes it: addresses in eight hex digits, offsets and masks in
@@ -1372,10 +1311,8 @@ def soc_number(key, value):
         return str(value)
     return f'{value:#010x}' if value >= 0x10000 else f'{value:#x}'
 
-
 def soc_value(key, value):
     return boardfile.value_text(value, lambda v: soc_number(key, v))
-
 
 class Writer:
     """A board or SoC file being written: comments, nodes and properties, indented with tabs, a value's
@@ -1417,7 +1354,6 @@ class Writer:
     def text(self):
         return '/dts-v1/;\n\n' + '\n'.join(self.lines).rstrip() + '\n'
 
-
 def template_says(template):
     """What the template of a SoC file says of each section and key: {section: the comment lines above
     its node}, {(section, key): the comment after the value, with the lines that continue it}."""
@@ -1433,13 +1369,12 @@ def template_says(template):
             last = (section, boardfile.key_of(value[1]))
             after[last], pending = [value[2]], []
         elif text.startswith('//') and last and len(line.expandtabs(8)) - len(line.expandtabs(8).lstrip()) >= 24:
-            after[last].append(text[2:].strip())                  # a comment that goes on under the value's
+            after[last].append(text[2:].strip())
         elif text.startswith('//'):
             pending, last = pending + [text[2:].strip()], None
         else:
             pending, last = [], None
     return above, after
-
 
 def soc_section(out, section, values, above, after, keys=None, more=(), commented=False):
     """A section of a new SoC file: each value with what the template says of its key; a key it has no
@@ -1459,11 +1394,9 @@ def soc_section(out, section, values, above, after, keys=None, more=(), commente
     out.end()
     out.blank()
 
-
 def sibling_socs():
     """The soc.dtsi of every device package there is."""
     return [path.parent / 'soc.dtsi' for path in board_files() if (path.parent / 'soc.dtsi').exists()]
-
 
 def soc_name_of(path):
     """The name a soc.dtsi gives its SoC; None when it cannot be read."""
@@ -1471,7 +1404,6 @@ def soc_name_of(path):
         return boardfile.parse(path.read_text(), SOC_SCHEMA).get('name')
     except boardfile.FileError:
         return None
-
 
 def new_board(name, soc_name, dts=None, panel=None, description=None):
     if not NAME.match(name) or not NAME.match(soc_name):
@@ -1560,7 +1492,6 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
     board_path.parent.mkdir(parents=True)
     board_path.write_text(out.text())
     print(f'wrote {shown(board_path)}')
-    # the package's README, from the template: what works is for the porter to say
     template = DEVICES / '_template' / 'README.md'
     if template.exists():
         readme = board_path.parent / 'README.md'
@@ -1578,7 +1509,6 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
         out.prop(f'name = "{soc_name}";')
         out.prop(f'description = "{soc_name}";')
         out.blank()
-        # each value with what the template says of its key: the file explains itself
         template = DEVICES / '_template' / 'soc.dtsi'
         above, after = template_says(template if template.exists() else
                                      Path(__file__).resolve().parent.parent / 'devices' / '_template' / 'soc.dtsi')
@@ -1590,8 +1520,6 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
             if part in soc:
                 soc_section(out, part, soc[part], above, after)
         if 'lpass' in soc:
-            # the microphones' SoundWire pins are in no tree's words the tool reads: the section waits, commented out,
-            # until they are filled in for the feature that needs it
             soc_section(out, 'lpass', soc['lpass'], above, after, commented=True,
                         keys=('tx_macro', 'va_macro', 'tx_swr', 'tx_swr_hctl', 'lpi', 'lpi_slew', 'swr_tx_pins', 'swr_tx_slew'))
         if 'platform' in soc:
@@ -1605,20 +1533,16 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
         print(as_written(f'note: {note}'))
     print('next: tools/boards.py check, then Documentation/porting.md')
 
-
 def tree_to_compare(text, panel=None):
     """What a device tree says, for comparing: as from_dts() has it, without what the reader assumed where
     the tree said nothing. Returns (soc_values, board_values, notes to show)."""
     tree_soc, tree_board, notes = from_dts(text, panel)
     said = [note for note in notes if 'several panels' in note]
     if any('"not named"' in note for note in notes):
-        # a panel node that does not say how its light is controlled (a fragment whose other half is
-        # elsewhere): "soft" was the reader's choice for a new board, not the tree's word
         tree_board.pop('backlight', None)
         said.append("the panel's node does not say how its light is controlled (qcom,mdss-dsi-bl-pmic-control-type): "
                     '[backlight] is not compared')
     return tree_soc, tree_board, said
-
 
 def compare_text(name, board, soc, tree_soc, tree_board, tree_name):
     """A board and its SoC file against what a device tree says: (the text, how many values differ)."""
@@ -1631,7 +1555,6 @@ def compare_text(name, board, soc, tree_soc, tree_board, tree_name):
             if not isinstance(values, dict) or section not in schema:
                 continue
             if not any(key in tree.get(section, {}) for key in values):
-                # nothing of the section is in the tree: one line, not one for each value
                 counts['unsaid'] += len(values)
                 lines.append(f'    {"[" + section + "]":34} {len(values)} value{"s" if len(values) != 1 else ""}, '
                              'none of which the tree says')
@@ -1651,7 +1574,6 @@ def compare_text(name, board, soc, tree_soc, tree_board, tree_name):
                 else:
                     counts['differ'] += 1
                     lines.append(f'    {where:34} {key_value(key, value):28} THE TREE SAYS {key_value(key, said)}')
-        # what the tree has and the file does not: a section to add, or a key
         for section, values in tree.items():
             if section not in schema:
                 continue
@@ -1668,7 +1590,6 @@ def compare_text(name, board, soc, tree_soc, tree_board, tree_name):
                (' (clock offsets, the I/O window, firmware names and what was measured on the phone are never in one)'
                 if counts['unsaid'] else ''))
     return as_written('\n'.join(out)) + '\n', counts['differ']
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1749,7 +1670,6 @@ def main():
         print(f'{shown(options.out)}: {len(boards)} boards ({names}); ' +
               (f'wrote {", ".join(written)}' if written else 'nothing changed'))
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

@@ -35,21 +35,18 @@ import zlib
 BS = 4096
 XID = 1
 OID_NX = 1
-OID_RESERVED = 1024                     # the first object id that is not reserved
+OID_RESERVED = 1024
 ROOT_DIR_PARENT, ROOT_DIR_INO, PRIV_DIR_INO = 1, 2, 3
 MIN_USER_INO = 16
 
-# object types
 T_NX, T_BTREE, T_BTNODE, T_SPACEMAN, T_CAB, T_CIB = 0x1, 0x2, 0x3, 0x5, 0x6, 0x7
 T_FREE_QUEUE, T_OMAP, T_CPMAP, T_FS, T_FSTREE, T_BLOCKREF, T_SNAPMETA, T_REAPER = 0x9, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11
 VIRTUAL, EPHEMERAL, PHYSICAL = 0x0, 0x80000000, 0x40000000
 
-# b-tree node flags, tree flags
 BTNODE_ROOT, BTNODE_LEAF, BTNODE_FIXED = 0x1, 0x2, 0x4
 BTREE_ALLOW_GHOSTS, BTREE_EPHEMERAL, BTREE_PHYSICAL, BTREE_KV_NONALIGNED = 0x4, 0x8, 0x10, 0x40
 BTOFF_INVALID = 0xffff
 
-# file-system records
 J_SNAP_METADATA, J_EXTENT, J_INODE, J_XATTR, J_SIBLING_LINK, J_DSTREAM_ID = 1, 2, 3, 4, 5, 6
 J_FILE_EXTENT, J_DIR_REC = 8, 9
 DT_DIR, DT_REG, DT_LNK = 4, 8, 10
@@ -60,15 +57,14 @@ XF_DO_NOT_COPY, XF_SYSTEM_FIELD = 0x2, 0x20
 XATTR_DATA_STREAM, XATTR_DATA_EMBEDDED, XATTR_FS_OWNED = 0x1, 0x2, 0x4
 KIND_NEW = 1
 
-DECMPFS_MAGIC = 0x636d7066              # 'cmpf'
+DECMPFS_MAGIC = 0x636d7066
 DECMPFS_ZLIB_ATTR, DECMPFS_ZLIB_RSRC = 3, 4
-XATTR_MAX_EMBEDDED = 3804               # the most an attribute's value can hold in its record
+XATTR_MAX_EMBEDDED = 3804
 PIECE = 65536
 
-SM_BITMAP_XID_OFF = 0x150               # (apfsprogs' mkapfs: from a test image)
+SM_BITMAP_XID_OFF = 0x150
 IP_BM_TX_MULTIPLIER = 16
 IP_BM_INDEX_INVALID = 0xffff
-
 
 def fletcher64(block):
     """The checksum of an object: Fletcher-64 over its 32-bit words after the first eight bytes."""
@@ -81,12 +77,10 @@ def fletcher64(block):
     c2 = 0xffffffff - ((s1 + c1) % 0xffffffff)
     return (c2 << 32) | c1
 
-
 def seal(obj, oid, otype, subtype=0):
     """Fill in an object's header (oid, transaction, type) and its checksum, in place."""
     struct.pack_into('<QQII', obj, 8, oid, XID, otype, subtype)
     struct.pack_into('<Q', obj, 0, fletcher64(obj))
-
 
 _CRC32C = []
 for _i in range(256):
@@ -94,7 +88,6 @@ for _i in range(256):
     for _ in range(8):
         _c = (_c >> 1) ^ 0x82F63B78 if _c & 1 else _c >> 1
     _CRC32C.append(_c)
-
 
 def name_hash(name):
     """A directory record's hash: CRC-32C (no final inversion) over the name decomposed, as UTF-32."""
@@ -104,23 +97,18 @@ def name_hash(name):
             h = (h >> 8) ^ _CRC32C[(h ^ b) & 0xff]
     return h & 0x3fffff
 
-
 def div_up(a, b):
     return (a + b - 1) // b
 
-
-# ---------------------------------------------------------------------- the input tree
-
 class Node:
     def __init__(self, name, mode, source=None, target=None):
-        self.name = name                # str
-        self.mode = mode                # st_mode
+        self.name = name
+        self.mode = mode
         self.uid = self.gid = 0
-        self.source = source            # a regular file's path on this machine
-        self.target = target            # a symbolic link's target, bytes
-        self.children = {}              # name -> Node, for a directory
+        self.source = source
+        self.target = target
+        self.children = {}
         self.oid = 0
-
 
 def read_tree(path, name=''):
     st = os.lstat(path)
@@ -135,8 +123,7 @@ def read_tree(path, name=''):
         return Node(name, st.st_mode, source=path)
     if stat.S_ISLNK(st.st_mode):
         return Node(name, st.st_mode, target=os.fsencode(os.readlink(path)))
-    return None                         # device nodes, FIFOs, sockets: /dev is devfs
-
+    return None
 
 def apply_manifest(root, manifest):
     for raw in open(manifest, 'rb'):
@@ -159,23 +146,18 @@ def apply_manifest(root, manifest):
                     leaf = node.children[parts[-1]] = Node(parts[-1], mode, target=fields[4])
                 else:
                     continue
-            # (owner, group and permissions; not the kind: a link this tree has where the manifest
-            # says directory -- the system image's LaunchDaemons -- stays a link)
             if stat.S_IFMT(leaf.mode) == stat.S_IFMT(mode):
                 leaf.mode, leaf.uid, leaf.gid = mode, uid, gid
-
-
-# ---------------------------------------------------------------------- b-tree nodes
 
 class Tree:
     """A b-tree laid out from records already in order, leaves first, full nodes."""
 
     def __init__(self, subtype, storage, fixed=None, tree_flags=0):
-        self.subtype = subtype          # T_FSTREE, T_OMAP, ...
-        self.storage = storage          # VIRTUAL or PHYSICAL
-        self.fixed = fixed              # (key_size, val_size) for a tree of fixed sizes
+        self.subtype = subtype
+        self.storage = storage
+        self.fixed = fixed
         self.tree_flags = tree_flags
-        self.levels = []                # [[(records, ...)]] per level, leaves first
+        self.levels = []
 
     @staticmethod
     def entry_size(fixed, klen, vlen):
@@ -188,7 +170,7 @@ class Tree:
         level = self._pack(records, leaf=True)
         self.levels.append(level)
         while len(level) > 1:
-            index = [(node[0][0], b'\0' * 8) for node in level]   # child pointers come later
+            index = [(node[0][0], b'\0' * 8) for node in level]
             level = self._pack(index, leaf=False)
             self.levels.append(level)
         return sum(len(lv) for lv in self.levels)
@@ -197,7 +179,6 @@ class Tree:
         """The table of contents for n entries: a node of a fixed-size tree has its whole table up
         front (as newfs_apfs and mkapfs make it), any other a multiple of 8 entries."""
         if self.fixed is not None:
-            # (index nodes too, their values being 8-byte child pointers -- apfsck insists)
             ks, vs = self.fixed
             return ((BS - 56) // (ks + (vs if leaf else 8) + 4)) * 4
         entry = 4 if self.fixed is not None else 8
@@ -206,7 +187,6 @@ class Tree:
     def _pack(self, records, leaf):
         nodes, cur, kv = [], [], 0
         for k, v in records:
-            # every node is sized as though it were the root, with its 40-byte btree_info
             if cur and 56 + self.toc_len(len(cur) + 1, leaf) + kv + len(k) + len(v) > BS - 40:
                 nodes.append(cur)
                 cur, kv = [], 0
@@ -232,7 +212,6 @@ class Tree:
         for (lvl, i), (addr, oid) in where.items():
             recs = self.levels[lvl][i]
             if lvl > 0:
-                # the child pointers: the children's ids (virtual) or addresses (physical)
                 first_child = sum(len(n) for n in self.levels[lvl - 1][:0])
                 children_before = sum(len(self.levels[lvl][j]) for j in range(i))
                 recs = [(k, struct.pack('<Q', where[(lvl - 1, children_before + c)][1]))
@@ -274,12 +253,8 @@ class Tree:
         seal(block, oid, otype, self.subtype)
         return bytes(block)
 
-
-# ---------------------------------------------------------------------- volumes
-
 def jkey(oid, jtype):
     return struct.pack('<Q', oid | (jtype << 60))
-
 
 def xfields(fields):
     """An inode's (or a record's) extended fields: [(type, flags, data bytes)] in that order."""
@@ -288,17 +263,16 @@ def xfields(fields):
     data = b''.join(d + b'\0' * (div_up(len(d), 8) * 8 - len(d)) for _, _, d in fields)
     return head + descs + data
 
-
 class Volume:
     def __init__(self, index, name, root, compress, when, spool=None, plain=()):
-        self.spool = spool              # where compressed resource forks wait to be written (a file)
-        self.plain = tuple(d.strip('/') + '/' for d in plain)   # never compressed below these
+        self.spool = spool
+        self.plain = tuple(d.strip('/') + '/' for d in plain)
         self.index = index
         self.name = name
         self.root = root
         self.compress = compress
         self.when = when
-        self.streams = []               # (owning private id, bytes, is_rsrc) -- data to place
+        self.streams = []
         self.counts = {'files': 0, 'dirs': 0, 'symlinks': 0}
         self.next_oid = MIN_USER_INO
 
@@ -310,7 +284,7 @@ class Volume:
     def collect(self):
         """Inode numbers, contents (compressed or not) and the records that do not depend on
         where the data lands; the extents are added once it is known (place_data)."""
-        self.items = []                 # (node, parent oid)
+        self.items = []
         self.root.oid = ROOT_DIR_INO
 
         def walk(node, parent, path):
@@ -322,16 +296,14 @@ class Volume:
                 if stat.S_ISDIR(child.mode):
                     walk(child, child.oid, child.path + '/')
         walk(self.root, ROOT_DIR_INO, '')
-        # private id -> where its bytes are: ('file', path, size) or ('spool', offset, size); never in memory
         self.data = {}
-        self.decmpfs = {}               # file oid -> (header, rsrc stream id)
-        self.inline = {}                # file oid -> its decmpfs attribute: header and the zlib stream
+        self.decmpfs = {}
+        self.inline = {}
         files = [node for node, parent in self.items if stat.S_ISREG(node.mode)]
         for node in files:
             node.size = os.path.getsize(node.source)
         forks = iter(())
         if self.compress:
-            # compressed by as many processes as there are processors, taken in the files' order
             pool = concurrent.futures.ProcessPoolExecutor()
             forks = pool.map(compressed_fork, [n.source for n in files if n.size > 0 and not self.is_plain(n)],
                              chunksize=16)
@@ -409,7 +381,6 @@ class Volume:
             return recs
 
         by_oid = {}
-        # the two special directories, named by records of the root's parent
         by_oid.setdefault(ROOT_DIR_PARENT, []).extend([
             drec(ROOT_DIR_PARENT, 'private-dir', PRIV_DIR_INO, DT_DIR),
             drec(ROOT_DIR_PARENT, 'root', ROOT_DIR_INO, DT_DIR)])
@@ -481,7 +452,6 @@ class Volume:
             recs.append((jkey(start, J_EXTENT), struct.pack('<QQI', n | (KIND_NEW << 60), sid, 1)))
         return recs
 
-
 def compressed_fork(path):
     """How a file is best kept: ('inline', its zlib stream) when that fits the decmpfs attribute,
     ('rsrc', its resource fork) when that takes fewer blocks, else (None, None)."""
@@ -492,7 +462,6 @@ def compressed_fork(path):
             return 'inline', z
     rsrc = zlib_rsrc(content)
     return ('rsrc', rsrc) if div_up(len(rsrc), BS) < div_up(len(content), BS) else (None, None)
-
 
 def zlib_rsrc(content):
     """A resource fork as decmpfs keeps zlib pieces in it (type 4): an HFS resource fork whose one
@@ -513,21 +482,17 @@ def zlib_rsrc(content):
         body += p
     data_off = 0x100
     data = struct.pack('>I', len(body)) + bytes(body)
-    # the resource map: Apple's own for these forks (the 'cmpf' resource, id 1, named nothing)
     rmap = bytearray(50)
     rmap_off = data_off + len(data)
     struct.pack_into('>IIII', rmap, 0, data_off, rmap_off, len(data), 50)
-    struct.pack_into('>HH', rmap, 24, 28, 50)               # type list at 28, name list at 50 (none)
-    struct.pack_into('>H', rmap, 28, 0)                     # one type (count - 1)
+    struct.pack_into('>HH', rmap, 24, 28, 50)
+    struct.pack_into('>H', rmap, 28, 0)
     rmap[30:34] = b'cmpf'
-    struct.pack_into('>HH', rmap, 34, 0, 10)                # one resource of it, its list at 10 from the type list
-    struct.pack_into('>hHI', rmap, 38, 1, 0xffff, 0)        # id 1, no name, data at 0 (attrs 0)
+    struct.pack_into('>HH', rmap, 34, 0, 10)
+    struct.pack_into('>hHI', rmap, 38, 1, 0xffff, 0)
     head = struct.pack('>IIII', data_off, rmap_off, len(data), 50)
     out = head + b'\0' * (data_off - len(head)) + data + bytes(rmap)
     return out
-
-
-# ---------------------------------------------------------------------- the container
 
 def cpoint_desc_blocks(block_count):
     if block_count < 512 * 1024 // 4:
@@ -537,7 +502,6 @@ def cpoint_desc_blocks(block_count):
     if block_count < 50 * 1024 * 1024 // 4:
         return 20 + 60 * ((block_count - 1024 * 1024 // 4) // (512 * 1024 // 4)) // 23
     return 280
-
 
 def cpoint_data_blocks(block_count):
     b = block_count
@@ -562,7 +526,6 @@ def cpoint_data_blocks(block_count):
         return 10000 + 256 * ((b - 4063232) // 131072)
     return 27672
 
-
 def main_fq_node_limit(blocks):
     if blocks < 0x40000:
         r = 1 + (blocks - 1) // 4544
@@ -572,11 +535,9 @@ def main_fq_node_limit(blocks):
         r = 512
     return 3 if r == 2 else r
 
-
 def ip_fq_node_limit(chunks):
     r = 3 * (chunks + 751) // 1127 - 1
     return 3 if r == 2 else r
-
 
 class Container:
     def __init__(self, volumes, slack, uuid_seed):
@@ -602,7 +563,7 @@ class Container:
 
     def _layout(self, block_count):
         self.bc = block_count
-        bpc = BS * 8                                    # blocks per chunk: one bitmap block each
+        bpc = BS * 8
         self.chunks = div_up(block_count, bpc)
         self.chunks_per_cib = (BS - 40) // 32
         self.cibs = div_up(self.chunks, self.chunks_per_cib)
@@ -631,7 +592,6 @@ class Container:
         at = self.data_base + self.data_blocks
         self.nx_omap_bno, self.nx_omap_root = at, at + 1
         at += 2
-        # object ids: the ephemeral objects, then each volume's superblock and tree nodes
         oid = OID_RESERVED
         self.sm_oid, self.reaper_oid, self.ipfq_oid, self.mainfq_oid = oid, oid + 1, oid + 2, oid + 3
         oid += 4
@@ -641,7 +601,6 @@ class Container:
             v.sb_bno = at
             v.omap_bno = at + 1
             at += 2
-            # the trees: their shapes do not depend on the data's addresses (fixed-size fields)
             v.place(0)
             v.fs_tree = Tree(T_FSTREE, VIRTUAL, tree_flags=BTREE_KV_NONALIGNED)
             n_fs = v.fs_tree.plan(v.fs_records())
@@ -666,7 +625,6 @@ class Container:
         at += self.ip_blocks
         for v in self.vols:
             at = v.place(at)
-            # the extents are known now: the records again, with them (same sizes, same shape)
             v.fs_tree.plan(v.fs_records())
             v.er_tree.plan(v.extentref_records())
         self.used_end = at
@@ -699,7 +657,6 @@ class Container:
         cib_base = chunk_bmap_base + used_chunks
         cab_base = cib_base + self.cibs
 
-        # --- per volume: trees, object map, superblock
         for v in self.vols:
             fs_blocks = v.fs_tree.build(v.fs_addrs, v.fs_oids)
             for b, d in fs_blocks.items():
@@ -722,22 +679,22 @@ class Container:
             alloc = 1 + len(v.omap_addrs) + len(v.fs_addrs) + len(v.er_addrs) + 1 + v.data_blocks
             sb = bytearray(BS)
             struct.pack_into('<4sI', sb, 32, b'APSB', v.index)
-            struct.pack_into('<QQQ', sb, 40, 0x2, 0, 0x8)           # hard-link map records; normalization-insensitive
+            struct.pack_into('<QQQ', sb, 40, 0x2, 0, 0x8)
             struct.pack_into('<Q', sb, 0x58, alloc)
-            struct.pack_into('<HHIIIHH', sb, 0x60, 5, 0, 0, 6, 0, 1, 0)   # meta crypto: v5.0, class F, revision 1
+            struct.pack_into('<HHIIIHH', sb, 0x60, 5, 0, 0, 6, 0, 1, 0)
             struct.pack_into('<III', sb, 0x74, VIRTUAL | T_BTREE, PHYSICAL | T_BTREE, PHYSICAL | T_BTREE)
             struct.pack_into('<QQQQ', sb, 0x80, v.omap_bno, v.fs_oids[0], v.er_addrs[0], v.snap_bno)
             struct.pack_into('<Q', sb, 0xb0, v.next_oid)
             struct.pack_into('<QQQQQ', sb, 0xb8, v.counts['files'], v.counts['dirs'], v.counts['symlinks'], 0, 0)
             struct.pack_into('<QQ', sb, 0xe0, alloc, 0)
             sb[0xf0:0x100] = self.uuid('volume %d' % v.index)
-            struct.pack_into('<QQ', sb, 0x100, v.when, 1)          # last modified; unencrypted
+            struct.pack_into('<QQ', sb, 0x100, v.when, 1)
             fmt = b'mkapfs.py (hakios)'
             sb[0x110:0x110 + len(fmt)] = fmt
             struct.pack_into('<QQ', sb, 0x130, v.when, XID)
             nm = v.name.encode()[:255]
             sb[0x2c0:0x2c0 + len(nm)] = nm
-            struct.pack_into('<I', sb, 0x3c0, 3)                   # next document id
+            struct.pack_into('<I', sb, 0x3c0, 3)
             seal(sb, v.oid, VIRTUAL | T_FS)
             put(v.sb_bno, bytes(sb))
             for b in [v.sb_bno, v.omap_bno] + v.omap_addrs + v.fs_addrs + v.er_addrs + [v.snap_bno]:
@@ -745,7 +702,6 @@ class Container:
             for start, n in v.extents.values():
                 mark(start, n)
 
-        # --- the container's object map: the volumes' superblocks
         nx_omap = Tree(T_OMAP, PHYSICAL, fixed=(16, 16), tree_flags=BTREE_PHYSICAL)
         nx_omap.plan([(struct.pack('<QQ', v.oid, XID), struct.pack('<IIQ', 0, BS, v.sb_bno)) for v in self.vols])
         assert nx_omap.node_count() == 1
@@ -756,7 +712,6 @@ class Container:
         seal(omap, self.nx_omap_bno, PHYSICAL | T_OMAP)
         put(self.nx_omap_bno, bytes(omap))
 
-        # --- what else is in use: block 0, the checkpoint areas, the internal pool and its bitmaps
         mark(0)
         mark(self.desc_base, self.desc_blocks)
         mark(self.data_base, self.data_blocks)
@@ -764,7 +719,6 @@ class Container:
         mark(self.ip_bm_base, self.ip_bmap_blocks)
         mark(self.ip_base, self.ip_blocks)
 
-        # --- the space manager: chunk bitmaps, chunk-info blocks, the internal pool's own bitmap
         free_total = 0
         cib_blocks = []
         chunk = 0
@@ -832,11 +786,10 @@ class Container:
         seal(sm, self.sm_oid, EPHEMERAL | T_SPACEMAN)
         put(self.sm_bno, bytes(sm))
 
-        # --- the reaper and the two free queues (empty)
         reaper = bytearray(BS)
         struct.pack_into('<Q', reaper, 32, 1)
-        struct.pack_into('<I', reaper, 64, 1)                       # nr_flags: BHM
-        struct.pack_into('<I', reaper, 108, BS - 112)               # nr_state_buffer_size
+        struct.pack_into('<I', reaper, 64, 1)
+        struct.pack_into('<I', reaper, 108, BS - 112)
         seal(reaper, self.reaper_oid, EPHEMERAL | T_REAPER)
         put(self.reaper_bno, bytes(reaper))
         for bno, oid in ((self.ipfq_bno, self.ipfq_oid), (self.mainfq_bno, self.mainfq_oid)):
@@ -848,15 +801,12 @@ class Container:
             seal(fq, oid, EPHEMERAL | T_BTREE, T_FREE_QUEUE)
             put(bno, bytes(fq))
 
-        # --- the container superblock, the checkpoint map, the superblock's copy
         nx = bytearray(BS)
-        struct.pack_into('<4sIQQQQ', nx, 32, b'NXSB', BS, bc, 0, 0, 0x2)     # incompatible: version 2
+        struct.pack_into('<4sIQQQQ', nx, 32, b'NXSB', BS, bc, 0, 0, 0x2)
         nx[72:88] = self.uuid('container')
         struct.pack_into('<QQ', nx, 88, self.next_oid, XID + 1)
         struct.pack_into('<IIQQIIIIII', nx, 104, self.desc_blocks, self.data_blocks, self.desc_base, self.data_base,
                          2, self.eph_blocks, 0, 2, 0, self.eph_blocks)
-        # how many volumes the container may hold: one per 512 MiB as newfs_apfs has it, but never fewer than
-        # it holds -- a reader lists only that many (a small image of two volumes had its second unseen)
         struct.pack_into('<QQQII', nx, 152, self.sm_oid, self.nx_omap_bno, self.reaper_oid, 0,
                          max(len(self.vols), min(100, div_up(bc * BS, 512 * 1024 * 1024))))
         for i, v in enumerate(self.vols):
@@ -870,14 +820,13 @@ class Container:
                 (EPHEMERAL | T_SPACEMAN, 0, self.sm_size, self.sm_oid, self.sm_bno),
                 (EPHEMERAL | T_BTREE, T_FREE_QUEUE, BS, self.ipfq_oid, self.ipfq_bno),
                 (EPHEMERAL | T_BTREE, T_FREE_QUEUE, BS, self.mainfq_oid, self.mainfq_bno)]
-        struct.pack_into('<II', cpm, 32, 1, len(maps))             # the last map of the checkpoint
+        struct.pack_into('<II', cpm, 32, 1, len(maps))
         for i, (t, st, size, oid, paddr) in enumerate(maps):
             struct.pack_into('<IIIIQQQ', cpm, 40 + 40 * i, t, st, size, 0, 0, oid, paddr)
         seal(cpm, self.desc_base, PHYSICAL | T_CPMAP)
         put(self.desc_base, bytes(cpm))
         put(self.desc_base + 1, bytes(nx))
 
-        # --- out, in order (holes stay holes in a sparse file); the files' data straight from where it is
         with open(path, 'wb') as f:
             f.truncate(bc * BS)
             for bno in sorted(blocks):
@@ -900,7 +849,6 @@ class Container:
                         v.spool.seek(where)
                         f.write(v.spool.read(size))
         return free_total
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
@@ -934,7 +882,6 @@ def main():
             ' (%d compressed in their resource fork, %d whole in their attribute)' % (len(v.decmpfs), len(v.inline))
             if v.compress else ''))
     print('mkapfs.py: %s: %d blocks of %d bytes, %d free' % (args.output, c.block_count, BS, free))
-
 
 if __name__ == '__main__':
     main()

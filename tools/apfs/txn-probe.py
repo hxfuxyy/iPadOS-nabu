@@ -32,26 +32,22 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import apfs                                                     # noqa: E402
-import mkapfs                                                   # noqa: E402
+import apfs
+import mkapfs
 
 BS = 4096
 INVALID = 0xffff
 SM_BITMAP_XID_OFF = mkapfs.SM_BITMAP_XID_OFF
 
-
 def die(why):
     raise SystemExit('txn-probe.py: ' + why)
-
 
 def fletcher(blk):
     return mkapfs.fletcher64(bytes(blk))
 
-
 def seal(blk, oid, xid, otype, subtype=0):
     struct.pack_into('<QQII', blk, 8, oid, xid, otype, subtype)
     struct.pack_into('<Q', blk, 0, fletcher(blk))
-
 
 class Txn:
     """One transaction being built: blocks held in memory until they are all ready, then
@@ -61,8 +57,8 @@ class Txn:
     def __init__(self, path):
         self.path = path
         self.f = open(path, 'r+b')
-        self.pending = []                       # (block number, bytes), in the order to write
-        self.touched = {}                       # what kind of structure, how many: the measurement
+        self.pending = []
+        self.touched = {}
 
     def note(self, what, n=1):
         self.touched[what] = self.touched.get(what, 0) + n
@@ -91,13 +87,10 @@ class Txn:
         self.f.close()
         return n
 
-
-# ---------------------------------------------------------------- reading the one shape we know
-
 class Image:
     def __init__(self, path):
         c = apfs.Container(path)
-        self.nx_blk = c.sb                                      # the live container superblock
+        self.nx_blk = c.sb
         self.nx = c.nx
         self.xid = c.xid
         self.block_count = c.nx['block_count']
@@ -126,7 +119,6 @@ class Image:
     def close(self):
         self.container.close()
 
-
 def one_node_tree(blk, what):
     """The root node of a tree that is its own only node: anything else and this probe stops."""
     flags = struct.unpack_from('<H', blk, 32)[0]
@@ -134,7 +126,6 @@ def one_node_tree(blk, what):
     if not (flags & 0x0001) or not (flags & 0x0002) or level != 0:
         die('%s is not a single-node tree (flags 0x%x, level %d); this probe handles only the '
             'shape mkapfs.py makes' % (what, flags, level))
-
 
 def node_entries(blk):
     """Every entry of a leaf node as (key bytes, where the key is, its length, where the value
@@ -163,9 +154,6 @@ def node_entries(blk):
                     key_base + koff, kl2, val_end - voff, vl2))
     return out
 
-
-# ---------------------------------------------------------------- the space manager
-
 class Spaceman:
     """The one chunk of space an image this small has, and the internal pool that keeps its
     bitmap.  Every field here is one the reader in bsd/miscfs/apfs does not model at all."""
@@ -173,7 +161,6 @@ class Spaceman:
     def __init__(self, txn, img):
         self.txn = txn
         self.img = img
-        # where the ephemeral objects are in the data ring, from the checkpoint map
         self.cpm_bno = None
         self.maps = None
         for i in range(img.desc_blocks):
@@ -222,15 +209,12 @@ class Spaceman:
         _xid, self.chunk_start, self.chunk_blocks, self.chunk_free, self.bmap_bno = \
             struct.unpack_from('<QQIIQ', self.cib, 40)
         self.bmap = txn.read(self.bmap_bno)
-        # the internal pool's own bitmap: which of its blocks are in use
         self.ip_slot = struct.unpack_from('<H', self.sm, self.bitmap_off)[0]
         self.ip_bm = txn.read(self.ip_bm_base + self.ip_slot)
         self.freed = []
         self.allocated = []
         self.ip_allocated = []
         self.ip_freed = []
-
-    # -- the container's blocks
 
     def _bit(self, bmap, i):
         return (bmap[i >> 3] >> (i & 7)) & 1
@@ -258,8 +242,6 @@ class Spaceman:
         self._set(self.bmap, b - self.chunk_start, 0)
         self.freed.append(b)
 
-    # -- the internal pool's blocks (chunk bitmaps, chunk-info blocks)
-
     def ip_alloc(self, n=1):
         out = []
         for i in range(self.ip_blocks):
@@ -281,7 +263,6 @@ class Spaceman:
         """Write out everything the space manager is made of, into fresh blocks, and return
         where its own object landed in the checkpoint data ring."""
         txn = self.txn
-        # the chunk bitmap and the chunk-info block, both copied inside the internal pool
         new_bmap, new_cib = self.ip_alloc(2)
         self.ip_free(self.bmap_bno)
         self.ip_free(self.cib_bno)
@@ -294,13 +275,10 @@ class Spaceman:
         txn.note('chunk bitmaps (internal pool)')
         txn.note('chunk-info blocks (internal pool)')
 
-        # the internal pool's own bitmap, into the next slot of its ring of 16
         slot = self.free_head
         if slot == INVALID:
             die('the internal pool bitmap ring has no free slot')
         nxt = struct.unpack_from('<H', self.sm, self.free_next_off + 2 * slot)[0]
-        # the slot taken leaves the free list (invalid, as every used slot is), and the slot
-        # given up goes on its end, which is where the next transaction but fifteen will find it
         struct.pack_into('<H', self.sm, self.free_next_off + 2 * slot, INVALID)
         struct.pack_into('<H', self.sm, self.free_next_off + 2 * self.free_tail, self.ip_slot)
         struct.pack_into('<H', self.sm, self.free_next_off + 2 * self.ip_slot, INVALID)
@@ -311,8 +289,7 @@ class Spaceman:
         txn.put(self.ip_bm_base + slot, bytes(self.ip_bm))
         txn.note('internal-pool bitmap copies (a ring of %d)' % self.ip_bmap_blocks)
 
-        # the space manager itself: new totals, the new chunk-info block, into the data ring
-        struct.pack_into('<Q', self.sm, 48 + 24, self.chunk_blocks - in_use)      # sm_free_count
+        struct.pack_into('<Q', self.sm, 48 + 24, self.chunk_blocks - in_use)
         struct.pack_into('<Q', self.sm, self.cib_addr_off, new_cib)
         seal(self.sm, self.img.sm_oid, xid, mkapfs.EPHEMERAL | mkapfs.T_SPACEMAN)
         at = self.img.data_base + data_at
@@ -320,15 +297,11 @@ class Spaceman:
         txn.note('the space manager object (checkpoint data ring)')
         return at, self.sm_size // BS
 
-
-# ---------------------------------------------------------------- the transaction
-
 def transact(path, file_path, field, stop_after=None):
     img = Image(path)
     txn = Txn(path)
     xid = img.xid + 1
 
-    # -- the record to change
     oid, _dtype = img.vol.lookup(file_path) or die('%s: no such path' % file_path)
     fs_root = img.vol.omap.lookup(img.root_tree_oid, img.xid)
     fs_node = txn.read(fs_root)
@@ -346,16 +319,12 @@ def transact(path, file_path, field, stop_after=None):
 
     sm = Spaceman(txn, img)
 
-    # -- fresh blocks for everything from the record up to the container superblock
     new_fs, new_vol_omap_tree, new_vol_omap, new_vol_sb, new_nx_omap_tree, new_nx_omap = sm.alloc(6)
 
-    # the file-system tree's node: a virtual object, so the same identifier at a new address
     seal(fs_node, img.root_tree_oid, xid, mkapfs.VIRTUAL | mkapfs.T_BTREE, mkapfs.T_FSTREE)
     txn.put(new_fs, bytes(fs_node))
     txn.note('file-system tree nodes')
 
-    # the volume's object map: the entry for that node now points at the new address.  The entry
-    # is replaced rather than added -- with no snapshot, nothing needs the version before.
     vol_omap = txn.read(img.vol_omap_bno)
     vo_tree_bno = struct.unpack_from('<Q', vol_omap, 48)[0]
     vo_tree = txn.read(vo_tree_bno)
@@ -363,8 +332,8 @@ def transact(path, file_path, field, stop_after=None):
     patched = 0
     for k, ko, kl, va, vl in node_entries(vo_tree):
         if struct.unpack_from('<Q', k, 0)[0] == img.root_tree_oid:
-            struct.pack_into('<Q', vo_tree, ko + 8, xid)                # the key's transaction
-            struct.pack_into('<Q', vo_tree, va + 8, new_fs)             # ov_paddr
+            struct.pack_into('<Q', vo_tree, ko + 8, xid)
+            struct.pack_into('<Q', vo_tree, va + 8, new_fs)
             patched += 1
     if patched != 1:
         die("the volume's object map has %d entries for the tree root, not one" % patched)
@@ -376,14 +345,12 @@ def transact(path, file_path, field, stop_after=None):
     txn.put(new_vol_omap, bytes(vol_omap))
     txn.note("object-map objects (volume)")
 
-    # the volume superblock: a virtual object too
     vol_sb = bytearray(img.vol_blk)
     struct.pack_into('<Q', vol_sb, 128, new_vol_omap)
     seal(vol_sb, img.vol_oid, xid, mkapfs.VIRTUAL | mkapfs.T_FS)
     txn.put(new_vol_sb, bytes(vol_sb))
     txn.note('volume superblocks')
 
-    # the container's object map: the same for the volume superblock
     nx_omap = txn.read(img.nx_omap_bno)
     nxo_tree_bno = struct.unpack_from('<Q', nx_omap, 48)[0]
     nxo_tree = txn.read(nxo_tree_bno)
@@ -404,13 +371,9 @@ def transact(path, file_path, field, stop_after=None):
     txn.put(new_nx_omap, bytes(nx_omap))
     txn.note('object-map objects (container)')
 
-    # what the old checkpoint used is given back (see the cheat in the docstring)
     for b in (fs_root, vo_tree_bno, img.vol_omap_bno, img.vol_bno, nxo_tree_bno, img.nx_omap_bno):
         sm.free_block(b)
 
-    # -- the ephemeral objects, copied into the data ring.  They have to lie there in the order
-    # the checkpoint map names them and with no gap, starting at the index the superblock gives:
-    # that is what makes a checkpoint's data a single extent of the ring.
     eph = []
     data_index = img.data_next % img.data_blocks
     data_at = data_index
@@ -428,10 +391,9 @@ def transact(path, file_path, field, stop_after=None):
         data_at += size // BS
         txn.note('ephemeral objects copied into the data ring')
 
-    # -- the checkpoint map, then the container superblock: the commit
     desc_at = img.desc_next % img.desc_blocks
     cpm = bytearray(BS)
-    struct.pack_into('<II', cpm, 32, 1, len(eph))               # the last map of the checkpoint
+    struct.pack_into('<II', cpm, 32, 1, len(eph))
     for i, (at, t, st, size, o) in enumerate(eph):
         struct.pack_into('<IIIIQQQ', cpm, 40 + 40 * i, t, st, size, 0, 0, o, at)
     seal(cpm, img.desc_base + desc_at, xid, mkapfs.PHYSICAL | mkapfs.T_CPMAP)
@@ -439,7 +401,7 @@ def transact(path, file_path, field, stop_after=None):
     txn.note('checkpoint maps (descriptor ring)')
 
     nx = bytearray(img.nx_blk)
-    struct.pack_into('<Q', nx, 96, xid + 1)                     # nx_next_xid
+    struct.pack_into('<Q', nx, 96, xid + 1)
     struct.pack_into('<Q', nx, 160, new_nx_omap)
     struct.pack_into('<IIII', nx, 128, (desc_at + 2) % img.desc_blocks,
                      data_at % img.data_blocks, desc_at, 2)
@@ -448,19 +410,12 @@ def transact(path, file_path, field, stop_after=None):
     txn.put(img.desc_base + (desc_at + 1) % img.desc_blocks, bytes(nx))
     txn.note('container superblocks (the commit)')
 
-    # Block zero holds a copy of the container superblock, which a filesystem puts back only
-    # when it is unmounted cleanly: with an older copy there apfsck -c says, rightly, that the
-    # volume was not unmounted cleanly, while apfsck -w still finds it sound.  It is written
-    # last and is not part of the commit -- and it is the one block in all of this whose tearing
-    # is not harmless, because apfs_nx_open() takes the block size and where the descriptor ring
-    # is from it without checking its checksum first.
     txn.put(0, bytes(nx))
     txn.note('block zero, the copy a clean unmount leaves (not part of the commit)')
 
     img.close()
     written = txn.commit(stop_after)
     return xid, txn.touched, written, len(txn.pending), sm
-
 
 def main(argv):
     if len(argv) < 2:
@@ -482,7 +437,6 @@ def main(argv):
     print('    %-50s %d' % ('blocks given back', len(sm.freed) + len(sm.ip_freed)))
     print('    %-50s %s' % ('free queues kept', 'no -- see the cheat in this script'))
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))

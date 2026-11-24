@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-# Check that apfs.py and apfs_format.h describe the same bytes.
-#
-# apfs.py reads the disk with struct.unpack_from and literal offsets.  The table below is
-# those offsets, written out in one place; fmt_check.c prints what the C header says the
-# same offsets are.  If the header and the reader ever drift apart, this fails.
-#
-# usage: test_format.py FMT_CHECK_OUTPUT
 
 import sys
 
-# (structure, field) -> (offset, size).  Size 0 means a trailing variable-length field,
-# where only the offset is checked.
 EXPECTED = {
     ("apfs_obj_phys", "o_cksum"): (0, 8),
     ("apfs_obj_phys", "o_oid"): (8, 8),
@@ -144,7 +135,6 @@ EXPECTED = {
     ("apfs_decmpfs_disk_header", "attr_bytes"): (16, 0),
 }
 
-# structure -> size in bytes, as apfs.py steps over it
 EXPECTED_SIZES = {
     "apfs_obj_phys": 32,
     "apfs_prange": 16,
@@ -166,7 +156,6 @@ EXPECTED_SIZES = {
     "apfs_x_field": 4,
     "apfs_checkpoint_mapping": 40,
 }
-
 
 def main(argv):
     if len(argv) < 2:
@@ -214,7 +203,6 @@ def main(argv):
         return 1
     print("OK: the header and apfs.py agree on every one")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

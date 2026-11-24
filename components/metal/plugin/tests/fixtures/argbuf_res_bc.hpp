@@ -1,5 +1,4 @@
-// argbuf_res: the bitcode of tools/kernels/argbuf_res.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/argbuf_res_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -222,4 +221,4 @@ constexpr uint8_t argbuf_res_bc[] = {
 
 constexpr size_t argbuf_res_bc_size = sizeof argbuf_res_bc;
 
-}  // namespace hakios::metal::kernels
+}

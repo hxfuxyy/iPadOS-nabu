@@ -3,7 +3,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -95,12 +95,12 @@ hfs_chashinit()
 	chash_lck_attr = lck_attr_alloc_init();
 }
 
-static void hfs_chash_lock(struct hfsmount *hfsmp) 
+static void hfs_chash_lock(struct hfsmount *hfsmp)
 {
 	lck_mtx_lock(&hfsmp->hfs_chash_mutex);
 }
 
-static void hfs_chash_lock_spin(struct hfsmount *hfsmp) 
+static void hfs_chash_lock_spin(struct hfsmount *hfsmp)
 {
 	lck_mtx_lock_spin(&hfsmp->hfs_chash_mutex);
 }
@@ -110,7 +110,7 @@ static void hfs_chash_lock_convert(struct hfsmount *hfsmp)
 	lck_mtx_convert_spin(&hfsmp->hfs_chash_mutex);
 }
 
-static void hfs_chash_unlock(struct hfsmount *hfsmp) 
+static void hfs_chash_unlock(struct hfsmount *hfsmp)
 {
 	lck_mtx_unlock(&hfsmp->hfs_chash_mutex);
 }
@@ -132,7 +132,6 @@ hfs_delete_chash(struct hfsmount *hfsmp)
 	hfsmp->hfs_cnodehashtbl = NULL;
 }
 
-
 /*
  * Use the device, inum pair to find the incore cnode.
  *
@@ -146,7 +145,7 @@ hfs_chash_getvnode(struct hfsmount *hfsmp, ino_t inum, int wantrsrc, int skiploc
 	int error;
 	u_int32_t vid;
 
-	/* 
+	/*
 	 * Go through the hash list
 	 * If a cnode is in the process of being cleaned out or being
 	 * allocated, wait for it to be finished and then try again.
@@ -208,23 +207,22 @@ exit:
 	return (NULL);
 }
 
-
 /*
  * Use the device, fileid pair to snoop an incore cnode.
  *
- * A cnode can exists in chash even after it has been 
- * deleted from the catalog, so this function returns 
+ * A cnode can exists in chash even after it has been
+ * deleted from the catalog, so this function returns
  * ENOENT if C_NOEXIST is set in the cnode's flag.
- * 
+ *
  */
 int
-hfs_chash_snoop(struct hfsmount *hfsmp, ino_t inum, int existence_only, 
+hfs_chash_snoop(struct hfsmount *hfsmp, ino_t inum, int existence_only,
 				int (*callout)(const cnode_t *cp, void *), void * arg)
 {
 	struct cnode *cp;
 	int result = ENOENT;
 
-	/* 
+	/*
 	 * Go through the hash list
 	 * If a cnode is in the process of being cleaned out or being
 	 * allocated, wait for it to be finished and then try again.
@@ -234,14 +232,14 @@ hfs_chash_snoop(struct hfsmount *hfsmp, ino_t inum, int existence_only,
 	for (cp = CNODEHASH(hfsmp, inum)->lh_first; cp; cp = cp->c_hash.le_next) {
 		if (cp->c_fileid != inum)
 			continue;
-	
+
 		/*
 		 * Under normal circumstances, we would want to return ENOENT if a cnode is in
 		 * the hash and it is marked C_NOEXISTS or C_DELETED.  However, if the CNID
-		 * namespace has wrapped around, then we have the possibility of collisions.  
-		 * In that case, we may use this function to validate whether or not we 
-		 * should trust the nextCNID value in the hfs mount point.  
-		 * 
+		 * namespace has wrapped around, then we have the possibility of collisions.
+		 * In that case, we may use this function to validate whether or not we
+		 * should trust the nextCNID value in the hfs mount point.
+		 *
 		 * If we didn't do this, then it would be possible for a cnode that is no longer backed
 		 * by anything on-disk (C_NOEXISTS) to still exist in the hash along with its
 		 * vnode.  The cat_create routine could then create a new entry in the catalog
@@ -277,7 +275,7 @@ hfs_chash_snoop(struct hfsmount *hfsmp, ino_t inum, int existence_only,
  *
  * If it is in core, but locked, wait for it.
  *
- * If the cnode is C_DELETED, then return NULL since that 
+ * If the cnode is C_DELETED, then return NULL since that
  * inum is no longer valid for lookups (open-unlinked file).
  *
  * If the cnode is C_DELETED but also marked C_RENAMED, then that means
@@ -287,7 +285,7 @@ hfs_chash_snoop(struct hfsmount *hfsmp, ino_t inum, int existence_only,
  * of this function to indicate the caller that they should re-drive.
  */
 struct cnode *
-hfs_chash_getcnode(struct hfsmount *hfsmp, ino_t inum, struct vnode **vpp, 
+hfs_chash_getcnode(struct hfsmount *hfsmp, ino_t inum, struct vnode **vpp,
 				   int wantrsrc, int skiplock, int *out_flags, int *hflags)
 {
 	struct cnode	*cp;
@@ -295,7 +293,7 @@ hfs_chash_getcnode(struct hfsmount *hfsmp, ino_t inum, struct vnode **vpp,
 	vnode_t		vp;
 	u_int32_t	vid;
 
-	/* 
+	/*
 	 * Go through the hash list
 	 * If a cnode is in the process of being cleaned out or being
 	 * allocated, wait for it to be finished and then try again.
@@ -387,7 +385,7 @@ loop_with_lock:
 		return (cp);
 	}
 
-	/* 
+	/*
 	 * Allocate a new cnode
 	 */
 	if (skiplock && !wantrsrc)
@@ -395,9 +393,9 @@ loop_with_lock:
 
 	if (ncp == NULL) {
 		hfs_chash_unlock(hfsmp);
-		
+
 		ncp = hfs_zalloc(HFS_CNODE_ZONE);
-		
+
 		/*
 		 * since we dropped the chash lock,
 		 * we need to go back and re-verify
@@ -427,7 +425,6 @@ loop_with_lock:
 	return (ncp);
 }
 
-
 void
 hfs_chashwakeup(struct hfsmount *hfsmp, struct cnode *cp, int hflags)
 {
@@ -441,7 +438,6 @@ hfs_chashwakeup(struct hfsmount *hfsmp, struct cnode *cp, int hflags)
 	}
 	hfs_chash_unlock(hfsmp);
 }
-
 
 /*
  * Re-hash two cnodes in the hash table.
@@ -458,7 +454,6 @@ hfs_chash_rehash(struct hfsmount *hfsmp, struct cnode *cp1, struct cnode *cp2)
 
 	hfs_chash_unlock(hfsmp);
 }
-
 
 /*
  * Remove a cnode from the hash table.
@@ -503,7 +498,6 @@ hfs_chash_abort(struct hfsmount *hfsmp, struct cnode *cp)
 	hfs_chash_unlock(hfsmp);
 }
 
-
 /*
  * mark a cnode as in transition
  */
@@ -517,14 +511,14 @@ hfs_chash_mark_in_transit(struct hfsmount *hfsmp, struct cnode *cp)
 	hfs_chash_unlock(hfsmp);
 }
 
-/* Search a cnode in the hash.  This function does not return cnode which 
+/* Search a cnode in the hash.  This function does not return cnode which
  * are getting created, destroyed or in transition.  Note that this function
  * does not acquire the cnode hash mutex, and expects the caller to acquire it.
  * On success, returns pointer to the cnode found.  On failure, returns NULL.
  */
-static 
+static
 struct cnode *
-hfs_chash_search_cnid(struct hfsmount *hfsmp, cnid_t cnid) 
+hfs_chash_search_cnid(struct hfsmount *hfsmp, cnid_t cnid)
 {
 	struct cnode *cp;
 
@@ -542,14 +536,14 @@ hfs_chash_search_cnid(struct hfsmount *hfsmp, cnid_t cnid)
 	return cp;
 }
 
-/* Search a cnode corresponding to given device and ID in the hash.  If the 
- * found cnode has kHFSHasChildLinkBit cleared, set it.  If the cnode is not 
+/* Search a cnode corresponding to given device and ID in the hash.  If the
+ * found cnode has kHFSHasChildLinkBit cleared, set it.  If the cnode is not
  * found, no new cnode is created and error is returned.
- * 
- * Return values - 
+ *
+ * Return values -
  *	-1 : The cnode was not found.
  * 	 0 : The cnode was found, and the kHFSHasChildLinkBit was already set.
- *	 1 : The cnode was found, the kHFSHasChildLinkBit was not set, and the 
+ *	 1 : The cnode was found, the kHFSHasChildLinkBit was not set, and the
  *	     function had to set that bit.
  */
 int

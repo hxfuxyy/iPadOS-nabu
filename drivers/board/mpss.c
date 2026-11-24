@@ -1,7 +1,6 @@
 /*
- * The redwood modem and the experimental Nabu integrated WLAN path both use PAS, SMP2P,
- * GLINK and QRTR. On Nabu, wifi=1 runs wcn3990_step=18, through WLFW and an SNOC control
- * probe, with no cellular or IPA stages. Both paths are disabled by default.
+ * The Nabu integrated WLAN path (WCN3990 over MPSS) uses PAS, SMP2P, GLINK and QRTR.
+ * On Nabu, wifi=1 runs wcn3990_step=18, through WLFW and an SNOC control probe.
  *
  * The modem ("MPSS", Android's "modem") is a Hexagon of its own inside the SoC, exactly as the
  * Wi-Fi's and the audio's are (hakios_wifi.c, hakios_adsp.c): it stays in reset until somebody
@@ -180,6 +179,20 @@ say(const char *format, ...)
 
 static int
 tell(const char *format, ...)
+{
+	char line[400];
+	va_list list;
+	int length;
+
+	va_start(list, format);
+	length = vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	say_line(line, true);
+	return length;
+}
+
+int
+hakios_wifi_tell(const char *format, ...)
 {
 	char line[400];
 	va_list list;
@@ -987,7 +1000,6 @@ rails(uint32_t level)
 	return done != 0;
 }
 
-
 /*
  * One command to RPMh through the sequencer, as rails() sends its two: a resource's address from
  * the command database and the word for it. True: RPMh has said done. The IPA's clock is such a
@@ -1103,7 +1115,6 @@ static uint32_t mpss_memory_size = 0x0f600000u;
 #define PAS_MPSS_DEFAULT        4               /* dt: qcom,pas-id of qcom,mss */
 static uint32_t pas_mpss = PAS_MPSS_DEFAULT;
 
-
 /*
  * A firmware file from the selected vnode tree. Nabu's system image has the stock files together
  * under /wcn3990-fw/image. The legacy /fw layout has the signed modem segments one level up.
@@ -1205,6 +1216,11 @@ image_file(const char *name, uint64_t *size)
 	return data;
 }
 
+const uint8_t *
+hakios_wifi_file(const char *name, uint64_t *size)
+{
+	return hakios_image_file("fw", name, size, NULL);
+}
 
 #define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)
 #define MAX_SEGMENTS            48
@@ -1909,7 +1925,6 @@ step_our_item(void)
 	return true;
 }
 
-
 /* ---- the IPA's firmware, loaded before the modem (Android's pil "ipa_fws") -------------------------- */
 
 /*
@@ -1931,7 +1946,6 @@ static uint32_t pas_ipa = PAS_IPA_DEFAULT;
  * the address Android uses, this is why. modem_ipa_fw_at=ADDRESS chooses (0x8b700000 allows 0x1a000).
  */
 static uint32_t ipa_fw_memory = 0x8b710000u, ipa_fw_size = 0xa000u;
-
 
 /*
  * What the IPA says of itself, read with its clock on: its shared memory register (where the local
@@ -1965,7 +1979,6 @@ ipa_status(const char *when)
 	    gsi, gsi & 1 ? "ENABLED" : "NOT ENABLED", error);
 	ipa_mem_offset = 8 * (shared >> 16);
 }
-
 
 /*
  * The IPA's local memory as Linux's ipa_mem_config() and ipa_mem_setup() leave it before the modem
@@ -2004,7 +2017,6 @@ ipa_memory_init(void)
 	printf("mpss: ipa: its local memory zeroed (0x288..%#x at offset %#x), the canaries written, the processing contexts' base set\n",
 	    size, ipa_mem_offset);
 }
-
 
 /*
  * What Android's IPA driver programs into the IPA after its firmware starts and before the modem
@@ -2072,7 +2084,6 @@ ipa_hardware_init(void)
 	    rd(ipa_regs.base + IPA_SRC_RSRC_GRP_01(2)) & 0x3f, rd(ipa_regs.base + IPA_SRC_RSRC_GRP_01(3)) & 0x3f,
 	    rd(ipa_regs.base + IPA_SRC_RSRC_GRP_01(4)) & 0x3f, rd(ipa_regs.base + IPA_DST_RSRC_GRP_01(0)), rd(ipa_regs.base + IPA_DST_RSRC_GRP_23(0)));
 }
-
 
 /*
  * The IPA reaches memory through the application processors' SMMU (dt of Linux: iommus 0x480 and

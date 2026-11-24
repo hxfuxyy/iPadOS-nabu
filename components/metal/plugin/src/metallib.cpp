@@ -9,13 +9,12 @@ uint16_t u16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
 uint32_t u32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
 uint64_t u64(const uint8_t* p) { return uint64_t(u32(p)) | uint64_t(u32(p + 4)) << 32; }
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
-// [offset, offset + length) inside SIZE, without the sum wrapping
 bool inside(uint64_t offset, uint64_t length, uint64_t size) { return offset <= size && length <= size - offset; }
 
 constexpr size_t kHeader = 0x58;
 constexpr uint32_t kFat = 0xcafebabe;
 constexpr uint32_t kAir64 = 0x01000017;
-}  // namespace
+}
 
 const MetalFunction* MetalLibrary::find(std::string_view name) const {
     for (const MetalFunction& f : functions_) {
@@ -29,7 +28,6 @@ const MetalFunction* MetalLibrary::find(std::string_view name) const {
 bool MetalLibrary::parse(const uint8_t* data, size_t size) {
     functions_.clear();
     why_.clear();
-    // a universal file: the AIR64 slice, which is what a GPU that is not Apple's can use
     if (size >= 8 && be32(data) == kFat) {
         uint32_t count = be32(data + 4);
         bool found = false;
@@ -144,4 +142,4 @@ bool MetalLibrary::bitcode(const MetalFunction& f, const uint8_t** bytes, uint64
     return true;
 }
 
-}  // namespace hakios::metal
+}

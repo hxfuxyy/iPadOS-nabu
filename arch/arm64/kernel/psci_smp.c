@@ -17,9 +17,8 @@
  *
  * A new core begins with its MMU and caches off, and what it reads then it
  * reads from memory. On real hardware that is not the same as what the
- * running processors see: under Qualcomm's hypervisor (the phone this was
- * written for) a line that is dirty in another core's cache is simply not
- * there yet. QEMU has no cache and shows none of this. So before CPU_ON
+ * running processors see: under Qualcomm's hypervisor on the tablet a line
+ * that is dirty in another core's cache is simply not there yet. So before CPU_ON
  * everything that core will read before its MMU is on is written back to
  * memory (psci_smp_start_cpu()), and what it writes in that state is read
  * only after throwing away the reader's cached copy.
@@ -436,7 +435,6 @@ psci_smp_stop_here(void)
 }
 
 #endif /* defined(GENERIC_PSCI_SMP) */
-
 
 /*
  * The slower cores (ml_parse_cpu_topology(): an L2 access penalty, the loader's "small-core"; none with

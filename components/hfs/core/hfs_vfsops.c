@@ -3,7 +3,7 @@
  * Copyright (c) 1999-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -94,7 +94,6 @@
 /* for parsing boot-args */
 #include <pexpert/pexpert.h>
 
-
 #include <kern/locks.h>
 
 #include "hfs_journal.h"
@@ -134,7 +133,6 @@ lck_grp_t *  hfs_mutex_group;
 lck_grp_t *  hfs_rwlock_group;
 lck_grp_t *  hfs_spinlock_group;
 
-// variables to manage HFS kext retain count -- only supported on Macs
 #if	TARGET_OS_OSX
 int hfs_active_mounts = 0;
 #endif
@@ -164,7 +162,7 @@ int hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *ar
 int hfs_reload(struct mount *mp);
 int hfs_statfs(struct mount *mp, register struct vfsstatfs *sbp, vfs_context_t context);
 int hfs_sync(struct mount *mp, int waitfor, vfs_context_t context);
-int hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp, 
+int hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
                       user_addr_t newp, size_t newlen, vfs_context_t context);
 int hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context);
 
@@ -236,7 +234,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 			int flags;
 
 			/* Set flag to indicate that a downgrade to read-only
-			 * is in progress and therefore block any further 
+			 * is in progress and therefore block any further
 			 * modifications to the file system.
 			 */
 			hfs_lock_global (hfsmp, HFS_EXCLUSIVE_LOCK);
@@ -249,7 +247,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				hfsmp->hfs_downgrading_thread = NULL;
 				goto out;
 			}
-            
+
 			/* use hfs_sync to push out System (btree) files */
 			retval = hfs_sync(mp, MNT_WAIT, context);
 			if (retval && ((cmdflags & MNT_FORCE) == 0)) {
@@ -260,11 +258,11 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				}
 				goto out;
 			}
-		
+
 			flags = WRITECLOSE;
 			if (cmdflags & MNT_FORCE)
 				flags |= FORCECLOSE;
-				
+
 			if ((retval = hfs_flushfiles(mp, flags, p))) {
 				hfsmp->hfs_flags &= ~HFS_RDONLY_DOWNGRADE;
 				hfsmp->hfs_downgrading_thread = NULL;
@@ -280,29 +278,25 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 			hfsmp->hfs_flags |= HFS_READ_ONLY;
 
 			/*
-			 * Close down the journal. 
+			 * Close down the journal.
 			 *
 			 * NOTE: It is critically important to close down the journal
 			 * and have it issue all pending I/O prior to calling VNOP_FSYNC below.
 			 * In a journaled environment it is expected that the journal be
 			 * the only actor permitted to issue I/O for metadata blocks in HFS.
 			 * If we were to call VNOP_FSYNC prior to closing down the journal,
-			 * we would inadvertantly issue (and wait for) the I/O we just 
+			 * we would inadvertantly issue (and wait for) the I/O we just
 			 * initiated above as part of the flushvolumeheader call.
-			 * 
+			 *
 			 * To avoid this, we follow the same order of operations as in
 			 * unmount and issue the journal_close prior to calling VNOP_FSYNC.
 			 */
-	
+
 			if (hfsmp->jnl) {
 				hfs_lock_global (hfsmp, HFS_EXCLUSIVE_LOCK);
 
 			    journal_close(hfsmp->jnl);
 			    hfsmp->jnl = NULL;
-
-			    // Note: we explicitly don't want to shutdown
-			    //       access to the jvp because we may need
-			    //       it later if we go back to being read-write.
 
 				hfs_unlock_global (hfsmp);
 
@@ -328,12 +322,12 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				hfsmp->hfs_flags &= ~HFS_READ_ONLY;
 				goto out;
 			}
-		
+
 			if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 				if (hfsmp->hfs_summary_table) {
 					int err = 0;
-					/* 
-					 * Take the bitmap lock to serialize against a concurrent bitmap scan still in progress 
+					/*
+					 * Take the bitmap lock to serialize against a concurrent bitmap scan still in progress
 					 */
 					if (hfsmp->hfs_allocation_vp) {
 						err = hfs_lock (VTOC(hfsmp->hfs_allocation_vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
@@ -365,9 +359,6 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				goto out;
 			}
 
-			// If the journal was shut-down previously because we were
-			// asked to be read-only, let's start it back up again now
-			
 			if (   (HFSTOVCB(hfsmp)->vcbAtrb & kHFSVolumeJournaledMask)
 			    && hfsmp->jnl == NULL
 			    && hfsmp->jvp != NULL) {
@@ -396,7 +387,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 						0,
 						hfs_sync_metadata, hfsmp->hfs_mp,
 						hfsmp->hfs_mp);
-				
+
 				/*
 				 * Set up the trim callback function so that we can add
 				 * recently freed extents to the free extent cache once
@@ -405,7 +396,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				 */
 				if (hfsmp->jnl)
 					journal_trim_set_callback(hfsmp->jnl, hfs_trim_callback, hfsmp);
-				
+
 				hfs_unlock_global (hfsmp);
 
 				if (hfsmp->jnl == NULL) {
@@ -429,8 +420,8 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				goto out;
 			}
 
-			/* If this mount point was downgraded from read-write 
-			 * to read-only, clear that information as we are now 
+			/* If this mount point was downgraded from read-write
+			 * to read-only, clear that information as we are now
 			 * moving back to read-write.
 			 */
 			hfsmp->hfs_flags &= ~HFS_RDONLY_DOWNGRADE;
@@ -446,10 +437,9 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 				}
 				goto out;
 			}
-		
+
 			/* Only clear HFS_READ_ONLY after a successful write */
 			hfsmp->hfs_flags &= ~HFS_READ_ONLY;
-
 
 			if (!(hfsmp->hfs_flags & (HFS_READ_ONLY | HFS_STANDARD))) {
 				/* Setup private/hidden directories for hardlinks. */
@@ -477,7 +467,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 					&& (!ISSET(hfsmp->hfs_flags, HFS_SSD)
 						|| ISSET(hfsmp->hfs_flags, HFS_CS_HOTFILE_PIN))) {
 					hfs_recording_init(hfsmp);
-				}					
+				}
 				/* Force ACLs on HFS+ file systems. */
 				if (vfs_extendedsecurity(HFSTOVFS(hfsmp)) == 0) {
 					vfs_setextendedsecurity(HFSTOVFS(hfsmp));
@@ -500,7 +490,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 		vfs_setflags(mp, (u_int64_t)((unsigned int)MNT_DOVOLFS));
 
 		retval = hfs_mountfs(devvp, mp, data ? &args : NULL, 0, context);
-		if (retval) { 
+		if (retval) {
 			const char *name = vnode_getname(devvp);
 			printf("hfs_mount: hfs_mountfs returned error=%d for device %s\n", retval, (name ? name : "unknown-dev"));
 			if (name) {
@@ -521,9 +511,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 		/* Set up the maximum defrag file size */
 		hfsmp->hfs_defrag_max = HFS_INITIAL_DEFRAG_SIZE;
 
-
 		if (!data) {
-			// Root mount
 
 			hfsmp->hfs_uid = UNKNOWNUID;
 			hfsmp->hfs_gid = UNKNOWNGID;
@@ -534,8 +522,7 @@ hfs_mount(struct mount *mp, vnode_t devvp, user_addr_t data, vfs_context_t conte
 			hfsmp->reserveBlocks = ((u_int64_t)hfsmp->totalBlocks * HFS_MINFREE) / 100;
 			hfsmp->reserveBlocks = MIN(hfsmp->reserveBlocks, HFS_MAXRESERVE / hfsmp->blockSize);
 		}
-#if	TARGET_OS_OSX 
-		// increment kext retain count
+#if	TARGET_OS_OSX
 		OSIncrementAtomic(&hfs_active_mounts);
 		/* Built-in: no kext load tag or retain operation. */
 		if (hfs_active_mounts <= 0 && panic_on_assert)
@@ -549,7 +536,6 @@ out:
 	}
 	return (retval);
 }
-
 
 struct hfs_changefs_cargs {
 	struct hfsmount *hfsmp;
@@ -629,7 +615,7 @@ hfs_changefs(struct mount *mp, struct hfs_mount_args *args)
 	mount_flags = (unsigned int)vfs_flags(mp);
 
 	hfsmp->hfs_flags |= HFS_IN_CHANGEFS;
-	
+
 	permswitch = (((hfsmp->hfs_flags & HFS_UNKNOWN_PERMS) &&
 	               ((mount_flags & MNT_UNKNOWNPERMISSIONS) == 0)) ||
 	              (((hfsmp->hfs_flags & HFS_UNKNOWN_PERMS) == 0) &&
@@ -655,7 +641,7 @@ hfs_changefs(struct mount *mp, struct hfs_mount_args *args)
 	if (mount_flags & MNT_NOATIME) {
 		(void) hfs_recording_suspend(hfsmp);
 	}
-	
+
 	/* Change the timezone (Note: this affects all hfs volumes and hfs+ volume create dates) */
 	if (args->hfs_timezone.tz_minuteswest != VNOVAL) {
 		gTimeZone = args->hfs_timezone;
@@ -702,7 +688,7 @@ hfs_changefs(struct mount *mp, struct hfs_mount_args *args)
 	 * hfs_changefs_callback will be called for each vnode
 	 * hung off of this mount point
 	 *
-	 * The vnode will be properly referenced and unreferenced 
+	 * The vnode will be properly referenced and unreferenced
 	 * around the callback
 	 */
 	cargs.hfsmp = hfsmp;
@@ -716,7 +702,6 @@ exit:
 	hfsmp->hfs_flags &= ~HFS_IN_CHANGEFS;
 	return (retval);
 }
-
 
 struct hfs_reload_cargs {
 	struct hfsmount *hfsmp;
@@ -737,7 +722,7 @@ hfs_reload_callback(struct vnode *vp, void *cargs)
 	(void) buf_invalidateblks(vp, 0, 0, 0);
 
 	cp = VTOC(vp);
-	/* 
+	/*
 	 * Remove any directory hints
 	 */
 	if (vnode_isdir(vp))
@@ -813,7 +798,7 @@ hfs_reload(struct mount *mountp)
 	 * hfs_reload_callback will be called for each vnode
 	 * hung off of this mount point that can't be recycled...
 	 * vnode_iterate will recycle those that it can (the VNODE_RELOAD option)
-	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and 
+	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and
 	 * properly referenced and unreferenced around the callback
 	 */
 	vnode_iterate(mountp, VNODE_RELOAD | VNODE_WAIT, hfs_reload_callback, (void *)&args);
@@ -824,7 +809,7 @@ hfs_reload(struct mount *mountp)
 	/*
 	 * Re-read VolumeHeader from disk.
 	 */
-	priIDSector = (daddr64_t)((vcb->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) + 
+	priIDSector = (daddr64_t)((vcb->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) +
 			HFS_PRI_SECTOR(hfsmp->hfs_logical_block_size));
 
 	error = (int)buf_meta_bread(hfsmp->hfs_devvp,
@@ -861,8 +846,8 @@ hfs_reload(struct mount *mountp)
 	vcb->totalBlocks	= SWAP_BE32 (vhp->totalBlocks);
 	vcb->freeBlocks		= SWAP_BE32 (vhp->freeBlocks);
 	vcb->encodingsBitmap	= SWAP_BE64 (vhp->encodingsBitmap);
-	bcopy(vhp->finderInfo, vcb->vcbFndrInfo, sizeof(vhp->finderInfo));    
-	vcb->localCreateDate	= SWAP_BE32 (vhp->createDate); /* hfs+ create date is in local time */ 
+	bcopy(vhp->finderInfo, vcb->vcbFndrInfo, sizeof(vhp->finderInfo));
+	vcb->localCreateDate	= SWAP_BE32 (vhp->createDate); /* hfs+ create date is in local time */
 
 	/*
 	 * Re-load meta-file vnode data (extent info, file size, etc).
@@ -877,7 +862,6 @@ hfs_reload(struct mount *mountp)
 	forkp->ff_size      = SWAP_BE64 (vhp->extentsFile.logicalSize);
 	forkp->ff_blocks    = SWAP_BE32 (vhp->extentsFile.totalBlocks);
 	forkp->ff_clumpsize = SWAP_BE32 (vhp->extentsFile.clumpSize);
-
 
 	forkp = VTOF((struct vnode *)vcb->catalogRefNum);
 	for (i = 0; i < kHFSPlusExtentDensity; i++) {
@@ -947,7 +931,7 @@ hfs_reload(struct mount *mountp)
 
 	/* In case any volume information changed to trigger a notification */
 	hfs_generate_volume_notifications(hfsmp);
-    
+
 	return (0);
 }
 
@@ -1194,33 +1178,33 @@ hfs_checkpoint_all_for_exit(const char *reason)
 
 /*
  * Call into the allocator code and perform a full scan of the bitmap file.
- * 
+ *
  * This allows us to TRIM unallocated ranges if needed, and also to build up
  * an in-memory summary table of the state of the allocated blocks.
  */
 void hfs_scan_blocks (struct hfsmount *hfsmp) {
 	/*
 	 * Take the allocation file lock.  Journal transactions will block until
-	 * we're done here. 
+	 * we're done here.
 	 */
-	
+
 	int flags = hfs_systemfile_lock(hfsmp, SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-	
-	/* 
+
+	/*
 	 * We serialize here with the HFS mount lock as we're mounting.
-	 * 
-	 * The mount can only proceed once this thread has acquired the bitmap 
-	 * lock, since we absolutely do not want someone else racing in and 
-	 * getting the bitmap lock, doing a read/write of the bitmap file, 
+	 *
+	 * The mount can only proceed once this thread has acquired the bitmap
+	 * lock, since we absolutely do not want someone else racing in and
+	 * getting the bitmap lock, doing a read/write of the bitmap file,
 	 * then us getting the bitmap lock.
-	 * 
-	 * To prevent this, the mount thread takes the HFS mount mutex, starts us 
-	 * up, then immediately msleeps on the scan_var variable in the mount 
-	 * point as a condition variable.  This serialization is safe since 
-	 * if we race in and try to proceed while they're still holding the lock, 
-	 * we'll block trying to acquire the global lock.  Since the mount thread 
-	 * acquires the HFS mutex before starting this function in a new thread, 
-	 * any lock acquisition on our part must be linearizably AFTER the mount thread's. 
+	 *
+	 * To prevent this, the mount thread takes the HFS mount mutex, starts us
+	 * up, then immediately msleeps on the scan_var variable in the mount
+	 * point as a condition variable.  This serialization is safe since
+	 * if we race in and try to proceed while they're still holding the lock,
+	 * we'll block trying to acquire the global lock.  Since the mount thread
+	 * acquires the HFS mutex before starting this function in a new thread,
+	 * any lock acquisition on our part must be linearizably AFTER the mount thread's.
 	 *
 	 * Note that the HFS mount mutex is always taken last, and always for only
 	 * a short time.  In this case, we just take it long enough to mark the
@@ -1234,10 +1218,10 @@ void hfs_scan_blocks (struct hfsmount *hfsmp) {
 	/* Initialize the summary table */
 	if (hfs_init_summary (hfsmp)) {
 		printf("hfs: could not initialize summary table for %s\n", hfsmp->vcbVN);
-	}	
+	}
 
 	/*
-	 * ScanUnmapBlocks assumes that the bitmap lock is held when you 
+	 * ScanUnmapBlocks assumes that the bitmap lock is held when you
 	 * call the function. We don't care if there were any errors issuing unmaps.
 	 *
 	 * It will also attempt to build up the summary table for subsequent
@@ -1252,7 +1236,7 @@ void hfs_scan_blocks (struct hfsmount *hfsmp) {
 	hfs_unlock_mount (hfsmp);
 
 	buf_invalidateblks(hfsmp->hfs_allocation_vp, 0, 0, 0);
-	
+
 	hfs_systemfile_unlock(hfsmp, flags);
 
 }
@@ -1408,7 +1392,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		retval = ENXIO;
 		goto error_exit;
 	}
-	
+
 	/* Get the physical block size. */
 	retval = VNOP_IOCTL(devvp, DKIOCGETPHYSICALBLOCKSIZE, (caddr_t)&phys_blksize, 0, context);
 	if (retval) {
@@ -1419,8 +1403,8 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			retval = ENXIO;
 			goto error_exit;
 		}
-		/* If device does not support this ioctl, assume that physical 
-		 * block size is same as logical block size 
+		/* If device does not support this ioctl, assume that physical
+		 * block size is same as logical block size
 		 */
 		phys_blksize = log_blksize;
 	}
@@ -1438,7 +1422,6 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		 */
 		phys_blksize = log_blksize;
 	}
-
 
 	/* Switch to 512 byte sectors (temporarily) */
 	if (log_blksize > 512) {
@@ -1466,7 +1449,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 	disksize = (u_int64_t)log_blkcnt * (u_int64_t)512;
 
 	/*
-	 * On Tiger it is not necessary to switch the device 
+	 * On Tiger it is not necessary to switch the device
 	 * block size to be 4k if there are more than 31-bits
 	 * worth of blocks but to insure compatibility with
 	 * pre-Tiger systems we have to do it.
@@ -1481,10 +1464,10 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		if (phys_blksize < log_blksize)
 			phys_blksize = log_blksize;
 	}
-	
+
 	/*
 	 * The cluster layer is not currently prepared to deal with a logical
-	 * block size larger than the system's page size.  (It can handle 
+	 * block size larger than the system's page size.  (It can handle
 	 * blocks per page, but not multiple pages per block.)  So limit the
 	 * logical block size to the page size.
 	 */
@@ -1495,7 +1478,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 	/* Now switch to our preferred physical block size. */
 	if (log_blksize > 512) {
 		if (VNOP_IOCTL(devvp, DKIOCSETBLOCKSIZE, (caddr_t)&log_blksize, FWRITE, context)) {
-			if (HFS_MOUNT_DEBUG) { 
+			if (HFS_MOUNT_DEBUG) {
 				hfs_say("hfs_mountfs: DKIOCSETBLOCKSIZE (2) failed\n");
 			}
 			retval = ENXIO;
@@ -1503,7 +1486,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		}
 		/* Get the count of physical blocks. */
 		if (VNOP_IOCTL(devvp, DKIOCGETBLOCKCOUNT, (caddr_t)&log_blkcnt, 0, context)) {
-			if (HFS_MOUNT_DEBUG) { 
+			if (HFS_MOUNT_DEBUG) {
 				hfs_say("hfs_mountfs: DKIOCGETBLOCKCOUNT (2) failed\n");
 			}
 			retval = ENXIO;
@@ -1520,8 +1503,8 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 
 	mdb_offset = (daddr64_t)HFS_PRI_SECTOR(log_blksize);
 
-	if ((retval = (int)buf_meta_bread(devvp, 
-				HFS_PHYSBLK_ROUNDDOWN(mdb_offset, (phys_blksize/log_blksize)), 
+	if ((retval = (int)buf_meta_bread(devvp,
+				HFS_PHYSBLK_ROUNDDOWN(mdb_offset, (phys_blksize/log_blksize)),
 				phys_blksize, cred, &bp))) {
 		if (HFS_MOUNT_DEBUG) {
 			hfs_say("hfs_mountfs: buf_meta_bread failed with %d\n", retval);
@@ -1561,7 +1544,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 	hfsmp = hfs_malloc_type(struct hfsmount);
 
 	hfs_chashinit_finish(hfsmp);
-	
+
 	/* Init the ID lookup hashtable */
 	hfs_idhash_init (hfsmp);
 
@@ -1580,8 +1563,8 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			hfsmp->hfs_flags |= HFS_FEATURE_BARRIER;
 	}
 
-	/* 
-	 * See if the disk is a solid state device, too.  We need this to decide what to do about 
+	/*
+	 * See if the disk is a solid state device, too.  We need this to decide what to do about
 	 * hotfiles.
 	 */
 	if (VNOP_IOCTL(devvp, DKIOCISSOLIDSTATE, (caddr_t)&isssd, 0, context) == 0) {
@@ -1616,7 +1599,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 	/*
 	 *  Init the volume information structure
 	 */
-	
+
 	lck_mtx_init(&hfsmp->hfs_mutex, hfs_mutex_group, hfs_lock_attr);
 	lck_mtx_init(&hfsmp->hfc_mutex, hfs_mutex_group, hfs_lock_attr);
 	lck_rw_init(&hfsmp->hfs_global_lock, hfs_rwlock_group, hfs_lock_attr);
@@ -1685,11 +1668,9 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			hfsmp->hfs_flags &= ~HFS_WRITEABLE_MEDIA;
 	}
 
-	// Reservations
 	rl_init(&hfsmp->hfs_reserved_ranges[0]);
 	rl_init(&hfsmp->hfs_reserved_ranges[1]);
 
-	// record the current time at which we're mounting this volume
 	struct timeval tv;
 	microtime(&tv);
 	hfsmp->hfs_mount_time = tv.tv_sec;
@@ -1701,20 +1682,20 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		retval = EINVAL;
 		goto error_exit;
 
-	} 
+	}
 	else { /* Mount an HFS Plus disk */
 		HFSPlusVolumeHeader *vhp;
 		off_t embeddedOffset;
 		int   jnl_disable = 0;
-	
+
 		/* Get the embedded Volume Header */
 		if (SWAP_BE16(mdbp->drEmbedSigWord) == kHFSPlusSigWord) {
 			embeddedOffset = SWAP_BE16(mdbp->drAlBlSt) * kHFSBlockSize;
 			embeddedOffset += (u_int64_t)SWAP_BE16(mdbp->drEmbedExtent.startBlock) *
 			                  (u_int64_t)SWAP_BE32(mdbp->drAlBlkSiz);
 
-			/* 
-			 * Cooperative Fusion is not allowed on embedded HFS+ 
+			/*
+			 * Cooperative Fusion is not allowed on embedded HFS+
 			 * filesystems (HFS+ inside HFS standard wrapper)
 			 */
 			hfsmp->hfs_flags &= ~HFS_CS_METADATA_PIN;
@@ -1733,15 +1714,15 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 				if (VNOP_IOCTL(devvp, DKIOCSETBLOCKSIZE,
 				    (caddr_t)&log_blksize, FWRITE, context)) {
 
-					if (HFS_MOUNT_DEBUG) { 
+					if (HFS_MOUNT_DEBUG) {
 						hfs_say("hfs_mountfs: DKIOCSETBLOCKSIZE (3) failed\n");
-					}				
+					}
 					retval = ENXIO;
 					goto error_exit;
 				}
 				if (VNOP_IOCTL(devvp, DKIOCGETBLOCKCOUNT,
 				    (caddr_t)&log_blkcnt, 0, context)) {
-					if (HFS_MOUNT_DEBUG) { 
+					if (HFS_MOUNT_DEBUG) {
 						hfs_say("hfs_mountfs: DKIOCGETBLOCKCOUNT (3) failed\n");
 					}
 					retval = ENXIO;
@@ -1750,11 +1731,11 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 				/* Note: relative block count adjustment */
 				hfsmp->hfs_logical_block_count *=
 				    hfsmp->hfs_logical_block_size / log_blksize;
-				
+
 				/* Update logical /physical block size */
 				hfsmp->hfs_logical_block_size = log_blksize;
 				hfsmp->hfs_physical_block_size = log_blksize;
-				
+
 				phys_blksize = log_blksize;
 				hfsmp->hfs_log_per_phys = 1;
 			}
@@ -1763,9 +1744,9 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			           (u_int64_t)SWAP_BE32(mdbp->drAlBlkSiz);
 
 			hfsmp->hfs_logical_block_count = disksize / log_blksize;
-	
+
 			hfsmp->hfs_logical_bytes = (uint64_t) hfsmp->hfs_logical_block_count * (uint64_t) hfsmp->hfs_logical_block_size;
-			
+
 			mdb_offset = (daddr64_t)((embeddedOffset / log_blksize) + HFS_PRI_SECTOR(log_blksize));
 
 			if (bp) {
@@ -1776,7 +1757,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			retval = (int)buf_meta_bread(devvp, HFS_PHYSBLK_ROUNDDOWN(mdb_offset, hfsmp->hfs_log_per_phys),
 					phys_blksize, cred, &bp);
 			if (retval) {
-				if (HFS_MOUNT_DEBUG) { 
+				if (HFS_MOUNT_DEBUG) {
 					hfs_say("hfs_mountfs: buf_meta_bread (2) failed with %d\n", retval);
 				}
 				goto error_exit;
@@ -1786,8 +1767,8 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			bp = NULL;
 			vhp = (HFSPlusVolumeHeader*) mdbp;
 
-		} 
-		else { /* pure HFS+ */ 
+		}
+		else { /* pure HFS+ */
 			embeddedOffset = 0;
 			vhp = (HFSPlusVolumeHeader*) mdbp;
 		}
@@ -1820,7 +1801,6 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			phys_blksize = hfsmp->hfs_logical_block_size;
 			hfsmp->hfs_physical_block_size = hfsmp->hfs_logical_block_size;
 			hfsmp->hfs_log_per_phys = 1;
-			// There should be one bp associated with devvp in buffer cache.
 			retval = buf_invalidateblks(devvp, 0, 0, 0);
 			if (retval)
 				goto error_exit;
@@ -1855,78 +1835,57 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			&& !(vfs_flags(mp) & MNT_ROOTFS)
 			&& (SWAP_BE32(vhp->attributes) & kHFSVolumeInconsistentMask)
 			&& !(hfsmp->hfs_flags & HFS_READ_ONLY)) {
-			
-			if (HFS_MOUNT_DEBUG) { 
+
+			if (HFS_MOUNT_DEBUG) {
 				hfs_say("hfs_mountfs: failed to mount non-root inconsistent disk\n");
 			}
 			retval = EINVAL;
 			goto error_exit;
 		}
 
-
-		// XXXdbg
-		//
 		hfsmp->jnl = NULL;
 		hfsmp->jvp = NULL;
-		if (args != NULL && (args->flags & HFSFSMNT_EXTENDED_ARGS) && 
+		if (args != NULL && (args->flags & HFSFSMNT_EXTENDED_ARGS) &&
 		    args->journal_disable) {
 		    jnl_disable = 1;
 		}
-				
-		//
-		// We only initialize the journal here if the last person
-		// to mount this volume was journaling aware.  Otherwise
-		// we delay journal initialization until later at the end
-		// of hfs_MountHFSPlusVolume() because the last person who
-		// mounted it could have messed things up behind our back
-		// (so we need to go find the .journal file, make sure it's
-		// the right size, re-sync up if it was moved, etc).
-		//
+
 		if (   (SWAP_BE32(vhp->lastMountedVersion) == kHFSJMountVersion)
 			&& (SWAP_BE32(vhp->attributes) & kHFSVolumeJournaledMask)
 			&& !jnl_disable) {
-			
-			// if we're able to init the journal, mark the mount
-			// point as journaled.
-			//
+
 			if ((retval = hfs_early_journal_init(hfsmp, vhp, args, embeddedOffset, mdb_offset, mdbp, cred)) == 0) {
 				if (mp)
 					vfs_setflags(mp, (u_int64_t)((unsigned int)MNT_JOURNALED));
 			} else {
 				if (retval == EROFS) {
-					// EROFS is a special error code that means the volume has an external
-					// journal which we couldn't find.  in that case we do not want to
-					// rewrite the volume header - we'll just refuse to mount the volume.
-					if (HFS_MOUNT_DEBUG) { 
+					if (HFS_MOUNT_DEBUG) {
 						hfs_say("hfs_mountfs: hfs_early_journal_init indicated external jnl \n");
 					}
 					retval = EINVAL;
 					goto error_exit;
 				}
 
-				// if the journal failed to open, then set the lastMountedVersion
-				// to be "FSK!" which fsck_hfs will see and force the fsck instead
-				// of just bailing out because the volume is journaled.
 				if (!ronly) {
-					if (HFS_MOUNT_DEBUG) { 
+					if (HFS_MOUNT_DEBUG) {
 						hfs_say("hfs_mountfs: hfs_early_journal_init failed, setting to FSK \n");
 					}
 
 					HFSPlusVolumeHeader *jvhp;
 
 				    hfsmp->hfs_flags |= HFS_NEED_JNL_RESET;
-				    
+
 				    if (mdb_offset == 0) {
 					mdb_offset = (daddr64_t)((embeddedOffset / log_blksize) + HFS_PRI_SECTOR(log_blksize));
 				    }
 
 				    bp = NULL;
-				    retval = (int)buf_meta_bread(devvp, 
-						    HFS_PHYSBLK_ROUNDDOWN(mdb_offset, hfsmp->hfs_log_per_phys), 
+				    retval = (int)buf_meta_bread(devvp,
+						    HFS_PHYSBLK_ROUNDDOWN(mdb_offset, hfsmp->hfs_log_per_phys),
 						    phys_blksize, cred, &bp);
 				    if (retval == 0) {
 					jvhp = (HFSPlusVolumeHeader *)(buf_dataptr(bp) + HFS_PRI_OFFSET(phys_blksize));
-					    
+
 					if (SWAP_BE16(jvhp->signature) == kHFSPlusSigWord || SWAP_BE16(jvhp->signature) == kHFSXSigWord) {
 						printf ("hfs(1): Journal replay fail.  Writing lastMountVersion as FSK!\n");
 					    jvhp->lastMountedVersion = SWAP_BE32(kFSKMountVersion);
@@ -1937,17 +1896,12 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 					bp = NULL;
 				    } else if (bp) {
 					buf_brelse(bp);
-					// clear this so the error exit path won't try to use it
 					bp = NULL;
 				    }
 				}
 
-				// if this isn't the root device just bail out.
-				// If it is the root device we just continue on
-				// in the hopes that fsck_hfs will be able to
-				// fix any damage that exists on the volume.
 				if (mp && !(vfs_flags(mp) & MNT_ROOTFS)) {
-					if (HFS_MOUNT_DEBUG) { 
+					if (HFS_MOUNT_DEBUG) {
 						hfs_say("hfs_mountfs: hfs_early_journal_init failed, erroring out \n");
 					}
 				    retval = EINVAL;
@@ -1956,7 +1910,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			}
 		}
 
-		/* Either the journal is replayed successfully, or there 
+		/* Either the journal is replayed successfully, or there
 		 * was nothing to replay, or no journal exists.  In any case,
 		 * return success.
 		 */
@@ -1975,14 +1929,14 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 					"(%d) switching to 512\n", log_blksize);
 			log_blksize = 512;
 			if (VNOP_IOCTL(devvp, DKIOCSETBLOCKSIZE, (caddr_t)&log_blksize, FWRITE, context)) {
-				if (HFS_MOUNT_DEBUG) { 
+				if (HFS_MOUNT_DEBUG) {
 					hfs_say("hfs_mountfs: DKIOCSETBLOCKSIZE (4) failed \n");
 				}
 				retval = ENXIO;
 				goto error_exit;
 			}
 			if (VNOP_IOCTL(devvp, DKIOCGETBLOCKCOUNT, (caddr_t)&log_blkcnt, 0, context)) {
-				if (HFS_MOUNT_DEBUG) { 
+				if (HFS_MOUNT_DEBUG) {
 					hfs_say("hfs_mountfs: DKIOCGETBLOCKCOUNT (4) failed \n");
 				}
 				retval = ENXIO;
@@ -1993,37 +1947,33 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			hfsmp->hfs_logical_block_count *= hfsmp->hfs_logical_block_size / log_blksize;
 			hfsmp->hfs_logical_block_size = log_blksize;
 			hfsmp->hfs_log_per_phys = hfsmp->hfs_physical_block_size / log_blksize;
-	
+
 			hfsmp->hfs_logical_bytes = (uint64_t) hfsmp->hfs_logical_block_count * (uint64_t) hfsmp->hfs_logical_block_size;
 
 			if (hfsmp->jnl && hfsmp->jvp == devvp) {
-			    // close and re-open this with the new block size
 			    journal_close(hfsmp->jnl);
 			    hfsmp->jnl = NULL;
 			    if (hfs_early_journal_init(hfsmp, vhp, args, embeddedOffset, mdb_offset, mdbp, cred) == 0) {
 					vfs_setflags(mp, (u_int64_t)((unsigned int)MNT_JOURNALED));
 				} else {
-					// if the journal failed to open, then set the lastMountedVersion
-					// to be "FSK!" which fsck_hfs will see and force the fsck instead
-					// of just bailing out because the volume is journaled.
 					if (!ronly) {
-						if (HFS_MOUNT_DEBUG) { 
+						if (HFS_MOUNT_DEBUG) {
 							hfs_say("hfs_mountfs: hfs_early_journal_init (2) resetting.. \n");
 						}
 				    	HFSPlusVolumeHeader *jvhp;
 
 				    	hfsmp->hfs_flags |= HFS_NEED_JNL_RESET;
-				    
+
 				    	if (mdb_offset == 0) {
 							mdb_offset = (daddr64_t)((embeddedOffset / log_blksize) + HFS_PRI_SECTOR(log_blksize));
 				    	}
 
 				   	 	bp = NULL;
-				    	retval = (int)buf_meta_bread(devvp, HFS_PHYSBLK_ROUNDDOWN(mdb_offset, hfsmp->hfs_log_per_phys), 
+				    	retval = (int)buf_meta_bread(devvp, HFS_PHYSBLK_ROUNDDOWN(mdb_offset, hfsmp->hfs_log_per_phys),
 							phys_blksize, cred, &bp);
 				    	if (retval == 0) {
 							jvhp = (HFSPlusVolumeHeader *)(buf_dataptr(bp) + HFS_PRI_OFFSET(phys_blksize));
-					    
+
 							if (SWAP_BE16(jvhp->signature) == kHFSPlusSigWord || SWAP_BE16(jvhp->signature) == kHFSXSigWord) {
 								printf ("hfs(2): Journal replay fail.  Writing lastMountVersion as FSK!\n");
 					    		jvhp->lastMountedVersion = SWAP_BE32(kFSKMountVersion);
@@ -2034,17 +1984,12 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 							bp = NULL;
 				    	} else if (bp) {
 							buf_brelse(bp);
-							// clear this so the error exit path won't try to use it
 							bp = NULL;
 				    	}
 					}
 
-					// if this isn't the root device just bail out.
-					// If it is the root device we just continue on
-					// in the hopes that fsck_hfs will be able to
-					// fix any damage that exists on the volume.
 					if ( !(vfs_flags(mp) & MNT_ROOTFS)) {
-						if (HFS_MOUNT_DEBUG) { 
+						if (HFS_MOUNT_DEBUG) {
 							hfs_say("hfs_mountfs: hfs_early_journal_init (2) failed \n");
 						}
 				    	retval = EINVAL;
@@ -2056,17 +2001,15 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			/* Try again with a smaller block size... */
 			retval = hfs_MountHFSPlusVolume(hfsmp, vhp, embeddedOffset, disksize, p, args, cred);
 			if (retval && HFS_MOUNT_DEBUG) {
-				printf("hfs_MountHFSPlusVolume (late) returned %d\n",retval); 
+				printf("hfs_MountHFSPlusVolume (late) returned %d\n",retval);
 			}
 		}
 	}
 
-	// save off a snapshot of the mtime from the previous mount
-	// (for matador).
 	hfsmp->hfs_last_mounted_mtime = hfsmp->hfs_mtime;
 
 	if ( retval ) {
-		if (HFS_MOUNT_DEBUG) { 
+		if (HFS_MOUNT_DEBUG) {
 			hfs_say("hfs_mountfs: encountered failure %d \n", retval);
 		}
 		goto error_exit;
@@ -2114,7 +2057,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		 * will unilaterally override these to the following on OSX only:
 		 *    Danger: 3GB
 		 *    Warning: Min (2% of root volume, 10GB), with a floor of 10GB
-		 *    Desired: Warning Threshold + 1.5GB  
+		 *    Desired: Warning Threshold + 1.5GB
 		 */
 		hfsmp->hfs_freespace_notify_dangerlimit =
 			MIN(HFS_ROOTVERYLOWDISKTRIGGERLEVEL / HFSTOVCB(hfsmp)->blockSize,
@@ -2129,14 +2072,13 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			MIN(HFS_ROOTLOWDISKSHUTOFFLEVEL / HFSTOVCB(hfsmp)->blockSize,
 				(HFSTOVCB(hfsmp)->totalBlocks / 100) * HFS_ROOTLOWDISKSHUTOFFFRACTION);
 	};
-	
+
 	/* Check if the file system exists on virtual device, like disk image */
 	if (VNOP_IOCTL(devvp, DKIOCISVIRTUAL, (caddr_t)&isvirtual, 0, context) == 0) {
 		if (isvirtual) {
 			hfsmp->hfs_flags |= HFS_VIRTUAL_DEVICE;
 		}
 	}
-
 
 	if (mount_attr & kHFSVolumeInconsistentMask)
 		hfs_say("hfs: inconsistent volume mounted read-only for diagnostics\n");
@@ -2185,7 +2127,6 @@ error_exit:
 	return (retval);
 }
 
-
 /*
  * Make a filesystem operational.
  * Nothing to do at the moment.
@@ -2196,7 +2137,6 @@ hfs_start(__unused struct mount *mp, __unused int flags, __unused vfs_context_t 
 {
 	return (0);
 }
-
 
 /*
  * unmount system call
@@ -2248,12 +2188,12 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 
 	if (hfsmp->hfs_flags & HFS_METADATA_ZONE)
 		(void) hfs_recording_suspend(hfsmp);
-    
+
 	if (hfsmp->hfs_flags & HFS_SUMMARY_TABLE) {
 		if (hfsmp->hfs_summary_table) {
 			int err = 0;
-			/* 
-		 	 * Take the bitmap lock to serialize against a concurrent bitmap scan still in progress 
+			/*
+		 	 * Take the bitmap lock to serialize against a concurrent bitmap scan still in progress
 			 */
 			if (hfsmp->hfs_allocation_vp) {
 				err = hfs_lock (VTOC(hfsmp->hfs_allocation_vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
@@ -2261,14 +2201,14 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 			hfs_free_data(hfsmp->hfs_summary_table, hfsmp->hfs_summary_bytes);
 			hfsmp->hfs_summary_table = NULL;
 			hfsmp->hfs_flags &= ~HFS_SUMMARY_TABLE;
-			
+
 			if (err == 0 && hfsmp->hfs_allocation_vp){
 				hfs_unlock (VTOC(hfsmp->hfs_allocation_vp));
 			}
 
 		}
 	}
-	
+
 	/*
 	 * Flush out the b-trees, volume bitmap and Volume Header
 	 */
@@ -2309,7 +2249,7 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 			clean = false;
 		if (retval && !force)
 			goto err_exit;
-		
+
 		(void) hfs_lock(VTOC(hfsmp->hfs_extents_vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		retval = hfs_fsync(hfsmp->hfs_extents_vp, MNT_WAIT, 0, p);
 		hfs_unlock(VTOC(hfsmp->hfs_extents_vp));
@@ -2317,7 +2257,7 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 			clean = false;
 		if (retval && !force)
 			goto err_exit;
-			
+
 		if (hfsmp->hfs_allocation_vp) {
 			(void) hfs_lock(VTOC(hfsmp->hfs_allocation_vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 			retval = hfs_fsync(hfsmp->hfs_allocation_vp, MNT_WAIT, 0, p);
@@ -2339,9 +2279,7 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 		if (hfsmp->hfs_flags & HFS_HAS_SPARSE_DEVICE) {
 			int i;
 			u_int32_t min_start = hfsmp->totalBlocks;
-			
-			// set the nextAllocation pointer to the smallest free block number
-			// we've seen so on the next mount we won't rescan unnecessarily
+
 			lck_spin_lock(&hfsmp->vcbFreeExtLock);
 			for(i=0; i < (int)hfsmp->vcbFreeExtCnt; i++) {
 				if (hfsmp->vcbFreeExt[i].startBlock < min_start) {
@@ -2382,13 +2320,12 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 	if (hfsmp->jnl) {
 		hfs_flush(hfsmp, HFS_FLUSH_FULL);
 	}
-	
+
 	/*
 	 *	Invalidate our caches and release metadata vnodes
 	 */
 	(void) hfsUnmount(hfsmp, p);
 
-	// XXXdbg
 	if (hfsmp->jnl) {
 	    journal_close(hfsmp->jnl);
 	    hfsmp->jnl = NULL;
@@ -2427,7 +2364,6 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 
 	hfs_free_type(hfsmp, struct hfsmount);
 
-	// decrement kext retain count
 #if	TARGET_OS_OSX
 	OSDecrementAtomic(&hfs_active_mounts);
 	/* Built-in: never unloaded. */
@@ -2456,7 +2392,6 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
 	return retval;
 }
 
-
 /*
  * Return the root of a filesystem.
  */
@@ -2464,7 +2399,6 @@ int hfs_vfs_root(struct mount *mp, struct vnode **vpp, __unused vfs_context_t co
 {
 	return hfs_vget(VFSTOHFS(mp), (cnid_t)kHFSRootFolderID, vpp, 1, 0);
 }
-
 
 /*
  * Do operations associated with quotas
@@ -2572,12 +2506,12 @@ hfs_statfs(struct mount *mp, register struct vfsstatfs *sbp, __unused vfs_contex
 	/*
 	 * Subtypes (flavors) for HFS
 	 *   0:   Mac OS Extended
-	 *   1:   Mac OS Extended (Journaled) 
-	 *   2:   Mac OS Extended (Case Sensitive) 
-	 *   3:   Mac OS Extended (Case Sensitive, Journaled) 
+	 *   1:   Mac OS Extended (Journaled)
+	 *   2:   Mac OS Extended (Case Sensitive)
+	 *   3:   Mac OS Extended (Case Sensitive, Journaled)
 	 *   4 - 127:   Reserved
 	 * 128:   Mac OS Standard
-	 * 
+	 *
 	 */
 	if ((hfsmp->hfs_flags & HFS_STANDARD) == 0) {
 		/* HFS+ & variants */
@@ -2593,15 +2527,6 @@ hfs_statfs(struct mount *mp, register struct vfsstatfs *sbp, __unused vfs_contex
 	return (0);
 }
 
-
-//
-// XXXdbg -- this is a callback to be used by the journal to
-//           get meta data blocks flushed out to disk.
-//
-// XXXdbg -- be smarter and don't flush *every* block on each
-//           call.  try to only flush some so we don't wind up
-//           being too synchronous.
-//
 void
 hfs_sync_metadata(void *arg)
 {
@@ -2614,11 +2539,10 @@ hfs_sync_metadata(void *arg)
 	hfsmp = VFSTOHFS(mp);
 	vcb = HFSTOVCB(hfsmp);
 
-	// now make sure the super block is flushed
 	priIDSector = (daddr64_t)((vcb->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) +
 				  HFS_PRI_SECTOR(hfsmp->hfs_logical_block_size));
 
-	retval = (int)buf_meta_bread(hfsmp->hfs_devvp, 
+	retval = (int)buf_meta_bread(hfsmp->hfs_devvp,
 			HFS_PHYSBLK_ROUNDDOWN(priIDSector, hfsmp->hfs_log_per_phys),
 			hfsmp->hfs_physical_block_size, NOCRED, &bp);
 	if ((retval != 0 ) && (retval != ENXIO)) {
@@ -2631,20 +2555,16 @@ hfs_sync_metadata(void *arg)
 	} else if (bp) {
 	    buf_brelse(bp);
 	}
-	
+
 	/* Note that these I/Os bypass the journal (no calls to journal_start_modify_block) */
 
-	// the alternate super block...
-	// XXXdbg - we probably don't need to do this each and every time.
-	//          hfs_btreeio.c:FlushAlternate() should flag when it was
-	//          written...
 	if (hfsmp->hfs_partition_avh_sector) {
-		retval = (int)buf_meta_bread(hfsmp->hfs_devvp, 
+		retval = (int)buf_meta_bread(hfsmp->hfs_devvp,
 				HFS_PHYSBLK_ROUNDDOWN(hfsmp->hfs_partition_avh_sector, hfsmp->hfs_log_per_phys),
 				hfsmp->hfs_physical_block_size, NOCRED, &bp);
 		if (retval == 0 && ((buf_flags(bp) & (B_DELWRI | B_LOCKED)) == B_DELWRI)) {
-		    /* 
-			 * note this I/O can fail if the partition shrank behind our backs! 
+		    /*
+			 * note this I/O can fail if the partition shrank behind our backs!
 			 * So failure should be OK here.
 			 */
 			buf_bwrite(bp);
@@ -2655,7 +2575,7 @@ hfs_sync_metadata(void *arg)
 
 	/* Is the FS's idea of the AVH different than the partition ? */
 	if ((hfsmp->hfs_fs_avh_sector) && (hfsmp->hfs_partition_avh_sector != hfsmp->hfs_fs_avh_sector)) {
-		retval = (int)buf_meta_bread(hfsmp->hfs_devvp, 
+		retval = (int)buf_meta_bread(hfsmp->hfs_devvp,
 				HFS_PHYSBLK_ROUNDDOWN(hfsmp->hfs_fs_avh_sector, hfsmp->hfs_log_per_phys),
 				hfsmp->hfs_physical_block_size, NOCRED, &bp);
 		if (retval == 0 && ((buf_flags(bp) & (B_DELWRI | B_LOCKED)) == B_DELWRI)) {
@@ -2667,7 +2587,6 @@ hfs_sync_metadata(void *arg)
 
 }
 
-
 struct hfs_sync_cargs {
 	kauth_cred_t  cred;
 	struct proc	 *p;
@@ -2676,7 +2595,6 @@ struct hfs_sync_cargs {
 	int			  atime_only_syncs;
 	time_t		  sync_start_time;
 };
-
 
 static int
 hfs_sync_callback(struct vnode *vp, void *cargs)
@@ -2710,7 +2628,6 @@ hfs_sync_callback(struct vnode *vp, void *cargs)
 
 	if (!sync && dirty_state == HFS_DIRTY_ATIME
 		&& args->atime_only_syncs < 256) {
-		// We only update if the atime changed more than 60s ago
 		if (args->sync_start_time - cp->c_attr.ca_atime > 60) {
 			sync = true;
 			++args->atime_only_syncs;
@@ -2730,8 +2647,6 @@ hfs_sync_callback(struct vnode *vp, void *cargs)
 	hfs_unlock(cp);
 	return (VNODE_RETURNED);
 }
-
-
 
 /*
  * Go through the disk queues to initiate sandbagged IO;
@@ -2755,7 +2670,6 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 
 	hfsmp = VFSTOHFS(mp);
 
-	// Back off if hfs_changefs or a freeze is underway
 	hfs_lock_mount(hfsmp);
 	thread_t exit_owner = os_atomic_load(&hfsmp->hfs_exit_owner, acquire);
 	if (exit_owner && exit_owner != current_thread()) {
@@ -2837,7 +2751,6 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 	hfs_qsync(mp);
 #endif /* QUOTA */
 
-
 	/*
 	 * Write back modified superblock.
 	 */
@@ -2864,7 +2777,6 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 
 	return (allerror);
 }
-
 
 /*
  * File handle to vnode
@@ -2896,25 +2808,24 @@ hfs_fhtovp(struct mount *mp, int fhlen, unsigned char *fhp, struct vnode **vpp, 
 		return result;
 	}
 
-	/* 
+	/*
 	 * We used to use the create time as the gen id of the file handle,
-	 * but it is not static enough because it can change at any point 
+	 * but it is not static enough because it can change at any point
 	 * via system calls.  We still don't have another volume ID or other
 	 * unique identifier to use for a generation ID across reboots that
 	 * persists until the file is removed.  Using only the CNID exposes
 	 * us to the potential wrap-around case, but as of 2/2008, it would take
 	 * over 2 months to wrap around if the machine did nothing but allocate
 	 * CNIDs.  Using some kind of wrap counter would only be effective if
-	 * each file had the wrap counter associated with it.  For now, 
+	 * each file had the wrap counter associated with it.  For now,
 	 * we use only the CNID to identify the file as it's good enough.
-	 */	 
+	 */
 
 	*vpp = nvp;
 
 	hfs_unlock(VTOC(nvp));
 	return (0);
 }
-
 
 /*
  * Vnode pointer to File handle
@@ -2938,18 +2849,17 @@ hfs_vptofh(struct vnode *vp, int *fhlenp, unsigned char *fhp, __unused vfs_conte
 	hfsfhp->hfsfid_cnid = htonl(cp->c_fileid);
 	hfsfhp->hfsfid_gen = htonl(cp->c_fileid);
 	*fhlenp = sizeof(struct hfsfid);
-	
+
 	return (0);
 }
-
 
 /*
  * Initialize HFS filesystems, done only once per boot.
  *
- * HFS is not a kext-based file system.  This makes it difficult to find 
- * out when the last HFS file system was unmounted and call hfs_uninit() 
- * to deallocate data structures allocated in hfs_init().  Therefore we 
- * never deallocate memory allocated by lock attribute and group initializations 
+ * HFS is not a kext-based file system.  This makes it difficult to find
+ * out when the last HFS file system was unmounted and call hfs_uninit()
+ * to deallocate data structures allocated in hfs_init().  Therefore we
+ * never deallocate memory allocated by lock attribute and group initializations
  * in this function.
  */
 static int
@@ -2963,13 +2873,13 @@ hfs_init(__unused struct vfsconf *vfsp)
 	hfs_chashinit();
 
 	BTReserveSetup();
-	
+
 	hfs_lock_attr    = lck_attr_alloc_init();
 	hfs_group_attr   = lck_grp_attr_alloc_init();
 	hfs_mutex_group  = lck_grp_alloc_init("hfs-mutex", hfs_group_attr);
 	hfs_rwlock_group = lck_grp_alloc_init("hfs-rwlock", hfs_group_attr);
 	hfs_spinlock_group = lck_grp_alloc_init("hfs-spinlock", hfs_group_attr);
-	
+
 /* XNU vfsinit initializes decmpfs before registering this built-in. */
 
 	journal_init();
@@ -2977,11 +2887,10 @@ hfs_init(__unused struct vfsconf *vfsp)
 	return (0);
 }
 
-
 /*
  * Destroy all locks, mutexes and spinlocks in hfsmp on unmount or failed mount
- */ 
-static void 
+ */
+static void
 hfs_locks_destroy(struct hfsmount *hfsmp)
 {
 
@@ -2996,7 +2905,6 @@ hfs_locks_destroy(struct hfsmount *hfsmp)
 	return;
 }
 
-
 static int
 hfs_getmountpoint(struct vnode *vp, struct hfsmount **hfsmpp)
 {
@@ -3005,7 +2913,7 @@ hfs_getmountpoint(struct vnode *vp, struct hfsmount **hfsmpp)
 
 	if (vp == NULL)
 		return (EINVAL);
-	
+
 	if (!vnode_isvroot(vp))
 		return (EINVAL);
 
@@ -3023,7 +2931,6 @@ hfs_getmountpoint(struct vnode *vp, struct hfsmount **hfsmpp)
 	return (0);
 }
 
-// Replace user-space value
 static errno_t ureplace(user_addr_t oldp, size_t *oldlenp,
 						user_addr_t newp, size_t newlen,
 						void *data, size_t len)
@@ -3096,7 +3003,7 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		return 0;
 	} else
-#endif //OSX
+#endif
 	if (name[0] == HFS_EXTEND_FS) {
 		u_int64_t  newsize = 0;
 		vnode_t vp = vfs_context_cwd(context);
@@ -3116,7 +3023,6 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		return hfs_extendfs(hfsmp, newsize, context);
 	} else if (name[0] == HFS_ENABLE_JOURNALING) {
-		// make the file system journaled...
 		vnode_t jvp;
 		ExtendedVCB *vcb;
 		struct cat_attr jnl_attr;
@@ -3176,7 +3082,6 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		}
 		hfs_systemfile_unlock(hfsmp, lockflags);
 
-		// make sure these both exist!
 		if (   GetFileInfo(vcb, kHFSRootFolderID, ".journal_info_block", &jinfo_attr, &jinfo_fork) == 0
 			|| GetFileInfo(vcb, kHFSRootFolderID, ".journal", &jnl_attr, &jnl_fork) == 0) {
 
@@ -3186,7 +3091,7 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		/*
 		 * At this point, we have a copy of the metadata that lives in the catalog for the
 		 * journal info block.  Compare that the journal info block's single extent matches
-		 * that which was passed into this sysctl.  
+		 * that which was passed into this sysctl.
 		 *
 		 * If it is different, deny the journal enable call.
 		 */
@@ -3200,20 +3105,20 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 			return EINVAL;
 		}
 
-		/*   
+		/*
 		 * We want to immediately purge the vnode for the JIB.
-		 * 
-		 * Because it was written to from userland, there's probably 
-		 * a vnode somewhere in the vnode cache (possibly with UBC backed blocks). 
-		 * So we bring the vnode into core, then immediately do whatever 
-		 * we can to flush/vclean it out.  This is because those blocks will be 
+		 *
+		 * Because it was written to from userland, there's probably
+		 * a vnode somewhere in the vnode cache (possibly with UBC backed blocks).
+		 * So we bring the vnode into core, then immediately do whatever
+		 * we can to flush/vclean it out.  This is because those blocks will be
 		 * interpreted as user data, which may be treated separately on some platforms
 		 * than metadata.  If the vnode is gone, then there cannot be backing blocks
 		 * in the UBC.
 		 */
 		if (hfs_vget (hfsmp, jinfo_attr.ca_fileid, &jib_vp, 1, 0)) {
 			return EINVAL;
-		} 
+		}
 		/*
 		 * Now we have a vnode for the JIB. recycle it. Because we hold an iocount
 		 * on the vnode, we'll just mark it for termination when the last iocount
@@ -3222,7 +3127,7 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		vnode_recycle (jib_vp);
 		err = vnode_put (jib_vp);
 		if (err) {
-			return EINVAL;	
+			return EINVAL;
 		}
 
 		/* Initialize the local copy of the JIB (just like hfs.util) */
@@ -3230,14 +3135,14 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		local_jib.flags = SWAP_BE32(kJIJournalInFSMask);
 		/* Note that the JIB's offset is in bytes */
 		local_jib.offset = SWAP_BE64(journal_byte_offset);
-		local_jib.size = SWAP_BE64(journal_size);  
+		local_jib.size = SWAP_BE64(journal_size);
 
-		/* 
+		/*
 		 * Now write out the local JIB.  This essentially overwrites the userland
 		 * copy of the JIB.  Read it as BLK_META to treat it as a metadata read/write.
 		 */
-		jib_buf = buf_getblk (hfsmp->hfs_devvp, 
-				jib_blkno * (hfsmp->blockSize / hfsmp->hfs_logical_block_size), 
+		jib_buf = buf_getblk (hfsmp->hfs_devvp,
+				jib_blkno * (hfsmp->blockSize / hfsmp->hfs_logical_block_size),
 				hfsmp->blockSize, 0, 0, BLK_META);
 		char* buf_ptr = (char*) buf_dataptr (jib_buf);
 
@@ -3258,16 +3163,8 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		printf("hfs: Initializing the journal (joffset 0x%llx sz 0x%llx)...\n",
 			   (off_t)name[2], (off_t)name[3]);
 
-		//
-		// XXXdbg - note that currently (Sept, 08) hfs_util does not support
-		//          enabling the journal on a separate device so it is safe
-		//          to just copy hfs_devvp here.  If hfs_util gets the ability
-		//          to dynamically enable the journal on a separate device then
-		//          we will have to do the same thing as hfs_early_journal_init()
-		//          to locate and open the journal device.
-		//
 		jvp = hfsmp->hfs_devvp;
-		jnl = journal_create(jvp, journal_byte_offset, journal_size, 
+		jnl = journal_create(jvp, journal_byte_offset, journal_size,
 							 hfsmp->hfs_devvp,
 							 hfsmp->hfs_logical_block_size,
 							 0,
@@ -3287,7 +3184,7 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		if (jnl == NULL) {
 			printf("hfs: FAILED to create the journal!\n");
 			return EIO;
-		} 
+		}
 
 		hfs_lock_global (hfsmp, HFS_EXCLUSIVE_LOCK);
 
@@ -3306,7 +3203,6 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		hfsmp->jvp = jvp;
 		hfsmp->jnl = jnl;
 
-		// save this off for the hack-y check in hfs_remove()
 		hfsmp->jnl_start        = (u_int32_t)name[2];
 		hfsmp->jnl_size         = (off_t)((unsigned)name[3]);
 		hfsmp->hfs_jnlinfoblkid = jinfo_attr.ca_fileid;
@@ -3325,14 +3221,13 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		{
 			fsid_t fsid;
-		
+
 			fsid.val[0] = (int32_t)hfsmp->hfs_raw_dev;
 			fsid.val[1] = (int32_t)vfs_typenum(HFSTOVFS(hfsmp));
 			vfs_event_signal(&fsid, VQ_UPDATE, (intptr_t)NULL);
 		}
 		return 0;
 	} else if (name[0] == HFS_DISABLE_JOURNALING) {
-		// clear the journaling bit
 
 		/* Only root can disable journaling */
 		if (!kauth_cred_issuser(kauth_cred_get())) {
@@ -3343,10 +3238,10 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		if (!hfsmp)
 			return EINVAL;
 
-		/* 
+		/*
 		 * Disabling journaling is disallowed on volumes with directory hard links
 		 * because we have not tested the relevant code path.
-		 */  
+		 */
 		if (hfsmp->hfs_private_attr[DIR_HARDLINKS].ca_entries != 0){
 			printf("hfs: cannot disable journaling on volumes with directory hardlinks\n");
 			return EPERM;
@@ -3356,7 +3251,6 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		hfs_lock_global (hfsmp, HFS_EXCLUSIVE_LOCK);
 
-		// Lights out for you buddy!
 		journal_close(hfsmp->jnl);
 		hfsmp->jnl = NULL;
 
@@ -3365,9 +3259,9 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 		hfsmp->jnl_start        = 0;
 		hfsmp->hfs_jnlinfoblkid = 0;
 		hfsmp->hfs_jnlfileid    = 0;
-		
+
 		HFSTOVCB(hfsmp)->vcbAtrb &= ~kHFSVolumeJournaledMask;
-		
+
 		hfs_unlock_global (hfsmp);
 
 		hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT | HFS_FVH_WRITE_ALT);
@@ -3380,38 +3274,38 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		{
 			fsid_t fsid;
-		
+
 			fsid.val[0] = (int32_t)hfsmp->hfs_raw_dev;
 			fsid.val[1] = (int32_t)vfs_typenum(HFSTOVFS(hfsmp));
 			vfs_event_signal(&fsid, VQ_UPDATE, (intptr_t)NULL);
 		}
 		return 0;
 	} else if (name[0] == VFS_CTL_QUERY) {
-#if TARGET_OS_IPHONE 
+#if TARGET_OS_IPHONE
 		return EPERM;
-#else //!TARGET_OS_IPHONE
+#else
 		extern const struct vfsops hfs_vfsops;
     	struct sysctl_req *req;
     	union union_vfsidctl vc;
     	struct mount *mp;
  	    struct vfsquery vq;
-	
+
 		req = CAST_DOWN(struct sysctl_req *, oldp);	/* we're new style vfs sysctl. */
 		if (req == NULL) {
 			return EFAULT;
 		}
-        
+
         error = SYSCTL_IN(req, &vc, proc_is64bit(p)? sizeof(vc.vc64):sizeof(vc.vc32));
 		if (error) return (error);
 
 		mp = vfs_getvfs_with_vfsops(&vc.vc32.vc_fsid, &hfs_vfsops); /* works for 32 and 64 */
         if (mp == NULL) return (ENOENT);
-        
+
 		hfsmp = VFSTOHFS(mp);
 		bzero(&vq, sizeof(vq));
 		vq.vq_flags = hfsmp->hfs_notification_conditions;
 		return SYSCTL_OUT(req, &vq, sizeof(vq));;
-#endif // TARGET_OS_IPHONE
+#endif
 	} else if (name[0] == HFS_REPLAY_JOURNAL) {
 		vnode_t devvp = NULL;
 		int device_fd;
@@ -3450,12 +3344,12 @@ hfs_sysctl(int *name, u_int namelen, user_addr_t oldp, size_t *oldlenp,
 
 		return res;
 	}
-#endif // DEBUG || OSX
+#endif
 
 	return (ENOTSUP);
 }
 
-/* 
+/*
  * hfs_vfs_vget is not static since it is used in hfs_readwrite.c to support
  * the vn_getpath_ext.  We use it to leverage the code below that updates
  * the origin list cache if necessary
@@ -3506,7 +3400,6 @@ hfs_vfs_vget(struct mount *mp, ino64_t ino, struct vnode **vpp, __unused vfs_con
 					hfs_systemfile_unlock(hfsmp, lockflags);
 				}
 			} else {
-				// We'll use whatever link the descriptor happens to have
 				error = 0;
 			}
 			if (!error)
@@ -3524,7 +3417,6 @@ hfs_vfs_vget(struct mount *mp, ino64_t ino, struct vnode **vpp, __unused vfs_con
 	return error;
 }
 
-
 /*
  * Look up an HFS object by ID.
  *
@@ -3541,7 +3433,7 @@ hfs_vget(struct hfsmount *hfsmp, cnid_t cnid, struct vnode **vpp, int skiplock, 
 	struct cat_fork cnfork;
 	u_int32_t linkref = 0;
 	int error;
-	
+
 	/* Check for cnids that should't be exported. */
 	if ((cnid < kHFSFirstUserCatalogNodeID) &&
 	    (cnid != kHFSRootFolderID && cnid != kHFSRootParentID)) {
@@ -3630,35 +3522,35 @@ hfs_vget(struct hfsmount *hfsmp, cnid_t cnid, struct vnode **vpp, int skiplock, 
 		cnid_t lastid;
 		struct cat_desc linkdesc;
 		int linkerr = 0;
-		
+
 		cnattr.ca_linkref = linkref;
 		bzero (&linkdesc, sizeof (linkdesc));
 
-		/* 
+		/*
 		 * If the caller supplied the raw inode value, then we don't know exactly
 		 * which hardlink they wanted. It's likely that they acquired the raw inode
 		 * value BEFORE the item became a hardlink, in which case, they probably
 		 * want the oldest link.  So request the oldest link from the catalog.
-		 * 
+		 *
 		 * Unfortunately, this requires that we iterate through all N hardlinks. On the plus
 		 * side, since we know that we want the last linkID, we can also have this one
 		 * call give us back the name of the last ID, since it's going to have it in-hand...
 		 */
 		linkerr = hfs_lookup_lastlink (hfsmp, linkref, &lastid, &linkdesc);
 		if ((linkerr == 0) && (lastid != 0)) {
-			/* 
+			/*
 			 * Release any lingering buffers attached to our local descriptor.
-			 * Then copy the name and other business into the cndesc 
+			 * Then copy the name and other business into the cndesc
 			 */
 			cat_releasedesc (&cndesc);
-			bcopy (&linkdesc, &cndesc, sizeof(linkdesc));	
-		}	
+			bcopy (&linkdesc, &cndesc, sizeof(linkdesc));
+		}
 		/* If it failed, the linkref code will just use whatever it had in-hand below. */
 	}
 
 	if (linkref) {
 		int newvnode_flags = 0;
-		
+
 		error = hfs_getnewvnode(hfsmp, NULL, NULL, &cndesc, 0, &cnattr,
 								&cnfork, &vp, &newvnode_flags);
 		if (error == 0) {
@@ -3682,7 +3574,7 @@ hfs_vget(struct hfsmount *hfsmp, cnid_t cnid, struct vnode **vpp, int skiplock, 
 
 		bcopy(cndesc.cd_nameptr, cn.cn_nameptr, cndesc.cd_namelen + 1);
 
-		error = hfs_getnewvnode(hfsmp, NULLVP, &cn, &cndesc, 0, &cnattr, 
+		error = hfs_getnewvnode(hfsmp, NULLVP, &cn, &cndesc, 0, &cnattr,
 								&cnfork, &vp, &newvnode_flags);
 
 		if (error == 0 && (VTOC(vp)->c_flag & C_HARDLINK)) {
@@ -3699,7 +3591,6 @@ hfs_vget(struct hfsmount *hfsmp, cnid_t cnid, struct vnode **vpp, int skiplock, 
 	}
 	return (error);
 }
-
 
 /*
  * Flush out all the files in a filesystem.
@@ -3784,7 +3675,7 @@ hfs_flushfiles(struct mount *mp, int flags, __unused struct proc *p)
 
 /*
  * Update volume encoding bitmap (HFS Plus only)
- * 
+ *
  * Mark a legacy text encoding as in-use (as needed)
  * in the volume header of this HFS+ filesystem.
  */
@@ -3872,7 +3763,6 @@ hfs_volupdate(struct hfsmount *hfsmp, enum volop op, int inroot)
 	return (0);
 }
 
-
 /*
  *  Flush any dirty in-memory mount data to the on-disk
  *  volume header.
@@ -3882,7 +3772,7 @@ hfs_volupdate(struct hfsmount *hfsmp, enum volop op, int inroot)
  *  are always stored in-memory as "H+".
  */
 int
-hfs_flushvolumeheader(struct hfsmount *hfsmp, 
+hfs_flushvolumeheader(struct hfsmount *hfsmp,
 					  hfs_flush_volume_header_options_t options)
 {
 	ExtendedVCB *vcb = HFSTOVCB(hfsmp);
@@ -3921,7 +3811,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 	bp = NULL;
 	alt_bp = NULL;
 
-	retval = (int)buf_meta_bread(hfsmp->hfs_devvp, 
+	retval = (int)buf_meta_bread(hfsmp->hfs_devvp,
 			HFS_PHYSBLK_ROUNDDOWN(priIDSector, hfsmp->hfs_log_per_phys),
 			hfsmp->hfs_physical_block_size, NOCRED, &bp);
 	if (retval) {
@@ -3929,7 +3819,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 		goto err_exit;
 	}
 
-	volumeHeader = (HFSPlusVolumeHeader *)((char *)buf_dataptr(bp) + 
+	volumeHeader = (HFSPlusVolumeHeader *)((char *)buf_dataptr(bp) +
 			HFS_PRI_OFFSET(hfsmp->hfs_physical_block_size));
 
 	/*
@@ -3942,7 +3832,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 	    (hfsversion < kHFSPlusVersion) || (hfsversion > 100) ||
 	    (SWAP_BE32 (volumeHeader->blockSize) != vcb->blockSize)) {
 		printf("hfs: corrupt VH on %s, sig 0x%04x, ver %d, blksize %d\n",
-			       	vcb->vcbVN, signature, hfsversion, 
+			       	vcb->vcbVN, signature, hfsversion,
 				SWAP_BE32 (volumeHeader->blockSize));
 		hfs_mark_inconsistent(hfsmp, HFS_INCONSISTENCY_DETECTED);
 
@@ -3950,64 +3840,64 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 		avh_sector = hfsmp->hfs_partition_avh_sector;
 
 		if (hfsmp->hfs_partition_avh_sector != hfsmp->hfs_fs_avh_sector) {
-			/* 
-			 * The two altVH offsets do not match --- which means that a smaller file 
-			 * system exists in a larger partition.  Verify that we have the correct 
-			 * alternate volume header sector as per the current parititon size.  
-			 * The GPT device that we are mounted on top could have changed sizes 
-			 * without us knowing. 
+			/*
+			 * The two altVH offsets do not match --- which means that a smaller file
+			 * system exists in a larger partition.  Verify that we have the correct
+			 * alternate volume header sector as per the current parititon size.
+			 * The GPT device that we are mounted on top could have changed sizes
+			 * without us knowing.
 			 *
-			 * We're in a transaction, so it's safe to modify the partition_avh_sector 
+			 * We're in a transaction, so it's safe to modify the partition_avh_sector
 			 * field if necessary.
 			 */
 
 			uint64_t sector_count;
 
 			/* Get underlying device block count */
-			if ((retval = VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKCOUNT, 
+			if ((retval = VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKCOUNT,
 							(caddr_t)&sector_count, 0, vfs_context_current()))) {
 				printf("hfs_flushVH: err %d getting block count (%s) \n", retval, vcb->vcbVN);
 				retval = ENXIO;
 				goto err_exit;
 			}
-			
+
 			/* Partition size was changed without our knowledge */
 			if (sector_count != (uint64_t)hfsmp->hfs_logical_block_count) {
-				hfsmp->hfs_partition_avh_sector = (hfsmp->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) + 
+				hfsmp->hfs_partition_avh_sector = (hfsmp->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) +
 					HFS_ALT_SECTOR(hfsmp->hfs_logical_block_size, sector_count);
 				/* Note: hfs_fs_avh_sector will remain unchanged */
 				printf ("hfs_flushVH: partition size changed, partition_avh_sector=%qu, fs_avh_sector=%qu\n",
 						hfsmp->hfs_partition_avh_sector, hfsmp->hfs_fs_avh_sector);
 
-				/* 
-				 * We just updated the offset for AVH relative to 
+				/*
+				 * We just updated the offset for AVH relative to
 				 * the partition size, so the content of that AVH
-				 * will be invalid.  But since we are also maintaining 
-				 * a valid AVH relative to the file system size, we 
-				 * can read it since primary VH and partition AVH 
-				 * are not valid. 
+				 * will be invalid.  But since we are also maintaining
+				 * a valid AVH relative to the file system size, we
+				 * can read it since primary VH and partition AVH
+				 * are not valid.
 				 */
 				avh_sector = hfsmp->hfs_fs_avh_sector;
 			}
 		}
 
-		printf ("hfs: trying alternate (for %s) avh_sector=%qu\n", 
+		printf ("hfs: trying alternate (for %s) avh_sector=%qu\n",
 				(avh_sector == hfsmp->hfs_fs_avh_sector) ? "file system" : "partition", avh_sector);
 
 		if (avh_sector) {
-			retval = buf_meta_bread(hfsmp->hfs_devvp, 
+			retval = buf_meta_bread(hfsmp->hfs_devvp,
 			    HFS_PHYSBLK_ROUNDDOWN(avh_sector, hfsmp->hfs_log_per_phys),
 			    hfsmp->hfs_physical_block_size, NOCRED, &alt_bp);
 			if (retval) {
 				printf("hfs: err %d reading alternate VH (%s)\n", retval, vcb->vcbVN);
 				goto err_exit;
 			}
-			
-			altVH = (HFSPlusVolumeHeader *)((char *)buf_dataptr(alt_bp) + 
+
+			altVH = (HFSPlusVolumeHeader *)((char *)buf_dataptr(alt_bp) +
 				HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size));
 			signature = SWAP_BE16(altVH->signature);
 			hfsversion = SWAP_BE16(altVH->version);
-			
+
 			if ((signature != kHFSPlusSigWord && signature != kHFSXSigWord) ||
 			    (hfsversion < kHFSPlusVersion) || (kHFSPlusVersion > 100) ||
 			    (SWAP_BE32(altVH->blockSize) != vcb->blockSize)) {
@@ -4017,7 +3907,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 				retval = EIO;
 				goto err_exit;
 			}
-			
+
 			/* The alternate is plausible, so use it. */
 			bcopy(altVH, volumeHeader, kMDBSize);
 			buf_brelse(alt_bp);
@@ -4042,7 +3932,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 		struct buf *bp2;
 		HFSMasterDirectoryBlock	*mdb;
 
-		retval = (int)buf_meta_bread(hfsmp->hfs_devvp, 
+		retval = (int)buf_meta_bread(hfsmp->hfs_devvp,
 				HFS_PHYSBLK_ROUNDDOWN(HFS_PRI_SECTOR(hfsmp->hfs_logical_block_size), hfsmp->hfs_log_per_phys),
 				hfsmp->hfs_physical_block_size, NOCRED, &bp2);
 		if (retval) {
@@ -4071,7 +3961,7 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 			  {
 				buf_brelse(bp2);						/* just release it */
 			  }
-		  }	
+		  }
 	}
 
 	hfs_lock_mount (hfsmp);
@@ -4196,37 +4086,37 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
 
 	if (altflush)
 		critical = true;
- 
+
 done:
 	MarkVCBClean(hfsmp);
 	hfs_unlock_mount (hfsmp);
 
 	/* If requested, flush out the alternate volume header */
 	if (altflush) {
-		/* 
-		 * The two altVH offsets do not match --- which means that a smaller file 
-		 * system exists in a larger partition.  Verify that we have the correct 
-		 * alternate volume header sector as per the current parititon size.  
-		 * The GPT device that we are mounted on top could have changed sizes 
-		 * without us knowning. 
+		/*
+		 * The two altVH offsets do not match --- which means that a smaller file
+		 * system exists in a larger partition.  Verify that we have the correct
+		 * alternate volume header sector as per the current parititon size.
+		 * The GPT device that we are mounted on top could have changed sizes
+		 * without us knowning.
 		 *
-		 * We're in a transaction, so it's safe to modify the partition_avh_sector 
+		 * We're in a transaction, so it's safe to modify the partition_avh_sector
 		 * field if necessary.
 		 */
 		if (hfsmp->hfs_partition_avh_sector != hfsmp->hfs_fs_avh_sector) {
 			uint64_t sector_count;
 
 			/* Get underlying device block count */
-			if ((retval = VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKCOUNT, 
+			if ((retval = VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKCOUNT,
 							(caddr_t)&sector_count, 0, vfs_context_current()))) {
 				printf("hfs_flushVH: err %d getting block count (%s) \n", retval, vcb->vcbVN);
 				retval = ENXIO;
 				goto err_exit;
 			}
-			
+
 			/* Partition size was changed without our knowledge */
 			if (sector_count != (uint64_t)hfsmp->hfs_logical_block_count) {
-				hfsmp->hfs_partition_avh_sector = (hfsmp->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) + 
+				hfsmp->hfs_partition_avh_sector = (hfsmp->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) +
 					HFS_ALT_SECTOR(hfsmp->hfs_logical_block_size, sector_count);
 				/* Note: hfs_fs_avh_sector will remain unchanged */
 				printf ("hfs_flushVH: altflush: partition size changed, partition_avh_sector=%qu, fs_avh_sector=%qu\n",
@@ -4235,27 +4125,27 @@ done:
 		}
 
 		/*
-		 * First see if we need to write I/O to the "secondary" AVH 
-		 * located at FS Size - 1024 bytes, because this one will 
+		 * First see if we need to write I/O to the "secondary" AVH
+		 * located at FS Size - 1024 bytes, because this one will
 		 * always go into the journal.  We put this AVH into the journal
-		 * because even if the filesystem size has shrunk, this LBA should be 
-		 * reachable after the partition-size modification has occurred.  
+		 * because even if the filesystem size has shrunk, this LBA should be
+		 * reachable after the partition-size modification has occurred.
 		 * The one where we need to be careful is partitionsize-1024, since the
-		 * partition size should hopefully shrink. 
+		 * partition size should hopefully shrink.
 		 *
 		 * Most of the time this block will not execute.
 		 */
-		if ((hfsmp->hfs_fs_avh_sector) && 
+		if ((hfsmp->hfs_fs_avh_sector) &&
 				(hfsmp->hfs_partition_avh_sector != hfsmp->hfs_fs_avh_sector)) {
-			if (buf_meta_bread(hfsmp->hfs_devvp, 
+			if (buf_meta_bread(hfsmp->hfs_devvp,
 						HFS_PHYSBLK_ROUNDDOWN(hfsmp->hfs_fs_avh_sector, hfsmp->hfs_log_per_phys),
 						hfsmp->hfs_physical_block_size, NOCRED, &alt_bp) == 0) {
 				if (hfsmp->jnl) {
 					journal_modify_block_start(hfsmp->jnl, alt_bp);
 				}
 
-				bcopy(volumeHeader, (char *)buf_dataptr(alt_bp) + 
-						HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size), 
+				bcopy(volumeHeader, (char *)buf_dataptr(alt_bp) +
+						HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size),
 						kMDBSize);
 
 				if (hfsmp->jnl) {
@@ -4267,26 +4157,26 @@ done:
 				buf_brelse(alt_bp);
 			}
 		}
-		
-		/* 
+
+		/*
 		 * Flush out alternate volume header located at 1024 bytes before
-		 * end of the partition as part of journal transaction.  In 
-		 * most cases, this will be the only alternate volume header 
-		 * that we need to worry about because the file system size is 
-		 * same as the partition size, therefore hfs_fs_avh_sector is 
-		 * same as hfs_partition_avh_sector. This is the "priority" AVH. 
+		 * end of the partition as part of journal transaction.  In
+		 * most cases, this will be the only alternate volume header
+		 * that we need to worry about because the file system size is
+		 * same as the partition size, therefore hfs_fs_avh_sector is
+		 * same as hfs_partition_avh_sector. This is the "priority" AVH.
 		 *
 		 * However, do not always put this I/O into the journal.  If we skipped the
-		 * FS-Size AVH write above, then we will put this I/O into the journal as 
+		 * FS-Size AVH write above, then we will put this I/O into the journal as
 		 * that indicates the two were in sync.  However, if the FS size is
 		 * not the same as the partition size, we are tracking two.  We don't
 		 * put it in the journal in that case, since if the partition
 		 * size changes between uptimes, and we need to replay the journal,
-		 * this I/O could generate an EIO if during replay it is now trying 
-		 * to access blocks beyond the device EOF.  
+		 * this I/O could generate an EIO if during replay it is now trying
+		 * to access blocks beyond the device EOF.
 		 */
 		if (hfsmp->hfs_partition_avh_sector) {
-			if (buf_meta_bread(hfsmp->hfs_devvp, 
+			if (buf_meta_bread(hfsmp->hfs_devvp,
 						HFS_PHYSBLK_ROUNDDOWN(hfsmp->hfs_partition_avh_sector, hfsmp->hfs_log_per_phys),
 						hfsmp->hfs_physical_block_size, NOCRED, &alt_bp) == 0) {
 
@@ -4295,24 +4185,24 @@ done:
 					journal_modify_block_start(hfsmp->jnl, alt_bp);
 				}
 
-				bcopy(volumeHeader, (char *)buf_dataptr(alt_bp) + 
-						HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size), 
+				bcopy(volumeHeader, (char *)buf_dataptr(alt_bp) +
+						HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size),
 						kMDBSize);
 
 				/* If journaled and we only have one AVH to track */
 				if ((hfsmp->jnl) && (hfsmp->hfs_partition_avh_sector == hfsmp->hfs_fs_avh_sector)) {
 					journal_modify_block_end (hfsmp->jnl, alt_bp, NULL, NULL);
 				} else {
-					/* 
+					/*
 					 * If we don't have a journal or there are two AVH's at the
-					 * moment, then this one doesn't go in the journal.  Note that 
+					 * moment, then this one doesn't go in the journal.  Note that
 					 * this one may generate I/O errors, since the partition
-					 * can be resized behind our backs at any moment and this I/O 
+					 * can be resized behind our backs at any moment and this I/O
 					 * may now appear to be beyond the device EOF.
 					 */
 					(void) VNOP_BWRITE(alt_bp);
 					hfs_flush(hfsmp, HFS_FLUSH_CACHE);
-				}		
+				}
 			} else if (alt_bp) {
 				buf_brelse(alt_bp);
 			}
@@ -4334,7 +4224,7 @@ done:
 		}
 	}
 	hfs_end_transaction(hfsmp);
- 
+
 	return (retval);
 
 err_exit:
@@ -4345,7 +4235,6 @@ err_exit:
 	hfs_end_transaction(hfsmp);
 	return retval;
 }
-
 
 /*
  * Called with the non-journaled transaction lock, after all filesystem I/O
@@ -4428,7 +4317,7 @@ hfs_getvoluuid(struct hfsmount *hfsmp, uuid_t result_uuid)
 
 		result[6] = 0x30 | ( result[6] & 0x0F );
 		result[8] = 0x80 | ( result[8] & 0x3F );
-	
+
 		uuid_copy(hfsmp->hfs_full_uuid, result);
 	}
 	uuid_copy (result_uuid, hfsmp->hfs_full_uuid);
@@ -4462,7 +4351,6 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 							   ATTR_VOL_CAPABILITIES	| \
 							   ATTR_VOL_UUID			| \
 							   ATTR_VOL_ATTRIBUTES
-
 
 	ExtendedVCB *vcb = VFSTOVCB(mp);
 	struct hfsmount *hfsmp = VFSTOHFS(mp);
@@ -4522,7 +4410,7 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 
 	if (VFSATTR_IS_ACTIVE(fsap, f_capabilities)) {
 		vol_capabilities_attr_t *cap;
-	
+
 		cap = &fsap->f_capabilities;
 
 		if ((hfsmp->hfs_flags & HFS_STANDARD) == 0) {
@@ -4536,7 +4424,7 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 				(hfsmp->jnl ? VOL_CAP_FMT_JOURNAL_ACTIVE : 0) |
 				(hfsmp->hfs_flags & HFS_CASE_SENSITIVE ? VOL_CAP_FMT_CASE_SENSITIVE : 0) |
 				VOL_CAP_FMT_CASE_PRESERVING |
-				VOL_CAP_FMT_FAST_STATFS | 
+				VOL_CAP_FMT_FAST_STATFS |
 				VOL_CAP_FMT_2TB_FILESIZE |
 				VOL_CAP_FMT_HIDDEN_FILES |
 #if HFS_COMPRESSION
@@ -4555,7 +4443,7 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 		}
 
 		/*
-		 * The capabilities word in 'cap' tell you whether or not 
+		 * The capabilities word in 'cap' tell you whether or not
 		 * this particular filesystem instance has feature X enabled.
 		 */
 
@@ -4580,7 +4468,7 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 #else
 			VOL_CAP_INT_EXTENDED_ATTR;
 #endif
-		
+
 		/* HFS may conditionally support searchfs and exchangedata depending on the runtime */
 
 		if (searchfs_on) {
@@ -4649,7 +4537,6 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 		/* HFS always supports exchangedata and searchfs in the on-disk format natively */
 		cap->valid[VOL_CAPABILITIES_INTERFACES] |= (VOL_CAP_INT_SEARCHFS | VOL_CAP_INT_EXCHANGEDATA);
 
-
 		cap->valid[VOL_CAPABILITIES_RESERVED1] = 0;
 		cap->valid[VOL_CAPABILITIES_RESERVED2] = 0;
 		VFSATTR_SET_SUPPORTED(fsap, f_capabilities);
@@ -4669,7 +4556,7 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 		/* The class hint is supported by the vnode interface only. */
 		attrp->nativeattr.commonattr &= ~ATTR_CMN_DATA_PROTECT_FLAGS;
 #endif
-		
+
         	attrp->nativeattr.volattr = HFS_ATTR_VOL_VALIDMASK;
         	attrp->nativeattr.dirattr = ATTR_DIR_VALIDMASK;
         	attrp->nativeattr.fileattr = HFS_ATTR_FILE_VALIDMASK;
@@ -4682,7 +4569,6 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 	fsap->f_modify_time.tv_sec = hfsmp->vcbLsMod;
 	fsap->f_modify_time.tv_nsec = 0;
 	VFSATTR_SET_SUPPORTED(fsap, f_modify_time);
-	// We really don't have volume access time, they should check the root node, fake it up
 	if (VFSATTR_IS_ACTIVE(fsap, f_access_time)) {
 		struct timeval tv;
 
@@ -4695,19 +4581,19 @@ hfs_vfs_getattr(struct mount *mp, struct vfs_attr *fsap, __unused vfs_context_t 
 	fsap->f_backup_time.tv_sec = hfsmp->vcbVolBkUp;
 	fsap->f_backup_time.tv_nsec = 0;
 	VFSATTR_SET_SUPPORTED(fsap, f_backup_time);
-	
+
 	if (VFSATTR_IS_ACTIVE(fsap, f_fssubtype)) {
 		u_int16_t subtype = 0;
 
 		/*
 		 * Subtypes (flavors) for HFS
 		 *   0:   Mac OS Extended
-		 *   1:   Mac OS Extended (Journaled) 
-		 *   2:   Mac OS Extended (Case Sensitive) 
-		 *   3:   Mac OS Extended (Case Sensitive, Journaled) 
+		 *   1:   Mac OS Extended (Journaled)
+		 *   2:   Mac OS Extended (Case Sensitive)
+		 *   3:   Mac OS Extended (Case Sensitive, Journaled)
 		 *   4 - 127:   Reserved
 		 * 128:   Mac OS Standard
-		 * 
+		 *
 		 */
 		if ((hfsmp->hfs_flags & HFS_STANDARD) == 0) {
 			if (hfsmp->jnl) {
@@ -4750,7 +4636,6 @@ hfs_rename_volume(struct vnode *vp, const char *name, proc_t p)
 	char converted_volname[256];
 	size_t volname_length = 0;
 	size_t conv_volname_length = 0;
-	
 
 	/*
 	 * Ignore attempts to rename a volume to a zero-length name.
@@ -4787,33 +4672,33 @@ hfs_rename_volume(struct vnode *vp, const char *name, proc_t p)
 					strlcpy((char *)vcb->vcbVN, name, sizeof(vcb->vcbVN));
 
 					volname_length = strlen ((const char*)vcb->vcbVN);
-					/* Send the volume name down to CoreStorage if necessary */	
+					/* Send the volume name down to CoreStorage if necessary */
 					error = utf8_normalizestr(vcb->vcbVN, volname_length, (u_int8_t*)converted_volname, &conv_volname_length, 256, UTF_PRECOMPOSED);
 					if (error == 0) {
 						(void) VNOP_IOCTL (hfsmp->hfs_devvp, _DKIOCCSSETLVNAME, converted_volname, 0, vfs_context_current());
 					}
 					error = 0;
 				}
-				
+
 				hfs_systemfile_unlock(hfsmp, lockflags);
 				cat_postflight(hfsmp, &cookie, p);
-			
+
 				if (error)
 					MarkVCBDirty(vcb);
 				(void) hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT);
 			}
 			hfs_end_transaction(hfsmp);
-		}			
+		}
 		if (!error) {
 			/* Release old allocated name buffer */
 			if (cp->c_desc.cd_flags & CD_HASBUF) {
 				const char *tmp_name = (const char *)cp->c_desc.cd_nameptr;
-		
+
 				cp->c_desc.cd_nameptr = 0;
 				cp->c_desc.cd_namelen = 0;
 				cp->c_desc.cd_flags &= ~CD_HASBUF;
 				vfs_removename(tmp_name);
-			}			
+			}
 			/* Update cnode's catalog descriptor */
 			replace_desc(cp, &new_desc);
 			vcb->volumeNameEncodingHint = new_desc.cd_encoding;
@@ -4822,7 +4707,7 @@ hfs_rename_volume(struct vnode *vp, const char *name, proc_t p)
 
 		hfs_unlock(cp);
 	}
-	
+
 	return(error);
 }
 
@@ -4844,7 +4729,7 @@ hfs_vfs_setattr(struct mount *mp, struct vfs_attr *fsap, vfs_context_t context)
 
 	if (VFSATTR_IS_ACTIVE(fsap, f_vol_name)) {
 		vnode_t root_vp;
-		
+
 		error = hfs_vfs_root(mp, &root_vp, context);
 		if (error)
 			goto out;
@@ -4861,12 +4746,12 @@ out:
 	return error;
 }
 
-/* If a runtime corruption is detected, set the volume inconsistent 
+/* If a runtime corruption is detected, set the volume inconsistent
  * bit in the volume attributes.  The volume inconsistent bit is a persistent
- * bit which represents that the volume is corrupt and needs repair.  
+ * bit which represents that the volume is corrupt and needs repair.
  * The volume inconsistent bit can be set from the kernel when it detects
  * runtime corruption or from file system repair utilities like fsck_hfs when
- * a repair operation fails.  The bit should be cleared only from file system 
+ * a repair operation fails.  The bit should be cleared only from file system
  * verify/repair utility like fsck_hfs when a verify/repair succeeds.
  */
 void hfs_mark_inconsistent(struct hfsmount *hfsmp,
@@ -4884,21 +4769,21 @@ void hfs_mark_inconsistent(struct hfsmount *hfsmp,
 	if ((hfsmp->hfs_flags & HFS_READ_ONLY)==0) {
 		switch (reason) {
 		case HFS_INCONSISTENCY_DETECTED:
-			printf("hfs_mark_inconsistent: Runtime corruption detected on %s, fsck will be forced on next mount.\n", 
+			printf("hfs_mark_inconsistent: Runtime corruption detected on %s, fsck will be forced on next mount.\n",
 				   hfsmp->vcbVN);
 			break;
 		case HFS_ROLLBACK_FAILED:
-			printf("hfs_mark_inconsistent: Failed to roll back; volume `%s' might be inconsistent; fsck will be forced on next mount.\n", 
+			printf("hfs_mark_inconsistent: Failed to roll back; volume `%s' might be inconsistent; fsck will be forced on next mount.\n",
 				   hfsmp->vcbVN);
 			break;
 		case HFS_OP_INCOMPLETE:
-			printf("hfs_mark_inconsistent: Failed to complete operation; volume `%s' might be inconsistent; fsck will be forced on next mount.\n", 
+			printf("hfs_mark_inconsistent: Failed to complete operation; volume `%s' might be inconsistent; fsck will be forced on next mount.\n",
 				   hfsmp->vcbVN);
 			break;
 		case HFS_FSCK_FORCED:
 			printf("hfs_mark_inconsistent: fsck requested for `%s'; fsck will be forced on next mount.\n",
 				   hfsmp->vcbVN);
-			break;	
+			break;
 		}
 	}
 	hfs_unlock_mount (hfsmp);
@@ -4920,7 +4805,7 @@ static int hfs_journal_replay(vnode_t devvp, vfs_context_t context)
 
 	retval = hfs_mountfs(devvp, NULL, NULL, /* journal_replay_only: */ 1, context);
 	buf_flushdirtyblks(devvp, TRUE, 0, "hfs_journal_replay");
-	
+
 	/* FSYNC the devnode to be sure all data has been flushed */
 	error = VNOP_FSYNC(devvp, MNT_WAIT, context);
 	if (error) {
@@ -4931,8 +4816,7 @@ static int hfs_journal_replay(vnode_t devvp, vfs_context_t context)
 #endif
 }
 
-
-/* 
+/*
  * Cancel the syncer
  */
 static int

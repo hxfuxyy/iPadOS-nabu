@@ -17,10 +17,8 @@ same structures (gcc-CODENAME.c)."""
 import re
 import sys
 
-
 class NotFound(Exception):
     pass
-
 
 def branch(text, name):
     """(halt_reg, enable_reg, bit) of the clk_branch of that name."""
@@ -35,7 +33,6 @@ def branch(text, name):
         raise NotFound(f'{name}: no halt_reg, enable_reg and enable_mask = BIT(n) (not a clock the application processor votes for)')
     return int(halt[1], 0), int(enable[1], 0), int(mask[1])
 
-
 def touch_lines(text, wrapper, engine):
     """The three lines of touch { } for that engine, as text."""
     names = (f'gcc_qupv3_wrap{wrapper}_core_2x_clk', f'gcc_qupv3_wrap{wrapper}_core_clk',
@@ -49,7 +46,6 @@ def touch_lines(text, wrapper, engine):
             if i >= 2 or re.search(r'struct\s+clk_branch\s+' + re.escape(name) + r'\s*=', text):
                 raise
             found.append(None)
-    # Some GCCs expose only the bus clocks. Bit 32 denotes no separate core vote.
     registers = sorted({item[1] for item in found if item is not None})
     if len(registers) != 1:
         raise NotFound('the five clocks are voted for in more than one register (' +
@@ -60,7 +56,6 @@ def touch_lines(text, wrapper, engine):
     return (f'clocks = <{clocks}>;        // {names[2]}, {names[3]}, {names[4]}: halt_reg\n'
             f'vote-register = <{registers[0]:#x}>;      // their enable_reg\n'
             f'votes = <{votes}>;          // core_2x, core, bus, engine votes; 32 means no separate core branch\n')
-
 
 def main(argv):
     if len(argv) != 4 or not argv[2].isdigit() or not argv[3].isdigit():
@@ -73,7 +68,6 @@ def main(argv):
         sys.stdout.write(touch_lines(text, int(argv[2]), int(argv[3])))
     except NotFound as error:
         sys.exit(f'qupclocks.py: {argv[1]}: {error}')
-
 
 if __name__ == '__main__':
     main(sys.argv)

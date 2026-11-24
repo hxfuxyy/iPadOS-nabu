@@ -4,11 +4,13 @@
  * controllers, takes the controller it finds. Pure: no hardware, no locks; board/bt_host.c does the moving,
  * and a test runs these on a host (workbench/bt_hci_test.c).
  *
- * What bluetoothd asks and what its parsers read was found by HakiOS's MediaTek port (hakios-mt6768,
- * redwood_btsk.c / redwood_mtkbt_skel.c) and by the OnePlus Nord 2 port of iOS built on it
- * (frxncyyy/ios-denniz, piece 0721), both under the Apple Public Source License 2.0, from bluetoothd's own
- * code and the phones' logs. Darwin 27's bluetoothd opens the same things (com.apple.uart.sk.bluetooth,
- * "marconi-bt" or "bluetooth", transport-encoding, local-mac-address).
+ * Bluetooth between Darwin's bluetoothd and a non-Apple controller (WCN3990 over UART on Nabu).
+ * Pure: no hardware, no locks; board/bt_host.c does the moving,
+ * and a test runs these on a host (workbench/bt_hci_test.c).
+ *
+ * Adapted under the Apple Public Source License 2.0. Darwin 27's bluetoothd opens
+ * com.apple.uart.sk.bluetooth, "marconi-bt" or "bluetooth", transport-encoding,
+ * and local-mac-address.
  */
 #ifndef BOARD_BT_HCI_H
 #define BOARD_BT_HCI_H

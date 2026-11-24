@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,13 +23,13 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*	@(#)hfs_readwrite.c	1.0
  *
  *	(c) 1998-2001 Apple Inc.  All Rights Reserved
- *	
+ *
  *	hfs_readwrite.c -- vnode operations to deal with reading and writing files.
  *
  */
@@ -100,7 +100,6 @@ static int  hfs_clonefile(struct vnode *, int, int, int);
 static int  hfs_clonesysfile(struct vnode *, int, int, int, kauth_cred_t, struct proc *);
 static int  do_hfs_truncate(struct vnode *vp, off_t length, int flags, int skip, vfs_context_t context);
 
-
 /*
  * Read data from a file.
  */
@@ -169,12 +168,7 @@ hfs_vnop_read(struct vnop_read_args *ap)
 				if (retval == 0) {
 					/* successful read, update the access time */
 					VTOC(vp)->c_touch_acctime = TRUE;
-					
-					//
-					// compressed files are not traditional hot file candidates
-					// but they may be for CF (which ignores the ff_bytesread
-					// field)
-					//
+
 					if (VTOHFS(vp)->hfc_stage == HFC_RECORDING) {
 						VTOF(vp)->ff_bytesread = 0;
 					}
@@ -185,7 +179,7 @@ hfs_vnop_read(struct vnop_read_args *ap)
 			retval = 0;
 		} else if ((VTOC(vp)->c_bsdflags & UF_COMPRESSED)) {
 			int error;
-			
+
 			error = check_for_dataless_file(vp, NAMESPACE_HANDLER_READ_OP);
 			if (error) {
 				return error;
@@ -213,12 +207,12 @@ hfs_vnop_read(struct vnop_read_args *ap)
 		if (retval)
 			goto exit;
 	}
-#endif // HFS_CONFIG_KEY_ROLL
-#endif // CONFIG_PROTECT
+#endif
+#endif
 
-	/* 
-	 * If this read request originated from a syscall (as opposed to 
-	 * an in-kernel page fault or something), then set it up for 
+	/*
+	 * If this read request originated from a syscall (as opposed to
+	 * an in-kernel page fault or something), then set it up for
 	 * throttle checks
 	 */
 	if (ap->a_ioflag & IO_SYSCALL_DISPATCH) {
@@ -235,7 +229,7 @@ read_again:
 	filebytes = (off_t)fp->ff_blocks * (off_t)hfsmp->blockSize;
 
 	/*
-	 * Check the file size. Note that per POSIX spec, we return 0 at 
+	 * Check the file size. Note that per POSIX spec, we return 0 at
 	 * file EOF, so attempting a read at an offset that is too big
 	 * should just return 0 on HFS+. Since the return value was initialized
 	 * to 0 above, we just jump to exit.  HFS Standard has its own behavior.
@@ -283,12 +277,6 @@ read_again:
 		}
 
 		if (!(ap->a_ioflag & IO_EVTONLY) && vnode_isfastdevicecandidate(vp)) {
-			//
-			// We don't add hotfiles for processes doing IO_EVTONLY I/O
-			// on the assumption that they're system processes such as
-			// mdworker which scan everything in the system (and thus
-			// do not represent user-initiated access to files)
-			//
 			(void) hfs_addhotfile(vp);
 		}
 		if (took_cnode_lock)
@@ -322,7 +310,6 @@ static errno_t hfs_zero_eof_page(vnode_t vp, off_t zero_up_to)
 	struct filefork *fp = VTOF(vp);
 
 	if (!(fp->ff_size & PAGE_MASK_64) || zero_up_to <= fp->ff_size) {
-		// Nothing to do
 		return 0;
 	}
 
@@ -378,7 +365,7 @@ hfs_write(struct vnop_write_args *ap)
 		}
 	} else if ((VTOC(vp)->c_bsdflags & UF_COMPRESSED)) {
 		int error;
-		
+
 		error = check_for_dataless_file(vp, NAMESPACE_HANDLER_WRITE_OP);
 		if (error != 0) {
 			return error;
@@ -419,7 +406,7 @@ hfs_write(struct vnop_write_args *ap)
 
 	eflags = kEFDeferMask;	/* defer file block allocations */
 #if HFS_SPARSE_DEV
-	/* 
+	/*
 	 * When the underlying device is sparse and space
 	 * is low (< 8MB), stop doing delayed allocations
 	 * and begin doing synchronous I/O.
@@ -431,7 +418,7 @@ hfs_write(struct vnop_write_args *ap)
 	}
 #endif /* HFS_SPARSE_DEV */
 
-	if ((ioflag & (IO_SINGLE_WRITER | IO_SYSCALL_DISPATCH)) == 
+	if ((ioflag & (IO_SINGLE_WRITER | IO_SYSCALL_DISPATCH)) ==
 			(IO_SINGLE_WRITER | IO_SYSCALL_DISPATCH)) {
 		io_return_on_throttle = IO_RETURN_ON_THROTTLE;
 	}
@@ -446,7 +433,7 @@ again:
 	 */
 	if (ioflag & IO_APPEND || took_truncate_lock) {
 		hfs_lock_truncate(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
-	}	
+	}
 	else {
 		hfs_lock_truncate(cp, HFS_SHARED_LOCK, HFS_LOCK_DEFAULT);
 	}
@@ -501,10 +488,10 @@ again:
 			 * set to 1 will cause us to try to get the lock exclusive.
 			 */
 			goto again;
-		} 
+		}
 		else {
 			/* Store the owner in the c_truncatelockowner field if we successfully upgrade */
-			cp->c_truncatelockowner = current_thread();  
+			cp->c_truncatelockowner = current_thread();
 		}
 	}
 
@@ -550,7 +537,7 @@ again:
 	bytesToAdd = writelimit - filebytes;
 
 #if QUOTA
-	retval = hfs_chkdq(cp, (int64_t)(roundup(bytesToAdd, hfsmp->blockSize)), 
+	retval = hfs_chkdq(cp, (int64_t)(roundup(bytesToAdd, hfsmp->blockSize)),
 			   cred, 0);
 	if (retval)
 		goto exit;
@@ -569,7 +556,7 @@ again:
 		if (overflow_extents(fp))
 			lockflags |= SFL_EXTENTS;
 		lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
-	
+
 		/* Files that are changing size are not hot file candidates. */
 		if (hfsmp->hfc_stage == HFC_RECORDING) {
 			fp->ff_bytesread = 0;
@@ -674,7 +661,7 @@ sizeok:
 							   0, lflag | IO_NOZERODIRTY | io_return_on_throttle);
 		if (retval) {
 			fp->ff_new_size = 0;	/* no longer extending; use ff_size */
-			
+
 			if (retval == EAGAIN) {
 				/*
 				 * EAGAIN indicates that we still have I/O to do, but
@@ -695,7 +682,7 @@ sizeok:
 					/*
 					 * we called ubc_setsize before the call to
 					 * cluster_write... since we only partially
-					 * completed the I/O, we need to 
+					 * completed the I/O, we need to
 					 * re-adjust our idea of the filesize based
 					 * on our interim EOF
 					 */
@@ -710,16 +697,16 @@ sizeok:
 			}
 			goto ioerr_exit;
 		}
-		
+
 		if (filesize > origFileSize) {
 			fp->ff_size = filesize;
-			
+
 			/* Files that are changing size are not hot file candidates. */
 			if (hfsmp->hfc_stage == HFC_RECORDING) {
 				fp->ff_bytesread = 0;
 			}
 		}
-		fp->ff_new_size = 0;	/* ff_size now has the correct size */		
+		fp->ff_new_size = 0;	/* ff_size now has the correct size */
 	}
 	if (partialwrite) {
 		uio_setresid(uio, (uio_resid(uio) + bytesToAdd));
@@ -818,7 +805,7 @@ struct access_t {
 	int       *file_ids;        /* IN: array of file ids */
 	gid_t     *groups;          /* IN: array of groups */
 	short     *access;          /* OUT: access info for each file (0 for 'has access') */
-} __attribute__((unavailable)); // this structure is for reference purposes only
+} __attribute__((unavailable));
 
 struct user32_access_t {
 	uid_t     uid;              /* IN: effective user id */
@@ -840,10 +827,6 @@ struct user64_access_t {
 	user64_addr_t	access;			/* OUT: access info for each file (0 for 'has access') */
 };
 
-
-// these are the "extended" versions of the above structures
-// note that it is crucial that they be different sized than
-// the regular version
 struct ext_access_t {
 	uint32_t   flags;           /* IN: access requested (i.e. R_OK) */
 	uint32_t   num_files;       /* IN: number of files to process */
@@ -853,7 +836,7 @@ struct ext_access_t {
 	short     *access;          /* OUT: access info for each file (0 for 'has access') */
 	uint32_t   num_parents;   /* future use */
 	cnid_t      *parents;   /* future use */
-} __attribute__((unavailable)); // this structure is for reference purposes only
+} __attribute__((unavailable));
 
 struct user32_ext_access_t {
 	uint32_t   flags;           /* IN: access requested (i.e. R_OK) */
@@ -877,9 +860,8 @@ struct user64_ext_access_t {
 	user64_addr_t   parents;/* future use */
 };
 
-
 /*
- * Perform a binary search for the given parent_id. Return value is 
+ * Perform a binary search for the given parent_id. Return value is
  * the index if there is a match.  If no_match_indexp is non-NULL it
  * will be assigned with the index to insert the item (even if it was
  * not found).
@@ -888,21 +870,21 @@ static int cache_binSearch(cnid_t *array, unsigned int hi, cnid_t parent_id, int
 {
     int index=-1;
     unsigned int lo=0;
-	
+
     do {
 	unsigned int mid = ((hi - lo)/2) + lo;
 	unsigned int this_id = array[mid];
-		
+
 	if (parent_id == this_id) {
 	    hi = mid;
 	    break;
 	}
-		
+
 	if (parent_id < this_id) {
 	    hi = mid;
 	    continue;
 	}
-		
+
 	if (parent_id > this_id) {
 	    lo = mid + 1;
 	    continue;
@@ -913,33 +895,32 @@ static int cache_binSearch(cnid_t *array, unsigned int hi, cnid_t parent_id, int
     if (parent_id == array[hi]) {
 	index = hi;
     }
-	
+
     if (no_match_indexp) {
 	*no_match_indexp = hi;
     }
 
     return index;
 }
- 
- 
+
 static int
 lookup_bucket(struct access_cache *cache, int *indexp, cnid_t parent_id)
 {
     unsigned int hi;
     int matches = 0;
     int index, no_match_index;
-	
+
     if (cache->numcached == 0) {
 	*indexp = 0;
-	return 0; // table is empty, so insert at index=0 and report no match
+	return 0;
     }
-	
+
     if (cache->numcached > NUM_CACHE_ENTRIES) {
 	cache->numcached = NUM_CACHE_ENTRIES;
     }
-	
+
     hi = cache->numcached - 1;
-	
+
     index = cache_binSearch(cache->acache, hi, parent_id, &no_match_index);
 
     /* if no existing entry found, find index for new one */
@@ -949,7 +930,7 @@ lookup_bucket(struct access_cache *cache, int *indexp, cnid_t parent_id)
     } else {
 	matches = 1;
     }
-	
+
     *indexp = index;
     return matches;
 }
@@ -968,7 +949,6 @@ add_node(struct access_cache *cache, int index, cnid_t nodeID, int access)
     if (index == -1) {
 	if (lookup_bucket(cache, &lookup_index, nodeID)) {
 	    if (cache->haveaccess[lookup_index] != access && cache->haveaccess[lookup_index] == ESRCH) {
-		// only update an entry if the previous access was ESRCH (i.e. a scope checking error)
 		cache->haveaccess[lookup_index] = access;
 	    }
 
@@ -1004,7 +984,6 @@ add_node(struct access_cache *cache, int index, cnid_t nodeID, int access)
     cache->numcached++;
 }
 
-
 struct cinfo {
     uid_t   uid;
     gid_t   gid;
@@ -1023,16 +1002,16 @@ snoop_callback(const cnode_t *cp, void *arg)
     cip->mode = cp->c_mode;
     cip->parentcnid = cp->c_parentcnid;
     cip->recflags = cp->c_attr.ca_recflags;
-	
+
     return (0);
 }
 
 /*
  * Lookup the cnid's attr info (uid, gid, and mode) as well as its parent id. If the item
  * isn't incore, then go to the catalog.
- */ 
+ */
 static int
-do_attr_lookup(struct hfsmount *hfsmp, struct access_cache *cache, cnid_t cnid, 
+do_attr_lookup(struct hfsmount *hfsmp, struct access_cache *cache, cnid_t cnid,
     struct cnode *skip_cp, CatalogKey *keyp, struct cat_attr *cnattrp)
 {
     int error = 0;
@@ -1051,7 +1030,6 @@ do_attr_lookup(struct hfsmount *hfsmp, struct access_cache *cache, cnid_t cnid,
 		error = hfs_chash_snoop(hfsmp, cnid, 0, snoop_callback, &c_info);
 
 		if (error == EACCES) {
-			// File is deleted
 			return ENOENT;
 		} else if (!error) {
 			cnattrp->ca_uid = c_info.uid;
@@ -1069,23 +1047,22 @@ do_attr_lookup(struct hfsmount *hfsmp, struct access_cache *cache, cnid_t cnid,
 
 			/* lookup this cnid in the catalog */
 			error = cat_getkeyplusattr(hfsmp, cnid, keyp, cnattrp);
-			
+
 			hfs_systemfile_unlock(hfsmp, lockflags);
-			
+
 			cache->lookups++;
 		}
     }
-	
+
     return (error);
 }
-
 
 /*
  * Compute whether we have access to the given directory (nodeID) and all its parents. Cache
  * up to CACHE_LEVELS as we progress towards the root.
  */
-static int 
-do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HFSCatalogNodeID nodeID, 
+static int
+do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HFSCatalogNodeID nodeID,
     struct cnode *skip_cp, struct proc *theProcPtr, kauth_cred_t myp_ucred,
     struct vfs_context *my_context,
     char *bitmap,
@@ -1107,7 +1084,7 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
     thisNodeID = nodeID;
     while (thisNodeID >=  kRootDirID) {
 	myResult = 0;   /* default to "no access" */
-	       
+
 	/* check the cache before resorting to hitting the catalog */
 
 	/* ASSUMPTION: access info of cached entries is "final"... i.e. no need
@@ -1121,13 +1098,12 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
 		    myErr = 0;
 		}
 	    } else {
-		scope_index = 0;   // so we'll just use the cache result 
+		scope_index = 0;
 		scope_idx_start = ids_to_cache;
 	    }
 	    myResult = (myErr == 0) ? 1 : 0;
 	    goto ExitThisRoutine;
 	}
-
 
 	if (parents) {
 	    int tmp;
@@ -1137,18 +1113,16 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
 	    if (tmp != -1 && scope_idx_start == -1 && ids_to_cache < CACHE_LEVELS) {
 		scope_idx_start = ids_to_cache;
 	    }
-	}	   
+	}
 
 	/* remember which parents we want to cache */
 	if (ids_to_cache < CACHE_LEVELS) {
 	    parent_ids[ids_to_cache] = thisNodeID;
 	    ids_to_cache++;
 	}
-	// Inefficient (using modulo) and we might want to use a hash function, not rely on the node id to be "nice"...
 	if (bitmap && map_size) {
-	    bitmap[(thisNodeID/8)%(map_size)]|=(1<<(thisNodeID&7));	       
+	    bitmap[(thisNodeID/8)%(map_size)]|=(1<<(thisNodeID&7));
 	}
-	       
 
 	/* do the lookup (checks the cnode hash, then the catalog) */
 	myErr = do_attr_lookup(hfsmp, cache, thisNodeID, skip_cp, &catkey, &cnattr);
@@ -1163,7 +1137,6 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
 		continue;
 	}
 
-	// if the thing has acl's, do the full permission check
 	if ((cnattr.ca_recflags & kHFSHasSecurityMask) != 0) {
 	    struct vnode *vp;
 
@@ -1191,7 +1164,7 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
 	    }
 	} else {
 	    unsigned int flags;
-		int mode = cnattr.ca_mode & S_IFMT;   
+		int mode = cnattr.ca_mode & S_IFMT;
 		myPerms = DerivePermissionSummary(cnattr.ca_uid, cnattr.ca_gid, cnattr.ca_mode, hfsmp->hfs_mp,myp_ucred, theProcPtr);
 
 		if (mode == S_IFDIR) {
@@ -1217,7 +1190,7 @@ do_access_check(struct hfsmount *hfsmp, int *err, struct access_cache *cache, HF
     if (parents && myErr == 0 && scope_index == -1) {
 	myErr = ESRCH;
     }
-				
+
     if (myErr) {
 	myResult = 0;
     }
@@ -1248,14 +1221,14 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
      * will cause a "locking against myself" panic.
      */
     Boolean check_leaf = true;
-		
+
     struct user64_ext_access_t *user_access_structp;
     struct user64_ext_access_t tmp_user_access;
     struct access_cache cache;
-		
+
     int error = 0, prev_parent_check_ok=1;
     unsigned int i;
-		
+
     short flags;
     unsigned int num_files = 0;
     int map_size = 0;
@@ -1265,7 +1238,7 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
     char *bitmap=NULL;
     cnid_t *parents=NULL;
     int leaf_index;
-	
+
     cnid_t cnid;
     cnid_t prevParent_cnid = 0;
     unsigned int myPerms;
@@ -1284,7 +1257,7 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
     cache.lookups = 0;
     cache.acache = NULL;
     cache.haveaccess = NULL;
-		
+
     /* struct copyin done during dispatch... need to copy file_id array separately */
     if (ap->a_data == NULL) {
 	error = EINVAL;
@@ -1302,7 +1275,6 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
     } else if (arg_size == sizeof(struct user32_access_t)) {
 	struct user32_access_t *accessp = (struct user32_access_t *)ap->a_data;
 
-	// convert an old style bulk-access struct to the new style
 	tmp_user_access.flags     = accessp->flags;
 	tmp_user_access.num_files = accessp->num_files;
 	tmp_user_access.map_size  = 0;
@@ -1315,7 +1287,6 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
     } else if (arg_size == sizeof(struct user32_ext_access_t)) {
 	struct user32_ext_access_t *accessp = (struct user32_ext_access_t *)ap->a_data;
 
-	// up-cast from a 32-bit version of the struct
 	tmp_user_access.flags     = accessp->flags;
 	tmp_user_access.num_files = accessp->num_files;
 	tmp_user_access.map_size  = accessp->map_size;
@@ -1331,7 +1302,7 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 	error = EINVAL;
 	goto err_exit_bulk_access;
     }
-		
+
     map_size = user_access_structp->map_size;
 
     num_files = user_access_structp->num_files;
@@ -1350,7 +1321,7 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 	error = EINVAL;
 	goto err_exit_bulk_access;
     }
-		
+
     file_ids = hfs_new_data(int, num_files);
     access = hfs_new_data(short, num_files);
     if (map_size) {
@@ -1368,35 +1339,35 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 		num_files * sizeof(int)))) {
 	goto err_exit_bulk_access;
     }
-	
+
     if (num_parents) {
 	if ((error = copyin(user_access_structp->parents, (caddr_t)parents,
 		    num_parents * sizeof(cnid_t)))) {
 	    goto err_exit_bulk_access;
 	}
     }
-	
+
     flags = user_access_structp->flags;
     if ((flags & (F_OK | R_OK | W_OK | X_OK)) == 0) {
 	flags = R_OK;
     }
-		
+
     /* check if we've been passed leaf node ids or parent ids */
     if (flags & PARENT_IDS_FLAG) {
 	check_leaf = false;
     }
-		
+
     /* Check access to each file_id passed in */
     for (i = 0; i < num_files; i++) {
 	leaf_index=-1;
 	cnid = (cnid_t) file_ids[i];
-			
+
 	/* root always has access */
 	if ((!parents) && (!suser(cred, NULL))) {
 	    access[i] = 0;
 	    continue;
 	}
-			
+
 	if (check_leaf) {
 	    /* do the lookup (checks the cnode hash, then the catalog) */
 	    error = do_attr_lookup(hfsmp, &cache, cnid, skip_cp, &catkey, &cnattr);
@@ -1404,9 +1375,8 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 		access[i] = (short) error;
 		continue;
 	    }
-	    
+
 	    if (parents) {
-		// Check if the leaf matches one of the parent scopes
 		leaf_index = cache_binSearch(parents, num_parents-1, cnid, NULL);
  		if (leaf_index >= 0 && parents[leaf_index] == cnid)
  		    prev_parent_check_ok = 0;
@@ -1414,7 +1384,6 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
  		    prev_parent_check_ok = 1;
 	    }
 
-	    // if the thing has acl's, do the full permission check
 	    if ((cnattr.ca_recflags & kHFSHasSecurityMask) != 0) {
 		struct vnode *cvp;
 		int myErr = 0;
@@ -1424,15 +1393,15 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 		    access[i] = myErr;
 		    continue;
 		}
-		
+
 		hfs_unlock(VTOC(cvp));
-		
+
 		if (vnode_vtype(cvp) == VDIR) {
 		    myErr = vnode_authorize(cvp, NULL, (KAUTH_VNODE_SEARCH | KAUTH_VNODE_LIST_DIRECTORY), context);
 		} else {
 		    myErr = vnode_authorize(cvp, NULL, KAUTH_VNODE_READ_DATA, context);
 		}
-		
+
 		vnode_put(cvp);
 		if (myErr) {
 		    access[i] = myErr;
@@ -1442,65 +1411,62 @@ do_bulk_access_check(struct hfsmount *hfsmp, struct vnode *vp,
 		/* before calling CheckAccess(), check the target file for read access */
 		myPerms = DerivePermissionSummary(cnattr.ca_uid, cnattr.ca_gid,
 		    cnattr.ca_mode, hfsmp->hfs_mp, cred, p);
-		
-		/* fail fast if no access */ 
+
+		/* fail fast if no access */
 		if ((myPerms & flags) == 0) {
 		    access[i] = EACCES;
 		    continue;
-		}		  					
+		}
 	    }
 	} else {
 	    /* we were passed an array of parent ids */
 	    catkey.hfsPlus.parentID = cnid;
 	}
-			
+
 	/* if the last guy had the same parent and had access, we're done */
  	if (i > 0 && catkey.hfsPlus.parentID == prevParent_cnid && access[i-1] == 0 && prev_parent_check_ok) {
 	    cache.cachehits++;
 	    access[i] = 0;
 	    continue;
 	}
-	
-	myaccess = do_access_check(hfsmp, &error, &cache, catkey.hfsPlus.parentID, 
+
+	myaccess = do_access_check(hfsmp, &error, &cache, catkey.hfsPlus.parentID,
 	    skip_cp, p, cred, context,bitmap, map_size, parents, num_parents);
-			
+
 	if (myaccess || (error == ESRCH && leaf_index != -1)) {
-	    access[i] = 0; // have access.. no errors to report
+	    access[i] = 0;
 	} else {
 	    access[i] = (error != 0 ? (short) error : EACCES);
 	}
-			
+
 	prevParent_cnid = catkey.hfsPlus.parentID;
     }
-		
+
     /* copyout the access array */
-    if ((error = copyout((caddr_t)access, user_access_structp->access, 
+    if ((error = copyout((caddr_t)access, user_access_structp->access,
 		num_files * sizeof (short)))) {
 	goto err_exit_bulk_access;
     }
     if (map_size && bitmap) {
-	if ((error = copyout((caddr_t)bitmap, user_access_structp->bitmap, 
+	if ((error = copyout((caddr_t)bitmap, user_access_structp->bitmap,
 		    map_size * sizeof (char)))) {
 	    goto err_exit_bulk_access;
 	}
     }
-	
-		
+
   err_exit_bulk_access:
-		
+
 	hfs_delete_data(file_ids, int, num_files);
 	hfs_delete_data(parents, cnid_t, num_parents);
 	hfs_delete_data(bitmap, char, map_size);
 	hfs_delete_data(access, short, num_files);
 	hfs_delete_data(cache.acache, unsigned int, NUM_CACHE_ENTRIES);
 	hfs_delete_data(cache.haveaccess, unsigned char, NUM_CACHE_ENTRIES);
-		
+
     return (error);
 }
 
-
 /* end "bulk-access" support */
-
 
 static int
 hfs_cas_bsdflags(struct hfsmount *hfsmp, struct vnode *vp,
@@ -1522,15 +1488,10 @@ hfs_cas_bsdflags(struct hfsmount *hfsmp, struct vnode *vp,
 		return (EPERM);
 	}
 
-	//
-	// Since we will perform operations that are difficult or wasteful
-	// to unwind, perform an up-front check of the flags.
-	//
 	if ((error = hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT))) {
 		return (error);
 	}
 
-	// Make sure that flags are as expected.
 	cas->actual_flags = cp->c_bsdflags;
 	hfs_unlock(cp);
 
@@ -1538,18 +1499,9 @@ hfs_cas_bsdflags(struct hfsmount *hfsmp, struct vnode *vp,
 		return (0);
 	}
 
-	//
-	// Check if we'll need a new document id.
-	//
 	if ((cas->new_flags & UF_TRACKED) && !(cp->c_bsdflags & UF_TRACKED)) {
-		// Following hfs_vnop_getattr(), we can obtain this safely
-		// without holding any cnode lock.
 		document_id = hfs_get_document_id(cp);
 
-		//
-		// If the document_id is not set, get a new one.  It will be set
-		// on the file down below once we hold the cnode lock.
-		//
 		if (document_id == 0) {
 			if (hfs_generate_document_id(hfsmp, &document_id) != 0) {
 				document_id = 0;
@@ -1557,11 +1509,6 @@ hfs_cas_bsdflags(struct hfsmount *hfsmp, struct vnode *vp,
 		}
 	}
 
-	//
-	// Check if we need to set UF_COMPRESSED.
-	// If so, ask decmpfs if we're allowed to (and if so, if we need to truncate
-	// the data fork to 0 - taking the lock here).
-	//
 	if (!(cas->expected_flags & UF_COMPRESSED) && (cas->new_flags & UF_COMPRESSED)) {
 		struct vnode_attr vap;
 		VATTR_INIT(&vap);
@@ -1572,53 +1519,37 @@ hfs_cas_bsdflags(struct hfsmount *hfsmp, struct vnode *vp,
 			return (error);
 		}
 
-		//
-		// Similar to hfs_vnop_setattr(), we call decmpfs_update_attributes()
-		// as it is the ultimate arbiter of whether or not UF_COMPRESSED can be set.
-		// (If the decmpfs xattr is not present or invalid, for example,
-		// UF_COMPRESSED should *not* be set.)
-		// It will also tell us if we need to truncate the data fork to 0.
-		//
 		if (!(vap.va_flags & UF_COMPRESSED)) {
-			// The request to update UF_COMPRESSED is denied.
-			// (Note that decmpfs_update_attributes() won't touch va_active
-			// in this case.) Error out.
 			return (EPERM);
 		}
 
 		if (VATTR_IS_ACTIVE(&vap, va_data_size) && (vap.va_data_size == 0)
 			&& (VTOF(vp)->ff_size)) {
-			// We must also truncate this file's data fork to 0.
 			hfs_lock_truncate(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 			unlock_truncate = true;
 		}
 	}
-	// From this point on, locks must be dropped before returning.
 
 	if ((error = hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT))) {
 		goto out_unlock;
 	}
 	unlock_cp = true;
 
-	// Make sure that flags are as expected.
 	cas->actual_flags = cp->c_bsdflags;
 	if (cas->actual_flags != cas->expected_flags) {
 		goto out_unlock;
 	}
 
-	// Attempt to truncate our data fork to 0 length if necessary,
-	// and drop the truncate lock.
 	if (unlock_truncate) {
 		error = hfs_truncate(vp, 0, IO_NDELAY, 0, ap->a_context);
 		hfs_unlock_truncate(cp, HFS_LOCK_DEFAULT);
-		unlock_truncate = false; // so we don't unlock it below
+		unlock_truncate = false;
 
 		if (error) {
 			goto out_unlock;
 		}
 	}
 
-	// Set the BSD flags (setting decmpfs_reset_state upon success).
 	error = hfs_set_bsd_flags(hfsmp, cp, cas->new_flags,
 							  document_id, ap->a_context,
 							  &decmpfs_reset_state);
@@ -1731,7 +1662,7 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 	int compressed = 0;
 	off_t uncompressed_size = -1;
 	int decmpfs_error = 0;
-	
+
 	if (ap->a_command == F_RDADVISE) {
 		/* we need to inspect the decmpfs state of the file as early as possible */
 		compressed = hfs_file_is_compressed(VTOC(vp), 0);
@@ -1754,7 +1685,6 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 
 #if CONFIG_PROTECT
 #if HFS_CONFIG_KEY_ROLL
-	// The HFSIOC_KEY_ROLL fsctl does its own access checks
 	if (ap->a_command != HFSIOC_KEY_ROLL)
 #endif
 	{
@@ -1776,9 +1706,9 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 		char *bufptr;
 #ifdef VN_GETPATH_NEW
 		size_t outlen;
-#else  // VN_GETPATH_NEW
+#else
 		int outlen;
-#endif // VN_GETPATH_NEW
+#endif
 
 		/* Caller must be owner of file system. */
 		vfsp = vfs_statfs(HFSTOVFS(hfsmp));
@@ -1793,7 +1723,7 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 		bufptr = (char *)ap->a_data;
 		cnid = strtoul(bufptr, NULL, 10);
 		if (ap->a_fflag & HFS_GETPATH_VOLUME_RELATIVE) {
-			flags |= BUILDPATH_VOLUME_RELATIVE; 
+			flags |= BUILDPATH_VOLUME_RELATIVE;
 		}
 
 		/* We need to call hfs_vfs_vget to leverage the code that will
@@ -1811,7 +1741,7 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 
 		return (error);
 	}
-	
+
 	case HFSIOC_SET_MAX_DEFRAG_SIZE:
 	{
 		int error = 0;		/* Assume success */
@@ -1824,9 +1754,9 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 		if (!kauth_cred_issuser(cred)) {
 			return (EACCES); /* must be root */
 		}
-		
+
 		maxsize = *(u_int32_t *)ap->a_data;
-		
+
 		hfs_lock_mount(hfsmp);
 		if (maxsize > HFS_MAX_DEFRAG_SIZE) {
 			error = EINVAL;
@@ -1851,13 +1781,13 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 		if (!kauth_cred_issuser(cred)) {
 			return (EACCES); /* must be root */
 		}
-		
+
 		do_enable = *(u_int32_t *)ap->a_data;
-		
+
 		hfs_lock_mount(hfsmp);
-		if (do_enable != 0) {	
+		if (do_enable != 0) {
 			hfsmp->hfs_defrag_nowait = 1;
-		}	
+		}
 		else {
 			error = EINVAL;
 		}
@@ -1866,7 +1796,6 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 
 		return (error);
 	}
-
 
 	case HFSIOC_TRANSFER_DOCUMENT_ID:
 	{
@@ -1883,7 +1812,6 @@ hfs_vnop_ioctl( struct vnop_ioctl_args /* {
 		cp = VTOC(vp);
 
 		if ((error = fp_getfvp(p, to_fd, &to_fp, &to_vp)) != 0) {
-			//printf("could not get the vnode for fd %d (err %d)\n", to_fd, error);
 			return error;
 		}
 		if ( (error = vnode_getwithref(to_vp)) ) {
@@ -1903,9 +1831,6 @@ do_authorize_flags:
 		from_bsd_flags = cp->c_bsdflags;
 		to_bsd_flags = to_cp->c_bsdflags;
 
-		// authorize setting bsdflags without holding the inodes locks
-		// we're holding an iocount on the vnodes, this prevents recycling/reclaim
-		// from happening concurrently
 		error = authorize_bsd_flags(vp, ap->a_context, (from_bsd_flags & ~UF_TRACKED));
 		if (error) {
 			goto transfer_cleanup;
@@ -1918,12 +1843,10 @@ do_authorize_flags:
 
 		error = hfs_lockpair(cp, to_cp, HFS_EXCLUSIVE_LOCK);
 		if (error != 0) {
-			//printf("could not lock the pair of cnodes (error %d)\n", error);
 			goto transfer_cleanup;
 		}
 		need_unlock = 1;
 
-		// make sure that the UF_TRACKED bits are still the same now that we hold the locks
 		if (((cp->c_bsdflags & UF_TRACKED) != (from_bsd_flags & UF_TRACKED))
 			|| ((to_cp->c_bsdflags & UF_TRACKED) != (to_bsd_flags & UF_TRACKED))) {
 			if (authorize_retries--) {
@@ -1938,31 +1861,18 @@ do_authorize_flags:
 		if (!(cp->c_bsdflags & UF_TRACKED)) {
 			error = EINVAL;
 		} else if (to_cp->c_bsdflags & UF_TRACKED) {
-			//
-			// if the destination is already tracked, return an error
-			// as otherwise it's a silent deletion of the target's
-			// document-id
-			//
 			error = EEXIST;
 		} else if (S_ISDIR(cp->c_attr.ca_mode) || S_ISREG(cp->c_attr.ca_mode) || S_ISLNK(cp->c_attr.ca_mode)) {
-			//
-			// we can use the FndrExtendedFileInfo because the doc-id is the first
-			// thing in both it and the ExtendedDirInfo struct which is fixed in
-			// format and can not change layout
-			//
 			struct FndrExtendedFileInfo *f_extinfo = (struct FndrExtendedFileInfo *)((u_int8_t*)cp->c_finderinfo + 16);
 			struct FndrExtendedFileInfo *to_extinfo = (struct FndrExtendedFileInfo *)((u_int8_t*)to_cp->c_finderinfo + 16);
 
 			if (f_extinfo->document_id == 0) {
 				uint32_t new_id;
 
-				hfs_unlockpair(cp, to_cp);  // have to unlock to be able to get a new-id
+				hfs_unlockpair(cp, to_cp);
 				need_unlock = 0;
 
 				if ((error = hfs_generate_document_id(hfsmp, &new_id)) == 0) {
-					//
-					// re-lock the pair now that we have the document-id
-					//
 					hfs_lockpair(cp, to_cp, HFS_EXCLUSIVE_LOCK);
 					f_extinfo->document_id = new_id;
 				} else {
@@ -1972,13 +1882,10 @@ do_authorize_flags:
 
 			to_extinfo->document_id = f_extinfo->document_id;
 			f_extinfo->document_id = 0;
-			//printf("TRANSFERRING: doc-id %d from ino %d to ino %d\n", to_extinfo->document_id, cp->c_fileid, to_cp->c_fileid);
 
-			// make sure the destination is also UF_TRACKED
 			to_cp->c_bsdflags |= UF_TRACKED;
 			cp->c_bsdflags &= ~UF_TRACKED;
 
-			// mark the cnodes dirty
 			cp->c_flag |= C_MODIFIED;
 			to_cp->c_flag |= C_MODIFIED;
 
@@ -1996,12 +1903,12 @@ do_authorize_flags:
 
 			add_fsevent(FSE_DOCID_CHANGED, context,
 				    FSE_ARG_DEV,   hfsmp->hfs_raw_dev,
-				    FSE_ARG_INO,   (ino64_t)cp->c_fileid,       // src inode #
-				    FSE_ARG_INO,   (ino64_t)to_cp->c_fileid,    // dst inode #
+				    FSE_ARG_INO,   (ino64_t)cp->c_fileid,
+				    FSE_ARG_INO,   (ino64_t)to_cp->c_fileid,
 				    FSE_ARG_INT32, to_extinfo->document_id,
 				    FSE_ARG_DONE);
 
-			hfs_unlockpair(cp, to_cp);    // unlock this so we can send the fsevents
+			hfs_unlockpair(cp, to_cp);
 			need_unlock = 0;
 
 			if (need_fsevent(FSE_STAT_CHANGED, vp)) {
@@ -2022,8 +1929,6 @@ do_authorize_flags:
 
 		return error;
 	}
-
-
 
 	case HFSIOC_PREV_LINK:
 	case HFSIOC_NEXT_LINK:
@@ -2089,7 +1994,7 @@ do_authorize_flags:
 		if (!vnode_isvroot(vp)) {
 			return (EINVAL);
 		}
-		
+
 		/* filesystem must not be mounted read only */
 		if (hfsmp->hfs_flags & HFS_READ_ONLY) {
 			return (EROFS);
@@ -2135,15 +2040,15 @@ do_authorize_flags:
 		*(u_int32_t *)ap->a_data = hfsmp->nextAllocation;
 		if (location == HFS_NO_UPDATE_NEXT_ALLOCATION) {
 			/* On magic value for location, set nextAllocation to next block
-			 * after metadata zone and set flag in mount structure to indicate 
+			 * after metadata zone and set flag in mount structure to indicate
 			 * that nextAllocation should not be updated again.
 			 */
 			if (hfsmp->hfs_metazone_end != 0) {
 				HFS_UPDATE_NEXT_ALLOCATION(hfsmp, hfsmp->hfs_metazone_end + 1);
 			}
-			hfsmp->hfs_flags |= HFS_SKIP_UPDATE_NEXT_ALLOCATION; 
+			hfsmp->hfs_flags |= HFS_SKIP_UPDATE_NEXT_ALLOCATION;
 		} else {
-			hfsmp->hfs_flags &= ~HFS_SKIP_UPDATE_NEXT_ALLOCATION; 
+			hfsmp->hfs_flags &= ~HFS_SKIP_UPDATE_NEXT_ALLOCATION;
 			HFS_UPDATE_NEXT_ALLOCATION(hfsmp, location);
 		}
 		MarkVCBDirty(hfsmp);
@@ -2157,7 +2062,7 @@ fail_change_next_allocation:
 		struct vnode * di_vp;
 		struct hfs_backingstoreinfo *bsdata;
 		int error = 0;
-		
+
 		if (hfsmp->hfs_flags & HFS_READ_ONLY) {
 			return (EROFS);
 		}
@@ -2187,7 +2092,6 @@ fail_change_next_allocation:
 			return (EINVAL);
 		}
 
-		// Dropped in unmount
 		error = vnode_ref(di_vp);
 		if (error) {
 			(void)vnode_put(di_vp);
@@ -2197,7 +2101,6 @@ fail_change_next_allocation:
 
 		hfs_lock_mount(hfsmp);
 		if ((hfsmp->hfs_flags & HFS_HAS_SPARSE_DEVICE) || hfsmp->hfs_backingvp) {
-			// We lost the race here, just return an error.
 			(void)vnode_put(di_vp);
 			file_drop(bsdata->backingfd);
 			(void)vnode_rele(di_vp);
@@ -2225,16 +2128,16 @@ fail_change_next_allocation:
 			terr = vn_pathconf(di_vp, _PC_FILESIZEBITS, &hostbits, context);
 			if (terr == 0 && hostbits != 0 && hostbits < 64) {
 				u_int64_t hostfilesizemax = ((u_int64_t)1) << hostbits;
-				
+
 				hfsmp->hfs_backingfs_maxblocks = hostfilesizemax / hfsmp->blockSize;
 			}
 		}
-				
-		/* The free extent cache is managed differently for sparse devices.  
-		 * There is a window between which the volume is mounted and the 
-		 * device is marked as sparse, so the free extent cache for this 
-		 * volume is currently initialized as normal volume (sorted by block 
-		 * count).  Reset the cache so that it will be rebuilt again 
+
+		/* The free extent cache is managed differently for sparse devices.
+		 * There is a window between which the volume is mounted and the
+		 * device is marked as sparse, so the free extent cache for this
+		 * volume is currently initialized as normal volume (sorted by block
+		 * count).  Reset the cache so that it will be rebuilt again
 		 * for sparse device (sorted by start block).
 		 */
 		ResetVCBFreeExtCache(hfsmp);
@@ -2260,11 +2163,8 @@ fail_change_next_allocation:
 		    hfsmp->hfs_backingvp) {
 
 			hfs_lock_mount(hfsmp);
-			//re-check flags now that we have the lock
-			//did we just race someone else to get in here?
 			if (((hfsmp->hfs_flags & HFS_HAS_SPARSE_DEVICE) == 0) ||
 			   (hfsmp->hfs_backingvp == NULL)) {
-				//we lost the race, just return.
 				hfs_unlock_mount(hfsmp);
 				return 0;
 			}
@@ -2296,7 +2196,7 @@ fail_change_next_allocation:
 			kauth_cred_getuid(cred) != vfsp->f_owner) {
 			return (EACCES); /* must be owner of file system */
 		}
-		
+
 		fileid = *(u_int32_t *)ap->a_data;
 
 		/* Must have catalog lock excl. to advance the CNID pointer */
@@ -2317,17 +2217,17 @@ fail_change_next_allocation:
 		if (wraparound) {
 			hfsmp->vcbAtrb |= kHFSCatalogNodeIDsReusedMask;
 		}
-		
+
 		MarkVCBDirty(hfsmp);
 		hfs_unlock_mount(hfsmp);
 		hfs_systemfile_unlock (hfsmp, lockflags);
 
 		return (error);
 	}
-	
+
 	case F_FREEZE_FS: {
 		struct mount *mp;
- 
+
 		mp = vnode_mount(vp);
 		hfsmp = VFSTOHFS(mp);
 
@@ -2335,7 +2235,7 @@ fail_change_next_allocation:
 			return (ENOTSUP);
 
 		vfsp = vfs_statfs(mp);
-	
+
 		if (kauth_cred_getuid(cred) != vfsp->f_owner &&
 			!kauth_cred_issuser(cred))
 			return (EACCES);
@@ -2361,9 +2261,9 @@ fail_change_next_allocation:
 	    } else {
 		size = sizeof(struct user32_ext_access_t);
 	    }
-	    
+
 	    return do_bulk_access_check(hfsmp, vp, ap, size, context);
-	} 
+	}
 
 	case HFSIOC_SET_XATTREXTENTS_STATE: {
 		int state;
@@ -2373,15 +2273,15 @@ fail_change_next_allocation:
 		}
 
 		state = *(int *)ap->a_data;
-		
+
 		if (hfsmp->hfs_flags & HFS_READ_ONLY) {
 			return (EROFS);
 		}
 
-		/* Super-user can enable or disable extent-based extended 
-		 * attribute support on a volume 
+		/* Super-user can enable or disable extent-based extended
+		 * attribute support on a volume
 		 * Note: Starting Mac OS X 10.7, extent-based extended attributes
-		 * are enabled by default, so any change will be transient only 
+		 * are enabled by default, so any change will be transient only
 		 * till the volume is remounted.
 		 */
 		if (!kauth_cred_issuser(kauth_cred_get())) {
@@ -2390,24 +2290,24 @@ fail_change_next_allocation:
 		if (state == 0 || state == 1)
 			return hfs_set_volxattr(hfsmp, HFSIOC_SET_XATTREXTENTS_STATE, state);
 		else
-			return (EINVAL);	
+			return (EINVAL);
 	}
 
 	case F_SETSTATICCONTENT: {
 		int error;
 		int enable_static = 0;
 		struct cnode *cp = NULL;
-		/* 
+		/*
 		 * lock the cnode, decorate the cnode flag, and bail out.
 		 * VFS should have already authenticated the caller for us.
 		 */
 
 		if (ap->a_data) {
-			/* 
+			/*
 			 * Note that even though ap->a_data is of type caddr_t,
 			 * the fcntl layer at the syscall handler will pass in NULL
 			 * or 1 depending on what the argument supplied to the fcntl
-			 * was.  So it is in fact correct to check the ap->a_data 
+			 * was.  So it is in fact correct to check the ap->a_data
 			 * argument for zero or non-zero value when deciding whether or not
 			 * to enable the static bit in the cnode.
 			 */
@@ -2435,17 +2335,17 @@ fail_change_next_allocation:
 		int error;
 		int enable_greedy_mode = 0;
 		struct cnode *cp = NULL;
-		/* 
+		/*
 		 * lock the cnode, decorate the cnode flag, and bail out.
 		 * VFS should have already authenticated the caller for us.
 		 */
 
 		if (ap->a_data) {
-			/* 
+			/*
 			 * Note that even though ap->a_data is of type caddr_t,
 			 * the fcntl layer at the syscall handler will pass in NULL
 			 * or 1 depending on what the argument supplied to the fcntl
-			 * was.  So it is in fact correct to check the ap->a_data 
+			 * was.  So it is in fact correct to check the ap->a_data
 			 * argument for zero or non-zero value when deciding whether or not
 			 * to enable the greedy mode bit in the cnode.
 			 */
@@ -2472,9 +2372,9 @@ fail_change_next_allocation:
 	case F_SETIOTYPE: {
 		int error;
 		uint32_t iotypeflag = 0;
-		
+
 		struct cnode *cp = NULL;
-		/* 
+		/*
 		 * lock the cnode, decorate the cnode flag, and bail out.
 		 * VFS should have already authenticated the caller for us.
 		 */
@@ -2483,7 +2383,7 @@ fail_change_next_allocation:
 			return EINVAL;
 		}
 
-		/* 
+		/*
 		 * Note that even though ap->a_data is of type caddr_t, we
 		 * can only use 32 bits of flag values.
 		 */
@@ -2494,7 +2394,6 @@ fail_change_next_allocation:
 			default:
 				return EINVAL;
 		}
-
 
 		if (hfsmp->hfs_flags & HFS_READ_ONLY) {
 			return EROFS;
@@ -2525,14 +2424,14 @@ fail_change_next_allocation:
 			return EROFS;
 		}
 
-		/* 
+		/*
 		 * acquire & lock the cnode.
 		 * VFS should have already authenticated the caller for us.
 		 */
 
 		if (ap->a_data) {
-			/* 
-			 * Cast the pointer into a uint32_t so we can extract the 
+			/*
+			 * Cast the pointer into a uint32_t so we can extract the
 			 * supplied generation counter.
 			 */
 			gen_counter = *((uint32_t*)ap->a_data);
@@ -2568,12 +2467,12 @@ fail_change_next_allocation:
 		}
 
 		if ((hfs_get_gencount (cp)) == gen_counter) {
-			/* 
+			/*
 			 * OK, the gen_counter matched.  Go for it:
-			 * Toggle state bits, truncate file, and suppress mtime update 
+			 * Toggle state bits, truncate file, and suppress mtime update
 			 */
 			reset_decmp = 1;
-			cp->c_bsdflags |= UF_COMPRESSED;				
+			cp->c_bsdflags |= UF_COMPRESSED;
 
 			error = hfs_truncate(vp, 0, IO_NDELAY, HFS_TRUNCATE_SKIPTIMES,
 								 ap->a_context);
@@ -2586,21 +2485,21 @@ fail_change_next_allocation:
 		hfs_unlock(cp);
 
 		/*
-		 * Reset the decmp state while still holding the truncate lock. We need to 
-		 * serialize here against a listxattr on this node which may occur at any 
-		 * time. 
-		 * 
+		 * Reset the decmp state while still holding the truncate lock. We need to
+		 * serialize here against a listxattr on this node which may occur at any
+		 * time.
+		 *
 		 * Even if '0/skiplock' is passed in 2nd argument to hfs_file_is_compressed,
-		 * that will still potentially require getting the com.apple.decmpfs EA. If the 
+		 * that will still potentially require getting the com.apple.decmpfs EA. If the
 	 	 * EA is required, then we can't hold the cnode lock, because the getxattr call is
 		 * generic(through VFS), and can't pass along any info telling it that we're already
 		 * holding it (the lock). If we don't serialize, then we risk listxattr stopping
 		 * and trying to fill in the hfs_file_is_compressed info during the callback
 		 * operation, which will result in deadlock against the b-tree node.
-		 * 
+		 *
 		 * So, to serialize against listxattr (which will grab buf_t meta references on
-		 * the b-tree blocks), we hold the truncate lock as we're manipulating the 
-		 * decmpfs payload. 
+		 * the b-tree blocks), we hold the truncate lock as we're manipulating the
+		 * decmpfs payload.
 		 */
 		if ((reset_decmp) && (error == 0)) {
 			decmpfs_cnode *dp = VTOCMP (vp);
@@ -2622,7 +2521,7 @@ fail_change_next_allocation:
 
 		int error = 0;
 
-		/* 
+		/*
 		 * See comment in F_SETSTATICCONTENT re: using
 	     * a null check for a_data
   		 */
@@ -2631,7 +2530,7 @@ fail_change_next_allocation:
 		}
 		else {
 			error = hfs_set_backingstore (vp, 0);
-		}		
+		}
 
 		return error;
 	}
@@ -2639,7 +2538,7 @@ fail_change_next_allocation:
 	case F_GETPATH_MTMINFO: {
 		int error = 0;
 
-		int *data = (int*) ap->a_data;	
+		int *data = (int*) ap->a_data;
 
 		/* Ask if this is a backingstore vnode */
 		error = hfs_is_backingstore (vp, data);
@@ -2649,7 +2548,7 @@ fail_change_next_allocation:
 
 	case F_FULLFSYNC: {
 		int error;
-		
+
 		if (hfsmp->hfs_flags & HFS_READ_ONLY) {
 			return (EROFS);
 		}
@@ -2683,12 +2582,12 @@ fail_change_next_allocation:
 
 		if (!vnode_isreg(vp))
 			return EINVAL;
- 
+
 		error = hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		if (error == 0) {
 			cp = VTOC(vp);
 			/*
-			 * used by regression test to determine if 
+			 * used by regression test to determine if
 			 * all the dirty pages (via write) have been cleaned
 			 * after a call to 'fsysnc'.
 			 */
@@ -2705,7 +2604,7 @@ fail_change_next_allocation:
 
 		if (!vnode_isreg(vp))
 			return EINVAL;
- 
+
 		ra = (struct radvisory *)(ap->a_data);
 		fp = VTOF(vp);
 
@@ -2823,7 +2722,7 @@ fail_change_next_allocation:
 		hfs_unlock_mount (hfsmp);
 		(void) hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT);
 		break;
-		
+
 	case HFS_GET_BOOT_INFO:
 		if (!vnode_isvroot(vp))
 			return(EINVAL);
@@ -2834,16 +2733,16 @@ fail_change_next_allocation:
 
 	/* case HFS_MARK_BOOT_CORRUPT: _IO are the same */
 	case HFSIOC_MARK_BOOT_CORRUPT:
-		/* Mark the boot volume corrupt by setting 
-		 * kHFSVolumeInconsistentBit in the volume header.  This will 
+		/* Mark the boot volume corrupt by setting
+		 * kHFSVolumeInconsistentBit in the volume header.  This will
 		 * force fsck_hfs on next mount.
 		 */
 		if (!kauth_cred_issuser(kauth_cred_get())) {
 			return EACCES;
 		}
-			
+
 		/* Allowed only on the root vnode of the boot volume */
-		if (!(vfs_flags(HFSTOVFS(hfsmp)) & MNT_ROOTFS) || 
+		if (!(vfs_flags(HFSTOVFS(hfsmp)) & MNT_ROOTFS) ||
 		    !vnode_isvroot(vp)) {
 			return EINVAL;
 		}
@@ -2881,7 +2780,7 @@ fail_change_next_allocation:
 		cp->c_flag &= ~C_ALWAYS_ZEROFILL;
 	    }
 	    break;
-	}    
+	}
 
 	/* case HFS_DISABLE_METAZONE: _IO are the same */
 	case HFSIOC_DISABLE_METAZONE: {
@@ -2898,7 +2797,6 @@ fail_change_next_allocation:
 		printf ("hfs: Disabling metadata zone on %s\n", hfsmp->vcbVN);
 		break;
 	}
-
 
 	case HFSIOC_FSINFO_METADATA_BLOCKS: {
 		int error;
@@ -2955,17 +2853,17 @@ fail_change_next_allocation:
 			return EACCES;
 		}
 
-		/* 
-		 * This core functionality is similar to hfs_scan_blocks().  
-		 * The main difference is that hfs_scan_blocks() is called 
-		 * as part of mount where we are assured that the journal is 
-		 * empty to start with.  This fcntl() can be called on a 
-		 * mounted volume, therefore it has to flush the content of 
-		 * the journal as well as ensure the state of summary table. 
-		 * 
+		/*
+		 * This core functionality is similar to hfs_scan_blocks().
+		 * The main difference is that hfs_scan_blocks() is called
+		 * as part of mount where we are assured that the journal is
+		 * empty to start with.  This fcntl() can be called on a
+		 * mounted volume, therefore it has to flush the content of
+		 * the journal as well as ensure the state of summary table.
+		 *
 		 * This fcntl scans over the entire allocation bitmap,
-		 * creates list of all the free blocks, and issues TRIM 
-		 * down to the underlying device.  This can take long time 
+		 * creates list of all the free blocks, and issues TRIM
+		 * down to the underlying device.  This can take long time
 		 * as it can generate up to 512MB of read I/O.
 		 */
 
@@ -2977,20 +2875,20 @@ fail_change_next_allocation:
 			}
 		}
 
-		/* 
-		 * The journal maintains list of recently deallocated blocks to 
-		 * issue DKIOCUNMAPs when the corresponding journal transaction is 
-		 * flushed to the disk.  To avoid any race conditions, we only 
+		/*
+		 * The journal maintains list of recently deallocated blocks to
+		 * issue DKIOCUNMAPs when the corresponding journal transaction is
+		 * flushed to the disk.  To avoid any race conditions, we only
 		 * want one active trim list and only one thread issuing DKIOCUNMAPs.
-		 * Therefore we make sure that the journal trim list is sync'ed, 
+		 * Therefore we make sure that the journal trim list is sync'ed,
 		 * empty, and not modifiable for the duration of our scan.
-		 * 
-		 * Take the journal lock before flushing the journal to the disk. 
-		 * We will keep on holding the journal lock till we don't get the 
-		 * bitmap lock to make sure that no new journal transactions can 
-		 * start.  This will make sure that the journal trim list is not 
+		 *
+		 * Take the journal lock before flushing the journal to the disk.
+		 * We will keep on holding the journal lock till we don't get the
+		 * bitmap lock to make sure that no new journal transactions can
+		 * start.  This will make sure that the journal trim list is not
 		 * modified after the journal flush and before getting bitmap lock.
-		 * We can release the journal lock after we acquire the bitmap 
+		 * We can release the journal lock after we acquire the bitmap
 		 * lock as it will prevent any further block deallocations.
 		 */
 		hfs_journal_lock(hfsmp);
@@ -3008,16 +2906,16 @@ fail_change_next_allocation:
 		/* Release the journal lock */
 		hfs_journal_unlock(hfsmp);
 
-		/* 
-		 * ScanUnmapBlocks reads the bitmap in large block size 
-		 * (up to 1MB) unlike the runtime which reads the bitmap 
-		 * in the 4K block size.  This can cause buf_t collisions 
-		 * and potential data corruption.  To avoid this, we 
-		 * invalidate all the existing buffers associated with 
+		/*
+		 * ScanUnmapBlocks reads the bitmap in large block size
+		 * (up to 1MB) unlike the runtime which reads the bitmap
+		 * in the 4K block size.  This can cause buf_t collisions
+		 * and potential data corruption.  To avoid this, we
+		 * invalidate all the existing buffers associated with
 		 * the bitmap vnode before scanning it.
 		 *
-		 * Note: ScanUnmapBlock() cleans up all the buffers 
-		 * after itself, so there won't be any large buffers left 
+		 * Note: ScanUnmapBlock() cleans up all the buffers
+		 * after itself, so there won't be any large buffers left
 		 * for us to clean up after it returns.
 		 */
 		error = buf_invalidateblks(hfsmp->hfs_allocation_vp, 0, 0, 0);
@@ -3041,13 +2939,12 @@ fail_change_next_allocation:
 		struct cnode *cp = VTOC(vp);
 		uint32_t hf_state = *((uint32_t*)ap->a_data);
 		uint32_t num_unpinned = 0;
-		
+
 		error = hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		if (error) {
 			return error;
 		}
 
-		// printf("hfs: setting hotfile state %d on %s\n", hf_state, vp->v_name);
 		if (hf_state == HFS_MARK_FASTDEVCANDIDATE) {
 			vnode_setfastdevicecandidate(vp);
 
@@ -3061,7 +2958,7 @@ fail_change_next_allocation:
 			if (cp->c_attr.ca_recflags & kHFSFastDevPinnedMask) {
 				hfs_pin_vnode(hfsmp, vp, HFS_UNPIN_IT, &num_unpinned);
 			}
-				
+
 			if (hf_state == HFS_NEVER_FASTDEVCANDIDATE) {
 				cp->c_attr.ca_recflags |= kHFSDoNotFastDevPinMask;
 			}
@@ -3092,18 +2989,9 @@ fail_change_next_allocation:
 		}
 
 		if (!(hfsmp->hfs_flags & (HFS_CS_METADATA_PIN | HFS_CS_HOTFILE_PIN))) {
-			// this system is neither regular Fusion or Cooperative Fusion
-			// so this fsctl makes no sense.
 			return EINVAL;
 		}
 
-		//
-		// After a converting a CoreStorage volume to be encrypted, the
-		// extents could have moved around underneath us.  This call
-		// allows corestoraged to re-pin everything that should be
-		// pinned (it would happen on the next reboot too but that could
-		// be a long time away).
-		//
 		if ((repin_what & HFS_REPIN_METADATA) && (hfsmp->hfs_flags & HFS_CS_METADATA_PIN)) {
 			hfs_pin_fs_metadata(hfsmp);
 		}
@@ -3111,8 +2999,6 @@ fail_change_next_allocation:
 			hfs_repin_hotfiles(hfsmp);
 		}
 		if ((repin_what & HFS_REPIN_USERDATA) && (hfsmp->hfs_flags & HFS_CS_SWAPFILE_PIN)) {
-			//XXX Swapfiles (marked SWAP_PINNED) may have moved too.
-			//XXX Do we care? They have a more transient/dynamic nature/lifetime.
 		}
 
 		return error;
@@ -3153,7 +3039,7 @@ fail_change_next_allocation:
 		return cp_set_auto_roll(hfsmp, args);
 	}
 
-#endif // HFS_CONFIG_KEY_ROLL
+#endif
 
 #if CONFIG_PROTECT
 	case F_TRANSCODEKEY:
@@ -3171,7 +3057,7 @@ fail_change_next_allocation:
 
 	case F_GETDEFAULTPROTLEVEL:
 		return cp_get_default_level(vp, (uint32_t *)ap->a_data);
-#endif // CONFIG_PROTECT
+#endif
 
 	case FIOPINSWAP:
 		return hfs_pin_vnode(hfsmp, vp, HFS_PIN_IT | HFS_DATALESS_PIN,
@@ -3276,11 +3162,11 @@ hfs_vnop_blktooff(struct vnop_blktooff_args *ap)
 /*
 	struct vnop_blktooff_args {
 		vnode_t a_vp;
-		daddr64_t a_lblkno;  
+		daddr64_t a_lblkno;
 		off_t *a_offset;
 	};
 */
-{	
+{
 	if (ap->a_vp == NULL)
 		return (EINVAL);
 	*ap->a_offset = (off_t)ap->a_lblkno * (off_t)GetLogicalBlockSize(ap->a_vp);
@@ -3296,11 +3182,11 @@ hfs_vnop_offtoblk(struct vnop_offtoblk_args *ap)
 /*
 	struct vnop_offtoblk_args {
 		vnode_t a_vp;
-		off_t a_offset;    
+		off_t a_offset;
 		daddr64_t *a_lblkno;
 	};
 */
-{	
+{
 	if (ap->a_vp == NULL)
 		return (EINVAL);
 	*ap->a_lblkno = (daddr64_t)(ap->a_offset / (off_t)GetLogicalBlockSize(ap->a_vp));
@@ -3314,10 +3200,10 @@ hfs_vnop_offtoblk(struct vnop_offtoblk_args *ap)
  * If this function is called for write operation, and if the file
  * had virtual blocks allocated (delayed allocation), real blocks
  * are allocated by calling ExtendFileC().
- * 
+ *
  * If this function is called for read operation, and if the file
- * had virtual blocks allocated (delayed allocation), no change 
- * to the size of file is done, and if required, rangelist is 
+ * had virtual blocks allocated (delayed allocation), no change
+ * to the size of file is done, and if required, rangelist is
  * searched for mapping.
  *
  * System file cnodes are expected to be locked (shared or exclusive).
@@ -3383,7 +3269,7 @@ hfs_vnop_blockmap(struct vnop_blockmap_args *ap)
 /*
 	struct vnop_blockmap_args {
 		vnode_t a_vp;
-		off_t a_foffset;    
+		off_t a_foffset;
 		size_t a_size;
 		daddr64_t *a_bpn;
 		size_t *a_run;
@@ -3448,7 +3334,6 @@ hfs_vnop_blockmap(struct vnop_blockmap_args *ap)
 			tooklock = 1;
 		}
 
-		// For reads, check the invalid ranges
 		if (ISSET(ap->a_flags, VNODE_READ)) {
 			if (ap->a_foffset >= fp->ff_size) {
 				retval = ERANGE;
@@ -3513,7 +3398,7 @@ hfs_vnop_blockmap(struct vnop_blockmap_args *ap)
 
 				case RL_NOOVERLAP:
 					break;
-			} // switch
+			}
 		}
 	}
 
@@ -3551,11 +3436,11 @@ retry:
 			started_tr = 1;
 		}
 		syslocks = SFL_EXTENTS | SFL_BITMAP;
-		
+
 	} else if (overflow_extents(fp)) {
 		syslocks = SFL_EXTENTS;
 	}
-	
+
 	if (syslocks)
 		lockflags = hfs_systemfile_lock(hfsmp, syslocks, HFS_EXCLUSIVE_LOCK);
 
@@ -3566,13 +3451,6 @@ retry:
 		int64_t actbytes;
 		u_int32_t reservedBlocks;
 
-		// 
-		// Make sure we have a transaction.  It's possible
-		// that we came in and fp->ff_unallocblocks was zero
-		// but during the time we blocked acquiring the extents
-		// btree, ff_unallocblocks became non-zero and so we
-		// will need to start a transaction.
-		//
 		if (started_tr == 0) {
 			if (syslocks) {
 				hfs_systemfile_unlock(hfsmp, lockflags);
@@ -3618,11 +3496,10 @@ retry:
 	}
 
 #if NEW_XATTR
-	// check for the alternate xattr vnode
 	if (vp == hfsmp->hfs_attrdata_vp) {
 		HFSPlusExtentDescriptor real_fext;
 		size_t availableBytes;
-		u_int32_t sectorsPerBlock;		// Number of sectors per allocation block
+		u_int32_t sectorsPerBlock;
 		u_int32_t sectorSize;
 		uint64_t f_offset;
 
@@ -3632,7 +3509,6 @@ retry:
 		}
 
 		sectorSize = hfsmp->hfs_logical_block_size;
-		//	Compute the number of sectors in an allocation block
 		sectorsPerBlock = hfsmp->blockSize / sectorSize;
 
 		*ap->a_bpn = (f_offset / hfsmp->blockSize) * sectorsPerBlock;
@@ -3658,9 +3534,9 @@ got_fext:
 	}
 
 	if (retval) {
-		/* On write, always return error because virtual blocks, if any, 
-		 * should have been allocated in ExtendFileC().  We do not 
-		 * allocate virtual blocks on read, therefore return error 
+		/* On write, always return error because virtual blocks, if any,
+		 * should have been allocated in ExtendFileC().  We do not
+		 * allocate virtual blocks on read, therefore return error
 		 * only if no virtual blocks are allocated.  Otherwise we search
 		 * rangelist for zero-fills
 		 */
@@ -3709,7 +3585,6 @@ exit:
 		if (ISSET(ap->a_flags, VNODE_WRITE)) {
 			struct rl_entry *r = TAILQ_FIRST(&fp->ff_invalidranges);
 
-			// See if we might be overlapping invalid ranges...
 			if (r && (ap->a_foffset + (off_t)bytesContAvail) > r->rl_start) {
 				/*
 				 * Mark the file as needing an update if we think the
@@ -3763,7 +3638,7 @@ exit:
 /*
  * prepare and issue the I/O
  * buf_strategy knows how to deal
- * with requests that require 
+ * with requests that require
  * fragmented I/Os
  */
 int
@@ -3784,7 +3659,7 @@ hfs_vnop_strategy(struct vnop_strategy_args *ap)
 	if (VTOC(vp)->c_flag & C_SSD_STATIC) {
 		buf_markstatic(bp);
 	}
-	
+
 	/* Mark buffer as containing static data if cnode flag set */
 	if (VTOC(vp)->c_flag & C_SSD_GREEDY_MODE) {
 		bufattr_markgreedymode(buf_attr(bp));
@@ -3794,16 +3669,16 @@ hfs_vnop_strategy(struct vnop_strategy_args *ap)
 	if (VTOC(vp)->c_flag & C_IO_ISOCHRONOUS) {
 		bufattr_markisochronous(buf_attr(bp));
 	}
-	
+
 #if CONFIG_PROTECT
 	error = cp_handle_strategy(bp);
 
 	if (error)
 		return error;
 #endif
-	
+
 	error = buf_strategy(VTOHFS(vp)->hfs_devvp, ap);
-	
+
 	return error;
 }
 
@@ -3849,7 +3724,7 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 		fp->ff_bytesread = 0;
 	}
 
-	/* 
+	/*
 	 * We cannot just check if fp->ff_size == length (as an optimization)
 	 * since there may be extra physical blocks that also need truncation.
 	 */
@@ -3905,7 +3780,7 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 				lockflags |= SFL_EXTENTS;
 			lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
 
-			/* 
+			/*
 			 * Keep growing the file as long as the current EOF is
 			 * less than the desired value.
 			 */
@@ -3941,9 +3816,8 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 			KERNEL_DEBUG(HFSDBG_TRUNCATE | DBG_FUNC_NONE,
 				(int)length, (int)fp->ff_size, (int)filebytes, 0, 0);
 		}
- 
+
 		if (ISSET(flags, IO_NOZEROFILL)) {
-			// An optimisation for the hibernation file
 			if (vnode_isswap(vp))
 				rl_remove_all(&fp->ff_invalidranges);
 		} else {
@@ -3976,7 +3850,6 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 
 	} else { /* Shorten the size of the file */
 
-		// An optimisation for the hibernation file
 		if (ISSET(flags, IO_NOZEROFILL) && vnode_isswap(vp)) {
 			rl_remove_all(&fp->ff_invalidranges);
 		} else if ((off_t)fp->ff_size > length) {
@@ -3984,7 +3857,7 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 			rl_remove(length, fp->ff_size - 1, &fp->ff_invalidranges);
 		}
 
-		/* 
+		/*
 		 * Account for any unmapped blocks. Note that the new
 		 * file length can still end up with unmapped blocks.
 		 */
@@ -4026,7 +3899,7 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 				lockflags |= SFL_EXTENTS;
 			lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
 
-			retval = MacToVFSError(TruncateFileC(VTOVCB(vp), (FCB*)fp, length, 0, 
+			retval = MacToVFSError(TruncateFileC(VTOVCB(vp), (FCB*)fp, length, 0,
 												 FORK_IS_RSRC (fp), FTOC(fp)->c_fileid, false));
 
 			hfs_systemfile_unlock(hfsmp, lockflags);
@@ -4048,16 +3921,9 @@ do_hfs_truncate(struct vnode *vp, off_t length, int flags, int truncateflags, vf
 		(void) hfs_chkdq(cp, (int64_t)-(savedbytes - filebytes), NOCRED, 0);
 #endif /* QUOTA */
 
-		//
-		// Unlike when growing a file, we adjust the hotfile block count here
-		// instead of deeper down in the block allocation code because we do
-		// not necessarily have a vnode or "fcb" at the time we're deleting
-		// the file and so we wouldn't know if it was hotfile cached or not
-		//
 		hfs_hotfile_adjust_blocks(vp, (int64_t)((savedbytes - filebytes) / blksize));
 
-
-		/* 
+		/*
 		 * Only set update flag if the logical length changes & we aren't
 		 * suppressing modtime updates.
 		 */
@@ -4101,43 +3967,43 @@ Err_Exit:
 /*
  * Preparation which must be done prior to deleting the catalog record
  * of a file or directory.  In order to make the on-disk as safe as possible,
- * we remove the catalog entry before releasing the bitmap blocks and the 
+ * we remove the catalog entry before releasing the bitmap blocks and the
  * overflow extent records.  However, some work must be done prior to deleting
  * the catalog record.
- * 
+ *
  * When calling this function, the cnode must exist both in memory and on-disk.
  * If there are both resource fork and data fork vnodes, this function should
- * be called on both.  
+ * be called on both.
  */
 
 int
 hfs_prepare_release_storage (struct hfsmount *hfsmp, struct vnode *vp) {
-	
+
 	struct filefork *fp = VTOF(vp);
 	struct cnode *cp = VTOC(vp);
 #if QUOTA
 	int retval = 0;
 #endif /* QUOTA */
-	
+
 	/* Cannot truncate an HFS directory! */
 	if (vnode_isdir(vp)) {
 		return (EISDIR);
 	}
-	
-	/* 
-	 * See the comment below in hfs_truncate for why we need to call 
-	 * setsize here.  Essentially we want to avoid pending IO if we 
+
+	/*
+	 * See the comment below in hfs_truncate for why we need to call
+	 * setsize here.  Essentially we want to avoid pending IO if we
 	 * already know that the blocks are going to be released here.
 	 * This function is only called when totally removing all storage for a file, so
 	 * we can take a shortcut and immediately setsize (0);
 	 */
 	ubc_setsize(vp, 0);
-	
+
 	/* This should only happen with a corrupt filesystem */
 	if ((off_t)fp->ff_size < 0)
 		return (EINVAL);
-	
-	/* 
+
+	/*
 	 * We cannot just check if fp->ff_size == length (as an optimization)
 	 * since there may be extra physical blocks that also need truncation.
 	 */
@@ -4146,43 +4012,42 @@ hfs_prepare_release_storage (struct hfsmount *hfsmp, struct vnode *vp) {
 		return(retval);
 	}
 #endif /* QUOTA */
-	
+
 	/* Wipe out any invalid ranges which have yet to be backed by disk */
 	rl_remove(0, fp->ff_size - 1, &fp->ff_invalidranges);
-	
-	/* 
-	 * Account for any unmapped blocks. Since we're deleting the 
+
+	/*
+	 * Account for any unmapped blocks. Since we're deleting the
 	 * entire file, we don't have to worry about just shrinking
 	 * to a smaller number of borrowed blocks.
 	 */
 	if (fp->ff_unallocblocks > 0) {
 		u_int32_t loanedBlocks;
-		
+
 		hfs_lock_mount (hfsmp);
 		loanedBlocks = fp->ff_unallocblocks;
 		cp->c_blocks -= loanedBlocks;
 		fp->ff_blocks -= loanedBlocks;
 		fp->ff_unallocblocks = 0;
-		
+
 		hfsmp->loanedBlocks -= loanedBlocks;
-		
+
 		hfs_unlock_mount (hfsmp);
 	}
-	
+
 	return 0;
 }
-
 
 /*
  * Special wrapper around calling TruncateFileC.  This function is useable
  * even when the catalog record does not exist any longer, making it ideal
- * for use when deleting a file.  The simplification here is that we know 
+ * for use when deleting a file.  The simplification here is that we know
  * that we are releasing all blocks.
  *
  * Note that this function may be called when there is no vnode backing
  * the file fork in question.  We may call this from hfs_vnop_inactive
- * to clear out resource fork data (and may not want to clear out the data 
- * fork yet).  As a result, we pointer-check both sets of inputs before 
+ * to clear out resource fork data (and may not want to clear out the data
+ * fork yet).  As a result, we pointer-check both sets of inputs before
  * doing anything with them.
  *
  * The caller is responsible for saving off a copy of the filefork(s)
@@ -4190,18 +4055,18 @@ hfs_prepare_release_storage (struct hfsmount *hfsmp, struct vnode *vp) {
  * supplied as arguments must be valid even if the cnode is no longer valid.
  */
 
-int 
-hfs_release_storage (struct hfsmount *hfsmp, struct filefork *datafork, 
+int
+hfs_release_storage (struct hfsmount *hfsmp, struct filefork *datafork,
 					 struct filefork *rsrcfork, u_int32_t fileid) {
-	
+
 	off_t filebytes;
 	u_int32_t fileblocks;
 	int blksize = 0;
 	int error = 0;
 	int lockflags;
-	
+
 	blksize = hfsmp->blockSize;
-	
+
 	/* Data Fork */
 	if (datafork) {
 		off_t prev_filebytes;
@@ -4211,94 +4076,94 @@ hfs_release_storage (struct hfsmount *hfsmp, struct filefork *datafork,
 		fileblocks = datafork->ff_blocks;
 		filebytes = (off_t)fileblocks * (off_t)blksize;
 		prev_filebytes = filebytes;
-		
+
 		/* We killed invalid ranges and loaned blocks before we removed the catalog entry */
-		
+
 		while (filebytes > 0) {
 			if (filebytes > HFS_BIGFILE_SIZE) {
 				filebytes -= HFS_BIGFILE_SIZE;
 			} else {
 				filebytes = 0;
 			}
-			
+
 			/* Start a transaction, and wipe out as many blocks as we can in this iteration */
 			if (hfs_start_transaction(hfsmp) != 0) {
 				error = EINVAL;
 				break;
 			}
-			
+
 			if (datafork->ff_unallocblocks == 0) {
 				/* Protect extents b-tree and allocation bitmap */
 				lockflags = SFL_BITMAP;
 				if (overflow_extents(datafork))
 					lockflags |= SFL_EXTENTS;
 				lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
-				
+
 				error = MacToVFSError(TruncateFileC(HFSTOVCB(hfsmp), datafork, filebytes, 1, 0, fileid, false));
-				
+
 				hfs_systemfile_unlock(hfsmp, lockflags);
 			}
 			(void) hfs_volupdate(hfsmp, VOL_UPDATE, 0);
-			
+
 			struct cnode *cp = datafork ? FTOC(datafork) : NULL;
 			struct vnode *vp;
 			vp = cp ? CTOV(cp, 0) : NULL;
 			hfs_hotfile_adjust_blocks(vp, (int64_t)((prev_filebytes - filebytes) / blksize));
 			prev_filebytes = filebytes;
-			
+
 			/* Finish the transaction and start over if necessary */
 			hfs_end_transaction(hfsmp);
-			
+
 			if (error) {
 				break;
 			}
 		}
 	}
-	
+
 	/* Resource fork */
 	if (error == 0 && rsrcfork) {
 		rsrcfork->ff_size = 0;
 
 		fileblocks = rsrcfork->ff_blocks;
 		filebytes = (off_t)fileblocks * (off_t)blksize;
-		
+
 		/* We killed invalid ranges and loaned blocks before we removed the catalog entry */
-		
+
 		while (filebytes > 0) {
 			if (filebytes > HFS_BIGFILE_SIZE) {
 				filebytes -= HFS_BIGFILE_SIZE;
 			} else {
 				filebytes = 0;
 			}
-			
+
 			/* Start a transaction, and wipe out as many blocks as we can in this iteration */
 			if (hfs_start_transaction(hfsmp) != 0) {
 				error = EINVAL;
 				break;
 			}
-			
+
 			if (rsrcfork->ff_unallocblocks == 0) {
 				/* Protect extents b-tree and allocation bitmap */
 				lockflags = SFL_BITMAP;
 				if (overflow_extents(rsrcfork))
 					lockflags |= SFL_EXTENTS;
 				lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
-				
+
 				error = MacToVFSError(TruncateFileC(HFSTOVCB(hfsmp), rsrcfork, filebytes, 1, 1, fileid, false));
-				
+
 				hfs_systemfile_unlock(hfsmp, lockflags);
 			}
 			(void) hfs_volupdate(hfsmp, VOL_UPDATE, 0);
-			
+
 			/* Finish the transaction and start over if necessary */
-			hfs_end_transaction(hfsmp);			
-			
+			hfs_end_transaction(hfsmp);
+
 			if (error) {
 				break;
 			}
 		}
 	}
-	
+
 	return error;
 }
 
@@ -4376,10 +4241,6 @@ hfs_truncate(struct vnode *vp, off_t length, int flags,
 		cp->c_datafork->ff_symlinkptr = NULL;
 	}
 
-	// have to loop truncating or growing files that are
-	// really big because otherwise transactions can get
-	// enormous and consume too many kernel resources.
-
 	if (length < filebytes) {
 		while (filebytes > length) {
 			if ((filebytes - length) > HFS_BIGFILE_SIZE) {
@@ -4428,14 +4289,12 @@ hfs_truncate(struct vnode *vp, off_t length, int flags,
 	if (!caller_has_cnode_lock)
 		hfs_unlock(cp);
 
-	// Make sure UBC's size matches up (in case we didn't completely succeed)
 	errno_t err2 = hfs_ubc_setsize(vp, fp->ff_size, caller_has_cnode_lock);
 	if (!error)
 		error = err2;
 
 	return error;
 }
-
 
 /*
  * Preallocate file storage space.
@@ -4474,7 +4333,7 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 		return (EISDIR);
 	if (length < (off_t)0)
 		return (EINVAL);
-	
+
 	cp = VTOC(vp);
 
 	orig_ctime = VTOC(vp)->c_ctime;
@@ -4485,7 +4344,7 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 		hfs_unlock_truncate(cp, HFS_LOCK_DEFAULT);
 		return (retval);
 	}
-	
+
 	fp = VTOF(vp);
 	hfsmp = VTOHFS(vp);
 	vcb = VTOVCB(vp);
@@ -4501,7 +4360,7 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 	/* Fill in the flags word for the call to Extend the file */
 
 	extendFlags = kEFNoClumpMask;
-	if (ap->a_flags & ALLOCATECONTIG) 
+	if (ap->a_flags & ALLOCATECONTIG)
 		extendFlags |= kEFContigMask;
 	if (ap->a_flags & ALLOCATEALL)
 		extendFlags |= kEFAllMask;
@@ -4539,10 +4398,10 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 		off_t total_bytes_added = 0, orig_request_size;
 
 		orig_request_size = moreBytesRequested = length - filebytes;
-		
+
 #if QUOTA
 		retval = hfs_chkdq(cp,
-				(int64_t)(roundup(moreBytesRequested, vcb->blockSize)), 
+				(int64_t)(roundup(moreBytesRequested, vcb->blockSize)),
 				cred, 0);
 		if (retval)
 			goto Err_Exit;
@@ -4566,10 +4425,9 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 			}
 		}
 
-
 		while ((length > filebytes) && (retval == E_NONE)) {
 		    off_t bytesRequested;
-		    
+
 		    if (hfs_start_transaction(hfsmp) != 0) {
 			retval = EINVAL;
 			goto Err_Exit;
@@ -4588,8 +4446,6 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 		    }
 
 		    if (extendFlags & kEFContigMask) {
-			    // if we're on a sparse device, this will force it to do a
-			    // full scan to find the space needed.
 			    hfsmp->hfs_flags &= ~HFS_DID_CONTIG_SCAN;
 		    }
 
@@ -4609,7 +4465,7 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 			}
 		    }
 		    filebytes = (off_t)fp->ff_blocks * (off_t)vcb->blockSize;
-		    
+
 		    hfs_systemfile_unlock(hfsmp, lockflags);
 
 		    if (hfsmp->jnl) {
@@ -4620,14 +4476,13 @@ hfs_vnop_allocate(struct vnop_allocate_args /* {
 		    hfs_end_transaction(hfsmp);
 		}
 
-
 		/*
 		 * if we get an error and no changes were made then exit
 		 * otherwise we must do the hfs_update to reflect the changes
 		 */
 		if (retval && (startingPEOF == filebytes))
 			goto Err_Exit;
-        
+
 		/*
 		 * Adjust actualBytesAdded to be allocation block aligned, not
 		 * clump size aligned.
@@ -4686,7 +4541,6 @@ Err_Exit:
 	return (retval);
 }
 
-
 /*
  * Pagein for HFS filesystem
  */
@@ -4713,40 +4567,39 @@ hfs_vnop_pagein(struct vnop_pagein_args *ap)
 	off_t		f_offset;
 	off_t		page_needed_f_offset;
 	int		offset;
-	int		isize; 
-	int		upl_size; 
+	int		isize;
+	int		upl_size;
 	int		pg_index;
 	boolean_t	truncate_lock_held = FALSE;
 	boolean_t 	file_converted = FALSE;
 	kern_return_t	kret;
-	
+
 	vp = ap->a_vp;
 	cp = VTOC(vp);
 	fp = VTOF(vp);
 
 #if CONFIG_PROTECT
 	if ((error = cp_handle_vnop(vp, CP_READ_ACCESS | CP_WRITE_ACCESS, 0)) != 0) {
-		/* 
+		/*
 		 * If we errored here, then this means that one of two things occurred:
 		 * 1. there was a problem with the decryption of the key.
 		 * 2. the device is locked and we are not allowed to access this particular file.
-		 * 
-		 * Either way, this means that we need to shut down this upl now.  As long as 
+		 *
+		 * Either way, this means that we need to shut down this upl now.  As long as
 		 * the pl pointer is NULL (meaning that we're supposed to create the UPL ourselves)
 		 * then we create a upl and immediately abort it.
 		 */
 		if (ap->a_pl == NULL) {
 			/* create the upl */
-			ubc_create_upl (vp, ap->a_f_offset, ap->a_size, &upl, &pl, 
+			ubc_create_upl (vp, ap->a_f_offset, ap->a_size, &upl, &pl,
 					UPL_UBC_PAGEIN | UPL_RET_ONLY_ABSENT);
 			/* mark the range as needed so it doesn't immediately get discarded upon abort */
 			ubc_upl_range_needed (upl, ap->a_pl_offset / PAGE_SIZE, 1);
-	
+
 			/* Abort the range */
 			ubc_upl_abort_range (upl, 0, ap->a_size, UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
 		}
 
-	
 		return error;
 	}
 #endif /* CONFIG_PROTECT */
@@ -4767,10 +4620,10 @@ hfs_vnop_pagein(struct vnop_pagein_args *ap)
 
 retry_pagein:
 	/*
-	 * take truncate lock (shared/recursive) to guard against 
+	 * take truncate lock (shared/recursive) to guard against
 	 * zero-fill thru fsync interfering, but only for v2
 	 *
-	 * the HFS_RECURSE_TRUNCLOCK arg indicates that we want the 
+	 * the HFS_RECURSE_TRUNCLOCK arg indicates that we want the
 	 * lock shared and we are allowed to recurse 1 level if this thread already
 	 * owns the lock exclusively... this can legally occur
 	 * if we are doing a shrinking ftruncate against a file
@@ -4778,7 +4631,7 @@ retry_pagein:
 	 * do not currently exist in the cache... in that case
 	 * we will have to page-in the missing pages in order
 	 * to provide them to the private mapping... we must
-	 * also call hfs_unlock_truncate with a postive been_recursed 
+	 * also call hfs_unlock_truncate with a postive been_recursed
 	 * arg to indicate that if we have recursed, there is no need to drop
 	 * the lock.  Allowing this simple recursion is necessary
 	 * in order to avoid a certain deadlock... since the ftruncate
@@ -4786,26 +4639,26 @@ retry_pagein:
 	 * to acquire it shared to protect the pagein path, we will
 	 * hang this thread
 	 *
-	 * NOTE: The if () block below is a workaround in order to prevent a 
+	 * NOTE: The if () block below is a workaround in order to prevent a
 	 * VM deadlock. See rdar://7853471.
-	 * 
-	 * If we are in a forced unmount, then launchd will still have the 
-	 * dyld_shared_cache file mapped as it is trying to reboot.  If we 
-	 * take the truncate lock here to service a page fault, then our 
-	 * thread could deadlock with the forced-unmount.  The forced unmount 
-	 * thread will try to reclaim the dyld_shared_cache vnode, but since it's 
-	 * marked C_DELETED, it will call ubc_setsize(0).  As a result, the unmount 
-	 * thread will think it needs to copy all of the data out of the file 
-	 * and into a VM copy object.  If we hold the cnode lock here, then that 
-	 * VM operation will not be able to proceed, because we'll set a busy page 
+	 *
+	 * If we are in a forced unmount, then launchd will still have the
+	 * dyld_shared_cache file mapped as it is trying to reboot.  If we
+	 * take the truncate lock here to service a page fault, then our
+	 * thread could deadlock with the forced-unmount.  The forced unmount
+	 * thread will try to reclaim the dyld_shared_cache vnode, but since it's
+	 * marked C_DELETED, it will call ubc_setsize(0).  As a result, the unmount
+	 * thread will think it needs to copy all of the data out of the file
+	 * and into a VM copy object.  If we hold the cnode lock here, then that
+	 * VM operation will not be able to proceed, because we'll set a busy page
 	 * before attempting to grab the lock.  Note that this isn't as simple as "don't
 	 * call ubc_setsize" because doing that would just shift the problem to the
 	 * ubc_msync done before the vnode is reclaimed.
 	 *
-	 * So, if a forced unmount on this volume is in flight AND the cnode is 
-	 * marked C_DELETED, then just go ahead and do the page in without taking 
+	 * So, if a forced unmount on this volume is in flight AND the cnode is
+	 * marked C_DELETED, then just go ahead and do the page in without taking
 	 * the lock (thus suspending pagein_v2 semantics temporarily).  Since it's on a file
-	 * that is not going to be available on the next mount, this seems like a 
+	 * that is not going to be available on the next mount, this seems like a
 	 * OK solution from a correctness point of view, even though it is hacky.
 	 */
 	if (vfs_isforce(vnode_mount(vp))) {
@@ -4819,7 +4672,7 @@ retry_pagein:
 		truncate_lock_held = TRUE;
 	}
 
-	kret = ubc_create_upl_external(vp, ap->a_f_offset, ap->a_size, &upl, &pl, UPL_UBC_PAGEIN | UPL_RET_ONLY_ABSENT); 
+	kret = ubc_create_upl_external(vp, ap->a_f_offset, ap->a_size, &upl, &pl, UPL_UBC_PAGEIN | UPL_RET_ONLY_ABSENT);
 
 	if ((kret != KERN_SUCCESS) || (upl == (upl_t) NULL)) {
 		error = EINVAL;
@@ -4830,10 +4683,10 @@ retry_pagein:
 	upl_size = isize = ap->a_size;
 
 	/*
-	 * Scan from the back to find the last page in the UPL, so that we 
+	 * Scan from the back to find the last page in the UPL, so that we
 	 * aren't looking at a UPL that may have already been freed by the
 	 * preceding aborts/completions.
-	 */ 
+	 */
 	for (pg_index = ((isize) / PAGE_SIZE); pg_index > 0;) {
 		if (upl_page_present(pl, --pg_index))
 			break;
@@ -4846,14 +4699,14 @@ retry_pagein:
 			goto pagein_done;
 		}
 	}
-	/* 
+	/*
 	 * initialize the offset variables before we touch the UPL.
 	 * f_offset is the position into the file, in bytes
 	 * offset is the position into the UPL, in bytes
 	 * pg_index is the pg# of the UPL we're operating on
-	 * isize is the offset into the UPL of the last page that is present. 
+	 * isize is the offset into the UPL of the last page that is present.
 	 */
-	isize = ((pg_index + 1) * PAGE_SIZE);	
+	isize = ((pg_index + 1) * PAGE_SIZE);
 	pg_index = 0;
 	offset = 0;
 	f_offset = ap->a_f_offset;
@@ -4875,7 +4728,7 @@ retry_pagein:
 
 			continue;
 		}
-		/* 
+		/*
 		 * We know that we have at least one absent page.
 		 * Now checking to see how many in a row we have
 		 */
@@ -4928,12 +4781,7 @@ retry_pagein:
 					if (error == 0) {
 						/* successful page-in, update the access time */
 						VTOC(vp)->c_touch_acctime = TRUE;
-					
-						//
-						// compressed files are not traditional hot file candidates
-						// but they may be for CF (which ignores the ff_bytesread
-						// field)
-						//
+
 						if (VTOHFS(vp)->hfc_stage == HFC_RECORDING) {
 							fp->ff_bytesread = 0;
 						}
@@ -4964,7 +4812,7 @@ retry_pagein:
 					goto pagein_next_range;
 				}
 				else {
-					/* 
+					/*
 					 * Set file_converted only if the file became decompressed while we were
 					 * paging in.  If it were still compressed, we would re-start the loop using the goto
 					 * in the above block.  This avoid us overloading truncate_lock_held as our retry_pagein
@@ -4981,7 +4829,7 @@ retry_pagein:
 				 * reset a_size so that we consider what remains of the original request
 				 * and null out a_upl and a_pl_offset.
 				 *
-				 * We should only be able to get into this block if the decmpfs_pagein_compressed 
+				 * We should only be able to get into this block if the decmpfs_pagein_compressed
 				 * successfully decompressed the range in question for this file.
 				 */
 				ubc_upl_abort_range(upl, (upl_offset_t) offset, isize, UPL_ABORT_FREE_ON_EMPTY);
@@ -5004,7 +4852,7 @@ retry_pagein:
 		if ( !vnode_isswap(vp) && VTOHFS(vp)->hfc_stage == HFC_RECORDING && error == 0) {
 			int bytesread;
 			int took_cnode_lock = 0;
-		
+
 			if (ap->a_f_offset == 0 && fp->ff_size < PAGE_SIZE)
 				bytesread = fp->ff_size;
 			else
@@ -5054,7 +4902,7 @@ pagein_done:
 	return (error);
 }
 
-/* 
+/*
  * Pageout for HFS filesystem.
  */
 static int
@@ -5085,7 +4933,7 @@ hfs_pageout(struct vnop_pageout_args *ap)
 
 	cp = VTOC(vp);
 	fp = VTOF(vp);
-	
+
 	a_flags = ap->a_flags;
 	a_pl_offset = ap->a_pl_offset;
 
@@ -5093,12 +4941,12 @@ hfs_pageout(struct vnop_pageout_args *ap)
 	 * we can tell if we're getting the new or old behavior from the UPL
 	 */
 	if ((upl = ap->a_pl) == NULL) {
-		int request_flags; 
+		int request_flags;
 
 		is_pageoutv2 = 1;
 		/*
 		 * we're in control of any UPL we commit
-		 * make sure someone hasn't accidentally passed in UPL_NOCOMMIT 
+		 * make sure someone hasn't accidentally passed in UPL_NOCOMMIT
 		 */
 		a_flags &= ~UPL_NOCOMMIT;
 		a_pl_offset = 0;
@@ -5106,15 +4954,15 @@ hfs_pageout(struct vnop_pageout_args *ap)
 		/*
 		 * For V2 semantics, we want to take the cnode truncate lock
 		 * shared to guard against the file size changing via zero-filling.
-		 * 
-		 * However, we have to be careful because we may be invoked 
+		 *
+		 * However, we have to be careful because we may be invoked
 		 * via the ubc_msync path to write out dirty mmap'd pages
 		 * in response to a lock event on a content-protected
 		 * filesystem (e.g. to write out class A files).
-		 * As a result, we want to take the truncate lock 'SHARED' with 
-		 * the mini-recursion locktype so that we don't deadlock/panic 
+		 * As a result, we want to take the truncate lock 'SHARED' with
+		 * the mini-recursion locktype so that we don't deadlock/panic
 		 * because we may be already holding the truncate lock exclusive to force any other
-		 * IOs to have blocked behind us. 
+		 * IOs to have blocked behind us.
 		 */
 		hfs_lock_truncate(cp, HFS_SHARED_LOCK, HFS_LOCK_SKIP_IF_EXCLUSIVE);
 
@@ -5124,8 +4972,8 @@ hfs_pageout(struct vnop_pageout_args *ap)
 		else {
 			request_flags = UPL_UBC_PAGEOUT | UPL_RET_ONLY_DIRTY;
 		}
-		
-		kret = ubc_create_upl_external(vp, ap->a_f_offset, ap->a_size, &upl, &pl, request_flags); 
+
+		kret = ubc_create_upl_external(vp, ap->a_f_offset, ap->a_size, &upl, &pl, request_flags);
 
 		if ((kret != KERN_SUCCESS) || (upl == (upl_t) NULL)) {
 			retval = EINVAL;
@@ -5147,18 +4995,18 @@ hfs_pageout(struct vnop_pageout_args *ap)
 	if (fp->ff_new_size > filesize)
 		filesize = fp->ff_new_size;
 
-	/* 
-	 * Now that HFS is opting into VFC_VFSVNOP_PAGEOUTV2, we may need to operate on our own  
+	/*
+	 * Now that HFS is opting into VFC_VFSVNOP_PAGEOUTV2, we may need to operate on our own
 	 * UPL instead of relying on the UPL passed into us.  We go ahead and do that here,
 	 * scanning for dirty ranges.  We'll issue our own N cluster_pageout calls, for
-	 * N dirty ranges in the UPL.  Note that this is almost a direct copy of the 
-	 * logic in vnode_pageout except that we need to do it after grabbing the truncate 
-	 * lock in HFS so that we don't lock invert ourselves.  
-	 * 
+	 * N dirty ranges in the UPL.  Note that this is almost a direct copy of the
+	 * logic in vnode_pageout except that we need to do it after grabbing the truncate
+	 * lock in HFS so that we don't lock invert ourselves.
+	 *
 	 * Note that we can still get into this function on behalf of the default pager with
-	 * non-V2 behavior (swapfiles).  However in that case, we did not grab locks above 
-	 * since fsync and other writing threads will grab the locks, then mark the 
-	 * relevant pages as busy.  But the pageout codepath marks the pages as busy, 
+	 * non-V2 behavior (swapfiles).  However in that case, we did not grab locks above
+	 * since fsync and other writing threads will grab the locks, then mark the
+	 * relevant pages as busy.  But the pageout codepath marks the pages as busy,
 	 * and THEN would attempt to grab the truncate lock, which would result in deadlock.  So
 	 * we do not try to grab anything for the pre-V2 case, which should only be accessed
 	 * by the paging/VM system.
@@ -5167,7 +5015,7 @@ hfs_pageout(struct vnop_pageout_args *ap)
 	if (is_pageoutv2) {
 		off_t f_offset;
 		int offset;
-		int isize; 
+		int isize;
 		int pg_index;
 		int error;
 		int error_ret = 0;
@@ -5175,11 +5023,11 @@ hfs_pageout(struct vnop_pageout_args *ap)
 		isize = ap->a_size;
 		f_offset = ap->a_f_offset;
 
-		/* 
-		 * Scan from the back to find the last page in the UPL, so that we 
+		/*
+		 * Scan from the back to find the last page in the UPL, so that we
 		 * aren't looking at a UPL that may have already been freed by the
 		 * preceding aborts/completions.
-		 */ 
+		 */
 		for (pg_index = ((isize) / PAGE_SIZE); pg_index > 0;) {
 			if (upl_page_present(pl, --pg_index))
 				break;
@@ -5189,14 +5037,14 @@ hfs_pageout(struct vnop_pageout_args *ap)
 			}
 		}
 
-		/* 
+		/*
 		 * initialize the offset variables before we touch the UPL.
 		 * a_f_offset is the position into the file, in bytes
 		 * offset is the position into the UPL, in bytes
 		 * pg_index is the pg# of the UPL we're operating on.
-		 * isize is the offset into the UPL of the last non-clean page. 
+		 * isize is the offset into the UPL of the last non-clean page.
 		 */
-		isize = ((pg_index + 1) * PAGE_SIZE);	
+		isize = ((pg_index + 1) * PAGE_SIZE);
 
 		offset = 0;
 		pg_index = 0;
@@ -5222,7 +5070,7 @@ hfs_pageout(struct vnop_pageout_args *ap)
 				panic ("hfs_vnop_pageout: unforeseen clean page @ index %d for UPL %p\n", pg_index, upl);
 			}
 
-			/* 
+			/*
 			 * We know that we have at least one dirty page.
 			 * Now checking to see how many in a row we have
 			 */
@@ -5253,11 +5101,11 @@ hfs_pageout(struct vnop_pageout_args *ap)
 		}
 	} /* end block for v2 pageout behavior */
 	else {
-		/* 
+		/*
 		 * just call cluster_pageout for old pre-v2 behavior
 		 */
 		retval = cluster_pageout(vp, upl, a_pl_offset, ap->a_f_offset,
-				ap->a_size, filesize, a_flags);		
+				ap->a_size, filesize, a_flags);
 	}
 
 	/*
@@ -5269,7 +5117,6 @@ hfs_pageout(struct vnop_pageout_args *ap)
 						|| ISSET(cp->c_flag, C_MIGHT_BE_DIRTY_FROM_MAPPING))) {
 		hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 
-		// Check again with lock
 		bool mapped_writable = ubc_is_mapped_writable(vp);
 		if (mapped_writable
 			|| ISSET(cp->c_flag, C_MIGHT_BE_DIRTY_FROM_MAPPING)) {
@@ -5300,9 +5147,9 @@ hfs_pageout(struct vnop_pageout_args *ap)
 
 pageout_done:
 	if (is_pageoutv2) {
-		/* 
-		 * Release the truncate lock.  Note that because 
-		 * we may have taken the lock recursively by 
+		/*
+		 * Release the truncate lock.  Note that because
+		 * we may have taken the lock recursively by
 		 * being invoked via ubc_msync due to lockdown,
 		 * we should release it recursively, too.
 		 */
@@ -5344,7 +5191,7 @@ hfs_vnop_bwrite(struct vnop_bwrite_args *ap)
 	    (VTOC(vp)->c_fileid == kHFSAttributesFileID) ||
 	    (vp == VTOHFS(vp)->hfc_filevp)) {
 
-		/* 
+		/*
 		 * Swap and validate the node if it is in native byte order.
 		 * This is always be true on big endian, so we always validate
 		 * before writing here.  On little endian, the node typically has
@@ -5359,7 +5206,7 @@ hfs_vnop_bwrite(struct vnop_bwrite_args *ap)
 			/* not found in cache ==> came from disk */
 			block.blockReadFromDisk = (buf_fromcache(bp) == 0);
 			block.blockSize = buf_count(bp);
-    
+
 			/* Endian un-swap B-Tree node */
 			retval = hfs_swap_BTNode (&block, vp, kSwapBTNodeHostToBig, false);
 			if (retval)
@@ -5369,7 +5216,6 @@ hfs_vnop_bwrite(struct vnop_bwrite_args *ap)
 
 	/* This buffer shouldn't be locked anymore but if it is clear it */
 	if ((buf_flags(bp) & B_LOCKED)) {
-	        // XXXdbg
 	        if (VTOHFS(vp)->jnl) {
 		        panic("hfs: CLEARING the lock bit on bp %p\n", bp);
 		}
@@ -5379,7 +5225,6 @@ hfs_vnop_bwrite(struct vnop_bwrite_args *ap)
 
 	return (retval);
 }
-
 
 int
 hfs_pin_block_range(struct hfsmount *hfsmp, int pin_state, uint32_t start_block, uint32_t nblocks)
@@ -5419,9 +5264,6 @@ hfs_pin_block_range(struct hfsmount *hfsmp, int pin_state, uint32_t start_block,
 	return err;
 }
 
-//
-// The cnode lock should already be held on entry to this function
-//
 int
 hfs_pin_vnode(struct hfsmount *hfsmp, struct vnode *vp, int pin_state, uint32_t *num_blocks_pinned)
 {
@@ -5434,13 +5276,13 @@ hfs_pin_vnode(struct hfsmount *hfsmp, struct vnode *vp, int pin_state, uint32_t 
 	if (num_blocks_pinned) {
 		*num_blocks_pinned = 0;
 	}
-	
+
 	if (vnode_vtype(vp) != VREG) {
 		/* Not allowed to pin directories or symlinks */
 		printf("hfs: can't pin vnode of type %d\n", vnode_vtype(vp));
 		return (EPERM);
 	}
-	
+
 	if (fp->ff_unallocblocks) {
 		printf("hfs: can't pin a vnode w/unalloced blocks (%d)\n", fp->ff_unallocblocks);
 		return (EINVAL);
@@ -5450,17 +5292,14 @@ hfs_pin_vnode(struct hfsmount *hfsmp, struct vnode *vp, int pin_state, uint32_t 
 	 * It is possible that if the caller unlocked/re-locked the cnode after checking
 	 * for C_NOEXISTS|C_DELETED that the file could have been deleted while the
 	 * cnode was unlocked.  So check the condition again and return ENOENT so that
-	 * the caller knows why we failed to pin the vnode. 
+	 * the caller knows why we failed to pin the vnode.
 	 */
 	if (VTOC(vp)->c_flag & (C_NOEXISTS|C_DELETED)) {
-		// makes no sense to pin something that's pending deletion
 		return ENOENT;
 	}
 
 	if (fp->ff_blocks == 0 && (VTOC(vp)->c_bsdflags & UF_COMPRESSED)) {
 		if (!VNODE_IS_RSRC(vp) && hfs_vgetrsrc(hfsmp, vp, &rsrc_vp) == 0) {
-			//printf("hfs: fileid %d resource fork nblocks: %d / size: %lld\n", VTOC(vp)->c_fileid,
-			//       VTOC(rsrc_vp)->c_rsrcfork->ff_blocks,VTOC(rsrc_vp)->c_rsrcfork->ff_size);
 
 			fp = VTOC(rsrc_vp)->c_rsrcfork;
 			need_put = 1;
@@ -5468,11 +5307,6 @@ hfs_pin_vnode(struct hfsmount *hfsmp, struct vnode *vp, int pin_state, uint32_t 
 	}
 	if (fp->ff_blocks == 0) {
 		if (need_put) {
-			//
-			// use a distinct error code for a compressed file that has no resource fork;
-			// we return EALREADY to indicate that the data is already probably hot file
-			// cached because it's in an EA and the attributes btree is on the ssd
-			// 
 			err = EALREADY;
 		} else {
 			err = EINVAL;
@@ -5490,10 +5324,10 @@ hfs_pin_vnode(struct hfsmount *hfsmp, struct vnode *vp, int pin_state, uint32_t 
 		if (err) {
 			break;
 		} else {
-			npinned += fp->ff_extents[i].blockCount;			
+			npinned += fp->ff_extents[i].blockCount;
 		}
 	}
-	
+
 	if (err || npinned == 0) {
 		goto out;
 	}
@@ -5526,21 +5360,14 @@ out:
 	if (num_blocks_pinned) {
 		*num_blocks_pinned = npinned;
 	}
-	
+
 	if (need_put && rsrc_vp) {
-		//
-		// have to unlock the cnode since it's shared between the
-		// resource fork vnode and the data fork vnode (and the
-		// vnode_put() may need to re-acquire the cnode lock to
-		// reclaim the resource fork vnode)
-		//
 		hfs_unlock(VTOC(vp));
 		vnode_put(rsrc_vp);
 		hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 	}
 	return err;
 }
-
 
 /*
  * Relocate a file to a new location on disk
@@ -5602,7 +5429,7 @@ hfs_relocate(struct  vnode *vp, u_int32_t  blockHint, kauth_cred_t cred,
 		/* Not allowed to move symlinks. */
 		return (EPERM);
 	}
-	
+
 	hfsmp = VTOHFS(vp);
 	if (hfsmp->hfs_flags & HFS_FRAGMENTED_FREESPACE) {
 		return (ENOSPC);
@@ -5614,7 +5441,7 @@ hfs_relocate(struct  vnode *vp, u_int32_t  blockHint, kauth_cred_t cred,
 		return (EINVAL);
 
 #if CONFIG_PROTECT
-	/* 
+	/*
 	 * <rdar://problem/9118426>
 	 * Disable HFS file relocation on content-protected filesystems
 	 */
@@ -5626,7 +5453,6 @@ hfs_relocate(struct  vnode *vp, u_int32_t  blockHint, kauth_cred_t cred,
 	if (hfsmp->hfs_flags & HFS_SSD) {
 		return EINVAL;
 	}
-
 
 	blksize = hfsmp->blockSize;
 	if (blockHint == 0)
@@ -5820,7 +5646,7 @@ restore:
 		lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
 	}
 
-	(void) TruncateFileC(hfsmp, (FCB*)fp, fp->ff_size, 0, FORK_IS_RSRC(fp), 
+	(void) TruncateFileC(hfsmp, (FCB*)fp, fp->ff_size, 0, FORK_IS_RSRC(fp),
 						 FTOC(fp)->c_fileid, false);
 
 	hfs_systemfile_unlock(hfsmp, lockflags);
@@ -5830,7 +5656,6 @@ restore:
 		hfs_unlock_truncate(cp, HFS_LOCK_DEFAULT);
 	goto exit;
 }
-
 
 /*
  * Clone a file's data within the file.
@@ -5857,7 +5682,7 @@ hfs_clonefile(struct vnode *vp, int blkstart, int blkcnt, int blksize)
 
 #if CONFIG_PROTECT
 	if ((error = cp_handle_vnop(vp, CP_WRITE_ACCESS, 0)) != 0) {
-		hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);	
+		hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 		return (error);
 	}
 #endif /* CONFIG_PROTECT */
@@ -5878,7 +5703,7 @@ hfs_clonefile(struct vnode *vp, int blkstart, int blkcnt, int blksize)
 		}
 		if (uio_resid(auio) != 0) {
 			printf("hfs_clonefile: cluster_read: uio_resid = %lld\n", (int64_t)uio_resid(auio));
-			error = EIO;		
+			error = EIO;
 			break;
 		}
 
@@ -5894,9 +5719,9 @@ hfs_clonefile(struct vnode *vp, int blkstart, int blkcnt, int blksize)
 		}
 		if (uio_resid(auio) != 0) {
 			printf("hfs_clonefile: cluster_write failed - uio_resid not zero\n");
-			error = EIO;		
+			error = EIO;
 			break;
-		}	
+		}
 		offset += iosize;
 	}
 	uio_free(auio);
@@ -5904,7 +5729,7 @@ hfs_clonefile(struct vnode *vp, int blkstart, int blkcnt, int blksize)
 	if ((blksize & PAGE_MASK)) {
 		/*
 		 * since the copy may not have started on a PAGE
-		 * boundary (or may not have ended on one), we 
+		 * boundary (or may not have ended on one), we
 		 * may have pages left in the cache since NOCACHE
 		 * will let partially written pages linger...
 		 * lets just flush the entire range to make sure
@@ -5922,7 +5747,7 @@ hfs_clonefile(struct vnode *vp, int blkstart, int blkcnt, int blksize)
 	}
 	hfs_free_data_shareable(bufp, bufsize);
 
-	hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);	
+	hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 	return (error);
 }
 
@@ -5946,7 +5771,6 @@ hfs_clonesysfile(struct vnode *vp, int blkstart, int blkcnt, int blksize,
 	int  breadcnt;
         int  i;
 	int  error = 0;
-
 
 	iosize = GetLogicalBlockSize(vp);
 	bufsize = MIN(blkcnt * blksize, 1024 * 1024) & ~(iosize - 1);
@@ -5980,7 +5804,7 @@ hfs_clonesysfile(struct vnode *vp, int blkstart, int blkcnt, int blksize,
 
 			offset += iosize;
 		}
-	
+
 		/*
 		 * Write up to a megabyte
 		 */
@@ -6031,7 +5855,7 @@ errno_t hfs_flush_invalid_ranges(vnode_t vp)
 	int max_exts = 16;
 	struct ext {
 		off_t start, end;
-	} exts_buf[max_exts];		// 256 bytes
+	} exts_buf[max_exts];
 	struct ext *exts = exts_buf;
 	int ext_count = 0;
 	errno_t ret;

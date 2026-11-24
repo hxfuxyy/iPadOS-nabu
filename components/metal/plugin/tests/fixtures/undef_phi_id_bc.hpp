@@ -1,5 +1,4 @@
-// undef_phi_id: the bitcode of tools/kernels/undef_phi_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/undef_phi_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -175,4 +174,4 @@ constexpr uint8_t undef_phi_id_bc[] = {
 
 constexpr size_t undef_phi_id_bc_size = sizeof undef_phi_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

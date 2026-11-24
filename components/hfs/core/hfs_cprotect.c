@@ -67,8 +67,6 @@ static int cp_check_access (cnode_t *cp, struct hfsmount *hfsmp, int vnop);
 static int cp_unwrap(struct hfsmount *, struct cprotect *, struct cnode *);
 static void cp_init_access(aks_cred_t access, struct cnode *cp);
 
-// -- cp_key_pair accessors --
-
 void cpkp_init(cp_key_pair_t *cpkp, uint16_t max_pers_key_len,
 			   uint16_t max_cached_key_len)
 {
@@ -81,7 +79,6 @@ void cpkp_init(cp_key_pair_t *cpkp, uint16_t max_pers_key_len,
 
 	cpx_init(cpkp_cpx(cpkp), max_cached_key_len);
 
-	// Default to using offsets
 	cpx_set_use_offset_for_iv(cpkp_cpx(cpkp), true);
 }
 
@@ -116,7 +113,6 @@ static void cpkp_set_pers_key_len(cp_key_pair_t *cpkp, uint16_t key_len)
 #pragma clang diagnostic ignored "-Wcast-qual"
 cpx_t cpkp_cpx(const cp_key_pair_t *cpkp)
 {
-	// Cast to remove const qualifier
 	return (cpx_t)&cpkp->cpkp_cpx;
 }
 #pragma clang diagnostic pop
@@ -151,8 +147,6 @@ void cpkp_copy(const cp_key_pair_t *src, cp_key_pair_t *dst)
 	memcpy(cpkp_pers_key(dst), cpkp_pers_key(src), key_len);
 	cpx_copy(cpkp_cpx(src), cpkp_cpx(dst));
 }
-
-// --
 
 bool cp_is_supported_version(uint16_t vers)
 {
@@ -200,9 +194,7 @@ void cp_io_params(__unused hfsmount_t *hfsmp, cprotect_t cpr,
 			 */
 			hfs_assert(direction == VNODE_WRITE);
 
-			// For release builds, just in case...
 			if (direction == VNODE_READ) {
-				// Use the old key and offset
 				goto old_key;
 			}
 
@@ -211,12 +203,10 @@ void cp_io_params(__unused hfsmount_t *hfsmp, cprotect_t cpr,
 													  hfsmp->blockSize) + off_rsrc - roll_loc;
 		}
 
-		// Use new key
 		io_params->cpx = cpkp_cpx(ckr->ckr_keys);
 		return;
 	}
 old_key:
-	// Use old key...
 #endif
 
 	io_params->max_len = INT64_MAX;
@@ -257,7 +247,7 @@ cp_key_revision_t cp_next_key_revision(cp_key_revision_t rev)
 /*
  * Allocate and initialize a cprotect blob for a new cnode.
  * Called from hfs_getnewvnode: cnode is locked exclusive.
- * 
+ *
  * Read xattr data off the cnode. Then, if conditions permit,
  * unwrap the file key and cache it in the cprotect blob.
  */
@@ -271,7 +261,7 @@ cp_entry_init(struct cnode *cp, struct mount *mp)
 	/*
 	 * The cnode should be locked at this point, regardless of whether or not
 	 * we are creating a new item in the namespace or vending a vnode on behalf
-	 * of lookup.  The only time we tell getnewvnode to skip the lock is when 
+	 * of lookup.  The only time we tell getnewvnode to skip the lock is when
 	 * constructing a resource fork vnode. But a resource fork vnode must come
 	 * after the regular data fork cnode has already been constructed.
 	 */
@@ -286,7 +276,7 @@ cp_entry_init(struct cnode *cp, struct mount *mp)
 	}
 
 	if (hfsmp->hfs_running_cp_major_vers == 0) {
-		panic ("hfs cp: no running mount point version! ");		
+		panic ("hfs cp: no running mount point version! ");
 	}
 
 	hfs_assert(cp->c_cpentry == NULL);
@@ -320,7 +310,7 @@ cp_entry_init(struct cnode *cp, struct mount *mp)
 		}
 	}
 
-	/* 
+	/*
 	 * Bail out if:
 	 * a) error was not ENOATTR (we got something bad from the getxattr call)
 	 * b) we encountered an error setting the xattr above.
@@ -328,7 +318,7 @@ cp_entry_init(struct cnode *cp, struct mount *mp)
 	 */
 	if (error) {
 		goto out;
-	}	
+	}
 
 	cp->c_cpentry = entry;
 
@@ -348,7 +338,7 @@ out:
 
 /*
  * cp_setup_newentry
- * 
+ *
  * Generate a keyless cprotect structure for use with the new AppleKeyStore kext.
  * Since the kext is now responsible for vending us both wrapped/unwrapped keys
  * we need to create a keyless xattr upon file / directory creation. When we have the inode value
@@ -370,7 +360,7 @@ int cp_setup_newentry (struct hfsmount *hfsmp, struct cnode *dcp,
 	if (hfsmp->hfs_running_cp_major_vers == 0) {
 		panic ("CP: major vers not set in mount!");
 	}
-	
+
 	if (S_ISDIR (cmode))  {
 		isdir = 1;
 	}
@@ -392,15 +382,15 @@ int cp_setup_newentry (struct hfsmount *hfsmp, struct cnode *dcp,
 		}
 	}
 	else {
-		/* 
+		/*
 		 * If no valid class was supplied, behave differently depending on whether or not
 		 * the item being created is a file or directory.
-		 * 
+		 *
 		 * for FILE:
 		 * 		If parent directory has a non-zero class, use that.
 		 * 		If parent directory has a zero class (not set), then attempt to
 		 *		apply the mount point default.
-		 * 
+		 *
 		 * for DIRECTORY:
 		 *		Directories always inherit from the parent; if the parent
 		 * 		has a NONE class set, then we can continue to use that.
@@ -410,7 +400,7 @@ int cp_setup_newentry (struct hfsmount *hfsmp, struct cnode *dcp,
 			/* If the parent class is not valid, default to the mount point value */
 			if (cp_is_valid_class(1, parentclass)) {
 				if (isdir) {
-					target_class = parentclass;	
+					target_class = parentclass;
 				}
 				else if (parentclass != PROTECTION_CLASS_DIR_NONE) {
 					/* files can inherit so long as it's not NONE */
@@ -426,9 +416,9 @@ int cp_setup_newentry (struct hfsmount *hfsmp, struct cnode *dcp,
 	if (entry == NULL) {
 		*tmpentry = NULL;
 		return ENOMEM;
-	}	
+	}
 
-	/* 
+	/*
 	 * We don't have keys yet, so fill in what we can.  At this point
 	 * this blob has no keys and it has no backing xattr.  We just know the
 	 * target class.
@@ -479,13 +469,11 @@ cp_entry_destroy(hfsmount_t *hfsmp, struct cprotect *entry_ptr)
 	cp_entry_dealloc(hfsmp, entry_ptr);
 }
 
-
 int
-cp_fs_protected (mount_t mnt) 
+cp_fs_protected (mount_t mnt)
 {
 	return (vfs_flags(mnt) & MNT_CPROTECT);
 }
-
 
 /*
  * Return a pointer to underlying cnode if there is one for this vnode.
@@ -505,7 +493,6 @@ cp_get_protected_cnode(struct vnode *vp)
 
 	return vnode_fsnode(vp);
 }
-
 
 /*
  * Sets *class to persistent class associated with vnode,
@@ -557,7 +544,7 @@ cp_vnode_getclass(struct vnode *vp, cp_key_class_t *class)
 	if (entry == NULL) {
 		panic("Content Protection: uninitialized cnode %p", cp);
 	}
-	
+
 	/* Note that we may not have keys yet, but we know the target class. */
 
 	if (error == 0) {
@@ -640,14 +627,14 @@ cp_vnode_setclass(struct vnode *vp, cp_key_class_t newclass)
 		goto out;
 	}
 
-	/* 
-	 * re-wrap per-file key with new class.  
-	 * Generate an entirely new key if switching to F. 
+	/*
+	 * re-wrap per-file key with new class.
+	 * Generate an entirely new key if switching to F.
 	 */
 	if (vnode_isreg(vp)) {
 		/*
 		 * The vnode is a file.  Before proceeding with the re-wrap, we need
-		 * to unwrap the keys before proceeding.  This is to ensure that 
+		 * to unwrap the keys before proceeding.  This is to ensure that
 		 * the destination class's properties still work appropriately for the
 		 * target class (since B allows I/O but an unwrap prior to the next unlock
 		 * will not be allowed).
@@ -746,15 +733,15 @@ cp_vnode_setclass(struct vnode *vp, cp_key_class_t newclass)
 	else if (vnode_isdir(vp)) {
 		/* For directories, just update the pclass.  newclass is only effective class */
 		entry->cp_pclass = newclass;
-		error = 0;	
+		error = 0;
 	}
 	else {
 		/* anything else, just error out */
 		error = EINVAL;
-		goto out;	
+		goto out;
 	}
-	
-	/* 
+
+	/*
 	 * We get here if the new class was F, or if we were re-wrapping a cprotect that already
 	 * existed. If the keys were never generated, then they'll skip the setxattr calls.
 	 */
@@ -772,7 +759,6 @@ out:
 	hfs_unlock(cp);
 	return error;
 }
-
 
 int cp_vnode_transcode(vnode_t vp, cp_key_t *k)
 {
@@ -873,7 +859,6 @@ out:
 	return error;
 }
 
-
 /*
  * Check permission for the given operation (read, write) on this node.
  * Additionally, if the node needs work, do it:
@@ -937,7 +922,7 @@ cp_handle_vnop(struct vnode *vp, int vnop, int ioflag)
 		 * when CONFIG_PROTECT is enabled during XNU building.
 		 */
 
-		/* 
+		/*
 		 * All files should have cprotect structs.  It's possible to encounter
 		 * a directory from a V2.0 CP system but all files should have protection
 		 * EAs
@@ -964,7 +949,6 @@ cp_handle_vnop(struct vnode *vp, int vnop, int ioflag)
 		/* check for raw encrypted access before bailing out */
 		if ((ioflag & IO_ENCRYPTED)
 #if HFS_CONFIG_KEY_ROLL
-			// If we're rolling, we need the keys
 			&& !hfs_is_key_rolling(cp)
 #endif
 			&& (vnop == CP_READ_ACCESS)) {
@@ -983,7 +967,6 @@ cp_handle_vnop(struct vnode *vp, int vnop, int ioflag)
 		if (!S_ISREG(cp->c_mode))
 			goto out;
 
-		// If we have a persistent key and the cached key, we're done
 		if (!cp_needs_pers_key(entry)
 			&& cpx_has_key(cpkp_cpx(entry->cp_keys))) {
 			goto out;
@@ -1002,13 +985,13 @@ cp_handle_vnop(struct vnode *vp, int vnop, int ioflag)
 	/* generate new keys if none have ever been saved */
 	if (cp_needs_pers_key(entry)) {
 		struct cprotect *newentry = NULL;
-		/* 
+		/*
 		 * It's ok if this ends up being wrapped in a different class than 'pclass'.
-		 * class modification is OK here. 
-		 */		
+		 * class modification is OK here.
+		 */
 		uint32_t flags = CP_KEYWRAP_DIFFCLASS;
 
-		error = cp_generate_keys (hfsmp, cp, CP_CLASS(cp->c_cpentry->cp_pclass), flags, &newentry);	
+		error = cp_generate_keys (hfsmp, cp, CP_CLASS(cp->c_cpentry->cp_pclass), flags, &newentry);
 		if (error == 0) {
 			cp_replace_entry (hfsmp, cp, newentry);
 			entry = newentry;
@@ -1058,14 +1041,13 @@ static void cp_log_eperm (struct vnode* vp, int pclass, boolean_t create) {
 	}
 
 	if (create) {
-		dbgop = "create";	
+		dbgop = "create";
 	}
-	
+
 	printf("proc %s (pid %d) class %d, op: %s failure @ file %s\n", procname, ppid, pclass, dbgop, fname);
 }
 #endif
 #endif
-
 
 int
 cp_handle_open(struct vnode *vp, int mode)
@@ -1087,10 +1069,8 @@ cp_handle_open(struct vnode *vp, int mode)
 
 	cp = VTOC(vp);
 
-	// Allow if raw encrypted mode requested
 	if (ISSET(mode, FENCRYPTED)) {
 #if HFS_CONFIG_KEY_ROLL
-		// If we're rolling, we need the keys
 		hfs_lock_always(cp, HFS_SHARED_LOCK);
 		bool rolling = hfs_is_key_rolling(cp);
 		hfs_unlock(cp);
@@ -1113,7 +1093,7 @@ cp_handle_open(struct vnode *vp, int mode)
 
 	entry = cp->c_cpentry;
 	if (entry == NULL) {
-		/* 
+		/*
 		 * If the mount is protected and we couldn't get a cprotect for this vnode,
 		 * then it's not valid for opening.
 		 */
@@ -1137,39 +1117,39 @@ cp_handle_open(struct vnode *vp, int mode)
 		if (error == 0) {
 			cp_replace_entry (hfsmp, cp, newentry);
 			entry = newentry;
-		}	
+		}
 		else {
 			goto out;
 		}
-	}	
+	}
 
 	/*
-	 * We want to minimize the number of unwraps that we'll have to do since 
-	 * the cost can vary, depending on the platform we're running. 
+	 * We want to minimize the number of unwraps that we'll have to do since
+	 * the cost can vary, depending on the platform we're running.
 	 */
 	switch (CP_CLASS(entry->cp_pclass)) {
 		case PROTECTION_CLASS_B:
 			if (mode & O_CREAT) {
-				/* 
+				/*
 				 * Class B always allows creation.  Since O_CREAT was passed through
 				 * we infer that this was a newly created vnode/cnode.  Even though a potential
 				 * race exists when multiple threads attempt to create/open a particular
 				 * file, only one can "win" and actually create it.  VFS will unset the
-				 * O_CREAT bit on the loser.	 
-				 * 
-				 * Note that skipping the unwrap check here is not a security issue -- 
+				 * O_CREAT bit on the loser.
+				 *
+				 * Note that skipping the unwrap check here is not a security issue --
 				 * we have to unwrap the key permanently upon the first I/O.
 				 */
 				break;
 			}
-			
+
 			if (cpx_has_key(cpkp_cpx(entry->cp_keys)) && !ISSET(mode, FENCRYPTED)) {
 				/*
 				 * For a class B file, attempt the unwrap if we have the key in
-				 * core already. 
-				 * The device could have just transitioned into the lock state, and 
+				 * core already.
+				 * The device could have just transitioned into the lock state, and
 				 * this vnode may not yet have been purged from the vnode cache (which would
-				 * remove the keys). 
+				 * remove the keys).
 				 */
 				struct aks_cred_s access_in;
 				struct aks_wrapped_key_s wrapped_key_in;
@@ -1193,25 +1173,25 @@ cp_handle_open(struct vnode *vp, int mode)
 			 * At this point, we know that we need to attempt an unwrap if needed; we want
 			 * to makes sure that open(2) fails properly if the device is either just-locked
 			 * or never made it past first unlock.  Since the keybag serializes access to the
-			 * unwrapping keys for us and only calls our VFS callback once they've been purged, 
+			 * unwrapping keys for us and only calls our VFS callback once they've been purged,
 			 * we will get here in two cases:
-			 * 
-			 * A) we're in a window before the wrapping keys are purged; this is OK since when they get 
-			 * purged, the vnode will get flushed if needed.
-			 * 
-			 * B) The keys are already gone.  In this case, the restore_keys call below will fail. 
 			 *
-			 * Since this function is bypassed entirely if we're opening a raw encrypted file, 
+			 * A) we're in a window before the wrapping keys are purged; this is OK since when they get
+			 * purged, the vnode will get flushed if needed.
+			 *
+			 * B) The keys are already gone.  In this case, the restore_keys call below will fail.
+			 *
+			 * Since this function is bypassed entirely if we're opening a raw encrypted file,
 			 * we can always attempt the restore.
 			 */
 			if (!cpx_has_key(cpkp_cpx(entry->cp_keys))) {
 				error = cp_restore_keys(entry, hfsmp, cp);
 			}
-	
+
 			if (error) {
 				error = EPERM;
 			}
-	
+
 			break;
 
 		case PROTECTION_CLASS_D:
@@ -1233,7 +1213,6 @@ out:
 	return error;
 }
 
-
 /*
  * cp_getrootxattr:
  * Gets the EA we set on the root folder (fileid 1) to get information about the
@@ -1242,7 +1221,7 @@ out:
  * converted to native endian-ness as needed.
  */
 int
-cp_getrootxattr(struct hfsmount* hfsmp, struct cp_root_xattr *outxattr) 
+cp_getrootxattr(struct hfsmount* hfsmp, struct cp_root_xattr *outxattr)
 {
 	void	*buf;
 
@@ -1327,9 +1306,9 @@ cp_setrootxattr(struct hfsmount *hfsmp, struct cp_root_xattr *newxattr)
 	args.a_desc = NULL;
 	args.a_vp = NULL;
 	args.a_name = CONTENT_PROTECTION_XATTR_NAME;
-	args.a_uio = NULL; //pass data ptr instead
+	args.a_uio = NULL;
 	args.a_options = 0;
-	args.a_context = NULL; //no context needed, only done from mount.
+	args.a_context = NULL;
 
 	const uint64_t flags = newxattr->flags;
 
@@ -1374,7 +1353,6 @@ cp_setrootxattr(struct hfsmount *hfsmp, struct cp_root_xattr *newxattr)
 	return error;
 }
 
-
 /*
  * Stores new xattr data on the cnode.
  * cnode lock held exclusive (if available).
@@ -1390,7 +1368,6 @@ int cp_setxattr(struct cnode *cp, struct cprotect *entry, struct hfsmount *hfsmp
 	bool rolling = entry->cp_key_roll_ctx != NULL;
 
 	if (rolling && entry->cp_key_roll_ctx->ckr_off_rsrc == INT64_MAX) {
-		// We've finished rolling, but we still have the context
 		rolling = false;
 		cpkp = entry->cp_key_roll_ctx->ckr_keys;
 	}
@@ -1401,7 +1378,6 @@ int cp_setxattr(struct cnode *cp, struct cprotect *entry, struct hfsmount *hfsmp
 	}
 
 	if (hfsmp->hfs_running_cp_major_vers < CP_CURRENT_VERS) {
-		// Upgrade
 		printf("hfs: upgrading to cp version %u\n", CP_CURRENT_VERS);
 
 		struct cp_root_xattr root_xattr;
@@ -1478,7 +1454,7 @@ int cp_setxattr(struct cnode *cp, struct cprotect *entry, struct hfsmount *hfsmp
  */
 
 int
-cp_get_root_major_vers(vnode_t vp, uint32_t *level) 
+cp_get_root_major_vers(vnode_t vp, uint32_t *level)
 {
 	int err = 0;
 	struct hfsmount *hfsmp = NULL;
@@ -1555,8 +1531,8 @@ cp_vnode_is_eligible(struct vnode *vp)
 }
 
 #if DEBUG
-static const uint32_t cp_magic1 = 0x7b727063;	// cpr{
-static const uint32_t cp_magic2 = 0x7270637d;	// }cpr
+static const uint32_t cp_magic1 = 0x7b727063;
+static const uint32_t cp_magic2 = 0x7270637d;
 #endif
 
 struct cprotect *
@@ -1571,7 +1547,7 @@ cp_entry_alloc(cprotect_t old, uint16_t pers_key_len,
 	size_t size = cpkp_size(pers_key_len, cached_key_len);
 
 #if DEBUG
-	size += 4;	// Extra for magic2
+	size += 4;
 #endif
 
 	cp_entry = hfs_malloc_type(struct cprotect);
@@ -1580,13 +1556,12 @@ cp_entry_alloc(cprotect_t old, uint16_t pers_key_len,
 	cp_entry->cp_keys = hfs_malloc_zero_data(size);
 	if (cp_entry->cp_keys == NULL) {
 		hfs_free_type(cp_entry, struct cprotect);
-		return (NULL); 
+		return (NULL);
 	}
 	if (old) {
 		memcpy(cp_entry, old, offsetof(struct cprotect, cp_keys));
 
 #if HFS_CONFIG_KEY_ROLL
-		// We don't copy the key roll context
 		cp_entry->cp_key_roll_ctx = NULL;
 #endif
 	}
@@ -1624,10 +1599,10 @@ cp_entry_dealloc(__unused hfsmount_t *hfsmp, struct cprotect *entry)
 	cpkp_flush(entry->cp_keys);
 
 	size_t entry_size = cpkp_sizex(entry->cp_keys);
-	
-	/* 
+
+	/*
 	 * We are freeing the HFS cprotect, which contains the memory for 'cpx'
-	 * Don't forget to release the CPX AES context 
+	 * Don't forget to release the CPX AES context
 	 */
 	cpx_t embedded_cpx = cpkp_cpx(entry->cp_keys);
 	cpx_free_ctx (embedded_cpx);
@@ -1637,7 +1612,7 @@ cp_entry_dealloc(__unused hfsmount_t *hfsmp, struct cprotect *entry)
 	hfs_assert(*PTR_ADD(uint32_t *, entry, (sizeof(struct cprotect) - sizeof(cp_key_pair_t)
 										+ cpkp_sizex(entry->cp_keys) == cp_magic2)));
 
-	entry_size += 4;	// Extra for magic2
+	entry_size += 4;
 #endif
 
 	hfs_free_data(entry->cp_keys, entry_size);
@@ -1682,7 +1657,7 @@ static int cp_read_xattr_v4(__unused hfsmount_t *hfsmp, struct cp_xattr_v4 *xatt
 	/* set up entry with information from xattr */
 	cp_key_pair_t *cpkp = NULL;
 	cprotect_t entry;
-	
+
 	if (ISSET(options, CP_GET_XATTR_BASIC_INFO)) {
 		/* caller passed in a pre-allocated structure to get the basic info */
 		entry = *pcpr;
@@ -1694,7 +1669,6 @@ static int cp_read_xattr_v4(__unused hfsmount_t *hfsmp, struct cp_xattr_v4 *xatt
 
 	entry->cp_pclass = xattr->persistent_class;
 	entry->cp_key_os_version = xattr->key_os_version;
-
 
 	if (!ISSET(options, CP_GET_XATTR_BASIC_INFO)) {
 		if (xattr->key_size) {
@@ -1770,8 +1744,8 @@ int cp_read_xattr_v5(hfsmount_t *hfsmp, struct cp_xattr_v5 *xattr,
 
 	cp_key_pair_t *cpkp = NULL;
 	cprotect_t entry;
-	
-	/* 
+
+	/*
 	 * If option CP_GET_XATTR_BASIC_INFO is set, we only return basic
 	 * information about the file's protection (and not the key) and
 	 * we store the result in the structure the caller passed to us.
@@ -1894,7 +1868,7 @@ void cp_device_locked_callback(mount_t mp, cp_lock_state_t state)
 	hfsmp->hfs_cp_lock_state = state;
 
 	if (state == CP_LOCKED_STATE) {
-		/* 
+		/*
 		 * We respond only to lock events.  Since cprotect structs
 		 * decrypt/restore keys lazily, the unlock events don't
 		 * actually cause anything to happen.
@@ -1911,11 +1885,11 @@ cp_check_access(struct cnode *cp, struct hfsmount *hfsmp, int vnop __unused)
 {
 	int error = 0;
 
-	/* 
+	/*
 	 * For now it's OK to examine the state variable here without
 	 * holding the HFS lock.  This is only a short-circuit; if the state
 	 * transitions (or is in transition) after we examine this field, we'd
-	 * have to handle that anyway. 
+	 * have to handle that anyway.
 	 */
 	if (hfsmp->hfs_cp_lock_state == CP_UNLOCKED_STATE) {
 		return 0;
@@ -2056,8 +2030,7 @@ out:
 	return error;
 }
 
-
-/* 
+/*
  * cp_rewrap:
  *
  * Generate a new wrapped key based on the existing cache key.
@@ -2117,15 +2090,15 @@ cp_rewrap(struct cnode *cp, __unused hfsmount_t *hfsmp,
 
 	if (error == 0) {
 		/*
-		 * Verify that AKS returned to us a wrapped key of the 
-		 * target class requested.   
+		 * Verify that AKS returned to us a wrapped key of the
+		 * target class requested.
 		 */
 		/* Get the effective class here */
 		cp_key_class_t effective = CP_CLASS(wrapped_key_out.dp_class);
 		if (effective != key_class) {
-			/* 
+			/*
 			 * Fail the operation if defaults or some other enforcement
-			 * dictated that the class be wrapped differently. 
+			 * dictated that the class be wrapped differently.
 			 */
 
 			/* TODO: Invalidate the key when 12170074 unblocked */
@@ -2233,10 +2206,10 @@ cp_unwrap(__unused struct hfsmount *hfsmp, struct cprotect *entry, struct cnode 
  * cache keys for it at this time. Note that at the time this is called, the
  * directory entry has already been created and we are holding the cnode lock
  * on 'cp'.
- * 
+ *
  */
 int cp_generate_keys (struct hfsmount *hfsmp, struct cnode *cp, cp_key_class_t targetclass,
-		uint32_t keyflags, struct cprotect **newentry) 
+		uint32_t keyflags, struct cprotect **newentry)
 {
 
 	int error = 0;
@@ -2250,7 +2223,7 @@ int cp_generate_keys (struct hfsmount *hfsmp, struct cnode *cp, cp_key_class_t t
 	if (cp->c_cpentry == NULL) {
 		/* We can't do anything if it shouldn't be protected. */
 		return 0;
-	}	
+	}
 
 	/* Asserts for the underlying cprotect */
 	if (cp->c_cpentry->cp_flags & CP_NO_XATTR) {
@@ -2271,11 +2244,11 @@ int cp_generate_keys (struct hfsmount *hfsmp, struct cnode *cp, cp_key_class_t t
 	error = cp_new (&targetclass, hfsmp, cp, cp->c_mode, keyflags, key_revision,
 					(cp_new_alloc_fn)cp_entry_alloc, (void **)&newcp);
 	if (error) {
-		/* 
+		/*
 		 * Key generation failed. This is not necessarily fatal
-		 * since the device could have transitioned into the lock 
-		 * state before we called this.  
-		 */	
+		 * since the device could have transitioned into the lock
+		 * state before we called this.
+		 */
 		error = EPERM;
 		goto out;
 	}
@@ -2295,11 +2268,11 @@ int cp_generate_keys (struct hfsmount *hfsmp, struct cnode *cp, cp_key_class_t t
 		/* TODO: rdar://12170074 needs to be fixed before we can tell MKB */
 		if (newcp) {
 			cp_entry_destroy(hfsmp, newcp);
-		}	
+		}
 		goto out;
 	}
 
-	/* 
+	/*
 	 * If we get here then we can assert that:
 	 * 1) generated wrapped/unwrapped keys.
 	 * 2) wrote the new keys to disk.
@@ -2317,7 +2290,6 @@ void cp_replace_entry (hfsmount_t *hfsmp, struct cnode *cp, struct cprotect *new
 {
 	if (cp->c_cpentry) {
 #if HFS_CONFIG_KEY_ROLL
-		// Transfer the tentative reservation
 		if (cp->c_cpentry->cp_key_roll_ctx && newentry->cp_key_roll_ctx) {
 			newentry->cp_key_roll_ctx->ckr_tentative_reservation
 				= cp->c_cpentry->cp_key_roll_ctx->ckr_tentative_reservation;
@@ -2334,13 +2306,12 @@ void cp_replace_entry (hfsmount_t *hfsmp, struct cnode *cp, struct cprotect *new
 	return;
 }
 
-
 /*
  * cp_new
  *
  * Given a double-pointer to a cprotect, generate keys (either in-kernel or from keystore),
  * allocate a cprotect, and vend it back to the caller.
- * 
+ *
  * Additionally, decide if keys are even needed -- directories get cprotect data structures
  * but they do not have keys.
  *
@@ -2373,14 +2344,14 @@ cp_new(cp_key_class_t *newclass_eff, __unused struct hfsmount *hfsmp, struct cno
 
 	/*
 	 * Step 1: Generate Keys if needed.
-	 * 
+	 *
 	 * For class F files, the kernel provides the key.
 	 * PROTECTION_CLASS_F is in-use by VM swapfile; it represents a transient
 	 * key that is only good as long as the file is open.  There is no
 	 * wrapped key, so there isn't anything to wrap.
 	 *
-	 * For class A->D files, the key store provides the key 
-	 * 
+	 * For class A->D files, the key store provides the key
+	 *
 	 * For Directories, we only give them a class ; no keys.
 	 */
 	if (S_ISDIR (cmode)) {
@@ -2391,7 +2362,7 @@ cp_new(cp_key_class_t *newclass_eff, __unused struct hfsmount *hfsmp, struct cno
 		error = 0;
 	}
 	else {
-		/* Must be a file */         
+		/* Must be a file */
 		if (key_class == PROTECTION_CLASS_F) {
 			/* class F files are not wrapped; they can still use the max key size */
 			new_key_len = CP_MAX_KEYSIZE;
@@ -2401,21 +2372,21 @@ cp_new(cp_key_class_t *newclass_eff, __unused struct hfsmount *hfsmp, struct cno
 			error = 0;
 		}
 		else {
-			/* 
+			/*
 			 * The keystore is provided the file ID so that it can associate
-			 * the wrapped backup blob with this key from userspace. This 
+			 * the wrapped backup blob with this key from userspace. This
 			 * lookup occurs after successful file creation.  Beyond this, the
 			 * file ID is not used.  Note that there is a potential race here if
-			 * the file ID is re-used.  
+			 * the file ID is re-used.
 			 */
 			cp_init_access(&access_in, cp);
-		
+
 			bzero(&key_out, sizeof(key_out));
 			key_out.key = new_key;
 			key_out.iv_key = iv_key;
-			/* 
+			/*
 			 * AKS will override our key length fields, but we need to supply
-			 * the length of the buffer in those length fields so that 
+			 * the length of the buffer in those length fields so that
 			 * AKS knows hoa many bytes it has to work with.
 			 */
 			key_out.key_len = new_key_len;
@@ -2445,14 +2416,14 @@ cp_new(cp_key_class_t *newclass_eff, __unused struct hfsmount *hfsmp, struct cno
 
 			if (key_out.iv_key_len != CP_IV_KEYSIZE) {
 				panic ("cp_new: invalid iv key length! (%ul) \n", key_out.iv_key_len);
-			}	
-		
-			/* 
-			 * AKS is allowed to override our preferences and wrap with a 
-			 * different class key for policy reasons. If we were told that 
-			 * any class other than the one specified is unacceptable then error out 
-			 * if that occurred.  Check that the effective class returned by 
-			 * AKS is the same as our effective new class 
+			}
+
+			/*
+			 * AKS is allowed to override our preferences and wrap with a
+			 * different class key for policy reasons. If we were told that
+			 * any class other than the one specified is unacceptable then error out
+			 * if that occurred.  Check that the effective class returned by
+			 * AKS is the same as our effective new class
 			 */
 			if (CP_CLASS(wrapped_key_out.dp_class) != key_class) {
 				if (!ISSET(keyflags, CP_KEYWRAP_DIFFCLASS)) {
@@ -2516,7 +2487,6 @@ cpnew_fail:
 	return error;
 }
 
-
 /* Initialize the aks_cred_t structure passed to AKS */
 static void cp_init_access(aks_cred_t access, struct cnode *cp)
 {
@@ -2534,7 +2504,6 @@ static void cp_init_access(aks_cred_t access, struct cnode *cp)
 		/* is it a rsrc */
 		vp = CTOV(cp,1);
 		if (vp == NULL) {
-			//leave the struct bzeroed. 
 			return;
 		}
 	}
@@ -2546,7 +2515,7 @@ static void cp_init_access(aks_cred_t access, struct cnode *cp)
 	access->inode = cp->c_fileid;
 	access->pid = proc_pid(proc);
 	access->uid = kauth_cred_getuid(cred);
-	uuid_copy (access->volume_uuid, hfs_uuid);	
+	uuid_copy (access->volume_uuid, hfs_uuid);
 
 	if (cp->c_cpentry)
 		access->key_revision = cp->c_cpentry->cp_key_revision;
@@ -2559,7 +2528,6 @@ static void cp_init_access(aks_cred_t access, struct cnode *cp)
 errno_t cp_set_auto_roll(hfsmount_t *hfsmp,
 						 const hfs_key_auto_roll_args_t *args)
 {
-	// 64 bytes should be OK on the stack
 	_Static_assert(sizeof(struct cp_root_xattr) < 64, "cp_root_xattr too big!");
 
 	struct cp_root_xattr xattr;
@@ -2604,11 +2572,9 @@ errno_t cp_set_auto_roll(hfsmount_t *hfsmp,
 bool cp_should_auto_roll(hfsmount_t *hfsmp, cprotect_t cpr)
 {
 	if (cpr->cp_key_roll_ctx) {
-		// Already rolling
 		return false;
 	}
 
-	// Only automatically roll class A, B & C
 	if (CP_CLASS(cpr->cp_pclass) < PROTECTION_CLASS_A
 		|| CP_CLASS(cpr->cp_pclass) > PROTECTION_CLASS_C) {
 		return false;
@@ -2628,26 +2594,23 @@ bool cp_should_auto_roll(hfsmount_t *hfsmp, cprotect_t cpr)
 
 	if (!hfsmp->hfs_auto_roll_min_key_os_version
 		&& !hfsmp->hfs_auto_roll_max_key_os_version) {
-		// No minimum or maximum set
 		return false;
 	}
 
 	if (hfsmp->hfs_auto_roll_min_key_os_version
 		&& cpr->cp_key_os_version < hfsmp->hfs_auto_roll_min_key_os_version) {
-		// Before minimum
 		return false;
 	}
 
 	if (hfsmp->hfs_auto_roll_max_key_os_version
 		&& cpr->cp_key_os_version >= hfsmp->hfs_auto_roll_max_key_os_version) {
-		// Greater than maximum
 		return false;
 	}
 
 	return true;
 }
 
-#endif // HFS_CONFIG_KEY_ROLL
+#endif
 
 errno_t cp_handle_strategy(buf_t bp)
 {
@@ -2657,7 +2620,6 @@ errno_t cp_handle_strategy(buf_t bp)
 	if (bufattr_rawencrypted(buf_attr(bp))
 		|| !(cp = cp_get_protected_cnode(vp))
 		|| !cp->c_cpentry) {
-		// Nothing to do
 		return 0;
 	}
 
@@ -2681,7 +2643,6 @@ errno_t cp_handle_strategy(buf_t bp)
 	if (!cp->c_cpentry->cp_key_roll_ctx)
 #endif
 	{
-		// Fast path
 		cpx_t cpx = cpkp_cpx(cp->c_cpentry->cp_keys);
 
 		if (cpx_has_key(cpx)) {
@@ -2723,7 +2684,6 @@ errno_t cp_handle_strategy(buf_t bp)
 	off_rsrc_t off_rsrc = off_rsrc_make(buf_lblkno(bp) * GetLogicalBlockSize(vp),
 										VNODE_IS_RSRC(vp));
 	cp_io_params_t io_params;
-
 
 	/*
 	 * We want to take the cnode lock here and because the vnode write

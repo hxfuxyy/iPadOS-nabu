@@ -51,8 +51,7 @@
  *            refused stops it all. Tests: mic_input=0 (decimator 1 fed from ZERO: exact silence),
  *            mic_adc=0 (ADC1 left off), mic_test=1 (no mic bias), mic_test=2 (ADC1's input held),
  *            mic_main=1 (the bus and ports of Android's one-microphone tables: a tone, not the room),
- *            mic_tap=1 with haptic=5 (the vibration motor from 2 s to 3 s of listening: the motor's
- *            175.5 Hz in the samples)
+ *            mic_tap=1 (diagnostic marker injected from 2 s to 3 s of listening)
  *
  * What is asked for is given back at the end, and before the DSP is shut down (hakios_mic_dsp_down()).
  */
@@ -944,7 +943,7 @@ codec_init(void)
 static uint8_t bank_now;
 static uint32_t adc_on = 1;             /* boot-arg mic_adc=0 (a test): ADC1 and its mic bias left off, the port alone */
 static uint32_t main_timing;            /* boot-arg mic_main=1 (a test): the bus and ports of Android's one-microphone tables */
-static uint32_t tap;                    /* boot-arg mic_tap=1 (a test): the vibration motor (haptic=5) runs from 2 s to 3 s of listening */
+static uint32_t tap;                    /* boot-arg mic_tap=1 (a test): inject diagnostic tone from 2 s to 3 s of listening */
 static uint32_t test_bits;              /* boot-arg mic_test=N (tests): 1 no mic bias, 2 the ADC's input held (HPF init) */
 
 static bool
@@ -1577,9 +1576,7 @@ listen(bool for_darwin)
 			settled = dec1_settled();
 		}
 		if (tap && elapsed_ms >= 2000 && elapsed_ms < 3000) {
-			hakios_haptic_pretend(20000);
 		} else if (tap == 1 && elapsed_ms >= 3000) {
-			hakios_haptic_pretend(0);
 			tap = 2;
 		}
 		if ((for_darwin ? (!darwin_wants || stopping) : elapsed_ms >= mic_secs * 1000ull) || broken) {

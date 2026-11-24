@@ -13,19 +13,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def tool(name):
     spec = importlib.util.spec_from_file_location(name.replace('-', '_'), ROOT / 'tools' / f'{name}.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
-
 def loader_sources():
-    # Downloaded UEFI trees under boot/ are not this repository's loader.
     boot = ROOT / 'arch/arm64/boot'
     return list(boot.glob('*.[ch]')) + list((boot / 'src').glob('*.[ch]'))
-
 
 class Sandbox(unittest.TestCase):
     """A small repository of its own, which the tool is pointed at."""
@@ -48,7 +44,6 @@ class Sandbox(unittest.TestCase):
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(complained):
             code = module.main(*arguments)
         return code, said.getvalue(), complained.getvalue()
-
 
 class Links(Sandbox):
     def setUp(self):
@@ -104,8 +99,7 @@ class Links(Sandbox):
         self.write('README.md', 'x\n')
         code, said, _ = self.run_tool(self.links)
         self.assertEqual(code, 0)
-        self.assertIn('2 documents, ok', said)        # (README.md and docs/guide.md: not the one under userland/)
-
+        self.assertIn('2 documents, ok', said)
 
 COMPONENT = '''	thing {
 		what = "a thing";
@@ -117,11 +111,9 @@ COMPONENT = '''	thing {
 	};
 '''
 
-
 def manifest(*components):
     """A components file of these nodes."""
     return '/ {\n' + ''.join(components) + '};\n'
-
 
 class Components(Sandbox):
     def setUp(self):
@@ -151,14 +143,12 @@ class Components(Sandbox):
         self.assertIn('thing: listed twice', self.problems(manifest(COMPONENT, COMPONENT)))
         self.assertIn("pinned-in 'gone.sh' is not a file", self.problems(manifest(COMPONENT.replace('fetch.sh', 'gone.sh'))))
 
-
 class Repository(unittest.TestCase):
     def test_the_readmes_name_the_release_the_kernel_is_made_from(self):
         tag = re.search(r'(?m)^UPSTREAM_TAG=xnu-(\S+)$', (ROOT / 'kernel/UPSTREAM').read_text())[1]
         self.assertIn(f'xnu-{tag}', (ROOT / 'README.md').read_text(), "README.md names another release")
 
     def test_the_loader_is_its_parts_and_its_readme_names_each(self):
-        # every file of arch/arm64/boot/src is included by loader.c once, and has its row in the README's table
         unit = (ROOT / 'arch/arm64/boot/loader.c').read_text()
         readme = (ROOT / 'arch/arm64/boot/README.md').read_text()
         included = re.findall(r'(?m)^#include "src/([\w.]+)"', unit)
@@ -169,16 +159,12 @@ class Repository(unittest.TestCase):
             self.assertIn(f'| `src/{name}` |', readme, f'arch/arm64/boot/README.md has no row for src/{name}')
             first = (ROOT / 'arch/arm64/boot/src' / name).read_text().split('\n')[0]
             self.assertTrue(first.startswith('/* Part of the loader (included by loader.c, not compiled alone): '), name)
-        self.assertEqual(len(re.findall(r'(?m)^\| `src/', readme)), len(included) + 1)     # (and the row of src/ itself)
-        # the drivers' list: every start function it calls is called once
+        self.assertEqual(len(re.findall(r'(?m)^\| `src/', readme)), len(included) + 1)
         calls = re.findall(r'(?m)^\t(\w+_(?:init|start))\(\);', (ROOT / 'drivers/board/drivers.c').read_text())
         self.assertGreater(len(calls), 20)
         self.assertEqual(len(calls), len(set(calls)))
 
     def test_what_the_loader_and_the_kernel_share_is_written_the_same_in_both(self):
-        # The loader and the kernel are built apart and talk through pages of memory: the storage's
-        # requests, the battery's state. Each side has its own copy of the page's layout and of the
-        # constants; a copy that drifts is found here and not on a phone.
         def sources(*patterns):
             return [path for pattern in patterns for path in sorted(ROOT.glob(pattern))]
 
@@ -198,7 +184,6 @@ class Repository(unittest.TestCase):
                         words = declaration.split()
                         if not words:
                             continue
-                        # "int32_t a, b" is two fields of one type; a field's own "*" or "[n]" stays with its name
                         first = len(words) - 1 - sum(1 for word in words[:-1] if word.endswith(','))
                         kind = ' '.join(words[:first])
                         fields += [(kind, name.rstrip(',')) for name in words[first:]]
@@ -210,13 +195,11 @@ class Repository(unittest.TestCase):
                          'arch/arm64/kernel/*.c', 'arch/arm64/kernel/*.h')
         ours, theirs = defines(loader), defines(kernel)
         both = sorted(set(ours) & set(theirs))
-        self.assertGreater(len(both), 15)                               # (the two pages' and the firmware calls')
+        self.assertGreater(len(both), 15)
         for name in both:
             self.assertEqual(ours[name], theirs[name], f'{name} is not the same in the loader and in the kernel')
         for name in ('BLOCK_MAGIC', 'BLOCK_VERSION', 'LOADER_BATTERY_MAGIC', 'LOADER_BATTERY_VERSION'):
             self.assertIn(name, both)
-        # the block from which the kernel may write into the port's partition is no number in either: both
-        # take it from the board's file, and the kernel refuses a loader whose value is not its own
         self.assertEqual(ours['BLOCK_WRITE_FIRST'], '(PLAT->own.write_first)')
         self.assertIn('hakios_board()->storage.write_first', theirs['UFS_WRITE_FIRST'])
         ufs = (ROOT / 'drivers/board/ufs.c').read_text()
@@ -243,8 +226,6 @@ class Repository(unittest.TestCase):
             self.assertIn(f'`{place}`', section, f'arch/arm64/boot/README.md does not say that {place} writes to the storage')
 
     def test_no_driver_has_an_address_of_a_chip(self):
-        # Where a block of the SoC is comes from the board's data: a driver that names an address is one
-        # phone's. (Offsets inside a block, which are the block's own, are not addresses of a chip.)
         named = []
         for path in sorted((ROOT / 'drivers/board').glob('*.[ch]')):
             text = path.read_text()
@@ -254,8 +235,6 @@ class Repository(unittest.TestCase):
         self.assertEqual(named, [])
 
     def test_every_barrier_tells_the_compiler_it_touches_memory(self):
-        # a volatile asm without a "memory" clobber is not ordered against the loads and stores around it: a
-        # barrier or a cache instruction without one may end up on the wrong side of what it was to separate
         barrier = re.compile(r'__asm__\s+(?:__volatile__|volatile)\s*\(\s*"\s*(dsb|dmb|isb|dc\s)[^;]*?\)\s*;', re.S)
         wrong = []
         kernel_dirs = [ROOT / d for d in ('kernel/overlay', 'arch/arm64/kernel', 'crypto', 'fs')]
@@ -276,9 +255,6 @@ class Repository(unittest.TestCase):
                 self.assertNotIn(unwanted, text, path.name)
 
     def test_the_loader_writes_the_boot_line_the_kernel_reads(self):
-        # boot_args is written by the loader (src/xnu.h) and read by the kernel through boot.h (kernel/patches/0002). The
-        # line's length moves bootFlags and memSizeActual: when the two disagree the kernel sizes its memory
-        # from whatever lies past what the loader wrote, and panics in its first second.
         loader = re.findall(r'(?m)^#define BOOT_LINE_LENGTH (\d+)$', (ROOT / 'arch/arm64/boot/src/xnu.h').read_text())
         kernel = re.findall(r'(?m)^\+#define BOOT_LINE_LENGTH (\d+)$',
                             (ROOT / 'kernel/patches/0002-platform-arm64.patch').read_text())
@@ -287,8 +263,6 @@ class Repository(unittest.TestCase):
         self.assertEqual(loader, kernel, 'the loader and the kernel disagree on the length of the boot line')
 
     def test_every_defconfig_reads_and_names_arguments_that_are_read(self):
-        # arch/arm64/configs: each defconfig gives a line of arguments, its includes found, and each argument is one
-        # the kernel reads (Documentation/boot-args.md) or Darwin's side of ours does (its sources say "NAME=")
         defconfig = tool('defconfig')
         documented = set(re.findall(r'(?m)^\| `([^`]+)` \|', (ROOT / 'Documentation/boot-args.md').read_text()))
         darwin_side = '\n'.join(p.read_text(errors='replace') for d in ('components', 'userland/userland/src', 'darwin')
@@ -309,7 +283,6 @@ class Repository(unittest.TestCase):
         for name, arguments in (('check-links', []), ('components', ['check'])):
             done = subprocess.run([str(ROOT / 'tools' / f'{name}.py')] + arguments, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
-
 
 if __name__ == '__main__':
     unittest.main()

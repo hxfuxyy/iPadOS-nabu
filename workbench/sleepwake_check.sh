@@ -1,6 +1,4 @@
 #!/bin/bash
-# Offline, no kernel assembly/linking; writes only a temporary worktree directory.
-# XNU_SRC=... DRIVERKIT=... [IOS_SDK=... XNU_CLANG=...] workbench/sleepwake_check.sh [hall]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 X=${XNU_SRC:?set XNU_SRC to the existing XNU headers}

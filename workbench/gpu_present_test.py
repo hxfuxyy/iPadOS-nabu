@@ -158,7 +158,6 @@ int main() {
 }
 '''
 
-
 class PresenterTest(unittest.TestCase):
     def test_actual_presenter(self):
         board = (ROOT / 'drivers/iokit/BoardGPU.cpp').read_text()
@@ -172,7 +171,6 @@ class PresenterTest(unittest.TestCase):
                             '-Wno-unused-parameter', '-I', str(ROOT / 'drivers/iokit'),
                             str(src), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
-
 
 class FramebufferTest(unittest.TestCase):
     def test_alpha_rows(self):
@@ -264,7 +262,6 @@ int main() {
 
     def test_display_contract(self):
         fb = (ROOT / 'drivers/iokit/MiniIOMobileFramebuffer.cpp').read_text()
-        # Guard the CA-facing ABI, distinct from the four-slot swap wire ABI.
         self.assertIn('setNumber(planes, "MaxNumLayers", 1)', fb)
         self.assertIn('setNumber(planes, "FullFrameRequired", 1)', fb)
         self.assertIn('setProperty("IOMFBNumLayers", planes)', fb)
@@ -274,7 +271,6 @@ int main() {
         self.assertIn("job.over = fOver && s->info.pixelFormat == FOURCC('B', 'G', 'R', 'A')", fb)
         self.assertIn('if (!gpuFrame) drawLayer(s, src, dst);\n\t\t\t/* Every subsequent', fb)
         self.assertIn('including without video. */\n\t\t\tfOver = true;', fb)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -34,16 +34,13 @@
 #define HFS_COMPRESSION 1
 #define FIFO 1
 
-// #define HFS_LEAK_DEBUG 1
-
-#if (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR) // iOS (real hardware)
+#if (TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR)
 
 #define QUOTA 0
 #define CONFIG_PROTECT 1
 #define CONFIG_SECLUDED_RENAME 1
 
-
-#else // OS X
+#else
 
 #define QUOTA 1
 #define NAMEDSTREAMS 1

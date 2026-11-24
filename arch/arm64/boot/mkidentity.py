@@ -25,7 +25,6 @@ colours, calibration data) are left out; the loader adds the few that are needed
 import struct
 import sys
 
-
 def parse(data, pos=0):
     """One node of a flattened Apple device tree: (properties, children, next position)."""
     nprops, nchildren = struct.unpack_from('<II', data, pos)
@@ -43,10 +42,8 @@ def parse(data, pos=0):
         children.append(child)
     return (props, children), pos
 
-
 def name_of(node):
     return dict(node[0]).get('name', b'').split(b'\0')[0].decode()
-
 
 def emit(label, props, skip):
     kept = [(n, v) for n, v in props if n not in skip and not v.startswith((b'syscfg/', b'macaddr/', b'zeroes/'))]
@@ -62,7 +59,6 @@ def emit(label, props, skip):
         print('\t' + ' '.join(f'0x{b:02x},' for b in blob[i:i + 20]))
     print('};\n')
 
-
 def der(data, at):
     """one DER element at AT: (tag, start of its value, length)"""
     tag, length = data[at], data[at + 1]
@@ -72,7 +68,6 @@ def der(data, at):
         length = int.from_bytes(data[at:at + n], 'big')
         at += n
     return tag, at, length
-
 
 def unwrap(raw):
     """the device tree in an IM4P (SEQUENCE { "IM4P", type, description, OCTET STRING payload, ... }), or RAW"""
@@ -105,14 +100,10 @@ def unwrap(raw):
         sys.exit('mkidentity.py: the LZFSE payload does not decode')
     return out.raw[:n]
 
-
 def emit_empty(label):
-    # One property whose name no device tree uses and whose length is zero: dt_identity copies it as an
-    # empty, harmless property, dt_identity_one never matches it, and no array is of length zero.
     print('/* no properties (made without an IPSW, or the device has no such node) */')
     print(f'static const struct identity_prop {label}[] = {{ {{ "hakios-placeholder", 0, 0 }} }};')
     print(f'static const unsigned char {label}_data[] = {{ 0 }};\n')
-
 
 def placeholder():
     """An identity.h with nothing of Apple's in it, for building the loader without an IPSW (and in CI).
@@ -124,18 +115,10 @@ def placeholder():
     for label in ('identity_root', 'identity_product', 'identity_haptics', 'identity_camera'):
         emit_empty(label)
 
-
-# The iPhone's or iPad's screen, which the kernel's display reports (MiniIOMobileFramebuffer) and MobileGestalt
-# holds against the device's class: /product's artwork-device-subtype is its height in pixels (the long side, in
-# portrait), artwork-scale-factor its pixels a point, and the width goes with the height (every iPhone since the
-# iPhone 8; the iPads of iPadOS 26 and 27, each height having one width).
 WIDTHS = {1334: 750, 1792: 828, 2208: 1242, 2340: 1080, 2436: 1125, 2532: 1170, 2556: 1179, 2622: 1206,
           2688: 1242, 2778: 1284, 2796: 1290, 2868: 1320,
-          # iPads: 9th generation; mini 6 and 7; Air 4, 5, 11-inch and 10th, 11th generation; Pro 11-inch
-          # (to the 4th generation, then M4); Pro and Air 12.9- and 13-inch (to M2, then M4)
           2160: 1620, 2266: 1488, 2360: 1640, 2388: 1668, 2420: 1668, 2732: 2048, 2752: 2064}
-PLACEHOLDER_SCREEN = (1125, 2436, 3)    # the iPhone X's, which the display had before it was the identity's
-
+PLACEHOLDER_SCREEN = (1125, 2436, 3)
 
 def screen(product):
     """(width, height, scale) of the iPhone's screen, from its /product."""
@@ -149,12 +132,10 @@ def screen(product):
         raise SystemExit(f'mkidentity.py: a screen {height} pixels high (artwork-device-subtype) is not in WIDTHS')
     return WIDTHS[height], height, scale
 
-
 def print_screen(width, height, scale):
     print(f'#define IDENTITY_SCREEN_WIDTH {width}       /* the iPhone\'s screen, in pixels */')
     print(f'#define IDENTITY_SCREEN_HEIGHT {height}')
     print(f'#define IDENTITY_SCREEN_SCALE {scale}        /* pixels a point */\n')
-
 
 def platform_name(children):
     """The SoC's name, e.g. t8030: the root's platform-name is left for iBoot to fill in, so it is taken
@@ -163,7 +144,6 @@ def platform_name(children):
         if value.startswith(b'arm-io,'):
             return value[len(b'arm-io,'):].decode()
     raise SystemExit('mkidentity.py: no "arm-io,..." in /arm-io compatible: not an iPhone\'s device tree?')
-
 
 def main():
     if sys.argv[1:] == ['--placeholder']:
@@ -181,18 +161,14 @@ def main():
         acoustic_id = dict(product['audio'][0]).get('acoustic-id', b'')
         if len(acoustic_id) == 4:
             print(f'#define IDENTITY_ACOUSTIC_ID {int.from_bytes(acoustic_id, "little")}u\n')
-    # of the root: who we are. Addresses, the phandle and what iBoot fills in stay ours.
     emit('identity_root', root[0], ('name', '#address-cells', '#size-cells', 'AAPL,phandle', 'clock-frequency',
                                     'platform-name', 'time-stamp', 'secure-root-prefix'))
     emit('identity_product', children['product'][0], ('name', 'AAPL,phandle'))
-    # an iPad has no haptics node (no Taptic Engine), and a device may have no camera node: then an empty table
     for label, node in (('identity_haptics', 'haptics'), ('identity_camera', 'camera')):
-        # (the camera's: the loader takes from it what the hardware here has, the flash so far)
         if node in product:
             emit(label, product[node][0], ('name', 'AAPL,phandle'))
         else:
             emit_empty(label)
-
 
 if __name__ == '__main__':
     main()

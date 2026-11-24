@@ -14,11 +14,9 @@ spec = importlib.util.spec_from_file_location('identity', ROOT / 'tools/identity
 identity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(identity)
 
-
 class Identity(unittest.TestCase):
     def test_a_seed_gives_values_of_the_real_forms(self):
         u = identity.unit(0x0123456789abcdef)
-        # (the same as the loader's, workbench/loader_test.c "unit")
         self.assertEqual((u['serial'], u['mlb'], u['ecid']), ('7BN0E0VZPK', '5JTH1PNG6UYUS1AA7', 0xb77554620b3dd))
         self.assertEqual(u['wifi'], [0x2e, 0x2c, 0x55, 0x46, 0x7d, 0x6d])
         for seed in range(500):
@@ -54,7 +52,6 @@ class Identity(unittest.TestCase):
         text = identity.describe(0x0123456789abcdef)
         self.assertIn('identity=0123456789abcdef', text)
         self.assertIn('serial number  7BN0E0VZPK', text)
-
 
 if __name__ == '__main__':
     unittest.main()

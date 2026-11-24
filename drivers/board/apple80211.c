@@ -325,10 +325,9 @@ get(struct apple80211req *request)
 	switch (request->req_type) {
 	case 43:
 	case 44: {                              /* the driver's and the hardware's name: the text alone, in 256 bytes */
-		static const char name[256] = "hakios: ath11k for the WCN6750";
-		static const char pci_name[256] = "hakios: ath11k for the QCA6390";
+		static const char name[256] = "hakios: WCN3990 WLAN";
 
-		return give(request, hakios_board_has(HAKIOS_HAS_WIFI_QCA6390_PCIE) ? pci_name : name, sizeof(name));
+		return give(request, name, sizeof(name));
 	}
 	case 12: {
 		/*

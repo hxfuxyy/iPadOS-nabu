@@ -11,8 +11,7 @@ has trees of each kind.
 """
 import re
 
-KEY_VOLUMEUP = 0x73     # Linux's input-event-codes.h: what gpio-keys calls the key in linux,code
-
+KEY_VOLUMEUP = 0x73
 
 class Node:
     def __init__(self, name, parent=None, labels=()):
@@ -22,7 +21,6 @@ class Node:
         yield self
         for child in self.children:
             yield from child.walk()
-
 
 def parse_dts(text):
     """A device tree source (dtc -I dtb -O dts, or a vendor's .dts with its includes already merged) as a
@@ -37,7 +35,6 @@ def parse_dts(text):
     while position < len(text):
         match = token.match(text, position)
         if match is None:
-            # something of the syntax this does not know: on to the next line
             end = text.find('\n', position)
             position = len(text) if end < 0 else end + 1
             continue
@@ -53,17 +50,14 @@ def parse_dts(text):
             stack[-1].props[match['prop']] = (match['value'] or '').strip()
     return root
 
-
 def cells(value):
     """The numbers of a property written as <...> (several groups are joined)."""
     return [int(c, 0) for group in re.findall(r'<([^>]*)>', value or '') for c in group.split()
             if re.fullmatch(r'(0[xX][0-9a-fA-F]+|\d+)', c)]
 
-
 def strings(value):
     """The strings of a property: "a", "b" or "a\\0b"."""
     return [part for s in re.findall(r'"((?:[^"\\]|\\.)*)"', value or '') for part in s.split('\\0')]
-
 
 def reg_named(node, name):
     """The address of the reg entry with that name in reg-names (64-bit cells: address then size, each of
@@ -80,10 +74,8 @@ def reg_named(node, name):
         address = address << 32 | word
     return address or None
 
-
 def unit_address(node):
     return int(node.name.split('@', 1)[1], 16) if '@' in node.name and re.fullmatch(r'[0-9a-fA-F]+', node.name.split('@', 1)[1]) else None
-
 
 def node_address(node):
     """The node's address: its unit address, or, in the older vendor trees whose nodes are named
@@ -100,7 +92,6 @@ def node_address(node):
         return (reg[0] << 32 | reg[1]) or None
     return None
 
-
 def only_reg(node):
     """(address, size) of a node whose reg is one entry, of one cell each or of two."""
     reg = cells(node.props.get('reg'))
@@ -109,7 +100,6 @@ def only_reg(node):
     if len(reg) == 4:
         return reg[0] << 32 | reg[1], reg[2] << 32 | reg[3]
     return None, None
-
 
 def referred(tree, value):
     """The node a property's first reference points at: <&label ...> in a source, <phandle ...> in a
@@ -122,7 +112,6 @@ def referred(tree, value):
         return None
     return next((node for node in tree.walk() if cells(node.props.get('phandle')) == numbers[:1]), None)
 
-
 def referred_all(tree, value):
     """Every node a list of references points at, in order (None for one that is not in the tree): <&a &b> in a
     source, <phandle phandle> once compiled."""
@@ -132,7 +121,6 @@ def referred_all(tree, value):
     return [next((node for node in tree.walk() if cells(node.props.get('phandle')) == [number]), None)
             for number in cells(value)]
 
-
 def pin_of(node):
     """The SoC's pin a pin configuration is for: pins = "gpioN" in it or in one of its children (mux, config)."""
     for candidate in [node] + list(node.children):
@@ -140,7 +128,6 @@ def pin_of(node):
         if len(names) == 1 and re.fullmatch(r'gpio\d+', names[0]):
             return int(names[0][4:])
     return None
-
 
 def pmic_of(node):
     """(SPMI slave, name) of the PMIC a peripheral's node is in: qcom,pm8350@1 { ... } is slave 1, "PM8350"."""
@@ -151,7 +138,6 @@ def pmic_of(node):
     slave = reg[0] if reg else unit_address(pmic)
     return slave, pmic.name.split('@')[0].split(',')[-1].upper()
 
-
 def first_stream(node):
     """The first entry of a node's iommus: [stream, mask]. In a source the SMMU is a reference (&apps_smmu ...),
     in a compiled tree a number that comes first."""
@@ -159,7 +145,6 @@ def first_stream(node):
     found = cells(value)
     found = found if '&' in value else found[1:]
     return found[:2] if len(found) >= 2 else None
-
 
 def from_dts(text, panel=None):
     """What a device tree says of a board, and what it leaves open. Returns (soc_values, board_values, notes)."""
@@ -171,9 +156,9 @@ def from_dts(text, panel=None):
         compatible = strings(node.props.get('compatible'))
         if 'arm,gic-v3' in compatible:
             reg = cells(node.props.get('reg'))
-            if len(reg) == 4:                   # one cell an address
+            if len(reg) == 4:
                 platform.update(gic_dist=reg[0], gic_redist=reg[2])
-            elif len(reg) >= 8:                 # two
+            elif len(reg) >= 8:
                 platform.update(gic_dist=reg[0] << 32 | reg[1], gic_redist=reg[4] << 32 | reg[5])
         if 'arm,armv8-timer' in compatible:
             interrupts = cells(node.props.get('interrupts'))
@@ -182,7 +167,6 @@ def from_dts(text, panel=None):
         if re.fullmatch(r'cpu@[0-9a-fA-F]+', node.name) and 'enable-method' in node.props:
             reg = cells(node.props.get('reg'))
             capacity = cells(node.props.get('capacity-dmips-mhz'))
-            # <&cpufreq_hw GROUP ...>: in a compiled tree the label is a number too, and comes first
             domain = cells(node.props.get('qcom,freq-domain'))
             group = (domain[1] if '&' not in node.props.get('qcom,freq-domain', '') and len(domain) >= 2 else
                      domain[0] if domain else None)
@@ -212,24 +196,19 @@ def from_dts(text, panel=None):
         if any(re.fullmatch(r'qcom,.*-pinctrl|qcom,.*-tlmm', c) for c in compatible) and 'gpio-controller' in node.props:
             reg = cells(node.props.get('reg'))
             parent_cells = cells(node.parent.props.get('#address-cells')) if node.parent is not None else []
-            one_cell = parent_cells == [1]      # the bus says how wide an address is: then 4 cells are two ranges
+            one_cell = parent_cells == [1]
             if len(reg) == 2 or (one_cell and len(reg) >= 2 and len(reg) % 2 == 0):
                 base, size = reg[0], reg[1]
-            elif len(reg) == 4:                 # two cells an address, two a size
+            elif len(reg) == 4:
                 base, size = reg[0] << 32 | reg[1], reg[2] << 32 | reg[3]
             else:
                 base = None
             if base is not None:
-                # the vendor's trees give the whole 16 MiB block, in which the pins begin 1 MiB in; Linux's
-                # give the pins themselves
                 soc['pins'] = {'tlmm': base + 0x100000 if size >= 0x1000000 else base}
-        # the SMMU of everything but the GPU: the vendor names it, Linux's is the iommu that is not Adreno's
         if unit_address(node) and (re.fullmatch(r'apps-smmu@[0-9a-fA-F]+', node.name) or 'apps_smmu' in node.labels or (
                 node.name.startswith('iommu@') and any(re.fullmatch(r'qcom,(.*-)?smmu-500|arm,mmu-500', c) for c in compatible)
                 and not any('adreno' in c for c in compatible))):
             soc.setdefault('smmu', {'apps': unit_address(node)})
-        # the way to the other processors: the always-on one's mailbox, the block they ring each other
-        # through, the memory they share and the lock on it
         if any(c == 'qcom,qmp-mbox' or re.fullmatch(r'qcom,(.*-)?aoss-qmp', c) for c in compatible) and only_reg(node)[0]:
             ipc['aoss'] = only_reg(node)[0]
         if 'qcom,ipcc' in compatible and only_reg(node)[0]:
@@ -240,29 +219,24 @@ def from_dts(text, panel=None):
                 ipc['smem'], ipc['smem_size'] = only_reg(region)
             lock, which = referred(tree, node.props.get('hwlocks')), cells(node.props.get('hwlocks'))
             if lock is not None and which:
-                # Linux: the lock's node has the registers; the vendor: <&block OFFSET STRIDE> points at them
                 base, stride = only_reg(lock)[0], 0x1000
                 block, where = referred(tree, lock.props.get('syscon')), cells(lock.props.get('syscon'))
                 if base is None and block is not None and len(where) >= 2 and only_reg(block)[0]:
                     base, stride = only_reg(block)[0] + where[-2], where[-1]
                 if base:
                     ipc['smem_lock'] = base + stride * which[-1]
-        # the flashlight: the flash LED module of a PM8350C, and that PMIC's temperature alarm
         if 'qcom,pm8350c-flash-led' in compatible and unit_address(node) is not None:
             slave, pmic = pmic_of(node)
             alarm = next((n for n in (node.parent.children if node.parent is not None else [])
                           if 'qcom,spmi-temp-alarm' in strings(n.props.get('compatible')) and unit_address(n) is not None), None)
             if slave is not None and alarm is not None:
                 board['torch'] = {'flash': slave << 8 | unit_address(node) >> 8, 'alarm': slave << 8 | unit_address(alarm) >> 8}
-        # the touch controller on an SPI bus: its reset and its interrupt, pins of the SoC (<&tlmm PIN FLAGS>), as the
-        # vendors' drivers name them; and the bus it is on, where the tree has the controller under it
         if 'spi-max-frequency' in node.props:
             for vendor in ('focaltech', 'goodix'):
                 reset, wakes = cells(node.props.get(f'{vendor},reset-gpio')), cells(node.props.get(f'{vendor},irq-gpio'))
                 if len(reset) >= 2 and len(wakes) >= 2:
                     touch = board.setdefault('touch', {})
                     touch['reset'], touch['interrupt'] = reset[-2], wakes[-2]
-                    # the range of its coordinates: Goodix's two properties, or FocalTech's corners
                     size = cells(node.props.get('goodix,panel-max-x')) + cells(node.props.get('goodix,panel-max-y'))
                     corners = cells(node.props.get('focaltech,display-coords'))
                     size = size if len(size) == 2 else corners[2:4] if len(corners) == 4 else []
@@ -272,8 +246,6 @@ def from_dts(text, panel=None):
                     if bus is not None and 'qcom,spi-geni' in strings(bus.props.get('compatible')) and only_reg(bus)[0]:
                         touch['serial_engine'] = only_reg(bus)[0]
                     break
-        # A Bluetooth child of a GENI UART is unambiguous; a separate vendor power node is not a
-        # UART selector. Never guess among the several serial engines a vendor tree may enable.
         if any('bluetooth' in c or re.fullmatch(r'qcom,wcn[0-9]+-bt', c) for c in compatible):
             bt = board.setdefault('bluetooth', {})
             bus = node.parent
@@ -298,43 +270,32 @@ def from_dts(text, panel=None):
                     bt[key] = pin
             if not bt:
                 board.pop('bluetooth')
-        # the SMMU streams the parts' DMA comes in on: the audio DSP's reads of our memory, the Wi-Fi DSP's, the IFEs'
         if 'qcom,msm-audio-ion' in compatible and first_stream(node):
             streams.setdefault('audio_stream', first_stream(node))
         if strings(node.props.get('qcom,firmware-name')) == ['wpss'] and first_stream(node):
             streams.setdefault('wifi_stream', first_stream(node))
         if (node.name == 'msm_cam_smmu_ife' or 'msm_cam_smmu_ife' in node.labels) and first_stream(node):
             streams.setdefault('camera_stream', first_stream(node))
-        # the audio DSP's reserved memory: what the node that loads "adsp" points at
         if strings(node.props.get('qcom,firmware-name')) == ['adsp']:
             region = referred(tree, node.props.get('memory-region'))
             if region is not None and only_reg(region)[0]:
                 board['adsp'] = dict(zip(('memory', 'memory_size'), only_reg(region)))
-        # ... and the Wi-Fi DSP's, where the SoC has one
         if strings(node.props.get('qcom,firmware-name')) == ['wpss']:
             region = referred(tree, node.props.get('memory-region'))
             if region is not None and only_reg(region)[0]:
                 board['wifi'] = dict(zip(('dsp_memory', 'dsp_memory_size'), only_reg(region)))
-        # the radio's pins, as the vendors' Wi-Fi and Bluetooth nodes name them (<&tlmm PIN FLAGS>): its enable,
-        # Bluetooth's reset and Bluetooth's sw-ctrl
         for key, names in (('enable', ('wlan-en-gpio', 'qcom,wl-reset-gpio')), ('bt_reset', ('qcom,bt-reset-gpio',)),
                            ('bt_sw_ctrl', ('qcom,bt-sw-ctrl-gpio',))):
             for name in names:
                 pin = cells(node.props.get(name))
                 if len(pin) >= 2:
                     radio_pins.setdefault(key, pin[-2])
-        # the sound's own pins: the MI2S port a vendor's sound card drives, whose default pin states are its bit
-        # clock, its word select and its two data lines, in that order; which data line goes out to the
-        # amplifiers and which comes in is in the port's rx and tx lines (bit n: data line n)
         if 'qcom,msm-mi2s-rx-lines' in node.props and 'qcom,msm-mi2s-tx-lines' in node.props:
             states = referred_all(tree, node.props.get('pinctrl-0'))
             pins = [pin_of(state) if state is not None else None for state in states]
             out, into = cells(node.props['qcom,msm-mi2s-rx-lines']), cells(node.props['qcom,msm-mi2s-tx-lines'])
             if len(pins) == 4 and None not in pins and out in ([1], [2]) and into in ([1], [2]) and out != into:
                 board.setdefault('speaker', {})['sound_pins'] = [pins[0], pins[1], pins[1 + into[0]], pins[1 + out[0]]]
-        # the low-power audio subsystem's blocks on the microphones' path: the capture side's codec macro (TX) and
-        # the VA macro, the SoundWire master under the TX macro with its hardware control register, and the
-        # subsystem's own pin controller with its slew register
         if 'qcom,tx-macro' in compatible and unit_address(node) is not None:
             lpass['tx_macro'] = unit_address(node)
             for child in node.children:
@@ -350,8 +311,6 @@ def from_dts(text, panel=None):
             lpass['lpi'] = cells(node.props['reg'])[0]
             if cells(node.props.get('qcom,slew-reg')):
                 lpass['lpi_slew'] = cells(node.props['qcom,slew-reg'])[0]
-        # the microphones' codec: its reset is a pin driven through a node of its own (qcom,msm-cdc-pinctrl),
-        # whose active state names the pin
         if 'qcom,wcd-rst-gpio-node' in node.props and 'mic' not in board:
             control = referred(tree, node.props['qcom,wcd-rst-gpio-node'])
             state = referred(tree, control.props.get('pinctrl-0')) if control is not None else None
@@ -366,27 +325,20 @@ def from_dts(text, panel=None):
                 soc['spmi']['channels'] = reg_named(node, 'chnls')
         if 'qcom,cmd-db' in compatible:
             reg = cells(node.props.get('reg'))
-            if len(reg) in (2, 4):              # address and size, of one cell each or two
+            if len(reg) in (2, 4):
                 half = len(reg) // 2
-                # the older vendor trees give a word in IMEM where the AOP writes the database's address at
-                # boot (8 bytes), not the database: that one is left for the SoC file to be given by hand
                 if reg[-1] >= 0x1000:
                     rpmh.update(cmd_db=reg[half - 1], cmd_db_size=reg[-1])
         if 'qcom,rpmh-rsc' in compatible and reg_named(node, 'drv-2'):
-            # the application processor's: the one whose drv-2 is this system's (qcom,drv-id = <2>)
             if cells(node.props.get('qcom,drv-id')) in ([], [2]):
                 rpmh['rsc'] = reg_named(node, 'drv-2')
                 offset = cells(node.props.get('qcom,tcs-offset'))
                 if offset:
                     rpmh['tcs_offset'] = offset[0]
-        # the older vendor trees (kernel 4.14): each DRV a node of its own, qcom,tcs-drv, whose reg is the DRV's
-        # registers and then its TCSs; the TCS offset is the distance between the two
         if 'qcom,tcs-drv' in compatible and cells(node.props.get('qcom,drv-id')) == [2]:
             reg = cells(node.props.get('reg'))
             if len(reg) == 4 and reg[2] > reg[0]:
                 rpmh.update(rsc=reg[0], tcs_offset=reg[2] - reg[0])
-        # the Adreno's blocks, by the names their reg entries have (qcom,kgsl-3d0 and qcom,gmu), and the
-        # three that are nodes of their own
         for key, name in (('gpu', 'kgsl_3d0_reg_memory'), ('cx_misc', 'cx_misc'), ('rscc', 'rscc'),
                           ('gmu', 'kgsl_gmu_reg'), ('pdc', 'kgsl_gmu_pdc_cfg')):
             if reg_named(node, name):
@@ -398,7 +350,6 @@ def from_dts(text, panel=None):
         if 'qcom,qfprom' in compatible and unit_address(node):
             adreno.setdefault('qfprom', unit_address(node))
         if 'qcom,qpnp-power-on' in compatible and unit_address(node):
-            # the power-on block of the PMIC with the keys: power on KPDPWR_N, volume down on RESIN_N
             slave, pmic = pmic_of(node)
             if slave is not None:
                 keys.update(pon=slave << 8 | unit_address(node) >> 8, pon_name=f"the {pmic}'s power-on block")
@@ -408,14 +359,12 @@ def from_dts(text, panel=None):
                 if code != [KEY_VOLUMEUP]:
                     continue
                 gpios = referred(tree, key.props.get('gpios'))
-                # <&gpios N flags> in a source (the label is not a number), <phandle N flags> once compiled
                 number = pins[0] if '&' in key.props.get('gpios', '') else pins[1] if len(pins) > 1 else None
                 slave, pmic = pmic_of(gpios) if gpios is not None else (None, None)
                 if slave is None or number is None or unit_address(gpios) is None:
                     notes.append("volume up's key is not a GPIO of a PMIC (or its controller is not in this tree): "
                                  '[buttons] volume_up is to be filled in by hand')
                     continue
-                # GPIO n of pinctrl@8800 has its registers at 0x8800 + 0x100 * (n - 1)
                 keys.update(volume_up=slave << 8 | ((unit_address(gpios) >> 8) + number - 1),
                             volume_up_name=f'GPIO{number} of the {pmic}')
     wanted = ('aoss', 'ipcc', 'smem', 'smem_size', 'smem_lock')
@@ -444,7 +393,6 @@ def from_dts(text, panel=None):
     if tsens:
         soc['thermal'] = {'tsens': sorted(set(tsens))[:2]}
     if cpus:
-        # Qualcomm numbers its cores 0x000, 0x100 ...: in MPIDR's second affinity field
         shift = 8 if any(number >= 0x100 for number, _, _ in cpus) else 0
         capacities = [capacity for _, capacity, _ in cpus if capacity]
         small = 0

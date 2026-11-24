@@ -62,7 +62,7 @@ written(uint8_t reg, uint8_t value)
 	written_values[written_n++] = value;
 	device.reg[reg] = value;
 	if (fail_after_lsb && reg == 4) {
-		device.absent = true; // the following MSB transaction NACKs
+		device.absent = true;
 	}
 	if (reg == 5) {
 		unsigned raw = value << 3 | device.reg[4];
@@ -106,11 +106,11 @@ main(int argc, char **argv)
 	model.after_write = changed;
 	model.cfg[0] = model.cfg[1] = AS_FOUND;
 	device.was_sda = device.was_scl = true;
-	device.reg[1] = 0x18; // a model revision, not a guessed hardware ID requirement
+	device.reg[1] = 0x18;
 	device.reg[2] = 0x53;
 	device.reg[3] = 0xbd;
 	device.reg[4] = 5;
-	device.reg[5] = 100; // inherited raw 805, deliberately not exactly invertible
+	device.reg[5] = 100;
 	device.reg[8] = 0x5f;
 	device.reg[0x14] = 0x66;
 	device.written = written;
@@ -149,7 +149,7 @@ main(int argc, char **argv)
 		hakios_backlight_quiesce();
 		CHECK((device.reg[5] << 3 | device.reg[4]) == 805, "quiesce restores firmware brightness");
 	} else if (!strcmp(scenario, "control") || !strcmp(scenario, "failure") || !strcmp(scenario, "partial") || !strcmp(scenario, "override")) {
-		usleep(150000); // first frame must keep firmware's exact raw, not a rounded inverse
+		usleep(150000);
 		CHECK(get("raw") == 805 && written_n == 0, "handover changed firmware brightness");
 		CHECK(!strcmp(get_string("backend"), "ktz8866"), "Darwin cannot see the backend");
 		CHECK(!hakios_backlight_soft() && hakios_backlight_dim() == 256, "software dimming still active");
@@ -161,7 +161,7 @@ main(int argc, char **argv)
 			CHECK(written_n == (fail_after_lsb ? 1u : 0u) && strstr(log_text, "writes stopped"), "failure was not contained/logged");
 		} else {
 			slider(0, 24);
-			slider(500, 464); // independent expected gamma value (backlight_test covers the curve)
+			slider(500, 464);
 			slider(1000, 2047);
 			set("power", 0);
 			EVENTUALLY(get("raw") == 24, 5000, "display off obeys bring-up floor");
@@ -186,7 +186,7 @@ main(int argc, char **argv)
 			CHECK(model.reads == 0 && model.writes == 0, "disabled/invalid backend accessed pins");
 		}
 	}
-	if (!strcmp(scenario, "unlit")) device.reg[8] = 0x5f; // only for unchanged-state assertion below
+	if (!strcmp(scenario, "unlit")) device.reg[8] = 0x5f;
 	untouched();
 	printf("ktz8866 %s: %s (%u brightness register writes)\n", scenario, failures ? "FAIL" : "ok", written_n);
 	return failures != 0;

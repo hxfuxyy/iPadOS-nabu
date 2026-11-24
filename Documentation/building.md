@@ -4,7 +4,24 @@ Build on Linux with Python 3.11+, standard C build tools, clang 19 or newer, GNU
 
 Work from the repository root. Prepare the [UEFI inputs](../arch/arm64/boot/uefi/README.md) under `firmware/nabu/uefi/` and put your [GPU and DSP firmware](../darwin/README.md) in `firmware/nabu/fw/`.
 
-## Kernel
+## Automatic IPSW download and unified build
+
+You do not store any Apple files in this repository. Use the unified helper script to fetch the official `iPad12,1` (24B119) IPSW directly from Apple's CDN and build everything locally:
+
+```bash
+export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
+bash scripts/build-all.sh --all
+```
+
+Or download only the IPSW:
+
+```bash
+bash darwin/tools/fetch-ipsw.sh ../ios27
+```
+
+## Step-by-step build
+
+### Kernel
 
 Set `TOUCH_FW` to the tablet's own `novatek_nt36523_k82_fw01.bin`. Generate the header before compiling XNU.
 
@@ -19,14 +36,12 @@ kernel/build.sh
 
 Run `kernel/assemble.sh` once. Re-run `kernel/build.sh` for later builds.
 
-## iPadOS system image and boot image
-
-Use a local iPad12,1 IPSW for iPadOS 27.2 build 24B119.
+### iPadOS system image and boot image
 
 ```bash
 export IOS="$PWD/../ios27-nabu"
 export BOARD=nabu
-darwin/tools/unpack.sh /path/to/iPad12,1_27.2_24B119_Restore.ipsw "$IOS"
+darwin/tools/unpack.sh --fetch "$IOS"
 
 cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
 arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
@@ -38,7 +53,7 @@ BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
 bash darwin/userland/metal.sh
 bash darwin/userland/root26-darwin.sh
 LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-  python3 darwin/tools/mkimage26.py --prune --metal "$PWD/system27-ipad.apfs"
+  python3 darwin/tools/mkimage26.py --prune --metal "$PWD/build/system27-ipad.apfs"
 
 IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
 mkdir -p build
@@ -46,7 +61,7 @@ if [ ! -s build/nabu-identity ]; then openssl rand -hex 8 > build/nabu-identity;
 python3 darwin/tools/mk-hakios-img.py \
   --identity "$(cat build/nabu-identity)" \
   --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
-  --root "$IOS/root26-dsu.apfs" -o hakios.img
+  --root "$IOS/root26-dsu.apfs" -o build/hakios.img
 ```
 
-Reuse the same identity seed for that tablet on subsequent builds. Install the generated `system27-ipad.apfs` as DSU, then boot `hakios.img` using the [quick start](../README.md#quick-start).
+Reuse the same identity seed for that tablet on subsequent builds. Install the generated `build/system27-ipad.apfs` as DSU via `bash scripts/install-dsu.sh`, then boot `build/hakios.img` using `bash scripts/boot.sh` or the [quick start](../README.md#quick-start).

@@ -47,7 +47,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
         check(actual)
         hfs_image.create(reference,size)
         with reference.open('rb') as expected, actual.open('rb') as written:
-            # Compare every formatted byte through the end of the system forks.
             expected.seek(1024+52)
             end=struct.unpack('>I',expected.read(4))[0]*4096
             expected.seek(0)
@@ -88,8 +87,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
         (slot/'complete').write_text('OK')
         subprocess.run([str(loader),'--export-fixture',str(slot/'lp_metadata')],
                        env=env,check=True,capture_output=True)
-        # mke2fs -d sparsifies all-zero blocks. gsid normally writes every
-        # geometry block, so keep its checksum-excluded padding allocated here.
         with (slot/'lp_metadata').open('r+b') as f:
             for offset in (1024,2048,3072):
                 f.seek(offset)
@@ -103,8 +100,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
                 subprocess.run([str(loader),'--hfs-active',str(metadata),expect],
                                env=env,check=True)
             active('live')
-            # Simulate an installer wipe. debugfs removes the directory entry
-            # and frees the blocks, while their old bytes remain on disk.
             subprocess.run(['debugfs','-w','-R','rm /gsi/dsu/fixture/lp_metadata',
                             str(metadata)],check=True,capture_output=True)
             active('stale' if bsize==4096 else 'absent')
@@ -138,7 +133,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
     hfs_image.create(legacy, 8 * 1024**2, dsudata_id=legacy_identity)
     subprocess.run([str(loader), '--hfs-install', str(legacy)], env=env, check=True)
     print('PASS legacy DSU seed remains installable')
-    # Invalid geometry is rejected before output creation.
     for size in [0,4096,8*1024**2-1,8*1024**2+512,1024**4+4096]:
         path=temp/'bad.hfs'
         try: hfs_image.create(path,size)
@@ -150,7 +144,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
         except ValueError: pass
         else: raise AssertionError(label)
         assert not (temp/'bad.hfs').exists()
-    # Never follow a symlink or replace an existing image.
     target=temp/'target'; target.write_bytes(b'preserve')
     symlink=temp/'symlink'; symlink.symlink_to(target)
     for path in [target,symlink,image]:
@@ -159,7 +152,6 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
         except FileExistsError: pass
         else: raise AssertionError(path)
         if before is not None: assert path.read_bytes()==before
-    # Deterministic bytes; Unicode volume label is normalized to HFS NFD.
     other=temp/'other'; hfs_image.create(other,32*1024**2,fixture=True)
     assert image.read_bytes()==other.read_bytes()
     unicode_image=temp/'unicode'; hfs_image.create(unicode_image,8*1024**2,'Caf\u00e9')
@@ -167,12 +159,10 @@ with tempfile.TemporaryDirectory(prefix='hfs-image-') as d:
         f.seek(1024+272+16); cat_start=struct.unpack('>I',f.read(4))[0]
         f.seek(cat_start*4096+8192+14+8)
         assert f.read(10)=='Cafe\u0301'.encode('utf-16-be')
-    # Corruption controls prove independent checks inspect the relevant bytes.
     with image.open('r+b') as f:
         f.seek(1024+272+16); cat=struct.unpack('>I',f.read(4))[0]*4096
         f.seek(1024+112+16); bitmap=struct.unpack('>I',f.read(4))[0]*4096
         mutations=[1024, image.stat().st_size-1024,bitmap,cat+8192+8190,cat+8192+50]
-        # File payload starts immediately after the attributes B-tree.
         f.seek(1024+352+16); attr=struct.unpack('>I',f.read(4))[0]
         mutations.append((attr+32)*4096)
         for at in mutations:

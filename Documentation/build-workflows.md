@@ -9,6 +9,6 @@ Place these inputs under `$NABU_BUILD_ROOT/inputs/`.
 | Workflow | Inputs |
 | --- | --- |
 | UEFI | `uefi-overlay/` with the local vendor inputs arranged for Mu-Silicium, and `device-tree.dtb` from the tablet |
-| iPadOS system | `iPad12,1_27.2_24B119_Restore.ipsw`, `novatek_nt36523_k82_fw01.bin` and the local GPU/DSP firmware directory `fw/` |
+| iPadOS system | `novatek_nt36523_k82_fw01.bin`, `fw/` (GPU/DSP firmware), optional `uefi/` (for `hakios.img`), and optional cached `iPad12,1_27.2_24B119_Restore.ipsw` (auto-downloaded from Apple CDN if absent) |
 
-The workflows write UEFI files and APFS images into `$NABU_BUILD_ROOT/output/` on the runner. Use those outputs in the [local packing and boot steps](building.md#ipados-system-image-and-boot-image).
+The workflows write UEFI files, APFS images, and `hakios.img` (when UEFI inputs are present) into `$NABU_BUILD_ROOT/output/` on the runner. Use those outputs with `scripts/install-dsu.sh` and `scripts/boot.sh`, or the [local build steps](building.md).

@@ -3,7 +3,7 @@
  * Copyright (c) 1997-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  *
  *	@(#)hfs_search.c
@@ -86,16 +86,16 @@ struct searchinfospec
 {
 	u_char			name[kHFSPlusMaxFileNameBytes];
 	u_int32_t			nameLength;
-	char			attributes;		// see IM:Files 2-100
+	char			attributes;
 	u_int32_t			nodeID;
 	u_int32_t			parentDirID;
-	struct timespec		creationDate;		
-	struct timespec		modificationDate;		
-	struct timespec		changeDate;	
-	struct timespec		accessDate;		
-	struct timespec		lastBackupDate;	
+	struct timespec		creationDate;
+	struct timespec		modificationDate;
+	struct timespec		changeDate;
+	struct timespec		accessDate;
+	struct timespec		lastBackupDate;
 	u_int8_t		finderInfo[32];
-	uid_t			uid;	
+	uid_t			uid;
 	gid_t			gid;
 	mode_t			mask;
 	struct fileInfoSpec	f;
@@ -105,15 +105,14 @@ typedef struct searchinfospec searchinfospec_t;
 
 static void ResolveHardlink(struct hfsmount *hfsmp, HFSPlusCatalogFile *recp);
 
-
 static int UnpackSearchAttributeBlock(struct hfsmount *hfsmp, struct attrlist *alist,
 		searchinfospec_t *searchInfo, void *attributeBuffer, int firstblock);
 
-static int CheckCriteria(	ExtendedVCB *vcb, 
+static int CheckCriteria(	ExtendedVCB *vcb,
 							u_long searchBits,
-							struct attrlist *attrList, 
+							struct attrlist *attrList,
 							CatalogRecord *rec,
-							CatalogKey *key, 
+							CatalogKey *key,
 							searchinfospec_t *searchInfo1,
 							searchinfospec_t *searchInfo2,
 							struct vfs_context *ctx);
@@ -137,8 +136,6 @@ static Boolean CompareWideRange( u_int64_t val, u_int64_t low, u_int64_t high )
 {
 	return( (val >= low) && (val <= high) );
 }
-//#define CompareRange(val, low, high)	((val >= low) && (val <= high))
-			
 
 /************************************************************************/
 /* Entry for searchfs()                                                 */
@@ -239,9 +236,6 @@ hfs_vnop_search(ap)
 		}
 	}
 
-	// If both 32-bit and 64-bit parent ids or file ids are given	   
-	// then return an error.
-
 	attrgroup_t test_attrs=ap->a_searchattrs->commonattr;
 
 	if (((test_attrs & ATTR_CMN_OBJID) && (test_attrs & ATTR_CMN_FILEID)) ||
@@ -255,7 +249,7 @@ hfs_vnop_search(ap)
 
 	isHFSPlus = (vcb->vcbSigWord == kHFSPlusSigWord);
 	hfsmp = VTOHFS(ap->a_vp);
-	
+
 	searchTime = kMaxMicroSecsInKernel;
 	if (ap->a_timelimit->tv_sec == 0 &&
 	    ap->a_timelimit->tv_usec > 0 &&
@@ -266,7 +260,7 @@ hfs_vnop_search(ap)
 	/* UnPack the search boundries, searchInfo1, searchInfo2 */
 	err = UnpackSearchAttributeBlock(hfsmp, ap->a_searchattrs,
 				&searchInfo1, ap->a_searchparams1, 1);
-	if (err) { 
+	if (err) {
 		return err;
 	}
 	err = UnpackSearchAttributeBlock(hfsmp, ap->a_searchattrs,
@@ -274,10 +268,9 @@ hfs_vnop_search(ap)
 	if (err) {
 		return err;
 	}
-	//shadow search bits if 64-bit file/parent ids are used	
-	if (ap->a_searchattrs->commonattr & ATTR_CMN_FILEID) 
+	if (ap->a_searchattrs->commonattr & ATTR_CMN_FILEID)
 		ap->a_searchattrs->commonattr |= ATTR_CMN_OBJID;
-	if (ap->a_searchattrs->commonattr & ATTR_CMN_PARENTID) 
+	if (ap->a_searchattrs->commonattr & ATTR_CMN_PARENTID)
 		ap->a_searchattrs->commonattr |= ATTR_CMN_PAROBJID;
 
 	fixedBlockSize = sizeof(u_int32_t) + hfs_attrblksize(ap->a_returnattrs);	/* u_int32_t for length word */
@@ -290,10 +283,6 @@ hfs_vnop_search(ap)
 	attributesBuffer = hfs_malloc_data(eachReturnBufferSize);
 	variableBuffer = (void*)((char*) attributesBuffer + fixedBlockSize);
 
-	// XXXdbg - have to lock the user's buffer so we don't fault
-	// while holding the shared catalog file lock.  see the comment
-	// in hfs_readdir() for more details.
-	//
 	if (hfsmp->jnl && uio_isuserspace(ap->a_uio)) {
 		user_start = uio_curriovbase(ap->a_uio);
 		user_len = uio_curriovlen(ap->a_uio);
@@ -330,10 +319,10 @@ hfs_vnop_search(ap)
 		}
 	} else {
 		/* Resuming a search. */
-		err = BTScanInitialize(catalogFCB, myCatPositionPtr->nextNode, 
-					myCatPositionPtr->nextRecord, 
+		err = BTScanInitialize(catalogFCB, myCatPositionPtr->nextNode,
+					myCatPositionPtr->nextRecord,
 					myCatPositionPtr->recordsFound,
-					kCatSearchBufferSize, 
+					kCatSearchBufferSize,
 					&myBTScanState);
 		/* Make sure Catalog hasn't changed. */
 		if (err == 0
@@ -354,9 +343,9 @@ hfs_vnop_search(ap)
 	for (;;) {
 		struct timeval myCurrentTime;
 		struct timeval myElapsedTime;
-		
-		err = BTScanNextRecord(&myBTScanState, timerExpired, 
-			(void **)&myCurrentKeyPtr, (void **)&myCurrentDataPtr, 
+
+		err = BTScanNextRecord(&myBTScanState, timerExpired,
+			(void **)&myCurrentKeyPtr, (void **)&myCurrentDataPtr,
 			NULL);
 		if (err)
 			break;
@@ -368,7 +357,7 @@ hfs_vnop_search(ap)
 		if (CheckCriteria( vcb, ap->a_options, ap->a_searchattrs, myCurrentDataPtr,
 				myCurrentKeyPtr, &searchInfo1, &searchInfo2, ap->a_context )
 		&&  CheckAccess(vcb, ap->a_options, myCurrentKeyPtr, ap->a_context)) {
-			err = InsertMatch(hfsmp, ap->a_uio, myCurrentDataPtr, 
+			err = InsertMatch(hfsmp, ap->a_uio, myCurrentDataPtr,
 					myCurrentKeyPtr, ap->a_returnattrs,
 					attributesBuffer, variableBuffer, ap->a_nummatches);
 			if (err) {
@@ -406,8 +395,8 @@ hfs_vnop_search(ap)
 	/* Update catalog position */
 	myCatPositionPtr->writeCount = myBTScanState.btcb->writeCount;
 
-	BTScanTerminate(&myBTScanState, &myCatPositionPtr->nextNode, 
-			&myCatPositionPtr->nextRecord, 
+	BTScanTerminate(&myBTScanState, &myCatPositionPtr->nextNode,
+			&myCatPositionPtr->nextRecord,
 			&myCatPositionPtr->recordsFound);
 
 	if ( err == E_NONE ) {
@@ -434,7 +423,6 @@ ExitThisRoutine:
 	return (MacToVFSError(err));
 }
 
-
 static void
 ResolveHardlink(struct hfsmount *hfsmp, HFSPlusCatalogFile *recp)
 {
@@ -442,7 +430,7 @@ ResolveHardlink(struct hfsmount *hfsmp, HFSPlusCatalogFile *recp)
 	int isdirlink = 0;
 	int isfilelink = 0;
 	time_t filecreatedate;
- 
+
 	if (recp->recordType != kHFSPlusFileRecord) {
 		return;
 	}
@@ -479,26 +467,24 @@ ResolveHardlink(struct hfsmount *hfsmp, HFSPlusCatalogFile *recp)
 	}
 }
 
-
 static Boolean
 CompareMasked(const u_int32_t *thisValue, const u_int32_t *compareData,
 		const u_int32_t *compareMask, u_int32_t count)
 {
 	Boolean	matched;
 	u_int32_t	i;
-	
+
 	matched = true;		/* Assume it will all match */
-	
+
 	for (i=0; i<count; i++) {
 		if (((*thisValue++ ^ *compareData++) & *compareMask++) != 0) {
 			matched = false;
 			break;
 		}
 	}
-	
+
 	return matched;
 }
-
 
 static Boolean
 ComparePartialUnicodeName (register ConstUniCharArrayPtr str, register ItemCount s_len,
@@ -524,7 +510,6 @@ ComparePartialUnicodeName (register ConstUniCharArrayPtr str, register ItemCount
 	return TRUE;
 }
 
-
 /*
  * Check to see if caller has access rights to this item
  */
@@ -534,14 +519,14 @@ CheckAccess(ExtendedVCB *theVCBPtr, u_long searchBits, CatalogKey *theKeyPtr, st
 {
 	Boolean				isHFSPlus;
 	int					myErr;
-	int					myResult; 	
+	int					myResult;
 	HFSCatalogNodeID 	myNodeID = 0;
 	hfsmount_t *		hfsmp;
 	struct FndrDirInfo	*finfop;
 	struct vnode * 		vp = NULL;
 
 	myResult = 0;	/* default to "no access" */
-		
+
 	if (!vfs_context_suser(ctx))  {
 		myResult = 1;	/* allow access */
 		goto ExitThisRoutine; /* root always has access */
@@ -551,10 +536,10 @@ CheckAccess(ExtendedVCB *theVCBPtr, u_long searchBits, CatalogKey *theKeyPtr, st
 	isHFSPlus = ( theVCBPtr->vcbSigWord == kHFSPlusSigWord );
 	if ( isHFSPlus )
 		myNodeID = theKeyPtr->hfsPlus.parentID;
-	
+
 	while ( myNodeID >= kRootDirID ) {
 		cnode_t *	cp;
-		
+
 		/* now go get catalog data for this directory */
 		myErr = hfs_vget(hfsmp, myNodeID, &vp, 0, 0);
 		if ( myErr ) {
@@ -581,7 +566,7 @@ CheckAccess(ExtendedVCB *theVCBPtr, u_long searchBits, CatalogKey *theKeyPtr, st
 		    }
 		}
 
-		if ( (searchBits & SRCHFS_SKIPINVISIBLE) && 
+		if ( (searchBits & SRCHFS_SKIPINVISIBLE) &&
 			 (SWAP_BE16(finfop->frFlags) & kIsInvisible) ) {
 		    myResult = 0;
 		    goto ExitThisRoutine;
@@ -622,16 +607,16 @@ ExitThisRoutine:
 		vnode_put(vp);
 	}
 	return ( myResult );
-	
+
 }
 
 static int
-CheckCriteria(	ExtendedVCB *vcb, 
+CheckCriteria(	ExtendedVCB *vcb,
 				u_long searchBits,
-				struct attrlist *attrList, 
-				CatalogRecord *rec, 
+				struct attrlist *attrList,
+				CatalogRecord *rec,
 				CatalogKey *key,
-				searchinfospec_t  *searchInfo1, 
+				searchinfospec_t  *searchInfo1,
 				searchinfospec_t *searchInfo2,
 				struct vfs_context *ctx)
 {
@@ -642,7 +627,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 	struct cat_fork datafork;
 	struct cat_fork rsrcfork;
 	int force_case_sensitivity = proc_is_forcing_hfs_case_sensitivity(vfs_context_proc(ctx));
-	
+
 	bzero(&c_attr, sizeof(c_attr));
 	isHFSPlus = (vcb->vcbSigWord == kHFSPlusSigWord);
 
@@ -686,23 +671,23 @@ CheckCriteria(	ExtendedVCB *vcb,
 		default:	/* Never match a thread record or any other type. */
 			return( false );	/* Not a file or folder record, so can't search it */
 	}
-	
+
 	matched = true;		/* Assume we got a match */
 	atleastone = false;	/* Dont insert unless we match at least one criteria */
-	
+
 	/* First, attempt to match the name -- either partial or complete */
 	if ( attrList->commonattr & ATTR_CMN_NAME ) {
 		if (isHFSPlus) {
 			int case_sensitive = 0;
 
 			/*
-			 * Longstanding default behavior here is to use a non-case-sensitive 
-			 * search, even on case-sensitive filesystems. 
-			 * 
+			 * Longstanding default behavior here is to use a non-case-sensitive
+			 * search, even on case-sensitive filesystems.
+			 *
 			 * We only force case sensitivity if the controlling process has explicitly
 			 * asked for it in the proc flags, and only if they are not doing
 			 * a partial name match.  Consider that if you are doing a partial
-			 * name match ("all files that begin with 'image'"), the likelihood is 
+			 * name match ("all files that begin with 'image'"), the likelihood is
 			 * high that you would want to see all matches, even those that do not
 			 * explicitly match the case.
 			 */
@@ -718,7 +703,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 								    key->hfsPlus.nodeName.length,
 								    (UniChar*)searchInfo1->name,
 								    searchInfo1->nameLength, 0);
-			} 
+			}
 			else {
 				/* Full name match.  Are we HFSX (case sensitive) or HFS+ ? */
 				if (case_sensitive) {
@@ -744,12 +729,12 @@ CheckCriteria(	ExtendedVCB *vcb,
 
 	/* Convert catalog record into cat_attr format. */
 	cat_convertattr(VCBTOHFS(vcb), rec, &c_attr, &datafork, &rsrcfork);
-	
+
 	if (searchBits & SRCHFS_SKIPINVISIBLE) {
 	    int flags;
-	    
+
 	    switch (rec->recordType) {
-			case kHFSPlusFolderRecord: 
+			case kHFSPlusFolderRecord:
 				{
 					struct FndrDirInfo *finder_info;
 
@@ -758,7 +743,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 					break;
 				}
 
-			case kHFSPlusFileRecord: 
+			case kHFSPlusFileRecord:
 				{
 					struct FndrFileInfo *finder_info;
 
@@ -767,7 +752,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 					break;
 				}
 
-			default: 
+			default:
 				{
 					flags = kIsInvisible;
 					break;
@@ -779,8 +764,6 @@ CheckCriteria(	ExtendedVCB *vcb,
 			goto TestDone;
 		}
 	}
-	
-		    
 
 	/* Now that we have a record worth searching, see if it matches the search attributes */
 	if (rec->recordType == kHFSPlusFileRecord) {
@@ -794,21 +777,21 @@ CheckCriteria(	ExtendedVCB *vcb,
 #if HFS_COMPRESSION
 			if ( c_attr.ca_flags & UF_COMPRESSED ) {
 				/* for compressed files, set the data length to the uncompressed data size */
-				if (( searchAttributes & ATTR_FILE_DATALENGTH ) || 
+				if (( searchAttributes & ATTR_FILE_DATALENGTH ) ||
 					( searchAttributes & ATTR_FILE_DATAALLOCSIZE ) ) {
 					if ( 0 == hfs_uncompressed_size_of_compressed_file(vcb, NULL, c_attr.ca_fileid, &datafork.cf_size, 1) ) { /* 1 == don't take the cnode lock */
 						datafork.cf_blocks = rsrcfork.cf_blocks;
-					}	
+					}
 				}
 			/* treat compressed files as if their resource fork is empty */
-				if (( searchAttributes & ATTR_FILE_RSRCLENGTH ) || 
+				if (( searchAttributes & ATTR_FILE_RSRCLENGTH ) ||
 					( searchAttributes & ATTR_FILE_RSRCALLOCSIZE ) ) {
 					rsrcfork.cf_size = 0;
 					rsrcfork.cf_blocks = 0;
 				}
 			}
 #endif /* HFS_COMPRESSION */
-			
+
 		/* File logical length (data fork) */
 		if ( searchAttributes & ATTR_FILE_DATALENGTH ) {
 			matched = CompareWideRange(
@@ -818,7 +801,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 				atleastone = true;
 		}
-	
+
 		/* File physical length (data fork) */
 		if ( searchAttributes & ATTR_FILE_DATAALLOCSIZE ) {
 			matched = CompareWideRange(
@@ -838,7 +821,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 				atleastone = true;
 		}
-		
+
 		/* File physical length (resource fork) */
 		if ( searchAttributes & ATTR_FILE_RSRCALLOCSIZE ) {
 			matched = CompareWideRange(
@@ -863,7 +846,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 		}
 		else if ((attrList->dirattr & ATTR_DIR_VALIDMASK) != 0) {
 		searchAttributes = attrList->dirattr;
-		
+
 		/* Directory valence */
 		if ( searchAttributes & ATTR_DIR_ENTRYCOUNT ) {
 			matched = CompareRange(c_attr.ca_entries,
@@ -877,7 +860,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			atleastone = true;		/* to match SRCHFS_MATCHDIRS */
 		}
 	}
-	
+
 	/*
 	 * Check the common attributes
 	 */
@@ -895,10 +878,10 @@ CheckCriteria(	ExtendedVCB *vcb,
 		/* Parent ID */
 		if ( searchAttributes & ATTR_CMN_PAROBJID ) {
 			HFSCatalogNodeID parentID = 0;
-			
+
 			if (isHFSPlus)
 				parentID = key->hfsPlus.parentID;
-				
+
 			matched = CompareRange(parentID, searchInfo1->parentDirID,
 					searchInfo2->parentDirID );
 			if (matched == false) goto TestDone;
@@ -910,7 +893,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			u_int32_t *thisValue;
 			thisValue = (u_int32_t *) &c_attr.ca_finderinfo;
 
-			/* 
+			/*
 			 * Note: ioFlFndrInfo and ioDrUsrWds have the same offset in search info, so
 			 * no need to test the object type here.
 			 */
@@ -929,7 +912,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 			atleastone = true;
 		}
-	
+
 		/* Mod date */
 		if ( searchAttributes & ATTR_CMN_MODTIME ) {
 			matched = CompareRange(c_attr.ca_mtime,
@@ -938,7 +921,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 			atleastone = true;
 		}
-	
+
 		/* Change Time */
 		if ( searchAttributes & ATTR_CMN_CHGTIME ) {
 			matched = CompareRange(c_attr.ca_ctime,
@@ -947,7 +930,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 			atleastone = true;
 		}
-	
+
 		/* Access date */
 		if ( searchAttributes & ATTR_CMN_ACCTIME ) {
 			matched = CompareRange(c_attr.ca_atime,
@@ -965,7 +948,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 			if (matched == false) goto TestDone;
 			atleastone = true;
 		}
-	
+
 		/* User ID */
 		if ( searchAttributes & ATTR_CMN_OWNERID ) {
 			matched = CompareRange(c_attr.ca_uid,
@@ -984,7 +967,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 
 		/* mode */
 		if ( searchAttributes & ATTR_CMN_ACCESSMASK ) {
-			matched = CompareRange((u_int32_t)c_attr.ca_mode, 
+			matched = CompareRange((u_int32_t)c_attr.ca_mode,
 					(u_int32_t)searchInfo1->mask,
 					(u_int32_t)searchInfo2->mask);
 			if (matched == false) goto TestDone;
@@ -995,7 +978,7 @@ CheckCriteria(	ExtendedVCB *vcb,
 	/* If we got here w/o matching any, then set to false */
 	if (! atleastone)
 		matched = false;
-	
+
 TestDone:
 	/*
 	 * Finally, determine whether we need to negate the sense of the match
@@ -1003,10 +986,9 @@ TestDone:
 	 */
 	if ( searchBits & SRCHFS_NEGATEPARAMS )
 		matched = !matched;
-	
+
 	return( matched );
 }
-
 
 /*
  * Adds another record to the packed array for output
@@ -1057,7 +1039,7 @@ InsertMatch(struct hfsmount *hfsmp, uio_t a_uio, CatalogRecord *rec,
 		}
 	} else {
 		c_desc.cd_cnid = c_attr.ca_fileid;
-		if ((hfsmp->hfs_flags & HFS_STANDARD) == 0) 
+		if ((hfsmp->hfs_flags & HFS_STANDARD) == 0)
 			c_desc.cd_parentcnid = key->hfsPlus.parentID;
 
 	}
@@ -1077,19 +1059,18 @@ InsertMatch(struct hfsmount *hfsmp, uio_t a_uio, CatalogRecord *rec,
 		return( errSearchBufferFull );
 
    	(* nummatches)++;
-	
+
 	*((u_int32_t *)attributesBuffer) = packedBufferSize;	/* Store length of fixed + var block */
-	
+
 	err = uiomove( (caddr_t)attributesBuffer, packedBufferSize, a_uio );
 exit:
 	cat_releasedesc(&c_desc);
-	
+
 	return( err );
 }
 
-
 static int
-UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist, 
+UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist,
 		searchinfospec_t *searchInfo, void *attributeBuffer, int firstblock)
 {
 	attrgroup_t		a;
@@ -1097,7 +1078,7 @@ UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist,
 	boolean_t       is_64_bit;
 
     hfs_assert(searchInfo != NULL);
-    
+
     is_64_bit = proc_is64bit(current_proc());
 
     bufferSize = *((u_int32_t *)attributeBuffer);
@@ -1105,8 +1086,8 @@ UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist,
 		return (EINVAL);	/* XXX -DJB is a buffer size of zero ever valid for searchfs? */
 
 	attributeBuffer = (u_int32_t *)attributeBuffer + 1; /* advance past the size */
-	
-	/* 
+
+	/*
 	 * UnPack common attributes
 	 */
 	a = alist->commonattr;
@@ -1122,7 +1103,6 @@ UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist,
 
 				if (len > sizeof(searchInfo->name))
 					return (EINVAL);
-
 
 				if ((hfsmp->hfs_flags & HFS_STANDARD) == 0) {
 					size_t ucslen;
@@ -1247,11 +1227,11 @@ UnpackSearchAttributeBlock( struct hfsmount *hfsmp, struct attrlist	*alist,
 			attributeBuffer = (mode_t *)attributeBuffer + 1;
 		}
 		if ( a & ATTR_CMN_FILEID ) {
-			searchInfo->nodeID = (u_int32_t)*((u_int64_t *) attributeBuffer);	
+			searchInfo->nodeID = (u_int32_t)*((u_int64_t *) attributeBuffer);
 			attributeBuffer = (u_int64_t *)attributeBuffer + 1;
 		}
 		if ( a & ATTR_CMN_PARENTID ) {
-			searchInfo->parentDirID = (u_int32_t)*((u_int64_t *) attributeBuffer);	
+			searchInfo->parentDirID = (u_int32_t)*((u_int64_t *) attributeBuffer);
 			attributeBuffer = (u_int64_t *)attributeBuffer + 1;
 		}
 	}

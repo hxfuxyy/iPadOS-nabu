@@ -8,7 +8,6 @@ from gpu_present_test import STUBS
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def run(code):
     with tempfile.TemporaryDirectory() as tmp:
         src, binary = Path(tmp)/'flip.cpp', Path(tmp)/'flip'
@@ -17,7 +16,6 @@ def run(code):
                         '-Wno-unused-function', '-Wno-unused-parameter',
                         '-I', str(ROOT/'drivers/board'), str(src), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
-
 
 class FlipTest(unittest.TestCase):
     def test_vsync_cadence(self):
@@ -355,7 +353,6 @@ int main() {
         start = board.index('\tfor (uint32_t i = 0; i < request->nr_bos; i++) {\n\t\tstruct gpu_buffer *b =')
         end = board.index('\n\t}\n', start) + len('\n\t}\n')
         guard = board[start:end]
-        # This guard must follow the last operation that can drop the GPU lock.
         self.assertGreater(start, board.index('(void)gpuWait(fLastFence, gGPUFairMs);'))
         stubs = STUBS.replace('volatile uint32_t shownReading = 0;',
                               'volatile uint32_t shownReading = 0, scanoutReading = 0;')
@@ -401,7 +398,6 @@ int main() {
     def test_rotation(self):
         stubs = STUBS.replace('volatile uint32_t shownReading = 0;',
                               'volatile uint32_t shownReading = 0, scanoutReading = 0; bool flipPoolBacked = true;')
-        # getPhysicalSegment must return a whole contiguous frame for this path.
         stubs = stubs.replace('*n = 4096; return 0x10000000 + off;',
                               '*n = 6400ull*2560; return 0x10000000 + off;')
         code = (ROOT/'drivers/iokit/DPUFlipPresent.h').read_text()
@@ -589,7 +585,6 @@ int main() {
     for (auto *entry : gFlipPool) entry->release();
 }
 ''')
-
 
 if __name__ == '__main__':
     unittest.main()

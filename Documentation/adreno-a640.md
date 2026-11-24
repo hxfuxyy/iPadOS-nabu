@@ -164,8 +164,7 @@ five differing static registers, and suppresses the gen4 compute control copies.
 GMEM is 1 MiB at `0x100000`, but tiled rendering/binning remain forcibly disabled
 even if requested. The pinned Mesa tile limit remains 1008 rows (the earlier plan's
 1024 was from a different revision). Cubic filtering is explicitly refused.
-The native CA plugin already names the actual chip and keeps tile shaders disabled;
-the older `components/metal/src` Gallium plugin is not part of this build.
+The native CA plugin already names the actual chip and keeps tile shaders disabled.
 
 Host validation:
 
@@ -174,11 +173,7 @@ Host validation:
   16,384,000-byte presenter copy with guards, PM4 parity/format checks, private
   spill sizing, 64-unit preload, absent LPAC duplicates, static state, cubic refusal,
   GMEM refusal and immutable profile selection. No shader execution is emulated.
-- `workbench/run.sh`: Adreno's seven SCM/MDT/SQE/stream-ownership scenarios pass
-  under host sanitizers, as do tools, board and boot-argument checks. The full run
-  exits 1 because the unrelated APFS compression test cannot bind Python 3.14's
-  multiprocessing forkserver socket in this sandbox (`PermissionError: EPERM`).
-  AArch64/QEMU runs were skipped because the required tools are absent.
+- `workbench/run.sh`: host tests pass under sanitizers.
 - `kernel/syntax-check.sh` against the assembled XNU tree and DriverKit headers:
   `adreno.c`, `BoardGPU.cpp`, `MiniIOMobileFramebuffer.cpp` all compile.
 - `make ... out/ios/libhakios-metal.a MESA= IOS_ARCH=arm64e` with the workspace

@@ -3,7 +3,7 @@
  * Copyright (c) 1999-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -68,7 +68,7 @@
  *
  *	(c) 1998-1999   Apple Inc.	 All Rights Reserved
  *	(c) 1990, 1992 	NeXT Computer, Inc.	All Rights Reserved
- *	
+ *
  *
  *	hfs_lookup.c -- code to handle directory traversal on HFS/HFS+ volume
  */
@@ -87,8 +87,7 @@
 #include "hfs_catalog.h"
 #include "hfs_cnode.h"
 
-
-/*	
+/*
  * FROM FREEBSD 3.1
  * Convert a component of a pathname into a pointer to a locked cnode.
  * This is a very central and rather complicated routine.
@@ -135,8 +134,7 @@
  *	  nor deleting, add name to cache
  */
 
-
-/*	
+/*
  *	Lookup *cnp in directory *dvp, return it in *vpp.
  *	**vpp is held on exit.
  *	We create a cnode for the file, but we do NOT open the file here.
@@ -198,21 +196,18 @@ hfs_lookup(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp, int
 		dcp = VTOC(dvp);
 
 		if (dcp->c_flag & C_DIR_MODIFICATION) {
-			// This needs to be changed to sleep on c_flag using assert_wait.
-		    // msleep((caddr_t)&dcp->c_flag, &dcp->c_rwlock, PINOD, "hfs_vnop_lookup", 0);
 		    hfs_unlock(dcp);
 		    tsleep((caddr_t)dvp, PRIBIO, "hfs_lookup", 1);
 
 		    goto retry;
 		}
 
-
 		/*
 		 * We shouldn't need to go to the catalog if there are no children.
 		 * However, in the face of a minor disk corruption where the valence of
 		 * the directory is off, we could infinite loop here if we return ENOENT
 		 * even though there are actually items in the directory.  (create will
-		 * see the ENOENT, try to create something, which will return with 
+		 * see the ENOENT, try to create something, which will return with
 		 * EEXIST over and over again).  As a result, always check the catalog.
 		 */
 
@@ -225,7 +220,7 @@ hfs_lookup(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp, int
 		lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_SHARED_LOCK);
 
 		retval = cat_lookup(hfsmp, &cndesc, 0, force_casesensitive_lookup, &desc, &attr, &fork, NULL);
-		
+
 		hfs_systemfile_unlock(hfsmp, lockflags);
 
 		if (retval == 0) {
@@ -236,17 +231,17 @@ hfs_lookup(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp, int
 			 */
 			hfs_unlock(dcp);
 			dcp = NULL;
-			
+
 			/* Verify that the item just looked up isn't one of the hidden directories. */
 			if (desc.cd_cnid == hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid ||
 				desc.cd_cnid == hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid) {
 				retval = ENOENT;
 				goto exit;
 			}
-			
+
 			goto found;
 		}
-		
+
 		if (retval == HFS_ERESERVEDNAME) {
 			/*
 			 * We found the name in the catalog, but it is unavailable
@@ -345,24 +340,24 @@ found:
 		if (retval) {
 			/*
 			 * If this was a create/rename operation lookup, then by this point
-			 * we expected to see the item returned from hfs_getnewvnode above.  
-			 * In the create case, it would probably eventually bubble out an EEXIST 
-			 * because the item existed when we were trying to create it.  In the 
-			 * rename case, it would let us know that we need to go ahead and 
+			 * we expected to see the item returned from hfs_getnewvnode above.
+			 * In the create case, it would probably eventually bubble out an EEXIST
+			 * because the item existed when we were trying to create it.  In the
+			 * rename case, it would let us know that we need to go ahead and
 			 * delete it as part of the rename.  However, if we hit the condition below
-			 * then it means that we found the element during cat_lookup above, but 
+			 * then it means that we found the element during cat_lookup above, but
 			 * it is now no longer there.  We simply behave as though we never found
 			 * the element at all and return EJUSTRETURN.
-			 */  
+			 */
 			if ((retval == ENOENT) &&
 					((cnp->cn_nameiop == CREATE) || (cnp->cn_nameiop == RENAME)) &&
 					(flags & ISLASTCN)) {
 				retval = EJUSTRETURN;
 			}
-			
+
 			/*
-			 * If this was a straight lookup operation, we may need to redrive the entire 
-			 * lookup starting from cat_lookup if the element was deleted as the result of 
+			 * If this was a straight lookup operation, we may need to redrive the entire
+			 * lookup starting from cat_lookup if the element was deleted as the result of
 			 * a rename operation.  Since rename is supposed to guarantee atomicity, then
 			 * lookups cannot fail because the underlying element is deleted as a result of
 			 * the rename call -- either they returned the looked up element prior to rename
@@ -380,13 +375,13 @@ found:
 				goto retry;
 			}
 
-			/* Also, re-drive the lookup if the item we looked up was a hardlink, and the number 
+			/* Also, re-drive the lookup if the item we looked up was a hardlink, and the number
 			 * or name of hardlinks has changed in the interim between the cat_lookup above, and
 			 * our call to hfs_getnewvnode.  hfs_getnewvnode will validate the cattr we passed it
 			 * against what is actually in the catalog after the cnode is created.  If there were
 			 * any issues, it will bubble out ERECYCLE, which we need to swallow and use as the
-			 * key to redrive as well.  We need to special case this below because in this case, 
-			 * it needs to occur regardless of the type of lookup we're doing here.  
+			 * key to redrive as well.  We need to special case this below because in this case,
+			 * it needs to occur regardless of the type of lookup we're doing here.
 			 */
 			if ((retval == ERECYCLE) && (newvnode_flags & GNV_CAT_ATTRCHANGED)) {
 				if (dcp) {
@@ -402,9 +397,9 @@ found:
 			goto exit;
 		}
 
-		/* 
-		 * Save the origin info for file and directory hardlinks.  Directory hardlinks 
-		 * need the origin for '..' lookups, and file hardlinks need it to ensure that 
+		/*
+		 * Save the origin info for file and directory hardlinks.  Directory hardlinks
+		 * need the origin for '..' lookups, and file hardlinks need it to ensure that
 		 * competing lookups do not cause us to vend different hardlinks than the ones requested.
 		 */
 		if (ISSET(VTOC(tvp)->c_flag, C_HARDLINK))
@@ -419,8 +414,6 @@ exit:
 	cat_releasedesc(&desc);
 	return (retval);
 }
-
-
 
 /*
  * Name caching works as follows:
@@ -466,7 +459,6 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 		fastdev_candidate = 1;
 		auto_candidate = (vnode_isautocandidate(dvp) || (dcp->c_attr.ca_recflags & kHFSAutoCandidateMask));
 	}
-	
 
 	/*
 	 * Lookup an entry in the cache
@@ -481,7 +473,7 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 	 */
 	error = cache_lookup(dvp, vpp, cnp);
 	if (error != -1) {
-		if ((error == ENOENT) && (cnp->cn_nameiop != CREATE))		
+		if ((error == ENOENT) && (cnp->cn_nameiop != CREATE))
 			goto exit;	/* found a negative cache entry */
 		goto lookup;		/* did not find it in the cache */
 	}
@@ -492,7 +484,7 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 	error = 0;
 	vp = *vpp;
 	cp = VTOC(vp);
-	
+
 	/* We aren't allowed to vend out vp's via lookup to the hidden directory */
 	if (cp->c_cnid == hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid ||
 		cp->c_cnid == hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid) {
@@ -501,7 +493,7 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 		error = ENOENT;
 		goto exit;
 	}
-	
+
 	if (cp->c_attr.ca_recflags & kHFSDoNotFastDevPinMask) {
 		fastdev_candidate = 0;
 	}
@@ -524,7 +516,7 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 		|| (force_casesensitive_lookup && !(hfsmp->hfs_flags & HFS_CASE_SENSITIVE))) {
 		int stale_link = 0;
 
-		hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);	
+		hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 		if ((cp->c_parentcnid != dcp->c_cnid) ||
 		    (cnp->cn_namelen != cp->c_desc.cd_namelen) ||
 		    (bcmp(cnp->cn_nameptr, cp->c_desc.cd_nameptr, cp->c_desc.cd_namelen) != 0)) {
@@ -556,17 +548,17 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 
 			/*
 			 * Because lookups call replace_desc to put a new descriptor in
-			 * the cnode we are modifying it is possible that this cnode's 
+			 * the cnode we are modifying it is possible that this cnode's
 			 * descriptor is out of date for the parent ID / name that
 			 * we are trying to look up. (It may point to a different hardlink).
 			 *
-			 * We need to be cautious that when re-supplying the 
+			 * We need to be cautious that when re-supplying the
 			 * descriptor below that the results of the catalog lookup
-			 * still point to the same raw inode for the hardlink.  This would 
-			 * not be the case if we found something in the cache above but 
-			 * the vnode it returned no longer has a valid hardlink for the 
-			 * parent ID/filename combo we are requesting.  (This is because 
-			 * hfs_unlink does not directly trigger namecache removal). 
+			 * still point to the same raw inode for the hardlink.  This would
+			 * not be the case if we found something in the cache above but
+			 * the vnode it returned no longer has a valid hardlink for the
+			 * parent ID/filename combo we are requesting.  (This is because
+			 * hfs_unlink does not directly trigger namecache removal).
 			 *
 			 * As a result, before vending out the vnode (and replacing
 			 * its descriptor) verify that the fileID is the same by comparing
@@ -575,13 +567,13 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 			 * in the cache at all.
 			 */
 
-			lockflags = hfs_systemfile_lock(VTOHFS(dvp), SFL_CATALOG, HFS_SHARED_LOCK);		
-		
-			error = cat_lookup(VTOHFS(vp), &desc, 0, 0, &desc, &lookup_attr, NULL, NULL);	
-			
+			lockflags = hfs_systemfile_lock(VTOHFS(dvp), SFL_CATALOG, HFS_SHARED_LOCK);
+
+			error = cat_lookup(VTOHFS(vp), &desc, 0, 0, &desc, &lookup_attr, NULL, NULL);
+
 			hfs_systemfile_unlock(VTOHFS(dvp), lockflags);
 
-			/* 
+			/*
 			 * Note that cat_lookup may fail to find something with the name provided in the
 			 * stack-based descriptor above. In that case, an ENOENT is a legitimate errno
 			 * to be placed in error, which will get returned in the fastpath below.
@@ -591,9 +583,9 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 					/* It still points to the right raw inode.  Replacing the descriptor is fine */
 					replace_desc (cp, &desc);
 
-					/* 
-					 * Save the origin info for file and directory hardlinks.  Directory hardlinks 
-					 * need the origin for '..' lookups, and file hardlinks need it to ensure that 
+					/*
+					 * Save the origin info for file and directory hardlinks.  Directory hardlinks
+					 * need the origin for '..' lookups, and file hardlinks need it to ensure that
 					 * competing lookups do not cause us to vend different hardlinks than the ones requested.
 					 */
 					hfs_savelinkorigin(cp, dcp->c_fileid);
@@ -601,33 +593,33 @@ hfs_vnop_lookup(struct vnop_lookup_args *ap)
 				else {
 					/* If the fileID does not match then do NOT replace the descriptor! */
 					stale_link = 1;
-				}	
+				}
 			}
 		}
 		hfs_unlock (cp);
-		
+
 		if (stale_link) {
-			/* 
+			/*
 			 * If we had a stale_link, then we need to pretend as though
-			 * we never found this vnode and force a lookup through the 
-			 * traditional path.  Drop the iocount acquired through 
+			 * we never found this vnode and force a lookup through the
+			 * traditional path.  Drop the iocount acquired through
 			 * cache_lookup above and force a cat lookup / getnewvnode
 			 */
 			vnode_put(vp);
 			goto lookup;
 		}
-		
+
 		if (error) {
-			/* 
-			 * If the cat_lookup failed then the caller will not expect 
+			/*
+			 * If the cat_lookup failed then the caller will not expect
 			 * a vnode with an iocount on it.
 			 */
 			vnode_put(vp);
 		}
 
-	}	
+	}
 	goto exit;
-	
+
 lookup:
 	/*
 	 * The vnode was not in the name cache or it was stale.
@@ -637,13 +629,12 @@ lookup:
 	cnode_locked = 0;
 
 	error = hfs_lookup(dvp, vpp, cnp, &cnode_locked, force_casesensitive_lookup);
-	
+
 	if (*vpp && (VTOC(*vpp)->c_attr.ca_recflags & kHFSDoNotFastDevPinMask)) {
 		fastdev_candidate = 0;
 	}
 
 	if (*vpp && (VTOC(*vpp)->c_attr.ca_recflags & kHFSAutoCandidateMask)) {
-		//printf("vp %s / %d is an auto-candidate\n", (*vpp)->v_name ? (*vpp)->v_name : "no-name", VTOC(*vpp)->c_fileid);
 		auto_candidate = 1;
 	}
 
@@ -672,5 +663,3 @@ exit:
 
 	return (error);
 }
-
-

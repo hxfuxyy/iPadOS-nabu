@@ -46,6 +46,9 @@
 #include <sys/conf.h>
 #include <sys/disk.h>
 #include <sys/errno.h>
+#include <sys/kauth.h>
+#include <sys/mount.h>
+#include <sys/mount_internal.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
@@ -1899,3 +1902,46 @@ hakios_ufs_close(void)
 		__builtin_arm_yield();
 	}
 }
+
+static int hakios_root_switched;
+
+static int
+hakios_sysctl_switch_root SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[512], *outgoing;
+	int error;
+
+	if (req->newptr == USER_ADDR_NULL) {
+		return SYSCTL_OUT(req, hakios_root_switched ? "1" : "0", 2);
+	}
+	if (proc_getpid(current_proc()) != 1 || suser(kauth_cred_get(), NULL) != 0) {
+		return EPERM;
+	}
+	if (hakios_root_switched) {
+		return EBUSY;
+	}
+	if (req->newlen == 0 || req->newlen >= sizeof(buf)) {
+		return EINVAL;
+	}
+	error = SYSCTL_IN(req, buf, req->newlen);
+	if (error) {
+		return error;
+	}
+	buf[req->newlen] = '\0';
+	outgoing = strchr(buf, ' ');
+	if (outgoing == NULL || buf[0] != '/') {
+		return EINVAL;
+	}
+	*outgoing++ = '\0';
+	error = vfs_switch_root(buf, outgoing, 0);
+	printf("hakios: %s is the root now, the one before it on /%s: %d\n", buf, outgoing, error);
+	if (error == 0) {
+		hakios_root_switched = 1;
+	}
+	return error;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, hakios_switch_root, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, hakios_sysctl_switch_root, "A",
+    "write \"INCOMING OUTGOING\": the volume on INCOMING becomes the root (process 1, once)");

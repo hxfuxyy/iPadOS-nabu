@@ -1,11 +1,4 @@
-// Compressed render targets (TextureDesc::compressed with render-target usage: UBWC, Mesa's fdl6 layout) against the
-// fake GPU, which keeps a UBWC image's pixels masked by their place and holds every register naming the image to the
-// flag buffer its first writer named (fake_gpu.hpp says how). What is shown here: the 2D engine's copies in and out,
-// a GMEM pass's loads and stores, a Clear in sysmem and in the tiles, draws into one and samples and framebuffer
-// fetches of one, the flag buffer the driver clears at creation, and what such a texture refuses. Each against its
-// linear twin's pixels, or a sentence. Without Mesa a compressed texture is refused at creation, and these say so.
-//
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -44,7 +37,6 @@ struct Rig {
 
 bool noMesa(const std::string& why) { return why.find("this build has none") != std::string::npos; }
 
-// a compressed render target, or nullptr in a build without Mesa (said once per test)
 std::shared_ptr<Texture> compressed(Rig& r, uint32_t w, uint32_t h, PixelFormat f, std::string* why) {
     TextureDesc d;
     d.format = f;
@@ -67,7 +59,6 @@ std::shared_ptr<Texture> linear(Rig& r, uint32_t w, uint32_t h, PixelFormat f, u
     return t;
 }
 
-// every pixel its own word: (y << 16 | x) ^ SALT, so that a pixel moved, swapped or masked shows
 void fillCoords(Texture& t, uint32_t salt = 0) {
     std::vector<uint32_t> rows(uint64_t(t.width()) * t.height());
     for (uint32_t y = 0; y < t.height(); y++) {
@@ -109,12 +100,8 @@ Draw wholeDraw(uint32_t vertexCount, uint32_t w, uint32_t h) {
 void lastFault(Rig& r) {
     if (r.fake->stats().faults != 0) std::printf("       fault: %s\n", r.fake->stats().lastFault.c_str());
 }
-}  // namespace
+}
 
-// The 2D engine's copy into a compressed target and back out of it gives the rows back, RGBA8 and BGRA8 (whose linear
-// rows are WXYZ and whose tiles are WZYX: the engine reorders both ways), at sizes that are and are not whole UBWC
-// blocks; and what the compressed texture's memory holds is not those rows (the model masks it, as compression would
-// change it) -- so the rows surviving is the two copies' doing
 TEST(a_compressed_target_gives_back_through_copies_what_was_copied_in) {
     for (const PixelFormat f : {PixelFormat::kRGBA8Unorm, PixelFormat::kBGRA8Unorm}) {
         for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{64, 64}, {301, 70}}) {
@@ -138,7 +125,6 @@ TEST(a_compressed_target_gives_back_through_copies_what_was_copied_in) {
             lastFault(r);
             CHECK_EQ(coordsWrong(*b), 0u);
             CHECK(r.fake->stats().ubwcCopies == 1 && r.fake->stats().ubwcReads == 1);
-            // (the first row of the compressed texture's memory is not the first row of what went in)
             const std::vector<uint8_t> raw = r.fake->memory(c->gpuAddress(), uint64_t(w) * 4);
             std::vector<uint32_t> first(w);
             std::string rwhy;
@@ -148,10 +134,6 @@ TEST(a_compressed_target_gives_back_through_copies_what_was_copied_in) {
     }
 }
 
-// A GMEM pass over a compressed attachment loads each tile from the UBWC image and stores it back (the event blit told
-// the layout and the flag buffer): what was copied in comes out after two draws the fake does not rasterize -- binned
-// too (the binning pass first, each tile given its streams), as the phone runs CoreAnimation's passes. Its twin, the
-// same pass without its loads (gmemLoad off), stores what GMEM held instead, and every pixel is wrong
 TEST(a_gmem_pass_loads_and_stores_a_compressed_attachment) {
     for (const PixelFormat f : {PixelFormat::kRGBA8Unorm, PixelFormat::kBGRA8Unorm}) {
         for (const auto& [w, h, binned] : {std::tuple<uint32_t, uint32_t, bool>{301, 70, false}, {832, 1792, false}, {832, 1792, true}}) {
@@ -194,9 +176,6 @@ TEST(a_gmem_pass_loads_and_stores_a_compressed_attachment) {
     }
 }
 
-// A Clear of a compressed target: in sysmem the 2D engine's fill through the flag buffer, in the tiles the event blit's
-// clear and the store; either way the pixels copied out are the linear twin's, byte for byte, the draw over a corner
-// notwithstanding
 TEST(a_clear_of_a_compressed_target_comes_out_as_a_linear_ones) {
     for (const PixelFormat f : {PixelFormat::kRGBA8Unorm, PixelFormat::kBGRA8Unorm}) {
         for (int gm = 0; gm < 2; gm++) {
@@ -236,15 +215,11 @@ TEST(a_clear_of_a_compressed_target_comes_out_as_a_linear_ones) {
                 CHECK(b->read(0, 0, 100, 37, got[comp].data(), 400, &why));
             }
             CHECK(got[0] == got[1]);
-            CHECK(got[0][0] != ((0u << 16 | 0u) ^ 0x5a5a5a5au));   // (cleared, not what the copy's destination held)
+            CHECK(got[0][0] != ((0u << 16 | 0u) ^ 0x5a5a5a5au));
         }
     }
 }
 
-// Draws into a compressed target in sysmem and in the tiles (RB_MRT TILE6_3 and WZYX whatever the format's own swap,
-// its flag buffer on in FLAG_MRTS), a draw that samples it after, and a draw that reads it through framebuffer fetch
-// in sysmem (the attachment's UBWC view: linear rows over it would read noise, and the fake faults on them) and in the
-// tiles (its bin in GMEM, as for any attachment)
 TEST(a_compressed_target_is_drawn_into_sampled_and_fetched) {
     using namespace a6xx;
     for (const PixelFormat f : {PixelFormat::kRGBA8Unorm, PixelFormat::kBGRA8Unorm}) {
@@ -265,8 +240,6 @@ TEST(a_compressed_target_is_drawn_into_sampled_and_fetched) {
             pass.color0 = c.get();
             pass.load = LoadAction::kClear;
             {
-                // (a Clear and a draw, then a draw that loads, which joins the pass: a second draw asking for a Clear
-                // would open a pass of its own)
                 RenderPass loads = pass;
                 loads.load = LoadAction::kLoad;
                 auto cb = r.queue->commandBuffer();
@@ -288,7 +261,7 @@ TEST(a_compressed_target_is_drawn_into_sampled_and_fetched) {
                 RenderPass into;
                 into.color0 = out.get();
                 render::Options sys;
-                sys.gmem = false;   // (one draw, one sample of it read: a tile would read it once a tile)
+                sys.gmem = false;
                 auto cb = r.queue->commandBuffer();
                 CHECK(cb->draw(texProgram(), into, wholeDraw(6, 128, 96), Bindings{}, fsb, sys));
                 CHECK(run(*cb));
@@ -303,7 +276,6 @@ TEST(a_compressed_target_is_drawn_into_sampled_and_fetched) {
                 CHECK(cb->draw(fbProgram(), again, wholeDraw(6, 128, 96), Bindings{}, Bindings{}, o));
                 CHECK(run(*cb));
                 CHECK_EQ(cb->counts().gmemPasses, gm ? 1u : 0u);
-                // (in sysmem each fetch reads the UBWC view; in a tile the bin, which is no texture of memory)
                 CHECK_EQ(r.fake->stats().ubwcSamples - samples, gm ? 0u : 2u);
             }
             CHECK_EQ(r.fake->stats().faults, 0u);
@@ -312,9 +284,6 @@ TEST(a_compressed_target_is_drawn_into_sampled_and_fetched) {
     }
 }
 
-// A pass of a linear attachment and a compressed one (the screen beside an offscreen target), the FS writing both: each
-// slot's own words -- FLAG_MRTS for the compressed one's bit alone, the linear one's load and store linear -- in the
-// tiles and in sysmem; what both held comes back where the draws (which the fake does not rasterize) leave it
 TEST(a_pass_draws_into_a_linear_and_a_compressed_attachment_together) {
     using namespace a6xx;
     const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
@@ -356,9 +325,6 @@ TEST(a_pass_draws_into_a_linear_and_a_compressed_attachment_together) {
     }
 }
 
-// A multisample attachment resolved into a compressed texture (the 2D engine's average, written through the flag
-// buffer) comes out as its resolve into linear rows does: a Clear of every sample, then four different samples in one
-// pixel, whose mean only the resolve makes
 TEST(a_multisample_attachment_resolves_into_a_compressed_texture) {
     Rig r;
     std::string why;
@@ -401,14 +367,11 @@ TEST(a_multisample_attachment_resolves_into_a_compressed_texture) {
     std::vector<uint32_t> a(64 * 64), b(64 * 64);
     CHECK(direct->read(0, 0, 64, 64, a.data(), 256, &why) && out->read(0, 0, 64, 64, b.data(), 256, &why));
     CHECK(a == b);
-    const uint8_t want[4] = {100, 1, 1, 191};   // (as render_test's resolve: the mean of the four, rounded)
+    const uint8_t want[4] = {100, 1, 1, 191};
     CHECK(std::memcmp(&b[5 * 64 + 3], want, 4) == 0);
     CHECK(r.fake->stats().ubwcCopies == 1 && r.fake->stats().ubwcReads == 1);
 }
 
-// The flag buffer is cleared when the texture is made: over memory that held something else (the fake's next buffer
-// dirtied, as a kernel's recycled one may be), the flags read zero and the data does not, and the first copy into it
-// finds the flag buffer as freedreno leaves one (the fake faults on any other)
 TEST(a_compressed_target_is_made_with_its_flag_buffer_cleared) {
     Rig r;
     r.fake->dirtyNextBuffers(1);
@@ -438,9 +401,6 @@ TEST(a_compressed_target_is_made_with_its_flag_buffer_cleared) {
     CHECK_EQ(coordsWrong(*b), 0u);
 }
 
-// What a compressed render target is not: rows for this processor (replace, read and contents refuse, by name), a
-// view in another format or of part of it, a texture a kernel stores into, the source or the destination of a scaled,
-// filtered or offset-level copy. Its whole self as a view, and a swizzled view, stay compressed
 TEST(a_compressed_target_refuses_what_its_layout_cannot_serve) {
     Rig r;
     std::string why;
@@ -460,7 +420,6 @@ TEST(a_compressed_target_refuses_what_its_layout_cannot_serve) {
     CHECK(same != nullptr && same->compressed() && same->flagAddress() == c->flagAddress() && same->gpuAddress() == c->gpuAddress());
     why.clear();
     CHECK(Texture::view(c, PixelFormat::kBGRA8Unorm, TextureType::k2D, 0, 1, 0, 1, &why) == nullptr && why.find("compressed") != std::string::npos);
-    // (its sRGB pair: the same tiles and flags, read with the sRGB conversion)
     auto srgb = Texture::view(c, PixelFormat::kRGBA8UnormSrgb, TextureType::k2D, 0, 1, 0, 1, &why);
     CHECK(srgb != nullptr && srgb->compressed() && srgb->info().srgb);
     if (srgb != nullptr) {
@@ -471,7 +430,6 @@ TEST(a_compressed_target_refuses_what_its_layout_cannot_serve) {
     auto swizzled = Texture::swizzled(c, swz, &why);
     CHECK(swizzled != nullptr && swizzled->compressed());
     if (swizzled != nullptr) {
-        // (the descriptor of a swizzled view reads the same UBWC image: tile mode, flag bit and flag buffer)
         const a6xx::TexConst d = swizzled->sampledDescriptor(), e = c->sampledDescriptor();
         CHECK(d.dword[3] == e.dword[3] && d.dword[7] == e.dword[7] && d.dword[10] == e.dword[10] && d.dword[0] != e.dword[0]);
     }

@@ -1,5 +1,5 @@
 /*
- * Copyright © 2026 Darwin on redwood contributors
+ * Copyright © 2026 iPadOS-nabu contributors
  * SPDX-License-Identifier: MIT
  */
 
@@ -874,7 +874,7 @@ static unsigned packed16_word;
 /*
  * THE MIP PYRAMID, at the shape the window server actually asks for.
  *
- * The texture census of a whole boot (userland/src/redwoodmetal.m's texture line)
+ * The texture census of a whole boot (components/metal/plugin/plugin/HakiosMetal.m's texture line)
  * found exactly ONE packed texture in the entire system: MTLPixelFormatBGR5A1Unorm,
  * 2D, shaderRead|renderTarget, TEN MIP LEVELS, 776x24. Nothing else packed is ever
  * created -- not formats 40, 41 or 42, and SpringBoard asks for none at all. So a

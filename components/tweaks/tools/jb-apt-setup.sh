@@ -1,17 +1,12 @@
 #!/var/jb/bin/sh
-# Run before launchd on both fresh and persistent prefixes.
 set -eu
 PATH=/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin
 export PATH
 cd /var/jb
 
-# Some Procursus snapshots give _apt gid 4294967295. XNU treats that
-# number as KAUTH_GID_NONE when changing credentials.
 if ! pw groupshow _apt >/dev/null 2>&1; then
     pw groupadd _apt
 fi
-# pw usermod rejects the inconsistent record before it can fix the GID.
-# Rewrite only that exact sentinel in the existing master file, then rebuild.
 master=/var/jb/etc/master.passwd
 apt_group=$(pw groupshow _apt)
 apt_gid=${apt_group#*:*:}
@@ -46,7 +41,6 @@ chmod 0700 var/lib/apt/lists/partial var/cache/apt/archives/partial
 chown mobile:mobile var/lib/apt/sileolists var/lib/apt/sileolists/partial
 chmod 0755 var/lib/apt/sileolists var/lib/apt/sileolists/partial
 
-# Install the image's managed defaults on an older persistent prefix too.
 config=etc/apt/apt.conf.d/10hakios.conf
 if ! cmp -s "$1" "$config"; then
     staged=$(mktemp "${config}.XXXXXX")
@@ -55,9 +49,6 @@ if ! cmp -s "$1" "$config"; then
     mv -f "$staged" "$config"
 fi
 
-# The system image supplies this bundle in /Applications. Bulk uicache scans
-# both directories, so keep a matching bootstrap copy outside its app search.
-# A different Sileo bundle may be a package update and is left in place.
 if [ -d Applications/Sileo.app ] && [ ! -L Applications/Sileo.app ] &&
     [ -f /Applications/Sileo.app/Info.plist ] &&
     cmp -s Applications/Sileo.app/Info.plist /Applications/Sileo.app/Info.plist; then

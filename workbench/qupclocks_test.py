@@ -9,8 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-import qupclocks  # noqa: E402
-
+import qupclocks
 
 def clock(name, halt, bit, enable=0x52008):
     return f'''static struct clk_branch {name} = {{
@@ -30,8 +29,6 @@ def clock(name, halt, bit, enable=0x52008):
 
 '''
 
-
-# the second group of serial engines of one SoC and the first of another, as their drivers have them
 FILE = ''.join((
     clock('gcc_qupv3_wrap0_core_2x_clk', 0x23000, 9), clock('gcc_qupv3_wrap0_core_clk', 0x23008, 8),
     clock('gcc_qupv3_wrap0_s2_clk', 0x1726c, 12), clock('gcc_qupv3_wrap0_s20_clk', 0x17ffc, 30),
@@ -39,7 +36,6 @@ FILE = ''.join((
     clock('gcc_qupv3_wrap1_core_2x_clk', 0x23138, 18), clock('gcc_qupv3_wrap1_core_clk', 0x23140, 19),
     clock('gcc_qupv3_wrap1_s5_clk', 0x185fc, 27),
     clock('gcc_qupv3_wrap_1_m_ahb_clk', 0x18004, 20), clock('gcc_qupv3_wrap_1_s_ahb_clk', 0x18008, 21),
-    # (a clock that is switched on in its own register, not voted for)
     '''static struct clk_branch gcc_disp_ahb_clk = {
 	.halt_reg = 0x27004,
 	.clkr = {
@@ -49,7 +45,6 @@ FILE = ''.join((
 };
 ''',
 ))
-
 
 class QupClocks(unittest.TestCase):
     def values(self, wrapper, engine, text=FILE):
@@ -70,7 +65,6 @@ class QupClocks(unittest.TestCase):
                                                 'vote-register = <0x52014>;', 'votes = <32 32 2 1 5>;'])
 
     def test_an_engine_is_its_whole_number(self):
-        # engine 2 is not engine 20
         self.assertEqual(self.values(0, 20)[0], 'clocks = <0x17004 0x17008 0x17ffc>;')
 
     def test_what_is_printed_is_what_the_board_tool_takes(self):
@@ -104,8 +98,7 @@ class QupClocks(unittest.TestCase):
                           ['qupclocks.py', str(path), '1', '9']):
                 with self.assertRaises(SystemExit) as stopped:
                     qupclocks.main(wrong)
-                self.assertTrue(stopped.exception.code)         # (a text, not 0)
-
+                self.assertTrue(stopped.exception.code)
 
 if __name__ == '__main__':
     unittest.main(argv=sys.argv[:1] + ['-v'] if '-v' in sys.argv else sys.argv[:1])

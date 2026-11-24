@@ -1,5 +1,3 @@
-// The metallib reader on files built here: a good one, the same wrapped in a universal container, and broken ones,
-// each of which must be refused with its reason and never read outside the bytes it was given.
 #include <cstring>
 
 #include "hakios-metal/metallib.hpp"
@@ -20,10 +18,8 @@ void tag(std::vector<uint8_t>& e, const char* t, const std::vector<uint8_t>& val
     e.insert(e.end(), value.begin(), value.end());
 }
 
-// a metallib of two functions: "fill" (kernel) with a wrapped module, "vs" (vertex) with a bare one
 std::vector<uint8_t> library() {
     std::vector<uint8_t> modules;
-    // module 1: the bitcode wrapper (magic, version, offset 16, size 8) and 8 bytes of "bitcode"
     std::vector<uint8_t> m1(24);
     put32(m1, 0, 0x0B17C0DE);
     put32(m1, 8, 16);
@@ -73,7 +69,7 @@ std::vector<uint8_t> library() {
     put64(f, 0x50, modules.size());
     return f;
 }
-}  // namespace
+}
 
 TEST(metallib_reads_its_functions) {
     auto f = library();
@@ -102,17 +98,16 @@ TEST(metallib_universal_takes_air64) {
     std::vector<uint8_t> fat(8 + 2 * 20);
     be32(fat, 0, 0xcafebabe);
     be32(fat, 4, 2);
-    be32(fat, 8, 0x01000013);       // a slice for Apple's GPUs, which is not taken
+    be32(fat, 8, 0x01000013);
     be32(fat, 16, 0);
     be32(fat, 20, 0);
-    be32(fat, 28, 0x01000017);      // AIR64
+    be32(fat, 28, 0x01000017);
     be32(fat, 36, uint32_t(fat.size()));
     be32(fat, 40, uint32_t(thin.size()));
     fat.insert(fat.end(), thin.begin(), thin.end());
     MetalLibrary lib;
     CHECK(lib.parse(fat.data(), fat.size()));
     CHECK_EQ(lib.functions().size(), size_t(2));
-    // the same with no AIR64 slice
     be32(fat, 28, 0x01000013);
     CHECK(!lib.parse(fat.data(), fat.size()));
     CHECK(lib.why().find("no AIR64") != std::string::npos);
@@ -121,19 +116,18 @@ TEST(metallib_universal_takes_air64) {
 TEST(metallib_refuses_what_does_not_hold_together) {
     auto good = library();
     MetalLibrary lib;
-    // every shorter file is refused (or, cut inside the modules' tail only, still whole), and nothing reads past it
     for (size_t n = 0; n < good.size(); n++) {
         std::vector<uint8_t> cut(good.begin(), good.begin() + n);
         CHECK(!lib.parse(cut.data(), cut.size()));
     }
     auto bad = good;
-    put64(bad, 0x48, 1ull << 40);   // modules far outside
+    put64(bad, 0x48, 1ull << 40);
     CHECK(!lib.parse(bad.data(), bad.size()));
     bad = good;
-    put64(bad, 0x18, ~0ull - 2);    // a list offset that would wrap
+    put64(bad, 0x18, ~0ull - 2);
     CHECK(!lib.parse(bad.data(), bad.size()));
     bad = good;
-    put32(bad, 0x58, 1000);         // more functions than there are
+    put32(bad, 0x58, 1000);
     CHECK(!lib.parse(bad.data(), bad.size()));
     bad = good;
     memcpy(bad.data(), "MTLC", 4);

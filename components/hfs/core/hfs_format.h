@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #ifndef __HFS_FORMAT__
@@ -61,7 +61,6 @@ enum {
 	kFSKMountVersion	= 0x46534b21	/* 'FSK!' for failed journal replay */
 };
 
-
 #ifdef __APPLE_API_PRIVATE
 /*
  * Mac OS X has two special directories on HFS+ volumes for hardlinked files
@@ -86,7 +85,7 @@ enum {
 #define HFS_DELETE_PREFIX	"temp"
 
 /*
- * Files in the ".HFS+ Private Directory Data" folder have the following 
+ * Files in the ".HFS+ Private Directory Data" folder have the following
  * prefix followed by a decimal number (no leading zeros) for the file ID.
  *
  * e.g. dir_555
@@ -122,7 +121,6 @@ enum {
 	kHFSPlusCreator   = 0x6866732B   /* 'hfs+' */
 };
 
-
 /*
  *	File type and creator for symbolic links
  */
@@ -131,13 +129,11 @@ enum {
       kSymLinkCreator   = 0x72686170  /* 'rhap' */
 };
 
-
 enum {
 	kHFSMaxVolumeNameChars		= 27,
 	kHFSMaxFileNameChars		= 31,
 	kHFSPlusMaxFileNameChars	= 255
 };
-
 
 /* Extent overflow file data structures */
 
@@ -185,7 +181,6 @@ typedef HFSExtentDescriptor HFSExtentRecord[3];
 
 /* HFS Plus extent record */
 typedef HFSPlusExtentDescriptor HFSPlusExtentRecord[8];
-
 
 /* Finder information */
 struct FndrFileInfo {
@@ -246,7 +241,6 @@ struct HFSPlusForkData {
 } __attribute__((aligned(2), packed));
 typedef struct HFSPlusForkData HFSPlusForkData;
 
-
 /* Mac OS X has 16 bytes worth of "BSD" info.
  *
  * Note:  Mac OS 9 implementations and applications
@@ -276,7 +270,7 @@ typedef struct HFSPlusBSDInfo HFSPlusBSDInfo;
  * consists of a doubly linked list of file
  * ids.
  */
- 
+
 #define hl_firstLinkID     reserved1         /* Valid only if HasLinkChain flag is set (indirect nodes only) */
 
 #define hl_prevLinkID      bsdInfo.ownerID   /* Valid only if HasLinkChain flag is set */
@@ -284,7 +278,6 @@ typedef struct HFSPlusBSDInfo HFSPlusBSDInfo;
 
 #define hl_linkReference   bsdInfo.special.iNodeNum
 #define hl_linkCount       bsdInfo.special.linkCount
-
 
 /* Catalog file data structures */
 
@@ -336,7 +329,6 @@ enum {
 	kHFSPlusFileThreadRecord	= 4		/* File thread record */
 };
 
-
 /* Catalog file record flags */
 enum {
 	kHFSFileLockedBit	= 0x0000,	/* file is locked and cannot be written to */
@@ -361,7 +353,7 @@ enum {
 	kHFSHasChildLinkMask	= 0x0040,
 
 	kHFSHasDateAddedBit     = 0x0007,	/* File/Folder has the date-added stored in the finder info. */
-	kHFSHasDateAddedMask    = 0x0080, 
+	kHFSHasDateAddedMask    = 0x0080,
 
 	kHFSFastDevPinnedBit    = 0x0008,       /* this file has been pinned to the fast-device by the hot-file code on cooperative fusion */
 	kHFSFastDevPinnedMask   = 0x0100,
@@ -378,9 +370,7 @@ enum {
 	kHFSCatExpandedTimesBit  = 0x000c,		/* this item has expanded timestamps */
 	kHFSCatExpandedTimesMask = 0x1000
 
-	// There are only 3 flag bits remaining: 0x2000, 0x4000, 0x8000
 };
-
 
 /* HFS catalog folder record - 70 bytes */
 struct HFSCatalogFolder {
@@ -492,7 +482,6 @@ enum {
 	kHFSPlusAttrExtents	= 0x30    /* overflow extents for large attributes */
 };
 
-
 /*
  *  	HFSPlusAttrForkData
  * 	For larger attributes, whose value is stored in allocation blocks.
@@ -532,7 +521,6 @@ struct HFSPlusAttrData {
 } __attribute__((aligned(2), packed));
 typedef struct HFSPlusAttrData HFSPlusAttrData;
 
-
 /* HFSPlusAttrInlineData is obsolete use HFSPlusAttrData instead */
 struct HFSPlusAttrInlineData {
 	u_int32_t 	recordType;
@@ -541,7 +529,6 @@ struct HFSPlusAttrInlineData {
 	u_int8_t 	userData[2];
 } __attribute__((aligned(2), packed));
 typedef struct HFSPlusAttrInlineData HFSPlusAttrInlineData;
-
 
 /* A generic Attribute Record */
 union HFSPlusAttrRecord {
@@ -569,7 +556,6 @@ typedef struct HFSPlusAttrKey HFSPlusAttrKey;
 #define kHFSPlusAttrKeyMinimumLength   (kHFSPlusAttrKeyMaximumLength - kHFSMaxAttrNameLen*sizeof(u_int16_t))
 
 #endif /* __APPLE_API_UNSTABLE */
-
 
 /* Key and node lengths */
 enum {
@@ -614,13 +600,13 @@ enum {
 	kHFSVolumeJournaledMask			= 0x00002000,
 	kHFSVolumeInconsistentMask 		= 0x00004000,
 	kHFSVolumeSoftwareLockMask		= 0x00008000,
-	
+
 	/* Bits 16-31 are allocated from high to low */
 
 	kHFSExpandedTimesMask			= 0x20000000,
 	kHFSContentProtectionMask 		= 0x40000000,
 	kHFSUnusedNodeFixMask 			= 0x80000000,
-	
+
 	kHFSMDBAttributesMask			= 0x8380
 };
 
@@ -664,14 +650,12 @@ struct HFSMasterDirectoryBlock {
 } __attribute__((aligned(2), packed));
 typedef struct HFSMasterDirectoryBlock	HFSMasterDirectoryBlock;
 
-
 #ifdef __APPLE_API_UNSTABLE
 #define SET_HFS_TEXT_ENCODING(hint)  \
 	(0x656e6300 | ((hint) & 0xff))
 #define GET_HFS_TEXT_ENCODING(hint)  \
 	(((hint) & 0xffffff00) == 0x656e6300 ? (hint) & 0x000000ff : 0xffffffffU)
 #endif /* __APPLE_API_UNSTABLE */
-
 
 /* HFS Plus Volume Header - 512 bytes */
 /* Stored at sector #2 (3rd sector) and second-to-last sector. */
@@ -711,7 +695,6 @@ struct HFSPlusVolumeHeader {
 	HFSPlusForkData	 startupFile;		/* boot file (secondary loader) */
 } __attribute__((aligned(2), packed));
 typedef struct HFSPlusVolumeHeader HFSPlusVolumeHeader;
-
 
 /* B-tree structures */
 
@@ -772,7 +755,6 @@ enum {
 	kBTVariableIndexKeysMask = 0x00000004	/* keys in index nodes are variable length */
 };
 
-
 /* Catalog Key Name Comparison Type */
 enum {
 	kHFSCaseFolding   = 0xCF,  /* case folding (case-insensitive) */
@@ -791,19 +773,13 @@ extern "C" {
 
 /* JournalInfoBlock - Structure that describes where our journal lives */
 
-// the original size of the reserved field in the JournalInfoBlock was
-// 32*sizeof(u_int32_t).  To keep the total size of the structure the 
-// same we subtract the size of new fields (currently: ext_jnl_uuid and
-// machine_uuid).  If you add additional fields, place them before the
-// reserved field and subtract their size in this macro.
-//
 #define JIB_RESERVED_SIZE  ((32*sizeof(u_int32_t)) - sizeof(uuid_string_t) - 48)
 
 struct JournalInfoBlock {
 	u_int32_t	flags;
-    	u_int32_t       device_signature[8];  // signature used to locate our device.
-	u_int64_t       offset;               // byte offset to the journal on the device
-	u_int64_t       size;                 // size in bytes of the journal
+    	u_int32_t       device_signature[8];
+	u_int64_t       offset;
+	u_int64_t       size;
 	uuid_string_t   ext_jnl_uuid;
 	char            machine_serial_num[48];
 	char    	reserved[JIB_RESERVED_SIZE];
@@ -816,13 +792,7 @@ enum {
     kJIJournalNeedInitMask      = 0x00000004
 };
 
-//
-// This the content type uuid for "external journal" GPT 
-// partitions.  Each instance of a partition also has a
-// uuid that uniquely identifies that instance.
-//
 #define EXTJNL_CONTENT_TYPE_UUID "4A6F7572-6E61-11AA-AA11-00306543ECAC"
-
 
 #ifdef __cplusplus
 }

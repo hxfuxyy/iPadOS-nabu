@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2023 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -48,7 +48,6 @@
 #include "BTreesPrivate.h"
 #include "HFSUnicodeWrappers.h"
 
-
 /*
  * Initialization of an FSBufferDescriptor structure.
  */
@@ -58,7 +57,6 @@
 	(bd).itemCount = 1; \
 }
 
-
 struct btobj {
 	BTreeIterator		iterator;
 	HFSPlusCatalogKey 	key;
@@ -66,7 +64,7 @@ struct btobj {
 };
 
 struct update_state {
-	struct cat_desc *	s_desc;	
+	struct cat_desc *	s_desc;
 	struct cat_attr *	s_attr;
 	const struct cat_fork *	s_datafork;
 	const struct cat_fork *	s_rsrcfork;
@@ -89,7 +87,6 @@ u_char modetodirtype[16] = {
 	DT_SOCK, DT_UNKNOWN, DT_WHT, DT_UNKNOWN
 };
 #define MODE_TO_DT(mode)  (modetodirtype[((mode) & S_IFMT) >> 12])
-
 
 #define HFS_LOOKUP_SYSFILE	0x1	/* If set, allow lookup of system files */
 #define HFS_LOOKUP_HARDLINK	0x2	/* If set, allow lookup of hard link records and not resolve the hard links */
@@ -136,8 +133,6 @@ static int cat_makealias(struct hfsmount *hfsmp, u_int32_t inode_num, struct HFS
 static int cat_update_internal(struct hfsmount *hfsmp, int update_hardlink, struct cat_desc *descp, struct cat_attr *attrp,
 	const struct cat_fork *dataforkp, const struct cat_fork *rsrcforkp);
 
-
-
 /* HFS ID Hashtable Functions */
 #define IDHASH(hfsmp, inum) (&hfsmp->hfs_idhashtbl[(inum) & hfsmp->hfs_idhash])
 
@@ -168,15 +163,15 @@ from hfs.h:
   LIST_HEAD(idhashhead, cat_preflightid) *hfs_idhashtbl; / base of ID hash /
 */
 
-/* 
- * Check the run-time ID hashtable.  
- * 
+/*
+ * Check the run-time ID hashtable.
+ *
  * The catalog lock must be held (like other functions in this file).
  *
- * Returns: 
+ * Returns:
  * 		1 if the ID is in the hash table.
  *		0 if the ID is not in the hash table
- */ 
+ */
 int cat_check_idhash (struct hfsmount *hfsmp, cnid_t test_fileid) {
 
 	cat_preflightid_t *preflight;
@@ -185,14 +180,14 @@ int cat_check_idhash (struct hfsmount *hfsmp, cnid_t test_fileid) {
 	for (preflight = IDHASH(hfsmp, test_fileid)->lh_first; preflight ; preflight = preflight->id_hash.le_next) {
 		if (preflight->fileid == test_fileid) {
 			found = 1;
-			break;	
+			break;
 		}
 	}
 
-	return found;   	
+	return found;
 }
 
-/* Insert the supplied preflight into the ID hash table */ 
+/* Insert the supplied preflight into the ID hash table */
 int cat_insert_idhash (struct hfsmount *hfsmp, cat_preflightid_t *preflight) {
 
 	if (preflight) {
@@ -202,10 +197,9 @@ int cat_insert_idhash (struct hfsmount *hfsmp, cat_preflightid_t *preflight) {
 	return -1;
 }
 
-
 /* Remove the data structure with the specified ID from the hashtable */
 int cat_remove_idhash (cat_preflightid_t *preflight) {
-	
+
 	if ((preflight) && ((preflight->id_hash.le_next || preflight->id_hash.le_prev))) {
 		LIST_REMOVE (preflight, id_hash);
 		preflight->id_hash.le_next = NULL;
@@ -218,18 +212,18 @@ int cat_remove_idhash (cat_preflightid_t *preflight) {
 }
 
 /*
- * Acquire a new CNID for use.  
- * 
+ * Acquire a new CNID for use.
+ *
  * This is slightly more complicated than just pulling the value from the
  * hfsmount data structure.  We need to validate that the ID is not in-use
  * even if we've not wrapped around and that there are not any lingering
- * or orphaned fileIDs for this ID. 
+ * or orphaned fileIDs for this ID.
  *
  * Also validate that there are not any pending insertions into the
- * catalog by checking the ID hash table. 
+ * catalog by checking the ID hash table.
  */
-int 
-cat_acquire_cnid (struct hfsmount *hfsmp, cnid_t *new_cnid) 
+int
+cat_acquire_cnid (struct hfsmount *hfsmp, cnid_t *new_cnid)
 {
 	uint32_t nextCNID;
 	struct BTreeIterator *iterator;
@@ -295,7 +289,7 @@ nextid:
 		 * then it will still have an entry in the cnode hash table.  This means that
 		 * a subsequent lookup will find THAT entry and believe this one has been deleted
 		 * prematurely.  If there is a lingering cnode, then just skip this entry and move on.
-		 * 
+		 *
 		 * Note that we pass (existence_only == 1) argument to hfs_chash_snoop.
 		 */
 		if (hfsmp->vcbAtrb & kHFSCatalogNodeIDsReusedMask) {
@@ -304,8 +298,8 @@ nextid:
 			}
 		}
 
-		/* 
-		 * If we get here, then we didn't see any thread records, orphaned EAs, 
+		/*
+		 * If we get here, then we didn't see any thread records, orphaned EAs,
 	     * or stale cnodes. This ID is safe to vend out.
 		 */
 		*new_cnid = nextCNID;
@@ -313,13 +307,13 @@ nextid:
 	else if (result == noErr) {
 		/* move on to the next ID */
 		goto nextid;
-	}	
+	}
 	else {
 		/* For any other situation, just bail out */
-		return EIO; 
+		return EIO;
 	}
 
-	return 0;	
+	return 0;
 
 }
 
@@ -331,7 +325,7 @@ cat_preflight(struct hfsmount *hfsmp, catops_t ops, cat_cookie_t *cookie, __unus
 
 	if (hfsmp->hfs_catalog_cp->c_lockowner != current_thread())
 		lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_EXCLUSIVE_LOCK);
-	 
+
 	result = BTReserveSpace(hfsmp->hfs_catalog_cp->c_datafork, ops, (void*)cookie);
 
 	if (lockflags)
@@ -435,7 +429,6 @@ cat_convertkey(
 	return err;
 }
 
-
 /*
  * cat_releasedesc
  */
@@ -488,7 +481,7 @@ cat_lookup(struct hfsmount *hfsmp, struct cat_desc *descp, int wantrsrc, int for
 		goto exit;
 
 	result = cat_lookupbykey(hfsmp, keyp, flags, descp->cd_hint, wantrsrc, outdescp, attrp, forkp, desc_cnid);
-	
+
 	if (result == ENOENT) {
 		struct cat_desc temp_desc;
 		if (outdescp == NULL) {
@@ -504,7 +497,7 @@ cat_lookup(struct hfsmount *hfsmp, struct cat_desc *descp, int wantrsrc, int for
 			cat_releasedesc(outdescp);
 		}
 	}
-exit:	
+exit:
 	hfs_free_type(keyp, CatalogKey);
 
 	return (result);
@@ -532,7 +525,7 @@ cat_insertfilethread(struct hfsmount *hfsmp, struct cat_desc *descp)
 
 	BDINIT(file_data, &file_rec);
 	result = BTSearchRecord(fcb, &iterator[0], &file_data, &datasize, &iterator[0]);
-	if (result) 
+	if (result)
 		goto exit;
 
 	if (file_rec.recordType != kHFSFileRecord) {
@@ -548,21 +541,20 @@ cat_insertfilethread(struct hfsmount *hfsmp, struct cat_desc *descp)
 		BDINIT(thread_data, &thread_rec);
 		thread_data.itemSize = buildthread(&iterator[0].key, &thread_rec, 0);
 		buildthreadkey(file_rec.fileID, (CatalogKey *)&iterator[1].key);
-	
+
 		result = BTInsertRecord(fcb, &iterator[1], &thread_data, thread_data.itemSize);
 		if (result)
 			goto exit;
-	
+
 		(void) BTReplaceRecord(fcb, &iterator[0], &file_data, datasize);
 		(void) BTFlushPath(fcb);
-	}	
+	}
 exit:
 	(void) BTFlushPath(fcb);
 	hfs_delete(iterator, struct BTreeIterator, 2);
 
 	return MacToVFSError(result);
 }
-
 
 /*
  * cat_findname - obtain a descriptor from cnid
@@ -668,8 +660,8 @@ cat_idlookup(struct hfsmount *hfsmp, cnid_t cnid, int allow_system_files, int wa
 			goto exit;
 	}
 
-	result = cat_lookupbykey(hfsmp, keyp, 
-			((allow_system_files != 0) ? HFS_LOOKUP_SYSFILE : 0), 
+	result = cat_lookupbykey(hfsmp, keyp,
+			((allow_system_files != 0) ? HFS_LOOKUP_SYSFILE : 0),
 			0, wantrsrc, outdescp, attrp, forkp, NULL);
 	/* No corresponding file/folder record found for a thread record,
 	 * mark the volume inconsistent.
@@ -692,7 +684,6 @@ exit:
 	return MacToVFSError(result);
 }
 
-
 /*
  * cat_lookupmangled - lookup a catalog node using a mangled name
  */
@@ -707,7 +698,7 @@ cat_lookupmangled(struct hfsmount *hfsmp, struct cat_desc *descp, int wantrsrc,
 	u_int32_t utf8len;
 	u_int16_t unicode[kHFSPlusMaxFileNameChars + 1];
 	size_t unicodelen;
-	
+
 	if (wantrsrc)
 		return (ENOENT);
 
@@ -730,8 +721,8 @@ cat_lookupmangled(struct hfsmount *hfsmp, struct cat_desc *descp, int wantrsrc,
 		goto falsematch;
 
 	/*
-	 * Compare the mangled version of file name looked up from the 
-	 * disk with the mangled name provided by the user.  Note that 
+	 * Compare the mangled version of file name looked up from the
+	 * disk with the mangled name provided by the user.  Note that
 	 * this comparison is case-sensitive, which should be fine
 	 * since we're trying to prevent user space from constructing
 	 * a mangled name that differs from the one they'd get from the
@@ -742,11 +733,11 @@ cat_lookupmangled(struct hfsmount *hfsmp, struct cat_desc *descp, int wantrsrc,
 	if (result) {
 		goto falsematch;
 	}
-	result = ConvertUnicodeToUTF8Mangled(unicodelen, unicode, 
+	result = ConvertUnicodeToUTF8Mangled(unicodelen, unicode,
 			sizeof(utf8), &utf8len, utf8, fileID);
-	if ((result != 0) || 
+	if ((result != 0) ||
 	    ((u_int16_t)descp->cd_namelen != utf8len) ||
-	    (bcmp(descp->cd_nameptr, utf8, utf8len) != 0)) { 
+	    (bcmp(descp->cd_nameptr, utf8, utf8len) != 0)) {
 		goto falsematch;
 	}
 
@@ -756,7 +747,6 @@ falsematch:
 	cat_releasedesc(outdescp);
 	return (ENOENT);
 }
-
 
 /*
  * cat_lookupbykey - lookup a catalog node using a cnode key
@@ -784,7 +774,7 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 
 	result = BTSearchRecord(VTOF(HFSTOVCB(hfsmp)->catalogRefNum), iterator,
 				&btdata, &datasize, iterator);
-	if (result) 
+	if (result)
 		goto exit;
 
 	/* Save the cnid, parentid, and encoding now in case there's a hard link or inode */
@@ -797,7 +787,7 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 	}
 
 	parentid = keyp->hfsPlus.parentID;
-	
+
 	encoding = getencoding(recp);
 	hint = iterator->hint.nodeNum;
 
@@ -834,7 +824,6 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 		 */
 	}
 
-	
 	/*
 	 * When a hardlink link is encountered, auto resolve it.
 	 *
@@ -850,8 +839,8 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 		if ((SWAP_BE32(recp->hfsPlusFile.userInfo.fdType) == kHardLinkFileType) &&
 		    (SWAP_BE32(recp->hfsPlusFile.userInfo.fdCreator) == kHFSPlusCreator)) {
 			isfilelink = 1;
-		} else if ((recp->hfsPlusFile.flags & kHFSHasLinkChainMask) && 
-		           (SWAP_BE32(recp->hfsPlusFile.userInfo.fdType) == kHFSAliasType) && 
+		} else if ((recp->hfsPlusFile.flags & kHFSHasLinkChainMask) &&
+		           (SWAP_BE32(recp->hfsPlusFile.userInfo.fdType) == kHFSAliasType) &&
 			   (SWAP_BE32(recp->hfsPlusFile.userInfo.fdCreator) == kHFSAliasCreator)) {
 			isdirlink = 1;
 		}
@@ -867,7 +856,7 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 			/* Update the inode number for this hard link */
 			attrp->ca_linkref = ilink;
 		}
-		
+
 		/*
 		 * Set kHFSHasLinkChainBit for hard links, and reset it for all
 		 * other items.  Also set linkCount to 1 for regular files.
@@ -964,17 +953,17 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 			if ((validblks < forkp->cf_blocks) && (forkp->cf_extents[7].blockCount == 0)) {
 				off_t psize;
 
-				/* 
-				 * This is technically a volume corruption. 
+				/*
+				 * This is technically a volume corruption.
 				 * If the total number of blocks calculated by iterating + summing
-				 * the extents in the resident extent records, is less than that 
-				 * which is reported in the catalog entry, we should force a fsck.  
-				 * Only modifying ca_blocks here is not guaranteed to make it out 
-				 * to disk; it is a runtime-only field. 
-				 * 
-				 * Note that we could have gotten into this state if we had invalid ranges 
-				 * that existed in borrowed blocks that somehow made it out to disk. 
-				 * The cnode's on disk block count should never be greater 
+				 * the extents in the resident extent records, is less than that
+				 * which is reported in the catalog entry, we should force a fsck.
+				 * Only modifying ca_blocks here is not guaranteed to make it out
+				 * to disk; it is a runtime-only field.
+				 *
+				 * Note that we could have gotten into this state if we had invalid ranges
+				 * that existed in borrowed blocks that somehow made it out to disk.
+				 * The cnode's on disk block count should never be greater
 				 * than that which is in its extent records.
 				 */
 
@@ -995,7 +984,7 @@ cat_lookupbykey(struct hfsmount *hfsmp, CatalogKey *keyp, int flags, u_int32_t h
 	if (descp != NULL) {
 		HFSPlusCatalogKey * pluskey = NULL;
 		pluskey = (HFSPlusCatalogKey *)&iterator->key;
-	
+
 		builddesc(pluskey, cnid, hint, encoding, isadir(recp), descp);
 	}
 
@@ -1008,7 +997,6 @@ exit:
 
 	return MacToVFSError(result);
 }
-
 
 /*
  * cat_create - create a node in the catalog
@@ -1038,8 +1026,8 @@ cat_create(struct hfsmount *hfsmp, cnid_t new_fileid, struct cat_desc *descp, st
 	fcb = hfsmp->hfs_catalog_cp->c_datafork;
 
 	/* The caller is expected to reserve a CNID before calling this function! */
-	
-	/* Get space for iterator, key and data */	
+
+	/* Get space for iterator, key and data */
 	bto = hfs_malloc_type(struct btobj);
 	bto->iterator.hint.nodeNum = 0;
 
@@ -1054,12 +1042,12 @@ cat_create(struct hfsmount *hfsmp, cnid_t new_fileid, struct cat_desc *descp, st
 	btdata.bufferAddress = &bto->data;
 	btdata.itemSize = datalen;
 	btdata.itemCount = 1;
-		
+
 	/* Caller asserts the following:
-		 *	1) this CNID is not in use by any orphaned EAs 
+		 *	1) this CNID is not in use by any orphaned EAs
 		 *  2) There are no lingering cnodes (removed on-disk but still in-core) with this CNID
-		 *  3) There are no thread or catalog records for this ID 
-		 */		 
+		 *  3) There are no thread or catalog records for this ID
+		 */
 	buildthreadkey(new_fileid, (CatalogKey *) &bto->iterator.key);
 	result = BTInsertRecord(fcb, &bto->iterator, &btdata, datalen);
 	if (result) {
@@ -1073,7 +1061,7 @@ cat_create(struct hfsmount *hfsmp, cnid_t new_fileid, struct cat_desc *descp, st
 	btdata.bufferAddress = &bto->data;
 	btdata.itemSize = datalen;
 	btdata.itemCount = 1;
-	
+
 	bcopy(&bto->key, &bto->iterator.key, sizeof(bto->key));
 
 	result = BTInsertRecord(fcb, &bto->iterator, &btdata, datalen);
@@ -1084,8 +1072,8 @@ cat_create(struct hfsmount *hfsmp, cnid_t new_fileid, struct cat_desc *descp, st
 		/* Back out the thread record */
 		buildthreadkey(new_fileid, (CatalogKey *)&bto->iterator.key);
 		if (BTDeleteRecord(fcb, &bto->iterator)) {
-			/* Error on deleting extra thread record, mark 
-				 * volume inconsistent 
+			/* Error on deleting extra thread record, mark
+				 * volume inconsistent
 				 */
 			printf ("hfs: cat_create() failed to delete thread record id=%u on vol=%s\n", new_fileid, hfsmp->vcbVN);
 			hfs_mark_inconsistent(hfsmp, HFS_ROLLBACK_FAILED);
@@ -1112,7 +1100,6 @@ exit:
 	return MacToVFSError(result);
 }
 
-
 /*
  * cnode_rename - rename a catalog node
  *
@@ -1128,7 +1115,7 @@ exit:
  * Note: The caller is responsible for releasing the output
  * catalog descriptor (when supplied out_cdp is non-null).
  */
-int 
+int
 cat_rename (
 	struct hfsmount * hfsmp,
 	struct cat_desc * from_cdp,
@@ -1159,11 +1146,11 @@ cat_rename (
 
 	from_iterator = hfs_malloc_type(struct BTreeIterator);
 	if ((result = buildkey(hfsmp, from_cdp, (HFSPlusCatalogKey *)&from_iterator->key, 0)))
-		goto exit;	
+		goto exit;
 
 	to_iterator = hfs_malloc_type(struct BTreeIterator);
 	if ((result = buildkey(hfsmp, to_cdp, (HFSPlusCatalogKey *)&to_iterator->key, 0)))
-		goto exit;	
+		goto exit;
 
 	to_key = (HFSPlusCatalogKey *)&to_iterator->key;
 	recp = hfs_malloc_type(CatalogRecord);
@@ -1177,7 +1164,7 @@ cat_rename (
 
 		cnid_t cnid = from_cdp->cd_cnid;
 		cnid_t pathcnid = todir_cdp->cd_parentcnid;
-	
+
 		/* First check the obvious ones */
 		if (cnid == fsRtDirID  ||
 		    cnid == to_cdp->cd_parentcnid  ||
@@ -1222,7 +1209,7 @@ cat_rename (
 		struct cat_desc temp_desc;
 
 		/* Probably the node has mangled name */
-		result = cat_lookupmangled(hfsmp, from_cdp, 0, &temp_desc, NULL, NULL); 
+		result = cat_lookupmangled(hfsmp, from_cdp, 0, &temp_desc, NULL, NULL);
 		if (result)
 			goto exit;
 
@@ -1243,7 +1230,7 @@ cat_rename (
 		cat_releasedesc(&temp_desc);
 	}
 
-	/* Check if the source is directory hard link.  We do not change 
+	/* Check if the source is directory hard link.  We do not change
 	 * directory flag because it is later used to initialize result descp
 	 */
 	if ((directory) &&
@@ -1263,9 +1250,9 @@ cat_rename (
 
 #if TARGET_OS_OSX
 		encoding = hfs_pickencoding(to_key->nodeName.unicode, to_key->nodeName.length);
-#else // !TARGET_OS_OSX
+#else
 		encoding = kTextEncodingMacRoman;
-#endif // TARGET_OS_OSX
+#endif
 
 		hfs_setencodingbits(hfsmp, encoding);
 		recp->hfsPlusFile.textEncoding = encoding;
@@ -1281,9 +1268,9 @@ cat_rename (
 	 *
 	 */
 	if (hfskeycompare(to_key, iter->key) == 0)
-		goto exit;	
+		goto exit;
 	if (hfspluskeycompare(to_key, iter->key) == 0)
-		goto exit;	
+		goto exit;
 #endif
 
 	/* Step 2: Insert cnode at new location */
@@ -1299,7 +1286,7 @@ cat_rename (
 		result = BTSearchRecord(fcb, to_iterator, &btdata, &datasize, NULL);
 		if (result)
 			goto exit;
-		
+
 		/* Get the CNID after calling searchrecord */
 		cnid  = getcnid (recp);
 		if (cnid == 0) {
@@ -1322,7 +1309,6 @@ cat_rename (
 		result = BTInsertRecord(fcb, to_iterator, &btdata, datasize);
 		if (result) {
 			/* Try and restore original before leaving */
-		    // XXXdbg
 		    #if 1
 		       {
 		       	int err;
@@ -1349,7 +1335,6 @@ cat_rename (
 		result = BTDeleteRecord(fcb, from_iterator);
 		if (result) {
 			/* Try and delete new record before leaving */
-		  // XXXdbg
 		  #if 1
 		     {
 		     	int err;
@@ -1360,7 +1345,7 @@ cat_rename (
 				result = err;
 				goto exit;
 			}
-		     }			
+		     }
 		  #else
 			(void) BTDeleteRecord(fcb, to_iterator);
 		  #endif
@@ -1381,7 +1366,7 @@ cat_rename (
 	 * (optional for HFS files)
 	 */
 	if (!skipthread) {
-		/* For directory hard links, always create a file thread 
+		/* For directory hard links, always create a file thread
 		 * record.  For everything else, use the directory flag.
 		 */
 		if (is_dirlink) {
@@ -1411,7 +1396,6 @@ exit:
 		hfs_free_type(recp, CatalogRecord);
 	return MacToVFSError(result);
 }
-
 
 /*
  * Exchange catalog names while keeping the CNIDs attached to their objects.
@@ -1523,7 +1507,6 @@ out:
 	return result == ERECYCLE ? ERECYCLE : MacToVFSError(result);
 }
 
-
 /*
  * cat_delete - delete a node from the catalog
  *
@@ -1553,8 +1536,8 @@ cat_delete(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *attr
 		return (EINVAL);
 
 	/* XXX Preflight Missing */
-	
-	/* Borrow the btcb iterator since we have an exclusive catalog lock. */	
+
+	/* Borrow the btcb iterator since we have an exclusive catalog lock. */
 	iterator = &((BTreeControlBlockPtr)(fcb->ff_sysfileinfo))->iterator;
 	iterator->hint.nodeNum = 0;
 
@@ -1580,12 +1563,12 @@ cat_delete(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *attr
 		}
 
 		struct cat_desc temp_desc;
-		
+
 		/* Probably the node has mangled name */
-		result = cat_lookupmangled(hfsmp, descp, 0, &temp_desc, attrp, NULL); 
-		if (result) 
+		result = cat_lookupmangled(hfsmp, descp, 0, &temp_desc, attrp, NULL);
+		if (result)
 			goto exit;
-		
+
 		/* The file has mangled name.  Delete the file using full name  */
 		bzero(iterator, sizeof(*iterator));
 		result = buildkey(hfsmp, &temp_desc, (HFSPlusCatalogKey *)&iterator->key, 0);
@@ -1596,7 +1579,7 @@ cat_delete(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *attr
 		}
 
 		result = BTDeleteRecord(fcb, iterator);
-		if (result) { 
+		if (result) {
 			cat_releasedesc(&temp_desc);
 			goto exit;
 		}
@@ -1617,12 +1600,11 @@ exit:
 	return MacToVFSError(result);
 }
 
-
 /*
  * cat_update_internal - update the catalog node described by descp
- * using the data from attrp and forkp.  
+ * using the data from attrp and forkp.
  * If update_hardlink is true, the hard link catalog record is updated
- * and not the inode catalog record. 
+ * and not the inode catalog record.
  */
 static int
 cat_update_internal(struct hfsmount *hfsmp, int update_hardlink, struct cat_desc *descp, struct cat_attr *attrp,
@@ -1641,18 +1623,18 @@ cat_update_internal(struct hfsmount *hfsmp, int update_hardlink, struct cat_desc
 	state.s_rsrcfork = rsrcforkp;
 	state.s_hfsmp = hfsmp;
 
-	/* Borrow the btcb iterator since we have an exclusive catalog lock. */	
+	/* Borrow the btcb iterator since we have an exclusive catalog lock. */
 	iterator = &((BTreeControlBlockPtr)(fcb->ff_sysfileinfo))->iterator;
 
 	/*
 	 * For open-deleted files we need to do a lookup by cnid
 	 * (using thread rec).
 	 *
-	 * For hard links and if not requested by caller, the target 
-	 * of the update is the inode itself (not the link record) 
+	 * For hard links and if not requested by caller, the target
+	 * of the update is the inode itself (not the link record)
 	 * so a lookup by fileid (i.e. thread rec) is needed.
 	 */
-	if ((update_hardlink == false) && 
+	if ((update_hardlink == false) &&
 	    ((descp->cd_cnid != attrp->ca_fileid) ||
 	     (descp->cd_namelen == 0) ||
 	     (attrp->ca_recflags & kHFSHasLinkChainMask))) {
@@ -1682,7 +1664,7 @@ exit:
 
 /*
  * cat_update - update the catalog node described by descp
- * using the data from attrp and forkp. 
+ * using the data from attrp and forkp.
  */
 int
 cat_update(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *attrp,
@@ -1717,7 +1699,7 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 	switch (crp->recordType) {
 	case kHFSPlusFolderRecord: {
 		HFSPlusCatalogFolder *dir;
-		
+
 		dir = (struct HFSPlusCatalogFolder *)crp;
 		/* Do a quick sanity check */
 		if (dir->folderID != attrp->ca_fileid) {
@@ -1730,7 +1712,7 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 		dir->contentModDate   = to_hfs_time(attrp->ca_mtime, hfs_extime);
 		dir->backupDate       = to_hfs_time(attrp->ca_btime, hfs_extime);
 		dir->accessDate       = to_hfs_time(attrp->ca_atime, hfs_extime);
-		attrp->ca_atimeondisk = attrp->ca_atime;	
+		attrp->ca_atimeondisk = attrp->ca_atime;
 		dir->attributeModDate = to_hfs_time(attrp->ca_ctime, hfs_extime);
 		/* Note: directory hardlink inodes don't require a text encoding hint. */
 		if (ckp->hfsPlus.parentID != hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid) {
@@ -1782,8 +1764,8 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 	}
 	case kHFSPlusFileRecord: {
 		HFSPlusCatalogFile *file;
-		int is_dirlink; 
-		
+		int is_dirlink;
+
 		file = (struct HFSPlusCatalogFile *)crp;
 		/* Do a quick sanity check */
 		if (file->fileID != attrp->ca_fileid)
@@ -1793,7 +1775,7 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 		file->contentModDate   = to_hfs_time(attrp->ca_mtime, hfs_extime);
 		file->backupDate       = to_hfs_time(attrp->ca_btime, hfs_extime);
 		file->accessDate       = to_hfs_time(attrp->ca_atime, hfs_extime);
-		attrp->ca_atimeondisk  = attrp->ca_atime;	
+		attrp->ca_atimeondisk  = attrp->ca_atime;
 		file->attributeModDate = to_hfs_time(attrp->ca_ctime, hfs_extime);
 		/*
 		 * Note: file hardlink inodes don't require a text encoding
@@ -1827,14 +1809,14 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 		 * MNT_UNKNOWNPERMISSIONS is set.
 		 *
 		 * Do not modify bsdInfo for directory hard link records.
-		 * They are set during creation and are not modifiable, so just 
-		 * leave them alone. 
+		 * They are set during creation and are not modifiable, so just
+		 * leave them alone.
 		 */
-		is_dirlink = (file->flags & kHFSHasLinkChainMask) &&     
-			     (SWAP_BE32(file->userInfo.fdType) == kHFSAliasType) && 
+		is_dirlink = (file->flags & kHFSHasLinkChainMask) &&
+			     (SWAP_BE32(file->userInfo.fdType) == kHFSAliasType) &&
 			     (SWAP_BE32(file->userInfo.fdCreator) == kHFSAliasCreator);
 
-		if (!is_dirlink && 
+		if (!is_dirlink &&
 		    ((file->bsdInfo.fileMode != 0) ||
 		     (attrp->ca_flags != 0) ||
 		     (attrp->ca_uid != hfsmp->hfs_uid) ||
@@ -1886,9 +1868,9 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 		/* Push out special field if necessary */
 		if (S_ISBLK(attrp->ca_mode) || S_ISCHR(attrp->ca_mode)) {
 			file->bsdInfo.special.rawDevice = attrp->ca_rdev;
-		} 
+		}
 		else {
-			/* 
+			/*
 			 * Protect against the degenerate case where the descriptor contains the
 			 * raw inode ID in its CNID field.  If the HFSPlusCatalogFile record indicates
 			 * the linkcount was greater than 1 (the default value), then it must have become
@@ -1907,14 +1889,14 @@ catrec_update(const CatalogKey *ckp, CatalogRecord *crp, struct update_state *st
 	return (0);
 }
 
-/* This function sets kHFSHasChildLinkBit in a directory hierarchy in the 
- * catalog btree of given cnid by walking up the parent chain till it reaches 
- * either the root folder, or the private metadata directory for storing 
- * directory hard links.  This function updates the corresponding in-core 
+/* This function sets kHFSHasChildLinkBit in a directory hierarchy in the
+ * catalog btree of given cnid by walking up the parent chain till it reaches
+ * either the root folder, or the private metadata directory for storing
+ * directory hard links.  This function updates the corresponding in-core
  * cnode, if any, and the directory record in the catalog btree.
  * On success, returns zero.  On failure, returns non-zero value.
  */
-int 
+int
 cat_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid)
 {
 	int retval = 0;
@@ -1933,7 +1915,7 @@ cat_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid)
 		}
 
 		/* Update the catalog record on disk if either cnode was not
-		 * found in the hash, or if a cnode was found and the cnode 
+		 * found in the hash, or if a cnode was found and the cnode
 		 * did not have the bit set previously.
 		 */
 		retval = hfs_start_transaction(hfsmp);
@@ -1970,12 +1952,12 @@ cat_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid)
 	return retval;
 }
 
-/* This function traverses the parent directory hierarchy from the given 
- * directory to one level below root directory and checks if any of its 
- * ancestors is - 
- * 	1. A directory hard link.  
+/* This function traverses the parent directory hierarchy from the given
+ * directory to one level below root directory and checks if any of its
+ * ancestors is -
+ * 	1. A directory hard link.
  * 	2. The 'pointed at' directory.
- * If any of these conditions fail or an internal error is encountered 
+ * If any of these conditions fail or an internal error is encountered
  * during look up of the catalog record, this function returns non-zero value.
  */
 int
@@ -2021,7 +2003,6 @@ cat_check_link_ancestry(struct hfsmount *hfsmp, cnid_t cnid, cnid_t pointed_at_c
 	hfs_free_type(ip, BTreeIterator);
 	return (invalid);
 }
-
 
 /*
  * update_siblinglinks_callback - update a link's chain
@@ -2083,7 +2064,7 @@ cat_update_siblinglinks(struct hfsmount *hfsmp, cnid_t linkfileid, cnid_t prevli
 	} else {
 		printf("hfs: cat_update_siblinglinks: couldn't resolve cnid=%d, vol=%s\n", linkfileid, hfsmp->vcbVN);
 	}
-	
+
 	hfs_free_type(iterator, BTreeIterator);
 	return MacToVFSError(result);
 }
@@ -2130,7 +2111,6 @@ exit:
 	hfs_free_type(iterator, BTreeIterator);
 	return MacToVFSError(result);
 }
-
 
 /*
  * cat_lookup_siblinglinks - lookup previous and next link ID for link using its cnid
@@ -2182,12 +2162,11 @@ exit:
 	return MacToVFSError(result);
 }
 
-
 /*
  * cat_lookup_lastlink - find the last sibling link in the chain (no "next" ptr)
  */
 int
-cat_lookup_lastlink(struct hfsmount *hfsmp, cnid_t linkfileid, 
+cat_lookup_lastlink(struct hfsmount *hfsmp, cnid_t linkfileid,
 		cnid_t *lastlink, struct cat_desc *cdesc)
 {
 	FCB * fcb;
@@ -2198,9 +2177,9 @@ cat_lookup_lastlink(struct hfsmount *hfsmp, cnid_t linkfileid,
 	int itercount = 0;
 	int foundlast = 0;
 	cnid_t currentlink = linkfileid;
-	
+
 	fcb = hfsmp->hfs_catalog_cp->c_datafork;
-	
+
 	/* Create an iterator for use by us temporarily */
 	iterator = hfs_malloc_type(BTreeIterator);
 
@@ -2222,39 +2201,39 @@ cat_lookup_lastlink(struct hfsmount *hfsmp, cnid_t linkfileid,
 			cnid_t parent;
 
 			parent = ((HFSPlusCatalogKey *)&iterator->key)->parentID;
-			/* 
+			/*
 			 * The raw inode for a directory hardlink doesn't have a chain.
-			 * Its link information lives in an EA. 
+			 * Its link information lives in an EA.
 			 */
 			if (parent == hfsmp->hfs_private_desc[DIR_HARDLINKS].cd_cnid) {
 				/* We don't iterate to find the oldest directory hardlink. */
-				result = ENOLINK; 
+				result = ENOLINK;
 				goto exit;
-			} 
+			}
 			else if (parent == hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid) {
 				/* Raw inode for file hardlink (the base inode) */
 				currentlink = file.hl_firstLinkID;
-			
-				/* 
+
+				/*
 				 * One minor special-casing here is necessary.
 				 * If our ID brought us to the raw hardlink inode, and it does
 				 * not have any siblings, then it's an open-unlinked file, and we
 				 * should not proceed any further.
-				 */ 
+				 */
 				if (currentlink == 0) {
 					result = ENOLINK;
 					goto exit;
 				}
-			} 
+			}
 			else {
 				/* Otherwise, this item's parent is a legitimate directory in the namespace */
 				if (file.hl_nextLinkID == 0) {
 					/* If nextLinkID is 0, then we found the end; no more hardlinks */
 					foundlast = 1;
 					*lastlink = currentlink;
-					/* 
+					/*
 					 * Since we had to construct a catalog key to do this lookup
-					 * we still hold it in-hand.  We might as well use it to build 
+					 * we still hold it in-hand.  We might as well use it to build
 					 * the descriptor that the caller asked for.
 					 */
 					builddesc ((HFSPlusCatalogKey*)&iterator->key, currentlink, 0, 0, 0, cdesc);
@@ -2263,7 +2242,7 @@ cat_lookup_lastlink(struct hfsmount *hfsmp, cnid_t linkfileid,
 
 				currentlink = file.hl_nextLinkID;
 			}
-		} 
+		}
 		else {
 			/* Sorry, can't help you without a link chain */
 			result = ENOLINK;
@@ -2284,7 +2263,6 @@ exit:
 	hfs_free_type(iterator, BTreeIterator);
 	return MacToVFSError(result);
 }
-
 
 /*
  * cat_createlink - create a link in the catalog
@@ -2322,7 +2300,7 @@ cat_createlink(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *
 		return result;
 	}
 
-	/* Get space for iterator, key and data */	
+	/* Get space for iterator, key and data */
 	bto = hfs_malloc_type(struct btobj);
 	bto->iterator.hint.nodeNum = 0;
 	rsrcforkp = &bto->data.hfsPlusFile.resourceFork;
@@ -2352,7 +2330,7 @@ cat_createlink(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *
 	 * Now insert the link record.
 	 */
 	buildrecord(attrp, nextCNID, kTextEncodingMacUnicode, &bto->data, &datalen, hfs_extime);
-	
+
 	bto->data.hfsPlusFile.hl_prevLinkID = 0;
 	bto->data.hfsPlusFile.hl_nextLinkID = nextlinkid;
 	bto->data.hfsPlusFile.hl_linkReference = attrp->ca_linkref;
@@ -2367,7 +2345,7 @@ cat_createlink(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *
 	btdata.bufferAddress = &bto->data;
 	btdata.itemSize = datalen;
 	btdata.itemCount = 1;
-	
+
 	bcopy(&bto->key, &bto->iterator.key, sizeof(bto->key));
 
 	result = BTInsertRecord(fcb, &bto->iterator, &btdata, datalen);
@@ -2379,7 +2357,7 @@ cat_createlink(struct hfsmount *hfsmp, struct cat_desc *descp, struct cat_attr *
 	if (linkfileid != NULL) {
 		*linkfileid = nextCNID;
 	}
-exit:	
+exit:
 	if (result) {
 		if (thread_inserted) {
 			printf("hfs: cat_createlink: BTInsertRecord err=%d, vol=%s\n", MacToVFSError(result), hfsmp->vcbVN);
@@ -2403,18 +2381,15 @@ exit:
 	return MacToVFSError(result);
 }
 
-/* Directory hard links are visible as aliases on pre-Leopard systems and 
- * as normal directories on Leopard or later.  All directory hard link aliases 
- * have the same resource fork content except for the three uniquely 
- * identifying values that are updated in the resource fork data when the alias 
- * is created.  The following array is the constant resource fork data used 
+/* Directory hard links are visible as aliases on pre-Leopard systems and
+ * as normal directories on Leopard or later.  All directory hard link aliases
+ * have the same resource fork content except for the three uniquely
+ * identifying values that are updated in the resource fork data when the alias
+ * is created.  The following array is the constant resource fork data used
  * only for creating directory hard link aliases.
  */
 static const char hfs_dirlink_alias_rsrc[] = {
-	0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x9e, 0x00, 0x00, 0x00, 0x9e, 0x00, 0x00, 0x00, 0x32, 
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
+	0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x9e, 0x00, 0x00, 0x00, 0x9e, 0x00, 0x00, 0x00, 0x32,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -2423,7 +2398,10 @@ static const char hfs_dirlink_alias_rsrc[] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -2464,10 +2442,10 @@ enum {
 };
 
 /* Create and write an alias that points at the directory represented by given
- * inode number on the same volume.  Directory hard links are visible as 
- * aliases in pre-Leopard systems and this function creates these aliases.  
+ * inode number on the same volume.  Directory hard links are visible as
+ * aliases in pre-Leopard systems and this function creates these aliases.
  *
- * Note: This code is very specific to creating alias for the purpose 
+ * Note: This code is very specific to creating alias for the purpose
  * of directory hard links only, and should not be generalized.
  */
 static int
@@ -2491,14 +2469,14 @@ cat_makealias(struct hfsmount *hfsmp, u_int32_t inode_num, struct HFSPlusCatalog
 	bzero(rsrcforkp, sizeof(HFSPlusForkData));
 
 	/* Allocate some disk space for the alias content. */
-	result = BlockAllocate(hfsmp, 0, blkcount, blkcount, 
-			       HFS_ALLOC_FORCECONTIG | HFS_ALLOC_METAZONE, 
+	result = BlockAllocate(hfsmp, 0, blkcount, blkcount,
+			       HFS_ALLOC_FORCECONTIG | HFS_ALLOC_METAZONE,
 	                       &rsrcforkp->extents[0].startBlock,
 	                       &rsrcforkp->extents[0].blockCount);
 	/* Did it fail with an out of space error? If so, re-try and allow journal flushing. */
-	if (result == dskFulErr ) {	
-		result = BlockAllocate(hfsmp, 0, blkcount, blkcount, 
-			       HFS_ALLOC_FORCECONTIG | HFS_ALLOC_METAZONE | HFS_ALLOC_FLUSHTXN, 
+	if (result == dskFulErr ) {
+		result = BlockAllocate(hfsmp, 0, blkcount, blkcount,
+			       HFS_ALLOC_FORCECONTIG | HFS_ALLOC_METAZONE | HFS_ALLOC_FLUSHTXN,
 	                       &rsrcforkp->extents[0].startBlock,
 	                       &rsrcforkp->extents[0].blockCount);
 	}
@@ -2525,11 +2503,11 @@ cat_makealias(struct hfsmount *hfsmp, u_int32_t inode_num, struct HFSPlusCatalog
 	valptr = (uint32_t *)(alias + kHFSAliasVolCreateDateOffset);
 	*valptr = OSSwapHostToBigInt32(hfsmp->localCreateDate);
 
-	/* If the file system is on a virtual device like disk image, 
-	 * update the volume type to be ejectable device.  
+	/* If the file system is on a virtual device like disk image,
+	 * update the volume type to be ejectable device.
 	 */
 	if (hfsmp->hfs_flags & HFS_VIRTUAL_DEVICE) {
-		*(uint16_t *)(alias + kHFSAliasVolTypeOffset) = 
+		*(uint16_t *)(alias + kHFSAliasVolTypeOffset) =
 		OSSwapHostToBigInt16(kHFSAliasVolTypeEjectable);
 	}
 
@@ -2584,27 +2562,27 @@ cat_deletelink(struct hfsmount *hfsmp, struct cat_desc *descp)
 		FCB * fcb;
 		BTreeIterator * iterator;
 		struct FSBufferDescriptor btdata;
-	
+
 		fcb = hfsmp->hfs_catalog_cp->c_datafork;
-	
-		/* Borrow the btcb iterator since we have an exclusive catalog lock. */	
+
+		/* Borrow the btcb iterator since we have an exclusive catalog lock. */
 		iterator = &((BTreeControlBlockPtr)(fcb->ff_sysfileinfo))->iterator;
 		iterator->hint.nodeNum = 0;
-	
+
 		if ((result = buildkey(hfsmp, descp, (HFSPlusCatalogKey *)&iterator->key, 0))) {
 			goto exit;
 		}
 		BDINIT(btdata, &file);
-	
+
 		if ((result = BTSearchRecord(fcb, iterator, &btdata, NULL, NULL))) {
 			goto exit;
 		}
 	}
 
 	result = cat_delete(hfsmp, descp, &cattr);
-	
-	if ((result == 0) && 
-	    (descp->cd_flags & CD_ISDIR) && 
+
+	if ((result == 0) &&
+	    (descp->cd_flags & CD_ISDIR) &&
 	    (file.recordType == kHFSPlusFileRecord)) {
 
 		totalBlocks = file.resourceFork.totalBlocks;
@@ -2615,8 +2593,8 @@ cat_deletelink(struct hfsmount *hfsmp, struct cat_desc *descp)
 				break;
 			}
 
-			(void) BlockDeallocate(hfsmp, 
-				file.resourceFork.extents[i].startBlock, 
+			(void) BlockDeallocate(hfsmp,
+				file.resourceFork.extents[i].startBlock,
 				file.resourceFork.extents[i].blockCount, 0);
 
 			totalBlocks -= file.resourceFork.extents[i].blockCount;
@@ -2624,10 +2602,9 @@ cat_deletelink(struct hfsmount *hfsmp, struct cat_desc *descp)
 			file.resourceFork.extents[i].blockCount = 0;
 		}
 	}
-exit:	
+exit:
 	return (result);
 }
-
 
 /*
  * Callback to collect directory entries.
@@ -2652,7 +2629,7 @@ getentriesattr_callback(const CatalogKey *key, const CatalogRecord *rec,
 
 	if (list->realentries >= list->maxentries)
 		return (0);  /* stop */
-	
+
 	parentcnid = key->hfsPlus.parentID;
 
 	switch(rec->recordType) {
@@ -2688,7 +2665,7 @@ getentriesattr_callback(const CatalogKey *key, const CatalogRecord *rec,
 	}
 
 	cep = &list->entry[list->realentries++];
- 
+
 	getbsdattr(hfsmp, (const struct HFSPlusCatalogFile *)rec, &cep->ce_attr);
 	builddesc((const HFSPlusCatalogKey *)key, getcnid(rec), 0, getencoding(rec),
 			isadir(rec), &cep->ce_desc);
@@ -2773,7 +2750,7 @@ cat_getentriesattr(struct hfsmount *hfsmp, directoryhint_t *dirhint, struct cat_
 			result = MacToVFSError(result);
 			goto exit;
 		}
-	
+
 		/*
 		 * Iterate until we reach the entry just
 		 * before the one we want to start with.
@@ -2793,7 +2770,7 @@ cat_getentriesattr(struct hfsmount *hfsmp, directoryhint_t *dirhint, struct cat_
 				result = ps.error;
 			else
 				result = MacToVFSError(result);
-			
+
 			if (result) {
 				/*
 				* Note: the index may now point to EOF if the directory
@@ -2837,7 +2814,7 @@ cat_getentriesattr(struct hfsmount *hfsmp, directoryhint_t *dirhint, struct cat_
 		cep = &ce_list->entry[i];
 		if (cep->ce_attr.ca_linkref == 0)
 			continue;
-		
+
 		/* Note: Finder info is still in Big Endian */
 		fip = (struct FndrFileInfo *)&cep->ce_attr.ca_finderinfo;
 
@@ -2856,7 +2833,7 @@ cat_getentriesattr(struct hfsmount *hfsmp, directoryhint_t *dirhint, struct cat_
 			if (cat_resolvelink(hfsmp, cep->ce_attr.ca_linkref, isdirlink, &filerec) != 0)
 				continue;
 			/* Repack entry from inode record. */
-			getbsdattr(hfsmp, &filerec, &cep->ce_attr);		
+			getbsdattr(hfsmp, &filerec, &cep->ce_attr);
 			cep->ce_datasize = filerec.dataFork.logicalSize;
 			cep->ce_datablks = filerec.dataFork.totalBlocks;
 			cep->ce_rsrcsize = filerec.resourceFork.logicalSize;
@@ -2946,8 +2923,8 @@ getdirentries_callback(const CatalogKey *ckp, const CatalogRecord *crp,
 		/*
 		 * If the parent ID is different from curID this means we've hit
 		 * the EOF for the directory.  To help future callers, we mark
-		 * the cbs_eof boolean.  However, we should only mark the EOF 
-		 * boolean if we're about to return from this function. 
+		 * the cbs_eof boolean.  However, we should only mark the EOF
+		 * boolean if we're about to return from this function.
 		 *
 		 * This is because this callback function does its own uiomove
 		 * to get the data to userspace.  If we set the boolean before determining
@@ -2955,26 +2932,26 @@ getdirentries_callback(const CatalogKey *ckp, const CatalogRecord *crp,
 		 * data to userland, we could fool the callers of this catalog function
 		 * into thinking they've hit EOF earlier than they really would have.
 		 * In that case, we'd know that we have more entries to process and
-		 * send to userland, but we didn't have enough room.  
-		 * 
-		 * To be safe, we mark cbs_eof here ONLY for the cases where we know we're 
+		 * send to userland, but we didn't have enough room.
+		 *
+		 * To be safe, we mark cbs_eof here ONLY for the cases where we know we're
 		 * about to return and won't write any new data back
 		 * to userland.  In the stop_after_pack case, we'll set this boolean
 		 * regardless, so it's slightly safer to let that logic mark the boolean,
 		 * especially since it's closer to the return of this function.
-		 */		 
-			
+		 */
+
 		if (state->cbs_flags & VNODE_READDIR_EXTENDED) {
-			/* The last record has not been returned yet, so we 
-			 * want to stop after packing the last item 
+			/* The last record has not been returned yet, so we
+			 * want to stop after packing the last item
 			 */
-			if (state->cbs_hasprevdirentry) { 
+			if (state->cbs_hasprevdirentry) {
 				stop_after_pack = true;
 			} else {
 				state->cbs_eof = true;
 				state->cbs_result = ENOENT;
 				return (0);	/* stop */
-			}				
+			}
 		} else {
 			state->cbs_eof = true;
 			state->cbs_result = ENOENT;
@@ -3003,7 +2980,7 @@ getdirentries_callback(const CatalogKey *ckp, const CatalogRecord *crp,
 
 	if ((state->cbs_flags & VNODE_READDIR_EXTENDED) && stop_after_pack) {
 		/* The last item returns a non-zero invalid cookie */
-		cnid = INT_MAX;		
+		cnid = INT_MAX;
 	} else {
 		switch(crp->recordType) {
 		case kHFSPlusFolderRecord:
@@ -3092,9 +3069,9 @@ encodestr:
 
 		/* Check result returned from encoding the filename to utf8 */
 		if (result == ENAMETOOLONG) {
-			/* 
+			/*
 			 * If we were looking at a catalog record for a hardlink (not the inode),
-			 * then we want to use its link ID as opposed to the inode ID for 
+			 * then we want to use its link ID as opposed to the inode ID for
 			 * a mangled name.  For all other cases, they are the same.  Note that
 			 * due to the way directory hardlinks are implemented, the actual link
 			 * is going to be counted as a file record, so we can catch both
@@ -3107,7 +3084,7 @@ encodestr:
 
 			result = ConvertUnicodeToUTF8Mangled(cnp->ustr.length * sizeof(UniChar),
 							     cnp->ustr.unicode, maxnamelen,
-							     (ByteCount*)&namelen, nameptr, linkid);		
+							     (ByteCount*)&namelen, nameptr, linkid);
 			is_mangled = 1;
 		}
 	}
@@ -3166,13 +3143,13 @@ encodestr:
 				state->cbs_desc->cd_namelen = namelen;
 				bcopy(nameptr, state->cbs_namebuf, namelen + 1);
 			} else {
-				/* Store unmangled name for the directory hint else it will 
-				 * restart readdir at the last location again 
+				/* Store unmangled name for the directory hint else it will
+				 * restart readdir at the last location again
 				 */
 				u_int8_t *new_nameptr;
 				size_t bufsize;
 				size_t tmp_namelen = 0;
-			
+
 				cnp = (const CatalogName *)&ckp->hfsPlus.nodeName;
 				bufsize = 1 + utf8_encodelen(cnp->ustr.unicode,
 				                             cnp->ustr.length * sizeof(UniChar),
@@ -3181,12 +3158,12 @@ encodestr:
 				result = utf8_encodestr(cnp->ustr.unicode,
 				                        cnp->ustr.length * sizeof(UniChar),
 				                        new_nameptr, &tmp_namelen, bufsize, ':', 0);
-			
+
 				state->cbs_desc->cd_namelen = tmp_namelen;
 				bcopy(new_nameptr, state->cbs_namebuf, tmp_namelen + 1);
-			
+
 				hfs_free_data(new_nameptr, bufsize);
-			} 
+			}
 		}
 		if (state->cbs_hasprevdirentry) {
 			curlinkref = ilinkref;               /* save current */
@@ -3208,7 +3185,7 @@ encodestr:
 	}
 
 	/* Fill the direntry to be used the next time */
-	if (state->cbs_flags & VNODE_READDIR_EXTENDED) {	
+	if (state->cbs_flags & VNODE_READDIR_EXTENDED) {
 		if (stop_after_pack) {
 			state->cbs_eof = true;
 			return (0);	/* stop */
@@ -3218,7 +3195,7 @@ encodestr:
 		entry->d_reclen = EXT_DIRENT_LEN(namelen);
 		if (hide) {
 			/* File number = 0 means skip entry */
-			entry->d_fileno = 0;  
+			entry->d_fileno = 0;
 		} else {
 			entry->d_fileno = cnid;
 		}
@@ -3254,9 +3231,9 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 	int index;
 	int have_key;
 	int extended;
-	
+
 	extended = flags & VNODE_READDIR_EXTENDED;
-	
+
 	if (extended && (hfsmp->hfs_flags & HFS_STANDARD)) {
 		return (ENOTSUP);
 	}
@@ -3277,13 +3254,10 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 	 * this MALLOC'd array. It also limits itself to maxlinks of hardlinks.
 	 */
 
-	// This value cannot underflow: both entrycnt and the rhs are unsigned 32-bit
-	// ints, so the worst-case MIN of them is 0.
 	maxlinks = MIN (entrycnt, (u_int32_t)(uio_resid(uio) / SMALL_DIRENTRY_SIZE));
-	// Prevent overflow.
 	maxlinks = MIN (maxlinks, MAX_LINKINFO_ENTRIES);
-	bufsize = MAXPATHLEN + (maxlinks * sizeof(linkinfo_t)) + sizeof(*iterator);	
-	
+	bufsize = MAXPATHLEN + (maxlinks * sizeof(linkinfo_t)) + sizeof(*iterator);
+
 	if (extended) {
 		bufsize += 2*sizeof(struct direntry);
 	}
@@ -3301,7 +3275,7 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 	 * field to track whether or not we've returned EOF from the iterator function.
 	 */
 	state.cbs_eof = false;
-	
+
 	iterator = (BTreeIterator *) ((char *)state.cbs_linkinfo + (maxlinks * sizeof(linkinfo_t)));
 	key = (CatalogKey *)&iterator->key;
 	have_key = 0;
@@ -3414,13 +3388,13 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 		/* HFS+ */
 		result = BTIterateRecords(fcb, op, iterator,
 	                          (IterateCallBackProcPtr)getdirentries_callback, &state);
-	
-		/* For extended calls, every call to getdirentries_callback() 
-		 * transfers the previous directory entry found to the user 
-		 * buffer.  Therefore when BTIterateRecords reaches the end of 
-		 * Catalog BTree, call getdirentries_callback() again with 
-		 * dummy values to copy the last directory entry stored in 
-		 * packdirentry_state 
+
+		/* For extended calls, every call to getdirentries_callback()
+		 * transfers the previous directory entry found to the user
+		 * buffer.  Therefore when BTIterateRecords reaches the end of
+		 * Catalog BTree, call getdirentries_callback() again with
+		 * dummy values to copy the last directory entry stored in
+		 * packdirentry_state
 		 */
 		if (extended && (result == fsBTRecordNotFoundErr)) {
 			CatalogKey ckp;
@@ -3447,12 +3421,12 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 		dirhint->dh_desc.cd_flags |= CD_EOF;
 		*eofflag = 1;
 	}
-	
+
 	/* Finish updating the catalog iterator. */
 	dirhint->dh_desc.cd_hint = iterator->hint.nodeNum;
 	dirhint->dh_desc.cd_flags |= CD_DECOMPOSED;
 	dirhint->dh_index = index - 1;
-	
+
 	/* Fix up the name. */
 	if (dirhint->dh_desc.cd_namelen > 0) {
 		dirhint->dh_desc.cd_nameptr = (const u_int8_t *)vfs_addname((char *)buffer, dirhint->dh_desc.cd_namelen, 0, 0);
@@ -3461,7 +3435,7 @@ cat_getdirentries(struct hfsmount *hfsmp, u_int32_t entrycnt, directoryhint_t *d
 		dirhint->dh_desc.cd_nameptr = NULL;
 		dirhint->dh_desc.cd_namelen = 0;
 	}
-	
+
 	/*
 	 * Post process any hard links to get the real file id.
 	 */
@@ -3510,7 +3484,6 @@ cleanup:
 	return (result);
 }
 
-
 /*
  * Callback to establish directory position.
  * Called with position_state for each item in a directory.
@@ -3551,11 +3524,10 @@ cat_findposition(const CatalogKey *ckp, const CatalogRecord *crp,
 	return (state->count < state->index);
 }
 
-
 /*
  * cat_binarykeycompare - compare two HFS Plus catalog keys.
 
- * The name portion of the key is compared using a 16-bit binary comparison. 
+ * The name portion of the key is compared using a 16-bit binary comparison.
  * This is called from the b-tree code.
  */
 int
@@ -3567,7 +3539,7 @@ cat_binarykeycompare(HFSPlusCatalogKey *searchKey, HFSPlusCatalogKey *trialKey)
 	searchParentID = searchKey->parentID;
 	trialParentID = trialKey->parentID;
 	result = 0;
-	
+
 	if (searchParentID > trialParentID) {
 		++result;
 	} else if (searchParentID < trialParentID) {
@@ -3584,7 +3556,6 @@ cat_binarykeycompare(HFSPlusCatalogKey *searchKey, HFSPlusCatalogKey *trialKey)
 	return result;
 }
 
-
 /*
  * Compare two HFS+ catalog keys
  *
@@ -3600,7 +3571,7 @@ CompareExtendedCatalogKeys(HFSPlusCatalogKey *searchKey, HFSPlusCatalogKey *tria
 
 	searchParentID = searchKey->parentID;
 	trialParentID = trialKey->parentID;
-	
+
 	if (searchParentID > trialParentID) {
 		result = 1;
 	}
@@ -3619,7 +3590,6 @@ CompareExtendedCatalogKeys(HFSPlusCatalogKey *searchKey, HFSPlusCatalogKey *tria
 
 	return result;
 }
-
 
 /*
  * buildkey - build a Catalog b-tree key from a cnode descriptor
@@ -3640,7 +3610,7 @@ buildkey(struct hfsmount *hfsmp, struct cat_desc *descp,
 	/*
 	 * Convert filename from UTF-8 into Unicode
 	 */
-	
+
 	if ((descp->cd_flags & CD_DECOMPOSED) == 0)
 		utf8_flags |= UTF_DECOMPOSED;
 	result = utf8_decodestr(descp->cd_nameptr, descp->cd_namelen,
@@ -3656,7 +3626,6 @@ buildkey(struct hfsmount *hfsmp, struct cat_desc *descp,
 
 	return (0);
  }
-
 
 /*
  * Resolve hard link reference to obtain the inode record.
@@ -3681,10 +3650,10 @@ cat_resolvelink(struct hfsmount *hfsmp, u_int32_t linkref, int isdirlink, struct
 		parentcnid = hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid;
 	}
 
-	/* Get space for iterator */	
+	/* Get space for iterator */
 	iterator = hfs_malloc_type(struct BTreeIterator);
 
-	/* Build a descriptor for private dir. */	
+	/* Build a descriptor for private dir. */
 	idesc.cd_parentcnid = parentcnid;
 	idesc.cd_nameptr = (const u_int8_t *)inodename;
 	idesc.cd_namelen = strlen(inodename);
@@ -3782,7 +3751,7 @@ exit:
 
 /*
  * getkeyplusattr - From id, fetch the key and the bsd attrs for a file/dir (could pass
- * null arguments to cat_idlookup instead, but we save around 10% by not building the 
+ * null arguments to cat_idlookup instead, but we save around 10% by not building the
  * cat_desc here). Both key and attrp must point to real structures.
  *
  * The key's parent id is the only part of the key expected to be used by the caller.
@@ -3794,7 +3763,7 @@ cat_getkeyplusattr(struct hfsmount *hfsmp, cnid_t cnid, CatalogKey * key, struct
 	int result;
 
 	result = getkey(hfsmp, cnid, key);
-       
+
 	if (result == 0) {
 		result = cat_lookupbykey(hfsmp, key, 0, 0, 0, NULL, attrp, NULL, NULL);
 	}
@@ -3820,11 +3789,10 @@ cat_getkeyplusattr(struct hfsmount *hfsmp, cnid_t cnid, CatalogKey * key, struct
 				key->hfsPlus.parentID = linkdesc.cd_parentcnid;
 				cat_releasedesc(&linkdesc);
 			}
-		}	
+		}
 	}
 	return MacToVFSError(result);
 }
-
 
 /*
  * buildrecord - build a default catalog directory or file record
@@ -3886,7 +3854,6 @@ buildrecord(struct cat_attr *attrp, cnid_t cnid, u_int32_t encoding,
 
 }
 
-
 /*
  * builddesc - build a cnode descriptor from an HFS+ key
  */
@@ -3933,14 +3900,13 @@ builddesc(const HFSPlusCatalogKey *key, cnid_t cnid, u_int32_t hint, u_int32_t e
 	descp->cd_hint = hint;
 	descp->cd_flags = CD_DECOMPOSED | CD_HASBUF;
 	if (isdir)
-		descp->cd_flags |= CD_ISDIR;	
+		descp->cd_flags |= CD_ISDIR;
 	descp->cd_encoding = encoding;
 	if (nameptr != &tmpbuff[0]) {
 	    hfs_free_data(nameptr, bufsize);
 	}
 	return result;
 }
-
 
 /*
  * getbsdattr - get attributes in bsd format
@@ -3955,7 +3921,7 @@ getbsdattr(struct hfsmount *hfsmp, const struct HFSPlusCatalogFile *crp, struct 
 
 	attrp->ca_recflags = crp->flags;
 	attrp->ca_atime = to_bsd_time(crp->accessDate, hfs_extime);
-	attrp->ca_atimeondisk = attrp->ca_atime;	
+	attrp->ca_atimeondisk = attrp->ca_atime;
 	attrp->ca_mtime = to_bsd_time(crp->contentModDate, hfs_extime);
 	attrp->ca_ctime = to_bsd_time(crp->attributeModDate, hfs_extime);
 	attrp->ca_itime = to_bsd_time(crp->createDate, hfs_extime);
@@ -4022,7 +3988,7 @@ getbsdattr(struct hfsmount *hfsmp, const struct HFSPlusCatalogFile *crp, struct 
 		attrp->ca_entries = ((const HFSPlusCatalogFolder *)crp)->valence;
 		attrp->ca_dircount = ((hfsmp->hfs_flags & HFS_FOLDERCOUNT) && (attrp->ca_recflags & kHFSHasFolderCountMask)) ?
 					     ((const HFSPlusCatalogFolder *)crp)->folderCount : 0;
-			
+
 		/* Keep UF_HIDDEN bit in sync with Finder Info's invisible bit */
 		if (((const HFSPlusCatalogFolder *)crp)->userInfo.frFlags & OSSwapHostToBigConstInt16(kFinderInvisibleMask))
 			attrp->ca_flags |= UF_HIDDEN;
@@ -4050,7 +4016,7 @@ getbsdattr(struct hfsmount *hfsmp, const struct HFSPlusCatalogFile *crp, struct 
 		/* Pick up the hardlink first link, if any. */
 		attrp->ca_firstlink = (attrp->ca_recflags & kHFSHasLinkChainMask) ? crp->hl_firstLinkID : 0;
 	}
-	
+
 	attrp->ca_fileid = crp->fileID;
 
 	bcopy((const char *)crp + offsetof(struct HFSPlusCatalogFile, userInfo), attrp->ca_finderinfo, 32);   /* userInfo + finderInfo */
@@ -4099,7 +4065,7 @@ buildthreadkey(HFSCatalogNodeID parentID, CatalogKey *key)
 /*
  * Extract the text encoding from a catalog node record.
  */
-static u_int32_t 
+static u_int32_t
 getencoding(const CatalogRecord *crp)
 {
 	u_int32_t encoding;
@@ -4117,7 +4083,7 @@ getencoding(const CatalogRecord *crp)
 /*
  * Extract the CNID from a catalog node record.
  */
-static cnid_t 
+static cnid_t
 getcnid(const CatalogRecord *crp)
 {
 	cnid_t cnid = 0;
@@ -4140,7 +4106,7 @@ getcnid(const CatalogRecord *crp)
 /*
  * Extract the parent ID from a catalog node record.
  */
-static cnid_t 
+static cnid_t
 getparentcnid(const CatalogRecord *recp)
 {
 	cnid_t cnid = 0;
@@ -4161,7 +4127,7 @@ getparentcnid(const CatalogRecord *recp)
 /*
  * Determine if a catalog node record is a directory.
  */
-static int 
+static int
 isadir(const CatalogRecord *crp)
 {
 	if (crp->recordType == kHFSPlusFolderRecord) {
@@ -4172,17 +4138,17 @@ isadir(const CatalogRecord *crp)
 }
 
 /*
- * cat_lookup_dirlink - lookup a catalog record for directory hard link 
- * (not inode) using catalog record id.  Note that this function does 
- * NOT resolve directory hard link to its directory inode and return 
+ * cat_lookup_dirlink - lookup a catalog record for directory hard link
+ * (not inode) using catalog record id.  Note that this function does
+ * NOT resolve directory hard link to its directory inode and return
  * the link record.
  *
- * Note: The caller is responsible for releasing the output catalog 
+ * Note: The caller is responsible for releasing the output catalog
  * descriptor (when supplied outdescp is non-null).
  */
 int
-cat_lookup_dirlink(struct hfsmount *hfsmp, cnid_t dirlink_id, 
-		u_int8_t forktype, struct cat_desc *outdescp, 
+cat_lookup_dirlink(struct hfsmount *hfsmp, cnid_t dirlink_id,
+		u_int8_t forktype, struct cat_desc *outdescp,
 		struct cat_attr *attrp, struct cat_fork *forkp)
 {
 	struct BTreeIterator *iterator = NULL;
@@ -4246,18 +4212,18 @@ out:
 }
 
 /*
- * cnode_update_dirlink - update the catalog node for directory hard link 
+ * cnode_update_dirlink - update the catalog node for directory hard link
  * described by descp using the data from attrp and forkp.
  */
 int
-cat_update_dirlink(struct hfsmount *hfsmp, u_int8_t forktype, 
+cat_update_dirlink(struct hfsmount *hfsmp, u_int8_t forktype,
 		struct cat_desc *descp, struct cat_attr *attrp, struct cat_fork *forkp)
 {
 	if (forktype == kHFSResourceForkType) {
 		return cat_update_internal(hfsmp, true, descp, attrp, NULL, forkp);
 	} else {
 		return cat_update_internal(hfsmp, true, descp, attrp, forkp, NULL);
-	} 
+	}
 }
 
 void hfs_fork_copy(struct cat_fork *dst, const struct cat_fork *src,

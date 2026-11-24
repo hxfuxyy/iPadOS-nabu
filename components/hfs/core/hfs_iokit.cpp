@@ -26,7 +26,6 @@
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
-// IOKIT_ENABLE_SHARED_PTR must be defined before all other includes
 #define IOKIT_ENABLE_SHARED_PTR
 
 #include <mach/mach_types.h>
@@ -119,7 +118,7 @@ bool com_apple_filesystems_hfs::start(IOService *provider)
 	}
 
 	hfs_init_zones();
-	
+
 	hfs_sysctl_register();
 
 	uint32_t num_cpus;
@@ -163,7 +162,7 @@ int hfs_is_ejectable(const char *cdev_name)
 		dev_name = OSString::withCString( cdev_name );
 		if( dev_name ) {
 			OSSharedPtr<IOService> service;
-			uint64_t timeout = 5ULL * NANOSECONDS_IN_SECOND;    // wait up to 5 seconds for the device
+			uint64_t timeout = 5ULL * NANOSECONDS_IN_SECOND;
 
 			dictionary->setObject(kIOBSDNameKey, dev_name);
 			service = IOService::waitForMatchingService(dictionary.get(), timeout);
@@ -251,8 +250,6 @@ kern_return_t hfs_get_platform_serial_number(char *serial_number_str,
 
 	return KERN_SUCCESS;
 }
-
-// Interface with AKS
 
 static aks_file_system_key_services_t *
 key_services(void)

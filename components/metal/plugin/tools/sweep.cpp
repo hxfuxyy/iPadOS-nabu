@@ -1,25 +1,4 @@
-// sweep: how much of a metallib's code the driver's compiler takes. Every function of each library named on the
-// command line goes through the compiler a draw or a dispatch would use (compileAir for a kernel, compileStage for a
-// vertex or fragment function), and the run ends with the counts and the refusals grouped by their sentence, the
-// commonest first -- the list of what the front end and the draw do not serve yet, by how often real code meets it.
-//
-// Each function is compiled in a child process: a front end or ir3 that aborts on one (this host build keeps Mesa's
-// assertions; the phone's is release, where the same input fails another way) is then a counted cause with the
-// assertion's text, not the end of the sweep.
-//
-// The libraries are read where they lie (a phone's or an image's /System/Library/...): nothing of them is copied,
-// kept or printed but function names, counts and the compiler's own sentences.
-//
-//   sweep [-v] [-f FUNCTION] [-c INDEX=VALUE]... [-k BINDING=HEX] LIBRARY.metallib...
-//     -v: a line per function; -f: that function alone, by name or as fnv:HEX (the 64-bit FNV-1a of its bitcode, as
-//     the plug-in's "specialise:" lines give it); -c: a function constant's value, as a pipeline supplies it (with
-//     IR3_SHADER_DEBUG=disasm the listing of one specialisation is what comes out); -k: the bytes of a constant
-//     buffer known at compile time, as the plug-in specialises an uber shader for what its buffer holds (with -f:
-//     the compile timed, and the words it came to)
-//   sweep -a MODULE.air [-c ...] [-k ...] [-l NAME=FILE]: one fragment function's module as it is (LLVM's 0x0B17C0DE wrapper),
-//     compiled once and timed -- a module no metallib holds, as tools/airdump.py takes it out of a run's log
-//
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,13 +22,11 @@
 using namespace hakios::metal;
 
 namespace {
-// compile in a child: true when it compiled; else *why is the refusal, or "the compiler aborted: " and the last line
-// the child printed (Mesa's assertion)
 FunctionConstants gConstants;
-std::vector<LinkedFunction> gLinked;   // -l NAME=FILE
+std::vector<LinkedFunction> gLinked;
 KnownBuffer gKnown;
 bool gHaveKnown = false;
-std::vector<KnownBuffer> gMoreKnown;   // (-a with -k more than once: each compiled in turn, as one pipeline's specialisations)
+std::vector<KnownBuffer> gMoreKnown;
 
 bool compileApart(bool kernel, const uint8_t* bc, uint64_t len, std::string* why) {
     int fds[2];
@@ -61,7 +38,7 @@ bool compileApart(bool kernel, const uint8_t* bc, uint64_t len, std::string* why
     pid_t pid = fork();
     if (pid == 0) {
         close(fds[0]);
-        dup2(fds[1], 2);   // the child's assertion text goes up the pipe too
+        dup2(fds[1], 2);
         std::string w;
         bool ok = kernel ? compileAir(bc, len, &w, gConstants) != nullptr : compileStage(bc, len, &w, gConstants) != nullptr;
         std::string msg = std::string(ok ? "OK\n" : "NO\n") + w;
@@ -81,7 +58,6 @@ bool compileApart(bool kernel, const uint8_t* bc, uint64_t len, std::string* why
         *why = out.substr(3);
         return false;
     }
-    // aborted: keep the assertion's line (the last line holding "Assertion" or "error", else the last one)
     std::string last;
     size_t at = 0;
     while (at < out.size()) {
@@ -97,8 +73,6 @@ bool compileApart(bool kernel, const uint8_t* bc, uint64_t len, std::string* why
     return false;
 }
 
-// a refusal's sentence without the function's own name and numbers, so that one cause counts once however many
-// functions meet it: digits become '#', and the text up to the first ':' is dropped when it names the function
 std::string causeOf(const std::string& why, const std::string& name) {
     std::string s = why;
     for (const std::string& n : {name, name + "_air"}) {
@@ -116,9 +90,8 @@ std::string causeOf(const std::string& why, const std::string& name) {
     if (out.size() > 200) out = out.substr(0, 200) + "...";
     return out;
 }
-}  // namespace
+}
 
-// what one function compiles to, in this process: its words, empty when it was refused
 std::vector<uint32_t> wordsOf(bool kernel, const uint8_t* bc, uint64_t len) {
     std::string why;
     if (kernel) {
@@ -129,9 +102,6 @@ std::vector<uint32_t> wordsOf(bool kernel, const uint8_t* bc, uint64_t len) {
     return st != nullptr ? st->words : std::vector<uint32_t>();
 }
 
-// -j N: the functions that compiled, compiled again in this process, one after another and then N threads at a time,
-// and the words compared: each thread has a compiler of its own and no lock is held, so what the threads make must be
-// what one compilation alone makes, word for word
 struct Compiled {
     std::string name;
     bool kernel;
@@ -182,7 +152,6 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
             unsigned index = 0;
             unsigned long long value = 0;
-            // (decimal, or hex after 0x: the plug-in's lines give the bits in hex as INDEX=HEX, so -c INDEX=0xHEX)
             if (std::sscanf(argv[++i], "%u=%lli", &index, &value) != 2) {
                 std::fprintf(stderr, "sweep: -c takes INDEX=VALUE, not %s\n", argv[i]);
                 return 2;
@@ -191,7 +160,6 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "-a") == 0 && i + 1 < argc) {
             air = argv[++i];
         } else if (std::strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
-            // -l NAME=FILE: a visible function the module only declares, linked from FILE (MTLLinkedFunctions)
             const char* arg = argv[++i];
             const char* eq = std::strchr(arg, '=');
             std::ifstream lf(eq != nullptr ? eq + 1 : "", std::ios::binary);
@@ -268,7 +236,6 @@ int main(int argc, char** argv) {
     std::map<std::string, std::string> example;
     for (const std::string& path : files) {
         std::ifstream in(path, std::ios::binary);
-        // (kept to the end: -j compiles from it again)
         kept.emplace_back((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const std::vector<uint8_t>& data = kept.back();
         MetalLibrary lib;
@@ -285,7 +252,6 @@ int main(int argc, char** argv) {
             std::string why;
             bool ok = false;
             if (!only.empty() && f.name != only) {
-                // (fnv:HEX: the function whose bitcode hashes so)
                 if (only.compare(0, 4, "fnv:") != 0 || !lib.bitcode(f, &bc, &len)) continue;
                 uint64_t h = 0xcbf29ce484222325ull;
                 for (uint64_t k = 0; k < len; k++) h = (h ^ bc[k]) * 0x100000001b3ull;
@@ -300,9 +266,7 @@ int main(int argc, char** argv) {
                     for (uint64_t i = 0; i < len; i++) h = (h ^ bc[i]) * 16777619u;
                     std::printf("sweep: %s: %llu bytes of bitcode, fnv %08x\n", f.name.c_str(), (unsigned long long)len, h);
                 }
-                // (one function by name is compiled in this process, so that Mesa's own debug output reaches the terminal)
                 if (!only.empty() && t != 2) {
-                    // the stage's tables as a draw reads them: what samples what, and through which sampler
                     const auto t0 = std::chrono::steady_clock::now();
                     auto st = compileStage(bc, len, &why, gConstants, 0, gHaveKnown ? &gKnown : nullptr);
                     const auto t1 = std::chrono::steady_clock::now();

@@ -19,7 +19,6 @@ spec.loader.exec_module(place_kernel)
 BASE = 0xfffffff007004000
 PAGE = 0x4000
 
-
 def segment(name, vmaddr, size, fileoff, prot, sections=()):
     body = struct.pack('<16sQQQQiiII', name, vmaddr, size, fileoff, size if fileoff or name == b'__TEXT' else 0,
                        prot, prot, len(sections), 0)
@@ -27,13 +26,11 @@ def segment(name, vmaddr, size, fileoff, prot, sections=()):
         body += struct.pack('<16s16sQQIIIIIIII', sectname, name, addr, sect_size, offset, 2, 0, 0, 0, 0, 0, 0)
     return struct.pack('<II', 0x19, 8 + len(body)) + body
 
-
 def image(bind=b'', main_offset=PAGE + 0x10, chained=False):
     """__TEXT (header) | __DATA (code, linked as such) | __DATX (one pointer) | __LINKEDIT (rebase, symtab)"""
     linkedit = PAGE * 3
-    # rebase: type pointer, segment 2 (__DATX) offset 8, one pointer; done
     rebase = bytes([0x11, 0x22, 0x08, 0x51, 0x00]) + bytes(3)
-    symtab = struct.pack('<IBBHQ', 1, 0x0f, 2, 0, PAGE + 0x10)          # N_SECT | N_EXT, in section 2
+    symtab = struct.pack('<IBBHQ', 1, 0x0f, 2, 0, PAGE + 0x10)
     strings = b'\0_start\0'
     rebase_off, symoff, stroff = linkedit, linkedit + 16, linkedit + 32
     commands = [
@@ -41,11 +38,11 @@ def image(bind=b'', main_offset=PAGE + 0x10, chained=False):
         segment(b'__DATA', PAGE, PAGE, PAGE, 5, [(b'__text', PAGE, 0x20, PAGE)]),
         segment(b'__DATX', PAGE * 2, PAGE, PAGE * 2, 3, [(b'__data', PAGE * 2, 0x10, PAGE * 2)]),
         segment(b'__LINKEDIT', linkedit, PAGE, linkedit, 1),
-        struct.pack('<III12s', 0xe, 24, 12, b'/usr/lib/dyld'),                  # LC_LOAD_DYLINKER
-        struct.pack('<IIQQ', 0x80000028, 24, main_offset, 0),                       # LC_MAIN
+        struct.pack('<III12s', 0xe, 24, 12, b'/usr/lib/dyld'),
+        struct.pack('<IIQQ', 0x80000028, 24, main_offset, 0),
         struct.pack('<II10I', 0x80000022, 48, rebase_off, len(rebase), linkedit + 40 if bind else 0, len(bind),
-                    0, 0, 0, 0, 0, 0),                                              # LC_DYLD_INFO_ONLY
-        struct.pack('<IIIIII', 0x2, 24, symoff, 1, stroff, len(strings)),           # LC_SYMTAB
+                    0, 0, 0, 0, 0, 0),
+        struct.pack('<IIIIII', 0x2, 24, symoff, 1, stroff, len(strings)),
     ]
     if chained:
         commands.append(struct.pack('<IIII', 0x80000034, 16, 0, 0))
@@ -54,15 +51,14 @@ def image(bind=b'', main_offset=PAGE + 0x10, chained=False):
     count = 8 + (1 if chained else 0)
     struct.pack_into('<IiiIIIII', out, 0, 0xfeedfacf, 0x0100000c, 0, 2, count, len(commands), 0x00200085, 0)
     out[32:32 + len(commands)] = commands
-    out[PAGE:PAGE + 4] = struct.pack('<I', 0x14000000)                          # b . (code: left alone)
-    struct.pack_into('<QQ', out, PAGE * 2, 0x1234, PAGE + 0x10)                 # data, then a pointer to code
+    out[PAGE:PAGE + 4] = struct.pack('<I', 0x14000000)
+    struct.pack_into('<QQ', out, PAGE * 2, 0x1234, PAGE + 0x10)
     out[rebase_off:rebase_off + len(rebase)] = rebase
     out[symoff:symoff + 16] = symtab
     out[stroff:stroff + len(strings)] = strings
     if bind:
         out[linkedit + 40:linkedit + 40 + len(bind)] = bind
     return bytes(out)
-
 
 def load_commands(data):
     ncmds = struct.unpack_from('<I', data, 16)[0]
@@ -73,7 +69,6 @@ def load_commands(data):
         at += size
     return found
 
-
 class PlaceKernel(unittest.TestCase):
     def setUp(self):
         self.before = image()
@@ -82,7 +77,7 @@ class PlaceKernel(unittest.TestCase):
     def test_the_pointer_is_moved_and_nothing_else(self):
         self.assertEqual(self.moved, 1)
         self.assertEqual(struct.unpack_from('<QQ', self.after, PAGE * 2), (0x1234, BASE + PAGE + 0x10))
-        self.assertEqual(self.after[PAGE:PAGE * 2], self.before[PAGE:PAGE * 2])          # the code
+        self.assertEqual(self.after[PAGE:PAGE * 2], self.before[PAGE:PAGE * 2])
 
     def test_the_segments_have_their_names_addresses_and_protections(self):
         segments = {}
@@ -98,15 +93,15 @@ class PlaceKernel(unittest.TestCase):
 
     def test_the_entry_is_a_thread_state_and_the_dyld_commands_are_gone(self):
         commands = [cmd for cmd, _ in load_commands(self.after)]
-        self.assertNotIn(0x80000028, commands)          # LC_MAIN
-        self.assertNotIn(0xe, commands)                 # LC_LOAD_DYLINKER
-        self.assertNotIn(0x80000022, commands)          # LC_DYLD_INFO_ONLY
+        self.assertNotIn(0x80000028, commands)
+        self.assertNotIn(0xe, commands)
+        self.assertNotIn(0x80000022, commands)
         thread = [body for cmd, body in load_commands(self.after) if cmd == 0x5]
         self.assertEqual(len(thread), 1)
         self.assertEqual(struct.unpack_from('<II', thread[0], 8), (6, 68))
         self.assertEqual(struct.unpack_from('<Q', thread[0], 16 + 32 * 8)[0], BASE + PAGE + 0x10)
         self.assertEqual(self.entry, BASE + PAGE + 0x10)
-        self.assertEqual(struct.unpack_from('<I', self.after, 24)[0], 0x00200001)   # MH_NOUNDEFS | MH_PIE
+        self.assertEqual(struct.unpack_from('<I', self.after, 24)[0], 0x00200001)
 
     def test_a_symbol_of_a_section_moves_with_it(self):
         symoff = PAGE * 3 + 16
@@ -123,17 +118,15 @@ class PlaceKernel(unittest.TestCase):
     def test_a_program_is_left_where_it_was_linked(self):
         after, moved, entry = place_kernel.place(image(), 0, program=True)
         names = [struct.unpack_from('<16s', body, 8)[0].rstrip(b'\0') for cmd, body in load_commands(after) if cmd == 0x19]
-        self.assertEqual(names, [b'__TEXT', b'__DATA', b'__DATX', b'__LINKEDIT'])       # (as linked)
+        self.assertEqual(names, [b'__TEXT', b'__DATA', b'__DATX', b'__LINKEDIT'])
         self.assertEqual(entry, PAGE + 0x10)
-        self.assertEqual(struct.unpack_from('<I', after, 24)[0], 0x1)          # MH_NOUNDEFS: no dyld, not slid
+        self.assertEqual(struct.unpack_from('<I', after, 24)[0], 0x1)
         self.assertNotIn(0xe, [cmd for cmd, _ in load_commands(after)])
 
     def test_the_rebase_opcodes(self):
         segments = [{'fileoff': 0x1000}, {'fileoff': 0x8000}]
-        # segment 1 offset 0x10: three pointers, skip 8 after each; then one more 0x20 further
         opcodes = bytes([0x11, 0x21, 0x10, 0x80, 0x03, 0x08, 0x30, 0x20, 0x51, 0x00])
         self.assertEqual(place_kernel.rebases(opcodes, segments), [0x8010, 0x8020, 0x8030, 0x8060])
-
 
 if __name__ == '__main__':
     unittest.main()

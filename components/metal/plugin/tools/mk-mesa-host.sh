@@ -1,16 +1,4 @@
 #!/bin/bash
-# Mesa for THIS machine (Linux) with the AIR front end in it: the build `make test MESA=1`, `make sweep MESA=1`
-# and the fixture writers (tools/kernels.mk) compile and link against. The one that goes on the phone is
-# tools/mk-mesa.sh; both take the front end from tools/mesa/air, so what is tested here is what runs there.
-#
-#   tools/mk-mesa-host.sh       into $XNUDEPS/build/mesa-host: mesa-VERSION/ (patched, src/compiler/air a link
-#                               back to tools/mesa/air: an edit of the front end needs no copying) and build/
-#
-# What comes out, in build/: the archives the driver links (tools/compiler.mk), ir3_compiler (AIR -> NIR -> Adreno)
-# and air2nir (the front end alone). Only air-*.patch and ir3-*.patch are applied: the front end, its ir3 entry
-# point and ir3's fixes, as in the cross build; freedreno-darwin.patch is the Darwin build's alone.
-#
-# XNUDEPS as kernel/env.sh sets it. Needs meson, ninja, bison, flex, python3 with venv, libdrm (freedreno's).
 set -euo pipefail
 VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
@@ -23,7 +11,6 @@ cd "$B"
 PATCHES=$(cd "$HERE/mesa" && cat air-*.patch ir3-round-default.patch ir3-shift-split.patch ir3-ssbo-subdword.patch ir3-glass-pressure.patch | sha256sum | cut -d' ' -f1)
 if [ ! -d "$SRC" ] || [ "$(cat "$SRC/.hakios-patches" 2>/dev/null)" != "$PATCHES" ]; then
 	if [ ! -f mesa-$VERSION.tar.xz ]; then
-		# (the cross build may have it already)
 		if [ -f "$XNUDEPS/build/mesa/mesa-$VERSION.tar.xz" ]; then
 			cp "$XNUDEPS/build/mesa/mesa-$VERSION.tar.xz" .
 		else
@@ -36,8 +23,6 @@ if [ ! -d "$SRC" ] || [ "$(cat "$SRC/.hakios-patches" 2>/dev/null)" != "$PATCHES
 	for p in air-frontend.patch air-ir3.patch ir3-round-default.patch ir3-shift-split.patch ir3-ssbo-subdword.patch ir3-glass-pressure.patch; do
 		patch -s --no-backup-if-mismatch -d "$SRC" -p1 < "$HERE/mesa/$p"
 	done
-	# glibc 2.43 and later declare C11's once_flag and call_once in <stdlib.h>, which clashes with Mesa 25.0's own
-	# definitions in src/c11/threads.h; only a build against glibc meets it
 	python3 - "$SRC" <<-'PY'
 		import sys
 		root = sys.argv[1]
@@ -82,6 +67,5 @@ export PATH=$B/venv/bin:$PATH
 ARCHIVES="src/compiler/air/libair.a $(awk '/^MESA_ARCHIVE_PATHS *=/ { on = 1; next }
 	on { line = $0; more = line ~ /\\[ \t]*$/; sub(/\\[ \t]*$/, "", line); print line; if (!more) exit }' \
 	"$HERE/kernels.mk" | tr -s ' \t\n' ' ')"
-# shellcheck disable=SC2086  # (a list of targets)
 ninja -C build $ARCHIVES src/compiler/air/air2nir src/gallium/drivers/freedreno/ir3_compiler > ninja.log
 echo "mk-mesa-host.sh: Mesa $VERSION with the AIR front end for this machine in $B/build"

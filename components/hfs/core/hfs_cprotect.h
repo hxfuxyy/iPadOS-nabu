@@ -61,9 +61,9 @@ __BEGIN_DECLS
 	'.', 's', 'y', 's', 't', 'e', 'm',					\
 	'.', 'c', 'p', 'r', 'o', 't', 'e', 'c', 't' }
 #define CP_CURRENT_VERS			CP_VERS_5
-#define CP_VERS_5				5		// iOS 8.1
-#define CP_VERS_4				4		// iOS 5
-#define CP_VERS_2				2		// iOS 4
+#define CP_VERS_5				5
+#define CP_VERS_4				4
+#define CP_VERS_2				2
 #define CP_MINOR_VERS           0
 
 /* the class occupies the lowest 5 bits, so there are 32 values (0-31) */
@@ -76,13 +76,12 @@ __BEGIN_DECLS
 
 typedef struct cp_xattr *cp_xattr_t;
 typedef struct cnode * cnode_ptr_t;
-//forward declare the struct.
 struct hfsmount;
 
-/* 
- * Flags for Key Generation Behavior 
+/*
+ * Flags for Key Generation Behavior
  *
- * These are passed to cp_generate_keys() and cp_new() in the 
+ * These are passed to cp_generate_keys() and cp_new() in the
  * flags arguments
  */
 #define CP_KEYWRAP_DIFFCLASS    0x00000001 /* wrapping with a different class bag is OK */
@@ -116,8 +115,6 @@ static inline off_rsrc_t off_rsrc_make(off_t offset, bool is_rsrc)
 	return offset | (is_rsrc ? OFF_RSRC_BIT : 0);
 }
 
-// -- struct cp_key_pair --
-
 /*
  * This structure maintains the pair of keys; the persistent, wrapped key that
  * is written to disk, and the unwrapped key (cpx_t) that we pass to lower
@@ -129,11 +126,7 @@ typedef struct cp_key_pair {
 	uint16_t	cpkp_pers_key_len;
 	uint8_t		cpkp_cpx[];
 
-	// cpkp_cpx is variable length so the location of the persistent key varies
-	// uint8_t cpkp_persistent_key[];
 } cp_key_pair_t;
-
-// -- struct cprotect --
 
 /*
  * Runtime-only structure containing the content protection status for
@@ -147,7 +140,6 @@ enum {
 	CP_RELOCATION_INFLIGHT	= 0x02,	/* File with offset IVs is in the process of being relocated. */
 
 #if HFS_CONFIG_KEY_ROLL
-	// These flags are only set if you ask for basic info from read_xattr_v5
 	CP_KEY_IS_ROLLING       = 0x04, /* File is in the middle of key rolling */
 #endif
 	CP_HAS_A_KEY            = 0x08, /* File has a non-zero length key */
@@ -166,14 +158,12 @@ typedef struct cprotect {
 #if HFS_CONFIG_KEY_ROLL
 	struct hfs_cp_key_roll_ctx		*cp_key_roll_ctx;
 #endif
-	cp_key_pair_t					*cp_keys;	// Variable length
+	cp_key_pair_t					*cp_keys;
 } *cprotect_t;
-
-// -- On-Disk Structures --
 
 typedef uint32_t cp_xattr_flags_t;
 enum {
-	/* 
+	/*
 	 * Be careful about using flags 0x02 to 0x20.  Older code used to write
 	 * flags that were used for in-memory purposes to disk and therefore
 	 * they might be used in V4 structures.  Here's what they were:
@@ -208,7 +198,6 @@ struct cp_xattr_v2 {
 	uint8_t   persistent_key[CP_V2_WRAPPEDKEYSIZE];
 } __attribute__((aligned(2), packed));
 
-
 /*
  * V4 Content Protection EA On-Disk Layout.
  *
@@ -233,7 +222,6 @@ struct cp_xattr_v4 {
 	cp_xattr_flags_t	flags;
 	cp_key_class_t		persistent_class;
 	u_int32_t			key_size;
-	// This field will be zero on older systems
 	cp_key_os_version_t	key_os_version;
 	/* CP V4 Reserved Bytes == 16 */
 	u_int8_t			reserved[CP_V4_RESERVEDBYTES];
@@ -241,8 +229,6 @@ struct cp_xattr_v4 {
 	/* Max Wrapped Size == 128 */
 	uint8_t				persistent_key[CP_MAX_WRAPPEDKEYSIZE];
 } __attribute__((aligned(2), packed));
-
-// -- Version 5 --
 
 #if HFS_CONFIG_KEY_ROLL
 struct cp_roll_info {
@@ -261,22 +247,17 @@ struct cp_xattr_v5 {
 	cp_key_revision_t	key_revision;
 	uint16_t			key_len;
 
-	// 20 bytes to here
-
-	// Variable length from here
 	uint8_t				persistent_key[CP_MAX_WRAPPEDKEYSIZE];
 
 #if HFS_CONFIG_KEY_ROLL
-	// NOTE: data not necessarily here because preceding is variable
 	uint8_t				roll_key_[sizeof(struct cp_roll_info)];
 #endif
 
-	// Wouldn't be necessary if xattr routines returned just what we ask for
 	uint8_t				spare[512];
 } __attribute__((aligned(2), packed));
 
 enum {
-	CP_XATTR_MIN_LEN = 20,			// Minimum length for all versions
+	CP_XATTR_MIN_LEN = 20,
 };
 
 /*
@@ -298,9 +279,6 @@ struct cp_root_xattr {
 enum {
 	CP_ROOT_XATTR_MIN_LEN = 12,
 };
-
-
-// -- Function Prototypes --
 
 int cp_entry_init(cnode_ptr_t, struct mount *);
 int cpx_gentempkeys(cpx_t *pcpx, struct hfsmount *hfsmp);
@@ -335,7 +313,6 @@ errno_t cp_set_auto_roll(struct hfsmount *hfsmp,
 #endif
 
 typedef struct cp_io_params {
-	// The key to use
 	cpx_t	cpx;
 
 	/*
@@ -344,11 +321,9 @@ typedef struct cp_io_params {
 	 */
 	off_t	phys_offset;
 
-	// The maximum length allowed for this I/O
 	off_t	max_len;
 } cp_io_params_t;
 
-// Return the I/O parameters for this I/O
 void cp_io_params(struct hfsmount *hfsmp, cprotect_t cpr, off_rsrc_t off_rsrc,
 				  int direction, cp_io_params_t *io_params);
 
@@ -377,13 +352,11 @@ cp_key_revision_t cp_next_key_revision(cp_key_revision_t rev);
 
 typedef uint32_t cp_getxattr_options_t;
 enum {
-	// Return just basic information (not the key)
 	CP_GET_XATTR_BASIC_INFO     = 1,
 };
 
 int cp_read_xattr_v5(struct hfsmount *hfsmp, struct cp_xattr_v5 *xattr,
 					 size_t xattr_len, cprotect_t *pcpr, cp_getxattr_options_t options);
-
 
 errno_t cp_handle_strategy(buf_t bp);
 
@@ -394,8 +367,6 @@ typedef enum {
 
 int cp_handle_open(struct vnode *vp, int mode);
 int cp_handle_vnop(struct vnode *vp, int mode, int ioflag);
-
-// -- cp_key_pair_t functions --
 
 size_t cpkp_size(uint16_t pers_key_len, uint16_t cached_key_len);
 size_t cpkp_sizex(const cp_key_pair_t *cpkp);
@@ -408,8 +379,6 @@ uint16_t cpkp_pers_key_len(const cp_key_pair_t *cpkp);
 bool cpkp_can_copy(const cp_key_pair_t *src, const cp_key_pair_t *dst);
 cpx_t cpkp_cpx(const cp_key_pair_t *cpkp) __attribute__((pure));
 
-// -- Helper Functions --
-
 static inline int cp_get_crypto_generation (cp_key_class_t protclass) {
 	if (protclass & CP_CRYPTO_G1) {
 		return 1;
@@ -419,6 +388,6 @@ static inline int cp_get_crypto_generation (cp_key_class_t protclass) {
 
 __END_DECLS
 
-#endif	// CONFIG_PROTECT
+#endif
 
 #endif /* !HFS_CPROTECT_H_ */

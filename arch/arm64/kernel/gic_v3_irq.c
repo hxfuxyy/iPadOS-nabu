@@ -4,7 +4,7 @@
  * Open-source XNU has no interrupt controller driver: on Apple hardware that
  * is a kext (AppleInterruptController), and the timer arrives as FIQ. Here
  * everything is a Group 1 IRQ, which is what an EL1 guest gets from a stock
- * hypervisor or from QEMU's virt machine:
+ * hypervisor:
  *
  *   - the CPU interface is driven through the ICC_*_EL1 system registers
  *   - the EL1 virtual timer PPI is routed to the kernel's rtclock

@@ -3,7 +3,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -83,7 +83,6 @@
 #include "hfs_cnode.h"
 #include "hfs_quota.h"
 #include "hfs_mount.h"
-
 
 /*
  * Quota name to error message mapping.
@@ -234,7 +233,7 @@ hfs_chkdqchg(cp, change, cred, type)
 	fsid.val[1] = vfs_typenum(VTOVFS(vp));
 
 	dqlock(dq);
-	
+
 	ncurbytes = dq->dq_curbytes + change;
 	/*
 	 * If user would exceed their hard limit, disallow space allocation.
@@ -242,7 +241,7 @@ hfs_chkdqchg(cp, change, cred, type)
 	if (ncurbytes >= dq->dq_bhardlimit && dq->dq_bhardlimit) {
 		if ((dq->dq_flags & DQ_BLKS) == 0 &&
 		    cp->c_uid == kauth_cred_getuid(cred)) {
-#if 0	
+#if 0
 			printf("\nhfs: write failed, %s disk limit reached\n",
 			    quotatypes[type]);
 #endif
@@ -351,7 +350,7 @@ hfs_chkiq(cp, change, cred, flags)
 			}
 		}
 	}
-	if ((flags & FORCE) || error == 0) { 
+	if ((flags & FORCE) || error == 0) {
 		for (i = 0; i < MAXQUOTAS; i++) {
 			if ((dq = cp->c_dquot[i]) == NODQUOT)
 				continue;
@@ -366,10 +365,9 @@ hfs_chkiq(cp, change, cred, flags)
 	return (error);
 }
 
-
 /*
  * Check to see if a change to a user's allocation should be permitted or not.
- * Issue an error message if it should not be permitted.  Return 0 if 
+ * Issue an error message if it should not be permitted.  Return 0 if
  * it should be allowed.
  */
 int hfs_isiqchg_allowed(dq, hfsmp, change, cred, type, uid)
@@ -408,7 +406,7 @@ int hfs_isiqchg_allowed(dq, hfsmp, change, cred, type, uid)
 	 */
 	if (ncurinodes >= dq->dq_isoftlimit && dq->dq_isoftlimit) {
 		struct timeval tv;
-		
+
 		microuptime(&tv);
 		if (dq->dq_curinodes < dq->dq_isoftlimit) {
 			dq->dq_itime = tv.tv_sec + hfsmp->hfs_qfiles[type].qf_itime;
@@ -431,7 +429,6 @@ int hfs_isiqchg_allowed(dq, hfsmp, change, cred, type, uid)
 
 	return (0);
 }
-
 
 /*
  * Check for a valid change to a users allocation.
@@ -473,7 +470,7 @@ hfs_chkiqchg(cp, change, cred, type)
 	 */
 	if (ncurinodes >= dq->dq_isoftlimit && dq->dq_isoftlimit) {
 		struct timeval tv;
-		
+
 		microuptime(&tv);
 		if (dq->dq_curinodes < dq->dq_isoftlimit) {
 			dq->dq_itime = tv.tv_sec +
@@ -617,13 +614,13 @@ hfs_quotaon(p, mp, type, fnamep)
 	 *
 	 * hfs_quota_callback will be called for each vnode open for
 	 * 'write' (VNODE_WRITEABLE) hung off of this mount point
-	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and 
+	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and
 	 * properly referenced and unreferenced around the callback
 	 */
 	args.error = 0;
 
 	vnode_iterate(mp, VNODE_WRITEABLE | VNODE_WAIT, hfs_quotaon_callback, (void *)&args);
-	
+
 	error = args.error;
 
 	if (error) {
@@ -636,7 +633,6 @@ out:
 
 	return (error);
 }
-
 
 /*
  * Q_QUOTAOFF - turn off disk quotas for a filesystem.
@@ -680,7 +676,7 @@ hfs_quotaoff(__unused struct proc *p, struct mount *mp, register int type)
 		return (0);
 
 	qfp = &hfsmp->hfs_qfiles[type];
-	
+
 	if ( (qf_get(qfp, QTF_CLOSING)) )
 	        return (0);
 	qvp = qfp->qf_vp;
@@ -696,7 +692,7 @@ hfs_quotaoff(__unused struct proc *p, struct mount *mp, register int type)
      *
 	 * hfs_quotaoff_callback will be called for each vnode
 	 * hung off of this mount point
-	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and 
+	 * the vnode will be in an 'unbusy' state (VNODE_WAIT) and
 	 * properly referenced and unreferenced around the callback
 	 */
 	args.type = type;
@@ -734,7 +730,7 @@ hfs_quotaoff(__unused struct proc *p, struct mount *mp, register int type)
  * the quota data structures to see if adding an inode would be allowed or not.  If it
  * will be allowed, the change is made.  Otherwise, it reports an error back out so the
  * caller will know not to proceed with inode allocation in the HFS Catalog.
- * 
+ *
  * Note that this function ONLY tests for addition of inodes, not subtraction.
  */
 int hfs_quotacheck(hfsmp, change, uid, gid, cred)
@@ -778,7 +774,7 @@ int hfs_quotacheck(hfsmp, change, uid, gid, cred)
 				dqrele(dq);
 				break;
 			}
-			
+
 			dqlock(dq);
 			/* Update quota information */
 			dq->dq_curinodes += change;
@@ -789,7 +785,6 @@ int hfs_quotacheck(hfsmp, change, uid, gid, cred)
 
 	return error;
 }
-
 
 /*
  * Q_GETQUOTA - return current values in a dqblk structure.
@@ -810,7 +805,7 @@ hfs_getquota(mp, id, type, datap)
 	dqlock(dq);
 
 	bcopy(&dq->dq_dqb, datap, sizeof(dq->dq_dqb));
-	
+
 	dqunlock(dq);
 	dqrele(dq);
 
@@ -928,7 +923,6 @@ hfs_setuse(mp, id, type, datap)
 	return (0);
 }
 
-
 /*
  * Q_SYNC - sync quota files to disk.
  */
@@ -940,7 +934,7 @@ hfs_qsync_callback(struct vnode *vp, __unused void *cargs)
 	int 	i;
 
 	cp = VTOC(vp);
-		    
+
 	for (i = 0; i < MAXQUOTAS; i++) {
 	        dq = cp->c_dquot[i];
 		if (dq != NODQUOT && (dq->dq_flags & DQ_MOD))
@@ -991,7 +985,7 @@ hfs_qsync(mp)
 }
 
 /*
- * Q_QUOTASTAT - get quota on/off status 
+ * Q_QUOTASTAT - get quota on/off status
  */
 int
 hfs_quotastat(mp, type, datap)
@@ -1007,9 +1001,9 @@ hfs_quotastat(mp, type, datap)
 	  qstat = 1;   /* quotas are on for this type */
 	else
 	  qstat = 0;   /* quotas are off for this type */
-	
+
 	*((int *)datap) = qstat;
 	return (error);
 }
 
-#endif // QUOTA
+#endif

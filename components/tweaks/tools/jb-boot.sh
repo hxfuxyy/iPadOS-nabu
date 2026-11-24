@@ -1,5 +1,4 @@
 #!/var/jb/bin/sh
-# An independent launchd job: no dependency on RC_JOBS, networking or test gestures.
 export PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin
 export HOME=/var/root
 [ -d /var/jb ] || exit 0

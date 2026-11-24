@@ -29,11 +29,8 @@ LC_DYLD_CHAINED_FIXUPS = 0x80000034
 DROPPED = {LC_LOAD_DYLINKER, LC_MAIN, LC_DYLD_INFO_ONLY, LC_ENCRYPTION_INFO_64}
 MH_NOUNDEFS, MH_PIE = 0x1, 0x200000
 ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT = 6, 68
-# the names the link gives two segments so that lld orders them as XNU wants, and their own
 RENAMED = {b'__DATA': b'__TEXT_EXEC', b'__DATX': b'__DATA'}
-# their protections, as XNU's link sets them (-segprot)
 PROTECTION = {b'__TEXT_EXEC': 5, b'__DATA': 3}
-
 
 def uleb(data, i):
     value = shift = 0
@@ -45,7 +42,6 @@ def uleb(data, i):
         if byte < 0x80:
             return value, i
 
-
 def rebases(opcodes, segments):
     """The file offsets of the pointers dyld's rebase opcodes say are to slide."""
     out = []
@@ -54,20 +50,20 @@ def rebases(opcodes, segments):
     while i < len(opcodes):
         op, imm = opcodes[i] & 0xf0, opcodes[i] & 0x0f
         i += 1
-        if op == 0x00:                                  # DONE
+        if op == 0x00:
             break
-        elif op == 0x10:                                # SET_TYPE_IMM
+        elif op == 0x10:
             if imm != 1:
                 raise SystemExit(f'place-kernel: rebase of type {imm}, not a pointer')
-        elif op == 0x20:                                # SET_SEGMENT_AND_OFFSET_ULEB
+        elif op == 0x20:
             seg = imm
             offset, i = uleb(opcodes, i)
-        elif op == 0x30:                                # ADD_ADDR_ULEB
+        elif op == 0x30:
             add, i = uleb(opcodes, i)
             offset += add
-        elif op == 0x40:                                # ADD_ADDR_IMM_SCALED
+        elif op == 0x40:
             offset += imm * 8
-        elif op in (0x50, 0x60, 0x70, 0x80):            # DO_REBASE_*
+        elif op in (0x50, 0x60, 0x70, 0x80):
             count, skip = imm, 0
             if op == 0x60:
                 count, i = uleb(opcodes, i)
@@ -83,7 +79,6 @@ def rebases(opcodes, segments):
         else:
             raise SystemExit(f'place-kernel: rebase opcode {op:#x} not known')
     return out
-
 
 def place(image, base, program=False):
     renamed, protection = ({}, {}) if program else (RENAMED, PROTECTION)
@@ -106,7 +101,7 @@ def place(image, base, program=False):
                 if sect_size and sect_offset:
                     sections.append(sect_offset)
         elif cmd == LC_MAIN:
-            entry = struct.unpack_from('<Q', image, at + 8)[0]          # a file offset
+            entry = struct.unpack_from('<Q', image, at + 8)[0]
         elif cmd == LC_SYMTAB:
             symtab = struct.unpack_from('<IIII', image, at + 8)
         elif cmd == LC_DYLD_INFO_ONLY:
@@ -118,12 +113,9 @@ def place(image, base, program=False):
     if entry is None or info is None:
         raise SystemExit('place-kernel: no LC_MAIN or LC_DYLD_INFO_ONLY: not what ld64.lld makes of the kernel')
     rebase_off, rebase_size, bind_off, bind_size, weak_off, weak_size, lazy_off, lazy_size = info[:8]
-    # (weak binding only lets dyld put another image's definition in place of this one's: the pointers
-    # already hold this image's, and are rebased like any other. What is to be bound is not there.)
     if bind_size or lazy_size:
         raise SystemExit('place-kernel: the link left symbols to bind at run time: a kernel has none')
 
-    # the pointers, then the addresses
     slots = rebases(image[rebase_off:rebase_off + rebase_size], segments)
     for slot in slots:
         struct.pack_into('<Q', image, slot, struct.unpack_from('<Q', image, slot)[0] + base)
@@ -134,7 +126,7 @@ def place(image, base, program=False):
         for n in range(nsyms):
             entry_at = symoff + n * 16
             n_type = image[entry_at + 4]
-            if n_type & 0x0e == 0x0e:                                   # N_SECT
+            if n_type & 0x0e == 0x0e:
                 struct.pack_into('<Q', image, entry_at + 8, struct.unpack_from('<Q', image, entry_at + 8)[0] + base)
 
     out = []
@@ -155,7 +147,7 @@ def place(image, base, program=False):
                 struct.pack_into('<Q', command, sect + 32, struct.unpack_from('<Q', command, sect + 32)[0] + base)
         out.append(bytes(command))
     registers = [0] * 33
-    registers[32] = entry_va                                            # pc
+    registers[32] = entry_va
     out.append(struct.pack('<IIII', LC_UNIXTHREAD, 16 + ARM_THREAD_STATE64_COUNT * 4, ARM_THREAD_STATE64,
                            ARM_THREAD_STATE64_COUNT) + struct.pack('<33Q', *registers) + bytes(8))
     commands = b''.join(out)
@@ -167,7 +159,6 @@ def place(image, base, program=False):
     struct.pack_into('<IIII', image, 12, filetype, len(out), len(commands), MH_NOUNDEFS | (0 if program else MH_PIE))
     return bytes(image), len(slots), entry_va
 
-
 def main():
     arguments = sys.argv[1:]
     program = arguments[:1] == ['--program']
@@ -178,7 +169,6 @@ def main():
     image, slots, entry = place(open(arguments[0], 'rb').read(), base, program)
     open(arguments[1], 'wb').write(image)
     print(f'place-kernel: at {base:#x}, {slots} pointers moved, entry {entry:#x}')
-
 
 if __name__ == '__main__':
     main()

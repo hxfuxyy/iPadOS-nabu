@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -42,7 +42,6 @@
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/proc.h>
-
 
 #define TARGET_OS_WIN32			0
 #define TARGET_OS_UNIX			0
@@ -72,11 +71,8 @@
 #define TARGET_API_MACOS_X 1
 #define TARGET_API_MAC_OS8 0
 #define TARGET_API_MAC_CARBON 0
-	
-	
 
 /****** START OF MACOSTYPES *********/
-
 
 /*
    4.4BSD's sys/types.h defines size_t without defining __size_t__:
@@ -87,10 +83,10 @@
 /********************************************************************************
 
 	Special values in C
-	
+
 		NULL		The C standard for an impossible pointer value
 		nil			A carry over from pascal, NULL is prefered for C
-		
+
 *********************************************************************************/
 #ifndef NULL
 	#define	NULL 0
@@ -123,15 +119,14 @@ typedef u_int32_t 			TextEncoding;
 typedef UniChar *			UniCharArrayPtr;
 typedef const UniChar *		ConstUniCharArrayPtr;
 
-
 /********************************************************************************
 
 	Boolean types and values
-	
+
 		Boolean			A one byte value, holds "false" (0) or "true" (1)
 		false			The Boolean value of zero (0)
 		true			The Boolean value of one (1)
-		
+
 *********************************************************************************/
 /*
 	The identifiers "true" and "false" are becoming keywords in C++
@@ -148,25 +143,22 @@ enum {
 
 #endif  /*  !TYPE_BOOL */
 
-
 EXTERN_API( void ) DebugStr(const char * debuggerMsg);
 
 /*********************************************************************************
 
 	Added types for HFSPlus MacOS X functionality. Needs to be incorporated to
 	other places
-		
+
 *********************************************************************************/
 
 typedef struct vnode* FileReference;
 
-
 /***** START OF MACOSSTUBS ********/
-
 
 /*
 	SizeTDef.h -- Common definitions
-	
+
 	size_t - this type is defined by several ANSI headers.
 */
 #if ! defined (__size_t__)
@@ -178,10 +170,9 @@ typedef struct vnode* FileReference;
 	#endif	/* __xlC */
 #endif	/* __size_t__ */
 
-
 /*
  	File:		Errors.h
- 
+
 */
 enum {
 	noErr			= 0,
@@ -193,7 +184,6 @@ enum {
 	kTECUsedFallbacksStatus	= -8783,
 
 };
-
 
 enum {
 	/* Finder Flags */
@@ -210,7 +200,6 @@ enum {
 	fsRtParID	= 1,
 	fsRtDirID	= 2
 };
-
 
 enum {
 	/* Mac OS encodings*/
@@ -250,13 +239,12 @@ enum {
 	kTextEncodingMacTurkish		= 35,
 	kTextEncodingMacCroatian	= 36,
 	kTextEncodingMacIcelandic	= 37,
-	kTextEncodingMacRomanian	= 38,					
+	kTextEncodingMacRomanian	= 38,
 	kTextEncodingMacUnicode		= 0x7E,
 
 	kTextEncodingMacFarsi		= 0x8C,	/* Like MacArabic but uses Farsi digits */														/* The following use script code 7, smCyrillic */
 	kTextEncodingMacUkrainian	= 0x98,	/* The following use script code 32, smUnimplemented */
 };
-
 
 /* PROTOTYPES */
 
@@ -266,7 +254,6 @@ enum {
 #else
 	#define REQUIRE_FILE_LOCK(vp,s)
 #endif
-
 
 EXTERN_API( void )
 BlockMoveData(const void * srcPtr, void * destPtr, Size byteCount);

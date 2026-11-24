@@ -1,5 +1,4 @@
 #!/bin/bash
-# Build only the HakiOS TrollStore adapter; never builds or modifies the kernel.
 set -euo pipefail
 RN=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 source "$RN/darwin/userland/env.sh"

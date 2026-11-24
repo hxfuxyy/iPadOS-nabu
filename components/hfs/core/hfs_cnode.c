@@ -3,7 +3,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #include <sys/param.h>
@@ -69,7 +69,7 @@ uint32_t _hfs_max_origins = MAX_CACHED_ORIGINS_DEFAULT;
 uint32_t _hfs_max_file_origins = MAX_CACHED_FILE_ORIGINS_DEFAULT;
 
 __inline__ int hfs_checkdeleted (struct cnode *cp) {
-	return ((cp->c_flag & (C_DELETED | C_NOEXISTS)) ? ENOENT : 0);	
+	return ((cp->c_flag & (C_DELETED | C_NOEXISTS)) ? ENOENT : 0);
 }
 
 /*
@@ -77,13 +77,13 @@ __inline__ int hfs_checkdeleted (struct cnode *cp) {
  * indicates it is backing another filesystem, like a disk image.
  *
  * the argument 'val' indicates whether or not to set the bit in the cnode flags
- * 
- * Returns non-zero on failure. 0 on success 
+ *
+ * Returns non-zero on failure. 0 on success
  */
 int hfs_set_backingstore (struct vnode *vp, int val) {
 	struct cnode *cp = NULL;
 	int err = 0;
-	
+
 	cp = VTOC(vp);
 	if (!vnode_isreg(vp) && !vnode_isdir(vp)) {
 		return EINVAL;
@@ -94,7 +94,7 @@ int hfs_set_backingstore (struct vnode *vp, int val) {
 	if (err) {
 		return err;
 	}
-	
+
 	if (val) {
 		cp->c_flag |= C_BACKINGSTORE;
 	}
@@ -113,8 +113,8 @@ int hfs_set_backingstore (struct vnode *vp, int val) {
  * indicates it is backing another filesystem, like a disk image.
  *
  * the argument 'val' is an output argument for whether or not the bit is set
- * 
- * Returns non-zero on failure. 0 on success 
+ *
+ * Returns non-zero on failure. 0 on success
  */
 
 int hfs_is_backingstore (struct vnode *vp, int *val) {
@@ -136,7 +136,7 @@ int hfs_is_backingstore (struct vnode *vp, int *val) {
 
 	if (cp->c_flag & C_BACKINGSTORE) {
 		*val = 1;
-	}	
+	}
 	else {
 		*val = 0;
 	}
@@ -146,7 +146,6 @@ int hfs_is_backingstore (struct vnode *vp, int *val) {
 
 	return err;
 }
-
 
 /*
  * hfs_cnode_teardown
@@ -161,26 +160,26 @@ int hfs_is_backingstore (struct vnode *vp, int *val) {
  * Note that we take only the vnode as an argument here (rather than the cnode).
  * Recall that each cnode supports two forks (rsrc/data), and we can always get the right
  * cnode from either of the vnodes, but the reverse is not true -- we can't determine which
- * vnode we need to reclaim if only the cnode is supplied. 
+ * vnode we need to reclaim if only the cnode is supplied.
  *
  * This function is idempotent and safe to call from both hfs_vnop_inactive and hfs_vnop_reclaim
  * if both are invoked right after the other.  In the second call, most of this function's if()
- * conditions will fail, since they apply generally to cnodes still marked with C_DELETED.  
+ * conditions will fail, since they apply generally to cnodes still marked with C_DELETED.
  * As a quick check to see if this function is necessary, determine if the cnode is already
- * marked C_NOEXISTS.  If it is, then it is safe to skip this function.  The only tasks that 
- * remain for cnodes marked in such a fashion is to teardown their fork references and 
- * release all directory hints and hardlink origins.  However, both of those are done 
+ * marked C_NOEXISTS.  If it is, then it is safe to skip this function.  The only tasks that
+ * remain for cnodes marked in such a fashion is to teardown their fork references and
+ * release all directory hints and hardlink origins.  However, both of those are done
  * in hfs_vnop_reclaim.  hfs_update, by definition, is not necessary if the cnode's catalog
- * entry is no longer there.  
+ * entry is no longer there.
  *
  * 'reclaim' argument specifies whether or not we were called from hfs_vnop_reclaim.  If we are
- * invoked from hfs_vnop_reclaim, we can not call functions that cluster_push since the UBC info 
+ * invoked from hfs_vnop_reclaim, we can not call functions that cluster_push since the UBC info
  * is totally gone by that point.
  *
  * Assumes that both truncate and cnode locks for 'cp' are held.
  */
-static 
-int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim) 
+static
+int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 {
 	int forkcount = 0;
 	enum vtype v_type;
@@ -194,10 +193,10 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
     int cat_reserve = 0;
     int lockflags;
 	int ea_error = 0;
-	
+
 	v_type = vnode_vtype(vp);
 	cp = VTOC(vp);
-	
+
 	if (cp->c_datafork) {
 		++forkcount;
 	}
@@ -205,21 +204,21 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 		++forkcount;
 	}
 
-	/* 
-	 * Push file data out for normal files that haven't been evicted from 
+	/*
+	 * Push file data out for normal files that haven't been evicted from
 	 * the namespace.  We only do this if this function was not called from reclaim,
-	 * because by that point the UBC information has been totally torn down.  
-	 * 
-	 * There should also be no way that a normal file that has NOT been deleted from 
+	 * because by that point the UBC information has been totally torn down.
+	 *
+	 * There should also be no way that a normal file that has NOT been deleted from
 	 * the namespace to skip INACTIVE and go straight to RECLAIM.  That race only happens
-	 * when the file becomes open-unlinked. 
+	 * when the file becomes open-unlinked.
 	 */
-	if ((v_type == VREG) && 
-		(!ISSET(cp->c_flag, C_DELETED)) && 
+	if ((v_type == VREG) &&
+		(!ISSET(cp->c_flag, C_DELETED)) &&
 		(!ISSET(cp->c_flag, C_NOEXISTS)) &&
 		(VTOF(vp)->ff_blocks) &&
 		(reclaim == 0)) {
-		/* 
+		/*
 		 * If we're called from hfs_vnop_inactive, all this means is at the time
 		 * the logic for deciding to call this function, there were not any lingering
 		 * mmap/fd references for this file.  However, there is nothing preventing the system
@@ -230,7 +229,7 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 		hfs_filedone(vp, ctx, 0);
 	}
 
-	/* 
+	/*
 	 * Remove any directory hints or cached origins
 	 */
 	if (v_type == VDIR) {
@@ -252,15 +251,15 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 	 */
 	if (ISSET(cp->c_flag, C_DELETED) && !vnode_isinuse(vp, 0)) {
 		/*
-		 * This check is slightly complicated.  We should only truncate data 
+		 * This check is slightly complicated.  We should only truncate data
 		 * in very specific cases for open-unlinked files.  This is because
 		 * we want to ensure that the resource fork continues to be available
-		 * if the caller has the data fork open.  However, this is not symmetric; 
+		 * if the caller has the data fork open.  However, this is not symmetric;
 		 * someone who has the resource fork open need not be able to access the data
 		 * fork once the data fork has gone inactive.
-		 * 
+		 *
 		 * If we're the last fork, then we have cleaning up to do.
-		 * 
+		 *
 		 * A) last fork, and vp == c_vp
 		 *	Truncate away own fork data. If rsrc fork is not in core, truncate it too.
 		 *
@@ -271,30 +270,30 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 		 *
 		 * C) not the last fork, vp == c_vp
 		 *	Truncate ourselves.  Once the file has gone out of the namespace,
-		 *	it cannot be further opened.  Further access to the rsrc fork may 
+		 *	it cannot be further opened.  Further access to the rsrc fork may
 		 *	continue, however.
 		 *
 		 * D) not the last fork, vp == c_rsrc_vp
 		 *	Don't enter the block below, just clean up vnode and push it out of core.
 		 */
-	
-		if ((v_type == VREG || v_type == VLNK) && 
+
+		if ((v_type == VREG || v_type == VLNK) &&
 				((forkcount == 1) || (!VNODE_IS_RSRC(vp)))) {
-				
+
 			/* Truncate away our own fork data. (Case A, B, C above) */
 			if (VTOF(vp)->ff_blocks != 0) {
 				/*
 				 * SYMLINKS only:
 				 *
-				 * Encapsulate the entire change (including truncating the link) in 
+				 * Encapsulate the entire change (including truncating the link) in
 				 * nested transactions if we are modifying a symlink, because we know that its
-				 * file length will be at most 4k, and we can fit both the truncation and 
+				 * file length will be at most 4k, and we can fit both the truncation and
 				 * any relevant bitmap changes into a single journal transaction.  We also want
 				 * the kill_block code to execute in the same transaction so that any dirty symlink
 				 * blocks will not be written. Otherwise, rely on
 				 * hfs_truncate doing its own transactions to ensure that we don't blow up
 				 * the journal.
-				 */ 
+				 */
 				if (!started_tr && (v_type == VLNK)) {
 					if (hfs_start_transaction(hfsmp) != 0) {
 						error = EINVAL;
@@ -308,17 +307,17 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				/*
 				 * At this point, we have decided that this cnode is
 				 * suitable for full removal.  We are about to deallocate
-				 * its blocks and remove its entry from the catalog. 
+				 * its blocks and remove its entry from the catalog.
 				 * If it was a symlink, then it's possible that the operation
 				 * which created it is still in the current transaction group
 				 * due to coalescing.  Take action here to kill the data blocks
-				 * of the symlink out of the journal before moving to 
+				 * of the symlink out of the journal before moving to
 				 * deallocate the blocks.  We need to be in the middle of
 				 * a transaction before calling buf_iterate like this.
-				 * 
-				 * Note: we have to kill any potential symlink buffers out of 
-				 * the journal prior to deallocating their blocks.  This is so 
-				 * that we don't race with another thread that may be doing an 
+				 *
+				 * Note: we have to kill any potential symlink buffers out of
+				 * the journal prior to deallocating their blocks.  This is so
+				 * that we don't race with another thread that may be doing an
 				 * an allocation concurrently and pick up these blocks. It could
 				 * generate I/O against them which could go out ahead of our journal
 				 * transaction.
@@ -328,11 +327,10 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 					buf_iterate(vp, hfs_removefile_callback, BUF_SKIP_NONLOCKED, (void *)hfsmp);
 				}
 
-
 				/*
-				 * This truncate call (and the one below) is fine from VNOP_RECLAIM's 
-				 * context because we're only removing blocks, not zero-filling new 
-				 * ones.  The C_DELETED check above makes things much simpler. 
+				 * This truncate call (and the one below) is fine from VNOP_RECLAIM's
+				 * context because we're only removing blocks, not zero-filling new
+				 * ones.  The C_DELETED check above makes things much simpler.
 				 */
 				error = hfs_truncate(vp, (off_t)0, IO_NDELAY, 0, ctx);
 				if (error) {
@@ -347,16 +345,16 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				}
 
 			}
-			
-			/* 
+
+			/*
 			 * Truncate away the resource fork, if we represent the data fork and
-			 * it is the last fork.  That means, by definition, the rsrc fork is not in 
+			 * it is the last fork.  That means, by definition, the rsrc fork is not in
 			 * core.  To avoid bringing a vnode into core for the sole purpose of deleting the
 			 * data in the resource fork, we call cat_lookup directly, then hfs_release_storage
-			 * to get rid of the resource fork's data. Note that because we are holding the 
+			 * to get rid of the resource fork's data. Note that because we are holding the
 			 * cnode lock, it is impossible for a competing thread to create the resource fork
 			 * vnode from underneath us while we do this.
-			 * 
+			 *
 			 * This is invoked via case A above only.
 			 */
 			if ((cp->c_blocks > 0) && (forkcount == 1) && (vp != cp->c_rsrc_vp)) {
@@ -369,39 +367,39 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				if (cp->c_desc.cd_namelen == 0) {
 					/* Initialize the rsrc descriptor for lookup if necessary*/
 					MAKE_DELETED_NAME (lookup_rsrc->lookup_name, HFS_TEMPLOOKUP_NAMELEN, cp->c_fileid);
-					
+
 					lookup_rsrc->lookup_desc.cd_nameptr = (const uint8_t*) lookup_rsrc->lookup_name;
 					lookup_rsrc->lookup_desc.cd_namelen = strlen (lookup_rsrc->lookup_name);
 					lookup_rsrc->lookup_desc.cd_parentcnid = hfsmp->hfs_private_desc[FILE_HARDLINKS].cd_cnid;
-					lookup_rsrc->lookup_desc.cd_cnid = cp->c_cnid;	
-					
+					lookup_rsrc->lookup_desc.cd_cnid = cp->c_cnid;
+
 					desc_ptr = &lookup_rsrc->lookup_desc;
 				}
 				else {
-					desc_ptr = &cp->c_desc;	
+					desc_ptr = &cp->c_desc;
 				}
 
 				lockflags = hfs_systemfile_lock (hfsmp, SFL_CATALOG, HFS_SHARED_LOCK);
 
-				error = cat_lookup (hfsmp, desc_ptr, 1, 0, (struct cat_desc *) NULL, 
+				error = cat_lookup (hfsmp, desc_ptr, 1, 0, (struct cat_desc *) NULL,
 						(struct cat_attr*) NULL, &lookup_rsrc->lookup_fork.ff_data, NULL);
 
 				hfs_systemfile_unlock (hfsmp, lockflags);
-				
+
 				if (error) {
 					hfs_free_type(lookup_rsrc, struct cat_lookup_buffer);
 					goto out;
 				}
 
 				/*
-				 * Make the filefork in our temporary struct look like a real 
+				 * Make the filefork in our temporary struct look like a real
 				 * filefork.  Fill in the cp, sysfileinfo and rangelist fields..
 				 */
 				rl_init (&lookup_rsrc->lookup_fork.ff_invalidranges);
 				lookup_rsrc->lookup_fork.ff_cp = cp;
 
-				/* 
-				 * If there were no errors, then we have the catalog's fork information 
+				/*
+				 * If there were no errors, then we have the catalog's fork information
 				 * for the resource fork in question.  Go ahead and delete the data in it now.
 				 */
 
@@ -422,12 +420,12 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 		}
 
 		/*
-		 * If we represent the last fork (or none in the case of a dir), 
+		 * If we represent the last fork (or none in the case of a dir),
 		 * and the cnode has become open-unlinked...
 		 *
 		 * We check c_blocks here because it is possible in the force
 		 * unmount case for the data fork to be in use but the resource
-		 * fork to not be in use in which case we will truncate the 
+		 * fork to not be in use in which case we will truncate the
 		 * resource fork, but not the data fork.  It will get cleaned
 		 * up upon next mount.
 		 */
@@ -449,19 +447,14 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 			 */
 
 			/*
-			 * Mark cnode in transit so that no one can get this 
+			 * Mark cnode in transit so that no one can get this
 			 * cnode from cnode hash.
 			 */
-			// hfs_chash_mark_in_transit(hfsmp, cp);
-			// XXXdbg - remove the cnode from the hash table since it's deleted
-			//          otherwise someone could go to sleep on the cnode and not
-			//          be woken up until this vnode gets recycled which could be
-			//          a very long time...
 			hfs_chashremove(hfsmp, cp);
-			
-			cp->c_flag |= C_NOEXISTS;   // XXXdbg
+
+			cp->c_flag |= C_NOEXISTS;
 			cp->c_rdev = 0;
-			
+
 			if (!started_tr) {
 				if (hfs_start_transaction(hfsmp) != 0) {
 					error = EINVAL;
@@ -469,7 +462,7 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				}
 				started_tr = true;
 			}
-			
+
 			/*
 			 * Reserve some space in the Catalog file.
 			 */
@@ -477,34 +470,27 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				goto out;
 			}
 			cat_reserve = 1;
-			
+
 			lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG | SFL_ATTRIBUTE, HFS_EXCLUSIVE_LOCK);
-			
+
 			if (cp->c_blocks > 0) {
 				printf("hfs_inactive: deleting non-empty%sfile %d, "
 					   "blks %d\n", VNODE_IS_RSRC(vp) ? " rsrc " : " ",
 					   (int)cp->c_fileid, (int)cp->c_blocks);
 			}
-			
-			//
-			// release the name pointer in the descriptor so that
-			// cat_delete() will use the file-id to do the deletion.
-			// in the case of hard links this is imperative (in the
-			// case of regular files the fileid and cnid are the
-			// same so it doesn't matter).
-			//
+
 			cat_releasedesc(&cp->c_desc);
-			
+
 			/*
 			 * The descriptor name may be zero,
 			 * in which case the fileid is used.
 			 */
 			error = cat_delete(hfsmp, &cp->c_desc, &cp->c_attr);
-			
+
 			if (error && truncated && (error != ENXIO)) {
 				printf("hfs_inactive: couldn't delete a truncated file!");
 			}
-			
+
 			/* Update HFS Private Data dir */
 			if (error == 0) {
 				hfsmp->hfs_private_attr[FILE_HARDLINKS].ca_entries--;
@@ -514,27 +500,27 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 				(void)cat_update(hfsmp, &hfsmp->hfs_private_desc[FILE_HARDLINKS],
 								 &hfsmp->hfs_private_attr[FILE_HARDLINKS], NULL, NULL);
 			}
-			
+
 			hfs_systemfile_unlock(hfsmp, lockflags);
-			
-			if (error) {			
+
+			if (error) {
 				goto out;
 			}
-			
+
 	#if QUOTA
 			if (hfsmp->hfs_flags & HFS_QUOTAS)
 				(void)hfs_chkiq(cp, -1, NOCRED, 0);
 	#endif /* QUOTA */
-			
+
 			/* Already set C_NOEXISTS at the beginning of this block */
 			cp->c_flag &= ~C_DELETED;
 			cp->c_touch_chgtime = TRUE;
 			cp->c_touch_modtime = TRUE;
-			
+
 			if (error == 0)
 				hfs_volupdate(hfsmp, (v_type == VDIR) ? VOL_RMDIR : VOL_RMFILE, 0);
 		}
-	} // if <open unlinked>
+	}
 
 	hfs_update(vp, reclaim ? HFS_UPDATE_FORCE : 0);
 
@@ -555,11 +541,11 @@ int hfs_cnode_teardown (struct vnode *vp, vfs_context_t ctx, int reclaim)
 	} else {
 		vnode_cleardirty(vp);
 	}
-        
+
 out:
     if (cat_reserve)
         cat_postflight(hfsmp, &cookie, p);
-	
+
     if (started_tr) {
         hfs_end_transaction(hfsmp);
         started_tr = false;
@@ -567,7 +553,6 @@ out:
 
 	return error;
 }
-
 
 /*
  * hfs_vnop_inactive
@@ -586,7 +571,7 @@ hfs_vnop_inactive(struct vnop_inactive_args *ap)
 	int error = 0;
 	int took_trunc_lock = 0;
 	enum vtype v_type;
-	
+
 	v_type = vnode_vtype(vp);
 	cp = VTOC(vp);
 
@@ -594,53 +579,53 @@ hfs_vnop_inactive(struct vnop_inactive_args *ap)
 	    (hfsmp->hfs_freezing_proc == p)) {
 		error = 0;
 		goto inactive_done;
-	}	
-	
+	}
+
 	/*
-	 * For safety, do NOT call vnode_recycle from inside this function.  This can cause 
+	 * For safety, do NOT call vnode_recycle from inside this function.  This can cause
 	 * problems in the following scenario:
-	 * 
+	 *
 	 * vnode_create -> vnode_reclaim_internal -> vclean -> VNOP_INACTIVE
-	 * 
+	 *
 	 * If we're being invoked as a result of a reclaim that was already in-flight, then we
 	 * cannot call vnode_recycle again.  Being in reclaim means that there are no usecounts or
 	 * iocounts by definition.  As a result, if we were to call vnode_recycle, it would immediately
-	 * try to re-enter reclaim again and panic.  
+	 * try to re-enter reclaim again and panic.
 	 *
 	 * Currently, there are three things that can cause us (VNOP_INACTIVE) to get called.
 	 * 1) last usecount goes away on the vnode (vnode_rele)
-	 * 2) last iocount goes away on a vnode that previously had usecounts but didn't have 
+	 * 2) last iocount goes away on a vnode that previously had usecounts but didn't have
 	 * 		vnode_recycle called (vnode_put)
 	 * 3) vclean by way of reclaim
 	 *
-	 * In this function we would generally want to call vnode_recycle to speed things 
-	 * along to ensure that we don't leak blocks due to open-unlinked files.  However, by 
-	 * virtue of being in this function already, we can call hfs_cnode_teardown, which 
-	 * will release blocks held by open-unlinked files, and mark them C_NOEXISTS so that 
-	 * there's no entry in the catalog and no backing store anymore.  If that's the case, 
+	 * In this function we would generally want to call vnode_recycle to speed things
+	 * along to ensure that we don't leak blocks due to open-unlinked files.  However, by
+	 * virtue of being in this function already, we can call hfs_cnode_teardown, which
+	 * will release blocks held by open-unlinked files, and mark them C_NOEXISTS so that
+	 * there's no entry in the catalog and no backing store anymore.  If that's the case,
 	 * then we really don't care all that much when the vnode actually goes through reclaim.
 	 * Further, the HFS VNOPs that manipulated the namespace in order to create the open-
 	 * unlinked file in the first place should have already called vnode_recycle on the vnode
 	 * to guarantee that it would go through reclaim in a speedy way.
 	 */
-	
+
 	if (cp->c_flag & C_NOEXISTS) {
-		/* 
-		 * If the cnode has already had its cat entry removed, then 
+		/*
+		 * If the cnode has already had its cat entry removed, then
 		 * just skip to the end. We don't need to do anything here.
 		 */
 		error = 0;
 		goto inactive_done;
 	}
-	
+
 	if ((v_type == VREG || v_type == VLNK)) {
 		hfs_lock_truncate(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		took_trunc_lock = 1;
 	}
-	
+
 	(void) hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
-	
-	/* 
+
+	/*
 	 * Call cnode_teardown to push out dirty blocks to disk, release open-unlinked
 	 * files' blocks from being in use, and move the cnode from C_DELETED to C_NOEXISTS.
 	 */
@@ -657,12 +642,11 @@ hfs_vnop_inactive(struct vnop_inactive_args *ap)
 	}
 
 	hfs_unlock(cp);
-	
-inactive_done: 
-	
+
+inactive_done:
+
 	return error;
 }
-
 
 /*
  * File clean-up (zero fill and shrink peof).
@@ -715,7 +699,6 @@ hfs_filedone(struct vnode *vp, vfs_context_t context,
 	return (0);
 }
 
-
 /*
  * Reclaim a cnode so that it can be used for other purposes.
  */
@@ -731,21 +714,21 @@ hfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 	int reclaim_cnode = 0;
 	int err = 0;
 	enum vtype v_type;
-	
+
 	v_type = vnode_vtype(vp);
 	cp = VTOC(vp);
-	
-	/* 
+
+	/*
 	 * We don't take the truncate lock since by the time reclaim comes along,
 	 * all dirty pages have been synced and nobody should be competing
 	 * with us for this thread.
 	 */
 	(void) hfs_lock(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 
-	/* 
+	/*
 	 * Sync to disk any remaining data in the cnode/vnode.  This includes
 	 * a call to hfs_update if the cnode has outbound data.
-	 * 
+	 *
 	 * If C_NOEXISTS is set on the cnode, then there's nothing teardown needs to do
 	 * because the catalog entry for this cnode is already gone.
 	 */
@@ -791,13 +774,13 @@ hfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 		/* If we can't remove it then the cnode must persist! */
 		if (hfs_chashremove(hfsmp, cp) == 0)
 			reclaim_cnode = 1;
-		/* 
+		/*
 		 * Remove any directory hints
 		 */
 		if (vnode_isdir(vp)) {
 			hfs_reldirhints(cp, 0);
 		}
-		
+
 		if(cp->c_flag & C_HARDLINK) {
 			hfs_relorigins(cp);
 		}
@@ -812,17 +795,17 @@ hfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 		hfs_zfree(fp, HFS_FILEFORK_ZONE);
 	}
 
-	/* 
+	/*
 	 * If there was only one active fork then we can release the cnode.
 	 */
 	if (reclaim_cnode) {
 		hfs_chashwakeup(hfsmp, cp, H_ALLOC | H_TRANSIT);
 		hfs_unlock(cp);
 		hfs_reclaim_cnode(hfsmp, cp);
-	} 
+	}
 	else  {
-		/* 
-		 * cnode in use.  If it is a directory, it could have 
+		/*
+		 * cnode in use.  If it is a directory, it could have
 		 * no live forks. Just release the lock.
 		 */
 		hfs_unlock(cp);
@@ -832,7 +815,6 @@ hfs_vnop_reclaim(struct vnop_reclaim_args *ap)
 	return (0);
 }
 
-
 extern int (**hfs_vnodeop_p) (void *);
 #if FIFO
 extern int (**hfs_fifoop_p)  (void *);
@@ -841,37 +823,37 @@ extern int (**hfs_fifoop_p)  (void *);
 /*
  * hfs_getnewvnode - get new default vnode
  *
- * The vnode is returned with an iocount and the cnode locked.  
- * The cnode of the parent vnode 'dvp' may or may not be locked, depending on 
+ * The vnode is returned with an iocount and the cnode locked.
+ * The cnode of the parent vnode 'dvp' may or may not be locked, depending on
  * the circumstances.   The cnode in question (if acquiring the resource fork),
  * may also already be locked at the time we enter this function.
  *
- * Note that there are both input and output flag arguments to this function.  
- * If one of the input flags (specifically, GNV_USE_VP), is set, then 
- * hfs_getnewvnode will use the parameter *vpp, which is traditionally only 
- * an output parameter, as both an input and output parameter.  It will use 
- * the vnode provided in the output, and pass it to vnode_create with the 
- * proper flavor so that a new vnode is _NOT_ created on our behalf when 
+ * Note that there are both input and output flag arguments to this function.
+ * If one of the input flags (specifically, GNV_USE_VP), is set, then
+ * hfs_getnewvnode will use the parameter *vpp, which is traditionally only
+ * an output parameter, as both an input and output parameter.  It will use
+ * the vnode provided in the output, and pass it to vnode_create with the
+ * proper flavor so that a new vnode is _NOT_ created on our behalf when
  * we dispatch to VFS.  This may be important in various HFS vnode creation
  * routines, such a create or get-resource-fork, because we risk deadlock if
  * jetsam is involved.
  *
  * Deadlock potential exists if jetsam is synchronously invoked while we are waiting
  * for a vnode to be recycled in order to give it the identity we want.  If jetsam
- * happens to target a process for termination that is blocked in-kernel, waiting to 
- * acquire the cnode lock on our parent 'dvp', while our current thread has it locked, 
- * neither side will make forward progress and the watchdog timer will eventually fire. 
- * To prevent this, a caller of hfs_getnewvnode may choose to proactively force 
- * any necessary vnode reclamation/recycling while it is not holding any locks and 
+ * happens to target a process for termination that is blocked in-kernel, waiting to
+ * acquire the cnode lock on our parent 'dvp', while our current thread has it locked,
+ * neither side will make forward progress and the watchdog timer will eventually fire.
+ * To prevent this, a caller of hfs_getnewvnode may choose to proactively force
+ * any necessary vnode reclamation/recycling while it is not holding any locks and
  * thus not prone to deadlock.  If this is the case, GNV_USE_VP will be set and
- * the parameter will be used as described above. 
+ * the parameter will be used as described above.
  *
  *  !!! <NOTE> !!!!
  * In circumstances when GNV_USE_VP is set, this function _MUST_ clean up and either consume
  * or dispose of the provided vnode. We funnel all errors to a single return value so that
  * if provided_vp is still non-NULL, then we will dispose of the vnode. This will occur in
- * all error cases of this function --  anywhere we zero/NULL out the *vpp parameter. It may 
- * also occur if the current thread raced with another to create the same vnode, and we 
+ * all error cases of this function --  anywhere we zero/NULL out the *vpp parameter. It may
+ * also occur if the current thread raced with another to create the same vnode, and we
  * find the entry already present in the cnode hash.
  * !!! </NOTE> !!!
  */
@@ -904,11 +886,10 @@ hfs_getnewvnode(
 
 	struct vnode *provided_vp = NULL;
 
-
 #if QUOTA
 	int i;
 #endif /* QUOTA */
-	
+
 	hfs_standard = (hfsmp->hfs_flags & HFS_STANDARD);
 
 	if (flags & GNV_USE_VP) {
@@ -948,7 +929,7 @@ hfs_getnewvnode(
 		retval = EINVAL;
 		goto gnv_exit;
 	}
-	
+
 #ifdef HFS_CHECK_LOCK_ORDER
 	/*
 	 * The only case where it's permissible to hold the parent cnode
@@ -965,7 +946,7 @@ hfs_getnewvnode(
 	/*
 	 * Get a cnode (new or existing)
 	 */
-	cp = hfs_chash_getcnode(hfsmp, attrp->ca_fileid, vpp, wantrsrc, 
+	cp = hfs_chash_getcnode(hfsmp, attrp->ca_fileid, vpp, wantrsrc,
 							(flags & GNV_SKIPLOCK), out_flags, &hflags);
 
 	/*
@@ -976,43 +957,32 @@ hfs_getnewvnode(
 		goto gnv_exit;
 	}
 	/*
-	 * We may have been provided a vnode via 
+	 * We may have been provided a vnode via
 	 * GNV_USE_VP.  In this case, we have raced with
 	 * a 2nd thread to create the target vnode. The provided
-	 * vnode that was passed in will be dealt with at the 
+	 * vnode that was passed in will be dealt with at the
 	 * end of the function, as we don't zero out the field
-	 * until we're ready to pass responsibility to VFS. 
+	 * until we're ready to pass responsibility to VFS.
 	 */
 
-
-	/* 
-	 * If we get a cnode/vnode pair out of hfs_chash_getcnode, then update the 
-	 * descriptor in the cnode as needed if the cnode represents a hardlink.  
+	/*
+	 * If we get a cnode/vnode pair out of hfs_chash_getcnode, then update the
+	 * descriptor in the cnode as needed if the cnode represents a hardlink.
 	 * We want the caller to get the most up-to-date copy of the descriptor
 	 * as possible. However, we only do anything here if there was a valid vnode.
 	 * If there isn't a vnode, then the cnode is brand new and needs to be initialized
 	 * as it doesn't have a descriptor or cat_attr yet.
-	 * 
+	 *
 	 * If we are about to replace the descriptor with the user-supplied one, then validate
 	 * that the descriptor correctly acknowledges this item is a hardlink.  We could be
-	 * subject to a race where the calling thread invoked cat_lookup, got a valid lookup 
+	 * subject to a race where the calling thread invoked cat_lookup, got a valid lookup
 	 * result but the file was not yet a hardlink. With sufficient delay between there
 	 * and here, we might accidentally copy in the raw inode ID into the descriptor in the
 	 * call below.  If the descriptor's CNID is the same as the fileID then it must
 	 * not yet have been a hardlink when the lookup occurred.
 	 */
-	
+
 	if (!(hfs_checkdeleted(cp))) {
-		//
-		// If the bytes of the filename in the descp do not match the bytes in the
-		// cnp (and we're not looking up the resource fork), then we want to update
-		// the vnode identity to contain the bytes that HFS stores so that when an
-		// fsevent gets generated, it has the correct filename.  otherwise daemons
-		// that match filenames produced by fsevents with filenames they have stored
-		// elsewhere (e.g. bladerunner, backupd, mds), the filenames will not match.
-		// See: <rdar://problem/8044697> FSEvents doesn't always decompose diacritical unicode chars in the paths of the changed directories
-		// for more details.
-		//
 #ifdef CN_WANTSRSRCFORK
 		if (*vpp && cnp && cnp->cn_nameptr && !(cnp->cn_flags & CN_WANTSRSRCFORK) && descp && descp->cd_nameptr && strncmp((const char *)cnp->cn_nameptr, (const char *)descp->cd_nameptr, descp->cd_namelen) != 0) {
 #else
@@ -1024,27 +994,27 @@ hfs_getnewvnode(
 			/* If cnode is uninitialized, its c_attr will be zeroed out; cnids wont match. */
 			if ((descp->cd_cnid == cp->c_attr.ca_fileid)  &&
 					(attrp->ca_linkcount != cp->c_attr.ca_linkcount)){
-				
+
 				if ((flags & GNV_SKIPLOCK) == 0) {
-					/* 
+					/*
 					 * Then we took the lock. Drop it before calling
-					 * vnode_put, which may invoke hfs_vnop_inactive and need to take 
+					 * vnode_put, which may invoke hfs_vnop_inactive and need to take
 					 * the cnode lock again.
 					 */
 					hfs_unlock(cp);
 				}
-				
-				/* 
-				 * Emit ERECYCLE and GNV_CAT_ATTRCHANGED to 
-				 * force a re-drive in the lookup routine.  
-				 * Drop the iocount on the vnode obtained from 
-				 * chash_getcnode if needed. 
-				 */	
+
+				/*
+				 * Emit ERECYCLE and GNV_CAT_ATTRCHANGED to
+				 * force a re-drive in the lookup routine.
+				 * Drop the iocount on the vnode obtained from
+				 * chash_getcnode if needed.
+				 */
 				if (*vpp != NULL) {
 					vnode_put (*vpp);
 					*vpp = NULL;
 				}
-				
+
 				/*
 				 * If we raced with VNOP_RECLAIM for this vnode, the hash code could
 				 * have observed it after the c_vp or c_rsrc_vp fields had been torn down;
@@ -1056,14 +1026,14 @@ hfs_getnewvnode(
 				if (hflags) {
 					hfs_chashwakeup(hfsmp, cp, hflags);
 				}
-				
+
 				*out_flags = GNV_CAT_ATTRCHANGED;
 				retval = ERECYCLE;
 				goto gnv_exit;
 			}
 			else {
-				/* 
-				 * Otherwise, CNID != fileid. Go ahead and copy in the new descriptor. 
+				/*
+				 * Otherwise, CNID != fileid. Go ahead and copy in the new descriptor.
 				 *
 				 * Replacing the descriptor here is fine because we looked up the item without
 				 * a vnode in hand before.  If a vnode existed, its identity must be attached to this
@@ -1072,12 +1042,12 @@ hfs_getnewvnode(
 				replace_desc(cp, descp);
 
 				/*
-				 * This item was a hardlink, and its name needed to be updated. By replacing the 
+				 * This item was a hardlink, and its name needed to be updated. By replacing the
 				 * descriptor above, we've now updated the cnode's internal representation of
 				 * its link ID/CNID, parent ID, and its name.  However, VFS must now be alerted
 				 * to the fact that this vnode now has a new parent, since we cannot guarantee
 				 * that the new link lived in the same directory as the alternative name for
-				 * this item.  
+				 * this item.
 				 */
 				if ((*vpp != NULL) && (cnp || cp->c_desc.cd_nameptr)) {
 					/* we could be requesting the rsrc of a hardlink file... */
@@ -1086,11 +1056,6 @@ hfs_getnewvnode(
 #else
 					if (cp->c_desc.cd_nameptr) {
 #endif
-						//
-						// Update the identity with what we have stored on disk as
-						// the name of this file.  This is related to:
-						//    <rdar://problem/8044697> FSEvents doesn't always decompose diacritical unicode chars in the paths of the changed directories
-						//
 						vnode_update_identity (*vpp, dvp, (const char *)cp->c_desc.cd_nameptr, cp->c_desc.cd_namelen, 0,
 							       (VNODE_UPDATE_PARENT | VNODE_UPDATE_NAME));
 					} else if (cnp) {
@@ -1101,11 +1066,11 @@ hfs_getnewvnode(
 			}
 		}
 	}
-	
-	/* 
+
+	/*
 	 * At this point, we have performed hardlink and open-unlinked checks
 	 * above.  We have now validated the state of the vnode that was given back
-	 * to us from the cnode hash code and find it safe to return. 
+	 * to us from the cnode hash code and find it safe to return.
 	 */
 	if (*vpp != NULL) {
 		retval = 0;
@@ -1131,7 +1096,7 @@ hfs_getnewvnode(
 				}
 				hfs_reclaim_cnode(hfsmp, cp);
 				*vpp = NULL;
-				/* 
+				/*
 				 * If we hit this case, that means that the entry was there in the catalog when
 				 * we did a cat_lookup earlier.  Think hfs_lookup.  However, in between the time
 				 * that we checked the catalog and the time we went to get a vnode/cnode for it,
@@ -1150,7 +1115,7 @@ hfs_getnewvnode(
 				/*
 				 * Also, we need to protect the cat_attr acquired during hfs_lookup and passed into
 				 * this function as an argument because the catalog may have changed w.r.t hardlink
-				 * link counts and the firstlink field.  If that validation check fails, then let 
+				 * link counts and the firstlink field.  If that validation check fails, then let
 				 * lookup re-drive itself to get valid/consistent data with the same failure condition below.
 				 */
 				if (error == ERECYCLE) {
@@ -1189,7 +1154,7 @@ hfs_getnewvnode(
 		 * We only do this if the mount has HFS_FOLDERCOUNT set;
 		 * at the moment, we only set that for HFSX volumes.
 		 */
-		if ((hfsmp->hfs_flags & HFS_FOLDERCOUNT) && 
+		if ((hfsmp->hfs_flags & HFS_FOLDERCOUNT) &&
 		    (vtype == VDIR) &&
 		    !(attrp->ca_recflags & kHFSHasFolderCountMask) &&
 		    (cp->c_attr.ca_linkcount > 1)) {
@@ -1290,17 +1255,17 @@ hfs_getnewvnode(
 
 	/*
 	 * Special Case HFS Standard VNOPs from HFS+, since
-	 * HFS standard is readonly/deprecated as of 10.6 
+	 * HFS standard is readonly/deprecated as of 10.6
 	 */
 
 #if FIFO
-	if (vtype == VFIFO ) 
+	if (vtype == VFIFO )
 		vfsp.vnfs_vops = hfs_fifoop_p;
 	else
 #endif
 	if (vtype == VBLK || vtype == VCHR)
 		vfsp.vnfs_vops = hfs_specop_p;
-	else 
+	else
 		vfsp.vnfs_vops = hfs_vnodeop_p;
 
 	if (vtype == VBLK || vtype == VCHR)
@@ -1308,7 +1273,7 @@ hfs_getnewvnode(
 	else
 		vfsp.vnfs_rdev = 0;
 
-	if (forkp) 
+	if (forkp)
 		vfsp.vnfs_filesize = forkp->cf_size;
 	else
 		vfsp.vnfs_filesize = 0;
@@ -1319,13 +1284,6 @@ hfs_getnewvnode(
 #else
 	if (cnp && cnp->cn_nameptr && cp->c_desc.cd_nameptr && strncmp((const char *)cnp->cn_nameptr, (const char *)cp->c_desc.cd_nameptr, cp->c_desc.cd_namelen) != 0) {
 #endif
-		//
-		// We don't want VFS to add an entry for this vnode because the name in the
-		// cnp does not match the bytes stored on disk for this file.  Instead we'll
-		// update the identity later after the vnode is created and we'll do so with
-		// the correct bytes for this filename.  For more details, see:
-		//   <rdar://problem/8044697> FSEvents doesn't always decompose diacritical unicode chars in the paths of the changed directories
-		//
 		vfsp.vnfs_flags |= VNFS_NOCACHE;
 		need_update_identity = 1;
 	} else if (dvp == NULLVP || cnp == NULL || !(cnp->cn_flags & MAKEENTRY) || (flags & GNV_NOCACHE)) {
@@ -1338,22 +1296,22 @@ hfs_getnewvnode(
 	/* Tag root directory */
 	if (descp->cd_cnid == kHFSRootFolderID)
 		vfsp.vnfs_markroot = 1;
-	else	
+	else
 		vfsp.vnfs_markroot = 0;
-	
+
 	/*
-	 * If provided_vp was non-NULL, then it is an already-allocated (but not 
-	 * initialized) vnode. We simply need to initialize it to this identity.  
-	 * If it was NULL, then assume that we need to call vnode_create with the 
+	 * If provided_vp was non-NULL, then it is an already-allocated (but not
+	 * initialized) vnode. We simply need to initialize it to this identity.
+	 * If it was NULL, then assume that we need to call vnode_create with the
 	 * normal arguments/types.
-	 */ 
+	 */
 	if (provided_vp) {
 		vp = provided_vp;
-		/* 
+		/*
 		 * After we assign the value of provided_vp into 'vp' (so that it can be
 		 * mutated safely by vnode_initialize), we can NULL it out.  At this point, the disposal
 		 * and handling of the provided vnode will be the responsibility of VFS, which will
-		 * clean it up and vnode_put it properly if vnode_initialize fails. 
+		 * clean it up and vnode_put it properly if vnode_initialize fails.
 		 */
 		provided_vp = NULL;
 
@@ -1365,13 +1323,13 @@ hfs_getnewvnode(
 		retval = vnode_create (VNCREATE_FLAVOR, VCREATESIZE, &vfsp, &vp);
 	}
 
-	/* 
+	/*
 	 * We used a local variable to hold the result of vnode_create/vnode_initialize so that
 	 * on error cases in vnode_create we won't accidentally harm the cnode's fields
 	 */
-	
+
 	if (retval) {
-		/* Clean up if we encountered an error */	
+		/* Clean up if we encountered an error */
 		if (fp) {
 			if (fp == cp->c_datafork)
 				cp->c_datafork = NULL;
@@ -1390,7 +1348,7 @@ hfs_getnewvnode(
 				hfs_unlock(cp);
 			}
 			hfs_reclaim_cnode(hfsmp, cp);
-		} 
+		}
 		else {
 			hfs_chashwakeup(hfsmp, cp, H_ALLOC | H_ATTACH);
 			if ((flags & GNV_SKIPLOCK) == 0){
@@ -1401,7 +1359,7 @@ hfs_getnewvnode(
 		goto gnv_exit;
 	}
 
-	/* If no error, then assign the value into the cnode's fields  */	
+	/* If no error, then assign the value into the cnode's fields  */
 	*cvpp = vp;
 
 	vnode_settag(vp, VT_HFS);
@@ -1417,16 +1375,7 @@ hfs_getnewvnode(
 		vnode_setautocandidate(vp);
 	}
 
-
-
-
 	if (vp && need_update_identity) {
-		//
-		// As above, update the name of the vnode if the bytes stored in hfs do not match
-		// the bytes in the cnp.  See this radar:
-		//    <rdar://problem/8044697> FSEvents doesn't always decompose diacritical unicode chars in the paths of the changed directories
-		// for more details.
-		//
 		vnode_update_identity (vp, dvp, (const char *)cp->c_desc.cd_nameptr, cp->c_desc.cd_namelen, 0, VNODE_UPDATE_NAME);
 	}
 
@@ -1454,7 +1403,7 @@ hfs_getnewvnode(
 	if (!(flags & GNV_CREATE) && (vtype != VDIR) && !issystemfile && !(hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN)) {
 		(void) hfs_removehotfile(vp);
 	}
-	
+
 #if CONFIG_PROTECT
 	/* Initialize the cp data structures. The key should be in place now. */
 	if (!issystemfile && (*out_flags & GNV_NEW_CNODE)) {
@@ -1473,7 +1422,6 @@ gnv_exit:
 	return retval;
 }
 
-
 static void
 hfs_reclaim_cnode(hfsmount_t *hfsmp, struct cnode *cp)
 {
@@ -1488,7 +1436,7 @@ hfs_reclaim_cnode(hfsmount_t *hfsmp, struct cnode *cp)
 	}
 #endif /* QUOTA */
 
-	/* 
+	/*
 	 * If the descriptor has a name then release it
 	 */
 	if ((cp->c_desc.cd_flags & CD_HASBUF) && (cp->c_desc.cd_nameptr != 0)) {
@@ -1500,15 +1448,15 @@ hfs_reclaim_cnode(hfsmount_t *hfsmp, struct cnode *cp)
 		cp->c_desc.cd_namelen = 0;
 		vfs_removename(nameptr);
 	}
-	
+
 	/*
-	 * We only call this function if we are in hfs_vnop_reclaim and 
+	 * We only call this function if we are in hfs_vnop_reclaim and
 	 * attempting to reclaim a cnode with only one live fork.  Because the vnode
 	 * went through reclaim, any future attempts to use this item will have to
 	 * go through lookup again, which will need to create a new vnode.  Thus,
 	 * destroying the locks below is safe.
-	 */	
-	
+	 */
+
 	lck_rw_destroy(&cp->c_rwlock, hfs_rwlock_group);
 	lck_rw_destroy(&cp->c_truncatelock, hfs_rwlock_group);
 #if HFS_COMPRESSION
@@ -1521,12 +1469,11 @@ hfs_reclaim_cnode(hfsmount_t *hfsmp, struct cnode *cp)
 	cp_entry_destroy(hfsmp, cp->c_cpentry);
 	cp->c_cpentry = NULL;
 #else
-	(void)hfsmp;	// Prevent compiler warning
+	(void)hfsmp;
 #endif
 
 	hfs_zfree(cp, HFS_CNODE_ZONE);
 }
-
 
 /*
  * hfs_valid_cnode
@@ -1537,7 +1484,7 @@ hfs_reclaim_cnode(hfsmount_t *hfsmp, struct cnode *cp)
  * the point of the check.
  */
 int
-hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname *cnp, 
+hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname *cnp,
 		cnid_t cnid, struct cat_attr *cattr, int *error)
 {
 	struct cat_attr attr;
@@ -1564,7 +1511,7 @@ hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname 
 		cndesc.cd_parentcnid = VTOC(dvp)->c_fileid;
 		cndesc.cd_hint = VTOC(dvp)->c_childhint;
 
-		/* 
+		/*
 		 * We have to be careful when calling cat_lookup.  The result argument
 		 * 'attr' may get different results based on whether or not you ask
 		 * for the filefork to be supplied as output.  This is because cat_lookupbykey
@@ -1576,10 +1523,10 @@ hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname 
 		 * do the same here, to verify that block count differences are not
 		 * due to calling the function with different styles.  cat_lookupbykey
 		 * will request the volume be fsck'd if there is true on-disk corruption
-		 * where the number of blocks does not match the number generated by 
+		 * where the number of blocks does not match the number generated by
 		 * summing the number of blocks in the resident extents.
 		 */
-		
+
 		lookup = cat_lookup (hfsmp, &cndesc, 0, 0, NULL, &attr, &fork, NULL);
 
 		if ((lookup == 0) && (cnid == attr.ca_fileid)) {
@@ -1589,33 +1536,33 @@ hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname 
 		else {
 			*error = ENOENT;
 		}
-	
+
 		/*
-		 * In hfs_getnewvnode, we may encounter a time-of-check vs. time-of-vnode creation 
-		 * race.  Specifically, if there is no vnode/cnode pair for the directory entry 
+		 * In hfs_getnewvnode, we may encounter a time-of-check vs. time-of-vnode creation
+		 * race.  Specifically, if there is no vnode/cnode pair for the directory entry
 		 * being looked up, we have to go to the catalog.  But since we don't hold any locks (aside
 		 * from the dvp in 'shared' mode) there is nothing to protect us against the catalog record
-		 * changing in between the time we do the cat_lookup there and the time we re-grab the 
-		 * catalog lock above to do another cat_lookup. 
-		 * 
-		 * However, we need to check more than just the CNID and parent-child name relationships above.  
-		 * Hardlinks can suffer the same race in the following scenario:  Suppose we do a 
-		 * cat_lookup, and find a leaf record and a raw inode for a hardlink.  Now, we have 
-		 * the cat_attr in hand (passed in above).  But in between then and now, the vnode was 
-		 * created by a competing hfs_getnewvnode call, and is manipulated and reclaimed before we get 
+		 * changing in between the time we do the cat_lookup there and the time we re-grab the
+		 * catalog lock above to do another cat_lookup.
+		 *
+		 * However, we need to check more than just the CNID and parent-child name relationships above.
+		 * Hardlinks can suffer the same race in the following scenario:  Suppose we do a
+		 * cat_lookup, and find a leaf record and a raw inode for a hardlink.  Now, we have
+		 * the cat_attr in hand (passed in above).  But in between then and now, the vnode was
+		 * created by a competing hfs_getnewvnode call, and is manipulated and reclaimed before we get
 		 * a chance to do anything.  This is possible if there are a lot of threads thrashing around
 		 * with the cnode hash.  In this case, if we don't check/validate the cat_attr in-hand, we will
-		 * blindly stuff it into the cnode, which will make the in-core data inconsistent with what is 
+		 * blindly stuff it into the cnode, which will make the in-core data inconsistent with what is
 		 * on disk.  So validate the cat_attr below, if required.  This race cannot happen if the cnode/vnode
-		 * already exists, as it does in the case of rename and delete. 
-		 */ 
+		 * already exists, as it does in the case of rename and delete.
+		 */
 		if (stillvalid && cattr != NULL) {
 			if (cattr->ca_linkcount != attr.ca_linkcount) {
 				stillvalid = 0;
 				*error = ERECYCLE;
 				goto notvalid;
 			}
-			
+
 			if (cattr->ca_union1.cau_linkref != attr.ca_union1.cau_linkref) {
 				stillvalid = 0;
 				*error = ERECYCLE;
@@ -1649,18 +1596,17 @@ notvalid:
 	return (stillvalid);
 }
 
-
 /*
  * Per HI and Finder requirements, HFS should add in the
- * date/time that a particular directory entry was added 
- * to the containing directory. 
- * This is stored in the extended Finder Info for the 
+ * date/time that a particular directory entry was added
+ * to the containing directory.
+ * This is stored in the extended Finder Info for the
  * item in question.
  *
  * Note that this field is also set explicitly in the hfs_vnop_setxattr code.
  * We must ignore user attempts to set this part of the finderinfo, and
- * so we need to save a local copy of the date added, write in the user 
- * finderinfo, then stuff the value back in.  
+ * so we need to save a local copy of the date added, write in the user
+ * finderinfo, then stuff the value back in.
  */
 void hfs_write_dateadded (struct cat_attr *attrp, u_int32_t dateadded) {
 	u_int8_t *finfo = NULL;
@@ -1669,21 +1615,21 @@ void hfs_write_dateadded (struct cat_attr *attrp, u_int32_t dateadded) {
 	finfo = (u_int8_t*)attrp->ca_finderinfo;
 	finfo = finfo + 16;
 
-	/* 
+	/*
 	 * Make sure to write it out as big endian, since that's how
-	 * finder info is defined.  
-	 * 
+	 * finder info is defined.
+	 *
 	 * NOTE: This is a Unix-epoch timestamp, not a HFS/Traditional Mac timestamp.
 	 */
 	if (S_ISREG(attrp->ca_mode)) {
 		struct FndrExtendedFileInfo *extinfo = (struct FndrExtendedFileInfo *)finfo;
 		extinfo->date_added = OSSwapHostToBigInt32(dateadded);
-		attrp->ca_recflags |= kHFSHasDateAddedMask; 
+		attrp->ca_recflags |= kHFSHasDateAddedMask;
 	}
 	else if (S_ISDIR(attrp->ca_mode)) {
 		struct FndrExtendedDirInfo *extinfo = (struct FndrExtendedDirInfo *)finfo;
-		extinfo->date_added = OSSwapHostToBigInt32(dateadded);		
-				attrp->ca_recflags |= kHFSHasDateAddedMask; 
+		extinfo->date_added = OSSwapHostToBigInt32(dateadded);
+				attrp->ca_recflags |= kHFSHasDateAddedMask;
 	}
 	/* If it were neither directory/file, then we'd bail out */
 	return;
@@ -1695,12 +1641,10 @@ hfs_get_dateadded_internal(const uint8_t *finderinfo, mode_t mode)
 	const uint8_t *finfo = NULL;
 	u_int32_t dateadded = 0;
 
-
-
 	/* overlay the FinderInfo to the correct pointer, and advance */
 	finfo = finderinfo + 16;
 
-	/* 
+	/*
 	 * FinderInfo is written out in big endian... make sure to convert it to host
 	 * native before we use it.
 	 */
@@ -1782,9 +1726,9 @@ void hfs_write_gencount (struct cat_attr *attrp, uint32_t gencount) {
 	finfo = (u_int8_t*)attrp->ca_finderinfo;
 	finfo = finfo + 16;
 
-	/* 
+	/*
 	 * Make sure to write it out as big endian, since that's how
-	 * finder info is defined.  
+	 * finder info is defined.
 	 *
 	 * Generation count is only supported for files.
 	 */
@@ -1799,7 +1743,7 @@ void hfs_write_gencount (struct cat_attr *attrp, uint32_t gencount) {
 
 /*
  * Increase the gen count by 1; if it wraps around to 0, increment by
- * two.  The cnode *must* be locked exclusively by the caller.  
+ * two.  The cnode *must* be locked exclusively by the caller.
  *
  * You may think holding the lock is unnecessary because we only need
  * to change the counter, but consider this sequence of events: thread
@@ -1821,7 +1765,7 @@ uint32_t hfs_incr_gencount (struct cnode *cp) {
 	finfo = (u_int8_t*)cp->c_finderinfo;
 	finfo = finfo + 16;
 
-	/* 
+	/*
 	 * FinderInfo is written out in big endian... make sure to convert it to host
 	 * native before we use it.
 	 *
@@ -1851,7 +1795,7 @@ uint32_t hfs_incr_gencount (struct cnode *cp) {
 	}
 	else {
 		gcount = 0;
-	}	
+	}
 
 	return gcount;
 }
@@ -1871,7 +1815,7 @@ hfs_get_gencount_internal(const uint8_t *finderinfo, mode_t mode)
 	finfo = finderinfo;
 	finfo = finfo + 16;
 
-	/* 
+	/*
 	 * FinderInfo is written out in big endian... make sure to convert it to host
 	 * native before we use it.
 	 *
@@ -1882,14 +1826,14 @@ hfs_get_gencount_internal(const uint8_t *finderinfo, mode_t mode)
 	if (S_ISDIR(mode) || S_ISREG(mode)) {
 		const struct FndrExtendedFileInfo *extinfo = (const struct FndrExtendedFileInfo *)finfo;
 		gcount = OSSwapBigToHostInt32 (extinfo->write_gen_counter);
-		
-		/* 
+
+		/*
 		 * Is it zero?  File might originate in 10.8 or earlier. We lie and bump it to 1,
 		 * since the incrementer code is able to handle this case and will double-increment
 		 * for us.
 		 */
 		if (gcount == 0) {
-			gcount++;	
+			gcount++;
 		}
 	}
 
@@ -1950,11 +1894,11 @@ hfs_touchtimes(struct hfsmount *hfsmp, struct cnode* cp)
 		    hfsmp->hfs_freeze_state != HFS_THAWED ||
 		    (hfsmp->hfs_flags & HFS_RESIZE_IN_PROGRESS) ||
 		    (cp->c_vp && ((vnode_israge(cp->c_vp) || (vfs_ctx_skipatime(ctx)))))) {
-				
+
 			cp->c_touch_acctime = FALSE;
 		}
 	}
-	if (cp->c_touch_acctime || cp->c_touch_chgtime || 
+	if (cp->c_touch_acctime || cp->c_touch_chgtime ||
 		cp->c_touch_modtime || (cp->c_flag & C_NEEDS_DATEADDED)) {
 		struct timeval tv;
 		int touchvol = 0;
@@ -1963,7 +1907,7 @@ hfs_touchtimes(struct hfsmount *hfsmp, struct cnode* cp)
 			hfs_clear_might_be_dirty_flag(cp);
 
 		microtime(&tv);
-		    
+
 		if (cp->c_touch_acctime) {
 			/*
 			 * When the access time is the only thing changing, we
@@ -2010,7 +1954,6 @@ hfs_touchtimes(struct hfsmount *hfsmp, struct cnode* cp)
 	}
 }
 
-// Use this if you don't want to check the return code
 void hfs_lock_always(cnode_t *cp, enum hfs_locktype locktype)
 {
 	hfs_lock(cp, locktype, HFS_LOCK_ALWAYS);
@@ -2088,12 +2031,12 @@ hfs_lock(struct cnode *cp, enum hfs_locktype locktype, enum hfs_lockflags flags)
 		}
 	}
 #endif /* HFS_CHECK_LOCK_ORDER */
-	
+
 	/*
-	 * Skip cnodes for regular files that no longer exist 
+	 * Skip cnodes for regular files that no longer exist
 	 * (marked deleted, catalog entry gone).
 	 */
-	if (((flags & HFS_LOCK_ALLOW_NOEXISTS) == 0) && 
+	if (((flags & HFS_LOCK_ALLOW_NOEXISTS) == 0) &&
 	    ((cp->c_desc.cd_flags & CD_ISMETA) == 0) &&
 	    (cp->c_flag & C_NOEXISTS)) {
 		hfs_unlock(cp);
@@ -2231,7 +2174,6 @@ hfs_lockfour(struct cnode *cp1, struct cnode *cp2, struct cnode *cp3,
 	return (0);
 }
 
-
 /*
  * Unlock a cnode.
  */
@@ -2257,7 +2199,6 @@ hfs_unlock(struct cnode *cp)
 	if (cp->c_lockowner == thread) {
 		c_flag = cp->c_flag;
 
-		// If we have the truncate lock, we must defer the puts
 		if (cp->c_truncatelockowner == thread) {
 			if (ISSET(c_flag, C_NEED_DVNODE_PUT)
 				&& !cp->c_need_dvnode_put_after_truncate_unlock) {
@@ -2368,7 +2309,6 @@ skip2:
 	}
 }
 
-
 /*
  * Protect a cnode against a truncation.
  *
@@ -2386,15 +2326,15 @@ hfs_lock_truncate(struct cnode *cp, enum hfs_locktype locktype, enum hfs_lockfla
 	thread_t thread = current_thread();
 
 	if (cp->c_truncatelockowner == thread) {
-		/* 
-		 * Ignore grabbing the lock if it the current thread already 
+		/*
+		 * Ignore grabbing the lock if it the current thread already
 		 * holds exclusive lock.
-		 * 
+		 *
 		 * This is needed on the hfs_vnop_pagein path where we need to ensure
 		 * the file does not change sizes while we are paging in.  However,
-		 * we may already hold the lock exclusive due to another 
-		 * VNOP from earlier in the call stack.  So if we already hold 
-		 * the truncate lock exclusive, allow it to proceed, but ONLY if 
+		 * we may already hold the lock exclusive due to another
+		 * VNOP from earlier in the call stack.  So if we already hold
+		 * the truncate lock exclusive, allow it to proceed, but ONLY if
 		 * it's in the recursive case.
 		 */
 		if ((flags & HFS_LOCK_SKIP_IF_EXCLUSIVE) == 0) {
@@ -2429,7 +2369,7 @@ void hfs_truncate_lock_downgrade(struct cnode *cp)
  * Attempt to get the truncate lock.  If it cannot be acquired, error out.
  * This function is needed in the degenerate hfs_vnop_pagein during force unmount
  * case.  To prevent deadlocks while a VM copy object is moving pages, HFS vnop pagein will
- * temporarily need to disable V2 semantics.  
+ * temporarily need to disable V2 semantics.
  */
 int hfs_try_trunclock (struct cnode *cp, enum hfs_locktype locktype, enum hfs_lockflags flags)
 {
@@ -2437,15 +2377,15 @@ int hfs_try_trunclock (struct cnode *cp, enum hfs_locktype locktype, enum hfs_lo
 	boolean_t didlock = false;
 
 	if (cp->c_truncatelockowner == thread) {
-		/* 
-		 * Ignore grabbing the lock if the current thread already 
+		/*
+		 * Ignore grabbing the lock if the current thread already
 		 * holds exclusive lock.
-		 * 
+		 *
 		 * This is needed on the hfs_vnop_pagein path where we need to ensure
 		 * the file does not change sizes while we are paging in.  However,
-		 * we may already hold the lock exclusive due to another 
-		 * VNOP from earlier in the call stack.  So if we already hold 
-		 * the truncate lock exclusive, allow it to proceed, but ONLY if 
+		 * we may already hold the lock exclusive due to another
+		 * VNOP from earlier in the call stack.  So if we already hold
+		 * the truncate lock exclusive, allow it to proceed, but ONLY if
 		 * it's in the recursive case.
 		 */
 		if ((flags & HFS_LOCK_SKIP_IF_EXCLUSIVE) == 0) {
@@ -2462,40 +2402,39 @@ int hfs_try_trunclock (struct cnode *cp, enum hfs_locktype locktype, enum hfs_lo
 			cp->c_truncatelockowner = thread;
 		}
 	}
-	
+
 	return didlock;
 }
 
-
 /*
  * Unlock the truncate lock, which protects against size changes.
- * 
- * If HFS_LOCK_SKIP_IF_EXCLUSIVE flag was set, it means that a previous 
- * hfs_lock_truncate() might have skipped grabbing a lock because 
- * the current thread was already holding the lock exclusive and 
- * we may need to return from this function without actually unlocking 
+ *
+ * If HFS_LOCK_SKIP_IF_EXCLUSIVE flag was set, it means that a previous
+ * hfs_lock_truncate() might have skipped grabbing a lock because
+ * the current thread was already holding the lock exclusive and
+ * we may need to return from this function without actually unlocking
  * the truncate lock.
  */
 void
 hfs_unlock_truncate(struct cnode *cp, enum hfs_lockflags flags)
 {
-	thread_t thread = current_thread();	
+	thread_t thread = current_thread();
 
 	/*
-	 * If HFS_LOCK_SKIP_IF_EXCLUSIVE is set in the flags AND the current 
-	 * lock owner of the truncate lock is our current thread, then 
-	 * we must have skipped taking the lock earlier by in 
-	 * hfs_lock_truncate() by setting HFS_LOCK_SKIP_IF_EXCLUSIVE in the 
+	 * If HFS_LOCK_SKIP_IF_EXCLUSIVE is set in the flags AND the current
+	 * lock owner of the truncate lock is our current thread, then
+	 * we must have skipped taking the lock earlier by in
+	 * hfs_lock_truncate() by setting HFS_LOCK_SKIP_IF_EXCLUSIVE in the
 	 * flags (as the current thread was current lock owner).
 	 *
-	 * If HFS_LOCK_SKIP_IF_EXCLUSIVE is not set (most of the time) then 
-	 * we check the lockowner field to infer whether the lock was taken 
-	 * exclusively or shared in order to know what underlying lock 
-	 * routine to call. 
+	 * If HFS_LOCK_SKIP_IF_EXCLUSIVE is not set (most of the time) then
+	 * we check the lockowner field to infer whether the lock was taken
+	 * exclusively or shared in order to know what underlying lock
+	 * routine to call.
 	 */
 	if (flags & HFS_LOCK_SKIP_IF_EXCLUSIVE) {
 		if (cp->c_truncatelockowner == thread) {
-			return;	
+			return;
 		}
 	}
 
@@ -2535,7 +2474,6 @@ hfs_unlock_truncate(struct cnode *cp, enum hfs_lockflags flags)
 		}
 #endif
 
-		// Do the puts now
 		if (vp)
 			vnode_put(vp);
 		if (rvp)

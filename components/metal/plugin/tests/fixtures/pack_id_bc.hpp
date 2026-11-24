@@ -1,5 +1,4 @@
-// pack_id: the bitcode of tools/kernels/pack_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/pack_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -181,4 +180,4 @@ constexpr uint8_t pack_id_bc[] = {
 
 constexpr size_t pack_id_bc_size = sizeof pack_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

@@ -12,21 +12,18 @@
 namespace hakios::metal {
 
 namespace {
-constexpr size_t kCommandBo = 64 * 1024;           // one command buffer's packets, at most (grown when needed)
-constexpr size_t kSpareStreams = 4;                 // command buffers' stream memory a queue keeps for the next ones
-constexpr int64_t kPatienceNs = 5000000000;        // a fence not passed in 5 s: the GPU is hung, the buffer is an error
-constexpr uint32_t kFillHead = 64;                 // words written by CP_MEM_WRITE before the copies double them
-// The most one CP_MEMCPY moves. On the phone (27 October) 125 000 words in one packet took 4.2 ms, and 4 Mi words (16 MB)
-// in one packet hung the GPU ("no answer" from the kernel's driver, and the system after it). Cut into packets of this
-// size, each waited for before the next, the same copy is a row of small ones.
+constexpr size_t kCommandBo = 64 * 1024;
+constexpr size_t kSpareStreams = 4;
+constexpr int64_t kPatienceNs = 5000000000;
+constexpr uint32_t kFillHead = 64;
 constexpr uint32_t kMemcpyMax = 64 * 1024;
-}  // namespace
+}
 
-void appendStream(pm4::Stream& to, const pm4::Stream& from);   // render.cpp's: a pass of its own onto the buffer's stream
+void appendStream(pm4::Stream& to, const pm4::Stream& from);
 
 namespace {
 std::mutex gAddressLock;
-std::map<uint64_t, std::weak_ptr<Buffer>> gByAddress;   // by gpuAddress, every Buffer newBuffer made and still alive
+std::map<uint64_t, std::weak_ptr<Buffer>> gByAddress;
 
 std::shared_ptr<Buffer> addressed(Buffer* raw) {
     const uint64_t at = raw->gpuAddress();
@@ -42,7 +39,7 @@ std::shared_ptr<Buffer> addressed(Buffer* raw) {
     gByAddress[at] = b;
     return b;
 }
-}  // namespace
+}
 
 std::shared_ptr<Buffer> bufferAt(uint64_t address, uint64_t* offset) {
     std::lock_guard<std::mutex> g(gAddressLock);
@@ -71,13 +68,10 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why) {
 }
 
 namespace {
-// One slab is 32 draw tables. Pieces are cut at 256 bytes, which is more than anything in them wants (128 for a
-// program's preload and the border colour, 64 for a texture descriptor), and a piece of a page or more starts on a
-// page, so that a table lies in memory as it did in a buffer of its own.
 constexpr uint64_t kSlabBytes = 256 * 1024;
 constexpr uint64_t kPieceAlign = 256;
 constexpr uint64_t kPageAlign = 4096;
-}  // namespace
+}
 
 bool CommandBuffer::piece(uint64_t bytes, Piece* out, std::string* why) {
     bytes = (std::max<uint64_t>(bytes, 1) + kPieceAlign - 1) & ~(kPieceAlign - 1);
@@ -86,7 +80,6 @@ bool CommandBuffer::piece(uint64_t bytes, Piece* out, std::string* why) {
         slabUsed_ = std::min(kSlabBytes, (slabUsed_ + align - 1) & ~(align - 1));
     }
     if (bytes > kSlabBytes / 4) {
-        // (a piece this large in a slab would leave most of the slab unused when the next one did not fit)
         out->buffer = queue_.takeBuffer(bytes, why);
         out->offset = 0;
         if (out->buffer != nullptr) slabs_.push_back(out->buffer);
@@ -140,7 +133,7 @@ uint64_t sizeClass(uint64_t bytes) {
     while (c < bytes) c <<= 1;
     return c;
 }
-}  // namespace
+}
 
 std::shared_ptr<Buffer> CommandQueue::takeBuffer(uint64_t bytes, std::string* why) {
     const uint64_t size = sizeClass(bytes);
@@ -156,12 +149,11 @@ std::shared_ptr<Buffer> CommandQueue::takeBuffer(uint64_t bytes, std::string* wh
     }
     if (b == nullptr) return newBuffer(gpu_, size, why);
     gBuffersReused++;
-    memset(b->contents(), 0, size);   // (as a new one comes from the kernel)
+    memset(b->contents(), 0, size);
     return b;
 }
 
 void CommandQueue::giveBuffer(std::shared_ptr<Buffer> b) {
-    // (only one no one else holds, of a size takeBuffer makes: a piece's buffer kept elsewhere is still someone's)
     if (b == nullptr || b.use_count() != 1 || b->contents() == nullptr || b->length() != sizeClass(b->length())) return;
     std::lock_guard<std::mutex> g(poolLock_);
     if (freeBytes_ + b->length() > (32ull << 20)) return;
@@ -183,9 +175,8 @@ std::shared_ptr<Buffer> CommandQueue::programBuffer(const Kernel& k, std::string
         const Resident& r = it->second;
         if (r.words.size() == k.numWords && std::memcmp(r.words.data(), k.words, 4ull * k.numWords) == 0) return r.buffer;
         residentBytes_ -= 4ull * r.words.size();
-        it = resident_.erase(it);   // (the pointer's words have changed: a freed program's)
+        it = resident_.erase(it);
     }
-    // (past 64 MB of programs, the ones kept are let go: a command buffer in flight keeps its own)
     if (residentBytes_ > (64ull << 20)) {
         resident_.clear();
         residentBytes_ = 0;
@@ -199,28 +190,16 @@ std::shared_ptr<Buffer> CommandQueue::programBuffer(const Kernel& k, std::string
 }
 
 namespace {
-// the live surface buffers, by (GPU, kernel handle): the kernel gives this client one handle per surface, so two
-// Buffers over it would close it twice. The deleter takes the lock too, so that a handle the kernel hands out again
-// cannot be met by a Buffer still being destroyed.
 std::mutex gSurfaceLock;
 std::map<std::pair<const Gpu*, uint32_t>, std::weak_ptr<Buffer>> gSurfaceBuffers;
-// ... and by (GPU, surface ID), with what the kernel said of the surface: a surface wrapped again while its buffer lives
-// is answered from here, no call to the kernel. The window server wraps its display's page in a texture anew for every
-// frame and lets go of it after: each frame opened the surface's buffer in the kernel and closed it again, the close
-// waiting for the GPU's lock beside the threads that wait for the GPU, and the next frame's wrap waiting on this lock
-// for the close (waitstack=1 on the phone: 1051 samples of the render thread here, logs/072837-run.log). So the last
-// kRecentSurfaces buffers wrapped are kept past their last user. A kept buffer holds its surface in the kernel, whose
-// ID is not given to another surface meanwhile (MiniIOSurface: the slot frees with the surface's last holder).
 struct SurfaceEntry {
     std::weak_ptr<Buffer> buffer;
     SurfaceInfo info;
 };
 std::map<std::pair<const Gpu*, uint32_t>, SurfaceEntry> gSurfaceIds;
 constexpr size_t kRecentSurfaces = 4;
-std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;   // (the last one wrapped at the back)
+std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;
 
-// with the lock held: B wrapped just now; what falls out of the recent ones goes to *DROPPED, let go by the caller after
-// the lock (its deleter takes the lock)
 void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<std::shared_ptr<Buffer>>* dropped) {
     for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
         if (it->second == b) {
@@ -234,7 +213,7 @@ void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<st
         gRecentSurfaces.erase(gRecentSurfaces.begin());
     }
 }
-}  // namespace
+}
 
 void forgetSurfaceBuffers(const Gpu* gpu) {
     std::vector<std::shared_ptr<Buffer>> dropped;
@@ -249,13 +228,13 @@ void forgetSurfaceBuffers(const Gpu* gpu) {
             }
         }
     }
-    dropped.clear();   // (the deleters, each under the lock, after it)
+    dropped.clear();
     std::lock_guard<std::mutex> g(gSurfaceLock);
     for (auto it = gSurfaceIds.begin(); it != gSurfaceIds.end();) it = it->first.first == gpu ? gSurfaceIds.erase(it) : std::next(it);
 }
 
 void forgetSurfaceBuffer(const Gpu* gpu, const std::shared_ptr<Buffer>& b) {
-    std::shared_ptr<Buffer> dropped;   // (let go after the lock)
+    std::shared_ptr<Buffer> dropped;
     std::lock_guard<std::mutex> g(gSurfaceLock);
     for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
         if (it->first == gpu && it->second == b) {
@@ -267,7 +246,7 @@ void forgetSurfaceBuffer(const Gpu* gpu, const std::shared_ptr<Buffer>& b) {
 }
 
 std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why) {
-    std::vector<std::shared_ptr<Buffer>> dropped;   // (let go after the lock: declared before it)
+    std::vector<std::shared_ptr<Buffer>> dropped;
     std::lock_guard<std::mutex> g(gSurfaceLock);
     const auto id = std::make_pair(static_cast<const Gpu*>(&gpu), surfaceId);
     auto known = gSurfaceIds.find(id);
@@ -290,7 +269,7 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
     auto live = gSurfaceBuffers.find(key);
     if (live != gSurfaceBuffers.end()) {
         if (std::shared_ptr<Buffer> b = live->second.lock()) {
-            gpu.disown(std::move(bo));   // the same handle as the live Buffer's Bo: closed once, by that Bo
+            gpu.disown(std::move(bo));
             gSurfaceIds[id] = SurfaceEntry{b, *info};
             keepRecent(&gpu, b, &dropped);
             return b;
@@ -310,8 +289,6 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
     keepRecent(&gpu, b, &dropped);
     return b;
 }
-
-// --- CommandBuffer ----------------------------------------------------------------------------------------------
 
 bool CommandBuffer::fail(const std::string& why) {
     if (error_.empty()) {
@@ -356,28 +333,22 @@ bool CommandQueue::preferGmem(uint64_t key, bool fetchTrial) {
     Tune& t = tune_[key];
     t.passes++;
     if (fetchTrial) {
-        // Start from the normal GMEM route. Collect both timings before
-        // requiring a 5% advantage to switch away from it.
         constexpr uint32_t samples = 3;
         if (t.runs[0] < samples && t.runs[1] < samples) return (t.passes & 1) != 0;
         if (t.runs[1] < samples) return true;
         if (t.runs[0] < samples) return false;
         return t.us[0] >= 0.95 * t.us[1];
     }
-    // (sysmem first: a kind of pass seen once may not come again, and an untried GMEM pass is the dearer gamble -- 5 ms
-    // against 0.13 for a light one)
     if (t.runs[0] == 0) return false;
     if (t.runs[1] == 0) return true;
     const bool better = t.us[1] < t.us[0];
-    // (the other mode again now and then, what a pass costs drifting: every 16th pass, or every 64th when the one is
-    // dearer by half -- a light pass of CoreAnimation took 5 ms in GMEM against 0.13 in sysmem)
     const double ratio = better ? t.us[0] / t.us[1] : t.us[1] / t.us[0];
     return t.passes % (ratio > 1.5 ? 64 : 16) == 0 ? !better : better;
 }
 
 namespace {
 uint64_t kindKey(uint64_t kind, uint32_t ordinal) { return kind * 0x100000001b3ull ^ ordinal; }
-}  // namespace
+}
 
 uint32_t CommandQueue::lastDraws(uint64_t kind, uint32_t ordinal) {
     std::lock_guard<std::mutex> g(lock_);
@@ -402,7 +373,6 @@ int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar) {
 void CommandQueue::noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight) {
     std::lock_guard<std::mutex> g(lock_);
     Recording& r = recordings_[kindKey(kind, ordinal)];
-    // Tiny fetching passes must stay sysmem even when their weighted count is large.
     const uint32_t cls = draws <= 2 ? draws : weight < 16 ? 3 : weight < 64 ? 4 : weight < 128 ? 5 : 6;
     const int mode = draws > 2 && weight >= bar ? 1 : 0;
     if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode) {
@@ -487,7 +457,7 @@ void CommandBuffer::drawStamp(uint32_t slot) {
 
 std::vector<CommandBuffer::DrawTime> CommandBuffer::drawTimes() const {
     std::vector<DrawTime> out = drawsProfiled_;
-    if (drawStamps_ == nullptr) return out;   // (none timed: every one drawn in tiles, its time 0)
+    if (drawStamps_ == nullptr) return out;
     const auto* t = static_cast<const uint64_t*>(drawStamps_->contents());
     for (size_t i = 0; i < out.size(); i++) {
         const int32_t s = out[i].slot;
@@ -532,27 +502,22 @@ void CommandBuffer::enqueue() {
 
 void CommandBuffer::commit() {
     if (status_ > kEnqueued) {
-        return;  // Metal asserts here; committing twice does nothing at all in this driver
+        return;
     }
     queue_.submit(shared_from_this());
 }
 
 void CommandBuffer::waitUntilCompleted() {
     std::unique_lock<std::mutex> g(lock_);
-    // (a buffer never committed is not waited for: Metal would wait forever, which helps nobody)
     done_.wait(g, [this] { return finished_ || status_ <= kEnqueued; });
 }
 
 CommandBuffer::~CommandBuffer() {
-    // No CPU pass stream is referenced by the GPU: its words were copied before submission.
-    // Recycle even an abandoned buffer, without recording its incomplete history.
     retirePass();
     if (sparePass_) {
         std::lock_guard<std::mutex> g(queue_.poolLock_);
         if (queue_.sparePasses_.size() < 4) queue_.sparePasses_.push_back(std::move(sparePass_));
     }
-    // (a buffer never completed may be destroyed with the GPU still on it -- an error -- and its stamps are then not
-    // given back; one that completed has had its readers)
     if (finished_) {
         queue_.giveBuffer(std::move(profileStamps_));
         queue_.giveBuffer(std::move(drawStamps_));
@@ -574,7 +539,7 @@ void CommandBuffer::finish(Status s) {
     handlers_.clear();
     kept_.clear();
     slab_.reset();
-    queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
+    queue_.giveSlabs(&slabs_);
     keptAny_.clear();
     {
         std::lock_guard<std::mutex> g(lock_);
@@ -596,8 +561,6 @@ bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& 
         return true;
     }
     if (fromOffset % 4 || toOffset % 4 || length % 4) {
-        // the command processor moves words; a copy of bytes goes through the 2D engine instead (a pass of its own).
-        // MapKit's snapshot service copies rows of 2 bytes into its textures.
         std::string why;
         Piece table;
         if (!piece(render::kTableBytes, &table, &why)) {
@@ -614,7 +577,6 @@ bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& 
     while (done < words) {
         uint32_t n = uint32_t(std::min<uint64_t>(words - done, kMemcpyMax));
         stream_.memcpy(to.gpuAddress() + toOffset + 4 * done, from.gpuAddress() + fromOffset + 4 * done, n);
-        // what comes after may read what this wrote: the copy lands before the next packet is taken
         stream_.waitMemWrites();
         stream_.waitForMe();
         done += n;
@@ -641,13 +603,11 @@ bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint
     }
     uint32_t word = uint32_t(value) * 0x01010101u;
     uint64_t words = length / 4, base = b.gpuAddress() + offset;
-    // the first words written as they are, ...
     uint32_t head = uint32_t(std::min<uint64_t>(words, kFillHead));
     std::vector<uint32_t> pattern(head, word);
     stream_.memWrite(base, pattern.data(), head);
     stream_.waitMemWrites();
     stream_.waitForMe();
-    // ... and the rest copied from what is already filled, twice as much each time
     uint64_t have = head;
     while (have < words) {
         uint32_t n = uint32_t(std::min<uint64_t>(std::min<uint64_t>(have, words - have), kMemcpyMax));
@@ -659,8 +619,6 @@ bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint
     use(b, true);
     return true;
 }
-
-// --- CommandQueue -----------------------------------------------------------------------------------------------
 
 std::unique_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
     uint32_t id = 0;
@@ -703,7 +661,6 @@ std::shared_ptr<Texture> CommandQueue::nullTexture(std::string* why) {
         TextureDesc d;
         d.format = PixelFormat::kRGBA8Unorm;
         std::shared_ptr<Texture> t = Texture::make(gpu_, d, why);
-        // (written, not taken as the kernel's fresh zeros: the zero is the claim, so it is put there in so many words)
         const uint32_t zero = 0;
         if (t == nullptr || !t->replace(0, 0, 1, 1, &zero, 4, why)) return nullptr;
         null_ = std::move(t);
@@ -712,10 +669,8 @@ std::shared_ptr<Texture> CommandQueue::nullTexture(std::string* why) {
 }
 
 namespace {
-// the A635's SP cores and fibers an SP (freedreno_devices.py, the 7c+ Gen 3 entry: num_ccu 2, fibers_per_sp 128 * 2 * 16)
 constexpr uint32_t kSpCores = 2;
-// Fiber count comes from the selected chip, including private spill allocations.
-}  // namespace
+}
 
 std::shared_ptr<Buffer> CommandQueue::privateMemory(uint32_t bytes, bool perWave, PrivateMemory* out, std::string* why) {
     std::lock_guard<std::mutex> g(lock_);
@@ -759,15 +714,14 @@ std::unique_ptr<Bo> CommandQueue::takeCommandBo(size_t bytes, int* error) {
 void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     cb->committedAt_ = gpu_.transport().nowNs();
     if (!cb->error_.empty()) {
-        cb->finish(CommandBuffer::kError);   // a blit that was refused: nothing of it reaches the GPU
+        cb->finish(CommandBuffer::kError);
         return;
     }
-    cb->closePass();   // the last pass's tail
+    cb->closePass();
     {
         std::lock_guard<std::mutex> pool(poolLock_);
         if (cb->sparePass_ && sparePasses_.size() < 4) sparePasses_.push_back(std::move(cb->sparePass_));
     }
-    // every command buffer ends with the GPU idle: what Metal's completion promises, that the work is done
     cb->stream_.waitMemWrites();
     cb->stream_.waitForIdle();
     const std::vector<uint32_t>& w = cb->stream_.words();
@@ -778,11 +732,9 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
         cb->finish(CommandBuffer::kError);
         return;
     }
-    // the stream is written in order, as write-combined memory wants it, and read back by nobody
     memcpy(cb->commands_->cpu(), w.data(), 4 * w.size());
     const uint32_t words = uint32_t(w.size());
-    std::unique_lock<std::mutex> g(lock_);  // the fences of one queue are handed out in commit order
-    // (its words are in the GPU's buffer now: the memory goes to the next command buffer, a few kept at most)
+    std::unique_lock<std::mutex> g(lock_);
     if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(cb->stream_.release());
     cb->status_ = CommandBuffer::kCommitted;
     cb->faultsAtCommit_ = gpu_.faults();
@@ -790,7 +742,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     if (e != 0) {
         cb->error_ = std::string("the driver refused the submission: ") + strerror(e);
         idle_.push_back(std::move(cb->commands_));
-        g.unlock();                         // (the handlers may commit more: not under the queue's lock)
+        g.unlock();
         cb->finish(CommandBuffer::kError);
         return;
     }
@@ -804,16 +756,12 @@ void CommandQueue::waiter() {
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });
         if (inFlight_.empty()) {
-            return;  // quitting, and nothing left in flight
+            return;
         }
         std::shared_ptr<CommandBuffer> cb = inFlight_.front();
         g.unlock();
         int e = gpu_.wait(id_, cb->fence_, kPatienceNs);
         cb->completedAt_ = gpu_.transport().nowNs();
-        // A fence that passed is not yet a submission that ran. When the kernel resets a hung GPU (gpu_recover=1) it
-        // gives up everything the GPU had been given, the hung submission and those behind it in the ring, by setting
-        // the fence word to the last submission's number -- so their waits end as if they had run (hakios_gpu_recover:
-        // "submissions up to N are given up as done"). FAULTS counts the resets; one more since the commit says so.
         uint64_t faults = gpu_.faults();
         bool givenUp = faults > cb->faultsAtCommit_;
         if (e == 0 && givenUp) {
@@ -836,4 +784,4 @@ void CommandQueue::waiter() {
     }
 }
 
-}  // namespace hakios::metal
+}

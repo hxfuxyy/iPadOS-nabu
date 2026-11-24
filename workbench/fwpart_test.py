@@ -7,10 +7,8 @@ import struct
 import subprocess
 import tempfile
 
-
 def run(*args):
     subprocess.run(args, check=True)
-
 
 def check_image(test, tmp, kind, image_bytes, sector, sectors_per_cluster):
     image = tmp / 'modem.img'
@@ -59,7 +57,6 @@ def check_image(test, tmp, kind, image_bytes, sector, sectors_per_cluster):
         root = cluster_at(struct.unpack_from('<I', boot, 44)[0]) if kind == 32 else first_fat + fats * fat_bytes
         first = lookup(cluster_at(lookup(root, b'IMAGE      ')), b'MODEM   MDT')
         entries = (data.stat().st_size + cluster_bytes - 1) // cluster_bytes
-        # Move the second cluster to a free one near the end to force a fragmented read.
         free = (image_bytes - first_data) // cluster_bytes - 1
 
         def set_entry(base, cluster, value):
@@ -82,7 +79,6 @@ def check_image(test, tmp, kind, image_bytes, sector, sectors_per_cluster):
         f.write(second)
         active_fat = first_fat
         if kind == 32:
-            # Disable mirroring, declare the second FAT active and poison the first.
             set_entry(first_fat, first, 0)
             f.seek(40)
             f.write(struct.pack('<H', 0x81))
@@ -97,10 +93,8 @@ def check_image(test, tmp, kind, image_bytes, sector, sectors_per_cluster):
             set_entry(active_fat, first, value)
             f.flush()
             run(test, image, str(kind), 'modem.mdt', '!invalid-chain')
-        # The partition ends before the size claimed by the BPB.
         f.truncate(image_bytes // 2)
     run(test, image, '0')
-
 
 def main():
     with tempfile.TemporaryDirectory(prefix='fwpart-test-') as name:
@@ -112,7 +106,6 @@ def main():
         check_image(test, tmp, 12, 1440 * 1024, 512, 1)
         check_image(test, tmp, 16, 40 << 20, 4096, 1)
         check_image(test, tmp, 32, 64 << 20, 512, 1)
-
 
 if __name__ == '__main__':
     main()

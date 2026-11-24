@@ -2,7 +2,7 @@
  * The example driver's test (example_led.c): the driver's own file, compiled as a host program on the
  * fake kernel (workbench/fakekernel/) against the model of the SoC's pins (workbench/tlmm_model.h).
  * workbench/run.sh builds and runs it for the host and, where the tools are there, for aarch64 under
- * qemu-aarch64. Copy it with the driver.
+ * Build and run on the host. Copy it with the driver.
  *
  *   example_led_test SCENARIO      one scenario a process: a driver keeps its state in statics
  */
@@ -154,7 +154,7 @@ pin_in_use(void)
 static void
 no_pins(void)
 {
-	phone("qemu-virt");
+	phone("nabu");
 	boot_args = "led=2";
 	example_led_init();
 	CHECK(logged("led: disabled: the SoC file does not say where the pins are (pins { })"), "said: %s", log_text);

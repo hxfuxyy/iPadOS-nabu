@@ -1,5 +1,3 @@
-// Runtime chip facts. Mesa 25.0.7 freedreno_devices.py: A640 = base + gen2.
-// The A635 constants in a6xx.hpp remain the default and its byte streams stay unchanged.
 #pragma once
 #include "a6xx.hpp"
 #include <atomic>
@@ -25,8 +23,6 @@ inline constexpr DeviceProfile kA635Profile{kChipId, 127, 128 * 2 * 16, 512 * 10
     32, 16, 1024, 1008, 16, 4, 32, 0x4000, 0x20000,
     CCU_CACHE_SIZE_QUARTER, false, false, true, true};
 inline constexpr DeviceProfile kA640Profile{0x06040001, 64, 128 * 4 * 16, 1024 * 1024, 0x100000, false, false, true,
-    // Mesa 25.0.7 freedreno_devices.py:327-345,377-386,604-634;
-    // tu_device.cc:1410-1441: 1 MiB - 2 * 64 KiB / 4 = 0xf8000.
     2, 0xf8000, 0, 0x20000, 0,
     32, 16, 1024, 1008, 16, 4, 32, 0x4000, 0x20000,
     CCU_CACHE_SIZE_QUARTER, true, false, true, true,
@@ -36,12 +32,10 @@ inline const DeviceProfile* profileForChip(uint32_t chip) {
     if (chip == 0 || chip == kChipId) return &kA635Profile;
     return nullptr;
 }
-// Latched at device open; the escape only gates A640, never changes its hardware facts.
 inline std::atomic<bool> a640Sysmem{false};
 inline std::atomic<bool> a640FetchSysmem{false};
 inline std::atomic<bool> a640FetchAuto{false};
 inline std::atomic<bool> a640SplitAux{false};
-// One physical GPU per process. Latch before making buffers/compiler threads; never switch a live device.
 inline std::atomic<const DeviceProfile*> selectedProfile{nullptr};
 inline bool selectProfile(uint32_t chip) {
     const auto* p = profileForChip(chip);
@@ -57,7 +51,6 @@ inline bool tiledRenderingEnabled() {
     return deviceProfile().tiledRendering &&
            !(deviceProfile().chipId == kA640Profile.chipId && a640Sysmem.load());
 }
-// Offsets are GMEM-relative, including CCU; only texture descriptors add gmemBase.
 inline uint32_t profileCcuCntl(bool gmem) {
     const auto& p = deviceProfile();
     const uint32_t color = gmem ? p.ccuColorOffsetGmem : p.ccuColorOffsetBypass;
@@ -86,4 +79,4 @@ inline uint32_t staticValue(const DeviceProfile& p, const RegWrite& w) {
     default: return w.value;
     }
 }
-} // namespace hakios::metal::a6xx
+}

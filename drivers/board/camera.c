@@ -3520,13 +3520,13 @@ darwin_session(void)
 }
 
 /*
- * cam_fake=1 (with cam=5; for QEMU): /dev/hakios-camera without the phone's camera. The sessions,
- * sensors, modes and frame headers are cam=5's, from the same tables in fw/, but nothing of the phone
- * is touched: the frames are a colour chart made here -- eight bars (white, beige, red, yellow, green,
+ * cam_fake=1 (with cam=5): synthetic /dev/hakios-camera colour-chart frames without hardware camera access.
+ * Sensors, modes and frame headers match cam=5 without touching physical camera hardware:
+ * frames are a colour chart made here -- eight bars (white, beige, red, yellow, green,
  * cyan, blue, 18 % grey) over a grey ramp -- in RAW10 in the sensor's own Bayer order, as bright as the
  * exposure asked for makes them, so that everything above the kernel (the ISP of camera_test and of
- * the media library, the capture graph, Camera.app) runs as it does on the phone and has a known
- * picture to show. cam_fake_fps: frames a second (default 5: QEMU's processor is slow).
+ * the media library, the capture graph, Camera.app) has a known test chart.
+ * cam_fake_fps: frames per second (default 5).
  */
 static bool fake;
 

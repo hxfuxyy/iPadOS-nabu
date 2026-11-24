@@ -39,11 +39,6 @@ import sys
 
 WHOLE = ('usr/libexec/', 'usr/sbin/', 'usr/bin/', 'usr/lib/', 'usr/share/', 'sbin/', 'bin/', 'private/etc/',
          'System/Library/', 'Applications/', 'Library/')
-# ... except these parts of /System/Library: big, and not needed to get a picture on the screen
-# (not OnBoardingBundles, the privacy notices: an application's first screen links to its notice, and
-# News refuses to start without its own -- "a legal requirement"; nor Health, the plug-ins the Health
-# application and its daemon are made of: both stop with a fatal error when the directory is not there.
-# Of Health only the pictures and films of the activity awards are left out, see SKIP_PREFIX and HEALTH)
 SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 'Audio',
                        'Assistant', 'AccessibilityBundles',
                        'VideoProcessors', 'ScreenReader', 'Photos', 'Carrier Bundles', 'NanoPreferenceBundles',
@@ -51,58 +46,30 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
                        'Caches')
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
 SMALL = 4 << 20
-# never from frameworks: machine-learning models, shader libraries, sound and video, big tables.
-# (Not the data models, .mom: an application that keeps its data with Core Data dies without its
-# model -- Notes did; nor the animations and vector pictures the interface is drawn with.)
 SKIP_EXT = ('.weights', '.weights_nonane', '.metallib', '.mov', '.pcm', '.scnz', '.espresso.net',
             '.espresso.shape', '.caf', '.m4a', '.aiff', '.mp4', '.heic', '.wav', '.art', '.scube',
             '.ds', '.dat', '.bin')
-# ... but '.dat' and '.bin' are also what these keep the tables in that the user interface is made with:
-# the layouts of the on-screen keyboard, the emoji, the list of public domain suffixes
 DATA_FRAMEWORKS = tuple(f'System/Library/{name}.framework/' for name in (
     'PrivateFrameworks/TextInputUI', 'PrivateFrameworks/CoreEmoji', 'Frameworks/CFNetwork'))
-# never from applications: their sound, video and 3D content
 SKIP_APP_EXT = ('.mov', '.mp4', '.m4a', '.caf', '.wav', '.heic', '.aiff', '.metallib', '.scnz', '.usdz')
-# pictures the user interface is drawn with: small images, and asset catalogs up to this size
-# (the one with all the SF Symbols alone is 170 MB and is left out)
 MAX_ASSET_CATALOG = 4 << 20
-# fonts: all but the very big ones; those two -- the colour emoji, 130 MB, and PingFang, the Chinese faces, 74 MB --
-# are taken and made smaller after extraction (unpack.sh, ../tools/font_trim.py): the emoji without their biggest
-# bitmaps (59 MB), PingFang with the regular and semibold faces for simplified, traditional and Hong Kong Chinese,
-# both those programs name and the hidden ones (".PingFangSC-Regular") the system font falls back to
-# (26 MB). Without them Safari and the rest drew emoji and Chinese characters as boxes with a question mark.
 MAX_FONT = 25 << 20
 TRIMMED_FONTS = ('System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc',
                  'System/Library/Fonts/LanguageSupport/PingFang.ttc')
-# string tables hold every language; the biggest (Shortcuts' actions, Home) are 5-12 MB
 MAX_STRING_TABLE = 16 << 20
-# applications waiting here to be installed by the first boot go to /Applications instead
 STAGED_APPS = 'private/var/staged_system_apps/'
-# frameworks whose pictures are wanted whatever their size
 ALL_PICTURES = ('System/Library/PrivateFrameworks/ProgressUI.framework/',)
-# ... and asset catalogs: the SF Symbols (UIKit crashes on the first system image without them)
 BIG_CATALOGS = ('System/Library/PrivateFrameworks/SFSymbols.framework/',)
-# taken whole in principle, but not these: big and of no use until much later
-# (/Library is the wallpapers and a few tables of regional settings, apart from the sounds)
 HEALTH = 'System/Library/Health/'
 SKIP_PREFIX = ('usr/share/tokenizer/', 'usr/share/firmware/', 'usr/share/mecabra/',
                'usr/standalone/', 'Library/Audio/',
                HEALTH + 'Assets/FitnessUIAssets.bundle/') + \
     tuple(f'System/Library/{name}/' for name in SKIP_SYSTEM_LIBRARY)
-BIG_PROGRAM = 10 << 20           # daemons bigger than this (locationd, lskdd, ...) are not on the way to the screen
-# sound, outside the directories above: the virtual audio device, a plug-in that all of mediaserverd's
-# audio goes through, with its generic tunings (signal processing chains), and the system's own sounds.
-# Not the tunings of the IPSW's own models (11 MB for the iPhone 11's: they are for its speakers, not the
-# phone's), nor the neural networks among the tunings, nor the sounds of the watch.
-# The tunings are the IPSW's own phone's as well (Library/Audio/Tunings/N104/ for iPhone12,1: an IPSW has only
-# its own): its VAD strips name the haptic chain n104_actuator_general and its Haptics/ the engine's
-# hapticengineconfig.plist. Without them audiomxd played nothing on the actuator ("Cannot find strips file
-# N104/VAD/n104_actuator_general") and CoreHaptics made no engine.
+BIG_PROGRAM = 10 << 20
 AUDIO = ('Library/Audio/Plug-Ins/', 'Library/Audio/Tunings/',
          'System/Library/Audio/UISounds/', 'Library/Ringtones/')
 SKIP_AUDIO = ('System/Library/Audio/UISounds/nano/',)
 KEEP_LANG = ('en', 'Base', 'English', 'en_US', 'en_GB')
-
 
 def entries(listing):
     """Yield one dict per entry of a 7z technical listing."""
@@ -118,7 +85,6 @@ def entries(listing):
             entry[key] = value[1:] if value.startswith(' ') else value
     if 'Path' in entry and 'Mode' in entry:
         yield entry
-
 
 def mode_bits(text):
     """'-rwsr-xr-x' -> st_mode"""
@@ -138,7 +104,6 @@ def mode_bits(text):
         if ch in 'ST':
             mode &= ~(0o400 >> i)
     return mode
-
 
 def wanted_file(path, size):
     lproj = re.search(r'/([^/]+)\.lproj/', path)
@@ -168,11 +133,10 @@ def wanted_file(path, size):
         return size <= SMALL and not path.lower().endswith(SKIP_EXT) and '.mlmodelc/' not in path
     return path.startswith(WHOLE)
 
-
 def main():
     listing, files_out, manifest_out = sys.argv[1:4]
-    meta = {}                   # path in our image -> (mode, uid, gid, target, size)
-    source = {}                 # ... -> path in Apple's image, where that is another
+    meta = {}
+    source = {}
     for e in entries(listing):
         mode = mode_bits(e['Mode'])
         path = e['Path']
@@ -191,11 +155,8 @@ def main():
         if stat.S_ISREG(mode):
             keep = wanted_file(path, size)
         elif stat.S_ISLNK(mode):
-            # a symlink costs nothing: keep every one that lives where we take anything at all
             keep = '/' not in path or path.startswith(WHOLE) and not path.startswith(SKIP_PREFIX)
         else:
-            # (the sound plug-ins' too: Library/Audio is skipped but for AUDIO, and without its en.lproj the
-            # virtual audio device's port names came out NULL -- mediaserverd died naming the microphone)
             lproj = re.search(r'/([^/]+)\.lproj$', path)
             keep = '/' not in path or path in ('private/var', 'private/tmp', 'private/etc', 'private/preboot',
                                                'private/xarts', 'private') or \
@@ -204,7 +165,6 @@ def main():
                  path.startswith(AUDIO) and not path.startswith(SKIP_AUDIO))
         if keep:
             chosen.add(path)
-    # every directory on the way to something chosen
     for path in list(chosen):
         while '/' in path:
             path = path.rsplit('/', 1)[0]
@@ -222,7 +182,6 @@ def main():
                 total += size
                 count += 1
     print(f'select-system: {count} files, {total / 1048576:.0f} MB; {len(chosen)} entries in the manifest')
-
 
 if __name__ == '__main__':
     main()

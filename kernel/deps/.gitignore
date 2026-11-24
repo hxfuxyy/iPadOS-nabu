@@ -1,5 +1,3 @@
-# Only what is ours is tracked here: deps/setup.sh (the old workspace's way) fetches and builds the rest
-# into this directory. kernel/build.sh itself keeps everything it fetches outside the repository.
 /*
 !/.gitignore
 !/stage1.sh

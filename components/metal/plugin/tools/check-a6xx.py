@@ -31,15 +31,14 @@ import sys
 
 HEADERS = ("a6xx.xml.h", "adreno_pm4.xml.h", "adreno_common.xml.h")
 
-
 def read_headers(gen_dir):
     """#defines, enumerators and encoder shifts of the generated headers, each with where it is."""
-    defines = {}  # name -> [(value, file, line)]
+    defines = {}
     enums = {}
-    scales = {}  # encoder name -> (shift, file, line)
-    muls = {}  # encoder name -> (multiplier, file, line)
-    arrays = {}  # register array name -> (base, stride, file, line)
-    text = {}  # file -> its lines
+    scales = {}
+    muls = {}
+    arrays = {}
+    text = {}
     array_re = r"\(\s*(0x[0-9a-fA-F]+|\d+)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\*\s*i0\s*\)"
     for fname in HEADERS:
         path = os.path.join(gen_dir, fname)
@@ -77,7 +76,6 @@ def read_headers(gen_dir):
                 if m:
                     enums.setdefault(m.group(1), []).append((int(m.group(2), 0), fname, i))
                 continue
-            # a multi-line encoder: `static inline uint32_t NAME(type val)` then its body to the closing brace
             m = re.match(r"static inline uint32_t (\w+)\(.*\)\s*$", line)
             if m:
                 fn = (m.group(1), i)
@@ -93,7 +91,6 @@ def read_headers(gen_dir):
                 else:
                     body.append(line)
     return defines, enums, scales, muls, arrays, text
-
 
 def evaluate(expr, env):
     """A C++ constant expression made of literals, names defined earlier in the header, and | & << >> + - * ~."""
@@ -128,7 +125,6 @@ def evaluate(expr, env):
         raise ValueError(f"cannot evaluate {ast.dump(n)}")
 
     return ev(ast.parse(expr, mode="eval"))
-
 
 def read_hpp(path):
     """Every constant of a6xx.hpp: name, value, its line, the header line its comment names, its marker."""
@@ -170,7 +166,6 @@ def read_hpp(path):
             "marker": marker.group(1).strip() if marker else None,
         })
     return items
-
 
 def main(argv):
     gen_dir = argv[1] if len(argv) > 1 else os.environ.get("HAKIOS_MESA_GEN")
@@ -280,7 +275,6 @@ def main(argv):
         print(f"NO SOURCE: {it['name']} (a6xx.hpp:{it['line']}) has no `file.xml.h:line` comment")
     print("FAIL" if failed else "ok")
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

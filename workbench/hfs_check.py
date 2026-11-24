@@ -56,8 +56,6 @@ def main():
                         *[str(o) for o in objects]],check=True)
     undefined=symbols(['--undefined-only', *objects])
     defined=symbols(['--extern-only','--defined-only', *objects])
-    # The final kernel localizes private externs. Include those for the inventory;
-    # the actual source object still supplies their external definitions at link.
     kernel=symbols(['--defined-only', args.kernel])
     missing=sorted(undefined-defined-kernel)
     dup_kernel=sorted(defined & symbols(['--extern-only','--defined-only',args.kernel]))
@@ -71,7 +69,6 @@ def main():
                'note': 'Symbol-name inventory only; does not prove final kernel linkage or runtime ABI.'}
     (out/'symbols.json').write_text(json.dumps(inventory,indent=2)+'\n')
     assert not (missing or dup_kernel or dup_hfs), inventory
-    # Check modified patch series against upstream in a sparse local scratch tree.
     patches=[]
     for line in (ROOT/'kernel/patches/series').read_text().splitlines():
         fields=line.split()

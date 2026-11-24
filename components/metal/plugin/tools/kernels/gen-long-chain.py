@@ -19,16 +19,12 @@ STEPS = int(sys.argv[1]) if len(sys.argv) > 1 else 700
 NAME = sys.argv[2] if len(sys.argv) > 2 else "long_chain"
 FRAGMENT = len(sys.argv) > 3 and sys.argv[3] == "fs"
 
-
 def k(i):
-    # per-step constants from a fixed odd-multiplier sequence: odd multipliers keep each step a bijection
     x = (0x9E3779B1 * (i + 1)) & 0xFFFFFFFF
     return x ^ 0x5BD1E995, (x | 1) & 0xFFFFFFFF, 5 + i % 23
 
-
 def s32(v):
     return v - (1 << 32) if v >= 1 << 31 else v
-
 
 lines = []
 lines.append("; %s: %d dependent xor/multiply/rotate steps on (gid, c), written out by gen-long-chain.py; do not edit." % (NAME, STEPS))

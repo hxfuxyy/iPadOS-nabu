@@ -1,32 +1,31 @@
 #!/bin/bash
-# Unpack an iPhone IPSW you have on your own disk into the layout the image builders read:
-#
-#   DIR/rootfs/          the system volume (BuildManifest: OS)
-#   DIR/cryptex/os/      the OS cryptex, with the dyld shared cache (Cryptex1,SystemOS)
-#   DIR/cryptex/app/     the App cryptex (Cryptex1,AppOS)
-#   DIR/dyld             a link to the shared cache's directory in cryptex/os
-#   DIR/var.skel         the template of /private/var, with owners and modes (mkvarskel.py)
-#   DIR/DeviceTree.bin   the iPhone's device tree, decoded: arch/arm64/boot/build.sh takes its identity from it
-#   DIR/BuildManifest.plist
-#
-#   darwin/tools/unpack.sh IPSW [DIR]       DIR: the directory of the IPSW
-#
-# Nothing of Apple's is downloaded but what decrypts the IPSW's own images: an encrypted one (.aea, iOS 18
-# and later) is opened with the key Apple's server gives for it, as `ipsw fw aea` asks. Each image is
-# taken out of the IPSW, decrypted, unpacked and removed again, one at a time: the largest of iOS 27 is
-# 9 GB as a disk image and 15 GB of files, and the disk never holds much more than that at once.
-#
-# Needs: unzip, 7z (7-Zip 23 or newer: it reads APFS), ipsw (github.com/blacktop/ipsw) for encrypted
-# images and the device tree, cc. 7z leaves two things undone, which this finishes: files compressed
-# with LZBITMAP (kernel/deps/build/lzbitmap/unzbm.c expands them) and symbolic links that lead out of
-# their directory, which it writes as empty files.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-[ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
-IPSW=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-[ -f "$IPSW" ] || { echo "unpack.sh: $1: no such file" >&2; exit 1; }
-OUT=${2:-$(dirname "$IPSW")}
+usage() {
+	cat <<'EOF'
+Usage:
+  darwin/tools/unpack.sh IPSW [DIR]
+  darwin/tools/unpack.sh --fetch [DIR]
+
+Extracts rootfs, cryptexes, dyld cache, var.skel and DeviceTree.bin into DIR.
+With --fetch, downloads the official iPad12,1 24B119 IPSW from Apple CDN first.
+EOF
+}
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+	usage
+	exit 0
+fi
+[ $# -ge 1 ] && [ $# -le 2 ] || { usage >&2; exit 1; }
+if [ "$1" = "--fetch" ]; then
+	OUT=${2:-${IOS:-$REPO/../ios27}}
+	mkdir -p "$OUT"
+	IPSW=$("$HERE/fetch-ipsw.sh" "$OUT" | tail -n 1)
+else
+	IPSW=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+	[ -f "$IPSW" ] || { echo "unpack.sh: $1: no such file" >&2; exit 1; }
+	OUT=${2:-$(dirname "$IPSW")}
+fi
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 for tool in unzip 7z ipsw cc python3; do
@@ -39,7 +38,6 @@ UNZBM=$WORK/unzbm
 cc -O2 -w -o "$UNZBM" "$REPO/kernel/deps/build/lzbitmap/unzbm.c" "$REPO/kernel/deps/build/lzbitmap/libzbitmap.c"
 
 unzip -o -q "$IPSW" BuildManifest.plist -d "$OUT"
-# NAME PATH, for the images and the device tree of the IPSW's first build identity
 python3 - "$OUT/BuildManifest.plist" > "$WORK/parts" <<'PY'
 import plistlib, sys
 manifest = plistlib.load(open(sys.argv[1], 'rb'))
@@ -53,9 +51,7 @@ PY
 read -r _ version build < <(grep '^version ' "$WORK/parts")
 echo "unpack.sh: iOS $version ($build) into $OUT"
 
-# 7z writes a link that leads out of its directory as an empty file and says so in its log ("Dangerous link
-# ... was ignored : PATH : TARGET"): those are made what they are.
-links() { # links DIR LOG
+links() {
 	python3 - "$1" "$2" <<'PY'
 import os, sys
 root, made = sys.argv[1], 0
@@ -76,7 +72,7 @@ if made:
 PY
 }
 
-image() { # image PATH-IN-IPSW: the disk image out of the IPSW, decrypted, in WORK; its path on stdout
+image() {
 	local image
 	image=$WORK/$(basename "$1")
 	unzip -o -q -j "$IPSW" "$1" -d "$WORK"
@@ -88,16 +84,14 @@ image() { # image PATH-IN-IPSW: the disk image out of the IPSW, decrypted, in WO
 	echo "$image"
 }
 
-# The template of /private/var with its owners and modes, which extraction on Linux does not keep: from the
-# system volume's listing (mkvarskel.py). init makes the directories from it at every boot.
-var_skel() { # var_skel IMAGE
+var_skel() {
 	7z l -slt "$1" > "$WORK/listing" 2> /dev/null || true
 	python3 "$HERE/mkvarskel.py" "$WORK/listing" > "$OUT/var.skel"
 	rm "$WORK/listing"
 	echo "unpack.sh: var.skel: $(grep -c . "$OUT/var.skel") entries"
 }
 
-unpack() { # unpack NAME PATH-IN-IPSW
+unpack() {
 	local dir=$OUT/$1 image
 	if [ -f "$dir/.done" ]; then
 		echo "unpack.sh: $1: there already ($dir/.done)"
@@ -115,8 +109,6 @@ unpack() { # unpack NAME PATH-IN-IPSW
 	[ "$1" = rootfs ] && var_skel "$image"
 	rm "$image"
 	if ! grep -q '^Everything is Ok' "$WORK/7z.log"; then
-		# what 7z calls errors here are the links above and the LZBITMAP files ("Unsupported Method", finished
-		# below); anything else stops the unpacking
 		if grep -E '^ERROR' "$WORK/7z.log" | grep -v -e 'link .*was ignored' -e 'Unsupported Method' | grep -q .; then
 			grep -E '^ERROR' "$WORK/7z.log" | grep -v -e 'link .*was ignored' -e 'Unsupported Method' | head >&2
 			echo "unpack.sh: $1: 7z failed (its log: $WORK/7z.log)" >&2

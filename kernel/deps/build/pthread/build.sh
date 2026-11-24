@@ -1,10 +1,5 @@
 #!/bin/bash
-# Build the open-source pthread kernel extension (libpthread/kern) as a static
-# library that gets linked into the XNU kernel image (there is no kext loader
-# in this setup). Requires an XNU build tree for the exported kernel headers.
 set -e
-# The two -D renames below avoid clashes with kernel symbols of the same name:
-# as a real kext these live in a separate link unit.
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ../../../xnu-env.sh
 X=$XNU_SRC; E=$X/BUILD/obj/EXPORT_HDRS; P=$XNUDEPS/libpthread

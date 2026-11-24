@@ -19,21 +19,17 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-import mkapfs  # noqa: E402  (the same reading of DIR and manifest)
+import mkapfs
 
-# (each may be given in the environment: the repository's checks build the two programs elsewhere, and
-# have no apfsck -- APFSCK= empty leaves step 1 out, and says so)
 APFSCK = os.environ.get('APFSCK', os.path.join(ROOT, 'xnu-deps/build/apfsprogs/apfsck/apfsck'))
 TOOL = os.environ.get('APFS_TOOL', os.path.join(ROOT, 'apfs-work/apfs-tool'))
 FNVSUM = os.environ.get('APFS_FNVSUM', os.path.join(ROOT, 'apfs-work/fnvsum'))
-
 
 def fnv1a(data):
     h = 0xcbf29ce484222325
     for b in data:
         h = ((h ^ b) * 0x100000001b3) & 0xffffffffffffffff
     return h
-
 
 def expected(root):
     lines, files = {}, []
@@ -57,7 +53,6 @@ def expected(root):
         for (p, _), line in zip(files, out):
             lines[p][5] = int(line.split('\t')[0], 16)
     return {p: '%s\t%u\t%06o\t%u\t%u\t%u\t%016x' % (p, *v) for p, v in lines.items()}
-
 
 def main():
     if len(sys.argv) < 3:
@@ -100,7 +95,6 @@ def main():
         for p in differ[:5]:
             print('  want %s\n  got  %s' % (want[p], got[p]))
     sys.exit(1 if bad else 0)
-
 
 if __name__ == '__main__':
     main()

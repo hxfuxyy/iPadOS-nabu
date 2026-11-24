@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -95,12 +95,12 @@ static int hfs_readdirattr_internal(struct vnode *, struct attrlist *,
 
 /*
  * readdirattr operation will return attributes for the items in the
- * directory specified. 
+ * directory specified.
  *
  * It does not do . and .. entries. The problem is if you are at the root of the
  * hfs directory and go to .. you could be crossing a mountpoint into a
- * different (ufs) file system. The attributes that apply for it may not 
- * apply for the file system you are doing the readdirattr on. To make life 
+ * different (ufs) file system. The attributes that apply for it may not
+ * apply for the file system you are doing the readdirattr on. To make life
  * simpler, this call will only return entries in its directory, hfs like.
  */
 int
@@ -143,7 +143,6 @@ hfs_vnop_readdirattr(ap)
 
 	return (error);
 }
-
 
 /*
  * getattrlistbulk, like readdirattr, will return attributes for the items in
@@ -215,7 +214,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 	int reachedeof = 0;
 	int internal_actualcount;
 	int internal_eofflag;
-	
+
 	/* Lets makse sure we have something assign to actualcount always, min change required */
 	if (actualcount == NULL) {
 		actualcount = &internal_actualcount;
@@ -224,7 +223,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 	if (eofflag == NULL) {
 		eofflag = &internal_eofflag;
 	}
-	
+
 	*(actualcount) = 0;
 	*(eofflag) = 0;
 
@@ -286,7 +285,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 			vap->va_name = namebuf;
 		}
 	}
-	/* Get a detached directory hint (cnode must be locked exclusive) */	
+	/* Get a detached directory hint (cnode must be locked exclusive) */
 	dirhint = hfs_getdirhint(dcp, ((index - 1) & HFS_INDEX_MASK) | tag, TRUE);
 
 	/* Hide tag from catalog layer. */
@@ -321,13 +320,13 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 	 * Populate the ce_list from the catalog file.
 	 */
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_SHARED_LOCK);
-	 
+
 	error = cat_getentriesattr(hfsmp, dirhint, ce_list, &reachedeof);
 	/* Don't forget to release the descriptors later! */
 
 	hfs_systemfile_unlock(hfsmp, lockflags);
 
-	if ((error == ENOENT) || (reachedeof != 0)) { 
+	if ((error == ENOENT) || (reachedeof != 0)) {
 		*(eofflag) = TRUE;
 		error = 0;
 	}
@@ -337,7 +336,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 
 	dcp->c_touch_acctime = TRUE;
 
-	/* 
+	/*
 	 * Check for a FS corruption in the valence. We're holding the cnode lock
 	 * exclusive since we need to serialize the directory hints, so if we found
 	 * that the valence reported 0, but we actually found some items here, then
@@ -435,7 +434,6 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 			}
 
 			/* Make sure there's enough buffer space remaining. */
-			// LP64todo - fix this!
 			if (uio_resid(uio) < 0 ||
 				currattrbufsize > (u_int32_t)uio_resid(uio)) {
 				break;
@@ -455,7 +453,6 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 
 				/* Termination checks */
 				if ((--maxcount <= 0) ||
-				    // LP64todo - fix this!
 				    uio_resid(uio) < 0 ||
 				    ((u_int32_t)uio_resid(uio) < (fixedblocksize + HFS_AVERAGE_NAME_SIZE))){
 					break;
@@ -524,9 +521,9 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 		ce_list->skipentries = 0;
 	}
 
-	/* 
-	 * If there are more entries then save the last name. 
-	 * Key this behavior based on whether or not we observed EOFFLAG. 
+	/*
+	 * If there are more entries then save the last name.
+	 * Key this behavior based on whether or not we observed EOFFLAG.
 	 *
 	 * Do not use the valence as a way to determine if we hit EOF, since
 	 * it can be wrong.  Use the catalog's output only.
@@ -552,7 +549,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 		dirhint->dh_desc.cd_cnid = lastdescp->cd_cnid;
 		dirhint->dh_desc.cd_hint = lastdescp->cd_hint;
 		dirhint->dh_desc.cd_encoding = lastdescp->cd_encoding;
-	} 
+	}
 
 	/* All done with the catalog descriptors. */
 	for (i = 0; i < (int)ce_list->realentries; ++i)
@@ -564,7 +561,7 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 
 exit1:
 	/* Pack directory index and tag into uio_offset. */
-	while (tag == 0) tag = (++dcp->c_dirhinttag) << HFS_INDEX_BITS;	
+	while (tag == 0) tag = (++dcp->c_dirhinttag) << HFS_INDEX_BITS;
 	uio_setoffset(uio, index | tag);
 	dirhint->dh_index |= tag;
 
@@ -572,7 +569,7 @@ exit2:
 	if (newstate)
 		*newstate = dirchg;
 
-	/* 
+	/*
 	 * Drop directory hint on error or if there are no more entries,
 	 * only if EOF was seen.
 	 */
@@ -597,7 +594,6 @@ exit2:
 	hfs_unlock(dcp);
 	return (error);
 }
-
 
 /*==================== Attribute list support routines ====================*/
 
@@ -634,10 +630,10 @@ mountpointname(struct mount *mp)
 	size_t namelength = strlen(vsfs->f_mntonname);
 	int foundchars = 0;
 	char *c;
-	
+
 	if (namelength == 0)
 		return (NULL);
-	
+
 	/*
 	 * Look backwards through the name string, looking for
 	 * the first slash encountered (which must precede the
@@ -651,10 +647,9 @@ mountpointname(struct mount *mp)
 			return (c + 1);
 		}
 	}
-	
+
 	return vsfs->f_mntonname;
 }
-
 
 static void
 packnameattr(
@@ -669,7 +664,7 @@ packnameattr(
 	size_t mpnamelen;
 	u_int32_t attrlength;
 	u_int8_t empty = 0;
-	
+
 	/* A cnode's name may be incorrect for the root of a mounted
 	 * filesystem (it can be mounted on a different directory name
 	 * than the name of the volume, such as "blah-1").  So for the
@@ -679,7 +674,7 @@ packnameattr(
 	if ((vp != NULL) && vnode_isvroot(vp) &&
 	    (mpname = mountpointname(vnode_mount(vp)))) {
 		mpnamelen = strlen(mpname);
-		
+
 		/* Trim off any trailing slashes: */
 		while ((mpnamelen > 0) && (mpname[mpnamelen-1] == '/'))
 			--mpnamelen;
@@ -734,7 +729,7 @@ packcommonattr(
 		cuid = kauth_cred_getuid(vfs_context_ucred(ctx));
 		isroot = cuid == 0;
 	}
-	
+
 	if (ATTR_CMN_NAME & attr) {
 		packnameattr(abp, vp, cdp->cd_nameptr, cdp->cd_namelen);
 		attrbufptr = *abp->ab_attrbufpp;
@@ -746,7 +741,7 @@ packcommonattr(
 	}
 	if (ATTR_CMN_FSID & attr) {
 		fsid_t fsid;
-		
+
 		fsid.val[0] = hfsmp->hfs_raw_dev;
 		fsid.val[1] = vfs_typenum(mp);
 		*((fsid_t *)attrbufptr) = fsid;
@@ -958,7 +953,7 @@ packcommonattr(
 		*((u_int64_t *)attrbufptr) = cdp->cd_parentcnid;
 		attrbufptr = ((u_int64_t *)attrbufptr) + 1;
 	}
-	
+
 	*abp->ab_attrbufpp = attrbufptr;
 	*abp->ab_varbufpp = varbufptr;
 }
@@ -1034,8 +1029,8 @@ packfileattr(
 	off_t totalsize = datasize + rsrcfork->cf_size;
 #if HFS_COMPRESSION
 	int handle_compressed;
-	handle_compressed =  (cattrp->ca_flags & UF_COMPRESSED);// && hfs_file_is_compressed(VTOC(vp), 1);
-	
+	handle_compressed =  (cattrp->ca_flags & UF_COMPRESSED);
+
 	if (handle_compressed) {
 		if (attr & (ATTR_FILE_DATALENGTH|ATTR_FILE_TOTALSIZE)) {
 			if ( 0 == hfs_uncompressed_size_of_compressed_file(hfsmp, vp, cattrp->ca_fileid, &datasize, 1) ) { /* 1 == don't take the cnode lock */
@@ -1074,19 +1069,19 @@ packfileattr(
 			*((u_int32_t *)attrbufptr) = 0;
 		attrbufptr = ((u_int32_t *)attrbufptr) + 1;
 	}
-	
+
 	if (ATTR_FILE_DATALENGTH & attr) {
 		*((off_t *)attrbufptr) = datasize;
 		attrbufptr = ((off_t *)attrbufptr) + 1;
 	}
-	
+
 #if HFS_COMPRESSION
-	/* fake the data fork size on a decmpfs compressed file to reflect the 
+	/* fake the data fork size on a decmpfs compressed file to reflect the
 	 * uncompressed size. This ensures proper reading and copying of these files.
 	 * NOTE: we may need to get the vnode here because the vnode parameter
-	 * passed by hfs_vnop_readdirattr() may be null. 
+	 * passed by hfs_vnop_readdirattr() may be null.
 	 */
-	
+
 	if ( handle_compressed ) {
 		if (attr & ATTR_FILE_DATAALLOCSIZE) {
 			*((off_t *)attrbufptr) = (off_t)rsrcfork->cf_blocks * (off_t)allocblksize;
@@ -1131,8 +1126,8 @@ hfs_attrblksize(struct attrlist *attrlist)
 	attrgroup_t a;
 	int sizeof_timespec;
 	boolean_t is_64_bit = proc_is64bit(current_proc());
-	
-    if (is_64_bit) 
+
+    if (is_64_bit)
         sizeof_timespec = sizeof(struct user64_timespec);
     else
         sizeof_timespec = sizeof(struct user32_timespec);
@@ -1145,13 +1140,8 @@ hfs_attrblksize(struct attrlist *attrlist)
 
 	hfs_assert((attrlist->fileattr & ~ATTR_FILE_VALIDMASK) == 0);
 
-	// disable this because it will break the simulator/build machines each
-	// time a new _CMNEXT_ bit is added
-	// hfs_assert(((attrlist->forkattr & ~ATTR_FORK_VALIDMASK) == 0) ||
-	// 	((attrlist->forkattr & ~ATTR_CMNEXT_VALIDMASK) == 0));
-
 	size = 0;
-	
+
 	if ((a = attrlist->commonattr) != 0) {
 		if (a & ATTR_CMN_NAME) size += sizeof(struct attrreference);
 		if (a & ATTR_CMN_DEVID) size += sizeof(dev_t);
@@ -1211,7 +1201,6 @@ hfs_attrblksize(struct attrlist *attrlist)
 
 #define KAUTH_FILE_EXECUTE_RIGHTS	(KAUTH_VNODE_ACCESS | KAUTH_VNODE_EXECUTE)
 
-
 /*
  * Compute the same [expensive] user_access value as getattrlist does
  */
@@ -1237,7 +1226,6 @@ hfs_real_user_access(vnode_t vp, vfs_context_t ctx)
 	}
 	return (user_access);
 }
-		
 
 u_int32_t
 DerivePermissionSummary(uid_t obj_uid, gid_t obj_gid, mode_t obj_mode,
@@ -1274,9 +1262,8 @@ DerivePermissionSummary(uid_t obj_uid, gid_t obj_gid, mode_t obj_mode,
 	permissions = (u_int32_t)obj_mode & S_IRWXO;
 
 Exit:
-	return (permissions);    
+	return (permissions);
 }
-
 
 /*
  * ===========================================================================
@@ -1673,7 +1660,7 @@ vattr_data_for_file_attrs(struct attrlist *alp, struct vnode_attr *vap,
 	off_t totalsize = datasize + rsrcfork->cf_size;
 #if HFS_COMPRESSION
 	int handle_compressed;
-	handle_compressed =  (cattrp->ca_flags & UF_COMPRESSED);// && hfs_file_is_compressed(VTOC(vp), 1);
+	handle_compressed =  (cattrp->ca_flags & UF_COMPRESSED);
 
 	if (handle_compressed) {
 		if (attr & (ATTR_FILE_DATALENGTH|ATTR_FILE_TOTALSIZE)) {

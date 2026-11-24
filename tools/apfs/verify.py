@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-# Check tools/apfs/apfs.py against something that is not us.
-#
-# Two independent references, both already in darwin165/:
-#
-#   listing  darwin165/rootfs.slt -- what 7-Zip's own APFS reader saw in the same image
-#            (`7z l -slt rootfs.dmg`, made by darwin165/fetch.sh).  Covers every entry in
-#            the volume: path, mode, owner, size, symbolic-link target, inode number.
-#
-#   content  darwin165/rootfs/ -- the files 7-Zip actually extracted, compared byte for
-#            byte.  This is the one that proves we decompress correctly.
-#
-#   clines   the same lines tools/apfs/apfs-tool prints, so the C code that goes into the
-#            kernel can be diffed against this reader over a whole tree.
-#
-#   sum      those same lines folded the way the kernel folds them (boot-arg apfs_check):
-#            each line hashed on its own and the hashes added together.  Printing 318098
-#            lines out of a guest over a serial line is 47 MB, so the driver running in
-#            QEMU reports this sum instead and it is compared with this one.  Addition
-#            does not care about the order the entries came in, which the two walks need
-#            not share.
-#
-# usage: verify.py listing IMAGE SLT
-#        verify.py content IMAGE REFDIR [-n COUNT] [--all]
-#        verify.py sample  IMAGE REFDIR            (a few dozen files of every kind)
-#        verify.py clines  IMAGE [PATH]
-#        verify.py sum     IMAGE [PATH] [--depth N]
 
 import os
 import random
@@ -36,13 +10,10 @@ import apfs
 
 SYSTEM_OBJ_ID_MARK = 0x0FFFFFFF00000000
 
-# darwin165/fetch.sh cuts these two fonts down after extracting them, so what is on disk in
-# the reference tree is deliberately not what is in the image
 TRIMMED = {
     "System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc",
     "System/Library/Fonts/LanguageSupport/PingFang.ttc",
 }
-
 
 def mode_string(mode):
     """The same spelling 7-Zip uses, so the two can be compared as text."""
@@ -63,7 +34,6 @@ def mode_string(mode):
         else:
             s += "x" if mode & x else "-"
     return s
-
 
 def read_slt(path):
     """
@@ -94,7 +64,6 @@ def read_slt(path):
         out[cur["Path"]] = cur
     return out
 
-
 def build_tree(vol, note=None):
     """Every path in the volume -> (file_id, d_type), by walking the directory tree."""
     paths = {}
@@ -115,13 +84,11 @@ def build_tree(vol, note=None):
         sys.stderr.write("\r  walked %d entries.  \n" % n)
     return paths
 
-
 def open_volume(image, want=None):
     c = apfs.Container(image)
-    c.blocks.cache_limit = 60000        # the whole file-system tree fits, so no evictions
+    c.blocks.cache_limit = 60000
     v = apfs.pick_volume(c, want)
     return c, v
-
 
 def cmd_listing(image, slt):
     print("reference: %s" % slt)
@@ -167,8 +134,6 @@ def cmd_listing(image, slt):
             if got != r.get("Symbolic Link", ""):
                 bad["link"].append((p, got, r.get("Symbolic Link")))
         elif ino.is_reg and r.get("Size"):
-            # 7-Zip reports a symbolic link's size including the trailing zero byte, so
-            # only regular files can be compared on size directly
             if int(r["Size"]) != ino.size:
                 bad["size"].append((p, ino.size, r["Size"]))
         if checked % 20000 == 0:
@@ -195,7 +160,6 @@ def cmd_listing(image, slt):
     c.close()
     return 0 if (total_bad == 0 and not only_ref) else 1
 
-
 def classify(vol, ino):
     """What kind of file this is, for picking a spread to compare."""
     if ino.is_link:
@@ -214,14 +178,13 @@ def classify(vol, ino):
         return "plain-large"
     return "plain"
 
-
 def _compare(vol, fid, ref_path):
     ino = vol.inode(fid)
     if ino is None:
         return "no inode record", None
     try:
         got = ino.contents()
-    except Exception as e:                      # noqa: BLE001 - report, do not stop
+    except Exception as e:
         return "read failed: %s" % e, classify(vol, ino)
     kind = classify(vol, ino)
     with open(ref_path, "rb") as f:
@@ -235,13 +198,11 @@ def _compare(vol, fid, ref_path):
             return "first difference at byte %d of %d" % (i, len(want)), kind
     return "differs", kind
 
-
 def cmd_content(image, refdir, limit, do_all, stratified):
     c, v = open_volume(image)
     print("volume %r, reference tree %s" % (v.volname, refdir))
     mine = build_tree(v, note=True)
 
-    # every regular file that exists in both, minus the two fonts fetch.sh rewrites
     cands = []
     for root, _dirs, files in os.walk(refdir):
         for fn in files:
@@ -253,7 +214,6 @@ def cmd_content(image, refdir, limit, do_all, stratified):
     print("  %d files present in both the image and the reference tree" % len(cands))
 
     if stratified:
-        # a few of every kind, smallest to largest, so the sample is not all one shape
         by_kind = {}
         rnd = random.Random(20231017)
         rnd.shuffle(cands)
@@ -269,7 +229,6 @@ def cmd_content(image, refdir, limit, do_all, stratified):
         for k in sorted(by_kind):
             rows = sorted(by_kind[k], key=lambda r: r[3])
             take = min(len(rows), 12)
-            # the smallest, the largest, and a spread in between
             idx = sorted({round(i * (len(rows) - 1) / max(1, take - 1))
                           for i in range(take)})
             for i in idx:
@@ -322,17 +281,14 @@ def cmd_content(image, refdir, limit, do_all, stratified):
     c.close()
     return 0 if not fails else 1
 
-
 FNV_INIT = 0xCBF29CE484222325
 FNV_PRIME = 0x100000001B3
 MASK64 = (1 << 64) - 1
-
 
 def fnv1a(buf, h=FNV_INIT):
     for b in buf:
         h = ((h ^ b) * FNV_PRIME) & MASK64
     return h
-
 
 def cmd_sum(image, where, max_depth=0):
     """The totals the kernel's apfs_check prints, computed the same way."""
@@ -365,7 +321,6 @@ def cmd_sum(image, where, max_depth=0):
     print("line-hash sum %016x" % total)
     return 0
 
-
 def cmd_clines(image, where, max_depth=0):
     """
     One line per directory entry, the same shape apfs-tool's census prints:
@@ -384,7 +339,6 @@ def cmd_clines(image, where, max_depth=0):
         prefix = "/" + where.strip("/")
     return _walk_lines(v, c, start, prefix, sys.stdout, max_depth)
 
-
 def _clines(image, where, out, max_depth=0):
     c, v = open_volume(image)
     start = apfs.ROOT_DIR_INO_NUM
@@ -397,7 +351,6 @@ def _clines(image, where, out, max_depth=0):
         start = hit[0]
         prefix = "/" + where.strip("/")
     return _walk_lines(v, c, start, prefix, out, max_depth)
-
 
 def _walk_lines(v, c, start, prefix, out, max_depth=0):
     stack = [(start, prefix, 1)]
@@ -418,7 +371,6 @@ def _walk_lines(v, c, start, prefix, out, max_depth=0):
                 stack.append((fid, p, depth + 1))
     c.close()
     return 0
-
 
 def main(argv):
     limit = 200
@@ -462,7 +414,6 @@ def main(argv):
         return cmd_sum(args[1], args[2] if len(args) > 2 else None, depth)
     print("verify.py: unknown command %r" % cmd, file=sys.stderr)
     return 2
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

@@ -334,7 +334,6 @@ libdeflate_free_decompressor(struct libdeflate_decompressor *decompressor);
 LIBDEFLATEAPI uint32_t
 libdeflate_adler32(uint32_t adler, const void *buffer, size_t len);
 
-
 /*
  * libdeflate_crc32() updates a running CRC-32 checksum with 'len' bytes of data
  * and returns the updated checksum.  When starting a new checksum, the required

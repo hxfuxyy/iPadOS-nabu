@@ -3,7 +3,7 @@
  * Copyright (c) 2013-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #include <sys/systm.h>
@@ -75,13 +75,13 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	int  lockflags = 0;
 	int  error;
 	int64_t oldBitmapSize;
-	
+
 	Boolean  usedExtendFileC = false;
 	int transaction_begun = 0;
-	
+
 	devvp = hfsmp->hfs_devvp;
 	vcb = HFSTOVCB(hfsmp);
-    
+
 	/*
 	 * - HFS Plus file systems only.
 	 * - Journaling must be enabled.
@@ -98,7 +98,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	 */
 	if (suser(cred, NULL)) {
 		error = hfs_vget(hfsmp, kHFSRootFolderID, &vp, 0, 0);
-        
+
 		if (error)
 			return (error);
 		error = hfs_owner_rights(hfsmp, VTOC(vp)->c_uid, cred, p, 0);
@@ -109,7 +109,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		vnode_put(vp);
 		if (error)
 			return (error);
-        
+
 		error = vnode_authorize(devvp, NULL, KAUTH_VNODE_READ_DATA | KAUTH_VNODE_WRITE_DATA, context);
 		if (error)
 			return (error);
@@ -137,7 +137,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		phys_sector_size = sector_size;
 	}
 	oldsize = (u_int64_t)hfsmp->totalBlocks * (u_int64_t)hfsmp->blockSize;
-    
+
 	/*
 	 * Validate new size.
 	 */
@@ -154,13 +154,13 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	newblkcnt = (uint32_t)cnt;
 
 	addblks = newblkcnt - vcb->totalBlocks;
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_extendfs: old: size=%qu, blkcnt=%u\n", oldsize, hfsmp->totalBlocks);
 		printf ("hfs_extendfs: new: size=%qu, blkcnt=%u, addblks=%u\n", newsize, newblkcnt, addblks);
 	}
 	printf("hfs_extendfs: will extend \"%s\" by %d blocks\n", vcb->vcbVN, addblks);
-    
+
 	hfs_lock_mount (hfsmp);
 	if (hfsmp->hfs_flags & HFS_RESIZE_IN_PROGRESS) {
 		hfs_unlock_mount(hfsmp);
@@ -172,7 +172,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 
 	/* Start with a clean journal. */
 	hfs_flush(hfsmp, HFS_FLUSH_JOURNAL_META);
-    
+
 	/*
 	 * Enclose changes inside a transaction.
 	 */
@@ -181,30 +181,29 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		goto out;
 	}
 	transaction_begun = 1;
-    
-    
+
 	/* Update the hfsmp fields for the physical information about the device */
 	prev_phys_block_count = hfsmp->hfs_logical_block_count;
 	prev_fs_alt_sector = hfsmp->hfs_fs_avh_sector;
-    
+
 	hfsmp->hfs_logical_block_count = sector_count;
 	hfsmp->hfs_logical_bytes = (uint64_t) sector_count * (uint64_t) sector_size;
-	
+
 	/*
 	 * It is possible that the new file system is smaller than the partition size.
 	 * Therefore, update offsets for AVH accordingly.
 	 */
 	if (hfs_resize_debug) {
-		printf ("hfs_extendfs: old: partition_avh_sector=%qu, fs_avh_sector=%qu\n", 
+		printf ("hfs_extendfs: old: partition_avh_sector=%qu, fs_avh_sector=%qu\n",
 				hfsmp->hfs_partition_avh_sector, hfsmp->hfs_fs_avh_sector);
 	}
 	hfsmp->hfs_partition_avh_sector = (hfsmp->hfsPlusIOPosOffset / sector_size) +
 		HFS_ALT_SECTOR(sector_size, hfsmp->hfs_logical_block_count);
-	
-	hfsmp->hfs_fs_avh_sector = (hfsmp->hfsPlusIOPosOffset / sector_size) + 
+
+	hfsmp->hfs_fs_avh_sector = (hfsmp->hfsPlusIOPosOffset / sector_size) +
 		HFS_ALT_SECTOR(sector_size, (newsize/hfsmp->hfs_logical_block_size));
 	if (hfs_resize_debug) {
-		printf ("hfs_extendfs: new: partition_avh_sector=%qu, fs_avh_sector=%qu\n", 
+		printf ("hfs_extendfs: new: partition_avh_sector=%qu, fs_avh_sector=%qu\n",
 				hfsmp->hfs_partition_avh_sector, hfsmp->hfs_fs_avh_sector);
 	}
 
@@ -216,7 +215,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	vp = vcb->allocationsRefNum;
 	fp = VTOF(vp);
 	bcopy(&fp->ff_data, &forkdata, sizeof(forkdata));
-    
+
 	/*
 	 * Calculate additional space required (if any) by allocation bitmap.
 	 */
@@ -226,7 +225,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		bitmapblks -= fp->ff_blocks;
 	else
 		bitmapblks = 0;
-    
+
 	/*
 	 * The allocation bitmap can contain unused bits that are beyond end of
 	 * current volume's allocation blocks.  Usually they are supposed to be
@@ -245,21 +244,21 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	overage_blocks = fp->ff_blocks * vcb->blockSize * 8;
 	overage_blocks = MIN (overage_blocks, newblkcnt);
    	overage_blocks -= vcb->totalBlocks;
-    
+
 	BlockMarkFreeUnused(vcb, vcb->totalBlocks, overage_blocks);
-    
+
 	if (bitmapblks > 0) {
 		daddr64_t blkno;
 		daddr_t blkcnt;
 		off_t bytesAdded;
-        
+
 		/*
 		 * Get the bitmap's current size (in allocation blocks) so we know
 		 * where to start zero filling once the new space is added.  We've
 		 * got to do this before the bitmap is grown.
 		 */
 		blkno  = (daddr64_t)fp->ff_blocks;
-        
+
 		/*
 		 * Try to grow the allocation file in the normal way, using allocation
 		 * blocks already existing in the file system.  This way, we might be
@@ -269,7 +268,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		error = ExtendFileC(vcb, fp, bitmapblks * vcb->blockSize, 0,
                             kEFAllMask | kEFNoClumpMask | kEFReserveMask
                             | kEFMetadataMask | kEFContigMask, &bytesAdded);
-        
+
 		if (error == 0) {
 			usedExtendFileC = true;
 		} else {
@@ -289,19 +288,19 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 			VTOC(vp)->c_blocks = fp->ff_blocks;
 			VTOC(vp)->c_flag |= C_MODIFIED;
 		}
-		
+
 		/*
 		 * Update the allocation file's size to include the newly allocated
 		 * blocks.  Note that ExtendFileC doesn't do this, which is why this
 		 * statement is outside the above "if" statement.
 		 */
 		fp->ff_size += (u_int64_t)bitmapblks * (u_int64_t)vcb->blockSize;
-		
+
 		/*
 		 * Zero out the new bitmap blocks.
 		 */
 		{
-            
+
 			bp = NULL;
 			blkcnt = bitmapblks;
 			while (blkcnt > 0) {
@@ -393,7 +392,7 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		vcb->freeBlocks -= addblks;
 		hfsmp->hfs_logical_block_count = prev_phys_block_count;
 		hfsmp->hfs_fs_avh_sector = prev_fs_alt_sector;
-		/* Do not revert hfs_partition_avh_sector because the 
+		/* Do not revert hfs_partition_avh_sector because the
 		 * partition size is larger than file system size
 		 */
 		MarkVCBDirty(vcb);
@@ -418,31 +417,31 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
                            HFS_PHYSBLK_ROUNDDOWN(prev_fs_alt_sector, hfsmp->hfs_log_per_phys),
                            hfsmp->hfs_physical_block_size, NOCRED, &bp) == 0) {
 			journal_modify_block_start(hfsmp->jnl, bp);
-            
+
 			bzero((char *)buf_dataptr(bp) + HFS_ALT_OFFSET(hfsmp->hfs_physical_block_size), kMDBSize);
-            
+
 			journal_modify_block_end(hfsmp->jnl, bp, NULL, NULL);
 		} else if (bp) {
 			buf_brelse(bp);
 		}
 	}
-	
+
 	/*
 	 * Update the metadata zone size based on current volume size
 	 */
 	hfs_metadatazone_init(hfsmp, false);
-    
+
 	/*
 	 * Adjust the size of hfsmp->hfs_attrdata_vp
 	 */
 	if (hfsmp->hfs_attrdata_vp) {
 		struct cnode *attr_cp;
 		struct filefork *attr_fp;
-		
+
 		if (vnode_get(hfsmp->hfs_attrdata_vp) == 0) {
 			attr_cp = VTOC(hfsmp->hfs_attrdata_vp);
 			attr_fp = VTOF(hfsmp->hfs_attrdata_vp);
-			
+
 			attr_cp->c_blocks = newblkcnt;
 			attr_fp->ff_blocks = newblkcnt;
 			attr_fp->ff_extents[0].blockCount = newblkcnt;
@@ -451,14 +450,14 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 			vnode_put(hfsmp->hfs_attrdata_vp);
 		}
 	}
-    
+
 	/*
 	 * We only update hfsmp->allocLimit if totalBlocks actually increased.
 	 */
 	if (error == 0) {
 		UpdateAllocLimit(hfsmp, hfsmp->totalBlocks);
 	}
-    
+
 	/* Release all locks and sync up journal content before
 	 * checking and extending, if required, the journal
 	 */
@@ -471,26 +470,26 @@ hfs_extendfs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		hfs_flush(hfsmp, HFS_FLUSH_JOURNAL_META);
 		transaction_begun = 0;
 	}
-    
+
 	/* Increase the journal size, if required. */
 	error = hfs_extend_journal(hfsmp, sector_size, sector_count, context);
 	if (error) {
 		printf ("hfs_extendfs: Could not extend journal size\n");
 		goto out_noalloc;
 	}
-    
+
 	/* Log successful extending */
 	printf("hfs_extendfs: extended \"%s\" to %d blocks (was %d blocks)\n",
 	       hfsmp->vcbVN, hfsmp->totalBlocks, (u_int32_t)(oldsize/hfsmp->blockSize));
-	
+
 out:
 	if (error && fp) {
 		/* Restore allocation fork. */
 		bcopy(&forkdata, &fp->ff_data, sizeof(forkdata));
 		VTOC(vp)->c_blocks = fp->ff_blocks;
-		
+
 	}
-    
+
 out_noalloc:
 	hfs_lock_mount (hfsmp);
 	hfsmp->hfs_flags &= ~HFS_RESIZE_IN_PROGRESS;
@@ -508,7 +507,7 @@ out_noalloc:
 	if (error) {
 		printf ("hfs_extentfs: failed error=%d on vol=%s\n", MacToVFSError(error), hfsmp->vcbVN);
 	}
-    
+
 	return MacToVFSError(error);
 }
 
@@ -528,7 +527,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	Boolean updateFreeBlocks = false;
 	Boolean disable_sparse = false;
 	int error = 0;
-    
+
 	hfs_lock_mount (hfsmp);
 	if (hfsmp->hfs_flags & HFS_RESIZE_IN_PROGRESS) {
 		hfs_unlock_mount (hfsmp);
@@ -539,7 +538,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	hfsmp->hfs_resize_totalblocks = 0;
 	hfsmp->hfs_resize_progress = 0;
 	hfs_unlock_mount (hfsmp);
-    
+
 	/*
 	 * - Journaled HFS Plus volumes only.
 	 * - No embedded volumes.
@@ -552,12 +551,12 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	oldsize = (u_int64_t)hfsmp->totalBlocks * (u_int64_t)hfsmp->blockSize;
 	newblkcnt = newsize / hfsmp->blockSize;
 	reclaimblks = hfsmp->totalBlocks - newblkcnt;
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_truncatefs: old: size=%qu, blkcnt=%u, freeblks=%u\n", oldsize, hfsmp->totalBlocks, hfs_freeblks(hfsmp, 1));
 		printf ("hfs_truncatefs: new: size=%qu, blkcnt=%u, reclaimblks=%u\n", newsize, newblkcnt, reclaimblks);
 	}
-    
+
 	/* Make sure new size is valid. */
 	if ((newsize < HFS_MIN_SIZE) ||
 	    (newsize >= oldsize) ||
@@ -617,16 +616,16 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 
 	/* Start with a clean journal. */
 	hfs_flush(hfsmp, HFS_FLUSH_JOURNAL_META);
-	
+
 	if (hfs_start_transaction(hfsmp) != 0) {
 		error = EINVAL;
 		goto out;
 	}
 	transaction_begun = 1;
-	
+
 	/* Take the bitmap lock to update the alloc limit field */
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-	
+
 	/*
 	 * Prevent new allocations from using the part we're trying to truncate.
 	 *
@@ -642,7 +641,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	else {
 		error = UpdateAllocLimit (hfsmp, newblkcnt - 1);
 	}
-    
+
 	/* Sparse devices use first fit allocation which is not ideal
 	 * for volume resize which requires best fit allocation.  If a
 	 * sparse device is being truncated, disable the sparse device
@@ -662,7 +661,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		ResetVCBFreeExtCache(hfsmp);
 		disable_sparse = true;
 	}
-	
+
 	/*
 	 * Update the volume free block count to reflect the total number
 	 * of free blocks that will exist after a successful resize.
@@ -678,18 +677,18 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	hfsmp->freeBlocks -= reclaimblks;
 	updateFreeBlocks = true;
 	hfs_unlock_mount(hfsmp);
-    
+
 	if (lockflags) {
 		hfs_systemfile_unlock(hfsmp, lockflags);
 		lockflags = 0;
 	}
-	
+
 	/*
 	 * Update the metadata zone size to match the new volume size,
 	 * and if it too less, metadata zone might be disabled.
 	 */
 	hfs_metadatazone_init(hfsmp, false);
-    
+
 	/*
 	 * If some files have blocks at or beyond the location of the
 	 * new alternate volume header, recalculate free blocks and
@@ -721,7 +720,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 			goto out;
 		}
 		transaction_begun = 1;
-		
+
 		/* Check if we're clear now. */
 		error = hfs_isallocated(hfsmp, hfsmp->allocLimit, reclaimblks);
 		if (error != 0) {
@@ -730,13 +729,13 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 			goto out;
 		}
 	}
-    
+
 	/*
 	 * Note: we take the attributes lock in case we have an attribute data vnode
 	 * which needs to change size.
 	 */
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_ATTRIBUTE | SFL_EXTENTS | SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-    
+
 	/*
 	 * Allocate last 1KB for alternate volume header.
 	 */
@@ -745,7 +744,7 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		printf("hfs_truncatefs: Error %d allocating new alternate volume header\n", error);
 		goto out;
 	}
-    
+
 	/*
 	 * Mark the old alternate volume header as free.
 	 * We don't bother shrinking allocation bitmap file.
@@ -754,13 +753,13 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 		(void) BlockMarkFree(hfsmp, hfsmp->totalBlocks - 2, 2);
 	else
 		(void) BlockMarkFree(hfsmp, hfsmp->totalBlocks - 1, 1);
-	
+
 	/* Don't invalidate the old AltVH yet.  It is still valid until the partition size is updated ! */
-    
+
 	/* Log successful shrinking. */
 	printf("hfs_truncatefs: shrank \"%s\" to %d blocks (was %d blocks)\n",
 	       hfsmp->vcbVN, newblkcnt, hfsmp->totalBlocks);
-    
+
 	/*
 	 * Adjust file system variables and flush them to disk.
 	 *
@@ -785,33 +784,33 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 	 * end of the new file system.
 	 */
 	if (hfs_resize_debug) {
-		printf ("hfs_truncatefs: old: partition_avh_sector=%qu, fs_avh_sector=%qu\n", 
+		printf ("hfs_truncatefs: old: partition_avh_sector=%qu, fs_avh_sector=%qu\n",
 				hfsmp->hfs_partition_avh_sector, hfsmp->hfs_fs_avh_sector);
 	}
 	hfsmp->hfs_fs_avh_sector = HFS_ALT_SECTOR(hfsmp->hfs_logical_block_size, hfsmp->hfs_logical_block_count);
 	/* Note hfs_partition_avh_sector stays unchanged! partition size has not yet been modified */
 	if (hfs_resize_debug) {
-		printf ("hfs_truncatefs: new: partition_avh_sector=%qu, fs_avh_sector=%qu\n", 
+		printf ("hfs_truncatefs: new: partition_avh_sector=%qu, fs_avh_sector=%qu\n",
 				hfsmp->hfs_partition_avh_sector, hfsmp->hfs_fs_avh_sector);
 	}
-	
+
 	MarkVCBDirty(hfsmp);
 	error = hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT | HFS_FVH_WRITE_ALT);
 	if (error) {
 		panic("hfs_truncatefs: unexpected error flushing volume header (%d)\n", error);
 	}
-    
+
 	/*
 	 * Adjust the size of hfsmp->hfs_attrdata_vp
 	 */
 	if (hfsmp->hfs_attrdata_vp) {
 		struct cnode *cp;
 		struct filefork *fp;
-		
+
 		if (vnode_get(hfsmp->hfs_attrdata_vp) == 0) {
 			cp = VTOC(hfsmp->hfs_attrdata_vp);
 			fp = VTOF(hfsmp->hfs_attrdata_vp);
-			
+
 			cp->c_blocks = newblkcnt;
 			fp->ff_blocks = newblkcnt;
 			fp->ff_extents[0].blockCount = newblkcnt;
@@ -820,14 +819,14 @@ hfs_truncatefs(struct hfsmount *hfsmp, u_int64_t newsize, vfs_context_t context)
 			vnode_put(hfsmp->hfs_attrdata_vp);
 		}
 	}
-	
+
 out:
 	/*
 	 * Update the allocLimit to acknowledge the last one or two blocks now.
 	 * Add it to the tree as well if necessary.
 	 */
 	UpdateAllocLimit (hfsmp, hfsmp->totalBlocks);
-	
+
 	hfs_lock_mount (hfsmp);
 	if (disable_sparse == true) {
 		/* Now that resize is completed, set the volume to be sparse
@@ -838,7 +837,7 @@ out:
 		hfsmp->hfs_flags |= HFS_HAS_SPARSE_DEVICE;
 		ResetVCBFreeExtCache(hfsmp);
 	}
-    
+
 	if (error && (updateFreeBlocks == true)) {
 		hfsmp->freeBlocks += reclaimblks;
 	}
@@ -849,12 +848,12 @@ out:
 	}
 	hfsmp->hfs_flags &= ~HFS_RESIZE_IN_PROGRESS;
 	hfs_unlock_mount (hfsmp);
-	
+
 	/* On error, reset the metadata zone for original volume size */
 	if (error && (updateFreeBlocks == true)) {
 		hfs_metadatazone_init(hfsmp, false);
 	}
-	
+
 	if (lockflags) {
 		hfs_systemfile_unlock(hfsmp, lockflags);
 	}
@@ -865,14 +864,13 @@ out:
 		if (flush_error && !error)
 			error = flush_error;
 	}
-    
+
 	if (error) {
 		printf ("hfs_truncatefs: failed error=%d on vol=%s\n", MacToVFSError(error), hfsmp->vcbVN);
 	}
-    
+
 	return MacToVFSError(error);
 }
-
 
 /*
  * Invalidate the physical block numbers associated with buffer cache blocks
@@ -887,13 +885,13 @@ hfs_invalidate_block_numbers_callback(buf_t bp, void *args_in)
 {
 	daddr64_t blkno;
 	struct hfs_inval_blk_no *args;
-	
+
 	blkno = buf_blkno(bp);
 	args = args_in;
-	
+
 	if (blkno >= args->sectorStart && blkno < args->sectorStart+args->sectorCount)
 		buf_setblkno(bp, buf_lblkno(bp));
-    
+
 	return BUF_RETURNED;
 }
 static void
@@ -902,10 +900,9 @@ hfs_invalidate_sectors(struct vnode *vp, daddr64_t sectorStart, daddr64_t sector
 	struct hfs_inval_blk_no args;
 	args.sectorStart = sectorStart;
 	args.sectorCount = sectorCount;
-	
+
 	buf_iterate(vp, hfs_invalidate_block_numbers_callback, BUF_SCAN_DIRTY|BUF_SCAN_CLEAN, &args);
 }
-
 
 /*
  * Copy the contents of an extent to a new location.  Also invalidates the
@@ -938,7 +935,7 @@ hfs_copy_extent(
 #if CONFIG_PROTECT
 	int cpenabled = 0;
 #endif
-    
+
 	/*
 	 * Sanity check that we have locked the vnode of the file we're copying.
 	 *
@@ -949,7 +946,7 @@ hfs_copy_extent(
 	struct cnode *cp = VTOC(vp);
 	if (cp != hfsmp->hfs_allocation_cp && cp->c_lockowner != current_thread())
 		panic("hfs_copy_extent: vp=%p (cp=%p) not owned?\n", vp, cp);
-    
+
 #if CONFIG_PROTECT
 	/*
 	 * Prepare the CP blob and get it ready for use, if necessary.
@@ -974,32 +971,32 @@ hfs_copy_extent(
 	vfs_ioattr(hfsmp->hfs_mp, &ioattr);
 	bufferSize = MIN(ioattr.io_maxreadcnt, ioattr.io_maxwritecnt);
 	buffer = hfs_malloc_data_shareable(bufferSize);
-	
+
 	/* Get a buffer for doing the I/O */
 	bp = buf_alloc(hfsmp->hfs_devvp);
 	buf_setdataptr(bp, (uintptr_t)buffer);
-	
+
 	resid = (off_t) blockCount * (off_t) hfsmp->blockSize;
 	srcSector = (daddr64_t) oldStart * hfsmp->blockSize / hfsmp->hfs_logical_block_size;
 	destSector = (daddr64_t) newStart * hfsmp->blockSize / hfsmp->hfs_logical_block_size;
 	while (resid > 0) {
 		ioSize = MIN(bufferSize, (size_t) resid);
 		ioSizeSectors = ioSize / hfsmp->hfs_logical_block_size;
-		
+
 		/* Prepare the buffer for reading */
 		buf_reset(bp, B_READ);
 		buf_setsize(bp, ioSize);
 		buf_setcount(bp, ioSize);
 		buf_setblkno(bp, srcSector);
 		buf_setlblkno(bp, srcSector);
-        
+
 		/*
 		 * Note that because this is an I/O to the device vp
 		 * it is correct to have lblkno and blkno both point to the
 		 * start sector being read from.  If it were being issued against the
 		 * underlying file then that would be different.
 		 */
-        
+
 		/* Attach the new CP blob  to the buffer if needed */
 #if CONFIG_PROTECT
 		if (cpenabled) {
@@ -1026,7 +1023,7 @@ hfs_copy_extent(
 			printf("hfs_copy_extent: Error %d from VNOP_STRATEGY (read)\n", err);
 			break;
 		}
-		
+
 		/* Prepare the buffer for writing */
 		buf_reset(bp, B_WRITE);
 		buf_setsize(bp, ioSize);
@@ -1035,7 +1032,7 @@ hfs_copy_extent(
 		buf_setlblkno(bp, destSector);
 		if (vnode_issystem(vp) && journal_uses_fua(hfsmp->jnl))
 			buf_markfua(bp);
-        
+
 #if CONFIG_PROTECT
 		/* Attach the CP to the buffer if needed */
 		if (cpenabled) {
@@ -1048,7 +1045,7 @@ hfs_copy_extent(
 			bufattr_setcpoff(buf_attr(bp), 0);
 		}
 #endif
-        
+
 		/* Do the write */
 		vnode_startwrite(hfsmp->hfs_devvp);
 		err = VNOP_STRATEGY(bp);
@@ -1065,7 +1062,7 @@ hfs_copy_extent(
 			printf("hfs_copy_extent: Error %d from VNOP_STRATEGY (write)\n", err);
 			break;
 		}
-		
+
 		resid -= ioSize;
 		srcSector += ioSizeSectors;
 		destSector += ioSizeSectors;
@@ -1073,7 +1070,7 @@ hfs_copy_extent(
 	if (bp)
 		buf_free(bp);
 	hfs_free_data_shareable(buffer, bufferSize);
-	
+
 	/* Make sure all writes have been flushed to disk. */
 	if (vnode_issystem(vp) && !journal_uses_fua(hfsmp->jnl)) {
 
@@ -1083,13 +1080,12 @@ hfs_copy_extent(
 			err = 0;	/* Don't fail the copy. */
 		}
 	}
-    
+
 	if (!err)
 		hfs_invalidate_sectors(vp, (daddr64_t)oldStart*sectorsPerBlock, (daddr64_t)blockCount*sectorsPerBlock);
-    
+
 	return err;
 }
-
 
 /* Structure to store state of reclaiming extents from a
  * given file.  hfs_reclaim_file()/hfs_reclaim_xattr()
@@ -1226,22 +1222,22 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 	Boolean create_record = false;
 	Boolean is_xattr;
 	struct cnode *cp;
-    
+
 	is_xattr = extent_info->is_xattr;
 	extents = extent_info->extents;
 	cp = VTOC(extent_info->vp);
-    
+
 	if (newBlockCount == 0) {
 		if (hfs_resize_debug) {
 			printf ("hfs_split_extent: No splitting required for newBlockCount=0\n");
 		}
 		return error;
 	}
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_split_extent: Split record:%u recStartBlock=%u %u:(%u,%u) for %u blocks\n", extent_info->overflow_count, extent_info->recStartBlock, index, extents[index].startBlock, extents[index].blockCount, newBlockCount);
 	}
-    
+
 	/* Extents overflow btree can not have more than 8 extents.
 	 * No split allowed if the 8th extent is already used.
 	 */
@@ -1250,7 +1246,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		error = ENOSPC;
 		goto out;
 	}
-    
+
 	/* Determine the starting allocation block number for the following
 	 * overflow extent record, if any, before the current record
 	 * gets modified.
@@ -1262,13 +1258,13 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		}
 		read_recStartBlock += extents[i].blockCount;
 	}
-    
+
 	/* Shift and split */
 	if (index == kHFSPlusExtentDensity-1) {
 		/* The new extent created after split will go into following overflow extent record */
 		shift_extent.startBlock = extents[index].startBlock + newBlockCount;
 		shift_extent.blockCount = extents[index].blockCount - newBlockCount;
-        
+
 		/* Last extent in the record will be split, so nothing to shift */
 	} else {
 		/* Splitting of extents can result in at most of one
@@ -1279,7 +1275,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		if ((hfs_resize_debug) && (shift_extent.blockCount != 0)) {
 			printf ("hfs_split_extent: Save 7:(%u,%u) to shift into overflow record\n", shift_extent.startBlock, shift_extent.blockCount);
 		}
-        
+
 		/* Start shifting extent information from the end of the extent
 		 * record to the index where we want to insert the new extent.
 		 * Note that kHFSPlusExtentDensity-1 is already saved above, and
@@ -1295,7 +1291,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			extents[i+1] = extents[i];
 		}
 	}
-    
+
 	if (index == kHFSPlusExtentDensity-1) {
 		/* The second half of the extent being split will be the overflow
 		 * entry that will go into following overflow extent record.  The
@@ -1314,7 +1310,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 	}
 	/* Update the extent being split, only the block count will change */
 	extents[index].blockCount = newBlockCount;
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_split_extent: Split %u:(%u,%u) and ", index, extents[index].startBlock, extents[index].blockCount);
 		if (index != kHFSPlusExtentDensity-1) {
@@ -1323,7 +1319,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			printf ("overflow:(%u,%u)\n", shift_extent.startBlock, shift_extent.blockCount);
 		}
 	}
-    
+
 	/* Write out information about the newly split extent to the disk */
 	if (extent_info->catalog_fp) {
 		/* (extent_info->catalog_fp != NULL) means the newly split
@@ -1346,7 +1342,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			goto out;
 		}
 	}
-    
+
 	/* No extent entry to be shifted into another extent overflow record */
 	if (shift_extent.blockCount == 0) {
 		if (hfs_resize_debug) {
@@ -1355,7 +1351,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		error = 0;
 		goto out;
 	}
-    
+
 	/* The overflow extent entry has to be shifted into an extent
 	 * overflow record.  This means that we might have to shift
 	 * extent entries from all subsequent overflow records by one.
@@ -1364,7 +1360,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 	 * We might have to create a new extent record for the last
 	 * extent entry for the file.
 	 */
-	
+
 	/* Initialize iterator to search the next record */
 	bzero(&iterator, sizeof(iterator));
 	if (is_xattr) {
@@ -1372,7 +1368,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		xattr_key = (HFSPlusAttrKey *)&(iterator.key);
 		bcopy((HFSPlusAttrKey *)&(extent_info->iterator->key), xattr_key, sizeof(HFSPlusAttrKey));
 		/* Note: xattr_key->startBlock will be initialized later in the iteration loop */
-        
+
 		xattr_rec = hfs_malloc_type(HFSPlusAttrRecord);
 
 		btdata.bufferAddress = xattr_rec;
@@ -1386,7 +1382,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		extents_key->forkType = extent_info->forkType;
 		extents_key->fileID = extent_info->fileID;
 		/* Note: extents_key->startBlock will be initialized later in the iteration loop */
-		
+
 		extents_rec = hfs_malloc_type(HFSPlusExtentRecord);
 
 		btdata.bufferAddress = extents_rec;
@@ -1394,7 +1390,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		btdata.itemCount = 1;
 		extents = extents_rec[0];
 	}
-    
+
 	/* The overflow extent entry has to be shifted into an extent
 	 * overflow record.  This means that we might have to shift
 	 * extent entries from all subsequent overflow records by one.
@@ -1418,7 +1414,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 		if (hfs_resize_debug) {
 			printf ("hfs_split_extent: Will shift (%u,%u) into overflow record with startBlock=%u\n", shift_extent.startBlock, shift_extent.blockCount, read_recStartBlock);
 		}
-        
+
 		/* Search if there is any existing overflow extent record
 		 * that matches the current file and the logical start block
 		 * number.
@@ -1446,7 +1442,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			 */
 			create_record = true;
 		}
-        
+
 		/* The extra extent entry from the previous record is being inserted
 		 * as the first entry in the current extent record.  This will change
 		 * the file allocation block number (FABN) of the current extent
@@ -1463,7 +1459,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 				printf ("hfs_split_extent: No records found for startBlock=%u, will create new with startBlock=%u\n", read_recStartBlock, write_recStartBlock);
 			}
 		}
-        
+
 		/* Now update the read_recStartBlock to account for total number
 		 * of blocks in this extent record.  It will now point to the
 		 * starting allocation block number for the next extent record.
@@ -1474,7 +1470,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			}
 			read_recStartBlock += extents[i].blockCount;
 		}
-        
+
 		if (create_record == true) {
 			/* Initialize new record content with only one extent entry */
 			bzero(extents, sizeof(HFSPlusExtentRecord));
@@ -1482,7 +1478,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			extents[0] = shift_extent;
 			/* There are no more overflow extents to be shifted */
 			shift_extent.startBlock = shift_extent.blockCount = 0;
-            
+
 			if (is_xattr) {
 				/* BTSearchRecord above returned btNotFound,
 				 * but since the attribute btree is never empty
@@ -1491,7 +1487,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 				 * contain correct data.  So we don't need to
 				 * re-initialize it again like below.
 				 */
-                
+
 				/* Initialize the new xattr record */
 				xattr_rec->recordType = kHFSPlusAttrExtents;
 				xattr_rec->overflowExtents.reserved = 0;
@@ -1507,7 +1503,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 				extents_key->keyLength = kHFSPlusExtentKeyMaximumLength;
 				extents_key->forkType = extent_info->forkType;
 				extents_key->fileID = extent_info->fileID;
-                
+
 				/* Initialize the new extent record */
 				reclen = sizeof(HFSPlusExtentRecord);
 			}
@@ -1520,27 +1516,27 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			 * record.
 			 */
 			last_extent = extents[kHFSPlusExtentDensity-1];
-			
+
 			/* Shift all entries by one index towards the end */
 			for (i = kHFSPlusExtentDensity-2; i >= 0; i--) {
 				extents[i+1] = extents[i];
 			}
-            
+
 			/* Overflow extent entry saved from previous record
 			 * is now the first entry in the current record.
 			 */
 			extents[0] = shift_extent;
-            
+
 			if (hfs_resize_debug) {
 				printf ("hfs_split_extent: Shift overflow=(%u,%u) to record with updated startBlock=%u\n", shift_extent.startBlock, shift_extent.blockCount, write_recStartBlock);
 			}
-            
+
 			/* The last entry from current record will be the
 			 * overflow entry which will be the first entry for
 			 * the following extent record.
 			 */
 			shift_extent = last_extent;
-            
+
 			/* Since the key->startBlock is being changed for this record,
 			 * it should be deleted and inserted with the new key.
 			 */
@@ -1553,7 +1549,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 				printf ("hfs_split_extent: Deleted extent record with startBlock=%u\n", (is_xattr ? xattr_key->startBlock : extents_key->startBlock));
 			}
 		}
-        
+
 		/* Insert the newly created or modified extent record */
 		bzero(&iterator.hint, sizeof(iterator.hint));
 		if (is_xattr) {
@@ -1570,7 +1566,7 @@ hfs_split_extent(struct hfs_reclaim_extent_info *extent_info, uint32_t newBlockC
 			printf ("hfs_split_extent: Inserted extent record with startBlock=%u\n", write_recStartBlock);
 		}
 	}
-    
+
 out:
 	/*
 	 * Extents overflow btree or attributes btree headers might have
@@ -1581,12 +1577,11 @@ out:
 	 * Otherwise it might result in panic during unmount.
 	 */
 	BTFlushPath(extent_info->fcb);
-    
+
 	hfs_free_type(extents_rec, HFSPlusExtentRecord);
 	hfs_free_type(xattr_rec, HFSPlusAttrRecord);
 	return error;
 }
-
 
 /*
  * Relocate an extent if it lies beyond the expected end of volume.
@@ -1629,17 +1624,17 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 	uint32_t remainder_blocks;
 	u_int32_t alloc_flags;
 	int blocks_allocated = false;
-    
+
 	index = extent_info->extent_index;
 	cp = VTOC(extent_info->vp);
-    
+
 	oldStartBlock = extent_info->extents[index].startBlock;
 	oldBlockCount = extent_info->extents[index].blockCount;
-    
+
 	if (0 && hfs_resize_debug) {
 		printf ("hfs_reclaim_extent: Examine record:%u recStartBlock=%u, %u:(%u,%u)\n", extent_info->overflow_count, extent_info->recStartBlock, index, oldStartBlock, oldBlockCount);
 	}
-    
+
 	/* If the current extent lies completely within allocLimit,
 	 * it does not require any relocation.
 	 */
@@ -1647,7 +1642,7 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 		extent_info->cur_blockCount += oldBlockCount;
 		return error;
 	}
-    
+
 	/* Every extent should be relocated in its own transaction
 	 * to make sure that we don't overflow the journal buffer.
 	 */
@@ -1656,7 +1651,7 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 		return error;
 	}
 	extent_info->lockflags = hfs_systemfile_lock(hfsmp, extent_info->lockflags, HFS_EXCLUSIVE_LOCK);
-    
+
 	/* Check if the extent lies partially in the area to reclaim,
 	 * i.e. it starts before allocLimit and ends beyond allocLimit.
 	 * We have already skipped extents that lie completely within
@@ -1666,12 +1661,12 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 	 */
 	if (oldStartBlock < allocLimit) {
 		newBlockCount = allocLimit - oldStartBlock;
-        
+
 		if (hfs_resize_debug) {
 			int idx = extent_info->extent_index;
 			printf ("hfs_reclaim_extent: Split straddling extent %u:(%u,%u) for %u blocks\n", idx, extent_info->extents[idx].startBlock, extent_info->extents[idx].blockCount, newBlockCount);
 		}
-        
+
 		/* If the extent belongs to a btree, check and trim
 		 * it to be multiple of the node size.
 		 */
@@ -1703,7 +1698,7 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 				goto relocate_full_extent;
 			}
 		}
-        
+
 		/* Split the extents into two parts --- the first extent lies
 		 * completely within allocLimit and therefore does not require
 		 * relocation.  The second extent will require relocation which
@@ -1721,7 +1716,7 @@ hfs_reclaim_extent(struct hfsmount *hfsmp, const u_long allocLimit, struct hfs_r
 			printf ("hfs_reclaim_extent: Split straddling extent %u:(%u,%u) for %u blocks failed, relocate full extent\n", idx, extent_info->extents[idx].startBlock, extent_info->extents[idx].blockCount, newBlockCount);
 		}
 	}
-    
+
 relocate_full_extent:
 	/* At this point, the current extent requires relocation.
 	 * We will try to allocate space equal to the size of the extent
@@ -1736,7 +1731,7 @@ relocate_full_extent:
 	if (extent_info->is_sysfile) {
 		alloc_flags |= HFS_ALLOC_METAZONE;
 	}
-    
+
 	error = BlockAllocate(hfsmp, 1, oldBlockCount, oldBlockCount, alloc_flags,
                           &newStartBlock, &newBlockCount);
 	if ((extent_info->is_sysfile == false) &&
@@ -1760,14 +1755,14 @@ relocate_full_extent:
 		 */
 		alloc_flags &= ~HFS_ALLOC_FORCECONTIG;
 		alloc_flags |= HFS_ALLOC_FLUSHTXN;
-        
+
 		error = BlockAllocate(hfsmp, 1, oldBlockCount, oldBlockCount,
                               alloc_flags, &newStartBlock, &newBlockCount);
 		if (error) {
 			printf ("hfs_reclaim_extent: fileID=%u start=%u, %u:(%u,%u) BlockAllocate error=%d\n", extent_info->fileID, extent_info->recStartBlock, index, oldStartBlock, oldBlockCount, error);
 			goto out;
 		}
-        
+
 		/*
 		 * Allowing recently deleted extents may now allow us to find
 		 * a single contiguous extent in the amount & size desired.  If so,
@@ -1778,7 +1773,7 @@ relocate_full_extent:
 		 */
 		if (newBlockCount != oldBlockCount) {
 			blocks_allocated = true;
-            
+
 			/* The number of blocks allocated is less than the requested
 			 * number of blocks.  For btree extents, check and trim the
 			 * extent to be multiple of the node size.
@@ -1805,7 +1800,7 @@ relocate_full_extent:
 					}
 				}
 			}
-            
+
 			/* The number of blocks allocated is less than the number of
 			 * blocks requested, so split this extent --- the first extent
 			 * will be relocated as part of this function call and the caller
@@ -1820,13 +1815,13 @@ relocate_full_extent:
 			oldBlockCount = newBlockCount;
 		} /* end oldBlockCount != newBlockCount */
 	} /* end allocation request for any available free space */
-    
+
 	if (error) {
 		printf ("hfs_reclaim_extent: fileID=%u start=%u, %u:(%u,%u) contig BlockAllocate error=%d\n", extent_info->fileID, extent_info->recStartBlock, index, oldStartBlock, oldBlockCount, error);
 		goto out;
 	}
 	blocks_allocated = true;
-    
+
 	/* Copy data from old location to new location */
 	error = hfs_copy_extent(hfsmp, extent_info->vp, oldStartBlock,
                             newStartBlock, newBlockCount, context);
@@ -1834,10 +1829,10 @@ relocate_full_extent:
 		printf ("hfs_reclaim_extent: fileID=%u start=%u, %u:(%u,%u)=>(%u,%u) hfs_copy_extent error=%d\n", extent_info->fileID, extent_info->recStartBlock, index, oldStartBlock, oldBlockCount, newStartBlock, newBlockCount, error);
 		goto out;
 	}
-    
+
 	/* Update the extent record with the new start block information */
 	extent_info->extents[index].startBlock = newStartBlock;
-    
+
 	/* Sync the content back to the disk */
 	if (extent_info->catalog_fp) {
 		/* Update the extents in catalog record */
@@ -1861,7 +1856,7 @@ relocate_full_extent:
 		printf ("hfs_reclaim_extent: fileID=%u, update record error=%u\n", extent_info->fileID, error);
 		goto out;
 	}
-    
+
 	/* Deallocate the old extent */
 	error = BlockDeallocate(hfsmp, oldStartBlock, oldBlockCount, HFS_ALLOC_SKIPFREEBLKS);
 	if (error) {
@@ -1869,11 +1864,11 @@ relocate_full_extent:
 		goto out;
 	}
 	extent_info->blocks_relocated += newBlockCount;
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_reclaim_extent: Relocated record:%u %u:(%u,%u) to (%u,%u)\n", extent_info->overflow_count, index, oldStartBlock, oldBlockCount, newStartBlock, newBlockCount);
 	}
-    
+
 out:
 	if (error != 0) {
 		if (blocks_allocated == true) {
@@ -1883,9 +1878,9 @@ out:
 		/* On success, increment the total allocation blocks processed */
 		extent_info->cur_blockCount += newBlockCount;
 	}
-    
+
 	hfs_systemfile_unlock(hfsmp, extent_info->lockflags);
-    
+
 	/* For a non-system file, if an extent entry from catalog record
 	 * was modified, sync the in-memory changes to the catalog record
 	 * on disk before ending the transaction.
@@ -1894,9 +1889,9 @@ out:
         (extent_info->is_sysfile == false)) {
 		hfs_update(extent_info->vp, 0);
 	}
-    
+
 	hfs_end_transaction(hfsmp);
-    
+
 	return error;
 }
 
@@ -1905,7 +1900,7 @@ static void
 hfs_truncatefs_progress(struct hfsmount *hfsmp)
 {
 	u_int32_t cur_progress = 0;
-    
+
 	hfs_resize_progress(hfsmp, &cur_progress);
 	if (cur_progress > (hfsmp->hfs_resize_progress + 9)) {
 		printf("hfs_truncatefs: %d%% done...\n", cur_progress);
@@ -1962,25 +1957,25 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 	int took_truncate_lock = false;
 	int release_desc = false;
 	HFSPlusExtentKey *key;
-    
+
 	/* If there is no vnode for this file, then there's nothing to do. */
 	if (vp == NULL) {
 		return 0;
 	}
-    
+
 	cp = VTOC(vp);
-    
+
 	if (hfs_resize_debug) {
 		const char *filename = (const char *) cp->c_desc.cd_nameptr;
 		int namelen = cp->c_desc.cd_namelen;
-        
+
 		if (filename == NULL) {
 			filename = "";
 			namelen = 0;
 		}
 		printf("hfs_reclaim_file: reclaiming '%.*s'\n", namelen, filename);
 	}
-    
+
 	extent_info = hfs_malloc_type(struct hfs_reclaim_extent_info);
 
 	extent_info->vp = vp;
@@ -2001,7 +1996,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 	}
 	extent_info->lockflags = lockflags;
 	extent_info->fcb = VTOF(hfsmp->hfs_extents_vp);
-    
+
 	/* Flush data associated with current file on disk.
 	 *
 	 * If the current vnode is directory hard link, no flushing of
@@ -2029,7 +2024,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 		 * buf_flushdirtyblks() also.
 		 */
 		buf_flushdirtyblks(vp, 0, BUF_SKIP_LOCKED, "hfs_reclaim_file");
-        
+
 		hfs_unlock(cp);
 		hfs_lock_truncate(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		took_truncate_lock = true;
@@ -2038,13 +2033,13 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 		if (error) {
 			goto out;
 		}
-        
+
 		/* If the file no longer exists, nothing left to do */
 		if (cp->c_flag & C_NOEXISTS) {
 			error = 0;
 			goto out;
 		}
-        
+
 		/* Wait for any in-progress writes to this vnode to complete, so that we'll
 		 * be copying consistent bits.  (Otherwise, it's possible that an async
 		 * write will complete to the old extent after we read from it.  That
@@ -2055,11 +2050,11 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 			goto out;
 		}
 	}
-    
+
 	if (hfs_resize_debug) {
 		printf("hfs_reclaim_file: === Start reclaiming %sfork for %sid=%u ===\n", (forktype ? "rsrc" : "data"), (extent_info->is_dirlink ? "dirlink" : "file"), fileID);
 	}
-    
+
 	if (extent_info->is_dirlink) {
 		extent_info->dirlink_desc = hfs_malloc_type(struct cat_desc);
 		extent_info->dirlink_attr = hfs_malloc_type(struct cat_attr);
@@ -2084,7 +2079,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 	} else {
 		fp = VTOF(vp);
 	}
-    
+
 	extent_info->catalog_fp = fp;
 	extent_info->recStartBlock = 0;
 	extent_info->extents = extent_info->catalog_fp->ff_extents;
@@ -2100,7 +2095,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 			goto out;
 		}
 	}
-    
+
 	/* If the number of allocation blocks processed for reclaiming
 	 * are less than total number of blocks for the file, continuing
 	 * working on overflow extents record.
@@ -2111,24 +2106,24 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 		}
 		goto out;
 	}
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_reclaim_file: Will check overflow records, offset=%d, ff_blocks=%u, cur_blockCount=%u\n", i, fp->ff_blocks, extent_info->cur_blockCount);
 	}
-    
+
 	extent_info->iterator = hfs_malloc_type(struct BTreeIterator);
 	key = (HFSPlusExtentKey *) &(extent_info->iterator->key);
 	key->keyLength = kHFSPlusExtentKeyMaximumLength;
 	key->forkType = forktype;
 	key->fileID = fileID;
 	key->startBlock = extent_info->cur_blockCount;
-    
+
 	extent_info->btdata.bufferAddress = extent_info->record.overflow;
 	extent_info->btdata.itemSize = sizeof(HFSPlusExtentRecord);
 	extent_info->btdata.itemCount = 1;
-    
+
 	extent_info->catalog_fp = NULL;
-    
+
 	/* Search the first overflow extent with expected startBlock as 'cur_blockCount' */
 	lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
 	error = BTSearchRecord(extent_info->fcb, extent_info->iterator,
@@ -2150,7 +2145,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 				goto out;
 			}
 		}
-        
+
 		/* Look for more overflow records */
 		lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_EXCLUSIVE_LOCK);
 		error = BTIterateRecord(extent_info->fcb, kBTreeNextRecord,
@@ -2168,7 +2163,7 @@ hfs_reclaim_file(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID,
 	if (error == fsBTRecordNotFoundErr || error == fsBTEndOfIterationErr) {
 		error = 0;
 	}
-	
+
 out:
 	/* If any blocks were relocated, account them and report progress */
 	if (extent_info->blocks_relocated) {
@@ -2206,10 +2201,9 @@ out:
 	if (hfs_resize_debug) {
 		printf("hfs_reclaim_file: === Finished relocating %sfork for fileid=%u (error=%d) ===\n", (forktype ? "rsrc" : "data"), fileID, error);
 	}
-    
+
 	return error;
 }
-
 
 /*
  * This journal_relocate callback updates the journal info block to point
@@ -2238,7 +2232,7 @@ hfs_journal_relocate_callback(void *_args)
 	struct hfsmount *hfsmp = args->hfsmp;
 	buf_t bp;
 	JournalInfoBlock *jibp;
-    
+
 	error = buf_meta_bread(hfsmp->hfs_devvp,
                            (uint64_t)hfsmp->vcbJinfoBlock * (hfsmp->blockSize/hfsmp->hfs_logical_block_size),
                            hfsmp->blockSize, vfs_context_ucred(args->context), &bp);
@@ -2266,10 +2260,9 @@ hfs_journal_relocate_callback(void *_args)
 			error = 0;		/* Don't fail the operation. */
 		}
 	}
-    
+
 	return error;
 }
-
 
 /* Type of resize operation in progress */
 #define HFS_RESIZE_TRUNCATE	1
@@ -2300,10 +2293,10 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 	struct cat_attr journal_attr;
 	struct cat_fork journal_fork;
 	struct hfs_journal_relocate_args callback_args;
-    
+
 	/* Calculate the number of allocation blocks required for the journal */
 	jnlBlockCount = howmany(jnl_size, hfsmp->blockSize);
-    
+
 	/*
 	 * During truncatefs(), the volume free block count is updated
 	 * before relocating data and reflects the total number of free
@@ -2323,14 +2316,14 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 	} else {
 		alloc_skipfreeblks = 0;
 	}
-    
+
 	error = hfs_start_transaction(hfsmp);
 	if (error) {
 		printf("hfs_relocate_journal_file: hfs_start_transaction returned %d\n", error);
 		return error;
 	}
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG | SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-	
+
 	error = BlockAllocate(hfsmp, 1, jnlBlockCount, jnlBlockCount,
                           HFS_ALLOC_METAZONE | HFS_ALLOC_FORCECONTIG | HFS_ALLOC_FLUSHTXN | alloc_skipfreeblks,
                           &newStartBlock, &newBlockCount);
@@ -2342,13 +2335,13 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 		printf("hfs_relocate_journal_file: newBlockCount != jnlBlockCount (%u, %u)\n", newBlockCount, jnlBlockCount);
 		goto free_fail;
 	}
-	
+
 	error = cat_idlookup(hfsmp, hfsmp->hfs_jnlfileid, 1, 0, &journal_desc, &journal_attr, &journal_fork);
 	if (error) {
 		printf("hfs_relocate_journal_file: cat_idlookup returned %d\n", error);
 		goto free_fail;
 	}
-    
+
 	oldStartBlock = journal_fork.cf_extents[0].startBlock;
 	oldBlockCount = journal_fork.cf_extents[0].blockCount;
 	error = BlockDeallocate(hfsmp, oldStartBlock, oldBlockCount, alloc_skipfreeblks);
@@ -2356,7 +2349,7 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 		printf("hfs_relocate_journal_file: BlockDeallocate returned %d\n", error);
 		goto free_fail;
 	}
-    
+
 	/* Update the catalog record for .journal */
 	journal_fork.cf_size = hfs_blk_to_bytes(newBlockCount, hfsmp->blockSize);
 	journal_fork.cf_extents[0].startBlock = newStartBlock;
@@ -2368,7 +2361,7 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 		printf("hfs_relocate_journal_file: cat_update returned %d\n", error);
 		goto free_fail;
 	}
-	
+
 	/*
 	 * If the journal is part of the file system, then tell the journal
 	 * code about the new location.  If the journal is on an external
@@ -2379,7 +2372,7 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 		callback_args.context = context;
 		callback_args.newStartBlock = newStartBlock;
 		callback_args.newBlockCount = newBlockCount;
-        
+
 		error = journal_relocate(hfsmp->jnl, (off_t)newStartBlock*hfsmp->blockSize,
                                  (off_t)newBlockCount*hfsmp->blockSize, 0,
                                  hfs_journal_relocate_callback, &callback_args);
@@ -2394,15 +2387,15 @@ hfs_relocate_journal_file(struct hfsmount *hfsmp, u_int32_t jnl_size, int resize
 		hfsmp->jnl_start = newStartBlock;
 		hfsmp->jnl_size = (off_t)newBlockCount * hfsmp->blockSize;
 	}
-    
+
 	hfs_systemfile_unlock(hfsmp, lockflags);
 	error = hfs_end_transaction(hfsmp);
 	if (error) {
 		printf("hfs_relocate_journal_file: hfs_end_transaction returned %d\n", error);
 	}
-    
+
 	return error;
-    
+
 free_fail:
 	journal_err = BlockDeallocate(hfsmp, newStartBlock, newBlockCount, HFS_ALLOC_SKIPFREEBLKS);
 	if (journal_err) {
@@ -2418,7 +2411,6 @@ fail:
 	return error;
 }
 
-
 /*
  * Relocate the journal file when the file system is being truncated.
  * We do not down-size the journal when the file system size is
@@ -2431,7 +2423,7 @@ hfs_reclaim_journal_file(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_conte
 	int error = 0;
 	u_int32_t startBlock;
 	u_int32_t blockCount = hfsmp->jnl_size / hfsmp->blockSize;
-    
+
 	/*
 	 * Figure out the location of the .journal file.  When the journal
 	 * is on an external device, we need to look up the .journal file.
@@ -2444,7 +2436,7 @@ hfs_reclaim_journal_file(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_conte
 		u_int32_t old_jnlfileid;
 		struct cat_attr attr;
 		struct cat_fork fork;
-        
+
 		/*
 		 * The cat_lookup inside GetFileInfo will fail because hfs_jnlfileid
 		 * is set, and it is trying to hide the .journal file.  So temporarily
@@ -2458,16 +2450,16 @@ hfs_reclaim_journal_file(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_conte
 			printf("hfs_reclaim_journal_file: cannot find .journal file!\n");
 			return EIO;
 		}
-        
+
 		startBlock = fork.cf_extents[0].startBlock;
 		blockCount = fork.cf_extents[0].blockCount;
 	}
-    
+
 	if (startBlock + blockCount <= allocLimit) {
 		/* The journal file does not require relocation */
 		return 0;
 	}
-    
+
 	error = hfs_relocate_journal_file(hfsmp, hfs_blk_to_bytes(blockCount, hfsmp->blockSize),
 									  HFS_RESIZE_TRUNCATE, context);
 	if (error == 0) {
@@ -2476,10 +2468,9 @@ hfs_reclaim_journal_file(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_conte
 		printf ("hfs_reclaim_journal_file: Relocated %u blocks from journal on \"%s\"\n",
 				blockCount, hfsmp->vcbVN);
 	}
-    
+
 	return error;
 }
-
 
 /*
  * Move the journal info block to a new location.  We have to make sure the
@@ -2499,19 +2490,19 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 	struct cat_attr jib_attr;
 	struct cat_fork jib_fork;
 	buf_t old_bp, new_bp;
-    
+
 	if (hfsmp->vcbJinfoBlock <= allocLimit) {
 		/* The journal info block does not require relocation */
 		return 0;
 	}
-	
+
 	error = hfs_start_transaction(hfsmp);
 	if (error) {
 		printf("hfs_reclaim_journal_info_block: hfs_start_transaction returned %d\n", error);
 		return error;
 	}
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG | SFL_BITMAP, HFS_EXCLUSIVE_LOCK);
-	
+
 	error = BlockAllocate(hfsmp, 1, 1, 1,
                           HFS_ALLOC_METAZONE | HFS_ALLOC_FORCECONTIG | HFS_ALLOC_SKIPFREEBLKS | HFS_ALLOC_FLUSHTXN,
                           &newBlock, &blockCount);
@@ -2523,7 +2514,7 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 		printf("hfs_reclaim_journal_info_block: blockCount != 1 (%u)\n", blockCount);
 		goto free_fail;
 	}
-	
+
 	/* Copy the old journal info block content to the new location */
 	error = buf_meta_bread(hfsmp->hfs_devvp,
                            (uint64_t)hfsmp->vcbJinfoBlock * (hfsmp->blockSize/hfsmp->hfs_logical_block_size),
@@ -2554,15 +2545,14 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 			/* Don't fail the operation. */
 		}
 	}
-    
+
 	/* Deallocate the old block once the new one has the new valid content */
 	error = BlockDeallocate(hfsmp, hfsmp->vcbJinfoBlock, 1, HFS_ALLOC_SKIPFREEBLKS);
 	if (error) {
 		printf("hfs_reclaim_journal_info_block: BlockDeallocate returned %d\n", error);
 		goto free_fail;
 	}
-    
-	
+
 	/* Update the catalog record for .journal_info_block */
 	error = cat_idlookup(hfsmp, hfsmp->hfs_jnlinfoblkid, 1, 0, &jib_desc, &jib_attr, &jib_fork);
 	if (error) {
@@ -2580,7 +2570,7 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 		printf("hfs_reclaim_journal_info_block: cat_update returned %d\n", error);
 		goto fail;
 	}
-	
+
 	/* Update the pointer to the journal info block in the volume header. */
 	hfsmp->vcbJinfoBlock = newBlock;
 	error = hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT | HFS_FVH_WRITE_ALT);
@@ -2597,7 +2587,7 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 	if (error) {
 		printf("hfs_reclaim_journal_info_block: journal_flush returned %d\n", error);
 	}
-    
+
 	/* Account for the block relocated and print progress */
 	hfsmp->hfs_resize_blocksmoved += 1;
 	hfs_truncatefs_progress(hfsmp);
@@ -2609,14 +2599,14 @@ hfs_reclaim_journal_info_block(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs
 		}
 	}
 	return error;
-    
+
 free_fail:
 	journal_err = BlockDeallocate(hfsmp, newBlock, blockCount, HFS_ALLOC_SKIPFREEBLKS);
 	if (journal_err) {
 		printf("hfs_reclaim_journal_info_block: BlockDeallocate returned %d\n", error);
 		hfs_mark_inconsistent(hfsmp, HFS_ROLLBACK_FAILED);
 	}
-    
+
 fail:
 	hfs_systemfile_unlock(hfsmp, lockflags);
 	(void) hfs_end_transaction(hfsmp);
@@ -2626,16 +2616,15 @@ fail:
 	return error;
 }
 
-
 static u_int64_t
 calculate_journal_size(struct hfsmount *hfsmp, u_int32_t sector_size, u_int64_t sector_count)
 {
 	u_int64_t journal_size;
 	u_int32_t journal_scale;
-    
+
 #define DEFAULT_JOURNAL_SIZE (8*1024*1024)
 #define MAX_JOURNAL_SIZE     (512*1024*1024)
-    
+
 	/* Calculate the journal size for this volume.   We want
 	 * at least 8 MB of journal for each 100 GB of disk space.
 	 * We cap the size at 512 MB, unless the allocation block
@@ -2653,7 +2642,6 @@ calculate_journal_size(struct hfsmount *hfsmp, u_int32_t sector_size, u_int64_t 
 	return journal_size;
 }
 
-
 /*
  * Calculate the expected journal size based on current partition size.
  * If the size of the current journal is less than the calculated size,
@@ -2664,24 +2652,24 @@ hfs_extend_journal(struct hfsmount *hfsmp, u_int32_t sector_size, u_int64_t sect
 {
 	int error = 0;
 	u_int64_t calc_journal_size;
-    
+
 	if (hfsmp->jvp != hfsmp->hfs_devvp) {
 		if (hfs_resize_debug) {
 			printf("hfs_extend_journal: not resizing the journal because it is on an external device.\n");
 		}
 		return 0;
 	}
-    
+
 	calc_journal_size = calculate_journal_size(hfsmp, sector_size, sector_count);
 	if (calc_journal_size <= hfsmp->jnl_size) {
 		/* The journal size requires no modification */
 		goto out;
 	}
-    
+
 	if (hfs_resize_debug) {
 		printf ("hfs_extend_journal: journal old=%u, new=%qd\n", hfsmp->jnl_size, calc_journal_size);
 	}
-    
+
 	/* Extend the journal to the new calculated size */
 	error = hfs_relocate_journal_file(hfsmp, calc_journal_size, HFS_RESIZE_EXTEND, context);
 	if (error == 0) {
@@ -2691,7 +2679,6 @@ hfs_extend_journal(struct hfsmount *hfsmp, u_int32_t sector_size, u_int64_t sect
 out:
 	return error;
 }
-
 
 /*
  * This function traverses through all extended attribute records for a given
@@ -2719,11 +2706,11 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 	int i;
 	HFSPlusAttrKey *key;
 	int *lockflags;
-    
+
 	if (hfs_resize_debug) {
 		printf("hfs_reclaim_xattr: === Start reclaiming xattr for id=%u ===\n", fileID);
 	}
-    
+
 	extent_info = hfs_malloc_type(struct hfs_reclaim_extent_info);
 	extent_info->vp = vp;
 	extent_info->fileID = fileID;
@@ -2732,17 +2719,17 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 	extent_info->fcb = VTOF(hfsmp->hfs_attribute_vp);
 	lockflags = &(extent_info->lockflags);
 	*lockflags = SFL_ATTRIBUTE | SFL_BITMAP;
-    
+
 	/* Initialize iterator from the extent_info structure */
 	extent_info->iterator = hfs_malloc_type(struct BTreeIterator);
-    
+
 	/* Build attribute key */
 	key = (HFSPlusAttrKey *)&(extent_info->iterator->key);
 	error = hfs_buildattrkey(fileID, NULL, key);
 	if (error) {
 		goto out;
 	}
-    
+
 	/* Initialize btdata from extent_info structure.  Note that the
 	 * buffer pointer actually points to the xattr record from the
 	 * extent_info structure itself.
@@ -2750,7 +2737,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 	extent_info->btdata.bufferAddress = &(extent_info->record.xattr);
 	extent_info->btdata.itemSize = sizeof(HFSPlusAttrRecord);
 	extent_info->btdata.itemCount = 1;
-    
+
 	/*
 	 * Sync all extent-based attribute data to the disk.
 	 *
@@ -2765,7 +2752,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 	if (error) {
 		goto out;
 	}
-    
+
 	/* Search for extended attribute for current file.  This
 	 * will place the iterator before the first matching record.
 	 */
@@ -2781,7 +2768,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 		/* btNotFound is expected here, so just mask it */
 		error = 0;
 	}
-    
+
 	while (1) {
 		/* Iterate to the next record */
 		*lockflags = hfs_systemfile_lock(hfsmp, *lockflags, HFS_EXCLUSIVE_LOCK);
@@ -2789,7 +2776,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
                                 extent_info->iterator, &(extent_info->btdata),
                                 &(extent_info->recordlen));
 		hfs_systemfile_unlock(hfsmp, *lockflags);
-        
+
 		/* Stop the iteration if we encounter end of btree or xattr with different fileID */
 		if (error || key->fileID != fileID) {
 			if (error == fsBTRecordNotFoundErr || error == fsBTEndOfIterationErr) {
@@ -2797,13 +2784,13 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 			}
 			break;
 		}
-        
+
 		/* We only care about extent-based EAs */
 		if ((extent_info->record.xattr.recordType != kHFSPlusAttrForkData) &&
 		    (extent_info->record.xattr.recordType != kHFSPlusAttrExtents)) {
 			continue;
 		}
-        
+
 		if (extent_info->record.xattr.recordType == kHFSPlusAttrForkData) {
 			extent_info->overflow_count = 0;
 			extent_info->extents = extent_info->record.xattr.forkData.theFork.extents;
@@ -2811,7 +2798,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 			extent_info->overflow_count++;
 			extent_info->extents = extent_info->record.xattr.overflowExtents.extents;
 		}
-        
+
 		extent_info->recStartBlock = key->startBlock;
 		for (i = 0; i < kHFSPlusExtentDensity; i++) {
 			if (extent_info->extents[i].blockCount == 0) {
@@ -2825,7 +2812,7 @@ hfs_reclaim_xattr(struct hfsmount *hfsmp, struct vnode *vp, u_int32_t fileID, u_
 			}
 		}
 	}
-    
+
 out:
 	/* If any blocks were relocated, account them and report progress */
 	if (extent_info->blocks_relocated) {
@@ -2878,17 +2865,17 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 	u_int32_t files_moved = 0;
 	u_int32_t prev_blocksmoved;
 	int i;
-    
+
 	fcb = VTOF(hfsmp->hfs_attribute_vp);
 	/* Store the value to print total blocks moved by this function in end */
 	prev_blocksmoved = hfsmp->hfs_resize_blocksmoved;
-	
+
 	iterator = hfs_malloc_type(struct BTreeIterator);
 	key = (HFSPlusAttrKey *)&iterator->key;
 	btdata.bufferAddress = &rec;
 	btdata.itemSize = sizeof(rec);
 	btdata.itemCount = 1;
-    
+
 	need_relocate = false;
 	btree_operation = kBTreeFirstRecord;
 	/* Traverse the attribute btree to find extent-based EAs to reclaim */
@@ -2903,12 +2890,12 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 			break;
 		}
 		btree_operation = kBTreeNextRecord;
-        
+
 		/* If the extents of current fileID were already relocated, skip it */
 		if (prev_fileid == key->fileID) {
 			continue;
 		}
-        
+
 		/* Check if any of the extents in the current record need to be relocated */
 		need_relocate = false;
 		switch(rec.recordType) {
@@ -2924,7 +2911,7 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 					}
 				}
 				break;
-                
+
 			case kHFSPlusAttrExtents:
 				for (i = 0; i < kHFSPlusExtentDensity; i++) {
 					if (rec.overflowExtents.extents[i].blockCount == 0) {
@@ -2938,12 +2925,12 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 				}
 				break;
 		};
-        
+
 		/* Continue iterating to next attribute record */
 		if (need_relocate == false) {
 			continue;
 		}
-        
+
 		/* Look up the vnode for corresponding file.  The cnode
 		 * will be locked which will ensure that no one modifies
 		 * the xattrs when we are relocating them.
@@ -2954,7 +2941,7 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 		if (hfs_vget(hfsmp, key->fileID, &vp, 0, 1) != 0) {
 			continue;
 		}
-        
+
 		error = hfs_reclaim_xattr(hfsmp, vp, key->fileID, allocLimit, context);
 		hfs_unlock(VTOC(vp));
 		vnode_put(vp);
@@ -2965,13 +2952,13 @@ hfs_reclaim_xattrspace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context
 		prev_fileid = key->fileID;
 		files_moved++;
 	}
-    
+
 	if (files_moved) {
 		printf("hfs_reclaim_xattrspace: Relocated %u xattr blocks from %u files on \"%s\"\n",
                (hfsmp->hfs_resize_blocksmoved - prev_blocksmoved),
                files_moved, hfsmp->vcbVN);
 	}
-	
+
 	hfs_free_type(iterator, struct BTreeIterator);
 	return error;
 }
@@ -3002,15 +2989,15 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 	struct filefork *datafork;
 	u_int32_t files_moved = 0;
 	u_int32_t prev_blocksmoved;
-    
+
 #if CONFIG_PROTECT
 	int keys_generated = 0;
 #endif
-    
+
 	fcb = VTOF(hfsmp->hfs_catalog_vp);
 	/* Store the value to print total blocks moved by this function at the end */
 	prev_blocksmoved = hfsmp->hfs_resize_blocksmoved;
-	
+
 #if CONFIG_PROTECT
 	/*
 	 * For content-protected filesystems, we may need to relocate files that
@@ -3030,15 +3017,15 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 			goto reclaim_filespace_done;
 		}
 	}
-    
+
 #endif
-    
+
 	iterator = hfs_malloc_type(struct BTreeIterator);
 
 	btdata.bufferAddress = &filerec;
 	btdata.itemSize = sizeof(filerec);
 	btdata.itemCount = 1;
-    
+
 	btree_operation = kBTreeFirstRecord;
 	while (1) {
 		lockflags = hfs_systemfile_lock(hfsmp, SFL_CATALOG, HFS_SHARED_LOCK);
@@ -3051,11 +3038,11 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 			break;
 		}
 		btree_operation = kBTreeNextRecord;
-        
+
 		if (filerec.recordType != kHFSPlusFileRecord) {
 			continue;
 		}
-        
+
 		/* Check if any of the extents require relocation */
 		bool overlaps;
 		error = hfs_file_extent_overlaps(hfsmp, allocLimit, &filerec, &overlaps);
@@ -3072,7 +3059,7 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 			}
 			continue;
 		}
-        
+
 		/* If data fork exists or item is a directory hard link, relocate blocks */
 		datafork = VTOF(vp);
 		if ((datafork && datafork->ff_blocks > 0) || vnode_isdir(vp)) {
@@ -3085,7 +3072,7 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 				break;
 			}
 		}
-        
+
 		/* If resource fork exists or item is a directory hard link, relocate blocks */
 		if (((VTOC(vp)->c_blocks - (datafork ? datafork->ff_blocks : 0)) > 0) || vnode_isdir(vp)) {
 			if (vnode_isdir(vp)) {
@@ -3103,7 +3090,7 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 				}
 				VTOC(rvp)->c_flag |= C_NEED_RVNODE_PUT;
 			}
-            
+
 			error = hfs_reclaim_file(hfsmp, rvp, filerec.fileID,
                                      kHFSResourceForkType, allocLimit, context);
 			if (error) {
@@ -3113,7 +3100,7 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 				break;
 			}
 		}
-        
+
 		/* The file forks were relocated successfully, now drop the
 		 * cnode lock and vnode reference, and continue iterating to
 		 * next catalog record.
@@ -3122,13 +3109,13 @@ hfs_reclaim_filespace(struct hfsmount *hfsmp, u_int32_t allocLimit, vfs_context_
 		vnode_put(vp);
 		files_moved++;
 	}
-    
+
 	if (files_moved) {
 		printf("hfs_reclaim_filespace: Relocated %u blocks from %u files on \"%s\"\n",
                (hfsmp->hfs_resize_blocksmoved - prev_blocksmoved),
                files_moved, hfsmp->vcbVN);
 	}
-	
+
 #if CONFIG_PROTECT
 reclaim_filespace_done:
 
@@ -3154,7 +3141,7 @@ static int
 hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaimblks, vfs_context_t context)
 {
 	int error = 0;
-    
+
 	/*
 	 * Preflight the bitmap to find out total number of blocks that need
 	 * relocation.
@@ -3171,10 +3158,10 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 	if (hfs_resize_debug) {
 		printf ("hfs_reclaimspace: Total number of blocks to reclaim = %u\n", hfsmp->hfs_resize_totalblocks);
 	}
-    
+
 	/* Just to be safe, sync the content of the journal to the disk before we proceed */
 	hfs_flush(hfsmp, HFS_FLUSH_JOURNAL_META);
-    
+
 	/* First, relocate journal file blocks if they're in the way.
 	 * Doing this first will make sure that journal relocate code
 	 * gets access to contiguous blocks on disk first.  The journal
@@ -3186,14 +3173,14 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: hfs_reclaim_journal_file failed (%d)\n", error);
 		return error;
 	}
-	
+
 	/* Relocate journal info block blocks if they're in the way. */
 	error = hfs_reclaim_journal_info_block(hfsmp, allocLimit, context);
 	if (error) {
 		printf("hfs_reclaimspace: hfs_reclaim_journal_info_block failed (%d)\n", error);
 		return error;
 	}
-    
+
 	/* Relocate extents of the Extents B-tree if they're in the way.
 	 * Relocating extents btree before other btrees is important as
 	 * this will provide access to largest contiguous block range on
@@ -3206,7 +3193,7 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: reclaim extents b-tree returned %d\n", error);
 		return error;
 	}
-    
+
 	/* Relocate extents of the Allocation file if they're in the way. */
 	error = hfs_reclaim_file(hfsmp, hfsmp->hfs_allocation_vp, kHFSAllocationFileID,
                              kHFSDataForkType, allocLimit, context);
@@ -3214,7 +3201,7 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: reclaim allocation file returned %d\n", error);
 		return error;
 	}
-    
+
 	/* Relocate extents of the Catalog B-tree if they're in the way. */
 	error = hfs_reclaim_file(hfsmp, hfsmp->hfs_catalog_vp, kHFSCatalogFileID,
                              kHFSDataForkType, allocLimit, context);
@@ -3222,7 +3209,7 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: reclaim catalog b-tree returned %d\n", error);
 		return error;
 	}
-    
+
 	/* Relocate extents of the Attributes B-tree if they're in the way. */
 	error = hfs_reclaim_file(hfsmp, hfsmp->hfs_attribute_vp, kHFSAttributesFileID,
                              kHFSDataForkType, allocLimit, context);
@@ -3230,7 +3217,7 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: reclaim attribute b-tree returned %d\n", error);
 		return error;
 	}
-    
+
 	/* Relocate extents of the Startup File if there is one and they're in the way. */
 	error = hfs_reclaim_file(hfsmp, hfsmp->hfs_startup_vp, kHFSStartupFileID,
                              kHFSDataForkType, allocLimit, context);
@@ -3238,7 +3225,7 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 		printf("hfs_reclaimspace: reclaim startup file returned %d\n", error);
 		return error;
 	}
-	
+
 	/*
 	 * We need to make sure the alternate volume header gets flushed if we moved
 	 * any extents in the volume header.  But we need to do that before
@@ -3252,14 +3239,14 @@ hfs_reclaimspace(struct hfsmount *hfsmp, u_int32_t allocLimit, u_int32_t reclaim
 	if (hfsmp->hfs_resize_blocksmoved) {
 		hfs_flush(hfsmp, HFS_FLUSH_JOURNAL_META);
 	}
-    
+
 	/* Reclaim extents from catalog file records */
 	error = hfs_reclaim_filespace(hfsmp, allocLimit, context);
 	if (error) {
 		printf ("hfs_reclaimspace: hfs_reclaim_filespace returned error=%d\n", error);
 		return error;
 	}
-    
+
 	/* Reclaim extents from extent-based extended attributes, if any */
 	error = hfs_reclaim_xattrspace(hfsmp, allocLimit, context);
 	if (error) {
@@ -3276,7 +3263,6 @@ again:;
 	int lockf = hfs_systemfile_lock(hfsmp, SFL_BITMAP, HFS_SHARED_LOCK);
 	TAILQ_FOREACH(range, &hfsmp->hfs_reserved_ranges[HFS_LOCKED_BLOCKS], rl_link) {
 		if (rl_overlap(range, hfsmp->allocLimit, RL_INFINITY) != RL_NOOVERLAP) {
-			// Wait 100ms
 			hfs_systemfile_unlock(hfsmp, lockf);
 			msleep(hfs_reclaimspace, NULL, PINOD, "waiting on reserved blocks",
 				   &(struct timespec){ 0, 100 * 1000000 });
@@ -3287,7 +3273,6 @@ again:;
 
 	return error;
 }
-
 
 /*
  * Check if there are any extents (including overflow extents) that overlap
@@ -3324,7 +3309,7 @@ hfs_file_extent_overlaps(struct hfsmount *hfsmp, u_int32_t allocLimit,
 			goto out;
 		}
 	}
-    
+
 	/* Check if resource fork overlaps the target space */
 	for (j = 0; j < kHFSPlusExtentDensity; ++j) {
 		if (filerec->resourceFork.extents[j].blockCount == 0) {
@@ -3337,13 +3322,13 @@ hfs_file_extent_overlaps(struct hfsmount *hfsmp, u_int32_t allocLimit,
 			goto out;
 		}
 	}
-    
+
 	/* Return back if there are no overflow extents for this file */
 	if ((i < kHFSPlusExtentDensity) && (j < kHFSPlusExtentDensity)) {
 		*overlaps = false;
 		goto out;
 	}
-    
+
 	iterator = hfs_malloc_type(struct BTreeIterator);
 
 	bzero(iterator, sizeof(*iterator));
@@ -3352,17 +3337,17 @@ hfs_file_extent_overlaps(struct hfsmount *hfsmp, u_int32_t allocLimit,
 	extkeyptr->forkType = 0;
 	extkeyptr->fileID = filerec->fileID;
 	extkeyptr->startBlock = 0;
-    
+
 	btdata.bufferAddress = &extrec;
 	btdata.itemSize = sizeof(extrec);
 	btdata.itemCount = 1;
-	
+
 	fcb = VTOF(hfsmp->hfs_extents_vp);
-    
+
 	lockflags = hfs_systemfile_lock(hfsmp, SFL_EXTENTS, HFS_SHARED_LOCK);
-    
-	/* This will position the iterator just before the first overflow 
-	 * extent record for given fileID.  It will always return btNotFound, 
+
+	/* This will position the iterator just before the first overflow
+	 * extent record for given fileID.  It will always return btNotFound,
 	 * so we special case the error code.
 	 */
 	error = BTSearchRecord(fcb, iterator, &btdata, NULL, iterator);
@@ -3371,7 +3356,7 @@ hfs_file_extent_overlaps(struct hfsmount *hfsmp, u_int32_t allocLimit,
 		goto out;
 	}
 
-	/* BTIterateRecord() might return error if the btree is empty, and 
+	/* BTIterateRecord() might return error if the btree is empty, and
 	 * therefore we return that the extent does not overflow to the caller
 	 */
 	error = BTIterateRecord(fcb, kBTreeNextRecord, iterator, &btdata, NULL);
@@ -3412,7 +3397,6 @@ out:
 	return ret;
 }
 
-
 /*
  * Calculate the progress of a file system resize operation.
  */
@@ -3422,12 +3406,12 @@ hfs_resize_progress(struct hfsmount *hfsmp, u_int32_t *progress)
 	if ((hfsmp->hfs_flags & HFS_RESIZE_IN_PROGRESS) == 0) {
 		return (ENXIO);
 	}
-    
+
 	if (hfsmp->hfs_resize_totalblocks > 0) {
 		*progress = (u_int32_t)((hfsmp->hfs_resize_blocksmoved * 100ULL) / hfsmp->hfs_resize_totalblocks);
 	} else {
 		*progress = 0;
 	}
-    
+
 	return (0);
 }

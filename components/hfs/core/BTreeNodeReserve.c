@@ -3,7 +3,7 @@
  * Copyright (c) 2004-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,13 +23,12 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #include "BTreesPrivate.h"
 #include "sys/malloc.h"
 #include <kern/locks.h>
-
 
 /*
  * B-tree Node Reserve
@@ -44,7 +43,6 @@
  * Don't forget to call BTReleaseReserve when you're finished
  * or you will leave stale node reserves in the hash.
  */
-
 
 /*
  * BE CAREFUL WHEN INCREASING THE SIZE OF THIS STRUCT!
@@ -82,7 +80,6 @@ static void nr_insert (struct vnode *, struct nreserve *nrp, int);
 static void nr_delete (struct vnode *, struct nreserve *nrp, int *);
 static void nr_update (struct vnode *, int);
 
-
 /*
  * BTReserveSetup - initialize the node reserve hash table
  */
@@ -100,7 +97,6 @@ void BTReserveSetup(void)
 
 	lck_mtx_init(&nr_mutex, nr_lck_grp, nr_lck_attr);
 }
-
 
 /*
  * BTReserveSpace - obtain a node reserve (for current thread)
@@ -135,7 +131,7 @@ BTReserveSpace(FCB *file, int operations, void* data)
 		height = 2;  /* prevent underflow in rsrvNodes calculation */
 	inserts = operations & 0xffff;
 	deletes = operations >> 16;
-	
+
 	/*
 	 * Allow for at least one root split.
 	 *
@@ -148,31 +144,31 @@ BTReserveSpace(FCB *file, int operations, void* data)
 	rsrvNodes = 1 + (deletes * (height - 2)) + (inserts * (height - 1));
 
 	availNodes = btree->freeNodes - btree->reservedNodes;
-	
+
 	if (rsrvNodes > availNodes) {
 		u_int32_t reqblks, freeblks, rsrvblks;
 		uint32_t bt_rsrv;
 		struct hfsmount *hfsmp;
 
-		/* 
-		 * For UNIX conformance, we try and reserve the MIN of either 5% of 
-		 * total file blocks or 10MB worth of blocks, for growing existing 
+		/*
+		 * For UNIX conformance, we try and reserve the MIN of either 5% of
+		 * total file blocks or 10MB worth of blocks, for growing existing
 		 * files.  On non-HFS filesystems, creating a new directory entry may
 		 * not cause additional disk space to be allocated, but on HFS, creating
-		 * a new entry could cause the b-tree to grow.  As a result, we take 
-		 * some precautions here to prevent that on configurations that try to 
+		 * a new entry could cause the b-tree to grow.  As a result, we take
+		 * some precautions here to prevent that on configurations that try to
 		 * satisfy conformance.
 		 */
 		hfsmp = VTOVCB(btree->fileRefNum);
 		rsrvblks = ((u_int64_t)hfsmp->allocLimit * 5) / 100;
 		if (hfsmp->blockSize > HFS_BT_MAXRESERVE) {
-			bt_rsrv = 1;	
+			bt_rsrv = 1;
 		}
 		else {
 			bt_rsrv = (HFS_BT_MAXRESERVE / hfsmp->blockSize);
 		}
-		rsrvblks = MIN(rsrvblks, bt_rsrv);	
-		
+		rsrvblks = MIN(rsrvblks, bt_rsrv);
+
 		freeblks = hfs_freeblks(hfsmp, 0);
 		if (freeblks <= rsrvblks) {
 			/* When running low, disallow adding new items. */
@@ -194,7 +190,7 @@ BTReserveSpace(FCB *file, int operations, void* data)
 			file->ff_clumpsize = freeblks * hfsmp->blockSize;
 		}
 		totalNodes = rsrvNodes + btree->totalNodes - availNodes;
-		
+
 		/* See if we also need a map node */
 		if (totalNodes > (int)CalcMapBits(btree)) {
 			++totalNodes;
@@ -216,7 +212,6 @@ out:
 	return (err);
 }
 
-
 /*
  * BTReleaseReserve - release the node reserve held by current thread
  *
@@ -229,7 +224,7 @@ BTReleaseReserve(FCB *file, void* data)
 	int nodecnt;
 
 	btree = (BTreeControlBlockPtr)file->fcbBTCBPtr;
-	
+
 	REQUIRE_FILE_LOCK(btree->fileRefNum, true);
 
 	nr_delete(btree->fileRefNum, (struct nreserve *)data, &nodecnt);
@@ -249,10 +244,8 @@ BTUpdateReserve(BTreeControlBlockPtr btreePtr, int nodes)
 	nr_update(btreePtr->fileRefNum, nodes);
 }
 
-
 /*----------------------------------------------------------------------------*/
 /* Node Reserve Hash Functions (private) */
-
 
 int nrinserts = 0;
 int nrdeletes = 0;
@@ -313,7 +306,6 @@ nr_delete(struct vnode * btvp, struct nreserve *nrp, int *nodecnt)
 	lck_mtx_unlock(&nr_mutex);
 }
 
-
 /*
  * Update a node reserve for any allocations that occurred.
  */
@@ -328,7 +320,7 @@ nr_update(struct vnode * btvp, int nodecnt)
 
 	nrhead = NR_HASH(btvp, tag);
 	for (nrp = nrhead->lh_first; nrp; nrp = nrp->nr_hash.le_next) {
-		if ((nrp->nr_tag == tag) && (nrp->nr_btvp == btvp)) {			
+		if ((nrp->nr_tag == tag) && (nrp->nr_btvp == btvp)) {
 			nrp->nr_newnodes += nodecnt;
 			break;
 		}

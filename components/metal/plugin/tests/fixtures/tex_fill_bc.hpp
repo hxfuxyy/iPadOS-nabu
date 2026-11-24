@@ -1,5 +1,4 @@
-// tex_fill: the bitcode of tools/kernels/tex_fill.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/tex_fill_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -186,4 +185,4 @@ constexpr uint8_t tex_fill_bc[] = {
 
 constexpr size_t tex_fill_bc_size = sizeof tex_fill_bc;
 
-}  // namespace hakios::metal::kernels
+}

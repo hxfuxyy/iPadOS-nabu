@@ -1653,7 +1653,6 @@ hakios_bt_uart_init(void)
 	int mode = bt_mode();
 	thread_t thread;
 
-
 	if (mode != -1 && mode != 1 && mode != 2) {
 		return;
 	}

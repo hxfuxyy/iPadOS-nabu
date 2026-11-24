@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-# Read an APFS container: the volumes in it, their directory trees, and the contents of
-# files -- including the ones stored compressed.  Read only, and it never writes to the
-# image.
-#
-# The on-disk structures are described in bsd/miscfs/apfs/apfs_format.h (exported to
-# xnu/files/); the layout this file assumes is checked against that header by
-# tools/apfs/run-tests.sh, so the two cannot drift apart silently.
-#
-# usage: apfs.py info   IMAGE
-#        apfs.py ls     IMAGE [PATH]
-#        apfs.py tree   IMAGE [PATH]
-#        apfs.py cat    IMAGE PATH
-#        apfs.py stat   IMAGE PATH
-#        apfs.py census IMAGE            (walk everything, count what is in there)
-# IMAGE is a raw APFS partition, or a .dmg -- the APFS partition inside it is used.
-# -v VOLUME picks a volume by name or index (default: the first one with a root directory).
 
 import os
 import struct
@@ -22,8 +6,6 @@ import sys
 import zlib
 
 BLOCK0 = 0
-
-# ---------------------------------------------------------------- object header
 
 OBJ_HDR_SIZE = 32
 OBJECT_TYPE_MASK = 0x0000FFFF
@@ -46,8 +28,6 @@ APFS_MAGIC = b"APSB"
 
 OID_NX_SUPERBLOCK = 1
 
-# ---------------------------------------------------------------- b-tree
-
 BTNODE_ROOT = 0x0001
 BTNODE_LEAF = 0x0002
 BTNODE_FIXED_KV_SIZE = 0x0004
@@ -56,10 +36,8 @@ BTNODE_NOHEADER = 0x0010
 
 BTREE_PHYSICAL = 0x00000010
 
-BTREE_NODE_DATA_OFF = 56      # where btn_data starts, i.e. sizeof(btree_node_phys)
-BTREE_INFO_SIZE = 40          # sizeof(btree_info), kept at the end of a root node
-
-# ---------------------------------------------------------------- record kinds
+BTREE_NODE_DATA_OFF = 56
+BTREE_INFO_SIZE = 40
 
 OBJ_ID_MASK = 0x0FFFFFFFFFFFFFFF
 OBJ_TYPE_SHIFT = 60
@@ -118,12 +96,8 @@ INCOMPAT_CASE_INSENSITIVE = 0x01
 INCOMPAT_NORMALIZATION_INSENSITIVE = 0x08
 INCOMPAT_SEALED_VOLUME = 0x20
 
-
 class ApfsError(Exception):
     pass
-
-
-# ---------------------------------------------------------------- checksum
 
 def _fletcher64_py(buf):
     mod = 0xFFFFFFFF
@@ -138,7 +112,6 @@ def _fletcher64_py(buf):
     c2 = mod - ((sum1 + c1) % mod)
     return (c2 << 32) | c1
 
-
 def _make_fletcher64():
     """numpy if it is there -- this runs over every metadata block we touch."""
     try:
@@ -150,7 +123,6 @@ def _make_fletcher64():
         mod = 0xFFFFFFFF
         w = np.frombuffer(buf, dtype="<u4").astype(np.uint64)
         n = len(w)
-        # sum1 = sum(w), sum2 = sum((n-i) * w[i]) -- both exact in 64 bits for a block
         sum1 = int(w.sum())
         weights = np.arange(n, 0, -1, dtype=np.uint64)
         sum2 = int((w * weights).sum())
@@ -161,18 +133,13 @@ def _make_fletcher64():
         return (c2 << 32) | c1
     return f
 
-
 fletcher64 = _make_fletcher64()
-
 
 def checksum_ok(block):
     """An object block carries its Fletcher-64 in the first eight bytes."""
     if len(block) % 4:
         return False
     return fletcher64(block[8:]) == int.from_bytes(block[:8], "little")
-
-
-# ---------------------------------------------------------------- the image
 
 class RawImage:
     def __init__(self, path):
@@ -185,7 +152,6 @@ class RawImage:
 
     def close(self):
         os.close(self.fd)
-
 
 class DmgImage:
     """A .dmg, read through its APFS partition so offsets look like a raw partition."""
@@ -207,7 +173,6 @@ class DmgImage:
     def close(self):
         pass
 
-
 def open_image(path):
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -217,9 +182,6 @@ def open_image(path):
             if f.read(4) == b"koly":
                 return DmgImage(path)
     return RawImage(path)
-
-
-# ---------------------------------------------------------------- blocks
 
 class Blocks:
     """Block-sized reads with a small cache, and the checksum check on every object."""
@@ -251,19 +213,14 @@ class Blocks:
                 self.cksum_bad += 1
                 raise ApfsError("block %d: bad Fletcher-64 checksum" % addr)
         if len(self.cache) >= self.cache_limit:
-            # cheap enough: drop a chunk of the cache rather than track an LRU order
             for k in list(self.cache)[:self.cache_limit // 4]:
                 del self.cache[k]
         self.cache[addr] = b
         return b
 
-
 def obj_hdr(block):
     oid, xid, otype, osub = struct.unpack_from("<QQII", block, 8)
     return oid, xid, otype, osub
-
-
-# ---------------------------------------------------------------- b-tree
 
 class Node:
     __slots__ = ("addr", "blk", "flags", "level", "nkeys", "toc_off", "toc_len",
@@ -276,8 +233,6 @@ class Node:
         ts_off, ts_len = struct.unpack_from("<HH", blk, 40)
         self.toc_off = BTREE_NODE_DATA_OFF + ts_off
         self.toc_len = ts_len
-        # keys start right after the table of contents, values end at the end of the
-        # block -- except in a root node, where btree_info sits in the last bytes
         self.key_base = self.toc_off + self.toc_len
         self.val_end = len(blk) - (BTREE_INFO_SIZE if (self.flags & BTNODE_ROOT) else 0)
         self.fixed = bool(self.flags & BTNODE_FIXED_KV_SIZE)
@@ -298,7 +253,7 @@ class Node:
             koff, klen, voff, vlen = struct.unpack_from(
                 "<HHHH", self.blk, self.toc_off + 8 * i)
         k = self.blk[self.key_base + koff:self.key_base + koff + klen]
-        if voff == 0xFFFF:              # a ghost: a key with no value
+        if voff == 0xFFFF:
             return k, b""
         v = self.blk[self.val_end - voff:self.val_end - voff + vlen]
         return k, v
@@ -314,7 +269,6 @@ class Node:
     def child_oid(self, i):
         _k, v = self.entry(i)
         return struct.unpack_from("<Q", v, 0)[0]
-
 
 class Btree:
     """
@@ -382,7 +336,6 @@ class Btree:
             while i < node.nkeys:
                 yield node.entry(i)
                 i += 1
-            # done with this leaf: step the path to the next one
             while path and path[-1][1] + 1 >= path[-1][0].nkeys:
                 path.pop()
             if not path:
@@ -397,9 +350,6 @@ class Btree:
 
     def iter_all(self):
         return self.iter_from(lambda k: False)
-
-
-# ---------------------------------------------------------------- object map
 
 class Omap:
     """An object map: (object identifier, transaction) -> block address."""
@@ -445,9 +395,6 @@ class Omap:
 
     def resolver(self):
         return lambda oid: self.lookup(oid)
-
-
-# ---------------------------------------------------------------- container
 
 class Container:
     def __init__(self, path):
@@ -527,9 +474,6 @@ class Container:
     def close(self):
         self.image.close()
 
-
-# ---------------------------------------------------------------- volume
-
 class Volume:
     def __init__(self, container, index, oid, addr, blk):
         self.c = container
@@ -542,7 +486,6 @@ class Volume:
         self.unmount_time = struct.unpack_from("<Q", b, 64)[0]
         (self.reserve_blocks, self.quota_blocks, self.alloc_count) = \
             struct.unpack_from("<QQQ", b, 72)
-        # apfs_meta_crypto is 20 bytes, packed, right after apfs_fs_alloc_count
         off = 96 + 20
         (self.root_tree_type, self.extentref_tree_type, self.snap_meta_tree_type) = \
             struct.unpack_from("<III", b, off)
@@ -565,7 +508,7 @@ class Volume:
         off += 8
         self.fs_flags = struct.unpack_from("<Q", b, off)[0]
         off += 8
-        off += 48 * 9                           # apfs_formatted_by + apfs_modified_by[8]
+        off += 48 * 9
         self.volname = b[off:off + 256].split(b"\0", 1)[0].decode("utf-8", "replace")
         off += 256
         self.next_doc_id = struct.unpack_from("<I", b, off)[0]
@@ -595,8 +538,6 @@ class Volume:
             self._tree = Btree(self.c.blocks, self.root_tree_oid,
                                resolve=self.omap.resolver(), name="fstree")
         return self._tree
-
-    # -------- records
 
     def records(self, obj_id, rec_type):
         """
@@ -628,8 +569,6 @@ class Volume:
         """(name, file_id, d_type) for each entry of a directory."""
         out = []
         for k, v in self.records(obj_id, TYPE_DIR_REC):
-            # Darwin volumes use the hashed key: a 32-bit field holding the name length and
-            # a hash of the name, then the name itself
             nlh = struct.unpack_from("<I", k, 8)[0]
             name_len = nlh & J_DREC_LEN_MASK
             name = k[12:12 + name_len].split(b"\0", 1)[0]
@@ -658,8 +597,6 @@ class Volume:
         out.sort()
         return out
 
-    # -------- reading a data stream
-
     def read_stream(self, stream_id, size):
         """
         The bytes of a data stream.  Gaps between extents, and extents whose physical
@@ -672,7 +609,7 @@ class Volume:
                 continue
             n = min(length, size - logical)
             if phys == 0:
-                continue                    # a hole; the buffer is already zero
+                continue
             nblocks = (length + bs - 1) // bs
             data = self.c.blocks.raw(phys, nblocks)
             out[logical:logical + n] = data[:n]
@@ -690,8 +627,6 @@ class Volume:
             xattr_obj_id, size = struct.unpack_from("<QQ", xdata, 0)
             return self.read_stream(xattr_obj_id, size)
         return xdata
-
-    # -------- paths
 
     def lookup(self, path):
         """(object identifier, d_type) for a path, or None. Case folded if the volume is."""
@@ -715,9 +650,6 @@ class Volume:
             oid, dtype = hit
         return oid, dtype
 
-
-# ---------------------------------------------------------------- inode
-
 def parse_xfields(buf):
     """The extended fields at the tail of an inode or directory entry: {type: bytes}."""
     if len(buf) < 4:
@@ -731,9 +663,8 @@ def parse_xfields(buf):
     for i in range(num):
         xtype, _xflags, xsize = struct.unpack_from("<BBH", buf, 4 + 4 * i)
         out[xtype] = buf[off:off + xsize]
-        off += (xsize + 7) & ~7            # each field is padded out to eight bytes
+        off += (xsize + 7) & ~7
     return out
-
 
 class Inode:
     def __init__(self, vol, obj_id, v):
@@ -830,9 +761,9 @@ class Inode:
     def decompress(self, hdr):
         magic, ctype, usize = struct.unpack_from("<IIQ", hdr, 0)
         attr = hdr[16:]
-        if ctype in (3, 9, 11):                 # the bytes are in the attribute itself
+        if ctype in (3, 9, 11):
             return decmpfs_attr(ctype, attr, usize)
-        if ctype in (4, 10, 12):                # the bytes are in the resource fork
+        if ctype in (4, 10, 12):
             rsrc = self.vol.xattr_bytes(self.obj_id, RSRC_FORK_XATTR_NAME, self.xattrs)
             if rsrc is None:
                 raise ApfsError("inode %d: compression type %d but no resource fork"
@@ -840,7 +771,6 @@ class Inode:
             return decmpfs_rsrc(ctype, rsrc, usize)
         raise ApfsError("inode %d: unknown decmpfs compression type %d"
                         % (self.obj_id, ctype))
-
 
 def _inflate(buf, out_len):
     """
@@ -850,7 +780,6 @@ def _inflate(buf, out_len):
     if buf[:1] == b"\xff":
         return buf[1:1 + out_len]
     return zlib.decompress(buf)
-
 
 def decmpfs_attr(ctype, attr, usize):
     """
@@ -873,7 +802,6 @@ def decmpfs_attr(ctype, attr, usize):
             return attr[1:1 + usize]
         return lzfse.decompress(attr)[:usize]
     raise ApfsError("compression type %d in the attribute is not supported" % ctype)
-
 
 def decmpfs_rsrc(ctype, rsrc, usize):
     """
@@ -920,11 +848,7 @@ def decmpfs_rsrc(ctype, rsrc, usize):
         raise ApfsError("decompressed %d bytes, the header says %d" % (len(out), usize))
     return bytes(out)
 
-
-# ---------------------------------------------------------------- walking
-
 DT_CHAR = {1: "p", 2: "c", 4: "d", 6: "b", 8: "-", 10: "l", 12: "s", 14: "w"}
-
 
 def walk(vol, oid, path="", depth=0, max_depth=None):
     """Depth-first over a directory tree, yielding (path, name, file_id, d_type)."""
@@ -935,9 +859,6 @@ def walk(vol, oid, path="", depth=0, max_depth=None):
         yield p, name, fid, dt
         if dt == 4:
             yield from walk(vol, fid, p, depth + 1, max_depth)
-
-
-# ---------------------------------------------------------------- commands
 
 def pick_volume(c, want):
     vols = c.volumes()
@@ -953,7 +874,6 @@ def pick_volume(c, want):
             return v
     raise ApfsError("no volume named %r (have: %s)"
                     % (want, ", ".join(v.volname for v in vols)))
-
 
 def cmd_info(path, want):
     c = Container(path)
@@ -992,11 +912,9 @@ def cmd_info(path, want):
              c.blocks.cksum_bad))
     c.close()
 
-
 def _uuid(b):
     h = b.hex()
     return "%s-%s-%s-%s-%s" % (h[0:8], h[8:12], h[12:16], h[16:20], h[20:32])
-
 
 def cmd_ls(path, where, want):
     c = Container(path)
@@ -1012,7 +930,6 @@ def cmd_ls(path, where, want):
     for name, fid, t in sorted(v.dir_entries(oid)):
         _print_one(v, name, fid)
     c.close()
-
 
 def _print_one(v, name, fid):
     ino = v.inode(fid)
@@ -1034,17 +951,14 @@ def _print_one(v, name, fid):
           % (kind, _modestr(ino.mode), ino.owner, ino.group, ino.size, fid, name,
              extra, cmp_))
 
-
 def _modestr(mode):
     s = ""
     for who, special, mark in ((6, 0o4000, "s"), (3, 0o2000, "s"), (0, 0o1000, "t")):
         s += "r" if mode & (0o4 << who) else "-"
         s += "w" if mode & (0o2 << who) else "-"
         x = mode & (0o1 << who)
-        # set-user-ID, set-group-ID and sticky, as ls shows them (upper case without the x under them)
         s += (mark if x else mark.upper()) if mode & special else ("x" if x else "-")
     return s
-
 
 def cmd_tree(path, where, want):
     c = Container(path)
@@ -1059,7 +973,6 @@ def cmd_tree(path, where, want):
     print("# %d entries" % n, file=sys.stderr)
     c.close()
 
-
 def cmd_cat(path, where, want):
     c = Container(path)
     v = pick_volume(c, want)
@@ -1069,7 +982,6 @@ def cmd_cat(path, where, want):
     ino = v.inode(hit[0])
     sys.stdout.buffer.write(ino.contents())
     c.close()
-
 
 def cmd_stat(path, where, want):
     c = Container(path)
@@ -1110,7 +1022,6 @@ def cmd_stat(path, where, want):
         print("symlink     -> %s" % (ino.symlink_target_bytes() or b"").decode(
             "utf-8", "replace"))
     c.close()
-
 
 def cmd_census(path, want):
     """Walk the whole tree and count what is in it: the quickest honest sanity check."""
@@ -1162,7 +1073,6 @@ def cmd_census(path, want):
           % (c.blocks.cksum_checked, c.blocks.cksum_bad, c.blocks.cache_hits))
     c.close()
 
-
 def main(argv):
     want = None
     args = []
@@ -1199,7 +1109,6 @@ def main(argv):
         print("apfs.py: %s" % e, file=sys.stderr)
         return 1
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

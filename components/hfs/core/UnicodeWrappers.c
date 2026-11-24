@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -47,21 +47,16 @@ enum {
 	kMaxFileExtensionChars = 5	/* does not include dot */
 };
 
-
 #define EXTENSIONCHAR(c)	(((c) >= 0x61 && (c) <= 0x7A) || \
 				 ((c) >= 0x41 && (c) <= 0x5A) || \
 				 ((c) >= 0x30 && (c) <= 0x39))
 
-
 #define IsHexDigit(c)		(((c) >= (u_int8_t) '0' && (c) <= (u_int8_t) '9') || \
 				 ((c) >= (u_int8_t) 'A' && (c) <= (u_int8_t) 'F'))
 
-
 static void	GetFilenameExtension( ItemCount length, ConstUniCharArrayPtr unicodeStr, char* extStr );
 
-
 static u_int32_t	HexStringToInteger( u_int32_t length, const u_int8_t *hexStr );
-
 
 /*
  * Get filename extension (if any) as a C string
@@ -79,7 +74,7 @@ GetFilenameExtension(ItemCount length, ConstUniCharArrayPtr unicodeStr, char * e
 
 	if ( length < 3 )
 		return;		/* "x.y" is smallest possible extension */
-	
+
 	if ( length < (kMaxFileExtensionChars + 2) )
 		maxExtChars = length - 2;	/* save room for prefix + dot */
 	else
@@ -104,19 +99,17 @@ GetFilenameExtension(ItemCount length, ConstUniCharArrayPtr unicodeStr, char * e
 		else
 			break;
 	}
-	
+
 	/* if we found one then copy it */
 	if ( foundExtension ) {
 		u_int8_t *extStrPtr = (u_int8_t *)extStr;
 		const UniChar *unicodeStrPtr = &unicodeStr[i];
-		
+
 		for ( i = 0; i <= extChars; ++i )
 			*(extStrPtr++) = (u_int8_t) *(unicodeStrPtr++);
 		extStr[extChars + 1] = '\0';	/* terminate extension + dot */
 	}
 }
-
-
 
 /*
  * Count filename extension characters (if any)
@@ -132,7 +125,7 @@ CountFilenameExtensionChars( const unsigned char * filename, u_int32_t length )
 
 	if ( length < 3 )
 		return 0;	/* "x.y" is smallest possible extension	*/
-	
+
 	if ( length < (kMaxFileExtensionChars + 2) )
 		maxExtChars = length - 2;	/* save room for prefix + dot */
 	else
@@ -158,10 +151,9 @@ CountFilenameExtensionChars( const unsigned char * filename, u_int32_t length )
 		else
 			break;
 	}
-	
+
 	return 0;
 }
-
 
 /*
  * extract the file id from a mangled name
@@ -189,7 +181,7 @@ GetEmbeddedFileID(const unsigned char * filename, u_int32_t length, u_int32_t *p
 
 	/* skip over dot plus extension characters */
 	if ( extChars > 0 )
-		length -= (extChars + 1);	
+		length -= (extChars + 1);
 
 	/* scan for file id digits */
 	for ( i = length - 1; i >= 0; --i) {
@@ -210,8 +202,6 @@ GetEmbeddedFileID(const unsigned char * filename, u_int32_t length, u_int32_t *p
 
 	return 0;
 }
-
-
 
 static u_int32_t
 HexStringToInteger(u_int32_t length, const u_int8_t *hexStr)
@@ -240,7 +230,6 @@ HexStringToInteger(u_int32_t length, const u_int8_t *hexStr)
 
 	return value;
 }
-
 
 /*
  * Routine:	FastRelString
@@ -282,9 +271,9 @@ int32_t	FastRelString( ConstStr255Param str1, ConstStr255Param str2 )
 
 		aChar = *(str1++);
 		bChar = *(str2++);
-		
-		if (aChar != bChar)		//	If they don't match exacly, do case conversion
-		{	
+
+		if (aChar != bChar)
+		{
 			u_int16_t	aSortWord, bSortWord;
 
 			aSortWord = compareTable[aChar];
@@ -296,73 +285,11 @@ int32_t	FastRelString( ConstStr255Param str1, ConstStr255Param str2 )
 			if (aSortWord < bSortWord)
 				return -1;
 		}
-		
-		//	If characters match exactly, then go on to next character immediately without
-		//	doing any extra work.
+
 	}
-	
-	//	if you got to here, then return bestGuess
+
 	return bestGuess;
-}	
-
-
-
-//
-//	FastUnicodeCompare - Compare two Unicode strings; produce a relative ordering
-//
-//	    IF				RESULT
-//	--------------------------
-//	str1 < str2		=>	-1
-//	str1 = str2		=>	 0
-//	str1 > str2		=>	+1
-//
-//	The lower case table starts with 256 entries (one for each of the upper bytes
-//	of the original Unicode char).  If that entry is zero, then all characters with
-//	that upper byte are already case folded.  If the entry is non-zero, then it is
-//	the _index_ (not byte offset) of the start of the sub-table for the characters
-//	with that upper byte.  All ignorable characters are folded to the value zero.
-//
-//	In pseudocode:
-//
-//		Let c = source Unicode character
-//		Let table[] = lower case table
-//
-//		lower = table[highbyte(c)]
-//		if (lower == 0)
-//			lower = c
-//		else
-//			lower = table[lower+lowbyte(c)]
-//
-//		if (lower == 0)
-//			ignore this character
-//
-//	To handle ignorable characters, we now need a loop to find the next valid character.
-//	Also, we can't pre-compute the number of characters to compare; the string length might
-//	be larger than the number of non-ignorable characters.  Further, we must be able to handle
-//	ignorable characters at any point in the string, including as the first or last characters.
-//	We use a zero value as a sentinel to detect both end-of-string and ignorable characters.
-//	Since the File Manager doesn't prevent the NUL character (value zero) as part of a filename,
-//	the case mapping table is assumed to map u+0000 to some non-zero value (like 0xFFFF, which is
-//	an invalid Unicode character).
-//
-//	Pseudocode:
-//
-//		while (1) {
-//			c1 = GetNextValidChar(str1)			//	returns zero if at end of string
-//			c2 = GetNextValidChar(str2)
-//
-//			if (c1 != c2) break					//	found a difference
-//
-//			if (c1 == 0)						//	reached end of string on both strings at once?
-//				return 0;						//	yes, so strings are equal
-//		}
-//
-//		// When we get here, c1 != c2.  So, we just need to determine which one is less.
-//		if (c1 < c2)
-//			return -1;
-//		else
-//			return 1;
-//
+}
 
 int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCount length1,
 							register ConstUniCharArrayPtr str2, register ItemCount length2)
@@ -377,7 +304,7 @@ int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCo
 		/* Set default values for c1, c2 in case there are no more valid chars */
 		c1 = 0;
 		c2 = 0;
-		
+
 		/* Find next non-ignorable char from str1, or zero if no more */
 		while (length1 && c1 == 0) {
 			c1 = *(str1++);
@@ -391,8 +318,7 @@ int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCo
 			if ((temp = lowerCaseTable[c1>>8]) != 0)
 				c1 = lowerCaseTable[temp + (c1 & 0x00FF)];
 		}
-		
-		
+
 		/* Find next non-ignorable char from str2, or zero if no more */
 		while (length2 && c2 == 0) {
 			c2 = *(str2++);
@@ -406,14 +332,14 @@ int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCo
 			if ((temp = lowerCaseTable[c2>>8]) != 0)
 				c2 = lowerCaseTable[temp + (c2 & 0x00FF)];
 		}
-		
-		if (c1 != c2)		//	found a difference, so stop looping
+
+		if (c1 != c2)
 			break;
-		
-		if (c1 == 0)		//	did we reach the end of both strings at the same time?
-			return 0;		//	yes, so strings are equal
+
+		if (c1 == 0)
+			return 0;
 	}
-	
+
 	if (c1 < c2)
 		return -1;
 	else
@@ -423,10 +349,10 @@ int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCo
 /*
  * UnicodeBinaryCompare
  * Compare two UTF-16 strings and perform case-sensitive (binary) matching against them.
- * 
+ *
  * Results are emitted like FastUnicodeCompare:
- * 
- * 
+ *
+ *
  *	    IF				RESULT
  *	--------------------------
  *	str1 < str2		=>	-1
@@ -436,7 +362,7 @@ int32_t FastUnicodeCompare ( register ConstUniCharArrayPtr str1, register ItemCo
  * The case matching source code is greatly simplified due to the lack of case-folding
  * in this comparison routine. We compare, in order: the lengths, then do character-by-
  * character comparisons.
- * 
+ *
  */
 int32_t UnicodeBinaryCompare (register ConstUniCharArrayPtr str1, register ItemCount len1,
 							register ConstUniCharArrayPtr str2, register ItemCount len2) {
@@ -444,7 +370,7 @@ int32_t UnicodeBinaryCompare (register ConstUniCharArrayPtr str1, register ItemC
 	uint16_t c2;
 	int string_length;
 	int32_t result = 0;
-	
+
 	/* Set default values for the two character pointers */
 	c1 = 0;
 	c2 = 0;
@@ -471,17 +397,16 @@ int32_t UnicodeBinaryCompare (register ConstUniCharArrayPtr str1, register ItemC
 			result = 1;
 			break;
 		}
-		
+
 		if (c1 < c2) {
 			result = -1;
 			break;
 		}
-		/* If equal, iterate to the next two respective chars */		
+		/* If equal, iterate to the next two respective chars */
 	}
 
 	return result;
 }
-
 
 OSErr
 ConvertUnicodeToUTF8Mangled(ByteCount srcLen, ConstUniCharArrayPtr srcStr, ByteCount maxDstLen,

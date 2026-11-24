@@ -4,7 +4,6 @@
 #include <deque>
 #include <mutex>
 #include <thread>
-// hakios_metal.h over the C++ core.
 #include <string>
 
 #ifdef __APPLE__
@@ -36,14 +35,9 @@ const char* failed(const std::string& why) {
     lastError = why;
     return nullptr;
 }
-}  // namespace
+}
 
 namespace {
-// Deferred recording (hakios_metal_queue_set_deferred): what a command buffer is told to record is done by one thread
-// of the queue's own, in the order it was told, while the caller goes on -- CoreAnimation's render thread then spends
-// on a draw only the copy of its arguments, and the encoding (some 40 us a draw on the phone, 2 November) runs on
-// another core beside its next work. One thread for all of a queue's command buffers: CommandQueue's pools are not made
-// for two recorders at once, and commits stay in order. What the caller asks back waits for that buffer's work first.
 class Deferrer {
 public:
     Deferrer() : thread_([this] { run(); }) {}
@@ -63,13 +57,11 @@ public:
         }
         more_.notify_one();
     }
-    // until the jobs posted for one command buffer are done
     void drain(std::atomic<int>* pending) {
         if (pending->load() == 0 || inWorker()) return;
         std::unique_lock<std::mutex> g(m_);
         done_.wait(g, [&] { return pending->load() == 0; });
     }
-    // until every job is done (before the caller records something itself)
     void drainAll() {
         if (inWorker()) return;
         std::unique_lock<std::mutex> g(m_);
@@ -100,10 +92,10 @@ private:
     std::deque<Job> q_;
     bool busy_ = false, quit_ = false;
     static thread_local bool worker_;
-    std::thread thread_;   // last: started once the members above exist
+    std::thread thread_;
 };
 thread_local bool Deferrer::worker_ = false;
-}  // namespace
+}
 
 struct hakios_metal_device {
     std::unique_ptr<Gpu> gpu;
@@ -112,44 +104,40 @@ struct hakios_metal_buffer {
     std::shared_ptr<Buffer> buffer;
 };
 struct hakios_metal_library {
-    std::vector<uint8_t> bytes;   // the library's own copy: MetalLibrary points into it
+    std::vector<uint8_t> bytes;
     MetalLibrary lib;
 };
 struct hakios_metal_kernel {
-    std::shared_ptr<CompiledKernel> kernel;   // shared with every command buffer that dispatched it and has not completed
+    std::shared_ptr<CompiledKernel> kernel;
 };
 struct hakios_metal_queue {
     std::unique_ptr<CommandQueue> queue;
-    std::shared_ptr<Deferrer> deferrer;   // hakios_metal_queue_set_deferred's; destroyed first (its thread drains)
+    std::shared_ptr<Deferrer> deferrer;
     ~hakios_metal_queue() { deferrer.reset(); }
 };
 struct hakios_metal_cb {
     std::shared_ptr<CommandBuffer> cb;
-    // hakios_metal_cb_set_vertex_textures's tables, sticky as an encoder's state is: the texture objects held so that
-    // what a later draw names is alive, the samplers copied (their four words are all a draw takes)
     std::vector<std::shared_ptr<Texture>> vsTextures;
     std::vector<std::optional<Sampler>> vsSamplers;
-    uint32_t threadgroupLength = 0;   // hakios_metal_cb_set_threadgroup_length's, for the dispatches that follow
-    std::shared_ptr<Buffer> indirect;  // hakios_metal_cb_set_indirect's, for the next draw alone
-    std::vector<CommandBuffer::DrawTime> drawTimes;   // hakios_metal_cb_draw_time's, read at its first call (I 0)
+    uint32_t threadgroupLength = 0;
+    std::shared_ptr<Buffer> indirect;
+    std::vector<CommandBuffer::DrawTime> drawTimes;
     uint64_t indirectOffset = 0;
-    std::shared_ptr<Deferrer> deferrer;   // the queue's, when it records deferred
-    std::atomic<int> pending{0};          // jobs posted for this buffer and not yet done
+    std::shared_ptr<Deferrer> deferrer;
+    std::atomic<int> pending{0};
 };
 struct hakios_metal_texture {
-    std::shared_ptr<Texture> texture;   // its Buffer is kept by every command buffer that dispatched over it
+    std::shared_ptr<Texture> texture;
 };
 struct hakios_metal_sampler {
-    Sampler sampler;                    // four words, copied into each dispatch's table: nothing of it stays on the GPU
+    Sampler sampler;
 };
 struct hakios_metal_program {
-    std::shared_ptr<CompiledProgram> program;   // shared with every command buffer that drew with it and has not completed
-    unsigned color = 0;                         // the colour format it was linked for (hakios_metal_program_specialize links again)
+    std::shared_ptr<CompiledProgram> program;
+    unsigned color = 0;
 };
 
 namespace {
-// deferred recording: whether this call is to be posted rather than done here, and copies of what it names that outlive
-// the caller's (the handles are a shared_ptr each: a copy keeps the object alive whatever the caller frees meanwhile)
 bool deferring(hakios_metal_cb* cb) { return cb->deferrer != nullptr && !Deferrer::inWorker(); }
 void syncAll(hakios_metal_cb* cb) { if (cb->deferrer != nullptr) cb->deferrer->drainAll(); }
 void syncOne(hakios_metal_cb* cb) { if (cb->deferrer != nullptr) cb->deferrer->drain(&cb->pending); }
@@ -175,7 +163,6 @@ template <class T>
 std::vector<T> copyOf(const T* a, unsigned n) { return a != nullptr ? std::vector<T>(a, a + n) : std::vector<T>(); }
 template <class T>
 const T* ptrOf(const std::vector<T>& v, const T* original) { return original != nullptr ? v.data() : nullptr; }
-// a render pass and the textures and buffer it names (made in place: it points into itself)
 struct PassCopy {
     hakios_metal_render_pass pass;
     hakios_metal_texture color0, depth, stencil, more[7];
@@ -195,13 +182,12 @@ struct PassCopy {
     }
     const hakios_metal_render_pass* get() const { return given ? &pass : nullptr; }
 };
-// a draw done on the queue's thread is refused there: what the caller would have done with a refusal, done there
 void refusedThere(hakios_metal_cb* cb, int r) {
     if (r == 0) return;
     std::fprintf(stderr, "HakiosMetal: refused (deferred): %s\n", lastError.c_str());
     cb->cb->refuseWork(lastError);
 }
-}  // namespace
+}
 
 namespace hakios::metal { extern std::atomic<uint32_t> gBuffersMade, gBuffersReused; extern std::atomic<uint64_t> gBytesMade; }
 extern "C" {
@@ -211,11 +197,8 @@ void hakios_metal_buffer_counts(unsigned* made, unsigned* reused, unsigned long 
     *bytes = hakios::metal::gBytesMade.exchange(0);
 }
 
-
 const char* hakios_metal_error(void) { return lastError.c_str(); }
 
-// A635 remains the fallback for older kernels that do not name their chip (0).
-// A640 selects its complete profile before any buffers or compiler threads exist.
 bool hakios_metal_chip_known(uint32_t chip) { return a6xx::profileForChip(chip) != nullptr; }
 [[maybe_unused]] static bool chipKnown(uint32_t chip) { return hakios_metal_chip_known(chip); }
 
@@ -351,7 +334,7 @@ int hakios_metal_argument_buffer_layout(const void* bitcode, size_t size, unsign
 int hakios_metal_kernel_resource(hakios_metal_kernel* k, unsigned i, unsigned* kind, unsigned* index, unsigned* sizeBytes) {
     if (i >= k->kernel->resources.size()) return -1;
     const Resource& r = k->kernel->resources[i];
-    if (kind) *kind = unsigned(r.kind);   // Resource::Kind is numbered as hakios_metal_resource_kind is
+    if (kind) *kind = unsigned(r.kind);
     if (index) *index = r.index;
     if (sizeBytes) *sizeBytes = r.sizeBytes;
     return 0;
@@ -381,8 +364,6 @@ void hakios_metal_buffer_free(hakios_metal_buffer* b) { delete b; }
 void* hakios_metal_buffer_contents(hakios_metal_buffer* b) { return b->buffer->contents(); }
 uint64_t hakios_metal_buffer_length(hakios_metal_buffer* b) { return b->buffer->length(); }
 uint64_t hakios_metal_buffer_gpu_address(hakios_metal_buffer* b) { return b->buffer->gpuAddress(); }
-
-// --- textures and samplers ---------------------------------------------------------------------------------------------
 
 hakios_metal_texture* hakios_metal_texture_new(hakios_metal_device* d, unsigned type, unsigned pixelFormat, unsigned width, unsigned height,
                                                unsigned usage) {
@@ -537,7 +518,7 @@ hakios_metal_texture* hakios_metal_texture_new_levels(hakios_metal_device* d, un
                                                       unsigned levels, unsigned usage) {
     TextureDesc desc;
     desc.mipLevels = levels;
-    desc.type = TextureType(type);           // Metal's own numbers, as the header says: an unknown one is refused by name
+    desc.type = TextureType(type);
     desc.format = PixelFormat(pixelFormat);
     desc.width = width;
     desc.height = height;
@@ -598,7 +579,7 @@ hakios_metal_texture* textureOverSurface(hakios_metal_device* d, unsigned surfac
     r->texture = std::move(t);
     return r;
 }
-}  // namespace
+}
 
 hakios_metal_texture* hakios_metal_texture_new_iosurface(hakios_metal_device* d, unsigned surfaceId, unsigned plane, unsigned pixelFormat, unsigned width,
                                                          unsigned height, unsigned usage) {
@@ -765,8 +746,6 @@ int hakios_metal_kernel_resource_texture(hakios_metal_kernel* k, unsigned i, uns
     if (i >= k->kernel->resources.size()) return -1;
     const Resource& r = k->kernel->resources[i];
     if (r.kind != Resource::kTexture && r.kind != Resource::kImage && r.kind != Resource::kSampler) return -1;
-    // MTLTextureType's numbers (MTLTexture.h) from the dimension the instructions address: 1D 0 / 1DArray 1, 2D 2 /
-    // 2DArray 3, Cube 5 / CubeArray 6, 3D 7; ~0u for a sampler or a declared texture no instruction touches
     unsigned type = ~0u;
     switch (r.textureDim) {
     case kTexDim1D: type = r.textureArray ? 1 : 0; break;
@@ -775,7 +754,6 @@ int hakios_metal_kernel_resource_texture(hakios_metal_kernel* k, unsigned i, uns
     case kTexDim3D: type = 7; break;
     default: break;
     }
-    // the access the instructions make, when they address the index (Kernel::textures); the declaration's otherwise
     unsigned bits = (r.read ? 1u : 0u) | (r.write ? 2u : 0u);
     if (r.kind != Resource::kSampler && r.index < kMaxTextureSlots) {
         const KernelTexture& t = k->kernel->kernel.textures[r.index];
@@ -815,9 +793,6 @@ hakios_metal_cb* hakios_metal_cb_new(hakios_metal_queue* q) {
 
 void hakios_metal_cb_free(hakios_metal_cb* cb) {
     syncOne(cb);
-    // one in flight is waited for first: its callback is handed this very pointer. One already completed is not, and
-    // must not be: the last reference may go inside its own callback (an Objective-C object released there), and
-    // waiting there for the end of what is running would wait forever.
     CommandBuffer::Status s = cb->cb->status();
     if (s == CommandBuffer::kCommitted || s == CommandBuffer::kScheduled) {
         cb->cb->waitUntilCompleted();
@@ -832,7 +807,6 @@ int hakios_metal_cb_copy(hakios_metal_cb* cb, hakios_metal_buffer* from, uint64_
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
         return -1;
     }
-    // the buffers live until the GPU is done with them, whatever the caller frees meanwhile
     cb->cb->keep(from->buffer);
     cb->cb->keep(to->buffer);
     return 0;
@@ -863,7 +837,7 @@ int hakios_metal_cb_blit(hakios_metal_cb* cb, hakios_metal_texture* from, unsign
 int hakios_metal_cb_blit_rotated(hakios_metal_cb* cb, hakios_metal_texture* from, hakios_metal_texture* to, unsigned rotation) {
     syncAll(cb);
     render::Options o;
-    o.rotate2d = uint8_t(rotation > 5 ? 6 : rotation);   // (a value past 5 still refused by encodeBlit, not wrapped into range)
+    o.rotate2d = uint8_t(rotation > 5 ? 6 : rotation);
     const Texture &f = *from->texture, &t = *to->texture;
     if (!cb->cb->blit(f, 0, render::BlitRect{0, 0, f.width(), f.height()}, t, 0, render::BlitRect{0, 0, t.width(), t.height()}, false, o)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
@@ -1027,8 +1001,6 @@ int hakios_metal_cb_generate_mipmaps(hakios_metal_cb* cb, hakios_metal_texture* 
 }
 
 namespace {
-// the dispatches' shared half: the bindings from the C tables, the dispatch itself (DO), and what has to live until
-// the GPU is done with it
 int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
                  hakios_metal_texture* const* textures, unsigned textureCount, hakios_metal_sampler* const* samplers, unsigned samplerCount,
                  const std::function<bool(const Bindings&)>& dispatch) {
@@ -1047,14 +1019,11 @@ int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffe
     for (unsigned i = 0; i < samplerCount; i++) {
         if (samplers[i] != nullptr) b.samplers[i] = &samplers[i]->sampler;
     }
-    // the kernel's own constexpr samplers at the indices the front end gave them (past the API's)
     for (const auto& [index, sampler] : k->kernel->inlineSamplers) {
         if (b.samplers.size() <= index) b.samplers.resize(index + 1, nullptr);
         b.samplers[index] = &sampler;
     }
-    // the encoder's threadgroup memory goes past the kernel's static arrays, where the front end put the argument
     if (k->kernel->hasThreadgroupArg) b.sharedBytes = k->kernel->threadgroupArgBase + cb->threadgroupLength;
-    // the members of its argument buffers, from what the sets hold, at the indices the front end gave them
     std::vector<std::shared_ptr<const void>> members;
     std::string whyMembers;
     if (!bindArgumentBuffers(k->kernel->resources, &b, &members, &whyMembers)) {
@@ -1070,18 +1039,16 @@ int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffe
     for (unsigned i = 0; i < count; i++) {
         if (buffers[i] != nullptr) cb->cb->keep(buffers[i]->buffer);
     }
-    // the textures' memory as the buffers': kept until the GPU is done, whatever the caller frees meanwhile (the
-    // dispatch keeps the Buffer already; the Texture object itself is kept so that a freed handle leaves nothing dangling)
     for (unsigned i = 0; i < textureCount; i++) {
         if (textures[i] != nullptr) {
             cb->cb->keep(textures[i]->texture->buffer());
             cb->cb->keepAlive(textures[i]->texture);
         }
     }
-    cb->cb->keepAlive(k->kernel);   // the words the dispatch names live until the GPU is done with them
+    cb->cb->keepAlive(k->kernel);
     return 0;
 }
-}  // namespace
+}
 
 int hakios_metal_cb_dispatch2(hakios_metal_cb* cb, hakios_metal_kernel* k, const unsigned groups[3], const unsigned threads[3],
                               hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
@@ -1101,7 +1068,7 @@ int hakios_metal_cb_dispatch_indirect(hakios_metal_cb* cb, hakios_metal_kernel* 
     const uint32_t t[3] = {threads[0], threads[1], threads[2]};
     const int r = dispatchWith(cb, k, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
                                [&](const Bindings& b) { return cb->cb->dispatchIndirect(k->kernel->kernel, *args->buffer, argsOffset, t, b); });
-    if (r == 0) cb->cb->keep(args->buffer);   // the GPU reads the counts out of it as it runs
+    if (r == 0) cb->cb->keep(args->buffer);
     return r;
 }
 
@@ -1132,8 +1099,6 @@ int hakios_metal_cb_dispatch(hakios_metal_cb* cb, hakios_metal_kernel* k, const 
                              hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count) {
     return hakios_metal_cb_dispatch2(cb, k, groups, threads, buffers, offsets, count, nullptr, 0, nullptr, 0);
 }
-
-// --- the render path: a program of two stages, and one draw of it -------------------------------------------------------
 
 static hakios_metal_program* programOf(std::shared_ptr<CompiledStage> vs, std::shared_ptr<CompiledStage> fs, unsigned colorPixelFormat) {
     std::string why;
@@ -1175,15 +1140,12 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
         failed(why);
         return nullptr;
     }
-    // no fragment bitcode: a pipeline with no fragment function (a depth-only one), which runs null_fs -- a fragment
-    // function of our own that writes nothing (tools/kernels/null_fs.ll), compiled as any other so that it links
     if (fsBitcode == nullptr || fsSize == 0) {
         fsBitcode = kernels::null_fs_bc;
         fsSize = sizeof kernels::null_fs_bc;
         fsConstants = nullptr;
         fsCount = 0;
     }
-    // the FS's device buffers past the VS's in the one IBO table the two share
     std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numSsbos);
     if (fs == nullptr) {
         failed(why);
@@ -1236,7 +1198,6 @@ hakios_metal_program* hakios_metal_program_specialize_part(hakios_metal_program*
         failed(why);
         return nullptr;
     }
-    // the pipeline's own state, which the base was given after it was linked
     p->program.vertexDescriptor = was.vertexDescriptor;
     p->program.blend = was.blend;
     for (uint32_t i = 0; i + 1 < kMaxColorOutputs; i++) p->program.moreBlend[i] = was.moreBlend[i];
@@ -1252,7 +1213,6 @@ unsigned hakios_metal_program_stage_words(hakios_metal_program* p, unsigned stag
     return (stage == 0 ? p->program->program.vs : p->program->program.fs).k.numWords;
 }
 
-// FUNCTION of LIBRARY as WANT (a vertex or a fragment function): its bitcode, or nullptr with the reason left
 static bool functionBitcode(hakios_metal_library* l, const char* function, MetalFunction::Type want, const uint8_t** bytes, uint64_t* length) {
     const MetalFunction* f = l->lib.find(function != nullptr ? function : "");
     if (f == nullptr || !l->lib.bitcode(*f, bytes, length)) {
@@ -1280,7 +1240,6 @@ hakios_metal_program* hakios_metal_program_new(hakios_metal_library* vsLibrary, 
 void hakios_metal_program_free(hakios_metal_program* p) { delete p; }
 const char* hakios_metal_program_name(hakios_metal_program* p) { return p->program->name.c_str(); }
 
-// STAGE 0 is the vertex stage, 1 the fragment stage; another number has no resources
 static const CompiledStage* stageOf(hakios_metal_program* p, unsigned stage) {
     return stage == 0 ? p->program->vs.get() : stage == 1 ? p->program->fs.get() : nullptr;
 }
@@ -1347,14 +1306,13 @@ unsigned hakios_metal_program_color_writes(hakios_metal_program* p) {
     const Program& program = p->program->program;
     unsigned mask = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs && i < program.fs.numColorOutputs; i++) {
-        if (i == 1 && program.fs.dualSrcBlend) continue;   // (the blend's second source, not attachment 1)
+        if (i == 1 && program.fs.dualSrcBlend) continue;
         const ColorBlend& cb = i == 0 ? program.blend : program.moreBlend[i - 1];
         if (program.fs.colorRegid[i] != a6xx::kRegidNone && (cb.writeMask & 0xf) != 0) mask |= 1u << i;
     }
     return mask;
 }
 
-// the C interface's pass as the core's: attachment 0, 1 to 7, the depth attachment and their actions
 static RenderPass passOf(const struct hakios_metal_render_pass* pass) {
     RenderPass rp;
     if (pass == nullptr) return rp;
@@ -1386,14 +1344,13 @@ static RenderPass passOf(const struct hakios_metal_render_pass* pass) {
     return rp;
 }
 
-// the pass's texture objects, alive until the GPU is done with them, whatever the caller frees meanwhile
 static void keepPassAlive(hakios_metal_cb* cb, const struct hakios_metal_render_pass* pass) {
     if (pass->color0 != nullptr) cb->cb->keepAlive(pass->color0->texture);
     for (const auto& m : pass->more) {
         if (m.texture != nullptr) cb->cb->keepAlive(m.texture->texture);
     }
     if (pass->depth != nullptr) cb->cb->keepAlive(pass->depth->texture);
-    if (pass->visibility != nullptr) cb->cb->keep(pass->visibility->buffer);   // the result words the draws write
+    if (pass->visibility != nullptr) cb->cb->keep(pass->visibility->buffer);
 }
 
 int hakios_metal_cb_draw(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios_metal_render_pass* pass,
@@ -1405,19 +1362,14 @@ int hakios_metal_cb_draw(hakios_metal_cb* cb, hakios_metal_program* p, const str
 }
 
 namespace {
-// the draws of the C interface in one: INDEX_BUFFER non-NULL is an indexed draw
 int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios_metal_render_pass* pass, const struct hakios_metal_viewport* viewport,
                const struct hakios_metal_scissor* scissor, unsigned primitive, unsigned vertexStart, unsigned vertexCount, unsigned instanceCount,
                hakios_metal_buffer* indexBuffer, unsigned indexType, uint64_t indexOffset, int baseVertex, unsigned baseInstance,
                hakios_metal_buffer* const* vsBuffers, const uint64_t* vsOffsets, unsigned vsCount, hakios_metal_buffer* const* fsBuffers,
                const uint64_t* fsOffsets, unsigned fsCount, hakios_metal_texture* const* fsTextures, unsigned fsTextureCount,
                hakios_metal_sampler* const* fsSamplers, unsigned fsSamplerCount) {
-    // an indirect draw's words in place of the counts (hakios_metal_cb_set_indirect): taken first, so that this draw
-    // alone has them whether it is drawn or refused
     std::shared_ptr<Buffer> indirect = std::move(cb->indirect);
     cb->indirect = nullptr;
-    // the two [[buffer(n)]] tables by Metal's index (setVertexBuffer / setFragmentBuffer); render::encode reads what each
-    // stage's pushed ranges name and refuses a range with nothing bound by name
     auto table = [](hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count) {
         Bindings b;
         b.buffers.resize(count);
@@ -1427,8 +1379,6 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         return b;
     };
     Bindings vsb = table(vsBuffers, vsOffsets, vsCount);
-    // the vertex stage's textures and samplers, as hakios_metal_cb_set_vertex_textures left them, and its own constexpr
-    // samplers past them, as the fragment stage's below
     for (const auto& t : cb->vsTextures) vsb.textures.push_back(t.get());
     for (const auto& m : cb->vsSamplers) vsb.samplers.push_back(m ? &*m : nullptr);
     for (const auto& [index, sampler] : p->program->vs->inlineSamplers) {
@@ -1436,7 +1386,6 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         vsb.samplers[index] = &sampler;
     }
     Bindings fsb = table(fsBuffers, fsOffsets, fsCount);
-    // the fragment stage's [[texture(n)]] and [[sampler(n)]] by Metal's index (setFragmentTexture / setFragmentSamplerState)
     fsb.textures.resize(fsTextureCount, nullptr);
     for (unsigned i = 0; i < fsTextureCount; i++) {
         if (fsTextures != nullptr && fsTextures[i] != nullptr) fsb.textures[i] = fsTextures[i]->texture.get();
@@ -1445,12 +1394,10 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
     for (unsigned i = 0; i < fsSamplerCount; i++) {
         if (fsSamplers != nullptr && fsSamplers[i] != nullptr) fsb.samplers[i] = &fsSamplers[i]->sampler;
     }
-    // the fragment function's own constexpr samplers at the indices the front end gave them (past the API's)
     for (const auto& [index, sampler] : p->program->fs->inlineSamplers) {
         if (fsb.samplers.size() <= index) fsb.samplers.resize(index + 1, nullptr);
         fsb.samplers[index] = &sampler;
     }
-    // both stages' argument-buffer members, from what the sets hold, at the indices the front end gave them
     std::vector<std::shared_ptr<const void>> members;
     std::string whyMembers;
     if (!bindArgumentBuffers(p->program->vs->resources, &vsb, &members, &whyMembers) ||
@@ -1461,8 +1408,6 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
     }
     for (auto& m : members) cb->cb->keepAlive(std::move(m));
     const RenderPass rp = passOf(pass);
-    // what MTLRenderCommandEncoder's default viewport covers: the first attachment the pass has, colour before depth
-    // (a depth-only pass's is the depth texture)
     const Texture* target = rp.color0;
     uint32_t targetLevel = rp.level;
     for (unsigned i = 0; target == nullptr && i < kMaxColorOutputs - 1; i++) {
@@ -1485,11 +1430,9 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
     d.baseInstance = baseInstance;
     d.indirect = indirect.get();
     d.indirectOffset = cb->indirectOffset;
-    // MTLRenderCommandEncoder's defaults: a viewport over the whole attachment with depth 0..1, no scissor (the whole attachment)
     if (viewport != nullptr) {
         d.viewport = Viewport{viewport->x, viewport->y, viewport->width, viewport->height, viewport->znear, viewport->zfar};
     } else {
-        // (the level drawn into: a pass into mip level 1 of a 512 x 512 texture covers 256 x 256)
         d.viewport = Viewport{0, 0, target != nullptr ? double(target->level(targetLevel).width) : 1.0,
                               target != nullptr ? double(target->level(targetLevel).height) : 1.0, 0, 1};
     }
@@ -1522,23 +1465,21 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
         return -1;
     }
-    // the bound buffers live until the GPU has read them, whatever the caller frees meanwhile
     for (unsigned i = 0; i < vsCount; i++) if (vsBuffers != nullptr && vsBuffers[i] != nullptr) cb->cb->keep(vsBuffers[i]->buffer);
     for (unsigned i = 0; i < fsCount; i++) if (fsBuffers != nullptr && fsBuffers[i] != nullptr) cb->cb->keep(fsBuffers[i]->buffer);
-    // the target's memory and object, and the program's words, live until the GPU is done, whatever the caller frees meanwhile
     if (target != nullptr) cb->cb->keep(target->buffer());
     keepPassAlive(cb, pass);
     cb->cb->keepAlive(p->program);
     for (unsigned i = 0; i < fsTextureCount; i++) {
-        if (fsTextures != nullptr && fsTextures[i] != nullptr) cb->cb->keepAlive(fsTextures[i]->texture);   // the draw keeps the memory already
+        if (fsTextures != nullptr && fsTextures[i] != nullptr) cb->cb->keepAlive(fsTextures[i]->texture);
     }
     for (const auto& t : cb->vsTextures) {
         if (t != nullptr) cb->cb->keepAlive(t);
     }
-    if (indirect != nullptr) cb->cb->keep(indirect);   // the CP reads the draw's words out of it as it runs
+    if (indirect != nullptr) cb->cb->keep(indirect);
     return 0;
 }
-}  // namespace
+}
 
 void hakios_metal_cb_set_vertex_textures(hakios_metal_cb* cb, hakios_metal_texture* const* textures, unsigned textureCount,
                                          hakios_metal_sampler* const* samplers, unsigned samplerCount) {
@@ -1562,7 +1503,6 @@ void hakios_metal_cb_set_vertex_textures(hakios_metal_cb* cb, hakios_metal_textu
 }
 
 namespace {
-// a draw's arguments as the C interface takes them, copied (deferred recording)
 struct DrawCopy {
     hakios_metal_program program;
     PassCopy pass;
@@ -1596,7 +1536,7 @@ struct DrawCopy {
     const uint64_t* vso() const { return ptrOf(vsOffsets, vsOffsetsGiven); }
     const uint64_t* fso() const { return ptrOf(fsOffsets, fsOffsetsGiven); }
 };
-}  // namespace
+}
 
 int hakios_metal_cb_draw2(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios_metal_render_pass* pass,
                           const struct hakios_metal_viewport* viewport, const struct hakios_metal_scissor* scissor, unsigned primitive,
@@ -1663,7 +1603,7 @@ int hakios_metal_cb_draw_indexed(hakios_metal_cb* cb, hakios_metal_program* p, c
     }
     int r = drawCommon(cb, p, pass, viewport, scissor, primitive, 0, indexCount, instanceCount, indexBuffer, indexType, indexOffset, baseVertex, baseInstance,
                        vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures, fsTextureCount, fsSamplers, fsSamplerCount);
-    if (r == 0) cb->cb->keep(indexBuffer->buffer);   // the indices live until the GPU has read them, whatever the caller frees
+    if (r == 0) cb->cb->keep(indexBuffer->buffer);
     return r;
 }
 
@@ -1717,4 +1657,4 @@ int64_t hakios_metal_cb_gpu_nanoseconds(hakios_metal_cb* cb) {
     return cb->cb->gpuNanoseconds();
 }
 
-}  // extern "C"
+}

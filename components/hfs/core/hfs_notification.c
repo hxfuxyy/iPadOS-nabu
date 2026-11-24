@@ -3,7 +3,7 @@
  * Copyright (C) 2003-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -51,9 +51,7 @@
 #include "BTreesInternal.h"
 #include "FileMgrInternal.h"
 
-
-
-void hfs_generate_volume_notifications(struct hfsmount *hfsmp) 
+void hfs_generate_volume_notifications(struct hfsmount *hfsmp)
 {
 	fsid_t fsid;
 	u_int32_t freeblks, state=999;
@@ -65,7 +63,7 @@ void hfs_generate_volume_notifications(struct hfsmount *hfsmp)
 
 	fsid.val[0] = hfsmp->hfs_raw_dev;
 	fsid.val[1] = vfs_typenum(HFSTOVFS(hfsmp));
-	
+
 	freeblks = hfs_freeblks(hfsmp, 1);
 
 	/*
@@ -115,7 +113,6 @@ void hfs_generate_volume_notifications(struct hfsmount *hfsmp)
 		printf("hfs: set VeryLowDisk: vol:%s, freeblks:%d, dangerlimit:%d\n", hfsmp->vcbVN, freeblks, hfsmp->hfs_freespace_notify_dangerlimit);
 
 #if HFS_SPARSE_DEV
-		// If we're a sparse device, dump some info about the backing store..
 		hfs_lock_mount(hfsmp);
 		vnode_t backing_vp = hfsmp->hfs_backingvp;
 		if (backing_vp && vnode_get(backing_vp) != 0)
@@ -187,7 +184,7 @@ void hfs_generate_volume_notifications(struct hfsmount *hfsmp)
 			}
 			if (hfsmp->hfs_notification_conditions & VQ_VERYLOWDISK) {
 				printf("hfs: clear VeryLowDisk: vol:%s, freeblks:%d, dangerlimit:%d\n", hfsmp->vcbVN, freeblks, hfsmp->hfs_freespace_notify_warninglimit);
-			} 
+			}
 			hfsmp->hfs_notification_conditions &= ~(VQ_VERYLOWDISK|VQ_LOWDISK|VQ_NEARLOWDISK);
 			if (hfsmp->hfs_notification_conditions == 0) {
 				vfs_event_signal(&fsid, VQ_UPDATE|VQ_DESIRED_DISK, (intptr_t)NULL);

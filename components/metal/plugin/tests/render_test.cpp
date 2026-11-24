@@ -1,12 +1,4 @@
-// The render path against the fake GPU: render::encode's refusals, each on its sentence with nothing reaching the GPU;
-// the words it writes for the first draw's case (a 64x64 RGBA8Unorm target, tri_flat and tri_color), each held to the
-// literal worked out by hand in a6xx-draw.md and tests/a6xx_test.cpp; the Options switches, each shown to remove or
-// change exactly its registers; then draws that complete on the fake, whose checks are read back through lastDraw, and
-// for every one of the fake's checks a mutation twin it refuses, by its sentence (compute_test's Encoded/Raw shape).
-// The fake rasterizes nothing: coverage, the edge rule, the y orientation and the bytes are the phone's
-// (hakios-metal-probe stage 9).
-//
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -74,8 +66,6 @@ std::shared_ptr<Texture> target(Rig& r, uint32_t w = 64, uint32_t h = 64, uint32
 constexpr uint32_t regid(uint32_t n, uint32_t c) { return n * 4 + c; }
 constexpr uint8_t kSlotPos = 0, kSlotVar0 = 32, kSlotVertexId = 9, kSlotBaryPerspPixel = 56, kFragData0 = 4;
 
-// A stage with no register read: every regid field kRegidNone, nothing else set. A zero-initialized Stage would name
-// r0.x everywhere (regid 0 is a real register), which is why the fixture writer and this helper spell 0xfc out.
 Stage emptyStage(uint8_t kind, const Kernel& k) {
     Stage s{};
     s.k = k;
@@ -88,10 +78,6 @@ Stage emptyStage(uint8_t kind, const Kernel& k) {
     return s;
 }
 
-// The first draw's pair, built by hand from the ir3 listings in air-vs-fs.md (the shape, not the fixtures' words: the
-// program is end_only's 32 dwords, which the fake does not run): a VS reading [[vertex_id]] in r0.x and writing its
-// position in r0.y (constlen 8, ir3's floor for a VS), an FS writing [[color(0)]] from r0.x with no varying (constlen 0,
-// an unused perspective-pixel barycentric entry at r63.x as ir3 leaves it).
 Stage handVs() {
     Kernel k = kernels::end_only;
     k.name = "hand_vs";
@@ -135,7 +121,6 @@ Draw wholeDraw(uint32_t vertexCount = 3, uint32_t w = 64, uint32_t h = 64) {
     return d;
 }
 
-// a stream built by hand or mutated, run through the raw path: what the fake says about it
 struct Raw {
     explicit Raw(Rig& r) : rig(r) {
         int e = 0;
@@ -154,7 +139,6 @@ struct Raw {
     std::unique_ptr<Bo> bo;
 };
 
-// the draw's own words, as render::encode writes them over buffers of this rig, for a test to read or mutate
 struct Encoded {
     Encoded(Rig& r, const Program& p, const RenderPass& pass, const Draw& d, const render::Options& o = render::Options{}, const Bindings& vsb = Bindings{},
             const Bindings& fsb = Bindings{}) {
@@ -165,12 +149,11 @@ struct Encoded {
         CHECK(vsProgram != nullptr && fsProgram != nullptr && table != nullptr);
         memcpy(vsProgram->contents(), p.vs.k.words, 4ull * p.vs.k.numWords);
         memcpy(fsProgram->contents(), p.fs.k.words, 4ull * p.fs.k.numWords);
-        memset(table->contents(), 0xee, render::kTableBytes);   // the encoder must zero what the GPU reads of it
+        memset(table->contents(), 0xee, render::kTableBytes);
         ok = render::encode(stream, p, pass, d, vsb, fsb, vsProgram->gpuAddress(), fsProgram->gpuAddress(), table->gpuAddress(),
                             static_cast<uint8_t*>(table->contents()), &why, o);
         error = why;
     }
-    // the index of the first type-7 header of OPCODE, or -1
     size_t find(uint32_t opcode, size_t from = 0) const {
         const auto& w = stream.words();
         for (size_t i = from; i < w.size();) {
@@ -180,8 +163,6 @@ struct Encoded {
         }
         return size_t(-1);
     }
-    // the index of the VALUE word of the LAST type-4 write that covers register REG, or -1 (the one the GPU keeps: the
-    // batch start zeroes the 32 fetch sizes before the draw writes the ones it uses)
     size_t findLastReg(uint32_t reg) const {
         const auto& w = stream.words();
         size_t found = size_t(-1);
@@ -192,7 +173,6 @@ struct Encoded {
         }
         return found;
     }
-    // the index of the VALUE word of the first type-4 write that covers register REG, or -1
     size_t findReg(uint32_t reg) const {
         const auto& w = stream.words();
         for (size_t i = 0; i < w.size();) {
@@ -202,7 +182,6 @@ struct Encoded {
         }
         return size_t(-1);
     }
-    // the last value written to REG (the registers hold the last write), or NONE when it is never written
     static constexpr uint32_t kNone = 0xdeadbeef;
     uint32_t reg(uint32_t r) const {
         const auto& w = stream.words();
@@ -214,7 +193,6 @@ struct Encoded {
         }
         return v;
     }
-    // how many type-4 writes cover REG
     uint32_t writes(uint32_t r) const {
         const auto& w = stream.words();
         uint32_t count = 0;
@@ -225,7 +203,6 @@ struct Encoded {
         }
         return count;
     }
-    // the first CP_EVENT_WRITE of EVENT: its header index, or -1
     size_t findEvent(uint32_t event) const {
         const auto& w = stream.words();
         for (size_t i = 0; i < w.size();) {
@@ -238,7 +215,6 @@ struct Encoded {
         }
         return size_t(-1);
     }
-    // the first CP_LOAD_STATE6* header of OPCODE whose word 0 names TYPE into BLOCK, or -1
     size_t findLoad(uint32_t opcode, a6xx::a6xx_state_type type, a6xx::a6xx_state_block block) const {
         const auto& w = stream.words();
         for (size_t i = 0; i < w.size();) {
@@ -266,8 +242,6 @@ void expectRefusal(const std::string& got, const char* want) {
     if (got != want) std::fprintf(stderr, "  got      \"%s\"\n  expected \"%s\"\n", got.c_str(), want);
 }
 
-// encode refuses with exactly WANT, adds nothing to the stream, and a command buffer carrying the same draw ends with
-// that error and nothing submitted
 void refused(Rig& r, const Program& p, const RenderPass& pass, const Draw& d, const char* want, const render::Options& o = render::Options{}) {
     Encoded e(r, p, pass, d, o);
     CHECK(!e.ok);
@@ -278,9 +252,7 @@ void refused(Rig& r, const Program& p, const RenderPass& pass, const Draw& d, co
     expectRefusal(cb->error(), want);
     CHECK_EQ(r.fake->stats().submits, 0u);
 }
-}  // namespace
-
-// --- the refusals, each by its sentence, nothing reaching the GPU -------------------------------------------------------
+}
 
 TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
     Rig r;
@@ -288,7 +260,6 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
     RenderPass pass;
     pass.color0 = t.get();
     Draw d = wholeDraw();
-    // the stages' kinds
     {
         Program p = handProgram();
         p.vs = handFs();
@@ -297,19 +268,15 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p.fs = handVs();
         refused(r, p, pass, d, "hand_vs is not a fragment stage");
     }
-    // what a stage shares with a compute kernel: compute.cpp's refusals, the stage's name in them
     {
         Program p = handProgram();
-        p.vs.k.instrlen = 2;   // 32 words hold one unit
+        p.vs.k.instrlen = 2;
         refused(r, p, pass, d, "hand_vs: 32 words do not hold its instrlen of 2 units");
         p = handProgram();
-        static const std::vector<uint32_t> longWords(128 * 32, 0);   // 128 units of nothing: long enough to hold the instrlen
+        static const std::vector<uint32_t> longWords(128 * 32, 0);
         p.fs.k.words = longWords.data();
         p.fs.k.numWords = uint32_t(longWords.size());
         p.fs.k.instrlen = 128;
-        // longer than the instruction cache: drawn, SP_FS_INSTRLEN the whole program, the preload capped at 127 units
-        // (the fake faults on a preload of 128, which hangs this GPU, and on one longer than INSTRLEN); the rest is
-        // fetched from SP_FS_OBJ_START as the shader runs, which is what turnip and Gallium leave to the hardware too
         {
             Encoded e(r, p, pass, d);
             CHECK(e.ok);
@@ -320,23 +287,21 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p.fs.k.numSamp = 32;
         refused(r, p, pass, d, "hand_fs: numSamp 32 does not fit SP_xS_CONFIG.NSAMP's 5 bits (31 at most)");
         p = handProgram();
-        p.vs.k.numSsbos = 1;   // a device buffer: the 3D IBO table, refused here for want of the buffer
+        p.vs.k.numSsbos = 1;
         p.vs.k.numIbos = 1;
         refused(r, p, pass, d, "hand_vs: no buffer bound at index 0 (a device buffer it addresses)");
-        p.vs.k.numIbos = 2;    // an image beside it
+        p.vs.k.numIbos = 2;
         refused(r, p, pass, d, "hand_vs has 2 IBO slots for 1 device buffer(s): images in a draw are not served");
         p = handProgram();
-        p.fs.k.numUbos = 1;   // an indexed constant buffer: served through a UBO descriptor, refused here for want of the buffer
+        p.fs.k.numUbos = 1;
         refused(r, p, pass, d, "hand_fs: no buffer bound at index 0 (a constant buffer it indexes)");
         p = handProgram();
-        p.fs.k.numUboRanges = 1;   // a pushed range, served -- but nothing is bound at its block
+        p.fs.k.numUboRanges = 1;
         refused(r, p, pass, d, "hand_fs: no buffer bound at index 0 (its constant buffer)");
         p = handProgram();
-        p.fs.k.textures[0].kind = kTexSampled;   // ...and numTextureSlots left at 0
+        p.fs.k.textures[0].kind = kTexSampled;
         refused(r, p, pass, d, "hand_fs samples texture 0 past its numTextureSlots of 0: the stage's tables disagree");
         p.fs.k.numTextureSlots = 1;
-        // nothing bound at a declared slot: the encoder alone refuses it, and a command buffer binds the queue's null
-        // texture there (an uber shader declares slots a draw never reaches) and draws
         {
             Encoded e(r, p, pass, d);
             CHECK(!e.ok);
@@ -348,13 +313,11 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p = handProgram();
         p.vs.k.textures[0].kind = kTexSampled;
         p.vs.k.numTextureSlots = 1;
-        // the VS's textures are served as the FS's (SB6_VS_TEX): the same refusal of an empty slot by the encoder, and the
-        // same null texture from a command buffer, which then loads one descriptor into the vertex block
         {
             Encoded e(r, p, pass, d);
             CHECK(!e.ok);
             expectRefusal(e.error, "hand_vs: no texture bound at index 0");
-            Rig r2;   // a rig of its own: this one submits, and the refusals around it count on none
+            Rig r2;
             auto t2 = target(r2);
             RenderPass pass2 = pass;
             pass2.color0 = t2.get();
@@ -364,8 +327,6 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
                 cb->commit();
                 cb->waitUntilCompleted();
             };
-            // the twin first: the hand stage's SP_VS_CONFIG says no texture (numSamp 0) while one is loaded, which the
-            // fake must call out -- else its VS rule judges nothing
             drawOnce(p);
             CHECK_EQ(r2.fake->stats().faults, 1u);
             expectRefusal(r2.fake->stats().lastFault, "SP_VS_CONFIG names 0 textures and 0 samplers; SP_VS_TEX_COUNT says 1 (NTEX must cover it and equal NSAMP)");
@@ -393,28 +354,25 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p.vs.k.driverParamsOffsetVec4 = 8;
         refused(r, p, pass, d, "hand_vs: its driver params at vec4 8 run past its constlen of 8");
         p = handProgram();
-        p.fs.k.constantDataSize = 16;   // with no UBO of ir3's to read it through (constantDataUbo 0): nothing could read it
+        p.fs.k.constantDataSize = 16;
         refused(r, p, pass, d, "hand_fs carries 16 bytes of constant data that no UBO of ir3's reads, or outside its words");
         p = handProgram();
         static const uint32_t imm[4] = {1, 2, 3, 4};
         p.fs.k.immediates = imm;
-        p.fs.k.numImmediates = 4;   // one vec4 at 0 of a constlen of 0
+        p.fs.k.numImmediates = 4;
         refused(r, p, pass, d, "hand_fs: 1 vec4 of constants at 0 run past its constlen of 0");
         p = handProgram();
         p.vs.k.constlen = 400;
         p.fs.k.constlen = 116;
         refused(r, p, pass, d, "the two stages need 516 vec4 of constants together (400 + 116): the pipeline has 512 (ir3_compiler.c max_const_pipeline)");
     }
-    // the vertex stage's shape
     {
         Program p = handProgram();
-        p.vs.inputs[p.vs.numInputs++] = StageInput{15, regid(2, 0), 0x3, 0, 0, 0, 0, 0};   // VERT_ATTRIB_GENERIC0: [[attribute(0)]]
+        p.vs.inputs[p.vs.numInputs++] = StageInput{15, regid(2, 0), 0x3, 0, 0, 0, 0, 0};
         p.vs.numAttributes = 1;
         refused(r, p, pass, d, "hand_vs reads [[attribute(0)]], which the vertex descriptor does not describe");
         p = handProgram();
         p.vs.pointSizeRegid = regid(1, 0);
-        // a point size: linked after the position (VPC_VS_PACK.PSIZELOC, PC_VS_OUT_CNTL.PSIZE) whatever is drawn, and a
-        // point draw is a point list of that size (CoreAnimation's fixed_vert_lph_gen writes one into its triangles too)
         {
             using namespace a6xx;
             p.link = Linkage{};
@@ -440,16 +398,12 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         refused(r, p, pass, d, "hand_vs writes a layer or viewport index: not served");
         p = handProgram();
         p.vs.positionRegid = a6xx::kRegidNone;
-        refused(r, p, pass, d, "hand_vs writes no position: nothing to rasterize");   // render::link's sentence
+        refused(r, p, pass, d, "hand_vs writes no position: nothing to rasterize");
     }
-    // the fragment stage's shape
     {
         Program p = handProgram();
         p.fs.numColorOutputs = 2;
         p.fs.colorRegid[1] = regid(1, 0);
-        // [[color(1)]] with no attachment 1, and [[color(2)]] with nothing at 1 or 2: drawn, the output written nowhere
-        // (Metal discards an output whose pipeline slot has no format); a_colour_output_with_no_attachment_is_written_nowhere
-        // has the registers
         {
             Encoded e(r, p, pass, d);
             CHECK(e.ok);
@@ -464,8 +418,6 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p = handProgram();
         p.fs.numColorOutputs = 9;
         refused(r, p, pass, d, "hand_fs writes 9 colour output(s): 8 at most are served");
-        // a stage writing depth is drawn: into a pass with no depth attachment its depth goes nowhere (no DEPTH_REGID,
-        // no FRAG_WRITES_Z), and with one it is the depth the attachment takes, after the stage (LATE_Z)
         p = handProgram();
         p.fs.depthRegid = regid(1, 0);
         {
@@ -510,13 +462,13 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p.fs.perSamp = 1;
         refused(r, p, pass, d, "hand_fs runs per sample: no multisampling is served");
         p = handProgram();
-        p.fs.fbRead = 1;   // a stage that reads its target with no fetch slot of its own: it gets the barrier, nothing to refuse
+        p.fs.fbRead = 1;
         {
             Encoded fb(r, p, pass, d);
             CHECK(fb.ok);
         }
         p = handProgram();
-        p.fs.dualSrcBlend = 1;   // served: its second colour (DATA1, register r1.x here) is the blend's second source
+        p.fs.dualSrcBlend = 1;
         p.fs.numColorOutputs = 2;
         p.fs.colorRegid[1] = regid(1, 0);
         {
@@ -527,8 +479,8 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
             CHECK(e.reg(REG_A6XX_RB_FS_OUTPUT_CNTL0) & A6XX_RB_FS_OUTPUT_CNTL0_DUAL_COLOR_IN_ENABLE);
             CHECK(e.reg(REG_A6XX_SP_BLEND_CNTL) & A6XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE);
             CHECK(e.reg(REG_A6XX_RB_BLEND_CNTL) & A6XX_RB_BLEND_CNTL_DUAL_COLOR_IN_ENABLE);
-            CHECK_EQ(e.reg(REG_A6XX_SP_FS_OUTPUT_CNTL1), A6XX_SP_FS_OUTPUT_CNTL1_MRT(1));      // one attachment
-            CHECK_EQ(e.reg(regSpFsOutputReg(1)) & 0xff, uint32_t(regid(1, 0)));      // and the second source's register
+            CHECK_EQ(e.reg(REG_A6XX_SP_FS_OUTPUT_CNTL1), A6XX_SP_FS_OUTPUT_CNTL1_MRT(1));
+            CHECK_EQ(e.reg(regSpFsOutputReg(1)) & 0xff, uint32_t(regid(1, 0)));
         }
         p = handProgram();
         p.fs.readsPrimid = 1;
@@ -536,14 +488,12 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p = handProgram();
         p.fs.numSamplerPrefetch = 1;
         refused(r, p, pass, d, "hand_fs prefetches a texture and loads none: ir3's tables disagree");
-        // a varying the vertex stage does not write: render::link's sentence
         p = handProgram();
         p.fs.inputs[1] = StageInput{kSlotVar0, uint8_t(regid(0, 2)), 0xf, 0, 0, 1, 0, 0};
         p.fs.numInputs = 2;
         p.fs.totalIn = 4;
         refused(r, p, pass, d, "the fragment stage reads varying slot 32 (VAR0), which the vertex stage does not write");
     }
-    // the target
     {
         Program p = handProgram();
         RenderPass none;
@@ -566,14 +516,13 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         RenderPass odd = pass;
         odd.load = LoadAction(7);
         refused(r, p, odd, d, "load action 7: MTLLoadAction is DontCare (0), Load (1) or Clear (2)");
-        RenderPass dontStore = pass;   // DontCare is served (stored anyway, in sysmem); another number is not
+        RenderPass dontStore = pass;
         dontStore.store = StoreAction::kDontCare;
         Encoded dc(r, p, dontStore, d);
         CHECK(dc.ok);
         dontStore.store = StoreAction(5);
         refused(r, p, dontStore, d, "store action 5: Store (1) and DontCare (0) are served");
     }
-    // the draw
     {
         Program p = handProgram();
         Draw x = d;
@@ -592,7 +541,7 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         x.viewport.width = 0;
         refused(r, p, pass, x, "a viewport of 0 x 64 pixels: both sides must be positive");
         x = d;
-        x.viewport.x = 64;   // past the window altogether (one that only reaches past it is drawn, clipped: below)
+        x.viewport.x = 64;
         refused(r, p, pass, x, "viewport (64.000000, 0.000000, 64.000000, 64.000000) covers no pixel of the 64 x 64 target");
         x = d;
         x.viewport.y = -64;
@@ -602,7 +551,7 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
             x = d;
             x.viewport.x = -8;
             x.viewport.y = 4;
-            x.viewport.width = 100;   // (the window 64 x 64: the viewport scissor clamped to (0, 4)-(63, 63))
+            x.viewport.width = 100;
             Encoded e(r, p, pass, x);
             CHECK(e.ok);
             CHECK_EQ(e.reg(regGrasScViewportScissor(REG_A6XX_GRAS_SC_VIEWPORT_SCISSOR_TL, 0)), scissorXY(0, 4));
@@ -618,8 +567,6 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
     CHECK_EQ(r.fake->stats().submits, 0u);
 }
 
-// --- the words, against the literals worked out by hand (a6xx-draw.md; tests/a6xx_test.cpp) ---------------------------------
-
 TEST(render_encodes_the_first_triangles_registers) {
     Rig r;
     auto t = target(r);
@@ -629,24 +576,22 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
     using namespace a6xx;
-    // the table: the timestamps zeroed, the border colour entry zeroed, the hole zeroed; the rest untouched
     const uint32_t* tw = e.tableWords();
-    for (uint32_t i = 0; i < render::kTableZeroedBytes / 4; i++) CHECK_EQ(tw[render::kTableTimestampsAt / 4 + i], 0u);   // the tail's, the depth ones, the Clears'
+    for (uint32_t i = 0; i < render::kTableZeroedBytes / 4; i++) CHECK_EQ(tw[render::kTableTimestampsAt / 4 + i], 0u);
     for (uint32_t i = 0; i < 32; i++) CHECK_EQ(tw[render::kTableBorderColorAt / 4 + i], 0u);
     CHECK_EQ(tw[render::kTableZeroedBytes / 4], 0xeeeeeeeeu);
-    // the batch start: CP_SET_MODE first, the three invalidates, HLSQ_INVALIDATE_CMD all, a WFI, the static table...
     const auto& w = e.stream.words();
     CHECK_EQ(e.find(CP_SET_MODE), size_t(0));
     CHECK_EQ(w[1], 0u);
     CHECK_EQ(e.findEvent(PC_CCU_INVALIDATE_COLOR), size_t(2));
     CHECK_EQ(e.findEvent(PC_CCU_INVALIDATE_DEPTH), size_t(4));
     CHECK_EQ(e.findEvent(CACHE_INVALIDATE), size_t(6));
-    CHECK_EQ(e.reg(REG_A6XX_SP_FLOAT_CNTL), uint32_t(A6XX_SP_FLOAT_CNTL_F16_NO_INF));   // fd6's value (turnip's is 0): a bisect item
+    CHECK_EQ(e.reg(REG_A6XX_SP_FLOAT_CNTL), uint32_t(A6XX_SP_FLOAT_CNTL_F16_NO_INF));
     CHECK_EQ(e.reg(REG_A6XX_GRAS_UNKNOWN_8110), 2u);
     CHECK_EQ(e.reg(REG_A6XX_VFD_ADD_OFFSET), uint32_t(A6XX_VFD_ADD_OFFSET_VERTEX));
-    CHECK_EQ(e.reg(REG_A6XX_VPC_SO_DISABLE), 1u);   // turnip's static 1 (fd6 writes 0 in its sysmem prep): not switchable yet
+    CHECK_EQ(e.reg(REG_A6XX_VPC_SO_DISABLE), 1u);
     CHECK_EQ(e.reg(REG_A6XX_RB_ALPHA_CONTROL), 0u);
-    CHECK_EQ(e.writes(REG_A6XX_RB_ALPHA_CONTROL), 2u);   // the static tail's and blendZsa's
+    CHECK_EQ(e.writes(REG_A6XX_RB_ALPHA_CONTROL), 2u);
     for (uint32_t i = 0; i < kVfdFetchCount; i++) CHECK_EQ(e.reg(vfdFetchSize(i)), 0u);
     {
         size_t ds = e.find(CP_SET_DRAW_STATE);
@@ -659,7 +604,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_SP_TP_BORDER_COLOR_BASE_ADDR), uint32_t(border));
     CHECK_EQ(e.reg(REG_A6XX_SP_TP_BORDER_COLOR_BASE_ADDR + 1), uint32_t(border >> 32));
     CHECK_EQ(e.reg(REG_A6XX_SP_PS_TP_BORDER_COLOR_BASE_ADDR), uint32_t(border));
-    // RB_CCU_CNTL 0x10000000 right after a WFI
     {
         size_t ccu = e.findReg(REG_A6XX_RB_CCU_CNTL);
         CHECK(ccu != size_t(-1));
@@ -667,7 +611,6 @@ TEST(render_encodes_the_first_triangles_registers) {
         pm4::Header before = pm4::decode(w[ccu - 2]);
         CHECK(before.kind == pm4::Header::kCommand && before.opcode == pm4::kWaitForIdle && before.count == 0);
     }
-    // the pass begin
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_TL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR), 0x003f003fu);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_2D_RESOLVE_CNTL_2), 0x003f003fu);
@@ -679,13 +622,12 @@ TEST(render_encodes_the_first_triangles_registers) {
     {
         size_t marker = e.find(CP_SET_MARKER);
         CHECK(marker != size_t(-1));
-        CHECK_EQ(w[marker + 1], 1u);   // RM6_DIRECT_RENDER
+        CHECK_EQ(w[marker + 1], 1u);
         CHECK(e.find(CP_SKIP_IB2_ENABLE_GLOBAL) > marker);
         CHECK_EQ(w[e.find(CP_SKIP_IB2_ENABLE_GLOBAL) + 1], 0u);
         CHECK_EQ(w[e.find(CP_SET_VISIBILITY_OVERRIDE) + 1], 1u);
         CHECK(e.find(CP_SET_MODE, marker) != size_t(-1));
     }
-    // the begin LRZ_FLUSH (fd6's), the depth-less zs, the target, no MSAA, RB_RENDER_CNTL, LRZ off
     CHECK(e.findEvent(LRZ_FLUSH) != size_t(-1));
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_BUFFER_INFO), 0u);
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_BUFFER_INFO + 5), 0u);
@@ -694,7 +636,7 @@ TEST(render_encodes_the_first_triangles_registers) {
     {
         size_t mrt = e.findReg(regRbMrt(REG_A6XX_RB_MRT_BUF_INFO, 0));
         CHECK(mrt != size_t(-1));
-        CHECK_EQ(pm4::decode(w[mrt - 1]).count, 6u);   // six registers, not seven (a seventh is RB_MRT_CONTROL[1])
+        CHECK_EQ(pm4::decode(w[mrt - 1]).count, 6u);
         CHECK_EQ(w[mrt], 0x30u);
         CHECK_EQ(w[mrt + 1], 4u);
         CHECK_EQ(w[mrt + 2], 0x100u);
@@ -718,9 +660,8 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_RENDER_CNTL), 0x10u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_LRZ_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_RB_LRZ_CNTL), 0u);
-    CHECK_EQ(e.writes(REG_A6XX_GRAS_LRZ_CNTL), 3u);   // the static table's two and lrzOff's
+    CHECK_EQ(e.writes(REG_A6XX_GRAS_LRZ_CNTL), 3u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_LRZ_BUFFER_PITCH), 0u);
-    // the program config: VS and FS enabled, HS/DS/GS off, the constlens in units of 4 vec4
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_CONFIG), 0x100u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_VS_CNTL), 0x102u);
     CHECK_EQ(e.reg(REG_A6XX_SP_HS_CONFIG), 0u);
@@ -728,14 +669,13 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_CONFIG), 0x100u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_FS_CNTL), 0x100u);
     CHECK_EQ(e.reg(REG_A6XX_SP_IBO_COUNT), 0u);
-    // the two programs: tri_flat_vs has maxReg 2 (3 full registers), tri_flat_fs maxReg 0 (1)
-    CHECK_EQ(e.reg(REG_A6XX_SP_VS_CTRL_REG0), 0x00100180u);   // FULLREGFOOTPRINT 3 << 7 | MERGEDREGS bit 20
+    CHECK_EQ(e.reg(REG_A6XX_SP_VS_CTRL_REG0), 0x00100180u);
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_INSTRLEN), 1u);
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_OBJ_START), uint32_t(e.vsProgram->gpuAddress()));
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_OBJ_START + 1), uint32_t(e.vsProgram->gpuAddress() >> 32));
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_PVT_MEM_PARAM), 0u);
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_PVT_MEM_HW_STACK_OFFSET), 0u);
-    CHECK_EQ(e.reg(REG_A6XX_SP_FS_CTRL_REG0), 0x81000080u);   // FULLREGFOOTPRINT 1 << 7 | THREAD64 | UNK24 | MERGEDREGS bit 31
+    CHECK_EQ(e.reg(REG_A6XX_SP_FS_CTRL_REG0), 0x81000080u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_INSTRLEN), 1u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_OBJ_START), uint32_t(e.fsProgram->gpuAddress()));
     {
@@ -745,8 +685,7 @@ TEST(render_encodes_the_first_triangles_registers) {
         CHECK_EQ(w[vsLoad + 1], loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_VS_SHADER, 1));
         CHECK_EQ(w[vsLoad + 2], uint32_t(e.vsProgram->gpuAddress()));
         CHECK_EQ(w[fsLoad + 2], uint32_t(e.fsProgram->gpuAddress()));
-        CHECK_EQ(e.findLoad(CP_LOAD_STATE6_FRAG, ST6_SHADER, SB6_VS_SHADER), size_t(-1));   // never the FS opcode for the VS
-        // tri_flat_vs's two immediates at vec4 1 (c0 is PRIMITIVE_PARAM), padded to one vec4, direct, by the VS opcode
+        CHECK_EQ(e.findLoad(CP_LOAD_STATE6_FRAG, ST6_SHADER, SB6_VS_SHADER), size_t(-1));
         size_t imm = e.findLoad(CP_LOAD_STATE6_GEOM, ST6_CONSTANTS, SB6_VS_SHADER);
         CHECK(imm != size_t(-1));
         CHECK_EQ(w[imm + 1], loadState6_0(1, ST6_CONSTANTS, SS6_DIRECT, SB6_VS_SHADER, 1));
@@ -754,9 +693,8 @@ TEST(render_encodes_the_first_triangles_registers) {
         CHECK_EQ(w[imm + 4], 0x3f800000u);
         CHECK_EQ(w[imm + 5], 0xbf800000u);
         CHECK_EQ(w[imm + 7], 0u);
-        CHECK_EQ(e.findLoad(CP_LOAD_STATE6_FRAG, ST6_CONSTANTS, SB6_FS_SHADER), size_t(-1));   // the FS has none
+        CHECK_EQ(e.findLoad(CP_LOAD_STATE6_FRAG, ST6_CONSTANTS, SB6_FS_SHADER), size_t(-1));
     }
-    // the vertex fetch: no attributes, vertex id in r0.x, the tess/GS registers none, index offset 0
     CHECK_EQ(e.reg(REG_A6XX_PC_MULTIVIEW_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_VFD_CONTROL_0), 0u);
     CHECK_EQ(e.reg(REG_A6XX_VFD_CONTROL_1), 0xfcfcfc00u);
@@ -768,7 +706,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_VFD_INDEX_OFFSET), 0u);
     CHECK_EQ(e.reg(REG_A6XX_VFD_INSTANCE_START_OFFSET), 0u);
     CHECK_EQ(e.reg(REG_A6XX_PC_RESTART_INDEX), 0xffffffffu);
-    // the link, position only: r1.z (regid 6) at location 0, stride 4
     CHECK_EQ(e.reg(regSpVsOutReg(0)), 0x00000f06u);
     CHECK_EQ(e.reg(regSpVsVpcDstReg(0)), 0u);
     CHECK_EQ(e.reg(REG_A6XX_VPC_VS_PACK), 0x00ff0004u);
@@ -787,7 +724,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_PC_PS_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_VPC_SO_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_PC_SO_STREAM_CNTL), 0u);
-    // the FS's inputs: nothing read, so IJ_WRITE_DISABLE, every regid none, no varying anywhere
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL), 0x8u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_CONTROL_1_REG), 7u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_CONTROL_2_REG), 0xfcfcfcfcu);
@@ -801,7 +737,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_SAMPLE_CNTL), 0u);
     for (uint32_t i = 0; i < 4; i++) CHECK_EQ(e.reg(regVpcVarDisable(i)), 0xffffffffu);
     CHECK_EQ(e.reg(REG_A6XX_VPC_CNTL_0), 0xff00ff00u);
-    // the FS's outputs: colour in r0.x, one target, all four components
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_OUTPUT_CNTL0), 0xfcfcfc00u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_OUTPUT_CNTL1), 1u);
     CHECK_EQ(e.reg(regSpFsOutputReg(0)), 0u);
@@ -809,9 +744,8 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_FS_OUTPUT_CNTL0), 0u);
     CHECK_EQ(e.reg(REG_A6XX_RB_FS_OUTPUT_CNTL1), 1u);
     CHECK_EQ(e.reg(REG_A6XX_RB_RENDER_COMPONENTS), 0xfu);
-    // the rasterizer
     CHECK_EQ(e.reg(REG_A6XX_GRAS_CL_CNTL), 0xc0u);
-    CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_CNTL), 0x2014u);   // half-pixel lines, and FRONT_CW: Metal's default Clockwise front (probe 9cu)
+    CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_CNTL), 0x2014u);
     CHECK_EQ(e.reg(REG_A6XX_VPC_POLYGON_MODE), 3u);
     CHECK_EQ(e.reg(REG_A6XX_PC_POLYGON_MODE), 3u);
     CHECK_EQ(e.reg(REG_A6XX_PC_RASTER_CNTL), 0u);
@@ -821,8 +755,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_UNKNOWN_8A30), 0u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_CNTL), 2u);
     CHECK_EQ(e.reg(REG_A6XX_PC_PRIMITIVE_CNTL_0), 0u);
-    // the viewport: offsets 32, x scale 32, y scale MINUS 32 (Metal's orientation: the probe's orientation line decides),
-    // depth 0..1; the two scissors the whole target; the guardband at its maximum
     {
         size_t vp = e.findReg(REG_A6XX_GRAS_CL_VPORT_XOFFSET);
         CHECK(vp != size_t(-1));
@@ -843,7 +775,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_Z_CLAMP_MAX), 0x3f800000u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL + 1), 0x003f003fu);
-    // blending, depth and stencil off
     CHECK_EQ(e.reg(REG_A6XX_SP_BLEND_CNTL), 0x100u);
     CHECK_EQ(e.reg(REG_A6XX_RB_BLEND_CNTL), 0xffff0100u);
     CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)), 0x780u);
@@ -860,7 +791,6 @@ TEST(render_encodes_the_first_triangles_registers) {
     CHECK_EQ(e.reg(REG_A6XX_RB_STENCILWRMASK), 0u);
     CHECK_EQ(e.reg(REG_A6XX_RB_Z_BOUNDS_MIN), 0u);
     CHECK_EQ(e.reg(REG_A6XX_RB_Z_BOUNDS_MAX), 0x3f800000u);
-    // the draw: TRILIST, AUTO_INDEX, IGNORE_VISIBILITY, one instance, three vertices
     {
         size_t dr = e.find(CP_DRAW_INDX_OFFSET);
         CHECK(dr != size_t(-1));
@@ -868,8 +798,6 @@ TEST(render_encodes_the_first_triangles_registers) {
         CHECK_EQ(w[dr + 1], 0x84u);
         CHECK_EQ(w[dr + 2], 1u);
         CHECK_EQ(w[dr + 3], 3u);
-        // the tail after it: a WFI, the CCU colour flush writing 1 to the table (no TIMESTAMP bit) and its wait, LRZ_FLUSH,
-        // the cache flush writing 2 and its wait; no RB_DONE_TS
         CHECK(pm4::decode(w[dr + 4]).opcode == pm4::kWaitForIdle);
         size_t ccu = e.findEvent(PC_CCU_FLUSH_COLOR_TS);
         CHECK(ccu > dr);
@@ -890,21 +818,18 @@ TEST(render_encodes_the_first_triangles_registers) {
             }
             lrz = next;
         }
-        CHECK(lrz != size_t(-1) && lrz > wait);   // the tail's LRZ_FLUSH, beside the begin's
+        CHECK(lrz != size_t(-1) && lrz > wait);
         size_t cache = e.findEvent(CACHE_FLUSH_TS);
         CHECK(cache > lrz);
         CHECK_EQ(w[cache + 2], uint32_t(e.table->gpuAddress() + render::kTableTimestampsAt + 4));
         CHECK_EQ(w[cache + 4], 2u);
         CHECK_EQ(e.find(CP_WAIT_MEM_GTE, cache), cache + 5);
         CHECK_EQ(e.findEvent(RB_DONE_TS), size_t(-1));
-        CHECK_EQ(e.find(CP_WAIT_MEM_GTE, cache) + 5, w.size());   // and nothing after the last wait
+        CHECK_EQ(e.find(CP_WAIT_MEM_GTE, cache) + 5, w.size());
     }
 }
 
 TEST(render_encodes_the_varying_link_of_tri_color) {
-    // pair 2's numbers from air-vs-fs.md worked by hand over the fixtures' tables: the FS's VAR0 at inloc 0 takes the VS's
-    // r4.y (0x11), the position r3.y (0x0d) is appended at location 4, stride 8; the FS reads the perspective pixel
-    // barycentrics in r0.x and writes r0.z
     Rig r;
     auto t = target(r);
     RenderPass pass;
@@ -921,19 +846,18 @@ TEST(render_encodes_the_varying_link_of_tri_color) {
     CHECK_EQ(e.reg(regVpcVarDisable(0)), 0xfffffff0u);
     CHECK_EQ(e.reg(regVpcVarDisable(1)), 0xffffffffu);
     CHECK_EQ(e.reg(REG_A6XX_VPC_CNTL_0), 0xff01ff04u);
-    CHECK_EQ(e.reg(regVpcVaryingInterpMode(0)), 0u);   // smooth
-    CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL), 0u);   // ij_pixel is read: no IJ_WRITE_DISABLE
+    CHECK_EQ(e.reg(regVpcVaryingInterpMode(0)), 0u);
+    CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_CONTROL_3_REG), 0xfcfcfc00u);
     CHECK_EQ(e.reg(REG_A6XX_HLSQ_FS_CNTL_0), 2u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_CNTL), 1u);
     CHECK_EQ(e.reg(REG_A6XX_RB_RENDER_CONTROL0), 0x401u);
-    CHECK_EQ(e.reg(REG_A6XX_SP_FS_CTRL_REG0), 0x81400100u);   // FULLREGFOOTPRINT 2 | VARYING | UNK24 | MERGEDREGS
+    CHECK_EQ(e.reg(REG_A6XX_SP_FS_CTRL_REG0), 0x81400100u);
     CHECK_EQ(e.reg(regSpFsOutputReg(0)), 2u);
-    CHECK_EQ(e.reg(REG_A6XX_SP_VS_CTRL_REG0), 0x00100300u);   // maxReg 5: 6 full registers
+    CHECK_EQ(e.reg(REG_A6XX_SP_VS_CTRL_REG0), 0x00100300u);
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_INSTRLEN), 2u);
     CHECK_EQ(e.stream.words()[e.find(CP_DRAW_INDX_OFFSET) + 3], 6u);
     CHECK_EQ(e.stream.words()[e.findLoad(CP_LOAD_STATE6_GEOM, ST6_SHADER, SB6_VS_SHADER) + 1], loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_VS_SHADER, 2));
-    // and the hand-built pair encodes the same shape as tri_flat (position r0.y, vertex id r0.x, colour r0.x)
     Encoded h(r, handProgram(), pass, wholeDraw());
     CHECK(h.ok);
     CHECK_EQ(h.reg(regSpVsOutReg(0)), 0x00000f01u);
@@ -959,15 +883,14 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         change(o);
         return Encoded(r, p, pass, d, o);
     };
-    // each group off removes its registers and packets, and only its
     {
         Encoded e = with([](render::Options& o) { o.batchStart = false; });
         CHECK(e.ok);
         CHECK_EQ(e.reg(REG_A6XX_SP_FLOAT_CNTL), Encoded::kNone);
         CHECK_EQ(e.find(CP_SET_DRAW_STATE), size_t(-1));
         CHECK_EQ(e.reg(REG_A6XX_SP_TP_BORDER_COLOR_BASE_ADDR), Encoded::kNone);
-        CHECK_EQ(e.writes(REG_A6XX_RB_ALPHA_CONTROL), 1u);   // blendZsa's alone
-        CHECK_EQ(e.reg(REG_A6XX_RB_CCU_CNTL), 0x10000000u);   // ccuCntl is its own group
+        CHECK_EQ(e.writes(REG_A6XX_RB_ALPHA_CONTROL), 1u);
+        CHECK_EQ(e.reg(REG_A6XX_RB_CCU_CNTL), 0x10000000u);
         CHECK(e.stream.size() < whole.stream.size());
     }
     {
@@ -986,7 +909,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         CHECK_EQ(e.reg(REG_A6XX_GRAS_BIN_CONTROL), Encoded::kNone);
         CHECK_EQ(e.find(CP_SET_VISIBILITY_OVERRIDE), size_t(-1));
         CHECK_EQ(e.find(CP_SKIP_IB2_ENABLE_GLOBAL), size_t(-1));
-        CHECK(e.find(CP_SET_MARKER) != size_t(-1));   // the marker is its own switch
+        CHECK(e.find(CP_SET_MARKER) != size_t(-1));
     }
     {
         Encoded e = with([](render::Options& o) { o.binControlLrzFeedback = true; });
@@ -1023,16 +946,16 @@ TEST(render_options_switch_each_group_and_each_alternative) {
     }
     {
         Encoded e = with([](render::Options& o) { o.lrzOff = false; });
-        CHECK_EQ(e.writes(REG_A6XX_GRAS_LRZ_CNTL), 2u);   // the static table's two remain
+        CHECK_EQ(e.writes(REG_A6XX_GRAS_LRZ_CNTL), 2u);
         CHECK_EQ(e.reg(REG_A6XX_GRAS_LRZ_BUFFER_PITCH), Encoded::kNone);
         size_t lrz = e.findEvent(LRZ_FLUSH);
-        CHECK(lrz > e.find(CP_DRAW_INDX_OFFSET));   // only the tail's LRZ_FLUSH is left
+        CHECK(lrz > e.find(CP_DRAW_INDX_OFFSET));
     }
     {
         Encoded e = with([](render::Options& o) { o.programConfig = false; });
         CHECK_EQ(e.reg(REG_A6XX_HLSQ_VS_CNTL), Encoded::kNone);
         CHECK_EQ(e.reg(REG_A6XX_SP_FS_CONFIG), Encoded::kNone);
-        CHECK_EQ(e.writes(REG_A6XX_HLSQ_INVALIDATE_CMD), 1u);   // the batch start's alone
+        CHECK_EQ(e.writes(REG_A6XX_HLSQ_INVALIDATE_CMD), 1u);
     }
     {
         Encoded e = with([](render::Options& o) { o.programVs = false; });
@@ -1047,7 +970,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         Encoded e = with([](render::Options& o) { o.vfd = false; });
         CHECK_EQ(e.reg(REG_A6XX_VFD_CONTROL_1), Encoded::kNone);
         CHECK_EQ(e.reg(REG_A6XX_PC_RESTART_INDEX), Encoded::kNone);
-        CHECK_EQ(e.writes(REG_A6XX_PC_MULTIVIEW_CNTL), 1u);   // the static table's
+        CHECK_EQ(e.writes(REG_A6XX_PC_MULTIVIEW_CNTL), 1u);
     }
     {
         Encoded e = with([](render::Options& o) { o.vpc = false; });
@@ -1060,7 +983,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         CHECK_EQ(e.reg(REG_A6XX_HLSQ_CONTROL_3_REG), Encoded::kNone);
         CHECK_EQ(e.reg(REG_A6XX_VPC_CNTL_0), Encoded::kNone);
         CHECK_EQ(e.reg(regVpcVarDisable(3)), Encoded::kNone);
-        CHECK_EQ(e.writes(REG_A6XX_HLSQ_CONTROL_5_REG), 1u);   // the static table's
+        CHECK_EQ(e.writes(REG_A6XX_HLSQ_CONTROL_5_REG), 1u);
     }
     {
         Encoded e = with([](render::Options& o) { o.fsOutputs = false; });
@@ -1071,7 +994,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         Encoded e = with([](render::Options& o) { o.rast = false; });
         CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_CNTL), Encoded::kNone);
         CHECK_EQ(e.reg(REG_A6XX_GRAS_CL_CNTL), Encoded::kNone);
-        CHECK_EQ(e.writes(REG_A6XX_GRAS_SC_CNTL), 1u);   // the static table's
+        CHECK_EQ(e.writes(REG_A6XX_GRAS_SC_CNTL), 1u);
     }
     {
         Encoded e = with([](render::Options& o) { o.viewportScissor = false; });
@@ -1097,7 +1020,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
     }
     {
         Encoded e = with([](render::Options& o) { o.tailLrzFlush = false; });
-        CHECK(e.findEvent(LRZ_FLUSH) < e.find(CP_DRAW_INDX_OFFSET));   // the begin's stays, the tail's goes
+        CHECK(e.findEvent(LRZ_FLUSH) < e.find(CP_DRAW_INDX_OFFSET));
         size_t dr = e.find(CP_DRAW_INDX_OFFSET);
         bool after = false;
         for (size_t i = dr; i < e.stream.size();) {
@@ -1126,20 +1049,19 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         CHECK((e.stream.words()[ccu + 1] & CP_EVENT_WRITE_0_TIMESTAMP) != 0);
         CHECK((whole.stream.words()[whole.findEvent(PC_CCU_FLUSH_COLOR_TS) + 1] & CP_EVENT_WRITE_0_TIMESTAMP) == 0);
     }
-    // the draw's own knobs: a half viewport, a scissor, a vertex start, a strip, a 48x20 target
     {
         Draw half = d;
         half.viewport = Viewport{0, 0, 32, 64, 0, 1};
         Encoded e(r, p, pass, half);
         CHECK(e.ok);
         size_t vp = e.findReg(REG_A6XX_GRAS_CL_VPORT_XOFFSET);
-        CHECK_EQ(e.stream.words()[vp], 0x41800000u);       // x offset 16
-        CHECK_EQ(e.stream.words()[vp + 1], 0x41800000u);   // x scale 16
-        CHECK_EQ(e.stream.words()[vp + 2], 0x42000000u);   // y offset 32
-        CHECK_EQ(e.stream.words()[vp + 3], 0xc2000000u);   // y scale -32
+        CHECK_EQ(e.stream.words()[vp], 0x41800000u);
+        CHECK_EQ(e.stream.words()[vp + 1], 0x41800000u);
+        CHECK_EQ(e.stream.words()[vp + 2], 0x42000000u);
+        CHECK_EQ(e.stream.words()[vp + 3], 0xc2000000u);
         CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_VIEWPORT_SCISSOR_TL + 1), 0x003f001fu);
-        CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL + 1), 0x003f003fu);   // the scissor stays the whole target
-        CHECK_EQ(e.reg(REG_A6XX_GRAS_CL_GUARDBAND_CLIP_ADJ), 0x0007fdffu);       // 16/16: still MAX_GB (exponent 11)
+        CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL + 1), 0x003f003fu);
+        CHECK_EQ(e.reg(REG_A6XX_GRAS_CL_GUARDBAND_CLIP_ADJ), 0x0007fdffu);
         Draw sc = d;
         sc.scissor = Scissor{8, 4, 16, 32};
         Encoded s(r, p, pass, sc);
@@ -1154,7 +1076,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         strip.primitive = Primitive::kTriangleStrip;
         strip.vertexCount = 4;
         Encoded st(r, p, pass, strip);
-        CHECK_EQ(st.stream.words()[st.find(CP_DRAW_INDX_OFFSET) + 1], 0x86u);   // DI_PT_TRISTRIP 6
+        CHECK_EQ(st.stream.words()[st.find(CP_DRAW_INDX_OFFSET) + 1], 0x86u);
         CHECK_EQ(st.stream.words()[st.find(CP_DRAW_INDX_OFFSET) + 3], 4u);
         auto small = target(r, 48, 20);
         RenderPass sp;
@@ -1165,10 +1087,9 @@ TEST(render_options_switch_each_group_and_each_alternative) {
         CHECK_EQ(o.reg(regRbMrt(REG_A6XX_RB_MRT_PITCH, 0)), 4u);
         CHECK_EQ(o.reg(regRbMrt(REG_A6XX_RB_MRT_ARRAY_PITCH, 0)), 0x80u);
         size_t ovp = o.findReg(REG_A6XX_GRAS_CL_VPORT_XOFFSET);
-        CHECK_EQ(o.stream.words()[ovp], 0x41c00000u);       // 24
-        CHECK_EQ(o.stream.words()[ovp + 2], 0x41200000u);   // 10
-        CHECK_EQ(o.stream.words()[ovp + 3], 0xc1200000u);   // -10
-        // an sRGB target sets both sRGB bits; a BGRA one the swap
+        CHECK_EQ(o.stream.words()[ovp], 0x41c00000u);
+        CHECK_EQ(o.stream.words()[ovp + 2], 0x41200000u);
+        CHECK_EQ(o.stream.words()[ovp + 3], 0xc1200000u);
         auto srgb = target(r, 64, 64, kTextureUsageRenderTarget, PixelFormat::kBGRA8UnormSrgb);
         RenderPass sg;
         sg.color0 = srgb.get();
@@ -1180,10 +1101,7 @@ TEST(render_options_switch_each_group_and_each_alternative) {
     }
 }
 
-// --- draws that complete on the fake, read back through lastDraw --------------------------------------------------------
-
 namespace {
-// one draw through CommandBuffer::draw, committed and waited for; the command buffer is returned for its status and error
 std::shared_ptr<CommandBuffer> drawOnce(Rig& r, const Program& p, const RenderPass& pass, const Draw& d, const render::Options& o = render::Options{},
                                         const Bindings& vsb = Bindings{}, const Bindings& fsb = Bindings{}) {
     auto cb = r.queue->commandBuffer();
@@ -1206,7 +1124,7 @@ void fillWords(const Texture& t, uint32_t value) {
     auto* w = static_cast<uint32_t*>(t.contents());
     for (uint64_t i = 0; i < t.buffer()->length() / 4; i++) w[i] = value;
 }
-}  // namespace
+}
 
 TEST(a_draw_of_tri_flat_holds_together_and_the_fake_does_not_rasterize_it) {
     Rig r;
@@ -1224,9 +1142,9 @@ TEST(a_draw_of_tri_flat_holds_together_and_the_fake_does_not_rasterize_it) {
     CHECK_EQ(s.draws, 1u);
     CHECK_EQ(s.dispatches, 0u);
     const FakeGpu::Draw& d = s.lastDraw;
-    CHECK_EQ(d.primType, 4u);        // DI_PT_TRILIST
-    CHECK_EQ(d.sourceSelect, 2u);    // DI_SRC_SEL_AUTO_INDEX
-    CHECK_EQ(d.visCull, 0u);         // IGNORE_VISIBILITY
+    CHECK_EQ(d.primType, 4u);
+    CHECK_EQ(d.sourceSelect, 2u);
+    CHECK_EQ(d.visCull, 0u);
     CHECK_EQ(d.numInstances, 1u);
     CHECK_EQ(d.numIndices, 3u);
     CHECK_EQ(d.vsProgram % 128, 0u);
@@ -1236,12 +1154,11 @@ TEST(a_draw_of_tri_flat_holds_together_and_the_fake_does_not_rasterize_it) {
     CHECK_EQ(d.fsInstrlen, 1u);
     CHECK_EQ(d.vsConstlen, 8u);
     CHECK_EQ(d.fsConstlen, 0u);
-    CHECK_EQ(d.vsConsts.size(), size_t(1));   // tri_flat_vs's immediates: one vec4 at 1, direct
+    CHECK_EQ(d.vsConsts.size(), size_t(1));
     CHECK_EQ(d.vsConsts[0].dstOffVec4, 1u);
     CHECK_EQ(d.vsConsts[0].units, 1u);
     CHECK(d.vsConsts[0].direct);
     CHECK_EQ(d.fsConsts.size(), size_t(0));
-    // the target as the registers name it, against the Texture
     CHECK_EQ(d.mrtFormat, 48u);
     CHECK_EQ(d.mrtSwap, 0u);
     CHECK_EQ(d.mrtTileMode, 0u);
@@ -1261,11 +1178,10 @@ TEST(a_draw_of_tri_flat_holds_together_and_the_fake_does_not_rasterize_it) {
         CHECK_EQ(d.screenScissor[2 + i], 63u);
         CHECK_EQ(d.viewportScissor[2 + i], 63u);
     }
-    // the viewport's six floats, the y scale NEGATIVE
     CHECK(d.viewport[0] == 32.0f && d.viewport[1] == 32.0f && d.viewport[2] == 32.0f);
     CHECK(d.viewport[3] == -32.0f);
     CHECK(d.viewport[4] == 0.0f && d.viewport[5] == 1.0f);
-    CHECK_EQ(d.vertexIdRegid, 0u);   // r0.x
+    CHECK_EQ(d.vertexIdRegid, 0u);
     CHECK_EQ(d.vfdFetchCount, 0u);
     CHECK_EQ(d.vfdDecodeCount, 0u);
     CHECK_EQ(d.vertexIndexOffset, 0u);
@@ -1273,9 +1189,8 @@ TEST(a_draw_of_tri_flat_holds_together_and_the_fake_does_not_rasterize_it) {
     CHECK_EQ(d.strideInVpc, 4u);
     CHECK_EQ(d.vsOutCount, 1u);
     CHECK_EQ(d.numNonPosVar, 0u);
-    CHECK_EQ(d.spFsOutputReg0, 0u);   // r0.x
+    CHECK_EQ(d.spFsOutputReg0, 0u);
     CHECK(d.ccuFlushed && d.cacheFlushed);
-    // the fake has no rasterizer: it says so here, so that nobody reads "completed" as "drawn"
     CHECK(allWords(*t, 0xa5a5a5a5u));
 }
 
@@ -1296,9 +1211,8 @@ TEST(a_draw_of_tri_color_and_of_the_hand_built_pair_hold_together) {
     CHECK_EQ(s.lastDraw.strideInVpc, 8u);
     CHECK_EQ(s.lastDraw.vsOutCount, 2u);
     CHECK_EQ(s.lastDraw.numNonPosVar, 4u);
-    CHECK_EQ(s.lastDraw.spFsOutputReg0, 2u);   // r0.z
+    CHECK_EQ(s.lastDraw.spFsOutputReg0, 2u);
     CHECK_EQ(s.lastDraw.vsConsts.size(), size_t(1));
-    // the hand-built pair, then a half viewport, a scissor, a vertex start and a strip, each its own command buffer
     auto h = drawOnce(r, handProgram(), pass, wholeDraw());
     CHECK(h->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().lastDraw.spFsOutputReg0, 0u);
@@ -1314,7 +1228,7 @@ TEST(a_draw_of_tri_color_and_of_the_hand_built_pair_hold_together) {
     s = r.fake->stats();
     CHECK_EQ(s.faults, 0u);
     CHECK_EQ(s.draws, 3u);
-    CHECK_EQ(s.lastDraw.primType, 6u);   // DI_PT_TRISTRIP
+    CHECK_EQ(s.lastDraw.primType, 6u);
     CHECK_EQ(s.lastDraw.numIndices, 4u);
     CHECK_EQ(s.lastDraw.vertexIndexOffset, 3u);
     CHECK(s.lastDraw.viewport[0] == 16.0f && s.lastDraw.viewport[1] == 16.0f && s.lastDraw.viewport[2] == 32.0f && s.lastDraw.viewport[3] == -32.0f);
@@ -1324,7 +1238,6 @@ TEST(a_draw_of_tri_color_and_of_the_hand_built_pair_hold_together) {
     CHECK_EQ(s.lastDraw.screenScissor[1], 4u);
     CHECK_EQ(s.lastDraw.screenScissor[2], 23u);
     CHECK_EQ(s.lastDraw.screenScissor[3], 35u);
-    // two passes in one command buffer: two draws, each flushed by its own tail
     auto two = r.queue->commandBuffer();
     CHECK(two->draw(flatProgram(), pass, wholeDraw(), Bindings{}, Bindings{}));
     CHECK(two->draw(flatProgram(), pass, wholeDraw(6), Bindings{}, Bindings{}));
@@ -1333,18 +1246,16 @@ TEST(a_draw_of_tri_color_and_of_the_hand_built_pair_hold_together) {
     CHECK(two->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().draws, 5u);
     CHECK_EQ(r.fake->stats().faults, 0u);
-    // a 48x20 target: 192-byte rows at a pitch of 256, 20 rows counted to 24 inside the 8192-byte buffer
     auto small = target(r, 48, 20);
     RenderPass sp;
     sp.color0 = small.get();
     render::Options sysmem;
-    sysmem.gmem = false;   // (the window checked is a sysmem pass's: a tile's is its bin)
+    sysmem.gmem = false;
     auto sm = drawOnce(r, flatProgram(), sp, wholeDraw(3, 48, 20), sysmem);
     CHECK(sm->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().lastDraw.windowScissor[2], 47u);
     CHECK_EQ(r.fake->stats().lastDraw.windowScissor[3], 19u);
     CHECK_EQ(r.fake->stats().lastDraw.mrtArrayPitch, 8192u);
-    // the alternatives the bisect runs all hold together on the fake (what the hardware wants of them is the phone's)
     for (auto change : {+[](render::Options& o) { o.visCullUse = true; }, +[](render::Options& o) { o.binControlLrzFeedback = true; },
                         +[](render::Options& o) { o.ccuConcurrentResolve = true; }, +[](render::Options& o) { o.renderCntlZero = true; },
                         +[](render::Options& o) { o.tailRbDone = true; }, +[](render::Options& o) { o.batchStart = false; },
@@ -1365,12 +1276,9 @@ TEST(a_draw_of_tri_color_and_of_the_hand_built_pair_hold_together) {
     CHECK_EQ(r.fake->stats().lastDraw.visCull, 1u);
 }
 
-// --- the fake can fail: one class of fault at a time, a mutation twin per check -----------------------------------------------
-
 namespace {
 bool has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
 
-// WORDS run raw: the fault the fake stopped on (and a check that it did stop)
 std::string faultOf(Rig& r, const std::vector<uint32_t>& words) {
     uint32_t faultsBefore = r.fake->stats().faults;
     Raw raw(r);
@@ -1380,13 +1288,11 @@ std::string faultOf(Rig& r, const std::vector<uint32_t>& words) {
     return r.fake->stats().lastFault;
 }
 
-// the flat draw encoded over a fresh rig, with its words as a vector to mutate
 struct Twin {
     explicit Twin(const render::Options& o = render::Options{}) : t(target(r)), pass(), e(r, flatProgram(), (pass.color0 = t.get(), pass), wholeDraw(), o) {
         CHECK(e.ok);
         words = e.stream.words();
     }
-    // the value word of register REG in the stream, asserting it is there
     uint32_t& at(uint32_t reg) {
         size_t i = e.findReg(reg);
         CHECK(i != size_t(-1));
@@ -1399,25 +1305,22 @@ struct Twin {
     Encoded e;
     std::vector<uint32_t> words;
 };
-}  // namespace
+}
 
 TEST(the_fake_accepts_the_unmutated_flat_draw_raw) {
-    // the twins below start from this stream: it must pass as it is, or every refusal below would pass for the wrong reason
     Twin w;
     Raw raw(w.r);
     CHECK_EQ(raw.submit(w.words), 0);
     CHECK_EQ(w.r.fake->stats().faults, 0u);
     CHECK_EQ(w.r.fake->stats().draws, 1u);
-    // the pass's table was written by the tail's two events (the values their waits read): 1 by the CCU flush, 2 by the cache flush
     CHECK_EQ(w.e.tableWords()[0], 1u);
     CHECK_EQ(w.e.tableWords()[1], 2u);
-    CHECK_EQ(w.e.tableWords()[2], 0u);   // RB_DONE_TS's word, off by default
+    CHECK_EQ(w.e.tableWords()[2], 0u);
 }
 
 TEST(the_fake_refuses_a_draw_packet_that_is_not_the_three_word_triangle_form) {
     using namespace a6xx;
     {
-        // the 7-word form pointing at no index buffer: outside every buffer
         Twin w;
         size_t dr = w.e.find(CP_DRAW_INDX_OFFSET);
         std::vector<uint32_t> seven = {drawIndxOffset0(DI_PT_TRILIST, DI_SRC_SEL_DMA, IGNORE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT),
@@ -1477,7 +1380,7 @@ TEST(the_fake_refuses_a_draw_outside_a_begun_sysmem_pass) {
     }
     {
         render::Options o;
-        o.passBegin = false;   // the marker alone, no BIN_CONTROL: the registers' power-up zeros say GMEM
+        o.passBegin = false;
         Twin w(o);
         CHECK(has(w.fault(), "GRAS_BIN_CONTROL 0: a draw outside a sysmem pass"));
     }
@@ -1513,19 +1416,19 @@ TEST(the_fake_refuses_a_draw_whose_stages_do_not_hold_together) {
     }
     {
         Twin w;
-        w.at(REG_A6XX_SP_FS_OBJ_START) += 32;   // 32-aligned, as the XML allows, is not the 128 the preload unit wants
+        w.at(REG_A6XX_SP_FS_OBJ_START) += 32;
         CHECK(has(w.fault(), "the fragment program at SP_xS_OBJ_START"));
         CHECK(has(w.r.fake->stats().lastFault, "outside every buffer or not 128-byte aligned"));
     }
     {
         Twin w;
-        w.at(REG_A6XX_SP_VS_OBJ_START + 1) = 0x7;   // a high word that no buffer has
+        w.at(REG_A6XX_SP_VS_OBJ_START + 1) = 0x7;
         CHECK(has(w.fault(), "the vertex program at SP_xS_OBJ_START 0x7"));
     }
     {
         Twin w;
         size_t load = w.e.findLoad(CP_LOAD_STATE6_GEOM, ST6_SHADER, SB6_VS_SHADER);
-        w.words[load + 2] += 128;   // preloaded from 128 bytes further into the same page
+        w.words[load + 2] += 128;
         CHECK(has(w.fault(), "a draw without the vertex program preloaded from where SP_xS_OBJ_START points (ST6_SHADER into its own block, by its own opcode)"));
     }
     {
@@ -1537,7 +1440,7 @@ TEST(the_fake_refuses_a_draw_whose_stages_do_not_hold_together) {
     {
         Twin w;
         size_t load = w.e.findLoad(CP_LOAD_STATE6_GEOM, ST6_SHADER, SB6_VS_SHADER);
-        w.words[load] = pm4::type7(CP_LOAD_STATE6_FRAG, 3);   // the VS's program by the FS's opcode
+        w.words[load] = pm4::type7(CP_LOAD_STATE6_FRAG, 3);
         CHECK(has(w.fault(), "CP_LOAD_STATE6_FRAG for state block 8: the vertex stage's loads go by CP_LOAD_STATE6_GEOM (tu6_stage2opcode)"));
     }
     {
@@ -1549,7 +1452,7 @@ TEST(the_fake_refuses_a_draw_whose_stages_do_not_hold_together) {
     {
         Twin w;
         size_t imm = w.e.findLoad(CP_LOAD_STATE6_GEOM, ST6_CONSTANTS, SB6_VS_SHADER);
-        w.words[imm + 1] = loadState6_0(8, ST6_CONSTANTS, SS6_DIRECT, SB6_VS_SHADER, 1);   // at vec4 8 of a constlen of 8
+        w.words[imm + 1] = loadState6_0(8, ST6_CONSTANTS, SS6_DIRECT, SB6_VS_SHADER, 1);
         CHECK(has(w.fault(), "vertex constants at vec4 8, 1 of them: past the stage's constlen of 8"));
     }
     {
@@ -1574,19 +1477,17 @@ TEST(the_fake_refuses_a_draw_whose_target_does_not_hold_together) {
     }
     {
         Twin w;
-        // TILE6_3 without its flag buffer turned on: the RB would write tiles a UBWC reader takes for compressed ones
         w.at(regRbMrt(REG_A6XX_RB_MRT_BUF_INFO, 0)) = rbMrtBufInfo(FMT6_8_8_8_8_UNORM, TILE6_3, WZYX);
         CHECK(has(w.fault(), "RB_MRT_BUF_INFO[0]: tile mode 3, format 48, swap 0: a linear target without FLAG_MRTS, or an RGBA8 UBWC one"));
     }
     {
-        // ...and a linear target with it: the RB would write flags wherever RB_MRT_FLAG_BUFFER[0] points
         Twin w;
         w.at(REG_A6XX_RB_RENDER_CNTL) |= A6XX_RB_RENDER_CNTL_FLAG_MRTS(1);
         CHECK(has(w.fault(), "RB_MRT_BUF_INFO[0]: tile mode 0, format 48, swap 0, FLAG_MRTS set: a linear target without FLAG_MRTS"));
     }
     {
         Twin w;
-        w.at(regRbMrt(REG_A6XX_RB_MRT_PITCH, 0)) = 2;   // 128 bytes
+        w.at(regRbMrt(REG_A6XX_RB_MRT_PITCH, 0)) = 2;
         CHECK(has(w.fault(), "RB_MRT_PITCH[0] 128 bytes for rows of 64 pixels of 4 bytes and 1 sample(s): shorter than a row"));
     }
     {
@@ -1597,7 +1498,7 @@ TEST(the_fake_refuses_a_draw_whose_target_does_not_hold_together) {
     }
     {
         Twin w;
-        w.at(regRbMrt(REG_A6XX_RB_MRT_BASE, 0)) += 64 * 4;   // 64 rows from 256 bytes in run past the 16384-byte buffer
+        w.at(regRbMrt(REG_A6XX_RB_MRT_BASE, 0)) += 64 * 4;
         CHECK(has(w.fault(), "outside every buffer or not 64-byte aligned"));
     }
     {
@@ -1626,8 +1527,6 @@ TEST(the_fake_refuses_a_draw_whose_target_does_not_hold_together) {
         Twin w(o);
         CHECK(has(w.fault(), "RB_MRT_BUF_INFO[0]: COLOR_FORMAT 0 is not one this GPU model knows"));
     }
-    // a draw into a 48x20 target whose window scissor says 128 rows: 32768 bytes of rows run past the texture's one
-    // 16 KiB page (8192 bytes of layout, rounded to the phone's page by Gpu::newBo)
     {
         Rig r;
         auto small = target(r, 48, 20);
@@ -1650,7 +1549,6 @@ TEST(the_fake_refuses_a_draw_whose_fragment_output_path_is_broken) {
     }
     {
         Twin w;
-        // no register and still four components: the RB would write what an unset register holds
         w.at(regSpFsOutputReg(0)) = spFsOutputReg(kRegidNone, false);
         CHECK(has(w.fault(), "RENDER_COMPONENTS 0xf (SP) and 0xf (RB): RT0 is written by no register and must name no component"));
     }
@@ -1660,7 +1558,6 @@ TEST(the_fake_refuses_a_draw_whose_fragment_output_path_is_broken) {
         CHECK(has(w.fault(), "RENDER_COMPONENTS 0xf (SP) and 0x7 (RB): RT0 needs all four components in both"));
     }
     {
-        // a write mask of none is Metal's to ask for (MTLColorWriteMaskNone): the draw writes nothing, and is no fault
         Twin w;
         w.at(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)) = 0;
         Raw raw(w.r);
@@ -1669,7 +1566,7 @@ TEST(the_fake_refuses_a_draw_whose_fragment_output_path_is_broken) {
     }
     {
         Twin w;
-        w.at(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)) |= A6XX_RB_MRT_CONTROL_BLEND;   // BLEND without BLEND2, and the two ENABLE_BLENDs off
+        w.at(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)) |= A6XX_RB_MRT_CONTROL_BLEND;
         CHECK(has(w.fault(), "the blend of target 0 is on in some of RB_MRT_CONTROL (0x781: BLEND and BLEND2)"));
     }
     {
@@ -1708,17 +1605,16 @@ TEST(the_fake_refuses_a_draw_whose_fragment_output_path_is_broken) {
     }
     {
         Twin w;
-        w.at(REG_A6XX_RB_STENCIL_CONTROL) = A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE;   // the enable in one copy only
+        w.at(REG_A6XX_RB_STENCIL_CONTROL) = A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE;
         CHECK(has(w.fault(), "the stencil enable must agree"));
     }
     {
         Twin w;
         w.at(REG_A6XX_RB_STENCIL_CONTROL) = A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE;
-        w.at(REG_A6XX_GRAS_SU_STENCIL_CNTL) = A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE;   // both, and no stencil buffer
+        w.at(REG_A6XX_GRAS_SU_STENCIL_CNTL) = A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE;
         CHECK(has(w.fault(), "stencil state with no separate stencil buffer beside a depth buffer"));
     }
     {
-        // a depth format with nothing behind it: GRAS_SU's copy still says none
         Twin w;
         w.at(REG_A6XX_RB_DEPTH_BUFFER_INFO) = A6XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH6_32);
         CHECK(has(w.fault(), "depth format 4 in RB_DEPTH_BUFFER_INFO and 0 in GRAS_SU_DEPTH_BUFFER_INFO"));
@@ -1739,18 +1635,18 @@ TEST(the_fake_refuses_a_draw_whose_viewport_scissors_or_fetch_are_off) {
     }
     {
         Twin w;
-        w.at(REG_A6XX_GRAS_CL_VPORT_XOFFSET + 3) = 0;   // y scale 0
+        w.at(REG_A6XX_GRAS_CL_VPORT_XOFFSET + 3) = 0;
         CHECK(has(w.fault(), "GRAS_CL_VPORT[0]: a scale of 0 or a non-finite offset or scale"));
     }
     {
         Twin w;
-        w.at(REG_A6XX_GRAS_CL_VPORT_XOFFSET) = 0x7fc00000;   // a NaN x offset
+        w.at(REG_A6XX_GRAS_CL_VPORT_XOFFSET) = 0x7fc00000;
         CHECK(has(w.fault(), "GRAS_CL_VPORT[0]: a scale of 0 or a non-finite offset or scale"));
     }
     {
         Twin w;
         size_t gb = w.e.findReg(REG_A6XX_GRAS_CL_GUARDBAND_CLIP_ADJ);
-        w.words[gb - 1] = pm4::type7(pm4::kNop, 1);   // the write becomes a NOP over its word
+        w.words[gb - 1] = pm4::type7(pm4::kNop, 1);
         CHECK(has(w.fault(), "GRAS_CL_GUARDBAND_CLIP_ADJ was never written"));
     }
     {
@@ -1811,7 +1707,7 @@ TEST(the_fake_refuses_a_draw_whose_link_or_fs_inputs_disagree) {
     }
     {
         Twin w;
-        w.at(REG_A6XX_HLSQ_CONTROL_3_REG) = hlsqControl3Reg(0, kRegidNone, kRegidNone, kRegidNone);   // an ij regid the bits do not announce
+        w.at(REG_A6XX_HLSQ_CONTROL_3_REG) = hlsqControl3Reg(0, kRegidNone, kRegidNone, kRegidNone);
         CHECK(has(w.fault(), "the barycentric and coordinate registers disagree"));
     }
     {
@@ -1819,7 +1715,6 @@ TEST(the_fake_refuses_a_draw_whose_link_or_fs_inputs_disagree) {
         w.at(REG_A6XX_RB_RENDER_CONTROL0) = A6XX_RB_RENDER_CONTROL0_COORD_MASK(0xf);
         CHECK(has(w.fault(), "the barycentric and coordinate registers disagree"));
     }
-    // tri_color, whose FS reads the barycentrics: its GRAS_CNTL bit removed is the same disagreement
     {
         Rig r;
         auto t = target(r);
@@ -1836,18 +1731,18 @@ TEST(the_fake_refuses_a_draw_whose_link_or_fs_inputs_disagree) {
 TEST(the_fake_refuses_a_draw_with_msaa_without_the_ccu_cntl_or_without_its_flushes) {
     using namespace a6xx;
     {
-        Twin w;   // one block's DEST without MSAA_DISABLE at one sample: the blocks disagree
+        Twin w;
         w.at(REG_A6XX_RB_DEST_MSAA_CNTL) = 0;
         CHECK(has(w.fault(), "the MSAA registers disagree (0 against GRAS_DEST_MSAA_CNTL's count 0)"));
     }
     {
-        Twin w;   // GRAS alone at four samples: the others still say one
+        Twin w;
         w.at(REG_A6XX_GRAS_DEST_MSAA_CNTL) = A6XX_GRAS_DEST_MSAA_CNTL_MSAA_DISABLE | A6XX_GRAS_DEST_MSAA_CNTL_SAMPLES(MSAA_FOUR);
         CHECK(has(w.fault(), "the MSAA registers disagree"));
     }
     {
         render::Options o;
-        o.msaaOff = false;   // none of them written: zeros, MSAA_DISABLE missing at one sample
+        o.msaaOff = false;
         Twin w(o);
         CHECK(has(w.fault(), "the MSAA registers disagree (0 against GRAS_DEST_MSAA_CNTL's count 0)"));
     }
@@ -1860,12 +1755,12 @@ TEST(the_fake_refuses_a_draw_with_msaa_without_the_ccu_cntl_or_without_its_flush
     {
         Twin w;
         size_t ccu = w.e.findReg(REG_A6XX_RB_CCU_CNTL);
-        w.words[ccu - 2] = pm4::type7(pm4::kNop, 0);   // the WFI before it, gone
+        w.words[ccu - 2] = pm4::type7(pm4::kNop, 0);
         CHECK(has(w.fault(), "RB_CCU_CNTL (0x10000000) was not written in this submission right after a CP_WAIT_FOR_IDLE"));
     }
     {
         Twin w;
-        w.at(REG_A6XX_RB_CCU_CNTL) = A6XX_RB_CCU_CNTL_DEPTH_OFFSET(0x20000);   // the GMEM shape: depth cache not at 0, no colour offset
+        w.at(REG_A6XX_RB_CCU_CNTL) = A6XX_RB_CCU_CNTL_DEPTH_OFFSET(0x20000);
         CHECK(has(w.fault(), "RB_CCU_CNTL (0x20000) was not written in this submission right after a CP_WAIT_FOR_IDLE with the sysmem shape"));
     }
     {
@@ -1883,20 +1778,18 @@ TEST(the_fake_refuses_a_draw_with_msaa_without_the_ccu_cntl_or_without_its_flush
         CHECK(w.r.fake->stats().lastDraw.ccuFlushed && !w.r.fake->stats().lastDraw.cacheFlushed);
     }
     {
-        // a 1-word PC_CCU_FLUSH_COLOR_TS (no address) is not the flush a draw needs
         Twin w;
         size_t ccu = w.e.findEvent(PC_CCU_FLUSH_COLOR_TS);
         w.words[ccu] = pm4::type7(CP_EVENT_WRITE, 1);
         w.words.erase(w.words.begin() + ccu + 2, w.words.begin() + ccu + 5);
-        CHECK(has(w.fault(), "would wait forever"));   // the wait that followed reads a word nothing wrote
+        CHECK(has(w.fault(), "would wait forever"));
     }
     {
         render::Options o;
-        o.tailTimestampBit = true;   // the 28 October form: a timestamp where the wait expects 1
+        o.tailTimestampBit = true;
         Twin w(o);
         CHECK(has(w.fault(), "CP_WAIT_REG_MEM would wait forever"));
     }
-    // and through the command buffer: the error is the fake's
     {
         Rig r;
         auto t = target(r);
@@ -1907,7 +1800,7 @@ TEST(the_fake_refuses_a_draw_with_msaa_without_the_ccu_cntl_or_without_its_flush
         auto cb = drawOnce(r, flatProgram(), pass, wholeDraw(), o);
         CHECK(cb->status() == CommandBuffer::kError);
         CHECK_EQ(r.fake->stats().faults, 1u);
-        CHECK_EQ(r.fake->stats().draws, 1u);   // the draw itself held together; the submission's end did not
+        CHECK_EQ(r.fake->stats().draws, 1u);
     }
 }
 
@@ -1916,14 +1809,14 @@ TEST(the_fake_refuses_the_packets_a_draw_stream_may_not_carry) {
     {
         Twin w;
         size_t ds = w.e.find(CP_SET_DRAW_STATE);
-        w.words[ds + 1] = setDrawState0(4, 0, 1);   // a group of 4 dwords at an address: applied at the draw over the direct writes
+        w.words[ds + 1] = setDrawState0(4, 0, 1);
         w.words[ds + 2] = uint32_t(w.e.table->gpuAddress());
         CHECK(has(w.fault(), "draw-state groups are not what this GPU model runs: registers are written directly (only CP_SET_DRAW_STATE's 3-word disable-all form is taken)"));
     }
     {
         Twin w;
         size_t m = w.e.find(CP_SET_MODE);
-        w.words[m] = pm4::type7(CP_SET_MODE, 2);   // two words: the second eats the next packet's header
+        w.words[m] = pm4::type7(CP_SET_MODE, 2);
         w.words.insert(w.words.begin() + m + 2, 0u);
         CHECK(has(w.fault(), "opcode 0x63 of 2 words, not 1"));
     }
@@ -1932,13 +1825,12 @@ TEST(the_fake_refuses_the_packets_a_draw_stream_may_not_carry) {
         size_t load = w.e.findLoad(CP_LOAD_STATE6_GEOM, ST6_SHADER, SB6_VS_SHADER);
         w.words[load] = pm4::type7(CP_LOAD_STATE6, 3);
         w.words[load + 1] = loadState6_0(0, ST6_IBO, SS6_INDIRECT, SB6_IBO, 1);
-        // ST6_IBO into SB6_IBO: the 3D table takes ST6_SHADER, as both witnesses load it
         CHECK(has(w.fault(), "CP_LOAD_STATE6 into SB6_IBO of type 3, source 2: the plain CP_LOAD_STATE6 of ST6_SHADER from memory is what this GPU model runs"));
     }
     {
         Twin w;
         size_t load = w.e.findLoad(CP_LOAD_STATE6_GEOM, ST6_SHADER, SB6_VS_SHADER);
-        w.words[load + 1] = loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_CS_SHADER, 1);   // the compute block by the VS's opcode
+        w.words[load + 1] = loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_CS_SHADER, 1);
         CHECK(has(w.fault(), "CP_LOAD_STATE6_GEOM for state block 13: the compute stage's loads go by CP_LOAD_STATE6_FRAG"));
     }
     {
@@ -1950,7 +1842,7 @@ TEST(the_fake_refuses_the_packets_a_draw_stream_may_not_carry) {
     {
         Twin w;
         size_t load = w.e.findLoad(CP_LOAD_STATE6_FRAG, ST6_SHADER, SB6_FS_SHADER);
-        w.words[load + 1] = loadState6_0(0, ST6_SHADER, SS6_INDIRECT, a6xx_state_block(9), 1);   // SB6_HS_SHADER
+        w.words[load + 1] = loadState6_0(0, ST6_SHADER, SS6_INDIRECT, a6xx_state_block(9), 1);
         CHECK(has(w.fault(), "CP_LOAD_STATE6_FRAG for state block 9: not one this GPU model runs"));
     }
     {
@@ -1961,12 +1853,7 @@ TEST(the_fake_refuses_the_packets_a_draw_stream_may_not_carry) {
     }
 }
 
-// --- the first buffer in a draw: a fragment stage's `constant float4&`, pushed into its constant file ----------------------
-
 TEST(a_draw_pushes_a_fragment_constant_range_out_of_the_bound_buffer) {
-    // tri_cflat_fs reads its colour from [[buffer(0)]]: ir3 pushes block 0, 16 dwords (a 16-byte float4 padded to 4 vec4)
-    // into c0, constlen 4 -- loaded with CP_LOAD_STATE6_FRAG ST6_CONSTANTS SS6_INDIRECT into SB6_FS_SHADER at DST_OFF 0
-    // straight out of the bound buffer, as compute pushes fill_id_air's c
     Rig r;
     auto t = target(r);
     fillWords(*t, 0xa5a5a5a5u);
@@ -1993,9 +1880,7 @@ TEST(a_draw_pushes_a_fragment_constant_range_out_of_the_bound_buffer) {
         CHECK_EQ((w0 & a6xx::CP_LOAD_STATE6_0_DST_OFF__MASK) >> a6xx::CP_LOAD_STATE6_0_DST_OFF__SHIFT, 0u);
         CHECK_EQ(uint64_t(w[at + 2]) | uint64_t(w[at + 3]) << 32, colour->gpuAddress());
     }
-    // the vertex stage's table is empty and its stage pushes nothing indirect
-    CHECK(e.findLoad(a6xx::CP_LOAD_STATE6_GEOM, a6xx::ST6_CONSTANTS, a6xx::SB6_VS_SHADER) != size_t(-1));   // (its immediates, direct)
-    // the whole draw on the fake: the load is inside the bound buffer and within the decoded CONSTLEN
+    CHECK(e.findLoad(a6xx::CP_LOAD_STATE6_GEOM, a6xx::ST6_CONSTANTS, a6xx::SB6_VS_SHADER) != size_t(-1));
     auto cb = drawOnce(r, p, pass, wholeDraw(), render::Options{}, Bindings{}, fsb);
     CHECK(cb->error().empty());
     if (!cb->error().empty()) std::printf("       %s\n", cb->error().c_str());
@@ -2011,10 +1896,6 @@ TEST(a_draw_pushes_a_fragment_constant_range_out_of_the_bound_buffer) {
     }
 }
 
-// A pushed range whose source is not a multiple of 16 is copied by the command processor into the draw's table and
-// loaded from there: the CP rounds an indirect source down to 16 (probe 9o4), and the fake faults on one, so the draw
-// completing is the copy having been taken, and the words loaded are the buffer's from byte 8 at the draw's execution
-// (written after encoding: the copy is the GPU's, not a snapshot). The same range at 16 is loaded straight from the buffer.
 TEST(a_pushed_range_off_16_bytes_is_copied_by_the_gpu) {
     using namespace a6xx;
     Rig r;
@@ -2040,7 +1921,7 @@ TEST(a_pushed_range_off_16_bytes_is_copied_by_the_gpu) {
         }
         auto cb = r.queue->commandBuffer();
         CHECK(cb->draw(p, pass, wholeDraw(3), Bindings{}, fsb));
-        f[2] = 42.0f;   // (after the draw's encoding, before its execution: the copy reads it then)
+        f[2] = 42.0f;
         cb->commit();
         cb->waitUntilCompleted();
         f[2] = 2.0f;
@@ -2051,7 +1932,7 @@ TEST(a_pushed_range_off_16_bytes_is_copied_by_the_gpu) {
         if (!s.lastDraw.fsConsts.empty() && !s.lastDraw.fsConsts[0].words.empty()) {
             float first;
             memcpy(&first, &s.lastDraw.fsConsts[0].words[0], 4);
-            CHECK_EQ(first, off == 8 ? 42.0f : 4.0f);   // the float at byte OFF
+            CHECK_EQ(first, off == 8 ? 42.0f : 4.0f);
         }
     }
 }
@@ -2070,15 +1951,10 @@ TEST(a_draw_refuses_a_constant_range_it_cannot_serve_by_name) {
         expectRefusal(e.error, want);
         CHECK_EQ(e.stream.size(), size_t(0));
     };
-    // nothing bound at the range's block
     refusedWith(p, Bindings{}, "tri_cflat_fs_air: no buffer bound at index 0 (its constant buffer)");
-    // a binding at an offset that is not a word
     Bindings odd;
     odd.buffers = {Binding{colour.get(), 2}};
     refusedWith(p, odd, "tri_cflat_fs_air: buffer 0: offset 2 is not a multiple of 4 inside it");
-    // the padded 64-byte range running off the object's pages: a buffer as long as its pages, bound 16 bytes before the end.
-    // Not a refusal: the CP is not let read past the pages, and the encoder loads the range itself, the 16 bound bytes and
-    // zeros for the padding (iOS 27's window server binds 48 bytes at a page's end for a range of 64)
     auto page = newBuffer(*r.gpu, colour->bo().size(), &why);
     const uint32_t mark[4] = {0x3f800000u, 0x3e800000u, 0x3f000000u, 0x3f400000u};
     memcpy(static_cast<uint8_t*>(page->contents()) + page->bo().size() - 16, mark, sizeof(mark));
@@ -2092,7 +1968,6 @@ TEST(a_draw_refuses_a_constant_range_it_cannot_serve_by_name) {
         const auto& w = e.stream.words();
         CHECK(std::search(w.begin(), w.end(), loaded.begin(), loaded.end()) != w.end());
     }
-    // a range past the stage's constlen (the twin of the constlen the fixture carries)
     Program short_ = p;
     short_.fs.k.constlen = 0;
     Bindings ok;
@@ -2101,10 +1976,7 @@ TEST(a_draw_refuses_a_constant_range_it_cannot_serve_by_name) {
     CHECK_EQ(r.fake->stats().submits, 0u);
 }
 
-// --- the first vertex fetch: tri_attr_vs's two [[stage_in]] attributes through a vertex descriptor ------------------------
-
 namespace {
-// one interleaved buffer of 12-byte vertices: Float2 position at 0, UChar4Normalized colour at 8 ([[buffer(0)]])
 Program attrProgram() {
     Program p{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
     p.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat2, 0, 0};
@@ -2112,14 +1984,8 @@ Program attrProgram() {
     p.vertexDescriptor.layouts[0] = VertexLayout{12, VertexStep::kPerVertex, 1};
     return p;
 }
-}  // namespace
+}
 
-// A VS that reads driver params ([[base_vertex]], or [[instance_id]], which the front end makes the hardware's id plus
-// base_instance) gets turnip's one vec4 every draw: draw id 0, the vertex offset VFD_INDEX_OFFSET also adds, the first
-// instance VFD_INSTANCE_START_OFFSET also holds, 0. The values are made distinct so a swapped pair or a vertex offset
-// taken from the wrong kind of draw shows.
-// An FS that writes no colour (CoreAnimation's path_edges_fragment, drawn for its stencil) and one that counts a slot it
-// never writes are both drawn as one slot with nothing to write: RB_MRT_CONTROL[0] 0, so attachment 0 keeps its bytes.
 TEST(a_fragment_stage_that_writes_no_colour_is_drawn_with_nothing_written) {
     using namespace a6xx;
     Rig r;
@@ -2141,10 +2007,6 @@ TEST(a_fragment_stage_that_writes_no_colour_is_drawn_with_nothing_written) {
     }
 }
 
-// Private memory: encoded alone, a stage that wants some and is given none is refused by name, and one given too little
-// or the other layout too; through a command buffer the queue's buffer is bound, its address, MEMSIZEPERITEM (512 >> 9),
-// TOTALPVTMEMSIZE (512 x 4096 fibers = 2 MiB >> 12) and the HW stack past it in the stage's registers, the other stage
-// all zeros, and the same buffer again for the next program that fits in it.
 TEST(a_stage_that_wants_private_memory_gets_the_queues) {
     using namespace a6xx;
     Rig r;
@@ -2185,12 +2047,11 @@ TEST(a_stage_that_wants_private_memory_gets_the_queues) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     PrivateMemory again;
-    CHECK(r.queue->privateMemory(300, false, &again, &why) == scratch);   // 300 fits in the 512 already there
-    CHECK(r.queue->privateMemory(600, false, &again, &why) != scratch);   // 600 grows it to 1024
+    CHECK(r.queue->privateMemory(300, false, &again, &why) == scratch);
+    CHECK(r.queue->privateMemory(600, false, &again, &why) != scratch);
     CHECK_EQ(again.perFiber, 1024u);
 }
 
-// Lines: Metal's Line and LineStrip are the hardware's line list and strip, one pixel wide (LINEHALFWIDTH 2 quarters)
 TEST(lines_are_drawn_as_the_hardwares_line_list_and_strip) {
     using namespace a6xx;
     Rig r;
@@ -2239,7 +2100,6 @@ TEST(a_vertex_stage_gets_its_driver_params_every_draw) {
     }
     CHECK_EQ(e.reg(REG_A6XX_VFD_INDEX_OFFSET), 3u);
     CHECK_EQ(e.reg(REG_A6XX_VFD_INSTANCE_START_OFFSET), 7u);
-    // a VS without driver params gets no constant load of its own
     Program q = handProgram();
     Encoded f(r, q, pass, d);
     CHECK(f.ok);
@@ -2264,40 +2124,28 @@ TEST(a_draw_fetches_two_attributes_through_the_vertex_descriptor) {
     using namespace a6xx;
     const auto& w = e.stream.words();
     auto value = [&](uint32_t reg) { size_t i = e.findLastReg(reg); CHECK(i != size_t(-1)); return i == size_t(-1) ? 0u : w[i]; };
-    // two attributes: both counts 2 (turnip's attr_count, tu_shader.cc:1592-1595)
     CHECK_EQ(value(REG_A6XX_VFD_CONTROL_0), A6XX_VFD_CONTROL_0_FETCH_CNT(2) | A6XX_VFD_CONTROL_0_DECODE_CNT(2));
-    // decode 0: buffer 0, offset 0, FMT6_32_32_FLOAT 103, WZYX, UNK30, FLOAT = 0xc6700000 (a6xx_test's literal)
     CHECK_EQ(value(regVfdDecodeInstr(0)), 0xc6700000u);
-    // decode 1: buffer 0, offset 8, FMT6_8_8_8_8_UNORM 48, FLOAT: 0xc3000100
     CHECK_EQ(value(regVfdDecodeInstr(1)), 0xc3000100u);
-    // destinations: r0.x xy (0x3 | 0 << 4) and r1.x xyzw (0xf | 4 << 4), from the fixture's inputs
     CHECK_EQ(value(regVfdDestCntlInstr(0)), vfdDestCntlInstr(0x3, regid(0, 0)));
     CHECK_EQ(value(regVfdDestCntlInstr(1)), vfdDestCntlInstr(0xf, regid(1, 0)));
-    // fetch 0 = the buffer: base, its 72 bytes, stride 12
     CHECK_EQ(uint64_t(value(regVfdFetchBase(0))) | uint64_t(w[e.findLastReg(regVfdFetchBase(0)) + 1]) << 32, vb->gpuAddress());
     CHECK_EQ(value(vfdFetchSize(0)), 72u);
     CHECK_EQ(value(regVfdFetchStride(0)), 12u);
-    // the whole draw on the fake
     auto cb = drawOnce(r, p, pass, wholeDraw(6), render::Options{}, vsb, Bindings{});
     CHECK(cb->error().empty());
     if (!cb->error().empty()) std::printf("       %s\n", cb->error().c_str());
     CHECK(cb->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().faults, 0u);
     CHECK_EQ(r.fake->stats().lastDraw.vfdDecodeCount, 2u);
-    // the twin: the fetch's size cut below the sixth vertex's colour (5 * 12 + 8 + 4 = 72 bytes): the fake refuses it
     std::vector<uint32_t> cut = w;
     cut[e.findLastReg(vfdFetchSize(0))] = 71;
     CHECK(has(faultOf(r, cut), "vertex attribute 1: vertex 5's element ends at byte 72 of fetch 0, whose size is 71"));
-    // and a decode naming a format the model does not know
     std::vector<uint32_t> fmt = w;
-    fmt[e.findLastReg(regVfdDecodeInstr(0))] = vfdDecodeInstr(0, 0, false, FMT6_5_6_5_UNORM, WZYX, true);   // a texture format only
+    fmt[e.findLastReg(regVfdDecodeInstr(0))] = vfdDecodeInstr(0, 0, false, FMT6_5_6_5_UNORM, WZYX, true);
     CHECK(has(faultOf(r, fmt), "vertex attribute 0: VFD_DECODE_INSTR.FORMAT is not a vertex format this model knows"));
 }
 
-// The colour attribute in each family of formats: the decode word's FORMAT, SWAP and FLOAT bit as MTLVertexDescriptor.h
-// and fd6_format_table.c name them, written out here rather than read from render.cpp's table. A format whose element
-// does not fit is refused by the driver's own size: an 8-byte element at offset 8 of a 12-byte vertex runs the sixth
-// vertex past the 72 bytes bound, a 4-byte one does not.
 TEST(each_vertex_format_family_decodes_as_metal_names_it) {
     using namespace a6xx;
     Rig r;
@@ -2316,18 +2164,18 @@ TEST(each_vertex_format_family_decodes_as_metal_names_it) {
         bool fits;
     };
     const Case cases[] = {
-        {7, FMT6_8_8_UNORM, WZYX, true, true},             // UChar2Normalized
-        {12, FMT6_8_8_8_8_SNORM, WZYX, true, true},        // Char4Normalized
-        {3, FMT6_8_8_8_8_UINT, WZYX, false, true},         // UChar4
-        {42, FMT6_8_8_8_8_UNORM, WXYZ, true, true},        // UChar4Normalized_BGRA: R and B swapped on the way in
-        {19, FMT6_16_16_UNORM, WZYX, true, true},          // UShort2Normalized (sokol-debugtext's texture coordinate)
-        {22, FMT6_16_16_SNORM, WZYX, true, true},          // Short2Normalized
-        {16, FMT6_16_16_SINT, WZYX, false, true},          // Short2
-        {53, FMT6_16_FLOAT, WZYX, true, true},             // Half
-        {36, FMT6_32_UINT, WZYX, false, true},             // UInt
-        {32, FMT6_32_SINT, WZYX, false, true},             // Int
-        {21, FMT6_16_16_16_16_UNORM, WZYX, true, false},   // UShort4Normalized: 8 bytes
-        {33, FMT6_32_32_SINT, WZYX, false, false},         // Int2: 8 bytes
+        {7, FMT6_8_8_UNORM, WZYX, true, true},
+        {12, FMT6_8_8_8_8_SNORM, WZYX, true, true},
+        {3, FMT6_8_8_8_8_UINT, WZYX, false, true},
+        {42, FMT6_8_8_8_8_UNORM, WXYZ, true, true},
+        {19, FMT6_16_16_UNORM, WZYX, true, true},
+        {22, FMT6_16_16_SNORM, WZYX, true, true},
+        {16, FMT6_16_16_SINT, WZYX, false, true},
+        {53, FMT6_16_FLOAT, WZYX, true, true},
+        {36, FMT6_32_UINT, WZYX, false, true},
+        {32, FMT6_32_SINT, WZYX, false, true},
+        {21, FMT6_16_16_16_16_UNORM, WZYX, true, false},
+        {33, FMT6_32_32_SINT, WZYX, false, false},
     };
     for (const Case& c : cases) {
         Program p = attrProgram();
@@ -2365,7 +2213,7 @@ TEST(a_draw_refuses_a_vertex_fetch_it_cannot_serve_by_name) {
     p.vertexDescriptor.attributes[1] = VertexAttribute{};
     refusedWith(p, vsb, 6, "tri_attr_vs_air reads [[attribute(1)]], which the vertex descriptor does not describe");
     p = attrProgram();
-    p.vertexDescriptor.attributes[1].format = VertexFormat(41);   // UInt1010102Normalized
+    p.vertexDescriptor.attributes[1].format = VertexFormat(41);
     refusedWith(p, vsb, 6, "tri_attr_vs_air: [[attribute(1)]] is MTLVertexFormat 41: the 1010102, RG11B10 and RGB9E5 formats are not served");
     p = attrProgram();
     p.vertexDescriptor.layouts[0].step = VertexStep::kConstant;
@@ -2381,16 +2229,11 @@ TEST(a_draw_refuses_a_vertex_fetch_it_cannot_serve_by_name) {
     p.vertexDescriptor.attributes[0].offset = 4096;
     refusedWith(p, vsb, 6, "tri_attr_vs_air: [[attribute(0)]] at offset 4096: VFD_DECODE_INSTR.OFFSET holds 12 bits");
     refusedWith(attrProgram(), Bindings{}, 6, "tri_attr_vs_air: no buffer bound at index 0 (the vertex buffer of [[attribute(0)]])");
-    // seven vertices over six vertices' bytes: the seventh's position ends at byte 6 * 12 + 8 = 80 of 72
     refusedWith(attrProgram(), vsb, 7, "tri_attr_vs_air: [[attribute(0)]] of vertex 6 ends at byte 80 of buffer 0; 72 are bound");
     CHECK_EQ(r.fake->stats().submits, 0u);
 }
 
-
-// --- a Clear: the 2D engine's solid fill, as turnip clears a single-sampled sysmem attachment ----------------------------
-
 namespace {
-// every pixel of T is the BPP bytes of WANT
 bool allPixels(const Texture& t, const uint8_t* want, uint32_t bpp) {
     auto* b = static_cast<const uint8_t*>(t.contents());
     for (uint32_t y = 0; y < t.height(); y++) {
@@ -2403,7 +2246,6 @@ bool allPixels(const Texture& t, const uint8_t* want, uint32_t bpp) {
 
 void seed(const Texture& t) { memset(const_cast<void*>(static_cast<const void*>(t.contents())), 0xa5, t.buffer()->length()); }
 
-// a pass with no draw through CommandBuffer::clear, committed and waited for
 std::shared_ptr<CommandBuffer> clearOnce(Rig& r, const RenderPass& pass) {
     auto cb = r.queue->commandBuffer();
     if (cb->clear(pass)) {
@@ -2423,10 +2265,8 @@ RenderPass clearPass(const Texture* t, double r, double g, double b, double a) {
     p.clearColor[3] = a;
     return p;
 }
-}  // namespace
+}
 
-// a copy turned by a quarter: RB_2D_BLIT_CNTL and GRAS_2D_BLIT_CNTL carry the a6xx_rotation in bits 0..2, the
-// destination is the source's sides swapped, and a destination of the source's own size (a scale, turned) is refused
 TEST(a_turned_copy_sets_the_2d_rotation_and_takes_the_sides_swapped) {
     using namespace a6xx;
     Rig r;
@@ -2481,28 +2321,23 @@ TEST(a_clear_fills_the_target_through_the_2d_engine_before_the_draw) {
     RenderPass pass = clearPass(t.get(), 0.25, 0.5, 0.75, 1.0);
     Encoded e(r, flatProgram(), pass, wholeDraw());
     CHECK(e.ok);
-    // in the pass, before the first draw state: after the RM6_DIRECT_RENDER marker, before the draw and before RB_MRT
     size_t marker = e.find(CP_SET_MARKER), blit = e.find(CP_BLIT), draw = e.find(CP_DRAW_INDX_OFFSET);
     CHECK(marker != size_t(-1) && blit != size_t(-1) && draw != size_t(-1));
     CHECK(marker < blit && blit < draw);
     CHECK(blit < e.findReg(regRbMrt(REG_A6XX_RB_MRT_BUF_INFO, 0)));
-    CHECK_EQ(e.find(CP_BLIT, blit + 1), size_t(-1));   // one fill
-    // the words, as literals: SOLID_COLOR 0x80, FMT6_8_8_8_8_UNORM (48) << 8, MASK 0xf << 20, R2D_UNORM8 (16) << 24
+    CHECK_EQ(e.find(CP_BLIT, blit + 1), size_t(-1));
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_BLIT_CNTL), 0x10f03080u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_2D_BLIT_CNTL), 0x10f03080u);
     CHECK_EQ(e.reg(REG_A6XX_SP_2D_DST_FORMAT), 0xf000u | (48u << 3));
-    CHECK_EQ(e.reg(REG_A6XX_RB_2D_DST_INFO), 48u);                    // linear, WZYX, no sRGB
-    CHECK_EQ(e.reg(REG_A6XX_RB_2D_DST_PITCH), 4u);                    // 256 bytes in units of 64
+    CHECK_EQ(e.reg(REG_A6XX_RB_2D_DST_INFO), 48u);
+    CHECK_EQ(e.reg(REG_A6XX_RB_2D_DST_PITCH), 4u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_2D_DST_TL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_2D_DST_BR), (63u << 16) | 63u);
-    // 0.25 * 255 = 63.75 -> 64, 0.5 * 255 = 127.5 -> 128 (even), 0.75 * 255 = 191.25 -> 191, 1 -> 255
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_SRC_SOLID_C0), 64u);
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_SRC_SOLID_C0 + 1), 128u);
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_SRC_SOLID_C0 + 2), 191u);
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_SRC_SOLID_C0 + 3), 255u);
     CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_2D_DST)) | uint64_t(e.reg(REG_A6XX_RB_2D_DST + 1)) << 32, t->gpuAddress());
-    // through the command buffer in sysmem: the fake carries the fill out (and rasterizes nothing), so every pixel is
-    // the colour (a GMEM pass clears in its tiles instead: a_clear_in_gmem_comes_out_as_the_fill_does)
     render::Options sysmem;
     sysmem.gmem = false;
     auto cb = drawOnce(r, flatProgram(), pass, wholeDraw(), sysmem);
@@ -2512,7 +2347,6 @@ TEST(a_clear_fills_the_target_through_the_2d_engine_before_the_draw) {
     CHECK_EQ(r.fake->stats().fills, 1u);
     CHECK_EQ(r.fake->stats().draws, 1u);
     CHECK_EQ(r.fake->stats().faults, 0u);
-    // the twin: a Load pass draws without a fill, so the canary stays
     seed(*t);
     RenderPass load = pass;
     load.load = LoadAction::kLoad;
@@ -2533,15 +2367,12 @@ TEST(a_clear_packs_the_colour_as_each_format_holds_it) {
         uint32_t bpp;
         uint8_t want[16];
     };
-    // the halves: 0.25 = 0x3400, -2 = 0xc000, 65504 = 0x7bff (the largest), 1e-7 = 2 units of 2^-24 (a subnormal, rounded)
-    // the words: 1.5f = 0x3fc00000, -0.0f = 0x80000000
     const Case cases[] = {
         {PixelFormat::kRGBA8Unorm, {0.25, 0.5, 0.75, 1.0}, 4, {64, 128, 191, 255}},
         {PixelFormat::kBGRA8Unorm, {0.25, 0.5, 0.75, 1.0}, 4, {191, 128, 64, 255}},
-        {PixelFormat::kRGBA8Unorm, {-1.0, 2.0, 0.5 / 255.0, 1.5 / 255.0}, 4, {0, 255, 0, 2}},   // clamped; 0.5 and 1.5 to even
-        // linear 0.5 is sRGB 0.7354 -> 187.5 -> 188; alpha stays linear: 0.5 -> 128
+        {PixelFormat::kRGBA8Unorm, {-1.0, 2.0, 0.5 / 255.0, 1.5 / 255.0}, 4, {0, 255, 0, 2}},
         {PixelFormat::kRGBA8UnormSrgb, {0.5, 0.5, 0.5, 0.5}, 4, {188, 188, 188, 128}},
-        {PixelFormat::kBGRA8UnormSrgb, {1.0, 0.0, 0.002, 1.0}, 4, {7, 0, 255, 255}},   // 0.002 * 12.92 * 255 = 6.6 -> 7, then swapped
+        {PixelFormat::kBGRA8UnormSrgb, {1.0, 0.0, 0.002, 1.0}, 4, {7, 0, 255, 255}},
         {PixelFormat::kR8Unorm, {1.0, 0.5, 0.5, 0.5}, 1, {255}},
         {PixelFormat::kRG8Unorm, {0.0, 1.0, 0.5, 0.5}, 2, {0, 255}},
         {PixelFormat::kRGBA16Float, {0.25, -2.0, 65504.0, 1e-7}, 8, {0x00, 0x34, 0x00, 0xc0, 0xff, 0x7b, 0x02, 0x00}},
@@ -2593,14 +2424,12 @@ TEST(a_clear_without_a_draw_is_a_pass_of_its_own) {
     auto cb = clearOnce(r, pass);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     const uint8_t blue[4] = {0, 0, 255, 255};
-    CHECK(allPixels(*t, blue, 4));   // 48 x 20: the rectangle is the target's, not a fixed 64 x 64
-    // the rows past the target's height (the layout pads to 4 rows) and the bytes past its width keep the canary
+    CHECK(allPixels(*t, blue, 4));
     const uint8_t* b = static_cast<const uint8_t*>(t->contents());
     CHECK_EQ(b[48 * 4], 0xa5u);
     CHECK_EQ(b[20 * t->bytesPerRow()], 0xa5u);
     CHECK_EQ(r.fake->stats().fills, 1u);
     CHECK_EQ(r.fake->stats().draws, 0u);
-    // refused: nothing to write without a Clear, and the target rules a draw has
     for (LoadAction a : {LoadAction::kLoad, LoadAction::kDontCare}) {
         RenderPass p = pass;
         p.load = a;
@@ -2640,7 +2469,6 @@ TEST(a_clear_refuses_a_colour_it_cannot_pack) {
 }
 
 namespace {
-// a clear-only pass over a fresh rig, its words to mutate
 struct ClearTwin {
     ClearTwin() : t(target(r)) {
         seed(*t);
@@ -2667,12 +2495,11 @@ struct ClearTwin {
     pm4::Stream s;
     std::vector<uint32_t> words;
 };
-}  // namespace
+}
 
 TEST(the_fake_refuses_a_fill_whose_registers_do_not_hold_together) {
     using namespace a6xx;
     {
-        // unmutated it passes and fills: the twins below fail for their own reason
         ClearTwin w;
         Raw raw(w.r);
         CHECK_EQ(raw.submit(w.words), 0);
@@ -2680,7 +2507,7 @@ TEST(the_fake_refuses_a_fill_whose_registers_do_not_hold_together) {
         CHECK(allPixels(*w.t, want, 4));
         CHECK_EQ(w.r.fake->stats().fills, 1u);
         const uint32_t* tw = static_cast<const uint32_t*>(w.table->contents());
-        CHECK_EQ(tw[render::kTableClearFlushAt / 4], render::kClearFlushValue);   // the clear's own CCU flush landed
+        CHECK_EQ(tw[render::kTableClearFlushAt / 4], render::kClearFlushValue);
         CHECK_EQ(tw[0], 1u);
     }
     {
@@ -2692,7 +2519,6 @@ TEST(the_fake_refuses_a_fill_whose_registers_do_not_hold_together) {
         ClearTwin w;
         w.at(REG_A6XX_GRAS_2D_BLIT_CNTL) &= ~A6XX_RB_2D_BLIT_CNTL_SOLID_COLOR;
         w.at(REG_A6XX_RB_2D_BLIT_CNTL) &= ~A6XX_RB_2D_BLIT_CNTL_SOLID_COLOR;
-        // (a copy now, with no source set up: refused for that)
         CHECK(has(w.fault(), "a copy from format 0 into 48"));
     }
     {
@@ -2726,7 +2552,6 @@ TEST(the_fake_refuses_a_fill_whose_registers_do_not_hold_together) {
         CHECK(has(w.fault(), "outside every buffer"));
     }
     {
-        // the rectangle's last row exactly at the end of the GPU's buffer passes; one row more is outside it
         ClearTwin w;
         const uint32_t rows = uint32_t(w.t->buffer()->bo().size() / w.t->bytesPerRow());
         w.at(REG_A6XX_GRAS_2D_DST_BR) = regXY(63, rows - 1);
@@ -2737,15 +2562,12 @@ TEST(the_fake_refuses_a_fill_whose_registers_do_not_hold_together) {
     }
 }
 
-// --- blending: colour attachment 0's blend state into RB_MRT_CONTROL / RB_MRT_BLEND_CONTROL, the constants as floats ---
-
 TEST(a_draw_blends_as_the_pipeline_says) {
     using namespace a6xx;
     Rig r;
     auto t = target(r);
     RenderPass pass;
     pass.color0 = t.get();
-    // off (Metal's default): the write mask alone, all four components, no blend anywhere
     {
         Encoded e(r, flatProgram(), pass, wholeDraw());
         CHECK(e.ok);
@@ -2754,8 +2576,6 @@ TEST(a_draw_blends_as_the_pipeline_says) {
         CHECK_EQ(e.reg(REG_A6XX_SP_BLEND_CNTL), 0x100u);
         CHECK_EQ(e.reg(REG_A6XX_RB_BLEND_CNTL), 0xffff0100u);
     }
-    // source-over, straight alpha: rgb SourceAlpha / OneMinusSourceAlpha, alpha One / OneMinusSourceAlpha, both Add.
-    // As literals: FACTOR_SRC_ALPHA 6, FACTOR_ONE_MINUS_SRC_ALPHA 7 << 8, FACTOR_ONE 1 << 16, 7 << 24
     Program p = flatProgram();
     p.blend = ColorBlend{true, 0, 0, 4, 5, 1, 5, 0xf};
     Draw d = wholeDraw();
@@ -2764,7 +2584,7 @@ TEST(a_draw_blends_as_the_pipeline_says) {
     {
         Encoded e(r, p, pass, d);
         CHECK(e.ok);
-        CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)), 0x783u);   // BLEND, BLEND2, the four components
+        CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)), 0x783u);
         CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_BLEND_CONTROL, 0)), 0x07010706u);
         CHECK_EQ(e.reg(REG_A6XX_SP_BLEND_CNTL), 0x101u);
         CHECK_EQ(e.reg(REG_A6XX_RB_BLEND_CNTL), 0xffff0101u);
@@ -2775,8 +2595,6 @@ TEST(a_draw_blends_as_the_pipeline_says) {
         CHECK(cb->status() == CommandBuffer::kCompleted);
         CHECK_EQ(r.fake->stats().lastDraw.mrtBlendControl, 0x07010706u);
     }
-    // every Metal factor onto its adreno number (MTLBlendFactor 0..14 -> adreno_rb_blend_factor), as source RGB, and the
-    // five operations as the RGB opcode
     const uint32_t adreno[15] = {0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 16, 12, 13, 14, 15};
     for (uint32_t f = 0; f < 15; f++) {
         Program q = flatProgram();
@@ -2785,7 +2603,6 @@ TEST(a_draw_blends_as_the_pipeline_says) {
         CHECK(e.ok);
         CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_BLEND_CONTROL, 0)), adreno[f] | (f % 5) << 5 | 1u << 16);
     }
-    // the write mask: MTLColorWriteMask Red 8 | Alpha 1 is the component enable's R 1 | A 8; Green 4 alone is G 2
     {
         Program q = flatProgram();
         q.blend.writeMask = 8 | 1;
@@ -2794,7 +2611,7 @@ TEST(a_draw_blends_as_the_pipeline_says) {
         q.blend.writeMask = 4;
         Encoded g(r, q, pass, wholeDraw());
         CHECK_EQ(g.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)), 0x2u << 7);
-        q.blend.writeMask = 0;   // None: legal, writes nothing
+        q.blend.writeMask = 0;
         Encoded z(r, q, pass, wholeDraw());
         CHECK(z.ok);
         CHECK_EQ(z.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)), 0u);
@@ -2804,8 +2621,6 @@ TEST(a_draw_blends_as_the_pipeline_says) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// What a buffer holds, counted as it is recorded (metal_fps reads these beside the GPU time): two draws into one pass
-// share it, a draw into another target opens a second, a copy is a pass of its own and is counted as a copy
 TEST(a_command_buffer_counts_its_passes_and_draws) {
     Rig r;
     auto t = target(r), u = target(r);
@@ -2824,8 +2639,6 @@ TEST(a_command_buffer_counts_its_passes_and_draws) {
     CHECK_EQ(c.dispatches, 0u);
 }
 
-// Profiling: a stamp at each pass's start and after its tail. The buffer still completes on the fake, and the passes
-// are described as they were recorded -- a draw pass of 64 x 64 with two draws, then a 16 x 16 copy
 TEST(a_profiled_command_buffer_lists_its_passes) {
     Rig r;
     auto t = target(r), u = target(r);
@@ -2844,7 +2657,6 @@ TEST(a_profiled_command_buffer_lists_its_passes) {
     if (p.size() == 2) {
         CHECK(p[0].kind == CommandBuffer::kPassDraw && p[0].width == 64 && p[0].height == 64 && p[0].draws == 2);
         CHECK(p[1].kind == CommandBuffer::kPassCopy && p[1].width == 16 && p[1].draws == 0);
-        // (the fake's counter steps once a stamp: each pass's end one after its start, the copy's after the draw's)
         CHECK(p[0].us > 0 && p[1].us > 0);
     }
     CHECK_EQ(r.fake->stats().faults, 0u);
@@ -2872,11 +2684,6 @@ TEST(a_profiled_command_buffer_keeps_its_last_sample_when_the_limit_is_exceeded)
     CHECK_EQ(times.front().us, times.back().us);
 }
 
-// (a measurement, not a rule: how many words a draw adds to its pass, and of which packets -- the per-draw cost on the
-// phone is the command processor reading these)
-// A second draw of the same state into the same pass writes only what changed: far fewer words than the first, which
-// carries the pass's whole state; with dedupRegs off it writes as many. Both buffers complete on the fake, whose checks
-// hold each draw's state together, so the registers left out were the ones already holding their values.
 TEST(runtime_profile_a_draw_in_an_open_pass_leaves_out_registers_already_holding_their_values) {
     Rig r;
     auto t = target(r);
@@ -2886,7 +2693,7 @@ TEST(runtime_profile_a_draw_in_an_open_pass_leaves_out_registers_already_holding
     for (int dedup = 0; dedup < 2; dedup++) {
         render::Options o;
         o.dedupRegs = dedup != 0;
-        o.gmem = false;   // (a GMEM pass's draws are gathered off the stream until its end)
+        o.gmem = false;
         auto cb = r.queue->commandBuffer();
         const size_t at0 = cb->streamWords();
         CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}, o));
@@ -2901,17 +2708,11 @@ TEST(runtime_profile_a_draw_in_an_open_pass_leaves_out_registers_already_holding
     }
     std::printf("       a draw then the same draw: %zu and %zu words written in full, %zu and %zu deduplicated\n", grew[0][0], grew[0][1],
                 grew[1][0], grew[1][1]);
-    CHECK(grew[1][1] * 3 < grew[0][1]);   // the second draw, deduplicated: under a third of its full size
-    CHECK(grew[0][1] + 64 > grew[0][0] - 64 || grew[0][1] > 300);   // (in full, the second draw is a draw's full size)
+    CHECK(grew[1][1] * 3 < grew[0][1]);
+    CHECK(grew[0][1] + 64 > grew[0][0] - 64 || grew[0][1] > 300);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A command buffer's passes take turns at one record (CommandBuffer::takePass): the pass closed last is kept with its
-// streams' memory for the next, so it must start as a new one would -- above all its register shadow empty, or the next
-// pass's head would leave out registers as "already holding" what the pass before wrote, with another target. So what
-// deduplication saves in a's pass is the same whether a comes first in its buffer (a new record) or after b's pass (b's
-// record, recycled), measured as the words with dedupRegs on against off. And the stream's memory goes back to the queue
-// at submit: the next command buffer starts empty with room for what the last one wrote.
 TEST(a_pass_on_a_recycled_record_starts_as_a_new_one) {
     Rig r;
     auto t = target(r), u = target(r);
@@ -2937,7 +2738,7 @@ TEST(a_pass_on_a_recycled_record_starts_as_a_new_one) {
             CHECK_EQ(cb->streamWords(), 0u);
             CHECK(cb->draw(flatProgram(), b, wholeDraw(), Bindings{}, Bindings{}, o));
             const size_t at1 = cb->streamWords();
-            CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}, o));   // b's tail, then a's pass
+            CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}, o));
             after[dedup] = cb->streamWords() - at1;
             last = cb->streamWords();
             cb->commit();
@@ -2947,7 +2748,7 @@ TEST(a_pass_on_a_recycled_record_starts_as_a_new_one) {
     }
     std::printf("       a's pass alone: %zu words in full, %zu deduplicated; after b's: %zu and %zu (b's tail with it)\n", fresh[0],
                 fresh[1], after[0], after[1]);
-    CHECK(fresh[1] < fresh[0]);   // (deduplication saves something within a pass, or the comparison says nothing)
+    CHECK(fresh[1] < fresh[0]);
     CHECK_EQ(after[0] - after[1], fresh[0] - fresh[1]);
     auto next = r.queue->commandBuffer();
     CHECK_EQ(next->streamWords(), 0u);
@@ -2997,7 +2798,6 @@ TEST(a_draw_refuses_a_blend_it_cannot_serve) {
     Draw d = wholeDraw();
     d.blendColor[2] = std::nanf("");
     refused(r, blendOf(0, 11, 0), pass, d, "a blend colour with a non-finite channel (channel 2)");
-    // an integer target does not blend (the FS writes integers: the hand program's integer twin)
     auto u = target(r, 64, 64, kTextureUsageRenderTarget, PixelFormat::kR32Uint);
     RenderPass ints;
     ints.color0 = u.get();
@@ -3005,13 +2805,10 @@ TEST(a_draw_refuses_a_blend_it_cannot_serve) {
     ip.fs.outputs[0].pad = kElemUint;
     ip.blend = ColorBlend{true, 0, 0, 1, 1, 1, 1, 0xf};
     refused(r, ip, ints, wholeDraw(), "blending into R32Uint: an integer format has no blend (Metal refuses the pipeline too)");
-    // ...while the same program with the blend off draws there
     ip.blend.enabled = false;
     Encoded e(r, ip, ints, wholeDraw());
     CHECK(e.ok);
 }
-
-// --- textures in the fragment stage: the FS_TEX tables and the prefetch ---------------------------------------------------
 
 namespace {
 Program texProgram() { return Program{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"}; }
@@ -3022,12 +2819,8 @@ Sampler nearestClamp() {
     CHECK(makeSampler(SamplerDesc{}, &s, &why));
     return s;
 }
-}  // namespace
+}
 
-// (a measurement, not a rule: what a draw costs this machine's processor, the encoding the window server pays for every
-// draw on the phone -- some 30 us there on a big core (metal_fps=1's "draw calls by processor"); HAKIOS_METAL_BENCH=N
-// runs N rounds. Three shapes: one program over and over; a textured one; and two programs taking turns, so that every
-// draw carries its program's whole state, as CoreAnimation's draws mostly do)
 TEST(the_cost_of_a_draw_on_this_machine) {
     for (bool tiled : {false, true}) {
         Rig r;
@@ -3069,7 +2862,6 @@ TEST(the_cost_of_a_draw_on_this_machine) {
     }
 }
 
-// The bulk append must preserve the old packet/run boundaries, not merely the final register values.
 namespace hakios::metal {
 void appendStream(pm4::Stream&, const pm4::Stream&);
 bool appendDeduped(pm4::Stream&, const pm4::Stream&, CommandBuffer::RegShadow&);
@@ -3079,7 +2871,7 @@ bool referenceAppendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuf
     bool forgot = false;
     using namespace a6xx;
     const std::vector<uint32_t>& w = from.words();
-    to.ensure(2 * w.size() + 16);   // (a run cut in two costs a header more: at most twice the words)
+    to.ensure(2 * w.size() + 16);
     to.packet(pm4::kNop, nullptr, 0);
     for (size_t i = 0; i < w.size();) {
         pm4::Header h = pm4::decode(w[i]);
@@ -3105,7 +2897,7 @@ bool referenceAppendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuf
             case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
                 break;
             default:
-                regs.clear();   // (CP_SET_DRAW_STATE and the like: what the registers hold is no longer known here)
+                regs.clear();
                 forgot = true;
                 break;
             }
@@ -3116,7 +2908,7 @@ bool referenceAppendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuf
     return forgot;
 }
 
-}  // namespace
+}
 
 TEST(bulk_appends_keep_the_original_packet_bytes) {
     pm4::Stream fast, reference, copied, expectedCopy;
@@ -3127,13 +2919,13 @@ TEST(bulk_appends_keep_the_original_packet_bytes) {
         uint32_t values[300];
         for (uint32_t k = 0; k < 300; ++k) {
             seed = seed * 1664525u + 1013904223u;
-            values[k] = draw % 4 == 0 ? k : (seed >> 30); // split runs, repeats, and maximum-size type-4 packets
+            values[k] = draw % 4 == 0 ? k : (seed >> 30);
         }
         body.registers(0x8000, values, 300);
         body.registers(a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD, values, 1);
         body.waitForIdle();
         body.packet(pm4::kNop, values, 17);
-        if (draw % 7 == 0) body.packet(a6xx::CP_SET_DRAW_STATE, values, 3); // invalidates the shadow
+        if (draw % 7 == 0) body.packet(a6xx::CP_SET_DRAW_STATE, values, 3);
         CHECK_EQ(appendDeduped(fast, body, fastRegs), referenceAppendDeduped(reference, body, referenceRegs));
         CHECK(fast.words() == reference.words());
         appendStream(copied, body);
@@ -3149,7 +2941,6 @@ TEST(bulk_appends_keep_the_original_packet_bytes) {
     pm4::Stream empty;
     CHECK_EQ(appendDeduped(fast, empty, fastRegs), referenceAppendDeduped(reference, empty, referenceRegs));
     CHECK(fast.words() == reference.words());
-    // Real draw packets follow the same byte comparison on the A635 default profile.
     Rig r;
     auto t = target(r);
     RenderPass pass;
@@ -3172,9 +2963,9 @@ TEST(runtime_profile_a640_recording_waits_for_a_stable_class) {
         r.queue->noteRecording(kind, 0, 56, 100, 100);
     }
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
-    CHECK_EQ(r.queue->recordingMode(kind, 1, 56), -1); // same target, different pass ordinal
-    CHECK_EQ(r.queue->recordingMode(kind, 0, 24), -1); // policy changed
-    r.queue->noteRecording(kind, 0, 56, 1, 100); // tiny framebuffer-fetch pass stays sysmem
+    CHECK_EQ(r.queue->recordingMode(kind, 1, 56), -1);
+    CHECK_EQ(r.queue->recordingMode(kind, 0, 24), -1);
+    r.queue->noteRecording(kind, 0, 56, 1, 100);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
     for (uint32_t i = 1; i < n; ++i) r.queue->noteRecording(kind, 0, 56, 1, 100);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 0);
@@ -3182,7 +2973,6 @@ TEST(runtime_profile_a640_recording_waits_for_a_stable_class) {
         r.queue->noteRecording(kind, 0, 56, i & 1 ? 1 : 100, i & 1 ? 1 : 100);
         CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
     }
-    // A decision crossing within one count class (16..63) must also restart learning.
     for (uint32_t i = 0; i < n; ++i) r.queue->noteRecording(kind, 0, 56, 60, 60);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
     r.queue->noteRecording(kind, 0, 56, 27, 27);
@@ -3203,7 +2993,7 @@ TEST(runtime_profile_a640_stable_passes_record_once_and_relearn) {
         const int mode = forceDual ? -1 : r.queue->recordingMode(kind, 0, 56);
         for (int i = 0; i < draws; ++i) {
             CHECK(cb->draw(flatProgram(), pass, wholeDraw(6, 1600, 2560), Bindings{}, Bindings{}));
-            if (i == 0) CHECK_EQ(cb->streamWords() == 0, mode < 0); // only dual holds the head aside
+            if (i == 0) CHECK_EQ(cb->streamWords() == 0, mode < 0);
         }
         cb->commit();
         cb->waitUntilCompleted();
@@ -3212,14 +3002,14 @@ TEST(runtime_profile_a640_stable_passes_record_once_and_relearn) {
     };
     for (uint32_t i = 0; i < CommandQueue::kStablePasses; ++i) run(100, 1);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
-    run(1, 1); // one wrong prediction, then dual again
+    run(1, 1);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
     for (uint32_t i = 1; i < CommandQueue::kStablePasses; ++i) run(1, 0);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 0);
-    run(100, 0); // same rule for a pass that unexpectedly grows
+    run(100, 0);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
     for (uint32_t i = 1; i < CommandQueue::kStablePasses; ++i) run(100, 1);
-    run(1, 0, true); // the diagnostic override still records both ways
+    run(1, 0, true);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
@@ -3241,17 +3031,17 @@ TEST(runtime_profile_pass_stream_capacity_survives_submit_and_abandonment) {
     auto first = start();
     for (int i = 0; i < 3200; ++i) draw(first);
     const size_t capacity = first->passStreamCapacity();
-    CHECK(capacity > 2 * 65536u); // both body streams have grown past the initial reservation
+    CHECK(capacity > 2 * 65536u);
     pass.color0 = u.get();
-    draw(first); // storage also survives a pass change inside the buffer
+    draw(first);
     CHECK(first->passStreamCapacity() >= capacity);
     first->commit();
     first->waitUntilCompleted();
     CHECK_EQ(first->status(), CommandBuffer::kCompleted);
-    auto second = start(); // first is still alive: submit, rather than destruction, returned its storage
+    auto second = start();
     draw(second);
     CHECK(second->passStreamCapacity() >= capacity);
-    second.reset(); // abandoned CPU recording is reusable too, without adding incomplete history
+    second.reset();
     auto third = start();
     draw(third);
     CHECK(third->passStreamCapacity() >= capacity);
@@ -3261,9 +3051,6 @@ TEST(runtime_profile_pass_stream_capacity_survives_submit_and_abandonment) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A draw whose program and pass are the last draw's leaves their state out (CommandBuffer::draw's staticKey), and one
-// whose program is not takes it all again: in one pass tri_flat, tri_tex, tri_tex end with the GPU holding tri_tex's
-// prefetch and outputs, as a pass of tri_tex alone does (left out by the pass alone, the second would keep tri_flat's)
 TEST(a_draw_like_the_last_leaves_out_its_program_and_pass_state) {
     using namespace a6xx;
     Rig r;
@@ -3295,9 +3082,6 @@ TEST(a_draw_like_the_last_leaves_out_its_program_and_pass_state) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A compressed texture (TextureDesc::compressed, UBWC): its rows are what replace and read see, and the first draw that
-// samples it after they changed copies them in by the 2D engine (the fake faults on a UBWC texture sampled before a
-// copy wrote it); a second draw copies nothing, and after another replace the next draw copies again (the twin)
 TEST(a_compressed_texture_is_copied_in_before_a_draw_samples_it_after_its_rows_changed) {
     Rig r;
     auto t = target(r);
@@ -3357,13 +3141,9 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     Encoded e(r, texProgram(), pass, wholeDraw(6), render::Options{}, Bindings{}, fsb);
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // the prefetch, as literals: COUNT 1 (the FS reads its perspective barycentric, so no IJ_WRITE_DISABLE) and ENDOFQUAD
-    // (0x10: an implicit-level sample needs its quads whole, compiler.cpp: needsQuadHelpers), then the command: src 0,
-    // sampler 0, texture 0, dst r0.z (2) << 16, wrmask 0xf << 22, TEX_PREFETCH_SAM (1) << 29
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL), 0x11u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CMD), 0x23c20000u);
-    CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL + 1), 0x23c20000u);   // ...in the same pkt4 as the CNTL
-    // the tables in the pass's FS part, the counts in the registers
+    CHECK_EQ(e.reg(REG_A6XX_SP_FS_PREFETCH_CNTL + 1), 0x23c20000u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), 1u);
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP + 1)) << 32;
@@ -3374,7 +3154,6 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     CHECK(memcmp(e.tableWords() + (render::kTableFsAt + 16 * 64) / 4, smp.words, 16) == 0);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NTEX__MASK) >> A6XX_SP_FS_CONFIG_NTEX__SHIFT, 1u);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NSAMP__MASK) >> A6XX_SP_FS_CONFIG_NSAMP__SHIFT, 1u);
-    // the two SB6_FS_TEX loads by CP_LOAD_STATE6_FRAG: samplers (ST6_SHADER, 1 unit) and textures (ST6_CONSTANTS, 1 unit)
     bool sampLoad = false, texLoad = false;
     for (size_t i = e.find(CP_LOAD_STATE6_FRAG); i != size_t(-1); i = e.find(CP_LOAD_STATE6_FRAG, i + 1)) {
         uint32_t w0 = e.stream.words()[i + 1];
@@ -3385,7 +3164,6 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
         texLoad |= type == ST6_CONSTANTS && units == 1 && e.stream.words()[i + 2] == uint32_t(texAt);
     }
     CHECK(sampLoad && texLoad);
-    // through the command buffer, the fake judging the tables and the prefetch
     auto cb = drawOnce(r, texProgram(), pass, wholeDraw(6), render::Options{}, Bindings{}, fsb);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
@@ -3393,14 +3171,11 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     CHECK_EQ(r.fake->stats().lastDraw.fsSamplerCount, 1u);
     CHECK_EQ(r.fake->stats().lastDraw.prefetchCount, 1u);
     CHECK_EQ(r.fake->stats().lastDraw.prefetchCmd[0], 0x23c20000u);
-    // a draw without textures writes the count 0 (and no prefetch)
     Encoded f(r, flatProgram(), pass, wholeDraw());
     CHECK_EQ(f.reg(REG_A6XX_SP_FS_TEX_COUNT), 0u);
     CHECK_EQ(f.reg(REG_A6XX_SP_FS_PREFETCH_CNTL) & A6XX_SP_FS_PREFETCH_CNTL_COUNT__MASK, 0u);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
-
-// --- textures in the vertex stage: the VS_TEX tables ----------------------------------------------------------------------
 
 TEST(a_draw_samples_a_texture_in_the_vertex_stage) {
     using namespace a6xx;
@@ -3412,27 +3187,24 @@ TEST(a_draw_samples_a_texture_in_the_vertex_stage) {
     RenderPass pass;
     pass.color0 = t.get();
     const Program p{kernels::tri_vtex_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_vtex"};
-    const Draw d = wholeDraw(6);   // as triangles: the fake runs no points (the phone's probe 9vt draws them)
+    const Draw d = wholeDraw(6);
     Bindings vsb;
     vsb.textures = {tex.get()};
     vsb.samplers = {&smp};
     Encoded e(r, p, pass, d, render::Options{}, vsb, Bindings{});
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // the VS's tables past the FS's in the pass's FS part, the count in its register, the FS's count 0
     CHECK_EQ(e.reg(REG_A6XX_SP_VS_TEX_COUNT), 1u);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), 0u);
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP + 1)) << 32;
     CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt + 16 * 64 + 16 * 16);
     CHECK_EQ(sampAt, texAt + 16 * 64);
-    // the descriptor is the bound texture's and not its twin's (same size and format, another address)
     TexConst want = tex->sampledDescriptor(), twin = other->sampledDescriptor();
     CHECK(memcmp(want.dword, twin.dword, sizeof want.dword) != 0);
     CHECK(memcmp(e.tableWords() + (texAt - e.table->gpuAddress()) / 4, want.dword, sizeof want.dword) == 0);
     CHECK(memcmp(e.tableWords() + (sampAt - e.table->gpuAddress()) / 4, smp.words, 16) == 0);
     CHECK_EQ((e.reg(REG_A6XX_SP_VS_CONFIG) & A6XX_SP_VS_CONFIG_NTEX__MASK) >> A6XX_SP_VS_CONFIG_NTEX__SHIFT, 1u);
-    // the two SB6_VS_TEX loads go by CP_LOAD_STATE6_GEOM, none by _FRAG
     bool sampLoad = false, texLoad = false;
     for (size_t i = e.find(CP_LOAD_STATE6_GEOM); i != size_t(-1); i = e.find(CP_LOAD_STATE6_GEOM, i + 1)) {
         uint32_t w0 = e.stream.words()[i + 1];
@@ -3443,13 +3215,11 @@ TEST(a_draw_samples_a_texture_in_the_vertex_stage) {
         texLoad |= type == ST6_CONSTANTS && units == 1 && e.stream.words()[i + 2] == uint32_t(texAt);
     }
     CHECK(sampLoad && texLoad);
-    // with the VS group switched off the fake must refuse the draw (no SP_VS_TEX_COUNT): its rule is not vacuous
     render::Options off;
     off.vsTextures = false;
     auto bad = drawOnce(r, p, pass, d, off, vsb, Bindings{});
     CHECK(bad->status() != CommandBuffer::kCompleted || r.fake->stats().faults != 0);
     expectRefusal(r.fake->stats().lastFault, "SP_VS_TEX_COUNT not written in this submission: the draw would sample the last owner's texture table");
-    // through a command buffer on a rig of its own, the fake judging the VS tables
     Rig r2;
     auto t2 = target(r2);
     auto tex2 = target(r2, 4, 1, kTextureUsageRead);
@@ -3484,8 +3254,6 @@ TEST(a_draw_refuses_a_texture_the_fs_cannot_sample) {
         CHECK(!cb->draw(p, pass, wholeDraw(6), Bindings{}, fsb));
         expectRefusal(cb->error(), want);
     };
-    // nothing bound at all: the encoder alone refuses the texture slot; a command buffer puts the queue's null texture
-    // there (uncommitted, so nothing is submitted); an unbound sampler is the all-zero sampler, in the encoder too
     Bindings none;
     {
         Encoded e(r, texProgram(), pass, wholeDraw(6), render::Options{}, Bindings{}, none);
@@ -3509,7 +3277,6 @@ TEST(a_draw_refuses_a_texture_the_fs_cannot_sample) {
     unreadable.textures = {writeOnly.get()};
     unreadable.samplers = {&smp};
     refusedWith(texProgram(), unreadable, "texture 0 was made without shader-read usage; tri_tex_fs_air samples it");
-    // the prefetch's own slots: a texture index the FS does not declare, a bindless or unknown command
     Bindings ok;
     ok.textures = {tex.get()};
     ok.samplers = {&smp};
@@ -3526,7 +3293,6 @@ TEST(a_draw_refuses_a_texture_the_fs_cannot_sample) {
 }
 
 namespace {
-// the textured draw encoded over a fresh rig, its words to mutate
 struct TexTwin {
     explicit TexTwin(const render::Options& o = render::Options{}) : t(target(r)), tex(target(r, 4, 4, kTextureUsageRead)) {
         smp = nearestClamp();
@@ -3551,7 +3317,7 @@ struct TexTwin {
     std::unique_ptr<Encoded> e;
     std::vector<uint32_t> words;
 };
-}  // namespace
+}
 
 TEST(the_fake_refuses_fs_textures_or_a_prefetch_that_do_not_hold_together) {
     using namespace a6xx;
@@ -3598,27 +3364,24 @@ TEST(the_fake_refuses_fs_textures_or_a_prefetch_that_do_not_hold_together) {
         CHECK(has(w.fault(), "SP_FS_PREFETCH_CMD[0] writes components 0 into register 0x2: nothing, or no register"));
     }
     {
-        // the texture's descriptor zeroed in the table after encoding: the prefetch samples a slot nothing is bound at
         TexTwin w;
         memset(static_cast<uint8_t*>(w.e->table->contents()) + render::kTableFsAt, 0, 64);
         CHECK(has(w.fault(), "SP_FS_PREFETCH_CMD[0] samples texture 0, whose descriptor is zero"));
     }
 }
 
-// --- depth: a Depth32Float attachment, the depth test, its Clear and its flush ----------------------------------------------
-
 namespace {
 std::shared_ptr<Texture> depthTarget(Rig& r, uint32_t w = 64, uint32_t h = 64, uint32_t usage = kTextureUsageRenderTarget) {
     return target(r, w, h, usage, PixelFormat::kDepth32Float);
 }
-}  // namespace
+}
 
 TEST(a_depth32float_texture_is_tiled_and_an_attachment_only) {
     Rig r;
     auto d = depthTarget(r, 48, 20);
     CHECK(d != nullptr);
-    CHECK_EQ(d->bytesPerRow(), 256u);               // 48 * 4 rounded to 64 pixels
-    CHECK_EQ(d->buffer()->length(), 8192u);         // 20 rows counted to 32 (the tiled height alignment of 16), 4096-aligned
+    CHECK_EQ(d->bytesPerRow(), 256u);
+    CHECK_EQ(d->buffer()->length(), 8192u);
     uint32_t px = 0;
     std::string why;
     CHECK(!d->replace(0, 0, 1, 1, &px, 4, &why));
@@ -3630,7 +3393,6 @@ TEST(a_depth32float_texture_is_tiled_and_an_attachment_only) {
     td.usage = kTextureUsageRenderTarget | kTextureUsageWrite;
     CHECK(Texture::make(*r.gpu, td, &why) == nullptr);
     CHECK(has(why, "a Depth32Float texture with usage 6: a depth texture is tiled (TILE6_3) and is served as a render target (4), sampled too (5), not stored"));
-    // sampled too: its view is the tiled layout, TILE6_3 with TILE_ALL, FMT6_32_FLOAT, at the texture's own address
     {
         using namespace a6xx;
         td.usage = kTextureUsageRenderTarget | kTextureUsageRead;
@@ -3657,42 +3419,36 @@ TEST(a_draw_tests_and_writes_depth_through_its_attachment) {
     pass.depthLoad = LoadAction::kClear;
     pass.clearDepth = 1.0;
     Draw dr = wholeDraw();
-    dr.depth = DepthState{1, true};   // Less, write
+    dr.depth = DepthState{1, true};
     Encoded e(r, flatProgram(), pass, dr);
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // the attachment, as literals: DEPTH6_32 (4), pitch 256 >> 6, layer 16384 >> 6, its base, BASE_GMEM 0
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_BUFFER_INFO), 4u);
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_BUFFER_PITCH), 4u);
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH), 256u);
     CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE)) | uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE + 1)) << 32, d->gpuAddress());
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_DEPTH_BUFFER_INFO), 4u);
-    // the test: Z_TEST 1 | Z_WRITE 2 | ZFUNC(Less 1) << 2 | Z_READ 0x40; the GRAS copy; EARLY_Z (no kill)
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_CNTL), 0x47u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_DEPTH_CNTL), 1u);
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL), 0u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SU_DEPTH_PLANE_CNTL), 0u);
-    // the depth Clear: one CP_BLIT into FMT6_32_FLOAT (74) TILE6_3, R2D_FLOAT32 (4), SOLID_C0 the bits of 1.0f
     size_t blit = e.find(CP_BLIT);
     CHECK(blit != size_t(-1) && e.find(CP_BLIT, blit + 1) == size_t(-1));
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_DST_INFO), 74u | 3u << 8);
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_BLIT_CNTL), 0x04f04a80u);
     CHECK_EQ(e.reg(REG_A6XX_RB_2D_SRC_SOLID_C0), 0x3f800000u);
     CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_2D_DST)) | uint64_t(e.reg(REG_A6XX_RB_2D_DST + 1)) << 32, d->gpuAddress());
-    // through the command buffer: the fake judges the attachment and wants the depth flushed at the end
     auto cb = drawOnce(r, flatProgram(), pass, dr);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().tiledFills, 1u);
     CHECK_EQ(r.fake->stats().lastDraw.depthCntl, 0x47u);
     CHECK_EQ(r.fake->stats().lastDraw.depthBase, d->gpuAddress());
-    // Metal's default depth state with the attachment bound: the test off -- ZFUNC Always (7) alone, LATE_Z
     Encoded off(r, flatProgram(), pass, wholeDraw());
     CHECK(off.ok);
     CHECK_EQ(off.reg(REG_A6XX_RB_DEPTH_CNTL), 7u << 2);
     CHECK_EQ(off.reg(REG_A6XX_GRAS_SU_DEPTH_CNTL), 0u);
     CHECK_EQ(off.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL), uint32_t(A6XX_LATE_Z));
-    // a pass that only clears the depth (the colour loads): a pass of its own
     RenderPass depthOnly = pass;
     depthOnly.load = LoadAction::kLoad;
     auto c = r.queue->commandBuffer();
@@ -3704,9 +3460,6 @@ TEST(a_draw_tests_and_writes_depth_through_its_attachment) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A pass of depth alone (a shadow map's; SpringBoard's Siri orb has one): no colour attachment, so the window is the
-// depth texture's, the FS's [[color(0)]] is written nowhere (RB_MRT_CONTROL 0, no output register), and the MRT
-// registers name the depth texture's memory, which nothing lets them write. The control first: the same draw with a colour attachment writes colour.
 TEST(a_pass_of_depth_alone_draws_depth) {
     using namespace a6xx;
     Rig r;
@@ -3729,17 +3482,15 @@ TEST(a_pass_of_depth_alone_draws_depth) {
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
     CHECK_EQ(e.reg(REG_A6XX_RB_MRT_CONTROL), 0u);
-    CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_MRT_BASE)) | uint64_t(e.reg(REG_A6XX_RB_MRT_BASE + 1)) << 32, d->gpuAddress());   // never written
+    CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_MRT_BASE)) | uint64_t(e.reg(REG_A6XX_RB_MRT_BASE + 1)) << 32, d->gpuAddress());
     CHECK_EQ(e.reg(REG_A6XX_RB_DEPTH_CNTL), 0x47u);
     CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE)) | uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE + 1)) << 32, d->gpuAddress());
-    // the window is the depth texture's 64 x 64: the scissor's bottom right (63, 63)
     CHECK_EQ(e.reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR), A6XX_GRAS_SC_WINDOW_SCISSOR_BR_X(63) | A6XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(63));
     auto cb = drawOnce(r, flatProgram(), pass, dr);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.depthBase, d->gpuAddress());
     CHECK_EQ(r.fake->stats().faults, 0u);
-    // with no attachment at all there is nothing to draw into
     RenderPass none;
     Encoded n(r, flatProgram(), none, wholeDraw());
     CHECK(!n.ok);
@@ -3772,7 +3523,6 @@ TEST(a_draw_refuses_a_depth_setup_it_cannot_serve) {
     RenderPass swapped;
     swapped.color0 = d.get();
     refused(r, flatProgram(), swapped, wholeDraw(), "a Depth32Float texture as colour attachment 0: a depth format is the depth attachment's");
-    // a pass without a draw that clears nothing
     auto cb = r.queue->commandBuffer();
     CHECK(!cb->clear(pass));
     expectRefusal(cb->error(), "a pass without a draw and with load action 1: only a Clear writes anything then");
@@ -3809,7 +3559,6 @@ TEST(the_fake_refuses_a_depth_draw_that_does_not_hold_together) {
               "not 4096-aligned, not a multiple of 256 a sample, narrower than the window, or outside every buffer"));
     CHECK(has(twin(render::Options{}, [](Encoded& e, std::vector<uint32_t>& w) { w[e.findReg(REG_A6XX_GRAS_SU_DEPTH_BUFFER_INFO)] = 0; }),
               "depth format 4 in RB_DEPTH_BUFFER_INFO and 0 in GRAS_SU_DEPTH_BUFFER_INFO"));
-    // unmutated, the same stream passes (each refusal above is its mutation's)
     {
         Rig r;
         auto t = target(r);
@@ -3825,8 +3574,6 @@ TEST(the_fake_refuses_a_depth_draw_that_does_not_hold_together) {
         CHECK_EQ(e.tableWords()[render::kTableDepthFlushAt / 4], render::kDepthFlushValue);
     }
 }
-
-// --- a texture over an IOSurface: the path to the screen's memory -----------------------------------------------------------
 
 TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
     Rig r;
@@ -3847,11 +3594,9 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
     CHECK_EQ(t->surface(), 7u);
     CHECK_EQ(t->bytesPerRow(), 256u);
     CHECK_EQ(r.fake->liveBuffers(), before + 1);
-    // the same surface again: the same buffer, as the kernel hands out the same handle
     auto t2 = Texture::wrapSurface(*r.gpu, 7, d, &why);
     CHECK(t2 != nullptr && t2->buffer() == t->buffer());
     CHECK_EQ(r.fake->liveBuffers(), before + 1);
-    // a Clear of it lands in the surface: BGRA in memory, B first
     RenderPass pass;
     pass.color0 = t.get();
     pass.load = LoadAction::kClear;
@@ -3870,18 +3615,15 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
     for (uint32_t y = 0; all && y < 64; y++)
         for (uint32_t x = 0; all && x < 64; x++) all = memcmp(px.data() + y * 256 + x * 4, want, 4) == 0;
     CHECK(all);
-    // the surface outlives its buffer: both textures and the command buffer that kept it gone, the buffer kept for the
-    // next wrap of the surface (the window server wraps its display's page anew every frame) until four others have been
-    // wrapped since, then the handle closed once, the pixels kept
     cb.reset();
-    const uint32_t withSurface = r.fake->liveBuffers();   // (the queue keeps buffers of its own past a command buffer)
+    const uint32_t withSurface = r.fake->liveBuffers();
     const Buffer* kept = t->buffer().get();
     t.reset();
-    CHECK_EQ(r.fake->liveBuffers(), withSurface);         // the other texture holds the surface's buffer still
+    CHECK_EQ(r.fake->liveBuffers(), withSurface);
     t2.reset();
-    CHECK_EQ(r.fake->liveBuffers(), withSurface);         // ... and now the kept ones
+    CHECK_EQ(r.fake->liveBuffers(), withSurface);
     auto t3 = Texture::wrapSurface(*r.gpu, 7, d, &why);
-    CHECK(t3 != nullptr && t3->buffer().get() == kept && t3->bytesPerRow() == 256u);   // (from the kept one: no kernel call)
+    CHECK(t3 != nullptr && t3->buffer().get() == kept && t3->bytesPerRow() == 256u);
     CHECK_EQ(r.fake->liveBuffers(), withSurface);
     t3.reset();
     for (uint32_t k = 0; k < 4; k++) {
@@ -3889,11 +3631,9 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
         auto o = Texture::wrapSurface(*r.gpu, 20 + k, d, &why);
         CHECK(o != nullptr);
     }
-    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 4);   // surface 7's let go, the four others kept
+    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 4);
     px = r.fake->surfaceBytes(7);
     CHECK(px.size() >= 4 && memcmp(px.data(), want, 4) == 0);
-    // ...and a surface whose rows start at an offset and are 320 bytes apart (64-aligned, not 256-aligned): the Clear
-    // lands from the offset on, the bytes before it untouched, the descriptor's PITCHALIGN 0
     r.fake->addSurface(8, 48, 20, 320, kRGBA, 128);
     TextureDesc e;
     e.format = PixelFormat::kRGBA8Unorm;
@@ -3923,13 +3663,10 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
         bool head = true;
         for (uint32_t i = 0; i < 128; i++) head = head && q[i] == 0;
         CHECK(head);
-        CHECK_EQ(q[128 + 48 * 4], 0u);   // past the width in the first row: not the texture's
+        CHECK_EQ(q[128 + 48 * 4], 0u);
     }
 }
 
-// CoreAnimation's YCbCr8_420_2P (500) over a '420f' surface: one texture of both planes, the luma at the surface's
-// offset and the chroma where the caller says, in the descriptor as fdl6_view_init writes NV12 -- FMT
-// R8_G8B8_2PLANE_420_UNORM, the chroma pitch in dword 6, its address in 7 and 8 -- and refused when it is not that.
 TEST(a_two_plane_surface_is_one_ycbcr_texture) {
     using namespace a6xx;
     Rig r;
@@ -3955,8 +3692,6 @@ TEST(a_two_plane_surface_is_one_ycbcr_texture) {
     CHECK_EQ(c.dword[6], 128u << 8);
     CHECK_EQ(c.dword[7], uint32_t(t->buffer()->gpuAddress() + 128 * 64));
     CHECK_EQ(c.dword[8], uint32_t((t->buffer()->gpuAddress() + 128 * 64) >> 32));
-    // refused: no second plane, a one-plane surface, a usage it does not serve, a chroma plane off the end, a texture
-    // of its own memory, and a CPU write
     auto refusedWith = [&](uint32_t id, const TextureDesc& desc, const Texture::SurfacePlane* p, const char* want) {
         std::string w;
         CHECK(Texture::wrapSurface(*r.gpu, id, desc, &w, p) == nullptr);
@@ -3980,7 +3715,7 @@ TEST(a_two_plane_surface_is_one_ycbcr_texture) {
 TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
     Rig r;
     const uint32_t kBGRA = 0x42475241u, kRGBA = 0x52474241u;
-    r.fake->addSurface(1, 64, 64, 100 * 4 + 12, kBGRA);   // 412-byte rows: not a multiple of 64
+    r.fake->addSurface(1, 64, 64, 100 * 4 + 12, kBGRA);
     r.fake->addSurface(2, 64, 64, 256, kRGBA);
     r.fake->addSurface(3, 64, 64, 256, kBGRA, 0, 2);
     r.fake->addSurface(4, 64, 64, 256, kBGRA, 0, 1, true);
@@ -3998,8 +3733,6 @@ TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
     refusedWith(99, d, "IOSurface 99: the driver gave no buffer for it: no such surface");
     refusedWith(4, d, "a surface around a program's own memory is not one the GPU takes");
     refusedWith(1, d, "IOSurface 1's rows of 412 bytes from offset 0");
-    // a four-byte surface reads in any four-byte colour format, its bytes as they are (an 'RGBA' one as BGRA8Unorm has
-    // red and blue the other way round, as on an Apple GPU); a format of another size is refused
     {
         std::string w;
         CHECK(Texture::wrapSurface(*r.gpu, 2, d, &w) != nullptr);
@@ -4009,7 +3742,6 @@ TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
     }
     refusedWith(3, d, "IOSurface 3 has 2 planes: a single-plane surface is what is served");
     refusedWith(5, d, "a 64 x 64 texture over the 32 x 32 IOSurface 5");
-    // a luminance-and-alpha mask surface ('LA08') is RG8Unorm's, and no other format's
     r.fake->addSurface(6, 64, 64, 128, 0x4c413038u);
     TextureDesc la = d;
     la.format = PixelFormat::kRG8Unorm;
@@ -4022,11 +3754,8 @@ TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
     TextureDesc z = d;
     z.format = PixelFormat::kDepth32Float;
     refusedWith(5, z, "a depth texture is tiled, a surface's rows are linear");
-    // a refused wrap leaves no buffer open (the surface's own was closed again)
     CHECK_EQ(r.fake->liveBuffers(), 0u);
 }
-
-// --- indexed and instanced draws ---------------------------------------------------------------------------------------------
 
 namespace {
 std::shared_ptr<Buffer> bufferWith(Rig& r, const void* bytes, uint64_t length) {
@@ -4036,7 +3765,7 @@ std::shared_ptr<Buffer> bufferWith(Rig& r, const void* bytes, uint64_t length) {
     if (b != nullptr) memcpy(b->contents(), bytes, length);
     return b;
 }
-}  // namespace
+}
 
 TEST(an_indexed_draw_is_the_seven_word_form_with_primitive_restart) {
     using namespace a6xx;
@@ -4044,7 +3773,6 @@ TEST(an_indexed_draw_is_the_seven_word_form_with_primitive_restart) {
     auto t = target(r);
     RenderPass pass;
     pass.color0 = t.get();
-    // four 12-byte vertices (tri_attr's layout) and the quad as two triangles through six 16-bit indices
     uint8_t verts[4 * 12] = {};
     auto vb = bufferWith(r, verts, sizeof verts);
     const uint16_t idx16[6] = {0, 1, 2, 2, 1, 3};
@@ -4062,12 +3790,12 @@ TEST(an_indexed_draw_is_the_seven_word_form_with_primitive_restart) {
     if (at != size_t(-1)) {
         const auto& w = e.stream.words();
         CHECK_EQ(pm4::decode(w[at]).count, 7u);
-        CHECK_EQ(w[at + 1], 0x404u);   // TRILIST 4, DMA 0 << 6, IGNORE_VISIBILITY 0 << 8, INDEX4_SIZE_16_BIT 1 << 10
-        CHECK_EQ(w[at + 2], 1u);       // instances
-        CHECK_EQ(w[at + 3], 6u);       // indices
-        CHECK_EQ(w[at + 4], 0u);       // FIRST_INDX
+        CHECK_EQ(w[at + 1], 0x404u);
+        CHECK_EQ(w[at + 2], 1u);
+        CHECK_EQ(w[at + 3], 6u);
+        CHECK_EQ(w[at + 4], 0u);
         CHECK_EQ(uint64_t(w[at + 5]) | uint64_t(w[at + 6]) << 32, ib->gpuAddress());
-        CHECK_EQ(w[at + 7], uint32_t(ib->length() / 2));   // MAX_INDICES: what the buffer holds
+        CHECK_EQ(w[at + 7], uint32_t(ib->length() / 2));
     }
     CHECK_EQ(e.reg(REG_A6XX_PC_PRIMITIVE_CNTL_0), A6XX_PC_PRIMITIVE_CNTL_0_PRIMITIVE_RESTART);
     CHECK_EQ(e.reg(REG_A6XX_PC_RESTART_INDEX), 0xffffu);
@@ -4076,7 +3804,6 @@ TEST(an_indexed_draw_is_the_seven_word_form_with_primitive_restart) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK(r.fake->stats().lastDraw.indexed);
-    // 32-bit indices from an offset, a base vertex: INDEX4_SIZE_32_BIT, the base past the offset, the restart all-ones
     const uint32_t idx32[4] = {9, 0, 1, 2};
     auto ib32 = bufferWith(r, idx32, sizeof idx32);
     Draw d32 = wholeDraw(3);
@@ -4101,14 +3828,11 @@ TEST(an_indexed_draw_is_the_seven_word_form_with_primitive_restart) {
     CHECK_EQ(e32.reg(REG_A6XX_VFD_INDEX_OFFSET), 1u);
     auto cb32 = drawOnce(r, attrProgram(), pass, d32, render::Options{}, vsb5);
     CHECK(cb32->status() == CommandBuffer::kCompleted);
-    // an index past what the vertex buffer holds (index 9 + base 1 = vertex 10 of 5) is the fake's to catch: it reads
-    // the indices; drawn from offset 0 the 9 is in the draw
     Draw bad = d32;
     bad.indexOffset = 0;
     auto cbBad = drawOnce(r, attrProgram(), pass, bad, render::Options{}, vsb5);
     CHECK(cbBad->status() == CommandBuffer::kError);
     CHECK(has(r.fake->stats().lastFault, "vertex attribute 0: vertex 10's element ends at byte"));
-    // a draw without indices leaves restart off
     Encoded plain(r, attrProgram(), pass, wholeDraw(3), render::Options{}, vsb);
     CHECK_EQ(plain.reg(REG_A6XX_PC_PRIMITIVE_CNTL_0), 0u);
 }
@@ -4144,13 +3868,11 @@ TEST(an_indexed_or_instanced_draw_refuses_what_it_cannot_serve) {
     x = d;
     x.baseVertex = -1;
     refusedWith(attrProgram(), x, "a base vertex of -1: a negative one is not served (VFD_INDEX_OFFSET is added unsigned)");
-    // per instance: the last instance step past the buffer
     Program inst = attrProgram();
     inst.vertexDescriptor.layouts[0] = VertexLayout{12, VertexStep::kPerInstance, 1};
     Draw many = wholeDraw(3);
     many.instanceCount = 7;
     refusedWith(inst, many, "tri_attr_vs_air: [[attribute(0)]] of instance step 6 ends at byte 80 of buffer 0; 72 are bound");
-    // ...while a step rate of 2 over the same 7 instances reads steps 0 to 3: inside
     inst.vertexDescriptor.layouts[0].stepRate = 2;
     Encoded ok(r, inst, pass, many, render::Options{}, vsb);
     CHECK(ok.ok);
@@ -4162,8 +3884,6 @@ TEST(an_indexed_or_instanced_draw_refuses_what_it_cannot_serve) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().lastDraw.numInstances, 7u);
 }
-
-// --- an indexed constant buffer: an ldc through a UBO descriptor --------------------------------------------------------------
 
 TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
     using namespace a6xx;
@@ -4180,9 +3900,6 @@ TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
     Encoded e(r, p, pass, wholeDraw(6), render::Options{}, vsb);
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // the load: CP_LOAD_STATE6_GEOM, ST6_UBO, SS6_DIRECT, SB6_VS_SHADER, one unit, then the descriptor: the buffer's
-    // address and, above its high bits, its length in vec4 -- the buffer object's whole page (4096 / 16 = 256) is what
-    // bufferWith's length is not: the length asked for is 48 bytes, 3 vec4
     bool found = false;
     for (size_t i = e.find(CP_LOAD_STATE6_GEOM); i != size_t(-1); i = e.find(CP_LOAD_STATE6_GEOM, i + 1)) {
         const auto& w = e.stream.words();
@@ -4200,7 +3917,6 @@ TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.vsUbos, 1u);
-    // refused: nothing bound, an offset off a vec4
     Encoded none(r, p, pass, wholeDraw(6));
     CHECK(!none.ok);
     expectRefusal(none.error, "tri_upos_vs_air: no buffer bound at index 0 (a constant buffer it indexes)");
@@ -4209,14 +3925,11 @@ TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
     Encoded misaligned(r, p, pass, wholeDraw(6), render::Options{}, off);
     CHECK(!misaligned.ok);
     expectRefusal(misaligned.error, "tri_upos_vs_air: buffer 0: offset 6 is not a multiple of 4 inside it");
-    // ...and 8, off a vec4 but a multiple of 4, is drawn (probe 9o2)
     Bindings eight;
     eight.buffers = {Binding{pos.get(), 8}};
     Encoded at8(r, p, pass, wholeDraw(6), render::Options{}, eight);
     CHECK(at8.ok);
     CHECK(drawOnce(r, p, pass, wholeDraw(6), render::Options{}, eight)->status() == CommandBuffer::kCompleted);
-    // a gap below the highest UBO, which no ldc reads (path_blit_vert_lph's 0 beside its 1 and 2): a descriptor of size 0
-    // there, the bound one after it; and the highest itself unbound is still refused by name
     {
         Program gap = p;
         gap.vs.k.numUbos = 2;
@@ -4242,15 +3955,12 @@ TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
         CHECK(!et.ok);
         expectRefusal(et.error, "tri_upos_vs_air: no buffer bound at index 1 (a constant buffer it indexes)");
     }
-    // the fake's twin: a descriptor whose size runs past every buffer
     std::vector<uint32_t> words = e.stream.words();
     for (size_t i = e.find(CP_LOAD_STATE6_GEOM); i != size_t(-1); i = e.find(CP_LOAD_STATE6_GEOM, i + 1)) {
         if (((words[i + 1] & CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> CP_LOAD_STATE6_0_STATE_TYPE__SHIFT) == ST6_UBO) words[i + 5] |= A6XX_UBO_1_SIZE__MASK;
     }
     CHECK(has(faultOf(r, words), "UBO descriptor 0 of the vertex stage: 32767 vec4 at"));
 }
-
-// --- a device buffer in a draw: the 3D pipeline's IBO table ------------------------------------------------------------------
 
 TEST(a_draw_loads_the_3d_ibo_table_an_ldib_reads_through) {
     using namespace a6xx;
@@ -4272,7 +3982,6 @@ TEST(a_draw_loads_the_3d_ibo_table_an_ldib_reads_through) {
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_CS_CONFIG_NIBO__MASK) >> A6XX_SP_CS_CONFIG_NIBO__SHIFT, 0u);
     const uint64_t iboAt = uint64_t(e.reg(REG_A6XX_SP_IBO)) | uint64_t(e.reg(REG_A6XX_SP_IBO + 1)) << 32;
     CHECK_EQ(iboAt, e.table->gpuAddress() + render::kTableVsAt);
-    // the load: the plain CP_LOAD_STATE6, ST6_SHADER into SB6_IBO, from the table, one unit
     size_t load = e.find(CP_LOAD_STATE6);
     CHECK(load != size_t(-1));
     if (load != size_t(-1)) CHECK_EQ(e.stream.words()[load + 1], loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_IBO, 1));
@@ -4282,16 +3991,12 @@ TEST(a_draw_loads_the_3d_ibo_table_an_ldib_reads_through) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.gfxIbos, 1u);
-    // a draw without device buffers: the count 0 and no load
     Encoded flat(r, flatProgram(), pass, wholeDraw());
     CHECK_EQ(flat.reg(REG_A6XX_SP_IBO_COUNT), 0u);
     CHECK_EQ(flat.find(CP_LOAD_STATE6), size_t(-1));
-    // refused: nothing bound; the two stages at one index with different buffers (one table for both)
     Encoded none(r, p, pass, wholeDraw(6));
     CHECK(!none.ok);
     expectRefusal(none.error, "tri_dpos_vs_air: no buffer bound at index 0 (a device buffer it addresses)");
-    // a slot below the highest left unbound (mask_color_fragment's 1): turnip's null descriptor there, the bound one
-    // after it; the highest unbound is still refused
     {
         Program gap = p;
         gap.vs.k.numSsbos = 2;
@@ -4320,8 +4025,6 @@ TEST(a_draw_loads_the_3d_ibo_table_an_ldib_reads_through) {
     Encoded clash(r, both, pass, wholeDraw(6), render::Options{}, vsb, fsb);
     CHECK(!clash.ok);
     expectRefusal(clash.error, "the vertex and fragment stages bind different device buffers at table slot 0: the 3D pipeline has one IBO table for both");
-    // compiled as compileStage does for a program (Program::fsIboBase: the FS's buffers past the VS's), the same two
-    // bindings share the table: slot 0 the VS's buffer, slot 1 the FS's [[buffer(0)]]
     {
         Program based = p;
         based.fs.k.numSsbos = 2;
@@ -4336,19 +4039,16 @@ TEST(a_draw_loads_the_3d_ibo_table_an_ldib_reads_through) {
         CHECK(memcmp(e.tableWords() + render::kTableVsAt / 4, vsWant.dword, sizeof vsWant.dword) == 0);
         CHECK(memcmp(e.tableWords() + render::kTableVsAt / 4 + 16, fsWant.dword, sizeof fsWant.dword) == 0);
     }
-    fsb.buffers = {Binding{pos.get(), 0}};   // the same binding in both: one table entry serves them
+    fsb.buffers = {Binding{pos.get(), 0}};
     Encoded shared(r, both, pass, wholeDraw(6), render::Options{}, vsb, fsb);
     CHECK(shared.ok);
     CHECK_EQ(shared.reg(REG_A6XX_SP_IBO_COUNT), 1u);
-    // the fake's twins: a count past the load, and the descriptor zeroed
     std::vector<uint32_t> words = e.stream.words();
-    words[e.findLastReg(REG_A6XX_SP_IBO_COUNT)] = 2;   // (the batch start's static table writes it 0 first)
+    words[e.findLastReg(REG_A6XX_SP_IBO_COUNT)] = 2;
     CHECK(has(faultOf(r, words), "the 3D IBO descriptors were not loaded into SB6_IBO from where SP_IBO points, or not as many as SP_IBO_COUNT says"));
     memset(static_cast<uint8_t*>(e.table->contents()) + render::kTableVsAt, 0, 64);
     CHECK(has(faultOf(r, e.stream.words()), "IBO 0 is all zeros"));
 }
-
-// --- draws into one pass: the command buffer joins a draw to the open pass into the same attachments -------------------------
 
 TEST(draws_into_the_same_attachments_share_one_pass) {
     Rig r;
@@ -4366,13 +4066,11 @@ TEST(draws_into_the_same_attachments_share_one_pass) {
         if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
         return r.fake->stats().passes - before;
     };
-    // three draws, one pass (and the tail at submit: the fake faults a submission whose colour stays in the CCU)
     CHECK_EQ(run([&](CommandBuffer& cb) {
                  for (int i = 0; i < 3; i++) CHECK(cb.draw(flatProgram(), pass, wholeDraw(), Bindings{}, Bindings{}));
              }),
              1u);
     CHECK_EQ(r.fake->stats().draws, 3u);
-    // another target between them: a pass each time the attachments change
     RenderPass pass2;
     pass2.color0 = other.get();
     CHECK_EQ(run([&](CommandBuffer& cb) {
@@ -4381,7 +4079,6 @@ TEST(draws_into_the_same_attachments_share_one_pass) {
                  cb.draw(flatProgram(), pass, wholeDraw(), Bindings{}, Bindings{});
              }),
              3u);
-    // a Clear asked for by a later draw begins a pass of its own (its fill must not land over the first draw unseen)
     RenderPass cleared = pass;
     cleared.load = LoadAction::kClear;
     CHECK_EQ(run([&](CommandBuffer& cb) {
@@ -4389,7 +4086,6 @@ TEST(draws_into_the_same_attachments_share_one_pass) {
                  cb.draw(flatProgram(), cleared, wholeDraw(), Bindings{}, Bindings{});
              }),
              2u);
-    // a blit between two draws closes the pass: the blit sees the first draw's colour in memory
     std::string why;
     auto b = newBuffer(*r.gpu, 64, &why);
     CHECK_EQ(run([&](CommandBuffer& cb) {
@@ -4401,9 +4097,6 @@ TEST(draws_into_the_same_attachments_share_one_pass) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A command buffer let go of right after its commit is destroyed by the queue's own thread, the queue holding the last
-// reference: its buffers go back to the pool then without the queue's lock (taking that lock there hung the window
-// server at boot). Fifty such, then one waited for: they all ran, and the pool gave their slabs to the later ones.
 TEST(a_command_buffer_released_in_flight_gives_its_buffers_back) {
     Rig r;
     auto t = target(r);
@@ -4419,7 +4112,7 @@ TEST(a_command_buffer_released_in_flight_gives_its_buffers_back) {
     last->commit();
     last->waitUntilCompleted();
     CHECK(last->status() == CommandBuffer::kCompleted);
-    CHECK(r.fake->liveBuffers() < 40u);   // (each of the 51 made its own slab and stamps without the pool: over 100)
+    CHECK(r.fake->liveBuffers() < 40u);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
@@ -4428,8 +4121,6 @@ TEST(draws_take_their_tables_and_programs_from_a_few_buffers_and_upload_changed_
     auto t = target(r);
     RenderPass pass;
     pass.color0 = t.get();
-    // forty draws recorded: a buffer from the kernel for each table and program was 120 of them (now the tables' slab,
-    // the passes' counter stamps, which CommandQueue::preferGmem reads, and the two programs' own buffers)
     auto cb = r.queue->commandBuffer();
     const uint32_t before = r.fake->liveBuffers();
     for (int i = 0; i < 40; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(), Bindings{}, Bindings{}));
@@ -4439,7 +4130,6 @@ TEST(draws_take_their_tables_and_programs_from_a_few_buffers_and_upload_changed_
     cb->commit();
     cb->waitUntilCompleted();
     CHECK(cb->status() == CommandBuffer::kCompleted);
-    // ...and the next command buffer draws the programs from the queue's buffers: none made for them again
     {
         auto again = r.queue->commandBuffer();
         const uint32_t was = r.fake->liveBuffers();
@@ -4450,7 +4140,6 @@ TEST(draws_take_their_tables_and_programs_from_a_few_buffers_and_upload_changed_
         again->waitUntilCompleted();
         CHECK(again->status() == CommandBuffer::kCompleted);
     }
-    // ...and its table slab is the one the first gave back when it completed: the next one makes none of its own either
     {
         auto third = r.queue->commandBuffer();
         const uint32_t was = r.fake->liveBuffers();
@@ -4462,15 +4151,13 @@ TEST(draws_take_their_tables_and_programs_from_a_few_buffers_and_upload_changed_
         third->waitUntilCompleted();
         CHECK(third->status() == CommandBuffer::kCompleted);
     }
-    // the same pointer with other words in it: the second draw's VS must be the new words, not the first upload. Both
-    // word sets are the same length, so only the contents tell them apart.
     const Program base = flatProgram();
     std::vector<uint32_t> words(base.vs.k.words, base.vs.k.words + base.vs.k.numWords);
     Program p = base;
     p.vs.k.words = words.data();
     auto cb2 = r.queue->commandBuffer();
     CHECK(cb2->draw(p, pass, wholeDraw(), Bindings{}, Bindings{}));
-    words.back() ^= 0x5a5a5a5au;   // (past the instructions the fake checks: the constants or the padding)
+    words.back() ^= 0x5a5a5a5au;
     CHECK(cb2->draw(p, pass, wholeDraw(), Bindings{}, Bindings{}));
     cb2->commit();
     cb2->waitUntilCompleted();
@@ -4478,8 +4165,6 @@ TEST(draws_take_their_tables_and_programs_from_a_few_buffers_and_upload_changed_
     const auto at = r.fake->memory(r.fake->stats().lastDraw.vsProgram, 4ull * words.size());
     CHECK_EQ(at.size(), 4ull * words.size());
     CHECK(at.size() == 4ull * words.size() && std::memcmp(at.data(), words.data(), at.size()) == 0);
-    // and the unchanged FS was uploaded once: the same address in both draws is all one submission shows, so this
-    // compares the last draw's FS words with the program's
     const auto fs = r.fake->memory(r.fake->stats().lastDraw.fsProgram, 4ull * base.fs.k.numWords);
     CHECK(fs.size() == 4ull * base.fs.k.numWords && std::memcmp(fs.data(), base.fs.k.words, fs.size()) == 0);
     CHECK_EQ(r.fake->stats().faults, 0u);
@@ -4499,7 +4184,7 @@ TEST(a_draw_binds_the_queues_null_texture_at_the_reserved_slot_over_anything_bou
     auto null = r.queue->nullTexture(&why);
     CHECK(null != nullptr);
     if (null == nullptr) return;
-    CHECK(null == r.queue->nullTexture(&why));   // one per queue
+    CHECK(null == r.queue->nullTexture(&why));
     CHECK(null->width() == 1 && null->height() == 1 && null->format() == PixelFormat::kRGBA8Unorm);
     const auto texel = r.fake->memory(null->gpuAddress(), 4);
     CHECK(texel.size() == 4 && texel[0] == 0 && texel[1] == 0 && texel[2] == 0 && texel[3] == 0);
@@ -4511,7 +4196,6 @@ TEST(a_draw_binds_the_queues_null_texture_at_the_reserved_slot_over_anything_bou
         CHECK_EQ(r.fake->stats().lastDraw.fsTextureCount, 1u);
         return r.fake->memory(r.fake->stats().lastDraw.fsTexConst, 64);
     };
-    // nothing bound at 0: the queue's texture is
     Bindings samplerOnly;
     samplerOnly.samplers = {&smp};
     std::string error;
@@ -4519,33 +4203,24 @@ TEST(a_draw_binds_the_queues_null_texture_at_the_reserved_slot_over_anything_bou
     CHECK(error.empty());
     if (!error.empty()) std::printf("       %s\n", error.c_str());
     CHECK(d.size() == 64 && memcmp(d.data(), want.dword, 64) == 0);
-    // the application's texture at 0 is not the shader's null texture: the queue's goes over it
     Bindings bound = samplerOnly;
     bound.textures = {other.get()};
     d = slot0(bound, &error);
     CHECK(error.empty());
     CHECK(d.size() == 64 && memcmp(d.data(), want.dword, 64) == 0);
     const TexConst theirs = other->sampledDescriptor();
-    CHECK(memcmp(want.dword, theirs.dword, 64) != 0);   // (else the line above could not tell the two apart)
-    // without the mark the slot is an ordinary one with nothing bound, which gets the queue's texture too (an unbound
-    // slot is read as the null texture); with something bound there it keeps the application's (bound, above, is the
-    // marked slot's case)
+    CHECK(memcmp(want.dword, theirs.dword, 64) != 0);
     Program unmarked = nullProg;
     unmarked.fs.k.textures[0].isNull = 0;
     auto cb = r.queue->commandBuffer();
     CHECK(cb->draw(unmarked, pass, wholeDraw(6), Bindings{}, samplerOnly));
     if (!cb->error().empty()) std::printf("       %s\n", cb->error().c_str());
-    // and the encoder alone binds nothing of its own: the substitution is the command buffer's
     Encoded e(r, nullProg, pass, wholeDraw(6), render::Options{}, Bindings{}, samplerOnly);
     CHECK(!e.ok);
     expectRefusal(e.error, "tri_null_fs_air: no texture bound at index 0");
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// Two colour targets: tri_mrt_fs writes [[color(0)]] and [[color(1)]], each into an attachment of its own -- RB_MRT[i]
-// at its texture, SP_FS_OUTPUT_REG[i] its register, MRT 2 and both components' nibbles, each target's blend registers --
-// and what the fake judges of each. The refusals by name: an output without an attachment, a second attachment of
-// another size; a Clear on each is two fills; and a pass with the second attachment joins only the same second one.
 TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     using namespace a6xx;
     Rig r;
@@ -4559,19 +4234,17 @@ TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
     CHECK_EQ(e.reg(REG_A6XX_RB_FS_OUTPUT_CNTL1), A6XX_RB_FS_OUTPUT_CNTL1_MRT(2));
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_OUTPUT_CNTL1), A6XX_SP_FS_OUTPUT_CNTL1_MRT(2));
-    CHECK_EQ(e.reg(regSpFsOutputReg(0)) & A6XX_SP_FS_OUTPUT_REG_REGID__MASK, 0x00u);   // r0.x
-    CHECK_EQ(e.reg(regSpFsOutputReg(1)) & A6XX_SP_FS_OUTPUT_REG_REGID__MASK, 0x04u);   // r1.x
+    CHECK_EQ(e.reg(regSpFsOutputReg(0)) & A6XX_SP_FS_OUTPUT_REG_REGID__MASK, 0x00u);
+    CHECK_EQ(e.reg(regSpFsOutputReg(1)) & A6XX_SP_FS_OUTPUT_REG_REGID__MASK, 0x04u);
     CHECK_EQ(e.reg(REG_A6XX_RB_RENDER_COMPONENTS), 0xffu);
     CHECK_EQ(uint64_t(e.reg(regRbMrt(REG_A6XX_RB_MRT_BASE, 1))) | uint64_t(e.reg(regRbMrt(REG_A6XX_RB_MRT_BASE, 1) + 1)) << 32, t1->gpuAddress());
-    CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 1)), e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)));   // the full write mask in both
+    CHECK_EQ(e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 1)), e.reg(regRbMrt(REG_A6XX_RB_MRT_CONTROL, 0)));
     auto cb = drawOnce(r, mrt, pass, wholeDraw(6));
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.mrtCount, 2u);
     CHECK_EQ(r.fake->stats().lastDraw.mrtBases[0], t0->gpuAddress());
     CHECK_EQ(r.fake->stats().lastDraw.mrtBases[1], t1->gpuAddress());
-    // one attachment and a [[color(1)]] written: the output with no attachment is written nowhere -- no register for
-    // slot 1, RB_MRT_CONTROL[1] 0, its components out of SP_FS_RENDER_COMPONENTS -- and attachment 0 is drawn as before
     RenderPass one;
     one.color0 = t0.get();
     Encoded noSecond(r, mrt, one, wholeDraw(6));
@@ -4587,8 +4260,6 @@ TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     }
     RenderPass mixed = pass;
     mixed.more[0].texture = small.get();
-    // attachments of different sizes: the window is the smaller (Metal's render target size), a viewport past it clipped
-    // to it by the viewport scissor
     Encoded sizes(r, mrt, mixed, wholeDraw(6));
     CHECK(sizes.ok);
     CHECK_EQ(sizes.reg(a6xx::regGrasScViewportScissor(a6xx::REG_A6XX_GRAS_SC_VIEWPORT_SCISSOR_TL, 0) + 1), a6xx::scissorXY(31, 31));
@@ -4596,7 +4267,6 @@ TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     CHECK(fits.ok);
     if (!fits.ok) std::printf("       %s\n", fits.error.c_str());
     CHECK_EQ(fits.reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR), A6XX_GRAS_SC_WINDOW_SCISSOR_BR_X(31) | A6XX_GRAS_SC_WINDOW_SCISSOR_BR_Y(31));
-    // a Clear on each: two fills, each waited for on a word of its own (attachment 1's at kTableMoreClearFlushAt)
     RenderPass cleared = pass;
     cleared.load = LoadAction::kClear;
     cleared.more[0].load = LoadAction::kClear;
@@ -4613,7 +4283,6 @@ TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     auto cb2 = drawOnce(r, mrt, cleared, wholeDraw(6), sysmem);
     CHECK(cb2->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->stats().fills - fillsBefore, 2u);
-    // joined passes: the same second attachment joins, another one begins a pass
     auto passesOf = [&](const RenderPass& second) {
         const uint32_t before = r.fake->stats().passes;
         auto b = r.queue->commandBuffer();
@@ -4631,12 +4300,6 @@ TEST(a_draw_writes_two_colour_targets_each_into_its_own_attachment) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A framebuffer fetch: tri_fb_fs reads [[color(0)]] through ir3's isamm at the slot after its textures (it has none:
-// slot 0), so colour attachment 0's sampled descriptor goes there. Before the draw in sysmem the colour CCU is flushed on
-// the draw table's own word and the texture caches invalidated, so that it reads what the draws before it wrote, and
-// the rasterizer keeps the draw's own primitives in raster order (GRAS_SC_CNTL.SINGLE_PRIM_MODE
-// FLUSH_PER_OVERLAP_AND_OVERWRITE), which the barrier cannot; fbReadOrderedSysmem off leaves NO_FLUSH. Two such draws
-// in one pass: each its own flush, on its own table.
 TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_before_it) {
     using namespace a6xx;
     Rig r;
@@ -4647,10 +4310,6 @@ TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_bef
     RenderPass pass;
     pass.color0 = t.get();
     {
-        // In sysmem a fetch is never left to the rasterizer's ordering ALONE: the barrier, and
-        // FLUSH_PER_OVERLAP_AND_OVERWRITE for the draw's own primitives over each other (NO_FLUSH with
-        // fbReadOrderedSysmem off). In a tile it is: FLUSH_PER_OVERLAP, and the texture caches dropped before the first
-        // fetching draw of a run alone (a CACHE_INVALIDATE before the draw; none for the one after it).
         render::Options ord;
         ord.fbReadOrdered = true;
         Encoded o(r, fb, pass, wholeDraw(6), ord);
@@ -4700,7 +4359,6 @@ TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_bef
     const TexConst want = t->sampledDescriptor();
     CHECK(memcmp(e.tableWords() + render::kTableFsAt / 4, want.dword, 64) == 0);
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), 1u);
-    // the flush on the draw's word, waited for, and the invalidate, all before the draw packet
     size_t flush = size_t(-1);
     for (size_t i = e.find(CP_EVENT_WRITE); i != size_t(-1); i = e.find(CP_EVENT_WRITE, i + 1)) {
         if ((e.stream.words()[i + 1] & CP_EVENT_WRITE_0_EVENT__MASK) == PC_CCU_FLUSH_COLOR_TS &&
@@ -4719,14 +4377,12 @@ TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_bef
         }
     }
     CHECK(inval != size_t(-1) && inval < draw);
-    // ...and a draw that does not read its target has neither: the barrier is the fetch's
     Encoded plain(r, flatProgram(), pass, wholeDraw(6));
     bool plainFlush = false;
     for (size_t i = plain.find(CP_EVENT_WRITE); i != size_t(-1); i = plain.find(CP_EVENT_WRITE, i + 1)) {
         plainFlush |= plain.stream.words()[i + 2] == uint32_t(plain.table->gpuAddress() + render::kTableFbReadFlushAt);
     }
     CHECK(!plainFlush);
-    // through the command buffer: two in one sysmem pass, the fake judging the descriptor at slot 0
     render::Options sysmem;
     sysmem.gmem = false;
     sysmem.fbReadOrdered = false;
@@ -4743,9 +4399,6 @@ TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_bef
     const auto d = r.fake->memory(r.fake->stats().lastDraw.fsTexConst, 64);
     CHECK(d.size() == 64 && memcmp(d.data(), want.dword, 64) == 0);
     CHECK_EQ(r.fake->stats().faults, 0u);
-    // In GMEM the fetch reads the attachment's bin where the draws before it in the tile left it: GMEM's layout
-    // (TILE6_2), the bin's rows (64 pixels of 4 bytes), at the bin's place (0), no swap; and with no barrier, which would
-    // flush a tile's colour to memory the fetch no longer reads
     auto g = r.queue->commandBuffer();
     CHECK(g->draw(fb, pass, wholeDraw(6), Bindings{}, Bindings{}));
     CHECK(g->draw(fb, pass, wholeDraw(6), Bindings{}, Bindings{}));
@@ -4774,10 +4427,6 @@ TEST(a_draw_that_reads_its_target_gets_the_target_as_a_texture_and_a_barrier_bef
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// Mip levels drawn into and made: tri_flat into level 2 of a 64 x 64 texture of seven (RB_MRT[0] at the level's address,
-// the window 16 x 16); a copy of a 16 x 8 rectangle into another texture (the fake carries copies out texel for
-// texel); generateMipmaps over a level 0 of 0x20 and 0x60 in a checkerboard: every 2 x 2 block averages to 0x40, so
-// every level below is 0x40 in every byte, through six filtered blits.
 TEST(mip_levels_are_drawn_into_copied_and_generated) {
     using namespace a6xx;
     Rig r;
@@ -4794,7 +4443,7 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
     pass.color0 = t.get();
     pass.level = 2;
     render::Options sysmem;
-    sysmem.gmem = false;   // (the window checked is a sysmem pass's: a tile's is its bin)
+    sysmem.gmem = false;
     auto cb = drawOnce(r, flatProgram(), pass, wholeDraw(6, 16, 16), sysmem);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
@@ -4805,7 +4454,6 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
     Encoded e(r, flatProgram(), past, wholeDraw(6, 16, 16));
     CHECK(!e.ok);
     expectRefusal(e.error, "colour attachment 0 names mip level 7 of a texture of 7");
-    // a copy: 16 x 8 of level 0 at (8, 4) into another 64 x 64 texture at (0, 0)
     std::vector<uint32_t> rows(64 * 64);
     for (uint32_t i = 0; i < rows.size(); i++) rows[i] = 0x01000000u * (i & 0xff) + i;
     CHECK(t->replace(0, 0, 0, 64, 64, rows.data(), 256, &why));
@@ -4823,7 +4471,6 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
     for (uint32_t y = 0; y < 8; y++)
         for (uint32_t x = 0; x < 16; x++) same = same && back[y * 16 + x] == rows[(y + 4) * 64 + x + 8];
     CHECK(same);
-    // generateMipmaps over a checkerboard
     for (uint32_t y = 0; y < 64; y++)
         for (uint32_t x = 0; x < 64; x++) rows[y * 64 + x] = (x + y) % 2 ? 0x60606060u : 0x20202020u;
     CHECK(t->replace(0, 0, 0, 64, 64, rows.data(), 256, &why));
@@ -4842,15 +4489,12 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
         for (uint32_t v : lv) all40 = all40 && v == 0x40404040u;
     }
     CHECK(all40);
-    // refusals: another format, an integer format filtered
     TextureDesc fd = od;
     fd.format = PixelFormat::kRGBA16Float;
     auto f16 = Texture::make(*r.gpu, fd, &why);
     auto cb4 = r.queue->commandBuffer();
     CHECK(!cb4->blit(*t, 0, render::BlitRect{0, 0, 8, 8}, *f16, 0, render::BlitRect{0, 0, 8, 8}, false));
     expectRefusal(cb4->error(), "a copy from RGBA8Unorm to RGBA16Float: the two must be one pixel format (an sRGB pair is one)");
-    // a level onto itself (VectorKit does both): in place it is nothing, so no copy reaches the engine; shifted by
-    // less than its size it reads as a memmove -- through a texture of its own, two copies
     for (uint32_t i = 0; i < rows.size(); i++) rows[i] = 0x01000000u * (i & 0xff) + i;
     CHECK(t->replace(0, 0, 0, 64, 64, rows.data(), 256, &why));
     const uint32_t copiesBeforeSelf = r.fake->stats().copies;
@@ -4866,7 +4510,6 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
     bool memmove = true;
     for (uint32_t y = 0; y < 12; y++)
         for (uint32_t x = 0; x < 12; x++) {
-            // inside the destination: the source as it was before the copy; elsewhere: untouched
             const bool inside = x >= 4 && y >= 4;
             const uint32_t want = inside ? rows[(y - 4) * 64 + x - 4] : rows[y * 64 + x];
             memmove = memmove && moved[y * 12 + x] == want;
@@ -4875,7 +4518,6 @@ TEST(mip_levels_are_drawn_into_copied_and_generated) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// [[color(1)]] written alone: slot 0 an RB_MRT entry nothing writes (no register, no components), slot 1 the attachment
 TEST(a_draw_that_writes_only_color_1_leaves_attachment_0_unwritten) {
     using namespace a6xx;
     Rig r;
@@ -4895,7 +4537,6 @@ TEST(a_draw_that_writes_only_color_1_leaves_attachment_0_unwritten) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.mrtBases[1], t1->gpuAddress());
-    // no attachment 1: the one output it writes is written nowhere, and the pass draws nothing into attachment 0
     RenderPass one;
     one.color0 = t0.get();
     Encoded none(r, p, one, wholeDraw(6));
@@ -4903,9 +4544,6 @@ TEST(a_draw_that_writes_only_color_1_leaves_attachment_0_unwritten) {
     CHECK_EQ(none.reg(REG_A6XX_SP_FS_RENDER_COMPONENTS), 0u);
 }
 
-// A stencil attachment: the S8 plane of a Depth32Float_Stencil8 texture after its depth plane, in RB_STENCIL_INFO's
-// six registers (SEPARATE_STENCIL, the plane's pitch and layer, its base); a stencil Clear is a TILE6_3 fill of the
-// plane (FMT6_8_UINT through R2D_INT8); a draw's stencil state in RB_STENCIL_CONTROL and the three mask registers.
 TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     using namespace a6xx;
     Rig r;
@@ -4918,10 +4556,10 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     auto ds = Texture::make(*r.gpu, dd, &why);
     CHECK(ds != nullptr);
     if (ds == nullptr) return;
-    CHECK_EQ(ds->depthPlaneBytes(), 16384u);   // 64 rows (to 16) of 256 bytes, to 4096
+    CHECK_EQ(ds->depthPlaneBytes(), 16384u);
     CHECK_EQ(ds->stencilOffset(), 16384u);
-    CHECK_EQ(ds->stencilPitch(), 128u);        // 64 bytes to 128
-    CHECK_EQ(ds->stencilPlaneBytes(), 8192u);  // 64 rows (to 32) of 128, to 4096
+    CHECK_EQ(ds->stencilPitch(), 128u);
+    CHECK_EQ(ds->stencilPlaneBytes(), 8192u);
     RenderPass pass;
     pass.color0 = t.get();
     pass.depth = ds.get();
@@ -4930,7 +4568,7 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     pass.clearStencil = 0x5a;
     Draw d = wholeDraw(6);
     d.stencil.enabled = true;
-    d.stencil.front = StencilFace{3, 0, 0, 2, 0xff, 0x0f};   // LessEqual, Keep / Keep / Replace, write mask 0x0f
+    d.stencil.front = StencilFace{3, 0, 0, 2, 0xff, 0x0f};
     d.stencil.back = d.stencil.front;
     d.stencil.frontReference = 7;
     d.stencil.backReference = 7;
@@ -4943,18 +4581,16 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     CHECK_EQ(e.reg(REG_A6XX_RB_STENCIL_INFO + 2), 8192u >> 6);
     CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_STENCIL_INFO + 3)) | uint64_t(e.reg(REG_A6XX_RB_STENCIL_INFO + 4)) << 32, plane);
     CHECK_EQ(e.reg(REG_A6XX_RB_STENCILREF), 0x0707u);
-    CHECK_EQ(e.reg(REG_A6XX_RB_STENCILREF + 2), 0x0f0fu);   // RB_STENCILWRMASK
+    CHECK_EQ(e.reg(REG_A6XX_RB_STENCILREF + 2), 0x0f0fu);
     const uint32_t control = e.reg(REG_A6XX_RB_STENCIL_CONTROL);
     CHECK((control & A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE) != 0);
     CHECK_EQ((control & A6XX_RB_STENCIL_CONTROL_FUNC__MASK) >> A6XX_RB_STENCIL_CONTROL_FUNC__SHIFT, 3u);
     CHECK_EQ((control & A6XX_RB_STENCIL_CONTROL_ZPASS__MASK) >> A6XX_RB_STENCIL_CONTROL_ZPASS__SHIFT, 2u);
-    // the Clear: a tiled fill into the plane (the fake judges it and counts it; the tiled order is not modelled)
     const uint32_t tiledBefore = r.fake->stats().tiledFills;
     auto cb = drawOnce(r, flatProgram(), pass, d);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().tiledFills - tiledBefore, 1u);
-    // refusals: a stencil test with no attachment, a stencil attachment of another texture
     RenderPass noStencil = pass;
     noStencil.stencil = nullptr;
     Encoded e2(r, flatProgram(), noStencil, d);
@@ -4971,8 +4607,6 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A program longer than the instruction cache, through the fake: the preload it checks (at most 127 units, never more
-// than INSTRLEN) is what a 128-unit FS gets, and the draw completes. The twin preloads all 128 and must fault.
 TEST(a_program_longer_than_the_instruction_cache_is_preloaded_in_part) {
     Rig r;
     auto t = target(r);
@@ -4986,7 +4620,6 @@ TEST(a_program_longer_than_the_instruction_cache_is_preloaded_in_part) {
     auto cb = drawOnce(r, p, pass, wholeDraw(3));
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
-    // the twin: the FS program's preload raised to the whole 128 units, which the fake refuses as this GPU hangs on it
     Encoded e(r, p, pass, wholeDraw(3));
     CHECK(e.ok);
     std::vector<uint32_t> w = e.stream.words();
@@ -5005,11 +4638,6 @@ TEST(a_program_longer_than_the_instruction_cache_is_preloaded_in_part) {
     CHECK(has(faultOf(r, w), "a program preload of 128 units: 128 hangs this GPU"));
 }
 
-// Occlusion queries (-setVisibilityResultMode:offset:): around the draw the running sample count is copied out twice
-// (RB_SAMPLE_COUNT_ADDR, ZPASS_DONE) and the result word gets end - begin added (CP_MEM_TO_MEM, DOUBLE | NEG_C), after
-// a zeroing CP_MEM_WRITE on the encoder's first draw into it. The fake counts one sample per index: 6 from a seeded word
-// reset first is 6, 3 more without the reset 9, a reset again 3. A mode past Counting, a mode with no buffer and an
-// offset off 8 or past the end are refused by name.
 TEST(an_occlusion_query_adds_the_draws_samples_to_its_word) {
     Rig r;
     auto t = target(r);
@@ -5035,9 +4663,8 @@ TEST(an_occlusion_query_adds_the_draws_samples_to_its_word) {
     CHECK_EQ(counted(6, true), uint64_t(6));
     CHECK_EQ(counted(3, false), uint64_t(9));
     CHECK_EQ(counted(3, true), uint64_t(3));
-    CHECK_EQ(words[1], 0xdeadbeefcafef00dull);   // the words beside it are not written
+    CHECK_EQ(words[1], 0xdeadbeefcafef00dull);
     CHECK_EQ(words[3], 0xdeadbeefcafef00dull);
-    // a draw with the mode off writes nothing
     {
         Draw d = wholeDraw(3);
         d.visibility = vis.get();
@@ -5064,8 +4691,6 @@ TEST(an_occlusion_query_adds_the_draws_samples_to_its_word) {
     refusedWith(d, "a visibility result at offset 64: a multiple of 8 with its 8 bytes inside the 64-byte buffer");
 }
 
-// --- multisampling: a 4x target drawn into under the pass's count, cleared as its memory, resolved by the 2D engine -------
-
 namespace {
 std::shared_ptr<Texture> msTarget(Rig& r, uint32_t samples = 4) {
     TextureDesc d;
@@ -5078,7 +4703,7 @@ std::shared_ptr<Texture> msTarget(Rig& r, uint32_t samples = 4) {
     CHECK(t != nullptr);
     return t;
 }
-}  // namespace
+}
 
 TEST(a_multisample_pass_draws_under_its_count) {
     using namespace a6xx;
@@ -5086,8 +4711,6 @@ TEST(a_multisample_pass_draws_under_its_count) {
     auto ms = msTarget(r);
     RenderPass pass;
     pass.color0 = ms.get();
-    // a pipeline of one sample into it draws at the attachments' count, as an Apple GPU does without API validation
-    // (SiriUICore's orb): the same MSAA state as a pipeline of four
     Encoded oneSample(r, flatProgram(), pass, wholeDraw());
     CHECK(oneSample.ok);
     Program p = flatProgram();
@@ -5095,13 +4718,12 @@ TEST(a_multisample_pass_draws_under_its_count) {
     Encoded e(r, p, pass, wholeDraw());
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // MSAA_FOUR (2) in all three blocks, MSAA_DISABLE nowhere; the target's rows hold four samples a pixel
     CHECK_EQ(e.reg(REG_A6XX_GRAS_RAS_MSAA_CNTL), 2u);
     CHECK_EQ(e.reg(REG_A6XX_GRAS_DEST_MSAA_CNTL), 2u);
     CHECK_EQ(e.reg(REG_A6XX_RB_DEST_MSAA_CNTL), 2u);
     CHECK_EQ(e.reg(REG_A6XX_SP_TP_DEST_MSAA_CNTL), 2u);
     for (uint32_t reg : {REG_A6XX_GRAS_RAS_MSAA_CNTL, REG_A6XX_GRAS_DEST_MSAA_CNTL, REG_A6XX_RB_DEST_MSAA_CNTL, REG_A6XX_SP_TP_DEST_MSAA_CNTL}) {
-        CHECK_EQ(oneSample.reg(reg), e.reg(reg));   // the one-sample pipeline under the attachments' four
+        CHECK_EQ(oneSample.reg(reg), e.reg(reg));
     }
     CHECK_EQ(e.reg(REG_A6XX_RB_MRT_PITCH) << 6, uint32_t(ms->bytesPerRow()));
     CHECK_EQ(ms->bytesPerRow(), 64u * 4 * 4);
@@ -5109,13 +4731,11 @@ TEST(a_multisample_pass_draws_under_its_count) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().lastDraw.samples, 4u);
-    // a single-sample pass beside it is still one sample
     auto one = target(r);
     RenderPass flat;
     flat.color0 = one.get();
     Encoded f(r, flatProgram(), flat, wholeDraw());
     CHECK_EQ(f.reg(REG_A6XX_GRAS_DEST_MSAA_CNTL), uint32_t(A6XX_GRAS_DEST_MSAA_CNTL_MSAA_DISABLE));
-    // attachments of two counts in one pass are refused
     RenderPass mixed;
     mixed.color0 = ms.get();
     mixed.more[0].texture = one.get();
@@ -5128,7 +4748,6 @@ TEST(a_multisample_texture_is_cleared_whole_and_resolved_to_the_mean) {
     Rig r;
     auto ms = msTarget(r);
     auto out = target(r);
-    // a Clear fills every sample: resolved, every pixel is the clear colour (0.25, 0.5, 0.75, 1 -> 40 80 bf ff)
     RenderPass pass;
     pass.color0 = ms.get();
     pass.load = LoadAction::kClear;
@@ -5146,7 +4765,6 @@ TEST(a_multisample_texture_is_cleared_whole_and_resolved_to_the_mean) {
     for (uint32_t j = 0; j < 64; j++)
         for (uint32_t i = 0; i < 64; i++) cleared += memcmp(px + j * out->bytesPerRow() + i * 4, "\x40\x80\xbf\xff", 4) == 0;
     CHECK_EQ(cleared, 4096u);
-    // four different samples in pixel (3, 5): its resolve is their mean, the pixels beside it the clear colour
     auto* raw = static_cast<uint8_t*>(ms->buffer()->contents()) + 5 * ms->bytesPerRow() + 3 * 16;
     const uint8_t samples[4][4] = {{0, 0, 0, 0}, {100, 0, 0, 255}, {200, 4, 0, 255}, {101, 0, 3, 255}};
     memcpy(raw, samples, 16);
@@ -5156,11 +4774,10 @@ TEST(a_multisample_texture_is_cleared_whole_and_resolved_to_the_mean) {
     cb->waitUntilCompleted();
     CHECK(cb->status() == CommandBuffer::kCompleted);
     const uint8_t* got = px + 5 * out->bytesPerRow() + 3 * 4;
-    const uint8_t want[4] = {100, 1, 1, 191};   // (0+100+200+101)/4 = 100.25, (0+0+4+0)/4 = 1, (0+0+0+3)/4 = 0.75, (0+255*3)/4 = 191.25
+    const uint8_t want[4] = {100, 1, 1, 191};
     CHECK(memcmp(got, want, 4) == 0);
     if (memcmp(got, want, 4) != 0) std::printf("       resolved to %02x %02x %02x %02x\n", got[0], got[1], got[2], got[3]);
     CHECK(memcmp(got - 4, "\x40\x80\xbf\xff", 4) == 0);
-    // a copy into a multisample texture, and a scaled resolve, are refused
     cb = r.queue->commandBuffer();
     CHECK(!cb->blit(*out, 0, render::BlitRect{0, 0, 64, 64}, *ms, 0, render::BlitRect{0, 0, 64, 64}, false));
     expectRefusal(cb->error(), "a copy into a multisample texture: its samples are drawn, cleared or resolved from, not copied into");
@@ -5169,9 +4786,6 @@ TEST(a_multisample_texture_is_cleared_whole_and_resolved_to_the_mean) {
     expectRefusal(cb->error(), "a resolve that scales or filters: a multisample source is resolved pixel for pixel");
 }
 
-// A depth texture sampled (a shadow map's lookup): tri_shadow_fs compares each pixel's texel of a Depth32Float texture
-// with REF through a Less sampler. The FS's table holds the tiled view (TILE6_3, TILE_ALL), which the fake reads as the
-// depth layout; the same draw with TILE_ALL taken off that descriptor is refused by the fake (the twin: its rule bites).
 TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     using namespace a6xx;
     Rig r;
@@ -5183,7 +4797,7 @@ TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     if (depth == nullptr || refBuf == nullptr) return;
     *static_cast<float*>(refBuf->contents()) = 0.5f;
     SamplerDesc sdesc;
-    sdesc.compareFunction = 1;   // Less
+    sdesc.compareFunction = 1;
     Sampler smp;
     CHECK(makeSampler(sdesc, &smp, &why));
     const Program p{kernels::tri_flat_vs_air, kernels::tri_shadow_fs_air, Linkage{}, "tri_shadow"};
@@ -5204,8 +4818,6 @@ TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().faults, 0u);
-    // the twin: the encoded words run raw, as they are (the control) and then with TILE_ALL taken off the descriptor in
-    // their table
     Raw raw(r);
     const uint32_t faultsBefore = r.fake->stats().faults;
     CHECK_EQ(raw.submit(e.stream.words()), 0);
@@ -5215,8 +4827,6 @@ TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     CHECK(has(r.fake->stats().lastFault, "tile mode 3 without TILE_ALL"));
 }
 
-// Culling: MTLCullMode as CULL_FRONT / CULL_BACK, and FRONT_CW for Metal's Clockwise front -- the phone's answer (probe
-// 9cu), the opposite of what the negative y scale suggested; no cull with CounterClockwise is all three bits clear
 TEST(a_draw_culls_as_its_cull_mode_and_winding_say) {
     using namespace a6xx;
     Rig r;
@@ -5243,8 +4853,6 @@ TEST(a_draw_culls_as_its_cull_mode_and_winding_say) {
     expectRefusal(e.error, "cull mode 3, winding 0: MTLCullMode is 0 to 2, MTLWinding 0 or 1");
 }
 
-// A slice as a render target (sokol's cubemaprt draws each face of a cube): RB_MRT_BASE the face's memory, slices
-// sliceBytes apart; face 0 is the control (the texture's own address), and a face past the six is refused.
 TEST(a_draw_into_a_cube_face_aims_at_that_face) {
     using namespace a6xx;
     Rig r;
@@ -5278,8 +4886,6 @@ TEST(a_draw_into_a_cube_face_aims_at_that_face) {
     expectRefusal(e6.error, "slice 6 of a texture of 6");
 }
 
-// A depth texture of mip levels (sokol's miprender draws every level with depth): each level its own tiled layout, the
-// RB told the level's base and pitch. Level 0 is the control: the texture's own address and pitch.
 TEST(a_draw_into_a_depth_mip_level_aims_at_that_level) {
     using namespace a6xx;
     Rig r;
@@ -5304,7 +4910,7 @@ TEST(a_draw_into_a_depth_mip_level_aims_at_that_level) {
     CHECK_EQ(L2.width, 64u);
     CHECK_EQ(L2.pitch, 256u);
     CHECK_EQ(L2.offset % 4096, 0u);
-    CHECK_EQ(depth->level(1).offset, 256u * 1024);   // level 0: 256 rows of 1024 bytes
+    CHECK_EQ(depth->level(1).offset, 256u * 1024);
     auto base = [](const Encoded& e) { return uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE)) | uint64_t(e.reg(REG_A6XX_RB_DEPTH_BUFFER_BASE + 1)) << 32; };
     for (uint32_t level : {0u, 2u}) {
         RenderPass pass;
@@ -5327,9 +4933,6 @@ TEST(a_draw_into_a_depth_mip_level_aims_at_that_level) {
     }
 }
 
-// A vertex stage whose corners are a module constant table (tri_arr_vs, sokol's bufferless triangle): ir3 pushes the
-// table from its constant-data UBO, and the draw loads those words direct from the program's own. The pushed words
-// must be the table: (-1, -1, 0, 1) first, (1, -1, 0, 1) after it, which an unwritten range (zeros) is not.
 TEST(a_vertex_stage_reads_its_constant_table) {
     using namespace a6xx;
     Rig r;
@@ -5338,11 +4941,10 @@ TEST(a_vertex_stage_reads_its_constant_table) {
     pass.color0 = t.get();
     const Program p{kernels::tri_arr_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_arr"};
     CHECK(p.vs.k.constantDataUbo != 0);
-    CHECK(p.vs.k.constantDataSize >= 96u);   // the table, padded by ir3 to its vec4 rows
+    CHECK(p.vs.k.constantDataSize >= 96u);
     Encoded e(r, p, pass, wholeDraw(6));
     CHECK(e.ok);
     if (!e.ok) std::printf("       %s\n", e.error.c_str());
-    // the direct CP_LOAD_STATE6_GEOM of the vertex constants carries the table's words
     bool found = false;
     const float first[8] = {-1, -1, 0, 1, 1, -1, 0, 1};
     for (size_t i = e.find(CP_LOAD_STATE6_GEOM); i != size_t(-1) && !found; i = e.find(CP_LOAD_STATE6_GEOM, i + 1)) {
@@ -5357,9 +4959,6 @@ TEST(a_vertex_stage_reads_its_constant_table) {
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
 }
 
-// An indirect draw (-drawPrimitives:indirectBuffer:...) reads its counts and starts as the GPU runs it. The twin that
-// shows it: the words change after the draw is recorded and before the commit, and the draw runs the new ones -- the
-// count, the instances, and the first vertex the CP puts in VFD_INDEX_OFFSET. An offset off 4 is refused.
 TEST(an_indirect_draw_reads_its_arguments_when_it_runs) {
     Rig r;
     auto t = target(r);
@@ -5371,7 +4970,7 @@ TEST(an_indirect_draw_reads_its_arguments_when_it_runs) {
     CHECK(args != nullptr);
     if (args == nullptr) return;
     uint32_t* w = static_cast<uint32_t*>(args->contents());
-    w[1] = 3;   // vertexCount, instanceCount, vertexStart, baseInstance at offset 4
+    w[1] = 3;
     w[2] = 1;
     w[3] = 0;
     w[4] = 0;
@@ -5399,9 +4998,6 @@ TEST(an_indirect_draw_reads_its_arguments_when_it_runs) {
     CHECK(bad->error().find("at a multiple of 4") != std::string::npos);
 }
 
-// A parallel render encoder's sub-encoders record into command buffers of their own and are appended in the order they
-// were made: append(other) takes OTHER's packets, uses and kept objects as if recorded here. The twin is the order: A
-// (3 vertices) then B (6) leaves B's draw last, B then A leaves A's. An error OTHER ended in is the parent's.
 TEST(append_runs_another_command_buffers_work_after_this_ones) {
     Rig r;
     auto t = target(r);
@@ -5434,9 +5030,6 @@ TEST(append_runs_another_command_buffers_work_after_this_ones) {
     CHECK(parent->error().find("a draw of 0 vertices") != std::string::npos);
 }
 
-// generateMipmaps of a cube: every face's levels from its own level 0 (a blit addresses slice 0 alone, so each
-// (level, slice) goes through its one-level 2D view). Face 3 holds a checkerboard of 0x60 and 0x20, which averages to
-// 0x40 at level 1; face 0 holds zeros and keeps them -- the twin that says the faces were not mixed.
 TEST(generate_mipmaps_of_a_cube_makes_each_faces_own_levels) {
     Rig r;
     std::string why;
@@ -5471,9 +5064,6 @@ TEST(generate_mipmaps_of_a_cube_makes_each_faces_own_levels) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// RGB10A2Unorm, Resident Evil 4's main colour target: FMT 10_10_10_2_UNORM to the TP and 10_10_10_2_UNORM_DEST to the
-// RB (fd6_format_table.c's colour column) -- a draw into it names the second in RB_MRT_BUF_INFO, and a 2D copy reads
-// the first and writes the second, giving the words back as they were. The twin: RGBA8, whose two columns are one.
 TEST(rgb10a2_is_drawn_through_its_own_colour_format) {
     using namespace a6xx;
     Rig r;
@@ -5513,10 +5103,6 @@ TEST(rgb10a2_is_drawn_through_its_own_colour_format) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A depth 2D array, a shadow map's cascades as Resident Evil 4 makes them (Depth32Float, drawn into and sampled): each
-// layer a tiled plane (the rows to 16, the plane 4096-aligned), a pass drawing into layer 2 points RB_DEPTH_BUFFER_BASE
-// two planes on, and the array's descriptor reads every layer TILE6_3, ARRAY_PITCH one plane, DEPTH the layers. The
-// twin: layer 0 is the base itself. A stencil format in an array is still refused.
 TEST(a_depth_array_is_drawn_layer_by_layer_and_sampled_whole) {
     using namespace a6xx;
     Rig r;
@@ -5560,7 +5146,6 @@ TEST(a_depth_array_is_drawn_layer_by_layer_and_sampled_whole) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// ...and a layer past the array's, or a layer of a depth texture that is not an array, is refused by name.
 TEST(a_depth_slice_past_the_layers_is_refused) {
     Rig r;
     std::string why;
@@ -5575,8 +5160,6 @@ TEST(a_depth_slice_past_the_layers_is_refused) {
     expectRefusal(e.error, "depth slice 1 of a depth texture of 1 layer(s)");
 }
 
-// A surface's texture viewed whole in another colour format of as many bytes a pixel (mediaserverd's MPS reads an
-// RGBA8 one as R32Uint): the same rows, address and pitch; a format of another size, or a single level of it, refused.
 TEST(a_surface_texture_views_in_a_format_of_the_same_size) {
     Rig r;
     r.fake->addSurface(7, 64, 64, 256, 0x52474241u);
@@ -5598,12 +5181,10 @@ TEST(a_surface_texture_views_in_a_format_of_the_same_size) {
     CHECK(Texture::view(t, PixelFormat::kRG8Unorm, TextureType::k2D, 0, 1, 0, 1, &why) == nullptr);
 }
 
-// A surface reads in the colour formats of the size its FourCC names: 'L00h' (one half) as R16Float, not as RGBA8Unorm;
-// a FourCC this list does not know is refused whatever the format.
 TEST(a_surface_reads_in_the_formats_of_its_fourccs_size) {
     Rig r;
-    r.fake->addSurface(8, 64, 64, 128, 0x4c303068u);   // 'L00h'
-    r.fake->addSurface(9, 64, 64, 256, 0x41424344u);   // 'ABCD', not a format
+    r.fake->addSurface(8, 64, 64, 128, 0x4c303068u);
+    r.fake->addSurface(9, 64, 64, 256, 0x41424344u);
     TextureDesc d;
     d.format = PixelFormat::kR16Float;
     d.width = d.height = 64;
@@ -5617,9 +5198,6 @@ TEST(a_surface_reads_in_the_formats_of_its_fourccs_size) {
     CHECK(has(why, "IOSurface 9's pixel format 1094861636 is not RGBA8Unorm's"));
 }
 
-// A wider format over a surface names its bytes as fewer pixels (the live wallpaper writes a 'BGRA' surface through
-// RGBA32Uint, a texel for four pixels): accepted while the texture's row fits the surface's -- 16 RGBA32Uint texels over
-// 64 BGRA pixels -- and refused when it does not (17). A narrower format than the surface's is still refused.
 TEST(a_wider_format_reads_a_surface_as_fewer_pixels) {
     Rig r;
     r.fake->addSurface(10, 64, 64, 256, 0x42475241u);
@@ -5641,10 +5219,6 @@ TEST(a_wider_format_reads_a_surface_as_fewer_pixels) {
     CHECK(Texture::wrapSurface(*r.gpu, 10, narrow, &why) == nullptr);
 }
 
-// GMEM. The fake rasterizes nothing, so a tile holds what its load put there and GMEM starts each tile as 0xcd: a
-// target whose every pixel is its own coordinates comes back unchanged only if every tile was loaded from and stored to
-// the right rows, at the right place in GMEM, and the tiles cover it -- a store without its load, a tile in the wrong
-// place or a gap all show as pixels that differ.
 namespace {
 void fillCoords(Texture& t, uint32_t salt = 0) {
     auto* p = static_cast<uint8_t*>(t.contents());
@@ -5668,7 +5242,7 @@ uint32_t coordsWrong(const Texture& t, uint32_t salt = 0) {
     }
     return wrong;
 }
-}  // namespace
+}
 
 TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
     Rig r;
@@ -5686,7 +5260,6 @@ TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
         CHECK(p.cols * p.binW >= w && (p.cols - 1) * p.binW < w && p.rows * p.binH >= h && (p.rows - 1) * p.binH < h);
         std::printf("       %ux%u %s: %u x %u tiles of %u x %u\n", w, h, t->info().name, p.cols, p.rows, p.binW, p.binH);
     }
-    // the screen at 4 bytes a pixel: two columns of 576 and twelve rows of 208, 24 tiles
     {
         auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
         RenderPass a;
@@ -5695,7 +5268,6 @@ TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
         CHECK(render::gmemPlan(a, &p, nullptr));
         CHECK(p.cols == 2 && p.rows == 12 && p.binW == 576 && p.binH == 208);
     }
-    // what stays in sysmem: a second colour attachment of another size, an integer target
     {
         auto t = target(r), u = target(r, 32, 32);
         RenderPass a;
@@ -5737,8 +5309,7 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
                 CHECK_EQ(cb->counts().tiles, p.tiles());
                 CHECK_EQ(s.tiles, p.tiles());
                 CHECK(s.tileLoads == p.tiles() && s.tileStores == p.tiles());
-                CHECK_EQ(s.draws, 2 * p.tiles());   // every draw in every tile
-                // the stores cover the target once in 16 x 4 granules
+                CHECK_EQ(s.draws, 2 * p.tiles());
                 CHECK_EQ(s.storedPixels, uint64_t((w + 15) / 16 * 16) * ((h + 3) / 4 * 4));
             } else {
                 CHECK(cb->counts().gmemPasses == 0 && s.tiles == 0 && s.tileStores == 0 && s.draws == 2);
@@ -5747,8 +5318,6 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
     }
 }
 
-// the twin of the test above: the same pass without its loads (gmemLoad off) stores the 0xcd GMEM held, every pixel
-// wrong -- so the coordinates surviving above is the loads' doing, not the model leaving memory alone
 TEST(a_gmem_store_without_its_load_shows) {
     Rig r;
     auto t = target(r, 100, 37, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -5766,7 +5335,6 @@ TEST(a_gmem_store_without_its_load_shows) {
     CHECK_EQ(coordsWrong(*t), 100u * 37u);
 }
 
-// a draw a tile cannot replay ends the GMEM pass: it and the draws after it are a sysmem pass of their own
 TEST(a_draw_gmem_cannot_replay_sends_the_pass_to_sysmem) {
     Rig r;
     auto t = target(r);
@@ -5787,14 +5355,10 @@ TEST(a_draw_gmem_cannot_replay_sends_the_pass_to_sysmem) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     const auto s = r.fake->stats();
     CHECK_EQ(s.faults, 0u);
-    // (the first draw in a tile, then the other two in a sysmem pass that loads what the tile stored)
     CHECK(cb->counts().gmemPasses == 1 && cb->counts().passes == 2 && s.tiles == 1 && s.draws == 3);
     CHECK_EQ(coordsWrong(*t), 0u);
 }
 
-// The same split with a store action of DontCare (a memoryless attachment's, CoreAnimation's path mask): the pass goes
-// on in sysmem over what the tile wrote, so the tile stores it all the same; a DontCare pass that is not split stores
-// nothing (the twin: the store is the split's doing)
 TEST(a_gmem_pass_split_by_a_draw_stores_what_dontcare_would_drop) {
     for (int split = 0; split < 2; split++) {
         Rig r;
@@ -5824,12 +5388,6 @@ TEST(a_gmem_pass_split_by_a_draw_stores_what_dontcare_would_drop) {
     }
 }
 
-// CoreAnimation's main pass: two screen-sized attachments, the second with DontCare as its load. GMEM below the colour
-// cache is shared out between them by bytes a pixel, so the tiles are half as tall as one attachment's. tri_mrt writes
-// both: each tile loads and stores both, and both come back as they were (the fake draws nothing; a bin overlapping
-// the other's would scramble one of them). tri_flat writes the first alone: the second is neither loaded nor stored,
-// and has no bin, the first's taking all of GMEM -- bins 208 rows tall, 24 tiles instead of 52 (metal_gmem_off 8192:
-// the 52 as before).
 TEST(a_pass_of_two_attachments_in_gmem_loads_and_stores_those_drawn) {
     const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
     for (int both = 0; both < 2; both++) {
@@ -5864,11 +5422,8 @@ TEST(a_pass_of_two_attachments_in_gmem_loads_and_stores_those_drawn) {
     }
 }
 
-// the share of GMEM by the attachments touched: the bases stay, an untouched one's share goes to the touched one before
-// it, a touched one after an untouched one keeps its own
 TEST(gmem_goes_to_the_attachments_the_tiles_touch) {
     render::GmemPlan p;
-    // (gmemPlan's shares of CoreAnimation's main pass: BGRA8, RGBA16Float and the R32Float mask, 4 + 8 + 4 bytes)
     const uint32_t top = a6xx::kGmemCcuColorOffset & ~0x3fffu;
     p.bpp[0] = 4, p.bpp[1] = 8, p.bpp[2] = 4;
     p.base[0] = 0, p.base[1] = (top / 4) & ~0x3fffu, p.base[2] = (top / 4 * 3) & ~0x3fffu;
@@ -5885,27 +5440,19 @@ TEST(gmem_goes_to_the_attachments_the_tiles_touch) {
     q = p;
     CHECK(render::gmemShare(&q, 5));
     CHECK(q.room[0] == p.base[2] && q.bpp[1] == 0 && q.room[2] == top - p.base[2]);
-    // the bins of a plan given to attachment 0 alone: as tall as its room holds at the plan's width
     q = p;
     q.binW = 832;
     render::gmemShare(&q, 1);
     const uint32_t area[4] = {0, 0, 827, 1791};
     CHECK(render::gmemTiles(&q, area));
-    CHECK_EQ(q.rows, 13u);   // (144 rows of 832 pixels in 480 KiB; 56 bins when attachment 0 had its quarter)
+    CHECK_EQ(q.rows, 13u);
     CHECK(q.rows * q.binH >= 1792 && q.binH * 832 * 4 <= top);
 }
 
-// GMEM shared among the attachments a pass's like touched (gmemPlan's LIKELY, CommandQueue::likelyTouched). The bases
-// are fixed as a pass opens, so CoreAnimation's main pass -- the screen, an RGBA16Float one and the R32Float path mask,
-// drawn into the first two -- had the quarter of GMEM the three-way share gave the first: 56 bins of 32 rows on the
-// phone (828 x 1792) where 38 of 48 do. Its like's last frames say which it draws into. A draw into one the like did
-// not touch ends the pass there (it has no bin) and the next pass goes on, everything kept: the fake draws nothing,
-// so each target comes back as its coordinates only if every tile loaded and stored the right rows in its own bin.
 TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
     Rig r;
     const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
     const Program flat = flatProgram();
-    // the phone's main pass, planned: 56 bins among all three, 38 among the two drawn into
     {
         auto t = target(r, 828, 1792, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
         auto u = target(r, 828, 1792, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
@@ -5940,7 +5487,7 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
     uint32_t tilesBefore = 0;
     auto frame = [&](std::initializer_list<const Program*> draws, uint32_t gmemOff) {
         auto cb = r.queue->commandBuffer();
-        cb->setGmemMinDraws(1);   // (as the plug-in's 56: a pass's like known by its kind and place)
+        cb->setGmemMinDraws(1);
         cb->setGmemOff(gmemOff);
         for (const Program* p : draws) CHECK(cb->draw(*p, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
         cb->commit();
@@ -5953,21 +5500,17 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
         tilesBefore = s.tiles;
         return std::make_pair(cb->counts(), tiles);
     };
-    // the first time, no like: shared among all three (102 bins of 48 rows); then among the two it drew into (78 of 64)
     auto [c1, tiles1] = frame({&mrt, &mrt}, 0);
     auto [c2, tiles2] = frame({&mrt, &mrt}, 0);
     CHECK(c1.gmemPasses == 1 && c2.gmemPasses == 1 && c2.passes == 1);
     CHECK_EQ(tiles1, 102u);
     CHECK_EQ(tiles2, 78u);
-    // ...as before with metal_gmem_off 65536
     auto [c3, tiles3] = frame({&mrt, &mrt}, CommandBuffer::kGmemNoLikely);
     CHECK_EQ(tiles3, 102u);
-    // a like that drew into the screen alone for a while (kLikelyTimes), then a draw into the second: the pass ends at it
     for (uint32_t i = 0; i < CommandQueue::kLikelyTimes; i++) frame({&flat, &flat}, 0);
     auto [c4, tiles4] = frame({&flat, &mrt, &mrt}, 0);
     CHECK_EQ(c4.passes, 2u);
     CHECK_EQ(c4.gmemPasses, 2u);
-    // ...and its like's next time has a bin for it: one pass
     auto [c5, tiles5] = frame({&flat, &mrt, &mrt}, 0);
     CHECK_EQ(c5.passes, 1u);
     CHECK_EQ(tiles5, 78u);
@@ -5977,9 +5520,6 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
     (void)tiles4;
 }
 
-// A pass whose draws touch a corner is tiled over that corner alone: tri_flat at a 100 x 50 viewport at (300, 1000)
-// and another at (350, 1010) -- one tile, its loads and stores over the area's granules, the rest of the target left as
-// it was (here the coordinates throughout: the fake draws nothing, so a store anywhere puts back what was loaded).
 TEST(a_gmem_pass_is_tiled_over_its_render_area) {
     Rig r;
     auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -5998,15 +5538,10 @@ TEST(a_gmem_pass_is_tiled_over_its_render_area) {
     const auto s = r.fake->stats();
     CHECK_EQ(s.faults, 0u);
     CHECK(s.tiles == 1 && s.tileLoads == 1 && s.tileStores == 1);
-    // the area (300, 1000)-(449, 1059) in 16 x 4 granules: x 288 to 463, y 1000 to 1059
     CHECK_EQ(s.storedPixels, uint64_t(464 - 288) * (1060 - 1000));
     CHECK_EQ(coordsWrong(*t), 0u);
 }
 
-// A framebuffer fetch in a pass whose draws touch a corner: the fetch's descriptor was written with the plan's bin
-// width before the area was known, so the tiles over the area keep that width (the fake judges the descriptor's pitch
-// against the bin the tile uses). With the bins narrowed to the area the fetch read sheared rows: SpringBoard in
-// stripes over two tile columns.
 TEST(a_fetch_in_a_corner_reads_bins_of_the_width_its_descriptor_has) {
     Rig r;
     auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -6032,24 +5567,21 @@ TEST(a_fetch_in_a_corner_reads_bins_of_the_width_its_descriptor_has) {
     CHECK_EQ((gw[2] & a6xx::A6XX_TEX_CONST_2_PITCH__MASK) >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT, whole.binW * 4);
 }
 
-// GMEM or sysmem by what such passes cost: untried sysmem first, then GMEM, then the cheaper, the other again every
-// sixteenth pass -- every sixty-fourth when it is dearer by half. And a command buffer's completion feeds its passes'
-// times in: after one sysmem pass into a target, the same pass of the next buffer is tried in GMEM.
 TEST(the_queue_picks_gmem_or_sysmem_by_what_each_cost_a_target) {
     Rig r;
-    CHECK(!r.queue->preferGmem(1));   // nothing known: sysmem tried
+    CHECK(!r.queue->preferGmem(1));
     r.queue->tuned(1, false, 100);
-    CHECK(r.queue->preferGmem(1));    // sysmem known, GMEM not: GMEM tried
+    CHECK(r.queue->preferGmem(1));
     r.queue->tuned(1, true, 110);
     uint32_t gmem = 0;
     for (int i = 0; i < 64; i++) gmem += r.queue->preferGmem(1);
-    CHECK_EQ(gmem, 4u);               // sysmem the cheaper, by a little: GMEM on the sixteenth passes
+    CHECK_EQ(gmem, 4u);
     r.queue->tuned(2, true, 900);
     r.queue->tuned(2, false, 100);
     gmem = 0;
     for (int i = 0; i < 128; i++) gmem += r.queue->preferGmem(2);
-    CHECK_EQ(gmem, 2u);               // by far: on the sixty-fourth
-    r.queue->tuned(1, false, 5000);   // (sysmem grew dear: its average follows, GMEM taken)
+    CHECK_EQ(gmem, 2u);
+    r.queue->tuned(1, false, 5000);
     r.queue->tuned(1, false, 5000);
     gmem = 0;
     for (int i = 0; i < 64; i++) gmem += r.queue->preferGmem(1);
@@ -6067,7 +5599,6 @@ TEST(the_queue_picks_gmem_or_sysmem_by_what_each_cost_a_target) {
         CHECK_EQ(cb->counts().gmemPasses, round == 0 ? 0u : 1u);
     }
     CHECK_EQ(r.queue->lastDraws(render::tuneKeyOf(a), 0), 1u);
-    // (untuned, the default: GMEM whatever the queue knows -- what a test asking for GMEM gets)
     auto u = r.queue->commandBuffer();
     CHECK(u->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}));
     u->commit();
@@ -6075,11 +5606,6 @@ TEST(the_queue_picks_gmem_or_sysmem_by_what_each_cost_a_target) {
     CHECK_EQ(u->counts().gmemPasses, 1u);
 }
 
-// GMEM for a pass of enough draws, decided at its end: the pass is recorded both ways and the words of one go to the
-// stream -- 1 draw and 3 draws under a minimum of 2, and 2 fetching draws (whose sysmem side has a table of its own: the
-// fetch reads memory there), and 1 fetching draw, which weighs 9 (gmemWeight) unless the weighting is off; and a pass in
-// which a draw a tile cannot replay comes (a visibility count) goes on in sysmem whole, its draws not split off into a
-// pass of their own
 TEST(gmem_for_a_pass_of_enough_draws_decided_at_its_end) {
     Rig r;
     auto t = target(r);
@@ -6104,7 +5630,7 @@ TEST(gmem_for_a_pass_of_enough_draws_decided_at_its_end) {
     auto vis = newBuffer(*r.gpu, 64, &why);
     auto cb = r.queue->commandBuffer();
     cb->setGmemMinDraws(2);
-    cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);   // (both ways, decided at the end: what this is about)
+    cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);
     CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}));
     Draw d = wholeDraw();
     d.visibilityMode = 1;
@@ -6118,23 +5644,17 @@ TEST(gmem_for_a_pass_of_enough_draws_decided_at_its_end) {
     CHECK(cb->counts().gmemPasses == 0 && cb->counts().passes == 1);
 }
 
-// A pass's fetching draws weigh 9 against the bar (gmemWeight): CoreAnimation's path pass with path_blit cut to its mask,
-// 47 draws of which 12 fetch, is GMEM under the phone's bar of 56 -- 35 plain draws are not, and nor are the 47 with the
-// weighting off (metal_gmem_off=512)
 TEST(a_pass_of_fetching_draws_weighs_more_toward_gmem) {
     Rig r;
     auto t = target(r);
     RenderPass a;
     a.color0 = t.get();
     const Program fb{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
-    // (and one fetch among few draws is enough: the path renderer's passes of a handful of draws, 293 ms in sysmem)
     for (const auto& [plain, fetching, off, want] :
          {std::tuple<int, int, bool, uint32_t>{35, 12, false, 1}, {35, 0, false, 0}, {35, 12, true, 0}, {7, 2, false, 1}, {7, 2, true, 0}, {9, 0, false, 0}}) {
         auto cb = r.queue->commandBuffer();
         cb->setGmemMinDraws(56);
         cb->setGmemOff(CommandBuffer::kGmemAlwaysDual | (off ? CommandBuffer::kGmemFetchWeight : 0u));
-        // (the plain ones first: the fake keeps tri_fb's constant load for the stage after it, and a plain program's
-        // constlen of 0 after it reads as a load past the stage's constants there)
         for (int i = 0; i < plain + fetching; i++) CHECK(cb->draw(i >= plain ? fb : flatProgram(), a, wholeDraw(6), Bindings{}, Bindings{}));
         cb->commit();
         cb->waitUntilCompleted();
@@ -6144,9 +5664,6 @@ TEST(a_pass_of_fetching_draws_weighs_more_toward_gmem) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A pass whose like has had few draws lately (under half the bar) is recorded for sysmem only: a pass of 10 draws after
-// one of 1 stays in sysmem though 10 clears a bar of 8, saying why; the next like it, after 10, is GMEM again, and so is
-// one after a light one that followed a heavy one (the peak, not the last time, decides)
 TEST(a_pass_whose_like_was_light_is_recorded_for_sysmem_alone) {
     Rig r;
     auto t = target(r);
@@ -6155,7 +5672,7 @@ TEST(a_pass_whose_like_was_light_is_recorded_for_sysmem_alone) {
     for (const auto& [draws, want, light] : {std::tuple<int, uint32_t, bool>{1, 0, false}, {10, 0, true}, {10, 1, false}, {1, 0, false}, {10, 1, false}}) {
         auto cb = r.queue->commandBuffer();
         cb->setGmemMinDraws(8);
-        cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);   // (both ways, decided at the end: what this is about)
+        cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);
         for (int i = 0; i < draws; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(6), Bindings{}, Bindings{}));
         CHECK_EQ(cb->gmemRefusal().find("at most lately") != std::string::npos, light);
         cb->commit();
@@ -6166,10 +5683,6 @@ TEST(a_pass_whose_like_was_light_is_recorded_for_sysmem_alone) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A pass whose like cleared the bar last time is recorded for tiles alone, its head straight onto the stream (a pass
-// recorded both ways keeps both off the stream until it closes): with a bar of 8, the second pass of 10 draws is, and so
-// is a light one after it (3 draws, drawn in tiles this once); the next one, after that light one, is recorded both ways
-// again and closes in sysmem. With metal_gmem_off=32768 every one is recorded both ways, as before.
 TEST(a_pass_whose_like_was_heavy_is_recorded_for_tiles_alone) {
     for (const bool off : {false, true}) {
         Rig r;
@@ -6193,8 +5706,6 @@ TEST(a_pass_whose_like_was_heavy_is_recorded_for_tiles_alone) {
     }
 }
 
-// A DontCare attachment is not loaded when the granules past its edge stay in its rows: 100 x 36 (the right edge in the
-// rows' padding, 36 rows a multiple of 4) -- stored, not loaded; 100 x 37 (a granule row past the last) -- loaded too
 TEST(a_dontcare_attachment_is_loaded_only_when_the_granules_pass_its_last_row) {
     for (const auto& [h, loads] : {std::pair<uint32_t, uint32_t>{36, 0}, {37, 1}}) {
         Rig r;
@@ -6212,10 +5723,6 @@ TEST(a_dontcare_attachment_is_loaded_only_when_the_granules_pass_its_last_row) {
     }
 }
 
-// A Clear in a GMEM pass is done in each tile by the event blit (RB_BLIT_CLEAR_COLOR, packed RGBA as the base format)
-// rather than by the 2D engine into memory and loaded back. What the tiles store must be what the fill writes: the
-// same bytes for BGRA8 (whose swap the store puts back), sRGB RGBA8 and RGBA16Float. A format gmemClearWords does not
-// pack (R32Float) is filled as before and loaded.
 TEST(a_clear_in_gmem_comes_out_as_the_fill_does) {
     for (const PixelFormat f : {PixelFormat::kBGRA8Unorm, PixelFormat::kRGBA8UnormSrgb, PixelFormat::kRGBA16Float, PixelFormat::kR32Float}) {
         std::vector<uint8_t> got[2];
@@ -6231,7 +5738,6 @@ TEST(a_clear_in_gmem_comes_out_as_the_fill_does) {
             for (int k = 0; k < 4; k++) a.clearColor[k] = c[k];
             render::Options o;
             o.gmem = gm != 0;
-            // (a draw over a corner: the Clear covers the whole target all the same)
             Draw d = wholeDraw(3, 100, 37);
             d.viewport = Viewport{40, 10, 30, 12, 0, 1};
             auto cb = drawOnce(r, flatProgram(), a, d, o);
@@ -6248,8 +5754,6 @@ TEST(a_clear_in_gmem_comes_out_as_the_fill_does) {
     }
 }
 
-// A binned GMEM pass: the binning pass runs every draw once (in BINNING_PASS), then each tile is given its streams
-// (CP_SET_BIN_DATA5) and draws USE_VISIBILITY; the target comes back as it was through the tiles' loads and stores
 TEST(a_binned_gmem_pass_bins_its_draws_then_tells_each_tile_its_streams) {
     Rig r;
     auto t = target(r, 1125, 300, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -6269,10 +5773,9 @@ TEST(a_binned_gmem_pass_bins_its_draws_then_tells_each_tile_its_streams) {
     CHECK_EQ(s.faults, 0u);
     if (s.faults) std::printf("       %s\n", s.lastFault.c_str());
     CHECK(s.binningPasses == 1 && s.binnedDraws == 3 && s.binData == p.tiles() && s.tiles == p.tiles());
-    CHECK_EQ(s.lastDraw.visCull, 1u);   // USE_VISIBILITY
+    CHECK_EQ(s.lastDraw.visCull, 1u);
     CHECK_EQ(coordsWrong(*t), 0u);
     CHECK_EQ(cb->counts().binnedPasses, 1u);
-    // the twin: the tiles without RM6_BIN_END_OF_DRAWS, which on the phone hang at the third (the fake faults there)
     CHECK(p.tiles() >= 3);
     {
         render::Options twin = o;
@@ -6285,11 +5788,6 @@ TEST(a_binned_gmem_pass_bins_its_draws_then_tells_each_tile_its_streams) {
     }
 }
 
-// A pass tiled over its render area alone has its grid's corner at the area's (aligned down), but the hardware bins the
-// binning pass's primitives on a grid from the window's corner: tile (x, y) would be given the visibility of the bin at
-// (x, y) from the window's corner -- another place on the screen -- and miss draws (the phone: a low-battery alert left
-// out of most frames while a finger moved on it, 19 one-frame flickers in a recording against none without the binning).
-// Such a pass is not binned: its tiles draw every draw (CP_SET_VISIBILITY_OVERRIDE 1), the whole screen's passes still are.
 TEST(a_pass_tiled_over_a_corner_is_not_binned) {
     Rig r;
     auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -6310,7 +5808,6 @@ TEST(a_pass_tiled_over_a_corner_is_not_binned) {
     CHECK(s.tiles == 1 && s.binningPasses == 0 && s.binData == 0);
     CHECK_EQ(cb->counts().binnedPasses, 0u);
     CHECK_EQ(coordsWrong(*t), 0u);
-    // the whole screen's pass, after it, binned as before
     auto c2 = r.queue->commandBuffer();
     CHECK(c2->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
     c2->commit();
@@ -6319,8 +5816,6 @@ TEST(a_pass_tiled_over_a_corner_is_not_binned) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// A pass whose streams overran their pitch turns the binning off for the queue: the command processor's compare marks
-// the word (render::kVscOverflowAt), the queue reads it when the buffer completes, and the next pass draws every draw
 TEST(a_visibility_stream_overflow_turns_the_binning_off) {
     Rig r;
     auto t = target(r, 1125, 300, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
@@ -6338,22 +5833,19 @@ TEST(a_visibility_stream_overflow_turns_the_binning_off) {
         return cb->counts().binnedPasses;
     };
     CHECK_EQ(pass(), 1u);
-    CHECK(r.queue->binningOk());   // (no stream near its limit: the compare wrote nothing)
+    CHECK(r.queue->binningOk());
     std::string why;
     auto v = r.queue->vscBuffer(&why);
     CHECK(v != nullptr);
     if (v == nullptr) return;
-    // the word as the compare writes it: the fake's VSC leaves its size registers at 0, so the overrun is put there by hand
     *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(v->contents()) + uint64_t(a6xx::deviceProfile().numVscPipes) * a6xx::deviceProfile().vscDrawPitch + render::kVscOverflowAt) = 2;
-    CHECK_EQ(pass(), 1u);   // (binned still: the word is read once this one completes)
+    CHECK_EQ(pass(), 1u);
     CHECK(!r.queue->binningOk());
     CHECK_EQ(pass(), 0u);
     CHECK_EQ(coordsWrong(*t), 0u);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// Why each profiled pass stayed in sysmem, pass by pass (CommandBuffer::passSysmemWhy): a pass with depth says so while
-// the GMEM pass beside it says nothing; a pass of 1 draw under a bar of 2 names the bar; GMEM off names the boot-arg
 TEST(each_profiled_pass_says_why_it_was_drawn_in_sysmem) {
     Rig r;
     auto t = target(r);
@@ -6369,7 +5861,7 @@ TEST(each_profiled_pass_says_why_it_was_drawn_in_sysmem) {
         CHECK(cb->status() == CommandBuffer::kCompleted);
         CHECK_EQ(cb->counts().gmemPasses, 0u);
         CHECK(std::string(cb->passSysmemWhy(0)).find("fewer than metal_gmem_draws=2") != std::string::npos);
-        CHECK(cb->passSysmemWhy(1)[0] == 0);   // (past the passes)
+        CHECK(cb->passSysmemWhy(1)[0] == 0);
     }
     {
         auto cb = r.queue->commandBuffer();
@@ -6393,7 +5885,6 @@ TEST(each_profiled_pass_says_why_it_was_drawn_in_sysmem) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
-// Both profiles run this; --a640 exercises the real tablet size, bin stores, visibility and framebuffer fetch.
 TEST(runtime_profile_gmem_bins_fetches_and_stores_the_screen) {
     using namespace a6xx;
     const auto& profile = deviceProfile();
@@ -6439,7 +5930,6 @@ TEST(runtime_profile_gmem_bins_fetches_and_stores_the_screen) {
         if (bytes.size() == 64) memcpy(descriptor, bytes.data(), 64);
         CHECK_EQ(descriptor[4], profile.gmemBase + plan.base[0]);
     }
-    // Inspect CCU transitions directly: both the GMEM shape and the return to bypass must follow WFI.
     auto table = newBuffer(*r.gpu, render::kTableBytes, nullptr);
     pm4::Stream stream;
     render::encodeGmem(stream, pass, plan, 0x400000, 1, table->gpuAddress(), render::Options{}, 1, 1, true);
@@ -6544,7 +6034,6 @@ TEST(runtime_profile_gmem_rejects_wrong_ccu_wait_fetch_and_store_base) {
             i += 1 + h.count;
         }
         if (mutation == 3) {
-            // Omit A640's physical base (or add one page on A635): either must fault, even with a small bin.
             auto* descriptor = reinterpret_cast<uint32_t*>(cpu + render::kTableFsAt);
             descriptor[4] = deviceProfile().gmemBase ? 0 : deviceProfile().ccuColorOffsetGmem;
             changed = true;
@@ -6562,7 +6051,6 @@ TEST(runtime_profile_gmem_rejects_wrong_ccu_wait_fetch_and_store_base) {
     }
 }
 
-// A640 closes with actual work, even after a heavy/light predecessor and with the timing tuner enabled.
 TEST(runtime_profile_a640_actual_draws_choose_the_path) {
     if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
     Rig r;
@@ -6618,7 +6106,6 @@ TEST(runtime_profile_a640_tiles_use_ccu_room_and_current_attachments) {
         CHECK(plan.binW <= 1024 && plan.binH <= 1008);
         CHECK(plan.tiles() <= (touched == 7 ? 69u : touched == 3 ? 54u : 18u));
         std::printf("       A640 touched %#x: %ux%u bins, %u tiles\n", touched, plan.binW, plan.binH, plan.tiles());
-        // Execute each packing, including its visibility grid, loads, clears and stores.
         r.queue->noteTouched(kind, 0, touched);
         const auto before = r.fake->stats();
         auto cb = r.queue->commandBuffer();
@@ -6641,7 +6128,6 @@ TEST(runtime_profile_a640_tiles_use_ccu_room_and_current_attachments) {
     r.queue->noteTouched(kind, 0, 7);
     r.queue->noteTouched(kind, 0, 1);
     CHECK_EQ(r.queue->likelyTouched(kind, 0), 1u);
-    // The next pass can grow its mask mid-pass: retain the complete sysmem recording rather than splitting it.
     for (bool grow : {true, false, true}) {
         const auto before = r.fake->stats();
         auto cb = r.queue->commandBuffer();
@@ -6655,7 +6141,6 @@ TEST(runtime_profile_a640_tiles_use_ccu_room_and_current_attachments) {
         CHECK_EQ(cb->counts().gmemPasses, grow ? 0u : 1u);
         CHECK_EQ(r.queue->likelyTouched(kind, 0), grow ? 3u : 1u);
         if (!grow) {
-            // The attached RGBA16F and R32 mask consume neither load nor store bandwidth.
             CHECK_EQ(r.fake->stats().tileLoads - before.tileLoads, cb->counts().tiles);
             CHECK_EQ(r.fake->stats().tileStores - before.tileStores, cb->counts().tiles);
         } else {
@@ -6681,7 +6166,7 @@ TEST(runtime_profile_a640_load_store_actions_and_area) {
                 Draw d = wholeDraw(3, 128, 65);
                 d.viewport = Viewport{32.0 + i * 16, 16, 32, 32, 0, 1};
                 RenderPass next = pass;
-                if (i != 0) next.load = LoadAction::kLoad; // one encoder's Clear is only its first draw
+                if (i != 0) next.load = LoadAction::kLoad;
                 CHECK(cb->draw(flatProgram(), next, d, Bindings{}, Bindings{}));
             }
             cb->commit();
@@ -6858,8 +6343,6 @@ TEST(runtime_profile_a640_heavy_fullscreen_fetch_can_use_sysmem) {
         pass.more[0].store = StoreAction::kDontCare;
         const uint32_t bins = format == PixelFormat::kRGBA16Float ? 50u : 35u;
 
-        // Compare the selected recording with explicit sysmem. Short, cropped,
-        // single-attachment fetches and the default policy keep their GMEM path.
         for (const auto& [enabled, direct, draws, cropped, both] : {
                  std::tuple<bool, bool, uint32_t, bool, bool>{true, true, 110, false, true},
                  {true, false, 110, false, true}, {false, false, 110, false, true},
@@ -6931,8 +6414,6 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
     a640FetchAuto.store(true);
     uint64_t key = 0;
     for (uint32_t run = 0; run < 8; run++) {
-        // FakeGpu counts stamps, so its natural result is a tie. Inject a
-        // slower GMEM completion after checking the GMEM tie break.
         if (run == 7 && key != 0) r.queue->tuned(key, true, 1000.0);
         auto cb = r.queue->commandBuffer();
         cb->setGmemCost(false, true);
@@ -7048,7 +6529,6 @@ TEST(a_discarded_clear_and_an_identity_copy_leave_no_gpu_pass) {
     CHECK_EQ(coordsWrong(*t), 0u);
 }
 
-// DontCare still preserves padding shared with another level/layer when the result is stored.
 TEST(runtime_profile_a640_dontcare_edge_load_only_for_preservation) {
     if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
     for (StoreAction store : {StoreAction::kStore, StoreAction::kDontCare}) {
@@ -7093,8 +6573,7 @@ TEST(runtime_profile_a640_linear_attachments_can_exceed_the_window) {
     CHECK_EQ(cb->counts().gmemPasses, 1u);
     CHECK_EQ(r.fake->stats().faults, 0u);
     CHECK_EQ(coordsWrong(*small), 0u);
-    CHECK_EQ(coordsWrong(*large), 0u); // includes the larger attachment's untouched border
-    // Granule rounding must not turn the larger attachment's live border into padding.
+    CHECK_EQ(coordsWrong(*large), 0u);
     for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{1601, 2560}, {1600, 2561}}) {
         auto unaligned = target(r, w, h);
         pass.color0 = unaligned.get();

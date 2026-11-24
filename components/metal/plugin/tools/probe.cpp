@@ -1,12 +1,4 @@
 #include "hakios-metal/device_profile.hpp"
-// hakios-metal-probe: the driver's core on the phone's real GPU. What the tests check against the fake GPU, done by
-// the Adreno: a copy of a megabyte, fills of every awkward length, a chain of command buffers whose handlers must run
-// in order, how fast a copy goes, kernels of our own over buffers and then over textures (an image written through the
-// IBO table, a texture read through the texture table, a sampler), each result compared with the kernel's own rule;
-// then the first draw (stage 9): one triangle, the pair, per-vertex colours, into a 64x64 target, each pixel against
-// the rule the probe computes from the shaders' text.
-// One line per check, "probe: ok ..." or "probe: FAIL ...", and a last line with the count; the exit status is the
-// number of failures. Run it from a job list (hakios: RC_JOBS, EXTRA=).
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -112,12 +104,8 @@ static void report(bool ok, const std::string& what) {
     failures += !ok;
 }
 
-// fill_id's answer for one invocation: gid * K + c, modulo 2^32 (K odd: no two invocations write the same word)
 static uint32_t expectedWord(uint32_t gid, uint32_t c) { return gid * 0x9E3779B1u + c; }
 
-// A value no invocation of a grid of WORDS can write with this C, so that a word still holding it was not written: a
-// dispatch that did not run then reads as "did not run" and not as a result. (Checked, not assumed: K is a bijection,
-// so the candidate collides with exactly one gid of all 2^32, and that gid may be inside the grid.)
 static uint32_t canaryFor(uint32_t words, uint32_t c) {
     uint32_t canary = 0xa5a5a5a5u;
     for (;;) {
@@ -128,8 +116,6 @@ static uint32_t canaryFor(uint32_t words, uint32_t c) {
     }
 }
 
-// What a buffer holds after a dispatch, against the kernel's answer for WRITTEN words and the canary beyond them
-// tools/kernels/gen-long-chain.py's chain on the processor: STEPS steps of v = rotl((v ^ X) * M, R) from gid ^ c
 uint32_t long_chain_reference(uint32_t gid, uint32_t c, unsigned steps) {
     uint32_t v = gid ^ c;
     for (unsigned i = 0; i < steps; i++) {
@@ -142,14 +128,14 @@ uint32_t long_chain_reference(uint32_t gid, uint32_t c, unsigned steps) {
 }
 
 struct Readback {
-    uint32_t right = 0, canary = 0, wrong = 0;   // of the WRITTEN words
-    uint32_t beyondCanary = 0, beyondOther = 0;  // of the words after them
+    uint32_t right = 0, canary = 0, wrong = 0;
+    uint32_t beyondCanary = 0, beyondOther = 0;
     uint32_t firstWrongAt = 0, firstWrongValue = 0;
 };
 
 static Readback readBack(const Buffer& b, uint32_t written, uint32_t c, uint32_t canaryValue) {
     std::vector<uint32_t> back(b.length() / 4);
-    memcpy(back.data(), b.contents(), b.length());   // one read of the write-combined memory, in order
+    memcpy(back.data(), b.contents(), b.length());
     Readback r;
     for (uint32_t i = 0; i < back.size(); i++) {
         if (i < written) {
@@ -201,8 +187,6 @@ static std::string hex2(uint8_t v) {
     return h;
 }
 
-// FNV-1a over bytes: the hash the --metallib lines print per buffer and per texture, so that a host reference running
-// the same kernel over the same canary-filled memory can print the same line and the two logs diff
 static uint64_t fnv1a(const void* data, size_t bytes) {
     const auto* p = static_cast<const uint8_t*>(data);
     uint64_t hash = 0xcbf29ce484222325ull;
@@ -213,18 +197,12 @@ static uint64_t fnv1a(const void* data, size_t bytes) {
     return hash;
 }
 
-// --- textures ---------------------------------------------------------------------------------------------------------
-// A canary word for a texture: one that no pixel of the stage can come to hold (PRODUCED says which words can), so that
-// a pixel still holding it was not written, and "did not run" never reads as a result (canaryFor's rule, for pixels).
 static uint32_t texCanary(const std::function<bool(uint32_t)>& produced) {
     uint32_t canary = 0xa5a5a5a5u;
     while (produced(canary)) canary += 0x01010101u;
     return canary;
 }
 
-// the whole Bo behind a texture, read once in order (write-combined memory), and the same written
-// what the GPU spent on a buffer's passes, by its own counter (CommandBuffer::setProfile before recording): commit to
-// completion (gpuNanoseconds) holds the kernel's noticing too, and came out 69 or 297 us for the same 20 draws
 static double gpuUs(const CommandBuffer& c) {
     double us = 0;
     for (const CommandBuffer::PassTime& pt : c.passTimes()) us += pt.us;
@@ -241,20 +219,16 @@ static void fillBo(const Texture& t, uint32_t word) {
     for (uint64_t i = 0; i < t.buffer()->length() / 4; i++) w[i] = word;
 }
 
-// What the pixels of a texture must hold after a dispatch: WRITTEN says which pixels the grid covered, VALUE what each
-// 32-bit lane of a covered one holds (every format of these stages has 32-bit lanes); an uncovered pixel, and every byte
-// outside the pixels -- the row padding between width * cpp and the pitch, the rows past the height up to the Bo's end
-// -- must still be the canary.
 struct PixelRule {
     std::function<bool(uint32_t x, uint32_t y)> written;
     std::function<uint32_t(uint32_t x, uint32_t y, uint32_t lane)> value;
 };
 struct TexReadback {
-    uint32_t covered = 0, right = 0, canary = 0, wrong = 0;      // of the pixels the grid covered
+    uint32_t covered = 0, right = 0, canary = 0, wrong = 0;
     uint32_t firstWrongX = 0, firstWrongY = 0, firstWrongLane = 0, firstWrongGot = 0, firstWrongWant = 0;
-    uint32_t uncovered = 0, uncoveredCanary = 0;                  // of the pixels it did not (the half-grid control)
+    uint32_t uncovered = 0, uncoveredCanary = 0;
     uint32_t firstTouchedX = 0, firstTouchedY = 0;
-    uint64_t padding = 0, paddingUntouched = 0, firstPaddingTouchedAt = 0;   // bytes outside every pixel
+    uint64_t padding = 0, paddingUntouched = 0, firstPaddingTouchedAt = 0;
 };
 static TexReadback compareTexture(const Texture& t, const PixelRule& rule, uint32_t canary) {
     std::vector<uint8_t> bo = textureBo(t);
@@ -300,7 +274,7 @@ static TexReadback compareTexture(const Texture& t, const PixelRule& rule, uint3
     }
     for (uint64_t at = 0; at + 4 <= bo.size(); at += 4) {
         uint64_t row = at / pitch, inRow = at % pitch;
-        if (row < H && inRow < uint64_t(W) * cpp) continue;   // inside a pixel
+        if (row < H && inRow < uint64_t(W) * cpp) continue;
         uint32_t word;
         memcpy(&word, bo.data() + at, 4);
         r.padding += 4;
@@ -312,7 +286,6 @@ static TexReadback compareTexture(const Texture& t, const PixelRule& rule, uint3
     }
     return r;
 }
-// RIGHT names what a right pixel is ("as computed", "equal to the input")
 static std::string describeTexture(const TexReadback& r, const char* right) {
     std::string s = std::to_string(r.right) + " of " + std::to_string(r.covered) + " pixels " + right + ", " + std::to_string(r.canary) +
                     " still canary, " + std::to_string(r.wrong) + " wrong";
@@ -328,8 +301,6 @@ static std::string describeTexture(const TexReadback& r, const char* right) {
 }
 static void reportPadding(const std::string& label, const TexReadback& r) {
     if (r.padding == 0) {
-        // not a check: a width that is a multiple of 64 pixels has rows exactly the pitch long, and a height that is a
-        // multiple of 4 fills the Bo (texture.hpp's layout rule); the 48x20 geometry is where the padding is measured
         std::printf("probe: (%s: no padding bytes at this geometry: the rows are the pitch long and fill the Bo)\n", label.c_str());
         return;
     }
@@ -338,7 +309,6 @@ static void reportPadding(const std::string& label, const TexReadback& r) {
                (r.paddingUntouched == r.padding ? "" : " (first touched at byte " + std::to_string(r.firstPaddingTouchedAt) + ")"));
 }
 
-// a kernel compiled on the phone against the host's fixture: the words, the layout, and the texture fields
 static std::string compareCompiled(const Kernel& a, const Kernel& b, bool* same) {
     bool sameWords = a.numWords == b.numWords && memcmp(a.words, b.words, 4 * a.numWords) == 0;
     bool sameLayout = a.instrlen == b.instrlen && a.constlen == b.constlen && a.maxReg == b.maxReg && a.localIdRegid == b.localIdRegid &&
@@ -353,8 +323,6 @@ static std::string compareCompiled(const Kernel& a, const Kernel& b, bool* same)
            std::to_string(a.numTextureSlots) + ", samplerMask " + hex8(a.samplerMask) + ")";
 }
 
-// a render stage compiled on the phone against the host's fixture, beyond the Kernel part compareCompiled covers: every
-// field render.hpp's Stage adds (the input and output tables byte for byte, the regids, the flags)
 static bool compareStage(const Stage& a, const Stage& b) {
     return a.kind == b.kind && a.numInputs == b.numInputs && memcmp(a.inputs, b.inputs, sizeof a.inputs) == 0 && a.numOutputs == b.numOutputs &&
            memcmp(a.outputs, b.outputs, sizeof a.outputs) == 0 && a.numAttributes == b.numAttributes && a.vertexIdRegid == b.vertexIdRegid &&
@@ -376,14 +344,12 @@ static const char* dimName(uint8_t dim) {
 
 int main(int argc, char** argv) {
     bool recover = false, bisect = false, binTrace = false;
-    compute::Options chosen;   // what the dispatches of stage 5 are encoded with
-    std::vector<std::pair<std::string, std::string>> metallibs;   // --metallib FILE FUNCTION: a kernel of the phone's own image
+    compute::Options chosen;
+    std::vector<std::pair<std::string, std::string>> metallibs;
     for (int i = 1; i < argc; i++) {
         recover = recover || strcmp(argv[i], "--recover") == 0;
         bisect = bisect || strcmp(argv[i], "--bisect") == 0;
         binTrace = binTrace || strcmp(argv[i], "--bin-trace") == 0;
-        // --notail: no end-of-dispatch events and waits of our own; the kernel's own CACHE_FLUSH_TS fence closes the
-        // submission (28 October: with them every dispatch hung, without them end_only completed in 48 us)
         if (strcmp(argv[i], "--notail") == 0) chosen.tail = false;
         if (strcmp(argv[i], "--metallib") == 0 && i + 2 < argc) {
             metallibs.emplace_back(argv[i + 1], argv[i + 2]);
@@ -405,13 +371,10 @@ int main(int argc, char** argv) {
         std::printf("probe: unsupported GPU profile %#x\n", uint32_t(chip));
         return 100;
     }
-    // (the chip id with the speed bin above it; FAULTS is how many times the kernel has reset a hung GPU in this run)
     std::printf("probe: GPU %llu, chip id 0x%llx, %llu MHz, FAULTS %llu%s\n", (unsigned long long)id, (unsigned long long)chip,
                 (unsigned long long)(freq / 1000000), (unsigned long long)gpu.faults(),
                 recover ? "; the GPU will be hung on purpose at the end (--recover)" : "");
     {
-        // what this processor's writes and reads of a GPU buffer cost against its own memory: a draw writes some 3 KB
-        // of descriptors into one, and an uncached mapping makes each store a bus transaction
         std::string mwhy;
         auto mb = newBuffer(gpu, 1 << 20, &mwhy);
         std::vector<uint8_t> host(1 << 20);
@@ -432,7 +395,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // 1. a copy of a megabyte, checked byte for byte and around its edges
     const uint64_t mb = 1 << 20;
     auto a = newBuffer(gpu, mb, &why), b = newBuffer(gpu, mb, &why);
     if (a == nullptr || b == nullptr) {
@@ -450,7 +412,7 @@ int main(int argc, char** argv) {
         cb->commit();
         cb->waitUntilCompleted();
         std::vector<uint8_t> back(mb);
-        memcpy(back.data(), b->contents(), mb);   // one read of the write-combined memory, in order
+        memcpy(back.data(), b->contents(), mb);
         bool same = memcmp(back.data() + 8192, reinterpret_cast<uint8_t*>(pattern.data()) + 4096, 500000) == 0;
         bool edges = true;
         for (size_t i = 0; i < 8192; i++) edges = edges && back[i] == 0;
@@ -462,7 +424,6 @@ int main(int argc, char** argv) {
                    std::to_string(cb->gpuNanoseconds() / 1000) + " us");
     }
 
-    // 2. fills of lengths that end inside the doubling, at an offset
     for (uint64_t len : {4ull, 256ull, 260ull, 65540ull, 999996ull}) {
         memset(b->contents(), 0x11, mb);
         auto cb = queue->commandBuffer();
@@ -476,7 +437,6 @@ int main(int argc, char** argv) {
         report(ok && cb->status() == CommandBuffer::kCompleted, "fill of " + std::to_string(len) + " bytes at 16");
     }
 
-    // 3. forty command buffers in flight at once: their handlers in commit order, and the memory as the last left it
     {
         std::vector<int> order;
         std::mutex m;
@@ -502,7 +462,6 @@ int main(int argc, char** argv) {
                                    ", memory " + (mem ? "as written" : "WRONG"));
     }
 
-    // 4. how fast the command processor copies: 16 MB, five times
     {
         auto big1 = newBuffer(gpu, 16 * mb, &why), big2 = newBuffer(gpu, 16 * mb, &why);
         if (big1 && big2) {
@@ -518,7 +477,6 @@ int main(int argc, char** argv) {
                 why = cb->error();
                 if (ok && (best == 0 || cb->gpuNanoseconds() < best)) best = cb->gpuNanoseconds();
             }
-            // (a speed is only a speed of a copy that completed)
             report(ok, ok ? "16 MB by CP_MEMCPY in " + std::to_string(best / 1000) + " us at best (" +
                                 std::to_string(int(16.0 * mb / best * 1000)) + " MB/s, commit to fence)"
                           : "16 MB by CP_MEMCPY: " + why);
@@ -527,8 +485,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 5. compute, in order of hazard: the first shader instructions this driver has ever had the GPU run. The fake GPU
-    // checked that the dispatch holds together; only this says whether the GPU runs it, and what it writes.
     {
         const uint32_t words = 1024, c = 0x00001234;
         const uint32_t canary = canaryFor(words, c);
@@ -550,9 +506,6 @@ int main(int argc, char** argv) {
                 cb->waitUntilCompleted();
                 return cb;
             };
-            // 5a00. chain160_air (96 units) with its preload cut to 64 units: the control is the same kernel fully
-            // preloaded (5d2). Right here means the GPU fetches past a preload as it should and only the 127-unit edge
-            // is wrong; wrong here means no fetch past a preload works as this driver sets it up.
             {
                 const uint32_t local[3] = {64, 1, 1};
                 const uint32_t g3[3] = {16, 1, 1};
@@ -564,7 +517,6 @@ int main(int argc, char** argv) {
                     uint32_t preload;
                     const char* name;
                 };
-                // and the longer two with the same 64: right there too says the trouble is the 127-unit preload itself
                 const Cut cuts[] = {{&kernels::chain160_air, 160, 64, "chain160_air"},
                                     {&kernels::chain220_air, 220, 64, "chain220_air"},
                                     {&kernels::chain220_air, 220, 120, "chain220_air"},
@@ -588,9 +540,6 @@ int main(int argc, char** argv) {
                                " words the chain" + text + status(*cb, gpu));
                 }
             }
-            // 5a0. chain220_air (134 units, 127 preloaded) before any other shader has run in this boot: no earlier program
-            // can have left lines in the SP's instruction cache. Compared with its run in 5d2, after a dozen other
-            // kernels, it tells a fetch past the preload that reads stale cache from one that reads the wrong memory.
             {
                 const uint32_t local[3] = {64, 1, 1};
                 static_cast<uint32_t*>(cbuf->contents())[0] = c;
@@ -605,7 +554,6 @@ int main(int argc, char** argv) {
                        "dispatch of chain220_air as the boot's first shader: " + std::to_string(right) + " of " + std::to_string(words) +
                            " words the 220-step chain" + text + status(*cb, gpu));
             }
-            // 5a. a kernel of one `end`: the smallest CP_EXEC_CS there is. The fence must pass and nothing may be written.
             prefill();
             {
                 auto cb = run(kernels::end_only, 1, nullptr, {}, nullptr);
@@ -614,7 +562,6 @@ int main(int argc, char** argv) {
                        "dispatch of end_only, 1 group: " + std::string(cb->status() == CommandBuffer::kCompleted ? "completed" : "did NOT complete") +
                            ", " + std::to_string(r.beyondCanary) + " of " + std::to_string(words) + " words untouched" + status(*cb, gpu));
             }
-            // 5b. fill_id (the text kernel) over 16 groups of 64: every word says which invocation wrote it
             prefill();
             uint32_t imm[4] = {c, 0, 0, 0};
             {
@@ -623,8 +570,6 @@ int main(int argc, char** argv) {
                 report(cb->status() == CommandBuffer::kCompleted && r.right == words,
                        "dispatch of fill_id, 16 groups of 64, c = 0x1234: " + describe(r, words, 0) + status(*cb, gpu));
             }
-            // 5c. the controls, in the same run: another c moves every word by the same amount; half the grid leaves half
-            // the canary; end_only over the same buffer leaves all of it
             {
                 uint32_t c2 = c + 0x1000;
                 uint32_t imm2[4] = {c2, 0, 0, 0};
@@ -649,8 +594,6 @@ int main(int argc, char** argv) {
                        "control, end_only over 16 groups: " + std::to_string(r.beyondCanary) + " of " + std::to_string(words) + " words canary" +
                            status(*cb, gpu));
             }
-            // 5d. the same kernel compiled from AIR (tools/kernels/fill_id.ll): its threadgroup size comes from the driver
-            // params and c from a constant buffer; the buffer must come out the same as 5b's
             {
                 const uint32_t local[3] = {64, 1, 1};
                 static_cast<uint32_t*>(cbuf->contents())[0] = c;
@@ -660,17 +603,12 @@ int main(int argc, char** argv) {
                 report(cb->status() == CommandBuffer::kCompleted && r.right == words,
                        "dispatch of fill_id_air (AIR -> NIR -> ir3), 16 groups of 64, c from a constant buffer: " + describe(r, words, 0) +
                            status(*cb, gpu));
-                // and its half-grid control, which here changes only the group count: the descriptor covers the whole buffer
                 prefill();
                 auto cb2 = run(kernels::fill_id_air, 8, local, {Binding{out.get(), 0}, Binding{cbuf.get(), 0}}, nullptr);
                 Readback r2 = readBack(*out, 512, c, canary);
                 report(cb2->status() == CommandBuffer::kCompleted && r2.right == 512 && r2.beyondCanary == 512,
                        "control, fill_id_air over 8 groups: " + describe(r2, 512, 512) + status(*cb2, gpu));
             }
-            // 5d3. the same kernel dispatched indirectly: its counts three words in a buffer at offset 4 (off 16, so the
-            // table's copy is what the driver params load from), written {8, 1, 1} when the dispatch is recorded and
-            // {16, 1, 1} after it and before the commit -- the GPU reads them as it runs, so every word comes out as in
-            // 5d; with the counts left at 8 (the control), half of them, the rest canary
             {
                 const uint32_t local[3] = {64, 1, 1};
                 auto args = newBuffer(gpu, 64, &why);
@@ -702,11 +640,6 @@ int main(int argc, char** argv) {
                                describe(r, want, rewrite ? 0 : words - 512) + status(*cb, gpu));
                 }
             }
-            // 5d2. kernels longer than the instruction cache, of which CP_LOAD_STATE6 preloads at most 127 units and the
-            // GPU is to fetch the rest from SP_CS_OBJ_START as it runs. The same chain at three lengths: chain160 fits the
-            // preload (the control, first), chain220 just passes it, long_chain is four times it. Every word must be the
-            // processor's chain of its own gid; the twin, the chain one step short, must disagree almost everywhere,
-            // which says the last steps ran. A length that hangs is reported, and the kernel's reset lets the rest run.
             {
                 struct ChainCase {
                     const Kernel* k;
@@ -747,8 +680,6 @@ int main(int argc, char** argv) {
                                "-step chain, " + std::to_string(shortTwin) + " the one a step short" + where + status(*cb, gpu));
                 }
             }
-            // 5e. how long a dispatch takes as the grid grows (fill_id_air: its descriptor is the buffer's size). Sizes that
-            // complete, never a search by hanging: the number for a size that did not complete is the error, not a time.
             for (uint32_t groups : {64u, 256u, 1024u, 4096u}) {
                 uint32_t n = 64 * groups;
                 auto big = newBuffer(gpu, 4ull * n, &why);
@@ -769,9 +700,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6. the compiler on the phone: fill_id.ll's bitcode through the AIR front end and ir3 here, on the device, and the
-    // result against what the host's compiler made of the same bitcode (tests/fixtures/fill_id_air.hpp): the same words,
-    // and the same buffer when dispatched. A probe built without MESA=1 says so and moves on.
     if (!hasCompiler()) {
         std::printf("probe: (no compiler in this build: nothing compiled on the phone; build with MESA=1 for that)\n");
     } else {
@@ -811,9 +739,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6y. two operations the compiler lowers itself, run on the GPU against the processor: clz (ir3 has no uclz; the
-    // compiler makes it 31 - ufind_msb) and a word taken into its bytes and back (bitcast 1 x 32 <-> 4 x 8, which
-    // mediaserverd's image kernels do). 1024 threads each, every word compared; the canary past the grid.
     if (hasCompiler()) {
         struct Case { const char* name; const uint8_t* bc; size_t size; uint32_t (*cpu)(uint32_t); };
         const Case cases[] = {
@@ -870,8 +795,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6z. private memory in a dispatch: pvt_fill keeps a[128] a fiber (512 bytes, stp/ldp), each thread's own values,
-    // and writes a[gid & 127]; 4096 threads, every word 3 (gid & 127) + (gid >> 7) + 1, and the canary past the grid
     {
         auto out = newBuffer(gpu, 4 * 4096 + 256, &why);
         if (out == nullptr) {
@@ -894,10 +817,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6y. threadgroup memory the encoder sizes: tg_arg's argument t starts past its static s[64] (256 bytes in) and its
-    // 64 words lie 128 bytes apart, 8 KiB of it, so the dispatch is given 256 + 8192 (Bindings::sharedBytes). Each
-    // thread reads its neighbour's s and t: every pair (n + 1000, n + 2000) for n = (lid + 1) & 63, which an argument
-    // aliasing s (n + 2000 twice) or a group given only the 2 KiB floor (the far t words lost) does not give
     {
         auto out = newBuffer(gpu, 8 * 1024 + 256, &why);
         if (out == nullptr) {
@@ -926,9 +845,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6x. pointer phis into one buffer: ptr_phi reads in + gid or in + gid + 64 by gid's parity (a phi of two GEPs) and
-    // sums in[gid .. gid + 3] through a pointer stepped round a loop. With in[w] = 3w + 7: out[2g] = in[g] for odd g and
-    // in[g + 64] for even g, out[2g + 1] = 12g + 46 -- an offset register stuck at one edge's value moves either
     {
         auto in = newBuffer(gpu, 4 * 1024, &why);
         auto out = in ? newBuffer(gpu, 8 * 256 + 256, &why) : nullptr;
@@ -957,10 +873,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 6w. argument buffers: argbuf_res, compiled here, takes its output, a sampler and two textures as the members of one
-    // set at [[buffer(0)]]; the set holds the output's address and the others' resource ids, and bindArgumentBuffers
-    // binds them at the indices the front end allocated. t0 is all 7.0, t1 all 1000.0: every thread writes 7 << 16 | 1000;
-    // with the two texture words swapped, 1000 << 16 | 7 -- which a member bound at the wrong index, or not at all, is not
     if (hasCompiler()) {
         std::string awhy;
         auto ck = compileAir(kernels::argbuf_res_bc, kernels::argbuf_res_bc_size, &awhy);
@@ -1013,21 +925,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 7. textures and samplers: one new mechanism a line, each dispatch its own command buffer, so that a hang in a later
-    // one (gpu_recover=1 resets the GPU and the wait says so) hides nothing of an earlier result. Every line is a
-    // comparison against a rule the probe computes from the kernel's own text: there is no host reference for texture
-    // kernels yet (kernelref.py refuses them, air_run runs only its own pattern).
-    //   7a. tex_fill: a write-only image at IBO slot 0 (stib.b.typed.2d) -- the first 2D storage descriptor this driver binds
-    //   7b. tex_copy: a texture read through the texture table (isaml t#1) beside the image write at IBO slot 0
-    //   7c. tex_sample_gid: a sampler of Metal's (saml s#0) over an RGBA8Unorm texture, nearest and linear
-    //   7d. the three kernels compiled on the phone against the host's fixtures, texture fields included
     {
         auto cbuf = newBuffer(gpu, 64, &why);
         if (cbuf == nullptr) {
             report(false, "a constant buffer for the texture kernels: " + why);
         } else {
-            // one dispatch with textures bound, committed and waited for; a dispatch the driver refuses is not committed
-            // and its line carries the reason (status() prints the command buffer's error)
             auto runTex = [&](const Kernel& k, const uint32_t groups[3], const uint32_t local[3], const Bindings& b) {
                 auto cb = queue->commandBuffer();
                 if (cb->dispatch(k, groups, local, b, nullptr, chosen)) {
@@ -1040,11 +942,6 @@ int main(int argc, char** argv) {
             const uint32_t local88[3] = {8, 8, 1}, local84[3] = {8, 4, 1};
             const uint32_t c1 = 0x5678, c2 = 0x6789;
 
-            // 7a. tex_fill (kernel K, the fixture or one compiled here) over a W x H texture of FORMAT, GROUPS of LOCAL
-            // threads: lane 0 of every covered pixel holds (y * grid.x + x) * K + c -- the kernel's own definition,
-            // tools/kernels/tex_fill.ll, grid.x = groupsX * local.x -- and lanes 1-3 x, y, 0xdead where the format has
-            // them; every uncovered pixel and every byte of padding is still the canary. The texture is returned for
-            // the Texture::read check.
             auto texFill = [&](const Kernel& k, PixelFormat format, const char* formatName, uint32_t W, uint32_t H, const uint32_t local[3],
                                uint32_t groupsX, uint32_t groupsY, uint32_t c, const std::string& label) -> std::shared_ptr<Texture> {
                 TextureDesc d;
@@ -1072,8 +969,8 @@ int main(int argc, char** argv) {
                 fillBo(*t, canary);
                 static_cast<uint32_t*>(cbuf->contents())[0] = c;
                 Bindings b;
-                b.buffers = {Binding{cbuf.get(), 0}};   // [[buffer(0)]]: c, a pushed constant
-                b.textures = {t.get()};                 // [[texture(0)]]: out, the image at IBO slot 0
+                b.buffers = {Binding{cbuf.get(), 0}};
+                b.textures = {t.get()};
                 const uint32_t groups[3] = {groupsX, groupsY, 1};
                 auto cb = runTex(k, groups, local, b);
                 PixelRule rule{[=](uint32_t x, uint32_t y) { return x < gridW && y < gridH; }, value};
@@ -1085,21 +982,15 @@ int main(int argc, char** argv) {
             };
             auto fill64 = texFill(kernels::tex_fill_air, PixelFormat::kR32Uint, "R32Uint", 64, 32, local88, 8, 4, c1,
                                   "tex_fill R32Uint 64x32, (8,4,1) groups of (8,8,1), c = 0x5678");
-            // the controls: half the grid along x (grid.x = 32, so other words too) leaves the right half canary; another c
-            // moves every word; then a geometry with padding: 48 pixels of 4 bytes are 192-byte rows at a pitch of 256
-            // (texture.hpp: align(width * cpp, 64 * cpp)), 20 rows in a Bo of 32 (align(align(20, 4) * 256, 4096) = 8192)
             texFill(kernels::tex_fill_air, PixelFormat::kR32Uint, "R32Uint", 64, 32, local88, 4, 4, c1,
                     "control, tex_fill R32Uint 64x32 over the left half, (4,4,1) groups");
             texFill(kernels::tex_fill_air, PixelFormat::kR32Uint, "R32Uint", 64, 32, local88, 8, 4, c2, "control, tex_fill R32Uint 64x32, c = 0x6789");
             auto fill48 = texFill(kernels::tex_fill_air, PixelFormat::kR32Uint, "R32Uint", 48, 20, local84, 6, 5, c1,
                                   "tex_fill R32Uint 48x20, (6,5,1) groups of (8,4,1), 192-byte rows at a pitch of 256");
-            // the same through a four-lane format: every lane of the stib lands, (word, x, y, 0xdead)
             texFill(kernels::tex_fill_air, PixelFormat::kRGBA32Uint, "RGBA32Uint", 64, 32, local88, 8, 4, c1,
                     "tex_fill RGBA32Uint 64x32, (8,4,1) groups of (8,8,1), all four lanes");
             texFill(kernels::tex_fill_air, PixelFormat::kRGBA32Uint, "RGBA32Uint", 48, 20, local84, 6, 5, c1,
                     "tex_fill RGBA32Uint 48x20, (6,5,1) groups of (8,4,1), 768-byte rows at a pitch of 1024");
-            // Texture::read (the converter, on the phone): the GPU's rows into a tightly strided host buffer must be the
-            // rows read directly, for the whole texture and for a region inside it; a region past the edge is refused
             auto readCheck = [&](const Texture& t, const std::string& label) {
                 const uint32_t cpp = t.info().bytesPerPixel, W = t.width(), H = t.height();
                 std::vector<uint8_t> direct = textureBo(t);
@@ -1138,16 +1029,8 @@ int main(int argc, char** argv) {
             if (fill64) readCheck(*fill64, "tex_fill R32Uint 64x32");
             if (fill48) readCheck(*fill48, "tex_fill R32Uint 48x20");
 
-            // 7a'. tex_fill_h: a HALF image (texture2d<half, write> over RGBA16Float) written with values exact in half --
-            // (x/64, y/32, 0.5, 1.0) -- so a right pixel is four IEEE half bit patterns and nothing else. Until 29 October
-            // the front end typed every texture write by the call's return type, void, and so as uint: ir3 then emitted
-            // stib.b.typed.2d.u16.4 for a half value, and the driver, judging the kernel by that transport type, refused
-            // RGBA16Float for a texture2d<half> (what the plug-in's MetalFaceMask_Clear line hit, logs/011200-run.log).
-            // With the store typed by its value (f16) the halves land: 2048 of 2048 on 29 October (logs/012127-run.log).
-            // A typed store converts its source as its type says, so a u16 store of half bits would land half(float(bits))
-            // -- 1.0h = 0x3c00 read as 15360 -> 0x7380; the second count is of pixels matching that rule, and must be 0.
             {
-                auto halfBits = [](float f) -> uint32_t {   // IEEE binary16 of a float, round to nearest even
+                auto halfBits = [](float f) -> uint32_t {
                     uint32_t u = 0;
                     memcpy(&u, &f, 4);
                     uint32_t sign = (u >> 16) & 0x8000u, mant = u & 0x7fffffu;
@@ -1191,7 +1074,7 @@ int main(int argc, char** argv) {
                     });
                     fillBo(*t, canary);
                     Bindings b;
-                    b.textures = {t.get()};   // [[texture(0)]]: the image at IBO slot 0; the kernel binds no buffer
+                    b.textures = {t.get()};
                     const uint32_t groups[3] = {8, 4, 1};
                     auto cb = runTex(k, groups, local88, b);
                     auto all = [](uint32_t, uint32_t) { return true; };
@@ -1204,9 +1087,6 @@ int main(int argc, char** argv) {
                 texFillH(kernels::tex_fill_h_air, "tex_fill_h RGBA16Float 64x32, (8,4,1) groups of (8,8,1), the store typed f16");
             }
 
-            // 7b. tex_copy: in (texture index 1, read through the texture table by isaml t#1) filled through
-            // Texture::replace with a pattern injective over the pixels and unlike tex_fill's words, out (texture
-            // index 0, the image at IBO slot 0) canary; out must come out equal to in, pixel by pixel, in untouched
             auto texCopy = [&](uint32_t W, uint32_t H, const uint32_t local[3], uint32_t groupsX, uint32_t groupsY, const std::string& label) {
                 TextureDesc din;
                 din.format = PixelFormat::kR32Uint;
@@ -1221,7 +1101,6 @@ int main(int argc, char** argv) {
                     report(false, label + ": two " + std::to_string(W) + "x" + std::to_string(H) + " R32Uint textures: " + why);
                     return;
                 }
-                // 0x01000193 is odd (a bijection on 32-bit words), the xor keeps the words apart from tex_fill's
                 auto inWord = [=](uint32_t x, uint32_t y) -> uint32_t { return ((y * W + x) * 0x01000193u) ^ 0x6a09e667u; };
                 std::vector<uint32_t> host(size_t(W) * H);
                 for (uint32_t y = 0; y < H; y++)
@@ -1231,7 +1110,7 @@ int main(int argc, char** argv) {
                         if (w == v) return true;
                     return false;
                 });
-                fillBo(*in, canary ^ 0xffffffffu);   // in's own padding: something else, so a read of it would show
+                fillBo(*in, canary ^ 0xffffffffu);
                 fillBo(*out, canary);
                 std::string whyReplace;
                 if (!in->replace(0, 0, W, H, host.data(), uint64_t(W) * 4, &whyReplace)) {
@@ -1239,7 +1118,7 @@ int main(int argc, char** argv) {
                     return;
                 }
                 Bindings b;
-                b.textures = {out.get(), in.get()};   // [[texture(0)]] = out (the image), [[texture(1)]] = in (sampled)
+                b.textures = {out.get(), in.get()};
                 const uint32_t groups[3] = {groupsX, groupsY, 1};
                 const uint32_t gridW = groupsX * local[0], gridH = groupsY * local[1];
                 auto cb = runTex(kernels::tex_copy_air, groups, local, b);
@@ -1248,7 +1127,6 @@ int main(int argc, char** argv) {
                 report(completed(*cb) && r.right == r.covered && r.covered > 0 && r.uncoveredCanary == r.uncovered,
                        label + ": " + describeTexture(r, "equal to the input") + status(*cb, gpu));
                 reportPadding(label, r);
-                // the input is read only: every pixel still the pattern (its padding is not checked: nothing wrote it but us)
                 PixelRule all{[](uint32_t, uint32_t) { return true; }, [=](uint32_t x, uint32_t y, uint32_t) { return inWord(x, y); }};
                 TexReadback rin = compareTexture(*in, all, canary);
                 report(rin.right == rin.covered, label + ": the input afterwards: " + std::to_string(rin.right) + " of " + std::to_string(rin.covered) + " pixels still the pattern");
@@ -1257,7 +1135,6 @@ int main(int argc, char** argv) {
             texCopy(64, 32, local88, 4, 4, "control, tex_copy R32Uint 64x32 over the left half, (4,4,1) groups");
             texCopy(48, 20, local84, 6, 5, "tex_copy R32Uint 48x20, (6,5,1) groups of (8,4,1), 192-byte rows at a pitch of 256");
             {
-                // and Texture::replace refuses a region past the edge, by name
                 TextureDesc d;
                 d.format = PixelFormat::kR32Uint;
                 d.width = 8;
@@ -1270,10 +1147,6 @@ int main(int argc, char** argv) {
                        std::string("control, Texture::replace of 2 pixels starting at the last column of 8x8: ") + (accepted ? "ACCEPTED a region past the width" : "refused: " + whyReplace));
             }
 
-            // 7c. tex_sample_gid: an N x N RGBA8Unorm texture whose pixel (x, y) is the bytes (32x, 32y, 16(x^y)+7, 255) --
-            // every neighbour differs in every channel -- sampled by the 8x8 grid of one group at the normalized centres
-            // ((gx+0.5)/8, (gy+0.5)/8) into out[gy*8+gx], 64 float4 of a device buffer NaN-canaried with 0x7fc00001, a
-            // payload no sample of a unorm texture can produce
             auto pixelByte = [](uint32_t x, uint32_t y, uint32_t ch) -> uint32_t { return ch == 0 ? 32 * x : ch == 1 ? 32 * y : ch == 2 ? 16 * (x ^ y) + 7 : 255; };
             auto patternTexture = [&](uint32_t n) -> std::shared_ptr<Texture> {
                 TextureDesc d;
@@ -1300,28 +1173,27 @@ int main(int argc, char** argv) {
             const uint32_t nanCanary = 0x7fc00001u;
             auto sampleOut = newBuffer(gpu, 64 * 16, &why);
             Sampler nearest{}, linear{};
-            SamplerDesc sd;   // Metal's defaults: nearest, clamp to edge, normalized coordinates, not mipmapped
+            SamplerDesc sd;
             bool haveNearest = makeSampler(sd, &nearest, &why);
             if (!haveNearest) report(false, "the default sampler (nearest, clamp to edge): " + why);
-            sd.minFilter = sd.magFilter = 1;   // MTLSamplerMinMagFilterLinear
+            sd.minFilter = sd.magFilter = 1;
             bool haveLinear = makeSampler(sd, &linear, &why);
             if (!haveLinear) report(false, "the linear sampler: " + why);
             {
-                // and the refusals of makeSampler, by name: what the dispatch would not know how to encode
                 SamplerDesc bad;
                 Sampler s{};
                 std::string whyBad;
-                bad.maxAnisotropy = 17;   // past Metal's 16 (1 to 16 are served)
+                bad.maxAnisotropy = 17;
                 bool accepted = makeSampler(bad, &s, &whyBad);
                 report(!accepted && !whyBad.empty(), std::string("control, makeSampler with anisotropy 17: ") + (accepted ? "ACCEPTED" : "refused: " + whyBad));
                 bad = SamplerDesc{};
                 bad.sAddress = 5;
-                bad.borderColor = 3;   // past MTLSamplerBorderColor's three (the three have their entries: probe 9mc)
+                bad.borderColor = 3;
                 accepted = makeSampler(bad, &s, &whyBad);
                 report(!accepted && !whyBad.empty(), std::string("control, makeSampler with border colour 3: ") + (accepted ? "ACCEPTED" : "refused: " + whyBad));
             }
             struct Sampled {
-                std::vector<uint32_t> bits;   // 64 x 4 lanes as written, the canary where nothing was
+                std::vector<uint32_t> bits;
                 std::shared_ptr<CommandBuffer> cb;
                 float at(uint32_t i) const {
                     float f;
@@ -1333,9 +1205,9 @@ int main(int argc, char** argv) {
                 auto* w = static_cast<uint32_t*>(sampleOut->contents());
                 for (uint32_t i = 0; i < 256; i++) w[i] = nanCanary;
                 Bindings b;
-                b.buffers = {Binding{sampleOut.get(), 0}};   // [[buffer(0)]]: out
-                b.textures = {&tex};                         // [[texture(0)]]
-                b.samplers = {&s};                           // [[sampler(0)]]
+                b.buffers = {Binding{sampleOut.get(), 0}};
+                b.textures = {&tex};
+                b.samplers = {&s};
                 const uint32_t one[3] = {1, 1, 1};
                 Sampled r;
                 r.cb = runTex(kernels::tex_sample_gid_air, one, local88, b);
@@ -1343,8 +1215,6 @@ int main(int argc, char** argv) {
                 memcpy(r.bits.data(), sampleOut->contents(), 1024);
                 return r;
             };
-            // 64 pixels of 4 lanes against EXPECTED(gx, gy, ch) within TOLERANCE; a pixel whose lanes still hold the canary
-            // bits is counted apart (it was not written), one with a NaN or beyond the tolerance is off
             struct SampleCheck {
                 uint32_t within = 0, canary = 0, off = 0, differ = 0;
                 float maxDev = 0, maxDiff = 0;
@@ -1411,24 +1281,17 @@ int main(int argc, char** argv) {
             if (sampleOut == nullptr) {
                 report(false, "a buffer of 64 float4 for the samples: " + why);
             } else if (tex8 && haveNearest && haveLinear) {
-                // nearest at the centres: the texel itself, v/255, within half a unorm step
                 auto texel8 = [&](uint32_t gx, uint32_t gy, uint32_t ch) { return pixelByte(gx, gy, ch) / 255.0f; };
                 Sampled near8 = sample(*tex8, nearest);
                 SampleCheck c = checkSamples(near8, texel8, 1.0f / 512, nullptr);
                 report(completed(*near8.cb) && c.within == 64,
                        "tex_sample_gid nearest over 8x8 RGBA8Unorm at the texel centres: " + describeSamples(c, "1/512 of the texel") + status(*near8.cb, gpu));
-                // linear at the centres: the weights are 1 and 0, so the same texel; how many pixels differ from nearest must be 0
                 Sampled lin8 = sample(*tex8, linear);
                 c = checkSamples(lin8, texel8, 1.0f / 512, &near8);
                 char diff[96];
                 snprintf(diff, sizeof diff, "; differs from nearest at %u of 64 pixels (max |linear - nearest| %.6f)", c.differ, c.maxDiff);
                 report(completed(*lin8.cb) && c.within == 64 && c.differ == 0,
                        "tex_sample_gid linear over 8x8 at the texel centres: " + describeSamples(c, "1/512 of the texel") + diff + status(*lin8.cb, gpu));
-                // the control that the sampler state took effect: a 4x4 texture under the same 8x8 grid puts every sample
-                // at a quarter or three-quarter position between texels ((gx+0.5)/8 * 4 - 0.5 = gx/2 - 0.25 in texel
-                // space). Nearest reads texel (gx/2, gy/2) exactly; linear mixes the four neighbours with weights 1/4 and
-                // 3/4 (clamped to the edge), which the probe computes itself; the two must differ wherever the mix is not
-                // one texel -- the probe counts where, from the same rule, and expects that many
                 auto tex4 = patternTexture(4);
                 if (tex4) {
                     auto texel4 = [&](uint32_t gx, uint32_t gy, uint32_t ch) {
@@ -1462,13 +1325,7 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 7e. stores into a 2D array and a 3D texture (stib.3d, the layer as z; the storage view's ARRAY_PITCH places
-            // it): every texel of the layers the grid covers holds its own (x, y, layer, 0xdead); the last layer, which the
-            // grid leaves out, and the bytes between one layer's rows and the next layer are still canary. A store that
-            // ignored z would leave layers 1.. canary and write layer 0 last-wins; a wrong pitch would put texels in the gap
             for (const bool is3d : {false, true}) {
-                // 6 rows: at 16 bytes a pixel a row is 1024 bytes (64 << log2(cpp)), so 6 of them leave 2 KiB of the 8 KiB
-                // slice past the last row -- with 8 the slice is exactly full, and a wrong pitch would have nowhere to show
                 const uint32_t W = 16, H = 6, D = is3d ? 3 : 4;
                 TextureDesc d;
                 d.type = is3d ? TextureType::k3D : TextureType::k2DArray;
@@ -1483,7 +1340,7 @@ int main(int argc, char** argv) {
                     report(false, label + ": the texture: " + why);
                     continue;
                 }
-                const uint32_t canary = 0x5a5a5a5au;   // above every x, y, layer and not 0xdead
+                const uint32_t canary = 0x5a5a5a5au;
                 uint32_t* w = static_cast<uint32_t*>(t->contents());
                 const uint64_t words = t->buffer()->length() / 4;
                 for (uint64_t i = 0; i < words; i++) w[i] = canary;
@@ -1505,7 +1362,6 @@ int main(int argc, char** argv) {
                                 leftCanary += v[0] == canary && v[1] == canary && v[2] == canary && v[3] == canary;
                             }
                         }
-                    // every word of the slice no texel names: each row's padding past its 16 pixels, and the rows past H
                     for (uint64_t b = 0; b + 4 <= slice; b += 4) {
                         if (b / row < H && b % row < uint64_t(W) * 16) continue;
                         gap++;
@@ -1520,10 +1376,6 @@ int main(int argc, char** argv) {
                            std::to_string(gap) + " words of padding and between layers canary" + status(*cb, gpu));
             }
 
-            // 7f. a kernel's store through a view (Texture::view): tex_fill over level 1 of a two-level texture, then over
-            // slice 2 of a four-layer array, each viewed as 2D. The parent read back: the viewed level or layer holds
-            // tex_fill's words, every other one is still canary -- a view at the parent's base would fill level 0 or
-            // layer 0 instead, and a view at the wrong pitch would leave the rule broken across rows
             for (const bool bySlice : {false, true}) {
                 TextureDesc pd;
                 pd.format = PixelFormat::kR32Uint;
@@ -1547,12 +1399,11 @@ int main(int argc, char** argv) {
                 uint32_t* w = static_cast<uint32_t*>(parent->contents());
                 for (uint64_t i = 0; i < parent->buffer()->length() / 4; i++) w[i] = canary;
                 static_cast<uint32_t*>(cbuf->contents())[0] = c2;
-                const uint32_t groups[3] = {4, 2, 1};   // the view's 32 x 16, (8,8,1) a group
+                const uint32_t groups[3] = {4, 2, 1};
                 Bindings b;
                 b.buffers = {Binding{cbuf.get(), 0}};
                 b.textures = {v.get()};
                 auto cb = runTex(kernels::tex_fill_air, groups, local88, b);
-                // the parent's views of its parts, as the probe reads them: a level, or a layer at sliceBytes
                 const uint32_t parts = bySlice ? 4 : 2, target = bySlice ? 2 : 1;
                 uint32_t right = 0, covered = 0, untouched = 0, others = 0;
                 for (uint32_t part = 0; part < parts; part++) {
@@ -1576,10 +1427,6 @@ int main(int argc, char** argv) {
                            std::to_string(untouched) + " of " + std::to_string(others) + " of the other parts canary" + status(*cb, gpu));
             }
 
-            // 7g. the integer formats read as uint: each channel of IN (C of them, B bits each) its own value from the
-            // CPU, tex_copy (isaml t#1) to an RGBA32Uint image, every lane compared -- the channels IN has as written,
-            // the ones it has not 0 and alpha 1 (Metal's rule for a read of a format without them). A width or an order
-            // the descriptor gets wrong moves every value
             {
                 struct F {
                     PixelFormat f;
@@ -1637,11 +1484,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 9mc. address modes and border colours: tex_sample_wide samples a 5x3 RGBA8 texture (no power of two in either
-            // size) nearest at coordinates spread over [-1, 2], a 30x18 grid, so each sample is a quarter or three quarters
-            // into a texel and two thirds of them outside it. Every sample has to be the texel (or the border colour) the
-            // mode's own rule names; and each mode is told apart from the rule nearest it -- mirror-clamp from clamp-to-edge
-            // and from mirrored repeat, each border colour from the others -- by the samples where those rules disagree
             {
                 const uint32_t TW = 5, TH = 3, GW = 30, GH = 18;
                 TextureDesc td;
@@ -1664,7 +1506,6 @@ int main(int argc, char** argv) {
                             t[3] = uint8_t(200 + i);
                         }
                     tex->replace(0, 0, TW, TH, texels, TW * 4, &why);
-                    // the rules, on the texel index i = floor(u * size); -1 for the border
                     auto rule = [](int mode, int i, int size) -> int {
                         switch (mode) {
                         case 0: return i < 0 ? 0 : i >= size ? size - 1 : i;
@@ -1688,7 +1529,7 @@ int main(int argc, char** argv) {
                             report(false, std::string("address mode ") + c.name + ": " + why);
                             continue;
                         }
-                        for (uint32_t w = 0; w < GW * GH * 4; w++) static_cast<uint32_t*>(out->contents())[w] = 0x7fc00001u;   // a NaN no sample gives
+                        for (uint32_t w = 0; w < GW * GH * 4; w++) static_cast<uint32_t*>(out->contents())[w] = 0x7fc00001u;
                         Bindings b;
                         b.textures = {tex.get()};
                         b.samplers = {&smp};
@@ -1712,7 +1553,6 @@ int main(int argc, char** argv) {
                                 expect(c.ruleMode, want);
                                 expect(c.against, other);
                                 if (c.mode == 5 || c.mode == 4) {
-                                    // the other border colours are the twin: the same rule with another colour
                                     for (int k = 0; k < 4; k++) other[k] = (rule(4, ix, TW) < 0 || rule(4, iy, TH) < 0) ? borders[(c.colour + 1) % 3][k] : want[k];
                                 }
                                 const float* g = got + (gy * GW + gx) * 4;
@@ -1732,9 +1572,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // 7d. the four kernels compiled on the phone: the same words, layout and texture fields as the host's
-            // fixtures (the core's walk of the NIR against the fixture writer's), and tex_fill dispatched from the
-            // phone's own compile
             if (!hasCompiler()) {
                 std::printf("probe: (no compiler in this build: the texture kernels were not compiled on the phone)\n");
             } else {
@@ -1744,8 +1581,6 @@ int main(int argc, char** argv) {
                     const Kernel* fixture;
                     const char* name;
                 };
-                // tex_fill_h last: its store is typed f16 only by the front end as fixed on 29 October, so this line is also
-                // the proof that the phone's compiler carries that front end (and not the one that typed every write as uint)
                 const Pair pairs[] = {{kernels::tex_fill_bc, kernels::tex_fill_bc_size, &kernels::tex_fill_air, "tex_fill.ll"},
                                       {kernels::tex_copy_bc, kernels::tex_copy_bc_size, &kernels::tex_copy_air, "tex_copy.ll"},
                                       {kernels::tex_sample_gid_bc, kernels::tex_sample_gid_bc_size, &kernels::tex_sample_gid_air, "tex_sample_gid.ll"},
@@ -1769,43 +1604,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 9. the first draw: one triangle, then the pair, then per-vertex colours, into a 64x64 RGBA8Unorm target in sysmem
-    // mode. The fake GPU held every one of these streams together; only this says whether the GPU draws them, where, and
-    // with which bytes. Each line is its own command buffer (gpu_recover=1: a hang in one hides nothing of an earlier
-    // result), each a comparison against the rule the probe computes from the shaders' own text (tools/kernels/tri_*.ll):
-    // there is no host reference for a vertex stage (air_run draws its own quad, air-vs-fs.md (e)).
-    //   9a. tri_flat, vertices 0..3: the lower-left half of the target, the colour's four bytes exactly; the orientation
-    //       line (which half was drawn) decides the sign of GRAS_CL_VPORT_YSCALE, which is reasoning until this runs
-    //   9b. the pair, 0..6: every pixel the colour, the shared diagonal painted by exactly one of the two
-    //   9c. the controls: a half viewport, the second triangle alone through vertexStart (VFD_INDEX_OFFSET added to the
-    //       vertex id), two refusals by name
-    //   9d. tri_color, 0..6: the barycentric weights as bytes, within one unit, the diagonal excluded
-    //   9e. (--bisect) tri_flat under each render::Options group off and each alternative on, one boot
-    //   9f. the four stages compiled on the phone against the host's fixtures, and the phone-compiled program drawn
-    //   9i. a Clear: the 2D fill without a draw over six formats and a 48x20 rectangle, then before tri_flat
-    //   9j. blending: six equations of tri_cflat's half-transparent colour over a cleared target, each pixel against the formula
-    //   9k. a texture in the FS: tri_tex_fs's prefetch of a 4x4 texture at tri_color's interpolated (red, green)
-    //   9l. depth: two triangles at chosen depths through a Depth32Float attachment, six test setups, each draw its own pass
-    //   9m. an IOSurface: a real one wrapped as a texture, cleared and drawn into, read back through the surface's own lock
-    //   9n. indexed and instanced: a restarted index strip, a base vertex, three instances at a step rate of 2 under additive blending
-    //   9o. vertex pulling: positions read by vertex id from a constant buffer through a UBO descriptor, at a bound offset
-    //   9q. a constexpr sampler (repeat) compiled on the phone and bound at its index: every judged pixel the repeat's texel
-    //   9r. 200 draws joined into one pass (additive, each pixel exactly 200), timed against 200 command buffers
-    //   9s. Metal's null texture sampled as 2D (a prefetch) and as 3D (sam.3d) through the one slot and its 2D 1x1 descriptor
-    //   9t. two colour targets: tri_mrt_fs's [[color(0)]] and [[color(1)]] each into its own attachment, the second also cleared
-    //   9u. framebuffer fetch: tri_fb_fs reads its target and rotates the channels, once and twice in one pass, and without the barrier
-    //   9v. A8Unorm, R16Float, RG16Float, RG32Float: a Clear, a sample of one texel, and tri_flat drawn into each
-    //   9w. mip levels: each of seven sampled by a sampler clamped to it, a draw into level 2, a copy, generateMipmaps
-    //   9x. stencil: T1 writes 1 into the S8 plane of a Depth32Float_Stencil8 texture, the pair then drawn where it equals 1
-    //   9y. the VS's driver params: tri_base_vs's [[base_vertex]] and [[instance_id]] from a base instance, plain and indexed
-    //   9z. private memory: tri_pvt_fs fills a 128-word array a fiber and reads it back at the pixel's index
-    //   9m2. a '420f' IOSurface as one YCbCr8_420_2P texture, sampled: the order the TP gives Y, Cb and Cr in
-    //   9l2. lines: tri_flat's vertices 1 and 2 as a line list and as a line strip, the diagonal one pixel wide
-    //   9k2. a 1D texture: tri_tex1d_fs samples four texels at tri_color's red, texel floor(4 r) exactly
     {
         const uint32_t W = 64, H = 64;
-        // tri_flat_fs's literal as RGBA8Unorm bytes in memory: R 0x20 at byte 0, G 0x40, B 0x80, A 0xff (the .ll says why these
-        // four are exact after the hardware's round-to-nearest)
         const uint32_t flatColour = 0xff804020u;
         const Program flat{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
         const Program color{kernels::tri_color_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_color"};
@@ -1819,7 +1619,6 @@ int main(int argc, char** argv) {
             if (t == nullptr) report(false, std::string(label) + ": a 64x64 RGBA8Unorm render target: " + why);
             return t;
         };
-        // one draw of P into T, committed and waited for; one the driver refuses is not committed and its line carries the reason
         auto drawInto = [&](const Texture& t, const Program& p, const Draw& d, const render::Options& o = render::Options{},
                             const Bindings& fsb = Bindings{}) {
             RenderPass pass;
@@ -1839,17 +1638,10 @@ int main(int argc, char** argv) {
             d.viewport = vp;
             return d;
         };
-        // The pixel rule. Metal's orientation (NDC y up, the target's row 0 at the top) puts T1 = clip (-1,-1), (1,-1), (-1,1)
-        // at window (0,64), (64,64), (0,0): the LOWER-LEFT half, bounded by the diagonal x = y. Pixel (i, j) has its centre at
-        // (i + .5, j + .5): strictly inside iff j > i (2016 pixels), strictly outside iff j < i (2016), and the 64 pixels with
-        // i == j have their centres exactly on the edge, where the fill rule decides -- the top-left rule leaves all 64 out,
-        // a bottom-right one takes all 64; either is a consistent rasterizer, any other count is not (critic.md). An
-        // un-flipped y (GL's orientation) would draw the UPPER-LEFT half, i + j < 63, instead: the orientation line below
-        // says which half holds the colour. SIDE(i, j) is +1 inside, -1 outside, 0 on the edge.
         struct TriReadback {
             uint32_t interior = 0, interiorColour = 0, exterior = 0, exteriorCanary = 0, exteriorColour = 0, edge = 0, edgeColour = 0, edgeCanary = 0;
             uint32_t other = 0, firstOtherX = 0, firstOtherY = 0, firstOtherGot = 0;
-            uint32_t upperLeftColour = 0;   // pixels with i + j < 63 and j < i (in the upper-left half and not the lower-left one) holding the colour
+            uint32_t upperLeftColour = 0;
         };
         auto compareTriangle = [&](const Texture& t, uint32_t colour, uint32_t canary, const std::function<int(uint32_t, uint32_t)>& side) {
             std::vector<uint8_t> bo = textureBo(t);
@@ -1901,7 +1693,6 @@ int main(int argc, char** argv) {
         auto lowerLeft = [](uint32_t i, uint32_t j) { return j > i ? 1 : j < i ? -1 : 0; };
         auto upperRight = [](uint32_t i, uint32_t j) { return i > j ? 1 : i < j ? -1 : 0; };
 
-        // 9a. one triangle
         auto t = makeTarget(kTextureUsageRenderTarget | kTextureUsageRead, "9a");
         if (t) {
             fillBo(*t, canary);
@@ -1910,8 +1701,6 @@ int main(int argc, char** argv) {
             bool diagonalConsistent = r.edgeColour == 0 || r.edgeColour == r.edge;
             bool ok = completed(*cb) && r.interiorColour == r.interior && r.exteriorCanary == r.exterior && diagonalConsistent && r.other == 0;
             report(ok, "tri_flat, one triangle (vertices 0..3) into 64x64 RGBA8Unorm: " + describeTriangle(r) + status(*cb, gpu));
-            // the orientation, as its own line: which half the colour landed in. Lower-left is Metal's (the negative YSCALE
-            // right); upper-left is GL's (the sign wrong); nothing drawn says nothing about it
             std::string orientation = r.interiorColour == r.interior && r.upperLeftColour == 0 ? "lower-left: Metal's orientation, the viewport y scale sign is right"
                                       : r.upperLeftColour != 0 && r.interiorColour < r.interior
                                           ? "UPPER-LEFT (" + std::to_string(r.upperLeftColour) + " pixels with i + j < 63): the viewport y scale sign (GRAS_CL_VPORT_YSCALE) is wrong for Metal"
@@ -1920,7 +1709,6 @@ int main(int argc, char** argv) {
             report(r.interiorColour == r.interior && r.upperLeftColour == 0, "orientation: " + orientation);
             reportPadding("tri_flat 64x64", compareTexture(*t, PixelRule{[](uint32_t, uint32_t) { return false; }, [](uint32_t, uint32_t, uint32_t) { return 0u; }}, canary));
         }
-        // 9b. the pair: every pixel the colour, the diagonal's centres each painted by exactly one triangle (a gap would be canary)
         if (t) {
             fillBo(*t, canary);
             auto cb = drawInto(*t, flat, drawOf(0, 6));
@@ -1928,9 +1716,6 @@ int main(int argc, char** argv) {
             TexReadback r = compareTexture(*t, all, canary);
             report(completed(*cb) && r.right == 4096, "tri_flat, the pair (vertices 0..6): " + describeTexture(r, "the colour") + status(*cb, gpu));
         }
-        // 9c. controls. The half viewport (0, 0, 32, 64) puts T1 at window (0,64), (32,64), (0,0): the edge is x = y/2, so the
-        // centre (i + .5, j + .5) is inside iff j >= 2i + 1 (no centre lies on it), in columns 0..31 only; columns 32..63 are
-        // outside the viewport scissor and stay canary.
         if (t) {
             fillBo(*t, canary);
             auto cb = drawInto(*t, flat, drawOf(0, 3, Viewport{0, 0, 32, 64, 0, 1}));
@@ -1938,9 +1723,6 @@ int main(int argc, char** argv) {
             report(completed(*cb) && r.interiorColour == r.interior && r.exteriorCanary == r.exterior && r.other == 0,
                    "control, tri_flat in a half viewport (0, 0, 32, 64): " + describeTriangle(r) + " (interior: j >= 2i + 1 in columns 0..31)" + status(*cb, gpu));
         }
-        // the second triangle alone, by vertexStart 3: the vertex id is VFD_INDEX_OFFSET + the index (VFD_ADD_OFFSET.VERTEX,
-        // the static table), so vertices 3, 4, 5 are T2 = clip (1,-1), (1,1), (-1,1) -> window (64,64), (64,0), (0,0): the
-        // UPPER-RIGHT half, i > j. T1 coming out instead says the offset was not added to the id.
         if (t) {
             fillBo(*t, canary);
             auto cb = drawInto(*t, flat, drawOf(3, 3));
@@ -1952,7 +1734,6 @@ int main(int argc, char** argv) {
                        (asT1.interiorColour == asT1.interior && r.interiorColour != r.interior ? "; T1 (lower-left) came out: VFD_INDEX_OFFSET was not added to the vertex id" : "") +
                        status(*cb, gpu));
         }
-        // two refusals by name, nothing committed
         if (t) {
             RenderPass pass;
             pass.color0 = t.get();
@@ -1970,11 +1751,6 @@ int main(int argc, char** argv) {
                        std::string("control, a draw into a texture without MTLTextureUsageRenderTarget: ") + (accepted2 ? "ACCEPTED" : "refused: " + cb2->error()));
             }
         }
-        // 9g. the first buffer in a draw: tri_cflat_fs returns `constant float4& c [[buffer(0)]]`, a range ir3 pushes into
-        // the fragment stage's constant file (64 bytes: the 16-byte float4 padded to 4 vec4) out of the bound buffer. Two
-        // draws of T1, each with its own colour in its own buffer -- (0x11, 0x22, 0x33, 0xff) and (0xee, 0xdd, 0xcc, 0x80) as
-        // b/255 floats, exact in RGBA8 after round-to-nearest -- must give the two colours: one value shared by both, or the
-        // literal of tri_flat_fs, would mean the range was not read from the buffer bound at the draw
         if (t) {
             const Program cflat{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
             const uint8_t colours[2][4] = {{0x11, 0x22, 0x33, 0xff}, {0xee, 0xdd, 0xcc, 0x80}};
@@ -1998,7 +1774,6 @@ int main(int argc, char** argv) {
                 report(ok, "tri_cflat, one triangle with its colour from a constant buffer at [[buffer(0)]] (" + hex8(words[k]) + "): " + describeTriangle(r) +
                                status(*cb, gpu));
             }
-            // the refusal: the same program with nothing bound at the fragment stage's buffer 0
             auto cb = queue->commandBuffer();
             RenderPass pass;
             pass.color0 = t.get();
@@ -2006,15 +1781,8 @@ int main(int argc, char** argv) {
             report(!accepted && cb->error().find("no buffer bound at index 0") != std::string::npos,
                    "control, tri_cflat with nothing bound at [[buffer(0)]]: " + (accepted ? std::string("ACCEPTED") : "refused: " + cb->error()));
         }
-        // 9d. tri_color, the pair: red at vertices 0 and 3, green at 1 and 4, blue at 2 and 5 (tri_color_vs.ll), so a pixel's
-        // bytes are its barycentric weights in the triangle that painted it. T1 (j > i) has A = (0,64) red, B = (64,64) green,
-        // C = (0,0) blue: at (x, y) = (i + .5, j + .5), lambda_B = x/64, lambda_A = (y - x)/64, lambda_C = 1 - y/64. T2 (i > j)
-        // has A = (64,64) red, B = (64,0) green, C = (0,0) blue: lambda_A = y/64, lambda_B = (x - y)/64, lambda_C = 1 - x/64.
-        // RGBA8Unorm holds round(255 * lambda); the interpolator's precision is not documented, so a byte within one unit
-        // of it (1/255 + 1/512 in value) is right; A is 255 exactly; the 64 diagonal pixels are excluded (either triangle's).
         auto colourPair = [&](const Program& prog, const Bindings& vsb, const std::string& label) {
             const uint32_t colourCanary = texCanary([](uint32_t v) {
-                // a word whose alpha byte is not 0xff can be no interpolated colour
                 return (v >> 24) == 0xffu;
             });
             fillBo(*t, colourCanary);
@@ -2079,10 +1847,6 @@ int main(int argc, char** argv) {
             report(completed(*cb) && within == counted, label + ": " + line + status(*cb, gpu));
         };
         if (t) colourPair(color, Bindings{}, "tri_color, the pair (vertices 0..6), per-vertex colours interpolated");
-        // 9h. the first vertex fetch: tri_attr_vs takes position and colour from [[stage_in]] attributes, one interleaved
-        // buffer of 12-byte vertices -- Float2 at 0, UChar4Normalized at 8 -- holding the same six positions and colours
-        // tri_color_vs computes from vertex_id, so the expectation is 9d's exactly: positions wrong would move the
-        // triangles, a wrong offset, stride or format would change the bytes
         if (t) {
             Program attr{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
             attr.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat2, 0, 0};
@@ -2093,7 +1857,7 @@ int main(int argc, char** argv) {
                 report(false, "tri_attr: a 72-byte vertex buffer: " + why);
             } else {
                 const float pos[6][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, -1}, {1, 1}, {-1, 1}};
-                const uint32_t rgba[3] = {0xff0000ffu, 0xff00ff00u, 0xffff0000u};   // red, green, blue as bytes R G B A in memory
+                const uint32_t rgba[3] = {0xff0000ffu, 0xff00ff00u, 0xffff0000u};
                 auto* bytes = static_cast<uint8_t*>(vb->contents());
                 for (int v = 0; v < 6; v++) {
                     memcpy(bytes + 12 * v, pos[v], 8);
@@ -2102,7 +1866,6 @@ int main(int argc, char** argv) {
                 Bindings vsb;
                 vsb.buffers = {Binding{vb.get(), 0}};
                 colourPair(attr, vsb, "tri_attr, the pair through a vertex descriptor (Float2 at 0, UChar4Normalized at 8, stride 12)");
-                // the refusal: one vertex more than the buffer holds
                 auto cb = queue->commandBuffer();
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -2111,10 +1874,6 @@ int main(int argc, char** argv) {
                        "control, tri_attr over 7 vertices of a 6-vertex buffer: " + (accepted ? std::string("ACCEPTED") : "refused: " + cb->error()));
             }
         }
-        // 9h2. the same pair through formats the earlier probes did not fetch: the position as Short2Normalized (+-32767 is
-        // +-1.0, so the corners land where 9h's floats put them) and the colour as UChar4Normalized_BGRA with its bytes
-        // stored B G R A, then as UShort4Normalized (each channel 0 or 0xffff) at a 16-byte stride. The expectation is 9d's:
-        // a decode that ignored the swap would draw red as blue, a wrong width would scramble positions or colours.
         if (t) {
             struct FmtCase {
                 VertexFormat pos, col;
@@ -2136,7 +1895,7 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 const int16_t pos[6][2] = {{-32767, -32767}, {32767, -32767}, {-32767, 32767}, {32767, -32767}, {32767, 32767}, {-32767, 32767}};
-                const uint8_t rgb[3][3] = {{0xff, 0, 0}, {0, 0xff, 0}, {0, 0, 0xff}};   // red, green, blue
+                const uint8_t rgb[3][3] = {{0xff, 0, 0}, {0, 0xff, 0}, {0, 0, 0xff}};
                 auto* bytes = static_cast<uint8_t*>(vb->contents());
                 memset(bytes, 0, 6 * c.stride);
                 for (int v = 0; v < 6; v++) {
@@ -2156,11 +1915,6 @@ int main(int argc, char** argv) {
                 colourPair(fp, vsb, std::string("tri_attr, the pair through ") + c.label);
             }
         }
-        // 9i. a Clear: the 2D engine's solid fill (CP_BLIT, turnip's sysmem clear), first without a draw, then before one.
-        // Each target starts as a canary none of the expected bytes is; inside the target's rectangle every pixel must be
-        // the packed colour, everything outside it in the Bo (the row padding past width * cpp, the rows past the height)
-        // must still be the canary -- a fill that ignored GRAS_2D_DST_BR would paint them. The expected bytes are turnip's
-        // packing (r2d_clear_value), computed by hand: whether the GPU stores what the registers say is what this measures.
         {
             struct ClearCase {
                 PixelFormat format;
@@ -2233,9 +1987,6 @@ int main(int argc, char** argv) {
                            " pixels the packed colour" + firstBad + ", " + std::to_string(outsideBad) + " words outside the rectangle changed" + status(*cb, gpu));
             }
         }
-        // the Clear before a draw: tri_flat's T1 drawn over a clear to (0.25, 0.5, 0.75, 1) -- the lower-left interior the
-        // triangle's colour, the exterior and the diagonal (the top-left rule leaves it out) the clear colour, nothing the
-        // canary: the fill must land first and the draw over it, through the same CCU
         if (t) {
             const uint32_t clearWord = 0xffbf8040u;
             const uint32_t cc = texCanary([&](uint32_t v) { return v == clearWord || v == flatColour; });
@@ -2255,7 +2006,6 @@ int main(int argc, char** argv) {
             TriReadback r = compareTriangle(*t, flatColour, clearWord, lowerLeft);
             report(completed(*cb) && r.interiorColour == r.interior && r.exteriorCanary == r.exterior && r.edgeCanary == r.edge && r.other == 0,
                    "clear then tri_flat T1: " + describeTriangle(r) + " (here \"canary\" is the clear colour " + hex8(clearWord) + ")" + status(*cb, gpu));
-            // and the refusal: a pass without a draw that does not clear has nothing to write
             RenderPass load;
             load.color0 = t.get();
             auto cb2 = queue->commandBuffer();
@@ -2263,16 +2013,11 @@ int main(int argc, char** argv) {
             report(!accepted && cb2->error().find("only a Clear writes anything then") != std::string::npos,
                    std::string("control, a pass without a draw and with load action Load: ") + (accepted ? "ACCEPTED" : "refused: " + cb2->error()));
         }
-        // 9j. blending. The target is cleared to D = (0x20, 0x40, 0x80, 0xff) / 255, then tri_cflat's T1 is drawn with the
-        // colour S = (0xcc, 0x66, 0x33, 0x80) / 255 from its constant buffer under each blend below. Inside T1 every pixel
-        // must be the blend equation's result over the RGBA8 bytes, rounded, within one unit (where the GPU rounds is not
-        // documented); outside T1 and on its diagonal D exactly. The equation is Metal's: per channel
-        // op(S * srcFactor, D * dstFactor), Min and Max ignoring the factors, the result clamped to [0, 1].
         if (t) {
             const Program cflat0{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
             const double S[4] = {0xcc / 255.0, 0x66 / 255.0, 0x33 / 255.0, 0x80 / 255.0};
             const double D[4] = {0x20 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 1.0};
-            const float K[4] = {0.5f, 0.25f, 1.0f, 0.75f};   // the blend colour, read by BlendColor / BlendAlpha
+            const float K[4] = {0.5f, 0.25f, 1.0f, 0.75f};
             const uint32_t dWord = 0xff804020u;
             struct BlendCase {
                 ColorBlend b;
@@ -2308,7 +2053,7 @@ int main(int argc, char** argv) {
                 }
             };
             auto expected = [&](const ColorBlend& b, int c) -> double {
-                const uint32_t mtl = 8u >> c;   // MTLColorWriteMask's bit of channel c
+                const uint32_t mtl = 8u >> c;
                 if ((b.writeMask & mtl) == 0) return D[c];
                 if (!b.enabled) return S[c];
                 const bool a = c == 3;
@@ -2373,13 +2118,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9k. a texture in the fragment stage: tri_color_vs's colour varying as the coordinate of tri_tex_fs's sample, which
-        // ir3 makes a prefetch (SP_FS_PREFETCH_CMD, the FS_TEX tables). The coordinate at a pixel is (lambda_A, lambda_B) of
-        // the triangle that painted it (9d's weights); under nearest / clamp-to-edge a 4x4 RGBA8 texture of sixteen
-        // distinct texels gives texel (floor(4u), floor(4v)) clamped to 3 -- column from u, row from v, row 0 the
-        // texture's first row in memory (Metal's texture coordinates have no flip). Pixels whose 4u or 4v lies within
-        // 1/64 of a texel edge are not judged (the interpolator's last bit decides them); every other one must be its
-        // texel exactly. A coordinate taken from the wrong component, or rows flipped, moves the texels.
         if (t) {
             const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
             TextureDesc td;
@@ -2454,8 +2192,6 @@ int main(int argc, char** argv) {
                        "tri_tex, a 4x4 texture sampled at tri_color's (red, green) through the FS prefetch: " + std::to_string(exact) + " of " + std::to_string(judged) +
                            " pixels their texel exactly (" + std::to_string(skipped) + " near a texel edge not judged, " + std::to_string(canaryLeft) +
                            " still canary, " + std::to_string(flippedRows) + " the row-flipped texel)" + first + status(*cb, gpu));
-                // the refusal: the same program over a texture of another element class (an unbound slot is no longer
-                // one: it reads the null texture, 9z3)
                 TextureDesc ud;
                 ud.format = PixelFormat::kR32Uint;
                 ud.width = 4;
@@ -2471,15 +2207,11 @@ int main(int argc, char** argv) {
                        "control, tri_tex over an R32Uint texture: " + (uints == nullptr ? "no texture: " + uwhy : accepted ? std::string("ACCEPTED") : "refused: " + cb2->error()));
             }
         }
-        // 9j2. ASTC, sampled: an 8x8 ASTC 4x4 texture of four void-extent blocks (the block mode that holds one colour, its
-        // RGBA as 16-bit values: byte * 257 decodes to that byte exactly), each block its own colour, sampled by tri_tex at
-        // tri_color's (red, green) as 9j does. Every judged pixel is its block's colour; a pitch counted in texels, or the
-        // blocks laid out of order, would put a colour in another quadrant.
         {
             const uint8_t colour[4][4] = {{0x20, 0x40, 0x80, 0xff}, {0xc0, 0x10, 0x30, 0xff}, {0x10, 0xa0, 0x50, 0xff}, {0xf0, 0xe0, 0x00, 0xff}};
             uint8_t blocks[64];
             for (int b = 0; b < 4; b++) {
-                const uint64_t mode = 0xfffffffffffffdfcull;   // void extent (0x1fc), LDR, the reserved bits and the extents all ones
+                const uint64_t mode = 0xfffffffffffffdfcull;
                 memcpy(blocks + 16 * b, &mode, 8);
                 for (int c = 0; c < 4; c++) {
                     const uint16_t v = uint16_t(colour[b][c] * 257);
@@ -2539,16 +2271,11 @@ int main(int argc, char** argv) {
                            " pixels their block's colour (" + std::to_string(skipped) + " near a block edge not judged)" + first + status(*cb, gpu));
             }
         }
-        // 9j2h. ASTC HDR, sampled: the same four void-extent blocks with the HDR bit (bit 9) set, their colours FP16 --
-        // 0.25, 0.5, 0.75 and 1.0 -- read as ASTC_4x4_HDR into an RGBA8 target. A texture unit that decodes HDR gives
-        // 40 80 bf ff; one that decodes only LDR gives the error colour the specification prescribes for an HDR block in
-        // an LDR context, magenta ff 00 ff ff. Which of the two the A635 does decides whether HDR textures are served
-        // by the hardware or have to be decoded by the processor.
         {
             uint8_t blocks[64];
             const uint16_t half[4] = {0x3400, 0x3800, 0x3a00, 0x3c00};
             for (int b = 0; b < 4; b++) {
-                const uint64_t mode = 0xfffffffffffffffcull;   // void extent (0x1fc) with bit 9, HDR, set
+                const uint64_t mode = 0xfffffffffffffffcull;
                 memcpy(blocks + 16 * b, &mode, 8);
                 memcpy(blocks + 16 * b + 8, half, 8);
             }
@@ -2592,9 +2319,6 @@ int main(int argc, char** argv) {
                            std::to_string(magenta) + " the LDR error colour (magenta), " + std::to_string(other) + " other" + firstOther + status(*cb, gpu));
             }
         }
-        // 9j3. a 3D texture, sampled: 4x4x4 RGBA8, each texel (x, y, z) the bytes x y z ff, read by tri_tex3d_fs at
-        // tri_color's (red, green) and depth 0.625, the centre of slice 2, under nearest. Every judged pixel is texel
-        // (tx, ty, 2) as 9j finds (tx, ty): a slice pitch or a depth the TP read otherwise gives another slice's z.
         {
             TextureDesc vd;
             vd.type = TextureType::k3D;
@@ -2650,8 +2374,6 @@ int main(int argc, char** argv) {
                            (drew ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9j4. a 2D array, sampled: a 4x4x2 RGBA8 array, texel (x, y) of layer l the bytes x y l ff, read by tri_tex2da_fs at
-        // layer 1 under nearest. Every judged pixel is layer 1's texel (tx, ty); layer 0's says the layer went astray.
         {
             TextureDesc ad;
             ad.type = TextureType::k2DArray;
@@ -2706,9 +2428,6 @@ int main(int argc, char** argv) {
                            " pixels their texel exactly (" + std::to_string(layer0) + " layer 0's)" + first + (drew ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9j5. a cube, sampled: 4x4 faces, face f all one colour (f+1, 0x20*f, 0xff - 0x20*f, ff), read by tri_cube_fs along
-        // each axis in turn (+X, -X, +Y, -Y, +Z, -Z from a constant buffer). The whole target is the face the axis names:
-        // Metal's face order, which is the layer order the cube view reads.
         {
             TextureDesc cd;
             cd.type = TextureType::kCube;
@@ -2762,10 +2481,6 @@ int main(int argc, char** argv) {
                 report(drewAll && rightFaces == 6, "tri_cube along the six axes of a 4x4 cube: " + std::to_string(rightFaces) + " of 6 draws the whole target the face the axis names" + detail);
             }
         }
-        // 9j7. a cube array and a 1D array, sampled. The cube array: three 4x4 cubes, face k of the 18 all one colour of its own,
-        // read by tri_cuba_fs along each axis of each cube: the whole target that face's colour (a wrong cube or face is
-        // another colour). The 1D array: 8 texels x 4 layers, each its own colour, read by tri_tex1da_fs at texel x of
-        // layer l for several pairs: the whole target that texel's colour
         {
             auto colourOf = [](uint32_t k) { return 0xff000000u | (0xf0u - 0x0du * k) << 16 | (0x0bu * k + 7) << 8 | (k + 1); };
             std::string awhy;
@@ -2838,10 +2553,6 @@ int main(int argc, char** argv) {
                 report(right1d == 6, "tri_tex1da at six (texel, layer) pairs of an 8-texel, 4-layer 1D array: " + std::to_string(right1d) + " of 6 draws the whole target that texel" + d2);
             }
         }
-        // 9j6. bicubic (the TP's cubic filter, MSL's filter::bicubic): a 4x4 texture of one colour sampled by tri_tex with the
-        // cubic filter stays that colour on every pixel (its weights sum to 1); a texture whose left half is 0 and right
-        // half 255 in red comes out unlike the linear filter's between the halves -- by more than rounding on many
-        // pixels -- and inside 0..255, so the filter in effect is neither linear nor nearest.
         {
             TextureDesc bd;
             bd.width = bd.height = 4;
@@ -2900,11 +2611,6 @@ int main(int argc, char** argv) {
                            std::to_string(outside) + " with an alpha not ff");
             }
         }
-        // 9k2. a 1D texture (CoreAnimation's gamma tables): four texels of distinct colours, one row under the TP's 1D
-        // type, sampled by tri_tex1d_fs at tri_color_vs's red with a nearest sampler -- texel floor(4 r), red being u of
-        // 9j's rule (T1 (y - x) / 64, T2 y / 64). Pixels whose 4 r lies within 1/16 of a texel edge are not judged.
-        // What this does not decide: the descriptor's TYPE. With the 2D type over the same one row it read the same
-        // texels (run as a mutant), so the 1D type is fdl6_view_init's choice, kept for that reason alone.
         if (t) {
             const Program tex1d{kernels::tri_color_vs_air, kernels::tri_tex1d_fs_air, Linkage{}, "tri_tex1d"};
             TextureDesc td;
@@ -2955,16 +2661,6 @@ int main(int argc, char** argv) {
                                                                                      std::to_string(judged) + " pixels their texel" + first + (ok ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9l. depth. tri_pos_vs takes the whole clip position from its vertex buffer (Float4 at 0, the colour Float4 at 16,
-        // stride 32) and tri_color_fs passes the colour on, so a pixel says which triangle's depth test it kept: NEAR is
-        // T1 at z 0.25 in red, FAR the pair at z 0.75 in green. Each draw is its own command buffer and so its own pass,
-        // the depth attachment (Depth32Float, TILE6_3) loaded by the second from the memory the first's tail flushed it
-        // to: a lost flush or invalidate shows as the second draw winning everywhere. Expectations, (i, j) the pixel:
-        //   Less + write, clear 1, NEAR then FAR:  j > i red, the rest green (T1's diagonal is not its, the top-left rule)
-        //   Less + write, clear 1, FAR then NEAR:  the same -- the test, not the order, decides
-        //   Greater + write, clear 0, NEAR then FAR: green everywhere (0.75 > 0.25 > 0)
-        //   Less without write, clear 1, NEAR then FAR: green everywhere (the depth stays 1)
-        //   Always without write (Metal's default state), NEAR then FAR: green everywhere; FAR then NEAR: j > i red
         if (t) {
             const Program depthProg = [] {
                 Program p{kernels::tri_pos_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_pos"};
@@ -3004,8 +2700,8 @@ int main(int argc, char** argv) {
                     const char* label;
                     double clearDepth;
                     Step steps[2];
-                    bool redLowerLeft;   // else green everywhere
-                    bool firstDepthOnly = false;   // the first draw in a pass of depth alone: its triangle leaves the canary
+                    bool redLowerLeft;
+                    bool firstDepthOnly = false;
                 };
                 const DepthCase cases[] = {
                     {"Less + write, cleared to 1, NEAR then FAR", 1.0, {{true, {1, true}}, {false, {1, true}}}, true},
@@ -3014,9 +2710,6 @@ int main(int argc, char** argv) {
                     {"Less without write, cleared to 1, NEAR then FAR", 1.0, {{true, {1, false}}, {false, {1, false}}}, false},
                     {"Always without write (Metal's default), NEAR then FAR", 1.0, {{true, {7, false}}, {false, {7, false}}}, false},
                     {"Always without write (Metal's default), FAR then NEAR", 1.0, {{false, {7, false}}, {true, {7, false}}}, true},
-                    // a pass of depth alone (no colour attachment, a shadow map's shape): NEAR writes its depth and no
-                    // colour, so FAR's test keeps the canary under T1 -- all green if the depth was not written, red if
-                    // colour was, garbage depth (and so no clean split) if the unwritten MRT slot wrote the depth's memory
                     {"Less + write, NEAR in a pass of depth alone, then FAR", 1.0, {{true, {1, true}}, {false, {1, true}}}, true, true},
                 };
                 const uint32_t dCanary = texCanary([&](uint32_t v) { return v == redWord || v == greenWord; });
@@ -3066,13 +2759,6 @@ int main(int argc, char** argv) {
                                                              std::to_string(reds) + " red, " + std::to_string(greens) + " green, " + std::to_string(canaries) +
                                                              " canary)" + first + st);
                 }
-                // 9l2. a fragment stage's own depth, and a second source colour, compiled here from their bitcode (depth_fs,
-                // dual_fs) with tri_pos_vs. Depth: FAR at 0.75 in green over a clear to 1; then T1 at z 0.9 through depth_fs,
-                // which writes 0.25 -- under Less it passes only if the stage's depth, not the rasterizer's, is tested --
-                // in red; then the pair at 0.5 in blue, which must fail exactly where 0.25 was written. Wanted: j > i red,
-                // the rest blue; the stage's depth ignored gives green under T1 and blue elsewhere, never red.
-                // Dual source: T1 in white through dual_fs with Source1Color * source + Zero (alpha Source1Alpha): each
-                // channel of white times (0.5, 0.25, 1, 0.75), bytes 80 40 ff bf; unblended it would be white.
                 if (hasCompiler()) {
                     std::string cwhy;
                     std::shared_ptr<CompiledStage> pvs = compileStage(kernels::tri_pos_vs_bc, kernels::tri_pos_vs_bc_size, &cwhy);
@@ -3131,7 +2817,6 @@ int main(int argc, char** argv) {
                             }
                         report(allDone && right == W * H, "fragment depth: depth_fs's 0.25 kept under T1 drawn at 0.9 -- " + std::to_string(right) +
                                                               " of 4096 as wanted (" + std::to_string(reds) + " red)" + st);
-                        // dual source
                         viaDual.blend = ColorBlend{true, 0, 0, 15, 0, 17, 0, 0xf};
                         fillBo(*t, dCanary);
                         RenderPass rp;
@@ -3160,10 +2845,6 @@ int main(int argc, char** argv) {
                                                                         (completed(*cb) ? status(*cb, gpu) : ": " + cb->error()));
                     }
                 }
-                // 9sh. a shadow map: a pass of depth alone writes T1 at z 0.25 over a clear to 1 into a Depth32Float texture
-                // made to be sampled too; a colour pass then has tri_shadow_fs compare each pixel's texel with 0.5. Less
-                // (0.5 < d) fails under T1 (j > i: red 0) and passes elsewhere (red 1); GreaterEqual is the other way round.
-                // The flip is what says the texel was read and compared, not a constant answer.
                 {
                     TextureDesc sd = dd;
                     sd.usage = kTextureUsageRenderTarget | kTextureUsageRead;
@@ -3220,10 +2901,6 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                // 9msd. multisampled depth: a 4x RGBA8 target and a 4x Depth32Float one in one pass, NEAR (T1 at 0.25,
-                // red) and FAR (the pair at 0.75, green) under Less + write in either order, resolved into T. Inside T1
-                // (j > i + 1) red, past it (j + 1 < i) green, whatever the order -- the test per sample -- and the diagonal
-                // mixes of the two (each channel between red's and green's), which only samples tested apart give.
                 {
                     TextureDesc mc;
                     mc.type = TextureType::k2DMultisample;
@@ -3304,9 +2981,6 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                // 9msb. the same at sokol_app's size: 375 x 812, 4x colour and 4x depth. (a) cleared to 40 80 bf ff and
-                // to depth 1, resolved: every pixel the clear colour; (b) then FAR (the pair at 0.75, green) under Less:
-                // every pixel green. A row band the clear or the draw did not reach shows as its first row by number.
                 {
                     const uint32_t BW = 375, BH = 812;
                     TextureDesc mc;
@@ -3380,7 +3054,6 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                // the refusal: a depth test with no depth attachment
                 RenderPass rp;
                 rp.color0 = t.get();
                 Draw d = drawOf(0, 3);
@@ -3393,13 +3066,6 @@ int main(int argc, char** argv) {
                        "control, a depth test with no depth attachment: " + (accepted ? std::string("ACCEPTED") : "refused: " + cb->error()));
             }
         }
-        // 9n. indexed and instanced draws. (a) tri_attr's four corners as a TRISTRIP of 16-bit indices 0, 1, 2, 0xffff, 1,
-        // 3, 2: with Metal's primitive restart the 0xffff ends the first strip, and the two triangles cover every pixel in
-        // the vertices' one colour; without it the strip would run through vertex 65535 (past the buffer: zeros). (b)
-        // tri_flat through 32-bit indices 0, 1, 2 with a base vertex of 3: vertex_id is index + base, so T2 alone, the
-        // upper-right half (9c's vertexStart 3 by another road). (c) the pair drawn 3 times, its colour per instance at a
-        // step rate of 2 from a buffer of two colours (C0 for instances 0 and 1, C1 for 2) under One + One blending over a
-        // clear to 0: every pixel 2 * C0 + C1 exactly, which no single instance, and no other step, adds up to.
         if (t) {
             const Program quadProg = [] {
                 Program p{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
@@ -3435,7 +3101,6 @@ int main(int argc, char** argv) {
                         }
                     return c;
                 };
-                // (a)
                 {
                     const uint32_t cc = texCanary([&](uint32_t v) { return v == flatColour; });
                     fillBo(*t, cc);
@@ -3456,11 +3121,6 @@ int main(int argc, char** argv) {
                     report(completed(*cb) && got == W * H, "indexed, a TRISTRIP of 16-bit indices with a restart (0 1 2 0xffff 1 3 2): " + std::to_string(got) +
                                                                 " of 4096 pixels the vertices' colour" + status(*cb, gpu));
                 }
-                // 9lod. the mip level a pixel samples, across a quad's two triangles: tri_attr's corners carry (u, v) as their
-                // colour's red and green, 0 to 1 across the 64x64 target, and tri_tex_fs samples a 64x64 texture of 7
-                // levels, each one solid colour, nearest in every filter. One texel a pixel is level 0 for every pixel -- the
-                // pixels along the diagonal too, whose 2x2 quads straddle the two triangles (sokol's mipmap sample showed a
-                // line of high levels there). Counted apart: the pixels on the diagonal and the rest.
                 {
                     const Program lodProg = [] {
                         Program p{kernels::tri_attr_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_attr_tex"};
@@ -3491,7 +3151,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     SamplerDesc nd;
-                    nd.mipFilter = 1;   // nearest mip
+                    nd.mipFilter = 1;
                     Sampler ns;
                     const bool made = filled && makeSampler(nd, &ns, &why);
                     fillBo(*t, canary);
@@ -3522,7 +3182,7 @@ int main(int argc, char** argv) {
                             uint32_t l = 7;
                             for (uint32_t k = 0; k < 7; k++) if (px == levelColour[k]) l = k;
                             levelsSeen[l]++;
-                            const bool onDiag = i + 2 >= j && j + 2 >= i;   // the strip's shared edge, (1,-1)-(-1,1) in NDC, is i == j on screen
+                            const bool onDiag = i + 2 >= j && j + 2 >= i;
                             (onDiag ? diag : rest)++;
                             (onDiag ? diagRight : restRight) += l == 0;
                             if (l != 0 && wrongAt.size() < 120) wrongAt += "(" + std::to_string(i) + "," + std::to_string(j) + ":" + std::to_string(l) + ")";
@@ -3535,7 +3195,6 @@ int main(int argc, char** argv) {
                                (wrongAt.empty() ? std::string() : "; the first off (i,j:level): " + wrongAt) +
                                (drew ? status(*cb, gpu) : ": " + (made ? cb->error() : why)));
                 }
-                // (b)
                 {
                     fillBo(*t, canary);
                     RenderPass rp;
@@ -3553,7 +3212,6 @@ int main(int argc, char** argv) {
                     report(completed(*cb) && rr.interiorColour == rr.interior && rr.exteriorCanary == rr.exterior && rr.other == 0,
                            "indexed, tri_flat through 32-bit indices 0 1 2 with base vertex 3 (T2 alone): " + describeTriangle(rr) + status(*cb, gpu));
                 }
-                // (c)
                 auto colours = newBuffer(gpu, 8, &why);
                 auto posOnly = newBuffer(gpu, 6 * 8, &why);
                 if (colours != nullptr && posOnly != nullptr) {
@@ -3591,13 +3249,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9o. vertex pulling from a constant buffer: tri_upos_vs reads pos[vid] from `constant float2*` at [[buffer(0)]],
-        // an index ir3 cannot push, so an ldc through UBO descriptor 0. The buffer holds 32 bytes of junk (four vertices
-        // far outside the target) and then the pair's six positions, bound at offset 32: every pixel tri_flat's colour.
-        // A descriptor that ignored the offset would draw the junk and the first two positions, which cover no pixel
-        // exactly as the pair does; the junk alone, bound at 0 and drawn as 3 vertices, must leave the target canary.
-        // 9p is the same with tri_dpos_vs, whose buffer is `device const float2*`: an ldib through IBO 0 of the 3D
-        // pipeline's IBO table (SB6_IBO, SP_IBO), the one table every graphics stage reads
         for (int which = 0; t && which < 2; which++) {
             const Program upos = which == 0 ? Program{kernels::tri_upos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_upos"}
                                             : Program{kernels::tri_dpos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_dpos"};
@@ -3632,10 +3283,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9o2. a constant buffer bound off a vec4: tri_upos_vs's ldc through UBO descriptor 0 at offsets 4, 8, 16, 64 and
-        // 120 (chronod's primitive_gradient binds at 120), the bytes before the positions 9.0 (off the target). A base the
-        // hardware rounded down to 16 or 64 would read 9.0 at 4 and 8 and draw no pixel; every pixel tri_flat's colour is
-        // the descriptor taking the address as given.
         for (uint32_t off : {4u, 8u, 16u, 64u, 120u}) {
             const Program upos{kernels::tri_upos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_upos"};
             auto pb = newBuffer(gpu, 256, &why);
@@ -3656,10 +3303,6 @@ int main(int argc, char** argv) {
             for (uint32_t k = 0; k < W * H; k++) { uint32_t px; memcpy(&px, mb.data() + (k / W) * t->bytesPerRow() + (k % W) * 4, 4); got += px == flatColour; }
             report(ok && completed(*cb) && got == W * H, "upos, a constant buffer bound at offset " + std::to_string(off) + ": " + std::to_string(got) + " of 4096 pixels the colour" + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9o4. a pushed constant range from a buffer bound off a vec4: tri_cflat_fs's float4 is pushed into its consts by
-        // CP_LOAD_STATE6 from the bound address (an indirect load, not an ldc). At offsets 4, 8, 16 and 120 (the
-        // colour (0.25, 0.5, 0.75, 1) there, 9.0 before it) every pixel must be 40 80 bf ff; a source the CP rounded down
-        // to 16 reads 9.0 in some channels at 4 and 8, which saturates to ff.
         if (t) {
             const Program cflatP{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
             for (uint32_t off : {4u, 8u, 16u, 120u}) {
@@ -3688,10 +3331,6 @@ int main(int argc, char** argv) {
                                                                  " of 4096 pixels 40 80 bf ff; pixel 0 " + hex8(px0) + (ok ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9k3. textures and samplers past slot 0 (fixed_frag's image at [[texture(3)]], its noise at [[texture(9)]]):
-        // tri_tex39_fs samples a 1x1 ff 00 00 ff at 3 with sampler 0 and a 1x1 00 80 00 ff at 9 with sampler 1, red of
-        // the first and green of the second: every pixel ff 80 00 ff. The two the other way round read 00 00 00 ff; one
-        // of them twice, ff 00 00 ff or 00 80 00 ff.
         if (t) {
             const Program p39{kernels::tri_flat_vs_air, kernels::tri_tex39_fs_air, Linkage{}, "tri_tex39"};
             TextureDesc td;
@@ -3728,10 +3367,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && got == W * H, "textures 3 and 9 with samplers 0 and 1: " + std::to_string(got) + " of 4096 pixels ff 80 00 ff; pixel 0 " + hex8(px0) +
                                                              (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9u2. screen-space derivatives (CoreAnimation's rounded-rect coverage is fwidth of a half texcoord): tri_fw_fs
-        // returns fwidth(red) * 32 in float and in half, red being tri_color_vs's (y - x) / 64 in T1 and y / 64 in T2, so
-        // T1 ff ff 00 ff and T2 80 80 00 ff wherever the 2x2 quad lies inside one triangle. Quads the diagonal crosses
-        // are not judged.
         if (t) {
             const Program fwP{kernels::tri_color_vs_air, kernels::tri_fw_fs_air, Linkage{}, "tri_fw"};
             fillBo(*t, canary);
@@ -3746,7 +3381,7 @@ int main(int argc, char** argv) {
             for (uint32_t j = 0; j < H; j++)
                 for (uint32_t i = 0; i < W; i++) {
                     const uint32_t qi = i & ~1u, qj = j & ~1u;
-                    const bool t1 = qj > qi + 1, t2 = qj + 1 < qi;   // the whole quad in one triangle
+                    const bool t1 = qj > qi + 1, t2 = qj + 1 < qi;
                     if (!t1 && !t2) continue;
                     uint32_t px;
                     memcpy(&px, mb.data() + j * t->bytesPerRow() + uint64_t(i) * 4, 4);
@@ -3758,10 +3393,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && right == judged && judged > 3000, "derivatives, fwidth of tri_color's red in float and half: " + std::to_string(right) + " of " +
                                                                                 std::to_string(judged) + " pixels" + first + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9o5. a half constant read by half arithmetic (CoreAnimation's noise_scale): tri_hc_fs multiplies half(red) by a
-        // half 0.25 pushed into its consts and returns 4 times it, tri_color's red again -- within 2 units of 255 for
-        // half's precision -- where both triangles' pixels lie. A const read at half precision without demotion takes the
-        // low half of the f32 the preamble stored, 0 for 0.25, and the red is 0.
         if (t) {
             const Program hcP{kernels::tri_color_vs_air, kernels::tri_hc_fs_air, Linkage{}, "tri_hc"};
             auto hb = newBuffer(gpu, 64, &why);
@@ -3791,9 +3422,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && right == judged, "a half constant in half arithmetic (0.25 x red x 4): " + std::to_string(right) + " of " + std::to_string(judged) +
                                                                 " pixels tri_color's red" + first + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9d2. a half4 varying (CoreAnimation's fixed_vert writes its colour and texcoords as half): tri_hcolor_vs writes
-        // tri_color's colours as a half4, tri_hcolor_fs returns the half4 it is given -- tri_color's picture, every
-        // off-diagonal pixel within 2 units of the interpolated colour of 9d's rule.
         if (t) {
             const Program hP{kernels::tri_hcolor_vs_air, kernels::tri_hcolor_fs_air, Linkage{}, "tri_hcolor"};
             fillBo(*t, canary);
@@ -3809,8 +3437,6 @@ int main(int argc, char** argv) {
                 for (uint32_t i = 0; i < W; i++) {
                     if (i == j) continue;
                     const double x = i + 0.5, y = j + 0.5;
-                    // tri_color's rule (9d): the barycentric weights of the pixel in its triangle, the vertex colours red
-                    // at 0 and 3, green at 1 and 4, blue at 2 and 5
                     double rr, gg, bb;
                     if (j > i) { rr = (y - x) / 64.0; gg = x / 64.0; bb = 1.0 - y / 64.0; }
                     else { rr = y / 64.0; gg = (x - y) / 64.0; bb = 1.0 - x / 64.0; }
@@ -3825,11 +3451,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && right == judged, "a half4 varying from VS to FS: " + std::to_string(right) + " of " + std::to_string(judged) + " pixels tri_color's" + first +
                                                                 (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9k4. a prefetched sample whose sampler is not its texture's index (QuartzCore's home_affordance_base: texture 3,
-        // sampler 0): tri_tex31_fs samples a 2x1 black-and-white texture at [[texture(3)]] through a linear sampler at
-        // [[sampler(1)]], nearest bound at 3, at tri_color's red. Linear with clamp to edge reads (u - 0.25) / 0.5 of white;
-        // where that lies between 40 and 215 out of 255 the red must be within 3 of it -- the nearest sampler would give
-        // 0 or 255 there.
         if (t) {
             const Program p31{kernels::tri_color_vs_air, kernels::tri_tex31_fs_air, Linkage{}, "tri_tex31"};
             TextureDesc td;
@@ -3872,9 +3493,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && right == judged && judged > 500, "a prefetch of texture 3 through sampler 1 (linear): " + std::to_string(right) + " of " +
                                                                                std::to_string(judged) + " blended pixels" + first + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9o3. halfs from a constant buffer at bytes 64, 66, 68 and 70 (CoreAnimation's noise_scale is the half at 70):
-        // tri_half_fs returns (h64, h66, h70, h68) = (0.25, 0.5, 0.75, 1), 40 80 bf ff in every pixel; the other halfs
-        // of the buffer are 0.125, 20 in a channel, so a load of the wrong half names itself.
         if (t) {
             const Program halfP{kernels::tri_flat_vs_air, kernels::tri_half_fs_air, Linkage{}, "tri_half"};
             auto hb = newBuffer(gpu, 128, &why);
@@ -3900,10 +3518,6 @@ int main(int argc, char** argv) {
             report(ok && completed(*cb) && got == W * H, "halfs from a constant buffer at 64, 66, 70, 68: " + std::to_string(got) + " of 4096 pixels 40 80 bf ff; pixel 0 " +
                                                              hex8(px0) + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9q. a constexpr sampler: tri_ctex_fs samples the 4x4 texture of 9k with a sampler it declares itself (repeat on s
-        // and t, nearest), bound by the driver at the index the front end gave it, at tri_color's (red, green) times 4 --
-        // a computed coordinate, so an ordinary sam. Repeat reads texel floor(16 u) mod 4 where clamp to edge would read 3
-        // past u = 0.25: every judged pixel must be the repeat's texel, and the draw binds no sampler of its own.
         if (t) {
             const Program ctex{kernels::tri_color_vs_air, kernels::tri_ctex_fs_air, Linkage{}, "tri_ctex"};
             std::string cwhy;
@@ -3929,7 +3543,7 @@ int main(int argc, char** argv) {
                 rp.color0 = t.get();
                 Bindings fsb;
                 fsb.textures = {src.get()};
-                fsb.samplers = {&compiled->inlineSamplers[0].second};   // what the C interface puts at the front end's index
+                fsb.samplers = {&compiled->inlineSamplers[0].second};
                 auto cb = queue->commandBuffer();
                 if (cb->draw(ctex, rp, drawOf(0, 6), Bindings{}, fsb)) {
                     cb->commit();
@@ -3964,10 +3578,6 @@ int main(int argc, char** argv) {
                            " judged pixels the repeat's texel (" + std::to_string(clampLike) + " the clamp's instead)" + first + status(*cb, gpu));
             }
         }
-        // 9r. draws that share a pass: 200 draws of tri_cflat's pair into one target in ONE command buffer, the colour
-        // (1, 1, 1, 1) / 255 under One + One over a clear to 0: the command buffer joins them into one pass (one batch
-        // start, one tail), and every pixel must be exactly 200 in each channel -- a draw lost, or done twice, is off by
-        // one. The same 200 draws as 200 command buffers is the comparison the time is for.
         if (t) {
             Program add{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat_add"};
             add.blend = ColorBlend{true, 0, 0, 1, 1, 1, 1, 0xf};
@@ -3998,7 +3608,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     const int64_t wall = gpu.transport().nowNs() - began;
-                    const uint32_t want = 0xc8c8c8c8u;   // 200 in each byte
+                    const uint32_t want = 0xc8c8c8c8u;
                     PixelRule all{[](uint32_t, uint32_t) { return true; }, [=](uint32_t, uint32_t, uint32_t) { return want; }};
                     TexReadback rb = compareTexture(*t, all, canary);
                     report(ok && rb.right == 4096, std::string(mode == 0 ? "200 draws in ONE command buffer (one pass)" : "control, the 200 draws as 200 command buffers") +
@@ -4007,14 +3617,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9s. the null texture. tri_null_fs samples the slot the front end reserves for it as 2D (ir3 makes that the
-        // prefetch) and as 3D (sam.3d), and returns (2D.r, 2D.g, 3D.r, 3D.g); the draw binds the queue's 2D 1x1
-        // texture there. Its texel is written first with (0x40, 0xc0, 0x11, 0x22), not zero, so that a sample which
-        // reads the texel and one which reads nothing differ: every covered pixel must be 40 c0 40 c0 -- 40 c0 00 00
-        // would be a 3D sample that reads nothing through a 2D descriptor. Then the texel back to zero, as every draw
-        // has it, and every covered pixel must be 0 (over a canary). Then a texture of the application's own at that
-        // index, which the queue's must replace: the pixels are 0 again, not that texture's. (Both triangles of
-        // tri_color_vs: the diagonal is not judged, the top-left rule gives it to neither.)
         if (t) {
             const Program nullProg{kernels::tri_color_vs_air, kernels::tri_null_fs_air, Linkage{}, "tri_null"};
             auto null = queue->nullTexture(&why);
@@ -4046,10 +3648,9 @@ int main(int argc, char** argv) {
                     }
                     PixelRule covered{[](uint32_t i, uint32_t j) { return i != j; }, [=](uint32_t, uint32_t, uint32_t) { return want; }};
                     TexReadback rb = compareTexture(*t, covered, canaryWord);
-                    // which of the wrong answers it was, if any: read the first covered pixel
                     uint32_t px = 0;
                     std::vector<uint8_t> bo = textureBo(*t);
-                    memcpy(&px, bo.data() + 1 * t->bytesPerRow(), 4);   // (0, 1): below the diagonal's first pixel
+                    memcpy(&px, bo.data() + 1 * t->bytesPerRow(), 4);
                     const char* what = kind == 0 ? "the texel written (40 c0 11 22): both samples read it, 40 c0 40 c0"
                                      : kind == 1 ? "the texel zero, as every draw has it: 0"
                                                  : "the application's own texture bound at the slot: the queue's zero goes over it, 0";
@@ -4058,15 +3659,9 @@ int main(int argc, char** argv) {
                     if (!completed(*cb)) break;
                 }
                 std::string rwhy;
-                null->replace(0, 0, 1, 1, &zero, 4, &rwhy);   // (the queue's texture is every later draw's)
+                null->replace(0, 0, 1, 1, &zero, 4, &rwhy);
             }
         }
-        // 9t. two colour targets (MRT): tri_mrt_fs writes tri_flat's colour to [[color(0)]] and ff 00 40 bf to
-        // [[color(1)]], each into an attachment of its own (RB_MRT[0] and [1]). First the pair over two canary-filled
-        // targets with no Clear: every pixel of each its own colour -- the other's colour, a canary or a mix in either
-        // says which register or base went where. Then T1 alone with the second target at Clear (0.25, 0.5, 0.75, 1):
-        // the second T1's interior its colour and the rest the clear colour (the fill and the draw in one pass, the
-        // fill waited for on a word of its own), the first T1 the flat colour and the rest still canary.
         if (t) {
             const Program mrtProg{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
             TextureDesc sd;
@@ -4097,7 +3692,6 @@ int main(int argc, char** argv) {
                         cb->commit();
                         cb->waitUntilCompleted();
                     }
-                    // T1 is the lower-left half (j > i), its diagonal not its own (the top-left rule)
                     PixelRule first = kind == 0 ? PixelRule{[](uint32_t, uint32_t) { return true; }, [=](uint32_t, uint32_t, uint32_t) { return flatColour; }}
                                                 : PixelRule{[](uint32_t i, uint32_t j) { return j > i; }, [=](uint32_t, uint32_t, uint32_t) { return flatColour; }};
                     PixelRule sec = kind == 0 ? PixelRule{[](uint32_t, uint32_t) { return true; }, [=](uint32_t, uint32_t, uint32_t) { return secondColour; }}
@@ -4111,8 +3705,6 @@ int main(int argc, char** argv) {
                                    describeTexture(b, kind == 0 ? "ff 00 40 bf" : "ff 00 40 bf under T1, the clear colour 40 80 bf ff elsewhere") + status(*cb, gpu));
                     if (!completed(*cb)) break;
                 }
-                // tri_mrt into a pass of one attachment: [[color(1)]] has nowhere to go and is written nowhere (Metal's
-                // Invalid slot), while target 0 is drawn as in the pair's draw; target 1, not in this pass, keeps its canary
                 {
                     fillBo(*t, canary);
                     fillBo(*second, canary);
@@ -4131,8 +3723,6 @@ int main(int argc, char** argv) {
                            "mrt, the pair into a pass of one attachment ([[color(1)]] written nowhere): target 0 " + describeTexture(a, "20 40 80 ff") +
                                "; the other texture " + std::to_string(b.uncoveredCanary) + " of 4096 canary" + (drew ? status(*cb, gpu) : ": " + cb->error()));
                 }
-                // [[color(1)]] alone (tri_mrt1_fs: CoreAnimation's fc_dest_index 1): slot 0 writes nothing, so target 0 keeps
-                // every canary while target 1 gets the colour everywhere
                 {
                     const Program one{kernels::tri_flat_vs_air, kernels::tri_mrt1_fs_air, Linkage{}, "tri_mrt1"};
                     fillBo(*t, canary);
@@ -4154,27 +3744,19 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9u. framebuffer fetch. tri_fb_fs returns its target's (g, b, r, 1) at each pixel, the target read through the
-        // texture unit at slot 0 (ir3's isamm). Over a Clear to 40 80 bf ff: one draw leaves 80 bf 40 ff in every pixel;
-        // two draws in ONE pass (the second must read what the first wrote, through the barrier before it) bf 40 80 ff;
-        // a fetch that read nothing would leave 00 00 00 ff, one that read the clear twice 80 bf 40 ff. Then the two
-        // draws without the barrier (Options::fbReadBarrier off): reported, not judged -- whatever it gives says what the
-        // barrier is for on this GPU, a measurement either way.
         if (t) {
             const Program fbProg{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
             const uint32_t once = 0xff40bf80u, twice = 0xff8040bfu;
-            // Each kind: GMEM or sysmem; one draw or two; ordered by the rasterizer (fbReadOrdered, the default), by the
-            // barrier, or by neither (a measurement, not judged: what the ordering is for on this GPU)
             struct FbKind {
                 bool gmem, two;
-                int order;   // 0 ordered, 1 barrier, 2 neither
+                int order;
             };
             const FbKind kinds[] = {{true, false, 0}, {true, true, 0}, {true, true, 1}, {true, true, 2},
                                     {false, false, 0}, {false, true, 0}, {false, true, 1}, {false, true, 2}};
             for (const FbKind& k : kinds) {
                 fillBo(*t, canary);
                 render::Options o;
-                o.fbReadOrdered = k.order == 0;   // (in sysmem the ordering is not used: the barrier, as order 1)
+                o.fbReadOrdered = k.order == 0;
                 o.fbReadBarrier = k.order != 2;
                 o.gmem = k.gmem;
                 auto cb = queue->commandBuffer();
@@ -4219,38 +3801,23 @@ int main(int argc, char** argv) {
                 if (!completed(*cb)) break;
             }
         }
-        // 9v. the formats CoreAnimation asks for next (A8Unorm for every glyph mask: some 350 refusals a boot) and three
-        // float ones games use. For each, three measurements, each exact in its own terms:
-        //   a Clear to (0.25, 0.5, 0.75, 1), the 2D engine's packing read back as bytes (A8: the alpha alone, 0xff;
-        //     R16F 0x3400; RG16F 3400 3800; RG32F 0.25f 0.5f);
-        //   a sample: a 1x1 texture of a known texel through tri_tex_fs into the RGBA8 target -- every covered pixel the
-        //     texel as Metal reads it (A8 0x40 reads (0, 0, 0, 0x40); R16F 0.25 reads (0x40, 0, 0, 0xff): one channel,
-        //     alpha 1; RG16F (0.25, 0.75) reads (0x40, 0xbf, 0, 0xff); RG32F (1, 0.25) reads (0xff, 0x40, 0, 0xff));
-        //   tri_flat drawn into a target of the format: A8 keeps the colour's alpha 0xff, the float ones its first one
-        //     or two channels (0x20/255, 0x40/255 as the FS computed them in f32, stored as the format's floats: the
-        //     half within one unit of the last place, the f32 exactly)
         if (t) {
             struct FormatCase {
                 PixelFormat format;
                 uint32_t bpp;
                 uint8_t clearBytes[8];
                 uint8_t texel[8];
-                uint32_t sampled;      // the RGBA8 word every pixel of the sample must be
+                uint32_t sampled;
                 const char* name;
-                bool clears = true;    // false: the Clear is refused by name (its 2D-engine path is not worked out)
+                bool clears = true;
             };
             const FormatCase cases[] = {
                 {PixelFormat::kA8Unorm, 1, {0xff}, {0x40}, 0x40000000u, "A8Unorm"},
                 {PixelFormat::kR16Float, 2, {0x00, 0x34}, {0x00, 0x34}, 0xff000040u, "R16Float"},
                 {PixelFormat::kRG16Float, 4, {0x00, 0x34, 0x00, 0x38}, {0x00, 0x34, 0x00, 0x3a}, 0xff00bf40u, "RG16Float"},
                 {PixelFormat::kRG32Float, 8, {0, 0, 0x80, 0x3e, 0, 0, 0, 0x3f}, {0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3e}, 0xff0040ffu, "RG32Float"},
-                // 9v2, the packed 16-bit pair, channels from the low bits (B first): the Clear's 8-bit values 40 80 bf
-                // (0.25, 0.5, 0.75) cut to 5 bits are R 8, G 16, B 23, to 6 bits G 32 -- the same by rounding and by
-                // shifting, so the layout alone decides: BGR5A1 0xa217, B5G6R5 0x4417. The texels are one full channel
-                // each, red and alpha (0xfc00) and green (0x07e0), which read back as ff 00 00 ff and 00 ff 00 ff.
                 {PixelFormat::kBGR5A1Unorm, 2, {0x17, 0xa2}, {0x00, 0xfc}, 0xff0000ffu, "BGR5A1Unorm"},
                 {PixelFormat::kB5G6R5Unorm, 2, {0x17, 0x44}, {0xe0, 0x07}, 0xff00ff00u, "B5G6R5Unorm"},
-                // R16Unorm: 0x4000 samples as 0.25, red 0x40; tri_flat's 0x20 / 255 is kept as 32 * 257 = 0x2020 exactly
                 {PixelFormat::kR16Unorm, 2, {}, {0x00, 0x40}, 0xff000040u, "R16Unorm", false},
             };
             const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
@@ -4290,7 +3857,6 @@ int main(int argc, char** argv) {
                     }
                     return right;
                 };
-                // 1. the Clear
                 fillBo(*ft, canary);
                 RenderPass rp;
                 rp.color0 = ft.get();
@@ -4313,7 +3879,6 @@ int main(int argc, char** argv) {
                     report(completed(*cb) && cleared == 4096, std::string("format ") + c.name + ", a Clear to (0.25, 0.5, 0.75, 1): " + std::to_string(cleared) +
                                                                   " of 4096 pixels the packed bytes" + status(*cb, gpu));
                 }
-                // 2. a sample of one texel into the RGBA8 target
                 memcpy(static_cast<uint8_t*>(const_cast<void*>(one->contents())), c.texel, c.bpp);
                 fillBo(*t, canary);
                 RenderPass tp;
@@ -4330,7 +3895,6 @@ int main(int argc, char** argv) {
                 TexReadback rb = compareTexture(*t, rule, canary);
                 report(completed(*cb2) && rb.right == rb.covered && rb.covered == 4032, std::string("format ") + c.name + ", one texel sampled: " +
                                                                                            describeTexture(rb, hex8(c.sampled).c_str()) + status(*cb2, gpu));
-                // 3. tri_flat drawn into it: what the format keeps of (0x20, 0x40, 0x80, 0xff) / 255
                 fillBo(*ft, canary);
                 RenderPass dp;
                 dp.color0 = ft.get();
@@ -4346,7 +3910,6 @@ int main(int argc, char** argv) {
                 } else if (c.format == PixelFormat::kR16Unorm) {
                     drawn[0] = 0x20, drawn[1] = 0x20;
                 } else if (c.format == PixelFormat::kBGR5A1Unorm || c.format == PixelFormat::kB5G6R5Unorm) {
-                    // the RB rounds 0x20 0x40 0x80 / 255 to R 4, G 8 (6 bits: 16), B 16: 0x9110 and 0x2210
                     const uint16_t v = c.format == PixelFormat::kBGR5A1Unorm ? 0x9110 : 0x2210;
                     drawn[0] = uint8_t(v), drawn[1] = uint8_t(v >> 8);
                 } else if (c.format == PixelFormat::kRG32Float) {
@@ -4363,13 +3926,6 @@ int main(int argc, char** argv) {
                                                             " of 4096 pixels the colour as the format keeps it" + status(*cb3, gpu));
             }
         }
-        // 9w. mip levels. A 64 x 64 RGBA8Unorm texture of seven levels, level L filled with its own colour C(L); the TP
-        // finds each level from the first one's pitch by fdl6_layout's rule, which texture.cpp follows, so a level at the
-        // wrong offset reads another level's colour or none. (1) tri_tex_fs with a sampler whose lod is clamped to L
-        // (lodMin = lodMax = L, mipFilter nearest): every covered pixel C(L), for each L. (2) tri_flat drawn into level 2:
-        // level 2 the flat colour, levels 1 and 3 still C(1) and C(3). (3) a copy of 16 x 8 at (8, 4) of a patterned
-        // level 0 into another texture: every texel. (4) generateMipmaps over a 0x20 / 0x60 checkerboard: every byte of
-        // every level below 0x40 (each 2 x 2 block averages to it exactly, whatever the rounding).
         if (t) {
             auto colourOf = [](uint32_t l) { return 0xff000000u | (0x11u * (l + 1)) | (0x80u - 0x10u * l) << 8 | (0x30u + 0x20u * l) << 16; };
             TextureDesc md;
@@ -4428,7 +3984,6 @@ int main(int argc, char** argv) {
                     }
                 }
                 report(levelsRight == 7, "mip, each of seven levels sampled through a sampler clamped to it: " + std::to_string(levelsRight) + " of 7 levels their colour in every covered pixel" + firstOff);
-                // (2) a draw into level 2
                 RenderPass lp;
                 lp.color0 = mt.get();
                 lp.level = 2;
@@ -4450,7 +4005,6 @@ int main(int argc, char** argv) {
                 const uint32_t l2 = countLevel(2, flatColour), l1 = countLevel(1, colourOf(1)), l3 = countLevel(3, colourOf(3));
                 report(completed(*cb2) && l2 == 256 && l1 == 1024 && l3 == 64, "mip, tri_flat drawn into level 2: " + std::to_string(l2) + " of 256 texels of level 2 the flat colour; levels 1 and 3 untouched in " +
                                                                                    std::to_string(l1) + " of 1024 and " + std::to_string(l3) + " of 64" + status(*cb2, gpu));
-                // (3) a copy
                 std::vector<uint32_t> rows(64 * 64);
                 for (uint32_t i = 0; i < rows.size(); i++) rows[i] = 0xff000000u | (i * 2654435761u & 0x00ffffffu);
                 std::string rw;
@@ -4471,11 +4025,6 @@ int main(int argc, char** argv) {
                     }
                 report(completed(*cb3) && copied == 128 && outside == 4096 - 128, "mip, a copy of 16 x 8 at (8, 4) into another texture at (0, 0): " + std::to_string(copied) +
                                                                                      " of 128 texels the source's, " + std::to_string(outside) + " of 3968 outside still canary" + status(*cb3, gpu));
-                // (3r) the 2D engine's rotations, measured: a 64 x 32 texture of words unique to each texel copied with
-                // RB_2D_BLIT_CNTL.ROTATE 1, 2 and 3 (a quarter turn into 32 x 64), and the result matched against every
-                // turn and flip a copy could be -- the one all texels agree with is what that ROTATE does. Nothing in
-                // Mesa uses the quarter turns, so this is the only statement of them; the plug-in's rotated framebuffer
-                // (a landscape CoreAnimation over the portrait display) is built on it.
                 {
                     const uint32_t W = 64, H = 32;
                     TextureDesc rd;
@@ -4534,9 +4083,6 @@ int main(int argc, char** argv) {
                                    " of " + std::to_string(dw * dh) + ")" + status(*rcb, gpu));
                     }
                 }
-                // (3s) copies that move bits as they are: RGBA8Snorm and RGBA16Unorm have no 2D intermediate worked out, and
-                // a pixel-for-pixel copy of either goes through a format of its size (unorm8 for 4 bytes, uint32 pairs for 8):
-                // every byte of a 32 x 16 texture of bytes unique to their place, the negative snorm ones included, copied over
                 {
                     for (PixelFormat pf : {PixelFormat::kRGBA8Snorm, PixelFormat::kRGBA16Unorm}) {
                         const uint32_t W = 32, H = 16, bpp = pf == PixelFormat::kRGBA8Snorm ? 4 : 8;
@@ -4569,10 +4115,6 @@ int main(int argc, char** argv) {
                                    std::to_string(src.size()) + " bytes as they were" + (encoded ? status(*ccb, gpu) : ": " + ccb->error()));
                     }
                 }
-                // (3p) what a pass costs, for the frame rate: one command buffer of 20 passes with one small draw each
-                // (alternating two 64 x 64 targets, so that no draw joins the last one's pass) against one of a single pass
-                // with 20 draws, and one of a single draw; the time each takes from commit to completion. The difference
-                // over 19 extra passes is a pass's fixed cost -- its start, its flushes, its wait for idle -- whatever it draws.
                 {
                     TextureDesc pd;
                     pd.format = PixelFormat::kRGBA8Unorm;
@@ -4607,9 +4149,6 @@ int main(int argc, char** argv) {
                                  "pass cost: 1 draw %.0f us; 20 draws in one pass %.0f us (%.1f us a draw); 20 passes of one draw %.0f us (%.1f us a pass "
                                  "over a draw)", one, twentyDraws, (twentyDraws - one) / 19, twentyPasses, (twentyPasses - twentyDraws) / 19);
                         report(one > 0 && twentyDraws > 0 && twentyPasses > 0, text);
-                        // the same draws in sysmem, and in GMEM with the draws in the stream rather than an IB2
-                        // 20 framebuffer-fetch draws in one pass by mode and ordering: what a fetch costs CoreAnimation, whose
-                        // heavy frames are full of them
                         {
                             const Program fbt{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
                             std::string line = "fetch cost, 20 draws (us):";
@@ -4637,7 +4176,6 @@ int main(int argc, char** argv) {
                             }
                             report(all, line);
                         }
-                        // the same 20 draws in sysmem: a GMEM pass costs its tile's load and store more, its draws no more
                         {
                             render::Options sys;
                             sys.gmem = false;
@@ -4648,10 +4186,6 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                // (3b) the GPU's memory bandwidth, for the frame rate: a 2048 x 2048 RGBA8 texture (16 MiB) copied by the 2D
-                // engine, 16 MiB read and 16 written, the best of five. Measured at 12.8 GB/s with the kernel's DDR vote at
-                // its most: the memory is not what keeps CoreAnimation's blurs slow. (A fill by a draw was measured beside
-                // it and left out: tri_flat's pair does not cover a target of another size, so its rate meant nothing.)
                 {
                     TextureDesc bd;
                     bd.format = PixelFormat::kRGBA8Unorm;
@@ -4673,11 +4207,6 @@ int main(int argc, char** argv) {
                     snprintf(text, sizeof text, "memory bandwidth: a 16 MiB copy %.0f us (%.2f GB/s moved)", copyUs, ok ? 33.554432e6 / (copyUs * 1e3) : 0.0);
                     report(ok, text);
                 }
-                // (3g) GMEM against sysmem. A screen-sized BGRA8 target (1125 x 2436: 2 x 12 tiles) holding every pixel's own
-                // coordinates gets five blended triangles at viewports that cross the tiles' edges, once in sysmem and once
-                // in GMEM; the two must agree byte for byte. The twin: GMEM without its loads (gmemLoad off) must differ --
-                // what the triangles do not cover is then GMEM's leftovers -- or agreeing would say nothing about GMEM
-                // having run. Then the frame-rate figure: eight full-screen source-over draws each way.
                 {
                     TextureDesc gd;
                     gd.format = PixelFormat::kBGRA8Unorm;
@@ -4740,9 +4269,6 @@ int main(int argc, char** argv) {
                         const bool have = !sys.empty() && !gm.empty() && !twin.empty();
                         const uint64_t off = have ? pixelsDiffer(sys, gm) : ~0ull, twinOff = have ? pixelsDiffer(sys, twin) : 0;
                         {
-                            // Binned: the binning pass, then each tile drawing only the draws its streams say reach it; must
-                            // agree with sysmem exactly, and the VSC must have written streams for the first two pipes (an
-                            // agreement with no streams written would be the tiles drawing everything)
                             unsigned st2 = 0;
                             const std::vector<uint8_t> partial = run(true, true, &st2, true);
                             const uint64_t poff = !partial.empty() && have ? pixelsDiffer(sys, partial) : ~0ull;
@@ -4753,10 +4279,6 @@ int main(int argc, char** argv) {
                                 if (v != nullptr && v->contents() != nullptr) memcpy(sizes, static_cast<const uint8_t*>(v->contents()) + uint64_t(a6xx::deviceProfile().numVscPipes) * a6xx::deviceProfile().vscDrawPitch, 8);
                             }
                             gbStage = 0;
-                            // --bin-trace: the stages that hang, each with the command processor writing where it has got to
-                            // (Options::gmemBinningTrace); the word after the hang names the last packet passed: 0xa started,
-                            // 1 binned, 0x1tt before tile tt's streams, 0x2tt after them, 0x3tt after its draws, 0x4tt its
-                            // end, 0x999 the pass done. Stage 2 traced as well: the run that completes must end at 0x999
                             for (uint8_t sg : {uint8_t(2), uint8_t(3), uint8_t(8), uint8_t(0), uint8_t(0x80), uint8_t(9)}) {
                                 if (!binTrace) break;
                                 std::string vw;
@@ -4767,7 +4289,7 @@ int main(int argc, char** argv) {
                                 if (word != nullptr) std::memset(v->contents(), 0, render::vscBytes()), *word = 0xdead;
                                 gbStage = sg & 0x7f;
                                 gbTrace = true;
-                                gbCover = (sg & 0x80) != 0;   // (0x80: every tile drawn into, no pipe left empty)
+                                gbCover = (sg & 0x80) != 0;
                                 unsigned tl = 0;
                                 const std::vector<uint8_t> r = run(true, true, &tl, true);
                                 gbCover = false;
@@ -4786,7 +4308,6 @@ int main(int argc, char** argv) {
                                     std::printf("probe: (  %s, pipes 0-23:%s)\n", k == 0 ? "VSC_STATE" : k == 1 ? "VSC_PRIM_STRM_SIZE" : "VSC_DRAW_STRM_SIZE", line.c_str());
                                 }
                                 if (sg == 2 && v != nullptr && v->contents() != nullptr) {
-                                    // where the streams landed: every 64-byte granule of the buffer holding a nonzero word
                                     const uint32_t* all = static_cast<const uint32_t*>(v->contents());
                                     const uint64_t words = render::vscBytes() / 4;
                                     std::string line;
@@ -4811,9 +4332,6 @@ int main(int argc, char** argv) {
                         report(have && st == 0 && gtl == 24 && off == 0 && twinOff > 100000,
                                "GMEM: 5 blended triangles over a 1125x2436 BGRA8 pattern in " + std::to_string(gtl) + " tiles: " + std::to_string(off) +
                                    " pixels differ from sysmem; twin without the loads: " + std::to_string(twinOff) + " differ (must be many)");
-                        // framebuffer fetch across the tiles: tri_fb (the target's (g, b, r, 1) at each pixel) three times
-                        // over the whole screen and once at a viewport that crosses tiles; each fetch must read its own
-                        // pixel of its own tile (the window offset taken off), so GMEM must agree with sysmem exactly
                         {
                             const Program fbp{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
                             auto runFb = [&](bool gm, unsigned* tiles, std::initializer_list<Viewport> at = {}) -> std::vector<uint8_t> {
@@ -4836,13 +4354,9 @@ int main(int argc, char** argv) {
                             const std::vector<uint8_t> fsys = runFb(false, &fs), fgm = runFb(true, &fg);
                             const bool fhave = !fsys.empty() && !fgm.empty();
                             const uint64_t foff = fhave ? pixelsDiffer(fsys, fgm) : ~0ull;
-                            // (and the fetch did something: three turns of (r, g, b) are no turn at all, so what differs from the
-                            // pattern is the fourth draw's 1000 x 1500, less the pixels whose three channels are equal)
                             pattern();
                             const std::vector<uint8_t> start = textureBo(*gt);
                             const uint64_t changed = fhave ? pixelsDiffer(start, fgm) : 0;
-                            // ...and with the draws over a corner alone (two at (0, 200) 600 x 300 and (500, 1000) 625 x 300):
-                            // the tiles over that area keep the bin width the fetch's descriptor was written with
                             {
                                 unsigned cs = 0, cg = 0;
                                 const std::vector<uint8_t> csys = runFb(false, &cs, {vps[3], Viewport{500, 1000, 625, 300, 0, 1}}),
@@ -4857,8 +4371,6 @@ int main(int argc, char** argv) {
                                    "GMEM: framebuffer fetch 4 times over a 1125x2436 BGRA8 pattern in " + std::to_string(fg) + " tiles: " + std::to_string(foff) +
                                        " pixels differ from sysmem; " + std::to_string(changed) + " changed from the pattern");
                         }
-                        // what a full-screen fetch costs, against a full-screen draw that reads nothing: four quads each,
-                        // by mode (sysmem, GMEM) and ordering (barrier, raster order)
                         {
                             const Program fbq{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
                             const Program flq{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
@@ -4889,8 +4401,6 @@ int main(int argc, char** argv) {
                             }
                             report(all, line);
                         }
-                        // what sampling costs a full-screen draw: tri_tex blended over the screen 4 times, sampling a texture
-                        // of 4x4, 194x237 (CoreAnimation's blurred backdrop, stretched) and 1125x2436, nearest, in sysmem
                         {
                             const Program tq{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
                             Program tqb = tq;
@@ -4934,10 +4444,6 @@ int main(int argc, char** argv) {
                             }
                             report(all, line);
                         }
-                        // UBWC: the same picture drawn into a compressed RGBA8 1125x2436 texture and a linear one (tri_color's
-                        // gradient, then tri_cflat blended over a corner), each then sampled over the screen 4 times, blended.
-                        // The two results must agree byte for byte -- the compressed one read back as what was drawn -- and the
-                        // times say what compression gives the texture unit on this GPU
                         {
                             const Program draw1{kernels::tri_color_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_color"};
                             const Program tq{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
@@ -4998,8 +4504,6 @@ int main(int argc, char** argv) {
                             }
                             const bool have = okAll && !got[0].empty() && got[0].size() == got[1].size();
                             const uint64_t off = have ? pixelsDiffer(got[0], got[1]) : ~0ull;
-                            // ...and a BGRA8 texture filled by this processor (replace) and copied in by the 2D engine before the
-                            // draw (CommandBuffer::freshen): sampled over the screen as the same rows in a linear texture are
                             {
                                 uint64_t boff = ~0ull;
                                 double bus[2] = {0, 0};
@@ -5056,15 +4560,6 @@ int main(int argc, char** argv) {
                                                          std::to_string(off) + " pixels differ; linear " + std::to_string(int(us[0])) + " us, compressed " +
                                                          std::to_string(int(us[1])) + " us" + (okAll ? std::string() : " (" + uwhy + ")"));
                         }
-                        // UBWC render targets (what metal_ubwc_rt=1 makes of CoreAnimation's offscreen ones). The screen's
-                        // coordinates (gt's pattern) copied by the 2D engine into a compressed BGRA8 1125x2436 target and into
-                        // a linear one; over each the five blended triangles of 3g in GMEM (every tile loaded from the target
-                        // and stored back through its flag buffer), binned as CoreAnimation's passes are (metal_gmem_binning=1)
-                        // and not, and in sysmem (the RB writing it compressed), and a Clear and one triangle in the tiles and
-                        // by the 2D engine's fill; each result copied out into linear rows.
-                        // Compressed and linear must agree byte for byte in all five, and the twin -- the compressed GMEM pass
-                        // without its loads -- must not (else agreeing says nothing of the loads). Then what it saves: the
-                        // eight full-screen source-over draws of 3g into each, in GMEM and in sysmem, by the GPU's counter.
                         {
                             TextureDesc ud = gd;
                             std::string rwhy;
@@ -5078,9 +4573,6 @@ int main(int argc, char** argv) {
                                 report(false, "UBWC render target: three 1125x2436 BGRA8 targets: " + rwhy);
                             } else {
                                 const render::BlitRect all{0, 0, 1125, 2436};
-                                // KIND 0 the triangles in GMEM, 1 in sysmem, 2 a Clear and a triangle in the tiles, 3 the same
-                                // in sysmem, 4 the triangles in GMEM binned, 5 in GMEM without their loads; what came out,
-                                // copied into outT
                                 auto scene = [&](Texture& t, int kind) -> std::vector<uint8_t> {
                                     pattern();
                                     fillBo(*outT, 0xcdcdcdcdu);
@@ -5129,7 +4621,6 @@ int main(int argc, char** argv) {
                                 const uint64_t twinOff = !a0.empty() && !twin.empty() ? pixelsDiffer(a0, twin) : 0;
                                 line += "; the twin without loads " + std::to_string(twinOff) + " (must not be 0)";
                                 report(agree && twinOff != 0, line + (rwhy.empty() ? std::string() : " (" + rwhy + ")"));
-                                // the cost: eight full-screen source-over draws into each, best of three
                                 double cost[2][2] = {{0, 0}, {0, 0}};
                                 bool timed = true;
                                 for (int gm = 0; gm < 2 && timed; gm++) {
@@ -5159,8 +4650,6 @@ int main(int argc, char** argv) {
                                 report(timed, text);
                             }
                         }
-                        // a Clear in the tiles (RB_BLIT_CLEAR_COLOR) against the 2D engine's fill in sysmem: a Clear and one
-                        // tri_flat triangle over a 1125 x 2436 target, byte for byte, BGRA8 and RGBA16Float
                         for (const PixelFormat cf : {PixelFormat::kBGRA8Unorm, PixelFormat::kRGBA16Float}) {
                             TextureDesc cd;
                             cd.format = cf;
@@ -5202,8 +4691,6 @@ int main(int argc, char** argv) {
                             report(off == 0 && gmemPasses == 1, std::string("GMEM: a Clear in the tiles of a 1125x2436 ") + ct->info().name + " and a triangle: " +
                                                                     std::to_string(off) + " pixels differ from the 2D engine's fill in sysmem");
                         }
-                        // what a GMEM pass of SpringBoard's shape costs before its pixels: two 1125 x 2436 BGRA8 attachments
-                        // (52 tiles), a Clear, and 1 or 140 draws each scissored to 8 x 8 -- every draw replayed in every tile
                         {
                             TextureDesc sd;
                             sd.format = PixelFormat::kBGRA8Unorm;
@@ -5247,8 +4734,6 @@ int main(int argc, char** argv) {
                                 snprintf(text, sizeof text, "GMEM pass shape: 2 screens, Clear, 1 or 140 tiny draws: GMEM %.0f / %.0f us (%.2f us a draw a tile), sysmem %.0f / %.0f us",
                                          g1, g140, (g140 - g1) / (139.0 * 52), s1c, s140);
                                 report(g1 > 0 && g140 > 0 && s1c > 0 && s140 > 0, text);
-                                // what the wait for idle after each tile's stores costs (measured only: without it the next
-                                // tile's clear may land in GMEM before the store has read it)
                                 tileWfi = false;
                                 const double n1 = costOf(1, true), nb = costOf(140, true, true);
                                 tileWfi = true;
@@ -5258,8 +4743,6 @@ int main(int argc, char** argv) {
                                 report(false, "GMEM pass shape: the targets: " + swhy);
                             }
                         }
-                        // what a texture's layout costs a blur: tex_col16 (sixteen reads down a column, 8 rows apart) over
-                        // a 1125 x 2436 grid, from a linear R32Float texture and from a tiled (TILE6_3) Depth32Float one
                         {
                             std::string kwhy;
                             auto col = compileAir(kernels::tex_col16_bc, kernels::tex_col16_bc_size, &kwhy);
@@ -5303,7 +4786,6 @@ int main(int argc, char** argv) {
                                 report(l > 0 && t > 0, text);
                             }
                         }
-                        // the cost: eight full-screen source-over draws, best of three
                         auto timed = [&](bool gm) {
                             render::Options to;
                             double best = 1e30;
@@ -5330,7 +4812,6 @@ int main(int argc, char** argv) {
                         report(sysUs > 0 && gmUs > 0, text);
                     }
                 }
-                // (4) generateMipmaps over a checkerboard
                 for (uint32_t y = 0; y < 64; y++)
                     for (uint32_t x = 0; x < 64; x++) rows[y * 64 + x] = (x + y) % 2 ? 0x60606060u : 0x20202020u;
                 mt->replace(0, 0, 0, 64, 64, rows.data(), 256, &rw);
@@ -5359,12 +4840,6 @@ int main(int argc, char** argv) {
                                                               std::to_string(took / 1000) + " us wall" + status(*cb4, gpu));
             }
         }
-        // 9x. stencil. One pass over the RGBA8 target (Clear to 40 80 bf ff) and a Depth32Float_Stencil8 texture (depth
-        // Clear 1, stencil Clear 0): tri_flat's T1 with the stencil test Always / Replace, reference 1 -- the S8 plane 1
-        // under T1 -- then tri_cflat's pair in 00 ff 00 ff with the test Equal 1, Keep. Every pixel with j > i must be
-        // 00 ff 00 ff and every other the clear colour: the second draw passed where the first wrote 1 and nowhere else.
-        // Two controls that must come out otherwise: without the second test the whole target is 00 ff 00 ff; with the
-        // first draw's stencil write mask 0 no pixel is (T1 keeps the flat colour).
         if (t) {
             TextureDesc dd;
             dd.format = PixelFormat::kDepth32FloatStencil8;
@@ -5437,11 +4912,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9y. the VS's driver params. tri_base_vs places the pair by vid - base_vertex and colours it (base_vertex,
-        // instance_id) / 255, instance_id being the hardware's zero-based id plus base_instance. Two instances from base
-        // instance 7, the second drawn last: (a) vertices 3..8, every pixel 03 08 00 ff; (b) indices 0..5 with base
-        // vertex 5, every pixel 05 08 00 ff. Params never uploaded read 0 (the pair misplaced, 00 01 00 ff where drawn);
-        // the hardware's id not added gives 07 in green; the vertex offset from the wrong kind of draw, 03 in (b).
         {
             const Program baseP{kernels::tri_base_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_base"};
             auto ib = newBuffer(gpu, 6 * 4, &why);
@@ -5487,11 +4957,6 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        // 9l2. lines. tri_flat_vs's vertex 1 is clip (1, -1) and vertex 2 (-1, 1): under Metal's orientation (NDC y up,
-        // row 0 at the top) window (64, 64) to (0, 0), the diagonal T1 is bounded by. One pixel wide at 45 degrees, a
-        // pixel centre is inside when it lies within half a pixel of the line, |i - j| / sqrt(2) < 0.5: exactly the 64
-        // pixels with i = j and no other.
-        // As a line list (Metal's Line) and as a strip of the same two vertices (LineStrip).
         {
             const Program flatL{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
             for (int strip = 0; strip < 2; strip++) {
@@ -5521,9 +4986,6 @@ int main(int argc, char** argv) {
                            std::to_string(off) + " elsewhere, " + std::to_string(canaryLeft) + " canary" + (ok ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9z. private memory. tri_pvt_fs keeps a[128] in private memory (512 bytes a fiber, stp and ldp), fills it with
-        // 3i + y + 1 and reads a[x]: pixel (i, j) must be red 3i + j + 1, 00 00 ff. Every pixel a value of its own, which
-        // a read of zeros, of another fiber's array or of unmapped memory does not give.
         {
             const Program pvtP{kernels::tri_flat_vs_air, kernels::tri_pvt_fs_air, Linkage{}, "tri_pvt"};
             fillBo(*t, canary);
@@ -5551,11 +5013,6 @@ int main(int argc, char** argv) {
                                                               " of 4096 pixels red 3i + j + 1" + (seen ? std::string(firstHex) : std::string()) +
                                                               (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9z2. a fragment program longer than the instruction cache: chain_fs is 447 units, of which 127 are preloaded and
-        // the rest fetched as it runs, drawn after the dozens of short fragment programs above, so the other register
-        // context holds a short SP_FS_INSTRLEN (the context the A6xx fetch bug reads; compute needs Mesa's workaround for
-        // it). Pixel (i, j) must be the 700-step chain of j * 64 + i from 0x1234, its low three bytes as R G B; the twin,
-        // the chain a step short, must match almost nowhere.
         {
             const Program chainP{kernels::tri_flat_vs_air, kernels::chain_fs_air, Linkage{}, "chain_fs"};
             fillBo(*t, canary);
@@ -5586,10 +5043,6 @@ int main(int argc, char** argv) {
                        std::to_string(right) + " of 4096 pixels the 700-step chain, " + std::to_string(twin) + " the one a step short" +
                        (seen ? std::string(firstHex) : std::string()) + (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9z3. a texture and a sampler left unbound: tri_tex draws with nothing bound at either slot, which the command
-        // buffer fills with the queue's null texture (its one texel 00 00 00 00) and the all-zero sampler. Every pixel
-        // must be 00 00 00 00 over a canary that is not; the textured draws above are the control that the same
-        // program reads a texture that IS bound.
         {
             const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
             fillBo(*t, canary);
@@ -5613,10 +5066,6 @@ int main(int argc, char** argv) {
                    "tri_tex with no texture and no sampler bound: " + std::to_string(zero) + " of 4096 pixels the null texel 00 00 00 00" +
                        (ok ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9q. occlusion queries: the samples a draw lets through, counted by ZPASS_DONE snapshots around it into a word of
-        // a buffer (the result += end - begin). tri_flat over the whole target is 4096 samples (one each, no MSAA); T1
-        // alone (vertices 0..3) is its interior 2016 and the diagonal's 64 or none; T1 then T2 into the same word without
-        // the reset is 4096 again. The word starts as a seed none of these is.
         {
             std::string qwhy;
             auto vis = newBuffer(gpu, 64, &qwhy);
@@ -5653,10 +5102,6 @@ int main(int argc, char** argv) {
                 report(ok && *word == 4096, "occlusion, T2 added to T1's word without the reset: " + std::to_string(*word) + " samples (4096)");
             }
         }
-        // 9pt. points: tri_pt_vs puts four points of [[point_size]] 8 at the quarters' centres. With tri_flat_fs every pixel
-        // of the four 8x8 squares is the flat colour and every other one keeps the canary; with tri_pntc_fs each square's
-        // pixel (i, j) from its corner is ((i + 0.5) / 8, (j + 0.5) / 8, 0, 1) -- [[point_coord]]'s origin at the top
-        // left, as Metal's is. A T that ran upward instead (PS_REPL ONE_MINUS_T) is counted apart, by name.
         {
             const uint32_t centres[4][2] = {{16, 16}, {48, 16}, {16, 48}, {48, 48}};
             auto inSquare = [&](uint32_t i, uint32_t j, uint32_t* ci, uint32_t* cj) {
@@ -5718,9 +5163,6 @@ int main(int argc, char** argv) {
                            (drew ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9vt. a texture sampled in the vertex stage (SB6_VS_TEX): tri_vtex_vs's four points of 9pt, each the colour of texel
-        // VID of a 4x1 RGBA8 texture under a nearest sampler, tri_color_fs passing it on. Twice, the second texture holding
-        // the four texels in the opposite order: a VS that read one stale table, or the FS's, or nothing, cannot get both.
         {
             const uint32_t centres[4][2] = {{16, 16}, {48, 16}, {16, 48}, {48, 48}};
             const uint32_t texels[4] = {0xff2010e0u, 0xff30d020u, 0xffc04080u, 0xff60a0f0u};
@@ -5784,14 +5226,6 @@ int main(int argc, char** argv) {
                            (!haveSampler || !filled ? ": " + why + whyReplace : drew ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9ms. multisampling: T1 drawn into a cleared 64x64 target of SAMPLES samples, then resolved by the 2D engine into a
-        // single-sample one (a copy when SAMPLES is 1). Inside T1 (j > i + 1) every pixel is the flat colour, past it (j + 1
-        // < i) the clear colour 40 80 bf ff; along the diagonal a pixel whose samples T1 covers in part resolves to a mix,
-        // each channel between the two. One sample first, the control: no pixel is a mix. Then 2 and 4: the diagonal is.
-        // Two samples sit at (0.25, 0.25) and (0.75, 0.75) of a pixel, both on a line of slope 1, so the diagonal covers
-        // both or neither; a slope of 1/2 or 3/4 splits them in no pixel either (j - m i never falls between the two
-        // samples' thresholds). Their case draws through a viewport 64 x 40, T1's edge then j = 0.625 i, whose values of
-        // j - 0.625 i (multiples of 1/8) do; the rows from 40 down are past T1. With its own one-sample control.
         {
             const uint32_t clearWord = 0xffbf8040u;
             for (const auto& [samples, wide] : {std::pair<uint32_t, bool>{1, false}, {1, true}, {2, true}, {4, false}}) {
@@ -5835,7 +5269,7 @@ int main(int argc, char** argv) {
                     for (uint32_t i = 0; i < W; i++) {
                         uint32_t px;
                         memcpy(&px, bo.data() + j * out->bytesPerRow() + uint64_t(i) * 4, 4);
-                        const uint32_t edge = wide ? i * 40 / 64 : i;   // T1's edge in this column
+                        const uint32_t edge = wide ? i * 40 / 64 : i;
                         if (j > edge + 1 && !(wide && j >= 40)) {
                             inside++;
                             insideRight += px == flatColour;
@@ -5865,10 +5299,6 @@ int main(int argc, char** argv) {
                            (drew ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9msr. a multisample texture read by sample (texture2d_ms, isamm): T1 drawn at 4 samples into a cleared 4x
-        // texture, then each sample 0..3 copied out by tri_ms_fs over the whole target. Inside T1 every sample is the
-        // flat colour, outside the clear colour; on the diagonal each sample is one or the other and the four disagree
-        // on many pixels -- which one value for the pixel (a read ignoring the sample) cannot give.
         {
             TextureDesc md;
             md.type = TextureType::k2DMultisample;
@@ -5931,10 +5361,6 @@ int main(int argc, char** argv) {
                            (ok ? std::string() : ": " + (err.empty() ? cb->error() : err)));
             }
         }
-        // 9ind. indirect draws: the flat program's six vertices cover the target and its first three the lower half (T1).
-        // The arguments are written at recording as three vertices from 0; the first draw has them rewritten to six
-        // before the commit and must fill every pixel; the control keeps three and must fill T1 alone; the third starts
-        // at vertex 3 (the arguments' vertexStart, which the CP puts in VFD_INDEX_OFFSET) and must fill the upper half
         {
             auto args = newBuffer(gpu, 64, &why);
             const uint32_t clearWord = 0xff102030u;
@@ -5969,7 +5395,7 @@ int main(int argc, char** argv) {
                 uint32_t right = 0, judged = 0;
                 for (uint32_t j = 0; j < H; j++)
                     for (uint32_t i = 0; i < W; i++) {
-                        if (i == j) continue;   // the diagonal is the fill rule's
+                        if (i == j) continue;
                         uint32_t px;
                         memcpy(&px, bo.data() + j * t->bytesPerRow() + uint64_t(i) * 4, 4);
                         const bool lower = j > i;
@@ -5981,9 +5407,6 @@ int main(int argc, char** argv) {
                                                               " pixels off the diagonal as the arguments say" + (ok ? status(*cb, gpu) : ": " + cb->error()));
             }
         }
-        // 9arr. a module constant table: tri_arr_vs takes the pair's six corners from a constant array at the vertex id
-        // (sokol's bufferless triangles), ir3 pushing it from the program's constant data. Every pixel the flat colour;
-        // a table read as zeros (what an unwritten scratch copy gave) draws nothing at all.
         {
             fillBo(*t, canary);
             const Program arr{kernels::tri_arr_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_arr"};
@@ -5999,10 +5422,6 @@ int main(int argc, char** argv) {
             report(completed(*cb) && flatPx == W * H, "a constant table in the vertex stage: " + std::to_string(flatPx) + " of 4096 pixels the flat colour" +
                                                         (completed(*cb) ? status(*cb, gpu) : ": " + cb->error()));
         }
-        // 9cu. culling: T1's vertices (-1,-1), (1,-1), (-1,1) turn counter-clockwise in Metal's y-up NDC. With Metal's
-        // default winding (Clockwise front) T1 is a back face: a back cull removes it, a front cull keeps it; with
-        // CounterClockwise front it is the front face, the other way round. No cull draws it (the control). Drawn or not
-        // is counted over T1's interior (j > i + 1).
         {
             struct CullCase {
                 uint32_t cull, winding;
@@ -6033,13 +5452,6 @@ int main(int argc, char** argv) {
             }
         }
 #if defined(__APPLE__)
-        // 9m. the path to the screen's memory: a real IOSurface (IOSurfaceCreate, 64x64 'BGRA', 256-byte rows -- what
-        // CAMetalLayer's drawables are made of), its memory taken by the kernel's surface request as a buffer
-        // (Texture::wrapSurface), cleared and drawn into with tri_flat's T1 in one pass, and read back through the
-        // surface itself (IOSurfaceLock, its own base address), not through the driver: T1's interior the flat colour in
-        // BGRA order (80 40 20 ff), the rest the clear colour (bf 80 40 ff for 0.25, 0.5, 0.75, 1). A surface the CPU
-        // filled first must be seen by the GPU: the canary written through IOSurfaceGetBaseAddress before the pass is
-        // what a Load keeps outside T1 (the second case).
         {
             auto makeSurface = [](int w, int h) -> IOSurfaceRef {
                 CFMutableDictionaryRef props = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -6052,7 +5464,7 @@ int main(int argc, char** argv) {
                 setInt(kIOSurfaceHeight, h);
                 setInt(kIOSurfaceBytesPerElement, 4);
                 setInt(kIOSurfaceBytesPerRow, w * 4);
-                setInt(kIOSurfacePixelFormat, int(0x42475241));   // 'BGRA'
+                setInt(kIOSurfacePixelFormat, int(0x42475241));
                 IOSurfaceRef s = IOSurfaceCreate(props);
                 CFRelease(props);
                 return s;
@@ -6071,10 +5483,9 @@ int main(int argc, char** argv) {
                                           std::to_string(IOSurfaceGetBytesPerRow(surf)) + "-byte rows): " +
                                           (st != nullptr ? "wrapped, GPU address " + hex8(uint32_t(st->gpuAddress())) : why));
                 for (int kind = 0; st != nullptr && kind < 2; kind++) {
-                    const uint32_t flatBgra = 0xff204080u;   // tri_flat's (0x20, 0x40, 0x80, 0xff) stored B G R A
-                    const uint32_t clearBgra = 0xff4080bfu;  // (0.25, 0.5, 0.75, 1) stored B G R A
+                    const uint32_t flatBgra = 0xff204080u;
+                    const uint32_t clearBgra = 0xff4080bfu;
                     const uint32_t seed = 0xa5a5a5a5u;
-                    // the CPU's canary, written through the surface's own mapping under its lock
                     IOSurfaceLock(surf, 0, nullptr);
                     auto* base = static_cast<uint8_t*>(IOSurfaceGetBaseAddress(surf));
                     for (uint32_t j = 0; j < H; j++)
@@ -6117,10 +5528,6 @@ int main(int argc, char** argv) {
                 st.reset();
                 CFRelease(surf);
             }
-            // 9m2. a '420f' surface (CoreAnimation's decoded photos) as Metal's private 500: a 64x64 luma plane of 0x20 and
-            // a 32x32 chroma plane of Cb 0x60, Cr 0xa0, both 64-byte rows, sampled whole by tri_tex over the target. The
-            // three values are apart so the order the TP returns them in is read off the result: (Y, Cb, Cr) is 20 60 a0
-            // ff in every pixel; a chroma address nobody set reads zeros in two channels; the luma alone, 20 00 00 ff.
             {
                 CFMutableDictionaryRef props = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
                 auto num = [](int v) { return CFNumberCreate(nullptr, kCFNumberIntType, &v); };
@@ -6131,7 +5538,7 @@ int main(int argc, char** argv) {
                 };
                 setIn(props, kIOSurfaceWidth, int(W));
                 setIn(props, kIOSurfaceHeight, int(H));
-                setIn(props, kIOSurfacePixelFormat, int(0x34323066));   // '420f'
+                setIn(props, kIOSurfacePixelFormat, int(0x34323066));
                 setIn(props, kIOSurfaceAllocSize, int(W * H + W * H / 2));
                 CFMutableArrayRef planes = CFArrayCreateMutable(nullptr, 2, &kCFTypeArrayCallBacks);
                 for (int pl = 0; pl < 2; pl++) {
@@ -6204,7 +5611,6 @@ int main(int argc, char** argv) {
                 }
                 if (yuv != nullptr) CFRelease(yuv);
             }
-            // the refusal: an ID no surface has
             TextureDesc td;
             td.format = PixelFormat::kBGRA8Unorm;
             td.width = td.height = 16;
@@ -6214,10 +5620,6 @@ int main(int argc, char** argv) {
                    "control, a texture over an IOSurface ID nobody made: " + (none != nullptr ? std::string("WRAPPED") : "refused: " + why));
         }
 #endif
-        // 9e. (--bisect) tri_flat under each group of the stream switched off in turn, and each alternative value on: when the
-        // draw hangs or writes nothing, this says which group it needs, one boot for all of it, each hang costing a reset. A
-        // variant that completes AND paints the 2016 pixels is the finding; one that completes and paints nothing says the
-        // group it lacks is what writes the colour. tailTimestampBit is not among them: that hang is measured (28 October).
         if (bisect && t) {
             struct Variant {
                 const char* name;
@@ -6264,8 +5666,6 @@ int main(int argc, char** argv) {
                 report(ok, std::string("bisect: tri_flat ") + v.name + ": " + (completed(*cb) ? "COMPLETED" : "hung") + ", " + describeTriangle(r) + status(*cb, gpu));
             }
         }
-        // 9f. the four stages compiled on the phone against the host's fixtures (the Kernel part as compareCompiled, then every
-        // Stage field), the two programs linked here, and the phone-compiled tri_flat drawn as 9a
         if (!hasCompiler()) {
             std::printf("probe: (no compiler in this build: the render stages were not compiled on the phone)\n");
         } else {
@@ -6316,11 +5716,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 10. (--metallib FILE FUNCTION) a kernel of the image's own: read off the phone's filesystem, compiled here, and run
-    // over the buffers, textures and samplers its metadata names, each buffer and texture prefilled with a canary. What
-    // is known afterwards: whether the front end and ir3 took it, whether the GPU finished it, and which buffers and
-    // textures it wrote and how much. What is NOT known: whether the values are right -- there is no reference here
-    // (hakios's kernelref.py has no texture path); that is the next instrument, not this one.
     for (const auto& [path, function] : metallibs) {
         std::string what = function + " of " + path;
         if (!hasCompiler()) {
@@ -6380,8 +5775,6 @@ int main(int argc, char** argv) {
             report(false, what + ": binds a threadgroup buffer, which this driver does not serve yet; not dispatched");
             continue;
         }
-        // the buffers: a constant one as long as its metadata says (or a page), a device one of a megabyte, every slot
-        // up to the highest index bound so that the descriptor table has no hole, all of them canary
         const uint32_t canary = 0xa5a5a5a5u;
         std::vector<std::shared_ptr<Buffer>> owned;
         std::vector<Binding> bindings(highest + 1);
@@ -6405,11 +5798,6 @@ int main(int argc, char** argv) {
             owned.push_back(b);
         }
         if (!ok) continue;
-        // the textures: a canary-filled 64x64 one at each declared texture index, readable and writable, of the element
-        // class the kernel's own instructions address it with (Kernel::textures, the core's walk of the NIR, which is
-        // what the dispatch checks a binding against): R32Uint for uint, R32Float for float; int has no served format
-        // and a dimension other than 2D no served texture, so those are refused here by name. A default sampler at each
-        // declared sampler index.
         std::vector<std::shared_ptr<Texture>> ownedTextures;
         std::vector<Sampler> ownedSamplers(samplers ? highestSampler + 1 : 0);
         Bindings all;
@@ -6480,8 +5868,6 @@ int main(int argc, char** argv) {
                     changed++;
                 }
             }
-            // FNV-1a over the whole buffer, so that a host reference (tools/air/kernelref.py in hakios) running the same
-            // kernel through LLVM over the same canary-filled buffers can print the same line and the two be compared
             uint64_t hash = fnv1a(back.data(), back.size() * 4);
             char text[240];
             if (changed == 0) {
@@ -6495,8 +5881,6 @@ int main(int argc, char** argv) {
             }
             written += text;
         }
-        // per texture: how many of its 64x64 pixels changed, and the hash of its whole Bo -- a reading, not a comparison,
-        // until the host reference has a texture path
         for (uint32_t index = 0; index < all.textures.size(); index++) {
             const Texture* t = all.textures[index];
             if (t == nullptr) continue;
@@ -6520,9 +5904,6 @@ int main(int argc, char** argv) {
                    status(*cb, gpu));
     }
 
-    // 11. (--bisect) end_only under each part of the dispatch stream switched off in turn, and under none of them: when
-    // every dispatch hangs (28 October: HLSQ busy, SP idle, the CP through its IB), this says which part the hang needs,
-    // one boot for all of it, each hang costing the kernel one reset. A variant that completes is the finding.
     if (bisect) {
         struct Variant {
             const char* name;
@@ -6536,7 +5917,6 @@ int main(int argc, char** argv) {
             off(o);
             variants.push_back(Variant{name, o});
         };
-        // 28 October, first round: every variant with the end hung, both without it completed. So the end it is; now its parts.
         without("without the end (RB_DONE_TS, CACHE_FLUSH_TS and their waits)", [](compute::Options& o) { o.tail = false; });
         without("with the end, the TIMESTAMP bit off (computerator's form)", [](compute::Options& o) { o.tailTimestampBit = false; });
         without("with only RB_DONE_TS and its wait", [](compute::Options& o) { o.tailCacheFlush = false; });
@@ -6561,11 +5941,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 12. (--recover) the GPU is hung on purpose, and the kernel must bring it back. The hang is the measured one:
-    // 4 Mi words in one CP_MEMCPY stopped the command processor on 27 October (125 000 took 4.2 ms), and the run and
-    // the system with it. With boot-arg gpu_recover=1 the kernel resets the core when a wait of a second or more
-    // comes to nothing, FAULTS rises by one, and the next command buffer is the core's own again. This goes last,
-    // because without that boot-arg it is the end of the run; the line says which it was.
     if (recover) {
         auto big1 = newBuffer(gpu, 16 * mb, &why), big2 = newBuffer(gpu, 16 * mb, &why);
         if (big1 && big2) {
@@ -6581,7 +5956,7 @@ int main(int argc, char** argv) {
             int64_t began = gpu.transport().nowNs();
             int sub = gpu.submit(0, *commands, 0, uint32_t(s.words().size()), {BoUse{&big1->bo(), false}, BoUse{&big2->bo(), true}},
                                  &fence);
-            int w = sub == 0 ? gpu.wait(0, fence, 2000000000) : -1;   // 2 s: over the kernel's one-second line
+            int w = sub == 0 ? gpu.wait(0, fence, 2000000000) : -1;
             int64_t took = (gpu.transport().nowNs() - began) / 1000000;
             uint64_t after = gpu.faults();
             if (sub != 0) {
@@ -6597,7 +5972,6 @@ int main(int argc, char** argv) {
                                                  : after == before ? " (NO reset: gpu_recover=1 missing, or recovery failed)"
                                                                    : " (MORE than one reset)"));
             }
-            // and after it: a command buffer committed now must run, and its bytes must land
             auto cb = queue->commandBuffer();
             cb->fill(*b, 0, 4096, 0xc3);
             cb->commit();

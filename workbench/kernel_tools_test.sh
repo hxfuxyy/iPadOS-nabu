@@ -1,15 +1,10 @@
 #!/bin/bash
-# The kernel's source tools (kernel/assemble.sh, export.sh, verify.sh, syntax-check.sh, and the LLVM stand-ins for cctools
-# in kernel/host/llvm) on a small made-up release: no
-# network, a few seconds. What is checked is what a kernel developer relies on: the tree is what the
-# repository says, an update touches only what changed, work in a tree is never run over, and an export
-# brings it back.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 failed=0 checks=0
-check() {       # check "what" command...
+check() {
 	local what=$1
 	shift
 	checks=$((checks + 1))
@@ -19,7 +14,7 @@ check() {       # check "what" command...
 		sed 's/^/    /' "$W/out" | head -12
 	fi
 }
-refuses() {     # refuses "what" "text it must say" command...
+refuses() {
 	local what=$1 text=$2
 	shift 2
 	checks=$((checks + 1))
@@ -29,7 +24,7 @@ refuses() {     # refuses "what" "text it must say" command...
 		sed 's/^/    /' "$W/out" | head -12
 	fi
 }
-says() {        # says "what" "text" command...
+says() {
 	local what=$1 text=$2
 	shift 2
 	checks=$((checks + 1))
@@ -41,7 +36,6 @@ says() {        # says "what" "text" command...
 }
 g() { git -c user.name=t -c user.email=t@localhost -c init.defaultBranch=main "$@"; }
 
-# --- a release of three files, and a kernel directory made for it ---------------------------------
 g init -q "$W/upstream"
 mkdir -p "$W/upstream/dir"
 printf 'int a(void)\n{\n\treturn 1;\n}\n' > "$W/upstream/a.c"
@@ -74,7 +68,6 @@ diff --git a/a.c b/a.c
 EOF
 T=$W/tree
 
-# --- assemble ------------------------------------------------------------------------------------
 check "a new tree is made" "$K/assemble.sh" "$T"
 check "the patch is applied" grep -q 'return 100' "$T/a.c"
 check "the overlay is copied in" cmp "$K/overlay/drivers/ours.c" "$T/drivers/ours.c"
@@ -84,7 +77,6 @@ refuses "an existing directory is not assembled over" "exists" "$K/assemble.sh" 
 says "an update with nothing new says so" "up to date" "$K/assemble.sh" --update "$T"
 check "the repository verifies" "$K/verify.sh"
 
-# --- an update touches only what changed ---------------------------------------------------------
 touch -d '2001-01-01' "$T/a.c" "$T/c.c" "$T/drivers/ours.c"
 printf 'int ours(void)\n{\n\treturn 11;\n}\n' > "$K/overlay/drivers/ours.c"
 says "a changed overlay file is brought over" "1 files updated" "$K/assemble.sh" --update "$T"
@@ -93,7 +85,6 @@ check "... and no other file touched" test "$(stat -c %Y "$T/a.c")" = "$(stat -c
 	"$(date -d @"$(stat -c %Y "$T/a.c")" +%Y)" = 2001
 check "... the changed one was" test "$(date -d @"$(stat -c %Y "$T/drivers/ours.c")" +%Y)" != 2001
 
-# --- work in the tree ----------------------------------------------------------------------------
 sed -i 's/return 2/return 200/' "$T/dir/b.c"
 printf 'int more(void)\n{\n\treturn 12;\n}\n' > "$T/drivers/more.c"
 mkdir -p "$T/BUILD" && echo object > "$T/BUILD/x.o"
@@ -112,7 +103,6 @@ check "... and the tree is clean again" test -z "$(git -C "$T" status --porcelai
 says "... and up to date" "up to date" "$K/assemble.sh" --update "$T"
 check "the repository verifies with the new work" "$K/verify.sh"
 
-# --- work in the tree and in the repository at once ----------------------------------------------
 sed -i 's/return 200/return 201/' "$T/dir/b.c"
 printf 'int ours(void)\n{\n\treturn 13;\n}\n' > "$K/overlay/drivers/ours.c"
 refuses "an update does not run over work when the repository changed too" "not in the repository" \
@@ -122,7 +112,6 @@ check "--discard throws the work away" "$K/assemble.sh" --update --discard "$T"
 check "... the tree is the repository's" grep -q 'return 200' "$T/dir/b.c"
 check "... with the repository's change" grep -q 'return 13' "$T/drivers/ours.c"
 
-# --- a patch written against the tree, by somebody else --------------------------------------------
 cat > "$W/theirs.patch" <<'PATCH'
 diff --git a/dir/b.c b/dir/b.c
 --- a/dir/b.c
@@ -168,7 +157,6 @@ sed -i 's/return 14/return 15/' "$T/drivers/theirs.c"
 refuses "patches are not applied over unexported work" "not in the repository" "$K/import-patch.sh" --tree "$T" "$W/theirs.patch"
 git -C "$T" checkout -q -- drivers/theirs.c 2> /dev/null || "$K/assemble.sh" --update --discard "$T" > /dev/null
 
-# --- the syntax check: every file of the overlay through the machine's clang ----------------------
 if command -v clang > /dev/null; then
 	cp "$HERE/../kernel/syntax-check.sh" "$K/"
 	mkdir -p "$K/deps/hostinc"
@@ -186,12 +174,10 @@ if command -v clang > /dev/null; then
 	printf 'int broken(void)\n{\n\treturn 0;\n}\n' > "$K/overlay/drivers/broken.c"
 	refuses "... and must come off the list once it compiles" "take it off" "$K/syntax-check.sh" --tree "$T"
 	: > "$K/syntax-check.skip"
-	# what a file prints is checked as the real build checks it: a format that does not go with its arguments
 	printf 'int printf(const char *, ...) __attribute__((format(printf, 1, 2)));\nint broken(void)\n{\n\tlong long big = 1;\n\treturn printf("%%d of %%s\\n", big);\n}\n' > "$K/overlay/drivers/broken.c"
 	refuses "a format that does not go with its arguments fails the check" "format specifies type" "$K/syntax-check.sh" --tree "$T"
 	printf 'int printf(const char *, ...) __attribute__((format(printf, 1, 2)));\nint broken(void)\n{\n\tlong long big = 1;\n\treturn printf("%%lld\\n", big);\n}\n' > "$K/overlay/drivers/broken.c"
 	says "... and one that does passes" "0 need the real build" "$K/syntax-check.sh" --tree "$T"
-	# --analyze: the static analyzer's findings in the overlay's own lines are listed, and nothing fails
 	printf 'int share(int n)\n{\n\tint parts = 0;\n\n\treturn n / parts;\n}\n' > "$K/overlay/drivers/broken.c"
 	says "the analyzer's finding in a file of the overlay is listed" "drivers/broken.c:5:.*Division by zero" \
 		"$K/syntax-check.sh" --tree "$T" --analyze
@@ -211,7 +197,6 @@ if command -v clang > /dev/null; then
 	check "(the tree as it was for what follows)" "$K/assemble.sh" --update "$T"
 fi
 
-# --- what must be refused ------------------------------------------------------------------------
 sed -i 's/return 3/return 300/' "$T/c.c"
 refuses "a changed file no topic claims stops the export" "c.c" "$K/export.sh" "$T"
 check "... and nothing of the repository was changed by it" test -f "$K/patches/0001-a.patch" -a -f "$K/overlay/drivers/ours.c"
@@ -224,8 +209,6 @@ refuses "a release that is not the pinned commit is not used" "not using it" "$K
 check "... and no half-made tree is left behind" test ! -e "$W/other"
 refuses "a directory that is no assembled tree is not exported" "not a tree" "$K/export.sh" "$W/upstream"
 
-# --- LLVM's Mach-O tools in the place of cctools' (kernel/host/llvm) ------------------------------
-# a stand-in for LLVM's directory whose tools print what they are given, one argument a line
 L=$W/llvm
 mkdir -p "$L"
 for t in ld64.lld llvm-libtool-darwin; do
@@ -238,8 +221,6 @@ XNU_CLANG_DIR=$L XNU_SDK_VERSION=16.5 "$LLVM/ld" -arch arm64 -alias_list "$W/ali
 check "the linker is told the platform first" test "$(head -4 "$W/ld.args" | tr '\n' ' ')" = "-platform_version 2 16.5 16.5 "
 check "an alias list becomes one -alias a line, in order, and the rest is passed on" \
 	test "$(tail -n +5 "$W/ld.args" | tr '\n' ' ')" = "-arch arm64 -alias _vm_map_external _vm_map -alias _IOMallocData_external _IOMallocData a.o -o kernel "
-# the kernel's link (it says -image_base): what lld does not implement is not given to it, the segments are
-# named so that lld orders them as XNU wants, and what lld writes is laid out by place-kernel.py
 (cd "$W" && XNU_CLANG_DIR=$L "$LLVM/ld" -arch arm64 -static -image_base 0xfffffff007004000 -segaddr __PRELINK_TEXT 0x1000 \
 	-segment_order __TEXT:__DATA_CONST -headerpad 152 -o kernel a.o > "$W/kernel-ld.args" 2> "$W/kernel-ld.err")
 args=$(tr '\n' ' ' < "$W/kernel-ld.args")

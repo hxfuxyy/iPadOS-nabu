@@ -20,10 +20,10 @@ select_system = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(select_system)
 
 SKIP = ('private/var/staged_system_apps', 'private/var/MobileAsset/')
-EXTRA = [   # path, mode, uid, gid
-    ('/private/var/db/uuidtext', 0o755, 272, 272),                      # logd
+EXTRA = [
+    ('/private/var/db/uuidtext', 0o755, 272, 272),
     ('/private/var/db/diagnostics/timesync', 0o755, 272, 272),
-    ('/private/var/containers', 0o755, 0, 0),                           # containermanagerd
+    ('/private/var/containers', 0o755, 0, 0),
     ('/private/var/containers/Data', 0o755, 0, 0),
     ('/private/var/containers/Shared', 0o755, 0, 0),
     ('/private/var/containers/Bundle', 0o755, 0, 0),
@@ -52,11 +52,10 @@ for e in select_system.entries(sys.argv[1]):
         links.append((e.get('Symbolic Link', ''), '/' + path))
 for path, mode, uid, gid in EXTRA:
     dirs.setdefault(path, (mode, uid, gid))
-dirs.pop('/private/var', None)          # the mount point itself: init sets it up
+dirs.pop('/private/var', None)
 for path in sorted(dirs):
     mode, uid, gid = dirs[path]
     print(f'd\t{mode:o}\t{uid}\t{gid}\t{path}')
 for target, path in links:
     print(f'l\t{target}\t{path}')
-# the time zone database is on the system volume
 print('l\t/usr/share/zoneinfo\t/private/var/db/timezone/zoneinfo')

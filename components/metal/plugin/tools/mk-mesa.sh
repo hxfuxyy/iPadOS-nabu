@@ -1,22 +1,4 @@
 #!/bin/bash
-# Mesa's shader compiler for the driver on the phone: the AIR front end (tools/mesa/air) and ir3 with the
-# patches in tools/mesa, cross-built for iOS with the kernel's compiler. What `make ios MESA=1` links
-# (tools/compiler.mk: HAKIOS_METAL_IOS_MESA_LIBS) and nothing else: the archives of the front end, ir3,
-# NIR and Mesa's utilities. No driver of Mesa's and no OpenGL comes out of it.
-#
-#   tools/mk-mesa.sh            into $XNUDEPS/build/mesa: mesa-VERSION/ (the sources, patched) and
-#                               build-$IOS_ARCH/ (the archives)
-#
-#   XNUDEPS     where the kernel's build keeps what it needs (kernel/env.sh sets it): the cross compiler is
-#               $XNUDEPS/host/bin/xnu-clang
-#   IOS_ARCH    arm64e (the default: iOS 26 and 27 load nothing else into their processes) or arm64 (16.5)
-#   THEOS       theos, for iPhoneOS16.5.sdk
-#
-# Mesa's release archive is taken from $XNUDEPS/build/mesa when it is there, else fetched from
-# archive.mesa3d.org; either way it is checked against the hash below. The sources are unpacked and patched
-# again whenever a patch changes; the front end is copied in at every run, so an edit of tools/mesa/air is
-# always in the next build. Needs meson, ninja, bison, flex, python3 with venv (Mako and PyYAML go into a
-# private environment), llvm-ar.
 set -euo pipefail
 VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
@@ -32,8 +14,6 @@ B=$XNUDEPS/build/mesa
 mkdir -p "$B"
 cd "$B"
 
-# the patches of a build of the compiler; ir3-dump.patch is not one of them (it is the host's fixture writer,
-# applied by tools/kernels.mk to a copy of ir3_cmdline.c)
 PATCHES=(air-frontend.patch air-ir3.patch freedreno-darwin.patch ir3-round-default.patch ir3-shift-split.patch
 	ir3-ssbo-subdword.patch ir3-glass-pressure.patch)
 STAMP=$(cd "$HERE/mesa" && cat "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)
@@ -47,8 +27,6 @@ if [ ! -d mesa-$VERSION ] || [ "$(cat mesa-$VERSION/.hakios-patches 2>/dev/null)
 	done
 	echo "$STAMP" > mesa-$VERSION/.hakios-patches
 fi
-# ours: copied in at every run (freedreno-darwin.patch's meson names src/hakios-drm, so it has to be there
-# for the build to be set up, though nothing of it is compiled here)
 rm -rf mesa-$VERSION/src/compiler/air mesa-$VERSION/src/hakios-drm
 cp -r "$HERE/mesa/air" mesa-$VERSION/src/compiler/air
 cp -r "$HERE/mesa/hakios-drm" mesa-$VERSION/src/hakios-drm
@@ -78,8 +56,6 @@ endian = 'little'
 [properties]
 needs_exe_wrapper = true
 INI
-# set up as the OpenGL build of the first generation was (softpipe and freedreno behind OSMesa), which is the
-# configuration known to set up on this target; only the compiler's archives are built from it
 BUILD=build-$IOS_ARCH
 [ -f $BUILD/build.ninja ] || meson setup $BUILD mesa-$VERSION --cross-file cross-$IOS_ARCH.ini --wrap-mode=nofallback \
 	--prefix=/hakios --libdir=lib --buildtype=release -Db_ndebug=true \
@@ -88,7 +64,6 @@ BUILD=build-$IOS_ARCH
 	-Dgles2=enabled -Dopengl=true -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dshader-cache=disabled \
 	-Dvalgrind=disabled -Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= -Dtools= -Dgallium-vdpau=disabled \
 	-Dgallium-va=disabled -Dgallium-xa=disabled -Dlmsensors=disabled -Dbuild-tests=false > meson-setup-$IOS_ARCH.log
-# the archives tools/compiler.mk links, in its order (MESA_ARCHIVE_PATHS of tools/kernels.mk)
 ARCHIVES="src/compiler/air/libair.a $(awk '/^MESA_ARCHIVE_PATHS *=/ { on = 1; next }
 	on { line = $0; more = line ~ /\\[ \t]*$/; sub(/\\[ \t]*$/, "", line); print line; if (!more) exit }' \
 	"$HERE/kernels.mk" | tr -s ' \t\n' ' ')"

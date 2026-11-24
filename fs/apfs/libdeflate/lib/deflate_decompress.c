@@ -327,7 +327,6 @@ do {									\
  * format we use, see the definitions of the *_decode_results[] arrays below.
  */
 
-
 /*
  * These are the TABLEBITS values we use for each of the DEFLATE Huffman codes,
  * along with their corresponding ENOUGH values.

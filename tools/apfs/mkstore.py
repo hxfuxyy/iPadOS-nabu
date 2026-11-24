@@ -37,9 +37,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VOLUME = 'HakiosStore'                 # apfs_store.h: the name is a gate, not decoration
-HEAD = 4096                             # APFS_STORE_PAYLOAD: the header block at the front
-
+VOLUME = 'HakiosStore'
+HEAD = 4096
 
 def bytes_arg(text):
     mult = {'k': 1 << 10, 'm': 1 << 20, 'g': 1 << 30}.get(text[-1:].lower())
@@ -48,7 +47,6 @@ def bytes_arg(text):
         raise argparse.ArgumentTypeError(
             'a slot must be a whole number of 4096-byte blocks and longer than %d' % HEAD)
     return n
-
 
 def main(argv):
     ap = argparse.ArgumentParser(usage=__doc__.strip().splitlines()[2].strip()[7:])
@@ -63,7 +61,6 @@ def main(argv):
     tmp = tempfile.mkdtemp(prefix='mkstore.')
     try:
         for i in range(args.slots):
-            # sparse here; mkapfs.py gives each one a real extent of its whole length
             with open(os.path.join(tmp, 'slot%d' % i), 'wb') as f:
                 f.truncate(args.slot_bytes)
         argv = [sys.executable, os.path.join(HERE, 'mkapfs.py'), '-o', args.output,
@@ -73,8 +70,6 @@ def main(argv):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # mkapfs.py writes the zeros out; on this machine they need not take room (on the flash they
-    # will, and the image is written there whole either way)
     if not args.dense:
         subprocess.call(['fallocate', '-d', args.output])
     size = os.path.getsize(args.output)
@@ -82,7 +77,6 @@ def main(argv):
           'bytes' % (args.output, VOLUME, args.slots, args.slot_bytes,
                      args.slot_bytes - HEAD, size))
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))

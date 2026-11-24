@@ -41,17 +41,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-I = os.environ.get('IOS') or os.environ.get('DARWIN_FW') or os.path.join(os.path.dirname(REPO), 'ios27')  # the unpacked IPSW
+I = os.environ.get('IOS') or os.environ.get('DARWIN_FW') or os.path.join(os.path.dirname(REPO), 'ios27')
 ROOT = I + '/rootfs'
 CACHE = I + '/dyld-strip'
-OBJ = os.environ.get('OBJ') or I + '/obj'           # what darwin/userland/root26-darwin.sh built: stage0
+OBJ = os.environ.get('OBJ') or I + '/obj'
 APFS = REPO + '/tools/apfs/mkapfs.py'
 PACSTRIP = REPO + '/arch/arm64/tools/pacstrip'
 WORK = os.environ.get("WORK", I + "/image-tree")
 CACHE_DIR = 'System/Cryptexes/OS/System/Library/Caches/com.apple.dyld'
-IMAGE_ROOT = 'hakios'                            # where stage0 mounts the small image
+IMAGE_ROOT = 'hakios'
 STAGE0 = os.environ.get('STAGE0') or OBJ + '/stage0'
-
 
 def stage0_root(path=STAGE0):
     """The directory the stage0 at path mounts the small image on: the one it runs init from
@@ -69,16 +68,9 @@ MIN_FILES = ['usr/lib/dyld', 'sbin/launchd', 'bin/ps', 'bin/df', 'usr/bin/uname'
              'usr/bin/id', 'usr/bin/true', 'usr/sbin/sysctl', 'usr/libexec/xpcproxy',
              'System/Library/CoreServices/SystemVersion.plist']
 
-
 PRUNED_APPS = ('Podcasts', 'Maps', 'Freeform', 'Music', 'Books', 'Setup', 'Journal', 'Bridge', 'Fitness',
                'SOSBuddy', 'Diagnostics', 'DiagnosticsService', 'SequoiaTranslator', 'Games', 'AppleTV', 'News',
                'ContinuityCaptureShieldUI')
-# What cannot work on this phone and is big (Darwin 27's image is 4.59 GB with the rules above, over the
-# 4 GiB - 1 that fastboot can send in one download): the RAW camera's neural networks, Metal portrait
-# filters, the A13 camera ISP's firmware, DriverKit
-# drivers (this kernel loads none), and frameworks whose code is in the shared cache while their resources
-# serve hardware or services not here (Apple Intelligence, camera effects, iWork document previews, the App
-# Store in Messages).
 PRUNED_PATHS = ('System/Library/CoreServices/RawCamera.bundle/RawSFD/',
                 'System/Library/CoreServices/RawCameraSupport.bundle/PlugIns.assets',
                 'System/Library/Isp/', 'System/Library/DriverExtensions/',
@@ -88,31 +80,17 @@ PRUNED_FRAMEWORK_RESOURCES = ('System/Library/PrivateFrameworks/iWorkImport.fram
                               'System/Library/PrivateFrameworks/IntelligenceFlowPlannerSupport.framework/',
                               'System/Library/PrivateFrameworks/CameraEffectsKit.framework/')
 EMOJI = 'System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc'
-# What select-system.py (16.5's rules: framework resources up to SMALL) leaves out and Darwin 27 cannot
-# do without: linkd dies at its start without the App Intents schema database ("AppIntentSchemas/
-# Database.swift:80: Fatal error: Failed to open database connection: databaseFileMissing"); and
-# QuartzCore's shader resource stays beside its bundle, even with hardware graphics disabled.
 KEPT_FILES = ('System/Library/PrivateFrameworks/AppIntentSchemas.framework/AppIntentSchemas.sqlite',
               'System/Library/Frameworks/QuartzCore.framework/default.metallib')
 LOCTABLE_KEEP = ('en', 'Base', 'English', 'en_US', 'en_GB')
-# METAL=1: what the Metal driver (components/metal/src/metal_driver.m) needs that the rules above leave out. SpringBoard
-# makes an MPSImageGaussianBlur (Siri's orb) as soon as Metal has a device, and MetalPerformanceShaders asserts
-# without its kernels' libraries ("metallib not found: default.metallib for identifier
-# com.apple.MetalPerformanceShaders.MPSImage", Darwin 27 under QEMU). 56 MB before compression, with RenderBox's.
-# RenderBox (SwiftUI's renderer, in SpringBoard and iconservicesagent among others) draws with Metal as well and
-# aborts without its own shaders (Darwin 27 under QEMU, once MPS had its libraries).
 MPS = 'System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/'
 METAL_FILES = tuple(MPS + f'{name}.framework/default.metallib' for name in ('MPSCore', 'MPSImage', 'MPSFunctions')) + \
     tuple(f'System/Library/PrivateFrameworks/RenderBox.framework/{name}.metallib' for name in ('default', 'archive'))
-# --metal: the Metal libraries that stay out all the same, 0.26 GB of machine learning's and the GPU tools' that
-# nothing on the screen draws with (GESS's MLX, Espresso, MPS's graph and neural network kernels, the GPU trace
-# replayer)
 METAL_LEFT_OUT = ('System/Library/PrivateFrameworks/GESS.framework/', 'System/Library/PrivateFrameworks/Espresso.framework/',
                   'System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSNDArray.framework/',
                   'System/Library/Frameworks/MetalPerformanceShaders.framework/Frameworks/MPSNeuralNetwork.framework/',
                   'System/Library/PrivateFrameworks/GPUToolsReplay.framework/')
 METAL = False
-
 
 def pruned(rel):
     if rel.startswith('Applications/'):
@@ -126,7 +104,6 @@ def pruned(rel):
         return True
     return rel.startswith('System/Library/Fonts/AppFonts/')
 
-
 def trim_emoji():
     """the emoji font with the strikes the screen uses only (userland/tools/font_trim.py, as 16.5)"""
     path = os.path.join(WORK, EMOJI)
@@ -134,8 +111,7 @@ def trim_emoji():
         return
     tmp = path + '.trim'
     subprocess.run([sys.executable, REPO + '/userland/tools/font_trim.py', 'emoji', path, tmp], check=True)
-    os.replace(tmp, path)       # the file in WORK is a hard link to the rootfs: replaced, not written through
-
+    os.replace(tmp, path)
 
 def trim_loctable(src, dst):
     """a .loctable with only the English and Base localizations (and its Loc* keys); False if it is not one"""
@@ -153,9 +129,7 @@ def trim_loctable(src, dst):
     shutil.copystat(src, dst)
     return True
 
-
 PRUNE = False
-
 
 def is_arm64e_macho(path):
     try:
@@ -173,18 +147,16 @@ def is_arm64e_macho(path):
         count = struct.unpack_from('>I', head, 4)[0]
         big = struct.unpack_from('>I', head)[0] == 0xcafebabf
         size = 32 if big else 20
-        # (as many entries as were read: a Java class file has this magic too, with its version where the count is)
         for i in range(min(count, 16, (len(head) - 8) // size)):
             cputype, subtype = struct.unpack_from('>ii', head, 8 + i * size)
             if cputype == 0x0100000c and (subtype & 0xff) == 2:
                 return True
     return False
 
-
 def selection(minimal):
     if minimal:
         chosen = [(rel, ROOT + '/' + rel) for rel in MIN_FILES if os.path.isfile(ROOT + '/' + rel)]
-        for dp, dn, fns in os.walk(ROOT + '/private/etc'):     # the user database, and the rest of /etc
+        for dp, dn, fns in os.walk(ROOT + '/private/etc'):
             for fn in fns:
                 full = os.path.join(dp, fn)
                 if os.path.isfile(full) and not os.path.islink(full):
@@ -193,8 +165,6 @@ def selection(minimal):
     spec = importlib.util.spec_from_file_location('sel', HERE + '/select-system.py')
     sel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sel)
-    # A launchd job is not usable without its executable. Framework-hosted daemons and large
-    # /usr programs otherwise fall through the 16.5 resource-size limits and leave clients waiting.
     kept_files = set(KEPT_FILES)
     if os.environ.get('METAL'):
         kept_files.update(METAL_FILES)
@@ -235,7 +205,6 @@ def selection(minimal):
                     chosen.append((prefix + rel, full))
     return chosen
 
-
 def english_lprojs():
     """
     The English LANGUAGE.lproj directories of the bundles that went in, made where they are missing. Since iOS
@@ -266,7 +235,6 @@ def english_lprojs():
                 made += 1
     return made
 
-
 def links(minimal):
     """the symbolic links of the root filesystem (all of them: they cost nothing)"""
     out = []
@@ -279,7 +247,6 @@ def links(minimal):
                     continue
                 out.append((rel, os.readlink(full)))
     return out
-
 
 def place(item):
     rel, src = item
@@ -295,22 +262,16 @@ def place(item):
             raise RuntimeError(f'pacstrip {rel}: {r.stderr.strip()}')
         shutil.copymode(src, dst)
         return 1
-    # A hard link where it can be one, as the cache's files are (main()): the tree is a few GB of files the
-    # image builder only reads, and the edits below (trim_emoji, default_wallpaper) replace a file rather
-    # than write through it. A copy where the rootfs is on another file system.
     try:
         os.link(src, dst)
     except OSError:
         shutil.copy2(src, dst)
     return 0
 
-
-# The Stripe collection: the colours there are, each drawn by CoreAnimation layers for any screen class
 STRIPE_COLLECTION = '2939274C-F444-4AA8-806E-6E3FAFBA79B1'
 OS_POSTER_MARKER = 'Library/Wallpaper/.hakios-os-poster'
 MERCURY_EXTENSION = 'System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex'
 STRIPE = {'green': 7365, 'yellow': 7370, 'orange': 7375, 'red': 7380, 'purple': 7385, 'blue': 7390, 'black': 7395}
-
 
 def wallpaper_identifier(name):
     """the Stripe wallpaper named NAME (a colour of STRIPE, or its number)"""
@@ -320,7 +281,6 @@ def wallpaper_identifier(name):
     if name.isdigit() and int(name) in STRIPE.values():
         return int(name)
     raise SystemExit(f"WALLPAPER={name}: one of {', '.join(STRIPE)}, default, os")
-
 
 def default_wallpaper():
     """
@@ -337,15 +297,12 @@ def default_wallpaper():
     mode = os.environ.get('WALLPAPER', 'yellow').strip().lower()
     marker = os.path.join(WORK, OS_POSTER_MARKER)
     if mode == 'os':
-        # The 27.2 hero is Mercury's procedural Celosia, not a .wallpaperCollection.
-        # A root-volume marker lets libhakios-poster choose it before /var has any posters.
-        # Keep the native descriptor/rendering path; do not seed a private archive format.
         extension = os.path.join(WORK, MERCURY_EXTENSION)
         for name in ('Info.plist', 'MercuryPosterExtension', 'default.metallib', 'Celosia.metallib'):
             if not os.path.isfile(os.path.join(extension, name)):
                 raise SystemExit(f'mkimage26: WALLPAPER=os needs {MERCURY_EXTENSION}/{name}')
         if os.path.lexists(marker):
-            os.remove(marker)       # never write through a rootfs hard link
+            os.remove(marker)
         with open(marker, 'w') as f:
             f.write('com.apple.MercuryPoster\ncelosia.timeOfDay\n')
         print('mkimage26: the OS hero poster is Mercury / celosia.timeOfDay (needs metal=1)')
@@ -353,7 +310,6 @@ def default_wallpaper():
     if os.path.lexists(marker):
         os.remove(marker)
     if mode == 'default':
-        # the system's own default (on the iPad 9's 27.2: 7570 of the iPadOS 17 collection), drawn with Metal
         print('mkimage26: the default wallpaper is the system\'s own')
         return
     identifier = wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
@@ -368,13 +324,10 @@ def default_wallpaper():
         plistlib.dump(defaults, f)
     print(f'mkimage26: the default wallpaper is Stripe {identifier}')
 
-
 JB = os.environ.get('JB') or REPO + '/components/tweaks/jb/root/var/jb'
 if JB == '1':
     JB = REPO + '/components/tweaks/jb/root/var/jb'
-# what Sileo moves, copies and removes files with as root, from /bin (userland/build.sh's SILEO_BIN)
 SILEO_BIN = ('chmod', 'cp', 'mkdir', 'mv', 'rm', 'sh')
-
 
 def package_prefix():
     """JB=1 requires the downloaded prefix; JB=DIR selects another; JB=0 omits it.
@@ -400,19 +353,14 @@ def package_prefix():
     helper = os.path.join(dst, 'Applications/Sileo.app/giveMeRoot')
     if not os.path.isfile(helper):
         raise SystemExit('mkimage26: bootstrap has no Sileo giveMeRoot')
-    os.chmod(helper, 0o4755)  # mkapfs sets image uid/gid to 0, independent of host owner
+    os.chmod(helper, 0o4755)
     os.makedirs(os.path.join(WORK, 'private/preboot/jb-rw'), exist_ok=True)
-    # ldid is a runtime dependency of the IPA installer, fetched by mk-jb.sh.
     if not os.path.isfile(os.path.join(dst, 'usr/bin/ldid')):
         raise SystemExit('mkimage26: missing device ldid; rerun components/tweaks/tools/mk-jb.sh')
     trollstore_app()
-    # The prefix's apps (Sileo) as system applications too: iPadOS 27's LaunchServices refused to register them from
-    # /var/jb ("Unable to register /private/preboot/jb-rw/procursus/Applications/Sileo.app", seen on the tablet),
-    # while /Applications' are found at boot as TrollStore's is. The copy keeps giveMeRoot set-user-ID (root in the image).
     for app in apps:
         system = os.path.join(WORK, 'Applications', app)
         if app == 'Sileo.app' and os.path.lexists(system):
-            # The app and its set-ID helper must come from the same package.
             if os.path.islink(system) or not os.path.isdir(system):
                 os.unlink(system)
             else:
@@ -424,7 +372,6 @@ def package_prefix():
         link = os.path.join(WORK, 'bin', name)
         if not os.path.lexists(link):
             os.symlink('/var/jb/usr/bin/' + name, link)
-    # apt-key uses /bin/sh and Procursus maintainer scripts use /usr/bin/env.
     os.makedirs(os.path.join(WORK, 'usr/bin'), exist_ok=True)
     env = os.path.join(WORK, 'usr/bin/env')
     if not os.path.lexists(env):
@@ -432,7 +379,6 @@ def package_prefix():
     files = sum(len(f) + len(d) for _, d, f in os.walk(dst))
     print(f'mkimage26: the package manager\'s prefix as /jb ({files} entries), {", ".join(apps) or "no applications"} '
           f'in the writable preboot prefix, /bin/{{{",".join(SILEO_BIN)}}} into it')
-
 
 def load_dylib(path, name):
     """Add a load command in existing Mach-O header padding; fail rather than shift code."""
@@ -450,7 +396,7 @@ def load_dylib(path, name):
         cmd, cmdsize = struct.unpack_from('<II', data, at)
         if cmdsize < 8 or at + cmdsize > end:
             raise ValueError('invalid Mach-O load commands')
-        if cmd == 0x19:  # LC_SEGMENT_64
+        if cmd == 0x19:
             nsects = struct.unpack_from('<I', data, at + 64)[0]
             for i in range(nsects):
                 offset = struct.unpack_from('<I', data, at + 72 + i * 80 + 48)[0]
@@ -464,7 +410,6 @@ def load_dylib(path, name):
     struct.pack_into('<II', data, 16, ncmds + 1, size + length)
     with open(path, 'wb') as f:
         f.write(data)
-
 
 def trollstore_app():
     """Use the release UI with our set-ID helper: no dependency on persona 99/CoreTrust."""
@@ -489,7 +434,6 @@ def trollstore_app():
     ldid = os.environ.get('LDID') or shutil.which('ldid')
     if not ldid:
         raise SystemExit('mkimage26: set LDID to the host ldid executable')
-    # Keep release entitlements (persona, document access, no-container), but mark ad hoc.
     for name in ('TrollStore', 'PersistenceHelper'):
         path = app + '/' + name
         ent = subprocess.run([ldid, '-e', path], check=True, capture_output=True).stdout
@@ -502,7 +446,6 @@ def trollstore_app():
     os.chmod(app + '/trollstorehelper', 0o4755)
     os.chmod(app + '/persona.dylib', 0o755)
     print('mkimage26: TrollStore UI + set-ID HakiOS IPA installer in /Applications/TrollStore.app')
-
 
 def modem_firmware():
     """
@@ -526,9 +469,7 @@ def modem_firmware():
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(dst) for f in fs)
     print(f'mkimage26: the modem\'s firmware as /fw ({size / 1e6:.0f} MB)')
 
-
 def nabu_modem_firmware():
-    # Keep staging available for boots without the UFS partition service.
     if os.environ.get('NABU_MODEM_FW') != '1':
         return
     from pathlib import Path
@@ -542,7 +483,6 @@ def nabu_modem_firmware():
             staging.stage_system_firmware(source, Path(WORK))
         except (OSError, ValueError) as error:
             raise SystemExit(f'mkimage26: WCN3990 firmware: {error}') from error
-
 
 def angels_placed():
     """
@@ -558,7 +498,6 @@ def angels_placed():
     src = ROOT + '/System/Library/LaunchAngels'
     return {name for name in os.listdir(src) if name.endswith('.plist')} if os.path.isdir(src) else set()
 
-
 def write_job_cache(jobs):
     """
     System/Library/xpc/launchd.plist with our jobs. On a normal (not restore) boot launchd takes its jobs
@@ -573,9 +512,6 @@ def write_job_cache(jobs):
     angels = angels_placed()
     for name in sorted(os.listdir(jobs)):
         if name.endswith('.plist'):
-            # (an angel is in the same dictionary, by its own directory's path: that path is what launchd
-            # knows an angel by, as Apple's cache has com.apple.PosterBoard; left out, it was no job at all,
-            # and PosterBoard never ran)
             where = 'LaunchAngels' if name in angels else 'LaunchDaemons'
             with open(os.path.join(jobs, name), 'rb') as f:
                 daemons[f'/System/Library/{where}/' + name] = plistlib.load(f)
@@ -584,7 +520,6 @@ def write_job_cache(jobs):
     with open(os.path.join(WORK, 'System/Library/xpc/launchd.plist'), 'wb') as f:
         plistlib.dump(cache, f, fmt=plistlib.FMT_BINARY)
     print(f'mkimage26: launchd job cache with {len(daemons)} jobs')
-
 
 def main():
     global PRUNE, METAL
@@ -595,7 +530,7 @@ def main():
     if len(out) != 1:
         sys.exit(__doc__)
     if os.environ.get('WALLPAPER', '').strip().lower() not in ('default', 'os'):
-        wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))     # (a wrong name stops the build here, not after it)
+        wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
     if os.path.exists(WORK):
         shutil.rmtree(WORK)
     os.makedirs(WORK)
@@ -605,13 +540,12 @@ def main():
     if stage0_root() != IMAGE_ROOT:
         print(f'mkimage26: this stage0 mounts the small image on /{stage0_root()}: a link to /{IMAGE_ROOT} there')
         os.symlink(IMAGE_ROOT, os.path.join(WORK, stage0_root()))
-    chosen = list(dict(selection(minimal)).items())      # (one source for each path: the last)
+    chosen = list(dict(selection(minimal)).items())
     if PRUNE:
         chosen = [(rel, src) for rel, src in chosen if not pruned(rel)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         stripped = sum(pool.map(place, chosen))
     lprojs = english_lprojs()
-    # launchd: ours first (stage0), Apple's as launchd.darwin
     os.replace(os.path.join(WORK, 'sbin/launchd'), os.path.join(WORK, 'sbin/launchd.darwin'))
     shutil.copy2(STAGE0, os.path.join(WORK, 'sbin/launchd'))
     for rel, target in links(minimal):
@@ -620,26 +554,20 @@ def main():
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.symlink(target, dst)
-    # the audio server's output device (root26-darwin.sh): the HAL loads plug-ins from this directory only
     hal = os.path.join(WORK, 'System/Library/Audio/Plug-Ins/HAL/HakiosAudio.driver')
     if not os.path.lexists(hal):
         os.makedirs(os.path.dirname(hal), exist_ok=True)
         os.symlink('/hakios/lib/HakiosAudio.driver', hal)
-    # the Metal plug-in: Metal opens /System/Library/Extensions/<the accelerator's MetalPluginName>.bundle
     plugin = os.path.join(WORK, 'System/Library/Extensions/HakiosMetal.bundle')
     if not os.path.lexists(plugin):
         os.makedirs(os.path.dirname(plugin), exist_ok=True)
         os.symlink('/hakios/lib/HakiosMetal.bundle', plugin)
-    # the jobs are ours (/hakios/LaunchDaemons, from mkjobs.py), as on 16.5: Apple's own lists go
     for rel in ('System/Library/NanoLaunchDaemons', 'System/Library/LaunchAngels', 'System/Library/xpc/launchd.plist'):
         path = os.path.join(WORK, rel)
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
         elif os.path.lexists(path):
             os.remove(path)
-    # LAUNCHDAEMONS=DIR: the jobs go into the system volume itself. Darwin 26's launchd counts a job as a
-    # system service (one that may claim an event stream: notifyd's com.apple.notifyd.matching) only when
-    # its plist was loaded from there; through the link to /hakios (another volume) none of them is.
     ld = os.path.join(WORK, 'System/Library/LaunchDaemons')
     if os.path.isdir(ld) and not os.path.islink(ld):
         shutil.rmtree(ld)
@@ -677,10 +605,8 @@ def main():
     if os.path.getsize(out[0]) > 0xffffffff:
         if not METAL:
             raise SystemExit('System image exceeds fastboot\'s 4 GiB - 1 download limit')
-        # (--metal: an image for the flash, which has no such limit)
         print(f'mkimage26: {os.path.getsize(out[0]) / 1e9:.2f} GB: for the flash only (darwin/tools/darwin-write.py), '
               'past what one fastboot download takes into RAM')
-
 
 if __name__ == '__main__':
     main()

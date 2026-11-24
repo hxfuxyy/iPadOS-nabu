@@ -17,7 +17,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / 'kernel/overlay'
 
-
 def overlay_files():
     """(file in the repository, its path in the kernel's tree) for every file the kernel's overlay adds: kernel/overlay,
     and the directories of the top kernel/lib.sh's OVERLAY_PLACES maps into the tree (arch/arm64/kernel, crypto, fs/)"""
@@ -36,7 +35,6 @@ READ = re.compile(r'(?:PE_parse_boot_argn|PE_parse_boot_arg_str|PE_parse_boot_ar
 COMMENT = re.compile(r'/\*.*?\*/', re.S)
 SOURCES = ('.c', '.cpp', '.h', '.s', '.m')
 
-
 def comment_lines(text):
     """The lines of every block comment, without the comment's own marks."""
     lines = []
@@ -45,7 +43,6 @@ def comment_lines(text):
             lines.append(re.sub(r'^\s*\*? ?', '', line.rstrip()) if line.strip() not in ('', '*') else '')
         lines.append('')
     return lines
-
 
 def sentence(name, lines, index, rows_end=False):
     """The sentence of comment line `index` (with the lines that carry on its entry) that names `name`;
@@ -56,12 +53,10 @@ def sentence(name, lines, index, rows_end=False):
     for more in lines[index + 1:index + 6]:
         if more.strip() == '' or re.match(r'\s*[A-Za-z0-9_]+=\S', more) or rows_end and re.match(r'\s*\d+\s{2,}\S', more):
             break
-        # a table of arguments: its continuation lines are indented further than the entry itself
         if re.match(r'^\s*' + re.escape(name) + r'=\S*\s{2,}', line) and len(more) - len(more.lstrip()) <= indent:
             break
         text += ' ' + more.strip()
     text = re.sub(r'\s+', ' ', text)
-    # the sentence that names the argument, and no more
     start = text.find(name)
     before = max(text.rfind('. ', 0, start), text.rfind('): ', 0, start))
     text = text[before + 2 if before >= 0 else 0:].lstrip(': ')
@@ -69,7 +64,6 @@ def sentence(name, lines, index, rows_end=False):
     if end:
         text = text[:text.find(name) + end.end()]
     return re.sub(r'^\(?[Bb]oot-args? ', '', text).strip()
-
 
 def describe(name, lines):
     """What a comment says of `name=`: from the line that names it to the end of that entry -- the next
@@ -85,20 +79,18 @@ def describe(name, lines):
         if len(text) > len(best) and len(text) > len(name) + 4:
             best = text
             if 'oot-arg' in line:
-                break                   # (a comment written to say what the argument is wins)
+                break
     if not best:
         mentioned = re.compile(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])')
         for index, line in enumerate(lines):
             if mentioned.search(line):
                 text = sentence(name, lines, index, rows_end=True)
-                # (from the clause that names it: not "looked at; held for ...", nor "and the main ...")
                 cut = text.rfind('; ', 0, text.find(name))
                 text = re.sub(r'^(?:\.\.\. |and |or |then )+', '', text[cut + 2 if cut >= 0 else 0:])
                 if len(text) > len(name) + 4:
                     best = text if text.startswith(name) else text[0].upper() + text[1:]
                     break
     return best[:300].rstrip() + ('…' if len(best) > 300 else '')
-
 
 def collect():
     """{file: {name: description}} over the overlay and the patches' added lines."""
@@ -126,24 +118,20 @@ def collect():
                 found.setdefault(file, {}).update({name: describe(name, comments) for name in sorted(set(names))})
     return found
 
-
 B = 'bsd/dev/board/'
 AREAS = [
     ('Display, graphics and input', ('iokit/Kernel/MiniIOMobileFramebuffer', 'iokit/Kernel/MiniIOSurface', 'iokit/Kernel/BoardGPU',
-                                     B + 'adreno', B + 'backlight', B + 'input', B + 'drivers', B + 'goodix', B + 'fts',
-                                     B + 'buttons', B + 'virtio_input')),
+                                     B + 'adreno', B + 'backlight', B + 'input', B + 'drivers',
+                                     B + 'buttons', B + 'nt36523', B + 'slpi')),
     ('Power, CPU and temperature', (B + 'cpufreq', B + 'scmi_perf', B + 'ddr', B + 'bench', B + 'thermal', B + 'cputop',
                                     B + 'battery', 'iokit/Kernel/BoardBattery', 'osfmk/arm64/cpu_idle', 'osfmk/arm64/psci_smp',
                                     'iokit/Kernel/GenericARMPE', 'iokit/Kernel/IOPMrootDomain')),
-    ('Sound, camera, haptics, flashlight', (B + 'adsp', B + 'audio', B + 'sound', B + 'speaker', B + 'guard', B + 'mic',
-                                            B + 'virtio_sound', B + 'camera', B + 'haptic', B + 'torch')),
-    ('Wi-Fi, Bluetooth and network', (B + 'wifi', B + 'wlfw', B + 'qmi', B + 'lx', B + 'sta', B + 'net', B + 'virtio_net',
+    ('Sound and camera', (B + 'adsp', B + 'audio', B + 'sound', B + 'speaker', B + 'guard', B + 'mic', B + 'camera')),
+    ('Wi-Fi, Bluetooth and network', (B + 'mpss', B + 'qmi', B + 'sta', B + 'net',
                                       B + 'apple80211', B + 'bt_uart', 'iokit/Kernel/BoardWLAN', 'iokit/Kernel/MiniIONetworkStack')),
-    ('Storage and file systems', (B + 'ufs', B + 'virtio_blk', B + 'sparse', B + 'image', B + 'apfs_check', 'bsd/miscfs/',
-                                  'bsd/dev/memdev', 'bsd/vfs/')),
+    ('Storage and file systems', (B + 'ufs', B + 'image', 'bsd/miscfs/', 'bsd/dev/memdev', 'bsd/vfs/')),
 ]
 REST = 'Kernel core, processes and diagnostics'
-
 
 def area_of(file):
     for title, prefixes in AREAS:
@@ -151,10 +139,8 @@ def area_of(file):
             return title
     return REST
 
-
 def cell(text):
     return text.replace('|', '\\|') if text else '—'
-
 
 def render(found):
     total = sum(len(names) for names in found.values())
@@ -209,7 +195,6 @@ def render(found):
             out.append('')
     return '\n'.join(out)
 
-
 def main():
     text = render(collect())
     if '--check' in sys.argv:
@@ -224,7 +209,6 @@ def main():
     else:
         print(text)
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

@@ -1,56 +1,135 @@
-# iPadOS on Xiaomi Pad 5
+# iPadOS on Xiaomi Pad 5 (`nabu`)
 
-HakiOS runs iPadOS 27.2 (24B119, iPad12,1) on the Xiaomi Pad 5 (`nabu`, Snapdragon 860). Android stores the iPadOS system image as a Dynamic System Update (DSU). The PC starts the loader and kernel from RAM over fastboot. A normal reboot returns to Android.
+Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm SM8150)** using an open-source `xnu-12377.121.6` kernel (`kernel/UPSTREAM`) paired with a minimal UEFI chainloader and APFS DSU image builder.
 
-## Quick start
+![Xiaomi Pad 5 boot architecture](Documentation/assets/banner.svg)
 
-You need a Pad 5 with an unlocked bootloader, root in Android for the one-time DSU installation, and a Linux PC with `adb` and `fastboot`. Prepare matching `system27-ipad.apfs` and `hakios.img` files using the [build guide](Documentation/building.md).
+> [!IMPORTANT]
+> **Clean-room & redistribution policy:** This repository contains **zero** Apple proprietary binaries, IPSW files, `dyld_shared_cache` extracts, DeviceTree files, identity headers, or Xiaomi/Qualcomm firmware blobs. Everything proprietary is fetched directly from official upstream sources or extracted locally from your own device at build time:
+> - **Apple XNU (`xnu-12377.121.6`)** is fetched from `apple-oss-distributions/xnu` by `kernel/assemble.sh`.
+> - **Apple IPSW (`iPad12,1_27.2_24B119_Restore.ipsw`)** is downloaded locally from Apple's CDN on demand via `darwin/tools/fetch-ipsw.sh` or `darwin/tools/unpack.sh --fetch`, then unpacked and patched only in your local build directory.
+> - **Touch & SoC firmware** (`novatek_nt36523_k82_fw01.bin`, `fw/`, UEFI outputs) must be supplied from your own device and kept under gitignored `firmware/nabu/`.
 
-1. With the tablet in Android and USB debugging authorized, install the system image once.
+---
 
-   ```sh
-   bash darwin/tools/dsu-install.sh system27-ipad.apfs
-   ```
+## Status
 
-   Replacing a DSU deletes the previous DSU and can erase its iPadOS data. Keep an existing working DSU when updating only `hakios.img`. Installation needs space for the temporarily copied image, the DSU system image and DSU userdata. The [Android installer](tools/android/hakios-installer/) is also available as source. Its compatibility varies by Android build. If installation returns to Android, check `adb shell su -c 'gsi_tool status'` for an installed image before starting iPadOS.
+| Feature | Description | State |
+|---|---|---|
+| Display | 120 Hz | ✅ |
+| Touchscreen | | ✅ |
+| Internal Storage | HFS+ data volume | ✅ |
+| Side Buttons | | ✅ |
+| Light Sensor | SLPI illuminance readings and automatic brightness enabled by default | ✅ |
+| Accelerometer Sensor | SLPI auto-rotation enabled by default | ✅ |
+| Compass Sensor | | ❌ |
+| Gyroscope Sensor | | ❌ |
+| Hall Sensor | | ✅ |
+| Temperature Sensor | | ✅ |
+| Battery | | ✅ |
+| Charging | | ✅ |
+| USB Host Mode | | ❌ |
+| USB Device Mode | | ✅ |
+| USB Power Delivery | | ❌ |
+| WLAN | WCN3990 scans by default and after a power toggle; joining a network fails | ❌ |
+| Bluetooth | WCN3990 over UART; nearby device discovery verified | ✅ |
+| CPU | | ✅ |
+| GPU | Metal | ✅ |
+| Brightness | | ✅ |
+| Sleep / Wake | | ✅ |
+| Rotation | volume keys | ✅ |
+| Speakers | | ❌ |
+| Microphone | | ❌ |
+| Camera | | ❌ |
+| 120 FPS | 38-80 fps now | ❌ |
+| Video Decoding | Venus | ❌ |
+| USB Networking | Enabled by default; internet through the host bridge | ✅ |
+| Audio DSP | ADSP | ✅ |
+| Sileo | Opens and installs packages; LaunchServices rejects new app registration | ✅ |
+| Tweaks | ElleKit | ❌ |
+| Apple Account / App Store | | ❌ |
 
-2. Put the tablet in fastboot with `adb reboot bootloader` if Android is still running. Then start iPadOS.
+---
 
-   ```sh
-   fastboot boot hakios.img
-   ```
+## Temporary Internet over USB Cable (`scripts/usb-internet.sh`)
 
-3. To return to Android, run `fastboot -s xnuloader reboot`. The loader lets XNU finish writing the HFS+ data volume before resetting.
+While WCN3990 association is still being debugged, USB networking (`en0` over USB NCM/RNDIS through the host bridge) is enabled by default so the tablet has full network access over USB:
 
-## Status on the tablet
+```sh
+sudo bash scripts/usb-internet.sh
+```
 
-| Feature | Status | Details |
-| --- | :---: | --- |
-| Boot and display | ✅ | Home screen reached. The LCD runs at 120 Hz. Frame rate varies. |
-| Touch, buttons, brightness and sleep/wake | ✅ | Working. Touch requires the tablet's Novatek firmware when building XNU. |
-| GPU and Metal | ✅ | Adreno 640 renders Core Animation, including Liquid Glass. |
-| Sensors | 🟡 | Auto-rotation and ambient light readings verified. Gyroscope and compass data remain unverified. |
-| Storage | ✅ | APFS system image and persistent HFS+ data volume. |
-| Bluetooth | ✅ | Nearby device discovery verified. |
-| Wi-Fi | 🟡 | Scans and returns after toggling. Joining a network still fails. |
-| USB networking | ✅ | Internet access through the Linux host is available. See the [Nabu notes](devices/nabu/README.md#usb-networking). |
-| Audio | ❌ | CoreAudio sends PCM to the ADSP. Speakers are silent, and microphone recording remains unverified. |
-| Sileo and tweaks | 🟡 | Sileo opens. Registration of newly installed apps and tweak injection remain unresolved. |
-| Other peripherals and services | ❌ | Camera, hardware video decoding, USB host mode and Apple Account/App Store are pending. |
+Useful variants:
 
-## Builds
+```sh
+sudo bash scripts/usb-internet.sh --status      # show bridge interface and route state
+sudo bash scripts/usb-internet.sh --down        # tear down NAT / forwarding rules cleanly
+```
 
-See the [build workflows](Documentation/build-workflows.md) for APK, UEFI and APFS builds.
+For manual host-bridge usage or logs, see `darwin/tools/usbnet-host.py`.
 
-## Source layout
+---
 
-| Path | Contents |
-| --- | --- |
-| [devices/nabu](devices/nabu/) | Board configuration, boot defaults and device notes |
-| [arch/arm64/boot](arch/arm64/boot/) | UEFI integration, USB loader and boot image tools |
-| [kernel](kernel/), [drivers](drivers/), [fs](fs/) | XNU assembly, system and device drivers |
-| [darwin](darwin/), [components](components/) | iPadOS image tooling and runtime components |
-| [tools/android/hakios-installer](tools/android/hakios-installer/) | Android DSU installer source |
-| [workbench](workbench/) | Host-side tests |
+## Quick Start (Helper Scripts)
 
-This port builds on `xnu-12377.121.6`. The build uses your own iPadOS IPSW and tablet firmware locally. See [licenses and upstream credits](NOTICE.md).
+All day-to-day workflows live in `scripts/`:
+
+| Script | Purpose |
+|---|---|
+| `scripts/build-all.sh` | Fetches `iPad12,1` (`24B119`) IPSW from Apple CDN (if absent), strips PAC, builds XNU + APFS images + `hakios.img`, and builds the Android DSU installer APK |
+| `scripts/install-dsu.sh` | Installs `root26-dsu.apfs`, `system27-ipad.apfs`, and `hakios.img` onto the connected Nabu over ADB/fastboot |
+| `scripts/boot.sh` | Boots Nabu into iPadOS via `fastboot boot` using the built Android boot image |
+| `scripts/logs.sh` | Captures kernel & early-boot logs from the device |
+| `scripts/usb-internet.sh` | Bridges internet from your Linux host over USB to the tablet |
+
+Example end-to-end local build:
+
+```sh
+bash scripts/build-all.sh --work "$PWD/build"
+```
+
+Pass `--skip-apk`, `--skip-kernel`, `--skip-system`, or `--wallpaper <name>` as needed (`bash scripts/build-all.sh --help`).
+
+---
+
+## Building from Source & GitHub Workflows
+
+- **Device configuration:** [`devices/nabu/`](devices/nabu/README.md) (`board.dts`, `soc.dtsi`)
+- **Build guides:** [Building guide](Documentation/building.md) and [GitHub Actions workflows](Documentation/build-workflows.md)
+- **UEFI chainloader:** [UEFI inputs](arch/arm64/boot/uefi/README.md) and [Loader docs](arch/arm64/boot/README.md)
+- **Automated workflows** in `.github/workflows/`:
+  - `.github/workflows/check.yml` — runs `make check`, `kernel/verify.sh`, and `kernel/syntax-check.sh` on every push and PR.
+  - `.github/workflows/build-apk.yml` — builds the Android DSU installer (`tools/android/hakios-installer/build.sh`).
+  - `.github/workflows/build-uefi.yml` — builds `SILICIUM_UEFI.fd` and `BootShim.bin` on self-hosted `nabu-build` runners.
+  - `.github/workflows/build-system.yml` — automatically fetches the official IPSW, compiles XNU, unpacks/patches iPadOS 27.2, and packs `system27-ipad.apfs`, `root26-dsu.apfs`, and `hakios.img`.
+
+Run the offline verification suite locally at any time:
+
+```sh
+make check
+```
+
+---
+
+## Repository Structure
+
+| Directory | Contents |
+|---|---|
+| `scripts/` | High-level user scripts (`build-all.sh`, `usb-internet.sh`, `install-dsu.sh`, `boot.sh`, `logs.sh`) |
+| `devices/nabu/` | Xiaomi Pad 5 (`nabu` / SM8150) device tree, clocks, PMICs, and boot arguments |
+| `arch/arm64/` | UEFI loader, `BootShim` integration, `pacstrip`, generic ARM64 kernel glue (`psci`, `gicv3`, MMU/PAC) |
+| `kernel/` | `xnu-12377.121.6` patch series, dependency wrappers, assemble/export/verify scripts |
+| `drivers/` | SM8150 kernel drivers (`adreno`, `nt36523`, `bt_uart`, `mpss`, `slpi`, `adsp`, `battery`, `thermal`, `ufs`, IOKit shims) |
+| `fs/` | APFS and RAMFS VFS drivers (`apfs`, `ramfs`) |
+| `darwin/` | IPSW downloader (`fetch-ipsw.sh`), unpacker, APFS image builder (`mkimage26.py`), launchd & userland hooks |
+| `components/` | Core subsystems: Metal (`components/metal/`), Apple ID stubs, HFS+, camera, audio, tweaks |
+| `tools/` | Build/validation utilities (`boards.py`, `bootargs.py`, `apfs/`, `android/hakios-installer/`, `lint.sh`, `check-publishable.sh`) |
+| `Documentation/` | Subsystem notes (`building.md`, `build-workflows.md`, `boot-args.md`, `adreno-a640.md`, `bluetooth.md`, `dsudata.md`, etc.) |
+| `workbench/` | Host-side C and Python test suite (`make test` / `make check`) |
+
+---
+
+## Documentation & Licenses
+
+- [Documentation index](Documentation/README.md) · [Boot arguments](Documentation/boot-args.md) · [DSU data volume](Documentation/dsudata.md)
+- Licensing details and upstream component notices live in [NOTICE.md](NOTICE.md) and [`LICENSES/`](LICENSES/). Apple XNU sources and APSL-2.0 components follow [APSL-2.0](LICENSES/other/APSL-2.0); original repository tooling and board files are under [MIT](LICENSES/preferred/MIT).

@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2017 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -34,7 +34,6 @@
 #include <sys/malloc.h>
 #include <sys/mount.h>
 #include <sys/vnode.h>
-
 
 #include "hfs.h"
 #include "hfs_cnode.h"
@@ -53,17 +52,17 @@ static int btree_journal_modify_block_end(struct hfsmount *hfsmp, struct buf *bp
 
 void btree_swap_node(struct buf *bp, __unused void *arg);
 
-/* 
+/*
  * Return btree node size for given vnode.
  *
- * Returns: 
- * 	For btree vnode, returns btree node size. 
+ * Returns:
+ * 	For btree vnode, returns btree node size.
  * 	For non-btree vnodes, returns 0.
  */
 u_int16_t get_btree_nodesize(struct vnode *vp)
 {
 	BTreeControlBlockPtr btree;
-	u_int16_t node_size = 0; 
+	u_int16_t node_size = 0;
 
 	if (vnode_issystem(vp)) {
 		btree = (BTreeControlBlockPtr) VTOF(vp)->fcbBTCBPtr;
@@ -78,7 +77,7 @@ u_int16_t get_btree_nodesize(struct vnode *vp)
 OSStatus SetBTreeBlockSize(FileReference vp, ByteCount blockSize, __unused ItemCount minBlockCount)
 {
 	BTreeControlBlockPtr	bTreePtr;
-	
+
 	hfs_assert(vp != NULL);
 	hfs_assert(blockSize >= kMinNodeSize);
     if (blockSize > MAXBSIZE )
@@ -86,19 +85,18 @@ OSStatus SetBTreeBlockSize(FileReference vp, ByteCount blockSize, __unused ItemC
 
 	bTreePtr = (BTreeControlBlockPtr)VTOF(vp)->fcbBTCBPtr;
 	bTreePtr->nodeSize = blockSize;
-	
+
     return (E_NONE);
 }
-
 
 OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions options, BlockDescriptor *block)
 {
     OSStatus	 retval = E_NONE;
     struct buf   *bp = NULL;
-	u_int8_t     allow_empty_node;	  
+	u_int8_t     allow_empty_node;
 
-	/* If the btree block is being read using hint, it is 
-	 * fine for the swap code to find zeroed out nodes. 
+	/* If the btree block is being read using hint, it is
+	 * fine for the swap code to find zeroed out nodes.
 	 */
 	if (options & kGetBlockHint) {
 			allow_empty_node = true;
@@ -137,7 +135,6 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
     	block->blockNum = buf_lblkno(bp);
         block->blockReadFromDisk = (buf_fromcache(bp) == 0);	/* not found in cache ==> came from disk */
 
-		// XXXdbg 
 		block->isModified = 0;
 
 		/* Check and endian swap B-Tree node (only if it's a valid block) */
@@ -167,10 +164,10 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
 					 * This is necessary on big endian since the test below won't trigger.
 					 */
 					retval = hfs_swap_BTNode (block, vp, kSwapBTNodeBigToHost, allow_empty_node);
-				} 
+				}
 				else {
 					/*
-					 * Block wasn't read from disk; it was found in the cache.  
+					 * Block wasn't read from disk; it was found in the cache.
 					 */
 					if (*((u_int16_t *)((char *)block->buffer + (block->blockSize - sizeof (u_int16_t)))) == 0x0e00) {
 						/*
@@ -182,13 +179,13 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
 					}
 					else if (*((u_int16_t *)((char *)block->buffer + (block->blockSize - sizeof (u_int16_t)))) == 0x000e) {
 						/*
-						 * The node was in-cache in native-endianness.  We don't need to do 
+						 * The node was in-cache in native-endianness.  We don't need to do
 						 * anything here, because the node is ready to use.  Set retval == 0.
 						 */
 						retval = 0;
 					}
 					/*
-					 * If the node doesn't have hex 14 (0xe) in the last two bytes of the buffer, 
+					 * If the node doesn't have hex 14 (0xe) in the last two bytes of the buffer,
 					 * it doesn't necessarily mean that this is a bad node.  Zeroed nodes that are
 					 * marked as unused in the b-tree map node would be OK and not have valid content.
 					 */
@@ -206,7 +203,7 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
 				buf_markinvalid(bp);
 		}
 	}
-    
+
     if (retval) {
 		if (bp) {
 			if (options & kGetEmptyBlock)
@@ -220,7 +217,6 @@ OSStatus GetBTreeBlock(FileReference vp, u_int32_t blockNum, GetBlockOptions opt
     return (retval);
 }
 
-
 void ModifyBlockStart(FileReference vp, BlockDescPtr blockPtr)
 {
 	struct hfsmount	*hfsmp = VTOHFS(vp);
@@ -229,7 +225,7 @@ void ModifyBlockStart(FileReference vp, BlockDescPtr blockPtr)
 	if (hfsmp->jnl == NULL) {
 		return;
 	}
-	
+
     bp = (struct buf *) blockPtr->blockHeader;
     if (bp == NULL) {
 		panic("hfs: ModifyBlockStart: null bp  for blockdescptr %p?!?\n", blockPtr);
@@ -243,11 +239,10 @@ void ModifyBlockStart(FileReference vp, BlockDescPtr blockPtr)
 void
 btree_swap_node(struct buf *bp, __unused void *arg)
 {
-    //	struct hfsmount *hfsmp = (struct hfsmount *)arg;
 	int retval;
     struct vnode *vp = buf_vnode(bp);
     BlockDescriptor block;
-				    
+
     /* Prepare the block pointer */
     block.blockHeader = bp;
     block.buffer = (char *)buf_dataptr(bp);
@@ -265,13 +260,11 @@ btree_swap_node(struct buf *bp, __unused void *arg)
     	panic("hfs: btree_swap_node: about to write corrupt node!\n");
 }
 
-
 static int
 btree_journal_modify_block_end(struct hfsmount *hfsmp, struct buf *bp)
 {
     return journal_modify_block_end(hfsmp->jnl, bp, btree_swap_node, hfsmp);
 }
-
 
 OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlockOptions options)
 {
@@ -294,10 +287,10 @@ OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlock
 		} else {
 			buf_brelse(bp);	/* note: B-tree code will clear blockPtr->blockHeader and blockPtr->buffer */
 		}
-		
+
 		/* Don't let anyone else try to use this bp, it's been consumed */
 		blockPtr->blockHeader = NULL;
-		
+
     } else {
         if (options & kForceWriteBlock) {
 			if (hfsmp->jnl) {
@@ -310,10 +303,10 @@ OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlock
 			} else {
 				retval = VNOP_BWRITE(bp);
 			}
-			
+
 			/* Don't let anyone else try to use this bp, it's been consumed */
 			blockPtr->blockHeader = NULL;
-			
+
         } else if (options & kMarkBlockDirty) {
 			struct timeval tv;
 			microuptime(&tv);
@@ -335,7 +328,7 @@ OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlock
 		buf_setflags(bp, B_LOCKED);
             }
 
-            /* 
+            /*
              * Delay-write this block.
              * If the maximum delayed buffers has been exceeded then
              * free up some buffers and fall back to an asynchronous write.
@@ -354,27 +347,18 @@ OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlock
                 buf_clearflags(bp, B_LOCKED);
                 buf_bawrite(bp);
             }
-            
+
             /* Don't let anyone else try to use this bp, it's been consumed */
 			blockPtr->blockHeader = NULL;
-			
+
         } else {
-			// check if we had previously called journal_modify_block_start() 
-			// on this block and if so, abort it (which will call buf_brelse()).
 			if (hfsmp->jnl && blockPtr->isModified) {
-				// XXXdbg - I don't want to call modify_block_abort()
-				//          because I think it may be screwing up the
-				//          journal and blowing away a block that has
-				//          valid data in it.
-				//   
-				//    journal_modify_block_abort(hfsmp->jnl, bp);
-				//panic("hfs: releaseblock called for 0x%x but mod_block_start previously called.\n", bp);
 				btree_journal_modify_block_end(hfsmp, bp);
 				blockPtr->isModified = 0;
 			} else {
 				buf_brelse(bp);	/* note: B-tree code will clear blockPtr->blockHeader and blockPtr->buffer */
 			}
-			
+
 			/* Don't let anyone else try to use this bp, it's been consumed */
 			blockPtr->blockHeader = NULL;
         }
@@ -383,7 +367,6 @@ OSStatus ReleaseBTreeBlock(FileReference vp, BlockDescPtr blockPtr, ReleaseBlock
 exit:
     return (retval);
 }
-
 
 OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 {
@@ -408,7 +391,7 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 		bytesToAdd = minEOF - filePtr->fcbEOF;
 
 		if (bytesToAdd < filePtr->ff_clumpsize)
-			bytesToAdd = filePtr->ff_clumpsize;		//XXX why not always be a mutiple of clump size?
+			bytesToAdd = filePtr->ff_clumpsize;
 	}
 	else
 	{
@@ -416,7 +399,7 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 	}
 
 	vcb = VTOVCB(vp);
-	
+
 	/*
 	 * The Extents B-tree can't have overflow extents. ExtendFileC will
 	 * return an error if an attempt is made to extend the Extents B-tree
@@ -431,7 +414,7 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 
 	(void) BTGetInformation(filePtr, 0, &btInfo);
 
-#if 0  // XXXdbg
+#if 0
 	/*
 	 * The b-tree code expects nodes to be contiguous. So when
 	 * the allocation block size is less than the b-tree node
@@ -449,10 +432,6 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 	fileblocks = filePtr->ff_blocks;
 	startAllocation = vcb->nextAllocation;
 
-	// loop trying to get a contiguous chunk that's an integer multiple
-	// of the btree node size.  if we can't get a contiguous chunk that
-	// is at least the node size then we break out of the loop and let
-	// the error propagate back up.
 	while((off_t)bytesToAdd >= btInfo.nodeSize) {
 	    do {
 		retval = ExtendFileC(vcb, filePtr, bytesToAdd, 0,
@@ -463,7 +442,6 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 		    if (bytesToAdd < btInfo.nodeSize) {
 			break;
 		    } else if ((bytesToAdd % btInfo.nodeSize) != 0) {
-			// make sure it's an integer multiple of the nodeSize
 			bytesToAdd -= (bytesToAdd % btInfo.nodeSize);
 		    }
 		}
@@ -479,42 +457,32 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 
 	/*
 	 * If a new extent was added then move the roving allocator
-	 * reference forward by the current b-tree file size so 
+	 * reference forward by the current b-tree file size so
 	 * there's plenty of room to grow.
 	 */
 	if ((retval == 0) &&
 	    ((VCBTOHFS(vcb)->hfs_flags & HFS_METADATA_ZONE) == 0) &&
 	    (vcb->nextAllocation > startAllocation) &&
 	    ((vcb->nextAllocation + fileblocks) < vcb->allocLimit)) {
-		HFS_UPDATE_NEXT_ALLOCATION(vcb, vcb->nextAllocation + fileblocks); 
+		HFS_UPDATE_NEXT_ALLOCATION(vcb, vcb->nextAllocation + fileblocks);
 	}
-		
+
 	filePtr->fcbEOF = (u_int64_t)filePtr->ff_blocks * (u_int64_t)vcb->blockSize;
 
-	// XXXdbg ExtendFileC() could have returned an error even though
-	// it grew the file to be big enough for our needs.  If this is
-	// the case, we don't care about retval so we blow it away.
-	//
 	if (filePtr->fcbEOF >= (off_t)minEOF && retval != 0) {
 		retval = 0;
 	}
 
-	// XXXdbg if the file grew but isn't large enough or isn't an
-	// even multiple of the nodeSize then trim things back.  if
-	// the file isn't large enough we trim back to the original
-	// size.  otherwise we trim back to be an even multiple of the
-	// btree node size.
-	//
 	if ((filePtr->fcbEOF < (off_t)minEOF) || ((filePtr->fcbEOF - origSize) % btInfo.nodeSize) != 0) {
 
 		if (filePtr->fcbEOF < (off_t)minEOF) {
 			retval = dskFulErr;
-			
+
 			if (filePtr->fcbEOF < origSize) {
 				panic("hfs: btree file eof %lld less than orig size %lld!\n",
 					  filePtr->fcbEOF, origSize);
 			}
-			
+
 			trim = filePtr->fcbEOF - origSize;
 		} else {
 			trim = ((filePtr->fcbEOF - origSize) % btInfo.nodeSize);
@@ -523,14 +491,12 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 		ret = TruncateFileC(vcb, filePtr, filePtr->fcbEOF - trim, 0, 0, FTOC(filePtr)->c_fileid, 0);
 		filePtr->fcbEOF = (u_int64_t)filePtr->ff_blocks * (u_int64_t)vcb->blockSize;
 
-		// XXXdbg - panic if the file didn't get trimmed back properly
 		if ((filePtr->fcbEOF % btInfo.nodeSize) != 0) {
 			panic("hfs: truncate file didn't! fcbEOF %lld nsize %d fcb %p\n",
 				  filePtr->fcbEOF, btInfo.nodeSize, filePtr);
 		}
 
 		if (ret) {
-			// XXXdbg - this probably doesn't need to be a panic()
 			panic("hfs: error truncating btree files (sz 0x%llx, trim %lld, ret %ld)\n",
 			      filePtr->fcbEOF, trim, (long)ret);
 			goto out;
@@ -590,13 +556,12 @@ OSStatus ExtendBTreeFile(FileReference vp, FSSize minEOF, FSSize maxEOF)
 out:
 	if (retval == 0)
 		retval = ret;
-	
+
 	if (lockflags)
 		hfs_systemfile_unlock(vcb, lockflags);
-	
+
 	return retval;
 }
-
 
 /*
  * Clear out (zero) new b-tree nodes on disk.
@@ -630,7 +595,6 @@ ClearBTNodes(struct vnode *vp, int blksize, off_t offset, off_t amount)
 	return error;
 }
 
-
 extern char  hfs_attrname[];
 
 /*
@@ -660,7 +624,7 @@ hfs_create_attr_btree(struct hfsmount *hfsmp, u_int32_t nodesize, u_int32_t node
 	int intrans = 0;
 	int result;
 	int newvnode_flags = 0;
-	
+
 again:
 	/*
 	 * Serialize creation using HFS_CREATING_BTREE flag.
@@ -704,7 +668,7 @@ again:
 	bzero(&cfork, sizeof(cfork));
 	cfork.cf_clump = nodesize * nodecnt;
 
-	result = hfs_getnewvnode(hfsmp, NULL, NULL, &cndesc, 0, &cnattr, 
+	result = hfs_getnewvnode(hfsmp, NULL, NULL, &cndesc, 0, &cnattr,
 							 &cfork, &vp, &newvnode_flags);
 	if (result) {
 		goto exit;
@@ -726,11 +690,11 @@ again:
 	btcb->releaseBlockProc  = ReleaseBTreeBlock;
 	btcb->setEndOfForkProc  = ExtendBTreeFile;
 	btcb->keyCompareProc    = (KeyCompareProcPtr)hfs_attrkeycompare;
-	
-	/* 
+
+	/*
 	 * NOTE: We must make sure to zero out this pointer if we error out in this function!
 	 * If we don't, then unmount will treat it as a valid pointer which can lead to a
-	 * use-after-free 
+	 * use-after-free
 	 */
 	VTOF(vp)->fcbBTCBPtr    = btcb;
 
@@ -764,7 +728,7 @@ again:
 	 * the header node.
 	 */
 	bytes_per_map_record = nodesize - sizeof(BTNodeDescriptor) - 2*sizeof(u_int16_t) - 2;
-	temp = 8 * (nodesize - sizeof(BTNodeDescriptor) 
+	temp = 8 * (nodesize - sizeof(BTNodeDescriptor)
 			- sizeof(BTHeaderRec)
 			- kBTreeHeaderUserBytes
 			- 4 * sizeof(u_int16_t));
@@ -774,9 +738,9 @@ again:
 	else {
 		num_map_nodes = 0;
 	}
-	
+
 	btcb->freeNodes = btcb->totalNodes - 1 - num_map_nodes;
-	
+
 	/*
 	 * Initialize the b-tree header on disk
 	 */
@@ -838,7 +802,7 @@ again:
 		temp -= 8;
 	}
 	*bitmap = ~(0xFF >> temp);
-	
+
 	offset += nodesize - sizeof(BTNodeDescriptor) - sizeof(BTHeaderRec)
 			   - kBTreeHeaderUserBytes - (4 * sizeof(int16_t));
 	index[(nodesize / 2) - 4] = offset;
@@ -863,12 +827,12 @@ again:
 		blkdesc.blockHeader = (void *)bp;
 		blkdesc.blockReadFromDisk = 0;
 		blkdesc.isModified = 0;
-	
+
 		ModifyBlockStart(vp, &blkdesc);
-		
+
 		bzero(buffer, nodesize);
 		index = (u_int16_t *)buffer;
-	
+
 		/* Fill in the node descriptor */
 		ndp = (BTNodeDescriptor *)buffer;
 		if (node_num != num_map_nodes)
@@ -877,13 +841,12 @@ again:
 		ndp->numRecords = 1;
 		offset = sizeof(BTNodeDescriptor);
 		index[(nodesize / 2) - 1] = offset;
-	
-	
+
 		/* Fill in the map record's offset */
 		/* Note: We assume that the map record is all zeroes */
 		offset = sizeof(BTNodeDescriptor) + bytes_per_map_record;
 		index[(nodesize / 2) - 2] = offset;
-	
+
 		if (hfsmp->jnl) {
 			result = btree_journal_modify_block_end(hfsmp, bp);
 		} else {
@@ -892,7 +855,7 @@ again:
 		if (result)
 			goto exit;
 	}
-	
+
 	/* Update vp/cp for attribute btree */
 	hfs_lock_mount (hfsmp);
 	hfsmp->hfs_attribute_cp = VTOC(vp);
@@ -909,13 +872,13 @@ again:
 	/* Initialize the vnode for virtual attribute data file */
 	result = init_attrdata_vnode(hfsmp);
 	if (result) {
-		printf("hfs_create_attr_btree: vol=%s init_attrdata_vnode() error=%d\n", hfsmp->vcbVN, result); 
+		printf("hfs_create_attr_btree: vol=%s init_attrdata_vnode() error=%d\n", hfsmp->vcbVN, result);
 	}
 
 exit:
 
 	if (vp && result) {
-		/* 
+		/*
 		 * If we're about to error out, then make sure to zero out the B-Tree control block pointer
 		 * from the filefork of the EA B-Tree cnode/vnode. Failing to do this will lead to a use
 		 * after free at unmount or BTFlushPath. Since we're about to error out anyway, this memory
@@ -923,7 +886,6 @@ exit:
 		 */
 		VTOF(vp)->fcbBTCBPtr = NULL;
 	}
-	
 
 	if (vp) {
 		hfs_unlock(VTOC(vp));
@@ -949,4 +911,3 @@ exit:
 
 	return (result);
 }
-

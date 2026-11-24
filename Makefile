@@ -1,8 +1,3 @@
-# What can be run from a checkout. `make` alone lists it.
-#
-# Everything under "check" needs no phone, no Darwin files and no kernel toolchain: a C compiler,
-# Python 3.11 or newer and git.
-
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
@@ -57,7 +52,6 @@ docs-check:
 verify-kernel:
 	kernel/verify.sh
 
-# TREE=DIR: against an assembled tree that is there already; DRIVERKIT=DIR: with the C++ files as well
 .PHONY: syntax-kernel
 syntax-kernel:
 	kernel/syntax-check.sh $(if $(TREE),--tree $(TREE)) $(if $(DRIVERKIT),--driverkit $(DRIVERKIT))

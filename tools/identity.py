@@ -18,9 +18,8 @@ import secrets
 import sys
 from pathlib import Path
 
-ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ'      # 34: no I, no O
+ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 MASK = (1 << 64) - 1
-
 
 class SplitMix64:
     """The loader's generator (unit_next()): the same numbers from the same seed."""
@@ -34,7 +33,6 @@ class SplitMix64:
         z = ((z ^ (z >> 30)) * 0xbf58476d1ce4e5b9) & MASK
         z = ((z ^ (z >> 27)) * 0x94d049bb133111eb) & MASK
         return z ^ (z >> 31)
-
 
 def unit(seed):
     """What the loader makes of a seed, as unit_from_seed() does."""
@@ -57,11 +55,9 @@ def unit(seed):
     manifest = b''.join(r.next().to_bytes(8, 'little') for _ in range(6))
     return {'serial': serial, 'mlb': mlb, 'ecid': ecid, 'wifi': wifi, 'bluetooth': bluetooth, 'manifest_hash': manifest}
 
-
 def store(name):
     base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
     return base / 'hakios' / 'identity' / name
-
 
 def seed_of(name, path=None):
     """The phone's seed: the one kept for it, or a new one, kept from now on."""
@@ -73,7 +69,6 @@ def seed_of(name, path=None):
     path.write_text(f'{seed:016x}\n')
     path.chmod(0o600)
     return seed
-
 
 def describe(seed):
     u = unit(seed)
@@ -87,7 +82,6 @@ def describe(seed):
                       f'  ECID           {u["ecid"]:#x}',
                       f'  Wi-Fi          {mac(u["wifi"])}',
                       f'  Bluetooth      {mac(u["bluetooth"])}'])
-
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
@@ -103,7 +97,6 @@ def main(argv):
         print(f'(kept in {store(options.name)})')
     else:
         p.error('a phone\'s name, or --seed')
-
 
 if __name__ == '__main__':
     main(sys.argv[1:])

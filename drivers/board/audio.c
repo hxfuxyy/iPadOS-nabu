@@ -3,21 +3,19 @@
  *
  * What is written goes two ways:
  *
- *   to a sink   a driver that plays it: the virtio sound device under QEMU
- *               (board/virtio_sound.c). On the phone there is none yet (board/speaker.c
+ *   to a sink   a driver that plays it: speaker output on the tablet (board/speaker.c
  *               is where it begins).
  *
  *   into a recording, with boot-arg rec_sound=N: the first N seconds of sound are also kept
  *               in one piece of memory that is left in place when the kernel returns to the
- *               loader, which hands it to the host ("bench sound"; under QEMU, the monitor's
- *               pmemsave), where tools/sound.py makes a WAV file of it. Only what is played
+ *               loader, which writes it to storage, where tools/sound.py makes a WAV file of it. Only what is played
  *               takes room, the silence in between does not: every write is stored with the
  *               time it was made.
  *
  *                 struct rec_header, then per write: struct rec_block, frames * 4 bytes
  *
  *               With rec_sound_fed=1 as well, the recording has instead what the speakers' guard
- *               let through (board/guard.c, on the phone): what reaches the amplifiers. With
+ *               let through (board/guard.c): what reaches the amplifiers. With
  *               rec_sound_mic=1, what the main microphone hears (board/mic.c, mic=3), in both
  *               channels.
  *

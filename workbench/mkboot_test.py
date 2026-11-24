@@ -13,17 +13,14 @@ mkboot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mkboot)
 
 UEFI = {'fd_base': 0x9FD00000, 'fd_size': 0x1000}
-# an arm64 Linux image header as Silicium's shim has it: where the UEFI goes (text_offset) and its size
 SHIM = struct.pack('<IIQQQQQQ4sI', 0x14000010, 0, UEFI['fd_base'], UEFI['fd_size'], 0, 0, 0, 0, b'ARMd', 0) + b'code'
 IMAGE = bytes(range(256)) * 16
 DTB = b'\xd0\x0d\xfe\xed' + b'tree' * 8
 PAYLOAD = b'XNUP' + b'\x01' * 60
 
-
 def fields(image):
     magic, kernel_size, _, ramdisk_size, _, second_size, _, _, page, version = struct.unpack_from('<8s9I', image)
     return magic, kernel_size, ramdisk_size, second_size, page, version
-
 
 class Image(unittest.TestCase):
     def test_the_kernel_is_the_shim_the_uefi_and_the_payload_then_the_tree(self):
@@ -81,7 +78,6 @@ class Image(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'header version 3'):
             mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=3))
         self.assertEqual(fields(mkboot.pack(SHIM, IMAGE, DTB, b'', dict(UEFI, header_version=2)))[5], 2)
-
 
 if __name__ == '__main__':
     unittest.main()

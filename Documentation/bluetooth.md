@@ -12,7 +12,7 @@ Nabu's private `crbtfw*.tlv` and `crnv*.bin` files stage from `firmware/nabu/fw/
 
 ## Darwin H4 transport
 
-The kernel publishes the `bluetooth` IORegistry service with H4BC encoding and exposes `com.apple.uart.sk.bluetooth`, a Skywalk pipe and the `btwake`, `btreset` and `btpoweroff` compatibility nodes. The nodes acknowledge Bluetooth daemon requests while the kernel owns power sequencing. This reuses the Redwood-derived transport and its HCI compatibility responses from local Git history (`aed987e8`). `bt_quirks=BITS` selects those responses. The default is `0x1f`. The system image's own bluetoothd uses the service's transport encoding. This port supplies the controller firmware in the kernel, with BlueTool compatibility still to be verified on iPadOS.
+The kernel publishes the `bluetooth` IORegistry service with H4BC encoding and exposes `com.apple.uart.sk.bluetooth`, a Skywalk pipe and the `btwake`, `btreset` and `btpoweroff` compatibility nodes. The nodes acknowledge Bluetooth daemon requests while the kernel owns power sequencing. `bt_quirks=BITS` selects HCI compatibility responses. The default is `0x1f`. The system image's own bluetoothd uses the service's transport encoding. This port supplies the controller firmware in the kernel, with BlueTool compatibility on iPadOS.
 
 Look for these markers in order.
 

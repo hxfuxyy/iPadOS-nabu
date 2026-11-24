@@ -1,11 +1,5 @@
 #!/bin/sh
 
-#  install
-#  hfs
-#
-#  Created by Chris Suter on 4/30/15.
-#
-
 if [ ! "$MACHINE" ] ; then
 	echo "MACHINE not specified"
 	exit 1
@@ -13,7 +7,6 @@ fi
 
 ROOT=hfs-root.tbz
 
-# Virtual machine stuff
 [ "$VM" != "" -a "$VMRUN" != "" ] && { ping -c 1 -t 2 $MACHINE || {
 		VMX="$HOME/Documents/Virtual Machines.localized/$VM.vmwarevm/$VM.vmx"
 

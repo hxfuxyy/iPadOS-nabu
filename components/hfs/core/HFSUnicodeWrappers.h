@@ -2,7 +2,7 @@
  * Copyright (c) 2000-2003, 2005-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -82,7 +82,6 @@
 #include "hfs_macos_defs.h"
 #include "hfs_format.h"
 
-
 extern OSErr ConvertUnicodeToUTF8Mangled ( ByteCount srcLen,
 									ConstUniCharArrayPtr srcStr,
 									ByteCount maxDstLen,
@@ -93,12 +92,12 @@ extern OSErr ConvertUnicodeToUTF8Mangled ( ByteCount srcLen,
 /*
 	This routine compares two Unicode names based on an ordering defined by the HFS Plus B-tree.
 	This ordering must stay fixed for all time.
-	
+
 	Output:
 		-n		name1 < name2	(i.e. name 1 sorts before name 2)
 		 0		name1 = name2
 		+n		name1 > name2
-	
+
 	NOTE: You should not depend on the magnitude of the result, just its sign.  That is, when name1 < name2, then any
 	negative number may be returned.
 */
@@ -110,7 +109,6 @@ extern int32_t UnicodeBinaryCompare (register ConstUniCharArrayPtr str1, registe
 								 register ConstUniCharArrayPtr str2, register ItemCount length2);
 
 extern int32_t FastRelString( ConstStr255Param str1, ConstStr255Param str2 );
-
 
 extern HFSCatalogNodeID GetEmbeddedFileID( ConstStr31Param filename, u_int32_t length, u_int32_t *prefixLength );
 extern u_int32_t CountFilenameExtensionChars( const unsigned char * filename, u_int32_t length );

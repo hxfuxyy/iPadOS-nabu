@@ -3,7 +3,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,18 +23,9 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
-//
-// This file implements a simple write-ahead journaling layer.  
-// In theory any file system can make use of it by calling these 
-// functions when the fs wants to modify meta-data blocks.  See
-// hfs_journal.h for a more detailed description of the api and
-// data structures.
-//
-// Dominic Giampaolo (dbg@apple.com)
-//
 
 #ifdef KERNEL
 
@@ -83,7 +74,7 @@ HFS_SYSCTL(INT, _vfs_generic_hfs_jnl_kdebug, OID_AUTO, trim, CTLFLAG_RW|CTLFLAG_
 #define DBG_JOURNAL_TRIM_FLUSH		FSDBG_CODE(DBG_JOURNAL, 6)
 #define DBG_JOURNAL_TRIM_UNMAP		FSDBG_CODE(DBG_JOURNAL, 7)
 
-/* 
+/*
  * Cap the journal max size to 2GB.  On HFS, it will attempt to occupy
  * a full allocation block if the current size is smaller than the allocation
  * block on which it resides.  Once we hit the exabyte filesystem range, then
@@ -111,12 +102,6 @@ HFS_SYSCTL(INT, _vfs_generic_hfs_jnl_kdebug, OID_AUTO, trim, CTLFLAG_RW|CTLFLAG_
 
 #include <sys/kdebug.h>
 
-//
-// By default, we grow the list of extents to trim by 4K at a time.
-// We'll opt to flush a transaction if it contains at least
-// JOURNAL_FLUSH_TRIM_EXTENTS extents to be trimmed (even if the number
-// of modified blocks is small).
-//
 enum {
     JOURNAL_DEFAULT_TRIM_BYTES = 4096,
     JOURNAL_DEFAULT_TRIM_EXTENTS = JOURNAL_DEFAULT_TRIM_BYTES / sizeof(dk_extent_t),
@@ -127,9 +112,6 @@ unsigned int jnl_trim_flush_limit = JOURNAL_FLUSH_TRIM_EXTENTS;
 
 HFS_SYSCTL(UINT, _vfs_generic_hfs_jnl, OID_AUTO, trim_flush, CTLFLAG_RW, &jnl_trim_flush_limit, 0, "number of trimmed extents to cause a journal flush")
 
-// number of bytes to checksum in a block_list_header
-// NOTE: this should be enough to clear out the header
-//       fields as well as the first entry of binfo[]
 #define BLHDR_CHECKSUM_SIZE 32
 
 static void lock_condition(journal *jnl, boolean_t *condition, const char *condition_name);
@@ -146,11 +128,6 @@ static __inline__ void  lock_oldstart(journal *jnl);
 static __inline__ void  unlock_oldstart(journal *jnl);
 static __inline__ void  lock_flush(journal *jnl);
 static __inline__ void  unlock_flush(journal *jnl);
-
-
-//
-// 3105942 - Coalesce writes to the same block on journal replay
-//
 
 typedef struct bucket {
 	off_t     block_num;
@@ -219,21 +196,14 @@ static int insert_block(journal *jnl, struct bucket **buf_ptr, int blk_index, of
 	}								\
 	} while(0)
 
-
 #define BLHDR_TO_BLHDRIM(hdr) (block_list_header_in_memory *)((char *)(hdr) - offsetof(block_list_header_in_memory, blhdr))
 
-//
-// this isn't a great checksum routine but it will do for now.
-// we use it to checksum the journal header and the block list
-// headers that are at the start of each transaction.
-//
 static unsigned int
 calc_checksum(const char *ptr, int len)
 {
 	int i;
 	unsigned int cksum=0;
 
-	// this is a lame checksum but for now it'll do
 	for(i = 0; i < len; i++, ptr++) {
 		cksum = (cksum << 8) ^ (cksum + *(unsigned char *)ptr);
 	}
@@ -241,9 +211,6 @@ calc_checksum(const char *ptr, int len)
 	return (~cksum);
 }
 
-//
-// Journal Locking
-//
 lck_grp_attr_t *  jnl_group_attr;
 lck_attr_t *      jnl_lock_attr;
 lck_grp_t *       jnl_mutex_group;
@@ -297,21 +264,10 @@ unlock_oldstart(journal *jnl)
 	lck_mtx_unlock(&jnl->old_start_lock);
 }
 
-
-
 #define JNL_WRITE    0x0001
 #define JNL_READ     0x0002
 #define JNL_HEADER   0x8000
 
-//
-// This function sets up a fake buf and passes it directly to the
-// journal device strategy routine (so that it won't get cached in
-// the block cache.
-//
-// It also handles range checking the i/o so that we don't write
-// outside the journal boundaries and it will wrap the i/o back
-// to the beginning if necessary (skipping over the journal header)
-// 
 static size_t
 do_journal_io(journal *jnl, off_t *offset, void *data, size_t len, int direction)
 {
@@ -330,7 +286,7 @@ do_journal_io(journal *jnl, off_t *offset, void *data, size_t len, int direction
 	if (*offset < 0 || *offset > jnl->jhdr->size) {
 		panic("jnl: do_jnl_io: bad offset 0x%llx (max 0x%llx)\n", *offset, jnl->jhdr->size);
 	}
-	
+
 	if (direction & JNL_WRITE)
 		max_iosize = jnl->max_write_size;
 	else if (direction & JNL_READ)
@@ -367,14 +323,14 @@ again:
 	 * want this to enter the block cache.  As a result, we lose the ability to mark it
 	 * as a metadata buf_t for the layers below us that may care. If we were to
 	 * simply attach the B_META flag into the b_flags this may confuse things further
-	 * since this is an iobuf, not a metadata buffer. 
+	 * since this is an iobuf, not a metadata buffer.
 	 *
-	 * To address this, we use the extended bufattr struct embedded in the bp. 
+	 * To address this, we use the extended bufattr struct embedded in the bp.
 	 * Explicitly mark the buf here as a metadata buffer in its bufattr flags.
 	 */
 	bap = buf_attr(bp);
 	bufattr_markmeta(bap);
-	
+
 	if (direction & JNL_READ)
 		buf_setflags(bp, B_READ);
 	else {
@@ -424,7 +380,6 @@ again:
 	io_sz   += curlen;
 
 	if (io_sz != len) {
-		// handle wrap-around
 		data    = (char *)data + curlen;
 		curlen  = len - io_sz;
 		if (*offset >= jnl->jhdr->size) {
@@ -448,12 +403,11 @@ write_journal_data(journal *jnl, off_t *offset, void *data, size_t len)
 	return do_journal_io(jnl, offset, data, len, JNL_WRITE);
 }
 
-
 static size_t
 read_journal_header(journal *jnl, void *data, size_t len)
 {
 	off_t hdr_offset = 0;
-	
+
 	return do_journal_io(jnl, &hdr_offset, data, len, JNL_READ|JNL_HEADER);
 }
 
@@ -463,10 +417,6 @@ write_journal_header(journal *jnl, int updating_start, uint32_t sequence_num)
 	static int num_err_prints = 0;
 	int ret=0;
 	off_t jhdr_offset = 0;
-	//
-	// Flush the track cache if we're not doing force-unit-access
-	// writes.
-	//
 	if (!updating_start && (jnl->flags & JOURNAL_DO_FUA_WRITES) == 0) {
 
 		dk_synchronize_t sync_request = {
@@ -485,21 +435,12 @@ write_journal_header(journal *jnl, int updating_start, uint32_t sequence_num)
 		ret = VNOP_IOCTL(jnl->jdev, DKIOCSYNCHRONIZE, (caddr_t)&sync_request, FWRITE, vfs_context_kernel());
 	}
 	if (ret != 0) {
-		//
-		// Only print this error if it's a different error than the
-		// previous one, or if it's the first time for this device
-		// or if the total number of printfs is less than 25.  We
-		// allow for up to 25 printfs to insure that some make it
-		// into the on-disk syslog.  Otherwise if we only printed
-		// one, it's possible it would never make it to the syslog
-		// for the root volume and that makes debugging hard.
-		//
 		if (   ret != jnl->last_flush_err
 		       || (jnl->flags & JOURNAL_FLUSHCACHE_ERR) == 0
 		       || num_err_prints++ < 25) {
-	    
+
 			printf("jnl: %s: flushing fs disk buffer returned 0x%x\n", jnl->jdev_name, ret);
-	    
+
 			jnl->flags |= JOURNAL_FLUSHCACHE_ERR;
 			jnl->last_flush_err = ret;
 		}
@@ -513,16 +454,8 @@ write_journal_header(journal *jnl, int updating_start, uint32_t sequence_num)
 		printf("jnl: %s: write_journal_header: error writing the journal header!\n", jnl->jdev_name);
 		jnl->flags |= JOURNAL_INVALID;
 		return -1;
-	}	
+	}
 
-	// If we're not doing force-unit-access writes, then we
-	// have to flush after writing the journal header so that
-	// a future transaction doesn't sneak out to disk before
-	// the header does and thus overwrite data that the old
-	// journal header refers to.  Saw this exact case happen
-	// on an IDE bus analyzer with Larry Barras so while it
-	// may seem obscure, it's not.
-	//
 	if (updating_start && (jnl->flags & JOURNAL_DO_FUA_WRITES) == 0) {
 
 		dk_synchronize_t sync_request = {
@@ -550,14 +483,6 @@ journal_max_blocks(journal *jnl)
 	return ((jnl->jhdr->blhdr_size / sizeof(block_info)) - 1);
 }
 
-//
-// this is a work function used to free up transactions that
-// completed. they can't be free'd from buffer_flushed_callback
-// because it is called from deep with the disk driver stack
-// and thus can't do something that would potentially cause
-// paging.  it gets called by each of the journal api entry
-// points so stuff shouldn't hang around for too long.
-//
 static void
 free_old_stuff(journal *jnl)
 {
@@ -576,7 +501,6 @@ free_old_stuff(journal *jnl)
 		for (blhdr = tr->blhdr; blhdr; blhdr = next_blhdr) {
 			next_blhdr = (block_list_header *)((long)blhdr->binfo[0].bnum);
 			blhdr->binfo[0].bnum = 0xdeadc0de;
-			// get block_list_header_in_memory pointer, since this is what we really allocated in memory
 			block_list_header_in_memory *blhdrim = BLHDR_TO_BLHDRIM(blhdr);
 			hfs_free_data_shareable(blhdrim->buffers, tr->tbuffer_size - jnl->jhdr->blhdr_size);
 			hfs_delete_with_hdr(blhdrim, block_list_header_in_memory, block_info, journal_max_blocks(jnl));
@@ -588,14 +512,6 @@ free_old_stuff(journal *jnl)
 	}
 }
 
-
-
-//
-// This is our callback that lets us know when a buffer has been
-// flushed to disk.  It's called from deep within the driver stack
-// and thus is quite limited in what it can do.  Notably, it can
-// not initiate any new i/o's or allocate/free memory.
-//
 static void
 buffer_flushed_callback(struct buf *bp, void *arg)
 {
@@ -605,21 +521,14 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 	size_t        i;
 	int           bufsize, amt_flushed, total_bytes;
 
-
-	//printf("jnl: buf flush: bp @ 0x%x l/blkno %qd/%qd vp 0x%x tr @ 0x%x\n",
-	//	   bp, buf_lblkno(bp), buf_blkno(bp), buf_vnode(bp), arg);
-
-	// snarf out the bits we want
 	bufsize = buf_size(bp);
 	tr      = (transaction *)arg;
 
-	// then we've already seen it
 	if (tr == NULL) {
 		return;
 	}
 
 	if (tr->total_bytes == (int)0xfbadc0de) {
-		// then someone beat us to it...
 		return;
 	}
 
@@ -631,51 +540,27 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 
 	amt_flushed = tr->num_killed;
 	total_bytes = tr->total_bytes;
-    
-	// update the number of blocks that have been flushed.
-	// this buf may represent more than one block so take
-	// that into account.
-	//
-	// OSAddAtomic() returns the value of tr->num_flushed before the add
-	//
+
 	amt_flushed += OSAddAtomic(bufsize, &tr->num_flushed);
 
-
-	// if this transaction isn't done yet, just return as
-	// there is nothing to do.
-	//
-	// NOTE: we are careful to not reference anything through
-	//       the tr pointer after doing the OSAddAtomic().  if
-	//       this if statement fails then we are the last one
-	//       and then it's ok to dereference "tr".
-	//
 	if ((amt_flushed + bufsize) < total_bytes) {
 		return;
 	}
 
-	// this will single thread checking the transaction
 	lock_oldstart(jnl);
 
-	// re-check this after acquiring the lock
 	if (tr->total_bytes == (int)0xfbadc0de) {
-		// then someone beat us to it...
 		unlock_oldstart(jnl);
 		return;
 	}
 
-	// mark this so that we're the owner of dealing with the
-	// cleanup for this transaction
 	tr->total_bytes = 0xfbadc0de;
 
 	if (jnl->flags & JOURNAL_INVALID)
 		goto transaction_done;
 
-	//printf("jnl: tr 0x%x (0x%llx 0x%llx) in jnl 0x%x completed.\n",
-	//   tr, tr->journal_start, tr->journal_end, jnl);
-
-	// find this entry in the old_start[] index and mark it completed
 	for(i = 0; i < sizeof(jnl->old_start)/sizeof(jnl->old_start[0]); i++) {
-	
+
 		if ((off_t)(jnl->old_start[i] & ~(0x8000000000000000ULL)) == tr->journal_start) {
 			jnl->old_start[i] &= ~(0x8000000000000000ULL);
 			break;
@@ -687,16 +572,11 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 		      tr->journal_start, tr, jnl);
 	}
 
-
-	// if we are here then we need to update the journal header
-	// to reflect that this transaction is complete
 	if (tr->journal_start == jnl->active_start) {
 		jnl->active_start = tr->journal_end;
 		tr->journal_start = tr->journal_end = (off_t)0;
 	}
 
-	// go through the completed_trs list and try to coalesce
-	// entries, restarting back at the beginning if we have to.
 	for (ctr = jnl->completed_trs; ctr; prev=ctr, ctr=next) {
 		if (ctr->journal_start == jnl->active_start) {
 			jnl->active_start = ctr->journal_end;
@@ -707,13 +587,13 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 				jnl->completed_trs = ctr->next;
 			}
 
-			next           = jnl->completed_trs;   // this starts us over again
+			next           = jnl->completed_trs;
 			ctr->next      = jnl->tr_freeme;
 			jnl->tr_freeme = ctr;
 			ctr            = NULL;
 		} else if (tr->journal_end == ctr->journal_start) {
 			ctr->journal_start = tr->journal_start;
-			next               = jnl->completed_trs;  // this starts us over again
+			next               = jnl->completed_trs;
 			ctr                = NULL;
 			tr->journal_start  = tr->journal_end = (off_t)0;
 		} else if (tr->journal_start == ctr->journal_end) {
@@ -721,32 +601,23 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 			next              = ctr->next;
 			tr->journal_start = tr->journal_end = (off_t)0;
 		} else if (ctr->next && ctr->journal_end == ctr->next->journal_start) {
-			// coalesce the next entry with this one and link the next
-			// entry in at the head of the tr_freeme list
-			next              = ctr->next;           // temporarily use the "next" variable
+			next              = ctr->next;
 			ctr->journal_end  = next->journal_end;
 			ctr->next         = next->next;
-			next->next        = jnl->tr_freeme;      // link in the next guy at the head of the tr_freeme list
+			next->next        = jnl->tr_freeme;
 			jnl->tr_freeme    = next;
 
-			next              = jnl->completed_trs;  // this starts us over again
+			next              = jnl->completed_trs;
 			ctr               = NULL;
 		} else {
 			next = ctr->next;
 		}
 	}
 
-	// if this is true then we didn't merge with anyone
-	// so link ourselves in at the head of the completed
-	// transaction list.
 	if (tr->journal_start != 0) {
-		// put this entry into the correct sorted place
-		// in the list instead of just at the head.
-		//
 
 		prev = NULL;
 		for (ctr = jnl->completed_trs; ctr && tr->journal_start > ctr->journal_start; prev=ctr, ctr=ctr->next) {
-			// just keep looping
 		}
 
 		if (ctr == NULL && prev == NULL) {
@@ -760,8 +631,6 @@ buffer_flushed_callback(struct buf *bp, void *arg)
 			prev->next = tr;
 		}
 	} else {
-		// if we're here this tr got merged with someone else so
-		// put it on the list to be free'd
 		tr->next       = jnl->tr_freeme;
 		jnl->tr_freeme = tr;
 	}
@@ -771,13 +640,11 @@ transaction_done:
 	unlock_condition(jnl, &jnl->asyncIO);
 }
 
-
 #include <libkern/OSByteOrder.h>
 
 #define SWAP16(x) OSSwapInt16(x)
 #define SWAP32(x) OSSwapInt32(x)
 #define SWAP64(x) OSSwapInt64(x)
-
 
 static void
 swap_journal_header(journal *jnl)
@@ -797,7 +664,7 @@ static void
 swap_block_list_header(journal *jnl, block_list_header *blhdr)
 {
 	int i;
-    
+
 	blhdr->max_blocks = SWAP16(blhdr->max_blocks);
 	blhdr->num_blocks = SWAP16(blhdr->num_blocks);
 	blhdr->bytes_used = SWAP32(blhdr->bytes_used);
@@ -816,7 +683,6 @@ swap_block_list_header(journal *jnl, block_list_header *blhdr)
 	}
 }
 
-
 static int
 update_fs_block(journal *jnl, void *block_ptr, off_t fs_block, size_t bsize)
 {
@@ -824,8 +690,6 @@ update_fs_block(journal *jnl, void *block_ptr, off_t fs_block, size_t bsize)
 	struct buf *oblock_bp=NULL;
 	boolean_t was_vm_privileged = FALSE;
 
-    
-	// first read the block we want.
 	ret = buf_meta_bread(jnl->fsdev, (daddr64_t)fs_block, bsize, NOCRED, &oblock_bp);
 	if (ret != 0) {
 		printf("jnl: %s: update_fs_block: error reading fs block # %lld! (ret %d)\n", jnl->jdev_name, fs_block, ret);
@@ -835,21 +699,18 @@ update_fs_block(journal *jnl, void *block_ptr, off_t fs_block, size_t bsize)
 			oblock_bp = NULL;
 		}
 
-		// let's try to be aggressive here and just re-write the block
 		oblock_bp = buf_getblk(jnl->fsdev, (daddr64_t)fs_block, bsize, 0, 0, BLK_META);
 		if (oblock_bp == NULL) {
 			printf("jnl: %s: update_fs_block: buf_getblk() for %lld failed! failing update.\n", jnl->jdev_name, fs_block);
 			return -1;
 		}
 	}
-	    
-	// make sure it's the correct size.
+
 	if (buf_size(oblock_bp) != bsize) {
 		buf_brelse(oblock_bp);
 		return -1;
 	}
 
-	// copy the journal data over top of it
 	memcpy((char *)buf_dataptr(oblock_bp), block_ptr, bsize);
 
 	if (vfs_isswapmount(jnl->fsmount)) {
@@ -871,14 +732,12 @@ update_fs_block(journal *jnl, void *block_ptr, off_t fs_block, size_t bsize)
 		printf("jnl: %s: update_fs_block: failed to update block %lld (ret %d)\n", jnl->jdev_name, fs_block,ret);
 		return ret;
 	}
-	// and now invalidate it so that if someone else wants to read
-	// it in a different size they'll be able to do it.
 	ret = buf_meta_bread(jnl->fsdev, (daddr64_t)fs_block, bsize, NOCRED, &oblock_bp);
 	if (oblock_bp) {
                 buf_markinvalid(oblock_bp);
 		buf_brelse(oblock_bp);
 	}
-	    
+
 	return 0;
 }
 
@@ -887,30 +746,23 @@ grow_table(struct bucket **buf_ptr, int num_buckets, int new_size)
 {
 	struct bucket *newBuf;
 	int current_size = num_buckets, i;
-    
-	// return if newsize is less than the current size
+
 	if (new_size < num_buckets) {
 		return current_size;
 	}
-    
+
 	newBuf = hfs_new_data(struct bucket, new_size);
 
-	//  printf("jnl: lookup_bucket: expanded co_buf to %d elems\n", new_size);
-    
-	// copy existing elements 
 	bcopy(*buf_ptr, newBuf, num_buckets*sizeof(struct bucket));
-    
-	// initialize the new ones
+
 	for(i = num_buckets; i < new_size; i++) {
 		newBuf[i].block_num = (off_t)-1;
 	}
-    
-	// free the old container
+
 	hfs_delete_data(*buf_ptr, struct bucket, num_buckets);
-    
-	// reset the buf_ptr
+
 	*buf_ptr = newBuf;
-    
+
 	return new_size;
 }
 
@@ -918,46 +770,42 @@ static int
 lookup_bucket(struct bucket **buf_ptr, off_t block_num, int num_full)
 {
 	int lo, hi, index, matches, i;
-    
+
 	if (num_full == 0) {
-		return 0; // table is empty, so insert at index=0
+		return 0;
 	}
-    
+
 	lo = 0;
 	hi = num_full - 1;
 	index = -1;
-    
-	// perform binary search for block_num
+
 	do {
 		int mid = (hi - lo)/2 + lo;
 		off_t this_num = (*buf_ptr)[mid].block_num;
-	
+
 		if (block_num == this_num) {
 			index = mid;
 			break;
 		}
-	
+
 		if (block_num < this_num) {
 			hi = mid;
 			continue;
 		}
-	
+
 		if (block_num > this_num) {
 			lo = mid + 1;
 			continue;
 		}
 	} while (lo < hi);
-    
-	// check if lo and hi converged on the match
+
 	if (block_num == (*buf_ptr)[hi].block_num) {
 		index = hi;
 	}
-    
-	// if no existing entry found, find index for new one
+
 	if (index == -1) {
 		index = (block_num < (*buf_ptr)[hi].block_num) ? hi : hi + 1;
 	} else {
-		// make sure that we return the right-most index in the case of multiple matches
 		matches = 0;
 		i = index + 1;
 		while (i < num_full && block_num == (*buf_ptr)[i].block_num) {
@@ -967,7 +815,7 @@ lookup_bucket(struct bucket **buf_ptr, off_t block_num, int num_full)
 
 		index += matches;
 	}
-    
+
 	return index;
 }
 
@@ -975,43 +823,37 @@ static int
 insert_block(journal *jnl, struct bucket **buf_ptr, int blk_index, off_t num, size_t size, size_t offset, int32_t cksum, int *num_buckets_ptr, int *num_full_ptr, int overwriting)
 {
 	if (!overwriting) {
-		// grow the table if we're out of space - we may index the table
-		// with *num_full_ptr (lookup_bucket() can return a maximum value == 
-		// *num_full_ptr), so we need to grow when we hit (*num_buckets_ptr - 1) 
-		// to prevent out-of-bounds indexing 
 		if (*num_full_ptr >= (*num_buckets_ptr - 1)) {
 			int new_size = *num_buckets_ptr * 2;
 			int grow_size = grow_table(buf_ptr, *num_buckets_ptr, new_size);
-	    
+
 			if (grow_size < new_size) {
 				printf("jnl: %s: add_block: grow_table returned an error!\n", jnl->jdev_name);
 				return -1;
 			}
-	    
-			*num_buckets_ptr = grow_size; //update num_buckets to reflect the new size
+
+			*num_buckets_ptr = grow_size;
 		}
-	
-		// if we're not inserting at the end, we need to bcopy
+
 		if (blk_index != *num_full_ptr) {
 			bcopy( (*buf_ptr)+(blk_index), (*buf_ptr)+(blk_index+1), (*num_full_ptr-blk_index)*sizeof(struct bucket) );
 		}
-	
-		(*num_full_ptr)++; // increment only if we're not overwriting
+
+		(*num_full_ptr)++;
 	}
 
-	// sanity check the values we're about to add
 	if ((off_t)offset >= jnl->jhdr->size) {
 		offset = jnl->jhdr->jhdr_size + (offset - jnl->jhdr->size);
 	}
 	if (size <= 0) {
 		panic("jnl: insert_block: bad size in insert_block (%zd)\n", size);
-	}	 
+	}
 
 	(*buf_ptr)[blk_index].block_num = num;
 	(*buf_ptr)[blk_index].block_size = (uint32_t)size;
 	(*buf_ptr)[blk_index].jnl_offset = (uint32_t)offset;
 	(*buf_ptr)[blk_index].cksum = cksum;
-    
+
 	return blk_index;
 }
 
@@ -1026,7 +868,6 @@ do_overlap(journal *jnl, struct bucket **buf_ptr, int blk_index, off_t block_num
 	block_end = block_start + size;
 	overwrite = (block_num == (*buf_ptr)[blk_index].block_num && size >= (*buf_ptr)[blk_index].block_size);
 
-	// first, eliminate any overlap with the previous entry
 	if (blk_index != 0 && !overwrite) {
 		off_t prev_block_start = (*buf_ptr)[blk_index-1].block_num*jhdr_size;
 		off_t prev_block_end = prev_block_start + (*buf_ptr)[blk_index-1].block_size;
@@ -1036,43 +877,36 @@ do_overlap(journal *jnl, struct bucket **buf_ptr, int blk_index, off_t block_num
 				panic("jnl: do_overlap: overlap with previous entry not a multiple of %zd\n", jhdr_size);
 			}
 
-			// if the previous entry completely overlaps this one, we need to break it into two pieces.
 			if (prev_block_end > block_end) {
 				off_t new_num = block_end / jhdr_size;
 				size_t new_size = prev_block_end - block_end;
 
 				new_offset = (*buf_ptr)[blk_index-1].jnl_offset + (block_end - prev_block_start);
-		
+
 				err = insert_block(jnl, buf_ptr, blk_index, new_num, new_size, new_offset, cksum, num_buckets_ptr, num_full_ptr, 0);
 				if (err < 0) {
 					panic("jnl: do_overlap: error inserting during pre-overlap\n");
 				}
 			}
-	    
-			// Regardless, we need to truncate the previous entry to the beginning of the overlap
+
 			(*buf_ptr)[blk_index-1].block_size = (uint32_t)(block_start - prev_block_start);
-			(*buf_ptr)[blk_index-1].cksum = 0;   // have to blow it away because there's no way to check it
+			(*buf_ptr)[blk_index-1].cksum = 0;
 		}
 	}
 
-	// then, bail out fast if there's no overlap with the entries that follow
 	if (!overwrite && block_end <= (off_t)((*buf_ptr)[blk_index].block_num*jhdr_size)) {
-		return 0; // no overlap, no overwrite
+		return 0;
 	} else if (overwrite && (blk_index + 1 >= *num_full_ptr || block_end <= (off_t)((*buf_ptr)[blk_index+1].block_num*jhdr_size))) {
 
-		(*buf_ptr)[blk_index].cksum = cksum;   // update this
-		return 1; // simple overwrite
+		(*buf_ptr)[blk_index].cksum = cksum;
+		return 1;
 	}
-    
-	// Otherwise, find all cases of total and partial overlap. We use the special
-	// block_num of -2 to designate entries that are completely overlapped and must
-	// be eliminated. The block_num, size, and jnl_offset of partially overlapped
-	// entries must be adjusted to keep the array consistent.
+
 	index = blk_index;
 	num_to_remove = 0;
 	while (index < *num_full_ptr && block_end > (off_t)((*buf_ptr)[index].block_num*jhdr_size)) {
 		if (block_end >= (off_t)(((*buf_ptr)[index].block_num*jhdr_size + (*buf_ptr)[index].block_size))) {
-			(*buf_ptr)[index].block_num = -2; // mark this for deletion
+			(*buf_ptr)[index].block_num = -2;
 			num_to_remove++;
 		} else {
 			overlap = block_end - (*buf_ptr)[index].block_num*jhdr_size;
@@ -1080,35 +914,32 @@ do_overlap(journal *jnl, struct bucket **buf_ptr, int blk_index, off_t block_num
 				if (overlap % jhdr_size != 0) {
 					panic("jnl: do_overlap: overlap of %lld is not multiple of %zd\n", overlap, jhdr_size);
 				}
-				
-				// if we partially overlap this entry, adjust its block number, jnl offset, and size
-				(*buf_ptr)[index].block_num += (overlap / jhdr_size); // make sure overlap is multiple of jhdr_size, or round up
+
+				(*buf_ptr)[index].block_num += (overlap / jhdr_size);
 				(*buf_ptr)[index].cksum = 0;
-		
-				new_offset = (*buf_ptr)[index].jnl_offset + overlap; // check for wrap-around
+
+				new_offset = (*buf_ptr)[index].jnl_offset + overlap;
 				if ((off_t)new_offset >= jnl->jhdr->size) {
 					new_offset = jhdr_size + (new_offset - jnl->jhdr->size);
 				}
 				(*buf_ptr)[index].jnl_offset = (uint32_t)new_offset;
-		
-				(*buf_ptr)[index].block_size -= overlap; // sanity check for negative value
+
+				(*buf_ptr)[index].block_size -= overlap;
 				if ((*buf_ptr)[index].block_size <= 0) {
 					panic("jnl: do_overlap: after overlap, new block size is invalid (%u)\n", (*buf_ptr)[index].block_size);
-					// return -1; // if above panic is removed, return -1 for error
 				}
 			}
-			
+
 		}
 
 		index++;
 	}
 
-	// bcopy over any completely overlapped entries, starting at the right (where the above loop broke out)
-	index--; // start with the last index used within the above loop
+	index--;
 	while (index >= blk_index) {
 		if ((*buf_ptr)[index].block_num == -2) {
 			if (index == *num_full_ptr-1) {
-				(*buf_ptr)[index].block_num = -1; // it's the last item in the table... just mark as free
+				(*buf_ptr)[index].block_num = -1;
 			} else {
 				bcopy( (*buf_ptr)+(index+1), (*buf_ptr)+(index), (*num_full_ptr - (index + 1)) * sizeof(struct bucket) );
 			}
@@ -1117,47 +948,31 @@ do_overlap(journal *jnl, struct bucket **buf_ptr, int blk_index, off_t block_num
 		index--;
 	}
 
-	// eliminate any stale entries at the end of the table
 	for(i = *num_full_ptr; i < (*num_full_ptr + num_to_remove); i++) {
 		(*buf_ptr)[i].block_num = -1;
 	}
-    
-	return 0; // if we got this far, we need to insert the entry into the table (rather than overwrite) 
+
+	return 0;
 }
 
-// PR-3105942: Coalesce writes to the same block in journal replay
-// We coalesce writes by maintaining a dynamic sorted array of physical disk blocks
-// to be replayed and the corresponding location in the journal which contains
-// the most recent data for those blocks. The array is "played" once the all the
-// blocks in the journal have been coalesced. The code for the case of conflicting/
-// overlapping writes to a single block is the most dense. Because coalescing can
-// disrupt the existing time-ordering of blocks in the journal playback, care
-// is taken to catch any overlaps and keep the array consistent. 
 static int
 add_block(journal *jnl, struct bucket **buf_ptr, off_t block_num, size_t size, size_t offset, int32_t cksum, int *num_buckets_ptr, int *num_full_ptr)
 {
 	int	blk_index, overwriting;
-    
-	// on return from lookup_bucket(), blk_index is the index into the table where block_num should be
-	// inserted (or the index of the elem to overwrite). 
+
 	blk_index = lookup_bucket( buf_ptr, block_num, *num_full_ptr);
-    
-	// check if the index is within bounds (if we're adding this block to the end of
-	// the table, blk_index will be equal to num_full)
+
 	if (blk_index < 0 || blk_index > *num_full_ptr) {
-		//printf("jnl: add_block: trouble adding block to co_buf\n");
 		return -1;
-	} // else printf("jnl: add_block: adding block 0x%llx at i=%d\n", block_num, blk_index);
-    
-	// Determine whether we're overwriting an existing entry by checking for overlap
+	}
+
 	overwriting = do_overlap(jnl, buf_ptr, blk_index, block_num, size, offset, cksum, num_buckets_ptr, num_full_ptr);
 	if (overwriting < 0) {
-		return -1; // if we got an error, pass it along
+		return -1;
 	}
-        
-	// returns the index, or -1 on error
+
 	blk_index = insert_block(jnl, buf_ptr, blk_index, block_num, size, offset, cksum, num_buckets_ptr, num_full_ptr, overwriting);
-    
+
 	return blk_index;
 }
 
@@ -1175,8 +990,7 @@ replay_journal(journal *jnl)
 	int		num_buckets = STARTING_BUCKETS, num_full, check_past_jnl_end = 1, in_uncharted_territory=0;
 	uint32_t	last_sequence_num = 0;
 	int 		replay_retry_count = 0;
-    
-	// wrap the start ptr if it points to the very end of the journal
+
 	if (jnl->jhdr->start == jnl->jhdr->size) {
 		jnl->jhdr->start = jnl->jhdr->jhdr_size;
 	}
@@ -1190,23 +1004,17 @@ replay_journal(journal *jnl)
 
 	orig_jnl_start = jnl->jhdr->start;
 
-	// allocate memory for the header_block.  we'll read each blhdr into this
-	// When replaying a journal, the in-memory representation is the same as on disk representation, so no need to use
-	// block_list_header_in_memory structure when replaying
 	buff = hfs_new_with_hdr(block_list_header, block_info, journal_max_blocks(jnl));
 	data_buff = hfs_malloc_data_shareable(jnl->jhdr->blhdr_size);
 
-	// allocate memory for the coalesce buffer
 	co_buf = hfs_new_data(struct bucket, num_buckets);
 
 restart_replay:
 
-	// initialize entries
 	for(i = 0; i < num_buckets; i++) {
 		co_buf[i].block_num = -1;
 	}
-	num_full = 0; // empty at first
-
+	num_full = 0;
 
 	printf("jnl: %s: replay_journal: from: %lld to: %lld (joffset 0x%llx)\n",
 	       jnl->jdev_name, jnl->jhdr->start, jnl->jhdr->end, jnl->jdev_offset);
@@ -1214,22 +1022,18 @@ restart_replay:
 	while (check_past_jnl_end || jnl->jhdr->start != jnl->jhdr->end) {
 		offset = blhdr_offset = jnl->jhdr->start;
 
-		// Read block list header into a data buffer (that does not contain any pointers)
 		ret = read_journal_data(jnl, &offset, data_buff, jnl->jhdr->blhdr_size);
 		if (ret != (size_t)jnl->jhdr->blhdr_size) {
 			printf("jnl: %s: replay_journal: Could not read block list header block @ 0x%llx!\n", jnl->jdev_name, offset);
 			bad_blocks = 1;
 			goto bad_txn_handling;
 		}
-		// Copy the data buffer to the non data only buffer
 		memcpy(buff, data_buff, jnl->jhdr->blhdr_size);
 		blhdr = (block_list_header *)buff;
-		
+
 		orig_checksum = blhdr->checksum;
 		blhdr->checksum = 0;
 		if (jnl->flags & JOURNAL_NEED_SWAP) {
-			// calculate the checksum based on the unswapped data
-			// because it is done byte-at-a-time.
 			orig_checksum = (unsigned int)SWAP32(orig_checksum);
 			checksum = calc_checksum((char *)blhdr, BLHDR_CHECKSUM_SIZE);
 			swap_block_list_header(jnl, blhdr);
@@ -1237,13 +1041,6 @@ restart_replay:
 			checksum = calc_checksum((char *)blhdr, BLHDR_CHECKSUM_SIZE);
 		}
 
-
-		//
-		// XXXdbg - if these checks fail, we should replay as much
-		//          we can in the hopes that it will still leave the
-		//          drive in a better state than if we didn't replay
-		//          anything
-		//
 		if (checksum != orig_checksum) {
 			if (check_past_jnl_end && in_uncharted_territory) {
 
@@ -1260,7 +1057,6 @@ restart_replay:
 			jnl->jdev_name, blhdr_offset, orig_checksum, checksum);
 
 			if (blhdr_offset == orig_jnl_start) {
-				// if there's nothing in the journal at all, just bail out altogether.
 				goto bad_replay;
 			}
 
@@ -1309,7 +1105,7 @@ restart_replay:
 			bad_blocks = 1;
 			goto bad_txn_handling;
 		}
-	
+
 		max_bsize = 0;
 		for (i = 1; i < blhdr->num_blocks; i++) {
 			if (blhdr->binfo[i].bnum < 0 && blhdr->binfo[i].bnum != (off_t)-1) {
@@ -1317,7 +1113,7 @@ restart_replay:
 				bad_blocks = 1;
 				goto bad_txn_handling;
 			}
-			
+
 			if ((size_t)blhdr->binfo[i].u.bi.bsize > max_bsize) {
 				max_bsize = blhdr->binfo[i].u.bi.bsize;
 			}
@@ -1334,8 +1130,6 @@ restart_replay:
 			txn_start_offset = blhdr_offset;
 		}
 
-		//printf("jnl: replay_journal: adding %d blocks in journal entry @ 0x%llx to co_buf\n", 
-		//       blhdr->num_blocks-1, jnl->jhdr->start);
 		bad_blocks = 0;
 		for (i = 1; i < blhdr->num_blocks; i++) {
 			int size, ret_val;
@@ -1350,9 +1144,7 @@ restart_replay:
 				goto bad_txn_handling;
 			}
 
-			// don't add "killed" blocks
 			if (number == (off_t)-1) {
-				//printf("jnl: replay_journal: skipping killed fs block (index %d)\n", i);
 			} else {
 
 				if (check_block_checksums) {
@@ -1361,18 +1153,15 @@ restart_replay:
 
 					block_offset = offset;
 
-					// read the block so we can check the checksum
 					ret = read_journal_data(jnl, &block_offset, block_ptr, size);
 					if (ret != (size_t)size) {
 						printf("jnl: %s: replay_journal: Could not read journal entry data @ offset 0x%llx!\n", jnl->jdev_name, offset);
 						bad_blocks = 1;
 						goto bad_txn_handling;
 					}
-				
+
 					disk_cksum = calc_checksum(block_ptr, size);
 
-					// there is no need to swap the checksum from disk because
-					// it got swapped when the blhdr was read in.
 					if (blhdr->binfo[i].u.bi.b.cksum != 0 && disk_cksum != blhdr->binfo[i].u.bi.b.cksum) {
 						printf("jnl: %s: txn starting at %lld (%lld) @ index %3d bnum %lld (%d) with disk cksum != blhdr cksum (0x%.8x 0x%.8x)\n",
 						       jnl->jdev_name, txn_start_offset, blhdr_offset, i, number, size, disk_cksum, blhdr->binfo[i].u.bi.b.cksum);
@@ -1385,24 +1174,16 @@ restart_replay:
 					}
 				}
 
-
-				// add this bucket to co_buf, coalescing where possible
-				// printf("jnl: replay_journal: adding block 0x%llx\n", number);
 				ret_val = add_block(jnl, &co_buf, number, size, (size_t) offset, blhdr->binfo[i].u.bi.b.cksum, &num_buckets, &num_full);
-			    
+
 				if (ret_val == -1) {
 					printf("jnl: %s: replay_journal: trouble adding block to co_buf\n", jnl->jdev_name);
 					goto bad_replay;
-				} // else printf("jnl: replay_journal: added block 0x%llx at i=%d\n", number);
+				}
 			}
-			
-			// increment offset
+
 			offset += size;
-			
-			// check if the last block added puts us off the end of the jnl.
-			// if so, we need to wrap to the beginning and take any remainder
-			// into account
-			//
+
 			if (offset >= jnl->jhdr->size) {
 				offset = jnl->jhdr->jhdr_size + (offset - jnl->jhdr->size);
 			}
@@ -1412,7 +1193,7 @@ restart_replay:
 			hfs_free_data_shareable(block_ptr, max_bsize);
 			block_ptr = NULL;
 		}
-		
+
 		if (bad_blocks) {
 		bad_txn_handling:
 			/* Journal replay got error before it found any valid
@@ -1429,10 +1210,10 @@ restart_replay:
 			}
 			replay_retry_count++;
 
-			/* There was an error replaying the journal (possibly 
-			 * EIO/ENXIO from the device).  So retry replaying all 
-			 * the good transactions that we found before getting 
-			 * the error.  
+			/* There was an error replaying the journal (possibly
+			 * EIO/ENXIO from the device).  So retry replaying all
+			 * the good transactions that we found before getting
+			 * the error.
 			 */
 			jnl->jhdr->start = orig_jnl_start;
 			jnl->jhdr->end = txn_start_offset;
@@ -1444,7 +1225,6 @@ restart_replay:
 
 		jnl->jhdr->start += blhdr->bytes_used;
 		if (jnl->jhdr->start >= jnl->jhdr->size) {
-			// wrap around and skip the journal header block
 			jnl->jhdr->start = (jnl->jhdr->start % jnl->jhdr->size) + jnl->jhdr->jhdr_size;
 		}
 
@@ -1458,8 +1238,6 @@ restart_replay:
 		jnl->jhdr->end = jnl->jhdr->start;
 	}
 
-	//printf("jnl: replay_journal: replaying %d blocks\n", num_full);
-    
 	/*
 	 * make sure it's at least one page in size, so
 	 * start max_bsize at PAGE_SIZE
@@ -1480,49 +1258,38 @@ restart_replay:
 	}
 
 	block_ptr = hfs_malloc_data_shareable(max_bsize);
-	
-	// Replay the coalesced entries in the co-buf
+
 	for(i = 0; i < num_full; i++) {
 		size_t size = co_buf[i].block_size;
 		off_t jnl_offset = (off_t) co_buf[i].jnl_offset;
 		off_t number = co_buf[i].block_num;
-	
-	
-		// printf("replaying co_buf[%d]: block 0x%llx, size 0x%x, jnl_offset 0x%llx\n", i, co_buf[i].block_num,
-		//      co_buf[i].block_size, co_buf[i].jnl_offset);
-	
+
 		if (number == (off_t)-1) {
-			// printf("jnl: replay_journal: skipping killed fs block\n");
 		} else {
-	    
-			// do journal read, and set the phys. block 
+
 			ret = read_journal_data(jnl, &jnl_offset, block_ptr, size);
 			if (ret != size) {
 				printf("jnl: %s: replay_journal: Could not read journal entry data @ offset 0x%llx!\n", jnl->jdev_name, jnl_offset);
 				goto bad_replay;
 			}
-	    	    
+
 			if (update_fs_block(jnl, block_ptr, number, size) != 0) {
 				goto bad_replay;
 			}
 		}
 	}
-    
-	
-	// done replaying; update jnl header
+
 	if (write_journal_header(jnl, 1, jnl->jhdr->sequence_num) != 0) {
 		goto bad_replay;
 	}
 
 	printf("jnl: %s: journal replay done.\n", jnl->jdev_name);
-    
-	// free block_ptr
+
 	if (block_ptr) {
 		hfs_free_data_shareable(block_ptr, max_bsize);
 		block_ptr = NULL;
 	}
-    
-	// free the coalesce buffer
+
 	hfs_delete_data(co_buf, struct bucket, num_buckets);
 	co_buf = NULL;
 
@@ -1543,26 +1310,14 @@ bad_replay:
 	return -1;
 }
 
-
 #define DEFAULT_TRANSACTION_BUFFER_SIZE  (128*1024)
 #define MAX_TRANSACTION_BUFFER_SIZE      (3072*1024)
 
-// XXXdbg - so I can change it in the debugger
 int def_tbuffer_size = 0;
 
-
-//
-// This function sets the size of the tbuffer and the
-// size of the blhdr.  It assumes that jnl->jhdr->size
-// and jnl->jhdr->jhdr_size are already valid.
-//
 static void
 size_up_tbuffer(journal *jnl, int tbuffer_size, int phys_blksz)
 {
-	//
-	// one-time initialization based on how much memory 
-	// there is in the machine.
-	//
 	if (def_tbuffer_size == 0) {
 		uint64_t memsize = 0;
 		size_t l = sizeof(memsize);
@@ -1579,19 +1334,14 @@ size_up_tbuffer(journal *jnl, int tbuffer_size, int phys_blksz)
 		}
 	}
 
-	// For analyzer
 	hfs_assert(jnl->jhdr->jhdr_size > 0);
 
-	// size up the transaction buffer... can't be larger than the number
-	// of blocks that can fit in a block_list_header block.
 	if (tbuffer_size == 0) {
 		jnl->tbuffer_size = def_tbuffer_size;
 	} else {
-		// make sure that the specified tbuffer_size isn't too small
 		if (tbuffer_size < jnl->jhdr->blhdr_size * 2) {
 			tbuffer_size = jnl->jhdr->blhdr_size * 2;
 		}
-		// and make sure it's an even multiple of the block size
 		if ((tbuffer_size % jnl->jhdr->jhdr_size) != 0) {
 			tbuffer_size -= (tbuffer_size % jnl->jhdr->jhdr_size);
 		}
@@ -1602,7 +1352,7 @@ size_up_tbuffer(journal *jnl, int tbuffer_size, int phys_blksz)
 	if (jnl->tbuffer_size > (jnl->jhdr->size / 2)) {
 		jnl->tbuffer_size = (jnl->jhdr->size / 2);
 	}
-    
+
 	if (jnl->tbuffer_size > MAX_TRANSACTION_BUFFER_SIZE) {
 		jnl->tbuffer_size = MAX_TRANSACTION_BUFFER_SIZE;
 	}
@@ -1611,7 +1361,6 @@ size_up_tbuffer(journal *jnl, int tbuffer_size, int phys_blksz)
 	if (jnl->jhdr->blhdr_size < phys_blksz) {
 		jnl->jhdr->blhdr_size = phys_blksz;
 	} else if ((jnl->jhdr->blhdr_size % phys_blksz) != 0) {
-		// have to round up so we're an even multiple of the physical block size
 		jnl->jhdr->blhdr_size = (jnl->jhdr->blhdr_size + (phys_blksz - 1)) & ~(phys_blksz - 1);
 	}
 }
@@ -1642,9 +1391,6 @@ get_io_info(struct vnode *devvp, size_t phys_blksz, journal *jnl, struct vfs_con
 		}
 	}
 
-	//
-	// First check the max read size via several different mechanisms...
-	//
 	VNOP_IOCTL(devvp, DKIOCGETMAXBYTECOUNTREAD, (caddr_t)&readmaxcnt, 0, context);
 
 	if (VNOP_IOCTL(devvp, DKIOCGETMAXBLOCKCOUNTREAD, (caddr_t)&readblockcnt, 0, context) == 0) {
@@ -1661,17 +1407,13 @@ get_io_info(struct vnode *devvp, size_t phys_blksz, journal *jnl, struct vfs_con
 	if (readsegcnt > 0 && (readsegcnt * PAGE_SIZE) < readmaxcnt) {
 		readmaxcnt = readsegcnt * PAGE_SIZE;
 	}
-	    
+
 	if (readmaxcnt == 0) {
 		readmaxcnt = 128 * 1024;
 	} else if (readmaxcnt > UINT32_MAX) {
 		readmaxcnt = UINT32_MAX;
 	}
 
-
-	//
-	// Now check the max writes size via several different mechanisms...
-	//
 	VNOP_IOCTL(devvp, DKIOCGETMAXBYTECOUNTWRITE, (caddr_t)&writemaxcnt, 0, context);
 
 	if (VNOP_IOCTL(devvp, DKIOCGETMAXBLOCKCOUNTWRITE, (caddr_t)&writeblockcnt, 0, context) == 0) {
@@ -1697,11 +1439,7 @@ get_io_info(struct vnode *devvp, size_t phys_blksz, journal *jnl, struct vfs_con
 
 	jnl->max_read_size  = readmaxcnt;
 	jnl->max_write_size = writemaxcnt;
-	// printf("jnl: %s: max read/write: %lld k / %lld k\n",
-	//     jnl->jdev_name ? jnl->jdev_name : "unknown",
-	//     jnl->max_read_size/1024, jnl->max_write_size/1024);
 }
-
 
 journal *
 journal_create(struct vnode *jvp,
@@ -1719,7 +1457,7 @@ journal_create(struct vnode *jvp,
 	uint32_t	phys_blksz, new_txn_base;
 	u_int32_t	min_size;
 	const char	*jdev_name;
-	/* 
+	/*
 	 * Cap the journal max size to 2GB.  On HFS, it will attempt to occupy
 	 * a full allocation block if the current size is smaller than the allocation
 	 * block on which it resides.  Once we hit the exabyte filesystem range, then
@@ -1741,7 +1479,7 @@ journal_create(struct vnode *jvp,
 	min_size = phys_blksz * (phys_blksz / sizeof(block_info));
 	/* Reject journals that are too small given the sector size of the device */
 	if (journal_size < min_size) {
-		printf("jnl: %s: create: journal size (%lld) too small given sector size of (%u)\n", 
+		printf("jnl: %s: create: journal size (%lld) too small given sector size of (%u)\n",
 				jdev_name, journal_size, phys_blksz);
 		goto cleanup_jdev_name;
 	}
@@ -1758,7 +1496,6 @@ journal_create(struct vnode *jvp,
 		goto cleanup_jdev_name;
 	}
 
-
 	jnl = hfs_malloc_type(struct journal);
 
 	jnl->jdev         = jvp;
@@ -1770,7 +1507,6 @@ journal_create(struct vnode *jvp,
 	jnl->jdev_name    = jdev_name;
 	lck_mtx_init(&jnl->old_start_lock, jnl_mutex_group, jnl_lock_attr);
 
-	// Keep a point to the mount around for use in IO throttling.
 	jnl->fsmount      = fsmount;
 
 	get_io_info(jvp, phys_blksz, jnl, vfs_context_kernel());
@@ -1781,25 +1517,8 @@ journal_create(struct vnode *jvp,
 	jnl->jhdr = (journal_header *)jnl->header_buf;
 	memset(jnl->jhdr, 0, sizeof(journal_header));
 
-	// we have to set this up here so that do_journal_io() will work
 	jnl->jhdr->jhdr_size = phys_blksz;
 
-	//
-	// We try and read the journal header to see if there is already one
-	// out there.  If there is, it's possible that it has transactions
-	// in it that we might replay if we happen to pick a sequence number
-	// that is a little less than the old one, there is a crash and the 
-	// last txn written ends right at the start of a txn from the previous
-	// incarnation of this file system.  If all that happens we would
-	// replay the transactions from the old file system and that would
-	// destroy your disk.  Although it is extremely unlikely for all those
-	// conditions to happen, the probability is non-zero and the result is
-	// severe - you lose your file system.  Therefore if we find a valid
-	// journal header and the sequence number is non-zero we write junk
-	// over the entire journal so that there is no way we will encounter
-	// any old transactions.  This is slow but should be a rare event
-	// since most tools erase the journal.
-	//
 	if (   read_journal_header(jnl, jnl->jhdr, phys_blksz) == phys_blksz
 	       && jnl->jhdr->magic == JOURNAL_HEADER_MAGIC
 	       && jnl->jhdr->sequence_num != 0) {
@@ -1814,9 +1533,6 @@ journal_create(struct vnode *jvp,
 		for(i = 1; i < journal_size / phys_blksz; i++) {
 			pos = i*phys_blksz;
 
-			// we don't really care what data we write just so long
-			// as it's not a valid transaction header.  since we have
-			// the header_buf sitting around we'll use that.
 			write_journal_data(jnl, &pos, jnl->header_buf, phys_blksz);
 		}
 		printf("jnl: create: done clearing journal (i=%d)\n", i);
@@ -1826,10 +1542,10 @@ journal_create(struct vnode *jvp,
 	}
 
 	memset(jnl->header_buf, 0, phys_blksz);
-    
+
 	jnl->jhdr->magic      = JOURNAL_HEADER_MAGIC;
 	jnl->jhdr->endian     = ENDIAN_MAGIC;
-	jnl->jhdr->start      = phys_blksz;    // start at block #1, block #0 is for the jhdr itself
+	jnl->jhdr->start      = phys_blksz;
 	jnl->jhdr->end        = phys_blksz;
 	jnl->jhdr->size       = journal_size;
 	jnl->jhdr->jhdr_size  = phys_blksz;
@@ -1837,16 +1553,11 @@ journal_create(struct vnode *jvp,
 
 	jnl->active_start     = jnl->jhdr->start;
 
-	// XXXdbg  - for testing you can force the journal to wrap around
-	// jnl->jhdr->start = jnl->jhdr->size - (phys_blksz*3);
-	// jnl->jhdr->end   = jnl->jhdr->size - (phys_blksz*3);
-    
 	jnl->jhdr->sequence_num = new_txn_base;
 
 	lck_mtx_init(&jnl->jlock, jnl_mutex_group, jnl_lock_attr);
 	lck_mtx_init(&jnl->flock, jnl_mutex_group, jnl_lock_attr);
 	lck_rw_init(&jnl->trim_lock, jnl_mutex_group, jnl_lock_attr);
-
 
 	jnl->flushing = FALSE;
 	jnl->asyncIO = FALSE;
@@ -1854,14 +1565,13 @@ journal_create(struct vnode *jvp,
 	jnl->writing_header = FALSE;
 	jnl->async_trim = NULL;
 	jnl->sequence_num = jnl->jhdr->sequence_num;
-	
+
 	if (write_journal_header(jnl, 1, jnl->jhdr->sequence_num) != 0) {
 		printf("jnl: %s: journal_create: failed to write journal header.\n", jdev_name);
 		goto bad_write;
 	}
 
 	goto journal_create_complete;
-
 
 bad_write:
 	hfs_free_data_shareable(jnl->header_buf, phys_blksz);
@@ -1873,7 +1583,6 @@ cleanup_jdev_name:
 journal_create_complete:
 	return jnl;
 }
-
 
 journal *
 journal_open(struct vnode *jvp,
@@ -1913,11 +1622,11 @@ journal_open(struct vnode *jvp,
 	min_size = phys_blksz * (phys_blksz / sizeof(block_info));
 	/* Reject journals that are too small given the sector size of the device */
 	if (journal_size < min_size) {
-		printf("jnl: %s: open: journal size (%lld) too small given sector size of (%u)\n", 
+		printf("jnl: %s: open: journal size (%lld) too small given sector size of (%u)\n",
 				jdev_name, journal_size, phys_blksz);
 		goto cleanup_jdev_name;
 	}
-    
+
 	if ((journal_size % phys_blksz) != 0) {
 		printf("jnl: %s: open: journal size 0x%llx is not an even multiple of block size 0x%x\n",
 		       jdev_name, journal_size, phys_blksz);
@@ -1948,7 +1657,6 @@ journal_open(struct vnode *jvp,
 	jnl->jhdr = (journal_header *)jnl->header_buf;
 	memset(jnl->jhdr, 0, sizeof(journal_header));
 
-	// we have to set this up here so that do_journal_io() will work
 	jnl->jhdr->jhdr_size = phys_blksz;
 
 	if (read_journal_header(jnl, jnl->jhdr, phys_blksz) != phys_blksz) {
@@ -1957,9 +1665,9 @@ journal_open(struct vnode *jvp,
 		goto bad_journal;
 	}
 
-	/* 
+	/*
 	 * Check for a bad jhdr size after reading in the journal header.
-	 * The journal header length cannot be zero 
+	 * The journal header length cannot be zero
 	 */
 	if (jnl->jhdr->jhdr_size == 0) {
 		printf("jnl: %s: open: bad jhdr size (%d) \n", jdev_name, jnl->jhdr->jhdr_size);
@@ -1970,7 +1678,6 @@ journal_open(struct vnode *jvp,
 	jnl->jhdr->checksum = 0;
 
 	if (jnl->jhdr->magic == SWAP32(JOURNAL_HEADER_MAGIC)) {
-		// do this before the swap since it's done byte-at-a-time
 		orig_checksum = SWAP32(orig_checksum);
 		checksum = calc_checksum((char *)jnl->jhdr, JOURNAL_HEADER_CKSUM_SIZE);
 		swap_journal_header(jnl);
@@ -1985,18 +1692,15 @@ journal_open(struct vnode *jvp,
 		goto bad_journal;
 	}
 
-	// only check if we're the current journal header magic value
 	if (jnl->jhdr->magic == JOURNAL_HEADER_MAGIC) {
 
 		if (orig_checksum != checksum) {
 			printf("jnl: %s: open: journal checksum is bad (0x%x != 0x%x)\n",
 			       jdev_name, orig_checksum, checksum);
-				   
-			//goto bad_journal;
+
 		}
 	}
 
-	// XXXdbg - convert old style magic numbers to the new one
 	if (jnl->jhdr->magic == OLD_JOURNAL_HEADER_MAGIC) {
 		jnl->jhdr->magic = JOURNAL_HEADER_MAGIC;
 	}
@@ -2006,7 +1710,7 @@ journal_open(struct vnode *jvp,
 		 * The volume has probably been resized (such that we had to adjust the
 		 * logical sector size), or copied to media with a different logical
 		 * sector size.
-		 * 
+		 *
 		 * Temporarily change the device's logical block size to match the
 		 * journal's header size.  This will allow us to replay the journal
 		 * safely.  If the replay succeeds, we will update the journal's header
@@ -2040,19 +1744,12 @@ journal_open(struct vnode *jvp,
 		goto bad_journal;
 	}
 
-// XXXdbg - can't do these checks because hfs writes all kinds of
-//          non-uniform sized blocks even on devices that have a block size
-//          that is larger than 512 bytes (i.e. optical media w/2k blocks).
-//          therefore these checks will fail and so we just have to punt and
-//          do more relaxed checking...
-// XXXdbg    if ((jnl->jhdr->start % jnl->jhdr->jhdr_size) != 0) {
 	if ((jnl->jhdr->start % 512) != 0) {
 		printf("jnl: %s: open: journal start (0x%llx) not a multiple of 512?\n",
 		       jdev_name, jnl->jhdr->start);
 		goto bad_journal;
 	}
 
-//XXXdbg    if ((jnl->jhdr->end % jnl->jhdr->jhdr_size) != 0) {
 	if ((jnl->jhdr->end % 512) != 0) {
 		printf("jnl: %s: open: journal end (0x%llx) not a multiple of block size (0x%x)?\n",
 		       jdev_name, jnl->jhdr->end, jnl->jhdr->jhdr_size);
@@ -2060,13 +1757,11 @@ journal_open(struct vnode *jvp,
 	}
 
 	if (jnl->jhdr->blhdr_size < 0) {
-		//throw out invalid sizes
-		printf("jnl %s: open: blhdr size looks bogus! (%d) \n", 
+		printf("jnl %s: open: blhdr size looks bogus! (%d) \n",
 				jdev_name, jnl->jhdr->blhdr_size);
 		goto bad_journal;
 	}
 
-	// take care of replaying the journal if necessary
 	if (flags & JOURNAL_RESET) {
 		printf("jnl: %s: journal start/end pointers reset! (s 0x%llx e 0x%llx)\n",
 		       jdev_name, jnl->jhdr->start, jnl->jhdr->end);
@@ -2075,7 +1770,7 @@ journal_open(struct vnode *jvp,
 		printf("jnl: %s: journal_open: Error replaying the journal!\n", jdev_name);
 		goto bad_journal;
 	}
-	
+
 	/*
 	 * When we get here, we know that the journal is empty (jnl->jhdr->start ==
 	 * jnl->jhdr->end).  If the device's logical block size was different from
@@ -2087,34 +1782,31 @@ journal_open(struct vnode *jvp,
 	 * avoid any problems if a replay found previous transactions using the old
 	 * journal header size.  (See the comments in journal_create(), above.)
 	 */
-	
+
 	if (orig_blksz != 0) {
 		VNOP_IOCTL(jvp, DKIOCSETBLOCKSIZE, (caddr_t)&orig_blksz, FWRITE, vfs_context_kernel());
 		phys_blksz = orig_blksz;
-		
+
 		orig_blksz = 0;
-		
+
 		jnl->jhdr->jhdr_size = phys_blksz;
 		jnl->jhdr->start = phys_blksz;
 		jnl->jhdr->end = phys_blksz;
 		jnl->jhdr->sequence_num = (jnl->jhdr->sequence_num +
 								   (journal_size / phys_blksz) +
 								   (random() % 16384)) & 0x00ffffff;
-		
+
 		if (write_journal_header(jnl, 1, jnl->jhdr->sequence_num)) {
 			printf("jnl: %s: open: failed to update journal header size\n", jdev_name);
 			goto bad_journal;
 		}
 	}
 
-	// make sure this is in sync!
 	jnl->active_start = jnl->jhdr->start;
 	jnl->sequence_num = jnl->jhdr->sequence_num;
 
-	// set this now, after we've replayed the journal
 	size_up_tbuffer(jnl, tbuffer_size, phys_blksz);
 
-	// TODO: Does this need to change if the device's logical block size changed?
 	if ((off_t)(jnl->jhdr->blhdr_size/sizeof(block_info)-1) > (jnl->jhdr->size/jnl->jhdr->jhdr_size)) {
 		printf("jnl: %s: open: jhdr size and blhdr size are not compatible (0x%llx, %d, %d)\n", jdev_name, jnl->jhdr->size,
 		       jnl->jhdr->blhdr_size, jnl->jhdr->jhdr_size);
@@ -2139,9 +1831,8 @@ cleanup_jdev_name:
 	vnode_putname_printable(jdev_name);
 	jnl = NULL;
 journal_open_complete:
-	return jnl;    
+	return jnl;
 }
-
 
 int
 journal_is_clean(struct vnode *jvp,
@@ -2175,7 +1866,7 @@ journal_is_clean(struct vnode *jvp,
 		ret = EINVAL;
 		goto cleanup_jdev_name;
 	}
-    
+
 	if ((journal_size % phys_blksz) != 0) {
 		printf("jnl: %s: is_clean: journal size 0x%llx is not an even multiple of block size 0x%x\n",
 		       jdev_name, journal_size, phys_blksz);
@@ -2189,7 +1880,7 @@ journal_is_clean(struct vnode *jvp,
 	jnl.header_buf_size = phys_blksz;
 
 	get_io_info(jvp, phys_blksz, &jnl, vfs_context_kernel());
-    
+
 	jnl.jhdr = (journal_header *)jnl.header_buf;
 	memset(jnl.jhdr, 0, sizeof(journal_header));
 
@@ -2197,7 +1888,6 @@ journal_is_clean(struct vnode *jvp,
 	jnl.jdev_offset = offset;
 	jnl.fsdev       = fsvp;
 
-	// we have to set this up here so that do_journal_io() will work
 	jnl.jhdr->jhdr_size = phys_blksz;
 
 	if (read_journal_header(&jnl, jnl.jhdr, phys_blksz) != (unsigned)phys_blksz) {
@@ -2211,7 +1901,6 @@ journal_is_clean(struct vnode *jvp,
 	jnl.jhdr->checksum = 0;
 
 	if (jnl.jhdr->magic == SWAP32(JOURNAL_HEADER_MAGIC)) {
-		// do this before the swap since it's done byte-at-a-time
 		orig_checksum = SWAP32(orig_checksum);
 		checksum = calc_checksum((char *)jnl.jhdr, JOURNAL_HEADER_CKSUM_SIZE);
 		swap_journal_header(&jnl);
@@ -2233,14 +1922,10 @@ journal_is_clean(struct vnode *jvp,
 		goto get_out;
 	}
 
-	//
-	// if the start and end are equal then the journal is clean.
-	// otherwise it's not clean and therefore an error.
-	//
 	if (jnl.jhdr->start == jnl.jhdr->end) {
 		ret = 0;
 	} else {
-		ret = EBUSY;    // so the caller can differentiate an invalid journal from a "busy" one
+		ret = EBUSY;
 	}
 
 get_out:
@@ -2250,7 +1935,6 @@ cleanup_jdev_name:
 	return ret;
 }
 
-
 void
 journal_close(journal *jnl)
 {
@@ -2259,9 +1943,6 @@ journal_close(journal *jnl)
 
 	CHECK_JOURNAL(jnl);
 
-	// set this before doing anything that would block so that
-	// we start tearing things down properly.
-	//
 	jnl->flags |= JOURNAL_CLOSE_PENDING;
 
 	if (jnl->owner != current_thread()) {
@@ -2270,9 +1951,6 @@ journal_close(journal *jnl)
 
 	wait_condition(jnl, &jnl->flushing, "journal_close");
 
-	//
-	// only write stuff to disk if the journal is still valid
-	//
 	if ((jnl->flags & JOURNAL_INVALID) == 0) {
 
 		if (jnl->active_tr) {
@@ -2281,8 +1959,7 @@ journal_close(journal *jnl)
 			 */
 			journal_end_transaction(jnl);
 		}
-		
-		// flush any buffered transactions
+
 		if (jnl->cur_tr) {
 			transaction *tr = jnl->cur_tr;
 
@@ -2298,13 +1975,11 @@ journal_close(journal *jnl)
 		 * it to flush if there was no "cur_tr" to process
 		 */
 		wait_condition(jnl, &jnl->flushing, "journal_close");
-    
-		//start = &jnl->jhdr->start;
+
 		start = &jnl->active_start;
 		end   = &jnl->jhdr->end;
-    
+
 		while (*start != *end && counter++ < 5000) {
-			//printf("jnl: close: flushing the buffer cache (start 0x%llx end 0x%llx)\n", *start, *end);
 			if (jnl->flush) {
 				jnl->flush(jnl->flush_arg);
 			}
@@ -2316,14 +1991,10 @@ journal_close(journal *jnl)
 			       jnl->jdev_name, *start, *end);
 		}
 
-		// make sure this is in sync when we close the journal
 		jnl->jhdr->start = jnl->active_start;
 
-		// if this fails there's not much we can do at this point...
 		write_journal_header(jnl, 1, jnl->sequence_num);
 	} else {
-		// if we're here the journal isn't valid any more.
-		// so make sure we don't leave any locked blocks lying around
 		printf("jnl: %s: close: journal is invalid.  aborting outstanding transactions\n", jnl->jdev_name);
 		if (jnl->active_tr || jnl->cur_tr) {
 			transaction *tr;
@@ -2372,53 +2043,41 @@ dump_journal(journal *jnl)
 	printf("  blhdr size: %d\n", jnl->jhdr->blhdr_size);
 	printf("  jhdr size: %d\n", jnl->jhdr->jhdr_size);
 	printf("  chksum: 0x%.8x\n", jnl->jhdr->checksum);
-    
+
 	printf("  completed transactions:\n");
 	for (ctr = jnl->completed_trs; ctr; ctr = ctr->next) {
 		printf("    0x%.8llx - 0x%.8llx\n", ctr->journal_start, ctr->journal_end);
 	}
 }
 
-
-
 static off_t
 free_space(journal *jnl)
 {
 	off_t free_space_offset;
-	
+
 	if (jnl->jhdr->start < jnl->jhdr->end) {
 		free_space_offset = jnl->jhdr->size - (jnl->jhdr->end - jnl->jhdr->start) - jnl->jhdr->jhdr_size;
 	} else if (jnl->jhdr->start > jnl->jhdr->end) {
 		free_space_offset = jnl->jhdr->start - jnl->jhdr->end;
 	} else {
-		// journal is completely empty
 		free_space_offset = jnl->jhdr->size - jnl->jhdr->jhdr_size;
 	}
 
 	return free_space_offset;
 }
 
-
-//
-// The journal must be locked on entry to this function.
-// The "desired_size" is in bytes.
-//
 static int
 check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write, uint32_t sequence_num)
 {
 	size_t	i;
 	int	counter=0;
 
-	//printf("jnl: check free space (desired 0x%x, avail 0x%Lx)\n",
-        //	   desired_size, free_space(jnl));
-
 	if (delayed_header_write)
 		*delayed_header_write = FALSE;
-    
+
 	while (1) {
 		int old_start_empty;
-		
-		// make sure there's space in the journal to hold this transaction
+
 		if (free_space(jnl) > desired_size && jnl->old_start[0] == 0) {
 			break;
 		}
@@ -2433,10 +2092,6 @@ check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write
 			return ENOSPC;
 		}
 
-		//
-		// here's where we lazily bump up jnl->jhdr->start.  we'll consume
-		// entries until there is enough space for the next transaction.
-		//
 		old_start_empty = 1;
 		lock_oldstart(jnl);
 
@@ -2449,7 +2104,7 @@ check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write
 					panic("jnl: check_free_space: tr starting @ 0x%llx not flushing (jnl %p).\n",
 					      jnl->old_start[i], jnl);
 				}
-				
+
 				unlock_oldstart(jnl);
 				if (jnl->flush) {
 					jnl->flush(jnl->flush_arg);
@@ -2467,7 +2122,7 @@ check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write
 			jnl->old_start[i] = 0;
 
 			if (free_space(jnl) > desired_size) {
-				
+
 				if (delayed_header_write)
 					*delayed_header_write = TRUE;
 				else {
@@ -2479,22 +2134,12 @@ check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write
 			}
 		}
 		unlock_oldstart(jnl);
-		
-		// if we bumped the start, loop and try again
+
 		if (i < sizeof(jnl->old_start)/sizeof(jnl->old_start[0])) {
 			continue;
 		} else if (old_start_empty) {
-			//
-			// if there is nothing in old_start anymore then we can
-			// bump the jhdr->start to be the same as active_start
-			// since it is possible there was only one very large
-			// transaction in the old_start array.  if we didn't do
-			// this then jhdr->start would never get updated and we
-			// would wind up looping until we hit the panic at the
-			// start of the loop.
-			//
 			jnl->jhdr->start = jnl->active_start;
-			
+
 			if (delayed_header_write)
 				*delayed_header_write = TRUE;
 			else
@@ -2502,16 +2147,10 @@ check_free_space(journal *jnl, int desired_size, boolean_t *delayed_header_write
 			continue;
 		}
 
-
-		// if the file system gave us a flush function, call it to so that
-		// it can flush some blocks which hopefully will cause some transactions
-		// to complete and thus free up space in the journal.
 		if (jnl->flush) {
 			jnl->flush(jnl->flush_arg);
 		}
-	
-		// wait for a while to avoid being cpu-bound (this will
-		// put us to sleep for 10 milliseconds)
+
 		tsleep((caddr_t)jnl, PRIBIO, "check_free_space2", 1);
 	}
 
@@ -2526,7 +2165,7 @@ journal_allocate_transaction(journal *jnl)
 {
 	transaction *tr;
 	boolean_t was_vm_privileged = FALSE;
-	
+
 	if (vfs_isswapmount(jnl->fsmount)) {
 		/*
 		 * the disk driver can allocate memory on this path...
@@ -2549,13 +2188,11 @@ journal_allocate_transaction(journal *jnl)
 	if (vfs_isswapmount(jnl->fsmount) && (was_vm_privileged == FALSE))
 		set_vm_privilege(FALSE);
 
-	// journal replay code checksum check depends on this.
 	memset(tr->tbuffer, 0, BLHDR_CHECKSUM_SIZE);
-	// Fill up the rest of the block with unimportant bytes (0x5a 'Z' chosen for visibility)
 	memset(tr->tbuffer + BLHDR_CHECKSUM_SIZE, 0x5a, jnl->jhdr->blhdr_size - BLHDR_CHECKSUM_SIZE);
 	tr->blhdr = (block_list_header *)tr->tbuffer;
 	tr->blhdr->max_blocks = journal_max_blocks(jnl);
-	tr->blhdr->num_blocks = 1;      // accounts for this header block
+	tr->blhdr->num_blocks = 1;
 	tr->blhdr->bytes_used = jnl->jhdr->blhdr_size;
 	tr->blhdr->flags = BLHDR_CHECK_CHECKSUMS | BLHDR_FIRST_HEADER;
 
@@ -2565,7 +2202,7 @@ journal_allocate_transaction(journal *jnl)
 	tr->jnl         = jnl;
 
 	jnl->active_tr  = tr;
-	
+
 	return 0;
 }
 
@@ -2575,7 +2212,7 @@ journal_start_transaction(journal *jnl)
 	int ret;
 
 	CHECK_JOURNAL(jnl);
-    
+
 	free_old_stuff(jnl);
 
 	if (jnl->flags & JOURNAL_INVALID) {
@@ -2600,13 +2237,10 @@ journal_start_transaction(journal *jnl)
 	jnl->nested_count = 1;
 
 #if JOE
-	// make sure there's room in the journal
 	if (free_space(jnl) < jnl->tbuffer_size) {
 
 		KERNEL_DEBUG(0xbbbbc030 | DBG_FUNC_START, jnl, 0, 0, 0, 0);
 
-		// this is the call that really waits for space to free up
-		// as well as updating jnl->jhdr->start
 		if (check_free_space(jnl, jnl->tbuffer_size, NULL, jnl->sequence_num) != 0) {
 			printf("jnl: %s: start transaction failed: no space\n", jnl->jdev_name);
 			ret = ENOSPC;
@@ -2616,7 +2250,6 @@ journal_start_transaction(journal *jnl)
 	}
 #endif
 
-	// if there's a buffered transaction, use it.
 	if (jnl->cur_tr) {
 		jnl->active_tr = jnl->cur_tr;
 		jnl->cur_tr    = NULL;
@@ -2629,8 +2262,6 @@ journal_start_transaction(journal *jnl)
 		goto bad_start;
 	}
 
-	// printf("jnl: start_tr: owner 0x%x new tr @ 0x%x\n", jnl->owner, jnl->active_tr);
-
 	return 0;
 
 bad_start:
@@ -2640,15 +2271,13 @@ bad_start:
 	return ret;
 }
 
-
 int
 journal_modify_block_start(journal *jnl, struct buf *bp)
 {
 	transaction *tr;
 	boolean_t was_vm_privileged = FALSE;
-    
-	CHECK_JOURNAL(jnl);
 
+	CHECK_JOURNAL(jnl);
 
 	free_old_stuff(jnl);
 
@@ -2667,8 +2296,6 @@ journal_modify_block_start(journal *jnl, struct buf *bp)
 		was_vm_privileged = set_vm_privilege(TRUE);
 	}
 
-	// XXXdbg - for debugging I want this to be true.  later it may
-	//          not be necessary.
 	if ((buf_flags(bp) & B_META) == 0) {
 		panic("jnl: modify_block_start: bp @ %p is not a meta-data block! (jnl %p)\n", bp, jnl);
 	}
@@ -2681,14 +2308,9 @@ journal_modify_block_start(journal *jnl, struct buf *bp)
 		      jnl, jnl->owner, current_thread());
 	}
 
-	//printf("jnl: mod block start (bp 0x%x vp 0x%x l/blkno %qd/%qd bsz %d; total bytes %d)\n",
-	//   bp, buf_vnode(bp), buf_lblkno(bp), buf_blkno(bp), buf_size(bp), tr->total_bytes);
-
-	// can't allow blocks that aren't an even multiple of the
-	// underlying block size.
 	if ((buf_size(bp) % jnl->jhdr->jhdr_size) != 0) {
 		uint32_t phys_blksz, bad=0;
-	    
+
 		if (VNOP_IOCTL(jnl->jdev, DKIOCGETBLOCKSIZE, (caddr_t)&phys_blksz, 0, vfs_context_kernel())) {
 			bad = 1;
 		} else if (phys_blksz != (uint32_t)jnl->jhdr->jhdr_size) {
@@ -2702,7 +2324,6 @@ journal_modify_block_start(journal *jnl, struct buf *bp)
 			} else if (phys_blksz < (uint32_t)jnl->jhdr->jhdr_size) {
 				jnl->jhdr->jhdr_size = phys_blksz;
 			} else {
-				// the phys_blksz is now larger... need to realloc the jhdr
 				char *new_header_buf;
 
 				printf("jnl: %s: phys blksz got bigger (was: %d/%d now %d)\n",
@@ -2713,14 +2334,14 @@ journal_modify_block_start(journal *jnl, struct buf *bp)
 				hfs_free_data_shareable(jnl->header_buf, jnl->header_buf_size);
 				jnl->header_buf = new_header_buf;
 				jnl->header_buf_size = phys_blksz;
-				
+
 				jnl->jhdr = (journal_header *)jnl->header_buf;
 				jnl->jhdr->jhdr_size = phys_blksz;
 			}
 		} else {
 			bad = 1;
 		}
-	    
+
 		if (bad) {
 			panic("jnl: mod block start: bufsize %d not a multiple of block size %d\n",
 			      buf_size(bp), jnl->jhdr->jhdr_size);
@@ -2731,7 +2352,6 @@ journal_modify_block_start(journal *jnl, struct buf *bp)
 		}
 	}
 
-	// make sure that this transaction isn't bigger than the whole journal
 	if (tr->total_bytes+buf_size(bp) >= (jnl->jhdr->size - jnl->jhdr->jhdr_size)) {
 		panic("jnl: transaction too big (%d >= %lld bytes, bufsize %d, tr %p bp %p)\n",
 		      tr->total_bytes, (tr->jnl->jhdr->size - jnl->jhdr->jhdr_size), buf_size(bp), tr, bp);
@@ -2760,18 +2380,13 @@ journal_modify_block_abort(journal *jnl, struct buf *bp)
 	transaction	*tr;
 	block_list_header *blhdr;
 	int		i;
-    
+
 	CHECK_JOURNAL(jnl);
 
 	free_old_stuff(jnl);
 
 	tr = jnl->active_tr;
-	
-	//
-	// if there's no active transaction then we just want to
-	// call buf_brelse() and return since this is just a block
-	// that happened to be modified as part of another tr.
-	//
+
 	if (tr == NULL) {
 		buf_brelse(bp);
 		return 0;
@@ -2784,15 +2399,12 @@ journal_modify_block_abort(journal *jnl, struct buf *bp)
 	}
 
 	CHECK_TRANSACTION(tr);
-    
+
 	if (jnl->owner != current_thread()) {
 		panic("jnl: modify_block_abort: called w/out a transaction! jnl %p, owner %p, curact %p\n",
 		      jnl, jnl->owner, current_thread());
 	}
 
-	// printf("jnl: modify_block_abort: tr 0x%x bp 0x%x\n", jnl->active_tr, bp);
-
-	// first check if it's already part of this transaction
 	for (blhdr = tr->blhdr; blhdr; blhdr = (block_list_header *)((long)blhdr->binfo[0].bnum)) {
 		for (i = 1; i < blhdr->num_blocks; i++) {
 			if (bp == blhdr->binfo[i].u.bp) {
@@ -2805,21 +2417,13 @@ journal_modify_block_abort(journal *jnl, struct buf *bp)
 		}
 	}
 
-	//
-	// if blhdr is null, then this block has only had modify_block_start
-	// called on it as part of the current transaction.  that means that
-	// it is ok to clear the LOCKED bit since it hasn't actually been
-	// modified.  if blhdr is non-null then modify_block_end was called
-	// on it and so we need to keep it locked in memory.
-	//
-	if (blhdr == NULL) { 
+	if (blhdr == NULL) {
 		buf_clearflags(bp, B_LOCKED);
 	}
 
 	buf_brelse(bp);
 	return 0;
 }
-
 
 int
 journal_modify_block_end(journal *jnl, struct buf *bp, void (*func)(buf_t bp, void *arg), void *arg)
@@ -2847,14 +2451,10 @@ journal_modify_block_end(journal *jnl, struct buf *bp, void (*func)(buf_t bp, vo
 		      jnl, jnl->owner, current_thread());
 	}
 
-	//printf("jnl: mod block end:  (bp 0x%x vp 0x%x l/blkno %qd/%qd bsz %d, total bytes %d)\n", 
-	//   bp, buf_vnode(bp), buf_lblkno(bp), buf_blkno(bp), buf_size(bp), tr->total_bytes);
-
 	if ((buf_flags(bp) & B_LOCKED) == 0) {
 		panic("jnl: modify_block_end: bp %p not locked! jnl @ %p\n", bp, jnl);
 	}
-	 
-	// first check if it's already part of this transaction
+
 	for (blhdr = tr->blhdr; blhdr; prev = blhdr, blhdr = (block_list_header *)((long)blhdr->binfo[0].bnum)) {
 		tbuffer_offset = jnl->jhdr->blhdr_size;
 
@@ -2886,57 +2486,41 @@ journal_modify_block_end(journal *jnl, struct buf *bp, void (*func)(buf_t bp, vo
 			panic("jnl: modify block end: no way man, prev == NULL?!?, jnl %p, bp %p\n", jnl, bp);
 		}
 
-		// we got to the end of the list, didn't find the block and there's
-		// no room in the block_list_header pointed to by prev
-	
-		// we allocate another tbuffer and link it in at the end of the list
-		// through prev->binfo[0].bnum.  that's a skanky way to do things but
-		// avoids having yet another linked list of small data structures to manage.
-
 		block_list_header_in_memory* blhdrim = hfs_new_with_hdr(block_list_header_in_memory, block_info, journal_max_blocks(jnl));
 		blhdrim->buffers = hfs_malloc_data_shareable(tr->tbuffer_size - jnl->jhdr->blhdr_size);
 		nblhdr = &blhdrim->blhdr;
-		// journal replay code checksum check depends on this.
 		memset(nblhdr, 0, BLHDR_CHECKSUM_SIZE);
-		// Fill up the rest of the block with unimportant bytes
 		memset((char*)nblhdr + BLHDR_CHECKSUM_SIZE, 0x5a, jnl->jhdr->blhdr_size - BLHDR_CHECKSUM_SIZE);
 
-		// initialize the new guy
 		nblhdr->max_blocks = journal_max_blocks(jnl);
-		nblhdr->num_blocks = 1;      // accounts for this header block
+		nblhdr->num_blocks = 1;
 		nblhdr->bytes_used = jnl->jhdr->blhdr_size;
 		nblhdr->flags = BLHDR_CHECK_CHECKSUMS;
 
 		tr->num_blhdrs++;
 		tr->total_bytes += jnl->jhdr->blhdr_size;
 
-		// then link him in at the end
 		prev->binfo[0].bnum = (off_t)((long)nblhdr);
 
-		// and finally switch to using the new guy
 		blhdr          = nblhdr;
 		tbuffer_offset = jnl->jhdr->blhdr_size;
 		i              = 1;
 	}
 
-
 	if ((i+1) > blhdr->max_blocks) {
 		panic("jnl: modify_block_end: i = %d, max_blocks %d\n", i, blhdr->max_blocks);
 	}
 
-	// if this is true then this is a new block we haven't seen
 	if (i >= blhdr->num_blocks) {
                 int	bsize;
 		vnode_t	vp;
 
 		vp = buf_vnode(bp);
 		if (vnode_ref(vp)) {
-			// Nobody checks the return values, so...
 			jnl->flags |= JOURNAL_INVALID;
 
 			buf_brelse(bp);
 
-			// We're probably here due to a force unmount, so EIO is appropriate
 			return EIO;
 		}
 
@@ -2946,9 +2530,9 @@ journal_modify_block_end(journal *jnl, struct buf *bp, void (*func)(buf_t bp, vo
 		blhdr->binfo[i].u.bp = bp;
 
 		KERNEL_DEBUG_CONSTANT(0x3018004, kdebug_vnode(vp), blhdr->binfo[i].bnum, bsize, 0, 0);
-		/* 
-		 * Update the per-task logical counter for metadata write. 
-		 * We use (2 * bsize) to account for the write to the journal and the 
+		/*
+		 * Update the per-task logical counter for metadata write.
+		 * We use (2 * bsize) to account for the write to the journal and the
 		 * corresponding write to the btree.
 		 */
 		task_update_logical_writes(current_task(), (2 * bsize), TASK_WRITE_METADATA, vp);
@@ -2963,13 +2547,13 @@ journal_modify_block_end(journal *jnl, struct buf *bp, void (*func)(buf_t bp, vo
 
 		if (func) {
 			void (*old_func)(buf_t, void *)=NULL, *old_arg=NULL;
-			
+
 			buf_setfilter(bp, func, arg, &old_func, &old_arg);
 			if (old_func != NULL && old_func != func) {
 			    panic("jnl: modify_block_end: old func %p / arg %p (func %p)", old_func, old_arg, func);
 			}
 		}
-		
+
 		blhdr->bytes_used += bsize;
 		tr->total_bytes   += bsize;
 
@@ -3022,20 +2606,10 @@ journal_kill_block(journal *jnl, struct buf *bp)
 
 				buf_clearflags(bp, B_LOCKED);
 
-				// this undoes the vnode_ref() in journal_modify_block_end()
 				vp = buf_vnode(bp);
 				vnode_rele_ext(vp, 0, 1);
 
-				// if the block has the DELWRI and FILTER bits sets, then
-				// things are seriously weird.  if it was part of another
-				// transaction then journal_modify_block_start() should
-				// have force it to be written.
-				//
-				//if ((bflags & B_DELWRI) && (bflags & B_FILTER)) {
-				//	panic("jnl: kill block: this defies all logic! bp 0x%x\n", bp);
-				//} else {
 					tr->num_killed += buf_size(bp);
-				//}
 				blhdr->binfo[i].bnum = (off_t)-1;
 				blhdr->binfo[i].u.bp = NULL;
 				blhdr->binfo[i].u.bi.bsize = buf_size(bp);
@@ -3085,7 +2659,6 @@ journal_trim_set_callback(journal *jnl, jnl_trim_callback_t callback, void *arg)
 	jnl->trim_callback_arg = arg;
 }
 
-
 /*
 ;________________________________________________________________________________
 ;
@@ -3115,10 +2688,10 @@ trim_realloc(journal *jnl, struct jnl_trim_list *trim)
 	void *new_extents;
 	uint32_t new_allocated_count;
 	boolean_t was_vm_privileged = FALSE;
-	
+
 	if (jnl_kdebug)
 		KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_REALLOC | DBG_FUNC_START, obfuscate_addr(trim), 0, trim->allocated_count, trim->extent_count, 0);
-	
+
 	new_allocated_count = trim->allocated_count + JOURNAL_DEFAULT_TRIM_EXTENTS;
 
 	if (vfs_isswapmount(jnl->fsmount)) {
@@ -3146,7 +2719,7 @@ trim_realloc(journal *jnl, struct jnl_trim_list *trim)
 			KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_REALLOC | DBG_FUNC_END, ENOMEM, 0, trim->allocated_count, 0, 0);
 		return ENOMEM;
 	}
-	
+
 	/* Copy the old extent list to the newly allocated list. */
 	if (trim->extents != NULL) {
 		memmove(new_extents,
@@ -3154,13 +2727,13 @@ trim_realloc(journal *jnl, struct jnl_trim_list *trim)
 				trim->allocated_count * sizeof(dk_extent_t));
 		hfs_delete_data(trim->extents, dk_extent_t, trim->allocated_count);
 	}
-	
+
 	trim->allocated_count = new_allocated_count;
 	trim->extents = new_extents;
 
 	if (jnl_kdebug)
 		KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_REALLOC | DBG_FUNC_END, 0, 0, new_allocated_count, trim->extent_count, 0);
-	
+
 	return 0;
 }
 
@@ -3214,7 +2787,6 @@ trim_search_extent(struct jnl_trim_list *trim, uint64_t offset,
 	return FALSE;
 }
 
-
 /*
 ;________________________________________________________________________________
 ;
@@ -3249,7 +2821,7 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 	dk_extent_t *extent;
 	uint32_t insert_index;
 	uint32_t replace_count;
-		
+
 	CHECK_JOURNAL(jnl);
 
 	/* TODO: Is it OK to manipulate the trim list even if JOURNAL_INVALID is set?  I think so... */
@@ -3269,9 +2841,9 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 	}
 
 	free_old_stuff(jnl);
-		
+
 	end = offset + length;
-		
+
 	/*
 	 * Find the range of existing extents that can be combined with the
 	 * input extent.  We start by counting the number of extents that end
@@ -3289,7 +2861,7 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 		++replace_count;
 		++extent;
 	}
-		
+
 	/*
 	 * If none of the existing extents can be combined with the input extent,
 	 * then just insert it in the list (before item number insert_index).
@@ -3304,7 +2876,7 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 				return ENOMEM;
 			}
 		}
-		
+
 		/* Shift any existing extents with larger offsets. */
 		if (insert_index < tr->trim.extent_count) {
 			memmove(&tr->trim.extents[insert_index+1],
@@ -3312,17 +2884,17 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 					(tr->trim.extent_count - insert_index) * sizeof(dk_extent_t));
 		}
 		tr->trim.extent_count++;
-		
+
 		/* Store the new extent in the list. */
 		tr->trim.extents[insert_index].offset = offset;
 		tr->trim.extents[insert_index].length = length;
-		
+
 		/* We're done. */
 		if (jnl_kdebug)
 			KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_ADD | DBG_FUNC_END, 0, 0, 0, tr->trim.extent_count, 0);
 		return 0;
 	}
-	
+
 	/*
 	 * Update extent number insert_index to be the union of the input extent
 	 * and all of the replaced extents.
@@ -3334,7 +2906,7 @@ journal_trim_add_extent(journal *jnl, uint64_t offset, uint64_t length)
 		end = extent->offset + extent->length;
 	tr->trim.extents[insert_index].offset = offset;
 	tr->trim.extents[insert_index].length = end - offset;
-	
+
 	/*
 	 * If we were replacing more than one existing extent, then shift any
 	 * extents with larger offsets, and update the count of extents.
@@ -3408,7 +2980,6 @@ int journal_trim_extent_overlap (journal *jnl, uint64_t offset, uint64_t length,
 		}
 	}
 
-
 	return overlap;
 }
 
@@ -3440,8 +3011,6 @@ journal_request_immediate_flush (journal *jnl) {
 	return 0;
 }
 
-
-
 /*
 ;________________________________________________________________________________
 ;
@@ -3471,9 +3040,9 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 	dk_extent_t *extent;
 	u_int32_t keep_before;
 	u_int32_t keep_after;
-	
+
 	end = offset + length;
-	
+
 	/*
 	 * Find any existing extents that start before or end after the input
 	 * extent.  These extents will be modified if they overlap the input
@@ -3495,7 +3064,7 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 		++keep_after;
 		++extent;
 	}
-	
+
 	/*
 	 * When we get here, the first keep_before extents (0 .. keep_before-1)
 	 * start before the input extent, and extents (keep_after .. extent_count-1)
@@ -3503,7 +3072,7 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 	 * but possibly modify #(keep_before-1) and #keep_after to remove the portion
 	 * that overlaps with the input extent.
 	 */
-	
+
 	/*
 	 * Does the input extent start after and end before the same existing
 	 * extent?  If so, we have to "punch a hole" in that extent and convert
@@ -3517,7 +3086,7 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 				return ENOMEM;
 			}
 		}
-		
+
 		/*
 		 * Make room for a new extent by shifting extents #keep_after and later
 		 * down by one extent.  When we're done, extents #keep_before and
@@ -3529,14 +3098,14 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 				(trim->extent_count - keep_after) * sizeof(dk_extent_t));
 		++trim->extent_count;
 		++keep_after;
-		
+
 		/*
 		 * Fall through.  We now have the case where the length of extent
 		 * #(keep_before - 1) needs to be updated, and the start of extent
 		 * #(keep_after) needs to be updated.
 		 */
 	}
-	
+
 	/*
 	 * May need to truncate the end of extent #(keep_before - 1) if it overlaps
 	 * the input extent.
@@ -3547,7 +3116,7 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 			extent->length = offset - extent->offset;
 		}
 	}
-	
+
 	/*
 	 * May need to update the start of extent #(keep_after) if it overlaps the
 	 * input extent.
@@ -3559,7 +3128,7 @@ trim_remove_extent(journal *jnl, struct jnl_trim_list *trim, uint64_t offset, ui
 			extent->offset = end;
 		}
 	}
-	
+
 	/*
 	 * If there were whole extents that overlapped the input extent, get rid
 	 * of them by shifting any following extents, and updating the count.
@@ -3596,7 +3165,7 @@ journal_trim_remove_extent(journal *jnl, uint64_t offset, uint64_t length)
 {
 	int error = 0;
 	transaction *tr;
-	
+
 	CHECK_JOURNAL(jnl);
 
 	/* TODO: Is it OK to manipulate the trim list even if JOURNAL_INVALID is set?  I think so... */
@@ -3616,11 +3185,11 @@ journal_trim_remove_extent(journal *jnl, uint64_t offset, uint64_t length)
 	}
 
 	free_old_stuff(jnl);
-		
+
 	error = trim_remove_extent(jnl, &tr->trim, offset, length);
 	if (error == 0) {
 		int found = FALSE;
-		
+
 		/*
 		 * See if a pending trim has any extents that overlap with the
 		 * one we were given.
@@ -3629,7 +3198,7 @@ journal_trim_remove_extent(journal *jnl, uint64_t offset, uint64_t length)
 		if (jnl->async_trim != NULL)
 			found = trim_search_extent(jnl->async_trim, offset, length, NULL, NULL);
 		lck_rw_unlock_shared(&jnl->trim_lock);
-		
+
 		if (found) {
 			/*
 			 * There was an overlap, so avoid trimming the extent we
@@ -3638,7 +3207,7 @@ journal_trim_remove_extent(journal *jnl, uint64_t offset, uint64_t length)
 			 * corrupted.)
 			 */
 			uint32_t async_extent_count = 0;
-			
+
 			if (jnl_kdebug)
 				KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_REMOVE_PENDING | DBG_FUNC_START, obfuscate_addr(jnl), offset, length, 0, 0);
 			lck_rw_lock_exclusive(&jnl->trim_lock);
@@ -3657,13 +3226,12 @@ journal_trim_remove_extent(journal *jnl, uint64_t offset, uint64_t length)
 	return error;
 }
 
-
 static int
 journal_trim_flush(journal *jnl, transaction *tr)
 {
 	int err = 0;
 	boolean_t was_vm_privileged = FALSE;
-	
+
 	if (jnl_kdebug)
 		KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_FLUSH | DBG_FUNC_START, obfuscate_addr(jnl), tr, 0, tr->trim.extent_count, 0);
 
@@ -3681,7 +3249,7 @@ journal_trim_flush(journal *jnl, transaction *tr)
 	lck_rw_lock_shared(&jnl->trim_lock);
 	if (tr->trim.extent_count > 0) {
 		dk_unmap_t unmap;
-				
+
 		bzero(&unmap, sizeof(unmap));
 		if (jnl->flags & JOURNAL_USE_UNMAP) {
 			unmap.extents = tr->trim.extents;
@@ -3692,7 +3260,7 @@ journal_trim_flush(journal *jnl, transaction *tr)
 			if (jnl_kdebug)
 				KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_UNMAP | DBG_FUNC_END, err, 0, 0, 0, 0);
 		}
-		
+
 		/*
 		 * Call back into the file system to tell them that we have
 		 * trimmed some extents and that they can now be reused.
@@ -3729,13 +3297,13 @@ journal_trim_flush(journal *jnl, transaction *tr)
 	 * of "tr", so it is safe for us to manipulate tr->trim without
 	 * holding any locks.
 	 */
-	if (tr->trim.extents) {			
+	if (tr->trim.extents) {
 		hfs_delete_data(tr->trim.extents, dk_extent_t, tr->trim.allocated_count);
 		tr->trim.allocated_count = 0;
 		tr->trim.extent_count = 0;
 		tr->trim.extents = NULL;
 	}
-	
+
 	if (jnl_kdebug)
 		KERNEL_DEBUG_CONSTANT(DBG_JOURNAL_TRIM_FLUSH | DBG_FUNC_END, err, 0, 0, 0, 0);
 
@@ -3756,14 +3324,10 @@ journal_binfo_cmp(const void *a, const void *b)
 		return -1;
 	}
 
-	// don't have to worry about negative block
-	// numbers so this is ok to do.
-	//
 	res = (buf_blkno(bi_a->u.bp) - buf_blkno(bi_b->u.bp));
 
 	return (int)res;
 }
-
 
 /*
  * End a transaction.  If the transaction is small enough, and we're not forcing
@@ -3811,28 +3375,13 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 			  jnl, jnl->cur_tr, tr);
 	}
 
-	// if there weren't any modified blocks in the transaction
-	// just save off the transaction pointer and return.
 	if (tr->total_bytes == jnl->jhdr->blhdr_size) {
 		jnl->cur_tr = tr;
 		goto done;
 	}
-	
-    // if our transaction buffer isn't very full, just hang
-    // on to it and don't actually flush anything.  this is
-    // what is known as "group commit".  we will flush the
-    // transaction buffer if it's full or if we have more than
-    // one of them so we don't start hogging too much memory.
-    //
-    // We also check the device supports UNMAP/TRIM, and if so,
-    // the number of extents waiting to be trimmed.  If it is
-    // small enough, then keep accumulating more (so we can
-    // reduce the overhead of trimming).  If there was a prior
-    // trim error, then we stop issuing trims for this
-    // volume, so we can also coalesce transactions.
-	//
+
     if (   force_it == 0
-		   && (jnl->flags & JOURNAL_NO_GROUP_COMMIT) == 0 
+		   && (jnl->flags & JOURNAL_NO_GROUP_COMMIT) == 0
 		   && tr->num_blhdrs < 3
 		   && (tr->total_bytes <= ((tr->tbuffer_size*tr->num_blhdrs) - tr->tbuffer_size/8))
 		   && (!(jnl->flags & JOURNAL_USE_UNMAP) || (tr->trim.extent_count < jnl_trim_flush_limit))) {
@@ -3864,7 +3413,7 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 		KERNEL_DEBUG(0xbbbbc018|DBG_FUNC_END, jnl, tr, ret_val, 0, 0);
 		goto done;
 	}
-	
+
 	/*
 	 * Store a pointer to this transaction's trim list so that
 	 * future transactions can find it.
@@ -3891,7 +3440,7 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 	 * of the journal flush, 'saved_sequence_num' remains stable
 	 */
 	jnl->saved_sequence_num = jnl->sequence_num;
-	
+
 	/*
 	 * if we're here we're going to flush the transaction buffer to disk.
 	 * 'check_free_space' will not return untl there is enough free
@@ -3904,7 +3453,6 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 
 	KERNEL_DEBUG(0xbbbbc030 | DBG_FUNC_END, jnl, tr->delayed_header_write, 0, 0, 0);
 
-	// range check the end index
 	if (jnl->jhdr->end <= 0 || jnl->jhdr->end > jnl->jhdr->size) {
 		panic("jnl: end_transaction: end is bogus 0x%llx (sz 0x%llx)\n",
 			  jnl->jhdr->end, jnl->jhdr->size);
@@ -3923,8 +3471,6 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 	} else
 		jnl->write_header_failed = FALSE;
 
-
-	// this transaction starts where the current journal ends
 	tr->journal_start = jnl->jhdr->end;
 
 	lock_oldstart(jnl);
@@ -3938,14 +3484,11 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 
 	unlock_oldstart(jnl);
 
-
 	for (blhdr = tr->blhdr; blhdr; blhdr = next) {
 		char	*blkptr;
 		buf_t	sbp;
 		int32_t	bsize;
 
-		// get block_list_header_in_memory pointer, since this is what we really allocated in memory and where the pointer
-		// to the buffers buffer is
 		block_list_header_in_memory *blhdrim = BLHDR_TO_BLHDRIM(blhdr);
 
 		tbuffer_offset = 0;
@@ -3971,7 +3514,7 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 				do {
 					err = buf_acquire(bp, BAC_REMOVE, 0, 0);
 				} while (err == EAGAIN);
-					
+
 				if (err)
 					panic("could not acquire bp %p (err %d)\n", bp, err);
 
@@ -3979,7 +3522,7 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 					if (jnl->flags & JOURNAL_CLOSE_PENDING) {
 						buf_clearflags(bp, B_LOCKED);
 						buf_brelse(bp);
-						
+
 						/*
 						 * this is an odd case that appears to happen occasionally
 						 * make sure we mark this block as no longer valid
@@ -4029,7 +3572,6 @@ end_transaction(transaction *tr, int force_it, errno_t (*callback)(void*), void 
 				blhdr->binfo[i].u.bp = sbp;
 
 			} else {
-				// bnum == -1, only true if a block was "killed" 
 				bsize = blhdr->binfo[i].u.bi.bsize;
 			}
 			tbuffer_offset += bsize;
@@ -4076,7 +3618,6 @@ done:
 	}
 	return (ret_val);
 }
-
 
 static void
 finish_end_thread(transaction *tr)
@@ -4135,8 +3676,6 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 	end  = jnl->jhdr->end;
 
 	for (blhdr = tr->blhdr; blhdr; blhdr = (block_list_header *)((long)blhdr->binfo[0].bnum)) {
-		// get block_list_header_in_memory pointer, since this is what we really allocated in memory and where the pointer
-		// to the buffers buffer is
 		block_list_header_in_memory *blhdrim = BLHDR_TO_BLHDRIM(blhdr);
 		amt = blhdr->bytes_used;
 
@@ -4152,9 +3691,9 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 			void (*func)(buf_t, void *);
 			void	*arg;
 			int32_t	bsize;
-		    
+
 			/*
-			 * finish preparing the shadow buf_t before 
+			 * finish preparing the shadow buf_t before
 			 * calculating the individual block checksums
 			 */
 			if (blhdr->binfo[i].bnum != (off_t)-1) {
@@ -4162,7 +3701,7 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 				daddr64_t lblkno;
 
 				bp = blhdr->binfo[i].u.bp;
-				
+
 				vp = buf_vnode(bp);
 				blkno = buf_blkno(bp);
 				lblkno = buf_lblkno(bp);
@@ -4173,11 +3712,7 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 					ret_val = -1;
 					goto bad_journal;
 				}
-	    
-				// if the lblkno is the same as blkno and this bp isn't
-				// associated with the underlying file system device then
-				// we need to call bmap() to get the actual physical block.
-				//
+
 				if ((lblkno == blkno) && (vp != jnl->fsdev)) {
 					off_t	f_offset;
 					size_t 	contig_bytes;
@@ -4211,7 +3746,6 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 					}
 					buf_setblkno(bp, blkno);
 				}
-				// update this so we write out the correct physical block number!
 				blhdr->binfo[i].bnum = (off_t)(blkno);
 
 				/*
@@ -4253,17 +3787,16 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 				header_amt = jnl->jhdr->blhdr_size;
 				buffers_amt = amt - header_amt;
 			}
-			// Copy the non data only buffer to the data buffer, and write it to disk
 			memcpy(data_buff, blhdr, header_amt);
 			ret = write_journal_data(jnl, &end, data_buff, header_amt);
 			if (buffers_amt) {
 				ret += write_journal_data(jnl, &end, blhdrim->buffers, buffers_amt);
 			}
 		}
-		else 
+		else
 			ret_val = -1;
 		/*
-		 * put the bp pointers back so that we can 
+		 * put the bp pointers back so that we can
 		 * make the final pass on them
 		 */
 		for (i = 1; i < blhdr->num_blocks; i++)
@@ -4281,8 +3814,8 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 			goto bad_journal;
 		}
 	}
-	jnl->jhdr->end  = end;    // update where the journal now ends
-	tr->journal_end = end;    // the transaction ends here too
+	jnl->jhdr->end  = end;
+	tr->journal_end = end;
 
 	if (tr->journal_start == 0 || tr->journal_end == 0) {
 		panic("jnl: end_transaction: bad tr journal start/end: 0x%llx 0x%llx\n",
@@ -4302,24 +3835,13 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 		ret_val = -1;
 		goto bad_journal;
 	}
-	
-	//
-	// Send a DKIOCUNMAP for the extents trimmed by this transaction, and
-	// free up the extent list.
-	//
+
 	journal_trim_flush(jnl, tr);
-	
-	// the buffer_flushed_callback will only be called for the 
-	// real blocks that get flushed so we have to account for 
-	// the block_list_headers here.
-	//
+
 	tr->num_flushed = tr->num_blhdrs * jnl->jhdr->blhdr_size;
 
 	lock_condition(jnl, &jnl->asyncIO, "finish_end_transaction");
 
-	//
-	// setup for looping through all the blhdr's.
-	//
 	for (blhdr = tr->blhdr; blhdr; blhdr = next) {
 		uint16_t	num_blocks;
 
@@ -4354,10 +3876,9 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 
 			if ((bp = blhdr->binfo[i].u.bp)) {
 				vp = buf_vnode(bp);
-		    
+
 				buf_bawrite(bp);
-				
-				// this undoes the vnode_ref() in journal_modify_block_end()
+
 				vnode_rele_ext(vp, 0, 1);
 
 				bufs_written++;
@@ -4381,12 +3902,9 @@ finish_end_transaction(transaction *tr, errno_t (*callback)(void*), void *callba
 		unlock_condition(jnl, &jnl->asyncIO);
 	}
 
-	//printf("jnl: end_tr: tr @ 0x%x, jnl-blocks: 0x%llx - 0x%llx. exit!\n",
-	//   tr, tr->journal_start, tr->journal_end);
-
 bad_journal:
 	if (ret_val == -1) {
-		abort_transaction(jnl, tr);		// cleans up list of extents to be trimmed
+		abort_transaction(jnl, tr);
 
 		/*
 		 * 'flush_aborted' is protected by the flushing condition... we need to
@@ -4419,7 +3937,6 @@ bad_journal:
 
 	return (ret_val);
 }
-
 
 static void
 lock_condition(journal *jnl, boolean_t *condition, const char *condition_name)
@@ -4473,21 +3990,11 @@ abort_transaction(journal *jnl, transaction *tr)
 {
 	block_list_header *blhdr, *next;
 
-	// for each block list header, iterate over the blocks then
-	// free up the memory associated with the block list.
-	//
-	// find each of the primary blocks (i.e. the list could
-	// contain a mix of shadowed and real buf_t's depending
-	// on when the abort condition was detected) and mark them
-	// clean and locked in the cache... this at least allows 
-	// the FS a consistent view between it's incore data structures
-	// and the meta-data held in the cache
-	//
 	KERNEL_DEBUG(0xbbbbc034|DBG_FUNC_START, jnl, tr, 0, 0, 0);
 
 	for (blhdr = tr->blhdr; blhdr; blhdr = next) {
 		int	i;
-		
+
 		for (i = 1; i < blhdr->num_blocks; i++) {
 			buf_t		bp, tbp, sbp;
 			vnode_t		bp_vp;
@@ -4533,7 +4040,7 @@ abort_transaction(journal *jnl, transaction *tr)
 					}
 					/*
 					 * once the journal has been marked INVALID and aborted,
-					 * NO meta data can be written back to the disk, so 
+					 * NO meta data can be written back to the disk, so
 					 * mark the buf_t clean and make sure it's locked in the cache
 					 * note: if we found a shadow, the real buf_t needs to be relocked
 					 */
@@ -4560,9 +4067,7 @@ abort_transaction(journal *jnl, transaction *tr)
 		}
 		next = (block_list_header *)((long)blhdr->binfo[0].bnum);
 
-		// we can free blhdr here since we won't need it any more
 		blhdr->binfo[0].bnum = 0xdeadc0de;
-		// get block_list_header_in_memory pointer, since this is what we really allocated in memory
 		block_list_header_in_memory *blhdrim = BLHDR_TO_BLHDRIM(blhdr);
 		hfs_free_data_shareable(blhdrim->buffers, tr->tbuffer_size - jnl->jhdr->blhdr_size);
 		hfs_delete_with_hdr(blhdrim, block_list_header_in_memory, block_info, journal_max_blocks(jnl));
@@ -4577,8 +4082,7 @@ abort_transaction(journal *jnl, transaction *tr)
 	if (jnl->async_trim == &tr->trim)
 		jnl->async_trim = NULL;
 	lck_rw_unlock_exclusive(&jnl->trim_lock);
-	
-	
+
 	if (tr->trim.extents) {
 		hfs_delete_data(tr->trim.extents, dk_extent_t, tr->trim.allocated_count);
 	}
@@ -4593,13 +4097,12 @@ abort_transaction(journal *jnl, transaction *tr)
 	KERNEL_DEBUG(0xbbbbc034|DBG_FUNC_END, jnl, tr, 0, 0, 0);
 }
 
-
 int
 journal_end_transaction(journal *jnl)
 {
 	int ret;
 	transaction *tr;
-    
+
 	CHECK_JOURNAL(jnl);
 
 	free_old_stuff(jnl);
@@ -4619,7 +4122,7 @@ journal_end_transaction(journal *jnl)
 	} else if (jnl->nested_count < 0) {
 		panic("jnl: jnl @ %p has negative nested count (%d). bad boy.\n", jnl, jnl->nested_count);
 	}
-    
+
 	if (jnl->flags & JOURNAL_INVALID) {
 		if (jnl->active_tr) {
 			if (jnl->cur_tr != NULL) {
@@ -4639,13 +4142,8 @@ journal_end_transaction(journal *jnl)
 	tr = jnl->active_tr;
 	CHECK_TRANSACTION(tr);
 
-	// clear this out here so that when check_free_space() calls
-	// the FS flush function, we don't panic in journal_flush()
-	// if the FS were to call that.  note: check_free_space() is
-	// called from end_transaction().
-	// 
 	jnl->active_tr = NULL;
-	
+
 	/* Examine the force-journal-flush state in the active txn */
 	if (tr->flush_on_completion == TRUE) {
 		/*
@@ -4662,31 +4160,30 @@ journal_end_transaction(journal *jnl)
 	return ret;
 }
 
-
-/* 
- * Flush the contents of the journal to the disk. 
+/*
+ * Flush the contents of the journal to the disk.
  *
- *  Input: 
- *  	wait_for_IO - 
- *  	If TRUE, wait to write in-memory journal to the disk 
- *  	consistently, and also wait to write all asynchronous 
+ *  Input:
+ *  	wait_for_IO -
+ *  	If TRUE, wait to write in-memory journal to the disk
+ *  	consistently, and also wait to write all asynchronous
  *  	metadata blocks to its corresponding locations
- *  	consistently on the disk.  This means that the journal 
- *  	is empty at this point and does not contain any 
- *  	transactions.  This is overkill in normal scenarios  
- *  	but is useful whenever the metadata blocks are required 
- *  	to be consistent on-disk instead of just the journal 
- *  	being consistent; like before live verification 
- *  	and live volume resizing.  
+ *  	consistently on the disk.  This means that the journal
+ *  	is empty at this point and does not contain any
+ *  	transactions.  This is overkill in normal scenarios
+ *  	but is useful whenever the metadata blocks are required
+ *  	to be consistent on-disk instead of just the journal
+ *  	being consistent; like before live verification
+ *  	and live volume resizing.
  *
- *  	If FALSE, only wait to write in-memory journal to the 
- *  	disk consistently.  This means that the journal still 
- *  	contains uncommitted transactions and the file system 
- *  	metadata blocks in the journal transactions might be 
- *  	written asynchronously to the disk.  But there is no 
- *  	guarantee that they are written to the disk before 
- *  	returning to the caller.  Note that this option is 
- *  	sufficient for file system data integrity as it 
+ *  	If FALSE, only wait to write in-memory journal to the
+ *  	disk consistently.  This means that the journal still
+ *  	contains uncommitted transactions and the file system
+ *  	metadata blocks in the journal transactions might be
+ *  	written asynchronously to the disk.  But there is no
+ *  	guarantee that they are written to the disk before
+ *  	returning to the caller.  Note that this option is
+ *  	sufficient for file system data integrity as it
  *  	guarantees consistent journal content on the disk.
  */
 int
@@ -4695,9 +4192,9 @@ journal_flush(journal *jnl, journal_flush_options_t options)
 	boolean_t drop_lock = FALSE;
 	errno_t error = 0;
 	uint32_t flush_count = 0;
-    
+
 	CHECK_JOURNAL(jnl);
-    
+
 	free_old_stuff(jnl);
 
 	if (jnl->flags & JOURNAL_INVALID) {
@@ -4714,7 +4211,6 @@ journal_flush(journal *jnl, journal_flush_options_t options)
 	if (ISSET(options, JOURNAL_FLUSH_FULL))
 		flush_count = jnl->flush_counter;
 
-	// if we're not active, flush any buffered transactions
 	if (jnl->active_tr == NULL && jnl->cur_tr) {
 		transaction *tr = jnl->cur_tr;
 
@@ -4730,18 +4226,18 @@ journal_flush(journal *jnl, journal_flush_options_t options)
 		 * specified the 'must_wait' arg as TRUE, it will then
 		 * synchronously flush the "cur_tr"
 		 */
-		end_transaction(tr, 1, NULL, NULL, drop_lock, TRUE);   // force it to get flushed
+		end_transaction(tr, 1, NULL, NULL, drop_lock, TRUE);
 
-	} else  { 
+	} else  {
 		if (drop_lock == TRUE) {
 			journal_unlock(jnl);
 		}
 
-		/* Because of pipelined journal, the journal transactions 
-		 * might be in process of being flushed on another thread.  
-		 * If there is nothing to flush currently, we should 
-		 * synchronize ourselves with the pipelined journal thread 
-		 * to ensure that all inflight transactions, if any, are 
+		/* Because of pipelined journal, the journal transactions
+		 * might be in process of being flushed on another thread.
+		 * If there is nothing to flush currently, we should
+		 * synchronize ourselves with the pipelined journal thread
+		 * to ensure that all inflight transactions, if any, are
 		 * flushed before we return success to caller.
 		 */
 		wait_condition(jnl, &jnl->flushing, "journal_flush");
@@ -4756,11 +4252,9 @@ journal_flush(journal *jnl, journal_flush_options_t options)
 			.options                        = 0,
 		};
 
-		// We need a full cache flush. If it has not been done, do it here.
 		if (flush_count == jnl->flush_counter)
 			error = VNOP_IOCTL(jnl->jdev, DKIOCSYNCHRONIZE, (caddr_t)&sync_request, FWRITE, vfs_context_kernel());
 
-		// If external journal partition is enabled, flush filesystem data partition.
 		if (jnl->jdev != jnl->fsdev)
 			error = VNOP_IOCTL(jnl->fsdev, DKIOCSYNCHRONIZE, (caddr_t)&sync_request, FWRITE, vfs_context_kernel());
 
@@ -4777,7 +4271,7 @@ journal_active(journal *jnl)
 	if (jnl->flags & JOURNAL_INVALID) {
 		return -1;
 	}
-    
+
 	return (jnl->active_tr == NULL) ? 0 : 1;
 }
 
@@ -4796,12 +4290,12 @@ int journal_uses_fua(journal *jnl)
 
 /*
  * Relocate the journal.
- * 
+ *
  * You provide the new starting offset and size for the journal. You may
  * optionally provide a new tbuffer_size; passing zero defaults to not
  * changing the tbuffer size except as needed to fit within the new journal
  * size.
- * 
+ *
  * You must have already started a transaction. The transaction may contain
  * modified blocks (such as those needed to deallocate the old journal,
  * allocate the new journal, and update the location and size of the journal
@@ -4862,7 +4356,7 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 	 */
 	if (jnl->jhdr->jhdr_size == 0) {
 		printf("jnl: %s: relocate: bad jhdr size (%d)\n", jnl->jdev_name, jnl->jhdr->jhdr_size);
-		return EINVAL;  
+		return EINVAL;
 	}
 
 	if ((offset % jnl->jhdr->jhdr_size) != 0) {
@@ -4886,11 +4380,11 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 		panic("jnl: relocate: Not the owner! jnl %p, owner %p, curact %p\n",
 		      jnl, jnl->owner, current_thread());
 	}
-	
+
 	if (tbuffer_size == 0)
 		tbuffer_size = jnl->tbuffer_size;
 	size_up_tbuffer(jnl, tbuffer_size, jnl->jhdr->jhdr_size);
-	
+
 	/*
 	 * Flush any non-active transactions.  We have to temporarily hide the
 	 * active transaction to make journal_flush flush out non-active but
@@ -4909,17 +4403,17 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 
 	/*
 	 * At this point, we have completely flushed the contents of the current
-	 * journal to disk (and have asynchronously written all of the txns to 
-	 * their actual desired locations).  As a result, we can (and must) clear 
+	 * journal to disk (and have asynchronously written all of the txns to
+	 * their actual desired locations).  As a result, we can (and must) clear
 	 * out the old_start array.  If we do not, then if the last written transaction
-	 * started at the beginning of the journal (starting 1 block into the 
+	 * started at the beginning of the journal (starting 1 block into the
 	 * journal file) it could confuse the buffer_flushed callback. This is
 	 * because we're about to reset the start/end pointers of the journal header
-	 * below. 
+	 * below.
 	 */
-	lock_oldstart(jnl); 
-	for (i = 0; i < sizeof (jnl->old_start) / sizeof(jnl->old_start[0]); i++) { 
-		jnl->old_start[i] = 0; 
+	lock_oldstart(jnl);
+	for (i = 0; i < sizeof (jnl->old_start) / sizeof(jnl->old_start[0]); i++) {
+		jnl->old_start[i] = 0;
 	}
 	unlock_oldstart(jnl);
 
@@ -4928,7 +4422,7 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 	jnl->jhdr->start = jnl->jhdr->end = jnl->jhdr->jhdr_size;
 	jnl->jhdr->size = journal_size;
 	jnl->active_start = jnl->jhdr->start;
-	
+
 	/*
 	 * Force the active transaction to be written to the new journal.  Call the
 	 * supplied callback after the blocks have been written to the journal, but
@@ -4940,7 +4434,7 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 		printf("jnl: %s: relocate: end_transaction failed (%d)\n", jnl->jdev_name, ret);
 		goto bad_journal;
 	}
-	
+
 	/*
 	 * Create a new, empty transaction to be the active transaction.  This way
 	 * our caller can use journal_end_transaction as usual.
@@ -4950,7 +4444,7 @@ int journal_relocate(journal *jnl, off_t offset, off_t journal_size, int32_t tbu
 		printf("jnl: %s: relocate: could not allocate new transaction (%d)\n", jnl->jdev_name, ret);
 		goto bad_journal;
 	}
-	
+
 	return 0;
 
 bad_journal:

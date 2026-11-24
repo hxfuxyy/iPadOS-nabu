@@ -89,7 +89,6 @@ are retained. The other five wrappers retain their argument shapes.
 Run `ipsw` from the repository or another path outside the localized volume name.
 The caches used were:
 
-- iPhone: `$HOME/ios-macan/macan-build/ios27-assets/dyld-strip/dyld_shared_cache_arm64e`
 - iPad: `$IOS/dyld/dyld_shared_cache_arm64e`
 
 Method lookup (the `// 0x...` line immediately preceding the declaration is its IMP):

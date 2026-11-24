@@ -1,5 +1,4 @@
-// bytes_id: the bitcode of tools/kernels/bytes_id.ll (llvm-as), for compiling it on the phone. Generated: make tests/fixtures/bytes_id_bc.hpp
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #pragma once
 
 #include <cstddef>
@@ -177,4 +176,4 @@ constexpr uint8_t bytes_id_bc[] = {
 
 constexpr size_t bytes_id_bc_size = sizeof bytes_id_bc;
 
-}  // namespace hakios::metal::kernels
+}

@@ -35,7 +35,6 @@ table: the driver's chips[] carries it (bsd/dev/board/camera.c).
 import struct
 import sys
 
-
 def symbols(data):
     count = struct.unpack_from('<I', data, 0xa4)[0]
     entries = [struct.unpack_from('<3I', data, 0xa8 + 12 * i) for i in range(count)]
@@ -49,7 +48,6 @@ def symbols(data):
         order.append(sid)
         at += 0x38
     return syms, order, pool
-
 
 def main():
     if len(sys.argv) < 3:
@@ -67,7 +65,6 @@ def main():
         v = value(sid)
         return struct.unpack('<%dI' % (len(v) // 4), v)
 
-    # the sensor driver's structure: slave address, address/data bytes of the id read, id address, id, mask, power sequences
     driver = struct.unpack_from('<20I', data, pool)
     slave, address_bytes, data_bytes, id_address, chip_id, id_mask = driver[7], driver[8], driver[9], driver[10], driver[11], \
         driver[12]
@@ -75,7 +72,6 @@ def main():
     for name, (count, sid) in (('pwrup', driver[14:16]), ('pwrdn', driver[16:18])):
         w = words(sid)
         power[name] = [w[i:i + 3] for i in range(0, min(len(w), 3 * count), 3)]
-    # the resolutions: a 196-byte element each
     res_sid = next(s for s in order if syms[s][0] == 'resolutionData')
     raw = value(res_sid)
     modes, mode_tables, cfa = [], [], []
@@ -137,10 +133,8 @@ def main():
     open(sys.argv[2], 'wb').write(out)
     print(f'camsensor.py: {sys.argv[2]}: {len(out)} bytes')
 
-
 TYPES = {0: 'MCLK', 1: 'VANA', 2: 'VDIG', 3: 'VIO', 4: 'VAF', 8: 'RESET', 9: 'STANDBY'}
 CFA = {0: 'BGGR', 1: 'GBRG', 2: 'GRBG', 3: 'RGGB', 4: 'mono'}
-
 
 def regsetting(data, pool, syms, value, sid):
     """An array of register settings: (address, data, address bytes, data bytes, operation, delay in us) each."""
@@ -154,6 +148,5 @@ def regsetting(data, pool, syms, value, sid):
         for v in values[:max(count, 1)]:
             writes.append((address, v, address_bytes, data_bytes, operation, delay))
     return writes
-
 
 main()

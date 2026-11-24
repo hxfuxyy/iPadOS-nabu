@@ -1,10 +1,4 @@
 #!/bin/bash
-# Save the changes made in ../Mu-Silicium (a clone of Project-Silicium/Mu-Silicium with a phone's port in
-# it): what every port needs into this directory -- mu-silicium.patch for the files upstream has, files/
-# for the loader's hook -- and, with MAKER/PHONE and a directory, that phone's own platform there (its
-# Platforms/MAKER/PHONEPkg, Resources/Configs/PHONE.toml, Resources/DTBs/PHONE.dtb, Binaries/PHONE), for
-# its device package. apply.sh puts both into a fresh clone.
-#   uefi/export.sh [MAKER/PHONE PHONE_FILES]
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 MU=../Mu-Silicium

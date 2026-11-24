@@ -1,22 +1,6 @@
-# shellcheck shell=bash disable=SC2034  # sourced: its variables are used by the scripts that source it
-# Shared by kernel/assemble.sh, export.sh and verify.sh (sourced, not run).
-#
-# The kernel is kept as three things:
-#   UPSTREAM          which Apple release it is made from
-#   overlay/          the files HakiOS adds, at their place in the XNU tree
-#   OVERLAY_PLACES    ... and the directories of the repository's top that hold one directory of the tree each, as
-#                     Linux's tree keeps its architecture, crypto and file systems (arch/arm64/kernel, crypto, fs/)
-#   patches/          the changes to Apple's own files, one patch a topic (patches/series)
-# and an "assembled tree" is a checkout of the release with the overlay copied in and the patches
-# applied: what is compiled, and where the kernel is worked on. It is a git repository of its own:
-#   tag upstream      Apple's release
-#   tag assembled     what the last assemble.sh put there (a commit on top of upstream)
-#   branch hakios     the working branch
 KERNEL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OVERLAY=$KERNEL_DIR/overlay
 REPO_DIR=$(cd "$KERNEL_DIR/.." && pwd)
-# A directory of the repository and the directory of the tree its files are, each "REPOSITORY:TREE". Everything in
-# it is the tree's but its README.md, which is the repository's (tools/bootargs.py reads this list as well).
 OVERLAY_PLACES=(
 	"arch/arm64/kernel:osfmk/arm64"
 	"crypto:osfmk/minicrypto"
@@ -34,9 +18,6 @@ OVERLAY_PLACES=(
 	"include/external:EXTERNAL_HEADERS"
 )
 
-# overlay_view DIR: every file of the overlay at its path in the kernel's tree, as a link to the repository's file
-# (DIR/bsd/dev/board/thermal.c, DIR/bsd/sys/board/input.h, ...): what the host's tests compile the kernel's files in,
-# with the same paths the kernel's build has
 overlay_view() {
 	local view=$1 file tree
 	mkdir -p "$view"
@@ -46,8 +27,6 @@ overlay_view() {
 	done < <(overlay_files)
 }
 
-# overlay_files: every file the overlay adds to the tree, one a line, "REPOSITORY-PATH<tab>TREE-PATH" (the first
-# relative to the repository's top), kernel/overlay's first, then each place's
 overlay_files() {
 	local place dir prefix
 	(cd "$OVERLAY" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | awk '{ printf "kernel/overlay/%s\t%s\n", $0, $0 }'
@@ -59,8 +38,6 @@ overlay_files() {
 	done
 }
 
-# place_of TREE-PATH: the place of OVERLAY_PLACES a file of the tree belongs to, as "REPOSITORY:TREE"; nothing for
-# a file that is kernel/overlay's
 place_of() {
 	local place
 	for place in "${OVERLAY_PLACES[@]}"; do
@@ -70,20 +47,13 @@ place_of() {
 }
 PATCHES=$KERNEL_DIR/patches
 SERIES=$PATCHES/series
-# shellcheck source=UPSTREAM
 source "$KERNEL_DIR/UPSTREAM"
 
 log() { echo "${0##*/}: $*"; }
 die() { echo "${0##*/}: $*" >&2; exit 1; }
 
-# Files the build makes inside the tree: never part of the kernel's sources. (The board table is made
-# from the device packages that are there when the kernel is built: tools/boards.py gen. The touch
-# firmware's header is matched by a pattern: a tree made before the drivers' files were renamed has it
-# under its older name, and it is still the build's, not a change of someone's.)
-TREE_EXCLUDES=(/BUILD/ /bsd/dev/board/focaltech_fw.h /bsd/dev/board/nt36523_fw.h /bsd/dev/board/board_table.h '*.orig' '*.rej')
+TREE_EXCLUDES=(/BUILD/ /bsd/dev/board/nt36523_fw.h /bsd/dev/board/board_table.h '*.orig' '*.rej')
 
-# tree_excludes DIR: tell the tree's git which files are the build's. Written anew each time, so that
-# a tree made before the list grew learns of what was added.
 tree_excludes() {
 	mkdir -p "$1/.git/info"
 	{
@@ -92,35 +62,22 @@ tree_excludes() {
 	} > "$1/.git/info/exclude"
 }
 
-# A FocalTech controller's firmware is the vendor's and not ours to publish (tools/mk-focaltech-fw.py makes
-# the header from a phone's own file): this empty one keeps board/goodix.c compiling where there is none.
-focaltech_stub() {
-	printf '%s\n' '/* A stub: no FocalTech firmware (see tools/mk-focaltech-fw.py) */' \
-		'#ifndef _HAKIOS_FOCALTECH_FW_H' '#define _HAKIOS_FOCALTECH_FW_H' '#define FOCALTECH_FW_LENGTH 0' \
-		'static const unsigned char focaltech_fw[1] = { 0 };' '#endif'
-}
-
-# Private NT36523 firmware is supplied separately to the assembled XNU tree.
 nt36523_stub() {
 	printf '%s\n' '/* No NT36523 firmware; see tools/mk-nt36523-fw.py. */' \
 		'#ifndef _HAKIOS_NT36523_FW_H' '#define _HAKIOS_NT36523_FW_H' '#define NT36523_FW_LENGTH 0' \
 		'static const unsigned char nt36523_fw[1] = { 0 };' '#endif'
 }
 
-# The patches of the series, in order.
 series_patches() {
 	awk '!/^[[:space:]]*(#|$)/ && !seen[$1]++ { print $1 }' "$SERIES"
 }
 
-# patch_for FILE: the patch a file of the tree belongs to -- the first line of the series with a
-# pattern that matches it (a directory ending in /, a path, or a glob). Nothing if none does.
 patch_for() {
 	local file=$1 patch pattern
 	while read -r patch patterns; do
 		case "$patch" in ''|'#'*) continue ;; esac
 		for pattern in $patterns; do
-			[ "${pattern%/}" = "$pattern" ] || pattern="$pattern*"  # a directory: everything in it
-			# shellcheck disable=SC2254  # the pattern is meant to be a glob
+			[ "${pattern%/}" = "$pattern" ] || pattern="$pattern*"
 			case "$file" in
 			$pattern) echo "$patch"; return 0 ;;
 			esac
@@ -129,7 +86,6 @@ patch_for() {
 	return 1
 }
 
-# git on an assembled tree, with nothing of the user's configuration changing what a diff looks like
 tree_git() {
 	local tree=$1
 	shift
@@ -137,14 +93,11 @@ tree_git() {
 		-c diff.algorithm=myers -c core.autocrlf=false -c user.name=hakios -c user.email=hakios@localhost "$@"
 }
 
-# The tree object of upstream + overlay + patches as the repository has them now, made in the tree DIR's
-# git, in an index of its own: nothing in its working tree is touched by this.
 assembled_tree() {
 	local D=$1 patch
 	export GIT_INDEX_FILE=$D/.git/hakios-assemble-index
 	rm -f "$GIT_INDEX_FILE"
 	tree_git "$D" read-tree upstream
-	# (every file of the overlay at its place in the tree: hashed into the tree's objects, then put in the index)
 	local list=$D/.git/hakios-overlay-list
 	overlay_files > "$list"
 	cut -f1 "$list" | sed "s|^|$REPO_DIR/|" | git --git-dir="$D/.git" hash-object -w --stdin-paths > "$list.hashes"
@@ -155,7 +108,7 @@ assembled_tree() {
 		git --git-dir="$D/.git" update-index --add --index-info
 	rm -f "$list" "$list.hashes" "$list.modes"
 	for patch in $(series_patches); do
-		[ -f "$PATCHES/$patch" ] || continue            # (a topic nothing has changed in yet)
+		[ -f "$PATCHES/$patch" ] || continue
 		tree_git "$D" apply --cached --whitespace=nowarn "$PATCHES/$patch" ||
 			die "patches/$patch does not apply to $UPSTREAM_TAG"
 	done

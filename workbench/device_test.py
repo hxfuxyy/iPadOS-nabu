@@ -13,7 +13,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# The tests describe packages of their own; those of the machine they run on (HAKIOS_DEVICES) are not theirs.
 os.environ.pop('HAKIOS_DEVICES', None)
 spec = importlib.util.spec_from_file_location('device', ROOT / 'tools/device.py')
 device = importlib.util.module_from_spec(spec)
@@ -22,11 +21,9 @@ boards = device.boards
 
 SOC = '/ {\n\tname = "sm0001";\n\tdescription = "A chip";\n};\n'
 
-
 def board(name, description='A phone', more=''):
     return (f'/ {{\n\tname = "{name}";\n\tdescription = "{description}";\n\tsoc = "sm0001";\n\tfeatures = <>;\n'
             f'\tbacklight {{\n\t\ttype = "soft";\n\t}};\n{more}}};\n')
-
 
 class Sandbox(unittest.TestCase):
     """A repository with the code on its first branch and two packages on a branch `devices`."""
@@ -46,7 +43,6 @@ class Sandbox(unittest.TestCase):
         (self.dir / '.gitignore').write_text('/devices/*/\n!/devices/emulator/\n')
         self.git('add', '-A')
         self.git('commit', '-q', '-m', 'the code')
-        # the packages, on a branch that has nothing of the code
         self.git('checkout', '-q', '--orphan', 'devices')
         self.git('rm', '-rq', '--cached', '.')
         shutil.rmtree(self.dir / 'devices')
@@ -76,7 +72,6 @@ class Sandbox(unittest.TestCase):
                 code = stop.code
         return code, said.getvalue(), complained.getvalue()
 
-
 class Packages(Sandbox):
     def test_the_devices_branch_is_where_packages_are_looked_for(self):
         code, said, _ = self.run_tool('available')
@@ -93,7 +88,6 @@ class Packages(Sandbox):
         for name in ('board.dts', 'README.md', 'notes/pins.md'):
             self.assertTrue((self.dir / 'devices/alpha' / name).is_file(), name)
         self.assertEqual(sorted(boards.load()[1]), ['alpha', 'emulator'])
-        # the checkout of the code has nothing new to commit: a package is changed where it is kept
         status = subprocess.run(['git', '-C', str(self.dir), 'status', '--porcelain'], capture_output=True, text=True).stdout
         self.assertEqual(status, '')
 
@@ -178,11 +172,9 @@ class Packages(Sandbox):
             shutil.rmtree(out / 'mine')
             self.run_tool('export', 'mine', str(out))
             self.assertEqual(sorted(str(path.relative_to(out)) for path in out.rglob('*') if path.is_file()),
-                             ['mine/board.dts', 'mine/notes/pins.md', 'mine/soc.dtsi'])    # (not the note of where it came from)
-            # ... and can be brought in from there again
+                             ['mine/board.dts', 'mine/notes/pins.md', 'mine/soc.dtsi'])
             shutil.rmtree(self.dir / 'devices/mine')
             self.assertEqual(self.run_tool('add', 'mine', '--from', str(out))[0], 0)
-            # one that is not right is not sent
             (self.dir / 'devices/mine/board.dts').write_text(board('mine', more='\twarp {\n\t\tfactor = <9>;\n\t};\n'))
             (self.dir / 'devices/mine/soc.dtsi').write_text(SOC)
             code, _, complained = self.run_tool('export', 'mine', str(out))
@@ -212,7 +204,6 @@ class Packages(Sandbox):
             self.assertIn('does not fit this checkout', complained)
         finally:
             shutil.rmtree(elsewhere)
-
 
 if __name__ == '__main__':
     unittest.main()

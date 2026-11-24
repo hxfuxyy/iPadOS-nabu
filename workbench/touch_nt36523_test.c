@@ -87,10 +87,9 @@ setup(bool cascaded)
     put32(24, 0x12345678); put32(28, 0x89abcdef);
     for (unsigned i = 0x80; i < 0x10081; i++) { firmware[i] = i * 7; }
     firmware[0x20] = cascaded ? 2 : 0;
-    firmware[0x28] = 0x11; // one overlay descriptor in DLM
+    firmware[0x28] = 0x11;
     put32(0x11000, 0x50000); put32(0x11004, 0x20); put32(0x11008, 0x12000);
     memset(firmware + 0x12000, 0x39, 0x21);
-    // Information section (and cascade next-header descriptor) each include their final byte.
     put32(0x30, 0x51000); put32(0x34, 0x10); put32(0x38, 0x12100);
     put32(0x70, 0x52000); put32(0x74, 0x10); put32(0x78, 0x12200);
     memset(firmware + 0x12100, 0x45, 0x11); memset(firmware + 0x12200, 0x56, 0x11);
@@ -128,7 +127,6 @@ static void
 cascade_model(void)
 {
     setup(true);
-    // The first info descriptor identifies a header; remaining cascade descriptors use E-16.
     put32(0x38, 0x20);
     assert(nt_download(firmware, sizeof(firmware)));
     assert(memory[0x3f7e8] == 0x69 && dma_reads == 3 && boots == 1);
@@ -168,7 +166,7 @@ bad_inputs(void)
     setup(false); put32(8, 0xffffffff);
     assert(!nt_parse(firmware, sizeof(firmware)));
     setup(false); put32(12, sizeof(firmware) - 0x100);
-    assert(!nt_parse(firmware, sizeof(firmware))); // s+1 overread
+    assert(!nt_parse(firmware, sizeof(firmware)));
     setup(false); put32(4, 0x7fffff);
     assert(!nt_parse(firmware, sizeof(firmware)));
     setup(false); put32(0, 0xfffffff0);
@@ -195,7 +193,7 @@ reports(void)
 {
     setup(false); max_x = 1600; max_y = 2560;
     uint8_t d[65] = { 0 };
-    d[0] = (7 << 3) | 1; d[1] = 50; d[2] = 80; // ID7 at centre, slot6
+    d[0] = (7 << 3) | 1; d[1] = 50; d[2] = 80;
     checksum(d);
     assert(nt_report(d) && posts == 1 && events[0].type == HAKIOS_TOUCH_DOWN && events[0].id == 6);
     assert(events[0].x == 32767 && events[0].y == 32767);
@@ -203,7 +201,7 @@ reports(void)
     checksum(d); assert(nt_report(d) && posts == 2 && events[1].type == HAKIOS_TOUCH_MOVE);
     d[0] = 0; checksum(d);
     assert(nt_report(d) && posts == 3 && events[2].type == HAKIOS_TOUCH_UP);
-    d[0] = 9; d[1] = 100; d[2] = 160; // equality at bounds
+    d[0] = 9; d[1] = 100; d[2] = 160;
     checksum(d); assert(nt_report(d) && events[3].x == 65535 && events[3].y == 65535);
     d[3] = 0x10; checksum(d); assert(nt_report(d) && events[4].type == HAKIOS_TOUCH_UP);
     memset(d, 0x77, 6); assert(nt_recovery(d) == 1);
@@ -229,7 +227,7 @@ wiring_and_gates(void)
     assert(VOTE_QUP_CORE_2X == 0 && VOTE_QUP_CORE == 0);
     assert((VOTE_QUP_M_AHB | VOTE_QUP_S_AHB | VOTE_SE) == 0x26);
     boot_args = "touchscreen=2"; hakios_nt36523_init();
-    boot_args = "touchscreen=1"; hakios_nt36523_init(); // stub: no hardware access
+    boot_args = "touchscreen=1"; hakios_nt36523_init();
     boot_args = ""; hakios_nt36523_init();
     assert(!mappings && !accesses && !transfers);
     board = "qemu-virt"; looked = false; found = NULL; boot_args = "touchscreen=1"; hakios_nt36523_init();

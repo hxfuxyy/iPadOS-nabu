@@ -31,21 +31,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boards  # noqa: E402  (what a board file is, and whether one is right)
+import boards
 
-BRANCH = 'devices'              # where packages are kept when nothing else is said
-NOTE = '.from'                  # devices/NAME/.from: where a package that was brought in is from
-# a line of devices/_template/README.md that a README somebody has written no longer has
+BRANCH = 'devices'
+NOTE = '.from'
 TEMPLATE_LINE = 'One sentence: how far it boots'
-
-
 
 def git(*arguments, check=True):
     done = subprocess.run(['git', '-C', str(boards.ROOT)] + list(arguments), capture_output=True, text=True)
     if check and done.returncode != 0:
         raise SystemExit(f'git {" ".join(arguments)}: {done.stderr.strip()}')
     return done
-
 
 class Source:
     """Where packages are taken from: a directory, or a commit of this repository."""
@@ -58,7 +54,6 @@ class Source:
             return
         ref = given or BRANCH
         if given is None or '/' not in ref:
-            # the branch as its origin has it now, where there is an origin that has it
             if git('fetch', '-q', 'origin', ref, check=False).returncode == 0:
                 ref = 'FETCH_HEAD'
         found = git('rev-parse', '-q', '--verify', f'{ref}^{{commit}}', check=False)
@@ -91,11 +86,9 @@ class Source:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
 
-
 def tracked(name):
     """Is devices/NAME part of the repository itself (the emulator's board, the templates)?"""
     return bool(git('ls-files', '--', f'devices/{name}', check=False).stdout.strip())
-
 
 def described(directory, name):
     """A package's one line: its name, SoC and description, as its board file has them."""
@@ -104,7 +97,6 @@ def described(directory, name):
     except (OSError, boards.boardfile.FileError):
         return f'{name:14} (its board.dts cannot be read)'
     return f'{name:14} {data.get("soc", "?"):10} {data.get("description", "")}'
-
 
 def add(names, source):
     there = source.packages()
@@ -137,7 +129,6 @@ def add(names, source):
         print(f'next: tools/boards.py status {name}; the builds make their tables themselves')
     return 0
 
-
 def remove(names):
     for name in names:
         target = boards.DEVICES / name
@@ -148,7 +139,6 @@ def remove(names):
         shutil.rmtree(target)
         print(f'devices/{name}: removed')
     return 0
-
 
 def export(name, directory):
     """The package as it is here to DIR/NAME, checked first: what is sent is what was validated."""
@@ -176,7 +166,6 @@ def export(name, directory):
         '; its README.md is still the template: say there what works and how it was verified'
         if TEMPLATE_LINE in readme.read_text() else ''))
     return 0
-
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -221,7 +210,6 @@ def main(arguments=None):
                  f'from {note.read_text().strip()}' if note.exists() else f'{boards.shown(path.parent)} (not brought in by this tool)')
         print(f'{described(path.parent.parent, name)}    [{where}]')
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())

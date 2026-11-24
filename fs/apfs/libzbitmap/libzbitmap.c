@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0+ OR MIT (taken here under MIT)
+/* SPDX-License-Identifier: GPL-2.0+ OR MIT (taken here under MIT) */
 /*
  * Copyright (C) 2022 Corellium LLC
  *

@@ -243,8 +243,6 @@ static int install(NSString *ipa)
         NSString *dir = old ? old.stringByDeletingLastPathComponent : [[container url] path];
         if ([dir hasPrefix:@"/private/var/"]) dir = [dir substringFromIndex:8];
         if (!dir || !inside(dir, bundles)) { NSLog(@"trollinstall: container: %@", error); return 171; }
-        // An earlier failed installation may have left an empty MCM container.
-        // Reuse it, but never replace an unmarked app already in the directory.
         if (!old) for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil])
             if ([name.pathExtension isEqual:@"app"]) return 171;
         if (chmod(app.fileSystemRepresentation, 0755)) return 178;

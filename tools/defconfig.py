@@ -5,9 +5,7 @@
   tools/defconfig.py --list      the defconfigs there are, each with its first line of description
 
 A defconfig is the boot arguments of one kind of run, one a line: NAME or NAME=VALUE, a comment after #. A line
-"include OTHER" takes OTHER_defconfig's first. A later argument of the same name replaces an earlier one, as ./bench
-does with a board's arguments (NAME=KEY=VALUE, as caenv=CA_X=1, is one of several of that NAME, one for each KEY).
-./bench reads one (BENCH_DEFCONFIG=NAME), and so does tools/qemu-kernel.sh (--defconfig NAME).
+"include OTHER" takes OTHER_defconfig's first. A later argument of the same name replaces an earlier one.
 """
 import sys
 from pathlib import Path

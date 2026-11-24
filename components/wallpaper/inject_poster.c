@@ -249,9 +249,9 @@ set_purgable(id self, SEL selector, BOOL purgable, id *error)
 }
 
 /*
- * THE POSTER EXTENSION'S WATCHDOG, under an emulator. PosterBoard runs the wallpaper in an extension process
+ * THE POSTER EXTENSION'S WATCHDOG, under software rendering. PosterBoard runs the wallpaper in an extension process
  * and gives its scene a few seconds to be made ("Provision violated for watchdog scene-create"); with Metal
- * on the processor (boot-arg rwa_software=1, QEMU) the collections poster takes longer than that to draw
+ * on the processor (boot-arg rwa_software=1) the collections poster takes longer than that to draw
  * its first frame, and PosterBoard killed it and started another, eleven times in a minute, so no wallpaper
  * was ever shown. There the termination a watchdog asks of its delegate
  * (-watchdog:requestsTerminationOf:forReason:, in whichever class implements it) is said and not done.

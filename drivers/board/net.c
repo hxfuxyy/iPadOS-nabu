@@ -9,9 +9,8 @@
  * IOKit object behind it is another matter: see userland/src/net_test.m.
  *
  * What carries the frames is a link driver's business; sys/board/net.h is all that the two
- * know of each other. The first link is QEMU's virtio network device (board/virtio_net.c).
- * There can be two interfaces: en0 for the Wi-Fi (or virtio), en1 for the modem's packets
- * through the IPA (board/cell.c); each has its link, its state and its thread.
+ * know of each other. Interfaces include en0 for Wi-Fi / USB networking and en1 for
+ * packet links, each with its link, its state and its thread.
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
@@ -454,5 +453,4 @@ hakios_net_init(void)
 {
 	PE_parse_boot_argn("net_trace", &net_trace, sizeof(net_trace));
 	PE_parse_boot_argn("net_names", &net_names, sizeof(net_names));
-	hakios_virtio_net_init();
 }

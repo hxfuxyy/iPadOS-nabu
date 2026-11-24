@@ -3,7 +3,7 @@
  * Copyright (c) 2000, 2002, 2005-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -31,8 +31,6 @@
 #include <sys/kernel.h>
 #include <libkern/libkern.h>
 
-
-// local routines
 static OSErr	CheckBTreeKey(const BTreeKey *key, const BTreeControlBlock *btcb);
 
 #if DEBUG
@@ -63,7 +61,7 @@ OSErr ReplaceBTreeRecord(FileReference refNum, const void* key, u_int32_t hint, 
 		goto ErrorExit;
 	}
 
-	BlockMoveData(key, &iterator->key, CalcKeySize(btcb, (const BTreeKey *) key));		//€€ should we range check against maxkeylen?
+	BlockMoveData(key, &iterator->key, CalcKeySize(btcb, (const BTreeKey *) key));
 
 #if DEBUG
 	if ( !ValidHFSRecord(newData, btcb, dataSize) )
@@ -80,12 +78,10 @@ ErrorExit:
 	return result;
 }
 
-
-
 static OSErr CheckBTreeKey(const BTreeKey *key, const BTreeControlBlock *btcb)
 {
 	u_int16_t	keyLen;
-	
+
 	if ( btcb->attributes & kBTBigKeysMask )
 		keyLen = key->length16;
 	else
@@ -96,7 +92,7 @@ static OSErr CheckBTreeKey(const BTreeKey *key, const BTreeControlBlock *btcb)
 		hfs_debug("CheckBTreeKey: bad key length!");
 		return fsBTInvalidKeyLengthErr;
 	}
-	
+
 	return noErr;
 }
 
@@ -105,11 +101,11 @@ static OSErr CheckBTreeKey(const BTreeKey *key, const BTreeControlBlock *btcb)
 static Boolean ValidHFSRecord(const void *record, const BTreeControlBlock *btcb, u_int16_t recordSize)
 {
 	u_int32_t			cNodeID;
-	
+
 	if (btcb->maxKeyLength == kHFSPlusExtentKeyMaximumLength )
 	{
 		return ( recordSize == sizeof(HFSPlusExtentRecord) );
-	} else { // Catalog record
+	} else {
 		const CatalogRecord *catalogRecord = (const CatalogRecord*) record;
 
 		switch(catalogRecord->recordType)
@@ -122,35 +118,32 @@ static Boolean ValidHFSRecord(const void *record, const BTreeControlBlock *btcb,
 					return false;
 				if ( catalogRecord->hfsPlusFolder.valence > 0x7FFF )
 					return false;
-					
+
 				cNodeID = catalogRecord->hfsPlusFolder.folderID;
-	
+
 				if ( (cNodeID == 0) || (cNodeID < 16 && cNodeID > 2) )
 					return false;
 			}
 			break;
-		
+
 			case kHFSPlusFileRecord:
 			{
-//				u_int16_t					i;
 				const HFSPlusExtentDescriptor	*dataExtent;
 				const HFSPlusExtentDescriptor	*rsrcExtent;
-				
+
 				if ( recordSize != sizeof(HFSPlusCatalogFile) )
-					return false;								
+					return false;
 				if ( (catalogRecord->hfsPlusFile.flags & ~(0x83)) != 0 )
 					return false;
-					
+
 				cNodeID = catalogRecord->hfsPlusFile.fileID;
-				
+
 				if ( cNodeID < 16 )
 					return false;
-		
-				// make sure 0 ¾ LEOF ¾ PEOF for both forks
-		
+
 				dataExtent = (const HFSPlusExtentDescriptor*) &catalogRecord->hfsPlusFile.dataFork.extents;
 				rsrcExtent = (const HFSPlusExtentDescriptor*) &catalogRecord->hfsPlusFile.resourceFork.extents;
-	
+
 #if 0
 				for (i = 0; i < kHFSPlusExtentDensity; ++i)
 				{
@@ -161,18 +154,18 @@ static Boolean ValidHFSRecord(const void *record, const BTreeControlBlock *btcb,
 				}
 #endif
 			}
-			break;		
+			break;
 
 			case kHFSPlusFileThreadRecord:
 			case kHFSPlusFolderThreadRecord:
 			{
 				if ( recordSize > sizeof(HFSPlusCatalogThread) || recordSize < (sizeof(HFSPlusCatalogThread) - sizeof(HFSUniStr255)))
 					return false;
-	
+
 				cNodeID = catalogRecord->hfsPlusThread.parentID;
 				if ( (cNodeID == 0) || (cNodeID < 16 && cNodeID > 2) )
 					return false;
-							
+
 				if ( (catalogRecord->hfsPlusThread.nodeName.length == 0) ||
 					 (catalogRecord->hfsPlusThread.nodeName.length > 255) )
 					return false;
@@ -183,8 +176,8 @@ static Boolean ValidHFSRecord(const void *record, const BTreeControlBlock *btcb,
 				return false;
 		}
 	}
-	
-	return true;	// record appears to be OK
+
+	return true;
 }
 
-#endif // DEBUG
+#endif

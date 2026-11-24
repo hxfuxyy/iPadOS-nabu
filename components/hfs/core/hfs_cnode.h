@@ -2,7 +2,7 @@
  * Copyright (c) 2002-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -11,10 +11,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -22,7 +22,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 #ifndef _HFS_CNODE_H_
@@ -65,7 +65,6 @@ struct filefork {
 };
 typedef struct filefork filefork_t;
 
-
 #define HFS_TEMPLOOKUP_NAMELEN 32
 
 /*
@@ -75,7 +74,7 @@ typedef struct filefork filefork_t;
  * lookup operation, we can acquire memory for everything in one fell swoop
  * as opposed to putting many of these objects on the stack.  The cat_fork
  * data structure can take up 100+bytes easily, and that can add to stack
- * overhead.  
+ * overhead.
  *
  * As a result, we use this to easily pass around the memory needed for a
  * lookup operation.
@@ -87,7 +86,6 @@ struct cat_lookup_buffer {
 	struct componentname lookup_cn;
 	char lookup_name[HFS_TEMPLOOKUP_NAMELEN]; /* for open-unlinked paths only */
 };
-
 
 /* Aliases for common fields */
 #define ff_size          ff_data.cf_size
@@ -111,14 +109,12 @@ static inline uint32_t ff_allocblocks(filefork_t *ff)
 #define ff_symlinkptr    ff_union.ffu_symlinkptr
 #define ff_sysfileinfo   ff_union.ffu_sysfileinfo
 
-
 /* The btree code still needs these... */
 #define fcbEOF           ff_size
 #define fcbExtents       ff_extents
 #define	fcbBTCBPtr       ff_sysfileinfo
 
 typedef u_int8_t atomicflag_t;
-
 
 /*
  * Hardlink Origin (for hardlinked directories).
@@ -174,7 +170,6 @@ struct cnode {
 	atomicflag_t	c_touch_chgtime;
 	atomicflag_t	c_touch_modtime;
 
-	// The following flags are protected by the truncate lock
 	union {
 		struct {
 			bool	c_need_dvnode_put_after_truncate_unlock : 1;
@@ -229,21 +224,19 @@ typedef struct cnode cnode_t;
 #define c_dirhintcnt    c_union.cu_dirhintcnt
 #define c_syslockcount  c_union.cu_syslockcount
 
-
 /* hash maintenance flags kept in c_hflag and protected by hfs_chash_mutex */
 #define H_ALLOC		0x00001	/* CNode is being allocated */
 #define H_ATTACH	0x00002	/* CNode is being attached to by another vnode */
 #define	H_TRANSIT	0x00004	/* CNode is getting recycled  */
 #define H_WAITING	0x00008	/* CNode is being waited for */
 
-
-/* 
- * Runtime cnode flags (kept in c_flag) 
+/*
+ * Runtime cnode flags (kept in c_flag)
  */
 #define C_NEED_RVNODE_PUT   0x0000001  /* Need to do a vnode_put on c_rsrc_vp after the unlock */
 #define C_NEED_DVNODE_PUT   0x0000002  /* Need to do a vnode_put on c_vp after the unlock */
 #define C_ZFWANTSYNC	    0x0000004  /* fsync requested and file has holes */
-#define C_FROMSYNC          0x0000008  /* fsync was called from sync */ 
+#define C_FROMSYNC          0x0000008  /* fsync was called from sync */
 
 #define C_MODIFIED          0x0000010  /* CNode has been modified */
 #define C_NOEXISTS          0x0000020  /* CNode has been deleted, catalog entry is gone */
@@ -258,8 +251,8 @@ typedef struct cnode cnode_t;
 
 #define C_HASXATTRS         0x0000200  /* cnode has extended attributes */
 #define C_NEG_ENTRIES       0x0000400  /* directory has negative name entries */
-/* 
- * For C_SSD_STATIC: SSDs may want to deal with the file payload data in a 
+/*
+ * For C_SSD_STATIC: SSDs may want to deal with the file payload data in a
  * different manner knowing that the content is not likely to be modified. This is
  * purely advisory at the HFS level, and is not maintained after the cnode goes out of core.
  */
@@ -281,14 +274,14 @@ typedef struct cnode cnode_t;
  */
 #define C_MIGHT_BE_DIRTY_FROM_MAPPING   0x0080000
 
-/* 
+/*
  * For C_SSD_GREEDY_MODE: SSDs may want to write the file payload data using the greedy mode knowing
  * that the content needs to be written out to the disk quicker than normal at the expense of storage efficiency.
  * This is purely advisory at the HFS level, and is not maintained after the cnode goes out of core.
  */
 #define C_SSD_GREEDY_MODE   0x0100000  /* Assume future writes are recommended to be written in SLC mode */
 
-/* 0x0200000  is currently unused */ 
+/* 0x0200000  is currently unused */
 
 #define C_IO_ISOCHRONOUS    0x0400000  /* device-specific isochronous throughput I/O */
 
@@ -299,7 +292,6 @@ typedef struct cnode cnode_t;
  * in the FndrFileInfo.
  */
 enum { kFinderInvisibleMask = 1 << 14 };
-
 
 /*
  * Convert between cnode pointers and vnode pointers
@@ -332,7 +324,7 @@ enum { kFinderInvisibleMask = 1 << 14 };
 /*
  * This is a helper function used for determining whether or not a cnode has become open
  * unlinked in between the time we acquired its vnode and the time we acquire the cnode lock
- * to start manipulating it.  Due to the SMP nature of VFS, it is probably necessary to 
+ * to start manipulating it.  Due to the SMP nature of VFS, it is probably necessary to
  * use this macro every time we acquire a cnode lock, as the content of the Cnode may have
  * been modified in betweeen the lookup and a VNOP.  Whether or not to call this is dependent
  * upon the VNOP in question.  Sometimes it is OK to use an open-unlinked file, for example, in,
@@ -400,7 +392,6 @@ struct hfsfid {
 	u_int32_t hfsfid_gen;	/* Generation number (create date). */
 };
 
-
 /* Get new default vnode */
 extern int hfs_getnewvnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname *cnp,
                            struct cat_desc *descp, int flags, struct cat_attr *attrp,
@@ -412,7 +403,7 @@ extern int hfs_getnewvnode(struct hfsmount *hfsmp, struct vnode *dvp, struct com
 #define GNV_SKIPLOCK   0x02  /* Skip taking the cnode lock (when getting resource fork). */
 #define GNV_CREATE     0x04  /* The vnode is for a newly created item. */
 #define GNV_NOCACHE	   0x08  /* Delay entering this item in the name cache */
-#define GNV_USE_VP     0x10  /* Use the vnode provided in *vpp instead of creating a new one */  
+#define GNV_USE_VP     0x10  /* Use the vnode provided in *vpp instead of creating a new one */
 
 /* Output flags for hfs_getnewvnode */
 #define GNV_CHASH_RENAMED	0x01	/* The cnode was renamed in-flight */
@@ -420,11 +411,10 @@ extern int hfs_getnewvnode(struct hfsmount *hfsmp, struct vnode *dvp, struct com
 #define GNV_NEW_CNODE		0x04	/* We are vending out a newly initialized cnode */
 #define GNV_CAT_ATTRCHANGED	0x08	/* Something in struct cat_attr changed in between cat_lookups */
 
-
 /* Touch cnode times based on c_touch_xxx flags */
 extern void hfs_touchtimes(struct hfsmount *, struct cnode *);
 extern void hfs_write_dateadded (struct cat_attr *cattrp, u_int32_t dateadded);
-extern u_int32_t hfs_get_dateadded (struct cnode *cp); 
+extern u_int32_t hfs_get_dateadded (struct cnode *cp);
 extern u_int32_t hfs_get_dateadded_from_blob(const uint8_t * /* finderinfo */, mode_t /* mode */);
 
 /* Gen counter methods */
@@ -439,11 +429,10 @@ extern uint32_t hfs_get_document_id_from_blob(const uint8_t * /* finderinfo */, 
 
 /* Zero-fill file and push regions out to disk */
 enum {
-	// Use this flag if you're going to sync later
 	HFS_FILE_DONE_NO_SYNC 	= 1,
 };
 typedef uint32_t hfs_file_done_opts_t;
-extern int  hfs_filedone(struct vnode *vp, vfs_context_t context, 
+extern int  hfs_filedone(struct vnode *vp, vfs_context_t context,
 						 hfs_file_done_opts_t opts);
 
 /*
@@ -458,12 +447,12 @@ extern void  hfs_chash_rehash(struct hfsmount *hfsmp, struct cnode *cp1, struct 
 extern void  hfs_chashwakeup(struct hfsmount *hfsmp, struct cnode *cp, int flags);
 extern void  hfs_chash_mark_in_transit(struct hfsmount *hfsmp, struct cnode *cp);
 
-extern struct vnode * hfs_chash_getvnode(struct hfsmount *hfsmp, ino_t inum, int wantrsrc, 
+extern struct vnode * hfs_chash_getvnode(struct hfsmount *hfsmp, ino_t inum, int wantrsrc,
 										int skiplock, int allow_deleted);
-extern struct cnode * hfs_chash_getcnode(struct hfsmount *hfsmp, ino_t inum, struct vnode **vpp, 
+extern struct cnode * hfs_chash_getcnode(struct hfsmount *hfsmp, ino_t inum, struct vnode **vpp,
 										 int wantrsrc, int skiplock, int *out_flags, int *hflags);
 extern int hfs_chash_snoop(struct hfsmount *, ino_t, int, int (*)(const cnode_t *, void *), void *);
-extern int hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname *cnp, 
+extern int hfs_valid_cnode(struct hfsmount *hfsmp, struct vnode *dvp, struct componentname *cnp,
 							cnid_t cnid, struct cat_attr *cattr, int *error);
 
 extern int hfs_chash_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid);
@@ -561,8 +550,8 @@ extern int hfs_chash_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid);
  *    shared.
  *
  *  + And it follows therefore, that if you want to delete blocks or
- *    delete keys, you must take the truncate lock exclusively.  Note 
- *    that for asynchronous writes, the truncate lock will be dropped 
+ *    delete keys, you must take the truncate lock exclusively.  Note
+ *    that for asynchronous writes, the truncate lock will be dropped
  *    after issuing I/O but before the I/O has completed which means
  *    that before manipulating keys, you *must* issue
  *    vnode_wait_for_writes in addition to holding the truncate lock.
@@ -574,7 +563,7 @@ extern int hfs_chash_set_childlinkbit(struct hfsmount *hfsmp, cnid_t cnid);
  */
 
 enum hfs_locktype {
-	HFS_SHARED_LOCK = 1, 
+	HFS_SHARED_LOCK = 1,
 	HFS_EXCLUSIVE_LOCK = 2
 };
 
@@ -584,8 +573,7 @@ enum hfs_lockflags {
 	HFS_LOCK_ALLOW_NOEXISTS    = 0x1,    /* Allow locking of all cnodes, including cnode marked deleted with no catalog entry */
 	HFS_LOCK_SKIP_IF_EXCLUSIVE = 0x2,    /* Skip locking if the current thread already holds the lock exclusive */
 
-	// Used when you do not want to check return from hfs_lock
-	HFS_LOCK_ALWAYS			   = HFS_LOCK_ALLOW_NOEXISTS, 
+	HFS_LOCK_ALWAYS			   = HFS_LOCK_ALLOW_NOEXISTS,
 };
 #define HFS_SHARED_OWNER  (void *)0xffffffff
 
@@ -614,7 +602,6 @@ int hfs_set_bsd_flags(struct hfsmount *, struct cnode *,
 				  u_int32_t, u_int32_t, vfs_context_t, int *);
 bool hfs_is_journal_file(struct hfsmount *, struct cnode *);
 
-// cnode must be locked
 static inline __attribute__((pure))
 bool hfs_has_rsrc(const cnode_t *cp)
 {

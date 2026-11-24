@@ -67,7 +67,7 @@ told so and nothing is read. Without a CPU frequency controller or SCMI performa
   - an unknown board
   - a contradictory policy
 
-The tests run on the host and under qemu-aarch64.
+The tests run on the host.
 
 On the phone:
 1. `boot26.py` (`thermal=1`): the log gets `thermal: hottest sensor NN.N C` every ten seconds. These are the first

@@ -3,7 +3,7 @@
  * Copyright (c) 2014-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -41,14 +41,13 @@
 
 #include "hfs_cprotect.h"
 
-
 union HFSPlusRecord {
 	HFSPlusCatalogFolder folder_record;
 	HFSPlusCatalogFile file_record;
 	HFSPlusCatalogThread thread_record;
 	HFSPlusExtentRecord extent_record;
 	HFSPlusAttrRecord attr_record;
-}; 
+};
 typedef union HFSPlusRecord HFSPlusRecord;
 
 union HFSPlusKey {
@@ -58,16 +57,12 @@ union HFSPlusKey {
 typedef union HFSPlusKey HFSPlusKey;
 
 typedef enum traverse_btree_flag {
-	
-	//If set, extents btree will also be traversed along with catalog btree, so grab correct locks upfront
+
 	TRAVERSE_BTREE_EXTENTS = 1,
 
-	// Getting content-protection attributes, allocate enough space to accomodate the records.
 	TRAVERSE_BTREE_XATTR_CPROTECT = 2,
-	
+
 } traverse_btree_flag_t;
-
-
 
 static errno_t hfs_fsinfo_metadata_blocks(struct hfsmount *hfsmp, struct hfs_fsinfo_metadata *fsinfo);
 static errno_t hfs_fsinfo_metadata_extents(struct hfsmount *hfsmp, struct hfs_fsinfo_metadata *fsinfo);
@@ -88,10 +83,10 @@ static errno_t fsinfo_cprotect_count_callback(struct hfsmount *hfsmp, HFSPlusKey
 #endif
 static errno_t fsinfo_symlink_size_callback(struct hfsmount *hfsmp, HFSPlusKey *key, HFSPlusRecord *record, void *data);
 
-/* 
- * Entry function for all the fsinfo requests from hfs_vnop_ioctl() 
- * Depending on the type of request, this function will call the 
- * appropriate sub-function and return success or failure back to 
+/*
+ * Entry function for all the fsinfo requests from hfs_vnop_ioctl()
+ * Depending on the type of request, this function will call the
+ * appropriate sub-function and return success or failure back to
  * the caller.
  */
 errno_t hfs_get_fsinfo(struct hfsmount *hfsmp, void *a_data)
@@ -104,7 +99,6 @@ errno_t hfs_get_fsinfo(struct hfsmount *hfsmp, void *a_data)
 	fsinfo_union = (hfs_fsinfo *)a_data;
 	request_type = fsinfo_union->header.request_type;
 
-	// Zero out output fields to fsinfo_union, keep the user input fields intact.
 	bzero((char *)fsinfo_union + header_len, sizeof(hfs_fsinfo) - header_len);
 
 	switch (request_type) {
@@ -178,8 +172,8 @@ errno_t hfs_get_fsinfo(struct hfsmount *hfsmp, void *a_data)
 	return error;
 }
 
-/* 
- * This function provides information about total number of allocation blocks 
+/*
+ * This function provides information about total number of allocation blocks
  * for each individual metadata file.
  */
 static errno_t
@@ -188,8 +182,8 @@ hfs_fsinfo_metadata_blocks(struct hfsmount *hfsmp, struct hfs_fsinfo_metadata *f
 	int lockflags = 0;
 	int ret_lockflags = 0;
 
-	/* 
-	 * Getting number of allocation blocks for all metadata files 
+	/*
+	 * Getting number of allocation blocks for all metadata files
 	 * should be a relatively quick operation, so we grab locks for all
 	 * the btrees at the same time
 	 */
@@ -214,7 +208,7 @@ hfs_fsinfo_metadata_blocks(struct hfsmount *hfsmp, struct hfs_fsinfo_metadata *f
 	return 0;
 }
 
-/* 
+/*
  * Helper function to count the number of valid extents in a file fork structure
  */
 static uint32_t
@@ -231,10 +225,9 @@ hfs_count_extents_fp(struct filefork *ff)
 	return count;
 }
 
-
-/* 
- * This is a helper function that counts the total number of valid 
- * extents in all the overflow extent records for given fileID 
+/*
+ * This is a helper function that counts the total number of valid
+ * extents in all the overflow extent records for given fileID
  * in overflow extents btree
  */
 static errno_t
@@ -251,8 +244,8 @@ hfs_count_overflow_extents(struct hfsmount *hfsmp, uint32_t fileID, uint32_t *nu
 
 	fcb = VTOF(hfsmp->hfs_extents_vp);
 	iterator = hfs_malloc_type(struct BTreeIterator);
-	
-	extentKey = (HFSPlusExtentKey *) &iterator->key;	
+
+	extentKey = (HFSPlusExtentKey *) &iterator->key;
 	extentKey->keyLength = kHFSPlusExtentKeyMaximumLength;
 	extentKey->forkType = kHFSDataForkType;
 	extentKey->fileID = fileID;
@@ -264,24 +257,24 @@ hfs_count_overflow_extents(struct hfsmount *hfsmp, uint32_t fileID, uint32_t *nu
 
 	/* Search for overflow extent record */
 	error = BTSearchRecord(fcb, iterator, &btdata, NULL, iterator);
-	
+
 	/*
 	 * We used startBlock of zero, so we will not find any records and errors
-	 * are expected.  It will also position the iterator just before the first 
-	 * overflow extent record for given fileID (if any). 
+	 * are expected.  It will also position the iterator just before the first
+	 * overflow extent record for given fileID (if any).
 	 */
 	if (error && error != fsBTRecordNotFoundErr && error != fsBTEndOfIterationErr)
 			goto out;
 	error = 0;
 
 	for (;;) {
-		
+
 		if (msleep(NULL, NULL, PINOD | PCATCH,
 				   "hfs_fsinfo", NULL) == EINTR) {
 			error = EINTR;
 			break;
 		}
-		
+
 		error = BTIterateRecord(fcb, kBTreeNextRecord, iterator, &btdata, NULL);
 		if (error != 0) {
 			/* These are expected errors, so mask them */
@@ -295,10 +288,10 @@ hfs_count_overflow_extents(struct hfsmount *hfsmp, uint32_t fileID, uint32_t *nu
 		if (extentKey->fileID != fileID) {
 			break;
 		}
-		
+
 		if (extentKey->forkType != kHFSDataForkType)
 			break;
-		
+
 		/* This is our record of interest; only count the datafork extents. */
 		for (i = 0; i < kHFSPlusExtentDensity; i++) {
 			if (extentData[i].blockCount == 0) {
@@ -318,8 +311,8 @@ out:
 }
 
 /*
- * This function provides information about total number of extents (including 
- * extents from overflow extents btree, if any) for each individual metadata 
+ * This function provides information about total number of extents (including
+ * extents from overflow extents btree, if any) for each individual metadata
  * file.
  */
 static errno_t
@@ -382,19 +375,19 @@ out:
 	return error;
 }
 
-/* 
+/*
  * Helper function to calculate percentage i.e. X is what percent of Y?
  */
-static inline uint32_t 
+static inline uint32_t
 hfs_percent(uint32_t X, uint32_t Y)
 {
 	return (X * 100ll) / Y;
 }
 
 /*
- * This function provides percentage of free nodes vs total nodes for each 
- * individual metadata btrees, i.e. for catalog, overflow extents and 
- * attributes btree.  This information is not applicable for allocation 
+ * This function provides percentage of free nodes vs total nodes for each
+ * individual metadata btrees, i.e. for catalog, overflow extents and
+ * attributes btree.  This information is not applicable for allocation
  * file and journal file.
  */
 static errno_t
@@ -406,13 +399,13 @@ hfs_fsinfo_metadata_percentfree(struct hfsmount *hfsmp, struct hfs_fsinfo_metada
 	uint32_t free_nodes, total_nodes;
 
 	/*
-	 * Getting total and used nodes for all metadata btrees should 
+	 * Getting total and used nodes for all metadata btrees should
 	 * be a relatively quick operation, so we grab locks for all the
 	 * btrees at the same time
 	 */
 	lockflags = SFL_CATALOG | SFL_EXTENTS | SFL_BITMAP | SFL_ATTRIBUTE;
 	ret_lockflags = hfs_systemfile_lock(hfsmp, lockflags, HFS_SHARED_LOCK);
-	
+
 	/* Overflow extents btree */
 	btreePtr = VTOF(hfsmp->hfs_extents_vp)->fcbBTCBPtr;
 	total_nodes = btreePtr->totalNodes;
@@ -437,35 +430,35 @@ hfs_fsinfo_metadata_percentfree(struct hfsmount *hfsmp, struct hfs_fsinfo_metada
 	return 0;
 }
 
-/* 
- * Helper function to calculate log base 2 for given number 
+/*
+ * Helper function to calculate log base 2 for given number
  */
-static inline int 
-hfs_log2(uint64_t entry) 
+static inline int
+hfs_log2(uint64_t entry)
 {
 	return (63 - __builtin_clzll(entry|1));
 }
 
 /*
- * Helper function to account for input entry into the data 
+ * Helper function to account for input entry into the data
  * array based on its log base 2 value
  */
 void hfs_fsinfo_data_add(struct hfs_fsinfo_data *fsinfo, uint64_t entry)
 {
-	/* 
-	 * From hfs_fsctl.h - 
+	/*
+	 * From hfs_fsctl.h -
 	 *
-	 * hfs_fsinfo_data is generic data structure to aggregate information like sizes 
-	 * or counts in buckets of power of 2.  Each bucket represents a range of values 
-	 * that is determined based on its index in the array.  Specifically, buckets[i] 
-	 * represents values that are greater than or equal to 2^(i-1) and less than 2^i, 
+	 * hfs_fsinfo_data is generic data structure to aggregate information like sizes
+	 * or counts in buckets of power of 2.  Each bucket represents a range of values
+	 * that is determined based on its index in the array.  Specifically, buckets[i]
+	 * represents values that are greater than or equal to 2^(i-1) and less than 2^i,
 	 * except the last bucket which represents range greater than or equal to 2^(i-1)
 	 *
 	 * The current maximum number of buckets is 41, so we can represent range from
-	 * 0 up to 1TB in increments of power of 2, and then a catch-all bucket of 
+	 * 0 up to 1TB in increments of power of 2, and then a catch-all bucket of
 	 * anything that is greater than or equal to 1TB.
 	 *
-	 * For example, 
+	 * For example,
 	 * bucket[0]  -> greater than or equal to 0 and less than 1
 	 * bucket[1]  -> greater than or equal to 1 and less than 2
 	 * bucket[10] -> greater than or equal to 2^(10-1) = 512 and less than 2^10 = 1024
@@ -475,7 +468,7 @@ void hfs_fsinfo_data_add(struct hfs_fsinfo_data *fsinfo, uint64_t entry)
 	uint32_t bucket;
 
 	if (entry) {
-		/* 
+		/*
 		 * Calculate log base 2 value for the entry.
 		 * Account for this value in the appropriate bucket.
 		 * The last bucket is a catch-all bucket of
@@ -489,11 +482,11 @@ void hfs_fsinfo_data_add(struct hfs_fsinfo_data *fsinfo, uint64_t entry)
 	}
 }
 
-/* 
- * Function to traverse all the records of a btree and then call caller-provided 
- * callback function for every record found.  The type of btree is chosen based 
- * on the fileID provided by the caller.  This fuction grabs the correct locks 
- * depending on the type of btree it will be traversing and flags provided 
+/*
+ * Function to traverse all the records of a btree and then call caller-provided
+ * callback function for every record found.  The type of btree is chosen based
+ * on the fileID provided by the caller.  This fuction grabs the correct locks
+ * depending on the type of btree it will be traversing and flags provided
  * by the caller.
  *
  * Note: It might drop and reacquire the locks during execution.
@@ -514,7 +507,7 @@ traverse_btree(struct hfsmount *hfsmp, uint32_t btree_fileID, int flags,
 	uint64_t start, timeout_abs;
 
 	switch(btree_fileID) {
-		case kHFSExtentsFileID: 
+		case kHFSExtentsFileID:
 			fcb = VTOF(hfsmp->hfs_extents_vp);
 			lockflags = SFL_EXTENTS;
 			break;
@@ -523,7 +516,6 @@ traverse_btree(struct hfsmount *hfsmp, uint32_t btree_fileID, int flags,
 			lockflags = SFL_CATALOG;
 			break;
 		case kHFSAttributesFileID:
-			// Attributes file doesn’t exist, There are no records to iterate.
 			if (hfsmp->hfs_attribute_vp == NULL)
 				return error;
 			fcb = VTOF(hfsmp->hfs_attribute_vp);
@@ -617,13 +609,13 @@ traverse_btree(struct hfsmount *hfsmp, uint32_t btree_fileID, int flags,
 	return MacToVFSError(error);
 }
 
-/* 
- * Callback function to get distribution of number of extents 
- * for all user files in given file system.  Note that this only 
- * accounts for data fork, no resource fork. 
+/*
+ * Callback function to get distribution of number of extents
+ * for all user files in given file system.  Note that this only
+ * accounts for data fork, no resource fork.
  */
 static errno_t
-fsinfo_file_extent_count_callback(struct hfsmount *hfsmp, 
+fsinfo_file_extent_count_callback(struct hfsmount *hfsmp,
 		__unused HFSPlusKey *key, HFSPlusRecord *record, void *data)
 {
 	int i;
@@ -656,11 +648,11 @@ out:
 	return error;
 }
 
-/* 
+/*
  * Callback function to get distribution of individual extent sizes
- * (in bytes) for all user files in given file system from catalog 
- * btree only.  Note that this only accounts for data fork, no resource 
- * fork. 
+ * (in bytes) for all user files in given file system from catalog
+ * btree only.  Note that this only accounts for data fork, no resource
+ * fork.
  */
 static errno_t fsinfo_file_extent_size_catalog_callback(struct hfsmount *hfsmp,
 		__unused HFSPlusKey *key, HFSPlusRecord *record, void *data)
@@ -683,11 +675,11 @@ static errno_t fsinfo_file_extent_size_catalog_callback(struct hfsmount *hfsmp,
 	return 0;
 }
 
-/* 
+/*
  * Callback function to get distribution of individual extent sizes
- * (in bytes) for all user files in given file system from overflow 
- * extents btree only.  Note that this only accounts for data fork, 
- * no resource fork. 
+ * (in bytes) for all user files in given file system from overflow
+ * extents btree only.  Note that this only accounts for data fork,
+ * no resource fork.
  */
 static errno_t fsinfo_file_extent_size_overflow_callback(struct hfsmount *hfsmp,
 		HFSPlusKey *key, HFSPlusRecord *record, void *data)
@@ -697,7 +689,6 @@ static errno_t fsinfo_file_extent_size_overflow_callback(struct hfsmount *hfsmp,
 	uint64_t extent_size;
 
 	if (key->extent_key.fileID >= kHFSFirstUserCatalogNodeID) {
-		// Only count the data fork extents.
 		if (key->extent_key.forkType == kHFSDataForkType) {
 			for (i = 0; i < kHFSPlusExtentDensity; i++) {
 				blockCount = record->extent_record[i].blockCount;
@@ -712,10 +703,10 @@ static errno_t fsinfo_file_extent_size_overflow_callback(struct hfsmount *hfsmp,
 	return 0;
 }
 
-/* 
- * Callback function to get distribution of file sizes (in bytes) 
- * for all user files in given file system.  Note that this only 
- * accounts for data fork, no resource fork. 
+/*
+ * Callback function to get distribution of file sizes (in bytes)
+ * for all user files in given file system.  Note that this only
+ * accounts for data fork, no resource fork.
  */
 static errno_t fsinfo_file_size_callback(__unused struct hfsmount *hfsmp,
 		__unused HFSPlusKey *key, HFSPlusRecord *record, void *data)
@@ -728,7 +719,7 @@ static errno_t fsinfo_file_size_callback(__unused struct hfsmount *hfsmp,
 }
 
 /*
- * Callback function to get distribution of directory valence 
+ * Callback function to get distribution of directory valence
  * for all directories in the given file system.
  */
 static errno_t fsinfo_dir_valence_callback(__unused struct hfsmount *hfsmp,
@@ -740,9 +731,9 @@ static errno_t fsinfo_dir_valence_callback(__unused struct hfsmount *hfsmp,
 	return 0;
 }
 
-/* 
- * Callback function to get distribution of number of unicode 
- * characters in name for all files and directories for a given 
+/*
+ * Callback function to get distribution of number of unicode
+ * characters in name for all files and directories for a given
  * file system.
  */
 static errno_t fsinfo_name_size_callback(__unused struct hfsmount *hfsmp,
@@ -754,11 +745,10 @@ static errno_t fsinfo_name_size_callback(__unused struct hfsmount *hfsmp,
 	if ((record->folder_record.recordType == kHFSPlusFolderThreadRecord) ||
 	    (record->folder_record.recordType == kHFSPlusFileThreadRecord)) {
 		length = record->thread_record.nodeName.length;
-		
-		// sanity check for a name length of zero, which isn't valid on disk.
+
 		if (length == 0)
 			return EIO;
-		
+
 		/* Round it down to nearest multiple of 5 to match our buckets granularity */
 		length = (length - 1)/ 5;
 
@@ -772,8 +762,8 @@ static errno_t fsinfo_name_size_callback(__unused struct hfsmount *hfsmp,
 	return 0;
 }
 
-/* 
- * Callback function to get distribution of size of all extended 
+/*
+ * Callback function to get distribution of size of all extended
  * attributes for a given file system.
  */
 static errno_t fsinfo_xattr_size_callback(__unused struct hfsmount *hfsmp,
@@ -789,13 +779,11 @@ static errno_t fsinfo_xattr_size_callback(__unused struct hfsmount *hfsmp,
 	return 0;
 }
 
-
 /*
  * Callback function to get distribution of free space extents for a given file system.
  */
 static void fsinfo_free_extents_callback(void *data, off_t free_extent_size)
 {
-	// Assume a minimum of 4 KB block size
 	hfs_fsinfo_data_add(data, free_extent_size / 4096);
 }
 

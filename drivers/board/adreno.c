@@ -1743,7 +1743,6 @@ in_tcm(uint32_t address)
 	return address - GMU_ITCM_ADDRESS < GMU_TCM_SIZE || address - GMU_DTCM_ADDRESS < GMU_TCM_SIZE;
 }
 
-
 /* SIDs are not context numbers. Reuse only an exclusive GMU mapping, or an unused disabled CB;
  * never steal the secure stream's match/context. Step 8 records the layout before this selection. */
 static bool
@@ -1827,7 +1826,7 @@ step_gmu_space(void)
 		if (A640 && block.size == 0 &&
 		    ((block.address >= 0x4000 && (uint64_t)block.address + block.value <= 0x40000) ||
 		    (block.address >= 0x44000 && (uint64_t)block.address + block.value <= 0x80000))) {
-			continue; // already backed above
+			continue;
 		}
 		if (block.size != 0 || (block.type != GMU_FIRMWARE_NEEDS && block.type != GMU_FIRMWARE_NEEDS_KEPT) ||
 		    in_tcm(block.address)) {
@@ -2110,7 +2109,6 @@ static struct block pdc = { "pdc", 0, 0x10000 };        /* soc: adreno { } pdc (
 #define RSCC_HIDDEN_TCS_CMD0_DATA (4 * 0x00e)
 #define RSCC_OVERRIDE_START_ADDR (4 * 0x100)
 
-
 /* A640 owns both PDC windows. Registers below are word offsets from downstream a6xx_reg.h;
  * sequences/TCS data are Linux v6.12 a6xx_gmu_rpmh_init, not values obtained from Nabu. */
 static struct block pdc_seq = { "pdc_seq", 0, 0x10000 };
@@ -2250,7 +2248,6 @@ struct hfi_perf_table {
 		uint32_t vote, khz;
 	} gmu[4];
 };
-
 
 static uint32_t hfi_number;
 static bool post_mortem_done;
@@ -2541,7 +2538,7 @@ step_core_power(void)
 	}
 	if (A640) {
 		adreno_a640_bw_table(&bw);
-		vote[3] = 0; // The GMU votes off. Nabu's active MC0/SH0/ACV vote comes from board/ddr.c.
+		vote[3] = 0;
 		printf("adreno: %u: A640 bandwidth table: UNVERIFIED upstream RPMh addresses, DDR off entry only\n", step);
 	} else {
 		bw.levels = 1;
@@ -4092,9 +4089,7 @@ gpu_times(void)
 
 			if (gpu_log) {
 				/* "tl: q FENCE took US from US": what the core spent on that submission, and when it began by the
-				 * GPU's always-on counter (19.2 MHz, as the processor's; from another origin, some 21525 s from mach
-				 * time on redwood, so against iokit/Kernel/BoardGPU.cpp's tl: Q, when it was given, the gaps
-				 * between submissions are what compare) */
+				 * GPU's always-on counter (19.2 MHz, as the processor's; compared against iokit/Kernel/BoardGPU.cpp's tl: Q) */
 				uint32_t delay = (uint32_t)times[2 * slot] - gpu_doorbell[slot].ticks;
 				if (A640 && gpu_doorbell[slot].fence == gpu_timed && delay < 19200000u * 5)
 					hakios_tl("tl: q %u took %llu from %llu doorbell_to_start_us %llu\n",
@@ -4603,21 +4598,14 @@ out:
 
 /*
  * Where the panel's own refresh is, for the display driver (iokit/Kernel/MiniIOMobileFramebuffer.cpp,
- * boot-arg fb_scan). Renoir's panel is a command-mode one (redwood's a video one: hakios_display_scan_video() below) (display_probe() there, 30 October: intf1's
- * timing engine off, its frame counter counting 60.0 a second): at every tearing-effect edge of the
- * panel the display controller reads the framebuffer out to it, about 8.6 ms, its line counter going
- * 1 to 2400, and stands still at line 1 in between. The same chain of checks as display_probe() comes
- * first, quietly: the clock controller's bus clock (GCC), the display block's power switch, the bus
- * clock of its registers -- turned on where off, exactly the two writes display_probe() makes, nothing
- * else written -- and every read after that looks again that the last of them still runs.
+ * boot-arg fb_scan). Command-mode panels pause between TE edges, while video-mode panels (such as Nabu's,
+ * hakios_display_scan_video() below) scan continuously through their timing engine.
  */
 static bool scan_ready, scan_video;
 
 /*
- * A video panel (redwood's, display_probe() there: intf1's timing engine on, 476 clocks a line, 2432 lines a refresh at
- * 119.93 Hz, the picture's rows on lines 12 to 2411) is read out without pause: the line counter goes 0 to 2431 and
- * round again, a row read 12 lines after its number. What follows is the same -- a band of rows written between two
- * readouts of it -- with the readouts back to back.
+ * A video panel scans continuously via intf1's timing engine. What follows is the same -- a band of rows
+ * written between two readouts of it -- with the readouts back to back.
  */
 bool
 hakios_display_scan_video(void)

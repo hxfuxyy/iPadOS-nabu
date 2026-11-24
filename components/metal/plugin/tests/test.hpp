@@ -1,4 +1,3 @@
-// The smallest test runner that does the job: CHECK keeps going and counts, TEST registers a function.
 #pragma once
 
 #include <cstdio>
@@ -27,7 +26,7 @@ struct Register {
     Register(const char* name, std::function<void()> run) { cases().push_back(Case{name, std::move(run)}); }
 };
 
-}  // namespace test
+}
 
 #define TEST_CAT2(a, b) a##b
 #define TEST_CAT(a, b) TEST_CAT2(a, b)

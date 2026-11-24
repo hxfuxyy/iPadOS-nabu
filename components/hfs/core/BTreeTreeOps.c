@@ -3,7 +3,7 @@
  * Copyright (c) 2000-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 /*
@@ -98,14 +98,6 @@
 #include "BTreesPrivate.h"
 #include "hfs_btreeio.h"
 
-//
-/////////////////////// Routines Internal To BTree Module ///////////////////////
-//
-//	SearchTree
-//	InsertTree
-//
-////////////////////// Routines Internal To BTreeTreeOps.c //////////////////////
-
 static OSStatus   AddNewRootNode	(BTreeControlBlockPtr		 btreePtr,
 									 NodeDescPtr				 leftNode,
 									 NodeDescPtr				 rightNode );
@@ -140,8 +132,6 @@ static OSStatus	   SplitLeft		(BTreeControlBlockPtr		 btreePtr,
 									 u_int16_t					*insertIndex,
 									 u_int32_t					*insertNodeNum,
 									 u_int16_t					*recsRotated );
-								 
-
 
 static	OSStatus	InsertLevel		(BTreeControlBlockPtr		 btreePtr,
 									 TreePathTable				 treePathTable,
@@ -151,27 +141,22 @@ static	OSStatus	InsertLevel		(BTreeControlBlockPtr		 btreePtr,
 									 u_int16_t					 index,
 									 u_int16_t					 level,
 									 u_int32_t					*insertNode );
-						 
+
 static OSErr		InsertNode 		(BTreeControlBlockPtr		 btreePtr,
 									 InsertKey					*key,
 									 BlockDescriptor			*rightNode,
 									 u_int32_t					 node,
 									 u_int16_t	 				 index,
-									 u_int32_t					*newNode,	
+									 u_int32_t					*newNode,
 									 u_int16_t					*newIndex,
 									 BlockDescriptor			*leftNode,
 									 Boolean					*updateParent,
 									 Boolean					*insertParent,
 									 Boolean					*rootSplit );
-									 
+
 static u_int16_t		GetKeyLength	(const BTreeControlBlock *btreePtr,
 									 const BTreeKey *key,
 									 Boolean forLeafNode );
-
-
-
-//////////////////////// BTree Multi-node Tree Operations ///////////////////////
-
 
 /*-------------------------------------------------------------------------------
 
@@ -180,14 +165,13 @@ Routine:	SearchTree	-	Search BTree for key and set up Tree Path Table.
 Function:	Searches BTree for specified key, setting up the Tree Path Table to
 			reflect the search path.
 
-
 Input:		btreePtr		- pointer to control block of BTree to search
 			keyPtr			- pointer to the key to search for
 			treePathTable	- pointer to the tree path table to construct
-			
+
 Output:		nodeNum			- number of the node containing the key position
 			iterator		- BTreeIterator specifying record or insert position
-			
+
 Result:		noErr			- key found, index is record index
 			fsBTRecordNotFoundErr	- key not found, index is insert index
 			fsBTEmptyErr		- key not found, return params are nil
@@ -202,85 +186,65 @@ OSStatus	SearchTree	(BTreeControlBlockPtr	 btreePtr,
 						 u_int16_t				*returnIndex )
 {
 	OSStatus	err;
-	int16_t		level;					//	Expected depth of current node
-	u_int32_t	curNodeNum;				//	Current node we're searching
+	int16_t		level;
+	u_int32_t	curNodeNum;
 	NodeRec		nodeRec;
 	u_int16_t	index;
 	Boolean		keyFound;
-	int8_t		nodeKind;				//	Kind of current node (index/leaf)
+	int8_t		nodeKind;
 	KeyPtr		keyPtr;
 	u_int8_t *	dataPtr;
 	u_int16_t	dataSize;
-	
-	
+
 	curNodeNum		= btreePtr->rootNode;
 	level			= btreePtr->treeDepth;
-	
-	if (level == 0)						// is the tree empty?
+
+	if (level == 0)
 	{
 		err = fsBTEmptyErr;
 		goto ErrorExit;
 	}
-	
-	//€€ for debugging...
+
 	treePathTable [0].node		= 0;
 	treePathTable [0].index		= 0;
 
 	while (true)
 	{
-        //
-        //	[2550929] Node number 0 is the header node.  It is never a valid
-        //	index or leaf node.  If we're ever asked to search through node 0,
-        //	something has gone wrong (typically a bad child node number, or
-        //	we found a node full of zeroes that we thought was an index node).
-        //
         if (curNodeNum == 0)
         {
-//          Panic("SearchTree: curNodeNum is zero!");
             err = btBadNode;
             goto ErrorExit;
         }
-        
+
         err = GetNode (btreePtr, curNodeNum, 0, &nodeRec);
         if (err != noErr)
         {
                 goto ErrorExit;
         }
-		
-        //
-        //	[2550929] Sanity check the node height and node type.  We expect
-        //	particular values at each iteration in the search.  This checking
-        //	quickly finds bad pointers, loops, and other damage to the
-        //	hierarchy of the B-tree.
-        //
+
         if (((BTNodeDescriptor*)nodeRec.buffer)->height != level)
         {
-//		Panic("Incorrect node height");
                 err = btBadNode;
                 goto ReleaseAndExit;
         }
         nodeKind = ((BTNodeDescriptor*)nodeRec.buffer)->kind;
         if (level == 1)
         {
-            //	Nodes at level 1 must be leaves, by definition
             if (nodeKind != kBTLeafNode)
             {
- //		Panic("Incorrect node type: expected leaf");
-                err = btBadNode;
-                goto ReleaseAndExit;           
-            }
-        }
-        else
-        {
-            //	A node at any other depth must be an index node
-            if (nodeKind != kBTIndexNode)
-            {
-//		Panic("Incorrect node type: expected index");
                 err = btBadNode;
                 goto ReleaseAndExit;
             }
         }
-        
+        else
+        {
+            if (nodeKind != kBTIndexNode)
+            {
+                err = btBadNode;
+                goto ReleaseAndExit;
+            }
+        }
+
         keyFound = SearchNode (btreePtr, nodeRec.buffer, searchKey, &index);
 
         treePathTable [level].node		= curNodeNum;
@@ -288,28 +252,22 @@ OSStatus	SearchTree	(BTreeControlBlockPtr	 btreePtr,
         if (nodeKind == kBTLeafNode)
         {
                 treePathTable [level].index = index;
-                break;			// were done...
+                break;
         }
-        
+
         if ( (keyFound != true) && (index != 0))
                 --index;
 
         treePathTable [level].index = index;
-        
+
         err = GetRecordByIndex (btreePtr, nodeRec.buffer, index, &keyPtr, &dataPtr, &dataSize);
         if (err != noErr)
         {
-            //	[2550929] If we got an error, it is probably because the index was bad
-            //	(typically a corrupt node that confused SearchNode).  Invalidate the node
-            //	so we won't accidentally use the corrupted contents.  NOTE: the Mac OS 9
-            //	sources call this InvalidateNode.
-            
+
                 (void) TrashNode(btreePtr, &nodeRec);
                 goto ErrorExit;
         }
-        
-        //	Get the child pointer out of this index node.  We're now done with the current
-        //	node and can continue the search with the child node.
+
         curNodeNum = *(u_int32_t *)dataPtr;
         err = ReleaseNode (btreePtr, &nodeRec);
         if (err != noErr)
@@ -317,25 +275,23 @@ OSStatus	SearchTree	(BTreeControlBlockPtr	 btreePtr,
                 goto ErrorExit;
         }
 
-        //	The child node should be at a level one less than the parent.
         --level;
 	}
-	
+
 	*nodeNum			= curNodeNum;
 	*nodePtr			= nodeRec;
 	*returnIndex		= index;
 
 	if (keyFound)
-		return	noErr;			// searchKey found, index identifies record in node
+		return	noErr;
 	else
-		return	fsBTRecordNotFoundErr;	// searchKey not found, index identifies insert point
+		return	fsBTRecordNotFoundErr;
 
 ReleaseAndExit:
     (void) ReleaseNode(btreePtr, &nodeRec);
-    //	fall into ErrorExit
 
 ErrorExit:
-	
+
 	*nodeNum					= 0;
 	nodePtr->buffer				= nil;
 	nodePtr->blockHeader		= nil;
@@ -343,11 +299,6 @@ ErrorExit:
 
 	return	err;
 }
-
-
-
-
-////////////////////////////////// InsertTree ///////////////////////////////////
 
 OSStatus	InsertTree ( BTreeControlBlockPtr		 btreePtr,
 						 TreePathTable				 treePathTable,
@@ -372,13 +323,10 @@ OSStatus	InsertTree ( BTreeControlBlockPtr		 btreePtr,
 
 	err	= InsertLevel (btreePtr, treePathTable, &primaryKey, nil,
 					   targetNode, index, level, insertNode );
-						
+
 	return err;
 
-} // End of InsertTree
-
-
-////////////////////////////////// InsertLevel //////////////////////////////////
+}
 
 OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 						 TreePathTable				 treePathTable,
@@ -409,10 +357,7 @@ OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 	insertParent = false;
 	updateParent = false;
 
-	// XXXdbg
 	ModifyBlockStart(btreePtr->fileRefNum, targetNode);
-
-	////// process first insert //////
 
 	err = InsertNode (btreePtr, primaryKey, targetNode, targetNodeNum, index,
 					  &newNodeNum, &newIndex, &leftNode, &updateParent, &insertParent, &newRoot );
@@ -420,21 +365,13 @@ OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 
 	if ( newRoot )
 	{
-		// Extend the treePathTable by adding an entry for the new
-		// root node that references the current targetNode.
-		// 
-		// If inserting the secondaryKey changes the first key of
-		// the target node, then we'll have to update the second
-		// key in the new root node.
 
 		treePathTable [level + 1].node  = btreePtr->rootNode;
-		treePathTable [level + 1].index = 1;	// 1 since we always split/rotate left
+		treePathTable [level + 1].index = 1;
 	}
-	
+
 	if ( level == 1 )
-		*insertNode = newNodeNum;		
-	
-	////// process second insert (if any) //////
+		*insertNode = newNodeNum;
 
 	if  ( secondaryKey != nil )
 	{
@@ -445,8 +382,6 @@ OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 		M_ExitOnError (err);
 	}
 
-	//////////////////////// Update Parent(s) ///////////////////////////////
-
 	if ( insertParent || updateParent )
 	{
 		BlockDescriptor		parentNode;
@@ -454,54 +389,45 @@ OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 		KeyPtr				keyPtr;
 		u_int8_t *			recPtr;
 		u_int16_t			recSize;
-		
+
 		parentNode.buffer = nil;
 		parentNode.blockHeader = nil;
 
 		secondaryKey = nil;
-		
+
 		PanicIf ( (level == btreePtr->treeDepth), " InsertLevel: unfinished insert!?");
 
 		++level;
 
-		// Get Parent Node data...
 		index = treePathTable [level].index;
 		parentNodeNum = treePathTable [level].node;
 
 		PanicIf ( parentNodeNum == 0, " InsertLevel: parent node is zero!?");
 
-		err = GetNode (btreePtr, parentNodeNum, 0, &parentNode);	// released as target node in next level up
+		err = GetNode (btreePtr, parentNodeNum, 0, &parentNode);
 		M_ExitOnError (err);
-		////////////////////////// Update Parent Index //////////////////////////////
-	
+
 		if ( updateParent )
 		{
-			// XXXdbg
 			ModifyBlockStart(btreePtr->fileRefNum, &parentNode);
 
-			//€€ debug: check if ptr == targetNodeNum
 			GetRecordByIndex (btreePtr, parentNode.buffer, index, &keyPtr, &recPtr, &recSize);
 			PanicIf( (*(u_int32_t *) recPtr) != targetNodeNum, " InsertLevel: parent ptr doesn't match target node!");
-			
-			// need to delete and re-insert this parent key/ptr
-			// we delete it here and it gets re-inserted in the
-			// InsertLevel call below.
+
 			DeleteRecord (btreePtr, parentNode.buffer, index);
-	
+
 			primaryKey->keyPtr		 = (KeyPtr) GetRecordAddress( btreePtr, targetNode->buffer, 0 );
 			primaryKey->keyLength	 = GetKeyLength(btreePtr, primaryKey->keyPtr, false);
 			primaryKey->recPtr		 = (u_int8_t *) &targetNodeNum;
 			primaryKey->recSize		 = sizeof(targetNodeNum);
 			primaryKey->replacingKey = kReplaceRecord;
-			primaryKey->skipRotate   = insertParent;		// don't rotate left if we have two inserts occuring
+			primaryKey->skipRotate   = insertParent;
 		}
-	
-		////////////////////////// Add New Parent Index /////////////////////////////
-	
+
 		if ( insertParent )
 		{
 			InsertKey	*insertKeyPtr;
-			
+
 			if ( updateParent )
 			{
 				insertKeyPtr = &insertKey;
@@ -511,26 +437,26 @@ OSStatus	InsertLevel (BTreeControlBlockPtr		 btreePtr,
 			{
 				insertKeyPtr = primaryKey;
 			}
-			
+
 			insertKeyPtr->keyPtr		= (KeyPtr) GetRecordAddress (btreePtr, leftNode.buffer, 0);
 			insertKeyPtr->keyLength		= GetKeyLength(btreePtr, insertKeyPtr->keyPtr, false);
 			insertKeyPtr->recPtr		= (u_int8_t *) &((NodeDescPtr)targetNode->buffer)->bLink;
 			insertKeyPtr->recSize		= sizeof(u_int32_t);
 			insertKeyPtr->replacingKey	= kInsertRecord;
-			insertKeyPtr->skipRotate	= false;		// a rotate is OK during second insert
-		}	
-		
+			insertKeyPtr->skipRotate	= false;
+		}
+
 		err = InsertLevel (btreePtr, treePathTable, primaryKey, secondaryKey,
 						   &parentNode, index, level, insertNode );
 		M_ExitOnError (err);
 	}
 
-	err = UpdateNode (btreePtr, targetNode, 0, kLockTransaction);	// all done with target
+	err = UpdateNode (btreePtr, targetNode, 0, kLockTransaction);
 	M_ExitOnError (err);
 
-	err = UpdateNode (btreePtr, &leftNode, 0, kLockTransaction);		// all done with left sibling
+	err = UpdateNode (btreePtr, &leftNode, 0, kLockTransaction);
 	M_ExitOnError (err);
-	
+
 	return	noErr;
 
 ErrorExit:
@@ -542,11 +468,7 @@ ErrorExit:
 
 	return	err;
 
-} // End of InsertLevel
-
-
-
-////////////////////////////////// InsertNode ///////////////////////////////////
+}
 
 static OSErr	InsertNode	(BTreeControlBlockPtr	 btreePtr,
 							 InsertKey				*key,
@@ -555,7 +477,7 @@ static OSErr	InsertNode	(BTreeControlBlockPtr	 btreePtr,
 							 u_int32_t				 node,
 							 u_int16_t	 			 index,
 
-							 u_int32_t				*newNode,	
+							 u_int32_t				*newNode,
 							 u_int16_t				*newIndex,
 
 							 BlockDescriptor		*leftNode,
@@ -570,87 +492,72 @@ static OSErr	InsertNode	(BTreeControlBlockPtr	 btreePtr,
 	Boolean				 recordFit;
 
 	*rootSplit = false;
-	
+
 	PanicIf ( rightNode->buffer == leftNode->buffer, " InsertNode: rightNode == leftNode, huh?");
-	
+
 	leftNodeNum = ((NodeDescPtr) rightNode->buffer)->bLink;
-
-
-	/////////////////////// Try Simple Insert ///////////////////////////////
 
 	/* sanity check our left and right nodes here. */
 	if (node == leftNodeNum) {
 		if (leftNode->buffer == NULL) {
 			err = fsBTInvalidNodeErr;
-			M_ExitOnError(err);	
+			M_ExitOnError(err);
 		}
 		else{
 			targetNode = leftNode;
 		}
 	}
 	else {
-		// we can assume right node is initialized.
-		targetNode = rightNode;	
+		targetNode = rightNode;
 	}
-	
-	
+
 	recordFit = InsertKeyRecord (btreePtr, targetNode->buffer, index, key->keyPtr, key->keyLength, key->recPtr, key->recSize);
 
 	if ( recordFit )
 	{
 		*newNode  = node;
 		*newIndex = index;
-	
+
 		if ( (index == 0) && (((NodeDescPtr) targetNode->buffer)->height != btreePtr->treeDepth) )
-			*updateParent = true;	// the first record changed so we need to update the parent
+			*updateParent = true;
 	}
 
-
-	//////////////////////// Try Rotate Left ////////////////////////////////
-	
 	if ( !recordFit && leftNodeNum > 0 )
 	{
 		PanicIf ( leftNode->buffer != nil, " InsertNode: leftNode already acquired!");
 
 		if ( leftNode->buffer == nil )
 		{
-			err = GetNode (btreePtr, leftNodeNum, 0, leftNode);	// will be released by caller or a split below
+			err = GetNode (btreePtr, leftNodeNum, 0, leftNode);
 			M_ExitOnError (err);
-			// XXXdbg
 			ModifyBlockStart(btreePtr->fileRefNum, leftNode);
 		}
 
 		PanicIf ( ((NodeDescPtr) leftNode->buffer)->fLink != node, " InsertNode, RotateLeft: invalid sibling link!" );
 
-		if ( !key->skipRotate )		// are rotates allowed?
+		if ( !key->skipRotate )
 		{
 			err = RotateLeft (btreePtr, leftNode->buffer, rightNode->buffer, index, key->keyPtr, key->recPtr,
-							  key->recSize, newIndex, newNode, &recordFit, &recsRotated );	
+							  key->recSize, newIndex, newNode, &recordFit, &recsRotated );
 			M_ExitOnError (err);
 
 			if ( recordFit )
 			{
 				if ( key->replacingKey || (recsRotated > 1) || (index > 0) )
-					*updateParent = true;			
+					*updateParent = true;
 			}
 		}
-	}	
-
-
-	//////////////////////// Try Split Left /////////////////////////////////
+	}
 
 	if ( !recordFit )
 	{
-		// might not have left node...
 		err = SplitLeft (btreePtr, leftNode, rightNode, node, index, key->keyPtr,
 						 key->recPtr, key->recSize, newIndex, newNode, &recsRotated);
 		M_ExitOnError (err);
 
-		// if we split root node - add new root
-		
 		if ( ((NodeDescPtr) rightNode->buffer)->height == btreePtr->treeDepth )
 		{
-			err = AddNewRootNode (btreePtr, leftNode->buffer, rightNode->buffer);	// Note: does not update TPT
+			err = AddNewRootNode (btreePtr, leftNode->buffer, rightNode->buffer);
 			M_ExitOnError (err);
 			*rootSplit = true;
 		}
@@ -662,28 +569,27 @@ static OSErr	InsertNode	(BTreeControlBlockPtr	 btreePtr,
 				*updateParent = true;
 		}
 	}
-	
+
 	return noErr;
 
 ErrorExit:
 	(void) ReleaseNode (btreePtr, leftNode);
 	return err;
-	
-} // End of InsertNode
 
+}
 
 /*-------------------------------------------------------------------------------
 Routine:	DeleteTree	-	One_line_description.
 
 Function:	Brief_description_of_the_function_and_any_side_effects
 
-ToDo:		
+ToDo:
 
 Input:		btreePtr		- description
 			treePathTable	- description
 			targetNode		- description
 			index			- description
-						
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -701,11 +607,9 @@ OSStatus	DeleteTree			(BTreeControlBlockPtr		 btreePtr,
 	Boolean				deleteRequired;
 	Boolean				updateRequired;
 
-	// XXXdbg - initialize these to null in case we get an
-	//          error and try to exit before it's initialized
-	parentNode.buffer      = nil;	
+	parentNode.buffer      = nil;
 	parentNode.blockHeader = nil;
-	
+
 	deleteRequired = false;
 	updateRequired = false;
 
@@ -713,83 +617,73 @@ OSStatus	DeleteTree			(BTreeControlBlockPtr		 btreePtr,
 	targetNodePtr = targetNode->buffer;
 	PanicIf (targetNodePtr == nil, "DeleteTree: targetNode has nil buffer!");
 
-	// XXXdbg
 	ModifyBlockStart(btreePtr->fileRefNum, targetNode);
 
 	DeleteRecord (btreePtr, targetNodePtr, index);
-		
-	//€€ coalesce remaining records?
 
-	if ( targetNodePtr->numRecords == 0 )	// did we delete the last record?
+	if ( targetNodePtr->numRecords == 0 )
 	{
 		BlockDescriptor		siblingNode;
 		u_int32_t			siblingNodeNum;
 
 		deleteRequired = true;
-		
+
 		siblingNode.buffer = nil;
 		siblingNode.blockHeader = nil;
 
-		////////////////// Get Siblings & Update Links //////////////////////////
-		
-		siblingNodeNum = targetNodePtr->bLink;				// Left Sibling Node
+		siblingNodeNum = targetNodePtr->bLink;
 		if ( siblingNodeNum != 0 )
 		{
 			err = GetNode (btreePtr, siblingNodeNum, 0, &siblingNode);
 			M_ExitOnError (err);
 
-			// XXXdbg
 			ModifyBlockStart(btreePtr->fileRefNum, &siblingNode);
 
 			((NodeDescPtr)siblingNode.buffer)->fLink = targetNodePtr->fLink;
 			err = UpdateNode (btreePtr, &siblingNode, 0, kLockTransaction);
 			M_ExitOnError (err);
 		}
-		else if ( targetNodePtr->kind == kBTLeafNode )		// update firstLeafNode
+		else if ( targetNodePtr->kind == kBTLeafNode )
 		{
 			btreePtr->firstLeafNode = targetNodePtr->fLink;
 		}
 
-		siblingNodeNum = targetNodePtr->fLink;				// Right Sibling Node
+		siblingNodeNum = targetNodePtr->fLink;
 		if ( siblingNodeNum != 0 )
 		{
 			err = GetNode (btreePtr, siblingNodeNum, 0, &siblingNode);
 			M_ExitOnError (err);
 
-			// XXXdbg
 			ModifyBlockStart(btreePtr->fileRefNum, &siblingNode);
 
 			((NodeDescPtr)siblingNode.buffer)->bLink = targetNodePtr->bLink;
 			err = UpdateNode (btreePtr, &siblingNode, 0, kLockTransaction);
 			M_ExitOnError (err);
 		}
-		else if ( targetNodePtr->kind == kBTLeafNode )		// update lastLeafNode
+		else if ( targetNodePtr->kind == kBTLeafNode )
 		{
 			btreePtr->lastLeafNode = targetNodePtr->bLink;
 		}
-		
-		//////////////////////// Free Empty Node ////////////////////////////////
 
 		ClearNode (btreePtr, targetNodePtr);
-		
+
 		err = UpdateNode (btreePtr, targetNode, 0, kLockTransaction);
 		M_ExitOnError (err);
 
 		err = FreeNode (btreePtr, targetNodeNum);
 		M_ExitOnError (err);
 	}
-	else if ( index == 0 )			// did we delete the first record?
+	else if ( index == 0 )
 	{
-		updateRequired = true;		// yes, so we need to update parent
+		updateRequired = true;
 	}
 
-
-	if ( level == btreePtr->treeDepth )		// then targetNode->buffer is the root node
+	if ( level == btreePtr->treeDepth )
 	{
 		deleteRequired = false;
 		updateRequired = false;
-		
-		if ( targetNode->buffer == nil )	// then root was freed and the btree is empty
+
+		if ( targetNode->buffer == nil )
 		{
 			btreePtr->rootNode  = 0;
 			btreePtr->treeDepth = 0;
@@ -801,12 +695,10 @@ OSStatus	DeleteTree			(BTreeControlBlockPtr		 btreePtr,
 		}
 	}
 
-
 	if ( updateRequired || deleteRequired )
 	{
-		++level;	// next level
+		++level;
 
-		//// Get Parent Node and index
 		index = treePathTable [level].index;
 		err = GetNode (btreePtr, treePathTable[level].node, 0, &parentNode);
 		M_ExitOnError (err);
@@ -817,32 +709,28 @@ OSStatus	DeleteTree			(BTreeControlBlockPtr		 btreePtr,
 			 u_int8_t *	recPtr;
 			 u_int16_t	recSize;
 			 u_int32_t	insertNode;
-			 
-			 // XXXdbg
+
 			 ModifyBlockStart(btreePtr->fileRefNum, &parentNode);
 
-			//€€ debug: check if ptr == targetNodeNum
 			GetRecordByIndex (btreePtr, parentNode.buffer, index, &keyPtr, &recPtr, &recSize);
 			PanicIf( (*(u_int32_t *) recPtr) != targetNodeNum, " DeleteTree: parent ptr doesn't match targetNodeNum!!");
-			
-			// need to delete and re-insert this parent key/ptr
+
 			DeleteRecord (btreePtr, parentNode.buffer, index);
-	
+
 			keyPtr = (KeyPtr) GetRecordAddress( btreePtr, targetNode->buffer, 0 );
 			recPtr = (u_int8_t *) &targetNodeNum;
 			recSize = sizeof(targetNodeNum);
-			
+
 			err = InsertTree (btreePtr, treePathTable, keyPtr, recPtr, recSize,
 							  &parentNode, index, level, kReplaceRecord, &insertNode);
 			M_ExitOnError (err);
 		}
-		else // deleteRequired
+		else
 		{
 			err = DeleteTree (btreePtr, treePathTable, &parentNode, index, level);
 			M_ExitOnError (err);
 		}
-	}	
-
+	}
 
 	err = UpdateNode (btreePtr, targetNode, 0, kLockTransaction);
 	M_ExitOnError (err);
@@ -856,11 +744,7 @@ ErrorExit:
 
 	return	err;
 
-} // end DeleteTree
-
-
-
-///////////////////////////////// CollapseTree //////////////////////////////////
+}
 
 static OSStatus	CollapseTree	(BTreeControlBlockPtr		btreePtr,
 							 	 BlockDescriptor			*blockPtr )
@@ -868,58 +752,47 @@ static OSStatus	CollapseTree	(BTreeControlBlockPtr		btreePtr,
 	OSStatus		err;
 	u_int32_t		originalRoot;
 	u_int32_t		nodeNum;
-	
+
 	originalRoot	= btreePtr->rootNode;
-	
-	// XXXdbg
+
 	ModifyBlockStart(btreePtr->fileRefNum, blockPtr);
 
 	while (true)
 	{
 		if ( ((NodeDescPtr)blockPtr->buffer)->numRecords > 1)
-			break;							// this will make a fine root node
-		
+			break;
+
 		if ( ((NodeDescPtr)blockPtr->buffer)->kind == kBTLeafNode)
-			break;							// we've hit bottom
-		
+			break;
+
 		nodeNum				= btreePtr->rootNode;
 		btreePtr->rootNode	= GetChildNodeNum (btreePtr, blockPtr->buffer, 0);
 		--btreePtr->treeDepth;
 
-		//// Clear and Free Current Old Root Node ////
 		ClearNode (btreePtr, blockPtr->buffer);
 		err = UpdateNode (btreePtr, blockPtr, 0, kLockTransaction);
 		M_ExitOnError (err);
 		err = FreeNode (btreePtr, nodeNum);
 		M_ExitOnError (err);
-		
-		//// Get New Root Node
+
 		err = GetNode (btreePtr, btreePtr->rootNode, 0, blockPtr);
 		M_ExitOnError (err);
 
-		// XXXdbg
 		ModifyBlockStart(btreePtr->fileRefNum, blockPtr);
 	}
-	
+
 	if (btreePtr->rootNode != originalRoot)
 		M_BTreeHeaderDirty (btreePtr);
-		
-	err = UpdateNode (btreePtr, blockPtr, 0, kLockTransaction);	// always update!
-	M_ExitOnError (err);
-	
-	return	noErr;
-	
 
-/////////////////////////////////// ErrorExit ///////////////////////////////////
+	err = UpdateNode (btreePtr, blockPtr, 0, kLockTransaction);
+	M_ExitOnError (err);
+
+	return	noErr;
 
 ErrorExit:
 	(void)	ReleaseNode (btreePtr, blockPtr);
 	return	err;
 }
-
-
-
-////////////////////////////////// RotateLeft ///////////////////////////////////
 
 /*-------------------------------------------------------------------------------
 
@@ -936,12 +809,12 @@ Input:		btreePtr			- description
 			keyPtr				- description
 			recPtr				- description
 			recSize				- description
-			
+
 Output:		insertIndex
 			insertNodeNum		- description
 			recordFit			- description
 			recsRotated
-			
+
 Result:		noErr		- success
 			!= noErr	- failure
 -------------------------------------------------------------------------------*/
@@ -968,11 +841,8 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 	u_int16_t			index, moveIndex;
 	Boolean				didItFit;
 
-	///////////////////// Determine If Record Will Fit //////////////////////////
-	
 	keyLength = GetKeyLength(btreePtr, keyPtr, (rightNode->kind == kBTLeafNode));
 
-	// the key's length field is 8-bits in HFS and 16-bits in HFS+
 	if ( btreePtr->attributes & kBTBigKeysMask )
 		lengthFieldSize = sizeof(u_int16_t);
 	else
@@ -981,11 +851,10 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 	insertSize = keyLength + lengthFieldSize + recSize + sizeof(u_int16_t);
 
 	if ( M_IsOdd (insertSize) )
-		++insertSize;	// add pad byte;
+		++insertSize;
 
 	nodeSize		= btreePtr->nodeSize;
 
-	// add size of insert record to right node
 	rightSize		= nodeSize - GetNodeFreeSize (btreePtr, rightNode) + insertSize;
 	leftSize		= nodeSize - GetNodeFreeSize (btreePtr, leftNode);
 
@@ -1001,37 +870,32 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 		{
 			moveSize = insertSize;
 		}
-		else // ( moveIndex > rightInsertIndex )
+		else
 		{
 			moveSize = GetRecordSize (btreePtr, rightNode, moveIndex - 1) + 2;
 		}
-		
+
 		leftSize	+= moveSize;
 		rightSize	-= moveSize;
 		++moveIndex;
-	}	
-	
-	if ( leftSize > nodeSize )	// undo last move
+	}
+
+	if ( leftSize > nodeSize )
 	{
 		leftSize	-= moveSize;
 		rightSize	+= moveSize;
 		--moveIndex;
 	}
-	
-	if ( rightSize > nodeSize )	// record won't fit - failure, but not error
+
+	if ( rightSize > nodeSize )
 	{
 		*insertIndex	= 0;
 		*insertNodeNum	= 0;
 		*recordFit		= false;
 		*recsRotated	= 0;
-		
+
 		return	noErr;
 	}
-	
-	// we've found balance point, moveIndex == number of records moved into leftNode
-	
-
-	//////////////////////////// Rotate Records /////////////////////////////////
 
 	*recsRotated	= moveIndex;
 	*recordFit		= true;
@@ -1039,10 +903,10 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 
 	while ( index < moveIndex )
 	{
-		if ( index == rightInsertIndex )	// insert new record in left node
+		if ( index == rightInsertIndex )
 		{
 			u_int16_t	leftInsertIndex;
-			
+
 			leftInsertIndex = leftNode->numRecords;
 
 			didItFit = InsertKeyRecord (btreePtr, leftNode, leftInsertIndex,
@@ -1053,7 +917,7 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 				err = fsBTBadRotateErr;
 				goto ErrorExit;
 			}
-			
+
 			*insertIndex = leftInsertIndex;
 			*insertNodeNum = rightNode->bLink;
 		}
@@ -1067,14 +931,14 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 				goto ErrorExit;
 			}
 		}
-		
+
 		++index;
 	}
-	
-	if ( moveIndex <= rightInsertIndex )	// then insert new record in right node
+
+	if ( moveIndex <= rightInsertIndex )
 	{
-		rightInsertIndex -= index;			// adjust for records already rotated
-		
+		rightInsertIndex -= index;
+
 		didItFit = InsertKeyRecord (btreePtr, rightNode, rightInsertIndex,
 									keyPtr, keyLength, recPtr, recSize);
 		if ( !didItFit )
@@ -1083,16 +947,12 @@ static OSStatus	RotateLeft		(BTreeControlBlockPtr		 btreePtr,
 			err = fsBTBadRotateErr;
 			goto ErrorExit;
 		}
-	
+
 		*insertIndex = rightInsertIndex;
 		*insertNodeNum = leftNode->fLink;
 	}
 
-
 	return noErr;
-
-
-	////////////////////////////// Error Exit ///////////////////////////////////
 
 ErrorExit:
 
@@ -1100,13 +960,9 @@ ErrorExit:
 	*insertNodeNum	= 0;
 	*recordFit		= false;
 	*recsRotated	= 0;
-	
+
 	return	err;
 }
-
-
-
-/////////////////////////////////// SplitLeft ///////////////////////////////////
 
 static OSStatus	SplitLeft		(BTreeControlBlockPtr		 btreePtr,
 								 BlockDescriptor			*leftNode,
@@ -1124,44 +980,34 @@ static OSStatus	SplitLeft		(BTreeControlBlockPtr		 btreePtr,
 	NodeDescPtr			left, right;
 	u_int32_t			newNodeNum;
 	Boolean				recordFit;
-	
-	
-	///////////////////////////// Compare Nodes /////////////////////////////////
 
 	right = rightNode->buffer;
 	left  = leftNode->buffer;
-	
+
 	PanicIf ( right->bLink != 0 && left == 0, " SplitLeft: left sibling missing!?" );
-	
+
 	/* type should be kBTLeafNode or kBTIndexNode */
-	
+
 	if ( (right->height == 1) && (right->kind != kBTLeafNode) )
 		return	fsBTInvalidNodeErr;
-	
+
 	if ( left != nil )
 	{
 		if ( left->fLink != rightNodeNum )
-			return fsBTInvalidNodeErr;										//€€ E_BadSibling ?
-	
-		if ( left->height != right->height )
-			return	fsBTInvalidNodeErr;										//€€ E_BadNodeHeight ?
-		
-		if ( left->kind != right->kind )
-			return	fsBTInvalidNodeErr;										//€€ E_BadNodeType ?
-	}
-	
+			return fsBTInvalidNodeErr;
 
-	///////////////////////////// Allocate Node /////////////////////////////////
+		if ( left->height != right->height )
+			return	fsBTInvalidNodeErr;
+
+		if ( left->kind != right->kind )
+			return	fsBTInvalidNodeErr;
+	}
 
 	err = AllocateNode (btreePtr, &newNodeNum);
 	M_ExitOnError (err);
-	
-
-	/////////////// Update Forward Link In Original Left Node ///////////////////
 
 	if ( left != nil )
 	{
-		// XXXdbg
 		ModifyBlockStart(btreePtr->fileRefNum, leftNode);
 
 		left->fLink	= newNodeNum;
@@ -1169,61 +1015,45 @@ static OSStatus	SplitLeft		(BTreeControlBlockPtr		 btreePtr,
 		M_ExitOnError (err);
 	}
 
-
-	/////////////////////// Initialize New Left Node ////////////////////////////
-
 	err = GetNewNode (btreePtr, newNodeNum, leftNode);
 	M_ExitOnError (err);
-	
-	// XXXdbg
+
 	ModifyBlockStart(btreePtr->fileRefNum, leftNode);
 
 	left		= leftNode->buffer;
 	left->fLink	= rightNodeNum;
-	
 
-	// Steal Info From Right Node
-	
 	left->bLink  = right->bLink;
 	left->kind   = right->kind;
 	left->height = right->height;
-	
-	right->bLink		= newNodeNum;			// update Right bLink
+
+	right->bLink		= newNodeNum;
 
 	if ( (left->kind == kBTLeafNode) && (left->bLink == 0) )
 	{
-		// if we're adding a new first leaf node - update BTreeInfoRec
-		
-		btreePtr->firstLeafNode = newNodeNum;
-		M_BTreeHeaderDirty (btreePtr);		//€€ AllocateNode should have set the bit already...
-	}
 
-	////////////////////////////// Rotate Left //////////////////////////////////
+		btreePtr->firstLeafNode = newNodeNum;
+		M_BTreeHeaderDirty (btreePtr);
+	}
 
 	err = RotateLeft (btreePtr, left, right, index, keyPtr, recPtr, recSize,
 					  insertIndex, insertNodeNum, &recordFit, recsRotated);
-	
+
 	M_ExitOnError (err);
 
 	return noErr;
-	
+
 ErrorExit:
-	
+
 	(void) ReleaseNode (btreePtr, leftNode);
 	(void) ReleaseNode (btreePtr, rightNode);
-	
-	//€€ Free new node if allocated?
 
 	*insertIndex	= 0;
 	*insertNodeNum	= 0;
 	*recsRotated	= 0;
-	
+
 	return	err;
 }
-
-
-
-/////////////////////////////// RotateRecordLeft ////////////////////////////////
 
 static Boolean RotateRecordLeft (BTreeControlBlockPtr		btreePtr,
 								 NodeDescPtr				leftNode,
@@ -1232,22 +1062,19 @@ static Boolean RotateRecordLeft (BTreeControlBlockPtr		btreePtr,
 	u_int16_t	size;
 	u_int8_t *	recPtr;
 	Boolean		recordFit;
-	
+
 	size	= GetRecordSize (btreePtr, rightNode, 0);
 	recPtr	= GetRecordAddress (btreePtr, rightNode, 0);
-	
+
 	recordFit = InsertRecord (btreePtr, leftNode, leftNode->numRecords, recPtr, size);
-	
+
 	if ( !recordFit )
 		return false;
-	
+
 	DeleteRecord (btreePtr, rightNode, 0);
-	
+
 	return true;
 }
-
-
-//////////////////////////////// AddNewRootNode /////////////////////////////////
 
 static OSStatus	AddNewRootNode	(BTreeControlBlockPtr	 btreePtr,
 								 NodeDescPtr			 leftNode,
@@ -1258,31 +1085,24 @@ static OSStatus	AddNewRootNode	(BTreeControlBlockPtr	 btreePtr,
 	u_int32_t			rootNum;
 	KeyPtr				keyPtr;
 	Boolean				didItFit;
-	u_int16_t			keyLength;	
-	
+	u_int16_t			keyLength;
+
 	rootNode.buffer = nil;
 	rootNode.blockHeader = nil;
 
 	PanicIf (leftNode == nil, "AddNewRootNode: leftNode == nil");
 	PanicIf (rightNode == nil, "AddNewRootNode: rightNode == nil");
-	
-	
-	/////////////////////// Initialize New Root Node ////////////////////////////
-	
+
 	err = AllocateNode (btreePtr, &rootNum);
 	M_ExitOnError (err);
-	
+
 	err = GetNewNode (btreePtr, rootNum, &rootNode);
 	M_ExitOnError (err);
-		
-	// XXXdbg
+
 	ModifyBlockStart(btreePtr->fileRefNum, &rootNode);
 
 	((NodeDescPtr)rootNode.buffer)->kind = kBTIndexNode;
 	((NodeDescPtr)rootNode.buffer)->height	= ++btreePtr->treeDepth;
-	
-
-	///////////////////// Insert Left Node Index Record /////////////////////////	
 
 	keyPtr = (KeyPtr) GetRecordAddress (btreePtr, leftNode, 0);
 	keyLength = GetKeyLength(btreePtr, keyPtr, false);
@@ -1292,9 +1112,6 @@ static OSStatus	AddNewRootNode	(BTreeControlBlockPtr	 btreePtr,
 
 	PanicIf ( !didItFit, "AddNewRootNode:InsertKeyRecord failed for left index record");
 
-
-	//////////////////// Insert Right Node Index Record /////////////////////////
-
 	keyPtr = (KeyPtr) GetRecordAddress (btreePtr, rightNode, 0);
 	keyLength = GetKeyLength(btreePtr, keyPtr, false);
 
@@ -1303,37 +1120,27 @@ static OSStatus	AddNewRootNode	(BTreeControlBlockPtr	 btreePtr,
 
 	PanicIf ( !didItFit, "AddNewRootNode:InsertKeyRecord failed for right index record");
 
-	
-	/////////////////////////// Release Root Node ///////////////////////////////
-	
 	err = UpdateNode (btreePtr, &rootNode, 0, kLockTransaction);
 	M_ExitOnError (err);
-	
-	// update BTreeInfoRec
-	
+
 	btreePtr->rootNode	 = rootNum;
 	M_BTreeHeaderDirty(btreePtr);
 
 	return noErr;
-
-
-	////////////////////////////// Error Exit ///////////////////////////////////
 
 ErrorExit:
 
 	return	err;
 }
 
-
 static u_int16_t	GetKeyLength ( const BTreeControlBlock *btreePtr, const BTreeKey *key, Boolean forLeafNode )
 {
 	u_int16_t length;
 
 	if ( forLeafNode || btreePtr->attributes & kBTVariableIndexKeysMask )
-		length = KeyLength (btreePtr, key);		// just use actual key length
+		length = KeyLength (btreePtr, key);
 	else
-		length = btreePtr->maxKeyLength;		// fixed sized index key (i.e. HFS)		//€€ shouldn't we clear the pad bytes?
+		length = btreePtr->maxKeyLength;
 
 	return length;
 }
-

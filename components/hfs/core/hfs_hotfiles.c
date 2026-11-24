@@ -3,7 +3,7 @@
  * Copyright (c) 2003-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -47,10 +47,8 @@
 
 #include "BTreeScanner.h"
 
-
 #define HFC_DEBUG  0
 #define HFC_VERBOSE 0
-
 
 /*
  * Minimum post Tiger base time.
@@ -80,7 +78,6 @@ typedef struct hotfilelist {
 	hotfileinfo_t hfl_hotfile[1];  /* array of hot files */
 } hotfilelist_t;
 
-
 /*
  * Hot File Entry (runtime).
  */
@@ -92,39 +89,13 @@ typedef struct hotfile_entry {
 	u_int32_t  blocks;
 } hotfile_entry_t;
 
-
-//
-// We cap the max temperature for non-system files to "MAX_NORMAL_TEMP"
-// so that they will always have a lower temperature than system (aka 
-// "auto-cached") files.  System files have MAX_NORMAL_TEMP added to
-// their temperature which produces two bands of files (all non-system
-// files will have a temp less than MAX_NORMAL_TEMP and all system
-// files will have a temp greatern than MAX_NORMAL_TEMP).
-//
-// This puts non-system files on the left side of the hotfile btree 
-// (and we start evicting from the left-side of the tree).  The idea is 
-// that we will evict non-system files more aggressively since their
-// working set changes much more dynamically than system files (which 
-// are for the most part, static).
-//
-// NOTE: these values have to fit into a 32-bit int.  We use a
-//       value of 1-billion which gives a pretty broad range
-//       and yet should not run afoul of any sign issues.
-//
 #define MAX_NORMAL_TEMP    1000000000
 #define HF_TEMP_RANGE      MAX_NORMAL_TEMP
 
-
-//
-// These used to be defines of the hard coded values.  But if
-// we're on an cooperative fusion (CF) system we need to change 
-// the values (which happens in hfs_recording_init()
-// 
 uint32_t hfc_default_file_count = 1000;
 uint32_t hfc_default_duration   = (3600 * 60);
 uint32_t hfc_max_file_count     = 5000;
 uint64_t hfc_max_file_size      = (10 * 1024 * 1024);
-
 
 /*
  * Hot File Recording Data (runtime).
@@ -177,7 +148,6 @@ static int  hotextents(struct hfsmount *, HFSPlusExtentDescriptor *);
 static int  hfs_addhotfile_internal(struct vnode *);
 static int  hfs_hotfile_cur_freeblks(hfsmount_t *hfsmp);
 
-
 /*
  * Hot File Cluster B-tree (on disk) functions.
  */
@@ -189,9 +159,7 @@ static int  hfc_btree_delete_record(struct hfsmount *hfsmp, BTreeIterator *itera
 static int  hfc_btree_delete(struct hfsmount *hfsmp);
 static int  hfc_comparekeys (HotFileKey *, HotFileKey *);
 
-
 char hfc_tag[] = "CLUSTERED HOT FILES B-TREE     ";
-
 
 /*
  *========================================================================
@@ -262,8 +230,6 @@ hfs_recording_start(struct hfsmount *hfsmp)
 			hfsmp->hfc_timebase = SWAP_BE32 (hotfileinfo.timebase);
 			int timeleft = (int)SWAP_BE32(hotfileinfo.timeleft);
 			if (timeleft < 0 || timeleft > (int)(HFC_DEFAULT_DURATION*2)) {
-				// in case this field got botched, don't let it screw things up
-				// printf("hfs: hotfiles: bogus looking timeleft: %d\n", timeleft);
 				timeleft = HFC_DEFAULT_DURATION;
 			}
 			hfsmp->hfc_timeout = timeleft + tv.tv_sec ;
@@ -328,15 +294,15 @@ hfs_recording_start(struct hfsmount *hfsmp)
 
 	for (i = 1; i < maxentries ; i++)
 		hotdata->entries[i-1].right = &hotdata->entries[i];
-	
+
 	hotdata->freelist = &hotdata->entries[0];
-	/* 
+	/*
 	 * Establish minimum temperature and maximum file size.
 	 */
 	hotdata->threshold = HFC_MINIMUM_TEMPERATURE;
 	hotdata->maxblocks = HFC_MAXIMUM_FILESIZE / HFSTOVCB(hfsmp)->blockSize;
 	hotdata->hfsmp = hfsmp;
-	
+
 	hfsmp->hfc_recdata = hotdata;
 	hfsmp->hfc_stage = HFC_RECORDING;
 	wakeup((caddr_t)&hfsmp->hfc_stage);
@@ -364,7 +330,6 @@ hfs_recording_stop(struct hfsmount *hfsmp)
 	hfsmp->hfc_stage = HFC_BUSY;
 
 	hotfiles_collect(hfsmp);
-
 
 	/*
 	 * Convert hot file data into a simple file id list....
@@ -452,7 +417,7 @@ hfs_recording_stop(struct hfsmount *hfsmp)
 	} else {
 		newstage = HFC_ADOPTION;
 	}
-	
+
 	if (newstage == HFC_ADOPTION && listp->hfl_totalblocks == 0) {
 		(void) hfc_btree_close(hfsmp, hfsmp->hfc_filevp);
 		hfsmp->hfc_filevp = NULL;
@@ -466,7 +431,7 @@ out:
 		printf("hfs: adopting hotest files\n");
 #endif
 	hfs_delete_with_hdr(hotdata, hotfile_data_t, hotfile_entry_t, hotdata->maxentries);
-	
+
 	hfsmp->hfc_stage = newstage;
 	wakeup((caddr_t)&hfsmp->hfc_stage);
 	return (error);
@@ -566,7 +531,6 @@ out:
 	return (error);
 }
 
-
 static void
 reset_file_ids(struct hfsmount *hfsmp, uint32_t *fileid_table, int num_ids)
 {
@@ -584,8 +548,6 @@ reset_file_ids(struct hfsmount *hfsmp, uint32_t *fileid_table, int num_ids)
 			continue;
 		}
 
-		// hfs_vget returns a locked cnode so no need to lock here
-
 		if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) && (VTOC(vp)->c_attr.ca_recflags & kHFSFastDevPinnedMask)) {
 			error = hfs_pin_vnode(hfsmp, vp, HFS_UNPIN_IT, NULL);
 		}
@@ -595,9 +557,6 @@ reset_file_ids(struct hfsmount *hfsmp, uint32_t *fileid_table, int num_ids)
 		 */
 		hfs_start_transaction(hfsmp);
 
-		//
-		// turn off _all_ the hotfile related bits since we're resetting state
-		//
 		if (VTOC(vp)->c_attr.ca_recflags & kHFSFastDevCandidateMask) {
 			vnode_clearfastdevicecandidate(vp);
 		}
@@ -608,7 +567,7 @@ reset_file_ids(struct hfsmount *hfsmp, uint32_t *fileid_table, int num_ids)
 		hfs_update(vp, 0);
 
 		hfs_end_transaction(hfsmp);
-		
+
 		hfs_unlock(VTOC(vp));
 		vnode_put(vp);
 	}
@@ -622,13 +581,13 @@ flag_hotfile(struct hfsmount *hfsmp, const char *filename)
 	int  error=0;
 	size_t fname_len;
 	const char *orig_fname = filename;
-	
+
 	if (filename == NULL) {
 		return EINVAL;
 	}
 
-	fname_len = strlen(filename);    // do NOT include the trailing '\0' so that we break out of the loop below
-	
+	fname_len = strlen(filename);
+
 	error = hfs_vfs_root(HFSTOVFS(hfsmp), &dvp, ctx);
 	if (error) {
 		return (error);
@@ -674,20 +633,14 @@ flag_hotfile(struct hfsmount *hfsmp, const char *filename)
 		}
 
 		if (ptr < orig_fname + fname_len - 1) {
-			//
-			// we've got a multi-part pathname so drop the ref on the dir,
-			// make dvp become what we just looked up, and advance over
-			// the slash character in the pathname to get to the next part
-			// of the component
-			//
 			vnode_put(dvp);
 			dvp = fvp;
 			fvp = NULL;
 
-			filename = ++ptr;   // skip the slash character
+			filename = ++ptr;
 		}
 	}
-	
+
 	if (fvp == NULL) {
 		error = ENOENT;
 		goto out;
@@ -699,7 +652,7 @@ flag_hotfile(struct hfsmount *hfsmp, const char *filename)
 	}
 
 	hfs_start_transaction(hfsmp);
-	
+
 	cp->c_attr.ca_recflags |= (kHFSFastDevCandidateMask|kHFSAutoCandidateMask);
 	cp->c_flag |= C_MODIFIED;
 
@@ -708,8 +661,6 @@ flag_hotfile(struct hfsmount *hfsmp, const char *filename)
 	hfs_end_transaction(hfsmp);
 
 	hfs_unlock(cp);
-	//printf("hfs: flagged /%s with the fast-dev-candidate|auto-candidate flags\n", filename);
-
 
 out:
 	if (fvp) {
@@ -724,7 +675,6 @@ out:
 
 	return error;
 }
-
 
 static void
 hfs_setup_default_cf_hotfiles(struct hfsmount *hfsmp)
@@ -742,8 +692,7 @@ hfs_setup_default_cf_hotfiles(struct hfsmount *hfsmp)
 	}
 }
 
-
-#define NUM_FILE_RESET_IDS   4096    // so we allocate 16k to hold file-ids
+#define NUM_FILE_RESET_IDS   4096
 
 static void
 hfs_hotfile_reset(struct hfsmount *hfsmp)
@@ -804,14 +753,14 @@ hfs_hotfile_reset(struct hfsmount *hfsmp)
 			HFSPlusCatalogFolder *dirp = (HFSPlusCatalogFolder *)datap;
 
 			dircount++;
-		
+
 			if ((dirp->flags & (kHFSFastDevPinnedMask|kHFSDoNotFastDevPinMask|kHFSFastDevCandidateMask|kHFSAutoCandidateMask)) == 0) {
 				continue;
 			}
 
 			cnid = dirp->folderID;
 		} else if ((datap->recordType == kHFSPlusFileRecord) && (dataSize == sizeof(HFSPlusCatalogFile))) {
-			HFSPlusCatalogFile *filep = (HFSPlusCatalogFile *)datap;   
+			HFSPlusCatalogFile *filep = (HFSPlusCatalogFile *)datap;
 
 			filecount++;
 
@@ -832,25 +781,14 @@ hfs_hotfile_reset(struct hfsmount *hfsmp)
 			continue;
 		}
 
-		//
-		// Just record the cnid of the file for now.  We will modify it separately
-		// because we can't modify the catalog while we're scanning it.
-		//
 		fileids[cur_id_index++] = cnid;
 		if (cur_id_index >= NUM_FILE_RESET_IDS) {
-			//
-			// We're over the limit of file-ids so we have to terminate this
-			// scan, go modify all the catalog records, then restart the scan.
-			// This is required because it's not permissible to modify the
-			// catalog while scanning it.
-			//
 			(void) BTScanTerminate(&scanstate, &data, &data, &data);
 
 			reset_file_ids(hfsmp, fileids, cur_id_index);
 			cleared += cur_id_index;
 			cur_id_index = 0;
 
-			// restart the scan
 			error = BTScanInitialize(VTOF(HFSTOVCB(hfsmp)->catalogRefNum), 0, 0, 0,
 						 kCatSearchBufferSize, &scanstate);
 			if (error) {
@@ -871,21 +809,16 @@ hfs_hotfile_reset(struct hfsmount *hfsmp)
 
 	(void) BTScanTerminate(&scanstate, &data, &data, &data);
 
-out:	
+out:
 	hfs_delete_data(fileids, uint32_t, NUM_FILE_RESET_IDS);
 	hfs_free_type(iterator, BTreeIterator);
 
-	//
-	// If the hotfile btree exists, delete it.  We need to open
-	// it to be able to delete it because we need the hfc_filevp
-	// for deletion.
-	//
 	error = hfc_btree_open_ext(hfsmp, &hfsmp->hfc_filevp, 1);
 	if (!error) {
 		printf("hfs: hotfile_reset: deleting existing hotfile btree\n");
 		hfc_btree_delete(hfsmp);
 	}
-	
+
 	if (hfsmp->hfc_filevp) {
 		(void) hfc_btree_close(hfsmp, hfsmp->hfc_filevp);
 		hfsmp->hfc_filevp = NULL;
@@ -895,12 +828,6 @@ out:
 	hfsmp->hfs_hotfile_freeblks = hfsmp->hfs_hotfile_maxblks;
 }
 
-
-//
-// This should ONLY be called by hfs_recording_init() and the special fsctl.
-//
-// We assume that the hotfile btree is already opened.
-//
 static int
 hfs_hotfile_repin_files(struct hfsmount *hfsmp)
 {
@@ -915,22 +842,16 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
 	uint32_t total_pinned=0;
 
 	if (!(hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) || !hfsmp->hfc_filevp) {
-		//
-		// this is only meaningful if we're pinning hotfiles
-		// (as opposed to the regular form of hotfiles that
-		// get relocated to the hotfile zone)
-		//
 		return 0;
 	}
 
 #if HFC_VERBOSE
 	printf("hfs: %s: %s\n", hfsmp->vcbVN, __FUNCTION__);
 #endif
-	
+
 	if (hfs_lock(VTOC(hfsmp->hfc_filevp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT) != 0) {
 		return (EPERM);
 	}
-
 
 	iterator = hfs_malloc_type(BTreeIterator);
 
@@ -951,26 +872,18 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
 		 * Obtain the first record (ie the coldest one).
 		 */
 		if (BTIterateRecord(filefork, bt_op, iterator, NULL, NULL) != 0) {
-			// no more records
 			error = 0;
 			break;
 		}
 		if (key->keyLength != HFC_KEYLENGTH) {
-			// printf("hfs: hotfiles_repin_files: invalid key length %d\n", key->keyLength);
 			error = EFTYPE;
 			break;
-		}		
+		}
 		if (key->temperature == HFC_LOOKUPTAG) {
-			// ran into thread records in the hotfile btree
 			error = 0;
 			break;
 		}
 
-        //
-		// Just lookup the records in the catalog and pin the direct
-		// mapped extents.  Faster than instantiating full vnodes
-		// (and thereby thrashing the system vnode cache).
-		//
 		struct cat_desc fdesc;
 		struct cat_attr attr;
 		struct cat_fork fork;
@@ -1000,7 +913,7 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
                 }
                 /* other errors, just ignore and move on with life */
             }
-            else { //!error
+            else {
                 total_pinned += pinned_blocks;
                 num_files++;
             }
@@ -1011,24 +924,12 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
         /* If we get here, we're still holding the systemfile locks */
 		error = cat_idlookup(hfsmp, key->fileID, 1, 0, &fdesc, &attr, &fork);
 		if (error) {
-			//
-			// this file system could have been mounted while booted from a
-			// different partition and thus the hotfile btree would not have
-			// been maintained.  thus a file that was hotfile cached could
-			// have been deleted while booted from a different partition which
-			// means we need to delete it from the hotfile btree.
-			//
-			// block accounting is taken care of at the end: we re-assign
-			// hfsmp->hfs_hotfile_freeblks based on how many blocks we actually
-			// pinned.
-			//
 			hfc_btree_delete_record(hfsmp, iterator, key);
 
 			goto next;
 		}
 
 		if (fork.cf_size == 0) {
-			// hmmm, the data is probably in the resource fork (aka a compressed file)
 			error = cat_idlookup(hfsmp, key->fileID, 1, 1, &fdesc, &attr, &fork);
 			if (error) {
 				hfc_btree_delete_record(hfsmp, iterator, key);
@@ -1043,7 +944,7 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
         /* Can't release the catalog /extents lock yet, we may need to go find the overflow blocks */
         error = hfs_pin_extent_record (hfsmp, fork.cf_extents, &pinned_blocks);
         if (error) {
-            goto next;  //skip to next
+            goto next;
         }
 		/* add in the blocks from the inline 8 */
         total_pinned += pinned_blocks;
@@ -1079,9 +980,6 @@ hfs_hotfile_repin_files(struct hfsmount *hfsmp)
 	       num_files, nrsrc, total_pinned, hfsmp->hfs_hotfile_freeblks, hfsmp->hfs_hotfile_maxblks,
 	      hfsmp->hfs_hotfile_maxblks - total_pinned);
 #endif
-	//
-	// make sure this is accurate based on how many blocks we actually pinned
-	//
 	hfsmp->hfs_hotfile_freeblks = hfsmp->hfs_hotfile_maxblks - total_pinned;
 
 	hfs_unlock(VTOC(hfsmp->hfc_filevp));
@@ -1096,7 +994,7 @@ void
 hfs_repin_hotfiles(struct hfsmount *hfsmp)
 {
 	int error, need_close;
-	
+
 	lck_mtx_lock(&hfsmp->hfc_mutex);
 
 	if (hfsmp->hfc_filevp == NULL) {
@@ -1113,7 +1011,7 @@ hfs_repin_hotfiles(struct hfsmount *hfsmp)
 	}
 
 	hfs_pin_vnode(hfsmp, hfsmp->hfc_filevp, HFS_PIN_IT, NULL);
-			
+
 	hfs_hotfile_repin_files(hfsmp);
 
 	if (need_close) {
@@ -1144,7 +1042,6 @@ int hfs_pin_overflow_extents (struct hfsmount *hfsmp, uint32_t fileid,
     int error = 0;
 
     uint32_t pinned_blocks = 0;
-
 
     ext_iter = hfs_malloc_type(struct BTreeIterator);
 
@@ -1211,7 +1108,7 @@ int hfs_pin_overflow_extents (struct hfsmount *hfsmp, uint32_t fileid,
             break;
         }
 
-    } // end extent-getting loop
+    }
 
     /* dump the iterator */
     hfs_free_type(ext_iter, struct BTreeIterator);
@@ -1227,7 +1124,6 @@ int hfs_pin_overflow_extents (struct hfsmount *hfsmp, uint32_t fileid,
     return error;
 
 }
-
 
 static int
 hfs_getvnode_and_pin (struct hfsmount *hfsmp, uint32_t fileid, uint32_t *pinned) {
@@ -1290,8 +1186,6 @@ static int hfs_pin_extent_record (struct hfsmount *hfsmp, HFSPlusExtentRecord ex
 		return EINVAL;
 	}
     *pinned = 0;
-
-
 
 	/* iterate through the extents */
 	for ( i = 0; i < kHFSPlusExtentDensity; i++) {
@@ -1361,7 +1255,6 @@ static int hfs_pin_catalog_rec (struct hfsmount *hfsmp, HFSPlusCatalogFile *cfp,
 	return error;
 }
 
-
 /*
  *
  */
@@ -1411,10 +1304,7 @@ hfs_recording_init(struct hfsmount *hfsmp)
 		lck_mtx_unlock (&hfsmp->hfc_mutex);
 		return EPERM;
 	}
-	
-	//
-	// Check if we've been asked to suspend operation
-	//
+
 	cnid = GetFileInfo(HFSTOVCB(hfsmp), kRootDirID, ".hotfile-suspend", &cattr, NULL);
 	if (cnid != 0) {
 		printf("hfs: %s: %s: hotfiles explicitly disabled!  remove /.hotfiles-suspend to re-enable\n", hfsmp->vcbVN, __FUNCTION__);
@@ -1423,26 +1313,14 @@ hfs_recording_init(struct hfsmount *hfsmp)
 		return EPERM;
 	}
 
-	//
-	// Check if we've been asked to reset our state.
-	//
 	cnid = GetFileInfo(HFSTOVCB(hfsmp), kRootDirID, ".hotfile-reset", &cattr, NULL);
 	if (cnid != 0) {
 		hfs_hotfile_reset(hfsmp);
 	}
 
 	if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-		//
-		// Cooperative Fusion (CF) systems use different constants 
-		// than traditional hotfile systems.  These were picked after a bit of
-		// experimentation - we can cache many more files on the
-		// ssd in an CF system and we can do so more rapidly
-		// so bump the limits considerably (and turn down the
-		// duration so that it doesn't take weeks to adopt all
-		// the files).
-		//
 		hfc_default_file_count = 20000;
-		hfc_default_duration   = 300;    // 5min
+		hfc_default_duration   = 300;
 		hfc_max_file_count     = 50000;
 		hfc_max_file_size      = (512ULL * 1024ULL * 1024ULL);
 	}
@@ -1453,25 +1331,22 @@ hfs_recording_init(struct hfsmount *hfsmp)
 	cnid = GetFileInfo(HFSTOVCB(hfsmp), kRootDirID, HFC_FILENAME, &cattr, NULL);
 	if (cnid != 0 && S_ISREG(cattr.ca_mode)) {
 		int recreate = 0;
-		
+
 		if (hfsmp->hfc_stage == HFC_DISABLED)
 			hfsmp->hfc_stage = HFC_IDLE;
 		hfsmp->hfs_hotfile_freeblks = 0;
 
 		if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) && cattr.ca_blocks > 0) {
-			//
-			// make sure the hotfile btree is pinned
-			//
 			error = hfc_btree_open(hfsmp, &hfsmp->hfc_filevp);
 			if (!error) {
 				/* XXX: must fix hfs_pin_vnode too */
 				hfs_pin_vnode(hfsmp, hfsmp->hfc_filevp, HFS_PIN_IT, NULL);
-				
+
 			} else {
 				printf("hfs: failed to open the btree err=%d.  Recreating hotfile btree.\n", error);
 				recreate = 1;
 			}
-			
+
 			hfs_hotfile_repin_files(hfsmp);
 
 			if (hfsmp->hfc_filevp) {
@@ -1480,7 +1355,6 @@ hfs_recording_init(struct hfsmount *hfsmp)
 			}
 
 		} else if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-			// hmmm, the hotfile btree is zero bytes long?  how odd.  let's recreate it.
 			printf("hfs: hotfile btree is zero bytes long?!  recreating it.\n");
 			recreate = 1;
 		}
@@ -1490,14 +1364,8 @@ hfs_recording_init(struct hfsmount *hfsmp)
 			lck_mtx_unlock (&hfsmp->hfc_mutex);
 			return (0);
 		} else {
-			//
-			// open the hotfile btree file ignoring errors because
-			// we need the vnode pointer for hfc_btree_delete() to
-			// be able to do its work
-			//
 			error = hfc_btree_open_ext(hfsmp, &hfsmp->hfc_filevp, 1);
 			if (!error) {
-				// and delete it!
 				error = hfc_btree_delete(hfsmp);
 				(void) hfc_btree_close(hfsmp, hfsmp->hfc_filevp);
 				hfsmp->hfc_filevp = NULL;
@@ -1644,10 +1512,6 @@ hfs_recording_init(struct hfsmount *hfsmp)
 				uncacheable++;
 			}
 
-			//
-			// If the file does not have the FastDevPinnedMask set, we
-			// can ignore it and just go to the next record.
-			//
 			if ((filep->flags & kHFSFastDevPinnedMask) == 0) {
 				continue;
 			}
@@ -1733,7 +1597,7 @@ hfs_recording_init(struct hfsmount *hfsmp)
 			break;
 		}
 		inserted++;
-	} // end catalog iteration loop
+	}
 
 	save_btree_user_info(hfsmp);
 	(void) BTFlushPath(filefork);
@@ -1759,7 +1623,7 @@ recording_init_out:
 		printf("hfs: %d files were marked as uncacheable\n", uncacheable);
 	}
 #endif
-	
+
 	if (iterator)
 		hfs_free_type(iterator, BTreeIterator);
 
@@ -1795,17 +1659,17 @@ hfs_hotfilesync(struct hfsmount *hfsmp, vfs_context_t ctx)
 		case HFC_IDLE:
 			(void) hfs_recording_start(hfsmp);
 			break;
-	
+
 		case HFC_RECORDING:
 			microtime(&tv);
 			if (tv.tv_sec > hfsmp->hfc_timeout)
 				(void) hfs_recording_stop(hfsmp);
 			break;
-	
+
 		case HFC_EVICTION:
 			(void) hotfiles_evict(hfsmp, ctx);
 			break;
-	
+
 		case HFC_ADOPTION:
 			(void) hotfiles_adopt(hfsmp);
 			break;
@@ -1856,7 +1720,7 @@ hf_ignore_process(const char *pname, size_t maxlen)
 	}
 
 	return 0;
-	
+
 }
 
 static int
@@ -1873,10 +1737,10 @@ hfs_addhotfile_internal(struct vnode *vp)
 	if (hfsmp->hfc_stage != HFC_RECORDING)
 		return (0);
 
-	/* 
-	 * Only regular files are eligible for hotfiles addition. 
-	 * 
-	 * Symlinks were previously added to the list and may exist in 
+	/*
+	 * Only regular files are eligible for hotfiles addition.
+	 *
+	 * Symlinks were previously added to the list and may exist in
 	 * extant hotfiles regions, but no new ones will be added, and no
 	 * symlinks will now be relocated/evicted from the hotfiles region.
 	 */
@@ -1895,7 +1759,6 @@ hfs_addhotfile_internal(struct vnode *vp)
 	cp = VTOC(vp);
 
 	if (cp->c_attr.ca_recflags & (kHFSFastDevPinnedMask|kHFSDoNotFastDevPinMask)) {
-		// it's already a hotfile or can't be a hotfile...
 		return 0;
 	}
 
@@ -1904,20 +1767,9 @@ hfs_addhotfile_internal(struct vnode *vp)
 	}
 
 	if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) && vnode_isfastdevicecandidate(vp)) {
-		//
-		// On cooperative fusion (CF) systems we have different criteria for whether something
-		// can be pinned to the ssd.
-		//
 		if (cp->c_flag & (C_DELETED|C_NOEXISTS)) {
-			//
-			// dead files are definitely not worth caching
-			//
 			return 0;
 		} else if (ffp->ff_blocks == 0 && !(cp->c_bsdflags & UF_COMPRESSED) && !(cp->c_attr.ca_recflags & kHFSFastDevCandidateMask)) {
-			//
-			// empty files aren't worth caching but compressed ones might be, as are 
-			// newly created files that live in WorthCaching directories... 
-			//
 			return 0;
 		}
 
@@ -1925,13 +1777,11 @@ hfs_addhotfile_internal(struct vnode *vp)
 		pname[0] = '\0';
 		proc_selfname(pname, sizeof(pname));
 		if (hf_ignore_process(pname, sizeof(pname))) {
-			// ignore i/o's from certain system daemons 
 			return 0;
 		}
 
-		temperature = cp->c_fileid;        // in memory we just keep it sorted by file-id
+		temperature = cp->c_fileid;
 	} else {
-		// the normal hard drive based hotfile checks
 		if ((ffp->ff_bytesread == 0) ||
 		    (ffp->ff_blocks == 0) ||
 		    (ffp->ff_size == 0) ||
@@ -1959,13 +1809,8 @@ hfs_addhotfile_internal(struct vnode *vp)
 		entry = hf_getnewentry(hotdata);
 		entry->temperature = temperature;
 		entry->fileid = cp->c_fileid;
-		//
-		// if ffp->ff_blocks is zero, it might be compressed so make sure we record
-		// that there's at least one block.
-		//
-		entry->blocks = ffp->ff_blocks ? ffp->ff_blocks : 1;   
+		entry->blocks = ffp->ff_blocks ? ffp->ff_blocks : 1;
 		if (hf_insert(hotdata, entry) == EEXIST) {
-			// entry is already present, don't need to add it again
 			entry->right = hotdata->freelist;
 			hotdata->freelist = entry;
 		}
@@ -2035,20 +1880,7 @@ hfs_hotfile_deleted(__unused struct vnode *vp)
 {
 #if 1
 	return 0;
-#else	
-	//
-	// XXXdbg - this code, while it would work, would introduce a huge inefficiency
-	//          to deleting files as the way it's written would require us to open
-	//          the hotfile btree on every open, delete two records in it and then
-	//          close the hotfile btree (which involves more writes).
-	//
-	//          We actually can be lazy about deleting hotfile records for files
-	//          that get deleted.  When it's time to evict things, if we encounter
-	//          a record that references a dead file (i.e. a fileid which no
-	//          longer exists), the eviction code will remove the records.  Likewise
-	//          the code that scans the HotFile B-Tree at boot time to re-pin files
-	//          will remove dead records.
-	//
+#else
 
 	hotfile_data_t *hotdata;
 	hfsmount_t *hfsmp;
@@ -2070,12 +1902,11 @@ hfs_hotfile_deleted(__unused struct vnode *vp)
 	if (!(hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN)) {
 		return 0;
 	}
-	
+
 	if (hfc_btree_open(hfsmp, &hfsmp->hfc_filevp) != 0 || hfsmp->hfc_filevp == NULL) {
-		// either there is no hotfile info or it's damaged
 		return EINVAL;
 	}
-	
+
 	filefork = VTOF(hfsmp->hfc_filevp);
 	if (filefork == NULL) {
 		return 0;
@@ -2100,12 +1931,10 @@ hfs_hotfile_deleted(__unused struct vnode *vp)
 		temperature = key->temperature;
 		hfc_btree_delete_record(hfsmp, iterator, key);
 	} else {
-		//printf("hfs: hotfile_deleted: did not find fileid %d\n", cp->c_fileid);
 		error = ENOENT;
 	}
 
 	if ((hotdata = hfsmp->hfc_recdata) != NULL) {
-		// just in case, also make sure it's removed from the in-memory list as well
 		++hotdata->refcount;
 		hf_delete(hotdata, cp->c_fileid, cp->c_fileid);
 		--hotdata->refcount;
@@ -2115,7 +1944,7 @@ hfs_hotfile_deleted(__unused struct vnode *vp)
 	hfs_free_type(iterator, BTreeIterator);
 
 	hfc_btree_close(hfsmp, hfsmp->hfc_filevp);
-	
+
 	return error;
 #endif
 }
@@ -2124,7 +1953,7 @@ int
 hfs_hotfile_adjust_blocks(struct vnode *vp, int64_t num_blocks)
 {
 	hfsmount_t *hfsmp;
-	
+
 	if (vp == NULL) {
 		return 0;
 	}
@@ -2135,31 +1964,23 @@ hfs_hotfile_adjust_blocks(struct vnode *vp, int64_t num_blocks)
 		return 0;
 	}
 
-	//
-	// if file is not HotFileCached or it has the CanNotHotFile cache
-	// bit set then there is nothing to do
-	//
 	if (!(VTOC(vp)->c_attr.ca_recflags & kHFSFastDevPinnedMask) || (VTOC(vp)->c_attr.ca_recflags & kHFSDoNotFastDevPinMask)) {
-		// it's not a hot file or can't be one so don't bother tracking
 		return 0;
 	}
-	
+
 	OSAddAtomic(num_blocks, &hfsmp->hfs_hotfile_blk_adjust);
 
 	return (0);
 }
 
-//
-// Assumes hfsmp->hfc_mutex is LOCKED
-//
 static int
 hfs_hotfile_cur_freeblks(hfsmount_t *hfsmp)
 {
 	if (hfsmp->hfc_stage < HFC_IDLE) {
 		return 0;
 	}
-	
-	int cur_blk_adjust = hfsmp->hfs_hotfile_blk_adjust;   // snap a copy of this value
+
+	int cur_blk_adjust = hfsmp->hfs_hotfile_blk_adjust;
 
 	if (cur_blk_adjust) {
 		OSAddAtomic(-cur_blk_adjust, &hfsmp->hfs_hotfile_blk_adjust);
@@ -2168,7 +1989,6 @@ hfs_hotfile_cur_freeblks(hfsmount_t *hfsmp)
 
 	return hfsmp->hfs_hotfile_freeblks;
 }
-
 
 /*
  *========================================================================
@@ -2209,7 +2029,6 @@ hotfiles_collect(struct hfsmount *hfsmp)
 	return (0);
 }
 
-
 /*
  * Update the data of a btree record
  * This is called from within BTUpdateRecord.
@@ -2239,11 +2058,9 @@ hotfiles_refine(struct hfsmount *hfsmp)
 	int  error = 0;
 
 	if ((listp = hfsmp->hfc_filelist) == NULL)
-		return (0);	
+		return (0);
 
 	if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-		// on ssd's we don't refine the temperature since the
-		// replacement algorithm is simply random
 		return 0;
 	}
 
@@ -2260,7 +2077,7 @@ hotfiles_refine(struct hfsmount *hfsmp)
 	if (hfs_start_transaction(hfsmp) != 0) {
 	    error = EINVAL;
 	    goto out;
-	} 
+	}
 	if (hfs_lock(VTOC(hfsmp->hfc_filevp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT) != 0) {
 		error = EPERM;
 		goto out1;
@@ -2289,7 +2106,6 @@ hotfiles_refine(struct hfsmount *hfsmp)
 		if (error) {
 			printf("hfs: hotfiles_refine: BTUpdateRecord failed %d (file %d)\n", error, key->fileID);
 			error = MacToVFSError(error);
-			//	break;
 		}
 		/*
 		 * Re-key entry with latest temperature.
@@ -2322,7 +2138,7 @@ hotfiles_refine(struct hfsmount *hfsmp)
 		 */
 		listp->hfl_hotfile[i].hf_temperature = 0;
 		listp->hfl_totalblocks -= listp->hfl_hotfile[i].hf_blocks;
-		
+
 	} /* end for */
 
 	(void) BTFlushPath(filefork);
@@ -2358,17 +2174,11 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 	int  last;
 	int  error = 0;
 	int  startedtrans = 0;
-	//
-	// all files in a given adoption phase have a temperature
-	// that starts at a random value and then increases linearly.
-	// the idea is that during eviction, files that were adopted
-	// together will be evicted together
-	//
 	long starting_temp = random() % HF_TEMP_RANGE;
 	long temp_adjust = 0;
 
 	if ((listp = hfsmp->hfc_filelist) == NULL)
-		return (0);	
+		return (0);
 
 	if (hfsmp->hfc_stage != HFC_ADOPTION) {
 		return (EBUSY);
@@ -2409,17 +2219,14 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 		 * Skip entries that aren't going to work.
 		 */
 		if (listp->hfl_hotfile[i].hf_temperature == 0) {
-			//printf("hfs: zero temp on file-id %d\n", listp->hfl_hotfile[i].hf_fileid);
 			listp->hfl_next++;
 			continue;
 		}
 		if (listp->hfl_hotfile[i].hf_fileid == VTOC(hfsmp->hfc_filevp)->c_fileid) {
-			//printf("hfs: cannot adopt the hotfile b-tree itself! (file-id %d)\n", listp->hfl_hotfile[i].hf_fileid);
 			listp->hfl_next++;
 			continue;
 		}
 		if (listp->hfl_hotfile[i].hf_fileid < kHFSFirstUserCatalogNodeID) {
-			//printf("hfs: cannot adopt system files (file-id %d)\n", listp->hfl_hotfile[i].hf_fileid);
 			listp->hfl_next++;
 			continue;
 		}
@@ -2429,7 +2236,6 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 		 */
 		error = hfs_vget(hfsmp, listp->hfl_hotfile[i].hf_fileid, &vp, 0, 0);
 		if (error) {
-			//printf("failed to get fileid %d (err %d)\n", listp->hfl_hotfile[i].hf_fileid, error);
 			if (error == ENOENT) {
 				error = 0;
 				listp->hfl_next++;
@@ -2438,14 +2244,8 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 			break;
 		}
 
-		//printf("hfs: examining hotfile entry w/fileid %d, temp %d, blocks %d (HotFileCached: %s)\n",
-		//       listp->hfl_hotfile[i].hf_fileid, listp->hfl_hotfile[i].hf_temperature,
-		//       listp->hfl_hotfile[i].hf_blocks,
-		//       (VTOC(vp)->c_attr.ca_recflags & kHFSFastDevPinnedMask) ? "YES" : "NO");
-
 		if (!vnode_isreg(vp)) {
 			/* Symlinks are ineligible for adoption into the hotfile zone.  */
-			//printf("hfs: hotfiles_adopt: huh, not a file %d (%d)\n", listp->hfl_hotfile[i].hf_fileid, VTOC(vp)->c_cnid);
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
 			listp->hfl_hotfile[i].hf_temperature = 0;
@@ -2465,17 +2265,11 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 
 		fileblocks = VTOF(vp)->ff_blocks;
 
-		//
-		// for CF, if the file is empty (and not compressed) or it is too large,
-		// do not try to pin it.  (note: if fileblocks == 0 but the file is marked
-		// as compressed, we may still be able to cache it).
-		//
 		if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) &&
 		    ((fileblocks == 0 && !(VTOC(vp)->c_bsdflags & UF_COMPRESSED)) ||
 		     (unsigned int)fileblocks > (HFC_MAXIMUM_FILESIZE / (uint64_t)HFSTOVCB(hfsmp)->blockSize))) {
-			// don't try to cache something too large or that's zero-bytes
 
-			vnode_clearfastdevicecandidate(vp);    // turn off the fast-dev-candidate flag so we don't keep trying to cache it.
+			vnode_clearfastdevicecandidate(vp);
 
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
@@ -2485,20 +2279,12 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 			continue;  /* entry is too big, just carry on with the next guy */
 		}
 
-		//
-		// If a file is not an autocandidate (i.e. it's a user-tagged file desirous of
-		// being hotfile cached) but it is already bigger than 4 megs, don't bother
-		// hotfile caching it.  Note that if a user tagged file starts small, gets
-		// adopted and then grows over time we will allow it to grow bigger than 4 megs
-		// which is intentional for things like the Mail or Photos database files which
-		// grow slowly over time and benefit from being on the FastDevice.
-		//
 		if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) &&
-		    !(VTOC(vp)->c_attr.ca_recflags & kHFSAutoCandidateMask) && 
-		    (VTOC(vp)->c_attr.ca_recflags & kHFSFastDevCandidateMask) && 
+		    !(VTOC(vp)->c_attr.ca_recflags & kHFSAutoCandidateMask) &&
+		    (VTOC(vp)->c_attr.ca_recflags & kHFSFastDevCandidateMask) &&
 		    (unsigned int)fileblocks > ((4*1024*1024) / (uint64_t)HFSTOVCB(hfsmp)->blockSize)) {
 
-			vnode_clearfastdevicecandidate(vp);    // turn off the fast-dev-candidate flag so we don't keep trying to cache it.
+			vnode_clearfastdevicecandidate(vp);
 
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
@@ -2509,35 +2295,20 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 		}
 
 		if (fileblocks > hfs_hotfile_cur_freeblks(hfsmp)) {
-			//
-			// No room for this file.  Although eviction should have made space
-			// it's best that we check here as well since writes to existing
-			// hotfiles may have eaten up space since we performed eviction
-			//
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
 			listp->hfl_next++;
 			listp->hfl_totalblocks -= fileblocks;
 			continue;  /* entry too big, go to next */
 		}
-		
+
 		if ((blksmoved > 0) &&
 		    (blksmoved + fileblocks) > HFC_BLKSPERSYNC) {
-			//
-			// we've done enough work, let's be nice to the system and
-			// stop until the next iteration
-			//
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
 			break;  /* adopt this entry the next time around */
 		}
 
-		//
-		// The size of data for a hot file record is 4 bytes. The data
-		// stored in hot file record is not really meaningful. However
-		// to aid debugging, we store first four bytes of the file name
-		// or the ASCII text "????"
-		//
 		if (VTOC(vp)->c_desc.cd_nameptr && (VTOC(vp)->c_desc.cd_namelen > 0)) {
 			size_t max_len;
 
@@ -2549,45 +2320,28 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 		} else
 			data = 0x3f3f3f3f;
 
-
 		if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-			//
-			// For CF we pin the blocks belonging to the file
-			// to the "fast" (aka ssd) media
-			//
 			uint32_t pinned_blocks;
 
 			if (vnode_isautocandidate(vp)) {
 				VTOC(vp)->c_attr.ca_recflags |= kHFSAutoCandidateMask;
 			}
 			if (VTOC(vp)->c_attr.ca_recflags & kHFSAutoCandidateMask) {
-				//
-				// this moves auto-cached files to the higher tier 
-				// of "temperatures" which means they are less likely
-				// to get evicted (user selected hotfiles will get
-				// evicted first in the theory that they change more
-				// frequently compared to system files)
-				//
 				temp_adjust = MAX_NORMAL_TEMP;
 			} else {
 				temp_adjust = 0;
 			}
 
-			hfs_unlock(VTOC(vp));  // don't need an exclusive lock for this
+			hfs_unlock(VTOC(vp));
 			hfs_lock(VTOC(vp), HFS_SHARED_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 
 			error = hfs_pin_vnode(hfsmp, vp, HFS_PIN_IT, &pinned_blocks);
 
 			fileblocks = pinned_blocks;
 
-			// go back to an exclusive lock since we're going to modify the cnode again
 			hfs_unlock(VTOC(vp));
 			hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 		} else {
-			//
-			// Old style hotfiles moves the data to the center (aka "hot")
-			// region of the disk
-			//
 			error = hfs_relocate(vp, hfsmp->hfs_hotfile_start, kauth_cred_get(), current_proc());
 		}
 
@@ -2595,14 +2349,6 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 			VTOC(vp)->c_attr.ca_recflags |= kHFSFastDevPinnedMask;
 			VTOC(vp)->c_flag |= C_MODIFIED;
 		} else if ((hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) && error == EALREADY) {
-			//
-			// If hfs_pin_vnode() returned EALREADY then this file is not
-			// ever able to be hotfile cached the normal way.  This can
-			// happen with compressed files which have their data stored
-			// in an extended attribute.  We flag them so that we won't
-			// bother to try and hotfile cache them again the next time
-			// they're read.
-			//
 			VTOC(vp)->c_attr.ca_recflags |= kHFSDoNotFastDevPinMask;
 			VTOC(vp)->c_flag |= C_MODIFIED;
 		}
@@ -2626,22 +2372,11 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 		/* Keep hot file free space current. */
 		hfsmp->hfs_hotfile_freeblks -= fileblocks;
 		listp->hfl_totalblocks -= fileblocks;
-		
+
 		/* Insert hot file entry */
 		key->keyLength   = HFC_KEYLENGTH;
 
 		if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-			//
-			// The "temperature" for a CF hotfile is simply a random
-			// number that we sequentially increment for each file in
-			// the set of files we're currently adopting.  This has the
-			// nice property that all of the files we pin to the ssd
-			// in the current phase will sort together in the hotfile
-			// btree.  When eviction time comes we will evict them
-			// together as well.  This gives the eviction phase temporal
-			// locality - things written together get evicted together
-			// which is what ssd's like.
-			//
 			listp->hfl_hotfile[i].hf_temperature = (uint32_t)temp_adjust + starting_temp++;
 		}
 
@@ -2706,11 +2441,10 @@ hotfiles_adopt(struct hfsmount *hfsmp)
 	printf("hfs: hotfiles_adopt: [%d] adopted %d blocks (%d files left)\n", listp->hfl_next, blksmoved, listp->hfl_count - i);
 #endif
 	if (!startedtrans) {
-		// start a txn so we'll save the btree summary info
 		if (hfs_start_transaction(hfsmp) == 0) {
 			startedtrans = 1;
 		}
-	}		
+	}
 
 	/* Finish any outstanding transactions. */
 	if (startedtrans) {
@@ -2767,7 +2501,7 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 	}
 
 	if ((listp = hfsmp->hfc_filelist) == NULL)
-		return (0);	
+		return (0);
 
 	if (hfs_lock(VTOC(hfsmp->hfc_filevp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT) != 0) {
 		return (EPERM);
@@ -2795,7 +2529,7 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 #if HFC_VERBOSE
 	printf("hfs: hotfiles_evict: reclaim blks %d\n", listp->hfl_reclaimblks);
 #endif
-	
+
 	while (listp->hfl_reclaimblks > 0 &&
 	       blksmoved < HFC_BLKSPERSYNC &&
 	       filesmoved < HFC_FILESPERSYNC) {
@@ -2815,7 +2549,7 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 			printf("hfs: hotfiles_evict: invalid key length %d\n", key->keyLength);
 			error = EFTYPE;
 			break;
-		}		
+		}
 		if (key->temperature == HFC_LOOKUPTAG) {
 #if HFC_VERBOSE
 			printf("hfs: hotfiles_evict: ran into thread records\n");
@@ -2825,7 +2559,6 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 			break;
 		}
 
-		// Jump straight to delete for some files...
 		if (key->fileID == VTOC(hfsmp->hfc_filevp)->c_fileid
 			|| key->fileID == hfsmp->hfs_jnlfileid
 			|| key->fileID == hfsmp->hfs_jnlinfoblkid
@@ -2847,12 +2580,11 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 			break;
 		}
 
-		/* 
-		 * Symlinks that may have been inserted into the hotfile zone during a previous OS are now stuck 
-		 * here.  We do not want to move them. 
+		/*
+		 * Symlinks that may have been inserted into the hotfile zone during a previous OS are now stuck
+		 * here.  We do not want to move them.
 		 */
 		if (!vnode_isreg(vp)) {
-			//printf("hfs: hotfiles_evict: huh, not a file %d\n", key->fileID);
 			hfs_unlock(VTOC(vp));
 			vnode_put(vp);
 			goto delete;  /* invalid entry, go to next */
@@ -2876,23 +2608,22 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 			vnode_put(vp);
 			goto delete;  /* stale entry, go to next */
 		}
-		
+
 		/*
-		 * Relocate file out of hot area.  On cooperative fusion (CF) that just 
+		 * Relocate file out of hot area.  On cooperative fusion (CF) that just
 		 * means un-pinning the data from the ssd.  For traditional hotfiles that means moving
 		 * the file data out of the hot region of the disk.
 		 */
 		if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
 			uint32_t pinned_blocks;
-			
-			hfs_unlock(VTOC(vp));  // don't need an exclusive lock for this
+
+			hfs_unlock(VTOC(vp));
 			hfs_lock(VTOC(vp), HFS_SHARED_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 
 			error = hfs_pin_vnode(hfsmp, vp, HFS_UNPIN_IT, &pinned_blocks);
 			fileblocks = pinned_blocks;
 
 			if (!error) {
-				// go back to an exclusive lock since we're going to modify the cnode again
 				hfs_unlock(VTOC(vp));
 				hfs_lock(VTOC(vp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_ALLOW_NOEXISTS);
 			}
@@ -2911,13 +2642,6 @@ hotfiles_evict(struct hfsmount *hfsmp, vfs_context_t ctx)
 			VTOC(vp)->c_attr.ca_recflags &= ~kHFSFastDevPinnedMask;
 			VTOC(vp)->c_flag |= C_MODIFIED;
 		}
-
-		//
-		// We do not believe that this call to hfs_fsync() is
-		// necessary and it causes a journal transaction
-		// deadlock so we are removing it.
-		//
-		// (void) hfs_fsync(vp, MNT_WAIT, 0, p);
 
 		hfs_unlock(VTOC(vp));
 		vnode_put(vp);
@@ -3011,11 +2735,7 @@ hotfiles_age(struct hfsmount *hfsmp)
 	int  aged = 0;
 	u_int16_t  reclen;
 
-
 	if (hfsmp->hfs_flags & HFS_CS_HOTFILE_PIN) {
-		//
-		// hotfiles don't age on CF
-		//
 		return 0;
 	}
 
@@ -3038,7 +2758,7 @@ hotfiles_age(struct hfsmount *hfsmp)
 	if (hfs_start_transaction(hfsmp) != 0) {
 	    error = EINVAL;
 	    goto out2;
-	} 
+	}
 	if (hfs_lock(VTOC(hfsmp->hfc_filevp), HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT) != 0) {
 		error = EPERM;
 		goto out1;
@@ -3054,7 +2774,7 @@ hotfiles_age(struct hfsmount *hfsmp)
 		error = 0;
 		goto out;
 	}
-	
+
 	/* Only want 1st half of leaf records */
 	numrecs = (btinfo.numRecords /= 2) - 1;
 
@@ -3094,7 +2814,7 @@ hotfiles_age(struct hfsmount *hfsmp)
 			break;
 		}
 		if (prev_key->temperature == HFC_LOOKUPTAG) {
-#if HFC_VERBOSE	
+#if HFC_VERBOSE
 			printf("hfs_agehotfiles: ran into thread record\n");
 #endif
 			error = 0;
@@ -3106,11 +2826,11 @@ hotfiles_age(struct hfsmount *hfsmp)
 			error = MacToVFSError(error);
 			break;
 		}
-		
+
 		/* Age by halving the temperature (floor = 4) */
 		newtemp = MAX(prev_key->temperature >> 1, 4);
 		prev_key->temperature = newtemp;
-	
+
 		error = BTInsertRecord(filefork, prev_iterator, &prev_record, prev_record.itemSize);
 		if (error) {
 			printf("hfs_agehotfiles: BTInsertRecord failed %d (file %d)\n", error, prev_key->fileID);
@@ -3129,7 +2849,6 @@ hotfiles_age(struct hfsmount *hfsmp)
 			printf("hfs_agehotfiles: %d of %d BTUpdateRecord failed %d (file %d, %d)\n",
 				i, numrecs, error, prev_key->fileID, newtemp);
 			error = MacToVFSError(error);
-		//	break;
 		}
 
 		bcopy(iterator, prev_iterator, sizeof(BTreeIterator));
@@ -3137,7 +2856,7 @@ hotfiles_age(struct hfsmount *hfsmp)
 
 	} /* end for */
 
-#if HFC_VERBOSE	
+#if HFC_VERBOSE
 	if (error == 0)
 		printf("hfs_agehotfiles: aged %d records out of %d\n", aged, btinfo.numRecords);
 #endif
@@ -3170,7 +2889,7 @@ hotextents(struct hfsmount *hfsmp, HFSPlusExtentDescriptor * extents)
 		b2 = b1 + extents[i].blockCount - 1;
 		if ((b1 >= hfsmp->hfs_hotfile_start &&
 		     b2 <= hfsmp->hfs_hotfile_end) ||
-		    (b1 < hfsmp->hfs_hotfile_end && 
+		    (b1 < hfsmp->hfs_hotfile_end &&
 		     b2 > hfsmp->hfs_hotfile_end)) {
 			inside = 1;
 			break;
@@ -3178,7 +2897,6 @@ hotextents(struct hfsmount *hfsmp, HFSPlusExtentDescriptor * extents)
 	}
 	return (inside);
 }
-
 
 /*
  *========================================================================
@@ -3231,7 +2949,7 @@ hfc_btree_open_ext(struct hfsmount *hfsmp, struct vnode **vpp, int ignore_btree_
 	}
 again:
 	cdesc.cd_flags |= CD_ISMETA;
-	error = hfs_getnewvnode(hfsmp, NULL, NULL, &cdesc, 0, &cattr, 
+	error = hfs_getnewvnode(hfsmp, NULL, NULL, &cdesc, 0, &cattr,
 							&cfork, &vp, &newvnode_flags);
 	if (error) {
 		printf("hfs: hfc_btree_open: hfs_getnewvnode error %d\n", error);
@@ -3252,7 +2970,7 @@ again:
 	}
 
 	/* Open the B-tree file for writing... */
-	error = BTOpenPath(VTOF(vp), (KeyCompareProcPtr) hfc_comparekeys);	
+	error = BTOpenPath(VTOF(vp), (KeyCompareProcPtr) hfc_comparekeys);
 	if (error) {
 		if (!ignore_btree_errs) {
 			printf("hfs: hfc_btree_open: BTOpenPath error %d; filesize %lld\n", error, VTOF(vp)->ff_size);
@@ -3280,10 +2998,10 @@ again:
 				hfsmp->hfs_hotfile_freeblks = hfsmp->hfs_hotfile_maxblks - SWAP_BE32 (hotfileinfo.usedblocks);
 			}
 
-			hfs_hotfile_cur_freeblks(hfsmp);        // factors in any adjustments that happened at run-time
+			hfs_hotfile_cur_freeblks(hfsmp);
 		}
 	}
-	
+
 	return (error);
 }
 
@@ -3297,7 +3015,6 @@ hfc_btree_close(struct hfsmount *hfsmp, struct vnode *vp)
 {
 	proc_t p = current_proc();
 	int  error = 0;
-
 
 	if (hfsmp->jnl) {
 	    hfs_flush(hfsmp, HFS_FLUSH_JOURNAL);
@@ -3314,14 +3031,10 @@ hfc_btree_close(struct hfsmount *hfsmp, struct vnode *vp)
 		vnode_recycle(vp);
 		vnode_put(vp);
 	}
-	
+
 	return (error);
 }
 
-//
-// Assumes that hfsmp->hfc_filevp points to the hotfile btree vnode
-// (i.e. you called hfc_btree_open() ahead of time)
-//
 static int
 hfc_btree_delete_record(struct hfsmount *hfsmp, BTreeIterator *iterator, HotFileKey *key)
 {
@@ -3359,10 +3072,6 @@ out:
 	return error;
 }
 
-//
-// You have to have already opened the hotfile btree so
-// that hfsmp->hfc_filevp is filled in.
-//
 static int
 hfc_btree_delete(struct hfsmount *hfsmp)
 {
@@ -3395,7 +3104,7 @@ hfc_btree_delete(struct hfsmount *hfsmp)
 	if (hfs_start_transaction(hfsmp) != 0) {
 	    error = EINVAL;
 	    goto out;
-	} 
+	}
 
     struct vnop_remove_args ap = {
         .a_dvp = dvp,
@@ -3418,9 +3127,6 @@ out:
 
 	return 0;
 }
-
-
-
 
 /*
  *  Create a hot files btree file.
@@ -3515,20 +3221,20 @@ hfc_btree_create(struct hfsmount *hfsmp, unsigned int nodesize, unsigned int ent
 
 		buffer = hfs_malloc_zero_data(nodesize);
 		index = (u_int16_t *)buffer;
-	
+
 		entirespernode = (nodesize - sizeof(BTNodeDescriptor) - 2) /
 				 (sizeof(HotFileKey) + 6);
 		nodecnt = 2 + howmany(entries * 2, entirespernode);
 		nodecnt = roundup(nodecnt, 8);
 		filesize = nodecnt * nodesize;
-	
+
 		/* FILL IN THE NODE DESCRIPTOR:  */
 		ndp = (BTNodeDescriptor *)buffer;
 		ndp->kind = kBTHeaderNode;
 		ndp->numRecords = SWAP_BE16 (3);
 		offset = sizeof(BTNodeDescriptor);
 		index[(nodesize / 2) - 1] = SWAP_BE16 (offset);
-	
+
 		/* FILL IN THE HEADER RECORD:  */
 		bthp = (BTHeaderRec *)((u_int8_t *)buffer + offset);
 		bthp->nodeSize     = SWAP_BE16 (nodesize);
@@ -3540,7 +3246,7 @@ hfc_btree_create(struct hfsmount *hfsmp, unsigned int nodesize, unsigned int ent
 		bthp->maxKeyLength = SWAP_BE16 (HFC_KEYLENGTH);
 		offset += sizeof(BTHeaderRec);
 		index[(nodesize / 2) - 2] = SWAP_BE16 (offset);
-	
+
 		/* FILL IN THE USER RECORD:  */
 		hotfileinfo = (HotFilesInfo *)((u_int8_t *)buffer + offset);
 		hotfileinfo->magic       = SWAP_BE32 (HFC_MAGIC);
@@ -3562,7 +3268,7 @@ hfc_btree_create(struct hfsmount *hfsmp, unsigned int nodesize, unsigned int ent
 			sizeof hotfileinfo->tag);
 		offset += kBTreeHeaderUserBytes;
 		index[(nodesize / 2) - 3] = SWAP_BE16 (offset);
-	
+
 		/* FILL IN THE MAP RECORD (only one node in use). */
 		*((u_int8_t *)buffer + offset) = 0x80;
 		offset += nodesize - sizeof(BTNodeDescriptor) - sizeof(BTHeaderRec)
@@ -3577,7 +3283,7 @@ hfc_btree_create(struct hfsmount *hfsmp, unsigned int nodesize, unsigned int ent
 		}
 		cp->c_flag |= C_ZFWANTSYNC;
 		cp->c_zftimeout = 1;
-		
+
 		if (error == 0) {
 			struct vnop_write_args args;
 			uio_t auio;
@@ -3648,10 +3354,9 @@ hfc_comparekeys(HotFileKey *searchKey, HotFileKey *trialKey)
 	} else if (searchKey->temperature > trialKey->temperature) {
 		return (1);
 	}
-	
+
 	return (-1);
 }
-
 
 /*
  *========================================================================
@@ -3689,7 +3394,7 @@ hf_lookup(hotfile_data_t *hotdata, u_int32_t fileid, u_int32_t temperature)
  * Insert a hot file entry into the tree.
  */
 static int
-hf_insert(hotfile_data_t *hotdata, hotfile_entry_t *newentry) 
+hf_insert(hotfile_data_t *hotdata, hotfile_entry_t *newentry)
 {
 	hotfile_entry_t *entry = hotdata->rootentry;
 	u_int32_t fileid = newentry->fileid;
@@ -3717,7 +3422,7 @@ hf_insert(hotfile_data_t *hotdata, hotfile_entry_t *newentry)
 			    	entry->left = newentry;
 				break;
 			}
-		} else if (fileid > entry->fileid) { 
+		} else if (fileid > entry->fileid) {
 			if (entry->right) {
 				entry = entry->right;
 			} else {
@@ -3725,7 +3430,7 @@ hf_insert(hotfile_data_t *hotdata, hotfile_entry_t *newentry)
 					entry->right = newentry;
 				break;
 			}
-		} else { 
+		} else {
 			if (entry->left) {
 				entry = entry->left;
 			} else {
@@ -3808,21 +3513,21 @@ hf_delete(hotfile_data_t *hotdata, u_int32_t fileid, u_int32_t temperature)
 			/*
 			 * Tree pruning: take the left branch of the
 			 * current entry and place it at the lowest
-			 * left branch of the current right branch 
+			 * left branch of the current right branch
 			 */
 			psub = next;
-			
+
 			/* Walk the Right/Left sub tree from current entry */
 			while ((pnextl = psub->left))
-				psub = pnextl;	
-			
-			/* Plug the old left tree to the new ->Right leftmost entry */	
+				psub = pnextl;
+
+			/* Plug the old left tree to the new ->Right leftmost entry */
 			psub->left = entry->left;
-	
-		} else /* only left sub-tree, simple case */ {  
+
+		} else /* only left sub-tree, simple case */ {
 			next = entry->left;
 		}
-		/* 
+		/*
 		 * Now, plug the current entry sub tree to
 		 * the good pointer of our parent entry.
 		 */
@@ -3831,17 +3536,17 @@ hf_delete(hotfile_data_t *hotdata, u_int32_t fileid, u_int32_t temperature)
 		else if (parent->left == entry)
 			parent->left = next;
 		else
-			parent->right = next;	
-		
+			parent->right = next;
+
 		/* Place entry back on the free-list */
 		entry->left = 0;
 		entry->fileid = 0;
 		entry->temperature = 0;
 
-		entry->right = hotdata->freelist; 
-		hotdata->freelist = entry; 		
+		entry->right = hotdata->freelist;
+		hotdata->freelist = entry;
 		hotdata->activefiles--;
-		
+
 		if (hotdata->coldest == entry || hotdata->coldest == NULL) {
 			hotdata->coldest = hf_coldest(hotdata);
 		}
@@ -3856,7 +3561,7 @@ static hotfile_entry_t *
 hf_getnewentry(hotfile_data_t *hotdata)
 {
 	hotfile_entry_t * entry;
-	
+
 	/*
 	 * When the free list is empty then steal the coldest one
 	 */
@@ -3867,10 +3572,9 @@ hf_getnewentry(hotfile_data_t *hotdata)
 	entry = hotdata->freelist;
 	hotdata->freelist = entry->right;
 	entry->right = 0;
-	
+
 	return (entry);
 }
-
 
 /*
  * Generate a sorted list of hot files (hottest to coldest).
@@ -3883,7 +3587,7 @@ hf_getsortedlist(hotfile_data_t * hotdata, hotfilelist_t *sortedlist)
 {
 	int i = 0;
 	hotfile_entry_t *entry;
-	
+
 	while ((entry = hf_hottest(hotdata)) != NULL) {
 		sortedlist->hfl_hotfile[i].hf_fileid = entry->fileid;
 		sortedlist->hfl_hotfile[i].hf_temperature = entry->temperature;
@@ -3893,14 +3597,13 @@ hf_getsortedlist(hotfile_data_t * hotdata, hotfilelist_t *sortedlist)
 
 		hf_delete(hotdata, entry->fileid, entry->temperature);
 	}
-	
+
 	sortedlist->hfl_count = i;
-	
+
 #if HFC_VERBOSE
 	printf("hfs: hf_getsortedlist returning %d entries w/%d total blocks\n", i, sortedlist->hfl_totalblocks);
 #endif
 }
-
 
 #if HFC_DEBUG
 static void

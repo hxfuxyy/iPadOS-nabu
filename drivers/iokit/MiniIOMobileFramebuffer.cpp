@@ -56,7 +56,6 @@ extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
 /* hakios: once user space owns the console the kernel's IOLog reaches no log we can read: say it in the loader's */
 #define IOLog(...) hakios_tl(__VA_ARGS__)
 
-
 /* IOConnectCallMethod selectors of the framebuffer user client */
 enum {
 	kFBMethodGetLayerDefaultSurface = 3,
@@ -1413,7 +1412,6 @@ IOMobileFramebuffer::copyBackBuffer(void)
 	}
 	IOLockUnlock(fHelperLock);
 }
-
 
 /*
  * fb_yuv: a rectangle of a two-plane YCbCr surface ('420f' full range, '420v' video range: luma, then interleaved

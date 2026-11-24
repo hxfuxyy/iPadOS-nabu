@@ -886,7 +886,6 @@ set(const char *name, uint32_t value)
 	oid->handler(oid, oid->arg1, oid->arg2, &req);
 }
 
-
 uint64_t
 get64(const char *name)
 {

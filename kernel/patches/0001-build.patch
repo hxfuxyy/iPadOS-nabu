@@ -82,15 +82,13 @@ diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
 diff --git a/bsd/conf/files b/bsd/conf/files
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -108,6 +108,64 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -108,6 +108,50 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c         optional config_cpu_counters
 +bsd/dev/board/soc.c	standard
 +bsd/dev/board/input.c	standard
 +bsd/dev/board/drivers.c	standard
-+bsd/dev/board/virtio_input.c	standard
-+bsd/dev/board/goodix.c	standard
 +bsd/dev/board/bt_uart.c	standard
 +bsd/dev/board/slpi.c	standard
 +bsd/dev/board/usbhost.c	standard
@@ -100,7 +98,6 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/venus.c	standard
 +bsd/dev/board/sensors_see.c	standard
 +bsd/dev/board/bt_host.c	standard
-+bsd/dev/board/fts.c	standard
 +bsd/dev/board/nt36523.c	standard
 +bsd/dev/board/cputop.c	standard
 +bsd/dev/board/buttons.c	standard
@@ -110,7 +107,6 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/ufshc.c	standard
 +bsd/dev/board/net.c	standard
 +bsd/dev/board/usbnet.c	standard
-+bsd/dev/board/virtio_net.c	standard
 +bsd/dev/board/apple80211.c	standard
 +bsd/dev/board/cpufreq.c	standard
 +bsd/dev/board/scmi_perf.c	standard
@@ -118,36 +114,26 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/dev/board/bench.c	standard
 +bsd/dev/board/adreno.c	standard
 +bsd/dev/board/audio.c	standard
-+bsd/dev/board/virtio_sound.c	standard
 +bsd/dev/board/speaker.c	standard
 +bsd/dev/board/guard.c	standard
-+bsd/dev/board/haptic.c	standard
-+bsd/dev/board/torch.c	standard
 +bsd/dev/board/board.c	standard
 +bsd/dev/board/backlight.c	standard
 +bsd/dev/board/thermal.c	standard
 +bsd/dev/board/camera.c	standard
 +bsd/dev/board/mic.c	standard
-+bsd/dev/board/qca6390.c	standard
-+bsd/dev/board/wifi.c	standard
 +bsd/dev/board/adsp.c	standard
 +bsd/dev/board/image.c	standard
-+bsd/dev/board/virtio_blk.c	standard
-+bsd/dev/board/sparse.c	standard
 +bsd/dev/board/sound.c	standard
 +bsd/dev/board/qmi.c	standard
-+bsd/dev/board/wlfw.c	standard
 +bsd/dev/board/mpss.c	standard
 +bsd/dev/board/ipa.c	standard
 +bsd/dev/board/nas.c	standard
 +bsd/dev/board/cell.c	standard
-+bsd/dev/board/lx.c	standard
 +bsd/dev/board/sta.c	standard
-+bsd/dev/board/apfs_check.c	optional apfs
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +213,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +199,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -200,7 +186,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -380,6 +484,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -380,6 +470,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -208,7 +194,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -403,6 +508,7 @@ bsd/kern/kern_debug.c			standard
+@@ -403,6 +494,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
@@ -243,7 +229,7 @@ diff --git a/iokit/IOKit/IOCircularDataQueueImplementation.h b/iokit/IOKit/IOCir
 diff --git a/iokit/conf/files b/iokit/conf/files
 --- a/iokit/conf/files
 +++ b/iokit/conf/files
-@@ -80,6 +80,16 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
+@@ -80,6 +80,15 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
  iokit/Kernel/IOGuardPageMemoryDescriptor.cpp		optional iokitcpp
  
  iokit/Kernel/IOPlatformExpert.cpp			optional iokitcpp
@@ -253,14 +239,13 @@ diff --git a/iokit/conf/files b/iokit/conf/files
 +iokit/Kernel/BoardGPU.cpp				optional iokitcpp
 +iokit/Kernel/BoardWLAN.cpp			optional iokitcpp
 +iokit/Kernel/BoardBattery.cpp			optional iokitcpp
-+iokit/Kernel/BoardHaptics.cpp			optional iokitcpp
 +iokit/Kernel/BoardBluetooth.cpp			optional iokitcpp
 +iokit/Kernel/MiniAppleKeyStore.cpp			optional iokitcpp
 +iokit/Kernel/MiniIONetworkStack.cpp			optional iokitcpp
  iokit/Kernel/IOPlatformIO.cpp				optional iokitcpp
  
  iokit/Kernel/IOCPU.cpp					optional iokitcpp
-@@ -111,8 +121,10 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
+@@ -111,8 +120,10 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIOUserClient2022Entitlements.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIOServiceUserNotification.cpp optional iokitcpp
  iokit/Tests/TestServices/TestIODataQueues.cpp optional iokitcpp

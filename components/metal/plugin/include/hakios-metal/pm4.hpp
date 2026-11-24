@@ -1,14 +1,3 @@
-// The Adreno command processor's packets (PM4), as the A6xx family reads them (here the Adreno 7c+ Gen 3 of the
-// SM7325, chip id 0x06030500, an A635-family part to Mesa).
-//
-// Two kinds are written here, the same two freedreno writes on these GPUs:
-//   type 4   "write COUNT registers from REG on":  0x4 << 28 | count | parity(count) << 7 | reg << 8 | parity(reg) << 27
-//   type 7   "run OPCODE with COUNT words":        0x7 << 28 | count | parity(count) << 15 | opcode << 16 | parity(opcode) << 23
-// The parity bits are odd parity of the field they follow. The command processor checks them and stops on a wrong one
-// (a hang of the GPU, not an error the program sees), so they are worked out here and checked by the tests against
-// numbers taken from Mesa (src/freedreno/common/freedreno_pm4.h, pm4_pkt4_hdr and pm4_pkt7_hdr).
-//
-// The opcodes are Mesa's src/freedreno/registers/adreno/adreno_pm4.xml, checked one by one against it.
 #pragma once
 #include <algorithm>
 
@@ -19,17 +8,16 @@
 namespace hakios::metal::pm4 {
 
 enum Opcode : uint8_t {
-    kNop = 0x10,              // CP_NOP: the words that follow are skipped (markers, padding)
-    kWaitMemWrites = 0x12,    // CP_WAIT_MEM_WRITES: the memory writes before it have landed
-    kWaitForMe = 0x13,        // CP_WAIT_FOR_ME: the micro engine has caught up with the prefetch parser
-    kWaitForIdle = 0x26,      // CP_WAIT_FOR_IDLE: everything before it is done
-    kMemWrite = 0x3d,         // CP_MEM_WRITE: address (2 words), then the words to write there
-    kIndirectBuffer = 0x3f,   // CP_INDIRECT_BUFFER: address (2 words), size in words
-    kMemToMem = 0x73,         // CP_MEM_TO_MEM
-    kMemcpy = 0x75,           // CP_MEMCPY (A6xx and later): words, source (2 words), destination (2 words)
+    kNop = 0x10,
+    kWaitMemWrites = 0x12,
+    kWaitForMe = 0x13,
+    kWaitForIdle = 0x26,
+    kMemWrite = 0x3d,
+    kIndirectBuffer = 0x3f,
+    kMemToMem = 0x73,
+    kMemcpy = 0x75,
 };
 
-// odd parity of the low 32 bits: 1 when the number of ones is even, so that the field and its bit have an odd count
 constexpr uint32_t oddParity(uint32_t v) {
     v ^= v >> 16;
     v ^= v >> 8;
@@ -40,8 +28,8 @@ constexpr uint32_t oddParity(uint32_t v) {
 
 constexpr uint32_t kType4 = 0x40000000u;
 constexpr uint32_t kType7 = 0x70000000u;
-constexpr uint32_t kMaxType4Count = 0x7e;     // a type-4 count has 7 bits, and Mesa keeps it below 0x7f
-constexpr uint32_t kMaxType7Count = 0x3fff;   // a type-7 count has 14 bits
+constexpr uint32_t kMaxType4Count = 0x7e;
+constexpr uint32_t kMaxType7Count = 0x3fff;
 
 constexpr uint32_t type4(uint32_t reg, uint32_t count) {
     return kType4 | count | oddParity(count) << 7 | (reg & 0x3ffffu) << 8 | oddParity(reg) << 27;
@@ -51,17 +39,15 @@ constexpr uint32_t type7(uint32_t opcode, uint32_t count) {
     return kType7 | count | oddParity(count) << 15 | (opcode & 0x7fu) << 16 | oddParity(opcode) << 23;
 }
 
-// What a header says, and whether its parity holds: for the tests and for reading a stream back (the fake GPU).
 struct Header {
     enum Kind { kRegisters, kCommand, kBad } kind = kBad;
-    uint32_t reg = 0;         // type 4: the first register
-    uint32_t opcode = 0;      // type 7
-    uint32_t count = 0;       // the words after the header
+    uint32_t reg = 0;
+    uint32_t opcode = 0;
+    uint32_t count = 0;
 };
 
 Header decode(uint32_t word);
 
-// A stream of packets being written. Addresses are the GPU's (the IOVA of a buffer plus an offset).
 class Stream {
 public:
     void registers(uint32_t reg, const uint32_t* values, uint32_t count);
@@ -72,17 +58,12 @@ public:
     void memWrite(uint64_t address, const uint32_t* values, uint32_t count);
     void memcpy(uint64_t destination, uint64_t source, uint32_t words);
     void indirect(uint64_t address, uint32_t words);
-    // any type-7 packet: OPCODE with WORDS after its header (the compute dispatch's packets, compute.cpp)
     void packet(uint32_t opcode, const uint32_t* words, uint32_t count);
 
-    // room for EXTRA more words without the vector moving mid-append: grown by doubling, from 64 Ki words at least
-    // (a draw appends a few hundred words a run of register writes at a time; each regrowth of a pass's stream copied it
-    // whole and gave the old block back to the system: the window server's draws spent a fifth of their time so)
     void ensure(size_t extra) {
         const size_t need = words_.size() + extra;
         if (need > words_.capacity()) words_.reserve(std::max(need, std::max<size_t>(words_.capacity() * 2, 65536)));
     }
-    // Reserve a bounded append once; the caller fills the region and trims unused words afterwards.
     uint32_t* appendRegion(size_t count) {
         ensure(count);
         const size_t at = words_.size();
@@ -93,11 +74,8 @@ public:
     const std::vector<uint32_t>& words() const { return words_; }
     size_t size() const { return words_.size(); }
     size_t capacity() const { return words_.capacity(); }
-    void clear() { words_.clear(); }   // (the memory stays: a stream used again grows no more)
+    void clear() { words_.clear(); }
     void reserve(size_t words) { words_.reserve(words); }
-    // the words' memory handed on, the stream left empty; and memory taken over, emptied: a command buffer's stream goes
-    // back to its queue once its words are in the GPU's buffer, so that the next command buffer does not grow its own
-    // from 512 words again, every doubling a copy and every large free a madvise (CommandQueue::submit)
     std::vector<uint32_t> release() {
         std::vector<uint32_t> w = std::move(words_);
         words_.clear();
@@ -110,7 +88,6 @@ public:
 
 private:
     void command(uint32_t opcode, uint32_t count);
-    // a stream's first words: room for a draw's at once (most streams are a draw's or a pass's head), not a word at a time
     void ready() {
         if (words_.capacity() == 0) words_.reserve(512);
     }
@@ -121,4 +98,4 @@ private:
     std::vector<uint32_t> words_;
 };
 
-}  // namespace hakios::metal::pm4
+}

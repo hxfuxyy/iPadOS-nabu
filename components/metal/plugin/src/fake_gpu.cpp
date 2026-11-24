@@ -11,10 +11,6 @@
 namespace hakios::metal {
 
 namespace {
-// The fake GPU reads a header with arithmetic of its own and not with pm4::decode: while the two were one function an
-// encoder whose parity bit was even passed every test here, and only the comparison with Mesa's formula (pm4_test.cpp)
-// said so. The command processor does not share the encoder's code either. Odd parity: the bit is 1 when the field has
-// an even number of ones, so that field and bit together have an odd count.
 uint32_t oddBit(uint32_t field) { return (__builtin_popcount(field) & 1) ^ 1u; }
 
 pm4::Header readHeader(uint32_t w) {
@@ -46,10 +42,8 @@ std::string text(const char* format, uint64_t a = 0, uint64_t b = 0, uint64_t c 
     return buffer;
 }
 
-// a field read back the way the registers hold it, from a6xx.hpp's masks (the fake decodes; the encoder encodes)
 uint32_t fieldOf(uint32_t word, uint32_t mask, uint32_t shift) { return (word & mask) >> shift; }
 
-// the pixel size of the formats this model knows (texture.hpp's, by their FMT: fd6_format_table.c); 0 for another
 uint32_t bytesPerPixel(uint32_t fmt) {
     switch (fmt) {
     case a6xx::FMT6_A8_UNORM: return 1;
@@ -73,7 +67,6 @@ uint32_t bytesPerPixel(uint32_t fmt) {
     case a6xx::FMT6_16_16_16_16_FLOAT: return 8;
     case a6xx::FMT6_32_32_32_32_FLOAT: return 16;
     case a6xx::FMT6_32_32_32_32_UINT: return 16;
-    // the integer and snorm colour formats, sized from their names
     case a6xx::FMT6_8_SNORM: return 1;
     case a6xx::FMT6_8_SINT: return 1;
     case a6xx::FMT6_16_SNORM: return 2;
@@ -99,10 +92,7 @@ uint32_t bytesPerPixel(uint32_t fmt) {
     }
 }
 
-// one element of a vertex attribute in the formats render.cpp serves (fd6_format_table.c's vertex column); 0 for another
 uint32_t vertexElementBytes(uint32_t fmt) {
-    // the element's size read off the format's name, channel widths summed: kept apart from render.cpp's table, so a
-    // size the driver gets wrong there faults here
     switch (fmt) {
     case a6xx::FMT6_8_UNORM: return 1;
     case a6xx::FMT6_8_SNORM: return 1;
@@ -165,7 +155,7 @@ bool allZero(const uint32_t* d, uint32_t n) {
     }
     return true;
 }
-}  // namespace
+}
 
 FakeGpu::FakeGpu(bool async, uint32_t delayUs, bool recovers) : async_(async), recovers_(recovers), delayUs_(delayUs) {
     if (async_) {
@@ -222,8 +212,6 @@ void FakeGpu::addSurface(uint32_t id, uint32_t width, uint32_t height, uint32_t 
                          bool client) {
     std::lock_guard<std::mutex> g(lock_);
     Surface s{width, height, rowBytes, pixelFormat, offset, planes, client, {}, 0};
-    // (a two-plane surface carries an NV12 chroma plane of the same row bytes after the luma, as IOSurface lays out a
-    // '420f' one: the kernel maps the whole allocation, so the fake's memory holds both)
     const uint64_t chroma = planes == 2 ? uint64_t(rowBytes) * ((height + 1) / 2) : 0;
     s.bytes.resize((uint64_t(offset) + uint64_t(rowBytes) * height + chroma + 0xfff) & ~0xfffull);
     surfaces_[id] = std::move(s);
@@ -276,11 +264,6 @@ void FakeGpu::fault(const std::string& why) {
     stats_.lastFault = why;
 }
 
-// UBWC images. The hardware's compressed form is not reproduced: each byte of an image lies where linear rows of the
-// same pitch would put it, XORed with a mask of its offset from the image's start -- so that a reader with the image's
-// base and pitch and the UBWC view gets the pixels back, and any other (linear rows, another pitch, another image's
-// mask) gets noise. The flag buffer's memory is not written: the driver clears it before the GPU first sees the image,
-// and the first register that names the image finds it so or faults; every later one must name the same.
 void FakeGpu::ubwcCode(uint64_t base, uint64_t at, uint8_t* p, uint64_t n) {
     for (uint64_t i = 0; i < n; i++) {
         const uint64_t o = at - base + i;
@@ -302,7 +285,6 @@ FakeGpu::Ubwc* FakeGpu::ubwcImage(uint64_t base, uint64_t flags, uint32_t flagPi
         if (u.flagLayer == 0) u.flagLayer = flagLayer;
         return &u;
     }
-    // (fdl6_layout puts the flag buffer first, the data after it in the same buffer: fd6_layout.c:304-318)
     const uint8_t* f = flags < base ? at(flags, base - flags) : nullptr;
     if (f == nullptr || flagPitch == 0 || pitch == 0) {
         fault(who + text(": a UBWC image at %#llx with its flag buffer at %#llx, ", base, flags) +
@@ -351,11 +333,6 @@ uint32_t FakeGpu::reg(uint32_t r) const {
 
 uint64_t FakeGpu::reg64(uint32_t r) const { return reg(r) | uint64_t(reg(r + 1)) << 32; }
 
-// CP_LOAD_STATE6_FRAG, _GEOM or the plain CP_LOAD_STATE6: a program, constants or descriptors into one stage's state
-// block. Which opcode may load which block is Mesa's pairing (tu6_stage2opcode, tu_shader.cc:1349; fd6_stage2opcode,
-// fd6_emit.h:331-334): the compute blocks by _FRAG (computerator, fd6_compute), the vertex stage's by _GEOM, the
-// fragment stage's by _FRAG; the 3D IBO table (SB6_IBO, plain CP_LOAD_STATE6) has no non-bindless witness in Mesa 25.0.7
-// and is not taken.
 bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
     using namespace a6xx;
     const char* op = opcode == CP_LOAD_STATE6_FRAG ? "CP_LOAD_STATE6_FRAG" : opcode == CP_LOAD_STATE6_GEOM ? "CP_LOAD_STATE6_GEOM" : "CP_LOAD_STATE6";
@@ -369,7 +346,7 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
     uint32_t src = fieldOf(w0, CP_LOAD_STATE6_0_STATE_SRC__MASK, CP_LOAD_STATE6_0_STATE_SRC__SHIFT);
     uint32_t block = fieldOf(w0, CP_LOAD_STATE6_0_STATE_BLOCK__MASK, CP_LOAD_STATE6_0_STATE_BLOCK__SHIFT);
     uint32_t units = fieldOf(w0, CP_LOAD_STATE6_0_NUM_UNIT__MASK, CP_LOAD_STATE6_0_NUM_UNIT__SHIFT);
-    StageLoads* xs = nullptr;   // the graphics stage the block belongs to; nullptr for the compute stage's blocks
+    StageLoads* xs = nullptr;
     const char* stage = "compute";
     switch (block) {
     case SB6_CS_SHADER:
@@ -398,8 +375,6 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
         stage = "fragment";
         break;
     case SB6_IBO:
-        // the 3D pipeline's one IBO table, by the plain CP_LOAD_STATE6 (tu_pipeline.cc:183) and as ST6_SHADER: 64-byte
-        // descriptors from memory, judged at the draw against SP_IBO and SP_IBO_COUNT
         if (opcode != CP_LOAD_STATE6 || type != ST6_SHADER || src != SS6_INDIRECT || count != 3) {
             fault(std::string(op) + text(" into SB6_IBO of type %llu, source %llu: the plain CP_LOAD_STATE6 of ST6_SHADER from memory is what this GPU model runs", type, src));
             return false;
@@ -419,10 +394,6 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
         fault(std::string(op) + text(" for state block %llu: not one this GPU model runs", block));
         return false;
     }
-    // what a unit is depends on the block as well as the type: in a shader block ST6_SHADER is 16 instructions (128
-    // bytes), ST6_CONSTANTS a vec4, ST6_IBO a 64-byte descriptor; in a texture block ST6_SHADER is a 16-byte sampler
-    // descriptor and ST6_CONSTANTS a 64-byte texture descriptor (Gallium's fd6_texture.cc:593-687 is the only reading of
-    // the block's two types, and nothing else may be loaded into it)
     bool texBlock = block == SB6_CS_TEX || block == SB6_VS_TEX || block == SB6_FS_TEX;
     if (texBlock && type != ST6_SHADER && type != ST6_CONSTANTS) {
         fault(text("a load of type %llu into the ", type) + stage + " texture block (SB6_" + (xs == nullptr ? "CS" : xs == &vs_ ? "VS" : "FS") +
@@ -456,8 +427,6 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
         }
         from = (p[1] & CP_LOAD_STATE6_1_EXT_SRC_ADDR__MASK) | uint64_t(p[2]) << 32;
         if (type == ST6_CONSTANTS && from % 16 != 0) {
-            // the CP reads an indirect source from the address rounded down to 16 bytes (probe 9o4): constants from
-            // anywhere else load the bytes before the ones asked for
             fault(text("constants loaded from %#llx, which is not a multiple of 16: the CP would read from %#llx", from, from & ~0xfull));
             return false;
         }
@@ -498,7 +467,6 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
         cs_.iboUnits = units;
         break;
     case ST6_UBO:
-        // the descriptors themselves, two words each, as the draw (or the dispatch) will read them: from the packet
         if (src == SS6_DIRECT) {
             auto& u = xs ? xs->ubos : cs_.ubos;
             u.resize(std::max<size_t>(u.size(), dstOff + units));
@@ -514,8 +482,6 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
     return true;
 }
 
-// The IBO descriptors at TABLE, NIBO of them, as a dispatch's and a draw's are judged: each a buffer view whose
-// elements lie inside a buffer or a 2D image check2d takes, never all zeros.
 bool FakeGpu::checkIboDescriptors(uint64_t table, uint32_t nibo) {
     using namespace a6xx;
     const uint8_t* bytes = at(table, uint64_t(nibo) * 64);
@@ -527,8 +493,6 @@ bool FakeGpu::checkIboDescriptors(uint64_t table, uint32_t nibo) {
         uint32_t d[kTexConstDwords];
         memcpy(d, bytes + 64 * i, sizeof d);
         if (allZero(d, kTexConstDwords)) {
-            // an unaddressed slot gets a hole descriptor over real memory (compute.hpp); a zero one is what no Mesa
-            // driver puts in a bound IBO table, and what a slot nobody wrote would look like
             fault(text("IBO %llu is all zeros: an unaddressed slot gets a hole descriptor, not zeros", i));
             return false;
         }
@@ -557,12 +521,6 @@ bool FakeGpu::checkIboDescriptors(uint64_t table, uint32_t nibo) {
     return true;
 }
 
-// A 2D descriptor of a linear texture or image, as fdl6_view_init writes one (fd6_view.c:232-250 for the sampled view,
-// 383-397 for the storage one): a format this model knows, a width and height of at least 1, a pitch that holds a row
-// and is a multiple of 64 bytes (of 64 << PITCHALIGN for the sampled view, which carries the alignment the layout chose;
-// the storage view carries no PITCHALIGN), a base 64-byte aligned (fdl6_layout's base_align), the rows inside a buffer
-// counted to a multiple of 4 as the layout counts them for its last level (fd6_layout.c:249-250: the TP may over-fetch
-// them), one level, and its layers (if more than one) apart by ARRAY_PITCH inside the buffer.
 bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool sampled) {
     using namespace a6xx;
     const std::string who = std::string(what) + " " + std::to_string(i);
@@ -581,15 +539,11 @@ bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool samp
     uint64_t pitch = fieldOf(d[2], A6XX_TEX_CONST_2_PITCH__MASK, A6XX_TEX_CONST_2_PITCH__SHIFT);
     uint32_t pitchalign = sampled ? fieldOf(d[2], A6XX_TEX_CONST_2_PITCHALIGN__MASK, A6XX_TEX_CONST_2_PITCHALIGN__SHIFT) : 0;
     uint64_t unit = 64ull << pitchalign;
-    // (a multisample view's rows hold its SAMPLES samples a pixel side by side)
     const uint32_t ns = sampled ? 1u << fieldOf(d[0], A6XX_TEX_CONST_0_SAMPLES__MASK, A6XX_TEX_CONST_0_SAMPLES__SHIFT) : 1u;
     bpp *= ns;
     uint64_t base = d[4] | uint64_t(fieldOf(d[5], A6XX_TEX_CONST_5_BASE_HI__MASK, A6XX_TEX_CONST_5_BASE_HI__SHIFT)) << 32;
     const uint32_t tile = fieldOf(d[0], A6XX_TEX_CONST_0_TILE_MODE__MASK, A6XX_TEX_CONST_0_TILE_MODE__SHIFT);
-    // (GMEM's layout first: its rows are the bin's, not the image's)
     if (tile == TILE6_2) {
-        // a bin in GMEM (a framebuffer fetch in a tile, tu_emit_input_attachments): sampled, in a tile, a 2D of one
-        // layer whose rows are the bin's, below the CCU's colour cache -- nothing of memory is read
         uint32_t binW = 0, binH = 0, win[4] = {};
         if (!sampled || !inTile_ || !tileState(&binW, &binH, win)) {
             if (inTile_) return false;
@@ -614,12 +568,7 @@ bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool samp
               text("%llu bytes (64 << PITCHALIGN %llu)", unit, pitchalign));
         return false;
     }
-    // linear, or a depth layout's tiles (TILE6_3 on every level, so TILE_ALL; 32 bits a texel, its rows counted to 16 as
-    // fdl6_tile_alignment counts them) -- sampled only, nothing stores into tiles here
     if (tile == TILE6_3 && (d[3] & A6XX_TEX_CONST_3_FLAG) != 0) {
-        // a UBWC texture (fdl6_view_init's view of one, fd6_view.c:294-306): sampled, never an image (no UBWC through the
-        // IBO path before A7XX), the tiled layout's WZYX, and the flag buffer its writers named; read only once
-        // something wrote it -- what this model knows of its contents
         const uint64_t ubase = uint64_t(d[4]) | uint64_t(d[5] & 0x1ffff) << 32;
         const uint64_t flags = uint64_t(d[7]) | uint64_t(d[8] & 0x1ffff) << 32;
         const uint32_t flagPitch = (d[10] & 0x7fu) << 6, flagLayer = (d[9] & 0x1ffffu) << 6;
@@ -658,10 +607,7 @@ bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool samp
         fault(who + ": more than one level: not what this GPU model runs");
         return false;
     }
-    // more than one layer (a 2D array, or a 3D view's slices): each its rows ARRAY_PITCH after the last, as fdl6_layout
-    // lays them out 4 KiB aligned (fd6_layout.c:245-262), and the last layer inside the same buffer as the first
     uint32_t depth = fieldOf(d[5], A6XX_TEX_CONST_5_DEPTH__MASK, A6XX_TEX_CONST_5_DEPTH__SHIFT);
-    // (a cube view counts cubes: its layers are six times DEPTH)
     if (fieldOf(d[2], A6XX_TEX_CONST_2_TYPE__MASK, A6XX_TEX_CONST_2_TYPE__SHIFT) == A6XX_TEX_CUBE) depth *= 6;
     if (depth == 0) {
         fault(who + ": DEPTH 0");
@@ -678,9 +624,6 @@ bool FakeGpu::check2d(const uint32_t* d, const char* what, uint32_t i, bool samp
     return true;
 }
 
-// A sampler descriptor: the last word has no fields and both Mesa drivers write 0; the wrap modes are a6xx_tex_clamp's
-// (0 to 4); a border clamp (CLAMP_TO_BORDER, 3) reads entry BCOLOR of the table at SP_TP_BORDER_COLOR_BASE_ADDR, so
-// that register must have been written (Gallium writes it at every batch start) and point at an entry inside a buffer.
 bool FakeGpu::checkSampler(const uint32_t* d, uint32_t i) {
     using namespace a6xx;
     if (d[3] != 0) {
@@ -713,8 +656,6 @@ bool FakeGpu::checkSampler(const uint32_t* d, uint32_t i) {
     return true;
 }
 
-// CP_EXEC_CS: the dispatch itself. Everything the registers and the loads say about it has to hold together; what
-// the real GPU does with state that does not is hang, and that is what a fault stands for here.
 bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
     using namespace a6xx;
     if (count != 4) {
@@ -786,7 +727,6 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
             fault("CP_EXEC_CS with 0 work groups along an axis");
             return false;
         }
-        // (an indirect dispatch's NDRANGE global sizes are the CP's to fill from the counts, as it runs: turnip leaves them 0)
         if (!indirect && global[i] != local[i] * groups[i]) {
             fault(text("HLSQ_CS_NDRANGE global size %llu is not the local size %llu times the %llu groups CP_EXEC_CS asks for", global[i],
                        local[i], groups[i]));
@@ -808,7 +748,6 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
             return false;
         }
     }
-    // --- the texture state, when the dispatch has any: Gallium's CS_TEX group (fd6_texture.cc:582-687) ---
     uint32_t texCount = reg(REG_A6XX_SP_CS_TEX_COUNT);
     uint64_t texTable = 0, sampTable = 0;
     if (texCount != 0) {
@@ -823,8 +762,6 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
             fault(text("the texture descriptors at %#llx: outside every buffer or not 64-byte aligned", texTable));
             return false;
         }
-        // one sampler at least: an isaml names s#0 whether or not the kernel has a sampler, and Mesa never leaves a bound
-        // texture without one
         if (!cs_.sampLoaded || cs_.sampFrom != sampTable || cs_.sampUnits == 0) {
             fault("the sampler descriptors were not loaded from where SP_CS_TEX_SAMP points (a texture load needs at least one)");
             return false;
@@ -837,15 +774,13 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
         uint32_t ntex = fieldOf(config, A6XX_SP_CS_CONFIG_NTEX__MASK, A6XX_SP_CS_CONFIG_NTEX__SHIFT);
         uint32_t nsamp = fieldOf(config, A6XX_SP_CS_CONFIG_NSAMP__MASK, A6XX_SP_CS_CONFIG_NSAMP__SHIFT);
         if (ntex < texCount || ntex != nsamp) {
-            // ir3's num_samp counts the images too, so NTEX may exceed the table (Gallium's stream for every shader with
-            // an image); less than the table, or NTEX and NSAMP apart, is a stream nobody emits
             fault(text("SP_CS_CONFIG names %llu textures and %llu samplers; SP_CS_TEX_COUNT says %llu (NTEX must cover it and equal NSAMP)", ntex, nsamp, texCount));
             return false;
         }
         for (uint32_t i = 0; i < texCount; i++) {
             uint32_t d[kTexConstDwords];
             memcpy(d, texBytes + 64 * i, sizeof d);
-            if (allZero(d, kTexConstDwords)) continue;   // Gallium's dummy_view for a slot the kernel does not read
+            if (allZero(d, kTexConstDwords)) continue;
             const uint32_t ty = fieldOf(d[2], A6XX_TEX_CONST_2_TYPE__MASK, A6XX_TEX_CONST_2_TYPE__SHIFT);
             if (ty != A6XX_TEX_2D && ty != A6XX_TEX_3D && ty != A6XX_TEX_1D && ty != A6XX_TEX_CUBE) {
                 fault(text("texture %llu is of type %llu: not a 1D, 2D, cube or 3D descriptor this GPU model runs", i, fieldOf(d[2], A6XX_TEX_CONST_2_TYPE__MASK, A6XX_TEX_CONST_2_TYPE__SHIFT)));
@@ -863,7 +798,6 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
             }
         }
     }
-    // (a base is a multiple of 4: probe 9o2 measured the ldc taking one at 4, 8 and 120 as given, not rounded to a vec4)
     for (size_t u = 0; u < cs_.ubos.size(); u++) {
         const UboDescriptor& ub = cs_.ubos[u];
         if (ub.base == 0 && ub.vec4s == 0) continue;
@@ -900,15 +834,10 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
         d.samp.resize(cs_.sampUnits);
         memcpy(d.samp.data(), at(sampTable, uint64_t(cs_.sampUnits) * 16), uint64_t(cs_.sampUnits) * 16);
     }
-    cs_ = CsState{};   // the next dispatch loads its own
+    cs_ = CsState{};
     return true;
 }
 
-// One graphics stage's program at the draw, by the rules CP_EXEC_CS applies to the compute stage's: enabled in both
-// HLSQ_xS_CNTL and SP_xS_CONFIG, an instrlen, the program 128-byte aligned (turnip's assert, tu_shader.cc:1313-1316: the
-// ST6_SHADER preload unit) and instrlen * 128 bytes inside a buffer, preloaded from exactly there by the stage's own
-// opcode and block with at most instrlen units, every constant load within the decoded CONSTLEN (the field holds
-// constlen >> 2, a6xx.xml.h:10201-10205).
 bool FakeGpu::checkStageProgram(const char* what, const StageLoads& xs, uint32_t instrlenReg, uint32_t objStartReg, uint32_t hlsqCntl, uint32_t spConfig,
                                 uint32_t* instrlen, uint64_t* program, uint32_t* constlen) {
     using namespace a6xx;
@@ -944,10 +873,6 @@ bool FakeGpu::checkStageProgram(const char* what, const StageLoads& xs, uint32_t
     return true;
 }
 
-// CP_BLIT: the 2D engine. The solid fill a Clear is (r2d_setup_common with clear = true, tu_clear_blit.cc:455-521), and
-// the copy render::encodeBlit writes (clear false: SP_PS_2D_SRC_* the source, GRAS_2D_SRC_* its rectangle): texel for
-// texel at the same size, bilinear at another with FILTER (each destination pixel's centre mapped into the source),
-// nearest without. Only between linear images of one format: a conversion is not modelled.
 bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
     using namespace a6xx;
     if (count != 1 || fieldOf(p[0], CP_BLIT_0_OP__MASK, CP_BLIT_0_OP__SHIFT) != BLIT_OP_SCALE) {
@@ -975,10 +900,8 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
         return false;
     }
     const uint32_t bpp = bytesPerPixel(fmt);
-    // a linear image of a known format, or the one tiled image this driver makes: a depth texture (FMT6_32_FLOAT, TILE6_3)
     const uint32_t tile = fieldOf(info, A6XX_RB_2D_DST_INFO_TILE_MODE__MASK, A6XX_RB_2D_DST_INFO_TILE_MODE__SHIFT);
     const bool tiled = tile == TILE6_3 && (fmt == FMT6_32_FLOAT || fmt == FMT6_8_UINT);
-    // ...or a UBWC one (TILE6_3 with FLAGS, RGBA8-sized, WZYX): what a copy or a Clear writes a compressed texture through
     const bool ubwc = tile == TILE6_3 && (info & A6XX_RB_2D_DST_INFO_FLAGS) != 0 && fmt == FMT6_8_8_8_8_UNORM &&
                       fieldOf(info, A6XX_RB_2D_DST_INFO_COLOR_SWAP__MASK, A6XX_RB_2D_DST_INFO_COLOR_SWAP__SHIFT) == WZYX;
     if (bpp == 0 || (tile != TILE6_LINEAR && !tiled && !ubwc) || (tile == TILE6_LINEAR && (info & A6XX_RB_2D_DST_INFO_FLAGS) != 0)) {
@@ -986,7 +909,6 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
               ": a linear image of a known format, a TILE6_3 depth texture, or an RGBA8 UBWC image (TILE6_3, FLAGS, WZYX) is what this GPU model fills");
         return false;
     }
-    // the intermediate format turnip's format_to_ifmt picks for each (tu_clear_blit.cc:41-71): by the red channel's size
     const uint32_t ifmt = fieldOf(rb, A6XX_RB_2D_BLIT_CNTL_IFMT__MASK, A6XX_RB_2D_BLIT_CNTL_IFMT__SHIFT);
     const bool srgbIfmt = ifmt == R2D_UNORM8_SRGB;
     uint32_t want = 0;
@@ -1020,8 +942,6 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
         fault(text("a fill of (%llu, %llu) to ", x0, y0) + text("(%llu, %llu) with a pitch of ", x1, y1) + text("%llu bytes at %#llx: an empty rectangle, rows wider than the pitch or a base not 64-aligned", pitch, base));
         return false;
     }
-    // a UBWC destination: the image its flag buffer names (RB_2D_DST_FLAGS: the address, then the pitch, which has no
-    // layer field here), its rectangle inside its buffer; a linear one never over a UBWC image's memory
     Ubwc* image = nullptr;
     if (ubwc) {
         image = ubwcImage(base, reg64(REG_A6XX_RB_2D_DST_FLAGS), (reg(REG_A6XX_RB_2D_DST_FLAGS + 2) & 0xffu) << 6, 0, pitch,
@@ -1038,9 +958,6 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
         return execCopy(fmt, bpp, ifmt, x0, y0, x1, y1, base, pitch, tiled, image);
     }
     if (tiled) {
-        // a TILE6_3 image: 4096-aligned, the pitch a multiple of 256 bytes, its rows counted to 16 (fdl6_tile_alignment
-        // for cpp 4). Its bytes are in an order this model does not reproduce, so the fill is judged and not written.
-        // (an S8 plane: cpp 1, so its pitch is a multiple of 128 bytes and its rows are counted to 32)
         const bool s8 = fmt == FMT6_8_UINT;
         const uint64_t rows = (uint64_t(y1) + 1 + (s8 ? 31 : 15)) / (s8 ? 32 : 16) * (s8 ? 32 : 16);
         if (base % 4096 != 0 || pitch % (s8 ? 128 : 256) != 0 || at(base, rows * pitch) == nullptr) {
@@ -1059,7 +976,6 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
         fault(text("a fill at %#llx, %llu rows of %llu bytes: outside every buffer", base, y1 - y0 + 1, pitch));
         return false;
     }
-    // one pixel's bytes from the four solid words: 8-bit channels in the swap's order (WXYZ puts B first), halfs and words as they are
     const uint32_t swap = fieldOf(info, A6XX_RB_2D_DST_INFO_COLOR_SWAP__MASK, A6XX_RB_2D_DST_INFO_COLOR_SWAP__SHIFT);
     uint32_t c[4];
     for (uint32_t i = 0; i < 4; i++) c[i] = reg(REG_A6XX_RB_2D_SRC_SOLID_C0 + i);
@@ -1067,10 +983,8 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
     if (ifmt == R2D_UNORM8 || ifmt == R2D_UNORM8_SRGB) {
         static const uint32_t rgba[4] = {0, 1, 2, 3}, bgra[4] = {2, 1, 0, 3};
         for (uint32_t i = 0; i < bpp; i++) pixel[i] = uint8_t(c[(swap == WXYZ ? bgra : rgba)[i]]);
-        if (fmt == FMT6_A8_UNORM) pixel[0] = uint8_t(c[3]);   // the one channel is alpha: the fill's fourth word (as measured, probe 9v)
+        if (fmt == FMT6_A8_UNORM) pixel[0] = uint8_t(c[3]);
         if (fmt == FMT6_5_6_5_UNORM || fmt == FMT6_5_5_5_1_UNORM) {
-            // packed from the low bits in the swap's order, each 8-bit value cut to the channel's width by rounding
-            // (probe 9v2 measures the layout: BGR5A1 cleared to red and alpha is 0xfc00)
             static const uint32_t rgba[4] = {0, 1, 2, 3}, bgra[4] = {2, 1, 0, 3};
             const uint32_t* order = swap == WXYZ ? bgra : rgba;
             const uint32_t w565[3] = {5, 6, 5}, w5551[4] = {5, 5, 5, 1};
@@ -1098,7 +1012,7 @@ bool FakeGpu::execBlit(const uint32_t* p, uint32_t count) {
         stats_.ubwcFills++;
     }
     stats_.fills++;
-    drawsInSubmission_++;   // the fill sits in the CCU as a draw's colour does: the same two flushes must follow it
+    drawsInSubmission_++;
     drawsWithoutCcuFlush_++;
     drawsWithoutCacheFlush_++;
     return true;
@@ -1116,11 +1030,7 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
     const uint32_t stile = fieldOf(info, A6XX_SP_PS_2D_SRC_INFO_TILE_MODE__MASK, A6XX_SP_PS_2D_SRC_INFO_TILE_MODE__SHIFT);
     const uint32_t sswap = fieldOf(info, A6XX_SP_PS_2D_SRC_INFO_COLOR_SWAP__MASK, A6XX_SP_PS_2D_SRC_INFO_COLOR_SWAP__SHIFT);
     const uint32_t dswap = fieldOf(reg(REG_A6XX_RB_2D_DST_INFO), A6XX_RB_2D_DST_INFO_COLOR_SWAP__MASK, A6XX_RB_2D_DST_INFO_COLOR_SWAP__SHIFT);
-    // a UBWC source (TILE6_3 with FLAGS, RGBA8, WZYX), read through its flag buffer (SP_PS_2D_SRC_FLAGS)
     const bool subwc = stile == TILE6_3 && (info & A6XX_SP_PS_2D_SRC_INFO_FLAGS) != 0 && sfmt == FMT6_8_8_8_8_UNORM && sswap == WZYX;
-    // (the TP's format at the source, the colour column's at the destination: they differ for RGB10A2 alone). Across
-    // swaps only between the two 8-bit RGBA orders: the engine reads the source's into its own and writes the
-    // destination's, which is how a linear BGRA8 texture's rows reach a tiled layout's WZYX and come back
     const bool sameFormat = sfmt == fmt || (sfmt == FMT6_10_10_10_2_UNORM && fmt == FMT6_10_10_10_2_UNORM_DEST);
     const bool reorder = sswap != dswap;
     if (!sameFormat || (stile != TILE6_LINEAR && !subwc) || (stile == TILE6_LINEAR && (info & A6XX_SP_PS_2D_SRC_INFO_FLAGS) != 0) ||
@@ -1133,7 +1043,6 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
     const uint32_t sw = size & A6XX_SP_PS_2D_SRC_SIZE_WIDTH__MASK, sh = fieldOf(size, A6XX_SP_PS_2D_SRC_SIZE_HEIGHT__MASK, A6XX_SP_PS_2D_SRC_SIZE_HEIGHT__SHIFT);
     const uint64_t sbase = reg64(REG_A6XX_SP_PS_2D_SRC);
     const uint64_t spitch = uint64_t(fieldOf(reg(REG_A6XX_SP_PS_2D_SRC_PITCH), A6XX_SP_PS_2D_SRC_PITCH_PITCH__MASK, A6XX_SP_PS_2D_SRC_PITCH_PITCH__SHIFT)) << 6;
-    // a multisample source (a resolve): NS samples side by side in each pixel of its rows
     const uint32_t ns = 1u << fieldOf(info, A6XX_SP_PS_2D_SRC_INFO_SAMPLES__MASK, A6XX_SP_PS_2D_SRC_INFO_SAMPLES__SHIFT);
     const bool average = (info & A6XX_SP_PS_2D_SRC_INFO_SAMPLES_AVERAGE) != 0;
     if (ns > 4 || (average && ns == 1)) {
@@ -1159,13 +1068,10 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         fault("a resolve that scales, filters, or averages a format other than 8-bit unorm: not modelled");
         return false;
     }
-    // the source read whole first: a copy within one buffer reads what was there before it
     const uint64_t srcRow = uint64_t(sw) * bpp * ns;
     std::vector<uint8_t> source(uint64_t(sh) * spitch);
     memcpy(source.data(), at(sbase, source.size() - spitch + srcRow), source.size() - spitch + srcRow);
     if (subwc) {
-        // ...decompressed: through the flag buffer its writers named (the 2D source's pitch field has no layer), zeros
-        // where nothing has written it
         Ubwc* from = ubwcImage(sbase, reg64(REG_A6XX_SP_PS_2D_SRC_FLAGS), (reg(REG_A6XX_SP_PS_2D_SRC_FLAGS + 2) & 0xffu) << 6, 0, spitch,
                                "a copy out of a UBWC image");
         if (from == nullptr) return false;
@@ -1175,7 +1081,6 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
     } else if (linearOverUbwc(sbase, "a copy's source")) {
         return false;
     }
-    // (blue and red trade places between the two orders, in every sample of every pixel)
     for (uint64_t o = 0; reorder && o + 4 <= source.size(); o += 4) std::swap(source[o], source[o + 2]);
     auto texel = [&](int64_t x, int64_t y) {
         x = std::min<int64_t>(std::max<int64_t>(x, 0), sw - 1);
@@ -1186,7 +1091,6 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         for (uint32_t x = 0; x < dw; x++) {
             uint8_t* out = at(base + uint64_t(y0 + y) * pitch + uint64_t(x0 + x) * bpp, bpp);
             if (ns > 1 && average) {
-                // the mean of the pixel's samples, byte by byte (each a unorm channel), rounded to nearest
                 const uint8_t* px = texel(sx0 + x, sy0 + y);
                 for (uint32_t c = 0; c < bpp; c++) {
                     uint32_t sum = 0;
@@ -1196,7 +1100,7 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
                 continue;
             }
             if (srw == dw && srh == dh) {
-                memcpy(out, texel(sx0 + x, sy0 + y), bpp);   // (a multisample source unaveraged: its sample 0)
+                memcpy(out, texel(sx0 + x, sy0 + y), bpp);
                 continue;
             }
             const double u = sx0 + (x + 0.5) * srw / dw - 0.5, v = sy0 + (y + 0.5) * srh / dh - 0.5;
@@ -1218,7 +1122,6 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         }
     }
     if (image != nullptr) {
-        // ...compressed into the UBWC destination, row by row
         for (uint32_t y = y0; y <= y1; y++) {
             const uint64_t row = base + uint64_t(y) * pitch + uint64_t(x0) * bpp;
             ubwcCode(base, row, at(row, uint64_t(dw) * bpp), uint64_t(dw) * bpp);
@@ -1227,15 +1130,12 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         stats_.ubwcCopies++;
     }
     stats_.copies++;
-    drawsInSubmission_++;   // the copy sits in the CCU as a fill does: the same two flushes must follow it
+    drawsInSubmission_++;
     drawsWithoutCcuFlush_++;
     drawsWithoutCacheFlush_++;
     return true;
 }
 
-// A GMEM tile's state, as a draw or an event blit in it needs it: GRAS and RB_BIN_CONTROL alike with BUFFERS_IN_GMEM
-// and a bin, RB_BIN_CONTROL2 the same bin, the window scissor no larger than the bin with its corner where all four
-// window offsets put GMEM's origin (tu6_emit_tile_select); the bin's size and the window, X1 Y1 X2 Y2 inclusive, out
 bool FakeGpu::tileState(uint32_t* binW, uint32_t* binH, uint32_t win[4]) {
     using namespace a6xx;
     const uint32_t g = reg(REG_A6XX_GRAS_BIN_CONTROL), r = reg(REG_A6XX_RB_BIN_CONTROL), r2 = reg(REG_A6XX_RB_BIN_CONTROL2);
@@ -1269,9 +1169,6 @@ bool FakeGpu::tileState(uint32_t* binW, uint32_t* binH, uint32_t win[4]) {
     return true;
 }
 
-// CP_EVENT_WRITE BLIT in a tile: RB_BLIT_INFO's LOAD or STORE carried out over the tile's part of RB_BLIT_SCISSOR,
-// between the destination's rows and GMEM at RB_BLIT_BASE_GMEM, the bin's width a GMEM row (what the draws see there,
-// RB_MRT's BASE_GMEM 0 with the window offset at the bin's corner)
 bool FakeGpu::eventBlit() {
     using namespace a6xx;
     if (!inTile_) {
@@ -1286,8 +1183,6 @@ bool FakeGpu::eventBlit() {
         return false;
     }
     if (type == BLIT_EVENT_CLEAR) {
-        // the tile's part of the blit scissor in GMEM filled with RB_BLIT_CLEAR_COLOR as the base format packs it (all
-        // four components: a partial mask is not what this driver writes)
         const uint32_t cbpp = bytesPerPixel(fieldOf(reg(REG_A6XX_RB_BLIT_DST_INFO), A6XX_RB_BLIT_DST_INFO_COLOR_FORMAT__MASK, A6XX_RB_BLIT_DST_INFO_COLOR_FORMAT__SHIFT));
         const uint32_t cbase = reg(REG_A6XX_RB_BLIT_BASE_GMEM), stl = reg(REG_A6XX_RB_BLIT_SCISSOR_TL), sbr = reg(REG_A6XX_RB_BLIT_SCISSOR_BR);
         if (cbpp == 0 || cbpp > 16 || fieldOf(info, A6XX_RB_BLIT_INFO_CLEAR_MASK__MASK, A6XX_RB_BLIT_INFO_CLEAR_MASK__SHIFT) != 0xf ||
@@ -1310,8 +1205,6 @@ bool FakeGpu::eventBlit() {
     const uint64_t dst = reg64(REG_A6XX_RB_BLIT_DST), pitch = uint64_t(reg(REG_A6XX_RB_BLIT_DST_PITCH) & 0xffff) << 6;
     const uint32_t gbase = reg(REG_A6XX_RB_BLIT_BASE_GMEM);
     const uint32_t stl = reg(REG_A6XX_RB_BLIT_SCISSOR_TL), sbr = reg(REG_A6XX_RB_BLIT_SCISSOR_BR);
-    // a linear destination, or a UBWC one (fdl6_view_init's RB_BLIT_DST_INFO over a UBWC view: TILE6_3, WZYX, FLAGS, RGBA8)
-    // with its flag buffer in RB_BLIT_FLAG_DST (the address, then the pitch and the layer, MRT's fields)
     const uint32_t dtile = fieldOf(dstInfo, A6XX_RB_BLIT_DST_INFO_TILE_MODE__MASK, A6XX_RB_BLIT_DST_INFO_TILE_MODE__SHIFT);
     const bool ubwc = dtile == TILE6_3 && (dstInfo & A6XX_RB_BLIT_DST_INFO_FLAGS) != 0 &&
                       fieldOf(dstInfo, A6XX_RB_BLIT_DST_INFO_COLOR_FORMAT__MASK, A6XX_RB_BLIT_DST_INFO_COLOR_FORMAT__SHIFT) == FMT6_8_8_8_8_UNORM &&
@@ -1347,13 +1240,9 @@ bool FakeGpu::eventBlit() {
             return false;
         }
         uint8_t* g = gmem_.data() + gbase + (uint64_t(y - win[1]) * binW + (x1 - win[0])) * bpp;
-        // (GMEM holds the components in the RB's order, RGBA: a BGRA target's swap is undone by the load and redone by
-        // the store -- what a Clear in the tile, packed RGBA, needs to come out as the 2D engine's fill does)
         uint8_t* to = type == BLIT_EVENT_LOAD ? g : m;
         memcpy(to, type == BLIT_EVENT_LOAD ? m : g, rowBytes);
         for (uint64_t o = 0; swapBR && o < rowBytes; o += 4) std::swap(to[o], to[o + 2]);
-        // (a UBWC image's row decompressed into the bin -- zeros where nothing wrote the image -- or the bin's
-        // compressed into it)
         if (image != nullptr && type == BLIT_EVENT_LOAD && !image->written) memset(g, 0, rowBytes);
         else if (image != nullptr) ubwcCode(dst, dst + uint64_t(y) * pitch + uint64_t(x1) * bpp, to, rowBytes);
     }
@@ -1371,9 +1260,6 @@ bool FakeGpu::eventBlit() {
     return true;
 }
 
-// CP_DRAW_INDX_OFFSET: the draw itself. As with CP_EXEC_CS, everything the registers and the loads say about it must hold
-// together (fake_gpu.hpp's file comment lists what); what the GPU does with state that does not is hang or write
-// nothing, and a fault here stands for either. Nothing is rasterized.
 bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     using namespace a6xx;
     if (count != 3 && count != 7) {
@@ -1402,9 +1288,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         fault("a draw of 0 vertices");
         return false;
     }
-    // the indices of a DMA draw: 16 or 32 bits, MAX_INDICES of them from INDX_BASE inside a buffer, the count within it;
-    // read here (the model has the memory) for the highest index the fetch below must hold, the restart index skipped
-    // when PC_PRIMITIVE_CNTL_0 restarts, and then the restart index the type's all-ones
     d.indexed = count == 7;
     uint64_t highestIndex = 0;
     if (d.indexed) {
@@ -1435,14 +1318,11 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             highestIndex = std::max<uint64_t>(highestIndex, v);
         }
     }
-    // the pass: begun by the marker, in sysmem with no bins (GRAS_BIN_CONTROL and RB_BIN_CONTROL alike), or in a GMEM
-    // tile whose bin, window and CCU hold together (tileState)
     if (!passBegun_) {
         fault("a draw before CP_SET_MARKER RM6_DIRECT_RENDER: the sysmem pass was not begun in this submission");
         return false;
     }
     if (binning_) {
-        // (a draw of the binning pass: the vertex stage alone runs, into the VSC; GRAS_BIN_CONTROL says so)
         if (fieldOf(reg(REG_A6XX_GRAS_BIN_CONTROL), A6XX_GRAS_BIN_CONTROL_RENDER_MODE__MASK, A6XX_GRAS_BIN_CONTROL_RENDER_MODE__SHIFT) != BINNING_PASS ||
             fieldOf(reg(REG_A6XX_VFD_MODE_CNTL), A6XX_VFD_MODE_CNTL_RENDER_MODE__MASK, A6XX_VFD_MODE_CNTL_RENDER_MODE__SHIFT) != BINNING_PASS) {
             fault("a draw of the binning pass without GRAS_BIN_CONTROL and VFD_MODE_CNTL in BINNING_PASS");
@@ -1452,8 +1332,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             fault("tracked RB_RENDER_CNTL lost BINNING during the visibility pass");
             return false;
         }
-        // Loads in the visibility stream belong to that draw. In particular,
-        // its unused fragment constants must not carry into the first tile.
         vs_.consts.clear();
         fs_.consts.clear();
         stats_.binnedDraws++;
@@ -1475,7 +1353,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             return false;
         }
     }
-    // the stages: VS and FS on, HS/DS/GS off; each program preloaded from where its OBJ_START points, its constants within its constlen
     for (uint32_t r : {REG_A6XX_HLSQ_HS_CNTL, REG_A6XX_HLSQ_DS_CNTL, REG_A6XX_HLSQ_GS_CNTL, REG_A6XX_SP_HS_CONFIG, REG_A6XX_SP_DS_CONFIG, REG_A6XX_SP_GS_CONFIG}) {
         if (reg(r) != 0) {
             fault("a geometry or tessellation stage enabled (HLSQ_HS/DS/GS_CNTL or SP_HS/DS/GS_CONFIG not 0): not served");
@@ -1493,9 +1370,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         fault("SP_FS_CTRL_REG0 and HLSQ_FS_CNTL_0 disagree about the fragment thread size");
         return false;
     }
-    // the targets: as many as both copies of OUTPUT_CNTL1.MRT say (1 to 8, the same in both), each RB_MRT[i] a linear
-    // image of a known format, its pitch holding the window's rows, its rows inside a buffer, SP_FS_MRT_REG[i] the same
-    // format, no GMEM base; target 0's format in GRAS_LRZ_MRT_BUF_INFO_0
     d.mrtCount = fieldOf(reg(REG_A6XX_RB_FS_OUTPUT_CNTL1), A6XX_RB_FS_OUTPUT_CNTL1_MRT__MASK, A6XX_RB_FS_OUTPUT_CNTL1_MRT__SHIFT);
     uint64_t gmemSpans[8][2] = {};
     uint32_t spMrt = fieldOf(reg(REG_A6XX_SP_FS_OUTPUT_CNTL1), A6XX_SP_FS_OUTPUT_CNTL1_MRT__MASK, A6XX_SP_FS_OUTPUT_CNTL1_MRT__SHIFT);
@@ -1510,14 +1384,10 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     d.windowScissor[3] = fieldOf(winBr, A6XX_GRAS_SC_WINDOW_SCISSOR_BR_Y__MASK, A6XX_GRAS_SC_WINDOW_SCISSOR_BR_Y__SHIFT);
     uint64_t width = uint64_t(d.windowScissor[2]) + 1, rows = uint64_t(d.windowScissor[3]) + 1;
     if (inTile_) {
-        // (a tile's window may reach past the target's edge, as turnip's whole bins do; what the draw writes stops at
-        // its screen scissor, which must then be inside the target's rows instead)
         const uint32_t sbr = reg(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_BR);
         width = std::min<uint64_t>(width, (sbr & 0xffff) + 1);
         rows = std::min<uint64_t>(rows, (sbr >> 16) + 1);
     }
-    // The sample count, one in all three blocks (tu6_emit_msaa): RAS and DEST alike, MSAA_DISABLE exactly when it is one,
-    // at most four (the RB's own maximum here). A target's rows then hold that many samples a pixel.
     {
         const uint32_t s = fieldOf(reg(REG_A6XX_GRAS_DEST_MSAA_CNTL), A6XX_GRAS_DEST_MSAA_CNTL_SAMPLES__MASK, A6XX_GRAS_DEST_MSAA_CNTL_SAMPLES__SHIFT);
         for (uint32_t r : {REG_A6XX_SP_TP_RAS_MSAA_CNTL, REG_A6XX_SP_TP_DEST_MSAA_CNTL, REG_A6XX_GRAS_RAS_MSAA_CNTL, REG_A6XX_GRAS_DEST_MSAA_CNTL,
@@ -1545,10 +1415,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             fault("RB_MRT_BUF_INFO[" + which + "]: " + text("COLOR_FORMAT %llu is not one this GPU model knows", format));
             return false;
         }
-        // linear, or an RGBA8 UBWC target (fdl6_view_init's RB_MRT_BUF_INFO over a UBWC view: TILE6_3, WZYX), whose flag
-        // buffer RB_MRT_FLAG_BUFFER[t] names and RB_RENDER_CNTL.FLAG_MRTS turns on (tu6_emit_render_cntl) -- in a tile
-        // too, where turnip writes the same words; a linear one with its FLAG_MRTS bit would have the RB write flags
-        // wherever its flag registers point
         const bool flagged = ((fieldOf(reg(REG_A6XX_RB_RENDER_CNTL), A6XX_RB_RENDER_CNTL_FLAG_MRTS__MASK, A6XX_RB_RENDER_CNTL_FLAG_MRTS__SHIFT) >> t) & 1) != 0;
         const uint32_t swap = fieldOf(bufInfo, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__MASK, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__SHIFT);
         if ((tile != TILE6_LINEAR && (tile != TILE6_3 || format != FMT6_8_8_8_8_UNORM || swap != WZYX || !flagged)) || (tile == TILE6_LINEAR && flagged)) {
@@ -1563,7 +1429,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             Ubwc* image = ubwcImage(base, reg64(regRbMrtFlagBuffer(REG_A6XX_RB_MRT_FLAG_BUFFER_ADDR, t)), (fp & 0x7ffu) << 6, ((fp >> 11) & 0x3ffffu) << 9, pitch,
                                     "RB_MRT[" + which + "]");
             if (image == nullptr) return false;
-            // (in sysmem the RB writes it, compressed, as it draws; in a tile it writes GMEM, and the store writes the image)
             if (!inTile_) image->written = true;
             ubwcTargets = true;
         } else if (linearOverUbwc(base, "RB_MRT[" + which + "]")) {
@@ -1574,7 +1439,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                   text(" and %llu sample(s): shorter than a row", d.samples));
             return false;
         }
-        // the rows counted to a multiple of 4, as the layout counts its last level (fd6_layout.c:249-250) and check2d does
         uint64_t counted = (rows + 3) & ~uint64_t(3);
         if (base % kMrtBaseAlign != 0 || at(base, counted * pitch) == nullptr) {
             fault("RB_MRT[" + which + "]: " + text("%llu rows (%llu counted)", rows, counted) + text(" of %llu bytes", pitch) +
@@ -1587,8 +1451,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                                                        fieldOf(spFsMrtReg, A6XX_SP_FS_MRT_REG_COLOR_FORMAT__MASK, A6XX_SP_FS_MRT_REG_COLOR_FORMAT__SHIFT), format));
             return false;
         }
-        // (BASE_GMEM: where the target's bin lies in a tile, each inside the GMEM below the CCU's colour cache and the
-        // bins of the targets written apart -- gmemSpans, checked below; a sysmem draw has none)
         if (inTile_) {
             gmemSpans[t][0] = reg(regRbMrt(REG_A6XX_RB_MRT_BASE_GMEM, t));
             gmemSpans[t][1] = gmemSpans[t][0] + uint64_t(binW) * binH * bpp;
@@ -1596,10 +1458,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             fault("RB_MRT_BASE_GMEM[" + which + "] " + text("is %#llx: a sysmem draw has no GMEM base", reg(regRbMrt(REG_A6XX_RB_MRT_BASE_GMEM, t))));
             return false;
         }
-        // a slot the stage writes nothing to names no register, and must then write no components (RENDER_COMPONENTS'
-        // nibble 0, below) -- else the RB writes what an unset register holds. Every slot may be unwritten: turnip's
-        // tu6_emit_fs_outputs (tu_shader.cc:1853-1897) gives a stage without outputs no SP_FS_OUTPUT_REG and RENDER_COMPONENTS
-        // 0 beside a pass's colour attachments, which is a depth or stencil pass such as CoreAnimation's path_edges
         const bool unwritten = fieldOf(reg(regSpFsOutputReg(t)), A6XX_SP_FS_OUTPUT_REG_REGID__MASK, A6XX_SP_FS_OUTPUT_REG_REGID__SHIFT) == kRegidNone;
         if (unwritten) unwrittenMask |= 1u << t;
         d.mrtBases[t] = base;
@@ -1620,7 +1478,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         return false;
     }
     d.spFsOutputReg0 = reg(regSpFsOutputReg(0));
-    // all four components of each target in both copies of RENDER_COMPONENTS
     d.renderComponents = reg(REG_A6XX_RB_RENDER_COMPONENTS);
     d.fsRenderComponents = reg(REG_A6XX_SP_FS_RENDER_COMPONENTS);
     for (uint32_t t = 0; t < d.mrtCount; t++) {
@@ -1631,15 +1488,8 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             return false;
         }
     }
-    // the blend of each target: RB_MRT_CONTROL[i]'s two BLEND bits together, and the same answer in bit i of
-    // SP_BLEND_CNTL's and RB_BLEND_CNTL's ENABLE_BLEND (tu6_emit_blend writes all three from one mask); a blending
-    // target's factors and opcodes ones the enums have. (The component enable may be anything, 0 included: Metal's
-    // MTLColorWriteMaskNone draws and writes nothing.)
-    // ...and all of them written in this submission: they are context registers the kernel does not reset, so a stream
-    // that leaves them out draws with whatever write mask and blend the last owner of the GPU set
     for (uint32_t t = 0; t < d.mrtCount; t++) {
         const std::string which = std::to_string(t);
-        // (target 0's two, then the two the targets share, then each later target's)
         std::vector<uint32_t> must = {regRbMrt(REG_A6XX_RB_MRT_CONTROL, t), regRbMrt(REG_A6XX_RB_MRT_BLEND_CONTROL, t)};
         if (t == 0) {
             must.push_back(REG_A6XX_SP_BLEND_CNTL);
@@ -1667,7 +1517,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                 fieldOf(mrtBlend, A6XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR__MASK, A6XX_RB_MRT_BLEND_CONTROL_ALPHA_SRC_FACTOR__SHIFT),
                 fieldOf(mrtBlend, A6XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR__MASK, A6XX_RB_MRT_BLEND_CONTROL_ALPHA_DEST_FACTOR__SHIFT)};
             for (uint32_t f : factors) {
-                // adreno_rb_blend_factor: 0, 1, 4..16, 20..23 (adreno_common.xml.h:92-110)
                 if (f == 2 || f == 3 || (f > 16 && f < 20) || f > 23) {
                     fault("RB_MRT_BLEND_CONTROL[" + which + "] " + text("%#llx names blend factor %llu, which adreno_rb_blend_factor does not have", mrtBlend, f));
                     return false;
@@ -1684,14 +1533,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             d.mrtBlendControl = mrtBlend;
         }
     }
-    // the FS's textures (Gallium's FS_TEX group, fd6_texture.cc:575-687), as the compute dispatch's are judged:
-    // SP_FS_TEX_COUNT written in this submission (context state: a stale count would sample a stale table), and when it
-    // is not 0 the two tables loaded into SB6_FS_TEX from where SP_FS_TEX_CONST / _SAMP point, as many textures as the
-    // count and at least one sampler, SP_FS_CONFIG's NTEX covering the count and equal to NSAMP, every non-zero
-    // descriptor a 2D linear view inside a buffer, every sampler with its last word 0. Then the prefetch commands
-    // (fd6 emit_fs_inputs): at most four, each a plain sample (TEX_PREFETCH_SAM) of a loaded, non-zero texture with a
-    // loaded sampler, writing at least one component into a valid register.
-    // The VS's the same (fd6_texture.cc's VS_TEX: SB6_VS_TEX, SP_VS_TEX_*, SP_VS_CONFIG), judged by the one rule.
     auto stageTextures = [&](const char* label, const StageLoads& xs, uint32_t countReg, uint32_t constReg, uint32_t sampReg, uint32_t configReg,
                              uint32_t* count, uint32_t* sampCount, uint64_t* constAt) {
         const std::string L = label, U = L == "FS" ? "FS" : "VS";
@@ -1759,8 +1600,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                        &d.vsSamplerCount, &d.vsTexConst)) {
         return false;
     }
-    // in a tile, no texture over a target's memory: what the draws before it wrote is in GMEM, and memory holds the
-    // target as it was before the pass (a framebuffer fetch reads GMEM there, TILE6_2)
     for (uint32_t i = 0; inTile_ && i < d.fsTextureCount; i++) {
         const uint32_t* td = reinterpret_cast<const uint32_t*>(at(d.fsTexConst + 64ull * i, 64));
         if (td == nullptr || fieldOf(td[0], A6XX_TEX_CONST_0_TILE_MODE__MASK, A6XX_TEX_CONST_0_TILE_MODE__SHIFT) == TILE6_2) continue;
@@ -1801,7 +1640,7 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                 return false;
             }
             uint32_t t[kTexConstDwords];
-            memcpy(t, at(d.fsTexConst + 64 * uint64_t(texId), 64), sizeof t);   // inside: the table was checked whole above
+            memcpy(t, at(d.fsTexConst + 64 * uint64_t(texId), 64), sizeof t);
             if (allZero(t, kTexConstDwords)) {
                 fault(text("SP_FS_PREFETCH_CMD[%llu] samples texture %llu, whose descriptor is zero (no texture is bound there)", i, texId));
                 return false;
@@ -1812,8 +1651,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             }
         }
     }
-    // the UBO descriptors each stage loaded: every one names memory inside a buffer for the size it says (an ldc past
-    // a descriptor's size reads zeros; past the memory it would read whatever is there)
     for (const StageLoads* xs : {&vs_, &fs_}) {
         for (size_t u = 0; u < xs->ubos.size(); u++) {
             const UboDescriptor& ub = xs->ubos[u];
@@ -1825,8 +1662,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             }
         }
     }
-    // the 3D IBO table: SP_IBO_COUNT descriptors loaded from where SP_IBO points, each judged as a dispatch's are; neither
-    // stage naming more IBOs in SP_xS_CONFIG.NIBO than the table holds
     d.gfxIbos = reg(REG_A6XX_SP_IBO_COUNT);
     for (uint32_t r : {REG_A6XX_SP_VS_CONFIG, REG_A6XX_SP_FS_CONFIG}) {
         if (fieldOf(reg(r), A6XX_SP_CS_CONFIG_NIBO__MASK, A6XX_SP_CS_CONFIG_NIBO__SHIFT) > d.gfxIbos) {
@@ -1846,19 +1681,10 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     }
     d.vsUbos = uint32_t(vs_.ubos.size());
     d.fsUbos = uint32_t(fs_.ubos.size());
-    // the depth: none, or a DEPTH6_32 buffer laid out as texture.cpp lays a Depth32Float texture (TILE6_3: 4096-aligned,
-    // the pitch a multiple of 256 bytes holding the window's width, the window's rows counted to 16 inside a buffer),
-    // the format the same in GRAS_SU_DEPTH_BUFFER_INFO, the depth registers written in this submission (context state),
-    // the test enable the same in RB_DEPTH_CNTL and GRAS_SU_DEPTH_CNTL, a write only with the test. A draw that writes
-    // depth leaves it in the depth CCU until a 4-word PC_CCU_FLUSH_DEPTH_TS. No stencil in either case.
     {
         const uint32_t depthFormat = fieldOf(reg(REG_A6XX_RB_DEPTH_BUFFER_INFO), A6XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT__MASK, A6XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT__SHIFT);
         const uint32_t depthCntl = reg(REG_A6XX_RB_DEPTH_CNTL);
         const bool test = (depthCntl & A6XX_RB_DEPTH_CNTL_Z_TEST_ENABLE) != 0, write = (depthCntl & A6XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE) != 0;
-        // stencil: a test only with a separate S8 buffer (RB_STENCIL_INFO SEPARATE_STENCIL, beside a depth buffer), laid out
-        // as texture.cpp lays the plane out (4096-aligned, the pitch a multiple of 128 bytes holding the width, the
-        // window's rows counted to 32 inside a buffer), the enable the same in RB_STENCIL_CONTROL and GRAS_SU_STENCIL_CNTL;
-        // what is written goes into the depth CCU as depth does
         const uint32_t stencilControl = reg(REG_A6XX_RB_STENCIL_CONTROL), stencilInfo = reg(REG_A6XX_RB_STENCIL_INFO);
         const bool stencilTest = (stencilControl & A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE) != 0;
         if (stencilTest != ((reg(REG_A6XX_GRAS_SU_STENCIL_CNTL) & A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE) != 0)) {
@@ -1902,8 +1728,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             const uint64_t base = reg64(REG_A6XX_RB_DEPTH_BUFFER_BASE);
             const uint32_t br = reg(REG_A6XX_GRAS_SC_WINDOW_SCISSOR_BR);
             const uint64_t width = (br & 0x3fff) + 1, rows = ((br >> 16 & 0x3fff) + 1 + 15) / 16 * 16;
-            // (a multisample one holds the draw's sample count of 4-byte depths a texel: fdl6's cpp 4 * samples, its pitch a
-            // multiple of 64 such texels)
             if (base % 4096 != 0 || pitch % (256 * d.samples) != 0 || pitch < width * 4 * d.samples || at(base, rows * pitch) == nullptr) {
                 fault(text("the depth buffer at %#llx with a pitch of %llu bytes, ", base, pitch) + text("%llu rows, ", rows) +
                       text("%llu sample(s): not 4096-aligned, not a multiple of 256 a sample, narrower than the window, or outside every buffer", d.samples));
@@ -1919,7 +1743,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         }
         d.depthCntl = depthCntl;
     }
-    // the scissors inside the window
     auto scissor = [&](uint32_t tlReg, uint32_t* out) {
         out[0] = fieldOf(reg(tlReg), A6XX_GRAS_SC_SCREEN_SCISSOR_TL_X__MASK, A6XX_GRAS_SC_SCREEN_SCISSOR_TL_X__SHIFT);
         out[1] = fieldOf(reg(tlReg), A6XX_GRAS_SC_SCREEN_SCISSOR_TL_Y__MASK, A6XX_GRAS_SC_SCREEN_SCISSOR_TL_Y__SHIFT);
@@ -1930,8 +1753,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     scissor(regGrasScViewportScissor(REG_A6XX_GRAS_SC_VIEWPORT_SCISSOR_TL, 0), d.viewportScissor);
     for (int which = 0; which < 2; which++) {
         const uint32_t* sc = which == 0 ? d.screenScissor : d.viewportScissor;
-        // (in a tile the window scissor is the tile's and the draw's scissors are the target's, as on any pass: the
-        // window clips them, which is how a draw visits every tile)
         if (sc[0] > sc[2] || sc[1] > sc[3] || (!inTile_ && (sc[2] > d.windowScissor[2] || sc[3] > d.windowScissor[3]))) {
             fault(std::string(which == 0 ? "GRAS_SC_SCREEN_SCISSOR[0]" : "GRAS_SC_VIEWPORT_SCISSOR[0]") +
                   text(" (%llu, %llu)-", sc[0], sc[1]) + text("(%llu, %llu) is not inside the window scissor", sc[2], sc[3]) +
@@ -1939,7 +1760,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             return false;
         }
     }
-    // the viewport: finite, non-zero scales; a guardband written
     for (uint32_t i = 0; i < kViewportWords; i++) {
         uint32_t bits = reg(regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0) + i);
         memcpy(&d.viewport[i], &bits, 4);
@@ -1954,7 +1774,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         fault("GRAS_CL_GUARDBAND_CLIP_ADJ was never written");
         return false;
     }
-    // the vertex fetch: equal counts (turnip writes both as the attribute count, tu_shader.cc:1592-1595)
     uint32_t vfd0 = reg(REG_A6XX_VFD_CONTROL_0);
     d.vfdFetchCount = fieldOf(vfd0, A6XX_VFD_CONTROL_0_FETCH_CNT__MASK, A6XX_VFD_CONTROL_0_FETCH_CNT__SHIFT);
     d.vfdDecodeCount = fieldOf(vfd0, A6XX_VFD_CONTROL_0_DECODE_CNT__MASK, A6XX_VFD_CONTROL_0_DECODE_CNT__SHIFT);
@@ -1962,13 +1781,10 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         fault(text("VFD_CONTROL_0 counts %llu fetches and %llu decodes", d.vfdFetchCount, d.vfdDecodeCount));
         return false;
     }
-    // Decode entry n is [[attribute(n)]]; its IDX names the fetch entry (the buffer) it reads, as turnip programs them
-    // (tu6_emit_vertex_input, tu_pipeline.cc:2330-2360). A decode with a destination must have a known format, its fetch a
-    // size inside a buffer, and the draw's last vertex's element inside that size: past it the GPU reads what follows.
     for (uint32_t i = 0; i < d.vfdDecodeCount; i++) {
         uint32_t dest = reg(regVfdDestCntlInstr(i));
         if (fieldOf(dest, A6XX_VFD_DEST_CNTL_INSTR_REGID__MASK, A6XX_VFD_DEST_CNTL_INSTR_REGID__SHIFT) == kRegidNone) {
-            continue;   // a hole: no register written
+            continue;
         }
         if (regs_.find(regVfdDecodeInstr(i)) == regs_.end()) {
             fault(text("vertex attribute %llu has a destination register and no VFD_DECODE_INSTR", i));
@@ -1981,8 +1797,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         uint64_t base = reg64(regVfdFetchBase(b));
         uint32_t size = reg(vfdFetchSize(b));
         uint32_t stride = reg(regVfdFetchStride(b));
-        // the last element fetched: per instance (INSTANCED) the last instance over the step rate; per vertex the last
-        // vertex, which in an indexed draw is the highest index read above
         const bool instanced = (dec & A6XX_VFD_DECODE_INSTR_INSTANCED) != 0;
         const uint32_t stepRate = reg(regVfdDecodeStepRate(i));
         if (instanced && stepRate == 0) {
@@ -2007,7 +1821,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     }
     d.vertexIdRegid = fieldOf(reg(REG_A6XX_VFD_CONTROL_1), A6XX_VFD_CONTROL_1_REGID4VTX__MASK, A6XX_VFD_CONTROL_1_REGID4VTX__SHIFT);
     d.vertexIndexOffset = reg(REG_A6XX_VFD_INDEX_OFFSET);
-    // the link: a position location, the stride agreed, the output count the registers name
     uint32_t pack = reg(REG_A6XX_VPC_VS_PACK);
     d.positionLoc = fieldOf(pack, A6XX_VPC_VS_PACK_POSITIONLOC__MASK, A6XX_VPC_VS_PACK_POSITIONLOC__SHIFT);
     d.strideInVpc = fieldOf(pack, A6XX_VPC_VS_PACK_STRIDE_IN_VPC__MASK, A6XX_VPC_VS_PACK_STRIDE_IN_VPC__SHIFT);
@@ -2042,7 +1855,6 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             return false;
         }
     }
-    // the barycentric and coordinate registers: HLSQ_CONTROL_3/4's regids against GRAS_CNTL's and RB_RENDER_CONTROL0's bits
     {
         uint32_t c3 = reg(REG_A6XX_HLSQ_CONTROL_3_REG), c4 = reg(REG_A6XX_HLSQ_CONTROL_4_REG), gras = reg(REG_A6XX_GRAS_CNTL), rb = reg(REG_A6XX_RB_RENDER_CONTROL0);
         bool ijPersp = fieldOf(c3, A6XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL__MASK, A6XX_HLSQ_CONTROL_3_REG_IJ_PERSP_PIXEL__SHIFT) != kRegidNone;
@@ -2052,20 +1864,16 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         bool grasLinear = (gras & A6XX_GRAS_CNTL_IJ_LINEAR_PIXEL) != 0, rbLinear = (rb & A6XX_RB_RENDER_CONTROL0_IJ_LINEAR_PIXEL) != 0;
         uint32_t grasCoord = fieldOf(gras, A6XX_GRAS_CNTL_COORD_MASK__MASK, A6XX_GRAS_CNTL_COORD_MASK__SHIFT);
         uint32_t rbCoord = fieldOf(rb, A6XX_RB_RENDER_CONTROL0_COORD_MASK__MASK, A6XX_RB_RENDER_CONTROL0_COORD_MASK__SHIFT);
-        // IJ_LINEAR_PIXEL is also set for a fragment coordinate or face read (turnip's need_size), so a regid implies the
-        // bits but not the other way round
         if (ijPersp != grasPersp || ijPersp != rbPersp || grasLinear != rbLinear || (ijLinear && !grasLinear) || grasCoord != rbCoord || (coord != (grasCoord != 0))) {
             fault("the barycentric and coordinate registers disagree across HLSQ_CONTROL_3/4_REG, GRAS_CNTL and RB_RENDER_CONTROL0");
             return false;
         }
     }
-    // RB_CCU_CNTL: written in this submission, right after a WFI, with the sysmem shape (colour cache after the depth cache at 0)
     {
         uint32_t ccu = reg(REG_A6XX_RB_CCU_CNTL);
         bool sysmem = fieldOf(ccu, A6XX_RB_CCU_CNTL_COLOR_OFFSET__MASK, A6XX_RB_CCU_CNTL_COLOR_OFFSET__SHIFT) != 0 &&
                       fieldOf(ccu, A6XX_RB_CCU_CNTL_DEPTH_OFFSET__MASK, A6XX_RB_CCU_CNTL_DEPTH_OFFSET__SHIFT) == 0;
         if (inTile_) {
-            // the colour cache above every target's bin, and the bins of the targets the stage writes apart
             const uint32_t at = fieldOf(ccu, A6XX_RB_CCU_CNTL_COLOR_OFFSET__MASK, A6XX_RB_CCU_CNTL_COLOR_OFFSET__SHIFT) << A6XX_RB_CCU_CNTL_COLOR_OFFSET__SCALE |
                                 fieldOf(ccu, A6XX_RB_CCU_CNTL_COLOR_OFFSET_HI__MASK, A6XX_RB_CCU_CNTL_COLOR_OFFSET_HI__SHIFT) << 21;
             if (!ccuCntlWritten_ || !ccuCntlAfterWfi_ || ccu != profileCcuCntl(true)) {
@@ -2098,15 +1906,11 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     d.vsConsts = vs_.consts;
     d.fsConsts = fs_.consts;
     stats_.lastDraw = d;
-    // (each draw loads its stages' constants itself -- CP_LOAD_STATE6 is a command, never left out as a register write
-    // the register already holds may be: what one draw loaded is not the next one's, and a tile's replay of a draw
-    // without constants after one with them is not a load past its constlen)
     vs_.consts.clear();
     fs_.consts.clear();
     return true;
 }
 
-// the packets from ADDRESS on, WORDS of them; false on a fault (the submission stops there)
 bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
     using namespace a6xx;
     const uint32_t* w = reinterpret_cast<const uint32_t*>(at(address, 4ull * words));
@@ -2128,10 +1932,9 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
         stats_.packets++;
         if (h.kind == pm4::Header::kRegisters) {
             for (uint32_t j = 0; j < h.count; j++) {
-                regs_[h.reg + j] = p[j];   // kept as written; a dispatch or a draw is checked against them
+                regs_[h.reg + j] = p[j];
                 written_.insert(h.reg + j);
                 if (h.reg + j == REG_A6XX_RB_CCU_CNTL) {
-                    // "isn't pipelined" (tu_cmd_buffer.cc:373-377): both witnesses write it right after a CP_WAIT_FOR_IDLE
                     ccuCntlWritten_ = true;
                     ccuCntlAfterWfi_ = lastWasWfi_;
                 }
@@ -2211,8 +2014,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     return false;
                 }
                 uint64_t n = p[0], from = p[1] | uint64_t(p[2]) << 32, to = p[3] | uint64_t(p[4]) << 32;
-                // The phone's GPU took 125 000 words in one packet (4.2 ms) and hung on 4 Mi (27 October); where between
-                // the two it stops taking them is not measured. The driver cuts at 64 Ki, and the fake holds it to that.
                 if (n > 64 * 1024) {
                     fault("CP_MEMCPY of more words in one packet than the driver's own limit of 64 Ki");
                     return false;
@@ -2237,7 +2038,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 }
                 break;
             }
-            // --- the compute dispatch's and the draw's packets ---
             case CP_LOAD_STATE6_FRAG:
             case CP_LOAD_STATE6_GEOM:
             case CP_LOAD_STATE6:
@@ -2250,13 +2050,11 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     fault("CP_SET_MARKER of other than 1 word");
                     return false;
                 }
-                // RM6_DIRECT_RENDER begins a sysmem pass (tu_cmd_buffer.cc:2130-2131; fd6_gmem.cc:2041-2042): a draw before it has no pass
                 if (fieldOf(p[0], A6XX_CP_SET_MARKER_0_MODE__MASK, A6XX_CP_SET_MARKER_0_MODE__SHIFT) == RM6_DIRECT_RENDER) {
                     passBegun_ = true;
                     inTile_ = false;
                     stats_.passes++;
                 }
-                // the binning pass: within a pass begun, before its tiles
                 if (fieldOf(p[0], A6XX_CP_SET_MARKER_0_MODE__MASK, A6XX_CP_SET_MARKER_0_MODE__SHIFT) == RM6_BIN_VISIBILITY) {
                     if (!passBegun_ || inTile_) {
                         fault("RM6_BIN_VISIBILITY outside a pass or inside a tile");
@@ -2265,7 +2063,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     binning_ = true;
                     stats_.binningPasses++;
                 }
-                // a GMEM tile: within a pass begun (the head's marker), ended by RM6_BIN_RENDER_END before the next
                 if (fieldOf(p[0], A6XX_CP_SET_MARKER_0_MODE__MASK, A6XX_CP_SET_MARKER_0_MODE__SHIFT) == RM6_BIN_RENDER_START) {
                     if (!passBegun_ || inTile_ || (p[0] & A6XX_CP_SET_MARKER_0_USES_GMEM) == 0) {
                         fault("RM6_BIN_RENDER_START outside a pass, inside a tile, or without USES_GMEM");
@@ -2275,7 +2072,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     binning_ = false;
                     vscPredicate_ = false;
                     stats_.tiles++;
-                    // (GMEM holds whatever the last tile left; a pattern no target here holds, so a store without its load shows)
                     std::fill(gmem_.begin(), gmem_.end(), uint8_t(0xcd));
                 }
                 if (fieldOf(p[0], A6XX_CP_SET_MARKER_0_MODE__MASK, A6XX_CP_SET_MARKER_0_MODE__SHIFT) == RM6_BIN_END_OF_DRAWS && binQueued_ != 0) binQueued_--;
@@ -2288,15 +2084,11 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 }
                 break;
             case CP_SET_BIN_DATA5_OFFSET: {
-                // a tile's streams, at offsets from VSC_DRAW_STRM_ADDRESS, VSC_DRAW_STRM_SIZE_ADDRESS and VSC_PRIM_STRM_ADDRESS
                 if (h.count != 4 || !inTile_ || at(reg64(REG_A6XX_VSC_DRAW_STRM_ADDRESS) + p[1], 4) == nullptr ||
                     at(reg64(REG_A6XX_VSC_DRAW_STRM_SIZE_ADDRESS) + p[2], 4) == nullptr || at(reg64(REG_A6XX_VSC_PRIM_STRM_ADDRESS) + p[3], 4) == nullptr) {
                     fault("CP_SET_BIN_DATA5_OFFSET not of 4 words, outside a tile, or its streams outside every buffer");
                     return false;
                 }
-                // The phone's command processor holds two tiles' streams: a third handed over before RM6_BIN_END_OF_DRAWS
-                // let one go hangs it, its draws stuck in PC (probe --bin-trace: tiles 0 and 1 drew, 2 hung, the same
-                // counted from the last tile)
                 if (binQueued_ >= 2) {
                     fault("a third tile's streams with two not let go by RM6_BIN_END_OF_DRAWS: the phone hangs here");
                     return false;
@@ -2306,7 +2098,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 break;
             }
             case CP_COND_WRITE5: {
-                // a register (POLL 0) or word compared with REF under MASK; the word at the write address set when true
                 if (h.count != 8 || (p[0] & 7u) != WRITE_GE || ((p[0] >> 4) & 3u) != POLL_REGISTER || (p[0] & (1u << 8)) == 0) {
                     fault("CP_COND_WRITE5 not of 8 words or not a register's WRITE_GE into memory (the one form modelled)");
                     return false;
@@ -2326,15 +2117,12 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
             case CP_SKIP_IB2_ENABLE_GLOBAL:
             case CP_SKIP_IB2_ENABLE_LOCAL:
             case CP_SET_VISIBILITY_OVERRIDE:
-                // one word each (tu_cmd_buffer.cc:2134-2142); what they do the XML does not say, so nothing is judged of the value
                 if (h.count != 1) {
                     fault(text("opcode 0x%02llx of %llu words, not 1", h.opcode, h.count));
                     return false;
                 }
                 break;
             case CP_SET_DRAW_STATE: {
-                // only the 3-word disable-all form both batch starts send (fd6_emit_restore; tu_disable_draw_states): this
-                // driver writes its registers directly, and a state group with an address would apply at the draw over them
                 if (h.count != 3 || (p[0] & CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS) == 0 ||
                     fieldOf(p[0], CP_SET_DRAW_STATE__0_COUNT__MASK, CP_SET_DRAW_STATE__0_COUNT__SHIFT) != 0 || p[1] != 0 || p[2] != 0) {
                     fault("draw-state groups are not what this GPU model runs: registers are written directly (only CP_SET_DRAW_STATE's 3-word disable-all form is taken)");
@@ -2343,9 +2131,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 break;
             }
             case CP_DRAW_INDIRECT_MULTI: {
-                // one draw (DRAW_COUNT 1), its words read from memory as the packet runs (tu_CmdDrawIndirect's layout:
-                // Vulkan's draw commands, Metal's indirect arguments): the CP sets VFD_INDEX_OFFSET and
-                // VFD_INSTANCE_START_OFFSET from them and the draw goes on as CP_DRAW_INDX_OFFSET's would, checked the same
                 const uint32_t op = p[1] & 0xfu;
                 const bool indexed = op == INDIRECT_OP_INDEXED;
                 if ((op != INDIRECT_OP_NORMAL && !indexed) || h.count != (indexed ? 9u : 6u) || p[2] != 1) {
@@ -2361,7 +2146,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 uint32_t w[5] = {};
                 memcpy(w, m, indexed ? 20 : 16);
                 if (indexed) {
-                    // indexCount, instanceCount, firstIndex, vertexOffset, firstInstance
                     const uint32_t size = fieldOf(p[0], CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK, CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__SHIFT) == INDEX4_SIZE_32_BIT ? 4 : 2;
                     const uint64_t base = (p[3] | uint64_t(p[4]) << 32) + uint64_t(w[2]) * size;
                     regs_[REG_A6XX_VFD_INDEX_OFFSET] = w[3];
@@ -2369,7 +2153,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     uint32_t d[7] = {p[0], w[1], w[0], 0, uint32_t(base), uint32_t(base >> 32), w[2] <= p[5] ? p[5] - w[2] : 0};
                     if (!execDraw(d, 7)) return false;
                 } else {
-                    // vertexCount, instanceCount, firstVertex, firstInstance
                     regs_[REG_A6XX_VFD_INDEX_OFFSET] = w[2];
                     regs_[REG_A6XX_VFD_INSTANCE_START_OFFSET] = w[3];
                     uint32_t d[3] = {p[0], w[1], w[0]};
@@ -2388,14 +2171,10 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 }
                 break;
             case CP_EVENT_WRITE: {
-                // 1 word: the event; 4: and the address and value written when it completes (at once here: the model
-                // is in order, so what a later wait reads is what an earlier event wrote)
                 if (h.count != 1 && h.count != 4) {
                     fault(text("CP_EVENT_WRITE of %llu words, not 1 or 4", h.count));
                     return false;
                 }
-                // ZPASS_DONE: the running sample count, 64 bits, where RB_SAMPLE_COUNT_ADDR points, when
-                // RB_SAMPLE_COUNT_CONTROL.COPY asks for it (turnip's occlusion query, A6XX path)
                 if (h.count == 1 && fieldOf(p[0], CP_EVENT_WRITE_0_EVENT__MASK, CP_EVENT_WRITE_0_EVENT__SHIFT) == BLIT && !eventBlit()) {
                     return false;
                 }
@@ -2414,9 +2193,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 }
                 if (h.count == 4) {
                     uint64_t to = p[1] | uint64_t(p[2]) << 32;
-                    // With the TIMESTAMP bit the GPU writes a timestamp of its own, not the packet's value (the XML says so,
-                    // and on the phone a wait for the value then never ended: 28 October, every dispatch); here a 64-bit
-                    // count no wait for a small value can match, 8 bytes as the GPU's timestamp is.
                     bool timestamp = (p[0] & CP_EVENT_WRITE_0_TIMESTAMP) != 0;
                     uint8_t* d = at(to, timestamp ? 8 : 4);
                     if (d == nullptr || to % 4 != 0) {
@@ -2429,8 +2205,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     } else {
                         memcpy(d, p + 3, 4);
                     }
-                    // what a draw needs after it: the colour CCU flushed to memory (tu6_emit_flushes / fd6_emit_flushes: the
-                    // 4-word form with an address, freedreno_gpu_event.h:60-85 needs_seqno) and then the cache flush
                     uint32_t ev = fieldOf(p[0], CP_EVENT_WRITE_0_EVENT__MASK, CP_EVENT_WRITE_0_EVENT__SHIFT);
                     if (ev == PC_CCU_FLUSH_COLOR_TS) drawsWithoutCcuFlush_ = 0;
                     if (ev == PC_CCU_FLUSH_DEPTH_TS) drawsWithoutDepthFlush_ = 0;
@@ -2439,8 +2213,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 break;
             }
             case CP_MEM_TO_MEM: {
-                // the five-word form with no flags: one 32-bit word from SRC to DST (an indirect dispatch's counts
-                // into its table, as turnip copies them, tu_cmd_buffer.cc:6723-6728)
                 if (h.count == 5 && p[0] == 0) {
                     const uint64_t dst = p[1] | uint64_t(p[2]) << 32, src = p[3] | uint64_t(p[4]) << 32;
                     const uint8_t* from = at(src, 4);
@@ -2452,8 +2224,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     memmove(to, from, 4);
                     break;
                 }
-                // DST = A + B + C over 64-bit values, each of A, B, C negated by its NEG flag (an occlusion query's result
-                // += end - begin); 32-bit sums are not what this driver emits, and are refused
                 if (h.count != 9 || (p[0] & CP_MEM_TO_MEM_0_DOUBLE) == 0) {
                     fault(text("CP_MEM_TO_MEM of %llu words or without DOUBLE: the 64-bit three-source form is what this model runs", h.count));
                     return false;
@@ -2467,7 +2237,7 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                         return false;
                     }
                     memcpy(&v[i], m, 8);
-                    if ((p[0] >> i) & 1) v[i] = uint64_t(0) - v[i];   // NEG_A, NEG_B, NEG_C
+                    if ((p[0] >> i) & 1) v[i] = uint64_t(0) - v[i];
                 }
                 uint8_t* out = at(addr[0], 8);
                 if (out == nullptr || addr[0] % 8 != 0) {
@@ -2509,15 +2279,12 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 default: break;
                 }
                 if (!holds) {
-                    // nothing after this packet can change the word, so the real command processor would spin forever
                     fault(text("CP_WAIT_REG_MEM would wait forever: the word at %#llx is %#llx, the reference %#llx", a, value, ref));
                     return false;
                 }
                 break;
             }
             case CP_REG_TO_MEM: {
-                // what a profiled command buffer stamps: CP_ALWAYS_ON_COUNTER as one 64-bit value (CNT 2, 64B); the fake
-                // writes a count of the stamps it has carried out, so that the order of two is the order they ran in
                 if (h.count != 3) {
                     fault(text("CP_REG_TO_MEM of %llu words, not 3", h.count));
                     return false;
@@ -2558,8 +2325,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 }
                 break;
             case CP_EXEC_CS_INDIRECT: {
-                // the counts are read from memory as the packet runs, what is there then (written by the CPU or by an
-                // earlier dispatch); the local size in word 3 must be NDRANGE_0's, which the dispatch also ran with
                 if (h.count != 4) {
                     fault(text("CP_EXEC_CS_INDIRECT of %llu words, not 4", h.count));
                     return false;
@@ -2597,10 +2362,6 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
     return true;
 }
 
-// A submission the GPU never finishes, as the kernel treats it. With recovery, the GPU is reset and everything it
-// had been given is given up as done: the fence word is set to the last submission's number (hakios_gpu_recover),
-// so every wait ends, the hung submission's own with the timeout it was found by, and FAULTS says it happened.
-// Without recovery nothing is waited for again in this run.
 void FakeGpu::hung() {
     jobs_.clear();
     if (recovers_) {
@@ -2613,8 +2374,6 @@ void FakeGpu::hung() {
 
 void FakeGpu::run(const Job& job) {
     stats_.submits++;
-    // a submission starts with nothing loaded and no pass begun: the hardware keeps no state across them that this models
-    // (the registers it does keep, regs_, stay)
     cs_ = CsState{};
     vs_ = StageLoads{};
     fs_ = StageLoads{};
@@ -2626,9 +2385,6 @@ void FakeGpu::run(const Job& job) {
     written_.clear();
     bool ok = execute(job.address, job.words, 0);
     if (ok && drawsInSubmission_ != 0) {
-        // the colour a draw wrote sits in the CCU until PC_CCU_FLUSH_COLOR_TS (the kernel's own end-of-submit fence
-        // flushes the UCHE, not the CCU: hakios.adreno.c:3496-3516), and what the CCU flushed sits in the UCHE until
-        // CACHE_FLUSH_TS: a stream that draws and ends without both would complete with the target unchanged
         if (drawsWithoutCcuFlush_ != 0) {
             fault("the colour stays in the CCU: no PC_CCU_FLUSH_COLOR_TS (4-word) after the draw");
             ok = false;
@@ -2678,9 +2434,8 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
     case kGetParam: {
         if (size != sizeof(MsmParam)) return EINVAL;
         auto* p = static_cast<MsmParam*>(data);
-        // the kernel's table (bsd/dev/hakios.adreno.c, hakios_gpu_parameter), number for number
         switch (p->param) {
-        case kParamGpuId: p->value = 0; return 0;                   // "none, the chip ID says it"
+        case kParamGpuId: p->value = 0; return 0;
         case kParamGmemSize: p->value = a6xx::deviceProfile().gmemBytes; return 0;
         case kParamChipId: p->value = kChipId | kSpeedBin << 32; return 0;
         case kParamMaxFreq: p->value = kMaxFrequencyHz; return 0;
@@ -2694,7 +2449,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         case kParamRaytracing: p->value = 0; return 0;
         case kParamUbwcSwizzle: p->value = 6; return 0;
         case kParamMacrotileMode: p->value = 1; return 0;
-        default: return EINVAL;                                      // (kIOReturnBadArgument there: VA_START, VA_SIZE among them)
+        default: return EINVAL;
         }
     }
     case kGemNew: {
@@ -2722,13 +2477,11 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         const uint32_t handle = static_cast<DrmGemClose*>(data)->handle;
         auto sb = bufferSurface_.find(handle);
         if (sb != bufferSurface_.end()) {
-            // the surface keeps its pixels: the buffer was a view of them
             Surface& s = surfaces_.at(sb->second);
             s.bytes = std::move(buffers_.at(handle).bytes);
             s.handle = 0;
             bufferSurface_.erase(sb);
         }
-        // (and the UBWC images it held: the next buffer at those addresses is new memory)
         auto gone = buffers_.find(handle);
         if (gone != buffers_.end()) {
             const uint64_t lo = gone->second.iova, hi = lo + gone->second.bytes.size();
@@ -2740,9 +2493,9 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         if (size != sizeof(HakiosSurface)) return EINVAL;
         auto* r = static_cast<HakiosSurface*>(data);
         auto it = surfaces_.find(r->surface);
-        if (it == surfaces_.end()) return ENOENT;          // kIOReturnNotFound
+        if (it == surfaces_.end()) return ENOENT;
         Surface& s = it->second;
-        if (s.client) return ENOTSUP;                      // kIOReturnUnsupported: memory of a program's own
+        if (s.client) return ENOTSUP;
         r->size = (uint64_t(s.offset) + uint64_t(s.rowBytes) * s.height + (s.planes == 2 ? uint64_t(s.rowBytes) * ((s.height + 1) / 2) : 0) + 0xfff) &
                   ~0xfffull;
         r->offset = s.offset;
@@ -2756,7 +2509,7 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
             return 0;
         }
         if (s.handle != 0) {
-            r->handle = s.handle;                          // the same buffer again, as the kernel answers it
+            r->handle = s.handle;
             return 0;
         }
         s.bytes.resize(r->size);
@@ -2784,13 +2537,12 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         auto* cmd = reinterpret_cast<const MsmSubmitCmd*>(uintptr_t(s->cmds));
         if (cmd->submit_idx >= s->nr_bos || cmd->type != kSubmitCmdBuf || cmd->size % 4 != 0) return EINVAL;
         for (uint32_t i = 0; i < s->nr_bos; i++) {
-            if (buffers_.count(bos[i].handle) == 0) return ENOENT;   // a buffer the GPU would not know: refused
+            if (buffers_.count(bos[i].handle) == 0) return ENOENT;
         }
         Buffer& c = buffers_.at(bos[cmd->submit_idx].handle);
         if (uint64_t(cmd->submit_offset) + cmd->size > c.bytes.size()) return EINVAL;
         Job job{++submitted_, c.iova + cmd->submit_offset, cmd->size / 4};
         s->fence = job.fence;
-        // (a wedged GPU still takes submissions, as the kernel's ring does until it is full: they are never run)
         if (wedged_) {
             return 0;
         }
@@ -2807,14 +2559,11 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
         auto* w = static_cast<MsmWaitFence*>(data);
         if (w->queueid != 0 && queues_.count(w->queueid) == 0) return EINVAL;
         if (w->fence > submitted_) {
-            // The kernel does not know this fence was never handed out: it waits the caller's whole patience for a word
-            // that never comes, and that is a hang like any other. Here it is one at once.
             fault("a fence that was never handed out was waited for");
             hung();
             return ETIMEDOUT;
         }
         if (wedged_ || hungFences_.count(w->fence) != 0) {
-            // (the kernel takes the caller's whole patience to say so; the fake knows already)
             return ETIMEDOUT;
         }
         int64_t deadline = w->timeout.seconds * 1000000000 + w->timeout.nanoseconds;
@@ -2834,4 +2583,4 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
     }
 }
 
-}  // namespace hakios::metal
+}

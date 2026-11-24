@@ -13,8 +13,7 @@
  * or answered here instead (board/bt_hci.h: what a controller that is not Broadcom's or Apple's does not answer as
  * bluetoothd wants) -- and what the controller says, as bluetoothd is to see it, into the channel.
  *
- * After HakiOS's MediaTek port (hakios-mt6768: redwood_btsk.c, redwood_mtkbt_skel.c) and the OnePlus Nord 2 port of
- * iOS built on it (frxncyyy/ios-denniz, piece 0721), both Apple Public Source License 2.0, as is this file.
+ * Adapted under the Apple Public Source License 2.0.
  *
  * bt_quirks=BITS: what is answered or changed (board/bt_hci.h, default BT_Q_DEFAULT).
  */

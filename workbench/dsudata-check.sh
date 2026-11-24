@@ -1,5 +1,4 @@
 #!/bin/bash
-# Offline host tests and isolated C compilation. Never assembles or links XNU.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -11,8 +10,6 @@ mkdir -p "$WORK/identity"
 python3 arch/arm64/boot/mkidentity.py --placeholder > "$WORK/identity/identity.h"
 FLAGS=(-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas -O1 -g -pthread
  -Iworkbench -Iworkbench/fakekernel -I"$WORK/kernel/bsd/dev" -I"$WORK/kernel/bsd" -I"$WORK/boards" -Iarch/arm64/boot)
-# Compile the actual local HEAD implementation alongside the working-tree code.
-# Symbol renaming only: acceptance and selection logic remain HEAD's own.
 python3 - "$WORK/dsu_head_reference.h" <<'REF'
 import pathlib, re, subprocess, sys
 base = 'arch/arm64/boot/src/'

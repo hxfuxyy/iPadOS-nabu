@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-# The Darwin 16.5 root file system has no sparse file in it -- a walk over all 318098 entries
-# finds no inode with INODE_IS_SPARSE or a sparse-bytes extended field -- so the hole
-# handling in read_stream cannot be checked against that image.  This checks it against
-# made-up extent lists instead: a gap between two extents, an extent whose physical block
-# is zero, a hole at the front, a hole at the end, and a file with no extents at all.
-#
-# usage: test_sparse.py
 
 import os
 import sys
@@ -15,7 +8,6 @@ import apfs
 
 BS = 4096
 
-
 class FakeBlocks:
     """Blocks of made-up contents: block n is the byte n, repeated."""
 
@@ -24,7 +16,6 @@ class FakeBlocks:
 
     def raw(self, addr, count=1):
         return b"".join(bytes([a & 0xFF]) * BS for a in range(addr, addr + count))
-
 
 class FakeVolume:
     """Just enough of a Volume for read_stream: a block source and an extent list."""
@@ -43,10 +34,8 @@ class FakeVolume:
 
     read_stream = apfs.Volume.read_stream
 
-
 def blk(n, count=1):
     return b"".join(bytes([a & 0xFF]) * BS for a in range(n, n + count))
-
 
 CASES = [
     ("one extent, no hole",
@@ -70,7 +59,6 @@ CASES = [
      blk(1) + b"\0" * (3 * BS) + blk(2)),
 ]
 
-
 def main():
     fails = 0
     for name, extents, size, want in CASES:
@@ -85,7 +73,6 @@ def main():
                   % (name, len(got), len(want), where))
     print("read_stream hole handling: %d cases, %d failed" % (len(CASES), fails))
     return 1 if fails else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

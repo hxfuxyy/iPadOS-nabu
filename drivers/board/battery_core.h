@@ -2,23 +2,23 @@
  * What the battery's charge is shown as, from what a Qualcomm UEFI's charger drivers say (bsd/dev/board/battery.c):
  * the arithmetic alone, so that the host tests it (workbench/battery_driver_test.c).
  *
- * The firmware's own state of charge cannot always be believed. On redwood it said 15% in every run of a day while
- * the cell stood at 4.27-4.41 V -- a figure from when the firmware started, never updated -- and its voltage is the
- * cell's under whatever current flows: lower while the phone draws more than the port gives, higher while it
+ * The firmware's own state of charge cannot always be believed. Sometimes it stays pinned while
+ * the cell stands at 4.27-4.41 V -- a figure from when the firmware started, never updated -- and its voltage is the
+ * cell's under whatever current flows: lower while the device draws more than the port gives, higher while it
  * charges. So the charge is also judged from the voltage: the open-circuit voltage is what the cell reads plus what
  * the current costs in its resistance, and a lithium-ion cell's open-circuit voltage gives its charge (the table).
  * The firmware's figure is taken when the two agree; the voltage's when they do not. What is shown moves toward that
  * a little at every look, never down while the battery takes charge and never up while it gives it, so that a
  * moment's load does not make the percentage jump about.
  *
- * Currents here are the firmware's way round: more than 0 while the battery gives charge (redwood's logs: +200 to
- * +557 mA with the cell sagging to 4.27 V while the system started, -340 to -400 mA at 4.39-4.41 V once it rested on
+ * Currents here are the firmware's way round: more than 0 while the battery gives charge (e.g. +200 to
+ * +557 mA with the cell sagging to 4.27 V while the system starts, -340 to -400 mA at 4.39-4.41 V once it rests on
  * a computer's port).
  */
 #ifndef HAKIOS_BATTERY_CORE_H
 #define HAKIOS_BATTERY_CORE_H
 
-#define BAT_R_MOHM              80      /* the cell's and its path's resistance: redwood's readings above, 4347 mV at +557 mA and 4410 at -397 */
+#define BAT_R_MOHM              80      /* the cell's and its path's resistance: 4347 mV at +557 mA and 4410 at -397 */
 #define BAT_AGREE_TENTHS        150     /* the firmware's figure is believed within 15 points of the voltage's */
 #define BAT_GAINING_MA          (-20)   /* below this (into the battery) it takes charge */
 #define BAT_STEP_TENTHS         2       /* how far what is shown moves at a look (every 5 s: 2.4% a minute) ... */

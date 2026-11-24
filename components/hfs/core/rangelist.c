@@ -3,7 +3,7 @@
  * Copyright (c) 2001-2015 Apple Inc. All rights reserved.
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
- * 
+ *
  * This file contains Original Code and/or Modifications of Original Code
  * as defined in and that are subject to the Apple Public Source License
  * Version 2.0 (the 'License'). You may not use this file except in
@@ -12,10 +12,10 @@
  * unlawful or unlicensed copies of an Apple operating system, or to
  * circumvent, violate, or enable the circumvention or violation of, any
  * terms of an Apple operating system software license agreement.
- * 
+ *
  * Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
- * 
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
@@ -23,7 +23,7 @@
  * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
  * Please see the License for the specific language governing rights and
  * limitations under the License.
- * 
+ *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
 
@@ -44,14 +44,13 @@ static void rl_collapse_forwards(struct rl_head *rangelist, struct rl_entry *ran
 static void rl_collapse_backwards(struct rl_head *rangelist, struct rl_entry *range);
 static void rl_collapse_neighbors(struct rl_head *rangelist, struct rl_entry *range);
 
-
 #ifdef RL_DIAGNOSTIC
 static void
 rl_verify(struct rl_head *rangelist) {
 	struct rl_entry *entry;
 	struct rl_entry *next;
 	off_t limit = 0;
-	
+
 	TAILQ_FOREACH_SAFE(rangelist, entry, rl_link, next) {
 		if ((limit > 0) && (entry->rl_start <= limit)) panic("hfs: rl_verify: bad entry start?!");
 		if (entry->rl_end < entry->rl_start) panic("hfs: rl_verify: bad entry end?!");
@@ -59,8 +58,6 @@ rl_verify(struct rl_head *rangelist) {
 	};
 }
 #endif
-
-
 
 /*
  * Initialize a range list head
@@ -86,7 +83,7 @@ rl_add(off_t start, off_t end, struct rl_head *rangelist)
 #endif
 
 	ovcase = rl_scan(rangelist, start, end, &overlap);
-			
+
 	/*
 	 * Six cases:
 	 *	0) no overlap
@@ -105,14 +102,14 @@ rl_add(off_t start, off_t end, struct rl_head *rangelist)
 			range = hfs_malloc_type(struct rl_entry);
 			range->rl_start = start;
 			range->rl_end = end;
-			
+
 			/* Link in the new range: */
 			if (overlap) {
 				TAILQ_INSERT_BEFORE(overlap, range, rl_link);
 			} else {
 				TAILQ_INSERT_TAIL(rangelist, range, rl_link);
 			}
-			
+
 			/* Check to see if any ranges can be combined (possibly including the immediately
 			   preceding range entry)
 			 */
@@ -154,8 +151,6 @@ rl_add(off_t start, off_t end, struct rl_head *rangelist)
 #endif
 }
 
-
-
 /*
  * Remove a range from a range list.
  *
@@ -190,12 +185,12 @@ rl_remove(off_t start, off_t end, struct rl_head *rangelist)
 				overlap->rl_start = end + 1;
 				break;
 			};
-			
+
 			if (overlap->rl_end == end) {
 				overlap->rl_end = start - 1;
 				break;
 			};
-			
+
 			/*
 			* Make a new range consisting of the last part of the encompassing range
 			*/
@@ -203,7 +198,7 @@ rl_remove(off_t start, off_t end, struct rl_head *rangelist)
 			splitrange->rl_start = end + 1;
 			splitrange->rl_end = overlap->rl_end;
 			overlap->rl_end = start - 1;
-			
+
 			/*
 			* Now link the new entry into the range list after the range from which it was split:
 			*/
@@ -241,8 +236,6 @@ rl_remove(off_t start, off_t end, struct rl_head *rangelist)
 #endif
 }
 
-
-
 /*
  * Scan a range list for an entry in a specified range (if any):
  *
@@ -256,7 +249,7 @@ rl_scan(struct rl_head *rangelist,
 		off_t end,
 		struct rl_entry **overlap) {
 
-	return rl_scan_from(rangelist, start, end, overlap, TAILQ_FIRST(rangelist));	
+	return rl_scan_from(rangelist, start, end, overlap, TAILQ_FIRST(rangelist));
 }
 
 enum rl_overlaptype
@@ -299,7 +292,6 @@ rl_overlap(const struct rl_entry *range, off_t start, off_t end)
 	}
 
 	/* Case 5 (RL_OVERLAPENDSAFTER) */
-	// range->rl_start > start && range->rl_end > end
 	return RL_OVERLAPENDSAFTER;
 }
 
@@ -336,12 +328,11 @@ rl_scan_from(struct rl_head *rangelist __unused,
 	return RL_NOOVERLAP;
 }
 
-
 static void
 rl_collapse_forwards(struct rl_head *rangelist, struct rl_entry *range) {
 	struct rl_entry *next_range;
-	
-	while ((next_range = TAILQ_NEXT(range, rl_link))) { 
+
+	while ((next_range = TAILQ_NEXT(range, rl_link))) {
 		if ((range->rl_end != RL_INFINITY) && (range->rl_end < next_range->rl_start - 1)) return;
 
 		/* Expand this range to include the next range: */
@@ -357,12 +348,10 @@ rl_collapse_forwards(struct rl_head *rangelist, struct rl_entry *range) {
 	};
 }
 
-
-
 static void
 rl_collapse_backwards(struct rl_head *rangelist, struct rl_entry *range) {
     struct rl_entry *prev_range;
-    
+
 		while ((prev_range = TAILQ_PREV(range, rl_head, rl_link))) {
 			if (prev_range->rl_end < range->rl_start -1) {
 #ifdef RL_DIAGNOSTIC
@@ -370,17 +359,15 @@ rl_collapse_backwards(struct rl_head *rangelist, struct rl_entry *range) {
 #endif
         	return;
         };
-        
+
         /* Expand this range to include the previous range: */
         range->rl_start = prev_range->rl_start;
-    
+
         /* Remove the now covered range from the list: */
         TAILQ_REMOVE(rangelist, prev_range, rl_link);
         hfs_free_type(prev_range, struct rl_entry);
     };
 }
-
-
 
 static void
 rl_collapse_neighbors(struct rl_head *rangelist, struct rl_entry *range)
@@ -409,12 +396,9 @@ void rl_subtract(struct rl_entry *a, const struct rl_entry *b)
 			a->rl_end = a->rl_start - 1;
 			break;
 		case RL_OVERLAPISCONTAINED:
-			// Keep the bigger part
 			if (b->rl_start - a->rl_start >= a->rl_end - b->rl_end) {
-				// Keep left
 				a->rl_end = b->rl_start - 1;
 			} else {
-				// Keep right
 				a->rl_start = b->rl_end + 1;
 			}
 			break;
