@@ -233,7 +233,7 @@ struct hakios_worked {
 #define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
                                                  * "drawn" mark only, not to be pushed out of the cache here (the plugin does) */
 #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
-#define GPU_ASK_AGAIN_US        200             /* while waiting for the core: how long between two looks at how far it is */
+#define GPU_ASK_AGAIN_US        50              /* while waiting for the core: how long between two looks at how far it is */
 #define GPU_PUSH_AGAIN_MS       16              /* a surface is pushed out of the cache again for a submission this long after the last (4 ms was 8 MB a submission, 2.4 GB/s on the home screen; 100 ms left a writer that does not say so stale for a tenth of a second, black or old blocks that flicker: one frame) */
 
 static IOLock * gGPULock;                       /* around everything that is the GPU's (hakios_gpu_...) */
@@ -771,10 +771,10 @@ struct gpu_kept {
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
-#define GPU_KEPT                48
-#define GPU_KEPT_BYTES          (160ull << 20)
+#define GPU_KEPT                256
+#define GPU_KEPT_BYTES          (768ull << 20)
 #define GPU_KEPT_SECONDS        60              /* a buffer not asked for again in so long is let go */
-#define GPU_KEEP_FROM           (256u << 10)    /* bytes: smaller ones are not worth it */
+#define GPU_KEEP_FROM           (64u << 10)     /* bytes: smaller ones are not worth it */
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
 class HakiosGPUUserClient : public IOUserClient
@@ -1683,7 +1683,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 				s->snapshotSeed = seed;
 				b->seed = seed;
 				b->pushed = began;
-			} else if (seed == b->seed && !b->seen && began - b->pushed < again) {
+			} else if (seed == b->seed && !b->seen &&
+			    (began - b->pushed < again || (s->drawn != 0 && s->drawnSeed == seed))) {
 				continue;
 			} else if (s->flipPoolBacked && b->pushed != 0) {
 				/* a display buffer of the flip pool: drawn by the GPU only, scanned out by the DPU; out of the cache

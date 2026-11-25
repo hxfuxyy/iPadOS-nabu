@@ -3892,8 +3892,8 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
  * command buffer still drawing into the old one is no hazard: the GPU takes passes one after the other off one ring, as
  * it does two passes into the same texture.
  */
-#define HM_MEMORYLESS_KEEP      (48u << 20)
-#define HM_MEMORYLESS_SLOTS     8
+#define HM_MEMORYLESS_KEEP      (192u << 20)
+#define HM_MEMORYLESS_SLOTS     16
 
 struct hm_memoryless {
 	hakios_metal_texture *texture;  /* NULL: an empty slot */
@@ -5736,7 +5736,7 @@ HM_REFUSES_OUT_LOUD
 		static dispatch_once_t gmemCostOnce;
 		static BOOL conditionalBlits, retile;
 		dispatch_once(&gmemCostOnce, ^{
-			conditionalBlits = hm_boot_arg_set("metal_a640_condblit=1");
+			conditionalBlits = !hm_boot_arg_set("metal_a640_condblit=0");
 			retile = hm_boot_arg_set("metal_a640_retile=1");
 		});
 		if (conditionalBlits || retile) hakios_metal_cb_set_gmem_cost(_cb, conditionalBlits, retile);

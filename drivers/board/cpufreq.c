@@ -453,7 +453,8 @@ llcc_quiesce(void)
  * real-time thread that would otherwise wait.
  */
 #define PARK_MS                 8               /* how often the big cores' load is looked at */
-#define PARK_BUSY               85              /* % busy of the least busy big core: every big core is taken */
+#define PARK_BUSY               96              /* % busy of the least busy big core: every big core is taken */
+#define PARK_BUSY_TIMES         5               /* ... that many looks in a row (40 ms) so interactive bursts stay off small cores */
 #define PARK_CALM               60              /* % busy of the least busy big core under which the small ones go again */
 #define PARK_CALM_TIMES         8               /* ... that many looks in a row (64 ms) */
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
@@ -476,9 +477,9 @@ static bool park_wanted;
  * its top row. Not with thermal=2, which holds the rows back itself. At the run's end every group is put back
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
-#define GOV_HEADROOM_PCT        125
-#define GOV_UP_BUSY             90
-#define GOV_DOWN_LOOKS          4
+#define GOV_HEADROOM_PCT        140
+#define GOV_UP_BUSY             65
+#define GOV_DOWN_LOOKS          10
 #define GOV_ROWS                40
 static struct gov_group {
 	vm_offset_t base;               /* 0: not governed */
@@ -627,7 +628,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 {
 	const ml_topology_info_t *topology = ml_get_topology_info();
 	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), said = then, ten;
-	uint32_t big = 0, all = 0, calm = 0;
+	uint32_t big = 0, all = 0, calm = 0, busy_looks = 0;
 	bool parked;
 
 	for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
@@ -674,16 +675,21 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		if (!parking) {
 			/* (no parking: the governor alone) */
-		} else if (parked && least >= PARK_BUSY) {
-			sched_perfcontrol_update_recommended_cores(all);
-			parked = false;
-			calm = 0;
-			park_stat.unparked++;
-		} else if (!parked) {
+		} else if (parked) {
+			busy_looks = least >= PARK_BUSY ? busy_looks + 1 : 0;
+			if (busy_looks >= PARK_BUSY_TIMES) {
+				sched_perfcontrol_update_recommended_cores(all);
+				parked = false;
+				busy_looks = 0;
+				calm = 0;
+				park_stat.unparked++;
+			}
+		} else {
 			calm = least < PARK_CALM ? calm + 1 : 0;
 			if (calm >= PARK_CALM_TIMES) {
 				sched_perfcontrol_update_recommended_cores(big);
 				parked = true;
+				calm = 0;
 				park_stat.parks++;
 			}
 		}

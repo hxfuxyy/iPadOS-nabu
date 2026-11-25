@@ -59,7 +59,7 @@ exact repeated token only once.
 | `display_clocks` | display_clocks=1: an opt-in, read-only look at the display clocks' state. |
 | `display_probe` | display_probe=1 before any step: read what the firmware left the display controller doing (display_probe() below; two clocks are turned on, nothing else written) |
 | `gpu` | gpu=1, on the phone and with the GPU's firmware in the small image: the GPU is started while the system starts and kept for the window server to draw with (the service HakiosGPU; "the GPU kept on" below). |
-| `gpu_exact` | gpu_exact=0: the core does not wait to be idle before it notes the time |
+| `gpu_exact` | gpu_exact=1: wait to be idle before noting submission time |
 | `gpu_log` | gpu_log=1: a line for every submission and the time the core spent on it |
 | `gpu_recover` | gpu_recover=1: a submission the core never finishes does not cost the rest of the run. |
 | `gpu_va` | gpu_va: 0 (the default) as it has always been. |

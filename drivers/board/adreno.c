@@ -3688,11 +3688,11 @@ static uint32_t gpu_timed;              /* ... of the last whose times have been
 static uint64_t gpu_ticks;              /* how long the core has worked on the submissions added up */
 static uint32_t gpu_timed_count;
 static uint32_t gpu_timed_by[7];        /* ... how many of them under 0.1, 0.25, 0.5, 1, 2, 4 ms, and longer */
-static uint32_t gpu_exact = 1;          /* boot-arg gpu_exact=0: the core does not wait to be idle before it notes the time */
+static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle before noting submission time */
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
-#define GPU_DCVS_IDLE_MS        100
+#define GPU_DCVS_IDLE_MS        200
 
 static uint32_t gpu_recoveries;         /* ... and how many times that has been done in this run */
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */

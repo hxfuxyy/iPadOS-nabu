@@ -96,7 +96,7 @@ class Image(unittest.TestCase):
         args = hakios.boot_arguments(board, '0123456789abcdef', 2592000).split()
         for arg in ('fb_hz=120', 'fb_flip=1', 'fb_flip_map=1', 'adreno_dcvs=1',
                     'hall=1', 'rotate=1', 'usbnet=1', 'adsp=1', 'sound=1',
-                    'identity=0123456789abcdef', 'metal_a640_retile=1', 'metal_gmem_draws=56'):
+                    'identity=0123456789abcdef', 'metal_a640_retile=1', 'metal_gmem_draws=20'):
             self.assertIn(arg, args)
         keys = {arg.split('=', 1)[0] for arg in args}
         self.assertTrue(keys.isdisjoint({'cpu_gov', 'dsudata_id'}))

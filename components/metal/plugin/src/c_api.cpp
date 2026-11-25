@@ -234,6 +234,7 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::a640FetchSysmem.store(haveArgs && strstr(args, "metal_a640_fetch_sysmem=1") != nullptr);
         a6xx::a640FetchAuto.store(haveArgs && strstr(args, "metal_a640_fetch_auto=1") != nullptr);
         a6xx::a640SplitAux.store(haveArgs && strstr(args, "metal_a640_split_aux=1") != nullptr);
+        a6xx::a640NoTileWfi.store(!(haveArgs && strstr(args, "metal_a640_tile_wfi=1") != nullptr));
     }
     fprintf(stderr, "hakios-metal: chip %#x profile %s, sysmem%s\n", d->gpu->chipId(),
             a6xx::deviceProfile().hasLpac ? "A635" : "A640", a6xx::tiledRenderingEnabled() ? "/GMEM" : " only (GMEM/binning disabled)");

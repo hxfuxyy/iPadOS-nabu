@@ -156,7 +156,7 @@ std::shared_ptr<Buffer> CommandQueue::takeBuffer(uint64_t bytes, std::string* wh
 void CommandQueue::giveBuffer(std::shared_ptr<Buffer> b) {
     if (b == nullptr || b.use_count() != 1 || b->contents() == nullptr || b->length() != sizeClass(b->length())) return;
     std::lock_guard<std::mutex> g(poolLock_);
-    if (freeBytes_ + b->length() > (32ull << 20)) return;
+    if (freeBytes_ + b->length() > (96ull << 20)) return;
     freeBytes_ += b->length();
     freeBuffers_[b->length()].push_back(std::move(b));
 }

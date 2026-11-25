@@ -357,6 +357,15 @@ nt_fw_info(void)
     return false;
 }
 
+static bool
+nt_active_contacts(void)
+{
+    for (unsigned i = 0; i < 10; i++) {
+        if (contact[i].down) { return true; }
+    }
+    return false;
+}
+
 static void
 nt_release(void)
 {
@@ -443,8 +452,9 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
     gpio_latch_falling(WIRED->interrupt);
     for (;;) {
         uint8_t d[65];
+        uint32_t interval_ms = nt_active_contacts() ? 4 : 8;
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
-            nt36523_sleep_ms(8);
+            nt36523_sleep_ms(interval_ms);
             continue;
         }
         bool ok = nt_read(NT_EVENT, d, sizeof(d));
@@ -463,7 +473,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
             failures = 0;
             (void)nt_report(d);     /* a frame with a bad checksum is dropped, the contacts kept */
         }
-        nt36523_sleep_ms(8);
+        nt36523_sleep_ms(nt_active_contacts() ? 4 : 8);
     }
 done:
     nt_release();

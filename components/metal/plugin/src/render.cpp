@@ -2096,6 +2096,7 @@ bool encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         }
         event(stream, BLIT);
     };
+    const bool tileWfi = o.gmemTileWfi && !(deviceProfile().chipId == kA640Profile.chipId && a640NoTileWfi.load());
     const uint32_t bin = binControlGmem(o.binControlLrzFeedback, plan.binW, plan.binH);
     const auto [tppX, tppY] = gmemPipeTiles(plan);
     const uint32_t pipesX = divUp(plan.cols, tppX);
@@ -2234,7 +2235,7 @@ bool encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 event(stream, BLIT);
             }
             if (fetch) {
-                if (deviceProfile().chipId != kA640Profile.chipId || !o.gmemTileWfi ||
+                if (deviceProfile().chipId != kA640Profile.chipId || !tileWfi ||
                     tileLoads != 0 || (clearWords != nullptr && clear != 0)) stream.waitForIdle();
                 event(stream, CACHE_INVALIDATE);
             }
@@ -2249,7 +2250,7 @@ bool encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 if (((store & tileAttachments) >> i) & 1) blit(i, BLIT_EVENT_STORE, predicateBlits && ((clear >> i) & 1) == 0);
             }
-            if (o.gmemTileWfi) stream.waitForIdle();
+            if (tileWfi) stream.waitForIdle();
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
         }

@@ -36,6 +36,7 @@ inline std::atomic<bool> a640Sysmem{false};
 inline std::atomic<bool> a640FetchSysmem{false};
 inline std::atomic<bool> a640FetchAuto{false};
 inline std::atomic<bool> a640SplitAux{false};
+inline std::atomic<bool> a640NoTileWfi{false};
 inline std::atomic<const DeviceProfile*> selectedProfile{nullptr};
 inline bool selectProfile(uint32_t chip) {
     const auto* p = profileForChip(chip);

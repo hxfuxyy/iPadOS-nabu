@@ -16,7 +16,7 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 
 | Feature | Description | State |
 |---|---|---|
-| Display | 120 Hz | ✅ |
+| Display | 120 Hz, ~55-115 fps in UI (~30 fps on heavy blur) | ✅ |
 | Touchscreen | | ✅ |
 | Internal Storage | HFS+ data volume | ✅ |
 | Side Buttons | | ✅ |
@@ -41,12 +41,10 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Speakers | | ❌ |
 | Microphone | | ❌ |
 | Camera | | ❌ |
-| 120 FPS | 38-80 fps now | ❌ |
 | Video Decoding | Venus | ❌ |
 | USB Networking | Enabled by default; internet through the host bridge | ✅ |
 | Audio DSP | ADSP | ✅ |
-| Sileo | Opens and installs packages; LaunchServices rejects new app registration | ✅ |
-| Tweaks | ElleKit | ❌ |
+| Sileo & Tweaks | Opens and installs packages, tweaks work (ElleKit); LaunchServices rejects new app registration | ✅ |
 | Apple Account / App Store | | ❌ |
 
 ---
