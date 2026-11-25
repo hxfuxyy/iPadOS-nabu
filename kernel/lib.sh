@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034
 KERNEL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OVERLAY=$KERNEL_DIR/overlay
 REPO_DIR=$(cd "$KERNEL_DIR/.." && pwd)
@@ -47,6 +48,7 @@ place_of() {
 }
 PATCHES=$KERNEL_DIR/patches
 SERIES=$PATCHES/series
+# shellcheck source=UPSTREAM
 source "$KERNEL_DIR/UPSTREAM"
 
 log() { echo "${0##*/}: $*"; }
@@ -79,6 +81,7 @@ patch_for() {
 		for pattern in $patterns; do
 			[ "${pattern%/}" = "$pattern" ] || pattern="$pattern*"
 			case "$file" in
+			# shellcheck disable=SC2254
 			$pattern) echo "$patch"; return 0 ;;
 			esac
 		done

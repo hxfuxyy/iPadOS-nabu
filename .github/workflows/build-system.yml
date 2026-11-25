@@ -6,25 +6,31 @@ on:
       wallpaper:
         description: Wallpaper selection (yellow, green, orange, red, purple, blue, black, default, os)
         required: false
-        default: yellow
+        default: default
       identity_seed:
         description: Optional 16-hex-digit device identity seed for hakios.img
         required: false
         default: ''
+      release_tag:
+        description: GitHub Release tag to upload outputs to (created if missing)
+        required: false
+        default: latest
+      inputs_tag:
+        description: GitHub Release tag holding nabu-system-inputs.tar.gz
+        required: false
+        default: build-inputs
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   system:
-    if: github.ref_name == github.event.repository.default_branch
-    runs-on: [self-hosted, linux, x64, nabu-build]
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      NABU_BUILD_ROOT: ${{ vars.NABU_BUILD_ROOT }}
       BOARD: nabu
       TOOLCHAIN: cctools
-      WALLPAPER: ${{ inputs.wallpaper || 'yellow' }}
+      WALLPAPER: ${{ inputs.wallpaper || 'default' }}
       GIT_AUTHOR_NAME: hxfuxyy
       GIT_AUTHOR_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
       GIT_COMMITTER_NAME: hxfuxyy
@@ -36,24 +42,76 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Prepare build paths and fetch IPSW if needed
+      - name: Free disk space on runner
         run: |
-          : "${NABU_BUILD_ROOT:?Set the NABU_BUILD_ROOT repository variable}"
-          inputs="$NABU_BUILD_ROOT/inputs"
-          work="$NABU_BUILD_ROOT/work/system/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          out="$NABU_BUILD_ROOT/output/system/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -p "$inputs" "$work" "$out" firmware/nabu
-          ipsw="$inputs/iPad12,1_27.2_24B119_Restore.ipsw"
-          if [ ! -s "$ipsw" ]; then
-            ipsw=$(bash darwin/tools/fetch-ipsw.sh "$inputs" | tail -n 1)
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/graalvm || true
+          docker system prune -af || true
+          df -h /
+      - name: Install build dependencies and Darwin toolchains
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 flex bison m4 gawk \
+            autoconf automake texinfo libssl-dev zlib1g-dev meson ninja-build cmake unzip \
+            python3 python3-venv python3-pip zstd curl git xz-utils
+          for tool in clang clang++ lld ld.lld ld64.lld lld-link llvm-ar llvm-ranlib llvm-strip llvm-nm llvm-objdump; do
+            if [ -x "/usr/bin/${tool}-19" ]; then
+              sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
+            fi
+          done
+          # 7-Zip >= 23
+          curl -fsSL "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz" -o "$RUNNER_TEMP/7z.tar.xz"
+          mkdir -p "$RUNNER_TEMP/7z"
+          tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7z"
+          sudo install -m 755 "$RUNNER_TEMP/7z/7zz" /usr/local/bin/7zz
+          sudo ln -sf /usr/local/bin/7zz /usr/local/bin/7z
+          rm -rf "$RUNNER_TEMP/7z" "$RUNNER_TEMP/7z.tar.xz"
+          # ipsw
+          IPSW_URL=$(curl -fsS https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('linux_x86_64.tar.gz') and a['name'].startswith('ipsw_')][0])")
+          curl -fsSL "$IPSW_URL" -o "$RUNNER_TEMP/ipsw.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
+          rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
+          # ldid
+          LDID_URL=$(curl -fsS https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'] == 'ldid_linux_x86_64'][0])")
+          curl -fsSL "$LDID_URL" -o "$RUNNER_TEMP/ldid"
+          sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
+          rm -f "$RUNNER_TEMP/ldid"
+          # Theos Linux cctools + iPhoneOS16.5.sdk
+          THEOS="$RUNNER_TEMP/theos"
+          mkdir -p "$THEOS/toolchain/linux" "$THEOS/sdks"
+          curl -fsSL "https://github.com/sbingner/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain/linux"
+          if [ ! -d "$THEOS/toolchain/linux/iphone" ] && [ -d "$THEOS/toolchain/linux/toolchain" ]; then
+            mv "$THEOS/toolchain/linux/toolchain" "$THEOS/toolchain/linux/iphone"
           fi
-          test -s "$ipsw"
+          rm -f "$RUNNER_TEMP/toolchain.tar.xz"
+          curl -fsSL "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz" -o "$RUNNER_TEMP/sdks.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdks.tar.gz" -C "$THEOS/sdks" --strip-components=1 "sdks-master/iPhoneOS16.5.sdk"
+          rm -f "$RUNNER_TEMP/sdks.tar.gz"
+          {
+            printf 'THEOS=%s\n' "$THEOS"
+            printf 'XNU_CLANG_DIR=/usr/local/bin\n'
+          } >> "$GITHUB_ENV"
+      - name: Prepare build paths, private board inputs, and fetch IPSW
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
+        run: |
+          inputs="$RUNNER_TEMP/inputs"
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/output"
+          mkdir -p "$inputs" "$work" "$out" firmware/nabu
+          gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
+          tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
+          rm -f "$inputs/nabu-system-inputs.tar.gz"
           test -s "$inputs/novatek_nt36523_k82_fw01.bin"
           test -d "$inputs/fw"
-          ln -s "$inputs/fw" firmware/nabu/fw
+          ln -sfn "$inputs/fw" firmware/nabu/fw
           if [ -d "$inputs/uefi" ]; then
-            ln -s "$inputs/uefi" firmware/nabu/uefi
+            ln -sfn "$inputs/uefi" firmware/nabu/uefi
           fi
+          ipsw=$(bash darwin/tools/fetch-ipsw.sh "$work" | tail -n 1)
+          test -s "$ipsw"
           {
             printf 'NABU_INPUTS=%s\n' "$inputs"
             printf 'NABU_OUTPUT=%s\n' "$out"
@@ -69,6 +127,7 @@ jobs:
       - name: Prepare iPadOS files
         run: |
           darwin/tools/unpack.sh "$NABU_IPSW" "$IOS"
+          rm -f "$NABU_IPSW"
           cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
@@ -82,10 +141,10 @@ jobs:
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
             python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system27-ipad.apfs"
           test -s "$NABU_OUTPUT/system27-ipad.apfs"
-          install -m 600 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
-      - name: Pack boot image
+          install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
+      - name: Pack boot image and compress system image
         run: |
-          if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ] || [ -n "${{ inputs.identity_seed }}" ]; then
+          if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
             IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
             seed="${{ inputs.identity_seed }}"
             if [ -z "$seed" ]; then
@@ -97,4 +156,19 @@ jobs:
               --root "$IOS/root26-dsu.apfs" \
               -o "$NABU_OUTPUT/hakios.img"
           fi
-          printf 'Build outputs written to %s\n' "$NABU_OUTPUT"
+          zstd -T0 -3 --rm "$NABU_OUTPUT/system27-ipad.apfs" -o "$NABU_OUTPUT/system27-ipad.apfs.zst"
+          if [ "$(stat -c %s "$NABU_OUTPUT/system27-ipad.apfs.zst")" -gt 2000000000 ]; then
+            split -b 1900M -d -a 2 "$NABU_OUTPUT/system27-ipad.apfs.zst" "$NABU_OUTPUT/system27-ipad.apfs.zst.part"
+            rm -f "$NABU_OUTPUT/system27-ipad.apfs.zst"
+          fi
+          (cd "$NABU_OUTPUT" && sha256sum * > SHA256SUMS.txt)
+          ls -lh "$NABU_OUTPUT"
+      - name: Upload build outputs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'latest' }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
+          fi
+          gh release upload "$TAG" "$NABU_OUTPUT"/* --clobber

@@ -32,7 +32,7 @@ if [ "$1" = --usb ] && [ "$usb_ok" = 0 ]; then
 	echo "metal-cache-pull: both USB cache pulls failed" >&2
 	exit 1
 fi
-n=$(ls "$NEW" | grep -c '\.stage$' || true)
+n=$(find "$NEW" -maxdepth 1 -name '*.stage' | wc -l)
 cp "$NEW"/*.stage "$OUT/" 2> /dev/null || true
 rm -rf "$NEW"
-echo "metal-cache-pull: $n stages from the phone; $(ls "$OUT" | wc -l) in $OUT ($(du -sh "$OUT" | cut -f1)); root26-darwin.sh carries them"
+echo "metal-cache-pull: $n stages from the phone; $(find "$OUT" -maxdepth 1 -mindepth 1 | wc -l) in $OUT ($(du -sh "$OUT" | cut -f1)); root26-darwin.sh carries them"

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 export KERNEL_CONFIG=${KERNEL_CONFIG:-DEVELOPMENT}
 export BUILD_WERROR=${BUILD_WERROR:-0}
 export BUILD_LTO=${BUILD_LTO:-0}

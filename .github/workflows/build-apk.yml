@@ -2,6 +2,11 @@ name: Build Android installer
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub Release tag to upload to (created if missing)
+        required: false
+        default: latest
   push:
     branches: [main]
     paths:
@@ -9,7 +14,7 @@ on:
       - .github/workflows/build-apk.yml
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -19,12 +24,16 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;36.0.0"
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --sdk_root="$SDK" --licenses > /dev/null || true
+          sdkmanager --sdk_root="$SDK" "platforms;android-35" "build-tools;36.0.0"
       - name: Build and verify APK
         run: bash tools/android/hakios-installer/build.sh
       - uses: actions/upload-artifact@v4
@@ -32,3 +41,12 @@ jobs:
           name: hakios-installer
           path: tools/android/hakios-installer/out/hakios-installer.apk
           if-no-files-found: error
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'latest' }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
+          fi
+          gh release upload "$TAG" tools/android/hakios-installer/out/hakios-installer.apk --clobber

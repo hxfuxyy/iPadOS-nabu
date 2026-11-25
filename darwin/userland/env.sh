@@ -1,8 +1,11 @@
+# shellcheck shell=bash
 IOS_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=../../kernel/env.sh
 source "$IOS_REPO/kernel/env.sh"
 [ -x "$XNUDEPS/host/bin/xnu-clang" ] || { echo "the cross compiler is made by kernel/build.sh: build the kernel first" >&2; exit 1; }
 US=$IOS_REPO/userland/userland
 HAKIOS=${HAKIOS:-$IOS_REPO}
+# shellcheck disable=SC1090
 source "$IOS_REPO/${DARWIN_BUILD_CONFIG:-build.config.darwin27}"
 OBJ=${OBJ:-$IOS/obj}
 LDID=${LDID:-$(command -v ldid || echo "$THEOS/toolchain/linux/iphone/bin/ldid")}

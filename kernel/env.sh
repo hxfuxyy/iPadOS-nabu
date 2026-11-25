@@ -1,8 +1,11 @@
+# shellcheck shell=bash
 HAKIOS_KERNEL=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 HAKIOS=$(cd "$HAKIOS_KERNEL/.." && pwd)
 export HAKIOS_KERNEL HAKIOS
+# shellcheck source=UPSTREAM
 source "$HAKIOS_KERNEL/UPSTREAM"
 BUILD_CONFIG=${BUILD_CONFIG:-build.config.arm64}
+# shellcheck disable=SC1090
 source "$HAKIOS/$BUILD_CONFIG"
 export DARWIN_RENOIR=${DARWIN_RENOIR:-$(cd "$HAKIOS/.." && pwd)/darwin-renoir}
 if [ -z "${THEOS:-}" ]; then

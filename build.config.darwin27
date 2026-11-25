@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck source=build.config.common
 . "$HAKIOS/build.config.common"
 
 export IOS=${IOS:-$(cd "$HAKIOS/.." && pwd)/ios27}
