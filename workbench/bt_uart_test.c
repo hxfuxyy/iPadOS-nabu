@@ -113,7 +113,8 @@ peer(void)
 	static const uint8_t hastings[] = { 4, 0x0e, 18, 1, 0, 0xfc, 0, 0x19, 12, 0x10, 0, 0, 0, 0x34, 0x12, 0, 2, 0, 2, 0x0a, 0x40 };
 	bool loopback = (engine[0x22c / 4] & 1) != 0;
 	if (b->bluetooth.wcn3990 && !baud_probes && tx_size == 1) {
-		CHECK(power_steps == (nabu_rf_missing ? 4u : 5u) && model.input[172], "power ready before pulse");
+		CHECK(power_steps == (nabu_rf_missing ? 4u : 5u) &&
+		    (b->bluetooth.enable_gpio < 0 || model.input[b->bluetooth.enable_gpio]), "power ready before pulse");
 		CHECK(model.cfg[43] == 4 && model.cfg[44] == 5 && model.cfg[45] == 7 && model.cfg[46] == 4,
 		    "east TLMM active function 1 and vendor pulls before both pulses");
 		CHECK(power_pulses < 2 && tx[0] == (power_pulses == 0 ? 0xc0 : 0xfc), "Cherokee power pulse order");
@@ -853,7 +854,7 @@ static void
 nabu_test(const char *scenario)
 {
 	setup("nabu");
-	CHECK(b->bluetooth.wcn3990 && b->bluetooth.enable_gpio == 172 && b->bluetooth.sw_ctrl == -1, "Nabu board table");
+	CHECK(b->bluetooth.wcn3990 && b->bluetooth.enable_gpio < 0 && b->bluetooth.sw_ctrl == -1, "Nabu board table");
 	CHECK(b->bluetooth.serial_engine == 0xc8c000 && b->bluetooth.wrapper == 0xcc0000 &&
 	    b->bluetooth.uart_function == 1, "Nabu UART13 wiring");
 	if (!strcmp(scenario, "nabu_off")) {
@@ -893,7 +894,7 @@ nabu_test(const char *scenario)
 		model.cfg[43 + i] = nabu_initial_pins[i];
 	}
 	model.input[45] = true;
-	stuck_enable_pad = !strcmp(scenario, "nabu_enable_pad_low");
+	stuck_enable_pad = false;
 	if (!nabu_s4a_missing) {
 		nabu_s4a.reg[4] = 3;
 		nabu_s4a.reg[5] = 0x0a;
@@ -978,8 +979,8 @@ nabu_test(const char *scenario)
 	} else if (rail_off) {
 		CHECK(!enable_assertions && !power_pulses && !handed && logged("not ready"), "unregulated supply prevents BT_EN and UART TX");
 	} else if (stuck_enable_pad) {
-		CHECK(enable_assertions == 1 && !power_pulses && !handed && logged("latch=1 pad=0"),
-		    "enable latch alone does not permit UART TX");
+		CHECK(enable_assertions == 0 && !power_pulses && !handed,
+		    "skipped without enable_gpio");
 	} else if (nabu_tx_stuck_high) {
 		CHECK(power_pulses == 2 && !handed && logged("TX low sampled=0 idle after=1") &&
 		    logged("no answer after Cherokee power pulses"), "pad stuck high distinguished from a GENI loopback failure");
@@ -991,7 +992,7 @@ nabu_test(const char *scenario)
 		const uint8_t *mac = nabu_live_rom ? loader_mac : derived_mac;
 		bool dfs = !strcmp(scenario, "nabu_dfs");
 
-		CHECK(enable_assertions == 1 && handed != NULL && tx_commands == 1, "BT_EN, Cherokee ROM, and Darwin handoff");
+		CHECK(enable_assertions == 0 && handed != NULL && tx_commands == 1, "Cherokee ROM and Darwin handoff");
 		CHECK(handed && handed->baud == (dfs ? 115200u : 3000000u) &&
 		    !memcmp(handed->address, mac, 6), "handed off the selected MAC and verified host baud");
 		CHECK(baud_commands == !dfs && baud_probes == !dfs, "rate command and verification for non-DFS clock");
@@ -1077,7 +1078,7 @@ main(int argc, char **argv)
 	    "firmware_junk", "firmware_no_reset",
 	    "fifo_narrow", "fifo_shallow", "fifo_four", "rx_shallow", "rx_four", "shortest_version", "short_complete", "other_first",
 	    "last_word_four", "no_mapping", "clocks_off", "look_clocks_off", "nabu_full", "nabu_off", "nabu_missing_nvm", "nabu_dfs",
-	    "nabu_rail_off", "nabu_enable_pad_low", "nabu_rf_missing", "nabu_rf_timeout", "nabu_bad_mux", "nabu_rx_cancel_timeout",
+	    "nabu_rail_off", "nabu_rf_missing", "nabu_rf_timeout", "nabu_bad_mux", "nabu_rx_cancel_timeout",
 	    "nabu_loopback_garbled", "nabu_tx_stuck_high", "nabu_s4a_missing", "nabu_wcn3998", "nabu_live_rom",
 	    "nabu_baud_silent", "nabu_hwcg" };
 	if (argc < 2) {

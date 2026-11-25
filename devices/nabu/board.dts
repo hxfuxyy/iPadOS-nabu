@@ -17,7 +17,6 @@
 		votes = <32 32 2 1 7>;
 		uart-pins = <43 44 45 46>;
 		uart-function = <1>;
-		enable-gpio = <172>;
 		supplies = "ldoa7", "ldoc2", "ldoc11";
 		supply-mv = <1800 1304 3312>;
 		firmware = "fw";

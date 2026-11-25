@@ -249,6 +249,9 @@ inspect(void)
 		    W->enable_gpio, saved_enable_cfg, saved_enable_io & 1);
 		return resources();
 	}
+	if (!W->enable_ppid) {
+		return resources();
+	}
 	if (!mapped) {
 		hakios_say("bt-uart: unsupported SPMI arbiter version %#x; stopping\n", arb.version);
 		return false;
@@ -426,34 +429,40 @@ power_on(void)
 		hakios_say("bt-uart: RF clock %s enable vote acknowledged (RPMh %#x)\n", rf_clock_name, address);
 	}
 	sleep_ms(5);
-	/* Keep BT_EN low through the controller's reset interval. */
-	enable_changed = true;
-	hakios_say("bt-uart: BT_EN low for 10 ms\n");
-	if (W->enable_gpio >= 0) {
-		const char *soc = hakios_board()->soc;
-		uint32_t ownership = soc && !strcmp(soc, "sm8150") ? sm8150_gpio_ownership(saved_enable_cfg) : 0;
-		uint32_t cfg = (saved_enable_cfg & ~CFG_GPIO_MASK) | ownership | PULL_DOWN | CFG_OUTPUT;
-		gpio_set(W->enable_gpio, false);
-		wr(GPIO_CFG(W->enable_gpio), cfg);
-		uint32_t mask = CFG_GPIO_MASK | ownership;
-		if ((rd(GPIO_CFG(W->enable_gpio)) & mask) != (cfg & mask)) {
-			hakios_say("bt-uart: BT_EN gpio%d output configuration failed\n", W->enable_gpio);
+	/* Keep BT_EN low through the controller's reset interval when a dedicated enable pin exists. */
+	if (W->enable_gpio < 0 && !W->enable_ppid) {
+		if (nabu_cherokee() && !cherokee_rails_ready()) {
 			return false;
 		}
-	} else if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
-		return false;
-	}
-	sleep_ms(10);
-	if (nabu_cherokee() && !cherokee_rails_ready()) {
-		return false;
-	}
-	if (W->enable_gpio >= 0) {
-		gpio_set(W->enable_gpio, true);
-	} else if (!pmic_write(0x44, 0x80)) {
-		return false;
-	}
-	if (W->enable_gpio < 0) {
-		hakios_say("bt-uart: BT_EN high\n");
+	} else {
+		enable_changed = true;
+		hakios_say("bt-uart: BT_EN low for 10 ms\n");
+		if (W->enable_gpio >= 0) {
+			const char *soc = hakios_board()->soc;
+			uint32_t ownership = soc && !strcmp(soc, "sm8150") ? sm8150_gpio_ownership(saved_enable_cfg) : 0;
+			uint32_t cfg = (saved_enable_cfg & ~CFG_GPIO_MASK) | ownership | PULL_DOWN | CFG_OUTPUT;
+			gpio_set(W->enable_gpio, false);
+			wr(GPIO_CFG(W->enable_gpio), cfg);
+			uint32_t mask = CFG_GPIO_MASK | ownership;
+			if ((rd(GPIO_CFG(W->enable_gpio)) & mask) != (cfg & mask)) {
+				hakios_say("bt-uart: BT_EN gpio%d output configuration failed\n", W->enable_gpio);
+				return false;
+			}
+		} else if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
+			return false;
+		}
+		sleep_ms(10);
+		if (nabu_cherokee() && !cherokee_rails_ready()) {
+			return false;
+		}
+		if (W->enable_gpio >= 0) {
+			gpio_set(W->enable_gpio, true);
+		} else if (!pmic_write(0x44, 0x80)) {
+			return false;
+		}
+		if (W->enable_gpio < 0) {
+			hakios_say("bt-uart: BT_EN high\n");
+		}
 	}
 	if (W->sw_ctrl >= 0) {
 		pins_changed = true;
@@ -1663,7 +1672,7 @@ hakios_bt_uart_init(void)
 	const struct hakios_board *b = hakios_board();
 
 	if (!W->serial_engine || !W->wrapper || !W->supply_count || W->supply_count > 8 ||
-	    (!W->enable_ppid && W->enable_gpio < 0) || !b->clocks.gcc || !b->pins.tlmm || !b->rpmh.rsc || !b->rpmh.cmd_db || (W->enable_ppid && !b->spmi.channels)) {
+	    (!W->wcn3990 && !W->enable_ppid && W->enable_gpio < 0) || !b->clocks.gcc || !b->pins.tlmm || !b->rpmh.rsc || !b->rpmh.cmd_db || (W->enable_ppid && !b->spmi.channels)) {
 		hakios_say("bt-uart: incomplete bluetooth { }, clocks { }, pins { }, rpmh { } or spmi { }\n");
 		return;
 	}

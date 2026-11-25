@@ -478,8 +478,8 @@ def bluetooth_problems(where, bt, problems):
         problems.add(where, 'uart_pins (CTS RTS TX RX), sw_ctrl and enable_gpio are distinct TLMM pins, 0 to 255')
     if not 1 <= bt['uart_function'] <= 15:
         problems.add(where, 'uart_function is a TLMM alternate function, 1 to 15')
-    if ('enable_ppid' in bt) == ('enable_gpio' in bt):
-        problems.add(where, 'specify exactly one of enable_ppid and enable_gpio')
+    if ('enable_ppid' in bt) == ('enable_gpio' in bt) and not (bt.get('wcn3990') and 'enable_ppid' not in bt and 'enable_gpio' not in bt):
+        problems.add(where, 'specify at most one of enable_ppid and enable_gpio (required unless wcn3990)')
     if 'enable_ppid' in bt and (not 0 < bt['enable_ppid'] <= 0xfff or bt['enable_ppid'] & 0xff < 0x88):
         problems.add(where, 'enable_ppid is a PMIC GPIO PPID (sid << 8 | base >> 8)')
     names = bt['supplies'] + ([bt['rf_clock']] if 'rf_clock' in bt else [])
