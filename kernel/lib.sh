@@ -80,8 +80,8 @@ patch_for() {
 		case "$patch" in ''|'#'*) continue ;; esac
 		for pattern in $patterns; do
 			[ "${pattern%/}" = "$pattern" ] || pattern="$pattern*"
-			case "$file" in
 			# shellcheck disable=SC2254
+			case "$file" in
 			$pattern) echo "$patch"; return 0 ;;
 			esac
 		done
