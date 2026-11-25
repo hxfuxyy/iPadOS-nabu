@@ -94,7 +94,7 @@ jobs:
             printf 'THEOS=%s\n' "$THEOS"
             printf 'XNU_CLANG_DIR=/usr/local/bin\n'
           } >> "$GITHUB_ENV"
-      - name: Prepare build paths, private board inputs, and fetch IPSW
+      - name: Prepare build paths and private board inputs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
@@ -112,12 +112,9 @@ jobs:
           if [ -d "$inputs/uefi" ]; then
             ln -sfn "$inputs/uefi" firmware/nabu/uefi
           fi
-          ipsw=$(bash darwin/tools/fetch-ipsw.sh "$work" | tail -n 1)
-          test -s "$ipsw"
           {
             printf 'NABU_INPUTS=%s\n' "$inputs"
             printf 'NABU_OUTPUT=%s\n' "$out"
-            printf 'NABU_IPSW=%s\n' "$ipsw"
             printf 'IOS=%s\n' "$work/ios"
             printf 'XNU_SRC=%s\n' "$work/xnu"
           } >> "$GITHUB_ENV"
@@ -125,11 +122,22 @@ jobs:
         run: |
           kernel/assemble.sh "$XNU_SRC"
           python3 tools/mk-nt36523-fw.py "$NABU_INPUTS/novatek_nt36523_k82_fw01.bin" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
-          kernel/build.sh
+          if ! kernel/build.sh; then
+            for log in exporthdrs.log build.log stage1/mig-build.log stage1/tcsh-build.log; do
+              path="$XNU_SRC-deps/$log"
+              if [ -f "$path" ]; then
+                printf '::group::%s\n' "$log"
+                tail -100 "$path"
+                echo '::endgroup::'
+              fi
+            done
+            exit 1
+          fi
       - name: Prepare iPadOS files
         run: |
-          darwin/tools/unpack.sh "$NABU_IPSW" "$IOS"
-          rm -f "$NABU_IPSW"
+          ipsw=$(bash darwin/tools/fetch-ipsw.sh "$(dirname "$IOS")" | tail -n 1)
+          darwin/tools/unpack.sh "$ipsw" "$IOS"
+          rm -f "$ipsw"
           cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
