@@ -1,4 +1,5 @@
 /* Root-only, pull=1 USB export. Lazy mapping under the sysctl's serialization lock. */
+#include <kern/kalloc.h>
 #include <libkern/libkern.h>
 #include <pexpert/pexpert.h>
 #include <sys/sysctl.h>
@@ -39,6 +40,34 @@ static int pull_map(void)
     return 0;
 }
 
+/* Copy to/from uncached device-like loader memory without unaligned LDP/STP. */
+static void
+pull_read_ask(struct hk_pull_request *dst, const struct hk_pull_shared *s)
+{
+	const volatile uint8_t *src = (const volatile uint8_t *)s->ask.path;
+	dst->id = s->ask.id;
+	for (size_t i = 0; i < sizeof(dst->path); i++) {
+		dst->path[i] = (char)src[i];
+	}
+}
+
+static void
+pull_write_data(uint32_t offset, const uint8_t *src, uint32_t length)
+{
+	volatile uint8_t *dst = (volatile uint8_t *)(pull_data + offset);
+	uint32_t i = 0;
+	while (i < length && (((uintptr_t)(dst + i) & 7u) != 0 || ((uintptr_t)(src + i) & 7u) != 0)) {
+		dst[i] = src[i];
+		i++;
+	}
+	for (; i + 8 <= length; i += 8) {
+		*(volatile uint64_t *)(dst + i) = *(const uint64_t *)(src + i);
+	}
+	for (; i < length; i++) {
+		dst[i] = src[i];
+	}
+}
+
 static int pull_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1,
     __unused int arg2, struct sysctl_req *req)
 {
@@ -51,7 +80,8 @@ static int pull_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1,
     if (!req->newptr) {
         /* Suppress requests already claimed, including by a manually invoked tool. */
         __asm__ volatile("dmb sy" ::: "memory");
-        struct hk_pull_request r = pull->ask;
+        struct hk_pull_request r;
+        pull_read_ask(&r, pull);
         if (pull->answer.id == r.id && pull->answer.state != HK_PULL_IDLE) r.path[0] = 0;
         error = SYSCTL_OUT(req, &r, sizeof(r));
         goto out;
@@ -62,15 +92,27 @@ static int pull_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1,
     if (p.op == HK_PULL_BEGIN) {
         if (req->newlen != sizeof(p) || p.offset || p.length ||
             (pull->answer.id == p.id && pull->answer.state != HK_PULL_IDLE)) { error = EBUSY; goto out; }
-        pull->answer = (struct hk_pull_answer){p.id, HK_PULL_WRITING, 0, 0};
+        pull->answer.id = p.id;
+        pull->answer.length = 0;
+        pull->answer.error = 0;
+        __asm__ volatile("dsb sy" ::: "memory");
+        pull->answer.state = HK_PULL_WRITING;
     } else {
         if (pull->answer.id != p.id || pull->answer.state != HK_PULL_WRITING) { error = EINVAL; goto out; }
         if (p.op == HK_PULL_DATA) {
             if (!hk_pull_room(p.offset, p.length) || p.offset != pull->answer.length ||
                 req->newlen != sizeof(p) + p.length) { error = EINVAL; goto out; }
-            error = SYSCTL_IN(req, pull_data + p.offset, p.length);
-            if (error) { pull->answer.error = error; pull->answer.state = HK_PULL_ERROR; goto out; }
-            pull->answer.length += p.length;
+            if (p.length != 0) {
+                uint8_t *tmp = kalloc_data(p.length, Z_WAITOK);
+                if (!tmp) { error = ENOMEM; goto out; }
+                error = SYSCTL_IN(req, tmp, p.length);
+                if (!error) {
+                    pull_write_data(p.offset, tmp, p.length);
+                }
+                kfree_data(tmp, p.length);
+                if (error) { pull->answer.error = error; pull->answer.state = HK_PULL_ERROR; goto out; }
+                pull->answer.length += p.length;
+            }
         } else if (p.op == HK_PULL_END || p.op == HK_PULL_ABORT) {
             if (req->newlen != sizeof(p) || p.length || p.offset != pull->answer.length ||
                 (p.op == HK_PULL_END && p.offset < 20)) { error = EINVAL; goto out; }
