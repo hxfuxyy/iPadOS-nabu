@@ -15,6 +15,10 @@ on:
         description: GitHub Release tag to upload outputs to (created if missing)
         required: false
         default: latest
+      publish:
+        description: Upload the completed build to a GitHub Release
+        type: boolean
+        default: true
       inputs_tag:
         description: GitHub Release tag holding nabu-system-inputs.tar.gz
         required: false
@@ -58,32 +62,30 @@ jobs:
               sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
             fi
           done
-          # 7-Zip >= 23
+          echo "Installing 7-Zip"
           curl -fsSL "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz" -o "$RUNNER_TEMP/7z.tar.xz"
           mkdir -p "$RUNNER_TEMP/7z"
           tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7z"
           sudo install -m 755 "$RUNNER_TEMP/7z/7zz" /usr/local/bin/7zz
           sudo ln -sf /usr/local/bin/7zz /usr/local/bin/7z
           rm -rf "$RUNNER_TEMP/7z" "$RUNNER_TEMP/7z.tar.xz"
-          # ipsw
+          echo "Installing ipsw"
           IPSW_URL=$(curl -fsS https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('linux_x86_64.tar.gz') and a['name'].startswith('ipsw_')][0])")
           curl -fsSL "$IPSW_URL" -o "$RUNNER_TEMP/ipsw.tar.gz"
           tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
           sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
           rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
-          # ldid
+          echo "Installing ldid"
           LDID_URL=$(curl -fsS https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'] == 'ldid_linux_x86_64'][0])")
           curl -fsSL "$LDID_URL" -o "$RUNNER_TEMP/ldid"
           sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
           rm -f "$RUNNER_TEMP/ldid"
-          # Theos Linux cctools + iPhoneOS16.5.sdk
+          echo "Installing Theos cctools and iPhoneOS16.5 SDK"
           THEOS="$RUNNER_TEMP/theos"
-          mkdir -p "$THEOS/toolchain/linux" "$THEOS/sdks"
-          curl -fsSL "https://github.com/sbingner/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
-          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain/linux"
-          if [ ! -d "$THEOS/toolchain/linux/iphone" ] && [ -d "$THEOS/toolchain/linux/toolchain" ]; then
-            mv "$THEOS/toolchain/linux/toolchain" "$THEOS/toolchain/linux/iphone"
-          fi
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fsSL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          test -x "$THEOS/toolchain/linux/iphone/bin/ld"
           rm -f "$RUNNER_TEMP/toolchain.tar.xz"
           curl -fsSL "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz" -o "$RUNNER_TEMP/sdks.tar.gz"
           tar -xzf "$RUNNER_TEMP/sdks.tar.gz" -C "$THEOS/sdks" --strip-components=1 "sdks-master/iPhoneOS16.5.sdk"
@@ -143,10 +145,12 @@ jobs:
           test -s "$NABU_OUTPUT/system27-ipad.apfs"
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
       - name: Pack boot image and compress system image
+        env:
+          IDENTITY_SEED: ${{ inputs.identity_seed }}
         run: |
           if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
             IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
-            seed="${{ inputs.identity_seed }}"
+            seed="$IDENTITY_SEED"
             if [ -z "$seed" ]; then
               seed=$(openssl rand -hex 8)
             fi
@@ -164,6 +168,7 @@ jobs:
           (cd "$NABU_OUTPUT" && sha256sum * > SHA256SUMS.txt)
           ls -lh "$NABU_OUTPUT"
       - name: Upload build outputs to GitHub Release
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'latest' }}
