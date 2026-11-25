@@ -1,17 +1,71 @@
 /* WCN3990 STA VDEV preparation. Included after wcn3990_scan_wire.h. */
 enum {
+	WCN3990_WMI_SET_BASE_MAC = 0x400d,
+	WMI_TAG_SET_BASE_MAC = 172,
 	WCN3990_WMI_VDEV_START = 0x5003,
+	WCN3990_WMI_VDEV_UP = 0x5005,
 	WCN3990_WMI_VDEV_STOP = 0x5006,
+	WCN3990_WMI_VDEV_DOWN = 0x5007,
+	WCN3990_WMI_STA_POWER_SAVE = 0x9001,
 	WCN3990_WMI_VDEV_START_RESPONSE = 0x5001,
 	WCN3990_WMI_VDEV_STOPPED = 0x5002,
 	WMI_TAG_VDEV_START_RESPONSE = 40,
 	WMI_TAG_VDEV_STOPPED = 41,
 	WMI_TAG_VDEV_START_REQUEST = 88,
+	WMI_TAG_VDEV_UP = 92,
 	WMI_TAG_VDEV_STOP = 93,
-	WCN3990_VDEV_START_FIXED = 72,
+	WMI_TAG_VDEV_DOWN = 94,
+	WMI_TAG_STA_POWER_SAVE = 108,
+	WMI_TAG_VDEV_TXRX_STREAMS = 411,
+	WCN3990_VDEV_CREATE_LEGACY = 24,
+	WCN3990_VDEV_CREATE_FIXED = 36,
+	WCN3990_VDEV_CREATE_SIZE = 4 + WCN3990_VDEV_CREATE_FIXED + 4 + 2 * 16,
+	/* Nabu's stock driver includes the extended VDEV_START fields. */
+	WCN3990_VDEV_START_FIXED = 104,
+	WCN3990_VDEV_START_LDPC_RX = 1u << 3,
 	WCN3990_VDEV_START_SIZE = 4 + WCN3990_VDEV_START_FIXED + 28 + 4,
+	WCN3990_VDEV_UP_SIZE = 40,
 	WCN3990_VDEV_STOP_SIZE = 8,
+	WCN3990_VDEV_DOWN_SIZE = 8,
+	WCN3990_STA_POWER_SAVE_SIZE = 12,
 };
+
+static inline void
+wcn3990_base_mac(uint8_t out[16], const uint8_t address[6])
+{
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_SET_BASE_MAC, 12);
+	wcn3990_wmi_put32(p, 0); /* WMI_PDEV_ID_SOC */
+	memcpy(p + 4, address, 6);
+	p[10] = p[11] = 0;
+}
+
+static inline unsigned
+wcn3990_vdev_create(uint8_t out[WCN3990_VDEV_CREATE_SIZE], const uint8_t address[6], bool extended)
+{
+	memset(out, 0, WCN3990_VDEV_CREATE_SIZE);
+	unsigned fixed = extended ? WCN3990_VDEV_CREATE_FIXED : WCN3990_VDEV_CREATE_LEGACY - 4;
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_CREATE, fixed);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+	wcn3990_wmi_put32(p + 4, 2); /* STA */
+	memcpy(p + 12, address, 6);
+	if (!extended) {
+		return WCN3990_VDEV_CREATE_LEGACY;
+	}
+	/* The stock driver attaches separate stream limits for 2.4 and 5 GHz.
+	 * Request one stream in each direction, matching the AUTH channel setup. */
+	wcn3990_wmi_put32(p + 20, 2);
+	/* The firmware advertises PHY 0 as physical pdev 1. */
+	wcn3990_wmi_put32(p + 24, WMI_PDEV_FIRST);
+	p = wcn3990_put_tlv(p + fixed, WMI_ARRAY_STRUCT, 32);
+	for (unsigned band = 0; band < 2; band++) {
+		p = wcn3990_put_tlv(p, WMI_TAG_VDEV_TXRX_STREAMS, 12);
+		wcn3990_wmi_put32(p, band);
+		wcn3990_wmi_put32(p + 4, 1);
+		wcn3990_wmi_put32(p + 8, 1);
+		p += 12;
+	}
+	return WCN3990_VDEV_CREATE_SIZE;
+}
 
 static inline bool
 wcn3990_join_valid(const struct hakios_sta_join *request)
@@ -50,20 +104,40 @@ wcn3990_join_bss(const struct hakios_sta_bss *bss, unsigned count, const struct 
 	return best;
 }
 
-/* No peer or VDEV_UP yet. The probe only tunes a passive STA vdev. */
+/* Channel-only probes stay passive. An AUTH probe needs a transmit-capable vdev. */
 static inline void
-wcn3990_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta_bss *bss)
+wcn3990_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
 {
+	auth = auth && wcn3990_auth_channel(bss->frequency);
 	memset(out, 0, WCN3990_VDEV_START_SIZE);
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_START_REQUEST, WCN3990_VDEV_START_FIXED);
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
 	wcn3990_wmi_put32(p + 8, bss->beacon_interval);
-	wcn3990_wmi_put32(p + 68, 1); /* disable HW ACK for the probe */
-	p = wcn3990_put_tlv(p + WCN3990_VDEV_START_FIXED, WMI_TAG_CHANNEL, 24);
-	wcn3990_wmi_put32(p, bss->frequency);
-	wcn3990_wmi_put32(p + 4, bss->frequency);
-	wcn3990_wmi_put32(p + 12, (1u << 7) | (bss->frequency < 3000 ? 1 : 0));
-	wcn3990_put_tlv(p + 24, WMI_ARRAY_STRUCT, 0);
+	if (auth) {
+		wcn3990_wmi_put32(p + 12, 1); /* Initial STA DTIM until associated. */
+		wcn3990_wmi_put32(p + 16, WCN3990_VDEV_START_LDPC_RX);
+		/* The stock STA start request carries its configured SSID. */
+		if (bss->ssid_length <= sizeof(bss->ssid)) {
+			wcn3990_wmi_put32(p + 20, bss->ssid_length);
+			memcpy(p + 24, bss->ssid, bss->ssid_length);
+		}
+		wcn3990_wmi_put32(p + 72, 1); /* Preferred TX streams. */
+		wcn3990_wmi_put32(p + 76, 1); /* Preferred RX streams. */
+		wcn3990_wmi_put32(p + 88, domain); /* Regulatory domain validated for this join. */
+	}
+	wcn3990_wmi_put32(p + 68, !auth); /* disable HW ACK for a passive probe */
+	p = wcn3990_channel(p + WCN3990_VDEV_START_FIXED, bss->frequency, auth, auth && wcn3990_bss_ht20(bss));
+	wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0);
+}
+
+static inline void
+wcn3990_vdev_up(uint8_t out[WCN3990_VDEV_UP_SIZE], const uint8_t bssid[6], uint16_t aid)
+{
+	memset(out, 0, WCN3990_VDEV_UP_SIZE);
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_UP, WCN3990_VDEV_UP_SIZE - 4);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+	wcn3990_wmi_put32(p + 4, aid);
+	memcpy(p + 8, bssid, 6);
 }
 
 static inline void
@@ -73,8 +147,30 @@ wcn3990_vdev_stop(uint8_t out[WCN3990_VDEV_STOP_SIZE])
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
 }
 
+static inline void
+wcn3990_vdev_down(uint8_t out[WCN3990_VDEV_DOWN_SIZE])
+{
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_DOWN, 4);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+}
+
+static inline void
+wcn3990_sta_power_save(uint8_t out[WCN3990_STA_POWER_SAVE_SIZE], bool enabled)
+{
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_STA_POWER_SAVE, 8);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+	wcn3990_wmi_put32(p + 4, enabled);
+}
+
+struct wcn3990_vdev_radio {
+	uint32_t chain_mask, smps, pdev, tx_streams, rx_streams;
+	int32_t max_power_dbm;
+	bool present;
+};
+
 static inline bool
-wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *status)
+wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *status,
+    struct wcn3990_vdev_radio *radio)
 {
 	bool start = id == WCN3990_WMI_VDEV_START_RESPONSE;
 	if (!start && id != WCN3990_WMI_VDEV_STOPPED) {
@@ -90,5 +186,63 @@ wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *statu
 		return false;
 	}
 	*status = start ? wcn3990_le32(fixed.data + 12) : 0;
+	*radio = (struct wcn3990_vdev_radio){ 0 };
+	if (start && fixed.size >= 40) {
+		const uint8_t *data = fixed.data;
+		*radio = (struct wcn3990_vdev_radio){
+			.chain_mask = wcn3990_le32(data + 16), .smps = wcn3990_le32(data + 20),
+			.pdev = wcn3990_le32(data + 24), .tx_streams = wcn3990_le32(data + 28),
+			.rx_streams = wcn3990_le32(data + 32), .max_power_dbm = (int32_t)wcn3990_le32(data + 36),
+			.present = true,
+		};
+	}
+	return true;
+}
+
+enum {
+	WCN3990_WMI_REQUEST_STATS = 0x16001,
+	WCN3990_WMI_UPDATE_STATS = 0x1d004,
+	WMI_TAG_PDEV_STATS_EVENT = 70,
+	WMI_TAG_REQUEST_STATS = 143,
+	WCN3990_REQUEST_PDEV_STATS = 4,
+	WCN3990_PDEV_STATS_REQUEST_SIZE = 24,
+};
+
+struct wcn3990_tx_counters {
+	uint32_t pdev, frames, local_enqueued, local_freed, hw_queued, hw_reaped, illegal_rate;
+	uint32_t underrun, aborts, excessive_retries, sw_retry_failure, timeout;
+	uint32_t resets, tid_alloc_failure, phy_underrun, txop_overflow;
+};
+
+static inline void
+wcn3990_pdev_stats_request(uint8_t out[WCN3990_PDEV_STATS_REQUEST_SIZE])
+{
+	memset(out, 0, WCN3990_PDEV_STATS_REQUEST_SIZE);
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_REQUEST_STATS, WCN3990_PDEV_STATS_REQUEST_SIZE - 4);
+	wcn3990_wmi_put32(p, WCN3990_REQUEST_PDEV_STATS);
+	wcn3990_wmi_put32(p + 16, WMI_PDEV_FIRST);
+}
+
+static inline bool
+wcn3990_pdev_tx_counters(const uint8_t *body, unsigned size, struct wcn3990_tx_counters *counters)
+{
+	struct wcn3990_tlv fixed = { 0 }, data = { 0 };
+	if (!wcn3990_scan_tlvs(body, size, WMI_TAG_PDEV_STATS_EVENT, &fixed, &data) ||
+	    fixed.size < 32 || !(wcn3990_le32(fixed.data) & WCN3990_REQUEST_PDEV_STATS) ||
+	    wcn3990_le32(fixed.data + 4) != 1 || data.size < 240) {
+		return false;
+	}
+	/* The stock 240-byte record has v2 WAL TX counters after its 28-byte prefix. */
+	const uint8_t *p = data.data;
+	*counters = (struct wcn3990_tx_counters){
+		.pdev = wcn3990_le32(fixed.data + 28), .frames = wcn3990_le32(p + 4),
+		.local_enqueued = wcn3990_le32(p + 48), .local_freed = wcn3990_le32(p + 52),
+		.hw_queued = wcn3990_le32(p + 56), .hw_reaped = wcn3990_le32(p + 60),
+		.underrun = wcn3990_le32(p + 64), .aborts = wcn3990_le32(p + 72),
+		.excessive_retries = wcn3990_le32(p + 80), .sw_retry_failure = wcn3990_le32(p + 96),
+		.illegal_rate = wcn3990_le32(p + 100), .timeout = wcn3990_le32(p + 108),
+		.resets = wcn3990_le32(p + 112), .tid_alloc_failure = wcn3990_le32(p + 116),
+		.phy_underrun = wcn3990_le32(p + 120), .txop_overflow = wcn3990_le32(p + 124),
+	};
 	return true;
 }

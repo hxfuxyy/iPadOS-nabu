@@ -87,10 +87,10 @@ static const struct { struct { uint32_t tcs_offset; } rpmh; } board = { { 0xd00 
 static const struct { const char *name; uint32_t address, value; } resources[] = {
 	{ "ldoa1", 0x40100, 752 }, { "ldoa7", 0x40200, 1800 },
 	{ "ldoc2", 0x40300, 1304 }, { "ldoc11", 0x40400, 3312 },
-	{ "xo.lvl", 0x30090, 3 }, { "rfclka1", 0x43100, 1 }, { "rfclka2", 0x43200, 1 },
+	{ "xo.lvl", 0x30090, 3 },
 };
 static unsigned rpmh_batches, fail_batch, qmp_messages;
-static bool rpmh_locked, rf_missing, rf2_missing, qmp_refused;
+static bool rpmh_locked, xo_missing, qmp_refused;
 
 static bool
 mailbox_send(const char *text)
@@ -105,7 +105,7 @@ hakios_cmd_db_address(__unused const char *db, __unused uint32_t size, const cha
 {
 	for (unsigned i = 0; i < sizeof(resources) / sizeof(resources[0]); i++) {
 		if (strcmp(name, resources[i].name) == 0) {
-			return (rf_missing && i == 5) || (rf2_missing && i == 6) ? 0 : resources[i].address;
+			return (xo_missing && i == 4) ? 0 : resources[i].address;
 		}
 	}
 	return 0;
@@ -125,8 +125,7 @@ hakios_rpmh_send_rsc(uintptr_t base, uint32_t tcs, const uint32_t *address, cons
 		assert(count == 3 && address[1] == address[0] + 8 && value[1] == 7);
 		assert(address[2] == address[0] + 4 && value[2] == 1);
 	} else {
-		assert(count == 3 && address[1] == resources[5].address + 4 && value[1] == resources[5].value);
-		assert(address[2] == resources[6].address + 4 && value[2] == resources[6].value);
+		assert(count == 1);
 	}
 	return fail_batch == rpmh_batches ? "test timeout" : NULL;
 }
@@ -379,11 +378,8 @@ test_power(void)
 	assert(!wcn3990_power() && rpmh_batches == 5 && qmp_messages == 0 && !rpmh_locked && clock_us == before);
 	rpmh_batches = 0;
 	fail_batch = 0;
-	rf2_missing = true;
+	xo_missing = true;
 	assert(!wcn3990_power() && rpmh_batches == 0 && qmp_messages == 0 && !rpmh_locked && clock_us == before);
-	rf2_missing = false;
-	rf_missing = true;
-	assert(!wcn3990_power() && rpmh_batches == 0 && !rpmh_locked && clock_us == before);
 }
 
 static void

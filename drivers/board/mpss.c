@@ -72,6 +72,7 @@
 #include <sys/errno.h>
 #include <sys/kauth.h>
 #include <sys/stat.h>
+#include <sys/random.h>
 #include <sys/systm.h>
 #include <sys/vnode.h>
 #include <sys/vnode_internal.h>
@@ -203,6 +204,47 @@ hakios_wifi_tell(const char *format, ...)
 	va_end(list);
 	say_line(line, true);
 	return length;
+}
+
+bool hakios_wifi_radio_address(uint8_t *address);
+
+bool
+hakios_wifi_radio_address(uint8_t *address)
+{
+	char text[32] = "";
+	uint8_t bytes[6];
+	unsigned count = 0, digits = 0, value = 0;
+	bool good;
+
+	if (!PE_parse_boot_arg_str("wifi_mac", text, sizeof(text)) || text[0] == 0) {
+		tell("WCN3990: no wifi_mac boot-arg provided\n");
+		return false;
+	}
+	good = true;
+	for (const char *c = text;; c++) {
+		int digit = *c >= '0' && *c <= '9' ? *c - '0' : *c >= 'a' && *c <= 'f' ? *c - 'a' + 10 : *c >= 'A' && *c <= 'F' ?
+		    *c - 'A' + 10 : -1;
+
+		if (digit >= 0 && digits < 2) {
+			value = value << 4 | (unsigned)digit;
+			digits++;
+		} else if ((*c == ':' || *c == 0) && digits != 0 && count < 6) {
+			bytes[count++] = (uint8_t)value;
+			digits = value = 0;
+		} else {
+			good = false;
+		}
+		if (*c == 0 || !good) {
+			break;
+		}
+	}
+	good = good && count == 6 && !(bytes[0] & 1) && (bytes[0] | bytes[1] | bytes[2] | bytes[3] | bytes[4] | bytes[5]) != 0;
+	tell("WCN3990: wifi_mac given (%lu chars), %s\n",
+	    (unsigned long)strlen(text), good ? "valid station address" : "invalid station address");
+	if (good) {
+		memcpy(address, bytes, sizeof(bytes));
+	}
+	return good;
 }
 #define printf say
 
@@ -6785,9 +6827,6 @@ wcn3990_power(void)
 	enum { VRM_ENABLE = 4, VRM_MODE = 8, PMIC5_LDO_HPM = 7, CXO_ACTIVE = 3 };
 	uint32_t rails[sizeof(supplies) / sizeof(supplies[0])];
 	uint32_t xo = hakios_cmd_db_address(cmd_db, CMD_DB_SIZE, "xo.lvl");
-	/* Upstream sm8150.dtsi wifi: cxo_ref_clk_pin = RPMH_RF_CLK2. RF_CLK1 (round 7 trial) stays voted too. */
-	uint32_t rf = hakios_cmd_db_address(cmd_db, CMD_DB_SIZE, "rfclka1");
-	uint32_t rf2 = hakios_cmd_db_address(cmd_db, CMD_DB_SIZE, "rfclka2");
 	uint32_t tcs = hakios_board()->rpmh.tcs_offset;
 	const char *error;
 
@@ -6800,14 +6839,6 @@ wcn3990_power(void)
 	}
 	if ((xo >> 16) != CMD_DB_ARC) {
 		tell("WCN3990: WLAN CXO resource xo.lvl missing from RPMh ARC\n");
-		return false;
-	}
-	if (((rf >> 16) & 15) != CMD_DB_VRM) {
-		tell("WCN3990: WLAN RF_CLK1 resource rfclka1 missing from RPMh VRM\n");
-		return false;
-	}
-	if (((rf2 >> 16) & 15) != CMD_DB_VRM) {
-		tell("WCN3990: WLAN RF_CLK2 resource rfclka2 missing from RPMh VRM\n");
 		return false;
 	}
 
@@ -6827,14 +6858,12 @@ wcn3990_power(void)
 		}
 	}
 
-	const uint32_t clock_address[] = { xo, rf + VRM_ENABLE, rf2 + VRM_ENABLE };
-	const uint32_t clock_value[] = { CXO_ACTIVE, 1, 1 };
+	const uint32_t clock_value = CXO_ACTIVE;
 
 	hakios_rpmh_lock();
-	error = hakios_rpmh_send_rsc(rsc.base, tcs, clock_address, clock_value, 3);
+	error = hakios_rpmh_send_rsc(rsc.base, tcs, &xo, &clock_value, 1);
 	hakios_rpmh_unlock();
-	tell("WCN3990: WLAN clock votes xo.lvl=%#x rfclka1=%#x rfclka2=%#x: %s\n",
-	    xo, rf, rf2, error ?: "acked");
+	tell("WCN3990: WLAN XO-only vote xo.lvl=%#x: %s\n", xo, error ?: "acked");
 	if (error != NULL) {
 		return false;
 	}

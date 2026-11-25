@@ -2,23 +2,72 @@
 #include "wcn3990_htt.h"
 #include "wcn3990_scan_wire.h"
 #include "wcn3990_join_wire.h"
+#include "wcn3990_mlme_wire.h"
+#include "wcn3990_peer_wire.h"
 
 #define WCN3990_BSS_MAX 128u
+
+static LCK_SPIN_DECLARE(wcn3990_link_lock, &mpss_lock_group);
+static struct hakios_sta_bss wcn3990_link_bss;
+static int wcn3990_link_error;
 
 static struct {
 	struct hakios_sta_bss bss[WCN3990_BSS_MAX];
 	const struct hakios_sta_scan *request;
+	const struct hakios_sta_bss *probe_target;
+	unsigned probe_replies;
 	enum hakios_sta_phase phase;
 	unsigned count, wmi_rx, mgmt_rx, channels_2g, channels_5g;
 	unsigned id, event, reason;
 	uint32_t vdev_wait, vdev_status;
-	unsigned htt_major, htt_minor;
+	unsigned htt_major, htt_minor, received_frames;
 	uint64_t boot_scan_us;
 	bool htt_version, finished, published, scan_blocked;
 } wcn3990_sta;
 
+/* Only accessed under dsp_lock; only one frame can be owned by firmware. */
+#define WCN3990_PEER_WORDS 64u
+enum {
+	WCN3990_WMI_DEBUG_MESG_FLUSH = 0x16008,
+	WCN3990_WMI_GET_TPC_CONFIG = 0x400c,
+	WCN3990_WMI_TPC_CONFIG = 0x4001,
+	WMI_TAG_GET_TPC_CONFIG = 171,
+	WMI_TAG_TPC_CONFIG = 37,
+	WCN3990_WMI_DEBUG_MESG = 0x1d003,
+	WCN3990_WMI_DEBUG_LOG_CONFIG = 0x1d003,
+	WCN3990_WMI_COEX_CONFIG = 0x29003,
+	WMI_TAG_COEX_CONFIG = 0x20a,
+	WCN3990_DEBUG_MGMT_TXRX = 13,
+	WCN3990_DEBUG_WAL = 19,
+	WCN3990_DEBUG_VERBOSE = 0,
+	WCN3990_DEBUG_ERROR = 5,
+	WCN3990_MLME_IDLE = 0,
+	WCN3990_MLME_AUTH,
+	WCN3990_MLME_ASSOC,
+};
+
+static struct {
+	const struct hakios_sta_bss *bss;
+	uint32_t peer_map[WCN3990_PEER_WORDS];
+	unsigned peers, debug_events, debug_records, exchange;
+	bool tracing, mapped, deleting, delete_response, pending, reply, assoc_wait, assoc_confirmed;
+	bool watch_beacon, saw_beacon, wait_stats, got_stats;
+	struct wcn3990_tx_counters stats;
+	uint16_t reply_status, aid, assoc_capability, tpc_frequency;
+	uint32_t descriptor, tx_status, assoc_status;
+} wcn3990_auth;
+
 _Static_assert(WCN3990_CHANNEL_LIST_SIZE + WCN3990_HTC_HEADER + 4 <= WCN3990_TX_STRIDE &&
-    WCN3990_HTT_RING_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE, "WLAN commands fit CE slots");
+    WCN3990_HTT_RING_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE &&
+    WCN3990_HTT_BANK_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE,
+    "WLAN commands fit CE slots");
+_Static_assert(WCN3990_HTT_FRAG_BANK + WCN3990_WMI_MSDUS * WCN3990_HTT_FRAG_DESC_SIZE <= WCN3990_MGMT_DMA,
+    "HTT bank must not overlap WMI management frame");
+
+_Static_assert(WCN3990_MGMT_DMA + WCN3990_ASSOC_LENGTH <= WCN3990_DATA_DMA &&
+    WCN3990_DATA_DMA + WCN3990_HTT_ETHER_MAX <= WCN3990_ARENA_SIZE &&
+    WCN3990_HTT_DATA_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE &&
+    HAKIOS_NET_FRAME_MAX == WCN3990_HTT_ETHER_MAX, "WLAN Ethernet TX buffers");
 
 static bool
 wcn3990_transport_live(void)
@@ -27,9 +76,41 @@ wcn3990_transport_live(void)
 	    !os_atomic_load(&wcn3990_wlan_pd_lost, acquire);
 }
 
+static bool
+wcn3990_auth_enabled(void)
+{
+	uint32_t auth = 0;
+	if (PE_parse_boot_argn("wifi_auth_probe", &auth, sizeof(auth))) {
+		return auth == 1;
+	}
+	char cc[3] = { 0 };
+	return PE_parse_boot_argn("-nd", NULL, 0) ||
+	    (PE_parse_boot_arg_str("wifi_cc", cc, sizeof(cc)) && wcn3990_country_code(cc));
+}
+
+static struct hakios_net_link wcn3990_net = {
+	.name = "WCN3990",
+	.unit = 0,
+	.wireless = true,
+};
+
+static struct {
+	char cc[3];
+	uint32_t domain;
+	uint16_t frequency;
+	bool waiting, ready, allowed;
+} wcn3990_reg;
+
 static void
 wcn3990_scan_receive(const uint8_t *data, unsigned length)
 {
+	const struct hakios_sta_bss *target = wcn3990_sta.probe_target;
+	if (target != NULL) {
+		if (wcn3990_probe_reply(data, length, wcn3990_net.address, target->bssid)) {
+			++wcn3990_sta.probe_replies;
+		}
+		return;
+	}
 	struct hakios_sta_bss bss;
 	const struct hakios_sta_scan *request = wcn3990_sta.request;
 	if (!wcn3990_scan_bss(data, length, &bss) || (request->ssid_length != 0 &&
@@ -63,6 +144,111 @@ wcn3990_scan_receive(const uint8_t *data, unsigned length)
 }
 
 static void
+wcn3990_auth_htt_event(const uint8_t *p, unsigned size)
+{
+	if (wcn3990_auth.bss == NULL || size < 4) {
+		return;
+	}
+	uint16_t peer = wcn3990_le16(p + 2);
+	if (peer >= WCN3990_PEER_WORDS * 32) {
+		return;
+	}
+	uint32_t *word = &wcn3990_auth.peer_map[peer / 32];
+	uint32_t bit = 1u << (peer % 32);
+	if (wcn3990_peer_map(p, size, wcn3990_auth.bss->bssid, &peer) && !(*word & bit)) {
+		*word |= bit;
+		wcn3990_auth.peers++;
+		wcn3990_auth.mapped = true;
+	} else if (wcn3990_peer_unmap(p, size, peer) && (*word & bit)) {
+		*word &= ~bit;
+		wcn3990_auth.peers--;
+	}
+}
+
+static void
+wcn3990_auth_wmi_event(uint32_t id, const uint8_t *p, unsigned size);
+
+/* Read both fault registers because an unmatched stream can fault globally
+ * without setting this driver's context fault status. */
+static void
+wcn3990_mgmt_dma_status(const char *phase)
+{
+	uint32_t context = rd(wcn3990_dma.cb + SMMU_CB_FSR) & SMMU_FSR_ALL;
+	uint32_t global = rd(apps_smmu.base + SMMU_SGFSR);
+	uint32_t stream = global ? rd(apps_smmu.base + SMMU_SGFSYNR1) & 0x7fff : 0;
+	tell("WCN3990: MGMT DMA %s context=%#x global=%#x stream=%#x\n", phase, context, global, stream);
+}
+
+_Static_assert(WCN3990_HTT_FILL == WCN3990_HTT_RX_SLOT_COUNT && WCN3990_RX_SIZE == WCN3990_HTT_RX_STRIDE,
+    "HTT RX address validation must cover the posted DMA buffers");
+
+static void
+wcn3990_station_data_rx(const uint8_t *event, unsigned size)
+{
+	if (!wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault) {
+		return;
+	}
+	if (size >= WCN3990_HTT_RX_HEADER && wcn3990_le16(event + 6) == 0) {
+		return;
+	}
+	uint8_t slots[WCN3990_HTT_RX_SLOT_COUNT];
+	uint32_t base = WCN3990_IOVA + WCN3990_HTT_BUFFERS;
+	unsigned count = wcn3990_htt_rx_slots(event, size, base, slots);
+	if (count == 0) {
+		wcn3990_dma.htt_rx_fault = true;
+		tell("WCN3990: invalid HTT RX address list; retaining the ring until shutdown\n");
+		return;
+	}
+
+	bool offload = (event[1] & 0x20u) != 0;
+	vm_offset_t buffers = wcn3990_dma.memory + WCN3990_HTT_BUFFERS;
+	for (unsigned i = 0; i < count; ++i) {
+		vm_offset_t address = buffers + slots[i] * WCN3990_RX_SIZE;
+		FlushPoC_DcacheRegion(address, WCN3990_RX_SIZE);
+		if (!offload && !(wcn3990_le32((const uint8_t *)address + WCN3990_HTT_RX_ATTENTION) & WCN3990_HTT_RX_DONE)) {
+			wcn3990_dma.htt_rx_fault = true;
+			tell("WCN3990: unfinished HTT RX DMA; retaining the ring until shutdown\n");
+			return;
+		}
+	}
+
+	unsigned peer = wcn3990_le16(event + 2);
+	bool deliver = !(event[1] & 0x60u) && event[4] == WCN3990_SCAN_VDEV &&
+	    wcn3990_auth.bss != NULL && (wcn3990_auth.bss->capability & 0x10u) == 0 &&
+	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED &&
+	    peer < WCN3990_PEER_WORDS * 32 && (wcn3990_auth.peer_map[peer / 32] & (1u << (peer % 32)));
+	uint64_t *ring = (void *)(wcn3990_dma.memory + WCN3990_HTT_RING);
+	unsigned next = wcn3990_dma.htt_rx_index;
+	for (unsigned i = 0; i < count; ++i) {
+		vm_offset_t address = buffers + slots[i] * WCN3990_RX_SIZE;
+		uint8_t *buffer = (void *)address;
+		if (deliver) {
+			uint8_t ethernet[WCN3990_HTT_ETHER_MAX];
+			unsigned length = wcn3990_le16(event + WCN3990_HTT_RX_HEADER + i * WCN3990_HTT_RX_ENTRY + 8);
+			unsigned frame_size = wcn3990_htt_rx_ethernet(buffer, length, wcn3990_net.address,
+			    wcn3990_auth.bss->bssid, ethernet);
+			if (frame_size != 0) {
+				hakios_net_input(ethernet, frame_size);
+				wcn3990_sta.received_frames++;
+			}
+		}
+		wcn3990_wmi_put32(buffer + WCN3990_HTT_RX_ATTENTION, 0);
+		FlushPoC_DcacheRegion(address + WCN3990_HTT_RX_ATTENTION, sizeof(uint32_t));
+		ring[next] = base + slots[i] * WCN3990_RX_SIZE;
+		FlushPoC_DcacheRegion((vm_offset_t)&ring[next], sizeof(ring[next]));
+		next = (next + 1) % WCN3990_HTT_ENTRIES;
+	}
+	settle();
+	wcn3990_dma.htt_rx_index = next;
+	uint32_t *index = (void *)(wcn3990_dma.memory + WCN3990_HTT_INDEX);
+	*index = next;
+	FlushPoC_DcacheRegion((vm_offset_t)index, sizeof(*index));
+	if (wcn3990_dma.htt_rx_events++ == 0) {
+		tell("WCN3990: HTT RX ring first indication recycled %u buffers\n", count);
+	}
+}
+
+static void
 wcn3990_station_rx(const uint8_t *frame, unsigned length)
 {
 	unsigned size;
@@ -78,6 +264,16 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 			wcn3990_sta.htt_minor = p[1];
 			wcn3990_sta.htt_major = p[2];
 			wcn3990_sta.htt_version = true;
+		} else if (p[0] == 7) {
+			unsigned status;
+			if (wcn3990_dma.data_tx_pending &&
+			    wcn3990_htt_data_completed(p, size, wcn3990_dma.data_tx_id, &status)) {
+				wcn3990_dma.data_tx_pending = false;
+			}
+		} else if (p[0] == WCN3990_HTT_RX_IN_ORDER) {
+			wcn3990_station_data_rx(p, size);
+		} else {
+			wcn3990_auth_htt_event(p, size);
 		}
 		return;
 	}
@@ -87,9 +283,36 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 	uint32_t id = wcn3990_le32(p) & 0xffffff;
 	p += 4;
 	size -= 4;
-	if (id == wcn3990_sta.vdev_wait && wcn3990_vdev_event(id, p, size, &wcn3990_sta.vdev_status)) {
+	if (id == WCN3990_WMI_COUNTRY_RULES && wcn3990_reg.waiting && size >= 20 &&
+	    wcn3990_le32(p + 8) == 0 && memcmp(p + 12, wcn3990_reg.cc, 2) == 0) {
+		wcn3990_reg.allowed = wcn3990_country_allows(p, size, wcn3990_reg.cc, wcn3990_reg.frequency);
+		if (wcn3990_reg.allowed) {
+			wcn3990_reg.domain = wcn3990_le32(p + 24);
+		}
+		wcn3990_reg.ready = true;
+	}
+	struct wcn3990_vdev_radio radio;
+	if (id == wcn3990_sta.vdev_wait && wcn3990_vdev_event(id, p, size, &wcn3990_sta.vdev_status, &radio)) {
+		if (radio.present) {
+			tell("WCN3990: VDEV_START pdev=%u chains=%#x smps=%u TX streams=%u RX streams=%u max dBm=%d\n",
+			    radio.pdev, radio.chain_mask, radio.smps, radio.tx_streams, radio.rx_streams, radio.max_power_dbm);
+		}
 		wcn3990_sta.vdev_wait = 0;
 		return;
+	}
+	if (wcn3990_auth.tracing && id == WCN3990_WMI_TX_PAUSE) {
+		struct wcn3990_tlv event = { 0 };
+		if (wcn3990_scan_tlvs(p, size, WMI_TAG_TX_PAUSE, &event, NULL) && event.size >= 20) {
+			tell("WCN3990: auth probe TX pause type=%u action=%u vdev mask=%#x peer=%u TIDs=%#x\n",
+			    wcn3990_le32(event.data), wcn3990_le32(event.data + 4),
+			    wcn3990_le32(event.data + 8), wcn3990_le32(event.data + 12),
+			    wcn3990_le32(event.data + 16));
+		}
+	}
+	bool pending = wcn3990_auth.pending;
+	wcn3990_auth_wmi_event(id, p, size);
+	if (wcn3990_auth.tracing && id == WCN3990_WMI_MGMT_TX_COMPLETE && pending && !wcn3990_auth.pending) {
+		wcn3990_mgmt_dma_status("complete");
 	}
 	if (wcn3990_sta.request == NULL || wcn3990_sta.finished) {
 		return;
@@ -126,11 +349,88 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 }
 
 static bool
+wcn3990_txlog_setup(void)
+{
+	vm_offset_t reg = wcn3990_dma.ce + WCN3990_TXLOG_PIPE * WCN3990_CE_STRIDE;
+	uint32_t read = rd(reg + CE_DST_RD);
+	if (read >= WCN3990_RX_ENTRIES || rd(reg + CE_DST_WR) != read || rd(reg + CE_DST_SIZE) != 0) {
+		tell("WCN3990: CE11 packet-log RX unavailable\n");
+		return false;
+	}
+	struct wcn3990_ce_desc *ring = (void *)(wcn3990_dma.memory + WCN3990_TXLOG_RING);
+	for (unsigned i = 0; i < WCN3990_RX_ENTRIES; ++i) {
+		ring[i].address = WCN3990_IOVA + WCN3990_TXLOG_DATA + i * WCN3990_RX_SIZE;
+	}
+	FlushPoC_DcacheRegion((vm_offset_t)ring, WCN3990_RX_ENTRIES * sizeof(*ring));
+	settle();
+	uint32_t base = WCN3990_IOVA + WCN3990_TXLOG_RING;
+	wr(reg + CE_HOST_IE, 0);
+	wr(reg + CE_MISC_IE, 0);
+	wr(reg + CE_MISC_IS, CE_ERROR_MASK);
+	wr(reg + CE_DST_BASE_LO, base);
+	wr(reg + CE_DST_BASE_HI, 0);
+	wr(reg + CE_DST_SIZE, WCN3990_RX_ENTRIES);
+	wr(reg + CE_CTRL, rd(reg + CE_CTRL) & ~(CE_DST_SWAP | CE_WRITE_RRI));
+	wr(reg + CE_DST_WATERMARK, WCN3990_RX_ENTRIES);
+	settle();
+	if (rd(reg + CE_DST_BASE_LO) != base || rd(reg + CE_DST_SIZE) != WCN3990_RX_ENTRIES) {
+		return false;
+	}
+	wcn3990_dma.txlog_first = read;
+	/* One diagnostic window per boot. Completed entries aren't reposted. */
+	wcn3990_dma.txlog_posted = (read + WCN3990_RX_ENTRIES - 1) % WCN3990_RX_ENTRIES;
+	wr(reg + CE_DST_WR, wcn3990_dma.txlog_posted);
+	wcn3990_dma.txlog_ready = true;
+	tell("WCN3990: CE11 packet-log RX configured\n");
+	return true;
+}
+
+static void
+wcn3990_txlog_poll(void)
+{
+	if (!wcn3990_dma.txlog_ready) {
+		return;
+	}
+	vm_offset_t reg = wcn3990_dma.ce + WCN3990_TXLOG_PIPE * WCN3990_CE_STRIDE;
+	uint32_t status = rd(reg + CE_MISC_IS) & CE_ERROR_MASK;
+	if (status != 0) {
+		wcn3990_dma.txlog_ready = false;
+		tell("WCN3990: CE11 packet-log RX error %#x\n", status);
+		return;
+	}
+	struct wcn3990_ce_desc *ring = (void *)(wcn3990_dma.memory + WCN3990_TXLOG_RING);
+	FlushPoC_DcacheRegion((vm_offset_t)ring, WCN3990_RX_ENTRIES * sizeof(*ring));
+	while (wcn3990_dma.txlog_first != wcn3990_dma.txlog_posted) {
+		unsigned slot = wcn3990_dma.txlog_first, length = ring[slot].length;
+		if (length == 0) {
+			return;
+		}
+		if (length < WCN3990_HTC_HEADER || length > WCN3990_RX_SIZE) {
+			wcn3990_dma.txlog_ready = false;
+			tell("WCN3990: CE11 packet-log invalid RX length %u\n", length);
+			return;
+		}
+		vm_offset_t buffer = wcn3990_dma.memory + WCN3990_TXLOG_DATA + slot * WCN3990_RX_SIZE;
+		FlushPoC_DcacheRegion(buffer, length);
+		const uint8_t *frame = (const void *)buffer;
+		unsigned size, type, bytes;
+		const uint8_t *payload = wcn3990_htc_payload(frame, length, wcn3990_dma.txlog_endpoint, &size);
+		wcn3990_dma.txlog_frames++;
+		if (payload != NULL && wcn3990_htt_txlog_record(payload, size, &type, &bytes) &&
+		    ++wcn3990_dma.txlog_records <= 8) {
+			tell("WCN3990: CE11 TX log record header type=%u body=%u bytes\n", type, bytes);
+		}
+		wcn3990_dma.txlog_first = (slot + 1) % WCN3990_RX_ENTRIES;
+	}
+}
+
+static bool
 wcn3990_station_poll(void)
 {
 	if (!wcn3990_transport_live() || !wcn3990_ce_dma_ok()) {
 		return false;
 	}
+	wcn3990_txlog_poll();
 	for (unsigned i = 0; i < 2; i++) {
 		vm_offset_t reg = wcn3990_dma.ce + (i + 1) * WCN3990_CE_STRIDE;
 		uint32_t status = rd(reg + CE_MISC_IS);
@@ -214,6 +514,16 @@ wcn3990_htt_init(void)
 		return false;
 	}
 
+	if (wcn3990_auth_enabled() && wcn3990_dma.mgmt_by_ref) {
+		uint8_t bank[WCN3990_HTT_BANK_CMD_SIZE];
+		/* WCN3990 uses continuous 64-bit fragment descriptors. The arena is zeroed. */
+		wcn3990_htt_bank_command(bank, WCN3990_IOVA + WCN3990_HTT_FRAG_BANK);
+		if (!wcn3990_htt_send(bank, sizeof(bank))) {
+			return false;
+		}
+		tell("WCN3990: HTT continuous TX fragment bank sent (%u descriptors)\n", WCN3990_WMI_MSDUS);
+	}
+
 	uint64_t *ring = (void *)(wcn3990_dma.memory + WCN3990_HTT_RING);
 	uint32_t *index = (void *)(wcn3990_dma.memory + WCN3990_HTT_INDEX);
 	for (unsigned i = 0; i < WCN3990_HTT_FILL; i++) {
@@ -229,6 +539,8 @@ wcn3990_htt_init(void)
 	if (!wcn3990_htt_send(command, sizeof(command))) {
 		return false;
 	}
+	wcn3990_dma.htt_rx_index = WCN3990_HTT_FILL;
+	wcn3990_dma.htt_rx_ready = true;
 	tell("WCN3990: HTT RX_RING_CFG sent, entries=%u posted=%u\n", WCN3990_HTT_ENTRIES, WCN3990_HTT_FILL);
 	return true;
 }
@@ -263,6 +575,9 @@ wcn3990_wmi_command(uint32_t id, const uint8_t *body, unsigned size)
 	frame[5] = wcn3990_dma.wmi_seq++;
 	wcn3990_wmi_put32(frame + WCN3990_HTC_HEADER, id);
 	memcpy(frame + WCN3990_HTC_HEADER + 4, body, size);
+	if (id == WCN3990_WMI_MGMT_TX && wcn3990_auth.tracing) {
+		wcn3990_mgmt_dma_status("submit");
+	}
 	if (!wcn3990_ce_send(1, frame, length)) {
 		return false;
 	}
@@ -311,42 +626,201 @@ wcn3990_mac_address(uint8_t address[6])
 	return false;
 }
 
-static struct hakios_net_link wcn3990_net = {
-	.name = "WCN3990",
-	.unit = 0,
-	.wireless = true,
-};
+static void
+wcn3990_auth_debug_event(const uint8_t *p, unsigned size)
+{
+	struct wcn3990_tlv bytes = { 0 };
+	if (!wcn3990_scan_tlvs(p, size, WMI_ARRAY_BYTE, &bytes, NULL) || bytes.size < 4) {
+		return;
+	}
+	++wcn3990_auth.debug_events;
+	/* Qualcomm F3 begins with a dropped-record count, then timestamp, header and arguments. */
+	for (unsigned offset = 4; bytes.size - offset >= 8 && wcn3990_auth.debug_records < 24;) {
+		const uint8_t *record = bytes.data + offset;
+		uint32_t header = wcn3990_le32(record + 4);
+		unsigned module = (header >> 10) & 0xff, id = header & 0x3ff;
+		unsigned length = 8 + (header >> 26) * 4;
+		if (length > bytes.size - offset) {
+			break;
+		}
+		if ((module == WCN3990_DEBUG_MGMT_TXRX && id >= 2 && id <= 4) ||
+		    (module == WCN3990_DEBUG_WAL && (id == 42 || (id >= 49 && id <= 52) || (id >= 85 && id <= 89)))) {
+			++wcn3990_auth.debug_records;
+			tell("WCN3990: AUTH firmware debug module=%u id=%u timestamp=%u\n", module, id, wcn3990_le32(record));
+		}
+		offset += length;
+	}
+}
+
+static void
+wcn3990_auth_wmi_event(uint32_t id, const uint8_t *p, unsigned size)
+{
+	if (id == WCN3990_WMI_TPC_CONFIG && wcn3990_auth.tpc_frequency != 0) {
+		struct wcn3990_tlv config = { 0 };
+		if (wcn3990_scan_tlvs(p, size, WMI_TAG_TPC_CONFIG, &config, NULL) && config.size >= 44 &&
+		    wcn3990_le32(config.data + 4) == wcn3990_auth.tpc_frequency) {
+			const uint8_t *data = config.data;
+			uint32_t pdev = config.size >= 100 ? wcn3990_le32(data + 96) : UINT32_MAX;
+			tell("WCN3990: TPC freq=%u pdev=%#x len=%u reg=%#x phy=%u reg_half_dbm=%u limit=%u rates=%u chains=%u ctl=%#x\n",
+			    wcn3990_le32(data + 4), pdev, config.size, wcn3990_le32(data), wcn3990_le32(data + 8),
+			    wcn3990_le32(data + 16), wcn3990_le32(data + 24), wcn3990_le32(data + 28),
+			    wcn3990_le32(data + 32), wcn3990_le32(data + 36));
+			wcn3990_auth.tpc_frequency = 0;
+		}
+		return;
+	}
+	if (id == WCN3990_WMI_UPDATE_STATS && wcn3990_auth.wait_stats &&
+	    wcn3990_pdev_tx_counters(p, size, &wcn3990_auth.stats)) {
+		wcn3990_auth.got_stats = true;
+		wcn3990_auth.wait_stats = false;
+		return;
+	}
+	if (id == WCN3990_WMI_DEBUG_MESG && wcn3990_auth.tracing) {
+		wcn3990_auth_debug_event(p, size);
+		return;
+	}
+	/* Completion can follow a timeout and the deletion of the AP peer.
+	 * Retire the buffer by exact descriptor, even after the probe returned. */
+	struct wcn3990_mgmt_completion completion;
+	if (id == WCN3990_WMI_MGMT_TX_COMPLETE && wcn3990_auth.pending &&
+	    wcn3990_mlme_tx_complete(p, size, wcn3990_auth.descriptor, &completion)) {
+		wcn3990_auth.pending = false;
+		wcn3990_auth.tx_status = completion.status;
+		tell("WCN3990: auth probe TX complete descriptor=%u status=%u ppdu=%u pdev=%u\n",
+		    wcn3990_auth.descriptor, completion.status, completion.ppdu, completion.pdev);
+		if (completion.extended && wcn3990_auth.tracing) {
+			tell("WCN3990: MGMT TX firmware rate=%u phy=%u retries=%u tsf=%llu\n",
+			    completion.rate, completion.phy, completion.retries, (unsigned long long)completion.tsf);
+		}
+	}
+	if (wcn3990_auth.bss == NULL) {
+		return;
+	}
+	if (id == WCN3990_WMI_PEER_ASSOC_CONF && wcn3990_auth.assoc_wait &&
+	    wcn3990_peer_assoc_confirm(p, size, wcn3990_auth.bss->bssid, &wcn3990_auth.assoc_status)) {
+		wcn3990_auth.assoc_confirmed = true;
+	}
+	if (id == WCN3990_WMI_PEER_DELETE_RESPONSE && wcn3990_auth.deleting &&
+	    wcn3990_peer_delete_response(p, size, wcn3990_auth.bss->bssid)) {
+		wcn3990_auth.delete_response = true;
+	}
+	if (id != WCN3990_WMI_MGMT_RX ||
+	    (!wcn3990_auth.watch_beacon && (wcn3990_auth.exchange == WCN3990_MLME_IDLE || wcn3990_auth.reply))) {
+		return;
+	}
+	unsigned length;
+	const uint8_t *frame = wcn3990_mlme_rx(p, size, wcn3990_auth.bss->frequency, &length);
+	if (frame == NULL) {
+		return;
+	}
+	const uint8_t *bssid = wcn3990_auth.bss->bssid;
+	if (wcn3990_auth.watch_beacon) {
+		if (length >= 36 && frame[0] == 0x80 && memcmp(frame + 10, bssid, 6) == 0 &&
+		    memcmp(frame + 16, bssid, 6) == 0) {
+			wcn3990_auth.saw_beacon = true;
+		}
+		return;
+	}
+	if (wcn3990_auth.exchange == WCN3990_MLME_AUTH) {
+		wcn3990_auth.reply = wcn3990_mlme_auth_reply(frame, length, wcn3990_net.address, bssid,
+		    &wcn3990_auth.reply_status);
+		if (wcn3990_auth.reply) {
+			tell("WCN3990: AUTH response status=%u\n", (unsigned)wcn3990_auth.reply_status);
+		}
+	} else {
+		wcn3990_auth.reply = wcn3990_mlme_assoc_reply(frame, length, wcn3990_net.address, bssid,
+		    &wcn3990_auth.reply_status, &wcn3990_auth.aid);
+		if (wcn3990_auth.reply) {
+			wcn3990_auth.assoc_capability = wcn3990_le16(frame + WCN3990_MGMT_HDR);
+			tell("WCN3990: ASSOC response status=%u aid=%u\n",
+			    (unsigned)wcn3990_auth.reply_status, (unsigned)wcn3990_auth.aid);
+		}
+	}
+}
+
+static bool
+wcn3990_pdev_param(uint32_t id, uint32_t value)
+{
+	uint8_t command[16];
+	uint8_t *p = wcn3990_put_tlv(command, WMI_TAG_PDEV_PARAM, sizeof(command) - 4);
+	wcn3990_wmi_put32(p, 0); /* SoC pdev ID, as used in the Android trace. */
+	wcn3990_wmi_put32(p + 4, id);
+	wcn3990_wmi_put32(p + 8, value);
+	return wcn3990_wmi_command(WCN3990_WMI_PDEV_PARAM, command, sizeof(command));
+}
 
 static bool
 wcn3990_station_setup(void)
 {
-	uint8_t vdev[24] = { 0 }, param[16] = { 0 };
+	uint8_t vdev[WCN3990_VDEV_CREATE_SIZE];
 	uint8_t channels[WCN3990_CHANNEL_LIST_SIZE];
 
 	if (!wcn3990_mac_address(wcn3990_net.address)) {
 		return false;
 	}
-	uint8_t *p = wcn3990_put_tlv(vdev, WMI_TAG_VDEV_CREATE, sizeof(vdev) - 4);
-	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
-	wcn3990_wmi_put32(p + 4, 2); /* STA */
-	memcpy(p + 12, wcn3990_net.address, 6);
-	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_CREATE, vdev, sizeof(vdev))) {
+	bool auth = wcn3990_auth_enabled();
+	bool native_tx = auth && wcn3990_dma.mgmt_by_ref;
+	if (native_tx) {
+		/* Android programs these TX policy parameters before VDEV_CREATE. */
+		static const struct { uint8_t id, value; } policy[] = {
+			{ 0x96, 0 }, /* ABG_MODE_TX_CHAIN_NUM */
+			{ 0x4d, 1 }, /* TX_CHAIN_MASK_1SS */
+			{ 0x6d, 15 }, /* MGMT_RETRY_LIMIT */
+			{ 0x90, 0 }, /* SMART_CHAINMASK_SCHEME */
+			{ 0x91, 0 }, /* ALTERNATIVE_CHAINMASK_SCHEME */
+		};
+		for (unsigned i = 0; i < sizeof(policy) / sizeof(policy[0]); ++i) {
+			if (!wcn3990_pdev_param(policy[i].id, policy[i].value)) {
+				return false;
+			}
+		}
+		tell("WCN3990: sent stock Nabu PDEV TX policy\n");
+	}
+	if (!wcn3990_pdev_param(0x25, 1) || /* ANI_ENABLE */
+	    !wcn3990_pdev_param(0x2c, native_tx)) { /* IDLE_PS_CONFIG */
 		return false;
 	}
-	tell("WCN3990: WMI VDEV_CREATE sent for STA %u\n", WCN3990_SCAN_VDEV);
+	if (auth && !wcn3990_unicast(wcn3990_dma.ready_mac)) {
+		uint8_t base[16], radio_address[6];
+		bool provisioned = hakios_wifi_radio_address(radio_address);
+		/* Android provisions the physical MAC separately from the STA address. */
+		wcn3990_base_mac(base, provisioned ? radio_address : wcn3990_net.address);
+		if (!wcn3990_wmi_command(WCN3990_WMI_SET_BASE_MAC, base, sizeof(base))) {
+			return false;
+		}
+		tell("WCN3990: sent %s base MAC before VDEV_CREATE\n", provisioned ? "provisioned radio" : "station");
+	}
+	unsigned vdev_size = wcn3990_vdev_create(vdev, wcn3990_net.address, auth);
+	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_CREATE, vdev, vdev_size)) {
+		return false;
+	}
+	tell("WCN3990: WMI VDEV_CREATE sent for STA %u (%u bytes)\n", WCN3990_SCAN_VDEV, vdev_size);
 
-	p = wcn3990_put_tlv(param, WMI_TAG_PDEV_PARAM, sizeof(param) - 4);
-	wcn3990_wmi_put32(p + 4, 37); /* ANI_ENABLE */
-	wcn3990_wmi_put32(p + 8, 1);
-	if (!wcn3990_wmi_command(WCN3990_WMI_PDEV_PARAM, param, sizeof(param))) {
-		return false;
+	uint32_t coex_on = 0;
+	if (PE_parse_boot_argn("wifi_coex", &coex_on, sizeof(coex_on)) && coex_on == 1) {
+		static const struct { uint32_t type, arg1, arg2; } coex[] = {
+			{ 12, 100, 0 },
+			{ 19, (uint32_t)-80, 0 },
+			{ 24, 0, 0 },
+			{ 25, 25, 0 },
+			{ 26, (uint32_t)-80, 0 },
+			{ 27, (uint32_t)-25, (uint32_t)-21 },
+		};
+		for (unsigned i = 0; i < sizeof(coex) / sizeof(coex[0]); ++i) {
+			uint8_t command[36] = { 0 };
+			uint8_t *p = wcn3990_put_tlv(command, WMI_TAG_COEX_CONFIG, sizeof(command) - 4);
+			wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+			wcn3990_wmi_put32(p + 4, coex[i].type);
+			wcn3990_wmi_put32(p + 8, coex[i].arg1);
+			wcn3990_wmi_put32(p + 12, coex[i].arg2);
+			if (!wcn3990_wmi_command(WCN3990_WMI_COEX_CONFIG, command, sizeof(command))) {
+				return false;
+			}
+		}
+		tell("WCN3990: sent stock Nabu COEX configuration\n");
 	}
-	wcn3990_wmi_put32(p + 4, 44); /* IDLE_PS_CONFIG */
-	wcn3990_wmi_put32(p + 8, 0);
-	if (!wcn3990_wmi_command(WCN3990_WMI_PDEV_PARAM, param, sizeof(param))) {
-		return false;
-	}
-	wcn3990_channel_list(channels);
+
+	wcn3990_channel_list(channels, 0, false);
 	if (!wcn3990_wmi_command(WCN3990_WMI_SCAN_CHAN_LIST, channels, sizeof(channels))) {
 		return false;
 	}
@@ -389,10 +863,12 @@ wcn3990_scan_log(void)
 }
 
 static int
-wcn3990_scan_locked(const struct hakios_sta_scan *request)
+wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_sta_bss *probe_target)
 {
-	uint8_t command[WCN3990_SCAN_CMD_SIZE];
-	wcn3990_sta.count = 0;
+	uint8_t command[MAX(WCN3990_SCAN_CMD_SIZE, WCN3990_PROBE_CMD_SIZE)];
+	if (probe_target == NULL) {
+		wcn3990_sta.count = 0;
+	}
 
 	if (!wcn3990_transport_live() || wcn3990_sta.scan_blocked ||
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_OFF) {
@@ -411,19 +887,31 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request)
 	wcn3990_sta.channels_2g = wcn3990_sta.channels_5g = 0;
 	wcn3990_sta.finished = false;
 	wcn3990_sta.request = request;
+	wcn3990_sta.probe_target = probe_target;
+	wcn3990_sta.probe_replies = 0;
 	os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_SCANNING, release);
 
 	unsigned dwell = request->dwell_ms != 0 ? MAX(110, MIN(160, request->dwell_ms)) : 130;
+	if (request->ssid_length != 0) {
+		/* A passive lookup needs to hear the beacon for this specific SSID. */
+		dwell = MAX(dwell, 230);
+	}
 	/* The firmware asserted in NAN availability on a 5 GHz-only rescan.
 	 * Use the boot scan's channel list and filter the results in software.
 	 */
-	unsigned size = wcn3990_start_scan(command, wcn3990_sta.id, wcn3990_scan_frequencies,
-	    WCN3990_SCAN_CHANNELS, dwell);
-	bool sent = wcn3990_wmi_command(WCN3990_WMI_START_SCAN, command, size);
+	unsigned size = probe_target != NULL ? wcn3990_start_probe(command, wcn3990_sta.id, probe_target) :
+	    wcn3990_start_scan(command, wcn3990_sta.id, wcn3990_scan_frequencies, WCN3990_SCAN_CHANNELS, dwell);
+	bool sent = size != 0 && wcn3990_wmi_command(WCN3990_WMI_START_SCAN, command, size);
 	int error = EIO;
 	enum hakios_sta_phase phase = HAKIOS_STA_IDLE;
 	if (sent) {
-		tell("WCN3990: WMI START_SCAN id=%#x channels=%u passive dwell=%u ms\n", wcn3990_sta.id, (unsigned)WCN3990_SCAN_CHANNELS, dwell);
+		if (probe_target != NULL) {
+			tell("WCN3990: directed firmware probe on %u MHz\n", probe_target->frequency);
+		} else {
+			tell("WCN3990: WMI START_SCAN id=%#x channels=%u passive dwell=%u ms SSID filter=%u channel filters=%u\n",
+			    wcn3990_sta.id, (unsigned)WCN3990_SCAN_CHANNELS, dwell,
+			    request->ssid_length != 0, (unsigned)request->frequency_count);
+		}
 		if (wcn3990_scan_wait(now_us() + 1000ull * (WCN3990_SCAN_MAX_MS + 1000))) {
 			error = wcn3990_sta.event == WCN3990_SCAN_COMPLETED && wcn3990_sta.reason == 0 ? 0 : EIO;
 		} else {
@@ -442,7 +930,13 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request)
 		}
 	}
 	wcn3990_sta.request = NULL;
+	wcn3990_sta.probe_target = NULL;
 	os_atomic_store(&wcn3990_sta.phase, phase, release);
+	if (probe_target != NULL) {
+		tell("WCN3990: directed firmware probe status=%d replies=%u 2G channel visits=%u\n",
+		    error, wcn3990_sta.probe_replies, wcn3990_sta.channels_2g);
+		return error;
+	}
 	wcn3990_scan_log();
 	tell("WCN3990: scan done status=%d BSS=%u management=%u WMI=%u channel visits 2G=%u 5G=%u\n",
 	    error, wcn3990_sta.count, wcn3990_sta.mgmt_rx, wcn3990_sta.wmi_rx,
@@ -457,7 +951,7 @@ static bool
 wcn3990_boot_scan(void)
 {
 	static const struct hakios_sta_scan all = { 0 };
-	if (wcn3990_scan_locked(&all) != 0) {
+	if (wcn3990_scan_locked(&all, NULL) != 0) {
 		return false;
 	}
 	wcn3990_sta.boot_scan_us = now_us();
@@ -471,7 +965,9 @@ wcn3990_station_scan(const struct hakios_sta_scan *request)
 	uint64_t boot = wcn3990_sta.boot_scan_us;
 	wcn3990_sta.boot_scan_us = 0;
 	int error = 0;
-	if (boot != 0 && now_us() - boot < 5000000 && request->frequency_count == 0 &&
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
+		/* Keep the cached discovery results while the vdev owns its channel. */
+	} else if (boot != 0 && now_us() - boot < 5000000 && request->frequency_count == 0 &&
 	    request->ssid_length == 0 && request->dwell_ms == 0 && wcn3990_transport_live() &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
 		unsigned age = (unsigned)((now_us() - boot) / 1000);
@@ -480,7 +976,7 @@ wcn3990_station_scan(const struct hakios_sta_scan *request)
 		}
 		tell("WCN3990: publishing %u boot scan results to Apple80211\n", wcn3990_sta.count);
 	} else {
-		error = wcn3990_scan_locked(request);
+		error = wcn3990_scan_locked(request, NULL);
 	}
 	lck_mtx_unlock(&dsp_lock);
 	return error;
@@ -494,14 +990,23 @@ wcn3990_station_heard(void (*each)(const struct hakios_sta_bss *, void *), void 
 	}
 }
 
+static int wcn3990_leave_locked(void);
+
 static int
 wcn3990_station_power(bool on)
 {
-	/* Scan-only backend. Off prevents scans and the STA has no operating BSS. */
 	lck_mtx_lock(&dsp_lock);
-	int error = on && (!wcn3990_transport_live() || !wcn3990_sta.published || wcn3990_sta.scan_blocked) ? ENXIO : 0;
-	if (error == 0) {
-		os_atomic_store(&wcn3990_sta.phase, on ? HAKIOS_STA_IDLE : HAKIOS_STA_OFF, release);
+	bool joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
+	int error = 0;
+	if (!on) {
+		if (joined) {
+			wcn3990_leave_locked();
+		}
+		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+	} else if (!wcn3990_transport_live() || !wcn3990_sta.published || wcn3990_sta.scan_blocked) {
+		error = ENXIO;
+	} else if (!joined) {
+		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
 	}
 	static int last_result = -1;
 	if (error == 0 || error != last_result) {
@@ -527,30 +1032,282 @@ wcn3990_vdev_wait(void)
 	return wcn3990_sta.vdev_wait == 0 ? 0 : ETIMEDOUT;
 }
 
-/* Hardware milestone before authentication and HTT data. Carrier remains down. */
-static int
-wcn3990_join_probe(const struct hakios_sta_bss *bss)
+static bool
+wcn3990_auth_peer_ready(void)
 {
-	uint8_t start[WCN3990_VDEV_START_SIZE], stop[WCN3990_VDEV_STOP_SIZE];
-	wcn3990_vdev_start(start, bss);
-	wcn3990_vdev_stop(stop);
-	if (!wcn3990_station_poll()) {
+	return wcn3990_auth.peers != 0;
+}
+
+static bool
+wcn3990_auth_tx_done(void)
+{
+	return !wcn3990_auth.pending;
+}
+
+static bool
+wcn3990_auth_ap_replied(void)
+{
+	return wcn3990_auth.reply;
+}
+
+static bool
+wcn3990_auth_peer_gone(void)
+{
+	if (wcn3990_dma.sync_delete) {
+		return wcn3990_auth.delete_response && wcn3990_auth.peers == 0;
+	}
+	return wcn3990_auth.mapped && wcn3990_auth.peers == 0;
+}
+
+static int
+wcn3990_auth_wait(bool (*done)(void), unsigned timeout_ms)
+{
+	uint64_t deadline = now_us() + (uint64_t)timeout_ms * 1000;
+	while (!done() && now_us() < deadline) {
+		if (!wcn3990_station_poll()) {
+			return EIO;
+		}
+		if (!done()) {
+			sleep_ms(2);
+		}
+	}
+	return done() ? 0 : ETIMEDOUT;
+}
+
+static int
+wcn3990_mlme_exchange(const struct hakios_sta_bss *bss, unsigned exchange)
+{
+	uint8_t command[WCN3990_MGMT_TX_SIZE], frame[WCN3990_ASSOC_LENGTH];
+	uint32_t descriptor = ++wcn3990_auth.descriptor;
+	uint16_t sequence = (uint16_t)(descriptor & 0xfffu);
+	uint64_t iova = WCN3990_IOVA + WCN3990_MGMT_DMA;
+	bool assoc = exchange == WCN3990_MLME_ASSOC;
+	const char *name = assoc ? "ASSOC" : "AUTH";
+	unsigned length = assoc ? wcn3990_mlme_assoc(frame, wcn3990_net.address, bss, sequence, 10) :
+	    wcn3990_mlme_auth(frame, wcn3990_net.address, bss->bssid, sequence);
+	unsigned size = wcn3990_mlme_tx(command, descriptor, iova, frame, length);
+	wcn3990_auth.tx_status = UINT32_MAX;
+	if (size == 0) {
+		return EINVAL;
+	}
+
+	vm_offset_t payload = wcn3990_dma.memory + WCN3990_MGMT_DMA;
+	memcpy((void *)payload, frame, length);
+	FlushPoC_DcacheRegion(payload, length);
+	settle();
+	wcn3990_auth.reply = false;
+	wcn3990_auth.exchange = exchange;
+	wcn3990_auth.pending = true;
+	if (!wcn3990_wmi_command(WCN3990_WMI_MGMT_TX, command, size)) {
+		wcn3990_auth.pending = false;
+		wcn3990_auth.exchange = WCN3990_MLME_IDLE;
 		return EIO;
 	}
+	tell("WCN3990: auth probe %s sent descriptor=%u\n", name, descriptor);
+	/* The AP reply can arrive before the asynchronous WMI completion. */
+	int error = wcn3990_auth_wait(wcn3990_auth_tx_done, 2000);
+	if (error == 0 && wcn3990_auth.tx_status == 0) {
+		error = wcn3990_auth_wait(wcn3990_auth_ap_replied, 500);
+	}
+	wcn3990_auth.exchange = WCN3990_MLME_IDLE;
+	if (error != 0) {
+		tell("WCN3990: %s probe response wait failed (%d), DMA retained=%u\n",
+		    name, error, (unsigned)wcn3990_auth.pending);
+		return error;
+	}
+	if (wcn3990_auth.tx_status != 0) {
+		return EIO;
+	}
+	return wcn3990_auth.reply_status == 0 ? 0 : EACCES;
+}
+
+/* Match Redwood's bounded retry when the AP is silent after successful TX. */
+static int
+wcn3990_mlme_exchange_retry(const struct hakios_sta_bss *bss, unsigned exchange)
+{
+	int error;
+	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		error = wcn3990_mlme_exchange(bss, exchange);
+		if (error != ETIMEDOUT || wcn3990_auth.pending || wcn3990_auth.tx_status != 0) {
+			break;
+		}
+	}
+	return error;
+}
+
+static int
+wcn3990_auth_create_peer(const struct hakios_sta_bss *bss)
+{
+	uint8_t create[WCN3990_PEER_CREATE_SIZE];
+	wcn3990_peer_create(create, bss->bssid);
+
+	wcn3990_auth.bss = bss;
+	memset(wcn3990_auth.peer_map, 0, sizeof(wcn3990_auth.peer_map));
+	wcn3990_auth.peers = 0;
+	wcn3990_auth.mapped = false;
+	wcn3990_auth.aid = 0;
+	wcn3990_auth.reply = false;
+	wcn3990_auth.delete_response = false;
+	if (!wcn3990_wmi_command(WCN3990_WMI_PEER_CREATE, create, sizeof(create))) {
+		wcn3990_auth.bss = NULL;
+		return EIO;
+	}
+
+	int error = wcn3990_auth_wait(wcn3990_auth_peer_ready, 2000);
+	if (error == 0) {
+		tell("WCN3990: auth probe PEER_MAP confirmed\n");
+	} else {
+		tell("WCN3990: auth probe PEER_MAP wait failed (%d)\n", error);
+	}
+	return error;
+}
+
+static bool
+wcn3990_auth_delete_peer(const struct hakios_sta_bss *bss)
+{
+	uint8_t delete[WCN3990_PEER_DELETE_SIZE];
+	wcn3990_peer_delete(delete, bss->bssid);
+	wcn3990_auth.deleting = true;
+	bool removed = wcn3990_wmi_command(WCN3990_WMI_PEER_DELETE, delete, sizeof(delete)) &&
+	    wcn3990_auth_wait(wcn3990_auth_peer_gone, 2000) == 0;
+	if (!removed) {
+		tell("WCN3990: auth probe PEER_DELETE unconfirmed, station disabled until reboot\n");
+		wcn3990_sta.scan_blocked = true;
+		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+	} else {
+		tell("WCN3990: auth probe PEER_DELETE confirmed\n");
+	}
+	wcn3990_auth.bss = NULL;
+	wcn3990_auth.deleting = false;
+	return removed;
+}
+
+static int
+wcn3990_join_start(const struct hakios_sta_bss *bss, bool auth, uint32_t domain, bool *needs_stop)
+{
+	uint8_t start[WCN3990_VDEV_START_SIZE];
+	wcn3990_vdev_start(start, bss, auth, domain);
 	wcn3990_sta.vdev_wait = WCN3990_WMI_VDEV_START_RESPONSE;
 	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_START, start, sizeof(start))) {
 		wcn3990_sta.vdev_wait = 0;
 		return EIO;
 	}
-	tell("WCN3990: join probe VDEV_START on %u MHz\n", bss->frequency);
+	tell("WCN3990: join probe VDEV_START on %u MHz domain=%#x\n", bss->frequency, domain);
 	int error = wcn3990_vdev_wait();
-	if (error == 0) {
-		tell("WCN3990: join probe VDEV_START firmware status=%u\n", wcn3990_sta.vdev_status);
-		if (wcn3990_sta.vdev_status != 0) {
-			return EIO;
+	/* A missing response does not establish that the firmware left the vdev stopped. */
+	*needs_stop = error != 0 || wcn3990_sta.vdev_status == 0;
+	if (error != 0) {
+		return error;
+	}
+	tell("WCN3990: join probe VDEV_START firmware status=%u\n", wcn3990_sta.vdev_status);
+	return wcn3990_sta.vdev_status == 0 ? 0 : EIO;
+}
+
+static bool
+wcn3990_read_tx_counters(__unused const char *when, struct wcn3990_tx_counters *counters)
+{
+	uint8_t command[WCN3990_PDEV_STATS_REQUEST_SIZE];
+	wcn3990_pdev_stats_request(command);
+	wcn3990_auth.got_stats = false;
+	wcn3990_auth.wait_stats = true;
+	if (wcn3990_wmi_command(WCN3990_WMI_REQUEST_STATS, command, sizeof(command))) {
+		uint64_t deadline = now_us() + 350000;
+		while (wcn3990_auth.wait_stats && now_us() < deadline && wcn3990_station_poll()) {
+			if (wcn3990_auth.wait_stats) {
+				sleep_ms(2);
+			}
 		}
 	}
-	/* A missing start response does not establish that the firmware left the vdev stopped. */
+	wcn3990_auth.wait_stats = false;
+	if (!wcn3990_auth.got_stats) {
+		tell("WCN3990: PDEV TX counters %s unavailable\n", when);
+		return false;
+	}
+	*counters = wcn3990_auth.stats;
+	tell("WCN3990: PDEV TX counters %s pdev=%u frames=%u local queued=%u freed=%u HW queued=%u reaped=%u illegal rate=%u\n",
+	    when, counters->pdev, counters->frames, counters->local_enqueued, counters->local_freed,
+	    counters->hw_queued, counters->hw_reaped, counters->illegal_rate);
+	return true;
+}
+
+static void
+wcn3990_auth_read_tpc(uint16_t frequency)
+{
+	uint8_t command[12] = { 0 };
+	uint8_t *p = wcn3990_put_tlv(command, WMI_TAG_GET_TPC_CONFIG, sizeof(command) - 4);
+	wcn3990_wmi_put32(p, WMI_PDEV_FIRST);
+	wcn3990_wmi_put32(p + 4, 1); /* Request the TPC table for the operating channel. */
+	wcn3990_auth.tpc_frequency = frequency;
+	if (wcn3990_wmi_command(WCN3990_WMI_GET_TPC_CONFIG, command, sizeof(command))) {
+		uint64_t deadline = now_us() + 150000;
+		while (wcn3990_auth.tpc_frequency != 0 && now_us() < deadline && wcn3990_station_poll()) {
+			sleep_ms(2);
+		}
+	}
+	if (wcn3990_auth.tpc_frequency != 0) {
+		tell("WCN3990: TPC reply unavailable on %u MHz\n", (unsigned)frequency);
+		wcn3990_auth.tpc_frequency = 0;
+	}
+}
+
+static bool
+wcn3990_peer_assoc_done(void)
+{
+	return wcn3990_auth.assoc_confirmed;
+}
+
+static int
+wcn3990_join_vdev_up(const struct hakios_sta_bss *bss)
+{
+	uint8_t command[WCN3990_PEER_ASSOC_SIZE], rates[12];
+	unsigned count = wcn3990_mlme_rates(bss, rates);
+	unsigned length = wcn3990_peer_assoc(command, bss->bssid, wcn3990_auth.aid,
+	    wcn3990_auth.assoc_capability, rates, count);
+	if (length == 0) {
+		return EINVAL;
+	}
+
+	wcn3990_auth.assoc_confirmed = false;
+	wcn3990_auth.assoc_wait = wcn3990_dma.peer_assoc_conf;
+	bool sent = wcn3990_wmi_command(WCN3990_WMI_PEER_ASSOC, command, length);
+	int error = sent ? 0 : EIO;
+	if (sent && wcn3990_auth.assoc_wait) {
+		error = wcn3990_auth_wait(wcn3990_peer_assoc_done, 2000);
+	}
+	bool rejected = wcn3990_auth.assoc_wait && wcn3990_auth.assoc_status != 0;
+	wcn3990_auth.assoc_wait = false;
+	if (error != 0 || rejected) {
+		return error != 0 ? error : EIO;
+	}
+
+	uint8_t up[WCN3990_VDEV_UP_SIZE];
+	wcn3990_vdev_up(up, bss->bssid, wcn3990_auth.aid);
+	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_UP, up, sizeof(up))) {
+		return EIO;
+	}
+	tell("WCN3990: VDEV_UP sent for association ID %u\n", (unsigned)wcn3990_auth.aid);
+	return 0;
+}
+
+static int
+wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vdev_up, int error)
+{
+	if (vdev_up) {
+		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
+		wcn3990_vdev_down(down);
+		if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_DOWN, down, sizeof(down))) {
+			error = EIO;
+			vdev_up = false; /* Let cleanup retry DOWN after STOP. */
+		}
+	}
+	if (wcn3990_auth.bss != NULL && !wcn3990_auth_delete_peer(bss)) {
+		error = EIO;
+	}
+	if (!needs_stop) {
+		return error;
+	}
+	uint8_t stop[WCN3990_VDEV_STOP_SIZE];
+	wcn3990_vdev_stop(stop);
 	wcn3990_sta.vdev_wait = WCN3990_WMI_VDEV_STOPPED;
 	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_STOP, stop, sizeof(stop)) || wcn3990_vdev_wait() != 0) {
 		wcn3990_sta.vdev_wait = 0;
@@ -560,14 +1317,243 @@ wcn3990_join_probe(const struct hakios_sta_bss *bss)
 		return EIO;
 	}
 	tell("WCN3990: join probe VDEV_STOP confirmed, start error=%d\n", error);
-	return error != 0 ? error : EOPNOTSUPP;
+	/* WCN3990 can discard frames on the next attempt if a station vdev
+	 * that never came up is only stopped. DOWN requires the peer to be gone. */
+	if (!vdev_up && !wcn3990_sta.scan_blocked) {
+		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
+		wcn3990_vdev_down(down);
+		if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_DOWN, down, sizeof(down))) {
+			wcn3990_sta.scan_blocked = true;
+			os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+			tell("WCN3990: join probe VDEV_DOWN failed, station disabled until reboot\n");
+			return EIO;
+		}
+		tell("WCN3990: join probe VDEV_DOWN command sent\n");
+	}
+	return error;
+}
+
+/* Start an open link, or verify the channel when authentication is disabled. */
+static int
+wcn3990_join_probe(const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
+{
+	if (auth && !wcn3990_auth_channel(bss->frequency)) {
+		tell("WCN3990: auth probe channel %u MHz outside test range\n", bss->frequency);
+		return EOPNOTSUPP;
+	}
+	if (!wcn3990_station_poll()) {
+		return EIO;
+	}
+	/* Apply Redwood's channel-first order using WCN3990 WMI commands. */
+	bool needs_stop = false, vdev_up = false;
+	int error = wcn3990_join_start(bss, auth, domain, &needs_stop);
+	if (auth && error == 0) {
+		error = wcn3990_auth_create_peer(bss);
+	}
+	if (auth && error == 0) {
+		wcn3990_auth.tx_status = UINT32_MAX;
+		/* Keep the normal settling window. During an AUTH trace observe up
+		 * to two beacon intervals to tell whether management RX is active. */
+		uint64_t began = now_us();
+		uint64_t deadline = began + 25000;
+		wcn3990_auth.saw_beacon = false;
+		wcn3990_auth.watch_beacon = wcn3990_auth.tracing;
+		if (wcn3990_auth.watch_beacon) {
+			unsigned listen_us = 2u * bss->beacon_interval * 1024u;
+			deadline = began + (listen_us < 100000 ? 100000 : listen_us > 350000 ? 350000 : listen_us);
+		}
+		bool transport_ok = true;
+		while (now_us() < deadline) {
+			transport_ok = wcn3990_station_poll();
+			if (!transport_ok || (wcn3990_auth.saw_beacon && now_us() - began >= 25000)) {
+				break;
+			}
+			sleep_ms(2);
+		}
+		if (wcn3990_auth.watch_beacon) {
+			tell("WCN3990: home-channel beacon observed=%u after %llu us\n",
+			    wcn3990_auth.saw_beacon, (unsigned long long)(now_us() - began));
+			wcn3990_auth.watch_beacon = false;
+		}
+		struct wcn3990_tx_counters before, after;
+		bool measured = transport_ok && wcn3990_auth.tracing && wcn3990_read_tx_counters("before AUTH", &before);
+		error = transport_ok ? wcn3990_mlme_exchange_retry(bss, WCN3990_MLME_AUTH) : EIO;
+		if (measured && wcn3990_read_tx_counters("after AUTH", &after) && before.pdev == after.pdev) {
+			tell("WCN3990: PDEV AUTH delta frames=%u local queued=%u freed=%u HW queued=%u reaped=%u illegal rate=%u\n",
+			    after.frames - before.frames, after.local_enqueued - before.local_enqueued,
+			    after.local_freed - before.local_freed, after.hw_queued - before.hw_queued,
+			    after.hw_reaped - before.hw_reaped, after.illegal_rate - before.illegal_rate);
+			tell("WCN3990: PDEV AUTH errors delta MAC underrun=%u abort=%u retries=%u SW retries=%u timeout=%u resets=%u TID alloc=%u PHY underrun=%u TXOP overflow=%u\n",
+			    after.underrun - before.underrun, after.aborts - before.aborts,
+			    after.excessive_retries - before.excessive_retries, after.sw_retry_failure - before.sw_retry_failure,
+			    after.timeout - before.timeout, after.resets - before.resets,
+			    after.tid_alloc_failure - before.tid_alloc_failure, after.phy_underrun - before.phy_underrun,
+			    after.txop_overflow - before.txop_overflow);
+		}
+		if (error == EIO && !wcn3990_auth.pending && wcn3990_auth.tx_status == 1 &&
+		    wcn3990_auth.tracing) {
+			wcn3990_auth_read_tpc(bss->frequency);
+		}
+		/* As on Redwood, only send association after an accepted Open System
+		 * authentication. Protected BSS still needs RSN and key negotiation. */
+		if (error == 0 && (bss->capability & 0x10u) == 0) {
+			error = wcn3990_mlme_exchange_retry(bss, WCN3990_MLME_ASSOC);
+			if (error == 0) {
+				error = wcn3990_join_vdev_up(bss);
+				vdev_up = error == 0;
+			}
+		}
+	}
+	if (vdev_up) {
+		return 0;
+	}
+	return wcn3990_join_cleanup(bss, needs_stop, false, error != 0 ? error : EOPNOTSUPP);
+}
+
+static bool
+wcn3990_request_txlog(bool enable)
+{
+	uint8_t command[16] = { 0 };
+	if (enable) {
+		uint8_t *p = wcn3990_put_tlv(command, 165, 12);
+		wcn3990_wmi_put32(p + 4, 2); /* TX event mask */
+		wcn3990_wmi_put32(p + 8, 1); /* Force TX logging */
+		return wcn3990_wmi_command(0x4004, command, sizeof(command));
+	}
+	wcn3990_put_tlv(command, 166, 4);
+	return wcn3990_wmi_command(0x4005, command, 8);
+}
+
+static bool
+wcn3990_auth_debug_config(unsigned module, unsigned level)
+{
+	/* Stock Nabu send_dbglog_cmd_tlv uses tag 190 and a 16-word bitmap. */
+	uint8_t command[80] = { 0 };
+	uint8_t *p = wcn3990_put_tlv(command, 190, 8);
+	wcn3990_wmi_put32(p, 1); /* Set module log level. */
+	wcn3990_wmi_put32(p + 4, module << 16 | level);
+	wcn3990_put_tlv(p + 8, WMI_ARRAY_UINT32, 64);
+	return wcn3990_wmi_command(WCN3990_WMI_DEBUG_LOG_CONFIG, command, sizeof(command));
+}
+
+static void
+wcn3990_auth_debug_flush(void)
+{
+	/* Stock Nabu send_flush_logs_to_fw_cmd_tlv uses tag 399 and a reserved zero word. */
+	uint8_t command[8] = { 0 };
+	wcn3990_put_tlv(command, 399, sizeof(command) - 4);
+	if (!wcn3990_wmi_command(WCN3990_WMI_DEBUG_MESG_FLUSH, command, sizeof(command))) {
+		tell("WCN3990: AUTH firmware debug flush command failed\n");
+		return;
+	}
+	uint64_t deadline = now_us() + 200000;
+	while (now_us() < deadline && wcn3990_station_poll()) {
+		sleep_ms(2);
+	}
+}
+
+static bool wcn3990_request_country(const char cc[3], uint16_t frequency);
+
+static int
+wcn3990_join_auth_channel(const struct hakios_sta_bss *bss)
+{
+	uint8_t channels[WCN3990_CHANNEL_LIST_SIZE], reg[WCN3990_PDEV_REGDOMAIN_SIZE];
+	char cc[3] = { 0 };
+	bool country = PE_parse_boot_arg_str("wifi_cc", cc, sizeof(cc));
+	if (!wcn3990_auth_channel(bss->frequency) ||
+	    (country ? !wcn3990_country_code(cc) : !wcn3990_auth_regdomain(reg, wcn3990_dma.eeprom_rd))) {
+		tell("WCN3990: auth probe lacks a supported regulatory profile at %u MHz\n", bss->frequency);
+		return EOPNOTSUPP;
+	}
+
+	bool ht20 = wcn3990_bss_ht20(bss);
+	wcn3990_channel_list(channels, bss->frequency, ht20);
+	int error = EIO;
+	bool rules_ok = country ? wcn3990_request_country(cc, bss->frequency) :
+	    wcn3990_wmi_command(WCN3990_WMI_PDEV_REGDOMAIN, reg, sizeof(reg));
+	if (rules_ok && wcn3990_wmi_command(WCN3990_WMI_SCAN_CHAN_LIST, channels, sizeof(channels))) {
+		tell("WCN3990: auth probe regulatory settings sent for %u MHz (%s)\n", bss->frequency, ht20 ? "HT20" : "legacy");
+		/* Join the selected BSS directly. A separate active scan is only
+		 * useful when diagnosing firmware-generated probe requests. */
+		uint32_t directed_probe = 0;
+		if (PE_parse_boot_argn("wifi_directed_probe", &directed_probe, sizeof(directed_probe)) && directed_probe == 1) {
+			static const struct hakios_sta_scan directed = { 0 };
+			wcn3990_scan_locked(&directed, bss);
+			if (wcn3990_sta.scan_blocked || !wcn3990_transport_live()) {
+				goto restore_channels;
+			}
+		}
+		wcn3990_auth.debug_events = wcn3990_auth.debug_records = 0;
+		wcn3990_auth.tracing = true;
+		bool mgmt_log = wcn3990_auth_debug_config(WCN3990_DEBUG_MGMT_TXRX, WCN3990_DEBUG_VERBOSE);
+		bool wal_log = wcn3990_auth_debug_config(WCN3990_DEBUG_WAL, WCN3990_DEBUG_VERBOSE);
+		bool txlog = false;
+		if (wcn3990_dma.txlog_requested && !wcn3990_dma.txlog_used) {
+			wcn3990_dma.txlog_used = true;
+			txlog = wcn3990_txlog_setup() && wcn3990_request_txlog(true);
+			tell("WCN3990: CE11 TX log request sent=%u\n", txlog);
+		}
+		error = wcn3990_join_probe(bss, true, country ? wcn3990_reg.domain : wcn3990_le32(reg + 8));
+		if (txlog) {
+			bool stopped = wcn3990_request_txlog(false);
+			tell("WCN3990: CE11 TX log disable sent=%u frames=%u records=%u\n",
+			    stopped, wcn3990_dma.txlog_frames, wcn3990_dma.txlog_records);
+		}
+		if (mgmt_log || wal_log) {
+			wcn3990_auth_debug_flush();
+		}
+		if (mgmt_log) {
+			wcn3990_auth_debug_config(WCN3990_DEBUG_MGMT_TXRX, WCN3990_DEBUG_ERROR);
+		}
+		if (wal_log) {
+			wcn3990_auth_debug_config(WCN3990_DEBUG_WAL, WCN3990_DEBUG_ERROR);
+		}
+		wcn3990_auth.tracing = false;
+		tell("WCN3990: AUTH firmware debug MGMT=%u WAL=%u events=%u selected records=%u\n",
+		    mgmt_log, wal_log, wcn3990_auth.debug_events, wcn3990_auth.debug_records);
+	}
+	if (error == 0) {
+		return 0;
+	}
+restore_channels:
+	wcn3990_channel_list(channels, 0, false);
+	if (!wcn3990_wmi_command(WCN3990_WMI_SCAN_CHAN_LIST, channels, sizeof(channels))) {
+		wcn3990_sta.scan_blocked = true;
+		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+		tell("WCN3990: failed to restore passive channel table, station disabled until reboot\n");
+		return EIO;
+	}
+	return error;
+}
+
+static bool
+wcn3990_request_country(const char cc[3], uint16_t frequency)
+{
+	uint8_t command[12];
+	wcn3990_set_country(command, cc);
+	memcpy(wcn3990_reg.cc, cc, sizeof(wcn3990_reg.cc));
+	wcn3990_reg.frequency = frequency;
+	wcn3990_reg.domain = 0;
+	wcn3990_reg.ready = wcn3990_reg.allowed = false;
+	wcn3990_reg.waiting = true;
+	if (wcn3990_wmi_command(WCN3990_WMI_SET_COUNTRY, command, sizeof(command))) {
+		uint64_t deadline = now_us() + 1000000;
+		while (!wcn3990_reg.ready && now_us() < deadline && wcn3990_station_poll()) {
+			sleep_ms(2);
+		}
+	}
+	wcn3990_reg.waiting = false;
+	tell("WCN3990: country rules %s on %u MHz: reply=%u allowed=%u domain=%#x\n",
+	    cc, frequency, wcn3990_reg.ready, wcn3990_reg.allowed, wcn3990_reg.domain);
+	return wcn3990_reg.ready && wcn3990_reg.allowed;
 }
 
 static int
 wcn3990_station_join(const struct hakios_sta_join *request)
 {
 	uint32_t probe = 0;
-	if (!PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1) {
+	bool auth = wcn3990_auth_enabled();
+	if (!auth && (!PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1)) {
 		return EOPNOTSUPP;
 	}
 	if (!wcn3990_join_valid(request)) {
@@ -575,36 +1561,101 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 	}
 	lck_mtx_lock(&dsp_lock);
 	int error = ENETDOWN;
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
+		if (wcn3990_join_bss(&wcn3990_link_bss, 1, request) != NULL) {
+			lck_mtx_unlock(&dsp_lock);
+			return 0;
+		}
+		wcn3990_leave_locked();
+	}
 	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
+		if (auth && (!wcn3990_dma.mgmt_by_ref || wcn3990_auth.pending ||
+		    !wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault || wcn3990_dma.data_tx_pending)) {
+			tell("WCN3990: join unavailable (WMI DMA busy=%u, HTT RX ready=%u fault=%u, HTT TX busy=%u)\n",
+			    wcn3990_auth.pending, wcn3990_dma.htt_rx_ready, wcn3990_dma.htt_rx_fault, wcn3990_dma.data_tx_pending);
+			lck_mtx_unlock(&dsp_lock);
+			return EOPNOTSUPP;
+		}
 		const struct hakios_sta_bss *bss = wcn3990_join_bss(wcn3990_sta.bss, wcn3990_sta.count, request);
 		error = 0;
 		if (bss == NULL) {
 			struct hakios_sta_scan scan = { .ssid_length = request->ssid_length, .passive = true };
 			memcpy(scan.ssid, request->ssid, request->ssid_length);
-			error = wcn3990_scan_locked(&scan);
-			bss = wcn3990_join_bss(wcn3990_sta.bss, wcn3990_sta.count, request);
+			/* As on Redwood, retry discovery only when a completed scan missed the AP. */
+			for (unsigned attempt = 0; attempt < 3 && error == 0 && bss == NULL; attempt++) {
+				error = wcn3990_scan_locked(&scan, NULL);
+				if (error == 0) {
+					bss = wcn3990_join_bss(wcn3990_sta.bss, wcn3990_sta.count, request);
+				}
+			}
 		}
 		if (error == 0) {
-			error = bss == NULL ? ENOENT : wcn3990_join_probe(bss);
+			if (bss == NULL) {
+				error = ENOENT;
+			} else {
+				os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_JOINING, release);
+				error = auth ? wcn3990_join_auth_channel(bss) : wcn3990_join_probe(bss, false, 0);
+				if (error == 0) {
+					lck_spin_lock(&wcn3990_link_lock);
+					wcn3990_link_bss = *bss;
+					wcn3990_auth.bss = &wcn3990_link_bss;
+					os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_JOINED, release);
+					lck_spin_unlock(&wcn3990_link_lock);
+					hakios_net_link_state(true);
+				} else if (!wcn3990_sta.scan_blocked) {
+					os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
+				}
+			}
 		}
 	}
+	lck_spin_lock(&wcn3990_link_lock);
+	wcn3990_link_error = error;
+	lck_spin_unlock(&wcn3990_link_lock);
 	lck_mtx_unlock(&dsp_lock);
+	return error;
+}
+
+static int
+wcn3990_leave_locked(void)
+{
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) != HAKIOS_STA_JOINED) {
+		return 0;
+	}
+	os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
+	hakios_net_link_state(false);
+	int error = wcn3990_join_cleanup(&wcn3990_link_bss, true, true, 0);
+	uint8_t channels[WCN3990_CHANNEL_LIST_SIZE];
+	wcn3990_channel_list(channels, 0, false);
+	if (!wcn3990_sta.scan_blocked && !wcn3990_wmi_command(WCN3990_WMI_SCAN_CHAN_LIST, channels, sizeof(channels))) {
+		wcn3990_sta.scan_blocked = true;
+		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+		return EIO;
+	}
 	return error;
 }
 
 static int
 wcn3990_station_leave(void)
 {
-	return 0;
+	lck_mtx_lock(&dsp_lock);
+	int error = wcn3990_leave_locked();
+	lck_mtx_unlock(&dsp_lock);
+	return error;
 }
 
 static void
 wcn3990_station_state(struct hakios_sta_state *state)
 {
 	memset(state, 0, sizeof(*state));
+	lck_spin_lock(&wcn3990_link_lock);
 	state->phase = os_atomic_load(&wcn3990_gone, acquire) || os_atomic_load(&wcn3990_wlan_pd_lost, acquire) ?
 	    HAKIOS_STA_OFF : os_atomic_load(&wcn3990_sta.phase, acquire);
+	if (state->phase == HAKIOS_STA_JOINED) {
+		state->bss = wcn3990_link_bss;
+	}
+	state->last_error = wcn3990_link_error;
+	lck_spin_unlock(&wcn3990_link_lock);
 }
 
 static unsigned
@@ -617,24 +1668,76 @@ wcn3990_station_channels(struct hakios_sta_channel *channels, unsigned most)
 	return count;
 }
 
+/* The net stack still owns the mbuf. Serialize the CE submission with the
+ * receive poller and retain the payload and fragment until HTT completes. */
 static bool
-wcn3990_station_tx(__unused mbuf_t packet, __unused size_t length)
+wcn3990_station_tx(mbuf_t packet, size_t length)
 {
-	return false;
+	if (length < WCN3990_HTT_ETHER_MIN || length > HAKIOS_NET_FRAME_MAX ||
+	    !lck_mtx_try_lock(&dsp_lock)) {
+		return false;
+	}
+	bool sent = false;
+	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
+	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED &&
+	    wcn3990_station_poll() && !wcn3990_dma.data_tx_pending) {
+		vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
+		uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
+		unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
+		vm_offset_t fragment = wcn3990_dma.memory + offset;
+		uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
+		if (mbuf_copydata(packet, 0, length, (void *)payload) == 0) {
+			unsigned size = wcn3990_htt_data_command(command, id, WCN3990_SCAN_VDEV,
+			    WCN3990_IOVA + offset, (const void *)payload, (unsigned)length);
+			if (size != 0) {
+				wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
+				FlushPoC_DcacheRegion(payload, length);
+				FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
+				settle();
+				sent = wcn3990_htt_send(command, size);
+				if (sent) {
+					wcn3990_dma.data_tx_id = id;
+					wcn3990_dma.data_tx_pending = true;
+				}
+			}
+		}
+	}
+	lck_mtx_unlock(&dsp_lock);
+	return sent;
 }
 
 static unsigned
 wcn3990_station_idle_poll(void)
 {
-	if (lck_mtx_try_lock(&dsp_lock)) {
-		if (wcn3990_sta.published && !wcn3990_sta.scan_blocked && wcn3990_transport_live() &&
-		    !wcn3990_station_poll()) {
+	if (!lck_mtx_try_lock(&dsp_lock)) {
+		return 0;
+	}
+	unsigned before = wcn3990_sta.received_frames;
+	bool joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
+	int lost = 0;
+	if (wcn3990_sta.published && !wcn3990_sta.scan_blocked) {
+		if (!wcn3990_transport_live() || !wcn3990_station_poll()) {
 			wcn3990_sta.scan_blocked = true;
 			os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+			if (joined) {
+				hakios_net_link_state(false);
+				lost = EIO;
+			}
+		} else if (joined && (wcn3990_auth.peers == 0 || wcn3990_dma.htt_rx_fault)) {
+			lost = wcn3990_leave_locked() == 0 ? ECONNRESET : EIO;
 		}
-		lck_mtx_unlock(&dsp_lock);
 	}
-	return 0;
+	if (lost != 0) {
+		lck_spin_lock(&wcn3990_link_lock);
+		wcn3990_link_error = lost;
+		lck_spin_unlock(&wcn3990_link_lock);
+	}
+	unsigned received = wcn3990_sta.received_frames - before;
+	lck_mtx_unlock(&dsp_lock);
+	if (lost != 0) {
+		hakios_sta_lost(lost);
+	}
+	return received;
 }
 
 static struct hakios_sta_ops wcn3990_station_ops = {
@@ -674,6 +1777,20 @@ wcn3990_station_publish(void)
 		return false;
 	}
 	tell("WCN3990: en0 scan station attached\n");
+	char ssid[33] = { 0 };
+	if (wcn3990_auth_enabled() && PE_parse_boot_arg_str("wifi_probe_ssid", ssid, sizeof(ssid))) {
+		struct hakios_sta_join request = { .security = HAKIOS_STA_OPEN };
+		size_t length = strnlen(ssid, sizeof(ssid));
+		if (length != 0 && length <= sizeof(request.ssid)) {
+			request.ssid_length = (uint8_t)length;
+			memcpy(request.ssid, ssid, length);
+			int error = hakios_sta_ask_join(&request);
+			tell("WCN3990: configured open network join queued (%d)\n", error);
+			if (error == 0) {
+				return true;
+			}
+		}
+	}
 	const struct hakios_sta_scan all = { 0 };
 	int error = hakios_sta_ask_scan(&all);
 	if (error != 0) {

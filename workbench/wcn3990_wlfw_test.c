@@ -480,6 +480,21 @@ verify_wmi(void)
 	assert(wcn3990_wmi_init_frame(init, 2, &svc, 0xa0048000, 4368, &used) == 268 && used == 4368);
 	assert(wcn3990_le32(init + 252) == 4 && wcn3990_le32(init + 256) == 0xa0049000);
 
+	svc.build = WCN3990_NABU_WMI_BUILD;
+	svc.rf_chains = 2;
+	assert(wcn3990_wmi_init_frame(init, 2, &svc, 0xa0048000, 4368, &used) == 396 && used == 4368);
+	assert(le16(init + 2) == 388 && wcn3990_le32(init + 20) == 0x427);
+	assert(wcn3990_le32(init + 44) == 0x004b0130);
+	assert(wcn3990_le32(init + 76) == 3 && wcn3990_le32(init + 80) == 3);
+	assert(wcn3990_le32(init + 100) == 2 && wcn3990_le32(init + 104) == 8);
+	assert(wcn3990_le32(init + 108) == 3 && wcn3990_le32(init + 112) == 3);
+	assert(wcn3990_le32(init + 136) == 3 && wcn3990_le32(init + 156) == 3);
+	for (unsigned i = 224; i < 352; i += 4) {
+		assert(wcn3990_le32(init + i) == 0);
+	}
+	assert(wcn3990_le32(init + 352) == 0x00120028);
+	assert(wcn3990_le32(init + 380) == 4 && wcn3990_le32(init + 384) == 0xa0049000);
+
 	uint8_t ready[40] = { [0] = 36, [2] = 35, [8] = 99, [28] = 2, [33] = 0x42 };
 	uint8_t mac[6];
 	uint32_t revision, status;

@@ -4,24 +4,31 @@
 #define WCN3990_WMI_INIT          1u
 #define WCN3990_WMI_VDEVS         4u
 #define WCN3990_WMI_PEERS         33u
+#define WCN3990_WMI_MSDUS         1056u
 #define WCN3990_WMI_MEM_REQS      16u
 #define WCN3990_WMI_MEM_CHUNK     20u
 #define WCN3990_WMI_MEM_ALIGN     4096u
 #define WCN3990_WMI_CONFIG_WORDS  44u
+#define WCN3990_NABU_CONFIG_WORDS 76u
+#define WCN3990_NABU_WMI_BUILD    0x320f048cu
+#define WCN3990_NABU_HOST_ABI     0x427u
 #define WCN3990_WMI_INIT_FIXED    (WCN3990_HTC_HEADER + 4 + 4 + 28 + 4 + 4 * WCN3990_WMI_CONFIG_WORDS + 4)
-#define WCN3990_WMI_INIT_MAX      (WCN3990_WMI_INIT_FIXED + WCN3990_WMI_MEM_REQS * WCN3990_WMI_MEM_CHUNK)
+#define WCN3990_WMI_INIT_MAX      (WCN3990_WMI_INIT_FIXED + 4 * (WCN3990_NABU_CONFIG_WORDS - WCN3990_WMI_CONFIG_WORDS) + \
+                                  WCN3990_WMI_MEM_REQS * WCN3990_WMI_MEM_CHUNK)
 
 enum {
+	WMI_PDEV_FIRST = 1,
 	WMI_ARRAY_UINT32 = 16, WMI_ARRAY_STRUCT = 18,
-	WMI_TAG_SERVICE_READY = 32, WMI_TAG_MEM_REQ = 34, WMI_TAG_READY = 35,
+	WMI_TAG_SERVICE_READY = 32, WMI_TAG_REG_CAPABILITIES = 33, WMI_TAG_MEM_REQ = 34, WMI_TAG_READY = 35,
 	WMI_TAG_INIT = 74, WMI_TAG_RESOURCE_CONFIG = 75, WMI_TAG_MEM_CHUNK = 76,
 };
 
 struct wcn3990_wmi_service {
-	uint32_t build, abi_revision;
+	uint32_t build, abi_revision, rf_chains;
+	uint32_t eeprom_rd, eeprom_rd_ext;
 	const uint8_t *mem;
 	unsigned mem_size, count;
-	bool full_reorder;
+	bool full_reorder, mgmt_tx_wmi, peer_assoc_conf, sync_delete, reg_capabilities;
 };
 
 static uint32_t
@@ -39,6 +46,14 @@ wcn3990_wmi_put32(uint8_t *bytes, uint32_t value)
 }
 
 static const uint32_t wcn3990_wmi_abi[] = { 0x01000000, 53, 0x5f414351, 0x4c4d, 0, 0 };
+
+/* The base WMI service bitmap carries four service bits per LE dword. */
+static bool
+wcn3990_wmi_service_bit(const uint8_t *bitmap, unsigned size, unsigned id)
+{
+	unsigned offset = id / 4 * 4;
+	return size >= offset + 4 && (wcn3990_le32(bitmap + offset) & (1u << (id % 4))) != 0;
+}
 
 static bool
 wcn3990_wmi_service_parse(const uint8_t *data, unsigned size, struct wcn3990_wmi_service *service)
@@ -64,13 +79,18 @@ wcn3990_wmi_service_parse(const uint8_t *data, unsigned size, struct wcn3990_wmi
 			}
 			service->build = wcn3990_le32(value);
 			service->abi_revision = wcn3990_le32(value + 8);
+			service->rf_chains = wcn3990_le32(value + 36);
 			service->count = wcn3990_le32(value + 72);
 			fixed = true;
+		} else if (tag == WMI_TAG_REG_CAPABILITIES && len >= 36 && !service->reg_capabilities) {
+			service->eeprom_rd = wcn3990_le32(value);
+			service->eeprom_rd_ext = wcn3990_le32(value + 4);
+			service->reg_capabilities = true;
 		} else if (tag == WMI_ARRAY_UINT32 && !bitmap) {
-			/* RX_FULL_REORDER is service 65, with four service bits per dword. */
-			const unsigned bit = 65, offset = bit / 4 * 4;
-			service->full_reorder = len >= offset + 4 &&
-			    (wcn3990_le32(value + offset) & (1u << (bit % 4))) != 0;
+			service->full_reorder = wcn3990_wmi_service_bit(value, len, 65);
+			service->mgmt_tx_wmi = wcn3990_wmi_service_bit(value, len, 76);
+			service->peer_assoc_conf = wcn3990_wmi_service_bit(value, len, 79);
+			service->sync_delete = wcn3990_wmi_service_bit(value, len, 92);
 			bitmap = true;
 		} else if (tag == WMI_ARRAY_STRUCT && service->mem == NULL) {
 			service->mem = value;
@@ -96,11 +116,15 @@ wcn3990_wmi_init_frame(uint8_t frame[WCN3990_WMI_INIT_MAX], uint8_t endpoint,
 		[13] = 1, [14] = 4, /* native Wi-Fi decap, pending scans */
 		[15] = WCN3990_WMI_VDEVS, [16] = WCN3990_WMI_VDEVS, [17] = 8,
 		[21] = 1024, [22] = 2, /* TX debug log, WDS entries */
-		[27] = 2, [28] = 1056, [29] = 2, /* GTK offload, MSDUs, fragments */
+		[27] = 2, [28] = WCN3990_WMI_MSDUS, [29] = 2, /* GTK offload, MSDUs, fragments */
 		[30] = 1, [31] = 32, [32] = 2, [33] = 5, [34] = 22, [35] = 6,
 		[37] = 1, [38] = 1,
 	};
-	unsigned length = WCN3990_WMI_INIT_FIXED + service->count * WCN3990_WMI_MEM_CHUNK;
+	/* Match the Android host ABI and fixed resource TLV for this firmware.
+	 * Optional extensions remain disabled. */
+	bool nabu_abi = service->build == WCN3990_NABU_WMI_BUILD;
+	unsigned resource_bytes = 4 * (nabu_abi ? WCN3990_NABU_CONFIG_WORDS : WCN3990_WMI_CONFIG_WORDS);
+	unsigned length = WCN3990_WMI_INIT_FIXED - sizeof(resources) + resource_bytes + service->count * WCN3990_WMI_MEM_CHUNK;
 	uint8_t *p;
 
 	if (service->count > WCN3990_WMI_MEM_REQS || arena > UINT32_MAX - iova ||
@@ -109,6 +133,19 @@ wcn3990_wmi_init_frame(uint8_t frame[WCN3990_WMI_INIT_MAX], uint8_t endpoint,
 	}
 	if (service->full_reorder) {
 		resources[2] = resources[3] = WCN3990_WMI_VDEVS;
+	}
+	if (nabu_abi) {
+		/* Fixed values from Nabu wma_open and init_cmd_send_tlv.
+		 * The HTT RX handler accepts Ethernet II decapsulation. */
+		resources[13] = 2; /* Ethernet II RX decapsulation */
+		resources[14] = 8; /* pending scan requests */
+		resources[15] = resources[16] = 3; /* beacon-miss and roam offload vdevs */
+		resources[22] = 3; /* WDS entries */
+		resources[27] = 3; /* GTK offload vdevs */
+	}
+	/* The Nabu firmware reports the usable radio-chain count in SERVICE_READY. */
+	if (nabu_abi && service->rf_chains > 0 && service->rf_chains <= 2) {
+		resources[7] = resources[8] = (1u << service->rf_chains) - 1;
 	}
 	memset(frame, 0, length);
 	/* HTC length excludes its header. TX bit 0 requests a credit update. */
@@ -119,13 +156,16 @@ wcn3990_wmi_init_frame(uint8_t frame[WCN3990_WMI_INIT_MAX], uint8_t endpoint,
 	for (unsigned i = 0; i < sizeof(wcn3990_wmi_abi) / sizeof(wcn3990_wmi_abi[0]); i++) {
 		wcn3990_wmi_put32(p + 8 + i * 4, wcn3990_wmi_abi[i]);
 	}
+	if (nabu_abi) {
+		wcn3990_wmi_put32(p + 12, WCN3990_NABU_HOST_ABI);
+	}
 	wcn3990_wmi_put32(p + 32, service->count);
-	wcn3990_wmi_put32(p + 36, (WMI_TAG_RESOURCE_CONFIG << 16) | sizeof(resources));
+	wcn3990_wmi_put32(p + 36, (WMI_TAG_RESOURCE_CONFIG << 16) | resource_bytes);
 	p += 40;
 	for (unsigned i = 0; i < WCN3990_WMI_CONFIG_WORDS; i++) {
 		wcn3990_wmi_put32(p + i * 4, resources[i]);
 	}
-	p += sizeof(resources);
+	p += resource_bytes;
 	wcn3990_wmi_put32(p, (WMI_ARRAY_STRUCT << 16) | (service->count * WCN3990_WMI_MEM_CHUNK));
 	p += 4;
 
