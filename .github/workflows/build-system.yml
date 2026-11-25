@@ -65,14 +65,14 @@ jobs:
           sudo ln -sf /usr/local/bin/7zz /usr/local/bin/7z
           rm -rf "$RUNNER_TEMP/7z" "$RUNNER_TEMP/7z.tar.xz"
           echo "Installing ipsw"
-          IPSW_URL=$(curl -fsS https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].endswith('linux_x86_64.tar.gz') and a['name'].startswith('ipsw_')][0])")
-          curl -fsSL "$IPSW_URL" -o "$RUNNER_TEMP/ipsw.tar.gz"
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
           tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
           sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
           rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
           echo "Installing ldid"
-          LDID_URL=$(curl -fsS https://api.github.com/repos/ProcursusTeam/ldid/releases/latest | python3 -c "import json,sys; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'] == 'ldid_linux_x86_64'][0])")
-          curl -fsSL "$LDID_URL" -o "$RUNNER_TEMP/ldid"
+          curl -fsSL --retry 3 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o "$RUNNER_TEMP/ldid"
+          printf '%s  %s\n' d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9 "$RUNNER_TEMP/ldid" | sha256sum -c --quiet
           sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
           rm -f "$RUNNER_TEMP/ldid"
           echo "Installing Theos cctools and iPhoneOS16.5 SDK"
