@@ -669,10 +669,11 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 {
 	static unsigned said;
 
-	if (said < 200) {
+	if (said < 2000) {
 		said++;
-		printf("apple80211: the station says: %s, %d\n", event == HAKIOS_STA_POWER ? "power" : event == HAKIOS_STA_SCAN_DONE ?
-		    "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" : "the link", status);
+		hakios_wifi_tell("apple80211: the station says: %s, %d\n", event == HAKIOS_STA_POWER ? "power" :
+		    event == HAKIOS_STA_SCAN_DONE ? "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" : "the link",
+		    status);
 	}
 	switch (event) {
 	case HAKIOS_STA_POWER:
@@ -778,14 +779,17 @@ hakios_apple80211_ioctl(u_long command, void *data)
 	proc_selfname(who, sizeof(who));
 	error = is_set ? set(request, what, sizeof(what)) : get(request);
 	note(request, is_set, error);
-	/* (a request that is repeated for ever is said a few hundred times) */
-	if (said < 800) {
+	/* Always record sets, join results, and unexpected errors; cap noisy gets after boot. */
+	if (is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200) {
 		said++;
-		printf("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s", who, is_set ? "sets" : "gets", request->req_type,
-		    type_name(request->req_type), request->req_val, request->req_len, what, error == 0 ? "answered\n" : error ==
-		    EOPNOTSUPP ? "REFUSED\n" : "");
-		if (error != 0 && error != EOPNOTSUPP) {
-			printf("error %d\n", error);
+		if (error == 0 || error == EOPNOTSUPP) {
+			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s\n", who,
+			    is_set ? "sets" : "gets", request->req_type, type_name(request->req_type),
+			    request->req_val, request->req_len, what, error == 0 ? "answered" : "REFUSED");
+		} else {
+			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: error %d\n", who,
+			    is_set ? "sets" : "gets", request->req_type, type_name(request->req_type),
+			    request->req_val, request->req_len, what, error);
 		}
 	}
 	return error;

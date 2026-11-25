@@ -167,7 +167,9 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			ops->leave();
 			hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 		} else if (do_join) {
+			hakios_wifi_tell("sta: join start (sec=%d, ssid_len=%u)\n", (int)join.security, join.ssid_length);
 			error = ops->join(&join);
+			hakios_wifi_tell("sta: join finished (error=%d)\n", error);
 			bzero(&join, sizeof(join));
 			hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, error);
 			if (error == 0) {
@@ -367,6 +369,7 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 	asked_join = true;
 	asked_leave = false;
 	lck_mtx_unlock(&sta_lock);
+	hakios_wifi_tell("sta: join queued (sec=%d, ssid_len=%u)\n", (int)what->security, what->ssid_length);
 	thread_wakeup((event_t)&sta_ops);
 	return 0;
 }
@@ -385,6 +388,7 @@ hakios_sta_ask_leave(void)
 	bzero(&asked_join_what, sizeof(asked_join_what));
 	bzero(&fallback, sizeof(fallback));
 	lck_mtx_unlock(&sta_lock);
+	hakios_wifi_tell("sta: leave queued\n");
 	thread_wakeup((event_t)&sta_ops);
 	return 0;
 }

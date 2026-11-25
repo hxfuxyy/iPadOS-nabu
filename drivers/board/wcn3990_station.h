@@ -14,11 +14,12 @@ static int wcn3990_link_error;
 
 static struct {
 	struct hakios_sta_bss bss[WCN3990_BSS_MAX];
+	struct hakios_sta_bss cache[WCN3990_BSS_MAX];
 	const struct hakios_sta_scan *request;
 	const struct hakios_sta_bss *probe_target;
 	unsigned probe_replies;
 	enum hakios_sta_phase phase;
-	unsigned count, wmi_rx, mgmt_rx, channels_2g, channels_5g;
+	unsigned count, cache_count, wmi_rx, mgmt_rx, channels_2g, channels_5g;
 	unsigned id, event, reason;
 	uint32_t vdev_wait, vdev_status;
 	unsigned htt_major, htt_minor, received_frames;
@@ -105,6 +106,26 @@ static struct {
 } wcn3990_reg;
 
 static void
+wcn3990_store_bss(struct hakios_sta_bss *list, unsigned *count, const struct hakios_sta_bss *bss)
+{
+	unsigned slot;
+	for (slot = 0; slot < *count; slot++) {
+		struct hakios_sta_bss *old = &list[slot];
+		if (old->frequency == bss->frequency && memcmp(old->bssid, bss->bssid, 6) == 0) {
+			if ((old->ssid_length == 0 && bss->ssid_length != 0) ||
+			    ((old->ssid_length == 0 || bss->ssid_length != 0) && bss->rssi > old->rssi)) {
+				*old = *bss;
+			}
+			return;
+		}
+	}
+	if (slot < WCN3990_BSS_MAX) {
+		list[slot] = *bss;
+		(*count)++;
+	}
+}
+
+static void
 wcn3990_scan_receive(const uint8_t *data, unsigned length)
 {
 	const struct hakios_sta_bss *target = wcn3990_sta.probe_target;
@@ -116,8 +137,12 @@ wcn3990_scan_receive(const uint8_t *data, unsigned length)
 	}
 	struct hakios_sta_bss bss;
 	const struct hakios_sta_scan *request = wcn3990_sta.request;
-	if (!wcn3990_scan_bss(data, length, &bss) || (request->ssid_length != 0 &&
-	    (request->ssid_length != bss.ssid_length || memcmp(request->ssid, bss.ssid, bss.ssid_length) != 0))) {
+	if (!wcn3990_scan_bss(data, length, &bss)) {
+		return;
+	}
+	wcn3990_store_bss(wcn3990_sta.cache, &wcn3990_sta.cache_count, &bss);
+	if (request->ssid_length != 0 &&
+	    (request->ssid_length != bss.ssid_length || memcmp(request->ssid, bss.ssid, bss.ssid_length) != 0)) {
 		return;
 	}
 	if (request->frequency_count != 0) {
@@ -129,21 +154,7 @@ wcn3990_scan_receive(const uint8_t *data, unsigned length)
 			return;
 		}
 	}
-	unsigned slot;
-	for (slot = 0; slot < wcn3990_sta.count; slot++) {
-		struct hakios_sta_bss *old = &wcn3990_sta.bss[slot];
-		if (old->frequency == bss.frequency && memcmp(old->bssid, bss.bssid, 6) == 0) {
-			if ((old->ssid_length == 0 && bss.ssid_length != 0) ||
-			    ((old->ssid_length == 0 || bss.ssid_length != 0) && bss.rssi > old->rssi)) {
-				*old = bss;
-			}
-			return;
-		}
-	}
-	if (slot < WCN3990_BSS_MAX) {
-		wcn3990_sta.bss[slot] = bss;
-		wcn3990_sta.count++;
-	}
+	wcn3990_store_bss(wcn3990_sta.bss, &wcn3990_sta.count, &bss);
 }
 
 static void
@@ -1795,6 +1806,9 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 			return EOPNOTSUPP;
 		}
 		const struct hakios_sta_bss *bss = wcn3990_join_bss(wcn3990_sta.bss, wcn3990_sta.count, request);
+		if (bss == NULL) {
+			bss = wcn3990_join_bss(wcn3990_sta.cache, wcn3990_sta.cache_count, request);
+		}
 		error = 0;
 		if (bss == NULL) {
 			struct hakios_sta_scan scan = { .ssid_length = request->ssid_length, .passive = true };
