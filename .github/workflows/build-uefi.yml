@@ -49,6 +49,7 @@ jobs:
           mkdir -p "$out"
           bash arch/arm64/boot/uefi/apply.sh "$UEFI_INPUTS_DIR/uefi-overlay"
           cd arch/arm64/boot/Mu-Silicium
+          find . -name 'nasm_ext_dep.yaml' -delete
           python3 -m venv .venv
           source .venv/bin/activate
           python3 -m pip install -q -r pip-requirements.txt
