@@ -20,8 +20,8 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Touchscreen | | ✅ |
 | Internal Storage | HFS+ data volume | ✅ |
 | Side Buttons | | ✅ |
-| Light Sensor | SLPI illuminance readings and automatic brightness enabled by default | ✅ |
-| Accelerometer Sensor | SLPI auto-rotation enabled by default | ✅ |
+| Light Sensor | | ✅ |
+| Accelerometer Sensor | | ✅ |
 | Compass Sensor | | ❌ |
 | Gyroscope Sensor | | ❌ |
 | Hall Sensor | | ✅ |
@@ -31,20 +31,19 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | USB Host Mode | | ❌ |
 | USB Device Mode | | ✅ |
 | USB Power Delivery | | ❌ |
-| WLAN | Wi-Fi works | ✅ |
-| Bluetooth | WCN3990 over UART; nearby device discovery verified | ✅ |
+| WLAN | | ✅ |
+| Bluetooth | WCN3990 over UART | ✅ |
 | CPU | | ✅ |
 | GPU | Metal | ✅ |
 | Brightness | | ✅ |
 | Sleep / Wake | | ✅ |
-| Rotation | volume keys | ✅ |
+| Rotation | | ✅ |
 | Speakers | | ❌ |
 | Microphone | | ❌ |
 | Camera | | ❌ |
 | Video Decoding | Venus | ❌ |
-| USB Networking | Enabled by default; internet through the host bridge | ✅ |
 | Audio DSP | ADSP | ✅ |
-| Sileo & Tweaks | Opens and installs packages, tweaks work (ElleKit); LaunchServices rejects new app registration | ✅ |
+| Sileo & Tweaks | Opens and installs packages, tweaks work (ElleKit); LaunchServices rejects new app registration | ⚠️ |
 | Apple Account / App Store | | ❌ |
 
 ---
