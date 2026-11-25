@@ -5,19 +5,26 @@ REPO=$(cd "$HERE/../.." && pwd)
 usage() {
 	cat <<'EOF'
 Usage:
-  darwin/tools/unpack.sh IPSW [DIR]
+  darwin/tools/unpack.sh [--consume] IPSW [DIR]
   darwin/tools/unpack.sh --fetch [DIR]
 
 Extracts rootfs, cryptexes, dyld cache, var.skel and DeviceTree.bin into DIR.
 With --fetch, downloads the official iPad12,1 24B119 IPSW from Apple CDN first.
+Use --consume with a disposable IPSW to remove it after staging all required members.
 EOF
 }
+consume=0
+if [ "${1:-}" = "--consume" ]; then
+	consume=1
+	shift
+fi
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 	usage
 	exit 0
 fi
 [ $# -ge 1 ] && [ $# -le 2 ] || { usage >&2; exit 1; }
 if [ "$1" = "--fetch" ]; then
+	[ "$consume" = 0 ] || { usage >&2; exit 1; }
 	OUT=${2:-${IOS:-$REPO/../ios27}}
 	mkdir -p "$OUT"
 	IPSW=$("$HERE/fetch-ipsw.sh" "$OUT" | tail -n 1)
@@ -72,10 +79,26 @@ if made:
 PY
 }
 
+extract_part() {
+	if [ "$consume" = 0 ]; then
+		unzip -o -q -j "$IPSW" "$1" -d "$WORK"
+	fi
+}
+
+if [ "$consume" = 1 ]; then
+	while read -r name path; do
+		case "$name" in
+		rootfs | cryptex/os | cryptex/app | devicetree)
+			unzip -o -q -j "$IPSW" "$path" -d "$WORK" ;;
+		esac
+	done < "$WORK/parts"
+	rm -- "$IPSW"
+fi
+
 image() {
 	local image
 	image=$WORK/$(basename "$1")
-	unzip -o -q -j "$IPSW" "$1" -d "$WORK"
+	extract_part "$1"
 	if [ "${image%.aea}" != "$image" ]; then
 		(cd "$WORK" && ipsw fw aea "$image" -o "$WORK" > /dev/null 2>&1)
 		rm "$image"
@@ -130,7 +153,7 @@ while read -r name path; do
 	case "$name" in
 	rootfs | cryptex/os | cryptex/app) unpack "$name" "$path" ;;
 	devicetree)
-		unzip -o -q -j "$IPSW" "$path" -d "$WORK"
+		extract_part "$path"
 		ipsw img4 im4p extract "$WORK/$(basename "$path")" -o "$OUT/DeviceTree.bin" > /dev/null 2>&1
 		echo "unpack.sh: the device tree: $(basename "$path")" ;;
 	esac

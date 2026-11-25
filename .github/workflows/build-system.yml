@@ -130,14 +130,19 @@ jobs:
           fi
       - name: Free disk space on runner
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/graalvm || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost \
+            /usr/local/graalvm /opt/hostedtoolcache /usr/share/miniconda /usr/share/swift
+          sudo apt-get clean
           docker system prune -af || true
           df -h /
-      - name: Prepare iPadOS files
+      - name: Download iPadOS IPSW
         run: |
           ipsw=$(bash darwin/tools/fetch-ipsw.sh "$(dirname "$IOS")" | tail -n 1)
-          darwin/tools/unpack.sh "$ipsw" "$IOS"
-          rm -f "$ipsw"
+          printf 'NABU_IPSW=%s\n' "$ipsw" >> "$GITHUB_ENV"
+      - name: Unpack iPadOS IPSW
+        run: darwin/tools/unpack.sh --consume "$NABU_IPSW" "$IOS"
+      - name: Prepare iPadOS dyld cache
+        run: |
           cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
