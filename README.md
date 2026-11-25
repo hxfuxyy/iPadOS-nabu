@@ -31,7 +31,7 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | USB Host Mode | | ❌ |
 | USB Device Mode | | ✅ |
 | USB Power Delivery | | ❌ |
-| WLAN | WCN3990 scans by default and after a power toggle; joining a network fails | ❌ |
+| WLAN | Wi-Fi works | ✅ |
 | Bluetooth | WCN3990 over UART; nearby device discovery verified | ✅ |
 | CPU | | ✅ |
 | GPU | Metal | ✅ |
