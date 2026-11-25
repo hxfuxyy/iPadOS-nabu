@@ -38,10 +38,10 @@ wcn3990_peer_delete(uint8_t out[WCN3990_PEER_DELETE_SIZE], const uint8_t bssid[6
 	memcpy(p + 4, bssid, 6);
 }
 
-/* Open association currently advertises legacy rates only. */
+/* STA peer association with caller-supplied WMI peer flags and legacy rates. */
 static inline unsigned
-wcn3990_peer_assoc(uint8_t out[WCN3990_PEER_ASSOC_SIZE], const uint8_t bssid[6],
-    uint16_t aid, uint16_t capability, const uint8_t *rates, unsigned count)
+wcn3990_peer_assoc_with_flags(uint8_t out[WCN3990_PEER_ASSOC_SIZE], const uint8_t bssid[6],
+    uint16_t aid, uint16_t capability, const uint8_t *rates, unsigned count, uint32_t peer_flags)
 {
 	if (!wcn3990_unicast(bssid) || aid < 1 || aid > 2007 || count == 0 || count > 12) {
 		return 0;
@@ -54,7 +54,7 @@ wcn3990_peer_assoc(uint8_t out[WCN3990_PEER_ASSOC_SIZE], const uint8_t bssid[6],
 	wcn3990_wmi_put32(p + 8, WCN3990_SCAN_VDEV);
 	wcn3990_wmi_put32(p + 12, 1); /* New association. */
 	wcn3990_wmi_put32(p + 16, aid);
-	wcn3990_wmi_put32(p + 20, 1); /* WMI_PEER_AUTH, open network. */
+	wcn3990_wmi_put32(p + 20, peer_flags);
 	wcn3990_wmi_put32(p + 24, capability);
 	wcn3990_wmi_put32(p + 28, 10); /* Same listen interval as ASSOC. */
 	wcn3990_wmi_put32(p + 48, 1); /* One spatial stream. */
@@ -66,6 +66,13 @@ wcn3990_peer_assoc(uint8_t out[WCN3990_PEER_ASSOC_SIZE], const uint8_t bssid[6],
 	p = wcn3990_put_tlv(p, WMI_TAG_PEER_VHT_RATE_SET, 20);
 	wcn3990_put_tlv(p + 20, WMI_ARRAY_STRUCT, 0); /* HE rates. */
 	return size;
+}
+
+static inline unsigned
+wcn3990_peer_assoc(uint8_t out[WCN3990_PEER_ASSOC_SIZE], const uint8_t bssid[6],
+    uint16_t aid, uint16_t capability, const uint8_t *rates, unsigned count)
+{
+	return wcn3990_peer_assoc_with_flags(out, bssid, aid, capability, rates, count, 1);
 }
 
 static inline bool

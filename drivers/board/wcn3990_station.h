@@ -4,6 +4,7 @@
 #include "wcn3990_join_wire.h"
 #include "wcn3990_mlme_wire.h"
 #include "wcn3990_peer_wire.h"
+#include "wcn3990_wpa_wire.h"
 
 #define WCN3990_BSS_MAX 128u
 
@@ -55,6 +56,10 @@ static struct {
 	struct wcn3990_tx_counters stats;
 	uint16_t reply_status, aid, assoc_capability, tpc_frequency;
 	uint32_t descriptor, tx_status, assoc_status;
+	bool wpa_ready, eapol_wait;
+	uint8_t rsn_ie[22];
+	unsigned rsn_ie_length, eapol_rx_len;
+	uint8_t eapol_rx[512];
 } wcn3990_auth;
 
 _Static_assert(WCN3990_CHANNEL_LIST_SIZE + WCN3990_HTC_HEADER + 4 <= WCN3990_TX_STRIDE &&
@@ -64,7 +69,7 @@ _Static_assert(WCN3990_CHANNEL_LIST_SIZE + WCN3990_HTC_HEADER + 4 <= WCN3990_TX_
 _Static_assert(WCN3990_HTT_FRAG_BANK + WCN3990_WMI_MSDUS * WCN3990_HTT_FRAG_DESC_SIZE <= WCN3990_MGMT_DMA,
     "HTT bank must not overlap WMI management frame");
 
-_Static_assert(WCN3990_MGMT_DMA + WCN3990_ASSOC_LENGTH <= WCN3990_DATA_DMA &&
+_Static_assert(WCN3990_MGMT_DMA + WCN3990_ASSOC_RSN_LENGTH <= WCN3990_DATA_DMA &&
     WCN3990_DATA_DMA + WCN3990_HTT_ETHER_MAX <= WCN3990_ARENA_SIZE &&
     WCN3990_HTT_DATA_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE &&
     HAKIOS_NET_FRAME_MAX == WCN3990_HTT_ETHER_MAX, "WLAN Ethernet TX buffers");
@@ -83,9 +88,7 @@ wcn3990_auth_enabled(void)
 	if (PE_parse_boot_argn("wifi_auth_probe", &auth, sizeof(auth))) {
 		return auth == 1;
 	}
-	char cc[3] = { 0 };
-	return PE_parse_boot_argn("-nd", NULL, 0) ||
-	    (PE_parse_boot_arg_str("wifi_cc", cc, sizeof(cc)) && wcn3990_country_code(cc));
+	return true;
 }
 
 static struct hakios_net_link wcn3990_net = {
@@ -213,9 +216,12 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 	}
 
 	unsigned peer = wcn3990_le16(event + 2);
+	enum hakios_sta_phase phase = os_atomic_load(&wcn3990_sta.phase, acquire);
+	bool open = wcn3990_auth.bss != NULL && (wcn3990_auth.bss->capability & 0x10u) == 0;
+	bool wpa_data = wcn3990_auth.bss != NULL && wcn3990_auth.wpa_ready;
+	bool wpa_eapol = wcn3990_auth.bss != NULL && wcn3990_auth.eapol_wait && phase == HAKIOS_STA_JOINING;
 	bool deliver = !(event[1] & 0x60u) && event[4] == WCN3990_SCAN_VDEV &&
-	    wcn3990_auth.bss != NULL && (wcn3990_auth.bss->capability & 0x10u) == 0 &&
-	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED &&
+	    (open || wpa_data || wpa_eapol) && (phase == HAKIOS_STA_JOINED || wpa_eapol) &&
 	    peer < WCN3990_PEER_WORDS * 32 && (wcn3990_auth.peer_map[peer / 32] & (1u << (peer % 32)));
 	uint64_t *ring = (void *)(wcn3990_dma.memory + WCN3990_HTT_RING);
 	unsigned next = wcn3990_dma.htt_rx_index;
@@ -228,8 +234,16 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 			unsigned frame_size = wcn3990_htt_rx_ethernet(buffer, length, wcn3990_net.address,
 			    wcn3990_auth.bss->bssid, ethernet);
 			if (frame_size != 0) {
-				hakios_net_input(ethernet, frame_size);
-				wcn3990_sta.received_frames++;
+				if (frame_size >= 18u && ethernet[12] == 0x88u && ethernet[13] == 0x8eu) {
+					if (wpa_eapol && wcn3990_auth.eapol_rx_len == 0 &&
+					    frame_size <= sizeof(wcn3990_auth.eapol_rx)) {
+						memcpy(wcn3990_auth.eapol_rx, ethernet, frame_size);
+						wcn3990_auth.eapol_rx_len = frame_size;
+					}
+				} else if ((open || wpa_data) && phase == HAKIOS_STA_JOINED) {
+					hakios_net_input(ethernet, frame_size);
+					wcn3990_sta.received_frames++;
+				}
 			}
 		}
 		wcn3990_wmi_put32(buffer + WCN3990_HTT_RX_ATTENTION, 0);
@@ -1077,14 +1091,16 @@ wcn3990_auth_wait(bool (*done)(void), unsigned timeout_ms)
 static int
 wcn3990_mlme_exchange(const struct hakios_sta_bss *bss, unsigned exchange)
 {
-	uint8_t command[WCN3990_MGMT_TX_SIZE], frame[WCN3990_ASSOC_LENGTH];
+	uint8_t command[WCN3990_MGMT_TX_SIZE], frame[WCN3990_ASSOC_RSN_LENGTH];
 	uint32_t descriptor = ++wcn3990_auth.descriptor;
 	uint16_t sequence = (uint16_t)(descriptor & 0xfffu);
 	uint64_t iova = WCN3990_IOVA + WCN3990_MGMT_DMA;
 	bool assoc = exchange == WCN3990_MLME_ASSOC;
 	const char *name = assoc ? "ASSOC" : "AUTH";
-	unsigned length = assoc ? wcn3990_mlme_assoc(frame, wcn3990_net.address, bss, sequence, 10) :
-	    wcn3990_mlme_auth(frame, wcn3990_net.address, bss->bssid, sequence);
+	unsigned length = !assoc ? wcn3990_mlme_auth(frame, wcn3990_net.address, bss->bssid, sequence) :
+	    wcn3990_auth.rsn_ie_length != 0 ? wcn3990_mlme_assoc_with_rsn(frame, wcn3990_net.address, bss,
+	        sequence, 10, wcn3990_auth.rsn_ie, wcn3990_auth.rsn_ie_length) :
+	    wcn3990_mlme_assoc(frame, wcn3990_net.address, bss, sequence, 10);
 	unsigned size = wcn3990_mlme_tx(command, descriptor, iova, frame, length);
 	wcn3990_auth.tx_status = UINT32_MAX;
 	if (size == 0) {
@@ -1148,6 +1164,9 @@ wcn3990_auth_create_peer(const struct hakios_sta_bss *bss)
 	wcn3990_auth.aid = 0;
 	wcn3990_auth.reply = false;
 	wcn3990_auth.delete_response = false;
+	wcn3990_auth.wpa_ready = false;
+	wcn3990_auth.eapol_wait = wcn3990_auth.rsn_ie_length != 0;
+	wcn3990_auth.eapol_rx_len = 0;
 	if (!wcn3990_wmi_command(WCN3990_WMI_PEER_CREATE, create, sizeof(create))) {
 		wcn3990_auth.bss = NULL;
 		return EIO;
@@ -1261,8 +1280,9 @@ wcn3990_join_vdev_up(const struct hakios_sta_bss *bss)
 {
 	uint8_t command[WCN3990_PEER_ASSOC_SIZE], rates[12];
 	unsigned count = wcn3990_mlme_rates(bss, rates);
-	unsigned length = wcn3990_peer_assoc(command, bss->bssid, wcn3990_auth.aid,
-	    wcn3990_auth.assoc_capability, rates, count);
+	uint32_t peer_flags = wcn3990_auth.rsn_ie_length != 0 ? 4u : 1u;
+	unsigned length = wcn3990_peer_assoc_with_flags(command, bss->bssid, wcn3990_auth.aid,
+	    wcn3990_auth.assoc_capability, rates, count, peer_flags);
 	if (length == 0) {
 		return EINVAL;
 	}
@@ -1292,6 +1312,9 @@ wcn3990_join_vdev_up(const struct hakios_sta_bss *bss)
 static int
 wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vdev_up, int error)
 {
+	wcn3990_auth.wpa_ready = false;
+	wcn3990_auth.eapol_wait = false;
+	wcn3990_auth.eapol_rx_len = 0;
 	if (vdev_up) {
 		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
 		wcn3990_vdev_down(down);
@@ -1394,9 +1417,8 @@ wcn3990_join_probe(const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
 		    wcn3990_auth.tracing) {
 			wcn3990_auth_read_tpc(bss->frequency);
 		}
-		/* As on Redwood, only send association after an accepted Open System
-		 * authentication. Protected BSS still needs RSN and key negotiation. */
-		if (error == 0 && (bss->capability & 0x10u) == 0) {
+		/* Open System authentication precedes both open and WPA2-PSK association. */
+		if (error == 0 && ((bss->capability & 0x10u) == 0 || wcn3990_auth.rsn_ie_length != 0)) {
 			error = wcn3990_mlme_exchange_retry(bss, WCN3990_MLME_ASSOC);
 			if (error == 0) {
 				error = wcn3990_join_vdev_up(bss);
@@ -1548,12 +1570,207 @@ wcn3990_request_country(const char cc[3], uint16_t frequency)
 	return wcn3990_reg.ready && wcn3990_reg.allowed;
 }
 
+static bool
+wcn3990_wpa_tx_done(void)
+{
+	return !wcn3990_dma.data_tx_pending;
+}
+
+static bool
+wcn3990_wpa_eapol_ready(void)
+{
+	return wcn3990_auth.eapol_rx_len != 0;
+}
+
+static int
+wcn3990_station_tx_raw(const void *frame, unsigned length, bool no_encrypt)
+{
+	if (length < WCN3990_HTT_ETHER_MIN || length > HAKIOS_NET_FRAME_MAX) {
+		return EINVAL;
+	}
+	if (wcn3990_dma.data_tx_pending) {
+		int wait_err = wcn3990_auth_wait(wcn3990_wpa_tx_done, 2000);
+		if (wait_err != 0) {
+			return wait_err;
+		}
+	}
+	vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
+	uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
+	unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
+	vm_offset_t fragment = wcn3990_dma.memory + offset;
+	uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
+	memcpy((void *)payload, frame, length);
+	unsigned size = wcn3990_htt_data_command(command, id, WCN3990_SCAN_VDEV,
+	    WCN3990_IOVA + offset, (const void *)payload, length);
+	if (size == 0) {
+		return EINVAL;
+	}
+	if (no_encrypt) {
+		command[1] |= 0x04u; /* HTT_DATA_TX_DESC_FLAGS0_NO_ENCRYPT */
+	}
+	wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
+	FlushPoC_DcacheRegion(payload, length);
+	FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
+	settle();
+	if (!wcn3990_htt_send(command, size)) {
+		return EIO;
+	}
+	wcn3990_dma.data_tx_id = id;
+	wcn3990_dma.data_tx_pending = true;
+	return wcn3990_auth_wait(wcn3990_wpa_tx_done, 2000);
+}
+
+static int
+wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rsn, const uint8_t pmk[32])
+{
+	uint8_t rx[WCN3990_EAPOL_MAX], anonce[32], replay1[8], replay3[8];
+	uint8_t snonce[32], ptk[48], gtk[32], rsc[8];
+	uint8_t m2[WCN3990_EAPOL_M2_LENGTH], m4[WCN3990_EAPOL_M4_LENGTH];
+	uint8_t key_cmd[WCN3990_INSTALL_KEY_MAX], auth_cmd[WCN3990_PEER_PARAM_SIZE];
+	unsigned gtk_len = 0;
+	uint8_t gtk_id = 0;
+	int error = ETIMEDOUT;
+	bool got_m1 = false;
+
+	uint64_t deadline = now_us() + 3500000ULL;
+	while (!got_m1 && now_us() < deadline) {
+		unsigned rem_ms = (unsigned)((deadline - now_us() + 999ULL) / 1000ULL);
+		int wait_err = wcn3990_auth_wait(wcn3990_wpa_eapol_ready, rem_ms);
+		if (wait_err != 0) {
+			error = wait_err;
+			goto out;
+		}
+		unsigned len = wcn3990_auth.eapol_rx_len;
+		if (len > sizeof(rx)) {
+			len = sizeof(rx);
+		}
+		memcpy(rx, wcn3990_auth.eapol_rx, len);
+		wcn3990_auth.eapol_rx_len = 0;
+		got_m1 = wcn3990_wpa_parse_m1(rx, len, wcn3990_net.address, bss->bssid, anonce, replay1);
+	}
+	if (!got_m1) {
+		error = ETIMEDOUT;
+		goto out;
+	}
+	tell("WCN3990: EAPOL M1 received\n");
+
+	read_random(snonce, sizeof(snonce));
+	wcn3990_wpa_derive_ptk(pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
+	wcn3990_wpa_build_m2(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
+	error = wcn3990_station_tx_raw(m2, sizeof(m2), true);
+	if (error != 0) {
+		tell("WCN3990: EAPOL M2 TX failed (%d)\n", error);
+		goto out;
+	}
+	tell("WCN3990: EAPOL M2 sent\n");
+
+	bool got_m3 = false;
+	unsigned m1_retries = 0;
+	deadline = now_us() + 3500000ULL;
+	while (!got_m3 && now_us() < deadline) {
+		unsigned rem_ms = (unsigned)((deadline - now_us() + 999ULL) / 1000ULL);
+		int wait_err = wcn3990_auth_wait(wcn3990_wpa_eapol_ready, rem_ms);
+		if (wait_err != 0) {
+			error = wait_err == ETIMEDOUT ? EAUTH : wait_err;
+			goto out;
+		}
+		unsigned len = wcn3990_auth.eapol_rx_len;
+		if (len > sizeof(rx)) {
+			len = sizeof(rx);
+		}
+		memcpy(rx, wcn3990_auth.eapol_rx, len);
+		wcn3990_auth.eapol_rx_len = 0;
+		enum wcn3990_m3_status st = wcn3990_wpa_parse_m3(rx, len, wcn3990_net.address, bss->bssid,
+		    replay1, anonce, ptk, rsn, replay3, gtk, &gtk_len, &gtk_id, rsc);
+		if (st == WCN3990_M3_BAD_MIC) {
+			tell("WCN3990: EAPOL M3 authentication/unwrap failed\n");
+			error = EAUTH;
+			goto out;
+		}
+		if (st == WCN3990_M3_OK) {
+			got_m3 = true;
+			break;
+		}
+		if (wcn3990_wpa_parse_m1(rx, len, wcn3990_net.address, bss->bssid, anonce, replay1)) {
+			if (m1_retries++ >= 2) {
+				tell("WCN3990: AP repeated EAPOL M1 after M2 (wrong passphrase)\n");
+				error = EAUTH;
+				goto out;
+			}
+			wcn3990_wpa_derive_ptk(pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
+			wcn3990_wpa_build_m2(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
+			error = wcn3990_station_tx_raw(m2, sizeof(m2), true);
+			if (error != 0) {
+				goto out;
+			}
+		}
+	}
+	if (!got_m3) {
+		error = EAUTH;
+		goto out;
+	}
+	tell("WCN3990: EAPOL M3 verified (gtk_id=%u gtk_len=%u cipher=%u)\n", gtk_id, gtk_len, rsn->group_cipher);
+
+	wcn3990_wpa_build_m4(m4, wcn3990_net.address, bss->bssid, replay3, ptk);
+
+	/* Install PTK before M4 (with NO_ENCRYPT on M4) so hardware allows post-M3 TX. */
+	unsigned key_len = wcn3990_wmi_install_key(key_cmd, WCN3990_SCAN_VDEV, bss->bssid,
+	    0, WCN3990_KEY_PAIRWISE, WCN3990_CIPHER_AES_CCM, NULL, ptk + 32, 16u);
+	if (key_len == 0 || !wcn3990_wmi_command(WCN3990_WMI_VDEV_INSTALL_KEY, key_cmd, key_len)) {
+		error = EIO;
+		goto out;
+	}
+	key_len = wcn3990_wmi_install_key(key_cmd, WCN3990_SCAN_VDEV, bss->bssid,
+	    gtk_id, WCN3990_KEY_GROUP, rsn->group_cipher, rsc, gtk, gtk_len);
+	if (key_len == 0 || !wcn3990_wmi_command(WCN3990_WMI_VDEV_INSTALL_KEY, key_cmd, key_len)) {
+		error = EIO;
+		goto out;
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		if (!wcn3990_station_poll()) {
+			error = EIO;
+			goto out;
+		}
+		sleep_ms(2);
+	}
+
+	error = wcn3990_station_tx_raw(m4, sizeof(m4), true);
+	if (error != 0) {
+		tell("WCN3990: EAPOL M4 TX failed (%d)\n", error);
+		goto out;
+	}
+	tell("WCN3990: EAPOL M4 sent\n");
+	wcn3990_wmi_peer_authorize(auth_cmd, WCN3990_SCAN_VDEV, bss->bssid, 1u);
+	if (!wcn3990_wmi_command(WCN3990_WMI_PEER_SET_PARAM, auth_cmd, sizeof(auth_cmd))) {
+		error = EIO;
+		goto out;
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		if (!wcn3990_station_poll()) {
+			error = EIO;
+			goto out;
+		}
+		sleep_ms(2);
+	}
+	wcn3990_auth.eapol_wait = false;
+	wcn3990_auth.wpa_ready = true;
+	error = 0;
+	tell("WCN3990: WPA2-PSK keys installed and peer authorized\n");
+out:
+	memset(rx, 0, sizeof(rx));
+	memset(ptk, 0, sizeof(ptk));
+	memset(gtk, 0, sizeof(gtk));
+	memset(key_cmd, 0, sizeof(key_cmd));
+	return error;
+}
+
 static int
 wcn3990_station_join(const struct hakios_sta_join *request)
 {
 	uint32_t probe = 0;
 	bool auth = wcn3990_auth_enabled();
-	if (!auth && (!PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1)) {
+	bool wpa2 = request->security == HAKIOS_STA_WPA2_PSK;
+	if ((!auth && (wpa2 || !PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1))) {
 		return EOPNOTSUPP;
 	}
 	if (!wcn3990_join_valid(request)) {
@@ -1591,11 +1808,46 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 			}
 		}
 		if (error == 0) {
+			struct wcn3990_rsn rsn;
+			uint8_t pmk[32];
 			if (bss == NULL) {
 				error = ENOENT;
+			} else if (wpa2 && !wcn3990_wpa_select_rsn(bss, &rsn)) {
+				tell("WCN3990: BSS lacks supported WPA2-PSK CCMP RSN IE\n");
+				error = EOPNOTSUPP;
 			} else {
+				if (wpa2) {
+					if (request->passphrase_length != 0) {
+						wcn3990_wpa_pbkdf2_sha1(request->passphrase, request->passphrase_length,
+						    bss->ssid, bss->ssid_length, pmk);
+					} else {
+						memcpy(pmk, request->pmk, sizeof(pmk));
+					}
+					memcpy(wcn3990_auth.rsn_ie, rsn.ie, sizeof(rsn.ie));
+					wcn3990_auth.rsn_ie_length = sizeof(rsn.ie);
+					wcn3990_auth.eapol_rx_len = 0;
+					wcn3990_auth.eapol_wait = true;
+				} else {
+					wcn3990_auth.rsn_ie_length = 0;
+				}
 				os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_JOINING, release);
 				error = auth ? wcn3990_join_auth_channel(bss) : wcn3990_join_probe(bss, false, 0);
+				if (error == 0 && wpa2) {
+					error = wcn3990_join_wpa2(bss, &rsn, pmk);
+					if (error != 0) {
+						error = wcn3990_join_cleanup(bss, true, true, error);
+						uint8_t channels[WCN3990_CHANNEL_LIST_SIZE];
+						wcn3990_channel_list(channels, 0, false);
+						if (!wcn3990_sta.scan_blocked &&
+						    !wcn3990_wmi_command(WCN3990_WMI_SCAN_CHAN_LIST, channels, sizeof(channels))) {
+							wcn3990_sta.scan_blocked = true;
+							os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+							error = EIO;
+						}
+					}
+				}
+				wcn3990_auth.rsn_ie_length = 0;
+				memset(pmk, 0, sizeof(pmk));
 				if (error == 0) {
 					lck_spin_lock(&wcn3990_link_lock);
 					wcn3990_link_bss = *bss;
@@ -1777,19 +2029,30 @@ wcn3990_station_publish(void)
 		return false;
 	}
 	tell("WCN3990: en0 scan station attached\n");
-	char ssid[33] = { 0 };
+	char ssid[33] = { 0 }, pass[65] = { 0 };
 	if (wcn3990_auth_enabled() && PE_parse_boot_arg_str("wifi_probe_ssid", ssid, sizeof(ssid))) {
 		struct hakios_sta_join request = { .security = HAKIOS_STA_OPEN };
 		size_t length = strnlen(ssid, sizeof(ssid));
+		size_t pass_len = PE_parse_boot_arg_str("wifi_probe_pass", pass, sizeof(pass)) ?
+		    strnlen(pass, sizeof(pass)) : 0;
+		if (pass_len >= 8 && pass_len <= 63) {
+			request.security = HAKIOS_STA_WPA2_PSK;
+			request.passphrase_length = (uint8_t)pass_len;
+			memcpy(request.passphrase, pass, pass_len);
+		}
 		if (length != 0 && length <= sizeof(request.ssid)) {
 			request.ssid_length = (uint8_t)length;
 			memcpy(request.ssid, ssid, length);
 			int error = hakios_sta_ask_join(&request);
-			tell("WCN3990: configured open network join queued (%d)\n", error);
+			tell("WCN3990: configured %s network join queued (%d)\n",
+			    request.security == HAKIOS_STA_WPA2_PSK ? "WPA2-PSK" : "open", error);
+			memset(pass, 0, sizeof(pass));
+			memset(&request, 0, sizeof(request));
 			if (error == 0) {
 				return true;
 			}
 		}
+		memset(pass, 0, sizeof(pass));
 	}
 	const struct hakios_sta_scan all = { 0 };
 	int error = hakios_sta_ask_scan(&all);

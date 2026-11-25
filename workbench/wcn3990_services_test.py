@@ -58,7 +58,7 @@ def main():
             "-I", str(board), "-I", tmp,
         ]
         for test in ("wcn3990_services_test", "wcn3990_shutdown_test", "wcn3990_scan_test", "wcn3990_mlme_test",
-                     "wcn3990_auth_test", "wcn3990_htt_rx_test"):
+                     "wcn3990_auth_test", "wcn3990_htt_rx_test", "wcn3990_wpa_test"):
             binary = Path(tmp) / test
             subprocess.run(flags + [str(workbench / f"{test}.c"), "-o", str(binary)], check=True)
             subprocess.run([binary], check=True)

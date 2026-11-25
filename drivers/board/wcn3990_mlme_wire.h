@@ -11,7 +11,9 @@ enum {
 	/* The stock Nabu WLAN driver uses a 36-byte fixed TLV for 0x7008. */
 	WCN3990_MGMT_TX_FIXED = 36,
 	WCN3990_MGMT_TX_SIZE = 8 + WCN3990_MGMT_TX_FIXED + WCN3990_MGMT_TX_INLINE,
+	WCN3990_ASSOC_RSN_MAX = 22,
 	WCN3990_ASSOC_LENGTH = WCN3990_MGMT_HDR + 4 + 2 + 32 + 4 + 12,
+	WCN3990_ASSOC_RSN_LENGTH = WCN3990_ASSOC_LENGTH + WCN3990_ASSOC_RSN_MAX,
 };
 
 static inline void
@@ -104,13 +106,14 @@ wcn3990_mlme_rates(const struct hakios_sta_bss *bss, uint8_t out[12])
 }
 
 static inline unsigned
-wcn3990_mlme_assoc(uint8_t out[WCN3990_ASSOC_LENGTH], const uint8_t station[6],
-    const struct hakios_sta_bss *bss, uint16_t sequence, uint16_t listen_interval)
+wcn3990_mlme_assoc_with_rsn(uint8_t out[WCN3990_ASSOC_RSN_LENGTH], const uint8_t station[6],
+    const struct hakios_sta_bss *bss, uint16_t sequence, uint16_t listen_interval,
+    const uint8_t *rsn, unsigned rsn_length)
 {
-	/* This encoder is for open APs. Protected association needs an RSN IE
-	 * from actual cipher/AKM negotiation before it can send a request. */
+	uint16_t expect_cap = rsn_length != 0 ? 0x11u : 1u;
 	if (sequence > 4095 || listen_interval == 0 || !wcn3990_mlme_addresses(station, bss->bssid) ||
-	    bss->ssid_length == 0 || bss->ssid_length > sizeof(bss->ssid) || (bss->capability & 0x13u) != 1) {
+	    bss->ssid_length == 0 || bss->ssid_length > sizeof(bss->ssid) || (bss->capability & 0x13u) != expect_cap ||
+	    (rsn_length != 0 && (rsn == NULL || rsn_length > WCN3990_ASSOC_RSN_MAX))) {
 		return 0;
 	}
 	bool known_channel = false;
@@ -149,7 +152,18 @@ wcn3990_mlme_assoc(uint8_t out[WCN3990_ASSOC_LENGTH], const uint8_t station[6],
 		memcpy(p, rates + basic_length, extra);
 		p += extra;
 	}
+	if (rsn_length != 0) {
+		memcpy(p, rsn, rsn_length);
+		p += rsn_length;
+	}
 	return (unsigned)(p - out);
+}
+
+static inline unsigned
+wcn3990_mlme_assoc(uint8_t out[WCN3990_ASSOC_LENGTH], const uint8_t station[6],
+    const struct hakios_sta_bss *bss, uint16_t sequence, uint16_t listen_interval)
+{
+	return wcn3990_mlme_assoc_with_rsn(out, station, bss, sequence, listen_interval, NULL, 0);
 }
 
 static inline bool
