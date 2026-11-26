@@ -236,7 +236,7 @@ PY
 	echo "  signed ad hoc: ${f#$T/}"
 done
 rm -f "$ENT"
-(cd "$US" && ALLOW="audio bluetooth ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
+(cd "$US" && ALLOW="audio bluetooth duetexpertd locationd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then
 	python3 - "$J/com.apple.audiomxd.plist" <<'PY'
 import plistlib, sys
