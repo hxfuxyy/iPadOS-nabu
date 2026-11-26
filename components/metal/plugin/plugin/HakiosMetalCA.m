@@ -2287,6 +2287,7 @@ hm_shown(const char *name)
 		return false;
 	}
 	if (strcmp(name, "backboardd") == 0 ||
+	    strcmp(name, "PosterBoard") == 0 ||
 	    (strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested())) {
 		return true;
 	}

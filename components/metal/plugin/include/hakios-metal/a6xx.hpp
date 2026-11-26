@@ -3543,7 +3543,7 @@ constexpr uint32_t regVfdDecodeStepRate(uint32_t i) { return REG_A6XX_VFD_DECODE
 constexpr uint32_t regVfdDestCntlInstr(uint32_t i) { return REG_A6XX_VFD_DEST_CNTL_INSTR + REG_A6XX_VFD_DEST_CNTL__STRIDE * i; }
 
 constexpr uint32_t fui(float f) {
-    uint32_t sign = __builtin_signbit(f) ? 0x80000000u : 0u;
+    uint32_t sign = (f < 0.0f || (f == 0.0f && (1.0f / f) < 0.0f)) ? 0x80000000u : 0u;
     if (f != f) {
         return 0x7fc00000u;
     }
