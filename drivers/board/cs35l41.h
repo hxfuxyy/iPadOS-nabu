@@ -10,14 +10,16 @@ enum {
 	CS35_PWR_ERRATA = 0x2084, CS35_PLL = 0x2c04, CS35_GLOBAL_CLK = 0x2c0c,
 	CS35_FS_MON = 0x2d10, CS35_BST_PEAK = 0x3808, CS35_BST_COEFF = 0x3810,
 	CS35_BST_SLOPE = 0x3814, CS35_TEMP_WARN = 0x4220,
-	CS35_ASP_ENABLE = 0x4800, CS35_ASP_FORMAT = 0x4808,
+	CS35_ASP_ENABLE = 0x4800, CS35_ASP_RATE = 0x4804, CS35_ASP_FORMAT = 0x4808,
 	CS35_ASP_HIZ = 0x480c, CS35_ASP_RX_SLOT = 0x4820, CS35_ASP_RX_WIDTH = 0x4840,
 	CS35_DAC_SRC = 0x4c00, CS35_VOLUME = 0x6000, CS35_GAIN = 0x6c04,
 	CS35_IRQ1 = 0x10010, CS35_IRQ3 = 0x10018, CS35_IRQ4 = 0x1001c,
 	CS35_IRQ_RAW3 = 0x10098,
 	CS35_PDN_DONE = 1u << 23, CS35_PUP_DONE = 1u << 24,
 	CS35_FAULTS = 0x800281c0u, CS35_OTP_DONE = 2, CS35_OTP_ERROR = 1u << 31,
-	CS35_PLL_LOCK = 2, CS35_MUTE = 0x4cfu << 3,
+	CS35_PLL_LOCK = 2, CS35_BCLK_12M288 = 0x33, CS35_NABU_ASP_RATE = 0x28, CS35_MUTE = 0x4cfu << 3,
+	CS35_PCM_GAIN_MASK = 0x1fu << 5, CS35_PCM_GAIN_4P5DB = 4u << 5,
+	CS35_SRC_ASPRX1 = 8, CS35_VOLUME_MASK = 0x7ffu << 3,
 	CS35_DEFAULT_BELOW = 384, CS35_MIN_BELOW = 336, CS35_MAX_BELOW = 816,
 };
 
@@ -201,15 +203,19 @@ cs35l41_setup(struct i2c_gpio *bus, uint8_t address, unsigned slot)
 
 	/* 48 kHz DSP_A, eight 32-bit slots, 24 valid bits, 12.288 MHz PLL input. */
 	static const struct cs35l41_reg format[] = {
-		{ CS35_VOLUME, CS35_MUTE }, { CS35_GAIN, 0 },
 		{ CS35_ASP_HIZ, 3 }, { CS35_GLOBAL_CLK, 3 },
 		{ CS35_ASP_FORMAT, 0x20200000 }, { CS35_ASP_RX_WIDTH, 24 },
-		{ CS35_DAC_SRC, 8 }, { CS35_ASP_ENABLE, 1u << 16 },
-		{ CS35_PLL, 0x800 }, { CS35_PLL, 0x800 | (0x33 << 5) },
-		{ CS35_PLL, 0x33 << 5 }, { CS35_PLL, (0x33 << 5) | 0x10 },
+		{ CS35_DAC_SRC, CS35_SRC_ASPRX1 }, { CS35_ASP_ENABLE, 1u << 16 },
+		{ CS35_PLL, 0x800 }, { CS35_PLL, 0x800 | (CS35_BCLK_12M288 << 5) },
+		{ CS35_PLL, CS35_BCLK_12M288 << 5 }, { CS35_PLL, (CS35_BCLK_12M288 << 5) | 0x10 },
 	};
-	return cs35l41_write_regs(bus, address, format, sizeof(format) / sizeof(format[0])) &&
-	    cs35l41_update(bus, address, CS35_ASP_RX_SLOT, 0x3f3f, slot | ((slot + 4) << 8)) &&
+	/* Android routes ASPRX1 (the DAC source) to slots 4-7 of the 8-slot TDM frame;
+	 * slots 0-3 carry silence on Nabu's QUAT TDM bus. Preserve PCM HPF/ramp bits. */
+	return cs35l41_update(bus, address, CS35_VOLUME, CS35_VOLUME_MASK, CS35_MUTE) &&
+	    cs35l41_update(bus, address, CS35_GAIN, CS35_PCM_GAIN_MASK, CS35_PCM_GAIN_4P5DB) &&
+	    cs35l41_update(bus, address, CS35_ASP_RATE, 0x3f, CS35_NABU_ASP_RATE) &&
+	    cs35l41_write_regs(bus, address, format, sizeof(format) / sizeof(format[0])) &&
+	    cs35l41_update(bus, address, CS35_ASP_RX_SLOT, 0x3f3f, (slot + 4) | (slot << 8)) &&
 	    cs35l41_update(bus, address, CS35_TEMP_WARN, 3, 3) &&
 	    cs35l41_update(bus, address, CS35_BST_COEFF, 0xffff, 0x2424) &&
 	    cs35l41_update(bus, address, CS35_BST_SLOPE, 0xff03, 0x7500) &&

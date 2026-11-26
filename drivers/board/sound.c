@@ -226,7 +226,7 @@ cs35l41_prepare(void)
 	for (unsigned i = 0; ok && !cs35_quiesced && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
 		ok = cs35l41_setup(&bus, cs35l41_amps[i].address, cs35l41_amps[i].slot);
 		say("sound: CS35L41 %s at %#x, TDM slot %u: %s\n", cs35l41_amps[i].name,
-		    cs35l41_amps[i].address, cs35l41_amps[i].slot, ok ? "ready, muted" : "initialization failed");
+		    cs35l41_amps[i].address, cs35l41_amps[i].slot + 4, ok ? "ready, muted" : "initialization failed");
 	}
 	i2c_gpio_give_back(&bus);
 	if (!ok || cs35_quiesced) {
