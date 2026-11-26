@@ -1550,9 +1550,17 @@ speaker_write(const int16_t *samples, UInt32 frames)
 
 		for (UInt32 i = 0; i < count; i++) {
 			const int16_t *pair = &samples[(sent + i) * SPEAKER_CHANNELS];
+			/* VirtualAudio's iPad 9 DSP graph attenuates ~-36 dB without FDR Thiele-Small data.
+			 * Compensate by +24 dB (x16) with saturation; the kernel guard protects the speakers. */
+			int32_t l = ((int32_t)pair[0] + pair[1]) * 8;
+			int32_t r = ((int32_t)pair[2] + pair[3]) * 8;
 
-			stereo[2 * i] = ((int32_t)pair[0] + pair[1]) / 2;
-			stereo[2 * i + 1] = ((int32_t)pair[2] + pair[3]) / 2;
+			if (l > 32767) l = 32767;
+			else if (l < -32768) l = -32768;
+			if (r > 32767) r = 32767;
+			else if (r < -32768) r = -32768;
+			stereo[2 * i] = (int16_t)l;
+			stereo[2 * i + 1] = (int16_t)r;
 		}
 		ssize_t bytes = write(sink, stereo, (size_t)count * HAKIOS_AUDIO_FRAME);
 		UInt32 accepted = bytes > 0 ? (UInt32)bytes / HAKIOS_AUDIO_FRAME : 0;
