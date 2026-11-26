@@ -38,7 +38,7 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Brightness | | ✅ |
 | Sleep / Wake | | ✅ |
 | Rotation | | ✅ |
-| Speakers | | ❌ |
+| Speakers | 4x CS35L41 over ADSP + `HakiosAudio` CoreAudio HAL (`VirtualAudio` `vdef` -> `Speaker`) | ✅ |
 | Microphone | | ❌ |
 | Camera | | ❌ |
 | Video Decoding | Venus | ❌ |

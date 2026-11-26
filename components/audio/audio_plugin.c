@@ -204,9 +204,7 @@ enum {
 enum {
 	OBJECT_PLUGIN = 1,
 	OBJECT_SPEAKER, OBJECT_SPEAKER_OUTPUT,
-#ifndef HAKIOS_AUDIO_IPAD9
-	OBJECT_SPEAKER_INPUT,
-#endif
+	OBJECT_SPEAKER_INPUT,           /* iPad 9: the speaker tap (loopback) stream, unless audio_tap=0 */
 	OBJECT_HAWKING, OBJECT_HAWKING_INPUT,
 	OBJECT_ACTUATOR, OBJECT_ACTUATOR_OUTPUT,
 	OBJECT_CODEC, OBJECT_CODEC_INPUT,
@@ -227,6 +225,7 @@ enum {
 
 #define VOLUME_RANGE_DB         48.0    /* from the loudest the kernel allows down to the quietest step above 0 */
 #define SPEAKER_SOURCE          'ispk'  /* CoreAudio's internal speaker source for default-output ranking */
+#define STREAM_IS_TAP           'taps'  /* stream property VirtualAudio reads to find a device's tap stream */
 
 struct device {
 	AudioObjectID object;
@@ -292,17 +291,25 @@ static UInt32 mic_selected_count = 1;
 #define CUSTOM_TYPE_PROPERTY_LIST 'plst'        /* kAudioServerPlugInCustomPropertyDataTypeCFPropertyList */
 
 static struct device devices[] = {
+	/* (iPad 9: the input is the tap stream; initialize() takes it away again with audio_tap=0) */
 	{ .object = OBJECT_SPEAKER, .uid = CFSTR("Speaker"), .output = OBJECT_SPEAKER_OUTPUT,
-	  .output_channels = SPEAKER_CHANNELS,
-#ifndef HAKIOS_AUDIO_IPAD9
-	  .input = OBJECT_SPEAKER_INPUT, .input_channels = 2,
-#endif
+	  .output_channels = SPEAKER_CHANNELS, .input = OBJECT_SPEAKER_INPUT, .input_channels = 2,
 	},
 	{ .object = OBJECT_HAWKING, .uid = CFSTR("Hawking"), .input = OBJECT_HAWKING_INPUT, .input_channels = 1 },
-	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("Actuator"), .output = OBJECT_ACTUATOR_OUTPUT, .output_channels = 1 },
 	{ .object = OBJECT_CODEC, .uid = MIC_UID, .input = OBJECT_CODEC_INPUT, .input_channels = CODEC_CHANNELS },
+	/* last: the iPad 9 profile leaves it out (published_devices) */
+	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("Actuator"), .output = OBJECT_ACTUATOR_OUTPUT, .output_channels = 1 },
 };
 #define DEVICES                 (sizeof(devices) / sizeof(devices[0]))
+/*
+ * The devices the HAL is shown. The iPad 9 (J181) has no Taptic Engine, so iPadOS's VirtualAudio has no
+ * actuator settings for its product: Device_Actuator_Aspen and AlternateVAD both ask
+ * ActuatorSettingsFactory_Aspen, which throws "Invalid Product Type" for ProductID 74 (MGGetProductType
+ * 0xca7d6053), and the second throw ends the plug-in's deferred initialization ("VirtualAudio PlugIn is not
+ * initialized yet": no routes, no StartIO; audio8-oslog.log). initialize() drops the Actuator there unless
+ * boot-arg audio_actuator=1.
+ */
+static unsigned published_devices = DEVICES;
 
 #define TRANSPORT_BUILT_IN      'bltn'
 /*
@@ -348,6 +355,9 @@ say(const char *format, ...)
 	write(2, line, (size_t)n);
 }
 
+/* audiomxd's (VirtualAudio's) os_log on the console as well */
+#include "audio_oslog.c"
+
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */
 static Float32
 scalar_to_db(Float32 scalar)
@@ -386,7 +396,7 @@ volume_to_kernel(void)
 static struct device *
 device_of(AudioObjectID object)
 {
-	for (unsigned i = 0; i < DEVICES; i++) {
+	for (unsigned i = 0; i < published_devices; i++) {
 		if (object == devices[i].object || (object != 0 && (object == devices[i].output || object == devices[i].input))) {
 			return &devices[i];
 		}
@@ -460,7 +470,28 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	say("hakios: audio: published Speaker (bltn, 48000 Hz, %u output channels, volume control, %s: %s)\n",
 	    SPEAKER_CHANNELS, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
 #ifdef HAKIOS_AUDIO_IPAD9
-	say("hakios: audio: iPad12,1/iPad12,2 (iPad 9) profile, Speaker (ispk) and Digital Mic (imi1, imi2)\n");
+	/*
+	 * The speaker's tap stream. VirtualAudio's Device_Speaker (configure, vtable slot 0x88) first compares
+	 * the product's tap-stream policy with the device: GetTapStreamIndex (slot 0x148) is the device's last
+	 * input stream when that stream answers 'taps' (global) nonzero, else none, and a mismatch throws
+	 * "TapStream is enabled by policy but not found" (or "... disabled by policy but found") before the
+	 * output data source is ever set -- which matches audio7-live.log: no SetPropertyData on 'ispk', no
+	 * client, no StartIO. The stock J181 tree has the loopback of the speaker's I2S for it (mca2
+	 * audio-loopback, data source "Loopback") and the product supports Siri barge-in, which needs that
+	 * reference. So the Speaker has a two-channel input marked as the tap (silence: the speaker graph
+	 * makes its own zero telemetry, and nothing here records the I2S); boot-arg audio_tap=0 takes it away,
+	 * for the other answer to the policy.
+	 */
+	if (boot_arg_number("audio_tap", 1) == 0) {
+		devices[0].input = 0;
+		devices[0].input_channels = 0;
+	}
+	if (boot_arg_number("audio_actuator", 0) == 0) {
+		published_devices = DEVICES - 1;
+	}
+	say("hakios: audio: iPad12,1/iPad12,2 (iPad 9) profile, Speaker (ispk%s) and Digital Mic (imi1, imi2), %s\n",
+	    devices[0].input != 0 ? ", tap stream: 2 input channels, 'taps' 1" : ", no tap stream: audio_tap=0",
+	    published_devices == DEVICES ? "Actuator published: audio_actuator=1" : "no Actuator (no Taptic Engine on J181)");
 #endif
 	return 0;
 }
@@ -703,7 +734,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioObjectPropertyOwnedObjects:
 		case kAudioPlugInPropertyDeviceList:
-			for (unsigned i = 0; i < DEVICES; i++) {
+			for (unsigned i = 0; i < published_devices; i++) {
 				LIST(devices[i].object);
 			}
 			break;
@@ -716,7 +747,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioPlugInPropertyTranslateUIDToDevice:
 			WORD(0);
-			for (unsigned i = 0; i < DEVICES; i++) {
+			for (unsigned i = 0; i < published_devices; i++) {
 				if (qualifier_size == sizeof(CFStringRef) && qualifier != NULL && *(const CFStringRef *)qualifier != NULL &&
 				    CFEqual(*(const CFStringRef *)qualifier, devices[i].uid)) {
 					WORD(devices[i].object);
@@ -879,8 +910,22 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(object == d->input);
 			break;
 		case kAudioStreamPropertyTerminalType:
+#ifdef HAKIOS_AUDIO_IPAD9
+			if (object == OBJECT_SPEAKER_INPUT) {
+				WORD(kAudioStreamTerminalTypeSpeaker);  /* what it carries: the speaker's own signal */
+				break;
+			}
+#endif
 			WORD(object == d->input ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeSpeaker);
 			break;
+#ifdef HAKIOS_AUDIO_IPAD9
+		case STREAM_IS_TAP:
+			/* only the speaker's input is a tap stream; the others keep not having the property */
+			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal) {
+				WORD(1);
+			}
+			break;
+#endif
 		case kAudioStreamPropertyStartingChannel:
 			WORD(1);
 			break;
@@ -1055,6 +1100,7 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	case kAudioDevicePropertyIsHidden:
 	case kAudioDevicePropertyClockDomain:
 	case kAudioStreamPropertyTerminalType:
+	case STREAM_IS_TAP:
 	case kAudioSelectorControlPropertyCurrentItem:
 		if (v.size == sizeof(UInt32)) {
 			say("hakios: audio: local object %u " FOURCC_FORMAT " " FOURCC_FORMAT " returned %u (0x%08x)\n",
