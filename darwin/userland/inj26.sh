@@ -5,7 +5,7 @@ source "$RN/userland/env.sh"
 BUILD=${BUILD:-$(python3 -c "import plistlib, sys; print(plistlib.load(open(sys.argv[1], 'rb'))['ProductBuildVersion'])" "$IOS/BuildManifest.plist")}
 O=$OBJ
 mkdir -p "$O" "$O/src"
-cp "$US"/src/*.c "$O/src/"
+cp "$US"/src/*.c "$US"/src/*.h "$O/src/"
 cp -r "$US/src/board" "$O/src/"
 PRODUCT=${PRODUCT:-$(python3 -c "import plistlib, sys; print(plistlib.load(open(sys.argv[1], 'rb'))['SupportedProductTypes'][0])" "$IOS/BuildManifest.plist")}
 case $BUILD in

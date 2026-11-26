@@ -13,6 +13,7 @@
 #include <sys/board/input.h>
 #include <sys/proc.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/vnode.h>
 #include <sys/vnode_internal.h>
@@ -852,6 +853,10 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 		sleep_ms(5);
 	}
 out:
+	sensors_hid = 0;
+	sensors_motion = 0;
+	sensors_gyro = 0;
+	sensors_compass = 0;
 	if (image.owned && image.metadata) {
 		free_firmware(image.metadata, image.size);
 	}

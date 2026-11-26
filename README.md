@@ -22,8 +22,8 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Side Buttons | | ✅ |
 | Light Sensor | | ✅ |
 | Accelerometer Sensor | | ✅ |
-| Compass Sensor | | ❌ |
-| Gyroscope Sensor | | ❌ |
+| Compass Sensor | SLPI magnetometer (25 Hz) exposed via `backboardd` HID (`0xff00/0x06`) | ✅ |
+| Gyroscope Sensor | SLPI gyroscope (25 Hz) exposed via `backboardd` HID (`0xff00/0x09`) | ✅ |
 | Hall Sensor | | ✅ |
 | Temperature Sensor | | ✅ |
 | Battery | | ✅ |

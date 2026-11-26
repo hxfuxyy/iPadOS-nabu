@@ -157,6 +157,7 @@ static bool sleep_key;
 struct service {
 	CFMutableDictionaryRef properties;
 	volatile bool opened;
+	volatile long long report_interval;     /* "ReportInterval" set by locationd (microseconds; -1 = unset) */
 };
 
 /* The properties of a service of ours; the event server asks for them one at a time. */
@@ -213,6 +214,12 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 		}
 		touch_mode = mode;
 	}
+	if (key != NULL && value != NULL && CFEqual(key, CFSTR("ReportInterval")) && CFGetTypeID(value) == CFNumberGetTypeID()) {
+		long long interval = -1;
+
+		CFNumberGetValue(value, kCFNumberSInt64Type, &interval);
+		((struct service *)refcon)->report_interval = interval;
+	}
 	if (told == NULL) {
 		told = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);
 	}
@@ -252,7 +259,8 @@ static const struct virtual_service_callbacks service_callbacks = {
  * the service is made again until the server has opened it.
  */
 static IOHIDServiceClientRef
-make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
+make_service_kept(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
+    struct service **kept)
 {
 	struct service *made = calloc(1, sizeof(*made));
 	IOHIDServiceClientRef service = NULL;
@@ -312,6 +320,10 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 	CFRelease(pair);
 	/* the dictionary stays: it is what service_copy_property() answers from */
 	made->properties = properties;
+	made->report_interval = -1;
+	if (kept != NULL) {
+		*kept = made;
+	}
 	for (int attempt = 1; attempt <= 20; attempt++) {
 		made->opened = false;
 		service = IOHIDVirtualServiceClientCreateWithCallbacks(client, properties, &service_callbacks, NULL, made);
@@ -331,6 +343,14 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 	}
 	return service;
 }
+
+static IOHIDServiceClientRef
+make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
+{
+	return make_service_kept(client, product, page, usage, display, NULL);
+}
+
+#include "hid_sensors.h"
 
 static pthread_mutex_t touch_lock = PTHREAD_MUTEX_INITIALIZER;   /* the screen's fingers: the panel's and the script's */
 
@@ -497,6 +517,7 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
 	dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
