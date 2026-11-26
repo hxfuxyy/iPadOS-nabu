@@ -431,7 +431,7 @@ nt_start(void)
 static void
 nt_thread(__unused void *parameter, __unused wait_result_t result)
 {
-    unsigned failures = 0, watchdog = 0, recoveries = 0;
+    unsigned failures = 0, watchdog = 0, recoveries = 0, good_frames = 0;
     tlmm = ml_io_map(hakios_board()->pins.tlmm, TLMM_SIZE);
     gcc = ml_io_map(hakios_board()->clocks.gcc, GCC_SIZE);
     se = ml_io_map(WIRED->serial_engine, 0x4000);
@@ -468,9 +468,13 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
             nt_release();
             if (recoveries++ >= 3 || !nt_start()) { break; }
             gpio_latch_falling(WIRED->interrupt);
-            watchdog = failures = 0;
+            watchdog = failures = good_frames = 0;
         } else if (!recovery && ok) {
             failures = 0;
+            if (recoveries > 0 && ++good_frames >= 50) {
+                recoveries = 0;
+                good_frames = 0;
+            }
             (void)nt_report(d);     /* a frame with a bad checksum is dropped, the contacts kept */
         }
         nt36523_sleep_ms(nt_active_contacts() ? 4 : 8);
