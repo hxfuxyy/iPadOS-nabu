@@ -761,8 +761,7 @@ wait_for_launchd(void)
 		proc_name(1, name, sizeof(name));
 		if (strcmp(name, "launchd") == 0 || strcmp(name, "launchd.darwin") == 0 ||
 		    strncmp(name, "launchd.development", MAXCOMLEN) == 0) {
-			hakios_say("SLPI: PID 1 is %s, waiting 20 s before hardware bring-up\n", name);
-			sleep_ms(20000);
+			hakios_say("SLPI: PID 1 is %s, starting hardware bring-up\n", name);
 			return true;
 		}
 		sleep_ms(1000);

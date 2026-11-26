@@ -21,7 +21,7 @@
 extern bool hakios_display_dark(void);
 
 SYSCTL_DECL(_kern_hakios);
-static int orientation;
+static int orientation = -1;
 
 /* An orientation sensor (SLPI accelerometer, slpi=1) sets it outright. */
 void
@@ -38,7 +38,7 @@ hakios_orientation_advance(void)
 	int next;
 
 	do {
-		next = (previous + 1) % 4;
+		next = previous < 0 ? 1 : (previous + 1) % 4;
 	} while (!__atomic_compare_exchange_n(&orientation, &previous, next, false,
 	    __ATOMIC_RELAXED, __ATOMIC_RELAXED));
 	return next;
@@ -67,7 +67,7 @@ sysctl_orientation SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_kern_hakios, OID_AUTO, orientation, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    NULL, 0, sysctl_orientation, "I", "Device orientation: 0 portrait, 1 landscape left, 2 upside-down, 3 landscape right");
+    NULL, 0, sysctl_orientation, "I", "Device orientation: -1 unknown, 0 portrait, 1 landscape left, 2 upside-down, 3 landscape right");
 
 #define TOUCH_QUEUE     512             /* records; a power of two */
 

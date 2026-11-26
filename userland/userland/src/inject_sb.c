@@ -385,26 +385,49 @@ battery_post_notifications(void)
 
 #define HAKIOS_GL "/hakios/lib/libhakios-gl.dylib"
 
-/* Does the window server draw with OpenGL ES? The same question, asked the same way, as opengl_es() in inject.c. */
+static bool
+metal_compositor_available(const char *arguments)
+{
+	if (!boot_arg_is(arguments, "camtl", "1") ||
+	    access("/hakios/lib/HakiosMetal.bundle/HakiosMetal", R_OK) != 0 ||
+	    access("/System/Library/Frameworks/QuartzCore.framework/default.metallib", R_OK) != 0) {
+		return false;
+	}
+	io_service_t accelerator = IOServiceGetMatchingService(0, IOServiceMatching("IOAcceleratorES"));
+	if (accelerator == 0) {
+		return false;
+	}
+	CFTypeRef plugin = IORegistryEntryCreateCFProperty(accelerator, CFSTR("MetalPluginName"),
+	    kCFAllocatorDefault, 0);
+	bool available = plugin != NULL && CFEqual(plugin, CFSTR("HakiosMetal"));
+	if (plugin != NULL) {
+		CFRelease(plugin);
+	}
+	IOObjectRelease(accelerator);
+	return available;
+}
+
 static bool
 gpu_draws(void)
 {
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1;
-	const char *argument;
-	io_service_t gpu;
+	bool have_args = sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0;
 
+	if (have_args && metal_compositor_available(arguments)) {
+		return true;
+	}
 	if (access(HAKIOS_GL, R_OK) != 0) {
 		return false;
 	}
-	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
-		for (argument = arguments; (argument = strstr(argument, "gl=")) != NULL; argument += 3) {
-			if (argument == arguments || argument[-1] == ' ') {
-				return argument[3] != '0';
+	if (have_args) {
+		for (const char *arg = arguments; (arg = strstr(arg, "gl=")) != NULL; arg += 3) {
+			if (arg == arguments || arg[-1] == ' ') {
+				return arg[3] != '0';
 			}
 		}
 	}
-	gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosGPU"));
+	io_service_t gpu = IOServiceGetMatchingService(0, IOServiceMatching("HakiosGPU"));
 	if (gpu != 0) {
 		IOObjectRelease(gpu);
 	}
@@ -427,6 +450,8 @@ static void
 plain_vibrancy(void)
 {
 	if (gpu_draws()) {
+		CFPreferencesSetAppValue(CFSTR("BSUIVibrancyEffectViewDisabled"), NULL, kCFPreferencesCurrentApplication);
+		say("hakios: SpringBoard: native clock vibrancy enabled\n");
 		return;
 	}
 	CFPreferencesSetAppValue(CFSTR("BSUIVibrancyEffectViewDisabled"), kCFBooleanTrue, kCFPreferencesCurrentApplication);

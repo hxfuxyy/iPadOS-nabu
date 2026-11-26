@@ -3768,6 +3768,23 @@ nir_block_of(struct air_ctx *c, const struct air_block *b)
    return n;
 }
 
+static void
+store_shader_output(struct air_ctx *c, nir_variable *var, nir_def *value)
+{
+   /* Celosia is composited over the wallpaper gradients on the SDR panel. */
+   if (c->nir->info.stage == MESA_SHADER_FRAGMENT &&
+       var->data.location == FRAG_RESULT_DATA0 && var->data.index == 0 &&
+       value->num_components == 4 && c->info->entry_point &&
+       !strcmp(c->info->entry_point, "celosia::fragmentShader")) {
+      nir_def *rgb = nir_channels(&c->b, value, 0x7);
+      rgb = nir_fmul_imm(&c->b, nir_fsat(&c->b, rgb), 0.07f);
+      value = nir_vec4(&c->b, nir_channel(&c->b, rgb, 0),
+                       nir_channel(&c->b, rgb, 1), nir_channel(&c->b, rgb, 2),
+                       nir_channel(&c->b, value, 3));
+   }
+   nir_store_var(&c->b, var, value, BITFIELD_MASK(value->num_components));
+}
+
 static bool
 emit_return(struct air_ctx *c, const struct air_inst *in)
 {
@@ -3826,8 +3843,7 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
          nir_def *d = v->elems[i]->def;
          if (io_is_boolean(rt->members[i]) && d->bit_size == 1)
             d = nir_b2iN(&c->b, d, 32);   /* see io_is_boolean */
-         nir_store_var(&c->b, c->outputs[i].var, d,
-                       BITFIELD_MASK(d->num_components));
+         store_shader_output(c, c->outputs[i].var, d);
       }
       return true;
    }
@@ -3835,7 +3851,7 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
       return air_error(c, "instruction: a returned value that is not a number");
    if (!c->num_outputs || !c->outputs[0].var)
       return air_error(c, "interface: a returned value with no output");
-   nir_store_var(&c->b, c->outputs[0].var, v->def, BITFIELD_MASK(v->def->num_components));
+   store_shader_output(c, c->outputs[0].var, v->def);
    return true;
 }
 

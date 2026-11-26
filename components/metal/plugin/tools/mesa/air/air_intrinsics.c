@@ -2666,6 +2666,32 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    return true;
 }
 
+/* air.sincos / air.fast_sincos / air.sincospi / air.fast_sincospi:
+ * returns sin(x) (or sin(pi*x)) and stores cos(x) (or cos(pi*x)) through its
+ * second argument, a pointer. Handled before math_op because argument 2 is a
+ * pointer rather than a scalar/vector SSA value.
+ */
+static bool
+sincos_op(struct air_ctx *c, const struct air_inst *in, bool pi)
+{
+   if (in->num_operands != 3)
+      return air_error(c, "intrinsic: sincos of %u arguments", in->num_operands - 1);
+   nir_def *x = air_get_ssa(c, in->operands[1]);
+   struct air_val *dst = air_get(c, in->operands[2]);
+   if (!x || !dst)
+      return false;
+   if (dst->kind != AIR_VAL_PTR)
+      return air_error(c, "intrinsic: sincos cos-out is not a pointer");
+   if (pi)
+      x = nir_fmul_imm(&c->b, x, M_PI);
+   nir_def *s = nir_fsin(&c->b, x);
+   nir_def *co = nir_fcos(&c->b, x);
+   if (!air_store_ptr(c, dst->ptr, co, 0))
+      return false;
+   air_set(c, &in->base, air_val_ssa(c, s));
+   return true;
+}
+
 /* -- the dispatcher ----------------------------------------------------- */
 
 bool
@@ -2683,6 +2709,9 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
 
    if (!strcmp(n.part[0], "is_function_constant_defined"))
       return fc_defined_op(c, in);
+   if (!strcmp(n.part[0], "sincos") || !strcmp(n.part[0], "fast_sincos") ||
+       !strcmp(n.part[0], "sincospi") || !strcmp(n.part[0], "fast_sincospi"))
+      return sincos_op(c, in, strstr(n.part[0], "pi") != NULL);
    if (n.num >= 2 && !strcmp(n.part[0], "wg") && !strcmp(n.part[1], "barrier"))
       return barrier_op(c, in, false);
    if (n.num >= 2 && !strcmp(n.part[0], "simdgroup") && !strcmp(n.part[1], "barrier"))

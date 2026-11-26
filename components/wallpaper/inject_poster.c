@@ -43,6 +43,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "poster_mode.h"
+
 #define MERCURY     CFSTR("com.apple.MercuryPoster")
 #define COLLECTIONS CFSTR("com.apple.WallpaperKit.CollectionsPoster")
 
@@ -667,7 +669,7 @@ poster_init(void)
 		    watchdogs_off_later);
 	}
 
-	os_poster = access("/Library/Wallpaper/.hakios-os-poster", F_OK) == 0;
+	os_poster = os_poster_requested();
 
 	Method purgable = method_of("NSURL", false, "pbf_setPurgable:error:", "B@:B^@");
 	if (purgable != NULL) {

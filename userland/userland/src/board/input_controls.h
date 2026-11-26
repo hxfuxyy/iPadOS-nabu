@@ -36,7 +36,7 @@ read_orientation(int *value)
 	size_t size = sizeof(*value);
 
 	return sysctlbyname(ORIENTATION_SYSCTL, value, &size, NULL, 0) == 0 &&
-	    size == sizeof(*value) && *value >= 0 && *value <= 3;
+	    size == sizeof(*value) && *value >= -1 && *value <= 3;
 }
 
 static void
@@ -71,7 +71,7 @@ orientation_start(void)
 	__block int previous = -1, attempted = -1;
 	dispatch_source_set_event_handler(timer, ^{
 		int requested;
-		if (!read_orientation(&requested) || requested == previous) {
+		if (!read_orientation(&requested) || requested < 0) {
 			return;
 		}
 		id manager = ((id (*)(Class, SEL))objc_msgSend)(cls, shared);
@@ -80,8 +80,12 @@ orientation_start(void)
 		}
 		static const long long orientations[] = { 1, 3, 2, 4 };
 		long long device = orientations[requested];
-		((void (*)(id, SEL, long long, long long))objc_msgSend)(manager, update, device, 2);
 		long long raw = ((long long (*)(id, SEL))objc_msgSend)(manager, current);
+		if (requested == previous && raw == device) {
+			return;
+		}
+		((void (*)(id, SEL, long long, long long))objc_msgSend)(manager, update, device, 2);
+		raw = ((long long (*)(id, SEL))objc_msgSend)(manager, current);
 		if (raw == device || requested != attempted) {
 			say("rotate: orientation %d requested, BackBoard raw %lld (%s)\n",
 			    requested, raw, raw == device ? "accepted" : "pending");

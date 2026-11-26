@@ -89,6 +89,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAFrameRateRange.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <IOKit/IOKitLib.h>
@@ -107,6 +108,7 @@
 
 #include "hakios-metal/hakios_metal.h"
 #include "ca_paths.h"
+#include "../../../wallpaper/poster_mode.h"
 
 /* --- printing ----------------------------------------------------------------------------------------------- */
 
@@ -2284,7 +2286,8 @@ hm_shown(const char *name)
 	if (name == NULL) {
 		return false;
 	}
-	if (strcmp(name, "backboardd") == 0) {
+	if (strcmp(name, "backboardd") == 0 ||
+	    (strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested())) {
 		return true;
 	}
 	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) {
@@ -2319,6 +2322,40 @@ hm_boot_arg_set(const char *what)
 	return sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, what) != NULL;
 }
 
+static void (*hm_original_poster_frame_rate)(id, SEL, CAFrameRateRange);
+
+static void
+hm_poster_frame_rate(id link, SEL selector, CAFrameRateRange range)
+{
+	if (range.maximum > 30.0f) {
+		range.maximum = 30.0f;
+		range.minimum = MIN(range.minimum, range.maximum);
+		range.preferred = MIN(range.preferred, range.maximum);
+		HM_ONCE("Mercury: display link capped at 30 fps\n");
+	}
+	hm_original_poster_frame_rate(link, selector, range);
+}
+
+static void
+hm_limit_poster_frame_rate(void)
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		Method method = class_getInstanceMethod(objc_getClass("CADisplayLink"),
+		    sel_registerName("setPreferredFrameRateRange:"));
+		char argument[80];
+		if (method == NULL || method_getNumberOfArguments(method) != 3) {
+			return;
+		}
+		method_getArgumentType(method, 2, argument, sizeof(argument));
+		if (strcmp(argument, @encode(CAFrameRateRange)) != 0) {
+			return;
+		}
+		hm_original_poster_frame_rate = (void (*)(id, SEL, CAFrameRateRange))method_getImplementation(method);
+		method_setImplementation(method, (IMP)hm_poster_frame_rate);
+	});
+}
+
 - (instancetype)initWithAcceleratorPort:(io_service_t)port
 {
 	/* (hakios) the window server is shown the device, and the processes of hm_shown(): every other client of this
@@ -2332,6 +2369,9 @@ hm_boot_arg_set(const char *what)
 			HM_ONCE("%s is not shown the device: the window server is%s%s (metal_all=1: every process; "
 			    "metal_procs=NAME,NAME: those too)\n", name ? name : "?", HM_SHOWN[0] ? ", and " : "", HM_SHOWN);
 			return nil;     /* (not released: before -init, _MTLDevice's -dealloc reads what -init never set) */
+		}
+		if (name != NULL && strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested()) {
+			hm_limit_poster_frame_rate();
 		}
 	}
 	/* (hakios) metal_m2v=1: the device is UniXNU's Metal on Vulkan instead (AdrenoMetal's frontend over metal2vulkan
@@ -2583,6 +2623,10 @@ hm_boot_arg_set(const char *what)
 
 /* profile 0's own maxVertexAmplificationCount is 1 */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count <= 1; }
+
+/* Texture::make() serves single-sample (1) textures and 2D multisample (2 or 4) render targets */
+- (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount { return sampleCount == 1 || sampleCount == 2 || sampleCount == 4; }
+- (BOOL)supportsSampleCount:(NSUInteger)sampleCount { return [self supportsTextureSampleCount:sampleCount]; }
 
 /* No render target here is rotated: the RB writes rows as they lie, and a turned framebuffer is drawn upright and laid
  * in by the 2D engine (-newTextureWithDescriptor:iosurface:plane:). backboardd does not ask this before it makes one --
@@ -3317,10 +3361,11 @@ hm_set_vertex_descriptor(hakios_metal_program *program, MTLVertexDescriptor *vd)
 	 * an output the function does not write. Their blends are handed over after the compile. */
 	/* blending and the write mask are hakios-metal's (hakios_metal_program_set_blend after the compile), dual-source
 	 * factors included: the draw takes a stage's [[color(0), index(1)]] as the second source */
-	if ([d depthAttachmentPixelFormat] != MTLPixelFormatInvalid && [d depthAttachmentPixelFormat] != MTLPixelFormatDepth32Float &&
+	if ([d depthAttachmentPixelFormat] != MTLPixelFormatInvalid && [d depthAttachmentPixelFormat] != MTLPixelFormatDepth16Unorm &&
+	    [d depthAttachmentPixelFormat] != MTLPixelFormatDepth32Float &&
 	    [d depthAttachmentPixelFormat] != MTLPixelFormatDepth32Float_Stencil8) {
-		return [NSString stringWithFormat:@"a depth attachment pixel format of %lu; Depth32Float (252) and Depth32Float_Stencil8 "
-						  "(260) are the depth formats served", (unsigned long)[d depthAttachmentPixelFormat]];
+		return [NSString stringWithFormat:@"a depth attachment pixel format of %lu; Depth16Unorm (250), Depth32Float (252) and "
+						  "Depth32Float_Stencil8 (260) are the depth formats served", (unsigned long)[d depthAttachmentPixelFormat]];
 	}
 	/* the stencil is the S8 plane of a Depth32Float_Stencil8 texture, so a stencil format is that one, alone or with the
 	 * same depth format beside it */
@@ -4060,7 +4105,8 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 		HM_ONCE("a texture was asked for with usage Unknown (0); it is given shader read, shader write and render target, the "
 			"three uses one has here\n");
 		usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-		if ([descriptor pixelFormat] == MTLPixelFormatDepth32Float || [descriptor pixelFormat] == MTLPixelFormatDepth32Float_Stencil8) {
+		if ([descriptor pixelFormat] == MTLPixelFormatDepth16Unorm || [descriptor pixelFormat] == MTLPixelFormatDepth32Float ||
+		    [descriptor pixelFormat] == MTLPixelFormatDepth32Float_Stencil8) {
 			usage = MTLTextureUsageRenderTarget;   /* a depth texture is tiled and is an attachment alone (hakios-metal's texture.hpp) */
 		}
 		{
@@ -4448,7 +4494,8 @@ hm_refuse_sampler(NSString *why)
 {
 	MTLTextureUsage usage = [descriptor usage] & ~(MTLTextureUsage)MTLTextureUsagePixelFormatView;
 	const MTLTextureType type = [descriptor textureType];
-	const BOOL depth = [descriptor pixelFormat] == MTLPixelFormatDepth32Float || [descriptor pixelFormat] == MTLPixelFormatDepth32Float_Stencil8;
+	const BOOL depth = [descriptor pixelFormat] == MTLPixelFormatDepth16Unorm || [descriptor pixelFormat] == MTLPixelFormatDepth32Float ||
+			   [descriptor pixelFormat] == MTLPixelFormatDepth32Float_Stencil8;
 	const unsigned layers = type == MTLTextureType2DArray || type == MTLTextureType1DArray ? (unsigned)[descriptor arrayLength] :
 				type == MTLTextureTypeCubeArray ? (unsigned)[descriptor arrayLength] * 6 : type == MTLTextureTypeCube ? 6 :
 				type == MTLTextureType3D ? (unsigned)[descriptor depth] : 1;
