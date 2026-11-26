@@ -77,8 +77,9 @@ trace_allow(uint64_t *window, unsigned limit)
 }
 
 #define BT_TRACE(...) do { \
-	static uint64_t window; \
-	if (trace_allow(&window, 16)) { \
+	static uint32_t seen; \
+	if (seen < 8) { \
+		seen++; \
 		say("bt-darwin: " __VA_ARGS__); \
 	} \
 } while (0)
@@ -87,14 +88,21 @@ static void
 trace_h4(const char *direction, const uint8_t *packet, unsigned length, const char *outcome, int error)
 {
 	static uint64_t windows[2];
+	static uint32_t seen[2];
 	static const char hex[] = "0123456789abcdef";
 	char bytes[16 * 3 + 1];
 	unsigned preview = MIN(length, 16u);
 	bool command = packet[0] == BT_H4_COMMAND ||
 	    (length >= 2 && packet[0] == BT_H4_EVENT && (packet[1] == 0x0e || packet[1] == 0x0f));
 
-	if (!trace_allow(&windows[command], 64)) {
+	if (error == 0 && seen[command] >= 8) {
 		return;
+	}
+	if (!trace_allow(&windows[command], 4)) {
+		return;
+	}
+	if (error == 0) {
+		seen[command]++;
 	}
 	for (unsigned i = 0; i < preview; i++) {
 		bytes[3 * i] = hex[packet[i] >> 4];

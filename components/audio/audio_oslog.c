@@ -748,7 +748,7 @@ oslog_configured_level(void)
 	if (env != NULL && *env >= '0' && *env <= '9') {
 		return atoi(env);
 	}
-	return boot_arg_number("audiolog", 1);
+	return boot_arg_number("audiolog", 0);
 }
 
 __attribute__((constructor)) static void

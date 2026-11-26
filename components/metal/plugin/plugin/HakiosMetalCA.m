@@ -4567,6 +4567,8 @@ hm_refuse_sampler(NSString *why)
 
 @implementation HakiosMetalBuffer
 
+- (void)setResponsibleProcess:(int)pid           { (void)pid; }
+
 /* Conformance is a static property of the class and callers test it (MPS tests the command buffer's before anything
  * else); it is declared for the one protocol this class does answer. */
 + (void)load
