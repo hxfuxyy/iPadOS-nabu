@@ -144,6 +144,7 @@ jobs:
       - name: Prepare iPadOS dyld cache
         run: |
           cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
+          mkdir -p "$IOS/dyld-strip"
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
             E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
