@@ -38,16 +38,25 @@ const char* failed(const std::string& why) {
 }
 
 namespace {
-class Deferrer {
+class Deferrer : public std::enable_shared_from_this<Deferrer> {
 public:
-    Deferrer() : thread_([this] { run(); }) {}
+    static std::shared_ptr<Deferrer> create() {
+        auto d = std::shared_ptr<Deferrer>(new Deferrer());
+        d->thread_ = std::thread([p = d.get()] { p->run(); });
+        return d;
+    }
     ~Deferrer() {
         {
             std::lock_guard<std::mutex> g(m_);
             quit_ = true;
         }
         more_.notify_all();
-        thread_.join();
+        if (thread_.joinable()) {
+            if (std::this_thread::get_id() == thread_.get_id())
+                thread_.detach();
+            else
+                thread_.join();
+        }
     }
     void post(std::atomic<int>* pending, std::function<void()> f) {
         pending->fetch_add(1);
@@ -69,6 +78,7 @@ public:
     }
     static bool inWorker() { return worker_; }
 private:
+    Deferrer() = default;
     struct Job { std::atomic<int>* pending; std::function<void()> f; };
     void run() {
         worker_ = true;
@@ -76,15 +86,21 @@ private:
         for (;;) {
             more_.wait(g, [this] { return quit_ || !q_.empty(); });
             if (q_.empty()) return;
+            auto keepAlive = weak_from_this().lock();
             Job j = std::move(q_.front());
             q_.pop_front();
             busy_ = true;
             g.unlock();
             j.f();
+            j.f = nullptr;
             g.lock();
             j.pending->fetch_sub(1);
             busy_ = false;
             done_.notify_all();
+            if (keepAlive && keepAlive.use_count() == 1 && q_.empty()) {
+                g.unlock();
+                return;
+            }
         }
     }
     std::mutex m_;
@@ -781,7 +797,7 @@ hakios_metal_queue* hakios_metal_queue_new(hakios_metal_device* d) {
 void hakios_metal_queue_free(hakios_metal_queue* q) { delete q; }
 
 void hakios_metal_queue_set_deferred(hakios_metal_queue* q, int on) {
-    if (on && q->deferrer == nullptr) q->deferrer = std::make_shared<Deferrer>();
+    if (on && q->deferrer == nullptr) q->deferrer = Deferrer::create();
     if (!on) q->deferrer.reset();
 }
 

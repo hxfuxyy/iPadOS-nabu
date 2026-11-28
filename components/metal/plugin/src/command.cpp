@@ -639,7 +639,10 @@ CommandQueue::~CommandQueue() {
     }
     changed_.notify_all();
     if (thread_.joinable()) {
-        thread_.join();
+        if (std::this_thread::get_id() == thread_.get_id())
+            thread_.detach();
+        else
+            thread_.join();
     }
     idle_.clear();
     gpu_.closeQueue(id_);
