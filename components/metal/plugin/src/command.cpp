@@ -156,7 +156,7 @@ std::shared_ptr<Buffer> CommandQueue::takeBuffer(uint64_t bytes, std::string* wh
 void CommandQueue::giveBuffer(std::shared_ptr<Buffer> b) {
     if (b == nullptr || b.use_count() != 1 || b->contents() == nullptr || b->length() != sizeClass(b->length())) return;
     std::lock_guard<std::mutex> g(poolLock_);
-    if (freeBytes_ + b->length() > (96ull << 20)) return;
+    if (freeBytes_ + b->length() > (24ull << 20)) return;
     freeBytes_ += b->length();
     freeBuffers_[b->length()].push_back(std::move(b));
 }
@@ -177,7 +177,7 @@ std::shared_ptr<Buffer> CommandQueue::programBuffer(const Kernel& k, std::string
         residentBytes_ -= 4ull * r.words.size();
         it = resident_.erase(it);
     }
-    if (residentBytes_ > (64ull << 20)) {
+    if (residentBytes_ > (16ull << 20)) {
         resident_.clear();
         residentBytes_ = 0;
     }
@@ -533,9 +533,7 @@ void CommandBuffer::finish(Status s) {
             if (timing.tuneKey != 0) queue_.tuned(timing.tuneKey, timing.tiles != 0, passMicroseconds(i));
         }
     }
-    for (auto& h : handlers_) {
-        h(*this);
-    }
+    auto handlers = std::move(handlers_);
     handlers_.clear();
     kept_.clear();
     slab_.reset();
@@ -546,6 +544,9 @@ void CommandBuffer::finish(Status s) {
         finished_ = true;
     }
     done_.notify_all();
+    for (auto& h : handlers) {
+        h(*this);
+    }
 }
 
 bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& to, uint64_t toOffset, uint64_t length) {
@@ -620,14 +621,14 @@ bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint
     return true;
 }
 
-std::unique_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
+std::shared_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
     uint32_t id = 0;
     int e = gpu.newQueue(0, &id);
     if (e != 0) {
         *why = std::string("the driver gave no submission queue: ") + strerror(e);
         return nullptr;
     }
-    std::unique_ptr<CommandQueue> q(new CommandQueue(gpu, id));
+    std::shared_ptr<CommandQueue> q(new CommandQueue(gpu, id));
     q->thread_ = std::thread([p = q.get()] { p->waiter(); });
     return q;
 }
@@ -761,6 +762,7 @@ void CommandQueue::waiter() {
         if (inFlight_.empty()) {
             return;
         }
+        auto keepAlive = weak_from_this().lock();
         std::shared_ptr<CommandBuffer> cb = inFlight_.front();
         g.unlock();
         int e = gpu_.wait(id_, cb->fence_, kPatienceNs);
@@ -783,6 +785,11 @@ void CommandQueue::waiter() {
         inFlight_.pop_front();
         if (cb->commands_ != nullptr) {
             idle_.push_back(std::move(cb->commands_));
+        }
+        cb.reset();
+        if (keepAlive && keepAlive.use_count() == 1 && inFlight_.empty()) {
+            g.unlock();
+            return;
         }
     }
 }

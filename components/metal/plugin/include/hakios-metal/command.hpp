@@ -282,9 +282,9 @@ private:
     int64_t committedAt_ = 0, completedAt_ = 0;
 };
 
-class CommandQueue {
+class CommandQueue : public std::enable_shared_from_this<CommandQueue> {
 public:
-    static std::unique_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
+    static std::shared_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
     ~CommandQueue();
 
     std::shared_ptr<CommandBuffer> commandBuffer();

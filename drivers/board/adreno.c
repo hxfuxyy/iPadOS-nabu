@@ -1182,7 +1182,7 @@ to_memory(vm_offset_t start, vm_size_t size)
 	hakios_barrier();
 }
 
-#define SPACE_TABLES            1024            /* 2 GB of addresses, were they all in use */
+#define SPACE_TABLES            2048            /* 4 GB of addresses, covering GPU_ADDRESSES_SIZE */
 
 struct gpu_space {
 	const char *name;

@@ -127,11 +127,12 @@ struct hakios_metal_kernel {
     std::shared_ptr<CompiledKernel> kernel;
 };
 struct hakios_metal_queue {
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     std::shared_ptr<Deferrer> deferrer;
     ~hakios_metal_queue() { deferrer.reset(); }
 };
 struct hakios_metal_cb {
+    std::shared_ptr<CommandQueue> queue;
     std::shared_ptr<CommandBuffer> cb;
     std::vector<std::shared_ptr<Texture>> vsTextures;
     std::vector<std::optional<Sampler>> vsSamplers;
@@ -803,6 +804,7 @@ void hakios_metal_queue_set_deferred(hakios_metal_queue* q, int on) {
 
 hakios_metal_cb* hakios_metal_cb_new(hakios_metal_queue* q) {
     auto* r = new hakios_metal_cb;
+    r->queue = q->queue;
     r->cb = q->queue->commandBuffer();
     r->deferrer = q->deferrer;
     return r;
