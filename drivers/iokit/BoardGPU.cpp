@@ -265,7 +265,7 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  * (backboardd) then submits only once its last submission is done, or N milliseconds have gone by: at most one of its
  * submissions is ahead of the window server's next. (0: off.)
  */
-static uint32_t gGPUFairMs;
+static uint32_t gGPUFairMs = 8;
 extern "C" void hakios_cputop_start(void);
 static uint64_t gGPUFairWaits, gGPUFairWaited;  /* submissions that waited so, and for how long together (absolute time) */
 static TUNABLE(uint32_t, gGPUClientSnapshot, "gpu_client_snapshot", 1);
@@ -773,8 +773,8 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                256
-#define GPU_KEPT_BYTES          (192ull << 20)
-#define GPU_KEPT_SECONDS        15              /* a buffer not asked for again in so long is let go */
+#define GPU_KEPT_BYTES          (384ull << 20)
+#define GPU_KEPT_SECONDS        30              /* a buffer not asked for again in so long is let go */
 #define GPU_KEEP_FROM           (64u << 10)     /* bytes: smaller ones are not worth it */
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
