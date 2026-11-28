@@ -419,15 +419,15 @@ wifi(void)
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1;
 	double start = seconds();
-	bool wanted = false, there = false;
+	bool disabled = false, there = false;
 
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0) {
 		return;
 	}
 	for (const char *word = strtok(arguments, " "); word != NULL; word = strtok(NULL, " ")) {
-		wanted |= strcmp(word, "wifi=1") == 0;
+		disabled |= strcmp(word, "wifi=0") == 0;
 	}
-	if (!wanted) {
+	if (disabled) {
 		return;
 	}
 	while (!(there = if_nametoindex("en0") != 0) && seconds() - start < 120) {
