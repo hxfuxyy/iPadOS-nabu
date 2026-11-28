@@ -2541,8 +2541,42 @@ hm_limit_poster_frame_rate(void)
 	/* (the skeleton makes HM_CACHE_DIR 1777, init.c from var.skel; an image without that line, or a process that may not
 	 * write there, falls back on /var/tmp as before: a cache for this boot only is better than none) */
 	mkdir(HM_CACHE_DIR, 01777);
-	setenv("HAKIOS_METAL_CACHE", access(HM_CACHE_DIR, W_OK | X_OK) == 0 ? HM_CACHE_DIR : (mkdir("/var/tmp/hakios-metal-cache", 0755),
-												 "/var/tmp/hakios-metal-cache"), 0);
+	{
+		char cacheDir[PATH_MAX];
+		const char *chosen = NULL;
+
+		if (access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
+			chosen = HM_CACHE_DIR;
+		} else {
+			const char *home = getenv("HOME");
+
+			if (home != NULL && home[0] != '\0') {
+				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches", home);
+				mkdir(cacheDir, 0755);
+				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches/hakios-metal-cache", home);
+				mkdir(cacheDir, 0755);
+				if (access(cacheDir, W_OK | X_OK) == 0) {
+					chosen = cacheDir;
+				}
+			}
+			if (chosen == NULL) {
+				const char *tmp = getenv("TMPDIR");
+
+				if (tmp != NULL && tmp[0] != '\0') {
+					snprintf(cacheDir, sizeof(cacheDir), "%s/hakios-metal-cache", tmp);
+					mkdir(cacheDir, 0755);
+					if (access(cacheDir, W_OK | X_OK) == 0) {
+						chosen = cacheDir;
+					}
+				}
+			}
+			if (chosen == NULL) {
+				mkdir("/var/tmp/hakios-metal-cache", 0755);
+				chosen = "/var/tmp/hakios-metal-cache";
+			}
+		}
+		setenv("HAKIOS_METAL_CACHE", chosen, 0);
+	}
 	{
 		struct stat st;
 
