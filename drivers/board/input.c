@@ -32,6 +32,12 @@ hakios_orientation_set(int value)
 }
 
 int
+hakios_orientation_get(void)
+{
+	return __atomic_load_n(&orientation, __ATOMIC_RELAXED);
+}
+
+int
 hakios_orientation_advance(void)
 {
 	int previous = __atomic_load_n(&orientation, __ATOMIC_RELAXED);

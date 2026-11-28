@@ -95,6 +95,7 @@
 
 /* The SMMU's match registers and contexts are found free and taken by the Wi-Fi's start as well (board/wifi.c). */
 extern lck_mtx_t hakios_smmu_lock;
+extern int hakios_orientation_get(void);
 
 static LCK_GRP_DECLARE(sound_lock_group, "hakios-sound");
 static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);  /* the path being set up or taken down */
@@ -177,6 +178,7 @@ static uint32_t reset_cfg, reset_io;
 static bool reset_held;
 
 static bool cs35_ready, cs35_on;
+static uint32_t cs35_attenuation = UINT32_MAX;
 static volatile bool cs35_quiesced;
 
 static struct i2c_gpio
@@ -191,6 +193,7 @@ cs35l41_reset_low(void)
 {
 	gpio_output(hakios_board()->cs35l41.reset, false, PULL_DOWN, 2);
 	cs35_ready = cs35_on = false;
+	cs35_attenuation = UINT32_MAX;
 }
 
 static void
@@ -239,17 +242,27 @@ cs35l41_prepare(void)
 static bool
 cs35l41_apply(uint32_t attenuation)
 {
-	struct i2c_gpio bus = cs35l41_bus();
-	bool ok = i2c_gpio_take(&bus);
-
-	if (ok) {
-		for (unsigned i = 0; ok && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
-			ok = cs35l41_update(&bus, cs35l41_amps[i].address, CS35_VOLUME, 0x7ffu << 3,
-			    cs35l41_volume_value(attenuation));
-		}
-		i2c_gpio_give_back(&bus);
+	if (cs35_on && cs35_attenuation == attenuation) {
+		return true;
 	}
-	if (!ok) {
+	uint32_t vol = cs35l41_volume_value(attenuation);
+	bool ok = false;
+	for (unsigned attempt = 0; attempt < 2 && !ok; attempt++) {
+		if (attempt > 0) {
+			sleep_ms(2);
+		}
+		struct i2c_gpio bus = cs35l41_bus();
+		ok = i2c_gpio_take(&bus);
+		if (ok) {
+			for (unsigned i = 0; ok && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
+				ok = cs35l41_update(&bus, cs35l41_amps[i].address, CS35_VOLUME, 0x7ffu << 3, vol);
+			}
+			i2c_gpio_give_back(&bus);
+		}
+	}
+	if (ok) {
+		cs35_attenuation = attenuation;
+	} else {
 		cs35l41_reset_low();
 	}
 	return ok;
@@ -294,30 +307,60 @@ cs35l41_power(bool on)
 		return false;
 	}
 	cs35_on = on;
+	if (!on) {
+		cs35_attenuation = UINT32_MAX;
+	}
 	return true;
 }
 
 static bool
 cs35l41_healthy(void)
 {
-	struct i2c_gpio bus = cs35l41_bus();
-	bool ok = cs35_on && i2c_gpio_take(&bus);
-	if (ok) {
+	if (!cs35_on) {
+		return false;
+	}
+	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		if (attempt > 0) {
+			sleep_ms(2);
+		}
+		struct i2c_gpio bus = cs35l41_bus();
+		if (!i2c_gpio_take(&bus)) {
+			continue;
+		}
+		bool ok = true, hw_fault = false;
+		const char *bad_name = NULL;
+		uint32_t bad_irq = 0, bad_clk = 0;
+		bool bad_r1 = false, bad_r2 = false;
 		for (unsigned i = 0; ok && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
 			uint8_t address = cs35l41_amps[i].address;
-			uint32_t status = 0, clock;
-			ok = cs35l41_read(&bus, address, CS35_IRQ1, &status) && !(status & CS35_FAULTS) &&
-			    cs35l41_read(&bus, address, CS35_IRQ_RAW3, &clock) && (clock & CS35_PLL_LOCK);
-			if (!ok) {
-				say("sound: CS35L41 %s fault, clock loss or bus failure (IRQ1 %#x)\n", cs35l41_amps[i].name, status);
+			uint32_t status = 0, clock = 0;
+			bool r1 = cs35l41_read(&bus, address, CS35_IRQ1, &status);
+			bool r2 = r1 && cs35l41_read(&bus, address, CS35_IRQ_RAW3, &clock);
+			if (r1 && (status & CS35_FAULTS)) {
+				hw_fault = true;
+			}
+			if (!r1 || !r2 || hw_fault || !(clock & CS35_PLL_LOCK)) {
+				ok = false;
+				bad_name = cs35l41_amps[i].name;
+				bad_irq = status;
+				bad_clk = clock;
+				bad_r1 = r1;
+				bad_r2 = r2;
 			}
 		}
 		i2c_gpio_give_back(&bus);
+		if (ok) {
+			return true;
+		}
+		if (hw_fault || attempt == 2) {
+			say("sound: CS35L41 %s fault, clock loss or bus failure (IRQ1 %#x, RAW3 %#x, rd %u/%u)\n",
+			    bad_name, bad_irq, bad_clk, (unsigned)bad_r1, (unsigned)bad_r2);
+			cs35l41_reset_low();
+			return false;
+		}
 	}
-	if (!ok) {
-		cs35l41_reset_low();
-	}
-	return ok;
+	cs35l41_reset_low();
+	return false;
 }
 
 static bool
@@ -1327,10 +1370,29 @@ period_fill_darwin(unsigned period)
 		hakios_audio_record_fed(samples, n);
 	}
 	if (cirrus) {
+		int orient = hakios_orientation_get();
 		for (unsigned i = PERIOD_FRAMES; i-- > 0;) {
 			int16_t left = samples[2 * i], right = samples[2 * i + 1];
-			samples[4 * i] = samples[4 * i + 1] = right;
-			samples[4 * i + 2] = samples[4 * i + 3] = left;
+			/* Slot order: [0]=TR, [1]=BR, [2]=TL, [3]=BL (portrait frame).
+			 * Rotate stereo pairs to match physical left/right like iPad. */
+			switch (orient) {
+			case 1: /* landscape left (90 CCW): TR+TL left, BR+BL right */
+				samples[4 * i] = samples[4 * i + 2] = left;
+				samples[4 * i + 1] = samples[4 * i + 3] = right;
+				break;
+			case 2: /* portrait upside-down (180): TR+BR left, TL+BL right */
+				samples[4 * i] = samples[4 * i + 1] = left;
+				samples[4 * i + 2] = samples[4 * i + 3] = right;
+				break;
+			case 3: /* landscape right (90 CW): BR+BL left, TR+TL right */
+				samples[4 * i + 1] = samples[4 * i + 3] = left;
+				samples[4 * i] = samples[4 * i + 2] = right;
+				break;
+			default: /* portrait upright (0) or unknown (-1): TL+BL left, TR+BR right */
+				samples[4 * i] = samples[4 * i + 1] = right;
+				samples[4 * i + 2] = samples[4 * i + 3] = left;
+				break;
+			}
 		}
 	}
 	guard_periods++;
