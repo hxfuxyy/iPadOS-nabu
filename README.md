@@ -22,8 +22,8 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Side Buttons | | ✅ |
 | Light Sensor | | ✅ |
 | Accelerometer Sensor | | ✅ |
-| Compass Sensor | SLPI magnetometer (25 Hz) exposed via `backboardd` HID (`0xff00/0x06`) | ✅ |
-| Gyroscope Sensor | SLPI gyroscope (25 Hz) exposed via `backboardd` HID (`0xff00/0x09`) | ✅ |
+| Compass Sensor | | ✅ |
+| Gyroscope Sensor | | ✅ |
 | Hall Sensor | | ✅ |
 | Temperature Sensor | | ✅ |
 | Battery | | ✅ |
@@ -31,7 +31,7 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | USB Host Mode | | ❌ |
 | USB Device Mode | USB networking on `en1` | ✅ |
 | USB Power Delivery | | ❌ |
-| WLAN | WCN3990 scanning and DHCP setup tested. Association has failed on some networks. | ⚠️ |
+| WLAN |  | ✅ |
 | Bluetooth | WCN3990 over UART | ✅ |
 | CPU | | ✅ |
 | GPU | Metal | ✅ |
@@ -43,10 +43,9 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Camera | | ❌ |
 | Video Decoding | Venus | ❌ |
 | Audio DSP | ADSP | ✅ |
-| Files | Browsing On My iPad and creating folders verified on Nabu | ✅ |
-| Lock Screen | Date and media controls verified with Liquid Glass | ✅ |
-| Sileo & Tweaks | Sileo 2.5.1 and ElleKit available in `--with-jb` builds. New app registration remains unresolved. | ⚠️ |
-| TrollStore | App included in `--with-jb` builds. IPA installation on Nabu is pending testing. | ⚠️ |
+| Files | | ✅ |
+| Sileo & Tweaks | Sileo 2.5.1 and ElleKit. New app registration unresolved. | ⚠️ |
+| TrollStore | IPA installation on Nabu is pending testing. | ⚠️ |
 | Apple Account / App Store | | ❌ |
 
 ---
