@@ -66,6 +66,9 @@ AUDIO_PROFILE=()
 case "$PRODUCT" in
 	iPad12,1|iPad12,2) AUDIO_PROFILE=(-DHAKIOS_AUDIO_IPAD9) ;;
 esac
+if [ "$BOARD" = nabu ]; then
+	AUDIO_PROFILE+=(-DHAKIOS_AUDIO_NABU)
+fi
 $DYN -DHAKIOS_IOS27 "${AUDIO_PROFILE[@]}" -bundle -framework CoreFoundation -o "$O/HakiosAudio" "$RN/../components/audio/audio_plugin.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-app.dylib -lobjc -o "$O/libhakios-app.dylib" "$O/src/inject_app.c"
 $DYN -F"$SDK/System/Library/PrivateFrameworks" -fblocks -fobjc-arc -dynamiclib \

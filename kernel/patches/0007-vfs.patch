@@ -217,7 +217,19 @@ diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
  	struct vfs_attr vs = {};
  	struct vnode_attr va;
  	struct _attrlist_buf ab;
-@@ -1723,6 +1736,9 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+@@ -1647,6 +1660,11 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
+ 		/* fix up volume attribute information */
+ 
+ 		vs.f_attributes.validattr.commonattr |= VFS_DFLT_ATTR_CMN;
++		if (strcmp(mnt->mnt_vfsstat.f_fstypename, "apfs") == 0) {
++			/* APFS returns va_access_time. CoreServices filters its basic attribute
++			 * request against this advertised mask before building a file node. */
++			vs.f_attributes.validattr.commonattr |= ATTR_CMN_ACCTIME;
++		}
+ 		vs.f_attributes.validattr.volattr |= VFS_DFLT_ATTR_VOL;
+ 		vs.f_attributes.validattr.dirattr |= VFS_DFLT_ATTR_DIR;
+ 		vs.f_attributes.validattr.fileattr |= VFS_DFLT_ATTR_FILE;
+@@ -1723,6 +1741,9 @@ getvolattrlist(vfs_context_t ctx, vnode_t vp, struct attrlist *alp,
  	}
  
  out:
@@ -227,7 +239,7 @@ diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
  	if (vs.f_vol_name != NULL) {
  		zfree(ZV_NAMEI, vs.f_vol_name);
  	}
-@@ -2846,6 +2862,62 @@ out:
+@@ -2846,6 +2867,62 @@ out:
  	return error;
  }
  
@@ -290,7 +302,7 @@ diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
  static errno_t
  vfs_attr_pack_internal(mount_t mp, vnode_t vp, uio_t auio, struct attrlist *alp,
      uint64_t options, struct vnode_attr *vap, __unused void *fndesc,
-@@ -3165,6 +3237,7 @@ vfs_attr_pack_internal(mount_t mp, vnode_t vp, uio_t auio, struct attrlist *alp,
+@@ -3165,6 +3242,7 @@ vfs_attr_pack_internal(mount_t mp, vnode_t vp, uio_t auio, struct attrlist *alp,
  	}
  
  out:
@@ -298,7 +310,7 @@ diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
  	if (vname) {
  		vnode_putname(vname);
  	}
-@@ -3513,6 +3586,9 @@ out:
+@@ -3513,6 +3591,9 @@ out:
  	}
  	kfree_type(struct vnode_attr, va);
  
