@@ -29,9 +29,9 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Battery | | ✅ |
 | Charging | | ✅ |
 | USB Host Mode | | ❌ |
-| USB Device Mode | | ✅ |
+| USB Device Mode | USB networking on `en1` | ✅ |
 | USB Power Delivery | | ❌ |
-| WLAN | | ✅ |
+| WLAN | WCN3990 scanning and DHCP setup tested. Association has failed on some networks. | ⚠️ |
 | Bluetooth | WCN3990 over UART | ✅ |
 | CPU | | ✅ |
 | GPU | Metal | ✅ |
@@ -43,14 +43,17 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Camera | | ❌ |
 | Video Decoding | Venus | ❌ |
 | Audio DSP | ADSP | ✅ |
-| Sileo & Tweaks | Opens and installs packages, tweaks work (ElleKit); LaunchServices rejects new app registration | ⚠️ |
+| Files | Browsing On My iPad and creating folders verified on Nabu | ✅ |
+| Lock Screen | Date and media controls verified with Liquid Glass | ✅ |
+| Sileo & Tweaks | Sileo 2.5.1 and ElleKit available in `--with-jb` builds. New app registration remains unresolved. | ⚠️ |
+| TrollStore | App included in `--with-jb` builds. IPA installation on Nabu is pending testing. | ⚠️ |
 | Apple Account / App Store | | ❌ |
 
 ---
 
 ## Temporary Internet over USB Cable (`scripts/usb-internet.sh`)
 
-While WCN3990 association is still being debugged, USB networking (`en0` over USB NCM/RNDIS through the host bridge) is enabled by default so the tablet has full network access over USB:
+The board enables USB networking on `en1`. Run the Linux host bridge to give the tablet Internet access over the cable:
 
 ```sh
 sudo bash scripts/usb-internet.sh
@@ -74,7 +77,7 @@ All day-to-day workflows live in `scripts/`:
 | Script | Purpose |
 |---|---|
 | `scripts/build-all.sh` | Fetches `iPad12,1` (`24B119`) IPSW from Apple CDN (if absent), strips PAC, builds XNU + APFS images + `hakios.img`, and builds the Android DSU installer APK |
-| `scripts/install-dsu.sh` | Installs `root26-dsu.apfs`, `system27-ipad.apfs`, and `hakios.img` onto the connected Nabu over ADB/fastboot |
+| `scripts/install-dsu.sh` | Installs `system27-ipad.apfs` on the connected Nabu via Android DSU |
 | `scripts/boot.sh` | Boots Nabu into iPadOS via `fastboot boot` using the built Android boot image |
 | `scripts/logs.sh` | Captures kernel & early-boot logs from the device |
 | `scripts/usb-internet.sh` | Bridges internet from your Linux host over USB to the tablet |
@@ -82,10 +85,10 @@ All day-to-day workflows live in `scripts/`:
 Example end-to-end local build:
 
 ```sh
-bash scripts/build-all.sh --work "$PWD/build"
+bash scripts/build-all.sh --all
 ```
 
-Pass `--skip-apk`, `--skip-kernel`, `--skip-system`, or `--wallpaper <name>` as needed (`bash scripts/build-all.sh --help`).
+Run `bash scripts/build-all.sh --help` for the available build targets. To include Sileo, prepare the bootstrap with `components/tweaks/tools/mk-jb.sh` and pass `--with-jb`. For an existing cache, set `JB` to the prepared Procursus prefix and `TROLLSTORE` to its archive.
 
 ---
 
