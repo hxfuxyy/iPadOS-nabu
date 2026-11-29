@@ -772,10 +772,10 @@ struct gpu_kept {
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
-#define GPU_KEPT                256
-#define GPU_KEPT_BYTES          (384ull << 20)
-#define GPU_KEPT_SECONDS        30              /* a buffer not asked for again in so long is let go */
-#define GPU_KEEP_FROM           (64u << 10)     /* bytes: smaller ones are not worth it */
+#define GPU_KEPT                1024
+#define GPU_KEPT_BYTES          (128ull << 20)
+#define GPU_KEPT_SECONDS        15              /* a buffer not asked for again in so long is let go */
+#define GPU_KEEP_FROM           (4u << 10)      /* bytes: keep transient small buffers too (uniforms, glyphs, tiles) */
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
 class HakiosGPUUserClient : public IOUserClient
@@ -794,7 +794,7 @@ class HakiosGPUUserClient : public IOUserClient
 	bool                    fYields;                /* ... which the next waits for (gpu_fair_ms): not the window server */
 	struct gpu_left         fLeft[GPU_LEFT];
 	uint32_t                fLeftCount;
-	struct gpu_kept         fKept[GPU_KEPT];
+	struct gpu_kept *       fKept;
 	uint64_t                fKeptBytes;
 
 	struct gpu_buffer * buffer(uint32_t handle);
@@ -842,13 +842,14 @@ HakiosGPUUserClient::start(IOService * provider)
 		return false;
 	}
 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
+	fKept = IONewZero(struct gpu_kept, GPU_KEPT);
 	{
 		char name[32] = "";
 
 		proc_name(proc_selfpid(), name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0;
 	}
-	return fBuffers != NULL;
+	return fBuffers != NULL && fKept != NULL;
 }
 
 /*
@@ -966,7 +967,7 @@ HakiosGPUUserClient::clientClose(void)
 			}
 		}
 		reap();
-		for (uint32_t i = 0; i < GPU_KEPT; i++) {
+		for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
 			dropKept(&fKept[i]);
 		}
 		if (fLeftCount != 0) {
@@ -983,6 +984,10 @@ HakiosGPUUserClient::clientClose(void)
 void
 HakiosGPUUserClient::free(void)
 {
+	if (fKept != NULL) {
+		IODelete(fKept, struct gpu_kept, GPU_KEPT);
+		fKept = NULL;
+	}
 	if (fBuffers != NULL) {
 		IODelete(fBuffers, struct gpu_buffer, GPU_BUFFERS);
 		fBuffers = NULL;
@@ -1098,7 +1103,7 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	}
 	struct gpu_kept * place = NULL;
 
-	if (gGPUKeep == 0 || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
+	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
 		return false;
 	}
@@ -1144,7 +1149,7 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	uint64_t old;
 
 	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
-	for (uint32_t i = 0; i < GPU_KEPT; i++) {
+	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
 		struct gpu_kept * k = &fKept[i];
 
 		if (k->memory != NULL && began - k->since > old) {
