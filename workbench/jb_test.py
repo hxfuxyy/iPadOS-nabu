@@ -59,6 +59,76 @@ class Packages(unittest.TestCase):
             self.assertFalse((tmp / 'current.deb').exists())
             self.assertIn('1:1.1.1', status.read_text())
 
+class BootstrapRegistration(unittest.TestCase):
+    def run_prep(self, mode, listed=''):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            prefix = tmp / 'jb'
+            app = prefix / 'Applications/Test App.app'
+            app.mkdir(parents=True)
+            (app / 'Info.plist').write_text('fixture')
+            registry = tmp / 'registry'
+            registry.write_text(listed.replace('$APP', str(app)))
+
+            def command(name, body):
+                path = prefix / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#!/bin/sh\n' + body)
+                path.chmod(0o755)
+
+            command('usr/libexec/firmware', 'echo firmware >> "$CALLS"')
+            command('usr/sbin/pwd_mkdb', 'echo accounts >> "$CALLS"')
+            command('Library/dpkg/info/apt.postinst', 'echo apt >> "$CALLS"')
+            (prefix / 'usr/bin').mkdir(parents=True)
+            (prefix / 'usr/bin/readlink').symlink_to(shutil.which('readlink'))
+            command('usr/bin/sleep', 'echo retry >> "$CALLS"')
+            command('usr/bin/uicache', """
+case "$1" in
+    -l) cat "$REGISTRY" ;;
+    -p)
+        printf 'register %s\n' "$2" >> "$CALLS"
+        case "$MODE" in
+            unsupported)
+                [ "$OS_ACTIVITY_DT_MODE" = 1 ] || exit 3
+                echo 'You cannot use -[LSApplicationWorkspace registerApplicationDictionary:] to register applications anymore.' >&2
+                ;;
+            registers) printf 'com.example.test : %s\n' "$2" > "$REGISTRY" ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac
+""")
+            script = (ROOT / 'components/tweaks/tools/jb-prep.sh').read_text()
+            script = script.replace('"/Applications/', f'"{tmp}/system-apps/')
+            script = script.replace('/var/jb', str(prefix))
+            calls = tmp / 'calls'
+            env = dict(os.environ, CALLS=str(calls), REGISTRY=str(registry), MODE=mode)
+            env['PATH'] = str(prefix / 'usr/bin') + os.pathsep + env.get('PATH', '')
+            result = subprocess.run(['sh', '-s'], input=script, env=env, text=True,
+                                    capture_output=True, check=True, timeout=15)
+            return result.stdout, calls.read_text().splitlines(), str(app)
+
+    def test_zero_status_without_exact_record_is_failure(self):
+        output, calls, app = self.run_prep('legacy', 'com.example.other : $APP.backup\n')
+        self.assertEqual(calls.count(f'register {app}'), 24)
+        self.assertIn('could not be registered', output)
+        self.assertNotIn('registered from', output)
+
+    def test_unsupported_api_stops_retries_and_other_boot_steps_run(self):
+        output, calls, app = self.run_prep('unsupported')
+        self.assertEqual(calls.count(f'register {app}'), 1)
+        self.assertNotIn('retry', calls)
+        self.assertIn('LaunchServices disabled the registration API', output)
+        self.assertIn('accounts', calls)
+        self.assertIn('apt', calls)
+
+    def test_exact_registration_is_detected_and_reused(self):
+        output, calls, app = self.run_prep('registers')
+        self.assertEqual(calls.count(f'register {app}'), 1)
+        self.assertIn(f'registered from {app} (try 1)', output)
+        _, calls, app = self.run_prep('unsupported', 'com.example.test : $APP\n')
+        self.assertNotIn(f'register {app}', calls)
+
 class Image(unittest.TestCase):
     def test_graft_image_layout_and_sileo_helper_mode(self):
         with tempfile.TemporaryDirectory() as tmp:

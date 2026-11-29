@@ -22,6 +22,7 @@ Targets:
   --uefi           Build Mu-Silicium UEFI and BootShim (requires UEFI_INPUTS=/path/to/uefi-overlay)
 
 Options:
+  --with-jb        Require Procursus, Sileo and TrollStore in the APFS image
   -j, --jobs N     Parallel make jobs (default: nproc)
   -h, --help       Show this help
 
@@ -30,7 +31,9 @@ Environment variables:
   XNU_SRC          Assembled XNU source tree (default: ../xnu-12377-hakios)
   TOUCH_FW         Path to novatek_nt36523_k82_fw01.bin (optional; stubbed if omitted)
   TOOLCHAIN        cctools (default if theos exists) or llvm
-  WALLPAPER        Wallpaper selection for mkimage26.py (default: yellow)
+  WALLPAPER        Wallpaper selection for mkimage26.py (default: os)
+  JB               Bootstrap prefix (default for --with-jb: repository cache)
+  TROLLSTORE       Path to TrollStore.tar for a custom bootstrap cache
   IDENTITY_SEED    16-hex-digit seed for hakios.img (auto-saved in build/nabu-identity)
   UEFI_INPUTS      Local vendor UEFI driver overlay directory (for --uefi)
 EOF
@@ -52,6 +55,7 @@ while [ $# -gt 0 ]; do
 	--boot-img) DO_BOOT=1 ;;
 	--apk) DO_APK=1 ;;
 	--uefi) DO_UEFI=1 ;;
+	--with-jb) DO_APFS=1; export JB=${JB:-1}; [ "$JB" != 0 ] || { echo "build-all.sh: --with-jb conflicts with JB=0" >&2; exit 1; } ;;
 	-j|--jobs) JOBS=${2:?--jobs needs a number}; shift ;;
 	-h|--help) usage; exit 0 ;;
 	*) echo "build-all.sh: unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -60,6 +64,7 @@ while [ $# -gt 0 ]; do
 done
 
 export BOARD=nabu
+export WALLPAPER=${WALLPAPER:-os}
 export IOS=${IOS:-$(cd "$REPO/.." && pwd)/ios27}
 mkdir -p "$REPO/build" "$IOS"
 
@@ -99,6 +104,22 @@ if [ "$DO_KERNEL" -eq 1 ]; then
 fi
 
 if [ "$DO_APFS" -eq 1 ]; then
+	jb_cache="$REPO/components/tweaks/jb/root/var/jb"
+	if [ -z "${JB:-}" ] && [ -x "$jb_cache/usr/bin/uicache" ]; then
+		export JB=1
+	fi
+	if [ "${JB:-0}" != 0 ]; then
+		jb_prefix=$JB
+		if [ "$JB" = 1 ]; then
+			jb_prefix=$jb_cache
+		fi
+		trollstore=${TROLLSTORE:-$REPO/components/tweaks/jb/trollstore/TrollStore.tar}
+		if [ ! -x "$jb_prefix/usr/bin/uicache" ] || [ ! -s "$trollstore" ]; then
+			echo "build-all.sh: run components/tweaks/tools/mk-jb.sh or set JB and TROLLSTORE to the prepared cache" >&2
+			exit 1
+		fi
+		bash "$REPO/components/tweaks/tools/build-trollinstall.sh"
+	fi
 	if [ ! -f "$IOS/rootfs/.done" ] || [ ! -s "$IOS/DeviceTree.bin" ]; then
 		if [ -n "${IPSW_PATH:-}" ] && [ -f "$IPSW_PATH" ]; then
 			"$REPO/darwin/tools/unpack.sh" "$IPSW_PATH" "$IOS"
@@ -107,6 +128,7 @@ if [ "$DO_APFS" -eq 1 ]; then
 		fi
 	fi
 	cc -O2 -o "$REPO/arch/arm64/tools/pacstrip" "$REPO/arch/arm64/tools/pacstrip.c" -lcrypto
+	mkdir -p "$IOS/dyld-strip"
 	"$REPO/arch/arm64/tools/pacstrip" cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
 	python3 "$REPO/darwin/tools/fips26.py" "$IOS/dyld-strip" \
 		E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
@@ -114,14 +136,27 @@ if [ "$DO_APFS" -eq 1 ]; then
 	BUILD=24B119 PRODUCT=iPad12,1 bash "$REPO/darwin/userland/inj26.sh"
 	bash "$REPO/darwin/userland/metal.sh"
 	bash "$REPO/darwin/userland/root26-darwin.sh"
-	LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-		python3 "$REPO/darwin/tools/mkimage26.py" --prune --metal "$REPO/build/system27-ipad.apfs"
+	(
+		source "$REPO/darwin/userland/env.sh"
+		LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
+			python3 "$REPO/darwin/tools/mkimage26.py" --prune --metal "$REPO/build/system27-ipad.apfs"
+	)
 fi
 
 if [ "$DO_BOOT" -eq 1 ]; then
 	source "$REPO/kernel/env.sh"
 	KERNEL_BIN="$XNU_SRC/BUILD/obj/mach.${KERNEL_CONFIG,,}.${MACHINE_CONFIG,,}"
 	[ -f "$KERNEL_BIN" ] || { echo "build-all.sh: missing kernel at $KERNEL_BIN (run --kernel first)" >&2; exit 1; }
+	if [ -n "${TOUCH_FW:-}" ]; then
+		python3 - "$TOUCH_FW" "$KERNEL_BIN" <<'PY_TOUCH'
+from pathlib import Path
+import sys
+
+firmware = Path(sys.argv[1]).read_bytes()
+if len(firmware) != 196608 or firmware not in Path(sys.argv[2]).read_bytes():
+    sys.exit("build-all.sh: the full Nabu touch firmware is missing from the kernel; rebuild with TOUCH_FW")
+PY_TOUCH
+	fi
 	[ -f "$IOS/root26-dsu.apfs" ] || { echo "build-all.sh: missing $IOS/root26-dsu.apfs (run --apfs first)" >&2; exit 1; }
 	IDENTITY="$IOS/DeviceTree.bin" "$REPO/arch/arm64/boot/build.sh"
 	if [ -n "${IDENTITY_SEED:-}" ]; then

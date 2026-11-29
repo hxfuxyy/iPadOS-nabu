@@ -9,8 +9,7 @@ The app checks `su -c id` with a 15-second timeout and checks
 `getprop ro.product.device` before enabling file selection or installation.
 Pick a document using Android's system file picker. The app reads and validates
 it on a background thread, then shows its name, version and uncompressed size.
-The default UI is Ukrainian; English is in `res/values-en`. Completion instructions
-are always shown in both languages.
+The default UI is Ukrainian. English strings are in `res/values-en`.
 
 Supported inputs:
 
@@ -32,40 +31,66 @@ not an authenticity check; use images from a trusted source.
 
 ## Install behavior and writes
 
-After confirmation, the app checks for at least image size + 1 GiB free in `/data`,
-wipes an existing DSU when `gsi_tool status` starts with `installed`, and runs:
+The storage step shows available Android space, allocated space from the old DSU
+that will be reclaimed, the new system image size, and the Android reserve (at least 5 GiB, or the size of the super partition
+when Virtual A/B requires more).
+The slider starts at the maximum (capped at 512 GiB), with a 2 GiB minimum.
+UI sizes labelled GB mean GiB; byte counters and MB/s are explicit.
+
+After confirmation the app reopens the source and checks that the image, minimum
+userdata, and Android reserve can fit before removing anything. It then removes
+the existing DSU and installs with the chosen userdata size:
 
 ```sh
-gsi_tool install --gsi-size SIZE --userdata-size 2147483648
+gsi_tool install --no-reboot --gsi-size SIZE --userdata-size BYTES
 gsi_tool disable
 gsi_tool status
 ```
 
-The app streams the decoded image into `su -c "gsi_tool install ..."` through
-stdin. No image is extracted into the app's files. The persistent image and DSU
-userdata are files managed by gsid in Android userdata (normally `/data/gsi/dsu/`);
-**no physical partition is flashed**. Existing DSU content is replaced.
-The 2 GiB DSU userdata allocation is passed exactly as in the shell script;
-actual allocation and storage overhead depend on Android's gsid.
+The direct path streams the decoded document into gsi_tool through `su`. Both
+stdout and stderr are drained concurrently and retained in full; both reader
+threads are joined before interpreting the result. A broken stdin pipe is treated
+as an early gsi_tool exit, so a late allocation error is still detected. Errors
+2 and 3 indicate allocation errors. The app cleans up the partial DSU and
+retries at smaller sizes down to 2 GiB.
+The current retry and eventual granted size are shown. Exhaustion stops with a
+clear failure; it does not fall back to an invalid size.
 
-SELinux behavior of the direct app-to-su pipe has not been verified on a tablet.
-If direct streaming fails, the app wipes the partial DSU, checks space again,
-reserves `/data/local/tmp/hakios.img` without overwriting an existing file, copies
-through `su -c "cat > ..."`, then installs through
-`cat /data/local/tmp/hakios.img | gsi_tool install ...` and deletes the temporary
-file. This fallback temporarily needs another image-sized file. The free-space
-check is a minimum; it cannot guarantee enough space for every gsid allocation.
-The progress bar counts decoded bytes sent to stdin (during fallback, it counts
-the staging copy; gsid's subsequent copy may still be running at 100%).
+For other direct-stream failures the app wipes partial DSU content, removes any
+stale `/data/local/tmp/hakios.img` with `rm -f`, checks space for an additional
+image copy, and streams a fresh temporary image with mode restricted by umask
+077. It then sends the file through a pipe to gsi_tool. The app lowers the allocation
+if necessary to fit the extra copy, and reuses that copy between size retries. Source read/size errors stop installation instead of using fallback.
+The temporary image is deleted on completion, failure, cancellation, or confirmed
+removal. No noclobber reservation can block a later attempt.
 
-Cancel kills the active su process, then the worker wipes partial DSU content
-and removes its temporary file. Command failures and timeouts are reported;
-cleanup failures are reported explicitly. Install commands have a two-hour
-limit, status/root checks have shorter limits. The screen stays on during install.
-Process death, power loss or an automatic Android reboot can prevent final
-cleanup or `gsi_tool disable`; reopen the app to remove a leftover DSU. A
-fallback temporary file left by process death may need manual root removal;
-the app refuses to overwrite an existing file at that path.
+Cleanup cancels any pending install and removes the DSU through gsid. The
+installer checks whether gsid removed it. No physical partition is flashed: only DSU data and the
+temporary staging image are written. The app does not alter Android system files.
+
+The progress display names the current phase. Allocation starts indeterminate;
+`create userdata N%` records (including carriage-return updates) provide real
+allocation percentages. Direct transfer and temporary staging show decoded bytes,
+MB/s and ETA. The file-backed install uses gsi_tool system percentages when
+available; otherwise it stays indeterminate while gsid writes, rather than
+showing the staging copy as a completed installation. Percentages are per phase.
+Only successful install, disable and status verification mark the overall task
+complete. Details exposes a selectable monospace log of commands and output;
+Copy details copies the full log (the onscreen preview shows the last 48,000
+characters for responsiveness).
+
+Cancel terminates the active su process and closes the source stream. The worker
+then wipes partial DSU content and removes the temporary image, even though the
+operation was cancelled. Cleanup failures remain visible. If replacement fails
+after removal starts, the app explicitly says the previous image was removed or
+partially removed and that no replacement is installed (or no working replacement
+was confirmed if cleanup failed). Installation keeps the screen on. Root/status
+checks have short timeouts; install commands have a two-hour limit.
+
+Process death, power loss or Android reboot can still interrupt cleanup. Reopen
+the app and use the confirmed Remove iPadOS action to remove leftovers. A stale
+temporary image no longer prevents fallback. Free-space estimates cannot guarantee
+gsid allocation, even with the automatic size reduction.
 
 After success, reboot to fastboot and use a computer:
 
