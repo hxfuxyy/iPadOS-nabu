@@ -210,7 +210,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'latest' }}
         run: |
+          new_draft=0
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
+            if [ "$TAG" = latest ]; then
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
+            else
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "Nabu iPadOS system build" \
+                --notes "Automated test build from GitHub Actions. Use the matching Android installer from the project releases." \
+                --draft --prerelease --latest=false
+              new_draft=1
+            fi
           fi
           gh release upload "$TAG" "$NABU_OUTPUT"/* --clobber
+          if [ "$new_draft" = 1 ]; then
+            gh release edit "$TAG" --draft=false --latest=false
+          fi
