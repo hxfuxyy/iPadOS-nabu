@@ -144,6 +144,19 @@ jobs:
           sudo apt-get clean
           docker system prune -af || true
           df -h /
+      - name: Install Clang 23 for iPadOS libraries
+        run: |
+          key="$RUNNER_TEMP/llvm-archive.asc"
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
+          test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 644 "$key" /etc/apt/keyrings/hakios-llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/hakios-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' |
+            sudo tee /etc/apt/sources.list.d/hakios-llvm.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-23
+          sudo apt-get clean
+          /usr/lib/llvm-23/bin/clang --version
       - name: Download iPadOS IPSW
         run: |
           ipsw=$(bash darwin/tools/fetch-ipsw.sh "$(dirname "$IOS")" | tail -n 1)
@@ -159,6 +172,8 @@ jobs:
             E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
             55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
       - name: Build APFS images
+        env:
+          XNU_CLANG_DIR: /usr/lib/llvm-23/bin
         run: |
           if [ "$JB" = 1 ]; then
             bash components/tweaks/tools/mk-jb.sh
@@ -169,6 +184,19 @@ jobs:
             bash components/tweaks/tools/build-trollinstall.sh
           fi
           BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
+          python3 - "$IOS/obj" <<'PY'
+          import struct
+          import sys
+          from pathlib import Path
+
+          for name in ("libhakios-backlight.dylib", "libhakios-sb.dylib"):
+              path = Path(sys.argv[1]) / name
+              with path.open("rb") as stream:
+                  magic, cpu, subtype = struct.unpack("<III", stream.read(12))
+              if (magic, cpu, subtype) != (0xFEEDFACF, 0x0100000C, 0x80000002):
+                  raise SystemExit(f"{path}: expected versioned arm64e ABI v0, got subtype {subtype:#010x}")
+              print(f"{name}: verified versioned arm64e ABI v0")
+          PY
           bash darwin/userland/metal.sh
           bash darwin/userland/root26-darwin.sh
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
