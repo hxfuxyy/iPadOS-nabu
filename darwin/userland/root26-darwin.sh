@@ -123,7 +123,7 @@ fi
 [ -z "${WAITSTACK_SB:-}" ] || echo "/hakios/lib/libhakios.dylib SpringBoard" >> "$T/etc/inject.conf"
 PLAIN=()
 if [ -n "$BOARD" ] && [ -d "$IOS_REPO/firmware/$BOARD/fw" ]; then
-	cp -r "$IOS_REPO/firmware/$BOARD/fw" "$T/fw"
+	cp -r "$IOS_REPO/firmware/$BOARD/fw/." "$T/fw"
 	if [ "$BOARD" = nabu ] && [ "${NABU_MODEM_FW:-0}" != 1 ]; then
 		rm -f "$T/fw/"{adsp,slpi,slpi_nb}.{mdt,b[0-9][0-9]}
 	fi
