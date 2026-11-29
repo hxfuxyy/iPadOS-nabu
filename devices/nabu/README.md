@@ -15,8 +15,8 @@ HakiOS targets Xiaomi Pad 5 with the Snapdragon 860 (SM8150), Adreno 640 and 160
 | Files | Browsed On My iPad and created a folder | ✅ |
 | Lock Screen | Date and media controls visible with Liquid Glass | ✅ |
 | Speakers | Browser audio and ringtone playback | ✅ |
-| Sileo & Tweaks | Bootstrap available. New app registration is pending. | ⚠️ |
-| TrollStore | App included in bootstrap builds. IPA installation is pending testing. | ⚠️ |
+| Sileo & Tweaks | Bootstrap loads tweaks. LaunchServices rejects NewTerm registration through the legacy `uicache` API. | ⚠️ |
+| TrollStore | Opens and extracts the tested IPA. Registering BQTool through `uicache` fails with error 181. | ⚠️ |
 
 ## USB networking
 

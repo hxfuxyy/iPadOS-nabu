@@ -46,7 +46,7 @@ Run iPadOS 27.2 (`24B119`, `iPad12,1`) on the **Xiaomi Pad 5 (`nabu`, Qualcomm S
 | Files | Browsing On My iPad and creating folders verified on Nabu | ✅ |
 | Lock Screen | Date and media controls verified with Liquid Glass | ✅ |
 | Sileo & Tweaks | Sileo 2.5.1 and ElleKit available in `--with-jb` builds. New app registration remains unresolved. | ⚠️ |
-| TrollStore | App included in `--with-jb` builds. IPA installation on Nabu is pending testing. | ⚠️ |
+| TrollStore | App included in `--with-jb` builds. The tested IPA extracts on Nabu and fails at app registration. | ⚠️ |
 | Apple Account / App Store | | ❌ |
 
 ---

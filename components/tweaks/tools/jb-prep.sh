@@ -36,7 +36,8 @@ for app in /var/jb/Applications/*.app; do
 		done
 		for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
 			for path in "$app" ${real:+"$real"}; do
-				registration=$(OS_ACTIVITY_DT_MODE=1 /var/jb/usr/bin/uicache -p "$path" 2>&1) || :
+				registration=$(OS_ACTIVITY_DT_MODE=YES ACTIVITY_LOG_STDERR=1 CFLOG_FORCE_STDERR=1 \
+					/var/jb/usr/bin/uicache -p "$path" 2>&1) || :
 				case "$registration" in
 					*'cannot use -[LSApplicationWorkspace registerApplicationDictionary:]'*)
 						echo "prep.sh: LaunchServices disabled the registration API used for ${app##*/}"

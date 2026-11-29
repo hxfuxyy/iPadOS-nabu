@@ -216,6 +216,8 @@ static LCK_GRP_DECLARE(apple80211_lock_group, "hakios-apple80211");
 static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
 static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
 static uint32_t join_result;                    /* of the last join asked for: 0 while it runs, then Apple80211's number */
+static unsigned current_network_trace;
+static unsigned join_state_trace;
 
 /* ---- channels ---------------------------------------------------------------------------------------- */
 
@@ -310,6 +312,20 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 		}
 	}
 	error = give(request, result, sizeof(*result));
+	if (request->req_type == 103) {
+		bool trace;
+
+		lck_mtx_lock(&apple80211_lock);
+		trace = current_network_trace != 0;
+		if (trace) {
+			current_network_trace--;
+		}
+		lck_mtx_unlock(&apple80211_lock);
+		if (trace) {
+			hakios_wifi_tell("apple80211: CURRENT_NETWORK version %u, buffer %u, reply %zu, elements %u/%u (capacity %u), error %d\n",
+			    result->version, request->req_len, sizeof(*result), result->elements_length, elements, room, error);
+		}
+	}
 	kfree_data(result, sizeof(*result));
 	return error;
 }
@@ -467,10 +483,11 @@ get(struct apple80211req *request)
 	case 103:                               /* all of it, as a scan's result */
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give_network(request, &state->bss);
 		break;
-	case 2: {                               /* how it was joined: open system, then WPA2 with a passphrase */
+	case 2: {                               /* Open System with either no upper authentication or WPA2-PSK */
 		struct {
 			uint32_t version, lower, upper, extended;
-		} answer = { .version = 1, .lower = 1, .upper = 8 };
+		} answer = { .version = 1, .lower = 1,
+			     .upper = state->security == HAKIOS_STA_WPA2_PSK ? 8 : 0 };
 
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
 		break;
@@ -660,7 +677,11 @@ post(uint32_t code, const void *data, uint32_t length)
 		message.dv[1].data_length = length;
 		message.dv[1].data_ptr = __DECONST(void *, data);
 	}
-	kev_post_msg(&message);
+	int error = kev_post_msg(&message);
+
+	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED) {
+		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
+	}
 }
 
 /* What the station side says has happened (drivers/wifi/hakios_sta.c calls this, on its thread or the station's). */
@@ -688,6 +709,8 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 	case HAKIOS_STA_JOIN_DONE:
 		lck_mtx_lock(&apple80211_lock);
 		join_result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2;
+		current_network_trace = status == 0 ? 8 : 0;
+		join_state_trace = 16;
 		lck_mtx_unlock(&apple80211_lock);
 		post(EVENT_ASSOC_DONE, NULL, 0);
 		break;
@@ -779,8 +802,25 @@ hakios_apple80211_ioctl(u_long command, void *data)
 	proc_selfname(who, sizeof(who));
 	error = is_set ? set(request, what, sizeof(what)) : get(request);
 	note(request, is_set, error);
+	bool trace = false;
+	if (!is_set && strcmp(who, "wifid") == 0) {
+		switch (request->req_type) {
+		case 1:
+		case 2:
+		case 9:
+		case 13:
+		case 50:
+			lck_mtx_lock(&apple80211_lock);
+			trace = join_state_trace != 0;
+			if (trace) {
+				join_state_trace--;
+			}
+			lck_mtx_unlock(&apple80211_lock);
+			break;
+		}
+	}
 	/* Always record sets, join results, and unexpected errors; cap noisy gets after boot. */
-	if (is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200) {
+	if (trace || is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200) {
 		said++;
 		if (error == 0 || error == EOPNOTSUPP) {
 			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s\n", who,

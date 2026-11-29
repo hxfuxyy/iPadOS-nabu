@@ -504,6 +504,8 @@ int main() {
 
     def test_pool_exhaustion(self):
         surface = (ROOT/'drivers/iokit/MiniIOSurface.cpp').read_text()
+        start = surface.index('static unsigned\nsurfaceMemoryReclaim')
+        reclaim = surface[start:surface.index('/* Memory for a surface:', start)]
         pool = surface[surface.index('#define FLIP_POOL'):surface.index('/*\n * A surface is gone:')]
         run(r'''
 #include <cassert>
@@ -521,6 +523,7 @@ static void hakios_display_flip_pool_add(uint64_t pa, uint64_t bytes) {
 constexpr unsigned PAGE_SIZE=4096, SURFACE_KEEP_FROM=4u<<20, SURFACE_KEPT=4;
 constexpr int kernel_task=0, kIODirectionInOut=1, kIOMemoryKernelUserShared=2, kIOMemoryPhysicallyContiguous=4;
 static unsigned contiguousCalls, ordinaryCalls, logs, locks, gSurfacesGivenAgain;
+static unsigned failedOrdinaryCalls;
 static int lock, *gSurfaceKeptLock=&lock;
 static bool gSurfaceClear=true;
 static void IOLockLock(int *) { assert(locks++==0); }
@@ -534,7 +537,7 @@ struct IOBufferMemoryDescriptor {
     explicit IOBufferMemoryDescriptor(vm_size_t size) : bytes(size) {}
     unsigned getRetainCount() const { return refs; }
     void retain() { refs++; }
-    void release() { if (!--refs) delete this; }
+    void release() { if (!--refs) { assert(!locks); delete this; } }
     vm_size_t getCapacity() const { return bytes.size(); }
     void *getBytesNoCopy() { return bytes.data(); }
     uint64_t getPhysicalSegment(uint64_t offset, IOByteCount *length, unsigned) {
@@ -548,11 +551,15 @@ struct IOBufferMemoryDescriptor {
     static IOBufferMemoryDescriptor *inTaskWithOptions(int, int options, vm_size_t bytes, unsigned) {
         assert(!(options & kIOMemoryPhysicallyContiguous));
         ordinaryCalls++;
+        if (failedOrdinaryCalls) {
+            failedOrdinaryCalls--;
+            return nullptr;
+        }
         return new IOBufferMemoryDescriptor(bytes);
     }
 };
 static struct { IOBufferMemoryDescriptor *memory; bool clear, busy; } gSurfaceKept[SURFACE_KEPT];
-''' + pool + r'''
+''' + reclaim + pool + r'''
 int main() {
     constexpr vm_size_t bytes=PAGE_SIZE+6400*2560;
     flipPoolStart();
@@ -569,13 +576,27 @@ int main() {
     assert(surfaceMemory(bytes,true,backed)==ordinary && !backed && ordinaryCalls==1);
     ordinary->release();
 
+    auto *clearing = new IOBufferMemoryDescriptor(4096);
+    gSurfaceKept[0]={new IOBufferMemoryDescriptor(4096),true,false};
+    gSurfaceKept[1]={clearing,false,true};
+    failedOrdinaryCalls=1;
+    ordinary=surfaceMemory(bytes,false,backed);
+    assert(ordinary && !backed && ordinaryCalls==3 && logs==2);
+    assert(!gSurfaceKept[0].memory && gSurfaceKept[1].memory==clearing);
+    ordinary->release();
+    failedOrdinaryCalls=1;
+    assert(!surfaceMemory(bytes,false,backed) && ordinaryCalls==4 && logs==2);
+    assert(gSurfaceKept[1].memory==clearing);
+    gSurfaceKept[1]={nullptr,false,false};
+    clearing->release();
+
     loans[0]->bytes.back()=42;
     loans[0]->retain(); // an outstanding reference still owns this storage
     IOLockLock(gSurfaceKeptLock);
     assert(flipPoolReturn(loans[0]));
     IOLockUnlock(gSurfaceKeptLock);
     ordinary=surfaceMemory(bytes,true,backed);
-    assert(!backed && ordinaryCalls==2 && contiguousCalls==5 && logs==1);
+    assert(!backed && ordinaryCalls==5 && contiguousCalls==5 && logs==2);
     ordinary->release();
     loans[0]->release();
     assert(surfaceMemory(bytes,true,backed)==loans[0] && backed && loans[0]->bytes.back()==0);

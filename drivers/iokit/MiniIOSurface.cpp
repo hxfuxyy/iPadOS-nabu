@@ -208,6 +208,29 @@ surfaceMemoryClear(thread_call_param_t unused0 __unused, thread_call_param_t unu
 	MiniIOSurfaceClearKept();
 }
 
+static unsigned
+surfaceMemoryReclaim(void)
+{
+	IOBufferMemoryDescriptor * released[SURFACE_KEPT];
+	unsigned count = 0;
+
+	if (gSurfaceKeptLock == NULL) {
+		return 0;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < SURFACE_KEPT; i++) {
+		if (gSurfaceKept[i].memory != NULL && !gSurfaceKept[i].busy) {
+			released[count++] = gSurfaceKept[i].memory;
+			gSurfaceKept[i].memory = NULL;
+		}
+	}
+	IOLockUnlock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < count; i++) {
+		released[i]->release();
+	}
+	return count;
+}
+
 /* Memory for a surface: the state page and `bytes` after it, all zeroes. */
 /*
  * fb_flip=1 reserves up to five contiguous full-panel buffers below 4 GiB at startup (DPU SRC0 is 32-bit).
@@ -324,6 +347,16 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 	if (memory == NULL) {
 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 			kIODirectionInOut | kIOMemoryKernelUserShared, bytes, PAGE_SIZE);
+		if (memory == NULL) {
+			unsigned reclaimed = surfaceMemoryReclaim();
+
+			if (reclaimed != 0) {
+				memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+					kIODirectionInOut | kIOMemoryKernelUserShared, bytes, PAGE_SIZE);
+				IOLog("MiniIOSurface: reclaimed %u idle buffers after allocation failure, retry %s\n", reclaimed,
+				    memory != NULL ? "succeeded" : "failed");
+			}
+		}
 		/* (new memory is zeroed by the processor too, page by page) */
 		if (memory != NULL) {
 			surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());

@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 final class InstallPolicy {
     static final long GIB = 1L << 30;
     static final int MIN_GB = 2;
+    static final long DEFAULT_USERDATA_GIB = 16;
     static final long ANDROID_MARGIN = 5 * GIB;
     private static final Pattern TERMINAL = Pattern.compile("(?:\\x1b)?\\[[0-9;]*[mK]");
     private static final Pattern SPACE_ERROR = Pattern.compile("\\berror\\s+code\\s*[:=]?\\s*([23])\\b", Pattern.CASE_INSENSITIVE);
@@ -15,6 +16,9 @@ final class InstallPolicy {
     static boolean spaceRefusal(String output) { return SPACE_ERROR.matcher(output).find(); }
     static long smaller(long gb) {
         return gb <= MIN_GB ? 0 : Math.max(MIN_GB, gb > 16 ? gb * 3 / 4 : gb - 2);
+    }
+    static long chosenUserdata(long preferred, long available) {
+        return available < MIN_GB ? 0 : Math.max(MIN_GB, Math.min(preferred, available));
     }
     static long maxUserdata(long free, long oldDsu, long image, long reserve, boolean staged) {
         long available = free + Math.min(oldDsu, Long.MAX_VALUE - free) - reserve;

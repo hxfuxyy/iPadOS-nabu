@@ -491,6 +491,14 @@ nabu_frame_log(void)
 	    data[8], data[9], data[10], data[11], data[12], data[13], data[14], data[15]);
 }
 
+static bool
+nabu_arm_write_master(void)
+{
+	nabu_camss.wm_armed = true;   /* Reset the write path after partial configuration too. */
+	/* The sensor can produce another frame before we stop it. Reuse the single DMA buffer. */
+	return ife_config(nabu_camss.dma_address, NABU_FRAME_BYTES, 0);
+}
+
 static void
 nabu_capture(struct bus *bus, uint8_t address)
 {
@@ -511,8 +519,7 @@ nabu_capture(struct bus *bus, uint8_t address)
 		nabu_camss_status();
 		return;
 	}
-	nabu_camss.wm_armed = true;   /* also reset the write path on partial configuration failure */
-	if (!ife_config(nabu_camss.dma_address, NABU_FRAME_BYTES, NABU_FRAME_BYTES) || leaving) {
+	if (!nabu_arm_write_master() || leaving) {
 		nabu_camss_status();
 		return;
 	}

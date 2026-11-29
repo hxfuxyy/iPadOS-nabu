@@ -749,7 +749,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/*
  	 * Adjust space reserved for the path name by however much padding it
  	 * needs. Doing this here since we didn't know if this would be a 32-
-@@ -6897,6 +7237,114 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6897,6 +7237,118 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -767,6 +767,10 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		if (!rule_read) {
 +			rule_read = 1;
 +			(void)PE_parse_boot_arg_str("exec_env", rule, sizeof(rule));
++			if (rule[0] == 0 && PE_parse_boot_argn("-uiclog", NULL, 0)) {
++				strlcpy(rule, "uicache,lsd,installd:OS_ACTIVITY_DT_MODE=YES;ACTIVITY_LOG_STDERR=1;CFLOG_FORCE_STDERR=1",
++				    sizeof(rule));
++			}
 +		}
 +		colon = rule[0] != 0 ? strchr(rule, ':') : NULL;
 +		/*

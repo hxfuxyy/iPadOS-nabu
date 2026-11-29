@@ -473,8 +473,18 @@ power_and_state(void)
 	}
 	memcpy(state.bss.bssid, "\x02\x11\x22\x33\x44\x55", 6);
 	CHECK(request(false, 9, address, sizeof(address), NULL) == 0 && memcmp(address, state.bss.bssid, 6) == 0, "the address");
+	uint32_t auth[4];
+
+	state.security = HAKIOS_STA_OPEN;
+	memset(auth, FILL, sizeof(auth));
+	CHECK(request(false, 2, auth, sizeof(auth), NULL) == 0 &&
+	    auth[0] == 1 && auth[1] == 1 && auth[2] == 0 && auth[3] == 0, "open network has no upper authentication");
+	state.security = HAKIOS_STA_WPA2_PSK;
+	CHECK(request(false, 2, auth, sizeof(auth), NULL) == 0 &&
+	    auth[0] == 1 && auth[1] == 1 && auth[2] == 8 && auth[3] == 0, "WPA2-PSK preserves the upper authentication type");
 	state.phase = HAKIOS_STA_JOINING;
 	CHECK(request(false, 9, address, sizeof(address), NULL) == ENXIO, "none before it is joined");
+	CHECK(request(false, 2, auth, sizeof(auth), NULL) == ENXIO, "no authentication type before join");
 }
 
 /* each channel's DFS and passive marks (CHANNELS_INFO, 207): 5500 MHz is radar's, 5180 passive */

@@ -15,8 +15,8 @@ import android.content.res.ColorStateList;
 import android.view.View;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.RectF;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.SeekBar;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -53,163 +53,292 @@ public final class MainActivity extends Activity {
     private InputStream activeInput;
     private boolean trusted, busy, installed, allowCancel;
     private boolean cancellationOpen;
-    private TextView state, details, progressText, instructions, logView, storageValue, statusChip, retryNotice;
+    private TextView details, progressText, logView, storageValue, statusChip, retryNotice;
     private final StringBuilder sessionLog = new StringBuilder();
     private boolean logUpdatePending, spaceReady;
-    private TextView[] stepLabels = new TextView[4];
     private volatile int currentPhase;
     private volatile long phaseStarted;
     private volatile boolean stagedInstall;
-    private Button retry, pick, install, cancel, reboot, remove;
+    private Button retry, pick, install, cancel, cancelValidation, reboot, remove, logToggle;
     private PhaseBar progress;
     private long chosenGb;
     private SeekBar dataBar;
-    private TextView spaceInfo, steps, percent;
+    private TextView spaceInfo, percent;
     private volatile long existingDsu = 0, maxGb = 0;
-    private static final int BG = 0xFF0F1115, CARD = 0xFF1B1F27, TEXT = 0xFFE8EAED, DIM = 0xFF9AA0A6, ACCENT = 0xFF4C8DFF;
     private static final long GIB = InstallPolicy.GIB;
     private static final int MIN_GB = InstallPolicy.MIN_GB;
     private PackageInfo selected;
 
+    private static final int BG = 0xFF101218, CARD = 0xFF191D26, PANEL = 0xFF12151D,
+            TEXT = 0xFFF1F3FA, DIM = 0xFFB4BCCF, BORDER = 0xFF333A49,
+            ACCENT = 0xFFBCC4FF, MINT = 0xFFA2DFC8, GOLD = 0xFFFFD38E, RED = 0xFFFFB5B7;
+    private static final String BOOT_COMMAND = "fastboot boot hakios.img";
+
+    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT }
+    private Job job = Job.IDLE;
+    private boolean cleanupRequired, wide, refreshingStorage;
+    private long preferredGb = InstallPolicy.DEFAULT_USERDATA_GIB;
+    private Uri pendingImage;
+    private long androidFree, reserveBytes;
+    private TextView imageNote, imageMeta, compatibilityNote, storageRange, storageBreakdown, installHint;
+    private TextView installNotice, phaseLabel, installError, bootHeading;
+    private Button copyCommand, installDetails, refreshStorage;
+    private LinearLayout imageCard, storageCard, installCard, bootCard, visualGrid, logPanel;
+    private LinearLayout leftColumn, rightColumn, bootContent, workContent;
+    private StorageBar storageChart;
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (saved != null) preferredGb = saved.getLong("preferredDataGiB", InstallPolicy.DEFAULT_USERDATA_GIB);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(0);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
+        scroll.setClipToPadding(false);
         android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(24), dp(24), dp(24), dp(24));
-        android.widget.FrameLayout.LayoutParams content = new android.widget.FrameLayout.LayoutParams(
-                Math.min(getResources().getDisplayMetrics().widthPixels, dp(960)), -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
-        frame.addView(body, content);
+        LinearLayout body = column();
+        android.widget.FrameLayout.LayoutParams centered = new android.widget.FrameLayout.LayoutParams(
+                -1, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+        frame.addView(body, centered);
         frame.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = insets.getInsets(
                     android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
-        // Reflow the centered column when the tablet rotates (activity owns config changes).
-        frame.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
-            int width = Math.min(r-l-frame.getPaddingLeft()-frame.getPaddingRight(), dp(960));
-            if (body.getLayoutParams().width != width) {
-                body.getLayoutParams().width = width;
+
+        buildHeader(body);
+        visualGrid = column();
+        body.addView(visualGrid, fullWidth(18));
+        leftColumn = column();
+        rightColumn = column();
+        buildImageCard();
+        buildStorageCard();
+        buildInstallCard();
+        buildBootCard();
+        reflow(false);
+        buildLogs(body);
+
+        frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int available = r - l - frame.getPaddingLeft() - frame.getPaddingRight();
+            if (available <= 0) return;
+            int width = Math.min(available, dp(1160));
+            boolean useColumns = available >= dp(800) && getResources().getConfiguration().fontScale <= 1.25f;
+            if (centered.width != width) {
+                centered.width = width;
                 body.requestLayout();
             }
+            int gutter = dp(useColumns ? 32 : 16);
+            if (body.getPaddingLeft() != gutter) body.setPadding(gutter, dp(20), gutter, dp(32));
+            if (wide != useColumns) reflow(useColumns);
         });
         scroll.addView(frame);
         setContentView(scroll);
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        body.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
-        TextView appTitle = label(topBar, "HakiOS Installer");
-        appTitle.setTextSize(24);
-        appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        appTitle.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        statusChip = label(topBar, "Checking…");
-        statusChip.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        statusChip.setMaxWidth(dp(240));
-        statusChip.setTextSize(13);
-        statusChip.setPadding(dp(16), dp(8), dp(16), dp(8));
-        statusChip.setBackground(shape(0xFF243044, 16, 0));
-        label(body, "iPadOS for Xiaomi Pad 5 · DSU installation").setTextColor(DIM);
-        state = label(body, getString(R.string.checking));
-        retry = button(body, R.string.retry, this::checkRoot);
+        checkRoot();
+    }
 
-        LinearLayout imageCard = card(body, 0, "Image", "Choose and validate your system image");
-        label(imageCard, getString(R.string.formats)).setTextColor(DIM);
-        pick = button(imageCard, R.string.pick, () -> {
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putLong("preferredDataGiB", preferredGb);
+        super.onSaveInstanceState(state);
+    }
+
+    private void buildHeader(LinearLayout body) {
+        LinearLayout hero = column();
+        hero.setPadding(dp(22), dp(20), dp(22), dp(16));
+        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF272E48, 0xFF1B2131, 0xFF191D26});
+        backdrop.setCornerRadius(dp(24));
+        backdrop.setStroke(dp(1), BORDER);
+        hero.setBackground(backdrop);
+        body.addView(hero, fullWidth(0));
+
+        LinearLayout identity = new LinearLayout(this);
+        identity.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        hero.addView(identity, fullWidth(0));
+        ImageView symbol = new ImageView(this);
+        symbol.setImageResource(R.drawable.ic_installer);
+        symbol.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        identity.addView(symbol, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        LinearLayout titles = column();
+        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        titleLayout.setMarginStart(dp(14));
+        identity.addView(titles, titleLayout);
+        heading(titles, R.string.app_name, 25);
+        label(titles, R.string.subtitle, 14, DIM, 3);
+
+        statusChip = label(hero, R.string.checking, 13, ACCENT, 16);
+        statusChip.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        statusChip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        compatibilityNote = label(hero, "", 14, DIM, 4);
+        compatibilityNote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        retry = button(hero, R.string.retry, false, this::checkRoot);
+    }
+
+    private void buildImageCard() {
+        imageCard = card(R.string.card_image, R.string.image_description);
+        LinearLayout file = column();
+        file.setPadding(dp(14), dp(12), dp(14), dp(12));
+        file.setBackground(shape(PANEL, 12, BORDER));
+        imageCard.addView(file, fullWidth(16));
+        details = label(file, R.string.no_image, 15, TEXT, 0);
+        details.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        details.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+        imageMeta = label(file, R.string.image_extensions, 13, DIM, 4);
+        imageNote = label(imageCard, "", 14, DIM, 10);
+        imageNote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        pick = button(imageCard, R.string.pick, true, () -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
             startActivityForResult(intent, PICK);
         });
-        details = label(imageCard, "No image selected");
+        cancelValidation = button(imageCard, R.string.cancel, false, this::cancelCurrentTask);
+        label(imageCard, R.string.formats, 13, DIM, 10);
+    }
 
-        LinearLayout storageCard = card(body, 1, "Storage", "Space for iPadOS apps, photos and data");
-        spaceInfo = label(storageCard, getString(R.string.space_unknown));
-        spaceInfo.setTextColor(DIM);
-        storageValue = label(storageCard, "— GB");
-        storageValue.setTextSize(28);
-        storageValue.setTypeface(Typeface.DEFAULT_BOLD);
+    private void buildStorageCard() {
+        storageCard = card(R.string.card_space, R.string.storage_description);
+        storageValue = label(storageCard, R.string.value_unavailable, 34, TEXT, 12);
+        storageValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         dataBar = new SeekBar(this);
         dataBar.setMax(0);
+        dataBar.setContentDescription(getString(R.string.card_space));
         dataBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        dataBar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
         dataBar.setThumbTintList(ColorStateList.valueOf(ACCENT));
         storageCard.addView(dataBar, new LinearLayout.LayoutParams(-1, dp(48)));
-        label(storageCard, "Android may grant less; the installer adapts. GB here means GiB (1,073,741,824 bytes).").setTextColor(DIM);
+        storageRange = label(storageCard, R.string.space_unknown, 13, DIM, 0);
+        storageChart = new StorageBar();
+        LinearLayout.LayoutParams chartLayout = new LinearLayout.LayoutParams(-1, dp(8));
+        chartLayout.topMargin = dp(16);
+        storageCard.addView(storageChart, chartLayout);
+        storageBreakdown = label(storageCard, "", 13, DIM, 9);
+        spaceInfo = label(storageCard, "", 13, GOLD, 8);
+        refreshStorage = button(storageCard, R.string.storage_refresh, false, this::refreshSpace);
         dataBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                if (user) setChosen(value + MIN_GB);
+                if (user) {
+                    preferredGb = value + MIN_GB;
+                    setChosen(preferredGb);
+                    controls();
+                }
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
             @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
+    }
 
-        LinearLayout installCard = card(body, 2, "Install", "Replace the existing DSU after confirmation");
-        install = button(installCard, R.string.install, () -> confirm(R.string.install_confirm, this::startInstall));
-        steps = label(installCard, "Ready when your image and storage are valid");
-        percent = label(installCard, "—");
-        percent.setTextSize(40);
-        percent.setTypeface(Typeface.DEFAULT_BOLD);
-        percent.setTextColor(ACCENT);
+    private void buildInstallCard() {
+        installCard = card(R.string.card_install, 0);
+        installHint = label(installCard, "", 14, DIM, 5);
+        workContent = column();
+        installCard.addView(workContent, fullWidth(14));
+        phaseLabel = label(workContent, "", 13, ACCENT, 0);
+        phaseLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        phaseLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        percent = label(workContent, "", 32, TEXT, 5);
+        percent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        percent.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         progress = new PhaseBar();
-        installCard.addView(progress, new LinearLayout.LayoutParams(-1, dp(16)));
-        progressText = label(installCard, "0 bytes · speed — · ETA —");
-        progressText.setTextColor(DIM);
-        retryNotice = label(installCard, "");
-        retryNotice.setTextColor(0xFFFFCE85);
+        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, dp(8));
+        bar.topMargin = dp(8);
+        workContent.addView(progress, bar);
+        progressText = label(workContent, "", 13, DIM, 7);
+        retryNotice = label(workContent, "", 13, GOLD, 7);
         retryNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        cancel = button(installCard, R.string.cancel, () -> {
-            if (requestCancel()) {
-                cancel.setEnabled(false);
-                state.setText(R.string.cancelling);
-            }
-        });
+        installNotice = label(installCard, "", 15, MINT, 8);
+        installNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        installError = label(installCard, "", 14, RED, 6);
+        installError.setTextIsSelectable(true);
+        installDetails = button(installCard, R.string.show_details, false, () -> toggleLogs(true));
+        install = button(installCard, R.string.install, true, this::confirmInstallation);
+        cancel = button(installCard, R.string.cancel, false, this::cancelCurrentTask);
+    }
 
-        LinearLayout doneCard = card(body, 3, "Done", "Boot your installed image");
-        instructions = label(doneCard, getString(R.string.instructions));
-        instructions.setTextColor(DIM);
-        TextView bootCommand = label(doneCard, "fastboot boot hakios.img");
-        bootCommand.setTypeface(Typeface.MONOSPACE);
-        bootCommand.setTextColor(ACCENT);
-        reboot = button(doneCard, R.string.reboot, () -> confirm(R.string.reboot_confirm, () -> maintenance(true)));
-        remove = button(doneCard, R.string.remove, () -> confirm(R.string.remove_confirm, () -> maintenance(false)));
+    private void buildBootCard() {
+        bootCard = card(R.string.card_after, 0);
+        bootHeading = label(bootCard, R.string.boot_waiting, 14, DIM, 5);
+        bootContent = column();
+        bootCard.addView(bootContent, fullWidth(0));
+        label(bootContent, R.string.instructions, 14, DIM, 8);
+        TextView command = label(bootContent, BOOT_COMMAND, 14, ACCENT, 10);
+        command.setTypeface(Typeface.MONOSPACE);
+        command.setTextIsSelectable(true);
+        command.setPadding(dp(12), dp(11), dp(12), dp(11));
+        command.setBackground(shape(PANEL, 10, BORDER));
+        copyCommand = button(bootContent, R.string.copy_command, false, () ->
+                copy(getString(R.string.copy_command), BOOT_COMMAND, R.string.command_copied));
+        reboot = button(bootContent, R.string.reboot, true, () ->
+                confirm(R.string.reboot, R.string.reboot_confirm, R.string.reboot, () -> maintenance(true)));
+        remove = button(bootCard, R.string.remove, false, () ->
+                confirm(R.string.remove, R.string.remove_confirm, R.string.remove_action, () -> maintenance(false)));
+        remove.setTextColor(buttonText(false, RED));
+    }
 
-        LinearLayout logs = new LinearLayout(this);
-        logs.setOrientation(LinearLayout.VERTICAL);
-        body.addView(logs);
-        Button toggle = button(logs, R.string.show_details, () -> { });
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setVisibility(View.GONE);
-        logs.addView(panel);
-        toggle.setOnClickListener(v -> {
-            boolean show = panel.getVisibility() != View.VISIBLE;
-            panel.setVisibility(show ? View.VISIBLE : View.GONE);
-            toggle.setText(show ? R.string.hide_details : R.string.show_details);
-        });
-        button(panel, R.string.copy_log, () -> {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            synchronized (sessionLog) { clipboard.setPrimaryClip(ClipData.newPlainText("HakiOS installer log", sessionLog.toString())); }
-            Toast.makeText(this, "Details copied", Toast.LENGTH_SHORT).show();
+    private void buildLogs(LinearLayout body) {
+        LinearLayout logs = column();
+        body.addView(logs, fullWidth(10));
+        logToggle = button(logs, R.string.show_details, false, () -> toggleLogs(logPanel.getVisibility() != View.VISIBLE));
+        logPanel = column();
+        logs.addView(logPanel, fullWidth(0));
+        logPanel.setVisibility(View.GONE);
+        button(logPanel, R.string.copy_log, false, () -> {
+            String text;
+            synchronized (sessionLog) { text = sessionLog.toString(); }
+            copy(getString(R.string.copy_log), text, R.string.log_copied);
         });
         ScrollView logScroll = new ScrollView(this);
-        panel.addView(logScroll, new LinearLayout.LayoutParams(-1, dp(240)));
+        logScroll.setNestedScrollingEnabled(true);
+        logScroll.setBackground(shape(PANEL, 12, BORDER));
+        LinearLayout.LayoutParams logLayout = new LinearLayout.LayoutParams(-1, dp(220));
+        logLayout.topMargin = dp(10);
+        logPanel.addView(logScroll, logLayout);
         logView = new TextView(this);
         logView.setTextColor(DIM);
         logView.setTextSize(12);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextIsSelectable(true);
-        logView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        logView.setPadding(dp(12), dp(10), dp(12), dp(10));
         logScroll.addView(logView);
-        checkRoot();
+    }
+
+    private void reflow(boolean useColumns) {
+        wide = useColumns;
+        visualGrid.removeAllViews();
+        leftColumn.removeAllViews();
+        rightColumn.removeAllViews();
+        visualGrid.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (wide) {
+            LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(0, -2, 1);
+            first.setMarginEnd(dp(16));
+            visualGrid.addView(leftColumn, first);
+            visualGrid.addView(rightColumn, new LinearLayout.LayoutParams(0, -2, 1));
+            leftColumn.addView(imageCard, fullWidth(0));
+            leftColumn.addView(storageCard, fullWidth(16));
+            rightColumn.addView(installCard, fullWidth(0));
+            rightColumn.addView(bootCard, fullWidth(16));
+        } else {
+            visualGrid.addView(imageCard, fullWidth(0));
+            visualGrid.addView(storageCard, fullWidth(12));
+            visualGrid.addView(installCard, fullWidth(12));
+            visualGrid.addView(bootCard, fullWidth(12));
+        }
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private LinearLayout column() {
+        LinearLayout result = new LinearLayout(this);
+        result.setOrientation(LinearLayout.VERTICAL);
+        return result;
+    }
+    private LinearLayout.LayoutParams fullWidth(int top) {
+        LinearLayout.LayoutParams result = new LinearLayout.LayoutParams(-1, -2);
+        result.topMargin = dp(top);
+        return result;
+    }
     private GradientDrawable shape(int color, int radius, int border) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
@@ -217,113 +346,213 @@ public final class MainActivity extends Activity {
         if (border != 0) drawable.setStroke(dp(1), border);
         return drawable;
     }
-    private LinearLayout card(LinearLayout body, int index, String title, String subtitle) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(24), dp(16), dp(24), dp(24));
-        card.setBackground(shape(CARD, 16, 0xFF2D3441));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(16);
-        body.addView(card, lp);
-        stepLabels[index] = label(card, (index + 1) + "   " + title);
-        stepLabels[index].setTextSize(20);
-        stepLabels[index].setTypeface(Typeface.DEFAULT_BOLD);
-        label(card, subtitle).setTextColor(DIM);
+    private LinearLayout card(int title, int subtitle) {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(15), dp(18), dp(16));
+        card.setBackground(shape(CARD, 18, BORDER));
+        heading(card, title, 20);
+        if (subtitle != 0) label(card, subtitle, 14, DIM, 5);
         return card;
     }
-    private TextView label(LinearLayout body, String value) {
+    private void heading(LinearLayout body, int title, int size) {
+        TextView view = label(body, title, size, TEXT, 0);
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        view.setAccessibilityHeading(true);
+    }
+    private TextView label(LinearLayout body, int value, int size, int color, int top) {
+        return label(body, getString(value), size, color, top);
+    }
+    private TextView label(LinearLayout body, String value, int size, int color, int top) {
         TextView view = new TextView(this);
-        view.setTextSize(15);
-        view.setTextColor(TEXT);
+        view.setTextSize(size);
+        view.setTextColor(color);
         view.setText(value);
-        view.setTextIsSelectable(true);
-        view.setPadding(0, dp(8), 0, dp(8));
-        body.addView(view, new LinearLayout.LayoutParams(-1, -2));
+        body.addView(view, fullWidth(top));
+        if (value.isEmpty()) view.setVisibility(View.GONE);
         return view;
     }
-    private Button button(LinearLayout body, int text, Runnable action) {
+    private void showText(TextView view, CharSequence text) {
+        view.setText(text);
+        view.setVisibility(text.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+    private ColorStateList buttonText(boolean primary, int color) {
+        return new ColorStateList(new int[][] { {-android.R.attr.state_enabled}, {} },
+                new int[]{DIM, primary ? BG : color});
+    }
+    private Button button(LinearLayout body, int text, boolean primary, Runnable action) {
         Button view = new Button(this);
         view.setText(text);
         view.setTextSize(14);
+        view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         view.setAllCaps(false);
         view.setMinHeight(dp(48));
-        view.setPadding(dp(16), dp(8), dp(16), dp(8));
-        boolean primary = text == R.string.install;
-        int disabled = 0xFF535D6B;
-        view.setTextColor(new ColorStateList(new int[][] { new int[]{-android.R.attr.state_enabled}, new int[]{} },
-                new int[]{disabled, primary ? BG : TEXT}));
+        view.setPadding(dp(14), dp(8), dp(14), dp(8));
+        view.setTextColor(buttonText(primary, TEXT));
         android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
-        states.addState(new int[]{-android.R.attr.state_enabled}, shape(0xFF202630, 12, 0xFF333B48));
-        states.addState(new int[]{android.R.attr.state_pressed}, shape(0xFF38598B, 12, ACCENT));
-        states.addState(new int[]{}, shape(primary ? ACCENT : CARD, 12, primary ? 0 : 0xFF586579));
-        view.setBackground(states);
+        states.addState(new int[]{-android.R.attr.state_enabled}, shape(PANEL, 12, BORDER));
+        states.addState(new int[]{android.R.attr.state_focused}, shape(primary ? 0xFFDCE1FF : 0xFF2D3344, 12, ACCENT));
+        states.addState(new int[]{}, shape(primary ? ACCENT : CARD, 12, primary ? 0 : BORDER));
+        view.setBackground(new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(primary ? 0x33101218 : 0x33BCC4FF), states, null));
         view.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
-        lp.topMargin = dp(8);
-        body.addView(view, lp);
+        body.addView(view, fullWidth(9));
         return view;
+    }
+    private void copy(String title, String text, int confirmation) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText(title, text));
+        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(this, confirmation, Toast.LENGTH_SHORT).show();
+    }
+    private void toggleLogs(boolean open) {
+        logPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        logToggle.setText(open ? R.string.hide_details : R.string.show_details);
+        if (open) logPanel.requestRectangleOnScreen(new android.graphics.Rect(0, 0, logPanel.getWidth(), dp(90)), false);
     }
     private void setChosen(long gb) {
         chosenGb = gb;
-        storageValue.setText(gb >= MIN_GB ? gb + " GB" : "Insufficient storage");
+        storageValue.setText(gb >= MIN_GB ? getString(R.string.storage_amount, gb) : getString(R.string.value_unavailable));
+        if (dataBar != null) dataBar.setStateDescription(gb >= MIN_GB ? storageValue.getText() : null);
+        if (storageChart != null) storageChart.invalidate();
     }
-    /** Rounded, genuinely indeterminate until gsid supplies allocation progress. */
+
+    private final class StorageBar extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        StorageBar() { super(MainActivity.this); setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); }
+        @Override protected void onDraw(Canvas canvas) {
+            long image = selected == null ? 0 : selected.size;
+            double total = androidFree + (double) existingDsu;
+            if (total <= 0) return;
+            float width = getWidth(), height = getHeight();
+            paint.setColor(BORDER);
+            canvas.drawRoundRect(0, 0, width, height, height / 2, height / 2, paint);
+            float androidEnd = (float) Math.min(width, width * reserveBytes / total);
+            float imageEnd = (float) Math.min(width, width * (reserveBytes + (double) image) / total);
+            float dataEnd = (float) Math.min(width, width * (reserveBytes + (double) image + chosenGb * GIB) / total);
+            if (androidEnd > 0) {
+                paint.setColor(0xFF66708B);
+                canvas.drawRoundRect(0, 0, androidEnd, height, height / 2, height / 2, paint);
+            }
+            if (imageEnd > androidEnd) {
+                paint.setColor(MINT);
+                canvas.drawRoundRect(androidEnd, 0, imageEnd, height, height / 2, height / 2, paint);
+            }
+            if (dataEnd > imageEnd) {
+                paint.setColor(ACCENT);
+                canvas.drawRoundRect(imageEnd, 0, dataEnd, height, height / 2, height / 2, paint);
+            }
+        }
+    }
+
     private final class PhaseBar extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int value;
         private boolean pending;
-        PhaseBar() { super(MainActivity.this); setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES); }
+        PhaseBar() { super(MainActivity.this); }
         void update(int progress, boolean indeterminate) {
-            value = progress; pending = indeterminate;
-            setContentDescription(indeterminate ? "Progress pending" : (progress / 10) + " percent");
+            value = Math.max(0, Math.min(1000, progress));
+            pending = indeterminate;
+            setContentDescription(indeterminate ? getString(R.string.progress_pending) : getString(R.string.progress_percent, value / 10));
             invalidate();
         }
+        @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName(android.widget.ProgressBar.class.getName());
+            if (!pending) info.setRangeInfo(android.view.accessibility.AccessibilityNodeInfo.RangeInfo.obtain(
+                    android.view.accessibility.AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, 100, value / 10));
+        }
         @Override protected void onDraw(Canvas canvas) {
-            float radius = getHeight() / 2f;
-            paint.setColor(0xFF303B4D);
-            canvas.drawRoundRect(0, 0, getWidth(), getHeight(), radius, radius, paint);
-            canvas.save();
-            android.graphics.Path clip = new android.graphics.Path();
-            clip.addRoundRect(new RectF(0, 0, getWidth(), getHeight()), radius, radius, android.graphics.Path.Direction.CW);
-            canvas.clipPath(clip);
+            float height = getHeight(), radius = height / 2f;
+            paint.setColor(BORDER);
+            canvas.drawRoundRect(0, 0, getWidth(), height, radius, radius, paint);
             paint.setColor(ACCENT);
             if (pending) {
-                float x = ((android.os.SystemClock.uptimeMillis() % 1600) / 1600f) * getWidth() * 1.4f - getWidth() * .4f;
-                canvas.drawRoundRect(x, 0, x + getWidth() * .4f, getHeight(), radius, radius, paint);
-                postInvalidateDelayed(32);
-            } else canvas.drawRoundRect(0, 0, getWidth() * value / 1000f, getHeight(), radius, radius, paint);
-            canvas.restore();
+                if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    canvas.drawRoundRect(0, 0, getWidth() * .28f, height, radius, radius, paint);
+                    return;
+                }
+                float x = ((android.os.SystemClock.uptimeMillis() % 1600) / 1600f) * getWidth() * 1.28f - getWidth() * .28f;
+                canvas.drawRoundRect(Math.max(0, x), 0, Math.min(getWidth(), x + getWidth() * .28f), height, radius, radius, paint);
+                postInvalidateOnAnimation();
+            } else canvas.drawRoundRect(0, 0, getWidth() * value / 1000f, height, radius, radius, paint);
         }
     }
-    private void confirm(int message, Runnable action) {
-        new AlertDialog.Builder(this).setMessage(message)
+    private void confirm(int title, int message, int positive, Runnable action) {
+        confirm(title, getString(message), positive, action);
+    }
+    private void confirm(int title, CharSequence message, int positive, Runnable action) {
+        new AlertDialog.Builder(this, R.style.InstallerDialog).setTitle(title).setMessage(message)
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.yes, (d, w) -> action.run()).show();
+                .setPositiveButton(positive, (d, w) -> action.run()).show();
+    }
+    private void confirmInstallation() {
+        if (!canInstall()) return;
+        boolean replace = installed || existingDsu > 0;
+        int action = replace ? R.string.replace_action : R.string.install;
+        confirm(action, getString(R.string.install_plan, chosenGb) + "\n\n"
+                + getString(replace ? R.string.install_confirm : R.string.install_new_confirm), action, () -> startInstall(replace));
+    }
+    private boolean canInstall() {
+        return trusted && !busy && !cleanupRequired && selected != null && spaceReady && chosenGb >= MIN_GB && chosenGb <= maxGb;
     }
     private void controls() {
         retry.setEnabled(!busy);
-        retry.setVisibility(trusted ? View.GONE : View.VISIBLE);
-        dataBar.setEnabled(trusted && !busy && spaceReady && maxGb >= MIN_GB);
+        retry.setVisibility(!trusted && !busy ? View.VISIBLE : View.GONE);
+        dataBar.setEnabled(trusted && !busy && spaceReady && selected != null && maxGb > MIN_GB);
         pick.setEnabled(trusted && !busy);
-        install.setEnabled(trusted && !busy && selected != null && spaceReady && chosenGb >= MIN_GB && chosenGb <= maxGb);
-        cancel.setEnabled(busy && trusted && allowCancel && !cancelled);
-        reboot.setEnabled(trusted && !busy && installed);
-        // Also permits removing an old or partial DSU after an app restart.
+        pick.setText(selected == null ? R.string.pick : R.string.change_image);
+        boolean replacing = installed || existingDsu > 0;
+        install.setText(replacing ? R.string.replace_action : R.string.install);
+        install.setEnabled(canInstall());
+        install.setVisibility(job == Job.INSTALL ? View.GONE : View.VISIBLE);
+        cancel.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
+        cancelValidation.setVisibility(job == Job.VALIDATE ? View.VISIBLE : View.GONE);
+        cancel.setEnabled(allowCancel && !cancelled);
+        cancelValidation.setEnabled(allowCancel && !cancelled);
+        refreshStorage.setVisibility(trusted && selected != null && !spaceReady ? View.VISIBLE : View.GONE);
+        refreshStorage.setEnabled(!busy && !refreshingStorage);
+        workContent.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
+        installDetails.setVisibility(installError.getText().length() > 0 ? View.VISIBLE : View.GONE);
+        reboot.setEnabled(trusted && !busy && installed && !cleanupRequired);
         remove.setEnabled(trusted && !busy);
+        remove.setVisibility(trusted && job != Job.INSTALL ? View.VISIBLE : View.GONE);
+        bootContent.setVisibility(installed && !cleanupRequired ? View.VISIBLE : View.GONE);
+        bootHeading.setText(job == Job.REBOOT ? R.string.boot_restarting : job == Job.REMOVE ? R.string.step_wipe
+                : cleanupRequired ? R.string.boot_cleanup : installed ? R.string.boot_ready : R.string.boot_waiting);
+        copyCommand.setEnabled(!busy);
+        installHint.setText(job == Job.INSTALL ? R.string.install_keep_open : cleanupRequired ? R.string.boot_cleanup
+                : !trusted ? R.string.install_wait_device : selected == null ? R.string.install_wait_image
+                : !spaceReady ? (refreshingStorage ? R.string.space_unknown : R.string.storage_check_failed)
+                : maxGb < MIN_GB ? R.string.install_wait_space
+                : replacing ? R.string.install_replace_hint : R.string.install_ready_hint);
     }
-    private void setBusy(boolean value, boolean keepScreen) {
-        busy = value;
-        if (!value) allowCancel = false;
-        if (keepScreen) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    private void setJob(Job next) {
+        job = next;
+        busy = next != Job.IDLE;
+        if (!busy) allowCancel = false;
+        if (next == Job.INSTALL) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls();
     }
+    private void cancelCurrentTask() {
+        if (requestCancel()) {
+            cancel.setEnabled(false);
+            cancelValidation.setEnabled(false);
+            if (job == Job.INSTALL) {
+                phaseLabel.setText(R.string.cancelling);
+                showText(retryNotice, "");
+            } else {
+                showText(imageNote, getString(R.string.validation_stopping));
+            }
+        }
+    }
+
     private void checkRoot() {
         trusted = false;
         cancelled = false;
-        state.setText(R.string.checking);
-        statusChip.setText("Checking root and device…");
-        setBusy(true, false);
+        statusChip.setTextColor(ACCENT);
+        statusChip.setText(R.string.checking);
+        showText(compatibilityNote, "");
+        setJob(Job.CHECK);
         worker.execute(() -> {
             try {
                 Result root;
@@ -334,19 +563,25 @@ public final class MainActivity extends Activity {
                 }
                 String device = command("getprop ro.product.device", 10000, false).require().trim();
                 if (!"nabu".equals(device)) throw new IOException(getString(R.string.unsupported, device));
-                Result dsu = command("gsi_tool status", 15000, true);
-                boolean present = dsu.code == 0 && InstallPolicy.isInstalled(dsu.output);
+                boolean present = InstallPolicy.isInstalled(command("gsi_tool status", 15000, true).require());
                 runOnUiThread(() -> {
                     trusted = true;
                     installed = present;
-                    statusChip.setText("Root ✓  /  Device: nabu ✓");
-                    state.setText(R.string.ready);
+                    statusChip.setTextColor(MINT);
+                    statusChip.setText(R.string.ready);
                     refreshSpace();
                 });
             } catch (Exception e) { showError(e); }
             finally {
                 synchronized (processLock) { cancellationOpen = false; }
-                runOnUiThread(() -> setBusy(false, false));
+                runOnUiThread(() -> {
+                    setJob(Job.IDLE);
+                    if (trusted && !destroyed && pendingImage != null) {
+                        Uri imageUri = pendingImage;
+                        pendingImage = null;
+                        validateImage(imageUri);
+                    }
+                });
             }
         });
     }
@@ -355,16 +590,17 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        selected = null;
-        stepLabels[0].setText("1   Image · validating");
-        stepLabels[1].setText("2   Storage");
-        spaceReady = false;
-        details.setText("Validating image…");
+        if (job == Job.CHECK || !trusted) pendingImage = uri;
+        else if (!busy) validateImage(uri);
+    }
+
+    private void validateImage(Uri uri) {
+        imageNote.setTextColor(DIM);
+        showText(imageNote, getString(R.string.reading));
         cancelled = false;
-        state.setText(R.string.reading);
         allowCancel = true;
         synchronized (processLock) { cancellationOpen = true; }
-        setBusy(true, false);
+        setJob(Job.VALIDATE);
         worker.execute(() -> {
             try {
                 String name = null;
@@ -380,27 +616,28 @@ public final class MainActivity extends Activity {
                 }
                 runOnUiThread(() -> {
                     selected = info;
-                    details.setText(getString(R.string.details, info.name, info.version, info.size) + "\n✓ Validated · exact decoded size, 4096-byte aligned");
-                    stepLabels[0].setText("✓   Image");
+                    details.setText(info.name);
+                    imageMeta.setText(getString(R.string.image_summary, info.size / (double) GIB));
+                    if (info.version != null && !info.version.equals(getString(R.string.unknown)))
+                        imageMeta.append("  ·  " + info.version);
+                    imageNote.setTextColor(MINT);
+                    showText(imageNote, getString(R.string.image_validated));
+                    showText(installError, "");
+                    if (!cleanupRequired) showText(installNotice, "");
                     refreshSpace();
-                    state.setText(R.string.ready);
                 });
-            } catch (CancellationException e) {
+            } catch (Exception error) {
+                boolean stopped = cancelled || error instanceof CancellationException;
+                if (!stopped) log("Image validation: " + error.getMessage() + "\n");
                 runOnUiThread(() -> {
-                    state.setText("Image validation cancelled. Existing DSU unchanged.");
-                    details.setText("No validated image selected");
-                    stepLabels[0].setText("1   Image");
+                    imageNote.setTextColor(stopped ? DIM : RED);
+                    String message = stopped ? getString(R.string.validation_cancelled) : String.valueOf(error.getMessage());
+                    if (selected != null) message += "\n" + getString(R.string.image_kept);
+                    showText(imageNote, message);
                 });
-            } catch (Exception e) {
-                showError(e);
-                runOnUiThread(() -> {
-                    details.setText("✕ Image validation failed. Select another image.");
-                    stepLabels[0].setText("1   Image · invalid");
-                });
-            }
-            finally {
+            } finally {
                 synchronized (processLock) { cancellationOpen = false; }
-                runOnUiThread(() -> setBusy(false, false));
+                runOnUiThread(() -> setJob(Job.IDLE));
             }
         });
     }
@@ -537,16 +774,21 @@ public final class MainActivity extends Activity {
 
     private static final String WIPE = "gsi_tool cancel >/dev/null 2>&1; gsi_tool wipe";
 
-    private void startInstall() {
-        if (!trusted || busy || selected == null || !spaceReady || chosenGb < MIN_GB || chosenGb > maxGb) return;
+    private void startInstall(boolean replaceConfirmed) {
+        if (!canInstall()) return;
         PackageInfo info = selected;
         final long requestedGb = chosenGb;
         cancelled = false;
-        retryNotice.setText("");
-        state.setText(R.string.installing);
+        showText(retryNotice, "");
+        showText(installNotice, "");
+        showText(installError, "");
+        showText(phaseLabel, getString(R.string.install_preflight));
+        showText(percent, "");
+        showText(progressText, "");
+        progress.update(0, true);
         allowCancel = true;
         synchronized (processLock) { cancellationOpen = true; }
-        setBusy(true, true);
+        setJob(Job.INSTALL);
         worker.execute(() -> {
             boolean touchedDsu = false;
             boolean complete = false;
@@ -559,10 +801,15 @@ public final class MainActivity extends Activity {
                 final long reserve = androidReserve();
                 if (InstallPolicy.maxUserdata(free, existingDsu, info.size, reserve, false) < MIN_GB)
                     throw new IOException(getString(R.string.no_space));
+                boolean present = InstallPolicy.isInstalled(command("gsi_tool status", 15000, true).require());
+                if (present && !replaceConfirmed) {
+                    runOnUiThread(() -> installed = true);
+                    throw new IOException(getString(R.string.install_reconfirm));
+                }
                 checkCancelled();
-                phase(0, "Removing old image", true);
+                phase(0, getString(R.string.step_wipe), true);
                 touchedDsu = true; // A failed/interrupted wipe may already have removed part of it.
-                installed = false;
+                runOnUiThread(() -> { installed = false; existingDsu = 0; controls(); });
                 command(WIPE, 120000, true).require();
                 long granted = Math.min(requestedGb, InstallPolicy.maxUserdata(
                         new StatFs("/data").getAvailableBytes(), 0, info.size, reserve, false));
@@ -570,7 +817,7 @@ public final class MainActivity extends Activity {
                 boolean useFile = false;
                 while (true) {
                     checkCancelled();
-                    phase(1, "Allocating " + granted + " GB", true);
+                    phase(1, getString(R.string.trying_size, granted), true);
                     String installCommand = InstallPolicy.command(info.size, granted, false, TEMP);
                     stagedInstall = useFile;
                     Result result = useFile
@@ -580,12 +827,11 @@ public final class MainActivity extends Activity {
                     // Both output drains have reached EOF before this decision, including broken-pipe cases.
                     if (!result.sourceFailure && InstallPolicy.spaceRefusal(result.allOutput())) {
                         long next = InstallPolicy.smaller(granted);
-                        if (next == 0) throw new IOException("Android refused DSU allocation at " + granted
-                                + " GB. " + InstallPolicy.failureSummary(result.allOutput()));
+                        if (next == 0) throw new IOException(getString(R.string.allocation_failed, granted, InstallPolicy.failureSummary(result.allOutput())));
                         command(WIPE, 120000, true).require();
-                        String message = "Android could not allocate " + granted + " GB. Retrying with " + next + " GB…";
+                        String message = getString(R.string.allocation_retry, granted, next);
                         log(message + "\n");
-                        runOnUiThread(() -> retryNotice.setText(message));
+                        runOnUiThread(() -> showText(retryNotice, message));
                         granted = next;
                         continue;
                     }
@@ -601,13 +847,14 @@ public final class MainActivity extends Activity {
                     granted = Math.min(granted, InstallPolicy.maxUserdata(
                             new StatFs("/data").getAvailableBytes(), 0, info.size, reserve, true));
                     if (granted < MIN_GB) throw new IOException(getString(R.string.no_fallback_space));
-                    runOnUiThread(() -> retryNotice.setText(R.string.fallback));
-                    phase(4, "Preparing temporary image", false);
+                    runOnUiThread(() -> showText(retryNotice, getString(R.string.fallback)));
+                    phase(4, getString(R.string.step_stage), false);
                     pipe(info, "umask 077; cat > " + TEMP, false).require();
                     useFile = true;
                 }
                 checkCancelled();
-                phase(3, "Finishing", true);
+                stagedInstall = false;
+                phase(3, getString(R.string.step_finish), true);
                 command("rm -f " + TEMP, 15000, true).require();
                 command("gsi_tool disable", 30000, true).require();
                 String finalStatus = command("gsi_tool status", 15000, true).require();
@@ -619,55 +866,45 @@ public final class MainActivity extends Activity {
                 }
                 complete = true;
                 final long actualGb = granted;
+                log(finalStatus + "\n");
                 runOnUiThread(() -> {
                     installed = true;
-                    setChosen(actualGb);
-                    dataBar.setProgress((int) actualGb - MIN_GB);
-                    retryNotice.setText("");
-                    stepLabels[2].setText("✓   Install");
-                    stepLabels[3].setText("✓   Done");
-                    steps.setText("Installation complete · " + actualGb + " GB for iPadOS");
-                    progress.update(1000, false);
-                    percent.setText("100%");
-                    progressText.setText(String.format(Locale.ROOT, "%,d / %,d bytes · complete", info.size, info.size));
-                    state.setText(getString(R.string.done, finalStatus));
-                    instructions.setText(R.string.instructions);
+                    installNotice.setTextColor(MINT);
+                    showText(installNotice, getString(R.string.install_success, actualGb));
+                    showText(retryNotice, "");
+                    refreshSpace();
                 });
             } catch (Exception failure) {
                 currentPhase = 0;
                 stagedInstall = false;
                 String cleanup = "";
                 if (touchedDsu) {
+                    phase(0, getString(R.string.step_cleanup), true);
                     try { commandUncancelled(WIPE, 120000).require(); }
                     catch (Exception e) { cleanup += "\nDSU cleanup failed: " + e.getMessage(); }
                     try { commandUncancelled("rm -f " + TEMP, 15000).require(); }
                     catch (Exception e) { cleanup += "\nTemporary file cleanup failed: " + e.getMessage(); }
                 }
-                String outcome = touchedDsu
-                        ? "The previous DSU was removed or partially removed. "
-                            + (cleanup.isEmpty() ? "No replacement is installed. Partial DSU and temporary image cleaned up."
-                            : "No working replacement was confirmed. Cleanup is incomplete; use Remove iPadOS before retrying or booting.")
-                        : "The existing DSU was not removed.";
-                String message = (cancelled ? "Installation cancelled. " : "Installation failed: " + failure.getMessage() + "\n")
-                        + outcome + cleanup;
-                log(message + "\n");
+                boolean stopped = cancelled || failure instanceof CancellationException;
+                boolean needsCleanup = !cleanup.isEmpty();
+                int outcome = !touchedDsu ? R.string.install_old_kept
+                        : needsCleanup ? R.string.install_cleanup_failed : R.string.install_cleaned;
+                String reason = stopped ? "" : InstallPolicy.failureSummary(String.valueOf(failure.getMessage()));
+                log((stopped ? "Installation cancelled" : "Installation failed: " + failure.getMessage())
+                        + "\n" + getString(outcome) + cleanup + "\n");
                 runOnUiThread(() -> {
-                    state.setText(message);
-                    instructions.setText(outcome);
-                    stepLabels[2].setText(cancelled ? "3   Install · cancelled" : "3   Install · failed");
-                    stepLabels[3].setText("4   Done");
-                    retryNotice.setText("");
-                    steps.setText(cancelled ? "Cancelled" : "Installation failed");
-                    progress.update(0, false);
-                    percent.setText("—");
-                    progressText.setText("Installation stopped");
+                    cleanupRequired = needsCleanup;
+                    installNotice.setTextColor(stopped ? GOLD : RED);
+                    showText(installNotice, getString(stopped ? R.string.install_cancelled : R.string.install_failed));
+                    showText(installError, reason.isEmpty() ? getString(outcome) : getString(outcome) + "\n" + reason);
+                    showText(retryNotice, "");
                 });
             } finally {
                 synchronized (processLock) { cancellationOpen = false; }
                 final boolean success = complete;
                 runOnUiThread(() -> {
-                    setBusy(false, false);
                     if (!success) refreshSpace();
+                    setJob(Job.IDLE);
                 });
             }
         });
@@ -676,6 +913,11 @@ public final class MainActivity extends Activity {
     private void refreshSpace() {
         if (!trusted || destroyed) return;
         spaceReady = false;
+        refreshingStorage = true;
+        storageChart.setVisibility(View.GONE);
+        showText(storageBreakdown, "");
+        showText(spaceInfo, "");
+        storageRange.setText(R.string.space_unknown);
         controls();
         final PackageInfo info = selected;
         worker.execute(() -> {
@@ -689,17 +931,37 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (selected != info) return;
                     existingDsu = existing;
+                    androidFree = free;
+                    reserveBytes = reserve;
                     maxGb = max;
                     spaceReady = true;
-                    stepLabels[1].setText(max >= MIN_GB && info != null ? "✓   Storage" : "2   Storage");
-                    spaceInfo.setText(getString(R.string.space_info, free / (double) GIB, existing / (double) GIB,
-                            image / (double) GIB, reserve / (double) GIB, max));
+                    refreshingStorage = false;
+                    storageChart.setVisibility(View.VISIBLE);
+                    showText(storageBreakdown, getString(R.string.storage_breakdown,
+                            free / (double) GIB, reserve / (double) GIB, image / (double) GIB));
+                    long choice = info == null ? 0 : InstallPolicy.chosenUserdata(preferredGb, max);
                     dataBar.setMax((int) Math.max(0, max - MIN_GB));
-                    dataBar.setProgress((int) Math.max(0, max - MIN_GB));
-                    setChosen(max);
+                    dataBar.setProgress((int) Math.max(0, choice - MIN_GB));
+                    setChosen(choice);
+                    storageRange.setText(info == null ? getString(R.string.storage_pick_first)
+                            : max >= MIN_GB ? getString(R.string.storage_range, MIN_GB, max)
+                            : getString(R.string.install_wait_space));
+                    showText(spaceInfo, info == null ? "" : existing > 0
+                            ? getString(R.string.storage_reclaim, existing / (double) GIB)
+                            : getString(R.string.storage_retry_note));
                     controls();
                 });
-            } catch (Exception error) { showError(error); }
+            } catch (Exception error) {
+                log("Storage check: " + error.getMessage() + "\n");
+                runOnUiThread(() -> {
+                    if (selected != info) return;
+                    refreshingStorage = false;
+                    setChosen(0);
+                    storageRange.setText(R.string.storage_check_failed);
+                    showText(spaceInfo, String.valueOf(error.getMessage()));
+                    controls();
+                });
+            }
         });
     }
     private void phase(int phase, String name, boolean pending) {
@@ -707,12 +969,10 @@ public final class MainActivity extends Activity {
         phaseStarted = android.os.SystemClock.elapsedRealtime();
         log("Phase: " + name + "\n");
         runOnUiThread(() -> {
-            stepLabels[2].setText("3   Install · in progress");
-            stepLabels[3].setText("4   Done");
-            steps.setText(name);
+            showText(phaseLabel, name);
             progress.update(0, pending);
-            percent.setText(pending ? "—" : "0%");
-            progressText.setText(pending ? "Waiting for gsid · speed — · ETA —" : "0 bytes · speed — · ETA —");
+            showText(percent, pending ? "" : getString(R.string.progress_percent, 0));
+            showText(progressText, pending ? getString(R.string.progress_pending) : "");
         });
     }
     private void transferProgress(long bytes, long total, long started) {
@@ -720,28 +980,31 @@ public final class MainActivity extends Activity {
         double rate = bytes * 1000.0 / elapsed;
         long eta = rate > 0 ? (long) ((total - bytes) / rate) : -1;
         runOnUiThread(() -> {
+            if (cancelled) return;
             progress.update((int) (1000.0 * bytes / total), false);
-            percent.setText(String.format(Locale.ROOT, "%d%%", (int) (100.0 * bytes / total)));
-            progressText.setText(String.format(Locale.ROOT, "%,d / %,d bytes · %.1f MB/s · ETA %s", bytes, total,
-                    rate / 1_000_000.0, eta < 0 ? "—" : String.format(Locale.ROOT, "%d:%02d", eta / 60, eta % 60)));
+            showText(percent, getString(R.string.progress_percent, (int) (100.0 * bytes / total)));
+            showText(progressText, getString(R.string.transfer_details, bytes / (double) GIB, total / (double) GIB,
+                    rate / 1_000_000.0, eta < 0 ? "—" : String.format(Locale.getDefault(), "%d:%02d", eta / 60, eta % 60)));
         });
     }
     private void outputLine(String line) {
         line = InstallPolicy.cleanOutput(line);
         log(line + "\n");
+        if (cancelled) return;
         int allocation = InstallPolicy.allocationPercent(line);
         if (allocation >= 0 && currentPhase == 1) {
             runOnUiThread(() -> {
+                if (cancelled) return;
                 progress.update(allocation * 10, false);
-                percent.setText(allocation + "%");
-                progressText.setText("Userdata allocation · " + allocation + "% · speed — · ETA —");
+                showText(percent, getString(R.string.progress_percent, allocation));
+                showText(progressText, getString(R.string.step_userdata));
             });
         }
         if (stagedInstall && allocation == 100 && currentPhase == 1)
-            phase(2, "Writing system image", true);
+            phase(2, getString(R.string.step_write), true);
         int writing = InstallPolicy.systemPercent(line);
         if (stagedInstall && writing >= 0 && (currentPhase == 1 || currentPhase == 2)) {
-            if (currentPhase != 2) phase(2, "Writing system image", false);
+            if (currentPhase != 2) phase(2, getString(R.string.step_write), false);
             PackageInfo info = selected;
             if (info != null) transferProgress((info.size / 100) * writing + (info.size % 100) * writing / 100, info.size, phaseStarted);
         }
@@ -797,7 +1060,7 @@ public final class MainActivity extends Activity {
                         output.write(buffer, 0, n);
                         if (started == 0) {
                             started = android.os.SystemClock.elapsedRealtime();
-                            if (installing) phase(2, "Writing system image", false);
+                            if (installing) phase(2, getString(R.string.step_write), false);
                         }
                         written += n;
                         long now = android.os.SystemClock.elapsedRealtime();
@@ -833,29 +1096,40 @@ public final class MainActivity extends Activity {
         }
     }
     private void maintenance(boolean boot) {
+        if (busy || !trusted || (boot && (!installed || cleanupRequired))) return;
         cancelled = false;
-        setBusy(true, false);
+        setJob(boot ? Job.REBOOT : Job.REMOVE);
+        if (!boot) {
+            installNotice.setTextColor(DIM);
+            showText(installNotice, getString(R.string.step_wipe));
+            showText(installError, "");
+        }
         worker.execute(() -> {
             try {
                 command(boot ? "reboot bootloader" : WIPE + "; cleanup_rc=$?; rm -f " + TEMP + "; temp_rc=$?; [ \"$cleanup_rc\" -eq 0 ] && [ \"$temp_rc\" -eq 0 ]", 120000, true).require();
                 if (!boot) {
                     String status = command("gsi_tool status", 15000, true).require();
+                    if (InstallPolicy.isInstalled(status)) throw new IOException(getString(R.string.removal_unconfirmed));
+                    log(status + "\n");
                     runOnUiThread(() -> {
                         installed = false;
-                        stepLabels[2].setText("3   Install");
-                        stepLabels[3].setText("4   Done");
-                        progress.update(0, false);
-                        percent.setText("—");
-                        steps.setText("DSU removed");
-                        instructions.setText(R.string.instructions);
+                        cleanupRequired = false;
+                        installNotice.setTextColor(MINT);
+                        showText(installNotice, getString(R.string.remove_success));
                         refreshSpace();
-                        state.setText(getString(R.string.removed, status));
                     });
                 }
-            } catch (Exception e) { showError(e); }
-            finally {
+            } catch (Exception error) {
+                log("Maintenance: " + error.getMessage() + "\n");
+                runOnUiThread(() -> {
+                    if (!boot) cleanupRequired = true;
+                    installNotice.setTextColor(RED);
+                    showText(installNotice, getString(boot ? R.string.boot_failed : R.string.remove_failed));
+                    showText(installError, String.valueOf(error.getMessage()));
+                });
+            } finally {
                 synchronized (processLock) { cancellationOpen = false; }
-                runOnUiThread(() -> setBusy(false, false));
+                runOnUiThread(() -> setJob(Job.IDLE));
             }
         });
     }
@@ -921,7 +1195,7 @@ public final class MainActivity extends Activity {
         getWindow().getDecorView().postDelayed(() -> {
             synchronized (sessionLog) {
                 int start = Math.max(0, sessionLog.length() - 48000);
-                logView.setText((start > 0 ? "Earlier output available with Copy details.\n" : "") + sessionLog.substring(start));
+                logView.setText((start > 0 ? getString(R.string.earlier_log) + "\n" : "") + sessionLog.substring(start));
                 logUpdatePending = false;
             }
         }, 200);
@@ -946,12 +1220,13 @@ public final class MainActivity extends Activity {
     private void showError(Exception error) {
         log("Error: " + error.getMessage() + "\n");
         runOnUiThread(() -> {
-            state.setText(getString(R.string.error, error.getMessage()));
-            if (!trusted) statusChip.setText("Root / device check failed");
+            statusChip.setTextColor(RED);
+            statusChip.setText(R.string.device_failed);
+            showText(compatibilityNote, String.valueOf(error.getMessage()));
         });
     }
     @Override public void onBackPressed() {
-        if (busy) Toast.makeText(this, R.string.busy_back, Toast.LENGTH_SHORT).show();
+        if (busy) Toast.makeText(this, allowCancel ? R.string.busy_back : R.string.busy_wait, Toast.LENGTH_SHORT).show();
         else super.onBackPressed();
     }
     @Override public void onDestroy() {

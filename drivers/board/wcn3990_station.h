@@ -10,6 +10,7 @@
 
 static LCK_SPIN_DECLARE(wcn3990_link_lock, &mpss_lock_group);
 static struct hakios_sta_bss wcn3990_link_bss;
+static int wcn3990_link_security;
 static int wcn3990_link_error;
 
 static struct {
@@ -1865,6 +1866,7 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 				if (error == 0) {
 					lck_spin_lock(&wcn3990_link_lock);
 					wcn3990_link_bss = *bss;
+					wcn3990_link_security = request->security;
 					wcn3990_auth.bss = &wcn3990_link_bss;
 					os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_JOINED, release);
 					lck_spin_unlock(&wcn3990_link_lock);
@@ -1919,6 +1921,7 @@ wcn3990_station_state(struct hakios_sta_state *state)
 	    HAKIOS_STA_OFF : os_atomic_load(&wcn3990_sta.phase, acquire);
 	if (state->phase == HAKIOS_STA_JOINED) {
 		state->bss = wcn3990_link_bss;
+		state->security = wcn3990_link_security;
 	}
 	state->last_error = wcn3990_link_error;
 	lck_spin_unlock(&wcn3990_link_lock);

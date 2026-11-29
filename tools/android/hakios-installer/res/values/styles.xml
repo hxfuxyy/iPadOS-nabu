@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="InstallerTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#BCC4FF</item>
+        <item name="android:windowBackground">#101218</item>
+        <item name="android:statusBarColor">#101218</item>
+        <item name="android:navigationBarColor">#101218</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="InstallerDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#BCC4FF</item>
+    </style>
+</resources>

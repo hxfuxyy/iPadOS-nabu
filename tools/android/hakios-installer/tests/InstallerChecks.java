@@ -20,6 +20,10 @@ public final class InstallerChecks {
         for (long gb = 40; gb != 0; gb = InstallPolicy.smaller(gb)) attempts.add(gb);
         check(attempts.toString().equals("[40, 30, 22, 16, 14, 12, 10, 8, 6, 4, 2]"), "bounded retries through minimum");
         check(InstallPolicy.smaller(3) == 2 && InstallPolicy.smaller(2) == 0, "odd choice must still try 2 GB exactly once");
+        check(InstallPolicy.chosenUserdata(InstallPolicy.DEFAULT_USERDATA_GIB, 70) == 16, "first selection leaves free space");
+        check(InstallPolicy.chosenUserdata(12, 20) == 12, "storage refresh retains a custom choice");
+        check(InstallPolicy.chosenUserdata(12, 8) == 8 && InstallPolicy.chosenUserdata(12, 1) == 0,
+                "lower capacity clamps the choice and disables installation below the minimum");
         long free = 16_536_410_522L, image = 4_388_151_296L, reserve = 9_126_805_504L;
         check(InstallPolicy.maxUserdata(free, 0, image, reserve, false) == 2, "15.4 GiB on the 8.5 GiB reserve device");
         check(InstallPolicy.maxUserdata(free, 0, image, reserve, true) == 0, "temporary copy must also fit");
@@ -54,6 +58,6 @@ public final class InstallerChecks {
         check(broken && code == 1, "early consumer exit must break pipe");
         check(stderr.text().length() > 32768 && InstallPolicy.spaceRefusal(stderr.text()), "late allocation error must survive full drain");
         check(stdout.text().contains("stdout-complete"), "collect stdout too");
-        System.out.println("PASS: retry bounds, error codes, phase progress, CR/LF records, full output and broken pipe");
+        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output and broken pipe");
     }
 }

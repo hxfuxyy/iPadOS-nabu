@@ -34,7 +34,8 @@ not an authenticity check; use images from a trusted source.
 The storage step shows available Android space, allocated space from the old DSU
 that will be reclaimed, the new system image size, and the Android reserve (at least 5 GiB, or the size of the super partition
 when Virtual A/B requires more).
-The slider starts at the maximum (capped at 512 GiB), with a 2 GiB minimum.
+The slider initially selects 16 GiB, or the available maximum if lower. It keeps
+the user's choice when recalculating, within the available range of 2 to 512 GiB.
 UI sizes labelled GB mean GiB; byte counters and MB/s are explicit.
 
 After confirmation the app reopens the source and checks that the image, minimum

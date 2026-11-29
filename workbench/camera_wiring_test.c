@@ -476,11 +476,13 @@ nabu_capture_registers(void)
 	CHECK(nabu_csid_up(), "full CSID reset");
 	CHECK(csid_regs[0x100 / 4] == 0x100101 && csid_regs[0x300 / 4] == 0x802bf007 &&
 	    csid_regs[0x308 / 4] == 1 && csid_regs[0x200 / 4] == 0, "PHY1 -> VC0 RAW10 -> full CSID RDI0");
-	CHECK(ife_config(0x80000000, NABU_FRAME_BYTES, NABU_FRAME_BYTES), "IFE full reset and WM0 programming");
+	nabu_camss.dma_address = 0x80000000;
+	ife_regs[WM0_FRAME_INC / 4] = NABU_FRAME_BYTES;
+	CHECK(nabu_arm_write_master(), "IFE full reset and WM0 programming");
 	CHECK(ife_regs[0x018 / 4] == 0x3fff && ife_regs[0x2208 / 4] == 3 && ife_regs[0x2214 / 4] == 0x80000000 &&
-	    ife_regs[0x2258 / 4] == 2542848 && ife_regs[0x4ac / 4] == 2, "WM0 RAW mode, DMA address, frame length, RDI update");
+	    ife_regs[0x2258 / 4] == 0 && ife_regs[0x4ac / 4] == 2, "WM0 RAW mode reuses its single DMA buffer");
 
-	nabu_camss.wm_armed = true;
+	CHECK(nabu_camss.wm_armed, "the armed write master must be reset on teardown");
 	CHECK(nabu_camss_stop(), "IFE acknowledged reset");
 	CHECK(ife_regs[0x2208 / 4] == 0 && ife_regs[0x2048 / 4] == 0 &&
 	    csid_regs[0x300 / 4] == 0 && phy_regs[0x814 / 4] == 0, "DMA and its CSI input are disabled");
