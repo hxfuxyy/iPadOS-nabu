@@ -47,10 +47,7 @@ class Image(unittest.TestCase):
                                '--uefi', str(self.d), '--board-file', str(self.d / 'board.dts'),
                                '-o', str(self.out), *args], capture_output=True, text=True)
 
-    def test_image_embeds_every_input_and_autoboot_without_usb_wait(self):
-        result = self.run_builder()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        image = self.out.read_bytes()
+    def payload_entries(self, image):
         self.assertEqual(image[:8], b'ANDROID!')
         size = struct.unpack_from('<I', image, 8)[0]
         unzip = zlib.decompressobj(31)
@@ -70,6 +67,13 @@ class Image(unittest.TestCase):
             self.assertEqual(reserved, 0)
             entries[name] = blob[offset + 24:offset + 24 + size]
             offset += 24 + (size + 15) // 16 * 16
+        return entries
+
+    def test_image_embeds_every_input_and_autoboot_without_usb_wait(self):
+        result = self.run_builder()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        image = self.out.read_bytes()
+        entries = self.payload_entries(image)
         self.assertEqual(entries['kernel'], self.kernel)
         self.assertEqual(entries['ramdisk'], self.root)
         self.assertEqual(entries['loader.efi'], self.loader)
@@ -83,6 +87,16 @@ class Image(unittest.TestCase):
         self.assertTrue(any(a.startswith('epoch=') for a in args))
         self.assertEqual(self.run_builder().returncode, 0)
         self.assertEqual(self.out.read_bytes(), image)
+
+    def test_reset_on_return_only_omits_the_usb_autoboot_entry(self):
+        result = self.run_builder()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = self.payload_entries(self.out.read_bytes())
+        self.assertEqual(entries.pop('usb-autoboot'), b'1\0')
+
+        result = self.run_builder('--reset-on-return')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.payload_entries(self.out.read_bytes()), entries)
 
     def test_defaults_are_replaced_once(self):
         args = hakios.boot_arguments(self.board, '0123456789ABCDEF', 3600, ['thermal=2']).split()

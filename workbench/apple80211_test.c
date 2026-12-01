@@ -1,12 +1,3 @@
-/*
- * Darwin's Wi-Fi requests (drivers/board/apple80211.c), run as a host program: SIOCGA80211 and
- * SIOCSA80211 as wifid sends them, answered from the station layer -- here a model of it that answers as a
- * scenario says, and whose records come from a radio's driver built outside this tree, so may say more
- * than there is room for. What goes back into the caller's buffer never passes the length it gave, and
- * what a radio says is held to the room in Apple's layouts.
- *
- *   apple80211_test SCENARIO      one scenario a process: the driver keeps its state in statics
- */
 #include "fakekernel.h"
 #define KERNEL 1
 #include <sys/board/sta.h>
@@ -92,6 +83,18 @@ printed_has(const char *text)
 /* (the fake kernel's get and set are the sysctls' helpers; the driver has its own) */
 #include <sys/board/input.h>                  /* (before printf is the test's: they name it in a format attribute) */
 #include <sys/board/net.h>
+static uint8_t event_payload[0x21c];
+
+static int
+test_post(struct kev_msg *message)
+{
+	if (message->dv[1].data_length == sizeof(event_payload)) {
+		memcpy(event_payload, message->dv[1].data_ptr, sizeof(event_payload));
+	}
+	return kev_post_msg(message);
+}
+
+#define kev_post_msg test_post
 #define get apple80211_get
 #define set apple80211_set
 #define hakios_wifi_tell driver_printf
@@ -100,6 +103,7 @@ printed_has(const char *text)
 #undef get
 #undef set
 #undef printf
+#undef kev_post_msg
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -316,7 +320,14 @@ join(void)
 		hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, outcomes[i].status);
 		CHECK(request(false, 21, NULL, 0, &answered) == 0 && answered.req_val == outcomes[i].result, "%d: %d, not %d",
 		    outcomes[i].status, answered.req_val, outcomes[i].result);
-		CHECK(fake_last_event.event_code == EVENT_ASSOC_DONE, "event 9 posted");
+		CHECK(fake_last_event.event_code == EVENT_ASSOC_DONE &&
+		    fake_last_event.dv[1].data_length == sizeof(event_payload), "event 9 carries the iPadOS 27 report");
+		uint32_t result, result_available;
+
+		memcpy(&result, event_payload + 0x214, sizeof(result));
+		memcpy(&result_available, event_payload + 0x218, sizeof(result_available));
+		CHECK(result_available == 1 && result == (uint32_t)outcomes[i].result,
+		    "event reports the final result %d (got %u, valid %u)", outcomes[i].result, result, result_available);
 	}
 }
 

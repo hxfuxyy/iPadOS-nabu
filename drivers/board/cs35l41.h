@@ -20,7 +20,8 @@ enum {
 	CS35_PLL_LOCK = 2, CS35_BCLK_12M288 = 0x33, CS35_NABU_ASP_RATE = 0x28, CS35_MUTE = 0x4cfu << 3,
 	CS35_PCM_GAIN_MASK = 0x1fu << 5, CS35_PCM_GAIN_4P5DB = 4u << 5,
 	CS35_SRC_ASPRX1 = 8, CS35_VOLUME_MASK = 0x7ffu << 3,
-	CS35_DEFAULT_BELOW = 128, CS35_MIN_BELOW = 96, CS35_MAX_BELOW = 816,
+	/* 13.5 dB of default attenuation, with the same 12 dB minimum. */
+	CS35_DEFAULT_BELOW = 108, CS35_MIN_BELOW = 96, CS35_MAX_BELOW = 816,
 };
 
 static const struct {

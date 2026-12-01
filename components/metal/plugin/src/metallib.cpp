@@ -25,7 +25,7 @@ const MetalFunction* MetalLibrary::find(std::string_view name) const {
     return nullptr;
 }
 
-bool MetalLibrary::parse(const uint8_t* data, size_t size) {
+bool MetalLibrary::parse(const uint8_t* data, size_t size, bool includeAliases) {
     functions_.clear();
     why_.clear();
     if (size >= 8 && be32(data) == kFat) {
@@ -94,6 +94,14 @@ bool MetalLibrary::parse(const uint8_t* data, size_t size) {
                     n--;
                 }
                 f.name.assign(reinterpret_cast<const char*>(v), n);
+                haveName = true;
+            } else if (includeAliases && !haveName && memcmp(data + q, "ALIS", 4) == 0) {
+                const auto* end = static_cast<const uint8_t*>(memchr(v, 0, length));
+                if (end == nullptr || end == v || end + 1 >= v + length || !end[1] ||
+                    memchr(end + 1, 0, size_t(v + length - end - 1)) == nullptr) {
+                    return refuse("a function's ALIS tag contains no alias and original name");
+                }
+                f.name.assign(reinterpret_cast<const char*>(v), size_t(end - v));
                 haveName = true;
             } else if (memcmp(data + q, "TYPE", 4) == 0 && length >= 1) {
                 f.type = v[0];

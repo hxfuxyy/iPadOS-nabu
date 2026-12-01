@@ -1,36 +1,3 @@
-/*
- * libhakios-sb.dylib: code of ours inside SpringBoard (see inject.c for how it gets there).
- *
- *   - The phone is "activated". SpringBoard asks mobileactivationd, which is not running (and
- *     could not talk to Apple anyway); without an answer it treats the device as bricked and
- *     shows the first-boot setup ("hello") instead of the lock screen.
- *   - The setup assistant is never needed, whatever the reason: nobody is going to go through
- *     it here.
- *   - SpringBoard starts a few seconds late where the kernel's boot-args say so (sb_delay=N;
- *     "xl run" does for the phone). /private/var is empty at every boot, so the applications
- *     are registered anew each time, one after another; one that is registered after
- *     SpringBoard has laid out the home screen ends up on a later page, and which one that is
- *     differs from boot to boot. On the phone that happens; under QEMU, where everything takes
- *     five times as long, it does not -- and there the delay is harmful: for a reason not yet
- *     found the window server then never takes our touch screen service for its own.
- *     (A wrapper program in the launchd job would be the obvious way to wait; launchd panics
- *     the system when a system job runs anything that is not Apple's.)
- *   - The picture SpringBoard keeps of an application that leaves the screen (for the application
- *     switcher and the next launch) is saved as JPEG or PNG, not as an ASTC texture: see
- *     snapshot_output_format().
- *   - Where CoreAnimation draws with its software renderer (QEMU; the phone without gpu=1) the
- *     "vibrant" views draw their content as it is: see plain_vibrancy().
- *   - A press of the side button that is long over is not taken for a long press (Siri) because
- *     SpringBoard was busy waking the display: see lock_long_press().
- *   - A long press on the lock screen's wallpaper does not open the poster switcher, which the
- *     window server here shows as a black screen (16.5; iOS 27 opens it): see poster_switcher_allowed().
- *   - Darwin notifications as a remote control, for scripts (rwtouch notify NAME):
- *       com.hakios.unlock      what the lock screen does after "swipe up to open"
- *       com.hakios.layers      write down the layers SpringBoard has on the screen: see layers()
- *       com.hakios.switcher    open the switcher of running applications: see switcher()
- *     In any other program given this library (INJECT in build.sh) only the last of them is
- *     answered, with that program's layers.
- */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <dispatch/dispatch.h>
@@ -1290,6 +1257,7 @@ screen_rates(void)
  */
 static void (*original_add_animation)(id self, SEL selector, id animation, id key);
 static unsigned anim_said;
+static frame_rate_range animation_rate = { 80, 120, 120 };
 
 static void
 add_animation_full_rate(id self, SEL selector, id animation, id key)
@@ -1303,10 +1271,11 @@ add_animation_full_rate(id self, SEL selector, id animation, id key)
 			say("hakios: animation %s (%s) asked for %.0f..%.0f, %.0f a second\n", object_getClassName(animation),
 			    key != NULL ? text_of(key) : "", asked.minimum, asked.maximum, asked.preferred);
 		}
-		if (asked.maximum == 0 || asked.maximum < 120 || asked.minimum < 80) {
+		if (asked.maximum == 0 || asked.maximum < animation_rate.maximum || asked.minimum < animation_rate.minimum ||
+		    (animation_rate.maximum == 60 && asked.maximum > 60)) {
 			id copy = SEND(id, animation, "copy");
 
-			((void (*)(id, SEL, frame_rate_range))objc_msgSend)(copy, set_range_of, (frame_rate_range){ 80, 120, 120 });
+			((void (*)(id, SEL, frame_rate_range))objc_msgSend)(copy, set_range_of, animation_rate);
 			original_add_animation(self, selector, copy, key);
 			SEND(void, copy, "release");
 			return;
@@ -1319,9 +1288,10 @@ static void
 animation_rates(const char *arguments)
 {
 	Method add = class_getInstanceMethod(objc_getClass("CALayer"), sel_registerName("addAnimation:forKey:"));
+	bool use_60 = boot_arg_is(arguments, "anim", "60");
 
 	if (add == NULL || boot_arg_is(arguments, "anim_max", "0") ||
-	    (!dl_120 && !boot_arg_is(arguments, "anim_max", "1"))) {
+	    (!use_60 && !dl_120 && !boot_arg_is(arguments, "anim_max", "1"))) {
 		return;
 	}
 #ifdef HAKIOS_CA_IOMFB
@@ -1329,8 +1299,12 @@ animation_rates(const char *arguments)
 		return;
 	}
 #endif
+	if (use_60) {
+		animation_rate = (frame_rate_range){ 60, 60, 60 };
+	}
 	original_add_animation = (void (*)(id, SEL, id, id))method_setImplementation(add, (IMP)add_animation_full_rate);
-	say("hakios: SpringBoard's animations ask for 80..120 a second (anim_max=1)\n");
+	say(use_60 ? "hakios: SpringBoard's animations ask for 60 a second (anim=60)\n" :
+	    "hakios: SpringBoard's animations ask for 80..120 a second (anim_max=1)\n");
 }
 
 static void

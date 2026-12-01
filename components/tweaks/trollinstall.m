@@ -1,12 +1,8 @@
-/* TrollStore UI helper for HakiOS. No installd, CoreTrust exploit or developer-mode RPC.
- * The kernel accepts ad-hoc signatures, including the original IPA entitlements.
- * CLI: trollinstall install [force] [custom|installd] IPA
- * Also implements the UI's uninstall, uninstall-path, refresh[-all], modify-registration.
- */
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -68,15 +64,27 @@ static int run(NSArray<NSString *> *args, NSString *output)
 }
 static int cache(NSString *path, BOOL remove)
 {
+    NSString *uicache = access("/hakios/bin/uicache", X_OK) == 0 ?
+        @"/hakios/bin/uicache" : @"/var/jb/usr/bin/uicache";
     NSString *output = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    int status = run(remove ? @[@"/var/jb/usr/bin/uicache", @"-u", path] :
-                             @[@"/var/jb/usr/bin/uicache", @"-p", path], output);
+    int status = run(remove ? @[uicache, @"-u", path] : @[uicache, @"-p", path], output);
     NSString *log = [NSString stringWithContentsOfFile:output encoding:NSUTF8StringEncoding error:nil];
     if (log.length || status != 0)
         NSLog(@"trollinstall: uicache %@ (exit %d): %@", remove ? @"unregister" : @"register", status, log ?: @"");
     [fm removeItemAtPath:output error:nil];
-    if (log && [log rangeOfString:@"Error" options:NSCaseInsensitiveSearch].location != NSNotFound) return 1;
-    return status;
+    BOOL reportedError = NO;
+    for (NSString *line in [log componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if ([line hasPrefix:@"Error: Unable to register "] || [line hasPrefix:@"Error: Unable to unregister "]) {
+            reportedError = YES;
+            break;
+        }
+    }
+    if (status != 0 || reportedError) {
+        fprintf(stderr, "trollinstall: uicache %s failed (exit %d)\n", remove ? "unregister" : "register", status);
+        if (log.length) fprintf(stderr, "%s\n", log.UTF8String);
+        return status ? status : 1;
+    }
+    return 0;
 }
 static BOOL inside(NSString *path, NSString *base)
 {
@@ -296,8 +304,14 @@ static int install(NSString *ipa)
             if (old) [fm moveItemAtPath:backup toPath:old error:nil];
             return 178;
         }
-        if (![[NSData data] writeToFile:[dir stringByAppendingPathComponent:@"_TrollStore"] atomically:YES] || cache(dest, NO)) {
-            cache(dest, YES); [fm removeItemAtPath:dest error:nil];
+        NSString *marker = [dir stringByAppendingPathComponent:@"_TrollStore"];
+        BOOL marked = [[NSData data] writeToURL:[NSURL fileURLWithPath:marker] options:NSDataWritingAtomic error:&error];
+        if (!marked)
+            fprintf(stderr, "trollinstall: could not write the installation marker (%s)\n",
+                    error.localizedDescription.UTF8String ?: "unknown error");
+        if (!marked || cache(dest, NO)) {
+            if (marked) cache(dest, YES);
+            [fm removeItemAtPath:dest error:nil];
             if (old) { [fm moveItemAtPath:backup toPath:old error:nil]; cache(old, NO); }
             return 181;
         }

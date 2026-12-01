@@ -20,7 +20,7 @@ struct MetalFunction {
 
 class MetalLibrary {
 public:
-    bool parse(const uint8_t* data, size_t size);
+    bool parse(const uint8_t* data, size_t size, bool includeAliases = false);
 
     const std::string& why() const { return why_; }
     const std::vector<MetalFunction>& functions() const { return functions_; }

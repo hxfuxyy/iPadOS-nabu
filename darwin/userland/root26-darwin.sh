@@ -69,7 +69,7 @@ fi
 SEED=${METAL_CACHE_SEED:-$OBJ/metal-cache-seed}
 if [ -d "$SEED" ] && [ -n "$(ls "$SEED"/*.stage 2> /dev/null)" ]; then
 	mkdir -p "$T/share/hakios-metal-cache"
-	cp "$SEED"/*.stage "$T/share/hakios-metal-cache/"
+	install -m 0644 -- "$SEED"/*.stage "$T/share/hakios-metal-cache/"
 	echo "  Metal: $(ls "$SEED"/*.stage | wc -l) compiled stages from an earlier boot ($(du -sh "$SEED" | cut -f1))"
 fi
 cp "$OBJ"/*.dylib "$T/lib/"
@@ -186,6 +186,9 @@ cp "$US/launchd/demo.plist" "$J/"
 cp "$IOS_REPO/components/tweaks/tools/jb-boot.sh" "$T/etc/jb-boot.sh"
 cp "$IOS_REPO/components/tweaks/tools/jb-apt-setup.sh" "$T/etc/jb-apt-setup.sh"
 cp "$IOS_REPO/components/tweaks/tools/apt.conf" "$T/etc/jb-apt.conf"
+if [ -x "$OBJ/uicache" ]; then
+    install -m 04755 "$OBJ/uicache" "$T/bin/uicache"
+fi
 printf '/var/jb/bin/sh /hakios/etc/jb-boot.sh\n' > "$T/etc/rc.jb"
 python3 - "$J/com.hakios.jb.plist" <<'PYJB'
 import plistlib, sys

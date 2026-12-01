@@ -17,9 +17,14 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.widget.Button;
 import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.SeekBar;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.LinearGradient;
+import android.graphics.Shader;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -69,9 +74,8 @@ public final class MainActivity extends Activity {
     private static final int MIN_GB = InstallPolicy.MIN_GB;
     private PackageInfo selected;
 
-    private static final int BG = 0xFF101218, CARD = 0xFF191D26, PANEL = 0xFF12151D,
-            TEXT = 0xFFF1F3FA, DIM = 0xFFB4BCCF, BORDER = 0xFF333A49,
-            ACCENT = 0xFFBCC4FF, MINT = 0xFFA2DFC8, GOLD = 0xFFFFD38E, RED = 0xFFFFB5B7;
+    private static final int INK = 0xFF0B2433, TEXT = 0xFFF4FAFF, DIM = 0xFFD2E1EF, TRACK = 0x67203149,
+            ACCENT = 0xFFABDDEB, MINT = 0xFFADEAD4, GOLD = 0xFFFFD38E, RED = 0xFFFFBBC6;
     private static final String BOOT_COMMAND = "fastboot boot hakios.img";
 
     private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT }
@@ -90,19 +94,22 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         if (saved != null) preferredGb = saved.getLong("preferredDataGiB", InstallPolicy.DEFAULT_USERDATA_GIB);
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        getWindow().getDecorView().setSystemUiVisibility(0);
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+        getWindow().setNavigationBarContrastEnforced(false);
+        FrameLayout backdrop = new FrameLayout(this);
+        backdrop.setBackground(new GlassDrawable.Backdrop());
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BG);
-        scroll.setClipToPadding(false);
-        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        scroll.setClipToPadding(true);
+        backdrop.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout frame = new FrameLayout(this);
         LinearLayout body = column();
-        android.widget.FrameLayout.LayoutParams centered = new android.widget.FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams centered = new FrameLayout.LayoutParams(
                 -1, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
         frame.addView(body, centered);
-        frame.setOnApplyWindowInsetsListener((v, insets) -> {
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = insets.getInsets(
                     android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -122,7 +129,7 @@ public final class MainActivity extends Activity {
         buildLogs(body);
 
         frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int available = r - l - frame.getPaddingLeft() - frame.getPaddingRight();
+            int available = r - l;
             if (available <= 0) return;
             int width = Math.min(available, dp(1160));
             boolean useColumns = available >= dp(800) && getResources().getConfiguration().fontScale <= 1.25f;
@@ -131,11 +138,11 @@ public final class MainActivity extends Activity {
                 body.requestLayout();
             }
             int gutter = dp(useColumns ? 32 : 16);
-            if (body.getPaddingLeft() != gutter) body.setPadding(gutter, dp(20), gutter, dp(32));
+            if (body.getPaddingLeft() != gutter) body.setPadding(gutter, dp(16), gutter, dp(30));
             if (wide != useColumns) reflow(useColumns);
         });
         scroll.addView(frame);
-        setContentView(scroll);
+        setContentView(backdrop);
         checkRoot();
     }
 
@@ -146,12 +153,8 @@ public final class MainActivity extends Activity {
 
     private void buildHeader(LinearLayout body) {
         LinearLayout hero = column();
-        hero.setPadding(dp(22), dp(20), dp(22), dp(16));
-        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF272E48, 0xFF1B2131, 0xFF191D26});
-        backdrop.setCornerRadius(dp(24));
-        backdrop.setStroke(dp(1), BORDER);
-        hero.setBackground(backdrop);
+        hero.setPadding(dp(22), dp(21), dp(22), dp(18));
+        hero.setBackground(glass(31, 0xC6264A5D, 0xDE15243B, 0x9DC7F3FC, 0x466FA5BF));
         body.addView(hero, fullWidth(0));
 
         LinearLayout identity = new LinearLayout(this);
@@ -161,27 +164,32 @@ public final class MainActivity extends Activity {
         symbol.setImageResource(R.drawable.ic_installer);
         symbol.setScaleType(ImageView.ScaleType.FIT_CENTER);
         symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        identity.addView(symbol, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        identity.addView(symbol, new LinearLayout.LayoutParams(dp(60), dp(60)));
         LinearLayout titles = column();
         LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(0, -2, 1);
         titleLayout.setMarginStart(dp(14));
         identity.addView(titles, titleLayout);
-        heading(titles, R.string.app_name, 25);
+        heading(titles, R.string.app_name, 28);
         label(titles, R.string.subtitle, 14, DIM, 3);
 
         statusChip = label(hero, R.string.checking, 13, ACCENT, 16);
         statusChip.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         statusChip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams chipLayout = new LinearLayout.LayoutParams(-2, -2);
+        chipLayout.topMargin = dp(16);
+        statusChip.setLayoutParams(chipLayout);
+        statusChip.setPadding(dp(12), dp(6), dp(12), dp(6));
+        setDeviceStatus(R.string.checking, ACCENT);
         compatibilityNote = label(hero, "", 14, DIM, 4);
         compatibilityNote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         retry = button(hero, R.string.retry, false, this::checkRoot);
     }
 
     private void buildImageCard() {
-        imageCard = card(R.string.card_image, R.string.image_description);
+        imageCard = card(R.drawable.ic_glass_image, R.string.card_image, R.string.image_description);
         LinearLayout file = column();
         file.setPadding(dp(14), dp(12), dp(14), dp(12));
-        file.setBackground(shape(PANEL, 12, BORDER));
+        file.setBackground(insetGlass());
         imageCard.addView(file, fullWidth(16));
         details = label(file, R.string.no_image, 15, TEXT, 0);
         details.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -200,15 +208,15 @@ public final class MainActivity extends Activity {
     }
 
     private void buildStorageCard() {
-        storageCard = card(R.string.card_space, R.string.storage_description);
+        storageCard = card(R.drawable.ic_glass_storage, R.string.card_space, R.string.storage_description);
         storageValue = label(storageCard, R.string.value_unavailable, 34, TEXT, 12);
         storageValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         dataBar = new SeekBar(this);
         dataBar.setMax(0);
         dataBar.setContentDescription(getString(R.string.card_space));
         dataBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
-        dataBar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
-        dataBar.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        dataBar.setProgressBackgroundTintList(ColorStateList.valueOf(TRACK));
+        dataBar.setThumbTintList(ColorStateList.valueOf(TEXT));
         storageCard.addView(dataBar, new LinearLayout.LayoutParams(-1, dp(48)));
         storageRange = label(storageCard, R.string.space_unknown, 13, DIM, 0);
         storageChart = new StorageBar();
@@ -232,9 +240,11 @@ public final class MainActivity extends Activity {
     }
 
     private void buildInstallCard() {
-        installCard = card(R.string.card_install, 0);
+        installCard = card(R.drawable.ic_glass_install, R.string.card_install, 0);
         installHint = label(installCard, "", 14, DIM, 5);
         workContent = column();
+        workContent.setPadding(dp(14), dp(11), dp(14), dp(13));
+        workContent.setBackground(insetGlass());
         installCard.addView(workContent, fullWidth(14));
         phaseLabel = label(workContent, "", 13, ACCENT, 0);
         phaseLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -259,7 +269,7 @@ public final class MainActivity extends Activity {
     }
 
     private void buildBootCard() {
-        bootCard = card(R.string.card_after, 0);
+        bootCard = card(R.drawable.ic_glass_boot, R.string.card_after, 0);
         bootHeading = label(bootCard, R.string.boot_waiting, 14, DIM, 5);
         bootContent = column();
         bootCard.addView(bootContent, fullWidth(0));
@@ -268,7 +278,7 @@ public final class MainActivity extends Activity {
         command.setTypeface(Typeface.MONOSPACE);
         command.setTextIsSelectable(true);
         command.setPadding(dp(12), dp(11), dp(12), dp(11));
-        command.setBackground(shape(PANEL, 10, BORDER));
+        command.setBackground(insetGlass());
         copyCommand = button(bootContent, R.string.copy_command, false, () ->
                 copy(getString(R.string.copy_command), BOOT_COMMAND, R.string.command_copied));
         reboot = button(bootContent, R.string.reboot, true, () ->
@@ -280,7 +290,9 @@ public final class MainActivity extends Activity {
 
     private void buildLogs(LinearLayout body) {
         LinearLayout logs = column();
-        body.addView(logs, fullWidth(10));
+        logs.setPadding(dp(12), dp(2), dp(12), dp(10));
+        logs.setBackground(panelGlass());
+        body.addView(logs, fullWidth(16));
         logToggle = button(logs, R.string.show_details, false, () -> toggleLogs(logPanel.getVisibility() != View.VISIBLE));
         logPanel = column();
         logs.addView(logPanel, fullWidth(0));
@@ -292,7 +304,7 @@ public final class MainActivity extends Activity {
         });
         ScrollView logScroll = new ScrollView(this);
         logScroll.setNestedScrollingEnabled(true);
-        logScroll.setBackground(shape(PANEL, 12, BORDER));
+        logScroll.setBackground(insetGlass());
         LinearLayout.LayoutParams logLayout = new LinearLayout.LayoutParams(-1, dp(220));
         logLayout.topMargin = dp(10);
         logPanel.addView(logScroll, logLayout);
@@ -339,19 +351,42 @@ public final class MainActivity extends Activity {
         result.topMargin = dp(top);
         return result;
     }
-    private GradientDrawable shape(int color, int radius, int border) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(radius));
-        if (border != 0) drawable.setStroke(dp(1), border);
-        return drawable;
+    private GlassDrawable glass(int radius, int top, int bottom, int shine, int edge) {
+        return new GlassDrawable(dp(radius), getResources().getDisplayMetrics().density,
+                top, bottom, shine, edge);
     }
-    private LinearLayout card(int title, int subtitle) {
+    private GlassDrawable panelGlass() {
+        return glass(26, 0xB42E4259, 0xDA172338, 0x7CAFDDEE, 0x385F879F);
+    }
+    private GlassDrawable insetGlass() {
+        return glass(17, 0x80152438, 0xC1121C30, 0x5C9DBCD8, 0x37384762);
+    }
+    private void setDeviceStatus(int text, int color) {
+        statusChip.setText(text);
+        statusChip.setTextColor(color);
+        statusChip.setBackground(glass(24, (color & 0x00FFFFFF) | 0x26000000, 0x5C0F1C2B,
+                (color & 0x00FFFFFF) | 0x66000000, 0x354A6980));
+    }
+    private LinearLayout card(int icon, int title, int subtitle) {
         LinearLayout card = column();
-        card.setPadding(dp(18), dp(15), dp(18), dp(16));
-        card.setBackground(shape(CARD, 18, BORDER));
-        heading(card, title, 20);
-        if (subtitle != 0) label(card, subtitle, 14, DIM, 5);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setBackground(panelGlass());
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        card.addView(row, fullWidth(0));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(icon);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mark.setPadding(dp(8), dp(8), dp(8), dp(8));
+        mark.setBackground(glass(13, 0x6A80B9CD, 0x5C263D63, 0xAAAFDDEE, 0x55546D88));
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(mark, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        LinearLayout copy = column();
+        LinearLayout.LayoutParams copyLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        copyLayout.setMarginStart(dp(11));
+        row.addView(copy, copyLayout);
+        heading(copy, title, 20);
+        if (subtitle != 0) label(card, subtitle, 14, DIM, 9);
         return card;
     }
     private void heading(LinearLayout body, int title, int size) {
@@ -377,7 +412,7 @@ public final class MainActivity extends Activity {
     }
     private ColorStateList buttonText(boolean primary, int color) {
         return new ColorStateList(new int[][] { {-android.R.attr.state_enabled}, {} },
-                new int[]{DIM, primary ? BG : color});
+                new int[]{0xFFBECADA, primary ? INK : color});
     }
     private Button button(LinearLayout body, int text, boolean primary, Runnable action) {
         Button view = new Button(this);
@@ -388,12 +423,20 @@ public final class MainActivity extends Activity {
         view.setMinHeight(dp(48));
         view.setPadding(dp(14), dp(8), dp(14), dp(8));
         view.setTextColor(buttonText(primary, TEXT));
-        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
-        states.addState(new int[]{-android.R.attr.state_enabled}, shape(PANEL, 12, BORDER));
-        states.addState(new int[]{android.R.attr.state_focused}, shape(primary ? 0xFFDCE1FF : 0xFF2D3344, 12, ACCENT));
-        states.addState(new int[]{}, shape(primary ? ACCENT : CARD, 12, primary ? 0 : BORDER));
-        view.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(primary ? 0x33101218 : 0x33BCC4FF), states, null));
+        view.setStateListAnimator(null);
+        view.setBackgroundTintList(null);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},
+                glass(24, 0x60334459, 0x70151F31, 0x47597187, 0x31394B63));
+        states.addState(new int[]{android.R.attr.state_focused}, primary
+                ? glass(24, 0xFFF4FFFF, 0xFF9FD7F6, 0xFFFFFFFF, 0xFFCDEFFA)
+                : glass(24, 0xDA35596E, 0xE5213650, 0xFFB9F3FF, 0xCC75C5EC));
+        states.addState(new int[]{}, primary
+                ? glass(24, 0xFFDBFAFF, 0xFF85BCD7, 0xFFFFFFFF, 0xC98FD7EA)
+                : glass(24, 0xA6374B62, 0xBB1E2A40, 0x7CBCE9F7, 0x405B8BA4));
+        view.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(primary ? 0x33204664 : 0x47C2EAFF), states,
+                glass(24, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF)));
         view.setOnClickListener(v -> action.run());
         body.addView(view, fullWidth(9));
         return view;
@@ -423,13 +466,13 @@ public final class MainActivity extends Activity {
             double total = androidFree + (double) existingDsu;
             if (total <= 0) return;
             float width = getWidth(), height = getHeight();
-            paint.setColor(BORDER);
+            paint.setColor(TRACK);
             canvas.drawRoundRect(0, 0, width, height, height / 2, height / 2, paint);
             float androidEnd = (float) Math.min(width, width * reserveBytes / total);
             float imageEnd = (float) Math.min(width, width * (reserveBytes + (double) image) / total);
             float dataEnd = (float) Math.min(width, width * (reserveBytes + (double) image + chosenGb * GIB) / total);
             if (androidEnd > 0) {
-                paint.setColor(0xFF66708B);
+                paint.setColor(0xFF8797C1);
                 canvas.drawRoundRect(0, 0, androidEnd, height, height / 2, height / 2, paint);
             }
             if (imageEnd > androidEnd) {
@@ -447,6 +490,7 @@ public final class MainActivity extends Activity {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int value;
         private boolean pending;
+        private Shader fill;
         PhaseBar() { super(MainActivity.this); }
         void update(int progress, boolean indeterminate) {
             value = Math.max(0, Math.min(1000, progress));
@@ -460,11 +504,17 @@ public final class MainActivity extends Activity {
             if (!pending) info.setRangeInfo(android.view.accessibility.AccessibilityNodeInfo.RangeInfo.obtain(
                     android.view.accessibility.AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, 100, value / 10));
         }
+        @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
+            fill = w > 0 && h > 0 ? new LinearGradient(0, 0, w, h, ACCENT, MINT,
+                    Shader.TileMode.CLAMP) : null;
+        }
         @Override protected void onDraw(Canvas canvas) {
             float height = getHeight(), radius = height / 2f;
-            paint.setColor(BORDER);
+            paint.setShader(null);
+            paint.setColor(TRACK);
             canvas.drawRoundRect(0, 0, getWidth(), height, radius, radius, paint);
-            paint.setColor(ACCENT);
+            paint.setShader(fill);
+            paint.setAlpha(255);
             if (pending) {
                 if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     canvas.drawRoundRect(0, 0, getWidth() * .28f, height, radius, radius, paint);
@@ -480,9 +530,19 @@ public final class MainActivity extends Activity {
         confirm(title, getString(message), positive, action);
     }
     private void confirm(int title, CharSequence message, int positive, Runnable action) {
-        new AlertDialog.Builder(this, R.style.InstallerDialog).setTitle(title).setMessage(message)
+        AlertDialog dialog = new AlertDialog.Builder(this, R.style.InstallerDialog).setTitle(title).setMessage(message)
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(positive, (d, w) -> action.run()).show();
+                .setPositiveButton(positive, (d, w) -> action.run()).create();
+        dialog.show();
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new InsetDrawable(
+                    glass(28, 0xFA30475B, 0xFD1C263E, 0x99BFE6F4, 0x4E6489AC), dp(14)));
+            window.setDimAmount(.58f);
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(
+                positive == R.string.remove_action || positive == R.string.replace_action ? RED : ACCENT);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(DIM);
     }
     private void confirmInstallation() {
         if (!canInstall()) return;
@@ -549,8 +609,7 @@ public final class MainActivity extends Activity {
     private void checkRoot() {
         trusted = false;
         cancelled = false;
-        statusChip.setTextColor(ACCENT);
-        statusChip.setText(R.string.checking);
+        setDeviceStatus(R.string.checking, ACCENT);
         showText(compatibilityNote, "");
         setJob(Job.CHECK);
         worker.execute(() -> {
@@ -567,8 +626,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     trusted = true;
                     installed = present;
-                    statusChip.setTextColor(MINT);
-                    statusChip.setText(R.string.ready);
+                    setDeviceStatus(R.string.ready, MINT);
                     refreshSpace();
                 });
             } catch (Exception e) { showError(e); }
@@ -808,9 +866,10 @@ public final class MainActivity extends Activity {
                 }
                 checkCancelled();
                 phase(0, getString(R.string.step_wipe), true);
-                touchedDsu = true; // A failed/interrupted wipe may already have removed part of it.
+                Process wipe = start(WIPE, true, true);
+                touchedDsu = true;
                 runOnUiThread(() -> { installed = false; existingDsu = 0; controls(); });
-                command(WIPE, 120000, true).require();
+                awaitCommand(wipe, WIPE, 120000, true).require();
                 long granted = Math.min(requestedGb, InstallPolicy.maxUserdata(
                         new StatFs("/data").getAvailableBytes(), 0, info.size, reserve, false));
                 if (granted < MIN_GB) throw new IOException(getString(R.string.no_space));
@@ -875,17 +934,26 @@ public final class MainActivity extends Activity {
                     refreshSpace();
                 });
             } catch (Exception failure) {
+                boolean stopped;
+                synchronized (processLock) {
+                    cancellationOpen = false;
+                    stopped = cancelled || failure instanceof CancellationException;
+                }
+                runOnUiThread(() -> { allowCancel = false; controls(); });
                 currentPhase = 0;
                 stagedInstall = false;
                 String cleanup = "";
                 if (touchedDsu) {
                     phase(0, getString(R.string.step_cleanup), true);
-                    try { commandUncancelled(WIPE, 120000).require(); }
-                    catch (Exception e) { cleanup += "\nDSU cleanup failed: " + e.getMessage(); }
+                    try {
+                        commandUncancelled(WIPE, 120000).require();
+                        String status = commandUncancelled("gsi_tool status", 15000).require();
+                        if (InstallPolicy.isInstalled(status)) throw new IOException(getString(R.string.removal_unconfirmed));
+                        log(status + "\n");
+                    } catch (Exception e) { cleanup += "\nDSU cleanup failed: " + e.getMessage(); }
                     try { commandUncancelled("rm -f " + TEMP, 15000).require(); }
                     catch (Exception e) { cleanup += "\nTemporary file cleanup failed: " + e.getMessage(); }
                 }
-                boolean stopped = cancelled || failure instanceof CancellationException;
                 boolean needsCleanup = !cleanup.isEmpty();
                 int outcome = !touchedDsu ? R.string.install_old_kept
                         : needsCleanup ? R.string.install_cleanup_failed : R.string.install_cleaned;
@@ -1152,7 +1220,10 @@ public final class MainActivity extends Activity {
     }
     private Result execute(String shell, long timeout, boolean root, boolean cancellable)
             throws IOException, InterruptedException {
-        Process process = start(shell, root, cancellable);
+        return awaitCommand(start(shell, root, cancellable), shell, timeout, cancellable);
+    }
+    private Result awaitCommand(Process process, String shell, long timeout, boolean cancellable)
+            throws IOException, InterruptedException {
         ProcessOutput out = new ProcessOutput(process.getInputStream(), this::outputLine);
         ProcessOutput err = new ProcessOutput(process.getErrorStream(), this::outputLine);
         Thread stdout = new Thread(out, "command-output"), stderr = new Thread(err, "command-error");
@@ -1220,8 +1291,7 @@ public final class MainActivity extends Activity {
     private void showError(Exception error) {
         log("Error: " + error.getMessage() + "\n");
         runOnUiThread(() -> {
-            statusChip.setTextColor(RED);
-            statusChip.setText(R.string.device_failed);
+            setDeviceStatus(R.string.device_failed, RED);
             showText(compatibilityNote, String.valueOf(error.getMessage()));
         });
     }

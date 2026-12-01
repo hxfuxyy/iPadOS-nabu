@@ -1,18 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Register data from Linux ov8856.c, copyright 2019 Intel Corporation. */
-struct nabu_ov8856_reg {
+struct nabu_sensor_reg {
 	uint16_t address;
 	uint8_t value;
 };
 
 /* 19.2 MHz XVCLK, 360 MHz link frequency, 720 Mb/s per data lane. */
-static const struct nabu_ov8856_reg nabu_ov8856_pll[] = {
+static const struct nabu_sensor_reg nabu_ov8856_pll[] = {
 	{ 0x0100, 0x00 }, { 0x0302, 0x4b }, { 0x0303, 0x01 },
 	{ 0x030b, 0x02 }, { 0x030d, 0x4b }, { 0x031e, 0x0c },
 };
 
 /* Two-lane 1640 x 1232, RAW10, VC0. */
-static const struct nabu_ov8856_reg nabu_ov8856_mode[] = {
+static const struct nabu_sensor_reg nabu_ov8856_mode[] = {
 	{ 0x3000, 0x20 }, { 0x3003, 0x08 }, { 0x300e, 0x20 }, { 0x3010, 0x00 },
 	{ 0x3015, 0x84 }, { 0x3018, 0x32 }, { 0x3021, 0x23 }, { 0x3033, 0x24 },
 	{ 0x3500, 0x00 }, { 0x3501, 0x4c }, { 0x3502, 0xe0 }, { 0x3503, 0x08 },

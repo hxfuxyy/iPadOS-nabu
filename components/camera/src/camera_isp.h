@@ -1,11 +1,3 @@
-/*
- * What the phone's ISP would do with the cameras' RAW10 frames, done by the processor instead
- * (src/camera_isp.c): the levels of a frame, the exposure for the next ones (AE), the white balance
- * (AWB), and a picture: each 2x2 Bayer cell one pixel of colour, scaled to the size asked for, or
- * every pixel (bilinear demosaic) at the sensor's own size; lens shading (a grid of gains per
- * colour), the white balance's and AE's gains, a colour matrix, a gamma; as 8-bit YCbCr 4:2:0 (NV12,
- * full range: CoreVideo's 420f, or video range: 420v) or BGRA.
- */
 #ifndef CAMERA_ISP_H
 #define CAMERA_ISP_H
 
@@ -130,6 +122,7 @@ bool isp_lsc_from_flat(struct isp *isp, const struct hakios_camera_frame *f, con
 void isp_set_ccm(struct isp *isp, const float m[9]);
 /* the tuning in PATH (components/camera/tools/camtuning.py's) in place of the one there was: false, and none, if it is not one */
 bool isp_load_tuning(struct isp *isp, const char *path);
+void isp_release_tuning(struct isp *isp);
 /* the colour matrix and lens shading for a scene of this lux index and colour temperature, from the tuning */
 void isp_tune(struct isp *isp, float lux_index, float cct);
 /* the colour temperature the white balance is at, by the tuning's reference lights (0: there are none) */

@@ -26,6 +26,7 @@ enum {
 struct wcn3990_wmi_service {
 	uint32_t build, abi_revision, rf_chains;
 	uint32_t eeprom_rd, eeprom_rd_ext;
+	uint32_t wireless_modes, low_2g, high_2g, low_5g, high_5g;
 	const uint8_t *mem;
 	unsigned mem_size, count;
 	bool full_reorder, mgmt_tx_wmi, peer_assoc_conf, sync_delete, reg_capabilities;
@@ -85,6 +86,11 @@ wcn3990_wmi_service_parse(const uint8_t *data, unsigned size, struct wcn3990_wmi
 		} else if (tag == WMI_TAG_REG_CAPABILITIES && len >= 36 && !service->reg_capabilities) {
 			service->eeprom_rd = wcn3990_le32(value);
 			service->eeprom_rd_ext = wcn3990_le32(value + 4);
+			service->wireless_modes = wcn3990_le32(value + 16);
+			service->low_2g = wcn3990_le32(value + 20);
+			service->high_2g = wcn3990_le32(value + 24);
+			service->low_5g = wcn3990_le32(value + 28);
+			service->high_5g = wcn3990_le32(value + 32);
 			service->reg_capabilities = true;
 		} else if (tag == WMI_ARRAY_UINT32 && !bitmap) {
 			service->full_reorder = wcn3990_wmi_service_bit(value, len, 65);

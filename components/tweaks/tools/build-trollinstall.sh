@@ -9,3 +9,5 @@ $CC -fobjc-arc -Wall -Wextra -framework Foundation -larchive -o "$OBJ/trollinsta
 $CC -Wall -Wextra -dynamiclib -install_name /Applications/TrollStore.app/persona.dylib \
     -o "$OBJ/trollstore-persona.dylib" "$RN/components/tweaks/trollstore-persona.c"
 "$LDID" -Cadhoc -S "$OBJ/trollstore-persona.dylib"
+$CC -fobjc-arc -Wall -Wextra -framework Foundation -o "$OBJ/uicache" "$RN/components/tweaks/uicache.m"
+"$LDID" -Cadhoc -S"$RN/components/tweaks/uicache.entitlements" "$OBJ/uicache"

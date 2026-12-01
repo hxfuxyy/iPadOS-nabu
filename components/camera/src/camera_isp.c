@@ -1,11 +1,3 @@
-/*
- * The cameras' frames made into pictures by the processor (see camera_isp.h): one pixel per 2x2
- * cell, the nearest cell for each pixel of the picture (previews), or every pixel by bilinear
- * demosaic (stills); per pixel, in this order: the black level off, lens shading (a grid of gains per
- * colour, when there is one), the white balance's and AE's gains, the colour matrix (identity until
- * one is set), sRGB's curve. Grey-world white balance; no noise reduction yet. The colour matrix and
- * the lens shading can come from the camera's own tuning (isp_load_tuning(), isp_tune()).
- */
 #include <fcntl.h>
 #include <math.h>
 #include <stdlib.h>
@@ -221,7 +213,12 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	double target = 0.15 * WHITE, mean = s->mean[1] * isp->digital > 0.5 ? s->mean[1] * isp->digital : 0.5;
 	double bright = s->bright * isp->digital;
 	uint32_t fast = f->frame_lines_min - f->margin, longest = isp->max_frame_lines ? isp->max_frame_lines : 2 * f->frame_lines_min;
+	uint32_t minimum = strcmp(f->chip, "OV8856") == 0 ? 6 : 4;
 	uint32_t lines, gain, frame_lines = 0;
+
+	if (f->frame_lines_max >= f->frame_lines_min && longest > f->frame_lines_max) {
+		longest = f->frame_lines_max;
+	}
 	double digital = 1;
 
 	if (isp->asked && (f->exposure_lines != isp->asked_lines || f->gain != isp->asked_gain)) {
@@ -238,7 +235,7 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	}
 	want = now * pow(ratio, 0.7);
 	if (want <= fast) {
-		lines = want < 4 ? 4 : (uint32_t)want;
+		lines = want < minimum ? minimum : (uint32_t)want;
 		gain = f->gain_unity;
 	} else if (want <= (double)fast * 16) {
 		lines = fast;
@@ -255,6 +252,11 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 			g = (double)f->gain_max / f->gain_unity;
 		}
 		gain = (uint32_t)(g * f->gain_unity);
+	}
+	if (f->gain_max >= f->gain_unity && gain > f->gain_max) {
+		digital *= (double)gain / f->gain_max;
+		digital = digital > 4 ? 4 : digital;
+		gain = f->gain_max;
 	}
 	isp->digital = (float)digital;
 	isp->asked_lines = lines;
@@ -349,8 +351,13 @@ isp_awb(struct isp *isp, const struct isp_stats *s)
 	}
 	r = r < 0.5f ? 0.5f : r > 4 ? 4 : r;
 	b = b < 0.5f ? 0.5f : b > 4 ? 4 : b;
-	isp->wb[0] = isp->wb[0] * 0.9f + r * 0.1f;
-	isp->wb[2] = isp->wb[2] * 0.9f + b * 0.1f;
+	if (isp->wb[0] == 1.0f && isp->wb[2] == 1.0f) {
+		isp->wb[0] = r;
+		isp->wb[2] = b;
+	} else {
+		isp->wb[0] = isp->wb[0] * 0.9f + r * 0.1f;
+		isp->wb[2] = isp->wb[2] * 0.9f + b * 0.1f;
+	}
 }
 
 /* the part of the sensor's cells the picture shows: its middle, in the picture's proportions, 1/zoom of it each way */
@@ -639,9 +646,57 @@ full_line(const struct isp *isp, const struct hakios_camera_frame *f, const int 
     const struct pipe *p, uint8_t *rgb)
 {
 	int w = (int)f->width;
-	float v_pos = f->height > 1 ? (float)y / (f->height - 1) : 0, gains[3] = { 1, 1, 1 };
+	float inv_wm1 = w > 1 ? 1.0f / (w - 1) : 0.0f;
+	float lsc_row[3][LSC_W];
+	bool lsc_on = isp->lsc.on;
 
+	if (lsc_on) {
+		float v_pos = f->height > 1 ? (float)y / (f->height - 1) : 0.0f;
+		float gy = v_pos * (LSC_H - 1);
+		int ly = (int)gy;
+
+		ly = ly < 0 ? 0 : ly > LSC_H - 2 ? LSC_H - 2 : ly;
+		float fy = gy - ly;
+		for (int c = 0; c < 3; c++) {
+			const float *r0 = isp->lsc.gain[c][ly];
+			const float *r1 = isp->lsc.gain[c][ly + 1];
+
+			for (int k = 0; k < LSC_W; k++) {
+				lsc_row[c][k] = r0[k] + (r1[k] - r0[k]) * fy;
+			}
+		}
+	}
+
+	const float lsc_step = inv_wm1 * (LSC_W - 1);
 	for (int x = 0; x < w; x++) {
+		float g0 = 1.0f, g1 = 1.0f, g2 = 1.0f;
+
+		if (lsc_on) {
+			float gx = (float)x * lsc_step;
+			int lx = (int)gx;
+
+			lx = lx < 0 ? 0 : lx > LSC_W - 2 ? LSC_W - 2 : lx;
+			float fx = gx - lx;
+			g0 = lsc_row[0][lx] + (lsc_row[0][lx + 1] - lsc_row[0][lx]) * fx;
+			g1 = lsc_row[1][lx] + (lsc_row[1][lx + 1] - lsc_row[1][lx]) * fx;
+			g2 = lsc_row[2][lx] + (lsc_row[2][lx + 1] - lsc_row[2][lx]) * fx;
+		}
+		if (x > 0 && x + 1 < w && y > 0 && y + 1 < f->height) {
+			int site = ((y & 1) << 1) | (x & 1);
+			int current = colour[site];
+			float raw[3];
+
+			raw[current] = l[1][x];
+			if (current == 1) {
+				raw[colour[site ^ 1]] = (l[1][x - 1] + l[1][x + 1]) * 0.5f;
+				raw[colour[site ^ 2]] = (l[0][x] + l[2][x]) * 0.5f;
+			} else {
+				raw[1] = (l[1][x - 1] + l[1][x + 1] + l[0][x] + l[2][x]) * 0.25f;
+				raw[2 - current] = (l[0][x - 1] + l[0][x + 1] + l[2][x - 1] + l[2][x + 1]) * 0.25f;
+			}
+			pixel(isp, p, raw[0] * g0, raw[1] * g1, raw[2] * g2, rgb + 3 * x);
+			continue;
+		}
 		float sum[3] = { 0, 0, 0 };
 		int n[3] = { 0, 0, 0 };
 
@@ -664,11 +719,8 @@ full_line(const struct isp *isp, const struct hakios_camera_frame *f, const int 
 				}
 			}
 		}
-		if (isp->lsc.on) {
-			lsc_at(isp, w > 1 ? (float)x / (w - 1) : 0, v_pos, gains);
-		}
-		pixel(isp, p, sum[0] / (n[0] ? n[0] : 1) * gains[0], sum[1] / (n[1] ? n[1] : 1) * gains[1],
-		    sum[2] / (n[2] ? n[2] : 1) * gains[2], rgb + 3 * x);
+		pixel(isp, p, sum[0] / (n[0] ? n[0] : 1) * g0, sum[1] / (n[1] ? n[1] : 1) * g1,
+		    sum[2] / (n[2] ? n[2] : 1) * g2, rgb + 3 * x);
 	}
 }
 
@@ -711,15 +763,43 @@ isp_render_full_nv12(const struct isp *isp, const struct hakios_camera_frame *f,
 	}
 }
 
-/* one line (y) of the sensor demosaiced, as 8-bit R, G, B (the unpacked lines around it in this thread's l) */
 static void
-demosaic_row(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t row, const int colour[4],
-    const struct pipe *p, int *const l[3], uint8_t *rgb)
+demosaic_row_cached(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t row,
+    const int colour[4], const struct pipe *p, int *lines[3], int32_t line_y[3], uint8_t *rgb)
 {
+	const int *ptrs[3];
+	int want[3];
+
 	for (int i = 0; i < 3; i++) {
-		unpack_line(f, raw, (int)row - 1 + i, l[i]);
+		int yy = (int)row - 1 + i;
+
+		want[i] = yy < 0 ? 0 : yy >= (int)f->height ? (int)f->height - 1 : yy;
 	}
-	full_line(isp, f, (const int *const *)l, row, colour, p, rgb);
+	for (int i = 0; i < 3; i++) {
+		int hit = -1;
+
+		for (int j = 0; j < 3; j++) {
+			if (line_y[j] == want[i]) {
+				hit = j;
+				break;
+			}
+		}
+		if (hit < 0) {
+			for (int j = 0; j < 3; j++) {
+				if (line_y[j] != want[0] && line_y[j] != want[1] && line_y[j] != want[2]) {
+					hit = j;
+					break;
+				}
+			}
+			if (hit < 0) {
+				hit = i;
+			}
+			unpack_line(f, raw, want[i], lines[hit]);
+			line_y[hit] = want[i];
+		}
+		ptrs[i] = lines[hit];
+	}
+	full_line(isp, f, ptrs, row, colour, p, rgb);
 }
 
 void
@@ -731,8 +811,11 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 	struct pipe p;
 	static __thread int *lines[3];
 	static __thread uint8_t *rows[2], *out[2];
+	static __thread uint32_t *sx0_tab, *sx1_tab;
+	static __thread uint16_t *tx_tab;
 	static __thread uint32_t have_fw, have_width;
 	int32_t cached[2] = { -1, -1 };
+	int32_t line_y[3] = { -2, -2, -2 };
 
 	if (fw > have_fw) {
 		for (int i = 0; i < 3; i++) {
@@ -750,15 +833,33 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 			free(out[i]);
 			out[i] = malloc(3 * (size_t)width);
 		}
+		free(sx0_tab);
+		free(sx1_tab);
+		free(tx_tab);
+		sx0_tab = malloc(sizeof(uint32_t) * width);
+		sx1_tab = malloc(sizeof(uint32_t) * width);
+		tx_tab = malloc(sizeof(uint16_t) * width);
 		have_width = width;
 	}
-	if (lines[2] == NULL || rows[1] == NULL || out[1] == NULL) {
+	if (lines[2] == NULL || rows[1] == NULL || out[1] == NULL || sx0_tab == NULL || sx1_tab == NULL || tx_tab == NULL) {
 		return;
 	}
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
 	pipe_init(isp, &p);
 	float sx_step = 2.0f * cw / width, sy_step = 2.0f * ch / height;
+	for (uint32_t x = 0; x < width; x++) {
+		float sx = 2.0f * x0 + (x + 0.5f) * sx_step - 0.5f;
+		uint32_t sx0 = sx < 0 ? 0 : (uint32_t)sx;
+
+		sx0 = sx0 > fw - 1 ? fw - 1 : sx0;
+		uint32_t sx1 = sx0 + 1 > fw - 1 ? fw - 1 : sx0 + 1;
+		float tx = sx < (float)sx0 ? 0.0f : sx - (float)sx0;
+
+		sx0_tab[x] = 3u * sx0;
+		sx1_tab[x] = 3u * sx1;
+		tx_tab[x] = (uint16_t)(tx * 256.0f + 0.5f);
+	}
 
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		for (int k = 0; k < 2; k++) {
@@ -769,6 +870,7 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 			sy0 = sy0 > f->height - 1 ? f->height - 1 : sy0;
 			sy1 = sy0 + 1 > f->height - 1 ? f->height - 1 : sy0 + 1;
 			ty = sy < (float)sy0 ? 0 : sy - sy0;
+			int32_t ty_q8 = (int32_t)(ty * 256.0f + 0.5f);
 			/* the two lines of the sensor it is between, demosaiced (kept from the line before where they are the same) */
 			for (int n = 0; n < 2; n++) {
 				uint32_t want = n ? sy1 : sy0;
@@ -779,26 +881,24 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 				}
 				/* (into the slot the other line does not need: sy0's for sy1, and sy1's kept for sy0) */
 				slot[n] = n == 1 ? slot[0] ^ 1 : cached[0] == (int32_t)sy1 ? 1 : 0;
-				demosaic_row(isp, f, raw, want, colour, &p, lines, rows[slot[n]]);
+				demosaic_row_cached(isp, f, raw, want, colour, &p, lines, line_y, rows[slot[n]]);
 				cached[slot[n]] = (int32_t)want;
 			}
 			const uint8_t *a = rows[slot[0]], *b = rows[slot[1]];
 			uint8_t *o = out[k];
 
 			for (uint32_t x = 0; x < width; x++) {
-				float sx = 2.0f * x0 + (x + 0.5f) * sx_step - 0.5f, tx;
-				uint32_t sx0 = sx < 0 ? 0 : (uint32_t)sx, sx1;
-
-				sx0 = sx0 > fw - 1 ? fw - 1 : sx0;
-				sx1 = sx0 + 1 > fw - 1 ? fw - 1 : sx0 + 1;
-				tx = sx < (float)sx0 ? 0 : sx - sx0;
+				uint32_t o0 = sx0_tab[x], o1 = sx1_tab[x];
+				int32_t tx = tx_tab[x];
 				uint8_t *px = o + 3 * (isp->turned ? width - 1 - x : x);
 
 				for (int c = 0; c < 3; c++) {
-					float top = a[3 * sx0 + c] + tx * (a[3 * sx1 + c] - a[3 * sx0 + c]);
-					float bottom = b[3 * sx0 + c] + tx * (b[3 * sx1 + c] - b[3 * sx0 + c]);
+					int32_t a0 = a[o0 + c], a1 = a[o1 + c];
+					int32_t b0 = b[o0 + c], b1 = b[o1 + c];
+					int32_t top = (a0 << 8) + tx * (a1 - a0);
+					int32_t bottom = (b0 << 8) + tx * (b1 - b0);
 
-					px[c] = (uint8_t)(top + ty * (bottom - top) + 0.5f);
+					px[c] = (uint8_t)(((top << 8) + ty_q8 * (bottom - top) + (1 << 15)) >> 16);
 				}
 			}
 		}
@@ -915,6 +1015,16 @@ tune_set(const uint8_t **p, const uint8_t *end, struct isp_tune_set *set, size_t
 	return true;
 }
 
+void
+isp_release_tuning(struct isp *isp)
+{
+	if (isp->tuning != NULL) {
+		free(isp->tuning->file);
+		free(isp->tuning);
+		isp->tuning = NULL;
+	}
+}
+
 bool
 isp_load_tuning(struct isp *isp, const char *path)
 {
@@ -924,11 +1034,7 @@ isp_load_tuning(struct isp *isp, const char *path)
 	const uint8_t *p, *end;
 	bool good = false;
 
-	if (isp->tuning != NULL) {
-		free(isp->tuning->file);
-		free(isp->tuning);
-		isp->tuning = NULL;
-	}
+	isp_release_tuning(isp);
 	if (t != NULL && fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 8 && st.st_size < (16 << 20) &&
 	    (t->file = malloc((size_t)st.st_size)) != NULL && read(fd, t->file, (size_t)st.st_size) == st.st_size) {
 		p = t->file;
@@ -956,6 +1062,16 @@ isp_load_tuning(struct isp *isp, const char *path)
 		return false;
 	}
 	isp->tuning = t;
+	/* CamX starts both Nabu sensors' AWB around D50. Seed it from this sensor's own reference. */
+	for (uint32_t i = 0; i < t->refs; i++) {
+		float rg = t->ref[i][0], bg = t->ref[i][1];
+
+		if (t->ref[i][2] == 5000 && rg >= 0.25f && rg <= 2.0f && bg >= 0.25f && bg <= 2.0f) {
+			isp->wb[0] = 1 / rg;
+			isp->wb[2] = 1 / bg;
+			break;
+		}
+	}
 	return true;
 }
 

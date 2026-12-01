@@ -1,102 +1,3 @@
-/*
- * The GPU: an A640 (through command/fence bring-up) or an Adreno of the A660 family (642, 642L, 643), woken step by step up to a picture that
- * it fills and the panel shows. Where its blocks are is the SoC file's adreno { }, what differs
- * from one GPU to the next the board's gpu { }; nothing here is touched unless a boot-arg asks for it.
- *
- * Boot-arg gpu=1, on the phone and with the GPU's firmware in the small image: the GPU is
- * started while the system starts and kept for the window server to draw with (the service
- * HakiosGPU; "the GPU kept on" below). Should a step fail, one line says which, and the system
- * draws in software as it does without the boot-arg.
- *
- * The steps are how this was found out, and they stay for looking: how much of the GPU a kernel
- * under Qualcomm's hypervisor may reach was not known, and an access the hypervisor does not
- * like ends the run, at once or a quarter of a minute later, and often without a word. adreno=N
- * performs steps 1 to N and stops; a step says what it is about to touch before it touches it
- * and what it found after, reads come before writes, and a step that does not find what it
- * needs ends the sequence instead of going on blind.
- *
- *   1  reads   what feeds the GPU from outside: its clocks in the global clock controller, and
- *              the names RPMh knows its supplies by
- *   2  reads   the fuses that say which GPU this is
- *   3  reads   the GPU's own clock controller, as the boot loader left it
- *   4  writes  the "CX" power switch on: the half of the GPU block that is not the 3D core --
- *              the power management processor ("GMU"), the bus interface, the GPU's SMMU
- *   5  writes  the CX clocks on; A660 measures them with the frequency counter.
- *              A640 checks branches/source only: its debug mux is unverified
- *   6  reads   the first words from the GPU block itself: registers of the GMU (among them a
- *              counter that should be seen counting) and of the bus interface
- *   7  reads   the GMU's own channel to RPMh
- *   8  reads   the SMMU in front of the GPU: its ID registers, and which stream goes where
- *   9  reads   that SMMU's first translation context
- *  10  writes  two words into the GMU's memory and reads them back: the way its firmware goes
- *  11  asks    TrustZone questions that pass no memory: whether it takes calls from this kernel,
- *              and which firmware images it says it authenticates
- *  12  asks    TrustZone to check the signature of the GPU's "zap shader", the signed image
- *              without which the 3D core stays locked in secure mode: its header goes from the
- *              small image (the profile zap header) into memory of ours that TrustZone is pointed at
- *  13  writes  page tables for the memory the GMU's firmware asks for, and the SMMU: a
- *              translation context with those tables, and the GMU's requests sent through it
- *  14  writes  the GMU's firmware (the profile GMU image) into its own memory and into that memory
- *  15  writes  A640 RSC/PDC first; checks the firmware-version-specific boot result after
- *              the GMU's configuration, and lets its processor out of reset: the firmware runs
- *  16  writes  the GMU's connection to RPMh; checks HFI queue-ready (not yet an HFI ACK)
- *  17  talks   to the GMU: the tables it needs, and the request to power the 3D core, whose
- *              registers are then read
- *  18  writes  the 3D core's translation context, with its ring and its microcode
- *              (the profile SQE image) in it
- *  19  asks    TrustZone to load the zap shader (and first to give up the one a kernel before
- *              this one may have left; the stop at the end of a run asks for that too)
- *  20  writes  the 3D core's registers; starts its command processor and gives it its first
- *              command
- *  21  commands the 3D core out of secure mode, and to write a word into a page of ours;
- *              A640 repeats NOP/write/fence retirement and checks scratch guards
- *  22  commands a picture filled with three colours, and shows it on the panel
- * When the steps are over, what they started is stopped again, in reverse, and the CX half
- * switched off: nothing of the GPU block outlives the run (its SMMU contexts point into this
- * kernel's memory), and the next one starts from what the phone's own start leaves.
- *
- * The firmware is the phone's own, from /vendor/firmware of its Android. There is no register that holds the chip ID (0x06030500,
- * "qcom,chipid" in the device tree): the fuses of step 2 are all the hardware says about
- * itself, and the GMU's version is a property of its firmware.
- *
- * More boot-args:
- *   adreno_only=K      step K alone (what steps 6 to 10 need, they check for themselves: within
- *                      one session of the loader, power and clocks stay as an earlier run left them)
- *   adreno_skip=MASK   leave out the steps whose bits are set (bit 2 = step 2)
- *   adreno_pause=MS    how long the newest step waits after announcing a group of accesses
- *                      (default 2200). The loader, watching from another core (bootcpu=N), writes
- *                      the end of our log to storage every two seconds, and after a silent reset
- *                      that note is all there is.
- *   adreno_fine=1      the newest step waits like that before every single access
- *   adreno_repeat=N    A640 step 21: N NOP/write/fence cycles (1..4096, default 64)
- *   adreno_zap=0       A640 only: explicit no-ZAP route via RBBM_SECVID_TRUST_CNTL (may trap)
- *   adreno_keep=1      A660 and authenticated A640, with adreno=21: the GPU is not stopped again but kept for the system to draw
- *                      with, through the service HakiosGPU (see "the GPU kept on" below); it is
- *                      given back when the run ends (adreno_dirty=1: left as a panic leaves it)
- *   adreno_dcvs=1      A640 runtime: lowest active OPP after 100 ms idle, boost before submitting
- *   adreno_clock_sample=1  measure the A640 GX clock for the thermal trace
- *   adreno_speed=N     step 17 asks the GMU for the 3D core's Nth speed: 1 315 MHz, 2 450 MHz,
- *                      3 550 MHz (the default: the most this phone's GPU is rated for)
- *   adreno_blind=1     step 20 starts the command processor with its microcode nowhere, and
- *   adreno_stream1=N   step 18 leaves the core's second stream out (0) or gives it an empty
- *                      context of its own (2): what the SMMU then records shows what the core
- *                      asks for. With 0 and the microcode in place the phone resets.
- *   adreno_watch=S     after the last step, say once a second for S seconds (default 20) that
- *                      the machine is still alive, and what was written last
- *   adreno_return=1    when all is over, go back to the loader instead of starting the system
- *   display_probe=1    before any step: read what the firmware left the display controller
- *                      doing (display_probe() below; two clocks are turned on, nothing else written)
- * The system does not go on starting until all of this is over, so that the end of the log is
- * ours; the touch screen driver's start would talk across it (leave touchscreen=1 out).
- *
- * Addresses are from the phone's own device tree ("dt:" below; the nodes qcom,kgsl-3d0@3d00000,
- * qcom,gmu@3d69000, clock-controller@3d90000, qcom,gdsc@3d9106c, kgsl-smmu@3da0000,
- * qfprom@780000), register layouts from Linux, where SC7280 is this SoC: drivers/clk/qcom/
- * {gcc,gpucc}-sc7280.c, gdsc.c, clk-rcg2.c, drivers/gpu/drm/msm/adreno/a6xx_gmu.c with
- * registers/adreno/a6xx{,_gmu}.xml, drivers/iommu/arm/arm-smmu/arm-smmu.h, drivers/soc/qcom/
- * cmd-db.c, drivers/firmware/qcom/qcom_scm{,-smc}.c, drivers/soc/qcom/mdt_loader.c. The phone's
- * vendor kernel agrees on every offset used here, and is the only source for the frequency counter.
- */
 #include <kern/clock.h>
 #include <kern/locks.h>
 #include <libkern/libkern.h>
@@ -3692,7 +3593,7 @@ static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
-#define GPU_DCVS_IDLE_MS        200
+#define GPU_DCVS_IDLE_MS        1000
 
 static uint32_t gpu_recoveries;         /* ... and how many times that has been done in this run */
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */

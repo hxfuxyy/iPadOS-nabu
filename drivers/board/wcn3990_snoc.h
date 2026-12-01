@@ -94,9 +94,9 @@ static struct {
 	unsigned first[2], posted[2], tx_index[3], htt_rx_index, htt_rx_events;
 	uint8_t wmi_endpoint, htt_endpoint, txlog_endpoint, max_endpoints, wmi_credits, wmi_seq, htt_seq;
 	uint8_t ready_mac[6];
-	uint16_t credit_size, wmi_max_message, data_tx_id;
+	uint16_t credit_size, wmi_max_message, data_tx_id, low_5g, high_5g;
 	uint32_t eeprom_rd;
-	bool bound, mgmt_by_ref, peer_assoc_conf, sync_delete, data_tx_pending;
+	bool bound, mgmt_by_ref, peer_assoc_conf, sync_delete, data_tx_pending, has_5g;
 	bool htt_rx_ready, htt_rx_fault, txlog_requested, txlog_ready, txlog_used;
 	unsigned txlog_first, txlog_posted, txlog_frames, txlog_records;
 } wcn3990_dma;
@@ -643,8 +643,9 @@ wcn3990_ce_wmi(void)
 	tell("WCN3990: WMI capabilities mgmt_tx_wmi=%u sync_delete=%u full_reorder=%u\n",
 	    (unsigned)service.mgmt_tx_wmi, (unsigned)service.sync_delete, (unsigned)service.full_reorder);
 	if (service.reg_capabilities) {
-		tell("WCN3990: WMI regulatory EEPROM=%#x ext=%#x RF chains=%u\n",
-		    service.eeprom_rd, service.eeprom_rd_ext, service.rf_chains);
+		tell("WCN3990: WMI regulatory EEPROM=%#x ext=%#x RF chains=%u modes=%#x 2G=%u..%u 5G=%u..%u\n",
+		    service.eeprom_rd, service.eeprom_rd_ext, service.rf_chains, service.wireless_modes,
+		    service.low_2g, service.high_2g, service.low_5g, service.high_5g);
 	}
 	/* Base WCN3990 uses the by-reference format. Constrain this opt-in TX
 	 * path to the stock build tested by the station bring-up. */
@@ -652,6 +653,10 @@ wcn3990_ce_wmi(void)
 	wcn3990_dma.peer_assoc_conf = service.peer_assoc_conf;
 	wcn3990_dma.sync_delete = service.sync_delete;
 	wcn3990_dma.eeprom_rd = service.eeprom_rd;
+	wcn3990_dma.low_5g = (uint16_t)service.low_5g;
+	wcn3990_dma.high_5g = (uint16_t)service.high_5g;
+	wcn3990_dma.has_5g = service.reg_capabilities && service.low_5g >= 4800 &&
+	    service.high_5g >= service.low_5g && service.high_5g <= 6500;
 	wcn3990_dma.txlog_requested &= wcn3990_dma.mgmt_by_ref;
 	unsigned arena_limit = wcn3990_dma.txlog_requested ? WCN3990_TXLOG_RING : WCN3990_HTT_FRAG_BANK;
 	unsigned length = wcn3990_wmi_init_frame(init, endpoint, &service, WCN3990_IOVA + WCN3990_WMI_MEMORY,

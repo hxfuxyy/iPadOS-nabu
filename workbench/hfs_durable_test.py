@@ -23,7 +23,9 @@ STUBS = r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/queue.h>
 #include <sys/time.h>
 
 #define HFS_THAWED 0
@@ -55,6 +57,16 @@ STUBS = r"""
 typedef void *thread_t;
 typedef int vfs_context_t;
 typedef int32_t SInt32;
+
+struct cat_fork { off_t cf_size; uint32_t cf_blocks, cf_vblocks; };
+struct rl_entry { off_t rl_start; TAILQ_ENTRY(rl_entry) rl_link; };
+typedef struct {
+    struct cat_fork ff_data;
+    TAILQ_HEAD(, rl_entry) ff_invalidranges;
+} filefork_t;
+#define ff_size ff_data.cf_size
+#define panic(...) abort()
+static off_t hfs_blk_to_bytes(uint32_t blocks, uint32_t size) { return (off_t)blocks * size; }
 
 struct hfsmount {
     int hfs_mutex, hfs_flags, hfs_freeze_state, hfs_global_lock;
@@ -218,6 +230,20 @@ static void reset(struct hfsmount *mp)
 
 int main(void)
 {
+    filefork_t fork = { .ff_data = { .cf_size = 32768, .cf_blocks = 1 } };
+    struct cat_fork saved;
+    TAILQ_INIT(&fork.ff_invalidranges);
+    assert(hfs_prepare_fork_for_update(&fork, NULL, &saved, 4096) == &saved);
+    assert(saved.cf_size == 4096 && saved.cf_blocks == 1 && fork.ff_size == 32768);
+
+    fork.ff_data.cf_blocks = 8;
+    assert(hfs_prepare_fork_for_update(&fork, NULL, &saved, 4096) == &fork.ff_data);
+    fork.ff_data.cf_vblocks = 4;
+    struct rl_entry unwritten = { .rl_start = 8192 };
+    TAILQ_INSERT_HEAD(&fork.ff_invalidranges, &unwritten, rl_link);
+    assert(hfs_prepare_fork_for_update(&fork, NULL, &saved, 4096) == &saved);
+    assert(saved.cf_size == 8192 && saved.cf_blocks == 4 && fork.ff_size == 32768);
+
     struct hfsmount mp;
     reset(&mp);
     assert(hfs_checkpoint(&mp, "idle checkpoint", false, now_ms + HFS_CHECKPOINT_WAIT_MS) == 0);
@@ -365,6 +391,7 @@ int main(void)
 def main():
     ops = (ROOT / "hfs_vfsops.c").read_text()
     utils = (ROOT / "hfs_vfsutils.c").read_text()
+    vnops = (ROOT / "hfs_vnops.c").read_text()
     functions = [function(utils, name) for name in (
         "hfs_schedule_checkpoint", "hfs_uptime_ms", "hfs_log_wait",
         "hfs_checkpoint_sleep", "hfs_begin_data_write", "hfs_end_data_write",
@@ -374,6 +401,7 @@ def main():
     functions.extend(function(ops, name) for name in (
         "hfs_checkpoint_transaction", "hfs_checkpoint", "hfs_publish_clean", "hfs_syncer_stop",
     ))
+    functions.append(function(vnops, "hfs_prepare_fork_for_update"))
     with tempfile.TemporaryDirectory(prefix="hfs-durable-test-") as directory:
         source = Path(directory) / "checkpoint.c"
         binary = source.with_suffix("")

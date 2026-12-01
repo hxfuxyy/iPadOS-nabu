@@ -1,9 +1,3 @@
-/*
- * The SoC's SMMU (an Arm MMU-500, "SMMUv2"), as the drivers that give a device its own addresses in it
- * use it: the global registers (the stream match and stream-to-context registers, the context banks'
- * attributes) and those of a context bank, at its own page. What a driver writes into them, and which
- * stream and context are its, is the driver's.
- */
 #ifndef _HAKIOS_SMMU_H
 #define _HAKIOS_SMMU_H
 
@@ -44,5 +38,17 @@
 #define SMMU_TCR2               (1u | 1u << 4 | 7u << 15)       /* 36 bits of physical address, 16 of context tag */
 #define SMMU_MAIR0              0xf404ff44      /* Linux's: 0 uncached, 1 cached, 2 device */
 #define SMMU_FSR_ALL            0xc00001fe      /* every kind of fault, and "several" */
+
+/* The Qualcomm implementation can ignore FAULT writes and translate BYPASS
+ * writes into FAULT. Retry only on an inactive slot in 15-bit SID mode. */
+static inline bool
+hakios_smmu_retry_fault_restore(uint32_t scr0, uint32_t old_smr, uint32_t smr,
+    uint32_t old_s2cr, uint32_t s2cr, uint32_t context)
+{
+	return (scr0 & 0x409) == 0x400 && !(old_smr & (1u << 31)) && smr == old_smr &&
+	       old_s2cr == 0x200ff && s2cr == context;
+}
+
+#define SMMU_QCOM_FAULT_RETRY 0x100ffu
 
 #endif /* _HAKIOS_SMMU_H */

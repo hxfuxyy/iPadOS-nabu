@@ -1,15 +1,3 @@
-/*
- * Which pins the sound driver (drivers/board/sound.c) sets up for the speakers' TDM
- * interface, which it watches to see the interface's clock run, and how it gives the audio DSP its view of
- * the buffers through the apps SMMU. The driver is compiled as it is into a host program; of the hardware
- * the pin controller's registers and the SMMU's are modelled. What is tested: the four pins it sets up are
- * the board's speaker { } sound-pins, with the board's function; the bit clock and frame sync it watches
- * are the first two of them -- on a board whose pins are not the first phone's, too; a free match register
- * and context of the SMMU are found and set up with page tables of the buffers, and put back as found; and
- * what the boot chain set up for somebody else is left alone.
- *
- *   sound_driver_test SCENARIO
- */
 #include "fakekernel.h"
 
 extern char log_text[];
@@ -171,6 +159,7 @@ bool hakios_speaker_healthy(void) { return false; }
 void hakios_speaker_stop(void) { }
 void hakios_speaker_quiesce(void) { }
 uint32_t hakios_speaker_monitor(bool tell __unused) { return 0; }
+int hakios_orientation_get(void) { return 0; }
 void hakios_guard_configure(bool hpf __unused, uint32_t gain __unused) { }
 void hakios_guard_attenuation(uint32_t below __unused) { }
 void hakios_guard_monitor(uint32_t below __unused) { }
@@ -554,8 +543,8 @@ nabu_quad_pcm(void)
 	CHECK(!memcmp(samples, quad, sizeof(quad)), "TDM slot order TR, BR, TL, BL");
 	CHECK(samples[8] == 0 && samples[4 * PERIOD_FRAMES - 1] == 0 &&
 	    samples[4 * PERIOD_FRAMES] == 0x5555, "quad period padded with silence within its page");
-	CHECK(cs35l41_volume_value(0) == ((0x800 - 336) << 3) &&
-	    cs35l41_volume_value(CS35_DEFAULT_BELOW) == ((0x800 - 384) << 3) &&
+	CHECK(cs35l41_volume_value(0) == ((0x800 - 96) << 3) &&
+	    cs35l41_volume_value(CS35_DEFAULT_BELOW) == ((0x800 - 108) << 3) &&
 	    cs35l41_volume_value(UINT32_MAX) == CS35_MUTE, "default level, loudness ceiling and mute");
 }
 

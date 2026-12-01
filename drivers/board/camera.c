@@ -1,78 +1,3 @@
-/*
- * Xiaomi Pad 5 (SM8150) uses camera=1 for the sensor probe and camera=2
- * for the front RAW10 capture in camera_nabu.h.
- *
- * Cameras on an SM7325's camera blocks. How each sensor is wired is the board's camera { } and its
- * sensor@N nodes; where the camera's blocks and clocks are, the SoC file's camera { }; what each sensor
- * chip is (chips[] below), and how the clock controller's PLLs are set up and its clocks divided, this
- * file's. It was written on a phone with four: the macro one, an OmniVision OV02B10 (2 MP,
- * "<phone>_aac_ov02b10_macro"), the wide one, a Samsung S5KHM2SD (108 MP, "<phone>_sunny_s5khm2sd_wide"),
- * the front one and the ultra-wide one, described below as an example. Every number was found on
- * that phone, from Android's own device tree (cam-sensor0 to cam-sensor3 and
- * what they point to), the sensors' module files of Android's camera stack (/vendor/lib64/camera/com.qti.sensormodule.<phone>_*.bin: the
- * slave address, the chip ID and where it is read, the power sequence, the tables) and the drivers
- * of the phone's open kernel (its device package names the tree: cam_sensor_util.c, qcom_pm8008-regulator.c,
- * camcc-yupik.c, gdsc-regulator.c, pinctrl-yupik.c, pinctrl-spmi-gpio.c, cam_csiphy_*), read as
- * data. The macro one (the others' differences are in the board file, chips[] below and capture_sensor()):
- *
- *   the sensor     on CCI 1, master 0 (GPIO 73 data, 74 clock, function cci_i2c, internal pull-ups),
- *                  slave address 0x3c; done by hand here, as the other drivers do their I2C (the
- *                  two pins taken for each transaction and given back as they were found)
- *   chip ID        Android reads it as a 16-bit register at the 16-bit address 0x0203 and wants
- *                  0x002b (mask 0xffff); done the same way here
- *   reset          GPIO 77, high = running
- *   MCLK           camcc's mclk2 (RCG 0xe038, branch 0xe050) at 19.2 MHz on GPIO 66 (function
- *                  cam_mclk, 4 mA); Android takes the 19.2 MHz from camcc's PLL2 (M/N 1/75), here
- *                  it is the crystal's own 19.2 MHz (the RCG's source 0), with no PLL to start.
- *                  Before it Android switches on the camera's top power domain ("cam_clk":
- *                  titan_top_gdsc, camcc 0xc194), and so does this.
- *   VDIG (DOVDD)   PM8008i's LDO6 at 1.8 V; VANA (AVDD) its LDO7 at 2.8 V (the device tree's
- *                  voltages, normal power mode for the load Android asks). The PM8008i is on the
- *                  serial engine 1's I2C (GPIO 4 data, 5 clock; addresses 0x08 for the chip, 0x09
- *                  for the regulators, 16-bit registers), done by hand too; its reset pin is
- *                  PM8350C GPIO 3 (output high, as Android's pinctrl "pm8008i_active" has it)
- *   power-up       (the module file's): reset low, 1 ms; VDIG on; VANA on, 2 ms; MCLK on, 4 ms;
- *                  reset high, 9 ms. Power-down: MCLK off; reset low, 1 ms; VANA off, 7 ms; VDIG off.
- *                  (Both are read from the sensor's table at run time, as the wide one's are.)
- *
- * The wide one: CCI 0 master 1 (GPIO 71/72), slave address 0x20, chip ID 0xfad2 at 0x0000, reset
- * GPIO 21, MCLK1 (RCG 0xe01c, branch 0xe034, GPIO 65); VDIG the PM8008i's LDO1 at 1.0 V, VIO its
- * LDO5 at 1.8 V, VANA a fixed 2.8 V regulator that GPIO 106 switches; three C-PHY trios into
- * CSIPHY 1.
- *
- * The front one, an OmniVision OV16A1Q (16 MP, cam-sensor1): CCI 0 master 0 (GPIO 69/70), slave
- * 0x10, chip ID 0x1641 at 0x300b, reset GPIO 20, MCLK0 (GPIO 64); VANA LDO3 at 2.8 V, VDIG LDO2 at
- * 1.2 V, VIO LDO5 at 1.8 V; four D-PHY lanes into CSIPHY 0.
- *
- * The ultra-wide one, a Samsung S5K4H7 (8 MP, cam-sensor3): CCI 1 master 1 (GPIO 75/76), slave
- * 0x2d, chip ID 0x487b at 0x0000, reset GPIO 78, MCLK3 (GPIO 67) at the 24 MHz its module file
- * asks for, from camcc's PLL2 (Android's 1440 MHz Zonda configuration); VANA LDO4 at 2.8 V, VIO
- * LDO5 at 1.8 V, VDIG a fixed 1.2 V regulator that GPIO 108 switches; four D-PHY lanes into CSIPHY 3.
- *
- * Nothing here is done unless a boot-arg asks for it:
- *
- *   cam=1   a look, reading only: the camera's clocks and power domain as they are, the pins, the
- *           PM8008i's reset pin, and if it is out of reset the PM8008i itself (its chip enable and
- *           the two LDOs)
- *   cam=2   ... and the sensor powered up as Android powers it, its chip ID read, and powered
- *           down again (every write read back)
- *   cam=3   the CSID's test pattern through RDI 0 and IFE-lite 0 into memory, which the loader hands
- *           to the host after the run (the first generation's xl camera): the camera subsystem's rails, PLL, clocks, SMMU
- *           and blocks without the sensor (capture_tpg() below)
- *   cam=4   the sensor's own frames that way, through its CSIPHY (capture_sensor() below)
- *
- * Which sensor it works on is the board's: see sensors_from_board() below.
- *
- * Limits, whatever asks: Android's voltages only (each sensor's supplies as the board's sensor@N gives
- * them, from the device tree; nothing else is ever written to the LDOs' set points); only the registers named above are written (a list each, checked at every
- * write) and each is read back; any write that does not read back, a regulator that is not ready
- * in time or reports over-current, a byte nobody acknowledges, and everything is switched off again
- * in the power-down's order and nothing more is done. At the run's end (and on a panic's way out)
- * whatever was switched on is switched off. Everything that was found switched on is left on.
- * The camera subsystem's own registers (camcc's PLL0 and the clocks named there, the sensor's CSIPHY,
- * CSID-lite 0, IFE-lite 0, one match register and context of the SMMU) are written the same way, read back
- * where they keep what they are given, and taken back in the reverse order.
- */
 #include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
@@ -99,6 +24,7 @@
 
 static uint32_t level;
 static bool broken, leaving, nabu_camera;
+static uint32_t nabu_camera_mode;
 
 HAKIOS_DEFINE_SAY(!leaving && ml_get_interrupts_enabled())
 
@@ -2033,10 +1959,19 @@ camera_smmu_restore(void)
 {
 	wr(smmu + SMMU_SMR(smmu_match), smmu_old_smr);
 	wr(smmu + SMMU_S2CR(smmu_match), smmu_old_s2cr);
+	uint32_t smr = rd(smmu + SMMU_SMR(smmu_match));
+	uint32_t s2cr = rd(smmu + SMMU_S2CR(smmu_match));
+	if (hakios_smmu_retry_fault_restore(rd(smmu + SMMU_SCR0), smmu_old_smr, smr,
+	    smmu_old_s2cr, s2cr, smmu_context_n)) {
+		wr(smmu + SMMU_S2CR(smmu_match), SMMU_QCOM_FAULT_RETRY);
+		s2cr = rd(smmu + SMMU_S2CR(smmu_match));
+	}
 	wr(smmu_context + SMMU_CB_SCTLR, 0);
-	if (rd(smmu + SMMU_SMR(smmu_match)) != smmu_old_smr ||
-	    rd(smmu + SMMU_S2CR(smmu_match)) != smmu_old_s2cr ||
-	    (rd(smmu_context + SMMU_CB_SCTLR) & 1) || !camera_smmu_sync()) {
+	bool synced = camera_smmu_sync();
+	if (smr != smmu_old_smr || s2cr != smmu_old_s2cr ||
+	    (rd(smmu_context + SMMU_CB_SCTLR) & 1) || !synced) {
+		say("camera: SMMU restore match %u context %u: SMR %#x expected %#x, S2CR %#x expected %#x, TLB sync %s\n",
+		    smmu_match, smmu_context_n, smr, smmu_old_smr, s2cr, smmu_old_s2cr, synced ? "done" : "timed out");
 		say("camera: SMMU detach failed, retaining the DMA mapping and allocations\n");
 		camera_smmu_detach_failed = true;
 		return false;
@@ -2049,6 +1984,7 @@ camera_smmu_restore(void)
 	wr(smmu_context + SMMU_CB_SCTLR, camera_smmu_old_cb[0]);
 	camera_smmu_saved = smmu_on = false;
 	smmu_match = ~0u;
+	say("camera: SMMU match and context restored\n");
 	return true;
 }
 
@@ -3159,7 +3095,7 @@ enum { PLACE_FREE, PLACE_WRITING, PLACE_READY, PLACE_READING };
 static LCK_GRP_DECLARE(darwin_lck_grp, "hakios-camera");
 static LCK_MTX_DECLARE(darwin_lock, &darwin_lck_grp);
 static struct {
-	uint8_t         state;
+	uint8_t         state, sensor;
 	uint64_t        sequence, time;
 	uint32_t        exposure_lines, gain, frame_lines;
 } place[RING];
@@ -3190,6 +3126,8 @@ static int darwin_source = SOURCE_SENSOR;
 /* HAKIOS_CAMERA_SENSOR: the sensor (and mode) to change to, taken between sessions */
 static volatile unsigned darwin_switch_to;         /* 1 + the sensor's index; 0: none asked for */
 static uint32_t darwin_switch_mode;
+static uint32_t nabu_camera_session, nabu_capture_session;
+static unsigned nabu_camera_failures;
 
 static uint64_t
 darwin_ms(void)
@@ -3694,11 +3632,20 @@ camdev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused 
 static int
 camdev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
+	lck_mtx_lock(&darwin_lock);
 	darwin_open = false;
 	darwin_wanted = false;
+	if (nabu_camera_mode == 3) {
+		__atomic_add_fetch(&nabu_camera_session, 1, __ATOMIC_RELAXED);
+		nabu_camera_failures = 0;
+	}
+	lck_mtx_unlock(&darwin_lock);
 	wakeup(DARWIN_OPEN_CHANNEL);
+	wakeup(&darwin_frames_done);
 	return 0;
 }
+
+static void nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor);
 
 static int
 camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
@@ -3716,7 +3663,7 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		wakeup(DARWIN_OPEN_CHANNEL);
 	}
 	for (;;) {
-		if (broken) {
+		if (broken || (nabu_camera_mode == 3 && nabu_camera_failures >= 2)) {
 			lck_mtx_unlock(&darwin_lock);
 			return EIO;
 		}
@@ -3753,29 +3700,36 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	bzero(&f, sizeof(f));
 	memcpy(f.magic, HAKIOS_CAMERA_MAGIC, 8);
 	f.header_bytes = sizeof(f);
-	f.width = darwin_mode->width;
-	f.height = darwin_mode->height;
-	f.stride = RAW10_STRIDE(darwin_mode->width);
-	f.format = 1;
-	f.bayer = darwin_source == SOURCE_CSID_TPG ? 0 : darwin_source == SOURCE_SENSOR_PATTERN ? hw->pattern_bayer : hw->bayer;
-	f.black = 64;
+	if (nabu_camera_mode == 3) {
+		nabu_darwin_frame(&f, place[b].sensor);
+		f.exposure_lines = place[b].exposure_lines;
+		f.gain = place[b].gain;
+		frame_bytes = f.stride * f.height;
+	} else {
+		f.width = darwin_mode->width;
+		f.height = darwin_mode->height;
+		f.stride = RAW10_STRIDE(darwin_mode->width);
+		f.format = 1;
+		f.bayer = darwin_source == SOURCE_CSID_TPG ? 0 : darwin_source == SOURCE_SENSOR_PATTERN ? hw->pattern_bayer : hw->bayer;
+		f.black = 64;
+		f.exposure_lines = place[b].exposure_lines;
+		f.line_ns = darwin_line_ns;
+		f.gain = place[b].gain;
+		f.gain_unity = GAIN_UNITY;
+		f.gain_max = GAIN_MAX;
+		f.frame_lines = place[b].frame_lines;
+		f.frame_lines_min = darwin_mode->frame_length;
+		f.frame_lines_max = FRAME_LINES_MAX;
+		f.margin = EXPOSURE_MARGIN;
+		f.sensor = hw_index;
+		f.focus = af_position;
+		strlcpy(f.chip, hw->chip, sizeof(f.chip));
+		f.upside_down = hakios_board()->cameras.sensors[hw_index].upside_down;
+		f.darwin_back = hakios_board()->cameras.darwin_sensor;
+		f.darwin_front = hakios_board()->cameras.darwin_front;
+	}
 	f.sequence = place[b].sequence;
 	f.time = place[b].time;
-	f.exposure_lines = place[b].exposure_lines;
-	f.line_ns = darwin_line_ns;
-	f.gain = place[b].gain;
-	f.gain_unity = GAIN_UNITY;
-	f.gain_max = GAIN_MAX;
-	f.frame_lines = place[b].frame_lines;
-	f.frame_lines_min = darwin_mode->frame_length;
-	f.frame_lines_max = FRAME_LINES_MAX;
-	f.margin = EXPOSURE_MARGIN;
-	f.sensor = hw_index;
-	f.focus = af_position;
-	strlcpy(f.chip, hw->chip, sizeof(f.chip));
-	f.upside_down = hakios_board()->cameras.sensors[hw_index].upside_down;
-	f.darwin_back = hakios_board()->cameras.darwin_sensor;
-	f.darwin_front = hakios_board()->cameras.darwin_front;
 	lck_mtx_unlock(&darwin_lock);
 
 	error = uiomove((caddr_t)&f, (int)MIN(sizeof(f), (size_t)uio_resid(uio)), uio);
@@ -3785,7 +3739,9 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		uint64_t t0 = mach_absolute_time(), t1, t2;
 
 		/* (what the IFE wrote went past the processor's caches) */
-		hakios_cache_flush(at, at + n);
+		if (nabu_camera_mode != 3) {
+			hakios_cache_flush(at, at + n);
+		}
 		t1 = mach_absolute_time();
 		error = uiomove((caddr_t)at, (int)n, uio);
 		t2 = mach_absolute_time();
@@ -3856,6 +3812,17 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	if ((error = uiomove((caddr_t)&c, sizeof(c), uio)) != 0) {
 		return error;           /* (the writer's memory could not be read: its own error, not "invalid") */
 	}
+	if (nabu_camera_mode == 3 && c.command != HAKIOS_CAMERA_KEEP && c.command != HAKIOS_CAMERA_EXPOSURE) {
+		if (c.command != HAKIOS_CAMERA_SENSOR || c.a >= 2) {
+			return ENOTSUP;
+		}
+		lck_mtx_lock(&darwin_lock);
+		darwin_switch_to = c.a + 1;
+		darwin_given = darwin_frames_done;
+		lck_mtx_unlock(&darwin_lock);
+		wakeup(DARWIN_OPEN_CHANNEL);
+		return 0;
+	}
 	if (c.command == HAKIOS_CAMERA_EXPOSURE) {
 		lck_mtx_lock(&darwin_lock);
 		darwin_ask.lines = c.a;
@@ -3889,9 +3856,19 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	return EINVAL;
 }
 
+static int
+camdev_ioctl(__unused dev_t dev, u_long cmd, caddr_t arg, __unused int flags, __unused struct proc *p)
+{
+	if (cmd != HAKIOS_CAMERA_GET_PORTS || nabu_camera_mode != 3) {
+		return ENOTTY;
+	}
+	*(uint32_t *)arg = HAKIOS_CAMERA_PORT_BACK | HAKIOS_CAMERA_PORT_FRONT;
+	return 0;
+}
+
 static const struct cdevsw camdev_cdevsw = {
 	.d_open = camdev_open, .d_close = camdev_close, .d_read = camdev_read, .d_write = camdev_write,
-	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_ioctl = camdev_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 

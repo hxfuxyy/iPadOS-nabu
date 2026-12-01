@@ -1,59 +1,3 @@
-/*
- * HakiosAudio.driver: the output device of Darwin on this machine.
- *
- * Audio devices reach the audio server's hardware layer (the "HAL" of CoreAudio, inside
- * audiomxd on iPadOS 27) in two ways: kernel drivers through IOAudio2 -- that is how an iPhone's own
- * speaker, codec and microphones arrive, and none of it exists here -- and plug-ins in
- * /System/Library/Audio/Plug-Ins/HAL, which is how Bluetooth, AirPlay, CarPlay and USB audio
- * arrive. This is such a plug-in. Its interface is the one macOS documents for user-space
- * audio drivers (AudioServerPlugIn: a CFPlugIn with one COM-style table of functions; the HAL
- * asks for objects and their properties, then runs the I/O); the Darwin SDK has no header for it,
- * so what is needed of it is declared below.
- *
- * Above the HAL sits the virtual audio device (/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin),
- * through which everything in Darwin is routed. It knows an iPhone's own devices by their names
- * (their UIDs) and makes a port of each: "Speaker" becomes the speaker port, the route an iPhone
- * with nothing plugged in plays through, with a volume, the volume display and the place in
- * Control Center that go with it. So this presents four devices under those names:
- *
- *   "Speaker"   an output whose samples are written in stereo to /dev/hakios-audio, where the
- *               kernel takes them to whatever can play them (see sys/board/audio.h), and a
- *               stereo input on the phone profile (on an iPhone: what the amplifiers measure).
- *               The iPad 9 speaker is output-only, with a separate Digital Mic device.
- *   "Hawking"   one silent input and nothing else. The virtual audio device will not build the
- *               speaker route without a second virtual device of its own (its type 'vhaw', a
- *               mandatory companion of the default one in the iPhone X's routing tables) whose
- *               only port is this input; without it everything stays on the null port.
- *   "Actuator"  one output of one channel: the iPhone's Taptic Engine, on which Darwin plays its
- *               haptics as waveforms (through the chain 'd22_actuator_general'); its samples go to
- *               the kernel's motor driver, /dev/hakios-haptic (see actuator_write())
- *   "Codec"     on an iPhone, the audio codec that the built-in
- *               microphones are on, of which the virtual audio device makes the built-in microphone
- *               port; its samples come from the kernel, /dev/hakios-mic (the phone's main
- *               microphone, boot-arg mic=4), which listens only while this input runs (see codec_read()).
- *               The iPad 9 built-in input has UID "Digital Mic".
- *
- * CoreAudio's own null device ("Null_Device", described in the framework's Info.plist, playing
- * into nowhere) stays as it is: it is the only device the virtual audio device takes while it
- * starts, and ours are taken a moment later, when it says it allows all devices.
- *
- * VirtualAudio applies the emulated product's speaker chain before writing to the speaker port.
- * On iPad 9 the AID2003/AID2004 graphs supply zero telemetry internally and output four channels
- * in left/left/right/right order.
- * The driver folds those pairs to the stereo kernel ABI before the board's own speaker mapping.
- *
- * The speaker takes its clock from completed ADSP DMA periods when the kernel provides them.
- * The other devices and kernels without a playback clock use mach_absolute_time().
- *
- * The speaker's output has a volume control, as the iPhone's own speaker has: what is set on it
- * goes to the kernel (ioctl HAKIOS_AUDIO_SET_VOLUME), which sets the amplifiers' level by it -- on
- * the phone, so far under the loudest it allows. Its scale is 48 dB in a straight line of
- * decibels, 3 dB for each of Darwin's sixteen steps; 0 is silence. What Darwin does with it (the phone,
- * 15 October): the virtual audio device sets it once, to its top (0 dB), when it takes the
- * device, and leaves it there -- its routing tables keep the iPhone X's speaker in software volume
- * mode, so the volume buttons and Control Center scale the samples themselves, and at 0 what is
- * written is silence (on which the kernel keeps the amplifiers off).
- */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreAudioTypes/CoreAudioTypes.h>
@@ -1073,6 +1017,14 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		*size = sizeof(Float32);
 		return 0;
 	}
+#ifdef HAKIOS_AUDIO_IPAD9
+	if (object == OBJECT_CODEC_SOURCE && address->mSelector == kAudioSelectorControlPropertyCurrentItem &&
+	    v.size > sizeof(UInt32) && room == sizeof(UInt32)) {
+		say("hakios: audio: Digital Mic current selector: HAL requested one of %u items\n",
+		    (unsigned)(v.size / sizeof(UInt32)));
+		v.size = sizeof(UInt32);
+	}
+#endif
 	if (v.size > room) {
 		/* a list may be asked for in part; anything else must fit */
 		if (address->mSelector != kAudioObjectPropertyOwnedObjects && address->mSelector != kAudioDevicePropertyStreams &&
@@ -1265,13 +1217,14 @@ static int mic = -1;
 static UInt64 mic_frames, mic_heard, mic_short;
 static int mic_peak;
 
-static void
+static bool
 codec_open(void)
 {
 	mic = open("/dev/hakios-mic", O_RDONLY | O_NONBLOCK);
 	mic_frames = mic_heard = mic_short = 0;
 	mic_peak = 0;
 	say("hakios: audio: the microphone is listened to (/dev/hakios-mic: %s)\n", mic < 0 ? strerror(errno) : "open");
+	return mic >= 0;
 }
 
 static void
@@ -1370,6 +1323,17 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 			volume_to_kernel();
 		}
 	}
+	if (object == OBJECT_CODEC && d->running == 0) {
+		bool opened = codec_open();
+#ifdef HAKIOS_AUDIO_NABU
+		if (!opened) {
+			pthread_mutex_unlock(&lock);
+			return kAudioHardwareNotRunningError;
+		}
+#else
+		(void)opened;
+#endif
+	}
 	first = d->running++ == 0;
 	if (first) {
 		d->timestamp = d->anchor = mach_absolute_time();
@@ -1382,8 +1346,6 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 			__atomic_store_n(&d->refused, 0, __ATOMIC_RELAXED);
 			say("hakios: audio: Speaker StartIO client %u (%s: %s)\n",
 			    (unsigned)client, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
-		} else if (object == OBJECT_CODEC) {
-			codec_open();
 		}
 	}
 	pthread_mutex_unlock(&lock);

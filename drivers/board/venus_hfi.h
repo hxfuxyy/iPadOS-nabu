@@ -1,6 +1,3 @@
-/* Iris1/Venus HFI Gen1 wire layout. All lengths and ring indices are in words
- * except for the packet length, table metadata and device addresses.
- */
 #ifndef HAKIOS_VENUS_HFI_H
 #define HAKIOS_VENUS_HFI_H
 
@@ -32,13 +29,85 @@ enum {
 	VENUS_EVENT_NOTIFY = 0x21001,
 	VENUS_SESSION_PROPERTY_INFO = 0x221009,
 	VENUS_FRAME_SIZE = 0x1001,
+	VENUS_UNCOMPRESSED_FORMAT_SELECT = 0x1003,
+	VENUS_NAL_STREAM_FORMAT_SELECT = 0x100b,
+	VENUS_VDEC_MULTI_STREAM = 0x1003001,
+	VENUS_PLANE_CONSTRAINTS = 0x201002,
 	VENUS_BUFFER_REQUIREMENTS = 0x202001,
 	VENUS_CODEC_POWER_CONTROL = 5,
 	VENUS_IMAGE_VERSION = 6,
 	VENUS_ARCH_OX = 1,
 	VENUS_DECODER = 2,
 	VENUS_H264 = 2,
+	VENUS_BUFFER_INPUT = 1,
+	VENUS_BUFFER_OUTPUT = 2,
+	VENUS_BUFFER_OUTPUT2 = 3,
+	VENUS_COLOR_NV12 = 2,
+	VENUS_COLOR_NV12_UBWC = 0x8002,
+	VENUS_NAL_START_CODES = 1,
+	VENUS_BUFREQ_HEADER_WORDS = 5,
+	VENUS_BUFREQ_WORDS = 8,
 };
+
+struct venus_h264_nv12 {
+	uint32_t input_size[8], output_size[8], dpb_format[7], output_format[7], output_planes[15];
+	uint32_t primary[7], secondary[7], input_format[6];
+};
+
+static inline struct venus_h264_nv12
+venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
+{
+	return (struct venus_h264_nv12) {
+		.input_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_FRAME_SIZE, VENUS_BUFFER_INPUT, width, height },
+		.output_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_FRAME_SIZE, VENUS_BUFFER_OUTPUT2, width, height },
+		.dpb_format = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_UNCOMPRESSED_FORMAT_SELECT, VENUS_BUFFER_OUTPUT, VENUS_COLOR_NV12_UBWC },
+		.output_format = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_UNCOMPRESSED_FORMAT_SELECT, VENUS_BUFFER_OUTPUT2, VENUS_COLOR_NV12 },
+		.output_planes = { 60, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_PLANE_CONSTRAINTS, VENUS_BUFFER_OUTPUT2, 2, 128, 8192, 32, 256, 128, 8192, 16, 256 },
+		.primary = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VDEC_MULTI_STREAM, VENUS_BUFFER_OUTPUT, 0 },
+		.secondary = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VDEC_MULTI_STREAM, VENUS_BUFFER_OUTPUT2, 1 },
+		.input_format = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_NAL_STREAM_FORMAT_SELECT, VENUS_NAL_START_CODES },
+	};
+}
+
+static inline bool
+venus_hfi_is_bufreq(const uint32_t *packet, unsigned words, uint32_t session)
+{
+	return words >= VENUS_BUFREQ_HEADER_WORDS + VENUS_BUFREQ_WORDS && words <= VENUS_PACKET_WORDS &&
+	    (words - VENUS_BUFREQ_HEADER_WORDS) % VENUS_BUFREQ_WORDS == 0 && packet[0] == words * 4 &&
+	    packet[1] == VENUS_SESSION_PROPERTY_INFO && packet[2] == session && packet[3] == 1 &&
+	    packet[4] == VENUS_BUFFER_REQUIREMENTS;
+}
+
+static inline bool
+venus_hfi_has_decode_buffers(const uint32_t *packet, unsigned words, uint32_t session)
+{
+	unsigned found = 0;
+
+	if (!venus_hfi_is_bufreq(packet, words, session)) {
+		return false;
+	}
+	for (unsigned i = VENUS_BUFREQ_HEADER_WORDS; i < words; i += VENUS_BUFREQ_WORDS) {
+		uint32_t type = packet[i];
+
+		if (type == VENUS_BUFFER_INPUT || type == VENUS_BUFFER_OUTPUT || type == VENUS_BUFFER_OUTPUT2) {
+			unsigned mask = 1u << type;
+
+			if ((found & mask) || !packet[i + 1]) {
+				return false;
+			}
+			found |= mask;
+		}
+	}
+	return found == ((1u << VENUS_BUFFER_INPUT) | (1u << VENUS_BUFFER_OUTPUT) | (1u << VENUS_BUFFER_OUTPUT2));
+}
 
 struct venus_queue {
 	uint32_t status, start, type, words, packet_size, drops;

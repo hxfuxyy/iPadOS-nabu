@@ -1,4 +1,3 @@
-/* Opt-in SM8150 Iris1 firmware and HFI diagnostic on nabu. */
 #include <kern/locks.h>
 #include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
@@ -395,11 +394,11 @@ venus_boot(struct venus *v, const struct venus_firmware *fw)
 			for (unsigned i = 0; i < fw->count; i++) {
 				const struct elf_segment *s = &fw->segment[i];
 				if (mdt_loaded(s)) {
-					void *dest = (void *)(image + s->paddr - fw->base);
-					if (s->file_size) {
-						memcpy(dest, fw->file[i], s->file_size);
+					/* The write-combining alias faults on unaligned wide stores. */
+					volatile uint8_t *dest = (volatile uint8_t *)image + (s->paddr - fw->base);
+					for (uint32_t j = 0; j < s->memory_size; j++) {
+						dest[j] = j < s->file_size ? fw->file[i][j] : 0;
 					}
-					memset((uint8_t *)dest + s->file_size, 0, s->memory_size - s->file_size);
 				}
 			}
 			hakios_barrier();
@@ -746,14 +745,14 @@ venus_capabilities(const uint32_t *data, unsigned words, unsigned properties)
 }
 
 static bool
-venus_probe_hfi(struct venus *v, uint32_t *p)
+venus_probe_hfi(struct venus *v, uint32_t *p, bool linear_nv12)
 {
 	const uint32_t init[] = { 12, VENUS_SYS_INIT, VENUS_ARCH_OX };
 	const uint32_t version[] = { 16, VENUS_GET_PROPERTY, 1, VENUS_IMAGE_VERSION };
 	const uint32_t cache[] = { 36, VENUS_SET_RESOURCE, 1, 2, 2, 512, 2, 512, 3 };
 	const uint32_t power[] = { 20, VENUS_SET_PROPERTY, 1, VENUS_CODEC_POWER_CONTROL, 0 };
 	const uint32_t open[] = { 20, VENUS_SESSION_INIT, 1, VENUS_DECODER, VENUS_H264 };
-	const uint32_t frame[] = { 32, VENUS_SESSION_SET_PROPERTY, 1, 1, VENUS_FRAME_SIZE, 1, 1920, 1080 };
+	const struct venus_h264_nv12 config = venus_h264_nv12_config(1, 1920, 1080);
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, 1, 1, VENUS_BUFFER_REQUIREMENTS };
 	const uint32_t close[] = { 12, VENUS_SESSION_END, 1 };
 	vm_offset_t cpu = v->regs + CPU_CS;
@@ -831,13 +830,25 @@ venus_probe_hfi(struct venus *v, uint32_t *p)
 	hakios_say("venus: H.264 decode SESSION_INIT_DONE (%u properties)\n", p[4]);
 	venus_capabilities(p + 5, n - 5, p[4]);
 
-	n = venus_send(v, frame) && venus_send(v, requirements) ?
+	bool configured = venus_send(v, config.input_size);
+	if (configured && linear_nv12) {
+		hakios_say("venus: requesting H.264 Annex B, NV12 UBWC references on OUTPUT and linear NV12 on OUTPUT2 (1920x1080)\n");
+		configured = venus_send(v, config.output_size) && venus_send(v, config.dpb_format) &&
+		    venus_send(v, config.output_format) && venus_send(v, config.output_planes) &&
+		    venus_send(v, config.primary) && venus_send(v, config.secondary) &&
+		    venus_send(v, config.input_format);
+	}
+	n = configured && venus_send(v, requirements) ?
 	    venus_receive(v, VENUS_SESSION_PROPERTY_INFO, 1, p) : -1;
-	bool reported = n > 5 && p[3] == 1 && p[4] == VENUS_BUFFER_REQUIREMENTS && (n - 5) % 8 == 0;
+	bool reported = n > 0 && venus_hfi_is_bufreq(p, (unsigned)n, 1);
+	bool buffers = reported && (!linear_nv12 || venus_hfi_has_decode_buffers(p, (unsigned)n, 1));
 	if (reported) {
-		for (unsigned at = 5; at < (unsigned)n; at += 8) {
+		for (unsigned at = VENUS_BUFREQ_HEADER_WORDS; at < (unsigned)n; at += VENUS_BUFREQ_WORDS) {
 			hakios_say("venus: H.264 1920x1080 buffer %#x size %u region %u hold %u min %u actual %u contiguous %u align %u\n",
 			    p[at], p[at + 1], p[at + 2], p[at + 3], p[at + 4], p[at + 5], p[at + 6], p[at + 7]);
+		}
+		if (!buffers) {
+			hakios_say("venus: missing or invalid H.264 INPUT, OUTPUT or OUTPUT2 buffer requirements\n");
 		}
 	} else {
 		hakios_say("venus: H.264 buffer requirements unavailable (%d words)\n", n);
@@ -848,7 +859,7 @@ venus_probe_hfi(struct venus *v, uint32_t *p)
 		hakios_say("venus: H.264 SESSION_END_DONE invalid or failed (%d words, error %#x)\n",
 		    n, n >= 4 ? p[3] : 0);
 	}
-	return reported && closed;
+	return buffers && closed;
 }
 
 static bool
@@ -860,11 +871,17 @@ venus_unstream(struct venus *v)
 	lck_mtx_lock(&hakios_smmu_lock);
 	venus_write(v->smmu + SMMU_SMR(v->match), v->old_smr);
 	venus_write(v->smmu + SMMU_S2CR(v->match), v->old_s2cr);
+	uint32_t smr = rd(v->smmu + SMMU_SMR(v->match));
+	uint32_t s2cr = rd(v->smmu + SMMU_S2CR(v->match));
+	if (hakios_smmu_retry_fault_restore(rd(v->smmu + SMMU_SCR0), v->old_smr, smr,
+	    v->old_s2cr, s2cr, v->context)) {
+		venus_write(v->smmu + SMMU_S2CR(v->match), SMMU_QCOM_FAULT_RETRY);
+		s2cr = rd(v->smmu + SMMU_S2CR(v->match));
+	}
 	venus_write(v->cb + SMMU_CB_SCTLR, 0);
-	bool ok = venus_tlb_sync(v) &&
-	    rd(v->smmu + SMMU_SMR(v->match)) == v->old_smr &&
-	    rd(v->smmu + SMMU_S2CR(v->match)) == v->old_s2cr &&
-	    !(rd(v->cb + SMMU_CB_SCTLR) & 1);
+	bool synced = venus_tlb_sync(v);
+	uint32_t sctlr = rd(v->cb + SMMU_CB_SCTLR);
+	bool ok = synced && smr == v->old_smr && s2cr == v->old_s2cr && !(sctlr & 1);
 	if (ok) {
 		for (unsigned i = 1; i < sizeof(venus_cb_regs) / sizeof(venus_cb_regs[0]); i++) {
 			venus_write(v->cb + venus_cb_regs[i], v->old_cb[i]);
@@ -872,6 +889,10 @@ venus_unstream(struct venus *v)
 		venus_write(v->gr1 + SMMU_CBAR(v->context), v->old_cbar);
 		venus_write(v->gr1 + SMMU_CBA2R(v->context), v->old_cba2r);
 		venus_write(v->cb + SMMU_CB_SCTLR, v->old_cb[0]);
+		hakios_say("venus: SMMU match and context restored\n");
+	} else {
+		hakios_say("venus: SMMU restore match %u context %u: SMR %#x expected %#x, S2CR %#x expected %#x, SCTLR %#x, TLB sync %s\n",
+		    v->match, v->context, smr, v->old_smr, s2cr, v->old_s2cr, sctlr, synced ? "done" : "timed out");
 	}
 	lck_mtx_unlock(&hakios_smmu_lock);
 	return ok;
@@ -949,7 +970,7 @@ void
 hakios_venus_init(void)
 {
 	int enabled = 0;
-	if (!PE_parse_boot_argn("venus", &enabled, sizeof(enabled)) || enabled != 1 ||
+	if (!PE_parse_boot_argn("venus", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2) ||
 	    strcmp(hakios_board()->name, "nabu") != 0) {
 		return;
 	}
@@ -999,7 +1020,7 @@ hakios_venus_init(void)
 		if (!venus_dma(&v)) {
 			hakios_say("venus: failed to prepare HFI DMA\n");
 		} else if (venus_boot(&v, &fw)) {
-			bool ok = venus_probe_hfi(&v, packet);
+			bool ok = venus_probe_hfi(&v, packet, enabled == 2);
 			hakios_say("venus: H.264 probe %s\n", ok ? "completed and session closed" : "failed");
 		}
 	}

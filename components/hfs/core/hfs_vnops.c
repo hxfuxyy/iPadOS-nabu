@@ -6089,34 +6089,25 @@ hfs_prepare_fork_for_update(filefork_t *ff,
 	off_t max_size = ff->ff_size;
 
 	if (!TAILQ_EMPTY(&ff->ff_invalidranges))
-		max_size = TAILQ_FIRST(&ff->ff_invalidranges)->rl_start;
+		max_size = MIN(max_size, TAILQ_FIRST(&ff->ff_invalidranges)->rl_start);
 
-	if (!ff->ff_unallocblocks && ff->ff_size <= max_size)
-		return cf;
-
-	if (ff->ff_blocks < ff->ff_unallocblocks) {
-		panic("hfs: ff_blocks %d is less than unalloc blocks %d\n",
-			  ff->ff_blocks, ff->ff_unallocblocks);
+	if (cf->cf_blocks < cf->cf_vblocks) {
+		panic("hfs: fork has %u blocks but %u virtual blocks\n",
+		    cf->cf_blocks, cf->cf_vblocks);
 	}
+
+	uint32_t durable_blocks = cf->cf_blocks - cf->cf_vblocks;
+	max_size = MIN(max_size, hfs_blk_to_bytes(durable_blocks, block_size));
+	if (!cf->cf_vblocks && cf->cf_size <= max_size)
+		return cf;
 
 	struct cat_fork *out = cf_buf;
 
 	if (out != cf)
 		bcopy(cf, out, sizeof(*cf));
 
-	out->cf_blocks -= out->cf_vblocks;
-
-	/*
-	 * Here we trim the size with the updated cf_blocks.  This is
-	 * probably unnecessary now because the invalid ranges should
-	 * catch this (but that wasn't always the case).
-	 */
-	off_t alloc_bytes = hfs_blk_to_bytes(out->cf_blocks, block_size);
-	if (out->cf_size > alloc_bytes)
-		out->cf_size = alloc_bytes;
-
-	if (out->cf_size > max_size)
-		out->cf_size = max_size;
+	out->cf_blocks = durable_blocks;
+	out->cf_size = MIN(out->cf_size, max_size);
 
 	return out;
 }

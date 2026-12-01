@@ -107,9 +107,9 @@
 	boot {
 		fastboot-product = "nabu";
 		cpus = <8>;
-		bootargs = "debug=0x8", "touchscreen=1", "buttons=1", "cpufreq=1", "thermal=1", "battery=1", "backlight=2",
+		bootargs = "debug=0x8", "touchscreen=1", "buttons=1", "cpufreq=1", "battery=1", "backlight=2",
 			"sleep_key=1", "hall=1", "rotate=1", "ufs=2", "usbnet=1", "adsp=1", "sound=1", "bluetooth=1",
-			"fb_hz=120", "fb_flip=1", "fb_flip_map=1", "gpu=1", "adreno_dcvs=1", "gpu_present=1", "metal=1", "camtl=1",
+			"fb_hz=120", "fb_flip=1", "fb_flip_map=1", "gpu=1", "adreno_dcvs=1", "gpu_present=1", "metal=1", "camtl=1", "thermal=1",
 			"metal_gmem=1", "metal_gmem_binning=1", "metal_a640_retile=1", "metal_gmem_draws=20",
 			"exec_deny=BackgroundShortcutRunner,StocksWidget,locationd",
 			"dsudata=auto", "ufs_write=1", "hfs=1";

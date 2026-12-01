@@ -4,6 +4,17 @@ export HOME=/var/root
 [ -d /var/jb ] || exit 0
 exec >>/dev/console 2>&1
 echo 'jb-boot: configuring the Procursus prefix'
+if [ -x /hakios/bin/uicache ] && [ -d /var/jb/usr/bin ]; then
+    if [ -L /var/jb/usr/bin ]; then
+        target=$(readlink /var/jb/usr/bin)
+        rm -f /var/jb/usr/bin && mkdir -p /var/jb/usr/bin
+        for f in "$target"/*; do
+            ln -s "$f" "/var/jb/usr/bin/${f##*/}"
+        done
+    fi
+    rm -f /var/jb/usr/bin/uicache && ln -s /hakios/bin/uicache /var/jb/usr/bin/uicache && \
+        echo 'jb-boot: linked /var/jb/usr/bin/uicache -> /hakios/bin/uicache'
+fi
 /var/jb/usr/libexec/firmware
 for package in debianutils dash bash zsh vi; do
     script=/var/jb/Library/dpkg/info/$package.postinst

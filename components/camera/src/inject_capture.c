@@ -1,40 +1,3 @@
-/*
- * libhakios-capture.dylib: inside cameracaptured, iOS 27's camera daemon, the flashlight.
- *
- * iOS 27 has no mediaserverd: the capture stack (CMCapture) runs in cameracaptured, and so does the
- * flashlight's server (com.apple.coremedia.flashlight). Control Center's button and AVFlashlight reach
- * it through FigFlashlightRemote; the server makes a FigFlashlightLocal for each client, which asks
- * the capture stack's device vendor (+[BWFigCaptureDeviceVendor sharedCaptureDeviceVendor]) for the
- * back camera's device and stream and sets the stream's "TorchLevel" (0 to 1). There is no camera of
- * Apple's here: no vendor, no device, and the flashlight is never available.
- *
- * Where the kernel has a flashlight (boot-arg torch=3, bsd/dev/board/torch.c: /dev/hakios-torch takes a
- * level of 0 to 1000), each FigFlashlightLocal is given a device and a stream of ours
- * (-_createDeviceAndStream), whose "TorchLevel" goes to the kernel; it says it is available
- * (-isAvailable), and the capture stack's thermal monitor does not take the level down
- * (-[FigCaptureThermalMonitor maxTorchLevel] 1, -[FigFlashlightLocal isOverheated] NO): the kernel's
- * driver guards the light itself -- Android's current at most, a time limit, the module's fault and
- * temperature flags, the PMIC's and the battery's temperature. Everything else of FigFlashlightLocal is
- * Apple's: the levels, the notifications its clients get, the power-off.
- *
- * Methods are found by name and checked by their type encoding; a build where they differ is left
- * alone and says so. Where there is no /dev/hakios-torch nothing is changed. Messages the capture stack
- * sends our device or stream that they do not have are answered with 0 and named once in the log.
- *
- * The camera (only where the kernel has one: cam=5, /dev/hakios-camera): the capture stack's device vendor
- * is made with the create function of our capture device (components/camera/src/camera_device.c, its formats N104's
- * with HAKIOS_IOS27) in place of the one iOS looks for among the iPhones' ISP drivers in IOKit
- * (FigCaptureGetCaptureDeviceCreateFunction, which finds none here and fails after 8 s): the factory
- * +[BWFigCaptureDeviceVendor sharedCaptureDeviceVendorWithDefaultDeviceCreateFunction:] is given it when it
- * is given none. What the capture graph asks of hardware this phone has none of is refused or passed by,
- * as on 16.5 (see each below): video stabilization, the microphone of a capture session, the photograph's
- * SIS bracket and noise reduction -- and on iOS 27 its unified bracketing (NRF), its HDR and its packed 10-bit
- * buffers, which leave the photograph the pipeline 16.5 had; and the software HEVC encoder is registered for HEIC
- * photographs.
- *
- * (iOS 16.5 did all this in mediaserverd, by the addresses of the code it replaced:
- * userland/userland/src/inject_media.c.)
- */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <dlfcn.h>
@@ -319,11 +282,11 @@ no_stabilization(__unused id self, __unused SEL selector)
 }
 
 /*
- * The microphone, which the capture stack has none of here: a session's audio source node's start comes
- * back with 'nope' (the HAL's "no such thing"), and the graph took that for the whole session's error.
- * That one error is swallowed: the node gives no sound and the rest -- the preview, the photograph -- runs.
+ * When the input route is unavailable, keep the camera preview and still capture running.
+ * Always try the real audio source first so an available microphone is used normally.
  */
 #define ERROR_NO_SUCH_THING     1852797029      /* 'nope' */
+#define ERROR_RESOURCE_MISSING  561145203       /* '!res' */
 
 typedef BOOL (*start_fn)(id, SEL, id *);
 static start_fn original_audio_start;
@@ -332,16 +295,27 @@ static BOOL
 audio_source_start(id self, SEL selector, id *error)
 {
 	BOOL started = original_audio_start(self, selector, error);
-	id made = error != NULL ? *error : NULL;
-	static bool said;
-
-	if (started || made == NULL || ((long (*)(id, SEL))objc_msgSend)(made, sel_registerName("code")) != ERROR_NO_SUCH_THING) {
+	if (started || error == NULL || *error == nil) {
 		return started;
 	}
-	*error = NULL;
-	if (!said) {
-		said = true;
-		say("hakios: cameracaptured: no capture audio on this phone: the session's audio source gives nothing\n");
+
+	long code = ((long (*)(id, SEL))objc_msgSend)(*error, sel_registerName("code"));
+	if (code != ERROR_NO_SUCH_THING) {
+#if defined(HAKIOS_CAMERA_IPAD9)
+		CFStringRef domain = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(*error, sel_registerName("domain"));
+		if (code != ERROR_RESOURCE_MISSING || domain == NULL ||
+		    !CFEqual(domain, CFSTR("NSOSStatusErrorDomain"))) {
+			return started;
+		}
+#else
+		return started;
+#endif
+	}
+
+	*error = nil;
+	static bool said;
+	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+		say("hakios: cameracaptured: unavailable audio input (%ld), continuing camera without audio\n", code);
 	}
 	return YES;
 }
@@ -522,6 +496,12 @@ camera_init(void)
 	replace("FigCaptureSourceVideoFormat", "usesPacked10BitFirmwareStillImageOutputPixelFormat", "B@:",
 	    (IMP)no_packed_stills, NULL);
 	replace("FigCaptureSourceVideoFormat", "isHDRSupported", "B@:", (IMP)no_hdr, NULL);
+#if defined(HAKIOS_CAMERA_IPAD9)
+	replace("FigCaptureSourceVideoFormat", "isGeometricDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceVideoFormat", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceVideoFormat", "isCenterStageSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigVideoCaptureConnectionConfiguration", "geometricDistortionCorrectionEnabled", "B@:", (IMP)no_hdr, NULL);
+#endif
 	replace("BWGNRNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
 	/*
 	 * The preview stitcher joins the wide camera's preview with the ultra wide's (the frame's outside); there is
@@ -610,16 +590,14 @@ preview_path(void)
 static void
 image_added(__unused const struct mach_header *header, __unused intptr_t slide)
 {
-	static bool done;
+	static bool torch_done, camera_done;
 
-	if (done || objc_getClass("FigFlashlightLocal") == NULL || objc_getClass("BWFigCaptureDeviceVendor") == NULL) {
-		return;
-	}
-	done = true;
-	if (torch >= 0) {
+	if (torch >= 0 && !torch_done && objc_getClass("FigFlashlightLocal") != NULL) {
+		torch_done = true;
 		flashlight_init();
 	}
-	if (camera) {
+	if (camera && !camera_done && objc_getClass("BWFigCaptureDeviceVendor") != NULL) {
+		camera_done = true;
 		camera_init();
 	}
 }

@@ -1,16 +1,3 @@
-/*
- * /dev/hakios-audio: the sound Darwin plays, on its way to whatever can make it heard.
- *
- * Darwin expects its output devices from Apple's audio drivers through IOAudio2; neither exists
- * here. Instead the audio server (mediaserverd) is given a plug-in of ours that presents one
- * stereo output device, and the plug-in writes what the server has mixed for that device
- * here. In the kernel the samples go to a sink -- a driver for something that plays them --
- * and, if asked for, into a recording that outlives the kernel (see dev/board/audio.c).
- *
- *   write(): whole frames in the format below. Never blocks: the writer is the audio server's
- *            real-time thread, which paces itself (48000 frames a second while anything
- *            plays, nothing at all otherwise). What the sink cannot take is dropped.
- */
 #ifndef _SYS_HAKIOS_AUDIO_H_
 #define _SYS_HAKIOS_AUDIO_H_
 
@@ -137,6 +124,10 @@ hakios_apr_status_name(uint32_t status)
 	return status < sizeof(names) / sizeof(names[0]) ? names[status] : "an error this does not know";
 }
 void hakios_adsp_apr_events(hakios_apr_events_t handler);
+struct qmi_elem_info;
+bool hakios_adsp_qmi_server(uint32_t service, uint32_t version_instance, uint32_t *node, uint32_t *port);
+int hakios_adsp_qmi_request(uint32_t node, uint32_t port, uint16_t message, const struct qmi_elem_info *request_ei,
+    const void *request, const struct qmi_elem_info *response_ei, void *response);
 const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);        /* /fw/name, read whole; give back with: */
 void hakios_adsp_fw_free(const uint8_t *data, uint64_t size);
 

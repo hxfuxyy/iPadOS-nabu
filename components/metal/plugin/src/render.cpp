@@ -1887,10 +1887,12 @@ static std::pair<uint32_t, uint32_t> gmemPipeTiles(const GmemPlan& plan) {
 }
 
 static bool gmemRetile(GmemPlan* plan) {
+    if (plan->tiles() == 1) return false;
     const auto& profile = deviceProfile();
     GmemPlan best = *plan;
     const uint32_t width = plan->area[2] + 1 - plan->x0;
     for (uint32_t w = profile.tileAlignW; w <= std::min(alignUp(width, profile.tileAlignW), profile.tileMaxW); w += profile.tileAlignW) {
+        if (divUp(width, w) > best.tiles()) continue;
         GmemPlan candidate = *plan;
         candidate.binW = w;
         if (!gmemTiles(&candidate, plan->area) || candidate.x0 + candidate.cols * w > 0x4000u ||

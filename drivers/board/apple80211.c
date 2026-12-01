@@ -1,36 +1,3 @@
-/*
- * HakiOS: Apple80211, answered in the kernel.
- *
- * Darwin's Wi-Fi side -- wifid, and through it Settings and the status bar -- talks to a Wi-Fi
- * driver in requests that were once ioctls and are, where the driver offers no user client,
- * ioctls still: SIOCGA80211 and SIOCSA80211 on any socket, with a struct apple80211req that
- * names the interface, a request type, a value, and a buffer in the caller's memory
- * (IO80211.framework: Apple80211Get/Set and their kin all end there). XNU hands an interface
- * ioctl it does not know to the interface, so they arrive in drivers/net/hakios_net.c, which
- * passes them here when its link is a radio.
- *
- * What is asked is answered from the station boundary (sys/board/sta.h): the radio's power,
- * its channels, a scan and what it heard, the network joined. What happens there by itself is
- * told to Darwin the way a driver tells it: kernel events of class 6 (IEEE 802.11), subclass 1,
- * whose code is Apple80211's own event number and whose data begins with the interface's name
- * in 16 bytes (IO80211.framework reads them from a PF_SYSTEM socket and compares the name).
- *
- * Every request is still written to the log -- who asks, get or set, the type, the value, the
- * length -- because which of them wifid needs is found that way. Never what a request carries:
- * a network's name or its key may be in there.
- *
- * The request types and the layouts are Apple's. The old ones are as the headers of its open
- * IO80211 sources once described them (apple80211_ioctl.h, apple80211_var.h); where Darwin 16.5
- * differs the layout was read out of IO80211.framework of 16.5, which fills and reads the same
- * structures on the other side (Apple80211GetWithIOCTL, _getScanData, _addScanResultToList,
- * _performAssociation, _dispatchAsyncAssocEvent, _dispatchLinkChangedEvent).
- *
- * A join: ASSOCIATE (20) carries the network's name, perhaps its access point, and the
- * passphrase as typed (the framework does not make the key of it), and is answered at once;
- * when the station has joined or failed, event 9 says so, and ASSOCIATE_RESULT (21) gives the
- * outcome as one of Apple80211's result numbers, which the framework turns into its errors:
- * 1 success, 21 "invalid PMK" (a wrong passphrase), 9 a timeout, 2 anything else.
- */
 #include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <libkern/libkern.h>
@@ -180,6 +147,17 @@ _Static_assert(offsetof(struct apple80211_assoc27, ssid) == 0x14 &&
 
 #define CIPHER_PMK              6
 #define CIPHER_PASSPHRASE       10
+
+/* IO80211 in 24B119 reads the completed result at 0x214 when the word at 0x218 is set.
+ * Per-BSS history is reserved here because the station exposes only the final outcome. */
+struct apple80211_assoc_done {
+	uint8_t history[0x214];
+	uint32_t result, result_available;
+};
+
+_Static_assert(sizeof(struct apple80211_assoc_done) == 0x21c &&
+    offsetof(struct apple80211_assoc_done, result) == 0x214 &&
+    offsetof(struct apple80211_assoc_done, result_available) == 0x218, "iPadOS 27 association completion offsets");
 
 /* the link event's data (at least 32 bytes, or the framework drops the event) */
 struct apple80211_link_changed {
@@ -706,14 +684,20 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		lck_mtx_unlock(&apple80211_lock);
 		post(EVENT_SCAN_DONE, NULL, 0);
 		break;
-	case HAKIOS_STA_JOIN_DONE:
+	case HAKIOS_STA_JOIN_DONE: {
+		struct apple80211_assoc_done done = {
+			.result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2,
+			.result_available = 1,
+		};
+
 		lck_mtx_lock(&apple80211_lock);
-		join_result = status == 0 ? 1 : status == EAUTH ? 21 : status == ETIMEDOUT ? 9 : 2;
+		join_result = done.result;
 		current_network_trace = status == 0 ? 8 : 0;
 		join_state_trace = 16;
 		lck_mtx_unlock(&apple80211_lock);
-		post(EVENT_ASSOC_DONE, NULL, 0);
+		post(EVENT_ASSOC_DONE, &done, sizeof(done));
 		break;
+	}
 	case HAKIOS_STA_LINK: {
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
 			                                .reason = status != 1 && status != 0 ? 4 : 0 };      /* (4: gone, not asked) */

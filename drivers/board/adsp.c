@@ -1,82 +1,3 @@
-/*
- * The audio DSP, started, and spoken to: step 1 of sound. Its memory and its firmware's directory
- * are the board's adsp { }, the way to it the SoC file's ipc { } and rpmh { }; nothing here is touched
- * unless a boot-arg asks for it.
- *
- * The SoC's audio (LPASS: its clocks, its I2S and SoundWire, the codec's macros) does not belong
- * to the application processor. It is the audio DSP's -- a Hexagon of its own inside LPASS,
- * Android's "adsp" -- which stays in reset until somebody loads it, exactly as the Wi-Fi's does
- * (board/wifi.c): the phone's own signed image, adsp.mdt and adsp.b02 to adsp.b36 from
- * /vendor/firmware_mnt/image of its Android (20 MB: in the system image under /fw, or with ADSP=1 in
- * the small one, see image_file()), goes into the 64 MB reserved for it, TrustZone is
- * asked to authenticate and start it, and from there everything is conversation through the
- * shared memory: SMP2P for "up", "given up", "stopped"; GLINK for channels; QRTR on the channel
- * "IPCRTR" for the services the DSP offers. (Reading an LPASS clock register from here ends the
- * kernel with an external abort: the DSP owns that block, and talks about it only this way.)
- * What audio needs of it later -- the audio services, the codec, the speaker's path -- is for the
- * steps after this one; this file only brings the DSP up and the link with it.
- *
- * The way is the Wi-Fi DSP's, taken over from board/wifi.c with the audio DSP's numbers: its
- * comments say why each thing is done so. What is different is said here:
- *   - processor 2 (not 13) in the shared memory; its SMP2P items 443 (its) and 429 (ours), its
- *     last words in item 423; GLINK's three items in our partition with it
- *   - its doorbells are IPCC client 3 (LPASS): signal 0 GLINK, signal 2 SMP2P
- *   - TrustZone knows it as image 1; its memory is the board's (adsp { } memory and memory_size; dt:
- *     the reserved memory the DSP's node points at), every byte of which the image may take
- *   - the always-on processor is told of it as "adsp"
- *   - the Wi-Fi DSP may be running at the same time (wifi=1): the mailbox to the always-on
- *     processor and the lock for allocating in the shared memory are the two things both use,
- *     each behind a lock both take (board/wifi.c); the doorbells are only counted here, and
- *     only the audio DSP's are cleared from here
- * The code is a copy, not a shared library, for now: step 1 is not to change what the Wi-Fi does.
- *
- * Boot-arg adsp_step=N performs steps 1 to N and stops; as with wifi_step, a step says what it is
- * about to touch before it touches it, and a step that does not find what it needs ends the
- * sequence. adsp=1 is all of them, on a thread beside the system's start.
- *
- *   1  reads   the shared memory: our partition with the DSP, its items, whether it has run
- *              since the phone was started (its SMP2P item is there if so), its last words
- *   2  reads   the firmware in the small image: is it whole, does it fit the reserved memory
- *   3  writes  the always-on processor's mailbox open, unless it is (the Wi-Fi may have opened it)
- *   4  asks    TrustZone to take the image's header (image 1) and where the image will be; a
- *              DSP that a kernel before this one left running is asked to stop and shut down first
- *   5  writes  the image into the DSP's memory, and reads it back
- *   6  writes  our SMP2P item (429) into the shared memory, and our two marks of GLINK to zero
- *   7  asks    RPMh for the DSP's rails, writes "adsp: on" to the always-on processor, asks
- *              TrustZone to authenticate and start the DSP, and watches for its first words
- *              (answering in our item what SMP2P has us answer)
- *   8  reads   GLINK's queues
- *   9  writes  our side of GLINK: the versions, the channel "IPCRTR" opened both ways, our intents;
- *              from here a thread of ours listens to the DSP
- *  10  talks   QRTR on that channel: hello both ways, and the services the DSP tells of, written
- *              down for adsp_listen seconds (default 3)
- *  11  talks   APR, on the channel apr_audio_svc that the DSP opens and we answer as well: whether
- *              the audio services are up, and which there are (see step_apr())
- *
- * Once everything is up with adsp=1, the sound's path takes over (board/sound.c, boot-arg sound=N):
- * hakios_adsp_apr() is how it speaks to the audio services (any service, port and token; what
- * nobody waits for goes to its handler of events), and it is stopped before the DSP is.
- *
- * What is started is stopped: when the steps are over (unless adsp_keep=1, and then when the run
- * ends), and on a panic's way back to the loader. The DSP is asked first (bit 0 of our entry
- * "master-kernel"), then TrustZone shuts it down, then the always-on processor hears "adsp: off".
- * A DSP that a kernel before this one left running is found by its item and treated the same way
- * before this one is started; one that was shut down without having said it stopped is not
- * started again unless adsp_again=1 (the Wi-Fi DSP reset the phone, twice, when that was tried).
- *
- * More boot-args: adsp_new=K (steps K on have not been seen to work, and wait adsp_pause=MS after
- * each announcement, default 2200: what the loader needs to note the end of the log), adsp_wait=S
- * (how long step 7 watches for "up", default 10), adsp_keep=1, adsp_again=1, adsp_return=1 (back
- * to the loader when the steps are over).
- *
- * Nothing here writes a clock or changes a pin. One request goes to RPMh, as Linux makes it: the
- * DSP's two rails, LCX and LMX, at level 384 while it boots, given back when it says it has asked
- * for its own (see rails()).
- *
- * Addresses are from the phone's own device tree (qcom,lpass@3700000, qcom,smp2p-adsp,
- * qcom,glink/adsp, qcom,ipcc@408000, power-controller@c300000, reserved-memory), layouts from
- * Linux (see board/wifi.c for the files).
- */
 #include <kern/clock.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
@@ -99,6 +20,7 @@
 #include <sys/board/audio.h>
 #include <sys/board/fwpart.h>
 #include <sys/board/input.h>
+#include <sys/board/qmi.h>
 #include "kernel.h"
 #include "scm.h"
 #include "cache.h"
@@ -2093,7 +2015,7 @@ glink_send(struct glink_channel *channel, const void *data, uint32_t length)
 	return 0;
 }
 
-/* ---- QRTR: hello, and the services the DSP tells of (board/wifi.c, without ports of our own yet) ---- */
+/* ---- QRTR: service announcements and a QMI client on the ADSP link ---- */
 
 #include "qrtr_frame.h"             /* the header in either version, its constants, and where the datagram is */
 
@@ -2102,6 +2024,19 @@ static struct {
 	bool there;
 } qrtr_servers[64];
 static uint32_t qrtr_peer, qrtr_in, qrtr_out, qrtr_hellos, qrtr_lookups;
+static LCK_MTX_DECLARE(adsp_qrtr_lock, &adsp_lock_group);
+static LCK_MTX_DECLARE(adsp_qmi_request_lock, &adsp_lock_group);
+
+#define ADSP_QMI_PORT 0x4000u
+#define ADSP_QMI_REPLY_MS 1000u
+static struct {
+	uint32_t node, port;
+	uint16_t transaction, message;
+	bool waiting;
+	uint32_t length;
+	uint8_t data[64];
+} adsp_qmi_reply;
+static uint16_t next_qmi_transaction;
 
 static int
 qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to_port, const void *data, uint32_t length)
@@ -2128,6 +2063,92 @@ qrtr_out_packet(uint32_t type, uint32_t from_port, uint32_t to_node, uint32_t to
 	return error;
 }
 
+bool
+hakios_adsp_qmi_server(uint32_t service, uint32_t version_instance, uint32_t *node, uint32_t *port)
+{
+	bool found = false;
+
+	lck_mtx_lock(&adsp_qrtr_lock);
+	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
+		if (qrtr_servers[i].there && qrtr_servers[i].service == service && qrtr_servers[i].instance == version_instance) {
+			*node = qrtr_servers[i].node;
+			*port = qrtr_servers[i].port;
+			found = true;
+			break;
+		}
+	}
+	lck_mtx_unlock(&adsp_qrtr_lock);
+	return found;
+}
+
+int
+hakios_adsp_qmi_request(uint32_t node, uint32_t port, uint16_t message, const struct qmi_elem_info *request_ei,
+    const void *request, const struct qmi_elem_info *response_ei, void *response)
+{
+	uint8_t packet[64];
+	uint16_t transaction;
+	int length, error;
+
+	lck_mtx_lock(&adsp_qmi_request_lock);
+	if (++next_qmi_transaction == 0) {
+		++next_qmi_transaction;
+	}
+	transaction = next_qmi_transaction;
+	length = hakios_qmi_encode(QMI_REQUEST, message, transaction, request_ei, request, packet, sizeof(packet));
+	if (length < 0) {
+		lck_mtx_unlock(&adsp_qmi_request_lock);
+		return -length;
+	}
+	lck_mtx_lock(&adsp_qrtr_lock);
+	adsp_qmi_reply.node = node;
+	adsp_qmi_reply.port = port;
+	adsp_qmi_reply.transaction = transaction;
+	adsp_qmi_reply.message = message;
+	adsp_qmi_reply.length = 0;
+	adsp_qmi_reply.waiting = true;
+	lck_mtx_unlock(&adsp_qrtr_lock);
+	error = qrtr_out_packet(QRTR_DATA, ADSP_QMI_PORT, node, port, packet, (uint32_t)length);
+	if (error == 0) {
+		error = ETIMEDOUT;
+		for (unsigned waited = 0; waited < ADSP_QMI_REPLY_MS; waited++) {
+			lck_mtx_lock(&adsp_qrtr_lock);
+			if (adsp_qmi_reply.length != 0) {
+				int decoded = hakios_qmi_decode(adsp_qmi_reply.data, adsp_qmi_reply.length, response_ei, response);
+
+				error = decoded < 0 ? -decoded : 0;
+				lck_mtx_unlock(&adsp_qrtr_lock);
+				break;
+			}
+			lck_mtx_unlock(&adsp_qrtr_lock);
+			sleep_ms(1);
+		}
+	}
+	lck_mtx_lock(&adsp_qrtr_lock);
+	adsp_qmi_reply.waiting = false;
+	lck_mtx_unlock(&adsp_qrtr_lock);
+	lck_mtx_unlock(&adsp_qmi_request_lock);
+	return error;
+}
+
+static void
+adsp_qmi_input(const struct qrtr_header *header, const uint8_t *data)
+{
+	uint32_t size = header->size;
+
+	if (size < QMI_HEADER_SIZE || size > sizeof(adsp_qmi_reply.data) || data[0] != QMI_RESPONSE ||
+	    (uint32_t)(data[5] | data[6] << 8) != size - QMI_HEADER_SIZE) {
+		return;
+	}
+	lck_mtx_lock(&adsp_qrtr_lock);
+	if (adsp_qmi_reply.waiting && adsp_qmi_reply.length == 0 && header->from_node == adsp_qmi_reply.node &&
+	    header->from_port == adsp_qmi_reply.port && (data[1] | data[2] << 8) == adsp_qmi_reply.transaction &&
+	    (data[3] | data[4] << 8) == adsp_qmi_reply.message) {
+		memcpy(adsp_qmi_reply.data, data, size);
+		adsp_qmi_reply.length = size;
+	}
+	lck_mtx_unlock(&adsp_qrtr_lock);
+}
+
 static void
 qrtr_control(const struct qrtr_header *header, const struct qrtr_control *control)
 {
@@ -2143,6 +2164,7 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 		printf("adsp: qrtr: HELLO FROM NODE %u; ours to it: %s\n", header->from_node, error == 0 ? "SENT" : "NOT SENT");
 		break;
 	case QRTR_NEW_SERVER:
+		lck_mtx_lock(&adsp_qrtr_lock);
 		for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
 			if (qrtr_servers[i].there && qrtr_servers[i].node == control->words[2] && qrtr_servers[i].port == control->words[3]) {
 				found = (int)i;
@@ -2159,16 +2181,19 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 			qrtr_servers[found].node = control->words[2];
 			qrtr_servers[found].port = control->words[3];
 		}
+		lck_mtx_unlock(&adsp_qrtr_lock);
 		printf("adsp: qrtr: a service: %u (%#x), version %u, instance %u, at node %u port %u\n", control->words[0],
 		    control->words[0], control->words[1] & 0xff, control->words[1] >> 8, control->words[2], control->words[3]);
 		break;
 	case QRTR_DEL_SERVER:
 		printf("adsp: qrtr: service %u at node %u port %u has gone\n", control->words[0], control->words[2], control->words[3]);
+		lck_mtx_lock(&adsp_qrtr_lock);
 		for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
 			if (qrtr_servers[i].there && qrtr_servers[i].node == control->words[2] && qrtr_servers[i].port == control->words[3]) {
 				qrtr_servers[i].there = false;
 			}
 		}
+		lck_mtx_unlock(&adsp_qrtr_lock);
 		break;
 	case QRTR_NEW_LOOKUP:
 		/* the DSP looks for a service of ours (a protection domain's locator, say): there are none yet */
@@ -2179,7 +2204,9 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 		break;
 	case QRTR_BYE:
 		printf("adsp: qrtr: BYE from node %u\n", header->from_node);
+		lck_mtx_lock(&adsp_qrtr_lock);
 		bzero(qrtr_servers, sizeof(qrtr_servers));
+		lck_mtx_unlock(&adsp_qrtr_lock);
 		break;
 	default:
 		break;
@@ -2220,6 +2247,10 @@ qrtr_input(const uint8_t *data, uint32_t length)
 
 		memcpy(&control, data + at, header.size < sizeof(control) ? header.size : sizeof(control));
 		qrtr_control(&header, &control);
+		return;
+	}
+	if (header.type == QRTR_DATA && header.to_node == QRTR_US && header.to_port == ADSP_QMI_PORT) {
+		adsp_qmi_input(&header, data + at);
 		return;
 	}
 	printf("adsp: qrtr: a datagram of %u bytes from node %u port %u to our port %u: nobody here listens there\n", header.size,
@@ -2736,7 +2767,9 @@ link_stop(void)
 		channel->last = NULL;
 	}
 	lck_mtx_unlock(&glink_lock);
+	lck_mtx_lock(&adsp_qrtr_lock);
 	bzero(qrtr_servers, sizeof(qrtr_servers));
+	lck_mtx_unlock(&adsp_qrtr_lock);
 	qrtr_peer = 0;
 }
 
@@ -2948,6 +2981,7 @@ void
 hakios_adsp_stop(void)
 {
 	battmgr_stop();
+	hakios_mic_dsp_down();
 	hakios_sound_dsp_down();               /* the amplifiers, the stream and the port first, while the DSP still listens */
 	lck_mtx_lock(&dsp_lock);
 	if (dsp_started) {

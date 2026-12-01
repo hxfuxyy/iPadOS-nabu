@@ -1293,8 +1293,9 @@ wcn3990_join_vdev_up(const struct hakios_sta_bss *bss)
 	uint8_t command[WCN3990_PEER_ASSOC_SIZE], rates[12];
 	unsigned count = wcn3990_mlme_rates(bss, rates);
 	uint32_t peer_flags = wcn3990_auth.rsn_ie_length != 0 ? 4u : 1u;
-	unsigned length = wcn3990_peer_assoc_with_flags(command, bss->bssid, wcn3990_auth.aid,
-	    wcn3990_auth.assoc_capability, rates, count, peer_flags);
+	uint32_t phymode = bss->frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A;
+	unsigned length = wcn3990_peer_assoc_for_band(command, bss->bssid, wcn3990_auth.aid,
+	    wcn3990_auth.assoc_capability, rates, count, peer_flags, phymode);
 	if (length == 0) {
 		return EINVAL;
 	}
@@ -1494,7 +1495,9 @@ wcn3990_join_auth_channel(const struct hakios_sta_bss *bss)
 	uint8_t channels[WCN3990_CHANNEL_LIST_SIZE], reg[WCN3990_PDEV_REGDOMAIN_SIZE];
 	char cc[3] = { 0 };
 	bool country = PE_parse_boot_arg_str("wifi_cc", cc, sizeof(cc));
-	if (!wcn3990_auth_channel(bss->frequency) ||
+	bool band_ok = bss->frequency < 3000 ||
+	    (wcn3990_dma.has_5g && bss->frequency >= wcn3990_dma.low_5g && bss->frequency <= wcn3990_dma.high_5g);
+	if (!wcn3990_auth_channel(bss->frequency) || !band_ok ||
 	    (country ? !wcn3990_country_code(cc) : !wcn3990_auth_regdomain(reg, wcn3990_dma.eeprom_rd))) {
 		tell("WCN3990: auth probe lacks a supported regulatory profile at %u MHz\n", bss->frequency);
 		return EOPNOTSUPP;

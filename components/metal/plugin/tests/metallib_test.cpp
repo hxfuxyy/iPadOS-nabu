@@ -18,7 +18,7 @@ void tag(std::vector<uint8_t>& e, const char* t, const std::vector<uint8_t>& val
     e.insert(e.end(), value.begin(), value.end());
 }
 
-std::vector<uint8_t> library() {
+std::vector<uint8_t> library(bool archived = false) {
     std::vector<uint8_t> modules;
     std::vector<uint8_t> m1(24);
     put32(m1, 0, 0x0B17C0DE);
@@ -29,10 +29,14 @@ std::vector<uint8_t> library() {
     modules.insert(modules.end(), m1.begin(), m1.end());
     modules.insert(modules.end(), m2.begin(), m2.end());
 
-    auto entry = [](const char* name, uint8_t type, uint64_t offset, uint64_t size) {
+    auto entry = [](const char* name, uint8_t type, uint64_t offset, uint64_t size, bool alias) {
         std::vector<uint8_t> e(4);
         std::vector<uint8_t> n(name, name + strlen(name) + 1);
-        tag(e, "NAME", n);
+        if (alias) {
+            const char original[] = "original";
+            n.insert(n.end(), original, original + sizeof(original));
+        }
+        tag(e, alias ? "ALIS" : "NAME", n);
         tag(e, "TYPE", {type});
         std::vector<uint8_t> vers(8);
         put16(vers, 0, 2); put16(vers, 2, 8); put16(vers, 4, 4); put16(vers, 6, 0);
@@ -49,8 +53,8 @@ std::vector<uint8_t> library() {
     };
     std::vector<uint8_t> list(4);
     put32(list, 0, 2);
-    auto e1 = entry("fill", 2, 0, m1.size());
-    auto e2 = entry("vs", 0, m1.size(), m2.size());
+    auto e1 = entry("fill", 2, 0, m1.size(), false);
+    auto e2 = entry("vs", 0, m1.size(), m2.size(), archived);
     list.insert(list.end(), e1.begin(), e1.end());
     list.insert(list.end(), e2.begin(), e2.end());
 
@@ -111,6 +115,18 @@ TEST(metallib_universal_takes_air64) {
     be32(fat, 28, 0x01000013);
     CHECK(!lib.parse(fat.data(), fat.size()));
     CHECK(lib.why().find("no AIR64") != std::string::npos);
+}
+
+TEST(metallib_sweep_reads_archived_specializations) {
+    auto f = library(true);
+    MetalLibrary lib;
+    CHECK(!lib.parse(f.data(), f.size()));
+    CHECK(lib.parse(f.data(), f.size(), true));
+    const MetalFunction* vs = lib.find("vs");
+    const uint8_t* bc = nullptr;
+    uint64_t n = 0;
+    CHECK(vs != nullptr && lib.bitcode(*vs, &bc, &n) && n == 10 && bc[4] == 1);
+    CHECK(lib.find("original") == nullptr);
 }
 
 TEST(metallib_refuses_what_does_not_hold_together) {

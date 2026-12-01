@@ -1,11 +1,4 @@
 /*
- * (hakios) CoreAnimation Metal plug-in for the window server, adding CoreAnimation's
- * shaders chosen by pipeline (hm_bitcode_for()), QuartzCore's pipeline library given a default.metallib, stand-ins for
- * functions the library lacks (hm_stand_ins), and the device shown to the window server alone (metal_all=1: all).
- * Built instead of hakios-metal's plug-in with METAL_PLUGIN=ca (userland/userland/build.sh); the library it needs comes from
- * tools/ca-metallib.py.
- */
-/*
  * HakiosMetal: the Metal plug-in of hakios, over the C interface of hakios-metal.
  *
  * Metal.framework finds a GPU by reading MetalPluginName and MetalPluginClassName off the IOAcceleratorES service
@@ -2540,8 +2533,6 @@ hm_limit_poster_frame_rate(void)
 	 * out by design, so a cache in /var/tmp started empty at every boot and the first minute of every boot paid the
 	 * 66 to 103 compiles again. A cache in the image (HM_CACHE_SEED, read-only, put there by
 	 * tools/metal-cache-seed.sh from an earlier boot's) is looked in after it and never written. */
-	/* (the skeleton makes HM_CACHE_DIR 1777, init.c from var.skel; an image without that line, or a process that may not
-	 * write there, falls back on /var/tmp as before: a cache for this boot only is better than none) */
 	mkdir(HM_CACHE_DIR, 01777);
 	{
 		char cacheDir[PATH_MAX];
@@ -2550,9 +2541,22 @@ hm_limit_poster_frame_rate(void)
 		if (access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
 			chosen = HM_CACHE_DIR;
 		} else {
-			const char *home = getenv("HOME");
+			const char *process = getprogname();
+			if (geteuid() == 501 && process != NULL &&
+			    (strcmp(process, "backboardd") == 0 || strcmp(process, "SpringBoard") == 0)) {
+				const char *mobileCache = "/private/var/mobile/Library/Caches/hakios-metal-cache";
+				struct stat info;
 
-			if (home != NULL && home[0] != '\0') {
+				mkdir("/private/var/mobile/Library/Caches", 0755);
+				mkdir(mobileCache, 0700);
+				if (lstat(mobileCache, &info) == 0 && S_ISDIR(info.st_mode) &&
+				    info.st_uid == geteuid() && (info.st_mode & 0022) == 0 &&
+				    access(mobileCache, W_OK | X_OK) == 0) {
+					chosen = mobileCache;
+				}
+			}
+			const char *home = getenv("HOME");
+			if (chosen == NULL && home != NULL && home[0] != '\0') {
 				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches", home);
 				mkdir(cacheDir, 0755);
 				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches/hakios-metal-cache", home);
@@ -2578,6 +2582,9 @@ hm_limit_poster_frame_rate(void)
 			}
 		}
 		setenv("HAKIOS_METAL_CACHE", chosen, 0);
+		if (hm_fps_on()) {
+			hm_print("shader stage cache (uid %u): %s\n", (unsigned)geteuid(), getenv("HAKIOS_METAL_CACHE"));
+		}
 	}
 	{
 		struct stat st;
@@ -5729,7 +5736,7 @@ HM_REFUSES_OUT_LOUD
 
 /*
  * Small bytes for a stage -- -setVertexBytes:, -setFragmentBytes:, -setBytes:, the path renderer's cut rectangles -- in
- * arenas of HM_ARENA_BYTES that a command buffer takes from a pool and gives back when it is freed, its GPU work done.
+ * arenas of HM_ARENA_BYTES that a command buffer takes from a pool and gives back when its GPU work completes.
  * Each had a buffer of its own before, made through the kernel at about a millisecond: once path_blit's rectangles came
  * this way that was 25 buffers a frame, and every draw of the home screen paid 70 us for them on average
  * (logs/063415-run.log: 520 to 546 buffers made in 2 s, 45 before).
@@ -5869,8 +5876,7 @@ HM_REFUSES_OUT_LOUD
 	if (_cb != NULL) {
 		hakios_metal_cb_free(_cb);   /* one in flight is waited for inside; one completed is not */
 	}
-	/* (its GPU work is over now: the arenas may be written again) */
-	if (_arenas != nil) hm_arenas_give(_arenas);
+	if (!_committed && _arenas != nil) hm_arenas_give(_arenas);
 	[_arenas release];
 	[_scheduled release];
 	[_completed release];
@@ -7280,6 +7286,7 @@ hm_completed(hakios_metal_cb *cb, void *context)
 - (void)hakiosCompletedNow
 {
 	NSArray *completed;
+	NSArray *arenas;
 
 	[self error];   /* built now, on the completing thread, so that a handler reading -error gets the sentence */
 	/* the events this buffer signals, now that its work is done: before its handlers, which may read them */
@@ -7289,7 +7296,11 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	@synchronized (self) {
 		completed = _completed;
 		_completed = nil;
+		arenas = _arenas;
+		_arenas = nil;
 	}
+	if (arenas != nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_COMPLETED) hm_arenas_give(arenas);
+	[arenas release];
 	for (id handler in completed) {
 		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
 	}

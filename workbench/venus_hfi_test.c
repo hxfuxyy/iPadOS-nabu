@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../drivers/board/venus_dma.h"
+#include "../drivers/board/smmu.h"
 
 static void
 test_dma_tables(void)
@@ -33,10 +34,78 @@ test_dma_tables(void)
 	assert((leaf[VENUS_SFR_OFFSET / VENUS_SMMU_PAGE] & ~attrs) == pool + VENUS_SFR_OFFSET);
 }
 
+static void
+test_h264_nv12_config(void)
+{
+	const struct venus_h264_nv12 config = venus_h264_nv12_config(42, 1920, 1080);
+	const uint32_t expected[][15] = {
+		{ 32, 0x11001, 42, 1, 0x1001, 1, 1920, 1080 },
+		{ 32, 0x11001, 42, 1, 0x1001, 3, 1920, 1080 },
+		{ 28, 0x11001, 42, 1, 0x1003, 2, 0x8002 },
+		{ 28, 0x11001, 42, 1, 0x1003, 3, 2 },
+		{ 60, 0x11001, 42, 1, 0x201002, 3, 2, 128, 8192, 32, 256, 128, 8192, 16, 256 },
+		{ 28, 0x11001, 42, 1, 0x1003001, 2, 0 },
+		{ 28, 0x11001, 42, 1, 0x1003001, 3, 1 },
+		{ 24, 0x11001, 42, 1, 0x100b, 1 },
+	};
+
+	assert(memcmp(config.input_size, expected[0], sizeof(config.input_size)) == 0);
+	assert(memcmp(config.output_size, expected[1], sizeof(config.output_size)) == 0);
+	assert(memcmp(config.dpb_format, expected[2], sizeof(config.dpb_format)) == 0);
+	assert(memcmp(config.output_format, expected[3], sizeof(config.output_format)) == 0);
+	assert(memcmp(config.output_planes, expected[4], sizeof(config.output_planes)) == 0);
+	assert(memcmp(config.primary, expected[5], sizeof(config.primary)) == 0);
+	assert(memcmp(config.secondary, expected[6], sizeof(config.secondary)) == 0);
+	assert(memcmp(config.input_format, expected[7], sizeof(config.input_format)) == 0);
+}
+
+static void
+test_decode_bufreq(void)
+{
+	uint32_t reply[] = {
+		148, 0x221009, 42, 1, 0x202001,
+		7, 0, 0, 0, 0, 0, 1, 256,
+		2, 3133440, 0, 6, 6, 6, 1, 256,
+		1, 1048576, 0, 2, 2, 2, 1, 256,
+		3, 3133440, 0, 6, 6, 6, 1, 256,
+	};
+	const unsigned words = sizeof(reply) / sizeof(reply[0]);
+
+	assert(venus_hfi_has_decode_buffers(reply, words, 42));
+	assert(!venus_hfi_has_decode_buffers(reply, words - 1, 42));
+	assert(!venus_hfi_has_decode_buffers(reply, words, 41));
+	reply[0] -= 4;
+	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
+	reply[0] += 4;
+	reply[29] = 0;
+	assert(venus_hfi_is_bufreq(reply, words, 42));
+	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
+	reply[29] = 3;
+	reply[21] = 2;
+	assert(venus_hfi_is_bufreq(reply, words, 42));
+	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
+	reply[5] = 2;
+	reply[6] = 3133440;
+	reply[21] = 1;
+	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
+	reply[5] = 7;
+	reply[14] = 0;
+	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
+}
+
 int
 main(void)
 {
+	assert(hakios_smmu_retry_fault_restore(0x2f0406, 0, 0, 0x200ff, 4, 4));
+	assert(!hakios_smmu_retry_fault_restore(0, 0, 0, 0x200ff, 4, 4));
+	assert(!hakios_smmu_retry_fault_restore(0x408, 0, 0, 0x200ff, 4, 4));
+	assert(!hakios_smmu_retry_fault_restore(0x400, 0x80002300, 0x80002300, 0x200ff, 4, 4));
+	assert(!hakios_smmu_retry_fault_restore(0x400, 0, 0x80002300, 0x200ff, 4, 4));
+	assert(!hakios_smmu_retry_fault_restore(0x400, 0, 0, 0x200ff, 5, 4));
+	assert(!hakios_smmu_retry_fault_restore(0x400, 0, 0, 0x200ff, 0x200ff, 4));
 	test_dma_tables();
+	test_h264_nv12_config();
+	test_decode_bufreq();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);
@@ -91,6 +160,6 @@ main(void)
 	assert(msg->read == 2);
 
 	free(hfi);
-	puts("Venus HFI DMA tables, queue table and rings passed");
+	puts("Venus HFI DMA tables, queue rings and H.264 NV12 configuration passed");
 	return 0;
 }

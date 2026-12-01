@@ -1,16 +1,3 @@
-/*
- * MiniIOMobileFramebuffer: a stand-in for Apple's display driver family, as seen by
- * IOMobileFramebuffer.framework (and through it by CoreAnimation's window server).
- *
- * The display is the framebuffer the boot loader left us (the one the kernel's text console
- * draws on). By default a "swap" copies its layers into that memory. On Nabu,
- * fb_flip=1 can instead hand eligible full-panel surfaces to the firmware DPU
- * route, with real frame-counter retirement. Other modes retain the copy path.
- *
- * The protocol (selectors and the layout of the swap request) was worked out from the
- * user-space side of Darwin 16.5. Everything not implemented is logged once.
- */
-
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOKitKeys.h>
@@ -1741,7 +1728,6 @@ IOMobileFramebuffer::presenter(void)
 				MiniIOSurfaceDrop(surfaces[layer]);
 			}
 		}
-		MiniIOSurfaceClearKept();               /* (the next frame is some milliseconds away) */
 	}
 }
 

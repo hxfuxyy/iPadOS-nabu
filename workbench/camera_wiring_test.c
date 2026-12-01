@@ -1,17 +1,3 @@
-/*
- * Where the camera driver (drivers/board/camera.c) takes its sensors from. The driver is
- * compiled as it is into a host program. What is tested: each sensor
- * the driver works on is put together from the board's camera { } and its sensor@N nodes, with its chip's
- * ways and the SoC's clock registers for its MCLK and CSI receiver; for the test phone that has the first
- * phone's cameras that is, field for field, the table the driver used to carry; and a board that names a
- * chip or a clock the driver does not know, or no sensor, is refused with the reason; and the clocks' rates
- * and dividers the driver works out of the SoC file's PLL configurations are the ones it had written in.
- * Besides: the PM8008i's registers a write may reach (its chip enable, the sensor's own LDOs' set point, mode
- * and enable, nothing else), a sensor's table (RWCTAB02) taken only when it is whole, and
- * the nabu capture register programming and DMA teardown.
- *
- *   camera_wiring_test SCENARIO
- */
 #include "fakekernel.h"
 
 extern char log_text[];
@@ -25,6 +11,9 @@ static unsigned accesses;
 static const vm_offset_t capture_csiphy = 0xac66000, capture_csid = 0xacb3000, capture_ife = 0xacaf000;
 static uint32_t phy_regs[0x1000 / 4], csid_regs[0x1000 / 4], ife_regs[0x4000 / 4];
 static bool capture_mmio, ife_reset_timeout;
+static uint32_t csid_reset_strobes[2];
+static unsigned csid_reset_count;
+static bool csid_register_reset_timeout;
 
 static uint32_t *
 capture_register(vm_offset_t address)
@@ -63,8 +52,16 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		if (reg) {
 			*reg = value;
 		}
+		if (address == capture_csid + 0x80 && value == 1) {
+			csid_regs[0x70 / 4] &= ~csid_regs[0x78 / 4];
+		}
 		if (address == capture_csid + 0x10) {
-			csid_regs[0x70 / 4] |= 1;
+			if (csid_reset_count < sizeof(csid_reset_strobes) / sizeof(csid_reset_strobes[0])) {
+				csid_reset_strobes[csid_reset_count++] = value;
+			}
+			if (value != 1 || !csid_register_reset_timeout) {
+				csid_regs[0x70 / 4] |= 1;
+			}
 		}
 		if (address == capture_ife + 0x64) {
 			ife_regs[0x6c / 4] &= ~value;
@@ -461,24 +458,45 @@ camera_table(void)
 }
 
 static void
+nabu_capture_clock_gates(void)
+{
+	bool cpas_ahb = false;
+
+	for (unsigned i = 0; i < sizeof(nabu_clocks) / sizeof(nabu_clocks[0]); i++) {
+		const struct nabu_clock *clock = &nabu_clocks[i];
+
+		if (clock->gcc || clock->root) {
+			continue;
+		}
+		cpas_ahb |= clock->offset == 0xc168;
+		CHECK(clock->offset != 0xc1c8, "Nabu capture path has no CORE_AHB clock consumer");
+	}
+	CHECK(cpas_ahb, "retain the required CPAS AHB clock");
+}
+
+static void
 nabu_capture_registers(void)
 {
 	capture_mmio = nabu_camera = true;
 	csiphy = capture_csiphy;
 	csid = capture_csid;
 	ife = capture_ife;
+	hw = &nabu_sensors[NABU_FRONT_PHY].hw;
+	const struct nabu_capture_mode *front = &nabu_capture_modes[NABU_FRONT_PHY];
 
 	CHECK(NABU_WIDTH == 1640 && NABU_HEIGHT == 1232 && NABU_STRIDE == 2064 && NABU_FRAME_BYTES == 2542848,
 	    "RAW10 buffer geometry");
-	nabu_csiphy_up();
+	nabu_csiphy_up(front);
 	CHECK(phy_regs[0x814 / 4] == 0x85 && phy_regs[0x008 / 4] == 22 && phy_regs[0x208 / 4] == 22 &&
 	    phy_regs[0x708 / 4] == 22 && phy_regs[0x408 / 4] == 0, "two data lanes and clock with 22-tick settle");
-	CHECK(nabu_csid_up(), "full CSID reset");
+	CHECK(nabu_csid_up(front), "full CSID reset");
+	CHECK(csid_reset_count == 2 && csid_reset_strobes[0] == 0x1e && csid_reset_strobes[1] == 1,
+	    "hardware reset followed by register reset");
 	CHECK(csid_regs[0x100 / 4] == 0x100101 && csid_regs[0x300 / 4] == 0x802bf007 &&
-	    csid_regs[0x308 / 4] == 1 && csid_regs[0x200 / 4] == 0, "PHY1 -> VC0 RAW10 -> full CSID RDI0");
+	    csid_regs[0x308 / 4] == 1, "PHY1 -> VC0 RAW10 -> full CSID RDI0");
 	nabu_camss.dma_address = 0x80000000;
 	ife_regs[WM0_FRAME_INC / 4] = NABU_FRAME_BYTES;
-	CHECK(nabu_arm_write_master(), "IFE full reset and WM0 programming");
+	CHECK(nabu_arm_write_master(NABU_FRAME_BYTES), "IFE full reset and WM0 programming");
 	CHECK(ife_regs[0x018 / 4] == 0x3fff && ife_regs[0x2208 / 4] == 3 && ife_regs[0x2214 / 4] == 0x80000000 &&
 	    ife_regs[0x2258 / 4] == 0 && ife_regs[0x4ac / 4] == 2, "WM0 RAW mode reuses its single DMA buffer");
 
@@ -486,6 +504,18 @@ nabu_capture_registers(void)
 	CHECK(nabu_camss_stop(), "IFE acknowledged reset");
 	CHECK(ife_regs[0x2208 / 4] == 0 && ife_regs[0x2048 / 4] == 0 &&
 	    csid_regs[0x300 / 4] == 0 && phy_regs[0x814 / 4] == 0, "DMA and its CSI input are disabled");
+}
+
+static void
+nabu_csid_register_reset_timeout(void)
+{
+	capture_mmio = nabu_camera = csid_register_reset_timeout = true;
+	csid = capture_csid;
+	hw = &nabu_sensors[NABU_FRONT_PHY].hw;
+	CHECK(!nabu_csid_up(&nabu_capture_modes[NABU_FRONT_PHY]) && csid_reset_count == 2 && logged("CSID0 reset strobe 0x1 timed out"),
+	    "hardware reset ACK does not satisfy register reset");
+	CHECK(!nabu_camss.csid_ready && csid_regs[0x74 / 4] == 0 && csid_regs[0x308 / 4] == 0,
+	    "leave the RDI stopped with its reset interrupt masked");
 }
 
 static void
@@ -509,8 +539,9 @@ main(int argc, char **argv)
 		{ "pgpio_only_anothers_channel", pgpio_only_anothers_channel }, { "pgpio_five_registers", pgpio_five_registers },
 		{ "pgpio_dropped", pgpio_dropped }, { "pgpio_given_up", pgpio_given_up }, { "unknown_chip", unknown_chip }, { "no_such_clock", no_such_clock }, { "no_sensor", no_sensor },
 		{ "clock_plan", clock_plan }, { "pm8008_whitelist", pm8008_whitelist },
-		{ "camera_table", camera_table }, { "nabu_capture_registers", nabu_capture_registers },
-		{ "nabu_dma_teardown_timeout", nabu_dma_teardown_timeout },
+		{ "camera_table", camera_table }, { "nabu_capture_clock_gates", nabu_capture_clock_gates },
+		{ "nabu_capture_registers", nabu_capture_registers },
+		{ "nabu_csid_register_reset_timeout", nabu_csid_register_reset_timeout }, { "nabu_dma_teardown_timeout", nabu_dma_teardown_timeout },
 	};
 
 	if (argc < 2) {

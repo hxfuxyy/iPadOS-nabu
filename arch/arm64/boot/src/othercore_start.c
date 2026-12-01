@@ -57,11 +57,12 @@ psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
  * firmware refused to start the core, OTHER_CPU_NOT_STARTED, or OTHER_CPU_HUNG: then the kernel
  * is still sitting on that core, but what it logged is there to be read (loader_ctx, as after a
  * return). `live` is where the kernel shows its signs of life, if it has such a place;
- * `budget` is how many seconds it has said it will run.
+ * `budget` is how many seconds it has said it will run. With `stop_at_budget`,
+ * give the kernel an orderly stop request before the watchdog grace period.
  */
 static int64_t
 run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const struct kernel_live *live, uint64_t slide,
-    uint64_t budget)
+    uint64_t budget, int stop_at_budget)
 {
 	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
 	int64_t status;
@@ -146,6 +147,13 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			if (!arrived && seconds_since(started) >= START_SECONDS) {
 				status = OTHER_CPU_NOT_STARTED;
 			}
+		}
+		if (arrived && stop_at_budget && budget != 0 && live != NULL && seconds_since(started) >= budget) {
+			struct kernel_live *mailbox = (struct kernel_live *)(uintptr_t)live;
+
+			mailbox->stop = 1;
+			clean_dcache((uint64_t)(uintptr_t)&mailbox->stop, (uint64_t)(uintptr_t)&mailbox->stop + sizeof(mailbox->stop));
+			stop_at_budget = 0;
 		}
 		/*
 		 * The watchdog is this core's to feed for as long as the kernel is expected to run:

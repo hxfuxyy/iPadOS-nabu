@@ -104,6 +104,48 @@ confirmed `reboot bootloader` button and a confirmed `gsi_tool wipe` button.
 It never runs either reboot or removal without the corresponding confirmation.
 The app has no network permission and requests no broad storage permission.
 
+## One-time startup without a computer
+
+Nabu's bootloader loads its Android boot image before Android's first-stage
+`init` applies any DSU partition mappings. Adding a UEFI file to the DSU can
+store it, but cannot make the stock bootloader run it. The HakiOS boot image
+already contains BootShim and UEFI. The tested Android kernel
+`4.14.336_bk-Kernel_17.0-Panz` has `CONFIG_KEXEC` disabled.
+[Android DSU boot order](https://source.android.com/docs/core/ota/dynamic-system-updates#multiple-partition-dsu-in-zip-file)
+
+A separate boot selector would need to default to Android, find a validated
+HakiOS boot image, and consume a one-time request before starting BootShim.
+The request should be tied to the installed DSU, so a canceled or replaced
+installation cannot leave an armed boot. Failure to read or clear the request,
+a missing image, or an invalid image should return to Android. Stock A/B slot
+activation persists across restarts and is not a one-time selector.
+[Android A/B bootloader behavior](https://source.android.com/docs/core/ota/ab/ab_implement#kernel-slot-arguments)
+
+For testing the return path, `darwin/tools/mk-hakios-img.py --reset-on-return`
+packs a RAM boot image that starts XNU once and requests a cold reset when XNU
+returns. Pass a short `--return-after` budget to ask XNU for an orderly return
+while testing. Resident USB diagnostics and USB networking are unavailable in
+this mode. The stock Nabu path still uses fastboot to start the image.
+
+A kernel-based alternative would first need a compatible Android kernel with
+`kexec`, an ARM64 handoff that preserves the addresses expected by BootShim,
+and a shutdown path that releases Android's device state. Test that handoff
+with a RAM boot before exposing it in the installer.
+
+Different Android versions and ROMs could share the same installer workflow.
+The boot capability would be matched to the device, kernel and bootloader.
+The installer would validate the selected boot package against the installed
+DSU and show one of the available launch methods: one-time boot through an
+installed device-specific selector, a compatible kernel handoff, or fastboot.
+
+A one-time request should be consumed before control passes to HakiOS. The
+next normal power-on then takes the Android path. Store the request where the
+selector can access it before Android decrypts shared storage. A first Nabu
+prototype can keep its image and request in RAM and test BootShim's
+decompressed entry and matching device tree. The existing `ANDROID!`
+container alone is input for fastboot, so a kernel handoff needs its own
+verified format and placement.
+
 ## Build without Gradle
 
 Requirements: JDK 11 or newer (`javac`, `keytool`), `zip`, and Android SDK

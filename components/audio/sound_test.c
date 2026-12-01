@@ -1,35 +1,3 @@
-/*
- * sound_test: make Darwin play something, the way a program would.
- *
- * usage: sound_test STEP...
- *   wait SECONDS
- *   springboard                        wait until SpringBoard is up and has said that the ringer is on (at
- *                                      most ten minutes): until then system sounds are "played" in silence,
- *                                      as on an iPhone with its switch on silent
- *   tone SECONDS [LEFT_HZ RIGHT_HZ]    a sine wave in each channel (default 1000 and 440 Hz) at half of
- *                                      full scale, through an audio queue: what a music player does
- *   level PEAK                         the tones after this one at PEAK of full scale (0 to 1) instead
- *                                      (before Darwin's volume, which scales the samples itself)
- *   raw SECONDS                        the same tone written straight to /dev/hakios-audio, past Darwin's own
- *                                      processing and volume (which keep a tone more than 12 dB under full
- *                                      scale even at the top): to try what the kernel does with full scale
- *   system ID                          a system sound by its number (1100 is the lock sound,
- *                                      1104 a keyboard click), as SpringBoard plays them
- *   file PATH                          a sound file, played as a system sound
- *   route                              where Darwin says its sound goes: the audio session's outputs and volume,
- *                                      the devices of the system's output context and the HAL defaults
- *   activate                           activate a playback session and print its route
- *   clock                              read the kernel's playback clock twice, one second apart
- *   haptic [SECONDS]                   haptics the way an application (and UIKit's feedback generators) plays
- *                                      them, through CoreHaptics: a tap, then a vibration of SECONDS (default
- *                                      0.3, at most 3: the kernel cuts a vibration at 1 s) at half strength, then
- *                                      three taps of falling strength
- *   restart                            kill the audio server (launchd starts it again when it is next asked for):
- *                                      what every program then sees as "media services were reset"
- *
- * The samples come out of /dev/hakios-audio (see sys/board/audio.h); a tone is something one
- * can recognize there without ears: two peaks in the spectrum, where they were put.
- */
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
@@ -266,6 +234,7 @@ hal_route(void)
 		UInt32 selector;
 		const char *label;
 	} defaults[] = {
+		{ 'dIn ', "default input" },
 		{ 'dOut', "default output" },
 		{ 'sOut', "default system output" },
 	};
@@ -294,8 +263,18 @@ hal_route(void)
 		}
 	}
 
-	UInt32 size = 0;
-	OSStatus status = get_size(1, &physical, 0, NULL, &size);
+	const struct hal_property_address device_for_uid = { 'uidd', 'glob', 0 };
+	CFStringRef uid = CFSTR("Digital Mic");
+	UInt32 device = 0, size = sizeof(device);
+	OSStatus status = get(1, &device_for_uid, sizeof(uid), &uid, &size, &device);
+	if (status == 0 && size == sizeof(device)) {
+		print_hal_device(get, "Digital Mic lookup", device);
+	} else {
+		printf("sound_test: HAL Digital Mic lookup status %d, %u bytes\n", (int)status, (unsigned)size);
+	}
+
+	size = 0;
+	status = get_size(1, &physical, 0, NULL, &size);
 
 	if (status != 0 || size % sizeof(UInt32) != 0) {
 		printf("sound_test: HAL physical device list size status %d, %u bytes\n", (int)status, (unsigned)size);

@@ -253,10 +253,29 @@ join_preparation(void)
 	assert(!wcn3990_bss_ht20(&ht));
 
 	assert(wcn3990_auth_channel(2412) && wcn3990_auth_channel(2462));
-	assert(!wcn3990_auth_channel(2463) && !wcn3990_auth_channel(2472) && !wcn3990_auth_channel(5180));
+	assert(wcn3990_auth_channel(5180) && wcn3990_auth_channel(5240) &&
+	    wcn3990_auth_channel(5745) && wcn3990_auth_channel(5825));
+	assert(!wcn3990_auth_channel(2463) && !wcn3990_auth_channel(2472) &&
+	    !wcn3990_auth_channel(5260) && !wcn3990_auth_channel(5500));
 	wcn3990_vdev_start(start, &bss[1], true, 0x52);
-	assert(wcn3990_le32(start + 72) == 1);
-	assert(wcn3990_le32(start + 112) == 5180 && wcn3990_le32(start + 124) == 0x80);
+	assert(wcn3990_le32(start + 72) == 0);
+	assert(wcn3990_le32(start + 112) == 5180 && wcn3990_le32(start + 124) == 0);
+	struct hakios_sta_bss ht5 = bss[1];
+	ht5.frequency = 5745;
+	memset(ht5.elements, 0, sizeof(ht5.elements));
+	ht5.elements[0] = 45;
+	ht5.elements[1] = 26;
+	ht5.elements[28] = 61;
+	ht5.elements[29] = 22;
+	ht5.elements[30] = 149;
+	ht5.elements_length = 52;
+	assert(wcn3990_bss_ht20(&ht5));
+	wcn3990_vdev_start(start, &ht5, true, 0x52);
+	assert(wcn3990_le32(start + 112) == 5745 && wcn3990_le32(start + 124) == 0x804);
+	struct hakios_sta_bss dfs = bss[1];
+	dfs.frequency = 5260;
+	wcn3990_vdev_start(start, &dfs, true, 0x52);
+	assert(wcn3990_le32(start + 72) == 1 && wcn3990_le32(start + 124) == 0x80);
 	wcn3990_vdev_stop(stop);
 	assert(wcn3990_le32(stop) == 0x005d0004 && wcn3990_le32(stop + 4) == 0);
 	uint8_t down[WCN3990_VDEV_DOWN_SIZE];

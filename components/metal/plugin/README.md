@@ -200,6 +200,23 @@ vertex functions and 95 of its 95 fragment functions compile, and of everything,
 247 of 272 vertex functions, 643 of 678 fragment functions and 3158 of 3397 kernels; the rest is, commonest first,
 bicubic samplers, the front end's pointer phis, tile shaders, and so on down.
 
+To measure the static shader coverage of an installed Nabu image from the repository root:
+
+```sh
+make -C components/metal/plugin sweep MESA=1 XNUDEPS=/path/to/xnu-deps
+python3 darwin/tools/metal-precompile.py system27-ipad.apfs /path/to/new-report \
+  --sweep components/metal/plugin/out/host-mesa/sweep
+```
+
+The report inventories shader paths in the APFS image, deduplicates identical AIR libraries, and compiles their vertex,
+fragment and compute functions with the Adreno 640 profile. It includes AIR embedded in Metal binary archives.
+Metal source, linked functions, indexed runtime support modules and Apple GPU-only libraries get separate counts.
+This pass uses the default function constants and bindings.
+Pipeline-specific variants, runtime-generated Metal source and stages specialized with buffer contents become known
+when an application creates its pipelines or draws. Compute is checked by the same compiler but has no on-disk stage
+cache. The output `host-stage-cache` belongs to the host compiler build. Use stages captured on a matching device build
+for image seeding with `darwin/tools/metal-cache-pull.sh`.
+
 The two that came last are QuartzCore's YCbCr uber shaders, which ask for Metal's null texture: the front end gives it
 a reserved slot past the module's own, and a draw binds the queue's own 1x1 RGBA8Unorm texture of zeros there
 (`CommandQueue::nullTexture`), over anything the application bound at that index. `fixed_frag_lph_cph` samples the

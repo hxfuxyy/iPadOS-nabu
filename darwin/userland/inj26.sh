@@ -63,11 +63,13 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-bt-address.dylib -framework
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework CoreFoundation -lobjc -lc++abi \
 	-o "$O/libhakios-files.dylib" "$RN/userland/files.c"
 AUDIO_PROFILE=()
+BACKLIGHT_PROFILE=()
 case "$PRODUCT" in
 	iPad12,1|iPad12,2) AUDIO_PROFILE=(-DHAKIOS_AUDIO_IPAD9) ;;
 esac
 if [ "$BOARD" = nabu ]; then
 	AUDIO_PROFILE+=(-DHAKIOS_AUDIO_NABU)
+	BACKLIGHT_PROFILE=(-DHAKIOS_BACKLIGHT_NABU)
 fi
 $DYN -DHAKIOS_IOS27 "${AUDIO_PROFILE[@]}" -bundle -framework CoreFoundation -o "$O/HakiosAudio" "$RN/../components/audio/audio_plugin.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-app.dylib -lobjc -o "$O/libhakios-app.dylib" "$O/src/inject_app.c"
@@ -82,8 +84,12 @@ $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/hakios-tweaktest.dyli
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-console.dylib -o "$O/libhakios-console.dylib" "$RN/userland/console_log.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-poster.dylib" "$RN/../components/wallpaper/inject_poster.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-wallpaper.dylib -framework Foundation -framework QuartzCore -framework CoreGraphics -lobjc -o "$O/libhakios-wallpaper.dylib" "$RN/../components/wallpaper/inject_wallpaper.m"
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
-$DYN -O2 -DHAKIOS_IOS27 -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation \
+$DYN "${BACKLIGHT_PROFILE[@]}" -dynamiclib -install_name /hakios/lib/libhakios-backlight.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-backlight.dylib" "$RN/../components/brightness/inject_backlight.c"
+CAMERA_PROFILE=()
+case "$PRODUCT" in
+	iPad12,1|iPad12,2) CAMERA_PROFILE=(-DHAKIOS_CAMERA_IPAD9) ;;
+esac
+$DYN -O2 -DHAKIOS_IOS27 "${CAMERA_PROFILE[@]}" -dynamiclib -install_name /hakios/lib/libhakios-capture.dylib -framework CoreFoundation \
 	-framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc -o "$O/libhakios-capture.dylib" \
 	"$RN/../components/camera/src/inject_capture.c" "$RN/../components/camera/src/camera_device.c" "$RN/../components/camera/src/camera_isp.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"

@@ -1,35 +1,3 @@
-/*
- * HakiosGPU: the phone's Adreno for programs to draw with.
- *
- * bsd/dev/board/adreno.c wakes the GPU and, with boot-arg adreno_keep=1, keeps it on and
- * starts this service. A program that opens it speaks the interface of Linux's msm DRM driver,
- * the one Mesa's freedreno knows: every request of that interface is a call of the user client
- * with the request's number as the selector and the request's structure passed in and back
- * (userland: components/metal/tools/mesa/darwin-drm, which stands in for libdrm inside Mesa). What Linux does
- * with mmap() on the device is the client memory of the type that is the buffer's handle.
- *
- * What there is of the interface is what freedreno uses to draw: parameters, buffers (made,
- * told their address in the GPU's address space, mapped, given back), submission of command
- * buffers, and waiting for one to be done. A buffer is wired kernel memory entered into the 3D
- * core's SMMU context; it is zero when made, and write-combined: what the program writes goes to
- * memory, where the GPU reads it, and not into this processor's cache (as Linux maps them for
- * freedreno; boot-arg gpu_cached=1 makes them ordinary memory, pushed out of the cache whenever
- * the GPU is given something to do: see submit()).
- *
- * One request is not Linux's: a buffer that is the memory of an IOSurface (surfaceBuffer()), for
- * drawing into what the display shows and for reading pictures where other programs have drawn
- * them. Linux hands such memory around as file descriptors; here it has a name already. That
- * memory is ordinary, cached memory, which everybody else reads and writes as such.
- *
- * Not here yet: interrupts (waiting is asking again five times a millisecond), more than one
- * program's worth of care (every client's buffers are in the one address space; a client that
- * goes takes its own away), fences and buffers as file descriptors. A GPU that has stopped
- * answering is reported (hakios_gpu_report()) and, with boot-arg gpu_recover=1, reset and
- * started again, so that the submission that hung is all that is lost: what that does and
- * which source says so is at hakios_gpu_recover() in bsd/dev/board/adreno.c. Without the
- * boot-arg it stays stopped and nothing is waited for again.
- */
-
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOKitKeys.h>
@@ -752,7 +720,7 @@ struct gpu_left {
 	uint64_t                        address, size;
 	uint32_t                        fence, flags;
 };
-#define GPU_LEFT                64
+#define GPU_LEFT                256
 
 /*
  * A buffer of the program's own given back, and done with: kept, memory and place in the GPU's
@@ -772,10 +740,10 @@ struct gpu_kept {
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
-#define GPU_KEPT                1024
-#define GPU_KEPT_BYTES          (128ull << 20)
-#define GPU_KEPT_SECONDS        15              /* a buffer not asked for again in so long is let go */
-#define GPU_KEEP_FROM           (4u << 10)      /* bytes: keep transient small buffers too (uniforms, glyphs, tiles) */
+#define GPU_KEPT                2048
+#define GPU_KEPT_BYTES          (256ull << 20)
+#define GPU_KEPT_SECONDS        30
+#define GPU_KEEP_FROM           (4u << 10)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
 class HakiosGPUUserClient : public IOUserClient
@@ -792,7 +760,7 @@ class HakiosGPUUserClient : public IOUserClient
 	uint32_t                fStrangers;             /* requests that named a buffer the client does not have */
 	uint32_t                fLastFence;             /* this client's last submission */
 	bool                    fYields;                /* ... which the next waits for (gpu_fair_ms): not the window server */
-	struct gpu_left         fLeft[GPU_LEFT];
+	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
 	struct gpu_kept *       fKept;
 	uint64_t                fKeptBytes;
@@ -842,6 +810,7 @@ HakiosGPUUserClient::start(IOService * provider)
 		return false;
 	}
 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
+	fLeft = IONewZero(struct gpu_left, GPU_LEFT);
 	fKept = IONewZero(struct gpu_kept, GPU_KEPT);
 	{
 		char name[32] = "";
@@ -849,7 +818,7 @@ HakiosGPUUserClient::start(IOService * provider)
 		proc_name(proc_selfpid(), name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0;
 	}
-	return fBuffers != NULL && fKept != NULL;
+	return fBuffers != NULL && fLeft != NULL && fKept != NULL;
 }
 
 /*
@@ -987,6 +956,10 @@ HakiosGPUUserClient::free(void)
 	if (fKept != NULL) {
 		IODelete(fKept, struct gpu_kept, GPU_KEPT);
 		fKept = NULL;
+	}
+	if (fLeft != NULL) {
+		IODelete(fLeft, struct gpu_left, GPU_LEFT);
+		fLeft = NULL;
 	}
 	if (fBuffers != NULL) {
 		IODelete(fBuffers, struct gpu_buffer, GPU_BUFFERS);
@@ -1145,6 +1118,7 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	}
 	/* one kept of this size and kind, if there is one (the one kept last: likeliest still in the caches' way) */
 	IOLockLock(gGPULock);
+	reap();
 	struct gpu_kept * found = NULL;
 	uint64_t old;
 

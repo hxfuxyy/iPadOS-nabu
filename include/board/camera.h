@@ -1,19 +1,8 @@
-/*
- * /dev/hakios-camera: the phone's cameras for Darwin (boot-arg cam=5; bsd/dev/board/camera.c).
- *
- *   open()   the first one powers the sensor up and starts its frames (the sensor's mode: boot-arg
- *            cam_mode, else the module file's 4000x3000 one); the last close puts everything down
- *            again, and so does a second without a read.
- *   read()   waits (at most a second) for the newest frame not read yet: a struct
- *            hakios_camera_frame, then as many of the frame's bytes as the buffer has room for.
- *            A buffer of the header's size learns the frame's size and nothing else is copied.
- *            EIO when the camera has had a fault: it stays off for the rest of the run.
- *   write()  commands: a struct hakios_camera_command, then what it says follows.
- */
 #ifndef _SYS_HAKIOS_CAMERA_H_
 #define _SYS_HAKIOS_CAMERA_H_
 
 #include <stdint.h>
+#include <sys/ioctl.h>
 
 #define HAKIOS_CAMERA_DEVICE           "/dev/hakios-camera"
 #define HAKIOS_CAMERA_MAGIC            "RWFRAME1"
@@ -50,6 +39,9 @@ struct hakios_camera_frame {
 
 #define HAKIOS_CAMERA_NO_FOCUS 0xffffffffu
 #define HAKIOS_CAMERA_NONE     0xff
+#define HAKIOS_CAMERA_PORT_BACK        (1u << 0)
+#define HAKIOS_CAMERA_PORT_FRONT       (1u << 1)
+#define HAKIOS_CAMERA_GET_PORTS        _IOR('C', 1, uint32_t)
 
 enum {
 	HAKIOS_CAMERA_EXPOSURE = 1,    /* a: lines, b: gain, c: frame lines (0: the shortest that holds the exposure) */

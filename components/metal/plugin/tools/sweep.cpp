@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "hakios-metal/compiler.hpp"
+#include "hakios-metal/device_profile.hpp"
 #include "hakios-metal/metallib.hpp"
 
 using namespace hakios::metal;
@@ -75,9 +76,10 @@ bool compileApart(bool kernel, const uint8_t* bc, uint64_t len, std::string* why
 
 std::string causeOf(const std::string& why, const std::string& name) {
     std::string s = why;
-    for (const std::string& n : {name, name + "_air"}) {
+    for (const std::string& n : {name + "_air", name}) {
+        if (n.empty() || n == "F") continue;
         size_t at;
-        while ((at = s.find(n)) != std::string::npos) s.replace(at, n.size(), "F");
+        for (at = 0; (at = s.find(n, at)) != std::string::npos; ++at) s.replace(at, n.size(), "F");
     }
     std::string out;
     for (char c : s) {
@@ -137,6 +139,7 @@ int threadsCompare(const std::vector<Compiled>& fns, unsigned threads) {
 
 int main(int argc, char** argv) {
     bool verbose = false;
+    bool a640 = false, coverage = false;
     unsigned threads = 0;
     std::vector<Compiled> compiled;
     std::deque<std::vector<uint8_t>> kept;
@@ -145,6 +148,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "-v") == 0) {
             verbose = true;
+        } else if (std::strcmp(argv[i], "--a640") == 0) {
+            a640 = true;
+        } else if (std::strcmp(argv[i], "--coverage") == 0) {
+            coverage = true;
         } else if (std::strcmp(argv[i], "-j") == 0 && i + 1 < argc) {
             threads = unsigned(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "-f") == 0 && i + 1 < argc) {
@@ -192,9 +199,10 @@ int main(int argc, char** argv) {
         }
     }
     if (files.empty() && air.empty()) {
-        std::fprintf(stderr, "usage: sweep [-v] [-j THREADS] LIBRARY.metallib...\n");
+        std::fprintf(stderr, "usage: sweep [--a640] [--coverage] [-v] [-j THREADS] LIBRARY.metallib...\n");
         return 2;
     }
+    if (a640 && !a6xx::selectProfile(a6xx::kA640Profile.chipId)) return 2;
     if (!hasCompiler()) {
         std::fprintf(stderr, "sweep: no compiler in this build (make MESA=1)\n");
         return 2;
@@ -239,14 +247,21 @@ int main(int argc, char** argv) {
         kept.emplace_back((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const std::vector<uint8_t>& data = kept.back();
         MetalLibrary lib;
-        if (data.empty() || !lib.parse(data.data(), data.size())) {
+        if (data.empty() || !lib.parse(data.data(), data.size(), coverage)) {
             std::printf("sweep: %s: not read as a metallib: %s\n", path.c_str(), data.empty() ? "empty or missing" : lib.why().c_str());
             continue;
         }
         uint32_t here[3] = {}, hereTaken[3] = {};
+        std::map<unsigned, unsigned> other;
         for (const MetalFunction& f : lib.functions()) {
             int t = f.type == MetalFunction::kVertex ? 0 : f.type == MetalFunction::kFragment ? 1 : f.type == MetalFunction::kKernel ? 2 : -1;
-            if (t < 0) continue;
+            if (t < 0) {
+                if (coverage) {
+                    other[f.type]++;
+                    std::printf("sweep: excluded function kind %u: %s\n", unsigned(f.type), f.name.c_str());
+                }
+                continue;
+            }
             const uint8_t* bc = nullptr;
             uint64_t len = 0;
             std::string why;
@@ -300,6 +315,8 @@ int main(int argc, char** argv) {
         }
         std::printf("sweep: %s: vertex %u of %u, fragment %u of %u, kernel %u of %u compiled\n", path.c_str(), hereTaken[0], here[0], hereTaken[1], here[1],
                     hereTaken[2], here[2]);
+        if (coverage)
+            for (const auto& [kind, count] : other) std::printf("sweep: excluded %u function(s) of kind %u\n", count, kind);
     }
     std::printf("sweep: in all: vertex %u of %u, fragment %u of %u, kernel %u of %u compiled\n", taken[0], seen[0], taken[1], seen[1], taken[2], seen[2]);
     std::vector<std::pair<uint32_t, std::string>> sorted;

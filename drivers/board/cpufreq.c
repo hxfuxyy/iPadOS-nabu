@@ -1,17 +1,3 @@
-/*
- * The clock speed of the processor cores the kernel runs on: the features "cpufreq-epss" and "cpufreq-osm".
- *
- *   cpufreq=1      every group of cores that has a core of ours is asked for the top row of its table
- *
- * The boot loader leaves each group of cores at a modest frequency and expects the operating
- * system to ask for more. On this SoC that is one register write: the hardware ("EPSS") has
- * a table of frequencies per group and switches the clock source and the supply voltage by
- * itself when told which row is wanted. Initially each group with a core of ours is raised to
- * its top usable row (one core, unless boot-arg cpus=N says more); the load governor below
- * then adjusts groups whose cores all belong to the kernel.
- *
- * Register layouts: Linux drivers/cpufreq/qcom-cpufreq-hw.c (EPSS and v1/OSM).
- */
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
@@ -479,7 +465,7 @@ static bool park_wanted;
  */
 #define GOV_HEADROOM_PCT        140
 #define GOV_UP_BUSY             65
-#define GOV_DOWN_LOOKS          10
+#define GOV_DOWN_LOOKS          30
 #define GOV_ROWS                40
 static struct gov_group {
 	vm_offset_t base;               /* 0: not governed */

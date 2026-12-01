@@ -1,35 +1,3 @@
-/*
- * The phone's cameras as Darwin's capture stack wants them: a FigCaptureDevice with two FigCaptureStreams,
- * the wide camera as the back camera and the front one as the front camera, made for mediaserverd's
- * BWFigCaptureDeviceVendor in place of the device Apple's H10ISP.mediacapture makes of the iPhone's ISP
- * (part of libhakios-media.dylib; inject_media.c gives the vendor our device's create function when
- * the kernel has a camera: cam=5).
- *
- * Both are CoreMedia "derived objects" (CMDerivedObjectCreate): a table of functions for the base
- * class (properties) and one for the device or stream class, as H10ISP's are laid out in Darwin 16.5:
- *   device  RequestStreams, RelinquishStreams (and a processing session and Pearl calibration, not here)
- *   stream  Start, Stop, AddAttachmentsToSampleBuffer
- * A stream's frames go to the capture graph through the blocks it is given in its property
- * "VideoOutputHandlers" ({ output: { PixelBufferHandler: ^(CVPixelBufferRef, CMTime) } }), for the
- * outputs "VideoOutputConfigurations" describes (the graph's own buffer pools) and "VideoOutputsEnabled"
- * switches on. A frame: read from the kernel's /dev/hakios-camera (RAW10), made into a picture by
- * camera_isp.c (exposure, white balance kept to the sensor's reference lights, the colour matrix and
- * lens shading of the camera's own tuning, gamma, zoom), one pixel buffer for each output, with the
- * metadata the graph keeps its frame statistics and its zoom by. The kernel gives one sensor's frames
- * at a time: a stream that starts stops the other's frames and has the kernel change sensors.
- *
- * The formats the streams offer are named as the iPhone X's cameras' are in CMCapture's
- * D22/AVCaptureSession.plist (FigCaptureStreamFormats, by the sensor sizes and frame rates the plist
- * matches them by), so that their AVCaptureDevice formats and session presets resolve: the pictures
- * are scaled from the sensor's frames to whatever size is asked for.
- *
- * The shutter: StillImageCaptureNow asks for one frame of the whole sensor on the StillImage output
- * (the time machine's TimeMachineSuspendNow/ResumeNow are taken and ignored). Focus, where there is
- * a lens motor (the wide camera's): by contrast, continuous, and on the window a tap gives (af_frame()).
- *
- * Everything asked of the device and the streams that is not answered here is said in mediaserverd's
- * log ("hakios: camera: ..."), once per property.
- */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -46,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include "camera_isp.h"
 
@@ -161,8 +130,13 @@ find_functions(void)
 	stream_class_id = dlsym(RTLD_DEFAULT, "FigCaptureStreamGetClassID");
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingCamera");
 	port_back = port != NULL ? *port : NULL;
+#ifdef HAKIOS_CAMERA_IPAD9
+	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_FrontFacingSuperWideCamera");
+	port_front = port != NULL ? *port : CFSTR("PortTypeFrontSuperWide");
+#else
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_FrontFacingCamera");
 	port_front = port != NULL ? *port : NULL;
+#endif
 	port = dlsym(RTLD_DEFAULT, "kFigCaptureSampleBufferAttachmentKey_MetadataDictionary");
 	md_attachment = port != NULL ? *port : NULL;
 	for (int i = 0; i < MD_KEYS; i++) {
@@ -335,8 +309,10 @@ struct fmt {
 	int             width, height, fps;
 	bool            sifr;
 	int             fes_width, fes_height, crop_width, crop_height;
+	int             pre_gdc_width, pre_gdc_height;
+	int             post_gdc_width, post_gdc_height;
 };
-#define FORMATS 3
+#define FORMATS 4
 
 /* ---- the formats ----------------------------------------------------------------------------------- */
 
@@ -399,16 +375,18 @@ format(const struct fmt *spec, bool binned, double fov)
 	/*
 	 * The sensor crop geometry the capture-graph builder reads off this format to resolve non-zero
 	 * output dimensions (confirmed by a hook: -[FigCaptureSourceVideoFormat sensorCropDimensions] /
-	 * postGDCCropDimensions] return these). Everything spans the full sensor: no GDC crop.
+	 * postGDCCropDimensions] return these). Only formats with a distinct pre-GDC crop specify it.
 	 */
 	put(f, "SensorCropWidth", number_i(crop_width));
 	put(f, "SensorCropHeight", number_i(crop_height));
-	put(f, "PreGDCSensorCropWidth", number_i(crop_width));
-	put(f, "PreGDCSensorCropHeight", number_i(crop_height));
-	put(f, "PostGDCCropWidth", number_i(crop_width));
-	put(f, "PostGDCCropHeight", number_i(crop_height));
-	put(f, "GeometricDistortionCorrectedNativeWidth", number_i(crop_width));
-	put(f, "GeometricDistortionCorrectedNativeHeight", number_i(crop_height));
+	put(f, "PreGDCSensorCropWidth", number_i(spec->pre_gdc_width ? spec->pre_gdc_width : crop_width));
+	put(f, "PreGDCSensorCropHeight", number_i(spec->pre_gdc_height ? spec->pre_gdc_height : crop_height));
+	int corrected_width = spec->post_gdc_width ? spec->post_gdc_width : crop_width;
+	int corrected_height = spec->post_gdc_height ? spec->post_gdc_height : crop_height;
+	put(f, "PostGDCCropWidth", number_i(corrected_width));
+	put(f, "PostGDCCropHeight", number_i(corrected_height));
+	put(f, "GeometricDistortionCorrectedNativeWidth", number_i(corrected_width));
+	put(f, "GeometricDistortionCorrectedNativeHeight", number_i(corrected_height));
 	/* (iOS 26/27: what the plist's format is matched on besides the sizes and the frame rate) */
 	if (spec->sifr) {
 		put(f, "SIFREnabled", CFRetain(kCFBooleanTrue));
@@ -437,6 +415,7 @@ struct output {
 	bool            said_shape;
 	uint64_t        delivered, refused;
 	CVPixelBufferRef held[HELD];            /* the pictures given last, kept from the pool (see deliver) */
+	unsigned        trace_updates;
 	unsigned        held_next;
 	bool            said_pool;
 };
@@ -471,7 +450,15 @@ static const struct camera {
 	 */
 	uint32_t        module_sensor_id;
 } cameras[2] = {
-#ifdef HAKIOS_IOS27
+#if defined(HAKIOS_CAMERA_IPAD9)
+	/* J181 camera names, DefaultSensorIDs and stream descriptors. */
+	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.25, 1.8, 1.4, 68.0,
+	  { { 3264, 2456, 30, false, 0, 0, 3264, 2448 }, { 3264, 2456, 30, false, 2048, 1536, 3264, 2448 },
+	    { 3264, 1844, 30, false, 0, 0, 3264, 1836 } }, 0x0229 },
+	{ true, "Front Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 70.0,
+	  { { 3744, 3024, 30, true, 0, 0, 2936, 2202 }, { 3744, 3024, 30, true, 2304, 2052, 3008, 1692 },
+	    { 3744, 3024, 30, true, 0, 0, 3200, 1800 } }, 0x0614 },
+#elif defined(HAKIOS_IOS27)
 	/*
 	 * Darwin 26/27: the identity is an iPhone 11 (iPhone12,1), so the formats are N104's, from
 	 * CMCapture.framework/N104/AVCaptureSession.plist: "Photo", "Video-FullSensor-FES-30" (1080p and 720p at
@@ -751,8 +738,10 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (i < 0 || i >= CFArrayGetCount(s->formats)) {
 			return ERR_PARAM;
 		}
-		s->format_index = (int)i;
-		say("stream: format %lld", (long long)i);
+		if (s->format_index != (int)i) {
+			say("stream: %s format %lld", s->camera->name, (long long)i);
+			s->format_index = (int)i;
+		}
 		return 0;
 	}
 	if (key_is(key, "ZoomFactor")) {
@@ -827,6 +816,11 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 					CFRelease(out->handler);
 				}
 				out->handler = h != NULL ? (void *)CFRetain(h) : NULL;
+			}
+			if (out->trace_updates++ < 12) {
+				say("%s %s: %s updated (configuration=%d, handler=%d, enabled=%d, graph=%d)",
+				    s->camera->name, out->name, configs ? "configuration" : enabled ? "enable" : "handler",
+				    out->config != NULL, out->handler != NULL, out->enabled, s->graph_running);
 			}
 		}
 		free(keys);
@@ -918,7 +912,8 @@ struct render_job {
 	const uint8_t *raw;
 	CVPixelBufferRef pb;
 	uint32_t format, width, height, pieces;
-	bool still;                     /* the photograph: every pixel of the sensor (isp_render_still_nv12) */
+	bool still;
+	bool full_bayer;
 	volatile uint32_t done;         /* pieces finished (see the wait after dispatch_apply_f) */
 };
 
@@ -926,14 +921,17 @@ static void
 render_piece(void *context, size_t i)
 {
 	struct render_job *j = context;
-	uint32_t rows = (j->height + j->pieces - 1) / j->pieces, first = (uint32_t)i * rows, end = first + rows;
-
-	first &= ~1u;
-	end = i + 1 == j->pieces ? j->height : end & ~1u;
+	/* Each worker owns whole chroma rows and the corresponding pair of luma rows. */
+	uint32_t pairs = (j->height + 1) / 2;
+	uint32_t first = 2 * (pairs * i / j->pieces);
+	uint32_t end = 2 * (pairs * (i + 1) / j->pieces);
+	if (end > j->height) {
+		end = j->height;
+	}
 	if (j->format == PF_BGRA) {
 		isp_render_bgra(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddress(j->pb), CVPixelBufferGetBytesPerRow(j->pb), j->width,
 		    j->height, first, end);
-	} else if (j->still) {
+	} else if (j->full_bayer) {
 		isp_render_still_nv12(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
 		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
 		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1), j->width, j->height, first, end, j->format == PF_420V);
@@ -946,7 +944,7 @@ render_piece(void *context, size_t i)
 }
 
 static CVPixelBufferRef
-output_buffer(struct output *out)
+output_buffer(struct output *out, bool still)
 {
 	CVPixelBufferPoolRef pool = NULL;
 	CVPixelBufferRef pb = NULL;
@@ -970,8 +968,18 @@ output_buffer(struct output *out)
 		}
 		return NULL;
 	}
-	for (unsigned i = 0; CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) != kCVReturnSuccess && i < HELD; i++) {
-		/* a pool that will not grow that far: the oldest picture kept is the one to have */
+	bool recycle = true;
+#if defined(HAKIOS_CAMERA_IPAD9)
+	/* Keep earlier preview frames alive for the asynchronous display. */
+	recycle = still;
+#else
+	(void)still;
+#endif
+	for (unsigned i = 0; CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) != kCVReturnSuccess; i++) {
+		if (!recycle || i == HELD) {
+			pb = NULL;
+			break;
+		}
 		unsigned oldest = (out->held_next + i) % HELD;
 
 		if (out->held[oldest] != NULL) {
@@ -1065,10 +1073,10 @@ static void
 deliver(struct stream *s, struct output *out, const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw,
     CFDictionaryRef metadata)
 {
-	CVPixelBufferRef pb = output_buffer(out);
+	bool still = strcmp(out->name, "StillImage") == 0;
+	CVPixelBufferRef pb = output_buffer(out, still);
 	uint32_t pf, width, height;
 
-	(void)s;
 	if (pb == NULL) {
 		return;
 	}
@@ -1084,9 +1092,19 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		CVPixelBufferRelease(pb);
 		return;
 	}
-	CVPixelBufferLockBaseAddress(pb, 0);
+	if (CVPixelBufferLockBaseAddress(pb, 0) != kCVReturnSuccess) {
+		CVPixelBufferRelease(pb);
+		return;
+	}
 
-	struct render_job job = { isp, f, raw, pb, pf, width, height, 8, strcmp(out->name, "StillImage") == 0 && pf != PF_BGRA };
+	struct render_job job = {
+		.isp = isp, .f = f, .raw = raw, .pb = pb, .format = pf,
+		.width = width, .height = height, .pieces = height < 16 ? (height + 1) / 2 : 8,
+		.still = still && pf != PF_BGRA, .full_bayer = still && pf != PF_BGRA,
+	};
+#if defined(HAKIOS_CAMERA_IPAD9)
+	job.full_bayer = pf != PF_BGRA;
+#endif
 	uint64_t began = mach_absolute_time();
 
 	dispatch_apply_f(job.pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &job, render_piece);
@@ -1108,16 +1126,19 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		}
 		usleep(200);
 	}
-	if (job.still) {
+	if (job.still || out->delivered == 0 || out->delivered == 30) {
 		static mach_timebase_info_data_t tb;
 
 		if (tb.denom == 0) {
 			mach_timebase_info(&tb);
 		}
-		say("%s: %ux%u made of every pixel in %.0f ms", out->name, width, height,
+		say("%s %s: %ux%u rendered in %.1f ms", s->camera->name, out->name, width, height,
 		    (double)(mach_absolute_time() - began) * tb.numer / tb.denom / 1e6);
 	}
-	CVPixelBufferUnlockBaseAddress(pb, 0);
+	if (CVPixelBufferUnlockBaseAddress(pb, 0) != kCVReturnSuccess) {
+		CVPixelBufferRelease(pb);
+		return;
+	}
 	CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
 	CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
 	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2,
@@ -1140,7 +1161,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	 * the window server copying it), and the next frame drawn into it showed as bands of two frames,
 	 * torn across. Kept, they make the pool take others. (One kept was not enough.)
 	 */
-	if (strcmp(out->name, "StillImage") != 0) {
+	if (!still) {
 		if (out->held[out->held_next] != NULL) {
 			CVPixelBufferRelease(out->held[out->held_next]);
 		}
@@ -1490,12 +1511,12 @@ worker(void *context)
 		const uint8_t *raw = buffer + f->header_bytes;
 		struct hakios_camera_command c;
 
-		isp_measure(&isp, f, raw, &st);
-		isp_awb(&isp, &st);
 		if (f->sensor != tuned_for) {
 			tuned_for = f->sensor;
 			load_tuning(&isp, f);
 		}
+		isp_measure(&isp, f, raw, &st);
+		isp_awb(&isp, &st);
 		/*
 		 * Slowly, a second or so: the colour temperature is guessed from the white balance, the tuning it
 		 * picks changes what the white balance sees, and the colour matrix makes every swing of it plain.
@@ -1564,11 +1585,13 @@ worker(void *context)
 		}
 		if (s->frames == 1 || s->frames % 300 == 0) {
 			say("frame %llu: exposure %.1f ms, gain %.1fx, digital %.2fx, green %.0f above black; white balance R %.2f "
-			    "B %.2f, lux index %.0f, about %.0f K", f->sequence, f->exposure_lines * (double)f->line_ns / 1e6,
-			    (double)f->gain / f->gain_unity, isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct);
+			    "B %.2f, lux index %.0f, about %.0f K; sensor means R %.0f G %.0f B %.0f",
+			    f->sequence, f->exposure_lines * (double)f->line_ns / 1e6, (double)f->gain / f->gain_unity,
+			    isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct, st.mean[0], st.mean[1], st.mean[2]);
 		}
 	}
 	free(buffer);
+	isp_release_tuning(&isp);
 	close(device);
 	say("the frames stopped (%llu)", s->frames);
 	return NULL;
@@ -1592,7 +1615,7 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		pthread_mutex_lock(&s->lock);
 		s->graph_running = true;
 		pthread_mutex_unlock(&s->lock);
-		say("stream: the graph starts the stream (format %d)", s->format_index);
+		say("stream: the graph starts the %s (format %d)", s->camera->name, s->format_index);
 	}
 	if (s->running) {
 		return 0;
@@ -1600,13 +1623,22 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	/* one camera at a time: the kernel gives one sensor's frames (the other stream's worker stopped first) */
 	for (int i = 0; i < 2; i++) {
 		if (all_streams[i] != NULL && all_streams[i] != o && stream_of(all_streams[i])->running) {
-			say("stream: the %s's frames stop for the %s's", stream_of(all_streams[i])->camera->name, s->camera->name);
+			struct stream *active = stream_of(all_streams[i]);
+#ifdef HAKIOS_CAMERA_IPAD9
+			pthread_mutex_lock(&active->lock);
+			bool graph_active = active->graph_running;
+			pthread_mutex_unlock(&active->lock);
+			if (!graph && graph_active) {
+				return 0;
+			}
+#endif
+			say("stream: the %s's frames stop for the %s's", active->camera->name, s->camera->name);
 			(void)stream_stop(all_streams[i]);
 		}
 	}
 	s->running = true;
 	s->frames = 0;
-	say("stream: frames begin (format %d)", s->format_index);
+	say("stream: frames begin for the %s (format %d)", s->camera->name, s->format_index);
 	if (pthread_create(&s->worker, NULL, worker, o) != 0) {
 		s->running = false;
 		return ERR_UNSUPPORTED;
@@ -1626,7 +1658,7 @@ stream_stop(CMBaseObjectRef o)
 {
 	struct stream *s = stream_of(o);
 
-	say("stream: stop (%llu frames, %llu pictures given)", (unsigned long long)s->frames,
+	say("stream: stop the %s (%llu frames, %llu pictures given)", s->camera->name, (unsigned long long)s->frames,
 	    (unsigned long long)s->out[0].delivered);
 	pthread_mutex_lock(&s->lock);
 	s->graph_running = false;
@@ -1847,17 +1879,16 @@ device_request_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef op
 			say_once("device: the request's options", CFSTR("RequestStreams"), options);
 		}
 	}
+#if defined(HAKIOS_CAMERA_IPAD9)
+	/* J181 reserves inactive streams too. It shares one physical capture path, so
+	 * select the sensor only when the graph starts its stream. */
+#else
 	/*
-	 * Requesting a stream is this device's cue to begin producing: mediaserverd's capture graph
-	 * configures the stream (it installs the PrimaryScaler PixelBufferHandler) and then reserves the
-	 * streams through here, but it never calls the FigCaptureStream start method, so start the stream's
-	 * frame worker from the reservation. stream_start is idempotent (it no-ops when already running),
-	 * and relinquish does not stop the worker, so the reservation thrash does not tear it down.
+	 * Older capture profiles reserve a stream before starting it. Warm up the sensor
+	 * during this interval, with delivery still gated by stream_start().
 	 */
 	if (streams != NULL) {
-		CFIndex n = CFArrayGetCount(streams);
-
-		for (CFIndex i = 0; i < n; i++) {
+		for (CFIndex i = 0; i < CFArrayGetCount(streams); i++) {
 			CMBaseObjectRef st = (CMBaseObjectRef)CFArrayGetValueAtIndex(streams, i);
 
 			if (st != NULL) {
@@ -1865,6 +1896,7 @@ device_request_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef op
 			}
 		}
 	}
+#endif
 	return 0;
 }
 
@@ -1922,39 +1954,64 @@ OSStatus
 hakios_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out)
 {
 	static bool found, usable;
-	CMBaseObjectRef device = NULL, stream[2];
+	static uint32_t ports = HAKIOS_CAMERA_PORT_BACK | HAKIOS_CAMERA_PORT_FRONT;
+	CMBaseObjectRef device = NULL, stream[2], active[2];
+	CFIndex count = 0;
 	struct device *d;
 
 	(void)options;
 	if (!found) {
 		found = true;
 		usable = find_functions();
+		if (usable) {
+			int fd = open(HAKIOS_CAMERA_DEVICE, O_RDONLY);
+			uint32_t available;
+
+			if (fd >= 0) {
+				if (ioctl(fd, HAKIOS_CAMERA_GET_PORTS, &available) == 0) {
+					ports = available;
+				}
+				close(fd);
+			}
+		}
 	}
 	if (!usable || out == NULL) {
 		return ERR_UNSUPPORTED;
 	}
-	if ((stream[0] = stream_create(allocator, &cameras[0], port_back)) == NULL) {
-		return ERR_UNSUPPORTED;
+	CFStringRef names[] = { port_back, port_front };
+	const uint32_t bits[] = { HAKIOS_CAMERA_PORT_BACK, HAKIOS_CAMERA_PORT_FRONT };
+	for (int i = 0; i < 2; i++) {
+		stream[i] = NULL;
+		if ((ports & bits[i]) == 0) {
+			continue;
+		}
+		stream[i] = stream_create(allocator, &cameras[i], names[i]);
+		if (stream[i] == NULL) {
+			goto failed;
+		}
+		active[count++] = stream[i];
 	}
-	if ((stream[1] = stream_create(allocator, &cameras[1], port_front)) == NULL) {
-		CFRelease(stream[0]);
-		return ERR_UNSUPPORTED;
-	}
-	if (derived_create(allocator, &device_vtable, device_class_id(), &device) != 0 || device == NULL) {
-		CFRelease(stream[0]);
-		CFRelease(stream[1]);
+	if (count == 0 || derived_create(allocator, &device_vtable, device_class_id(), &device) != 0 || device == NULL) {
 		say("the device cannot be made");
-		return ERR_UNSUPPORTED;
+		goto failed;
 	}
 	d = derived_storage(device);
 	memset(d, 0, sizeof(*d));
-	d->streams = CFArrayCreate(NULL, (const void **)stream, 2, &kCFTypeArrayCallBacks);
-	all_streams[0] = stream[0];             /* (kept by the device's array) */
-	all_streams[1] = stream[1];
+	d->streams = CFArrayCreate(NULL, (const void **)active, count, &kCFTypeArrayCallBacks);
 	d->supported = supported(device_props, sizeof(device_props) / sizeof(device_props[0]));
-	CFRelease(stream[0]);
-	CFRelease(stream[1]);
+	for (int i = 0; i < 2; i++) {
+		all_streams[i] = stream[i];
+	}
 	*out = device;
-	say("the device made: two streams, the back camera and the front one");
+	say("the device made: %ld stream(s), ports %#x", (long)count, ports);
+	for (CFIndex i = 0; i < count; i++) {
+		CFRelease(active[i]);
+	}
 	return 0;
+
+failed:
+	for (CFIndex i = 0; i < count; i++) {
+		CFRelease(active[i]);
+	}
+	return ERR_UNSUPPORTED;
 }

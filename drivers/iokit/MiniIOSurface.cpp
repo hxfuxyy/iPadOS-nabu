@@ -1,14 +1,3 @@
-/*
- * MiniIOSurface: a stand-in for Apple's closed IOSurface.kext (see MiniIOSurface.h).
- *
- * A surface is a piece of wired kernel memory: one page of state that clients read directly,
- * followed by the pixels. Every client that knows a surface has the whole of it mapped once.
- * Surfaces travel between processes as Mach send rights (IOSurfaceSendRight) or by number.
- *
- * What is not here: child surfaces, wrapping of client memory, purgeability, compression,
- * notifications. Calls that are not implemented are logged once and refused.
- */
-
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
 #include <IOKit/IOLocks.h>
@@ -1168,7 +1157,7 @@ class IOSurfaceRootUserClient : public IOUserClient
 	IOReturn methodEventRemoveListener(IOExternalMethodArguments * args);
 	void forgetEventWaits(void);
 	static void eventTell(MiniSharedEvent * event, uint64_t value);
-	IOReturn lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut);
+	IOReturn lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool unlocking);
 	IOReturn useCountCommon(uint32_t sid, uint32_t category, int delta);
 
 public:
@@ -2475,7 +2464,7 @@ IOSurfaceRootUserClient::trapDecrementUseCount(void * p1, void * p2, void * p3, 
  * What matters is the seed, which tells readers that the pixels may have changed.
  */
 IOReturn
-IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut)
+IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool unlocking)
 {
 	struct minisurf_client_ref * ref;
 	uint32_t seed = 0;
@@ -2486,7 +2475,17 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 		struct minisurf_shared * sh = ref->surface->shared();
 
 		if (!(options & kSurfaceLockReadOnly)) {
-			sh->seed++;
+			uint32_t format = ref->surface->info.pixelFormat;
+			bool capture = false;
+
+			if (format == 0x34323066 || format == 0x34323076) { /* 420f and 420v */
+				char producer[32];
+				proc_selfname(producer, sizeof(producer));
+				capture = strcmp(producer, "cameracaptured") == 0;
+			}
+			if (!capture || unlocking) {
+				__atomic_add_fetch(&sh->seed, 1, __ATOMIC_RELEASE);
+			}
 		}
 		seed = sh->seed;
 	}
@@ -2503,13 +2502,13 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 IOReturn
 IOSurfaceRootUserClient::trapLock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
 {
-	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3);
+	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3, false);
 }
 
 IOReturn
 IOSurfaceRootUserClient::trapUnlock(void * p1, void * p2, void * p3, void * p4, void * p5, void * p6)
 {
-	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3);
+	return lockCommon((uint32_t) (uintptr_t) p1, (uint32_t) (uintptr_t) p2, (user_addr_t) (uintptr_t) p3, true);
 }
 
 /*

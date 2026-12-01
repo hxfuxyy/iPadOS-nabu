@@ -15,7 +15,8 @@ enum {
 	WMI_TAG_SCAN_CHAN_LIST = 79, WMI_TAG_CHANNEL = 80,
 	WMI_TAG_PDEV_REGDOMAIN = 81, WMI_TAG_PDEV_PARAM = 82, WMI_TAG_VDEV_CREATE = 86,
 	WMI_TAG_TX_PAUSE = 230, WCN3990_PDEV_REGDOMAIN_SIZE = 68,
-	WCN3990_MODE_11G = 1, WCN3990_MODE_11NG_HT20 = 5,
+	WCN3990_MODE_11A = 0, WCN3990_MODE_11G = 1,
+	WCN3990_MODE_11NA_HT20 = 4, WCN3990_MODE_11NG_HT20 = 5,
 	WCN3990_CHAN_PASSIVE = 1u << 7, WCN3990_CHAN_ALLOW_HT = 1u << 11,
 };
 
@@ -62,11 +63,12 @@ wcn3990_serial_mac(uint8_t mac[6], const uint8_t *serial, unsigned size)
 	mac[0] = (mac[0] & 0xfc) | 2;
 }
 
-/* Restrict the on-air test to 2.4 GHz channels 1–11. */
 static inline bool
 wcn3990_auth_channel(uint16_t frequency)
 {
-	return frequency >= 2412 && frequency <= 2462 && (frequency - 2412) % 5 == 0;
+	return (frequency >= 2412 && frequency <= 2462 && (frequency - 2412) % 5 == 0) ||
+	    (frequency >= 5180 && frequency <= 5240 && (frequency - 5180) % 20 == 0) ||
+	    (frequency >= 5745 && frequency <= 5825 && (frequency - 5745) % 20 == 0);
 }
 
 /* The association path uses only the primary 20 MHz channel. Enable HT
@@ -78,13 +80,14 @@ wcn3990_bss_ht20(const struct hakios_sta_bss *bss)
 		return false;
 	}
 	bool capabilities = false, operation = false;
+	unsigned base = bss->frequency < 3000 ? 2407u : 5000u;
 	for (unsigned offset = 0; offset < bss->elements_length;) {
 		const uint8_t *ie = bss->elements + offset;
 		if (bss->elements_length - offset < 2 || ie[1] > bss->elements_length - offset - 2) {
 			return false;
 		}
 		capabilities |= ie[0] == 45 && ie[1] == 26;
-		operation |= ie[0] == 61 && ie[1] == 22 && 2407 + 5 * ie[2] == bss->frequency;
+		operation |= ie[0] == 61 && ie[1] == 22 && base + 5u * ie[2] == bss->frequency;
 		offset += 2 + ie[1];
 	}
 	return capabilities && operation;
@@ -97,9 +100,9 @@ wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20)
 	auth = auth && wcn3990_auth_channel(frequency);
 	wcn3990_wmi_put32(p, frequency);
 	wcn3990_wmi_put32(p + 4, frequency);
-	uint32_t mode = frequency < 3000 ? WCN3990_MODE_11G : 0;
+	uint32_t mode = frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A;
 	if (auth && ht20) {
-		mode = WCN3990_MODE_11NG_HT20 | WCN3990_CHAN_ALLOW_HT;
+		mode = (frequency < 3000 ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11NA_HT20) | WCN3990_CHAN_ALLOW_HT;
 	}
 	wcn3990_wmi_put32(p + 12, mode | (auth ? 0 : WCN3990_CHAN_PASSIVE));
 	if (auth) {
@@ -184,12 +187,15 @@ wcn3990_start_probe(uint8_t out[WCN3990_PROBE_CMD_SIZE], unsigned id, const stru
 		return 0;
 	}
 	memset(out, 0, WCN3990_PROBE_CMD_SIZE);
+	uint32_t ctrl = WCN3990_SCAN_FILTER_PROBE_REQ | WCN3990_SCAN_ADD_OFDM_RATES;
+	if (target->frequency < 3000) {
+		ctrl |= WCN3990_SCAN_ADD_CCK_RATES | WCN3990_SCAN_ADD_DS_IE;
+	}
 	const uint32_t config[] = {
 		id, WCN3990_SCAN_REQUESTOR, WCN3990_SCAN_VDEV, 1,
 		WCN3990_SCAN_STARTED | WCN3990_SCAN_COMPLETED | WCN3990_SCAN_FOREIGN_CHANNEL | WCN3990_SCAN_START_FAILED,
 		110, 110, 50, 500, 20, 20, 0, WCN3990_SCAN_MAX_MS, 0,
-		WCN3990_SCAN_FILTER_PROBE_REQ | WCN3990_SCAN_ADD_CCK_RATES |
-		WCN3990_SCAN_ADD_OFDM_RATES | WCN3990_SCAN_ADD_DS_IE,
+		ctrl,
 		0, 1, 1, 1, 0, 2,
 	};
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_START_SCAN, WCN3990_PROBE_FIXED_SIZE);
@@ -281,10 +287,15 @@ wcn3990_country_allows(const uint8_t *p, unsigned size, const char cc[3], uint16
 		return false;
 	}
 	bool allowed = false;
-	for (unsigned i = 0; i < rules_2g; ++i) {
+	unsigned start = freq < 3000 ? 0u : rules_2g;
+	unsigned end = freq < 3000 ? rules_2g : rules_2g + rules_5g;
+	for (unsigned i = 0; i < rules_2g + rules_5g; ++i) {
 		const uint8_t *rule = p + 4 + i * 16;
 		if (wcn3990_le32(rule) != ((uint32_t)WMI_TAG_REG_RULE << 16 | 12)) {
 			return false;
+		}
+		if (i < start || i >= end) {
+			continue;
 		}
 		if (wcn3990_le16(rule + 4) <= freq - 10 && wcn3990_le16(rule + 6) >= freq + 10) {
 			if (wcn3990_le16(rule + 8) < 20 || rule[10] < WCN3990_REG_TX_POWER_DBM ||

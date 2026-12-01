@@ -31,7 +31,6 @@ static const struct nabu_sensor {
 };
 
 static const struct nabu_sensor *nabu_sensor;
-static uint32_t nabu_camera_mode;
 static uint32_t nabu_vio_addr;
 static bool nabu_vio_voted;
 static uint8_t nabu_vdig_restore;
@@ -101,7 +100,72 @@ nabu_vio(bool on)
 	return ok;
 }
 
+static void nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes);
+
 #include "camera_nabu_camss.h"
+
+static void
+nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor)
+{
+	const struct nabu_capture_mode *mode = &nabu_capture_modes[sensor];
+
+	f->width = mode->width;
+	f->height = mode->height;
+	f->stride = RAW10_STRIDE(mode->width);
+	f->format = 1;
+	f->bayer = mode->bayer;
+	f->black = 64;
+	f->line_ns = mode->line_ns;
+	f->gain_unity = mode->gain_unity;
+	f->gain_max = mode->gain_limit;
+	f->frame_lines = f->frame_lines_min = f->frame_lines_max = mode->frame_lines;
+	f->margin = mode->margin;
+	f->sensor = sensor;
+	f->focus = HAKIOS_CAMERA_NO_FOCUS;
+	f->darwin_back = NABU_REAR_PHY;
+	f->darwin_front = NABU_FRONT_PHY;
+	strlcpy(f->chip, mode->chip, sizeof(f->chip));
+}
+
+static void
+nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes)
+{
+	int slot = -1;
+
+	lck_mtx_lock(&darwin_lock);
+	if (darwin_switch_to) {
+		lck_mtx_unlock(&darwin_lock);
+		return;
+	}
+	for (int i = 0; i < RING; i++) {
+		if (place[i].state != PLACE_READING &&
+		    (slot < 0 || place[i].sequence < place[slot].sequence)) {
+			slot = i;
+		}
+	}
+	if (slot >= 0) {
+		place[slot].state = PLACE_WRITING;
+	}
+	lck_mtx_unlock(&darwin_lock);
+	if (slot < 0) {
+		return;
+	}
+	hakios_cache_invalidate(src, src + round_page(frame_bytes));
+	memcpy((void *)(ring + (uint64_t)slot * ring_place_bytes), (const void *)src, frame_bytes);
+	lck_mtx_lock(&darwin_lock);
+	if (darwin_switch_to) {
+		place[slot].state = PLACE_FREE;
+	} else {
+		place[slot].sensor = hw->csiphy;
+		place[slot].exposure_lines = nabu_exposure[hw->csiphy].lines;
+		place[slot].gain = nabu_exposure[hw->csiphy].gain;
+		place[slot].time = mach_absolute_time();
+		place[slot].sequence = ++darwin_frames_done;
+		place[slot].state = PLACE_READY;
+	}
+	lck_mtx_unlock(&darwin_lock);
+	wakeup(&darwin_frames_done);
+}
 
 static bool
 nabu_camera_down(void)
@@ -111,7 +175,7 @@ nabu_camera_down(void)
 	if (nabu_pins_saved) {
 		gpio_set(hw->reset, false);
 	}
-	if (nabu_camera_mode == 2) {
+	if (nabu_camera_mode >= 2) {
 		ok = nabu_capture_down();
 	}
 	if (nabu_pins_saved) {
@@ -214,11 +278,68 @@ nabu_camera_identify(const struct nabu_sensor *sensor)
 		say("camera: %s %s address %#x chip ID %#08x (%s)\n", hw->name, bus.name, addresses[i], id,
 		    id == sensor->chip_id ? "match" : "unexpected");
 		if (id == sensor->chip_id) {
-			if (nabu_camera_mode == 2 && hw->csiphy == NABU_PHY_SELECT && !leaving) {
+			if (!leaving && (nabu_camera_mode == 3 || (nabu_camera_mode == 4 && hw->csiphy == NABU_REAR_PHY) ||
+			    (nabu_camera_mode == 2 && hw->csiphy == NABU_FRONT_PHY))) {
 				nabu_capture(&bus, addresses[i]);
 			}
 			return;
 		}
+	}
+}
+
+static void
+nabu_serve_darwin(void)
+{
+	unsigned sensor = NABU_FRONT_PHY;
+
+	ring_place_bytes = round_page(NABU_REAR_FRAME_BYTES);
+	ring_bytes = RING * ring_place_bytes;
+	if (kmem_alloc(kernel_map, &ring, ring_bytes, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		give_up("no memory for Nabu camera frames");
+		wakeup(&darwin_frames_done);
+		return;
+	}
+	say("camera: Nabu front and rear streams ready for /dev/hakios-camera\n");
+	while (!leaving && !broken) {
+		lck_mtx_lock(&darwin_lock);
+		while (!leaving && !(darwin_open && darwin_wanted && nabu_camera_failures < 2)) {
+			(void)msleep(DARWIN_OPEN_CHANNEL, &darwin_lock, PZERO, "nabu-camera-idle", NULL);
+		}
+		if (darwin_switch_to) {
+			sensor = darwin_switch_to - 1;
+			darwin_switch_to = 0;
+			darwin_given = darwin_frames_done;
+		}
+		nabu_capture_session = __atomic_load_n(&nabu_camera_session, __ATOMIC_RELAXED);
+		darwin_wanted = false;
+		darwin_ask.pending = false;
+		lck_mtx_unlock(&darwin_lock);
+		if (leaving) {
+			break;
+		}
+		uint64_t before = darwin_frames_done;
+		if (nabu_camera_power(&nabu_sensors[sensor])) {
+			nabu_camera_identify(&nabu_sensors[sensor]);
+		}
+		bool stopped = nabu_camera_down();
+		lck_mtx_lock(&darwin_lock);
+		darwin_streaming = false;
+		if (__atomic_load_n(&nabu_camera_session, __ATOMIC_RELAXED) == nabu_capture_session &&
+		    darwin_open && !darwin_switch_to) {
+			nabu_camera_failures = darwin_frames_done == before ? nabu_camera_failures + 1 : 0;
+			if (nabu_camera_failures >= 2) {
+				darwin_wanted = false;
+				say("camera: %s did not deliver a frame after two attempts; reopen to retry\n",
+				    nabu_capture_modes[sensor].chip);
+			}
+		}
+		lck_mtx_unlock(&darwin_lock);
+		if (!stopped) {
+			give_up("Nabu camera transport did not stop cleanly");
+		}
+		say("camera: Nabu %s stream stopped after %llu frames\n", nabu_capture_modes[sensor].chip, darwin_frames_done - before);
+		wakeup(&darwin_frames_done);
 	}
 }
 
@@ -239,6 +360,11 @@ nabu_camera_thread(__unused void *parameter, __unused wait_result_t result)
 
 		if (pgpio_found && vio != 0 && !(vio & 3)) {
 			nabu_vio_addr = vio + VRM_ENABLE;
+			if (nabu_camera_mode == 3) {
+				nabu_serve_darwin();
+				thread_terminate(current_thread());
+				return;
+			}
 			for (unsigned i = 0; i < sizeof(nabu_sensors) / sizeof(nabu_sensors[0]) && !leaving; i++) {
 				const struct nabu_sensor *sensor = &nabu_sensors[i];
 
@@ -261,18 +387,22 @@ nabu_camera_thread(__unused void *parameter, __unused wait_result_t result)
 	} else {
 		say("camera: could not map nabu camera power resources\n");
 	}
+	if (nabu_camera_mode == 3) {
+		give_up("Nabu camera power resources unavailable");
+		wakeup(&darwin_frames_done);
+	}
 	say("camera: nabu probe done\n");
 	thread_terminate(current_thread());
 }
 
-/* camera=1 probes both slots, camera=2 also captures from the front sensor. */
+/* camera=1 probes both slots, camera=2 captures a front sample, camera=3 serves both cameras, camera=4 captures a rear sample. */
 static void
 nabu_camera_init(void)
 {
 	thread_t thread;
-	uint32_t enabled = 0;
+	uint32_t enabled = 0, save_raw = 0;
 
-	if (!PE_parse_boot_argn("camera", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) {
+	if (!PE_parse_boot_argn("camera", &enabled, sizeof(enabled)) || enabled < 1 || enabled > 4) {
 		return;
 	}
 	if (!TLMM_PHYS || !GCC_PHYS || !RSC_PHYS || !RSC_TCS_BASE || !CMD_DB_PHYS || !CMD_DB_SIZE ||
@@ -282,9 +412,45 @@ nabu_camera_init(void)
 	}
 	nabu_camera = true;
 	nabu_camera_mode = enabled;
+	if (enabled == 3) {
+		if (!nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
+		    !nabu_dma_alloc(NABU_REAR_FRAME_BYTES)) {
+			nabu_camera = false;
+			return;
+		}
+		camdev_make();
+		if (!camdev_made) {
+			kmem_free(kernel_map, frames, frames_bytes);
+			frames = 0;
+			nabu_camera = false;
+			return;
+		}
+		say("camera: reserved %llu bytes of IFE0 DMA memory for both sensors\n",
+		    (unsigned long long)frames_bytes);
+	}
+	/* cam_save_raw=1 retains a completed RAW10 probe frame in RAM until loader handoff. */
+	if ((enabled == 2 || enabled == 4) && PE_parse_boot_argn("cam_save_raw", &save_raw, sizeof(save_raw)) && save_raw == 1) {
+		keep_bytes = round_page(CAM_HEADER_BYTES + (enabled == 4 ? NABU_REAR_FRAME_BYTES : NABU_FRAME_BYTES));
+		if (kmem_alloc_contig(kernel_map, &keep, keep_bytes, PAGE_MASK, 0, 0,
+		    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			keep = keep_bytes = 0;
+			say("camera: no contiguous memory for camera RAW10 recording\n");
+		}
+	}
 	if (kernel_thread_start(nabu_camera_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	} else {
+		if (keep != 0) {
+			kmem_free(kernel_map, keep, keep_bytes);
+			keep = keep_bytes = 0;
+		}
+		if (frames != 0) {
+			kmem_free(kernel_map, frames, frames_bytes);
+			frames = 0;
+		}
+		if (camdev_made) {
+			give_up("could not start Nabu camera thread");
+		}
 		nabu_camera = false;
 		say("camera: could not start nabu camera thread\n");
 	}

@@ -1129,13 +1129,14 @@ void writeBorderColors(uint8_t* table) {
 }
 
 bool makeSampler(const SamplerDesc& d, Sampler* out, std::string* why) {
-    if (!a6xx::deviceProfile().cubic && (d.minFilter == 2 || d.magFilter == 2))
-        return refuse(why, "A640 does not support cubic filtering");
     SamplerFields f;
     if (d.minFilter > 2 || d.magFilter > 2) {
         return refuse(why, "sampler filters min " + n(d.minFilter) + " mag " + n(d.magFilter) + ": Nearest (0), Linear (1) or bicubic (2)");
     }
-    auto filter = [](uint32_t m) { return m == 2 ? A6XX_TEX_CUBIC : m == 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST; };
+    const bool cubic = a6xx::deviceProfile().cubic;
+    auto filter = [cubic](uint32_t m) {
+        return m == 2 ? (cubic ? A6XX_TEX_CUBIC : A6XX_TEX_LINEAR) : m == 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST;
+    };
     f.min = filter(d.minFilter);
     f.mag = filter(d.magFilter);
     switch (d.mipFilter) {
