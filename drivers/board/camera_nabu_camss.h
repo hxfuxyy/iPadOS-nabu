@@ -43,12 +43,12 @@ static const struct nabu_capture_mode {
 	[NABU_REAR_PHY] = {
 		"OV13B10", nabu_ov13b10_init, nabu_ov13b10_mode, sizeof(nabu_ov13b10_init) / sizeof(nabu_ov13b10_init[0]),
 		sizeof(nabu_ov13b10_mode) / sizeof(nabu_ov13b10_mode[0]), NABU_REAR_WIDTH, NABU_REAR_HEIGHT, 4, 0x3210, 21,
-		NABU_OV13B10_TEST_PATTERN, 0x63e, 0x100, 0xf80, 0, 4, 8, 1, 10499,
+		NABU_OV13B10_TEST_PATTERN, 0xc7c, 0x100, 0xf80, 0, 4, 8, 1, 10499,
 	},
 	[NABU_FRONT_PHY] = {
 		"OV8856", nabu_ov8856_pll, nabu_ov8856_mode, sizeof(nabu_ov8856_pll) / sizeof(nabu_ov8856_pll[0]),
 		sizeof(nabu_ov8856_mode) / sizeof(nabu_ov8856_mode[0]), NABU_WIDTH, NABU_HEIGHT, 2, 0x10, 22,
-		NABU_OV8856_TEST_PATTERN, 0x5ea, 0x80, 0x7ff, 4, 6, 6, 3, 22130,
+		NABU_OV8856_TEST_PATTERN, 0x5ea, 0x80, 0x7ff, 4, 6, 6, 1, 22130,
 	},
 };
 

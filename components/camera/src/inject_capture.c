@@ -497,10 +497,14 @@ camera_init(void)
 	    (IMP)no_packed_stills, NULL);
 	replace("FigCaptureSourceVideoFormat", "isHDRSupported", "B@:", (IMP)no_hdr, NULL);
 #if defined(HAKIOS_CAMERA_IPAD9)
-	replace("FigCaptureSourceVideoFormat", "isGeometricDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceAttributes", "geometricDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceConfiguration", "geometricDistortionCorrectionEnabled", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceConfiguration", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceConfiguration", "cinematicFramingEnabled", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceVideoFormat", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
-	replace("FigCaptureSourceVideoFormat", "isCenterStageSupported", "B@:", (IMP)no_hdr, NULL);
-	replace("FigVideoCaptureConnectionConfiguration", "geometricDistortionCorrectionEnabled", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceVideoFormat", "intelligentDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceVideoFormat", "distortionCompensationSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceVideoFormat", "stillImageGDCSourceMode", "i@:", (IMP)no_stabilization, NULL);
 #endif
 	replace("BWGNRNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
 	/*

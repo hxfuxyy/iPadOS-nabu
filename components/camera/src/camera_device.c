@@ -379,6 +379,8 @@ format(const struct fmt *spec, bool binned, double fov)
 	 */
 	put(f, "SensorCropWidth", number_i(crop_width));
 	put(f, "SensorCropHeight", number_i(crop_height));
+	put(f, "HighQualitySensorWidth", number_i(crop_width));
+	put(f, "HighQualitySensorHeight", number_i(crop_height));
 	put(f, "PreGDCSensorCropWidth", number_i(spec->pre_gdc_width ? spec->pre_gdc_width : crop_width));
 	put(f, "PreGDCSensorCropHeight", number_i(spec->pre_gdc_height ? spec->pre_gdc_height : crop_height));
 	int corrected_width = spec->post_gdc_width ? spec->post_gdc_width : crop_width;
@@ -915,6 +917,8 @@ struct render_job {
 	bool still;
 	bool full_bayer;
 	volatile uint32_t done;         /* pieces finished (see the wait after dispatch_apply_f) */
+	const uint8_t *y_in, *uv_in;
+	size_t y_in_stride, uv_in_stride;
 };
 
 static void
@@ -941,6 +945,58 @@ render_piece(void *context, size_t i)
 		    j->format == PF_420V);
 	}
 	__atomic_fetch_add(&j->done, 1, __ATOMIC_RELEASE);
+}
+
+static void
+finish_piece(void *context, size_t i)
+{
+	struct render_job *j = context;
+	uint32_t pairs = (j->height + 1) / 2;
+	uint32_t first = 2 * (pairs * i / j->pieces);
+	uint32_t end = 2 * (pairs * (i + 1) / j->pieces);
+
+	if (end > j->height) {
+		end = j->height;
+	}
+	isp_finish_nv12(j->isp, j->y_in, j->y_in_stride, j->uv_in, j->uv_in_stride, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
+	    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
+	    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1), j->width, j->height, first, end, j->format == PF_420V);
+	__atomic_fetch_add(&j->done, 1, __ATOMIC_RELEASE);
+}
+
+static void
+finish(struct render_job *j)
+{
+	static __thread uint8_t *copy;
+	static __thread size_t have;
+	size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), uv_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1);
+	size_t y_bytes = y_stride * j->height, uv_bytes = uv_stride * ((j->height + 1) / 2);
+	const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(j->pb, 0), *uv = CVPixelBufferGetBaseAddressOfPlane(j->pb, 1);
+
+	if (j->format == PF_BGRA || y == NULL || uv == NULL ||
+	    (j->isp->sharpen <= 0 && j->isp->denoise <= 0 && j->isp->chroma_smooth <= 0)) {
+		return;
+	}
+	if (y_bytes + uv_bytes > have) {
+		free(copy);
+		have = 0;
+		copy = malloc(y_bytes + uv_bytes);
+		if (copy == NULL) {
+			return;
+		}
+		have = y_bytes + uv_bytes;
+	}
+	memcpy(copy, y, y_bytes);
+	memcpy(copy + y_bytes, uv, uv_bytes);
+	j->y_in = copy;
+	j->y_in_stride = y_stride;
+	j->uv_in = copy + y_bytes;
+	j->uv_in_stride = uv_stride;
+	j->done = 0;
+	dispatch_apply_f(j->pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), j, finish_piece);
+	for (unsigned waited = 0; __atomic_load_n(&j->done, __ATOMIC_ACQUIRE) < j->pieces && waited < 1000; waited++) {
+		usleep(200);
+	}
 }
 
 static CVPixelBufferRef
@@ -1126,6 +1182,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		}
 		usleep(200);
 	}
+	finish(&job);
 	if (job.still || out->delivered == 0 || out->delivered == 30) {
 		static mach_timebase_info_data_t tb;
 
