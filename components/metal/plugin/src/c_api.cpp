@@ -8,7 +8,6 @@
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
-#include <sys/sysctl.h>
 #endif
 
 #include <cstdio>
@@ -17,6 +16,7 @@
 #include <optional>
 #include <vector>
 
+#include "hakios-metal/boot_args.h"
 #include "hakios-metal/command.hpp"
 #include "hakios-metal/compiler.hpp"
 #include "hakios-metal/fake_gpu.hpp"
@@ -244,17 +244,15 @@ hakios_metal_device* hakios_metal_open(void) {
         return nullptr;
     }
     if (d->gpu->chipId() == a6xx::kA640Profile.chipId) {
-        char args[1024] = {};
-        size_t size = sizeof(args) - 1;
-        const bool haveArgs = sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0;
-        a6xx::a640Sysmem.store(haveArgs && strstr(args, "metal_a640_sysmem=1") != nullptr);
-        a6xx::a640FetchSysmem.store(haveArgs && strstr(args, "metal_a640_fetch_sysmem=1") != nullptr);
-        a6xx::a640FetchAuto.store(!(haveArgs && strstr(args, "metal_a640_fetch_auto=0") != nullptr));
-        a6xx::a640SplitAux.store(!(haveArgs && strstr(args, "metal_a640_split_aux=0") != nullptr));
-        a6xx::a640NoTileWfi.store(!(haveArgs && strstr(args, "metal_a640_tile_wfi=1") != nullptr));
-        a6xx::programPreloadEvery.store(haveArgs && strstr(args, "metal_preload_every=1") != nullptr);
-        a6xx::programPreloadChanged.store(haveArgs && strstr(args, "metal_preload_changed=1") != nullptr);
-        a6xx::drawStateGroups.store(haveArgs && strstr(args, "metal_draw_state=1") != nullptr);
+        const char* args = hakios_metal_boot_args();
+        a6xx::a640Sysmem.store(strstr(args, "metal_a640_sysmem=1") != nullptr);
+        a6xx::a640FetchSysmem.store(strstr(args, "metal_a640_fetch_sysmem=1") != nullptr);
+        a6xx::a640FetchAuto.store(strstr(args, "metal_a640_fetch_auto=0") == nullptr);
+        a6xx::a640SplitAux.store(strstr(args, "metal_a640_split_aux=0") == nullptr);
+        a6xx::a640NoTileWfi.store(strstr(args, "metal_a640_tile_wfi=1") == nullptr);
+        a6xx::programPreloadEvery.store(strstr(args, "metal_preload_every=1") != nullptr);
+        a6xx::programPreloadChanged.store(strstr(args, "metal_preload_changed=1") != nullptr);
+        a6xx::drawStateGroups.store(strstr(args, "metal_draw_state=1") != nullptr);
     }
     fprintf(stderr, "hakios-metal: chip %#x profile %s, sysmem%s\n", d->gpu->chipId(),
             a6xx::deviceProfile().hasLpac ? "A635" : "A640", a6xx::tiledRenderingEnabled() ? "/GMEM" : " only (GMEM/binning disabled)");

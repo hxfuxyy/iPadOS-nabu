@@ -99,6 +99,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "hakios-metal/boot_args.h"
 #include "hakios-metal/hakios_metal.h"
 #include "ca_paths.h"
 #include "../../../wallpaper/poster_mode.h"
@@ -1465,10 +1466,9 @@ hm_strict(void)
 		return strcmp(env, "1") == 0;
 	}
 	if (strict < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		strict = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_strict") != NULL;
+		strict = strstr(args, "metal_strict") != NULL;
 	}
 	return strict != 0;
 }
@@ -1836,11 +1836,9 @@ hm_m2v_variant(const char *name, const char *label, const char *pipeline, int ve
 static void
 hm_dump_function(const char *label, id function, const char *key, const hakios_metal_constant *constants, unsigned count)
 {
-	char args[1024] = {0};
-	size_t size = sizeof(args) - 1;
 	const char *at;
 
-	if (function == nil || sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 || (at = strstr(args, key)) == NULL ||
+	if (function == nil || (at = strstr(hakios_metal_boot_args(), key)) == NULL ||
 	    ![function respondsToSelector:sel_getUid("bitcodeData")]) {
 		return;
 	}
@@ -1883,10 +1881,9 @@ hm_air_dump_bytes(const uint8_t *bytes, size_t length)
 	uint64_t fnv = 0xcbf29ce484222325ull;
 
 	if (dump < 0) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		dump = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_air_dump=1") != NULL;
+		dump = strstr(args, "metal_air_dump=1") != NULL;
 	}
 	if (!dump || bytes == NULL) {
 		return;
@@ -2214,12 +2211,11 @@ ca_prof_start(void)
 	static dispatch_once_t once;
 
 	dispatch_once(&once, ^{
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 		pthread_t sampler;
 
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 || (at = strstr(args, "ca_prof=")) == NULL) return;
+		if ((at = strstr(args, "ca_prof=")) == NULL) return;
 		ca_prof_us = (unsigned)atoi(at + 8);
 		if (ca_prof_us == 0) return;
 		pthread_create(&sampler, NULL, ca_prof_main, NULL);
@@ -2272,8 +2268,7 @@ hm_window_server(void)
 static bool
 hm_shown(const char *name)
 {
-	char args[1024] = "", list[512];
-	size_t size = sizeof(args) - 1;
+	char list[512];
 	const char *at;
 
 	if (name == NULL) {
@@ -2286,9 +2281,7 @@ hm_shown(const char *name)
 	    (strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested())) {
 		return true;
 	}
-	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0) {
-		args[0] = 0;
-	}
+	const char *args = hakios_metal_boot_args();
 	if (strstr(args, "metal_all=1") != NULL) {
 		return true;
 	}
@@ -2312,10 +2305,7 @@ hm_shown(const char *name)
 static bool
 hm_boot_arg_set(const char *what)
 {
-	char args[1024] = "";
-	size_t size = sizeof(args) - 1;
-
-	return sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, what) != NULL;
+	return strstr(hakios_metal_boot_args(), what) != NULL;
 }
 
 static void (*hm_original_poster_frame_rate)(id, SEL, CAFrameRateRange);
@@ -2375,11 +2365,11 @@ hm_limit_poster_frame_rate(void)
 	if (native_bridge_metal_open != NULL && hm_boot_arg_set("metal_m2v=1")) {
 		/* boot-arg tu_debug=FLAGS[,FLAGS]: Turnip's TU_DEBUG in the window server (sysmem, gmem, forcebin, ...) */
 		{
-			char args[1024] = "", value[64] = "";
-			size_t size = sizeof(args) - 1;
+			const char *args = hakios_metal_boot_args();
+			char value[64] = "";
 			const char *at;
 
-			if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "tu_debug=")) != NULL) {
+			if ((at = strstr(args, "tu_debug=")) != NULL) {
 				strlcpy(value, at + 9, sizeof(value));
 				value[strcspn(value, " ")] = 0;
 				setenv("TU_DEBUG", value, 1);
@@ -3681,10 +3671,10 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 			/* boot-arg metal_dump=FNV (a diagnostic): that module's bytes into the log in hex, for the host's own
 			 * front end and compiler to take apart. What it prints is the system's code: it stays in the log. */
 			{
-				char args[1024] = {0}, *at;
-				size_t size = sizeof(args) - 1;
+				const char *args = hakios_metal_boot_args();
+				const char *at;
 
-				if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_dump=")) != NULL &&
+				if ((at = strstr(args, "metal_dump=")) != NULL &&
 				    (uint32_t)strtoul(at + 11, NULL, 16) == h) {
 					for (NSUInteger o = 0; o < [air length]; o += 64) {
 						char line[160];
@@ -3925,10 +3915,9 @@ hm_compress_ok(void)
 	static int off = -1;
 
 	if (off < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		off = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_noubwc") != NULL;
+		off = strstr(args, "metal_noubwc") != NULL;
 	}
 	return !off;
 }
@@ -5596,10 +5585,9 @@ HM_REFUSES_OUT_LOUD
 		/* boot-arg metal_defer=1: this queue's command buffers recorded by a thread of hakios-metal's own (deferred
 		 * recording), so that the window server's render thread does not wait for each draw's encoding (some 40 us a
 		 * draw on the phone, 2 November) */
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_defer=1") != NULL) {
+		if (strstr(args, "metal_defer=1") != NULL) {
 			hakios_metal_queue_set_deferred(_queue, 1);
 			HM_ONCE("command buffers recorded deferred, by a thread of hakios-metal's (metal_defer=1)\n");
 		}
@@ -6370,10 +6358,9 @@ hm_gmem_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_gmem=1") != NULL;
+		on = strstr(args, "metal_gmem=1") != NULL;
 	}
 	return on != 0;
 }
@@ -6391,10 +6378,9 @@ hm_binning_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_gmem_binning=1") != NULL;
+		on = strstr(args, "metal_gmem_binning=1") != NULL;
 	}
 	return on != 0 && (hm_gmem_off() & 16) == 0;
 }
@@ -6406,10 +6392,9 @@ hm_fps_draws(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_fps=draws") != NULL;
+		on = strstr(args, "metal_fps=draws") != NULL;
 	}
 	return on != 0;
 }
@@ -6436,26 +6421,23 @@ hm_gmem_off(void)
 	static double cycleFrom;
 
 	if (bits < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 
 		bits = 0;
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
-			if ((at = strstr(args, "metal_gmem_off=")) != NULL) {
-				bits = atoi(at + strlen("metal_gmem_off="));
+		if ((at = strstr(args, "metal_gmem_off=")) != NULL) {
+			bits = atoi(at + strlen("metal_gmem_off="));
+		}
+		if ((at = strstr(args, "metal_gmem_cycle=")) != NULL) {
+			at += strlen("metal_gmem_cycle=");
+			while (cycleCount < 8 && *at >= '0' && *at <= '9') {
+				cycle[cycleCount++] = (unsigned)strtoul(at, (char **)&at, 10);
+				at += *at == ',' ? 1 : 0;
 			}
-			if ((at = strstr(args, "metal_gmem_cycle=")) != NULL) {
-				at += strlen("metal_gmem_cycle=");
-				while (cycleCount < 8 && *at >= '0' && *at <= '9') {
-					cycle[cycleCount++] = (unsigned)strtoul(at, (char **)&at, 10);
-					at += *at == ',' ? 1 : 0;
-				}
-				if (*at == '@' && atoi(at + 1) > 0) {
-					cycleSeconds = (unsigned)atoi(at + 1);
-				}
-				cycleFrom = hm_now();
+			if (*at == '@' && atoi(at + 1) > 0) {
+				cycleSeconds = (unsigned)atoi(at + 1);
 			}
+			cycleFrom = hm_now();
 		}
 	}
 	if (cycleCount == 0) {
@@ -6480,12 +6462,11 @@ hm_gmem_draws(void)
 	static int draws = -1;
 
 	if (draws < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 
 		draws = 56;
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_gmem_draws=")) != NULL) {
+		if ((at = strstr(args, "metal_gmem_draws=")) != NULL) {
 			draws = atoi(at + strlen("metal_gmem_draws="));
 		}
 	}
@@ -6498,10 +6479,9 @@ hm_fps_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_fps") != NULL;
+		on = strstr(args, "metal_fps") != NULL;
 	}
 	return on != 0;
 }
@@ -6551,11 +6531,9 @@ hm_fps_note(BOOL present, double gpu, double latency, hakios_metal_cb *cb)
 				static unsigned seen;
 				static unsigned buffers;
 				if (passesOn < 0) {
-					char args[1024] = "";
-					size_t size = sizeof(args) - 1;
-					const BOOL haveArgs = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0;
-					passesOn = haveArgs && strstr(args, "metal_fps=passes") != NULL;
-					passLogOn = haveArgs && strstr(args, "metal_fps=passlog") != NULL;
+					const char *args = hakios_metal_boot_args();
+					passesOn = strstr(args, "metal_fps=passes") != NULL;
+					passLogOn = strstr(args, "metal_fps=passlog") != NULL;
 				}
 				const unsigned sample = passLogOn ? ++buffers : 0;
 				const BOOL logBuffer = passLogOn && (sample <= 8 || sample % 32 == 0);
@@ -6620,21 +6598,19 @@ hm_fps_note(BOOL present, double gpu, double latency, hakios_metal_cb *cb)
 				static int mainOn = -1;
 				static unsigned mainShown;
 				if (mainOn < 0) {
-					char args[1024] = "";
-					size_t size = sizeof(args) - 1;
-					mainOn = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_fps=mainpass") != NULL;
+					const char *args = hakios_metal_boot_args();
+					mainOn = strstr(args, "metal_fps=mainpass") != NULL;
 				}
 				const BOOL main = mainOn && slowUs > 4000 && slowDraws >= 40 && mainShown < 6;
 				mainShown += main ? 1 : 0;
 				/* (boot-arg metal_heavy_ms=N: a heavy pass from N ms, not 20) */
 				static double heavyUs = -1;
 				if (heavyUs < 0) {
-					char args[1024] = "";
-					size_t size = sizeof(args) - 1;
+					const char *args = hakios_metal_boot_args();
 					const char *at;
 
 					heavyUs = 20000;
-					if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_heavy_ms=")) != NULL) {
+					if ((at = strstr(args, "metal_heavy_ms=")) != NULL) {
 						heavyUs = atoi(at + strlen("metal_heavy_ms=")) * 1000.0;
 					}
 				}
@@ -6708,12 +6684,11 @@ hm_fps_note(BOOL present, double gpu, double latency, hakios_metal_cb *cb)
 			static unsigned heavyListed, listMost = 80;
 			static double listFrom = -1, listOver = 0.015;
 			if (listFrom < 0) {
-				char args[1024] = "";
-				size_t size = sizeof(args) - 1;
+				const char *args = hakios_metal_boot_args();
 				const char *at;
 
 				listFrom = hm_now();
-				if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_timeline_from=")) != NULL) {
+				if ((at = strstr(args, "metal_timeline_from=")) != NULL) {
 					listFrom += atoi(at + strlen("metal_timeline_from="));
 				}
 				/* (metal_timeline_ms=N: a buffer is heavy from N ms of commit to completion, not 15; metal_timeline_n=N: N
@@ -6956,10 +6931,9 @@ hm_sampling(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (strstr(args, "metal_fps=sample") != NULL || strstr(args, "metal_sample=1") != NULL);
+		on = (strstr(args, "metal_fps=sample") != NULL || strstr(args, "metal_sample=1") != NULL);
 	}
 	return on != 0;
 }
@@ -7127,10 +7101,9 @@ hm_timeline_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_fps=timeline") != NULL;
+		on = strstr(args, "metal_fps=timeline") != NULL;
 	}
 	return on != 0;
 }
@@ -7159,10 +7132,9 @@ hm_completed(hakios_metal_cb *cb, void *context)
 		static int lines = -1;
 
 		if (lines < 0) {
-			char args[1024] = "";
-			size_t size = sizeof(args) - 1;
+			const char *args = hakios_metal_boot_args();
 
-			lines = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "touch_lat=1") != NULL;
+			lines = strstr(args, "touch_lat=1") != NULL;
 		}
 		if (lines) {
 			fprintf(stderr, "tl: M made %.0f committed %.0f done %.0f gpu %.0f\n", [self hakiosCreatedAt] * 1e6,
@@ -8333,10 +8305,9 @@ hm_paths_on(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = !(sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_paths=0") != NULL);
+		on = strstr(args, "metal_paths=0") == NULL;
 	}
 	return on == 1;
 }
@@ -8449,9 +8420,8 @@ hm_vs_bytes(hakios_metal_buffer *const *vs, const uint64_t *offsets, unsigned co
 	static int traced = -1;
 
 	if (traced < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
-		traced = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_trace_release") != NULL;
+		const char *args = hakios_metal_boot_args();
+		traced = strstr(args, "metal_trace_release") != NULL;
 	}
 	if (traced && [self retainCount] == 1) {
 		char what[128];
@@ -8513,10 +8483,9 @@ hm_spec_off(void)
 	static int off = -1;
 
 	if (off < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		off = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_nospec") != NULL;
+		off = strstr(args, "metal_nospec") != NULL;
 	}
 	return off != 0;
 }
@@ -8650,9 +8619,8 @@ hm_spec_off(void)
 				static uint64_t dumped[8];
 				static int dump = -1;
 				if (dump < 0) {
-					char args[1024] = "";
-					size_t size = sizeof(args) - 1;
-					dump = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_air_dump=1") != NULL;
+					const char *args = hakios_metal_boot_args();
+					dump = strstr(args, "metal_air_dump=1") != NULL;
 				}
 				for (unsigned d = 0; dump && d < 8; d++) {
 					if (dumped[d] == fnv) break;
@@ -9318,10 +9286,9 @@ hm_tracing(void)
 	static int on = -1;
 
 	if (on < 0) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_trace=1") != NULL;
+		on = strstr(args, "metal_trace=1") != NULL;
 	}
 	return on == 1;
 }
@@ -9335,12 +9302,11 @@ hm_skip_word(void)
 	static int read;
 
 	if (!read) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 
 		read = 1;
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_skip=")) != NULL) {
+		if ((at = strstr(args, "metal_skip=")) != NULL) {
 			at += strlen("metal_skip=");
 			for (size_t i = 0; i + 1 < sizeof(word) && at[i] != '\0' && at[i] != ' '; i++) {
 				word[i] = at[i] == '_' ? ' ' : at[i];
@@ -9361,12 +9327,11 @@ hm_dump_config(const char *program, hakios_metal_buffer *const *buffers, const u
 	static NSMutableSet *seen;
 
 	if (state < 0) {
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 
 		state = 0;
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_dump=cfg:")) != NULL) {
+		if ((at = strstr(args, "metal_dump=cfg:")) != NULL) {
 			at += strlen("metal_dump=cfg:");
 			for (size_t i = 0; i + 1 < sizeof(name) && at[i] != '\0' && at[i] != ' '; i++) name[i] = at[i];
 			state = name[0] != '\0';
@@ -9407,10 +9372,9 @@ hm_luma_boost_left_out(const char *program)
 		return NO;
 	}
 	if (keep < 0) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 
-		keep = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_luma_boost=1") != NULL;
+		keep = strstr(args, "metal_luma_boost=1") != NULL;
 		HM_ONCE("luma_boost: %s (metal_luma_boost=1 draws it)\n", keep ? "drawn" : "left out, the picture as it is");
 	}
 	return !keep;
@@ -9429,12 +9393,11 @@ hm_geom(const char *program, hakios_metal_buffer *const *vs, const uint64_t *off
 	static unsigned said;
 
 	if (from == -2) {
-		char args[1024] = "";
-		size_t size = sizeof(args) - 1;
+		const char *args = hakios_metal_boot_args();
 		const char *at;
 
 		from = -1;
-		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_geom=")) != NULL) {
+		if ((at = strstr(args, "metal_geom=")) != NULL) {
 			from = atoi(at + strlen("metal_geom="));
 			start = hm_now();
 		}

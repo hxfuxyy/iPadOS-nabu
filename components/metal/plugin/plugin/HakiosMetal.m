@@ -31,8 +31,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
+
+#include "hakios-metal/boot_args.h"
 
 static Class gBase;                     /* Metal's private _MTLDevice */
 static unsigned int gPort;              /* the IOAcceleratorES service this device was made for */
@@ -1500,7 +1501,7 @@ registerQueueClass(void)
 }
 
 /*
- * Whether this process may be shown the device, by the level of boot-arg metal (read from sysctl kern.bootargs):
+ * Whether this process may be shown the device, by the level of boot-arg metal:
  *
  *   metal=1  only the program metal_test (components/metal/src/metal_test.m): the safe level, for seeing what Metal does with the device
  *   metal=2  every process but backboardd
@@ -1551,17 +1552,12 @@ listedBesideTheBundle(const char *name)
 static BOOL
 shownToThisProcess(void)
 {
-	char args[1024] = "";
-	size_t size = sizeof(args) - 1;
 	const char * name = getprogname();
 	int level = 1;
 
-	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
-		const char * at = strstr(args, "metal=");
-
-		if (at != NULL) {
-			level = atoi(at + 6);
-		}
+	const char *at = strstr(hakios_metal_boot_args(), "metal=");
+	if (at != NULL) {
+		level = atoi(at + 6);
 	}
 	if (name == NULL) {
 		return NO;
