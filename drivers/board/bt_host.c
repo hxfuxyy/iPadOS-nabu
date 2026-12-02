@@ -19,6 +19,7 @@
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <miscfs/devfs/devfs.h>
@@ -84,25 +85,39 @@ trace_allow(uint64_t *window, unsigned limit)
 	} \
 } while (0)
 
+enum bt_trace_direction { BT_TRACE_LOCAL_TX, BT_TRACE_LOCAL_RX, BT_TRACE_UART_TX, BT_TRACE_UART_RX };
+
 static void
-trace_h4(const char *direction, const uint8_t *packet, unsigned length, const char *outcome, int error)
+trace_h4(enum bt_trace_direction direction, const uint8_t *packet, unsigned length, const char *outcome, int error)
 {
-	static uint64_t windows[2];
-	static uint32_t seen[2];
+	static const char *const directions[] = { "Darwin->host", "host->Darwin", "Darwin->controller", "controller->Darwin" };
+	enum { TRAFFIC, COMMAND, ACL_TX, ACL_CREDITS, TRACE_GROUPS };
+	static uint64_t windows[TRACE_GROUPS];
+	static uint32_t seen[TRACE_GROUPS];
 	static const char hex[] = "0123456789abcdef";
 	char bytes[16 * 3 + 1];
 	unsigned preview = MIN(length, 16u);
-	bool command = packet[0] == BT_H4_COMMAND ||
-	    (length >= 2 && packet[0] == BT_H4_EVENT && (packet[1] == 0x0e || packet[1] == 0x0f));
+	unsigned group = TRAFFIC;
 
-	if (error == 0 && seen[command] >= 8) {
+	if (direction == BT_TRACE_UART_TX && packet[0] == BT_H4_ACL) {
+		group = ACL_TX;
+	} else if (packet[0] == BT_H4_COMMAND) {
+		group = COMMAND;
+	} else if (length >= 2 && packet[0] == BT_H4_EVENT) {
+		if (packet[1] == 0x0e || packet[1] == 0x0f) {
+			group = COMMAND;
+		} else if (packet[1] == 0x13) {
+			group = ACL_CREDITS;
+		}
+	}
+	if (error == 0 && os_atomic_load(&seen[group], relaxed) >= 8) {
 		return;
 	}
-	if (!trace_allow(&windows[command], 4)) {
+	if (!trace_allow(&windows[group], 4)) {
 		return;
 	}
 	if (error == 0) {
-		seen[command]++;
+		os_atomic_inc(&seen[group], relaxed);
 	}
 	for (unsigned i = 0; i < preview; i++) {
 		bytes[3 * i] = hex[packet[i] >> 4];
@@ -111,7 +126,7 @@ trace_h4(const char *direction, const uint8_t *packet, unsigned length, const ch
 	}
 	bytes[3 * preview] = '\0';
 	say("bt-darwin: HCI %s type=%#x len=%u %s error=%d bytes=%s\n",
-	    direction, packet[0], length, outcome, error, bytes);
+	    directions[direction], packet[0], length, outcome, error, bytes);
 }
 
 /* ---- the Skywalk pipe -------------------------------------------------------------------------------------- */
@@ -219,6 +234,9 @@ tx_put_locked(const uint8_t *bytes, size_t length)
 	if (length > tx_line.size || !bt_line_put(&tx_line, bytes, (unsigned)length)) {
 		tx_dropped += (uint32_t)length;
 		return false;
+	}
+	if (quirks & BT_Q_SPLIT_IO) {
+		thread_wakeup(&tx_line);
 	}
 	return true;
 }
@@ -509,6 +527,9 @@ control_send(__unused kern_ctl_ref r, __unused u_int32_t unit, __unused void *co
 		for (mbuf_t part = m; part != NULL; part = mbuf_next(part)) {
 			(void)bt_line_put(&tx_line, mbuf_data(part), (unsigned)mbuf_len(part));
 		}
+		if (total != 0 && (quirks & BT_Q_SPLIT_IO)) {
+			thread_wakeup(&tx_line);
+		}
 	}
 	lck_mtx_unlock(&bt_host_lock);
 	mbuf_freem(m);
@@ -718,57 +739,84 @@ nodes_make(void)
 static uint8_t to_controller[BT_H4_MOST], from_controller[BT_H4_MOST], answer[300];
 
 static void
+carry_tx(bool wait)
+{
+	for (;;) {
+		lck_mtx_lock(&bt_host_lock);
+		unsigned have = tx_line.count;
+		uint8_t first = tx_bytes[0];
+		int n = bt_line_take(&tx_line, to_controller, sizeof(to_controller), &tx_dropped);
+
+		if (n != 0 && tx_waiting && tx_ring != NULL) {
+			tx_waiting = false;
+			(void)kern_channel_notify(tx_ring, 0);
+		}
+		if (n == 0 && wait) {
+			lck_mtx_sleep(&bt_host_lock, LCK_SLEEP_DEFAULT, &tx_line, THREAD_UNINT);
+		}
+		lck_mtx_unlock(&bt_host_lock);
+
+		if (n < 0) {
+			BT_TRACE("dropped %u invalid H4 bytes from Darwin, first=%#x\n", have, first);
+		}
+		if (n <= 0) {
+			if (wait) {
+				continue;
+			}
+			return;
+		}
+
+		unsigned length = bt_answer_here(to_controller, (unsigned)n, quirks, answer, sizeof(answer));
+		if (length > 0) {
+			trace_h4(BT_TRACE_LOCAL_TX, to_controller, (unsigned)n, "local reply", 0);
+			bool queued = deliver(answer, length);
+			trace_h4(BT_TRACE_LOCAL_RX, answer, length, queued ? "queued" : "dropped", 0);
+		} else {
+			int error = controller->send(to_controller, (unsigned)n);
+
+			trace_h4(BT_TRACE_UART_TX, to_controller, (unsigned)n, error == 0 ? "sent" : "send failed", error);
+			if (error != 0) {
+				lck_mtx_lock(&bt_host_lock);
+				tx_dropped += (unsigned)n;
+				lck_mtx_unlock(&bt_host_lock);
+			}
+		}
+	}
+}
+
+static void
+tx_worker(__unused void *parameter, __unused wait_result_t result)
+{
+	carry_tx(true);
+}
+
+static void
 carry(__unused void *parameter, __unused wait_result_t result)
 {
-	bool scan_logged = false;
+	bool scan_logged = false, split = false;
+	thread_t thread;
+
+	if (quirks & BT_Q_SPLIT_IO) {
+		split = kernel_thread_start(tx_worker, NULL, &thread) == KERN_SUCCESS;
+		if (split) {
+			thread_deallocate(thread);
+			say("bt-darwin: separate UART TX and RX workers active\n");
+		} else {
+			say("bt-darwin: could not start UART TX worker; using combined transport\n");
+		}
+	}
 
 	for (;;) {
 		int length;
 
-		/* what bluetoothd wrote: whole packets, to the controller or answered here */
-		for (;;) {
-			unsigned have;
-			uint8_t first;
-			int n;
-
-			lck_mtx_lock(&bt_host_lock);
-			have = tx_line.count;
-			first = tx_bytes[0];
-			n = bt_line_take(&tx_line, to_controller, sizeof(to_controller), &tx_dropped);
-			if (n != 0 && tx_waiting && tx_ring != NULL) {
-				tx_waiting = false;             /* room again: bluetoothd is told, and its next sync takes what waits */
-				(void)kern_channel_notify(tx_ring, 0);
-			}
-			lck_mtx_unlock(&bt_host_lock);
-			if (n < 0) {
-				BT_TRACE("dropped %u invalid H4 bytes from Darwin, first=%#x\n", have, first);
-			}
-			if (n <= 0) {
-				break;
-			}
-			if ((length = (int)bt_answer_here(to_controller, (unsigned)n, quirks, answer, sizeof(answer))) > 0) {
-				trace_h4("Darwin->host", to_controller, (unsigned)n, "local reply", 0);
-				bool queued = deliver(answer, (unsigned)length);
-				trace_h4("host->Darwin", answer, (unsigned)length, queued ? "queued" : "dropped", 0);
-			} else {
-				int error = controller->send(to_controller, (unsigned)n);
-
-				trace_h4("Darwin->controller", to_controller, (unsigned)n, error == 0 ? "sent" : "send failed", error);
-				if (error != 0) {
-					lck_mtx_lock(&bt_host_lock);
-					tx_dropped += (unsigned)n;
-					lck_mtx_unlock(&bt_host_lock);
-				}
-			}
+		if (!split) {
+			carry_tx(false);
 		}
-		/* what the controller says, a few milliseconds' wait at most and a few packets at most, so that bluetoothd's
-		 * packets are not kept waiting: an LE scan in a busy place has the controller send reports back to back, and a
-		 * command to stop it would wait behind them */
 		for (unsigned k = 0; k < 8 && (length = controller->receive(from_controller, sizeof(from_controller), 1)) > 0; k++) {
 			unsigned rewritten = bt_rewrite(from_controller, (unsigned)length, quirks);
 			bool queued = rewritten != 0 && deliver(from_controller, rewritten);
 
-			trace_h4("controller->Darwin", from_controller, (unsigned)length,
+			trace_h4(BT_TRACE_UART_RX, from_controller, (unsigned)length,
 			    queued ? "queued" : rewritten == 0 ? "filtered" : "dropped", 0);
 			if (queued && !scan_logged && bt_scan_report(from_controller, rewritten)) {
 				scan_logged = true;

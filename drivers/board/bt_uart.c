@@ -8,6 +8,7 @@
  * drivers/pinctrl/qcom/pinctrl-spmi-gpio.c and drivers/bluetooth/btqca.{c,h}.
  * Inspect before powering; refuse a non-UART SE, a busy engine, or an unsupported PMIC arbiter.
  */
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
@@ -41,9 +42,12 @@ static struct bt_supply {
 static unsigned supply_count, rails_added;
 static const char *rf_clock_name;
 static uint32_t uart_rate = 7372800;
+static uint32_t saved_clock_select;
 static unsigned uart_baud = 115200;
 static uint8_t local_address[6];
-enum { CHEROKEE_OPER_BAUD = 3000000, CHEROKEE_OPER_CLOCK = 96000000 };
+enum { CHEROKEE_OPER_BAUD = 3000000, CHEROKEE_OPER_CLOCK = 96000000, DFS_LEVELS = 8 };
+static LCK_GRP_DECLARE(bt_uart_lck_grp, "board-bt-uart");
+static LCK_MTX_DECLARE(bt_uart_tx_lock, &bt_uart_lck_grp);
 static bool rf_added;
 #define W (&hakios_board()->bluetooth)
 #define HAKIOS_TLMM tlmm
@@ -496,6 +500,38 @@ wait_clear(vm_offset_t address, uint32_t mask, unsigned tries)
 	return false;
 }
 
+static unsigned
+dfs_clock_rate(unsigned index)
+{
+	uint32_t cfg = rd(RCG(0x1c + 4 * index));
+	uint64_t rate;
+
+	switch ((cfg >> 8) & 7) {
+	case 0: rate = 19200000; break;
+	case 1: rate = 600000000; break;
+	case 6: rate = 300000000; break;
+	default: return 0;
+	}
+	unsigned hid = cfg & 31;
+	unsigned divisor = hid ? hid + 1 : 2;
+	unsigned mode = (cfg >> 12) & 3;
+
+	rate *= 2;
+	if (mode == 2) {
+		unsigned m = rd(RCG(0x5c + 4 * index)) & 0xffff;
+		unsigned n = ((~rd(RCG(0x9c + 4 * index))) & 0xffff) + m;
+
+		if (!m || n > 0xffff) {
+			return 0;
+		}
+		rate *= m;
+		divisor *= n;
+	} else if (mode != 0) {
+		return 0;
+	}
+	return rate % divisor == 0 ? (unsigned)(rate / divisor) : 0;
+}
+
 static bool
 clocks_on(void)
 {
@@ -523,18 +559,13 @@ clocks_on(void)
 	 * the firmware's level zero (GENI_CLK_SEL), leaving its DFS table intact. */
 	if ((W->qca6390 || W->wcn3990) && (rd(RCG(0x14)) & 1)) {
 		uint32_t cfg = rd(RCG(0x1c));
-		uint32_t m = rd(RCG(0x5c)) & 0xffff;
-		uint32_t n = ((~rd(RCG(0x9c))) & 0xffff) + m;
-		uint64_t rate = 600000000ull * m;
-		uint32_t divisor = ((cfg & 31) + 1) * n;
+		unsigned rate = dfs_clock_rate(0);
 
-		/* Parent select 6 is GPLL0_OUT_EVEN (300 MHz), with dual-edge MND. */
-		if ((cfg & 31) == 0 || (cfg & 0x3700) != 0x2600 ||
-		    m == 0 || n < m || !divisor || rate % divisor != 0 || (rate / divisor) % 3686400 != 0) {
-			hakios_say("bt-uart: unsupported DFS level 0 (cfg %#x, M %u, N %u)\n", cfg, m, n);
+		if ((cfg & 31) == 0 || (cfg & 0x3700) != 0x2600 || !rate || rate % 3686400 != 0) {
+			hakios_say("bt-uart: unsupported DFS level 0 (cfg %#x, source %u Hz)\n", cfg, rate);
 			return false;
 		}
-		uart_rate = (uint32_t)(rate / divisor);
+		uart_rate = rate;
 		hakios_say("bt-uart: GCC clocks on, DFS level 0 source %u Hz\n", uart_rate);
 		return true;
 	}
@@ -607,7 +638,7 @@ uart_flow(bool flow)
 }
 
 static bool
-uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, bool hold_rts)
+uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, bool hold_rts, unsigned clock_index)
 {
 	uint32_t depth = (rd(SE(0xe24)) >> 16) & 0x3f;
 	unsigned div = uart_rate / (baud * sampling);
@@ -625,6 +656,9 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 	if (rx_depth < 4) {
 		hakios_say("bt-uart: unsupported RX FIFO geometry\n");
 		return false;
+	}
+	if (!uart_changed && !rcg_changed) {
+		saved_clock_select = rd(SE(0x7c));
 	}
 	uart_changed = true;
 	wr(SE(0xe18), 0);                 /* GSI events off, FIFO mode */
@@ -662,7 +696,7 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 	wr(SE(0x284), 0x0004380e);
 	wr(SE(0x288), 0x000c3e0e);
 	wr(SE(0x254), 0);
-	wr(SE(0x7c), 0);
+	wr(SE(0x7c), clock_index);
 	wr(SE(0x48), (div << 4) | 1);
 	wr(SE(0x4c), (div << 4) | 1);
 	wr(SE(0x630), START | (W->wcn3990 && flow ? UART_RFR_OPEN : 0));
@@ -675,7 +709,7 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 static bool
 uart_init(unsigned sampling, bool flow, unsigned baud, uint32_t loopback)
 {
-	return uart_configure(sampling, flow, baud, loopback, false);
+	return uart_configure(sampling, flow, baud, loopback, false, 0);
 }
 
 /*
@@ -784,6 +818,8 @@ cherokee_pulse(uint8_t pulse, unsigned baud)
 /* Keep unused bytes of a FIFO word, including when two H4 events share that word. */
 static uint32_t rx_word;
 static unsigned rx_left;
+static bool uart_handed_off;
+static int controller_send(const uint8_t *h4, unsigned length);
 
 /*
  * A byte from the controller: one the FIFO's last word still holds whatever the time, else one that comes before
@@ -859,7 +895,10 @@ receive_type(uint8_t *type, uint64_t deadline)
 		if (*type == 0xfd) {
 			static const uint8_t wake_ack = 0xfc;
 
-			if (!transmit(&wake_ack, sizeof(wake_ack))) {
+			bool sent = uart_handed_off ? controller_send(&wake_ack, sizeof(wake_ack)) == 0 :
+			    transmit(&wake_ack, sizeof(wake_ack));
+
+			if (!sent) {
 				hakios_say("bt-uart: Qualcomm IBS wake acknowledgement failed\n");
 				return false;
 			}
@@ -1289,10 +1328,38 @@ cherokee_operating_speed(unsigned sampling)
 	static const uint8_t set_rate[] = { 1, 0x48, 0xfc, 1, 0x0e };
 	static const uint8_t read_version[] = { 1, 1, 0x10, 0 };
 	uint8_t event[258];
+	unsigned clock = CHEROKEE_OPER_CLOCK;
+	unsigned index = 0;
 
 	if (!rcg_changed) {
-		hakios_say("bt-uart: using 115200 baud with the firmware-owned DFS clock\n");
-		return true;
+		static const char options_arg[] = "bt_quirks";
+		uint32_t options = BT_Q_DEFAULT;
+
+		PE_parse_boot_argn(options_arg, &options, sizeof(options));
+		if (!(options & BT_Q_DFS_3MBAUD)) {
+			hakios_say("bt-uart: using 115200 baud with the firmware-owned DFS clock\n");
+			return true;
+		}
+		unsigned target = CHEROKEE_OPER_BAUD * sampling;
+
+		clock = 0;
+		for (unsigned i = 0; i < DFS_LEVELS; i++) {
+			unsigned rate = dfs_clock_rate(i);
+
+			hakios_say("bt-uart: DFS level %u source %u Hz\n", i, rate);
+			if (rate >= target && rate <= CHEROKEE_OPER_CLOCK && rate % target == 0 &&
+			    (!clock || rate < clock)) {
+				clock = rate;
+				index = i;
+			}
+		}
+		if (!clock) {
+			hakios_say("bt-uart: no compatible DFS clock for %u baud; keeping %u baud\n",
+			    CHEROKEE_OPER_BAUD, uart_baud);
+			return true;
+		}
+		hakios_say("bt-uart: selected DFS level %u source %u Hz for %u baud\n", index, clock,
+		    CHEROKEE_OPER_BAUD);
 	}
 	uart_flow(false);
 	hakios_say("bt-uart: sending Qualcomm baud command at %u for %u baud\n", uart_baud, CHEROKEE_OPER_BAUD);
@@ -1303,18 +1370,29 @@ cherokee_operating_speed(unsigned sampling)
 	if (!uart_stop_rx()) {
 		return false;
 	}
-	/* GPLL0_OUT_EVEN 300 MHz * 8/25, dual-edge MND, no HID division. */
-	wr(RCG(8), 8);
-	wr(RCG(12), (~(25u - 8)) & 0xffff);
-	wr(RCG(16), (~25u) & 0xffff);
-	wr(RCG(0), rd(RCG(0)) | 1);
-	if (!wait_clear(RCG(0), 1, 500)) {
-		hakios_say("bt-uart: 96 MHz RCG update timed out\n");
+	if (rcg_changed) {
+		wr(RCG(8), 8);
+		wr(RCG(12), (~(25u - 8)) & 0xffff);
+		wr(RCG(16), (~25u) & 0xffff);
+		wr(RCG(0), rd(RCG(0)) | 1);
+		if (!wait_clear(RCG(0), 1, 500)) {
+			hakios_say("bt-uart: 96 MHz RCG update timed out\n");
+			return false;
+		}
+	}
+	uart_rate = clock;
+	if (!uart_configure(sampling, true, CHEROKEE_OPER_BAUD, 0, true, index)) {
 		return false;
 	}
-	uart_rate = CHEROKEE_OPER_CLOCK;
-	if (!uart_configure(sampling, true, CHEROKEE_OPER_BAUD, 0, true)) {
-		return false;
+	if (!rcg_changed) {
+		unsigned tries = 500;
+		while ((rd(RCG(0x14)) & 0x1f) != ((index << 1) | 1)) {
+			if (--tries == 0) {
+				hakios_say("bt-uart: GCC did not activate DFS level %u\n", index);
+				return false;
+			}
+			bt_wait_us(1);
+		}
 	}
 	wr(SE(0x2ac), 0);
 
@@ -1367,6 +1445,9 @@ bt_cleanup(void)
 		wr(SE(0xe1c), 0);
 		wr(SE(0x48), 0);
 		wr(SE(0x4c), 0);
+		if (!rcg_changed) {
+			wr(SE(0x7c), saved_clock_select);
+		}
 		uart_changed = false;
 	}
 	if (rcg_changed) {
@@ -1421,15 +1502,19 @@ static bool tx_lost;
 static int
 controller_send(const uint8_t *h4, unsigned length)
 {
+	lck_mtx_lock(&bt_uart_tx_lock);
 	if (tx_lost) {
+		lck_mtx_unlock(&bt_uart_tx_lock);
 		return EIO;
 	}
 	if (!transmit(h4, length)) {
 		tx_lost = true;
+		lck_mtx_unlock(&bt_uart_tx_lock);
 		hakios_say("bt-uart: a packet of %u bytes went out in part, or not at all: the controller is out of step with "
 		    "what would follow, and is sent nothing more\n", length);
 		return EIO;
 	}
+	lck_mtx_unlock(&bt_uart_tx_lock);
 	return 0;
 }
 
@@ -1638,9 +1723,11 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 		memcpy(qualcomm_uart.address, local_address, sizeof(local_address));
 		qualcomm_uart.baud = uart_baud;
 		qualcomm_uart.chip_id = controller_soc;
+		uart_handed_off = true;
 		int error = board_bt_start(&qualcomm_uart);
 
 		if (error != 0) {
+			uart_handed_off = false;
 			hakios_say("bt-uart: not handed to Darwin (%d)\n", error);
 			goto failed;
 		}
