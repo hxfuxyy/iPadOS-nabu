@@ -2267,6 +2267,47 @@ RenderPass clearPass(const Texture* t, double r, double g, double b, double a) {
 }
 }
 
+TEST(a_sysmem_pass_leaves_out_the_clear_of_an_attachment_it_neither_draws_nor_keeps) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    const uint8_t cleared[4] = {64, 128, 191, 255};
+    const uint8_t canary[4] = {0xa5, 0xa5, 0xa5, 0xa5};
+    render::Options sysmem;
+    sysmem.gmem = false;
+    for (int mode = 0; mode < 5; mode++) {
+        Rig r;
+        auto t = target(r);
+        auto u = target(r);
+        seed(*t);
+        seed(*u);
+        RenderPass pass = clearPass(t.get(), 0.25, 0.5, 0.75, 1.0);
+        pass.more[0].texture = u.get();
+        pass.more[0].load = LoadAction::kClear;
+        for (int c = 0; c < 4; c++) pass.more[0].clearColor[c] = pass.clearColor[c];
+        pass.more[0].store = mode == 1 ? StoreAction::kStore : StoreAction::kDontCare;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mode == 2 ? mrt : flatProgram(), pass, wholeDraw(), Bindings{}, Bindings{}, sysmem));
+        if (mode == 3) {
+            RenderPass again = pass;
+            again.load = LoadAction::kLoad;
+            again.more[0].load = LoadAction::kLoad;
+            render::Options other = sysmem;
+            other.marker = false;
+            CHECK(cb->draw(flatProgram(), again, wholeDraw(), Bindings{}, Bindings{}, other));
+        }
+        if (mode == 4) a6xx::keepDiscardedClears.store(true);
+        cb->commit();
+        cb->waitUntilCompleted();
+        a6xx::keepDiscardedClears.store(false);
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
+        const bool dropped = mode == 0;
+        CHECK_EQ(cb->counts().clearsDropped, dropped ? 1u : 0u);
+        CHECK_EQ(r.fake->stats().fills, dropped ? 1u : 2u);
+        if (mode != 2) CHECK(allPixels(*u, dropped ? canary : cleared, 4));
+    }
+}
+
 TEST(a_turned_copy_sets_the_2d_rotation_and_takes_the_sides_swapped) {
     using namespace a6xx;
     Rig r;

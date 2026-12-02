@@ -81,7 +81,7 @@ public:
     uint32_t skipped() const { return skipped_; }
     const std::string& lastSkipped() const { return lastSkipped_; }
     bool refuseWork(const std::string& why);
-    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0; };
+    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0; };
     const Counts& counts() const { return counts_; }
     enum PassKind : uint32_t { kPassDraw = 0, kPassCopy = 1, kPassClear = 2, kPassDispatch = 3 };
     struct PassTime {
@@ -241,7 +241,13 @@ private:
         bool lastFetched = false;
         uint64_t preloaded[2] = {};
         bool drawStates = false;
+        bool continued = false;
+        struct ClearBlit { uint8_t where; uint8_t attachment; size_t at; };
+        std::vector<ClearBlit> clearBlits;
     };
+    void noteClearBlits(const RenderPass& pass, const pm4::Stream& s, size_t from, uint32_t skip, uint8_t where);
+    void moveClearBlits(uint8_t from, size_t base);
+    void dropDiscardedClears();
     void closePass();
     std::unique_ptr<OpenPass> takePass();
     void retirePass();

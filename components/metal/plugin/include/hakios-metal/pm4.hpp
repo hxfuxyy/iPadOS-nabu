@@ -72,6 +72,7 @@ public:
     }
     void trim(size_t size) { words_.resize(size); }
     const std::vector<uint32_t>& words() const { return words_; }
+    void put(size_t at, uint32_t word) { words_[at] = word; }
     size_t size() const { return words_.size(); }
     size_t capacity() const { return words_.capacity(); }
     void clear() { words_.clear(); }

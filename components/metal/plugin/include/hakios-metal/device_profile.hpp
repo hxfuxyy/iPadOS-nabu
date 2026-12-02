@@ -40,6 +40,7 @@ inline std::atomic<bool> a640NoTileWfi{false};
 inline std::atomic<bool> programPreloadEvery{false};
 inline std::atomic<bool> programPreloadChanged{false};
 inline std::atomic<bool> drawStateGroups{false};
+inline std::atomic<bool> keepDiscardedClears{false};
 inline std::atomic<const DeviceProfile*> selectedProfile{nullptr};
 inline bool selectProfile(uint32_t chip) {
     const auto* p = profileForChip(chip);

@@ -2640,7 +2640,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     if (joins && open_->dual && (!tileable || (missed && a6xx::deviceProfile().chipId == a6xx::kA640Profile.chipId))) {
         gmemWhy_ = gmemWhy;
         if (auto* timing = activePassTime()) timing->sysmemWhy = gmemWhy;
+        const size_t base = stream_.size();
         appendStream(stream_, open_->sysStream);
+        moveClearBlits(1, base);
         open_->sysStream.clear();
         open_->bodies.clear();
         open_->dual = open_->gmem = false;
@@ -2651,6 +2653,16 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         open_->goesOn = true;
     }
     if (!joins) {
+        if (open_ != nullptr) {
+            for (uint32_t i = 0; i < kMaxColorOutputs && !open_->continued; i++) {
+                const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+                const LoadAction la = i == 0 ? pass.load : pass.more[i - 1].load;
+                if (t == nullptr || la != LoadAction::kLoad) continue;
+                for (uint32_t j = 0; j < kMaxColorOutputs; j++) {
+                    if (t == (j == 0 ? open_->pass.color0 : open_->pass.more[j - 1].texture)) open_->continued = true;
+                }
+            }
+        }
         closePass();
     }
     render::GmemPlan plan;
@@ -2818,13 +2830,20 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         open_->pass = pass;
         open_->options = options;
         open_->table = passTable.gpuAddress();
+        const uint32_t headSkips = gmem ? gmemClears_ : 0;
         if (dual) {
             appendDeduped(open_->sysStream, headSys, open_->regs);
+            noteClearBlits(pass, open_->sysStream, 0, 0, 1);
             open_->headGmem = std::move(head);
-        } else if (options.dedupRegs) {
-            appendDeduped(stream_, head, open_->regs);
+            noteClearBlits(pass, open_->headGmem, 0, headSkips, 2);
         } else {
-            appendStream(stream_, head);
+            const size_t from = stream_.size();
+            if (options.dedupRegs) {
+                appendDeduped(stream_, head, open_->regs);
+            } else {
+                appendStream(stream_, head);
+            }
+            noteClearBlits(pass, stream_, from, headSkips, 0);
         }
         open_->dual = dual;
         open_->canSwitchFetchToSysmem = canSwitchFetchToSysmem;
@@ -3114,6 +3133,7 @@ bool CommandBuffer::append(CommandBuffer& other) {
     counts_.gmemPasses += other.counts_.gmemPasses;
     counts_.binnedPasses += other.counts_.binnedPasses;
     counts_.tiles += other.counts_.tiles;
+    counts_.clearsDropped += other.counts_.clearsDropped;
     other.counts_ = Counts{};
     return true;
 }
@@ -3189,10 +3209,13 @@ void CommandBuffer::closePass() {
             measuredFetch = true;
             sysmemFetch = !queue_.preferGmem(timing->tuneKey, true);
         }
+        const size_t base = stream_.size();
         if (enoughDraws && !sysmemFetch) {
             appendStream(stream_, open_->headGmem);
+            moveClearBlits(2, base);
         } else {
             appendStream(stream_, open_->sysStream);
+            moveClearBlits(1, base);
             open_->gmem = false;
             if (timing != nullptr) {
                 if (sysmemFetch) {
@@ -3353,11 +3376,68 @@ void CommandBuffer::closePass() {
             timing->retiled = retiled;
         }
     }
+    dropDiscardedClears();
     pm4::Stream tail;
     render::encodeEnd(tail, open_->pass, open_->table, open_->options);
     appendStream(stream_, tail);
     stampEnd();
     retirePass();
+}
+
+void CommandBuffer::noteClearBlits(const RenderPass& pass, const pm4::Stream& s, size_t from, uint32_t skip, uint8_t where) {
+    uint8_t order[kMaxColorOutputs];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        const render::Attachment a = render::attachmentOf(pass, i);
+        if (a.texture != nullptr && a.load == LoadAction::kClear && !((skip >> i) & 1)) order[n++] = uint8_t(i);
+    }
+    const std::vector<uint32_t>& w = s.words();
+    uint32_t k = 0;
+    for (size_t i = from; i < w.size() && k < n;) {
+        const pm4::Header h = pm4::decode(w[i]);
+        if (h.kind == pm4::Header::kBad) return;
+        if (h.kind == pm4::Header::kCommand && h.opcode == a6xx::CP_BLIT && h.count == 1)
+            open_->clearBlits.push_back({where, order[k++], i});
+        i += 1 + h.count;
+    }
+}
+
+void CommandBuffer::moveClearBlits(uint8_t from, size_t base) {
+    auto& blits = open_->clearBlits;
+    size_t kept = 0;
+    for (auto& b : blits) {
+        if (b.where == from) {
+            b.where = 0;
+            b.at += base + 1;
+        } else if (b.where != 0) {
+            continue;
+        }
+        blits[kept++] = b;
+    }
+    blits.resize(kept);
+}
+
+void CommandBuffer::dropDiscardedClears() {
+    if (open_->clearBlits.empty() || open_->goesOn || open_->continued || a6xx::keepDiscardedClears.load()) return;
+    const uint32_t touched = open_->written | open_->read | open_->missed;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        const render::Attachment a = render::attachmentOf(open_->pass, i);
+        const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
+        if (a.texture != nullptr && (((touched >> i) & 1) || sa != StoreAction::kDontCare)) kept |= 1u << i;
+    }
+    for (const auto& b : open_->clearBlits) {
+        if (b.where != 0 || ((kept >> b.attachment) & 1)) continue;
+        const Texture* t = render::attachmentOf(open_->pass, b.attachment).texture;
+        bool shared = open_->pass.depth == t || open_->pass.stencil == t;
+        for (uint32_t j = 0; j < kMaxColorOutputs; j++) {
+            if (((kept >> j) & 1) && render::attachmentOf(open_->pass, j).texture == t) shared = true;
+        }
+        const std::vector<uint32_t>& w = stream_.words();
+        if (shared || b.at + 1 >= w.size() || w[b.at] != pm4::type7(a6xx::CP_BLIT, 1)) continue;
+        stream_.put(b.at, pm4::type7(pm4::kNop, 1));
+        counts_.clearsDropped++;
+    }
 }
 
 std::unique_ptr<CommandBuffer::OpenPass> CommandBuffer::takePass() {
