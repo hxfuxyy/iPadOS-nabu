@@ -14,9 +14,11 @@
 #include <mach-o/loader.h>
 #include <mach-o/utils.h>
 #include <objc/runtime.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -31,6 +33,50 @@ static const char *const tweak_dirs[] = {
 	"/var/jb/Library/MobileSubstrate/DynamicLibraries",
 };
 static const char springboard_path[] = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+
+static const char *
+trollstore_spawn_path(const char *path)
+{
+	static const char suffix[] = "/TrollStore.app/trollstorehelper";
+	static const char helper[] = "/hakios/bin/trollinstall";
+	const char *name = getprogname();
+
+	if (name == NULL || strcmp(name, "TrollStore") != 0 || path == NULL) {
+		return path;
+	}
+	size_t len = strlen(path);
+	size_t suffix_len = sizeof(suffix) - 1;
+	if (len < suffix_len || strcmp(path + len - suffix_len, suffix) != 0) {
+		return path;
+	}
+	int saved_errno = errno;
+	bool exists = access(helper, F_OK) == 0;
+	errno = saved_errno;
+	return exists ? helper : path;
+}
+
+static int
+trollstore_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+    const posix_spawnattr_t *attr, char *const argv[], char *const envp[])
+{
+	return posix_spawn(pid, trollstore_spawn_path(path), actions, attr, argv, envp);
+}
+
+static int
+trollstore_posix_spawnp(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+    const posix_spawnattr_t *attr, char *const argv[], char *const envp[])
+{
+	return posix_spawnp(pid, trollstore_spawn_path(path), actions, attr, argv, envp);
+}
+
+#define INTERPOSE(new, old) \
+	__attribute__((used, section("__DATA,__interpose"))) \
+	static const struct { const void *replacement, *original; } pair_##new = { \
+		(const void *)new, (const void *)old \
+	}
+
+INTERPOSE(trollstore_posix_spawn, posix_spawn);
+INTERPOSE(trollstore_posix_spawnp, posix_spawnp);
 
 static void
 say(const char *format, ...)

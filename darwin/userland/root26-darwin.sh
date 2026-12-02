@@ -239,6 +239,9 @@ PY
 	echo "  signed ad hoc: ${f#$T/}"
 done
 rm -f "$ENT"
+if [ -x "$OBJ/trollinstall" ]; then
+    install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
+fi
 (cd "$US" && ALLOW="audio bluetooth duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then
 	python3 - "$J/com.apple.audiomxd.plist" <<'PY'
