@@ -1,7 +1,7 @@
 # Thermal limiter
 
 The phone heats up: before graphics were removed, a GPU sensor read 69.1 °C (`darwin26-boot.md`, item 14), and
-`cpufreq=1` runs every core group at its top row with nothing holding it back. The kernel side is
+`cpufreq=1` starts each available CPU group at its top row. The kernel side is
 `drivers/board/thermal.c` (the arithmetic is in
 `board/thermal_core.h`). It is device-independent: the sensor and frequency controller addresses come
 from the board's files.
@@ -11,21 +11,27 @@ from the board's files.
 Once a second (`th_period_ms`), it reads every sensor of both TSENS controllers that has a reading. It never
 writes to them, and it ignores implausible readings (below −40 °C or above 150 °C). Then, from the hottest reading:
 
-| Hottest | Processors (each EPSS/OSM group's frequency row) | Panel |
+| Hottest | Processors (each EPSS/OSM group's frequency ceiling) | Panel |
 | --- | --- | --- |
 | ≥ `th_trip` (70.0 °C) | one row lower each second, down to the group's floor (1.0 GHz for the small cores, 1.1 GHz for the big ones) | capped, linearly down to 60 % |
 | between `th_clear` and `th_trip` | stays where it is (hysteresis) | stays |
 | ≤ `th_clear` (62.0 °C) | one row back each second | the cap rises with it |
 | ≥ `th_critical` (95.0 °C) | the floor at once | 60 % |
-| no reading at all | given back as if cool: a silent sensor is no reason to stay slow; the hardware's own reset still guards the critical point | |
+| no reading at all | holds the last ceiling until a valid reading returns | stays |
 
-The limiter never raises a group above the row it found at start: without `cpufreq=1` the groups stay at their
-300 MHz and it never writes. At the end of the run the rows are restored, so the loader is not left slow.
+With `cpufreq=1 thermal=2`, the load governor stays active on clusters whose cores all belong to the
+kernel. On its next 8 ms sample it enforces a lowered ceiling immediately. Load and display sleep can
+still take a cluster below the thermal floor, which is the lowest *ceiling* the limiter can set. A
+recovering ceiling gives the governor more headroom as load returns. On clusters outside the governor
+(including the loader-shared cluster or all clusters with `cpu_gov=0`), the thermal thread continues to
+limit requests directly. Its fallback ceiling starts at the boot-time request. At the end of the run,
+each driver restores the CPU requests it owns.
 
-The panel's cap goes to `hakios_backlight_set_cap()` (`Documentation/backlight.md`, `hw.backlight.cap`): an AMOLED
-at full white is heat as well, and an iPhone dims when hot. The GPU's speed is not changed here, because it
-belongs to its GMU (`adreno_speed`). `hakios_thermal_step()` exposes how far things are held back, for when the
-GPU driver wants to follow.
+The panel cap goes to `hakios_backlight_set_cap()` (`Documentation/backlight.md`, `hw.backlight.cap`).
+Adreno currently has no thermal max-level hook. To add one, map `hakios_thermal_step(&most)` to the
+supported active GMU levels, clamp the existing DCVS votes, and re-vote when the cap changes during
+sustained rendering. Apply those votes under the existing IOKit GPU lock and keep the idle level
+available.
 
 ## Boot arguments and sysctl
 
@@ -52,11 +58,11 @@ told so and nothing is read. Without a CPU frequency controller or SCMI performa
 
 ## Testing
 
-`workbench/run.sh` runs:
+The workbench includes:
 - `thermal_test.c`: the arithmetic (sensor word, hottest reading, steps, hysteresis, rows, panel cap).
-- `thermal_driver_test.c`: the driver itself, unchanged, against a model of two TSENS controllers and three EPSS
+- `thermal_driver_test.c`: the driver against a model of two TSENS controllers and three EPSS
   groups. Scenarios:
-  - off by default
+  - monitoring by default and off with `thermal=0`
   - looking only
   - heating then cooling, row by row, with the panel cap
   - hysteresis
@@ -67,7 +73,19 @@ told so and nothing is read. Without a CPU frequency controller or SCMI performa
   - an unknown board
   - a contradictory policy
 
-The tests run on the host.
+The OSM governor integration test uses the nabu board data and that same register model. From the repository root:
+
+```sh
+scratch=$(mktemp -d)
+tools/kernel-view.sh "$scratch/view"
+tools/boards.py gen --out "$scratch/boards"
+clang -DHAKIOS_THERMAL_HOST_TEST -std=gnu11 -O1 -g -pthread \
+  -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+  -Iworkbench -Iworkbench/fakekernel -I"$scratch/view/bsd/dev" \
+  -I"$scratch/view/bsd" -I"$scratch/boards" \
+  workbench/fakekernel/fakekernel.c drivers/board/thermal_host_test.c -o "$scratch/test"
+ASAN_OPTIONS=detect_leaks=0 "$scratch/test"
+```
 
 On the phone:
 1. `boot26.py` (`thermal=1`): the log gets `thermal: hottest sensor NN.N C` every ten seconds. These are the first
@@ -90,16 +108,16 @@ assigns TSENS0 sensors 1–4 to CPU0–3, 5/6 to cluster0/cluster1, 7–9 and 11
 (top/bottom), and 10/14 to CPU7 (prime, top/bottom). The driver's existing scan of every valid
 sensor includes all of these; log sensor IDs are controller * 16 + sensor.
 
-Use `cpufreq=1 thermal=2` to enable limiting from the raised CPU requests. `thermal=1` only
-monitors; `thermal=0` disables all thermal reads/writes. The kernel default is `thermal=1`;
-nabu's board boot arguments do not override it. Defaults remain trip 70 °C, clear 62 °C,
+For active limiting on nabu, set the board boot argument to `thermal=2` with the existing
+`cpufreq=1`. The board ships with `thermal=1` for monitoring. `thermal=0` disables thermal
+sampling. Defaults remain trip 70 °C, clear 62 °C,
 critical 95 °C, one usable row per second (critical goes straight to the floors).
 
-The startup `thermal: nabu: trip ...` line reports thresholds and starting/floor rows. When hot,
-`thermal: ... held back N of M (rows ...)` reports each policy change; the hottest reading is
-logged every ten looks. Each `tl: h ... hottest ... sensor ... limit - asked ... gpu ...` line
-reports requested OSM MHz (e.g. 2956 for the prime at its top row). `limit -` means there is no
-EPSS DOMAIN_STATE/LMh measurement on OSM; it is not a measured CPU clock.
+The startup `thermal: nabu: trip ...` line reports thresholds and ceiling/floor rows. When hot,
+`thermal: ... held back N of M (rows ...)` reports each policy change, with ceiling rows for
+governed groups. The hottest reading is logged every ten looks. Each
+`tl: h ... hottest ... sensor ... limit ... asked ... gpu ...` line reports the hardware limit
+vote (`limit`) and requested OSM MHz (`asked`).
 
 The host driver tests also model OSM's nonuniform bases, LUT stride, turbo gaps and boost row,
 and check heating, hysteresis, cooling, critical fallback, restore, monitoring, never raising

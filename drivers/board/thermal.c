@@ -7,11 +7,9 @@
  * Every second the SoC's temperature sensors are read (every TSENS controller, every sensor that has a
  * reading: Linux's tsens-v2.c; read only, never written), and from the hottest of them:
  *
- *   - the processors: each group's (EPSS or OSM domain's) frequency row is held back one row a second while the
- *     hottest is at or above th_trip, given back one row a second at or below th_clear, all the way down
- *     to the group's floor at once at th_critical. Never above the row the group was at when this started
- *     (cpufreq=1 raises them first; without it nothing is ever raised here), never below its floor (the
- *     first row at the profile's floor_mhz: the interface must stay usable);
+ *   - the processors: each group's frequency ceiling drops one row a second at or above th_trip,
+ *     rises one row a second at or below th_clear, and drops to its floor at th_critical. Governed
+ *     groups choose their own requests under the ceiling. Other groups are requested directly;
  *   - the panel's light: hakios_backlight_set_cap(), from full when nothing is held back down to 60%
  *     when everything is (an AMOLED at full white is heat as well), as an iPhone dims when hot.
  *
@@ -91,6 +89,7 @@ static vm_offset_t tsens[TH_CONTROLLERS], epss[TH_DOMAINS];
 static uint32_t top_row[TH_DOMAINS], floor_row[TH_DOMAINS], row_now[TH_DOMAINS];
 static unsigned groups;                         /* how many groups of cores the board has */
 static bool osm;                                /* cpufreq-hw v1, explicit domain bases */
+static bool governed[TH_DOMAINS];
 static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS]; /* usable rows -> hardware rows (skip intermediate turbo) */
 static bool scmi;                               /* the groups are SCMI performance domains (no EPSS) */
 static volatile int32_t hottest = TH_NONE;
@@ -251,7 +250,9 @@ apply(uint32_t s)
 	for (unsigned d = 0; d < TH_DOMAINS; d++) {
 		uint32_t row = th_row(top_row[d], floor_row[d], s);
 
-		if (d < groups && scmi && row != row_now[d]) {
+		if (governed[d]) {
+			row_now[d] = row;
+		} else if (d < groups && scmi && row != row_now[d]) {
 			if (hakios_scmi_perf_set(d, row) == 0) {
 				row_now[d] = row;
 			}
@@ -281,17 +282,19 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 		hottest = t;
 		tell_look(t, which);
 		if (mode >= 2) {
-			next = th_next_step(step, most, t, &policy);
-			if (next != step) {
-				step = next;
-				apply(step);
+			uint32_t current = hakios_thermal_step(NULL);
+
+			next = th_next_step(current, most, t, &policy);
+			if (next != current) {
+				__atomic_store_n(&step, next, __ATOMIC_RELAXED);
+				apply(next);
 			}
-			if (step != said_step) {
+			if (next != said_step) {
 				char rows[48];
 
 				say("thermal: %d.%d C: held back %u of %u (rows %s)\n", t / 10, t % 10 < 0 ? -(t % 10) : t % 10,
-				    step, most, rows_text(row_now, rows, sizeof(rows)));
-				said_step = step;
+				    next, most, rows_text(row_now, rows, sizeof(rows)));
+				said_step = next;
 			}
 		}
 		if (looks++ % 10 == 0) {
@@ -303,14 +306,13 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 	}
 }
 
-/* how far the processors are held back now, 0 to `*of` (for the GPU's driver, should it want to follow) */
 uint32_t
 hakios_thermal_step(uint32_t *of)
 {
 	if (of != NULL) {
 		*of = most;
 	}
-	return step;
+	return __atomic_load_n(&step, __ATOMIC_RELAXED);
 }
 
 /* ---- sysctl hw.thermal ---------------------------------------------------------------------------- */
@@ -390,15 +392,26 @@ hakios_thermal_init(void)
 	}
 	/* (looking only, the groups' registers are read and never written: what the hardware allows, in tell_look) */
 	for (unsigned d = 0; d < groups && !scmi && (this_board->cpufreq.epss != 0 || osm); d++) {
+#ifdef HAKIOS_MMIO_TEST
+		if (hakios_cpufreq_thermal_range != NULL)
+#endif
+		{
+			governed[d] = hakios_cpufreq_thermal_range(d, &top_row[d], &floor_row[d]);
+		}
 		if (osm) {
 			epss[d] = this_board->cpufreq.osm[d] ? ml_io_map(this_board->cpufreq.osm[d], 0x1400) : 0;
 			if (epss[d] == 0 || !(rd(epss[d]) & 1)) {
 				epss[d] = 0;          /* firmware has not enabled this domain */
 				continue;
 			}
-			read_osm_table(d);
 		} else {
 			epss[d] = ml_io_map(this_board->cpufreq.epss + d * this_board->cpufreq.epss_domain_size, this_board->cpufreq.epss_domain_size);
+		}
+		if (governed[d]) {
+			row_now[d] = top_row[d];
+		} else if (osm) {
+			read_osm_table(d);
+		} else {
 			read_table(d);
 		}
 		if (mode >= 2) {
@@ -425,11 +438,11 @@ hakios_thermal_quiesce(void)
 {
 	/* SCMI: nothing is asked here -- the other processors are stopped and no lock may be taken; the
 	 * loader runs at whatever level the firmware has, as it does after any SCMI request */
-	if (mode < 2 || step == 0 || scmi) {
+	if (mode < 2 || hakios_thermal_step(NULL) == 0 || scmi) {
 		return;
 	}
 	for (unsigned d = 0; d < TH_DOMAINS; d++) {
-		if (epss[d] != 0 && row_now[d] != top_row[d]) {
+		if (!governed[d] && epss[d] != 0 && row_now[d] != top_row[d]) {
 			wr(epss[d] + perf_state(), hardware_row(d, top_row[d]));
 			row_now[d] = top_row[d];
 		}

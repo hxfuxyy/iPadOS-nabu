@@ -13,6 +13,7 @@
 #include "board.h"
 #include "log.h"
 #include "mmio.h"
+#include "thermal_core.h"
 #include "time.h"
 
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);   /* the kernel's log beside the console (input.c) */
@@ -460,7 +461,7 @@ static bool park_wanted;
  * at the speed it had, with GOV_HEADROOM_PCT to spare: up at once, to the top at once from GOV_UP_BUSY, and down
  * only after GOV_DOWN_LOOKS looks wanted it, to the most any of them wanted. A group with a core the kernel has
  * not got -- the small one, whose core 0 is the loader's, serving the flash while the kernel runs -- stays at
- * its top row. Not with thermal=2, which holds the rows back itself. At the run's end every group is put back
+ * its top row under the governor. At the run's end every group is put back
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
 #define GOV_HEADROOM_PCT        140
@@ -469,11 +470,22 @@ static bool park_wanted;
 #define GOV_ROWS                40
 static struct gov_group {
 	vm_offset_t base;               /* 0: not governed */
-	uint32_t rows, khz[GOV_ROWS], index[GOV_ROWS], top, row, down_looks, down_most;
+	uint32_t rows, khz[GOV_ROWS], index[GOV_ROWS], top, floor, row, down_looks, down_most;
 	uint32_t cores;                 /* the kernel's cores in it, by cpu number */
 	uint64_t looks_at[GOV_ROWS];    /* (for the log: how many looks at each row) */
 } gov[EPSS_DOMAINS];
 static bool gov_on;
+
+bool
+hakios_cpufreq_thermal_range(unsigned domain, uint32_t *top, uint32_t *floor)
+{
+	if (domain >= EPSS_DOMAINS || gov[domain].base == 0) {
+		return false;
+	}
+	*top = gov[domain].top;
+	*floor = gov[domain].floor;
+	return true;
+}
 
 static void
 gov_set(struct gov_group *g, uint32_t row)
@@ -490,12 +502,11 @@ gov_start(void)
 {
 	const ml_topology_info_t *topology = ml_get_topology_info();
 	const struct hakios_board *board = hakios_board();
-	uint32_t on = 1, thermal = 1, had[EPSS_DOMAINS] = { 0 };
+	uint32_t on = 1, had[EPSS_DOMAINS] = { 0 };
 
 	PE_parse_boot_argn("cpu_gov", &on, sizeof(on));
-	PE_parse_boot_argn("thermal", &thermal, sizeof(thermal));
-	if (!on || thermal >= 2) {
-		printf("cpufreq: every group at its top row (%s)\n", !on ? "cpu_gov=0" : "thermal=2 holds them back itself");
+	if (!on) {
+		printf("cpufreq: every group at its top row (cpu_gov=0)\n");
 		return;
 	}
 	for (unsigned int i = 0; i < topology->num_cpus && i < 32; i++) {
@@ -523,6 +534,9 @@ gov_start(void)
 			continue;
 		}
 		g->top = g->rows - 1;
+		while (g->floor < g->top && g->khz[g->floor] < board->thermal.floor_mhz[d] * 1000u) {
+			g->floor++;
+		}
 		hardware_row = rd(g->base + perf_state());
 		g->row = g->top;
 		for (uint32_t r = 0; r < g->rows; r++) {
@@ -545,6 +559,12 @@ gov_look(const uint32_t *busy)
 {
 	static bool sleeping;
 	bool dark = hakios_display_dark();
+#ifdef HAKIOS_MMIO_TEST
+	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(NULL) : 0;
+#else
+	uint32_t step = hakios_thermal_step(NULL);
+#endif
+
 	if (dark != sleeping) {
 		sleeping = dark;
 		for (uint32_t d = 0; d < EPSS_DOMAINS; d++) {
@@ -556,7 +576,7 @@ gov_look(const uint32_t *busy)
 	}
 	for (uint32_t d = 0; d < EPSS_DOMAINS; d++) {
 		struct gov_group *g = &gov[d];
-		uint32_t most = 0, want, need;
+		uint32_t most = 0, want, need, cap;
 
 		if (g->base == 0) {
 			continue;
@@ -566,8 +586,6 @@ gov_look(const uint32_t *busy)
 				most = MAX(most, busy[i]);
 			}
 		}
-		/* Only governed domains: never slow the loader's shared domain, and
-		 * never race thermal=2's independent owner of these registers. */
 		if (dark) {
 			gov_set(g, 0);
 			g->down_looks = g->down_most = 0;
@@ -575,14 +593,15 @@ gov_look(const uint32_t *busy)
 			continue;
 		}
 		/* what the busiest core did, at the speed it had, with room to spare */
+		cap = th_row(g->top, g->floor, step);
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
-		for (want = 0; want < g->top && g->khz[want] < need; want++) {
+		for (want = 0; want < cap && g->khz[want] < need; want++) {
 		}
 		if (most >= GOV_UP_BUSY) {
-			want = g->top;
+			want = cap;
 		}
-		if (want >= g->row) {
-			gov_set(g, want);
+		if (g->row > cap || want >= g->row) {
+			gov_set(g, g->row > cap ? cap : want);
 			g->down_looks = 0;
 			g->down_most = 0;
 		} else {

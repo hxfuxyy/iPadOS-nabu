@@ -11,6 +11,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef HAKIOS_MMIO_TEST
+uint32_t hakios_thermal_step(uint32_t *of) __attribute__((weak));
+bool hakios_cpufreq_thermal_range(unsigned domain, uint32_t *top, uint32_t *floor) __attribute__((weak));
+#else
+uint32_t hakios_thermal_step(uint32_t *of);
+bool hakios_cpufreq_thermal_range(unsigned domain, uint32_t *top, uint32_t *floor);
+#endif
+
 #define TH_NONE                 (-2730)         /* no reading */
 #define TH_PLAUSIBLE_LOW        (-400)
 #define TH_PLAUSIBLE_HIGH       1500
@@ -52,8 +60,7 @@ th_hottest(const int32_t *tenths, unsigned n)
  * How far the processors are held back: 0 not at all, each step one row of every group's frequency
  * table lower, up to `most`. Above `trip` a step more each look; at or below `clear` a step less; in
  * between it stays (so it does not go up and down around one temperature); at `critical` all the way at
- * once. No reading at all: one step less, as if it were cool -- a sensor gone silent is no reason to keep
- * the phone slow, and the critical point is guarded by the hardware's own reset as well.
+ * once. With no valid reading the step stays where it is.
  */
 struct th_policy {
 	int32_t trip, clear, critical;
