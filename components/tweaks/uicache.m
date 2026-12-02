@@ -12,6 +12,21 @@
 #include <unistd.h>
 
 static void
+log_con(const char *fmt, ...)
+{
+	char buf[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	FILE *con = fopen("/dev/console", "w");
+	if (con) {
+		fputs(buf, con);
+		fclose(con);
+	}
+}
+
+static void
 log_err(const char *fmt, ...)
 {
 	char buf[1024];
@@ -27,11 +42,67 @@ log_err(const char *fmt, ...)
 	}
 }
 
+static unsigned char gForceBundleType = 0;
+static unsigned char (*gOrigBundleType)(id, SEL) = NULL;
+
+static unsigned char
+hook_bundleType(id self, SEL _cmd)
+{
+	unsigned char t = gOrigBundleType ? gOrigBundleType(self, _cmd) : 4;
+	if (gForceBundleType != 0 && t == 4) {
+		return gForceBundleType;
+	}
+	return t;
+}
+
+static void
+install_bundle_type_hook(void)
+{
+	static BOOL installed = NO;
+	if (installed) return;
+	installed = YES;
+	Class cls = NSClassFromString(@"MIBundle");
+	if (!cls) cls = NSClassFromString(@"MIExecutableBundle");
+	if (!cls) return;
+	Method m = class_getInstanceMethod(cls, sel_registerName("bundleType"));
+	if (!m) return;
+	gOrigBundleType = (unsigned char (*)(id, SEL))method_getImplementation(m);
+	method_setImplementation(m, (IMP)hook_bundleType);
+}
+
+static BOOL gForceSecuredSystemContent = NO;
+static BOOL (*gOrigIsSecuredSystemContent)(id, SEL) = NULL;
+
+static BOOL
+hook_isSecuredSystemContent(id self, SEL _cmd)
+{
+	if (gForceSecuredSystemContent) {
+		return YES;
+	}
+	return gOrigIsSecuredSystemContent ? gOrigIsSecuredSystemContent(self, _cmd) : NO;
+}
+
+static void
+install_secured_system_content_hook(void)
+{
+	static BOOL installed = NO;
+	if (installed) return;
+	installed = YES;
+	Class cls = NSClassFromString(@"FSNode");
+	if (!cls) return;
+	Method m = class_getInstanceMethod(cls, sel_registerName("isSecuredSystemContent"));
+	if (!m) return;
+	gOrigIsSecuredSystemContent = (BOOL (*)(id, SEL))method_getImplementation(m);
+	method_setImplementation(m, (IMP)hook_isSecuredSystemContent);
+}
+
 static void
 load_frameworks(void)
 {
 	dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
 	dlopen("/System/Library/PrivateFrameworks/InstalledContentLibrary.framework/InstalledContentLibrary", RTLD_NOW);
+	install_bundle_type_hook();
+	install_secured_system_content_hook();
 }
 
 static id
@@ -181,9 +252,21 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 		if (outErr) *outErr = err;
 		return nil;
 	}
-	err = nil;
-	id raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-	    gathererCls, fetchSel, bundle, personas, container, &err);
+	id raw = nil;
+	if (containerized) {
+		err = nil;
+		raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+		    gathererCls, fetchSel, bundle, personas, container, &err);
+	} else {
+		static const unsigned char types[3] = { 3, 8, 2 };
+		for (int ti = 0; ti < 3 && !raw; ti++) {
+			err = nil;
+			gForceBundleType = types[ti];
+			raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+			    gathererCls, fetchSel, bundle, personas, container, &err);
+			gForceBundleType = 0;
+		}
+	}
 	if (!raw && outErr) *outErr = err;
 	if (!raw) return nil;
 	return normalize_records(raw, bid);
@@ -201,12 +284,12 @@ register_path(NSString *path)
 
 	BOOL containerized = is_containerized_path(resolved);
 	NSSet<NSString *> *personas = primary_personas();
+	NSArray<NSString *> *persArray = personas ? [personas allObjects] : @[];
 	NSError *err = nil;
 	NSArray *records = gather_records(resolved, containerized, personas, &err);
 	if (!records || records.count == 0) {
-		log_err("Error: Unable to register %s (gather failed, personas=%s: %s)\n",
-		    path.UTF8String, personas ? personas.description.UTF8String : "nil",
-		    err ? err.description.UTF8String : "nil");
+		log_err("Error: Unable to register %s (gather failed: %s)\n",
+		    path.UTF8String, err ? err.description.UTF8String : "nil");
 		return NO;
 	}
 
@@ -227,33 +310,50 @@ register_path(NSString *path)
 	BOOL ok = NO;
 	err = nil;
 	if (containerized && [ws respondsToSelector:ctrRegSel]) {
-		id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
-		    ws, ctrRegSel, appRecord, extRecords, personas, opUUID, ctx, nil, &err);
-		ok = (promise != nil);
-		if (!ok && personas) {
-			NSError *err2 = nil;
-			promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
-			    ws, ctrRegSel, appRecord, extRecords, [personas allObjects], [NSUUID UUID], ctx, nil, &err2);
-			if (promise != nil) {
-				ok = YES;
-				err = nil;
-			} else if (err2) {
-				err = err2;
-			}
+		@try {
+			id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
+			    ws, ctrRegSel, appRecord, extRecords, persArray, opUUID, ctx, nil, &err);
+			ok = (promise != nil);
+		} @catch (NSException *ex) {
+			log_err("uicache: ctrReg threw %s: %s\n",
+			    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
+			ok = NO;
 		}
 	} else if ([ws respondsToSelector:biRegSel]) {
-		ok = ((BOOL (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
-		    ws, biRegSel, appRecord, extRecords, personas, opUUID, ctx, nil, &err);
+		SEL setAppType = sel_registerName("setApplicationType:");
+		if ([appRecord respondsToSelector:setAppType]) {
+			((void (*)(id, SEL, NSUInteger))objc_msgSend)(appRecord, setAppType, 1);
+		}
+		gForceSecuredSystemContent = YES;
+		@try {
+			ok = ((BOOL (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
+			    ws, biRegSel, appRecord, extRecords, persArray, opUUID, ctx, nil, &err);
+		} @catch (NSException *ex) {
+			log_err("uicache: biReg threw %s: %s\n",
+			    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
+			ok = NO;
+		} @finally {
+			gForceSecuredSystemContent = NO;
+		}
 		if (!ok && [ws respondsToSelector:ctrRegSel]) {
+			if ([appRecord respondsToSelector:setAppType]) {
+				((void (*)(id, SEL, NSUInteger))objc_msgSend)(appRecord, setAppType, 4);
+			}
 			NSError *err2 = nil;
-			id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
-			    ws, ctrRegSel, appRecord, extRecords, personas, [NSUUID UUID], ctx, nil, &err2);
-			if (promise != nil) {
-				ok = YES;
+			@try {
+				id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
+				    ws, ctrRegSel, appRecord, extRecords, persArray, [NSUUID UUID], ctx, nil, &err2);
+				ok = (promise != nil);
+			} @catch (NSException *ex) {
+				log_err("uicache: ctrFallback threw %s: %s\n",
+				    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
+				ok = NO;
+			}
+			if (ok) {
 				err = nil;
 			} else if (err2) {
-				log_err("uicache: containerized fallback also failed: %s\n",
-				    err2.description.UTF8String);
+				log_con("uicache: record=%s err2=%s\n",
+				    [appRecord description].UTF8String, err2.description.UTF8String);
 			}
 		}
 	}
@@ -262,7 +362,7 @@ register_path(NSString *path)
 		log_err("Error: Unable to register %s (%s)\n",
 		    path.UTF8String, err ? err.description.UTF8String : "unknown error");
 	} else {
-		log_err("uicache: registered %s\n", path.UTF8String);
+		log_con("uicache: registered %s\n", path.UTF8String);
 	}
 	return ok;
 }
@@ -292,8 +392,13 @@ unregister_path(NSString *path)
 		}
 	} else if ([ws respondsToSelector:biUnregSel]) {
 		NSURL *url = [NSURL fileURLWithPath:resolved isDirectory:YES];
-		ok = ((BOOL (*)(id, SEL, id, id, id, id, NSError **))objc_msgSend)(
-		    ws, biUnregSel, url, opUUID, ctx, nil, &err);
+		gForceSecuredSystemContent = YES;
+		@try {
+			ok = ((BOOL (*)(id, SEL, id, id, id, id, NSError **))objc_msgSend)(
+			    ws, biUnregSel, url, opUUID, ctx, nil, &err);
+		} @finally {
+			gForceSecuredSystemContent = NO;
+		}
 	}
 
 	if (!ok) {

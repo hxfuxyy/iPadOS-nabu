@@ -20,3 +20,6 @@ for package in debianutils dash bash zsh vi; do
     script=/var/jb/Library/dpkg/info/$package.postinst
     [ ! -x "$script" ] || "$script" configure 99999
 done
+mkdir -p /var/jb/etc/sudoers.d
+printf 'mobile ALL=(ALL) NOPASSWD: ALL\n' > /var/jb/etc/sudoers.d/mobile
+chown 0:0 /var/jb/etc/sudoers.d/mobile && chmod 0440 /var/jb/etc/sudoers.d/mobile

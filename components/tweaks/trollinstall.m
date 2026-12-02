@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
@@ -38,6 +39,18 @@ extern int archive_errno(struct archive *);
 
 static NSFileManager *fm;
 static NSString *const bundles = @"/var/containers/Bundle/Application";
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...)
+{
+    char line[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    fputs(line, stderr);
+    int fd = open("/dev/console", O_WRONLY|O_NOCTTY|O_NONBLOCK);
+    if (fd >= 0) { write(fd, line, strlen(line)); close(fd); }
+}
 static int run(NSArray<NSString *> *args, NSString *output)
 {
     char *argv[args.count + 1];
@@ -60,6 +73,7 @@ static int run(NSArray<NSString *> *args, NSString *output)
     posix_spawn_file_actions_destroy(&actions);
     if (err) { NSLog(@"trollinstall: spawn %@: %d", args[0], err); return 127; }
     while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return 127;
+    if (WIFSIGNALED(status)) say("trollinstall: %s ended by signal %d\n", argv[0], WTERMSIG(status));
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
 static int cache(NSString *path, BOOL remove)
@@ -80,7 +94,7 @@ static int cache(NSString *path, BOOL remove)
         }
     }
     if (status != 0 || reportedError) {
-        fprintf(stderr, "trollinstall: uicache %s failed (exit %d)\n", remove ? "unregister" : "register", status);
+        say("trollinstall: uicache %s %s failed (exit %d)\n", remove ? "-u" : "-p", path.UTF8String, status);
         if (log.length) fprintf(stderr, "%s\n", log.UTF8String);
         return status ? status : 1;
     }
@@ -305,17 +319,18 @@ static int install(NSString *ipa)
             return 178;
         }
         NSString *marker = [dir stringByAppendingPathComponent:@"_TrollStore"];
-        BOOL marked = [[NSData data] writeToURL:[NSURL fileURLWithPath:marker] options:NSDataWritingAtomic error:&error];
-        if (!marked)
-            fprintf(stderr, "trollinstall: could not write the installation marker (%s)\n",
-                    error.localizedDescription.UTF8String ?: "unknown error");
+        int markfd = open(marker.fileSystemRepresentation, O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0644);
+        BOOL marked = markfd >= 0;
+        if (marked) close(markfd);
+        else say("trollinstall: could not write %s (errno %d)\n", marker.fileSystemRepresentation, errno);
         if (!marked || cache(dest, NO)) {
             if (marked) cache(dest, YES);
             [fm removeItemAtPath:dest error:nil];
             if (old) { [fm moveItemAtPath:backup toPath:old error:nil]; cache(old, NO); }
+            say("trollinstall: %s not installed (181), %s\n", bid.UTF8String, old ? "previous version restored" : "no previous version");
             return 181;
         }
-        NSLog(@"trollinstall: installed %@ at %@", bid, dest); result = 0;
+        say("trollinstall: installed %s at %s\n", bid.UTF8String, dest.fileSystemRepresentation); result = 0;
     } @finally { [fm removeItemAtPath:stage error:nil]; }
     return result;
 }
