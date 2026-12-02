@@ -224,6 +224,12 @@ jobs:
               --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
               --root "$IOS/root26-dsu.apfs" \
               -o "$NABU_OUTPUT/hakios.img"
+            python3 darwin/tools/mk-hakios-img.py \
+              --identity "$seed" \
+              --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
+              --root "$IOS/root26-dsu.apfs" \
+              --boot-arg adreno_llcc=1 --boot-arg metal_draw_state=1 --boot-arg metal_preload_changed=1 \
+              -o "$NABU_OUTPUT/hakios-fast.img"
           fi
           zstd -T0 -3 --rm "$NABU_OUTPUT/system27-ipad.apfs" -o "$NABU_OUTPUT/system27-ipad.apfs.zst"
           if [ "$(stat -c %s "$NABU_OUTPUT/system27-ipad.apfs.zst")" -gt 2000000000 ]; then
