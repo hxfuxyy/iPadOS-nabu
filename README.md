@@ -65,6 +65,78 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 | 💻 Smart Cover (Hall) | Magnetic cover sleep/wake | ✅ |
 | ⌨️ Side buttons | Power, Volume Up, Volume Down | ✅ |
 
+## Roadmap to Android parity
+
+The goal is a tablet that works as well as stock Android on `nabu`. Open work, most important first in each area:
+
+### 🍎 Apple Account, App Store & apps
+
+- [ ] Apple Account sign-in: password step fails with `Verification failed`; capture the `akd` error (ADI/anisette `-45059`, `-43004`, ACM `-5`) and fix ADI provisioning, device identity (serial, MLB) and keybag classes
+- [ ] App Store: browse, sign in to media account, buy/get free apps
+- [ ] App Store downloads: `appstored`/`installd` download, FairPlay (`fairplayd`) decryption and launch of store apps
+- [ ] App updates, restore purchases, Family Sharing
+- [ ] iCloud (Drive, Photos, Keychain, Backup), Find My
+- [ ] Push notifications (`apsd`), iMessage & FaceTime (`identityservicesd`)
+- [ ] TrollStore: confirm install/registration after the iPadOS 27 `uicache` fix (Error 181)
+- [ ] `sudo` without a password in NewTerm
+
+### 🎆 Display, GPU & smoothness
+
+- [ ] Steady 120 Hz in all UI: median GPU frame ≤ 6.8 ms (now ~11.5 ms)
+- [ ] UBWC for sRGB, `PixelFormatView`, `RGBA16F` and memoryless render targets
+- [ ] GPU buffer cache without thrashing (192 MB / 1536 slots, cheaper `gemNew()`)
+- [ ] Asynchronous DPU flip with fence completion instead of a blocking present
+- [ ] Static `CP_SET_DRAW_STATE` groups instead of re-emitting state for every GMEM tile
+- [ ] Check the Adreno bus bandwidth table (GPU→DDR)
+- [ ] Adaptive refresh (ProMotion-like 30/60/120 Hz) to save power
+- [ ] Games and 3D apps: Metal feature coverage, compute, stability under load
+
+### 🎬 Media
+
+- [ ] Venus hardware decode: H.264 frame in kernel → `/dev/hakios-venus` → VideoToolbox plugin
+- [ ] HEVC decode, hardware encode (screen/camera recording)
+- [ ] Smooth video playback in Safari, Photos, YouTube
+
+### 📷 Camera
+
+- [ ] Front OV8856 correct colours (GRBG Bayer) and ISP calibration for both sensors
+- [ ] Autofocus, exposure and white balance on the rear OV13B10
+- [ ] Photo capture (full resolution), video recording, front/back switch
+- [ ] Camera in third-party apps (FaceTime, Telegram, browser)
+
+### 🔊 Audio & Bluetooth
+
+- [ ] Bluetooth A2DP audio (3 Mbaud UART, separate TX/RX threads)
+- [ ] Bluetooth keyboards, mice, game controllers (HID)
+- [ ] USB-C audio (needs USB Host)
+- [ ] Speaker volume curve and EQ close to Android
+
+### 🌐 Connectivity
+
+- [ ] 5 GHz DFS channels (52–144)
+- [ ] Wi-Fi power save and roaming
+- [ ] AirDrop / AWDL, hotspot sharing
+- [ ] Wi-Fi location (`locationd` is denied today)
+
+### 🪵 USB & accessories
+
+- [ ] USB Host (OTG): flash drives, keyboards, hubs, USB-C audio
+- [ ] USB PD fast charging (9 V)
+- [ ] Xiaomi Smart Pen (pressure, palm rejection) and keyboard cover
+
+### 🔋 Power & thermal
+
+- [ ] Active thermal control (`thermal=2`) without disabling the CPU governor
+- [ ] Deep sleep with low standby drain; battery life close to Android
+- [ ] Accurate battery health and charge limit
+
+### 💾 System
+
+- [ ] Normal install and boot without a host computer (no `fastboot boot` each time)
+- [ ] Software updates of the HakiOS image
+- [ ] Settings/Control Center items that are still dead or crash
+- [ ] Clean shutdown/reboot from the UI (HFS+ data always consistent)
+
 ## Quick start
 
 Requirements are a Xiaomi Pad 5 (`nabu`), an unlocked bootloader, rooted Android 11 or newer with DSU support, and a computer with `fastboot`.
