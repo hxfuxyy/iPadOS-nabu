@@ -65,6 +65,24 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 | 💻 Smart Cover (Hall) | Magnetic cover sleep/wake | ✅ |
 | ⌨️ Side buttons | Power, Volume Up, Volume Down | ✅ |
 
+## Next device test
+
+Two boot images come from the `Build iPadOS system image` workflow: `hakios.img` (safe defaults) and `hakios-fast.img` (adds `adreno_llcc=1 metal_draw_state=1 metal_preload_changed=1`). Boot `hakios.img` first, then `hakios-fast.img`, and compare.
+
+| Area | What to check | Log lines |
+|---|---|---|
+| 🎆 120 Hz smoothness | Home Screen, app switcher, Control Center, Liquid Glass blur; compare both images | `frames in`, `the GPU worked`, `window server:`, `GPU time by program` |
+| 🖥 Frame pacing | No doubled or skipped frames while scrolling | `fb_vsync: start`, `measured over 2 s`, `after wake` |
+| ⚠️ GPU speed-ups (fast image) | No GPU hang, corruption or glitches in glass/blur | `adreno: llcc: GPU slices active`, GPU faults |
+| 📷 Camera | Contrast and colour (no grey look), noise in low light, preview frame rate, rear exposure above 16.8 ms indoors | `hakios: camera:`, `rendered in` |
+| 📷 Camera shaders | Apple's camera kernels no longer refused | `refused: a compute pipeline` |
+| 📦 TrollStore | Install an IPA without Error 181 | `trollinstall:` |
+| 📦 NewTerm | Reinstall from Sileo (or `uicache -p /var/jb/Applications/NewTerm.app`); icon on the Home Screen; `sudo id` without a password | `uicache: registered` |
+| 🔌 Shut down / restart | Settings → Shut Down and the power slider; next boot finds existing data | `Darwin shutdown`, `hfs: synced and marked clean`, `audio DSP is off`, `(existing data)` |
+| 🧩 Daemons | No crash loops of replicatord, callservicesd, spotlightknowledged.updater, icloudmailagent, StocksWidget | `ends by signal` |
+| 🛠 Metal tuning | Edit `/private/var/hakios/metal.args` in NewTerm and reboot to change Metal switches without a rebuild | |
+| 🌐 Optional | `thermal=2`, `wifi_dfs=1 wifi_cc=UA`, `bt_quirks=0x7f`, `battery_design_mah=8720` one at a time | see [boot arguments](Documentation/boot-args.md) |
+
 ## Roadmap to Android parity
 
 The goal is a tablet that works as well as stock Android on `nabu`. Open work, most important first in each area:
