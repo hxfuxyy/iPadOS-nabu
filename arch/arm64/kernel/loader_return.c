@@ -507,18 +507,56 @@ loader_log_append_msgbuf(void)
 	}
 }
 
+static bool
+loader_in_thread(void)
+{
+	/* Raw handoff also runs from the debugger and from cross-call IPIs. */
+	return !panic_active() && not_in_kdp && ml_get_interrupts_enabled() &&
+	       !ml_at_interrupt_context() && get_preemption_level() == 0;
+}
+
 static void
 loader_sync_hfs_if_thread(const char *reason)
 {
-	/* Raw handoff also runs from the debugger and from cross-call IPIs. */
-	if (!panic_active() && not_in_kdp && ml_get_interrupts_enabled() &&
-	    !ml_at_interrupt_context() && get_preemption_level() == 0)
+	if (loader_in_thread())
 		hakios_hfs_sync_for_exit(reason);
+}
+
+#define LOADER_END_SHUTDOWN     1
+#define LOADER_END_RESTART      2
+
+static uint64_t loader_end_kind;
+static bool loader_end_dsps_stopped;
+
+static void
+loader_stop_dsps_once(void)
+{
+	if (loader_end_dsps_stopped) {
+		return;
+	}
+	loader_end_dsps_stopped = true;
+	hakios_adsp_stop();
+	hakios_mpss_stop();
+}
+
+void hakios_end_run(const char *reason);
+
+void
+hakios_end_run(const char *reason)
+{
+	hakios_hfs_sync_for_exit(reason);
+	hakios_var_save_on_return();
+	hakios_adreno_stop();
+	loader_stop_dsps_once();
+	loader_return();
 }
 
 void
 loader_return(void)
 {
+	if (loader_end_kind != 0 && loader_in_thread()) {
+		loader_stop_dsps_once();
+	}
 	loader_sync_hfs_if_thread("loader return");
 	hakios_ufs_close();             /* no read of the storage in flight from here on */
 #if defined(GENERIC_PSCI_SMP)
@@ -561,12 +599,15 @@ loader_return(void)
 			loader_log_putc(*c);
 		}
 	}
-	loader_jump(0, 0);
+	loader_jump(0, loader_end_kind);
 }
 
 void
 loader_sync_for_halt(boolean_t reboot)
 {
+	loader_log_line(reboot ? "\n--- Darwin restart: back to the loader ---\n" :
+	    "\n--- Darwin shutdown: back to the loader ---\n");
+	loader_end_kind = reboot ? LOADER_END_RESTART : LOADER_END_SHUTDOWN;
 	loader_sync_hfs_if_thread(reboot ? "reboot" : "shutdown");
 }
 
@@ -740,8 +781,7 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 		hakios_hfs_sync_for_exit("loader_return_after");
 		hakios_var_save_on_return();   /* the data volume kept, while the system is still whole */
 		hakios_adreno_stop();
-		hakios_adsp_stop();
-		hakios_mpss_stop();
+		loader_stop_dsps_once();
 	}
 	/*
 	 * The return is the boot processor's to make (it is the core the loader gave the kernel; the others
@@ -807,12 +847,7 @@ loader_stop_poll(__unused thread_call_param_t p0, __unused thread_call_param_t p
 		for (const char *c = banner; *c; c++) {
 			loader_log_putc(*c);
 		}
-		hakios_hfs_sync_for_exit("oem stop");
-		hakios_var_save_on_return();
-		hakios_adreno_stop();
-		hakios_adsp_stop();
-		hakios_mpss_stop();
-		loader_return();
+		hakios_end_run("oem stop");
 	}
 	clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(loader_stop_call, deadline);

@@ -147,7 +147,7 @@ hakios_touch_set_display(uint32_t w, uint32_t h, uint32_t pw, uint32_t ph)
 #define EXIT_FINGERS    5
 #define EXIT_HOLD_MS    1500
 
-extern void hakios_hfs_sync_for_exit(const char *reason);
+extern void hakios_end_run(const char *reason);
 static thread_call_t exit_call;
 static uint32_t fingers_down;           /* one bit for each finger a driver says is down */
 
@@ -155,9 +155,7 @@ static void
 exit_hold_elapsed(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	printf("\n--- %d fingers held on the screen for %d ms: back to the loader ---\n", EXIT_FINGERS, EXIT_HOLD_MS);
-	hakios_hfs_sync_for_exit("touch stop");
-	hakios_adreno_stop();
-	loader_return();
+	hakios_end_run("touch stop");
 }
 
 /* With touch_lock held. */

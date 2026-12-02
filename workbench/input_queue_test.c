@@ -17,6 +17,7 @@ extern char log_text[];
 static volatile unsigned returned, gpu_stopped;
 void loader_return(void) { returned++; }
 void hakios_adreno_stop(void) { gpu_stopped++; }
+void hakios_end_run(const char *reason) { (void)reason; hakios_adreno_stop(); loader_return(); }
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
 void hakios_input_init(void);
 

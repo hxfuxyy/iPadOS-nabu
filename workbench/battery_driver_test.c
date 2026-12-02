@@ -481,6 +481,35 @@ shown_a_little_at_a_time(void)
 	CHECK(s("battery_shown") == 600, "and there in the end: %d", s("battery_shown"));
 }
 
+/* battery_design_mah=: the rated capacity, and the charge in mAh from what is shown */
+static void
+design_capacity(void)
+{
+	static char arguments[128];
+
+	phone("phone-cmd");
+	snprintf(arguments, sizeof(arguments), "battery=1 battery_shared_pa=%#llx battery_design_mah=8720", CACHE_PA);
+	boot_args = arguments;
+	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3880, 0, 30);
+	hakios_battery_init();
+	WAIT_FOR(reported > 0, 2000);
+	CHECK(told()->design_uah == 8720000 && told()->charge_uah == 4360000, "design %d, charge %d", told()->design_uah,
+	    told()->charge_uah);
+	CHECK(told()->full_uah == 0 && told()->cycles == 0, "nothing learnt is made up");
+	CHECK(s("battery_design_uah") == 8720000, "the sysctl: %d", s("battery_design_uah"));
+}
+
+/* without it, no capacity is reported */
+static void
+no_design_capacity(void)
+{
+	phone("phone-cmd");
+	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3880, 0, 30);
+	hakios_battery_init();
+	WAIT_FOR(reported > 0, 2000);
+	CHECK(told()->design_uah == 0 && told()->charge_uah == 0, "design %d, charge %d", told()->design_uah, told()->charge_uah);
+}
+
 /* once the audio DSP's battery manager speaks, the firmware's readings are not passed on */
 static void
 the_dsp_knows_better(void)
@@ -512,7 +541,7 @@ main(int argc, char **argv)
 		{ "the_arithmetic", the_arithmetic }, { "a_stale_figure_is_not_shown", a_stale_figure_is_not_shown },
 		{ "on_a_port_that_gives_too_little", on_a_port_that_gives_too_little },
 		{ "shown_a_little_at_a_time", shown_a_little_at_a_time }, { "the_dsp_knows_better", the_dsp_knows_better },
-		{ "address_zero", address_zero },
+		{ "address_zero", address_zero }, { "design_capacity", design_capacity }, { "no_design_capacity", no_design_capacity },
 	};
 
 	if (argc < 2) {

@@ -880,6 +880,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			set_result("early-exception", 0, loader_ctx[CTX_ELR]);
 			klog_len = klog_len > (1u << 20) ? 0 : klog_len;
 		} else {
+			if (loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2) {
+				print("the kernel ended with a Darwin %s\n", loader_ctx[CTX_ESR] == 2 ? "restart" : "shutdown");
+			}
 			set_result("returned", klog_len, 0);
 		}
 	}

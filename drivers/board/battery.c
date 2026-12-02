@@ -111,6 +111,8 @@ static int battery_shown_tenths = -1;   /* what iOS is shown, tenths of a percen
  * as well.
  */
 static uint32_t battery_shown_override = ~0u;
+/* battery_design_mah=N: the cell's rated capacity in mAh, given to iOS as DesignCapacity and the charge in mAh */
+static uint32_t battery_design_mah;
 
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_shown, CTLFLAG_RD | CTLFLAG_LOCKED, &battery_shown_tenths, 0,
     "the charge iOS is shown, tenths of a percent: the firmware's when the voltage agrees, else the voltage's (-1 if none)");
@@ -151,6 +153,10 @@ battery_tell_ios(const struct loader_battery *sample)
 	state.external = external;
 	/* (POWER_SUPPLY_STATUS_*: charging 1, discharging 2, not charging 3, full 4) */
 	state.status = !external ? 2 : gaining ? 1 : battery_shown_tenths >= 1000 ? 4 : 3;
+	if (battery_design_mah > 0 && battery_design_mah < 100000) {
+		state.design_uah = (int32_t)battery_design_mah * 1000;
+		state.charge_uah = (int32_t)((int64_t)state.design_uah * battery_shown_tenths / 1000);
+	}
 	HakiosBatteryReport(&state, sizeof(state));
 	{
 		uint64_t now_ns;
@@ -257,6 +263,10 @@ hakios_battery_init(void)
 	if (!hakios_board_has(HAKIOS_HAS_BATTERY_UEFI)) return;
 	if (!PE_parse_boot_argn("battery", &enabled, sizeof(enabled)) || !enabled) return;
 	PE_parse_boot_argn("battery_shown", &battery_shown_override, sizeof(battery_shown_override));
+	PE_parse_boot_argn("battery_design_mah", &battery_design_mah, sizeof(battery_design_mah));
+	if (battery_design_mah > 0 && battery_design_mah < 100000) {
+		battery_design_uah = (int)battery_design_mah * 1000;
+	}
 	/* battery_shared_pa=ADDRESS: the page the loader shares the charger's state in (the loader gives it) */
 	if (!PE_parse_boot_argn("battery_shared_pa", &shared_pa, sizeof(shared_pa)) || shared_pa == 0) {
 		printf("battery: xnuloader did not provide battery_shared_pa\n");
