@@ -101,6 +101,10 @@ printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
 for d in 'IdentityServices' 'IdentityServices/PDS' 'Stickers' 'Application Support/CloudKitMailConversationsFlags'; do
 	printf 'd\t755\t501\t501\t/private/var/mobile/Library/%s\n' "$d"
 done >> "$T/etc/var.skel"
+printf 'd\t755\t0\t0\t/private/var/hakios\n' >> "$T/etc/var.skel"
+if [ -n "$BOARD" ] && [ -f "$IOS_REPO/devices/$BOARD/metal.args" ]; then
+	cp "$IOS_REPO/devices/$BOARD/metal.args" "$T/etc/metal.args"
+fi
 cat > "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system
 /hakios/lib/libhakios-sb.dylib SpringBoard

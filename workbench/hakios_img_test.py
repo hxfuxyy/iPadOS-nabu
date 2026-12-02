@@ -110,8 +110,12 @@ class Image(unittest.TestCase):
         args = hakios.boot_arguments(board, '0123456789abcdef', 2592000).split()
         for arg in ('fb_hz=120', 'fb_flip=1', 'fb_flip_map=1', 'adreno_dcvs=1',
                     'hall=1', 'rotate=1', 'usbnet=1', 'adsp=1', 'sound=1',
-                    'identity=0123456789abcdef', 'metal_a640_retile=1', 'metal_gmem_draws=20'):
+                    'identity=0123456789abcdef'):
             self.assertIn(arg, args)
+        metal = (NABU_BOARD.parent / 'metal.args').read_text().split()
+        for arg in ('metal_a640_retile=1', 'metal_gmem_draws=20'):
+            self.assertIn(arg, metal)
+        self.assertFalse(any(arg.startswith('metal_') for arg in args))
         keys = {arg.split('=', 1)[0] for arg in args}
         self.assertTrue(keys.isdisjoint({'cpu_gov', 'dsudata_id'}))
         self.assertTrue(set(hakios.DSU_DEFAULTS).issubset(args))
@@ -128,7 +132,7 @@ class Image(unittest.TestCase):
         forwarded = [arg for arg in args if not arg.startswith(('dsudata_id=', 'loader_return_after='))]
         self.assertEqual(hakios.kernel_cmdline_upper_bound(args), hakios.kernel_cmdline_upper_bound(forwarded))
         with self.assertRaisesRegex(ValueError, 'kernel command line'):
-            hakios.boot_arguments(board, '0123456789abcdef', 2592000, [*HFS_ARGS, 'pull=1'])
+            hakios.boot_arguments(board, '0123456789abcdef', 2592000, [*HFS_ARGS, 'pull=' + '1' * 120])
 
     def test_kernel_budget_counts_utf8_bytes_at_the_limit(self):
         defaults = hakios.boot_arguments(self.board, '0123456789abcdef', 3600).split()
