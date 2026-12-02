@@ -3950,7 +3950,18 @@ hm_compress_rt_ok(void)
 	static int on = -1;
 
 	if (on < 0) {
-		on = hm_boot_arg_set("metal_ubwc_rt=1");
+		on = !hm_boot_arg_set("metal_ubwc_rt=0");
+	}
+	return on;
+}
+
+static BOOL
+hm_compress_view_ok(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		on = hm_boot_arg_set("metal_ubwc_view=1");
 	}
 	return on;
 }
@@ -3959,7 +3970,8 @@ static BOOL
 hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 {
 	if (!hm_compress_ok() || [descriptor textureType] != MTLTextureType2D || [descriptor mipmapLevelCount] != 1 || [descriptor sampleCount] != 1 ||
-	    ([descriptor pixelFormat] != MTLPixelFormatRGBA8Unorm && [descriptor pixelFormat] != MTLPixelFormatBGRA8Unorm) ||
+	    ([descriptor pixelFormat] != MTLPixelFormatRGBA8Unorm && [descriptor pixelFormat] != MTLPixelFormatBGRA8Unorm &&
+	     [descriptor pixelFormat] != MTLPixelFormatRGBA8Unorm_sRGB && [descriptor pixelFormat] != MTLPixelFormatBGRA8Unorm_sRGB) ||
 	    [descriptor width] * [descriptor height] < 65536) {
 		return NO;
 	}
@@ -3968,7 +3980,8 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 	}
 	/* (the descriptor's own usage for the view bit: the caller's USAGE has it dropped already) */
 	return hm_compress_rt_ok() && usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget) &&
-	       ([descriptor usage] & MTLTextureUsagePixelFormatView) == 0 && [descriptor storageMode] == MTLStorageModePrivate;
+	       (([descriptor usage] & MTLTextureUsagePixelFormatView) == 0 || hm_compress_view_ok()) &&
+	       [descriptor storageMode] == MTLStorageModePrivate;
 }
 
 /*
@@ -7232,8 +7245,12 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	if (!_committed) {
 		HM_ONCE("a command buffer was waited on for scheduling before it was committed; Metal would wait for ever, "
 			"this plug-in returns\n");
+		return;
 	}
-	/* committed: hakios_metal_cb_commit returned with it scheduled, so there is nothing left to wait for */
+	if (_sent != NULL) {
+		dispatch_semaphore_wait(_sent, DISPATCH_TIME_FOREVER);
+		dispatch_semaphore_signal(_sent);
+	}
 }
 
 - (void)waitUntilCompleted

@@ -387,8 +387,9 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
     if (desc.compressed) {
 #ifdef HAKIOS_METAL_MESA
         if (desc.type != TextureType::k2D || desc.mipLevels != 1 || desc.samples != 1 ||
-            (desc.format != PixelFormat::kRGBA8Unorm && desc.format != PixelFormat::kBGRA8Unorm)) {
-            refuse(why, std::string("a compressed ") + info->name + " texture: one level of 2D, single-sampled RGBA8Unorm or BGRA8Unorm is what is served");
+            (desc.format != PixelFormat::kRGBA8Unorm && desc.format != PixelFormat::kBGRA8Unorm &&
+             desc.format != PixelFormat::kRGBA8UnormSrgb && desc.format != PixelFormat::kBGRA8UnormSrgb)) {
+            refuse(why, std::string("a compressed ") + info->name + " texture: one level of 2D, single-sampled RGBA8Unorm or BGRA8Unorm (or their sRGB) is what is served");
             return nullptr;
         }
         if ((desc.usage & kTextureUsageWrite) != 0) {

@@ -85,6 +85,8 @@ public:
         Dispatch lastDispatch;
         uint32_t draws = 0;
         Draw lastDraw;
+        uint32_t programPreloads = 0;
+        uint32_t drawStateRuns = 0, invisibleDraws = 0;
         uint32_t passes = 0;
         uint32_t fills = 0;
         uint32_t copies = 0;
@@ -113,6 +115,7 @@ public:
 
     Stats stats();
     void setVscCoverage(uint32_t mask);
+    void setInvisibleEvery(uint32_t n);
     uint32_t liveBuffers();
     void addSurface(uint32_t id, uint32_t width, uint32_t height, uint32_t rowBytes, uint32_t pixelFormat, uint32_t offset = 0, uint32_t planes = 1,
                     bool client = false);
@@ -175,6 +178,8 @@ private:
     bool loadState(uint32_t opcode, const uint32_t* p, uint32_t count);
     bool execCs(const uint32_t* p, uint32_t count, bool indirect = false);
     bool execDraw(const uint32_t* p, uint32_t count);
+    bool setDrawState(const uint32_t* p, uint32_t count);
+    bool runDrawState();
     bool execBlit(const uint32_t* p, uint32_t count);
     bool checkStageProgram(const char* what, const StageLoads& xs, uint32_t instrlenReg, uint32_t objStartReg, uint32_t hlsqCntl, uint32_t spConfig,
                            uint32_t* instrlen, uint64_t* program, uint32_t* constlen);
@@ -228,6 +233,14 @@ private:
     uint32_t binQueued_ = 0;
     bool binning_ = false;
     uint32_t vscCoverage_ = ~0u;
+    struct DrawGroup {
+        uint64_t address = 0;
+        uint32_t words = 0, flags = 0;
+        bool pending = false;
+    };
+    DrawGroup groups_[32];
+    bool inGroup_ = false;
+    uint32_t invisibleEvery_ = 0, tileDraws_ = 0;
     bool vscPredicate_ = false;
     std::vector<uint8_t> gmem_ = std::vector<uint8_t>(a6xx::deviceProfile().gmemBytes);
     bool tileState(uint32_t* binW, uint32_t* binH, uint32_t win[4]);

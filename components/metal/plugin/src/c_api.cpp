@@ -252,6 +252,9 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::a640FetchAuto.store(!(haveArgs && strstr(args, "metal_a640_fetch_auto=0") != nullptr));
         a6xx::a640SplitAux.store(!(haveArgs && strstr(args, "metal_a640_split_aux=0") != nullptr));
         a6xx::a640NoTileWfi.store(!(haveArgs && strstr(args, "metal_a640_tile_wfi=1") != nullptr));
+        a6xx::programPreloadEvery.store(haveArgs && strstr(args, "metal_preload_every=1") != nullptr);
+        a6xx::programPreloadChanged.store(haveArgs && strstr(args, "metal_preload_changed=1") != nullptr);
+        a6xx::drawStateGroups.store(haveArgs && strstr(args, "metal_draw_state=1") != nullptr);
     }
     fprintf(stderr, "hakios-metal: chip %#x profile %s, sysmem%s\n", d->gpu->chipId(),
             a6xx::deviceProfile().hasLpac ? "A635" : "A640", a6xx::tiledRenderingEnabled() ? "/GMEM" : " only (GMEM/binning disabled)");

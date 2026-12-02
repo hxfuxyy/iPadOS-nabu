@@ -1811,7 +1811,7 @@ TEST(the_fake_refuses_the_packets_a_draw_stream_may_not_carry) {
         size_t ds = w.e.find(CP_SET_DRAW_STATE);
         w.words[ds + 1] = setDrawState0(4, 0, 1);
         w.words[ds + 2] = uint32_t(w.e.table->gpuAddress());
-        CHECK(has(w.fault(), "draw-state groups are not what this GPU model runs: registers are written directly (only CP_SET_DRAW_STATE's 3-word disable-all form is taken)"));
+        CHECK(has(w.fault(), "draw-state group 1 of 4 words at"));
     }
     {
         Twin w;
@@ -2821,6 +2821,118 @@ Sampler nearestClamp() {
 }
 }
 
+TEST(a_program_repeated_in_a_pass_is_preloaded_once) {
+    for (const bool every : {false, true}) {
+        a6xx::programPreloadEvery.store(every);
+        Rig r;
+        auto t = target(r);
+        auto tex = target(r, 16, 16, kTextureUsageRead);
+        Sampler smp = nearestClamp();
+        RenderPass a;
+        a.color0 = t.get();
+        Bindings fsb;
+        fsb.textures = {tex.get()};
+        fsb.samplers = {&smp};
+        auto cb = r.queue->commandBuffer();
+        cb->setGmem(false);
+        const Program fp = flatProgram(), tp = texProgram();
+        for (int i = 0; i < 4; i++) CHECK(cb->draw(fp, a, wholeDraw(), Bindings{}, Bindings{}));
+        for (int i = 0; i < 3; i++) CHECK(cb->draw(tp, a, wholeDraw(), Bindings{}, fsb));
+        CHECK(cb->draw(fp, a, wholeDraw(), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().draws, 8u);
+        CHECK_EQ(r.fake->stats().programPreloads, every ? 16u : 6u);
+    }
+    a6xx::programPreloadEvery.store(false);
+}
+
+TEST(a_stage_whose_program_stays_is_not_preloaded_again_when_asked) {
+    for (const bool changed : {false, true}) {
+        a6xx::programPreloadChanged.store(changed);
+        Rig r;
+        auto t = target(r);
+        auto tex = target(r, 16, 16, kTextureUsageRead);
+        Sampler smp = nearestClamp();
+        RenderPass a;
+        a.color0 = t.get();
+        Bindings fsb;
+        fsb.textures = {tex.get()};
+        fsb.samplers = {&smp};
+        auto cb = r.queue->commandBuffer();
+        cb->setGmem(false);
+        const Program cp = colorProgram(), tp = texProgram();
+        for (int i = 0; i < 4; i++) CHECK(cb->draw(i & 1 ? tp : cp, a, wholeDraw(6), Bindings{}, i & 1 ? fsb : Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().draws, 4u);
+        CHECK_EQ(r.fake->stats().programPreloads, changed ? 5u : 8u);
+    }
+    a6xx::programPreloadChanged.store(false);
+}
+
+TEST(runtime_profile_a_program_repeated_in_tiles_is_preloaded_once_a_tile) {
+    Rig r;
+    auto t = target(r, 1024, 1024);
+    RenderPass a;
+    a.color0 = t.get();
+    auto cb = r.queue->commandBuffer();
+    cb->setGmemMinDraws(4);
+    for (int i = 0; i < 8; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(6, 1024, 1024), Bindings{}, Bindings{}));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK(cb->counts().tiles > 1);
+    CHECK_EQ(r.fake->stats().programPreloads, 2 * cb->counts().tiles);
+}
+
+TEST(runtime_profile_draw_state_groups_carry_programs_and_textures_past_invisible_draws) {
+    for (const int mode : {0, 1, 2, 3}) {
+        const bool groups = mode & 1;
+        a6xx::programPreloadChanged.store(mode & 2);
+        for (const uint32_t every : {0u, 2u, 3u, 5u}) {
+            a6xx::drawStateGroups.store(groups);
+            Rig r;
+            r.fake->setInvisibleEvery(every);
+            auto t = target(r, 512, 512);
+            auto one = target(r, 16, 16, kTextureUsageRead), two = target(r, 32, 32, kTextureUsageRead);
+            Sampler smp = nearestClamp();
+            RenderPass a;
+            a.color0 = t.get();
+            Bindings first, second;
+            first.textures = {one.get()};
+            second.textures = {two.get()};
+            first.samplers = second.samplers = {&smp};
+            auto cb = r.queue->commandBuffer();
+            cb->setGmemMinDraws(4);
+            cb->setGmemBinning(true);
+            const Program cp = colorProgram(), tp = texProgram(), fp = flatProgram();
+            for (int i = 0; i < 24; i++) {
+                const int k = (i / 2) % 3;
+                CHECK(cb->draw(k == 0 ? cp : k == 1 ? tp : fp, a, wholeDraw(6, 512, 512), Bindings{}, k == 1 ? (i & 1 ? second : first) : Bindings{}));
+            }
+            cb->commit();
+            cb->waitUntilCompleted();
+            const auto s = r.fake->stats();
+            if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), s.lastFault.c_str());
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(s.faults, 0u);
+            CHECK_EQ(cb->counts().gmemPasses, 1u);
+            CHECK_EQ(s.binningPasses, 1u);
+            CHECK_EQ(s.invisibleDraws != 0, every != 0);
+            CHECK_EQ(s.drawStateRuns != 0, groups);
+        }
+    }
+    a6xx::drawStateGroups.store(false);
+    a6xx::programPreloadChanged.store(false);
+}
+
 TEST(the_cost_of_a_draw_on_this_machine) {
     for (bool tiled : {false, true}) {
         Rig r;
@@ -2891,7 +3003,7 @@ bool referenceAppendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuf
             if (runLen != 0) to.registers(h.reg + runStart, &w[i + 1 + runStart], runLen);
         } else {
             switch (h.opcode) {
-            case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_LOAD_STATE6_GEOM:
+            case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_SET_DRAW_STATE: case CP_LOAD_STATE6_GEOM:
             case CP_LOAD_STATE6_FRAG: case CP_LOAD_STATE6: case CP_DRAW_INDX_OFFSET: case CP_DRAW_INDIRECT_MULTI: case CP_WAIT_REG_MEM:
             case CP_EVENT_WRITE: case CP_SET_MODE: case CP_SET_VISIBILITY_OVERRIDE: case CP_SET_MARKER: case CP_REG_TO_MEM:
             case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
@@ -3029,7 +3141,7 @@ TEST(runtime_profile_pass_stream_capacity_survives_submit_and_abandonment) {
         CHECK(cb->draw(p, pass, wholeDraw(), Bindings{}, Bindings{}));
     };
     auto first = start();
-    for (int i = 0; i < 3200; ++i) draw(first);
+    for (int i = 0; i < 6400; ++i) draw(first);
     const size_t capacity = first->passStreamCapacity();
     CHECK(capacity > 2 * 65536u);
     pass.color0 = u.get();
@@ -5651,7 +5763,7 @@ TEST(a_pass_of_fetching_draws_weighs_more_toward_gmem) {
     a.color0 = t.get();
     const Program fb{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
     for (const auto& [plain, fetching, off, want] :
-         {std::tuple<int, int, bool, uint32_t>{35, 12, false, 1}, {35, 0, false, 0}, {35, 12, true, 0}, {7, 2, false, 1}, {7, 2, true, 0}, {9, 0, false, 0}}) {
+         {std::tuple<int, int, bool, uint32_t>{35, 12, false, 1}, {35, 0, false, 0}, {35, 12, true, 0}, {40, 2, false, 1}, {40, 2, true, 0}, {7, 2, false, 0}, {9, 0, false, 0}}) {
         auto cb = r.queue->commandBuffer();
         cb->setGmemMinDraws(56);
         cb->setGmemOff(CommandBuffer::kGmemAlwaysDual | (off ? CommandBuffer::kGmemFetchWeight : 0u));
@@ -6060,7 +6172,7 @@ TEST(runtime_profile_a640_actual_draws_choose_the_path) {
     const Program fb{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
     for (const auto& [draws, fetching, bar, want] : {
              std::tuple<int, bool, uint32_t, uint32_t>{60, false, 56, 1}, {1, true, 56, 0},
-             {2, true, 56, 0}, {60, false, 56, 1}, {1, false, 0, 0}, {3, true, 56, 1}, {27, false, 56, 0}, {27, false, 24, 1}}) {
+             {2, true, 56, 0}, {60, false, 56, 1}, {1, false, 0, 0}, {3, true, 56, 0}, {7, true, 56, 1}, {27, false, 56, 0}, {27, false, 24, 1}}) {
         auto cb = r.queue->commandBuffer();
         cb->setProfile(true);
         cb->setGmemTuned(true);
@@ -6346,7 +6458,7 @@ TEST(runtime_profile_a640_heavy_fullscreen_fetch_can_use_sysmem) {
         for (const auto& [enabled, direct, draws, cropped, both] : {
                  std::tuple<bool, bool, uint32_t, bool, bool>{true, true, 110, false, true},
                  {true, false, 110, false, true}, {false, false, 110, false, true},
-                 {true, false, 69, false, true}, {true, false, 110, true, true},
+                 {true, false, 29, false, true}, {true, false, 110, true, true},
                  {true, false, 110, false, false}}) {
             a640FetchSysmem.store(enabled);
             fillCoords(*screen);

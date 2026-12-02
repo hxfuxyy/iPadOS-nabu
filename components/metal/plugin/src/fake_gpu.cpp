@@ -190,6 +190,67 @@ void FakeGpu::setVscCoverage(uint32_t mask) {
     vscCoverage_ = mask;
 }
 
+void FakeGpu::setInvisibleEvery(uint32_t n) {
+    std::lock_guard<std::mutex> g(lock_);
+    invisibleEvery_ = n;
+}
+
+bool FakeGpu::setDrawState(const uint32_t* p, uint32_t count) {
+    using namespace a6xx;
+    if (count == 0 || count % 3 != 0) {
+        fault(text("CP_SET_DRAW_STATE of %llu words: three a group", count));
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i += 3) {
+        const uint32_t w = p[i];
+        const uint32_t words = fieldOf(w, CP_SET_DRAW_STATE__0_COUNT__MASK, CP_SET_DRAW_STATE__0_COUNT__SHIFT);
+        const uint32_t id = fieldOf(w, CP_SET_DRAW_STATE__0_GROUP_ID__MASK, CP_SET_DRAW_STATE__0_GROUP_ID__SHIFT);
+        const uint64_t address = p[i + 1] | uint64_t(p[i + 2]) << 32;
+        if (w & CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS) {
+            if (words != 0 || address != 0) {
+                fault("CP_SET_DRAW_STATE's disable-all with a count or an address");
+                return false;
+            }
+            for (DrawGroup& g : groups_) g = DrawGroup{};
+            continue;
+        }
+        if (w & CP_SET_DRAW_STATE__0_DISABLE) {
+            groups_[id] = DrawGroup{};
+            continue;
+        }
+        if (w & CP_SET_DRAW_STATE__0_LOAD_IMMED) {
+            fault("a draw-state group loaded at once (LOAD_IMMED): not what this GPU model runs");
+            return false;
+        }
+        if ((w & (CP_SET_DRAW_STATE__0_BINNING | CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM)) == 0 || words == 0 ||
+            address % 4 != 0 || at(address, 4ull * words) == nullptr) {
+            fault(text("draw-state group %llu of %llu words at %#llx: no mode to run in, empty, or outside every buffer", id, words, address));
+            return false;
+        }
+        if ((w & CP_SET_DRAW_STATE__0_DIRTY) == 0) {
+            fault(text("draw-state group %llu set without DIRTY: the firmware skips a group set as it was, after a tile's invalidate too", id));
+            return false;
+        }
+        groups_[id] = DrawGroup{address, words, w, true};
+    }
+    return true;
+}
+
+bool FakeGpu::runDrawState() {
+    using namespace a6xx;
+    const uint32_t mode = binning_ ? CP_SET_DRAW_STATE__0_BINNING : inTile_ ? CP_SET_DRAW_STATE__0_GMEM : CP_SET_DRAW_STATE__0_SYSMEM;
+    for (DrawGroup& g : groups_) {
+        if (!g.pending || (g.flags & mode) == 0) continue;
+        inGroup_ = true;
+        const bool ok = execute(g.address, g.words, 2);
+        inGroup_ = false;
+        if (!ok) return false;
+        g.pending = false;
+        stats_.drawStateRuns++;
+    }
+    return true;
+}
+
 uint32_t FakeGpu::liveBuffers() {
     std::lock_guard<std::mutex> g(lock_);
     return uint32_t(buffers_.size());
@@ -449,6 +510,7 @@ bool FakeGpu::loadState(uint32_t opcode, const uint32_t* p, uint32_t count) {
     }
     switch (type) {
     case ST6_SHADER:
+        if (xs != nullptr) stats_.programPreloads++;
         (xs ? xs->programLoaded : cs_.programLoaded) = true;
         (xs ? xs->programFrom : cs_.programFrom) = from;
         (xs ? xs->programUnits : cs_.programUnits) = units;
@@ -1272,6 +1334,15 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
     d.visCull = fieldOf(p[0], CP_DRAW_INDX_OFFSET_0_VIS_CULL__MASK, CP_DRAW_INDX_OFFSET_0_VIS_CULL__SHIFT);
     d.numInstances = p[1];
     d.numIndices = p[2];
+    if (inTile_ && !binning_ && d.visCull == USE_VISIBILITY && invisibleEvery_ != 0 && ++tileDraws_ % invisibleEvery_ == 0) {
+        stats_.invisibleDraws++;
+        vs_.consts.clear();
+        fs_.consts.clear();
+        return true;
+    }
+    if (!runDrawState()) {
+        return false;
+    }
     if (d.primType != DI_PT_TRILIST && d.primType != DI_PT_TRISTRIP && d.primType != DI_PT_LINELIST && d.primType != DI_PT_LINESTRIP) {
         fault(text("a draw of primitive type %llu: triangle lists (4) and strips (6) and line lists (2) and strips (3) are what this GPU model runs", d.primType));
         return false;
@@ -1931,6 +2002,11 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
         }
         const uint32_t* p = w + i + 1;
         stats_.packets++;
+        if (inGroup_ && (h.kind != pm4::Header::kCommand ||
+                         (h.opcode != CP_LOAD_STATE6_FRAG && h.opcode != CP_LOAD_STATE6_GEOM && h.opcode != CP_LOAD_STATE6))) {
+            fault("a draw-state group with other than CP_LOAD_STATE6 in it: one that writes registers would run after the draw's own");
+            return false;
+        }
         if (h.kind == pm4::Header::kRegisters) {
             for (uint32_t j = 0; j < h.count; j++) {
                 regs_[h.reg + j] = p[j];
@@ -1938,6 +2014,13 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                 if (h.reg + j == REG_A6XX_RB_CCU_CNTL) {
                     ccuCntlWritten_ = true;
                     ccuCntlAfterWfi_ = lastWasWfi_;
+                }
+                if (h.reg + j == REG_A6XX_HLSQ_INVALIDATE_CMD) {
+                    for (const auto& [bit, xs] : {std::pair<uint32_t, StageLoads*>{A6XX_HLSQ_INVALIDATE_CMD_VS_STATE, &vs_}, {A6XX_HLSQ_INVALIDATE_CMD_FS_STATE, &fs_}}) {
+                        if ((p[j] & bit) == 0) continue;
+                        xs->programLoaded = xs->sampLoaded = xs->texLoaded = false;
+                    }
+                    if (p[j] & A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO) gfxIbosLoaded_ = false;
                 }
             }
         } else {
@@ -2123,14 +2206,11 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
                     return false;
                 }
                 break;
-            case CP_SET_DRAW_STATE: {
-                if (h.count != 3 || (p[0] & CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS) == 0 ||
-                    fieldOf(p[0], CP_SET_DRAW_STATE__0_COUNT__MASK, CP_SET_DRAW_STATE__0_COUNT__SHIFT) != 0 || p[1] != 0 || p[2] != 0) {
-                    fault("draw-state groups are not what this GPU model runs: registers are written directly (only CP_SET_DRAW_STATE's 3-word disable-all form is taken)");
+            case CP_SET_DRAW_STATE:
+                if (!setDrawState(p, h.count)) {
                     return false;
                 }
                 break;
-            }
             case CP_DRAW_INDIRECT_MULTI: {
                 const uint32_t op = p[1] & 0xfu;
                 const bool indexed = op == INDIRECT_OP_INDEXED;
@@ -2378,6 +2458,8 @@ void FakeGpu::run(const Job& job) {
     cs_ = CsState{};
     vs_ = StageLoads{};
     fs_ = StageLoads{};
+    for (DrawGroup& g : groups_) g = DrawGroup{};
+    tileDraws_ = 0;
     gfxIbosLoaded_ = false;
     gfxIbosFrom_ = 0;
     gfxIboUnits_ = 0;

@@ -477,6 +477,10 @@ constexpr uint32_t kFsTexSampAt = kTableFsAt + kMaxTextureSlots * 64;
 constexpr uint32_t kVsTexConstAt = kFsTexSampAt + kMaxTextureSlots * 16;
 constexpr uint32_t kVsTexSampAt = kVsTexConstAt + kMaxTextureSlots * 64;
 static_assert(kVsTexConstAt % 64 == 0 && kVsTexSampAt + kMaxTextureSlots * 16 <= kTableFsAt + 4096, "the two stages' tables fit the FS's part of the pass's table");
+constexpr uint32_t kGroupVsProgAt = kTableGroupsAt, kGroupFsProgAt = kGroupVsProgAt + 16, kGroupVsTexAt = kGroupFsProgAt + 16,
+                   kGroupFsTexAt = kGroupVsTexAt + 32, kGroupsEnd = kGroupFsTexAt + 32;
+static_assert(kTableGroupsAt >= kTableHoleAt + 64 && kGroupsEnd <= kTableVsAt, "the draw-state groups fit between the hole and the vertex stage's part");
+constexpr uint32_t kGroupVsProg = 8, kGroupFsProg = 9, kGroupVsTex = 10, kGroupFsTex = 11;
 constexpr uint32_t kConstCopyAt = kVsTexSampAt + kMaxTextureSlots * 16;
 constexpr uint32_t kConstCopyEnd = kTableFsAt + 4096;
 static_assert(kConstCopyAt % 16 == 0 && kConstCopyAt < kConstCopyEnd, "room for the constant copies, 16-aligned");
@@ -1422,9 +1426,11 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         regs(stream, REG_A6XX_GRAS_LRZ_BUFFER_BASE, {0, 0, 0, 0, 0});
     }
     if (o.programConfig) {
-        reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD,
-            A6XX_HLSQ_INVALIDATE_CMD_VS_STATE | A6XX_HLSQ_INVALIDATE_CMD_HS_STATE | A6XX_HLSQ_INVALIDATE_CMD_DS_STATE |
-                A6XX_HLSQ_INVALIDATE_CMD_GS_STATE | A6XX_HLSQ_INVALIDATE_CMD_FS_STATE | A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO);
+        if (o.programPreload) {
+            reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD,
+                A6XX_HLSQ_INVALIDATE_CMD_VS_STATE | A6XX_HLSQ_INVALIDATE_CMD_HS_STATE | A6XX_HLSQ_INVALIDATE_CMD_DS_STATE |
+                    A6XX_HLSQ_INVALIDATE_CMD_GS_STATE | A6XX_HLSQ_INVALIDATE_CMD_FS_STATE | A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO);
+        }
         reg(stream, REG_A6XX_SP_VS_CONFIG, spXsConfig(vs.k.numSamp, vs.k.numSamp, vs.k.numSsbos));
         reg(stream, REG_A6XX_HLSQ_VS_CNTL, hlsqVsCntl(vs.k.constlen));
         reg(stream, REG_A6XX_SP_HS_CONFIG, 0);
@@ -1443,6 +1449,9 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             reg64(stream, REG_A6XX_SP_IBO, table + kGfxIboAt);
         }
     }
+    pm4::Stream groupProg[2], groupTex[2];
+    auto progOut = [&](const Stage& s) -> pm4::Stream& { return o.drawStateGroups ? groupProg[s.kind == kStageVertex ? 0 : 1] : stream; };
+    auto texOut = [&](bool vertex) -> pm4::Stream& { return o.drawStateGroups ? groupTex[vertex ? 0 : 1] : stream; };
     auto programOf = [&](const Stage& s, const Bindings& b, const std::vector<PushedRange>& ranges, const std::vector<uint32_t>& ubos, uint64_t address,
                          uint32_t ctrlReg0, uint32_t regCtrl0, uint32_t regInstrlen, uint32_t regObjFirstExec, uint32_t regHwStackOffset) {
         reg(stream, regCtrl0, ctrlReg0);
@@ -1452,7 +1461,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
              {0, uint32_t(address), uint32_t(address >> 32), A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(pm.perFiber), uint32_t(pm.address),
               uint32_t(pm.address >> 32), A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(pm.perSp) | (pm.perWave ? A6XX_SP_CS_PVT_MEM_SIZE_PERWAVEMEMLAYOUT : 0u)});
         reg(stream, regHwStackOffset, A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(pm.perSp));
-        loadIndirect(stream, s, ST6_SHADER, 0, std::min(s.k.instrlen, deviceProfile().instrCacheSize), address);
+        if (o.programPreload || (o.stagePreload >> (s.kind == kStageVertex ? 0 : 1) & 1))
+            loadIndirect(progOut(s), s, ST6_SHADER, 0, std::min(s.k.instrlen, deviceProfile().instrCacheSize), address);
         if (s.k.numImmediates != 0) {
             std::vector<uint32_t> imm(s.k.immediates, s.k.immediates + s.k.numImmediates);
             imm.resize((imm.size() + 3) & ~size_t(3), 0);
@@ -1492,11 +1502,11 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (fsTex.numTex != 0) {
             uint32_t w[3] = {loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_FS_TEX, fsTex.numSamp), CP_LOAD_STATE6_1_EXT_SRC_ADDR(uint32_t(table + kFsTexSampAt)),
                              CP_LOAD_STATE6_2_EXT_SRC_ADDR_HI(uint32_t((table + kFsTexSampAt) >> 32))};
-            stream.packet(CP_LOAD_STATE6_FRAG, w, 3);
+            texOut(false).packet(CP_LOAD_STATE6_FRAG, w, 3);
             reg64(stream, REG_A6XX_SP_FS_TEX_SAMP, table + kFsTexSampAt);
             uint32_t t[3] = {loadState6_0(0, ST6_CONSTANTS, SS6_INDIRECT, SB6_FS_TEX, fsTex.numTex), CP_LOAD_STATE6_1_EXT_SRC_ADDR(uint32_t(table + kFsTexConstAt)),
                              CP_LOAD_STATE6_2_EXT_SRC_ADDR_HI(uint32_t((table + kFsTexConstAt) >> 32))};
-            stream.packet(CP_LOAD_STATE6_FRAG, t, 3);
+            texOut(false).packet(CP_LOAD_STATE6_FRAG, t, 3);
             reg64(stream, REG_A6XX_SP_FS_TEX_CONST, table + kFsTexConstAt);
         }
         reg(stream, REG_A6XX_SP_FS_TEX_COUNT, fsTex.numTex);
@@ -1505,11 +1515,11 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (vsTex.numTex != 0) {
             uint32_t w[3] = {loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_VS_TEX, vsTex.numSamp), CP_LOAD_STATE6_1_EXT_SRC_ADDR(uint32_t(table + kVsTexSampAt)),
                              CP_LOAD_STATE6_2_EXT_SRC_ADDR_HI(uint32_t((table + kVsTexSampAt) >> 32))};
-            stream.packet(CP_LOAD_STATE6_GEOM, w, 3);
+            texOut(true).packet(CP_LOAD_STATE6_GEOM, w, 3);
             reg64(stream, REG_A6XX_SP_VS_TEX_SAMP, table + kVsTexSampAt);
             uint32_t t[3] = {loadState6_0(0, ST6_CONSTANTS, SS6_INDIRECT, SB6_VS_TEX, vsTex.numTex), CP_LOAD_STATE6_1_EXT_SRC_ADDR(uint32_t(table + kVsTexConstAt)),
                              CP_LOAD_STATE6_2_EXT_SRC_ADDR_HI(uint32_t((table + kVsTexConstAt) >> 32))};
-            stream.packet(CP_LOAD_STATE6_GEOM, t, 3);
+            texOut(true).packet(CP_LOAD_STATE6_GEOM, t, 3);
             reg64(stream, REG_A6XX_SP_VS_TEX_CONST, table + kVsTexConstAt);
         }
         reg(stream, REG_A6XX_SP_VS_TEX_COUNT, vsTex.numTex);
@@ -1677,6 +1687,37 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             regs(stream, REG_A6XX_RB_STENCILREF, {0, 0, 0});
         }
         regs(stream, REG_A6XX_RB_Z_BOUNDS_MIN, {fui(0.0f), fui(1.0f)});
+    }
+    if (o.drawStateGroups) {
+        const uint32_t vertexModes = CP_SET_DRAW_STATE__0_DIRTY | CP_SET_DRAW_STATE__0_BINNING | CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM;
+        const uint32_t fragmentModes = CP_SET_DRAW_STATE__0_DIRTY | CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM;
+        const struct {
+            const pm4::Stream& words;
+            uint32_t at, room, id, modes;
+            bool always;
+        } groups[4] = {{groupProg[0], kGroupVsProgAt, 16, kGroupVsProg, vertexModes, false},
+                       {groupProg[1], kGroupFsProgAt, 16, kGroupFsProg, fragmentModes, false},
+                       {groupTex[0], kGroupVsTexAt, 32, kGroupVsTex, vertexModes, o.vsTextures},
+                       {groupTex[1], kGroupFsTexAt, 32, kGroupFsTex, fragmentModes, o.fsTextures}};
+        uint32_t entries[12];
+        uint32_t count = 0;
+        for (const auto& g : groups) {
+            const uint32_t words = uint32_t(g.words.size());
+            if (words == 0) {
+                if (g.always) {
+                    entries[count++] = setDrawState0(0, CP_SET_DRAW_STATE__0_DISABLE, g.id);
+                    entries[count++] = 0;
+                    entries[count++] = 0;
+                }
+                continue;
+            }
+            if (4 * words > g.room) return refuse(why, "a draw-state group of " + n(words) + " words: its room in the table holds " + n(g.room / 4));
+            memcpy(tableCpu + g.at, g.words.words().data(), 4ull * words);
+            entries[count++] = setDrawState0(words, g.modes, g.id);
+            entries[count++] = uint32_t(table + g.at);
+            entries[count++] = uint32_t((table + g.at) >> 32);
+        }
+        if (count != 0) stream.packet(CP_SET_DRAW_STATE, entries, count);
     }
     const bool counting = draw.visibilityMode != 0;
     const uint64_t snapshots = table + kTableVisibilityAt;
@@ -2501,7 +2542,7 @@ bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegS
                 regs.clear();
                 forgot = true;
                 break;
-            case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_LOAD_STATE6_GEOM:
+            case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_SET_DRAW_STATE: case CP_LOAD_STATE6_GEOM:
             case CP_LOAD_STATE6_FRAG: case CP_LOAD_STATE6: case CP_DRAW_INDX_OFFSET: case CP_WAIT_REG_MEM:
             case CP_EVENT_WRITE: case CP_SET_MODE: case CP_SET_VISIBILITY_OVERRIDE: case CP_SET_MARKER: case CP_REG_TO_MEM:
             case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
@@ -2704,11 +2745,13 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     std::vector<uint8_t>& staticKey = drawStaticKey_;
     staticKey.clear();
     if (options.dedupRegs) {
-        staticKey.reserve(2 * sizeof(void*) + 3 * sizeof(uint32_t) + sizeof program.blend + sizeof program.moreBlend + sizeof encodeOptions);
+        staticKey.reserve(2 * sizeof(void*) + 2 * sizeof(uint64_t) + 3 * sizeof(uint32_t) + sizeof program.blend + sizeof program.moreBlend + sizeof encodeOptions);
         const void* ptrs[2] = {program.vs.k.words, program.fs.k.words};
+        const uint64_t addresses[2] = {vsProgram, fsProgram};
         const uint32_t sizes[3] = {program.vs.k.numWords, program.fs.k.numWords, program.samples};
         auto add = [&](const void* p, size_t n) { staticKey.insert(staticKey.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n); };
         add(ptrs, sizeof ptrs);
+        add(addresses, sizeof addresses);
         add(sizes, sizeof sizes);
         add(&program.blend, sizeof program.blend);
         add(program.moreBlend, sizeof program.moreBlend);
@@ -2716,6 +2759,13 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         if (joins && !prefixBoundary && !open_->staticKey.empty() && open_->staticKey == staticKey) {
             encodeOptions.zsNone = encodeOptions.mrt = encodeOptions.msaaOff = encodeOptions.renderCntl = encodeOptions.lrzOff = false;
             encodeOptions.vpc = encodeOptions.fsInputs = encodeOptions.fsOutputs = false;
+        }
+        if (joins && !prefixBoundary && open_->preloaded[0] != 0 && !a6xx::programPreloadEvery.load()) {
+            const uint8_t changed = uint8_t((open_->preloaded[0] != vsProgram ? 1u : 0u) | (open_->preloaded[1] != fsProgram ? 2u : 0u));
+            if (changed == 0 || a6xx::programPreloadChanged.load()) {
+                encodeOptions.programPreload = false;
+                encodeOptions.stagePreload = changed;
+            }
         }
     }
     if (gmemOff_ & kGmemFetchBarrier) encodeOptions.fbReadOrdered = false;
@@ -2725,6 +2775,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     if (gmem && (gmemOff_ & kGmemHeavyBarrier)) encodeOptions.fbReadBarrierLight = false;
     const bool afterFetch = joins && open_->lastFetched;
     if (gmem && (options.gmemBinning || gmemBinning_) && queue_.binningOk() && options.gmemBinningStage < 3) encodeOptions.visCullUse = true;
+    encodeOptions.drawStateGroups = gmem && encodeOptions.visCullUse && options.gmemBinningStage == 0 && a6xx::drawStateGroups.load();
     if (!render::encodeInPass(body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, table.gpuAddress(), table.contents(), &why, encodeOptions,
                               gmem ? &plan : nullptr, afterFetch)) {
         gmemClears_ = 0;
@@ -2738,6 +2789,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         }
         render::Options sysOptions = encodeOptions;
         sysOptions.visCullUse = options.visCullUse;
+        sysOptions.drawStateGroups = false;
         sysOptions.fbReadBarrier = options.fbReadBarrier;
         sysOptions.fbReadOrderAll = false;
         sysOptions.fbReadBarrierLight = options.fbReadBarrierLight;
@@ -2839,6 +2891,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         }
     }
     open_->lastFetched = program.fs.fbRead != 0;
+    open_->drawStates = open_->drawStates || encodeOptions.drawStateGroups;
     open_->fetches += program.fs.fbRead != 0 ? 1 : 0;
     open_->draws++;
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
@@ -2872,8 +2925,14 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     if (options.dedupRegs && open_->options.dedupRegs) {
         bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
         if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs) || forgot;
-        if (forgot) open_->staticKey.clear();
-        else open_->staticKey.swap(staticKey);
+        if (forgot) {
+            open_->staticKey.clear();
+            open_->preloaded[0] = open_->preloaded[1] = 0;
+        } else {
+            open_->staticKey.swap(staticKey);
+            open_->preloaded[0] = vsProgram;
+            open_->preloaded[1] = fsProgram;
+        }
     } else {
         appendStream(into, body);
         if (open_->dual) appendStream(open_->sysStream, bodySys);
@@ -3107,7 +3166,7 @@ void CommandBuffer::closePass() {
         const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && open_->read == 0x3 &&
             ((open_->written | open_->clears) & ~0x3u) == 0 &&
             plan.area[0] == 0 && plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 &&
-            plan.tiles() >= 32 && uint64_t(open_->draws) * plan.tiles() >= 3500;
+            plan.tiles() >= 32 && uint64_t(open_->draws) * plan.tiles() >= 1500;
         bool sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
         bool measuredFetch = false;
         if (fetchCandidate && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
@@ -3273,6 +3332,10 @@ void CommandBuffer::closePass() {
             conditional = render::encodeGmem(tiles, open_->pass, plan, ib.gpuAddress(), uint32_t(w.size()),
                                               open_->table, open_->options, load, store, open_->read != 0,
                                               open_->clears, open_->clearWords, vsc, conditionalBlits, areas);
+        }
+        if (open_->drawStates) {
+            const uint32_t none[3] = {a6xx::setDrawState0(0, a6xx::CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS, 0), 0, 0};
+            tiles.packet(a6xx::CP_SET_DRAW_STATE, none, 3);
         }
         appendStream(stream_, tiles);
         counts_.gmemPasses++;

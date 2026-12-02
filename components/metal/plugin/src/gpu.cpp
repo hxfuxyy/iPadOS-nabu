@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <unordered_map>
 
 namespace hakios::metal {
 
@@ -141,20 +142,21 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
         return EINVAL;
     }
     std::vector<MsmSubmitBo> bos;
+    bos.reserve(uses.size() + 1);
     bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.gpuAddress()});
+    std::unordered_map<uint32_t, size_t> at;
+    at.reserve(uses.size() + 1);
+    at.emplace(commands.handle(), 0);
     for (const BoUse& u : uses) {
         if (u.bo == &commands) {
             continue;
         }
-        bool seen = false;
-        for (MsmSubmitBo& b : bos) {
-            if (b.handle == u.bo->handle()) {
-                b.flags |= u.write ? kSubmitBoWrite : kSubmitBoRead;
-                seen = true;
-            }
-        }
-        if (!seen) {
-            bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->gpuAddress()});
+        const uint32_t flag = u.write ? kSubmitBoWrite : kSubmitBoRead;
+        const auto [it, added] = at.emplace(u.bo->handle(), bos.size());
+        if (added) {
+            bos.push_back(MsmSubmitBo{flag, u.bo->handle(), u.bo->gpuAddress()});
+        } else {
+            bos[it->second].flags |= flag;
         }
     }
     MsmSubmitCmd cmd{};

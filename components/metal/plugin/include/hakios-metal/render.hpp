@@ -301,6 +301,7 @@ constexpr uint32_t kVisibilityEndAt = 16;
 static_assert(kTableVisibilityAt >= kTableZeroedBytes && kTableVisibilityAt + 32 <= 128, "the snapshots lie between the zeroed words and the border colour");
 constexpr uint32_t kTableBorderColorAt = 128;
 constexpr uint32_t kTableHoleAt = 512;
+constexpr uint32_t kTableGroupsAt = 640;
 constexpr uint32_t kTableVsAt = 1024;
 constexpr uint32_t kTableFsAt = 4096;
 static_assert(kTableBorderColorAt % 128 == 0 && kTableBorderColorAt + 3 * 128 <= kTableHoleAt && kTableHoleAt + 64 <= kTableVsAt &&
@@ -322,6 +323,9 @@ struct Options {
     bool programConfig = true;
     bool programVs = true;
     bool programFs = true;
+    bool programPreload = true;
+    uint8_t stagePreload = 0;
+    bool drawStateGroups = false;
     bool fsTextures = true;
     bool vsTextures = true;
     bool vfd = true;

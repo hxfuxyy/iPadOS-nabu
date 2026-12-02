@@ -149,7 +149,6 @@ std::shared_ptr<Buffer> CommandQueue::takeBuffer(uint64_t bytes, std::string* wh
     }
     if (b == nullptr) return newBuffer(gpu_, size, why);
     gBuffersReused++;
-    memset(b->contents(), 0, size);
     return b;
 }
 

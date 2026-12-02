@@ -298,3 +298,54 @@ TEST(big_copies_are_cut_into_packets_the_gpu_takes) {
     CHECK_EQ(static_cast<uint8_t*>(a->contents())[(16 << 20) - 1], 0x77);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
+
+namespace {
+struct Recording : Transport {
+    explicit Recording(std::unique_ptr<FakeGpu> f) : fake(std::move(f)) {}
+    int call(uint32_t request, void* data, size_t size) override {
+        if (request == kGemSubmit) {
+            const auto* s = static_cast<const MsmGemSubmit*>(data);
+            const auto* b = reinterpret_cast<const MsmSubmitBo*>(uintptr_t(s->bos));
+            bos.assign(b, b + s->nr_bos);
+        }
+        return fake->call(request, data, size);
+    }
+    void* map(uint32_t handle, uint64_t size) override { return fake->map(handle, size); }
+    void unmap(uint32_t handle, void* address) override { fake->unmap(handle, address); }
+    int64_t nowNs() override { return fake->nowNs(); }
+    std::unique_ptr<FakeGpu> fake;
+    std::vector<MsmSubmitBo> bos;
+};
+}
+
+TEST(a_submission_names_each_buffer_once_with_every_use_it_had) {
+    auto t = std::make_unique<Recording>(std::make_unique<FakeGpu>());
+    Recording* rec = t.get();
+    Gpu gpu(std::move(t));
+    int e = 0;
+    auto commands = gpu.newBo(4096, 0, &e);
+    auto a = gpu.newBo(4096, 0, &e), b = gpu.newBo(4096, 0, &e), c = gpu.newBo(4096, 0, &e);
+    CHECK(commands && a && b && c);
+    const uint32_t nop = pm4::type7(pm4::kNop, 0);
+    memcpy(commands->cpu(), &nop, 4);
+    std::vector<BoUse> uses;
+    for (int i = 0; i < 50; i++) {
+        uses.push_back(BoUse{a.get(), false});
+        uses.push_back(BoUse{b.get(), i == 17});
+        uses.push_back(BoUse{commands.get(), true});
+    }
+    uses.push_back(BoUse{c.get(), true});
+    uint32_t fence = 0;
+    CHECK_EQ(gpu.submit(0, *commands, 0, 1, uses, &fence), 0);
+    CHECK_EQ(gpu.wait(0, fence, 1000000000), 0);
+    CHECK_EQ(rec->bos.size(), 4u);
+    if (rec->bos.size() != 4) return;
+    CHECK_EQ(rec->bos[0].handle, commands->handle());
+    CHECK_EQ(rec->bos[0].flags, uint32_t(kSubmitBoRead));
+    CHECK_EQ(rec->bos[1].handle, a->handle());
+    CHECK_EQ(rec->bos[1].flags, uint32_t(kSubmitBoRead));
+    CHECK_EQ(rec->bos[2].handle, b->handle());
+    CHECK_EQ(rec->bos[2].flags, uint32_t(kSubmitBoRead | kSubmitBoWrite));
+    CHECK_EQ(rec->bos[3].handle, c->handle());
+    CHECK_EQ(rec->bos[3].flags, uint32_t(kSubmitBoWrite));
+}

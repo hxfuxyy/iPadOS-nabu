@@ -111,7 +111,7 @@ public:
     static constexpr uint32_t kFetchWeight = 8;
     uint32_t gmemWeight(uint32_t draws, uint32_t fetches) const {
         if ((gmemOff_ & kGmemFetchWeight) || fetches == 0) return draws;
-        return std::max(draws + kFetchWeight * fetches, gmemMinDraws_);
+        return draws + kFetchWeight * fetches;
     }
     void setGmemBinning(bool on) { gmemBinning_ = on; }
     void setGmemCost(bool conditionalBlits, bool retile) {
@@ -239,6 +239,8 @@ private:
         uint32_t fetches = 0;
         uint32_t missed = 0;
         bool lastFetched = false;
+        uint64_t preloaded[2] = {};
+        bool drawStates = false;
     };
     void closePass();
     std::unique_ptr<OpenPass> takePass();
