@@ -2273,8 +2273,8 @@ hfi_send_message(const char *what, uint32_t id, uint32_t *message, uint32_t word
 	queue->write = at;
 	hakios_barrier();
 	wr(gmu.base + GMU_HOST2GMU_INTR_SET, 1);
-	for (int i = 0; i < (runtime ? 20 : 10000) && !answered; i++) {
-		sleep_us(100);
+	for (int i = 0; i < (runtime ? 200 : 10000) && !answered; i++) {
+		sleep_us(runtime ? 10 : 100);
 		waiting = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
 		if (waiting & 1) {
 			wr(gmu.base + GMU_GMU2HOST_INTR_CLR, 1);
@@ -2995,6 +2995,104 @@ a640_core_init(void)
 	return true;
 }
 
+/* adreno_llcc=1: GPU system cache slices on, buffers outer write-back; adreno_llcc=2: slices on, buffer attributes unchanged */
+#define GBIF_SCACHE_CNTL1       (4 * 0x02)
+#define LLCC_ACT_CTRL(n)        ((n) * 0x1000)
+#define LLCC_ACT_STATUS(n)      (4 + (n) * 0x1000)
+#define LLCC_ATTR0(n)           (0x21000 + 8 * (n))
+#define LLCC_ATTR1(n)           (0x21004 + 8 * (n))
+#define LLCC_DIS_CAP_ALLOC      0x21f00
+#define LLCC_PCB_ACT            0x21f04
+#define LLCC_GPU_SLICE          12u
+#define PTE_SYSTEM_CACHE        (3ull << 2)
+static struct block llcc = { "llcc", 0x09600000, 0x24000 };
+static struct block llcc_bank = { "llcc bank 0", 0x09230000, 0x1000 };
+static const struct {
+	uint8_t id, fixed;
+	uint16_t kb;
+} gpu_llcc_slices[] = {
+	{ 11, 1, 512 },
+	{ LLCC_GPU_SLICE, 0, 2560 },
+};
+static uint32_t gpu_llcc;
+static bool gpu_llcc_looked, gpu_llcc_on;
+static uint32_t gpu_llcc_mine;
+static uint64_t core_pte_cache;
+
+static bool
+gpu_llcc_act(uint32_t id, bool on)
+{
+	wr(llcc.base + LLCC_ACT_CTRL(id), (on ? 1u : 2u) << 1 | 1);
+	wr(llcc.base + LLCC_ACT_CTRL(id), (on ? 1u : 2u) << 1);
+	for (int i = 0; i < 1000; i++) {
+		if ((rd(llcc.base + LLCC_ACT_STATUS(id)) & (on ? 2u : 1u)) == 0) {
+			return true;
+		}
+		sleep_us(1);
+	}
+	return false;
+}
+
+static void
+gpu_llcc_start(void)
+{
+	uint32_t banks;
+
+	gpu_llcc_looked = true;
+	PE_parse_boot_argn("adreno_llcc", &gpu_llcc, sizeof(gpu_llcc));
+	if (!A640 || gpu_llcc == 0) {
+		return;
+	}
+	need(&llcc);
+	need(&llcc_bank);
+	banks = rd(llcc_bank.base + 0xc) >> 28;
+	if (banks == 0 || banks > 4) {
+		printf("adreno: llcc: %u banks: left alone\n", banks);
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(gpu_llcc_slices) / sizeof(gpu_llcc_slices[0]); i++) {
+		uint32_t id = gpu_llcc_slices[i].id, bit = 1u << id, lines = gpu_llcc_slices[i].kb * 1024u / banks / 64;
+
+		if (!(rd(llcc.base + LLCC_ACT_STATUS(id)) & 1)) {
+			wr(llcc.base + LLCC_ATTR1(id), lines << 16 | 1u << 4 | (uint32_t)gpu_llcc_slices[i].fixed << 3);
+			wr(llcc.base + LLCC_ATTR0(id), 0xfffu << 16);
+			wr(llcc.base + LLCC_DIS_CAP_ALLOC, rd(llcc.base + LLCC_DIS_CAP_ALLOC) & ~bit);
+			wr(llcc.base + LLCC_PCB_ACT, rd(llcc.base + LLCC_PCB_ACT) | bit);
+			if (!gpu_llcc_act(id, true)) {
+				printf("adreno: llcc: slice %u does not activate (status %#x)\n", id, rd(llcc.base + LLCC_ACT_STATUS(id)));
+				for (unsigned j = 0; j < i; j++) {
+					if (gpu_llcc_mine & (1u << gpu_llcc_slices[j].id)) {
+						(void)gpu_llcc_act(gpu_llcc_slices[j].id, false);
+					}
+				}
+				gpu_llcc_mine = 0;
+				return;
+			}
+			gpu_llcc_mine |= bit;
+		}
+	}
+	gpu_llcc_on = true;
+	core_pte_cache = gpu_llcc == 1 ? PTE_SYSTEM_CACHE : 0;
+	printf("adreno: llcc: GPU slices active (%u banks, attributes %#x/%#x)%s\n", banks,
+	    rd(llcc.base + LLCC_ATTR0(LLCC_GPU_SLICE)), rd(llcc.base + LLCC_ATTR1(LLCC_GPU_SLICE)),
+	    core_pte_cache ? ", buffers outer write-back" : "");
+}
+
+static void
+gpu_llcc_stop(void)
+{
+	if (!gpu_llcc_on) {
+		return;
+	}
+	gpu_llcc_on = false;
+	for (unsigned i = sizeof(gpu_llcc_slices) / sizeof(gpu_llcc_slices[0]); i-- > 0;) {
+		if (gpu_llcc_mine & (1u << gpu_llcc_slices[i].id)) {
+			(void)gpu_llcc_act(gpu_llcc_slices[i].id, false);
+		}
+	}
+	gpu_llcc_mine = 0;
+}
+
 static bool
 step_core_start(void)
 {
@@ -3021,6 +3119,13 @@ step_core_start(void)
 	}
 	for (unsigned i = 0; i < 4; i++) {
 		put(&gbif, "qsb_side", GBIF_QSB_SIDE0 + 4 * i, 0x00071620);
+	}
+	if (!gpu_llcc_looked) {
+		gpu_llcc_start();
+	}
+	if (gpu_llcc_on) {
+		put(&gbif, "scache_cntl1", GBIF_SCACHE_CNTL1, (rd(gbif.base + GBIF_SCACHE_CNTL1) & ~0x1ffffffu) |
+		    LLCC_GPU_SLICE | LLCC_GPU_SLICE << 5 | LLCC_GPU_SLICE << 10 | LLCC_GPU_SLICE << 15 | LLCC_GPU_SLICE << 20);
 	}
 	put(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 3);
 	if (A640 && !a640_core_init()) { return false; }
@@ -3490,6 +3595,7 @@ gpu_block_stop(void)
 		space_off(&core_space, CORE_MATCH);
 		core_space_is_on = core_runs = false;
 	}
+	gpu_llcc_stop();
 	/*
 	 * And the CX half off again, as it was when the phone started: the GMU with all it remembers
 	 * and the SMMU lose their power, and the next time starts from nothing (vendor's
@@ -3910,7 +4016,7 @@ hakios_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsigned *ho
 bool
 hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
-	return space_map(&core_space, address, phys, PTE_CORE | (read_only ? PTE_READ_ONLY : 0));
+	return space_map(&core_space, address, phys, PTE_CORE | core_pte_cache | (read_only ? PTE_READ_ONLY : 0));
 }
 
 void

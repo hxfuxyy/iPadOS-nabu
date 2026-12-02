@@ -216,8 +216,8 @@ bindDrawer(unsigned index, const char * who)
 		IOLog("MiniIOMobileFramebuffer: %s anywhere: no slower core up for it\n", who);
 	}
 }
-#define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
-static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+#define SWAP_QUEUE              3
+static TUNABLE(uint32_t, gQueue, "fb_queue", 3);
 static inline unsigned
 swapQueue(void)
 {
@@ -1780,8 +1780,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    s->drawnSeed == s->shared()->seed) {
 			uint64_t waited = 0;
 
-			while (s->drawn == fShown[slot].drawn && waited < SWAP_NEW_MS) {
-				IOSleep(1);
+			while (s->drawn == fShown[slot].drawn && waited < SWAP_NEW_MS * 5) {
+				delay_for_interval(200, NSEC_PER_USEC);
 				waited++;
 			}
 			fStatStale++;

@@ -58,7 +58,7 @@ static void flipPoll(thread_call_param_t, thread_call_param_t)
     flipAdvance();
     if (!gFlipRestoring && (gFlipPending || gFlipPrevious) && mach_absolute_time() < gFlipDeadline) {
         uint64_t next;
-        clock_interval_to_deadline(250, NSEC_PER_USEC, &next);
+        clock_interval_to_deadline(500, NSEC_PER_USEC, &next);
         thread_call_enter_delayed_with_leeway(gFlipCall, NULL, next, 0,
             THREAD_CALL_DELAY_SYS_CRITICAL | THREAD_CALL_DELAY_LEEWAY);
     }

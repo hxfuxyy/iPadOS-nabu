@@ -740,9 +740,9 @@ struct gpu_kept {
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
-#define GPU_KEPT                2048
-#define GPU_KEPT_BYTES          (256ull << 20)
-#define GPU_KEPT_SECONDS        30
+#define GPU_KEPT                1536
+#define GPU_KEPT_BYTES          (192ull << 20)
+#define GPU_KEPT_SECONDS        180
 #define GPU_KEEP_FROM           (4u << 10)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
@@ -1076,7 +1076,7 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	}
 	struct gpu_kept * place = NULL;
 
-	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
+	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > (36ull << 20) || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
 		return false;
 	}
@@ -1130,7 +1130,8 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			dropKept(k);
 		}
 
-		if (k->memory != NULL && k->size == size && k->flags == request->flags && (found == NULL || k->since > found->since)) {
+		if (k->memory != NULL && k->size >= size && k->size <= size + (size >> 2) && k->flags == request->flags &&
+		    (found == NULL || k->size < found->size || (k->size == found->size && k->since > found->since))) {
 			found = k;
 		}
 	}
@@ -1147,10 +1148,10 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			b->flags = found->flags;
 			fNextBuffer = h + 1;
 			fBufferCount++;
-			fBufferBytes += size;
+			fBufferBytes += found->size;
 			request->handle = h + 1;
 			found->memory = NULL;
-			fKeptBytes -= size;
+			fKeptBytes -= found->size;
 			gGPUStat.given_again++;
 			IOLockUnlock(gGPULock);
 			if (gGPUKeep == 2 && b->kernel != NULL) {
@@ -1163,8 +1164,8 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	/*
 	 * The memory is no task's (pageable, wired here by prepare(), mapped only into the client that asks for it), not
 	 * the kernel's: kernel buffers come from the kernel's shared data range, which the Metal clients' buffers filled until
-	 * every allocation of the system's, IOSurfaces' too, failed with KERN_NO_SPACE. The zeroes are pushed out of the cache
-	 * through a passing kernel mapping.
+	 * every allocation of the system's, IOSurfaces' too, failed with KERN_NO_SPACE. prepare() zero-fills
+	 * the pages through the cache; those lines are pushed out by physical address.
 	 */
 	memory = IOBufferMemoryDescriptor::inTaskWithOptions(NULL, kIODirectionInOut | kIOMemoryPageable |
 	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
@@ -1173,12 +1174,18 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		memory = NULL;
 	}
 	if (memory != NULL) {
-		IOMemoryMap * passing = memory->map(kIOMapAnywhere | kIOMapDefaultCache);
-		if (passing != NULL) {
-			bzero((void *) passing->getVirtualAddress(), (size_t) size);
-			hakios_gpu_to_memory((void *) passing->getVirtualAddress(), size);
-			passing->release();
+		for (uint64_t offset = 0; offset < size;) {
+			IOByteCount length = 0;
+			addr64_t phys = memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
+
+			if (phys == 0 || length == 0) {
+				break;
+			}
+			length = MIN(length, size - offset);
+			flush_dcache64(phys, (unsigned) length, TRUE);
+			offset += length;
 		}
+		hakios_gpu_to_memory(NULL, 0);
 	}
 	if (memory == NULL) {
 		/* Why: the same size from the kernel's shared data range directly, for its error */
@@ -1603,6 +1610,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	 */
 	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
 		presentRetire();
+		flipAdvance();
 		bool reading = false;
 
 		for (uint32_t i = 0; i < request->nr_bos && !reading; i++) {
@@ -1663,8 +1671,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 				s->snapshotSeed = seed;
 				b->seed = seed;
 				b->pushed = began;
-			} else if (seed == b->seed && !b->seen &&
-			    (began - b->pushed < again || (s->drawn != 0 && s->drawnSeed == seed))) {
+			} else if (seed == b->seed && (!b->seen || (b->pushed != 0 && !(bos[i].flags & MSM_SUBMIT_BO_WRITE))) &&
+			    (b->size >= (4ull << 20) || seed > 1 || began - b->pushed < again || (s->drawn != 0 && s->drawnSeed == seed))) {
 				continue;
 			} else if (s->flipPoolBacked && b->pushed != 0) {
 				/* a display buffer of the flip pool: drawn by the GPU only, scanned out by the DPU; out of the cache

@@ -136,9 +136,9 @@ OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
  * this ran beside it), or a moment later by a thread of this file's if no frames are going
  * out, or by whoever asks for the memory if that comes first.
  */
-#define SURFACE_KEEP_FROM       (4u << 20)      /* bytes: smaller ones are not worth it */
-#define SURFACE_KEPT            4
-#define SURFACE_CLEAR_MS        40              /* kept memory is cleared this long after, if the display's driver has not done it */
+#define SURFACE_KEEP_FROM       (4u << 20)
+#define SURFACE_KEPT            8
+#define SURFACE_CLEAR_MS        2
 
 static struct {
 	IOBufferMemoryDescriptor *      memory;
@@ -230,7 +230,43 @@ extern "C" void hakios_display_flip_pool_add(uint64_t pa, uint64_t bytes);
 #define FLIP_POOL       5
 static IOBufferMemoryDescriptor * gFlipPool[FLIP_POOL];
 static bool gFlipLent[FLIP_POOL];
+static bool gFlipClear[FLIP_POOL];
+static bool gFlipBusy[FLIP_POOL];
+static thread_call_t gFlipClearing;
 static vm_size_t gFlipBytes;
+
+static void
+flipPoolClearOne(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+{
+	if (gSurfaceKeptLock == NULL) {
+		return;
+	}
+	for (;;) {
+		IOBufferMemoryDescriptor * memory = NULL;
+		unsigned slot = FLIP_POOL;
+
+		IOLockLock(gSurfaceKeptLock);
+		for (unsigned i = 0; i < FLIP_POOL; i++) {
+			if (gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] &&
+			    gFlipPool[i]->getRetainCount() == 1) {
+				gFlipBusy[i] = true;
+				memory = gFlipPool[i];
+				slot = i;
+				break;
+			}
+		}
+		IOLockUnlock(gSurfaceKeptLock);
+		if (memory == NULL) {
+			break;
+		}
+		bzero(memory->getBytesNoCopy(), memory->getCapacity());
+		surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
+		IOLockLock(gSurfaceKeptLock);
+		gFlipClear[slot] = true;
+		gFlipBusy[slot] = false;
+		IOLockUnlock(gSurfaceKeptLock);
+	}
+}
 
 static void
 flipPoolStart(void)
@@ -251,15 +287,20 @@ flipPoolStart(void)
 			uint64_t pa = gFlipPool[i]->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
 			uint64_t bytes = (gFlipBytes + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
 			hakios_display_flip_pool_add(pa, length >= bytes ? bytes : 0);
+			bzero(gFlipPool[i]->getBytesNoCopy(), gFlipPool[i]->getCapacity());
+			surfaceMemoryWriteBack(gFlipPool[i]->getBytesNoCopy(), gFlipPool[i]->getCapacity());
+			gFlipClear[i] = true;
 			made++;
 		}
+	}
+	if (gFlipClearing == NULL) {
+		gFlipClearing = thread_call_allocate(flipPoolClearOne, NULL);
 	}
 	IOLog("fb_flip: %u of %u contiguous full-panel buffers reserved at start\n", made, FLIP_POOL);
 }
 
-/* a reserved buffer for a scanout surface of BYTES, or NULL (under gSurfaceKeptLock) */
 static IOBufferMemoryDescriptor *
-flipPoolLend(vm_size_t bytes)
+flipPoolLend(vm_size_t bytes, bool &wasClear)
 {
 	if (bytes > gFlipBytes) {
 		static bool said;
@@ -270,24 +311,32 @@ flipPoolLend(vm_size_t bytes)
 		}
 		return NULL;
 	}
-	for (unsigned i = 0; i < FLIP_POOL; i++) {
-		if (gFlipPool[i] != NULL && !gFlipLent[i] && gFlipPool[i]->getRetainCount() == 1) {
-			gFlipLent[i] = true;
-			gFlipPool[i]->retain();
-			return gFlipPool[i];
+	for (int pass = 0; pass < 2; pass++) {
+		for (unsigned i = 0; i < FLIP_POOL; i++) {
+			if (gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipBusy[i] &&
+			    (pass == 1 || gFlipClear[i]) && gFlipPool[i]->getRetainCount() == 1) {
+				gFlipLent[i] = true;
+				wasClear = gFlipClear[i];
+				gFlipClear[i] = false;
+				gFlipPool[i]->retain();
+				return gFlipPool[i];
+			}
 		}
 	}
 	return NULL;
 }
 
-/* MEMORY back into the pool if it is one of its buffers (under gSurfaceKeptLock) */
 static bool
 flipPoolReturn(IOBufferMemoryDescriptor * memory)
 {
 	for (unsigned i = 0; i < FLIP_POOL; i++) {
 		if (gFlipPool[i] == memory && gFlipLent[i]) {
 			gFlipLent[i] = false;
+			gFlipClear[i] = false;
 			memory->release();
+			if (gFlipClearing != NULL) {
+				thread_call_enter(gFlipClearing);
+			}
 			return true;
 		}
 	}
@@ -302,14 +351,16 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 
 	poolBacked = false;
 	if (scanout && gSurfaceKeptLock != NULL) {
+		bool flipClear = false;
 		IOLockLock(gSurfaceKeptLock);
-		memory = flipPoolLend(bytes);
+		memory = flipPoolLend(bytes, flipClear);
 		IOLockUnlock(gSurfaceKeptLock);
 		if (memory != NULL) {
 			poolBacked = true;
-			/* The client maps the whole descriptor, including padding. */
-			bzero(memory->getBytesNoCopy(), memory->getCapacity());
-			surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
+			if (!flipClear) {
+				bzero(memory->getBytesNoCopy(), memory->getCapacity());
+				surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
+			}
 			return memory;
 		}
 	}
