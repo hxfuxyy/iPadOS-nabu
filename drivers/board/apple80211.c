@@ -225,6 +225,19 @@ channel_fill(struct apple80211_channel *channel, unsigned frequency, unsigned fl
 	    0 : CHANNEL_ACTIVE) | (flags & HAKIOS_STA_CHANNEL_RADAR ? CHANNEL_DFS : 0);
 }
 
+static unsigned
+bss_channel_flags(unsigned frequency)
+{
+	struct hakios_sta_channel channels[96];
+	unsigned count = hakios_sta_channels(channels, 96);
+	for (unsigned i = 0; i < count; i++) {
+		if (channels[i].frequency == frequency && (channels[i].flags & HAKIOS_STA_CHANNEL_RADAR)) {
+			return channels[i].flags;
+		}
+	}
+	return 0;
+}
+
 /* ---- what the caller is given back ------------------------------------------------------------------- */
 
 /*
@@ -268,7 +281,7 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 	}
 	bzero(result, sizeof(*result));
 	result->version = 1;
-	channel_fill(&result->channel, bss->frequency, 0);
+	channel_fill(&result->channel, bss->frequency, bss_channel_flags(bss->frequency));
 	result->rssi = bss->rssi;
 	result->beacon_interval = bss->beacon_interval;
 	result->capability = bss->capability;
@@ -443,7 +456,7 @@ get(struct apple80211req *request)
 		if (state->phase != HAKIOS_STA_JOINED) {
 			error = ENXIO;
 		} else {
-			channel_fill(&answer.channel, state->bss.frequency, 0);
+			channel_fill(&answer.channel, state->bss.frequency, bss_channel_flags(state->bss.frequency));
 			error = give(request, &answer, sizeof(answer));
 		}
 		break;

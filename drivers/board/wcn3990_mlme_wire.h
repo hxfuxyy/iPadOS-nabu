@@ -288,3 +288,103 @@ wcn3990_mlme_rx(const uint8_t *body, unsigned size, uint16_t frequency, unsigned
 	*frame_length = length;
 	return bytes.data;
 }
+
+struct wcn3990_csa {
+	uint16_t frequency;
+	uint8_t count;
+	bool quiet;
+};
+
+static inline bool
+wcn3990_csa_ies(const uint8_t *ies, unsigned length, struct wcn3990_csa *csa)
+{
+	*csa = (struct wcn3990_csa){ 0 };
+	while (length >= 2) {
+		unsigned id = ies[0], size = ies[1];
+		if (size > length - 2) {
+			return false;
+		}
+		if ((id == 37 && size == 3) || (id == 60 && size == 4)) {
+			unsigned channel = ies[id == 37 ? 3 : 4];
+			unsigned count = ies[id == 37 ? 4 : 5];
+			unsigned operating_class = id == 37 ? 0 : ies[3];
+			if (ies[2] > 1 || channel == 0) {
+				return false;
+			}
+			unsigned frequency = 5000 + 5 * channel;
+			if (id == 60 && (operating_class < 115 || operating_class > 130)) {
+				frequency = UINT16_MAX;
+			}
+			if (csa->frequency != 0 && csa->count != count) {
+				return false;
+			}
+			if (csa->frequency != 0 && csa->frequency != UINT16_MAX && frequency != UINT16_MAX &&
+			    csa->frequency != frequency) {
+				return false;
+			}
+			if (csa->frequency != UINT16_MAX) {
+				csa->frequency = (uint16_t)frequency;
+			}
+			csa->count = (uint8_t)count;
+			csa->quiet |= ies[2] == 1;
+		}
+		ies += 2 + size;
+		length -= 2 + size;
+	}
+	return length == 0 && csa->frequency != 0;
+}
+
+static inline bool
+wcn3990_csa_frame(const uint8_t *frame, unsigned length, const uint8_t station[6],
+    const uint8_t bssid[6], struct wcn3990_csa *csa)
+{
+	if (length < WCN3990_MGMT_HDR || memcmp(frame + 10, bssid, 6) != 0 ||
+	    memcmp(frame + 16, bssid, 6) != 0) {
+		return false;
+	}
+	static const uint8_t broadcast[6] = { 255, 255, 255, 255, 255, 255 };
+	if (memcmp(frame + 4, broadcast, 6) != 0 && memcmp(frame + 4, station, 6) != 0) {
+		return false;
+	}
+	if (frame[0] == 0x80 && length >= 36) {
+		return wcn3990_csa_ies(frame + 36, length - 36, csa);
+	}
+	if (frame[0] != 0xd0 || length < 26 || (frame[1] & 0x40)) {
+		return false;
+	}
+	if (frame[24] == 0 && frame[25] == 4) {
+		return wcn3990_csa_ies(frame + 26, length - 26, csa);
+	}
+	if (frame[24] == 4 && frame[25] == 4 && length >= 30) {
+		const uint8_t ie[] = { 60, 4, frame[26], frame[27], frame[28], frame[29] };
+		return wcn3990_csa_ies(ie, sizeof(ie), csa);
+	}
+	return false;
+}
+
+enum { WCN3990_WMI_CSA = 0x1a001, WMI_TAG_CSA_EVENT = 58 };
+
+static inline bool
+wcn3990_csa_event(const uint8_t *data, unsigned size, const uint8_t station[6],
+    const uint8_t bssid[6], struct wcn3990_csa *csa)
+{
+	struct wcn3990_tlv fixed = { 0 };
+	static const uint8_t broadcast[6] = { 255, 255, 255, 255, 255, 255 };
+	if (!wcn3990_scan_tlvs(data, size, WMI_TAG_CSA_EVENT, &fixed, NULL) || fixed.size < 52 ||
+	    fixed.data[0] != 0x80 || memcmp(fixed.data + 12, bssid, 6) != 0 ||
+	    (memcmp(fixed.data + 4, broadcast, 6) != 0 && memcmp(fixed.data + 4, station, 6) != 0)) {
+		return false;
+	}
+	uint32_t present = wcn3990_le32(fixed.data + 48);
+	uint8_t ies[11];
+	unsigned length = 0;
+	if ((present & 1) && fixed.data[20] == 37 && fixed.data[21] == 3) {
+		memcpy(ies, fixed.data + 20, 5);
+		length = 5;
+	}
+	if ((present & 2) && fixed.data[28] == 60 && fixed.data[29] == 4) {
+		memcpy(ies + length, fixed.data + 28, 6);
+		length += 6;
+	}
+	return wcn3990_csa_ies(ies, length, csa);
+}

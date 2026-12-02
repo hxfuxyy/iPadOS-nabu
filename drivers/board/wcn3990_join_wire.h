@@ -3,6 +3,7 @@ enum {
 	WCN3990_WMI_SET_BASE_MAC = 0x400d,
 	WMI_TAG_SET_BASE_MAC = 172,
 	WCN3990_WMI_VDEV_START = 0x5003,
+	WCN3990_WMI_VDEV_RESTART = 0x5004,
 	WCN3990_WMI_VDEV_UP = 0x5005,
 	WCN3990_WMI_VDEV_STOP = 0x5006,
 	WCN3990_WMI_VDEV_DOWN = 0x5007,
@@ -106,9 +107,10 @@ wcn3990_join_bss(const struct hakios_sta_bss *bss, unsigned count, const struct 
 
 /* Channel-only probes stay passive. An AUTH probe needs a transmit-capable vdev. */
 static inline void
-wcn3990_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
+wcn3990_vdev_start_sta(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta_bss *bss,
+    bool auth, uint32_t domain, bool allow_dfs)
 {
-	auth = auth && wcn3990_auth_channel(bss->frequency);
+	auth = auth && (wcn3990_auth_channel(bss->frequency) || (allow_dfs && wcn3990_dfs_channel(bss->frequency)));
 	memset(out, 0, WCN3990_VDEV_START_SIZE);
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_START_REQUEST, WCN3990_VDEV_START_FIXED);
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
@@ -126,8 +128,14 @@ wcn3990_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta
 		wcn3990_wmi_put32(p + 88, domain); /* Regulatory domain validated for this join. */
 	}
 	wcn3990_wmi_put32(p + 68, !auth); /* disable HW ACK for a passive probe */
-	p = wcn3990_channel(p + WCN3990_VDEV_START_FIXED, bss->frequency, auth, auth && wcn3990_bss_ht20(bss));
+	p = wcn3990_channel(p + WCN3990_VDEV_START_FIXED, bss->frequency, auth, auth && wcn3990_bss_ht20(bss), !auth, false);
 	wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0);
+}
+
+static inline void
+wcn3990_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
+{
+	wcn3990_vdev_start_sta(out, bss, auth, domain, false);
 }
 
 static inline void
@@ -169,7 +177,7 @@ struct wcn3990_vdev_radio {
 };
 
 static inline bool
-wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *status,
+wcn3990_vdev_event_sta(uint32_t id, const uint8_t *p, unsigned size, bool restart, uint32_t *status,
     struct wcn3990_vdev_radio *radio)
 {
 	bool start = id == WCN3990_WMI_VDEV_START_RESPONSE;
@@ -182,7 +190,7 @@ wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *statu
 	    wcn3990_le32(fixed.data) != WCN3990_SCAN_VDEV) {
 		return false;
 	}
-	if (start && (wcn3990_le32(fixed.data + 4) != 0 || wcn3990_le32(fixed.data + 8) != 0)) {
+	if (start && (wcn3990_le32(fixed.data + 4) != 0 || wcn3990_le32(fixed.data + 8) != (unsigned)restart)) {
 		return false;
 	}
 	*status = start ? wcn3990_le32(fixed.data + 12) : 0;
@@ -245,4 +253,11 @@ wcn3990_pdev_tx_counters(const uint8_t *body, unsigned size, struct wcn3990_tx_c
 		.phy_underrun = wcn3990_le32(p + 120), .txop_overflow = wcn3990_le32(p + 124),
 	};
 	return true;
+}
+
+static inline bool
+wcn3990_vdev_event(uint32_t id, const uint8_t *p, unsigned size, uint32_t *status,
+    struct wcn3990_vdev_radio *radio)
+{
+	return wcn3990_vdev_event_sta(id, p, size, false, status, radio);
 }

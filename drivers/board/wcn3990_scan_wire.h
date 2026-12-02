@@ -17,14 +17,17 @@ enum {
 	WMI_TAG_TX_PAUSE = 230, WCN3990_PDEV_REGDOMAIN_SIZE = 68,
 	WCN3990_MODE_11A = 0, WCN3990_MODE_11G = 1,
 	WCN3990_MODE_11NA_HT20 = 4, WCN3990_MODE_11NG_HT20 = 5,
-	WCN3990_CHAN_PASSIVE = 1u << 7, WCN3990_CHAN_ALLOW_HT = 1u << 11,
+	WCN3990_CHAN_PASSIVE = 1u << 7, WCN3990_CHAN_DFS = 1u << 10, WCN3990_CHAN_ALLOW_HT = 1u << 11,
 };
 
 static const uint16_t wcn3990_scan_frequencies[] = {
 	2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472,
 	5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825,
+	5260, 5280, 5300, 5320,
+	5500, 5520, 5540, 5560, 5580, 5600, 5620, 5640, 5660, 5680, 5700, 5720,
 };
 
+#define WCN3990_LEGACY_CHANNELS 22u
 #define WCN3990_SCAN_CHANNELS (sizeof(wcn3990_scan_frequencies) / sizeof(wcn3990_scan_frequencies[0]))
 #define WCN3990_CHANNEL_LIST_SIZE (20 + 28 * WCN3990_SCAN_CHANNELS)
 #define WCN3990_REG_TX_POWER_DBM 5u
@@ -64,6 +67,13 @@ wcn3990_serial_mac(uint8_t mac[6], const uint8_t *serial, unsigned size)
 }
 
 static inline bool
+wcn3990_dfs_channel(uint16_t frequency)
+{
+	return (frequency >= 5260 && frequency <= 5320 && (frequency - 5260) % 20 == 0) ||
+	    (frequency >= 5500 && frequency <= 5720 && (frequency - 5500) % 20 == 0);
+}
+
+static inline bool
 wcn3990_auth_channel(uint16_t frequency)
 {
 	return (frequency >= 2412 && frequency <= 2462 && (frequency - 2412) % 5 == 0) ||
@@ -76,7 +86,8 @@ wcn3990_auth_channel(uint16_t frequency)
 static inline bool
 wcn3990_bss_ht20(const struct hakios_sta_bss *bss)
 {
-	if (!wcn3990_auth_channel(bss->frequency) || bss->elements_length > sizeof(bss->elements)) {
+	if (!(wcn3990_auth_channel(bss->frequency) || wcn3990_dfs_channel(bss->frequency)) ||
+	    bss->elements_length > sizeof(bss->elements)) {
 		return false;
 	}
 	bool capabilities = false, operation = false;
@@ -94,17 +105,19 @@ wcn3990_bss_ht20(const struct hakios_sta_bss *bss)
 }
 
 static inline uint8_t *
-wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20)
+wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20, bool passive, bool radar)
 {
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_CHANNEL, 24);
-	auth = auth && wcn3990_auth_channel(frequency);
 	wcn3990_wmi_put32(p, frequency);
 	wcn3990_wmi_put32(p + 4, frequency);
 	uint32_t mode = frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A;
 	if (auth && ht20) {
 		mode = (frequency < 3000 ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11NA_HT20) | WCN3990_CHAN_ALLOW_HT;
 	}
-	wcn3990_wmi_put32(p + 12, mode | (auth ? 0 : WCN3990_CHAN_PASSIVE));
+	if (radar) {
+		mode |= WCN3990_CHAN_DFS;
+	}
+	wcn3990_wmi_put32(p + 12, mode | (passive ? WCN3990_CHAN_PASSIVE : 0));
 	if (auth) {
 		/* Nabu's copy_channel_info encodes the regulatory limit in both
 		 * REG_POWER and MAX_TX_POWER. Cap MAX_POWER at the same value. */
@@ -132,18 +145,31 @@ wcn3990_auth_regdomain(uint8_t out[WCN3990_PDEV_REGDOMAIN_SIZE], uint32_t eeprom
 	return true;
 }
 
+static inline unsigned
+wcn3990_make_channel_list(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], const uint16_t *frequencies,
+    unsigned count, uint16_t auth_frequency, bool ht20)
+{
+	if (count == 0 || count > WCN3990_SCAN_CHANNELS) {
+		return 0;
+	}
+	unsigned size = 20 + count * 28;
+	memset(out, 0, size);
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_SCAN_CHAN_LIST, 12);
+	wcn3990_wmi_put32(p, count);
+	p = wcn3990_put_tlv(p + 12, WMI_ARRAY_STRUCT, count * 28);
+	for (unsigned i = 0; i < count; i++) {
+		uint16_t frequency = frequencies[i];
+		bool dfs = wcn3990_dfs_channel(frequency);
+		bool selected = frequency == auth_frequency && (dfs || wcn3990_auth_channel(frequency));
+		p = wcn3990_channel(p, frequency, selected, ht20, dfs || !selected, dfs);
+	}
+	return size;
+}
+
 static inline void
 wcn3990_channel_list(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], uint16_t auth_frequency, bool ht20)
 {
-	memset(out, 0, WCN3990_CHANNEL_LIST_SIZE);
-	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_SCAN_CHAN_LIST, 12);
-	wcn3990_wmi_put32(p, WCN3990_SCAN_CHANNELS);
-	/* Stock Nabu includes zero flags (replace list) and pdev ID (SoC). */
-	p = wcn3990_put_tlv(p + 12, WMI_ARRAY_STRUCT, WCN3990_SCAN_CHANNELS * 28);
-	for (unsigned i = 0; i < WCN3990_SCAN_CHANNELS; i++) {
-		uint16_t frequency = wcn3990_scan_frequencies[i];
-		p = wcn3990_channel(p, frequency, frequency == auth_frequency, ht20);
-	}
+	wcn3990_make_channel_list(out, wcn3990_scan_frequencies, WCN3990_LEGACY_CHANNELS, auth_frequency, ht20);
 }
 
 static inline unsigned
@@ -264,12 +290,12 @@ wcn3990_set_country(uint8_t out[12], const char cc[3])
 	wcn3990_wmi_put32(p + 4, (uint8_t)cc[0] | (uint32_t)(uint8_t)cc[1] << 8);
 }
 
-/* Require a complete 20 MHz rule explicitly allowing initiation and the
- * configured transmit power. The diagnostic is restricted to channels 1–11. */
 static inline bool
-wcn3990_country_allows(const uint8_t *p, unsigned size, const char cc[3], uint16_t freq)
+wcn3990_country_allows_sta(const uint8_t *p, unsigned size, const char cc[3], uint16_t freq,
+    bool dfs_sta, bool indoor)
 {
-	if (!wcn3990_auth_channel(freq) || !wcn3990_country_code(cc) || size < 64 ||
+	bool dfs = wcn3990_dfs_channel(freq);
+	if (!(wcn3990_auth_channel(freq) || (dfs_sta && dfs)) || !wcn3990_country_code(cc) || size < 64 ||
 	    wcn3990_le16(p + 2) != WMI_TAG_COUNTRY_RULES) {
 		return false;
 	}
@@ -278,6 +304,17 @@ wcn3990_country_allows(const uint8_t *p, unsigned size, const char cc[3], uint16
 	    wcn3990_le32(p + 8) != 0 || wcn3990_le32(p + 16) == 0 || memcmp(p + 12, cc, 2) != 0) {
 		return false;
 	}
+	if (dfs && (wcn3990_le32(p + 28) == 0 || wcn3990_le32(p + 28) > 5)) {
+		return false;
+	}
+	if (dfs_sta && freq >= 3000 && (wcn3990_le32(p + 32) & 1u ||
+	    wcn3990_le32(p + 44) > 20 || wcn3990_le32(p + 48) < 20)) {
+		return false;
+	}
+	const unsigned no_ir = 1u << 1, radar = 1u << 3, indoor_only = 1u << 9;
+	const unsigned width_limits = (1u << 4) | (1u << 7) | (1u << 8) | (1u << 12);
+	unsigned permitted = dfs_sta ? width_limits : 0;
+	permitted |= (dfs ? no_ir | radar : 0u) | (indoor ? indoor_only : 0u);
 	unsigned rules_2g = wcn3990_le32(p + 52), rules_5g = wcn3990_le32(p + 56);
 	p += 4 + fixed;
 	size -= 4 + fixed;
@@ -298,14 +335,21 @@ wcn3990_country_allows(const uint8_t *p, unsigned size, const char cc[3], uint16
 			continue;
 		}
 		if (wcn3990_le16(rule + 4) <= freq - 10 && wcn3990_le16(rule + 6) >= freq + 10) {
-			if (wcn3990_le16(rule + 8) < 20 || rule[10] < WCN3990_REG_TX_POWER_DBM ||
-			    wcn3990_le16(rule + 12) != 0) {
+			unsigned flags = wcn3990_le16(rule + 12);
+			if (wcn3990_le16(rule + 8) < 20 || (int8_t)rule[10] < (int)WCN3990_REG_TX_POWER_DBM ||
+			    (flags & ~permitted) != 0 || (dfs && !(flags & radar))) {
 				return false;
 			}
 			allowed = true;
 		}
 	}
 	return allowed;
+}
+
+static inline bool
+wcn3990_country_allows(const uint8_t *p, unsigned size, const char cc[3], uint16_t freq)
+{
+	return wcn3990_country_allows_sta(p, size, cc, freq, false, false);
 }
 
 static inline bool
@@ -343,7 +387,8 @@ wcn3990_scan_bss(const uint8_t *p, unsigned size, struct hakios_sta_bss *bss)
 	for (unsigned i = 0; i < WCN3990_SCAN_CHANNELS; i++) {
 		supported |= frequency == wcn3990_scan_frequencies[i];
 	}
-	if (!supported) {
+	if (!supported || (wcn3990_dfs_channel((uint16_t)frequency) &&
+	    (frame[0] != 0x80 || memcmp(frame + 10, frame + 16, 6) != 0))) {
 		return false;
 	}
 	memset(bss, 0, sizeof(*bss));
