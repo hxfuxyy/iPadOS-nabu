@@ -63,7 +63,7 @@ static inline uint32_t
 th_next_step(uint32_t step, uint32_t most, int32_t hottest, const struct th_policy *p)
 {
 	if (hottest == TH_NONE) {
-		return step > 0 ? step - 1 : 0;
+		return step;
 	}
 	if (hottest >= p->critical) {
 		return most;
