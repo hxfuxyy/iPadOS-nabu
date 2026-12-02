@@ -89,6 +89,25 @@ STDERR_LOG = {'OS_ACTIVITY_DT_MODE': 'YES', 'ACTIVITY_LOG_STDERR': '1', 'CFLOG_F
 if os.environ.get('OSLOG_LEVEL'):
     STDERR_LOG['OS_ACTIVITY_MODE'] = os.environ['OSLOG_LEVEL']
 
+SLOW_RESTART_JOBS = {
+    'com.apple.replicatord',
+    'com.apple.telephonyutilities.callservicesd',
+    'com.apple.spotlightknowledged.updater',
+    'com.apple.icloudmailagent',
+}
+ON_DEMAND_KEYS = ('RunAtLoad', 'KeepAlive', 'StartInterval', 'StartCalendarInterval', 'WatchPaths',
+                  'QueueDirectories', 'StartOnMount', 'LaunchEvents')
+
+def configure_launch_policy(label, job, on_demand=False):
+    job.pop('_LimitLoadToDeviceTree', None)
+    job.pop('_Conclave', None)
+    if on_demand or label in SLOW_RESTART_JOBS:
+        for key in ON_DEMAND_KEYS:
+            job.pop(key, None)
+    if label in SLOW_RESTART_JOBS or label.startswith('com.apple.fairplayd.'):
+        job['KeepAlive'] = False
+        job['ThrottleInterval'] = 600
+
 angels = f'{src_root}/System/Library/LaunchAngels'
 os.makedirs(dest, exist_ok=True)
 for label in labels:
@@ -99,15 +118,11 @@ for label in labels:
     for name in ('RWA_PACKED16',):
         if os.environ.get(name):
             job.setdefault('EnvironmentVariables', {})[name] = os.environ[name]
-    job.pop('_LimitLoadToDeviceTree', None)
-    job.pop('_Conclave', None)
     if label in ('com.apple.backboardd', 'com.apple.SpringBoard'):
         job.setdefault('EnvironmentVariables', {})['CA_DISABLE_SECURE_INDICATOR'] = '1'
     if 'all' in oslog or label in oslog:
         job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
-    if label.startswith('com.apple.fairplayd.'):
-        job['KeepAlive'] = False
-        job['ThrottleInterval'] = 600
+    configure_launch_policy(label, job)
     with open(f'{dest}/{label}.plist', 'wb') as f:
         plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
     program = job.get('Program') or job['ProgramArguments'][0]
@@ -129,9 +144,6 @@ if rest:
         program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
         if not job.get('MachServices') or not present(program):
             continue
-        for key in ('RunAtLoad', 'KeepAlive', 'StartInterval', 'StartCalendarInterval', 'WatchPaths',
-                    'QueueDirectories', 'StartOnMount', 'LaunchEvents', '_Conclave', '_LimitLoadToDeviceTree'):
-            job.pop(key, None)
         job['StandardErrorPath'] = '/dev/console'
         job['StandardOutPath'] = '/dev/console'
         for var in ('RWA_PACKED16',):
@@ -139,9 +151,7 @@ if rest:
                 job.setdefault('EnvironmentVariables', {})[var] = os.environ[var]
         if label in oslog:
             job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
-        if label.startswith('com.apple.fairplayd.'):
-            job['KeepAlive'] = False
-            job['ThrottleInterval'] = 600
+        configure_launch_policy(label, job, on_demand=True)
         with open(f'{dest}/{name}', 'wb') as f:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
         count += 1
