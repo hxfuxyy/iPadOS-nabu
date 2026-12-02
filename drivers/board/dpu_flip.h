@@ -26,6 +26,8 @@
 #define DPU_CTL_INTF_ACTIVE 0x0f4
 #define DPU_CTL_LAYER_EXT(n) (0x040 + 4 * (n))
 #define DPU_INTF(n) (0x6b800u + 0x800u * (n)) /* n=0: INTF1, n=1: INTF2 */
+#define DPU_INTF_HSYNC_CTL 0x008
+#define DPU_INTF_VSYNC_PERIOD 0x00c
 #define DPU_FRAME_COUNT 0x0ac
 #define DPU_LINE_COUNT 0x0b0
 static const uint32_t dpu_sspp[8] = {0x5000,0x7000,0x9000,0xb000,0x25000,0x27000,0x29000,0x2b000};
@@ -75,6 +77,14 @@ static inline uint32_t dpu_stream(uint32_t scr0, const uint32_t *smr,
         common = route;
     }
     return common;
+}
+/* Lines per refresh from INTF_HSYNC_CTL and INTF_VSYNC_PERIOD_F0
+ * (dpu_hw_intf_setup_timing_engine(): vsync period in pixels). */
+static inline uint32_t dpu_vsync_lines(uint32_t hsync_ctl, uint32_t vsync_period) {
+    uint32_t h = hsync_ctl >> 16;
+    if (!h || !vsync_period || vsync_period % h) return 0;
+    uint32_t lines = vsync_period / h;
+    return lines >= 2560 && lines <= 4096 ? lines : 0;
 }
 /* Unsigned difference handles counter wrap; two boundaries after flush
  * consumption conservatively cover the old frame's outstanding reads. */

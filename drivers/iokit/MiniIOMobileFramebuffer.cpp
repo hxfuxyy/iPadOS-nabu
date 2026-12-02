@@ -370,6 +370,189 @@ scanInTime(int32_t y0, uint64_t target)
 	return target == 0 || mach_absolute_time() <= target + (uint64_t) y0 * gPanel.line_ticks;
 }
 
+extern "C" bool hakios_display_vsync_start(uint32_t * lines);
+extern "C" int hakios_display_vsync_sample(uint32_t * frame, uint32_t * line);
+/* fb_vsync_lock=0: the 120 Hz display link on a free-running timer instead of the DPU INTF1 frame counter */
+static TUNABLE(uint32_t, gVSyncLock, "fb_vsync_lock", 1);
+#define LINK_AFTER_US   150
+
+struct display_link {
+	bool            ok;
+	bool            verify;
+	const char *    why;
+	uint32_t        lines;
+	uint64_t        period;
+	uint64_t        start;
+	uint32_t        frame;
+	uint64_t        ref_start;
+	uint32_t        ref_frame;
+	uint32_t        resyncs;
+};
+static struct display_link gLink;
+static IOLock * gLinkLock;
+
+static void
+linkSay(const char * when)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(gLink.period * 1000, &ns);
+	hakios_tl("fb_vsync: %s: INTF1 %u lines, a refresh every %llu.%03llu us (%llu.%03llu Hz), %u resyncs\n", when,
+	    gLink.lines, ns / 1000000, ns / 1000 % 1000, 1000000000000000ULL / ns / 1000, 1000000000000000ULL / ns % 1000,
+	    gLink.resyncs);
+}
+
+static bool
+linkSample(uint64_t * start, uint32_t * frame)
+{
+	const uint64_t budget = usToAbs(20);
+
+	for (unsigned i = 0; i < 6; i++) {
+		uint32_t f = 0, l = 0;
+		uint64_t t0 = mach_absolute_time();
+		int got = hakios_display_vsync_sample(&f, &l);
+		uint64_t t1 = mach_absolute_time();
+
+		if (got < 0) {
+			return false;
+		}
+		if (got > 0 && t1 - t0 < budget) {
+			*start = t0 + (t1 - t0) / 2 - (uint64_t) l * gLink.period / gLink.lines;
+			*frame = f;
+			return true;
+		}
+		IODelay(15);
+	}
+	return false;
+}
+
+/* With gLinkLock. The start of the refresh being scanned out now, phase-locked to the counter. */
+static bool
+linkObserve(uint64_t * start, uint32_t * frame)
+{
+	uint64_t at;
+	uint32_t f;
+
+	if (!gLink.ok || !linkSample(&at, &f)) {
+		return false;
+	}
+	const uint64_t frames = at > gLink.ref_start ? (at - gLink.ref_start + gLink.period / 2) / gLink.period : 0;
+	const uint64_t predicted = gLink.ref_start + frames * gLink.period;
+	const uint64_t error = at > predicted ? at - predicted : predicted - at;
+	if (gLink.ref_start == 0 || at < gLink.ref_start || error > gLink.period / 8) {
+		if (gLink.ref_start != 0) {
+			gLink.resyncs++;
+		}
+		gLink.ref_start = at;
+		gLink.ref_frame = f;
+	} else if (frames >= 240) {
+		const uint64_t nominal = vsyncPeriod120(), period = (at - gLink.ref_start) / frames;
+		if (period > nominal - nominal / 25 && period < nominal + nominal / 25) {
+			gLink.period = period;
+			if (gLink.verify) {
+				gLink.verify = false;
+				linkSay(gLink.why);
+			}
+		}
+		if (frames >= 120u * 600) {
+			gLink.ref_start = at - 240 * gLink.period;
+			gLink.ref_frame = f - 240;
+		}
+	}
+	gLink.start = at;
+	gLink.frame = f;
+	*start = at;
+	*frame = f;
+	return true;
+}
+
+/* At start and after wake: is INTF1 running, at 120 Hz? Otherwise the free-running timer. */
+static void
+linkStart(const char * when)
+{
+	uint32_t lines = 0, f0, f1 = 0;
+	uint64_t s0, s1 = 0, frames = 0;
+
+	if (refreshHz() != 120 || !gVSyncLock) {
+		return;
+	}
+	if (gLinkLock == NULL && (gLinkLock = IOLockAlloc()) == NULL) {
+		return;
+	}
+	IOLockLock(gLinkLock);
+	gLink.ok = false;
+	if (!hakios_display_vsync_start(&lines)) {
+		hakios_tl("fb_vsync: %s: INTF1 counters unavailable; free-running 120 Hz timer\n", when);
+		IOLockUnlock(gLinkLock);
+		return;
+	}
+	gLink.lines = lines;
+	gLink.period = vsyncPeriod120();
+	gLink.ok = true;
+	bool sampled = linkSample(&s0, &f0);
+	if (sampled) {
+		IOLockUnlock(gLinkLock);
+		delay_for_interval(50, kMillisecondScale);
+		IOLockLock(gLinkLock);
+		sampled = linkSample(&s1, &f1) && s1 > s0;
+		frames = sampled ? (s1 - s0 + gLink.period / 2) / gLink.period : 0;
+		sampled = frames >= 2;
+	}
+	const uint64_t nominal = vsyncPeriod120();
+	const uint64_t period = sampled ? (s1 - s0) / frames : 0;
+	if (!sampled || period < nominal - nominal / 25 || period > nominal + nominal / 25) {
+		uint64_t ns = 0;
+
+		absolutetime_to_nanoseconds(period, &ns);
+		gLink.ok = false;
+		hakios_tl("fb_vsync: %s: INTF1 refresh %llu ns (%s), not the 120 Hz of fb_hz=120; free-running timer\n",
+		    when, ns, sampled ? "measured" : "no frames counted");
+		IOLockUnlock(gLinkLock);
+		return;
+	}
+	gLink.period = period;
+	gLink.ref_start = s1;
+	gLink.ref_frame = f1;
+	gLink.start = s1;
+	gLink.frame = f1;
+	gLink.verify = true;
+	gLink.why = "measured over 2 s";
+	linkSay(when);
+	IOLockUnlock(gLinkLock);
+}
+
+/* After the panel was dark: re-measure the refresh from a new reference. */
+static void
+linkResume(void)
+{
+	if (gLinkLock == NULL) {
+		return;
+	}
+	IOLockLock(gLinkLock);
+	if (gLink.ok) {
+		gLink.ref_start = 0;
+		gLink.verify = true;
+		gLink.why = "after wake";
+	}
+	IOLockUnlock(gLinkLock);
+}
+
+/* With gLinkLock. The first refresh start plus LINK_AFTER_US that is still ahead. */
+static bool
+linkNext(uint64_t now, uint64_t * deadline)
+{
+	if (!gLink.ok || gLink.start == 0) {
+		return false;
+	}
+	const uint64_t after = usToAbs(LINK_AFTER_US);
+	uint64_t next = gLink.start + gLink.period + after;
+	if (next < now + after) {
+		next += (now + after - next) / gLink.period * gLink.period + gLink.period;
+	}
+	*deadline = next;
+	return true;
+}
+
 struct rec_header {
 	char     magic[8];              /* "RWREC003" */
 	uint32_t width, height;
@@ -852,6 +1035,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	if (gScan) {
 		scanCalibrate();
 	}
+	linkStart("start");
 	if (gDoubleBuffer || hakios_backlight_soft()) {
 		vm_size_t backBufferSize = (vm_size_t) fPanelHeight * fRowBytes;
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
@@ -2222,12 +2406,15 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	uint64_t                fVSyncCount;
 	bool                    fVSyncPaused;
 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
+	uint64_t                fVSyncStart;
+	bool                    fVSyncLinked;
 	bool                    fVSyncRunning;
 	bool                    fClosed;
 
 	static void vsyncFired(thread_call_param_t self, thread_call_param_t unused);
 	void vsync(void);
 	void armVSync(void);
+	void armLinked(void);
 
 public:
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
@@ -2333,13 +2520,30 @@ IOMobileFramebufferUserClient::vsyncFired(thread_call_param_t self, thread_call_
 
 /* With the lock held. */
 void
+IOMobileFramebufferUserClient::armLinked(void)
+{
+	if (refreshHz() == 120 && gLinkLock != NULL) {
+		IOLockLock(gLinkLock);
+		const bool linked = linkNext(mach_absolute_time(), &fVSyncTime);
+		IOLockUnlock(gLinkLock);
+		if (linked) {
+			thread_call_enter_delayed_with_leeway(fVSyncCall, NULL, fVSyncTime, 0,
+			    THREAD_CALL_DELAY_SYS_CRITICAL | THREAD_CALL_DELAY_LEEWAY);
+			return;
+		}
+	}
+	armVSync();
+}
+
+/* With the lock held. */
+void
 IOMobileFramebufferUserClient::armVSync(void)
 {
 	uint64_t period, now = mach_absolute_time();
 
 	if (refreshHz() == 120) {
-		/* Keep the display-link clock independent of scanout and its waits.
-		 * Skip elapsed deadlines without moving the clock's phase. */
+		/* Without the INTF1 lock (armLinked()): skip elapsed deadlines
+		 * without moving the clock's phase. */
 		period = vsyncPeriod120();
 		fVSyncTime = fVSyncTime == 0 || fVSyncTime > now ? now + period :
 		    fVSyncTime + ((now - fVSyncTime) / period + 1) * period;
@@ -2405,13 +2609,44 @@ IOMobileFramebufferUserClient::vsync(void)
 		if (rate120 && fVSyncPaused) {
 			fVSyncTime = 0;
 			fVSyncPaused = false;
-			armVSync();
+			fVSyncLinked = false;
+			linkResume();
+			armLinked();
 			IOLockUnlock(fLock);
 			return;
 		}
+		uint64_t interval = rate120 ? vsyncPeriod120() : 0;
+		bool linked = false;
+		if (rate120 && gLinkLock != NULL) {
+			uint64_t start;
+			uint32_t frame;
+
+			IOLockLock(gLinkLock);
+			linked = linkObserve(&start, &frame);
+			if (linked) {
+				interval = gLink.period;
+				if (fVSyncLinked && start < fVSyncStart + gLink.period / 2) {
+					fVSyncTime = start + gLink.period + usToAbs(LINK_AFTER_US);
+					IOLockUnlock(gLinkLock);
+					thread_call_enter_delayed_with_leeway(fVSyncCall, NULL, fVSyncTime, 0,
+					    THREAD_CALL_DELAY_SYS_CRITICAL | THREAD_CALL_DELAY_LEEWAY);
+					IOLockUnlock(fLock);
+					return;
+				}
+				if (gTouchLat && fVSyncLinked && start > fVSyncStart + gLink.period * 3 / 2) {
+					hakios_tl("tl: vsync skipped %llu refreshes at frame %u\n",
+					    (start - fVSyncStart + gLink.period / 2) / gLink.period - 1, frame);
+				}
+				fVSyncStart = start;
+				now = start;
+			}
+			IOLockUnlock(gLinkLock);
+		}
+		fVSyncLinked = linked;
 		count = ++fVSyncCount;
-		const uint64_t interval = rate120 ? vsyncPeriod120() : count;
-		if (rate120) {
+		if (!rate120) {
+			interval = count;
+		} else if (!linked) {
 			const uint64_t actual = mach_absolute_time();
 			if (actual > now) {
 				now += (actual - now) / interval * interval;
@@ -2425,7 +2660,7 @@ IOMobileFramebufferUserClient::vsync(void)
 		args[4] = (uint32_t) interval;
 		args[5] = interval >> 32;
 		send = true;
-		armVSync();
+		armLinked();
 	}
 	IOLockUnlock(fLock);
 	if (send && (!rate120 || !hakios_display_dark())) {
@@ -2583,7 +2818,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		}
 		if (in[2] == kFBNotifyVSync && in[0] != 0 && !fVSyncRunning && !fClosed) {
 			fVSyncRunning = true;
-			armVSync();
+			armLinked();
 		}
 		IOLockUnlock(fLock);
 		return kIOReturnSuccess;

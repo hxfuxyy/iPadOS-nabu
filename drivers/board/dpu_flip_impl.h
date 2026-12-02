@@ -326,3 +326,36 @@ hakios_display_flip_done(void)
     uint32_t frames[2];
     return hakios_display_flip_latched(frames) && hakios_display_flip_retired(frames);
 }
+
+static vm_offset_t vsync_intf;
+static uint32_t vsync_lines;
+
+/* INTF1 timing engine of the video-mode panel; read-only, no fb_flip needed. */
+bool
+hakios_display_vsync_start(uint32_t *lines)
+{
+    const struct hakios_board *b = hakios_board();
+    if (!vsync_intf) {
+        if (!b || strcmp(b->soc, "sm8150") || !b->display.mdss ||
+            b->display.intf != b->display.mdss + DPU_INTF(0) ||
+            !display_layout_known() || !display_registers_start(false) || !flip_accessible()) return false;
+        vsync_intf = ml_io_map(b->display.mdss + DPU_INTF(0), 0x100);
+        if (!vsync_intf) return false;
+    }
+    if (!flip_accessible() || rd(vsync_intf) != 1) return false;
+    vsync_lines = dpu_vsync_lines(rd(vsync_intf + DPU_INTF_HSYNC_CTL), rd(vsync_intf + DPU_INTF_VSYNC_PERIOD));
+    *lines = vsync_lines;
+    return vsync_lines != 0;
+}
+
+/* 1: frame and line of one refresh; 0: at a frame boundary, retry; -1: unavailable. */
+int
+hakios_display_vsync_sample(uint32_t *frame, uint32_t *line)
+{
+    if (!vsync_intf || !vsync_lines || !flip_accessible() || rd(vsync_intf) != 1) return -1;
+    uint32_t f = rd(vsync_intf + DPU_FRAME_COUNT), l = rd(vsync_intf + DPU_LINE_COUNT);
+    if (rd(vsync_intf + DPU_FRAME_COUNT) != f || l < 4 || l + 4 > vsync_lines) return 0;
+    *frame = f;
+    *line = l;
+    return 1;
+}
