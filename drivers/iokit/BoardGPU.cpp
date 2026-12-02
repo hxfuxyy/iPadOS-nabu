@@ -33,6 +33,8 @@ void hakios_gpu_mapped(void);
 void hakios_gpu_unmap(uint64_t address, uint64_t size);
 void hakios_gpu_to_memory(void * start, uint64_t size);
 uint32_t hakios_gpu_submit(const uint64_t * addresses, const uint32_t * words, uint32_t count);
+uint32_t hakios_gpu_submit_as(const uint64_t * addresses, const uint32_t * words, uint32_t count, uint32_t tag);
+void hakios_gpu_worked_by(uint32_t tag, uint64_t * microseconds, uint32_t * submissions, uint64_t * queued_us, uint32_t * queued_most_us);
 uint64_t hakios_gpu_dcvs_deadline(void);
 uint64_t hakios_gpu_dcvs_idle(void);
 extern uint32_t gpu_log;
@@ -229,13 +231,25 @@ static bool gGPUReported;
 static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 /*
  * boot-arg gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's
- * 40-55 ms ones, widgets) has the window server's frames wait behind all of them. Every program but the window server
- * (backboardd) then submits only once its last submission is done, or N milliseconds have gone by: at most one of its
- * submissions is ahead of the window server's next. (0: off.)
+ * 40-55 ms ones, widgets) has the window server's frames wait behind all of them. Every program but backboardd and
+ * SpringBoard then submits only once every other such program's submission is done, or N milliseconds have gone by: at most
+ * one of them is ahead of the window server's next. (0: off.)
  */
-static uint32_t gGPUFairMs = 8;
+static uint32_t gGPUFairMs = 32;
+/* gpu_bg_burst=N: while the window server draws, other programs submit at most N times between two of its submissions (0: off). */
+static TUNABLE(uint32_t, gGPUBgBurst, "gpu_bg_burst", 0);
+#define GPU_UI_ACTIVE_MS        50
+#define GPU_TAGS                32
+static struct {
+	int pid;
+	uint32_t users;
+	bool ui;
+	char name[20];
+} gGPUTag[GPU_TAGS];
+static uint32_t gGPUBgLast;
+static uint32_t gGPUBgSinceUi;
+static uint64_t gGPUUiLast;
 extern "C" void hakios_cputop_start(void);
-static uint64_t gGPUFairWaits, gGPUFairWaited;  /* submissions that waited so, and for how long together (absolute time) */
 static TUNABLE(uint32_t, gGPUClientSnapshot, "gpu_client_snapshot", 1);
 static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
 
@@ -248,6 +262,8 @@ static struct {
 	uint64_t making;                        /* ... and the time it took to make the others */
 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
 	uint32_t olderPending[3];               /* 0, 1, 2+ older ring submissions pending at submit */
+	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3];
+	uint64_t bgHolding;
 } gGPUStat;
 
 /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
@@ -758,8 +774,8 @@ class HakiosGPUUserClient : public IOUserClient
 	uint64_t                fBufferBytes;
 	uint32_t                fSubmits;
 	uint32_t                fStrangers;             /* requests that named a buffer the client does not have */
-	uint32_t                fLastFence;             /* this client's last submission */
-	bool                    fYields;                /* ... which the next waits for (gpu_fair_ms): not the window server */
+	bool                    fYields;                /* waits for other programs' submissions (gpu_fair_ms): not the window server */
+	uint32_t                fTag;
 	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
 	struct gpu_kept *       fKept;
@@ -814,9 +830,31 @@ HakiosGPUUserClient::start(IOService * provider)
 	fKept = IONewZero(struct gpu_kept, GPU_KEPT);
 	{
 		char name[32] = "";
+		int pid = proc_selfpid();
 
-		proc_name(proc_selfpid(), name, sizeof(name));
-		fYields = strcmp(name, "backboardd") != 0;
+		proc_name(pid, name, sizeof(name));
+		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
+		IOLockLock(gGPULock);
+		fTag = GPU_TAGS - 1;
+		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
+			if (gGPUTag[i].users != 0 && gGPUTag[i].pid == pid) {
+				fTag = i;
+				break;
+			}
+			if (gGPUTag[i].users == 0 && fTag == GPU_TAGS - 1) {
+				fTag = i;
+			}
+		}
+		if (fTag != GPU_TAGS - 1 && gGPUTag[fTag].users == 0) {
+			gGPUTag[fTag].pid = pid;
+			gGPUTag[fTag].ui = !fYields;
+			strlcpy(gGPUTag[fTag].name, name, sizeof(gGPUTag[fTag].name));
+		}
+		if (fTag == GPU_TAGS - 1) {
+			strlcpy(gGPUTag[fTag].name, "others", sizeof(gGPUTag[fTag].name));
+		}
+		gGPUTag[fTag].users++;
+		IOLockUnlock(gGPULock);
 	}
 	return fBuffers != NULL && fLeft != NULL && fKept != NULL;
 }
@@ -953,6 +991,12 @@ HakiosGPUUserClient::clientClose(void)
 void
 HakiosGPUUserClient::free(void)
 {
+	if (fTag != 0) {
+		IOLockLock(gGPULock);
+		gGPUTag[fTag].users--;
+		IOLockUnlock(gGPULock);
+		fTag = 0;
+	}
 	if (fKept != NULL) {
 		IODelete(fKept, struct gpu_kept, GPU_KEPT);
 		fKept = NULL;
@@ -1601,6 +1645,32 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		goto out;
 	}
 	IOLockLock(gGPULock);
+	if (gGPUFairMs != 0 && fYields) {
+		uint64_t held = mach_absolute_time(), budget, active, now;
+		bool waited = false;
+
+		nanoseconds_to_absolutetime(gGPUFairMs * NSEC_PER_MSEC, &budget);
+		nanoseconds_to_absolutetime(GPU_UI_ACTIVE_MS * NSEC_PER_MSEC, &active);
+		while (!gGPUReported && (now = mach_absolute_time()) - held < budget) {
+			uint64_t left;
+
+			absolutetime_to_nanoseconds(budget - (now - held), &left);
+			if (gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast)) {
+				(void)gpuWait(gGPUBgLast, left / NSEC_PER_MSEC + 1);
+			} else if (gGPUBgBurst != 0 && gGPUBgSinceUi >= gGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
+				IOLockUnlock(gGPULock);
+				delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
+				IOLockLock(gGPULock);
+			} else {
+				break;
+			}
+			waited = true;
+		}
+		if (waited) {
+			gGPUStat.bgHeld++;
+			gGPUStat.bgHolding += mach_absolute_time() - held;
+		}
+	}
 	/*
 	 * A surface this submission draws into that the display's driver is copying to the panel right now: waited for, the
 	 * lock let go meanwhile (MiniIOSurface shownReading). A copy takes some 10 ms at most; past GPU_SHOWN_WAIT_MS the
@@ -1629,13 +1699,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLockUnlock(gGPULock);
 		delay_for_interval(100, NSEC_PER_USEC);
 		IOLockLock(gGPULock);
-	}
-	if (gGPUFairMs != 0 && fYields && fLastFence != 0 && !hakios_gpu_done(fLastFence)) {
-		uint64_t waited = mach_absolute_time();
-
-		(void)gpuWait(fLastFence, gGPUFairMs);
-		gGPUFairWaits++;
-		gGPUFairWaited += mach_absolute_time() - waited;
 	}
 	/*
 	 * The GPU reads memory and writes memory. What this processor's cache holds of an IOSurface
@@ -1745,9 +1808,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	last = hakios_gpu_last();
 	pending = last == 0 || hakios_gpu_done(last) ? 0 :
 	    (last != 1 && !hakios_gpu_done(last - 1) ? 2 : 1);
-	request->fence = hakios_gpu_submit(addresses, words, count);
+	bool bgAhead;
+	bgAhead = gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast);
+	request->fence = hakios_gpu_submit_as(addresses, words, count, fTag);
 	if (request->fence != 0) gGPUStat.olderPending[pending]++;
-	fLastFence = request->fence != 0 ? request->fence : fLastFence;
 	/*
 	 * The ring is full and the core is not reading it: it has stopped. With gpu_recover=1 it is
 	 * reset and given this submission again -- after a reset the ring is empty, so there is
@@ -1758,8 +1822,19 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		hakios_gpu_report("the ring is full");
 		gGPUReported = !hakios_gpu_recover();
 		if (!gGPUReported) {
-			request->fence = hakios_gpu_submit(addresses, words, count);
+			request->fence = hakios_gpu_submit_as(addresses, words, count, fTag);
 		}
+	}
+	if (request->fence != 0 && fYields) {
+		gGPUBgLast = request->fence;
+		gGPUBgSinceUi++;
+		gGPUStat.bgSubmits++;
+	} else if (request->fence != 0) {
+		gGPUUiLast = mach_absolute_time();
+		gGPUBgSinceUi = 0;
+		gGPUStat.uiSubmits++;
+		gGPUStat.uiBehindBg += bgAhead;
+		gGPUStat.uiOlder[pending]++;
 	}
 	if (gpu_log && request->fence != 0) {
 		/* "tl: Q FENCE at US: N buffers, B of 4 MB or more, W words of commands": what was given (tl: q: what it took) */
@@ -1843,13 +1918,33 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		    fBufferBytes >> 20, gGPUStat.shownWaits);
 		hakios_tl("HakiosGPU: submissions with 0/1/2+ older fences pending at submit: %u/%u/%u\n",
 		    gGPUStat.olderPending[0], gGPUStat.olderPending[1], gGPUStat.olderPending[2]);
-		if (gGPUFairMs != 0) {
-			uint64_t waited;
+		{
+			uint64_t held;
 
-			absolutetime_to_nanoseconds(gGPUFairWaited, &waited);
-			hakios_tl("HakiosGPU: %llu submissions waited for their program's last first (gpu_fair_ms=%u), %llu us each\n",
-			    gGPUFairWaits, gGPUFairMs, gGPUFairWaits ? waited / 1000 / gGPUFairWaits : 0);
-			gGPUFairWaits = gGPUFairWaited = 0;
+			absolutetime_to_nanoseconds(gGPUStat.bgHolding, &held);
+			hakios_tl("HakiosGPU: window server: %u submissions, 0/1/2+ older pending %u/%u/%u, %u behind other programs' work; "
+			    "others: %u submissions, %u held (gpu_fair_ms=%u, gpu_bg_burst=%u) %llu us each\n",
+			    gGPUStat.uiSubmits, gGPUStat.uiOlder[0], gGPUStat.uiOlder[1], gGPUStat.uiOlder[2], gGPUStat.uiBehindBg,
+			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, gGPUBgBurst,
+			    gGPUStat.bgHeld ? held / NSEC_PER_USEC / gGPUStat.bgHeld : 0);
+		}
+		{
+			char line[768];
+			size_t at = 0;
+
+			at += snprintf(line, sizeof(line), "HakiosGPU: GPU time by program (ms, submissions, queued avg/most us):");
+			for (uint32_t t = 0; t < GPU_TAGS; t++) {
+				uint64_t us, queued;
+				uint32_t n, most;
+
+				hakios_gpu_worked_by(t, &us, &n, &queued, &most);
+				if (n == 0 || at >= sizeof(line) - 1) {
+					continue;
+				}
+				at += snprintf(line + at, sizeof(line) - at, " %s%s %llu/%u/%llu/%u", t == 0 ? "kernel" : gGPUTag[t].name,
+				    t != 0 && gGPUTag[t].ui ? "*" : "", us / 1000, n, queued, most);
+			}
+			hakios_tl("%s\n", line);
 		}
 		if (gpu_va != 0) {
 			/*

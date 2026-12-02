@@ -3669,10 +3669,17 @@ hakios_adreno_quiesce(void)
 #define GPU_TIMES               64
 #define CP_ALWAYS_ON_COUNTER    0x0980          /* ticks of the 19.2 MHz crystal, 64 bits: for the core to read itself */
 
-/* gpu_log: sample the low word of the same counter immediately before the A640 doorbell. */
+/* The low word of the same counter immediately before the A640 doorbell, and whose submission it was. */
 static struct {
-	uint32_t fence, ticks;
+	uint32_t fence, ticks, tag;
 } gpu_doorbell[GPU_TIMES];
+#define GPU_TAGS                32
+static struct {
+	uint64_t ticks, queued;
+	uint32_t count, queued_count, queued_most;
+} gpu_by_tag[GPU_TAGS];
+void hakios_gpu_worked_by(uint32_t tag, uint64_t *microseconds, uint32_t *submissions, uint64_t *queued_us, uint32_t *queued_most_us);
+uint32_t hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t count, uint32_t tag);
 #define CP_REG_TO_MEM           0x3e
 #define CP_SCRATCH_REG2         0x0885
 #define CP_IB1_BASE             GPU_WORD(0x0928)
@@ -4094,11 +4101,21 @@ gpu_times(void)
 			uint64_t ticks = times[2 * slot + 1] - times[2 * slot];
 			unsigned by = 0;
 
+			uint32_t delay = (uint32_t)times[2 * slot] - gpu_doorbell[slot].ticks;
+			bool queued = A640 && gpu_doorbell[slot].fence == gpu_timed && delay < 19200000u * 5;
+			uint32_t tag = gpu_doorbell[slot].fence == gpu_timed ? gpu_doorbell[slot].tag % GPU_TAGS : 0;
+
+			gpu_by_tag[tag].ticks += ticks;
+			gpu_by_tag[tag].count++;
+			if (queued) {
+				gpu_by_tag[tag].queued += delay;
+				gpu_by_tag[tag].queued_count++;
+				if (delay > gpu_by_tag[tag].queued_most) gpu_by_tag[tag].queued_most = delay;
+			}
 			if (gpu_log) {
 				/* "tl: q FENCE took US from US": what the core spent on that submission, and when it began by the
 				 * GPU's always-on counter (19.2 MHz, as the processor's; compared against iokit/Kernel/BoardGPU.cpp's tl: Q) */
-				uint32_t delay = (uint32_t)times[2 * slot] - gpu_doorbell[slot].ticks;
-				if (A640 && gpu_doorbell[slot].fence == gpu_timed && delay < 19200000u * 5)
+				if (queued)
 					hakios_tl("tl: q %u took %llu from %llu doorbell_to_start_us %llu\n",
 					    gpu_timed, ticks * 10 / 192, times[2 * slot] * 10 / 192, (uint64_t)delay * 10 / 192);
 				else
@@ -4175,8 +4192,20 @@ hakios_gpu_dcvs_deadline(void)
  * Linux's a6xx_submit puts them in the ring. Returns the submission's number; 0: the ring is
  * full and the core is not reading it.
  */
+void
+hakios_gpu_worked_by(uint32_t tag, uint64_t *microseconds, uint32_t *submissions, uint64_t *queued_us, uint32_t *queued_most_us)
+{
+	tag %= GPU_TAGS;
+	gpu_times();
+	*microseconds = gpu_by_tag[tag].ticks * 10 / 192;
+	*submissions = gpu_by_tag[tag].count;
+	*queued_us = gpu_by_tag[tag].queued_count ? gpu_by_tag[tag].queued * 10 / 192 / gpu_by_tag[tag].queued_count : 0;
+	*queued_most_us = (uint32_t)((uint64_t)gpu_by_tag[tag].queued_most * 10 / 192);
+	bzero(&gpu_by_tag[tag], sizeof(gpu_by_tag[tag]));
+}
+
 uint32_t
-hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t count, uint32_t tag)
 {
 	uint32_t wanted = 26 + 4 * count, room = 0;
 
@@ -4222,16 +4251,23 @@ hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 	ring(CORE_SCRATCH_ADDRESS + GPU_FENCE_AT);
 	ring(0);
 	ring(gpu_fence);
-	if (A640 && gpu_log) {
+	{
 		uint32_t slot = gpu_fence % GPU_TIMES;
 		gpu_doorbell[slot].fence = gpu_fence;
-		gpu_doorbell[slot].ticks = rd(gpu.base + GPU_WORD(CP_ALWAYS_ON_COUNTER));
+		gpu_doorbell[slot].tag = tag;
+		gpu_doorbell[slot].ticks = A640 ? rd(gpu.base + GPU_WORD(CP_ALWAYS_ON_COUNTER)) : 0;
 	}
 	ring_send();
 	if (gpu_dcvs) {
 		HakiosGPUArmIdle(gpu_dcvs_deadline);
 	}
 	return gpu_fence;
+}
+
+uint32_t
+hakios_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+{
+	return hakios_gpu_submit_as(addresses, words, count, 0);
 }
 
 /* A submission does not come back: what the 3D core and its SMMU context say. */
