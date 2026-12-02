@@ -82,30 +82,13 @@ say(const char *format, ...)
 		n = (int)sizeof(line) - 1;
 	}
 	if (n > 0) {
-		int fd, s;
+		int fd;
 
 		write(2, line, (size_t)n);
-		/* Also to a file the kernel log flood cannot evict. */
 		fd = open("/private/var/root/hakios_kc.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
 		if (fd >= 0) {
 			write(fd, line, (size_t)n);
 			close(fd);
-		}
-		/* And best-effort to the host line sink over Wi-Fi, so it can be read live without ssh. */
-		s = socket(AF_INET, SOCK_STREAM, 0);
-		if (s >= 0) {
-			struct sockaddr_in addr;
-			struct timeval tv = { .tv_sec = 0, .tv_usec = 300000 };
-
-			setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-			memset(&addr, 0, sizeof(addr));
-			addr.sin_family = AF_INET;
-			addr.sin_port = htons(KC_SINK_PORT);
-			addr.sin_addr.s_addr = inet_addr(KC_SINK_HOST);
-			if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-				write(s, line, (size_t)n);
-			}
-			close(s);
 		}
 	}
 }
@@ -327,21 +310,7 @@ say_long(const char *s)
 		write(fd, s, (size_t)n);
 		close(fd);
 	}
-	sk = socket(AF_INET, SOCK_STREAM, 0);
-	if (sk >= 0) {
-		struct sockaddr_in addr;
-		struct timeval tv = { .tv_sec = 0, .tv_usec = 300000 };
-
-		setsockopt(sk, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-		memset(&addr, 0, sizeof(addr));
-		addr.sin_family = AF_INET;
-		addr.sin_port = htons(KC_SINK_PORT);
-		addr.sin_addr.s_addr = inet_addr(KC_SINK_HOST);
-		if (connect(sk, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-			write(sk, s, (size_t)n);
-		}
-		close(sk);
-	}
+	(void)sk;
 }
 
 /*
@@ -537,37 +506,9 @@ my_arrayForKey(id self, SEL cmd, id key)
  * to the host, and the host does the real HTTPS to Apple. Only auth.itunes.apple.com is redirected; the
  * signed catalog traffic is untouched.
  */
-#define KC_PROXY "http://192.168.1.18:8101/_/"
-
 static id
 rewrite_request(id request)
 {
-	char u[400] = "";
-	id url = request != NULL ? ((id (*)(id, SEL))objc_msgSend)(request, sel_registerName("URL")) : NULL;
-	id s = url != NULL ? ((id (*)(id, SEL))objc_msgSend)(url, sel_registerName("absoluteString")) : NULL;
-
-	if (s != NULL) {
-		((char (*)(id, SEL, char *, long, unsigned long))objc_msgSend)(
-		    s, sel_registerName("getCString:maxLength:encoding:"), u, (long)sizeof(u), 4);
-	}
-	/* ONLY GrandSlam (gsa) via proxy. auth.itunes (AMS media otp) must go DIRECT: AMS rejects a proxied
-	 * URL with AMSErrorDomain 300 "URL not trusted", which broke media sign-in after GrandSlam succeeded. */
-	if (strstr(u, "https://gsa.apple.com/grandslam") == u) {
-		char nu[460];
-		id ns, newurl, mreq;
-
-		snprintf(nu, sizeof(nu), KC_PROXY "%s", u + strlen("https://"));
-		ns = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
-		    sel_registerName("stringWithUTF8String:"), nu);
-		newurl = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"),
-		    sel_registerName("URLWithString:"), ns);
-		mreq = ((id (*)(id, SEL))objc_msgSend)(request, sel_registerName("mutableCopy"));
-		if (mreq != NULL && newurl != NULL) {
-			((void (*)(id, SEL, id))objc_msgSend)(mreq, sel_registerName("setURL:"), newurl);
-			say("hakios: kc: proxied %s -> %s\n", u, nu);
-			return mreq; /* autoreleased mutableCopy; fine for the brief call below */
-		}
-	}
 	return request;
 }
 
@@ -578,28 +519,10 @@ hooked_dataTask1(id self, SEL _cmd, id request)
 	return orig_dataTask1(self, _cmd, rewrite_request(request));
 }
 
-/* The most upstream rewrite: every auth.itunes request URL is built from a string here. Redirect it to
- * the host proxy at creation, so whatever task/session (foreground, background, nsurlsessiond) carries
- * it goes through the proxy. Only auth.itunes is touched. */
 static id (*orig_urlWithString)(id, SEL, id);
 static id
 hooked_urlWithString(id self, SEL _cmd, id str)
 {
-	if (str != NULL) {
-		char u[400] = "";
-		((char (*)(id, SEL, char *, long, unsigned long))objc_msgSend)(
-		    str, sel_registerName("getCString:maxLength:encoding:"), u, (long)sizeof(u), 4);
-		if (strncmp(u, "https://gsa.apple.com/grandslam", 31) == 0) {
-			char nu[460];
-			id ns;
-
-			snprintf(nu, sizeof(nu), "http://192.168.1.18:8101/_/%s", u + 8);
-			ns = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
-			    sel_registerName("stringWithUTF8String:"), nu);
-			say("hakios: kc: url-rewrite %s -> %s\n", u, nu);
-			return orig_urlWithString(self, _cmd, ns);
-		}
-	}
 	return orig_urlWithString(self, _cmd, str);
 }
 
@@ -707,7 +630,7 @@ install_hooks(void)
 		const char *pn = getprogname();
 
 		if (pn != NULL && (strcmp(pn, "itunesstored") == 0 || strcmp(pn, "appstored") == 0
-		    || strcmp(pn, "AppStore") == 0 || strcmp(pn, "akd") == 0)) {
+		    || strcmp(pn, "AppStore") == 0)) {
 			MSHookMessageEx_t MSHookMessageEx = (MSHookMessageEx_t)dlsym(h, "MSHookMessageEx");
 			Class meta = object_getClass((id)objc_getClass("NSJSONSerialization"));
 
@@ -772,6 +695,18 @@ install_hooks(void)
 				} else {
 					say("hakios: kc: ISAMSBagShim class not found (injection not installed)\n");
 				}
+			}
+		} else if (pn != NULL && strcmp(pn, "akd") == 0) {
+			MSHookMessageEx_t MSHookMessageEx = (MSHookMessageEx_t)dlsym(h, "MSHookMessageEx");
+			Class nserr = (Class)objc_getClass("NSError");
+
+			if (MSHookMessageEx != NULL && nserr != NULL) {
+				MSHookMessageEx(object_getClass((id)nserr),
+				    sel_registerName("errorWithDomain:code:userInfo:"),
+				    (IMP)my_nserr_with, (IMP *)&orig_nserr_with);
+				MSHookMessageEx(nserr, sel_registerName("initWithDomain:code:userInfo:"),
+				    (IMP)my_nserr_init, (IMP *)&orig_nserr_init);
+				say("hakios: kc: akd NSError capture installed\n");
 			}
 		}
 	}

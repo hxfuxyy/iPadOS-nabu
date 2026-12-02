@@ -105,6 +105,9 @@ for label in labels:
         job.setdefault('EnvironmentVariables', {})['CA_DISABLE_SECURE_INDICATOR'] = '1'
     if 'all' in oslog or label in oslog:
         job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
+    if label.startswith('com.apple.fairplayd.'):
+        job['KeepAlive'] = False
+        job['ThrottleInterval'] = 600
     with open(f'{dest}/{label}.plist', 'wb') as f:
         plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
     program = job.get('Program') or job['ProgramArguments'][0]
@@ -136,6 +139,9 @@ if rest:
                 job.setdefault('EnvironmentVariables', {})[var] = os.environ[var]
         if label in oslog:
             job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
+        if label.startswith('com.apple.fairplayd.'):
+            job['KeepAlive'] = False
+            job['ThrottleInterval'] = 600
         with open(f'{dest}/{name}', 'wb') as f:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
         count += 1

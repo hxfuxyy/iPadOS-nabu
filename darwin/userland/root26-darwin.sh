@@ -116,7 +116,7 @@ if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
-	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service" >> "$T/etc/inject.conf"
 fi
 [ -z "${INJECT_MORE:-}" ] || echo "$INJECT_MORE" >> $T/etc/inject.conf
 [ -z "${LAYERS:-}" ] || echo "/hakios/lib/libhakios-layers.dylib $LAYERS" >> $T/etc/inject.conf
@@ -341,7 +341,7 @@ if [ -n "${STOREFRONT:-}" ]; then
 		printf 'f\t644\t0\t0\t/private/var/hakios-store.conf\t/var/hakios-store.conf\n' >> $T/etc/var.skel
 	fi
 fi
-if [ -n "${SIGNIN:-}" ]; then
+if [ "${SIGNIN:-1}" = 1 ]; then
 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
 python3 - "$T/etc/inject.conf" "$DARWIN_FW/rootfs" <<'PY'
