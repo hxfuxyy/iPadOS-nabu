@@ -46,7 +46,13 @@ $(HOSTOUT)/sweep: tools/sweep.cpp $(HOST) $(BOOT_ARGS_HEADERS) $(wildcard includ
 
 sweep: $(HOSTOUT)/sweep
 
-test: $(HOSTOUT)/tests $(if $(strip $(MESA)),$(KERNEL_BC))
+AIR_TEST_BC = $(patsubst tests/%.ll,out/host/kernels/%.bc,$(wildcard tests/air_*_test.ll))
+
+out/host/kernels/%_test.bc: tests/%_test.ll
+	@mkdir -p $(dir $@)
+	$(LLVM_AS) -o $@ $<
+
+test: $(HOSTOUT)/tests $(if $(strip $(MESA)),$(KERNEL_BC) $(AIR_TEST_BC))
 	$(HOSTOUT)/tests
 	$(HOSTOUT)/tests --a640
 

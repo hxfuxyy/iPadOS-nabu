@@ -93,6 +93,7 @@ struct air_val {
    struct air_ptr ptr;
    unsigned num_elems;
    struct air_val **elems;
+   bool guarded_pointer;
 };
 
 /* One member of an argument buffer, as `air.struct_type_info` declares it and
@@ -141,6 +142,7 @@ struct air_ctx {
    nir_shader *nir;
    nir_builder b;
 
+   unsigned srgb_table_offset_plus_one[2];
    const struct air_to_nir_options *options;
    struct air_shader_info *info;
 
@@ -325,6 +327,9 @@ struct air_ptr air_ptr_add(struct air_ctx *c, struct air_ptr ptr, nir_def *bytes
 
 /* air.* and llvm.* calls; the result is set on the instruction by the callee */
 bool air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *name);
+bool air_is_guarded_texel_read(const struct air_inst *in);
+nir_def *air_load_guarded_texel(struct air_ctx *c, const struct air_val *choice,
+                               nir_tex_instr *fetch);
 /* a call of a function defined in this module, folded in by nir_inline_functions */
 bool air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *name);
 

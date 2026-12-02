@@ -2649,6 +2649,71 @@ translate_output(struct air_ctx *c, const struct air_md *node, unsigned field,
 
 /* -- instructions ------------------------------------------------------- */
 
+static nir_block *
+append_cfg_block(struct air_ctx *c)
+{
+   nir_block *block = nir_block_create(c->nir);
+   exec_list_push_tail(&c->b.impl->body, &block->cf_node.node);
+   block->cf_node.parent = &c->b.impl->cf_node;
+   return block;
+}
+
+static bool
+access_guarded_pointer(struct air_ctx *c, const struct air_val *p,
+                       const struct air_type *type, nir_def **value, unsigned align,
+                       nir_tex_instr *fetch)
+{
+   nir_builder *b = &c->b;
+   nir_def *reg = NULL;
+   if (type || fetch) {
+      unsigned comps = fetch ? fetch->def.num_components : air_nir_components(type);
+      unsigned bits = fetch ? fetch->def.bit_size : air_nir_bit_size(c, type);
+      nir_builder entry = nir_builder_at(nir_before_impl(b->impl));
+      reg = nir_decl_reg(&entry, comps, bits, 0);
+   }
+
+   nir_block *join = append_cfg_block(c);
+   for (unsigned i = 0; i < p->num_elems; i++) {
+      nir_block *next = NULL;
+      if (i + 1 < p->num_elems) {
+         nir_block *selected = append_cfg_block(c);
+         next = append_cfg_block(c);
+         nir_goto_if(b, selected, nir_ieq_imm(b, p->def, i), next);
+         b->cursor = nir_after_block(selected);
+      }
+      if (fetch) {
+         nir_tex_instr *tex = i == 0 ? fetch :
+            nir_instr_as_tex(nir_instr_clone(c->nir, &fetch->instr));
+         tex->texture_index = p->elems[i]->ptr.binding;
+         nir_builder_instr_insert(b, &tex->instr);
+         nir_store_reg(b, &tex->def, reg);
+      } else if (type) {
+         nir_def *loaded = air_load_ptr(c, p->elems[i]->ptr, type, align);
+         if (!loaded)
+            return false;
+         nir_store_reg(b, loaded, reg);
+      } else if (!air_store_ptr(c, p->elems[i]->ptr, *value, align)) {
+         return false;
+      }
+      nir_goto(b, join);
+      if (next)
+         b->cursor = nir_after_block(next);
+   }
+   b->cursor = nir_after_block(join);
+   if (reg)
+      *value = nir_load_reg(b, reg);
+   return true;
+}
+
+nir_def *
+air_load_guarded_texel(struct air_ctx *c, const struct air_val *choice, nir_tex_instr *fetch)
+{
+   assert(fetch->op == nir_texop_txf);
+   nir_def *value = NULL;
+   access_guarded_pointer(c, choice, NULL, &value, 0, fetch);
+   return value;
+}
+
 /* A load through a pointer this frontend could not resolve: load through BOTH
  * sides of the choice and select the values. That is the only form NIR has --
  * there is no select of pointers in the 32bit_index_offset model -- and it is
@@ -2689,6 +2754,18 @@ gep_into(struct air_ctx *c, struct air_val *base, const struct air_inst *in,
     * and not a different offset on each.
     */
    if (base->kind == AIR_VAL_PTR_SELECT) {
+      if (base->guarded_pointer) {
+         struct air_val *choice = air_val_agg(c, base->num_elems);
+         choice->kind = AIR_VAL_PTR_SELECT;
+         choice->def = base->def;
+         choice->guarded_pointer = true;
+         for (unsigned i = 0; i < base->num_elems; i++) {
+            if (!gep_into(c, base->elems[i], in, &choice->elems[i]))
+               return false;
+         }
+         *out = choice;
+         return true;
+      }
       struct air_val *a = NULL, *b = NULL;
       if (!gep_into(c, base->elems[0], in, &a) ||
           !gep_into(c, base->elems[1], in, &b))
@@ -2829,6 +2906,19 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
 
    if (in->sub == AIR_CAST_BITCAST && dt->kind == AIR_TYPE_POINTER) {
       struct air_val *v = air_get(c, in->operands[0]);
+      if (v && v->guarded_pointer) {
+         struct air_val *cast = air_val_agg(c, v->num_elems);
+         cast->kind = AIR_VAL_PTR_SELECT;
+         cast->def = v->def;
+         cast->guarded_pointer = true;
+         for (unsigned i = 0; i < v->num_elems; i++) {
+            struct air_ptr ptr = v->elems[i]->ptr;
+            ptr.pointee = dt->elem;
+            cast->elems[i] = air_val_ptr(c, ptr);
+         }
+         air_set(c, &in->base, cast);
+         return true;
+      }
       if (!v || v->kind != AIR_VAL_PTR)
          return air_error(c, "instruction: a bitcast of something that is not a pointer");
       struct air_ptr p = v->ptr;
@@ -3614,7 +3704,13 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
                              "a pointer which does not name one of its members, so "
                              "there is no value there to give");
       if (p->kind == AIR_VAL_PTR_SELECT) {
-         nir_def *res = load_through_choice(c, p, in->base.type, in->align);
+         nir_def *res = NULL;
+         if (p->guarded_pointer) {
+            if (!access_guarded_pointer(c, p, in->base.type, &res, in->align, NULL))
+               return false;
+         } else {
+            res = load_through_choice(c, p, in->base.type, in->align);
+         }
          if (!res)
             return false;
          air_set(c, &in->base, air_val_ssa(c, res));
@@ -3709,6 +3805,10 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       if (val_is_pointerish(sv))
          return air_error(c, "instruction: a store of a pointer into memory, which this "
                              "frontend has no address to write");
+      if (p->guarded_pointer) {
+         nir_def *v = air_get_ssa(c, in->operands[0]);
+         return v && access_guarded_pointer(c, p, NULL, &v, in->align, NULL);
+      }
       if (p->kind == AIR_VAL_PTR_SELECT)
          return air_error(c, "instruction: a store through a chosen pointer, which would "
                              "have to write both of them");
@@ -3761,9 +3861,7 @@ nir_block_of(struct air_ctx *c, const struct air_block *b)
    struct hash_entry *e = _mesa_hash_table_search(c->blocks, b);
    if (e)
       return e->data;
-   nir_block *n = nir_block_create(c->nir);
-   exec_list_push_tail(&c->b.impl->body, &n->cf_node.node);
-   n->cf_node.parent = &c->b.impl->cf_node;
+   nir_block *n = append_cfg_block(c);
    _mesa_hash_table_insert(c->blocks, b, n);
    return n;
 }
@@ -5525,11 +5623,6 @@ stitch_graph(struct air_ctx *c)
  * name the same member -- 207 of the pointer phis in Resident Evil 4's library
  * are exactly that, and not one names two different members.
  *
- * Refused when they name different resources. This COULD go through the
- * AIR_VAL_PTR_SELECT machinery that already loads both sides and selects the
- * values, but nothing in reach needs it, a texture or a sampler is not a value
- * that path can load, and an untested path is worse than a refusal.
- *
  * ONE RESOURCE AT DIFFERENT OFFSETS is not that, and is carried. Its offset is
  * a 32-bit number like any phi's value, so it gets a register: each edge
  * stores the offset its operand has, and the phi is the resource at the
@@ -5569,6 +5662,157 @@ undef_operand(const struct air_value *v)
    return k == AIR_CONST_UNDEF || k == AIR_CONST_POISON;
 }
 
+struct guarded_phi {
+   nir_def *selector;
+   nir_def *offset;
+   int *choices;
+};
+
+static bool
+same_pointer_base(const struct air_ptr *a, const struct air_ptr *b)
+{
+   return a->class == b->class && a->binding == b->binding && a->is_image == b->is_image;
+}
+
+static bool
+phi_memory_type(const struct air_type *type)
+{
+   const struct air_type *scalar = air_type_scalar(type);
+   if (!nir_num_components_valid(air_nir_components(type)))
+      return false;
+   if (scalar->kind == AIR_TYPE_HALF || scalar->kind == AIR_TYPE_FLOAT)
+      return true;
+   if (scalar->kind != AIR_TYPE_INT)
+      return false;
+   unsigned bits = air_type_bit_size(scalar);
+   return bits == 1 || bits == 8 || bits == 16 || bits == 32 || bits == 64;
+}
+
+static bool
+guarded_phi_uses(struct air_ctx *c, const struct air_inst *phi, bool texture, bool can_store)
+{
+   struct hash_table *derived = _mesa_pointer_hash_table_create(c->mem_ctx);
+   unsigned count = 0, capacity = 0;
+   _mesa_hash_table_insert(derived, &phi->base, NULL);
+   for (unsigned bi = 0; bi < c->fn->num_blocks; bi++)
+      capacity += c->fn->blocks[bi].num_insts;
+   const struct air_value **queue = ralloc_array(derived, const struct air_value *, capacity);
+   queue[count++] = &phi->base;
+   bool valid = true;
+   for (unsigned q = 0; q < count && valid; q++) {
+      for (unsigned bi = 0; bi < c->fn->num_blocks && valid; bi++) {
+         const struct air_block *block = &c->fn->blocks[bi];
+         for (unsigned i = 0; i < block->num_insts && valid; i++) {
+            const struct air_inst *use = block->insts[i];
+            for (unsigned k = 0; k < use->num_operands && valid; k++) {
+               if (use->operands[k] != queue[q])
+                  continue;
+               if (texture) {
+                  valid = k == 1 && air_is_guarded_texel_read(use);
+               } else if (k == 0 && (use->op == AIR_OP_GEP ||
+                   (use->op == AIR_OP_CAST && use->sub == AIR_CAST_BITCAST &&
+                    use->base.type->kind == AIR_TYPE_POINTER))) {
+                  if (!_mesa_hash_table_search(derived, &use->base)) {
+                     _mesa_hash_table_insert(derived, &use->base, NULL);
+                     queue[count++] = &use->base;
+                  }
+               } else if (use->op == AIR_OP_LOAD && k == 0) {
+                  valid = !use->is_volatile && phi_memory_type(use->base.type);
+               } else if (use->op == AIR_OP_STORE && k == 1) {
+                  valid = can_store && !use->is_volatile && phi_memory_type(use->operands[0]->type);
+               } else {
+                  valid = false;
+               }
+            }
+         }
+      }
+   }
+   ralloc_free(derived);
+   return valid;
+}
+
+static bool
+refuse_guarded_phi(struct air_ctx *c)
+{
+   return air_error(c, "instruction: a phi between pointers that name different "
+                       "places, which would have to be chosen at run time");
+}
+
+static bool
+resolve_guarded_phi(struct air_ctx *c, const struct air_inst *in, const bool *live,
+                    const int *taken_succ, unsigned my_block)
+{
+   struct guarded_phi *phi = rzalloc(c->mem_ctx, struct guarded_phi);
+   phi->choices = ralloc_array(phi, int, in->num_operands);
+   struct air_ptr sides[4];
+   unsigned count = 0;
+   bool texture = false;
+   bool can_store = true;
+   for (unsigned k = 0; k < in->num_operands; k++) {
+      phi->choices[k] = -1;
+      if (!in->targets[k] || !live[in->targets[k]->index] || undef_operand(in->operands[k]))
+         continue;
+      unsigned pred = in->targets[k]->index;
+      if (taken_succ[pred] >= 0 && (unsigned)taken_succ[pred] != my_block)
+         continue;
+      struct hash_entry *edge = _mesa_hash_table_search(c->phi_cursors, in->targets[k]);
+      struct hash_entry *e = _mesa_hash_table_search(c->values, in->operands[k]);
+      const struct air_val *v = e ? e->data : NULL;
+      if (!edge || !v || v->kind != AIR_VAL_PTR || v->ptr.is_image)
+         goto refuse;
+      if (!count)
+         texture = v->ptr.class == AIR_PTR_TEXTURE;
+      if (texture != (v->ptr.class == AIR_PTR_TEXTURE))
+         goto refuse;
+      switch (v->ptr.class) {
+      case AIR_PTR_TEXTURE:
+         if (v->ptr.offset)
+            goto refuse;
+         break;
+      case AIR_PTR_UBO:
+      case AIR_PTR_CONSTANT_DATA:
+         can_store = false;
+         break;
+      case AIR_PTR_SSBO:
+      case AIR_PTR_SHARED:
+      case AIR_PTR_SCRATCH:
+         break;
+      default:
+         goto refuse;
+      }
+      unsigned side = 0;
+      while (side < count && !same_pointer_base(&sides[side], &v->ptr))
+         side++;
+      if (side == ARRAY_SIZE(sides))
+         goto refuse;
+      if (side == count)
+         sides[count++] = v->ptr;
+      phi->choices[k] = side;
+   }
+
+   if (count < 2 || !guarded_phi_uses(c, in, texture, can_store))
+      goto refuse;
+   nir_builder entry = nir_builder_at(nir_before_impl(c->b.impl));
+   phi->selector = nir_decl_reg(&entry, 1, 32, 0);
+   if (!texture)
+      phi->offset = nir_decl_reg(&entry, 1, 32, 0);
+   _mesa_hash_table_insert(c->phi_regs, in, phi);
+   struct air_val *v = air_val_agg(c, count);
+   v->kind = AIR_VAL_PTR_SELECT;
+   v->def = nir_load_reg(&c->b, phi->selector);
+   v->guarded_pointer = true;
+   nir_def *offset = phi->offset ? nir_load_reg(&c->b, phi->offset) : NULL;
+   for (unsigned i = 0; i < count; i++) {
+      sides[i].offset = offset;
+      v->elems[i] = air_val_ptr(c, sides[i]);
+   }
+   air_set(c, &in->base, v);
+   return true;
+
+refuse:
+   return refuse_guarded_phi(c);
+}
+
 static bool
 resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *live,
                     const int *taken_succ, unsigned my_block)
@@ -5606,10 +5850,8 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
                                       : "not a resolved pointer");
       if (!first)
          first = v;
-      else if (first->ptr.class != v->ptr.class || first->ptr.binding != v->ptr.binding ||
-               first->ptr.is_image != v->ptr.is_image)
-         return air_error(c, "instruction: a phi between pointers that name different "
-                             "places, which would have to be chosen at run time");
+      else if (!same_pointer_base(&first->ptr, &v->ptr))
+         return resolve_guarded_phi(c, in, live, taken_succ, my_block);
       else if (!same_ptr(&first->ptr, &v->ptr))
          carried = true;
    }
@@ -5729,9 +5971,8 @@ translate_body(struct air_ctx *c)
    /* phis first: each becomes a register, loaded where the phi is and stored
     * at the end of every predecessor (components/metal/docs/air.md: NIR's own
     * nir_lower_goto_ifs does the same to make an unstructured CFG safe) --
-    * except a phi of POINTERS, which has no bits and is resolved where it
-    * stands (resolve_pointer_phi). It gets no register, and the store loop at
-    * the end skips a phi that has none.
+    * except a phi of POINTERS, which is resolved where it stands
+    * (resolve_pointer_phi).
     */
    nir_builder entry = nir_builder_at(nir_before_impl(c->b.impl));
    for (unsigned bi = 0; bi < f->num_blocks; bi++) {
@@ -5983,11 +6224,8 @@ translate_body(struct air_ctx *c)
             nir_block *dest = nir_block_of(c, term->targets[1 + k]);
             bool last = k + 1 == n;
             nir_block *next = deflt;
-            if (!last) {
-               next = nir_block_create(c->nir);
-               exec_list_push_tail(&c->b.impl->body, &next->cf_node.node);
-               next->cf_node.parent = &c->b.impl->cf_node;
-            }
+            if (!last)
+               next = append_cfg_block(c);
             /* a last case that goes where the default goes is not a branch at
              * all, and nir_goto_if with one block on both sides is what the
              * conditional br above refuses for the same reason
@@ -6064,6 +6302,20 @@ translate_body(struct air_ctx *c)
                struct hash_entry *pe = _mesa_hash_table_search(c->values, &in->base);
                struct hash_entry *oe = _mesa_hash_table_search(c->values, in->operands[k]);
                const struct air_val *pv = pe ? pe->data : NULL, *ov = oe ? oe->data : NULL;
+               if (pv && pv->guarded_pointer) {
+                  const struct guarded_phi *phi = re->data;
+                  if (phi->choices[k] < 0) {
+                     int taken = taken_succ[in->targets[k]->index];
+                     if (taken >= 0 && (unsigned)taken != bi)
+                        continue;
+                     return refuse_guarded_phi(c);
+                  }
+                  if (phi->offset)
+                     nir_store_reg(&c->b, nir_u2u32(&c->b, ptr_offset(c, ov->ptr)), phi->offset);
+                  nir_store_reg(&c->b, nir_imm_int(&c->b, phi->choices[k]), phi->selector);
+                  *(nir_cursor *)ce->data = c->b.cursor;
+                  continue;
+               }
                if (!pv || !ov || ov->kind != AIR_VAL_PTR || ov->ptr.class != pv->ptr.class ||
                    ov->ptr.binding != pv->ptr.binding || ov->ptr.is_image != pv->ptr.is_image)
                   return air_error(c, "instruction: a phi of pointers whose operand over "

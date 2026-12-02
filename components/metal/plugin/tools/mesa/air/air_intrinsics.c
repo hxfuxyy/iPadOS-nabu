@@ -21,9 +21,11 @@
 
 #include "air_private.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "nir_builtin_builder.h"
+#include "nir_format_convert.h"
 #include "util/u_math.h"
 
 /* the dot-separated parts of an air.* name, after "air." */
@@ -560,6 +562,14 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "fast_fmax") || !strcmp(op, "fmax") || !strcmp(op, "max")) {
       r = is_float ? nir_fmax(&c->b, a[0], a[1])
                    : (is_signed ? nir_imax(&c->b, a[0], a[1]) : nir_umax(&c->b, a[0], a[1]));
+   } else if (!strcmp(op, "fast_fmedian3") && argc == 3 && is_float &&
+              (a[0]->bit_size == 16 || a[0]->bit_size == 32) &&
+              in->base.type == in->operands[1]->type &&
+              in->base.type == in->operands[2]->type &&
+              in->base.type == in->operands[3]->type) {
+      nir_def *lo = nir_fmin(&c->b, a[0], a[1]);
+      nir_def *hi = nir_fmax(&c->b, a[0], a[1]);
+      r = nir_fmax(&c->b, lo, nir_fmin(&c->b, hi, a[2]));
    } else if (!strcmp(op, "fast_fmin3") || !strcmp(op, "fmin3") ||
               !strcmp(op, "fast_fmax3") || !strcmp(op, "fmax3")) {
       /* The least or the greatest of THREE, which Metal spells min3/max3 and
@@ -703,105 +713,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
        */
       r = nir_b2iN(&c->b, nir_ine_imm(&c->b, a[0], 0),
                    air_nir_bit_size(c, in->base.type));
-   } else if (!strcmp(op, "unpack") && n->num >= 2 &&
-              !strcmp(n->part[1], "unorm4x8")) {
-      /* four unsigned bytes of a word, each divided by 255. Component 0 is the
-       * LOW byte, which is both GLSL's unpackUnorm4x8 and Metal's
-       * unpack_unorm4x8_to_float, so NIR's opcode is the operation and not an
-       * approximation of it. ir3 has no instruction for it and does not need
-       * one: it sets lower_unpack_unorm_4x8, and nir_opt_algebraic turns it
-       * into four extract_u8 and a divide.
-       */
-      r = nir_unpack_unorm_4x8(&c->b, a[0]);
-      if (air_nir_bit_size(c, in->base.type) == 16)
-         r = nir_f2f16(&c->b, r);
-   } else if (!strcmp(op, "pack") && n->num >= 3 &&
-              !strcmp(n->part[1], "unorm") && !strcmp(n->part[2], "rgb565")) {
-      /* COMPONENT 0 IS AT BIT 0, and that is Apple's own answer rather than a
-       * reading of the name. The module and its metadata fix the widths and
-       * that the 6-bit field is in the middle; which end component 0 is at is
-       * in neither, and the two readings exchange red and blue. A draw through
-       * air_run cannot separate them either: the pack and the number read back
-       * would both be ours. (components/metal/docs/air.md 5e has what a draw on the DEVICE
-       * could and could not say, which is not what the refusal here used to
-       * claim.) What settles it is the lowering in AGXCompilerCore -- this
-       * device's own, ios165/20F66__iPhone10,3_6 -- read as instructions:
-       *
-       *   AGCLLVMAirBuiltins::initializePackUnpackMap  0x1bbe5c0cc
-       *     maps the name suffix "unorm.rgb565.v3f" to kind 2
-       *   AGCLLVMAirBuiltins::buildPack                0x1bbe5be08
-       *     kind 2 -> buildPackFormat(PackedType 0, normalized, unsigned)
-       *   AGCLLVMTargetLowerer::buildPackFormat        0x1bbed0934
-       *     PackedType 0..3 -> buildPackFloatFormat, which keeps the type
-       *   AGCLLVMTargetLowerer::buildPackFloatFormat   0x1bbed3204
-       *     indexes a 9-byte row of `formats` (0x1bbf1977f) by PackedType:
-       *     one count byte, then four WIDTHS, then four SHIFTS. Row 0 is
-       *     count 3, widths {5, 6, 5}, shifts {0, 5, 11}, and the loop is
-       *     `acc |= packFromFloat(extractelement(v, i), width[i], shift[i])`
-       *     from a constant 0, then truncateToSmall to the declared i16.
-       *   AGCLLVMTargetLowerer::buildPackFromFloat     0x1bbed2e38
-       *     fpext to f32; buildFClamp(0.0, 1.0), which for exactly those two
-       *     bounds dispatches to buildSaturate (0x1bbe0e428); fmul by
-       *     (1 << width) - 1; llvm.agx{1,2}.pack.rne.s32, whose prefix is the
-       *     GPU generation's (Gen2's constructor stores agx1 and Gen3's agx2,
-       *     both round to nearest even); shl by `shift`.
-       *
-       * THE SHIFTS ARE THE RUNNING SUM OF THE WIDTHS in all seven rows of that
-       * table -- 565 {0,5,11}, 4444 {0,4,8,12}, 1555 {0,1,6,11},
-       * 5551 {0,5,10,15}, rgb10 {0,10,20}, rgb10a2 {0,10,20,30} and a second
-       * copy of that last layout, rows 5 and 6 being the float and the uint
-       * variants of 1010102 -- so the fields are laid out from bit 0
-       * upward in component order and the 565 row cannot be read the other way
-       * round without breaking the six beside it. Each row's widths also sum
-       * to its word: 16 for the four 16-bit ones, 30 and 32 for the others.
-       *
-       * The inverse lowering is the second witness, and it reads the same row
-       * through the opposite argument order: buildUnpackFloatFormat
-       * (0x1bbe001ec) hands buildUnpackToFloat (0x1bbed2c10) the SHIFT first
-       * and the width second, where the pack side passes them the other way
-       * round, and that callee begins with `lshr` by its first argument and
-       * masks with (1 << width) - 1. A misreading of which byte-run of the row
-       * is widths and which is shifts would have to survive both call sites.
-       *
-       * So, for i in 0..2 with width {5,6,5} and shift {0,5,11}:
-       *    acc |= rne(saturate(f32(v[i])) * ((1 << width[i]) - 1)) << shift[i]
-       *
-       * In f32 and not in f16, because Apple extends first, and that is
-       * measured and not asserted: 61 half values round differently if the
-       * product is computed at f16, two of them are in intrincheck.py's pool
-       * for this operation, and removing the extension here duly makes 2 of
-       * its 24 cases differ. nir_fsat IS saturate and nir_fround_even IS
-       * Apple's rne, so neither step here is an approximation of the one it
-       * stands for.
-       *
-       * ROUND-TO-NEAREST-EVEN IS NOT OBSERVABLE at this width, which is worth
-       * knowing rather than relying on: over all 65 536 half bit patterns the
-       * only exactly half-way products are 0.5*31 = 15.5 and 0.5*63 = 31.5,
-       * and nearest-even and half-away-from-zero both answer 16 and 32 there.
-       * So no input this operation can be given separates Apple's rounding
-       * mode from the other one, and it is spelled rne because that is what
-       * Apple's code names. Truncation does differ, on 7 551 of them, and that
-       * is the mistake the check can catch (components/metal/tools/air/intrincheck.py, and
-       * tools/air/pack565.ll for four colours readable by eye).
-       */
-      static const unsigned pack565_width[3] = { 5, 6, 5 };
-      static const unsigned pack565_shift[3] = { 0, 5, 11 };
-      /* exact: a pack is a bit pattern, not a shader's arithmetic, and the
-       * fast-math this function turns on for everything else has no business
-       * reassociating the one multiply it contains
-       */
-      c->b.exact = true;
-      nir_def *acc = nir_imm_int(&c->b, 0);
-      for (unsigned k = 0; k < 3; k++) {
-         nir_def *x = nir_channel(&c->b, a[0], k);
-         if (x->bit_size != 32)
-            x = nir_f2f32(&c->b, x);
-         x = nir_fmul_imm(&c->b, nir_fsat(&c->b, x),
-                          (double)((1u << pack565_width[k]) - 1));
-         nir_def *f = nir_f2u32(&c->b, nir_fround_even(&c->b, x));
-         acc = nir_ior(&c->b, acc, nir_ishl_imm(&c->b, f, pack565_shift[k]));
-      }
-      r = nir_u2uN(&c->b, acc, air_nir_bit_size(c, in->base.type));
    } else if (!strcmp(op, "convert")) {
       /* air.convert.<dst sign>.<dst type>.<src sign>.<src type> */
       if (n->num < 5) {
@@ -2005,6 +1916,17 @@ tex_handle(struct air_ctx *c, const struct air_inst *in, unsigned operand,
    return true;
 }
 
+bool
+air_is_guarded_texel_read(const struct air_inst *in)
+{
+   if (in->op != AIR_OP_CALL || in->num_operands < 2)
+      return false;
+   const struct air_value *callee = in->operands[0];
+   static const char prefix[] = "air.read_texture_2d.";
+   return callee->kind == AIR_VALUE_FUNCTION && callee->name &&
+          !strncmp(callee->name, prefix, sizeof(prefix) - 1);
+}
+
 /* a constant i1/i32 argument, which these intrinsics use as flags */
 static bool
 tex_flag(struct air_ctx *c, const struct air_inst *in, unsigned operand, uint64_t *out)
@@ -2288,8 +2210,16 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       return air_error(c, "intrinsic: air.%s (a gradient form of %s, which Metal has no "
                           "signature for)", n->part[0], t.op);
 
-   struct air_ptr tex;
-   if (!tex_handle(c, in, 1, AIR_PTR_TEXTURE, &tex))
+   struct air_ptr tex = { 0 };
+   struct air_val *choice = NULL;
+   if (air_is_guarded_texel_read(in)) {
+      struct air_val *v = air_get(c, in->operands[1]);
+      if (!v)
+         return false;
+      if (v->guarded_pointer)
+         choice = v;
+   }
+   if (!choice && !tex_handle(c, in, 1, AIR_PTR_TEXTURE, &tex))
       return false;
 
    unsigned arg = 2;   /* operands[0] is the callee, [1] the texture */
@@ -2653,9 +2583,11 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
     */
    unsigned nir_comps = nir_tex_instr_dest_size(tex_instr);
    nir_def_init(&tex_instr->instr, &tex_instr->def, nir_comps, dest_bits);
-   nir_builder_instr_insert(&c->b, &tex_instr->instr);
-
    nir_def *res = &tex_instr->def;
+   if (choice)
+      res = air_load_guarded_texel(c, choice, tex_instr);
+   else
+      nir_builder_instr_insert(&c->b, &tex_instr->instr);
    unsigned want = air_nir_components(value_type);
    if (want < nir_comps)
       res = nir_trim_vector(&c->b, res, want);
@@ -2692,6 +2624,265 @@ sincos_op(struct air_ctx *c, const struct air_inst *in, bool pi)
    return true;
 }
 
+enum air_pack_kind { PACK_UNORM, PACK_SNORM, PACK_SRGB, PACK_11F, PACK_9E5 };
+
+struct air_pack_format {
+   const char *name;
+   enum air_pack_kind kind;
+   unsigned widths[4];
+};
+
+static const struct air_pack_format pack_formats[] = {
+   { "unorm4x8.srgb", PACK_SRGB, { 8, 8, 8, 8 } },
+   { "unorm4x8", PACK_UNORM, { 8, 8, 8, 8 } },
+   { "snorm4x8", PACK_SNORM, { 8, 8, 8, 8 } },
+   { "unorm2x16", PACK_UNORM, { 16, 16 } },
+   { "snorm2x16", PACK_SNORM, { 16, 16 } },
+   { "unorm.rgb565", PACK_UNORM, { 5, 6, 5 } },
+   { "unorm.rgba4444", PACK_UNORM, { 4, 4, 4, 4 } },
+   { "unorm.argb1555", PACK_UNORM, { 1, 5, 5, 5 } },
+   { "unorm.rgba5551", PACK_UNORM, { 5, 5, 5, 1 } },
+   { "unorm.rgb10", PACK_UNORM, { 10, 10, 10 } },
+   { "unorm.rgb10a2", PACK_UNORM, { 10, 10, 10, 2 } },
+   { "snorm.rgb10a2", PACK_SNORM, { 10, 10, 10, 2 } },
+   { "unorm.rg11b10f", PACK_11F, { 11, 11, 10 } },
+   { "unorm.rgb9e5", PACK_9E5, { 9, 9, 9 } },
+};
+
+static nir_def *
+pack_ufloat(nir_builder *b, nir_def *x, unsigned mantissa)
+{
+   nir_def *magnitude = nir_iand_imm(b, x, 0x7fffffff);
+   nir_def *negative = nir_ilt_imm(b, x, 0);
+   unsigned shift = 23 - mantissa;
+   unsigned infinity = 31 << mantissa;
+   nir_def *odd = nir_iand_imm(b, nir_ushr_imm(b, magnitude, shift), 1);
+   nir_def *rounded = nir_iadd(b, magnitude, odd);
+   rounded = nir_iadd_imm(b, rounded, (1u << (shift - 1)) - 1);
+   nir_def *normal = nir_ushr_imm(b, nir_iadd_imm(b, rounded, -(int)(112u << 23)), shift);
+   normal = nir_umin(b, normal, nir_imm_int(b, infinity));
+
+   nir_def *small = nir_umin(b, magnitude, nir_imm_int(b, 113u << 23));
+   nir_def *subnormal = nir_fmul_imm(b, small, 1u << (14 + mantissa));
+   subnormal = nir_f2u32(b, nir_fround_even(b, subnormal));
+   nir_def *encoded = nir_bcsel(b, nir_ult_imm(b, magnitude, 113u << 23),
+                               subnormal, normal);
+   encoded = nir_bcsel(b, negative, nir_imm_int(b, 0), encoded);
+   return nir_bcsel(b, nir_ugt_imm(b, magnitude, 0x7f800000),
+                    nir_imm_int(b, infinity | (1u << (mantissa - 1))), encoded);
+}
+
+static nir_def *
+pack_rgb9e5(nir_builder *b, nir_def *v)
+{
+   v = nir_bcsel(b, nir_ilt_imm(b, v, 0), nir_imm_float(b, 0), v);
+   v = nir_fmin(b, v, nir_imm_float(b, 65408));
+   nir_def *max = nir_umax(b, nir_channel(b, v, 0),
+                          nir_umax(b, nir_channel(b, v, 1), nir_channel(b, v, 2)));
+   nir_def *exp = nir_iadd_imm(b, nir_umax(b, nir_ushr_imm(b, max, 23), nir_imm_int(b, 111)), -111);
+   nir_def *scale = nir_ishl_imm(b, nir_isub_imm(b, 151, exp), 23);
+   nir_def *carry = nir_fge(b, nir_fmul(b, max, scale), nir_imm_float(b, 511.5));
+   exp = nir_iadd(b, exp, nir_b2i32(b, carry));
+   scale = nir_ishl_imm(b, nir_isub_imm(b, 152, exp), 23);
+   nir_def *twice = nir_f2u32(b, nir_fmul(b, v, scale));
+   nir_def *m = nir_ushr_imm(b, nir_iadd_imm(b, twice, 1), 1);
+   return nir_ior(b, nir_ishl_imm(b, exp, 27),
+                  nir_ior(b, nir_channel(b, m, 0),
+                          nir_ior(b, nir_ishl_imm(b, nir_channel(b, m, 1), 9),
+                                  nir_ishl_imm(b, nir_channel(b, m, 2), 18))));
+}
+
+static unsigned
+srgb_table(struct air_ctx *c, bool pack)
+{
+   unsigned *cached = &c->srgb_table_offset_plus_one[pack];
+   if (*cached)
+      return *cached - 1;
+
+   nir_shader *shader = c->nir;
+   unsigned base = ALIGN_POT(shader->constant_data_size, sizeof(float));
+   unsigned count = pack ? 255 : 256;
+   shader->constant_data = reralloc_size(shader, shader->constant_data,
+                                         base + count * sizeof(float));
+   uint8_t *data = shader->constant_data;
+   memset(data + shader->constant_data_size, 0, base - shader->constant_data_size);
+   float *table = (float *)(data + base);
+   for (unsigned i = 0; i < count; i++) {
+      double srgb = (i + (pack ? 0.5 : 0.0)) / 255.0;
+      double linear = srgb <= 0.04045 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4);
+      float value = linear;
+      if (pack && value < linear)
+         value = nextafterf(value, INFINITY);
+      table[i] = value;
+   }
+   shader->constant_data_size = base + count * sizeof(float);
+   *cached = base + 1;
+   return base;
+}
+
+static nir_def *
+srgb_channel(struct air_ctx *c, nir_def *value, unsigned base, bool pack)
+{
+   nir_builder *b = &c->b;
+   if (!pack)
+      return nir_load_constant(b, 1, 32, nir_ishl_imm(b, value, 2),
+                               .base = base, .range = 256 * 4, .align_mul = 4);
+
+   nir_def *code = nir_imm_int(b, 0);
+   for (unsigned step = 128; step; step >>= 1) {
+      nir_def *candidate = nir_ior_imm(b, code, step);
+      nir_def *offset = nir_ishl_imm(b, nir_iadd_imm(b, candidate, -1), 2);
+      nir_def *threshold = nir_load_constant(b, 1, 32, offset,
+                                            .base = base, .range = 255 * 4, .align_mul = 4);
+      code = nir_bcsel(b, nir_fge(b, value, threshold), candidate, code);
+   }
+   return code;
+}
+
+static nir_def *
+pack_value(struct air_ctx *c, const struct air_pack_format *f, nir_def *v)
+{
+   nir_builder *b = &c->b;
+   if (f->kind == PACK_11F) {
+      nir_def *r = pack_ufloat(b, nir_channel(b, v, 0), 6);
+      nir_def *g = pack_ufloat(b, nir_channel(b, v, 1), 6);
+      nir_def *blue = pack_ufloat(b, nir_channel(b, v, 2), 5);
+      return nir_ior(b, r, nir_ior(b, nir_ishl_imm(b, g, 11), nir_ishl_imm(b, blue, 22)));
+   }
+
+   nir_def *nan = nir_ugt_imm(b, nir_iand_imm(b, v, 0x7fffffff), 0x7f800000);
+   v = nir_bcsel(b, nan, nir_imm_float(b, 0), v);
+   if (f->kind == PACK_9E5)
+      return pack_rgb9e5(b, v);
+   bool sign = f->kind == PACK_SNORM;
+   nir_def *fields = sign ? nir_format_float_to_snorm(b, v, f->widths)
+                          : nir_format_float_to_unorm(b, v, f->widths);
+   if (f->kind == PACK_SRGB) {
+      unsigned base = srgb_table(c, true);
+      fields = nir_vec4(b, srgb_channel(c, nir_channel(b, v, 0), base, true),
+                        srgb_channel(c, nir_channel(b, v, 1), base, true),
+                        srgb_channel(c, nir_channel(b, v, 2), base, true),
+                        nir_channel(b, fields, 3));
+   }
+   nir_def *word = nir_imm_int(b, 0);
+   unsigned shift = 0;
+   for (unsigned i = 0; i < v->num_components; i++) {
+      unsigned width = f->widths[i];
+      nir_def *field = nir_iand_imm(b, nir_channel(b, fields, i), (1u << width) - 1);
+      word = nir_ior(b, word, nir_ishl_imm(b, field, shift));
+      shift += width;
+   }
+   return word;
+}
+
+static nir_def *
+unpack_norm(nir_builder *b, nir_def *field, unsigned width, bool sign)
+{
+   unsigned max = (1u << (width - sign)) - 1;
+   nir_def *reciprocal = nir_imm_float(b, 1.0f / max);
+   nir_def *numerator = sign ? nir_i2f32(b, field) : nir_u2f32(b, field);
+   nir_def *quotient = nir_fmul(b, numerator, reciprocal);
+   nir_def *remainder = nir_ffma(b, nir_fneg(b, quotient), nir_imm_float(b, max), numerator);
+   nir_def *result = nir_ffma(b, remainder, reciprocal, quotient);
+   return sign ? nir_fmax(b, result, nir_imm_float(b, -1)) : result;
+}
+
+static nir_def *
+unpack_value(struct air_ctx *c, const struct air_pack_format *f, nir_def *word,
+             unsigned comps)
+{
+   nir_builder *b = &c->b;
+   if (f->kind == PACK_11F)
+      return nir_format_unpack_11f11f10f(b, word);
+   if (f->kind == PACK_9E5) {
+      nir_def *r = nir_ubitfield_extract_imm(b, word, 0, 9);
+      nir_def *g = nir_ubitfield_extract_imm(b, word, 9, 9);
+      nir_def *blue = nir_ubitfield_extract_imm(b, word, 18, 9);
+      nir_def *exp = nir_ushr_imm(b, word, 27);
+      nir_def *scale = nir_ishl_imm(b, nir_iadd_imm(b, exp, 127 - 24), 23);
+      return nir_fmul(b, nir_u2f32(b, nir_vec3(b, r, g, blue)), scale);
+   }
+
+   bool sign = f->kind == PACK_SNORM;
+   nir_def *fields[4];
+   unsigned shift = 0;
+   for (unsigned i = 0; i < comps; i++) {
+      unsigned width = f->widths[i];
+      fields[i] = sign ? nir_ibitfield_extract(b, word, nir_imm_int(b, shift), nir_imm_int(b, width))
+                       : nir_ubitfield_extract_imm(b, word, shift, width);
+      shift += width;
+   }
+   if (f->kind == PACK_SRGB) {
+      unsigned base = srgb_table(c, false);
+      for (unsigned i = 0; i < 3; i++)
+         fields[i] = srgb_channel(c, fields[i], base, false);
+      fields[3] = unpack_norm(b, fields[3], 8, false);
+   } else {
+      for (unsigned i = 0; i < comps; i++)
+         fields[i] = unpack_norm(b, fields[i], f->widths[i], sign);
+   }
+   return nir_vec(b, fields, comps);
+}
+
+static bool
+pack_op(struct air_ctx *c, const struct air_inst *in, const char *name,
+        bool pack, bool *handled)
+{
+   const char *suffix = name + (pack ? strlen("air.pack.") : strlen("air.unpack."));
+   const struct air_pack_format *format = NULL;
+   for (unsigned i = 0; i < ARRAY_SIZE(pack_formats); i++) {
+      size_t len = strlen(pack_formats[i].name);
+      if (!strncmp(suffix, pack_formats[i].name, len) && suffix[len] == '.') {
+         format = &pack_formats[i];
+         break;
+      }
+   }
+   if (!format)
+      return true;
+   *handled = true;
+   if (in->num_operands != 2)
+      return air_error(c, "intrinsic: %s has an invalid argument count", name);
+
+   const struct air_type *input = in->operands[1]->type;
+   const struct air_type *output = in->base.type;
+   const struct air_type *floats = pack ? input : output;
+   const struct air_type *integer = pack ? output : input;
+   unsigned comps = 0, word_bits = 0;
+   while (comps < 4 && format->widths[comps])
+      word_bits += format->widths[comps++];
+   unsigned bits = air_type_bit_size(air_type_scalar(floats));
+   unsigned word_size = word_bits == 16 ? 16 : 32;
+   if (floats->kind != AIR_TYPE_VECTOR ||
+       (floats->elem->kind != AIR_TYPE_FLOAT && floats->elem->kind != AIR_TYPE_HALF) ||
+       (floats->count != comps && floats->count != 4) ||
+       integer->kind != AIR_TYPE_INT || air_type_bit_size(integer) != word_size)
+      return air_error(c, "intrinsic: %s has an invalid signature", name);
+
+   nir_def *v = air_get_ssa(c, in->operands[1]);
+   if (!v)
+      return false;
+   nir_builder *b = &c->b;
+   bool exact = b->exact;
+   b->exact = true;
+   if (pack) {
+      v = nir_trim_vector(b, v, comps);
+      v = nir_u2uN(b, pack_value(c, format, nir_f2f32(b, v)), word_size);
+   } else {
+      v = unpack_value(c, format, nir_u2u32(b, v), comps);
+      if (floats->count > comps) {
+         nir_def *channels[4];
+         for (unsigned i = 0; i < 4; i++)
+            channels[i] = i < comps ? nir_channel(b, v, i) : nir_imm_float(b, i == 3);
+         v = nir_vec(b, channels, 4);
+      }
+      if (bits == 16)
+         v = nir_f2f16_rtne(b, v);
+   }
+   b->exact = exact;
+   air_set(c, &in->base, air_val_ssa(c, v));
+   return true;
+}
+
 /* -- the dispatcher ----------------------------------------------------- */
 
 bool
@@ -2722,6 +2913,13 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
       return discard_op(c, in);
 
    bool handled = false;
+   bool pack = !strcmp(n.part[0], "pack");
+   if (n.num >= 2 && (pack || !strcmp(n.part[0], "unpack"))) {
+      if (!pack_op(c, in, name, pack, &handled))
+         return false;
+      if (handled)
+         return true;
+   }
    /* before math_op, which resolves every argument as a number: these take a
     * lane number or nothing at all, and air.simd_sum falls through to it
     */
@@ -2740,63 +2938,6 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
        !strncmp(op, "gather", 6) || !strncmp(op, "read_", 5) || !strncmp(op, "write_", 6) ||
        strstr(op, "_lod_") || !strcmp(op, "get_read_sampler"))
       return texture_op(c, in, &n);
-
-   /* The rest of Apple's pack family, named as absent rather than as undecided.
-    *
-    * air.pack.unorm.rgb565 is translated above, off AGXCompilerCore's lowering.
-    * The same reading gave the whole of that binary's `formats` table, so the
-    * field layout of air.pack.{s,u}norm.rgb10a2, air.pack.unorm.rgb10 and the
-    * 4444/1555/5551 rows the driver's own blit shaders use is known too -- but
-    * no module of either corpus calls one. The rest take a different path in
-    * that binary and it has not been read: the {s,u}norm NxM family that
-    * initializePackUnpackMap builds out of its own component-count and width
-    * tables (air.pack.unorm4x8.v4f32 and its relatives) goes to buildPackNorm,
-    * and air.pack.unorm4x8.srgb, air.pack.unorm.rg11b10f and
-    * air.pack.unorm.rgb9e5 go to buildPackSRGB, buildPack111110 and
-    * buildPack9995. So this is "not implemented", with the places to read
-    * named, and not "cannot be decided".
-    */
-   /* air.pack.{u,s}norm{4x8,2x16}.v<N>f{16,32} and air.unpack the other way:
-    * Metal's pack_float_to_unorm4x8 and its kin, which are GLSL's packUnorm4x8
-    * and its kin -- clamp, scale, round to nearest, component 0 in the low
-    * bits -- and so NIR's pack_unorm_4x8 and the rest, over 32-bit floats (a
-    * half vector is widened first, exactly). VideoToolbox's scaler
-    * (VTMTSComputeFunction, the live wallpaper's) writes its pixels so.
-    */
-   if ((!strcmp(op, "pack") || !strcmp(op, "unpack")) && n.num >= 2) {
-      const char *f = n.part[1];
-      const bool un = !strcmp(f, "unorm4x8") || !strcmp(f, "unorm2x16");
-      const bool sn = !strcmp(f, "snorm4x8") || !strcmp(f, "snorm2x16");
-      if (un || sn) {
-         const bool x8 = strstr(f, "4x8") != NULL;
-         if (!strcmp(op, "pack")) {
-            nir_def *v = in->num_operands > 1 ? air_get_ssa(c, in->operands[1]) : NULL;
-            if (!v)
-               return false;
-            if (v->bit_size != 32)
-               v = nir_f2f32(&c->b, v);
-            nir_def *r = x8 ? (un ? nir_pack_unorm_4x8(&c->b, v) : nir_pack_snorm_4x8(&c->b, v))
-                            : (un ? nir_pack_unorm_2x16(&c->b, v) : nir_pack_snorm_2x16(&c->b, v));
-            air_set(c, &in->base, air_val_ssa(c, r));
-            return true;
-         }
-         nir_def *w = in->num_operands > 1 ? air_get_ssa(c, in->operands[1]) : NULL;
-         if (!w)
-            return false;
-         nir_def *r = x8 ? (un ? nir_unpack_unorm_4x8(&c->b, w) : nir_unpack_snorm_4x8(&c->b, w))
-                         : (un ? nir_unpack_unorm_2x16(&c->b, w) : nir_unpack_snorm_2x16(&c->b, w));
-         const unsigned want = air_nir_bit_size(c, in->base.type);
-         if (want == 16)
-            r = nir_f2f16(&c->b, r);
-         air_set(c, &in->base, air_val_ssa(c, r));
-         return true;
-      }
-   }
-
-   if (!strcmp(op, "pack"))
-      return air_error(c, "intrinsic: %s -- of Apple's pack family only "
-                          "unorm.rgb565 is translated, because only it occurs; "
-                          "the rest are unread lowerings, not undecided ones", name);
 
    return air_error(c, "intrinsic: %s", name);
 }
