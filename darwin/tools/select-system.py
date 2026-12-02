@@ -45,6 +45,8 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
                        'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders', 'UserNotifications',
                        'Caches')
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
+BLACKPEARL_PACKAGE = ('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
+                      'BlackPearlAssets/assets_BLACKPEARL_SPARROW/BlackPearlModelPackage/BlackPearl.mlpackage/')
 SMALL = 4 << 20
 SKIP_EXT = ('.weights', '.weights_nonane', '.metallib', '.mov', '.pcm', '.scnz', '.espresso.net',
             '.espresso.shape', '.caf', '.m4a', '.aiff', '.mp4', '.heic', '.wav', '.art', '.scube',
@@ -106,6 +108,8 @@ def mode_bits(text):
     return mode
 
 def wanted_file(path, size):
+    if path.startswith(BLACKPEARL_PACKAGE):
+        return True
     lproj = re.search(r'/([^/]+)\.lproj/', path)
     if lproj and lproj.group(1) not in KEEP_LANG:
         return False

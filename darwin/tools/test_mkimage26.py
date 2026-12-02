@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline wallpaper image tests: python3 -m unittest discover -s darwin/tools -p 'test_mkimage26.py'."""
+"""Offline image tests: python3 -m unittest discover -s darwin/tools -p 'test_mkimage26.py'."""
 import importlib.util
 import os
 from pathlib import Path
@@ -11,6 +11,32 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('mkimage26', Path(__file__).with_name('mkimage26.py'))
 image = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(image)
+
+class SelectionTests(unittest.TestCase):
+    def test_pruned_selection_keeps_complete_blackpearl_package(self):
+        package = ('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
+                   'BlackPearlAssets/assets_BLACKPEARL_SPARROW/BlackPearlModelPackage/BlackPearl.mlpackage')
+        package_files = {
+            f'{package}/Manifest.json': 617,
+            f'{package}/Data/com.apple.CoreML/model.mlmodel': 1024,
+            f'{package}/Data/com.apple.CoreML/weights/weight.bin': 3_185_600,
+            f'{package}/Data/nested.mlmodelc/fr.lproj/resource.dat': 5 << 20,
+        }
+        other_files = {
+            f'{package}.backup/Data/com.apple.CoreML/weights/weight.bin': 1024,
+            f'{Path(package).parent}/Other.mlpackage/Data/weights/weight.bin': 1024,
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'rootfs'
+            for rel, size in (package_files | other_files).items():
+                file = root / rel
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open('wb') as out:
+                    out.truncate(size)
+            with patch.multiple(image, ROOT=str(root), I=temp, METAL=False), patch.dict(os.environ, clear=True):
+                selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
+        self.assertEqual(selected, set(package_files))
+
 
 class WallpaperTests(unittest.TestCase):
     def setUp(self):
