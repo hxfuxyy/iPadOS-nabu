@@ -127,6 +127,16 @@ by `make check`. [workbench/README.md](../workbench/README.md) says what each te
 
 The camera, sound, and microphone drivers also compile into host tests that cover their wiring and protocol framing. The Wi-Fi, DSP, GPU and storage drivers have syntax/type checks (`kernel/syntax-check.sh`) and host service/wire tests.
 
+## Nabu USB OTG
+
+`usbhost=1` samples the firmware's PM8150B Type-C policy, OTG enable source and current-limit selector at startup. It logs debounced CC attachment, VBUS thresholds and the DCDC boost command. An Rd sink partner produces `DFP attach (Rd sink partner)`. Use the vSafe5V indication to check connector power. The monitor remains opt-in because the XNU SPMI lock covers kernel transactions only and the resident UEFI charger stack can access the same PMIC.
+
+The nabu Android device tree describes the external port as a USB 2.0 high-speed OTG port on DWC3 at `0x0a600000`, with GIC SPI `0x85` and SMMU stream ID `0x140`. The resident loader polls the firmware gadget for USB Ethernet and the command channel. Switching DWC3 to host requires a loader handoff that stops event polling and drains gadget DMA before XNU takes control, then returns the controller and restarts the gadget on detach or failure. PM8150B needs a single Type-C and charger policy owner that confirms an Rd attach and safe VBUS before enabling the current-limited boost, then disables sourcing on detach or fault. [DWC3 role transition](https://raw.githubusercontent.com/torvalds/linux/master/drivers/usb/dwc3/core.c), [PM8150B VBUS regulator](https://code.googlesource.com/linux/torvalds/linux/+/7acf90feab8b009fde7def08ff2c622d0f10e99f/drivers/regulator/qcom_usb_vbus-regulator.c).
+
+The stock iPad12,1 iPadOS 27.2 (24B119) kernelcache contains `IOUSBHostFamily`, `AppleUSBXHCI` and `AppleSynopsysUSBXHCI`. The Synopsys driver matches Apple `AppleARMIODevice` providers such as `usb-drd,t8030`. The Mach-O kernel extracted from the current HakiOS boot image has an empty prelink info section and lacks these driver identifiers. Native host support therefore needs both a compatible kernel host stack and SM8150-specific platform glue for clocks, PHY, interrupts and DMA. An initial standalone xHCI test can validate the hardware by fetching an 18-byte USB device descriptor and logging the VID/PID before integrating HID or storage.
+
+For the diagnostic test, boot with the existing `usbhost=1` option and collect kernel logs over Wi-Fi or the console. Connect a PC first and confirm `source partner, tablet is sink`, charging and traffic on `en1`. Unplug the PC, connect an unpowered USB-C OTG adapter with a USB keyboard, and check for the DFP attach message and VBUS readings. Repeat with a flash drive, flip the USB-C plug, then remove the adapter and reconnect the PC. Check for detach, then repeat the charging and `en1` checks. For an active host implementation, also require measured 5 V at the adapter, a VID/PID enumeration log for both devices, keyboard input or a successful read from the drive, and VBUS removal on detach.
+
 ## Adding one
 
 [writing-a-driver.md](writing-a-driver.md) is the guide: the rules a driver follows and why, the

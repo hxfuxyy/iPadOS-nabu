@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "../drivers/board/pd_pm8150b.h"
-#include "../drivers/board/typec_pm8150b.h"
+#include "../drivers/board/usbhost_pm8150b.h"
 
 struct pd_model {
 	uint8_t reg[256];
@@ -72,6 +72,21 @@ test_typec(void)
 }
 
 static void
+test_source_vbus(void)
+{
+	uint8_t misc = TYPEC_ATTACHED | TYPEC_DEBOUNCED | TYPEC_LOCAL_SOURCE;
+	enum typec_attachment dfp = typec_attachment(misc, TYPEC_SRC_RD_OPEN);
+	assert(usbhost_vbus_state(dfp, misc, TYPEC_VSAFE0V) == USBHOST_VBUS_SAFE0);
+	assert(usbhost_vbus_state(dfp, misc, 0) == USBHOST_VBUS_WAITING);
+	assert(usbhost_vbus_state(dfp, misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V) == USBHOST_VBUS_SAFE5);
+	assert(usbhost_vbus_state(dfp, misc, TYPEC_VSAFE0V | TYPEC_VSAFE5V) == USBHOST_VBUS_UNEXPECTED);
+	assert(usbhost_vbus_state(dfp, misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE0V) == USBHOST_VBUS_UNEXPECTED);
+	assert(usbhost_vbus_state(TYPEC_PARTNER_SOURCE, TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V) == USBHOST_VBUS_INACTIVE);
+	assert(usbhost_vbus_state(TYPEC_DETACHED, 0, TYPEC_VSAFE0V) == USBHOST_VBUS_INACTIVE);
+	assert(usbhost_vbus_state(TYPEC_FAULT, misc | TYPEC_WATER, TYPEC_VSAFE5V) == USBHOST_VBUS_INACTIVE);
+}
+
+static void
 test_source_caps(void)
 {
 	struct pd_model model = pending_frame(0x31a1);
@@ -134,6 +149,7 @@ int
 main(void)
 {
 	test_typec();
+	test_source_vbus();
 	test_source_caps();
 	test_capture();
 	puts("usbhost PM8150B tests passed");

@@ -10,7 +10,7 @@
 #include "kernel.h"
 #include "log.h"
 #include "pd_pm8150b.h"
-#include "typec_pm8150b.h"
+#include "usbhost_pm8150b.h"
 
 static uint32_t
 rd(vm_offset_t address)
@@ -31,6 +31,10 @@ wr(vm_offset_t address, uint32_t value)
 #define PM8150B_PDPHY         0x217u
 #define DCDC_OTG_COMMAND      0x40
 #define DCDC_OTG_ENABLE       (1u << 0)
+#define DCDC_OTG_LIMIT        0x52
+#define DCDC_OTG_CONFIG       0x53
+#define DCDC_OTG_LIMIT_MASK   0x07u
+#define DCDC_OTG_HW_ENABLE    (1u << 1)
 #define USB_POLL_MS           100u
 
 static struct hakios_spmi arb;
@@ -76,10 +80,35 @@ attachment_name(enum typec_attachment attachment)
 	case TYPEC_UNSTABLE:       return "CC debounce in progress";
 	case TYPEC_FAULT:          return "Type-C fault";
 	case TYPEC_PARTNER_SOURCE: return "source partner, tablet is sink";
-	case TYPEC_PARTNER_SINK:   return "Rd sink partner, OTG candidate";
+	case TYPEC_PARTNER_SINK:   return "DFP attach (Rd sink partner)";
 	case TYPEC_ACCESSORY:      return "accessory or unknown termination";
 	}
 	return "unknown";
+}
+
+static const char *
+vbus_name(enum usbhost_vbus_state state)
+{
+	switch (state) {
+	case USBHOST_VBUS_INACTIVE:   return "no source attach";
+	case USBHOST_VBUS_WAITING:    return "source VBUS unsettled";
+	case USBHOST_VBUS_SAFE0:      return "source VBUS at vSafe0V";
+	case USBHOST_VBUS_SAFE5:      return "source VBUS at vSafe5V";
+	case USBHOST_VBUS_UNEXPECTED: return "inconsistent source VBUS readings";
+	}
+	return "unknown";
+}
+
+static const char *
+typec_mode_name(uint8_t config)
+{
+	switch (config & TYPEC_ROLE_MASK) {
+	case 0:                   return "hardware DRP";
+	case TYPEC_ROLE_SOURCE:   return "source-only";
+	case TYPEC_ROLE_SINK:     return "sink-only";
+	case TYPEC_ROLE_DISABLED: return "disabled";
+	default:                 return "unrecognized";
+	}
 }
 
 static void
@@ -136,10 +165,11 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			int boost = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1) ?
 			    !!(command & DCDC_OTG_ENABLE) : -1;
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
-				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost command=%s\n",
+				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost command=%s; %s\n",
 				    attachment_name(attachment), !!(misc & TYPEC_CC2), !!(misc & TYPEC_VBUS_PRESENT),
 				    !!(sm & TYPEC_VSAFE0V), !!(sm & TYPEC_VSAFE5V),
-				    boost < 0 ? "unavailable" : boost ? "on" : "off");
+				    boost < 0 ? "unavailable" : boost ? "on" : "off",
+				    vbus_name(usbhost_vbus_state(attachment, misc, sm)));
 			}
 			last_state = attachment;
 			last_misc = misc;
@@ -187,8 +217,23 @@ hakios_usbhost_init(void)
 		return;
 	}
 	if (monitor_host) {
+		uint8_t mode;
+		uint8_t otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT + 1];
 		dcdc_observer = find_observer(PM8150B_DCDC);
 		hakios_say("usbhost: monitoring CC and VBUS; DWC3 and boost are firmware-owned\n");
+		if (read_registers(typec_observer, TYPEC_MODE_CFG, &mode, 1)) {
+			hakios_say("usbhost: initial PM8150B Type-C policy %s (0x%02x)\n",
+			    typec_mode_name(mode), (unsigned)mode);
+		} else {
+			hakios_say("usbhost: initial PM8150B Type-C policy unavailable\n");
+		}
+		if (read_registers(dcdc_observer, DCDC_OTG_LIMIT, otg, sizeof(otg))) {
+			hakios_say("usbhost: initial PM8150B OTG enable source %s, current-limit selector %u\n",
+			    otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT] & DCDC_OTG_HW_ENABLE ? "hardware" : "software",
+			    otg[0] & DCDC_OTG_LIMIT_MASK);
+		} else {
+			hakios_say("usbhost: initial PM8150B OTG configuration unavailable\n");
+		}
 	}
 	if (monitor_pd) {
 		pd_observer = find_observer(PM8150B_PDPHY);
