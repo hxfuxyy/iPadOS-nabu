@@ -416,6 +416,8 @@ struct output {
 	void *          handler;                /* a block: ^(CVPixelBufferRef, CMTime) */
 	bool            said_shape;
 	uint64_t        delivered, refused;
+	uint64_t        rate_began;
+	unsigned        rate_frames;
 	CVPixelBufferRef held[HELD];            /* the pictures given last, kept from the pool (see deliver) */
 	unsigned        trace_updates;
 	unsigned        held_next;
@@ -457,7 +459,7 @@ static const struct camera {
 	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.25, 1.8, 1.4, 68.0,
 	  { { 3264, 2456, 30, false, 0, 0, 3264, 2448 }, { 3264, 2456, 30, false, 2048, 1536, 3264, 2448 },
 	    { 3264, 1844, 30, false, 0, 0, 3264, 1836 } }, 0x0229 },
-	{ true, "Front Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 70.0,
+	{ true, "Front Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 78.0,
 	  { { 3744, 3024, 30, true, 0, 0, 2936, 2202 }, { 3744, 3024, 30, true, 2304, 2052, 3008, 1692 },
 	    { 3744, 3024, 30, true, 0, 0, 3200, 1800 } }, 0x0614 },
 #elif defined(HAKIOS_IOS27)
@@ -501,6 +503,7 @@ struct stream {
 	CFStringRef     port;
 	bool            af_now;         /* a focus asked for (AutoFocusNow and the like): a search at the next frame */
 	bool            af_locked;      /* LockAFNow: no search but one asked for */
+	bool            recording;
 	float           af_window[4];   /* AFWindowParams: where to focus, as fractions of the frame (x0, y0, x1, y1) */
 	struct output   out[OUTPUTS];
 	pthread_mutex_t lock;
@@ -642,6 +645,8 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = number_f(MAX_ZOOM);
 	} else if (key_is(key, "ZoomFactor")) {
 		value = number_f(s->zoom);
+	} else if (key_is(key, "VideoRecordingInProgress")) {
+		value = CFRetain(__atomic_load_n(&s->recording, __ATOMIC_RELAXED) ? kCFBooleanTrue : kCFBooleanFalse);
 	} else if (key_is(key, "SupportedColorSpaces")) {
 		CFNumberRef srgb = number_i(0);
 
@@ -843,6 +848,16 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		say_once("stream: a photograph asked for", key, value);
 		return 0;
 	}
+	if (key_is(key, "VideoRecordingInProgress")) {
+		bool recording = value == kCFBooleanTrue;
+		int64_t enabled = 0;
+
+		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
+			recording = CFNumberGetValue(value, kCFNumberSInt64Type, &enabled) && enabled != 0;
+		}
+		__atomic_store_n(&s->recording, recording, __ATOMIC_RELAXED);
+		return 0;
+	}
 	if (key_is(key, "VideoOutputsColorInfo")) {
 		pthread_mutex_lock(&s->lock);
 		if (s->colour_info != NULL) {
@@ -916,6 +931,7 @@ struct render_job {
 	uint32_t format, width, height, pieces;
 	bool still;
 	bool full_bayer;
+	bool preview;
 	volatile uint32_t done;         /* pieces finished (see the wait after dispatch_apply_f) */
 	const uint8_t *y_in, *uv_in;
 	size_t y_in_stride, uv_in_stride;
@@ -926,15 +942,20 @@ render_piece(void *context, size_t i)
 {
 	struct render_job *j = context;
 	/* Each worker owns whole chroma rows and the corresponding pair of luma rows. */
-	uint32_t pairs = (j->height + 1) / 2;
-	uint32_t first = 2 * (pairs * i / j->pieces);
-	uint32_t end = 2 * (pairs * (i + 1) / j->pieces);
+	uint32_t rows = j->preview ? 4 : 2;
+	uint32_t groups = (j->height + rows - 1) / rows;
+	uint32_t first = rows * (groups * i / j->pieces);
+	uint32_t end = rows * (groups * (i + 1) / j->pieces);
 	if (end > j->height) {
 		end = j->height;
 	}
 	if (j->format == PF_BGRA) {
 		isp_render_bgra(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddress(j->pb), CVPixelBufferGetBytesPerRow(j->pb), j->width,
 		    j->height, first, end);
+	} else if (j->preview) {
+		isp_render_preview_nv12(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
+		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
+		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1), j->width, j->height, first, end, j->format == PF_420V);
 	} else if (j->full_bayer) {
 		isp_render_still_nv12(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
 		    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
@@ -1066,6 +1087,8 @@ typedef void (^pixel_buffer_handler)(CVPixelBufferRef, CMTime);
 static void
 let_go(struct output *out)
 {
+	out->rate_began = 0;
+	out->rate_frames = 0;
 	for (unsigned i = 0; i < HELD; i++) {
 		if (out->held[i] != NULL) {
 			CVPixelBufferRelease(out->held[i]);
@@ -1160,6 +1183,8 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	};
 #if defined(HAKIOS_CAMERA_IPAD9)
 	job.full_bayer = pf != PF_BGRA;
+	job.preview = out == &s->out[0] && !s->camera->front && s->format_index == 0 && s->out[2].enabled &&
+	    !__atomic_load_n(&s->recording, __ATOMIC_RELAXED) && pf != PF_BGRA && isp_preview_nv12_supported(width, height);
 #endif
 	uint64_t began = mach_absolute_time();
 
@@ -1182,18 +1207,22 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		}
 		usleep(200);
 	}
-	finish(&job);
-	if (job.still || out->delivered == 0 || out->delivered == 30) {
-		static mach_timebase_info_data_t tb;
+	uint64_t rendered = mach_absolute_time();
+	if (!job.preview) {
+		finish(&job);
+	}
+	if (job.still || out->delivered == 0 || (out == &s->out[0] && (out->rate_frames == 0 || out->rate_frames == 30))) {
+		mach_timebase_info_data_t tb;
 		uint32_t x, y, cw, ch;
 
-		if (tb.denom == 0) {
-			mach_timebase_info(&tb);
-		}
-		double ms = (double)(mach_absolute_time() - began) * tb.numer / tb.denom / 1e6;
+		mach_timebase_info(&tb);
+		uint64_t finished = job.preview ? rendered : mach_absolute_time();
+		double tick_ms = (double)tb.numer / tb.denom / 1e6;
 		isp_crop(isp, f, width, height, &x, &y, &cw, &ch);
-		say("%s %s: %ux%u rendered in %.1f ms, RAW %ux%u crop %ux%u at %u,%u, zoom %.2fx, format FOV %.1f",
-		    s->camera->name, out->name, width, height, ms, f->width, f->height, cw * 2, ch * 2, x * 2, y * 2,
+		say("%s %s: %ux%u rendered in %.1f ms (ISP %.1f, finish %.1f, %s), RAW %ux%u crop %ux%u at %u,%u, zoom %.2fx, "
+		    "format FOV %.1f", s->camera->name, out->name, width, height, (finished - began) * tick_ms,
+		    (rendered - began) * tick_ms, (finished - rendered) * tick_ms,
+		    job.preview ? "half-resolution ISP" : "standard ISP", f->width, f->height, cw * 2, ch * 2, x * 2, y * 2,
 		    isp->zoom, s->camera->fov);
 	}
 	if (CVPixelBufferUnlockBaseAddress(pb, 0) != kCVReturnSuccess) {
@@ -1215,6 +1244,21 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
 
 	((pixel_buffer_handler)out->handler)(pb, pts);
+	if (out == &s->out[0]) {
+		uint64_t now = mach_absolute_time();
+
+		if (out->rate_frames == 0) {
+			out->rate_began = now;
+		} else if (out->rate_frames == 30) {
+			mach_timebase_info_data_t tb;
+
+			mach_timebase_info(&tb);
+			double elapsed = (double)(now - out->rate_began) * tb.numer / tb.denom / 1e9;
+			say("%s %s: %.1f fps delivered over %.2f s", s->camera->name, out->name, 30 / elapsed, elapsed);
+			out->rate_began = now;
+		}
+		out->rate_frames = out->rate_frames >= 30 ? 1 : out->rate_frames + 1;
+	}
 	/*
 	 * The moving picture's buffers are kept for HELD frames after they are given. The preview's pool
 	 * would otherwise hand a buffer straight back -- the graph lets go of it as soon as it has passed

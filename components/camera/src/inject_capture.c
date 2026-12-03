@@ -501,6 +501,7 @@ camera_init(void)
 	replace("FigCaptureSourceConfiguration", "geometricDistortionCorrectionEnabled", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceConfiguration", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceConfiguration", "cinematicFramingEnabled", "B@:", (IMP)no_hdr, NULL);
+	replace("FigCaptureSourceConfiguration", "manualCinematicFramingEnabled", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceVideoFormat", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceVideoFormat", "intelligentDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceVideoFormat", "distortionCompensationSupported", "B@:", (IMP)no_hdr, NULL);

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 typedef struct { double x, y, w, h; } rect;
@@ -216,6 +217,53 @@ hook_layout(void)
 	}
 }
 
+enum { CAM_POSITION_FRONT = 1 };
+
+typedef double (*default_zoom_fn)(id, SEL, id, long, bool);
+static default_zoom_fn original_default_zoom;
+static SEL graph_position;
+
+static double
+default_zoom(id self, SEL sel, id graph, long orientation, bool external_storage)
+{
+	double zoom = original_default_zoom(self, sel, graph, orientation, external_storage);
+
+	if (zoom == 2.0 && graph != nil && ((long (*)(id, SEL))objc_msgSend)(graph, graph_position) == CAM_POSITION_FRONT) {
+		static bool said;
+
+		if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+			say("hakios: Camera: front camera default zoom 1.00x\n");
+		}
+		return 1.0;
+	}
+	return zoom;
+}
+
+static void
+hook_default_zoom(void)
+{
+	char model[32];
+	size_t size = sizeof(model);
+
+	if (sysctlbyname("hw.machine", model, &size, NULL, 0) != 0 ||
+	    (strcmp(model, "iPad12,1") != 0 && strcmp(model, "iPad12,2") != 0)) {
+		return;
+	}
+	Class prefs = objc_getClass("CAMUserPreferences");
+	Class graph = objc_getClass("CAMCaptureGraphConfiguration");
+	SEL zoom = sel_registerName("defaultZoomFactorForGraphConfiguration:captureOrientation:outputToExternalStorage:");
+	Method method = class_getInstanceMethod(prefs, zoom);
+
+	graph_position = sel_registerName("devicePosition");
+	Method position = class_getInstanceMethod(graph, graph_position);
+	if (method == NULL || position == NULL || strcmp(method_getTypeEncoding(method), "d36@0:8@16q24B32") != 0 ||
+	    strcmp(method_getTypeEncoding(position), "q16@0:8") != 0) {
+		say("hakios: Camera: front camera default zoom selectors unavailable\n");
+		return;
+	}
+	original_default_zoom = (default_zoom_fn)method_setImplementation(method, (IMP)default_zoom);
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -224,7 +272,11 @@ camera_app_init(void)
 	Class layer = objc_getClass("CALayer");
 	Method bounds, frame;
 
-	if (name == NULL || strcmp(name, "Camera") != 0 || layer == Nil) {
+	if (name == NULL || strcmp(name, "Camera") != 0) {
+		return;
+	}
+	hook_default_zoom();
+	if (layer == Nil) {
 		return;
 	}
 	preview_class = objc_getClass("AVCaptureVideoPreviewLayer");

@@ -466,7 +466,7 @@ lsc_at(const struct isp *isp, float u, float v, float g[3])
 /* one line of the picture as 8-bit R, G, B */
 static void
 render_line(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
-    uint32_t row, uint8_t *rgb)
+    uint32_t row, uint8_t *rgb, bool interpolate)
 {
 	uint32_t x0, y0, cw, ch, cells_w = f->width / 2, cells_h = f->height / 2;
 	int r, b;
@@ -478,7 +478,7 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	if (isp->turned) {
 		row = height - 1 - row;         /* (and each line from its end, below) */
 	}
-	if (cw < width && ch < height) {
+	if (interpolate && cw < width && ch < height) {
 		/*
 		 * Magnified (the zoom): each pixel between the four cells around it. The nearest cell blown up
 		 * to a square of pixels showed every cell's own colour, its noise and the colours a 2x2 cell
@@ -519,9 +519,10 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 		}
 		return;
 	}
-	uint32_t cy = y0 + (uint32_t)((uint64_t)row * ch / height);
+	uint32_t cy = y0 + (uint32_t)(((uint64_t)row * ch + (interpolate ? 0 : ch / 2)) / height);
 	const uint8_t *top = raw + (size_t)cy * 2 * f->stride;
 	uint64_t step = ((uint64_t)cw << 16) / width, at = (uint64_t)x0 << 16;
+	at += interpolate ? 0 : step / 2;
 	float v_pos = cells_h > 1 ? (float)cy / (cells_h - 1) : 0, gains[3] = { 1, 1, 1 };
 
 	for (uint32_t x = 0; x < width; x++, at += step) {
@@ -592,10 +593,97 @@ isp_render_nv12(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		bool second = row + 1 < height;
 
-		render_line(isp, f, raw, width, height, row, line[0]);
-		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1]);
+		render_line(isp, f, raw, width, height, row, line[0], true);
+		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1], true);
 		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
+	}
+}
+
+#define PREVIEW_MAX_WIDTH 4096
+
+struct preview_rows {
+	uint8_t y[2][PREVIEW_MAX_WIDTH / 2], uv[PREVIEW_MAX_WIDTH / 2];
+};
+
+static void
+preview_pair(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
+    uint32_t row, struct preview_rows *out, bool video_range)
+{
+	uint8_t rgb[2][3 * (PREVIEW_MAX_WIDTH / 2)];
+	bool interpolate = isp->zoom > 1.25f;
+
+	render_line(isp, f, raw, width, height, row, rgb[0], interpolate);
+	render_line(isp, f, raw, width, height, row + 1, rgb[1], interpolate);
+	nv12_pair(rgb[0], rgb[1], width, out->y[0], out->y[1], out->uv, video_range);
+}
+
+static void
+preview_scale_row(const uint8_t *a, const uint8_t *b, uint8_t *out, uint32_t bytes, uint32_t channels)
+{
+	uint32_t previous[2];
+
+	for (uint32_t c = 0; c < channels; c++) {
+		previous[c] = 3u * a[c] + b[c];
+		out[c] = (previous[c] + 2u) >> 2;
+	}
+	for (uint32_t x = channels; x < bytes; x += channels) {
+		for (uint32_t c = 0; c < channels; c++) {
+			uint32_t current = 3u * a[x + c] + b[x + c];
+
+			out[2 * x - channels + c] = (3u * previous[c] + current + 8u) >> 4;
+			out[2 * x + c] = (previous[c] + 3u * current + 8u) >> 4;
+			previous[c] = current;
+		}
+	}
+	for (uint32_t c = 0; c < channels; c++) {
+		out[2 * bytes - channels + c] = (previous[c] + 2u) >> 2;
+	}
+}
+
+bool
+isp_preview_nv12_supported(uint32_t width, uint32_t height)
+{
+	return width >= 4 && width <= PREVIEW_MAX_WIDTH && height >= 4 && ((width | height) & 3) == 0;
+}
+
+void
+isp_render_preview_nv12(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint8_t *y, size_t y_stride,
+    uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row, bool video_range)
+{
+	struct preview_rows rows[3];
+	struct preview_rows *current = &rows[0], *previous = current, *next = &rows[1];
+	uint32_t half_width = width / 2, half_height = height / 2;
+
+	if (first_row >= end_row) {
+		return;
+	}
+	preview_pair(isp, f, raw, half_width, half_height, first_row / 2, current, video_range);
+	if (first_row > 0) {
+		previous = &rows[2];
+		preview_pair(isp, f, raw, half_width, half_height, first_row / 2 - 2, previous, video_range);
+	}
+	for (uint32_t row = first_row; row < end_row; row += 4) {
+		if (row + 4 < height) {
+			preview_pair(isp, f, raw, half_width, half_height, row / 2 + 2, next, video_range);
+		} else {
+			next = current;
+		}
+		uint8_t *y_out = y + (size_t)row * y_stride;
+		uint8_t *uv_out = uv + (size_t)(row / 2) * uv_stride;
+
+		preview_scale_row(current->y[0], previous->y[row != 0], y_out, half_width, 1);
+		preview_scale_row(current->y[0], current->y[1], y_out + y_stride, half_width, 1);
+		preview_scale_row(current->y[1], current->y[0], y_out + 2 * y_stride, half_width, 1);
+		preview_scale_row(current->y[1], next->y[row + 4 == height], y_out + 3 * y_stride, half_width, 1);
+		preview_scale_row(current->uv, previous->uv, uv_out, half_width, 2);
+		preview_scale_row(current->uv, next->uv, uv_out + uv_stride, half_width, 2);
+
+		struct preview_rows *spare = previous == current ? &rows[2] : previous;
+
+		previous = current;
+		current = next;
+		next = spare;
 	}
 }
 
@@ -611,7 +699,7 @@ isp_render_bgra(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	for (uint32_t row = first_row; row < end_row && row < height; row++) {
 		uint8_t *o = out + (size_t)row * stride;
 
-		render_line(isp, f, raw, width, height, row, line);
+		render_line(isp, f, raw, width, height, row, line, true);
 		for (uint32_t x = 0; x < width; x++) {
 			o[4 * x] = line[3 * x + 2];
 			o[4 * x + 1] = line[3 * x + 1];
