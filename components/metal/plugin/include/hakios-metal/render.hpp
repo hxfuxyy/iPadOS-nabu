@@ -151,6 +151,7 @@ enum class VertexStep : uint32_t { kConstant = 0, kPerVertex = 1, kPerInstance =
 
 constexpr uint32_t kMaxVertexAttributes = 31;
 constexpr uint32_t kMaxVertexBuffers = 31;
+constexpr uint32_t kMaxVertexTextureSlots = 16;
 
 struct VertexAttribute {
     VertexFormat format = VertexFormat::kInvalid;

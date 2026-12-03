@@ -863,10 +863,12 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         kept.wrapped = t != nullptr;
         return t;
     }
-    if (s.planes > 1) {
-        refuse(why, name + " has " + n(s.planes) + " planes: a single-plane surface is what is served");
+    if (s.planes > 1 && chroma == nullptr) {
+        refuse(why, name + " has " + n(s.planes) + " planes and no plane's place in it was given");
         return nullptr;
     }
+    const uint64_t rowsAt = s.planes > 1 ? chroma->offset : s.offset;
+    const uint32_t pitch = s.planes > 1 ? chroma->rowBytes : s.rowBytes;
     if (desc.width == 0 || desc.height == 0 || desc.width > s.width || desc.height > s.height) {
         refuse(why, "a " + n(desc.width) + " x " + n(desc.height) + " texture over the " + n(s.width) + " x " + n(s.height) + " " + name);
         return nullptr;
@@ -890,21 +892,21 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     }
     const bool plainColour = info->blockW == 1 && !info->depth && !info->twoPlane;
     const bool rowFits = uint64_t(desc.width) * info->bytesPerPixel <= uint64_t(s.width) * surfaceBytes;
-    if (s.pixelFormat != 0 && !(surfaceBytes != 0 && plainColour && (info->bytesPerPixel == surfaceBytes || (info->bytesPerPixel > surfaceBytes && rowFits)))) {
+    if (s.planes <= 1 && s.pixelFormat != 0 && !(surfaceBytes != 0 && plainColour && (info->bytesPerPixel == surfaceBytes || (info->bytesPerPixel > surfaceBytes && rowFits)))) {
         refuse(why, name + "'s pixel format " + n(s.pixelFormat) + " is not " + info->name + "'s: a surface is read in a colour format of the bytes a "
                         "pixel its FourCC names ('BGRA' and 'RGBA' 4, 'LA08' and 'L00h' 2, 'L008' 1, 'L00f' 4, 'RGhA' 8, 'RGfA' 16 ...)");
         return nullptr;
     }
-    if (s.rowBytes % 64 != 0 || s.offset % 64 != 0 || uint64_t(s.rowBytes) < uint64_t(desc.width) * info->bytesPerPixel ||
-        uint64_t(s.offset) + uint64_t(s.rowBytes) * desc.height > s.size) {
-        refuse(why, name + "'s rows of " + n(s.rowBytes) + " bytes from offset " + n(s.offset) + " in its " + n(s.size) +
+    if (pitch % 64 != 0 || rowsAt % 64 != 0 || uint64_t(pitch) < uint64_t(desc.width) * info->bytesPerPixel ||
+        rowsAt + uint64_t(pitch) * desc.height > s.size) {
+        refuse(why, name + "'s rows of " + n(pitch) + " bytes from offset " + std::to_string(rowsAt) + " in its " + n(s.size) +
                         " bytes: the GPU wants a pitch and a start that are multiples of 64 bytes, rows that hold the width, and the rows inside the surface");
         return nullptr;
     }
     uint32_t pitchAlign = 0;
-    while (pitchAlign < log2u(info->bytesPerPixel) && s.rowBytes % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
+    while (pitchAlign < log2u(info->bytesPerPixel) && pitch % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
     kept.wrapped = true;
-    return adopt(new Texture(std::move(buffer), desc, info, s.rowBytes, s.offset, pitchAlign, surfaceId));
+    return adopt(new Texture(std::move(buffer), desc, info, pitch, rowsAt, pitchAlign, surfaceId));
 }
 
 std::shared_ptr<Texture> Texture::wrapTwoPlanes(std::shared_ptr<Buffer> buffer, const SurfaceInfo& s, const std::string& name, const TextureDesc& desc,

@@ -613,6 +613,7 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 - (hakios_metal_texture *)hakiosTexture;
 - (void)hakiosSetIOSurface:(IOSurfaceRef)surface plane:(NSUInteger)plane;
 - (void)hakiosShadow:(IOSurfaceRef)surface;
+- (void)hakiosShadow:(IOSurfaceRef)surface plane:(NSUInteger)plane;
 - (BOOL)hakiosIsShadow;
 - (BOOL)hakiosIsTurned;
 - (void)hakiosTurnInto:(hakios_metal_cb *)cb;
@@ -1939,6 +1940,35 @@ static void
 hm_dump_refused(const char *label, id function)
 {
 	hm_dump_function(label, function, "metal_dump=refused", NULL, 0);
+}
+
+static uint8_t *
+hm_surface_rows(IOSurfaceRef surface, NSUInteger plane, size_t *rowBytes, size_t *rows)
+{
+	if (IOSurfaceGetPlaneCount(surface) > 1) {
+		*rowBytes = IOSurfaceGetBytesPerRowOfPlane(surface, plane);
+		*rows = IOSurfaceGetHeightOfPlane(surface, plane);
+		return IOSurfaceGetBaseAddressOfPlane(surface, plane);
+	}
+	*rowBytes = IOSurfaceGetBytesPerRow(surface);
+	*rows = IOSurfaceGetHeight(surface);
+	return IOSurfaceGetBaseAddress(surface);
+}
+
+static BOOL
+hm_surface_rows_unaligned(IOSurfaceRef surface, NSUInteger plane)
+{
+	const size_t planes = IOSurfaceGetPlaneCount(surface);
+
+	if (planes <= 1) {
+		return plane == 0 && IOSurfaceGetBytesPerRow(surface) % 64 != 0;
+	}
+	if (plane >= planes) {
+		return NO;
+	}
+	const uintptr_t at = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface, plane) - (uintptr_t)IOSurfaceGetBaseAddress(surface);
+
+	return IOSurfaceGetBytesPerRowOfPlane(surface, plane) % 64 != 0 || at % 64 != 0;
 }
 
 @implementation HakiosMetalDevice
@@ -4527,24 +4557,44 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 		 * driver does not hold it to the usage. A surface's rows are linear, so a render target costs nothing here;
 		 * one is added wherever the core takes it for the format, and the usage asked for is the fallback. */
 		texture = NULL;
-		if ((usage & MTLTextureUsageRenderTarget) == 0) {
-			texture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],
-								     (unsigned)[descriptor width], (unsigned)[descriptor height],
-								     (unsigned)(usage | MTLTextureUsageRenderTarget));
-			if (texture != NULL) {
-				usage |= MTLTextureUsageRenderTarget;
+		if (IOSurfaceGetPlaneCount(surface) > 1 && plane < IOSurfaceGetPlaneCount(surface)) {
+			const uint64_t at = (uint64_t)((const uint8_t *)IOSurfaceGetBaseAddressOfPlane(surface, plane) -
+						       (const uint8_t *)IOSurfaceGetBaseAddress(surface));
+			const unsigned rowBytes = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, plane);
+
+			if ((usage & MTLTextureUsageRenderTarget) == 0) {
+				texture = hakios_metal_texture_new_iosurface_plane(_gpu, IOSurfaceGetID(surface), (unsigned)plane,
+										   (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],
+										   (unsigned)[descriptor height],
+										   (unsigned)(usage | MTLTextureUsageRenderTarget), at, rowBytes);
+				if (texture != NULL) {
+					usage |= MTLTextureUsageRenderTarget;
+				}
+			}
+			if (texture == NULL) {
+				texture = hakios_metal_texture_new_iosurface_plane(_gpu, IOSurfaceGetID(surface), (unsigned)plane,
+										   (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],
+										   (unsigned)[descriptor height], (unsigned)usage, at, rowBytes);
+			}
+		} else {
+			if ((usage & MTLTextureUsageRenderTarget) == 0) {
+				texture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],
+									     (unsigned)[descriptor width], (unsigned)[descriptor height],
+									     (unsigned)(usage | MTLTextureUsageRenderTarget));
+				if (texture != NULL) {
+					usage |= MTLTextureUsageRenderTarget;
+				}
+			}
+			if (texture == NULL) {
+				texture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],
+									     (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)usage);
 			}
 		}
-		if (texture == NULL) {
-			texture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],
-								     (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)usage);
-		}
 	}
-	if (texture == NULL && IOSurfaceGetPlaneCount(surface) <= 1 && IOSurfaceGetBytesPerRow(surface) % 64 != 0 &&
+	if (texture == NULL && hm_surface_rows_unaligned(surface, plane) &&
 	    ([descriptor usage] == MTLTextureUsageUnknown ||
 	     ([descriptor usage] & ~MTLTextureUsagePixelFormatView & ~MTLTextureUsageShaderRead & ~MTLTextureUsageRenderTarget &
-	      ~MTLTextureUsageShaderWrite) == 0) &&
-	    plane == 0) {
+	      ~MTLTextureUsageShaderWrite) == 0)) {
 		/* rows the GPU cannot take where they lie: a copy of them (-hakiosShadow:), made again when the surface
 		 * changes. Whatever writes the copy -- a kernel, or a pass drawing into it, which backboardd does with the
 		 * App Library's snapshot (4512-byte rows) whatever usage it asked for -- goes back into the surface when its
@@ -4561,10 +4611,19 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 							       (unsigned)[descriptor height], 1, (unsigned)copyUsage);
 		}
 		if (copy != NULL) {
+			size_t planeRow = 0, planeRows = 0;
+
+			(void)hm_surface_rows(surface, plane, &planeRow, &planeRows);
+			if ((uint64_t)[descriptor width] * hakios_metal_texture_bytes_per_pixel(copy) > planeRow || [descriptor height] > planeRows) {
+				hakios_metal_texture_free(copy);
+				copy = NULL;
+			}
+		}
+		if (copy != NULL) {
 			HM_ONCE("a texture over an IOSurface of rows the GPU cannot take (%zu bytes) is a copy of them, made again when the "
 				"surface changes\n", IOSurfaceGetBytesPerRow(surface));
 			t = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:copy descriptor:descriptor usage:copyUsage];
-			[t hakiosShadow:surface];
+			[t hakiosShadow:surface plane:plane];
 			return t;
 		}
 	}
@@ -5112,7 +5171,9 @@ HM_REFUSES_OUT_LOUD
 	 * when it is encoded -- before the last one's command buffer has written back when the GPU is busy. Writing a
 	 * whole copy back then put its stale rows over what the other pass drew: black bands that moved from frame to
 	 * frame. Against the base, each copy carries only its own drawing, and passes into different parts merge. */
-	const size_t bytes = IOSurfaceGetBytesPerRow(_iosurface) * IOSurfaceGetHeight(_iosurface);
+	size_t rowBytes = 0, rows = 0;
+	(void)hm_surface_rows(_iosurface, _iosurfacePlane, &rowBytes, &rows);
+	const size_t bytes = rowBytes * rows;
 	const double began = hm_now();
 	uint8_t *now = malloc(bytes);
 
@@ -5120,11 +5181,11 @@ HM_REFUSES_OUT_LOUD
 		free(now);
 		return;
 	}
-	uint8_t *surface = IOSurfaceGetBaseAddress(_iosurface);
+	uint8_t *surface = hm_surface_rows(_iosurface, _iosurfacePlane, &rowBytes, &rows);
 
 	memcpy(now, _shadowBase != NULL ? _shadowBase : surface, bytes);
 	(void)hakios_metal_texture_read(_texture, 0, 0, hakios_metal_texture_width(_texture), hakios_metal_texture_height(_texture), now,
-					(uint64_t)IOSurfaceGetBytesPerRow(_iosurface));
+					(uint64_t)rowBytes);
 	if (_shadowBase == NULL) {
 		memcpy(surface, now, bytes);
 	} else {
@@ -5143,7 +5204,12 @@ HM_REFUSES_OUT_LOUD
 
 - (void)hakiosShadow:(IOSurfaceRef)surface
 {
-	[self hakiosSetIOSurface:surface plane:0];
+	[self hakiosShadow:surface plane:0];
+}
+
+- (void)hakiosShadow:(IOSurfaceRef)surface plane:(NSUInteger)plane
+{
+	[self hakiosSetIOSurface:surface plane:plane];
 	_shadow = YES;
 	_shadowSeed = IOSurfaceGetSeed(surface) + 1;   /* (not the surface's seed: the first refresh copies) */
 	[self hakiosRefreshShadow];
@@ -5238,17 +5304,20 @@ static uint8_t hm_clamp8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_
 	if (_ycbcr != 0) {
 		[self hakiosConvertYCbCr];
 	} else {
+		size_t rowBytes = 0, rows = 0;
+		const uint8_t *from = hm_surface_rows(_iosurface, _iosurfacePlane, &rowBytes, &rows);
+
 		(void)hakios_metal_texture_replace(_texture, 0, 0, hakios_metal_texture_width(_texture), hakios_metal_texture_height(_texture),
-						   IOSurfaceGetBaseAddress(_iosurface), (uint64_t)IOSurfaceGetBytesPerRow(_iosurface));
+						   from, (uint64_t)rowBytes);
 		/* a copy something writes keeps what it took, for -hakiosWriteBackShadow to tell its own drawing from */
 		if ((_usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget)) != 0) {
-			const size_t bytes = IOSurfaceGetBytesPerRow(_iosurface) * IOSurfaceGetHeight(_iosurface);
+			const size_t bytes = rowBytes * rows;
 
 			if (_shadowBase == NULL) {
 				_shadowBase = malloc(bytes);
 			}
 			if (_shadowBase != NULL) {
-				memcpy(_shadowBase, IOSurfaceGetBaseAddress(_iosurface), bytes);
+				memcpy(_shadowBase, from, bytes);
 			}
 		}
 	}

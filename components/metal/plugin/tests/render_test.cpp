@@ -346,7 +346,7 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         refused(r, p, pass, d, "hand_fs stores through texture 2 as an image: images in a draw (the 3D IBO table) are not served");
         p = handProgram();
         p.fs.k.samplerMask = 1u << 16;
-        refused(r, p, pass, d, "hand_fs names texture or sampler indices past 15: the tables hold 16");
+        refused(r, p, pass, d, "hand_fs names texture or sampler indices past the tables: 32 textures, 16 samplers");
         p = handProgram();
         p.fs.k.driverParamsOffsetVec4 = 0;
         refused(r, p, pass, d, "hand_fs reads driver params at vec4 0: only a vertex stage's are served");
@@ -3299,10 +3299,10 @@ TEST(a_draw_samples_a_texture_through_the_fs_prefetch) {
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_FS_TEX_SAMP + 1)) << 32;
     CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt);
-    CHECK_EQ(sampAt, e.table->gpuAddress() + render::kTableFsAt + 16 * 64);
+    CHECK_EQ(sampAt, e.table->gpuAddress() + render::kTableFsAt + kMaxTextureSlots * 64);
     TexConst want = tex->sampledDescriptor();
     CHECK(memcmp(e.tableWords() + render::kTableFsAt / 4, want.dword, sizeof want.dword) == 0);
-    CHECK(memcmp(e.tableWords() + (render::kTableFsAt + 16 * 64) / 4, smp.words, 16) == 0);
+    CHECK(memcmp(e.tableWords() + (render::kTableFsAt + kMaxTextureSlots * 64) / 4, smp.words, 16) == 0);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NTEX__MASK) >> A6XX_SP_FS_CONFIG_NTEX__SHIFT, 1u);
     CHECK_EQ((e.reg(REG_A6XX_SP_FS_CONFIG) & A6XX_SP_FS_CONFIG_NSAMP__MASK) >> A6XX_SP_FS_CONFIG_NSAMP__SHIFT, 1u);
     bool sampLoad = false, texLoad = false;
@@ -3349,7 +3349,7 @@ TEST(a_draw_samples_a_texture_in_the_vertex_stage) {
     CHECK_EQ(e.reg(REG_A6XX_SP_FS_TEX_COUNT), 0u);
     const uint64_t texAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_CONST + 1)) << 32;
     const uint64_t sampAt = uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP)) | uint64_t(e.reg(REG_A6XX_SP_VS_TEX_SAMP + 1)) << 32;
-    CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt + 16 * 64 + 16 * 16);
+    CHECK_EQ(texAt, e.table->gpuAddress() + render::kTableFsAt + kMaxTextureSlots * 64 + kMaxSamplerSlots * 16);
     CHECK_EQ(sampAt, texAt + 16 * 64);
     TexConst want = tex->sampledDescriptor(), twin = other->sampledDescriptor();
     CHECK(memcmp(want.dword, twin.dword, sizeof want.dword) != 0);
@@ -3891,7 +3891,7 @@ TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
         two.format = PixelFormat::kRG8Unorm;
         refusedWith(2, two, "IOSurface 2's pixel format 1380401729 is not RG8Unorm's");
     }
-    refusedWith(3, d, "IOSurface 3 has 2 planes: a single-plane surface is what is served");
+    refusedWith(3, d, "IOSurface 3 has 2 planes and no plane's place in it was given");
     refusedWith(5, d, "a 64 x 64 texture over the 32 x 32 IOSurface 5");
     r.fake->addSurface(6, 64, 64, 128, 0x4c413038u);
     TextureDesc la = d;
@@ -4964,7 +4964,7 @@ TEST(a_draw_samples_a_depth_texture_through_a_compare_sampler) {
     const uint32_t* texWords = e.tableWords() + render::kTableFsAt / 4;
     CHECK_EQ((texWords[0] & A6XX_TEX_CONST_0_TILE_MODE__MASK) >> A6XX_TEX_CONST_0_TILE_MODE__SHIFT, uint32_t(TILE6_3));
     CHECK((texWords[3] & A6XX_TEX_CONST_3_TILE_ALL) != 0);
-    CHECK_EQ((e.tableWords()[(render::kTableFsAt + 16 * 64) / 4 + 1] & A6XX_TEX_SAMP_1_COMPARE_FUNC__MASK) >> A6XX_TEX_SAMP_1_COMPARE_FUNC__SHIFT, 1u);
+    CHECK_EQ((e.tableWords()[(render::kTableFsAt + kMaxTextureSlots * 64) / 4 + 1] & A6XX_TEX_SAMP_1_COMPARE_FUNC__MASK) >> A6XX_TEX_SAMP_1_COMPARE_FUNC__SHIFT, 1u);
     auto cb = drawOnce(r, p, pass, wholeDraw(6), render::Options{}, Bindings{}, fsb);
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
@@ -5537,6 +5537,31 @@ TEST(a_gmem_pass_split_by_a_draw_stores_what_dontcare_would_drop) {
         CHECK_EQ(cb->counts().passes, split ? 2u : 1u);
         CHECK_EQ(s.tileStores, split ? 1u : 0u);
     }
+}
+
+TEST(profiled_draws_in_a_gmem_pass_are_timed_in_its_last_bin_and_scaled_by_its_bins) {
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    auto cb = r.queue->commandBuffer();
+    cb->setProfile(true);
+    cb->setProfileDraws(true);
+    CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+    CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    const auto d = cb->drawTimes();
+    CHECK_EQ(d.size(), size_t(2));
+    for (const auto& x : d) {
+        CHECK(x.inBin && x.slot >= 0);
+        CHECK(x.name.find(" bins, times them)") != std::string::npos);
+    }
+    CHECK_EQ(coordsWrong(*t), 0u);
 }
 
 TEST(a_pass_of_two_attachments_in_gmem_loads_and_stores_those_drawn) {

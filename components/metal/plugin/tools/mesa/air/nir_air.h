@@ -124,7 +124,7 @@ struct air_sampler_state {
  * air_resource.null_texture), and inventing one that nothing can bind would be
  * worse than refusing to.
  */
-#define AIR_MAX_TEXTURES 16
+#define AIR_MAX_TEXTURES 32
 
 struct air_resource {
    enum air_resource_kind kind;

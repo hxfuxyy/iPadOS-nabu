@@ -97,7 +97,7 @@ public:
     };
     static constexpr uint32_t kMaxProfiled = 64;
     void setProfile(bool on) { profile_ = on; }
-    struct DrawTime { std::string name; double us; uint32_t pass = 0, area[4] = {}; int32_t slot = -1; };
+    struct DrawTime { std::string name; double us; uint32_t pass = 0, area[4] = {}; int32_t slot = -1; bool inBin = false; };
     static constexpr uint32_t kMaxProfiledDraws = 512;
     void setProfileDraws(bool on) { profileDraws_ = on; }
     std::vector<DrawTime> drawTimes() const;
@@ -147,7 +147,7 @@ private:
     std::vector<DrawTime> drawsProfiled_;
     uint32_t timedDraws_ = 0;
     std::shared_ptr<Buffer> drawStamps_;
-    void drawStamp(uint32_t slot);
+    void drawStamp(uint32_t slot, pm4::Stream* into = nullptr);
     bool gmem_ = true;
     uint32_t gmemOff_ = 0;
     uint32_t gmemMinDraws_ = 0;

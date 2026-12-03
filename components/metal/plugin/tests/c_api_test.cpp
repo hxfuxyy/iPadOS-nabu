@@ -319,7 +319,7 @@ TEST(c_api_texture_dispatch) {
     cb = hakios_metal_cb_new(q);
     hakios_metal_texture* swapped[2] = {in, out};
     CHECK_EQ(hakios_metal_cb_dispatch2(cb, k, groups, threads, nullptr, nullptr, 0, swapped, 2, nullptr, 0), -1);
-    CHECK(strstr(hakios_metal_error(), "texture 0 was made without shader-write usage; tex_copy writes it") != nullptr);
+    CHECK(strstr(hakios_metal_error(), "texture 1 was made without shader-read usage; tex_copy reads it") != nullptr);
     hakios_metal_cb_free(cb);
     cb = hakios_metal_cb_new(q);
     hakios_metal_texture* both[2] = {out, in};
@@ -736,7 +736,7 @@ TEST(c_api_texture_over_an_iosurface_refuses_by_name) {
     CHECK(hakios_metal_texture_new_iosurface(d, 1234, 0, 80, 64, 64, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET) == nullptr);
     CHECK(strstr(hakios_metal_error(), "IOSurface 1234: the driver gave no buffer for it: no such surface") != nullptr);
     CHECK(hakios_metal_texture_new_iosurface(d, 1234, 1, 80, 64, 64, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET) == nullptr);
-    CHECK(strstr(hakios_metal_error(), "plane 1 of IOSurface 1234: a single-plane surface (plane 0) is what is served") != nullptr);
+    CHECK(strstr(hakios_metal_error(), "plane 1 of IOSurface 1234 with no place in the surface given for it") != nullptr);
     hakios_metal_close(d);
 }
 

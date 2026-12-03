@@ -163,8 +163,8 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         ubos.push_back(d[0]);
         ubos.push_back(d[1]);
     }
-    if (k.numTextureSlots > kMaxTextureSlots || (k.samplerMask >> kMaxTextureSlots) != 0) {
-        return refuse(why, std::string(k.name) + " names texture or sampler indices past " + n(kMaxTextureSlots - 1) + ": the tables hold " + n(kMaxTextureSlots));
+    if (k.numTextureSlots > kMaxTextureSlots || (k.samplerMask >> kMaxSamplerSlots) != 0) {
+        return refuse(why, std::string(k.name) + " names texture or sampler indices past the tables: " + n(kMaxTextureSlots) + " textures, " + n(kMaxSamplerSlots) + " samplers");
     }
     a6xx_threadsize threadsize = k.doubleThreadsize ? THREAD128 : THREAD64;
     uint32_t subgroup = k.doubleThreadsize ? 2 * kThreadsizeBase : kThreadsizeBase;
@@ -211,7 +211,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
                 return refuse(why, std::string(k.name) + " addresses texture " + n(i) + " as an image, and it is compressed: " +
                                        "an image is loaded and stored through linear rows alone on this GPU");
             }
-            if (t.write && (tex->usage() & kTextureUsageWrite) == 0) {
+            if (t.write && (tex->usage() & kTextureUsageWrite) == 0 && (tex->info().depth || tex->info().blockW > 1)) {
                 return refuse(why, "texture " + n(i) + " was made without shader-write usage; " + k.name + " writes it");
             }
             if (t.read && (tex->usage() & kTextureUsageRead) == 0) {
@@ -265,7 +265,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
     uint32_t numTex = k.numTextureSlots, numSampDesc = 0;
     if (numTex != 0) {
         memset(tableCpu + kTableTexConstAt, 0, kMaxTextureSlots * 64);
-        memset(tableCpu + kTableTexSampAt, 0, kMaxTextureSlots * 16);
+        memset(tableCpu + kTableTexSampAt, 0, kMaxSamplerSlots * 16);
         for (uint32_t t = 0; t < numTex; t++) {
             if (k.textures[t].kind != kTexSampled) continue;
             const Texture* tex = nullptr;
@@ -276,7 +276,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             memcpy(tableCpu + kTableTexConstAt + 64 * t, d.dword, sizeof d.dword);
         }
         numSampDesc = 1;
-        for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
+        for (uint32_t m = 0; m < kMaxSamplerSlots; m++) {
             if ((k.samplerMask >> m) & 1) numSampDesc = m + 1;
         }
         for (uint32_t m = 0; m < numSampDesc; m++) {

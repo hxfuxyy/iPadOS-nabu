@@ -184,9 +184,9 @@ bool walkTextures(nir_shader* nir, Kernel& k, uint32_t* highestSampler, std::str
                     t->bits = 0;
                     t->read = 1;
                     if (nir_tex_instr_need_sampler(tex)) {
-                        if (tex->sampler_index >= kMaxTextureSlots) {
+                        if (tex->sampler_index >= kMaxSamplerSlots) {
                             return refuse(why, name + " addresses sampler " + std::to_string(tex->sampler_index) + ": the tables hold " +
-                                                   std::to_string(kMaxTextureSlots) + " (0 to " + std::to_string(kMaxTextureSlots - 1) + ")");
+                                                   std::to_string(kMaxSamplerSlots) + " (0 to " + std::to_string(kMaxSamplerSlots - 1) + ")");
                         }
                         k.samplerMask |= 1u << tex->sampler_index;
                         if (!anySampler || tex->sampler_index > *highestSampler) *highestSampler = tex->sampler_index;

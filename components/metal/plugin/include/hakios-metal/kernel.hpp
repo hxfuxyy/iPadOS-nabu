@@ -22,7 +22,8 @@ constexpr uint32_t kNoRegid = 0xfc;
 constexpr uint32_t kNoConstRegid = 0xff;
 constexpr uint32_t kMaxUboRanges = 32;
 constexpr uint32_t kMaxBufs = 4;
-constexpr uint32_t kMaxTextureSlots = 16;
+constexpr uint32_t kMaxTextureSlots = 32;
+constexpr uint32_t kMaxSamplerSlots = 16;
 
 enum KernelTextureKind : uint8_t {
     kTexNone = 0,

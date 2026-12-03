@@ -142,8 +142,9 @@ bool checkStage(const Stage& s, std::string* why) {
             return refuse(why, name() + " stores through texture " + n(i) + " as an image: images in a draw (the 3D IBO table) are not served");
         }
     }
-    if (k.numTextureSlots > kMaxTextureSlots || (k.samplerMask >> kMaxTextureSlots) != 0) {
-        return refuse(why, name() + " names texture or sampler indices past " + n(kMaxTextureSlots - 1) + ": the tables hold " + n(kMaxTextureSlots));
+    if (k.numTextureSlots > (s.kind == kStageVertex ? kMaxVertexTextureSlots : kMaxTextureSlots) || (k.samplerMask >> kMaxSamplerSlots) != 0) {
+        return refuse(why, name() + " names texture or sampler indices past the tables: " +
+                               n(s.kind == kStageVertex ? kMaxVertexTextureSlots : kMaxTextureSlots) + " textures, " + n(kMaxSamplerSlots) + " samplers");
     }
     for (uint32_t i = k.numTextureSlots; i < kMaxTextureSlots; i++) {
         if (k.textures[i].kind == kTexSampled) {
@@ -474,14 +475,14 @@ bool clearWords(const FormatInfo& f, const double colour[4], ClearWords* out, st
 
 constexpr uint32_t kFsTexConstAt = kTableFsAt;
 constexpr uint32_t kFsTexSampAt = kTableFsAt + kMaxTextureSlots * 64;
-constexpr uint32_t kVsTexConstAt = kFsTexSampAt + kMaxTextureSlots * 16;
-constexpr uint32_t kVsTexSampAt = kVsTexConstAt + kMaxTextureSlots * 64;
-static_assert(kVsTexConstAt % 64 == 0 && kVsTexSampAt + kMaxTextureSlots * 16 <= kTableFsAt + 4096, "the two stages' tables fit the FS's part of the pass's table");
+constexpr uint32_t kVsTexConstAt = kFsTexSampAt + kMaxSamplerSlots * 16;
+constexpr uint32_t kVsTexSampAt = kVsTexConstAt + kMaxVertexTextureSlots * 64;
+static_assert(kVsTexConstAt % 64 == 0 && kVsTexSampAt + kMaxSamplerSlots * 16 <= kTableFsAt + 4096, "the two stages' tables fit the FS's part of the pass's table");
 constexpr uint32_t kGroupVsProgAt = kTableGroupsAt, kGroupFsProgAt = kGroupVsProgAt + 16, kGroupVsTexAt = kGroupFsProgAt + 16,
                    kGroupFsTexAt = kGroupVsTexAt + 32, kGroupsEnd = kGroupFsTexAt + 32;
 static_assert(kTableGroupsAt >= kTableHoleAt + 64 && kGroupsEnd <= kTableVsAt, "the draw-state groups fit between the hole and the vertex stage's part");
 constexpr uint32_t kGroupVsProg = 8, kGroupFsProg = 9, kGroupVsTex = 10, kGroupFsTex = 11;
-constexpr uint32_t kConstCopyAt = kVsTexSampAt + kMaxTextureSlots * 16;
+constexpr uint32_t kConstCopyAt = kVsTexSampAt + kMaxSamplerSlots * 16;
 constexpr uint32_t kConstCopyEnd = kTableFsAt + 4096;
 static_assert(kConstCopyAt % 16 == 0 && kConstCopyAt < kConstCopyEnd, "room for the constant copies, 16-aligned");
 
@@ -506,7 +507,7 @@ bool placeCopies(std::vector<PushedRange>* ranges, uint32_t* at, const Stage& st
 struct StageTextures {
     uint32_t numTex = 0, numSamp = 0;
     uint32_t texWords[kMaxTextureSlots][16] = {};
-    uint32_t sampWords[kMaxTextureSlots][4] = {};
+    uint32_t sampWords[kMaxSamplerSlots][4] = {};
 };
 
 const char* elementOf(uint8_t e) { return e == kElemFloat ? "float" : e == kElemUint ? "uint" : e == kElemInt ? "int" : "?"; }
@@ -616,7 +617,7 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
         memcpy(out->texWords[t], d.dword, sizeof d.dword);
     }
     out->numSamp = 1;
-    for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
+    for (uint32_t m = 0; m < kMaxSamplerSlots; m++) {
         if ((k.samplerMask >> m) & 1) out->numSamp = m + 1;
     }
     for (uint32_t m = 0; m < out->numSamp; m++) {
@@ -2915,7 +2916,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     open_->draws++;
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool listed = profileDraws_ && drawsProfiled_.size() < kMaxProfiledDraws;
-    const bool timed = listed && !open_->gmem;
+    const bool timed = listed;
     if (listed) {
         DrawTime dt{program.name != nullptr ? program.name : "?", 0};
         dt.name += " fs:" + std::to_string(program.fs.k.numWords) + "w v:" + std::to_string(d.vertexCount) + (program.blend.enabled ? " blend" : "");
@@ -2938,8 +2939,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         dt.pass = passStamped_ ? uint32_t(profiled_.size() - 1) : ~0u;
         render::drawArea(pass, d, dt.area);
         if (timed) dt.slot = int32_t(timedDraws_++);
+        dt.inBin = open_->gmem;
         drawsProfiled_.push_back(dt);
-        if (timed) drawStamp(uint32_t(2 * dt.slot));
+        if (timed) drawStamp(uint32_t(2 * dt.slot), &into);
     }
     if (options.dedupRegs && open_->options.dedupRegs) {
         bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
@@ -2956,7 +2958,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         appendStream(into, body);
         if (open_->dual) appendStream(open_->sysStream, bodySys);
     }
-    if (timed) drawStamp(uint32_t(2 * (timedDraws_ - 1) + 1));
+    if (timed) drawStamp(uint32_t(2 * (timedDraws_ - 1) + 1), &into);
     counts_.draws++;
     if (auto* timing = activePassTime()) timing->draws++;
     for (const auto& [b, writes] : {std::pair<const Bindings*, bool>{vsb, program.vs.k.numSsbos != 0}, {fsb, program.fs.k.numSsbos != 0}}) {

@@ -435,7 +435,7 @@ void CommandBuffer::stampEnd() {
     passStamped_ = false;
 }
 
-void CommandBuffer::drawStamp(uint32_t slot) {
+void CommandBuffer::drawStamp(uint32_t slot, pm4::Stream* into) {
     if (drawStamps_ == nullptr) {
         std::string why;
         drawStamps_ = queue_.takeBuffer(16 * kMaxProfiledDraws, &why);
@@ -447,10 +447,11 @@ void CommandBuffer::drawStamp(uint32_t slot) {
         keep(drawStamps_);
     }
     const uint64_t at = drawStamps_->gpuAddress() + 8ull * slot;
-    stream_.waitForIdle();
+    pm4::Stream& st = into != nullptr ? *into : stream_;
+    st.waitForIdle();
     const uint32_t w[3] = {a6xx::CP_REG_TO_MEM_0_REG(0x0980) | a6xx::CP_REG_TO_MEM_0_CNT(2) | a6xx::CP_REG_TO_MEM_0_64B, uint32_t(at),
                            uint32_t(at >> 32)};
-    stream_.packet(a6xx::CP_REG_TO_MEM, w, 3);
+    st.packet(a6xx::CP_REG_TO_MEM, w, 3);
     use(*drawStamps_, true);
 }
 
@@ -461,6 +462,10 @@ std::vector<CommandBuffer::DrawTime> CommandBuffer::drawTimes() const {
     for (size_t i = 0; i < out.size(); i++) {
         const int32_t s = out[i].slot;
         out[i].us = s >= 0 && t[2 * s + 1] > t[2 * s] ? double(t[2 * s + 1] - t[2 * s]) / 19.2 : 0.0;
+        if (out[i].inBin && out[i].pass < profiled_.size() && profiled_[out[i].pass].tiles > 0) {
+            out[i].name += " (last of " + std::to_string(profiled_[out[i].pass].tiles) + " bins, times them)";
+            out[i].us *= profiled_[out[i].pass].tiles;
+        }
     }
     return out;
 }

@@ -591,7 +591,11 @@ TEST(a_texture_dispatch_that_does_not_fit_is_refused_before_anything_reaches_the
     CHECK(has(refused(r, texFillLike(), bind({}, {nullptr})), "tex_fill: no texture bound at index 0"));
     CHECK(has(refused(r, texFillLike(), bind({}, {f32.get()})), "texture 0 is R32Float (float); tex_fill stores through it as texture2d<uint>"));
     CHECK(has(refused(r, texFillLike(), bind({}, {rgba.get()})), "texture 0 is RGBA8Unorm (float); tex_fill stores through it as texture2d<uint>"));
-    CHECK(has(refused(r, texFillLike(), bind({}, {readOnly.get()})), "texture 0 was made without shader-write usage; tex_fill writes it"));
+    {
+        const uint32_t groups[3] = {8, 4, 1}, local[3] = {8, 8, 1};
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->dispatch(texFillLike(), groups, local, bind({}, {readOnly.get()})));
+    }
     {
         Kernel k = texFillLike();
         k.textures[0].dim = kTexDim3D;
@@ -618,11 +622,11 @@ TEST(a_texture_dispatch_that_does_not_fit_is_refused_before_anything_reaches_the
         k.numUbos = 2;
         CHECK(has(refused(r, k, bind({}, {u32.get()})), "tex_fill: no buffer bound at index 1 (a constant buffer it indexes)"));
         k = texCopyLike();
-        k.numTextureSlots = 17;
-        CHECK(has(refused(r, k, bind({}, {u32.get(), u32.get()})), "tex_copy names texture or sampler indices past 15: the tables hold 16"));
+        k.numTextureSlots = 33;
+        CHECK(has(refused(r, k, bind({}, {u32.get(), u32.get()})), "tex_copy names texture or sampler indices past the tables: 32 textures, 16 samplers"));
         k = texSampleLike();
         k.samplerMask = 1u << 16;
-        CHECK(has(refused(r, k, bind({Binding{out.get(), 0}}, {rgba.get()}, {&s})), "tex_sample_gid names texture or sampler indices past 15"));
+        CHECK(has(refused(r, k, bind({Binding{out.get(), 0}}, {rgba.get()}, {&s})), "tex_sample_gid names texture or sampler indices past the tables"));
     }
     CHECK_EQ(r.fake->stats().submits, 0u);
 }
@@ -913,7 +917,12 @@ TEST(the_three_texture_kernels_compiled_in_process_dispatch_on_the_fake) {
     CHECK_EQ(s.dispatches, 3u);
     CHECK(has(refused(r, copy->kernel, bind({}, {out.get()})), "tex_copy: no texture bound at index 1"));
     CHECK(has(refused(r, sample->kernel, bind({Binding{result.get(), 0}}, {rgba.get()})), "tex_sample_gid: no sampler bound at index 0"));
-    CHECK(has(refused(r, fill->kernel, bind({Binding{c.get(), 0}}, {in.get()})), "texture 0 was made without shader-write usage; tex_fill writes it"));
+    {
+        Rig fresh;
+        auto readOnly = texture(fresh, PixelFormat::kR32Uint, 64, 32, kTextureUsageRead);
+        auto words = buffer(fresh, 64, 0x5678);
+        CHECK_EQ(dispatched(fresh, fill->kernel, bind({Binding{words.get(), 0}}, {readOnly.get()})).lastDispatch.ibos, 1u);
+    }
 }
 #endif
 

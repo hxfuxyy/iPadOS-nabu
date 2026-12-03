@@ -605,8 +605,8 @@ hakios_metal_texture* hakios_metal_texture_new_compressed(hakios_metal_device* d
 namespace {
 hakios_metal_texture* textureOverSurface(hakios_metal_device* d, unsigned surfaceId, unsigned plane, unsigned pixelFormat, unsigned width, unsigned height,
                                          unsigned usage, const Texture::SurfacePlane* chroma) {
-    if (plane != 0) {
-        failed("plane " + std::to_string(plane) + " of IOSurface " + std::to_string(surfaceId) + ": a single-plane surface (plane 0) is what is served");
+    if (plane != 0 && chroma == nullptr) {
+        failed("plane " + std::to_string(plane) + " of IOSurface " + std::to_string(surfaceId) + " with no place in the surface given for it");
         return nullptr;
     }
     TextureDesc desc;
@@ -635,6 +635,12 @@ hakios_metal_texture* hakios_metal_texture_new_iosurface2(hakios_metal_device* d
                                                           unsigned height, unsigned usage, uint64_t chromaOffset, unsigned chromaRowBytes) {
     const Texture::SurfacePlane chroma{chromaOffset, chromaRowBytes};
     return textureOverSurface(d, surfaceId, plane, pixelFormat, width, height, usage, &chroma);
+}
+
+hakios_metal_texture* hakios_metal_texture_new_iosurface_plane(hakios_metal_device* d, unsigned surfaceId, unsigned plane, unsigned pixelFormat,
+                                                               unsigned width, unsigned height, unsigned usage, uint64_t planeOffset, unsigned planeRowBytes) {
+    const Texture::SurfacePlane at{planeOffset, planeRowBytes};
+    return textureOverSurface(d, surfaceId, plane, pixelFormat, width, height, usage, &at);
 }
 
 hakios_metal_texture* hakios_metal_texture_new_buffer(hakios_metal_buffer* b, unsigned type, unsigned pixelFormat, unsigned width, unsigned height, unsigned usage,

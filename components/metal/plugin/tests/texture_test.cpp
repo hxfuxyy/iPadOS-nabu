@@ -1155,3 +1155,31 @@ TEST(a_stencil_view_reads_the_s8_plane) {
     auto depthOnly = Texture::make(r.gpu, z, &why);
     CHECK(depthOnly != nullptr && Texture::view(depthOnly, PixelFormat::kX32Stencil8, TextureType::k2D, 0, 1, 0, 1, &why) == nullptr);
 }
+
+TEST(a_texture_over_one_plane_of_a_two_plane_surface_takes_that_plane_rows) {
+    auto owned = std::make_unique<FakeGpu>();
+    FakeGpu* fake = owned.get();
+    Gpu gpu(std::move(owned));
+    fake->addSurface(40, 128, 64, 128, 0x34323066u, 0, 2);
+    TextureDesc d;
+    d.format = PixelFormat::kR8Unorm;
+    d.width = 128;
+    d.height = 64;
+    d.usage = kTextureUsageRead | kTextureUsageWrite;
+    std::string why;
+    const Texture::SurfacePlane luma{0, 128}, chroma{128 * 64, 128};
+    auto y = Texture::wrapSurface(gpu, 40, d, &why, &luma);
+    CHECK(y != nullptr);
+    if (y != nullptr) CHECK_EQ(y->bytesPerRow(), 128u);
+    d.format = PixelFormat::kRG8Unorm;
+    d.width = 64;
+    d.height = 32;
+    auto c = Texture::wrapSurface(gpu, 40, d, &why, &chroma);
+    CHECK(c != nullptr);
+    if (y != nullptr && c != nullptr) CHECK_EQ(c->gpuAddress(), y->gpuAddress() + 128 * 64);
+    const Texture::SurfacePlane odd{128 * 64 + 16, 128};
+    CHECK(Texture::wrapSurface(gpu, 40, d, &why, &odd) == nullptr);
+    CHECK(why.find("multiples of 64 bytes") != std::string::npos);
+    CHECK(Texture::wrapSurface(gpu, 40, d, &why) == nullptr);
+    CHECK(why.find("no plane's place") != std::string::npos);
+}

@@ -42,14 +42,14 @@ constexpr uint32_t kTableBytes = 8192;
 constexpr uint32_t kTableIbosAt = 0;
 constexpr uint32_t kMaxIbos = 64;
 constexpr uint32_t kTableTexConstAt = 4096;
-constexpr uint32_t kTableTexSampAt = 5120;
-constexpr uint32_t kTableBorderColorAt = 6144;
-constexpr uint32_t kTableHoleAt = 5504;
-constexpr uint32_t kTableTimestampsAt = 5632;
-constexpr uint32_t kTableIndirectAt = 5648;
+constexpr uint32_t kTableTexSampAt = 6144;
+constexpr uint32_t kTableBorderColorAt = 6656;
+constexpr uint32_t kTableHoleAt = 6400;
+constexpr uint32_t kTableTimestampsAt = 6528;
+constexpr uint32_t kTableIndirectAt = 6544;
 static_assert(kTableTexConstAt % 64 == 0 && kTableTexSampAt % 16 == 0 && kTableBorderColorAt % 128 == 0, "the tables' alignments");
 static_assert(kTableIbosAt + kMaxIbos * 64 <= kTableTexConstAt && kTableTexConstAt + kMaxTextureSlots * 64 <= kTableTexSampAt &&
-              kTableTexSampAt + kMaxTextureSlots * 16 <= kTableHoleAt && kTableIndirectAt + 32 <= kTableBorderColorAt &&
+              kTableTexSampAt + kMaxSamplerSlots * 16 <= kTableHoleAt && kTableIndirectAt + 32 <= kTableBorderColorAt &&
               kTableBorderColorAt + 3 * 128 <= kTableBytes &&
               kTableHoleAt + 64 <= kTableTimestampsAt && kTableTimestampsAt + 16 <= kTableIndirectAt && kTableIndirectAt % 16 == 0 &&
               kTableIndirectAt + 32 <= kTableBytes, "the table's parts fit");

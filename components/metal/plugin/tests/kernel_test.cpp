@@ -82,7 +82,7 @@ std::string textureFieldsConsistent(const Kernel& k) {
         return "numTextureSlots is " + std::to_string(k.numTextureSlots) + " but the highest sampled slot is " +
                (anySampled ? std::to_string(highestSampled) : std::string("none"));
     }
-    if (k.samplerMask >> kMaxTextureSlots) return "samplerMask " + hex(k.samplerMask) + " names a sampler at or past slot " + std::to_string(kMaxTextureSlots);
+    if (k.samplerMask >> hakios::metal::kMaxSamplerSlots) return "samplerMask " + hex(k.samplerMask) + " names a sampler at or past slot " + std::to_string(hakios::metal::kMaxSamplerSlots);
     if (k.samplerMask && !anySampled) return "samplerMask " + hex(k.samplerMask) + " names a sampler but no texture slot is sampled";
     if (k.numSamp < k.numTextureSlots) return "numSamp " + std::to_string(k.numSamp) + " is below numTextureSlots " + std::to_string(k.numTextureSlots);
     return "";
@@ -329,8 +329,8 @@ TEST(texture_fields_refuse_mutations) {
     k.textures[1].read = 0;
     expectRefusal(textureFieldsConsistent(k), "texture slot 1 is declared but neither read nor written");
     k = kernels::tex_copy_air;
-    k.numTextureSlots = 17;
-    expectRefusal(textureFieldsConsistent(k), "numTextureSlots 17 exceeds the 16 slots");
+    k.numTextureSlots = 33;
+    expectRefusal(textureFieldsConsistent(k), "numTextureSlots 33 exceeds the 32 slots");
     k = kernels::tex_fill_air;
     k.samplerMask = 1;
     expectRefusal(textureFieldsConsistent(k), "samplerMask 0x1 names a sampler but no texture slot is sampled");
