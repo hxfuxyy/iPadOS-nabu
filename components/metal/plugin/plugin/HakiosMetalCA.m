@@ -8522,7 +8522,7 @@ hm_spec_off(void)
  * on the phone, and a frame must not wait for it). HM_SPEC_QUEUES of them, a variant to each in turn: Settings asked
  * for 140 in a minute, one queue took them one after another, and its draws went unspecialised (3 to 8 ms each instead
  * of tens of microseconds) all that time; every thread has its own compiler (hakios-metal's compiler.cpp), so they
- * compile at once on the cores the window server leaves. 64 contents at most a pipeline; past them the pipeline's own. */
+ * compile at once on the cores the window server leaves. 256 contents at most a pipeline; past them the pipeline's own. */
 #define HM_SPEC_QUEUES 3
 - (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count
 {
@@ -8581,7 +8581,7 @@ hm_spec_off(void)
 
 		if ([have isKindOfClass:[NSValue class]]) {
 			found = (hakios_metal_program *)[have pointerValue];
-		} else if (have == nil && [_specialised count] < 64) {
+		} else if (have == nil && [_specialised count] < 256) {
 			[_specialised setObject:[NSNull null] forKey:key];
 			start = YES;
 		}

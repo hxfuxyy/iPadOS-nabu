@@ -382,6 +382,15 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
             return refuse(why, std::string("the front end refused it: ") + (error ? error : "no reason given"));
         }
         phase("air_to_nir");
+        if (mem != t.mem) {
+            for (bool progress = true; progress;) {
+                progress = nir_opt_dead_cf(t.nir);
+                progress = nir_opt_dce(t.nir) || progress;
+                progress = nir_copy_prop(t.nir) || progress;
+                progress = nir_opt_constant_folding(t.nir) || progress;
+            }
+            phase("the kept translation cleaned");
+        }
         if (mem != t.mem && !doneTranslating(key, &t)) {
             ralloc_steal(t.mem, mem);
         }

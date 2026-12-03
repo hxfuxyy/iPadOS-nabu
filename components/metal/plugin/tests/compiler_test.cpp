@@ -1263,6 +1263,35 @@ TEST(a_buffers_control_bytes_are_those_its_control_flow_reads) {
     unsetenv("HAKIOS_METAL_CACHE_SEED");
 }
 
+TEST(a_specialisation_from_the_kept_translation_is_the_first_one_again) {
+    if (!hasCompiler()) {
+        std::printf("       (no compiler in this build: no specialisation ran)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = bitcodeOf("tri_cloop_fs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    const FunctionConstants fresh = {FunctionConstant{98, 0x7e57}};
+    auto compiled = [&](uint32_t n) {
+        uint8_t bytes[32] = {};
+        const float a[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+        memcpy(bytes, &n, 4);
+        memcpy(bytes + 16, a, 16);
+        KnownBuffer known;
+        known.binding = 0;
+        known.bytes.assign(bytes, bytes + 32);
+        std::string why;
+        auto st = compileStage(bc.data(), bc.size(), &why, fresh, 0, &known);
+        return st != nullptr ? st->words : std::vector<uint32_t>();
+    };
+    const std::vector<uint32_t> first = compiled(3);
+    const std::vector<uint32_t> other = compiled(5);
+    CHECK(!first.empty() && !other.empty());
+    CHECK(first != other);
+    CHECK(compiled(3) == first);
+    CHECK(compiled(5) == other);
+}
+
 TEST(specialisations_of_one_module_at_once_each_fold_their_own_buffer) {
     if (!hasCompiler()) {
         std::printf("       (no compiler in this build: no specialisation ran)\n");
