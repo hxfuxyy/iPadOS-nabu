@@ -6650,6 +6650,41 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
+TEST(runtime_profile_a640_fullscreen_fetch_trials_shared_across_nearby_draw_counts) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const Draw draw = wholeDraw(3, 1600, 2560);
+    a640FetchAuto.store(true);
+    uint64_t keys[3] = {};
+    const uint32_t counts[3] = {70, 120, 40};
+    for (uint32_t run = 0; run < 3; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < counts[run]; i++) CHECK(cb->draw(i == 0 ? fetch0 : fetch1, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (!times.empty()) keys[run] = times.front().tuneKey;
+    }
+    a640FetchAuto.store(false);
+    CHECK(keys[0] != 0 && keys[2] != 0);
+    CHECK_EQ(keys[0], keys[1]);
+    CHECK(keys[0] != keys[2]);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
 TEST(runtime_profile_a640_splits_late_auxiliary_access_in_draw_order) {
     using namespace a6xx;
     if (deviceProfile().chipId != kA640Profile.chipId) return;

@@ -232,11 +232,12 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 /*
  * boot-arg gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's
  * 40-55 ms ones, widgets) has the window server's frames wait behind all of them. Every program but backboardd and
- * SpringBoard then submits only once every other such program's submission is done, or N milliseconds have gone by: at most
- * one of them is ahead of the window server's next. (0: off.)
+ * SpringBoard then submits only once every other such program's submission is done, the window server's last one is done
+ * too while it draws, and at most one of theirs has gone since the window server's last, or N milliseconds have gone by:
+ * at most one of them is ahead of the window server's next. (0: off.)
  */
 static uint32_t gGPUFairMs = 32;
-static constexpr uint32_t kGPUBgBurst = 2;
+static constexpr uint32_t kGPUBgBurst = 1;
 #define GPU_UI_ACTIVE_MS        50
 #define GPU_TAGS                32
 static struct {
@@ -246,6 +247,7 @@ static struct {
 	char name[20];
 } gGPUTag[GPU_TAGS];
 static uint32_t gGPUBgLast;
+static uint32_t gGPUUiFence;
 static uint32_t gGPUBgSinceUi;
 static uint64_t gGPUUiLast;
 
@@ -1662,6 +1664,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			absolutetime_to_nanoseconds(budget - (now - held), &left);
 			if (gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast)) {
 				(void)gpuWait(gGPUBgLast, left / NSEC_PER_MSEC + 1);
+			} else if (gGPUUiFence != 0 && gGPUUiLast != 0 && now - gGPUUiLast < active && !hakios_gpu_done(gGPUUiFence)) {
+				(void)gpuWait(gGPUUiFence, left / NSEC_PER_MSEC + 1);
 			} else if (gGPUBgSinceUi >= kGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
 				IOLockUnlock(gGPULock);
 				delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
@@ -1836,6 +1840,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUStat.bgSubmits++;
 	} else if (request->fence != 0) {
 		__atomic_store_n(&gGPUUiLast, mach_absolute_time(), __ATOMIC_RELAXED);
+		gGPUUiFence = request->fence;
 		gGPUBgSinceUi = 0;
 		gGPUStat.uiSubmits++;
 		gGPUStat.uiBehindBg += bgAhead;
