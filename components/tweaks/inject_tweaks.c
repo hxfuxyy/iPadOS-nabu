@@ -13,6 +13,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/utils.h>
+#include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <spawn.h>
@@ -496,6 +497,7 @@ refresh_rootless_apps(void *retry)
 
 	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 	id (*lookup)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+	id (*proxy_for_id)(id, SEL, id, bool) = (id (*)(id, SEL, id, bool))objc_msgSend;
 	bool (*flag)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
 	SEL responds = sel_registerName("respondsToSelector:");
 	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
@@ -536,7 +538,15 @@ refresh_rootless_apps(void *retry)
 		return;
 	}
 	CFArrayRef apps = (CFArrayRef)get(workspace, installed_apps);
-	if (!apps) return;
+	CFIndex app_count = apps ? CFArrayGetCount(apps) : 0;
+	CFStringRef newterm_id = CFSTR("ws.hbang.Terminal");
+	Class proxy_class = objc_getClass("LSApplicationProxy");
+	SEL proxy_for_identifier = sel_registerName("applicationProxyForIdentifier:placeholder:");
+	id newterm = supports((id)proxy_class, responds, proxy_for_identifier) ?
+	    proxy_for_id((id)proxy_class, proxy_for_identifier, (id)newterm_id, false) : nil;
+	if (!newterm && access("/var/jb/Applications/NewTerm.app", F_OK) == 0) {
+		say("hakios: tweaks: SpringBoard cannot look up ws.hbang.Terminal\n");
+	}
 
 	Class icon_controller_class = objc_getClass("SBIconController");
 	id icon_controller = supports((id)icon_controller_class, responds, shared) ?
@@ -551,27 +561,64 @@ refresh_rootless_apps(void *retry)
 	SEL placeholder = sel_registerName("isPlaceholder");
 	SEL installed = sel_registerName("isInstalled");
 	SEL executable_path = sel_registerName("canonicalExecutablePath");
+	SEL app_record = sel_registerName("correspondingApplicationRecord");
+	SEL prohibited = sel_registerName("isLaunchProhibited");
+	SEL restricted = sel_registerName("isRestricted");
+	SEL library_info = sel_registerName("applicationInfoForBundleIdentifier:");
+	SEL hidden_tag = sel_registerName("hasHiddenTag");
+	SEL icon_visible = sel_registerName("isIconVisibleForBundleIdentifier:");
+	bool (*flag_for_id)(id, SEL, id) = (bool (*)(id, SEL, id))objc_msgSend;
 	CFMutableArrayRef ready = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
 	if (!ready) return;
-	for (CFIndex i = 0, count = CFArrayGetCount(apps); i < count; i++) {
-		id app = (id)CFArrayGetValueAtIndex(apps, i);
+	bool checked_newterm = false;
+	for (CFIndex i = 0; i <= app_count; i++) {
+		id app = i == app_count ? newterm : (id)CFArrayGetValueAtIndex(apps, i);
+		id bid = get(app, bundle_id);
+		if (!bid) continue;
+		bool is_newterm = CFEqual((CFTypeRef)bid, newterm_id);
+		if (is_newterm && checked_newterm) continue;
+
 		CFURLRef url = (CFURLRef)get(app, bundle_url);
 		char path[PATH_MAX], resolved[PATH_MAX];
 		if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
-		    !realpath(path, resolved)) continue;
+		    !realpath(path, resolved)) {
+			if (is_newterm) say("hakios: tweaks: SpringBoard cannot resolve ws.hbang.Terminal bundle\n");
+			continue;
+		}
 		char *name = strrchr(resolved, '/');
 		if (!name || strlen(name) <= 5 || strcmp(name + strlen(name) - 4, ".app")) continue;
 		*name = '\0';
 		if (strcmp(resolved, root)) continue;
 
-		id bid = get(app, bundle_id);
-		if (!bid || !flag(app, installed) || flag(app, placeholder)) continue;
-		if (lookup(controller, known_app, bid) && (!can_check_icon || lookup(model, app_icon, bid))) continue;
+		id controller_app = lookup(controller, known_app, bid);
+		bool have_icon = can_check_icon && lookup(model, app_icon, bid) != nil;
+		bool app_installed = flag(app, installed);
+		bool app_placeholder = flag(app, placeholder);
+		if (is_newterm) {
+			checked_newterm = true;
+			id record = supports(app, responds, app_record) ? get(app, app_record) : nil;
+			int launch_prohibited = supports(record, responds, prohibited) ? flag(record, prohibited) : -1;
+			int app_restricted = supports(app, responds, restricted) ? flag(app, restricted) : -1;
+			id info = supports(library, responds, library_info) ? lookup(library, library_info, bid) : nil;
+			say("hakios: tweaks: SpringBoard ws.hbang.Terminal lookup=%s installed=%d placeholder=%d prohibited=%d restricted=%d frontboard=%d application=%d icon=%d hiddenTag=%d visible=%d\n",
+			    i == app_count ? "identifier" : "workspace", app_installed, app_placeholder,
+			    launch_prohibited, app_restricted, info != nil, controller_app != nil,
+			    can_check_icon ? (int)have_icon : -1,
+			    supports(controller_app, responds, hidden_tag) ? flag(controller_app, hidden_tag) : -1,
+			    supports(icon_controller, responds, icon_visible) ?
+			    flag_for_id(icon_controller, icon_visible, bid) : -1);
+			if (launch_prohibited != 0 || app_restricted != 0) continue;
+		}
+		if (!app_installed || app_placeholder) continue;
+		if (controller_app && (!can_check_icon || have_icon)) continue;
 
 		CFStringRef executable = (CFStringRef)get(app, executable_path);
 		struct stat st;
 		if (!executable || !CFStringGetFileSystemRepresentation(executable, path, sizeof(path)) ||
-		    stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) != 0111) continue;
+		    stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) != 0111) {
+			if (is_newterm) say("hakios: tweaks: SpringBoard cannot read executable mode for ws.hbang.Terminal\n");
+			continue;
+		}
 		CFArrayAppendValue(ready, app);
 	}
 	CFIndex count = CFArrayGetCount(ready);
@@ -580,18 +627,6 @@ refresh_rootless_apps(void *retry)
 		say("hakios: tweaks: notified SpringBoard of %ld rootless app(s)\n", (long)count);
 	}
 	CFRelease(ready);
-}
-
-static void
-rootless_apps_changed(CFNotificationCenterRef center, void *observer, CFStringRef name,
-    const void *object, CFDictionaryRef info)
-{
-	(void)center;
-	(void)observer;
-	(void)name;
-	(void)object;
-	(void)info;
-	dispatch_async_f(dispatch_get_main_queue(), NULL, refresh_rootless_apps);
 }
 
 static void
@@ -607,10 +642,15 @@ load_after_startup(void *unused)
 		return;
 	}
 	if (strcmp(path, springboard_path) == 0) {
-		static int observer;
-		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
-		    &observer, rootless_apps_changed, CFSTR("com.hakios.uicache.rootless-apps-changed"),
-		    NULL, CFNotificationSuspensionBehaviorCoalesce);
+		static int token;
+		uint32_t status = notify_register_dispatch("com.hakios.uicache.rootless-apps-changed",
+		    &token, dispatch_get_main_queue(), ^(int notification) {
+			    (void)notification;
+			    refresh_rootless_apps(NULL);
+		    });
+		if (status != NOTIFY_STATUS_OK) {
+			say("hakios: tweaks: SpringBoard app notification registration failed (%u)\n", status);
+		}
 		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
 		    dispatch_get_main_queue(), NULL, refresh_rootless_apps);
 	}

@@ -455,6 +455,29 @@ app_state_flag(id proxy, SEL selector)
 	return [state respondsToSelector:selector] ? @(((BOOL (*)(id, SEL))objc_msgSend)(state, selector)) : nil;
 }
 
+static void
+log_icon_record(id proxy, NSString *bid)
+{
+	SEL recordSel = sel_registerName("correspondingApplicationRecord");
+	id record = [proxy respondsToSelector:recordSel] ?
+	    ((id (*)(id, SEL))objc_msgSend)(proxy, recordSel) : nil;
+	if (!record) {
+		log_con("uicache: LSApplicationRecord %s unavailable\n", bid.UTF8String);
+		return;
+	}
+
+	log_con("uicache: LSApplicationRecord %s bundle=%s\n", bid.UTF8String,
+	    [[proxy valueForKey:@"bundleURL"] description].UTF8String ?: "unknown");
+	for (NSString *key in @[@"applicationState", @"compatibilityState", @"isLaunchProhibited",
+	    @"isLaunchDisabled", @"deviceFamilies", @"requiredDeviceCapabilities", @"minimumSystemVersion",
+	    @"appTags", @"iconDictionary"]) {
+		id value = [record respondsToSelector:NSSelectorFromString(key)] ? [record valueForKey:key] : nil;
+		NSString *description = [[value description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+		log_con("uicache: LSApplicationRecord %s %s=%s\n", bid.UTF8String,
+		    key.UTF8String, description.UTF8String ?: "unknown");
+	}
+}
+
 static id
 registered_app_proxy(NSString *bid, NSString *path, BOOL logState)
 {
@@ -476,6 +499,16 @@ registered_app_proxy(NSString *bid, NSString *path, BOOL logState)
 		    bid.UTF8String, installed.stringValue.UTF8String ?: "unknown",
 		    placeholder.stringValue.UTF8String ?: "unknown", url.path.UTF8String ?: "none",
 		    executable.UTF8String ?: "none", tagText.UTF8String ?: "none");
+		if ([bid isEqualToString:@"ws.hbang.Terminal"]) {
+			@try {
+				NSString *sileo = @"org.coolstar.SileoStore";
+				log_icon_record(proxy, bid);
+				log_icon_record(((id (*)(Class, SEL, id, BOOL))objc_msgSend)(
+				    proxyClass, lookup, sileo, NO), sileo);
+			} @catch (NSException *ex) {
+				log_con("uicache: LSApplicationRecord diagnostics failed: %s\n", ex.reason.UTF8String);
+			}
+		}
 	}
 
 	struct stat requested, registered;
