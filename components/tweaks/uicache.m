@@ -273,6 +273,40 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 }
 
 static BOOL
+fulfill_registration(id promise, NSError **err)
+{
+	SEL fulfill = sel_registerName("fulfillReturningError:");
+	return [promise respondsToSelector:fulfill] &&
+	    ((id (*)(id, SEL, NSError **))objc_msgSend)(promise, fulfill, err) != nil;
+}
+
+static BOOL
+refresh_registered_app(id ws, NSString *bid, NSString *path)
+{
+	Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+	SEL lookup = sel_registerName("applicationProxyForIdentifier:placeholder:");
+	id proxy = ((id (*)(Class, SEL, id, BOOL))objc_msgSend)(proxyClass, lookup, bid, NO);
+	NSURL *url = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("bundleURL"));
+	NSString *executable = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("canonicalExecutablePath"));
+	struct stat requested, registered;
+	if (!url.isFileURL || !executable.length ||
+	    stat(path.fileSystemRepresentation, &requested) ||
+	    stat(url.fileSystemRepresentation, &registered) ||
+	    requested.st_dev != registered.st_dev || requested.st_ino != registered.st_ino) {
+		log_err("Error: Unable to register %s (LaunchServices has no matching app with an executable)\n",
+		    path.UTF8String);
+		return NO;
+	}
+
+	SEL invalidate = sel_registerName("invalidateIconCache:");
+	if (![ws respondsToSelector:invalidate] ||
+	    !((BOOL (*)(id, SEL, id))objc_msgSend)(ws, invalidate, bid)) {
+		log_err("uicache: icon cache invalidation failed for %s\n", bid.UTF8String);
+	}
+	return YES;
+}
+
+static BOOL
 register_path(NSString *path)
 {
 	NSString *resolved = [path stringByResolvingSymlinksInPath];
@@ -282,6 +316,11 @@ register_path(NSString *path)
 		return NO;
 	}
 
+	NSString *bid = bundle_id_at(resolved);
+	if (!bid.length) {
+		log_err("Error: Unable to register %s (missing bundle identifier)\n", path.UTF8String);
+		return NO;
+	}
 	BOOL containerized = is_containerized_path(resolved);
 	NSSet<NSString *> *personas = primary_personas();
 	NSArray<NSString *> *persArray = personas ? [personas allObjects] : @[];
@@ -313,7 +352,7 @@ register_path(NSString *path)
 		@try {
 			id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
 			    ws, ctrRegSel, appRecord, extRecords, persArray, opUUID, ctx, nil, &err);
-			ok = (promise != nil);
+			ok = fulfill_registration(promise, &err);
 		} @catch (NSException *ex) {
 			log_err("uicache: ctrReg threw %s: %s\n",
 			    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
@@ -343,7 +382,7 @@ register_path(NSString *path)
 			@try {
 				id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
 				    ws, ctrRegSel, appRecord, extRecords, persArray, [NSUUID UUID], ctx, nil, &err2);
-				ok = (promise != nil);
+				ok = fulfill_registration(promise, &err2);
 			} @catch (NSException *ex) {
 				log_err("uicache: ctrFallback threw %s: %s\n",
 				    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
@@ -358,6 +397,7 @@ register_path(NSString *path)
 		}
 	}
 
+	if (ok && !containerized && !refresh_registered_app(ws, bid, resolved)) return NO;
 	if (!ok) {
 		log_err("Error: Unable to register %s (%s)\n",
 		    path.UTF8String, err ? err.description.UTF8String : "unknown error");

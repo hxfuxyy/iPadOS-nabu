@@ -192,72 +192,128 @@ static BOOL unpack(NSString *ipa, NSString *stage)
     }
     return ok;
 }
-/* Encrypted App Store executables cannot run after extraction/re-signing. */
-static BOOL encryptedSlice(NSData *data, uint64_t offset)
+enum BinaryState { BinaryClear, BinaryEncrypted, BinaryInvalid };
+
+static enum BinaryState inspectSlice(NSData *data, uint64_t offset, uint64_t size)
 {
-    if (offset > data.length || data.length - offset < sizeof(struct mach_header_64)) return YES;
-    struct mach_header_64 h; [data getBytes:&h range:NSMakeRange(offset, sizeof(h))];
-    if (h.magic != MH_MAGIC_64 || h.sizeofcmds > data.length - offset - sizeof(h)) return YES;
-    uint64_t at = offset + sizeof(h), end = at + h.sizeofcmds;
+    struct mach_header h;
+    if (offset > data.length || size > data.length - offset || size < sizeof(h)) return BinaryInvalid;
+    [data getBytes:&h range:NSMakeRange(offset, sizeof(h))];
+    if (h.magic != MH_MAGIC && h.magic != MH_MAGIC_64) return BinaryInvalid;
+    size_t headerSize = h.magic == MH_MAGIC_64 ? sizeof(struct mach_header_64) : sizeof(h);
+    if (size < headerSize || h.sizeofcmds > size - headerSize) return BinaryInvalid;
+    uint64_t at = offset + headerSize, end = at + h.sizeofcmds;
+    BOOL encrypted = NO;
     for (uint32_t i = 0; i < h.ncmds; i++) {
         struct load_command c;
-        if (at > end || end - at < sizeof(c)) return YES;
+        if (end - at < sizeof(c)) return BinaryInvalid;
         [data getBytes:&c range:NSMakeRange(at, sizeof(c))];
-        if (c.cmdsize < sizeof(c) || c.cmdsize > end - at) return YES;
+        if (c.cmdsize < sizeof(c) || c.cmdsize > end - at) return BinaryInvalid;
         if (c.cmd == LC_ENCRYPTION_INFO || c.cmd == LC_ENCRYPTION_INFO_64) {
-            uint32_t cryptid;
-            if (c.cmdsize < 20) return YES;
-            [data getBytes:&cryptid range:NSMakeRange(at + 16, 4)];
-            if (cryptid) return YES;
+            struct encryption_info_command encryption;
+            if (c.cmdsize < (c.cmd == LC_ENCRYPTION_INFO_64 ?
+                            sizeof(struct encryption_info_command_64) : sizeof(encryption))) return BinaryInvalid;
+            [data getBytes:&encryption range:NSMakeRange(at, sizeof(encryption))];
+            encrypted |= encryption.cryptid != 0;
         }
         at += c.cmdsize;
     }
-    return NO;
+    if (at != end) return BinaryInvalid;
+    return encrypted ? BinaryEncrypted : BinaryClear;
 }
-static BOOL encryptedBinary(NSString *path)
+
+static enum BinaryState inspectBinary(NSString *path, uint32_t magic)
 {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length < 8) return YES;
-    uint32_t magic, count;
-    [data getBytes:&magic length:4];
-    if (magic == MH_MAGIC_64) return encryptedSlice(data, 0);
-    if (magic != FAT_CIGAM && magic != FAT_CIGAM_64) return YES;
-    [data getBytes:&count range:NSMakeRange(4, 4)]; count = __builtin_bswap32(count);
-    size_t stride = magic == FAT_CIGAM_64 ? 32 : 20;
-    if (count > (data.length - 8) / stride) return YES;
+    if (magic == MH_MAGIC || magic == MH_MAGIC_64) return inspectSlice(data, 0, data.length);
+    struct fat_header header;
+    if (data.length < sizeof(header)) return BinaryInvalid;
+    [data getBytes:&header length:sizeof(header)];
+    uint32_t count = __builtin_bswap32(header.nfat_arch);
+    size_t stride = magic == FAT_CIGAM_64 ? sizeof(struct fat_arch_64) : sizeof(struct fat_arch);
+    if (!count || count > (data.length - sizeof(header)) / stride) return BinaryInvalid;
+    size_t tableEnd = sizeof(header) + count * stride;
+    BOOL encrypted = NO;
     for (uint32_t i = 0; i < count; i++) {
-        uint64_t offset;
+        NSUInteger at = sizeof(header) + i * stride;
+        uint64_t offset, size;
         if (magic == FAT_CIGAM_64) {
-            [data getBytes:&offset range:NSMakeRange(8 + i * stride + 8, 8)]; offset = __builtin_bswap64(offset);
+            struct fat_arch_64 arch;
+            [data getBytes:&arch range:NSMakeRange(at, sizeof(arch))];
+            offset = __builtin_bswap64(arch.offset);
+            size = __builtin_bswap64(arch.size);
         } else {
-            uint32_t small;
-            [data getBytes:&small range:NSMakeRange(8 + i * stride + 8, 4)]; offset = __builtin_bswap32(small);
+            struct fat_arch arch;
+            [data getBytes:&arch range:NSMakeRange(at, sizeof(arch))];
+            offset = __builtin_bswap32(arch.offset);
+            size = __builtin_bswap32(arch.size);
         }
-        if (encryptedSlice(data, offset)) return YES;
+        if (offset < tableEnd) return BinaryInvalid;
+        enum BinaryState state = inspectSlice(data, offset, size);
+        if (state == BinaryInvalid) return state;
+        encrypted |= state == BinaryEncrypted;
     }
-    return NO;
+    return encrypted ? BinaryEncrypted : BinaryClear;
 }
-static BOOL signApp(NSString *app, NSString *stage)
+
+static int signApp(NSString *app, NSString *exe)
 {
-    /* ldid -e keeps arbitrary entitlements; -Cadhoc makes launchd see a platform binary.
-     * Never apply a fake certificate or contact amfid. Sign every embedded executable too. */
-    for (NSString *rel in [fm enumeratorAtPath:app]) {
-        NSString *path = [app stringByAppendingPathComponent:rel];
-        struct stat st;
-        if (lstat(path.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode)) continue;
-        int fd = open(path.fileSystemRepresentation, O_RDONLY); uint32_t magic = 0;
-        if (fd < 0) return NO;
-        ssize_t n = read(fd, &magic, 4); close(fd);
-        if (n != 4 || (magic != 0xfeedfacf && magic != 0xcffaedfe && magic != 0xbebafeca && magic != 0xbfbafeca)) continue;
-        if (encryptedBinary(path)) { NSLog(@"trollinstall: encrypted or unsupported Mach-O: %@", rel); return NO; }
-        NSString *ent = [stage stringByAppendingPathComponent:@"entitlements.plist"];
-        int extracted = run(@[@"/var/jb/usr/bin/ldid", @"-e", path], ent);
-        NSData *data = [NSData dataWithContentsOfFile:ent];
-        if (extracted && data.length) return NO;
-        if (run(@[@"/var/jb/usr/bin/ldid", @"-Cadhoc", data.length ? [@"-S" stringByAppendingString:ent] : @"-S", path], nil)) return NO;
-        if (chmod(path.fileSystemRepresentation, 0755)) return NO;
+    NSString *ldid = @"/var/jb/usr/bin/ldid";
+    if (access(ldid.fileSystemRepresentation, X_OK)) {
+        say("trollinstall: ldid unavailable (errno %d)\n", errno);
+        return 173;
     }
-    return YES;
+    BOOL hasEncryptedCode = NO;
+    for (NSString *rel in [fm enumeratorAtPath:app]) {
+        @autoreleasepool {
+            NSString *path = [app stringByAppendingPathComponent:rel];
+            struct stat st;
+            if (lstat(path.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode)) continue;
+            int fd = open(path.fileSystemRepresentation, O_RDONLY);
+            if (fd < 0) {
+                say("trollinstall: opening %s failed (errno %d)\n", rel.UTF8String, errno);
+                return 1;
+            }
+            uint32_t magic = 0;
+            ssize_t n;
+            do { n = read(fd, &magic, sizeof(magic)); } while (n < 0 && errno == EINTR);
+            int readError = errno;
+            close(fd);
+            if (n < 0) {
+                say("trollinstall: reading %s failed (errno %d)\n", rel.UTF8String, readError);
+                return 1;
+            }
+            BOOL mainExecutable = [rel isEqualToString:exe];
+            if (n != (ssize_t)sizeof(magic) ||
+                (magic != MH_MAGIC_64 && magic != MH_MAGIC && magic != FAT_CIGAM && magic != FAT_CIGAM_64)) {
+                if (!mainExecutable) continue;
+                say("trollinstall: unsupported main executable %s\n", rel.UTF8String);
+                return 1;
+            }
+            enum BinaryState state = inspectBinary(path, magic);
+            if (state == BinaryInvalid) {
+                say("trollinstall: malformed or unsupported Mach-O %s\n", rel.UTF8String);
+                return 1;
+            }
+            if (state == BinaryEncrypted) {
+                say("trollinstall: encrypted %s executable %s\n",
+                    mainExecutable ? "main" : "embedded", rel.UTF8String);
+                if (mainExecutable) return 180;
+                hasEncryptedCode = YES;
+                continue;
+            }
+            int signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil);
+            if (signedStatus) {
+                say("trollinstall: ldid signing failed for %s (exit %d)\n", rel.UTF8String, signedStatus);
+                return 175;
+            }
+            if (chmod(path.fileSystemRepresentation, 0755)) {
+                say("trollinstall: chmod %s failed (errno %d)\n", rel.UTF8String, errno);
+                return 1;
+            }
+        }
+    }
+    return hasEncryptedCode ? 184 : 0;
 }
 static NSArray<NSString *> *installed(void)
 {
@@ -301,7 +357,8 @@ static int install(NSString *ipa)
             lstat([app stringByAppendingPathComponent:exe].fileSystemRepresentation, &exest) || !S_ISREG(exest.st_mode)) return 176;
         id proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bid];
         if (!old && [[proxy bundleURL] path]) return 171;
-        if (!signApp(app, stage)) return 175;
+        int signing = signApp(app, exe);
+        if (signing && signing != 184) return signing;
         BOOL existed = NO; NSError *error = nil;
         id container = [NSClassFromString(@"MCMAppContainer") containerWithIdentifier:bid createIfNecessary:YES
                                                                           existed:&existed error:&error];
@@ -330,7 +387,8 @@ static int install(NSString *ipa)
             say("trollinstall: %s not installed (181), %s\n", bid.UTF8String, old ? "previous version restored" : "no previous version");
             return 181;
         }
-        say("trollinstall: installed %s at %s\n", bid.UTF8String, dest.fileSystemRepresentation); result = 0;
+        say("trollinstall: installed %s at %s\n", bid.UTF8String, dest.fileSystemRepresentation);
+        result = signing;
     } @finally { [fm removeItemAtPath:stage error:nil]; }
     return result;
 }
