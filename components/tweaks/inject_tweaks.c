@@ -13,6 +13,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/utils.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -488,6 +489,112 @@ load_the_tweaks(const char *path)
 }
 
 static void
+refresh_rootless_apps(void *retry)
+{
+	char root[PATH_MAX];
+	if (!realpath("/var/jb/Applications", root)) return;
+
+	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+	id (*lookup)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+	bool (*flag)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
+	SEL responds = sel_registerName("respondsToSelector:");
+	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	Class controller_class = objc_getClass("SBApplicationController");
+	Class workspace_class = objc_getClass("LSApplicationWorkspace");
+	SEL shared = sel_registerName("sharedInstanceIfExists");
+	SEL workspace_default = sel_registerName("defaultWorkspace");
+	if (!supports((id)controller_class, responds, shared) ||
+	    !supports((id)workspace_class, responds, workspace_default)) {
+		say("hakios: tweaks: rootless app refresh unavailable\n");
+		return;
+	}
+
+	id controller = get((id)controller_class, shared);
+	id workspace = get((id)workspace_class, workspace_default);
+	SEL app_library = sel_registerName("_appLibrary");
+	SEL known_app = sel_registerName("applicationWithBundleIdentifier:");
+	SEL installed_apps = sel_registerName("allInstalledApplications");
+	if (!controller) {
+		static int delayed;
+		if (!retry) {
+			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+			    dispatch_get_main_queue(), &delayed, refresh_rootless_apps);
+		}
+		return;
+	}
+	if (!supports(controller, responds, app_library) ||
+	    !supports(controller, responds, known_app) ||
+	    !supports(workspace, responds, installed_apps)) {
+		say("hakios: tweaks: rootless app refresh unavailable\n");
+		return;
+	}
+
+	id library = get(controller, app_library);
+	SEL did_install = sel_registerName("applicationsDidInstall:");
+	if (!supports(library, responds, did_install)) {
+		say("hakios: tweaks: rootless app install callback unavailable\n");
+		return;
+	}
+	CFArrayRef apps = (CFArrayRef)get(workspace, installed_apps);
+	if (!apps) return;
+
+	Class icon_controller_class = objc_getClass("SBIconController");
+	id icon_controller = supports((id)icon_controller_class, responds, shared) ?
+	    get((id)icon_controller_class, shared) : nil;
+	SEL icon_model = sel_registerName("iconModel");
+	id model = supports(icon_controller, responds, icon_model) ? get(icon_controller, icon_model) : nil;
+	SEL app_icon = sel_registerName("applicationIconForBundleIdentifier:");
+	bool can_check_icon = supports(model, responds, app_icon);
+
+	SEL bundle_url = sel_registerName("bundleURL");
+	SEL bundle_id = sel_registerName("bundleIdentifier");
+	SEL placeholder = sel_registerName("isPlaceholder");
+	SEL installed = sel_registerName("isInstalled");
+	SEL executable_path = sel_registerName("canonicalExecutablePath");
+	CFMutableArrayRef ready = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+	if (!ready) return;
+	for (CFIndex i = 0, count = CFArrayGetCount(apps); i < count; i++) {
+		id app = (id)CFArrayGetValueAtIndex(apps, i);
+		CFURLRef url = (CFURLRef)get(app, bundle_url);
+		char path[PATH_MAX], resolved[PATH_MAX];
+		if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
+		    !realpath(path, resolved)) continue;
+		char *name = strrchr(resolved, '/');
+		if (!name || strlen(name) <= 5 || strcmp(name + strlen(name) - 4, ".app")) continue;
+		*name = '\0';
+		if (strcmp(resolved, root)) continue;
+
+		id bid = get(app, bundle_id);
+		if (!bid || !flag(app, installed) || flag(app, placeholder)) continue;
+		if (lookup(controller, known_app, bid) && (!can_check_icon || lookup(model, app_icon, bid))) continue;
+
+		CFStringRef executable = (CFStringRef)get(app, executable_path);
+		struct stat st;
+		if (!executable || !CFStringGetFileSystemRepresentation(executable, path, sizeof(path)) ||
+		    stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) != 0111) continue;
+		CFArrayAppendValue(ready, app);
+	}
+	CFIndex count = CFArrayGetCount(ready);
+	if (count) {
+		((void (*)(id, SEL, id))objc_msgSend)(library, did_install, (id)ready);
+		say("hakios: tweaks: notified SpringBoard of %ld rootless app(s)\n", (long)count);
+	}
+	CFRelease(ready);
+}
+
+static void
+rootless_apps_changed(CFNotificationCenterRef center, void *observer, CFStringRef name,
+    const void *object, CFDictionaryRef info)
+{
+	(void)center;
+	(void)observer;
+	(void)name;
+	(void)object;
+	(void)info;
+	dispatch_async_f(dispatch_get_main_queue(), NULL, refresh_rootless_apps);
+}
+
+static void
 load_after_startup(void *unused)
 {
 	(void)unused;
@@ -498,6 +605,14 @@ load_after_startup(void *unused)
 	if (_NSGetExecutablePath(path, &size) != 0 || !eligible_path(path) ||
 	    stat(path, &st) != 0 || (st.st_mode & (S_ISUID | S_ISGID)) != 0) {
 		return;
+	}
+	if (strcmp(path, springboard_path) == 0) {
+		static int observer;
+		CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+		    &observer, rootless_apps_changed, CFSTR("com.hakios.uicache.rootless-apps-changed"),
+		    NULL, CFNotificationSuspensionBehaviorCoalesce);
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+		    dispatch_get_main_queue(), NULL, refresh_rootless_apps);
 	}
 	load_the_tweaks(path);
 }

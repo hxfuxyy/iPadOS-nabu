@@ -1,11 +1,19 @@
 #import <Foundation/Foundation.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
+#include <libkern/OSByteOrder.h>
+#include <mach-o/fat.h>
+#include <mach-o/loader.h>
+#include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,6 +173,161 @@ bundle_id_at(NSString *path)
 	return [bid isKindOfClass:[NSString class]] ? (NSString *)bid : nil;
 }
 
+static NSString *const jb_apps_dir = @"/var/jb/Applications";
+
+static BOOL
+is_jb_app(NSString *path)
+{
+	return [path.pathExtension isEqualToString:@"app"] &&
+	    [path.stringByDeletingLastPathComponent isEqualToString:
+	    jb_apps_dir.stringByResolvingSymlinksInPath];
+}
+
+static NSString *
+main_executable_at(NSString *path)
+{
+	NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+	    [path stringByAppendingPathComponent:@"Info.plist"]];
+	NSString *name = info[@"CFBundleExecutable"];
+	if (![name isKindOfClass:[NSString class]] || !name.length ||
+	    [name containsString:@"/"] || [name isEqualToString:@"."] ||
+	    [name isEqualToString:@".."]) return nil;
+	return [path stringByAppendingPathComponent:name];
+}
+
+static int
+executable_mode(NSString *path)
+{
+	struct stat st;
+	if (!path || lstat(path.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode)) return -1;
+	return st.st_mode & 07777;
+}
+
+static NSString *
+mode_description(int mode)
+{
+	return mode < 0 ? @"missing" : [NSString stringWithFormat:@"%04o", (unsigned)mode];
+}
+
+static BOOL
+is_thin_macho(uint32_t magic)
+{
+	return magic == MH_MAGIC || magic == MH_CIGAM ||
+	    magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
+}
+
+static int
+is_macho(int fd)
+{
+	uint32_t magic;
+	ssize_t size = pread(fd, &magic, sizeof(magic), 0);
+	if (size != sizeof(magic)) return size < 0 ? -1 : 0;
+	if (is_thin_macho(magic)) return 1;
+
+	BOOL swapped = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
+	BOOL wide = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
+	if (!swapped && magic != FAT_MAGIC && magic != FAT_MAGIC_64) return 0;
+
+	uint64_t offset;
+	if (wide) {
+		struct fat_arch_64 arch;
+		size = pread(fd, &arch, sizeof(arch), sizeof(struct fat_header));
+		if (size != sizeof(arch)) return size < 0 ? -1 : 0;
+		offset = swapped ? OSSwapInt64(arch.offset) : arch.offset;
+	} else {
+		struct fat_arch arch;
+		size = pread(fd, &arch, sizeof(arch), sizeof(struct fat_header));
+		if (size != sizeof(arch)) return size < 0 ? -1 : 0;
+		offset = swapped ? OSSwapInt32(arch.offset) : arch.offset;
+	}
+	if (offset < sizeof(struct fat_header) || offset > INT64_MAX) return 0;
+	size = pread(fd, &magic, sizeof(magic), (off_t)offset);
+	if (size != sizeof(magic)) return size < 0 ? -1 : 0;
+	return is_thin_macho(magic);
+}
+
+static BOOL
+repair_macho_mode(int parent, const char *name, NSString *path, unsigned *repaired)
+{
+	int fd = openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) return NO;
+
+	struct stat st;
+	BOOL ok = fstat(fd, &st) == 0;
+	if (ok && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0111) {
+		int macho = is_macho(fd);
+		ok = macho >= 0;
+		if (macho > 0) {
+			mode_t old = st.st_mode & 07777;
+			if (st.st_nlink != 1 || (old & (S_ISUID | S_ISGID))) {
+				errno = st.st_nlink != 1 ? EMLINK : EPERM;
+				ok = NO;
+			} else {
+				ok = fchmod(fd, old | 0111) == 0 && fsync(fd) == 0 && fstat(fd, &st) == 0;
+				if (ok && (st.st_mode & 0111) != 0111) {
+					errno = EIO;
+					ok = NO;
+				}
+			}
+			if (ok) {
+				++*repaired;
+				log_con("uicache: restored execute bits %04o -> %04o for %s\n",
+				    old, st.st_mode & 07777, path.fileSystemRepresentation);
+			}
+		}
+	}
+	int saved = errno;
+	close(fd);
+	errno = saved;
+	return ok;
+}
+
+static BOOL
+repair_macho_tree(int parent, const char *name, NSString *path, unsigned *repaired)
+{
+	int fd = openat(parent, name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+	DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+	if (!dir) {
+		int saved = errno;
+		if (fd >= 0) close(fd);
+		log_err("uicache: cannot scan %s (%s)\n", path.fileSystemRepresentation, strerror(saved));
+		return NO;
+	}
+
+	BOOL ok = YES;
+	for (;;) {
+		errno = 0;
+		struct dirent *entry = readdir(dir);
+		if (!entry) {
+			if (errno) {
+				log_err("uicache: cannot read %s (%s)\n", path.fileSystemRepresentation, strerror(errno));
+				ok = NO;
+			}
+			break;
+		}
+		const char *child = entry->d_name;
+		if (!strcmp(child, ".") || !strcmp(child, "..")) continue;
+
+		struct stat st;
+		int status = fstatat(fd, child, &st, AT_SYMLINK_NOFOLLOW);
+		int saved = errno;
+		if (status == 0 && !S_ISDIR(st.st_mode) &&
+		    (!S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0111)) continue;
+		NSString *component = [[NSFileManager defaultManager]
+		    stringWithFileSystemRepresentation:child length:entry->d_namlen];
+		NSString *childPath = [path stringByAppendingPathComponent:component];
+		if (status == 0 && S_ISDIR(st.st_mode)) {
+			if (!repair_macho_tree(fd, child, childPath, repaired)) ok = NO;
+		} else if (status != 0 || !repair_macho_mode(fd, child, childPath, repaired)) {
+			log_err("uicache: cannot verify execute bits for %s (%s)\n",
+			    childPath.fileSystemRepresentation, strerror(status != 0 ? saved : errno));
+			ok = NO;
+		}
+	}
+	closedir(dir);
+	return ok;
+}
+
 static BOOL
 is_containerized_path(NSString *path)
 {
@@ -281,50 +444,127 @@ fulfill_registration(id promise, NSError **err)
 	    ((id (*)(id, SEL, NSError **))objc_msgSend)(promise, fulfill, err) != nil;
 }
 
-static BOOL
-refresh_registered_app(id ws, NSString *bid, NSString *path)
+static NSNumber *
+app_state_flag(id proxy, SEL selector)
+{
+	if ([proxy respondsToSelector:selector]) {
+		return @(((BOOL (*)(id, SEL))objc_msgSend)(proxy, selector));
+	}
+	SEL appState = sel_registerName("appState");
+	id state = [proxy respondsToSelector:appState] ? ((id (*)(id, SEL))objc_msgSend)(proxy, appState) : nil;
+	return [state respondsToSelector:selector] ? @(((BOOL (*)(id, SEL))objc_msgSend)(state, selector)) : nil;
+}
+
+static id
+registered_app_proxy(NSString *bid, NSString *path, BOOL logState)
 {
 	Class proxyClass = NSClassFromString(@"LSApplicationProxy");
 	SEL lookup = sel_registerName("applicationProxyForIdentifier:placeholder:");
+	if (![proxyClass respondsToSelector:lookup]) return nil;
 	id proxy = ((id (*)(Class, SEL, id, BOOL))objc_msgSend)(proxyClass, lookup, bid, NO);
+	if (!proxy) proxy = ((id (*)(Class, SEL, id, BOOL))objc_msgSend)(proxyClass, lookup, bid, YES);
 	NSURL *url = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("bundleURL"));
 	NSString *executable = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("canonicalExecutablePath"));
-	SEL installedSel = sel_registerName("isInstalled");
-	SEL placeholderSel = sel_registerName("isPlaceholder");
-	SEL tagsSel = sel_registerName("appTags");
-	NSNumber *installed = [proxy respondsToSelector:installedSel] ?
-	    @(((bool (*)(id, SEL))objc_msgSend)(proxy, installedSel)) : nil;
-	NSNumber *placeholder = [proxy respondsToSelector:placeholderSel] ?
-	    @(((bool (*)(id, SEL))objc_msgSend)(proxy, placeholderSel)) : nil;
-	id tags = [proxy respondsToSelector:tagsSel] ?
-	    ((id (*)(id, SEL))objc_msgSend)(proxy, tagsSel) : nil;
-	NSString *tagText = [[tags description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-	log_con("uicache: LaunchServices %s installed=%s placeholder=%s bundle=%s executable=%s appTags=%s\n",
-	    bid.UTF8String, installed.stringValue.UTF8String ?: "unknown",
-	    placeholder.stringValue.UTF8String ?: "unknown", url.path.UTF8String ?: "none",
-	    executable.UTF8String ?: "none", tagText.UTF8String ?: "none");
+	NSNumber *installed = app_state_flag(proxy, sel_registerName("isInstalled"));
+	NSNumber *placeholder = app_state_flag(proxy, sel_registerName("isPlaceholder"));
+	if (logState) {
+		SEL tagsSel = sel_registerName("appTags");
+		id tags = [proxy respondsToSelector:tagsSel] ?
+		    ((id (*)(id, SEL))objc_msgSend)(proxy, tagsSel) : nil;
+		NSString *tagText = [[tags description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+		log_con("uicache: LaunchServices %s installed=%s placeholder=%s bundle=%s executable=%s appTags=%s\n",
+		    bid.UTF8String, installed.stringValue.UTF8String ?: "unknown",
+		    placeholder.stringValue.UTF8String ?: "unknown", url.path.UTF8String ?: "none",
+		    executable.UTF8String ?: "none", tagText.UTF8String ?: "none");
+	}
 
 	struct stat requested, registered;
-	if (!url.isFileURL || !executable.length ||
+	if ((installed && !installed.boolValue) || placeholder.boolValue) {
+		if (logState) log_err("uicache: %s has no installed non-placeholder record\n", bid.UTF8String);
+		return nil;
+	}
+	if (!url.isFileURL || (logState && !executable.length) ||
 	    stat(path.fileSystemRepresentation, &requested) ||
 	    stat(url.fileSystemRepresentation, &registered) ||
 	    requested.st_dev != registered.st_dev || requested.st_ino != registered.st_ino) {
-		log_err("Error: Unable to register %s (LaunchServices has no matching app with an executable)\n",
-		    path.UTF8String);
-		return NO;
+		if (logState) log_err("uicache: LaunchServices has no matching app with an executable for %s\n",
+		    path.fileSystemRepresentation);
+		return nil;
 	}
-	if ((installed && !installed.boolValue) || placeholder.boolValue) {
-		log_err("Error: Unable to register %s (LaunchServices record is not an installed app)\n",
-		    path.UTF8String);
-		return NO;
-	}
+	return proxy;
+}
 
+static void
+invalidate_app_icon(id ws, NSString *bid)
+{
 	SEL invalidate = sel_registerName("invalidateIconCache:");
 	if (![ws respondsToSelector:invalidate] ||
 	    !((BOOL (*)(id, SEL, id))objc_msgSend)(ws, invalidate, bid)) {
 		log_err("uicache: icon cache invalidation failed for %s\n", bid.UTF8String);
 	}
-	return YES;
+}
+
+static void
+notify_springboard(void)
+{
+	uint32_t status = notify_post("com.hakios.uicache.rootless-apps-changed");
+	if (status != NOTIFY_STATUS_OK) {
+		log_err("uicache: SpringBoard notification failed (%u)\n", status);
+	}
+}
+
+static BOOL
+repair_jb_app(NSString *path, NSString *mainExecutable, int *finalMode, unsigned *repaired)
+{
+	NSString *root = path.stringByDeletingLastPathComponent;
+	int parent = open(root.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+	BOOL ok = NO;
+	if (parent >= 0) {
+		ok = repair_macho_tree(parent, path.lastPathComponent.fileSystemRepresentation, path, repaired);
+		close(parent);
+	} else {
+		log_err("uicache: cannot open %s (%s)\n", root.fileSystemRepresentation, strerror(errno));
+	}
+	*finalMode = executable_mode(mainExecutable);
+	if (*finalMode < 0 || (*finalMode & 0111) != 0111) {
+		log_err("uicache: main executable is missing or lacks execute bits in %s\n",
+		    path.fileSystemRepresentation);
+		return NO;
+	}
+	return ok;
+}
+
+static BOOL
+repair_registered_jb_apps(void)
+{
+	NSError *err = nil;
+	NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:jb_apps_dir error:&err];
+	if (!entries) {
+		log_err("uicache: cannot list %s (%s)\n", jb_apps_dir.fileSystemRepresentation,
+		    err.localizedDescription.UTF8String ?: "unknown error");
+		return NO;
+	}
+	id ws = default_workspace();
+	BOOL ok = YES;
+	BOOL ready = NO;
+	for (NSString *name in entries) {
+		if (![name hasSuffix:@".app"]) continue;
+		NSString *path = [[jb_apps_dir stringByAppendingPathComponent:name] stringByResolvingSymlinksInPath];
+		if (!is_jb_app(path)) continue;
+		NSString *bid = bundle_id_at(path);
+		if (!bid.length || !registered_app_proxy(bid, path, NO)) continue;
+
+		int finalMode;
+		unsigned repaired = 0;
+		if (!repair_jb_app(path, main_executable_at(path), &finalMode, &repaired)) {
+			ok = NO;
+		} else {
+			if (repaired) invalidate_app_icon(ws, bid);
+			ready = YES;
+		}
+	}
+	if (ready) notify_springboard();
+	return ok;
 }
 
 static BOOL
@@ -343,6 +583,9 @@ register_path(NSString *path)
 		return NO;
 	}
 	BOOL containerized = is_containerized_path(resolved);
+	BOOL jbApp = is_jb_app(resolved);
+	NSString *mainExecutable = jbApp ? main_executable_at(resolved) : nil;
+	int beforeMode = executable_mode(mainExecutable);
 	NSSet<NSString *> *personas = primary_personas();
 	NSArray<NSString *> *persArray = personas ? [personas allObjects] : @[];
 	NSError *err = nil;
@@ -418,14 +661,29 @@ register_path(NSString *path)
 		}
 	}
 
-	if (ok && !containerized && !refresh_registered_app(ws, bid, resolved)) return NO;
 	if (!ok) {
 		log_err("Error: Unable to register %s (%s)\n",
 		    path.UTF8String, err ? err.description.UTF8String : "unknown error");
-	} else {
-		log_con("uicache: registered %s\n", path.UTF8String);
+		return NO;
 	}
-	return ok;
+
+	BOOL modesOK = YES;
+	if (jbApp) {
+		int registeredMode = executable_mode(mainExecutable);
+		unsigned repaired = 0;
+		int finalMode;
+		modesOK = repair_jb_app(resolved, mainExecutable, &finalMode, &repaired);
+		log_con("uicache: %s main executable mode before=%s registered=%s final=%s\n",
+		    bid.UTF8String, mode_description(beforeMode).UTF8String,
+		    mode_description(registeredMode).UTF8String, mode_description(finalMode).UTF8String);
+	}
+	if (!containerized) {
+		if (!registered_app_proxy(bid, resolved, YES) || !modesOK) return NO;
+		invalidate_app_icon(ws, bid);
+		if (jbApp) notify_springboard();
+	}
+	log_con("uicache: registered %s\n", path.UTF8String);
+	return YES;
 }
 
 static BOOL
@@ -502,6 +760,7 @@ int
 main(int argc, char **argv)
 {
 	@autoreleasepool {
+		enum { optRepairRegistered = 256 };
 		static const struct option opts[] = {
 			{ "all",          no_argument,       NULL, 'a' },
 			{ "path",         required_argument, NULL, 'p' },
@@ -511,11 +770,12 @@ main(int argc, char **argv)
 			{ "force-system", no_argument,       NULL, 's' },
 			{ "respring",     no_argument,       NULL, 'r' },
 			{ "verbose",      no_argument,       NULL, 'v' },
+			{ "repair-registered", no_argument,  NULL, optRepairRegistered },
 			{ "help",         no_argument,       NULL, 'h' },
 			{ NULL, 0, NULL, 0 },
 		};
 
-		BOOL doAll = NO, doList = NO;
+		BOOL doAll = NO, doList = NO, doRepair = NO;
 		NSMutableArray<NSString *> *regPaths = [NSMutableArray array];
 		NSMutableArray<NSString *> *unregPaths = [NSMutableArray array];
 		int ch;
@@ -524,13 +784,14 @@ main(int argc, char **argv)
 			case 'a': doAll = YES; break;
 			case 'p': [regPaths addObject:[NSString stringWithUTF8String:optarg]]; break;
 			case 'u': [unregPaths addObject:[NSString stringWithUTF8String:optarg]]; break;
+			case optRepairRegistered: doRepair = YES; break;
 			case 'l': doList = YES; break;
 			case 'f':
 			case 's':
 			case 'r':
 			case 'v': break;
 			case 'h':
-				printf("Usage: uicache [-a] [-p path] [-u path] [-l]\n");
+				printf("Usage: uicache [-a] [-p path] [-u path] [-l] [--repair-registered]\n");
 				return 0;
 			default:
 				return 1;
@@ -551,8 +812,9 @@ main(int argc, char **argv)
 			if (!register_path(p)) ok = NO;
 		}
 		if (doAll) {
-			if (!register_dir(@"/var/jb/Applications")) ok = NO;
+			if (!register_dir(jb_apps_dir)) ok = NO;
 		}
+		if (doRepair && !repair_registered_jb_apps()) ok = NO;
 		return ok ? 0 : 1;
 	}
 }
