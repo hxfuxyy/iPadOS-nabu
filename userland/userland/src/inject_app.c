@@ -217,6 +217,15 @@ spawn_sileo_helper(pid_t *pid, const char *path, const posix_spawn_file_actions_
 			}
 		}
 		status = posix_spawn(pid, sileo_helper_path, actions, retry ? NULL : attr, retry ? args : argv, env);
+		if (retry) {
+			char line[256];
+			int n = snprintf(line, sizeof(line), "hakios: Sileo: giveMeRoot spawn for %s returned %d\n",
+			    path, status);
+
+			if (n > 0) {
+				say(line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
+			}
+		}
 	}
 	free(env);
 	free(args);
