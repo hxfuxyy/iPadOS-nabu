@@ -11,6 +11,7 @@
 
 #include "kernel.h"
 #include "board.h"
+#include "display_power.h"
 #include "log.h"
 #include "mmio.h"
 #include "thermal_core.h"
@@ -573,8 +574,6 @@ gov_start(void)
 }
 
 /* a look: BUSY the share of the last look each core was busy, in percent */
-extern bool hakios_display_dark(void);
-
 static void
 gov_look(const uint32_t *busy)
 {
@@ -680,6 +679,16 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		uint64_t now, least = 100;
 		uint32_t busy_of[32] = { 0 };
 
+		if (hakios_display_dark()) {
+			if (gov_on) {
+				gov_look(busy_of);
+			}
+			hakios_display_wait_wake();
+			then = mach_absolute_time();
+			for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
+				ml_cpu_idle_time((int)i, &idle_before[i]);
+			}
+		}
 		delay_for_interval(PARK_MS, NSEC_PER_MSEC);
 		now = mach_absolute_time();
 		for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {

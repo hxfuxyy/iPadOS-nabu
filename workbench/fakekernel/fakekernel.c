@@ -919,3 +919,5 @@ set_as_root(const char *name, int32_t value)
 /* Display policy is supplied by backlight.c in its driver tests. */
 bool fake_display_dark;
 __attribute__((weak)) bool hakios_display_dark(void) { return fake_display_dark; }
+__attribute__((weak)) int hakios_display_wake_event;
+__attribute__((weak)) void hakios_ddr_set_screen_off(bool off __unused) {}

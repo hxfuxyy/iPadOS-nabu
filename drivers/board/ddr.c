@@ -142,6 +142,8 @@ ddr_slots(void)
 static vm_offset_t ddr_rsc;
 static uint32_t ddr_mc0, ddr_sh0, ddr_acv;
 static bool ddr_voted;
+static uint32_t ddr_active_vote;
+static bool ddr_restore_pending;
 
 /* (bsd/dev/board/input.c: the RPMh command slots are the touch driver's and the Wi-Fi's too) */
 extern void hakios_rpmh_lock(void);
@@ -193,9 +195,33 @@ ddr_raise(void)
 	}
 	ddr_rsc = ml_io_map(hakios_board()->rpmh.rsc, RSC_SIZE);
 	hakios_rpmh_lock();
+	ddr_active_vote = vote;
 	ddr_voted = ddr_vote(vote);
 	hakios_rpmh_unlock();
 	tell("ddr: memory bandwidth vote %u on MC0 (%#x) and SH0 (%#x)%s\n", vote, ddr_mc0, ddr_sh0, ddr_voted ? "" : ": FAILED");
+}
+
+void hakios_ddr_set_screen_off(bool off);
+void
+hakios_ddr_set_screen_off(bool off)
+{
+	const struct hakios_board *board = hakios_board();
+
+	if (board == NULL || strcmp(board->name, "nabu") != 0) {
+		return;
+	}
+	hakios_rpmh_lock();
+	uint32_t rest = board->rpmh.ddr_rest;
+	if (ddr_voted && rest != 0 && rest < ddr_active_vote && off != ddr_restore_pending) {
+		uint32_t vote = off ? rest : ddr_active_vote;
+		uint32_t address[] = { ddr_mc0, ddr_sh0 };
+		uint32_t data[] = { BCM_VOTE(vote, vote), BCM_VOTE(vote, vote) };
+		bool done = ddr_rpmh_write(address, data, 2);
+
+		ddr_restore_pending = off || !done;
+		tell("sleep_key: DDR vote %u: %s\n", vote, done ? "done" : "FAILED");
+	}
+	hakios_rpmh_unlock();
 }
 
 /* On the way back to the loader (osfmk/arm64/loader_return.c: loader_return(), whatever the reason; the other processors are stopped) */

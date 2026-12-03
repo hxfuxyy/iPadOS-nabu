@@ -2,6 +2,7 @@
 #include "wcn3990_htt.h"
 #include "wcn3990_scan_wire.h"
 #include "wcn3990_join_wire.h"
+#include "display_power.h"
 #include "wcn3990_mlme_wire.h"
 #include "wcn3990_peer_wire.h"
 #include "wcn3990_wpa_wire.h"
@@ -10,6 +11,8 @@
 
 static LCK_SPIN_DECLARE(wcn3990_link_lock, &mpss_lock_group);
 static struct hakios_sta_bss wcn3990_link_bss;
+static int wcn3990_ps_mode = -1;
+static uint64_t wcn3990_ps_retry_at;
 static int wcn3990_link_security;
 static int wcn3990_link_error;
 
@@ -1980,6 +1983,8 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 				wcn3990_auth.rsn_ie_length = 0;
 				memset(pmk, 0, sizeof(pmk));
 				if (error == 0) {
+					wcn3990_ps_mode = -1;
+					wcn3990_ps_retry_at = 0;
 					lck_spin_lock(&wcn3990_link_lock);
 					wcn3990_link_bss = *bss;
 					wcn3990_link_security = request->security;
@@ -2129,6 +2134,8 @@ wcn3990_switch_channel(void)
 	wcn3990_link_bss = target;
 	lck_spin_unlock(&wcn3990_link_lock);
 	memset(&wcn3990_switch, 0, sizeof(wcn3990_switch));
+	wcn3990_ps_mode = -1;
+	wcn3990_ps_retry_at = 0;
 	tell("WCN3990: AP channel switch complete on %u MHz\n", frequency);
 	return 0;
 }
@@ -2172,6 +2179,30 @@ wcn3990_station_tx(mbuf_t packet, size_t length)
 	return sent;
 }
 
+static void
+wcn3990_station_update_power_save(void)
+{
+	bool enabled = hakios_display_dark();
+	uint64_t now;
+	uint8_t command[WCN3990_STA_POWER_SAVE_SIZE];
+
+	if (wcn3990_ps_mode == (int)enabled || wcn3990_switch.frequency != 0 || wcn3990_dma.wmi_credits == 0) {
+		return;
+	}
+	now = now_us();
+	if (now < wcn3990_ps_retry_at) {
+		return;
+	}
+	wcn3990_sta_power_save(command, enabled);
+	if (wcn3990_wmi_command(WCN3990_WMI_STA_POWER_SAVE, command, sizeof(command))) {
+		wcn3990_ps_mode = enabled;
+		wcn3990_ps_retry_at = 0;
+		tell("WCN3990: station power save %s requested\n", enabled ? "on" : "off");
+	} else {
+		wcn3990_ps_retry_at = now + 1000000;
+	}
+}
+
 static unsigned
 wcn3990_station_idle_poll(void)
 {
@@ -2202,6 +2233,8 @@ wcn3990_station_idle_poll(void)
 				if (wcn3990_leave_locked() != 0) {
 					lost = EIO;
 				}
+			} else {
+				wcn3990_station_update_power_save();
 			}
 		}
 	}

@@ -61,6 +61,7 @@
  * then the boot-args above do the same, and a board not described at all gets backend soft.
  */
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
@@ -73,6 +74,7 @@
 #include "kernel.h"
 #include "backlight_core.h"
 #include "board.h"
+#include "display_power.h"
 #include "log.h"
 
 #define say hakios_say
@@ -81,8 +83,12 @@ static void (*display_changed)(void);
 void hakios_display_set_callback(void (*changed)(void)) { display_changed = changed; }
 
 bool hakios_sleep_key_enabled(void);
-bool hakios_display_dark(void);
 void hakios_display_set_power(uint32_t state);
+extern void hakios_ddr_set_screen_off(bool off);
+
+int hakios_display_wake_event;
+static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
+static LCK_MTX_DECLARE(display_power_lock, &display_power_group);
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
@@ -646,6 +652,11 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 				apply_dark();
 				dark = true;
 			}
+			lck_mtx_lock(&display_power_lock);
+			if (display_changed != NULL && hakios_display_dark()) {
+				hakios_ddr_set_screen_off(true);
+			}
+			lck_mtx_unlock(&display_power_lock);
 			assert_wait(&poke, THREAD_UNINT);
 			if (pokes != seen) {
 				clear_wait(current_thread(), THREAD_AWAKENED);  /* (as at the loop's end: poked since `power' was read) */
@@ -725,12 +736,22 @@ hakios_display_set_power(uint32_t state)
 	if (!hakios_sleep_key_enabled() || state > 2) {
 		return;
 	}
+	lck_mtx_lock(&display_power_lock);
 	if (power != state) {
+		bool waking = power == 0;
+
+		if (waking) {
+			hakios_ddr_set_screen_off(false);
+		}
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",
 		    power == 0 ? "off" : "lit", state == 0 ? "off" : "lit", user_level);
 		power = state;
 		bl_poke();
+		if (waking) {
+			thread_wakeup(&hakios_display_wake_event);
+		}
 	}
+	lck_mtx_unlock(&display_power_lock);
 }
 
 /* the display driver: is the light made in software (then it keeps a copy of the frame to darken) */

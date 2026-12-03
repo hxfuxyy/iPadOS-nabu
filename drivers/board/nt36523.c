@@ -19,6 +19,7 @@ static vm_offset_t tlmm, gcc, se;
 #define HAKIOS_MMIO_SYNC
 #include "kernel.h"
 #include "board.h"
+#include "display_power.h"
 #include "mmio.h"
 #include "time.h"
 #include "log.h"
@@ -481,6 +482,10 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
     gpio_latch_falling(WIRED->interrupt);
     for (;;) {
         uint8_t d[65];
+        if (hakios_display_dark()) {
+            nt_release();
+            hakios_display_wait_wake();
+        }
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
             nt36523_sleep_us(nt_poll_interval_us());
             continue;

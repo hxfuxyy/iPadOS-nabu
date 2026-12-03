@@ -1,0 +1,24 @@
+#ifndef HAKIOS_DISPLAY_POWER_H
+#define HAKIOS_DISPLAY_POWER_H
+
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
+#include <stdbool.h>
+
+extern int hakios_display_wake_event;
+bool hakios_display_dark(void);
+
+static inline void
+hakios_display_wait_wake(void)
+{
+	while (hakios_display_dark()) {
+		assert_wait(&hakios_display_wake_event, THREAD_UNINT);
+		if (!hakios_display_dark()) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+}
+
+#endif

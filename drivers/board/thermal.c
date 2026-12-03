@@ -53,6 +53,7 @@
 
 #include "kernel.h"
 #include "board.h"
+#include "display_power.h"
 #include "thermal_core.h"
 #include "log.h"
 
@@ -301,7 +302,12 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 			say("thermal: hottest sensor %d.%d C%s\n", t / 10, t % 10 < 0 ? -(t % 10) : t % 10,
 			    mode >= 2 ? "" : " (thermal=1: looking only)");
 		}
-		assert_wait_timeout(&poke, THREAD_UNINT, period_ms, NSEC_PER_MSEC);
+		uint32_t interval = period_ms;
+		if (interval == PERIOD_MS && t > 0 && t < policy.clear && hakios_thermal_step(NULL) == 0 &&
+		    hakios_display_dark()) {
+			interval *= 2;
+		}
+		assert_wait_timeout(&poke, THREAD_UNINT, interval, NSEC_PER_MSEC);
 		thread_block(THREAD_CONTINUE_NULL);
 	}
 }
