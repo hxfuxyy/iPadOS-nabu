@@ -531,8 +531,8 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  
  bad:
 +	if (error == EACCES || error == EPERM) {
-+		{ char hk_line[200]; snprintf(hk_line, sizeof(hk_line), "hakios: posix_spawn %s: error %d at stage %d (uid %d)\n",
-+		    imgp && imgp->ip_strings ? imgp->ip_strings : "?", error, hk_stage, kauth_getuid()); loader_log_line(hk_line); }
++		{ char hk_path[120] = "?"; size_t hk_n = 0; if (uap->path == USER_ADDR_NULL || copyinstr(uap->path, hk_path, sizeof(hk_path), &hk_n)) strlcpy(hk_path, "?", sizeof(hk_path)); char hk_line[220]; snprintf(hk_line, sizeof(hk_line), "hakios: posix_spawn %s: error %d at stage %d (uid %d)\n",
++		    hk_path, error, hk_stage, kauth_getuid()); loader_log_line(hk_line); }
 +	}
  
  	if (error == 0) {
