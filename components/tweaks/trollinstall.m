@@ -330,6 +330,25 @@ static NSString *identifier(NSString *app)
 {
     return [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]][@"CFBundleIdentifier"];
 }
+static void openUp(NSString *dir, NSString *app, NSString *exe)
+{
+    chmod(dir.fileSystemRepresentation, 0755);
+    chmod(app.fileSystemRepresentation, 0755);
+    NSDirectoryEnumerator *walk = [fm enumeratorAtPath:app];
+    for (NSString *rel in walk) {
+        NSString *path = [app stringByAppendingPathComponent:rel];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st)) continue;
+        if (S_ISDIR(st.st_mode)) chmod(path.fileSystemRepresentation, 0755);
+        else if (S_ISREG(st.st_mode)) chmod(path.fileSystemRepresentation, (st.st_mode & 0111) ? 0755 : 0644);
+    }
+    NSString *path = [app stringByAppendingPathComponent:exe];
+    for (NSString *at = path; at.length > 1; at = at.stringByDeletingLastPathComponent) {
+        struct stat st;
+        if (stat(at.fileSystemRepresentation, &st)) { say("trollinstall: %s: errno %d\n", at.fileSystemRepresentation, errno); continue; }
+        if ((st.st_mode & 05) != 05) say("trollinstall: %s is %o owned by %u:%u\n", at.fileSystemRepresentation, st.st_mode & 07777, st.st_uid, st.st_gid);
+    }
+}
 static int install(NSString *ipa)
 {
     char temp[] = "/var/tmp/trollinstall.XXXXXX";
@@ -375,6 +394,7 @@ static int install(NSString *ipa)
             if (old) [fm moveItemAtPath:backup toPath:old error:nil];
             return 178;
         }
+        openUp(dir, dest, exe);
         NSString *marker = [dir stringByAppendingPathComponent:@"_TrollStore"];
         int markfd = open(marker.fileSystemRepresentation, O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0644);
         BOOL marked = markfd >= 0;

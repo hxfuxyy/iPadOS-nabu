@@ -1183,7 +1183,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	};
 #if defined(HAKIOS_CAMERA_IPAD9)
 	job.full_bayer = pf != PF_BGRA;
-	job.preview = out == &s->out[0] && !s->camera->front && s->format_index == 0 && s->out[2].enabled &&
+	job.preview = out == &s->out[0] && s->format_index == 0 && s->out[2].enabled &&
 	    !__atomic_load_n(&s->recording, __ATOMIC_RELAXED) && pf != PF_BGRA && isp_preview_nv12_supported(width, height);
 #endif
 	uint64_t began = mach_absolute_time();
