@@ -197,6 +197,9 @@ surfaceMemoryClear(thread_call_param_t unused0 __unused, thread_call_param_t unu
 	MiniIOSurfaceClearKept();
 }
 
+extern "C" bool hakios_memory_tight(void);
+extern "C" void hakios_memory_trim_soon(void);
+
 static unsigned
 surfaceMemoryReclaim(void)
 {
@@ -385,6 +388,10 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 		}
 	}
 	if (memory == NULL) {
+		if (bytes >= SURFACE_KEEP_FROM && hakios_memory_tight()) {
+			surfaceMemoryReclaim();
+			hakios_memory_trim_soon();
+		}
 		memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 			kIODirectionInOut | kIOMemoryKernelUserShared, bytes, PAGE_SIZE);
 		if (memory == NULL) {
@@ -428,7 +435,11 @@ surfaceMemoryBack(IOBufferMemoryDescriptor * memory)
 	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
 		OSIncrementAtomic(&gSurfacesNotKept[0]);
 	}
-	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL) {
+	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL &&
+	    hakios_memory_tight()) {
+		surfaceMemoryReclaim();
+		hakios_memory_trim_soon();
+	} else if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() == 1 && gSurfaceKeptLock != NULL) {
 		int oldest = -1;
 
 		IOLockLock(gSurfaceKeptLock);
@@ -1003,6 +1014,30 @@ MiniIOSurfaceUsage(uint32_t * count, uint64_t * bytes)
 {
 	*count = gSurfaceCount;
 	*bytes = gSurfaceBytes;
+}
+
+extern "C" uint64_t
+MiniIOSurfaceKeptBytes(void)
+{
+	uint64_t bytes = 0;
+
+	if (gSurfaceKeptLock == NULL) {
+		return 0;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < SURFACE_KEPT; i++) {
+		if (gSurfaceKept[i].memory != NULL) {
+			bytes += gSurfaceKept[i].memory->getCapacity();
+		}
+	}
+	IOLockUnlock(gSurfaceKeptLock);
+	return bytes;
+}
+
+extern "C" void
+MiniIOSurfaceTrim(void)
+{
+	surfaceMemoryReclaim();
 }
 
 void
