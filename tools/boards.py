@@ -113,7 +113,7 @@ BOARD_SCHEMA = {
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False),
                   'i2c': (int, False), 'address': (int, False), 'sda': (int, False), 'scl': (int, False)},
-    'thermal': {'floor_mhz': ([int], False)},
+    'thermal': {'floor_mhz': ([int], False), 'trip_tenths': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
                'f0_calibration': (int, True)},
@@ -834,6 +834,9 @@ def load(problems=None):
             if groups and len(thermal.get('floor_mhz', [])) != len(groups):
                 problems.add(f'{rel} [thermal]', f'floor_mhz: one value for each of the {len(groups)} groups of cores '
                                                  f'(soc.dtsi [cpufreq] domain_cores)')
+            trip = thermal.get('trip_tenths')
+            if trip is not None and (len(trip) != 3 or not 0 < trip[1] < trip[0] < trip[2] <= 1500):
+                problems.add(f'{rel} [thermal]', 'trip_tenths: trip, clear and critical in tenths of a degree, clear < trip < critical')
             if 'thermal' not in soc:
                 problems.add(rel, f'[thermal] needs [thermal] in soc.dtsi')
             if 'cpufreq' not in soc and 'scmi_perf' not in soc:
@@ -1147,6 +1150,7 @@ def table_text(socs, boards):
                 '\t\t.thermal = {',
                 f'\t\t\t.tsens = {{ {", ".join(f"{v:#010x}" for v in tsens)} }},',
                 f'\t\t\t.floor_mhz = {{ {floors} }},',
+                f'\t\t\t.trip_tenths = {{ {", ".join(str(v) for v in thermal.get("trip_tenths", [])) or "0"} }},',
                 '\t\t},',
             ]
         out.append('\t},')

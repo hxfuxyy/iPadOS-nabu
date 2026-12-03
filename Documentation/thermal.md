@@ -38,13 +38,18 @@ available.
 | Boot argument | Default (`boot26.py`) | |
 | --- | --- | --- |
 | `thermal=0/1/2` | 2 on packaged nabu, 1 without a board override | off, monitor every 10 s, or apply limits |
-| `th_trip=`, `th_clear=`, `th_critical=` | 700, 620, 950 | tenths of a degree; must satisfy clear < trip < critical, otherwise the defaults are used |
+| `th_trip=`, `th_clear=`, `th_critical=` | the board's `trip-tenths`, else 700, 620, 950 | tenths of a degree; must satisfy clear < trip < critical, otherwise the defaults are used |
 | `th_period_ms=` | 1000 | 100 to 10000 |
 
 `sysctl hw.thermal`: `hottest` (tenths of a degree), `step`, `most`, and `trip`/`clear`/`critical`, which root can
 change while running, for tuning without a new kernel.
 
 ## Device data
+
+Nabu's `thermal { trip-tenths = <900 820 1000>; }`: its hottest TSENS sensors are the big cores' junctions,
+which read 74-90 °C in ordinary UI use (`owner-test32.log`); at 70 °C the limiter would hold the cores at
+their floors and the panel at 60 % within seconds. 90 °C is where Linux's sm8150 thermal zones start
+passive cooling.
 
 The driver reads the board's row (`hakios_board()`): `thermal { }` and `cpufreq { }` of the SoC's file, and
 `thermal { }` of the board's. For the SM7350 and SM7325 phones so far, whose board files are their

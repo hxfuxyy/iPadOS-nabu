@@ -41,6 +41,7 @@
 
 	thermal {
 		floor-mhz = <1000 1100 1100>;
+		trip-tenths = <900 820 1000>;
 	};
 
 	touch {

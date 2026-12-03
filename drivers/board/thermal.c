@@ -27,7 +27,7 @@
  *   thermal=1          (the default) looking only: a "tl: h" line a look, the hottest reading logged every
  *                      ten seconds, nothing written
  *   thermal=2          held back as above
- *   th_trip=N th_clear=N th_critical=N   in tenths of a degree (default 700, 620, 950)
+ *   th_trip=N th_clear=N th_critical=N   in tenths of a degree (default the board's trip-tenths, else 700, 620, 950)
  *   th_period_ms=N     how often it looks (default 1000)
  *
  * sysctl hw.thermal: hottest (tenths of a degree), step and most (how far held back, of how far it can
@@ -336,6 +336,7 @@ hakios_thermal_init(void)
 {
 	thread_t thread;
 	int32_t value;
+	struct th_policy base;
 
 	PE_parse_boot_argn("thermal", &mode, sizeof(mode));
 	if (mode == 0) {
@@ -362,6 +363,11 @@ hakios_thermal_init(void)
 			mode = 1;
 		}
 	}
+	if (this_board->thermal.trip_tenths[0] != 0) {
+		policy = (struct th_policy){ this_board->thermal.trip_tenths[0], this_board->thermal.trip_tenths[1],
+			                     this_board->thermal.trip_tenths[2] };
+	}
+	base = policy;
 	if (PE_parse_boot_argn("th_trip", &value, sizeof(value))) {
 		policy.trip = value;
 	}
@@ -377,7 +383,7 @@ hakios_thermal_init(void)
 	if (policy.clear >= policy.trip || policy.trip >= policy.critical) {
 		say("thermal: th_clear < th_trip < th_critical does not hold (%d, %d, %d): the defaults\n", policy.clear,
 		    policy.trip, policy.critical);
-		policy = (struct th_policy){ 700, 620, 950 };
+		policy = base;
 	}
 	for (unsigned c = 0; c < TH_CONTROLLERS; c++) {
 		tsens[c] = this_board->thermal.tsens[c] ? ml_io_map(this_board->thermal.tsens[c], 0x200) : 0;

@@ -379,6 +379,7 @@ struct hakios_board {
 	struct {
 		uint32_t tsens[HAKIOS_TSENS_MAX];       /* the TSENS controllers' readings, 0: none */
 		uint32_t floor_mhz[HAKIOS_CPU_GROUPS];  /* the slowest each group of cores is held back to */
+		int32_t trip_tenths[3];                 /* trip, clear, critical; 0: the driver's own */
 	} thermal;
 };
 
