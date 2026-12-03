@@ -1,6 +1,7 @@
 # Documentation
 
 - [Build the Nabu images](building.md)
+- [Nabu boot options](booting-nabu.md)
 - [Boot arguments](boot-args.md)
 - [UEFI inputs](../arch/arm64/boot/uefi/README.md)
 - [DSU data volume](dsudata.md)

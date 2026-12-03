@@ -77,8 +77,26 @@ public final class MainActivity extends Activity {
     private static final int INK = 0xFF0B2433, TEXT = 0xFFF4FAFF, DIM = 0xFFD2E1EF, TRACK = 0x67203149,
             ACCENT = 0xFFABDDEB, MINT = 0xFFADEAD4, GOLD = 0xFFFFD38E, RED = 0xFFFFBBC6;
     private static final String BOOT_COMMAND = "fastboot boot hakios.img";
+    private static final String BOOT_REPORT = String.join("\n",
+            "for prop in ro.boot.slot_suffix ro.boot.verifiedbootstate ro.boot.flash.locked ro.build.version.incremental; do",
+            "    value=$(getprop \"$prop\")",
+            "    printf '%s=%s\\n' \"$prop\" \"${value:-unknown}\"",
+            "done",
+            "uname -r",
+            "config=$(zcat /proc/config.gz 2>/dev/null | grep -E '^(CONFIG_KEXEC=|# CONFIG_KEXEC is not set$)')",
+            "printf '%s\\n' \"${config:-CONFIG_KEXEC=unknown}\"",
+            "for dir in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/soc/1d84000.ufshc/by-name; do",
+            "    [ -b \"$dir/boot_a\" ] || [ -b \"$dir/boot_b\" ] || continue",
+            "    printf '%s\\n' \"$dir\"",
+            "    for name in abl_a abl_b boot_a boot_b vendor_boot_a vendor_boot_b dtbo_a dtbo_b vbmeta_a vbmeta_b recovery recovery_a recovery_b misc super esp; do",
+            "        if [ -b \"$dir/$name\" ]; then state=present; else state=not-visible; fi",
+            "        printf '%s=%s\\n' \"$name\" \"$state\"",
+            "    done",
+            "    exit 0",
+            "done",
+            "printf '%s\\n' 'by-name=unknown'");
 
-    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT }
+    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT, BOOT_REPORT }
     private Job job = Job.IDLE;
     private boolean cleanupRequired, wide, refreshingStorage;
     private long preferredGb = InstallPolicy.DEFAULT_USERDATA_GIB;
@@ -86,7 +104,7 @@ public final class MainActivity extends Activity {
     private long androidFree, reserveBytes;
     private TextView imageNote, imageMeta, compatibilityNote, storageRange, storageBreakdown, installHint;
     private TextView installNotice, phaseLabel, installError, bootHeading;
-    private Button copyCommand, installDetails, refreshStorage;
+    private Button copyCommand, installDetails, refreshStorage, bootReport;
     private LinearLayout imageCard, storageCard, installCard, bootCard, visualGrid, logPanel;
     private LinearLayout leftColumn, rightColumn, bootContent, workContent;
     private StorageBar storageChart;
@@ -283,6 +301,7 @@ public final class MainActivity extends Activity {
                 copy(getString(R.string.copy_command), BOOT_COMMAND, R.string.command_copied));
         reboot = button(bootContent, R.string.reboot, true, () ->
                 confirm(R.string.reboot, R.string.reboot_confirm, R.string.reboot, () -> maintenance(true)));
+        bootReport = button(bootCard, R.string.boot_report, false, this::showBootReport);
         remove = button(bootCard, R.string.remove, false, () ->
                 confirm(R.string.remove, R.string.remove_confirm, R.string.remove_action, () -> maintenance(false)));
         remove.setTextColor(buttonText(false, RED));
@@ -573,6 +592,8 @@ public final class MainActivity extends Activity {
         workContent.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
         installDetails.setVisibility(installError.getText().length() > 0 ? View.VISIBLE : View.GONE);
         reboot.setEnabled(trusted && !busy && installed && !cleanupRequired);
+        bootReport.setVisibility(trusted ? View.VISIBLE : View.GONE);
+        bootReport.setEnabled(trusted && !busy);
         remove.setEnabled(trusted && !busy);
         remove.setVisibility(trusted && job != Job.INSTALL ? View.VISIBLE : View.GONE);
         bootContent.setVisibility(installed && !cleanupRequired ? View.VISIBLE : View.GONE);
@@ -1162,6 +1183,33 @@ public final class MainActivity extends Activity {
             process.getErrorStream().close();
             synchronized (processLock) { if (activeProcess == process) activeProcess = null; }
         }
+    }
+    private void showBootReport() {
+        if (busy || !trusted) return;
+        cancelled = false;
+        setJob(Job.BOOT_REPORT);
+        worker.execute(() -> {
+            String report;
+            try {
+                report = command(BOOT_REPORT, 10000, true).require().trim();
+            } catch (Exception error) {
+                log("Boot compatibility: " + error.getMessage() + "\n");
+                report = getString(R.string.boot_report_failed);
+            }
+            String details = report;
+            runOnUiThread(() -> {
+                if (destroyed || isFinishing()) return;
+                setJob(Job.IDLE);
+                String message = getString(R.string.boot_report_summary) + "\n\n" + details;
+                new AlertDialog.Builder(this, R.style.InstallerDialog)
+                        .setTitle(R.string.boot_report)
+                        .setMessage(message)
+                        .setNegativeButton(android.R.string.ok, null)
+                        .setPositiveButton(R.string.boot_report_copy, (dialog, which) ->
+                                copy(getString(R.string.boot_report), details, R.string.boot_report_copied))
+                        .show();
+            });
+        });
     }
     private void maintenance(boolean boot) {
         if (busy || !trusted || (boot && (!installed || cleanupRequired))) return;

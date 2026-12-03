@@ -16,6 +16,11 @@
     <string name="fallback">Прямий потік не вдався. Готуємо тимчасову копію для повторної спроби…</string>
     <string name="cancelling">Зупиняємо встановлення…</string>
     <string name="instructions">Під’єднайте планшет до комп’ютера через USB. Після входу у fastboot виконайте команду з папки, де лежить hakios.img. Звичайний перезапуск повертає Android.</string>
+    <string name="boot_report">Перевірити запуск із планшета</string>
+    <string name="boot_report_summary">Наразі HakiOS запускається з комп’ютера. Ця перевірка лише зчитує поточний слот Android, стан перевіреного завантаження й видимі розділи.</string>
+    <string name="boot_report_failed">Не вдалося отримати відомості про завантаження. Перевірте root-доступ і спробуйте знову.</string>
+    <string name="boot_report_copy">Копіювати звіт</string>
+    <string name="boot_report_copied">Звіт скопійовано</string>
     <string name="reboot">Перезавантажити у fastboot</string>
     <string name="reboot_confirm">Перезавантажити планшет у fastboot зараз?</string>
     <string name="remove">Видалити iPadOS</string>

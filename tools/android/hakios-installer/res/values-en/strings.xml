@@ -16,6 +16,11 @@
     <string name="fallback">Direct stream failed. Preparing a temporary copy for retry…</string>
     <string name="cancelling">Stopping installation…</string>
     <string name="instructions">Connect the tablet to a computer over USB. After entering fastboot, run the command from the folder containing hakios.img. A normal restart returns to Android.</string>
+    <string name="boot_report">Check tablet-only boot</string>
+    <string name="boot_report_summary">HakiOS currently starts from a computer. These read-only checks show the tablet’s Android boot slot, verified boot state, and visible partitions.</string>
+    <string name="boot_report_failed">Could not read boot information. Check root access and try again.</string>
+    <string name="boot_report_copy">Copy boot report</string>
+    <string name="boot_report_copied">Boot report copied</string>
     <string name="reboot">Reboot to fastboot</string>
     <string name="reboot_confirm">Reboot the tablet to fastboot now?</string>
     <string name="remove">Remove iPadOS</string>

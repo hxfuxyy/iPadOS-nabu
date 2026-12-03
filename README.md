@@ -162,13 +162,16 @@ Requirements are a Xiaomi Pad 5 (`nabu`), an unlocked bootloader, rooted Android
 
 1. Install `hakios-installer.apk` in Android and grant root.
 2. Select `system27-ipad.apfs` in HakiOS Installer. Replacing an existing DSU erases its iPadOS data.
-3. After installation, reboot to fastboot and run the following from the folder with the boot image:
+3. After installation, tap **Reboot to fastboot** in the installer. On the
+   computer, run the following from the folder containing the boot image.
 
 ```sh
 fastboot boot hakios.img
 ```
 
-Reboot normally to return to Android.
+Reboot normally to return to Android. A computer is required for each HakiOS
+boot. In the installer, **Check tablet-only boot** reads the current slot and
+boot layout without rebooting. See [Nabu boot options](Documentation/booting-nabu.md).
 
 ### Quick Start (Helper Scripts)
 
