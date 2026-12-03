@@ -352,7 +352,12 @@ static void openUp(NSString *dir, NSString *app, NSString *exe)
         else if (S_ISREG(st.st_mode)) chmod(path.fileSystemRepresentation, (st.st_mode & 0111) || machO(path) ? 0755 : 0644);
     }
     NSString *path = [app stringByAppendingPathComponent:exe];
-    chmod(path.fileSystemRepresentation, 0755);
+    struct stat after;
+    int changed = chmod(path.fileSystemRepresentation, 0755);
+    int error = changed ? errno : 0;
+    if (stat(path.fileSystemRepresentation, &after)) after.st_mode = 0;
+    say("trollinstall: %s: chmod 0755 %s (errno %d), now %o owned by %u:%u, uid %u euid %u\n", exe.UTF8String,
+        changed ? "failed" : "done", error, after.st_mode & 07777, after.st_uid, after.st_gid, getuid(), geteuid());
     for (NSString *at = path; at.length > 1; at = at.stringByDeletingLastPathComponent) {
         struct stat st;
         if (stat(at.fileSystemRepresentation, &st)) { say("trollinstall: %s: errno %d\n", at.fileSystemRepresentation, errno); continue; }
