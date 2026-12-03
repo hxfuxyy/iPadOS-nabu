@@ -1,1 +1,1 @@
-metal_gmem=1 metal_gmem_binning=1 metal_a640_retile=1 metal_gmem_draws=20 metal_procs=cameracaptured metal_all=1
+metal_gmem=1 metal_gmem_binning=1 metal_a640_retile=1 metal_gmem_draws=20 metal_procs=cameracaptured

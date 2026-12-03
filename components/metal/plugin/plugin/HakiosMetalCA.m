@@ -2285,6 +2285,20 @@ hm_shown(const char *name)
 	if (strstr(args, "metal_all=1") != NULL) {
 		return true;
 	}
+	{
+		char path[PATH_MAX];
+		uint32_t size = sizeof(path);
+		static const char *const apps[] = { "/private/var/containers/Bundle/Application/", "/var/containers/Bundle/Application/",
+			"/private/var/jb/Applications/", "/var/jb/Applications/" };
+
+		if (_NSGetExecutablePath(path, &size) == 0) {
+			for (size_t i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
+				if (strncmp(path, apps[i], strlen(apps[i])) == 0) {
+					return true;
+				}
+			}
+		}
+	}
 	snprintf(list, sizeof(list), "%s", HM_SHOWN);
 	if ((at = strstr(args, "metal_procs=")) != NULL) {
 		size_t used = strlen(list);
