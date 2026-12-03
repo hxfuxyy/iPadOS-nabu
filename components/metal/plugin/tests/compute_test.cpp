@@ -855,6 +855,17 @@ TEST(an_image_slot_the_kernel_never_addresses_gets_a_hole_descriptor_over_the_ta
     if (border != size_t(-1)) CHECK_EQ(e.stream.words()[border], uint32_t(e.table->gpuAddress() + compute::kTableBorderColorAt));
 }
 
+TEST(a_texture_an_argument_buffer_leaves_nil_is_a_hole_and_not_a_refusal) {
+    Rig r;
+    Bindings b = bind({}, {nullptr, nullptr});
+    b.absentTextures = 3;
+    FakeGpu::Stats s = dispatched(r, texCopyLike(), b);
+    CHECK_EQ(s.lastDispatch.ibos, 1u);
+    CHECK_EQ(s.lastDispatch.textureCount, 2u);
+    Bindings direct = bind({}, {nullptr, nullptr});
+    CHECK(has(refused(r, texCopyLike(), direct), "tex_copy: no texture bound at index 0"));
+}
+
 TEST(a_kernel_asking_for_the_null_texture_gets_one_bound_in_its_slot) {
     Rig r;
     Kernel k = texCopyLike();

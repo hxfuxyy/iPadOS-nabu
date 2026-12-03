@@ -1922,6 +1922,8 @@ bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, st
         }
         uint64_t word = 0;
         memcpy(&word, static_cast<const uint8_t*>(set.buffer->contents()) + set.offset + r.argbufOffset, 8);
+        if ((r.kind == Resource::kTexture || r.kind == Resource::kImage) && r.index < 32) b->absentTextures |= 1u << r.index;
+        if (r.kind == Resource::kSampler && r.index < 32) b->absentSamplers |= 1u << r.index;
         if (word == 0) continue;
         switch (r.kind) {
         case Resource::kConstantBuffer:
@@ -1940,6 +1942,7 @@ bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, st
             if (t == nullptr) continue;
             if (b->textures.size() <= r.index) b->textures.resize(r.index + 1, nullptr);
             b->textures[r.index] = t.get();
+            if (r.index < 32) b->absentTextures &= ~(1u << r.index);
             kept->push_back(t);
             break;
         }
@@ -1948,6 +1951,7 @@ bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, st
             if (s == nullptr) continue;
             if (b->samplers.size() <= r.index) b->samplers.resize(r.index + 1, nullptr);
             b->samplers[r.index] = s;
+            if (r.index < 32) b->absentSamplers &= ~(1u << r.index);
             break;
         }
         default:

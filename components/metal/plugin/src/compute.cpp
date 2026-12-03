@@ -192,7 +192,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             return refuse(why, std::string(k.name) + ": no texture bound at index " + n(i));
         }
         const Texture* tex = bindings.textures[i];
-        if (t.kind == kTexSampled && t.isNull) {
+        if (t.kind == kTexSampled && (t.isNull || ((bindings.nullMask >> i) & 1) != 0)) {
             *out = tex;
             return true;
         }
@@ -246,7 +246,11 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             d = bufferIbo(address, uint32_t(bytes / 4));
         } else {
             uint32_t i = slot - k.numSsbos;
-            if (i < kMaxTextureSlots && k.textures[i].kind == kTexImage) {
+            const bool absent = i < 32 && ((bindings.absentTextures >> i) & 1) != 0 &&
+                                (i >= bindings.textures.size() || bindings.textures[i] == nullptr);
+            if (i < kMaxTextureSlots && k.textures[i].kind == kTexImage && absent) {
+                d = bufferIbo(table + kTableHoleAt, 1);
+            } else if (i < kMaxTextureSlots && k.textures[i].kind == kTexImage) {
                 const Texture* tex = nullptr;
                 if (!boundTexture(i, &tex)) {
                     return false;
@@ -282,6 +286,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         for (uint32_t m = 0; m < numSampDesc; m++) {
             if (((k.samplerMask >> m) & 1) == 0) continue;
             if (m >= bindings.samplers.size() || bindings.samplers[m] == nullptr) {
+                if (((bindings.absentSamplers >> m) & 1) != 0) continue;
                 return refuse(why, std::string(k.name) + ": no sampler bound at index " + n(m));
             }
             memcpy(tableCpu + kTableTexSampAt + 16 * m, bindings.samplers[m]->words, 16);
@@ -581,7 +586,8 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
     std::shared_ptr<Buffer> scratch;
     std::shared_ptr<Texture> null;
     for (uint32_t i = 0; i < kMaxTextureSlots && i < k.numTextureSlots; i++) {
-        if (k.textures[i].kind != kTexSampled || !k.textures[i].isNull) continue;
+        const bool absent = ((bindings.absentTextures >> i) & 1) != 0 && (i >= bindings.textures.size() || bindings.textures[i] == nullptr);
+        if (k.textures[i].kind != kTexSampled || (!k.textures[i].isNull && !absent)) continue;
         if (null == nullptr && (null = queue_.nullTexture(&why)) == nullptr) {
             return fail(std::string("no null texture: ") + why);
         }
@@ -591,6 +597,7 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         }
         if (withScratch.textures.size() <= i) withScratch.textures.resize(i + 1, nullptr);
         withScratch.textures[i] = null.get();
+        withScratch.nullMask |= 1u << i;
     }
     if (k.pvtmemSize != 0) {
         if (b != &withScratch) withScratch = bindings;

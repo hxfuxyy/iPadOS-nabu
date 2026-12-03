@@ -32,6 +32,8 @@ struct Bindings {
     PrivateMemory privateMemory;
     uint32_t sharedBytes = 0;
     uint32_t nullMask = 0;
+    uint32_t absentTextures = 0;
+    uint32_t absentSamplers = 0;
 };
 
 namespace compute {
