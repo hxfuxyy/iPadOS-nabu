@@ -81,7 +81,8 @@ Two boot images come from the `Build iPadOS system image` workflow: `hakios.img`
 | 🔌 Shut down / restart | Settings → Shut Down and the power slider; next boot finds existing data | `Darwin shutdown`, `hfs: synced and marked clean`, `audio DSP is off`, `(existing data)` |
 | 🧩 Daemons | No crash loops of replicatord, callservicesd, spotlightknowledged.updater, icloudmailagent, StocksWidget | `ends by signal` |
 | 🛠 Metal tuning | Edit `/private/var/hakios/metal.args` in NewTerm and reboot to change Metal switches without a rebuild | |
-| 🌐 Optional | `thermal=2`, `wifi_dfs=1 wifi_cc=UA`, `bt_quirks=0x7f`, `battery_design_mah=8720` one at a time | see [boot arguments](Documentation/boot-args.md) |
+| Thermal and battery | Check CPU ceilings under load and reported design capacity during a normal boot | `thermal: ... held back`, `kern.hakios.battery_design_uah` |
+| Wi-Fi and Bluetooth trials | Test DFS with the actual local country code. Test Bluetooth's optional UART and TX paths separately. | [Boot arguments](Documentation/boot-args.md), [Bluetooth](Documentation/bluetooth.md) |
 
 ## Roadmap to Android parity
 
@@ -144,7 +145,7 @@ The goal is a tablet that works as well as stock Android on `nabu`. Open work, m
 
 ### 🔋 Power & thermal
 
-- [ ] Active thermal control (`thermal=2`) without disabling the CPU governor
+- [ ] Verify active thermal control with the CPU governor under sustained load on nabu
 - [ ] Deep sleep with low standby drain; battery life close to Android
 - [ ] Accurate battery health and charge limit
 

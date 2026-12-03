@@ -37,7 +37,7 @@ available.
 
 | Boot argument | Default (`boot26.py`) | |
 | --- | --- | --- |
-| `thermal=0/1/2` | 1 (board boot arguments may override) | off; read and log the hottest sensor every 10 s; hold back |
+| `thermal=0/1/2` | 2 on packaged nabu, 1 without a board override | off, monitor every 10 s, or apply limits |
 | `th_trip=`, `th_clear=`, `th_critical=` | 700, 620, 950 | tenths of a degree; must satisfy clear < trip < critical, otherwise the defaults are used |
 | `th_period_ms=` | 1000 | 100 to 10000 |
 
@@ -108,10 +108,10 @@ assigns TSENS0 sensors 1–4 to CPU0–3, 5/6 to cluster0/cluster1, 7–9 and 11
 (top/bottom), and 10/14 to CPU7 (prime, top/bottom). The driver's existing scan of every valid
 sensor includes all of these; log sensor IDs are controller * 16 + sensor.
 
-For active limiting on nabu, set the board boot argument to `thermal=2` with the existing
-`cpufreq=1`. The board ships with `thermal=1` for monitoring. `thermal=0` disables thermal
-sampling. Defaults remain trip 70 °C, clear 62 °C,
-critical 95 °C, one usable row per second (critical goes straight to the floors).
+Packaged nabu boots with `thermal=2` and `cpufreq=1`. Use `thermal=1` for monitoring or
+`thermal=0` to disable thermal sampling. The trip, clear and critical thresholds are 70 °C,
+62 °C and 95 °C. The ceiling drops one usable row per second and goes straight to the
+floor at the critical threshold.
 
 The startup `thermal: nabu: trip ...` line reports thresholds and ceiling/floor rows. When hot,
 `thermal: ... held back N of M (rows ...)` reports each policy change, with ceiling rows for

@@ -481,15 +481,10 @@ shown_a_little_at_a_time(void)
 	CHECK(s("battery_shown") == 600, "and there in the end: %d", s("battery_shown"));
 }
 
-/* battery_design_mah=: the rated capacity, and the charge in mAh from what is shown */
 static void
 design_capacity(void)
 {
-	static char arguments[128];
-
-	phone("phone-cmd");
-	snprintf(arguments, sizeof(arguments), "battery=1 battery_shared_pa=%#llx battery_design_mah=8720", CACHE_PA);
-	boot_args = arguments;
+	phone("nabu");
 	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3880, 0, 30);
 	hakios_battery_init();
 	WAIT_FOR(reported > 0, 2000);
@@ -499,7 +494,6 @@ design_capacity(void)
 	CHECK(s("battery_design_uah") == 8720000, "the sysctl: %d", s("battery_design_uah"));
 }
 
-/* without it, no capacity is reported */
 static void
 no_design_capacity(void)
 {

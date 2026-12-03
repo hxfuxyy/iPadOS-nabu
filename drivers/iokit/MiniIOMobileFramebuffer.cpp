@@ -372,8 +372,6 @@ scanInTime(int32_t y0, uint64_t target)
 
 extern "C" bool hakios_display_vsync_start(uint32_t * lines);
 extern "C" int hakios_display_vsync_sample(uint32_t * frame, uint32_t * line);
-/* fb_vsync_lock=0: the 120 Hz display link on a free-running timer instead of the DPU INTF1 frame counter */
-static TUNABLE(uint32_t, gVSyncLock, "fb_vsync_lock", 1);
 #define LINK_AFTER_US   150
 
 struct display_link {
@@ -473,7 +471,7 @@ linkStart(const char * when)
 	uint32_t lines = 0, f0, f1 = 0;
 	uint64_t s0, s1 = 0, frames = 0;
 
-	if (refreshHz() != 120 || !gVSyncLock) {
+	if (refreshHz() != 120) {
 		return;
 	}
 	if (gLinkLock == NULL && (gLinkLock = IOLockAlloc()) == NULL) {

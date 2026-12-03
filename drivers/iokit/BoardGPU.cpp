@@ -236,8 +236,7 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  * one of them is ahead of the window server's next. (0: off.)
  */
 static uint32_t gGPUFairMs = 32;
-/* gpu_bg_burst=N: while the window server draws, other programs submit at most N times between two of its submissions (0: off). */
-static TUNABLE(uint32_t, gGPUBgBurst, "gpu_bg_burst", 0);
+static constexpr uint32_t kGPUBgBurst = 2;
 #define GPU_UI_ACTIVE_MS        50
 #define GPU_TAGS                32
 static struct {
@@ -1657,7 +1656,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			absolutetime_to_nanoseconds(budget - (now - held), &left);
 			if (gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast)) {
 				(void)gpuWait(gGPUBgLast, left / NSEC_PER_MSEC + 1);
-			} else if (gGPUBgBurst != 0 && gGPUBgSinceUi >= gGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
+			} else if (gGPUBgSinceUi >= kGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
 				IOLockUnlock(gGPULock);
 				delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
 				IOLockLock(gGPULock);
@@ -1923,9 +1922,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 
 			absolutetime_to_nanoseconds(gGPUStat.bgHolding, &held);
 			hakios_tl("HakiosGPU: window server: %u submissions, 0/1/2+ older pending %u/%u/%u, %u behind other programs' work; "
-			    "others: %u submissions, %u held (gpu_fair_ms=%u, gpu_bg_burst=%u) %llu us each\n",
+			    "others: %u submissions, %u held (gpu_fair_ms=%u, burst=%u) %llu us each\n",
 			    gGPUStat.uiSubmits, gGPUStat.uiOlder[0], gGPUStat.uiOlder[1], gGPUStat.uiOlder[2], gGPUStat.uiBehindBg,
-			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, gGPUBgBurst,
+			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, kGPUBgBurst,
 			    gGPUStat.bgHeld ? held / NSEC_PER_USEC / gGPUStat.bgHeld : 0);
 		}
 		{
