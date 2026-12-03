@@ -749,7 +749,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	if (key_is(key, "ZoomFactor")) {
 		/*
 		 * The zoom: the camera's pictures -- moving and still alike -- made of the middle of the sensor
-		 * (src/camera_isp.c, crop()), as the iPhone's ISP crops for it. Digital: no more detail than
+		 * (src/camera_isp.c, isp_crop()), as the iPhone's ISP crops for it. Digital: no more detail than
 		 * that part of the sensor has.
 		 */
 		double zoom = 1;
@@ -759,7 +759,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		}
 		zoom = zoom < 1 ? 1 : zoom > MAX_ZOOM ? MAX_ZOOM : zoom;
 		if (fabs(zoom - s->zoom) >= 0.25 || (zoom == 1) != (s->zoom == 1)) {
-			say("stream: zoom %.2fx", zoom);
+			say("stream: %s zoom %.2fx", s->camera->name, zoom);
 		}
 		s->zoom = (float)zoom;
 		return 0;
@@ -1185,12 +1185,16 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	finish(&job);
 	if (job.still || out->delivered == 0 || out->delivered == 30) {
 		static mach_timebase_info_data_t tb;
+		uint32_t x, y, cw, ch;
 
 		if (tb.denom == 0) {
 			mach_timebase_info(&tb);
 		}
-		say("%s %s: %ux%u rendered in %.1f ms", s->camera->name, out->name, width, height,
-		    (double)(mach_absolute_time() - began) * tb.numer / tb.denom / 1e6);
+		double ms = (double)(mach_absolute_time() - began) * tb.numer / tb.denom / 1e6;
+		isp_crop(isp, f, width, height, &x, &y, &cw, &ch);
+		say("%s %s: %ux%u rendered in %.1f ms, RAW %ux%u crop %ux%u at %u,%u, zoom %.2fx, format FOV %.1f",
+		    s->camera->name, out->name, width, height, ms, f->width, f->height, cw * 2, ch * 2, x * 2, y * 2,
+		    isp->zoom, s->camera->fov);
 	}
 	if (CVPixelBufferUnlockBaseAddress(pb, 0) != kCVReturnSuccess) {
 		CVPixelBufferRelease(pb);

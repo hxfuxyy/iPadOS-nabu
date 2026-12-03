@@ -93,6 +93,8 @@ bool isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct i
  * tuning's reference lights when there is one, a little of the way at a time.
  */
 void isp_awb(struct isp *isp, const struct isp_stats *s);
+void isp_crop(const struct isp *isp, const struct hakios_camera_frame *f, uint32_t width, uint32_t height, uint32_t *x0, uint32_t *y0,
+    uint32_t *cw, uint32_t *ch);
 /*
  * A picture of the frame, width x height, of the sensor's middle part with the picture's proportions
  * (rows from first_row to end_row only, for doing it in pieces). NV12: y and uv planes, full range (420f) or video

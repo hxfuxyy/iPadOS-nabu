@@ -363,8 +363,8 @@ isp_awb(struct isp *isp, const struct isp_stats *s)
 }
 
 /* the part of the sensor's cells the picture shows: its middle, in the picture's proportions, 1/zoom of it each way */
-static void
-crop(const struct isp *isp, const struct hakios_camera_frame *f, uint32_t width, uint32_t height, uint32_t *x0, uint32_t *y0,
+void
+isp_crop(const struct isp *isp, const struct hakios_camera_frame *f, uint32_t width, uint32_t height, uint32_t *x0, uint32_t *y0,
     uint32_t *cw, uint32_t *ch)
 {
 	uint32_t w = f->width / 2, h = f->height / 2;
@@ -472,7 +472,7 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	int r, b;
 	struct pipe p;
 
-	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
+	isp_crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cell_places(f->bayer, &r, &b);
 	pipe_init(isp, &p);
 	if (isp->turned) {
@@ -868,7 +868,7 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 	if (lines[4] == NULL || rows[1] == NULL || out[1] == NULL || sx0_tab == NULL || sx1_tab == NULL || tx_tab == NULL) {
 		return;
 	}
-	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
+	isp_crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
 	pipe_init(isp, &p);
 	float sx_step = 2.0f * cw / width, sy_step = 2.0f * ch / height;
