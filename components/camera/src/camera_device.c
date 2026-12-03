@@ -311,8 +311,13 @@ struct fmt {
 	int             fes_width, fes_height, crop_width, crop_height;
 	int             pre_gdc_width, pre_gdc_height;
 	int             post_gdc_width, post_gdc_height;
+	int             high_quality_width, high_quality_height;
 };
 #define FORMATS 4
+
+#if defined(HAKIOS_CAMERA_IPAD9)
+enum { IPAD_VIDEO_FORMAT = 2 };
+#endif
 
 /* ---- the formats ----------------------------------------------------------------------------------- */
 
@@ -355,6 +360,10 @@ format(const struct fmt *spec, bool binned, double fov, bool full_still)
 	int scaler_height = spec->fes_height ? spec->fes_height : crop_height;
 	int still_width = full_still ? NABU_STILL_WIDTH : crop_width;
 	int still_height = full_still ? NABU_STILL_HEIGHT : crop_height;
+	if (spec->high_quality_width) {
+		still_width = spec->high_quality_width;
+		still_height = spec->high_quality_height;
+	}
 
 	CMVideoFormatDescriptionCreate(NULL, PF_420F, sensor_width, sensor_height, NULL, &fd);
 	if (fd != NULL) {
@@ -463,10 +472,11 @@ static const struct camera {
 	/* J181 camera names, DefaultSensorIDs and stream descriptors. */
 	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.25, 1.8, 1.4, 68.0,
 	  { { 3264, 2456, 30, false, 0, 0, 3264, 2448 }, { 3264, 2456, 30, false, 2048, 1536, 3264, 2448 },
-	    { 3264, 1844, 30, false, 0, 0, 3264, 1836 } }, 0x0229 },
+	    [IPAD_VIDEO_FORMAT] = { 3264, 1844, 30, false, 0, 0, 3264, 1836 } }, 0x0229 },
 	{ true, "Front Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 78.0,
 	  { { 3744, 3024, 30, true, 0, 0, 2936, 2202 }, { 3744, 3024, 30, true, 2304, 2052, 3008, 1692 },
-	    { 3744, 3024, 30, true, 0, 0, 3200, 1800 } }, 0x0614 },
+	    [IPAD_VIDEO_FORMAT] = { .width = 3744, .height = 3024, .fps = 30, .sifr = true,
+	      .high_quality_width = 3200, .high_quality_height = 1800 } }, 0x0614 },
 #elif defined(HAKIOS_IOS27)
 	/*
 	 * Darwin 26/27: the identity is an iPhone 11 (iPhone12,1), so the formats are N104's, from
@@ -571,7 +581,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	} else if (key_is(key, "SupportedFormatsArray")) {
 		value = CFRetain(s->formats);
 	} else if (key_is(key, "FormatIndex")) {
-		value = number_i(s->format_index);
+		value = number_i(__atomic_load_n(&s->format_index, __ATOMIC_RELAXED));
 	} else if (key_is(key, "MinimumFrameRate")) {
 		value = number_f(s->min_fps);
 	} else if (key_is(key, "MaximumFrameRate")) {
@@ -751,9 +761,8 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (i < 0 || i >= CFArrayGetCount(s->formats)) {
 			return ERR_PARAM;
 		}
-		if (s->format_index != (int)i) {
+		if (__atomic_exchange_n(&s->format_index, (int)i, __ATOMIC_RELAXED) != (int)i) {
 			say("stream: %s format %lld", s->camera->name, (long long)i);
-			s->format_index = (int)i;
 		}
 		return 0;
 	}
@@ -861,7 +870,9 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
 			recording = CFNumberGetValue(value, kCFNumberSInt64Type, &enabled) && enabled != 0;
 		}
-		__atomic_store_n(&s->recording, recording, __ATOMIC_RELAXED);
+		if (__atomic_exchange_n(&s->recording, recording, __ATOMIC_RELAXED) != recording) {
+			say("stream: %s recording %s", s->camera->name, recording ? "started" : "stopped");
+		}
 		return 0;
 	}
 	if (key_is(key, "VideoOutputsColorInfo")) {
@@ -1098,6 +1109,7 @@ let_go(struct output *out)
 {
 	out->rate_began = 0;
 	out->rate_frames = 0;
+	out->said_shape = false;
 	for (unsigned i = 0; i < HELD; i++) {
 		if (out->held[i] != NULL) {
 			CVPixelBufferRelease(out->held[i]);
@@ -1159,7 +1171,7 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 
 static bool
 deliver(struct stream *s, struct output *out, const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw,
-    CFDictionaryRef metadata)
+    CFDictionaryRef metadata, CMTime pts, bool video_mode)
 {
 	bool still = strcmp(out->name, "StillImage") == 0;
 	CVPixelBufferRef pb = output_buffer(out, still);
@@ -1172,7 +1184,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	width = (uint32_t)CVPixelBufferGetWidth(pb);
 	height = (uint32_t)CVPixelBufferGetHeight(pb);
 	if (width == 0 || height == 0 || (pf != PF_420F && pf != PF_420V && pf != PF_BGRA)) {
-		if (out->delivered == 0 && out->said_shape == false) {
+		if (!out->said_shape) {
 			out->said_shape = true;
 			say("%s: %ux%u %c%c%c%c buffers are not for this ISP", out->name, width, height, pf >> 24, pf >> 16 & 255,
 			    pf >> 8 & 255, pf & 255);
@@ -1191,9 +1203,14 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		.still = still && pf != PF_BGRA, .full_bayer = still && pf != PF_BGRA,
 	};
 #if defined(HAKIOS_CAMERA_IPAD9)
+	bool photo_preview = out == &s->out[0] && s->out[2].enabled &&
+	    __atomic_load_n(&s->format_index, __ATOMIC_RELAXED) == 0;
+
 	job.full_bayer = pf != PF_BGRA;
-	job.preview = out == &s->out[0] && s->format_index == 0 && s->out[2].enabled &&
-	    !__atomic_load_n(&s->recording, __ATOMIC_RELAXED) && pf != PF_BGRA && isp_preview_nv12_supported(width, height);
+	job.preview = !still && (video_mode || photo_preview) && pf != PF_BGRA &&
+	    isp_preview_nv12_supported(width, height);
+#else
+	(void)video_mode;
 #endif
 	uint64_t began = mach_absolute_time();
 
@@ -1220,7 +1237,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	if (!job.preview) {
 		finish(&job);
 	}
-	if (job.still || out->delivered == 0 || (out == &s->out[0] && (out->rate_frames == 0 || out->rate_frames == 30))) {
+	if (job.still || !out->said_shape || (!still && out->rate_frames == 30)) {
 		mach_timebase_info_data_t tb;
 		uint32_t x, y, cw, ch;
 
@@ -1250,21 +1267,14 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		CFRelease(m);
 	}
 
-	CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
-
 	((pixel_buffer_handler)out->handler)(pb, pts);
-	if (out == &s->out[0]) {
-		uint64_t now = mach_absolute_time();
-
+	if (!still) {
 		if (out->rate_frames == 0) {
-			out->rate_began = now;
+			out->rate_began = f->time;
 		} else if (out->rate_frames == 30) {
-			mach_timebase_info_data_t tb;
-
-			mach_timebase_info(&tb);
-			double elapsed = (double)(now - out->rate_began) * tb.numer / tb.denom / 1e9;
+			double elapsed = CMTimeGetSeconds(CMClockMakeHostTimeFromSystemUnits(f->time - out->rate_began));
 			say("%s %s: %.1f fps delivered over %.2f s", s->camera->name, out->name, 30 / elapsed, elapsed);
-			out->rate_began = now;
+			out->rate_began = f->time;
 		}
 		out->rate_frames = out->rate_frames >= 30 ? 1 : out->rate_frames + 1;
 	}
@@ -1284,7 +1294,9 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	} else {
 		CVPixelBufferRelease(pb);
 	}
-	if (out->delivered++ == 0) {
+	out->delivered++;
+	if (!out->said_shape) {
+		out->said_shape = true;
 		say("%s: the first picture given (%ux%u %c%c%c%c)", out->name, width, height, pf >> 24, pf >> 16 & 255,
 		    pf >> 8 & 255, pf & 255);
 	}
@@ -1593,6 +1605,7 @@ worker(void *context)
 	uint8_t *buffer = NULL;
 	size_t bytes = 0;
 	uint32_t tuned_for = ~0u;
+	uint64_t last_timestamp = 0;
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
 	float lux = -1, cct = -1;
@@ -1659,6 +1672,11 @@ worker(void *context)
 			continue;
 		}
 		failures = 0;
+		if (f->time <= last_timestamp) {
+			continue;
+		}
+		last_timestamp = f->time;
+		CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
 		const uint8_t *raw = buffer + f->header_bytes;
 		const bool full = s->nabu_rear && f->width == NABU_STILL_WIDTH && f->height == NABU_STILL_HEIGHT;
 		struct hakios_camera_command c;
@@ -1720,7 +1738,10 @@ worker(void *context)
 			pthread_mutex_unlock(&s->metadata_lock);
 		}
 		pthread_mutex_lock(&s->lock);
-		bool recording = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
+		bool video_mode = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
+#if defined(HAKIOS_CAMERA_IPAD9)
+		video_mode |= __atomic_load_n(&s->format_index, __ATOMIC_RELAXED) == IPAD_VIDEO_FORMAT;
+#endif
 		for (int i = 0; s->graph_running && i < OUTPUTS; i++) {
 			struct output *out = &s->out[i];
 			bool still = strcmp(out->name, "StillImage") == 0;
@@ -1730,7 +1751,7 @@ worker(void *context)
 			}
 			if (!still) {
 				if (!full) {
-					deliver(s, out, &isp, f, raw, metadata);
+					deliver(s, out, &isp, f, raw, metadata, pts, video_mode);
 				}
 				continue;
 			}
@@ -1745,7 +1766,7 @@ worker(void *context)
 				if (!full) {
 					say("full-resolution still unavailable, using binned RAW");
 				}
-			} else if (!full && full_available && !still_fallback && !recording) {
+			} else if (!full && full_available && !still_fallback && !video_mode) {
 				if (f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH && ++shutter_wait < 90) {
 					continue;
 				}
@@ -1761,7 +1782,7 @@ worker(void *context)
 				full_available = false;
 				say("full-resolution still unavailable (%s), using binned RAW", strerror(err));
 			}
-			if (deliver(s, out, &isp, f, raw, metadata)) {
+			if (deliver(s, out, &isp, f, raw, metadata, pts, false)) {
 				shutter_wait = 0;
 				still_fallback = false;
 				s->stills_wanted--;
@@ -1804,7 +1825,8 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		pthread_mutex_lock(&s->lock);
 		s->graph_running = true;
 		pthread_mutex_unlock(&s->lock);
-		say("stream: the graph starts the %s (format %d)", s->camera->name, s->format_index);
+		say("stream: the graph starts the %s (format %d)", s->camera->name,
+		    __atomic_load_n(&s->format_index, __ATOMIC_RELAXED));
 	}
 	if (s->running) {
 		return 0;
@@ -1827,7 +1849,8 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	}
 	s->running = true;
 	s->frames = 0;
-	say("stream: frames begin for the %s (format %d)", s->camera->name, s->format_index);
+	say("stream: frames begin for the %s (format %d)", s->camera->name,
+	    __atomic_load_n(&s->format_index, __ATOMIC_RELAXED));
 	if (pthread_create(&s->worker, NULL, worker, o) != 0) {
 		s->running = false;
 		return ERR_UNSUPPORTED;
@@ -1851,6 +1874,7 @@ stream_stop(CMBaseObjectRef o)
 	    (unsigned long long)s->out[0].delivered);
 	pthread_mutex_lock(&s->lock);
 	s->graph_running = false;
+	__atomic_store_n(&s->recording, false, __ATOMIC_RELAXED);
 	if (s->nabu_rear) {
 		s->stills_wanted = 0;
 		s->af_locked = s->af_now = false;

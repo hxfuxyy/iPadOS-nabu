@@ -797,6 +797,7 @@ nabu_stream_mode(struct bus *bus, uint8_t address, const struct nabu_capture_mod
 	const uint32_t frame_bytes = stride * mode->height;
 	const bool serve = nabu_camera_mode == 3, full = mode == &nabu_full_mode;
 	unsigned completed = 0;
+	uint64_t frame_time = 0;
 
 	if (!nabu_sensor_program(bus, address, mode)) {
 		return false;
@@ -854,6 +855,7 @@ nabu_stream_mode(struct bus *bus, uint8_t address, const struct nabu_capture_mod
 				queued_next = true;
 			}
 			if (rd(ife + BUS_IRQ_STATUS1) & NABU_IFE_WM0_DONE) {
+				frame_time = mach_absolute_time();
 				if (serve && !full && nabu_still_requested()) {
 					break;
 				}
@@ -885,7 +887,7 @@ nabu_stream_mode(struct bus *bus, uint8_t address, const struct nabu_capture_mod
 				}
 				if (serve) {
 					last_frame = now;
-					nabu_publish_frame(frames + (uint64_t)done_buf * nabu_camss.dma_slot_bytes, frame_bytes, false);
+					nabu_publish_frame(frames + (uint64_t)done_buf * nabu_camss.dma_slot_bytes, frame_bytes, false, frame_time);
 					if (pattern == 0) {
 						nabu_update_exposure(bus, address, mode);
 						if (hw->csiphy == NABU_REAR_PHY) {
@@ -917,7 +919,7 @@ nabu_stream_mode(struct bus *bus, uint8_t address, const struct nabu_capture_mod
 				const uint8_t *raw = (const void *)frames;
 
 				if (nabu_frame_changed(raw, 0) && nabu_frame_changed(raw, (mode->height - 1) * stride)) {
-					return nabu_publish_frame(frames, frame_bytes, true);
+					return nabu_publish_frame(frames, frame_bytes, true, frame_time);
 				}
 			}
 			return !full && started;

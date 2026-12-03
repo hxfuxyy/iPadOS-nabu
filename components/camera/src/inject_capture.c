@@ -295,7 +295,11 @@ static BOOL
 audio_source_start(id self, SEL selector, id *error)
 {
 	BOOL started = original_audio_start(self, selector, error);
-	if (started || error == NULL || *error == nil) {
+	if (started) {
+		say("hakios: cameracaptured: capture audio input started\n");
+		return started;
+	}
+	if (error == NULL || *error == nil) {
 		return started;
 	}
 
@@ -412,7 +416,31 @@ static emit_fn original_emit;
 static void
 emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 {
+	static bool audio_seen, movie_seen;
+
 	if (sample_buffer != NULL) {
+		if (!__atomic_load_n(&audio_seen, __ATOMIC_RELAXED) || !__atomic_load_n(&movie_seen, __ATOMIC_RELAXED)) {
+			CMSampleBufferRef sample = sample_buffer;
+			CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+
+			if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
+				FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
+				CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+
+				if (CMFormatDescriptionGetMediaType(format) == kCMMediaType_Audio &&
+				    !__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
+					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s\n",
+					    (long)CMSampleBufferGetNumSamples(sample), CMTimeGetSeconds(pts));
+				} else if ((codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) &&
+				    !__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
+					CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
+
+					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s) at %.3f s\n",
+					    size.width, size.height, codec == kCMVideoCodecType_H264 ? "avc1" : "hvc1",
+					    CMTimeGetSeconds(pts));
+				}
+			}
+		}
 		original_emit(self, selector, sample_buffer);
 	}
 }
@@ -452,6 +480,20 @@ register_hevc_encoder(void)
 
 	CFRelease(info);
 	say("hakios: cameracaptured: the software HEVC encoder registered for 'hvc1' (%d)\n", status);
+}
+
+static void
+register_h264_encoder(void)
+{
+	void *codec = dlopen("/System/Library/VideoCodecs/H264SW.videocodec", RTLD_NOW | RTLD_LOCAL);
+	void (*register_encoder)(void) = codec != NULL ? dlsym(codec, "VCPAVCRegisterEncoder") : NULL;
+
+	if (register_encoder == NULL) {
+		say("hakios: cameracaptured: no software H.264 encoder to register\n");
+		return;
+	}
+	register_encoder();
+	say("hakios: cameracaptured: requested software H.264 registration for 'avc1'\n");
 }
 
 static bool
@@ -523,6 +565,7 @@ camera_init(void)
 	    (IMP)no_prewarm, NULL);
 	preview_path();
 	register_hevc_encoder();
+	register_h264_encoder();
 	say("hakios: cameracaptured: the camera is the kernel's (/dev/hakios-camera)\n");
 }
 
