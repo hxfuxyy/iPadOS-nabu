@@ -2318,14 +2318,7 @@ hm_m2v_missing(const char *class, const char *selector)
 	hm_print("metal2vulkan: no -[%s %s]\n", class, selector);
 }
 
-/*
- * The processes shown the device besides the window server: those whose Metal was seen to work (a comma-separated
- * list; none yet). iconservicesagent was tried: it draws icons with RenderBox (SwiftUI's renderer) and IconRendering's
- * effects, and with the device its home screen icons came out with parts of their symbols missing -- RenderBox's
- * custom effects call visible functions this plug-in does not link (custom_fn, custom_blend) -- where without one it
- * draws them whole on the processor. metal_procs=iconservicesagent shows it the device again, to work on that.
- */
-#define HM_SHOWN        ""
+#define HM_SHOWN        "iconservicesagent"
 
 /* whether this process is the window server, the client the CoreAnimation-only parts of this plug-in were made for */
 static bool
