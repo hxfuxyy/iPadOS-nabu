@@ -208,7 +208,9 @@ jobs:
             done
           fi
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
-          python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/root26-dsu.apfs" /fw/a640_gmu.bin
+          for path in /fw/a640_gmu.bin /fw/camera-ov13b10.isp /fw/camera-ov8856.isp /fw/sensors; do
+            python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/root26-dsu.apfs" "$path"
+          done
       - name: Pack boot image and compress system image
         env:
           IDENTITY_SEED: ${{ inputs.identity_seed }}
