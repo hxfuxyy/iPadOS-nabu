@@ -19,6 +19,8 @@
 #include "camera_isp.h"
 
 void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
 
 void
 hakios_camera_say(const char *format, ...)
@@ -323,8 +325,8 @@ enum { IPAD_VIDEO_FORMAT = 2 };
 
 #define PF_420F         0x34323066      /* '420f' */
 #define PF_420V         0x34323076      /* '420v' */
-#define NABU_STILL_WIDTH 4208
-#define NABU_STILL_HEIGHT 3120
+#define NABU_STILL_WIDTH 2080
+#define NABU_STILL_HEIGHT 1560
 #define NABU_VCM_MAX    608
 #define PF_BGRA         0x42475241      /* 'BGRA' */
 
@@ -349,7 +351,7 @@ output_info(int width, int height)
 }
 
 static CFDictionaryRef
-format(const struct fmt *spec, bool binned, double fov, bool full_still)
+format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 {
 	CFMutableDictionaryRef f = (CFMutableDictionaryRef)new_dict(), outputs = (CFMutableDictionaryRef)new_dict();
 	CMVideoFormatDescriptionRef fd = NULL;
@@ -358,9 +360,12 @@ format(const struct fmt *spec, bool binned, double fov, bool full_still)
 	int crop_height = spec->crop_height ? spec->crop_height : sensor_height;
 	int scaler_width = spec->fes_width ? spec->fes_width : crop_width;
 	int scaler_height = spec->fes_height ? spec->fes_height : crop_height;
-	int still_width = full_still ? NABU_STILL_WIDTH : crop_width;
-	int still_height = full_still ? NABU_STILL_HEIGHT : crop_height;
-	if (spec->high_quality_width) {
+	int still_width = crop_width;
+	int still_height = crop_height;
+	if (nabu_still) {
+		still_width = NABU_STILL_WIDTH;
+		still_height = NABU_STILL_HEIGHT;
+	} else if (spec->high_quality_width) {
 		still_width = spec->high_quality_width;
 		still_height = spec->high_quality_height;
 	}
@@ -957,6 +962,11 @@ struct render_job {
 	size_t y_in_stride, uv_in_stride;
 };
 
+struct finish_scratch {
+	uint8_t *copy;
+	size_t capacity;
+};
+
 static void
 render_piece(void *context, size_t i)
 {
@@ -1006,10 +1016,8 @@ finish_piece(void *context, size_t i)
 }
 
 static void
-finish(struct render_job *j)
+finish(struct render_job *j, struct finish_scratch *scratch)
 {
-	static __thread uint8_t *copy;
-	static __thread size_t have;
 	size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), uv_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1);
 	size_t y_bytes = y_stride * j->height, uv_bytes = uv_stride * ((j->height + 1) / 2);
 	const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(j->pb, 0), *uv = CVPixelBufferGetBaseAddressOfPlane(j->pb, 1);
@@ -1018,15 +1026,16 @@ finish(struct render_job *j)
 	    (j->isp->sharpen <= 0 && j->isp->denoise <= 0 && j->isp->chroma_smooth <= 0)) {
 		return;
 	}
-	if (y_bytes + uv_bytes > have) {
-		free(copy);
-		have = 0;
-		copy = malloc(y_bytes + uv_bytes);
-		if (copy == NULL) {
+	if (y_bytes + uv_bytes > scratch->capacity) {
+		free(scratch->copy);
+		scratch->capacity = 0;
+		scratch->copy = malloc(y_bytes + uv_bytes);
+		if (scratch->copy == NULL) {
 			return;
 		}
-		have = y_bytes + uv_bytes;
+		scratch->capacity = y_bytes + uv_bytes;
 	}
+	uint8_t *copy = scratch->copy;
 	memcpy(copy, y, y_bytes);
 	memcpy(copy + y_bytes, uv, uv_bytes);
 	j->y_in = copy;
@@ -1171,7 +1180,7 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 
 static bool
 deliver(struct stream *s, struct output *out, const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw,
-    CFDictionaryRef metadata, CMTime pts, bool video_mode)
+    CFDictionaryRef metadata, CMTime pts, bool video_mode, struct finish_scratch *scratch)
 {
 	bool still = strcmp(out->name, "StillImage") == 0;
 	CVPixelBufferRef pb = output_buffer(out, still);
@@ -1235,7 +1244,10 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	}
 	uint64_t rendered = mach_absolute_time();
 	if (!job.preview) {
-		finish(&job);
+		struct finish_scratch still_scratch = { 0 };
+
+		finish(&job, still ? &still_scratch : scratch);
+		free(still_scratch.copy);
 	}
 	if (job.still || !out->said_shape || (!still && out->rate_frames == 30)) {
 		mach_timebase_info_data_t tb;
@@ -1267,7 +1279,9 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		CFRelease(m);
 	}
 
+	void *pool = objc_autoreleasePoolPush();
 	((pixel_buffer_handler)out->handler)(pb, pts);
+	objc_autoreleasePoolPop(pool);
 	if (!still) {
 		if (out->rate_frames == 0) {
 			out->rate_began = f->time;
@@ -1602,14 +1616,13 @@ worker(void *context)
 	struct hakios_camera_frame head;
 	struct isp isp;
 	struct isp_stats st;
+	struct finish_scratch scratch = { 0 };
 	uint8_t *buffer = NULL;
 	size_t bytes = 0;
 	uint32_t tuned_for = ~0u;
 	uint64_t last_timestamp = 0;
 	bool switched = false, af_started = false;
-	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
 	float lux = -1, cct = -1;
-	unsigned shutter_wait = 0;
 	struct af af = { .limit = s->nabu_rear ? NABU_VCM_MAX : AF_FAR };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
 
@@ -1644,9 +1657,6 @@ worker(void *context)
 				continue;
 			}
 			bytes = sizeof(head) + (size_t)head.stride * head.height;
-			if (s->nabu_rear) {
-				bytes = sizeof(head) + ((NABU_STILL_WIDTH * 10 / 8 + 15) & ~15u) * NABU_STILL_HEIGHT;
-			}
 			buffer = malloc(bytes);
 			if (buffer == NULL) {
 				say("no memory for the %s RAW frame", s->camera->name);
@@ -1678,7 +1688,6 @@ worker(void *context)
 		last_timestamp = f->time;
 		CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
 		const uint8_t *raw = buffer + f->header_bytes;
-		const bool full = s->nabu_rear && f->width == NABU_STILL_WIDTH && f->height == NABU_STILL_HEIGHT;
 		struct hakios_camera_command c;
 
 		if (f->sensor != tuned_for) {
@@ -1696,30 +1705,28 @@ worker(void *context)
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom;
 		isp.turned = f->upside_down;
-		if (!full && isp_ae(&isp, f, &st, &c)) {
+		if (isp_ae(&isp, f, &st, &c)) {
 			(void)write(device, &c, sizeof(c));
 		}
-		if (!full) {
-			float window[4];
+		float window[4];
 
-			pthread_mutex_lock(&s->lock);
-			bool locked = s->af_locked;
-			bool asked = s->af_now;
-			if (f->focus != HAKIOS_CAMERA_NO_FOCUS) {
-				s->af_now = false;
-			}
-			memcpy(window, s->af_window, sizeof(window));
-			pthread_mutex_unlock(&s->lock);
-			if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked && (asked || (s->nabu_rear && !af_started))) {
-				af = (struct af){ .limit = af.limit, .at = f->focus, .target = f->focus,
-				    .state = AF_STEADY, .now = true, .sweep = true };
-				af_started = true;
-			}
-			af_frame(device, &af, f, raw, window, locked, s->nabu_rear);
+		pthread_mutex_lock(&s->lock);
+		bool locked = s->af_locked;
+		bool asked = s->af_now;
+		if (f->focus != HAKIOS_CAMERA_NO_FOCUS) {
+			s->af_now = false;
 		}
+		memcpy(window, s->af_window, sizeof(window));
+		pthread_mutex_unlock(&s->lock);
+		if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked && (asked || (s->nabu_rear && !af_started))) {
+			af = (struct af){ .limit = af.limit, .at = f->focus, .target = f->focus,
+			    .state = AF_STEADY, .now = true, .sweep = true };
+			af_started = true;
+		}
+		af_frame(device, &af, f, raw, window, locked, s->nabu_rear);
 		s->frames++;
 
-		bool focusing = s->nabu_rear && !full && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
+		bool focusing = s->nabu_rear && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
 		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing);
 
 		/*
@@ -1750,41 +1757,10 @@ worker(void *context)
 				continue;
 			}
 			if (!still) {
-				if (!full) {
-					deliver(s, out, &isp, f, raw, metadata, pts, video_mode);
-				}
+				deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch);
 				continue;
 			}
-			if (s->stills_wanted == 0) {
-				shutter_wait = 0;
-				still_requested = still_fallback = false;
-				continue;
-			}
-			if (still_requested) {
-				still_requested = false;
-				still_fallback = true;
-				if (!full) {
-					say("full-resolution still unavailable, using binned RAW");
-				}
-			} else if (!full && full_available && !still_fallback && !video_mode) {
-				if (f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH && ++shutter_wait < 90) {
-					continue;
-				}
-				c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = f->sensor, .b = 1 };
-				if (write(device, &c, sizeof(c)) == sizeof(c)) {
-					still_requested = true;
-					continue;
-				}
-				if (errno == EAGAIN || errno == EBUSY) {
-					continue;
-				}
-				int err = errno;
-				full_available = false;
-				say("full-resolution still unavailable (%s), using binned RAW", strerror(err));
-			}
-			if (deliver(s, out, &isp, f, raw, metadata, pts, false)) {
-				shutter_wait = 0;
-				still_fallback = false;
+			if (s->stills_wanted != 0 && deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
 				s->stills_wanted--;
 				say("the photograph is given (%llu so far)", (unsigned long long)++s->stills_given);
 			}
@@ -1801,6 +1777,7 @@ worker(void *context)
 		}
 	}
 	free(buffer);
+	free(scratch.copy);
 	isp_release_tuning(&isp);
 	close(device);
 	say("the frames stopped (%llu)", s->frames);

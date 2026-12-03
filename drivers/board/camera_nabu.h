@@ -100,7 +100,7 @@ nabu_vio(bool on)
 	return ok;
 }
 
-static bool nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full);
+static bool nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full, uint64_t frame_time);
 
 #include "camera_nabu_camss.h"
 
@@ -127,7 +127,7 @@ nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor, bool full)
 }
 
 static bool
-nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full)
+nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full, uint64_t frame_time)
 {
 	int slot = -1;
 
@@ -164,7 +164,7 @@ nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full)
 		place[slot].focus = nabu_focus_position;
 		place[slot].exposure_lines = nabu_exposure[hw->csiphy].lines;
 		place[slot].gain = nabu_exposure[hw->csiphy].gain;
-		place[slot].time = mach_absolute_time();
+		place[slot].time = frame_time;
 		place[slot].sequence = ++darwin_frames_done;
 		place[slot].state = PLACE_READY;
 	}
@@ -432,8 +432,7 @@ nabu_camera_init(void)
 	nabu_camera = true;
 	nabu_camera_mode = enabled;
 	if (enabled == 3) {
-		if (!nabu_dma_alloc(NABU_FULL_FRAME_BYTES + PLACE_SPARE) &&
-		    !nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
+		if (!nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
 		    !nabu_dma_alloc(NABU_REAR_FRAME_BYTES)) {
 			nabu_camera = false;
 			return;
