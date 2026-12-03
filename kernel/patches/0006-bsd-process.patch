@@ -923,7 +923,24 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7463,6 +7926,9 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7407,6 +7870,7 @@ exec_check_permissions(struct image_params *imgp)
+ 
+ 	/* Only allow execution of regular files */
+ 	if (!vnode_isreg(vp)) {
++		hk_exec_note("hakios: exec %s: not a regular file (vnode type %d)\n", imgp->ip_strings ? imgp->ip_strings : "?", vnode_vtype(vp));
+ 		return EACCES;
+ 	}
+ 
+@@ -7429,6 +7893,8 @@ exec_check_permissions(struct image_params *imgp)
+ 	 * file really is executable.
+ 	 */
+ 	if (!vfs_authopaque(vnode_mount(vp)) && ((vap->va_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)) {
++		hk_exec_note("hakios: exec %s: no execute bit (mode %o owner %u:%u, size %llu, fs %s)\n", imgp->ip_strings ? imgp->ip_strings : "?",
++		    vap->va_mode & 07777, vap->va_uid, vap->va_gid, (unsigned long long)vap->va_data_size, vnode_mount(vp)->mnt_vfsstat.f_fstypename);
+ 		return EACCES;
+ 	}
+ 
+@@ -7463,6 +7929,9 @@ exec_check_permissions(struct image_params *imgp)
  #if CONFIG_MACF
  	error = mac_vnode_check_exec(imgp->ip_vfs_context, vp, imgp);
  	if (error) {
@@ -933,7 +950,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return error;
  	}
  #endif
-@@ -7474,6 +7940,11 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7474,6 +7943,11 @@ exec_check_permissions(struct image_params *imgp)
  		action |= KAUTH_VNODE_READ_DATA;
  	}
  	if ((error = vnode_authorize(vp, NULL, action, imgp->ip_vfs_context)) != 0) {
@@ -945,7 +962,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return error;
  	}
  
-@@ -7789,11 +8260,25 @@ handle_mac_transition:
+@@ -7789,11 +8263,25 @@ handle_mac_transition:
  	 * Also, ensure we always see a modified identity version (rdar://129775819).
  	 */
  	int previous_pid_version = proc_get_ro(p)->p_idversion;
@@ -976,7 +993,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	task_set_uniqueid(proc_task(p));
  
  	/*
-@@ -8767,6 +9252,12 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -8767,6 +9255,12 @@ process_signature(proc_t p, struct image_params *imgp)
  	}
  
  done:
