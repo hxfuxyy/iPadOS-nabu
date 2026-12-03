@@ -19,6 +19,7 @@
 #include "kernel.h"
 
 extern bool hakios_display_dark(void);
+void hakios_display_note_wake(const char *input) __attribute__((weak));
 
 SYSCTL_DECL(_kern_hakios);
 static int orientation = -1;
@@ -233,6 +234,13 @@ void
 hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 {
 	hakios_touch_last = mach_absolute_time();
+	if (hakios_display_note_wake != NULL) {
+		if (type == HAKIOS_BUTTON_DOWN && finger == HAKIOS_BUTTON_LOCK) {
+			hakios_display_note_wake("power key");
+		} else if (type == HAKIOS_COVER_STATE && finger == 0) {
+			hakios_display_note_wake("cover open");
+		}
+	}
 	touch_post(type, finger, x, y, true);
 }
 

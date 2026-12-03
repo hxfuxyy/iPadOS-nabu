@@ -68,6 +68,7 @@
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
@@ -89,6 +90,10 @@ extern void hakios_ddr_set_screen_off(bool off);
 int hakios_display_wake_event;
 static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
 static LCK_MTX_DECLARE(display_power_lock, &display_power_group);
+static uint64_t display_wake_deadline;
+static const char *display_wake_input;
+
+#define DISPLAY_WAKE_MS 2000
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
@@ -730,8 +735,23 @@ hakios_display_dark(void)
 	return hakios_sleep_key_enabled() && power == 0;
 }
 
+void hakios_display_note_wake(const char *input);
 void
-hakios_display_set_power(uint32_t state)
+hakios_display_note_wake(const char *input)
+{
+	if (!hakios_display_dark()) {
+		return;
+	}
+	lck_mtx_lock(&display_power_lock);
+	if (power == 0) {
+		clock_interval_to_deadline(DISPLAY_WAKE_MS, NSEC_PER_MSEC, &display_wake_deadline);
+		display_wake_input = input;
+	}
+	lck_mtx_unlock(&display_power_lock);
+}
+
+static void
+display_set_power(uint32_t state, const char *source)
 {
 	if (!hakios_sleep_key_enabled() || state > 2) {
 		return;
@@ -741,8 +761,19 @@ hakios_display_set_power(uint32_t state)
 		bool waking = power == 0;
 
 		if (waking) {
+			const struct hakios_board *board = hakios_board();
+
+			if (board != NULL && strcmp(board->name, "nabu") == 0) {
+				if (display_wake_deadline == 0 || mach_absolute_time() >= display_wake_deadline) {
+					say("sleep_key: ignored display wake from %s (state %u)\n", source, state);
+					lck_mtx_unlock(&display_power_lock);
+					return;
+				}
+				say("sleep_key: display wake from %s after %s\n", source, display_wake_input);
+			}
 			hakios_ddr_set_screen_off(false);
 		}
+		display_wake_deadline = 0;
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",
 		    power == 0 ? "off" : "lit", state == 0 ? "off" : "lit", user_level);
 		power = state;
@@ -752,6 +783,12 @@ hakios_display_set_power(uint32_t state)
 		}
 	}
 	lck_mtx_unlock(&display_power_lock);
+}
+
+void
+hakios_display_set_power(uint32_t state)
+{
+	display_set_power(state, "IOMFB");
 }
 
 /* the display driver: is the light made in software (then it keeps a copy of the frame to darken) */
@@ -828,7 +865,10 @@ sysctl_level SYSCTL_HANDLER_ARGS
 	} else if (arg1 == &power) {
 		value = value > 2 ? 1 : value;
 		if (hakios_sleep_key_enabled()) {
-			hakios_display_set_power(value);
+			char source[64] = "";
+
+			proc_selfname(source, sizeof(source));
+			display_set_power(value, source[0] ? source : "hw.backlight.power");
 		} else {
 			power = value;
 		}
