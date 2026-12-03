@@ -2297,6 +2297,9 @@ hm_shown(const char *name)
 					return true;
 				}
 			}
+			if (strncmp(path, "/Applications/", 14) == 0 && strstr(path, ".appex/") == NULL) {
+				return true;
+			}
 		}
 	}
 	snprintf(list, sizeof(list), "%s", HM_SHOWN);
