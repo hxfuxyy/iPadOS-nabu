@@ -6228,6 +6228,40 @@ TEST(runtime_profile_a640_actual_draws_choose_the_path) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
+TEST(runtime_profile_a640_few_draws_into_discarded_attachments_use_gmem) {
+    if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    auto wide = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    auto mask = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kR32Float);
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    for (const auto& [discard, draws] : {std::pair<bool, int>{true, 1}, {true, 2}, {false, 1}, {false, 2}}) {
+        RenderPass pass;
+        pass.color0 = screen.get();
+        pass.more[0].texture = wide.get();
+        pass.more[1].texture = mask.get();
+        if (discard) {
+            pass.more[0].load = pass.more[1].load = LoadAction::kDontCare;
+            pass.more[0].store = pass.more[1].store = StoreAction::kDontCare;
+        }
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        cb->setProfile(true);
+        cb->setGmemBinning(true);
+        cb->setGmemMinDraws(20);
+        for (int i = 0; i < draws; i++) CHECK(cb->draw(mrt, pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, discard ? 1u : 0u);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        if (discard) {
+            CHECK_EQ(r.fake->stats().tileStores - before.tileStores, cb->counts().tiles);
+            CHECK_EQ(r.fake->stats().tileLoads - before.tileLoads, cb->counts().tiles);
+        }
+    }
+}
+
 TEST(runtime_profile_a640_tiles_use_ccu_room_and_current_attachments) {
     if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
     Rig r;

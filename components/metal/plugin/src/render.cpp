@@ -3143,17 +3143,26 @@ void CommandBuffer::closePass() {
         return;
     }
     const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
-    if (open_->kind != 0 && a6xx::deviceProfile().chipId == a6xx::kA640Profile.chipId)
-        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight);
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
-    if (open_->kind != 0 && (open_->gmem || a6xx::deviceProfile().chipId == a6xx::kA640Profile.chipId)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     const bool a640 = a6xx::deviceProfile().chipId == a6xx::kA640Profile.chipId;
+    uint32_t keptBytes = 0, discardedBytes = 0;
+    for (uint32_t i = 0; a640 && i < kMaxColorOutputs; i++) {
+        const render::Attachment a = render::attachmentOf(open_->pass, i);
+        if (a.texture == nullptr || (((open_->written | open_->read) >> i) & 1) == 0) continue;
+        const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
+        (sa == StoreAction::kDontCare && !open_->goesOn && !open_->continued ? discardedBytes : keptBytes) += a.texture->info().bytesPerPixel;
+    }
+    const bool discards = a640 && open_->missed == 0 && discardedBytes != 0 && discardedBytes >= keptBytes;
+    if (open_->kind != 0 && a640)
+        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards);
+    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0 && (open_->gmem || a640)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     const bool a640Retile = a640 && gmemRetile_;
     const bool enoughDraws = weight >= gmemMinDraws_ && (!a640 || open_->draws > 2);
+    const bool gmemWorth = enoughDraws || discards;
     render::GmemPlan plan = open_->plan;
     const auto [W, H] = render::windowOf(open_->pass);
     bool retiled = false;
-    if (open_->gmem && (!open_->dual || enoughDraws)) {
+    if (open_->gmem && (!open_->dual || gmemWorth)) {
         const uint32_t touched = (gmemOff_ & kGmemEveryAttachment) ? ~0u : (open_->written | open_->read | open_->clears);
         const bool shared = !(gmemOff_ & kGmemNoShare) && render::gmemShare(&plan, touched);
         if (open_->area[0] <= open_->area[2] && open_->area[1] <= open_->area[3] && !(gmemOff_ & kGmemWholeArea) && open_->clears == 0) {
@@ -3210,7 +3219,7 @@ void CommandBuffer::closePass() {
             sysmemFetch = !queue_.preferGmem(timing->tuneKey, true);
         }
         const size_t base = stream_.size();
-        if (enoughDraws && !sysmemFetch) {
+        if (gmemWorth && !sysmemFetch) {
             appendStream(stream_, open_->headGmem);
             moveClearBlits(2, base);
         } else {

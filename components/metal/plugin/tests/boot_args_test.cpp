@@ -47,12 +47,12 @@ TEST(boot_args_absent_files_preserve_kernel_string) {
     CHECK(files.load("").empty());
 }
 
-TEST(boot_args_system_overrides_kernel_and_preserves_other_keys) {
+TEST(boot_args_kernel_overrides_system_and_preserves_other_keys) {
     const ArgsFiles files;
     CHECK(writeArgs(files.systemPath, "metal_draw_state=0\n\tmetal_gmem=1\r\n"));
     const auto args = files.load("metal_draw_state=1 metal_draw_state_groups=1 metal_defer=1");
-    CHECK(args.find("metal_draw_state=0") != args.npos);
-    CHECK(args.find("metal_draw_state=1") == args.npos);
+    CHECK(args.find("metal_draw_state=1") != args.npos);
+    CHECK(args.find("metal_draw_state=0") == args.npos);
     CHECK(args.find("metal_draw_state_groups=1") != args.npos);
     CHECK(args.find("metal_gmem=1") != args.npos);
     CHECK(args.find("metal_defer=1") != args.npos);

@@ -369,11 +369,11 @@ int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar) {
     return it->second.mode;
 }
 
-void CommandQueue::noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight) {
+void CommandQueue::noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards) {
     std::lock_guard<std::mutex> g(lock_);
     Recording& r = recordings_[kindKey(kind, ordinal)];
     const uint32_t cls = draws <= 2 ? draws : weight < 16 ? 3 : weight < 64 ? 4 : weight < 128 ? 5 : 6;
-    const int mode = draws > 2 && weight >= bar ? 1 : 0;
+    const int mode = (draws > 2 && weight >= bar) || discards ? 1 : 0;
     if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode) {
         r.streak = std::min(r.streak + 1, kStablePasses);
     } else {

@@ -63,19 +63,15 @@ std::string kernelBootArgs() {
 std::string hakios::metal::loadBootArgs(std::string_view bootArgs, const char *systemPath, const char *privatePath) {
     const auto systemArgs = readArgsFile(systemPath);
     const auto privateArgs = readArgsFile(privatePath);
+    if (systemArgs.empty() && privateArgs.empty()) return std::string(bootArgs);
     std::string merged;
     std::unordered_set<std::string_view> overrides;
 
-    for (const auto *args : {&privateArgs, &systemArgs}) {
-        const auto arguments = tokens(*args);
+    for (const std::string_view args : {std::string_view(privateArgs), bootArgs, std::string_view(systemArgs)}) {
+        const auto arguments = tokens(args);
         for (auto token = arguments.rbegin(); token != arguments.rend(); ++token) {
             if (overrides.insert(keyOf(*token)).second) appendToken(merged, *token);
         }
-    }
-    if (merged.empty()) return std::string(bootArgs);
-
-    for (const auto token : tokens(bootArgs)) {
-        if (overrides.count(keyOf(token)) == 0) appendToken(merged, token);
     }
     return merged;
 }
