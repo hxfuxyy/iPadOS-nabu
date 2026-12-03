@@ -2522,7 +2522,7 @@ hm_limit_poster_frame_rate(void)
 	 * In /var/db, not /var/tmp: var_store (var_store=1 ufs_write=1) keeps /private/var across boots but leaves tmp
 	 * out by design, so a cache in /var/tmp started empty at every boot and the first minute of every boot paid the
 	 * 66 to 103 compiles again. A cache in the image (HM_CACHE_SEED, read-only, put there by
-	 * tools/metal-cache-seed.sh from an earlier boot's) is looked in after it and never written. */
+	 * darwin/tools/metal-cache-pull.sh from an earlier boot's) is looked in after it and never written. */
 	mkdir(HM_CACHE_DIR, 01777);
 	{
 		char cacheDir[PATH_MAX];
@@ -8515,6 +8515,7 @@ hm_spec_off(void)
 	_fsConstantCount = count < 64 ? count : 64;
 	memcpy(_fsConstants, constants, _fsConstantCount * sizeof(*constants));
 	_specialised = [[NSMutableDictionary alloc] init];
+	[self hakiosAskFold];
 }
 
 /* the program for a draw whose fragment buffers are BUFFERS: the one compiled for what the deciding buffer holds, or
@@ -8524,52 +8525,158 @@ hm_spec_off(void)
  * of tens of microseconds) all that time; every thread has its own compiler (hakios-metal's compiler.cpp), so they
  * compile at once on the cores the window server leaves. 256 contents at most a pipeline; past them the pipeline's own. */
 #define HM_SPEC_QUEUES 3
-- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count
+#define HM_SPEC_MOST 256
+static dispatch_queue_t
+hm_spec_queue(void)
 {
 	static dispatch_queue_t compiling[HM_SPEC_QUEUES];
 	static unsigned turn;
 	static dispatch_once_t once;
 
-	if (_specBinding < 0 || (unsigned)_specBinding >= count || buffers[_specBinding] == NULL) return _program;
-	const uint8_t *bytes = (const uint8_t *)hakios_metal_buffer_contents(buffers[_specBinding]);
-	const uint64_t length = hakios_metal_buffer_length(buffers[_specBinding]), at = offsets[_specBinding];
-	if (bytes == NULL || at > length || length - at < _specLength) return _program;
 	dispatch_once(&once, ^{
 		for (unsigned i = 0; i < HM_SPEC_QUEUES; i++) {
 			compiling[i] = dispatch_queue_create("hakios.metal.specialise", DISPATCH_QUEUE_SERIAL);
 		}
 	});
-	/* the bytes that choose the path, found once (a translation of the uber shader: on a queue of the compiles, the frame
-	 * drawn meanwhile by its own program); with boot-arg metal_spec_whole=1, every byte, as before */
+	return compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES];
+}
+
+static dispatch_queue_t
+hm_spec_load_queue(void)
+{
+	static dispatch_queue_t loading;
+	static dispatch_once_t once;
+
+	dispatch_once(&once, ^{
+		loading = dispatch_queue_create("hakios.metal.specialise.load", DISPATCH_QUEUE_SERIAL);
+	});
+	return loading;
+}
+
+static BOOL
+hm_spec_whole(void)
+{
+	static int whole = -1;
+
+	if (whole < 0) whole = hm_boot_arg_set("metal_spec_whole=1");
+	return whole != 0;
+}
+
+- (void)hakiosAskFold
+{
 	BOOL ask = NO;
+
+	if (_specBinding < 0 || _fsAir == nil) return;
 	@synchronized(self) {
 		if (!_specFoldKnown && !_specFoldAsked) _specFoldAsked = ask = YES;
 	}
-	if (ask) {
-		[self retain];
-		dispatch_async(compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES], ^{
+	if (!ask) return;
+	[self retain];
+	dispatch_async(hm_spec_load_queue(), ^{
+		@autoreleasepool {
 			uint8_t fold[256];
-			static int whole = -1;
-			if (whole < 0) whole = hm_boot_arg_set("metal_spec_whole=1");
-			int ok = !whole ? hakios_metal_function_control_bytes([_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount,
-									      (unsigned)_specBinding, _specLength, fold) : -1;
+			struct timespec t0, t1;
+			const BOOL whole = hm_spec_whole();
+			uint8_t *keys = whole ? NULL : malloc((size_t)HM_SPEC_MOST * _specLength);
+			int kept = -1, ok = -1;
+
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			if (keys != NULL) {
+				kept = hakios_metal_specialisation_index_load(_program, [_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount,
+									      (unsigned)_specBinding, _specLength, fold, keys, HM_SPEC_MOST);
+			}
+			if (kept >= 0) {
+				ok = 0;
+			} else if (!whole) {
+				ok = hakios_metal_function_control_bytes([_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount,
+									 (unsigned)_specBinding, _specLength, fold);
+			}
 			unsigned control = 0;
 			for (unsigned i = 0; i < _specLength; i++) {
-				if (ok != 0) fold[i] = 1;   /* (not said: every byte, as before) */
+				if (ok != 0) fold[i] = 1;
 				control += fold[i] != 0;
 			}
 			if (hm_fps_on()) {
 				hm_print("specialise: %s: %u of the %u bytes of its buffer %d choose its path%s\n", hakios_metal_program_name(_program),
-					 control, _specLength, _specBinding, ok != 0 ? (whole ? " (metal_spec_whole=1)" : " (not said: all of them)") : "");
+					 control, _specLength, _specBinding,
+					 kept >= 0 ? " (kept on disk)" : ok != 0 ? (whole ? " (metal_spec_whole=1)" : " (not said: all of them)") : "");
 			}
 			@synchronized(self) {
 				memcpy(_specFold, fold, _specLength);
 				_specFoldKnown = YES;
 			}
-			[self release];
-		});
+			unsigned loaded = 0;
+			for (int i = 0; i < kept; i++) {
+				const uint8_t *key = keys + (size_t)i * _specLength;
+				NSData *k = [[NSData alloc] initWithBytes:key length:_specLength];
+				BOOL want = NO;
+
+				@synchronized(self) {
+					if ([_specialised objectForKey:k] == nil && [_specialised count] < HM_SPEC_MOST) {
+						[_specialised setObject:[NSNull null] forKey:k];
+						want = YES;
+					}
+				}
+				if (want) {
+					hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
+													 _fsConstantCount, (unsigned)_specBinding, key, fold,
+													 _specLength);
+					@synchronized(self) {
+						if (p != NULL) {
+							[_specialised setObject:[NSValue valueWithPointer:p] forKey:k];
+						} else {
+							[_specialised removeObjectForKey:k];
+						}
+					}
+					loaded += p != NULL;
+				}
+				[k release];
+			}
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			if (kept >= 0 && hm_fps_on()) {
+				hm_print("specialise: %s: %u of %d specialisations kept on disk ready in %.0f ms\n", hakios_metal_program_name(_program), loaded,
+					 kept, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+			}
+			free(keys);
+		}
+		[self release];
+	});
+}
+
+- (void)hakiosSaveSpecialisations
+{
+	if (hm_spec_whole()) return;
+	@synchronized(_fsAir) {
+		uint8_t fold[256];
+		uint8_t *keys = malloc((size_t)HM_SPEC_MOST * _specLength);
+		unsigned n = 0;
+
+		if (keys == NULL) return;
+		@synchronized(self) {
+			memcpy(fold, _specFold, _specLength);
+			for (NSData *k in _specialised) {
+				if (n < HM_SPEC_MOST && [k length] == _specLength && [[_specialised objectForKey:k] isKindOfClass:[NSValue class]]) {
+					memcpy(keys + (size_t)n * _specLength, [k bytes], _specLength);
+					n++;
+				}
+			}
+		}
+		hakios_metal_specialisation_index_save(_program, [_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount, (unsigned)_specBinding,
+						       _specLength, fold, keys, n);
+		free(keys);
 	}
-	if (!_specFoldKnown) return _program;
+}
+
+- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count
+{
+	if (_specBinding < 0 || (unsigned)_specBinding >= count || buffers[_specBinding] == NULL) return _program;
+	const uint8_t *bytes = (const uint8_t *)hakios_metal_buffer_contents(buffers[_specBinding]);
+	const uint64_t length = hakios_metal_buffer_length(buffers[_specBinding]), at = offsets[_specBinding];
+	if (bytes == NULL || at > length || length - at < _specLength) return _program;
+	if (!_specFoldKnown) {
+		[self hakiosAskFold];
+		return _program;
+	}
 	uint8_t chosen[256];
 	for (unsigned i = 0; i < _specLength; i++) chosen[i] = _specFold[i] != 0 ? bytes[at + i] : 0;
 	NSData *key = [NSData dataWithBytes:chosen length:_specLength];
@@ -8581,14 +8688,14 @@ hm_spec_off(void)
 
 		if ([have isKindOfClass:[NSValue class]]) {
 			found = (hakios_metal_program *)[have pointerValue];
-		} else if (have == nil && [_specialised count] < 256) {
+		} else if (have == nil && [_specialised count] < HM_SPEC_MOST) {
 			[_specialised setObject:[NSNull null] forKey:key];
 			start = YES;
 		}
 	}
 	if (start) {
 		[self retain];
-		dispatch_async(compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES], ^{
+		dispatch_async(hm_spec_queue(), ^{
 			struct timespec t0, t1;
 
 			clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -8642,6 +8749,7 @@ hm_spec_off(void)
 			@synchronized(self) {
 				if (p != NULL) [_specialised setObject:[NSValue valueWithPointer:p] forKey:key];
 			}
+			if (p != NULL) [self hakiosSaveSpecialisations];
 			[self release];
 		});
 	}

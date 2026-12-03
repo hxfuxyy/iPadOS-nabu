@@ -1263,6 +1263,237 @@ TEST(a_buffers_control_bytes_are_those_its_control_flow_reads) {
     unsetenv("HAKIOS_METAL_CACHE_SEED");
 }
 
+namespace {
+struct CacheDirs {
+    std::string base, writable, seed, other;
+    CacheDirs() {
+        char b[] = "/tmp/hakios-metal-spec-cache-XXXXXX";
+        base = mkdtemp(b) != nullptr ? b : "";
+        writable = base + "/w", seed = base + "/seed", other = base + "/o";
+        for (const std::string& d : {writable, seed, other}) mkdir(d.c_str(), 0755);
+    }
+    static std::vector<std::string> files(const std::string& d) {
+        std::vector<std::string> out;
+        if (DIR* dir = opendir(d.c_str())) {
+            while (dirent* e = readdir(dir)) {
+                if (e->d_name[0] != '.') out.push_back(e->d_name);
+            }
+            closedir(dir);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    ~CacheDirs() {
+        unsetenv("HAKIOS_METAL_CACHE");
+        unsetenv("HAKIOS_METAL_CACHE_SEED");
+        stageCacheBuildOverride(nullptr);
+        for (const std::string& d : {writable, seed, other}) {
+            for (const std::string& n : files(d)) remove((d + "/" + n).c_str());
+            rmdir(d.c_str());
+        }
+        rmdir(base.c_str());
+    }
+};
+
+bool cloopSpecialisation(std::vector<uint8_t>* bc, KnownBuffer* known) {
+    *bc = bitcodeOf("tri_cloop_fs");
+    if (bc->empty()) return false;
+    std::string why;
+    std::vector<uint8_t> mask;
+    if (!knownBufferControlBytes(bc->data(), bc->size(), {}, 0, 32, &mask, &why) || mask.size() != 32) return false;
+    uint8_t bytes[32] = {};
+    const uint32_t n = 3;
+    memcpy(bytes, &n, 4);
+    known->binding = 0;
+    known->bytes.assign(bytes, bytes + 32);
+    known->fold = mask;
+    return true;
+}
+
+void flipByte(const std::string& path, long at) {
+    FILE* f = fopen(path.c_str(), "r+b");
+    if (f == nullptr) return;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    if (at < 0) at += n;
+    fseek(f, at, SEEK_SET);
+    const int c = fgetc(f);
+    fseek(f, at, SEEK_SET);
+    fputc(c ^ 0x5a, f);
+    fclose(f);
+}
+
+bool copyFile(const std::string& from, const std::string& to) {
+    FILE* a = fopen(from.c_str(), "rb");
+    if (a == nullptr) return false;
+    FILE* b = fopen(to.c_str(), "wb");
+    if (b == nullptr) {
+        fclose(a);
+        return false;
+    }
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), a)) > 0;) fwrite(buf, 1, n, b);
+    fclose(a);
+    return fclose(b) == 0;
+}
+}
+
+TEST(a_specialisation_and_its_index_survive_a_restart_and_travel_in_the_seed) {
+    if (!hasCompiler()) {
+        std::printf("       (no compiler in this build: no specialisation cached)\n");
+        return;
+    }
+    CacheDirs dirs;
+    CHECK(!dirs.base.empty());
+    std::vector<uint8_t> bc;
+    KnownBuffer known;
+    CHECK(cloopSpecialisation(&bc, &known));
+    if (bc.empty() || known.fold.empty()) return;
+    setenv("HAKIOS_METAL_CACHE", dirs.writable.c_str(), 1);
+    unsetenv("HAKIOS_METAL_CACHE_SEED");
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    std::string why;
+    auto compiled = compileStage(bc.data(), bc.size(), &why, {}, 0, &known);
+    CHECK(compiled != nullptr);
+    if (compiled == nullptr) return;
+    auto again = stageCacheLookup(bc.data(), bc.size(), {}, 0, &known);
+    CHECK(again != nullptr && again->words == compiled->words && again->stage.k.numWords == compiled->stage.k.numWords);
+    KnownBuffer colours = known;
+    colours.bytes[16] ^= 0x40;
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &colours) != nullptr);
+    KnownBuffer path = known;
+    path.bytes[0] = 4;
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &path) == nullptr);
+
+    SpecialisationIndex index, read;
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    index.fold = known.fold;
+    index.keys.push_back(known.bytes);
+    index.keys.push_back(path.bytes);
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    CHECK(read.fold == index.fold && read.keys == index.keys);
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 1, 32, &read));
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 16, &read));
+    CHECK_EQ(CacheDirs::files(dirs.writable).size(), size_t(2));
+
+    for (const std::string& n : CacheDirs::files(dirs.writable)) {
+        CHECK(rename((dirs.writable + "/" + n).c_str(), (dirs.seed + "/" + n).c_str()) == 0);
+    }
+    setenv("HAKIOS_METAL_CACHE", dirs.other.c_str(), 1);
+    setenv("HAKIOS_METAL_CACHE_SEED", (dirs.base + "/none:" + dirs.seed).c_str(), 1);
+    SpecialisationIndex seeded;
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &seeded));
+    CHECK(seeded.keys == index.keys);
+    auto fromSeed = stageCacheLookup(bc.data(), bc.size(), {}, 0, &known);
+    CHECK(fromSeed != nullptr && fromSeed->words == compiled->words);
+    CHECK(CacheDirs::files(dirs.other).empty());
+    seeded.keys.push_back(std::vector<uint8_t>(32, 7));
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, seeded));
+    SpecialisationIndex mine;
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &mine));
+    CHECK_EQ(mine.keys.size(), size_t(3));
+    SpecialisationIndex other;
+    other.fold = known.fold;
+    other.keys.push_back(std::vector<uint8_t>(32, 9));
+    other.keys.push_back(known.bytes);
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, other));
+    SpecialisationIndex merged;
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &merged));
+    CHECK_EQ(merged.keys.size(), size_t(4));
+    CHECK(!merged.keys.empty() && merged.keys[0] == other.keys[0]);
+    other.fold.assign(32, 1);
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, other));
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &merged));
+    CHECK_EQ(merged.keys.size(), size_t(2));
+}
+
+TEST(a_corrupt_or_foreign_cache_file_is_ignored_and_written_again) {
+    if (!hasCompiler()) {
+        std::printf("       (no compiler in this build: no specialisation cached)\n");
+        return;
+    }
+    CacheDirs dirs;
+    std::vector<uint8_t> bc;
+    KnownBuffer known;
+    CHECK(cloopSpecialisation(&bc, &known));
+    if (bc.empty() || known.fold.empty()) return;
+    setenv("HAKIOS_METAL_CACHE", dirs.writable.c_str(), 1);
+    unsetenv("HAKIOS_METAL_CACHE_SEED");
+    std::string why;
+    auto compiled = compileStage(bc.data(), bc.size(), &why, {}, 0, &known);
+    CHECK(compiled != nullptr);
+    if (compiled == nullptr) return;
+    SpecialisationIndex index, read;
+    index.fold = known.fold;
+    index.keys.push_back(known.bytes);
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    const std::string stage = dirs.writable + stageCacheFileName(bc.data(), bc.size(), {}, 0, &known);
+    std::string keys;
+    for (const std::string& n : CacheDirs::files(dirs.writable)) {
+        if (n.size() > 5 && n.compare(n.size() - 5, 5, ".keys") == 0) keys = dirs.writable + "/" + n;
+    }
+    CHECK(!keys.empty());
+
+    flipByte(stage, 40);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    auto recompiled = compileStage(bc.data(), bc.size(), &why, {}, 0, &known);
+    CHECK(recompiled != nullptr && recompiled->words == compiled->words);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) != nullptr);
+    flipByte(stage, -1);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    CHECK(truncate(stage.c_str(), 5) == 0);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    CHECK(truncate(stage.c_str(), 0) == 0);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+
+    flipByte(keys, 20);
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    CHECK(truncate(keys.c_str(), 30) == 0);
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    auto fresh = compileStage(bc.data(), bc.size(), &why, {}, 0, &known);
+    CHECK(fresh != nullptr);
+    const std::string oldStage = stage;
+    const std::vector<std::string> before = CacheDirs::files(dirs.writable);
+    stageCacheBuildOverride("another compiler");
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    const std::string renamed = dirs.writable + stageCacheFileName(bc.data(), bc.size(), {}, 0, &known);
+    CHECK(renamed != oldStage);
+    CHECK(copyFile(oldStage, renamed));
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) == nullptr);
+    stageCacheBuildOverride(nullptr);
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) != nullptr);
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+    CHECK(before.size() == size_t(2));
+
+    stageCacheBuildOverride("an older compiler");
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    stageCacheBuildOverride(nullptr);
+    const std::vector<std::string> now = CacheDirs::files(dirs.writable);
+    for (const std::string& n : now) CHECK(copyFile(dirs.writable + "/" + n, dirs.other + "/" + n));
+    FILE* junk = fopen((dirs.other + "/0123.stage").c_str(), "wb");
+    if (junk != nullptr) fclose(junk);
+    FILE* foreign = fopen((dirs.other + "/notes.txt").c_str(), "wb");
+    if (foreign != nullptr) {
+        fputs("kept", foreign);
+        fclose(foreign);
+    }
+    setenv("HAKIOS_METAL_CACHE", dirs.other.c_str(), 1);
+    CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, index));
+    const std::vector<std::string> kept = CacheDirs::files(dirs.other);
+    CHECK_EQ(now.size(), size_t(4));
+    CHECK_EQ(kept.size(), size_t(4));
+    CHECK(std::find(kept.begin(), kept.end(), "notes.txt") != kept.end());
+    CHECK(std::find(kept.begin(), kept.end(), "0123.stage") == kept.end());
+    CHECK(stageCacheLookup(bc.data(), bc.size(), {}, 0, &known) != nullptr);
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &read));
+}
+
 TEST(a_specialisation_from_the_kept_translation_is_the_first_one_again) {
     if (!hasCompiler()) {
         std::printf("       (no compiler in this build: no specialisation ran)\n");

@@ -82,6 +82,19 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
 bool knownBufferControlBytes(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                              std::vector<uint8_t>* mask, std::string* why);
 std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known);
+void stageCacheBuildOverride(const char* build);
+std::unique_ptr<CompiledStage> stageCacheLookup(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
+                                                const KnownBuffer* known);
+constexpr size_t kMaxSpecialisations = 256;
+constexpr size_t kMaxSpecialisationBytes = 256;
+struct SpecialisationIndex {
+    std::vector<uint8_t> fold;
+    std::vector<std::vector<uint8_t>> keys;
+};
+bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
+                             SpecialisationIndex* out);
+bool specialisationIndexSave(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
+                             const SpecialisationIndex& index);
 struct LinkedFunction {
     std::string name;
     std::vector<uint8_t> bitcode;

@@ -309,6 +309,14 @@ hakios_metal_program *hakios_metal_program_specialize_part(hakios_metal_program 
  * (compiler.hpp: knownBufferControlBytes): MASK gets LENGTH bytes, 1 where so. 0, or -1 with the reason. */
 int hakios_metal_function_control_bytes(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
     unsigned fs_count, unsigned binding, size_t length, uint8_t *mask);
+hakios_metal_program *hakios_metal_program_specialize_cached(hakios_metal_program *base, const void *fs_bitcode, size_t fs_size,
+    const hakios_metal_constant *fs_constants, unsigned fs_count, unsigned binding, const void *bytes, const uint8_t *fold, size_t length);
+int hakios_metal_specialisation_index_load(hakios_metal_program *base, const void *fs_bitcode, size_t fs_size,
+    const hakios_metal_constant *fs_constants, unsigned fs_count, unsigned binding, size_t length, uint8_t *fold, uint8_t *keys,
+    unsigned most);
+int hakios_metal_specialisation_index_save(hakios_metal_program *base, const void *fs_bitcode, size_t fs_size,
+    const hakios_metal_constant *fs_constants, unsigned fs_count, unsigned binding, size_t length, const uint8_t *fold,
+    const uint8_t *keys, unsigned count);
 /* STAGE 0 = vertex, 1 = fragment: how many instruction words that stage compiled to */
 unsigned hakios_metal_program_stage_words(hakios_metal_program *program, unsigned stage);
 void hakios_metal_program_free(hakios_metal_program *program);

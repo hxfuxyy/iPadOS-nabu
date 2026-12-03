@@ -6,10 +6,16 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef HAKIOS_METAL_MESA
 #include "nir.h"
@@ -61,6 +67,14 @@ bool knownBufferControlBytes(const void*, size_t, const FunctionConstants&, uint
 }
 
 std::string stageCacheFileName(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*) { return {}; }
+
+void stageCacheBuildOverride(const char*) {}
+
+std::unique_ptr<CompiledStage> stageCacheLookup(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*) { return nullptr; }
+
+bool specialisationIndexLoad(const void*, size_t, const FunctionConstants&, uint32_t, uint32_t, size_t, SpecialisationIndex*) { return false; }
+
+bool specialisationIndexSave(const void*, size_t, const FunctionConstants&, uint32_t, uint32_t, size_t, const SpecialisationIndex&) { return false; }
 
 #else
 
@@ -1136,67 +1150,208 @@ struct CacheReader {
         return v;
     }
 };
-constexpr uint32_t kCacheMagic = 0x53434d48;
+constexpr uint32_t kCacheMagic = 0x32434d48;
+constexpr uint32_t kIndexMagic = 0x4b534d48;
+constexpr uint64_t kCacheCapBytes = 96ull << 20;
+constexpr size_t kCacheFileMost = 16u << 20;
 #ifdef HAKIOS_METAL_CACHE_BUILD
-const char* const kCacheBuild = HAKIOS_METAL_CACHE_BUILD;
+const char* const kCacheBuildDefault = HAKIOS_METAL_CACHE_BUILD;
 #else
-const char* const kCacheBuild = __DATE__ " " __TIME__;
+const char* const kCacheBuildDefault = __DATE__ " " __TIME__;
 #endif
+std::mutex gCacheLock;
+std::string gCacheBuildOverride;
+std::map<std::string, uint64_t> gCacheUsed;
 
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
-    const char* dir = getenv("HAKIOS_METAL_CACHE");
+std::string cacheBuild() {
+    std::lock_guard<std::mutex> hold(gCacheLock);
+    return gCacheBuildOverride.empty() ? std::string(kCacheBuildDefault) : gCacheBuildOverride;
+}
+
+uint64_t cacheChecksum(const void* p, size_t n) {
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 0x100000001b3ull;
+    return h;
+}
+
+uint64_t fileBytes(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) ? uint64_t(st.st_size) : 0;
+}
+
+bool endsWith(const std::string& s, const char* tail) {
+    const size_t n = strlen(tail);
+    return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
+}
+
+bool cacheFileStale(const std::string& path, const std::string& build) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    if (endsWith(path, ".tmp")) return time(nullptr) - st.st_mtime > 600;
+    if (!endsWith(path, ".stage") && !endsWith(path, ".keys")) return false;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    uint8_t head[8 + 256];
+    const size_t n = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    uint32_t magic = 0, length = 0;
+    if (n < 4) return true;
+    memcpy(&magic, head, 4);
+    if (magic == 0x53434d48) return true;
+    if (magic != kCacheMagic && magic != kIndexMagic) return false;
+    if (n < 8) return true;
+    memcpy(&length, head + 4, 4);
+    return length != build.size() || n < 8 + size_t(length) || memcmp(head + 8, build.data(), length) != 0;
+}
+
+bool cacheRoom(const std::string& dir, const std::string& path, size_t bytes) {
+    const std::string build = cacheBuild();
+    std::lock_guard<std::mutex> hold(gCacheLock);
+    auto it = gCacheUsed.find(dir);
+    if (it == gCacheUsed.end()) {
+        uint64_t used = 0;
+        if (DIR* d = opendir(dir.c_str())) {
+            while (dirent* e = readdir(d)) {
+                if (e->d_name[0] == '.') continue;
+                const std::string file = dir + "/" + e->d_name;
+                if (cacheFileStale(file, build) && unlink(file.c_str()) == 0) continue;
+                used += fileBytes(file);
+            }
+            closedir(d);
+        }
+        it = gCacheUsed.emplace(dir, used).first;
+    }
+    const uint64_t old = std::min(fileBytes(path), it->second);
+    const uint64_t used = it->second - old;
+    if (used + bytes > kCacheCapBytes) return false;
+    it->second = used + bytes;
+    return true;
+}
+
+void cacheWrite(const std::string& dir, const std::string& name, CacheWriter& w) {
+    if (dir.empty() || name.empty()) return;
+    const uint64_t sum = cacheChecksum(w.out.data(), w.out.size());
+    w.raw(&sum, sizeof(sum));
+    const std::string path = dir + name;
+    if (w.out.size() > kCacheFileMost || !cacheRoom(dir, path, w.out.size())) return;
+    const std::string tmp = path + "." + std::to_string(getpid()) + "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id())) + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (f == nullptr) return;
+    const bool written = fwrite(w.out.data(), 1, w.out.size(), f) == w.out.size();
+    const bool closed = fclose(f) == 0;
+    if (!written || !closed || rename(tmp.c_str(), path.c_str()) != 0) remove(tmp.c_str());
+}
+
+bool cacheRead(const std::string& path, std::string* data) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    char chunk[65536];
+    data->clear();
+    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) {
+        data->append(chunk, n);
+        if (data->size() > kCacheFileMost) break;
+    }
+    fclose(f);
+    if (data->size() > kCacheFileMost || data->size() < sizeof(uint64_t)) return false;
+    uint64_t sum = 0;
+    memcpy(&sum, data->data() + data->size() - sizeof(sum), sizeof(sum));
+    data->resize(data->size() - sizeof(sum));
+    return sum == cacheChecksum(data->data(), data->size());
+}
+
+std::vector<std::string> cacheSeedDirs() {
+    std::vector<std::string> out;
     const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
-    if ((dir == nullptr || dir[0] == 0) && (seed == nullptr || seed[0] == 0)) return {};
+    for (const char* p = seed; p != nullptr && *p != 0;) {
+        const char* colon = strchr(p, ':');
+        std::string dir(p, colon != nullptr ? size_t(colon - p) : strlen(p));
+        p = colon != nullptr ? colon + 1 : nullptr;
+        if (!dir.empty()) out.push_back(std::move(dir));
+    }
+    return out;
+}
+
+std::string cacheWritableDir() {
+    const char* dir = getenv("HAKIOS_METAL_CACHE");
+    return dir != nullptr ? std::string(dir) : std::string();
+}
+
+struct CacheHash {
     uint64_t h[2] = {0xcbf29ce484222325ull, 0x84222325cbf29ce4ull};
-    auto mix = [&](const void* p, size_t n) {
+    void mix(const void* p, size_t n) {
         for (size_t i = 0; i < n; i++) {
             const uint8_t b = static_cast<const uint8_t*>(p)[i];
             h[0] = (h[0] ^ b) * 0x100000001b3ull;
             h[1] = (h[1] ^ b) * 0x1000193ull + (h[1] >> 29);
         }
-    };
+    }
+    std::string name(const char* suffix) const {
+        char out[80];
+        snprintf(out, sizeof(out), "/%016llx%016llx%s", (unsigned long long)h[0], (unsigned long long)h[1], suffix);
+        return out;
+    }
+};
+
+bool cacheConfigured() {
+    const char* dir = getenv("HAKIOS_METAL_CACHE");
+    const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
+    return (dir != nullptr && dir[0] != 0) || (seed != nullptr && seed[0] != 0);
+}
+
+CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase) {
+    CacheHash c;
+    const std::string build = cacheBuild();
     const uint32_t layout[3] = {uint32_t(sizeof(Stage)), uint32_t(sizeof(Kernel)), iboBase};
-    mix(kCacheBuild, strlen(kCacheBuild));
-    mix(layout, sizeof(layout));
+    c.mix(build.data(), build.size());
+    c.mix(layout, sizeof(layout));
     const uint32_t chip = a6xx::deviceProfile().chipId;
-    if (chip != a6xx::kChipId) mix(&chip, sizeof(chip));
-    mix(bitcode, size);
+    if (chip != a6xx::kChipId) c.mix(&chip, sizeof(chip));
+    c.mix(bitcode, size);
     for (const LinkedFunction& l : tLinked) {
-        mix(l.name.data(), l.name.size() + 1);
-        mix(l.bitcode.data(), l.bitcode.size());
+        c.mix(l.name.data(), l.name.size() + 1);
+        c.mix(l.bitcode.data(), l.bitcode.size());
     }
-    for (const FunctionConstant& c : constants) {
-        mix(&c.index, sizeof(c.index));
-        mix(&c.bits, sizeof(c.bits));
+    for (const FunctionConstant& k : constants) {
+        c.mix(&k.index, sizeof(k.index));
+        c.mix(&k.bits, sizeof(k.bits));
     }
+    return c;
+}
+
+std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+    if (!cacheConfigured()) return {};
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
     if (known != nullptr) {
-        mix(&known->binding, sizeof(known->binding));
+        c.mix(&known->binding, sizeof(known->binding));
         if (known->fold.empty()) {
-            mix(known->bytes.data(), known->bytes.size());
+            c.mix(known->bytes.data(), known->bytes.size());
         } else {
             static const char tag[] = "fold";
-            mix(tag, sizeof(tag));
-            mix(known->fold.data(), known->fold.size());
+            c.mix(tag, sizeof(tag));
+            c.mix(known->fold.data(), known->fold.size());
             for (size_t i = 0; i < known->bytes.size(); i++) {
                 const uint8_t b = i < known->fold.size() && known->fold[i] != 0 ? known->bytes[i] : 0;
-                mix(&b, 1);
+                c.mix(&b, 1);
             }
         }
     }
-    char name[64];
-    snprintf(name, sizeof(name), "/%016llx%016llx.stage", (unsigned long long)h[0], (unsigned long long)h[1]);
-    return name;
+    return c.name(".stage");
 }
 
-std::string stageCacheWritable(const std::string& name) {
-    const char* dir = getenv("HAKIOS_METAL_CACHE");
-    if (dir == nullptr || dir[0] == 0 || name.empty()) return {};
-    return std::string(dir) + name;
+std::string specialisationIndexName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length) {
+    if (!cacheConfigured()) return {};
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
+    static const char tag[] = "keys";
+    const uint32_t shape[2] = {binding, uint32_t(length)};
+    c.mix(tag, sizeof(tag));
+    c.mix(shape, sizeof(shape));
+    return c.name(".keys");
 }
 
-void stageCacheSave(const std::string& path, const CompiledStage& s) {
+void stageCacheSave(const std::string& name, const CompiledStage& s) {
     CacheWriter w;
     w.u32(kCacheMagic);
+    w.str(cacheBuild());
     w.raw(&s.stage, sizeof(s.stage));
     w.u32(uint32_t(s.words.size()));
     w.raw(s.words.data(), s.words.size() * 4);
@@ -1224,29 +1379,27 @@ void stageCacheSave(const std::string& path, const CompiledStage& s) {
     w.u32(s.writesMemory ? 1 : 0);
     w.str(s.name);
     w.str(s.listing);
-    const std::string tmp = path + "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id())) + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
-    if (f == nullptr) return;
-    const bool written = fwrite(w.out.data(), 1, w.out.size(), f) == w.out.size();
-    fclose(f);
-    if (!written || rename(tmp.c_str(), path.c_str()) != 0) remove(tmp.c_str());
+    cacheWrite(cacheWritableDir(), name, w);
 }
 
 std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (f == nullptr) return nullptr;
     std::string data;
-    char chunk[65536];
-    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) data.append(chunk, n);
-    fclose(f);
+    if (!cacheRead(path, &data)) return nullptr;
     CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
     auto s = std::make_unique<CompiledStage>();
-    if (r.u32() != kCacheMagic || !r.raw(&s->stage, sizeof(s->stage))) return nullptr;
-    s->words.resize(r.u32());
+    if (r.u32() != kCacheMagic || r.str() != cacheBuild() || !r.raw(&s->stage, sizeof(s->stage))) return nullptr;
+    const size_t left = data.size();
+    const uint32_t words = r.u32();
+    if (!r.ok || words > left / 4) return nullptr;
+    s->words.resize(words);
     r.raw(s->words.data(), s->words.size() * 4);
-    s->immediates.resize(r.u32());
+    const uint32_t immediates = r.u32();
+    if (!r.ok || immediates > left / 4) return nullptr;
+    s->immediates.resize(immediates);
     r.raw(s->immediates.data(), s->immediates.size() * 4);
-    s->resources.resize(r.u32());
+    const uint32_t resources = r.u32();
+    if (!r.ok || resources > left / 16) return nullptr;
+    s->resources.resize(resources);
     for (Resource& res : s->resources) {
         res.kind = Resource::Kind(r.u32());
         res.index = r.u32();
@@ -1259,9 +1412,13 @@ std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path) {
         res.argbufSet = r.u32();
         res.argbufOffset = r.u32();
     }
-    s->varyingNames.resize(r.u32());
+    const uint32_t varyings = r.u32();
+    if (!r.ok || varyings > left / 4) return nullptr;
+    s->varyingNames.resize(varyings);
     for (std::string& v : s->varyingNames) v = r.str();
-    s->inlineSamplers.resize(r.u32());
+    const uint32_t samplers = r.u32();
+    if (!r.ok || samplers > left / 4) return nullptr;
+    s->inlineSamplers.resize(samplers);
     for (auto& is : s->inlineSamplers) {
         is.first = r.u32();
         r.raw(&is.second, sizeof(is.second));
@@ -1279,10 +1436,93 @@ std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path) {
     s->stage.k.source = "";
     return s;
 }
+
+std::unique_ptr<CompiledStage> stageCacheFind(const std::string& name) {
+    if (name.empty()) return nullptr;
+    const std::string dir = cacheWritableDir();
+    if (!dir.empty()) {
+        if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name)) return s;
+    }
+    for (const std::string& seed : cacheSeedDirs()) {
+        if (std::unique_ptr<CompiledStage> s = stageCacheLoad(seed + name)) return s;
+    }
+    return nullptr;
+}
+
+bool specialisationIndexRead(const std::string& path, uint32_t binding, size_t length, SpecialisationIndex* out) {
+    std::string data;
+    if (!cacheRead(path, &data)) return false;
+    CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
+    if (r.u32() != kIndexMagic || r.str() != cacheBuild() || r.u32() != binding || r.u32() != length || !r.ok) return false;
+    SpecialisationIndex in;
+    in.fold.resize(length);
+    r.raw(in.fold.data(), length);
+    const uint32_t count = r.u32();
+    if (!r.ok || count > kMaxSpecialisations) return false;
+    in.keys.resize(count);
+    for (std::vector<uint8_t>& k : in.keys) {
+        k.resize(length);
+        r.raw(k.data(), length);
+    }
+    if (!r.ok || r.p != r.end) return false;
+    *out = std::move(in);
+    return true;
+}
 }
 
 std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
     return stageCacheName(bitcode, size, constants, iboBase, known);
+}
+
+void stageCacheBuildOverride(const char* build) {
+    std::lock_guard<std::mutex> hold(gCacheLock);
+    gCacheBuildOverride = build != nullptr ? build : "";
+}
+
+std::unique_ptr<CompiledStage> stageCacheLookup(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
+                                                const KnownBuffer* known) {
+    return stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known));
+}
+
+bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
+                             SpecialisationIndex* out) {
+    if (out == nullptr || length == 0 || length > kMaxSpecialisationBytes) return false;
+    const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
+    if (name.empty()) return false;
+    const std::string dir = cacheWritableDir();
+    if (!dir.empty() && specialisationIndexRead(dir + name, binding, length, out)) return true;
+    for (const std::string& seed : cacheSeedDirs()) {
+        if (specialisationIndexRead(seed + name, binding, length, out)) return true;
+    }
+    return false;
+}
+
+bool specialisationIndexSave(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
+                             const SpecialisationIndex& index) {
+    if (length == 0 || length > kMaxSpecialisationBytes || index.fold.size() != length) return false;
+    const std::string dir = cacheWritableDir();
+    const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
+    if (dir.empty() || name.empty()) return false;
+    CacheWriter w;
+    w.u32(kIndexMagic);
+    w.str(cacheBuild());
+    w.u32(binding);
+    w.u32(uint32_t(length));
+    w.raw(index.fold.data(), length);
+    std::vector<const std::vector<uint8_t>*> keys;
+    std::set<std::vector<uint8_t>> seen;
+    auto add = [&](const std::vector<uint8_t>& k) {
+        if (k.size() == length && keys.size() < kMaxSpecialisations && seen.insert(k).second) keys.push_back(&k);
+    };
+    for (const std::vector<uint8_t>& k : index.keys) add(k);
+    SpecialisationIndex before;
+    if (specialisationIndexLoad(bitcode, size, constants, iboBase, binding, length, &before) && before.fold == index.fold) {
+        for (const std::vector<uint8_t>& k : before.keys) add(k);
+    }
+    w.u32(uint32_t(keys.size()));
+    for (const std::vector<uint8_t>* k : keys) w.raw(k->data(), length);
+    cacheWrite(dir, name, w);
+    return true;
 }
 
 bool knownBufferControlBytes(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
@@ -1357,20 +1597,7 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         return nullptr;
     }
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
-    const std::string cached = stageCacheWritable(name);
-    if (!cached.empty()) {
-        if (std::unique_ptr<CompiledStage> s = stageCacheLoad(cached)) return s;
-    }
-    if (!name.empty()) {
-        const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
-        for (const char* p = seed; p != nullptr && *p != 0;) {
-            const char* colon = strchr(p, ':');
-            const std::string dir(p, colon != nullptr ? size_t(colon - p) : strlen(p));
-            p = colon != nullptr ? colon + 1 : nullptr;
-            if (dir.empty()) continue;
-            if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name)) return s;
-        }
-    }
+    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) return s;
     bool glassOccupancy = false;
     std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, &glassOccupancy);
     std::unique_ptr<CompiledStage> chosen;
@@ -1383,7 +1610,7 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         theCompiler()->has_preamble = true;
         chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
     }
-    if (chosen != nullptr && !cached.empty()) stageCacheSave(cached, *chosen);
+    if (chosen != nullptr && !name.empty()) stageCacheSave(name, *chosen);
     return chosen;
 }
 

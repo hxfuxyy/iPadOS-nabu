@@ -70,7 +70,10 @@ SEED=${METAL_CACHE_SEED:-$OBJ/metal-cache-seed}
 if [ -d "$SEED" ] && [ -n "$(ls "$SEED"/*.stage 2> /dev/null)" ]; then
 	mkdir -p "$T/share/hakios-metal-cache"
 	install -m 0644 -- "$SEED"/*.stage "$T/share/hakios-metal-cache/"
-	echo "  Metal: $(ls "$SEED"/*.stage | wc -l) compiled stages from an earlier boot ($(du -sh "$SEED" | cut -f1))"
+	if [ -n "$(ls "$SEED"/*.keys 2> /dev/null)" ]; then
+		install -m 0644 -- "$SEED"/*.keys "$T/share/hakios-metal-cache/"
+	fi
+	echo "  Metal: $(ls "$SEED"/*.stage | wc -l) compiled stages and $(ls "$SEED"/*.keys 2> /dev/null | wc -l) specialisation indexes from an earlier boot ($(du -sh "$SEED" | cut -f1))"
 fi
 cp "$OBJ"/*.dylib "$T/lib/"
 cp "$RN/../components/tweaks/tweak_test.plist" "$T/lib/hakios-tweaktest.plist"

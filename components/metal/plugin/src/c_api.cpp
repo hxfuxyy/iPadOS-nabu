@@ -1203,9 +1203,8 @@ int hakios_metal_function_control_bytes(const void* fsBitcode, size_t fsSize, co
     return 0;
 }
 
-hakios_metal_program* hakios_metal_program_specialize_part(hakios_metal_program* base, const void* fsBitcode, size_t fsSize,
-                                                          const hakios_metal_constant* fsConstants, unsigned fsCount, unsigned binding,
-                                                          const void* bytes, const uint8_t* fold, size_t length) {
+static hakios_metal_program* specializeWith(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                            unsigned fsCount, unsigned binding, const void* bytes, const uint8_t* fold, size_t length, bool cachedOnly) {
     if (base == nullptr || fsBitcode == nullptr || fsSize == 0 || bytes == nullptr) {
         failed("a specialisation needs the program, its fragment function's bitcode and the buffer's bytes");
         return nullptr;
@@ -1216,9 +1215,11 @@ hakios_metal_program* hakios_metal_program_specialize_part(hakios_metal_program*
     known.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + length);
     if (fold != nullptr) known.fold.assign(fold, fold + length);
     const Program& was = base->program->program;
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known);
+    std::unique_ptr<CompiledStage> fs =
+        cachedOnly ? stageCacheLookup(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), was.fsIboBase, &known)
+                   : compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known);
     if (fs == nullptr) {
-        failed(why);
+        failed(cachedOnly ? std::string("not in the stage cache") : why);
         return nullptr;
     }
     std::unique_ptr<CompiledProgram> p = linkProgram(base->program->vs, std::move(fs), PixelFormat(base->color), &why);
@@ -1234,6 +1235,44 @@ hakios_metal_program* hakios_metal_program_specialize_part(hakios_metal_program*
     r->program = std::move(p);
     r->color = base->color;
     return r;
+}
+
+hakios_metal_program* hakios_metal_program_specialize_part(hakios_metal_program* base, const void* fsBitcode, size_t fsSize,
+                                                          const hakios_metal_constant* fsConstants, unsigned fsCount, unsigned binding,
+                                                          const void* bytes, const uint8_t* fold, size_t length) {
+    return specializeWith(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, fold, length, false);
+}
+
+hakios_metal_program* hakios_metal_program_specialize_cached(hakios_metal_program* base, const void* fsBitcode, size_t fsSize,
+                                                            const hakios_metal_constant* fsConstants, unsigned fsCount, unsigned binding,
+                                                            const void* bytes, const uint8_t* fold, size_t length) {
+    return specializeWith(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, fold, length, true);
+}
+
+int hakios_metal_specialisation_index_load(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                           unsigned fsCount, unsigned binding, size_t length, uint8_t* fold, uint8_t* keys, unsigned most) {
+    if (base == nullptr || fsBitcode == nullptr || fsSize == 0 || fold == nullptr || (keys == nullptr && most != 0)) return -1;
+    SpecialisationIndex index;
+    if (!specialisationIndexLoad(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), base->program->program.fsIboBase, binding, length, &index)) {
+        return -1;
+    }
+    memcpy(fold, index.fold.data(), length);
+    unsigned n = 0;
+    for (const std::vector<uint8_t>& k : index.keys) {
+        if (n == most) break;
+        memcpy(keys + size_t(n) * length, k.data(), length);
+        n++;
+    }
+    return int(n);
+}
+
+int hakios_metal_specialisation_index_save(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                           unsigned fsCount, unsigned binding, size_t length, const uint8_t* fold, const uint8_t* keys, unsigned count) {
+    if (base == nullptr || fsBitcode == nullptr || fsSize == 0 || fold == nullptr || (keys == nullptr && count != 0)) return -1;
+    SpecialisationIndex index;
+    index.fold.assign(fold, fold + length);
+    for (unsigned i = 0; i < count; i++) index.keys.emplace_back(keys + size_t(i) * length, keys + size_t(i + 1) * length);
+    return specialisationIndexSave(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), base->program->program.fsIboBase, binding, length, index) ? 0 : -1;
 }
 
 unsigned hakios_metal_program_stage_words(hakios_metal_program* p, unsigned stage) {
