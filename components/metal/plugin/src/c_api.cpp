@@ -250,7 +250,6 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::a640FetchAuto.store(strstr(args, "metal_a640_fetch_auto=0") == nullptr);
         a6xx::a640SplitAux.store(strstr(args, "metal_a640_split_aux=0") == nullptr);
         a6xx::a640NoTileWfi.store(strstr(args, "metal_a640_tile_wfi=1") == nullptr);
-        a6xx::keepDiscardedClears.store(strstr(args, "metal_keep_clears=1") != nullptr);
         a6xx::programPreloadEvery.store(strstr(args, "metal_preload_every=1") != nullptr);
         a6xx::programPreloadChanged.store(strstr(args, "metal_preload_changed=1") != nullptr);
         a6xx::drawStateGroups.store(strstr(args, "metal_draw_state=1") != nullptr);
@@ -356,6 +355,25 @@ int hakios_metal_argument_buffer_layout(const void* bitcode, size_t size, unsign
         if (offsets) offsets[i] = members[i].second;
     }
     return int(members.size());
+}
+
+int hakios_metal_argument_buffer_data(const void* bitcode, size_t size, unsigned set, unsigned* ids, unsigned* offsets, unsigned* sizes, unsigned max,
+                                      unsigned* length) {
+    std::vector<std::pair<uint32_t, uint32_t>> members;
+    std::vector<ArgumentBufferData> data;
+    uint32_t whole = 0;
+    std::string why;
+    if (!argumentBufferLayout(bitcode, size, set, &members, &data, &whole, &why)) {
+        failed(why);
+        return -1;
+    }
+    for (unsigned i = 0; i < data.size() && i < max; i++) {
+        if (ids) ids[i] = data[i].id;
+        if (offsets) offsets[i] = data[i].offset;
+        if (sizes) sizes[i] = data[i].size;
+    }
+    if (length) *length = whole;
+    return int(data.size());
 }
 
 int hakios_metal_kernel_resource(hakios_metal_kernel* k, unsigned i, unsigned* kind, unsigned* index, unsigned* sizeBytes) {

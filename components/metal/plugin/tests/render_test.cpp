@@ -2273,7 +2273,7 @@ TEST(a_sysmem_pass_leaves_out_the_clear_of_an_attachment_it_neither_draws_nor_ke
     const uint8_t canary[4] = {0xa5, 0xa5, 0xa5, 0xa5};
     render::Options sysmem;
     sysmem.gmem = false;
-    for (int mode = 0; mode < 5; mode++) {
+    for (int mode = 0; mode < 4; mode++) {
         Rig r;
         auto t = target(r);
         auto u = target(r);
@@ -2294,10 +2294,8 @@ TEST(a_sysmem_pass_leaves_out_the_clear_of_an_attachment_it_neither_draws_nor_ke
             other.marker = false;
             CHECK(cb->draw(flatProgram(), again, wholeDraw(), Bindings{}, Bindings{}, other));
         }
-        if (mode == 4) a6xx::keepDiscardedClears.store(true);
         cb->commit();
         cb->waitUntilCompleted();
-        a6xx::keepDiscardedClears.store(false);
         CHECK(cb->status() == CommandBuffer::kCompleted);
         CHECK_EQ(r.fake->stats().faults, 0u);
         if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());

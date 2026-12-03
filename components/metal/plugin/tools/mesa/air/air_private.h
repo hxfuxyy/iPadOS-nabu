@@ -61,6 +61,7 @@ struct air_ptr {
    enum air_ptr_class class;
    unsigned binding;
    bool is_image;                    /* a texture the shader writes: an image, not a view */
+   unsigned handles;
    nir_def *offset;                  /* bytes, 32-bit; NULL means zero */
    const struct air_type *pointee;   /* for sizes, and for loads without a type */
 };
@@ -124,8 +125,16 @@ struct air_argbuf_member {
    const struct air_md *node;   /* the member's own air.indirect_argument descriptor */
 };
 
+struct air_argbuf_bytes {
+   uint64_t offset;
+   uint64_t size;
+   unsigned metal_id;
+};
+
 struct air_argbuf {
    unsigned metal_index;   /* the SET's own Metal [[buffer(n)]] */
+   unsigned num_data;
+   struct air_argbuf_bytes *data;
    unsigned size;          /* air.buffer_size: eight bytes per member */
    unsigned param;         /* the entry point's parameter the set arrives as */
    const char *name, *type_name;
@@ -259,6 +268,12 @@ struct air_ctx {
    /* what the entry point's parameters are */
    unsigned num_params;
    struct air_val **params;
+
+   unsigned num_handle_arrays;
+   struct air_handle_array {
+      unsigned base, len;
+      bool image;
+   } *handle_arrays;
 
    /* the argument buffers the entry point declares, in the order its input
     * metadata lists them, which is the order their members are numbered in */

@@ -32,6 +32,16 @@ bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, st
 
 bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::vector<std::pair<uint32_t, uint32_t>>* members, std::string* why);
 
+struct ArgumentBufferData {
+    uint32_t id;
+    uint32_t offset;
+    uint32_t size;
+    bool operator==(const ArgumentBufferData& o) const { return id == o.id && offset == o.offset && size == o.size; }
+};
+
+bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::vector<std::pair<uint32_t, uint32_t>>* members,
+                          std::vector<ArgumentBufferData>* data, uint32_t* length, std::string* why);
+
 struct CompiledKernel {
     Kernel kernel{};
     std::vector<uint32_t> words;

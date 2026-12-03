@@ -93,6 +93,7 @@
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -142,12 +143,17 @@ hm_vprint(const char *prefix, const char *fmt, va_list ap)
 	}
 }
 
+static volatile int hm_refusals;
+
 static void
 hm_print(const char *fmt, ...)
 {
 	static char who[96];
 	va_list ap;
 
+	if (strncmp(fmt, "refused", 7) == 0) {
+		hm_refusals++;
+	}
 	if (who[0] == '\0') {
 		snprintf(who, sizeof(who), "HakiosMetal[%s %d]", getprogname(), getpid());
 	}
@@ -966,12 +972,16 @@ hm_layout_rows(HakiosMetalTextureLayout *l, unsigned bw, unsigned bh, unsigned b
 	NSUInteger _count;
 	NSUInteger *_ids, *_offsets, *_lengths;   /* by position, sorted by id: the member's id, byte offset, array length */
 	NSUInteger _length;
+	NSUInteger _dataCount;
+	NSUInteger *_dataIds, *_dataOffsets;
 	id _buffer;
 	NSUInteger _base;
 	char _source[96];                         /* where the layout came from, for a refusal to say */
 }
 - (instancetype)initWithDevice:(id)device arguments:(NSArray *)arguments;
 - (void)hakiosSetSource:(const char *)source;
+- (void)hakiosSetData:(const unsigned *)ids offsets:(const unsigned *)offsets sizes:(const unsigned *)sizes count:(NSUInteger)count
+	       length:(NSUInteger)length;
 - (instancetype)initWithDevice:(id)device ids:(const unsigned *)ids offsets:(const unsigned *)offsets count:(NSUInteger)count;
 @end
 
@@ -1025,11 +1035,29 @@ HM_REFUSES_OUT_LOUD
 	return self;
 }
 
+- (void)hakiosSetData:(const unsigned *)ids offsets:(const unsigned *)offsets sizes:(const unsigned *)sizes count:(NSUInteger)count
+	       length:(NSUInteger)length
+{
+	free(_dataIds);
+	free(_dataOffsets);
+	_dataCount = count;
+	_dataIds = calloc(count + 1, sizeof(NSUInteger));
+	_dataOffsets = calloc(count + 1, sizeof(NSUInteger));
+	for (NSUInteger i = 0; i < count; i++) {
+		_dataIds[i] = ids[i];
+		_dataOffsets[i] = offsets[i];
+		_length = MAX(_length, (NSUInteger)offsets[i] + sizes[i]);
+	}
+	_length = MAX(_length, length);
+}
+
 - (void)dealloc
 {
 	free(_ids);
 	free(_offsets);
 	free(_lengths);
+	free(_dataIds);
+	free(_dataOffsets);
 	[_buffer release];
 	[_label release];
 	[_device release];
@@ -1120,6 +1148,11 @@ HM_REFUSES_OUT_LOUD
 
 - (void *)constantDataAtIndex:(NSUInteger)index
 {
+	for (NSUInteger i = 0; i < _dataCount; i++) {
+		if (_dataIds[i] != index) continue;
+		if (_buffer == nil || _base + _dataOffsets[i] >= [(id<MTLBuffer>)_buffer length]) return NULL;
+		return (uint8_t *)[(id<MTLBuffer>)_buffer contents] + _base + _dataOffsets[i];
+	}
 	hm_print("refused: -[MTLArgumentEncoder constantDataAtIndex:%lu]: inlined constant data has no place in the eight-bytes-a-member "
 		 "layout; it returns NULL\n", (unsigned long)index);
 	return NULL;
@@ -1933,16 +1966,17 @@ hm_function_argument_encoder(id function, NSUInteger index)
 	NSData *air = hm_bitcode_for(function, nil, NO);
 	NSString *name = [(id<MTLFunction>)function name];
 	unsigned *ids, *offsets;
-	int n;
+	int n, dataCount;
 
 	n = air != nil ? hakios_metal_argument_buffer_layout([air bytes], [air length], (unsigned)index, NULL, NULL, 0) : -1;
-	if (n <= 0) {
+	dataCount = n >= 0 ? hakios_metal_argument_buffer_data([air bytes], [air length], (unsigned)index, NULL, NULL, NULL, 0, NULL) : -1;
+	if (n < 0 || (n == 0 && dataCount <= 0)) {
 		hm_print("refused: an argument encoder for buffer %lu of %s: %s; it returns nil\n", (unsigned long)index,
 			 name != nil ? [name UTF8String] : "a function", air != nil ? hakios_metal_error() : "no bitcodeData");
 		return nil;
 	}
-	ids = calloc((size_t)n, sizeof(unsigned));
-	offsets = calloc((size_t)n, sizeof(unsigned));
+	ids = calloc((size_t)n + 1, sizeof(unsigned));
+	offsets = calloc((size_t)n + 1, sizeof(unsigned));
 	{
 		const int filled = hakios_metal_argument_buffer_layout([air bytes], [air length], (unsigned)index, ids, offsets, (unsigned)n);
 
@@ -1962,6 +1996,20 @@ hm_function_argument_encoder(id function, NSUInteger index)
 	[encoder hakiosSetSource:source];
 	free(ids);
 	free(offsets);
+	if (dataCount > 0) {
+		unsigned *dataIds = calloc((size_t)dataCount, sizeof(unsigned));
+		unsigned *dataOffsets = calloc((size_t)dataCount, sizeof(unsigned));
+		unsigned *dataSizes = calloc((size_t)dataCount, sizeof(unsigned));
+		unsigned length = 0;
+
+		if (hakios_metal_argument_buffer_data([air bytes], [air length], (unsigned)index, dataIds, dataOffsets, dataSizes,
+						      (unsigned)dataCount, &length) == dataCount) {
+			[encoder hakiosSetData:dataIds offsets:dataOffsets sizes:dataSizes count:(NSUInteger)dataCount length:length];
+		}
+		free(dataIds);
+		free(dataOffsets);
+		free(dataSizes);
+	}
 	return encoder;
 }
 
@@ -2359,6 +2407,106 @@ hm_limit_poster_frame_rate(void)
 	});
 }
 
+struct hm_cgsize {
+	double width, height;
+};
+static bool hm_poster_half;
+static int hm_poster_half_refusals = -1;
+static struct hm_cgsize hm_poster_full;
+static void (*hm_original_set_drawable_size)(id, SEL, struct hm_cgsize);
+static struct hm_cgsize (*hm_original_drawable_size)(id, SEL);
+static id (*hm_original_next_drawable)(id, SEL);
+
+static bool
+hm_poster_half_wanted(struct hm_cgsize size)
+{
+	return hm_poster_half && size.width >= 1024.0 && size.height >= 1024.0;
+}
+
+static void
+hm_poster_set_drawable_size(id layer, SEL selector, struct hm_cgsize size)
+{
+	if (hm_poster_half_wanted(size)) {
+		hm_poster_full = size;
+		size.width = floor((size.width + 1.0) / 2.0);
+		size.height = floor((size.height + 1.0) / 2.0);
+		HM_ONCE("Mercury: drawables at half each side (%.0fx%.0f)\n", size.width, size.height);
+	}
+	hm_original_set_drawable_size(layer, selector, size);
+}
+
+static id
+hm_poster_next_drawable(id layer, SEL selector)
+{
+	if (hm_poster_half && hm_poster_half_refusals >= 0 && hm_refusals != hm_poster_half_refusals) {
+		hm_poster_half = false;
+		hm_print("Mercury: a refusal after its drawables were halved: full-size drawables again\n");
+		if (hm_poster_full.width > 0.0) {
+			hm_original_set_drawable_size(layer, sel_registerName("setDrawableSize:"), hm_poster_full);
+		}
+	}
+	if (hm_poster_half) {
+		struct hm_cgsize size = hm_original_drawable_size(layer, sel_registerName("drawableSize"));
+		if (hm_poster_half_wanted(size)) {
+			hm_poster_set_drawable_size(layer, sel_registerName("setDrawableSize:"), size);
+		}
+		if (hm_poster_half_refusals < 0) {
+			hm_poster_half_refusals = hm_refusals;
+		}
+	}
+	return hm_original_next_drawable(layer, selector);
+}
+
+static void
+hm_halve_poster_drawables(void)
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		Class layer = objc_getClass("CAMetalLayer");
+		Method set = class_getInstanceMethod(layer, sel_registerName("setDrawableSize:"));
+		Method get = class_getInstanceMethod(layer, sel_registerName("drawableSize"));
+		Method next = class_getInstanceMethod(layer, sel_registerName("nextDrawable"));
+		char argument[80], result[80];
+		if (set == NULL || get == NULL || next == NULL || method_getNumberOfArguments(set) != 3) {
+			return;
+		}
+		method_getArgumentType(set, 2, argument, sizeof(argument));
+		method_getReturnType(get, result, sizeof(result));
+		if (strcmp(argument, "{CGSize=dd}") != 0 || strcmp(result, "{CGSize=dd}") != 0) {
+			return;
+		}
+		hm_original_drawable_size = (struct hm_cgsize (*)(id, SEL))method_getImplementation(get);
+		hm_original_set_drawable_size = (void (*)(id, SEL, struct hm_cgsize))method_getImplementation(set);
+		hm_original_next_drawable = (id (*)(id, SEL))method_getImplementation(next);
+		hm_poster_half = true;
+		method_setImplementation(set, (IMP)hm_poster_set_drawable_size);
+		method_setImplementation(next, (IMP)hm_poster_next_drawable);
+	});
+}
+
+static bool
+hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
+{
+	if (!hm_poster_half || target == NULL || hakios_metal_texture_origin(target) != 1) {
+		return false;
+	}
+	const double W = hakios_metal_texture_width(target), H = hakios_metal_texture_height(target);
+	if (sides[0] + sides[2] <= W + 0.5 && sides[1] + sides[3] <= H + 0.5) {
+		return false;
+	}
+	if (sides[0] < 0.0 || sides[1] < 0.0 || sides[0] + sides[2] > 2.0 * W + 2.0 || sides[1] + sides[3] > 2.0 * H + 2.0) {
+		return false;
+	}
+	for (int i = 0; i < 4; i++) {
+		sides[i] *= 0.5;
+	}
+	if (clamp) {
+		sides[2] = MIN(sides[2], W - sides[0]);
+		sides[3] = MIN(sides[3], H - sides[1]);
+	}
+	return sides[2] > 0.0 && sides[3] > 0.0;
+}
+
 - (instancetype)initWithAcceleratorPort:(io_service_t)port
 {
 	/* (hakios) the window server is shown the device, and the processes of hm_shown(): every other client of this
@@ -2375,6 +2523,7 @@ hm_limit_poster_frame_rate(void)
 		}
 		if (name != NULL && strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested()) {
 			hm_limit_poster_frame_rate();
+			hm_halve_poster_drawables();
 		}
 	}
 	/* (hakios) metal_m2v=1: the device is UniXNU's Metal on Vulkan instead (AdrenoMetal's frontend over metal2vulkan
@@ -3939,28 +4088,6 @@ hm_compress_ok(void)
 	return !off;
 }
 
-/*
- * ...and with boot-arg metal_ubwc_rt=1, CoreAnimation's offscreen render targets too: private, drawn into and sampled
- * (RenderTarget | ShaderRead, nothing else: no kernel stores into a compressed texture on this GPU, and a view in
- * another format than its sRGB pair would not read its bytes reinterpreted, the tiles holding every 8-bit format in one
- * order), of 65536 pixels or more -- the 832x1792, 896x1856 and 448x960 textures its
- * backdrop and blur passes draw and then read. An app-open frame is 31 passes, 17.8 ms on the GPU, eight of them over
- * the whole screen at 1-2.6 ms with 1 to 12 draws: some 18 MB a blended full-screen draw at ~14 GB/s, at the memory's
- * ceiling, and the same in GMEM. Compression is what moves fewer bytes. Private storage, because this processor never
- * reads such a texture (Metal forbids -getBytes: and -replaceRegion: on one; the core refuses both on a compressed render
- * target by name). Off until it is measured on the phone; metal_noubwc still turns every compressed texture off.
- */
-static BOOL
-hm_compress_rt_ok(void)
-{
-	static int on = -1;
-
-	if (on < 0) {
-		on = !hm_boot_arg_set("metal_ubwc_rt=0");
-	}
-	return on;
-}
-
 static BOOL
 hm_compress_view_ok(void)
 {
@@ -3972,6 +4099,17 @@ hm_compress_view_ok(void)
 	return on;
 }
 
+/*
+ * CoreAnimation's offscreen render targets: private, drawn into and sampled
+ * (RenderTarget | ShaderRead, nothing else: no kernel stores into a compressed texture on this GPU, and a view in
+ * another format than its sRGB pair would not read its bytes reinterpreted, the tiles holding every 8-bit format in one
+ * order), of 65536 pixels or more -- the 832x1792, 896x1856 and 448x960 textures its
+ * backdrop and blur passes draw and then read. An app-open frame is 31 passes, 17.8 ms on the GPU, eight of them over
+ * the whole screen at 1-2.6 ms with 1 to 12 draws: some 18 MB a blended full-screen draw at ~14 GB/s, at the memory's
+ * ceiling, and the same in GMEM. Compression is what moves fewer bytes. Private storage, because this processor never
+ * reads such a texture (Metal forbids -getBytes: and -replaceRegion: on one; the core refuses both on a compressed render
+ * target by name).
+ */
 static BOOL
 hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 {
@@ -3985,7 +4123,7 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 		return YES;
 	}
 	/* (the descriptor's own usage for the view bit: the caller's USAGE has it dropped already) */
-	return hm_compress_rt_ok() && usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget) &&
+	return usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget) &&
 	       (([descriptor usage] & MTLTextureUsagePixelFormatView) == 0 || hm_compress_view_ok()) &&
 	       [descriptor storageMode] == MTLStorageModePrivate;
 }
@@ -8932,6 +9070,15 @@ hm_spec_whole(void)
 	_viewport.znear = viewport.znear;
 	_viewport.zfar = viewport.zfar;
 	_hasViewport = YES;
+	if (hm_poster_half) {
+		double sides[4] = { _viewport.x, _viewport.y, _viewport.width, _viewport.height };
+		if (hm_poster_halve_rect(_pass.color0, sides, false)) {
+			_viewport.x = sides[0];
+			_viewport.y = sides[1];
+			_viewport.width = sides[2];
+			_viewport.height = sides[3];
+		}
+	}
 }
 
 - (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
@@ -8952,6 +9099,15 @@ hm_spec_whole(void)
 	_scissor.width = (unsigned)rect.width;
 	_scissor.height = (unsigned)rect.height;
 	_hasScissor = YES;
+	if (hm_poster_half) {
+		double sides[4] = { (double)rect.x, (double)rect.y, (double)rect.width, (double)rect.height };
+		if (hm_poster_halve_rect(_pass.color0, sides, true)) {
+			_scissor.x = (unsigned)floor(sides[0]);
+			_scissor.y = (unsigned)floor(sides[1]);
+			_scissor.width = (unsigned)ceil(sides[2]);
+			_scissor.height = (unsigned)ceil(sides[3]);
+		}
+	}
 }
 
 - (void)setScissorRects:(const MTLScissorRect *)rects count:(NSUInteger)count

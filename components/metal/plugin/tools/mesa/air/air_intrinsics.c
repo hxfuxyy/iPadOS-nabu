@@ -1912,8 +1912,31 @@ tex_handle(struct air_ctx *c, const struct air_inst *in, unsigned operand,
    if (v->kind != AIR_VAL_PTR || v->ptr.class != want)
       return air_error(c, "intrinsic: argument %u is not a %s", operand - 1,
                        want == AIR_PTR_TEXTURE ? "texture" : "sampler");
+   if (v->ptr.handles)
+      return air_error(c, "intrinsic: argument %u is an array of %s, not one", operand - 1,
+                       want == AIR_PTR_TEXTURE ? "textures" : "samplers");
    *out = v->ptr;
+   if (out->offset && nir_src_is_const(nir_src_for_ssa(out->offset)))
+      out->offset = NULL;
+   if (out->offset && want != AIR_PTR_TEXTURE)
+      return air_error(c, "intrinsic: a sampler picked at run time");
    return true;
+}
+
+static nir_def *
+image_index(struct air_ctx *c, const struct air_ptr *tex)
+{
+   nir_def *base = nir_imm_int(&c->b, tex->binding);
+   return tex->offset ? nir_iadd(&c->b, base, tex->offset) : base;
+}
+
+static void
+texture_offset_src(const struct air_ptr *tex, nir_tex_instr *instr)
+{
+   if (tex->offset)
+      instr->src[instr->num_srcs - 1] = (nir_tex_src){
+         .src_type = nir_tex_src_texture_offset, .src = nir_src_for_ssa(tex->offset),
+      };
 }
 
 bool
@@ -1964,7 +1987,7 @@ query_texture(struct air_ctx *c, const struct air_ptr *tex, const struct air_tex
               nir_texop op, nir_def *lod, unsigned comps)
 {
    if (tex->is_image) {
-      nir_def *index = nir_imm_int(&c->b, tex->binding);
+      nir_def *index = image_index(c, tex);
       switch (op) {
       case nir_texop_txs: {
          /* an image size has as many components as the image has dimensions;
@@ -1985,7 +2008,7 @@ query_texture(struct air_ctx *c, const struct air_ptr *tex, const struct air_tex
       }
    }
 
-   nir_tex_instr *q = nir_tex_instr_create(c->nir, lod ? 1 : 0);
+   nir_tex_instr *q = nir_tex_instr_create(c->nir, (lod ? 1 : 0) + (tex->offset ? 1 : 0));
    q->op = op;
    q->sampler_dim = t->dim;
    q->is_array = t->is_array;
@@ -1994,6 +2017,7 @@ query_texture(struct air_ctx *c, const struct air_ptr *tex, const struct air_tex
    q->sampler_index = 0;
    if (lod)
       q->src[0] = (nir_tex_src){ .src_type = nir_tex_src_lod, .src = nir_src_for_ssa(lod) };
+   texture_offset_src(tex, q);
    /* NIR fixes the size of a query's result itself -- txs is two components
     * for a 2D texture whatever the caller asks one of them for -- so it is
     * asked here and the component picked afterwards.
@@ -2332,7 +2356,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       if (!tex.is_image)
          return air_error(c, "intrinsic: air.%s to a texture the interface says is not "
                              "written", n->part[0]);
-      nir_image_store(&c->b, nir_imm_int(&c->b, tex.binding),
+      nir_image_store(&c->b, image_index(c, &tex),
                       nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4),
                       nir_imm_int(&c->b, 0), nir_pad_vector(&c->b, value, 4),
                       nir_imm_int(&c->b, 0),
@@ -2365,7 +2389,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       uint64_t extra;
       if (!tex_flag(c, in, arg, &extra))
          return false;
-      nir_def *res = nir_image_load(&c->b, 4, dest_bits, nir_imm_int(&c->b, tex.binding),
+      nir_def *res = nir_image_load(&c->b, 4, dest_bits, image_index(c, &tex),
                                     nir_pad_vector(&c->b, nir_u2u32(&c->b, coord), 4),
                                     nir_imm_int(&c->b, t.is_ms ? extra : 0),
                                     nir_imm_int(&c->b, t.is_ms ? 0 : extra),
@@ -2546,7 +2570,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       };
    }
 
-   nir_tex_instr *tex_instr = nir_tex_instr_create(c->nir, nsrc);
+   nir_tex_instr *tex_instr = nir_tex_instr_create(c->nir, nsrc + (tex.offset ? 1 : 0));
    tex_instr->op = op;
    tex_instr->sampler_dim = t.dim;
    tex_instr->is_array = t.is_array;
@@ -2571,6 +2595,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    }
    for (unsigned i = 0; i < nsrc; i++)
       tex_instr->src[i] = srcs[i];
+   texture_offset_src(&tex, tex_instr);
 
    const struct air_type *value_type = in->base.type;
    if (value_type->kind == AIR_TYPE_STRUCT && value_type->num_members)

@@ -3427,7 +3427,7 @@ void CommandBuffer::moveClearBlits(uint8_t from, size_t base) {
 }
 
 void CommandBuffer::dropDiscardedClears() {
-    if (open_->clearBlits.empty() || open_->goesOn || open_->continued || a6xx::keepDiscardedClears.load()) return;
+    if (open_->clearBlits.empty() || open_->goesOn || open_->continued) return;
     const uint32_t touched = open_->written | open_->read | open_->missed;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {

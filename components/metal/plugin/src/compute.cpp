@@ -192,6 +192,10 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             return refuse(why, std::string(k.name) + ": no texture bound at index " + n(i));
         }
         const Texture* tex = bindings.textures[i];
+        if (t.kind == kTexSampled && t.isNull) {
+            *out = tex;
+            return true;
+        }
         const bool storable = tex->type() == TextureType::k2D || tex->type() == TextureType::k2DArray || tex->type() == TextureType::k3D;
         if (!tex->isShaped(t) || (t.kind == kTexImage && !storable)) {
             return refuse(why, std::string(k.name) + " addresses texture " + n(i) + " as " + dimName(t) + (t.kind == kTexImage ? " image" : "") +
@@ -575,8 +579,21 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
     Bindings withScratch;
     const Bindings* b = &bindings;
     std::shared_ptr<Buffer> scratch;
+    std::shared_ptr<Texture> null;
+    for (uint32_t i = 0; i < kMaxTextureSlots && i < k.numTextureSlots; i++) {
+        if (k.textures[i].kind != kTexSampled || !k.textures[i].isNull) continue;
+        if (null == nullptr && (null = queue_.nullTexture(&why)) == nullptr) {
+            return fail(std::string("no null texture: ") + why);
+        }
+        if (b != &withScratch) {
+            withScratch = bindings;
+            b = &withScratch;
+        }
+        if (withScratch.textures.size() <= i) withScratch.textures.resize(i + 1, nullptr);
+        withScratch.textures[i] = null.get();
+    }
     if (k.pvtmemSize != 0) {
-        withScratch = bindings;
+        if (b != &withScratch) withScratch = bindings;
         scratch = queue_.privateMemory(k.pvtmemSize, k.pvtmemPerWave, &withScratch.privateMemory, &why);
         if (scratch == nullptr) {
             return fail(std::string("no private memory: ") + why);
@@ -612,8 +629,8 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
     }
     if (scratch != nullptr) use(*scratch, true);
     if (args != nullptr) use(*args, false);
-    for (size_t i = 0; i < bindings.textures.size(); i++) {
-        const Texture* t = bindings.textures[i];
+    for (size_t i = 0; i < b->textures.size(); i++) {
+        const Texture* t = b->textures[i];
         if (t == nullptr) continue;
         bool writes = i < kMaxTextureSlots && k.textures[i].kind == kTexImage && k.textures[i].write;
         use(*t->buffer(), writes);

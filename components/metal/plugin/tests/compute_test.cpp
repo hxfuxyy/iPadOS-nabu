@@ -851,6 +851,19 @@ TEST(an_image_slot_the_kernel_never_addresses_gets_a_hole_descriptor_over_the_ta
     if (border != size_t(-1)) CHECK_EQ(e.stream.words()[border], uint32_t(e.table->gpuAddress() + compute::kTableBorderColorAt));
 }
 
+TEST(a_kernel_asking_for_the_null_texture_gets_one_bound_in_its_slot) {
+    Rig r;
+    Kernel k = texCopyLike();
+    k.textures[1].isNull = 1;
+    k.textures[1].element = kElemFloat;
+    auto out = texture(r, PixelFormat::kR32Uint, 64, 32, kTextureUsageWrite);
+    FakeGpu::Stats s = dispatched(r, k, bind({}, {out.get()}));
+    CHECK_EQ(s.lastDispatch.textureCount, 2u);
+    CHECK_EQ(s.dispatches, 1u);
+    Kernel plain = texCopyLike();
+    CHECK(has(refused(r, plain, bind({}, {out.get()})), "tex_copy: no texture bound at index 1"));
+}
+
 #ifdef HAKIOS_METAL_MESA
 #include "hakios-metal/compiler.hpp"
 #include <cstdio>

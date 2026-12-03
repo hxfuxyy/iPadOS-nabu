@@ -163,6 +163,100 @@ TEST(air_texture_phi_guards_each_texel_fetch) {
     CHECK_EQ(fetches, 4u);
 }
 
+TEST(air_argument_buffer_with_inline_data_reads_the_set_as_a_constant_buffer) {
+    Context context;
+    const auto bytes = bitcode("argdata");
+    if (bytes.empty()) return;
+    static const air_to_nir_options airOptions{};
+    static const nir_shader_compiler_options nirOptions{};
+    air_shader_info info{};
+    const char* error = nullptr;
+    nir_shader* shader = air_to_nir(context.allocation, bytes.data(), bytes.size(), "argdata", &airOptions, &nirOptions, &info, &error);
+    if (error) std::fprintf(stderr, "  %s\n", error);
+    CHECK(shader != nullptr);
+    if (!shader) return;
+    unsigned offsets = 0, textures = 0;
+    nir_foreach_block(block, nir_shader_get_entrypoint(shader)) {
+        nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_tex) textures |= 1u << nir_instr_as_tex(instr)->texture_index;
+            if (instr->type != nir_instr_type_intrinsic) continue;
+            auto* load = nir_instr_as_intrinsic(instr);
+            if (load->intrinsic != nir_intrinsic_load_ubo) continue;
+            CHECK_EQ(nir_src_as_uint(load->src[0]), 1u);
+            offsets |= 1u << (nir_src_as_uint(load->src[1]) / 16);
+        }
+    }
+    CHECK_EQ(offsets, 6u);
+    CHECK_EQ(textures, 2u);
+    CHECK_EQ(info.num_argbuf_data, 2u);
+    if (info.num_argbuf_data == 2) {
+        CHECK_EQ(info.argbuf_data[0].id, 3u);
+        CHECK_EQ(info.argbuf_data[0].offset, 16u);
+        CHECK_EQ(info.argbuf_data[0].size, 4u);
+        CHECK_EQ(info.argbuf_data[1].id, 4u);
+        CHECK_EQ(info.argbuf_data[1].offset, 32u);
+        CHECK_EQ(info.argbuf_data[1].size, 16u);
+    }
+    CHECK_EQ(info.num_argbuf_sets, 1u);
+    if (info.num_argbuf_sets == 1) CHECK_EQ(info.argbuf_sets[0].size, 48u);
+
+    std::vector<std::pair<uint32_t, uint32_t>> members;
+    std::vector<hakios::metal::ArgumentBufferData> data;
+    uint32_t length = 0;
+    std::string why;
+    CHECK(hakios::metal::argumentBufferLayout(bytes.data(), bytes.size(), 1, &members, &data, &length, &why));
+    CHECK((members == std::vector<std::pair<uint32_t, uint32_t>>{{1, 0}, {2, 8}}));
+    CHECK((data == std::vector<hakios::metal::ArgumentBufferData>{{3, 16, 4}, {4, 32, 16}}));
+    CHECK_EQ(length, 48u);
+    auto kernel = hakios::metal::compileAir(bytes.data(), bytes.size(), &why);
+    if (!kernel) std::fprintf(stderr, "  argdata: %s\n", why.c_str());
+    CHECK(kernel != nullptr);
+}
+
+TEST(air_texture_array_indexed_at_run_time_picks_each_texture_in_a_branch) {
+    Context context;
+    nir_shader* shader = translate(context.allocation, "texarray");
+    if (!shader) return;
+    unsigned textures = 0, fetches = 0, images = 0;
+    nir_foreach_block(block, nir_shader_get_entrypoint(shader)) {
+        nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_tex) {
+                auto* fetch = nir_instr_as_tex(instr);
+                CHECK(inBranch(block));
+                CHECK_EQ(nir_tex_instr_src_index(fetch, nir_tex_src_texture_offset), -1);
+                if (fetch->texture_index < 8) textures |= 1u << fetch->texture_index;
+                fetches++;
+            }
+            if (instr->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_image_store) {
+                CHECK(nir_src_is_const(nir_instr_as_intrinsic(instr)->src[0]));
+                if (nir_src_is_const(nir_instr_as_intrinsic(instr)->src[0])) images |= 1u << nir_src_as_uint(nir_instr_as_intrinsic(instr)->src[0]);
+            }
+        }
+    }
+    CHECK_EQ(textures, 15u);
+    CHECK_EQ(fetches, 4u);
+    CHECK_EQ(images, 32u);
+    const auto bytes = bitcode("texarray");
+    std::string why;
+    auto kernel = hakios::metal::compileAir(bytes.data(), bytes.size(), &why);
+    if (!kernel) std::fprintf(stderr, "  texarray: %s\n", why.c_str());
+    CHECK(kernel != nullptr);
+    if (kernel) {
+        for (unsigned i = 0; i < 4; i++) CHECK_EQ(kernel->kernel.textures[i].kind, uint8_t(hakios::metal::kTexSampled));
+        CHECK_EQ(kernel->kernel.textures[5].kind, uint8_t(hakios::metal::kTexImage));
+    }
+}
+
+TEST(air_null_texture_in_a_kernel_compiles_and_marks_its_slot) {
+    const auto bytes = bitcode("texture_phi");
+    if (bytes.empty()) return;
+    std::string why;
+    auto kernel = hakios::metal::compileAir(bytes.data(), bytes.size(), &why);
+    if (!kernel) std::fprintf(stderr, "  texture_phi: %s\n", why.c_str());
+    CHECK(kernel != nullptr);
+    if (kernel) CHECK_EQ(kernel->kernel.textures[3].isNull, 1u);
+}
+
 TEST(air_guarded_phi_and_srgb_compile_for_adreno) {
     for (const char* entry : {"guarded", "color"}) {
         const auto bytes = bitcode(entry);

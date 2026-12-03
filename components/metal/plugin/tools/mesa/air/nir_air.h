@@ -246,6 +246,18 @@ struct air_resource {
    unsigned argbuf_offset;
 };
 
+struct air_argbuf_data {
+   unsigned set;
+   unsigned id;
+   unsigned offset;
+   unsigned size;
+};
+
+struct air_argbuf_set {
+   unsigned set;
+   unsigned size;
+};
+
 struct air_varying {
    const char *name;  /* the AIR name that links vertex to fragment */
    unsigned slot;     /* gl_varying_slot assigned by the translator */
@@ -336,6 +348,10 @@ struct air_shader_info {
    const char *entry_point;
    unsigned num_resources;
    struct air_resource *resources;
+   unsigned num_argbuf_data;
+   struct air_argbuf_data *argbuf_data;
+   unsigned num_argbuf_sets;
+   struct air_argbuf_set *argbuf_sets;
    unsigned num_varyings;     /* vertex outputs or fragment inputs */
    struct air_varying *varyings;
 

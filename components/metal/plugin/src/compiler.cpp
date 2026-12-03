@@ -56,7 +56,8 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage>, std
     return nullptr;
 }
 
-bool argumentBufferLayout(const void*, size_t, uint32_t, std::vector<std::pair<uint32_t, uint32_t>>*, std::string* why) {
+bool argumentBufferLayout(const void*, size_t, uint32_t, std::vector<std::pair<uint32_t, uint32_t>>*, std::vector<ArgumentBufferData>*, uint32_t*,
+                          std::string* why) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return false;
 }
@@ -542,9 +543,8 @@ bool widenHalfVarying(nir_builder* b, nir_intrinsic_instr* intr, void*) {
     return false;
 }
 
-bool fixPrefetchSamplers(nir_shader* nir, ir3_shader_variant* v, std::string* name, std::string* why) {
-    uint8_t samplerOf[32];
-    memset(samplerOf, 0xfe, sizeof samplerOf);
+void prefetchSamplersOf(nir_shader* nir, uint8_t samplerOf[32]) {
+    memset(samplerOf, 0xfe, 32);
     nir_foreach_function_impl(impl, nir) {
         nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
@@ -556,6 +556,20 @@ bool fixPrefetchSamplers(nir_shader* nir, ir3_shader_variant* v, std::string* na
             }
         }
     }
+}
+
+bool samplesThroughManySamplers(nir_shader* nir) {
+    uint8_t samplerOf[32];
+    prefetchSamplersOf(nir, samplerOf);
+    for (uint8_t s : samplerOf) {
+        if (s == 0xff) return true;
+    }
+    return false;
+}
+
+bool fixPrefetchSamplers(nir_shader* nir, ir3_shader_variant* v, std::string* name, std::string* why) {
+    uint8_t samplerOf[32];
+    prefetchSamplersOf(nir, samplerOf);
     for (unsigned i = 0; i < v->num_sampler_prefetch; i++) {
         ir3_sampler_prefetch& p = v->sampler_prefetch[i];
         if (p.bindless || p.tex_id >= 32 || samplerOf[p.tex_id] == 0xfe) continue;
@@ -804,7 +818,11 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, unsigned 
     t.shader->variants = v;
     t.shader->variant_count = 1;
     if (nir->info.stage == MESA_SHADER_FRAGMENT && needsQuadHelpers(nir)) nir->info.fs.needs_quad_helper_invocations = true;
-    if (ir3_compile_shader_nir(compiler, t.shader, v) != 0) return refuse(why, std::string("ir3 refused ") + t.name());
+    const bool prefetch = compiler->has_fs_tex_prefetch;
+    if (nir->info.stage == MESA_SHADER_FRAGMENT && samplesThroughManySamplers(nir)) compiler->has_fs_tex_prefetch = false;
+    const int compiled = ir3_compile_shader_nir(compiler, t.shader, v);
+    compiler->has_fs_tex_prefetch = prefetch;
+    if (compiled != 0) return refuse(why, std::string("ir3 refused ") + t.name());
     phase("ir3_compile_shader_nir");
     {
         std::string name = t.name();
@@ -1108,7 +1126,7 @@ std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std
     auto out = std::make_unique<CompiledKernel>();
     uint32_t highestSampler = 0;
     if (!walkTextures(t.nir, out->kernel, &highestSampler, why)) return nullptr;
-    if (!nullTextures(t, out->kernel, false, why)) return nullptr;
+    if (!nullTextures(t, out->kernel, true, why)) return nullptr;
     if (!inlineSamplersOf(t, &out->inlineSamplers, why)) return nullptr;
     if (!compileVariant(t, PassOrder::kCompute, why)) return nullptr;
     KernelHome home{out->kernel, out->words, out->immediates, out->resources, out->name, out->listing};
@@ -1822,7 +1840,8 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
     return out;
 }
 
-bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::vector<std::pair<uint32_t, uint32_t>>* members, std::string* why) {
+bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::vector<std::pair<uint32_t, uint32_t>>* members,
+                          std::vector<ArgumentBufferData>* data, uint32_t* length, std::string* why) {
     Translation t;
     t.mem = ralloc_context(nullptr);
     air_to_nir_options options{};
@@ -1835,6 +1854,21 @@ bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::v
         const air_resource& r = t.info.resources[i];
         if (r.argbuf_set == set) members->emplace_back(r.argbuf_id, r.argbuf_offset);
     }
+    std::vector<ArgumentBufferData> own;
+    for (unsigned i = 0; i < t.info.num_argbuf_data; i++) {
+        const air_argbuf_data& d = t.info.argbuf_data[i];
+        if (d.set == set) own.push_back(ArgumentBufferData{d.id, d.offset, d.size});
+    }
+    uint32_t whole = 0;
+    for (unsigned i = 0; i < t.info.num_argbuf_sets; i++) {
+        if (t.info.argbuf_sets[i].set == set) whole = t.info.argbuf_sets[i].size;
+    }
+    if (members->empty() && !own.empty()) {
+        std::sort(own.begin(), own.end(), [](const ArgumentBufferData& a, const ArgumentBufferData& b) { return a.id < b.id; });
+        if (data != nullptr) *data = std::move(own);
+        if (length != nullptr) *length = whole;
+        return true;
+    }
     if (members->empty()) {
         std::string sets;
         for (unsigned i = 0; i < t.info.num_resources; i++) {
@@ -1845,10 +1879,17 @@ bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::v
                                (sets.empty() ? "none" : sets) + "; " + std::to_string(t.info.num_resources) + " resources read)");
     }
     std::sort(members->begin(), members->end());
+    std::sort(own.begin(), own.end(), [](const ArgumentBufferData& a, const ArgumentBufferData& b) { return a.id < b.id; });
+    if (data != nullptr) *data = std::move(own);
+    if (length != nullptr) *length = whole;
     return true;
 }
 
 #endif
+
+bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::vector<std::pair<uint32_t, uint32_t>>* members, std::string* why) {
+    return argumentBufferLayout(bitcode, size, set, members, nullptr, nullptr, why);
+}
 
 bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, std::vector<std::shared_ptr<const void>>* kept, std::string* why) {
     const std::vector<Binding> sets = b->buffers;
