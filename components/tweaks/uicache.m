@@ -5,6 +5,7 @@
 #include <objc/runtime.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -288,12 +289,32 @@ refresh_registered_app(id ws, NSString *bid, NSString *path)
 	id proxy = ((id (*)(Class, SEL, id, BOOL))objc_msgSend)(proxyClass, lookup, bid, NO);
 	NSURL *url = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("bundleURL"));
 	NSString *executable = ((id (*)(id, SEL))objc_msgSend)(proxy, sel_registerName("canonicalExecutablePath"));
+	SEL installedSel = sel_registerName("isInstalled");
+	SEL placeholderSel = sel_registerName("isPlaceholder");
+	SEL tagsSel = sel_registerName("appTags");
+	NSNumber *installed = [proxy respondsToSelector:installedSel] ?
+	    @(((bool (*)(id, SEL))objc_msgSend)(proxy, installedSel)) : nil;
+	NSNumber *placeholder = [proxy respondsToSelector:placeholderSel] ?
+	    @(((bool (*)(id, SEL))objc_msgSend)(proxy, placeholderSel)) : nil;
+	id tags = [proxy respondsToSelector:tagsSel] ?
+	    ((id (*)(id, SEL))objc_msgSend)(proxy, tagsSel) : nil;
+	NSString *tagText = [[tags description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+	log_con("uicache: LaunchServices %s installed=%s placeholder=%s bundle=%s executable=%s appTags=%s\n",
+	    bid.UTF8String, installed.stringValue.UTF8String ?: "unknown",
+	    placeholder.stringValue.UTF8String ?: "unknown", url.path.UTF8String ?: "none",
+	    executable.UTF8String ?: "none", tagText.UTF8String ?: "none");
+
 	struct stat requested, registered;
 	if (!url.isFileURL || !executable.length ||
 	    stat(path.fileSystemRepresentation, &requested) ||
 	    stat(url.fileSystemRepresentation, &registered) ||
 	    requested.st_dev != registered.st_dev || requested.st_ino != registered.st_ino) {
 		log_err("Error: Unable to register %s (LaunchServices has no matching app with an executable)\n",
+		    path.UTF8String);
+		return NO;
+	}
+	if ((installed && !installed.boolValue) || placeholder.boolValue) {
+		log_err("Error: Unable to register %s (LaunchServices record is not an installed app)\n",
 		    path.UTF8String);
 		return NO;
 	}
