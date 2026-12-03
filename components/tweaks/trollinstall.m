@@ -422,6 +422,16 @@ static int install(NSString *ipa)
             say("trollinstall: %s not installed (181), %s\n", bid.UTF8String, old ? "previous version restored" : "no previous version");
             return 181;
         }
+        {
+            NSString *main = [dest stringByAppendingPathComponent:exe];
+            struct stat st;
+            if (stat(main.fileSystemRepresentation, &st) == 0 && (st.st_mode & 0111) != 0111) {
+                say("trollinstall: %s is %o after registration, set again\n", exe.UTF8String, st.st_mode & 07777);
+                openUp(dir, dest, exe);
+            }
+            int fd = open(main.fileSystemRepresentation, O_RDONLY|O_CLOEXEC);
+            if (fd >= 0) { fsync(fd); close(fd); }
+        }
         say("trollinstall: installed %s at %s\n", bid.UTF8String, dest.fileSystemRepresentation);
         result = signing;
     } @finally { [fm removeItemAtPath:stage error:nil]; }
