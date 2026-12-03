@@ -2019,6 +2019,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				    src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]);
 		}
 		if (fullSource && fullDest) {
+			if (surfaces[0]->flipPoolBacked) (void)MiniIOSurfaceDrawn(surfaces[0], 500);
 			uint64_t submitting = mach_absolute_time();
 			gpuFrame = HakiosFBFlipPresent(surfaces[0], fBase, refreshHz() == 120);
 			if (!gpuFrame) gpuFrame = HakiosGPUPresent(surfaces[0], fBase);

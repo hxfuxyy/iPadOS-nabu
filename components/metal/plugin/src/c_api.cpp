@@ -255,8 +255,15 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::programPreloadChanged.store(strstr(args, "metal_preload_changed=1") != nullptr);
         a6xx::drawStateGroups.store(strstr(args, "metal_draw_state=1") != nullptr);
     }
-    fprintf(stderr, "hakios-metal: chip %#x profile %s, sysmem%s\n", d->gpu->chipId(),
-            a6xx::deviceProfile().hasLpac ? "A635" : "A640", a6xx::tiledRenderingEnabled() ? "/GMEM" : " only (GMEM/binning disabled)");
+    std::string metalArgs;
+    for (const char* at = strstr(hakios_metal_boot_args(), "metal_"); at != nullptr; at = strstr(at + 1, "metal_")) {
+        if (at != hakios_metal_boot_args() && at[-1] != ' ') continue;
+        metalArgs.push_back(' ');
+        metalArgs.append(at, strcspn(at, " "));
+    }
+    fprintf(stderr, "hakios-metal: chip %#x profile %s, sysmem%s; switches:%s\n", d->gpu->chipId(),
+            a6xx::deviceProfile().hasLpac ? "A635" : "A640", a6xx::tiledRenderingEnabled() ? "/GMEM" : " only (GMEM/binning disabled)",
+            metalArgs.empty() ? " none" : metalArgs.c_str());
     return d;
 #endif
 #endif
