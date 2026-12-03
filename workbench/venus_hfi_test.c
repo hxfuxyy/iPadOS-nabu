@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../drivers/board/venus_dma.h"
+#include "../drivers/board/venus_decode.h"
 #include "../drivers/board/smmu.h"
 
 static void
@@ -93,6 +93,104 @@ test_decode_bufreq(void)
 	assert(!venus_hfi_has_decode_buffers(reply, words, 42));
 }
 
+static void
+test_frame_probe(void)
+{
+	uint32_t reply[] = {
+		180, 0x221009, 42, 1, 0x202001,
+		0x1000005, 8192, 0, 0, 0, 1, 1, 256,
+		2, 49152, 0, 2, 1, 1, 1, 4096,
+		1, 32768, 0, 1, 1, 1, 1, 256,
+		3, 36864, 0, 2, 1, 1, 1, 65536,
+		0xb, 1024, 0, 0, 0, 1, 1, 4096,
+	};
+	const unsigned words = sizeof(reply) / sizeof(reply[0]);
+	struct venus_decode_plan plan, changed;
+	assert(venus_plan_decode(&plan, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+	assert(plan.counts[1] == 1 && plan.counts[2] == 2 && plan.counts[3] == 2 && plan.count == 6);
+	assert(plan.buffer[0].iova == VENUS_PAYLOAD_IOVA);
+	assert(plan.buffer[1].iova == VENUS_PAYLOAD_IOVA + 49152);
+	assert(plan.buffer[3].iova % 65536 == 0);
+	assert(plan.buffer[3].extra_iova >= plan.buffer[3].iova + plan.buffer[3].size + 16384);
+	assert(plan.buffer[4].iova >= plan.buffer[3].extra_iova + 32768);
+	assert(plan.bytes <= VENUS_PAYLOAD_LIMIT);
+
+	const struct venus_hfi_set_buffer scratch = venus_set_buffer(42, &plan.buffer[5]);
+	const uint32_t set[] = { 36, 0x11002, 42, 0x1000005, 8192, 0, 8192, 1, plan.buffer[5].iova };
+	assert(memcmp(scratch.words, set, sizeof(set)) == 0);
+	const struct venus_hfi_etb empty = venus_empty_buffer(42, &plan.buffer[0], sizeof(venus_probe_idr));
+	const uint32_t etb[] = { 60, 0x211004, 42, 0, 1, 17, 0, 0, 0, 32768, 120, 1, VENUS_PAYLOAD_IOVA, 0, 0 };
+	assert(memcmp(empty.words, etb, sizeof(etb)) == 0);
+	const struct venus_hfi_ftb fill = venus_fill_buffer(42, &plan.buffer[3], 3);
+	const uint32_t ftb[] = { 44, 0x211005, 42, 1, 0, 36864, 0, 3,
+	    plan.buffer[3].iova, plan.buffer[3].extra_iova, 1024 };
+	assert(memcmp(fill.words, ftb, sizeof(ftb)) == 0);
+	assert(venus_fill_buffer(42, &plan.buffer[1], 1).words[3] == 0);
+
+	uint32_t ebd[] = { 36, 0x221007, 42, 0, 0, 0, 1, VENUS_PAYLOAD_IOVA, 0 };
+	assert(venus_empty_done(ebd, 9, &plan.buffer[0]));
+	assert(!venus_empty_done(ebd, 8, &plan.buffer[0]));
+	ebd[7] += 4;
+	assert(!venus_empty_done(ebd, 9, &plan.buffer[0]));
+	ebd[7] -= 4;
+	ebd[3] = 0x1001001;
+	assert(venus_empty_done(ebd, 9, &plan.buffer[0]));
+	ebd[4] = 1;
+	ebd[5] = 32768;
+	assert(!venus_empty_done(ebd, 9, &plan.buffer[0]));
+
+	uint32_t fbd[] = { 100, 0x221008, 42, 1, 0, 0, 0, 1, 1, 0, 0, 0, 36864,
+	    24576, 0, 128, 128, 0, 0, 1, 0, 3, 8, plan.buffer[3].iova, plan.buffer[3].extra_iova };
+	assert(venus_fill_done(fbd, 25, &plan) == 1);
+	assert(venus_fill_done(fbd, 24, &plan) == -1);
+	fbd[13] = 0;
+	assert(venus_fill_done(fbd, 25, &plan) == 0);
+	fbd[13] = 24576;
+	fbd[8] = VENUS_FLAG_CORRUPT;
+	assert(venus_fill_done(fbd, 25, &plan) == -1);
+	fbd[8] = 1;
+	fbd[23]++;
+	assert(venus_fill_done(fbd, 25, &plan) == -1);
+	fbd[23] = plan.buffer[3].iova;
+	fbd[14] = 36864;
+	assert(venus_fill_done(fbd, 25, &plan) == -1);
+
+	reply[16] = 1;
+	assert(venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+	assert(venus_decode_plan_fits(&plan, &changed));
+	assert(!venus_decode_plan_fits(&changed, &plan));
+	reply[30] += 512;
+	assert(venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+	assert(!venus_decode_plan_fits(&plan, &changed));
+	reply[36] = 65535;
+	assert(!venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+	reply[36] = 65536;
+	reply[30] = VENUS_PAYLOAD_LIMIT;
+	assert(!venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+	reply[30] = 36864;
+	reply[26] = UINT32_MAX;
+	assert(!venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
+}
+
+static void
+test_probe_pixels(void)
+{
+	uint8_t frame[HAKIOS_VENUS_PROBE_BYTES] = { 0 };
+	assert(!venus_probe_pixels(frame));
+	for (unsigned i = 0; i < HAKIOS_VENUS_PROBE_HEIGHT; i++) {
+		memset(frame + i * 128, 81, 64);
+		memset(frame + i * 128 + 64, 41, 64);
+	}
+	for (unsigned i = HAKIOS_VENUS_PROBE_Y_BYTES; i < sizeof(frame); i += 2) {
+		bool right = (i % 128) >= 64;
+		frame[i] = right ? 240 : 90;
+		frame[i + 1] = right ? 110 : 240;
+	}
+	assert(venus_probe_pixels(frame));
+	frame[sizeof(frame) - 1] = 0;
+	assert(!venus_probe_pixels(frame));
+}
+
 int
 main(void)
 {
@@ -106,6 +204,8 @@ main(void)
 	test_dma_tables();
 	test_h264_nv12_config();
 	test_decode_bufreq();
+	test_frame_probe();
+	test_probe_pixels();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);
@@ -160,6 +260,6 @@ main(void)
 	assert(msg->read == 2);
 
 	free(hfi);
-	puts("Venus HFI DMA tables, queue rings and H.264 NV12 configuration passed");
+	puts("Venus HFI queues, DMA bounds, H.264 packets and NV12 validation passed");
 	return 0;
 }

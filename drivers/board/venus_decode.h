@@ -1,0 +1,276 @@
+#ifndef HAKIOS_VENUS_DECODE_H
+#define HAKIOS_VENUS_DECODE_H
+
+#include "venus_device.h"
+#include "venus_dma.h"
+
+enum {
+	VENUS_PAYLOAD_OFFSET = 2 * VENUS_SMMU_BLOCK,
+	VENUS_PAYLOAD_IOVA = VENUS_IOVA + VENUS_PAYLOAD_OFFSET,
+	VENUS_PAYLOAD_LIMIT = 32 * 1024 * 1024,
+	VENUS_PAYLOAD_LEAVES = VENUS_PAYLOAD_LIMIT / VENUS_SMMU_BLOCK,
+	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES + VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
+	VENUS_MAX_DECODE_BUFFERS = 80,
+	VENUS_PROBE_INPUT_TAG = 1,
+	VENUS_EMPTY_OUTPUT_PENDING = 0x1001001,
+	VENUS_PROBE_NV12_BYTES = HAKIOS_VENUS_PROBE_BYTES + 3 * VENUS_SMMU_PAGE,
+	VENUS_PROBE_UBWC_BYTES = HAKIOS_VENUS_PROBE_BYTES + 6 * VENUS_SMMU_PAGE,
+};
+
+_Static_assert((VENUS_IOVA >> 30) == ((VENUS_PAYLOAD_IOVA + VENUS_PAYLOAD_LIMIT - 1) >> 30),
+    "Venus payload shares the HFI middle table");
+
+struct venus_decode_buffer {
+	uint32_t type, size, iova, extra_size, extra_iova;
+	uint32_t alignment, extra_alignment;
+};
+
+struct venus_decode_plan {
+	uint32_t bytes, count, counts[VENUS_BUFFER_OUTPUT2 + 1];
+	struct venus_decode_buffer buffer[VENUS_MAX_DECODE_BUFFERS];
+};
+
+static inline uint32_t
+venus_buffer_type(uint32_t type)
+{
+	switch (type) {
+	case 0x1000001: return VENUS_BUFFER_SCRATCH;
+	case 0x1000005: return VENUS_BUFFER_SCRATCH_1;
+	case 0x1000006: return VENUS_BUFFER_SCRATCH_2;
+	case 0x1000002: return VENUS_BUFFER_EXTRADATA_INPUT;
+	case 0x1000003: return VENUS_BUFFER_EXTRADATA_OUTPUT;
+	case 0x1000004: return VENUS_BUFFER_EXTRADATA_OUTPUT2;
+	default: return type;
+	}
+}
+
+static inline uint32_t
+venus_reserve_buffer(struct venus_decode_plan *plan, uint32_t size, uint32_t alignment, uint32_t page)
+{
+	if (alignment > VENUS_SMMU_BLOCK || (alignment & (alignment - 1)) ||
+	    size > VENUS_PAYLOAD_LIMIT) {
+		return 0;
+	}
+	if (alignment < page) {
+		alignment = page;
+	}
+	uint32_t start = (plan->bytes + alignment - 1) & ~(alignment - 1);
+	uint32_t end = (start + size + page - 1) & ~(page - 1);
+	if (end > VENUS_PAYLOAD_LIMIT - page) {
+		return 0;
+	}
+	plan->bytes = end + page;
+	return VENUS_PAYLOAD_IOVA + start;
+}
+
+static inline bool
+venus_plan_decode(struct venus_decode_plan *plan, const uint32_t *p, unsigned words, uint32_t session,
+    uint32_t page, uint32_t input_bytes)
+{
+	if (page < VENUS_SMMU_PAGE || page > VENUS_SMMU_BLOCK || (page & (page - 1)) ||
+	    !venus_hfi_has_decode_buffers(p, words, session)) {
+		return false;
+	}
+	*plan = (struct venus_decode_plan){ 0 };
+	const uint32_t *req[VENUS_BUFFER_EXTRADATA_INPUT + 1] = { 0 };
+	for (unsigned i = VENUS_BUFREQ_HEADER_WORDS; i < words; i += VENUS_BUFREQ_WORDS) {
+		uint32_t type = venus_buffer_type(p[i]);
+		if (type == 0 || type == 9 || type > VENUS_BUFFER_EXTRADATA_INPUT) {
+			if (p[i + 1] && p[i + 5]) {
+				return false;
+			}
+			continue;
+		}
+		if (req[type]) {
+			return false;
+		}
+		req[type] = p + i;
+	}
+	if (req[VENUS_BUFFER_INPUT][1] < input_bytes) {
+		return false;
+	}
+	const unsigned extra_type[] = { 0, VENUS_BUFFER_EXTRADATA_INPUT,
+	    VENUS_BUFFER_EXTRADATA_OUTPUT, VENUS_BUFFER_EXTRADATA_OUTPUT2 };
+	const uint32_t output_floor[] = { 0, 0, VENUS_PROBE_UBWC_BYTES, VENUS_PROBE_NV12_BYTES };
+	for (unsigned type = VENUS_BUFFER_INPUT; type <= VENUS_BUFFER_SCRATCH_2; type++) {
+		const uint32_t *r = req[type];
+		if (!r || !r[1]) {
+			continue;
+		}
+		uint32_t count = r[5];
+		uint32_t size = r[1];
+		const uint32_t *extra = NULL;
+		if (type <= VENUS_BUFFER_OUTPUT2) {
+			if (count < r[3]) {
+				count = r[3];
+			}
+			if (count < r[4]) {
+				count = r[4];
+			}
+			if (!count) {
+				return false;
+			}
+			plan->counts[type] = count;
+			extra = req[extra_type[type]];
+			if (size < output_floor[type]) {
+				size = output_floor[type];
+			}
+		}
+		if (count > VENUS_MAX_DECODE_BUFFERS - plan->count) {
+			return false;
+		}
+		for (unsigned i = 0; i < count; i++) {
+			struct venus_decode_buffer *b = &plan->buffer[plan->count++];
+			b->type = r[0];
+			b->size = size;
+			b->alignment = r[7];
+			b->iova = venus_reserve_buffer(plan, b->size, b->alignment, page);
+			if (!b->iova) {
+				return false;
+			}
+			if (extra && extra[1]) {
+				b->extra_size = extra[1];
+				b->extra_alignment = extra[7];
+				b->extra_iova = venus_reserve_buffer(plan, b->extra_size, b->extra_alignment, page);
+				if (!b->extra_iova) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+static inline bool
+venus_decode_plan_fits(const struct venus_decode_plan *mapped, const struct venus_decode_plan *required)
+{
+	unsigned i = 0;
+	for (unsigned j = 0; j < required->count; j++) {
+		const struct venus_decode_buffer *want = &required->buffer[j];
+		while (i < mapped->count && venus_buffer_type(mapped->buffer[i].type) < venus_buffer_type(want->type)) {
+			i++;
+		}
+		if (i == mapped->count) {
+			return false;
+		}
+		const struct venus_decode_buffer *have = &mapped->buffer[i++];
+		if (have->type != want->type || have->size < want->size || have->extra_size < want->extra_size ||
+		    (want->alignment && (have->iova & (want->alignment - 1))) ||
+		    (want->extra_alignment && (have->extra_iova & (want->extra_alignment - 1)))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+struct venus_hfi_set_buffer { uint32_t words[9]; };
+struct venus_hfi_etb { uint32_t words[15]; };
+struct venus_hfi_ftb { uint32_t words[11]; };
+
+enum {
+	VENUS_FBD_STREAM = 3,
+	VENUS_FBD_ERROR = 5,
+	VENUS_FBD_FLAGS = 8,
+	VENUS_FBD_ALLOC = 12,
+	VENUS_FBD_FILLED,
+	VENUS_FBD_OFFSET,
+	VENUS_FBD_WIDTH,
+	VENUS_FBD_HEIGHT,
+	VENUS_FBD_X,
+	VENUS_FBD_Y,
+	VENUS_FBD_TAG = 21,
+	VENUS_FBD_ADDRESS = 23,
+	VENUS_FBD_WORDS = 25,
+};
+
+static inline struct venus_hfi_set_buffer
+venus_set_buffer(uint32_t session, const struct venus_decode_buffer *b)
+{
+	return (struct venus_hfi_set_buffer) { { 36, VENUS_SESSION_SET_BUFFERS,
+	    session, b->type, b->size, 0, b->size, 1, b->iova } };
+}
+
+static inline struct venus_hfi_etb
+venus_empty_buffer(uint32_t session, const struct venus_decode_buffer *b, uint32_t bytes)
+{
+	return (struct venus_hfi_etb) { { 60, VENUS_SESSION_EMPTY_BUFFER,
+	    session, 0, 1, VENUS_FLAG_END_OF_FRAME | VENUS_FLAG_EOS, 0, 0, 0,
+	    b->size, bytes, VENUS_PROBE_INPUT_TAG, b->iova, b->extra_iova, 0 } };
+}
+
+static inline struct venus_hfi_ftb
+venus_fill_buffer(uint32_t session, const struct venus_decode_buffer *b, uint32_t tag)
+{
+	return (struct venus_hfi_ftb) { { 44, VENUS_SESSION_FILL_BUFFER,
+	    session, b->type == VENUS_BUFFER_OUTPUT2, 0, b->size, 0, tag, b->iova,
+	    b->extra_iova, b->extra_size } };
+}
+
+static inline bool
+venus_empty_done(const uint32_t *p, unsigned words, const struct venus_decode_buffer *input)
+{
+	return words >= 9 && (!p[3] || p[3] == VENUS_EMPTY_OUTPUT_PENDING) &&
+	    p[6] == VENUS_PROBE_INPUT_TAG && p[7] == input->iova &&
+	    p[4] <= input->size && p[5] <= input->size - p[4];
+}
+
+static inline int
+venus_fill_done(const uint32_t *p, unsigned words, const struct venus_decode_plan *plan)
+{
+	if (words < VENUS_FBD_WORDS || p[VENUS_FBD_TAG] >= plan->count) {
+		return -1;
+	}
+	const struct venus_decode_buffer *b = &plan->buffer[p[VENUS_FBD_TAG]];
+	uint32_t offset = p[VENUS_FBD_OFFSET], filled = p[VENUS_FBD_FILLED];
+	if ((b->type != VENUS_BUFFER_OUTPUT && b->type != VENUS_BUFFER_OUTPUT2) ||
+	    p[VENUS_FBD_STREAM] != (uint32_t)(b->type == VENUS_BUFFER_OUTPUT2) ||
+	    p[VENUS_FBD_ERROR] || p[VENUS_FBD_ADDRESS] != b->iova ||
+	    p[VENUS_FBD_ALLOC] > b->size || offset > b->size || filled > b->size - offset) {
+		return -1;
+	}
+	if (b->type != VENUS_BUFFER_OUTPUT2 || !filled) {
+		return 0;
+	}
+	uint32_t width = p[VENUS_FBD_WIDTH], height = p[VENUS_FBD_HEIGHT];
+	if (filled < HAKIOS_VENUS_PROBE_BYTES || offset ||
+	    (p[VENUS_FBD_FLAGS] & (VENUS_FLAG_CORRUPT | VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_DROP_FRAME)) ||
+	    (width && width != HAKIOS_VENUS_PROBE_WIDTH) || (height && height != HAKIOS_VENUS_PROBE_HEIGHT) ||
+	    p[VENUS_FBD_X] || p[VENUS_FBD_Y]) {
+		return -1;
+	}
+	return 1;
+}
+
+static inline bool
+venus_probe_pixels(const uint8_t *nv12)
+{
+	for (unsigned i = 0; i < HAKIOS_VENUS_PROBE_BYTES; i++) {
+		bool right = i % HAKIOS_VENUS_PROBE_WIDTH >= HAKIOS_VENUS_PROBE_WIDTH / 2;
+		unsigned expected = right ? 41 : 81;
+		if (i >= HAKIOS_VENUS_PROBE_Y_BYTES) {
+			expected = right ? 240 : 90;
+			if (i & 1) {
+				expected = right ? 110 : 240;
+			}
+		}
+		if (nv12[i] + 2u < expected || nv12[i] > expected + 2u) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static const uint8_t venus_probe_idr[] = {
+  0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0b, 0xdc, 0x20, 0x46, 0xc0,
+  0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c,
+  0x50, 0xae, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00,
+  0x01, 0x65, 0x88, 0x84, 0x3a, 0x11, 0x8a, 0x00, 0x02, 0x18, 0xf1, 0xc0,
+  0x00, 0x40, 0xf6, 0x38, 0x00, 0x08, 0x79, 0x49, 0xc9, 0xc9, 0xc4, 0x62,
+  0x80, 0x00, 0x85, 0x1c, 0x70, 0x00, 0x11, 0x4e, 0x8e, 0x00, 0x02, 0x23,
+  0xf2, 0x72, 0x72, 0x75, 0xd7, 0x5d, 0x74, 0xf5, 0xd7, 0x5d, 0x75, 0xd7,
+  0x5d, 0x3d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x4f, 0x5d, 0x75, 0xd7, 0x5d,
+  0x75, 0xd3, 0xd7, 0x5d, 0x75, 0xd7, 0x5d, 0x74, 0xf5, 0xd7, 0x5d, 0x75,
+  0xd7, 0x5d, 0x3d, 0x75, 0xd7, 0x5d, 0x75, 0xd7, 0x4f, 0x5d, 0x75, 0xe0
+};
+
+#endif

@@ -1,8 +1,11 @@
 #include <kern/locks.h>
 #include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
+#include <miscfs/devfs/devfs.h>
 #include <sys/board/fwpart.h>
+#include <sys/conf.h>
 #include <sys/systm.h>
+#include <sys/uio.h>
 #include <vm/memory_types.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
@@ -18,7 +21,7 @@
 #include "rpmh.h"
 #include "scm.h"
 #include "smmu.h"
-#include "venus_dma.h"
+#include "venus_decode.h"
 
 #define VIDEO_BASE       0x0aa00000
 #define VIDEO_CC         0x0ab00000
@@ -59,7 +62,8 @@ struct venus_firmware {
 
 struct venus {
 	vm_offset_t gcc, cc, regs, rsc, smmu, llcc;
-	vm_offset_t queue_mem, queue_alias, tables, cb, gr1, metadata;
+	vm_offset_t queue_mem, queue_alias, tables, cb, gr1, metadata, payload;
+	vm_size_t table_bytes, payload_bytes;
 	uint32_t context, match;
 	uint32_t old_cb[9], old_cbar, old_cba2r, old_smr, old_s2cr;
 	uint32_t power_old[10], pll_old[12], llcc_old[2][2];
@@ -514,7 +518,7 @@ venus_stream(struct venus *v, uint64_t root)
 }
 
 static bool
-venus_dma(struct venus *v)
+venus_dma(struct venus *v, bool decode)
 {
 	const unsigned flags = KMA_KOBJECT | KMA_ZERO | KMA_DATA;
 	kern_return_t status = kmem_alloc_contig(kernel_map, &v->queue_mem, VENUS_DMA_BYTES,
@@ -530,7 +534,8 @@ venus_dma(struct venus *v)
 		hakios_say("venus: invalid guarded HFI physical range at %#llx\n", (unsigned long long)phys);
 		return false;
 	}
-	status = kmem_alloc(kernel_map, &v->tables, round_page(VENUS_SMMU_TABLE_BYTES), flags, VM_KERN_MEMORY_IOKIT);
+	v->table_bytes = round_page(decode ? VENUS_DECODE_TABLE_BYTES : VENUS_SMMU_TABLE_BYTES);
+	status = kmem_alloc(kernel_map, &v->tables, v->table_bytes, flags, VM_KERN_MEMORY_IOKIT);
 	if (status != KERN_SUCCESS) {
 		hakios_say("venus: HFI SMMU table allocation failed (%d)\n", status);
 		return false;
@@ -564,6 +569,63 @@ venus_dma(struct venus *v)
 	lck_mtx_lock(&hakios_smmu_lock);
 	bool ok = venus_stream(v, table_pa[0]);
 	lck_mtx_unlock(&hakios_smmu_lock);
+	return ok;
+}
+
+static bool
+venus_map_buffer(struct venus *v, uint64_t *leaf, uint32_t iova, uint32_t size)
+{
+	unsigned start = iova - VENUS_PAYLOAD_IOVA;
+	for (unsigned offset = start; offset < start + size; offset += VENUS_SMMU_PAGE) {
+		uint64_t pa = kvtophys(v->payload + offset);
+		if (!pa || (pa & (VENUS_SMMU_PAGE - 1)) || pa >= (1ull << 36)) {
+			hakios_say("venus: bad payload PA %#llx at IOVA %#x\n",
+			    (unsigned long long)pa, VENUS_PAYLOAD_IOVA + offset);
+			return false;
+		}
+		leaf[offset / VENUS_SMMU_PAGE] = pa | VENUS_DMA_PAGE_ATTRS;
+	}
+	return true;
+}
+
+static bool
+venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
+{
+	const unsigned flags = KMA_KOBJECT | KMA_ZERO | KMA_DATA;
+	kern_return_t status = kmem_alloc(kernel_map, &v->payload, plan->bytes, flags, VM_KERN_MEMORY_IOKIT);
+	if (status != KERN_SUCCESS) {
+		hakios_say("venus: payload DMA allocation of %u bytes failed (%d)\n", plan->bytes, status);
+		return false;
+	}
+	v->payload_bytes = plan->bytes;
+	vm_offset_t leaf_va = v->tables + VENUS_SMMU_TABLE_BYTES;
+	uint64_t *leaf = (void *)leaf_va;
+	for (unsigned i = 0; i < plan->count; i++) {
+		const struct venus_decode_buffer *b = &plan->buffer[i];
+		if (!venus_map_buffer(v, leaf, b->iova, b->size) ||
+		    (b->extra_size && !venus_map_buffer(v, leaf, b->extra_iova, b->extra_size))) {
+			return false;
+		}
+	}
+	unsigned leaves = (plan->bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK;
+	uint64_t *middle = (void *)(v->tables + VENUS_SMMU_PAGE);
+	unsigned first = (VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1);
+	for (unsigned i = 0; i < leaves; i++) {
+		uint64_t pa = kvtophys(leaf_va + i * VENUS_SMMU_PAGE);
+		if (!pa || (pa & (VENUS_SMMU_PAGE - 1)) || pa >= (1ull << 36)) {
+			hakios_say("venus: bad payload page table PA %#llx\n", (unsigned long long)pa);
+			return false;
+		}
+		middle[first + i] = pa | 3;
+	}
+	hakios_cache_clean(leaf_va, leaf_va + leaves * VENUS_SMMU_PAGE);
+	hakios_cache_clean((uintptr_t)&middle[first], (uintptr_t)&middle[first + leaves]);
+	lck_mtx_lock(&hakios_smmu_lock);
+	bool ok = venus_tlb_sync(v);
+	lck_mtx_unlock(&hakios_smmu_lock);
+	if (!ok) {
+		hakios_say("venus: payload DMA TLB sync timed out\n");
+	}
 	return ok;
 }
 
@@ -628,36 +690,51 @@ venus_hfi_fault(struct venus *v, uint32_t irq)
 }
 
 static int
+venus_read_message(struct venus *v, uint32_t *packet)
+{
+	uint32_t irq = rd(v->regs + WRAPPER + 0x0c);
+	if (venus_hfi_fault(v, irq)) {
+		return -1;
+	}
+	if (irq & 4) {
+		venus_write(v->regs + CPU_CS + 0x1c, 1);
+		venus_write(v->regs + WRAPPER + 0x14, 4);
+	}
+	int debug = venus_hfi_read(v->hfi, VENUS_DBG, packet, VENUS_PACKET_WORDS);
+	int n = venus_hfi_read(v->hfi, VENUS_MSG, packet, VENUS_PACKET_WORDS);
+	if (n < 0) {
+		hakios_say("venus: malformed HFI message ring\n");
+		return -1;
+	}
+	if ((n > 0 && v->hfi->queue[VENUS_MSG].tx_request) ||
+	    (debug > 0 && v->hfi->queue[VENUS_DBG].tx_request)) {
+		venus_write(v->regs + HOST_KICK, HOST_KICK_BIT);
+	}
+	if (n > 0 && packet[1] == VENUS_EVENT_NOTIFY) {
+		if (n < 6) {
+			hakios_say("venus: truncated HFI event (%d words)\n", n);
+			return -1;
+		}
+		if (packet[3] == 1 || packet[3] == 2) {
+			hakios_say("venus: HFI error event %#x session %#x data %#x %#x\n",
+			    packet[3], packet[2], packet[4], packet[5]);
+			return -1;
+		}
+	}
+	return n;
+}
+
+static int
 venus_receive(struct venus *v, uint32_t type, uint32_t session, uint32_t *packet)
 {
 	for (unsigned i = 0; i < 2000; i++) {
-		uint32_t irq = rd(v->regs + WRAPPER + 0x0c);
-		if (venus_hfi_fault(v, irq)) {
-			return -1;
+		int n = venus_read_message(v, packet);
+		if (n < 0 || (n > 0 && packet[1] == type && (!session || (n >= 3 && packet[2] == session)))) {
+			return n;
 		}
-		if (irq & 4) {
-			venus_write(v->regs + CPU_CS + 0x1c, 1);
-			venus_write(v->regs + WRAPPER + 0x14, 4);
+		if (!n) {
+			sleep_us(1000);
 		}
-		int n = venus_hfi_read(v->hfi, VENUS_MSG, packet, VENUS_PACKET_WORDS);
-		if (n < 0) {
-			hakios_say("venus: malformed HFI message ring\n");
-			return -1;
-		}
-		if (n > 0) {
-			if (v->hfi->queue[VENUS_MSG].tx_request) {
-				venus_write(v->regs + HOST_KICK, HOST_KICK_BIT);
-			}
-			if (packet[1] == type && (!session || (n >= 3 && packet[2] == session))) {
-				return n;
-			}
-			if (n >= 6 && packet[1] == VENUS_EVENT_NOTIFY && (packet[3] == 1 || packet[3] == 2)) {
-				hakios_say("venus: HFI error event %#x session %#x data %#x %#x\n",
-				    packet[3], packet[2], packet[4], packet[5]);
-				return -1;
-			}
-		}
-		sleep_us(1000);
 	}
 	hakios_say("venus: HFI timeout awaiting %#x, command read/write %u/%u, message read/write %u/%u\n", type,
 	    v->hfi->queue[VENUS_CMD].read, v->hfi->queue[VENUS_CMD].write,
@@ -745,16 +822,12 @@ venus_capabilities(const uint32_t *data, unsigned words, unsigned properties)
 }
 
 static bool
-venus_probe_hfi(struct venus *v, uint32_t *p, bool linear_nv12)
+venus_probe_hfi(struct venus *v, uint32_t *p)
 {
 	const uint32_t init[] = { 12, VENUS_SYS_INIT, VENUS_ARCH_OX };
 	const uint32_t version[] = { 16, VENUS_GET_PROPERTY, 1, VENUS_IMAGE_VERSION };
 	const uint32_t cache[] = { 36, VENUS_SET_RESOURCE, 1, 2, 2, 512, 2, 512, 3 };
 	const uint32_t power[] = { 20, VENUS_SET_PROPERTY, 1, VENUS_CODEC_POWER_CONTROL, 0 };
-	const uint32_t open[] = { 20, VENUS_SESSION_INIT, 1, VENUS_DECODER, VENUS_H264 };
-	const struct venus_h264_nv12 config = venus_h264_nv12_config(1, 1920, 1080);
-	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, 1, 1, VENUS_BUFFER_REQUIREMENTS };
-	const uint32_t close[] = { 12, VENUS_SESSION_END, 1 };
 	vm_offset_t cpu = v->regs + CPU_CS;
 	venus_write(cpu + 0x64, VENUS_IOVA);
 	venus_write(cpu + 0x68, VENUS_UC_SIZE);
@@ -818,10 +891,204 @@ venus_probe_hfi(struct venus *v, uint32_t *p, bool linear_nv12)
 		hakios_say("venus: could not acquire VIDSC0/VIDSC1 for H.264 session\n");
 		return false;
 	}
-	if (!venus_send(v, cache) || !venus_send(v, power)) {
+	return venus_send(v, cache) && venus_send(v, power);
+}
+
+static bool
+venus_session_command(struct venus *v, uint32_t session, uint32_t *p, uint32_t command, uint32_t reply)
+{
+	const uint32_t request[] = { 12, command, session };
+	int n = venus_send(v, request) ? venus_receive(v, reply, session, p) : -1;
+	if (n < 4 || p[3]) {
+		hakios_say("venus: HFI session %u command %#x reply %#x failed (%d words, error %#x)\n",
+		    session, command, reply, n, n >= 4 ? p[3] : 0);
 		return false;
 	}
-	n = venus_send(v, open) ? venus_receive(v, VENUS_SESSION_INIT_DONE, 1, p) : -1;
+	hakios_say("venus: HFI session %u command %#x acknowledged by %#x\n", session, command, reply);
+	return true;
+}
+
+static bool
+venus_decode_configure(struct venus *v, uint32_t session, const struct venus_decode_plan *plan)
+{
+	unsigned first = 0;
+	for (unsigned type = VENUS_BUFFER_INPUT; type <= VENUS_BUFFER_OUTPUT2; type++) {
+		uint32_t count = plan->counts[type];
+		const uint32_t counts[] = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_BUFFER_COUNT_ACTUAL, type, count, count };
+		if (!venus_send(v, counts)) {
+			return false;
+		}
+		if (type != VENUS_BUFFER_INPUT) {
+			const uint32_t mode[] = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+			    VENUS_BUFFER_ALLOC_MODE, type, VENUS_BUFFER_DYNAMIC };
+			const uint32_t size[] = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+			    VENUS_BUFFER_SIZE_ACTUAL, type, plan->buffer[first].size };
+			if (!venus_send(v, mode) || !venus_send(v, size)) {
+				return false;
+			}
+		}
+		first += count;
+	}
+
+	for (unsigned i = first; i < plan->count; i++) {
+		const struct venus_hfi_set_buffer set = venus_set_buffer(session, &plan->buffer[i]);
+		if (!venus_send(v, set.words)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool
+venus_decode_wait(struct venus *v, uint32_t session, uint32_t *p, const struct venus_decode_plan *plan,
+    uint8_t *frame)
+{
+	const uint32_t resume[] = { 12, VENUS_SESSION_CONTINUE, session };
+	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, session, 1, VENUS_BUFFER_REQUIREMENTS };
+	bool input_done = false, sequence_changed = false, checking_requirements = false;
+	const struct venus_decode_buffer *output = NULL;
+	for (unsigned i = 0; i < 2000 && (!input_done || !output || checking_requirements); i++) {
+		int n = venus_read_message(v, p);
+		if (n < 0) {
+			return false;
+		}
+		if (n == 0) {
+			sleep_us(1000);
+			continue;
+		}
+		if (n < 3 || p[2] != session) {
+			continue;
+		}
+		switch (p[1]) {
+		case VENUS_EVENT_NOTIFY:
+			hakios_say("venus: HFI decode event %#x data %#x %#x\n", p[3], p[4], p[5]);
+			if (p[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
+				if (sequence_changed || (p[4] != VENUS_SEQUENCE_SUFFICIENT && p[4] != VENUS_SEQUENCE_INSUFFICIENT) ||
+				    (n >= 10 && p[5] && p[6] == VENUS_FRAME_SIZE &&
+				    (p[8] != HAKIOS_VENUS_PROBE_WIDTH || p[9] != HAKIOS_VENUS_PROBE_HEIGHT))) {
+					hakios_say("venus: H.264 sequence requires buffer reconfiguration\n");
+					return false;
+				}
+				sequence_changed = true;
+				checking_requirements = p[4] == VENUS_SEQUENCE_INSUFFICIENT;
+				if (!venus_send(v, checking_requirements ? requirements : resume)) {
+					return false;
+				}
+			}
+			break;
+		case VENUS_SESSION_PROPERTY_INFO:
+			if (checking_requirements) {
+				struct venus_decode_plan required;
+				if (!venus_plan_decode(&required, p, (unsigned)n, session, PAGE_SIZE,
+				    sizeof(venus_probe_idr)) || !venus_decode_plan_fits(plan, &required)) {
+					hakios_say("venus: H.264 sequence exceeds the mapped buffer requirements\n");
+					return false;
+				}
+				checking_requirements = false;
+				if (!venus_send(v, resume)) {
+					return false;
+				}
+			}
+			break;
+		case VENUS_EMPTY_BUFFER_DONE:
+			if (!venus_empty_done(p, (unsigned)n, &plan->buffer[0])) {
+				hakios_say("venus: invalid EMPTY_BUFFER_DONE (%d words, error %#x)\n",
+				    n, n >= 4 ? p[3] : 0);
+				return false;
+			}
+			input_done = true;
+			hakios_say("venus: H.264 EMPTY_BUFFER_DONE (status %#x)\n", p[3]);
+			break;
+		case VENUS_FILL_BUFFER_DONE: {
+			int done = venus_fill_done(p, (unsigned)n, plan);
+			if (n >= VENUS_FBD_WORDS) {
+				hakios_say("venus: H.264 FILL_BUFFER_DONE stream %u error %#x flags %#x filled %u offset %u %ux%u tag %u IOVA %#x\n",
+				    p[VENUS_FBD_STREAM], p[VENUS_FBD_ERROR], p[VENUS_FBD_FLAGS], p[VENUS_FBD_FILLED],
+				    p[VENUS_FBD_OFFSET], p[VENUS_FBD_WIDTH], p[VENUS_FBD_HEIGHT],
+				    p[VENUS_FBD_TAG], p[VENUS_FBD_ADDRESS]);
+			}
+			if (done < 0) {
+				hakios_say("venus: invalid FILL_BUFFER_DONE (%d words)\n", n);
+				return false;
+			}
+			if (done > 0) {
+				output = &plan->buffer[p[VENUS_FBD_TAG]];
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+	if (!input_done || !output || checking_requirements) {
+		hakios_say("venus: H.264 frame timed out: EMPTY_BUFFER_DONE %u, NV12 FILL_BUFFER_DONE %u, requirements pending %u\n",
+		    input_done, output != NULL, checking_requirements);
+		return false;
+	}
+	vm_offset_t pixels = v->payload + (output->iova - VENUS_PAYLOAD_IOVA);
+	hakios_cache_invalidate(pixels, pixels + HAKIOS_VENUS_PROBE_BYTES);
+	if (!venus_probe_pixels((const uint8_t *)pixels)) {
+		const uint8_t *sample = (const uint8_t *)pixels;
+		hakios_say("venus: NV12 pixel check failed (Y %u/%u, U/V %u/%u)\n",
+		    sample[0], sample[HAKIOS_VENUS_PROBE_WIDTH / 2], sample[HAKIOS_VENUS_PROBE_Y_BYTES],
+		    sample[HAKIOS_VENUS_PROBE_Y_BYTES + 1]);
+		return false;
+	}
+	memcpy(frame, (const void *)pixels, HAKIOS_VENUS_PROBE_BYTES);
+	hakios_say("venus: decoded and verified %ux%u NV12 (%u bytes)\n",
+	    HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT, HAKIOS_VENUS_PROBE_BYTES);
+	return true;
+}
+
+static bool
+venus_decode_probe(struct venus *v, uint32_t session, uint32_t *p, unsigned words, uint8_t *frame)
+{
+	struct venus_decode_plan plan;
+	if (!venus_plan_decode(&plan, p, words, session, PAGE_SIZE, sizeof(venus_probe_idr))) {
+		hakios_say("venus: H.264 buffer requirements exceed probe limits or are invalid\n");
+		return false;
+	}
+	if (!venus_map_payload(v, &plan)) {
+		return false;
+	}
+	const struct venus_decode_buffer *input = &plan.buffer[0];
+	memcpy((void *)(v->payload + (input->iova - VENUS_PAYLOAD_IOVA)), venus_probe_idr, sizeof(venus_probe_idr));
+	hakios_cache_flush(v->payload, v->payload + v->payload_bytes);
+	hakios_say("venus: H.264 payload DMA %u bytes, %u buffers (INPUT %u OUTPUT %u OUTPUT2 %u)\n",
+	    plan.bytes, plan.count, plan.counts[VENUS_BUFFER_INPUT], plan.counts[VENUS_BUFFER_OUTPUT],
+	    plan.counts[VENUS_BUFFER_OUTPUT2]);
+
+	if (!venus_decode_configure(v, session, &plan) ||
+	    !venus_session_command(v, session, p, VENUS_SESSION_LOAD_RESOURCES, VENUS_LOAD_RESOURCES_DONE) ||
+	    !venus_session_command(v, session, p, VENUS_SESSION_START, VENUS_START_DONE)) {
+		return false;
+	}
+	unsigned first_output = plan.counts[VENUS_BUFFER_INPUT];
+	unsigned end_output = first_output + plan.counts[VENUS_BUFFER_OUTPUT] + plan.counts[VENUS_BUFFER_OUTPUT2];
+	for (unsigned i = first_output; i < end_output; i++) {
+		const struct venus_hfi_ftb fill = venus_fill_buffer(session, &plan.buffer[i], i);
+		if (!venus_send(v, fill.words)) {
+			return false;
+		}
+	}
+	const struct venus_hfi_etb empty = venus_empty_buffer(session, input, sizeof(venus_probe_idr));
+	hakios_say("venus: submitting H.264 IDR (%zu bytes) with EOS\n", sizeof(venus_probe_idr));
+	bool decoded = venus_send(v, empty.words) && venus_decode_wait(v, session, p, &plan, frame);
+	bool stopped = venus_session_command(v, session, p, VENUS_SESSION_STOP, VENUS_STOP_DONE) &&
+	    venus_session_command(v, session, p, VENUS_SESSION_RELEASE_RESOURCES, VENUS_RELEASE_RESOURCES_DONE);
+	return decoded && stopped;
+}
+
+static bool
+venus_probe_session(struct venus *v, uint32_t *p, uint32_t session, uint32_t width, uint32_t height,
+    bool linear_nv12, uint8_t *frame)
+{
+	const uint32_t open[] = { 20, VENUS_SESSION_INIT, session, VENUS_DECODER, VENUS_H264 };
+	const struct venus_h264_nv12 config = venus_h264_nv12_config(session, width, height);
+	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, session, 1, VENUS_BUFFER_REQUIREMENTS };
+	const uint32_t work_mode[] = { 24, VENUS_SESSION_SET_PROPERTY, session, 1, VENUS_WORK_MODE, 1 };
+	int n = venus_send(v, open) ? venus_receive(v, VENUS_SESSION_INIT_DONE, session, p) : -1;
 	if (n < 5 || p[3]) {
 		hakios_say("venus: H.264 SESSION_INIT_DONE invalid or failed (%d words, error %#x)\n",
 		    n, n >= 5 ? p[3] : 0);
@@ -830,22 +1097,22 @@ venus_probe_hfi(struct venus *v, uint32_t *p, bool linear_nv12)
 	hakios_say("venus: H.264 decode SESSION_INIT_DONE (%u properties)\n", p[4]);
 	venus_capabilities(p + 5, n - 5, p[4]);
 
-	bool configured = venus_send(v, config.input_size);
+	bool configured = (!frame || venus_send(v, work_mode)) && venus_send(v, config.input_size);
 	if (configured && linear_nv12) {
-		hakios_say("venus: requesting H.264 Annex B, NV12 UBWC references on OUTPUT and linear NV12 on OUTPUT2 (1920x1080)\n");
+		hakios_say("venus: requesting H.264 Annex B, NV12 UBWC references on OUTPUT and linear NV12 on OUTPUT2 (%ux%u)\n", width, height);
 		configured = venus_send(v, config.output_size) && venus_send(v, config.dpb_format) &&
 		    venus_send(v, config.output_format) && venus_send(v, config.output_planes) &&
 		    venus_send(v, config.primary) && venus_send(v, config.secondary) &&
 		    venus_send(v, config.input_format);
 	}
 	n = configured && venus_send(v, requirements) ?
-	    venus_receive(v, VENUS_SESSION_PROPERTY_INFO, 1, p) : -1;
-	bool reported = n > 0 && venus_hfi_is_bufreq(p, (unsigned)n, 1);
-	bool buffers = reported && (!linear_nv12 || venus_hfi_has_decode_buffers(p, (unsigned)n, 1));
+	    venus_receive(v, VENUS_SESSION_PROPERTY_INFO, session, p) : -1;
+	bool reported = n > 0 && venus_hfi_is_bufreq(p, (unsigned)n, session);
+	bool buffers = reported && (!linear_nv12 || venus_hfi_has_decode_buffers(p, (unsigned)n, session));
 	if (reported) {
 		for (unsigned at = VENUS_BUFREQ_HEADER_WORDS; at < (unsigned)n; at += VENUS_BUFREQ_WORDS) {
-			hakios_say("venus: H.264 1920x1080 buffer %#x size %u region %u hold %u min %u actual %u contiguous %u align %u\n",
-			    p[at], p[at + 1], p[at + 2], p[at + 3], p[at + 4], p[at + 5], p[at + 6], p[at + 7]);
+			hakios_say("venus: H.264 %ux%u buffer %#x size %u region %u hold %u min %u actual %u contiguous %u align %u\n",
+			    width, height, p[at], p[at + 1], p[at + 2], p[at + 3], p[at + 4], p[at + 5], p[at + 6], p[at + 7]);
 		}
 		if (!buffers) {
 			hakios_say("venus: missing or invalid H.264 INPUT, OUTPUT or OUTPUT2 buffer requirements\n");
@@ -853,12 +1120,10 @@ venus_probe_hfi(struct venus *v, uint32_t *p, bool linear_nv12)
 	} else {
 		hakios_say("venus: H.264 buffer requirements unavailable (%d words)\n", n);
 	}
-	n = venus_send(v, close) ? venus_receive(v, VENUS_SESSION_END_DONE, 1, p) : -1;
-	bool closed = n >= 4 && p[3] == 0;
-	if (!closed) {
-		hakios_say("venus: H.264 SESSION_END_DONE invalid or failed (%d words, error %#x)\n",
-		    n, n >= 4 ? p[3] : 0);
+	if (frame && (!buffers || !venus_decode_probe(v, session, p, (unsigned)n, frame))) {
+		return false;
 	}
+	bool closed = venus_session_command(v, session, p, VENUS_SESSION_END, VENUS_SESSION_END_DONE);
 	return buffers && closed;
 }
 
@@ -910,12 +1175,12 @@ venus_restore_gates(struct venus *v, unsigned keep)
 	}
 }
 
-static void
+static bool
 venus_stop(struct venus *v)
 {
 	if (v->pas_attempted && !venus_scm("SHUTDOWN", SCM_PAS_SHUTDOWN, SCM_ONE_VALUE, PAS_VENUS, 0, 0)) {
 		hakios_say("venus: preserving power and DMA allocations because PAS did not stop\n");
-		return;
+		return false;
 	}
 	if (v->pas_attempted) {
 		hakios_say("venus: PAS 9 stopped\n");
@@ -925,7 +1190,7 @@ venus_stop(struct venus *v)
 	}
 	if (!venus_unstream(v)) {
 		hakios_say("venus: retaining DMA allocations after SMMU teardown failed\n");
-		return;
+		return false;
 	}
 	for (unsigned slice = 2; slice <= 3; slice++) {
 		if ((v->llcc_active & (1u << slice)) && !venus_llcc_switch(v->llcc, slice, false)) {
@@ -955,7 +1220,10 @@ venus_stop(struct venus *v)
 		kmem_free(kernel_map, v->queue_mem, VENUS_DMA_BYTES);
 	}
 	if (v->tables) {
-		kmem_free(kernel_map, v->tables, round_page(VENUS_SMMU_TABLE_BYTES));
+		kmem_free(kernel_map, v->tables, v->table_bytes);
+	}
+	if (v->payload) {
+		kmem_free(kernel_map, v->payload, v->payload_bytes);
 	}
 	const vm_offset_t maps[] = { v->gcc, v->cc, v->regs, v->rsc, v->smmu, v->llcc };
 	const vm_size_t sizes[] = { 0x10000, 0x10000, 0x200000, 0x4000, SMMU_LENGTH, 0x24000 };
@@ -964,6 +1232,52 @@ venus_stop(struct venus *v)
 			ml_io_unmap(maps[i], sizes[i]);
 		}
 	}
+	return true;
+}
+
+static uint8_t *venus_probe_frame;
+
+static int
+venus_device_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *proc)
+{
+	return 0;
+}
+
+static int
+venus_device_read(__unused dev_t dev, struct uio *uio, __unused int flags)
+{
+	off_t offset = uio_offset(uio);
+	if (offset < 0) {
+		return EINVAL;
+	}
+	if (offset >= HAKIOS_VENUS_PROBE_BYTES) {
+		return 0;
+	}
+	int count = (int)MIN(uio_resid(uio), HAKIOS_VENUS_PROBE_BYTES - offset);
+	return uiomove((caddr_t)venus_probe_frame + offset, count, uio);
+}
+
+static const struct cdevsw venus_cdevsw = {
+	.d_open = venus_device_open, .d_close = venus_device_open, .d_read = venus_device_read,
+	.d_write = eno_rdwrt, .d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset,
+	.d_select = eno_select, .d_mmap = eno_mmap, .d_strategy = eno_strat
+};
+
+static bool
+venus_publish_frame(uint8_t *frame)
+{
+	int major = cdevsw_add(-1, &venus_cdevsw);
+	if (major >= 0) {
+		venus_probe_frame = frame;
+		if (devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0400, "hakios-venus")) {
+			hakios_say("venus: verified frame available at %s\n", HAKIOS_VENUS_DEVICE);
+			return true;
+		}
+		venus_probe_frame = NULL;
+		cdevsw_remove(major, &venus_cdevsw);
+	}
+	hakios_say("venus: could not publish %s\n", HAKIOS_VENUS_DEVICE);
+	return false;
 }
 
 void
@@ -1014,17 +1328,27 @@ hakios_venus_init(void)
 		.llcc = ml_io_map_unmappable(LLCC_BCAST, 0x24000, VM_WIMG_IO),
 	};
 	uint32_t *packet = kalloc_data(VENUS_PACKET_WORDS * 4, Z_WAITOK);
+	uint8_t *frame = enabled == 2 ? kalloc_data(HAKIOS_VENUS_PROBE_BYTES, Z_WAITOK) : NULL;
+	bool decoded = false;
 	if (!v.gcc || !v.cc || !v.regs || !v.rsc || !v.smmu || !v.llcc || !packet) {
 		hakios_say("venus: failed to map registers or allocate HFI scratch space\n");
 	} else if (venus_power(&v)) {
-		if (!venus_dma(&v)) {
+		if (!venus_dma(&v, enabled == 2)) {
 			hakios_say("venus: failed to prepare HFI DMA\n");
 		} else if (venus_boot(&v, &fw)) {
-			bool ok = venus_probe_hfi(&v, packet, enabled == 2);
+			bool ok = venus_probe_hfi(&v, packet) &&
+			    venus_probe_session(&v, packet, 1, 1920, 1080, enabled == 2, NULL);
 			hakios_say("venus: H.264 probe %s\n", ok ? "completed and session closed" : "failed");
+			if (ok && frame) {
+				decoded = venus_probe_session(&v, packet, 2, HAKIOS_VENUS_PROBE_WIDTH,
+				    HAKIOS_VENUS_PROBE_HEIGHT, true, frame);
+			}
 		}
 	}
-	venus_stop(&v);
+	bool stopped = venus_stop(&v);
+	if (frame && (!decoded || !stopped || !venus_publish_frame(frame))) {
+		kfree_data(frame, HAKIOS_VENUS_PROBE_BYTES);
+	}
 	if (packet) {
 		kfree_data(packet, VENUS_PACKET_WORDS * 4);
 	}
