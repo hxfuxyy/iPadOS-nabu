@@ -2411,6 +2411,7 @@ struct hm_cgsize {
 	double width, height;
 };
 static bool hm_poster_half;
+static bool hm_poster_half_kept;
 static int hm_poster_half_refusals = -1;
 static struct hm_cgsize hm_poster_full;
 static void (*hm_original_set_drawable_size)(id, SEL, struct hm_cgsize);
@@ -2438,7 +2439,7 @@ hm_poster_set_drawable_size(id layer, SEL selector, struct hm_cgsize size)
 static id
 hm_poster_next_drawable(id layer, SEL selector)
 {
-	if (hm_poster_half && hm_poster_half_refusals >= 0 && hm_refusals != hm_poster_half_refusals) {
+	if (hm_poster_half && !hm_poster_half_kept && hm_poster_half_refusals >= 0 && hm_refusals != hm_poster_half_refusals) {
 		hm_poster_half = false;
 		hm_print("Mercury: a refusal after its drawables were halved: full-size drawables again\n");
 		if (hm_poster_full.width > 0.0) {
@@ -2487,7 +2488,7 @@ hm_halve_poster_drawables(void)
 static bool
 hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 {
-	if (!hm_poster_half || target == NULL || hakios_metal_texture_origin(target) != 1) {
+	if (!hm_poster_half || target == NULL || (hakios_metal_texture_origin(target) != 1 && hakios_metal_texture_samples(target) == 1)) {
 		return false;
 	}
 	const double W = hakios_metal_texture_width(target), H = hakios_metal_texture_height(target);
@@ -4355,8 +4356,15 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 	if ([descriptor textureType] == MTLTextureType2DMultisample) {
 		/* drawn into and resolved, never read or written by a shader here: the shader bits Metal's Unknown default
 		 * gives are dropped rather than refused */
-		texture = hakios_metal_texture_new_multisample(_gpu, (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],
-							       (unsigned)[descriptor height], (unsigned)[descriptor sampleCount],
+		unsigned width = (unsigned)[descriptor width], height = (unsigned)[descriptor height];
+		if (hm_poster_half && width >= 1024 && height >= 1024) {
+			width = (width + 1) / 2;
+			height = (height + 1) / 2;
+			hm_poster_half_kept = true;
+			HM_ONCE("Mercury: multisample targets at half each side (%ux%u)\n", width, height);
+		}
+		texture = hakios_metal_texture_new_multisample(_gpu, (unsigned)[descriptor pixelFormat], width, height,
+							       (unsigned)[descriptor sampleCount],
 							       (unsigned)(usage & ~(MTLTextureUsage)MTLTextureUsageShaderWrite));
 	} else if ([descriptor textureType] == MTLTextureType1DArray || [descriptor textureType] == MTLTextureTypeCubeArray ||
 		   [descriptor textureType] == MTLTextureTypeCube || [descriptor textureType] == MTLTextureType2DArray) {
