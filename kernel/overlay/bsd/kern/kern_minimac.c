@@ -165,6 +165,25 @@ miniamfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
 static char exec_deny[256];
 extern void IOLog(const char *format, ...) __printflike(1, 2);
 
+static bool
+miniamfi_deny_crash_loop(struct vnode *vp, const char *name)
+{
+	const char *expected_path;
+	char path[MAXPATHLEN];
+	int length = sizeof(path);
+
+	if (strcmp(name, "MessagesBlastDoorService") == 0) {
+		expected_path = "/System/Library/PrivateFrameworks/MessagesBlastDoorSupport.framework/"
+		    "XPCServices/MessagesBlastDoorService.xpc/MessagesBlastDoorService";
+	} else if (strcmp(name, "IntentsExtension") == 0) {
+		expected_path = "/System/Library/PrivateFrameworks/CalendarWidget.framework/"
+		    "PlugIns/IntentsExtension.appex/IntentsExtension";
+	} else {
+		return false;
+	}
+	return vn_getpath(vp, path, &length) == 0 && strcmp(path, expected_path) == 0;
+}
+
 static int
 miniamfi_vnode_check_exec(__unused kauth_cred_t cred, struct vnode *vp, __unused struct vnode *scriptvp,
     __unused struct label *vnodelabel, __unused struct label *scriptlabel, __unused struct label *execlabel,
@@ -173,18 +192,19 @@ miniamfi_vnode_check_exec(__unused kauth_cred_t cred, struct vnode *vp, __unused
 {
 	const char *name, *at;
 	size_t length;
-	int denied = 0;
+	bool denied;
 
-	if (exec_deny[0] == '\0' || vp == NULL || (name = vnode_getname(vp)) == NULL) {
+	if (vp == NULL || (name = vnode_getname(vp)) == NULL) {
 		return 0;
 	}
+	denied = miniamfi_deny_crash_loop(vp, name);
 	length = strlen(name);
-	for (at = exec_deny; *at != '\0';) {
+	for (at = exec_deny; !denied && *at != '\0';) {
 		const char *end = strchr(at, ',');
 		size_t n = end != NULL ? (size_t)(end - at) : strlen(at);
 
 		if (n == length && strncmp(at, name, n) == 0) {
-			denied = 1;
+			denied = true;
 			break;
 		}
 		at += n;
