@@ -8,17 +8,17 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 |---|---|:---:|
 | 🔊 Audio | Quad CS35L41 speakers with orientation-aware stereo; internal Tavil mic working | ✅ |
 | 🔋 Battery & Charging | Battery percentage, voltage/current, sleep/wake, USB charging | ✅ |
-| 🎆 GPU & Display | 120 Hz panel, direct DPU scanout, Adreno 640 Metal & Liquid Glass; minor UI stutter under heavy transitions | ⚠️ |
+| 🎆 GPU & Display | 120 Hz panel, direct DPU scanout, Adreno 640 Metal & Liquid Glass; Metal for apps; light scenes ~105 fps, heavy animations 20–50 fps | ⚠️ |
 | 👆 Touch & Buttons | 10-point Novatek multi-touch, power & volume buttons, brightness | ✅ |
 | 🛜 Wi-Fi | 2.4 GHz and non-DFS 5 GHz (ch 36–48, 149–165) | ✅ |
 | 🔵 Bluetooth | Discovery and HCI over Cherokee UART | ✅ |
-| 🪵 USB | USB Ethernet (`en1`) and device charging; USB Host (OTG) & PD 9V not yet supported | ⚠️ |
+| 🪵 USB | USB Ethernet (`en1`) and device charging; OTG attach detected, host mode and PD 9V not yet supported | ⚠️ |
 | 🧭 Sensors | Accelerometer, gyroscope, magnetometer, ambient light, Hall Smart Cover, auto-rotation | ✅ |
-| 📷 Camera | Rear OV13B10 works with ping-pong DMA; front OV8856 & ISP color/speed under active tuning | ⚠️ |
+| 📷 Camera | Rear 30 fps preview with CN3927 autofocus and tap-to-focus, front at 1x; photos at 2080×1560; video recording in testing | ⚠️ |
 | 💾 Storage & Files | Android DSU install, persistent HFS+ data, Files.app (`On My iPad`) | ✅ |
 | 🔒 Lock Screen | Native Liquid Glass clock, wallpaper gallery, and media controls | ✅ |
-| 📦 Sileo & TrollStore | Optional Procursus/ElleKit bootstrap & TrollStore; iPadOS 27 `uicache` registration in testing | ⚠️ |
-| 🎬 Hardware Video Decode | Venus H.264 buffer negotiation passes; frame decode pending | ❌ |
+| 📦 Sileo & TrollStore | TrollStore installs and launches apps (Swiftgram); NewTerm icon shows; Sileo tweak installs in testing | ⚠️ |
+| 🎬 Hardware Video Decode | Venus decodes a built-in H.264 frame (`venus=2` probe); VideoToolbox streaming pending | ❌ |
 | 🍎 Apple Account & App Store | Unsupported | ❌ |
 
 ## Detailed status
@@ -36,7 +36,7 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 | Feature | Notes | Status |
 |---|---|:---:|
 | 🖥 120 Hz direct scanout | DPU `fb_flip` zero-copy scanout on 1600 × 2560 panel | ✅ |
-| ✨ Metal & Liquid Glass | Adreno 640 GMEM/sysmem + precompiled shader cache; occasional stutter on heavy blur transitions | ⚠️ |
+| ✨ Metal & Liquid Glass | Adreno 640 GMEM/sysmem, argument buffers, Liquid Glass specialisations cached on disk, half-size wallpaper, window server first in the GPU queue | ⚠️ |
 | 🔆 Brightness control | Backlight slider and sleep/wake transitions | ✅ |
 
 ### 🌐 Wi-Fi & Connectivity
@@ -53,8 +53,8 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 
 | Feature | Notes | Status |
 |---|---|:---:|
-| 📸 Rear camera (OV13B10) | Live preview & ping-pong DMA in `Camera.app` (`camera=3`) | ⚠️ |
-| 🤳 Front camera (OV8856) | RAW10 capture verified; `Camera.app` switch & BGGR ISP tuning in testing | ⚠️ |
+| 📸 Rear camera (OV13B10) | 30 fps preview, CN3927 autofocus, 2080×1560 photos, video recording in testing | ⚠️ |
+| 🤳 Front camera (OV8856) | Preview at 1x with 78° FOV, half-resolution preview ISP | ✅ |
 
 ### 🧭 Sensors & Buttons
 
@@ -67,22 +67,19 @@ HakiOS boots **iPadOS 27.2 (`24B119`, iPad 9)** on the Xiaomi Pad 5 (`nabu`, Sna
 
 ## Next device test
 
-Two boot images come from the `Build iPadOS system image` workflow: `hakios.img` (safe defaults) and `hakios-fast.img` (adds `adreno_llcc=1 metal_draw_state=1 metal_preload_changed=1`). Boot `hakios.img` first, then `hakios-fast.img`, and compare.
+Boot `hakios.img` from the `Build iPadOS system image` workflow (release `nabu-test-20261204`) or a local build.
 
 | Area | What to check | Log lines |
 |---|---|---|
-| 🎆 120 Hz smoothness | Home Screen, app switcher, Control Center, Liquid Glass blur; compare both images | `frames in`, `the GPU worked`, `window server:`, `GPU time by program` |
-| 🖥 Frame pacing | No doubled or skipped frames while scrolling | `fb_vsync: start`, `measured over 2 s`, `after wake` |
-| ⚠️ GPU speed-ups (fast image) | No GPU hang, corruption or glitches in glass/blur | `adreno: llcc: GPU slices active`, GPU faults |
-| 📷 Camera | Contrast and colour (no grey look), noise in low light, preview frame rate, rear exposure above 16.8 ms indoors | `hakios: camera:`, `rendered in` |
-| 📷 Camera shaders | Apple's camera kernels no longer refused | `refused: a compute pipeline` |
-| 📦 TrollStore | Install an IPA without Error 181 | `trollinstall:` |
-| 📦 NewTerm | Reinstall from Sileo (or `uicache -p /var/jb/Applications/NewTerm.app`); icon on the Home Screen; `sudo id` without a password | `uicache: registered` |
-| 🔌 Shut down / restart | Settings → Shut Down and the power slider; next boot finds existing data | `Darwin shutdown`, `hfs: synced and marked clean`, `audio DSP is off`, `(existing data)` |
-| 🧩 Daemons | No crash loops of replicatord, callservicesd, spotlightknowledged.updater, icloudmailagent, StocksWidget | `ends by signal` |
-| 🛠 Metal tuning | Edit `/private/var/hakios/metal.args` in NewTerm and reboot to change Metal switches without a rebuild | |
-| Thermal and battery | Check CPU ceilings under load and reported design capacity during a normal boot | `thermal: ... held back`, `kern.hakios.battery_design_uah` |
-| Wi-Fi and Bluetooth trials | Test DFS with the actual local country code. Test Bluetooth's optional UART and TX paths separately. | [Boot arguments](Documentation/boot-args.md), [Bluetooth](Documentation/bluetooth.md) |
+| 🎆 Freezes and GPU latency | Home Screen, app switcher, Control Center, app open/close; no hitches behind the wallpaper or widgets | `frames in`, `from one frame to the next`, `GPU time by program`, `window server:`, `made ahead` |
+| 🧠 Memory | Camera and heavy apps without jetsam storms or resprings | `memory: free`, `memory: short`, `ends by signal 9, reason namespace 1 code 0x4` |
+| 📷 Camera | Rear and front preview, tap-to-focus, photos (2080×1560), 10 s video played back in Photos | `hakios: camera:`, `focus:`, `VideoRecordingInProgress` |
+| 🖼 Icons | Dock Downloads folder, Settings row icons, wallpaper thumbnails | `refused:` |
+| 📦 Sileo | Install a simple tweak; the console shows apt's exit status | `hakios: Sileo:`, `exit` |
+| 📦 TrollStore & NewTerm | Swiftgram opens; NewTerm icon on the Home Screen | `trollinstall:`, `uicache:`, `hakios: tweaks: SpringBoard` |
+| 💤 Sleep | Screen off stays off until the power key or the cover; wake is instant | `sleep_key:`, `relight` |
+| 🔵 Bluetooth | Pair headphones (A2DP) and a keyboard | `bt_host:`, `L2CAP` |
+| 🌡 Thermal | No early throttling below 90 °C | `thermal: nabu: trip 90.0 C` |
 
 ## Roadmap to Android parity
 
