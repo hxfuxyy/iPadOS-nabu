@@ -248,6 +248,12 @@ static struct {
 static uint32_t gGPUBgLast;
 static uint32_t gGPUBgSinceUi;
 static uint64_t gGPUUiLast;
+
+extern "C" uint64_t
+hakios_gpu_ui_last(void)
+{
+	return __atomic_load_n(&gGPUUiLast, __ATOMIC_RELAXED);
+}
 extern "C" void hakios_cputop_start(void);
 static TUNABLE(uint32_t, gGPUClientSnapshot, "gpu_client_snapshot", 1);
 static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
@@ -1829,7 +1835,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUBgSinceUi++;
 		gGPUStat.bgSubmits++;
 	} else if (request->fence != 0) {
-		gGPUUiLast = mach_absolute_time();
+		__atomic_store_n(&gGPUUiLast, mach_absolute_time(), __ATOMIC_RELAXED);
 		gGPUBgSinceUi = 0;
 		gGPUStat.uiSubmits++;
 		gGPUStat.uiBehindBg += bgAhead;

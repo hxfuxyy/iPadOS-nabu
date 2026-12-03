@@ -442,10 +442,31 @@ llcc_quiesce(void)
 #define PARK_MS                 8               /* how often the big cores' load is looked at */
 #define PARK_BUSY               96              /* % busy of the least busy big core: every big core is taken */
 #define PARK_BUSY_TIMES         5               /* ... that many looks in a row (40 ms) so interactive bursts stay off small cores */
+#define PARK_BUSY_UI_TIMES      25
+#define PARK_UI_MS              100
 #define PARK_CALM               60              /* % busy of the least busy big core under which the small ones go again */
 #define PARK_CALM_TIMES         8               /* ... that many looks in a row (64 ms) */
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);    /* osfmk/arm64/machine_routines.c (patches/0002) */
+#ifdef HAKIOS_MMIO_TEST
+uint64_t hakios_gpu_ui_last(void) __attribute__((weak));
+#else
+uint64_t hakios_gpu_ui_last(void);
+#endif
+
+static bool
+park_ui_active(uint64_t now, uint64_t window)
+{
+	uint64_t last;
+
+#ifdef HAKIOS_MMIO_TEST
+	if (hakios_gpu_ui_last == NULL) {
+		return false;
+	}
+#endif
+	last = hakios_gpu_ui_last();
+	return last != 0 && now >= last && now - last < window;
+}
 
 static struct {
 	uint32_t looks, unparked, parks;        /* since the last line in the log */
@@ -632,7 +653,7 @@ static void
 park_thread(void *arg __unused, wait_result_t wr __unused)
 {
 	const ml_topology_info_t *topology = ml_get_topology_info();
-	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), said = then, ten;
+	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), said = then, ten, ui_window;
 	uint32_t big = 0, all = 0, calm = 0, busy_looks = 0;
 	bool parked;
 
@@ -648,6 +669,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		return;
 	}
 	nanoseconds_to_absolutetime(10 * NSEC_PER_SEC, &ten);
+	nanoseconds_to_absolutetime(PARK_UI_MS * NSEC_PER_MSEC, &ui_window);
 	parked = parking;
 	if (parking) {
 		sched_perfcontrol_update_recommended_cores(big);
@@ -682,7 +704,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			/* (no parking: the governor alone) */
 		} else if (parked) {
 			busy_looks = least >= PARK_BUSY ? busy_looks + 1 : 0;
-			if (busy_looks >= PARK_BUSY_TIMES) {
+			if (busy_looks >= (park_ui_active(now, ui_window) ? PARK_BUSY_UI_TIMES : PARK_BUSY_TIMES)) {
 				sched_perfcontrol_update_recommended_cores(all);
 				parked = false;
 				busy_looks = 0;
