@@ -489,6 +489,71 @@ load_the_tweaks(const char *path)
 	}
 }
 
+static bool
+rootless_app_url(CFURLRef url, const char *root)
+{
+	char path[PATH_MAX], resolved[PATH_MAX];
+	if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
+	    !realpath(path, resolved)) {
+		return false;
+	}
+	char *name = strrchr(resolved, '/');
+	if (!name || strlen(name) <= 5 || strcmp(name + strlen(name) - 4, ".app")) {
+		return false;
+	}
+	*name = '\0';
+	return strcmp(resolved, root) == 0;
+}
+
+static bool
+hidden_tag_in_array(CFTypeRef tags)
+{
+	return tags && CFGetTypeID(tags) == CFArrayGetTypeID() &&
+	    CFArrayContainsValue(tags, CFRangeMake(0, CFArrayGetCount(tags)), CFSTR("hidden"));
+}
+
+static void (*original_load_application_proxy)(id, SEL, id);
+
+static void
+load_application_proxy(id info, SEL cmd, id proxy)
+{
+	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+	bool (*flag)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
+	CFStringRef type = (CFStringRef)get(proxy, sel_registerName("applicationType"));
+	if (type && CFEqual(type, CFSTR("Hidden")) &&
+	    flag(proxy, sel_registerName("isInstalled")) &&
+	    !flag(proxy, sel_registerName("isPlaceholder"))) {
+		CFURLRef url = (CFURLRef)get(proxy, sel_registerName("bundleURL"));
+		char root[PATH_MAX];
+		if (realpath("/var/jb/Applications", root) && rootless_app_url(url, root)) {
+			CFArrayRef tags = (CFArrayRef)get(proxy, sel_registerName("appTags"));
+			CFDictionaryRef plist = CFBundleCopyInfoDictionaryForURL(url);
+			if (plist && (!tags || CFGetTypeID(tags) == CFArrayGetTypeID()) &&
+			    !hidden_tag_in_array(CFDictionaryGetValue(plist, CFSTR("SBAppTags"))) &&
+			    !hidden_tag_in_array(tags)) {
+				((void (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("_overrideTags:"),
+				    tags && CFArrayGetCount(tags) ? (id)tags : nil);
+			}
+			if (plist) CFRelease(plist);
+		}
+	}
+	original_load_application_proxy(info, cmd, proxy);
+}
+
+static void
+install_rootless_visibility_hook(void)
+{
+	Class info = objc_getClass("SBApplicationInfo");
+	SEL load = sel_registerName("_loadFromProxy:");
+	Method method = info ? class_getInstanceMethod(info, load) : NULL;
+	if (!method || !class_getInstanceMethod(info, sel_registerName("_overrideTags:"))) {
+		say("hakios: tweaks: rootless app visibility hook unavailable\n");
+		return;
+	}
+	original_load_application_proxy = (void (*)(id, SEL, id))method_getImplementation(method);
+	class_replaceMethod(info, load, (IMP)load_application_proxy, method_getTypeEncoding(method));
+}
+
 static void
 refresh_rootless_apps(void *retry)
 {
@@ -567,6 +632,7 @@ refresh_rootless_apps(void *retry)
 	SEL library_info = sel_registerName("applicationInfoForBundleIdentifier:");
 	SEL hidden_tag = sel_registerName("hasHiddenTag");
 	SEL icon_visible = sel_registerName("isIconVisibleForBundleIdentifier:");
+	SEL application_type = sel_registerName("applicationType");
 	bool (*flag_for_id)(id, SEL, id) = (bool (*)(id, SEL, id))objc_msgSend;
 	CFMutableArrayRef ready = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
 	if (!ready) return;
@@ -578,17 +644,7 @@ refresh_rootless_apps(void *retry)
 		bool is_newterm = CFEqual((CFTypeRef)bid, newterm_id);
 		if (is_newterm && checked_newterm) continue;
 
-		CFURLRef url = (CFURLRef)get(app, bundle_url);
-		char path[PATH_MAX], resolved[PATH_MAX];
-		if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
-		    !realpath(path, resolved)) {
-			if (is_newterm) say("hakios: tweaks: SpringBoard cannot resolve ws.hbang.Terminal bundle\n");
-			continue;
-		}
-		char *name = strrchr(resolved, '/');
-		if (!name || strlen(name) <= 5 || strcmp(name + strlen(name) - 4, ".app")) continue;
-		*name = '\0';
-		if (strcmp(resolved, root)) continue;
+		if (!rootless_app_url((CFURLRef)get(app, bundle_url), root)) continue;
 
 		id controller_app = lookup(controller, known_app, bid);
 		bool have_icon = can_check_icon && lookup(model, app_icon, bid) != nil;
@@ -600,19 +656,23 @@ refresh_rootless_apps(void *retry)
 			int launch_prohibited = supports(record, responds, prohibited) ? flag(record, prohibited) : -1;
 			int app_restricted = supports(app, responds, restricted) ? flag(app, restricted) : -1;
 			id info = supports(library, responds, library_info) ? lookup(library, library_info, bid) : nil;
-			say("hakios: tweaks: SpringBoard ws.hbang.Terminal lookup=%s installed=%d placeholder=%d prohibited=%d restricted=%d frontboard=%d application=%d icon=%d hiddenTag=%d visible=%d\n",
+			CFStringRef type = supports(app, responds, application_type) ?
+			    (CFStringRef)get(app, application_type) : NULL;
+			say("hakios: tweaks: SpringBoard ws.hbang.Terminal lookup=%s installed=%d placeholder=%d prohibited=%d restricted=%d frontboard=%d application=%d icon=%d hiddenTag=%d visible=%d lsHiddenType=%d\n",
 			    i == app_count ? "identifier" : "workspace", app_installed, app_placeholder,
 			    launch_prohibited, app_restricted, info != nil, controller_app != nil,
 			    can_check_icon ? (int)have_icon : -1,
 			    supports(controller_app, responds, hidden_tag) ? flag(controller_app, hidden_tag) : -1,
 			    supports(icon_controller, responds, icon_visible) ?
-			    flag_for_id(icon_controller, icon_visible, bid) : -1);
+			    flag_for_id(icon_controller, icon_visible, bid) : -1,
+			    type ? (int)CFEqual(type, CFSTR("Hidden")) : -1);
 			if (launch_prohibited != 0 || app_restricted != 0) continue;
 		}
 		if (!app_installed || app_placeholder) continue;
 		if (controller_app && (!can_check_icon || have_icon)) continue;
 
 		CFStringRef executable = (CFStringRef)get(app, executable_path);
+		char path[PATH_MAX];
 		struct stat st;
 		if (!executable || !CFStringGetFileSystemRepresentation(executable, path, sizeof(path)) ||
 		    stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) != 0111) {
@@ -660,5 +720,10 @@ load_after_startup(void *unused)
 static void __attribute__((constructor))
 hakios_tweaks_init(void)
 {
+	char path[PATH_MAX];
+	uint32_t size = sizeof(path);
+	if (_NSGetExecutablePath(path, &size) == 0 && strcmp(path, springboard_path) == 0) {
+		install_rootless_visibility_hook();
+	}
 	dispatch_async_f(dispatch_get_main_queue(), NULL, load_after_startup);
 }
