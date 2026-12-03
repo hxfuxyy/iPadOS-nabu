@@ -1638,7 +1638,7 @@ hfs_chmod(struct vnode *vp, int mode, __unused kauth_cred_t cred, __unused struc
 	mode_t new_mode = (cp->c_mode & ~ALLPERMS) | (mode & ALLPERMS);
 	if (new_mode != cp->c_mode) {
 		cp->c_mode = new_mode;
-		cp->c_flag |= C_MINOR_MOD;
+		cp->c_flag |= C_MODIFIED;
 	}
 	cp->c_touch_chgtime = TRUE;
 	return (0);
