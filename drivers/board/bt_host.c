@@ -91,34 +91,103 @@ static void
 trace_h4(enum bt_trace_direction direction, const uint8_t *packet, unsigned length, const char *outcome, int error)
 {
 	static const char *const directions[] = { "Darwin->host", "host->Darwin", "Darwin->controller", "controller->Darwin" };
-	enum { TRAFFIC, COMMAND, ACL_TX, ACL_CREDITS, TRACE_GROUPS };
+	enum { TRAFFIC, COMMAND, CAPABILITY, LINK, SIGNALING, ATT, ACL_TX, ACL_RX, ACL_CREDITS, TRACE_GROUPS };
 	static uint64_t windows[TRACE_GROUPS];
 	static uint32_t seen[TRACE_GROUPS];
 	static const char hex[] = "0123456789abcdef";
-	char bytes[16 * 3 + 1];
-	unsigned preview = MIN(length, 16u);
+	char bytes[21 * 3 + 1];
+	unsigned preview = 1;
 	unsigned group = TRAFFIC;
+	unsigned opcode = 0;
 
-	if (direction == BT_TRACE_UART_TX && packet[0] == BT_H4_ACL) {
-		group = ACL_TX;
-	} else if (packet[0] == BT_H4_COMMAND) {
+	if (packet[0] == BT_H4_ACL && length >= 5) {
+		group = direction == BT_TRACE_UART_TX ? ACL_TX : ACL_RX;
+		preview = 5;
+		if (length >= 9 && (packet[2] & 0x30) != 0x10) {
+			unsigned cid = packet[7] | ((unsigned)packet[8] << 8);
+
+			preview = 9;
+			if (cid == 1 || cid == 5 || cid == 6) {
+				group = SIGNALING;
+				preview = 10;
+				if (cid == 1 && length >= 13) {
+					preview = packet[9] == 0x02 ? 17 : packet[9] == 0x03 ? 21 : 13;
+				}
+			} else if (cid == 4) {
+				group = ATT;
+				preview = 10;
+			}
+		}
+	} else if (packet[0] == BT_H4_COMMAND && length >= 4) {
+		opcode = bt_opcode(packet, length);
 		group = COMMAND;
-	} else if (length >= 2 && packet[0] == BT_H4_EVENT) {
-		if (packet[1] == 0x0e || packet[1] == 0x0f) {
+		preview = 4;
+	} else if (packet[0] == BT_H4_EVENT && length >= 3) {
+		preview = 3;
+		switch (packet[1]) {
+		case 0x0e:
+		case 0x0f:
+			opcode = length >= 6 ? packet[4] | ((unsigned)packet[5] << 8) : 0;
 			group = COMMAND;
-		} else if (packet[1] == 0x13) {
+			preview = 7;
+			if (packet[1] == 0x0e && (opcode == 0x1005 || opcode == 0x2002 ||
+			    opcode == 0x2060 || opcode == 0x2003)) {
+				group = CAPABILITY;
+				preview = 15;
+			}
+			break;
+		case 0x13:
 			group = ACL_CREDITS;
+			preview = 8;
+			break;
+		case 0x01:
+		case 0x07:
+		case 0x36:
+			group = LINK;
+			preview = 4;
+			break;
+		case 0x03:
+		case 0x05:
+		case 0x06:
+		case 0x08:
+		case 0x59:
+			group = LINK;
+			preview = packet[1] == 0x03 || packet[1] == 0x06 ? 6 : 7;
+			break;
+		case 0x16:
+		case 0x17:
+		case 0x18:
+		case 0x31:
+		case 0x33:
+		case 0x34:
+		case 0x3b:
+			group = LINK;
+			break;
+		case 0x3e:
+			preview = 4;
+			if (length >= 4 && (packet[3] == 0x01 || packet[3] == 0x0a || packet[3] == 0x05)) {
+				group = LINK;
+				preview = packet[3] == 0x05 ? 6 : 7;
+			}
+			break;
 		}
 	}
-	if (error == 0 && os_atomic_load(&seen[group], relaxed) >= 8) {
+	if ((opcode >> 10) == 1 || opcode == 0x200d || opcode == 0x2043 ||
+	    (opcode >= 0x2019 && opcode <= 0x201b)) {
+		group = LINK;
+	}
+	bool ongoing = group == LINK || group == SIGNALING;
+
+	if (!ongoing && error == 0 && os_atomic_load(&seen[group], relaxed) >= 8) {
 		return;
 	}
-	if (!trace_allow(&windows[group], 4)) {
+	if (!trace_allow(&windows[group], ongoing ? 12 : 4)) {
 		return;
 	}
-	if (error == 0) {
+	if (!ongoing && error == 0) {
 		os_atomic_inc(&seen[group], relaxed);
 	}
+	preview = MIN(length, preview);
 	for (unsigned i = 0; i < preview; i++) {
 		bytes[3 * i] = hex[packet[i] >> 4];
 		bytes[3 * i + 1] = hex[packet[i] & 15];
@@ -770,7 +839,7 @@ carry_tx(bool wait)
 		if (length > 0) {
 			trace_h4(BT_TRACE_LOCAL_TX, to_controller, (unsigned)n, "local reply", 0);
 			bool queued = deliver(answer, length);
-			trace_h4(BT_TRACE_LOCAL_RX, answer, length, queued ? "queued" : "dropped", 0);
+			trace_h4(BT_TRACE_LOCAL_RX, answer, length, queued ? "queued" : "dropped", queued ? 0 : ENOBUFS);
 		} else {
 			int error = controller->send(to_controller, (unsigned)n);
 
@@ -817,7 +886,8 @@ carry(__unused void *parameter, __unused wait_result_t result)
 			bool queued = rewritten != 0 && deliver(from_controller, rewritten);
 
 			trace_h4(BT_TRACE_UART_RX, from_controller, (unsigned)length,
-			    queued ? "queued" : rewritten == 0 ? "filtered" : "dropped", 0);
+			    queued ? "queued" : rewritten == 0 ? "filtered" : "dropped",
+			    rewritten != 0 && !queued ? ENOBUFS : 0);
 			if (queued && !scan_logged && bt_scan_report(from_controller, rewritten)) {
 				scan_logged = true;
 				say("bt-darwin: scan result from controller queued for bluetoothd\n");

@@ -1568,6 +1568,15 @@ controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 		}
 		have++;
 	}
+	if (W->wcn3990 && bt_qca_diagnostic_acl(h4, have)) {
+		static bool diagnostic_logged;
+
+		if (!diagnostic_logged) {
+			diagnostic_logged = true;
+			hakios_say("bt-uart: filtering Qualcomm diagnostic ACL frames\n");
+		}
+		return 0;
+	}
 	return (int)have;
 }
 

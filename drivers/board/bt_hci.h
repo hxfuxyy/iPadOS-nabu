@@ -36,9 +36,10 @@
 #define BT_Q_VENDOR_EVENTS      0x08u   /* the controller's own vendor events (0xff) not handed on: bluetoothd takes them for Broadcom's */
 #define BT_Q_LEGACY_LE          0x10u   /* LE Read Periodic Advertiser List Size answered: the one extended-advertising command of the
                                          * initialisation, after which a controller may refuse legacy LE scanning (Core 5.x, Vol 4 E 3.1.1) */
-#define BT_Q_DEFAULT            (BT_Q_VENDOR | BT_Q_ERRDATA | BT_Q_LE_COMMANDS | BT_Q_VENDOR_EVENTS | BT_Q_LEGACY_LE)
 #define BT_Q_DFS_3MBAUD         0x20u
 #define BT_Q_SPLIT_IO           0x40u
+#define BT_Q_DEFAULT            (BT_Q_VENDOR | BT_Q_ERRDATA | BT_Q_LE_COMMANDS | BT_Q_VENDOR_EVENTS | BT_Q_LEGACY_LE | BT_Q_SPLIT_IO)
+#define BT_QCA_DEBUG_ACL_HEADER 0x2edcu
 
 /* A whole packet's length from its first bytes: 0 while there are too few of them to say, or for a type there is not */
 static inline unsigned
@@ -60,6 +61,13 @@ bt_h4_length(const uint8_t *b, unsigned have)
 	default:
 		return 0;
 	}
+}
+
+static inline bool
+bt_qca_diagnostic_acl(const uint8_t *packet, unsigned length)
+{
+	return length >= 5 && packet[0] == BT_H4_ACL &&
+	       (packet[1] | ((unsigned)packet[2] << 8)) == BT_QCA_DEBUG_ACL_HEADER;
 }
 
 /*
