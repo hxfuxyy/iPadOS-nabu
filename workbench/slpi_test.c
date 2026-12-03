@@ -145,6 +145,42 @@ protocol(void)
 }
 
 static void
+rotation_hysteresis(void)
+{
+	const uint64_t period = 40 * 19200;
+	const int32_t portrait[] = { 0, 9800, 0 };
+	const int32_t near_landscape[] = { 7300, 6500, 0 };
+	const int32_t landscape[] = { 7500, 6300, 0 };
+	const int32_t near_portrait[] = { 6500, 7300, 0 };
+	const int32_t back_to_portrait[] = { 6300, 7500, 0 };
+	struct sensor_rotation state = { .candidate = -1, .published = -1 };
+	uint64_t t = 0;
+
+	for (unsigned i = 0; i < 7; i++) {
+		assert(sensor_rotation_sample(&state, t += period, portrait) == -1);
+	}
+	assert(sensor_rotation_sample(&state, t += period, portrait) == 0);
+	for (unsigned i = 0; i < 10; i++) {
+		assert(sensor_rotation_sample(&state, t += period, near_landscape) == -1);
+	}
+	for (unsigned i = 0; i < 7; i++) {
+		assert(sensor_rotation_sample(&state, t += period, landscape) == -1);
+	}
+	assert(sensor_rotation_sample(&state, t += period, near_landscape) == -1);
+	for (unsigned i = 0; i < 7; i++) {
+		assert(sensor_rotation_sample(&state, t += period, landscape) == -1);
+	}
+	assert(sensor_rotation_sample(&state, t += period, landscape) == 1);
+	for (unsigned i = 0; i < 10; i++) {
+		assert(sensor_rotation_sample(&state, t += period, near_portrait) == -1);
+	}
+	for (unsigned i = 0; i < 7; i++) {
+		assert(sensor_rotation_sample(&state, t += period, back_to_portrait) == -1);
+	}
+	assert(sensor_rotation_sample(&state, t += period, back_to_portrait) == 0);
+}
+
+static void
 rotation(void)
 {
 	const int32_t portrait[] = { 0, 9800, 0 }, landscape[] = { 9800, 0, 0 };
@@ -176,5 +212,6 @@ main(void)
 {
 	protocol();
 	rotation();
+	rotation_hysteresis();
 	puts("SLPI SEE wire simulation and rotation checks passed");
 }

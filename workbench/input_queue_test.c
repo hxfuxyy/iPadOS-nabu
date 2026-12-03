@@ -352,7 +352,7 @@ sleep_filter(void)
 static void
 rotate_sysctl(void)
 {
-	int old = -1, value;
+	int old = -2, value;
 	struct sysctl_req req = { .oldptr = &old, .oldlen = sizeof(old) };
 
 	boot_args = "";
@@ -360,14 +360,14 @@ rotate_sysctl(void)
 	boot_args = "rotate=0";
 	CHECK(sysctl_orientation(NULL, NULL, 0, &req) == ENOENT, "rotate disabled");
 	boot_args = "rotate=1";
-	CHECK(sysctl_orientation(NULL, NULL, 0, &req) == 0 && old == 0, "initial portrait");
+	CHECK(sysctl_orientation(NULL, NULL, 0, &req) == 0 && old == -1, "unknown before the first orientation");
 	for (value = -1; value <= 4; value++) {
 		req = (struct sysctl_req) { .newptr = &value, .newlen = sizeof(value) };
 		int error = sysctl_orientation(NULL, NULL, 0, &req);
 		CHECK(error == (value < 0 || value > 3 ? EINVAL : 0), "set orientation %d", value);
 		req = (struct sysctl_req) { .oldptr = &old, .oldlen = sizeof(old) };
 		CHECK(sysctl_orientation(NULL, NULL, 0, &req) == 0 &&
-		    old == (value < 0 ? 0 : value > 3 ? 3 : value), "read orientation");
+		    old == (value > 3 ? 3 : value), "read orientation");
 	}
 	for (value = 0; value < 4; value++) {
 		CHECK(hakios_orientation_advance() == value, "advance orientation to %d", value);

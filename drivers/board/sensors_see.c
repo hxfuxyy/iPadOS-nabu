@@ -372,23 +372,27 @@ see_scale_sample(uint32_t bits, int32_t *milli)
 int
 sensor_rotation_sample(struct sensor_rotation *state, uint64_t time, const int32_t xyz[3])
 {
-	/* Accept a strong in-plane gravity axis for 250 ms of consecutive SEE samples. */
+	const uint64_t ticks_per_ms = 19200;
+	const int64_t axis_ratio_percent = 115;
 	int64_t x = xyz[0], y = xyz[1], z = xyz[2];
 	int64_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
 	int candidate = -1;
 	if (ax < 14000 && ay < 14000 && az < 6500) {
-		if (ay >= 6500 && ay - ax >= 2000) {
-			candidate = y > 0 ? 0 : 2;
-		} else if (ax >= 6500 && ax - ay >= 2000) {
-			candidate = x > 0 ? 1 : 3;
+		int64_t planar_squared = x * x + y * y;
+		if (planar_squared >= 6500LL * 6500 && planar_squared + z * z < 14000LL * 14000) {
+			if (ay * 100 >= ax * axis_ratio_percent) {
+				candidate = y > 0 ? 0 : 2;
+			} else if (ax * 100 >= ay * axis_ratio_percent) {
+				candidate = x > 0 ? 1 : 3;
+			}
 		}
 	}
-	if (state->candidate != candidate || time <= state->last || time - state->last > 3840000) {
+	if (state->candidate != candidate || time <= state->last || time - state->last > 200 * ticks_per_ms) {
 		state->since = time;
 		state->candidate = candidate;
 	}
 	state->last = time;
-	if (candidate < 0 || candidate == state->published || time - state->since < 4800000) {
+	if (candidate < 0 || candidate == state->published || time - state->since < 250 * ticks_per_ms) {
 		return -1;
 	}
 	state->published = candidate;
