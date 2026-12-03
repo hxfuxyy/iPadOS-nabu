@@ -1477,7 +1477,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->worse = 0;
 			af->steps = 0;
 			af->way = af->at < (AF_NEAR + af->limit) / 2 ? 1 : -1;
-			af_go(device, af, af->way > 0 ? AF_NEAR : af->limit);     /* (walked there a step at a time) */
+			af_go(device, af, af->way > 0 ? AF_NEAR : af->limit);
 			return;
 		}
 		af->state = AF_CLIMB;
