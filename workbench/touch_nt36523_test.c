@@ -51,7 +51,7 @@ chip_spi(const uint8_t *tx, uint8_t *rx, uint32_t length)
         if (address == 0x3f104) { assert(sequence == 2); sequence = 3; }
         if (address == 0x3f30e) { assert(sequence == 3 && tx[1] == 0x95); sequence = 4; }
         if (address == 0x2fe60) { assert(sequence == 4 && tx[1] == 0); sequence = 5; }
-        if (address == 0x2fe50) { assert(sequence == 5 && tx[1] == 0xae); sequence = 6; }
+        if (address == 0x2fe50 && tx[1] != 0x7a) { assert(sequence == 5 && tx[1] == 0xae); sequence = 6; }
         if (address == 0x3f10d) { assert(sequence == 6 && tx[1] == 1); boots++; }
         memcpy(memory + address, tx + 1, length - 1);
         if (address == 0x3f10d) { memory[0x2fe60] = boots <= stuck_boots ? 0 : 0xa3; }
@@ -213,6 +213,18 @@ reports(void)
 }
 
 static void
+polling_and_game(void)
+{
+    setup(false);
+    memset(contact, 0, sizeof(contact));
+    assert(nt_poll_interval_us() == 4000);
+    contact[3].down = true; assert(nt_poll_interval_us() == 1000);
+    contact[3].down = false;
+    memset(memory + 0x2fe50, 0, 2);
+    assert(nt_game_mode() && memory[0x2fe50] == 0x7a && memory[0x2fe51] == 1);
+}
+
+static void
 wiring_and_gates(void)
 {
     setup(false);
@@ -241,7 +253,7 @@ main(int argc, char **argv)
     static const struct { const char *name; void (*run)(void); } cases[] = {
         { "boot_model", boot_model }, { "cascade_model", cascade_model }, { "retries", retries },
         { "timeout_model", timeout_model }, { "bad_inputs", bad_inputs }, { "reports", reports },
-        { "wiring_and_gates", wiring_and_gates },
+        { "wiring_and_gates", wiring_and_gates }, { "polling_and_game", polling_and_game },
     };
     for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
         if (argc == 1) { puts(cases[i].name); }

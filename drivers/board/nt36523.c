@@ -32,6 +32,13 @@ nt36523_sleep_ms(uint32_t ms)
     assert_wait_timeout((event_t)&sleep_event, THREAD_UNINT, ms, NSEC_PER_MSEC);
     thread_block(THREAD_CONTINUE_NULL);
 }
+
+static void
+nt36523_sleep_us(uint32_t us)
+{
+    assert_wait_timeout((event_t)&sleep_event, THREAD_UNINT, us, NSEC_PER_USEC);
+    thread_block(THREAD_CONTINUE_NULL);
+}
 #define HAKIOS_TLMM tlmm
 #include "tlmm.h"
 #define WIRED (&hakios_board()->touch)
@@ -428,6 +435,28 @@ nt_start(void)
     return nt_download(nt36523_fw, NT36523_FW_LENGTH) && nt_reset_state(0xa3) && nt_fw_info();
 }
 
+static uint32_t
+nt_poll_interval_us(void)
+{
+    return nt_active_contacts() ? 1000 : 4000;
+}
+
+static bool
+nt_game_mode(void)
+{
+    static const uint8_t command[2] = { 0x7a, 1 };
+    nt36523_sleep_ms(35);
+    return nt_write(NT_EVENT + 0x50, command, sizeof(command));
+}
+
+static bool
+nt_ready(void)
+{
+    if (!nt_start()) { return false; }
+    if (!nt_game_mode()) { printf("nt36523: game mode not accepted\n"); }
+    return true;
+}
+
 static void
 nt_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -441,8 +470,8 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
     unsigned pins[4] = { WIRED->data_in, WIRED->data_out, WIRED->clock, WIRED->chip_select };
     for (unsigned i = 0; i < 4; i++) { gpio_configure(pins[i], WIRED->bus_function[i], PULL_NONE, 6, false); }
     gpio_configure(WIRED->interrupt, 0, PULL_DOWN, 16, false);
-    if (!nt_identify() || !nt_start()) { goto done; }
-    printf("nt36523: ten contacts, polling every 8 ms\n");
+    if (!nt_identify() || !nt_ready()) { goto done; }
+    printf("nt36523: ten contacts, polling every %u us, game mode\n", nt_poll_interval_us());
     /*
      * The controller pulses its interrupt line low when a report is ready (falling edge, as the board's
      * tree says). The pin latches that edge, so a pulse between two looks is not missed, and the report
@@ -452,9 +481,8 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
     gpio_latch_falling(WIRED->interrupt);
     for (;;) {
         uint8_t d[65];
-        uint32_t interval_ms = nt_active_contacts() ? 4 : 8;
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
-            nt36523_sleep_ms(interval_ms);
+            nt36523_sleep_us(nt_poll_interval_us());
             continue;
         }
         bool ok = nt_read(NT_EVENT, d, sizeof(d));
@@ -466,7 +494,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
                     watchdog > 10 ? "its watchdog frames" : "the bus fails");
             }
             nt_release();
-            if (recoveries++ >= 3 || !nt_start()) { break; }
+            if (recoveries++ >= 3 || !nt_ready()) { break; }
             gpio_latch_falling(WIRED->interrupt);
             watchdog = failures = good_frames = 0;
         } else if (!recovery && ok) {
@@ -477,7 +505,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
             }
             (void)nt_report(d);     /* a frame with a bad checksum is dropped, the contacts kept */
         }
-        nt36523_sleep_ms(nt_active_contacts() ? 4 : 8);
+        nt36523_sleep_us(nt_poll_interval_us());
     }
 done:
     nt_release();
