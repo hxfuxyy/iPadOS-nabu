@@ -4598,15 +4598,17 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 		/* rows the GPU cannot take where they lie: a copy of them (-hakiosShadow:), made again when the surface
 		 * changes. Whatever writes the copy -- a kernel, or a pass drawing into it, which backboardd does with the
 		 * App Library's snapshot (4512-byte rows) whatever usage it asked for -- goes back into the surface when its
-		 * command buffer completes (-hakiosWriteBackShadow); a render target is given wherever the format takes one,
-		 * as over an aligned surface above */
+		 * command buffer completes (-hakiosWriteBackShadow) */
 		const MTLTextureUsage writes = [descriptor usage] & MTLTextureUsageShaderWrite;
-		MTLTextureUsage copyUsage = MTLTextureUsageShaderRead | writes | MTLTextureUsageRenderTarget;
+		MTLTextureUsage copyUsage = MTLTextureUsageShaderRead | writes;
+		if (IOSurfaceGetPlaneCount(surface) <= 1 || (usage & MTLTextureUsageRenderTarget) != 0) {
+			copyUsage |= MTLTextureUsageRenderTarget;
+		}
 		hakios_metal_texture *copy = hakios_metal_texture_new_levels(_gpu, 2, (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],
 									     (unsigned)[descriptor height], 1, (unsigned)copyUsage);
 
-		if (copy == NULL) {
-			copyUsage = MTLTextureUsageShaderRead | writes;
+		if (copy == NULL && (copyUsage & MTLTextureUsageRenderTarget) != 0) {
+			copyUsage &= ~MTLTextureUsageRenderTarget;
 			copy = hakios_metal_texture_new_levels(_gpu, 2, (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],
 							       (unsigned)[descriptor height], 1, (unsigned)copyUsage);
 		}
@@ -8767,7 +8769,7 @@ hm_spec_queue(void)
 
 	dispatch_once(&once, ^{
 		for (unsigned i = 0; i < HM_SPEC_QUEUES; i++) {
-			compiling[i] = dispatch_queue_create("hakios.metal.specialise", DISPATCH_QUEUE_SERIAL);
+			compiling[i] = dispatch_queue_create("hakios.metal.specialise", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
 		}
 	});
 	return compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES];
@@ -8780,7 +8782,7 @@ hm_spec_load_queue(void)
 	static dispatch_once_t once;
 
 	dispatch_once(&once, ^{
-		loading = dispatch_queue_create("hakios.metal.specialise.load", DISPATCH_QUEUE_SERIAL);
+		loading = dispatch_queue_create("hakios.metal.specialise.load", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
 	});
 	return loading;
 }

@@ -6685,6 +6685,41 @@ TEST(runtime_profile_a640_fullscreen_fetch_trials_shared_across_nearby_draw_coun
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
+TEST(runtime_profile_a640_gmem_plan_repeats_its_search_exactly) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    auto small = target(r, 600, 600, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    RenderPass both, one;
+    both.color0 = screen.get();
+    both.more[0].texture = aux.get();
+    one.color0 = small.get();
+    const auto same = [](const render::GmemPlan& a, const render::GmemPlan& b) {
+        return memcmp(a.base, b.base, sizeof a.base) == 0 && memcmp(a.room, b.room, sizeof a.room) == 0 &&
+               memcmp(a.bpp, b.bpp, sizeof a.bpp) == 0 && a.unplanned == b.unplanned && a.binW == b.binW &&
+               a.binH == b.binH && a.cols == b.cols && a.rows == b.rows && memcmp(a.area, b.area, sizeof a.area) == 0;
+    };
+    render::GmemPlan first[3], again[3];
+    const uint32_t likely[3] = {~0u, 1u, 3u};
+    for (uint32_t i = 0; i < 3; i++) CHECK(render::gmemPlan(both, &first[i], nullptr, likely[i]));
+    render::GmemPlan small0;
+    CHECK(render::gmemPlan(one, &small0, nullptr));
+    for (uint32_t round = 0; round < 12; round++) {
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(one, &p, nullptr));
+        CHECK(same(p, small0));
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        CHECK(render::gmemPlan(both, &again[i], nullptr, likely[i]));
+        CHECK(same(first[i], again[i]));
+    }
+    CHECK_EQ(first[0].tiles(), 50u);
+    CHECK_EQ(first[1].tiles(), 18u);
+    CHECK(first[1].tiles() < first[0].tiles());
+}
+
 TEST(runtime_profile_a640_splits_late_auxiliary_access_in_draw_order) {
     using namespace a6xx;
     if (deviceProfile().chipId != kA640Profile.chipId) return;

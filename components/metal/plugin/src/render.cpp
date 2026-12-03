@@ -1827,25 +1827,25 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
         if (a.texture == nullptr) continue;
         const Texture& t = *a.texture;
         const FormatInfo& f = t.info();
-        const std::string which = "colour attachment " + n(i) + " (" + f.name + " " + n(t.width()) + "x" + n(t.height()) + ")";
+        const auto which = [&] { return "colour attachment " + n(i) + " (" + f.name + " " + n(t.width()) + "x" + n(t.height()) + ")"; };
         if (t.samples() != 1 || f.depth || f.twoPlane || f.blockW != 1 || f.blockH != 1 || f.pvrtcBpp != 0 ||
             (f.bytesPerPixel != 4 && f.bytesPerPixel != 8) || f.element != kElemFloat) {
-            return refuse(why, which + ": GMEM takes single-sampled 4- and 8-byte float formats");
+            return refuse(why, which() + ": GMEM takes single-sampled 4- and 8-byte float formats");
         }
-        if (a.level >= t.levels()) return refuse(why, which + ": no such level");
+        if (a.level >= t.levels()) return refuse(why, which() + ": no such level");
         const TextureLevel L = t.level(a.level);
         if ((L.width != W || L.height != H) &&
             (deviceProfile().chipId != kA640Profile.chipId || t.compressed()))
-            return refuse(why, which + ": not the window's size, " + n(W) + "x" + n(H));
+            return refuse(why, which() + ": not the window's size, " + n(W) + "x" + n(H));
         if (deviceProfile().chipId == kA640Profile.chipId &&
             ((L.width > W && alignUp(W, deviceProfile().gmemAlignW) != W) ||
              (L.height > H && alignUp(H, deviceProfile().gmemAlignH) != H)))
-            return refuse(why, which + ": mixed-size window cuts an event-blit granule");
+            return refuse(why, which() + ": mixed-size window cuts an event-blit granule");
         const uint64_t base = t.levelAddress(a.level) + (a.slice != 0 ? uint64_t(a.slice) * t.sliceBytes() : 0);
         const uint64_t start = base - t.buffer()->gpuAddress();
         if (L.pitch < uint64_t(alignUp(W, deviceProfile().gmemAlignW)) * f.bytesPerPixel || L.pitch % 64 != 0 ||
             start + uint64_t(alignUp(H, deviceProfile().gmemAlignH)) * L.pitch > t.buffer()->length()) {
-            return refuse(why, which + ": rows without room for the event blit's granules past the edge");
+            return refuse(why, which() + ": rows without room for the event blit's granules past the edge");
         }
         if ((likely >> i) & 1) bytes += f.bytesPerPixel;
     }
@@ -1864,7 +1864,27 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
         p.room[i] = (uint32_t(uint64_t(deviceProfile().ccuColorOffsetGmem) * before / bytes) & ~0x3fffu) - p.base[i];
     }
     const uint32_t whole[4] = {0, 0, W - 1, H - 1};
-    if (deviceProfile().chipId == kA640Profile.chipId) {
+    struct Searched {
+        uint32_t chip = 0, w = 0, h = 0, likely = 0, unplanned = 0, bpp[kMaxColorOutputs] = {};
+        bool found = false;
+        GmemPlan plan;
+        bool same(const Searched& o) const {
+            return chip == o.chip && w == o.w && h == o.h && likely == o.likely && unplanned == o.unplanned &&
+                   std::equal(std::begin(bpp), std::end(bpp), std::begin(o.bpp));
+        }
+    };
+    thread_local Searched searched[8];
+    thread_local uint32_t searchedNext = 0;
+    Searched asked;
+    asked.chip = deviceProfile().chipId, asked.w = W, asked.h = H, asked.likely = likely, asked.unplanned = p.unplanned;
+    std::copy(std::begin(p.bpp), std::end(p.bpp), std::begin(asked.bpp));
+    const Searched* hit = nullptr;
+    for (const Searched& c : searched)
+        if (c.chip != 0 && c.same(asked)) hit = &c;
+    if (hit != nullptr && deviceProfile().chipId == kA640Profile.chipId) {
+        if (!hit->found) return refuse(why, "a bin too wide for GMEM");
+        p = hit->plan;
+    } else if (deviceProfile().chipId == kA640Profile.chipId) {
         GmemPlan best;
         uint32_t bestTiles = ~0u;
         for (uint32_t bw = deviceProfile().tileAlignW; bw <= deviceProfile().tileMaxW; bw += deviceProfile().tileAlignW) {
@@ -1890,6 +1910,9 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
                 bestTiles = candidate.tiles();
             }
         }
+        asked.found = bestTiles != ~0u;
+        asked.plan = best;
+        searched[searchedNext++ % 8] = asked;
         if (bestTiles == ~0u) return refuse(why, "a bin too wide for GMEM");
         p = best;
     }
