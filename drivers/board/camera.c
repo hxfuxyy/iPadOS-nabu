@@ -3096,8 +3096,9 @@ static LCK_GRP_DECLARE(darwin_lck_grp, "hakios-camera");
 static LCK_MTX_DECLARE(darwin_lock, &darwin_lck_grp);
 static struct {
 	uint8_t         state, sensor;
+	bool            full;
 	uint64_t        sequence, time;
-	uint32_t        exposure_lines, gain, frame_lines;
+	uint32_t        exposure_lines, gain, frame_lines, focus;
 } place[RING];
 static vm_offset_t ring;
 static uint64_t ring_bytes, ring_tables_bytes, ring_place_bytes;
@@ -3128,6 +3129,9 @@ static volatile unsigned darwin_switch_to;         /* 1 + the sensor's index; 0:
 static uint32_t darwin_switch_mode;
 static uint32_t nabu_camera_session, nabu_capture_session;
 static unsigned nabu_camera_failures;
+static unsigned nabu_active_sensor;
+static bool nabu_still_pending;
+static uint64_t nabu_full_slot_bytes;
 
 static uint64_t
 darwin_ms(void)
@@ -3638,6 +3642,9 @@ camdev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused
 	if (nabu_camera_mode == 3) {
 		__atomic_add_fetch(&nabu_camera_session, 1, __ATOMIC_RELAXED);
 		nabu_camera_failures = 0;
+		nabu_still_pending = false;
+		darwin_ask.focus_pending = false;
+		darwin_given = darwin_frames_done;
 	}
 	lck_mtx_unlock(&darwin_lock);
 	wakeup(DARWIN_OPEN_CHANNEL);
@@ -3645,7 +3652,13 @@ camdev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused
 	return 0;
 }
 
-static void nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor);
+static void nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor, bool full);
+
+static vm_offset_t
+nabu_ring_slot(unsigned slot)
+{
+	return ring + (slot == 0 ? 0 : nabu_full_slot_bytes + (slot - 1) * ring_place_bytes);
+}
 
 static int
 camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
@@ -3669,7 +3682,14 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 		b = -1;
 		for (int i = 0; i < RING; i++) {
-			if (place[i].state == PLACE_READY && place[i].sequence > darwin_given && (b < 0 || place[i].sequence > place[b].sequence)) {
+			if (place[i].state != PLACE_READY || place[i].sequence <= darwin_given) {
+				continue;
+			}
+			if (nabu_camera_mode == 3 && place[i].full) {
+				b = i;
+				break;
+			}
+			if (b < 0 || place[i].sequence > place[b].sequence) {
 				b = i;
 			}
 		}
@@ -3695,13 +3715,14 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	place[b].state = PLACE_READING;
 	darwin_given = place[b].sequence;
 	darwin_readers++;
-	at = ring + (uint64_t)b * ring_place_bytes;    /* (taken while the ring cannot change) */
+	at = nabu_camera_mode == 3 ? nabu_ring_slot((unsigned)b) : ring + (uint64_t)b * ring_place_bytes;
 	frame_bytes = ring_frame_bytes;
 	bzero(&f, sizeof(f));
 	memcpy(f.magic, HAKIOS_CAMERA_MAGIC, 8);
 	f.header_bytes = sizeof(f);
 	if (nabu_camera_mode == 3) {
-		nabu_darwin_frame(&f, place[b].sensor);
+		nabu_darwin_frame(&f, place[b].sensor, place[b].full);
+		f.focus = place[b].focus;
 		f.exposure_lines = place[b].exposure_lines;
 		f.gain = place[b].gain;
 		frame_bytes = f.stride * f.height;
@@ -3812,16 +3833,32 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	if ((error = uiomove((caddr_t)&c, sizeof(c), uio)) != 0) {
 		return error;           /* (the writer's memory could not be read: its own error, not "invalid") */
 	}
-	if (nabu_camera_mode == 3 && c.command != HAKIOS_CAMERA_KEEP && c.command != HAKIOS_CAMERA_EXPOSURE) {
-		if (c.command != HAKIOS_CAMERA_SENSOR || c.a >= 2) {
+	if (nabu_camera_mode == 3 && c.command == HAKIOS_CAMERA_SENSOR) {
+		if (c.a >= 2) {
 			return ENOTSUP;
 		}
 		lck_mtx_lock(&darwin_lock);
-		darwin_switch_to = c.a + 1;
-		darwin_given = darwin_frames_done;
+		if (c.a == 0 && c.b == 1) {
+			if (nabu_full_slot_bytes == ring_place_bytes) {
+				error = ENOSPC;
+			} else if (!darwin_open || !darwin_streaming || darwin_switch_to || nabu_active_sensor != c.a) {
+				error = EAGAIN;
+			} else if (nabu_still_pending || place[0].state == PLACE_READING ||
+			    (place[0].full && place[0].state == PLACE_READY && place[0].sequence > darwin_given)) {
+				error = EBUSY;
+			} else {
+				nabu_still_pending = true;
+				darwin_given = darwin_frames_done;
+			}
+		} else {
+			nabu_still_pending = false;
+			darwin_ask.focus_pending = false;
+			darwin_switch_to = c.a + 1;
+			darwin_given = darwin_frames_done;
+		}
 		lck_mtx_unlock(&darwin_lock);
 		wakeup(DARWIN_OPEN_CHANNEL);
-		return 0;
+		return error;
 	}
 	if (c.command == HAKIOS_CAMERA_EXPOSURE) {
 		lck_mtx_lock(&darwin_lock);
@@ -3837,6 +3874,10 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	}
 	if (c.command == HAKIOS_CAMERA_FOCUS) {
 		lck_mtx_lock(&darwin_lock);
+		if (nabu_camera_mode == 3 && (!darwin_open || !darwin_streaming || darwin_switch_to || nabu_active_sensor != 0)) {
+			lck_mtx_unlock(&darwin_lock);
+			return ENOTSUP;
+		}
 		darwin_ask.focus = c.a;
 		darwin_ask.focus_pending = true;
 		lck_mtx_unlock(&darwin_lock);

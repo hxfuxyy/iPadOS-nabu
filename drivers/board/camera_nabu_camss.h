@@ -20,12 +20,19 @@
 #define NABU_HEIGHT             1232
 #define NABU_STRIDE             RAW10_STRIDE(NABU_WIDTH)
 #define NABU_FRAME_BYTES        (NABU_STRIDE * NABU_HEIGHT)
-#define NABU_DMA_ALIGN          0x400000 /* one frame fits without crossing an SMMU L1 region */
+#define NABU_DMA_ALIGN          0x400000
 #define NABU_FRONT_PHY          1
 #define NABU_REAR_PHY           0
 #define NABU_REAR_WIDTH         2104
 #define NABU_REAR_HEIGHT        1560
 #define NABU_REAR_FRAME_BYTES   (RAW10_STRIDE(NABU_REAR_WIDTH) * NABU_REAR_HEIGHT)
+#define NABU_FULL_WIDTH         4208
+#define NABU_FULL_HEIGHT        3120
+#define NABU_FULL_FRAME_BYTES   (RAW10_STRIDE(NABU_FULL_WIDTH) * NABU_FULL_HEIGHT)
+#define NABU_VAF_GPIO           29
+#define NABU_VCM_ADDRESS        0x0c
+#define NABU_VCM_MAX            608
+#define NABU_VCM_DEFAULT        253
 #define NABU_DMA_FILL           0xa5
 #define NABU_OV8856_TEST_PATTERN 0x5e00
 #define NABU_OV13B10_TEST_PATTERN 0x5080
@@ -51,6 +58,16 @@ static const struct nabu_capture_mode {
 		NABU_OV8856_TEST_PATTERN, 0x5ea, 0x80, 0x7ff, 4, 6, 6, 1, 22130,
 	},
 };
+
+static const struct nabu_capture_mode nabu_full_mode = {
+	"OV13B10", nabu_ov13b10_init, nabu_ov13b10_full, sizeof(nabu_ov13b10_init) / sizeof(nabu_ov13b10_init[0]),
+	sizeof(nabu_ov13b10_full) / sizeof(nabu_ov13b10_full[0]), NABU_FULL_WIDTH, NABU_FULL_HEIGHT, 4, 0x3210, 21,
+	NABU_OV13B10_TEST_PATTERN, 0x18f8, 0x100, 0xf80, 0, 4, 8, 1, 10499,
+};
+
+static uint32_t nabu_focus_position = HAKIOS_CAMERA_NO_FOCUS;
+static uint32_t nabu_vaf_cfg, nabu_vaf_io;
+static bool nabu_vaf_on;
 
 static struct {
 	uint32_t l3, mx, old_ife_gdsc, dma_address, dma_slot_bytes, dma_slots;
@@ -392,6 +409,117 @@ nabu_sensor_write(struct bus *bus, uint8_t addr, uint16_t reg, uint8_t value)
 	return true;
 }
 
+static bool
+nabu_vcm_reg(struct bus *bus, uint8_t reg, uint8_t value)
+{
+	const uint8_t data[] = { reg, value };
+
+	return i2c_transfer(bus, NABU_VCM_ADDRESS, data, sizeof(data), NULL, 0);
+}
+
+static bool
+nabu_vcm_status(struct bus *bus, uint8_t *status)
+{
+	const uint8_t reg = 0x05;
+
+	return i2c_transfer(bus, NABU_VCM_ADDRESS, &reg, 1, status, 1);
+}
+
+static bool
+nabu_vcm_move(struct bus *bus, uint32_t position)
+{
+	const uint8_t data[] = { 0x03, position >> 8, position & 0xff };
+
+	for (unsigned i = 0; i < 10 && !leaving; i++) {
+		uint8_t status;
+
+		if (!nabu_vcm_status(bus, &status)) {
+			return false;
+		}
+		if (!(status & 1)) {
+			if (!i2c_transfer(bus, NABU_VCM_ADDRESS, data, sizeof(data), NULL, 0)) {
+				return false;
+			}
+			nabu_focus_position = position;
+			return true;
+		}
+		wait_ms(1);
+	}
+	return false;
+}
+
+static void
+nabu_vcm_power_off(void)
+{
+	wr(GPIO_IO(NABU_VAF_GPIO), nabu_vaf_io & IO_LATCH);
+	wr(GPIO_CFG(NABU_VAF_GPIO), nabu_vaf_cfg);
+	nabu_vaf_on = false;
+	nabu_focus_position = HAKIOS_CAMERA_NO_FOCUS;
+}
+
+static void
+nabu_vcm_down(struct bus *bus)
+{
+	if (!nabu_vaf_on) {
+		return;
+	}
+	while (!leaving && nabu_focus_position != HAKIOS_CAMERA_NO_FOCUS && nabu_focus_position > 0) {
+		if (!nabu_vcm_move(bus, nabu_focus_position > 48 ? nabu_focus_position - 48 : 0)) {
+			break;
+		}
+		wait_ms(2);
+	}
+	if (!leaving) {
+		(void)nabu_vcm_reg(bus, 0x02, 1);
+	}
+	nabu_vcm_power_off();
+}
+
+static void
+nabu_vcm_up(struct bus *bus)
+{
+	uint8_t status;
+
+	nabu_vaf_cfg = rd(GPIO_CFG(NABU_VAF_GPIO));
+	nabu_vaf_io = rd(GPIO_IO(NABU_VAF_GPIO));
+	nabu_gpio_output(NABU_VAF_GPIO, nabu_vaf_cfg, true);
+	nabu_vaf_on = true;
+	wait_ms(1);
+	if (leaving || !nabu_vcm_status(bus, &status)) {
+		say("camera: CN3927 status read at 0x0c failed\n");
+		nabu_vcm_power_off();
+		return;
+	}
+	if (!nabu_vcm_reg(bus, 0xed, 0xab) || !nabu_vcm_reg(bus, 0x02, 1) || !nabu_vcm_reg(bus, 0x02, 0)) {
+		goto failed;
+	}
+	spin_us(100);
+	if (nabu_vcm_reg(bus, 0x06, 0x84) && nabu_vcm_reg(bus, 0x07, 1) &&
+	    nabu_vcm_reg(bus, 0x08, 0x59) && nabu_vcm_move(bus, NABU_VCM_DEFAULT)) {
+		say("camera: CN3927 at CCI0 master 0 address 0x0c, GPIO29 VAF enabled, lens at %u\n", nabu_focus_position);
+		return;
+	}
+failed:
+	say("camera: CN3927 at 0x0c did not acknowledge initialization\n");
+	nabu_vcm_down(bus);
+}
+
+static void
+nabu_update_focus(struct bus *bus)
+{
+	lck_mtx_lock(&darwin_lock);
+	bool pending = darwin_ask.focus_pending && !darwin_switch_to;
+	uint32_t position = MIN(darwin_ask.focus, (uint32_t)NABU_VCM_MAX);
+	darwin_ask.focus_pending = false;
+	lck_mtx_unlock(&darwin_lock);
+
+	if (pending && nabu_focus_position != HAKIOS_CAMERA_NO_FOCUS && position != nabu_focus_position &&
+	    !nabu_vcm_move(bus, position)) {
+		say("camera: CN3927 focus write failed\n");
+		nabu_vcm_down(bus);
+	}
+}
+
 static struct {
 	uint32_t lines, gain;
 } nabu_exposure[2] = {
@@ -479,6 +607,7 @@ nabu_dma_alloc(uint32_t frame_bytes)
 	uint64_t pa = kvtophys(frames);
 
 	if (!pa || (pa & (NABU_DMA_ALIGN - 1)) || pa + frames_bytes > (1ull << 32) ||
+	    (pa >> 30) != ((pa + frames_bytes - 1) >> 30) ||
 	    kvtophys(frames + frames_bytes - PAGE_SIZE) != pa + frames_bytes - PAGE_SIZE) {
 		say("camera: sensor DMA allocation is outside the supported range (%#llx)\n", pa);
 		kmem_free(kernel_map, frames, frames_bytes);
@@ -645,57 +774,64 @@ nabu_arm_write_master(uint32_t frame_bytes)
 	return ife_config(nabu_camss.dma_address, frame_bytes, 0);
 }
 
-static void
-nabu_capture(struct bus *bus, uint8_t address)
+static bool
+nabu_session_active(void)
 {
-	const struct nabu_capture_mode *mode = &nabu_capture_modes[hw->csiphy];
+	return !leaving && darwin_open && !darwin_switch_to &&
+	       __atomic_load_n(&nabu_camera_session, __ATOMIC_RELAXED) == nabu_capture_session;
+}
+
+static bool
+nabu_still_requested(void)
+{
+	lck_mtx_lock(&darwin_lock);
+	bool requested = nabu_still_pending;
+	lck_mtx_unlock(&darwin_lock);
+	return requested;
+}
+
+static bool
+nabu_stream_mode(struct bus *bus, uint8_t address, const struct nabu_capture_mode *mode, uint32_t pattern, uint32_t target, uint64_t idle_grace)
+{
 	const uint32_t stride = RAW10_STRIDE(mode->width);
 	const uint32_t frame_bytes = stride * mode->height;
+	const bool serve = nabu_camera_mode == 3, full = mode == &nabu_full_mode;
 	unsigned completed = 0;
-	uint32_t pattern = 0, target = 1;
-	(void)PE_parse_boot_argn("cam_pattern", &pattern, sizeof(pattern));
-	/* cam_burst=N measures up to 16 consecutive frame completions, retaining only the last frame. */
-	(void)PE_parse_boot_argn("cam_burst", &target, sizeof(target));
-	target = MIN(16u, MAX(1u, target));
 
-	csiphy = ml_io_map(NABU_CSIPHY0_PHYS + 0x1000 * hw->csiphy, 0x1000);
-	csid = ml_io_map(NABU_CSID0_PHYS, 0x1000);
-	ife = ml_io_map(NABU_IFE0_PHYS, 0x4000);
-	if (!csiphy || !csid || !ife) {
-		say("camera: could not map CSIPHY%u, CSID0 or IFE0\n", hw->csiphy);
-		return;
-	}
 	if (!nabu_sensor_program(bus, address, mode)) {
-		return;
+		return false;
 	}
 	if (nabu_camera_mode == 3 && pattern == 0 &&
 	    !nabu_set_exposure(bus, address, mode, nabu_exposure[hw->csiphy].lines, nabu_exposure[hw->csiphy].gain)) {
 		say("camera: %s initial exposure did not acknowledge\n", mode->chip);
-		return;
+		return false;
 	}
 	if (pattern == 1) {
 		if (!nabu_sensor_write(bus, address, mode->pattern_reg, NABU_COLOR_BARS)) {
-			return;
+			return false;
 		}
 		say("camera: %s sensor color bars enabled\n", mode->chip);
 	}
-	if (!nabu_camss_clocks_up() || !nabu_dma_up(frame_bytes) || leaving) {
-		return;
+	if (leaving) {
+		return false;
+	}
+	if (full) {
+		memset((void *)frames, NABU_DMA_FILL, frame_bytes);
+		hakios_cache_flush(frames, frames + round_page(frame_bytes));
 	}
 	nabu_csiphy_up(mode);
 	if (!nabu_csid_up(mode)) {
 		nabu_camss_status();
-		return;
+		return false;
 	}
 	if (!nabu_arm_write_master(frame_bytes) || leaving) {
 		nabu_camss_status();
-		return;
+		return false;
 	}
 	bool started = nabu_sensor_write(bus, address, 0x0100, 1);
 
 	if (started) {
 		say("camera: %s streaming, waiting for IFE0 WM0 frame done\n", mode->chip);
-		bool serve = nabu_camera_mode == 3;
 		if (serve) {
 			lck_mtx_lock(&darwin_lock);
 			darwin_streaming = true;
@@ -706,13 +842,11 @@ nabu_capture(struct bus *bus, uint8_t address)
 		bool queued_next = false;
 		for (unsigned i = 0; !leaving; i++) {
 			uint64_t now = darwin_ms();
-			if (serve ? (!darwin_open || darwin_switch_to ||
-			    __atomic_load_n(&nabu_camera_session, __ATOMIC_RELAXED) != nabu_capture_session ||
-			    now - last_frame > FRAME_TIMEOUT_MS ||
-			    now - darwin_last_read > IDLE_MS) : i >= (target == 1 ? 500u : 1500u)) {
+			if (serve ? (!nabu_session_active() || now - last_frame > FRAME_TIMEOUT_MS ||
+			    (now > idle_grace && now - darwin_last_read > IDLE_MS)) : i >= (target == 1 ? 500u : 1500u)) {
 				break;
 			}
-			if (serve && nabu_camss.dma_slots > 1 && !queued_next &&
+			if (serve && !full && nabu_camss.dma_slots > 1 && !queued_next &&
 			    (rd(ife + IFE_REG_UPDATE) & 2) == 0) {
 				wr(ife + WM0_IMAGE_ADDR,
 				    nabu_camss.dma_address + (active_buf ^ 1u) * nabu_camss.dma_slot_bytes);
@@ -720,7 +854,10 @@ nabu_capture(struct bus *bus, uint8_t address)
 				queued_next = true;
 			}
 			if (rd(ife + BUS_IRQ_STATUS1) & NABU_IFE_WM0_DONE) {
-				if (!serve && ++completed == target) {
+				if (serve && !full && nabu_still_requested()) {
+					break;
+				}
+				if ((!serve || full) && ++completed == target) {
 					break;
 				}
 				wr(ife + BUS_IRQ_CLEAR1, NABU_IFE_WM0_DONE);
@@ -730,7 +867,7 @@ nabu_capture(struct bus *bus, uint8_t address)
 					break;
 				}
 				unsigned done_buf = active_buf;
-				if (serve && nabu_camss.dma_slots > 1) {
+				if (serve && !full && nabu_camss.dma_slots > 1) {
 					if (!queued_next) {
 						wr(ife + WM0_IMAGE_ADDR,
 						    nabu_camss.dma_address + (active_buf ^ 1u) * nabu_camss.dma_slot_bytes);
@@ -742,30 +879,98 @@ nabu_capture(struct bus *bus, uint8_t address)
 					wr(ife + WM0_IMAGE_ADDR, nabu_camss.dma_address);
 					wr(ife + IFE_REG_UPDATE, 2);
 				}
+				if (full) {
+					last_frame = now;
+					continue;
+				}
 				if (serve) {
 					last_frame = now;
-					nabu_publish_frame(frames + (uint64_t)done_buf * nabu_camss.dma_slot_bytes, frame_bytes);
+					nabu_publish_frame(frames + (uint64_t)done_buf * nabu_camss.dma_slot_bytes, frame_bytes, false);
 					if (pattern == 0) {
 						nabu_update_exposure(bus, address, mode);
+						if (hw->csiphy == NABU_REAR_PHY) {
+							nabu_update_focus(bus);
+						}
 					}
 				}
 			}
 			wait_ms(1);
 		}
 	}
-	if (nabu_camera_mode != 3 && (completed != target || target > 1)) {
+	if (!serve || !started || (full && completed != target)) {
+		nabu_camss_status();
+	}
+	if (!serve && (completed != target || target > 1)) {
 		say("camera: %s completed %u of %u requested frames\n", mode->chip, completed, target);
 	}
-	nabu_camss_status();
 	if (!leaving) {
-		/* Attempt standby even after a lost stream-on ACK. */
 		if (!nabu_sensor_write(bus, address, 0x0100, 0)) {
 			gpio_set(hw->reset, false);
+			return false;
 		}
-		if (nabu_camss_stop() && nabu_camera_mode != 3 && completed == target) {
-			nabu_frame_log(mode, stride, frame_bytes);
+		if (nabu_camss_stop()) {
+			if (!serve && completed == target) {
+				nabu_frame_log(mode, stride, frame_bytes);
+			}
+			if (full && completed == target && nabu_session_active()) {
+				hakios_cache_invalidate(frames, frames + round_page(frame_bytes));
+				const uint8_t *raw = (const void *)frames;
+
+				if (nabu_frame_changed(raw, 0) && nabu_frame_changed(raw, (mode->height - 1) * stride)) {
+					return nabu_publish_frame(frames, frame_bytes, true);
+				}
+			}
+			return !full && started;
 		}
 	}
+	return false;
+}
+
+static void
+nabu_capture(struct bus *bus, uint8_t address)
+{
+	const struct nabu_capture_mode *mode = &nabu_capture_modes[hw->csiphy];
+	uint32_t pattern = 0, target = 1;
+
+	(void)PE_parse_boot_argn("cam_pattern", &pattern, sizeof(pattern));
+	(void)PE_parse_boot_argn("cam_burst", &target, sizeof(target));
+	target = MIN(16u, MAX(1u, target));
+
+	csiphy = ml_io_map(NABU_CSIPHY0_PHYS + 0x1000 * hw->csiphy, 0x1000);
+	csid = ml_io_map(NABU_CSID0_PHYS, 0x1000);
+	ife = ml_io_map(NABU_IFE0_PHYS, 0x4000);
+	if (!csiphy || !csid || !ife) {
+		say("camera: could not map CSIPHY%u, CSID0 or IFE0\n", hw->csiphy);
+		return;
+	}
+	if (!nabu_camss_clocks_up() || !nabu_dma_up(RAW10_STRIDE(mode->width) * mode->height) || leaving) {
+		return;
+	}
+	if (nabu_camera_mode == 3 && hw->csiphy == NABU_REAR_PHY && pattern == 0) {
+		nabu_vcm_up(bus);
+	}
+	uint64_t idle_grace = 0;
+
+	while (nabu_stream_mode(bus, address, mode, pattern, target, idle_grace) &&
+	    nabu_camera_mode == 3 && nabu_session_active()) {
+		if (!nabu_still_requested()) {
+			break;
+		}
+		say("camera: OV13B10 switching to %ux%u for still capture\n", NABU_FULL_WIDTH, NABU_FULL_HEIGHT);
+		bool captured = nabu_stream_mode(bus, address, &nabu_full_mode, pattern, 3, idle_grace);
+
+		idle_grace = darwin_ms() + 3 * IDLE_MS;
+
+		lck_mtx_lock(&darwin_lock);
+		nabu_still_pending = false;
+		lck_mtx_unlock(&darwin_lock);
+		if (!nabu_camss_stop() || !nabu_session_active()) {
+			break;
+		}
+		say("camera: OV13B10 %s, restoring %ux%u preview\n", captured ? "still captured" : "still failed",
+		    mode->width, mode->height);
+	}
+	nabu_vcm_down(bus);
 }
 
 static bool

@@ -100,14 +100,14 @@ nabu_vio(bool on)
 	return ok;
 }
 
-static void nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes);
+static bool nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full);
 
 #include "camera_nabu_camss.h"
 
 static void
-nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor)
+nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor, bool full)
 {
-	const struct nabu_capture_mode *mode = &nabu_capture_modes[sensor];
+	const struct nabu_capture_mode *mode = full ? &nabu_full_mode : &nabu_capture_modes[sensor];
 
 	f->width = mode->width;
 	f->height = mode->height;
@@ -121,24 +121,24 @@ nabu_darwin_frame(struct hakios_camera_frame *f, unsigned sensor)
 	f->frame_lines = f->frame_lines_min = f->frame_lines_max = mode->frame_lines;
 	f->margin = mode->margin;
 	f->sensor = sensor;
-	f->focus = HAKIOS_CAMERA_NO_FOCUS;
 	f->darwin_back = NABU_REAR_PHY;
 	f->darwin_front = NABU_FRONT_PHY;
 	strlcpy(f->chip, mode->chip, sizeof(f->chip));
 }
 
-static void
-nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes)
+static bool
+nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes, bool full)
 {
 	int slot = -1;
 
 	lck_mtx_lock(&darwin_lock);
-	if (darwin_switch_to) {
+	if (!nabu_session_active() || (full ? frame_bytes > nabu_full_slot_bytes : nabu_still_pending)) {
 		lck_mtx_unlock(&darwin_lock);
-		return;
+		return false;
 	}
-	for (int i = 0; i < RING; i++) {
+	for (int i = 0; i < (full ? 1 : RING); i++) {
 		if (place[i].state != PLACE_READING &&
+		    !(place[i].state == PLACE_READY && place[i].full && place[i].sequence > darwin_given) &&
 		    (slot < 0 || place[i].sequence < place[slot].sequence)) {
 			slot = i;
 		}
@@ -148,15 +148,20 @@ nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes)
 	}
 	lck_mtx_unlock(&darwin_lock);
 	if (slot < 0) {
-		return;
+		return false;
 	}
+	vm_offset_t dst = nabu_ring_slot((unsigned)slot);
+
 	hakios_cache_invalidate(src, src + round_page(frame_bytes));
-	memcpy((void *)(ring + (uint64_t)slot * ring_place_bytes), (const void *)src, frame_bytes);
+	memcpy((void *)dst, (const void *)src, frame_bytes);
 	lck_mtx_lock(&darwin_lock);
-	if (darwin_switch_to) {
+	bool published = nabu_session_active() && (full || !nabu_still_pending);
+	if (!published) {
 		place[slot].state = PLACE_FREE;
 	} else {
 		place[slot].sensor = hw->csiphy;
+		place[slot].full = full;
+		place[slot].focus = nabu_focus_position;
 		place[slot].exposure_lines = nabu_exposure[hw->csiphy].lines;
 		place[slot].gain = nabu_exposure[hw->csiphy].gain;
 		place[slot].time = mach_absolute_time();
@@ -165,6 +170,7 @@ nabu_publish_frame(vm_offset_t src, uint32_t frame_bytes)
 	}
 	lck_mtx_unlock(&darwin_lock);
 	wakeup(&darwin_frames_done);
+	return published;
 }
 
 static bool
@@ -172,6 +178,9 @@ nabu_camera_down(void)
 {
 	bool ok = true;
 
+	if (leaving && nabu_vaf_on) {
+		nabu_vcm_power_off();
+	}
 	if (nabu_pins_saved) {
 		gpio_set(hw->reset, false);
 	}
@@ -293,12 +302,19 @@ nabu_serve_darwin(void)
 	unsigned sensor = NABU_FRONT_PHY;
 
 	ring_place_bytes = round_page(NABU_REAR_FRAME_BYTES);
-	ring_bytes = RING * ring_place_bytes;
-	if (kmem_alloc(kernel_map, &ring, ring_bytes, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
-	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-		give_up("no memory for Nabu camera frames");
-		wakeup(&darwin_frames_done);
-		return;
+	nabu_full_slot_bytes = frames_bytes >= NABU_FULL_FRAME_BYTES ? round_page(NABU_FULL_FRAME_BYTES) : ring_place_bytes;
+	for (;;) {
+		ring_bytes = (RING - 1) * ring_place_bytes + nabu_full_slot_bytes;
+		if (kmem_alloc(kernel_map, &ring, ring_bytes, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+		    VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
+			break;
+		}
+		if (nabu_full_slot_bytes == ring_place_bytes) {
+			give_up("no memory for Nabu camera frames");
+			wakeup(&darwin_frames_done);
+			return;
+		}
+		nabu_full_slot_bytes = ring_place_bytes;
 	}
 	say("camera: Nabu front and rear streams ready for /dev/hakios-camera\n");
 	while (!leaving && !broken) {
@@ -311,9 +327,12 @@ nabu_serve_darwin(void)
 			darwin_switch_to = 0;
 			darwin_given = darwin_frames_done;
 		}
+		nabu_active_sensor = sensor;
 		nabu_capture_session = __atomic_load_n(&nabu_camera_session, __ATOMIC_RELAXED);
 		darwin_wanted = false;
 		darwin_ask.pending = false;
+		darwin_ask.focus_pending = false;
+		nabu_still_pending = false;
 		lck_mtx_unlock(&darwin_lock);
 		if (leaving) {
 			break;
@@ -413,7 +432,8 @@ nabu_camera_init(void)
 	nabu_camera = true;
 	nabu_camera_mode = enabled;
 	if (enabled == 3) {
-		if (!nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
+		if (!nabu_dma_alloc(NABU_FULL_FRAME_BYTES + PLACE_SPARE) &&
+		    !nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
 		    !nabu_dma_alloc(NABU_REAR_FRAME_BYTES)) {
 			nabu_camera = false;
 			return;
