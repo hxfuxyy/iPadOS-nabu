@@ -192,7 +192,7 @@ diff --git a/bsd/kern/kern_credential.c b/bsd/kern/kern_credential.c
 diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
 --- a/bsd/kern/kern_event.c
 +++ b/bsd/kern/kern_event.c
-@@ -8912,22 +8912,26 @@
+@@ -8912,22 +8912,26 @@ kev_post_msg_internal(struct kev_msg *event_msg, int wait)
  	}
  #endif /* SKYWALK && XNU_TARGET_OS_OSX */
  
@@ -905,7 +905,29 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7789,11 +8237,25 @@ handle_mac_transition:
+@@ -7463,6 +7915,9 @@ exec_check_permissions(struct image_params *imgp)
+ #if CONFIG_MACF
+ 	error = mac_vnode_check_exec(imgp->ip_vfs_context, vp, imgp);
+ 	if (error) {
++		char hk_line[160];
++		snprintf(hk_line, sizeof(hk_line), "hakios: exec %s: refused by a MAC policy (error %d)\n", imgp->ip_strings ? imgp->ip_strings : "?", error);
++		loader_log_line(hk_line);
+ 		return error;
+ 	}
+ #endif
+@@ -7474,6 +7929,11 @@ exec_check_permissions(struct image_params *imgp)
+ 		action |= KAUTH_VNODE_READ_DATA;
+ 	}
+ 	if ((error = vnode_authorize(vp, NULL, action, imgp->ip_vfs_context)) != 0) {
++		char hk_line[200];
++		snprintf(hk_line, sizeof(hk_line), "hakios: exec %s: no execute permission (error %d): mode %o owner %u:%u, mount flags %#llx, uid %d\n",
++		    imgp->ip_strings ? imgp->ip_strings : "?", error, vap->va_mode & 07777, vap->va_uid, vap->va_gid,
++		    (unsigned long long)vp->v_mount->mnt_flag, kauth_getuid());
++		loader_log_line(hk_line);
+ 		return error;
+ 	}
+ 
+@@ -7789,11 +8249,25 @@ handle_mac_transition:
  	 * Also, ensure we always see a modified identity version (rdar://129775819).
  	 */
  	int previous_pid_version = proc_get_ro(p)->p_idversion;
@@ -936,7 +958,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	task_set_uniqueid(proc_task(p));
  
  	/*
-@@ -8767,6 +9229,11 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -8767,6 +9241,11 @@ process_signature(proc_t p, struct image_params *imgp)
  	}
  
  done:
