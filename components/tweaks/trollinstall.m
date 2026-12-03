@@ -330,6 +330,15 @@ static NSString *identifier(NSString *app)
 {
     return [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]][@"CFBundleIdentifier"];
 }
+static BOOL machO(NSString *path)
+{
+    uint32_t magic = 0;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY|O_CLOEXEC);
+    if (fd < 0) return NO;
+    BOOL ok = read(fd, &magic, sizeof(magic)) == sizeof(magic);
+    close(fd);
+    return ok && (magic == MH_MAGIC_64 || magic == MH_MAGIC || magic == FAT_CIGAM || magic == FAT_CIGAM_64);
+}
 static void openUp(NSString *dir, NSString *app, NSString *exe)
 {
     chmod(dir.fileSystemRepresentation, 0755);
@@ -340,9 +349,10 @@ static void openUp(NSString *dir, NSString *app, NSString *exe)
         struct stat st;
         if (lstat(path.fileSystemRepresentation, &st)) continue;
         if (S_ISDIR(st.st_mode)) chmod(path.fileSystemRepresentation, 0755);
-        else if (S_ISREG(st.st_mode)) chmod(path.fileSystemRepresentation, (st.st_mode & 0111) ? 0755 : 0644);
+        else if (S_ISREG(st.st_mode)) chmod(path.fileSystemRepresentation, (st.st_mode & 0111) || machO(path) ? 0755 : 0644);
     }
     NSString *path = [app stringByAppendingPathComponent:exe];
+    chmod(path.fileSystemRepresentation, 0755);
     for (NSString *at = path; at.length > 1; at = at.stringByDeletingLastPathComponent) {
         struct stat st;
         if (stat(at.fileSystemRepresentation, &st)) { say("trollinstall: %s: errno %d\n", at.fileSystemRepresentation, errno); continue; }
