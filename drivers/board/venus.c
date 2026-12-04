@@ -1175,6 +1175,7 @@ venus_unstream(struct venus *v)
 		venus_write(v->gr1 + SMMU_CBAR(v->context), v->old_cbar);
 		venus_write(v->gr1 + SMMU_CBA2R(v->context), v->old_cba2r);
 		venus_write(v->cb + SMMU_CB_SCTLR, v->old_cb[0]);
+		v->stream_changed = false;
 		hakios_say("venus: SMMU match and context restored\n");
 	} else {
 		hakios_say("venus: SMMU restore match %u context %u: SMR %#x expected %#x, S2CR %#x expected %#x, SCTLR %#x, TLB sync %s\n",
@@ -1265,6 +1266,7 @@ struct venus_stream_session {
 	bool started;
 	bool draining;
 	bool eos_seen;
+	bool faulted;
 	uint32_t session_id;
 	uint32_t codec;
 	uint32_t width;
@@ -1331,7 +1333,7 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	}
 	const struct venus_hfi_flush flush = venus_session_flush(s->session_id, VENUS_FLUSH_ALL);
 	if (!venus_send(&s->hw, flush.words) ||
-	    venus_receive(&s->hw, VENUS_FLUSH_DONE, s->session_id, s->packet) < 4) {
+	    venus_receive(&s->hw, VENUS_FLUSH_DONE, s->session_id, s->packet) < 4 || s->packet[3]) {
 		return false;
 	}
 	venus_unmap_payload(&s->hw);
@@ -1355,8 +1357,12 @@ venus_stream_pump(struct venus_stream_session *s)
 {
 	for (;;) {
 		int n = venus_read_message(&s->hw, s->packet);
-		if (n <= 0) {
-			return n;
+		if (n < 0) {
+			s->faulted = true;
+			return -1;
+		}
+		if (n == 0) {
+			return 0;
 		}
 		if (n < 3 || s->packet[2] != s->session_id) {
 			continue;
@@ -1416,6 +1422,7 @@ venus_stream_pump(struct venus_stream_session *s)
 					s->height = s->packet[9];
 				}
 				if (!venus_stream_reconfigure(s, s->packet[4])) {
+					s->faulted = true;
 					return -1;
 				}
 			}
@@ -1429,16 +1436,20 @@ venus_stream_pump(struct venus_stream_session *s)
 static void
 venus_stream_teardown(struct venus_stream_session *s)
 {
-	if (s->started) {
-		(void)venus_session_command(&s->hw, s->session_id, s->packet, VENUS_SESSION_STOP, VENUS_STOP_DONE);
-		(void)venus_session_command(&s->hw, s->session_id, s->packet,
-		    VENUS_SESSION_RELEASE_RESOURCES, VENUS_RELEASE_RESOURCES_DONE);
-		s->started = false;
+	if (!s->faulted) {
+		if (s->started) {
+			(void)venus_session_command(&s->hw, s->session_id, s->packet, VENUS_SESSION_STOP, VENUS_STOP_DONE);
+			(void)venus_session_command(&s->hw, s->session_id, s->packet,
+			    VENUS_SESSION_RELEASE_RESOURCES, VENUS_RELEASE_RESOURCES_DONE);
+			s->started = false;
+		}
+		if (s->session_open) {
+			(void)venus_session_command(&s->hw, s->session_id, s->packet, VENUS_SESSION_END, VENUS_SESSION_END_DONE);
+			s->session_open = false;
+		}
 	}
-	if (s->session_open) {
-		(void)venus_session_command(&s->hw, s->session_id, s->packet, VENUS_SESSION_END, VENUS_SESSION_END_DONE);
-		s->session_open = false;
-	}
+	s->started = false;
+	s->session_open = false;
 	if (s->hw_up) {
 		(void)venus_stop(&s->hw);
 		s->hw_up = false;
@@ -1569,6 +1580,9 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
+	if (s->faulted || !s->hw.payload) {
+		return EIO;
+	}
 	int idx = venus_stream_find_input(s);
 	if (idx == -1) {
 		return EIO;
@@ -1605,10 +1619,13 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 	const struct venus_hfi_etb empty = venus_empty_buffer_ex(s->session_id, b, req->input_bytes,
 	    (uint64_t)req->pts, flags, ++s->input_tag);
 	if (!venus_send(&s->hw, empty.words)) {
+		s->faulted = true;
 		return EIO;
 	}
 	s->input_busy[idx] = true;
-	(void)venus_stream_pump(s);
+	if (venus_stream_pump(s) < 0) {
+		return EIO;
+	}
 	return 0;
 }
 
@@ -1617,6 +1634,9 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 {
 	if (!s->active || !s->started) {
 		return EINVAL;
+	}
+	if (s->faulted || !s->hw.payload) {
+		return EIO;
 	}
 	unsigned timeout_ms = req->timeout_ms ? req->timeout_ms : 500;
 	if (timeout_ms > 5000) {
@@ -1694,9 +1714,13 @@ venus_stream_flush(struct venus_stream_session *s)
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
+	if (s->faulted || !s->hw.payload) {
+		return EIO;
+	}
 	const struct venus_hfi_flush flush = venus_session_flush(s->session_id, VENUS_FLUSH_ALL);
 	if (!venus_send(&s->hw, flush.words) ||
-	    venus_receive(&s->hw, VENUS_FLUSH_DONE, s->session_id, s->packet) < 4) {
+	    venus_receive(&s->hw, VENUS_FLUSH_DONE, s->session_id, s->packet) < 4 || s->packet[3]) {
+		s->faulted = true;
 		return EIO;
 	}
 	memset(s->input_busy, 0, sizeof(s->input_busy));
@@ -1704,7 +1728,11 @@ venus_stream_flush(struct venus_stream_session *s)
 	s->ready_head = s->ready_tail = s->ready_count = 0;
 	s->draining = false;
 	s->eos_seen = false;
-	return venus_queue_output_buffers(s) ? 0 : EIO;
+	if (!venus_queue_output_buffers(s)) {
+		s->faulted = true;
+		return EIO;
+	}
+	return 0;
 }
 
 static int

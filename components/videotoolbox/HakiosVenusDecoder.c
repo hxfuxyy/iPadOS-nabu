@@ -11,7 +11,19 @@
 
 #include "../../drivers/board/venus_device.h"
 
+#define VENUS_MAX_FRAME_BYTES (64u * 1024u * 1024u)
+
 static const uint8_t start_code[] = { 0, 0, 0, 1 };
+
+static int
+venus_ioctl(int fd, unsigned long req, void *arg)
+{
+	int r;
+	do {
+		r = ioctl(fd, req, arg);
+	} while (r < 0 && errno == EINTR);
+	return r;
+}
 
 static OSStatus
 copy_length_prefixed_nals(CMBlockBufferRef source, int length_bytes,
@@ -164,10 +176,10 @@ read_probe_frame(uint8_t *frame)
 }
 
 static OSStatus
-copy_nv12_to_pixel_buffer(const uint8_t *nv12, uint32_t width, uint32_t height,
+copy_nv12_to_pixel_buffer(const uint8_t *nv12, size_t nv12_bytes, uint32_t width, uint32_t height,
     uint32_t stride, uint32_t scanlines, CVPixelBufferRef *pixel_buffer)
 {
-	if (!nv12 || !width || !height || !pixel_buffer) {
+	if (!nv12 || !nv12_bytes || !width || !height || !pixel_buffer) {
 		return kVTParameterErr;
 	}
 	if (!stride) {
@@ -175,6 +187,13 @@ copy_nv12_to_pixel_buffer(const uint8_t *nv12, uint32_t width, uint32_t height,
 	}
 	if (!scanlines) {
 		scanlines = height;
+	}
+	if (stride < width || scanlines < height) {
+		return kVTVideoDecoderBadDataErr;
+	}
+	size_t y_plane_bytes = (size_t)stride * (size_t)scanlines;
+	if (y_plane_bytes / stride != scanlines || y_plane_bytes > nv12_bytes) {
+		return kVTVideoDecoderBadDataErr;
 	}
 	CVPixelBufferRef image = NULL;
 	CVReturn cv_status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
@@ -187,13 +206,29 @@ copy_nv12_to_pixel_buffer(const uint8_t *nv12, uint32_t width, uint32_t height,
 		CVPixelBufferRelease(image);
 		return cv_status;
 	}
-	const uint8_t *plane_src[2] = { nv12, nv12 + (size_t)stride * scanlines };
+	const size_t plane_off[2] = { 0, y_plane_bytes };
 	for (size_t plane = 0; plane < 2; plane++) {
 		uint8_t *row = CVPixelBufferGetBaseAddressOfPlane(image, plane);
 		size_t dst_stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
 		size_t dst_height = CVPixelBufferGetHeightOfPlane(image, plane);
 		size_t copy_bytes = width < dst_stride ? width : dst_stride;
-		const uint8_t *src = plane_src[plane];
+		if (copy_bytes > stride) {
+			copy_bytes = stride;
+		}
+		if (!row) {
+			CVPixelBufferUnlockBaseAddress(image, 0);
+			CVPixelBufferRelease(image);
+			return kVTAllocationFailedErr;
+		}
+		if (dst_height > 0) {
+			size_t need = (dst_height - 1) * (size_t)stride + copy_bytes;
+			if (plane_off[plane] > nv12_bytes || need > nv12_bytes - plane_off[plane]) {
+				CVPixelBufferUnlockBaseAddress(image, 0);
+				CVPixelBufferRelease(image);
+				return kVTVideoDecoderBadDataErr;
+			}
+		}
+		const uint8_t *src = nv12 + plane_off[plane];
 		for (size_t y = 0; y < dst_height; y++) {
 			memcpy(row, src, copy_bytes);
 			src += stride;
@@ -223,7 +258,7 @@ HakiosVTCopyProbeFrame(CVPixelBufferRef *pixel_buffer)
 	if (status) {
 		return status;
 	}
-	return copy_nv12_to_pixel_buffer(frame, HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT,
+	return copy_nv12_to_pixel_buffer(frame, sizeof(frame), HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT,
 	    HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT, pixel_buffer);
 }
 
@@ -260,32 +295,76 @@ struct HakiosVenusDecoder {
 	void *session_refcon;
 };
 
+static void
+venus_vt_close_session(struct HakiosVenusDecoder *dec)
+{
+	if (!dec) {
+		return;
+	}
+	if (dec->fd >= 0) {
+		close(dec->fd);
+		dec->fd = -1;
+	}
+	free(dec->in_buf);
+	free(dec->out_buf);
+	dec->in_buf = NULL;
+	dec->out_buf = NULL;
+	dec->in_cap = 0;
+	dec->out_cap = 0;
+	dec->sent_config = false;
+	if (dec->format) {
+		CFRelease(dec->format);
+		dec->format = NULL;
+	}
+}
+
 static OSStatus
-venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms, void *frame_refcon, bool *got_eos)
+venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms, void *frame_refcon,
+    bool *got_eos, bool *timed_out)
 {
 	if (got_eos) {
 		*got_eos = false;
+	}
+	if (timed_out) {
+		*timed_out = false;
+	}
+	if (!dec || dec->fd < 0 || !dec->out_buf || !dec->out_cap) {
+		return kVTVideoDecoderMalfunctionErr;
 	}
 	struct venus_dequeue_req dq;
 	memset(&dq, 0, sizeof(dq));
 	dq.output_addr = (uint64_t)(uintptr_t)dec->out_buf;
 	dq.output_capacity = (uint32_t)dec->out_cap;
 	dq.timeout_ms = timeout_ms;
-	if (ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
-		if (errno == ENOSPC && dq.output_bytes > dec->out_cap) {
+	if (venus_ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
+		if (errno == ENOSPC && dq.output_bytes > dec->out_cap && dq.output_bytes <= VENUS_MAX_FRAME_BYTES) {
 			uint8_t *grown = realloc(dec->out_buf, dq.output_bytes);
 			if (!grown) {
+				venus_vt_close_session(dec);
 				return kVTAllocationFailedErr;
 			}
 			dec->out_buf = grown;
 			dec->out_cap = dq.output_bytes;
 			dq.output_addr = (uint64_t)(uintptr_t)dec->out_buf;
 			dq.output_capacity = (uint32_t)dec->out_cap;
-			if (ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
-				return errno == EAGAIN ? noErr : kVTVideoDecoderMalfunctionErr;
+			if (venus_ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
+				if (errno == EAGAIN) {
+					if (timed_out) {
+						*timed_out = true;
+					}
+					return noErr;
+				}
+				venus_vt_close_session(dec);
+				return kVTVideoDecoderMalfunctionErr;
 			}
+		} else if (errno == EAGAIN) {
+			if (timed_out) {
+				*timed_out = true;
+			}
+			return noErr;
 		} else {
-			return errno == EAGAIN ? noErr : kVTVideoDecoderMalfunctionErr;
+			venus_vt_close_session(dec);
+			return kVTVideoDecoderMalfunctionErr;
 		}
 	}
 	if ((dq.flags & VENUS_FRAME_FLAG_EOS) && got_eos) {
@@ -294,8 +373,12 @@ venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms, void *
 	if (!dq.output_bytes) {
 		return noErr;
 	}
+	if (dq.output_bytes > dec->out_cap) {
+		venus_vt_close_session(dec);
+		return kVTVideoDecoderMalfunctionErr;
+	}
 	CVPixelBufferRef image = NULL;
-	OSStatus status = copy_nv12_to_pixel_buffer(dec->out_buf,
+	OSStatus status = copy_nv12_to_pixel_buffer(dec->out_buf, dq.output_bytes,
 	    dq.crop_w ? dq.crop_w : dq.width, dq.crop_h ? dq.crop_h : dq.height,
 	    dq.stride, dq.scanlines, &image);
 	if (status != noErr) {
@@ -319,6 +402,7 @@ venus_vt_begin_session(struct HakiosVenusDecoder *dec, CMVideoFormatDescriptionR
 	if (!dec || !format) {
 		return kVTParameterErr;
 	}
+	venus_vt_close_session(dec);
 	FourCharCode subtype = CMFormatDescriptionGetMediaSubType(format);
 	uint32_t codec = 0;
 	if (subtype == kCMVideoCodecType_H264) {
@@ -342,9 +426,10 @@ venus_vt_begin_session(struct HakiosVenusDecoder *dec, CMVideoFormatDescriptionR
 	params.codec = codec;
 	params.width = (uint32_t)dims.width;
 	params.height = (uint32_t)dims.height;
-	if (ioctl(fd, VENUS_IOC_CREATE_SESSION, &params) < 0) {
+	if (venus_ioctl(fd, VENUS_IOC_CREATE_SESSION, &params) < 0) {
+		int err = errno;
 		close(fd);
-		return errno == EBUSY ? kVTVideoDecoderNotAvailableNowErr : kVTVideoDecoderMalfunctionErr;
+		return err == EBUSY ? kVTVideoDecoderNotAvailableNowErr : kVTVideoDecoderMalfunctionErr;
 	}
 
 	size_t in_cap = params.min_input_bytes ? params.min_input_bytes : (1024 * 1024);
@@ -395,8 +480,11 @@ venus_vt_decode_frame(struct HakiosVenusDecoder *dec, CMSampleBufferRef sample,
 	if (infoFlagsOut) {
 		*infoFlagsOut = 0;
 	}
-	if (!dec || dec->fd < 0 || !sample) {
+	if (!dec || !sample) {
 		return kVTParameterErr;
+	}
+	if (dec->fd < 0 || !dec->in_buf || !dec->in_cap) {
+		return kVTVideoDecoderMalfunctionErr;
 	}
 	bool sync = sample_is_sync(sample);
 	bool include_ps = !dec->sent_config || sync;
@@ -407,10 +495,13 @@ venus_vt_decode_frame(struct HakiosVenusDecoder *dec, CMSampleBufferRef sample,
 	if (status != noErr) {
 		return status;
 	}
+	if (!written) {
+		return kVTVideoDecoderBadDataErr;
+	}
 	CMTime pts_time = CMSampleBufferGetPresentationTimeStamp(sample);
 	int64_t pts_us = 0;
 	if (CMTIME_IS_VALID(pts_time) && pts_time.timescale > 0) {
-		pts_us = (pts_time.value * 1000000LL) / pts_time.timescale;
+		pts_us = (int64_t)(((__int128)pts_time.value * 1000000) / pts_time.timescale);
 	}
 	struct venus_decode_req req;
 	memset(&req, 0, sizeof(req));
@@ -420,30 +511,58 @@ venus_vt_decode_frame(struct HakiosVenusDecoder *dec, CMSampleBufferRef sample,
 	if (sync) {
 		req.flags |= VENUS_FRAME_FLAG_KEYFRAME;
 	}
-	if (ioctl(dec->fd, VENUS_IOC_DECODE, &req) < 0) {
-		return kVTVideoDecoderMalfunctionErr;
+	for (unsigned tries = 0; tries < 4; tries++) {
+		if (venus_ioctl(dec->fd, VENUS_IOC_DECODE, &req) == 0) {
+			dec->sent_config = true;
+			return venus_vt_dequeue_one(dec, 50, sourceFrameRefCon, NULL, NULL);
+		}
+		if (errno == EMSGSIZE) {
+			return kVTVideoDecoderBadDataErr;
+		}
+		if (errno != EAGAIN) {
+			venus_vt_close_session(dec);
+			return kVTVideoDecoderMalfunctionErr;
+		}
+		status = venus_vt_dequeue_one(dec, 100, sourceFrameRefCon, NULL, NULL);
+		if (status != noErr) {
+			return status;
+		}
 	}
-	dec->sent_config = true;
-	return venus_vt_dequeue_one(dec, 50, sourceFrameRefCon, NULL);
+	venus_vt_close_session(dec);
+	return kVTVideoDecoderMalfunctionErr;
 }
 
 static OSStatus
 venus_vt_complete_frames(struct HakiosVenusDecoder *dec)
 {
-	if (!dec || dec->fd < 0) {
+	if (!dec) {
 		return kVTParameterErr;
 	}
-	if (ioctl(dec->fd, VENUS_IOC_DRAIN) < 0) {
+	if (dec->fd < 0) {
 		return kVTVideoDecoderMalfunctionErr;
 	}
+	if (venus_ioctl(dec->fd, VENUS_IOC_DRAIN, NULL) < 0) {
+		venus_vt_close_session(dec);
+		return kVTVideoDecoderMalfunctionErr;
+	}
+	unsigned timeouts = 0;
 	for (unsigned i = 0; i < 64; i++) {
 		bool eos = false;
-		OSStatus status = venus_vt_dequeue_one(dec, 200, NULL, &eos);
+		bool timed_out = false;
+		OSStatus status = venus_vt_dequeue_one(dec, 200, NULL, &eos, &timed_out);
 		if (status != noErr) {
 			return status;
 		}
 		if (eos) {
 			break;
+		}
+		if (timed_out) {
+			if (++timeouts >= 2) {
+				venus_vt_close_session(dec);
+				return kVTVideoDecoderMalfunctionErr;
+			}
+		} else {
+			timeouts = 0;
 		}
 	}
 	return noErr;
@@ -452,10 +571,14 @@ venus_vt_complete_frames(struct HakiosVenusDecoder *dec)
 static OSStatus
 venus_vt_reset(struct HakiosVenusDecoder *dec)
 {
-	if (!dec || dec->fd < 0) {
+	if (!dec) {
 		return kVTParameterErr;
 	}
-	if (ioctl(dec->fd, VENUS_IOC_FLUSH) < 0) {
+	if (dec->fd < 0) {
+		return kVTVideoDecoderMalfunctionErr;
+	}
+	if (venus_ioctl(dec->fd, VENUS_IOC_FLUSH, NULL) < 0) {
+		venus_vt_close_session(dec);
 		return kVTVideoDecoderMalfunctionErr;
 	}
 	dec->sent_config = false;
@@ -468,18 +591,7 @@ venus_vt_invalidate(struct HakiosVenusDecoder *dec)
 	if (!dec) {
 		return;
 	}
-	if (dec->fd >= 0) {
-		close(dec->fd);
-		dec->fd = -1;
-	}
-	free(dec->in_buf);
-	free(dec->out_buf);
-	dec->in_buf = NULL;
-	dec->out_buf = NULL;
-	if (dec->format) {
-		CFRelease(dec->format);
-		dec->format = NULL;
-	}
+	venus_vt_close_session(dec);
 	free(dec);
 }
 
