@@ -8780,7 +8780,7 @@ hm_spec_load_queue(void)
 	static dispatch_once_t once;
 
 	dispatch_once(&once, ^{
-		loading = dispatch_queue_create("hakios.metal.specialise.load", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+		loading = dispatch_queue_create("hakios.metal.specialise.load", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
 	});
 	return loading;
 }
