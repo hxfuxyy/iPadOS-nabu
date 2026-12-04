@@ -12,6 +12,11 @@ scratch=$(mktemp -d)
 trap 'rm -r "$scratch"' EXIT
 cc_bin=${CC:-clang}
 flags=(-std=c11 -Wall -Wextra -Werror -O2)
+"$cc_bin" "${flags[@]}" -Idrivers workbench/bt_queue_test.c -o "$scratch/bt_queue"
+scenarios=$("$scratch/bt_queue")
+while IFS= read -r scenario; do
+    "$scratch/bt_queue" "$scenario"
+done <<< "$scenarios"
 "$cc_bin" "${flags[@]}" workbench/slpi_test.c drivers/board/sensors_see.c -o "$scratch/slpi"
 "$scratch/slpi"
 for test in usbhost_pm8150b_test venus_hfi_test; do

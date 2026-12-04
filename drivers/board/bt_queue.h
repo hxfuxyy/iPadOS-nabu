@@ -87,18 +87,29 @@ bt_ring_next(const struct bt_ring *r)
 	return bt_h4_length(header, have);
 }
 
-/* The packet at the ring's front, gone (copied into OUT unless it is NULL): its length, 0 when there was none */
 static inline unsigned
-bt_ring_take(struct bt_ring *r, uint8_t *out)
+bt_ring_peek(const struct bt_ring *r, uint8_t *out)
 {
 	unsigned length = bt_ring_next(r);
 
-	if (length == 0 || length > r->count) {
-		r->head = r->count = 0;         /* (cannot be: only whole packets are put; nothing is made of what is there) */
+	if (length > r->count) {
 		return 0;
 	}
 	for (unsigned i = 0; out != NULL && i < length; i++) {
 		out[i] = r->bytes[(r->head + i) % r->size];
+	}
+	return length;
+}
+
+/* The packet at the ring's front, gone (copied into OUT unless it is NULL): its length, 0 when there was none */
+static inline unsigned
+bt_ring_take(struct bt_ring *r, uint8_t *out)
+{
+	unsigned length = bt_ring_peek(r, out);
+
+	if (length == 0) {
+		r->head = r->count = 0;         /* (cannot be: only whole packets are put; nothing is made of what is there) */
+		return 0;
 	}
 	r->head = (r->head + length) % r->size;
 	r->count -= length;

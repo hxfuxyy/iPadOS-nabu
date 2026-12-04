@@ -87,34 +87,82 @@ trace_allow(uint64_t *window, unsigned limit)
 
 enum bt_trace_direction { BT_TRACE_LOCAL_TX, BT_TRACE_LOCAL_RX, BT_TRACE_UART_TX, BT_TRACE_UART_RX };
 
+static const char *
+command_stage(unsigned opcode)
+{
+	switch (opcode) {
+	case 0x0405: case 0x0409: case 0x040a: case 0x200d: case 0x2043:
+		return "connect";
+	case 0x0406:
+		return "disconnect";
+	case 0x040b: case 0x040c: case 0x0415: case 0x0c0d: case 0x0c11: case 0x0c12:
+		return "link-key";
+	case 0x040d: case 0x040e:
+		return "pin";
+	case 0x0411:
+		return "authenticate";
+	case 0x0413: case 0x1408: case 0x2019:
+		return "encryption";
+	case 0x042b: case 0x0434:
+		return "io-capability";
+	case 0x042c: case 0x042d: case 0x042e: case 0x042f: case 0x0430: case 0x0433: case 0x0445:
+		return "ssp-user";
+	case 0x0c55: case 0x0c56:
+		return "ssp-mode";
+	case 0x0c79: case 0x0c7a: case 0x2025: case 0x2026: case 0x205e:
+		return "secure-connections";
+	case 0x201a: case 0x201b:
+		return "le-ltk";
+	case 0x0c01: case 0x0c63: case 0x2001:
+		return "event-mask";
+	case 0x0c31: case 0x0c33: case 0x0c35:
+		return "host-flow-control";
+	case 0x1005: case 0x2002: case 0x2060:
+		return "acl-buffer-size";
+	default:
+		return NULL;
+	}
+}
+
 static void
 trace_h4(enum bt_trace_direction direction, const uint8_t *packet, unsigned length, const char *outcome, int error)
 {
 	static const char *const directions[] = { "Darwin->host", "host->Darwin", "Darwin->controller", "controller->Darwin" };
-	enum { TRAFFIC, COMMAND, CAPABILITY, LINK, SIGNALING, ATT, ACL_TX, ACL_RX, ACL_CREDITS, TRACE_GROUPS };
+	enum { TRAFFIC, COMMAND, CAPABILITY, LINK, SIGNALING, SMP, ATT_TX, ATT_RX, ACL_TX, ACL_RX, ACL_CREDITS, TRACE_GROUPS };
 	static uint64_t windows[TRACE_GROUPS];
 	static uint32_t seen[TRACE_GROUPS];
 	static const char hex[] = "0123456789abcdef";
 	char bytes[21 * 3 + 1];
-	unsigned preview = 1;
-	unsigned group = TRAFFIC;
-	unsigned opcode = 0;
+	const char *stage = NULL;
+	unsigned preview = 1, group = TRAFFIC, opcode = 0;
+	int status = -1, key_type = -1;
 
 	if (packet[0] == BT_H4_ACL && length >= 5) {
-		group = direction == BT_TRACE_UART_TX ? ACL_TX : ACL_RX;
+		bool tx = direction == BT_TRACE_UART_TX;
+
+		group = tx ? ACL_TX : ACL_RX;
+		stage = tx ? "acl-tx" : "acl-rx";
 		preview = 5;
 		if (length >= 9 && (packet[2] & 0x30) != 0x10) {
 			unsigned cid = packet[7] | ((unsigned)packet[8] << 8);
 
 			preview = 9;
-			if (cid == 1 || cid == 5 || cid == 6) {
+			if (cid == 1 || cid == 5) {
 				group = SIGNALING;
-				preview = 10;
-				if (cid == 1 && length >= 13) {
-					preview = packet[9] == 0x02 ? 17 : packet[9] == 0x03 ? 21 : 13;
+				stage = "l2cap-signaling";
+				if (length >= 10) {
+					preview = 10;
+					if (cid == 1 && length >= 13) {
+						preview = packet[9] == 0x02 ? 17 : packet[9] == 0x03 ? 21 : 13;
+					}
 				}
+			} else if (cid == 6 || cid == 7) {
+				group = SMP;
+				stage = "smp";
+				preview = 10;
 			} else if (cid == 4) {
-				group = ATT;
+				group = tx ? ATT_TX : ATT_RX;
+				stage = "att";
 				preview = 10;
 			}
 		}
@@ -122,66 +170,144 @@ trace_h4(enum bt_trace_direction direction, const uint8_t *packet, unsigned leng
 		opcode = bt_opcode(packet, length);
 		group = COMMAND;
 		preview = 4;
+		if (opcode == 0x0c01 || opcode == 0x0c63 || opcode == 0x2001 ||
+		    opcode == 0x0c31 || opcode == 0x0c33 || opcode == 0x0c35) {
+			preview = 12;
+		}
 	} else if (packet[0] == BT_H4_EVENT && length >= 3) {
 		preview = 3;
 		switch (packet[1]) {
 		case 0x0e:
 		case 0x0f:
-			opcode = length >= 6 ? packet[4] | ((unsigned)packet[5] << 8) : 0;
 			group = COMMAND;
+			if (packet[1] == 0x0f && length >= 7) {
+				opcode = packet[5] | ((unsigned)packet[6] << 8);
+				status = packet[3];
+			} else if (packet[1] == 0x0e && length >= 6) {
+				opcode = packet[4] | ((unsigned)packet[5] << 8);
+				if (length >= 7 && opcode != 0) {
+					status = packet[6];
+				}
+			}
 			preview = 7;
 			if (packet[1] == 0x0e && (opcode == 0x1005 || opcode == 0x2002 ||
 			    opcode == 0x2060 || opcode == 0x2003)) {
 				group = CAPABILITY;
 				preview = 15;
+			} else if (packet[1] == 0x0e && opcode == 0x1408) {
+				preview = 10;
 			}
 			break;
 		case 0x13:
 			group = ACL_CREDITS;
+			stage = "acl-credits";
 			preview = 8;
 			break;
 		case 0x01:
 		case 0x07:
-		case 0x36:
 			group = LINK;
 			preview = 4;
 			break;
 		case 0x03:
+			stage = "connect";
+			preview = 6;
+			break;
+		case 0x04:
+			stage = "connection-request";
+			break;
 		case 0x05:
+			stage = "disconnect";
+			preview = 7;
+			break;
 		case 0x06:
-		case 0x08:
-		case 0x59:
-			group = LINK;
-			preview = packet[1] == 0x03 || packet[1] == 0x06 ? 6 : 7;
+			stage = "authenticate";
+			preview = 6;
+			break;
+		case 0x08: case 0x30: case 0x59:
+			stage = "encryption";
+			preview = packet[1] == 0x59 ? 8 : 7;
+			break;
+		case 0x09:
+			stage = "link-key-change";
+			preview = 6;
+			break;
+		case 0x15:
+			stage = "stored-link-keys";
+			preview = 4;
 			break;
 		case 0x16:
+			stage = "pin-request";
+			break;
 		case 0x17:
+			stage = "link-key-request";
+			break;
 		case 0x18:
-		case 0x31:
-		case 0x33:
-		case 0x34:
-		case 0x3b:
-			group = LINK;
+			stage = "link-key-notification";
+			if (length >= 26) {
+				key_type = packet[25];
+			}
+			break;
+		case 0x31: case 0x32:
+			stage = "io-capability";
+			break;
+		case 0x33: case 0x34: case 0x35: case 0x3b: case 0x3c:
+			stage = "ssp-user";
+			break;
+		case 0x36:
+			stage = "ssp-complete";
+			preview = 4;
 			break;
 		case 0x3e:
 			preview = 4;
-			if (length >= 4 && (packet[3] == 0x01 || packet[3] == 0x0a || packet[3] == 0x05)) {
-				group = LINK;
-				preview = packet[3] == 0x05 ? 6 : 7;
+			if (length < 4) {
+				break;
+			}
+			switch (packet[3]) {
+			case 0x01: case 0x0a: case 0x29:
+				stage = "le-connect";
+				preview = 7;
+				break;
+			case 0x05:
+				stage = "le-ltk-request";
+				preview = 6;
+				break;
+			case 0x08: case 0x09:
+				stage = "secure-connections";
+				preview = 5;
+				break;
+			}
+			if (length >= 5 && stage != NULL && packet[3] != 0x05) {
+				status = packet[4];
+			}
+			break;
+		}
+		switch (packet[1]) {
+		case 0x03: case 0x05: case 0x06: case 0x08: case 0x09: case 0x30: case 0x36: case 0x59:
+			if (length >= 4) {
+				status = packet[3];
 			}
 			break;
 		}
 	}
-	if ((opcode >> 10) == 1 || opcode == 0x200d || opcode == 0x2043 ||
-	    (opcode >= 0x2019 && opcode <= 0x201b)) {
+	if (opcode != 0) {
+		stage = command_stage(opcode);
+	}
+	if ((group == TRAFFIC || group == COMMAND) && (stage != NULL || (opcode >> 10) == 1)) {
 		group = LINK;
 	}
-	bool ongoing = group == LINK || group == SIGNALING;
+	if (status == 0 && error == 0 && packet[0] == BT_H4_EVENT &&
+	    (packet[1] == 0x03 || (packet[1] == 0x3e && (packet[3] == 0x01 || packet[3] == 0x0a || packet[3] == 0x29)))) {
+		for (unsigned i = ATT_TX; i <= ACL_CREDITS; i++) {
+			os_atomic_store(&seen[i], 0, relaxed);
+		}
+	}
+	bool ongoing = group == LINK || group == SIGNALING || group == SMP;
+	unsigned limit = group == LINK ? 32 : ongoing ? 16 : 4;
 
 	if (!ongoing && error == 0 && os_atomic_load(&seen[group], relaxed) >= 8) {
 		return;
 	}
-	if (!trace_allow(&windows[group], ongoing ? 12 : 4)) {
+	if (!trace_allow(&windows[group], limit)) {
 		return;
 	}
 	if (!ongoing && error == 0) {
@@ -194,8 +320,9 @@ trace_h4(enum bt_trace_direction direction, const uint8_t *packet, unsigned leng
 		bytes[3 * i + 2] = ' ';
 	}
 	bytes[3 * preview] = '\0';
-	say("bt-darwin: HCI %s type=%#x len=%u %s error=%d bytes=%s\n",
-	    directions[direction], packet[0], length, outcome, error, bytes);
+	say("bt-darwin: HCI %s type=%#x len=%u %s error=%d stage=%s opcode=0x%04x status=%d key_type=%d bytes=%s\n",
+	    directions[direction], packet[0], length, outcome, error, stage != NULL ? stage : "traffic",
+	    opcode, status, key_type, bytes);
 }
 
 /* ---- the Skywalk pipe -------------------------------------------------------------------------------------- */
@@ -369,6 +496,7 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 {
 	kern_channel_slot_t slot, last = NULL;
 	unsigned packets = 0;
+	unsigned oversized = 0;
 	errno_t error = 0;
 
 	(void)kern_channel_reclaim(ring);
@@ -380,7 +508,7 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 		uint8_t *base;
 		unsigned length = bt_ring_next(&rx_ring_queue);
 
-		if (length == 0) {
+		if (length == 0 || length > rx_ring_queue.count) {
 			(void)bt_ring_take(&rx_ring_queue, NULL);      /* (cannot be: only whole packets are queued) */
 			break;
 		}
@@ -394,18 +522,25 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 			kern_pbufpool_free(rx_pool, packet);
 			(void)bt_ring_take(&rx_ring_queue, NULL);      /* (one that does not fit a slot: dropped) */
 			rx_dropped++;
+			oversized = length;
 			continue;
 		}
-		(void)bt_ring_take(&rx_ring_queue, base);
-		(void)kern_buflet_set_data_offset(buflet, 0);
-		(void)kern_buflet_set_data_length(buflet, (uint16_t)length);
-		(void)kern_packet_finalize(packet);
-		error = kern_channel_slot_attach_packet(ring, slot, packet);
+		error = kern_buflet_set_data_offset(buflet, 0);
+		if (error == 0) {
+			error = kern_buflet_set_data_length(buflet, length);
+		}
+		if (error == 0) {
+			(void)bt_ring_peek(&rx_ring_queue, base);
+			error = kern_packet_finalize(packet);
+		}
+		if (error == 0) {
+			error = kern_channel_slot_attach_packet(ring, slot, packet);
+		}
 		if (error != 0) {
 			kern_pbufpool_free(rx_pool, packet);
-			rx_dropped++;
 			break;
 		}
+		(void)bt_ring_take(&rx_ring_queue, NULL);
 		packets++;
 		last = slot;
 		slot = kern_channel_get_next_slot(ring, slot, NULL);
@@ -416,7 +551,10 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 		BT_TRACE("Skywalk RX sync published %u packets\n", packets);
 	}
 	if (error != 0) {
-		BT_TRACE("Skywalk RX sync error=%d\n", error);
+		BT_TRACE("Skywalk RX sync error=%d, packet retained\n", error);
+	}
+	if (oversized != 0) {
+		BT_TRACE("Skywalk RX slot cannot hold %u-byte H4 packet\n", oversized);
 	}
 	return 0;
 }

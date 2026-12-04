@@ -5,7 +5,7 @@
  *
  *   bt_queue_test SCENARIO
  */
-#include "fakekernel.h"
+#include <stdio.h>
 #include "board/bt_queue.h"
 
 static int failures;
@@ -124,6 +124,10 @@ ring_drops_and_headers(void)
 	unsigned n = packet(in, BT_H4_ACL, 4, 5);          /* (9 bytes: its header across the end) */
 
 	CHECK(bt_ring_put(&r, in, n) && bt_ring_next(&r) == n, "a header across the end, read whole");
+	CHECK(bt_ring_peek(&r, out) == n && memcmp(out, in, n) == 0 && r.count == n && r.head == 14,
+	    "copy for a Skywalk slot leaves the wrapped packet in the queue");
+	memset(out, 0, sizeof(out));
+	CHECK(bt_ring_peek(&r, out) == n && memcmp(out, in, n) == 0, "retry gets the same packet");
 	CHECK(bt_ring_take(&r, NULL) == n && r.count == 0 && r.head == (14 + n) % 16, "taken unread: gone");
 	CHECK(bt_ring_put(&r, in, n) && bt_ring_take(&r, out) == n && memcmp(out, in, n) == 0, "and the next one as it was");
 	r.head = 5;
