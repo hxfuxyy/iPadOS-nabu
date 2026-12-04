@@ -23,6 +23,14 @@
     <string name="boot_report_copied">Boot report copied</string>
     <string name="reboot">Reboot to fastboot</string>
     <string name="reboot_confirm">Reboot the tablet to fastboot now?</string>
+    <string name="ab_boot">Boot HakiOS (No PC)</string>
+    <string name="ab_boot_confirm_action">Flash &amp; Reboot</string>
+    <string name="ab_boot_confirm">Boot image: %1$s\n\nThis flashes ONLY the inactive %2$s slot, leaving your active Android slot (%3$s) untouched.\n\nOne-shot A/B attributes (tries=1, successful=0) will be set on %2$s. loader.efi automatically restores Android on boot, so a normal reboot returns to Android.</string>
+    <string name="ab_boot_checking">Checking hakios.img and A/B slots…</string>
+    <string name="ab_boot_running">Flashing inactive slot and arming one-shot boot…</string>
+    <string name="ab_boot_failed">One-shot A/B boot failed</string>
+    <string name="ab_boot_bad_magic">Selected file is not a valid Android boot image (missing ANDROID! magic).</string>
+    <string name="ab_boot_too_large">Boot image (%1$d bytes) exceeds target partition size (%2$d bytes).</string>
     <string name="remove">Remove iPadOS</string>
     <string name="remove_confirm">The iPadOS system image, apps, photos and settings will be deleted. This cannot be undone.</string>
     <string name="bad_format">Unsupported format. Choose .img, .apfs or .zip. XZ is not supported; gzip needs a ZIP with hakios.json.</string>

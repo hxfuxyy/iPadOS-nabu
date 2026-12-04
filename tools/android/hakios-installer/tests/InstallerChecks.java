@@ -96,6 +96,24 @@ public final class InstallerChecks {
         check(AbSlotBoot.rd64(bakEnt, 13 * entSize + 48) == newA && AbSlotBoot.rd64(bakEnt, 36 * entSize + 48) == newB, "backup entries updated");
         int newEntCrc = AbSlotBoot.crc32(priEnt, 0, tableBytes);
         check(AbSlotBoot.rd32(priHdr, 88) == newEntCrc && AbSlotBoot.rd32(bakHdr, 88) == newEntCrc, "both headers updated entries CRC32");
+
+        check(AbSlotBoot.resolveLun("/dev/block/sde14").equals("/dev/block/sde"), "resolve UFS LUN");
+        check(AbSlotBoot.resolveLun("/dev/block/sde37").equals("/dev/block/sde"), "resolve UFS LUN target");
+        boolean rejectedBadLun = false;
+        try {
+            AbSlotBoot.resolveLun("/dev/block/sde");
+        } catch (IllegalArgumentException expected) {
+            rejectedBadLun = true;
+        }
+        check(rejectedBadLun, "must reject device without partition number");
+        check(AbSlotBoot.detectBlockSize(null, priHdr) == 4096, "detect 4096-byte GPT");
+        byte[] pri512 = new byte[512];
+        AbSlotBoot.wr64(pri512, 0, AbSlotBoot.GPT_SIGNATURE);
+        check(AbSlotBoot.detectBlockSize(pri512, new byte[4096]) == 512, "detect 512-byte GPT");
+        check(AbSlotBoot.readBlockCommand("/dev/block/sde", 4096, 1L, 1L)
+                .equals("dd if=\"/dev/block/sde\" bs=4096 skip=1 count=1 2>/dev/null"), "read GPT block command");
+        check(AbSlotBoot.writeBlockCommand("/data/local/tmp/hakios-gpt.bin", "/dev/block/sde", 4096, 127L, 1L)
+                .equals("dd if=\"/data/local/tmp/hakios-gpt.bin\" of=\"/dev/block/sde\" bs=4096 seek=127 count=1 conv=notrunc,fsync"), "write GPT block command");
     }
 
     private static void writeEntry(byte[] table, int idx, int entSize, String name, long attrs) {

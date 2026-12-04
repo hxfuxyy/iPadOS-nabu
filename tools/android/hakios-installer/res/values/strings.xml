@@ -23,6 +23,14 @@
     <string name="boot_report_copied">Звіт скопійовано</string>
     <string name="reboot">Перезавантажити у fastboot</string>
     <string name="reboot_confirm">Перезавантажити планшет у fastboot зараз?</string>
+    <string name="ab_boot">Запустити HakiOS (без ПК)</string>
+    <string name="ab_boot_confirm_action">Прошити й перезавантажити</string>
+    <string name="ab_boot_confirm">Образ завантаження: %1$s\n\nБуде прошито ЛИШЕ неактивний слот %2$s — активний слот Android (%3$s) залишиться незмінним.\n\nДля %2$s буде встановлено одноразові атрибути A/B (tries=1, successful=0). loader.efi автоматично відновлює Android під час запуску, тож звичайне перезавантаження повертає Android.</string>
+    <string name="ab_boot_checking">Перевірка hakios.img і слотів A/B…</string>
+    <string name="ab_boot_running">Прошивка неактивного слота й одноразовий запуск…</string>
+    <string name="ab_boot_failed">Не вдалося запустити HakiOS (A/B)</string>
+    <string name="ab_boot_bad_magic">Вибраний файл не є коректним образом завантаження Android (відсутня сигнатура ANDROID!).</string>
+    <string name="ab_boot_too_large">Образ завантаження (%1$d байтів) перевищує розмір цільового розділу (%2$d байтів).</string>
     <string name="remove">Видалити iPadOS</string>
     <string name="remove_confirm">Образ iPadOS, його застосунки, фото й налаштування буде видалено. Цю дію неможливо скасувати.</string>
     <string name="bad_format">Непідтримуваний формат. Виберіть .img, .apfs або .zip. XZ не підтримується; gzip потребує ZIP з hakios.json.</string>

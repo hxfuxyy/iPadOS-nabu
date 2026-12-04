@@ -50,7 +50,10 @@ import java.util.zip.ZipInputStream;
 /** No storage permissions: SAF supplies a reopenable stream, su supplies gsi_tool. */
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
+    private static final int PICK_BOOT = 2;
     private static final String TEMP = "/data/local/tmp/hakios.img";
+    private static final String TEMP_BOOT = "/data/local/tmp/hakios-boot.img";
+    private static final String TEMP_GPT = "/data/local/tmp/hakios-gpt.bin";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Object processLock = new Object();
     private volatile boolean cancelled, destroyed;
@@ -96,7 +99,7 @@ public final class MainActivity extends Activity {
             "done",
             "printf '%s\\n' 'by-name=unknown'");
 
-    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT, BOOT_REPORT }
+    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT, BOOT_REPORT, AB_BOOT }
     private Job job = Job.IDLE;
     private boolean cleanupRequired, wide, refreshingStorage;
     private long preferredGb = InstallPolicy.DEFAULT_USERDATA_GIB;
@@ -104,7 +107,7 @@ public final class MainActivity extends Activity {
     private long androidFree, reserveBytes;
     private TextView imageNote, imageMeta, compatibilityNote, storageRange, storageBreakdown, installHint;
     private TextView installNotice, phaseLabel, installError, bootHeading;
-    private Button copyCommand, installDetails, refreshStorage, bootReport;
+    private Button copyCommand, installDetails, refreshStorage, bootReport, bootNoPc;
     private LinearLayout imageCard, storageCard, installCard, bootCard, visualGrid, logPanel;
     private LinearLayout leftColumn, rightColumn, bootContent, workContent;
     private StorageBar storageChart;
@@ -291,6 +294,13 @@ public final class MainActivity extends Activity {
         bootHeading = label(bootCard, R.string.boot_waiting, 14, DIM, 5);
         bootContent = column();
         bootCard.addView(bootContent, fullWidth(0));
+        bootNoPc = button(bootContent, R.string.ab_boot, true, () -> {
+            if (busy || !trusted || !installed || cleanupRequired) return;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, PICK_BOOT);
+        });
         label(bootContent, R.string.instructions, 14, DIM, 8);
         TextView command = label(bootContent, BOOT_COMMAND, 14, ACCENT, 10);
         command.setTypeface(Typeface.MONOSPACE);
@@ -299,7 +309,7 @@ public final class MainActivity extends Activity {
         command.setBackground(insetGlass());
         copyCommand = button(bootContent, R.string.copy_command, false, () ->
                 copy(getString(R.string.copy_command), BOOT_COMMAND, R.string.command_copied));
-        reboot = button(bootContent, R.string.reboot, true, () ->
+        reboot = button(bootContent, R.string.reboot, false, () ->
                 confirm(R.string.reboot, R.string.reboot_confirm, R.string.reboot, () -> maintenance(true)));
         bootReport = button(bootCard, R.string.boot_report, false, this::showBootReport);
         remove = button(bootCard, R.string.remove, false, () ->
@@ -591,13 +601,14 @@ public final class MainActivity extends Activity {
         refreshStorage.setEnabled(!busy && !refreshingStorage);
         workContent.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
         installDetails.setVisibility(installError.getText().length() > 0 ? View.VISIBLE : View.GONE);
+        bootNoPc.setEnabled(trusted && !busy && installed && !cleanupRequired);
         reboot.setEnabled(trusted && !busy && installed && !cleanupRequired);
         bootReport.setVisibility(trusted ? View.VISIBLE : View.GONE);
         bootReport.setEnabled(trusted && !busy);
         remove.setEnabled(trusted && !busy);
         remove.setVisibility(trusted && job != Job.INSTALL ? View.VISIBLE : View.GONE);
         bootContent.setVisibility(installed && !cleanupRequired ? View.VISIBLE : View.GONE);
-        bootHeading.setText(job == Job.REBOOT ? R.string.boot_restarting : job == Job.REMOVE ? R.string.step_wipe
+        bootHeading.setText(job == Job.AB_BOOT ? R.string.ab_boot_running : job == Job.REBOOT ? R.string.boot_restarting : job == Job.REMOVE ? R.string.step_wipe
                 : cleanupRequired ? R.string.boot_cleanup : installed ? R.string.boot_ready : R.string.boot_waiting);
         copyCommand.setEnabled(!busy);
         installHint.setText(job == Job.INSTALL ? R.string.install_keep_open : cleanupRequired ? R.string.boot_cleanup
@@ -610,7 +621,7 @@ public final class MainActivity extends Activity {
         job = next;
         busy = next != Job.IDLE;
         if (!busy) allowCancel = false;
-        if (next == Job.INSTALL) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (next == Job.INSTALL || next == Job.AB_BOOT) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls();
     }
@@ -667,10 +678,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (job == Job.CHECK || !trusted) pendingImage = uri;
-        else if (!busy) validateImage(uri);
+        if (request == PICK) {
+            if (job == Job.CHECK || !trusted) pendingImage = uri;
+            else if (!busy) validateImage(uri);
+        } else if (request == PICK_BOOT) {
+            if (trusted && !busy && installed && !cleanupRequired) prepareAbBoot(uri);
+        }
     }
 
     private void validateImage(Uri uri) {
@@ -1204,6 +1219,253 @@ public final class MainActivity extends Activity {
                         .show();
             });
         });
+    }
+    private void prepareAbBoot(Uri uri) {
+        if (busy || !trusted || !installed || cleanupRequired) return;
+        cancelled = false;
+        setJob(Job.AB_BOOT);
+        installNotice.setTextColor(DIM);
+        showText(installNotice, getString(R.string.ab_boot_checking));
+        showText(installError, "");
+        worker.execute(() -> {
+            try {
+                String name = null;
+                try (Cursor cursor = getContentResolver().query(uri,
+                        new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+                }
+                if (name == null || name.isEmpty()) name = "hakios.img";
+                String device = command("getprop ro.product.device", 10000, false).require().trim();
+                if (!"nabu".equals(device)) throw new IOException(getString(R.string.unsupported, device));
+                byte[] magic = new byte[8];
+                int got = 0;
+                try (InputStream in = open(uri)) {
+                    while (got < magic.length) {
+                        int n = in.read(magic, got, magic.length - got);
+                        if (n == -1) break;
+                        got += n;
+                    }
+                }
+                if (got < magic.length || !AbSlotBoot.hasAndroidBootMagic(magic)) {
+                    throw new IOException(getString(R.string.ab_boot_bad_magic));
+                }
+                String activeSuffix = command("getprop ro.boot.slot_suffix", 10000, false).require().trim();
+                String targetSuffix = AbSlotBoot.inactiveSuffix(activeSuffix);
+                String displayName = name;
+                runOnUiThread(() -> {
+                    setJob(Job.IDLE);
+                    showText(installNotice, "");
+                    if (destroyed || isFinishing()) return;
+                    confirm(R.string.ab_boot,
+                            getString(R.string.ab_boot_confirm, displayName, "boot" + targetSuffix, "boot" + activeSuffix),
+                            R.string.ab_boot_confirm_action, () -> executeAbBoot(uri));
+                });
+            } catch (Exception error) {
+                log("A/B boot check: " + error.getMessage() + "\n");
+                runOnUiThread(() -> {
+                    installNotice.setTextColor(RED);
+                    showText(installNotice, getString(R.string.ab_boot_failed));
+                    showText(installError, String.valueOf(error.getMessage()));
+                    setJob(Job.IDLE);
+                });
+            } finally {
+                synchronized (processLock) { cancellationOpen = false; }
+            }
+        });
+    }
+    private void executeAbBoot(Uri uri) {
+        if (busy || !trusted || !installed || cleanupRequired) return;
+        cancelled = false;
+        setJob(Job.AB_BOOT);
+        installNotice.setTextColor(DIM);
+        showText(installNotice, getString(R.string.ab_boot_running));
+        showText(installError, "");
+        worker.execute(() -> {
+            try {
+                String device = command("getprop ro.product.device", 10000, false).require().trim();
+                if (!"nabu".equals(device)) throw new IOException(getString(R.string.unsupported, device));
+                String activeSuffix = command("getprop ro.boot.slot_suffix", 10000, false).require().trim();
+                String targetSuffix = AbSlotBoot.inactiveSuffix(activeSuffix);
+                if (activeSuffix.equals(targetSuffix)) throw new IOException("active and target slots match");
+
+                String resolveScript =
+                        "by_name=''; "
+                        + "for dir in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/soc/1d84000.ufshc/by-name; do "
+                        + "if [ -b \"$dir/boot_a\" ] && [ -b \"$dir/boot_b\" ]; then by_name=\"$dir\"; break; fi; "
+                        + "done; "
+                        + "[ -n \"$by_name\" ] || { echo 'boot_a/boot_b block devices not found' >&2; exit 1; }; "
+                        + "active_dev=$(readlink -f \"$by_name/boot" + activeSuffix + "\"); "
+                        + "target_dev=$(readlink -f \"$by_name/boot" + targetSuffix + "\"); "
+                        + "[ -b \"$active_dev\" ] && [ -b \"$target_dev\" ] || { echo 'resolved boot block device missing' >&2; exit 1; }; "
+                        + "part_size=$(blockdev --getsize64 \"$target_dev\"); "
+                        + "printf '%s\\n%s\\n%s\\n' \"$active_dev\" \"$target_dev\" \"$part_size\"";
+                String[] resolved = command(resolveScript, 15000, true).require().trim().split("\\r?\\n");
+                if (resolved.length < 3) throw new IOException("failed to resolve boot_a/boot_b devices");
+                String activeDev = resolved[0].trim();
+                String targetDev = resolved[1].trim();
+                long partSize = Long.parseLong(resolved[2].trim());
+                if (activeDev.equals(targetDev)) throw new IOException("active and target devices match: " + activeDev);
+
+                String activeLun = AbSlotBoot.resolveLun(activeDev);
+                String targetLun = AbSlotBoot.resolveLun(targetDev);
+                if (!activeLun.equals(targetLun)) {
+                    throw new IOException("active (" + activeDev + ") and target (" + targetDev + ") are not on the same UFS LUN");
+                }
+                long diskSize = Long.parseLong(command(
+                        "[ -b \"" + targetLun + "\" ] && blockdev --getsize64 \"" + targetLun + "\"",
+                        15000, true).require().trim());
+
+                commandUncancelled("rm -f " + TEMP_BOOT + " " + TEMP_GPT, 15000);
+                stageBootImage(uri, partSize);
+
+                byte[] pri4096 = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, 4096, 1L, 1L), 4096);
+                byte[] pri512 = AbSlotBoot.rd64(pri4096, 0) == AbSlotBoot.GPT_SIGNATURE ? null
+                        : readRootBytes(AbSlotBoot.readBlockCommand(targetLun, 512, 1L, 1L), 512);
+                int blockSize = AbSlotBoot.detectBlockSize(pri512, pri4096);
+                byte[] priHdr = blockSize == 4096 ? pri4096 : pri512;
+                long lastBlock = diskSize / blockSize - 1L;
+
+                long altLba = AbSlotBoot.rd64(priHdr, 32);
+                long priEntLba = AbSlotBoot.rd64(priHdr, 72);
+                int entCount = AbSlotBoot.rd32(priHdr, 80);
+                int entSize = AbSlotBoot.rd32(priHdr, 84);
+                if (entCount <= 0 || entCount > 1024 || entSize < 128 || entSize > 4096) {
+                    throw new IOException("invalid GPT entry geometry");
+                }
+                if (altLba <= 1L || altLba > lastBlock) {
+                    throw new IOException("invalid backup GPT LBA");
+                }
+                byte[] bakHdr = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, blockSize, altLba, 1L), blockSize);
+                long bakEntLba = AbSlotBoot.rd64(bakHdr, 72);
+                int tableBytes = entCount * entSize;
+                int tableBlocks = (tableBytes + blockSize - 1) / blockSize;
+                int tableIo = tableBlocks * blockSize;
+                if (priEntLba < 2L || priEntLba + tableBlocks - 1L > lastBlock
+                        || bakEntLba < 2L || bakEntLba + tableBlocks - 1L > lastBlock) {
+                    throw new IOException("invalid GPT entry table LBA");
+                }
+                byte[] priEnt = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, blockSize, priEntLba, tableBlocks), tableIo);
+                byte[] bakEnt = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, blockSize, bakEntLba, tableBlocks), tableIo);
+
+                AbSlotBoot.prepareOneShotGpt(priHdr, priEnt, bakHdr, bakEnt, blockSize, lastBlock, activeSuffix);
+
+                commandUncancelled(AbSlotBoot.flashCommand(TEMP_BOOT, targetDev, activeDev), 120000).require();
+                writeRootBlocks(targetLun, blockSize, bakEntLba, tableBlocks, bakEnt);
+                writeRootBlocks(targetLun, blockSize, altLba, 1, bakHdr);
+                writeRootBlocks(targetLun, blockSize, priEntLba, tableBlocks, priEnt);
+                writeRootBlocks(targetLun, blockSize, 1L, 1, priHdr);
+                commandUncancelled("sync", 30000).require();
+                log("one-shot A/B boot armed on boot" + targetSuffix + "; Android fallback preserved on boot" + activeSuffix + "\n");
+                commandUncancelled("rm -f " + TEMP_BOOT + " " + TEMP_GPT, 15000);
+                commandUncancelled("reboot", 30000).require();
+            } catch (Exception error) {
+                log("A/B boot: " + error.getMessage() + "\n");
+                runOnUiThread(() -> {
+                    installNotice.setTextColor(RED);
+                    showText(installNotice, getString(R.string.ab_boot_failed));
+                    showText(installError, String.valueOf(error.getMessage()));
+                });
+            } finally {
+                try { commandUncancelled("rm -f " + TEMP_BOOT + " " + TEMP_GPT, 15000); }
+                catch (Exception ignored) { }
+                synchronized (processLock) { cancellationOpen = false; }
+                runOnUiThread(() -> setJob(Job.IDLE));
+            }
+        });
+    }
+    private void stageBootImage(Uri uri, long partSize) throws IOException, InterruptedException {
+        Process process = start("umask 077; cat > " + TEMP_BOOT, true, false);
+        ProcessOutput out = new ProcessOutput(process.getInputStream(), this::outputLine);
+        ProcessOutput err = new ProcessOutput(process.getErrorStream(), this::outputLine);
+        Thread stdout = new Thread(out, "boot-stage-out"), stderr = new Thread(err, "boot-stage-err");
+        stdout.start(); stderr.start();
+        long total = 0;
+        byte[] head = new byte[8];
+        int headLen = 0;
+        try {
+            try (InputStream in = open(uri); OutputStream os = process.getOutputStream()) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (headLen < head.length) {
+                        int take = Math.min(n, head.length - headLen);
+                        System.arraycopy(buf, 0, head, headLen, take);
+                        headLen += take;
+                    }
+                    total += n;
+                    if (total > partSize) {
+                        throw new IOException(getString(R.string.ab_boot_too_large, total, partSize));
+                    }
+                    os.write(buf, 0, n);
+                }
+            }
+            if (!process.waitFor(120000, TimeUnit.MILLISECONDS)) throw new IOException("staging boot image timed out");
+            stdout.join(); stderr.join();
+            if (process.exitValue() != 0) {
+                throw new IOException("staging boot image failed: " + InstallPolicy.failureSummary(out.text() + "\n" + err.text()));
+            }
+            if (total <= 0 || headLen < head.length || !AbSlotBoot.hasAndroidBootMagic(head)) {
+                throw new IOException(getString(R.string.ab_boot_bad_magic));
+            }
+        } finally {
+            process.destroyForcibly();
+            process.getInputStream().close();
+            process.getErrorStream().close();
+        }
+    }
+    private byte[] readRootBytes(String shell, int expectedLen) throws IOException, InterruptedException {
+        Process process = start(shell, true, false);
+        ProcessOutput err = new ProcessOutput(process.getErrorStream(), this::outputLine);
+        Thread stderr = new Thread(err, "gpt-read-err");
+        stderr.start();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(expectedLen);
+        try {
+            process.getOutputStream().close();
+            try (InputStream in = process.getInputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                    if (baos.size() > expectedLen) throw new IOException("unexpected GPT read length");
+                }
+            }
+            if (!process.waitFor(30000, TimeUnit.MILLISECONDS)) throw new IOException("GPT read timed out");
+            stderr.join();
+            if (process.exitValue() != 0) {
+                throw new IOException("GPT read failed: " + InstallPolicy.failureSummary(err.text()));
+            }
+            byte[] data = baos.toByteArray();
+            if (data.length != expectedLen) {
+                throw new IOException("short GPT read: " + data.length + " != " + expectedLen);
+            }
+            return data;
+        } finally {
+            process.destroyForcibly();
+            process.getErrorStream().close();
+        }
+    }
+    private void writeRootBlocks(String lunPath, int blockSize, long lba, int count, byte[] data)
+            throws IOException, InterruptedException {
+        Process process = start("umask 077; cat > " + TEMP_GPT, true, false);
+        ProcessOutput out = new ProcessOutput(process.getInputStream(), this::outputLine);
+        ProcessOutput err = new ProcessOutput(process.getErrorStream(), this::outputLine);
+        Thread stdout = new Thread(out, "gpt-stage-out"), stderr = new Thread(err, "gpt-stage-err");
+        stdout.start(); stderr.start();
+        try {
+            try (OutputStream os = process.getOutputStream()) {
+                os.write(data);
+            }
+            if (!process.waitFor(30000, TimeUnit.MILLISECONDS)) throw new IOException("GPT stage timed out");
+            stdout.join(); stderr.join();
+            if (process.exitValue() != 0) {
+                throw new IOException("GPT stage failed: " + InstallPolicy.failureSummary(out.text() + "\n" + err.text()));
+            }
+        } finally {
+            process.destroyForcibly();
+            process.getInputStream().close();
+            process.getErrorStream().close();
+        }
+        commandUncancelled(AbSlotBoot.writeBlockCommand(TEMP_GPT, lunPath, blockSize, lba, count), 30000).require();
     }
     private void maintenance(boolean boot) {
         if (busy || !trusted || (boot && (!installed || cleanupRequired))) return;

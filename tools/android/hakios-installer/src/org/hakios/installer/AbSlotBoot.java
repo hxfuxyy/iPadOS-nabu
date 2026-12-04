@@ -33,6 +33,51 @@ final class AbSlotBoot {
         return "dd if=\"" + imagePath + "\" of=\"" + targetDev + "\" bs=4096 conv=fsync";
     }
 
+    static String resolveLun(String devPath) {
+        if (devPath == null || !devPath.matches("/dev/[A-Za-z0-9/_.-]+")) {
+            throw new IllegalArgumentException("invalid block device path: " + devPath);
+        }
+        int end = devPath.length();
+        while (end > 0 && devPath.charAt(end - 1) >= '0' && devPath.charAt(end - 1) <= '9') {
+            end--;
+        }
+        if (end == devPath.length() || end <= 5) {
+            throw new IllegalArgumentException("cannot resolve LUN from device path: " + devPath);
+        }
+        return devPath.substring(0, end);
+    }
+
+    static int detectBlockSize(byte[] lba1At512, byte[] lba1At4096) {
+        if (lba1At4096 != null && lba1At4096.length >= 4096 && rd64(lba1At4096, 0) == GPT_SIGNATURE) {
+            return 4096;
+        }
+        if (lba1At512 != null && lba1At512.length >= 512 && rd64(lba1At512, 0) == GPT_SIGNATURE) {
+            return 512;
+        }
+        throw new IllegalArgumentException("no GPT header found");
+    }
+
+    static String readBlockCommand(String lunPath, int blockSize, long lba, long count) {
+        if (lunPath == null || !lunPath.matches("/dev/[A-Za-z0-9/_.-]+")) {
+            throw new IllegalArgumentException("invalid LUN path: " + lunPath);
+        }
+        if ((blockSize != 512 && blockSize != 4096) || lba < 1L || count < 1L) {
+            throw new IllegalArgumentException("invalid GPT read geometry");
+        }
+        return "dd if=\"" + lunPath + "\" bs=" + blockSize + " skip=" + lba + " count=" + count + " 2>/dev/null";
+    }
+
+    static String writeBlockCommand(String filePath, String lunPath, int blockSize, long lba, long count) {
+        if (filePath == null || filePath.isEmpty() || lunPath == null || !lunPath.matches("/dev/[A-Za-z0-9/_.-]+")) {
+            throw new IllegalArgumentException("invalid GPT write paths");
+        }
+        if ((blockSize != 512 && blockSize != 4096) || lba < 1L || count < 1L) {
+            throw new IllegalArgumentException("invalid GPT write geometry");
+        }
+        return "dd if=\"" + filePath + "\" of=\"" + lunPath + "\" bs=" + blockSize
+                + " seek=" + lba + " count=" + count + " conv=notrunc,fsync";
+    }
+
     static long packAttributes(long base, int priority, int active, int tries, int successful, int unbootable) {
         long v = base & ~ATTR_ALL_MASK;
         v |= ((long) (priority & 0x3)) << 48;
