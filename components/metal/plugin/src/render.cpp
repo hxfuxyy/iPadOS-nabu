@@ -2776,7 +2776,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     const bool trackSplit = gmem && a640Retile && !gmemOff_ && a6xx::a640SplitAux.load() &&
                             pass.more[0].texture != nullptr && options.gmemLoad && options.gmemBinningStage == 0;
     const bool prefixBoundary = joins && trackSplit &&
-                                (needs & 2) && !(open_->read & 2) && !(open_->written & 2);
+                                (needs & ~1u) && !((open_->read | open_->written) & ~1u);
+    const bool suffixBoundary = joins && trackSplit && !(needs & ~1u) &&
+                                ((open_->read | open_->written) & ~1u) && open_->suffixWords == 0;
+    const bool boundary = prefixBoundary || suffixBoundary;
     render::Options encodeOptions = options;
     std::vector<uint8_t>& staticKey = drawStaticKey_;
     staticKey.clear();
@@ -2792,11 +2795,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         add(&program.blend, sizeof program.blend);
         add(program.moreBlend, sizeof program.moreBlend);
         add(&encodeOptions, sizeof encodeOptions);
-        if (joins && !prefixBoundary && !open_->staticKey.empty() && open_->staticKey == staticKey) {
+        if (joins && !boundary && !open_->staticKey.empty() && open_->staticKey == staticKey) {
             encodeOptions.zsNone = encodeOptions.mrt = encodeOptions.msaaOff = encodeOptions.renderCntl = encodeOptions.lrzOff = false;
             encodeOptions.vpc = encodeOptions.fsInputs = encodeOptions.fsOutputs = false;
         }
-        if (joins && !prefixBoundary && open_->preloaded[0] != 0 && !a6xx::programPreloadEvery.load()) {
+        if (joins && !boundary && open_->preloaded[0] != 0 && !a6xx::programPreloadEvery.load()) {
             const uint8_t changed = uint8_t((open_->preloaded[0] != vsProgram ? 1u : 0u) | (open_->preloaded[1] != fsProgram ? 2u : 0u));
             if (changed == 0 || a6xx::programPreloadChanged.load()) {
                 encodeOptions.programPreload = false;
@@ -2922,6 +2925,14 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         open_->prefixWords = open_->bodies.size();
         open_->prefixFetchDescriptors = open_->fetchDescriptors.size();
         open_->bodyRegs.clear();
+    }
+    if (suffixBoundary) {
+        open_->suffixDraws = open_->draws;
+        open_->suffixWords = open_->bodies.size();
+        open_->suffixFetchDescriptors = open_->fetchDescriptors.size();
+        open_->bodyRegs.clear();
+    } else if (joins && trackSplit && (needs & ~1u)) {
+        open_->suffixWords = 0;
     }
     if (open_->gmem && a640Retile && reads) {
         for (const Stage* stage : {&program.vs, &program.fs}) {
@@ -3313,23 +3324,42 @@ void CommandBuffer::closePass() {
                            render::gmemSplitAux(plan, areas[1], vsc != 0, strips, &colorOnly) &&
                            piece(render::kTableBytes, &secondTable, &why);
         render::GmemPlan prefix;
-        Piece suffixIb;
-        const bool splitDraws = canSplit && !split && !open_->colorBufferRead && open_->prefixWords != 0 && vsc != 0 &&
-                                open_->options.gmemLoad && plan.x0 == 0 && plan.y0 == 0 &&
-                                plan.area[0] == 0 && plan.area[1] == 0 && inside &&
-                                render::gmemPlan(open_->pass, &prefix, nullptr, 1) && prefix.tiles() < plan.tiles() &&
-                                uint64_t(open_->prefixDraws) * (plan.tiles() - prefix.tiles()) * 4 >=
-                                    uint64_t(open_->draws) * plan.tiles() &&
-                                piece(render::kTableBytes, &secondTable, &why) &&
-                                piece((w.size() - open_->prefixWords) * sizeof(uint32_t), &suffixIb, &why);
-        const size_t firstWords = splitDraws ? open_->prefixWords : w.size();
+        const uint32_t touchedAll = open_->written | open_->read | open_->clears;
+        bool drawSplitOk = areas != nullptr && a6xx::a640SplitAux.load() && !gmemOff_ && !split &&
+                           open_->options.gmemBinningStage == 0 && open_->options.viewportScissor &&
+                           !open_->colorBufferRead && vsc != 0 && open_->options.gmemLoad && !color->compressed() &&
+                           (touchedAll & ~1u) != 0 && plan.x0 == 0 && plan.y0 == 0 && plan.area[0] == 0 &&
+                           plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 && inside;
+        for (uint32_t i = 1; drawSplitOk && i < kMaxColorOutputs; i++) {
+            const Texture* t = open_->pass.more[i - 1].texture;
+            if (t != nullptr && ((touchedAll >> i) & 1)) drawSplitOk = !t->compressed() && t->buffer() != color->buffer();
+        }
+        drawSplitOk = drawSplitOk && render::gmemPlan(open_->pass, &prefix, nullptr, 1) && prefix.tiles() < plan.tiles();
+        const auto worth = [&](uint32_t draws) {
+            return draws != 0 && uint64_t(draws) * (plan.tiles() - prefix.tiles()) * 4 >= uint64_t(open_->draws) * plan.tiles();
+        };
+        const bool head = drawSplitOk && open_->prefixWords != 0 && worth(open_->prefixDraws);
+        const bool tail = drawSplitOk && open_->suffixWords > open_->prefixWords && open_->suffixWords < w.size() &&
+                          worth(open_->draws - open_->suffixDraws);
+        const size_t cuts[4] = {0, head ? open_->prefixWords : 0, tail ? open_->suffixWords : w.size(), w.size()};
+        const size_t fetchEnd = open_->fetchDescriptors.size();
+        const size_t fetchCuts[4] = {0, head ? open_->prefixFetchDescriptors : 0, tail ? open_->suffixFetchDescriptors : fetchEnd, fetchEnd};
+        Piece segmentIb[3], segmentTable[3];
+        bool splitDraws = head || tail;
+        for (uint32_t k = 0; splitDraws && k < 3; k++) {
+            if (cuts[k + 1] == cuts[k]) continue;
+            splitDraws = piece((cuts[k + 1] - cuts[k]) * sizeof(uint32_t), &segmentIb[k], &why) &&
+                         (k == (head ? 0u : 1u) || piece(render::kTableBytes, &segmentTable[k], &why));
+            if (splitDraws) std::memcpy(segmentIb[k].contents(), w.data() + cuts[k], (cuts[k + 1] - cuts[k]) * sizeof(uint32_t));
+        }
+        const size_t firstWords = w.size();
         Piece ib;
-        if (!piece(firstWords * sizeof(uint32_t), &ib, &why)) {
+        if (!splitDraws && !piece(firstWords * sizeof(uint32_t), &ib, &why)) {
             retirePass();
             fail(std::string("no memory for a GMEM pass's draws: ") + why);
             return;
         }
-        std::memcpy(ib.contents(), w.data(), firstWords * sizeof(uint32_t));
+        if (!splitDraws) std::memcpy(ib.contents(), w.data(), firstWords * sizeof(uint32_t));
         auto relocate = [&](const render::GmemPlan& layout, const Piece& body, size_t count, size_t fetchBegin, size_t fetchEnd) {
             for (size_t i = fetchBegin; i < fetchEnd; i++) {
                 const auto& fetch = open_->fetchDescriptors[i];
@@ -3350,15 +3380,7 @@ void CommandBuffer::closePass() {
                 i += 1 + packet.count;
             }
         };
-        const size_t fetchEnd = open_->fetchDescriptors.size();
-        if (splitDraws) {
-            const size_t suffixWords = w.size() - firstWords;
-            std::memcpy(suffixIb.contents(), w.data() + firstWords, suffixWords * sizeof(uint32_t));
-            relocate(prefix, ib, firstWords, 0, open_->prefixFetchDescriptors);
-            relocate(plan, suffixIb, suffixWords, open_->prefixFetchDescriptors, fetchEnd);
-        } else if (retiled) {
-            relocate(plan, ib, w.size(), 0, fetchEnd);
-        }
+        if (!splitDraws && retiled) relocate(plan, ib, w.size(), 0, fetchEnd);
         bool conditional;
         uint32_t tileCount = plan.tiles();
         if (split) {
@@ -3374,17 +3396,30 @@ void CommandBuffer::closePass() {
             tileCount = strips[0].tiles() + strips[1].tiles();
             retiled = true;
         } else if (splitDraws) {
-            memset(secondTable.contents() + render::kTableTimestampsAt, 0, render::kTableZeroedBytes);
-            conditional = render::encodeGmem(tiles, open_->pass, prefix, ib.gpuAddress(),
-                                              uint32_t(firstWords), open_->table, open_->options,
-                                              load & 1, 1, open_->prefixFetchDescriptors != 0,
-                                              open_->clears & 1, open_->clearWords, vsc, conditionalBlits, areas);
-            render::event(tiles, a6xx::CACHE_INVALIDATE);
-            const bool suffixConditional = render::encodeGmem(tiles, open_->pass, plan, suffixIb.gpuAddress(),
-                uint32_t(w.size() - firstWords), secondTable.gpuAddress(), open_->options,
-                load | 1, store, true, open_->clears & ~1u, open_->clearWords, vsc, conditionalBlits, areas);
-            conditional |= suffixConditional;
-            tileCount += prefix.tiles();
+            conditional = false;
+            tileCount = 0;
+            bool first = true;
+            for (uint32_t k = 0; k < 3; k++) {
+                if (cuts[k + 1] == cuts[k]) continue;
+                const render::GmemPlan& layout = k == 1 ? plan : prefix;
+                const uint32_t count = uint32_t(cuts[k + 1] - cuts[k]);
+                relocate(layout, segmentIb[k], count, fetchCuts[k], fetchCuts[k + 1]);
+                uint64_t segment = open_->table;
+                if (!first) {
+                    memset(segmentTable[k].contents() + render::kTableTimestampsAt, 0, render::kTableZeroedBytes);
+                    segment = segmentTable[k].gpuAddress();
+                    render::event(tiles, a6xx::CACHE_INVALIDATE);
+                }
+                const uint32_t segmentLoad = k == 0 ? load & 1 : k == 1 ? (head ? load | 1 : load) : 1;
+                const uint32_t segmentStore = k == 0 ? 1 : k == 1 ? (tail ? store | 1 : store) : store & 1;
+                const uint32_t segmentClears = k == 0 ? open_->clears & 1 : k == 1 ? (head ? open_->clears & ~1u : open_->clears) : 0;
+                const bool segmentFetch = k == 1 || fetchCuts[k + 1] != fetchCuts[k];
+                conditional |= render::encodeGmem(tiles, open_->pass, layout, segmentIb[k].gpuAddress(), count, segment,
+                                                  open_->options, segmentLoad, segmentStore, segmentFetch, segmentClears,
+                                                  open_->clearWords, vsc, conditionalBlits, areas);
+                tileCount += layout.tiles();
+                first = false;
+            }
             retiled = true;
         } else {
             conditional = render::encodeGmem(tiles, open_->pass, plan, ib.gpuAddress(), uint32_t(w.size()),

@@ -224,6 +224,8 @@ private:
         std::vector<FetchDescriptor> fetchDescriptors;
         uint32_t prefixDraws = 0;
         size_t prefixWords = 0, prefixFetchDescriptors = 0;
+        uint32_t suffixDraws = 0;
+        size_t suffixWords = 0, suffixFetchDescriptors = 0;
         bool colorBufferRead = false;
         uint32_t attachmentArea[kMaxColorOutputs][4] = {};
         uint32_t area[4] = {~0u, ~0u, 0, 0};

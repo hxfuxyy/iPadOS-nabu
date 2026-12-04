@@ -6789,6 +6789,66 @@ TEST(runtime_profile_a640_splits_late_auxiliary_access_in_draw_order) {
     a640SplitAux.store(false);
 }
 
+TEST(runtime_profile_a640_splits_colour_only_draws_after_auxiliary_access) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const auto draw = wholeDraw(3, 1600, 2560);
+    for (bool clear : {false, true}) {
+        for (const auto& [headDraws, auxDraws, discard, binnings, tiles, draws] : {
+                 std::tuple<uint32_t, uint32_t, bool, uint32_t, uint32_t, uint32_t>{0, 25, false, 2, 68, 2546},
+                 {0, 25, true, 2, 68, 2546}, {40, 17, false, 3, 86, 2290}, {0, 80, false, 1, 50, 4850}}) {
+            a640SplitAux.store(true);
+            fillCoords(*screen);
+            RenderPass pass;
+            pass.color0 = screen.get();
+            pass.more[0].texture = aux.get();
+            pass.more[0].store = StoreAction::kDontCare;
+            if (discard) pass.store = StoreAction::kDontCare;
+            if (clear) {
+                pass.load = LoadAction::kClear;
+                pass.clearColor[1] = 1;
+                pass.clearColor[3] = 1;
+                pass.more[0].load = LoadAction::kClear;
+            }
+            const auto before = r.fake->stats();
+            auto cb = r.queue->commandBuffer();
+            cb->setProfile(true);
+            cb->setGmemCost(false, true);
+            cb->setGmemBinning(true);
+            for (uint32_t i = 0; i < 97; i++) {
+                CHECK(cb->draw(i >= headDraws && i < headDraws + auxDraws ? fetch1 : fetch0, pass, draw, {}, {}));
+                pass.load = pass.more[0].load = LoadAction::kLoad;
+            }
+            cb->commit();
+            cb->waitUntilCompleted();
+            const auto after = r.fake->stats();
+            if (after.faults != before.faults) std::printf("       %s\n", after.lastFault.c_str());
+            CHECK_EQ(after.faults, before.faults);
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(cb->counts().gmemPasses, 1u);
+            CHECK_EQ(after.binningPasses - before.binningPasses, binnings);
+            CHECK_EQ(after.binnedDraws - before.binnedDraws, 97u);
+            CHECK_EQ(after.tiles - before.tiles, tiles);
+            CHECK_EQ(after.draws - before.draws, draws);
+            const uint32_t stores = binnings == 1 ? (discard ? 0u : 50u) : (headDraws != 0 ? 18u : 0u) + 50u + (discard ? 0u : 18u);
+            CHECK_EQ(after.tileStores - before.tileStores, stores);
+            if (clear) {
+                CHECK_EQ(after.tileClears - before.tileClears, headDraws != 0 ? 68u : 100u);
+                if (!discard) CHECK_EQ(*static_cast<const uint32_t*>(screen->buffer()->contents()), 0xff00ff00u);
+            } else if (!discard) {
+                CHECK_EQ(coordsWrong(*screen), 0u);
+            }
+        }
+    }
+    a640SplitAux.store(false);
+}
+
 TEST(a_discarded_clear_and_an_identity_copy_leave_no_gpu_pass) {
     Rig r;
     auto t = target(r, 64, 64);
