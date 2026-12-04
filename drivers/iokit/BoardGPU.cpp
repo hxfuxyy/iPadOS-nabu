@@ -891,6 +891,7 @@ HakiosGPUUserClient::start(IOService * provider)
 	return fBuffers != NULL && fLeft != NULL && fKept != NULL && fStockCall != NULL;
 }
 
+/* With the lock held. */
 void
 HakiosGPUUserClient::listed(bool in)
 {
@@ -902,6 +903,7 @@ HakiosGPUUserClient::listed(bool in)
 	}
 }
 
+/* With the lock held: kept ones older than `old` let go, or all of them. */
 void
 HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old)
 {
@@ -1220,6 +1222,7 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
 	return b;
 }
 
+/* With the lock held. */
 void
 HakiosGPUUserClient::dropKept(struct gpu_kept * k)
 {
