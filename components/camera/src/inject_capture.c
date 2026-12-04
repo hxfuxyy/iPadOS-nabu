@@ -21,6 +21,9 @@ static Class device_class, stream_class;
 static Ivar device_ivar, stream_ivar;
 static unsigned level_said;
 
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *pool);
+
 static void
 say(const char *format, ...) __printflike(1, 2);
 static void preview_path(void);
@@ -581,6 +584,17 @@ camera_init(void)
 typedef void (*crop_mode_fn)(id, SEL, int);
 static crop_mode_fn original_set_crop_mode;
 
+static IMP original_pixel_transfer_render;
+
+static void
+pixel_transfer_render(id self, SEL sel, CMSampleBufferRef sample, id input)
+{
+	void *pool = objc_autoreleasePoolPush();
+
+	((void (*)(id, SEL, CMSampleBufferRef, id))original_pixel_transfer_render)(self, sel, sample, input);
+	objc_autoreleasePoolPop(pool);
+}
+
 /*
  * The stitcher, passed by (below), also turned the camera's landscape buffer (4032x3024) into the preview's
  * portrait (828x1792), by the rotation the graph gives it (setRotationDegrees:). Passed by, the Preview Scaler
@@ -634,6 +648,10 @@ preview_path(void)
 
 	if (replace("BWPixelTransferNode", "setCropMode:", "v@:i", (IMP)set_crop_mode, &crop)) {
 		original_set_crop_mode = (crop_mode_fn)crop;
+	}
+	if (replace("BWPixelTransferNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)pixel_transfer_render,
+	    &original_pixel_transfer_render)) {
+		say("hakios: cameracaptured: pixel transfer temporaries drained after each render\n");
 	}
 }
 

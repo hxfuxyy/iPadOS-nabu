@@ -325,13 +325,15 @@ enum { IPAD_VIDEO_FORMAT = 2 };
 
 #define PF_420F         0x34323066      /* '420f' */
 #define PF_420V         0x34323076      /* '420v' */
+#define NABU_PREVIEW_WIDTH 2132
+#define NABU_PREVIEW_HEIGHT 1600
 #define NABU_STILL_WIDTH 2080
 #define NABU_STILL_HEIGHT 1560
 #define NABU_VCM_MAX    608
 #define PF_BGRA         0x42475241      /* 'BGRA' */
 
 static CFDictionaryRef
-output_info(int width, int height)
+output_info(int width, int height, int width_alignment)
 {
 	CFMutableDictionaryRef o = (CFMutableDictionaryRef)new_dict();
 	CFNumberRef pf[3] = { number_i(PF_420F), number_i(PF_420V), number_i(PF_BGRA) };
@@ -346,7 +348,7 @@ output_info(int width, int height)
 	put(o, "MaxDownscaleFactor", number_f(32));
 	put(o, "MaxScaleFactor", number_f(1));
 	put(o, "MinScaleFactor", number_f(1.0 / 32));
-	put(o, "OutputWidthAlignmentRequirement", number_i(16));
+	put(o, "OutputWidthAlignmentRequirement", number_i(width_alignment));
 	return o;
 }
 
@@ -360,11 +362,19 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 	int crop_height = spec->crop_height ? spec->crop_height : sensor_height;
 	int scaler_width = spec->fes_width ? spec->fes_width : crop_width;
 	int scaler_height = spec->fes_height ? spec->fes_height : crop_height;
+	int scaler_alignment = 16;
+	int corrected_width = spec->post_gdc_width ? spec->post_gdc_width : crop_width;
+	int corrected_height = spec->post_gdc_height ? spec->post_gdc_height : crop_height;
 	int still_width = crop_width;
 	int still_height = crop_height;
 	if (nabu_still) {
 		still_width = NABU_STILL_WIDTH;
 		still_height = NABU_STILL_HEIGHT;
+#if defined(HAKIOS_CAMERA_IPAD9)
+		scaler_width = corrected_width = NABU_PREVIEW_WIDTH;
+		scaler_height = corrected_height = NABU_PREVIEW_HEIGHT;
+		scaler_alignment = 4;
+#endif
 	} else if (spec->high_quality_width) {
 		still_width = spec->high_quality_width;
 		still_height = spec->high_quality_height;
@@ -402,8 +412,6 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 	put(f, "HighQualitySensorHeight", number_i(still_height));
 	put(f, "PreGDCSensorCropWidth", number_i(spec->pre_gdc_width ? spec->pre_gdc_width : crop_width));
 	put(f, "PreGDCSensorCropHeight", number_i(spec->pre_gdc_height ? spec->pre_gdc_height : crop_height));
-	int corrected_width = spec->post_gdc_width ? spec->post_gdc_width : crop_width;
-	int corrected_height = spec->post_gdc_height ? spec->post_gdc_height : crop_height;
 	put(f, "PostGDCCropWidth", number_i(corrected_width));
 	put(f, "PostGDCCropHeight", number_i(corrected_height));
 	put(f, "GeometricDistortionCorrectedNativeWidth", number_i(corrected_width));
@@ -417,9 +425,9 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 		put(f, "FrontEndScalerOutputHeight", number_i(spec->fes_height));
 	}
 
-	put(outputs, "PrimaryScaler", output_info(scaler_width, scaler_height));
-	put(outputs, "SecondaryScaler", output_info(scaler_width, scaler_height));
-	put(outputs, "StillImage", output_info(still_width, still_height));
+	put(outputs, "PrimaryScaler", output_info(scaler_width, scaler_height, scaler_alignment));
+	put(outputs, "SecondaryScaler", output_info(scaler_width, scaler_height, scaler_alignment));
+	put(outputs, "StillImage", output_info(still_width, still_height, 16));
 	put(f, "SupportedOutputs", outputs);
 	return f;
 }
@@ -446,6 +454,7 @@ struct output {
 	CFDictionaryRef pool_aux;
 	IOSurfaceID     surfaces[MOVING_POOL_LIMIT];
 	unsigned        surface_count;
+	uint64_t        surface_reuses;
 	bool            pool_said;
 };
 
@@ -1149,6 +1158,8 @@ output_buffer(struct stream *s, struct output *out, bool still)
 
 	if (new_surface) {
 		out->surfaces[out->surface_count++] = id;
+	} else if (surface != NULL && i < out->surface_count) {
+		out->surface_reuses++;
 	}
 	if (!out->pool_said || new_surface) {
 		OSType pf = CVPixelBufferGetPixelFormatType(pb);
@@ -1193,6 +1204,7 @@ release_pool(struct output *out)
 	}
 	out->pool_said = false;
 	out->surface_count = 0;
+	out->surface_reuses = 0;
 	out->refused = 0;
 }
 
@@ -1360,7 +1372,9 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 			out->rate_began = f->time;
 		} else if (out->rate_frames == 30) {
 			double elapsed = CMTimeGetSeconds(CMClockMakeHostTimeFromSystemUnits(f->time - out->rate_began));
-			say("%s %s: %.1f fps delivered over %.2f s", s->camera->name, out->name, 30 / elapsed, elapsed);
+			say("%s %s: %.1f fps delivered over %.2f s (surfaces_seen=%u reuses=%llu refused=%llu)",
+			    s->camera->name, out->name, 30 / elapsed, elapsed, out->surface_count,
+			    (unsigned long long)out->surface_reuses, (unsigned long long)out->refused);
 			out->rate_began = f->time;
 		}
 		out->rate_frames = out->rate_frames >= 30 ? 1 : out->rate_frames + 1;
