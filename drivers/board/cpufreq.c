@@ -495,6 +495,11 @@ static struct gov_group {
 	uint32_t cores;
 	uint64_t looks_at[GOV_ROWS];
 } gov[EPSS_DOMAINS];
+static struct sleep_group {
+	vm_offset_t base;
+	uint32_t low_index, low_khz, top_index, saved_index;
+	bool sleeping;
+} sleep_only[EPSS_DOMAINS];
 static bool gov_on;
 
 bool
@@ -542,7 +547,21 @@ gov_start(void)
 		struct gov_group *g = &gov[d];
 		uint32_t hardware_row;
 
-		if (had[d] == 0 || had[d] != board->cpufreq.domain_cores[d]) {
+		if (had[d] == 0) {
+			continue;
+		}
+		if (had[d] != board->cpufreq.domain_cores[d]) {
+			uint32_t khz[GOV_ROWS], index[GOV_ROWS], rows;
+			vm_offset_t base = map_domain(d);
+
+			if (base != 0 && (rows = read_table(base, khz, index)) != 0) {
+				sleep_only[d].base = base;
+				sleep_only[d].low_index = index[0];
+				sleep_only[d].low_khz = khz[0];
+				sleep_only[d].top_index = index[rows - 1];
+				sleep_only[d].saved_index = index[rows - 1];
+				sleep_only[d].sleeping = false;
+			}
 			continue;
 		}
 		g->base = map_domain(d);
@@ -590,6 +609,19 @@ gov_look(const uint32_t *busy)
 			if (gov[d].base != 0) {
 				hakios_tl("sleep_key: CPU group %u %s (lowest %u MHz)\n", d,
 				    dark ? "lowest OPP" : "governor resumed", gov[d].khz[0] / 1000);
+			} else if (sleep_only[d].base != 0) {
+				struct sleep_group *s = &sleep_only[d];
+
+				if (dark) {
+					s->saved_index = rd(s->base + perf_state());
+					wr(s->base + perf_state(), s->low_index);
+					s->sleeping = true;
+				} else if (s->sleeping) {
+					wr(s->base + perf_state(), s->saved_index);
+					s->sleeping = false;
+				}
+				hakios_tl("sleep_key: CPU group %u %s (lowest %u MHz)\n", d,
+				    dark ? "lowest OPP" : "restored", s->low_khz / 1000);
 			}
 		}
 	}
@@ -642,6 +674,9 @@ gov_quiesce(void)
 	for (uint32_t d = 0; d < EPSS_DOMAINS; d++) {
 		if (gov[d].base != 0) {
 			wr(gov[d].base + perf_state(), gov[d].index[gov[d].top]);
+		} else if (sleep_only[d].base != 0) {
+			wr(sleep_only[d].base + perf_state(), sleep_only[d].top_index);
+			sleep_only[d].sleeping = false;
 		}
 	}
 	gov_on = false;

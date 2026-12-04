@@ -61,9 +61,13 @@ psci_smp_boot_cpu(void)
 
 #if defined(GENERIC_PSCI_SMP)
 
+#define PSCI_CPU_SUSPEND        0xC4000001u
 #define PSCI_CPU_OFF            0x84000002u
 #define PSCI_CPU_ON             0xC4000003u
 #define PSCI_AFFINITY_INFO      0xC4000004u
+#define PSCI_SYSTEM_OFF         0x84000008u
+#define PSCI_SYSTEM_RESET       0x84000009u
+#define PSCI_FEATURES           0x8400000Au
 #define PSCI_AFFINITY_OFF       1
 
 #define PSCI_SMP_START_SECONDS  5
@@ -101,6 +105,8 @@ static int      psci_smp_stop_owner = -1;
 static bool     psci_smp_boot_wanted;
 static bool     psci_smp_boot_busy;
 static bool     psci_smp_stopping;
+static bool     psci_cpu_suspend_supported;
+static uint32_t psci_cpu_suspend_features;
 
 static int64_t
 psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
@@ -154,6 +160,21 @@ psci_smp_init(void)
 		}
 		snprintf(line, sizeof(line), "hakios: psci_smp_init: secondary-entry %s, size %u, 0x%llx\n",
 		    found ? "found" : "not found", found ? size : 0, psci_smp_loader_entry);
+		loader_log_line(line);
+	}
+	{
+		extern void loader_log_line(const char *line);
+		int32_t suspend = (int32_t)psci_call(PSCI_FEATURES, PSCI_CPU_SUSPEND, 0, 0);
+		int32_t off = (int32_t)psci_call(PSCI_FEATURES, PSCI_SYSTEM_OFF, 0, 0);
+		int32_t reset = (int32_t)psci_call(PSCI_FEATURES, PSCI_SYSTEM_RESET, 0, 0);
+		char line[128];
+
+		psci_cpu_suspend_supported = suspend >= 0;
+		psci_cpu_suspend_features = psci_cpu_suspend_supported ? (uint32_t)suspend : 0;
+		snprintf(line, sizeof(line), "hakios: psci features: CPU_SUSPEND=0x%x(%s) SYSTEM_OFF=0x%x(%s) SYSTEM_RESET=0x%x(%s)\n",
+		    (uint32_t)suspend, suspend >= 0 ? "ok" : psci_error(suspend),
+		    (uint32_t)off, off >= 0 ? "ok" : psci_error(off),
+		    (uint32_t)reset, reset >= 0 ? "ok" : psci_error(reset));
 		loader_log_line(line);
 	}
 }
@@ -413,6 +434,28 @@ psci_smp_stop_here(void)
 			__builtin_arm_wfi();
 		}
 	}
+}
+
+int
+hakios_psci_cpu_suspend(uint32_t power_state)
+{
+	const uint32_t powerdown_bit = (psci_cpu_suspend_features & (1u << 1)) != 0 ? (1u << 30) : (1u << 16);
+
+	if (!psci_cpu_suspend_supported) {
+		return -1;
+	}
+	if ((power_state & powerdown_bit) != 0) {
+		return -2;
+	}
+	return (int)(int32_t)psci_call(PSCI_CPU_SUSPEND, power_state, 0, 0);
+}
+
+#else
+
+int
+hakios_psci_cpu_suspend(uint32_t power_state __unused)
+{
+	return -1;
 }
 
 #endif
