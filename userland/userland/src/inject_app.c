@@ -45,13 +45,21 @@ static struct {
 	ino_t reader_inode;
 	ino_t writer_inode;
 } sileo_pipes[FD_SETSIZE];
-static _Atomic(ino_t) sileo_stderr[FD_SETSIZE];
+static const struct {
+	int target;
+	const char *prefix;
+} sileo_channels[] = {
+	{ STDERR_FILENO, "hakios: Sileo: child stderr: " },
+	{ 5, "hakios: Sileo: apt status: " },
+	{ 6, "hakios: Sileo: apt finish: " },
+};
+static _Atomic(ino_t) sileo_readers[sizeof(sileo_channels) / sizeof(sileo_channels[0])][FD_SETSIZE];
 
 static void
 say(const char *text, size_t length)
 {
 	if (console < 0) {
-		console = open("/dev/console", O_WRONLY);
+		console = open("/dev/console", O_WRONLY | O_CLOEXEC);
 	}
 	(void)write(console >= 0 ? console : 2, text, length);
 }
@@ -59,40 +67,45 @@ say(const char *text, size_t length)
 static int
 watched_pipe(int fds[2])
 {
-	int result = pipe(fds);
-	if (result != 0 || !watching_sileo) {
-		return result;
+	if (!watching_sileo) {
+		return pipe(fds);
 	}
+	pthread_mutex_lock(&sileo_pipes_lock);
+	int result = pipe(fds);
 	int saved_errno = errno;
-	int moved[2] = { fds[0], fds[1] };
-	for (int i = 0; i < 2; i++) {
-		if (fds[i] < 7) {
-			moved[i] = fcntl(fds[i], F_DUPFD, 7);
-			if (moved[i] < 0) {
-				if (i == 1 && moved[0] != fds[0]) {
-					close(moved[0]);
+	if (result == 0) {
+		for (int i = 0; i < 2; i++) {
+			if (fds[i] < 7) {
+				int moved = fcntl(fds[i], F_DUPFD_CLOEXEC, 7);
+				if (moved < 0) {
+					result = -1;
+					break;
 				}
-				errno = saved_errno;
-				return result;
+				close(fds[i]);
+				fds[i] = moved;
+			} else if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) == -1) {
+				result = -1;
+				break;
+			}
+		}
+		if (result != 0) {
+			saved_errno = errno;
+			close(fds[0]);
+			close(fds[1]);
+		} else {
+			struct stat reader, writer;
+			if (fds[0] < FD_SETSIZE && fds[1] < FD_SETSIZE &&
+			    fstat(fds[0], &reader) == 0 && fstat(fds[1], &writer) == 0) {
+				for (size_t i = 0; i < sizeof(sileo_channels) / sizeof(sileo_channels[0]); i++) {
+					atomic_store(&sileo_readers[i][fds[0]], 0);
+				}
+				sileo_pipes[fds[1]].reader = fds[0];
+				sileo_pipes[fds[1]].reader_inode = reader.st_ino;
+				sileo_pipes[fds[1]].writer_inode = writer.st_ino;
 			}
 		}
 	}
-	for (int i = 0; i < 2; i++) {
-		if (fds[i] != moved[i]) {
-			close(fds[i]);
-			fds[i] = moved[i];
-		}
-	}
-	struct stat reader, writer;
-	if (fds[0] < FD_SETSIZE && fds[1] < FD_SETSIZE &&
-	    fstat(fds[0], &reader) == 0 && fstat(fds[1], &writer) == 0) {
-		atomic_store(&sileo_stderr[fds[0]], 0);
-		pthread_mutex_lock(&sileo_pipes_lock);
-		sileo_pipes[fds[1]].reader = fds[0];
-		sileo_pipes[fds[1]].reader_inode = reader.st_ino;
-		sileo_pipes[fds[1]].writer_inode = writer.st_ino;
-		pthread_mutex_unlock(&sileo_pipes_lock);
-	}
+	pthread_mutex_unlock(&sileo_pipes_lock);
 	errno = saved_errno;
 	return result;
 }
@@ -101,17 +114,23 @@ static int
 watched_adddup2(posix_spawn_file_actions_t *actions, int fd, int target)
 {
 	int result = posix_spawn_file_actions_adddup2(actions, fd, target);
-	if (result == 0 && watching_sileo && target == STDERR_FILENO && fd >= 0 && fd < FD_SETSIZE) {
-		int saved_errno = errno;
-		struct stat st;
-		if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
-			pthread_mutex_lock(&sileo_pipes_lock);
-			if (sileo_pipes[fd].writer_inode == st.st_ino) {
-				atomic_store(&sileo_stderr[sileo_pipes[fd].reader], sileo_pipes[fd].reader_inode);
+	if (result == 0 && watching_sileo && fd >= 0 && fd < FD_SETSIZE) {
+		for (size_t i = 0; i < sizeof(sileo_channels) / sizeof(sileo_channels[0]); i++) {
+			if (target != sileo_channels[i].target) {
+				continue;
 			}
-			pthread_mutex_unlock(&sileo_pipes_lock);
+			int saved_errno = errno;
+			struct stat st;
+			if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
+				pthread_mutex_lock(&sileo_pipes_lock);
+				if (sileo_pipes[fd].writer_inode == st.st_ino) {
+					atomic_store(&sileo_readers[i][sileo_pipes[fd].reader], sileo_pipes[fd].reader_inode);
+				}
+				pthread_mutex_unlock(&sileo_pipes_lock);
+			}
+			errno = saved_errno;
+			break;
 		}
-		errno = saved_errno;
 	}
 	return result;
 }
@@ -120,23 +139,72 @@ static ssize_t
 watched_read(int fd, void *buffer, size_t size)
 {
 	ssize_t result = read(fd, buffer, size);
-	if (result > 0 && watching_sileo && console >= 0 && fd >= 0 && fd < FD_SETSIZE) {
-		ino_t inode = atomic_load(&sileo_stderr[fd]);
+	if ((result > 0 || (result < 0 && errno == EINTR)) &&
+	    watching_sileo && fd >= 0 && fd < FD_SETSIZE) {
 		int saved_errno = errno;
-		struct stat st;
-		if (inode != 0 && fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode) && st.st_ino == inode) {
-			char prefix[] = "hakios: Sileo: child stderr: ";
-			char newline[] = "\n";
-			struct iovec parts[] = {
-				{ prefix, sizeof(prefix) - 1 },
-				{ buffer, (size_t)result },
-				{ newline, ((char *)buffer)[result - 1] == '\n' ? 0 : 1 },
-			};
-			(void)writev(console, parts, 3);
+		for (size_t i = 0; i < sizeof(sileo_channels) / sizeof(sileo_channels[0]); i++) {
+			ino_t inode = atomic_load(&sileo_readers[i][fd]);
+			struct stat st;
+			if (inode == 0 || fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_ino != inode) {
+				continue;
+			}
+			while (result < 0 && saved_errno == EINTR) {
+				result = read(fd, buffer, size);
+				saved_errno = errno;
+			}
+			if (result > 0 && console >= 0) {
+				const char *prefix = sileo_channels[i].prefix;
+				char newline[] = "\n";
+				struct iovec parts[] = {
+					{ (void *)prefix, strlen(prefix) },
+					{ buffer, (size_t)result },
+					{ newline, ((char *)buffer)[result - 1] == '\n' ? 0 : 1 },
+				};
+				(void)writev(console, parts, 3);
+			}
+			break;
 		}
 		errno = saved_errno;
 	}
 	return result;
+}
+
+static int
+sileo_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+    const posix_spawnattr_t *attr, char *const argv[], char *const envp[])
+{
+	pthread_mutex_lock(&sileo_pipes_lock);
+	int status = posix_spawn(pid, path, actions, attr, argv, envp);
+	pthread_mutex_unlock(&sileo_pipes_lock);
+	return status;
+}
+
+static int
+report_apt_spawn_failure(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+    char *const argv[], int error)
+{
+	if (actions == NULL || argv == NULL || argv[0] == NULL) {
+		return error;
+	}
+	if (strcmp(path, sileo_helper_path) == 0 && argv[1] != NULL) {
+		path = argv[1];
+		argv++;
+	}
+	if (strcmp(path, "/var/jb/usr/bin/apt-get") != 0) {
+		return error;
+	}
+	for (size_t i = 1; argv[i] != NULL; i++) {
+		if (strcmp(argv[i], "-oAPT::Status-Fd=5") == 0) {
+			char message[256];
+			snprintf(message, sizeof(message), "E: Could not start apt-get: %s", strerror(error));
+			static char shell[] = "/var/jb/bin/sh";
+			char *child[] = { shell, "-c", "printf '%s\\n' \"$1\" >&2; exit 100", "apt-get", message, NULL };
+			char *env[] = { NULL };
+			int status = sileo_spawn(pid, shell, actions, NULL, child, env);
+			return status == 0 ? 0 : error;
+		}
+	}
+	return error;
 }
 
 static pid_t
@@ -347,7 +415,7 @@ spawn_sileo_helper(pid_t *pid, const char *path, const posix_spawn_file_actions_
 				env[used++] = envp[i];
 			}
 		}
-		status = posix_spawn(pid, sileo_helper_path, actions, retry ? NULL : attr, retry ? args : argv, env);
+		status = sileo_spawn(pid, sileo_helper_path, actions, retry ? NULL : attr, retry ? args : argv, env);
 		if (retry) {
 			char line[256];
 			int n = snprintf(line, sizeof(line), "hakios: Sileo: giveMeRoot spawn for %s returned %d (pid %d)\n",
@@ -396,11 +464,13 @@ watched_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *ac
 		line[n++] = '\n';
 		say(line, (size_t)n);
 	}
-	if (strcmp(who, "Sileo") == 0 && path != NULL && strcmp(path, sileo_helper_path) == 0) {
+	if (!watching_sileo || path == NULL) {
+		n = posix_spawn(pid, path, actions, attr, argv, envp);
+	} else if (strcmp(path, sileo_helper_path) == 0) {
 		n = spawn_sileo_helper(pid, path, actions, attr, argv, envp, 0);
 	} else {
-		n = posix_spawn(pid, path, actions, attr, argv, envp);
-		if (n == EPERM && strcmp(who, "Sileo") == 0) {
+		n = sileo_spawn(pid, path, actions, attr, argv, envp);
+		if (n == EPERM) {
 			n = spawn_sileo_helper(pid, path, actions, attr, argv, envp, 1);
 		}
 	}
@@ -409,6 +479,9 @@ watched_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *ac
 		int k = snprintf(said, sizeof(said), "hakios: %s: ... and that spawn failed: %s\n", who, strerror(n));
 
 		say(said, (size_t)(k < (int)sizeof(said) ? k : (int)sizeof(said) - 1));
+		if (watching_sileo && path != NULL) {
+			n = report_apt_spawn_failure(pid, path, actions, argv, n);
+		}
 	}
 	return n;
 }
@@ -523,7 +596,7 @@ hakios_app_init(void)
 	}
 	who = name;
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
-	console = open("/dev/console", O_WRONLY);
+	console = open("/dev/console", O_WRONLY | O_CLOEXEC);
 	if (console >= 0) {
 		dup2(console, 2);
 	}
