@@ -389,12 +389,6 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 		if (scaler_height > NABU_VIDEO_HEIGHT) {
 			scaler_height = NABU_VIDEO_HEIGHT;
 		}
-		if (corrected_width > NABU_VIDEO_WIDTH) {
-			corrected_width = NABU_VIDEO_WIDTH;
-		}
-		if (corrected_height > NABU_VIDEO_HEIGHT) {
-			corrected_height = NABU_VIDEO_HEIGHT;
-		}
 	}
 #else
 	(void)ipad_video;
@@ -2186,7 +2180,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 
 	for (; n < FORMATS && camera->formats[n].width != 0; n++) {
 #if defined(HAKIOS_CAMERA_IPAD9)
-		bool ipad_video = n == IPAD_VIDEO_FORMAT;
+		bool ipad_video = nabu_rear && n == IPAD_VIDEO_FORMAT;
 #else
 		bool ipad_video = false;
 #endif

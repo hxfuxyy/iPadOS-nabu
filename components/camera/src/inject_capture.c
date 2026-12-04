@@ -745,26 +745,6 @@ stitcher_set_rotation(id self, SEL sel, int degrees)
 	original_stitcher_rotation(self, sel, degrees);
 }
 
-static bool
-is_preview_transfer_node(id self, char *name_buf, size_t name_buf_size)
-{
-	SEL name_sel = sel_registerName("name");
-
-	name_buf[0] = '\0';
-	if (!class_respondsToSelector(object_getClass(self), name_sel)) {
-		return true;
-	}
-	CFStringRef name = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(self, name_sel);
-
-	if (name == NULL || CFGetTypeID(name) != CFStringGetTypeID()) {
-		return true;
-	}
-	if (!CFStringGetCString(name, name_buf, (CFIndex)name_buf_size, kCFStringEncodingUTF8) || name_buf[0] == '\0') {
-		return true;
-	}
-	return strstr(name_buf, "Preview") != NULL || strstr(name_buf, "preview") != NULL;
-}
-
 static void
 set_crop_mode(id self, SEL sel, int mode)
 {
@@ -776,24 +756,16 @@ set_crop_mode(id self, SEL sel, int mode)
 	}
 	original_set_crop_mode(self, sel, mode == 1 ? 0 : mode);
 	if (mode == 1) {
-		char node_name[128];
-
-		if (!is_preview_transfer_node(self, node_name, sizeof(node_name))) {
-			say("hakios: cameracaptured: %s keeps its rotation (not preview)\n", node_name);
-			return;
-		}
 		SEL rotate = sel_registerName("setRotationDegrees:");
 		int rot = __atomic_load_n(&stitcher_rotation, __ATOMIC_RELAXED);
 		int degrees = rot >= 0 ? rot : 90;
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
 			((void (*)(id, SEL, int))objc_msgSend)(self, rotate, degrees);
-			say("hakios: cameracaptured: %s turns the camera's buffer by %d degrees (the stitcher's, which is "
-			    "passed by%s)\n", node_name[0] ? node_name : "the Preview Scaler", degrees,
-			    rot >= 0 ? "" : "; none given yet: 90");
+			say("hakios: cameracaptured: the Preview Scaler turns the camera's buffer by %d degrees (the stitcher's, which is "
+			    "passed by%s)\n", degrees, rot >= 0 ? "" : "; none given yet: 90");
 		} else {
-			say("hakios: cameracaptured: %s has no setRotationDegrees: the preview stays unturned\n",
-			    node_name[0] ? node_name : "the Preview Scaler");
+			say("hakios: cameracaptured: the Preview Scaler has no setRotationDegrees: the preview stays unturned\n");
 		}
 	}
 }
