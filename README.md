@@ -1,7 +1,6 @@
-<h1 align="center">HakiOS</h1>
+<h1 align="center">iPadOS 27.2 on the Xiaomi Pad 5</h1>
 
-<p align="center"><strong>iPadOS 27.2 on the Xiaomi Pad 5</strong><br>
-<code>nabu</code> · Snapdragon 860 · Adreno 640</p>
+<p align="center"><code>nabu</code> · Snapdragon 860 · Adreno 640</p>
 
 <p align="center">
   <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases"><img alt="GitHub Releases" src="https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square&amp;logo=github"></a>
