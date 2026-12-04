@@ -1,6 +1,8 @@
 #ifndef HAKIOS_USBHOST_PM8150B_H
 #define HAKIOS_USBHOST_PM8150B_H
 
+#include <stddef.h>
+
 #include "typec_pm8150b.h"
 
 #define TYPEC_MODE_CFG          0x44
@@ -27,8 +29,22 @@
 #define SMB5_JEITA_COLD_SL_CCC   (1u << 0)
 #define SMB5_JEITA_REQUIRED      (SMB5_JEITA_HARDLIMIT | SMB5_JEITA_HOT_SL_CCC | SMB5_JEITA_COLD_SL_CCC)
 
+#define SMB5_TEMP_SOFT_HOT      (1u << 4)
+#define SMB5_TEMP_SOFT_COLD     (1u << 5)
+#define SMB5_TEMP_HARD_HOT      (1u << 6)
+#define SMB5_TEMP_HARD_COLD     (1u << 7)
+#define SMB5_TEMP_SOFT_MASK     (SMB5_TEMP_SOFT_HOT | SMB5_TEMP_SOFT_COLD)
+#define SMB5_TEMP_HARD_MASK     (SMB5_TEMP_HARD_HOT | SMB5_TEMP_HARD_COLD)
+
+#define SMB5_REG_CHGR_FCC_CFG        0x61u
+#define SMB5_REG_USBIN_ADAPTER_ALLOW 0x60u
+#define SMB5_REG_USBIN_OPTIONS_1     0x62u
+#define SMB5_REG_USBIN_ICL_CFG       0x70u
+#define SMB5_USBIN_HVDCP_ENABLE      (1u << 2)
+
 #define SMB5_FAST_ICL_MAX_MA    2000u
-#define SMB5_FAST_FCC_MAX_MA    3200u
+#define SMB5_FAST_FCC_MAX_MA    3000u
+#define SMB5_SOFT_LIMIT_MA      1000u
 #define SMB5_SAFE_ICL_MA        500u
 #define SMB5_SAFE_FCC_MA        500u
 #define SMB5_TEMP_UNKNOWN       (-273)
@@ -41,6 +57,58 @@ struct usbhost_fastcharge_plan {
 	unsigned icl_ma;
 	unsigned fcc_ma;
 };
+
+struct smb5_spmi_owners {
+	uint32_t system_ee;
+	bool chgr_found;
+	bool dcdc_found;
+	bool usbin_found;
+	uint32_t chgr_owner;
+	uint32_t dcdc_owner;
+	uint32_t usbin_owner;
+	bool chgr_writable;
+	bool usbin_writable;
+};
+
+enum smb5_reg_target {
+	SMB5_TARGET_USBIN,
+	SMB5_TARGET_CHGR,
+};
+
+typedef bool (*smb5_write_fn)(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
+
+struct smb5_regs {
+	uint8_t apsd_status;
+	uint8_t apsd_result;
+	uint8_t typec_sink;
+	uint8_t allow;
+	uint8_t options;
+	uint8_t icl;
+	uint8_t fcc;
+	uint8_t temp_status;
+	uint8_t jeita_cfg;
+};
+
+struct smb5_apply_result {
+	struct usbhost_fastcharge_plan plan;
+	bool writable;
+	bool changed;
+	bool ok;
+	unsigned writes;
+};
+
+static inline bool
+smb5_fastcharge_writable(const struct smb5_spmi_owners *owners)
+{
+	if (owners == NULL) {
+		return false;
+	}
+	return owners->chgr_found && owners->dcdc_found && owners->usbin_found &&
+	    owners->chgr_owner == owners->system_ee &&
+	    owners->dcdc_owner == owners->system_ee &&
+	    owners->usbin_owner == owners->system_ee &&
+	    owners->chgr_writable && owners->usbin_writable;
+}
 
 static inline struct usbhost_fastcharge_plan
 usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_sink,
@@ -61,11 +129,12 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 	if ((jeita_cfg & SMB5_JEITA_REQUIRED) != SMB5_JEITA_REQUIRED) {
 		return plan;
 	}
-	bool is_dcp_hvdcp = (apsd_status & SMB5_APSD_DONE) != 0 &&
-	    (apsd_result & SMB5_APSD_FAST_MASK) != 0;
+	bool apsd_done = (apsd_status & SMB5_APSD_DONE) != 0;
+	bool is_dcp_hvdcp = apsd_done && (apsd_result & SMB5_APSD_FAST_MASK) != 0;
+	bool is_cdp = apsd_done && (apsd_result & SMB5_APSD_CDP) != 0;
 	unsigned rp_ma = typec_sink_rp_ma(typec_sink);
 	bool is_typec_high = rp_ma >= 1500u;
-	if (!is_dcp_hvdcp && !is_typec_high) {
+	if (!is_dcp_hvdcp && !is_cdp && !is_typec_high) {
 		return plan;
 	}
 	if (battery_temp_c <= -100) {
@@ -73,14 +142,18 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 	}
 
 	plan.permit_write = true;
-	if (temp_status != 0 || battery_temp_c > 45 || battery_temp_c < 5) {
+	if ((temp_status & ~SMB5_TEMP_SOFT_MASK) != 0 || battery_temp_c > 45 || battery_temp_c < 5) {
 		return plan;
 	}
 
-	unsigned base_icl = is_dcp_hvdcp ? SMB5_FAST_ICL_MAX_MA :
-	    (rp_ma >= 3000u ? SMB5_FAST_ICL_MAX_MA : 1500u);
-	unsigned base_fcc = is_dcp_hvdcp ? SMB5_FAST_FCC_MAX_MA :
-	    (rp_ma >= 3000u ? SMB5_FAST_FCC_MAX_MA : 1500u);
+	unsigned base_icl = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_ICL_MAX_MA : 1500u;
+	unsigned base_fcc = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_FCC_MAX_MA : 1500u;
+
+	if ((temp_status & SMB5_TEMP_SOFT_MASK) != 0) {
+		plan.icl_ma = base_icl < SMB5_SOFT_LIMIT_MA ? base_icl : SMB5_SOFT_LIMIT_MA;
+		plan.fcc_ma = base_fcc < SMB5_SOFT_LIMIT_MA ? base_fcc : SMB5_SOFT_LIMIT_MA;
+		return plan;
+	}
 
 	if (battery_temp_c > 43 || battery_temp_c < 10) {
 		plan.icl_ma = base_icl < 1500u ? base_icl : 1500u;
@@ -102,6 +175,74 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 		plan.voltage_mv = 9000u;
 	}
 	return plan;
+}
+
+static inline struct smb5_apply_result
+smb5_apply_fastcharge(const struct smb5_spmi_owners *owners, const struct smb5_regs *regs,
+    int battery_temp_c, smb5_write_fn write, void *context)
+{
+	struct smb5_apply_result res = {
+		.plan = usbhost_fastcharge_plan(regs->apsd_status, regs->apsd_result,
+		    regs->typec_sink, regs->temp_status, regs->jeita_cfg, battery_temp_c),
+		.writable = smb5_fastcharge_writable(owners),
+		.changed = false,
+		.ok = true,
+		.writes = 0,
+	};
+
+	if (!res.writable || !res.plan.permit_write || write == NULL) {
+		return res;
+	}
+
+	uint8_t want_allow = res.plan.adapter_allow;
+	uint8_t want_options = (uint8_t)((regs->options & ~SMB5_USBIN_HVDCP_ENABLE) |
+	    (res.plan.hvdcp_enable ? SMB5_USBIN_HVDCP_ENABLE : 0u));
+	uint8_t want_icl = (uint8_t)(res.plan.icl_ma / SMB5_CURRENT_STEP_MA);
+	uint8_t want_fcc = (uint8_t)(res.plan.fcc_ma / SMB5_CURRENT_STEP_MA);
+
+	if (regs->options != want_options && !res.plan.hvdcp_enable) {
+		res.ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, want_options) && res.ok;
+		res.changed = true;
+		res.writes++;
+	}
+	if (regs->allow != want_allow) {
+		res.ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, want_allow) && res.ok;
+		res.changed = true;
+		res.writes++;
+	}
+	if (regs->options != want_options && res.plan.hvdcp_enable) {
+		res.ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, want_options) && res.ok;
+		res.changed = true;
+		res.writes++;
+	}
+	if (regs->icl != want_icl) {
+		res.ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, want_icl) && res.ok;
+		res.changed = true;
+		res.writes++;
+	}
+	if (regs->fcc != want_fcc) {
+		res.ok = write(context, SMB5_TARGET_CHGR, SMB5_REG_CHGR_FCC_CFG, want_fcc) && res.ok;
+		res.changed = true;
+		res.writes++;
+	}
+	return res;
+}
+
+static inline bool
+smb5_reset_fastcharge(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL) {
+		return false;
+	}
+	uint8_t safe_options = (uint8_t)(last_options & ~SMB5_USBIN_HVDCP_ENABLE);
+	uint8_t safe_icl = (uint8_t)(SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA);
+	bool ok = true;
+
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, safe_icl) && ok;
+	return ok;
 }
 
 enum usbhost_vbus_state {

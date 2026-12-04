@@ -66,6 +66,7 @@ struct pm8150b_chan {
 
 static struct hakios_spmi arb;
 static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch;
+static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static vm_offset_t chgr_observer, usbin_observer;
 static bool monitor_host, monitor_pd;
@@ -157,48 +158,66 @@ report_smb5(const struct smb5_status *status)
 	    (unsigned)status->temp, (unsigned)status->jeita);
 }
 
-static void
-apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink)
+static bool
+write_smb5_reg(void *context __unused, enum smb5_reg_target target, uint8_t reg, uint8_t value)
 {
-	if (!usbin_ch.found || usbin_ch.owner != arb.system || usbin_ch.write == 0 ||
-	    !chgr_ch.found || chgr_ch.owner != arb.system || chgr_ch.write == 0) {
-		return;
+	switch (target) {
+	case SMB5_TARGET_USBIN:
+		return write_register(usbin_ch.write, reg, value);
+	case SMB5_TARGET_CHGR:
+		return write_register(chgr_ch.write, reg, value);
 	}
-	int temp_c = hakios_battery_temperature();
-	struct usbhost_fastcharge_plan plan = usbhost_fastcharge_plan(
-	    status->apsd[0], status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
-	    typec_sink, status->temp, status->jeita, temp_c);
-	if (!plan.permit_write) {
-		return;
-	}
-	uint8_t want_allow = plan.adapter_allow;
-	uint8_t want_options = (uint8_t)((status->options & ~USBIN_HVDCP_ENABLE) |
-	    (plan.hvdcp_enable ? USBIN_HVDCP_ENABLE : 0u));
-	uint8_t want_icl = (uint8_t)(plan.icl_ma / SMB5_CURRENT_STEP_MA);
-	uint8_t want_fcc = (uint8_t)(plan.fcc_ma / SMB5_CURRENT_STEP_MA);
-	bool changed = false;
-	bool ok = true;
+	return false;
+}
 
-	if (status->allow != want_allow) {
-		ok = write_register(usbin_ch.write, USBIN_ADAPTER_ALLOW, want_allow) && ok;
-		changed = true;
+static void
+apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
+    bool *fastcharge_active, bool *logged_sdp)
+{
+	struct smb5_regs regs = {
+		.apsd_status = status->apsd[0],
+		.apsd_result = status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
+		.typec_sink = typec_sink,
+		.allow = status->allow,
+		.options = status->options,
+		.icl = status->icl,
+		.fcc = status->fcc,
+		.temp_status = status->temp,
+		.jeita_cfg = status->jeita,
+	};
+
+	if ((regs.apsd_result & SMB5_APSD_SDP) != 0) {
+		if (*fastcharge_active) {
+			bool ok = smb5_reset_fastcharge(&smb5_owners, status->options,
+			    write_smb5_reg, NULL);
+			hakios_say("smb5: SDP detected; fastcharge reset %s (5000 mV ICL=%u mA)\n",
+			    ok ? "ok" : "failed", SMB5_SAFE_ICL_MA);
+			*fastcharge_active = false;
+			*logged_sdp = true;
+		} else if (!*logged_sdp) {
+			hakios_say("smb5: SDP detected; keeping ICL=%u mA (5000 mV)\n",
+			    status->icl * SMB5_CURRENT_STEP_MA);
+			*logged_sdp = true;
+		}
+		return;
 	}
-	if (status->options != want_options) {
-		ok = write_register(usbin_ch.write, USBIN_OPTIONS_1, want_options) && ok;
-		changed = true;
+	*logged_sdp = false;
+
+	if (!smb5_fastcharge_writable(&smb5_owners)) {
+		return;
 	}
-	if (status->icl != want_icl) {
-		ok = write_register(usbin_ch.write, USBIN_ICL_CFG, want_icl) && ok;
-		changed = true;
+
+	int temp_c = hakios_battery_temperature();
+	struct smb5_apply_result res = smb5_apply_fastcharge(&smb5_owners, &regs, temp_c,
+	    write_smb5_reg, NULL);
+	if (res.plan.permit_write) {
+		*fastcharge_active = true;
 	}
-	if (status->fcc != want_fcc) {
-		ok = write_register(chgr_ch.write, CHGR_FCC_CFG, want_fcc) && ok;
-		changed = true;
-	}
-	if (changed) {
-		hakios_say("smb5: fastcharge %s target=%u mV HVDCP=%u ICL=%u mA FCC=%u mA T=%d C\n",
-		    ok ? "applied" : "write failed", plan.voltage_mv,
-		    (unsigned)plan.hvdcp_enable, plan.icl_ma, plan.fcc_ma, temp_c);
+	if (res.changed) {
+		hakios_say("smb5: fastcharge %s target=%u mV HVDCP=%u ICL=%u mA FCC=%u mA T=%d C temp_status=0x%02x\n",
+		    res.ok ? "applied" : "write failed", res.plan.voltage_mv,
+		    (unsigned)res.plan.hvdcp_enable, res.plan.icl_ma, res.plan.fcc_ma,
+		    temp_c, (unsigned)status->temp);
 	}
 }
 
@@ -268,9 +287,10 @@ static void
 usb_monitor(void *arg __unused, wait_result_t result __unused)
 {
 	struct pd_frame last_frame = {0};
-	struct smb5_status last_charge;
+	struct smb5_status last_charge = {0};
 	bool typec_failed = false, pd_failed = false;
 	bool have_charge = false, charge_failed = false;
+	bool fastcharge_active = false, logged_sdp = false;
 	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0;
 	int last_state = -1;
@@ -329,10 +349,16 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_frame.length = 0;
 		}
 		if (!sink_vbus) {
-			if (have_charge || charge_failed) {
+			if (fastcharge_active) {
+				bool ok = smb5_reset_fastcharge(&smb5_owners, last_charge.options,
+				    write_smb5_reg, NULL);
+				hakios_say("smb5: sink VBUS unavailable; fastcharge reset %s (5000 mV ICL=%u mA)\n",
+				    ok ? "ok" : "failed", SMB5_SAFE_ICL_MA);
+				fastcharge_active = false;
+			} else if (have_charge || charge_failed) {
 				hakios_say("smb5: sink VBUS unavailable\n");
 			}
-			have_charge = charge_failed = false;
+			have_charge = charge_failed = logged_sdp = false;
 			charge_wait_ms = 0;
 		} else if (usbin_observer && charge_wait_ms == 0) {
 			struct smb5_status charge;
@@ -341,7 +367,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					report_smb5(&charge);
 					last_charge = charge;
 				}
-				apply_fastcharge_plan(&charge, status[0]);
+				apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
 				have_charge = true;
 				charge_failed = false;
 			} else {
@@ -387,6 +413,17 @@ hakios_usbhost_init(void)
 	dcdc_observer = dcdc_ch.observer;
 	chgr_observer = chgr_ch.observer;
 	usbin_observer = usbin_ch.observer;
+	smb5_owners = (struct smb5_spmi_owners){
+		.system_ee = arb.system,
+		.chgr_found = chgr_ch.found,
+		.dcdc_found = dcdc_ch.found,
+		.usbin_found = usbin_ch.found,
+		.chgr_owner = chgr_ch.owner,
+		.dcdc_owner = dcdc_ch.owner,
+		.usbin_owner = usbin_ch.owner,
+		.chgr_writable = chgr_ch.write != 0,
+		.usbin_writable = usbin_ch.write != 0,
+	};
 	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d\n",
 	    arb.system,
 	    chgr_ch.found ? (int)chgr_ch.owner : -1,
@@ -394,6 +431,8 @@ hakios_usbhost_init(void)
 	    usbin_ch.found ? (int)usbin_ch.owner : -1,
 	    typec_ch.found ? (int)typec_ch.owner : -1,
 	    pd_ch.found ? (int)pd_ch.owner : -1);
+	hakios_say("smb5: fastcharge %s\n",
+	    smb5_fastcharge_writable(&smb5_owners) ? "enabled" : "read-only");
 	if (!dcdc_observer || !chgr_observer || !usbin_observer) {
 		hakios_say("smb5: PM8150B charger channels unavailable\n");
 		usbin_observer = 0;
