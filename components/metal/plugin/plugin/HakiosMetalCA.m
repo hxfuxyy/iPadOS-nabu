@@ -8794,6 +8794,121 @@ hm_spec_whole(void)
 	return whole != 0;
 }
 
+#define HM_SPEC_FOLD_CACHE_MAX 64
+
+struct hm_spec_fold_key {
+	uint64_t airHash;
+	uint64_t vsSig;
+	NSUInteger airLength;
+	unsigned binding;
+	unsigned length;
+	unsigned constCount;
+	hakios_metal_constant constants[64];
+};
+
+struct hm_spec_fold_entry {
+	struct hm_spec_fold_key key;
+	uint8_t fold[256];
+	uint8_t *keys;
+	int kept;
+	BOOL valid;
+};
+
+static pthread_mutex_t hm_spec_fold_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct hm_spec_fold_entry hm_spec_fold_cache[HM_SPEC_FOLD_CACHE_MAX];
+static unsigned hm_spec_fold_next;
+
+static uint64_t
+hm_fnv64(uint64_t h, const void *data, size_t len)
+{
+	const uint8_t *p = (const uint8_t *)data;
+
+	for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+	return h;
+}
+
+static struct hm_spec_fold_key
+hm_spec_fold_make_key(hakios_metal_program *program, NSData *fsAir, const hakios_metal_constant *constants, unsigned constCount,
+		      unsigned binding, unsigned length)
+{
+	struct hm_spec_fold_key k;
+
+	memset(&k, 0, sizeof(k));
+	k.airLength = [fsAir length];
+	k.airHash = hm_fnv64(0xcbf29ce484222325ull, [fsAir bytes], k.airLength);
+	k.binding = binding;
+	k.length = length;
+	k.constCount = constCount < 64 ? constCount : 64;
+	if (k.constCount > 0) memcpy(k.constants, constants, k.constCount * sizeof(*constants));
+	uint64_t vs = 0xcbf29ce484222325ull;
+	const unsigned nres = hakios_metal_program_resource_count(program, 0);
+	vs = hm_fnv64(vs, &nres, sizeof(nres));
+	for (unsigned i = 0; i < nres; i++) {
+		unsigned r[3] = { 0, 0, 0 };
+		if (hakios_metal_program_resource(program, 0, i, &r[0], &r[1], &r[2]) == 0) vs = hm_fnv64(vs, r, sizeof(r));
+	}
+	k.vsSig = vs;
+	return k;
+}
+
+static BOOL
+hm_spec_fold_key_equal(const struct hm_spec_fold_key *a, const struct hm_spec_fold_key *b)
+{
+	if (a->airHash != b->airHash || a->vsSig != b->vsSig || a->airLength != b->airLength || a->binding != b->binding ||
+	    a->length != b->length || a->constCount != b->constCount) {
+		return NO;
+	}
+	for (unsigned i = 0; i < a->constCount; i++) {
+		if (a->constants[i].index != b->constants[i].index || a->constants[i].bits != b->constants[i].bits) return NO;
+	}
+	return YES;
+}
+
+static BOOL
+hm_spec_fold_lookup(const struct hm_spec_fold_key *key, uint8_t *foldOut, int *keptOut)
+{
+	BOOL hit = NO;
+
+	pthread_mutex_lock(&hm_spec_fold_lock);
+	for (unsigned i = 0; i < HM_SPEC_FOLD_CACHE_MAX; i++) {
+		if (hm_spec_fold_cache[i].valid && hm_spec_fold_key_equal(&hm_spec_fold_cache[i].key, key)) {
+			memcpy(foldOut, hm_spec_fold_cache[i].fold, key->length);
+			if (keptOut != NULL) *keptOut = hm_spec_fold_cache[i].kept;
+			hit = YES;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&hm_spec_fold_lock);
+	return hit;
+}
+
+static void
+hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, const uint8_t *keys, int kept)
+{
+	pthread_mutex_lock(&hm_spec_fold_lock);
+	unsigned slot = HM_SPEC_FOLD_CACHE_MAX;
+	for (unsigned i = 0; i < HM_SPEC_FOLD_CACHE_MAX; i++) {
+		if (hm_spec_fold_cache[i].valid && hm_spec_fold_key_equal(&hm_spec_fold_cache[i].key, key)) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot == HM_SPEC_FOLD_CACHE_MAX) slot = hm_spec_fold_next++ % HM_SPEC_FOLD_CACHE_MAX;
+	struct hm_spec_fold_entry *e = &hm_spec_fold_cache[slot];
+	free(e->keys);
+	e->keys = NULL;
+	e->key = *key;
+	memcpy(e->fold, fold, key->length);
+	e->kept = kept;
+	if (kept > 0 && keys != NULL) {
+		size_t bytes = (size_t)kept * key->length;
+		e->keys = malloc(bytes);
+		if (e->keys != NULL) memcpy(e->keys, keys, bytes);
+	}
+	e->valid = YES;
+	pthread_mutex_unlock(&hm_spec_fold_lock);
+}
+
 - (void)hakiosAskFold
 {
 	BOOL ask = NO;
@@ -8803,10 +8918,28 @@ hm_spec_whole(void)
 		if (!_specFoldKnown && !_specFoldAsked) _specFoldAsked = ask = YES;
 	}
 	if (!ask) return;
+	const struct hm_spec_fold_key cacheKey =
+		hm_spec_fold_make_key(_program, _fsAir, _fsConstants, _fsConstantCount, (unsigned)_specBinding, _specLength);
+	uint8_t cachedFold[256];
+	if (hm_spec_fold_lookup(&cacheKey, cachedFold, NULL)) {
+		@synchronized(self) {
+			memcpy(_specFold, cachedFold, _specLength);
+			_specFoldKnown = YES;
+		}
+		return;
+	}
 	[self retain];
 	dispatch_async(hm_spec_load_queue(), ^{
+		uint8_t fold[256];
+		if (hm_spec_fold_lookup(&cacheKey, fold, NULL)) {
+			@synchronized(self) {
+				memcpy(_specFold, fold, _specLength);
+				_specFoldKnown = YES;
+			}
+			[self release];
+			return;
+		}
 		@autoreleasepool {
-			uint8_t fold[256];
 			struct timespec t0, t1;
 			const BOOL whole = hm_spec_whole();
 			uint8_t *keys = whole ? NULL : malloc((size_t)HM_SPEC_MOST * _specLength);
@@ -8828,6 +8961,7 @@ hm_spec_whole(void)
 				if (ok != 0) fold[i] = 1;
 				control += fold[i] != 0;
 			}
+			hm_spec_fold_store(&cacheKey, fold, keys, kept);
 			if (hm_fps_on()) {
 				hm_print("specialise: %s: %u of the %u bytes of its buffer %d choose its path%s\n", hakios_metal_program_name(_program),
 					 control, _specLength, _specBinding,

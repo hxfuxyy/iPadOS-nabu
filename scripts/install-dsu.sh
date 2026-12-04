@@ -9,9 +9,10 @@ MANIFEST=SHA256SUMS.txt
 
 usage() {
 	cat <<'EOF'
-Usage: scripts/install-dsu.sh [RELEASE_TAG | FOLDER | IMAGE]
+Usage: scripts/install-dsu.sh [--update] [RELEASE_TAG | FOLDER | IMAGE]
 
 Installs the iPadOS APFS system image onto the connected Xiaomi Pad 5 via DSU (adb root required).
+With --update, updates system_gsi in-place without wiping userdata_gsi.
 Release tags download from hxfuxyy/iPadOS-nabu using curl. A release folder must contain
 SHA256SUMS.txt and the listed system image assets. Release inputs require sha256sum and zstd.
 IMAGE may be a joined .apfs or .apfs.zst file.
@@ -77,10 +78,29 @@ stream_verified() {
 	[ "$count" -gt 0 ] || fail "no system image entries in $folder/$MANIFEST"
 }
 
-if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-	usage
-	exit 0
-fi
+installer_args=()
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-h|--help)
+			usage
+			exit 0
+			;;
+		--update)
+			installer_args+=(--update)
+			shift
+			;;
+		--)
+			shift
+			break
+			;;
+		-*)
+			fail "unknown option: $1"
+			;;
+		*)
+			break
+			;;
+	esac
+done
 
 [ "$#" -le 1 ] || { usage >&2; exit 1; }
 source_path=${1:-}
@@ -116,7 +136,7 @@ fi
 
 if [ -z "$folder" ] && [ -z "$release_url" ] && [[ $source_path != *.zst ]]; then
 	[[ $source_path != *.zst.part* ]] || fail "pass the folder containing $MANIFEST and all parts"
-	exec bash "$installer" "$source_path"
+	exec bash "$installer" ${installer_args[@]+"${installer_args[@]}"} "$source_path"
 fi
 
 command -v zstd >/dev/null || fail "zstd is required"
@@ -143,4 +163,4 @@ else
 fi
 
 [ -s "$image" ] || fail "the system image is empty"
-bash "$installer" "$image"
+bash "$installer" ${installer_args[@]+"${installer_args[@]}"} "$image"
