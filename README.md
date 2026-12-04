@@ -1,26 +1,34 @@
-# HakiOS: iPadOS on the Xiaomi Pad 5
+<h1 align="center">HakiOS</h1>
 
-HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on the
-**Xiaomi Pad 5** (`nabu`, Snapdragon 860 / Adreno 640). It is built from three parts:
+<p align="center"><strong>iPadOS 27.2 on the Xiaomi Pad 5</strong><br>
+<code>nabu</code> · Snapdragon 860 · Adreno 640</p>
 
-- a port of Apple's open-source **XNU** kernel with drivers for the tablet's hardware,
-- a **UEFI loader** that starts the kernel from a `fastboot boot` image held in RAM,
-- an **Android DSU image** that holds the iPadOS system alongside Android.
+<p align="center">
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases"><img alt="GitHub Releases" src="https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square&amp;logo=github"></a>
+  <a href="https://t.me/ipadosnabu"><img alt="Telegram community chat" src="https://img.shields.io/badge/Telegram-Community%20chat-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
+</p>
 
-> HakiOS is an experimental research project. It is not affiliated with Apple or Xiaomi. The repository holds
-> no Apple software and no device firmware: you build from Apple's public IPSW and your own tablet's firmware.
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#building-from-source">Build from source</a>
+</p>
+
+<p align="center">
+  <img src="Documentation/assets/nabu-home-screen.png" width="800" alt="HakiOS Home Screen running on a Xiaomi Pad 5 in landscape">
+</p>
+
+HakiOS is an experimental port of Apple's open-source XNU kernel. It runs iPadOS 27.2 (build `24B119`,
+from the iPad 9 `iPad12,1` IPSW) on the Xiaomi Pad 5. A UEFI loader starts XNU from RAM, and Android's
+Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 
 ## Get started
 
-| I want to… | Go to |
-|---|---|
-| Check my tablet and prepare Android | [Read before installing](#read-before-installing) |
-| See what works on nabu | [Project status](#status) |
-| Get the installer and matching images | [Downloads](#downloads) |
-| Install from Android or from a computer | [Install and boot](#install-and-boot) |
-| Return to Android, update or remove HakiOS | [Update or remove HakiOS](#update-or-remove-hakios) |
-| Diagnose a boot or installation problem | [Troubleshooting](#troubleshooting) |
-| Build or contribute | [Build guide](Documentation/building.md) · [Driver development](Documentation/writing-a-driver.md) |
+1. [Check your device and prerequisites](#read-before-installing).
+2. [Download the installer and images](#downloads) from the same release.
+3. [Install the system image and boot HakiOS](#install-and-boot).
+4. [Return to Android, update or remove HakiOS](#update-or-remove-hakios) when needed.
 
 ## Read before installing
 
@@ -46,16 +54,16 @@ HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on
 |---|---|:---:|
 | 🔊 Audio | Four speakers with stereo that follows the rotation; built-in microphones | ✅ |
 | 🔋 Battery & charging | Battery level, USB charging, sleep and wake | ✅ |
-| 🎆 GPU & display | 120 Hz panel with Metal and Liquid Glass; heavy animations can still drop frames | ⚠️ |
+| 🎆 GPU & display | 120 Hz panel, direct scanout, Metal acceleration and Liquid Glass. Frame rate can drop in heavy animations. | ✅ |
 | 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
 | 🛜 Wi-Fi | 2.4 GHz and 5 GHz (non-DFS channels) | ✅ |
-| 🔵 Bluetooth | Turns on and finds nearby devices; headphones and keyboards are not yet reliable | ⚠️ |
-| 🪵 USB | USB Ethernet and charging; no USB host (OTG) or fast charging yet | ⚠️ |
+| 🔵 Bluetooth | Discovers and connects to compatible devices. Audio and input support still varies by device. | ⚠️ |
+| 🔌 USB | USB Ethernet and charging; no USB host (OTG) or fast charging yet | ⚠️ |
 | 🧭 Sensors | Accelerometer, gyroscope, compass, ambient light, Smart Cover, auto-rotation | ✅ |
 | 📷 Camera | Rear and front preview, autofocus, photos; video recording is unreliable | ⚠️ |
 | 💾 Storage & files | Installs as Android DSU; your data persists; Files app works | ✅ |
 | 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
-| 📦 Sileo & TrollStore | TrollStore installs and opens apps; installing tweaks from Sileo is unreliable | ⚠️ |
+| 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
 | 🎬 Hardware video decode | Not yet available | ❌ |
 | 🍎 Apple Account & App Store | Unsupported | ❌ |
 
@@ -75,7 +83,7 @@ HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on
 | Feature | Notes | Status |
 |---|---|:---:|
 | 🖥 Display | 1600 × 2560 at 120 Hz with direct scanout | ✅ |
-| ✨ Metal & Liquid Glass | Adreno 640 Metal driver for the system and apps; most UI is smooth, heavy effects slow down | ⚠️ |
+| ✨ Metal & Liquid Glass | GPU acceleration for the system and apps. Heavy effects can reduce frame rate. | ✅ |
 | 🔆 Brightness | Brightness slider and screen off/on | ✅ |
 
 ### 🌐 Wireless & connectivity
@@ -84,9 +92,9 @@ HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on
 |---|---|:---:|
 | 🌐 Wi-Fi 2.4 GHz | Open and WPA2 networks from Settings | ✅ |
 | 🌐 Wi-Fi 5 GHz | Channels 36–48 and 149–165; DFS channels are not supported | ✅ |
-| 🔵 Bluetooth | Controller and device discovery; pairing audio and input devices is not yet reliable | ⚠️ |
-| 🪵 USB Ethernet | Shares a computer's internet connection over the USB cable | ✅ |
-| 🪵 USB host (OTG) & fast charging | Not yet supported | ❌ |
+| 🔵 Bluetooth | Discovery, pairing and connection work with compatible devices. A2DP audio and HID input have limited coverage. | ⚠️ |
+| 🔌 USB Ethernet | Shares a computer's internet connection over the USB cable | ✅ |
+| 🔌 USB host (OTG) & fast charging | Not yet supported | ❌ |
 
 ### 📷 Camera
 
@@ -104,20 +112,14 @@ HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on
 | 💻 Smart Cover | Closing the cover sleeps, opening it wakes | ✅ |
 | ⌨️ Side buttons | Power, volume up, volume down | ✅ |
 
+### 📦 Apps & tweaks
+
+| Feature | Notes | Status |
+|---|---|:---:|
+| Sileo | Installs tweaks from configured repositories | ✅ |
+| TrollStore | Installs and launches compatible IPA apps | ✅ |
+
 </details>
-
-## Roadmap
-
-The goal is a tablet that works as well as stock Android. The main open work:
-
-- **Smoothness:** a steady 120 Hz in every part of the UI, adaptive refresh rate, better coverage of Metal for games.
-- **Media:** hardware video decoding (H.264, HEVC) and encoding; reliable camera video recording; correct front camera colours.
-- **Bluetooth:** headphones (A2DP) and keyboards, mice and controllers (HID).
-- **Connectivity:** 5 GHz DFS channels, Wi-Fi power saving, AirDrop and hotspot.
-- **USB & accessories:** USB host mode (drives, keyboards, USB-C audio), fast charging, Xiaomi Smart Pen and keyboard cover.
-- **Power:** deep sleep with low standby drain and battery life close to Android.
-- **System:** booting without a computer, image updates, and a clean shutdown from the UI.
-- **Apple services:** Apple Account, App Store, iCloud and push notifications are out of reach today.
 
 ## Downloads
 
@@ -195,7 +197,20 @@ See [Booting HakiOS on nabu](Documentation/booting-nabu.md) for the boot chain a
 When [reporting a bug](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include the release or commit,
 Android ROM, what you did, and the relevant log excerpt. Remove account details and device identifiers from logs.
 
-### Helper scripts
+## Roadmap
+
+The goal is a tablet that works as well as stock Android. The main open work:
+
+- **Smoothness:** a steady 120 Hz in every part of the UI, adaptive refresh rate, better coverage of Metal for games.
+- **Media:** hardware video decoding (H.264, HEVC) and encoding; reliable camera video recording; correct front camera colours.
+- **Bluetooth:** headphones (A2DP) and keyboards, mice and controllers (HID).
+- **Connectivity:** 5 GHz DFS channels, Wi-Fi power saving, AirDrop and hotspot.
+- **USB & accessories:** USB host mode (drives, keyboards, USB-C audio), fast charging, Xiaomi Smart Pen and keyboard cover.
+- **Power:** deep sleep with low standby drain and battery life close to Android.
+- **System:** booting without a computer, image updates, and a clean shutdown from the UI.
+- **Apple services:** Apple Account, App Store, iCloud and push notifications are out of reach today.
+
+## Helper scripts
 
 | Script | What it does |
 |---|---|
@@ -250,7 +265,14 @@ All guides and technical notes are indexed in [Documentation/](Documentation/REA
 
 Proprietary inputs stay outside Git: put your firmware in `firmware/nabu/` and expect build output in `build/`.
 
+## Community
+
+Discuss builds, testing and device support in the [HakiOS Telegram chat](https://t.me/ipadosnabu).
+For reproducible problems, use [GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues).
+
 ## Credits and license
+
+HakiOS is an independent project. The repository contains no Apple software or device firmware.
 
 Maintainer: [hxfuxyy](https://github.com/hxfuxyy).
 
