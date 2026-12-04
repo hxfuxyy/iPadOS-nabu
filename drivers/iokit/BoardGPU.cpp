@@ -325,6 +325,7 @@ static TUNABLE(uint32_t, gGPUPresent, "gpu_present", 0);
  * the A640 copy even without gpu_present=1. See Documentation/display-flip.md. */
 static TUNABLE(uint32_t, gFBFlip, "fb_flip", 0);
 extern "C" void hakios_display_flip_pool_settle(void);
+extern "C" void hakios_display_flip_pool_lose(IOMemoryDescriptor * memory);
 static struct PresentMapping {
     IOMemoryDescriptor *memory;
     uint64_t address, size;
@@ -975,6 +976,7 @@ HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
 				b->memory->retain();
 			} else {
 				b->surface->memory->retain();
+				hakios_display_flip_pool_lose(b->surface->memory);
 			}
 			if (said++ < 8) {
 				IOLog("HakiosGPU: the GPU is not done with what it was given: a buffer of %llu bytes stays its own\n", b->size);

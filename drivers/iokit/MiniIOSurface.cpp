@@ -235,6 +235,7 @@ static uint32_t gFlipSid[FLIP_POOL];
 static bool gFlipLent[FLIP_POOL];
 static bool gFlipClear[FLIP_POOL];
 static bool gFlipBusy[FLIP_POOL];
+static bool gFlipLost[FLIP_POOL];
 static thread_call_t gFlipClearing;
 static vm_size_t gFlipBytes;
 
@@ -250,8 +251,7 @@ flipPoolClearOne(thread_call_param_t p0 __unused, thread_call_param_t p1 __unuse
 
 		IOLockLock(gSurfaceKeptLock);
 		for (unsigned i = 0; i < FLIP_POOL; i++) {
-			if (gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] &&
-			    gFlipPool[i]->getRetainCount() == 1) {
+			if (gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] && !gFlipLost[i]) {
 				gFlipBusy[i] = true;
 				memory = gFlipPool[i];
 				slot = i;
@@ -317,7 +317,7 @@ flipPoolLend(vm_size_t bytes, bool &wasClear)
 	for (int pass = 0; pass < 2; pass++) {
 		for (unsigned i = 0; i < FLIP_POOL; i++) {
 			if (gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipBusy[i] &&
-			    (pass == 1 || gFlipClear[i]) && gFlipPool[i]->getRetainCount() == 1) {
+			    (pass == 1 || gFlipClear[i]) && !gFlipLost[i]) {
 				gFlipLent[i] = true;
 				wasClear = gFlipClear[i];
 				gFlipClear[i] = false;
@@ -350,13 +350,27 @@ hakios_display_flip_pool_settle(void)
 	}
 	IOLockLock(gSurfaceKeptLock);
 	for (unsigned i = 0; i < FLIP_POOL && !idle; i++) {
-		idle = gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] &&
-		    gFlipPool[i]->getRetainCount() == 1;
+		idle = gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] && !gFlipLost[i];
 	}
 	IOLockUnlock(gSurfaceKeptLock);
 	if (idle) {
 		thread_call_enter(gFlipClearing);
 	}
+}
+
+extern "C" void
+hakios_display_flip_pool_lose(IOMemoryDescriptor * memory)
+{
+	if (gSurfaceKeptLock == NULL) {
+		return;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < FLIP_POOL; i++) {
+		if (gFlipPool[i] != NULL && gFlipPool[i] == memory) {
+			gFlipLost[i] = true;
+		}
+	}
+	IOLockUnlock(gSurfaceKeptLock);
 }
 
 static void
@@ -387,7 +401,7 @@ flipPoolSay(void)
 	for (unsigned i = 0; i < FLIP_POOL && at + 48 < sizeof(line); i++) {
 		if (gFlipPool[i] != NULL) {
 			at += (unsigned) snprintf(line + at, sizeof(line) - at, " %u:sid %u%s%s%s retains %d", i, gFlipSid[i],
-			    gFlipLent[i] ? " lent" : "", gFlipBusy[i] ? " clearing" : "", gFlipClear[i] ? " clear" : "",
+			    gFlipLent[i] ? " lent" : "", gFlipBusy[i] ? " clearing" : "", gFlipClear[i] ? " clear" : gFlipLost[i] ? " lost" : "",
 			    gFlipPool[i]->getRetainCount());
 		}
 	}
