@@ -1066,10 +1066,11 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 				}
 			}
 		}
-		if (frequency_count == 0) {
-			return 0;
+		if (frequency_count != 0) {
+			frequencies = scan_frequencies;
+		} else {
+			frequency_count = wcn3990_reg.scan_count;
 		}
-		frequencies = scan_frequencies;
 	}
 
 	if (!wcn3990_station_poll()) {

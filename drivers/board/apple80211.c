@@ -866,7 +866,7 @@ hakios_apple80211_ioctl(u_long command, void *data)
 		}
 	}
 
-	if (trace || is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200) {
+	if (said < 400 && (trace || is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200)) {
 		said++;
 		if (error == 0 || error == EOPNOTSUPP) {
 			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s\n", who,
