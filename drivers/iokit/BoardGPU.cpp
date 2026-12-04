@@ -322,6 +322,7 @@ static TUNABLE(uint32_t, gGPUPresent, "gpu_present", 0);
  * route/bypass checks; 0 (default): existing copy path. A refused flip tries
  * the A640 copy even without gpu_present=1. See Documentation/display-flip.md. */
 static TUNABLE(uint32_t, gFBFlip, "fb_flip", 0);
+extern "C" void hakios_display_flip_pool_settle(void);
 static struct PresentMapping {
     IOMemoryDescriptor *memory;
     uint64_t address, size;
@@ -365,6 +366,7 @@ presentRetire(void)
     gPresentSurface->release();
     gPresentSurface = NULL;
     gPresentFence = 0;
+    hakios_display_flip_pool_settle();
 }
 
 static void
@@ -485,6 +487,7 @@ HakiosGPUPresent(MiniIOSurface *s, const uint8_t *panel)
                 hakios_gpu_unmap(source->address, source->size);
                 hakios_gpu_address_free(source->address, source->size);
                 source->memory->release(); bzero(source, sizeof(*source));
+                hakios_display_flip_pool_settle();
             }
             if (!presentMap(source, s->memory, PAGE_SIZE, round_page_64(s->info.allocSize))) { why = "the surface not mapped"; goto out; }
         }
@@ -993,6 +996,7 @@ HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
 		}
 		if (b->surface != NULL) {
 			MiniIOSurfaceDrop(b->surface);
+			hakios_display_flip_pool_settle();
 		}
 	}
 }
@@ -1023,6 +1027,7 @@ HakiosGPUUserClient::reap(void)
 		}
 		if (left->surface != NULL) {
 			MiniIOSurfaceDrop(left->surface);
+			hakios_display_flip_pool_settle();
 		}
 		*left = fLeft[--fLeftCount];
 	}
