@@ -1052,26 +1052,8 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 		return EINVAL;
 	}
 
-	uint16_t scan_frequencies[WCN3990_SCAN_CHANNELS];
 	const uint16_t *frequencies = wcn3990_reg.scan_frequencies;
 	unsigned frequency_count = wcn3990_reg.scan_count;
-	if (probe_target == NULL && request->frequency_count != 0) {
-		frequency_count = 0;
-		for (unsigned i = 0; i < wcn3990_reg.scan_count; i++) {
-			uint16_t freq = wcn3990_reg.scan_frequencies[i];
-			for (unsigned j = 0; j < request->frequency_count; j++) {
-				if (request->frequencies[j] == freq) {
-					scan_frequencies[frequency_count++] = freq;
-					break;
-				}
-			}
-		}
-		if (frequency_count != 0) {
-			frequencies = scan_frequencies;
-		} else {
-			frequency_count = wcn3990_reg.scan_count;
-		}
-	}
 
 	if (!wcn3990_station_poll()) {
 		return EIO;
@@ -1208,8 +1190,10 @@ wcn3990_station_power(bool on)
 	}
 	static int last_result = -1;
 	if (error == 0 || error != last_result) {
-		tell("WCN3990: station power %s result=%d (live=%u pub=%u blk=%u)\n", on ? "on" : "off", error,
-		    wcn3990_transport_live(), wcn3990_sta.published, wcn3990_sta.scan_blocked);
+		tell("WCN3990: station power %s result=%d (live=%u pub=%u blk=%u dsp=%u link=%u gone=%u pdlost=%u)\n",
+		    on ? "on" : "off", error, wcn3990_transport_live(), wcn3990_sta.published,
+		    wcn3990_sta.scan_blocked, dsp_started, link_runs,
+		    os_atomic_load(&wcn3990_gone, acquire), os_atomic_load(&wcn3990_wlan_pd_lost, acquire));
 	}
 	last_result = error;
 	lck_mtx_unlock(&dsp_lock);
