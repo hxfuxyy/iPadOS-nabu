@@ -1679,7 +1679,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->best_sharpness = sharpness;
 			af->worse = 0;
 		} else if (sharpness < af->best_sharpness * 0.85f) {
-			af->worse += sharpness < af->best_sharpness * 0.6f ? 2 : 1;
+			af->worse++;
 		}
 		if (af->least_sharpness < 0 || sharpness < af->least_sharpness) {
 			af->least_sharpness = sharpness;
@@ -1844,6 +1844,8 @@ worker(void *context)
 		} else if (isp_ae(&isp, f, &st, &c)) {
 			ae_quiet = 0;
 			(void)write(device, &c, sizeof(c));
+		} else if (isp.asked && (f->exposure_lines != isp.asked_lines || f->gain != isp.asked_gain)) {
+			ae_quiet = 0;
 		} else {
 			ae_quiet++;
 		}

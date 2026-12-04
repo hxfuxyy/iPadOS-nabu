@@ -93,8 +93,8 @@ fine_steps(const struct hakios_camera_frame *f, const uint8_t *raw, int r, int b
 			float g = (v[ga] + v[gb]) * 0.5f;
 			int d = v[ga] - v[gb];
 
-			d = d < 0 ? -d : d;
-			spread[d < BINS ? d : BINS - 1]++;
+			d += BINS / 2;
+			spread[d < 0 ? 0 : d < BINS ? d : BINS - 1]++;
 			cells++;
 			if (cx > cx0) {
 				steps += (g - left) * (g - left);
@@ -109,12 +109,16 @@ fine_steps(const struct hakios_camera_frame *f, const uint8_t *raw, int r, int b
 		}
 	}
 	uint64_t half = cells / 2, seen = 0;
-	unsigned median = 0;
+	unsigned median = 0, spread_at = 0;
 
 	while (median < BINS - 1 && seen + spread[median] <= half) {
 		seen += spread[median++];
 	}
-	double sigma = 1.4826 * (median + 0.5);
+	for (seen = spread[median]; seen <= half && spread_at < BINS; ) {
+		spread_at++;
+		seen += (median >= spread_at ? spread[median - spread_at] : 0) + (median + spread_at < BINS ? spread[median + spread_at] : 0);
+	}
+	double sigma = 1.4826 * spread_at;
 	double signal = count ? steps / count - sigma * sigma / 2 : 0;
 
 	return signal > 0 ? signal : 0;

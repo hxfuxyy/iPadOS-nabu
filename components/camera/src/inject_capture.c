@@ -651,10 +651,70 @@ static crop_mode_fn original_set_crop_mode;
 
 static IMP original_pixel_transfer_render;
 
+typedef OSStatus (*session_set_fn)(CFTypeRef, CFStringRef, CFTypeRef);
+
+static void
+transfer_on_cpu(id self)
+{
+	static session_set_fn set;
+	static CFStringRef keys[2];
+	static bool looked, said;
+	static CFTypeRef done[8];
+	static unsigned done_count;
+
+	if (!looked) {
+		looked = true;
+		set = (session_set_fn)dlsym(RTLD_DEFAULT, "VTSessionSetProperty");
+		CFStringRef *gpu = dlsym(RTLD_DEFAULT, "kVTPixelTransferPropertyKey_EnableGPUAcceleratedTransfer");
+		CFStringRef *hw = dlsym(RTLD_DEFAULT, "kVTPixelTransferPropertyKey_EnableHardwareAcceleratedTransfer");
+		keys[0] = gpu != NULL ? *gpu : CFSTR("EnableGPUAcceleratedTransfer");
+		keys[1] = hw != NULL ? *hw : CFSTR("EnableHardwareAcceleratedTransfer");
+	}
+	if (set == NULL) {
+		return;
+	}
+	for (Class cls = object_getClass(self); cls != Nil && cls != objc_getClass("BWNode"); cls = class_getSuperclass(cls)) {
+		unsigned count = 0;
+		Ivar *ivars = class_copyIvarList(cls, &count);
+
+		for (unsigned i = 0; i < count; i++) {
+			const char *type = ivar_getTypeEncoding(ivars[i]), *name = ivar_getName(ivars[i]);
+
+			if (!said) {
+				say("hakios: cameracaptured: %s ivar %s %s\n", class_getName(cls), name ? name : "?", type ? type : "?");
+			}
+			if (type == NULL || type[0] != '^' || (strstr(type, "VT") == NULL && strstr(type, "Transfer") == NULL &&
+			    strstr(type, "Rotation") == NULL)) {
+				continue;
+			}
+			CFTypeRef session = *(CFTypeRef *)((char *)self + ivar_getOffset(ivars[i]));
+			bool seen = session == NULL;
+
+			for (unsigned k = 0; k < done_count && !seen; k++) {
+				seen = done[k] == session;
+			}
+			if (seen) {
+				continue;
+			}
+			OSStatus gpu = set(session, keys[0], kCFBooleanFalse);
+			OSStatus hw = set(session, keys[1], kCFBooleanFalse);
+
+			done[done_count % 8] = session;
+			done_count = done_count < 8 ? done_count + 1 : 8;
+			say("hakios: cameracaptured: %s %s (%s): GPU transfer off %d, hardware transfer off %d\n", class_getName(cls),
+			    name ? name : "?", type, (int)gpu, (int)hw);
+		}
+		free(ivars);
+	}
+	said = true;
+}
+
 static void
 pixel_transfer_render(id self, SEL sel, CMSampleBufferRef sample, id input)
 {
 	void *pool = objc_autoreleasePoolPush();
+
+	transfer_on_cpu(self);
 
 	((void (*)(id, SEL, CMSampleBufferRef, id))original_pixel_transfer_render)(self, sel, sample, input);
 	objc_autoreleasePoolPop(pool);
