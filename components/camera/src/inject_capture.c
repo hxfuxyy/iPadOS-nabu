@@ -287,6 +287,12 @@ no_stabilization(__unused id self, __unused SEL selector)
 	return 0;
 }
 
+static BOOL
+no_stabilization_arg(__unused id self, __unused SEL selector, __unused int mode)
+{
+	return NO;
+}
+
 /*
  * When the input route is unavailable, keep the camera preview and still capture running.
  * Always try the real audio source first so an available microphone is used normally.
@@ -490,6 +496,13 @@ features_off(void)
 		"isAttentionDetectionSupported", "isFaceTrackingSupported", "isSceneClassificationMetadataSupported",
 		"isSemanticDevelopmentSupported", "isVideoPreviewHistogramMetadataSupported", "isDeepFusionSupported",
 		"isDeepZoomSupported", "isLowLightVideoNoiseReductionSupported",
+		"videoStabilizationSupported", "stillImageStabilizationSupported", "hevcPreferred",
+		"isCinematicVideoSupported", "isCinematicMetadataCaptureSupported", "isIrisVideoStabilizationSupported",
+		"isPortraitAutoSuggestSupported", "isSemanticStyleRenderingSupported", "isStillImageStabilizationSupported",
+		"isStreamingDepthSupported", "isStreamingDepthOnlyPrivatelySupported", "isStillImageDepthSupported",
+		"isVideoHDRFusionSupported", "backgroundBlurEnabled", "depthDataDeliveryEnabled",
+		"isCinematicVideoCaptureEnabled", "isCinematicVideoMetadataCaptureEnabled", "isSmartFramingEnabled",
+		"reactionEffectsEnabled", "reactionEffectsSupported",
 	};
 	unsigned replaced = 0;
 
@@ -518,6 +531,72 @@ features_off(void)
 static void
 no_prewarm(__unused id self, __unused SEL selector, __unused unsigned version, __unused BOOL styles)
 {
+}
+
+static void
+no_prewarm_void(__unused id self, __unused SEL selector)
+{
+}
+
+typedef id (*id_getter)(id, SEL);
+static id_getter original_movie_video_settings;
+
+typedef void (*bool_setter)(id, SEL, BOOL);
+static bool_setter original_set_speed;
+
+static id
+movie_video_settings(id self, SEL selector)
+{
+	id raw = original_movie_video_settings(self, selector);
+
+	if (raw == nil || CFGetTypeID((CFTypeRef)raw) != CFDictionaryGetTypeID()) {
+		return raw;
+	}
+	CFDictionaryRef dict = (CFDictionaryRef)raw;
+	CFTypeRef codec = CFDictionaryGetValue(dict, CFSTR("AVVideoCodecKey"));
+	CFTypeRef props_val = CFDictionaryGetValue(dict, CFSTR("AVVideoCompressionPropertiesKey"));
+	CFDictionaryRef props = (props_val != NULL && CFGetTypeID(props_val) == CFDictionaryGetTypeID()) ?
+	    (CFDictionaryRef)props_val : NULL;
+	bool codec_ok = codec != NULL && CFGetTypeID(codec) == CFStringGetTypeID() &&
+	    CFEqual(codec, CFSTR("avc1"));
+	bool reorder_ok = props != NULL &&
+	    CFDictionaryGetValue(props, CFSTR("AllowFrameReordering")) == kCFBooleanFalse;
+	CFTypeRef profile = props != NULL ? CFDictionaryGetValue(props, CFSTR("ProfileLevel")) : NULL;
+	bool profile_ok = profile != NULL && CFGetTypeID(profile) == CFStringGetTypeID() &&
+	    CFEqual(profile, CFSTR("H264_Baseline_AutoLevel"));
+
+	if (codec_ok && reorder_ok && profile_ok) {
+		return raw;
+	}
+	CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, dict);
+	if (fixed == NULL) {
+		return raw;
+	}
+	CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
+	CFMutableDictionaryRef new_props = props != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, props) :
+	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (new_props != NULL) {
+		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Baseline_AutoLevel"));
+		CFDictionarySetValue(new_props, CFSTR("AllowFrameReordering"), kCFBooleanFalse);
+		CFDictionaryRemoveValue(new_props, CFSTR("H264EntropyMode"));
+		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerFrameRate"));
+		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerBitRateFraction"));
+		CFDictionarySetValue(fixed, CFSTR("AVVideoCompressionPropertiesKey"), new_props);
+		CFRelease(new_props);
+	}
+	((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setVideoSettings:"), (id)fixed);
+	CFRelease(fixed);
+	static bool said;
+	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames)\n");
+	}
+	return original_movie_video_settings(self, selector);
+}
+
+static void
+force_speed_over_quality(id self, SEL selector, __unused BOOL value)
+{
+	original_set_speed(self, selector, YES);
 }
 
 /*
@@ -595,6 +674,9 @@ camera_init(void)
 	original_factory = (factory_fn)was;
 	replace("FigVideoCaptureConnectionConfiguration", "videoStabilizationMethod", "i@:", (IMP)no_stabilization, NULL);
 	replace("FigVideoCaptureConnectionConfiguration", "videoStabilizationType", "i@:", (IMP)no_stabilization, NULL);
+	replace("FigCaptureSourceVideoFormat", "isStabilizationModeSupported:", "B@:i", (IMP)no_stabilization_arg, NULL);
+	replace("FigCaptureSourceVideoFormat", "isVideoStabilizationStrengthSupported:", "B@:i", (IMP)no_stabilization_arg, NULL);
+	replace("FigCaptureSourceConfiguration", "videoStabilizationStrength", "i@:", (IMP)no_stabilization, NULL);
 	if (replace("BWAudioSourceNode", "start:", "B@:^@", (IMP)audio_source_start, &was)) {
 		original_audio_start = (start_fn)was;
 	}
@@ -634,6 +716,18 @@ camera_init(void)
 	}
 	replace_class_method("BWCoreImageFilterRenderer", "prewarmPortraitFilterVersion:semanticStyleFilters:", "v@:IB",
 	    (IMP)no_prewarm, NULL);
+	replace_class_method("BWCoreImageFilterRenderer", "prewarmCoreImageSDOFRenderingFilter", "v@:",
+	    (IMP)no_prewarm_void, NULL);
+	replace_class_method("BWCoreImageFilterRenderer", "_prewarmCoreImagePortraitFilterV1", "v@:",
+	    (IMP)no_prewarm_void, NULL);
+	if (replace("FigCaptureMovieFileRecordingSettings", "videoSettings", "@@:", (IMP)movie_video_settings, &was)) {
+		original_movie_video_settings = (id_getter)was;
+	}
+	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)is_available, NULL);
+	if (replace("BWVideoCompressorNode", "setPrioritizeEncodingSpeedOverQuality:", "v@:B",
+	    (IMP)force_speed_over_quality, &was)) {
+		original_set_speed = (bool_setter)was;
+	}
 	preview_path();
 	register_hevc_encoder();
 	register_h264_encoder();

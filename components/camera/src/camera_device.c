@@ -1769,6 +1769,7 @@ worker(void *context)
 	size_t bytes = 0;
 	uint32_t tuned_for = ~0u;
 	uint64_t last_timestamp = 0;
+	CMTime last_rec_pts = kCMTimeInvalid;
 	bool switched = false, af_started = false;
 	unsigned ae_quiet = 0, af_frames = 0;
 	float lux = -1, cct = -1;
@@ -1904,10 +1905,21 @@ worker(void *context)
 			pthread_mutex_unlock(&s->metadata_lock);
 		}
 		pthread_mutex_lock(&s->lock);
-		bool video_mode = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
+		bool recording = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
+		bool video_mode = recording;
 #if defined(HAKIOS_CAMERA_IPAD9)
 		video_mode |= __atomic_load_n(&s->format_index, __ATOMIC_RELAXED) == IPAD_VIDEO_FORMAT;
 #endif
+		bool skip_moving = false;
+		if (recording) {
+			if (CMTIME_IS_VALID(last_rec_pts) && CMTimeGetSeconds(CMTimeSubtract(pts, last_rec_pts)) < 0.060) {
+				skip_moving = true;
+			} else {
+				last_rec_pts = pts;
+			}
+		} else {
+			last_rec_pts = kCMTimeInvalid;
+		}
 		for (int i = 0; s->graph_running && i < OUTPUTS; i++) {
 			struct output *out = &s->out[i];
 			bool still = strcmp(out->name, "StillImage") == 0;
@@ -1916,7 +1928,9 @@ worker(void *context)
 				continue;
 			}
 			if (!still) {
-				deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch);
+				if (!skip_moving) {
+					deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch);
+				}
 				continue;
 			}
 			if (s->stills_wanted != 0 && deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
