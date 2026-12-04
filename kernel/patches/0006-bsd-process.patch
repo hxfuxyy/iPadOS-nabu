@@ -1161,6 +1161,67 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
  	/*
  	 * We first evaluate policies that may deny the granting of
  	 * privilege unilaterally.
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -286,12 +286,24 @@ reboot_kernel(int howto, char *message)
+ 			vfs_unmountall(TRUE);
+ 			halt_log_enter("vfs_unmountall", 0, mach_absolute_time() - startTime);
+ 		}
++		{
++			extern void loader_log_line(const char *line);
++			loader_log_line("hakios: shutdown: vfs_unmountall(TRUE) done");
++		}
+ 
+ 		IOSystemShutdownNotification(howto, kIOSystemShutdownNotificationTerminateDEXTs);
++		{
++			extern void loader_log_line(const char *line);
++			loader_log_line("hakios: shutdown: TerminateDEXTs done");
++		}
+ 
+ 		startTime = mach_absolute_time();
+ 		proc_shutdown(FALSE);
+ 		halt_log_enter("proc_shutdown", 0, mach_absolute_time() - startTime);
++		{
++			extern void loader_log_line(const char *line);
++			loader_log_line("hakios: shutdown: proc_shutdown(FALSE) done");
++		}
+ 
+ #if DEVELOPMENT || DEBUG
+ 		if (!(howto & RB_PANIC) || !kdp_has_polled_corefile())
+@@ -301,6 +313,10 @@ reboot_kernel(int howto, char *message)
+ 			vfs_unmountall(FALSE);
+ 			halt_log_enter("vfs_unmountall", 0, mach_absolute_time() - startTime);
+ 		}
++		{
++			extern void loader_log_line(const char *line);
++			loader_log_line("hakios: shutdown: vfs_unmountall(FALSE) done");
++		}
+ 
+ 
+ 
+@@ -330,6 +346,10 @@ reboot_kernel(int howto, char *message)
+ 	startTime = mach_absolute_time();
+ 	if_down_all();
+ 	halt_log_enter("if_down_all", 0, mach_absolute_time() - startTime);
++	{
++		extern void loader_log_line(const char *line);
++		loader_log_line("hakios: shutdown: if_down_all done");
++	}
+ #endif /* NETWORKING */
+ 
+ force_reboot:
+@@ -352,6 +372,10 @@ force_reboot:
+ 		hostboot_option = HOST_REBOOT_UPSDELAY;
+ 	}
+ 
++	{
++		extern void loader_log_line(const char *line);
++		loader_log_line("hakios: shutdown: calling host_reboot");
++	}
+ 	host_reboot(host_priv_self(), hostboot_option);
+ 	/*
+ 	 * should not be reached
 diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
 --- a/bsd/kern/kern_sig.c
 +++ b/bsd/kern/kern_sig.c
