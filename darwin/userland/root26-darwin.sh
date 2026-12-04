@@ -354,7 +354,7 @@ fi
 if [ "${SIGNIN:-1}" = 1 ]; then
 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
-python3 - "$T/etc/inject.conf" "$DARWIN_FW/rootfs" <<'PY'
+python3 - "$T/etc/inject.conf" "${DARWIN_FW:-$IOS}/rootfs" <<'PY'
 import pathlib, plistlib, sys
 conf, root = map(pathlib.Path, sys.argv[1:])
 names = set()

@@ -60,6 +60,9 @@ tweak_test_init(void)
 	Class controller;
 
 	say("hakios: tweaktest: loaded in %s\n", program != NULL ? program : "?");
+	if (program != NULL && strcmp(program, "SpringBoard") == 0) {
+		return;
+	}
 	substrate = dlopen("/var/jb/usr/lib/libsubstrate.dylib", RTLD_NOW);
 	if (substrate == NULL) {
 		say("hakios: tweaktest: no libsubstrate: %s\n", dlerror());

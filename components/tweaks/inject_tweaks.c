@@ -94,8 +94,9 @@ say(const char *format, ...)
 		return;
 	}
 	fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	(void)write(fd >= 0 ? fd : STDERR_FILENO, line,
+	    (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
 	if (fd >= 0) {
-		(void)write(fd, line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
 		close(fd);
 	}
 }
@@ -267,10 +268,11 @@ static bool
 wanted_here(const char *path, const char *name, CFBundleRef bundle)
 {
 	CFTypeRef plist, filter, mode;
-	bool any, wanted = false;
+	bool wanted = false;
 	struct stat st;
 	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
+		say("hakios: tweaks: cannot read %s: %s\n", path, strerror(errno));
 		return false;
 	}
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size >= 65536) {
@@ -340,25 +342,20 @@ wanted_here(const char *path, const char *name, CFBundleRef bundle)
 		goto done;
 	}
 	mode = CFDictionaryGetValue(filter, CFSTR("Mode"));
-	any = mode != NULL && CFEqual(mode, CFSTR("Any"));
+	bool any = mode != NULL && CFEqual(mode, CFSTR("Any"));
 	if (mode != NULL && !any && !CFEqual(mode, CFSTR("All"))) {
 		goto done;
 	}
-	bool executable_hit = targets[1] != NULL && array_has(targets[1], name);
-	if (any && executable_hit) {
-		wanted = true;
-		goto done;
+	bool has_target = targets[0] != NULL || targets[1] != NULL || targets[2] != NULL;
+	if (any) {
+		wanted = (targets[1] != NULL && array_has(targets[1], name)) ||
+		    (targets[2] != NULL && array_has_class(targets[2])) ||
+		    (targets[0] != NULL && array_has_bundle(targets[0], bundle));
+	} else {
+		wanted = has_target && (targets[1] == NULL || array_has(targets[1], name)) &&
+		    (targets[2] == NULL || array_has_class(targets[2])) &&
+		    (targets[0] == NULL || array_has_bundle(targets[0], bundle));
 	}
-	if (!any && targets[1] != NULL && !executable_hit) {
-		goto done;
-	}
-	bool bundle_hit = targets[0] != NULL && array_has_bundle(targets[0], bundle);
-
-	if (!executable_hit && !bundle_hit) {
-		goto done;
-	}
-	wanted = any || ((targets[0] == NULL || bundle_hit) &&
-	    (targets[2] == NULL || array_has_class(targets[2])));
 done:
 	CFRelease(plist);
 	return wanted;
@@ -419,15 +416,16 @@ open_tweak(const char *path)
 		return NULL;
 	}
 	void *handle = NULL;
-	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && signed_slice(fd) &&
-	    stat(path, &current) == 0 && st.st_dev == current.st_dev && st.st_ino == current.st_ino) {
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !signed_slice(fd)) {
+		say("hakios: tweaks: skipping %s: no usable signed dylib\n", path);
+	} else if (stat(path, &current) != 0 || st.st_dev != current.st_dev || st.st_ino != current.st_ino) {
+		say("hakios: tweaks: skipping %s: file changed during validation\n", path);
+	} else {
 		handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
 		if (handle == NULL) {
 			const char *reason = dlerror();
 			say("hakios: tweaks: skipping %s: %s\n", path, reason != NULL ? reason : "dlopen failed");
 		}
-	} else {
-		say("hakios: tweaks: skipping %s: no usable signed dylib\n", path);
 	}
 	close(fd);
 	return handle;
@@ -436,34 +434,35 @@ open_tweak(const char *path)
 static void
 load_the_tweaks(const char *path)
 {
-	struct stat first;
-	bool have_first = stat(tweak_dirs[0], &first) == 0;
-	struct stat legacy;
-	bool have_legacy = stat(tweak_dirs[1], &legacy) == 0;
-	int opened = 0, tried = 0;
-
-	if (!have_first && !have_legacy) {
-		return;
-	}
+	struct stat first = {0};
+	bool have_first = false;
+	unsigned scanned = 0, candidates = 0, matched = 0, loaded = 0;
 	const char *name = strrchr(path, '/') + 1;
 	CFBundleRef bundle = CFBundleGetMainBundle();
 	if (strcmp(path, springboard_path) != 0 && !eligible_bundle(bundle, name)) {
+		say("hakios: tweaks: %s is not an eligible app bundle\n", name);
 		return;
 	}
 	for (unsigned d = 0; d < sizeof(tweak_dirs) / sizeof(tweak_dirs[0]); d++) {
 		const char *where = tweak_dirs[d];
 		struct dirent *entry;
-		DIR *dir;
-
-		/* the second is usually a link to the first: then it is the same directory, done already */
-		if (d > 0 && have_first && have_legacy &&
-		    first.st_dev == legacy.st_dev && first.st_ino == legacy.st_ino) {
+		DIR *dir = opendir(where);
+		if (dir == NULL) {
+			if (errno != ENOENT) {
+				say("hakios: tweaks: %s cannot scan %s: %s\n", name, where, strerror(errno));
+			}
 			continue;
 		}
-		dir = opendir(where);
-		if (dir == NULL) {
-			continue;                       /* no prefix, or no tweaks in it */
+		struct stat current;
+		if (fstat(dirfd(dir), &current) == 0) {
+			if (have_first && first.st_dev == current.st_dev && first.st_ino == current.st_ino) {
+				closedir(dir);
+				continue;
+			}
+			first = current;
+			have_first = true;
 		}
+		scanned++;
 		while ((entry = readdir(dir)) != NULL) {
 			char plist[1024], dylib[1024];
 			size_t length = strlen(entry->d_name);
@@ -471,22 +470,22 @@ load_the_tweaks(const char *path)
 			if (length < 7 || strcmp(entry->d_name + length - 6, ".plist") != 0) {
 				continue;
 			}
+			candidates++;
 			snprintf(plist, sizeof(plist), "%s/%s", where, entry->d_name);
 			snprintf(dylib, sizeof(dylib), "%s/%.*s.dylib", where, (int)(length - 6), entry->d_name);
 			if (!wanted_here(plist, name, bundle)) {
 				continue;
 			}
-			tried++;
+			matched++;
 			if (open_tweak(dylib) != NULL) {
-				opened++;
-				say("hakios: tweaks: %s\n", dylib);
+				loaded++;
+				say("hakios: tweaks: loaded %.*s into %s\n", (int)(length - 6), entry->d_name, name);
 			}
 		}
 		closedir(dir);
 	}
-	if (tried > 0) {
-		say("hakios: tweaks: %s: %d of %d opened\n", name, opened, tried);
-	}
+	say("hakios: tweaks: %s scanned %u directories, %u plists, %u matched, %u loaded\n",
+	    name, scanned, candidates, matched, loaded);
 }
 
 static bool

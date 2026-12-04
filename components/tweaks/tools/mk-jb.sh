@@ -56,6 +56,10 @@ mkdir -p "$OUT/root/var/jb/usr/lib/TweakInject"
 mkdir -p "$OUT/root/var/jb/Library/MobileSubstrate"
 rm -rf "$OUT/root/var/jb/Library/MobileSubstrate/DynamicLibraries"
 ln -s /var/jb/usr/lib/TweakInject "$OUT/root/var/jb/Library/MobileSubstrate/DynamicLibraries"
+(
+	cd "$EKTMP/data"
+	find . | LC_ALL=C sort | sed -e 's|^\.$|/.|' -e 's|^\./|/|'
+) > "$OUT/root/var/jb/Library/dpkg/info/ellekit.list"
 {
 	mkdir -p "$EKTMP/control" && { tar --no-same-owner -C "$EKTMP/control" -xf "$EKTMP"/control.tar.* 2>/dev/null ||
 		zstd -dc "$EKTMP"/control.tar.zst | tar --no-same-owner -C "$EKTMP/control" -xf -; }
