@@ -53,13 +53,13 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 |---|---|:---:|
 | 🔊 Audio | Four speakers with stereo that follows the rotation; built-in microphones | ✅ |
 | 🔋 Battery & charging | Battery level, USB charging, sleep and wake | ✅ |
-| 🎆 GPU & display | 120 Hz panel, direct scanout, Metal acceleration and Liquid Glass. Frame rate can drop in heavy animations. | ✅ |
+| 🎆 GPU & display | 120 Hz panel, fast direct scanout, Metal acceleration with RGBA16Float UBWC, Liquid Glass and persistent shader cache. | ✅ |
 | 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
-| 🛜 Wi-Fi | 2.4 GHz and 5 GHz (non-DFS channels) | ✅ |
-| 🔵 Bluetooth | Discovers and connects to compatible devices. Audio and input support still varies by device. | ⚠️ |
-| 🔌 USB | USB Ethernet and charging; no USB host (OTG) or fast charging yet | ⚠️ |
+| 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including passive DFS channels 52–64, 100–144) with BT coexistence | ✅ |
+| 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
+| 🔌 USB | USB Ethernet and charging; USB host (OTG) and fast charging in progress | ⚠️ |
 | 🧭 Sensors | Accelerometer, gyroscope, compass, ambient light, Smart Cover, auto-rotation | ✅ |
-| 📷 Camera | Rear and front preview, autofocus, photos; video recording is unreliable | ⚠️ |
+| 📷 Camera | Rear and front preview, autofocus, tuned front colours, photos; video recording is unreliable | ⚠️ |
 | 💾 Storage & files | Installs as Android DSU; your data persists; Files app works | ✅ |
 | 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
 | 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
@@ -90,8 +90,8 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 | Feature | Notes | Status |
 |---|---|:---:|
 | 🌐 Wi-Fi 2.4 GHz | Open and WPA2 networks from Settings | ✅ |
-| 🌐 Wi-Fi 5 GHz | Channels 36–48 and 149–165; DFS channels are not supported | ✅ |
-| 🔵 Bluetooth | Discovery, pairing and connection work with compatible devices. A2DP audio and HID input have limited coverage. | ⚠️ |
+| 🌐 Wi-Fi 5 GHz | Channels 36–48, 149–165, and passive DFS channels 52–64, 100–144 | ✅ |
+| 🔵 Bluetooth | Discovery, pairing and connection with Wi-Fi coexistence; A2DP audio and HID input have limited coverage | ⚠️ |
 | 🔌 USB Ethernet | Shares a computer's internet connection over the USB cable | ✅ |
 | 🔌 USB host (OTG) & fast charging | Not yet supported | ❌ |
 
@@ -201,9 +201,9 @@ Android ROM, what you did, and the relevant log excerpt. Remove account details 
 The goal is a tablet that works as well as stock Android. The main open work:
 
 - **Smoothness:** a steady 120 Hz in every part of the UI, adaptive refresh rate, better coverage of Metal for games.
-- **Media:** hardware video decoding (H.264, HEVC) and encoding; reliable camera video recording; correct front camera colours.
+- **Media:** hardware video decoding (H.264, HEVC via Venus) and encoding; reliable camera video recording.
 - **Bluetooth:** headphones (A2DP) and keyboards, mice and controllers (HID).
-- **Connectivity:** 5 GHz DFS channels, Wi-Fi power saving, AirDrop and hotspot.
+- **Connectivity:** Wi-Fi power saving, AirDrop and hotspot.
 - **USB & accessories:** USB host mode (drives, keyboards, USB-C audio), fast charging, Xiaomi Smart Pen and keyboard cover.
 - **Power:** deep sleep with low standby drain and battery life close to Android.
 - **System:** booting without a computer, image updates, and a clean shutdown from the UI.
