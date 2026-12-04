@@ -56,6 +56,68 @@ public final class InstallerChecks {
         check(broken && code == 1, "early consumer exit must break pipe");
         check(stderr.text().length() > 32768 && InstallPolicy.spaceRefusal(stderr.text()), "late allocation error must survive full drain");
         check(stdout.text().contains("stdout-complete"), "collect stdout too");
-        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output and broken pipe");
+        checkAbSlotBoot();
+        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output, broken pipe and A/B one-shot boot");
+    }
+
+    private static void checkAbSlotBoot() {
+        check(AbSlotBoot.inactiveSuffix("_a").equals("_b"), "_a -> _b");
+        check(AbSlotBoot.inactiveSuffix("_b").equals("_a"), "_b -> _a");
+        check(AbSlotBoot.hasAndroidBootMagic("ANDROID!rest".getBytes(StandardCharsets.US_ASCII)), "valid ANDROID! magic");
+        check(!AbSlotBoot.hasAndroidBootMagic("NOTBOOT!".getBytes(StandardCharsets.US_ASCII)), "reject bad magic");
+        check(AbSlotBoot.flashCommand("/data/local/tmp/hakios.img", "/dev/block/sde37", "/dev/block/sde14")
+                .equals("dd if=\"/data/local/tmp/hakios.img\" of=\"/dev/block/sde37\" bs=4096 conv=fsync"), "flash inactive slot");
+        boolean rejectedSame = false;
+        try {
+            AbSlotBoot.flashCommand("/data/local/tmp/hakios.img", "/dev/block/sde14", "/dev/block/sde14");
+        } catch (IllegalArgumentException expected) {
+            rejectedSame = true;
+        }
+        check(rejectedSame, "must refuse flashing active slot");
+
+        int blockSize = 4096, entCount = 64, entSize = 128;
+        int tableBytes = entCount * entSize;
+        byte[] priHdr = new byte[blockSize], bakHdr = new byte[blockSize];
+        byte[] priEnt = new byte[tableBytes], bakEnt = new byte[tableBytes];
+        long attrA = AbSlotBoot.packAttributes(0x11L, 3, 1, 7, 1, 0);
+        long attrB = AbSlotBoot.packAttributes(0x22L, 0, 0, 0, 0, 0);
+        writeEntry(priEnt, 13, entSize, "boot_a", attrA);
+        writeEntry(priEnt, 36, entSize, "boot_b", attrB);
+        System.arraycopy(priEnt, 0, bakEnt, 0, tableBytes);
+        int entCrc = AbSlotBoot.crc32(priEnt, 0, tableBytes);
+        writeHdr(priHdr, 1L, 127L, 2L, entCount, entSize, entCrc);
+        writeHdr(bakHdr, 127L, 1L, 125L, entCount, entSize, entCrc);
+
+        AbSlotBoot.prepareOneShotGpt(priHdr, priEnt, bakHdr, bakEnt, blockSize, 127L, "_a");
+        long newA = AbSlotBoot.rd64(priEnt, 13 * entSize + 48);
+        long newB = AbSlotBoot.rd64(priEnt, 36 * entSize + 48);
+        check(((newA >>> 48) & 0xFFL) == 0x7AL && (newA & ~AbSlotBoot.ATTR_ALL_MASK) == 0x11L, "boot_a preserved as valid fallback");
+        check(((newB >>> 48) & 0xFFL) == 0x0FL && (newB & ~AbSlotBoot.ATTR_ALL_MASK) == 0x22L, "boot_b armed as one-shot");
+        check(AbSlotBoot.rd64(bakEnt, 13 * entSize + 48) == newA && AbSlotBoot.rd64(bakEnt, 36 * entSize + 48) == newB, "backup entries updated");
+        int newEntCrc = AbSlotBoot.crc32(priEnt, 0, tableBytes);
+        check(AbSlotBoot.rd32(priHdr, 88) == newEntCrc && AbSlotBoot.rd32(bakHdr, 88) == newEntCrc, "both headers updated entries CRC32");
+    }
+
+    private static void writeEntry(byte[] table, int idx, int entSize, String name, long attrs) {
+        int off = idx * entSize;
+        AbSlotBoot.wr64(table, off + 48, attrs);
+        for (int i = 0; i < name.length(); i++) {
+            table[off + 56 + i * 2] = (byte) name.charAt(i);
+            table[off + 56 + i * 2 + 1] = 0;
+        }
+    }
+
+    private static void writeHdr(byte[] hdr, long myLba, long altLba, long entLba, int cnt, int sz, int entCrc) {
+        AbSlotBoot.wr64(hdr, 0, AbSlotBoot.GPT_SIGNATURE);
+        AbSlotBoot.wr32(hdr, 8, 0x00010000);
+        AbSlotBoot.wr32(hdr, 12, 92);
+        AbSlotBoot.wr64(hdr, 24, myLba);
+        AbSlotBoot.wr64(hdr, 32, altLba);
+        AbSlotBoot.wr64(hdr, 72, entLba);
+        AbSlotBoot.wr32(hdr, 80, cnt);
+        AbSlotBoot.wr32(hdr, 84, sz);
+        AbSlotBoot.wr32(hdr, 88, entCrc);
+        AbSlotBoot.wr32(hdr, 16, 0);
+        AbSlotBoot.wr32(hdr, 16, AbSlotBoot.crc32(hdr, 0, 92));
     }
 }

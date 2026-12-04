@@ -19,6 +19,8 @@ while IFS= read -r scenario; do
 done <<< "$scenarios"
 "$cc_bin" "${flags[@]}" workbench/slpi_test.c drivers/board/sensors_see.c -o "$scratch/slpi"
 "$scratch/slpi"
+"$cc_bin" "${flags[@]}" workbench/ab_slot_test.c arch/arm64/boot/src/ab_slot.c -o "$scratch/ab_slot"
+"$scratch/ab_slot"
 for test in usbhost_pm8150b_test venus_hfi_test; do
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"

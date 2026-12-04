@@ -34,6 +34,8 @@
 #include "src/othercore.c"
 #include "src/charger.c"
 #include "src/ufs_survey.c"       /* ufs=1: what the phone's storage holds, read only */
+#include "src/ab_slot.h"
+#include "src/ab_slot.c"
 #include "src/block_page.h"
 #include "src/ufs_block.c"        /* ufs=2: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables */
 #include "src/own_partition.c"
@@ -80,6 +82,17 @@ efi_main(efi_handle image, efi_system_table *st)
 	print("== XNULOADER v3 ==\n");
 	print("CurrentEL=%x MIDR=%x MMFR0=%x CNTFRQ=%d image=%x\n", READ_SYSREG(CurrentEL) >> 2, READ_SYSREG(MIDR_EL1),
 	    READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(CNTFRQ_EL0), (uint64_t)(uintptr_t)&__ImageBase);
+
+	{
+		struct ab_slot_result ab_res;
+		enum ab_slot_status ab_st = ab_slot_restore_if_oneshot(BS, &ab_res);
+
+		if (ab_st == AB_SLOT_RESTORED) {
+			print("ab_slot: restored slot %s (deactivated %s)\n",
+			    ab_res.restored_slot == 0 ? "_a" : "_b",
+			    ab_res.deactivated_slot == 0 ? "_a" : "_b");
+		}
+	}
 
 	PLAT = NULL;
 	if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP)) || GOP == NULL ||
