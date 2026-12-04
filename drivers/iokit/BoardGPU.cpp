@@ -267,7 +267,7 @@ static struct {
 	uint64_t since, flushing, waiting, taking;      /* times of the processor's clock */
 	uint64_t flushed;                       /* bytes sent out of the cache */
 	uint32_t submissions, commands, buffers, surfaces, waits, over;
-	uint32_t made, given_again, stocked;    /* buffers of their own made for programs, kept ones given again, made ahead */
+	uint32_t made, given_again, stocked;
 	uint64_t making;                        /* ... and the time it took to make the others */
 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
 	uint32_t olderPending[3];               /* 0, 1, 2+ older ring submissions pending at submit */
