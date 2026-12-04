@@ -431,11 +431,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_identity(&w, identity_root, sizeof(identity_root) / sizeof(identity_root[0]), identity_root_data);
 	dt_prop_str(&w, "platform-name", IDENTITY_PLATFORM_NAME);
 
+	int is_t8030 = str_eq(IDENTITY_PLATFORM_NAME, "t8030");
 	dt_prop_padded(&w, "serial-number", unit.serial, 32);
 	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
-	dt_prop_padded(&w, "model-number", "MQAC2", 32);
+	dt_prop_padded(&w, "model-number", is_t8030 ? "MK2K3" : "MQAC2", 32);
 	dt_prop_padded(&w, "region-info", "LL/A", 32);
-	dt_prop_padded(&w, "regulatory-model-number", "A1865", 32);
+	dt_prop_padded(&w, "regulatory-model-number", is_t8030 ? "A2602" : "A1865", 32);
 	dt_prop_u32(&w, "#address-cells", 2);
 	dt_prop_u32(&w, "#size-cells", 2);
 
@@ -484,8 +485,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 */
 	static const uint8_t no_behavior[16];
 	dt_prop_u64(&w, "unique-chip-id", unit.ecid);
-	dt_prop_u32(&w, "chip-id", 0x8015);
-	dt_prop_u32(&w, "board-id", 0x06);
+	dt_prop_u32(&w, "chip-id", is_t8030 ? 0x8030 : 0x8015);
+	dt_prop_u32(&w, "board-id", is_t8030 ? 0x02 : 0x06);
 	dt_prop(&w, "mac-address-wifi0", unit.wifi_address, sizeof(unit.wifi_address));
 	dt_prop(&w, "mac-address-bluetooth0", unit.bluetooth_address, sizeof(unit.bluetooth_address));
 	dt_prop(&w, "boot-manifest-hash", unit.manifest_hash, sizeof(unit.manifest_hash));
