@@ -2793,6 +2793,7 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 	 * 66 to 103 compiles again. A cache in the image (HM_CACHE_SEED, read-only, put there by
 	 * darwin/tools/metal-cache-pull.sh from an earlier boot's) is looked in after it and never written. */
 	mkdir(HM_CACHE_DIR, 01777);
+	chmod(HM_CACHE_DIR, 01777);
 	{
 		char cacheDir[PATH_MAX];
 		const char *chosen = NULL;
@@ -2846,10 +2847,21 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 		}
 	}
 	{
-		struct stat st;
-
-		if (stat(HM_CACHE_SEED, &st) == 0 && S_ISDIR(st.st_mode)) {
-			setenv("HAKIOS_METAL_CACHE_SEED", HM_CACHE_SEED, 0);
+		char seedList[PATH_MAX * 2] = "";
+		const char *seeds[] = {
+			HM_CACHE_DIR,
+			"/private/var/mobile/Library/Caches/hakios-metal-cache",
+			HM_CACHE_SEED,
+		};
+		for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); i++) {
+			struct stat st;
+			if (stat(seeds[i], &st) == 0 && S_ISDIR(st.st_mode)) {
+				if (seedList[0] != '\0') strlcat(seedList, ":", sizeof(seedList));
+				strlcat(seedList, seeds[i], sizeof(seedList));
+			}
+		}
+		if (seedList[0] != '\0') {
+			setenv("HAKIOS_METAL_CACHE_SEED", seedList, 0);
 		}
 	}
 	setenv("HAKIOS_METAL_LISTING", "0", 0);
@@ -3117,6 +3129,7 @@ hm_print_callers(const char *what)
 /* 1024 is the A6xx threadgroup limit and the NDRANGE fields' width (hakios-metal's compute::kMaxLocalThreads); each
  * dimension alone may be that large, the product may not, and the dispatch refuses one that is, by name */
 - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 1024); }
+- (BOOL)supportsExtendedXR10Formats { return YES; }
 
 /* --- command queues --- */
 
@@ -4178,13 +4191,16 @@ hm_compress_view_ok(void)
 static BOOL
 hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 {
+	const MTLPixelFormat pf = [descriptor pixelFormat];
+	const BOOL is16f = pf == MTLPixelFormatRGBA16Float;
+	const NSUInteger minPixels = is16f ? 32768 : 65536;
 	if (!hm_compress_ok() || [descriptor textureType] != MTLTextureType2D || [descriptor mipmapLevelCount] != 1 || [descriptor sampleCount] != 1 ||
-	    ([descriptor pixelFormat] != MTLPixelFormatRGBA8Unorm && [descriptor pixelFormat] != MTLPixelFormatBGRA8Unorm &&
-	     [descriptor pixelFormat] != MTLPixelFormatRGBA8Unorm_sRGB && [descriptor pixelFormat] != MTLPixelFormatBGRA8Unorm_sRGB) ||
-	    [descriptor width] * [descriptor height] < 65536) {
+	    (pf != MTLPixelFormatRGBA8Unorm && pf != MTLPixelFormatBGRA8Unorm &&
+	     pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatBGRA8Unorm_sRGB && !is16f) ||
+	    [descriptor width] * [descriptor height] < minPixels) {
 		return NO;
 	}
-	if (usage == MTLTextureUsageShaderRead && [descriptor storageMode] == MTLStorageModeShared) {
+	if (!is16f && usage == MTLTextureUsageShaderRead && [descriptor storageMode] == MTLStorageModeShared) {
 		return YES;
 	}
 	return usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget) &&
@@ -4591,12 +4607,13 @@ hm_camera_plane_shadow(hakios_metal_texture *texture, IOSurfaceRef surface, NSUI
 										   (unsigned)[descriptor height], (unsigned)usage, at, rowBytes);
 			}
 		} else {
-			if ((usage & MTLTextureUsageRenderTarget) == 0) {
+			if ((usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)) != (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)) {
+				MTLTextureUsage both = usage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
 				texture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],
 									     (unsigned)[descriptor width], (unsigned)[descriptor height],
-									     (unsigned)(usage | MTLTextureUsageRenderTarget));
+									     (unsigned)both);
 				if (texture != NULL) {
-					usage |= MTLTextureUsageRenderTarget;
+					usage = both;
 				}
 			}
 			if (texture == NULL) {

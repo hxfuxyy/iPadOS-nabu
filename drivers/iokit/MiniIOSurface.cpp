@@ -678,6 +678,7 @@ defaultBytesPerElement(uint32_t format)
 	case FOURCC('L', '0', '0', 'h'):
 		return 2;
 	case FOURCC('R', 'G', 'h', 'A'):
+	case FOURCC('&', 'R', 'h', 'A'):
 		return 8;
 	case FOURCC('R', 'G', 'f', 'A'):
 		return 16;
@@ -760,13 +761,17 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		format = 'BGRA';
 	}
 
-	if (format == 'b3a8') {
+	if (format == 'b3a8' || format == 'w40a') {
 		format = 'BGRA';
 		onePlane = true;
 	}
 
 	if (format == '&BGA') {
 		format = 'BGRA';
+		onePlane = true;
+		lossless = true;
+	} else if (format == '&RhA') {
+		format = 'RGhA';
 		onePlane = true;
 		lossless = true;
 	}
@@ -776,7 +781,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	offset = dictNumber(props, "IOSurfaceOffset", 0);
 	if (lossless) {
 		ew = eh = 1;
-		bpe = 4;
+		bpe = format == 'RGhA' ? 8 : 4;
 	}
 	if (width > MINISURF_MAX_DIMENSION || height > MINISURF_MAX_DIMENSION || ew == 0 || eh == 0 || ew > 255 || eh > 255) {
 		return NULL;
@@ -874,7 +879,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		bpe = planeCount ? s->planes[0].bytesPerElement : defaultBytesPerElement(format);
 	}
 	bpr = dictNumber(props, "IOSurfaceBytesPerRow", 0);
-	if (lossless && bpr < (uint64_t) width * 4) {
+	if (lossless && bpr < (uint64_t) width * bpe) {
 		bpr = 0;
 	}
 	if (bpr == 0) {

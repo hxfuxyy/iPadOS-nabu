@@ -66,6 +66,10 @@ constexpr FormatInfo kFormats[] = {
     {PixelFormat::kRGBA8UnormSrgb, FMT6_8_8_8_8_UNORM, 4, WZYX, true, true, kElemFloat, "RGBA8Unorm_sRGB"},
     {PixelFormat::kBGRA8Unorm, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, false, kElemFloat, "BGRA8Unorm"},
     {PixelFormat::kBGRA8UnormSrgb, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, true, kElemFloat, "BGRA8Unorm_sRGB"},
+    {PixelFormat::kBGRA10_XR, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, false, kElemFloat, "BGRA10_XR"},
+    {PixelFormat::kBGRA10_XR_sRGB, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, true, kElemFloat, "BGRA10_XR_sRGB"},
+    {PixelFormat::kBGR10_XR, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, false, kElemFloat, "BGR10_XR"},
+    {PixelFormat::kBGR10_XR_sRGB, FMT6_8_8_8_8_UNORM, 4, WXYZ, true, true, kElemFloat, "BGR10_XR_sRGB"},
     {PixelFormat::kRGBA16Float, FMT6_16_16_16_16_FLOAT, 8, WZYX, true, false, kElemFloat, "RGBA16Float"},
     {PixelFormat::kRG11B10Float, FMT6_11_11_10_FLOAT, 4, WZYX, false, false, kElemFloat, "RG11B10Float"},
     {PixelFormat::kRGB10A2Unorm, FMT6_10_10_10_2_UNORM, 4, WZYX, true, false, kElemFloat, "RGB10A2Unorm", false, false, false, 1, 1, FMT6_10_10_10_2_UNORM_DEST},
@@ -388,8 +392,9 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
 #ifdef HAKIOS_METAL_MESA
         if (desc.type != TextureType::k2D || desc.mipLevels != 1 || desc.samples != 1 ||
             (desc.format != PixelFormat::kRGBA8Unorm && desc.format != PixelFormat::kBGRA8Unorm &&
-             desc.format != PixelFormat::kRGBA8UnormSrgb && desc.format != PixelFormat::kBGRA8UnormSrgb)) {
-            refuse(why, std::string("a compressed ") + info->name + " texture: one level of 2D, single-sampled RGBA8Unorm or BGRA8Unorm (or their sRGB) is what is served");
+             desc.format != PixelFormat::kRGBA8UnormSrgb && desc.format != PixelFormat::kBGRA8UnormSrgb &&
+             desc.format != PixelFormat::kRGBA16Float)) {
+            refuse(why, std::string("a compressed ") + info->name + " texture: one level of 2D, single-sampled RGBA8Unorm, BGRA8Unorm (or their sRGB) or RGBA16Float is what is served");
             return nullptr;
         }
         if ((desc.usage & kTextureUsageWrite) != 0) {
@@ -409,7 +414,8 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
         fdl_layout l{};
         l.ubwc = true;
         l.tile_mode = a6xx::TILE6_3;
-        if (dev == nullptr || !fdl6_layout(&l, dev, PIPE_FORMAT_R8G8B8A8_UNORM, 1, desc.width, desc.height, 1, 1, 1, false, false, true, nullptr) || !l.ubwc) {
+        const enum pipe_format pf = desc.format == PixelFormat::kRGBA16Float ? PIPE_FORMAT_R16G16B16A16_FLOAT : PIPE_FORMAT_R8G8B8A8_UNORM;
+        if (dev == nullptr || !fdl6_layout(&l, dev, pf, 1, desc.width, desc.height, 1, 1, 1, false, false, true, nullptr) || !l.ubwc) {
             refuse(why, "no UBWC layout for a " + n(desc.width) + " x " + n(desc.height) + " texture on this chip");
             return nullptr;
         }
@@ -884,6 +890,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         {0x32433068u, 4},
         {0x32433066u, 8},
         {0x52476841u, 8},
+        {0x26526841u, 8},
         {0x52476641u, 16},
     };
     uint32_t surfaceBytes = 0;
