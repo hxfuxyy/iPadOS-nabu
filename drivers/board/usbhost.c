@@ -26,19 +26,38 @@ wr(vm_offset_t address, uint32_t value)
 
 #include "spmi.h"
 
+#define PM8150B_CHGR          0x210u
 #define PM8150B_DCDC          0x211u
+#define PM8150B_USBIN         0x213u
 #define PM8150B_TYPEC         0x215u
 #define PM8150B_PDPHY         0x217u
+#define CHGR_TEMP_STATUS      0x0d
+#define CHGR_FCC_CFG          0x61
+#define CHGR_FV_CFG           0x70
+#define CHGR_JEITA_CFG        0x90
+#define DCDC_AICL_ICL_STATUS  0x08
 #define DCDC_OTG_COMMAND      0x40
 #define DCDC_OTG_ENABLE       (1u << 0)
 #define DCDC_OTG_LIMIT        0x52
 #define DCDC_OTG_CONFIG       0x53
 #define DCDC_OTG_LIMIT_MASK   0x07u
 #define DCDC_OTG_HW_ENABLE    (1u << 1)
+#define USBIN_APSD_STATUS     0x07
+#define USBIN_APSD_RESULT     0x08
+#define USBIN_QC_STATUS       0x09
+#define USBIN_QC_AUTH_DONE    (1u << 2)
+#define USBIN_ALLOW_OVERRIDE  0x44
+#define USBIN_ADAPTER_ALLOW   0x60
+#define USBIN_OPTIONS_1       0x62
+#define USBIN_HVDCP_ENABLE    (1u << 2)
+#define USBIN_ICL_CFG         0x70
+#define SMB5_CURRENT_STEP_MA  50u
 #define USB_POLL_MS           100u
+#define SMB5_POLL_MS          5000u
 
 static struct hakios_spmi arb;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
+static vm_offset_t chgr_observer, usbin_observer;
 static bool monitor_host, monitor_pd;
 
 void hakios_usbhost_init(void);
@@ -70,6 +89,42 @@ static bool
 read_pd(void *context, uint8_t reg, uint8_t *bytes, uint32_t count)
 {
 	return read_registers(*(vm_offset_t *)context, reg, bytes, count);
+}
+
+struct smb5_status {
+	uint8_t apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS + 1];
+	uint8_t allow, allow_override, options, icl, aicl, fcc, fv, temp, jeita;
+};
+
+static bool
+read_smb5_status(struct smb5_status *status)
+{
+	return read_registers(usbin_observer, USBIN_APSD_STATUS, status->apsd, sizeof(status->apsd)) &&
+	    read_registers(usbin_observer, USBIN_ADAPTER_ALLOW, &status->allow, 1) &&
+	    read_registers(usbin_observer, USBIN_ALLOW_OVERRIDE, &status->allow_override, 1) &&
+	    read_registers(usbin_observer, USBIN_OPTIONS_1, &status->options, 1) &&
+	    read_registers(usbin_observer, USBIN_ICL_CFG, &status->icl, 1) &&
+	    read_registers(dcdc_observer, DCDC_AICL_ICL_STATUS, &status->aicl, 1) &&
+	    read_registers(chgr_observer, CHGR_FCC_CFG, &status->fcc, 1) &&
+	    read_registers(chgr_observer, CHGR_FV_CFG, &status->fv, 1) &&
+	    read_registers(chgr_observer, CHGR_TEMP_STATUS, &status->temp, 1) &&
+	    read_registers(chgr_observer, CHGR_JEITA_CFG, &status->jeita, 1);
+}
+
+static void
+report_smb5(const struct smb5_status *status)
+{
+	hakios_say("smb5: APSD=0x%02x result=0x%02x QC=0x%02x auth_done=%u HVDCP=%u "
+	    "allow=0x%02x override=0x%02x options=0x%02x "
+	    "ICL_cfg=%u mA AICL=%u mA FCC_cfg=%u mA FV_cfg=%u mV temp_status=0x%02x JEITA_cfg=0x%02x\n",
+	    (unsigned)status->apsd[0], (unsigned)status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
+	    (unsigned)status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS],
+	    (unsigned)!!(status->apsd[0] & USBIN_QC_AUTH_DONE),
+	    (unsigned)!!(status->options & USBIN_HVDCP_ENABLE), (unsigned)status->allow,
+	    (unsigned)status->allow_override, (unsigned)status->options,
+	    status->icl * SMB5_CURRENT_STEP_MA, status->aicl * SMB5_CURRENT_STEP_MA,
+	    status->fcc * SMB5_CURRENT_STEP_MA, 3600u + status->fv * 10u,
+	    (unsigned)status->temp, (unsigned)status->jeita);
 }
 
 static const char *
@@ -138,7 +193,11 @@ static void
 usb_monitor(void *arg __unused, wait_result_t result __unused)
 {
 	struct pd_frame last_frame = {0};
+	struct smb5_status last_charge;
 	bool typec_failed = false, pd_failed = false;
+	bool have_charge = false, charge_failed = false;
+	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
+	unsigned charge_wait_ms = 0;
 	int last_state = -1;
 	uint8_t last_misc = 0, last_sm = 0;
 	int last_boost = -2;
@@ -148,11 +207,13 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		uint8_t status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
 		if (!read_registers(typec_observer, TYPEC_SINK_STATUS, status, sizeof(status))) {
 			if (!typec_failed) {
-				hakios_say("%s: PM8150B Type-C status read failed\n", monitor_host ? "usbhost" : "usbpd");
+				hakios_say("%s: PM8150B Type-C status read failed\n",
+				    monitor_host ? "usbhost" : monitor_pd ? "usbpd" : "smb5");
 			}
 			typec_failed = true;
 			last_state = -1;
 			last_frame.length = 0;
+			have_charge = false;
 			goto sleep;
 		}
 		typec_failed = false;
@@ -175,7 +236,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_sm = sm;
 			last_boost = boost;
 		}
-		if (monitor_pd && attachment == TYPEC_PARTNER_SOURCE && (misc & TYPEC_VBUS_PRESENT)) {
+		const bool sink_vbus = attachment == TYPEC_PARTNER_SOURCE && (misc & TYPEC_VBUS_PRESENT);
+		if (monitor_pd && sink_vbus) {
 			struct pd_frame frame;
 			enum pd_capture capture = pd_peek(read_pd, &pd_observer, &frame);
 			if (capture == PD_READ_ERROR && !pd_failed) {
@@ -191,8 +253,35 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		} else {
 			last_frame.length = 0;
 		}
+		if (!sink_vbus) {
+			if (have_charge || charge_failed) {
+				hakios_say("smb5: sink VBUS unavailable\n");
+			}
+			have_charge = charge_failed = false;
+			charge_wait_ms = 0;
+		} else if (usbin_observer && charge_wait_ms == 0) {
+			struct smb5_status charge;
+			if (read_smb5_status(&charge)) {
+				if (!have_charge || memcmp(&charge, &last_charge, sizeof(charge)) != 0) {
+					report_smb5(&charge);
+					last_charge = charge;
+				}
+				have_charge = true;
+				charge_failed = false;
+			} else {
+				if (!charge_failed) {
+					hakios_say("smb5: charger status read failed\n");
+				}
+				have_charge = false;
+				charge_failed = true;
+			}
+			charge_wait_ms = SMB5_POLL_MS;
+		}
 sleep:
-		delay_for_interval(USB_POLL_MS, NSEC_PER_MSEC);
+		delay_for_interval(poll_ms, NSEC_PER_MSEC);
+		if (charge_wait_ms != 0) {
+			charge_wait_ms -= poll_ms;
+		}
 	}
 }
 
@@ -202,23 +291,28 @@ hakios_usbhost_init(void)
 	uint32_t host = 0, pd = 0;
 	monitor_host = PE_parse_boot_argn("usbhost", &host, sizeof(host)) && host == 1;
 	monitor_pd = PE_parse_boot_argn("usbpd", &pd, sizeof(pd)) && pd == 1;
-	if (!monitor_host && !monitor_pd) {
-		return;
-	}
-	const char *prefix = monitor_host ? "usbhost" : "usbpd";
+	const char *prefix = monitor_host ? "usbhost" : monitor_pd ? "usbpd" : "smb5";
 	const struct hakios_board *board = hakios_board();
 	if (board == NULL || strcmp(board->name, "nabu") != 0) {
-		hakios_say("%s: PM8150B monitor requires nabu\n", prefix);
+		if (monitor_host || monitor_pd) {
+			hakios_say("%s: PM8150B monitor requires nabu\n", prefix);
+		}
 		return;
 	}
 	if (!hakios_spmi_map(&arb) || !(typec_observer = find_observer(PM8150B_TYPEC))) {
 		hakios_say("%s: PM8150B Type-C channel unavailable\n", prefix);
 		return;
 	}
+	dcdc_observer = find_observer(PM8150B_DCDC);
+	chgr_observer = find_observer(PM8150B_CHGR);
+	usbin_observer = find_observer(PM8150B_USBIN);
+	if (!dcdc_observer || !chgr_observer || !usbin_observer) {
+		hakios_say("smb5: PM8150B charger channels unavailable\n");
+		usbin_observer = 0;
+	}
 	if (monitor_host) {
 		uint8_t mode;
 		uint8_t otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT + 1];
-		dcdc_observer = find_observer(PM8150B_DCDC);
 		hakios_say("usbhost: monitoring CC and VBUS; DWC3 and boost are firmware-owned\n");
 		if (read_registers(typec_observer, TYPEC_MODE_CFG, &mode, 1)) {
 			hakios_say("usbhost: initial PM8150B Type-C policy %s (0x%02x)\n",
@@ -243,7 +337,7 @@ hakios_usbhost_init(void)
 			hakios_say("usbpd: monitoring pending RX; 9 V requires authorization from firmware charger policy\n");
 		}
 	}
-	if (monitor_host || monitor_pd) {
+	if (monitor_host || monitor_pd || usbin_observer) {
 		thread_t thread;
 		if (kernel_thread_start(usb_monitor, NULL, &thread) == KERN_SUCCESS) {
 			thread_deallocate(thread);
