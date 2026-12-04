@@ -821,6 +821,7 @@ cherokee_pulse(uint8_t pulse, unsigned baud)
 		return false;
 	}
 	bool idle_after = gpio_get(W->uart_pins[2]);
+	uart_flow(true);
 	hakios_say("bt-uart: Cherokee power-%s pulse %#x at %u baud, gpio%u TX low sampled=%u idle after=%u\n",
 	    pulse == 0xc0 ? "off" : "on", pulse, baud, W->uart_pins[2], tx_low, idle_after);
 	return true;
@@ -956,7 +957,6 @@ wait_rx_idle(unsigned tries)
 static bool
 uart_stop_rx(void)
 {
-	wr(SE(0x2ac), UART_MANUAL_RFR | UART_RFR_NOT_READY);
 	if (rd(SE(0x40)) & S_ACTIVE) {
 		wr(SE(0x634), 1u << 2);
 		if (!wait_rx_idle(2000)) {

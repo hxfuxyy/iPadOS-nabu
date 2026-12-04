@@ -1208,7 +1208,8 @@ wcn3990_station_power(bool on)
 	}
 	static int last_result = -1;
 	if (error == 0 || error != last_result) {
-		tell("WCN3990: station power %s result=%d\n", on ? "on" : "off", error);
+		tell("WCN3990: station power %s result=%d (live=%u pub=%u blk=%u)\n", on ? "on" : "off", error,
+		    wcn3990_transport_live(), wcn3990_sta.published, wcn3990_sta.scan_blocked);
 	}
 	last_result = error;
 	lck_mtx_unlock(&dsp_lock);
