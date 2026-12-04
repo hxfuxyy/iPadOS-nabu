@@ -1140,9 +1140,10 @@ output_buffer(struct stream *s, struct output *out, bool still)
 	}
 	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
 	if (status != kCVReturnSuccess) {
-		if (out->refused++ % 120 == 0) {
+		uint64_t n = out->refused++;
+		if (n % 120 == 0 || (status != -6689 && n % 15 == 0)) {
 			say("%s %s: pool acquisition %d (limit=%d, refused=%llu)", s->camera->name, out->name,
-			    status, limit, (unsigned long long)out->refused);
+			    status, limit, (unsigned long long)(n + 1));
 		}
 		return NULL;
 	}
