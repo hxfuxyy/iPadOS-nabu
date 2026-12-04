@@ -886,7 +886,7 @@ HakiosGPUUserClient::start(IOService * provider)
 
 		proc_name(pid, name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
-		fPoster = strncmp(name, "MercuryPoster", 13) == 0 || strcmp(name, "PosterBoard") == 0;
+		fPoster = strstr(name, "Poster") != NULL;
 		IOLockLock(gGPULock);
 		fTag = GPU_TAGS - 1;
 		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
@@ -1206,9 +1206,10 @@ uint32_t
 HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old, IOMemoryDescriptor ** out, uint32_t room)
 {
 	uint32_t n = 0;
+	const uint64_t floor = fYields ? 0 : (64ull << 20);
 
 	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes != 0 && n < room; i++) {
-		if (fKept[i].memory != NULL && (all || now - fKept[i].since > old)) {
+		if (fKept[i].memory != NULL && ((all && fKeptBytes > floor) || now - fKept[i].since > old)) {
 			out[n++] = takeKept(&fKept[i]);
 		}
 	}
