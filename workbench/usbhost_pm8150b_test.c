@@ -69,6 +69,11 @@ test_typec(void)
 	assert(typec_attachment(source, 0x10) == TYPEC_ACCESSORY);
 	assert(typec_attachment(source | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_OPEN) == TYPEC_FAULT);
 	assert(typec_attachment(TYPEC_WATER, 0) == TYPEC_FAULT);
+	assert(typec_sink_rp_ma(TYPEC_SNK_RP_STD) == 500u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_RP_1P5) == 1500u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_RP_3P0) == 3000u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_RP_SHORT) == 0u);
+	assert(typec_sink_rp_ma(0) == 0u);
 }
 
 static void
@@ -145,6 +150,144 @@ test_capture(void)
 	assert(pd_peek(model_read, &model, &frame) == PD_NO_FRAME && frame.length == 0);
 }
 
+static void
+test_fastcharge_plan(void)
+{
+	const uint8_t jeita_on = 0x1bu;
+	struct usbhost_fastcharge_plan p;
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_SDP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_SDP, TYPEC_SNK_RP_3P0, 0, jeita_on, 25);
+	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(p.permit_write && p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V_9V &&
+	    p.voltage_mv == 9000u && p.icl_ma == 2000u && p.fcc_ma == 3200u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_QC2, TYPEC_SNK_RP_STD, 0, jeita_on, 10);
+	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
+	    p.icl_ma == 2000u && p.fcc_ma == 3200u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_QC3, TYPEC_SNK_RP_STD, 0, jeita_on, 40);
+	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
+	    p.icl_ma == 2000u && p.fcc_ma == 3200u);
+
+	p = usbhost_fastcharge_plan(0, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_FLOAT, TYPEC_SNK_RP_1P5, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_FLOAT, TYPEC_SNK_RP_3P0, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 2000u && p.fcc_ma == 3200u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, 0, 25);
+	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0,
+	    SMB5_JEITA_HOT_SL_CCC | SMB5_JEITA_COLD_SL_CCC, 25);
+	assert(!p.permit_write);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0,
+	    jeita_on, SMB5_TEMP_UNKNOWN);
+	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 41);
+	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
+	    p.icl_ma == 2000u && p.fcc_ma == 2000u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 44);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 46);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 8);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 4);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0x04, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 500u && p.fcc_ma == 500u);
+}
+
+static void
+test_pd_negotiation(void)
+{
+	struct pd_model model = pending_frame(0x4781);
+	struct pd_frame frame, req, crc;
+	struct pd_fixed_pdo pdos[PD_MAX_OBJECTS], best;
+
+	put_pdo(&model, 0, (100u << 10) | 300u);
+	put_pdo(&model, 1, (180u << 10) | 200u);
+	put_pdo(&model, 2, (240u << 10) | 150u);
+	put_pdo(&model, 3, 3u << 30);
+	assert(pd_peek(model_read, &model, &frame) == PD_FRAME);
+
+	unsigned count = pd_parse_source_caps(&frame, pdos, PD_MAX_OBJECTS);
+	assert(count == 3);
+	assert(pdos[0].object_pos == 1 && pdos[0].voltage_mv == 5000 && pdos[0].current_ma == 3000);
+	assert(pdos[1].object_pos == 2 && pdos[1].voltage_mv == 9000 && pdos[1].current_ma == 2000);
+	assert(pdos[2].object_pos == 3 && pdos[2].voltage_mv == 12000 && pdos[2].current_ma == 1500);
+
+	assert(pd_select_best_fixed_pdo(pdos, count, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+	assert(best.object_pos == 2 && best.voltage_mv == 9000 && best.current_ma == 2000);
+
+	struct pd_fixed_pdo high_amp[2] = {
+		{ .object_pos = 1, .voltage_mv = 5000, .current_ma = 3000 },
+		{ .object_pos = 2, .voltage_mv = 9000, .current_ma = 5000 },
+	};
+	assert(pd_select_best_fixed_pdo(high_amp, 2, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+	assert(best.object_pos == 2 && best.voltage_mv == 9000 && best.current_ma == 3000);
+
+	struct pd_fixed_pdo five_only[2] = {
+		{ .object_pos = 1, .voltage_mv = 5000, .current_ma = 2000 },
+		{ .object_pos = 2, .voltage_mv = 15000, .current_ma = 3000 },
+	};
+	assert(pd_select_best_fixed_pdo(five_only, 2, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+	assert(best.object_pos == 1 && best.voltage_mv == 5000 && best.current_ma == 2000);
+
+	assert(!pd_select_best_fixed_pdo(&five_only[1], 1, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+
+	assert(pd_build_request(&req, 1, PD_REV_3_0, 2, 2000, 2000));
+	assert(req.length == 6);
+	assert(pd_header(&req) == 0x1282u);
+	assert(pd_object_count(pd_header(&req)) == 1);
+	assert(pd_msg_id(pd_header(&req)) == 1);
+	assert(pd_spec_rev(pd_header(&req)) == PD_REV_3_0);
+	uint32_t rdo = req.bytes[2] | ((uint32_t)req.bytes[3] << 8) |
+	    ((uint32_t)req.bytes[4] << 16) | ((uint32_t)req.bytes[5] << 24);
+	assert(((rdo >> 28) & 7u) == 2u);
+	assert((rdo & PD_RDO_NO_SUSPEND) != 0);
+	assert(((rdo >> 10) & 0x3ffu) == 200u);
+	assert((rdo & 0x3ffu) == 200u);
+
+	assert(!pd_build_request(&req, 0, PD_REV_3_0, 0, 2000, 2000) && req.length == 0);
+	assert(!pd_build_request(&req, 0, PD_REV_3_0, 8, 2000, 2000) && req.length == 0);
+	assert(!pd_build_request(&req, 0, PD_REV_3_0, 1, 2000, 1500) && req.length == 0);
+	assert(!pd_build_request(&req, 0, PD_REV_3_0, 1, 0, 2000) && req.length == 0);
+
+	pd_build_goodcrc(&crc, pd_msg_id(pd_header(&frame)), pd_spec_rev(pd_header(&frame)));
+	assert(crc.length == 2);
+	assert(pd_header(&crc) == 0x0681u);
+	assert(pd_object_count(pd_header(&crc)) == 0);
+	assert(pd_msg_id(pd_header(&crc)) == 3);
+	assert(pd_spec_rev(pd_header(&crc)) == PD_REV_3_0);
+}
+
 int
 main(void)
 {
@@ -152,6 +295,8 @@ main(void)
 	test_source_vbus();
 	test_source_caps();
 	test_capture();
+	test_fastcharge_plan();
+	test_pd_negotiation();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

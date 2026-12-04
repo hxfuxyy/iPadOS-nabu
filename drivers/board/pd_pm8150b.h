@@ -15,6 +15,25 @@
 #define PD_MAX_OBJECTS       7
 #define PD_MAX_FRAME         (2 + 4 * PD_MAX_OBJECTS)
 
+#define PD_CTRL_GOODCRC      0x01u
+#define PD_CTRL_ACCEPT       0x03u
+#define PD_CTRL_PS_RDY       0x06u
+#define PD_DATA_SOURCE_CAPS  0x01u
+#define PD_DATA_REQUEST      0x02u
+
+#define PD_REV_2_0           1u
+#define PD_REV_3_0           2u
+
+#define PD_SINK_MAX_MV       9000u
+#define PD_SINK_MAX_MA       3000u
+#define PD_RDO_NO_SUSPEND    (1u << 24)
+
+struct pd_fixed_pdo {
+	uint8_t object_pos;
+	unsigned voltage_mv;
+	unsigned current_ma;
+};
+
 struct pd_frame {
 	uint8_t length;
 	uint8_t bytes[PD_MAX_FRAME];
@@ -40,6 +59,18 @@ pd_object_count(uint16_t header)
 	return (header >> 12) & 7u;
 }
 
+static inline uint8_t
+pd_msg_id(uint16_t header)
+{
+	return (uint8_t)((header >> 9) & 7u);
+}
+
+static inline uint8_t
+pd_spec_rev(uint16_t header)
+{
+	return (uint8_t)((header >> 6) & 3u);
+}
+
 static inline bool
 pd_source_caps(uint16_t header)
 {
@@ -62,6 +93,93 @@ pd_fixed_supply(const struct pd_frame *frame, unsigned index, unsigned *mv, unsi
 	*mv = ((pdo >> 10) & 0x3ffu) * 50;
 	*ma = (pdo & 0x3ffu) * 10;
 	return *mv != 0 && *ma != 0;
+}
+
+static inline unsigned
+pd_parse_source_caps(const struct pd_frame *frame, struct pd_fixed_pdo *out, unsigned max_out)
+{
+	uint16_t header = pd_header(frame);
+	unsigned count = pd_object_count(header);
+	if (!pd_source_caps(header) || frame->length != 2 + 4 * count) {
+		return 0;
+	}
+	unsigned found = 0;
+	for (unsigned i = 0; i < count && found < max_out; i++) {
+		unsigned mv, ma;
+		if (pd_fixed_supply(frame, i, &mv, &ma)) {
+			out[found].object_pos = (uint8_t)(i + 1u);
+			out[found].voltage_mv = mv;
+			out[found].current_ma = ma;
+			found++;
+		}
+	}
+	return found;
+}
+
+static inline bool
+pd_select_best_fixed_pdo(const struct pd_fixed_pdo *pdos, unsigned count,
+    unsigned max_mv, unsigned max_ma, struct pd_fixed_pdo *best)
+{
+	bool have = false;
+	uint64_t best_uw = 0;
+
+	for (unsigned i = 0; i < count; i++) {
+		if (pdos[i].object_pos == 0 || pdos[i].object_pos > PD_MAX_OBJECTS ||
+		    pdos[i].voltage_mv == 0 || pdos[i].current_ma == 0 ||
+		    pdos[i].voltage_mv > max_mv) {
+			continue;
+		}
+		unsigned ma = pdos[i].current_ma > max_ma ? max_ma : pdos[i].current_ma;
+		uint64_t uw = (uint64_t)pdos[i].voltage_mv * ma;
+		if (!have || uw > best_uw ||
+		    (uw == best_uw && pdos[i].voltage_mv > best->voltage_mv)) {
+			*best = pdos[i];
+			best->current_ma = ma;
+			best_uw = uw;
+			have = true;
+		}
+	}
+	return have;
+}
+
+static inline bool
+pd_build_request(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev,
+    uint8_t object_pos, unsigned operating_ma, unsigned max_ma)
+{
+	if (object_pos == 0 || object_pos > PD_MAX_OBJECTS ||
+	    operating_ma == 0 || max_ma < operating_ma) {
+		frame->length = 0;
+		return false;
+	}
+	unsigned op_units = operating_ma / 10u;
+	unsigned max_units = max_ma / 10u;
+	if (op_units == 0 || op_units > 0x3ffu || max_units > 0x3ffu) {
+		frame->length = 0;
+		return false;
+	}
+	uint16_t header = (uint16_t)((1u << 12) | ((msg_id & 7u) << 9) |
+	    ((spec_rev & 3u) << 6) | PD_DATA_REQUEST);
+	uint32_t rdo = ((uint32_t)(object_pos & 7u) << 28) | PD_RDO_NO_SUSPEND |
+	    ((op_units & 0x3ffu) << 10) | (max_units & 0x3ffu);
+
+	frame->bytes[0] = (uint8_t)header;
+	frame->bytes[1] = (uint8_t)(header >> 8);
+	frame->bytes[2] = (uint8_t)rdo;
+	frame->bytes[3] = (uint8_t)(rdo >> 8);
+	frame->bytes[4] = (uint8_t)(rdo >> 16);
+	frame->bytes[5] = (uint8_t)(rdo >> 24);
+	frame->length = 6;
+	return true;
+}
+
+static inline void
+pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
+{
+	uint16_t header = (uint16_t)(((msg_id & 7u) << 9) | ((spec_rev & 3u) << 6) |
+	    PD_CTRL_GOODCRC);
+	frame->bytes[0] = (uint8_t)header;
+	frame->bytes[1] = (uint8_t)(header >> 8);
+	frame->length = 2;
 }
 
 /*

@@ -51,26 +51,44 @@ wr(vm_offset_t address, uint32_t value)
 #define USBIN_OPTIONS_1       0x62
 #define USBIN_HVDCP_ENABLE    (1u << 2)
 #define USBIN_ICL_CFG         0x70
-#define SMB5_CURRENT_STEP_MA  50u
 #define USB_POLL_MS           100u
 #define SMB5_POLL_MS          5000u
 
+extern int hakios_battery_temperature(void);
+
+struct pm8150b_chan {
+	uint32_t index;
+	uint32_t owner;
+	vm_offset_t observer;
+	vm_offset_t write;
+	bool found;
+};
+
 static struct hakios_spmi arb;
+static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static vm_offset_t chgr_observer, usbin_observer;
 static bool monitor_host, monitor_pd;
 
 void hakios_usbhost_init(void);
 
-static vm_offset_t
-find_observer(uint32_t peripheral)
+static bool
+find_channel(struct pm8150b_chan *ch, uint32_t peripheral)
 {
+	memset(ch, 0, sizeof(*ch));
 	for (uint32_t n = 0; n < arb.channels; n++) {
 		if (SPMI_ID_OF(hakios_spmi_channel_map(&arb, n)) == peripheral) {
-			return hakios_spmi_observer(&arb, n);
+			ch->index = n;
+			ch->owner = hakios_spmi_channel_owner(&arb, n);
+			ch->observer = hakios_spmi_observer(&arb, n);
+			if (ch->owner == arb.system) {
+				ch->write = hakios_spmi_map_write(n);
+			}
+			ch->found = true;
+			return true;
 		}
 	}
-	return 0;
+	return false;
 }
 
 static bool
@@ -81,6 +99,18 @@ read_registers(vm_offset_t observer, uint8_t reg, uint8_t *bytes, uint32_t count
 	}
 	hakios_spmi_lock();
 	const char *problem = hakios_spmi_read(observer, reg, bytes, count);
+	hakios_spmi_unlock();
+	return problem == NULL;
+}
+
+static bool
+write_register(vm_offset_t writer, uint8_t reg, uint8_t value)
+{
+	if (writer == 0) {
+		return false;
+	}
+	hakios_spmi_lock();
+	const char *problem = hakios_spmi_write(writer, reg, value);
 	hakios_spmi_unlock();
 	return problem == NULL;
 }
@@ -125,6 +155,51 @@ report_smb5(const struct smb5_status *status)
 	    status->icl * SMB5_CURRENT_STEP_MA, status->aicl * SMB5_CURRENT_STEP_MA,
 	    status->fcc * SMB5_CURRENT_STEP_MA, 3600u + status->fv * 10u,
 	    (unsigned)status->temp, (unsigned)status->jeita);
+}
+
+static void
+apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink)
+{
+	if (!usbin_ch.found || usbin_ch.owner != arb.system || usbin_ch.write == 0 ||
+	    !chgr_ch.found || chgr_ch.owner != arb.system || chgr_ch.write == 0) {
+		return;
+	}
+	int temp_c = hakios_battery_temperature();
+	struct usbhost_fastcharge_plan plan = usbhost_fastcharge_plan(
+	    status->apsd[0], status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
+	    typec_sink, status->temp, status->jeita, temp_c);
+	if (!plan.permit_write) {
+		return;
+	}
+	uint8_t want_allow = plan.adapter_allow;
+	uint8_t want_options = (uint8_t)((status->options & ~USBIN_HVDCP_ENABLE) |
+	    (plan.hvdcp_enable ? USBIN_HVDCP_ENABLE : 0u));
+	uint8_t want_icl = (uint8_t)(plan.icl_ma / SMB5_CURRENT_STEP_MA);
+	uint8_t want_fcc = (uint8_t)(plan.fcc_ma / SMB5_CURRENT_STEP_MA);
+	bool changed = false;
+	bool ok = true;
+
+	if (status->allow != want_allow) {
+		ok = write_register(usbin_ch.write, USBIN_ADAPTER_ALLOW, want_allow) && ok;
+		changed = true;
+	}
+	if (status->options != want_options) {
+		ok = write_register(usbin_ch.write, USBIN_OPTIONS_1, want_options) && ok;
+		changed = true;
+	}
+	if (status->icl != want_icl) {
+		ok = write_register(usbin_ch.write, USBIN_ICL_CFG, want_icl) && ok;
+		changed = true;
+	}
+	if (status->fcc != want_fcc) {
+		ok = write_register(chgr_ch.write, CHGR_FCC_CFG, want_fcc) && ok;
+		changed = true;
+	}
+	if (changed) {
+		hakios_say("smb5: fastcharge %s target=%u mV HVDCP=%u ICL=%u mA FCC=%u mA T=%d C\n",
+		    ok ? "applied" : "write failed", plan.voltage_mv,
+		    (unsigned)plan.hvdcp_enable, plan.icl_ma, plan.fcc_ma, temp_c);
+	}
 }
 
 static const char *
@@ -266,6 +341,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					report_smb5(&charge);
 					last_charge = charge;
 				}
+				apply_fastcharge_plan(&charge, status[0]);
 				have_charge = true;
 				charge_failed = false;
 			} else {
@@ -299,13 +375,25 @@ hakios_usbhost_init(void)
 		}
 		return;
 	}
-	if (!hakios_spmi_map(&arb) || !(typec_observer = find_observer(PM8150B_TYPEC))) {
+	if (!hakios_spmi_map(&arb) || !find_channel(&typec_ch, PM8150B_TYPEC)) {
 		hakios_say("%s: PM8150B Type-C channel unavailable\n", prefix);
 		return;
 	}
-	dcdc_observer = find_observer(PM8150B_DCDC);
-	chgr_observer = find_observer(PM8150B_CHGR);
-	usbin_observer = find_observer(PM8150B_USBIN);
+	typec_observer = typec_ch.observer;
+	find_channel(&dcdc_ch, PM8150B_DCDC);
+	find_channel(&chgr_ch, PM8150B_CHGR);
+	find_channel(&usbin_ch, PM8150B_USBIN);
+	find_channel(&pd_ch, PM8150B_PDPHY);
+	dcdc_observer = dcdc_ch.observer;
+	chgr_observer = chgr_ch.observer;
+	usbin_observer = usbin_ch.observer;
+	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d\n",
+	    arb.system,
+	    chgr_ch.found ? (int)chgr_ch.owner : -1,
+	    dcdc_ch.found ? (int)dcdc_ch.owner : -1,
+	    usbin_ch.found ? (int)usbin_ch.owner : -1,
+	    typec_ch.found ? (int)typec_ch.owner : -1,
+	    pd_ch.found ? (int)pd_ch.owner : -1);
 	if (!dcdc_observer || !chgr_observer || !usbin_observer) {
 		hakios_say("smb5: PM8150B charger channels unavailable\n");
 		usbin_observer = 0;
@@ -329,7 +417,7 @@ hakios_usbhost_init(void)
 		}
 	}
 	if (monitor_pd) {
-		pd_observer = find_observer(PM8150B_PDPHY);
+		pd_observer = pd_ch.observer;
 		if (pd_observer == 0) {
 			hakios_say("usbpd: PM8150B PD PHY channel unavailable\n");
 			monitor_pd = false;

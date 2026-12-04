@@ -24,6 +24,23 @@
 #define TYPEC_SRC_RD_RA        (1u << 2)
 #define TYPEC_SRC_MASK         0x1fu
 
+#define TYPEC_SNK_RP_SHORT     (1u << 0)
+#define TYPEC_SNK_RP_3P0       (1u << 1)
+#define TYPEC_SNK_RP_1P5       (1u << 2)
+#define TYPEC_SNK_RP_STD       (1u << 3)
+#define TYPEC_SNK_RP_MASK      (TYPEC_SNK_RP_SHORT | TYPEC_SNK_RP_3P0 | TYPEC_SNK_RP_1P5 | TYPEC_SNK_RP_STD)
+
+static inline unsigned
+typec_sink_rp_ma(uint8_t sink)
+{
+	switch (sink & TYPEC_SNK_RP_MASK) {
+	case TYPEC_SNK_RP_3P0: return 3000u;
+	case TYPEC_SNK_RP_1P5: return 1500u;
+	case TYPEC_SNK_RP_STD: return 500u;
+	default:               return 0u;
+	}
+}
+
 enum typec_attachment {
 	TYPEC_DETACHED,
 	TYPEC_UNSTABLE,
