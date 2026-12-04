@@ -926,8 +926,9 @@ wcn3990_station_setup(void)
 	}
 	tell("WCN3990: WMI VDEV_CREATE sent for STA %u (%u bytes)\n", WCN3990_SCAN_VDEV, vdev_size);
 
-	uint32_t coex_on = 0;
-	if (PE_parse_boot_argn("wifi_coex", &coex_on, sizeof(coex_on)) && coex_on == 1) {
+	uint32_t coex_on = 1;
+	PE_parse_boot_argn("wifi_coex", &coex_on, sizeof(coex_on));
+	if (coex_on != 0) {
 		static const struct { uint32_t type, arg1, arg2; } coex[] = {
 			{ 12, 100, 0 },
 			{ 19, (uint32_t)-80, 0 },

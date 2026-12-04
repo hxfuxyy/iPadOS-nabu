@@ -742,12 +742,14 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 		for (unsigned j = 0; j < 4 && i + j < length; j++) {
 			word |= (uint32_t)bytes[i + j] << (8 * j);
 		}
+		const unsigned step = uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100;
+		const unsigned limit = uart_baud == CHEROKEE_OPER_BAUD ? 10000 : 1000;
 		for (unsigned tries = 0; (rd(SE(0x800)) & 0xfffffff) >= depth; tries++) {
-			if (tries >= 1000) {
+			if (tries >= limit) {
 				hakios_say("bt-uart: TX FIFO stays full\n");
 				return transmit_failed();
 			}
-			sleep_us(100);
+			sleep_us(step);
 		}
 		wr(SE(0x700), word);
 	}
@@ -761,7 +763,9 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 		}
 	}
 
-	for (unsigned i = 0; i < 1000 + length; i++) {
+	const unsigned done_step = uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100;
+	const unsigned done_limit = (1000 + length) * (100 / done_step);
+	for (unsigned i = 0; i < done_limit; i++) {
 		uint32_t status = rd(SE(0x610));
 
 		if (status & M_ERRORS) {
@@ -772,7 +776,7 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 			wr(SE(0x618), status);
 			return true;
 		}
-		sleep_us(100);
+		sleep_us(done_step);
 	}
 	hakios_say("bt-uart: TX timed out\n");
 	return transmit_failed();
