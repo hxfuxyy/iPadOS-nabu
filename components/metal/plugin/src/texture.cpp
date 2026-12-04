@@ -885,6 +885,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         {0x52474241u, 4},
         {0x4c413038u, 2},
         {0x4c303038u, 1},
+        {0x41303038u, 1},
         {0x4c303068u, 2},
         {0x4c303066u, 4},
         {0x32433068u, 4},

@@ -20,12 +20,12 @@ for dir in /private/var/db/hakios-metal-cache /private/var/tmp/hakios-metal-cach
 	if [ "$1" = --usb ]; then
 		if "$RN/tools/pull-dir.sh" "$dir" "$NEW/usb"; then
 			usb_ok=1
-			find "$NEW/usb" -type f \( -name '*.stage' -o -name '*.keys' \) -exec cp {} "$NEW/" \;
+			find "$NEW/usb" -type f \( -name '*.stage' -o -name '*.keys' -o -name '*.kernel' \) -exec cp {} "$NEW/" \;
 		fi
 		rm -rf "$NEW/usb"
 		continue
 	fi
-	for kind in stage keys; do
+	for kind in stage keys kernel; do
 		scp -O -q -i "$KEY" -o StrictHostKeyChecking=accept-new "root@$1:$dir/*.$kind" "$NEW/" 2> /dev/null || true
 	done
 done
@@ -36,10 +36,12 @@ if [ "$1" = --usb ] && [ "$usb_ok" = 0 ]; then
 fi
 n=$(find "$NEW" -maxdepth 1 -name '*.stage' | wc -l)
 k=$(find "$NEW" -maxdepth 1 -name '*.keys' | wc -l)
-if [ "$n" -gt 0 ]; then
-	find "$OUT" -maxdepth 1 -type f \( -name '*.stage' -o -name '*.keys' \) -delete
-	cp "$NEW"/*.stage "$OUT/"
+c=$(find "$NEW" -maxdepth 1 -name '*.kernel' | wc -l)
+if [ "$n" -gt 0 ] || [ "$c" -gt 0 ]; then
+	find "$OUT" -maxdepth 1 -type f \( -name '*.stage' -o -name '*.keys' -o -name '*.kernel' \) -delete
+	cp "$NEW"/*.stage "$OUT/" 2> /dev/null || true
 	cp "$NEW"/*.keys "$OUT/" 2> /dev/null || true
+	cp "$NEW"/*.kernel "$OUT/" 2> /dev/null || true
 fi
 rm -rf "$NEW"
-echo "metal-cache-pull: $n stages and $k specialisation indexes from the phone; $(find "$OUT" -maxdepth 1 -mindepth 1 | wc -l) in $OUT ($(du -sh "$OUT" | cut -f1)); root26-darwin.sh carries them"
+echo "metal-cache-pull: $n stages, $c kernels and $k specialisation indexes from the phone; $(find "$OUT" -maxdepth 1 -mindepth 1 | wc -l) in $OUT ($(du -sh "$OUT" | cut -f1)); root26-darwin.sh carries them"

@@ -1109,6 +1109,12 @@ const char* className(uint8_t element) { return element == kElemFloat ? "floats"
 
 }
 
+namespace {
+std::string kernelCacheName(const void* bitcode, size_t size, const FunctionConstants& constants);
+std::unique_ptr<CompiledKernel> kernelCacheFind(const std::string& name);
+void kernelCacheSave(const std::string& name, const CompiledKernel& k);
+}
+
 bool hasCompiler() { return theCompiler() != nullptr; }
 
 std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
@@ -1116,6 +1122,8 @@ std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std
         refuse(why, "ir3 has no compiler for the selected chip");
         return nullptr;
     }
+    const std::string cacheName = kernelCacheName(bitcode, size, constants);
+    if (std::unique_ptr<CompiledKernel> hit = kernelCacheFind(cacheName)) return hit;
     Translation t;
     if (!translate(bitcode, size, t, why, constants)) return nullptr;
     if (t.nir->info.stage != MESA_SHADER_COMPUTE) {
@@ -1134,6 +1142,7 @@ std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std
     out->threadgroupBytes = t.info.threadgroup_bytes;
     out->hasThreadgroupArg = t.info.has_threadgroup_arg;
     out->threadgroupArgBase = t.info.threadgroup_arg_base;
+    if (!cacheName.empty()) kernelCacheSave(cacheName, *out);
     return out;
 }
 
@@ -1170,6 +1179,7 @@ struct CacheReader {
 };
 constexpr uint32_t kCacheMagic = 0x32434d48;
 constexpr uint32_t kIndexMagic = 0x4b534d48;
+constexpr uint32_t kKernelMagic = 0x4b434d48;
 constexpr uint64_t kCacheCapBytes = 96ull << 20;
 constexpr size_t kCacheFileMost = 16u << 20;
 #ifdef HAKIOS_METAL_CACHE_BUILD
@@ -1206,7 +1216,7 @@ bool cacheFileStale(const std::string& path, const std::string& build) {
     struct stat st;
     if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
     if (endsWith(path, ".tmp")) return time(nullptr) - st.st_mtime > 600;
-    if (!endsWith(path, ".stage") && !endsWith(path, ".keys")) return false;
+    if (!endsWith(path, ".stage") && !endsWith(path, ".keys") && !endsWith(path, ".kernel")) return false;
     FILE* f = fopen(path.c_str(), "rb");
     if (f == nullptr) return false;
     uint8_t head[8 + 256];
@@ -1216,7 +1226,7 @@ bool cacheFileStale(const std::string& path, const std::string& build) {
     if (n < 4) return true;
     memcpy(&magic, head, 4);
     if (magic == 0x53434d48) return true;
-    if (magic != kCacheMagic && magic != kIndexMagic) return false;
+    if (magic != kCacheMagic && magic != kIndexMagic && magic != kKernelMagic) return false;
     if (n < 8) return true;
     memcpy(&length, head + 4, 4);
     return length != build.size() || n < 8 + size_t(length) || memcmp(head + 8, build.data(), length) != 0;
@@ -1463,6 +1473,113 @@ std::unique_ptr<CompiledStage> stageCacheFind(const std::string& name) {
     }
     for (const std::string& seed : cacheSeedDirs()) {
         if (std::unique_ptr<CompiledStage> s = stageCacheLoad(seed + name)) return s;
+    }
+    return nullptr;
+}
+
+std::string kernelCacheName(const void* bitcode, size_t size, const FunctionConstants& constants) {
+    if (!cacheConfigured()) return {};
+    CacheHash c = cacheHashOf(bitcode, size, constants, 0);
+    const char tag[] = "kernel";
+    c.mix(tag, sizeof(tag));
+    return c.name(".kernel");
+}
+
+void kernelCacheSave(const std::string& name, const CompiledKernel& k) {
+    CacheWriter w;
+    w.u32(kKernelMagic);
+    w.str(cacheBuild());
+    Kernel copy = k.kernel;
+    copy.words = nullptr, copy.immediates = nullptr, copy.name = nullptr, copy.source = nullptr;
+    w.raw(&copy, sizeof(copy));
+    w.u32(uint32_t(k.words.size()));
+    w.raw(k.words.data(), k.words.size() * 4);
+    w.u32(uint32_t(k.immediates.size()));
+    w.raw(k.immediates.data(), k.immediates.size() * 4);
+    w.u32(uint32_t(k.resources.size()));
+    for (const Resource& res : k.resources) {
+        w.u32(uint32_t(res.kind));
+        w.u32(res.index);
+        w.u32(res.sizeBytes);
+        const uint8_t flags[8] = {res.read, res.write, res.irWrite, res.textureDim, res.textureArray, res.element, res.nullTexture, res.inlineSampler};
+        w.raw(flags, sizeof(flags));
+        w.str(res.typeName);
+        w.u32(res.argbufSet);
+        w.u32(res.argbufOffset);
+    }
+    w.u32(uint32_t(k.inlineSamplers.size()));
+    for (const auto& is : k.inlineSamplers) {
+        w.u32(is.first);
+        w.raw(&is.second, sizeof(is.second));
+    }
+    w.u32(k.threadgroupBytes);
+    w.u32(k.hasThreadgroupArg ? 1 : 0);
+    w.u32(k.threadgroupArgBase);
+    w.str(k.name);
+    w.str(k.listing);
+    cacheWrite(cacheWritableDir(), name, w);
+}
+
+std::unique_ptr<CompiledKernel> kernelCacheLoad(const std::string& path) {
+    std::string data;
+    if (!cacheRead(path, &data)) return nullptr;
+    CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
+    auto k = std::make_unique<CompiledKernel>();
+    if (r.u32() != kKernelMagic || r.str() != cacheBuild() || !r.raw(&k->kernel, sizeof(k->kernel))) return nullptr;
+    const size_t left = data.size();
+    const uint32_t words = r.u32();
+    if (!r.ok || words > left / 4) return nullptr;
+    k->words.resize(words);
+    r.raw(k->words.data(), k->words.size() * 4);
+    const uint32_t immediates = r.u32();
+    if (!r.ok || immediates > left / 4) return nullptr;
+    k->immediates.resize(immediates);
+    r.raw(k->immediates.data(), k->immediates.size() * 4);
+    const uint32_t resources = r.u32();
+    if (!r.ok || resources > left / 16) return nullptr;
+    k->resources.resize(resources);
+    for (Resource& res : k->resources) {
+        res.kind = Resource::Kind(r.u32());
+        res.index = r.u32();
+        res.sizeBytes = r.u32();
+        uint8_t flags[8] = {};
+        r.raw(flags, sizeof(flags));
+        res.read = flags[0], res.write = flags[1], res.irWrite = flags[2], res.textureDim = flags[3];
+        res.textureArray = flags[4], res.element = flags[5], res.nullTexture = flags[6], res.inlineSampler = flags[7];
+        res.typeName = r.str();
+        res.argbufSet = r.u32();
+        res.argbufOffset = r.u32();
+    }
+    const uint32_t samplers = r.u32();
+    if (!r.ok || samplers > left / 4) return nullptr;
+    k->inlineSamplers.resize(samplers);
+    for (auto& is : k->inlineSamplers) {
+        is.first = r.u32();
+        r.raw(&is.second, sizeof(is.second));
+    }
+    k->threadgroupBytes = r.u32();
+    k->hasThreadgroupArg = r.u32() != 0;
+    k->threadgroupArgBase = r.u32();
+    k->name = r.str();
+    k->listing = r.str();
+    if (!r.ok || r.p != r.end) return nullptr;
+    k->kernel.words = k->words.data();
+    k->kernel.numWords = uint32_t(k->words.size());
+    k->kernel.immediates = k->immediates.empty() ? nullptr : k->immediates.data();
+    k->kernel.numImmediates = uint32_t(k->immediates.size());
+    k->kernel.name = k->name.c_str();
+    k->kernel.source = "";
+    return k;
+}
+
+std::unique_ptr<CompiledKernel> kernelCacheFind(const std::string& name) {
+    if (name.empty()) return nullptr;
+    const std::string dir = cacheWritableDir();
+    if (!dir.empty()) {
+        if (std::unique_ptr<CompiledKernel> k = kernelCacheLoad(dir + name)) return k;
+    }
+    for (const std::string& seed : cacheSeedDirs()) {
+        if (std::unique_ptr<CompiledKernel> k = kernelCacheLoad(seed + name)) return k;
     }
     return nullptr;
 }
