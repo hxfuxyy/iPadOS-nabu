@@ -5,10 +5,38 @@ HakiOS runs **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) on
 
 - a port of Apple's open-source **XNU** kernel with drivers for the tablet's hardware,
 - a **UEFI loader** that starts the kernel from a `fastboot boot` image held in RAM,
-- an **Android DSU image** that holds the iPadOS system next to Android, so Android stays installed and untouched.
+- an **Android DSU image** that holds the iPadOS system alongside Android.
 
 > HakiOS is an experimental research project. It is not affiliated with Apple or Xiaomi. The repository holds
 > no Apple software and no device firmware: you build from Apple's public IPSW and your own tablet's firmware.
+
+## Get started
+
+| I want to… | Go to |
+|---|---|
+| Check my tablet and prepare Android | [Read before installing](#read-before-installing) |
+| See what works on nabu | [Project status](#status) |
+| Get the installer and matching images | [Downloads](#downloads) |
+| Install from Android or from a computer | [Install and boot](#install-and-boot) |
+| Return to Android, update or remove HakiOS | [Update or remove HakiOS](#update-or-remove-hakios) |
+| Diagnose a boot or installation problem | [Troubleshooting](#troubleshooting) |
+| Build or contribute | [Build guide](Documentation/building.md) · [Driver development](Documentation/writing-a-driver.md) |
+
+## Read before installing
+
+> [!WARNING]
+> Back up important data before unlocking the bootloader or replacing a DSU. Installing a new system image replaces
+> the existing DSU and erases its data. The HakiOS boot command loads an image into RAM. Use `fastboot boot` for it.
+
+- A Xiaomi Pad 5 (`nabu`). The Pad 5 Pro (`elish`) and other devices are not supported. From Android, run
+  `adb shell getprop ro.product.device` to check the codename.
+- An unlocked bootloader and rooted Android 11 or newer with Dynamic System Updates (DSU). The installer uses
+  root through Magisk.
+- Enough internal storage for the system image and the iPadOS data partition. The app defaults to 16 GiB
+  for iPadOS data when space permits and reserves at least 5 GiB for Android.
+- A computer with [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+  and a USB data cable for each HakiOS boot. Installing compressed release assets from a computer also needs
+  `zstd` and `sha256sum`.
 
 ## Status
 
@@ -91,61 +119,81 @@ The goal is a tablet that works as well as stock Android. The main open work:
 - **System:** booting without a computer, image updates, and a clean shutdown from the UI.
 - **Apple services:** Apple Account, App Store, iCloud and push notifications are out of reach today.
 
-## Requirements
+## Downloads
 
-- A Xiaomi Pad 5 (`nabu`). The Pad 5 Pro (`elish`) and other devices are not supported.
-- An unlocked bootloader and **rooted** Android 11 or newer (Magisk) with Dynamic System Updates (DSU).
-- Free internal storage for the system image plus the iPadOS data partition (16 GiB by default); the installer
-  keeps at least 5 GiB free for Android.
-- A computer with `fastboot` ([Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools))
-  and `zstd`. A computer is needed **for every HakiOS boot**.
+Choose one build on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases) and keep its boot
+image and system image together. Sign in to GitHub with an account that has access to the repository.
+
+| File | Use |
+|---|---|
+| `hakios-installer.apk` | Installs the DSU on rooted Android |
+| `system27-ipad.apfs` | Raw iPadOS system image. Release downloads ship as `.apfs.zst` or split `.zst.part00`, `.part01`, … |
+| `hakios.img` | Standard boot image. It already contains the UEFI loader |
+| `hakios-fast.img` | Experimental boot image. GPU optimisations may cause visual glitches |
+| `SHA256SUMS.txt` | Checksums and ordering for the release assets |
 
 ## Install and boot
 
-Prebuilt images are published on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases) by the
-[GitHub Actions workflows](Documentation/build-workflows.md):
+### Install the system image
 
-| File | What it is |
+**On the tablet:** install HakiOS Installer in Android, grant root, then select the raw `system27-ipad.apfs`
+and choose the iPadOS data size. Assemble and decompress split release downloads on your computer before
+copying a raw APFS image to the tablet. Check the downloaded assets against `SHA256SUMS.txt` first.
+From the download folder, use the command that matches your release:
+
+```sh
+# Single archive
+zstd -dc system27-ipad.apfs.zst > system27-ipad.apfs
+
+# All split parts, in numbered order
+cat system27-ipad.apfs.zst.part* | zstd -dc > system27-ipad.apfs
+```
+
+See the [installer guide](tools/android/hakios-installer/README.md) for supported formats.
+
+**From a computer:** download the system archive or all its parts and `SHA256SUMS.txt` from the same release
+into one folder. With the tablet in Android and root available over ADB, run:
+
+```sh
+bash scripts/install-dsu.sh ./release-files
+```
+
+The script verifies the archive or parts and decompresses them. Allow temporary disk space for the decompressed
+image. If you already have a raw APFS image, pass its path directly. The script creates a 2 GiB data partition.
+Use the Android installer to choose a different size.
+
+### Boot HakiOS
+
+1. In Android, tap **Reboot to fastboot** in HakiOS Installer or run `adb reboot bootloader`.
+2. On the computer, start the matching boot image:
+
+   ```sh
+   fastboot boot hakios.img
+   ```
+
+`bash scripts/boot.sh hakios.img` can handle both steps from the computer.
+See [Booting HakiOS on nabu](Documentation/booting-nabu.md) for the boot chain and tablet-only boot status.
+
+## Update or remove HakiOS
+
+- **Return to Android:** from HakiOS, run `bash scripts/logs.sh --reboot` on the computer for a clean reboot.
+- **Update:** use the boot image that matches the installed system image. When a release changes the system
+  image, back up the iPadOS data before installing the replacement DSU.
+- **Uninstall:** boot Android, open HakiOS Installer and choose **Remove iPadOS**. Confirm only after you have
+  saved anything you want to keep from iPadOS. This deletes the DSU, including its apps, photos and settings.
+
+## Troubleshooting
+
+| Symptom | Check |
 |---|---|
-| `hakios-installer.apk` | Android app that installs the system image as DSU |
-| `system27-ipad.apfs.zst` (or `.zst.part00`, `.part01`, …) | The compressed iPadOS system image |
-| `hakios.img` | The boot image you start with `fastboot boot` |
-| `hakios-fast.img` | Optional boot image with experimental GPU optimisations; may show visual glitches |
-| `SHA256SUMS.txt` | System image part list and checksums for the system and boot images |
+| Installer cannot open the image | Use a raw `.apfs` or a [supported ZIP](tools/android/hakios-installer/README.md#hakios-installer). Use the computer-side script for split `.zst` downloads. |
+| Installer reports insufficient space | Check the storage estimate in the app and lower the iPadOS data size if there is room for the system image and Android reserve. |
+| Computer cannot see the tablet | Check `adb devices` while Android is running and `fastboot devices` after rebooting to fastboot. Try a USB data cable or another port. |
+| Boot hangs or a driver misbehaves | Use the standard `hakios.img` from the matching release. If `xnuloader` is visible, collect the log with `bash scripts/logs.sh --log`. |
+| Apple Account or App Store fails to sign in | System sign-in is currently unsupported. See [Project status](#status). |
 
-1. **Install the system image** from a computer with root over `adb`. Use the release tag (for example, `latest`):
-
-   ```sh
-   bash scripts/install-dsu.sh latest
-   ```
-
-   If you already downloaded the system image assets and `SHA256SUMS.txt`, pass their folder instead:
-
-   ```sh
-   bash scripts/install-dsu.sh ./release-files
-   ```
-
-   Both commands verify and assemble the image automatically using `sha256sum` and `zstd`. The tag
-   command also needs `curl`. Allow temporary disk space for the decompressed image and one compressed asset.
-   The script replaces any existing DSU and creates a 2 GiB data partition.
-
-   With an existing `system27-ipad.apfs`, pass it directly to the script or copy it to the tablet and select
-   it in the rooted `hakios-installer.apk` to choose the data partition size. Replacing an existing HakiOS
-   installation erases its iPadOS data.
-
-2. **Boot HakiOS.** Download `hakios.img` from the same release. Tap **Reboot to fastboot** in the Android
-   installer or run `adb reboot bootloader`, then on the
-   computer run:
-
-   ```sh
-   fastboot boot hakios.img          # or: bash scripts/boot.sh hakios.img
-   ```
-
-   The image runs from RAM; nothing is flashed. Restart the tablet normally to return to Android.
-
-Updating: always boot with the `hakios.img` from the same release as the installed system image. Installing a
-new system image replaces the DSU and erases the iPadOS data. Details, the tablet's boot layout and why there is no
-tablet-only boot yet: [Booting HakiOS on nabu](Documentation/booting-nabu.md).
+When [reporting a bug](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include the release or commit,
+Android ROM, what you did, and the relevant log excerpt. Remove account details and device identifiers from logs.
 
 ### Helper scripts
 
@@ -203,6 +251,8 @@ All guides and technical notes are indexed in [Documentation/](Documentation/REA
 Proprietary inputs stay outside Git: put your firmware in `firmware/nabu/` and expect build output in `build/`.
 
 ## Credits and license
+
+Maintainer: [hxfuxyy](https://github.com/hxfuxyy).
 
 HakiOS builds on Apple's open-source XNU and HFS+, the original HakiOS XNU kernel work, the
 [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) UEFI firmware, libdeflate, libzbitmap and the register
