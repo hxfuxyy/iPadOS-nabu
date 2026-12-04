@@ -426,6 +426,8 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
+#define MOVING_POOL_LIMIT 5
+#define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
 struct output {
@@ -440,10 +442,14 @@ struct output {
 	CVPixelBufferRef held[HELD];            /* the pictures given last, kept from the pool (see deliver) */
 	unsigned        trace_updates;
 	unsigned        held_next;
-	bool            said_pool;
+	CVPixelBufferPoolRef pool;
+	CFDictionaryRef pool_aux;
+	IOSurfaceID     surfaces[MOVING_POOL_LIMIT];
+	unsigned        surface_count;
+	bool            pool_said;
 };
 
-static void let_go(struct output *out);
+static void release_pool(struct output *out);
 
 #define OUTPUTS 3
 static const char *const output_names[OUTPUTS] = { "PrimaryScaler", "SecondaryScaler", "StillImage" };
@@ -810,6 +816,12 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		CFIndex n = CFDictionaryGetCount(value);
 		const void **keys = calloc((size_t)n + 1, sizeof(void *)), **values = calloc((size_t)n + 1, sizeof(void *));
 
+		if (keys == NULL || values == NULL) {
+			free(keys);
+			free(values);
+			pthread_mutex_unlock(&s->lock);
+			return ERR_NOT_AVAILABLE;
+		}
 		CFDictionaryGetKeysAndValues(value, keys, values);
 		for (CFIndex i = 0; i < n; i++) {
 			int k = CFGetTypeID(keys[i]) == CFStringGetTypeID() ? output_index(keys[i]) : -1;
@@ -821,11 +833,16 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 			}
 			out = &s->out[k];
 			if (configs) {
+				CFDictionaryRef config = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ? CFRetain(values[i]) : NULL;
+				CFTypeRef pool = config != NULL ? CFDictionaryGetValue(config, CFSTR("BufferPool")) : NULL;
+
+				if (out->pool != pool) {
+					release_pool(out);
+				}
 				if (out->config != NULL) {
 					CFRelease(out->config);
 				}
-				let_go(out);
-				out->config = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ? CFRetain(values[i]) : NULL;
+				out->config = config;
 			} else if (enabled) {
 				int64_t on = 1;
 
@@ -835,6 +852,9 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 					CFNumberGetValue(values[i], kCFNumberSInt64Type, &on);
 				}
 				out->enabled = on != 0;
+				if (!out->enabled && k != 0) {
+					release_pool(out);
+				}
 			} else {
 				CFTypeRef h = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ?
 				    CFDictionaryGetValue(values[i], CFSTR("PixelBufferHandler")) : NULL;
@@ -958,8 +978,6 @@ struct render_job {
 	bool full_bayer;
 	bool preview;
 	volatile uint32_t done;         /* pieces finished (see the wait after dispatch_apply_f) */
-	const uint8_t *y_in, *uv_in;
-	size_t y_in_stride, uv_in_stride;
 };
 
 struct finish_scratch {
@@ -998,115 +1016,154 @@ render_piece(void *context, size_t i)
 	__atomic_fetch_add(&j->done, 1, __ATOMIC_RELEASE);
 }
 
-static void
-finish_piece(void *context, size_t i)
-{
-	struct render_job *j = context;
-	uint32_t pairs = (j->height + 1) / 2;
-	uint32_t first = 2 * (pairs * i / j->pieces);
-	uint32_t end = 2 * (pairs * (i + 1) / j->pieces);
+struct finish_job {
+	const struct render_job *render;
+	uint8_t *y, *uv, *scratch;
+	size_t y_stride, uv_stride, row_bytes;
+	uint32_t done;
+};
 
-	if (end > j->height) {
-		end = j->height;
+static void
+finish_rows(const struct render_job *j, size_t i, uint32_t *first, uint32_t *end)
+{
+	uint32_t pairs = (j->height + 1) / 2;
+
+	*first = 2 * (pairs * i / j->pieces);
+	*end = 2 * (pairs * (i + 1) / j->pieces);
+	if (*end > j->height) {
+		*end = j->height;
 	}
-	isp_finish_nv12(j->isp, j->y_in, j->y_in_stride, j->uv_in, j->uv_in_stride, CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
-	    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
-	    CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1), j->width, j->height, first, end, j->format == PF_420V);
-	__atomic_fetch_add(&j->done, 1, __ATOMIC_RELEASE);
 }
 
 static void
-finish(struct render_job *j, struct finish_scratch *scratch)
+finish_piece(void *context, size_t i)
 {
-	size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0), uv_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1);
-	size_t y_bytes = y_stride * j->height, uv_bytes = uv_stride * ((j->height + 1) / 2);
-	const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(j->pb, 0), *uv = CVPixelBufferGetBaseAddressOfPlane(j->pb, 1);
+	struct finish_job *f = context;
+	const struct render_job *j = f->render;
+	uint32_t first, end;
 
-	if (j->format == PF_BGRA || y == NULL || uv == NULL ||
+	finish_rows(j, i, &first, &end);
+	isp_finish_nv12(j->isp, f->y, f->y_stride, f->uv, f->uv_stride, j->width, j->height, first, end,
+	    f->scratch + i * ISP_FINISH_ROWS * f->row_bytes, j->format == PF_420V);
+	__atomic_fetch_add(&f->done, 1, __ATOMIC_RELEASE);
+}
+
+static void
+finish(const struct render_job *j, struct finish_scratch *scratch)
+{
+	if (j->format == PF_BGRA || j->width < 3 || j->height < 3 ||
 	    (j->isp->sharpen <= 0 && j->isp->denoise <= 0 && j->isp->chroma_smooth <= 0)) {
 		return;
 	}
-	if (y_bytes + uv_bytes > scratch->capacity) {
-		free(scratch->copy);
-		scratch->capacity = 0;
-		scratch->copy = malloc(y_bytes + uv_bytes);
-		if (scratch->copy == NULL) {
+	struct finish_job f = {
+		.render = j,
+		.y = CVPixelBufferGetBaseAddressOfPlane(j->pb, 0),
+		.uv = CVPixelBufferGetBaseAddressOfPlane(j->pb, 1),
+		.y_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 0),
+		.uv_stride = CVPixelBufferGetBytesPerRowOfPlane(j->pb, 1),
+		.row_bytes = 2 * (((size_t)j->width + 1) / 2),
+	};
+	size_t piece_bytes = ISP_FINISH_ROWS * f.row_bytes, needed = j->pieces * piece_bytes;
+
+	if (f.y == NULL || f.uv == NULL) {
+		return;
+	}
+	if (needed > scratch->capacity) {
+		uint8_t *copy = realloc(scratch->copy, needed);
+
+		if (copy == NULL) {
 			return;
 		}
-		scratch->capacity = y_bytes + uv_bytes;
+		scratch->copy = copy;
+		scratch->capacity = needed;
+		say("ISP finish scratch: %zu bytes", needed);
 	}
-	uint8_t *copy = scratch->copy;
-	memcpy(copy, y, y_bytes);
-	memcpy(copy + y_bytes, uv, uv_bytes);
-	j->y_in = copy;
-	j->y_in_stride = y_stride;
-	j->uv_in = copy + y_bytes;
-	j->uv_in_stride = uv_stride;
-	j->done = 0;
-	dispatch_apply_f(j->pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), j, finish_piece);
-	for (unsigned waited = 0; __atomic_load_n(&j->done, __ATOMIC_ACQUIRE) < j->pieces && waited < 1000; waited++) {
+	f.scratch = scratch->copy;
+	for (size_t i = 0; i < j->pieces; i++) {
+		uint32_t first, end;
+		uint8_t *rows = f.scratch + i * piece_bytes;
+
+		finish_rows(j, i, &first, &end);
+		if (first > 0) {
+			memcpy(rows, f.y + (first - 1) * f.y_stride, j->width);
+			memcpy(rows + 2 * f.row_bytes, f.uv + (first / 2 - 1) * f.uv_stride, f.row_bytes);
+		}
+		if (end < j->height) {
+			memcpy(rows + f.row_bytes, f.y + end * f.y_stride, j->width);
+			memcpy(rows + 3 * f.row_bytes, f.uv + (end / 2) * f.uv_stride, f.row_bytes);
+		}
+	}
+	dispatch_apply_f(j->pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &f, finish_piece);
+	for (unsigned waited = 0; __atomic_load_n(&f.done, __ATOMIC_ACQUIRE) < j->pieces && waited < 1000; waited++) {
 		usleep(200);
 	}
 }
 
 static CVPixelBufferRef
-output_buffer(struct output *out, bool still)
+output_buffer(struct stream *s, struct output *out, bool still)
 {
-	CVPixelBufferPoolRef pool = NULL;
+	const int limit = still ? STILL_POOL_LIMIT : MOVING_POOL_LIMIT;
 	CVPixelBufferRef pb = NULL;
 	CFTypeRef value = out->config != NULL ? CFDictionaryGetValue(out->config, CFSTR("BufferPool")) : NULL;
 
-	/*
-	 * The graph makes the pool itself and hands it over in the output's configuration
-	 * (kFigCaptureStreamVideoOutputConfigurationKey_BufferPool), sized and laid out as the node
-	 * behind the output wants it (an IOSurface each, extra rows at the bottom where a scaler wants
-	 * them, as few buffers as the node holds at once) -- there is nothing for this side to choose,
-	 * and a buffer of our own making is not one the graph would take. The configuration carries no
-	 * width or height: the pool's buffers have them.
-	 */
-	if (value != NULL && CFGetTypeID(value) == CVPixelBufferPoolGetTypeID()) {
-		pool = (CVPixelBufferPoolRef)value;
-	}
-	if (pool == NULL) {
+	if (value == NULL || CFGetTypeID(value) != CVPixelBufferPoolGetTypeID()) {
 		if (!out->said_shape) {
 			out->said_shape = true;
 			say("%s: no pool of the graph's in the configuration: no pictures", out->name);
 		}
 		return NULL;
 	}
-	bool recycle = true;
-#if defined(HAKIOS_CAMERA_IPAD9)
-	/* Keep earlier preview frames alive for the asynchronous display. */
-	recycle = still;
-#else
-	(void)still;
-#endif
-	for (unsigned i = 0; CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) != kCVReturnSuccess; i++) {
-		if (!recycle || i == HELD) {
-			pb = NULL;
-			break;
-		}
-		unsigned oldest = (out->held_next + i) % HELD;
+	if (out->pool_aux == NULL) {
+		CFNumberRef count = CFNumberCreate(NULL, kCFNumberIntType, &limit);
+		const void *key = kCVPixelBufferPoolAllocationThresholdKey;
+		const void *entry = count;
 
-		if (out->held[oldest] != NULL) {
-			CVPixelBufferRelease(out->held[oldest]);
-			out->held[oldest] = NULL;
+		if (count == NULL) {
+			return NULL;
 		}
-		if (!out->said_pool) {
-			out->said_pool = true;
-			say("%s: the graph's pool will not grow by %u: fewer pictures kept", out->name, HELD);
+		out->pool_aux = CFDictionaryCreate(NULL, &key, &entry, 1, &kCFTypeDictionaryKeyCallBacks,
+		    &kCFTypeDictionaryValueCallBacks);
+		CFRelease(count);
+		if (out->pool_aux == NULL) {
+			return NULL;
 		}
+		out->pool = (CVPixelBufferPoolRef)value;
 	}
-	if (pb == NULL) {
-		/*
-		 * The preview pool holds one buffer (MinimumBufferCount 1): while the graph still has it,
-		 * there is none to be had, and this frame is not given out. Said at most every 300th frame.
-		 */
-		if (out->refused++ % 300 == 0) {
-			say("%s: the graph's pool has no buffer to spare (%llu frames so)", out->name,
-			    (unsigned long long)out->refused);
+	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
+	if (status != kCVReturnSuccess) {
+		if (out->refused++ % 120 == 0) {
+			say("%s %s: pool acquisition %d (limit=%d, refused=%llu)", s->camera->name, out->name,
+			    status, limit, (unsigned long long)out->refused);
 		}
 		return NULL;
+	}
+
+	IOSurfaceRef surface = CVPixelBufferGetIOSurface(pb);
+	IOSurfaceID id = surface != NULL ? IOSurfaceGetID(surface) : 0;
+	unsigned i = 0;
+
+	while (i < out->surface_count && out->surfaces[i] != id) {
+		i++;
+	}
+	bool new_surface = surface != NULL && i == out->surface_count && i < (unsigned)limit;
+
+	if (new_surface) {
+		out->surfaces[out->surface_count++] = id;
+	}
+	if (!out->pool_said || new_surface) {
+		OSType pf = CVPixelBufferGetPixelFormatType(pb);
+		int min = 0;
+		CFDictionaryRef attrs = CVPixelBufferPoolGetAttributes(out->pool);
+		CFNumberRef minimum = attrs != NULL ? CFDictionaryGetValue(attrs, kCVPixelBufferPoolMinimumBufferCountKey) : NULL;
+
+		if (minimum != NULL) {
+			CFNumberGetValue(minimum, kCFNumberIntType, &min);
+		}
+		say("%s %s: pool=%p format=%d %zux%zu %c%c%c%c bytes/buffer=%zu surfaces_seen=%u min=%d limit=%d",
+		    s->camera->name, out->name, (void *)out->pool, __atomic_load_n(&s->format_index, __ATOMIC_RELAXED),
+		    CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb), pf >> 24, pf >> 16 & 255, pf >> 8 & 255, pf & 255,
+		    surface != NULL ? IOSurfaceGetAllocSize(surface) : CVPixelBufferGetDataSize(pb), out->surface_count, min, limit);
+		out->pool_said = true;
 	}
 	return pb;
 }
@@ -1114,7 +1171,7 @@ output_buffer(struct output *out, bool still)
 typedef void (^pixel_buffer_handler)(CVPixelBufferRef, CMTime);
 
 static void
-let_go(struct output *out)
+release_pool(struct output *out)
 {
 	out->rate_began = 0;
 	out->rate_frames = 0;
@@ -1125,6 +1182,18 @@ let_go(struct output *out)
 			out->held[i] = NULL;
 		}
 	}
+	out->held_next = 0;
+	if (out->pool != NULL) {
+		CVPixelBufferPoolFlush(out->pool, 0);
+		out->pool = NULL;
+	}
+	if (out->pool_aux != NULL) {
+		CFRelease(out->pool_aux);
+		out->pool_aux = NULL;
+	}
+	out->pool_said = false;
+	out->surface_count = 0;
+	out->refused = 0;
 }
 
 static void
@@ -1152,6 +1221,9 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 		return NULL;
 	}
 	m = (CFMutableDictionaryRef)new_dict();
+	if (m == NULL) {
+		return NULL;
+	}
 	md_put(m, MD_PORT, CFRetain(port));
 	md_put(m, MD_PTS, CMTimeCopyAsDictionary(CMClockMakeHostTimeFromSystemUnits(f->time), NULL));
 	md_put(m, MD_EXPOSURE, number_f(exposure));
@@ -1183,7 +1255,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
     CFDictionaryRef metadata, CMTime pts, bool video_mode, struct finish_scratch *scratch)
 {
 	bool still = strcmp(out->name, "StillImage") == 0;
-	CVPixelBufferRef pb = output_buffer(out, still);
+	CVPixelBufferRef pb = output_buffer(s, out, still);
 	uint32_t pf, width, height;
 
 	if (pb == NULL) {
@@ -1244,10 +1316,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	}
 	uint64_t rendered = mach_absolute_time();
 	if (!job.preview) {
-		struct finish_scratch still_scratch = { 0 };
-
-		finish(&job, still ? &still_scratch : scratch);
-		free(still_scratch.copy);
+		finish(&job, scratch);
 	}
 	if (job.still || !out->said_shape || (!still && out->rate_frames == 30)) {
 		mach_timebase_info_data_t tb;
@@ -1272,11 +1341,15 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2,
 	    kCVAttachmentMode_ShouldPropagate);
 
-	if (metadata != NULL) {
-		CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, metadata);
+	if (md_attachment != NULL) {
+		CFMutableDictionaryRef m = metadata != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, metadata) : NULL;
 
-		CVBufferSetAttachment(pb, md_attachment, m, kCVAttachmentMode_ShouldPropagate);
-		CFRelease(m);
+		if (m != NULL) {
+			CVBufferSetAttachment(pb, md_attachment, m, kCVAttachmentMode_ShouldPropagate);
+			CFRelease(m);
+		} else {
+			CVBufferRemoveAttachment(pb, md_attachment);
+		}
 	}
 
 	void *pool = objc_autoreleasePoolPush();
@@ -1662,7 +1735,7 @@ worker(void *context)
 				say("no memory for the %s RAW frame", s->camera->name);
 				break;
 			}
-			say("frames of %ux%u from the kernel (the %s)", head.width, head.height, s->camera->name);
+			say("%s: RAW10 %ux%u stride=%u buffers=1 bytes=%zu", s->camera->name, head.width, head.height, head.stride, bytes);
 			continue;
 		}
 		n = read(device, buffer, bytes);
@@ -1727,6 +1800,7 @@ worker(void *context)
 		s->frames++;
 
 		bool focusing = s->nabu_rear && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
+		void *pool = objc_autoreleasePoolPush();
 		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing);
 
 		/*
@@ -1769,6 +1843,7 @@ worker(void *context)
 		if (metadata != NULL) {
 			CFRelease(metadata);
 		}
+		objc_autoreleasePoolPop(pool);
 		if (s->frames == 1 || s->frames % 300 == 0) {
 			say("frame %llu: exposure %.1f ms, gain %.1fx, digital %.2fx, green %.0f above black; white balance R %.2f "
 			    "B %.2f, lux index %.0f, about %.0f K; sensor means R %.0f G %.0f B %.0f",
@@ -1858,7 +1933,7 @@ stream_stop(CMBaseObjectRef o)
 		af_window(s, NULL);
 	}
 	for (int i = 0; i < OUTPUTS; i++) {
-		let_go(&s->out[i]);
+		release_pool(&s->out[i]);
 	}
 	pthread_mutex_unlock(&s->lock);
 	s->running = false;
@@ -1866,6 +1941,12 @@ stream_stop(CMBaseObjectRef o)
 		pthread_join(s->worker, NULL);
 		s->worker_started = false;
 	}
+	pthread_mutex_lock(&s->metadata_lock);
+	if (s->metadata != NULL) {
+		CFRelease(s->metadata);
+		s->metadata = NULL;
+	}
+	pthread_mutex_unlock(&s->metadata_lock);
 	return 0;
 }
 
@@ -1888,7 +1969,7 @@ stream_add_attachments(CMBaseObjectRef o, CMSampleBufferRef sbuf, CFDictionaryRe
 	struct stream *s = stream_of(o);
 	static bool said;
 	CVImageBufferRef image = sbuf != NULL ? CMSampleBufferGetImageBuffer(sbuf) : NULL;
-	CFTypeRef ours = image != NULL && md_attachment != NULL ? CVBufferGetAttachment(image, md_attachment, NULL) : NULL, theirs;
+	CFTypeRef ours, theirs;
 	CFMutableDictionaryRef m;
 
 	if (!said) {
@@ -1899,9 +1980,11 @@ stream_add_attachments(CMBaseObjectRef o, CMSampleBufferRef sbuf, CFDictionaryRe
 	if (md_attachment == NULL || sbuf == NULL) {
 		return 0;
 	}
-	if (ours != NULL && CFGetTypeID(ours) == CFDictionaryGetTypeID()) {
-		CFRetain(ours);
-	} else {
+	ours = image != NULL ? CVBufferCopyAttachment(image, md_attachment, NULL) : NULL;
+	if (ours == NULL || CFGetTypeID(ours) != CFDictionaryGetTypeID()) {
+		if (ours != NULL) {
+			CFRelease(ours);
+		}
 		pthread_mutex_lock(&s->metadata_lock);
 		ours = s->metadata != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, s->metadata) : NULL;
 		pthread_mutex_unlock(&s->metadata_lock);
@@ -1916,12 +1999,14 @@ stream_add_attachments(CMBaseObjectRef o, CMSampleBufferRef sbuf, CFDictionaryRe
 	}
 	if (theirs != NULL && CFGetTypeID(theirs) == CFDictionaryGetTypeID()) {
 		m = CFDictionaryCreateMutableCopy(NULL, 0, theirs);
-		CFDictionaryApplyFunction(ours, add_absent, m);
+		if (m != NULL) {
+			CFDictionaryApplyFunction(ours, add_absent, m);
+			CMSetAttachment(sbuf, md_attachment, m, kCMAttachmentMode_ShouldPropagate);
+			CFRelease(m);
+		}
 	} else {
-		m = (CFMutableDictionaryRef)CFRetain(ours);
+		CMSetAttachment(sbuf, md_attachment, ours, kCMAttachmentMode_ShouldPropagate);
 	}
-	CMSetAttachment(sbuf, md_attachment, m, kCMAttachmentMode_ShouldPropagate);
-	CFRelease(m);
 	CFRelease(ours);
 	return 0;
 }

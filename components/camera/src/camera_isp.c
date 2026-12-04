@@ -840,21 +840,18 @@ isp_render_full_nv12(const struct isp *isp, const struct hakios_camera_frame *f,
 	uint32_t width = f->width;
 	int colour[4];
 	struct pipe p;
-	static __thread int *lines[6];
-	static __thread uint8_t *rgb[2];
-	static __thread uint32_t have;
+	int *scratch = malloc((6 * sizeof(int) + 6) * (size_t)width);
+	int *lines[6];
+	uint8_t *rgb[2];
 
-	if (width > have) {
-		for (int i = 0; i < 6; i++) {
-			free(lines[i]);
-			lines[i] = malloc(sizeof(int) * width);
-		}
-		for (int i = 0; i < 2; i++) {
-			free(rgb[i]);
-			rgb[i] = malloc(3 * (size_t)width);
-		}
-		have = width;
+	if (scratch == NULL) {
+		return;
 	}
+	for (int i = 0; i < 6; i++) {
+		lines[i] = scratch + (size_t)i * width;
+	}
+	rgb[0] = (uint8_t *)(scratch + 6 * (size_t)width);
+	rgb[1] = rgb[0] + 3 * (size_t)width;
 	cfa(f->bayer, colour);
 	pipe_init(isp, &p);
 	for (uint32_t row = first_row & ~1u; row < end_row && row < f->height; row += 2) {
@@ -871,6 +868,7 @@ isp_render_full_nv12(const struct isp *isp, const struct hakios_camera_frame *f,
 		nv12_pair(rgb[0], rgb[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
 	}
+	free(scratch);
 }
 
 static void
@@ -921,41 +919,28 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 	uint32_t x0, y0, cw, ch, fw = f->width;
 	int colour[4];
 	struct pipe p;
-	static __thread int *lines[5];
-	static __thread uint8_t *rows[2], *out[2];
-	static __thread uint32_t *sx0_tab, *sx1_tab;
-	static __thread uint16_t *tx_tab;
-	static __thread uint32_t have_fw, have_width;
+	size_t raw_words = 5 * (size_t)fw, scale_words = 2 * (size_t)width;
+	size_t words = raw_words + scale_words;
+	int *scratch = malloc(words * sizeof(int) + sizeof(uint16_t) * width + 6 * ((size_t)fw + width));
+	int *lines[5];
 	int32_t cached[2] = { -1, -1 };
 	int32_t line_y[5] = { -3, -3, -3, -3, -3 };
 
-	if (fw > have_fw) {
-		for (int i = 0; i < 5; i++) {
-			free(lines[i]);
-			lines[i] = malloc(sizeof(int) * fw);
-		}
-		for (int i = 0; i < 2; i++) {
-			free(rows[i]);
-			rows[i] = malloc(3 * (size_t)fw);
-		}
-		have_fw = fw;
-	}
-	if (width > have_width) {
-		for (int i = 0; i < 2; i++) {
-			free(out[i]);
-			out[i] = malloc(3 * (size_t)width);
-		}
-		free(sx0_tab);
-		free(sx1_tab);
-		free(tx_tab);
-		sx0_tab = malloc(sizeof(uint32_t) * width);
-		sx1_tab = malloc(sizeof(uint32_t) * width);
-		tx_tab = malloc(sizeof(uint16_t) * width);
-		have_width = width;
-	}
-	if (lines[4] == NULL || rows[1] == NULL || out[1] == NULL || sx0_tab == NULL || sx1_tab == NULL || tx_tab == NULL) {
+	if (scratch == NULL) {
 		return;
 	}
+	for (int i = 0; i < 5; i++) {
+		lines[i] = scratch + (size_t)i * fw;
+	}
+	uint32_t *sx0_tab = (uint32_t *)(scratch + raw_words);
+	uint32_t *sx1_tab = sx0_tab + width;
+	uint16_t *tx_tab = (uint16_t *)(scratch + words);
+	uint8_t *rows[2], *out[2];
+
+	rows[0] = (uint8_t *)(tx_tab + width);
+	rows[1] = rows[0] + 3 * (size_t)fw;
+	out[0] = rows[1] + 3 * (size_t)fw;
+	out[1] = out[0] + 3 * (size_t)width;
 	isp_crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
 	pipe_init(isp, &p);
@@ -1019,12 +1004,12 @@ isp_render_still_nv12(const struct isp *isp, const struct hakios_camera_frame *f
 		nv12_pair(out[0], out[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
 	}
+	free(scratch);
 }
 
 void
-isp_finish_nv12(const struct isp *isp, const uint8_t *y_in, size_t y_in_stride, const uint8_t *uv_in, size_t uv_in_stride,
-    uint8_t *y, size_t y_stride, uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row,
-    bool video_range)
+isp_finish_nv12(const struct isp *isp, uint8_t *y, size_t y_stride, uint8_t *uv, size_t uv_stride, uint32_t width,
+    uint32_t height, uint32_t first, uint32_t end, uint8_t *scratch, bool video_range)
 {
 	int amount = (int)(isp->sharpen * 256 + 0.5f), coring = (int)(isp->coring * 16 + 0.5f), quiet = (int)(isp->denoise * 256 + 0.5f);
 	int smooth = (int)(isp->chroma_smooth * 256 + 0.5f), low = video_range ? 16 : 0, high = video_range ? 235 : 255;
@@ -1033,10 +1018,17 @@ isp_finish_nv12(const struct isp *isp, const uint8_t *y_in, size_t y_in_stride, 
 	if (width < 3 || height < 3) {
 		return;
 	}
-	for (uint32_t row = first_row; (amount > 0 || quiet > 0) && row < end_row && row < height; row++) {
-		const uint8_t *a = y_in + (size_t)(row > 0 ? row - 1 : row) * y_in_stride, *m = y_in + (size_t)row * y_in_stride;
-		const uint8_t *b = y_in + (size_t)(row + 1 < height ? row + 1 : row) * y_in_stride;
+	size_t row_bytes = 2 * (size_t)cw;
+	uint8_t *previous = scratch + 4 * row_bytes, *current = previous + row_bytes;
+	const uint8_t *above = first > 0 ? scratch : current;
+
+	for (uint32_t row = first; (amount > 0 || quiet > 0) && row < end; row++) {
 		uint8_t *o = y + (size_t)row * y_stride;
+		const uint8_t *a = row > first ? previous : above;
+		const uint8_t *m = current;
+		const uint8_t *b = row + 1 < end ? o + y_stride : end < height ? scratch + row_bytes : current;
+
+		memcpy(current, o, width);
 
 		for (uint32_t x = 0; x < width; x++) {
 			uint32_t l = x > 0 ? x - 1 : x, r = x + 1 < width ? x + 1 : x;
@@ -1052,11 +1044,20 @@ isp_finish_nv12(const struct isp *isp, const uint8_t *y_in, size_t y_in_stride, 
 			}
 			o[x] = (uint8_t)(v < low ? low : v > high ? high : v);
 		}
+		uint8_t *next = previous;
+		previous = current;
+		current = next;
 	}
-	for (uint32_t row = first_row / 2; smooth > 0 && row < (end_row + 1) / 2 && row < ch; row++) {
-		const uint8_t *a = uv_in + (size_t)(row > 0 ? row - 1 : row) * uv_in_stride, *m = uv_in + (size_t)row * uv_in_stride;
-		const uint8_t *b = uv_in + (size_t)(row + 1 < ch ? row + 1 : row) * uv_in_stride;
+	first /= 2;
+	end = (end + 1) / 2;
+	above = first > 0 ? scratch + 2 * row_bytes : current;
+	for (uint32_t row = first; smooth > 0 && row < end; row++) {
 		uint8_t *o = uv + (size_t)row * uv_stride;
+		const uint8_t *a = row > first ? previous : above;
+		const uint8_t *m = current;
+		const uint8_t *b = row + 1 < end ? o + uv_stride : end < ch ? scratch + 3 * row_bytes : current;
+
+		memcpy(current, o, row_bytes);
 
 		for (uint32_t x = 0; x < cw; x++) {
 			uint32_t l = 2 * (x > 0 ? x - 1 : x), c = 2 * x, r = 2 * (x + 1 < cw ? x + 1 : x);
@@ -1069,6 +1070,9 @@ isp_finish_nv12(const struct isp *isp, const uint8_t *y_in, size_t y_in_stride, 
 				o[c + k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 			}
 		}
+		uint8_t *next = previous;
+		previous = current;
+		current = next;
 	}
 }
 

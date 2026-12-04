@@ -1,8 +1,10 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -10,6 +12,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -650,6 +653,18 @@ image_added(__unused const struct mach_header *header, __unused intptr_t slide)
 	}
 }
 
+static void
+log_footprint(void *context __unused)
+{
+	task_vm_info_data_t vm;
+	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+	kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+
+	if (kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT) {
+		say("hakios: cameracaptured[%d]: phys_footprint=%llu bytes\n", getpid(), (unsigned long long)vm.phys_footprint);
+	}
+}
+
 __attribute__((constructor)) static void
 capture_init(void)
 {
@@ -657,6 +672,17 @@ capture_init(void)
 	camera = access("/dev/hakios-camera", F_OK) == 0;
 	if (torch < 0 && !camera) {
 		return;                 /* neither a flashlight (torch=3) nor a camera (cam=5) in the kernel: Apple's code */
+	}
+	const char *process = getprogname();
+	if (camera && process != NULL && strcmp(process, "cameracaptured") == 0) {
+		dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+		    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+
+		if (timer != NULL) {
+			dispatch_source_set_event_handler_f(timer, log_footprint);
+			dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+			dispatch_resume(timer);
+		}
 	}
 	_dyld_register_func_for_add_image(image_added);
 }

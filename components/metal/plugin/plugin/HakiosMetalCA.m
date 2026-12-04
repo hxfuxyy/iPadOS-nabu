@@ -592,6 +592,7 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 	NSUInteger _iosurfacePlane;
 	BOOL _shadow;                       /* the rows are a copy of _iosurface's, refreshed when its seed moves (see below) */
 	uint32_t _shadowSeed;
+	BOOL _cameraPlaneShadow;
 	uint8_t *_shadowBase;               /* ... and, for a copy something writes, the surface's rows as the copy last took them */
 	hakios_metal_texture *_turnedSurface; /* a framebuffer with a rotation: the surface itself, upright, that _texture is turned into */
 	unsigned _turn;                     /* ... by this a6xx_rotation (the 2D engine's, probe "2D rotation") */
@@ -1971,6 +1972,113 @@ hm_surface_rows_unaligned(IOSurfaceRef surface, NSUInteger plane)
 	return IOSurfaceGetBytesPerRowOfPlane(surface, plane) % 64 != 0 || at % 64 != 0;
 }
 
+@protocol HakiosSettingsRowIcon <NSObject>
+- (NSString *)type;
+- (BOOL)placeholder;
+- (CGImageRef)CGImage;
+- (id)initWithConfigurationDictionary:(NSDictionary *)dictionary;
+- (NSString *)symbolName;
+- (NSArray *)symbolColors;
+- (NSArray *)enclosureColors;
+- (NSInteger)renderingMode;
+- (void)setSymbolColors:(NSArray *)colors;
+- (void)setEnclosureColors:(NSArray *)colors;
+- (void)setRenderingMode:(NSInteger)mode;
+- (id)initWithSymbolName:(NSString *)name configuration:(id)configuration;
+- (id)imageForImageDescriptor:(id)descriptor;
+@end
+
+static NSDictionary *
+hm_settings_graphic_definition(NSString *type)
+{
+	static NSDictionary *definitions;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:
+		    @"/System/Library/CoreServices/MobileCoreTypes.bundle/Info.plist"];
+		NSMutableDictionary *graphics = [NSMutableDictionary dictionary];
+		for (NSString *key in @[@"UTImportedTypeDeclarations", @"UTExportedTypeDeclarations"]) {
+			for (NSDictionary *entry in plist[key]) {
+				NSString *identifier = entry[@"UTTypeIdentifier"];
+				NSDictionary *configuration = entry[@"UTTypeIcons"][@"ISGraphicIconConfiguration"];
+				if ([identifier hasPrefix:@"com.apple.graphic-icon."] && configuration[@"ISSymbolName"] != nil) {
+					graphics[identifier] = configuration;
+				}
+			}
+		}
+		definitions = [graphics copy];
+	});
+	return definitions[type];
+}
+
+static id
+hm_settings_graphic_image(NSString *type, id descriptor)
+{
+	NSDictionary *definition = hm_settings_graphic_definition(type);
+	if (definition == nil) return nil;
+
+	Class parserClass = objc_lookUpClass("ISGraphicIconConfigurationParser");
+	Class configClass = objc_lookUpClass("ISGraphicIconConfiguration");
+	Class iconClass = objc_lookUpClass("ISSymbolIcon");
+	id<HakiosSettingsRowIcon> parser = [[parserClass alloc] initWithConfigurationDictionary:definition];
+	NSString *name = [parser symbolName];
+	id image = nil;
+	if (name.length != 0 && configClass != Nil && iconClass != Nil) {
+		id<HakiosSettingsRowIcon> configuration = [[configClass alloc] init];
+		[configuration setSymbolColors:[parser symbolColors]];
+		[configuration setEnclosureColors:[parser enclosureColors]];
+		[configuration setRenderingMode:[parser renderingMode]];
+		id<HakiosSettingsRowIcon> icon = [[iconClass alloc] initWithSymbolName:name configuration:configuration];
+		image = [[[icon imageForImageDescriptor:descriptor] retain] autorelease];
+		[icon release];
+		[configuration release];
+	}
+	[parser release];
+	return image;
+}
+
+static void (*hm_orig_settings_icon_request)(id, SEL, id, void (^)(id));
+
+static void
+hm_settings_icon_request(id self, SEL cmd, id descriptor, void (^completion)(id))
+{
+	NSString *type = [self isKindOfClass:objc_lookUpClass("ISTypeIcon")] ? [(id<HakiosSettingsRowIcon>)self type] : nil;
+	if (completion == nil || ![type hasPrefix:@"com.apple.graphic-icon."]) {
+		hm_orig_settings_icon_request(self, cmd, descriptor, completion);
+		return;
+	}
+
+	hm_orig_settings_icon_request(self, cmd, descriptor, ^(id<HakiosSettingsRowIcon> image) {
+		if (image != nil && ![image placeholder] && [image CGImage] != NULL) {
+			completion(image);
+			return;
+		}
+		id<HakiosSettingsRowIcon> replacement = hm_settings_graphic_image(type, descriptor);
+		BOOL resolved = replacement != nil && ![replacement placeholder] && [replacement CGImage] != NULL;
+		static unsigned reported;
+		if (__atomic_fetch_add(&reported, 1, __ATOMIC_RELAXED) < 24) {
+			const char *result = image == nil ? "nil" : [image placeholder] ? "placeholder" : "no CGImage";
+			hm_print("Settings icon %s: IconServices returned %s; local symbol %s\n",
+			    [type UTF8String], result, resolved ? "rendered" : "unavailable");
+		}
+		completion(resolved ? replacement : image);
+	});
+}
+
+static void
+hm_install_settings_icon_fallback(void)
+{
+	const char *process = getprogname();
+	if (process == NULL || strcmp(process, "Preferences") != 0) return;
+	Class concrete = objc_lookUpClass("ISConcreteIcon");
+	SEL selector = sel_registerName("getImageForImageDescriptor:completion:");
+	Method method = class_getInstanceMethod(concrete, selector);
+	if (method != NULL) {
+		hm_orig_settings_icon_request = (void (*)(id, SEL, id, void (^)(id)))method_getImplementation(method);
+		method_setImplementation(method, (IMP)hm_settings_icon_request);
+	}
+}
+
 @implementation HakiosMetalDevice
 
 /* Declared at +load because Metal loads this bundle and is therefore already in the process; -initWithAcceleratorPort:
@@ -1984,6 +2092,7 @@ hm_ensure_spi(Class cls)
 + (void)load
 {
 	hm_ensure_spi(self);
+	hm_install_settings_icon_fallback();
 }
 
 HM_REFUSES_OUT_LOUD
@@ -4440,6 +4549,42 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 	return made;
 }
 
+static void
+hm_camera_plane_shadow(hakios_metal_texture *texture, IOSurfaceRef surface, NSUInteger plane, BOOL made)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static unsigned live[2], created[2];
+	static uint64_t bytes[2];
+	static double last[2];
+	const uint64_t size = hakios_metal_texture_allocated_bytes(texture);
+	const double now = hm_now();
+	unsigned count = 0, total = 0;
+	uint64_t inUse = 0;
+
+	pthread_mutex_lock(&lock);
+	if (made) {
+		live[plane]++;
+		created[plane]++;
+		bytes[plane] += size;
+		if (created[plane] == 1 || now - last[plane] >= 5) {
+			last[plane] = now;
+			count = live[plane];
+			total = created[plane];
+			inUse = bytes[plane];
+		}
+	} else {
+		live[plane]--;
+		bytes[plane] -= size;
+	}
+	pthread_mutex_unlock(&lock);
+	if (count != 0) {
+		hm_print("camera plane shadow: surface=%u plane=%lu %ux%u format=%u bytes/texture=%llu live=%u live_bytes=%llu created=%u\n",
+			 IOSurfaceGetID(surface), (unsigned long)plane, hakios_metal_texture_width(texture),
+			 hakios_metal_texture_height(texture), hakios_metal_texture_format(texture),
+			 (unsigned long long)size, count, (unsigned long long)inUse, total);
+	}
+}
+
 /* An IOSurface is the window server's memory, and what CAMetalLayer makes its drawables of: the texture is the
  * surface's own pixels (hakios-metal asks the kernel for the surface's memory as a GPU buffer), so drawing into it is
  * drawing into what the compositor reads. A refusal here is LOUD and named, never a quiet nil: the earlier plug-in's
@@ -5023,6 +5168,9 @@ HM_REFUSES_OUT_LOUD
 
 - (void)dealloc
 {
+	if (_cameraPlaneShadow) {
+		hm_camera_plane_shadow(_texture, _iosurface, _iosurfacePlane, NO);
+	}
 	if (_texture != NULL && _parent == nil && _poolable && _iosurface == NULL) {
 		hm_memoryless_give(_texture, _shape[0], _shape[1], _shape[2], _shape[3], _shape[4], _usage);
 	} else if (_texture != NULL && (_parent == nil || _ownsView)) {
@@ -5161,6 +5309,47 @@ HM_REFUSES_OUT_LOUD
 	if (!_shadow || _iosurface == NULL || (_usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget)) == 0) {
 		return;
 	}
+	if (_cameraPlaneShadow) {
+		const unsigned width = hakios_metal_texture_width(_texture), height = hakios_metal_texture_height(_texture);
+		const size_t active = (size_t)width * hakios_metal_texture_bytes_per_pixel(_texture);
+		const unsigned batch = (unsigned)MAX(1, (32 * 1024) / active);
+		uint8_t *now = malloc(active * batch);
+
+		if (now == NULL || _shadowBase == NULL || IOSurfaceLock(_iosurface, 0, NULL) != kIOReturnSuccess) {
+			free(now);
+			return;
+		}
+		const double began = hm_now();
+		size_t rowBytes = 0, rows = 0;
+		uint8_t *surface = hm_surface_rows(_iosurface, _iosurfacePlane, &rowBytes, &rows);
+		bool complete = true;
+
+		for (unsigned row = 0; row < height; row += batch) {
+			const unsigned count = MIN(batch, height - row);
+
+			if (hakios_metal_texture_read(_texture, 0, row, width, count, now, active) != 0) {
+				complete = false;
+				break;
+			}
+			for (unsigned j = 0; j < count; j++) {
+				uint8_t *base = _shadowBase + (row + j) * active, *dst = surface + (row + j) * rowBytes;
+				const uint8_t *src = now + j * active;
+
+				for (size_t i = 0; i < active; i++) {
+					if (src[i] != base[i]) {
+						dst[i] = base[i] = src[i];
+					}
+				}
+			}
+		}
+		uint32_t seed;
+		if (IOSurfaceUnlock(_iosurface, 0, &seed) == kIOReturnSuccess && complete) {
+			_shadowSeed = seed;
+		}
+		free(now);
+		hm_fps_shadow(NO, hm_now() - began);
+		return;
+	}
 	/* Only the bytes the GPU changed from the base go back. CoreAnimation draws one surface (the App Library's
 	 * snapshot) in several passes through several textures, each a copy of its own, and the next pass's copy is taken
 	 * when it is encoded -- before the last one's command buffer has written back when the GPU is busy. Writing a
@@ -5207,6 +5396,15 @@ HM_REFUSES_OUT_LOUD
 	[self hakiosSetIOSurface:surface plane:plane];
 	_shadow = YES;
 	_shadowSeed = IOSurfaceGetSeed(surface) + 1;   /* (not the surface's seed: the first refresh copies) */
+	const unsigned format = hakios_metal_texture_format(_texture);
+	const char *process = getprogname();
+
+	_cameraPlaneShadow = _ycbcr == 0 && IOSurfaceGetPlaneCount(surface) == 2 && plane < 2 &&
+	    (format == MTLPixelFormatR8Unorm || format == MTLPixelFormatRG8Unorm) &&
+	    process != NULL && strcmp(process, "cameracaptured") == 0;
+	if (_cameraPlaneShadow) {
+		hm_camera_plane_shadow(_texture, surface, plane, YES);
+	}
 	[self hakiosRefreshShadow];
 }
 
@@ -5306,13 +5504,20 @@ static uint8_t hm_clamp8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_
 						   from, (uint64_t)rowBytes);
 		/* a copy something writes keeps what it took, for -hakiosWriteBackShadow to tell its own drawing from */
 		if ((_usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget)) != 0) {
-			const size_t bytes = rowBytes * rows;
-
-			if (_shadowBase == NULL) {
-				_shadowBase = malloc(bytes);
+			size_t active = rowBytes;
+			if (_cameraPlaneShadow) {
+				rows = hakios_metal_texture_height(_texture);
+				active = (size_t)hakios_metal_texture_width(_texture) * hakios_metal_texture_bytes_per_pixel(_texture);
 			}
-			if (_shadowBase != NULL) {
-				memcpy(_shadowBase, from, bytes);
+			if (_shadowBase == NULL) {
+				_shadowBase = malloc(active * rows);
+			}
+			if (_shadowBase != NULL && active == rowBytes) {
+				memcpy(_shadowBase, from, active * rows);
+			} else if (_shadowBase != NULL) {
+				for (size_t row = 0; row < rows; row++) {
+					memcpy(_shadowBase + row * active, from + row * rowBytes, active);
+				}
 			}
 		}
 	}
