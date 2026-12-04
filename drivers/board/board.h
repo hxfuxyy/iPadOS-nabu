@@ -31,17 +31,15 @@
  * here and nowhere else.
  */
 enum {
-	HAKIOS_HAS_CPUFREQ_OSM = 1u << 20,
-	HAKIOS_HAS_CPUFREQ_EPSS = 1u << 0,
-	HAKIOS_HAS_DDR_RPMH     = 1u << 1,
-	HAKIOS_HAS_BATTERY_UEFI = 1u << 2,
-	HAKIOS_HAS_BUTTONS_PMIC = 1u << 3,
-	HAKIOS_HAS_ADSP         = 1u << 4,
-	HAKIOS_HAS_DISPLAY_SCAN = 1u << 13,
-
-	HAKIOS_HAS_VIRTIO       = 1u << 15,
-
-	HAKIOS_HAS_GPU_A640     = 1u << 21,
+	HAKIOS_HAS_CPUFREQ_OSM = 1u << 20,      /* CPU frequency through Qualcomm OSM (cpufreq-hw v1) */
+	HAKIOS_HAS_CPUFREQ_EPSS = 1u << 0,      /* CPU frequency through Qualcomm's EPSS (bsd/dev/board/cpufreq.c) */
+	HAKIOS_HAS_DDR_RPMH     = 1u << 1,      /* memory bandwidth votes through RPMh (board/ddr.c) */
+	HAKIOS_HAS_BATTERY_UEFI = 1u << 2,      /* the battery as the firmware reports it to the loader (board/battery.c) */
+	HAKIOS_HAS_BUTTONS_PMIC = 1u << 3,      /* power and volume keys on the PMIC, through the SPMI arbiter (board/buttons.c) */
+	HAKIOS_HAS_ADSP         = 1u << 4,      /* the audio DSP: sound, and the battery manager behind it (board/adsp.c) */
+	HAKIOS_HAS_DISPLAY_SCAN = 1u << 13,     /* a command-mode panel whose readout is followed on the DSI interface's
+	                                         * counters, for frames without tearing (board/adreno.c, fb_scan) */
+	HAKIOS_HAS_GPU_A640     = 1u << 21,     /* Adreno 640: staged GMU/GX bring-up only */
 	HAKIOS_HAS_GPU_A660     = 1u << 14,     /* an Adreno of the A660 family behind a GMU; what differs from one to
 	                                         * the next is the board's gpu { } (board/adreno.c, gpu=1) */
 	/*
@@ -49,22 +47,9 @@ enum {
 	 * one only if it has that part wired that way. Asked for on any other board, the driver says so and
 	 * does nothing, rather than write to another phone's pins.
 	 */
-	HAKIOS_HAS_TOUCH_GOODIX    = 1u << 5,
-	HAKIOS_HAS_TOUCH_FT3658U   = 1u << 6,
-	HAKIOS_HAS_SPEAKER_AW88261 = 1u << 7,
-	HAKIOS_HAS_HAPTIC_AW86927  = 1u << 8,
-	HAKIOS_HAS_TORCH_PM8350C   = 1u << 9,
-	HAKIOS_HAS_CAMERA_SM7325   = 1u << 10,
-
-	HAKIOS_HAS_WIFI_QCA6390_PCIE = 1u << 20,
-	HAKIOS_HAS_WIFI_WCN6750    = 1u << 11,
-	HAKIOS_HAS_MIC_WCD938X     = 1u << 12,
-	HAKIOS_HAS_BLUETOOTH_WCN_UART = 1u << 17,
-	HAKIOS_HAS_MODEM_SM7325    = 1u << 18,
-
-	HAKIOS_HAS_TOUCH_NT36523 = 1u << 19,
-	HAKIOS_HAS_SPEAKER_CS35L41 = 1u << 22,
-	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,
+	HAKIOS_HAS_BLUETOOTH_WCN_UART = 1u << 17, /* Qualcomm Bluetooth over a GENI UART (board/bt_uart.c) */
+	HAKIOS_HAS_TOUCH_NT36523 = 1u << 19,   /* flash-less Novatek NT36523 on SPI (board/nt36523.c) */
+	HAKIOS_HAS_SPEAKER_CS35L41 = 1u << 22, /* four CS35L41s on quaternary MI2S */
 };
 
 /* how the panel's light is set (bsd/dev/board/backlight.c) */

@@ -3,8 +3,7 @@
  *
  * What is written goes two ways:
  *
- *   to a sink   a driver that plays it: speaker output on the tablet (board/speaker.c
- *               is where it begins).
+ *   to a sink   a driver that plays it: speaker output on the tablet (board/sound.c).
  *
  *   into a recording, with boot-arg rec_sound=N: the first N seconds of sound are also kept
  *               in one piece of memory that is left in place when the kernel returns to the

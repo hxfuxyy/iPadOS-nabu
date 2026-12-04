@@ -41,7 +41,7 @@
       </g>
       <g font-size="16">
         <text x="82" y="139">one directory per phone, on the devices branch</text>
-        <text x="82" y="161">brought in by tools/device.py add NAME</text>
+        <text x="82" y="161">devices/nabu in this repository</text>
         <text x="652" y="139">one per package, beside its board file</text>
         <text x="652" y="161">where the blocks of its chip are</text>
       </g>

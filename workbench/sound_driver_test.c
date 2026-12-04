@@ -151,13 +151,6 @@ hakios_adsp_apr(uint8_t service, uint16_t port, uint32_t token __unused, uint32_
 void hakios_adsp_apr_events(hakios_apr_events_t handler __unused) { }
 const uint8_t *hakios_adsp_fw_file(const char *name __unused, uint64_t *size __unused) { return NULL; }
 void hakios_adsp_fw_free(const uint8_t *data __unused, uint64_t size __unused) { }
-bool hakios_speaker_prepare(const uint8_t *acf __unused, uint64_t size __unused) { return false; }
-bool hakios_speaker_start(void) { return false; }
-bool hakios_speaker_volume(uint32_t below __unused, uint32_t step_ms __unused) { return false; }
-bool hakios_speaker_healthy(void) { return false; }
-void hakios_speaker_stop(void) { }
-void hakios_speaker_quiesce(void) { }
-uint32_t hakios_speaker_monitor(bool tell __unused) { return 0; }
 int hakios_orientation_get(void) { return 0; }
 void hakios_guard_configure(bool hpf __unused, uint32_t gain __unused) { }
 void hakios_guard_attenuation(uint32_t below __unused) { }
@@ -439,7 +432,7 @@ no_amplifiers(void)
 	board = "phone-cmd";
 	boot_args = "sound=1";
 	hakios_sound_dsp_up();
-	CHECK(logged("sound: disabled: this board's board.dts lists no \"speaker-aw88261\"") && level == 0, "said: %s", log_text);
+	CHECK(logged("sound: disabled: this board's board.dts lists no \"speaker-cs35l41\"") && level == 0, "said: %s", log_text);
 }
 
 /*
@@ -460,11 +453,12 @@ darwins_frames_through_the_ring(void)
 	CHECK(darwin_peak == 31000, "the loudest sample kept: %u", darwin_peak);
 	CHECK(last_sound_us != 0, "sound heard");
 	period_fill_darwin(0);
-	for (unsigned i = 0; i < 8; i++) {
-		in_order &= samples[i] == frames[i];
+	for (unsigned i = 0; i < 4; i++) {
+		in_order &= samples[4 * i] == frames[2 * i + 1] && samples[4 * i + 1] == frames[2 * i + 1] &&
+		    samples[4 * i + 2] == frames[2 * i] && samples[4 * i + 3] == frames[2 * i];
 	}
-	CHECK(in_order, "the period has them as written: %d %d %d %d", samples[0], samples[1], samples[2], samples[3]);
-	CHECK(samples[8] == 0 && samples[2 * PERIOD_FRAMES - 1] == 0, "the rest of the period silence");
+	CHECK(in_order, "the period has them in slot order: %d %d %d %d", samples[0], samples[1], samples[2], samples[3]);
+	CHECK(samples[16] == 0 && samples[4 * PERIOD_FRAMES - 1] == 0, "the rest of the period silence");
 	CHECK(ring_tail == 4 && fed_frames == 4 && silent_frames == PERIOD_FRAMES - 4, "tail %u, fed %llu, silent %llu",
 	    ring_tail, (unsigned long long)fed_frames, (unsigned long long)silent_frames);
 
@@ -478,8 +472,9 @@ darwins_frames_through_the_ring(void)
 	CHECK(darwin_sink(frames, 4) == 4 && ring_head == 2, "taken across the wrap: head %u", ring_head);
 	period_fill_darwin(1);
 	in_order = true;
-	for (unsigned i = 0; i < 8; i++) {
-		in_order &= periods[4096 / 2 + i] == frames[i];
+	for (unsigned i = 0; i < 4; i++) {
+		const int16_t *period = periods + 4096 / 2;     /* (a period every 4096 bytes) */
+		in_order &= period[4 * i] == frames[2 * i + 1] && period[4 * i + 2] == frames[2 * i];
 	}
 	CHECK(in_order && ring_tail == 2, "and given out in order across it");
 
@@ -495,7 +490,6 @@ nabu_tdm_route(void)
 	struct afe_tdm port;
 	struct afe_slot_mapping slots;
 
-	cirrus = true;
 	if (getenv("SOUND_CASE")[0] == '1') {
 		for (unsigned i = 0; i < 3; i++) {
 			dsp_will(DSP_RESULT, 0);
@@ -534,7 +528,6 @@ nabu_quad_pcm(void)
 	static int16_t samples[4096 / 2] __attribute__((aligned(4096)));
 	const int16_t stereo[] = { 100, -200, 300, -400 };
 	const int16_t quad[] = { -200, -200, 100, 100, -400, -400, 300, 300 };
-	cirrus = true;
 	buffer = (vm_offset_t)samples;
 	memset(samples, 0x55, sizeof(samples));
 	CHECK(darwin_sink(stereo, 2) == 2, "stereo frames queued");

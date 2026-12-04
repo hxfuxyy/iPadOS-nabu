@@ -693,7 +693,6 @@ nabu_camss_stop(void)
 		wr(ife + IFE_IRQ_CLEAR0, ~0u);
 		wr(ife + IFE_IRQ_GLOBAL_CLEAR, 1);
 		nabu_camss.wm_armed = false;
-		ife_running = false;
 		if (nabu_camss.dma_uncertain) {
 			say("camera: IFE0 DMA reset did not acknowledge, retaining the DMA mapping and buffer\n");
 		}

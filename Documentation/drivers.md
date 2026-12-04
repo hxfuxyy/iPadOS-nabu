@@ -57,7 +57,6 @@ needs its feature in the board's `features`.
 | File | Part | Feature / boot argument | Portability |
 | --- | --- | --- | --- |
 | `bsd/dev/board/cpufreq.c` | CPU frequency through EPSS or OSM (v1). | `cpufreq-epss`, `cpufreq-osm` / `cpufreq=1` | data (`cpufreq { }`) |
-| `bsd/dev/board/scmi_perf.c` | CPU performance levels and limits through SCMI. | `cpufreq-scmi` / `scmi-perf=1` | data (`scmi-perf { }`) |
 | `bsd/dev/board/ddr.c` | Memory bandwidth votes through RPMh. | `ddr-rpmh` / `ddr=` | data (`rpmh { }`), with the slot layout and BCM names of the 7-series |
 | `bsd/dev/board/bench.c` | Measurements: how fast the cores get at memory, how busy each core is. | — / `membench=`, `cpuload=` | any |
 | `bsd/dev/board/thermal.c` | Reads TSENS; holds CPU groups and the panel back when hot. | `thermal { }` / `thermal=` | data |
@@ -71,8 +70,7 @@ needs its feature in the board's `features`.
 | `bsd/dev/board/adsp.c` | The audio DSP: started, and spoken to. Also carries the battery manager. | `adsp`, `adsp { }` / `adsp=1` | data (`adsp { }`) |
 | `bsd/dev/board/audio.c` | `/dev/hakios-audio`: what Darwin plays, to whichever sink is there. | — | any |
 | `bsd/dev/board/sound.c`, `board/guard.c` | nabu QUAT_TDM_RX_0 tone and HAL PCM through the four CS35L41s at low volume; speaker protection. | `speaker-cs35l41` / `sound=1` with `adsp=1` | part; `cs35l41 { }`, `smmu { }` |
-| `bsd/dev/board/mic.c` | The microphones on a WCD938x codec, through the DSP. | `mic-wcd938x` / `mic=N` with `adsp=1` | part; `mic { }`, `lpass { }` |
-| `bsd/dev/board/speaker.c` | Amplifier I2C/TDM helpers. | `speaker_probe=` | part |
+| `bsd/dev/board/mic.c` | Nabu's top microphone over SLIMbus, through the DSP (`/dev/hakios-mic`). | `mic=1..9` | part |
 | `bsd/dev/board/camera.c` | Nabu camera power/MCLK/CCI probe and CAMSS bring-up. | `camera=` | part |
 
 ## Wi-Fi, Bluetooth, network
@@ -110,16 +108,13 @@ by `make check`. [workbench/README.md](../workbench/README.md) says what each te
 | `board/ddr.c` | `ddr_driver_test.c` | RPMh's slot set, a command database |
 | `board/buttons.c` | `buttons_driver_test.c` | the PMIC arbiter |
 | `board/battery.c` | `battery_driver_test.c` | the page the loader writes the battery's state into |
-| `board/speaker.c` | `speaker_driver_test.c` | the pins with amplifiers, a configuration file |
 | `board/guard.c` | `guard_test.c` | (none: tones in, samples out) |
 | `board/ufs.c` | `ufs_driver_test.c` | the loader on core 0: its page and buffer over a made-up disk |
 | `board/ufshc.c` (its whitelist) | `ufs_whitelist_test.c` | (none: commands made up and never sent) |
 | `board/audio.c` | `audio_device_test.c` | (none: a program's writes and volume in, a sink out) |
 | `board/sta.c` | `station_test.c` | station queue, events and scan/join scenarios |
 | `board/apple80211.c` | `apple80211_test.c` | Apple80211 ioctl interface |
-| `board/camera.c` | `camera_wiring_test.c` | SPMI/I2C camera wiring |
 | `board/sound.c` | `sound_driver_test.c` | pin controller and SMMU models |
-| `board/mic.c` | `mic_driver_test.c` | DSP, SoundWire and codec models |
 | `board/input.c` | `input_queue_test.c` | (none: the drivers' posts in, reads/writes of `/dev/hakios-touch` out) |
 | `board/nt36523.c` | `touch_nt36523_test.c` | NT36523 SPI wiring and reports |
 | `board/geni_spi.h` | `geni_spi_test.c` | the serial engine in FIFO mode |

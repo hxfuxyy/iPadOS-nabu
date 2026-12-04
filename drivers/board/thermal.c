@@ -33,10 +33,6 @@
  * sysctl hw.thermal: hottest (tenths of a degree), step and most (how far held back, of how far it can
  * be), trip, clear, critical (root may change them while it runs: tuning without a new kernel).
  *
- * A SoC without EPSS whose firmware has SCMI performance domains (SM8845: scmi_perf=2) is held back the
- * same way, a domain's levels standing for the rows, from the highest the firmware allows down to the
- * level the domain was found at.
- *
  * Adding a device: the TSENS controllers ("tsens_tm_physical") and the EPSS/OSM blocks ("cpufreq-hw") in its
  * SoC's file, the floors in its board file. GPU frequency is not touched here: the GPU's speed belongs to
  * its GMU (bsd/dev/board/adreno.c, boot-arg adreno_speed); hakios_thermal_step() tells it how far to go.
@@ -61,8 +57,6 @@ extern void hakios_backlight_set_cap(uint32_t level);
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 extern uint32_t hakios_adreno_core_mhz(void);
 extern uint32_t hakios_adreno_requested_mhz(void);
-extern int hakios_scmi_perf_domain(unsigned domain, uint32_t *found, uint32_t *top);
-extern int hakios_scmi_perf_set(unsigned domain, uint32_t level);
 
 #define say hakios_say
 
@@ -91,8 +85,7 @@ static uint32_t top_row[TH_DOMAINS], floor_row[TH_DOMAINS], row_now[TH_DOMAINS];
 static unsigned groups;
 static bool osm;
 static bool governed[TH_DOMAINS];
-static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS];
-static bool scmi;
+static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS]; /* usable rows -> hardware rows (skip intermediate turbo) */
 static volatile int32_t hottest = TH_NONE;
 static volatile uint32_t step, most;
 
@@ -252,10 +245,6 @@ apply(uint32_t s)
 
 		if (governed[d]) {
 			row_now[d] = row;
-		} else if (d < groups && scmi && row != row_now[d]) {
-			if (hakios_scmi_perf_set(d, row) == 0) {
-				row_now[d] = row;
-			}
 		} else if (epss[d] != 0 && row != row_now[d]) {
 			wr(epss[d] + perf_state(), hardware_row(d, row));
 			row_now[d] = row;
@@ -355,17 +344,8 @@ hakios_thermal_init(void)
 	}
 	osm = this_board->cpufreq.osm[0] != 0;
 	if (mode >= 2 && this_board->cpufreq.epss == 0 && !osm) {
-		uint32_t found, top;
-
-		for (groups = 0; groups < TH_DOMAINS && hakios_scmi_perf_domain(groups, &found, &top); groups++) {
-			top_row[groups] = row_now[groups] = top;
-			floor_row[groups] = found;
-		}
-		scmi = groups > 0;
-		if (!scmi) {
-			say("thermal: this board's SoC file has no cpufreq { } and SCMI gave no levels (scmi_perf=2): looking only\n");
-			mode = 1;
-		}
+		say("thermal: this board's SoC file has no cpufreq { }: looking only\n");
+		mode = 1;
 	}
 	if (this_board->thermal.trip_tenths[0] != 0) {
 		policy = (struct th_policy){ this_board->thermal.trip_tenths[0], this_board->thermal.trip_tenths[1],
@@ -393,15 +373,9 @@ hakios_thermal_init(void)
 		tsens[c] = this_board->thermal.tsens[c] ? ml_io_map(this_board->thermal.tsens[c], 0x200) : 0;
 	}
 	most = 0;
-	if (scmi) {
-		for (unsigned d = 0; d < groups; d++) {
-			most = top_row[d] - floor_row[d] > most ? top_row[d] - floor_row[d] : most;
-		}
-	} else {
-		groups = hakios_board_cpu_groups();
-	}
-
-	for (unsigned d = 0; d < groups && !scmi && (this_board->cpufreq.epss != 0 || osm); d++) {
+	groups = hakios_board_cpu_groups();
+	/* (looking only, the groups' registers are read and never written: what the hardware allows, in tell_look) */
+	for (unsigned d = 0; d < groups && (this_board->cpufreq.epss != 0 || osm); d++) {
 #ifdef HAKIOS_MMIO_TEST
 		if (hakios_cpufreq_thermal_range != NULL)
 #endif
@@ -446,7 +420,7 @@ hakios_thermal_init(void)
 void
 hakios_thermal_quiesce(void)
 {
-	if (mode < 2 || hakios_thermal_step(NULL) == 0 || scmi) {
+	if (mode < 2 || hakios_thermal_step(NULL) == 0) {
 		return;
 	}
 	for (unsigned d = 0; d < TH_DOMAINS; d++) {

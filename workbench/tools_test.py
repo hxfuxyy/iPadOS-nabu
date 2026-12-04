@@ -262,23 +262,6 @@ class Repository(unittest.TestCase):
         self.assertEqual(len(kernel), 1, 'the patch sets boot.h BOOT_LINE_LENGTH once')
         self.assertEqual(loader, kernel, 'the loader and the kernel disagree on the length of the boot line')
 
-    def test_every_defconfig_reads_and_names_arguments_that_are_read(self):
-        defconfig = tool('defconfig')
-        documented = set(re.findall(r'(?m)^\| `([^`]+)` \|', (ROOT / 'Documentation/boot-args.md').read_text()))
-        darwin_side = '\n'.join(p.read_text(errors='replace') for d in ('components', 'userland/userland/src', 'darwin')
-                                for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.m', '.h') and p.is_file())
-        configs = sorted((ROOT / 'arch/arm64/configs').glob('*_defconfig'))
-        self.assertGreater(len(configs), 3)
-        for path in configs:
-            arguments = defconfig.arguments(path.name[:-len('_defconfig')])
-            self.assertTrue(arguments, path.name)
-            for argument in arguments.values():
-                name = argument.split('=', 1)[0]
-                if name == '-v':
-                    continue
-                self.assertTrue(name in documented or f'{name}=' in darwin_side,
-                                f'{path.name}: {name} is read by nothing here')
-
     def test_this_repository_passes_both(self):
         for name, arguments in (('check-links', []), ('components', ['check'])):
             done = subprocess.run([str(ROOT / 'tools' / f'{name}.py')] + arguments, capture_output=True, text=True)

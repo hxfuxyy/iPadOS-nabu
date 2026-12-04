@@ -53,22 +53,8 @@ void hakios_audio_period_complete(uint32_t frames);
 /* The volume Darwin has set last (HAKIOS_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
 void hakios_audio_init(void);
-void hakios_speaker_init(void);        /* boot-arg speaker_probe=N: a look at the phone's speaker amplifiers */
 void hakios_camera_init(void);         /* boot-arg cam=N: the phone's cameras (bsd/dev/board/camera.c) */
 void hakios_camera_quiesce(void);      /* whatever of them was switched on, off: at the run's end and on a panic's way out */
-
-/*
- * The phone's speakers (bsd/dev/board/speaker.c): its two Awinic amplifiers, set up as
- * Android's driver sets them up, from Android's own configuration file (see there).
- */
-bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found, reset, configured: powered down, muted */
-bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
-bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
-bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */
-void hakios_speaker_stop(void);        /* faded out, muted, powered down, in Android's order */
-void hakios_speaker_quiesce(void);     /* powered down at once, without sleeping: on a panic's way out */
-/* the amplifiers' own temperature and battery voltage read (every second while they play): the reduction they call for */
-uint32_t hakios_speaker_monitor(bool tell);
 
 /*
  * The speakers' guard (bsd/dev/board/guard.c): what the samples go through in the feeder on their

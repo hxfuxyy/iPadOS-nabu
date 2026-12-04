@@ -27,8 +27,7 @@ The files are written as a device tree source is, the syntax a porter reads in t
 
 A board is a device package: a directory NAME with board.dts and soc.dtsi in it. Packages are looked
 for in devices/ and in the directories of --devices DIR and of HAKIOS_DEVICES.
-The repository itself has the emulator's board and a template; phones are packages kept apart from it
-(tools/device.py brings one in).
+The repository itself has the emulator's board and a template; phones are packages in devices/.
 """
 import argparse
 import os
@@ -158,18 +157,14 @@ BOARD_SCHEMA = {
 KEY_WITH_UNDERSCORE = re.compile(r'(?<![\w.])(' + '|'.join(sorted(
     {key for schema in (SOC_SCHEMA, BOARD_SCHEMA) for section, keys in schema.items() for key in list(keys) + [section]
      if '_' in key} | {key for key in CAMERA_SENSOR if '_' in key}, key=len, reverse=True)) + r')(?![\w(=])')
-FEATURE_NEEDS = {'wifi-qca6390-pcie': ('pcie0', 'pins', 'clocks', 'spmi', 'rpmh'), 'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virtio': ('virtio',), 'cpufreq-scmi': ('scmi_perf',), 'cpufreq-epss': ('cpufreq',), 'cpufreq-osm': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
-                 'torch-pm8350c': ('spmi',), 'ddr-rpmh': ('rpmh',),
-                 'camera-sm7325': ('spmi', 'pins', 'clocks', 'rpmh', 'smmu', 'camera'),
+FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'cpufreq-epss': ('cpufreq',), 'cpufreq-osm': ('cpufreq',), 'display-scan': ('display',), 'buttons-pmic': ('spmi',),
+                 'ddr-rpmh': ('rpmh',),
                  'gpu-a660': ('adreno', 'clocks', 'rpmh'), 'gpu-a640': ('adreno', 'clocks', 'rpmh'),
-                 'touch-nt36523': ('pins', 'clocks'), 'touch-goodix': ('pins', 'clocks', 'rpmh'), 'touch-ft3658u': ('pins', 'clocks', 'rpmh'),
-                 'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'speaker-cs35l41': ('pins', 'smmu'), 'haptic-aw86927': ('pins',),
-                 'adsp': ('rpmh', 'ipc'), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass')}
-STREAM_OF = {'speaker-aw88261': 'audio_stream', 'speaker-cs35l41': 'audio_stream', 'wifi-wcn6750': 'wifi_stream', 'camera-sm7325': 'camera_stream'}
-WRITES_TO_PMIC = ('bluetooth-wcn-uart', 'torch-pm8350c', 'camera-sm7325')
+                 'touch-nt36523': ('pins', 'clocks'), 'speaker-cs35l41': ('pins', 'smmu'), 'adsp': ('rpmh', 'ipc')}
+STREAM_OF = {'speaker-cs35l41': 'audio_stream'}
+WRITES_TO_PMIC = ('bluetooth-wcn-uart',)
 FEATURE_BOOTARGS = {
     'bluetooth-wcn-uart': 'bluetooth=1 enables Darwin transport, bt=-1 inspects',
-    'cpufreq-scmi': 'scmi_perf=1',
     'cpufreq-epss': 'cpufreq=1',
     'cpufreq-osm': 'cpufreq=1',
     'ddr-rpmh': 'ddr=1 looks; ddr=2 with cpufreq=1 votes',
@@ -178,25 +173,12 @@ FEATURE_BOOTARGS = {
     'adsp': 'adsp=1',
     'display-scan': 'fb_scan=1, the default',
     'gpu-a660': 'gpu=1', 'gpu-a640': 'adreno=21 adreno_skip=0x1800; gpu=1 tests CP then stops',
-    'virtio': 'virtio_net=1, virtio_input=1',
-    'touch-nt36523': 'touchscreen=1; touchscreen=2 looks', 'touch-goodix': 'touchscreen=1',
-    'touch-ft3658u': 'touchscreen=1',
-    'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
+    'touch-nt36523': 'touchscreen=1; touchscreen=2 looks',
     'speaker-cs35l41': 'sound=1 with adsp=1 (low-volume speaker playback)',
-    'haptic-aw86927': 'haptic=N',
-    'torch-pm8350c': 'torch=1 looks; torch=3 is the light for Darwin',
-    'camera-sm7325': 'cam=N',
-    'wifi-wcn6750': 'wifi=1',
-    'wifi-qca6390-pcie': 'qca6390_step=1',
-    'mic-wcd938x': 'mic=N with adsp=1',
-    'modem-sm7325': 'modem=1',
 }
 PART_DRIVERS = ('bluetooth', 'touch', 'speaker', 'haptic', 'torch', 'camera', 'wifi', 'mic', 'modem')
-FEATURE_NEEDS_OF_BOARD = {'wifi-qca6390-pcie': 'qca6390', 'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'gpu-a640': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'torch-pm8350c': 'torch',
-                          'haptic-aw86927': 'haptic', 'speaker-aw88261': 'speaker', 'speaker-cs35l41': 'cs35l41', 'mic-wcd938x': 'mic', 'touch-goodix': 'touch',
-                          'touch-nt36523': 'touch', 'touch-ft3658u': 'touch', 'camera-sm7325': 'camera'}
-TOUCH_NEEDS = {'touch-goodix': ('reset', 'io_supply', 'analog_enable', 'vendor_pins', 'coordinates'), 'touch-ft3658u': ('reset', 'io_supply', 'analog_supply'),
-               'touch-nt36523': ('bus_functions', 'reset_address', 'spi_hz')}
+FEATURE_NEEDS_OF_BOARD = {'bluetooth-wcn-uart': 'bluetooth', 'gpu-a660': 'gpu', 'gpu-a640': 'gpu', 'adsp': 'adsp', 'buttons-pmic': 'buttons', 'speaker-cs35l41': 'cs35l41', 'touch-nt36523': 'touch'}
+TOUCH_NEEDS = {'touch-nt36523': ('bus_functions', 'reset_address', 'spi_hz')}
 GPU_SPEEDS = 6
 
 def shown(path):
@@ -272,11 +254,6 @@ def feature_needs(feature, board, soc):
                 needs.append(f'{key} in [adreno] of {soc_file}')
     if feature == 'gpu-a660' and not soc.get('adreno', {}).get('cx_misc'):
         needs.append(f'cx_misc in [adreno] of {soc_file}')
-    if feature == 'wifi-qca6390-pcie' and 'gpio_offsets' not in soc.get('pins', {}):
-        needs.append('gpio_offsets in [pins] of soc.dtsi')
-    radio = board.get('wifi')
-    if feature == 'wifi-wcn6750' and not (isinstance(radio, dict) and 'dsp_memory' in radio and 'dsp_memory_size' in radio):
-        needs.append('dsp_memory and dsp_memory_size in [wifi] of the board file')
     light = board.get('backlight')
     if feature == 'display-scan' and isinstance(light, dict) and light.get('panel_mode') == 'video':
         needs.append('a command-mode panel ([backlight] says video)')
@@ -303,10 +280,6 @@ def feature_requirements(feature):
     section = FEATURE_NEEDS_OF_BOARD.get(feature)
     if section:
         of_board[section] = [key for key, (_, needed) in BOARD_SCHEMA[section].items() if needed] + list(TOUCH_NEEDS.get(feature, ()))
-    if feature == 'wifi-qca6390-pcie':
-        of_soc['pins'].append('gpio_offsets')
-    if feature == 'wifi-wcn6750':
-        of_board['wifi'] = ['radio_model', 'dsp_memory', 'dsp_memory_size']
     return of_soc, of_board
 
 def features_text():
@@ -363,8 +336,6 @@ def status_text(name, board, soc):
         how = FEATURE_BOOTARGS.get(feature)
         if feature in listed:
             line(feature, 'on' + (': STILL NEEDS ' + ', '.join(needs) if needs else f' ({how})' if how else ''))
-        elif feature == 'virtio':
-            line(feature, "an emulator's devices: not for a phone")
         elif needs:
             line(feature, 'needs ' + ', '.join(needs))
         elif part:
@@ -789,8 +760,6 @@ def load(problems=None):
             if len(supplies) != 3 or len(set(supplies)) != 3 or any(not re.fullmatch(r'[a-z0-9.]{1,7}', name) for name in supplies):
                 problems.add(f'{rel} [wifi]', 'supplies are three different names of RPMh resources, as the command database has them '
                              '("smpb7": up to 7 lower-case letters, digits and dots): the radio\'s vdd-cx-mx, 1.8 V and 1.3 V')
-        if 'virtio' in data.get('features', []) and len(data['features']) > 1:
-            problems.add(rel, 'feature "virtio" is an emulator\'s: not beside the features of a phone')
         if data.get('screen', {}).get('statusbar_leading_shift', 0) > 200:
             problems.add(f'{rel} [screen]', 'statusbar_leading_shift is in points: some tens, not hundreds')
         for argument in data.get('boot', {}).get('bootargs', []):
@@ -1268,11 +1237,10 @@ def board_to_boot(boards, name=None):
     if name is None:
         if len(bootable) != 1:
             raise SystemExit('which phone? --board NAME (here: ' + (', '.join(sorted(bootable)) or 'no package with a '
-                             'boot { } section; a phone is brought in with tools/device.py add NAME') + ')')
+                             'boot { } section in devices/') + ')')
         name = next(iter(bootable))
     if name not in bootable:
-        raise SystemExit(f'no board "{name}" with a boot {{ }} section here (tools/boards.py list); a phone is brought in '
-                         f'with tools/device.py add {name}')
+        raise SystemExit(f'no board "{name}" with a boot {{ }} section here (tools/boards.py list)')
     return name, bootable[name]
 
 def boot_arguments(board, more=()):
@@ -1453,11 +1421,6 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
         section(('The keys on the PMICs, for the feature "buttons-pmic": SPMI slave << 8 | the high byte of the',
                  "peripheral's registers."), 'buttons',
                 [(key, keys[key]) for key in ('pon', 'pon_name', 'volume_up', 'volume_up_name') if key in keys])
-    torch = board.get('torch', {})
-    if 'flash' in torch and 'alarm' in torch:
-        section(('The flashlight\'s part on the PMIC, for the feature "torch-pm8350c": the flash LED module and that',
-                 "PMIC's temperature alarm, each as SPMI slave << 8 | the high byte of its registers."), 'torch',
-                [('flash', torch['flash']), ('alarm', torch['alarm'])])
     bt = board.get('bluetooth', {})
     if bt:
         section(('Bluetooth H4, feature "bluetooth-wcn-uart": only values the tree associates explicitly.',
@@ -1476,16 +1439,6 @@ def new_board(name, soc_name, dts=None, panel=None, description=None):
         section(('The audio DSP, for the feature "adsp": its reserved memory is from the tree; the directory with',
                  "this phone's adsp.mdt and its parts is yours to name (devices/_template/board.dts)."), 'adsp',
                 [('firmware', f'fw-audio-{name}'), ('memory', dsp['memory']), ('memory_size', dsp['memory_size'])], commented=True)
-    amplifiers = board.get('speaker', {})
-    if 'sound_pins' in amplifiers:
-        section(('The speaker\'s amplifiers, for the feature "speaker-aw88261": the sound\'s four pins are from the tree',
-                 '(bit clock, frame sync, data in, data out); the bus, the addresses, the interrupts and the pins\'',
-                 'function are yours to fill in (devices/_template/board.dts says where each is).'), 'speaker',
-                [('sound_pins', amplifiers['sound_pins'])], commented=True)
-    codec = board.get('mic', {})
-    if 'codec_reset' in codec:
-        section(('The microphones\' codec, for the feature "mic-wcd938x": its reset pin is from the tree.',), 'mic',
-                [('codec_reset', codec['codec_reset'])])
     radio = board.get('wifi', {})
     if 'dsp_memory' in radio:
         section(('The Wi-Fi radio on the SoC\'s own DSP, for the feature "wifi-wcn6750": the DSP\'s reserved memory is',
