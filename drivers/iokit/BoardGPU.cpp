@@ -765,9 +765,6 @@ struct gpu_kept {
 };
 #define GPU_KEPT                1536
 #define GPU_KEPT_BYTES          (192ull << 20)
-#define GPU_KEPT_BG_BYTES       (32ull << 20)
-#define GPU_KEPT_BG_ALL_BYTES   (96ull << 20)
-#define GPU_CLIENTS             96
 #define GPU_KEPT_SECONDS        180
 #define GPU_KEEP_FROM           (4u << 10)
 #define GPU_STOCK_FROM          (64u << 10)
@@ -805,7 +802,6 @@ class HakiosGPUUserClient : public IOUserClient
 	IOReturn hostBuffer(struct hakios_host * request);
 	IOReturn userBuffer(struct hakios_user_memory * request);
 	void dropKept(struct gpu_kept * k);
-	void listed(bool in);
 	struct gpu_kept * keptFor(uint64_t size, uint32_t flags);
 	void askStock(uint64_t size, uint32_t flags);
 	static void stockCall(thread_call_param_t client, thread_call_param_t);
@@ -819,10 +815,6 @@ class HakiosGPUUserClient : public IOUserClient
 	IOReturn show(const struct hakios_show * request);
 
 public:
-	void trimKept(bool all, uint64_t now, uint64_t old);
-	uint64_t keptBytes(void) const { return fKeptBytes; }
-	uint64_t bufferBytes(void) const { return fBufferBytes; }
-	uint32_t tag(void) const { return fTag; }
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -833,11 +825,6 @@ public:
 };
 
 OSDefineMetaClassAndStructors(HakiosGPUUserClient, IOUserClient);
-
-extern "C" bool hakios_memory_tight(void);
-extern "C" void hakios_memory_trim_soon(void);
-static HakiosGPUUserClient * gGPUClients[GPU_CLIENTS];
-static uint64_t gGPUKeptBg;
 
 bool
 HakiosGPUUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
@@ -885,92 +872,9 @@ HakiosGPUUserClient::start(IOService * provider)
 			strlcpy(gGPUTag[fTag].name, "others", sizeof(gGPUTag[fTag].name));
 		}
 		gGPUTag[fTag].users++;
-		listed(true);
 		IOLockUnlock(gGPULock);
 	}
 	return fBuffers != NULL && fLeft != NULL && fKept != NULL && fStockCall != NULL;
-}
-
-/* With the lock held. */
-void
-HakiosGPUUserClient::listed(bool in)
-{
-	for (uint32_t i = 0; i < GPU_CLIENTS; i++) {
-		if (in ? gGPUClients[i] == NULL : gGPUClients[i] == this) {
-			gGPUClients[i] = in ? this : NULL;
-			return;
-		}
-	}
-}
-
-/* With the lock held: kept ones older than `old` let go, or all of them. */
-void
-HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old)
-{
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes != 0; i++) {
-		if (fKept[i].memory != NULL && (all || now - fKept[i].since > old)) {
-			dropKept(&fKept[i]);
-		}
-	}
-}
-
-extern "C" void
-hakios_gpu_trim_kept(bool all)
-{
-	uint64_t now = mach_absolute_time(), old;
-
-	if (gGPULock == NULL) {
-		return;
-	}
-	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
-	IOLockLock(gGPULock);
-	for (uint32_t i = 0; i < GPU_CLIENTS; i++) {
-		if (gGPUClients[i] != NULL) {
-			gGPUClients[i]->trimKept(all, now, old);
-		}
-	}
-	IOLockUnlock(gGPULock);
-}
-
-extern "C" void
-hakios_gpu_kept_line(char * buf, size_t len)
-{
-	struct { uint64_t bytes, kept; uint32_t tag; } top[3] = {};
-	uint64_t kept = 0, held = 0;
-
-	buf[0] = 0;
-	if (gGPULock == NULL) {
-		return;
-	}
-	IOLockLock(gGPULock);
-	for (uint32_t i = 0; i < GPU_CLIENTS; i++) {
-		HakiosGPUUserClient * c = gGPUClients[i];
-
-		if (c == NULL) {
-			continue;
-		}
-		uint64_t bytes = c->bufferBytes() + c->keptBytes();
-
-		kept += c->keptBytes();
-		held += c->bufferBytes();
-		for (uint32_t t = 0; t < 3; t++) {
-			if (bytes > top[t].bytes) {
-				for (uint32_t m = 2; m > t; m--) {
-					top[m] = top[m - 1];
-				}
-				top[t].bytes = bytes;
-				top[t].kept = c->keptBytes();
-				top[t].tag = c->tag();
-				break;
-			}
-		}
-	}
-	snprintf(buf, len, "GPU buffers %llu MB, kept %llu MB; most: %s %llu/%llu, %s %llu/%llu, %s %llu/%llu MB",
-	    held >> 20, kept >> 20,
-	    top[0].bytes ? gGPUTag[top[0].tag].name : "-", top[0].bytes >> 20, top[0].kept >> 20,
-	    top[1].bytes ? gGPUTag[top[1].tag].name : "-", top[1].bytes >> 20, top[1].kept >> 20,
-	    top[2].bytes ? gGPUTag[top[2].tag].name : "-", top[2].bytes >> 20, top[2].kept >> 20);
-	IOLockUnlock(gGPULock);
 }
 
 /*
@@ -1094,7 +998,6 @@ HakiosGPUUserClient::clientClose(void)
 		for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
 			dropKept(&fKept[i]);
 		}
-		listed(false);
 		if (fLeftCount != 0) {
 			IOLog("HakiosGPU: the GPU is not done with %u buffers of a program that is gone: they stay its own\n", fLeftCount);
 		}
@@ -1109,11 +1012,6 @@ HakiosGPUUserClient::clientClose(void)
 void
 HakiosGPUUserClient::free(void)
 {
-	if (gGPULock != NULL) {
-		IOLockLock(gGPULock);
-		listed(false);
-		IOLockUnlock(gGPULock);
-	}
 	if (fTag != 0) {
 		IOLockLock(gGPULock);
 		gGPUTag[fTag].users--;
@@ -1236,9 +1134,6 @@ HakiosGPUUserClient::dropKept(struct gpu_kept * k)
 	k->memory->release();
 	k->memory = NULL;
 	fKeptBytes -= k->size;
-	if (fYields) {
-		gGPUKeptBg -= k->size;
-	}
 }
 
 /* With the lock held, the GPU done with the buffer: kept if it is worth it (those kept longest make way). */
@@ -1249,17 +1144,9 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 		return false;                   /* the program's own pages: never another's */
 	}
 	struct gpu_kept * place = NULL;
-	const uint64_t cap = fYields ? GPU_KEPT_BG_BYTES : GPU_KEPT_BYTES;
 
-	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > MIN(cap, 36ull << 20) || memory == NULL ||
+	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > (36ull << 20) || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
-		return false;
-	}
-	if (fYields && gGPUKeptBg - fKeptBytes + size > GPU_KEPT_BG_ALL_BYTES) {
-		return false;
-	}
-	if (hakios_memory_tight()) {
-		hakios_memory_trim_soon();
 		return false;
 	}
 	for (;;) {
@@ -1273,11 +1160,8 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 				oldest = &fKept[i];
 			}
 		}
-		if (place != NULL && fKeptBytes + size <= cap && (!fYields || gGPUKeptBg + size <= GPU_KEPT_BG_ALL_BYTES)) {
+		if (place != NULL && fKeptBytes + size <= GPU_KEPT_BYTES) {
 			break;
-		}
-		if (oldest == NULL) {
-			return false;
 		}
 		dropKept(oldest);
 	}
@@ -1288,9 +1172,6 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	place->flags = flags;
 	place->since = mach_absolute_time();
 	fKeptBytes += size;
-	if (fYields) {
-		gGPUKeptBg += size;
-	}
 	return true;
 }
 
@@ -1341,7 +1222,7 @@ void
 HakiosGPUUserClient::askStock(uint64_t size, uint32_t flags)
 {
 	if (fYields || fClosing || fStockCall == NULL || gGPUKeep == 0 || size < GPU_STOCK_FROM || size > (36ull << 20) ||
-	    (flags & GPU_BUFFER_HOST) || keptFor(size, flags) != NULL || hakios_memory_tight()) {
+	    (flags & GPU_BUFFER_HOST) || keptFor(size, flags) != NULL) {
 		return;
 	}
 	fStockSize = size;
@@ -1449,9 +1330,6 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			request->handle = h + 1;
 			found->memory = NULL;
 			fKeptBytes -= found->size;
-			if (fYields) {
-				gGPUKeptBg -= found->size;
-			}
 			gGPUStat.given_again++;
 			askStock(size, request->flags);
 			IOLockUnlock(gGPULock);

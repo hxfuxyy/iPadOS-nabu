@@ -884,10 +884,6 @@ extern uint32_t memorystatus_get_critical_page_shortage_threshold(void);
 extern uint32_t c_segment_pages_compressed;
 extern _Atomic uint64_t ramfs_pages_in_use;
 extern void MiniIOSurfaceUsage(uint32_t *count, uint64_t *bytes);
-extern uint64_t MiniIOSurfaceKeptBytes(void);
-extern void MiniIOSurfaceTrim(void);
-extern void hakios_gpu_kept_line(char *buf, size_t len);
-extern void hakios_gpu_trim_kept(bool all);
 
 /*
  * Where the memory is, in megabytes: for reading a session's log afterwards. "available" is what
@@ -904,78 +900,28 @@ hakios_memory_line(char *buf, size_t len)
 #define MB(pages)       ((unsigned int)(((uint64_t)(pages) * PAGE_SIZE) >> 20))
 	uint32_t surfaces = 0;
 	uint64_t surface_bytes = 0;
-	char gpu[160];
 
 	MiniIOSurfaceUsage(&surfaces, &surface_bytes);
-	hakios_gpu_kept_line(gpu, sizeof(gpu));
-	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u, "
-	    "ramfs %u), compressor %u (holding %u) MB; available %u, kills below %u (the idle) and %u (anybody); %s\n",
-	    MB(vm_page_free_count), MB(vm_page_active_count), MB(vm_page_inactive_count),
-	    MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
+	snprintf(buf, len, "memory: free %u, files %u, programs %u, wired %u (%u surfaces %u, ramfs %u), compressor %u "
+	    "(holding %u) MB; available %u, kills below %u (the idle) and %u (anybody)\n",
+	    MB(vm_page_free_count), MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
 	    MB(vm_page_wire_count), surfaces, (unsigned int)(surface_bytes >> 20),
-	    (unsigned int)(MiniIOSurfaceKeptBytes() >> 20),
 	    MB(os_atomic_load(&ramfs_pages_in_use, relaxed)),
 	    MB(VM_PAGE_COMPRESSOR_COUNT), MB(c_segment_pages_compressed),
 	    MB(memorystatus_available_pages),
 	    MB(memorystatus_get_idle_exit_page_shortage_threshold()),
-	    MB(memorystatus_get_critical_page_shortage_threshold()), gpu);
+	    MB(memorystatus_get_critical_page_shortage_threshold()));
 #undef MB
 }
 
 static void
 memory_report(void)
 {
-	char line[448];
+	char line[256];
 
 	hakios_memory_line(line, sizeof(line));
-	loader_log_line(line);
+	printf("%s", line);
 	hakios_adreno_minute();                /* (and how warm the GPU is, if it is in use) */
-}
-
-#define MEMORY_SPARE_MB         256
-
-bool hakios_memory_tight(void);
-
-bool
-hakios_memory_tight(void)
-{
-	uint32_t idle = memorystatus_get_idle_exit_page_shortage_threshold();
-
-	return idle != 0 && memorystatus_available_pages < idle + (uint32_t)((MEMORY_SPARE_MB << 20) / PAGE_SIZE);
-}
-
-static thread_call_t memory_trim_call;
-static uint64_t memory_trim_said;
-
-static void
-memory_trim(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
-{
-	bool tight = hakios_memory_tight();
-	uint64_t now = mach_absolute_time(), gap;
-
-	hakios_gpu_trim_kept(tight);
-	if (tight) {
-		MiniIOSurfaceTrim();
-		nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &gap);
-		if (memory_trim_said == 0 || now - memory_trim_said > gap) {
-			char line[448];
-
-			memory_trim_said = now;
-			loader_log_line("memory: short: kept GPU buffers and surfaces let go\n");
-			hakios_memory_line(line, sizeof(line));
-			loader_log_line(line);
-		}
-	}
-}
-
-void hakios_memory_trim_soon(void);
-
-void
-hakios_memory_trim_soon(void)
-{
-	if (memory_trim_call != NULL) {
-		thread_call_enter(memory_trim_call);
-	}
 }
 
 /* Every HV_WDT_PET_SECONDS: feed the watchdog if there is one, and show any watching loader a sign of life. */
@@ -996,7 +942,6 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
 		memory_report();
 	}
-	hakios_memory_trim_soon();
 #if HAS_STD_PAC
 	if (loader_live.heartbeat == 1) {
 		extern void hk_ib_report(const char *where);
@@ -1013,7 +958,6 @@ static void
 hv_wdt_pet_init(void)
 {
 	PE_parse_boot_argn("hv_wdt_pet", &hv_wdt_enabled, sizeof(hv_wdt_enabled));
-	memory_trim_call = thread_call_allocate_with_priority(memory_trim, NULL, THREAD_CALL_PRIORITY_KERNEL);
 	hv_wdt_call = thread_call_allocate(hv_wdt_pet, NULL);
 	hv_wdt_pet(NULL, NULL);
 }
