@@ -3236,6 +3236,8 @@ ring_alloc(uint32_t frame_bytes)
 	frames = ring;                  /* (what smmu_up() maps) */
 	frames_bytes = ring_bytes;
 	ring_tables_bytes = (2 + ((ring_bytes + 0x1fffff) >> 21)) * 4096;
+	say("camera: RAW10 DMA slots=%u payload=%u bytes/slot=%llu ring=%llu page_tables=%llu bytes\n",
+	    RING, frame_bytes, ring_place_bytes, ring_bytes, ring_tables_bytes);
 	return true;
 }
 
