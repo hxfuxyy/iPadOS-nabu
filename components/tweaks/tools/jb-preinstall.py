@@ -143,17 +143,25 @@ def main():
         tmp = deb + '.tar'
         with open(tmp, 'wb') as f:
             f.write(data)
+        listed = set()
         with tarfile.open(tmp) as tar:
             for member in tar.getmembers():
                 path = os.path.normpath(member.name.lstrip('./'))
                 if not path.startswith('var/jb/') or '..' in path.split('/'):
                     continue
+                parts = path.split('/')
+                for i in range(1, len(parts) + 1):
+                    listed.add('/' + '/'.join(parts[:i]))
                 member.name = './' + path
                 target = os.path.join(prefix, path)
                 if os.path.islink(target) or (os.path.exists(target) and not os.path.isdir(target)):
                     os.unlink(target)
                 tar.extract(member, prefix, set_attrs=True, filter='fully_trusted')
         os.unlink(tmp)
+        info = os.path.join(jb, 'Library/dpkg/info')
+        os.makedirs(info, exist_ok=True)
+        with open(os.path.join(info, name + '.list'), 'w', encoding='utf-8') as f:
+            f.write('/.\n' + ''.join(line + '\n' for line in sorted(listed)))
         entry = '\n'.join(line for line in stanza.split('\n')
                           if not line.startswith(('Filename:', 'Size:', 'MD5sum:', 'SHA1:', 'SHA256:', 'SHA512:',
                                                   'Description-md5:'))) + '\nStatus: install ok installed\n'
