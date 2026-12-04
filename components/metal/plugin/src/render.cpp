@@ -3240,8 +3240,7 @@ void CommandBuffer::closePass() {
             const auto mix = [&key](uint32_t value) { key = (key ^ value) * 0x100000001b3ull; };
             mix(open_->ordinal);
             const auto width = [](uint32_t v) { uint32_t n = 0; for (; v != 0; v >>= 1) n++; return n; };
-            mix(width(open_->draws));
-            mix(width(open_->fetches));
+            mix(std::min<uint32_t>(width(open_->draws), 6));
             mix(plan.binW);
             mix(plan.binH);
             mix((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk());

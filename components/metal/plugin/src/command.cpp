@@ -332,7 +332,7 @@ bool CommandQueue::preferGmem(uint64_t key, bool fetchTrial) {
     Tune& t = tune_[key];
     t.passes++;
     if (fetchTrial) {
-        constexpr uint32_t samples = 3;
+        constexpr uint32_t samples = 1;
         if (t.runs[0] < samples && t.runs[1] < samples) return (t.passes & 1) != 0;
         if (t.runs[1] < samples) return true;
         if (t.runs[0] < samples) return false;

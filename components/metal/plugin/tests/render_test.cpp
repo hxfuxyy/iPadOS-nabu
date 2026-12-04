@@ -6650,7 +6650,7 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
         CHECK(timing.tuneKey != 0);
         if (run == 0) key = timing.tuneKey;
         CHECK_EQ(timing.tuneKey, key);
-        CHECK_EQ(timing.tiles, run == 7 || (run < 6 && run % 2 != 0) ? 0u : 50u);
+        CHECK_EQ(timing.tiles, run == 7 || run == 1 ? 0u : 50u);
     }
     a640FetchAuto.store(false);
     CHECK_EQ(r.fake->stats().faults, 0u);
@@ -6687,7 +6687,7 @@ TEST(runtime_profile_a640_fullscreen_fetch_trials_shared_across_nearby_draw_coun
     a640FetchAuto.store(false);
     CHECK(keys[0] != 0 && keys[2] != 0);
     CHECK_EQ(keys[0], keys[1]);
-    CHECK(keys[0] != keys[2]);
+    CHECK_EQ(keys[0], keys[2]);
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
