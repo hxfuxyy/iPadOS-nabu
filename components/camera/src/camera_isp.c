@@ -55,6 +55,71 @@ cell(const uint8_t *top, size_t stride, uint32_t cx, int black, int v[4])
 	v[3] = (g1[o + 1] << 2 | (g1[4] >> (o * 2 + 2) & 3)) - black;
 }
 
+static double
+fine_steps(const struct hakios_camera_frame *f, const uint8_t *raw, int r, int b, uint32_t cx0, uint32_t cx1, uint32_t cy0,
+    uint32_t cy1)
+{
+	enum { MAX_CELLS = 2048, BINS = 1024 };
+	static __thread float above[MAX_CELLS];
+	static __thread uint32_t spread[BINS];
+	double steps = 0;
+	uint64_t count = 0, cells = 0;
+	int ga = -1, gb = -1;
+
+	for (int i = 0; i < 4; i++) {
+		if (i != r && i != b) {
+			if (ga < 0) {
+				ga = i;
+			} else {
+				gb = i;
+			}
+		}
+	}
+	if (cx1 > cx0 + MAX_CELLS) {
+		cx1 = cx0 + MAX_CELLS;
+	}
+	if (cx1 <= cx0 + 1 || cy1 <= cy0 + 1 || ga < 0 || gb < 0) {
+		return 0;
+	}
+	memset(spread, 0, sizeof(spread));
+	for (uint32_t cy = cy0; cy < cy1; cy++) {
+		const uint8_t *top = raw + (size_t)cy * 2 * f->stride;
+		float left = 0;
+
+		for (uint32_t cx = cx0; cx < cx1; cx++) {
+			int v[4];
+
+			cell(top, f->stride, cx, (int)f->black, v);
+			float g = (v[ga] + v[gb]) * 0.5f;
+			int d = v[ga] - v[gb];
+
+			d = d < 0 ? -d : d;
+			spread[d < BINS ? d : BINS - 1]++;
+			cells++;
+			if (cx > cx0) {
+				steps += (g - left) * (g - left);
+				count++;
+			}
+			if (cy > cy0) {
+				steps += (g - above[cx - cx0]) * (g - above[cx - cx0]);
+				count++;
+			}
+			above[cx - cx0] = g;
+			left = g;
+		}
+	}
+	uint64_t half = cells / 2, seen = 0;
+	unsigned median = 0;
+
+	while (median < BINS - 1 && seen + spread[median] <= half) {
+		seen += spread[median++];
+	}
+	double sigma = 1.4826 * (median + 0.5);
+	double signal = count ? steps / count - sigma * sigma / 2 : 0;
+
+	return signal > 0 ? signal : 0;
+}
+
 float
 isp_sharpness(const struct hakios_camera_frame *f, const uint8_t *raw, float x0, float y0, float x1, float y1, float *level)
 {
@@ -111,7 +176,10 @@ isp_sharpness(const struct hakios_camera_frame *f, const uint8_t *raw, float x0,
 	if (level != NULL) {
 		*level = (float)mean;
 	}
-	return mean > 0 ? (float)(steps / n / (mean * mean)) : 0;
+	if (mean <= 0) {
+		return 0;
+	}
+	return (float)((steps / n + fine_steps(f, raw, r, b, cx0, cx1, cy0, cy1)) / (mean * mean));
 }
 
 static inline void lsc_at(const struct isp *isp, float u, float v, float g[3]);

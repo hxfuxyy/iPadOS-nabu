@@ -415,6 +415,21 @@ gnr_render(id self, __unused SEL selector, void *sample_buffer, __unused id inpu
 	}
 }
 
+static void
+passed_by(const char *class_name)
+{
+	Class cls = objc_getClass(class_name);
+	SEL render = sel_registerName("renderSampleBuffer:forInput:");
+	Method m = cls != NULL ? class_getInstanceMethod(cls, render) : NULL;
+
+	if (!types_are(m, "v@:^{}@")) {
+		say("hakios: cameracaptured: no -[%s renderSampleBuffer:forInput:]: left alone\n", class_name);
+		return;
+	}
+	class_replaceMethod(cls, render, (IMP)gnr_render, method_getTypeEncoding(m));
+	say("hakios: cameracaptured: %s passes its buffers by\n", class_name);
+}
+
 /* No sample buffer at all (the silent audio source's) is not passed on: nodes take it into arrays and abort */
 typedef void (*emit_fn)(id, SEL, void *);
 static emit_fn original_emit;
@@ -449,6 +464,54 @@ emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 		}
 		original_emit(self, selector, sample_buffer);
 	}
+}
+
+static BOOL
+no_feature(__unused id self, __unused SEL selector)
+{
+	return NO;
+}
+
+static unsigned
+features_off(void)
+{
+	static const char *const classes[] = {
+		"FigCaptureSourceVideoFormat", "FigCaptureSourceFormat", "FigCaptureSourceAttributes", "FigCaptureSourceConfiguration",
+	};
+	static const char *const selectors[] = {
+		"isSmartStyleRenderingSupported", "isApplyStandardSmartStyleForStillsWhenNoStyleRequestedSupported",
+		"isBackgroundBlurSupported", "isBackgroundBlurApertureSupported", "isBackgroundReplacementSupported",
+		"isStudioLightingSupported", "isStudioLightSupported", "isStudioLightingIntensitySupported",
+		"isCenterStageSupported", "isCenterStageRectOfInterestSupported", "isCenterStageMetadataDeliverySupported",
+		"isCenterStageForceEnableSupported", "isSmartFramingSupported", "isAutoSmartFramingSupported",
+		"isSmartFramingMonitoringSupported", "isSmartFramingAutoZoomSupported", "isSmartFramingAutoRotationSupported",
+		"isReactionSupported", "isRaiseGestureSupported", "isPanGestureProxySupported",
+		"isDepthDataDeliverySupported", "isVisionDataDeliverySupported", "isEyeDetectionSupported",
+		"isAttentionDetectionSupported", "isFaceTrackingSupported", "isSceneClassificationMetadataSupported",
+		"isSemanticDevelopmentSupported", "isVideoPreviewHistogramMetadataSupported", "isDeepFusionSupported",
+		"isDeepZoomSupported", "isLowLightVideoNoiseReductionSupported",
+	};
+	unsigned replaced = 0;
+
+	for (size_t c = 0; c < sizeof(classes) / sizeof(classes[0]); c++) {
+		Class cls = objc_getClass(classes[c]);
+		unsigned count = 0;
+		Method *methods = cls != NULL ? class_copyMethodList(cls, &count) : NULL;
+
+		for (unsigned i = 0; i < count; i++) {
+			const char *name = sel_getName(method_getName(methods[i]));
+
+			for (size_t k = 0; k < sizeof(selectors) / sizeof(selectors[0]); k++) {
+				if (strcmp(name, selectors[k]) == 0 && types_are(methods[i], "B@:")) {
+					method_setImplementation(methods[i], (IMP)no_feature);
+					replaced++;
+					break;
+				}
+			}
+		}
+		free(methods);
+	}
+	return replaced;
 }
 
 /* The portrait filters' prewarming: nobody takes a portrait here */
@@ -556,6 +619,8 @@ camera_init(void)
 	replace("FigCaptureSourceVideoFormat", "stillImageGDCSourceMode", "i@:", (IMP)no_stabilization, NULL);
 #endif
 	replace("BWGNRNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
+	say("hakios: cameracaptured: %u preview effects turned off\n", features_off());
+	passed_by("BWVideoDefringingNode");
 	/*
 	 * The preview stitcher joins the wide camera's preview with the ultra wide's (the frame's outside); there is
 	 * one camera here, and its Core Image kernels (BWPreviewStitcherNodeCoreImageArchive's, compiled anew by

@@ -1296,8 +1296,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		.still = still && pf != PF_BGRA, .full_bayer = still && pf != PF_BGRA,
 	};
 #if defined(HAKIOS_CAMERA_IPAD9)
-	bool photo_preview = out == &s->out[0] && s->out[2].enabled &&
-	    __atomic_load_n(&s->format_index, __ATOMIC_RELAXED) == 0;
+	bool photo_preview = out == &s->out[0] && s->out[2].enabled;
 
 	job.full_bayer = pf != PF_BGRA;
 	job.preview = !still && (video_mode || photo_preview) && pf != PF_BGRA &&
@@ -1450,35 +1449,30 @@ colour_temperature(const struct isp *isp)
 /*
  * Focus, where the camera has a lens motor (the frames' focus is a position, not HAKIOS_CAMERA_NO_FOCUS:
  * the wide camera's): by contrast, as there is nothing else to go by -- the sensor's phase-detection
- * pixels are not read. A search climbs from where the lens is: a step of AF_STEP one way, on that way
- * while the middle of the picture gets sharper, back the other way if the first step was not, until
- * two steps in a row are less sharp than the sharpest (or the travel, AF_NEAR to AF_FAR, ends); then
- * around the sharpest in steps of AF_FINE, and there it stays. Each place is measured two frames after
- * the lens was told to go there (it settles in less than one). The lens is only ever moved a step at a
- * time: thrown across its travel it knocked, audibly, against its stop at 0. In focus, it stays until
- * the middle has been a good deal less sharp or quite differently lit for a second, and then until
- * the picture has kept still for a third of one: no searching while the phone is being moved.
- * A focus asked for (a tap: AutoFocusNow, on the window AFWindowParams gave) sweeps instead: the
- * lens is walked to the nearer end of its travel, then measured towards the other in steps of
- * AF_STEP until it is past the sharpest (two steps in a row well under it), then around the sharpest
- * -- it finds what was tapped however far out of focus it was, where the climb gave up on the flat
- * of the curve.
+ * pixels are not read. A place is measured on the second frame that says the lens is there (the first was
+ * exposed while it moved). A sweep walks the lens to the nearer end of its travel, measures towards the
+ * other in steps of AF_COARSE until the picture is clearly past its sharpest, then half a step either side
+ * of the sharpest, and puts the lens at the top of the parabola through the three. The lens is only ever
+ * moved AF_STEP at a time: thrown across its travel it knocked, audibly, against its stop at 0. In focus,
+ * it stays until the middle has been a good deal less sharp or quite differently lit for a while, and
+ * then until the picture has kept still: no searching while the tablet is being moved.
  */
 enum { AF_WATCH, AF_STEADY, AF_CLIMB, AF_SWEEP, AF_FINE_SEARCH, AF_SETTLE };
 #define AF_NEAR         16              /* (off the stop at 0) */
 #define AF_FAR          768             /* (its module file's actuator region goes to 700; near 1023 the PM8008i's LDO5 said over-current) */
-#define AF_STEP         48
-#define AF_FINE         12
+#define AF_STEP         96
+#define AF_COARSE       96
+#define AF_FINE         48
 
 struct af {
 	int             state;
 	uint32_t        at, target;     /* where the lens was told to go; where it is going a step at a time */
-	unsigned        wait;           /* frames before the next measurement */
+	unsigned        here;           /* frames in a row that say the lens is at `at' */
 	int             way;            /* +1 nearer, -1 further */
 	bool            turned;
 	unsigned        worse;          /* steps in a row less sharp than the sharpest */
-	uint32_t        start, best, fine_to, limit;
-	float           best_sharpness;
+	uint32_t        start, best, limit;
+	float           best_sharpness, least_sharpness;
 	float           sharpness, level;       /* in focus: the middle's, to watch */
 	float           last_sharpness, last_level;
 	unsigned        unlike, steady, steps, unconfirmed;
@@ -1486,7 +1480,16 @@ struct af {
 	bool            sweep;          /* ... and the whole travel measured */
 	float           sum_sharpness, sum_level;
 	unsigned        measured;
+	uint32_t        fine_at[3];
+	float           fine[3];
+	unsigned        fine_next;
 };
+
+static bool
+af_searching(const struct af *af)
+{
+	return af->state == AF_CLIMB || af->state == AF_SWEEP || af->state == AF_FINE_SEARCH || af->state == AF_SETTLE;
+}
 
 static void
 af_go(int device, struct af *af, uint32_t target)
@@ -1496,21 +1499,59 @@ af_go(int device, struct af *af, uint32_t target)
 	af->target = target < AF_NEAR ? AF_NEAR : target > af->limit ? af->limit : target;
 	c.a = af->at < af->target ? (af->target - af->at > AF_STEP ? af->at + AF_STEP : af->target) :
 	    (af->at - af->target > AF_STEP ? af->at - AF_STEP : af->target);
+	if (c.a == af->at) {
+		return;
+	}
 	if (write(device, &c, sizeof(c)) != sizeof(c)) {
 		af->target = af->at;
 		af->state = AF_WATCH;
 		return;
 	}
 	af->at = c.a;
-	/*
-	 * The lens settles in a few milliseconds; what is spoilt is the frame being exposed while it moved
-	 * (written at a frame's end, the next one's exposure has begun): one frame let go by before a
-	 * measurement, none on the way.
-	 */
-	af->wait = af->at == af->target ? 1 : 0;
+	af->here = 0;
 	af->steps++;
 	af->sum_sharpness = af->sum_level = 0;
 	af->measured = 0;
+}
+
+static void
+af_fine_start(int device, struct af *af)
+{
+	af->state = AF_FINE_SEARCH;
+	af->fine_at[0] = af->best >= AF_NEAR + AF_FINE ? af->best - AF_FINE : AF_NEAR;
+	af->fine_at[1] = af->best;
+	af->fine_at[2] = af->best + AF_FINE <= af->limit ? af->best + AF_FINE : af->limit;
+	af->fine[0] = af->fine[2] = -1;
+	af->fine[1] = af->best_sharpness;
+	af->fine_next = af->at >= af->best ? 2 : 0;
+	af_go(device, af, af->fine_at[af->fine_next]);
+}
+
+static uint32_t
+af_peak(const struct af *af)
+{
+	float a = af->fine[0], m = af->fine[1], c = af->fine[2];
+	unsigned top = 1;
+
+	if (a > m && a >= c) {
+		top = 0;
+	} else if (c > m && c > a) {
+		top = 2;
+	}
+	if (top != 1 || a < 0 || c < 0) {
+		return af->fine_at[top];
+	}
+	float curve = a - 2 * m + c;
+
+	if (curve >= 0) {
+		return af->fine_at[1];
+	}
+	float offset = 0.5f * (a - c) / curve;
+
+	offset = offset < -1 ? -1 : offset > 1 ? 1 : offset;
+	float width = offset < 0 ? (float)(af->fine_at[1] - af->fine_at[0]) : (float)(af->fine_at[2] - af->fine_at[1]);
+
+	return (uint32_t)((float)af->fine_at[1] + offset * width + 0.5f);
 }
 
 static void
@@ -1526,23 +1567,24 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		*af = (struct af){ .limit = NABU_VCM_MAX, .at = f->focus, .target = f->focus };
 		return;
 	}
-	if (nabu_rear && af->steps && f->focus != af->at) {
-		if (++af->unconfirmed < 4) {
-			return;
-		}
-		*af = (struct af){ .limit = NABU_VCM_MAX, .at = f->focus, .target = f->focus,
-		    .state = AF_STEADY, .now = true, .sweep = true };
-	}
-	af->unconfirmed = 0;
 	if (af->at == 0 && af->target == 0) {
 		af->at = af->target = f->focus;         /* (where the kernel put it) */
 	}
-	if (af->wait > 0) {
-		af->wait--;
+	if (f->focus != af->at) {
+		af->here = 0;
+		if (nabu_rear && af->steps && ++af->unconfirmed >= 8) {
+			*af = (struct af){ .limit = NABU_VCM_MAX, .at = f->focus, .target = f->focus,
+			    .state = AF_STEADY, .now = true, .sweep = true };
+		}
 		return;
 	}
+	af->unconfirmed = 0;
+	af->here++;
 	if (af->at != af->target) {
 		af_go(device, af, af->target);          /* (the next step of a longer way) */
+		return;
+	}
+	if (af->here < 2 && af_searching(af)) {
 		return;
 	}
 	sharpness = isp_sharpness(f, raw, window[0], window[1], window[2], window[3], &level);
@@ -1558,7 +1600,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	switch (af->state) {
 	case AF_WATCH:
 		if (locked || (nabu_rear && sharpness == 0) ||
-		    (af->sharpness > 0 && sharpness > af->sharpness * 0.6f && level > af->level * 0.7f && level < af->level * 1.4f)) {
+		    (af->sharpness > 0 && sharpness > af->sharpness * 0.5f && level > af->level * 0.6f && level < af->level * 1.6f)) {
 			af->unlike = 0;
 			return;
 		}
@@ -1567,6 +1609,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		}
 		af->state = AF_STEADY;
 		af->steady = 0;
+		af->sweep = nabu_rear;
 		af->last_sharpness = sharpness;
 		af->last_level = level;
 		return;
@@ -1585,7 +1628,8 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		if (af->sweep) {
 			af->sweep = false;
 			af->state = AF_SWEEP;
-			af->best_sharpness = nabu_rear ? sharpness : -1;
+			af->best_sharpness = -1;
+			af->least_sharpness = -1;
 			af->best = af->at;
 			af->worse = 0;
 			af->steps = 0;
@@ -1619,16 +1663,13 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		}
 		next = (int)af->best - af->way * AF_STEP;
 		if (!af->turned && af->best == af->start && next >= AF_NEAR && next <= (int)af->limit) {
-			/* not sharper that way at all: the other way, from where it started */
 			af->turned = true;
 			af->way = -af->way;
 			af->worse = 0;
 			af_go(device, af, (uint32_t)next);
 			return;
 		}
-		af->state = AF_FINE_SEARCH;
-		af->fine_to = af->best + 2 * AF_FINE > af->limit ? af->limit : af->best + 2 * AF_FINE;
-		af_go(device, af, af->best > 2 * AF_FINE + AF_NEAR ? af->best - 2 * AF_FINE : AF_NEAR);
+		af_fine_start(device, af);
 		return;
 	}
 	case AF_SWEEP: {
@@ -1638,32 +1679,37 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->best_sharpness = sharpness;
 			af->worse = 0;
 		} else if (sharpness < af->best_sharpness * 0.85f) {
-			af->worse++;
+			af->worse += sharpness < af->best_sharpness * 0.6f ? 2 : 1;
 		}
-		int next = (int)af->at + af->way * AF_STEP;
-		if (nabu_rear) {
-			next = next < AF_NEAR ? AF_NEAR : next > (int)af->limit ? (int)af->limit : next;
+		if (af->least_sharpness < 0 || sharpness < af->least_sharpness) {
+			af->least_sharpness = sharpness;
 		}
-		if ((nabu_rear || af->worse < 2) && next >= AF_NEAR && next <= (int)af->limit && (uint32_t)next != af->at) {
+		bool past = af->worse >= 2 && af->best_sharpness > af->least_sharpness * 1.25f;
+		int next = (int)af->at + af->way * AF_COARSE;
+
+		next = next < AF_NEAR ? AF_NEAR : next > (int)af->limit ? (int)af->limit : next;
+		if (!past && (uint32_t)next != af->at) {
 			af_go(device, af, (uint32_t)next);
 			return;
 		}
-		af->state = AF_FINE_SEARCH;
-		af->fine_to = af->best + 2 * AF_FINE > af->limit ? af->limit : af->best + 2 * AF_FINE;
-		af_go(device, af, af->best > 2 * AF_FINE + AF_NEAR ? af->best - 2 * AF_FINE : AF_NEAR);
+		af_fine_start(device, af);
 		return;
 	}
 	case AF_FINE_SEARCH:
+		if (af->fine_next < 3 && af->at == af->fine_at[af->fine_next]) {
+			af->fine[af->fine_next] = sharpness;
+			af->fine_next = af->fine[0] < 0 ? 0 : af->fine[2] < 0 ? 2 : 3;
+		}
 		if (sharpness > af->best_sharpness) {
 			af->best = af->at;
 			af->best_sharpness = sharpness;
 		}
-		if (af->at + AF_FINE <= af->fine_to) {
-			af_go(device, af, af->at + AF_FINE);
+		if (af->fine_next < 3) {
+			af_go(device, af, af->fine_at[af->fine_next]);
 			return;
 		}
 		af->state = AF_SETTLE;
-		af_go(device, af, af->best);
+		af_go(device, af, af_peak(af));
 		return;
 	case AF_SETTLE:
 		af->state = AF_WATCH;
@@ -1709,6 +1755,7 @@ worker(void *context)
 	uint32_t tuned_for = ~0u;
 	uint64_t last_timestamp = 0;
 	bool switched = false, af_started = false;
+	unsigned ae_quiet = 0, af_frames = 0;
 	float lux = -1, cct = -1;
 	struct af af = { .limit = s->nabu_rear ? NABU_VCM_MAX : AF_FAR };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
@@ -1792,8 +1839,13 @@ worker(void *context)
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom;
 		isp.turned = f->upside_down;
-		if (isp_ae(&isp, f, &st, &c)) {
+		if (af_searching(&af)) {
+			ae_quiet = 0;
+		} else if (isp_ae(&isp, f, &st, &c)) {
+			ae_quiet = 0;
 			(void)write(device, &c, sizeof(c));
+		} else {
+			ae_quiet++;
 		}
 		float window[4];
 
@@ -1805,7 +1857,9 @@ worker(void *context)
 		}
 		memcpy(window, s->af_window, sizeof(window));
 		pthread_mutex_unlock(&s->lock);
-		if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked && (asked || (s->nabu_rear && !af_started))) {
+		af_frames++;
+		if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked &&
+		    (asked || (s->nabu_rear && !af_started && (ae_quiet >= 4 || af_frames >= 60)))) {
 			af = (struct af){ .limit = af.limit, .at = f->focus, .target = f->focus,
 			    .state = AF_STEADY, .now = true, .sweep = true };
 			af_started = true;
