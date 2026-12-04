@@ -36,6 +36,7 @@ extern "C" void HakiosGPUPresentDrain(void);
 extern "C" bool HakiosFBFlipPresent(MiniIOSurface *, const uint8_t *, bool);
 extern "C" bool HakiosFBFlipDrain(void);
 extern "C" uint64_t HakiosFBFlipLatchCount(void);
+extern "C" void HakiosFBFlipCosts(uint64_t cost[5], uint32_t counts[2]);
 
 extern "C" void hakios_touch_set_display(uint32_t, uint32_t, uint32_t, uint32_t);
 
@@ -688,6 +689,7 @@ public:
 	}               fShown[SHOWN_SLOTS];    /* show(): the GPU submission each surface was last shown after */
 	unsigned        fShownNext;
 	uint32_t        fStatStale, fStatStaleShown; /* swaps of a surface not drawn again since shown; still not after SWAP_NEW_MS */
+	uint64_t        fStatStaleWait, fStatDrawnWait;
 	/* how the display is doing: frames and time spent drawing them here since fStatSince */
 	uint32_t        fStatFrames;
 	uint64_t        fStatSince, fStatDrawing;
@@ -2001,12 +2003,13 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		if (slot < SHOWN_SLOTS && fShown[slot].drawn == s->drawn && s->drawn != 0 &&
 		    s->drawnSeed == s->shared()->seed) {
-			uint64_t waited = 0;
+			uint64_t waited = 0, staleFrom = mach_absolute_time();
 
 			while (s->drawn == fShown[slot].drawn && waited < SWAP_NEW_MS * 5) {
 				delay_for_interval(200, NSEC_PER_USEC);
 				waited++;
 			}
+			fStatStaleWait += mach_absolute_time() - staleFrom;
 			fStatStale++;
 			if (s->drawn == fShown[slot].drawn) {
 				fStatStaleShown++;
@@ -2058,8 +2061,10 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				    src[0], src[1], src[2], src[3], dst[0], dst[1], dst[2], dst[3]);
 		}
 		if (fullSource && fullDest) {
+			uint64_t drawnFrom = mach_absolute_time();
 			if (surfaces[0]->flipPoolBacked) (void)MiniIOSurfaceDrawn(surfaces[0], 500);
 			uint64_t submitting = mach_absolute_time();
+			fStatDrawnWait += submitting - drawnFrom;
 			gpuFrame = HakiosFBFlipPresent(surfaces[0], fBase, refreshHz() == 120);
 			if (!gpuFrame) gpuFrame = HakiosGPUPresent(surfaces[0], fBase);
 			presentCost = mach_absolute_time() - submitting;
@@ -2370,6 +2375,24 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    fStatHeld, fStatLost, fStatSwapsLate);
 		IOLog("MiniIOMobileFramebuffer: %u swaps came before the GPU work of their surface, %u of them shown without it\n",
 		    fStatStale, fStatStaleShown);
+		{
+			uint64_t cost[5], us[7];
+			uint32_t counts[2];
+
+			HakiosFBFlipCosts(cost, counts);
+			absolutetime_to_nanoseconds(fStatStaleWait, &us[0]);
+			absolutetime_to_nanoseconds(fStatDrawnWait, &us[1]);
+			for (unsigned i = 0; i < 5; i++) {
+				absolutetime_to_nanoseconds(cost[i], &us[2 + i]);
+			}
+			for (unsigned i = 0; i < 7; i++) {
+				us[i] = us[i] / fStatFrames / NSEC_PER_USEC;
+			}
+			IOLog("MiniIOMobileFramebuffer: present us a frame: stale %llu, drawn %llu, latch %llu, producer %llu, "
+			    "clean %llu (%u cleans), program %llu, restore %llu (%u restores)\n", us[0], us[1], us[2], us[3], us[4],
+			    counts[0], us[5], us[6], counts[1]);
+			fStatStaleWait = fStatDrawnWait = 0;
+		}
 		if (surfaces[0] != NULL) {
 			IOLog("MiniIOMobileFramebuffer: the last swap's surface %u: its last GPU submission %u (0: none ever named it)\n",
 			    surfaces[0]->sid, surfaces[0]->drawn);

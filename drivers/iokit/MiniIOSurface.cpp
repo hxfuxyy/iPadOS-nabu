@@ -862,7 +862,18 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	PE_parse_boot_argn("fb_flip", &flip, sizeof(flip));
 	bool scanout = flip == 1 && !wrapped && width == 1600 && height == 2560 && bpr == 6400 &&
 		format == FOURCC('B', 'G', 'R', 'A');
+	if (scanout) {
+		char maker[32] = "?";
+		proc_selfname(maker, sizeof(maker));
+		scanout = strcmp(maker, "backboardd") == 0;
+	}
 	s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), scanout, s->flipPoolBacked);
+	if (scanout && !s->flipPoolBacked) {
+		static unsigned said;
+		if (said++ < 4) {
+			IOLog("fb_flip: no free reserved buffer for a backboardd full-panel surface; it is shown by GPU copy\n");
+		}
+	}
 	if (s->memory == NULL) {
 		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
 		    gSurfaceBytes >> 20);

@@ -13,6 +13,9 @@ static uint64_t gFlipDeadline, gFlipLatched;
 static bool gFlipFailed;
 static bool gFlipRestoring;
 static unsigned gFlipDecisions;
+enum { kFlipCostLatch, kFlipCostProducer, kFlipCostClean, kFlipCostProgram, kFlipCostRestore, kFlipCostCount };
+static uint64_t gFlipCost[kFlipCostCount];
+static uint32_t gFlipCleans, gFlipRestores;
 
 static void flipSay(unsigned bit, const char *why)
 {
@@ -122,11 +125,32 @@ static bool flipRestore(void)
     flipSay(6, "UEFI scanout restored and retired; copy fallback safe");
     return true;
 }
+extern "C" void HakiosFBFlipCosts(uint64_t cost[5], uint32_t counts[2])
+{
+    if (!gGPULock) { bzero(cost, 5 * sizeof(uint64_t)); counts[0] = counts[1] = 0; return; }
+    IOLockLock(gGPULock);
+    memcpy(cost, gFlipCost, sizeof(gFlipCost));
+    counts[0] = gFlipCleans; counts[1] = gFlipRestores;
+    bzero(gFlipCost, sizeof(gFlipCost));
+    gFlipCleans = gFlipRestores = 0;
+    IOLockUnlock(gGPULock);
+}
+
+static bool flipRestoreTimed(void)
+{
+    if (!gFlipFront && !gFlipPending && !gFlipPrevious) return true;
+    uint64_t began = mach_absolute_time();
+    bool ok = flipRestore();
+    gFlipCost[kFlipCostRestore] += mach_absolute_time() - began;
+    gFlipRestores++;
+    return ok;
+}
+
 extern "C" bool HakiosFBFlipDrain(void)
 {
     if (!gGPULock) return true;
     IOLockLock(gGPULock);
-    bool ok = flipRestore();
+    bool ok = flipRestoreTimed();
     IOLockUnlock(gGPULock);
     return ok;
 }
@@ -149,23 +173,25 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
      * under the lock below require a live GPU and recheck the latest fence. */
     bool drawn = eligible && MiniIOSurfaceDrawn(s, 500);
     IOLockLock(gGPULock);
-    bool handled = false;
+    bool handled = false, queued = false;
+    uint64_t step = 0;
     if (gFlipFailed || !eligible || !drawn || !hakios_gpu_ready() || gGPUReported) {
         flipSay(2, "ineligible memory/producer or failed flip; copy fallback after restore");
-        handled = !flipRestore();
+        handled = !flipRestoreTimed();
         goto out;
     }
     if (!hakios_display_flip_prepare()) {
         flipSay(3, "firmware route or display SMMU not supported; copy fallback");
-        handled = !flipRestore(); goto out;
+        handled = !flipRestoreTimed(); goto out;
     }
     presentDrain(); /* complete any older GPU copy before first direct scanout */
     if (pipeline && !gFlipCall) gFlipCall = thread_call_allocate(flipPoll, NULL);
+    step = mach_absolute_time();
     if (gFlipPending) {
         if (!(gFlipCall ? flipWaitForLatch() : flipWait())) {
             gFlipFailed = true;
             flipSay(8, "latch timeout; retaining scanout buffers until restore retires");
-            (void)flipRestore();
+            (void)flipRestoreTimed();
             handled = true; goto out;
         }
         if (!gFlipCall) {
@@ -174,20 +200,31 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
             gFlipLatched++;
         }
     }
+    gFlipCost[kFlipCostLatch] += mach_absolute_time() - step;
     if (s == gFlipFront) { handled = true; goto out; }
     /* Acquire writer exclusion BEFORE waiting. gpuWait drops the lock, but
      * submit() must now refuse writes to this surface, including on timeout. */
     flipHold(s);
+    step = mach_absolute_time();
     if ((s->drawn && !gpuWait(s->drawn,500)) || !hakios_gpu_ready() || gGPUReported) {
         flipDrop(s);
         flipSay(4, "producer fence did not retire; no address written");
-        handled = !flipRestore(); goto out;
+        handled = !flipRestoreTimed(); goto out;
     }
-    if (!s->drawn || s->drawnSeed != s->shared()->seed) hakios_gpu_to_memory(s->pixels(),6400ull*2560);
-    if (!hakios_display_flip_queue(pa)) {
+    gFlipCost[kFlipCostProducer] += mach_absolute_time() - step;
+    step = mach_absolute_time();
+    if (!s->drawn || s->drawnSeed != s->shared()->seed) {
+        hakios_gpu_to_memory(s->pixels(),6400ull*2560);
+        gFlipCleans++;
+        gFlipCost[kFlipCostClean] += mach_absolute_time() - step;
+        step = mach_absolute_time();
+    }
+    queued = hakios_display_flip_queue(pa);
+    gFlipCost[kFlipCostProgram] += mach_absolute_time() - step;
+    if (!queued) {
         flipDrop(s);
         flipSay(5, "address/flush preflight refused; no address written");
-        handled = !flipRestore(); goto out;
+        handled = !flipRestoreTimed(); goto out;
     }
     gFlipPending = s;
     if (gFlipCall) {
