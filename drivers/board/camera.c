@@ -1208,7 +1208,7 @@ ife_config(uint64_t address, uint32_t frame_bytes, uint32_t frame_inc)
  * piece of memory the loader hands over after the run, as cam=3 and cam=4's frames do (the first generation's xl camera).
  */
 #define RING                    3
-#define IDLE_MS                 1000
+#define IDLE_MS                 3000
 #define FRAME_TIMEOUT_MS        1500
 
 enum { PLACE_FREE, PLACE_WRITING, PLACE_READY, PLACE_READING };

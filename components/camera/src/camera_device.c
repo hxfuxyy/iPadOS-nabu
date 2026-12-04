@@ -434,7 +434,7 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
-#define MOVING_POOL_LIMIT 10
+#define MOVING_POOL_LIMIT 16
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 

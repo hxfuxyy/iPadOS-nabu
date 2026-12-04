@@ -219,7 +219,9 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			 * green, the most sensitive, stops there first and the cell would count as magenta --
 			 * and one near black, where noise cut off at the black level is all there is.
 			 */
-			if (top_v < WHITE * 9 / 10 && g >= 24) {
+			const bool inner = cy >= cells_h / 8 && cy < cells_h - cells_h / 8 &&
+			    cx >= cells_w / 8 && cx < cells_w - cells_w / 8;
+			if (inner && top_v < WHITE * 9 / 10 && g >= 24) {
 				float cr = (float)v[r], cg = (float)g, cb = (float)v[b];
 
 				/*
@@ -1371,7 +1373,7 @@ isp_tune(struct isp *isp, float lux_index, float cct)
 	float dark = (lux_index - 250) / 170;
 
 	dark = dark < 0 ? 0 : dark > 1 ? 1 : dark;
-	isp->saturation = 1.2f - 0.15f * dark;
+	isp->saturation = t != NULL ? 1.0f : (1.2f - 0.15f * dark);
 	isp->sharpen = 1.2f - 0.6f * dark;
 	isp->coring = 2 + 6 * dark;
 	isp->denoise = 0.3f + 0.6f * dark;
