@@ -109,15 +109,6 @@ downgrade(CFDictionaryRef dict)
 	accessControl = CFDictionaryGetValue(dict, kSecAttrAccessControl);
 	accessible = CFDictionaryGetValue(dict, kSecAttrAccessible);
 
-	/*
-	 * A SecAccessControl (kSecAttrAccessControl) cannot be stored at all on this port: its ref-key is
-	 * derived from the real passcode by the Secure Enclave, which does not exist here, so securityd
-	 * returns errSecAuthFailed (-25293) for ANY access-control item -- even one whose only constraint
-	 * is a protection class (measured: a plain kSecAttrAccessible item in the same class stores fine).
-	 * The one token akd fails to persist (storage.buy) is stored this way. Replace the access control
-	 * with the equivalent plain protection class so the item stores; nothing on this device enforces
-	 * the dropped user-presence/passcode constraint anyway (there is no passcode and no SEP).
-	 */
 	if (accessControl != NULL) {
 		copy = CFDictionaryCreateMutableCopy(NULL, 0, dict);
 		if (copy == NULL) {
@@ -129,7 +120,6 @@ downgrade(CFDictionaryRef dict)
 		return copy;
 	}
 
-	/* No access control, but a passcode-only protection class: downgrade it to its passcode-free kin. */
 	if (accessible != NULL && CFGetTypeID(accessible) == CFStringGetTypeID()
 	    && CFEqual(accessible, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly)) {
 		copy = CFDictionaryCreateMutableCopy(NULL, 0, dict);
@@ -170,7 +160,7 @@ trace_call(const char *fn, CFDictionaryRef d)
  */
 static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *);
 static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef);
-static int hook_fired;   /* incremented inside hooked_SecItemAdd, read by the self-test */
+static int hook_fired;
 
 static OSStatus
 hooked_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result)
@@ -398,7 +388,7 @@ my_nserr_init(id self, SEL cmd, id domain, long code, id info)
  * authenticate/otp URL against the 11 purchase/eligibility rules, matches none, needs no Absinthe
  * signature, and the request proceeds -- the mere presence of the key is what unblocks it.
  */
-static id g_absinthe_requests;   /* cached NSArray parsed from ABSINTHE_REQUESTS_JSON */
+static id g_absinthe_requests;
 
 static id
 absinthe_requests_array(void)
@@ -407,7 +397,7 @@ absinthe_requests_array(void)
 		id nsstr = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
 		    sel_registerName("stringWithUTF8String:"), ABSINTHE_REQUESTS_JSON);
 		id data = nsstr != NULL ? ((id (*)(id, SEL, unsigned long))objc_msgSend)(nsstr,
-		    sel_registerName("dataUsingEncoding:"), 4 /* UTF8 */) : NULL;
+		    sel_registerName("dataUsingEncoding:"), 4  ) : NULL;
 		id err = NULL;
 		id arr = data != NULL ? ((id (*)(id, SEL, id, unsigned long, id *))objc_msgSend)(
 		    (id)objc_getClass("NSJSONSerialization"),
@@ -431,7 +421,7 @@ wants_absinthe_requests(id key)
 	    && strcmp(k, "absinthe-requests") == 0;
 }
 
-static int g_bagseen;      /* diagnostic: how many bag lookups we have logged */
+static int g_bagseen;
 
 static id (*orig_bagValue)(id, SEL, id, long);
 static id
@@ -466,7 +456,7 @@ my_bagValue(id self, SEL cmd, id key, long valueType)
  * the "No bag value for key: absinthe-requests" error still came). So hook the public typed accessor
  * too: when the bag has no array for "absinthe-requests", hand back the real one.
  */
-static int g_arrseen;      /* diagnostic: how many arrayForKey lookups we have logged */
+static int g_arrseen;
 
 static id (*orig_arrayForKey)(id, SEL, id);
 static id
@@ -540,11 +530,11 @@ hooked_dataTask(id self, SEL _cmd, id request, id completion)
 
 	if (s != NULL) {
 		((char (*)(id, SEL, char *, long, unsigned long))objc_msgSend)(
-		    s, sel_registerName("getCString:maxLength:encoding:"), u, (long)sizeof(u), 4 /* UTF8 */);
+		    s, sel_registerName("getCString:maxLength:encoding:"), u, (long)sizeof(u), 4  );
 	}
 	if (completion != NULL && (strstr(u, "auth.itunes.apple.com") != NULL || strstr(u, "/otp/1.5/") != NULL)) {
 		id orig = (id)completion;
-		char *uheap = strdup(u); /* the block runs asynchronously; u is on the stack, so copy it */
+		char *uheap = strdup(u);
 		void (^wrap)(id, id, id) = ^(id data, id response, id error) {
 			long code = 0;
 			if (response != NULL) {
@@ -607,12 +597,6 @@ install_hooks(void)
 	say("hakios: kc: inline hooks installed (SecItemAdd=%p SecItemUpdate=%p)\n",
 	    (void *)orig_SecItemAdd, (void *)orig_SecItemUpdate);
 
-	/*
-	 * Self-test: does a call through the public SecItemAdd symbol actually land in our hook? If the
-	 * shared-cache code page could not be made writable, MSHookFunction returns a trampoline but the
-	 * patch never took, and real callers (including akd's own) sail past untouched. Call it once and
-	 * see whether hook_fired moved.
-	 */
 	{
 		const void *k[2] = { kSecClass, kSecAttrService };
 		const void *v[2] = { kSecClassGenericPassword, CFSTR("hakios.kc.hooktest") };
@@ -625,7 +609,6 @@ install_hooks(void)
 		say("hakios: kc: hook self-test: hooked_SecItemAdd fired=%s\n", hook_fired > before ? "YES" : "NO");
 	}
 
-	/* Store daemons: also log small JSON response bodies, to see the media-account auth failure. */
 	{
 		const char *pn = getprogname();
 
@@ -737,7 +720,6 @@ probe_class(const char *label, CFStringRef accessible)
 	keys[3] = kSecAttrAccessible; vals[3] = accessible;
 	query = CFDictionaryCreate(NULL, keys, vals, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 
-	/* add then delete; include the data only on the add */
 	{
 		CFMutableDictionaryRef add_q = CFDictionaryCreateMutableCopy(NULL, 0, query);
 		CFDictionarySetValue(add_q, kSecValueData, data);
@@ -805,11 +787,6 @@ hakios_kc_init(void)
 {
 	const char *name = getprogname();
 
-	/*
-	 * akd persists GrandSlam tokens by handing them to accountsd (ACDAccountStore), so the keychain
-	 * SecItemAdd that carries storage.buy's SecAccessControl runs in accountsd, not akd (the error akd
-	 * reports is com.apple.accounts Code=13, i.e. relayed from that daemon). Hook both to be safe.
-	 */
 	ours = name != NULL && (strcmp(name, "akd") == 0 || strcmp(name, "accountsd") == 0
 	    || strcmp(name, "itunesstored") == 0 || strcmp(name, "appstored") == 0
 	    || strcmp(name, "AppStore") == 0);
@@ -818,7 +795,6 @@ hakios_kc_init(void)
 		install_hooks();
 	}
 
-	/* Run the keychain-class probe once, from SpringBoard (an injectable process with keychain access). */
 	if (name != NULL && strcmp(name, "SpringBoard") == 0) {
 		probe_class("control", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly);
 		probe_class("passcode", kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly);

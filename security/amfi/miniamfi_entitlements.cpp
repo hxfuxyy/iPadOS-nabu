@@ -42,10 +42,7 @@ copy_entitlements(struct proc *proc)
 	    length <= sizeof(CS_GenericBlob)) {
 		return NULL;
 	}
-	/*
-	 * The blob is a header followed by the text of an XML property list.
-	 * The parser wants that text terminated, which in the blob it is not.
-	 */
+
 	text_length = length - sizeof(CS_GenericBlob);
 	text = (char *)kalloc_data(text_length + 1, Z_WAITOK);
 	if (text == NULL) {

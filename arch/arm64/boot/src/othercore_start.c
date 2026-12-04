@@ -11,7 +11,7 @@ note_kernel_progress(const struct kernel_live *live, uint64_t slide, uint64_t se
 		return;
 	}
 	log = (const char *)(live->log + slide);
-	/* its first words are written with the caches off: look at memory */
+
 	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
 	len = *(volatile uint32_t *)(live->log_len + slide);
 	if (len > live->log_head + live->log_ring) {
@@ -73,12 +73,12 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	running_slide = slide;
 	other_cpu_start.entry = entry;
 	other_cpu_start.boot_args = boot_args_pa;
-	other_cpu_start.probe_keys_pa = g_probe_keys_pa;                 /* hakios probe inputs */
+	other_cpu_start.probe_keys_pa = g_probe_keys_pa;
 	other_cpu_probe_key0 = other_cpu_probe_key1 = other_cpu_probe_autia = 0;
 	other_cpu_stage = 0;
 	other_cpu_done = 0;
 	psci_by_hvc = PLAT->psci_hvc;
-	/* that core starts with its caches off: all it reads must be in memory, not in this core's cache */
+
 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key0, (uint64_t)(uintptr_t)&other_cpu_probe_key0 + 8);
 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key1, (uint64_t)(uintptr_t)&other_cpu_probe_key1 + 8);
 	clean_dcache((uint64_t)(uintptr_t)&other_cpu_probe_autia, (uint64_t)(uintptr_t)&other_cpu_probe_autia + 8);
@@ -91,13 +91,12 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		secondary_probe[k] = 0;
 	}
 	clean_dcache((uint64_t)(uintptr_t)secondary_probe, (uint64_t)(uintptr_t)secondary_probe + sizeof(secondary_probe));
-	/* what the kernel's other cores read with their caches off on the way in (secondary_cpu_entry) */
+
 	clean_dcache((uint64_t)(uintptr_t)&secondary_cpu_entry, (uint64_t)(uintptr_t)&secondary_cpu_entry + 0x100);
 	clean_dcache((uint64_t)(uintptr_t)&g_probe_keys_pa, (uint64_t)(uintptr_t)&g_probe_keys_pa + 8);
 	clean_dcache((uint64_t)(uintptr_t)loader_ctx, (uint64_t)(uintptr_t)loader_ctx + 64);
 	clean_dcache((uint64_t)(uintptr_t)loader_ctx, (uint64_t)(uintptr_t)loader_ctx + sizeof(loader_ctx));
 
-	/* the last argument arrives in that core's x0 */
 	status = psci_call(PSCI_CPU_ON, mpidr, (uint64_t)(uintptr_t)&other_cpu_entry, (uint64_t)(uintptr_t)&other_cpu_start);
 
 	started = last_pet = last_battery = last_beat_at = READ_SYSREG(CNTVCT_EL0);
@@ -106,12 +105,6 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		flush_log();
 	}
 	while (status == 0) {
-		/*
-		 * The first seconds are the ones in which a new arrangement goes wrong, and a machine
-		 * that resets takes this loader's memory with it: where there is storage for the log,
-		 * what the kernel is seen to do goes there as it happens. That needs UEFI's services,
-		 * so until NOTE_SECONDS are over this core keeps its interrupts.
-		 */
 		if (!watching_only && seconds_since(started) >= noted + 2) {
 			noted = seconds_since(started);
 			if (PLAT->log_other_cpu) {
@@ -123,21 +116,17 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 				flush_log();
 			}
 		}
-		/*
-		 * After that this core only watches: no interrupts (the kernel reprograms the interrupt
-		 * controller's shared half; UEFI's handlers had better not run on top of that for long).
-		 */
+
 		if (!watching_only && seconds_since(started) >= NOTE_SECONDS) {
 			watching_only = 1;
 			daif = READ_SYSREG(DAIF);
 			__asm__ volatile ("msr daifset, #0xf");
-			group1 = READ_SYSREG(S3_0_C12_C12_7);          /* ICC_IGRPEN1_EL1 */
+			group1 = READ_SYSREG(S3_0_C12_C12_7);
 			__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" ((uint64_t)0));
 		}
-		/* both are written by a core with its caches off: look at memory, not at our copy */
+
 		flush_dcache((uint64_t)(uintptr_t)&other_cpu_done, (uint64_t)(uintptr_t)&other_cpu_done + 8);
 		if (other_cpu_done) {
-			/* what the kernel returned, written the same way */
 			flush_dcache((uint64_t)(uintptr_t)&loader_ctx[CTX_LOG_PA], (uint64_t)(uintptr_t)&loader_ctx[CTX_KSP + 1]);
 			break;
 		}
@@ -155,18 +144,13 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			clean_dcache((uint64_t)(uintptr_t)&mailbox->stop, (uint64_t)(uintptr_t)&mailbox->stop + sizeof(mailbox->stop));
 			stop_at_budget = 0;
 		}
-		/*
-		 * The watchdog is this core's to feed for as long as the kernel is expected to run:
-		 * the kernel does it too, but whether that counts from another core is not known.
-		 * After that a kernel that neither returns nor hangs visibly meets the watchdog.
-		 */
+
 		if (wdt_armed && seconds_since(last_pet) >= 5 && seconds_since(started) < budget + 60) {
 			wdt_pet();
 			last_pet = READ_SYSREG(CNTVCT_EL0);
 		}
-		/* Qualcomm's UEFI charger stack owns the PMIC/GLINK side; keep XNU's cache live. */
+
 		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
-			/* (not while the kernel's own transfer list is in: Qualcomm's DXEs are not to touch the storage) */
 			charger_poll();
 			last_battery = READ_SYSREG(CNTVCT_EL0);
 		}
@@ -184,11 +168,6 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		}
 		if (usb_poll_command()) continue;
 		if (block_enabled) {
-			/*
-			 * The pause is spent looking at the kernel's mailbox: with one look a pass, a
-			 * request waited 60-75 us on average before this core noticed it, more than a
-			 * 4 KB ReadBlocks takes (27 us). Same length of pause as below.
-			 */
 			for (int k = 0; k < 64; k++) {
 				block_poll();
 				for (volatile int i = 0; i < 300; i++) {
@@ -206,7 +185,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		__asm__ volatile ("msr S3_0_C12_C12_7, %0\nisb" : : "r" (group1));
 		__asm__ volatile ("msr daif, %0" : : "r" (daif));
 	}
-	/* hakios: report the core-200 PAC probe (written by the stub with its caches off) */
+
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key0, (uint64_t)(uintptr_t)&other_cpu_probe_key0 + 8);
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_key1, (uint64_t)(uintptr_t)&other_cpu_probe_key1 + 8);
 	flush_dcache((uint64_t)(uintptr_t)&other_cpu_probe_autia, (uint64_t)(uintptr_t)&other_cpu_probe_autia + 8);

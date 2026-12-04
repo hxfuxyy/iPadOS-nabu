@@ -145,7 +145,7 @@
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
-#define CACHE_BASE 0x180000000UL                /* where the cache was built to be, before the slide */
+#define CACHE_BASE 0x180000000UL
 /*
  * The storefront answered for an account that has none. 16.5 used 143469-2,8; on iOS 26/27 the App Store's
  * own bag fetch carries 143469-2,29 (its "apps3" media type), which is also the one the working catalog of
@@ -154,8 +154,8 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 #define STOREFRONT "143469-2,29"
 
 static uintptr_t slide;
-static bool watch_only;         /* accountsd: looked at, never changed (see the constructor) */
-static bool g_absinthe_only;    /* amsaccountsd: install only the ISAMSBagShim absinthe-requests row */
+static bool watch_only;
+static bool g_absinthe_only;
 static CFStringRef storefront;
 
 /* the table itself is at the end, where its functions are; the fetch hook reports what is missing */
@@ -171,13 +171,13 @@ static struct replacement replacements[];
 static size_t replacement_count(void);
 static void image_added(const struct mach_header *header, intptr_t image_slide);
 static void make_account_types(void);
-static const char *knob(const char *name);     /* a switch from /var/hakios-store.conf; see knob() */
-static const char *who_i_am(void);              /* this process name; defined below */
-static void dump_tracked_promises(void);        /* defined with the bootstrap hooks */
-static void force_resolve_prereqs(void);        /* defined with the bootstrap hooks */
-static void dump_prereq_types(void);            /* defined with the bootstrap hooks */
-static void dump_tracked_conts(void);           /* defined with the bootstrap hooks */
-static void install_cont_spy(void);             /* deferred continuation hooks, put in at start() */
+static const char *knob(const char *name);
+static const char *who_i_am(void);
+static void dump_tracked_promises(void);
+static void force_resolve_prereqs(void);
+static void dump_prereq_types(void);
+static void dump_tracked_conts(void);
+static void install_cont_spy(void);
 
 /*
  * How many times each hook was entered: a count that survives a console that drops lines. The names
@@ -284,20 +284,9 @@ say(const char *format, ...)
 	if (console == -2) {
 		console = open("/dev/console", O_WRONLY | O_APPEND);
 	}
-	/*
-	 * And say which process. Two of them carry this library and both write to the one console, so a
-	 * report read by position belongs to whichever process happened to be writing -- the lines are
-	 * interleaved, not grouped. Every line names its own program instead.
-	 */
 	if (strncmp(line, "hakios: store: ", 15) == 0) {
 		char named[sizeof(line) + 32];
 
-		/*
-		 * 15, the length of the prefix -- not 16. Comparing 16 bytes compared the literal's own NUL
-		 * against the first character of the rest, which never matches, so no line was ever renamed:
-		 * every line said "store" and the two processes' reports read as one. That is what made the
-		 * daemon look as if none of its hooks ran.
-		 */
 		n = snprintf(named, sizeof(named), "hakios: %s: %s", who, line + 15);
 		if (n > (int)sizeof(named) - 1) {
 			n = sizeof(named) - 1;
@@ -370,7 +359,7 @@ frames_from(uintptr_t fp, char *text, size_t size)
 			break;
 		}
 		used += (size_t)snprintf(text + used, size - used, " %#lx", ret - slide);
-		fp = next > fp ? next : 0;      /* the chain only ever goes up the stack */
+		fp = next > fp ? next : 0;
 	}
 }
 
@@ -421,11 +410,6 @@ dump_token_headers(id task, const char *which)
 	headers = request != NULL ? ((id (*)(id, SEL))objc_msgSend)(request, sel_registerName("allHTTPHeaderFields")) : NULL;
 	keys = headers != NULL ? ((id (*)(id, SEL))objc_msgSend)(headers, sel_registerName("allKeys")) : NULL;
 	n = keys != NULL ? ((long (*)(id, SEL))objc_msgSend)(keys, sel_registerName("count")) : 0;
-	/*
-	 * Named by its own URL. This dump is asked for the token request AND for the bag's, and saying
-	 * "apiToken" for both made the bag's headers read as the token's: the token request looked as
-	 * though it went out bare, when on iOS 27 it is never made at all.
-	 */
 	say("hakios: store: %.90s carries %ld header(s):\n", which, n);
 	for (long i = 0; i < n; i++) {
 		id key = ((id (*)(id, SEL, long))objc_msgSend)(keys, sel_registerName("objectAtIndex:"), i);
@@ -633,7 +617,7 @@ rewrite_to_proxy(void *request_)
 		char nu[460];
 		id ns, newurl, mreq;
 
-		snprintf(nu, sizeof(nu), "http://192.168.1.18:8101/_/%s", u + 8 /* strlen("https://") */);
+		snprintf(nu, sizeof(nu), "http://192.168.1.18:8101/_/%s", u + 8  );
 		ns = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
 		    sel_registerName("stringWithUTF8String:"), nu);
 		newurl = ((id (*)(id, SEL, id))objc_msgSend)((id)objc_getClass("NSURL"),
@@ -797,26 +781,7 @@ new_updateStorefront(id self, SEL cmd, void *account)
 	(void)self;
 	entered[COUNT_updateStorefront]++;
 	returned[COUNT_updateStorefront]++;
-	/*
-	 * nil, not the local account: on iOS 26/27 the caller takes what this answers for a promise and sends it
-	 * -promiseAdapter, which an ACAccount does not answer -- the App Store died of that unrecognized selector
-	 * at every launch (logs/120122-run.log.live in hakios-sm7325, named by darwin/userland/uncaught.c). nil is
-	 * safe to message whatever the real return type is, which is this file's own rule for the answers beside it.
-	 */
-	/*
-	 * ... unless the phone asks for the account instead (HAKIOS_UPDATE_RETURNS_ACCOUNT=1). With the
-	 * FairPlay call cut, AMS gets past the device type and reaches a step it never reached before:
-	 * "Failed to save account with updated storefront -- No account was provided", twelve times in a
-	 * run that had none of it before. nil is what caused that, so the other answer is worth a run: a
-	 * finished promise holding the local account, which is what its sibling
-	 * (_ams_localiTunesAccountForAccountMediaType:updateStorefront:) already answers with.
-	 */
 	{
-		/*
-		 * ... or let AMS do it (HAKIOS_REAL_UPDATE_STOREFRONT=1). The nil here was put in to stop an
-		 * unrecognized selector at launch; with FairPlay cut the path has changed under it, so what
-		 * the original does now is a question the phone can answer in a minute.
-		 */
 		const char *real = knob("HAKIOS_REAL_UPDATE_STOREFRONT");
 
 		if (real != NULL && *real != '0' && old_updateStorefront != NULL) {
@@ -894,7 +859,6 @@ new_processStream(id self, SEL cmd, void *stream, void *verifier, void *options,
 	result = old_processStream(self, cmd, stream, verifier, options, error);
 	returned[COUNT_processStream]++;
 	{
-		/* and who owns the result next: whoever is on the stack when it is handed back */
 		char frames[10 * 20 + 1] = "";
 
 		frames_from((uintptr_t)__builtin_frame_address(0), frames, sizeof(frames));
@@ -1049,14 +1013,7 @@ static id
 new_errorWith(id self, SEL cmd, void *domain, long code, void *info)
 {
 	note_error((id)domain, code);
-	/*
-	 * ... and WHO made it. An error says what went wrong and never where: "Failed to save account with
-	 * updated storefront -- No account was provided" is said sixteen times in a run and every method of
-	 * ours that could be its source is never entered, so the maker is named here by its return address
-	 * (unslid, which is what ipsw dyld a2s takes).
-	 */
 	{
-		/* ... and four frames of it: the first is only AMS's error factory, never the caller. */
 		unsigned long *frame = (unsigned long *)__builtin_frame_address(0);
 		char line[160];
 		size_t used = 0;
@@ -1081,11 +1038,6 @@ static id
 new_errorInit(id self, SEL cmd, void *domain, long code, void *info)
 {
 	note_error((id)domain, code);
-	/*
-	 * ... and who made it, the same as the factory above. jetpackassetd makes its NSOSStatusErrorDomain
-	 * -50 this way, not through errorWithDomain:, which is why its errors were counted in every report
-	 * and never had a maker's name beside them.
-	 */
 	{
 		unsigned long *frame = (unsigned long *)__builtin_frame_address(0);
 		char line[160];
@@ -1174,7 +1126,7 @@ struct promise_note {
 	unsigned waiters;
 	unsigned sync_waiters;
 	unsigned finished;
-	uint64_t tid;                   /* the last thread seen blocked in it */
+	uint64_t tid;
 	char frames[160];
 };
 static struct promise_note promises[PROMISES];
@@ -1281,17 +1233,6 @@ dump_threads(void)
 		say("hakios: store: task_threads() refused\n");
 		return;
 	}
-	/*
-	 * ... and where this program itself was loaded, because a thread of appstored sits in
-	 * __os_unfair_lock_lock_slow in every report of a run and the frames below it are in appstored's own
-	 * binary, not in the shared cache: without its load address those frames cannot be named.
-	 */
-	/*
-	 * ... and where every one of our libraries was loaded. A thread of appstored sits in
-	 * __os_unfair_lock_lock_slow under a Swift job in every report of a run, and the frames under it are
-	 * neither in the shared cache nor in appstored itself; whether they are in a library of ours decides
-	 * whether that deadlock is the daemon's or our own.
-	 */
 	say("hakios: store: %u threads (this program at %p)\n", count, _dyld_get_image_header(0));
 	{
 		static bool said;
@@ -1304,17 +1245,6 @@ dump_threads(void)
 				const struct mach_header *header = _dyld_get_image_header(i);
 				const char *last = name != NULL ? strrchr(name, '/') : NULL;
 
-				/*
-				 * Every image, once: the frames under the blocked thread are in none of the
-				 * three obvious ones (the daemon, our two), so the only way to name them is to
-				 * have the whole map. The shared cache is left out -- a2s names those.
-				 */
-				/*
-				 * /usr/lib used to be left out as noise, and that is exactly where the maker of
-				 * the refusal turned out to live: a frame at 0x10090d4fc fell between two
-				 * printed images and could not be named at all. Everything outside the shared
-				 * cache is printed now.
-				 */
 				if (name != NULL && strstr(name, "dyld_shared_cache") == NULL) {
 					say("hakios: store: image %p %s\n", header,
 					    last != NULL ? last + 1 : name);
@@ -1357,7 +1287,6 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
 	char frames[10 * 20 + 1] = "";
 
 	if (context != NULL && context->uc_mcontext != NULL) {
-		/* arm64e: the thread state's pc/lr/fp are PAC-signed; the accessors strip the signature */
 		pc = (uintptr_t)__darwin_arm_thread_state64_get_pc(context->uc_mcontext->__ss);
 		lr = (uintptr_t)__darwin_arm_thread_state64_get_lr(context->uc_mcontext->__ss);
 		fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(context->uc_mcontext->__ss);
@@ -1379,8 +1308,6 @@ watch_for_faults(void)
 	action.sa_flags = SA_SIGINFO | SA_RESETHAND;
 	sigaction(SIGSEGV, &action, NULL);
 	sigaction(SIGBUS, &action, NULL);
-	/* an ObjC exception ends in abort(), and a bad replacement of ours is likelier to do that than
-	   to touch bad memory: without these a daemon that dies of us leaves nothing at all */
 	sigaction(SIGABRT, &action, NULL);
 	sigaction(SIGILL, &action, NULL);
 	sigaction(SIGTRAP, &action, NULL);
@@ -1616,7 +1543,7 @@ sign_token_request(id task)
 	}
 	url = ((id (*)(id, SEL))objc_msgSend)(request, sel_registerName("URL"));
 	{
-		static int shown;	/* diagnostic: what URL every task actually has at resume */
+		static int shown;
 
 		if (shown < 20) {
 			shown++;
@@ -1629,7 +1556,7 @@ sign_token_request(id task)
 	existing = ((id (*)(id, SEL, CFStringRef))objc_msgSend)(request,
 	    sel_registerName("valueForHTTPHeaderField:"), CFSTR("X-Apple-I-MD"));
 	if (existing != NULL) {
-		return;		/* already signed on an earlier resume of the same task */
+		return;
 	}
 	if (!((bool (*)(id, SEL, SEL))objc_msgSend)(task, sel_registerName("respondsToSelector:"), setter)) {
 		say("hakios: store: token resume: task will not answer _setCurrentRequest:, cannot sign here\n");
@@ -1640,7 +1567,7 @@ sign_token_request(id task)
 		return;
 	}
 	ssv_anisette(mut, &error);
-	((void (*)(id, SEL, id))objc_msgSend)(task, setter, mut);		/* _setCurrentRequest: retains it */
+	((void (*)(id, SEL, id))objc_msgSend)(task, setter, mut);
 	existing = ((id (*)(id, SEL, CFStringRef))objc_msgSend)(mut,
 	    sel_registerName("valueForHTTPHeaderField:"), CFSTR("X-Apple-I-MD"));
 	say("hakios: store: token resume: anisette %s on the apiToken request, ssv error %p\n",
@@ -1694,7 +1621,7 @@ dump_selectors(const char *class_name, const char *needle)
 	free(methods);
 }
 
-static int unlocked_since_boot_now(void);       /* defined with the keybag hook, below */
+static int unlocked_since_boot_now(void);
 
 static void
 one_report(unsigned seconds)
@@ -1702,27 +1629,11 @@ one_report(unsigned seconds)
 	bool first = seconds <= 15;
 
 	say("hakios: store(%s): report at %u s\n", who, seconds);
-	image_added(NULL, 0);           /* and try again for anything whose class has turned up since */
-	/*
-	 * These two on their own, before the long report: last time the brotli counter was one line of
-	 * sixty and it went missing, and a missing line is what this branch has been wrong about five
-	 * times. A number that matters does not travel in a crowd.
-	 */
+	image_added(NULL, 0);
 	say("hakios: store: KEY brotli entered %lu returned %lu, processStream entered %lu returned %lu\n",
 	    entered[COUNT_brotli], returned[COUNT_brotli], entered[COUNT_processStream], returned[COUNT_processStream]);
-	/* ... and the one answer jetpackassetd waits on before it does anything at all */
 	say("hakios: store(%s): KEY the device has been unlocked since boot: %d\n", who,
 	    unlocked_since_boot_now());
-	/*
-	 * ... and the three ways a process can be asked what bundle it is. The App Store's own log says
-	 * "Client bundle id com.apple.AppStore (executable: /Applications/AppStore.app/AppStore) is nil, not
-	 * allow listed or not entitled to use signing service" and then "Unable to create pool manager, not
-	 * a valid client": the signing service refuses because it cannot identify its client, and the thing
-	 * that cannot identify it is LaunchServices -- +[LSBundleRecord bundleRecordForCurrentProcess] is
-	 * the most-made error in the whole run (409 of them, from LSMakeNSErrorImpl), under containers that
-	 * answer NOT_CODESIGNED. Which of the three still works decides whether this is repairable from
-	 * inside the process or not.
-	 */
 	{
 		Class record = objc_getClass("LSBundleRecord");
 		Class proxy = objc_getClass("LSBundleProxy");
@@ -1732,8 +1643,6 @@ one_report(unsigned seconds)
 		    sel_registerName("bundleIdentifier")) : NULL;
 		SEL rec_sel = sel_registerName("bundleRecordForCurrentProcess");
 		SEL prx_sel = sel_registerName("bundleProxyForCurrentProcess");
-		/* ... and only if the class really answers it: a selector that is not there is a crash, and a
-		   crash in the report would take the whole process with it */
 		id from_record = (record != Nil && class_getClassMethod(record, rec_sel) != NULL)
 		    ? ((id (*)(Class, SEL))objc_msgSend)(record, rec_sel) : NULL;
 		id from_proxy = (proxy != Nil && class_getClassMethod(proxy, prx_sel) != NULL)
@@ -1746,12 +1655,6 @@ one_report(unsigned seconds)
 		    from_proxy != NULL ? text_of(from_proxy, c, sizeof(c)) : c);
 	}
 	{
-		/*
-		 * ... and the answer underneath all of it. The containers say NOT_CODESIGNED (error 98) about
-		 * these processes, and that is what LaunchServices and the signing service both lean on. What
-		 * Security itself says about this process is the measurement that tells a repairable identity
-		 * from a missing signature.
-		 */
 		void *(*task_self)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
 		void *(*copy_id)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT,
 		    "SecTaskCopySigningIdentifier");
@@ -1759,7 +1662,6 @@ one_report(unsigned seconds)
 		char d[140] = "(nil)";
 
 		if (task_self != NULL && copy_id != NULL) {
-			/* SecTaskCreateFromSelf takes an allocator; NULL is the default one */
 			void *(*make)(void *) = (void *(*)(void *))task_self;
 
 			task = make(NULL);
@@ -1781,13 +1683,6 @@ one_report(unsigned seconds)
 		}
 	}
 	for (int i = 0; i < COUNT_last; i++) {
-		/*
-		 * A hook that never fires says so loudly, once. Silence from one is not evidence about the
-		 * code: ams_addCookiesForAccount:clientInfo:bag: was hooked and never entered all night
-		 * because the cookies go through the FOUR-argument
-		 * ams_addCookiesForAccount:clientInfo:bag:cleanupGlobalCookies: instead. Hooked and never
-		 * entered can mean the hook is wrong, not the code.
-		 */
 		say("hakios: store: entered %4lu returned %4lu %s%s\n", entered[i], returned[i], counted[i],
 		    entered[i] > returned[i] ? "   <-- STILL IN IT" :
 		    entered[i] == 0 ? "   <-- NEVER ENTERED: suspect the hook, not the code" : "");
@@ -1801,7 +1696,6 @@ one_report(unsigned seconds)
 	dump_tracked_conts();
 	dump_prereq_types();
 	force_resolve_prereqs();
-	/* the long dumps once; the numbers in every report, because only a late one survives the log */
 	if (first) {
 		dump_selectors("AMSURLSession", "equest");
 		dump_selectors("JEBrotliDecoder", NULL);
@@ -1855,16 +1749,8 @@ late_report(__unused void *ignored)
 	sleep(5);
 	tell_who_i_am();
 	if (who != NULL && strcmp(who, "accountsd") == 0) {
-		make_account_types();   /* after the daemon has its own database open */
+		make_account_types();
 	}
-	/*
-	 * Every fifteen seconds, to the end of the run. The loader keeps the first 256 KB and the last
-	 * 1 MB of a run's log and drops everything between, and with iOS and REST=1 the middle is most
-	 * of it: a report once a minute still fell inside the hole, twice in a row, which is why these
-	 * measurements kept looking missing when nothing was wrong with them. Often enough that one
-	 * lands in the last megabyte is the only thing that works, so the long dumps happen once and the
-	 * numbers repeat.
-	 */
 	for (unsigned n = 1; n <= 40; n++) {
 		sleep(15);
 		one_report(n * 15);
@@ -2136,7 +2022,7 @@ new_xpc_mach_service(const char *name, void *queue, unsigned long flags)
  */
 typedef char *(*rich_desc_fn)(void *);
 static rich_desc_fn rich_desc;
-static rich_desc_fn xpc_desc;           /* xpc_copy_description: what was asked and what came back */
+static rich_desc_fn xpc_desc;
 static void *(*old_session_create)(const char *, void *, unsigned long long, void **);
 static bool (*old_session_activate)(void *, void **);
 static void *(*old_session_send_sync)(void *, void *, void **);
@@ -2330,11 +2216,6 @@ static void (*old_session_send_async)(void *, void *, void *);
 static void
 new_session_send_async(void *session, void *message, void *handler)
 {
-	/*
-	 * The message only. Unlike the one-way send, this one does not hand back a rich error: taking what
-	 * it leaves in x0 for one and asking it to describe itself killed the App Store at the first
-	 * message (run 201010, a fault in xpc_rich_error_copy_description).
-	 */
 	say("hakios: store: a message with a reply handler to %s\n", name_of_session(session));
 	say_xpc("asks with a reply handler:", message);
 	old_session_send_async(session, message, handler);
@@ -2633,31 +2514,12 @@ make_account_types(void)
 	id connection, initializer, error = NULL;
 	BOOL saved;
 
-	/* said whatever happens: a switch that was never seen and a switch that was seen and declined read
-	 * the same in a log that says nothing, and this one has cost two runs already. */
 	say("hakios: store: make the account types? %s (connection class %s, initializer %s)\n",
 	    wanted != NULL ? wanted : "(the switch is not set)", conn_class != Nil ? "there" : "MISSING",
 	    init_class != Nil ? "there" : "MISSING");
 	if (wanted == NULL || *wanted == '0' || conn_class == Nil || init_class == Nil) {
 		return;
 	}
-	/*
-	 * Said before the connection is made, not after -- and the answer is in: "asking accountsd's own
-	 * class for a database connection" is the last line this function ever prints. -[ACDDatabaseConnection
-	 * init] DOES NOT COME BACK. The daemon lives on (it is our watcher thread that stops there), so it is
-	 * a wait, not a fault: a second connection to a store the daemon already holds open.
-	 *
-	 * So the way in is not to make one. -[ACDAccountStore databaseConnection] is the daemon's own, and
-	 * hooking that accessor purely to remember the object it returns costs nothing and gives the one
-	 * connection that is certainly usable; the initializer takes it
-	 * (-[ACDDatabaseInitializer initWithDatabaseConnection:]) and its own -_addiTunesStoreAccountType
-	 * writes the row. That is the next piece of work, and it is a hook and three messages.
-	 */
-	/*
-	 * The daemon's own, not one of ours: -[ACDDatabaseConnection init] never comes back here (it waits
-	 * on a store accountsd already holds open), so the accessor is hooked instead and this waits for
-	 * the daemon to hand one out in its own time.
-	 */
 	for (int i = 0; i < 60 && remembered_connection == NULL && remembered_store == NULL; i++) {
 		sleep(1);
 	}
@@ -2679,16 +2541,8 @@ make_account_types(void)
 		say("hakios: store: no initializer: no account types made\n");
 		return;
 	}
-	/* a line between every step: with one line before the three of them and one after, a stop anywhere
-	 * in the middle reads the same */
 	say("hakios: store: the initializer is made (%p); asking it for the iTunes Store type\n",
 	    (void *)initializer);
-	/*
-	 * ON THE CONTEXT'S OWN QUEUE. -_addiTunesStoreAccountType never came back when it was called from
-	 * our thread: it is Core Data work, and accountsd's context is a private-queue one, so a call from
-	 * anywhere else waits for a queue it is not on. -performBlockAndWait: puts the work where the
-	 * context lives and returns when it is done, which is also what makes the save safe below.
-	 */
 	{
 		id context = ((id (*)(id, SEL))objc_msgSend)(connection,
 		    sel_registerName("managedObjectContext"));
@@ -2697,13 +2551,6 @@ make_account_types(void)
 			say("hakios: store: the connection has no managed object context: no account types made\n");
 			return;
 		}
-		/*
-		 * ASYNCHRONOUSLY. -performBlockAndWait: did not come back either, which says the queue is
-		 * busy with something of the daemon's own, not that the call is wrong; so the work is handed
-		 * to the queue and this thread lets go. The whole of it -- the type and the save -- is inside
-		 * the block, because both have to happen where the context lives, and the block says how it
-		 * went when it gets there.
-		 */
 		((void (*)(id, SEL, void (^)(void)))objc_msgSend)(context,
 		    sel_registerName("performBlock:"), ^{
 			id save_error = NULL;
@@ -2995,10 +2842,6 @@ hook_ams_log(void)
 	static bool done, said;
 	const char *on = knob("HAKIOS_MUTE_AMS_LOG");
 	MSHookFunction_t hook = substrate_hook();
-	/*
-	 * Only once AppleMediaServicesKitInternal is in the process: its Swift symbols are exported, so
-	 * dlsym of one of them is both the question "is it here" and a second opinion on the slide.
-	 */
 	void *anchor = dlsym(RTLD_DEFAULT, "$s29AppleMediaServicesKitInternal0B7AccountVyACSo9ACAccountCKcfC");
 	const unsigned int *target;
 
@@ -3006,11 +2849,6 @@ hook_ams_log(void)
 		return;
 	}
 	target = (const unsigned int *)(0x1ab7b2244UL + slide);
-	/*
-	 * ... and only if the address still holds that function. Three words of it are the signature:
-	 * pacibsp; sub sp, sp, #0x80; stp x20, x19, [sp, #0x60]. A build whose cache differs stops here
-	 * instead of replacing whatever else is at the address.
-	 */
 	if (target[0] != 0xd503237fu || target[1] != 0xd10203ffu || target[2] != 0xa9064ff4u) {
 		if (!said) {
 			said = true;
@@ -3121,7 +2959,7 @@ new_prereqs(void)
 static struct { void *p; void *caller; bool resolved; } tracked_promises[24];
 static int tracked_promise_n;
 static bool bootstrap_running;
-static volatile int in_recorder;        /* re-entrancy guard: Promise.init() nests */
+static volatile int in_recorder;
 
 /*
  * A C passthrough cannot call a Swift constructor through: it does not know the real signature, so it
@@ -3138,7 +2976,7 @@ static volatile int in_recorder;        /* re-entrancy guard: Promise.init() nes
  */
 void *old_promise_init_g, *old_promise_resolve_g;
 
-void hakios_record_promise(void *promise, void *caller);        /* called from the trampolines */
+void hakios_record_promise(void *promise, void *caller);
 void hakios_record_resolved(void *promise);
 
 void
@@ -3189,21 +3027,21 @@ __asm__(
 "	ldr  x17, [x17, _old_promise_init_g@PAGEOFF]\n"
 "	blr  x17\n"
 "	stp x0, x1, [sp, #-16]!\n"
-"	ldr  x1, [x29, #8]\n"           /* the saved lr = where init() was called from */
+"	ldr  x1, [x29, #8]\n"
 "	bl  _hakios_record_promise\n"
 "	ldp x0, x1, [sp], #16\n"
 "	ldp x29, x30, [sp], #16\n"
 "	retab\n"
 "	.p2align 2\n"
-"_hakios_tramp_resolve:\n"                      /* Promise.resolve(_:): self (the promise) is in x20 */
+"_hakios_tramp_resolve:\n"
 "	pacibsp\n"
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
-"	str x20, [sp, #-16]!\n"                 /* save self before the call; keep 16-byte alignment */
+"	str x20, [sp, #-16]!\n"
 "	adrp x17, _old_promise_resolve_g@PAGE\n"
 "	ldr  x17, [x17, _old_promise_resolve_g@PAGEOFF]\n"
-"	blr  x17\n"                             /* original resolve: x20,x0-x7,x8 untouched; returns void */
-"	ldr  x0, [sp], #16\n"                   /* x0 = the resolved promise */
+"	blr  x17\n"
+"	ldr  x0, [sp], #16\n"
 "	bl  _hakios_record_resolved\n"
 "	ldp x29, x30, [sp], #16\n"
 "	retab\n"
@@ -3211,14 +3049,14 @@ __asm__(
  * with the one argument (the error, or a pointer to the value) in x0. Used to force-resolve a stuck
  * bootstrap promise from our own thread. */
 "	.p2align 2\n"
-"_hakios_call_resolve:\n"                        /* x0=promise, x1=arg, x2=fn */
+"_hakios_call_resolve:\n"
 "	pacibsp\n"
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
-"	str x20, [sp, #-16]!\n"                 /* preserve caller's x20 (callee-saved) */
+"	str x20, [sp, #-16]!\n"
 "	mov x16, x2\n"
-"	mov x20, x0\n"                          /* swiftself = the promise */
-"	mov x0, x1\n"                           /* x0 = the argument (error word) */
+"	mov x20, x0\n"
+"	mov x0, x1\n"
 "	blr x16\n"
 "	ldr x20, [sp], #16\n"
 "	ldp x29, x30, [sp], #16\n"
@@ -3260,20 +3098,13 @@ force_resolve_prereqs(void)
 {
 	static bool done;
 	const char *on = knob("HAKIOS_FORCE_RESOLVE");
-	void *resolve = (void *)(0x1a6e99624UL + slide);        /* Promise.resolve(_:) = the SUCCESS path */
+	void *resolve = (void *)(0x1a6e99624UL + slide);
 	void *p;
 
 	if (done || on == NULL || *on == '0' || slide == 0 || tracked_promise_n == 0) {
 		return;
 	}
 	done = true;
-	/*
-	 * VALUE (SUCCESS) PATH, on the main queue. Rejecting (resolve(toError:)) trapped in a hard Swift
-	 * assertion inside Promise.reject's continuation, from any thread (runs 223031/224207). resolve(_:)
-	 * takes the SUCCESS continuation instead, and a pointer to the value in x0. Promise #0 (func_20b45d7dc)
-	 * is over Array<T> (Ghidra: Say...G), so an empty array -- type-agnostic -- is a valid success value.
-	 * If the bootstrap then proceeds, the prerequisite was a local gate; if it hangs on #1, try that next.
-	 */
 	empty_array_value = (void *)(0x1ef0d1df0UL + slide);
 	p = tracked_promises[0].p;
 	if (p != NULL && !tracked_promises[0].resolved) {
@@ -3291,7 +3122,7 @@ new_did_complete(unsigned long phase)
 {
 	say("hakios: store(%s): bootstrap phase completed: %lu\n", who_i_am(), phase);
 	if (old_did_complete != NULL) {
-		old_did_complete(phase);        /* x20 (self) is callee-saved, untouched here */
+		old_did_complete(phase);
 	}
 }
 
@@ -3338,7 +3169,7 @@ new_askboot_start(void)
 	if (told < 3) {
 		told++;
 		say("hakios: store(%s): ASKBootstrapV2.start() entered\n", who_i_am());
-		install_cont_spy();     /* only now, so the app's own launch is not hooked (that hung it) */
+		install_cont_spy();
 	}
 	if (old_askboot_start != NULL) {
 		old_askboot_start();
@@ -3458,11 +3289,11 @@ hakios_record_cont_resumed(void *cont)
 
 __asm__(
 "	.text\n	.p2align 2\n"
-"_hakios_tramp_cont_init:\n"                            /* swift_continuation_init(ctx,flags)->task; lr=site */
+"_hakios_tramp_cont_init:\n"
 "	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n"
 "	adrp x17, _old_cont_await_g@PAGE\n	ldr x17, [x17, _old_cont_await_g@PAGEOFF]\n	blr x17\n"
-"	stp x0, x1, [sp, #-16]!\n"                      /* x0 = the returned task (what resume later takes) */
-"	ldr x1, [x29, #8]\n	bl _hakios_record_cont_await\n"  /* record(task, caller); x0 already = task */
+"	stp x0, x1, [sp, #-16]!\n"
+"	ldr x1, [x29, #8]\n	bl _hakios_record_cont_await\n"
 "	ldp x0, x1, [sp], #16\n	ldp x29, x30, [sp], #16\n	retab\n"
 "	.p2align 2\n_hakios_tramp_cont_resume:\n"
 "	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
@@ -3551,13 +3382,10 @@ hook_bootstrap(void)
 	if (me == NULL || strcmp(me, "AppStore") != 0) {
 		return;
 	}
-	/* only once AppStoreKit is in the process -- a Swift class of its is the signal */
 	if (objc_getClass("ASKRebootstrapCoordinator") == Nil) {
 		return;
 	}
 	done = true;
-	/* start() and didComplete are ordinary methods -- safe to hook by address; start() is what sets
-	 * bootstrap_running, so the promise tracker records only promises made after the bootstrap begins. */
 	hook((void *)(0x20b5d6b80UL + slide), (void *)new_did_complete, (void **)&old_did_complete);
 	hook((void *)(0x20b45c080UL + slide), (void *)new_askboot_start, (void **)&old_askboot_start);
 	if (track != NULL && *track != '0') {
@@ -3565,9 +3393,6 @@ hook_bootstrap(void)
 		hook((void *)(0x1a6e99624UL + slide), (void *)hakios_tramp_resolve, &old_promise_resolve_g);
 		say("hakios: store: JetEngine.Promise init+resolve tracked (recording starts at start())\n");
 	}
-	/* CONT_SPY is installed later, from new_askboot_start (start()), not here: hooking the continuation
-	 * runtime at launch hung the app. hook_bootstrap still runs (the gate includes cspy) to put the start()
-	 * hook in, which is what then calls install_cont_spy(). */
 	if (tspy != NULL && *tspy != '0') {
 		void *gt = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
 
@@ -3584,11 +3409,6 @@ hook_bootstrap(void)
 		hook((void *)(0x20b9555c0UL + slide), (void *)new_prereqs, (void **)&old_prereqs);
 		say("hakios: store: ASKBootstrapV2.prerequisites will return empty\n");
 	}
-	/*
-	 * These three are by-address hooks on partial-apply THUNKS (func_20b45c018 etc.), and they SIGBUS the
-	 * app: the thunk does a Swift value-witness copy (swift_cvw_initWithCopyImpl -> memmove) off a context
-	 * register the C hook clobbers. Confirmed dead (run 205505). Off by default, behind their own knob.
-	 */
 	if (knob("HAKIOS_TRACE_THUNKS") != NULL && *knob("HAKIOS_TRACE_THUNKS") != '0') {
 		hook((void *)(0x20b45c018UL + slide), (void *)new_prereq_a, (void **)&old_prereq_a);
 		hook((void *)(0x20b45de50UL + slide), (void *)new_prereq_b, (void **)&old_prereq_b);
@@ -3603,12 +3423,6 @@ hook_fairplay(void)
 {
 	const char *off = knob("HAKIOS_NO_FAIRPLAY_HOOK");
 	MSHookFunction_t hook = substrate_hook();
-	/*
-	 * dlsym never finds it: _AMSFairPlayGetDeviceType is in AppleMediaServices' local symbols, not its
-	 * exports (the name is in the cache's symbol table, which is why a2s prints it). So it is taken at
-	 * its address, 0x18c912aa4 unslid on 24B119, the same way inj26.sh takes SpringBoard's methods --
-	 * and only when the shared cache is where this build's is, which is what the slide is measured from.
-	 */
 	void *target = dlsym(RTLD_DEFAULT, "AMSFairPlayGetDeviceType");
 
 	if (target == NULL && slide != 0 && objc_getClass("AMSUserAgent") != Nil) {
@@ -3621,11 +3435,6 @@ hook_fairplay(void)
 		return;
 	}
 	if ((off != NULL && *off != '0') || hook == NULL || target == NULL) {
-		/*
-		 * AppleMediaServices is not in the process when a library dyld inserted is initialized, so
-		 * this is tried again from image_added as each image arrives -- before that image's own
-		 * initializers run, which is early enough that nothing of AMS has called FairPlay yet.
-		 */
 		if (!said) {
 			said = true;
 			say("hakios: store: FairPlay's own function is NOT replaced yet (%s)\n",
@@ -3797,7 +3606,7 @@ who_i_am(void)
  * and nothing else: no DSID, no credentials, not saved to the database. Our storefront answers already
  * reply for any account, so an account that exists is an account with a storefront.
  */
-static id made_account;         /* the one we made, recognised again by its address */
+static id made_account;
 
 static id
 fabricated_account(id store)
@@ -3810,16 +3619,9 @@ fabricated_account(id store)
 	if (made != NULL || account_class == Nil) {
 		return made;
 	}
-	/*
-	 * com.apple.account.iTunesStore, which is what accountsd calls it (-_addiTunesStoreAccountType makes
-	 * that one and a .sandbox beside it). This file asked for "com.apple.account.iTunes" for weeks, and
-	 * every "the iTunes type is MISSING" it printed was that wrong name coming back, not the phone.
-	 */
 	type = ((id (*)(id, SEL, id))objc_msgSend)(store, sel_registerName("accountTypeWithAccountTypeIdentifier:"),
 	    (id)CFSTR("com.apple.account.iTunesStore"));
 	{
-		/* What the database actually gives this process, which is how to tell a row accountsd cannot
-		 * read from a row it reads and does not like. */
 		id all = ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("accounts"));
 		long n = all != NULL ? ((long (*)(id, SEL))objc_msgSend)(all, sel_registerName("count")) : -1;
 		char text[200] = "?";
@@ -3828,13 +3630,6 @@ fabricated_account(id store)
 		    n, type != NULL ? "there" : "MISSING", all != NULL ? text_of(all, text, sizeof(text)) : "(nil)");
 	}
 	if (type == NULL) {
-		/*
-		 * ... and if the database has not even got the TYPE -- which is how a phone that was never
-		 * set up starts, ZACCOUNTTYPE empty -- one is made here too. ACAccountType is a Core Data
-		 * object, so its identifier is set through the key rather than a setter that may not be
-		 * declared. Nothing is saved: this exists for the length of the process, which is all AMS
-		 * needs to have an account to ask about.
-		 */
 		Class type_class = objc_getClass("ACAccountType");
 
 		type = type_class != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)type_class,
@@ -3855,13 +3650,6 @@ fabricated_account(id store)
 	made = ((id (*)(id, SEL))objc_msgSend)((id)account_class, sel_registerName("alloc"));
 	made = made != NULL ? ((id (*)(id, SEL, id))objc_msgSend)(made, sel_registerName("initWithAccountType:"),
 	    type) : NULL;
-	/*
-	 * ... and offered to accountsd, which is the supported way to make one exist: a row written into
-	 * Accounts3.sqlite by hand is not seen (the TYPE written that way is, both here and in appstored,
-	 * so the file is read -- the account row is refused). -[ACAccountStore ams_saveAccount:] is AMS's
-	 * own synchronous save; if the daemon takes it, the account is in the database from then on and
-	 * nothing of ours is needed to find it.
-	 */
 	if (knob("HAKIOS_SAVE_ACCOUNT") != NULL) {
 		id saved = ((id (*)(id, SEL, id))objc_msgSend)(store, sel_registerName("ams_saveAccount:"), made);
 		char text[160] = "?";
@@ -3871,14 +3659,6 @@ fabricated_account(id store)
 	}
 	say("hakios: store: INJECTED a local iTunes account (%p), which this phone has none of\n", (void *)made);
 	{
-		/*
-		 * What AMS means by "local", read off the two constants -[ACAccount ams_isLocalAccount]
-		 * compares against (0x18c82ee18 on 24B119): an iTunes account that either has a boolean
-		 * account property set, or whose identifier is one particular string. Both live in __DATA
-		 * and are only readable once the fixups are done, which is here and not on this machine.
-		 * They say what a row in Accounts3.sqlite would have to hold for accountsd itself to answer
-		 * "the local account" -- which is the answer the store asks for over XPC and still does not get.
-		 */
 		id key = *(id *)(uintptr_t)(0x1e0951b58UL + slide);
 		id ident = *(id *)(uintptr_t)(0x1e2eb6610UL + slide);
 		char one[80] = "?", two[80] = "?";
@@ -3944,7 +3724,6 @@ teach_account_to_be_a_promise(void)
 		return;
 	}
 	done = true;
-	/* only if it has none of its own: an answer of ours must never replace an answer of theirs */
 	if (class_getInstanceMethod(account_class, sel_registerName("continueWithBlock:")) == NULL) {
 		class_addMethod(account_class, sel_registerName("continueWithBlock:"),
 		    (IMP)account_continue_with_block, "@@:@?");
@@ -4010,29 +3789,11 @@ new_local_itunes_account(id self, SEL cmd)
 	}
 	fake = knob("HAKIOS_FAKE_ACCOUNT");
 	if (fake == NULL || *fake == '0') {
-		return NULL;           /* nothing of ours by default: the account is a switch, not a policy */
+		return NULL;
 	}
 	account = fabricated_account(self);
-	/*
-	 * ... and only then is ACAccount taught a promise's messages. Adding them unconditionally would
-	 * change what -respondsToSelector: says about every account in the process, which is a thing AMS
-	 * is entitled to ask and nothing of ours should answer differently unless the account is ours.
-	 */
 	teach_account_to_be_a_promise();
-	/*
-	 * ... as a finished promise where the caller wants one (HAKIOS_LOCAL_ACCOUNT_IS_PROMISE=1). In
-	 * amsaccountsd the answer is sent -continueWithBlock:, which an ACAccount does not know: the daemon
-	 * died of that selector the first time it was given an account (UNCAUGHT NSInvalidArgumentException,
-	 * run 020257). It is the same shape as its sibling, _ams_localiTunesAccountForAccountMediaType:,
-	 * which answers a promise on iOS 26/27 where 16.5 answered the account.
-	 */
 	if (account != NULL) {
-		/*
-		 * In amsaccountsd only. The two processes want different things of the same selector: the
-		 * daemon sends the answer -continueWithBlock: (and died of it with an account), and the App
-		 * Store sends it -ams_storefrontForMediaType: (and died of it with a promise). Measured both
-		 * ways round, one run each.
-		 */
 		const char *as_promise = knob("HAKIOS_LOCAL_ACCOUNT_IS_PROMISE");
 		Class promise_class = as_promise != NULL && *as_promise != '0'
 		    ? objc_getClass("AMSPromise") : Nil;
@@ -4105,14 +3866,12 @@ put_storefront_on(id store, id account)
 static id
 local_account_of(id store, const char *who)
 {
-	/* the original, not our own answer: this wants the account, whatever the door now hands out */
 	id account = old_local_itunes_account != NULL ? old_local_itunes_account(store,
 	    sel_registerName("ams_localiTunesAccount"))
 	    : ((id (*)(id, SEL))objc_msgSend)(store, sel_registerName("ams_localiTunesAccount"));
 	static int told;
 
 	{
-		/* What the database gives this process, said once whatever else happens. */
 		static bool counted;
 
 		if (!counted) {
@@ -4146,12 +3905,6 @@ local_account_of(id store, const char *who)
 		put_storefront_on(store, account);
 	}
 
-	/*
-	 * ... and not only the first time. appstored's own log says "[ActiveAccountObserver] Initialized
-	 * with account: (null)" and then asks "[Bag] Fetching current account" for ever, while this door
-	 * answered it an account on the first call -- so either it asks again and gets something else, or
-	 * it never comes back here at all. One line cannot tell those apart; five can.
-	 */
 	if (told < 5) {
 		told++;
 		char text[260];
@@ -4442,13 +4195,6 @@ new_cookie_proxy_sync(id self, SEL cmd, void *error)
 	const char *local = knob("HAKIOS_LOCAL_COOKIE_SERVICE");
 	static int told;
 
-	/*
-	 * Returning nil (HAKIOS_NO_COOKIE_SERVICE) unblocks the hang but breaks cookies, and letting the
-	 * call through hangs on the broker. The third way: hand back a LOCAL AMSCookieService -- a real
-	 * object that answers getCookiePropertiesForAccount:... from the on-device cookie store (empty here)
-	 * without any XPC, so cookies "work" empty and nothing waits on amsaccountsd. 16.5 loaded the
-	 * catalog with no real cookies at all (Mescal signing), so empty is the right shape.
-	 */
 	if (local != NULL && *local != '0') {
 		Class service = objc_getClass("AMSCookieService");
 		id made = service != Nil ? ((id (*)(Class, SEL))objc_msgSend)(service,
@@ -4634,11 +4380,6 @@ new_handle_fetched(id self, SEL cmd, void *account, void *fetch_error, BOOL must
 			return old_handle_fetched != NULL ? old_handle_fetched(self, cmd, ours, NULL,
 			    must_have_storefront, media_type, error) : ours;
 		}
-		/*
-		 * ... and inside accountsd there is none to be had by asking: ACAccountStore there asks the
-		 * daemon, which is this process, which is what refused. So one is made instead -- the same
-		 * fabricated account this library hands to the App Store when the database is empty.
-		 */
 		ours = store != NULL ? fabricated_account(store) : NULL;
 		if (ours != NULL) {
 			if (told < 3) {
@@ -4808,11 +4549,6 @@ new_add_guid_promise(id self, SEL cmd, void *request, void *promise, BOOL preser
 static void
 new_add_guid(id self, SEL cmd, void *request, void *bag, BOOL preserve)
 {
-	/*
-	 * Which request is being built, and whether it has a bag. AMS repeats "Skipping GUID parameter
-	 * addition as bag was not provided" without saying for what, and the request it is talking about
-	 * is the one the App Store is trying to make -- so it is named here.
-	 */
 	id url = request != NULL ? ((id (*)(id, SEL))objc_msgSend)((id)request, sel_registerName("URL")) : NULL;
 	char text[300] = "(no URL)";
 
@@ -5112,33 +4848,14 @@ new_accountForMediaType(id self, SEL cmd, void *media_type, BOOL update_storefro
 
 	(void)cmd, (void)media_type, (void)update_storefront;
 	entered[COUNT_afterUpdating]++;
-	/*
-	 * AMS FIRST, NOW THAT THERE IS AN ACCOUNT TO FIND (HAKIOS_ACCOUNT_PASSTHROUGH=0 puts it back).
-	 *
-	 * This answer was written for a phone with no account at all, where the original waited for one that
-	 * was never coming. With the account types made, that is no longer the shape: with every hook of ours
-	 * off, AMS finds its own local account and complains only that it has no storefront -- so the
-	 * original now returns something, and ours returning nil in front of it is what the App Store has
-	 * been seeing. So the original is asked first and its answer passed straight through; ours is only
-	 * for when it has none.
-	 */
 	{
 		const char *through = knob("HAKIOS_ACCOUNT_PASSTHROUGH");
 
-		/* off unless asked for: with it on, amsaccountsd took two uncaught exceptions in the first run
-		 * (-[ACAccount continueWithBlock:], the two-shapes problem again, now on THEIR account), and a
-		 * daemon that dies is not a default */
 		if (through != NULL && *through != '0' && old_accountForMediaType != NULL) {
 			id theirs = old_accountForMediaType(self, cmd, media_type, update_storefront);
 			static bool said;
 
 			if (theirs != NULL) {
-				/*
-				 * ... and the account AMS hands back is sent -continueWithBlock: by one of its
-				 * callers, exactly as ours was: amsaccountsd died of that selector twice in the
-				 * first run of this passthrough. So the same lesson applies to their account as
-				 * to ours, and it is taught here rather than only where ours is made.
-				 */
 				teach_account_to_be_a_promise();
 				if (!said) {
 					said = true;
@@ -5162,8 +4879,6 @@ new_accountForMediaType(id self, SEL cmd, void *media_type, BOOL update_storefro
 			account = fabricated_account(self);
 		}
 	} else {
-		/* here, where AMS really hands the account out -- not in local_account_of(), which the two
-		 * activeiTunesAccount hooks reach and this path does not */
 		put_storefront_on(self, account);
 	}
 	promise = promise_class != Nil ? ((id (*)(id, SEL, id))objc_msgSend)((id)promise_class,
@@ -5192,23 +4907,10 @@ new_bagValue(id self, SEL cmd, void *error)
 
 	char which[120];
 
-	/*
-	 * WHICH KEY, and whether it came back. The store asks the bag for its own configuration, and a
-	 * key the bag has not got is answered "Bag Value Missing" -- appstored already logs two of
-	 * those. If what tells the app where to fetch its content is such a key, then nothing asking
-	 * for content is exactly what one would see.
-	 */
 	entered[COUNT_bagValue]++;
 	frames_from((uintptr_t)__builtin_frame_address(0), frames, sizeof(frames));
 	result = old_bagValue(self, cmd, error);
 	returned[COUNT_bagValue]++;
-	/*
-	 * The key, and NOT by asking the AMSBagValue to describe itself. That is what the first version
-	 * did, and it aborted both daemons: appstored went from one start a session to five, each
-	 * ending in SIGABRT through std::terminate, from the run that introduced it (075028) onwards.
-	 * -description on this object at this moment raises, nothing catches it, and the process dies.
-	 * A plain -key is an NSString and safe to print; if there is none, the key is simply unknown.
-	 */
 	{
 		SEL key_sel = sel_registerName("key");
 		id key = class_getInstanceMethod(object_getClass(self), key_sel) != NULL ?
@@ -5280,13 +4982,11 @@ maybe_log_response(id result)
 	if (result == NULL) {
 		return;
 	}
-	/* Case 1: the result is raw NSData -- log it if it is a small structured body. */
 	if (((char (*)(id, SEL, SEL))objc_msgSend)(result, respondsSel, sel_registerName("bytes"))
 	    && ((char (*)(id, SEL, SEL))objc_msgSend)(result, respondsSel, sel_registerName("length"))) {
 		log_small_body(result);
 		return;
 	}
-	/* Case 2: the result wraps a body under -data (AMSURLResponse-like). */
 	if (((char (*)(id, SEL, SEL))objc_msgSend)(result, respondsSel, sel_registerName("data"))) {
 		id data = ((id (*)(id, SEL))objc_msgSend)(result, sel_registerName("data"));
 
@@ -5415,7 +5115,7 @@ new_copyURLRequest(id self, SEL _cmd)
 			ssv_anisette(mut, &error);
 			say("hakios: store: ran SSVAnisetteAddHeadersToURLRequest on the apiToken request (error %p)\n",
 			    (void *)error);
-			CFRelease((CFTypeRef)request);	/* copyURLRequest returned +1; hand the caller mut's +1 instead */
+			CFRelease((CFTypeRef)request);
 			return mut;
 		}
 	}
@@ -5687,10 +5387,10 @@ image_added(__unused const struct mach_header *header, __unused intptr_t image_s
 	if (watch_only) {
 		return;
 	}
-	hook_fairplay();                /* as soon as AppleMediaServices is there, before it runs */
-	hook_bootstrap();               /* ... and trace the store bootstrap phases (AppStore, if asked) */
-	hook_ams_log();                 /* ... and the logging call that kills appstored, once its framework is in */
-	hook_first_unlock();            /* ... and the question jetpackassetd will not start without */
+	hook_fairplay();
+	hook_bootstrap();
+	hook_ams_log();
+	hook_first_unlock();
 	for (size_t i = 0; i < sizeof(replacements) / sizeof(replacements[0]); i++) {
 		struct replacement *r = &replacements[i];
 		Class cls;
@@ -5698,7 +5398,7 @@ image_added(__unused const struct mach_header *header, __unused intptr_t image_s
 		IMP original;
 
 		if (g_absinthe_only && strcmp(r->class_name, "ISAMSBagShim") != 0) {
-			continue;               /* amsaccountsd: only the absinthe-requests row, nothing else */
+			continue;
 		}
 		if (r->done || (cls = objc_getClass(r->class_name)) == NULL) {
 			continue;
@@ -5708,15 +5408,8 @@ image_added(__unused const struct mach_header *header, __unused intptr_t image_s
 
 		method = r->class_method ? class_getClassMethod(cls, selector) : class_getInstanceMethod(cls, selector);
 		if (method == NULL) {
-			continue;               /* the class is there, the selector is not */
+			continue;
 		}
-		/*
-		 * class_getInstanceMethod walks up: a method this class only INHERITS is the superclass's,
-		 * and method_setImplementation on it would replace it for every class that inherits it as
-		 * well -- for NSObject, that is every object in the daemon. appstored restarted 31 times in
-		 * a run before this check was here, and said nothing on its way out (an ObjC exception ends
-		 * in abort(), which the fault reporter did not watch for either; now it does).
-		 */
 		if (super != NULL && method == (r->class_method ? class_getClassMethod(super, selector) :
 		    class_getInstanceMethod(super, selector))) {
 			r->done = true;
@@ -5742,37 +5435,16 @@ hakios_store_init(void)
 	const char *name = getprogname();
 	size_t length = 0;
 
-	/*
-	 * Both of them: appstored holds the bag, but AppStore.app has an AppleMediaServices of its own
-	 * and blocks in the same FairPlay lookup -- with the daemon unjammed and the app not, the
-	 * daemon fetches its bag and the screen still says LOADING, which is exactly what the first run
-	 * of the FairPlay answer showed.
-	 */
-	/*
-	 * (amsaccountsd also carries this library but is left untouched: running even the absinthe-only
-	 * path there made the App Store catalog stop connecting, so that experiment is reverted.)
-	 */
-	/*
-	 * And accountsd, but only to be looked at: appstored's account query to it times out after two
-	 * seconds and the connection it makes next never returns, while accountsd serves other clients in
-	 * the same run. Nothing of ours is replaced there -- this library hooks ACAccountStore, which is
-	 * accountsd's own job -- so it only names the services it connects to and dumps its threads.
-	 */
 	if (name != NULL && strcmp(name, "accountsd") == 0) {
 		pthread_t watcher;
 
-		watch_only = true;      /* the periodic report calls image_added again: it must not replace anything */
+		watch_only = true;
 
 		slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 		who = name;
 		say("hakios: store(%s): ours is in, to watch only: no method of this process is replaced\n", name);
 		watch_account_types();
 		grant_account_access();
-		/*
-		 * ... and, when asked, the two doors NSError is made through, so that the refusal the client
-		 * reports ("Error returned from daemon: com.apple.accounts Code=9") is named by its maker's
-		 * frames. This process replaces nothing else, so these go in by hand.
-		 */
 		if (knob("HAKIOS_NAME_THE_REFUSAL") != NULL && *knob("HAKIOS_NAME_THE_REFUSAL") != '0') {
 			Class error = objc_getClass("NSError");
 			Method w = error != Nil ? class_getClassMethod(error,
@@ -5790,11 +5462,6 @@ hakios_store_init(void)
 			}
 			say("hakios: store: every error this daemon makes will name its maker\n");
 		}
-		/*
-		 * ... and the refusal is made HERE, inside this daemon, by AMS's own code -- the frames say
-		 * so. The table that would have replaced it is not installed in this process, so the one
-		 * method that matters goes in by hand.
-		 */
 		if (knob("HAKIOS_FEED_LOCAL_ACCOUNT") != NULL && *knob("HAKIOS_FEED_LOCAL_ACCOUNT") != '0') {
 			one_grant(objc_getClass("AMSBagActiveAccountProvider"),
 			    "_handleFetchedLocalAccount:fetchError:mustContainStorefront:mediaType:error:",
@@ -5802,8 +5469,6 @@ hakios_store_init(void)
 			say("hakios: store: a refused local account will be answered with the one that exists\n");
 		}
 		if (knob("HAKIOS_MAKE_TYPES") != NULL) {
-			/* the accessor has to be hooked before the daemon first hands a connection out, which is
-			 * long before the thread below wakes up to want one */
 			remember_database_connection();
 		}
 		hook_mach_services();
@@ -5812,13 +5477,6 @@ hakios_store_init(void)
 		}
 		return;
 	}
-	/*
-	 * akd (AuthKit), to WATCH ONLY. The App Store bootstrap blocks in a synchronous AMS->AuthKit
-	 * authorization (thread 2 in mach_msg forever, com.apple.ak.auth.xpc, with AppSSO -1000 beside it).
-	 * Carry the library here to see whether akd is itself blocked -- and on what -- or idle while the
-	 * app waits: it names the services akd talks to (HAKIOS_NAME_SERVICES) and dumps akd's threads every
-	 * minute. Nothing of ours is replaced in akd; this is a probe, not an answer.
-	 */
 	if (name != NULL && strcmp(name, "akd") == 0) {
 		pthread_t watcher;
 
@@ -5832,19 +5490,6 @@ hakios_store_init(void)
 		}
 		return;
 	}
-	/*
-	 * jetpackassetd as well: the App Store's pages are JetPacks, and JetEngine asks that daemon for them
-	 * (it answers the app's "prewarm" with "success" and takes its "initialize"), but the daemon itself
-	 * fetches over the network with a bag of its own -- so it needs the same storefront answered, and its
-	 * requests and errors are worth the same table as the store's.
-	 */
-	/*
-	 * amsaccountsd as well. "Local account not found" reaches the App Store as an error decoded from an
-	 * XPC reply -- it is not made in the app at all, it is what the daemon on the other side answers --
-	 * and the daemon the app asks is com.apple.xpc.amsaccountsd. An account made inside the app is
-	 * therefore invisible to the question that matters; the answer has to be given where the question
-	 * is asked.
-	 */
 	if (name == NULL || (strcmp(name, "appstored") != 0 && strcmp(name, "AppStore") != 0
 	    && strcmp(name, "jetpackassetd") != 0 && strcmp(name, "amsaccountsd") != 0)) {
 		return;
@@ -5852,16 +5497,10 @@ hakios_store_init(void)
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	watch_for_faults();
 	name_uncaught_exceptions();
-	hook_fairplay();                /* first of all: the one call that never comes back */
-	hook_ams_log();                 /* ... and, if its framework is already in, the call that kills appstored */
-	hook_first_unlock();            /* ... and the first-unlock question, which MobileKeyBag always answers */
+	hook_fairplay();
+	hook_ams_log();
+	hook_first_unlock();
 	{
-		/*
-		 * The storefront, and whether anything is replaced at all, from the phone (see knob()).
-		 * HAKIOS_NO_HOOKS=1 makes this process a watcher: the same library, the same lines on the
-		 * console, and not one method of the process changed -- the control for every answer this
-		 * library gives, without building an image for it.
-		 */
 		const char *wanted = knob("HAKIOS_STOREFRONT");
 		const char *nothing = knob("HAKIOS_NO_HOOKS");
 
@@ -5887,5 +5526,5 @@ hakios_store_init(void)
 		}
 	}
 	hook_mach_services();
-	_dyld_register_func_for_add_image(image_added);         /* also called for every image already there */
+	_dyld_register_func_for_add_image(image_added);
 }

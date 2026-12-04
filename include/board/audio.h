@@ -55,18 +55,18 @@ bool hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
 void hakios_audio_init(void);
 void hakios_speaker_init(void);        /* boot-arg speaker_probe=N: a look at the phone's speaker amplifiers */
 void hakios_camera_init(void);         /* boot-arg cam=N: the phone's cameras (bsd/dev/board/camera.c) */
-void hakios_camera_quiesce(void);      /* whatever of them was switched on, off: at the run's end and on a panic's way out */
+void hakios_camera_quiesce(void);
 
 /*
  * The phone's speakers (bsd/dev/board/speaker.c): its two Awinic amplifiers, set up as
  * Android's driver sets them up, from Android's own configuration file (see there).
  */
-bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);       /* found, reset, configured: powered down, muted */
-bool hakios_speaker_start(void);       /* powered up and unmuted at the lowest volume: only while the I2S clock runs */
-bool hakios_speaker_volume(uint32_t below, uint32_t step_ms); /* below Android's level, in eighths of a dB; 6 dB a step */
-bool hakios_speaker_healthy(void);     /* no fault reported; on one, both are powered down at once */
-void hakios_speaker_stop(void);        /* faded out, muted, powered down, in Android's order */
-void hakios_speaker_quiesce(void);     /* powered down at once, without sleeping: on a panic's way out */
+bool hakios_speaker_prepare(const uint8_t *acf, uint64_t size);
+bool hakios_speaker_start(void);
+bool hakios_speaker_volume(uint32_t below, uint32_t step_ms);
+bool hakios_speaker_healthy(void);
+void hakios_speaker_stop(void);
+void hakios_speaker_quiesce(void);
 /* the amplifiers' own temperature and battery voltage read (every second while they play): the reduction they call for */
 uint32_t hakios_speaker_monitor(bool tell);
 
@@ -74,23 +74,23 @@ uint32_t hakios_speaker_monitor(bool tell);
  * The speakers' guard (bsd/dev/board/guard.c): what the samples go through in the feeder on their
  * way to the amplifiers, for want of the DSP's speaker protection. Levels in eighths of a dB.
  */
-#define HAKIOS_GUARD_SILENT    0xffffffffu     /* the amplifiers are off: nothing reaches the speakers */
+#define HAKIOS_GUARD_SILENT    0xffffffffu
 struct hakios_guard_report {
-	uint32_t blocks, rms_blocks, fast_blocks, slow_blocks;  /* blocks done, and in how many each average held the level down */
-	uint32_t limited_frames;        /* frames in which the peak limiter turned the level down */
-	uint32_t peak_in, peak_out;     /* the largest sample that came in and that went out */
-	uint32_t least_peak_gain;       /* the peak limiter's least gain, in 1/65536 */
-	uint64_t least_gain, gain;      /* the power guard's (with the monitor's) least gain and the latest, Q30 */
-	uint64_t rms, fast, slow;       /* the averages now, the louder speaker's: Q30 of a full-scale square wave at Android's level */
+	uint32_t blocks, rms_blocks, fast_blocks, slow_blocks;
+	uint32_t limited_frames;
+	uint32_t peak_in, peak_out;
+	uint32_t least_peak_gain;
+	uint64_t least_gain, gain;
+	uint64_t rms, fast, slow;
 };
-#define HAKIOS_GUARD_MAX_GAIN  (12 * 8)        /* the most gain before the guard: 12 dB */
-void hakios_guard_configure(bool hpf, uint32_t gain);         /* the high-pass filter; `gain' before everything */
-void hakios_guard_attenuation(uint32_t below);                 /* the amplifiers' level under Android's (or HAKIOS_GUARD_SILENT):
-                                                                 * what the limits are reckoned from */
-void hakios_guard_monitor(uint32_t below);                     /* a reduction asked for by hakios_speaker_monitor() */
-void hakios_guard_process(int16_t *frames, uint32_t count);    /* stereo frames, in place */
-void hakios_guard_take_report(struct hakios_guard_report *report);   /* what happened since the last call */
-int hakios_guard_decibels(uint64_t ratio);                     /* 10 log10 of a Q30 ratio, in tenths of a dB */
+#define HAKIOS_GUARD_MAX_GAIN  (12 * 8)
+void hakios_guard_configure(bool hpf, uint32_t gain);
+void hakios_guard_attenuation(uint32_t below);
+
+void hakios_guard_monitor(uint32_t below);
+void hakios_guard_process(int16_t *frames, uint32_t count);
+void hakios_guard_take_report(struct hakios_guard_report *report);
+int hakios_guard_decibels(uint64_t ratio);
 /* boot-arg rec_sound_fed=1: the recording (rec_sound=N) has what the guard let through instead of what Darwin wrote */
 bool hakios_audio_recording_fed(void);
 void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
@@ -103,7 +103,7 @@ void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
  * takes it (returns true). The handler is called on the link's thread and must not wait.
  */
 struct hakios_apr_answer {
-	uint32_t opcode, token, length;         /* length: of the payload, in bytes */
+	uint32_t opcode, token, length;
 	uint32_t words[64];
 };
 typedef bool (*hakios_apr_events_t)(uint8_t service, uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload,
@@ -128,12 +128,12 @@ struct qmi_elem_info;
 bool hakios_adsp_qmi_server(uint32_t service, uint32_t version_instance, uint32_t *node, uint32_t *port);
 int hakios_adsp_qmi_request(uint32_t node, uint32_t port, uint16_t message, const struct qmi_elem_info *request_ei,
     const void *request, const struct qmi_elem_info *response_ei, void *response);
-const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);        /* /fw/name, read whole; give back with: */
+const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);
 void hakios_adsp_fw_free(const uint8_t *data, uint64_t size);
 
 void hakios_sound_dsp_up(void);        /* the DSP's audio services are up (adsp=1): boot-arg sound=N begins */
-void hakios_sound_dsp_down(void);      /* before the DSP is shut down at the run's end: everything of the sound's stopped */
-void hakios_sound_quiesce(void);       /* on a panic's way out: the amplifiers off, without sleeping */
+void hakios_sound_dsp_down(void);
+void hakios_sound_quiesce(void);
 /* the microphones' part of the memory the DSP sees (board/sound.c): false if it cannot be had; given back with _put() */
 bool hakios_audio_dsp_memory(uintptr_t *memory, uint64_t *dsp_address, uint32_t *bytes);
 void hakios_audio_dsp_memory_put(void);
@@ -142,7 +142,7 @@ void hakios_adsp_apr_events_second(hakios_apr_events_t handler);
 /* boot-arg rec_sound_mic=1: the recording (rec_sound=N) has what the microphone hears (given with hakios_audio_record_fed()) */
 bool hakios_audio_recording_mic(void);
 void hakios_mic_dsp_up(void);          /* the DSP's audio services are up (adsp=1): boot-arg mic=N begins */
-void hakios_mic_dsp_down(void);        /* before the DSP is shut down at the run's end: what the microphones' path asked for given back */
+void hakios_mic_dsp_down(void);
 #endif
 
 #endif /* _SYS_HAKIOS_AUDIO_H_ */

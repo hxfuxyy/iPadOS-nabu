@@ -25,18 +25,18 @@ struct dsi_model {
 	uint32_t version, ctrl, status, dma_ctrl, length, tpg, int_enables, int_status;
 	uint32_t fifo[16];
 	unsigned fifo_n;
-	bool deaf;                      /* never says a command was sent */
-	unsigned reads_since_clear;     /* (video mode: a frame ends a few reads after VIDEO_DONE was cleared) */
-	unsigned busy_reads;            /* (command mode: so many reads of STATUS busy after a command) */
+	bool deaf;
+	unsigned reads_since_clear;
+	unsigned busy_reads;
 	/* what the panel was sent */
 	uint32_t sent[4096];
 	unsigned sent_n;
-	unsigned errors;                /* something done out of the protocol */
+	unsigned errors;
 	char error[160];
 	unsigned accesses;
-	unsigned writes;                /* writes into the controller's registers */
+	unsigned writes;
 	bool cmd_mode_during_send;
-	bool to_be_emptied, reset_asked;        /* the FIFO after a command: reset before the next */
+	bool to_be_emptied, reset_asked;
 } m;
 
 struct clock_model {
@@ -74,7 +74,6 @@ model_trigger(void)
 	if (m.dma_ctrl & (1u << 26)) {
 		model_error("triggered in low power mode: a panel takes its brightness at high speed");
 	}
-	/* a command goes between two frames: after one's end (video), not while one is on its way (command) */
 	if ((m.ctrl & 2) && !(m.int_status & 0x10000)) {
 		model_error("triggered in the middle of a frame (video mode)");
 	}
@@ -102,7 +101,7 @@ model_trigger(void)
 		if (wc != 3 || (b[3] & 0x40) == 0 || b[4] != 0x51) {
 			model_error("long write that is not 0x51 with two bytes");
 		}
-		m.sent[m.sent_n++ % 4096] = (uint32_t)b[5] << 8 | b[6];     /* the panels here: MSB first (0: dark) */
+		m.sent[m.sent_n++ % 4096] = (uint32_t)b[5] << 8 | b[6];
 	} else if (type == 0x15) {
 		if (b[0] != 0x51) {
 			model_error("short write that is not 0x51");
@@ -113,7 +112,7 @@ model_trigger(void)
 	}
 	m.fifo_n = 0;
 	if (!m.deaf) {
-		m.int_status |= 1;              /* CMD_MODE_DMA_DONE */
+		m.int_status |= 1;
 	}
 	m.busy_reads = 3;
 }
@@ -135,7 +134,7 @@ hakios_test_rd(vm_offset_t a)
 		case 0x03c: return m.dma_ctrl;
 		case 0x110:
 			if ((m.ctrl & 2) && !(m.int_status & 0x10000) && ++m.reads_since_clear > 3) {
-				m.int_status |= 0x10000;        /* the frame ends */
+				m.int_status |= 0x10000;
 			}
 			return m.int_status | m.int_enables;
 		default: return 0;
@@ -179,7 +178,7 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 			}
 			return;
 		case 0x110:
-			m.int_status &= ~(v & status_bits);     /* written 1: cleared */
+			m.int_status &= ~(v & status_bits);
 			m.int_enables = v & ~status_bits;
 			if (v & 0x10000) {
 				m.reads_since_clear = 0;
@@ -213,7 +212,7 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 		return;
 	}
 	if (a == DISPCC_BASE + c.ahb_offset) {
-		c.ahb = v & 1 ? v & ~0x80000000u : v | 0x80000000u;     /* on when asked */
+		c.ahb = v & 1 ? v & ~0x80000000u : v | 0x80000000u;
 		return;
 	}
 	model_error("write to a register the driver has no business with");
@@ -222,7 +221,7 @@ hakios_test_wr(vm_offset_t a, uint32_t v)
 vm_offset_t
 ml_io_map(vm_offset_t phys, vm_size_t size __unused)
 {
-	return phys;            /* (an address of the model's: hakios_test_rd/wr tell them apart) */
+	return phys;
 }
 
 /* ---- the driver, and the board table it reads (devices/, through tools/boards.py) -------------- */
@@ -269,10 +268,10 @@ phone(const char *name, bool video)
 {
 	board = name;
 	m.version = 0x20050000;
-	m.ctrl = video ? 0x1f3 : 0x1f5;         /* on, lanes, video or command */
-	c.gcc_disp_ahb = 0x8000000b & ~1u;      /* (as the firmware leaves it: asked off) */
+	m.ctrl = video ? 0x1f3 : 0x1f5;
+	c.gcc_disp_ahb = 0x8000000b & ~1u;
 	c.gdsc = 0x80000000;
-	c.ahb = 0x80000000;                     /* off */
+	c.ahb = 0x80000000;
 	c.gdsc_offset = strcmp(name, "phone-cmd") == 0 ? 0x3000 : 0x1004;
 	c.ahb_offset = strcmp(name, "phone-cmd") == 0 ? 0x2080 : 0x1050;
 }
@@ -295,14 +294,13 @@ command_panel(void)
 	set("level", 1000);
 	WAIT_FOR(last_sent() == 2047, 2000);
 	CHECK(last_sent() == 2047, "full: %u", last_sent());
-	WAIT_FOR(get("raw") == 2047, 1000);     /* (the driver notes it once the controller says it was sent) */
+	WAIT_FOR(get("raw") == 2047, 1000);
 	CHECK(get("shown") == 1000, "shown %u", get("shown"));
 	CHECK(get("raw") == 2047, "raw %u", get("raw"));
 	set("level", 0);
 	WAIT_FOR(last_sent() == 1, 2000);
 	CHECK(last_sent() == 1, "lowest: %u", last_sent());
 	settle();
-	/* the ramp went down in steps, not in one jump, and never out of the panel's range */
 	CHECK(m.sent_n >= 4, "%u commands", m.sent_n);
 	for (unsigned i = 0; i < m.sent_n; i++) {
 		CHECK(m.sent[i] >= 1 && m.sent[i] <= 2047, "command %u: %u", i, m.sent[i]);
@@ -318,7 +316,7 @@ command_panel(void)
 static void
 setup_put_back(void)
 {
-	const uint32_t left = (3u << 30) | (1u << 26) | 0x55;   /* broadcast to both controllers, low power, and more */
+	const uint32_t left = (3u << 30) | (1u << 26) | 0x55;
 
 	phone("phone-cmd", false);
 	m.dma_ctrl = left;
@@ -559,12 +557,11 @@ asked_just_before_it_sleeps(void)
 	hakios_backlight_init();
 	WAIT_FOR(m.sent_n >= 1 && get("shown") == 500, 1000);
 	settle();
-	fake_before_wait = ask_for_300;         /* the next time the thread has nothing to do and goes to sleep for good */
+	fake_before_wait = ask_for_300;
 	set("level", 600);
 	EVENTUALLY(fake_before_wait == NULL, 5000, "the thread came to sleep once 600 was shown");
 	EVENTUALLY(get("shown") == 300 && last_sent() == bl_level_to_raw(300, 1, 2047), 5000, "and what was asked for in that moment is shown: %u",
 	    get("shown"));
-	/* the same moment with the display switched off: switched on again just before the thread sleeps, it is lit */
 	settle();
 	fake_before_wait = display_on;
 	set("power", 0);
@@ -586,18 +583,18 @@ automatic_brightness(void)
 	set("auto", 1);
 	WAIT_FOR(get("shown") == 60, 8000);
 	CHECK(get("shown") == 60, "dark room: %u", get("shown"));
-	set("lux", 30000000);                   /* sunlight */
+	set("lux", 30000000);
 	usleep(150000);
 	CHECK(get("shown") > 60 && get("shown") < 1000, "brightening, not jumping: %u", get("shown"));
 	WAIT_FOR(get("shown") == 1000, 4000);
 	CHECK(get("shown") == 1000, "sun: %u", get("shown"));
-	set("lux", 27000000);                   /* a cloud: within the hysteresis */
+	set("lux", 27000000);
 	usleep(300000);
 	CHECK(get("shown") == 1000, "a flicker is not followed: %u", get("shown"));
-	set("lux", 300000);                     /* an office */
+	set("lux", 300000);
 	WAIT_FOR(get("shown") == 530, 10000);
 	CHECK(get("shown") == 530, "office: %u", get("shown"));
-	set("level", 730);                      /* the user wants it brighter */
+	set("level", 730);
 	WAIT_FOR(get("shown") == 730, 4000);
 	CHECK(get("offset") == 200, "offset %d", (int)get("offset"));
 	CHECK(get("shown") == 730, "office, brighter: %u", get("shown"));
@@ -620,17 +617,17 @@ display_power(void)
 	hakios_backlight_init();
 	lit = bl_level_to_raw(600, 1, 2047);
 	WAIT_FOR(last_sent() == lit, 1000);
-	set("power", 0);                        /* the side button */
+	set("power", 0);
 	WAIT_FOR(last_sent() == 0, 1000);
 	CHECK(last_sent() == 0 && get("shown") == 0, "dark: %u", last_sent());
-	set("level", 900);                      /* (moved while dark: kept for later, nothing sent) */
+	set("level", 900);
 	usleep(200000);
 	CHECK(last_sent() == 0, "still dark: %u", last_sent());
 	set("power", 1);
 	WAIT_FOR(last_sent() == bl_level_to_raw(900, 1, 2047), 2000);
 	CHECK(last_sent() == bl_level_to_raw(900, 1, 2047), "lit again at the new level: %u", last_sent());
-	set("power", 2);                        /* the idle timer's dimming */
-	WAIT_FOR(last_sent() == bl_level_to_raw(150, 1, 2047), 2000);    /* (shown moves first, the command follows) */
+	set("power", 2);
+	WAIT_FOR(last_sent() == bl_level_to_raw(150, 1, 2047), 2000);
 	CHECK(get("shown") == 150 && last_sent() == bl_level_to_raw(150, 1, 2047), "dimmed: %u", last_sent());
 	set("power", 1);
 	WAIT_FOR(get("shown") == 900, 2000);

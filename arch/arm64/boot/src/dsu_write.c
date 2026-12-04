@@ -26,7 +26,7 @@ static int dsu_map_write(efi_block_io *data, const struct dsu_map *map, uint64_t
 		print("dsu: patch at %x of %d bytes: not whole blocks inside the image\n", offset, n);
 		return 0;
 	}
-	/* Preflight ALL pieces before the first physical write. */
+
 	uint64_t total = 0;
 	for (unsigned x = 0; x < map->n; x++) {
 		uint64_t sector = map->extent[x].sector, count = map->extent[x].count;

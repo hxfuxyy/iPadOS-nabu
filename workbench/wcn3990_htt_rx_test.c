@@ -103,7 +103,7 @@ main(void)
 	assert(wcn3990_le32(arena + WCN3990_HTT_BUFFERS + WCN3990_HTT_RX_ATTENTION) == 0);
 
 	complete_open_frame(0);
-	wcn3990_station_data_rx(event, sizeof(event)); /* slot 1 still has no DONE bit */
+	wcn3990_station_data_rx(event, sizeof(event));
 	assert(wcn3990_dma.htt_rx_fault && delivered == 2 && wcn3990_dma.htt_rx_index == 1);
 	assert(wcn3990_le32(arena + WCN3990_HTT_BUFFERS + WCN3990_HTT_RX_ATTENTION) == WCN3990_HTT_RX_DONE);
 

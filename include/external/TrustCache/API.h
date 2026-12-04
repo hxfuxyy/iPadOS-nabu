@@ -33,19 +33,15 @@ trustCacheInitializeRuntime(TrustCacheRuntime_t *runtime,
                             bool allowLegacyTC,
                             const img4_runtime_t *image4RT)
 {
-    /* Zero out everything */
     memset(runtime, 0, sizeof(*runtime));
     memset(mutableRT, 0, sizeof(*mutableRT));
 
-    /* Set the mutable runtime pointer */
     runtime->mutableRT = mutableRT;
 
-    /* Setup trust cache type permissions */
     runtime->allowSecondStaticTC = allowSecondStaticTC;
     runtime->allowEngineeringTC = allowEngineeringTC;
     runtime->allowLegacyTC = allowLegacyTC;
 
-    /* Set the image4 runtime */
     runtime->image4RT = image4RT;
 }
 
@@ -185,4 +181,4 @@ trustCacheQueryGetConstraintCategory(const TrustCacheQueryToken_t *queryToken,
                                      uint8_t *constraintCategoryRet);
 
 __END_DECLS
-#endif /* libTrustCache_API_h */
+#endif

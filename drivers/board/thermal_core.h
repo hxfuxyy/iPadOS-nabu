@@ -19,7 +19,7 @@ uint32_t hakios_thermal_step(uint32_t *of);
 bool hakios_cpufreq_thermal_range(unsigned domain, uint32_t *top, uint32_t *floor);
 #endif
 
-#define TH_NONE                 (-2730)         /* no reading */
+#define TH_NONE                 (-2730)
 #define TH_PLAUSIBLE_LOW        (-400)
 #define TH_PLAUSIBLE_HIGH       1500
 
@@ -110,4 +110,4 @@ th_backlight_cap(uint32_t step, uint32_t most, uint32_t lowest)
 	return 1000 - (1000 - lowest) * step / most;
 }
 
-#endif /* _HAKIOS_THERMAL_CORE_H */
+#endif

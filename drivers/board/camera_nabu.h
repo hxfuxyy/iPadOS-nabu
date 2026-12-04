@@ -76,7 +76,7 @@ nabu_vdig_on(void)
 			}
 		}
 	}
-	spin_us(135); /* stock fixed regulator's enable-ramp-delay */
+	spin_us(135);
 	return true;
 }
 
@@ -190,7 +190,7 @@ nabu_camera_down(void)
 	if (nabu_pins_saved) {
 		mclk_off();
 	}
-	/* Restore the enable bit first if it was clear, then restore the GPIO controls. */
+
 	for (unsigned i = sizeof(pgpio_which); i-- != 0;) {
 		uint8_t bit = 1u << i;
 
@@ -233,7 +233,7 @@ nabu_camera_power(const struct nabu_sensor *sensor)
 	nabu_gcc_on = true;
 	wr(gcc + NABU_GCC_CAMERA_AHB, nabu_saved_ahb | 1);
 	wr(gcc + NABU_GCC_CAMERA_XO, nabu_saved_xo | 1);
-	spin_us(10); /* GCC uses BRANCH_HALT_DELAY here (external NoC parent). */
+	spin_us(10);
 	if (!(rd(gcc + NABU_GCC_CAMERA_AHB) & 1) || !(rd(gcc + NABU_GCC_CAMERA_XO) & 1)) {
 		say("camera: GCC camera AHB or XO gate did not enable\n");
 		return false;
@@ -251,7 +251,7 @@ nabu_camera_power(const struct nabu_sensor *sensor)
 	if (!nabu_vio(true)) {
 		return false;
 	}
-	/* The VANA switches are fed by the shared PM8150L BOB. VDIG's input is stub S4A. */
+
 	nabu_gpio_output(sensor->vana_gpio, nabu_saved_vana_cfg, true);
 	wait_ms(1);
 	say("camera: %s VANA enable GPIO%u asserted (shared BOB feed)\n", hw->name, sensor->vana_gpio);
@@ -268,11 +268,9 @@ nabu_camera_power(const struct nabu_sensor *sensor)
 static void
 nabu_camera_identify(const struct nabu_sensor *sensor)
 {
-	/* Sensor strap addresses from OmniVision/Linux module references, in 7-bit form. */
 	static const uint8_t addresses[] = { 0x36, 0x10 };
 	const uint8_t reg[] = { 0x30, 0x0a };
 
-	/* Take the CCI pins in GPIO mode, as the other camera path does. */
 	struct bus bus = { .name = hw->bus_name, .pins = { .sda = hw->sda, .scl = hw->scl, .claim_egpio = true } };
 
 	for (unsigned i = 0; i < sizeof(addresses); i++) {

@@ -23,4 +23,4 @@ extern void loader_return(void);
 extern dev_t mdevlookup(int devid);
 extern int mdevgetkernelrange(dev_t dev, vm_offset_t *base, uint64_t *size);
 
-#endif /* _HAKIOS_KERNEL_H */
+#endif

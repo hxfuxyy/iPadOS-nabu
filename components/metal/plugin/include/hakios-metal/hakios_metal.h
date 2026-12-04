@@ -28,7 +28,7 @@ typedef struct hakios_metal_queue hakios_metal_queue;
 typedef struct hakios_metal_cb hakios_metal_cb;
 
 enum hakios_metal_status {
-	HAKIOS_METAL_NOT_ENQUEUED = 0,  /* as MTLCommandBufferStatus numbers them */
+	HAKIOS_METAL_NOT_ENQUEUED = 0,
 	HAKIOS_METAL_ENQUEUED = 1,
 	HAKIOS_METAL_COMMITTED = 2,
 	HAKIOS_METAL_SCHEDULED = 3,
@@ -45,12 +45,12 @@ enum hakios_metal_function_type {
 
 /* what a compiled kernel binds (the plug-in's reflection, and what the encoder must be given) */
 enum hakios_metal_resource_kind {
-	HAKIOS_METAL_RESOURCE_CONSTANT_BUFFER = 0,   /* [[buffer(n)]] of constant address space */
-	HAKIOS_METAL_RESOURCE_DEVICE_BUFFER = 1,     /* [[buffer(n)]] of device address space */
+	HAKIOS_METAL_RESOURCE_CONSTANT_BUFFER = 0,
+	HAKIOS_METAL_RESOURCE_DEVICE_BUFFER = 1,
 	HAKIOS_METAL_RESOURCE_THREADGROUP_BUFFER = 2,
-	HAKIOS_METAL_RESOURCE_TEXTURE = 3,           /* [[texture(n)]] declared read or sample: sampled through the texture table */
-	HAKIOS_METAL_RESOURCE_IMAGE = 4,             /* [[texture(n)]] declared write or read_write: stored through an IBO slot */
-	HAKIOS_METAL_RESOURCE_SAMPLER = 5,           /* [[sampler(m)]] */
+	HAKIOS_METAL_RESOURCE_TEXTURE = 3,
+	HAKIOS_METAL_RESOURCE_IMAGE = 4,
+	HAKIOS_METAL_RESOURCE_SAMPLER = 5,
 };
 
 /* Textures: MTLTextureType, MTLPixelFormat, MTLTextureUsage and MTLSamplerDescriptor's fields are passed as Metal's own
@@ -86,7 +86,7 @@ hakios_metal_library *hakios_metal_library_open(const void *data, size_t size);
 void hakios_metal_library_free(hakios_metal_library *library);
 unsigned hakios_metal_library_count(hakios_metal_library *library);
 const char *hakios_metal_library_name(hakios_metal_library *library, unsigned i);
-int hakios_metal_library_type(hakios_metal_library *library, unsigned i);   /* enum hakios_metal_function_type */
+int hakios_metal_library_type(hakios_metal_library *library, unsigned i);
 
 /* FUNCTION of LIBRARY compiled for this GPU (AIR to NIR to ir3, here); NULL with the reason: no such function, not a
  * compute kernel, the front end's or ir3's refusal by name, or no compiler in this build */
@@ -123,7 +123,7 @@ void hakios_metal_kernel_threadgroup_size(hakios_metal_kernel *kernel, unsigned 
 /* MTLComputePipelineState's numbers: the most threads a threadgroup may have, and a SIMD group's width */
 unsigned hakios_metal_kernel_max_threads(hakios_metal_kernel *kernel);
 unsigned hakios_metal_kernel_execution_width(hakios_metal_kernel *kernel);
-unsigned hakios_metal_kernel_threadgroup_memory(hakios_metal_kernel *kernel);   /* bytes it declares statically */
+unsigned hakios_metal_kernel_threadgroup_memory(hakios_metal_kernel *kernel);
 
 /* a texture of the GPU's own layout (linear rows of hakios_metal_texture_bytes_per_row bytes, the memory behind them a
  * buffer the command buffers keep alive while they use it) */
@@ -147,7 +147,7 @@ unsigned hakios_metal_texture_levels(hakios_metal_texture *texture);
  * into a texture of one sample, pixel for pixel */
 hakios_metal_texture *hakios_metal_texture_new_multisample(hakios_metal_device *device, unsigned pixel_format, unsigned width,
     unsigned height, unsigned samples, unsigned usage);
-unsigned hakios_metal_texture_samples(hakios_metal_texture *texture);   /* 1, or a multisample texture's count */
+unsigned hakios_metal_texture_samples(hakios_metal_texture *texture);
 /* -newTextureWithDescriptor:iosurface:plane: -- the texture's rows are IOSurface SURFACE_ID's pixels (the kernel's
  * surface buffer: drawing into it draws into what the display or another program reads), PIXEL_FORMAT, WIDTH, HEIGHT
  * and USAGE as for hakios_metal_texture_new. NULL with the reason: no such surface, a plane other than 0, a size past
@@ -182,14 +182,14 @@ int hakios_metal_texture_plan_bytes(unsigned type, unsigned pixel_format, unsign
     unsigned samples, unsigned usage, uint64_t *bytes);
 /* the bytes of memory TEXTURE's layout takes (MTLResource.allocatedSize); a view answers with its parent's memory */
 uint64_t hakios_metal_texture_allocated_bytes(hakios_metal_texture *texture);
-unsigned hakios_metal_texture_iosurface(hakios_metal_texture *texture);   /* its IOSurface's ID, 0 for a texture of its own */
+unsigned hakios_metal_texture_iosurface(hakios_metal_texture *texture);
 /* what an argument buffer holds for TEXTURE or SAMPLER (MTLTexture/MTLSamplerState.gpuResourceID): never 0, and found
  * again by a draw or dispatch reading the argument buffer while the object lives. A buffer's is its GPU address. */
 uint64_t hakios_metal_texture_resource_id(hakios_metal_texture *texture);
 uint64_t hakios_metal_sampler_resource_id(hakios_metal_sampler *sampler);
 void hakios_metal_texture_free(hakios_metal_texture *texture);
-void *hakios_metal_texture_contents(hakios_metal_texture *texture);        /* the GPU's rows, write-combined */
-uint64_t hakios_metal_texture_bytes_per_row(hakios_metal_texture *texture); /* the GPU's pitch (MTLTexture.bufferBytesPerRow) */
+void *hakios_metal_texture_contents(hakios_metal_texture *texture);
+uint64_t hakios_metal_texture_bytes_per_row(hakios_metal_texture *texture);
 uint64_t hakios_metal_texture_gpu_address(hakios_metal_texture *texture);
 unsigned hakios_metal_texture_width(hakios_metal_texture *texture);
 unsigned hakios_metal_texture_height(hakios_metal_texture *texture);
@@ -220,7 +220,7 @@ hakios_metal_texture *hakios_metal_texture_new_cube(hakios_metal_device *device,
  * cube or cube array, six a cube */
 hakios_metal_texture *hakios_metal_texture_new_layered(hakios_metal_device *device, unsigned type, unsigned pixel_format, unsigned width,
     unsigned height, unsigned layers, unsigned levels, unsigned usage);
-unsigned hakios_metal_texture_depth(hakios_metal_texture *texture);   /* a 3D texture's slices, a 2D array's layers, else 1 */
+unsigned hakios_metal_texture_depth(hakios_metal_texture *texture);
 /* slices Z to Z + D - 1 of mip level LEVEL (a layered texture's levels are each layer's own; a 3D texture has one) */
 int hakios_metal_texture_replace_3d(hakios_metal_texture *texture, unsigned level, unsigned x, unsigned y, unsigned z, unsigned w, unsigned h,
     unsigned d, const void *bytes, uint64_t bytes_per_row, uint64_t bytes_per_image);
@@ -243,19 +243,19 @@ int hakios_metal_texture_read_level(hakios_metal_texture *texture, unsigned leve
 /* MTLSamplerDescriptor's fields, Metal's numbering and defaults (zero everywhere but normalized_coordinates 1,
  * lod_max_clamp FLT_MAX, max_anisotropy 1) */
 struct hakios_metal_sampler_desc {
-	unsigned min_filter, mag_filter;      /* MTLSamplerMinMagFilter: Nearest 0, Linear 1 */
-	unsigned mip_filter;                  /* MTLSamplerMipFilter: NotMipmapped 0, Nearest 1, Linear 2 */
-	unsigned s_address, t_address, r_address;   /* MTLSamplerAddressMode: ClampToEdge 0, MirrorClampToEdge 1, Repeat 2, MirrorRepeat 3, ClampToZero 4, ClampToBorderColor 5 */
+	unsigned min_filter, mag_filter;
+	unsigned mip_filter;
+	unsigned s_address, t_address, r_address;
 	int normalized_coordinates;
 	float lod_min_clamp, lod_max_clamp;
 	unsigned max_anisotropy;
-	unsigned compare_function;            /* MTLCompareFunction: Never 0 .. Always 7 */
-	unsigned border_color;                /* MTLSamplerBorderColor: TransparentBlack 0, OpaqueBlack 1, OpaqueWhite 2 */
+	unsigned compare_function;
+	unsigned border_color;
 };
 /* NULL with the reason for a mode not served (texture.hpp: makeSampler) */
 hakios_metal_sampler *hakios_metal_sampler_new(hakios_metal_device *device, const struct hakios_metal_sampler_desc *desc);
 void hakios_metal_sampler_free(hakios_metal_sampler *sampler);
-const uint32_t *hakios_metal_sampler_words(hakios_metal_sampler *sampler);   /* the four TEX_SAMP dwords, for the tests */
+const uint32_t *hakios_metal_sampler_words(hakios_metal_sampler *sampler);
 
 /* resource I of a kernel when it is a texture, image or sampler: the dimension (MTLTextureType numbering, 2 for 2D),
  * the element class the kernel addresses it as (0 float, 1 uint, 2 int) and the access it makes (bit 1 read, bit 2 write);
@@ -268,7 +268,7 @@ int hakios_metal_kernel_resource_texture(hakios_metal_kernel *kernel, unsigned i
  * header. */
 typedef struct hakios_metal_program hakios_metal_program;
 
-#define HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET 4   /* MTLTextureUsageRenderTarget: hakios_metal_texture_new accepts it; a draw needs it */
+#define HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET 4
 
 /* VS of VS_LIBRARY and FS of FS_LIBRARY (the same library is fine) compiled here and linked, for a colour attachment of
  * COLOR_PIXEL_FORMAT (MTLPixelFormat, one of the served formats). NULL with the reason: not a vertex / fragment
@@ -326,7 +326,7 @@ unsigned hakios_metal_program_stage_words(hakios_metal_program *program, unsigne
 void hakios_metal_program_free(hakios_metal_program *program);
 /* the buffers made from the kernel and those taken again from a queue's pool since the last call, and the bytes made */
 void hakios_metal_buffer_counts(unsigned *made, unsigned *reused, unsigned long long *bytes);
-const char *hakios_metal_program_name(hakios_metal_program *program);   /* "vs+fs" */
+const char *hakios_metal_program_name(hakios_metal_program *program);
 /* STAGE 0 = vertex, 1 = fragment: the resources that stage binds, as hakios_metal_kernel_resource reports a kernel's */
 unsigned hakios_metal_program_resource_count(hakios_metal_program *program, unsigned stage);
 int hakios_metal_program_resource(hakios_metal_program *program, unsigned stage, unsigned i,
@@ -357,16 +357,16 @@ int hakios_metal_program_set_blend_at(hakios_metal_program *program, unsigned in
  * write mask that lets something through (as hakios_metal_program_set_blend_at left it) */
 unsigned hakios_metal_program_color_writes(hakios_metal_program *program);
 
-struct hakios_metal_viewport { double x, y, width, height, znear, zfar; };   /* MTLViewport: origin top left, NDC y up */
-struct hakios_metal_scissor { unsigned x, y, width, height; };              /* MTLScissorRect */
+struct hakios_metal_viewport { double x, y, width, height, znear, zfar; };
+struct hakios_metal_scissor { unsigned x, y, width, height; };
 
 /* MTLRenderPassDescriptor's colour attachment 0, as the plug-in reads it */
 struct hakios_metal_render_pass {
-	hakios_metal_texture *color0;     /* made with usage bit 4 */
-	unsigned load_action;             /* MTLLoadAction: DontCare 0, Load 1, Clear 2 (the whole attachment filled before the draw) */
-	unsigned store_action;            /* MTLStoreAction: DontCare 0, Store 1; others refused */
-	double clear_color[4];            /* MTLClearColor, read only for Clear: RGBA; whole numbers 0..2^32-1 for a Uint attachment */
-	float blend_color[4];             /* -setBlendColorRed:green:blue:alpha:, the encoder's state each draw reads (0 by default) */
+	hakios_metal_texture *color0;
+	unsigned load_action;
+	unsigned store_action;
+	double clear_color[4];
+	float blend_color[4];
 	/* the depth attachment (a Depth32Float texture, 252, made with render-target usage alone) or NULL, its MTLLoadAction
 	 * and MTLStoreAction, and the clear depth (0 to 1) read for a Clear */
 	hakios_metal_texture *depth;
@@ -385,10 +385,10 @@ struct hakios_metal_render_pass {
 		hakios_metal_texture *texture;
 		unsigned load_action, store_action;
 		double clear_color[4];
-		unsigned level;                   /* the mip level drawn into */
-		unsigned slice;                   /* the 2D array's layer, cube's face or 3D texture's plane drawn into */
+		unsigned level;
+		unsigned slice;
 	} more[7];
-	unsigned color0_level;                    /* color0's mip level drawn into (MTLRenderPassAttachmentDescriptor.level) */
+	unsigned color0_level;
 	/* the stencil attachment: the depth texture itself when it is Depth32Float_Stencil8 (260), or NULL; its MTLLoadAction,
 	 * MTLStoreAction and clear value (read for a Clear) */
 	hakios_metal_texture *stencil;
@@ -412,9 +412,9 @@ struct hakios_metal_render_pass {
 	/* -setCullMode: and -setFrontFacingWinding:, each draw reads them: CULL_MODE an MTLCullMode (None 0, Front 1, Back 2),
 	 * WINDING the front face's MTLWinding (Clockwise 0, Metal's default; CounterClockwise 1). Zero is Metal's default for both */
 	unsigned cull_mode, winding;
-	unsigned color0_slice;                    /* color0's layer, face or plane drawn into (MTLRenderPassAttachmentDescriptor.slice) */
-	unsigned depth_level;                     /* the depth attachment's mip level drawn into */
-	unsigned depth_slice;                     /* a depth 2D array's layer drawn into (MTLRenderPassDepthAttachmentDescriptor.slice) */
+	unsigned color0_slice;
+	unsigned depth_level;
+	unsigned depth_slice;
 };
 
 /* One draw: PROGRAM over VERTEX_COUNT vertices from VERTEX_START, PRIMITIVE an MTLPrimitiveType (Point 0, Line 1,

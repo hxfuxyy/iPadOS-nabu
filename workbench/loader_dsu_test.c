@@ -25,7 +25,6 @@ static char said[131072];
 static void
 print(const char *format, ...)
 {
-	/* Same 64-bit %d/%x subset as the loader, so assert actual diagnostics. */
 	va_list ap;
 	va_start(ap, format);
 	for (; *format; format++) {
@@ -44,7 +43,7 @@ print(const char *format, ...)
 }
 
 /* what the parts before these two give them in the loader: a buffer to read into, the partitions by name */
-static uint8_t ufs_buffer[1024 * 1024]; /* match src/ufs_survey.c */
+static uint8_t ufs_buffer[1024 * 1024];
 static efi_block_io *metadata_partition, *userdata_partition;
 
 static efi_block_io *
@@ -90,7 +89,7 @@ static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
-#define USERDATA_SECTORS        (200ULL << 21)          /* 200 GiB */
+#define USERDATA_SECTORS        (200ULL << 21)
 
 /* ---- an lp_metadata, as Android's liblp lays one out ----------------------------------------------- */
 
@@ -152,7 +151,7 @@ metadata(uint8_t *p, const char *name, const struct piece *pieces, uint32_t coun
 
 		if (i == 2) {
 			strcpy((char *)e, name);
-			put32(e + 40, 2);               /* its first extent */
+			put32(e + 40, 2);
 			put32(e + 44, count);
 		} else {
 			strcpy((char *)e, others[other]);
@@ -190,7 +189,6 @@ extents_are_taken(void)
 	CHECK(dsu_extents == 2 && dsu_extent[0].sector == 0x100000 && dsu_extent[0].count == 0x4000 && dsu_extent[1].sector == 0x900000 &&
 	    dsu_extent[1].count == 0x1000, "system_gsi's two extents, not its neighbours': %u, %#llx", dsu_extents, (unsigned long long)dsu_extent[0].sector);
 	CHECK(dsu_bytes == 0x5000ULL * 512, "the image's size is theirs together: %llu", (unsigned long long)dsu_bytes);
-	/* an image that ends with userdata's last sector is still inside */
 	{
 		const struct piece last[] = { { USERDATA_SECTORS - 8, 8, 0 } };
 
@@ -214,7 +212,7 @@ outside_userdata(void)
 {
 	const struct piece past[] = { { 0x100000, 0x4000, 0 }, { USERDATA_SECTORS - 8, 9, 0 } };
 	const struct piece beyond[] = { { USERDATA_SECTORS, 8, 0 } };
-	const struct piece wraps[] = { { 0xffffffffffffff00ULL, 0x200, 0 } };       /* (start and length add up to a small number) */
+	const struct piece wraps[] = { { 0xffffffffffffff00ULL, 0x200, 0 } };
 	const struct piece huge[] = { { 0x1000, 0xfffffffffffff800ULL, 0 } };
 	const struct piece not_linear[] = { { 0x100000, 0x4000, 1 } };
 
@@ -252,7 +250,6 @@ not_of_the_shape_known(void)
 	BROKEN(80, 0xffffff00u, "a partitions' table that does");
 	CHECK(dsu_extents == 0, "nothing is kept of any");
 	CHECK(dsu_parse(copy, length, USERDATA_SECTORS) == 1 && dsu_extents == 2, "(and whole again it is taken)");
-	/* system_gsi with no extent, or with more than the loader keeps */
 	put32(h + 128 + 2 * 52 + 44, 0);
 	CHECK(dsu_parse(copy, length, USERDATA_SECTORS) == 0, "an image of no extents");
 	put32(h + 128 + 2 * 52 + 44, DSU_MAX_EXTENTS + 1);
@@ -315,7 +312,7 @@ static struct { uint64_t lba, size; } writes[64];
 static unsigned write_count, flushes, written_outside;
 static uint64_t fail_write_lba = UINT64_MAX;
 static unsigned writes_until_failure;
-static bool forgetful;                          /* a storage that takes a write and does not keep it */
+static bool forgetful;
 static efi_status write_status, flush_status;
 static const struct dsu_map *trace_map;
 static FILE *hfs_userdata;
@@ -327,7 +324,7 @@ userdata_write(struct efi_block_io *self, uint32_t media_id, uint64_t lba, uint6
 		writes[write_count].lba = lba;
 		writes[write_count].size = size;
 	}
-	write_count++;                          /* (every call is counted, also one the storage refuses) */
+	write_count++;
 	if (media_id != 9 || size % 4096 || lba + size / 4096 > USERDATA_SECTORS / 8) {
 		return EFI_ERROR_BIT | 2;
 	}
@@ -414,7 +411,6 @@ found_on_the_phone(void)
 	CHECK(dsu_find(&data) == 1 && data == &userdata_io, "found: %s", said);
 	CHECK(dsu_extents == 2 && dsu_bytes == 0x5000ULL * 512, "with its extents");
 
-	/* where the loader's reads of the partition overlap, a copy is still one copy: near each window's end, and at the very end */
 	uint64_t step = sizeof(ufs_buffer) - (DSU_MAX_METADATA + 4096);
 	for (uint64_t at = step - 8192; at <= step + 8192; at += 4096) {
 		phone();
@@ -489,7 +485,7 @@ static void damaged_candidates(void)
 		case 8: put64(t+eo+24+12,4096); break;
 		case 9: put32(t+36,1); break;
 		case 10: memcpy(t+52,t,36); break;
-		case 11: /* Insert another group ahead of the block device. */
+		case 11:
 			memmove(t+bo+48,t+bo,64); memcpy(t+go+48,t+go,48);
 			put32(h+108,2); put32(h+116,bo+48); put32(h+44,dsu_u32(h+44)+48); break;
 		case 12: put64(t+go+40,4096); break;
@@ -508,7 +504,6 @@ static void damaged_candidates(void)
 		      strstr(said,"name=system_gsi bytes=10485760") && strstr(said,"name=userdata_gsi bytes=1048576"),
 		      "device diagnostics carry real values: %s",said);
 	}
-	/* Real installer sizes from the failed tablet run, with stale wipe debris. */
 	phone();
 	const struct piece tablet[]={{0x100000,4336893952ULL/512,0}};
 	metadata(metadata_bytes+0x80000,"system_gsi",tablet,1);
@@ -522,14 +517,12 @@ static void damaged_candidates(void)
 	      "tablet sizes survive stale metadata: %s",said);
 	CHECK(strstr(said,"name=system_gsi bytes=4336893952") && strstr(said,"name=userdata_gsi bytes=17179869184"),
 	      "tablet diagnostic sizes: %s",said);
-	/* Different geometry padding changes export identity, not either map. */
 	phone();
 	metadata(metadata_bytes+0x3000,"system_gsi",two,2);
 	metadata(metadata_bytes+0x80000,"system_gsi",two,2);
 	metadata_bytes[0x80000+100]=1;
 	CHECK(dsu_find(&tablet_bio) && strstr(said,"export identity differs"),"same maps, different export: %s",said);
 
-	/* Geometry at the partition's last block: there is no header to read. */
 	phone(); metadata(metadata_bytes+0x3000,"system_gsi",two,2);
 	put32(metadata_bytes+sizeof(metadata_bytes)-4096,LP_GEOMETRY_MAGIC);
 	efi_block_io *bio=NULL;
@@ -551,16 +544,16 @@ static void head_compatibility(void)
 		uint8_t *p=metadata_bytes+0x80000;
 		metadata(p,"system_gsi",two,2);
 		switch(kind) {
-		case 0: break; /* agreeing stale rename */
-		case 1: memset(p+4096,0xa5,4096); break; /* wipe garbage */
-		case 2: memset(p+4096+128,0,128); break; /* partially overwritten tables */
-		case 3: put32(p+4096+44,~0u); break; /* torn header */
-		case 4: p[8]^=1; p[4096+12]^=1; break; /* HEAD does not authenticate */
-		case 5: p[4096+4]=99; break; /* HEAD ignores version */
-		case 6: put64(p+4096+128+4*52+3*24+12,two[1].sector+8); break; /* later extent changed */
-		case 7: memset(p,0,8192); put32(p,LP_GEOMETRY_MAGIC); break; /* geometry left by wipe */
-		case 8: put64(p+4096+128+4*52+2*24+12,two[0].sector+8); break; /* conflict */
-		case 9: memset(metadata_bytes,0,sizeof(metadata_bytes)); break; /* no export */
+		case 0: break;
+		case 1: memset(p+4096,0xa5,4096); break;
+		case 2: memset(p+4096+128,0,128); break;
+		case 3: put32(p+4096+44,~0u); break;
+		case 4: p[8]^=1; p[4096+12]^=1; break;
+		case 5: p[4096+4]=99; break;
+		case 6: put64(p+4096+128+4*52+3*24+12,two[1].sector+8); break;
+		case 7: memset(p,0,8192); put32(p,LP_GEOMETRY_MAGIC); break;
+		case 8: put64(p+4096+128+4*52+2*24+12,two[0].sector+8); break;
+		case 9: memset(metadata_bytes,0,sizeof(metadata_bytes)); break;
 		}
 		efi_block_io *old=NULL,*now=NULL;
 		int expected=head_dsu_find_legacy(&old);
@@ -586,7 +579,6 @@ read_through_extents(void)
 	uint64_t first;
 
 	phone();
-	/* two extents of 3 and 2 blocks, the second lower on the storage than the first */
 	dsu_extent[0].sector = 80000, dsu_extent[0].count = 24;
 	dsu_extent[1].sector = 16000, dsu_extent[1].count = 16;
 	dsu_extents = 2;
@@ -611,7 +603,6 @@ read_through_extents(void)
 	read_status = EFI_ERROR_BIT | 7;
 	CHECK(dsu_read(&userdata_io, 0, 4096, into) == (EFI_ERROR_BIT | 7), "a read that fails is passed on");
 	read_status = 0;
-	/* an extent that does not start on a block of the storage cannot be read in blocks */
 	dsu_extent[0].sector = 80001;
 	read_count = 0;
 	CHECK(EFI_ERROR(dsu_read(&userdata_io, 0, 4096, into)) && read_count == 0, "an extent off the storage's blocks");
@@ -649,10 +640,8 @@ written_through_extents(void)
 	CHECK(written_outside == 0, "%u blocks were written outside the image's extents", written_outside);
 	CHECK(flushes == 2, "each write is flushed before it is read back: %u", flushes);
 	CHECK(dsu_read(&userdata_io, 4096, 4 * 4096, back) == 0 && memcmp(back, patch, 4 * 4096) == 0, "the image reads back as written");
-	/* the first block was not written: it is as it was */
 	memset(back, 0, sizeof(back));
 	CHECK(dsu_read(&userdata_io, 0, 4096, back) == 0 && back[8] == 0 && *(uint64_t *)back == 10000, "what was not written is untouched");
-	/* a piece that lies in the second extent only */
 	write_count = 0;
 	CHECK(dsu_write(&userdata_io, 4 * 4096, patch + 4096, 4096) == 1 && write_count == 1 && writes[0].lba == 2001 && writes[0].size == 4096,
 	    "the image's last block alone: %u writes, at %llu", write_count, (unsigned long long)writes[0].lba);
@@ -673,10 +662,8 @@ only_inside_the_image(void)
 	    "an offset so large that offset + length wraps around is refused as what it is: %s", said);
 	CHECK(write_count == 0 && written_outside == 0, "none of them writes anything: %u writes", write_count);
 	CHECK(strstr(said, "not whole blocks inside the image") != NULL, "and why is said: %s", said);
-	/* an extent that does not start on a block of the storage cannot be written in blocks */
 	dsu_extent[0].sector = 80001;
 	CHECK(dsu_write(&userdata_io, 0, patch, 4096) == 0 && write_count == 0, "an extent off the storage's blocks");
-	/* a storage whose blocks are of no size */
 	userdata_media.block_size = 0;
 	CHECK(dsu_write(&userdata_io, 0, patch, 4096) == 0 && write_count == 0, "a storage that gives no block size");
 	userdata_media.block_size = 4096;
@@ -819,7 +806,7 @@ static void hostile_dual_maps(void)
 					0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
 					0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
 	CHECK(!memcmp(digest, abc, 32), "independent SHA-256 vector");
-	for (unsigned i = 0; i < len; i++) { /* every single byte in authenticated structures */
+	for (unsigned i = 0; i < len; i++) {
 		if (i >= 52 && i < 4096)
 			continue;
 		copy[i] ^= 1;
@@ -837,15 +824,15 @@ static void hostile_dual_maps(void)
 	MUTATE(put32(t + eo + 20, 1));
 	MUTATE(put64(t + eo, 0));
 	MUTATE(put64(t + eo + 12, 4097));
-	MUTATE(put64(t + eo + 24 + 12, 4096));		    /* data vs scratch */
-	MUTATE(put64(t + eo + 2 * 24 + 12, 4096));	    /* system vs data */
-	MUTATE(put64(t + eo + 3 * 24 + 12, two[0].sector)); /* system self overlap */
-	MUTATE(memcpy(t + 52, t, 36));			    /* duplicate data name */
+	MUTATE(put64(t + eo + 24 + 12, 4096));
+	MUTATE(put64(t + eo + 2 * 24 + 12, 4096));
+	MUTATE(put64(t + eo + 3 * 24 + 12, two[0].sector));
+	MUTATE(memcpy(t + 52, t, 36));
 	MUTATE(put64(t + bo + 16, USERDATA_SECTORS * 512 - 4096));
 	MUTATE(t[bo + 24] = 'x');
-	MUTATE(put64(t + dsu_u32(h + 104) + 40, 4096)); /* group quota */
-	MUTATE(put32(h + 92, 0));			/* overlapping tables */
-	MUTATE(put32(t + 40, 2));			/* shared extent ownership */
+	MUTATE(put64(t + dsu_u32(h + 104) + 40, 4096));
+	MUTATE(put32(h + 92, 0));
+	MUTATE(put32(t + 40, 2));
 	MUTATE(put64(t + eo, ~0ULL));
 #undef MUTATE
 	metadata(copy, "system_gsi", two, 2);
@@ -867,7 +854,6 @@ static void data_confinement(void)
 {
 	image();
 	memcpy(&dsu_maps.data, &dsu_maps.system, sizeof(dsu_maps.data));
-	/* Keep system disjoint, and trace against DATA, never system. */
 	dsu_maps.system.extent[0].sector = 1000000;
 	dsu_maps.system.n = 1;
 	dsu_maps.system.bytes = 12288;
@@ -905,7 +891,7 @@ hfs_package_test(const char *file)
 	metadata(lp, "system_gsi", two, 2);
 	uint8_t *header = lp + 4096;
 	uint8_t *ext = header + 128 + dsu_u32(header + 92);
-	put64(ext, 16384);                 /* 8 MiB userdata_gsi, away from the other images */
+	put64(ext, 16384);
 	put64(ext + 12, 0x200000);
 	seal(lp);
 	if (!dsu_find(&bio))
@@ -1020,11 +1006,9 @@ hfs_format_test(const char *file, uint64_t size, bool ext4, const char *package_
 		CHECK(dsu_hfs_install(package, bytes), "compact install retries after alternate header write");
 		CHECK(!written_outside, "compact writes confined");
 	} else {
-		/* Read errors must not be mistaken for a new volume. */
 		read_status = EFI_ERROR_BIT | 7;
 		CHECK(!dsu_hfs_prepare(data) && write_count == before, "read failure is non-destructive");
 		read_status = 0;
-		/* Fail the primary write after the alternate is on disk. */
 		fail_write_lba = trace_map->extent[0].sector / 8;
 		writes_until_failure = 2;
 		CHECK(!dsu_hfs_prepare(data), "primary commit failure reported");
@@ -1039,7 +1023,6 @@ hfs_format_test(const char *file, uint64_t size, bool ext4, const char *package_
 	FILE *out = fopen(file, "wb");
 	if (!out)
 		return 1;
-	/* Export metadata to a sparse image. Untouched free blocks need no contents. */
 	CHECK(!dsu_map_read(data, trace_map, 0, sizeof(sector), sector), "read volume header");
 	uint32_t end = dsu_hfs_be32(sector + DSU_HFS_HEADER + 52);
 	for (uint32_t i = 0; i < end; i++) {

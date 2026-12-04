@@ -15,7 +15,7 @@ extern char log_text[];
 
 /* ---- the channel: its shared memory and the mailbox's doorbell -------------------------------------- */
 
-#define SHMEM_PA        0x80a40000ul            /* (workbench/devices/phone-keys/soc.dtsi) */
+#define SHMEM_PA        0x80a40000ul
 #define MAILBOX_PA      0x1c900000ul
 #define DOORBELL        0x208
 
@@ -46,8 +46,8 @@ static volatile uint32_t domains = 3;
 static volatile uint32_t levels[4] = { 1000, 1001, 1002, 1003 };
 static unsigned sets;
 static bool missing_level;
-static int short_of = -1;               /* a message answered with one word fewer than it should be (0x3: none) */
-static int top_at_level = -1;           /* a domain whose limits' top is its level now, or that less one */
+static int short_of = -1;
+static int top_at_level = -1;
 static int top_below_level = -1;
 
 static void
@@ -57,9 +57,9 @@ answer(uint32_t status, const uint32_t *words, unsigned n)
 	for (unsigned i = 0; i < n; i++) {
 		shmem[0x20 / 4 + i] = words[i];
 	}
-	shmem[0x14 / 4] = 8 + 4 * n;            /* the header, the status and the words */
+	shmem[0x14 / 4] = 8 + 4 * n;
 	if (n > 0 && (int)(shmem[0x18 / 4] & 0xff) == short_of) {
-		shmem[0x14 / 4] = short_of == 0x3 ? 8 : shmem[0x14 / 4] - 4;  /* (a domain's attributes: none at all) */
+		shmem[0x14 / 4] = short_of == 0x3 ? 8 : shmem[0x14 / 4] - 4;
 	}
 }
 
@@ -89,9 +89,9 @@ firmware(void *unused __unused)
 			shmem[0x18 / 4] = header + (1u << 18);
 		}
 		if (behaviour == REFUSES) {
-			answer((uint32_t)-1, NULL, 0);          /* SCMI_NOT_SUPPORTED */
+			answer((uint32_t)-1, NULL, 0);
 		} else if (message == 0x0) {
-			uint32_t version = 0x00040000;  /* 4.0 */
+			uint32_t version = 0x00040000;
 
 			answer(0, &version, 1);
 		} else if (message == 0x1) {
@@ -107,12 +107,11 @@ firmware(void *unused __unused)
 			sets++;
 			answer(0, NULL, 0);
 		} else if (message == 0x3) {
-			/* set limits, set level, fast channels, level indexing; rate limit; sustained kHz and level */
 			uint32_t attributes[4] = { 0xea000000u, 0, 2000000 + in, 20 + in };
 
 			answer(0, attributes, 4);
 		} else if (message == 0x6) {
-			uint32_t limits[2] = { 3000 + in, 300 + in };   /* max, min */
+			uint32_t limits[2] = { 3000 + in, 300 + in };
 
 			if ((int)in == top_at_level || (int)in == top_below_level) {
 				limits[0] = levels[in] - ((int)in == top_below_level);
@@ -125,7 +124,7 @@ firmware(void *unused __unused)
 		if (behaviour == TOO_LONG) {
 			shmem[0x14 / 4] = 0x200;
 		}
-		shmem[0x04 / 4] = behaviour == WITH_ERROR ? 3 : 1;     /* the channel free again, with an error if so */
+		shmem[0x04 / 4] = behaviour == WITH_ERROR ? 3 : 1;
 	}
 	return NULL;
 }
@@ -137,7 +136,7 @@ channel(void)
 
 	board = "phone-keys";
 	fake_delay_divisor = 10;
-	shmem[0x04 / 4] = 1;                    /* free */
+	shmem[0x04 / 4] = 1;
 	pthread_create(&thread, NULL, firmware, NULL);
 }
 

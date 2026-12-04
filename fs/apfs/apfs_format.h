@@ -22,9 +22,9 @@
 
 #include <stdint.h>
 
-typedef int64_t  apfs_paddr_t;   /* a block address within the container */
-typedef uint64_t apfs_oid_t;     /* an object identifier */
-typedef uint64_t apfs_xid_t;     /* a transaction identifier */
+typedef int64_t  apfs_paddr_t;
+typedef uint64_t apfs_oid_t;
+typedef uint64_t apfs_xid_t;
 
 /* A run of blocks: pr_block_count blocks starting at pr_start_paddr. */
 struct apfs_prange {
@@ -45,7 +45,7 @@ struct apfs_obj_phys {
 	uint8_t    o_cksum[APFS_MAX_CKSUM_SIZE];
 	apfs_oid_t o_oid;
 	apfs_xid_t o_xid;
-	uint32_t   o_type;      /* storage class and flags in the high half, type in the low */
+	uint32_t   o_type;
 	uint32_t   o_subtype;
 };
 
@@ -53,23 +53,23 @@ struct apfs_obj_phys {
 #define APFS_OBJECT_TYPE_MASK           0x0000ffff
 #define APFS_OBJECT_TYPE_FLAGS_MASK     0xffff0000
 #define APFS_OBJ_STORAGETYPE_MASK       0xc0000000
-#define APFS_OBJ_VIRTUAL                0x00000000  /* found through an object map */
-#define APFS_OBJ_EPHEMERAL              0x80000000  /* found through a checkpoint map */
-#define APFS_OBJ_PHYSICAL               0x40000000  /* the identifier is the block address */
-#define APFS_OBJ_NOHEADER               0x20000000  /* no apfs_obj_phys at the front */
+#define APFS_OBJ_VIRTUAL                0x00000000
+#define APFS_OBJ_EPHEMERAL              0x80000000
+#define APFS_OBJ_PHYSICAL               0x40000000
+#define APFS_OBJ_NOHEADER               0x20000000
 #define APFS_OBJ_ENCRYPTED              0x10000000
 #define APFS_OBJ_NONPERSISTENT          0x08000000
 
 #define APFS_OBJECT_TYPE_NX_SUPERBLOCK  0x00000001
-#define APFS_OBJECT_TYPE_BTREE          0x00000002  /* a tree's root node */
-#define APFS_OBJECT_TYPE_BTREE_NODE     0x00000003  /* any other node */
+#define APFS_OBJECT_TYPE_BTREE          0x00000002
+#define APFS_OBJECT_TYPE_BTREE_NODE     0x00000003
 #define APFS_OBJECT_TYPE_SPACEMAN       0x00000005
 #define APFS_OBJECT_TYPE_SPACEMAN_BITMAP 0x00000008
 #define APFS_OBJECT_TYPE_OMAP           0x0000000b
 #define APFS_OBJECT_TYPE_CHECKPOINT_MAP 0x0000000c
-#define APFS_OBJECT_TYPE_FS             0x0000000d  /* a volume superblock */
-#define APFS_OBJECT_TYPE_FSTREE         0x0000000e  /* subtype: the file-system tree */
-#define APFS_OBJECT_TYPE_BLOCKREFTREE   0x0000000f  /* subtype: the extent reference tree */
+#define APFS_OBJECT_TYPE_FS             0x0000000d
+#define APFS_OBJECT_TYPE_FSTREE         0x0000000e
+#define APFS_OBJECT_TYPE_BLOCKREFTREE   0x0000000f
 #define APFS_OBJECT_TYPE_SNAPMETATREE   0x00000010
 #define APFS_OBJECT_TYPE_NX_REAPER      0x00000011
 #define APFS_OBJECT_TYPE_EFI_JUMPSTART  0x00000014
@@ -89,7 +89,7 @@ struct apfs_obj_phys {
  * area (nx_xp_desc_base, nx_xp_desc_blocks blocks long); that copy also names the
  * checkpoint's extent of descriptor blocks, nx_xp_desc_index..+nx_xp_desc_len.
  */
-#define APFS_NX_MAGIC            0x4253584e  /* 'NXSB', little-endian on disk */
+#define APFS_NX_MAGIC            0x4253584e
 #define APFS_NX_MAX_FILE_SYSTEMS 100
 #define APFS_NX_EPH_INFO_COUNT   4
 #define APFS_NX_NUM_COUNTERS     32
@@ -125,13 +125,13 @@ struct apfs_nx_superblock {
 	uint32_t     nx_xp_data_len;
 
 	apfs_oid_t   nx_spaceman_oid;
-	apfs_oid_t   nx_omap_oid;      /* the container's object map, a physical object */
+	apfs_oid_t   nx_omap_oid;
 	apfs_oid_t   nx_reaper_oid;
 
 	uint32_t     nx_test_type;
 
 	uint32_t     nx_max_file_systems;
-	apfs_oid_t   nx_fs_oid[APFS_NX_MAX_FILE_SYSTEMS];  /* volume superblocks, virtual */
+	apfs_oid_t   nx_fs_oid[APFS_NX_MAX_FILE_SYSTEMS];
 	uint64_t     nx_counters[APFS_NX_NUM_COUNTERS];
 	struct apfs_prange nx_blocked_out_prange;
 	apfs_oid_t   nx_evict_mapping_tree_oid;
@@ -197,7 +197,7 @@ struct apfs_omap_phys {
 	uint32_t   om_snap_count;
 	uint32_t   om_tree_type;
 	uint32_t   om_snapshot_tree_type;
-	apfs_oid_t om_tree_oid;            /* the map itself, a physical B-tree */
+	apfs_oid_t om_tree_oid;
 	apfs_oid_t om_snapshot_tree_oid;
 	apfs_xid_t om_most_recent_snap;
 	apfs_xid_t om_pending_revert_min;
@@ -224,7 +224,7 @@ struct apfs_omap_val {
 /*
  * Volumes
  */
-#define APFS_MAGIC_VOL        0x42535041  /* 'APSB', little-endian on disk */
+#define APFS_MAGIC_VOL        0x42535041
 #define APFS_MAX_HIST         8
 #define APFS_MODIFIED_NAMELEN 32
 #define APFS_VOLNAME_LEN      256
@@ -268,8 +268,8 @@ struct apfs_superblock {
 	uint32_t   apfs_extentref_tree_type;
 	uint32_t   apfs_snap_meta_tree_type;
 
-	apfs_oid_t apfs_omap_oid;            /* this volume's object map, physical */
-	apfs_oid_t apfs_root_tree_oid;       /* the file-system tree, virtual */
+	apfs_oid_t apfs_omap_oid;
+	apfs_oid_t apfs_root_tree_oid;
 	apfs_oid_t apfs_extentref_tree_oid;
 	apfs_oid_t apfs_snap_meta_tree_oid;
 
@@ -374,17 +374,17 @@ struct apfs_superblock {
 
 #define APFS_BTOFF_INVALID 0xffff
 
-struct apfs_nloc {         /* a location inside a node: offset and length */
+struct apfs_nloc {
 	uint16_t off;
 	uint16_t len;
 };
 
-struct apfs_kvloc {        /* a table-of-contents entry, variable sizes */
+struct apfs_kvloc {
 	struct apfs_nloc k;
 	struct apfs_nloc v;
 };
 
-struct apfs_kvoff {        /* a table-of-contents entry, fixed sizes */
+struct apfs_kvoff {
 	uint16_t k;
 	uint16_t v;
 };
@@ -392,10 +392,10 @@ struct apfs_kvoff {        /* a table-of-contents entry, fixed sizes */
 struct apfs_btree_node_phys {
 	struct apfs_obj_phys btn_o;
 	uint16_t btn_flags;
-	uint16_t btn_level;        /* 0 at the leaves */
+	uint16_t btn_level;
 	uint32_t btn_nkeys;
-	struct apfs_nloc btn_table_space;   /* the table of contents, within btn_data */
-	struct apfs_nloc btn_free_space;    /* the gap between keys and values */
+	struct apfs_nloc btn_table_space;
+	struct apfs_nloc btn_free_space;
 	struct apfs_nloc btn_key_free_list;
 	struct apfs_nloc btn_val_free_list;
 	uint64_t btn_data[];
@@ -405,7 +405,7 @@ struct apfs_btree_node_phys {
 #define APFS_BTREE_SEQUENTIAL_INSERT 0x00000002
 #define APFS_BTREE_ALLOW_GHOSTS      0x00000004
 #define APFS_BTREE_EPHEMERAL         0x00000008
-#define APFS_BTREE_PHYSICAL          0x00000010  /* child identifiers are block addresses */
+#define APFS_BTREE_PHYSICAL          0x00000010
 #define APFS_BTREE_NONPERSISTENT     0x00000020
 #define APFS_BTREE_KV_NONALIGNED     0x00000040
 #define APFS_BTREE_HASHED            0x00000080
@@ -417,7 +417,7 @@ struct apfs_btree_node_phys {
 struct apfs_btree_info_fixed {
 	uint32_t bt_flags;
 	uint32_t bt_node_size;
-	uint32_t bt_key_size;      /* zero unless the keys are a fixed size */
+	uint32_t bt_key_size;
 	uint32_t bt_val_size;
 };
 
@@ -444,7 +444,7 @@ struct apfs_btn_index_node_val {
  * kinds within a file are in the order of the APFS_TYPE_* numbers.
  */
 struct apfs_j_key {
-	uint64_t obj_id_and_type;   /* kind in the top four bits, identifier in the rest */
+	uint64_t obj_id_and_type;
 } __attribute__((packed));
 
 #define APFS_OBJ_ID_MASK    0x0fffffffffffffffULL
@@ -483,9 +483,9 @@ struct apfs_j_inode_key {
 
 struct apfs_j_inode_val {
 	uint64_t parent_id;
-	uint64_t private_id;        /* the data stream's identifier, for a regular file */
+	uint64_t private_id;
 
-	uint64_t create_time;       /* nanoseconds since the Unix epoch */
+	uint64_t create_time;
 	uint64_t mod_time;
 	uint64_t change_time;
 	uint64_t access_time;
@@ -493,8 +493,8 @@ struct apfs_j_inode_val {
 	uint64_t internal_flags;
 
 	union {
-		int32_t nchildren;  /* a directory */
-		int32_t nlink;      /* anything else */
+		int32_t nchildren;
+		int32_t nlink;
 	};
 
 	uint32_t default_protection_class;
@@ -504,8 +504,8 @@ struct apfs_j_inode_val {
 	uint32_t group;
 	uint16_t mode;
 	uint16_t pad1;
-	uint64_t uncompressed_size; /* only with INODE_HAS_UNCOMPRESSED_SIZE */
-	uint8_t  xfields[];         /* a struct apfs_xf_blob, if there is anything in it */
+	uint64_t uncompressed_size;
+	uint8_t  xfields[];
 } __attribute__((packed));
 
 #define APFS_INODE_IS_APFS_PRIVATE       0x00000001
@@ -534,7 +534,7 @@ struct apfs_j_inode_val {
 /* directory entry.  Darwin uses the hashed key; the hash is of the name, case-folded. */
 struct apfs_j_drec_key {
 	struct apfs_j_key hdr;
-	uint16_t name_len;          /* including the trailing zero byte */
+	uint16_t name_len;
 	uint8_t  name[0];
 } __attribute__((packed));
 
@@ -549,9 +549,9 @@ struct apfs_j_drec_hashed_key {
 #define APFS_J_DREC_HASH_SHIFT 10
 
 struct apfs_j_drec_val {
-	uint64_t file_id;           /* the identifier of the inode this entry names */
+	uint64_t file_id;
 	uint64_t date_added;
-	uint16_t flags;             /* the file kind, DT_*, in the low four bits */
+	uint16_t flags;
 	uint8_t  xfields[];
 } __attribute__((packed));
 
@@ -579,18 +579,18 @@ struct apfs_j_dir_stats_val {
 /* extended attribute.  A symbolic link's target is the com.apple.fs.symlink attribute. */
 struct apfs_j_xattr_key {
 	struct apfs_j_key hdr;
-	uint16_t name_len;          /* including the trailing zero byte */
+	uint16_t name_len;
 	uint8_t  name[0];
 } __attribute__((packed));
 
 struct apfs_j_xattr_val {
 	uint16_t flags;
 	uint16_t xdata_len;
-	uint8_t  xdata[0];          /* the value, or a struct apfs_j_xattr_dstream */
+	uint8_t  xdata[0];
 } __attribute__((packed));
 
-#define APFS_XATTR_DATA_STREAM      0x00000001  /* xdata is an apfs_j_xattr_dstream */
-#define APFS_XATTR_DATA_EMBEDDED    0x00000002  /* xdata is the value itself */
+#define APFS_XATTR_DATA_STREAM      0x00000001
+#define APFS_XATTR_DATA_EMBEDDED    0x00000002
 #define APFS_XATTR_FILE_SYSTEM_OWNED 0x00000004
 #define APFS_XATTR_MAX_EMBEDDED_SIZE 3804
 
@@ -599,8 +599,8 @@ struct apfs_j_xattr_val {
 
 /* data stream: the size of a file's contents, and what has been written */
 struct apfs_j_dstream {
-	uint64_t size;              /* the logical size, what stat reports */
-	uint64_t alloced_size;      /* rounded up to whole blocks */
+	uint64_t size;
+	uint64_t alloced_size;
 	uint64_t default_crypto_id;
 	uint64_t total_bytes_written;
 	uint64_t total_bytes_read;
@@ -628,7 +628,7 @@ struct apfs_j_file_extent_key {
 } __attribute__((packed));
 
 struct apfs_j_file_extent_val {
-	uint64_t len_and_flags;     /* length in bytes in the low 56 bits */
+	uint64_t len_and_flags;
 	uint64_t phys_block_num;
 	uint64_t crypto_id;
 } __attribute__((packed));
@@ -639,7 +639,7 @@ struct apfs_j_file_extent_val {
 
 /* physical extent, from the extent reference tree */
 struct apfs_j_phys_ext_val {
-	uint64_t len_and_kind;      /* block count in the low 60 bits, kind in the top four */
+	uint64_t len_and_kind;
 	uint64_t owning_obj_id;
 	int32_t  refcnt;
 } __attribute__((packed));
@@ -686,14 +686,14 @@ struct apfs_x_field {
 #define APFS_INO_EXT_TYPE_SNAP_XID           1
 #define APFS_INO_EXT_TYPE_DELTA_TREE_OID     2
 #define APFS_INO_EXT_TYPE_DOCUMENT_ID        3
-#define APFS_INO_EXT_TYPE_NAME               4   /* the name of a hard-linked inode */
+#define APFS_INO_EXT_TYPE_NAME               4
 #define APFS_INO_EXT_TYPE_PREV_FSIZE         5
 #define APFS_INO_EXT_TYPE_FINDER_INFO        7
-#define APFS_INO_EXT_TYPE_DSTREAM            8   /* a struct apfs_j_dstream */
+#define APFS_INO_EXT_TYPE_DSTREAM            8
 #define APFS_INO_EXT_TYPE_DIR_STATS_KEY      10
 #define APFS_INO_EXT_TYPE_FS_UUID            11
 #define APFS_INO_EXT_TYPE_SPARSE_BYTES       13
-#define APFS_INO_EXT_TYPE_RDEV               14  /* a device number */
+#define APFS_INO_EXT_TYPE_RDEV               14
 #define APFS_INO_EXT_TYPE_PURGEABLE_FLAGS    15
 #define APFS_INO_EXT_TYPE_ORIG_SYNC_ROOT_ID  16
 
@@ -732,7 +732,7 @@ struct apfs_x_field {
  * offsets at the front.
  */
 #define APFS_DECMPFS_XATTR_NAME  "com.apple.decmpfs"
-#define APFS_DECMPFS_MAGIC       0x636d7066   /* 'cmpf' */
+#define APFS_DECMPFS_MAGIC       0x636d7066
 #define APFS_RSRC_FORK_XATTR_NAME "com.apple.ResourceFork"
 
 struct apfs_decmpfs_disk_header {
@@ -742,17 +742,16 @@ struct apfs_decmpfs_disk_header {
 	uint8_t  attr_bytes[0];
 } __attribute__((packed));
 
-#define APFS_DECMPFS_TYPE_ZLIB_ATTR  3   /* zlib, bytes in the attribute */
-#define APFS_DECMPFS_TYPE_ZLIB_RSRC  4   /* zlib, bytes in the resource fork */
-#define APFS_DECMPFS_TYPE_RAW_ATTR   9   /* uncompressed, bytes in the attribute */
-#define APFS_DECMPFS_TYPE_RAW_RSRC   10  /* uncompressed, bytes in the resource fork */
+#define APFS_DECMPFS_TYPE_ZLIB_ATTR  3
+#define APFS_DECMPFS_TYPE_ZLIB_RSRC  4
+#define APFS_DECMPFS_TYPE_RAW_ATTR   9
+#define APFS_DECMPFS_TYPE_RAW_RSRC   10
 #define APFS_DECMPFS_TYPE_LZFSE_ATTR 11
 #define APFS_DECMPFS_TYPE_LZFSE_RSRC 12
-#define APFS_DECMPFS_TYPE_LZBITMAP_ATTR 13  /* LZBITMAP, bytes in the attribute */
-#define APFS_DECMPFS_TYPE_LZBITMAP_RSRC 14  /* LZBITMAP, 64 KB pieces in the resource fork behind
-                                               a table of n+1 little-endian offsets */
+#define APFS_DECMPFS_TYPE_LZBITMAP_ATTR 13
+#define APFS_DECMPFS_TYPE_LZBITMAP_RSRC 14
 
 /* the pieces a resource-fork-compressed file is cut into */
 #define APFS_DECMPFS_BLOCK_SIZE 65536
 
-#endif /* _MISCFS_APFS_APFS_FORMAT_H_ */
+#endif

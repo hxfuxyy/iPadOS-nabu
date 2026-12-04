@@ -14,7 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "user_boards.h"      /* generated from devices/NAME/board.dts by tools/boards.py gen */
+#include "user_boards.h"
 
 static const char *const providers[] = {
 	"_UIStatusBarVisualProvider_Split", "_UIStatusBarVisualProvider_Split828", "_UIStatusBarVisualProvider_Split1080",
@@ -29,7 +29,7 @@ static const char *const providers[] = {
 	"STUIStatusBarVisualProvider_Split1284_Wide",
 };
 
-static __thread int depth;      /* > 0 inside a hooked metric: a call to the superclass's is not shifted again */
+static __thread int depth;
 
 /* The points this board's status bar is shifted by: its row of the generated table, by the name the
  * loader put in /chosen/darwin-board. 0 for a board that is not there or asks for none. */
@@ -45,7 +45,7 @@ leading_shift(void)
 			CFIndex n = CFDataGetLength((CFDataRef)board);
 			const UInt8 *p = CFDataGetBytePtr((CFDataRef)board);
 
-			if (n > 0 && p[n - 1] == 0) n--;        /* (the property is a string with its end) */
+			if (n > 0 && p[n - 1] == 0) n--;
 			for (size_t i = 0; i < sizeof(hakios_user_boards) / sizeof(hakios_user_boards[0]); i++) {
 				const char *name = hakios_user_boards[i].name;
 

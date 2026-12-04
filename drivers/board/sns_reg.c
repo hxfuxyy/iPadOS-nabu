@@ -698,7 +698,6 @@ sns_rename(const char *old, const char *new)
 		}
 	}
 	if (!error) {
-		/* Mark the destination while choosing a distinct free slot for copy-up. */
 		bool reserved = !dest->path[0];
 		if (reserved) {
 			memcpy(dest->path, new, strlen(new) + 1);
@@ -1027,9 +1026,9 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		return sns_search_paths(in, ni, out, no);
 	}
 	switch (sc) {
-	case RPC_SC(0, 3, 1): /* fopen */
-	case RPC_SC(1, 3, 1): /* freopen */
-	case RPC_SC(26, 2, 1): { /* opendir */
+	case RPC_SC(0, 3, 1):
+	case RPC_SC(1, 3, 1):
+	case RPC_SC(26, 2, 1): {
 		bool dir = method == 26;
 		unsigned skip = method == 1 ? 4 : 0;
 		if (in[0].size < (dir ? 4 : 8 + skip) || out_size < (dir ? 8 : 4)) {
@@ -1052,9 +1051,9 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		return error;
 	}
-	case RPC_SC(16, 2, 2): /* getenv */
-	case RPC_SC(17, 3, 0): /* setenv */
-	case RPC_SC(18, 2, 0): { /* unsetenv */
+	case RPC_SC(16, 2, 2):
+	case RPC_SC(17, 3, 0):
+	case RPC_SC(18, 2, 0): {
 		if (in[0].size < (method == 17 ? 12 : method == 16 ? 8 : 4)) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1097,7 +1096,7 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		return 0;
 	}
-	case RPC_SC(19, 5, 1): { /* fopen_with_env */
+	case RPC_SC(19, 5, 1): {
 		if (in[0].size < 16 || out_size < 4) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1115,8 +1114,8 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		return error;
 	}
-	case RPC_SC(22, 2, 1): /* fileExists */
-	case RPC_SC(31, 2, 1): { /* stat */
+	case RPC_SC(22, 2, 1):
+	case RPC_SC(31, 2, 1): {
 		bool stat = method == 31;
 		if (method != 22 && !stat) {
 			return AEE_UNSUPPORTED;
@@ -1142,8 +1141,8 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		return stat ? error : 0;
 	}
-	case RPC_SC(27, 1, 0): /* closedir */
-	case RPC_SC(28, 1, 1): { /* readdir */
+	case RPC_SC(27, 1, 0):
+	case RPC_SC(28, 1, 1): {
 		uint64_t token;
 		if (in[0].size < 8 || (method == 28 && out_size < 264)) {
 			return AEE_BAD_PARAMETER;
@@ -1160,11 +1159,11 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		sns_close(file);
 		return 0;
 	}
-	case RPC_SC(2, 1, 0): /* fflush */
-	case RPC_SC(23, 1, 0): /* fsync */
-	case RPC_SC(3, 1, 0): /* fclose */
-	case RPC_SC(11, 1, 0): /* rewind */
-	case RPC_SC(14, 1, 0): /* clearerr */
+	case RPC_SC(2, 1, 0):
+	case RPC_SC(23, 1, 0):
+	case RPC_SC(3, 1, 0):
+	case RPC_SC(11, 1, 0):
+	case RPC_SC(14, 1, 0):
 		if (in[0].size < 4 || !file) {
 			return in[0].size < 4 ? AEE_BAD_PARAMETER : EBADF;
 		}
@@ -1178,9 +1177,9 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 			file->error = 0;
 		}
 		return 0;
-	case RPC_SC(4, 1, 2): /* fread */
-	case RPC_SC(6, 1, 2): /* fgetpos */
-	case RPC_SC(20, 1, 2): { /* fgets */
+	case RPC_SC(4, 1, 2):
+	case RPC_SC(6, 1, 2):
+	case RPC_SC(20, 1, 2): {
 		if (in[0].size < 8 || out_size < (method == 4 ? 8 : 4)) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1212,7 +1211,7 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		return 0;
 	}
-	case RPC_SC(5, 2, 1): { /* fwrite */
+	case RPC_SC(5, 2, 1): {
 		if (in[0].size < 8 || out_size < 8) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1245,10 +1244,10 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		file->error = 0;
 		return 0;
 	}
-	case RPC_SC(8, 1, 1):  /* ftell */
-	case RPC_SC(10, 1, 1): /* flen */
-	case RPC_SC(12, 1, 1): /* feof */
-	case RPC_SC(13, 1, 1): /* ferror */
+	case RPC_SC(8, 1, 1):
+	case RPC_SC(10, 1, 1):
+	case RPC_SC(12, 1, 1):
+	case RPC_SC(13, 1, 1):
 		if (in[0].size < 4 || out_size < (method == 10 ? 8 : 4)) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1267,8 +1266,8 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 			rpc_store(out[0].data, method == 12 ? file->eof : file->error);
 		}
 		return 0;
-	case RPC_SC(7, 2, 0): /* fsetpos */
-	case RPC_SC(9, 1, 0): { /* fseek */
+	case RPC_SC(7, 2, 0):
+	case RPC_SC(9, 1, 0): {
 		if (in[0].size < (method == 9 ? 12 : 8)) {
 			return AEE_BAD_PARAMETER;
 		}
@@ -1304,7 +1303,7 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		file->eof = false;
 		return 0;
 	}
-	case RPC_SC(31, 1, 0): /* ftrunc */
+	case RPC_SC(31, 1, 0):
 		if (method != 32) {
 			return AEE_UNSUPPORTED;
 		}
@@ -1317,10 +1316,10 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		}
 		first = rpc_word(in[0].data + 8);
 		return (int32_t)first < 0 ? EINVAL : sns_resize(file->node, first);
-	case RPC_SC(24, 2, 0): /* fremove */
-	case RPC_SC(29, 2, 0): /* mkdir */
-	case RPC_SC(30, 2, 0): /* rmdir */
-	case RPC_SC(31, 3, 0): { /* frename */
+	case RPC_SC(24, 2, 0):
+	case RPC_SC(29, 2, 0):
+	case RPC_SC(30, 2, 0):
+	case RPC_SC(31, 3, 0): {
 		bool rename = method == 33;
 		if (method == 31 || (sc == RPC_SC(31, 3, 0) && !rename)) {
 			return AEE_UNSUPPORTED;
@@ -1344,7 +1343,7 @@ apps_std(uint32_t sc, unsigned method, struct sns_reg_arg *in, unsigned ni,
 		return method == 29 ? sns_mkdir(mapped, rpc_word(in[0].data + 4)) :
 		    sns_remove(mapped, method == 30);
 	}
-	case RPC_SC(15, 2, 0): { /* print_string */
+	case RPC_SC(15, 2, 0): {
 		const char *line = in[0].size >= 4 ? rpc_string(in[1], first) : NULL;
 		if (!line) {
 			return AEE_BAD_PARAMETER;
@@ -1374,7 +1373,7 @@ sns_reg_invoke(uint32_t handle, uint32_t sc, struct sns_reg_arg *in, unsigned ni
 	unsigned method = sc >> 24 & 31;
 	if (method == 31) {
 		method = ni && in[0].size >= 4 ? rpc_word(in[0].data) : UINT32_MAX;
-		/* Never interpret an extended method word as a legacy method. */
+
 		if (method < 31) {
 			method = UINT32_MAX;
 		}

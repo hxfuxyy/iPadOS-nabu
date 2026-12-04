@@ -34,9 +34,6 @@ seed_boot_url(uintptr_t base)
 	uint64_t *url_guard = (uint64_t *)(base + 0x609b5858);
 	CFURLRef *boot_url = (CFURLRef *)(base + 0x609b56a0);
 
-	/* BootURL normally caches a CFURL file reference made from "/".
-	 * The boot mount has a fixed path. Initialize its URL with that path
-	 * so DesktopServices can resolve it without file-reference conversion. */
 	CFURLRef root = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)"/", 1, true);
 	if (root != NULL && __cxa_guard_acquire(url_guard)) {
 		*boot_url = root;
@@ -55,7 +52,6 @@ prepare_boot_node(void *context)
 	void *node = NULL;
 	copy_boot_node(&node);
 	have_boot_node = node != NULL;
-	/* TNodePtr holds a retained FINode. */
 	objc_release(node);
 	fprintf(stderr, "hakios-files: DesktopServices boot node %s\n", have_boot_node ? "ready" : "unavailable");
 }
@@ -71,8 +67,6 @@ prepare_local_url(void *context)
 		return;
 	}
 
-	/* Let the native helper try its group container and provider domain.
-	 * Its unsuccessful lookup leaves the cache empty. */
 	Class cls = objc_getClass("FILocalStorageNode");
 	SEL selector = sel_registerName("localStorageFolderURL");
 	if (class_getClassMethod(cls, selector) == NULL ||
@@ -91,7 +85,6 @@ prepare_local_url(void *context)
 	if (url == NULL) {
 		return;
 	}
-	/* LocalStorageURL's std::mutex wraps pthread_mutex_t at this address. */
 	pthread_mutex_t *lock = (pthread_mutex_t *)(base + 0x609b4660);
 	CFURLRef *cached_url = (CFURLRef *)(base + 0x609b57a8);
 	if (pthread_mutex_lock(lock) == 0) {
@@ -114,7 +107,6 @@ local_storage_node(id self, SEL selector, id domain)
 	if (desktop_base != 0) {
 		dispatch_once_f(&boot_once, (void *)desktop_base, prepare_boot_node);
 	}
-	/* GetNodeFromPath dereferences the boot TNode before checking for nil. */
 	if (!have_boot_node) {
 		return nil;
 	}
@@ -162,7 +154,6 @@ files_init(void)
 
 	Class local_storage = objc_getClass("FILocalStorageNode");
 	if (local_storage == Nil) {
-		/* Keep the framework loaded for the lifetime of the replacement. */
 		if (dlopen("/System/Library/PrivateFrameworks/DesktopServicesPriv.framework/DesktopServicesPriv",
 		    RTLD_LAZY | RTLD_LOCAL) != NULL) {
 			local_storage = objc_getClass("FILocalStorageNode");
@@ -177,8 +168,6 @@ files_init(void)
 	desktop_base = desktop_services_base(original);
 	original_shared_node = (void *)original;
 	if (desktop_base != 0) {
-		/* DesktopServices may initialize BootNode before Files requests its
-		 * local storage node. Publish the path during library initialization. */
 		seed_boot_url(desktop_base);
 	} else {
 		fprintf(stderr, "hakios-files: DesktopServices boot node layout unavailable\n");

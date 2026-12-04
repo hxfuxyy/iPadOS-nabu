@@ -19,7 +19,7 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 #define AREA            (RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE)
-#define WINDOW          (AREA + 0x40000000ull)          /* a window with 1 GiB for the resident image */
+#define WINDOW          (AREA + 0x40000000ull)
 
 /* the payload's area: its own size, whatever the window */
 static void
@@ -57,9 +57,7 @@ patch(void)
 	CHECK(download_room(2, 0, 0x100, 0x1000, WINDOW, &before, &room) == NULL && before == 0x100 && room == 0xf00, "the rest of the image");
 	CHECK(download_room(2, 0, 0xfff, 0x1000, WINDOW, &before, &room) == NULL && room == 1, "its last byte");
 	CHECK(download_room(2, 0, 0x1000, 0x1000, WINDOW, &before, &room) != NULL && room == 0, "at its end: nothing");
-	/* "oem ramdisk patch 100", then "oem ramdisk none": the image is gone, the patch must not wrap to everything */
 	CHECK(download_room(2, 0, 0x100, 0, WINDOW, &before, &room) != NULL && room == 0, "with no image: refused, no room");
-	/* ... or a smaller image read since ("oem dsu") */
 	CHECK(download_room(2, 0, 0x2000, 0x1000, WINDOW, &before, &room) != NULL && room == 0, "past a smaller image: refused");
 	CHECK(download_room(2, 0, ~0ull, 0x1000, WINDOW, &before, &room) != NULL, "an offset near 2^64: refused");
 }

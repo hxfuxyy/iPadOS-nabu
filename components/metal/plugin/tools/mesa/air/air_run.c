@@ -123,9 +123,6 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
       lr = (uintptr_t)context->uc_mcontext->__ss.__lr;
       fp = (uintptr_t)context->uc_mcontext->__ss.__fp;
    }
-   /* who called, by the frame pointers: on arm64 each frame holds the previous
-    * at [fp] and its return address at [fp + 8]
-    */
    char frames[8 * 20 + 1] = "";
    size_t used = 0;
    for (unsigned i = 0; i < 8 && fp != 0 && (fp & 7) == 0; i++) {
@@ -133,7 +130,7 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
       if (ret == 0)
          break;
       used += (size_t)snprintf(frames + used, sizeof(frames) - used, " %#lx", ret - slide);
-      fp = next > fp ? next : 0;   /* the chain only ever goes up the stack */
+      fp = next > fp ? next : 0;
    }
    fprintf(stderr, "air_run: signal %d at %p, pc %#lx, lr %#lx, called from%s (unslid)\n",
            signal_number, info != NULL ? info->si_addr : NULL, pc - slide, lr - slide,
@@ -352,9 +349,6 @@ fill_buffer(unsigned index, uint8_t *bits, unsigned bytes)
    }
    size_t got = fread(bits, 1, bytes, f);
    fclose(f);
-   /* the file is the coarser statement -- one fill for every buffer -- so the
-    * per-slot patches go on top of it and not under it
-    */
    apply_buffer_patches(index, bits, bytes);
    return got;
 }
@@ -378,10 +372,6 @@ quad_vertex_shader(const nir_shader_compiler_options *options, unsigned num_vary
    out->data.driver_location = 0;
    nir_store_var(&b, out, nir_load_var(&b, in), 0xf);
 
-   /* One constant coordinate per varying the fragment shader reads: the
-    * centre of texel (TEX_X, TEX_Y), so every fragment samples the same
-    * texel and the expected value is a single known one.
-    */
    float c = (TEX_X + 0.5f) / TEX_SIZE;
    float d = (TEX_Y + 0.5f) / TEX_SIZE;
    for (unsigned i = 0; i < num_varyings; i++) {
@@ -411,30 +401,9 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
 static void
 finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
 {
-   /* Does this screen's own backend lower I/O from the variables? softpipe's
-    * does -- its shader state is built by nir_to_tgsi, which calls nir_lower_io
-    * with this very mask and this very flag -- and ir3's does not.
-    *
-    * Gated on the screen's NAME, as the scratch block at the end of this
-    * function is and for the same reason: there is no pipe cap that says "this
-    * driver lowers I/O itself". PIPE_SHADER_CAP_SUPPORTED_IRS cannot stand in
-    * for one, because freedreno advertises TGSI too (through tgsi_to_nir, which
-    * is the other direction), and get_compiler_options returns a
-    * nir_shader_compiler_options with no field for it. So the name is what
-    * there is, and naming it is honest where inferring it from a cap that means
-    * something else would not be.
-    */
    const bool backend_lowers_io =
       screen->get_name && !strcmp(screen->get_name(screen), "softpipe");
 
-   /* A fragment shader's [[position]]: the frontend hands it over as a system-value
-    * variable, because that is the one form both of these drivers can be served from
-    * (the long version is beside air.position in air_to_nir.c). freedreno sets
-    * pipe_caps.fs_position_is_sysval and wants the intrinsic; softpipe does not set it
-    * and reads (0,0,0,0) from the intrinsic, because nothing fills TGSI's system values
-    * for a fragment shader. For such a screen the variable becomes an input varying
-    * here -- and then needs a driver_location, which nothing else would give it.
-    */
    if (nir->info.stage == MESA_SHADER_FRAGMENT && !screen->caps.fs_position_is_sysval) {
       static const struct nir_lower_sysvals_to_varyings_options pos_opts = {
          .frag_coord = true,
@@ -446,125 +415,12 @@ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
       }
    }
    NIR_PASS(_, nir, nir_lower_system_values);
-   /* An options struct of all-false and not NULL, which are not the same thing
-    * here and the difference is a trap. nir_lower_system_values *introduces*
-    * load_base_workgroup_id when it lowers SYSTEM_VALUE_WORKGROUP_ID, and the
-    * only thing that removes it again is
-    *
-    *     if (options && !options->has_base_workgroup_id)
-    *        return nir_imm_zero(...);
-    *
-    * so NULL reads as "the driver has base workgroup ids" -- the opposite of
-    * what a harness wants -- and the intrinsic survives into the backend. With
-    * softpipe that is an assertion in nir_to_tgsi rather than a message, and it
-    * stopped every kernel that asks for its workgroup id. Zero is also the
-    * right answer here: this dispatches one workgroup from the origin.
-    */
    static const nir_lower_compute_system_values_options cs_options = { 0 };
    NIR_PASS(_, nir, nir_lower_compute_system_values, &cs_options);
-   /*
-    * nir_lower_io_use_interpolated_input_intrinsics, and WITHOUT it every varying
-    * was FLAT on the Adreno while softpipe interpolated it. Mesa's own comment on the
-    * flag says exactly why: without it nir_lower_io "generates regular load_input
-    * intrinsics and interpolation information must be inferred from the list of input
-    * nir_variables" -- and the two consumers infer it from different places.
-    * nir_to_tgsi declares each FS input from its variable's data.interpolation (SMOOTH,
-    * as the frontend sets it), so softpipe was right by accident; ir3's setup_input
-    * does `so->inputs[n].flat = !coord` and only builds `coord` for
-    * load_interpolated_input, so a plain load_input is flat, full stop.
-    *
-    * What that cost: the one draw in this project whose varying actually varies --
-    * Apple's texturedVertex2D handing a texcoord to texturedFragment2D* -- read the
-    * provoking vertex's texcoord at every fragment on the phone, and the picture looked
-    * VERTICALLY FLIPPED for three boots (docs/metal.md 10.26, 10.32). It is not flipped.
-    * The quad's pixel (0,0) sits in the triangle whose last vertex carries uv (0,1), so
-    * flat shading hands it texel (0,3) -- `100 203 303 400`, bit for bit the number the
-    * device printed, and reproduced here on softpipe by forcing INTERP_MODE_FLAT.
-    *
-    * Why nothing caught it: the 255 fragment shaders compared pixel by pixel are drawn
-    * over the generated vertex stage, which gives every vertex the SAME texcoord -- flat
-    * and smooth are identical over a constant. And ir3_compiler, the tool the corpus's
-    * "compiles through ir3" column comes from, passes this flag already
-    * (tools/mesa/air-ir3.patch): the tool was lowering correctly while the two harnesses
-    * that actually draw were not.
-    *
-    * ... and it is skipped entirely for a backend that lowers I/O itself, which
-    * is what made this harness unable to draw a fragment shader that reads a
-    * varying. nir_to_tgsi lowers I/O a SECOND time, from the variables, with
-    * the same mask, the same flag and a type_size that is type_size_vec4 word
-    * for word -- and it opens with
-    * nir_remove_dead_variables(nir_var_shader_in). Lowering here first leaves a
-    * shader whose inputs are intrinsics and whose input variables are held up
-    * by nothing but the orphaned deref_var instructions nir_lower_io does not
-    * delete; the scratch block below then runs nir_opt_dce, those go, ntt
-    * deletes the variables, and ntt_setup_inputs sizes input_index_map by the
-    * driver_locations of the variables that are left -- none. The
-    * load_interpolated_input this pass already emitted then swizzles a
-    * TGSI_FILE_NULL register and tgsi_ureg asserts, before any format, texture
-    * or sampler is reached.
-    *
-    * That abort was read as softpipe's limit in two places (pixfmtcheck's 30
-    * SAMPLED cases, metalcheck's draw sweep) and it is this file's. Counted:
-    * 134 of the corpus's 400 fragment entry points have an input variable on
-    * this screen -- 125 read a [[stage_in]] varying and nine read only
-    * [[position]], which the block above turns into one -- and 87 of them are
-    * QuartzCore's, the library every pixel of the screen is drawn with. Two of
-    * the 134 drew before this and both drew the WRONG pixel: the register
-    * ntt swizzled was whatever the heap held under a zero-length
-    * input_index_map, so the abort was the loud outcome and not the only one.
-    * air_metal.c runs the same passes without the dce and draws those shaders
-    * through the same softpipe, which is what said the limit was not softpipe's.
-    *
-    * Not lowering is preferred over keeping the derefs alive past the dce
-    * because it leaves ONE lowering of I/O in the pipeline instead of one and a
-    * half: ntt also runs nir_lower_indirect_derefs(nir_var_shader_in) before it
-    * lowers, which is a no-op on a shader whose derefs are already gone and is
-    * there because ureg splits input declarations to elements.
-    */
    if (!backend_lowers_io)
       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
                type_size_vec4, nir_lower_io_use_interpolated_input_intrinsics);
 
-   /* SCRATCH, for a screen that has none.
-    *
-    * An `alloca` becomes load_scratch and store_scratch, which ir3 compiles
-    * and nir_to_tgsi has no case for at all: softpipe printed
-    * "Unknown intrinsic: @store_scratch" and then asserted inside ureg_swizzle
-    * on the undefined register it had made nothing for.
-    *
-    * WHAT IT ACTUALLY UNLOCKS, measured and not assumed: tools/air/callptr.ll,
-    * which is the whole reason it is here -- a shader with an alloca in it and
-    * nothing else nir_to_tgsi lacks, so LLVM on this machine and this draw can
-    * be compared and they agree on all four lanes. It does NOT make Apple's own
-    * RenderBox modules draw here: all fourteen of the ones that hand a shape
-    * function a `ptr` still refuse on softpipe, now for a reason that has
-    * nothing to do with scratch (`u2u32` from 16 bits asserts `src_64` in
-    * ntt_emit_alu, and these shaders are full of halves). The scratch is off
-    * the list of reasons; the list is not empty.
-    *
-    * nir_lower_scratch_to_var puts the whole scratch space back into one local
-    * variable, which nir_lower_vars_to_ssa then turns into ordinary values.
-    * That is sound exactly where this harness runs it: one invocation per
-    * fragment, no addresses taken across a call (nir_inline_functions has
-    * already folded every callee in), and nothing else reading the space.
-    *
-    * Gated on the screen by NAME and not run unconditionally, because the
-    * point of this harness is to put the SAME NIR through two drivers: doing
-    * it for ir3 as well would mean the Adreno column measured a shader with
-    * the scratch lowered away, which is not the shader the phone runs. There
-    * is no pipe cap that says "this driver has no scratch", so the name is
-    * what there is, and it is named here rather than guessed at from a cap
-    * that means something else.
-    *
-    * The nir_opt_dce at the end of this block is the pass that used to orphan
-    * every [[stage_in]] variable, and it is kept: with I/O left unlowered above
-    * for exactly the screens this block runs on, a load_deref still references
-    * each one, so there is nothing dead to remove. That is a coupling between
-    * two gates that test the same screen for different reasons, and the thing
-    * that would notice it coming apart is a test rather than a comment --
-    * tools/air/pixfmtcheck.py's last case draws one of Apple's varying-reading
-    * shaders and fails if the abort comes back.
-    */
    if (screen->get_name && !strcmp(screen->get_name(screen), "softpipe")) {
       NIR_PASS(_, nir, nir_lower_scratch_to_var);
       NIR_PASS(_, nir, nir_split_var_copies);
@@ -646,24 +502,10 @@ image_shapes(nir_shader *cs, enum pipe_format fmt[MAX_IMG], bool isf[MAX_IMG],
             else
                continue;
             if (!nir_src_is_const(in->src[0]))
-               continue;   /* a computed binding; refused by the caller's count */
+               continue;
             unsigned b = nir_src_as_uint(in->src[0]);
             if (b >= MAX_IMG || seen[b])
                continue;
-            /* The WIDTH as well as the base type.
-             *
-             * A 32-bit format for a 16-bit store is not a conversion, it is a
-             * descriptor that disagrees with the instruction: ir3 emits
-             * `stib.b.typed.2d.u16.4` from air.write_texture_2d.v4f16 and the
-             * image it is given says 32 bits per component. MetalFaceMask_DrawSpans
-             * is that case -- it declares texture2d<half, write> -- and it is the
-             * kernel whose dispatch took a whole boot with it in
-             * logs/070755-run.log, printing its bindings and then nothing at all.
-             * 22 kernels of the corpus emit a narrow typed image store, so this is
-             * not one shader's accident. GL has no 16-bit image store, which is why
-             * neither Mesa nor this harness had met it; the draw path already picks
-             * the narrow format when a fragment shader returns halves.
-             */
             unsigned bits = nir_alu_type_get_type_size(t);
 
             switch (nir_alu_type_get_base_type(t)) {
@@ -757,7 +599,7 @@ finish_or_say_why(struct pipe_screen *screen, struct pipe_context *pipe, const c
              "the GPU and the numbers below may be the fill\n", what);
       return true;
    }
-   bool done = screen->fence_finish(screen, NULL, fence, 2000000000ull); /* 2 s */
+   bool done = screen->fence_finish(screen, NULL, fence, 2000000000ull);
    screen->fence_reference(screen, &fence, NULL);
    if (!done)
       printf("air_run: THE GPU DID NOT FINISH the %s within two seconds. Everything below is "
@@ -782,9 +624,6 @@ print_own_sampler(unsigned slot, const struct air_sampler_state *a, bool compare
                                        "mirrored_repeat", "clamp_to_border" };
    static const char *const filt[] = { "nearest", "linear", "bicubic" };
    static const char *const mip[] = { "none", "nearest", "linear" };
-   /* Metal's compare_func, in its own order: `none` at 0 and `never` at 8, which is
-    * the value Apple's default carries (components/metal/docs/air.md 3.3).
-    */
    static const char *const cmp[] = { "none", "less", "less_equal", "greater",
                                       "greater_equal", "equal", "not_equal", "always",
                                       "never" };
@@ -846,9 +685,9 @@ static const struct { const char *name; enum pipe_format fmt; } packed16_names[]
     */
    { "B8G8R8A8_UNORM", PIPE_FORMAT_B8G8R8A8_UNORM },
 };
-static enum pipe_format packed16_fmt = PIPE_FORMAT_NONE;   /* the sampled texture */
-static enum pipe_format packed16_rt = PIPE_FORMAT_NONE;    /* ... or the colour target */
-static enum pipe_format miplevel_fmt = PIPE_FORMAT_NONE;   /* ... or a mip pyramid */
+static enum pipe_format packed16_fmt = PIPE_FORMAT_NONE;
+static enum pipe_format packed16_rt = PIPE_FORMAT_NONE;
+static enum pipe_format miplevel_fmt = PIPE_FORMAT_NONE;
 /*
  * --clear: what a framebuffer fetch will read, PER RENDER TARGET.
  *
@@ -1102,32 +941,22 @@ sampler_from_air(const struct air_sampler_state *a, bool compares)
       .min_lod = _mesa_half_to_float(a->lod_min),
       .max_lod = _mesa_half_to_float(a->lod_max),
    };
-   /* The comparison, where the shader asked for one. The table is the one in
-    * air_metal.c's sampler_state_from_air -- MTLCompareFunction and
-    * PIPE_FUNC_x run in the same order, so one table serves both -- and it is
-    * written out here rather than cast because 2 `less_equal` would arrive as
-    * PIPE_FUNC_EQUAL and 3 `greater` as PIPE_FUNC_LEQUAL, which is the
-    * opposite comparison and still a picture.
-    */
    if (compares) {
       static const unsigned func[] = {
-         [0] = PIPE_FUNC_NEVER,     /* none: no MTLCompareFunction has a name for it */
-         [1] = PIPE_FUNC_LESS,      /* less */
-         [2] = PIPE_FUNC_LEQUAL,    /* less_equal */
-         [3] = PIPE_FUNC_GREATER,   /* greater */
-         [4] = PIPE_FUNC_GEQUAL,    /* greater_equal */
-         [5] = PIPE_FUNC_EQUAL,     /* equal */
-         [6] = PIPE_FUNC_NOTEQUAL,  /* not_equal */
-         [7] = PIPE_FUNC_ALWAYS,    /* always */
-         [8] = PIPE_FUNC_NEVER,     /* never */
+         [0] = PIPE_FUNC_NEVER,
+         [1] = PIPE_FUNC_LESS,
+         [2] = PIPE_FUNC_LEQUAL,
+         [3] = PIPE_FUNC_GREATER,
+         [4] = PIPE_FUNC_GEQUAL,
+         [5] = PIPE_FUNC_EQUAL,
+         [6] = PIPE_FUNC_NOTEQUAL,
+         [7] = PIPE_FUNC_ALWAYS,
+         [8] = PIPE_FUNC_NEVER,
       };
       st.compare_mode = PIPE_TEX_COMPARE_R_TO_TEXTURE;
       st.compare_func = func[a->compare_func % ARRAY_SIZE(func)];
    }
 
-   /* Metal's border_color: 0 transparent black, 1 opaque black, 2 opaque white.
-    * clamp_to_zero does not read it -- it is transparent black by definition.
-    */
    if (a->address[0] == AIR_SAMPLER_CLAMP_TO_BORDER ||
        a->address[1] == AIR_SAMPLER_CLAMP_TO_BORDER ||
        a->address[2] == AIR_SAMPLER_CLAMP_TO_BORDER) {
@@ -1157,10 +986,6 @@ sampler_for_slot(const struct air_shader_info *info, unsigned idx, bool unnormal
    }
    if (from_shader)
       *from_shader = NULL;
-   /* The API's sampler, and a comparison only if the shader asked for one.
-    * MTLSamplerDescriptor's own compareFunction defaults to Never, so this is
-    * the API's default sampler said completely rather than left out.
-    */
    return (struct pipe_sampler_state){
       .wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
       .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE,
@@ -1179,16 +1004,6 @@ static int
 dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
                 nir_shader *cs, const char *name, const char *how)
 {
-   /* Metal's threadgroup size is a dispatch argument, not a shader constant,
-    * so the frontend leaves it variable (components/metal/docs/air.md section 7.4) and whoever
-    * dispatches has to fix it. air_run is that whoever. It is not optional:
-    * softpipe reads the block size from TGSI_PROPERTY_CS_FIXED_BLOCK_*, and
-    * with a variable size those are zero, so it runs ZERO threads and the
-    * output buffer comes back exactly as it went in. That looked like a
-    * kernel that did nothing, and was only visible because the buffer was
-    * filled with a distinctive pattern -- had it been zeroed, a kernel named
-    * InitMinMax writing zeros would have been indistinguishable from this.
-    */
    cs->info.workgroup_size[0] = block[0];
    cs->info.workgroup_size[1] = block[1];
    cs->info.workgroup_size[2] = block[2];
@@ -1203,15 +1018,7 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
    printf("air_run: %s on %s (%s), as a compute kernel\n", name,
           screen->get_name(screen), how);
 
-   /* every buffer the kernel declares; the device ones are what it writes */
    struct pipe_resource *bufs[32] = { 0 };
-   /* The bytes this harness wrote, kept until the readback. The dump used to
-    * recompute them from pattern_byte(), which --buffer N@OFF=HEX makes a lie:
-    * a patched word looked changed by the kernel. Keeping the fill is also the
-    * only way to say which words a kernel touched when it touches them past
-    * the sixteen the dump prints -- and that is exactly what a prediction out
-    * of components/metal/tools/air/kinput.py has to be compared against.
-    */
    uint8_t *before[32] = { 0 };
    unsigned sizes[32] = { 0 };
    bool writable[32] = { false };
@@ -1233,14 +1040,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
                 "AIR_RUN_BUFFER\n", r->index, bytes, from_file);
 
       if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER) {
-         /* A transform matrix filled with the byte pattern sends every sample
-          * somewhere arbitrary, so what the shader computes says nothing about
-          * what it is for. The identity is the one distinguished value a matrix
-          * has, and the resource says it is one: air.arg_type_name is Apple's
-          * own ("float4x4"), carried through from the module's metadata. Any
-          * other constant buffer keeps the pattern -- this is the only place
-          * the harness pretends to know what a buffer means, and it says so.
-          */
          if (r->type_name && !strncmp(r->type_name, "float4x4", 8) && bytes >= 64) {
             float *m = (float *)bits;
             memset(m, 0, 64);
@@ -1306,14 +1105,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
    }
    pipe->set_shader_buffers(pipe, PIPE_SHADER_COMPUTE, 0, num_ssbo, sb, mask);
 
-   /* The images, one resource each, with the format the kernel's own intrinsics
-    * declare. A readable one is filled with the same texel pattern the draw
-    * path uses -- texel (x,y,z) of slot n is (100+x+1000n, 200+y, 300+x+y+z,
-    * 400) -- so that a kernel reading the wrong slot or the wrong texel cannot
-    * come back with the right answer. A write-only one is left as the pattern
-    * bytes so that a kernel which writes nothing is distinguishable from one
-    * that writes zeros.
-    */
    enum pipe_format ifmt[MAX_IMG];
    bool iisf[MAX_IMG];
    enum glsl_sampler_dim idim[MAX_IMG];
@@ -1375,7 +1166,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
    if (num_img)
       pipe->set_shader_images(pipe, PIPE_SHADER_COMPUTE, 0, num_img, 0, ivs);
 
-   /* and the read-only textures, as sampler views with the same texel pattern */
    enum pipe_format tfmt[MAX_IMG];
    bool tisf[MAX_IMG];
    enum glsl_sampler_dim tdim[MAX_IMG];
@@ -1431,17 +1221,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
       views[i] = pipe->create_sampler_view(pipe, texes[i], &vtempl);
    }
    if (num_tex) {
-      /* one entry per texture, not the address of one pointer. bind_sampler_states
-       * reads num_tex pointers from what it is given, so passing &csampler made
-       * the driver take whatever followed that single variable on the stack and
-       * store it as samplers[1..]; fd6_texture_state then dereferenced those for
-       * ->seqno and died at a wild address. It only showed with two or more
-       * textures, which is why 22 kernels bound images here without trouble and
-       * four did not. The draw path below always did this correctly.
-       *
-       * One state per slot, and not one shared: a slot's sampler is whatever
-       * that slot declares, and a shader may mix its own with the API's.
-       */
       void *csamplers[MAX_IMG] = { 0 };
       bool compare_slot[MAX_IMG] = { 0 };
       compare_sampled_slots(cs, compare_slot, MAX_IMG);
@@ -1469,7 +1248,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
    }
    pipe->bind_compute_state(pipe, cso);
 
-   /* more than one thread, and the whole grid, so that a wrong index shows */
    struct pipe_grid_info grid = {
       .work_dim = 3,
       .block = { block[0], block[1], block[2] },
@@ -1504,27 +1282,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
       for (unsigned w = 0; w < words; w++)
          printf("  [%2u] %11u  0x%08x\n", w, p[w], p[w]);
 
-      /* A buffer the shader writes that comes back bit-identical to the fill
-       * is not a result, and the only thing worse than no number is a number
-       * that looks like one.
-       *
-       * This is not hypothetical and not rare. On the phone, a boot survives
-       * about two dozen dispatches that bind textures or images; after that
-       * every dispatch still "succeeds", every readback still prints, and
-       * nothing the GPU writes is ever visible again -- measured on
-       * 20 October (logs/182513-run.log: writes land for the 13th, 15th and
-       * 23rd kernel of the run and for nothing after it, while the same
-       * kernels and four probe kernels all write correctly in a short run,
-       * logs/182805-run.log). The same boot later refuses an allocation
-       * outright with "bo_allocate: alloc failed". So the words below can be
-       * a statement about how long the run had been going rather than about
-       * the shader, and whoever reads them has to be told which.
-       */
-      /* and then every word of the whole buffer that differs from what went in,
-       * capped so that a kernel which rewrites all 1024 of them does not push
-       * the rest of a run out of the boot log (the loader keeps the first
-       * 256 KB and the last 1 MB and drops the middle).
-       */
       unsigned changed = 0, shown = 0;
       const uint32_t *was = (const uint32_t *)before[i];
       for (unsigned w = 0; was && w < sizes[i] / 4; w++) {
@@ -1554,11 +1311,6 @@ dispatch_kernel(struct pipe_screen *screen, const struct air_shader_info *info,
       return 1;
    }
 
-   /* and every image the kernel wrote: without this a dispatch that writes only
-    * an image -- which is most of the corpus's kernels -- would have nothing to
-    * read back, and air_run would have reported a successful run of something
-    * it had not looked at.
-    */
    for (unsigned i = 0; i < num_img; i++) {
       if (!img_write[i])
          continue;
@@ -1648,27 +1400,8 @@ apply_fc_values(struct air_constant_value *fc, unsigned num_fc)
 int
 main(int argc, char **argv)
 {
-   /* --disasm: ask ir3 to print the Adreno instructions it generates. The
-    * screen's name proves fd_screen_create won; it does not prove that the
-    * shader itself went through ir3 rather than some later software path, and
-    * the four floats look identical either way. ir3's own disassembly in the
-    * log is the positive proof. IR3_SHADER_DEBUG is read once, at compiler
-    * creation, so it has to be set before the screen is made.
-    */
    bool want_disasm = false;
-   /* --library runs an air.visible library function through the generated
-    * wrapper (nir_air.h): there is nothing to dispatch otherwise, so these 135
-    * modules were never run at all.
-    */
    bool want_library = false;
-   /* --buffer FILE is AIR_RUN_BUFFER as an argument, and it exists because the
-    * device has no shell to set one with. iOS 16.5's own root carries no sh at
-    * all -- /bin holds df and ps -- and the job list that runs this is read by
-    * our init, which splits a line on blanks and has no notion of a variable
-    * (init/init.c, run_command). So a generated suite whose every
-    * module reads its own bytes could not be run on the phone until this
-    * option existed: with it each module is one ordinary job line.
-    */
    while (argc > 1 && argv[1][0] == '-') {
       if (!strcmp(argv[1], "--disasm")) {
          want_disasm = true;
@@ -1691,12 +1424,6 @@ main(int argc, char **argv)
          argv += 3;
          argc -= 3;
       } else if (!strcmp(argv[1], "--clear") && argc > 2) {
-         /* R,G,B,A for target 0, then ':' and four more for target 1, and so on.
-          * A colon and not a semicolon: these reach the phone as job lines, and
-          * the init that reads them splits on blanks and promises nothing about
-          * shell syntax -- a separator that a shell WOULD have meant something by
-          * is one nobody can be sure about by reading the line.
-          */
          const char *spec = argv[2];
          clear_count = 0;
          while (spec && *spec && clear_count < MAX_CLEARS) {
@@ -1758,11 +1485,6 @@ main(int argc, char **argv)
          argv += 2;
          argc -= 2;
       } else if (!strcmp(argv[1], "--stitch") && argc > 2) {
-         /* A graph of air.visible functions, dispatched as one kernel. The
-          * argument buffer is filled the wrapper's way for the same reason the
-          * stitched entry point reads the wrapper's slots: a one-node graph
-          * then has to write exactly what --library writes for that function.
-          */
          stitch_text = argv[2];
          library_fill = true;
          argv += 2;
@@ -1817,7 +1539,6 @@ main(int argc, char **argv)
    glsl_type_singleton_init_or_ref();
    void *ctx = ralloc_context(NULL);
 
-   /* the module */
    FILE *f = fopen(argv[1], "rb");
    if (!f) {
       perror(argv[1]);
@@ -1838,10 +1559,6 @@ main(int argc, char **argv)
    const char *want = argc > 2 ? argv[2] : NULL;
    const char *name = argv[1];
 
-   /* A stitched graph is still handed to air_to_nir as one module plus the
-    * graph, and that module is the OUTPUT node's: its own visible function is
-    * one node like any other.
-    */
    const struct air_stitch_graph *graph = NULL;
    struct air_stitch_function *stitch_fns = NULL;
    unsigned num_stitch_fns = 0;
@@ -1881,27 +1598,12 @@ main(int argc, char **argv)
       name = lib.functions[pick].name;
    }
 
-   /* The screen: the GPU's where the kernel has one to drive, softpipe
-    * otherwise. The same source therefore runs on this machine (no msm
-    * device, so it falls back and draws in software) and on the phone, where
-    * it opens the Adreno exactly as the port's own Mesa does
-    * (osmesa_create_gpu_screen in tools/mesa/freedreno-darwin.patch).
-    * AIR_RUN_SOFTWARE=1 forces software even where a GPU is present.
-    */
    struct pipe_screen *screen = NULL;
    const char *how = "software";
 #ifdef GALLIUM_FREEDRENO
    if (!debug_get_bool_option("AIR_RUN_SOFTWARE", false)) {
       int fd = drmOpenWithType("msm", NULL, DRM_NODE_RENDER);
       if (fd >= 0) {
-         /* The driver option cache has to be real, not a zeroed struct:
-          * fd_screen_create passes it straight to driParseConfigFiles, which
-          * dereferences it. A zeroed one died at address 0x10 on the phone --
-          * the first thing this program ever did on a machine that has a GPU,
-          * and invisible on any machine that has not. This is the sequence
-          * osmesa_create_gpu_screen() uses in tools/mesa/freedreno-darwin.patch,
-          * which is the one CoreAnimation goes through on this device daily.
-          */
          static const driOptionDescription freedreno_options[] = {
 #include "freedreno/driinfo_freedreno.h"
          };
@@ -1936,7 +1638,6 @@ main(int argc, char **argv)
       return 1;
    }
 
-   /* the shader */
    struct air_constant_value *fc;
    unsigned num_fc = air_module_function_constants(ctx, bitcode, bitcode_size, &fc);
    if (!apply_fc_values(fc, num_fc))
@@ -1963,23 +1664,10 @@ main(int argc, char **argv)
               name, gl_shader_stage_name(info.stage));
       return 1;
    }
-   /* The render target's format follows the shader's own output type. A Metal
-    * fragment shader returning uint4 writes integers, and reading those back
-    * through a float target gives the right bits read the wrong way -- which
-    * looks exactly like a translation bug and is not one.
-    */
    enum pipe_format rt_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
    bool rt_is_float = true;
    bool rt_is_half = false;
-   /* --packed16 renders INTO the same format it sampled, which is the written half of
-    * the probe: the pixel is packed back into 16 bits by the GPU and read out raw.
-    */
    bool rt_is_packed16 = packed16_rt != PIPE_FORMAT_NONE;
-   /* Which attachment to read back: the lowest one the shader writes, not
-    * target 0. clearFragment04 writes FRAG_RESULT_DATA1 alone, and target 0
-    * then holds the clear colour -- a correct result that looks exactly like
-    * a shader which stored nothing.
-    */
    unsigned read_rt = ~0u;
    nir_foreach_variable_with_modes(var, fs, nir_var_shader_out) {
       if (var->data.location < FRAG_RESULT_DATA0)
@@ -1991,36 +1679,9 @@ main(int argc, char **argv)
       enum glsl_base_type base = glsl_get_base_type(glsl_without_array(var->type));
       if (base != GLSL_TYPE_FLOAT && base != GLSL_TYPE_FLOAT16 &&
           base != GLSL_TYPE_DOUBLE) {
-         /* unsigned, not signed: an LLVM integer carries no signedness, so
-          * both this and components/metal/tools/air/cpuref.py print the bits unsigned and the
-          * two can be compared
-          */
          rt_format = PIPE_FORMAT_R32G32B32A32_UINT;
          rt_is_float = false;
       } else if (base == GLSL_TYPE_FLOAT16) {
-         /* A half return needs a half target. Through a 32-bit one the half is
-          * widened the moment it is written, and NIR then folds the conversion
-          * that produced it into a 32-bit one: the generated Adreno code for
-          * air.convert.f.f16.u.i32 was four cov.u32f32 and not one cov.u32f16,
-          * so the shader computed f32(x) while the reference computed f16(x)
-          * and the comparison meant nothing. Ten declarations of the corpus
-          * return half and every one of them was being reported as agreeing on
-          * the strength of a case that was never compared (components/metal/docs/air.md,
-          * section 4 item 4).
-          *
-          * The chain is still u32 -> f32 -> f16 rather than a single
-          * conversion wherever NIR widens before the store, so a value needing
-          * to round at both steps can differ from one direct conversion by
-          * double rounding. None of the pool's values does, but a future one
-          * might, and that is a property of the harness and not of the GPU.
-          */
-         /* As of now nothing reaches this branch: components/metal/tools/air/intrincheck.py packs
-          * every float-ish result into a float4, so no generated shader declares
-          * a half output. It is here because the target was one of the two things
-          * missing and is the half that belongs on this side; the other half needs
-          * a half render target in the generator, whose air.arg_type_name the
-          * corpus does not attest (components/metal/docs/air.md, section 4 item 4).
-          */
          rt_format = PIPE_FORMAT_R16G16B16A16_FLOAT;
          rt_is_float = true;
          rt_is_half = true;
@@ -2039,12 +1700,6 @@ main(int argc, char **argv)
       return 1;
    }
 
-   /* A shader may declare a render target and never store to it:
-    * texturedFragment3DDepth returns {undef, depth} and its only real output
-    * is FRAG_RESULT_DEPTH. Reading the colour then gives the clear value,
-    * which is a number that means nothing -- worse than no number, because it
-    * looks like a result. This harness binds no depth attachment, so say so.
-    */
    bool stores_colour = false;
    nir_foreach_function_impl(impl, fs) {
       nir_foreach_block(block, impl) {
@@ -2067,33 +1722,6 @@ main(int argc, char **argv)
       return 1;
    }
 
-   /* A shader that discards cannot be run by this screen, and that is
-    * softpipe's limit rather than the frontend's. air.discard_fragment becomes
-    * NIR's `demote` (air_intrinsics.c says at length why it is demote and not
-    * terminate); nir_to_tgsi sends it to TGSI_OPCODE_DEMOTE, which the
-    * interpreter does not implement -- tgsi_exec.c has a case for KILL and
-    * none for DEMOTE, so exec_instruction falls through to its `assert(0)` and
-    * the whole run aborts at tgsi_exec.c:5943. An abort inside a check reads
-    * like a crash in the thing being checked, so it is refused here by name,
-    * the way the multisample textures below are.
-    *
-    * ir3 has both instructions and compiles these, so what is open is the
-    * VALUE a discarding shader leaves in the framebuffer, and that is a
-    * question for the phone.
-    */
-   /*
-    * On SOFTPIPE only, and that qualification is the whole point of the comment above:
-    * "ir3 has both instructions and compiles these, so what is open is the VALUE a
-    * discarding shader leaves in the framebuffer, and that is a question for the phone."
-    * The gate was written without it and asked only whether the module discards, so on
-    * the phone -- where the question was supposed to be answered -- fifteen of
-    * RenderBox's forty-seven modules were refused for a limitation of a screen that was
-    * not in use. `mask_color_fragment` is one of them, and it is what draws a widget.
-    *
-    * A refusal that names the wrong wall reads as principled when it is merely absent,
-    * which is the defect this file's own log line demonstrated: it printed "this screen's
-    * TGSI interpreter" over a run whose every line said "on Adreno 7c+ Gen 3".
-    */
    if (fs->info.fs.uses_discard && screen->get_name &&
        !strcmp(screen->get_name(screen), "softpipe")) {
       fprintf(stderr, "air_run: %s discards fragments, and THIS screen's TGSI "
@@ -2103,22 +1731,6 @@ main(int argc, char **argv)
       return 1;
    }
 
-   /* And the rest of the family this interpreter does not have.
-    *
-    * `grep -c TGSI_OPCODE_VOTE_ALL tgsi_exec.c` is 0, and so are BALLOT,
-    * READ_FIRST, READ_INVOC, READ_HELPER and DEMOTE: nir_to_tgsi emits all of
-    * them and softpipe's exec_instruction implements none, so it falls through
-    * to its own assert(0) -- an abort in the middle of a check, which reads
-    * like a crash in the thing being checked rather than like a screen that
-    * cannot do this. The quad swaps are worse again: nir_to_tgsi has no case
-    * for them either, prints "Unknown intrinsic" and then asserts inside
-    * ureg_swizzle on the register it never made.
-    *
-    * So a shader that asks for a cross-lane value is refused here by name. It
-    * is not a frontend limit and not a hardware one -- ir3 has real
-    * instructions for every one of these, and compiles them -- which is why
-    * the refusal names the screen.
-    */
    const char *no_lanes = NULL;
    nir_foreach_function_impl(impl, fs) {
       nir_foreach_block(block, impl) {
@@ -2172,10 +1784,6 @@ main(int argc, char **argv)
 
    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
 
-   /* One target per render target the shader writes: a shader whose outputs
-    * outnumber the framebuffer's attachments draws nothing at all, which
-    * looks like a translation that produced no stores.
-    */
    unsigned num_rt = MAX2(info.num_render_targets, read_rt + 1);
    if (num_rt > PIPE_MAX_COLOR_BUFS) {
       fprintf(stderr, "air_run: %u render targets, more than this can bind\n", num_rt);
@@ -2204,18 +1812,6 @@ main(int argc, char **argv)
    pipe->set_framebuffer_state(pipe, &fb);
 
    pipe->set_viewport_states(pipe, 0, 1, &(struct pipe_viewport_state){
-      /* The y scale is NEGATIVE, and that is Metal's rule rather than a convention picked
-       * here. Metal's render-target origin is the top left and its NDC y points up, so clip
-       * y = +1 belongs in memory row 0; a positive y scale puts clip y = -1 there, which is
-       * OpenGL's drawable rule and what this code did until now (docs/metal.md 10.28). Mesa
-       * negates y in exactly this place, for exactly this reason, when it draws to a window.
-       *
-       * It is landed only now because until the varying was fixed (10.32) nothing could see
-       * it: every draw of the corpus either writes a constant or samples one fixed texel, and
-       * over a constant an orientation is invisible. The sixteen-pixel grid of 10.32 is what
-       * it is landed against -- it must turn from (100+x, 200+y, ...) into
-       * (100+x, 200+(3-y), ...), the texture mirrored vertically, on both back ends.
-       */
       .scale = { WIDTH / 2.0f, -(HEIGHT / 2.0f), 1.0f },
       .translate = { WIDTH / 2.0f, HEIGHT / 2.0f, 0.0f },
    });
@@ -2233,19 +1829,6 @@ main(int argc, char **argv)
    });
    pipe->bind_rasterizer_state(pipe, rast);
 
-   /* Every buffer the shader reads, filled with the pattern.
-    *
-    * A `constant` buffer and a `device` buffer are TWO BINDINGS and not one.
-    * The frontend translates a load from the first into load_ubo and from the
-    * second into load_ssbo (components/metal/docs/air.md section 3), and this path used to bind
-    * both with set_constant_buffer -- so a draw whose shader reads a device
-    * buffer read ZEROS, and read them silently: the pixel came back, four
-    * numbers wide, with nothing anywhere saying a binding had been missed. The
-    * compute path above has always bound the two separately; only the draw path
-    * had them confused. Found by tools/air/callptr.ll, whose last two lanes are
-    * a device buffer and whose first two are not, so the picture said which
-    * binding was wrong rather than that something was.
-    */
    struct pipe_shader_buffer fsb[32] = { 0 };
    unsigned num_fs_ssbo = 0;
    for (unsigned i = 0; i < info.num_resources; i++) {
@@ -2292,39 +1875,16 @@ main(int argc, char **argv)
    if (num_fs_ssbo)
       pipe->set_shader_buffers(pipe, PIPE_SHADER_FRAGMENT, 0, num_fs_ssbo, fsb, 0);
 
-   /* every sampled texture the shader declares, and a sampler for it */
    unsigned num_tex = 0;
    for (unsigned i = 0; i < info.num_resources; i++)
       if (info.resources[i].kind == AIR_RESOURCE_TEXTURE)
          num_tex = MAX2(num_tex, info.resources[i].index + 1);
    if (num_tex) {
-      /* The texture's format follows what the shader samples into: a Metal
-       * texture2d<uint> read out of a float texture gives numbers that are
-       * neither right nor obviously wrong.
-       */
       enum pipe_format tex_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
       bool tex_is_float = true;
-      /* and the target, which has to match too: a 3D sample from a 2D
-       * texture can come back right by accident, which is not evidence
-       */
       enum pipe_texture_target target = PIPE_TEXTURE_2D;
       enum glsl_sampler_dim dim = GLSL_SAMPLER_DIM_2D;
       bool is_array = false;
-      /* A SHADOW SAMPLE WANTS A DEPTH TEXTURE, and binding a colour one is not a
-       * harmless approximation: GL and Vulkan both leave a shadow lookup on a
-       * non-depth texture undefined, and the Adreno says so by ignoring the
-       * comparison. The first device run of these cases came back with the TEXEL
-       * -- 101 where a comparison must answer 0 or 1, and for `always` and `never`
-       * too, which no compare function and no clamp can explain -- against
-       * r32g32b32a32_float bound for a Metal depth2d<float>, which is the one thing
-       * in that run that was this harness's own doing (components/metal/docs/air.md 3.3).
-       *
-       * So a slot a shadow instruction reads gets a real depth texture, and its
-       * texels are the only pattern that fits: (x + TEX*y) / 16, which is sixteen
-       * distinct values, every one exactly representable in binary32 and inside the
-       * [0, 1] a depth format is normalised to. The colour pattern cannot be used --
-       * 100 does not fit in a depth texel at all.
-       */
       bool shadow = false;
       nir_foreach_function_impl(impl, fs) {
          nir_foreach_block(block, impl) {
@@ -2354,16 +1914,12 @@ main(int argc, char **argv)
                if (dim == GLSL_SAMPLER_DIM_3D)
                   target = PIPE_TEXTURE_3D;
                else if (dim == GLSL_SAMPLER_DIM_MS)
-                  target = PIPE_TEXTURE_2D;   /* refused below */
+                  target = PIPE_TEXTURE_2D;
                goto have_format;
             }
          }
       }
    have_format:;
-      /* and a depth format where a comparison reads it, whatever the dest_type said:
-       * a shadow sample's result is a comparison and not a texel, so the element type
-       * the instruction carries says nothing about the texture's format.
-       */
       if (halftex) {
          if (dim != GLSL_SAMPLER_DIM_2D || is_array) {
             fprintf(stderr, "air_run: --halftex binds a 2D table and %s samples "
@@ -2406,20 +1962,6 @@ main(int argc, char **argv)
          return 1;
       }
 
-      /* An ARRAY texture is a different resource and not a 2D one sampled with
-       * a third coordinate, so the harness has to make one or the check would
-       * be about nothing: a layer index handed to a 2D texture is ignored, and
-       * every layer would answer with layer 0's texels. TEX_SIZE layers, filled
-       * by the same rule as a 3D texture's slices -- texel (x, y, z) of slot n
-       * is (100+x+1000n, 200+y, 300+x+y+z, 400) -- so a lowering that dropped
-       * the layer, or put it in the wrong component, comes back with a number
-       * from the wrong slice rather than a plausible one.
-       *
-       * Gallium addresses an array's layers through pipe_box.z and .depth, the
-       * same fields a 3D texture's slices use, while the RESOURCE carries them
-       * in array_size rather than depth0 -- which is why depth0 and the box's
-       * depth part company here.
-       */
       if (is_array)
          target = dim == GLSL_SAMPLER_DIM_1D ? PIPE_TEXTURE_1D_ARRAY
                                              : PIPE_TEXTURE_2D_ARRAY;
@@ -2442,10 +1984,6 @@ main(int argc, char **argv)
          ttempl.height0 = 1;
       }
       if (miplevel_fmt != PIPE_FORMAT_NONE) {
-         /* the shape the census found, not this harness's 4x4: a two-byte format
-          * differs from a four-byte one most in how its levels are laid out, and
-          * 776x24 is where the window server asks for it
-          */
          ttempl.width0 = MIPTEX_W;
          ttempl.height0 = MIPTEX_H;
          ttempl.last_level = MIPTEX_LEVELS - 1;
@@ -2472,20 +2010,12 @@ main(int argc, char **argv)
             continue;
          }
          if (miplevel_fmt != PIPE_FORMAT_NONE) {
-            /* every level filled with the binary code of its own number, packed
-             * through util_format so the harness never writes bits by hand
-             */
             for (unsigned lv = 0; lv < MIPTEX_LEVELS; lv++) {
                unsigned w = MAX2(1u, MIPTEX_W >> lv), h = MAX2(1u, MIPTEX_H >> lv);
                unsigned texel = util_format_get_blocksize(tex_format);
                uint8_t *rows = calloc((size_t)w * h, texel);
                float v[4];
                miplevel_texel(lv, v);
-               /* ONE texel packed and then repeated. util_format_pack_rgba reads w
-                * TEXELS from its source, not one -- handing it a single colour and a
-                * width of 776 reads 776 texels out of a four-float array, which is
-                * how the first version of this segfaulted.
-                */
                uint8_t one[16] = { 0 };
                util_format_pack_rgba(tex_format, one, v, 1);
                for (size_t k = 0; k < (size_t)w * h; k++)
@@ -2501,9 +2031,6 @@ main(int argc, char **argv)
             continue;
          }
          if (packed16_fmt != PIPE_FORMAT_NONE) {
-            /* one 16-bit word in every texel, so no coordinate, filter or address
-             * mode can change which channel answers
-             */
             uint16_t words[TEX_SIZE * TEX_SIZE];
             for (unsigned k = 0; k < TEX_SIZE * TEX_SIZE; k++)
                words[k] = (uint16_t)packed16_word;
@@ -2513,7 +2040,6 @@ main(int argc, char **argv)
             continue;
          }
          if (shadow) {
-            /* one float per texel, not four, and a depth row is a quarter as wide */
             for (unsigned y = 0; y < TEX_SIZE; y++)
                for (unsigned x = 0; x < TEX_SIZE; x++)
                   texels[y * TEX_SIZE + x] = depth_texel_value(x, y);
@@ -2537,10 +2063,6 @@ main(int argc, char **argv)
                                TEX_SIZE * 4 * sizeof(float),
                                height * TEX_SIZE * 4 * sizeof(float));
       }
-
-      /* the API's sampler where the shader declares none, and its own where it
-       * does -- per slot, since a shader may mix the two
-       */
 
       struct pipe_sampler_view *views[PIPE_MAX_SHADER_SAMPLER_VIEWS] = { 0 };
       void *samplers[PIPE_MAX_SAMPLERS] = { 0 };
@@ -2585,12 +2107,6 @@ main(int argc, char **argv)
          printf("air_run: expected %.9g %.9g %.9g %.9g  (the centre of texel %u,%u,%u "
                 "sampled once)\n", (double)want[0], (double)want[1], (double)want[2],
                 (double)want[3], TEX_X, TEX_Y, tex_z);
-      /* A comparison's result is not a texel, so no "expected" line is printed for one:
-       * the first device run of these cases printed the colour pattern's texel there and
-       * the GPU then answered WITH that texel, which read as agreement until the numbers
-       * were looked at. The line said what the comparison reads and the device said what
-       * it returned, and they were the same sentence.
-       */
       for (unsigned i = 0; i < num_tex && i < PIPE_MAX_SAMPLERS; i++)
          if (compare_slot[i]) {
             printf("air_run: sampler %u COMPARES against depth texel (%u,%u) = %.9g, so "
@@ -2601,7 +2117,6 @@ main(int argc, char **argv)
          }
    }
 
-   /* the quad */
    static const float verts[] = {
       -1, -1, 0, 1,   1, -1, 0, 1,   -1, 1, 0, 1,   1, 1, 0, 1,
    };
@@ -2629,14 +2144,6 @@ main(int argc, char **argv)
    });
    pipe->bind_fs_state(pipe, fs_cso);
 
-   /* The clear colour is the PREVIOUS CONTENT of the attachment, and that is the
-    * only thing on this machine a framebuffer fetch can read: softpipe's TGSI
-    * interpreter has no FBFETCH at all, so the only driver here that can answer is
-    * the one on the phone, and there a fetch in a single draw reads what the clear
-    * put down. --clear turns the one number a fetch could return into a number
-    * CHOSEN, so a shader that returns the fetch unchanged is distinguishable from
-    * one that returns zero, which is what a fetch that read nothing returns.
-    */
    union pipe_color_union clear = { .ui = { 0, 0, 0, 0 } };
    if (!clear_given) {
       pipe->clear(pipe, PIPE_CLEAR_COLOR, NULL, &clear, 0.0, 0);
@@ -2663,7 +2170,6 @@ main(int argc, char **argv)
       return 1;
    }
 
-   /* the pixel */
    struct pipe_transfer *xfer;
    void *pix = pipe->texture_map(pipe, target, 0, PIPE_MAP_READ,
                                  &(struct pipe_box){ .width = WIDTH, .height = HEIGHT,
@@ -2672,11 +2178,6 @@ main(int argc, char **argv)
       fprintf(stderr, "air_run: the render target could not be read back\n");
       return 1;
    }
-   /* Named again here, beside the numbers: the line at the top says which
-    * screen was created, this one says which screen the pixel just came out
-    * of. Neither is proof that no stage in between went software -- --disasm
-    * is, by making ir3 print what it compiled.
-    */
    printf("air_run: read back from %s (%s)%s\n", screen->get_name(screen), how,
           want_disasm ? ", ir3's instructions are above" : "");
    printf("air_run: the pixel at (0, 0) of render target %u came back as:\n",

@@ -386,4 +386,4 @@ static const TrustCacheTypeConfig_t TCTypeConfig[kTCTypeTotal] = {
 #pragma GCC diagnostic pop
 
 __END_DECLS
-#endif /* libTrustCache_TypesConfig_h */
+#endif

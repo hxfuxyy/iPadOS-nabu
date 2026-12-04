@@ -75,10 +75,8 @@ in_order(void)
 	    "the first two, in order");
 	CHECK(got[0].time >= before && got[1].time >= got[0].time && hakios_touch_last >= got[0].time, "with their times");
 	CHECK(take(got, 8) == 1 && got[0].type == HAKIOS_TOUCH_UP && got[0].y == 220, "then the third");
-	/* a key, as the keys' driver posts one */
 	hakios_touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_VOLUME_UP, 0, 0);
 	CHECK(take(got, 1) == 1 && got[0].type == HAKIOS_BUTTON_DOWN && got[0].finger == HAKIOS_BUTTON_VOLUME_UP, "a key");
-	/* a position past the panel is held at its edge */
 	hakios_touch_post(HAKIOS_TOUCH_DOWN, 1, 70000, 1u << 31);
 	CHECK(take(got, 1) == 1 && got[0].x == 65535 && got[0].y == 65535, "past the edge: %u, %u", got[0].x, got[0].y);
 }
@@ -119,7 +117,7 @@ static void
 five_fingers_end_the_run(void)
 {
 	hakios_input_init();
-	fake_delay_divisor = 2;                 /* 1.5 s: 750 ms here (wide: a busy machine's sleeps overrun) */
+	fake_delay_divisor = 2;
 	for (unsigned f = 0; f < 5; f++) {
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 100 * f, 100);
 	}
@@ -132,7 +130,7 @@ static void
 lifted_in_time(void)
 {
 	hakios_input_init();
-	fake_delay_divisor = 2;                 /* the hold: 750 ms here */
+	fake_delay_divisor = 2;
 	for (unsigned f = 0; f < 5; f++) {
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 0, 0);
 	}
@@ -140,7 +138,6 @@ lifted_in_time(void)
 	hakios_touch_post(HAKIOS_TOUCH_UP, 3, 0, 0);
 	usleep(1200 * 1000);
 	CHECK(returned == 0, "one lifted well before the time: nothing ends, long after");
-	/* four stay down, a fifth lands again: the time starts over */
 	hakios_touch_post(HAKIOS_TOUCH_DOWN, 3, 0, 0);
 	usleep(100 * 1000);
 	CHECK(returned == 0, "a little after it landed again: not yet");
@@ -151,13 +148,13 @@ lifted_in_time(void)
 static void
 a_sixth_finger_changes_nothing(void)
 {
-	hakios_input_init();                    /* (the hold: 1.5 s) */
+	hakios_input_init();
 	for (unsigned f = 0; f < 5; f++) {
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 0, 0);
 	}
 	usleep(1000 * 1000);
 	hakios_touch_post(HAKIOS_TOUCH_DOWN, 5, 0, 0);
-	usleep(900 * 1000);                     /* 1.9 s from the fifth; 0.9 s from the sixth */
+	usleep(900 * 1000);
 	CHECK(returned == 1, "the run ended 1.5 s after the fifth finger, not the sixth: %u", returned);
 }
 
@@ -166,7 +163,7 @@ static void
 six_and_one_lifted(void)
 {
 	hakios_input_init();
-	fake_delay_divisor = 2;                 /* the hold: 750 ms here */
+	fake_delay_divisor = 2;
 	for (unsigned f = 0; f < 6; f++) {
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 0, 0);
 	}
@@ -207,13 +204,12 @@ static void
 written_fingers_do_not_count(void)
 {
 	hakios_input_init();
-	fake_delay_divisor = 10;                /* the hold: 150 ms here; waited for many times over */
+	fake_delay_divisor = 10;
 	for (unsigned f = 0; f < 5; f++) {
 		CHECK(inject(HAKIOS_TOUCH_DOWN, f, 0, 0) == 0, "finger %u written", f);
 	}
 	usleep(500 * 1000);
 	CHECK(returned == 0 && gpu_stopped == 0, "three times the hold, and the run goes on");
-	/* nor do they add to a driver's: four from a driver and one written */
 	for (unsigned f = 0; f < 4; f++) {
 		hakios_touch_post(HAKIOS_TOUCH_DOWN, f, 0, 0);
 	}
@@ -277,7 +273,6 @@ aspect_fit(void)
 		CHECK(mapped >= previous, "inverse is monotonic");
 		previous = mapped;
 	}
-	/* Round trips allow the one panel pixel lost to rasterization and normalized input rounding. */
 	for (int y = 0; y <= 2160; y += 27) {
 		int panel = hakios_display_fit_axis(&t, y, 1);
 		int mapped = (int) hakios_display_fit_touch(&t, (uint32_t) panel * 65535 / 2560, 1);
@@ -324,7 +319,7 @@ sleep_filter(void)
 	extern bool fake_display_dark;
 	struct hakios_touch got[8];
 	hakios_input_init();
-	hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, 100, 200); /* queued before sleep */
+	hakios_touch_post(HAKIOS_TOUCH_DOWN, 0, 100, 200);
 	fake_display_dark = true;
 	hakios_touch_post(HAKIOS_TOUCH_DOWN, 1, 100, 200);
 	CHECK(inject(HAKIOS_TOUCH_DOWN, 2, 100, 200) == 0, "dark injected contact handled");
@@ -335,7 +330,7 @@ sleep_filter(void)
 	CHECK(take(got, 8) == 3 && got[0].type == HAKIOS_BUTTON_DOWN && got[1].type == HAKIOS_BUTTON_UP &&
 	    got[2].type == HAKIOS_COVER_STATE && got[2].finger == 0, "power and cover edges escape the dark queue");
 	fake_display_dark = false;
-	hakios_touch_post(HAKIOS_TOUCH_MOVE, 1, 200, 300); /* held across wake */
+	hakios_touch_post(HAKIOS_TOUCH_MOVE, 1, 200, 300);
 	hakios_touch_post(HAKIOS_TOUCH_UP, 1, 200, 300);
 	hakios_touch_post(HAKIOS_TOUCH_DOWN, 1, 200, 300);
 	CHECK(take(got, 8) == 2 && got[0].type == HAKIOS_TOUCH_UP && got[1].type == HAKIOS_TOUCH_DOWN,

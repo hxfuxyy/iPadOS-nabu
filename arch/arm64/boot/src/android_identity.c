@@ -230,7 +230,6 @@ nabu_read_serial(void)
 	char android[ANDROID_SERIAL_SIZE];
 	android_serial_from_fdt((const void *)(uintptr_t)(PAYLOAD_BASE + ABL_FDT_OFFSET), ABL_FDT_CAPACITY, android);
 
-	/* Nabu's reserved SMEM region in devices/nabu/soc.dtsi and the UEFI memory map. */
 	uint32_t chip = smem_chip_serial((const void *)(uintptr_t)0x86000000, 0x00200000);
 	uint8_t bytes[] = { chip, chip >> 8, chip >> 16, chip >> 24 };
 	if (chip || android[0]) {

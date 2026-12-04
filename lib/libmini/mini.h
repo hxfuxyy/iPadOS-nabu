@@ -69,7 +69,7 @@ struct sockaddr_un {
 
 #define MNT_RDONLY      1
 #define MNT_FORCE       0x00080000
-#define MNT_UNION       0x00000020      /* what is not in the mounted directory is found in the one below */
+#define MNT_UNION       0x00000020
 
 #define S_IFMT          0170000
 #define S_IFDIR         0040000
@@ -196,4 +196,4 @@ int     puts(const char *s);
 
 int     main(int argc, char **argv, char **envp);
 
-#endif /* MINI_H */
+#endif

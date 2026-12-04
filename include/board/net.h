@@ -25,15 +25,15 @@
 #include <sys/kpi_mbuf.h>
 
 #define HAKIOS_NET_FRAME_MAX   1514
-#define HAKIOS_NET_UNITS       2       /* en0: primary network interface; en1: secondary link */
+#define HAKIOS_NET_UNITS       2
 
 struct hakios_net_link {
-	const char *    name;           /* for the log */
-	unsigned        unit;           /* which enN this is (0 unless said otherwise) */
-	uint8_t         address[6];     /* the interface's Ethernet address */
-	bool            wireless;       /* the interface is told to be Wi-Fi (its "subfamily"), which is how the
-	                                 * network stack and configd tell a radio from a cable */
-	bool            up;             /* frames can pass from the start (else: wait for hakios_net_link_state()) */
+	const char *    name;
+	unsigned        unit;
+	uint8_t         address[6];
+	bool            wireless;
+
+	bool            up;
 	/*
 	 * Send one frame: a chain of mbufs, `length` bytes in all, the Ethernet header first. The
 	 * packet stays the caller's: copy it (mbuf_copydata()). Returns false if it had to be dropped.
@@ -58,9 +58,9 @@ void hakios_net_input_unit(unsigned unit, const uint8_t *frame, size_t length);
 void hakios_net_link_state(bool up);
 void hakios_net_link_state_unit(unsigned unit, bool up);
 
-void hakios_net_init(void);            /* the links there are: each looks for its hardware (or its boot-arg) */
+void hakios_net_init(void);
 /* an Apple80211 request (SIOCGA80211, SIOCSA80211) for the interface of a radio: board/apple80211.c */
 errno_t hakios_apple80211_ioctl(u_long command, void *data);
-#endif /* KERNEL */
+#endif
 
-#endif /* _SYS_HAKIOS_NET_H_ */
+#endif

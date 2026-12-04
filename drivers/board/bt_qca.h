@@ -25,29 +25,29 @@
 #include <stdint.h>
 #include <string.h>
 
-#define BT_QCA_SEGMENT          243u    /* the most a segment carries */
-#define BT_QCA_TLV_RESPONSE     0x04    /* the legacy EDL vendor-event response type */
-#define BT_QCA_TLV_REQUEST      0x1e    /* the sub-command of 0xfc00 that carries a segment */
-#define BT_QCA_OPCODE           0xfc00u /* EDL: Qualcomm's vendor command */
-#define BT_QCA_COMMAND_MOST     (4 + 2 + BT_QCA_SEGMENT)        /* a segment's H4 command, whole */
+#define BT_QCA_SEGMENT          243u
+#define BT_QCA_TLV_RESPONSE     0x04
+#define BT_QCA_TLV_REQUEST      0x1e
+#define BT_QCA_OPCODE           0xfc00u
+#define BT_QCA_COMMAND_MOST     (4 + 2 + BT_QCA_SEGMENT)
 
 enum bt_qca_kind {
-	BT_QCA_NOT_ONE = 0,             /* a file that is none of these, or one that says it is longer than it is */
-	BT_QCA_PATCH,                   /* a TLV patch (type 1) */
-	BT_QCA_NVM,                     /* a TLV configuration (type 2) */
-	BT_QCA_ELF,                     /* an ELF patch (.mbn) */
+	BT_QCA_NOT_ONE = 0,
+	BT_QCA_PATCH,
+	BT_QCA_NVM,
+	BT_QCA_ELF,
 };
 
 /* Which answers the controller leaves out while a patch's segments come (a TLV patch's download mode) */
-#define BT_QCA_ANSWERS_ALL      0       /* none: each segment is answered */
-#define BT_QCA_NO_VENDOR_EVENT  1       /* no vendor event */
-#define BT_QCA_NO_COMPLETE      2       /* no Command Complete */
-#define BT_QCA_NO_EITHER        3       /* neither */
+#define BT_QCA_ANSWERS_ALL      0
+#define BT_QCA_NO_VENDOR_EVENT  1
+#define BT_QCA_NO_COMPLETE      2
+#define BT_QCA_NO_EITHER        3
 
 struct bt_qca_file {
 	enum bt_qca_kind kind;
-	uint8_t mode;                   /* BT_QCA_ANSWERS_ALL ... BT_QCA_NO_EITHER (a TLV patch's; ANSWERS_ALL otherwise) */
-	uint16_t product, rom_build, patch_version;     /* a TLV patch's header says them; 0 otherwise */
+	uint8_t mode;
+	uint16_t product, rom_build, patch_version;
 };
 
 static inline uint32_t
@@ -86,7 +86,7 @@ bt_qca_identify(const uint8_t *data, uint32_t size)
 	switch (word & 0xff) {
 	case 1:
 		if (length < 22) {
-			return f;       /* (no room for the patch's own header) */
+			return f;
 		}
 		f.kind = BT_QCA_PATCH;
 		f.mode = data[4 + 10] <= BT_QCA_NO_EITHER ? data[4 + 10] : BT_QCA_ANSWERS_ALL;
@@ -172,7 +172,7 @@ bt_qca_segment(uint8_t *command, unsigned room, const uint8_t *data, uint32_t si
 	if (room < 6 + length) {
 		return 0;
 	}
-	command[0] = 1;                                 /* H4: a command */
+	command[0] = 1;
 	command[1] = (uint8_t)BT_QCA_OPCODE;
 	command[2] = (uint8_t)(BT_QCA_OPCODE >> 8);
 	command[3] = (uint8_t)(2 + length);
@@ -198,13 +198,13 @@ bt_qca_segment_answer(const uint8_t *event, unsigned n)
 {
 	if (n >= 6 && event[0] == 4 && event[1] == 0xff && event[2] >= 3 && event[3] == 0x00 &&
 	    (event[4] == BT_QCA_TLV_RESPONSE || event[4] == BT_QCA_TLV_REQUEST)) {
-		return event[5] == 0 ? 1 : -1;          /* a vendor event: response to a request, of the TLV request */
+		return event[5] == 0 ? 1 : -1;
 	}
 	if (n >= 7 && event[0] == 4 && event[1] == 0x0e && event[2] >= 4 && event[4] == (uint8_t)BT_QCA_OPCODE &&
 	    event[5] == (uint8_t)(BT_QCA_OPCODE >> 8)) {
-		return event[6] == 0 ? 1 : -1;          /* a Command Complete of 0xfc00 */
+		return event[6] == 0 ? 1 : -1;
 	}
 	return 0;
 }
 
-#endif /* BOARD_BT_QCA_H */
+#endif

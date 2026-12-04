@@ -98,15 +98,12 @@ ca_paths_cover(struct ca_paths_map *map, enum ca_path_role role, unsigned shift,
 
 	for (unsigned k = 0; ok && k <= last - first; k++) {
 		if (role == CA_PATH_RECT) {
-			/* (path_rect_vert: the corners through the matrix's diagonal, the rows padded) */
 			const float *r = e + (size_t)k * 5;
 			const double ya = r[1] * M[5] + M[13], yb = r[3] * M[5] + M[13];
 			const double x0 = r[0] * M[0] + M[12], x1 = r[2] * M[0] + M[12];
 			ok = map_add(map, px_of(vp, x0), px_of(vp, x1), py_of(vp, dmin(ya, yb) - pad[3]), py_of(vp, dmax(ya, yb) + pad[3]));
 			continue;
 		}
-		/* (path_cubic_vert: each piece's two ends through the matrix; from the left one, padded, across to the right
-		 * extent; the rows between the ends, padded) -- the cubic's points once, its pieces of this draw from them */
 		const float *c = e + (size_t)k * 10;
 		const unsigned pieces = 1u << shift, cubic = first + k;
 		double ex[257], ey[257];
@@ -202,7 +199,6 @@ ca_paths_zeroed(struct ca_paths_map *map, const struct ca_paths_viewport *vp, co
 		const unsigned *scissor)
 {
 	if (m[1] != 0 || m[4] != 0 || instances == 0) return;
-	/* the rectangles in pixels, once (inside the scissor) */
 	double *px = (double *)malloc((size_t)instances * 4 * sizeof(double));
 	float *r = (float *)copy_out(rects, (uint64_t)instances * 24);
 	if (px == NULL || r == NULL) {
@@ -219,16 +215,10 @@ ca_paths_zeroed(struct ca_paths_map *map, const struct ca_paths_viewport *vp, co
 	}
 	for (unsigned b = 0; b < map->bands; b++) {
 		if (!(map->hi[b] > map->lo[b])) continue;
-		/* the band's columns on the target, at pixel centres (the map's extra pixel either side may lie past the edge,
-		 * where no rectangle reaches) */
 		const double from = dmax((double)map->lo[b], 0) + 0.5, to = dmin((double)map->hi[b], map->width) - 0.5;
 		const double end = dmin((double)(b + 1) * CA_PATHS_BAND, map->height);
 		int all = 1;
 
-		/* each row's columns under the rectangles that cross it, row by row at pixel centres, as the rasterizer goes:
-		 * CoreAnimation's rectangles of one path need not each span a row (no single one did, and every path_clear went
-		 * over the whole screen, logs/075020-run.log), and where they meet they may miss each other by a hundred-thousandth
-		 * of a pixel (137.846150 and 137.846161) with no pixel centre in between */
 		for (double y = b * CA_PATHS_BAND + 0.5; all && y < end && to >= from; y++) {
 			double at = from;
 			int moved = 1;
@@ -237,7 +227,6 @@ ca_paths_zeroed(struct ca_paths_map *map, const struct ca_paths_viewport *vp, co
 				for (unsigned i = 0; i < instances; i++) {
 					const double *p = px + (size_t)i * 4;
 					if (p[2] <= y && p[3] > y && p[0] <= at && p[1] > at) {
-						/* (to the next pixel centre this rectangle does not reach) */
 						at = ceil(p[1] - 0.5) + 0.5;
 						moved = 1;
 					}
@@ -245,7 +234,7 @@ ca_paths_zeroed(struct ca_paths_map *map, const struct ca_paths_viewport *vp, co
 			}
 			all = at > to;
 		}
-		if (all) band_clear(map, b);   /* (also a band only past the target's edge: no mask there) */
+		if (all) band_clear(map, b);
 	}
 	free(px), free(r);
 }

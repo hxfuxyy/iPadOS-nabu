@@ -249,7 +249,7 @@ fake_scm_instruction(uint64_t regs[8])
 		share_calls++;
 		if (interrupt_share) {
 			regs[0] = SCM_INTERRUPTED;
-			regs[1] = 42; /* The next attempt must reload argument registers. */
+			regs[1] = 42;
 			regs[6] = ++session;
 			return;
 		}
@@ -312,10 +312,6 @@ reverse(uint32_t handle, uint32_t sc, const struct sns_reg_arg *in, const uint32
 static void
 attach_wire_test(void)
 {
-	/*
-	 * Reconstruct Linux INIT_ATTACH_SNS with the test DMA base and client ID.
-	 * Normalize the per-run AP virtual page base to 0xffff800000000000.
-	 */
 	static const uint8_t request[] = {
 		0x00, 0x00, 0x00, 0x00, 0x4e, 0x53, 0x00, 0x00,
 		0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -324,12 +320,9 @@ attach_wire_test(void)
 		0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	};
 	static const uint8_t payload[4096] = {
-		/* remote_buf at 0x00 */
 		0x00, 0x02, 0x00, 0x00, 0x00, 0x80, 0xff, 0xff,
 		0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		/* invoke_buf at 0x10 */
 		0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		/* phy_page at 0x18 */
 		0x00, 0x40, 0x08, 0xcd, 0x00, 0x00, 0x00, 0x00,
 		0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		[0x200] = 0x4e, 0x53,
@@ -344,7 +337,6 @@ attach_wire_test(void)
 	memcpy(actual, &pv, sizeof(pv));
 	assert(!memcmp(actual, payload, sizeof(actual)));
 
-	/* A truncated reply must leave the original request waiting. */
 	const uint8_t reply[] = { 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	fastrpc_slpi_receive(reply, sizeof(reply) - 1);
 	assert(rpc.control.waiting && !rpc.control.complete);
@@ -412,7 +404,6 @@ overlay_test(uint32_t handle)
 	assert(!path_call(handle, 31, dir, 0, 96));
 	assert(S_ISDIR(rpc_word(reverse_output() + 24)));
 
-	/* Mirror the trace's method-19 directory request in read mode. */
 	const uint32_t env_prim[] = { sizeof("ADSP_LIBRARY_PATH"), sizeof(";"), sizeof(dir), sizeof("rb") };
 	const struct sns_reg_arg env[] = { rpc_input(env_prim, sizeof(env_prim)),
 		rpc_input("ADSP_LIBRARY_PATH", env_prim[0]), rpc_input(";", env_prim[1]),
@@ -433,7 +424,7 @@ overlay_test(uint32_t handle)
 	assert(!path_call(handle, 29, subdir, 0700, 0));
 	token = file_open(handle, nested, "w+b");
 	assert(path_call(handle, 30, subdir, 0, 0) == 39);
-	assert(!path_call(handle, 24, nested, 0, 0)); /* Open stream survives unlink. */
+	assert(!path_call(handle, 24, nested, 0, 0));
 	assert(!path_call(handle, 30, subdir, 0, 0));
 	assert(!file_call(handle, 3, token, 0));
 
@@ -512,8 +503,6 @@ overlay_test(uint32_t handle)
 	assert(path_call(handle, 31, original, 0, 96) == ENOENT);
 	assert(overlay_bytes == 0);
 
-	/* The same Linux directory payload as the live call, including a count query
-	 * for the public API that wraps Qualcomm's internal get_dirlist helper. */
 	uint32_t lengths[] = { sizeof("ADSP_LIBRARY_PATH"), sizeof(";"), 0 };
 	const struct sns_reg_arg search[] = { rpc_input(lengths, sizeof(lengths)),
 		rpc_input("ADSP_LIBRARY_PATH", lengths[0]), rpc_input(";", lengths[1]), rpc_input(NULL, 0) };
@@ -644,7 +633,6 @@ failure_test(void)
 	assert(!fastrpc_slpi_reserve() && !rpc.allocation && pool_frees == 2);
 	pool_phys -= PAGE_SIZE;
 	assert(fastrpc_slpi_reserve());
-	/* The worker can fail before FastRPC starts, e.g. if firmware is missing. */
 	fastrpc_slpi_release(true);
 	assert(!rpc.allocation && pool_frees == 3 && share_calls == initially_shared && reclaim_calls == 1);
 	pool_phys = valid_phys;
@@ -663,7 +651,6 @@ failure_test(void)
 	assert(!fastrpc_slpi_poll(fake_send) && !packet_count && share_calls == initially_shared + 100);
 	fastrpc_slpi_release(true);
 	assert(rpc.allocation && rpc.scm_page && reclaim_calls == 1 && pool_frees == 4);
-	/* Simulate later confirmation from SCM that the interrupted share was rejected. */
 	rpc.assign_pending = interrupt_share = false;
 	session = 0;
 	fastrpc_slpi_release(true);
@@ -703,7 +690,7 @@ glink_test(void)
 	assert(glink_prepare());
 	link.rx = edge_item(SLPI_GLINK_RX, &link.rx_size);
 	link.agreed = true;
-	const uint16_t peers[] = { 2, 1 }; /* Deliberate local/remote ID collision. */
+	const uint16_t peers[] = { 2, 1 };
 	for (unsigned i = 0; i < 2; i++) {
 		struct slpi_channel *channel = &channels[i];
 		size_t length = strlen(channel->name) + 1;
@@ -723,7 +710,6 @@ glink_test(void)
 	glink_rx_command((struct glink_message){ GLINK_DONE_REUSE, rpc_channel.peer, 7 }, 0, NULL);
 	assert(!rpc_channel.remote[0].busy && qrtr_channel.remote[0].busy);
 	glink_release();
-	/* Keep the full transport compiled while the synthetic test controls individual messages. */
 	(void)link_start;
 }
 

@@ -44,7 +44,7 @@ mem_read(void *ctx, uint64_t off, void *buf, size_t len)
 }
 
 static LCK_GRP_DECLARE(image_lck_grp, "hakios_image");
-static LCK_MTX_DECLARE(image_lock, &image_lck_grp);    /* kept[]: the drivers start beside each other */
+static LCK_MTX_DECLARE(image_lock, &image_lck_grp);
 static struct {
 	int       disk;
 	char      path[96];
@@ -70,7 +70,7 @@ apfs_file(int disk, const uint8_t *base, uint64_t length, const char *dir, const
 	if (length < 4096 || memcmp(base + 32, "NXSB", 4) != 0) {
 		return NULL;
 	}
-	/* a path that does not fit is no file: cut short it could be another one's */
+
 	if ((size_t)snprintf(path, sizeof(path), "/%s/%s", dir, name) >= sizeof(path)) {
 		printf("hakios_image: /%s/%s: a path longer than %lu bytes is not looked up\n", dir, name,
 		    (unsigned long)sizeof(path) - 1);
@@ -115,7 +115,6 @@ apfs_file(int disk, const uint8_t *base, uint64_t length, const char *dir, const
 	if (error == 0) {
 		uint64_t addr = 0;
 
-		/* in one piece as it is: where it lies, no copy */
 		if (apfs_file_in_place(vol, &ino, &addr) == 0 && addr <= length / nx->block_size &&
 		    fsize <= length - addr * nx->block_size) {
 			apfs_nx_close(nx);
@@ -150,7 +149,7 @@ apfs_file(int disk, const uint8_t *base, uint64_t length, const char *dir, const
 		kept[i].disk = disk;
 		strlcpy(kept[i].path, path, sizeof(kept[i].path));
 		kept[i].size = fsize;
-		kept[i].data = data;            /* (last: a reader of the table sees all of it or none) */
+		kept[i].data = data;
 		*size = fsize;
 	} else if (data != NULL) {
 		kfree_data(data, (vm_size_t)fsize);

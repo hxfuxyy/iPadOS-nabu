@@ -15,4 +15,4 @@
 #define CE_VERSION 2
 #endif
 typedef struct CEContext CEContext_t;
-#endif /* _COREENTITLEMENTS_V2_API_H */
+#endif

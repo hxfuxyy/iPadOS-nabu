@@ -19,7 +19,7 @@
 #include "util/u_math.h"
 
 struct layout_entry {
-   char kind;           /* 'i', 'f', 'v' */
+   char kind;
    unsigned bits;
    unsigned abi_bits;
 };
@@ -27,7 +27,6 @@ struct layout_entry {
 static unsigned
 layout_lookup(const struct air_module *m, char kind, unsigned bits, bool *found)
 {
-   /* parsed on every call: the string is short and this is not hot */
    const char *s = m->datalayout ? m->datalayout : "";
    unsigned best_bigger = 0, best_bigger_bits = ~0u, largest = 0, largest_bits = 0;
    *found = false;
@@ -54,7 +53,6 @@ layout_lookup(const struct air_module *m, char kind, unsigned bits, bool *found)
       s += len + (end != NULL);
    }
    if (kind == 'i') {
-      /* the smallest wider integer's, or failing that the widest */
       if (best_bigger_bits != ~0u)
          return best_bigger;
       if (largest_bits)
@@ -110,7 +108,7 @@ air_type_abi_align(const struct air_module *m, const struct air_type *t)
       return found ? a / 8 : bits / 8;
    }
    case AIR_TYPE_POINTER:
-      return 8; /* p:64:64:64 */
+      return 8;
    case AIR_TYPE_VECTOR: {
       unsigned bits = t->count * air_type_bit_size(t->elem);
       unsigned a = layout_lookup(m, 'v', bits, &found);

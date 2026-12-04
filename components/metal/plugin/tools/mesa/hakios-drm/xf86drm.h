@@ -97,11 +97,11 @@ void hakios_drm_unmap(int fd, uint32_t handle, void *address);
  * cannot pass each other.
  */
 struct hakios_drm_surface {
-	uint32_t surface;                       /* the IOSurface's ID */
-	uint32_t handle;                        /* (the kernel's: which of the two is asked) */
-	uint64_t size;                          /* back: how big the buffer is, */
-	uint32_t offset, row_bytes;             /* where the pixels start in it and how long a row of them is, */
-	uint32_t width, height, pixel_format, planes;   /* and what they are */
+	uint32_t surface;
+	uint32_t handle;
+	uint64_t size;
+	uint32_t offset, row_bytes;
+	uint32_t width, height, pixel_format, planes;
 };
 int hakios_drm_surface(int fd, struct hakios_drm_surface *surface);
 /* Not libdrm's: which IOSurface's memory is mapped at BASE in this process, told by whoever maps it (AdrenoMetal's frontend,

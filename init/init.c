@@ -194,12 +194,7 @@ flash_root(const char *dev)
 	if (!ok) {
 		return;
 	}
-	/*
-	 * A system image of ours (darwin/tools/mkimage26.py: /sbin/launchd is stage0, Apple's is launchd.darwin) has in
-	 * it what is put in place below on Apple's own volume: our launchd jobs, which Darwin 26 and 27 take for
-	 * system services only from the system volume itself, the audio device, the applications in
-	 * /Applications, the dyld shared cache, a /hakios. It only becomes the root.
-	 */
+
 	if (stat("/flash/sbin/launchd.darwin", &fw_st) == 0) {
 		printf("  a system image of ours: its jobs, applications and shared cache are in it\n");
 		ok = sysctlbyname("kern.hakios_switch_root", NULL, NULL, "/flash private/preboot", 22) == 0;
@@ -221,16 +216,9 @@ flash_root(const char *dev)
 	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
 	    "our audio device, not Apple's plug-ins");
 	if (stat("/fw", &fw_st) == 0) {
-		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
 		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
 	}
 	if (stat("/jb-bin", &fw_st) == 0) {
-		/*
-		 * The package manager's prefix is in the boot volume (/jb), and Sileo runs mv, cp, rm, mkdir
-		 * and chmod from /bin, where Darwin has df and ps alone (userland/userland/build.sh, SILEO_BIN): the boot
-		 * volume's jb-bin -- those five, links into the prefix -- over the volume's /bin as a union
-		 * mount, through which what it does not have is found in the /bin below.
-		 */
 		ok = mount("bindfs", "/flash/bin", MNT_RDONLY | MNT_UNION, (void *)"/jb-bin") == 0;
 		if (!ok) {
 			printf("  bindfs /jb-bin on /flash/bin, union: %s\n", strerror(errno));
@@ -254,7 +242,7 @@ flash_root(const char *dev)
 			memcpy(name, de->d_name, len);
 			name[len] = 0;
 			apps++;
-			/* another name for it in /Applications, on the same volume: no mount point to skip */
+
 			strcpy(to, join("/flash/Applications/", name, "="));
 			strcpy(from, join(to, "/flash/private/var/staged_system_apps/", name));
 			if (synthetic_dir(from)) {
@@ -277,14 +265,7 @@ flash_root(const char *dev)
 		return;
 	}
 	chdir("/");
-	/*
-	 * The cryptexes, where Darwin grafts them: the boot volume's empty Cryptexes/OS and Cryptexes/App,
-	 * now /private/preboot/Cryptexes/OS and App, where the Darwin volume's /System/Cryptexes/OS and App
-	 * point (and the kernel takes a shared cache from the first, bsd/vm/vm_unix.c).  Each from md0 when
-	 * the RAM part of the boot has it (flashboot.apfs: the second and third containers), else from
-	 * the flash -- darwin, where Apple's images lie as they are after the Darwin volume (containers 1 and 2
-	 * of the root's own device).
-	 */
+
 	mount_cryptex("OS", ",c=1", devpath);
 	mount_cryptex("App", ",c=2", devpath);
 	check(bind_dir("/private/preboot/hakios", "/hakios"), "this image back on /hakios");
@@ -346,7 +327,7 @@ mode_string(unsigned mode, char *out)
 static int
 list_tree(const char *path, int depth)
 {
-	static char buf[8192];          /* one directory at a time: the contents are copied out before recursing */
+	static char buf[8192];
 	char names[32][64];
 	int count = 0, subdirs = 0, total = 0;
 	off_t position = 0;
@@ -627,10 +608,6 @@ own_tree(const char *path, int uid)
 	ssize_t n;
 	int ok, fd;
 
-	/*
-	 * A link is left alone: there is no lchown here, and the only links in a grafted tree point
-	 * into the image, which is read only (the user's corner is copied for real, GRAFT_COPY).
-	 */
 	if (lstat(path, &st) != 0 || (st.st_mode & S_IFMT) == S_IFLNK) {
 		return 1;
 	}
@@ -684,7 +661,6 @@ copy_tree(const char *from, const char *to, int *files)
 	ssize_t n;
 	int ok = 1, fd, mode;
 
-	/* The mode of this directory, kept aside: st is used for its entries below. */
 	if (lstat(from, &st) != 0) {
 		return 0;
 	}
@@ -750,7 +726,6 @@ graft_tree(const char *from, const char *to, int top, int *made, int *linked)
 	ssize_t n;
 	int ok = 1, fd, mode;
 
-	/* The mode of this directory, kept aside: st is used for its entries below. */
 	if (lstat(from, &st) != 0) {
 		return 0;
 	}
@@ -835,7 +810,7 @@ read_whole(const char *path, char *buf, size_t size)
 	while (got < size - 1 && (n = read(fd, buf + got, size - 1 - got)) > 0) {
 		got += (size_t)n;
 	}
-	/* one byte left to read means the buffer ended, not the file */
+
 	if (got == size - 1 && (n = read(fd, &over, 1)) > 0) {
 		printf("init: %s does not fit in %zu bytes: the rest of it is not used\n", path, size - 1);
 	}
@@ -895,7 +870,7 @@ reset_var_paths(void)
 			memcpy(path + sizeof(VAR_MOUNT), list, prefix);
 			path[sizeof(VAR_MOUNT) + prefix] = 0;
 			int parent = open(path, O_RDONLY | O_DIRECTORY | nofollow_any, 0);
-			/* Keep both names relative to the same opened, symlink-free parent. */
+
 			char name[256];
 			memcpy(name, leaf, leaf_len);
 			name[leaf_len] = 0;
@@ -923,7 +898,6 @@ seed_var(int persistent)
 	                                     "/private/var/db/uuidtext/.migrated" };
 	int ok = 1, made = 0, files = 0;
 
-	/* the directories of the data volume, as listed in the template that ships with Darwin (darwin165/mkvarskel.py) */
 	skeleton[0] = 0;
 	ssize_t len = read_whole(in_image("/etc/var.skel"), skeleton, sizeof(skeleton));
 	if (persistent && (len <= 0 || len == sizeof(skeleton) - 1)) {
@@ -941,8 +915,6 @@ seed_var(int persistent)
 		if (count == 5 && f[0][0] == 'd') {
 			int mode = (int)parse_number(f[1], 8);
 
-			/* (one that is there already is not a failure: a template with a directory twice once
-			 * stopped every line after it, and none of the files of ours were made) */
 			ok = (mkdir(f[4], mode) == 0 || errno == EEXIST) && chmod(f[4], mode) == 0 &&
 			    chown(f[4], (int)parse_number(f[2], 10), (int)parse_number(f[3], 10)) == 0;
 			if (!ok) {
@@ -955,7 +927,6 @@ seed_var(int persistent)
 				ok = errno == 17 && lstat(f[2], &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK;
 			}
 		} else if (count == 6 && f[0][0] == 'f') {
-			/* a file of ours to start with (build.sh: the var/ directory): mode, owner, group, path, source in the image */
 			if (!copy_file(in_image(f[5]), f[4], (int)parse_number(f[1], 8), (int)parse_number(f[2], 10),
 			    (int)parse_number(f[3], 10))) {
 				printf("  %s: %s\n", f[4], strerror(errno));
@@ -968,10 +939,7 @@ seed_var(int persistent)
 		}
 		line = end + 1;
 	}
-	/*
-	 * logd takes a log directory without this marker for one left by an
-	 * older system, to be converted by logd_helper; these are brand new.
-	 */
+
 	for (unsigned i = 0; ok && i < sizeof(markers) / sizeof(markers[0]); i++) {
 		int fd = open(markers[i], O_WRONLY | O_CREAT, 0644);
 		ok = fd >= 0 && chown(markers[i], 272, 272) == 0;
@@ -1105,7 +1073,6 @@ prepare_local_documents(void)
 static int
 mount_var(int (*seed)(int))
 {
-	/* XNU consumes fspec before passing the remaining 40 bytes to HFS. */
 	struct {
 		const char *fspec;
 		uint32_t uid, gid;
@@ -1160,11 +1127,6 @@ mount_hfs_tmp(void)
 	static const char path[] = VAR_MOUNT "/tmp";
 	struct stat st;
 
-	/*
-	 * dirs_cleaner cannot swap directories on HFS+. Its fallback can leave
-	 * stale scratch files behind after an interrupted boot. Cover the
-	 * backing directory so both launchd and the Metal cache start clean.
-	 */
 	if (lstat(path, &st) != 0) {
 		printf("init: HFS+ %s: %s\n", path, strerror(errno));
 		return;
@@ -1275,12 +1237,6 @@ mount_writable(void)
 		}
 	}
 
-	/*
-	 * and the package manager's prefix, when the image was built with one (components/tweaks/tools/mk-jb.sh): /jb of
-	 * the system image in RAM, or, with the Darwin volume on the flash as the root, /private/preboot/jb
-	 * -- the boot volume, where a rootless jailbreak on an iPhone keeps its Procursus too
-	 * (/var/jb leads into /private/preboot there)
-	 */
 	jb = stat("/jb", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? "/jb" :
 	    stat("/private/preboot/jb", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR ? "/private/preboot/jb" : NULL;
 	if (ok && jb != NULL && var_on_hfs && lstat("/private/var/jb", &st) == 0 &&
@@ -1289,7 +1245,6 @@ mount_writable(void)
 		char target[sizeof(old_prefix)];
 		ssize_t length = readlink("/private/var/jb", target, sizeof(target));
 
-		/* Older images put the prefix on preboot ramfs even when /var was HFS+. */
 		if (length == sizeof(old_prefix) - 1 && memcmp(target, old_prefix, (size_t)length) == 0 &&
 		    unlink("/private/var/jb") != 0) {
 			printf("  /var/jb: could not remove stale preboot link: %s\n", strerror(errno));
@@ -1299,8 +1254,6 @@ mount_writable(void)
 		const char *to = "/private/var/jb";
 		int dirs = 0, entries = 0, grafted;
 
-		/* Keep the preboot alias on RAM boots. With HFS+ keep the prefix on /var across reboots.
-		 * The iPadOS image exposes Sileo itself from /Applications on either boot path. */
 		if (!var_on_hfs && stat("/private/preboot/jb-rw", &st) == 0) {
 			if (mount("ramfs", "/private/preboot/jb-rw", 0, NULL) == 0 &&
 			    symlink("/private/preboot/jb-rw/procursus", "/private/var/jb") == 0) {
@@ -1311,19 +1264,11 @@ mount_writable(void)
 		}
 		grafted = graft_tree(jb, to, 1, &dirs, &entries);
 
-		/*
-		 * All of it belongs to root, as it does on a phone, but for the user's corner of it: an
-		 * application of the prefix runs as mobile and keeps its data there (Sileo's database).
-		 */
 		static const char *const mobiles[] = { "/private/var/jb/var/mobile", "/private/var/jb/var/mobile/Library",
 			                               "/private/var/jb/var/mobile/Library/Caches",
 			                               "/private/var/jb/var/mobile/Library/Preferences",
 			                               "/private/var/jb/var/mobile/Documents",
-			                               /*
-			                                * Sileo keeps the indexes of its repositories apart from
-			                                * apt's own (it runs apt with -oDir::State::lists=
-			                                * sileolists/), and it is mobile who writes them.
-			                                */
+
 			                               "/private/var/jb/var/lib/apt/sileolists",
 			                               "/private/var/jb/var/lib/apt/sileolists/partial" };
 
@@ -1446,7 +1391,7 @@ test_writable(void)
 	ssize_t n;
 
 	if (mkdir("/tmp/t", 0755) != 0) {
-		return;         /* no writable filesystem in this configuration */
+		return;
 	}
 	printf("\n-- writing files --\n");
 
@@ -1560,7 +1505,7 @@ static void
 run_command(char *line)
 {
 	char *argv[64];
-	/* /var/jb/... first: a package manager's own programs call one another by name (dpkg, dpkg-query) */
+
 	char *envp[] = { "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/bin:/sbin:/usr/bin:/usr/sbin",
 		         "HOME=/var/mobile", "TERM=dumb", NULL };
 	const char *append_to = NULL;
@@ -1594,14 +1539,13 @@ run_command(char *line)
 		background = 1;
 		argv[--argc] = NULL;
 	}
-	/* "... >> FILE": its output added to FILE (a list keeps results there and shows them at its end) */
+
 	if (argc > 2 && strcmp(argv[argc - 2], ">>") == 0) {
 		append_to = argv[argc - 1];
 		argc -= 2;
 		argv[argc] = NULL;
 	}
 
-	/* "sleep seconds": nothing for that long, without starting a program (a list's pause during a boot) */
 	if (strcmp(argv[0], "sleep") == 0 && argc > 1) {
 		int seconds = 0;
 
@@ -1614,15 +1558,7 @@ run_command(char *line)
 		return;
 	}
 
-	/* "exec program args": become that program, keeping process number 1 */
 	if (strcmp(argv[0], "exec") == 0 && argc > 1) {
-		/*
-		 * With etc/quiet in our image (build.sh QUIET=1), what this program says on its
-		 * standard error is dropped. It is meant for launchd, which says a few thousand lines
-		 * about its own business in a couple of minutes and pushes everything else out of the
-		 * kernel's log; the daemons it starts keep their own standard error on the console
-		 * (mkjobs.py sets it), and so does everything the job runner runs.
-		 */
 		if (stat(in_image("/etc/quiet"), &st) == 0) {
 			int null = open("/dev/null", O_WRONLY, 0);
 
@@ -1632,7 +1568,7 @@ run_command(char *line)
 			}
 		}
 		if (flash_root_mode && strcmp(argv[1], "/sbin/launchd.darwin") == 0) {
-			argv[1] = "/sbin/launchd";      /* the root is Darwin's own volume: its launchd is that */
+			argv[1] = "/sbin/launchd";
 		}
 		execve(argv[1], argv + 1, envp);
 		printf("%s: %s\n", argv[1], strerror(errno));
@@ -1669,12 +1605,6 @@ run_command(char *line)
 static void
 run_rc(const char *path)
 {
-	/*
-	 * 64 KB and not 8 KB: a generated job list is one line per case, and
-	 * components/metal/tools/air/intrincheck.py --emit writes 226 of them, 21 KB. At 8 KB this read the
-	 * first 94 lines and the rest was not there -- no error, no short line, simply jobs
-	 * that did not run, which looks exactly like a test that found nothing.
-	 */
 	static char script[65536];
 
 	if (read_whole(path, script, sizeof(script)) < 0) {
@@ -1756,13 +1686,6 @@ test_time(void)
 static void
 configure_inject(void)
 {
-	/*
-	 * 4 KB and not 512 bytes: the file was already 267 bytes with three insertions in it,
-	 * half the buffer, and what overflowing it does is the worst of the three places this
-	 * pattern was in. The tail is not dropped -- it is handed to kern.exec_inject as half a
-	 * program name, which then matches nothing, so the insertion simply never happens and
-	 * nothing says why.
-	 */
 	char conf[4096];
 	long n = (long)read_whole(in_image("/etc/inject.conf"), conf, sizeof(conf));
 
@@ -1776,7 +1699,7 @@ configure_inject(void)
 		return;
 	}
 	conf[n] = 0;
-	/* one "LIBRARY NAME..." per line in the file; the kernel wants them separated by ";" */
+
 	for (long i = 0; i < n; i++) {
 		if (conf[i] == '\n') {
 			conf[i] = ';';
@@ -1832,7 +1755,7 @@ main(int argc, char **argv, char **envp)
 	if (argc > 0 && strncmp(argv[0], "/hakios/", sizeof("/hakios/") - 1) == 0) {
 		base = "/hakios";
 	}
-	/* Not process 1: a command runner, "init FILE" (this is how a launchd job runs a list of commands). */
+
 	if (getpid() != 1) {
 		if (argc > 1) {
 			run_rc(argv[1]);
@@ -1865,7 +1788,7 @@ main(int argc, char **argv, char **envp)
 	test_time();
 
 	printf("\n=== %d checks, %d failed ===\n", checks, failures);
-	/* daemons that do not run as root get the console as their standard error too */
+
 	chmod("/dev/console", 0666);
 	configure_inject();
 	configure_vnodes();

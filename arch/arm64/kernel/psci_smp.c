@@ -66,8 +66,8 @@ psci_smp_boot_cpu(void)
 #define PSCI_AFFINITY_INFO      0xC4000004u
 #define PSCI_AFFINITY_OFF       1
 
-#define PSCI_SMP_START_SECONDS  5       /* how long a started core is waited for */
-#define PSCI_SMP_STOP_SECONDS   3       /* ... and the cores that were told to stop */
+#define PSCI_SMP_START_SECONDS  5
+#define PSCI_SMP_STOP_SECONDS   3
 
 extern void loader_return(void);
 extern void loader_log_putc(char c);
@@ -94,13 +94,13 @@ struct psci_smp_start_fault {
 } psci_smp_start_fault __attribute__((aligned(64)));
 _Static_assert(sizeof(struct psci_smp_start_fault) == 64, "one cache line");
 
-static uint32_t psci_smp_cpu_stage[MAX_CPUS];   /* PSCI_SMP_CPU_*, by cpu number */
-static uint32_t psci_smp_started;               /* a bit per core that CPU_ON was granted for */
+static uint32_t psci_smp_cpu_stage[MAX_CPUS];
+static uint32_t psci_smp_started;
 
-static int      psci_smp_stop_owner = -1;       /* the processor that began the return to the boot loader */
-static bool     psci_smp_boot_wanted;           /* it was not the boot processor: that one is to finish */
-static bool     psci_smp_boot_busy;             /* ... and has begun to */
-static bool     psci_smp_stopping;              /* every other core switches itself off */
+static int      psci_smp_stop_owner = -1;
+static bool     psci_smp_boot_wanted;
+static bool     psci_smp_boot_busy;
+static bool     psci_smp_stopping;
 
 static int64_t
 psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
@@ -198,19 +198,11 @@ psci_smp_start_cpu(int cpu)
 	int64_t status;
 	static bool psci_smp_init_done;
 
-	/* (psci_smp_init() is not on every way here: read /chosen once, whoever starts the first core) */
 	if (!psci_smp_init_done) {
 		psci_smp_init_done = true;
 		psci_smp_init();
 	}
 
-	/*
-	 * What that core reads with its MMU off: the code and the page tables of start.s, and what
-	 * the reset vector finds its way by (ResetHandlerData, CpuDataEntries, the boot arguments,
-	 * cpu_ttep, psci_smp_hvc ...), all of it in the kernel's own segments; and the cpu data of
-	 * every processor, which the reset vector goes through looking for its own.
-	 * Clean, not flush: the processors that are running keep using all of it.
-	 */
 	psci_smp_start_fault.valid = 0;
 	psci_smp_clean_segment("__TEXT");
 	psci_smp_clean_segment("__DATA_CONST");
@@ -251,7 +243,7 @@ psci_smp_start_cpu(int cpu)
 		if (stage >= PSCI_SMP_CPU_RUNNING) {
 			return KERN_SUCCESS;
 		}
-		/* memory, not this processor's copy of it */
+
 		FlushPoC_DcacheRegion((vm_offset_t)&psci_smp_start_fault, sizeof(psci_smp_start_fault));
 		if (psci_smp_start_fault.valid != 0) {
 			break;
@@ -267,7 +259,7 @@ psci_smp_start_cpu(int cpu)
 		printf("psci: cpu %d (MPIDR 0x%llx) took an exception on its way in and has switched itself off: "
 		    "ESR 0x%llx ELR 0x%llx FAR 0x%llx LR 0x%llx SP 0x%llx (ELR and LR as kernel addresses: 0x%llx 0x%llx)\n",
 		    cpu, f->mpidr, f->esr, f->elr, f->far, f->lr, f->sp, f->elr + to_virtual, f->lr + to_virtual);
-		os_atomic_andnot(&psci_smp_started, 1u << cpu, relaxed);        /* nothing of it is left to stop */
+		os_atomic_andnot(&psci_smp_started, 1u << cpu, relaxed);
 	} else {
 		printf("psci: cpu %d (MPIDR 0x%x) was started %d seconds ago and has not joined: %s\n",
 		    cpu, phys_id, PSCI_SMP_START_SECONDS,
@@ -284,7 +276,7 @@ void
 psci_smp_cpu_off(void)
 {
 	__builtin_arm_wsr("DAIFSet", DAIFSC_ALL);
-	/* leave nothing behind that would interrupt a core that is no longer there */
+
 	__builtin_arm_wsr64("CNTV_CTL_EL0", CNTV_CTL_EL0_IMASKED);
 	gic_v3_irq_cpu_shutdown();
 	os_atomic_store(&psci_smp_cpu_stage[cpu_number()], PSCI_SMP_CPU_OFF, release);
@@ -292,7 +284,7 @@ psci_smp_cpu_off(void)
 
 	(void) psci_call(PSCI_CPU_OFF, 0, 0, 0);
 	for (;;) {
-		__builtin_arm_wfi();    /* the firmware refused: stay out of the way all the same */
+		__builtin_arm_wfi();
 	}
 }
 
@@ -325,7 +317,7 @@ psci_smp_stop_rest(void)
 			gic_v3_irq_signal_stop(cdp->cpu_phys_id);
 		}
 	}
-	/* for those that wait with their interrupts off (wait_while_mp_kdp_trap(), after a panic) */
+
 	__builtin_arm_sev();
 }
 
@@ -342,21 +334,16 @@ psci_smp_stop_others(void)
 	uint64_t now, deadline;
 
 	if (psci_smp_started == 0) {
-		return;                 /* there is only this one */
+		return;
 	}
 	__builtin_arm_wsr("DAIFSet", DAIFSC_ALL);
 	me = cpu_number();
 	max_cpu = ml_get_max_cpu_number();
 	if (!os_atomic_cmpxchg(&psci_smp_stop_owner, -1, me, acq_rel) && psci_smp_stop_owner != me && me != psci_smp_boot_cpu()) {
-		psci_smp_cpu_off();     /* another processor is at it already */
+		psci_smp_cpu_off();
 	}
 
 	if (me != psci_smp_boot_cpu()) {
-		/*
-		 * Nobody is stopped before the boot processor has answered: a core that is switched
-		 * off while it holds a lock the boot processor is waiting for would take the return
-		 * with it.
-		 */
 		psci_smp_note(" ends the system: the return to the boot loader is the boot processor's to make\n", me);
 		os_atomic_store(&psci_smp_boot_wanted, true, release);
 		__builtin_arm_dsb(DSB_SY);
@@ -369,11 +356,6 @@ psci_smp_stop_others(void)
 			now = mach_absolute_time();
 		}
 		if (!os_atomic_load(&psci_smp_stopping, acquire)) {
-			/*
-			 * It does not hear (stuck with its interrupts off). There is no return without
-			 * it; a loader that watches from its own core will find the kernel silent and
-			 * take the log as it is, and so this goes into the log.
-			 */
 			psci_smp_note(" cannot return to the boot loader and the boot processor does not answer: all cores stop here\n", me);
 			psci_smp_stop_rest();
 		}
@@ -392,7 +374,6 @@ psci_smp_stop_others(void)
 		}
 		while (now < deadline) {
 			if (os_atomic_load(&psci_smp_cpu_stage[cpu], acquire) == PSCI_SMP_CPU_OFF) {
-				/* it has said it is going; the firmware knows when it has gone (if it can tell at all) */
 				int64_t state = psci_call(PSCI_AFFINITY_INFO, cdp->cpu_phys_id, 0, 0);
 
 				if (state == PSCI_AFFINITY_OFF || state < 0) {
@@ -427,14 +408,14 @@ psci_smp_stop_here(void)
 	}
 	if (os_atomic_load(&psci_smp_boot_wanted, acquire) && !psci_smp_boot_busy) {
 		psci_smp_boot_busy = true;
-		loader_return();        /* stops the rest (psci_smp_stop_others()); back only if no loader listens */
+		loader_return();
 		for (;;) {
 			__builtin_arm_wfi();
 		}
 	}
 }
 
-#endif /* defined(GENERIC_PSCI_SMP) */
+#endif
 
 /*
  * The slower cores (ml_parse_cpu_topology(): an L2 access penalty, the loader's "small-core"; none with
@@ -476,7 +457,7 @@ hakios_bind_slow_core(unsigned n)
 			return -1;
 		}
 		thread_bind(processor);
-		thread_block(THREAD_CONTINUE_NULL);     /* (onto it) */
+		thread_block(THREAD_CONTINUE_NULL);
 		return cpu;
 	}
 	return -1;

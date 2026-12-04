@@ -65,7 +65,7 @@ IONetworkStackUserClient::start(IOService * provider)
 	if (!IOUserClient::start(provider)) {
 		return false;
 	}
-	/* whether the registry is quiet at this moment is what the namer goes on to ask */
+
 	proc_selfname(who, sizeof(who));
 	IOLog("MiniIONetworkStack: opened by %s; the registry's busy state is %u\n", who,
 	    (unsigned) IOService::getServiceRoot()->getBusyState());
@@ -98,7 +98,6 @@ IONetworkStackUserClient::setProperties(OSObject * properties)
 void
 MiniIONetworkStackStart(void)
 {
-	/* where the real one is: IOService:/IOResources/IONetworkStack */
 	IOService * resources = IOService::getResourceService();
 	IONetworkStack * stack = OSTypeAlloc(IONetworkStack);
 

@@ -38,7 +38,7 @@ static LCK_GRP_DECLARE(apfs_lck_grp, "apfs");
 struct apfs_devctx {
 	vnode_t  dc_devvp;
 	uint32_t dc_devblock;
-	uint64_t dc_base;               /* where on the device the container starts (bytes) */
+	uint64_t dc_base;
 };
 
 static int
@@ -64,10 +64,7 @@ apfs_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
 			return error;
 		}
 		memcpy(out, (const void *)buf_dataptr(bp), chunk);
-		/*
-		 * apfs_lib keeps its own cache of what it needs, and a volume this size would
-		 * otherwise fill the buffer cache with blocks nobody asks for twice.
-		 */
+
 		buf_markinvalid(bp);
 		buf_brelse(bp);
 
@@ -115,7 +112,7 @@ apfs_dev_read_data(void *ctx, uint64_t off, void *buf, size_t len)
 		if (error == 0) {
 			error = (int)buf_biowait(bp);
 		}
-		/* read() must fill the whole buffer, and so must this (md cuts the count short) */
+
 		if (error == 0 && (buf_resid(bp) != 0 || buf_count(bp) != n)) {
 			error = EIO;
 		}
@@ -138,7 +135,7 @@ apfs_dev_read_data(void *ctx, uint64_t off, void *buf, size_t len)
  * volume is mounted and cleared when it goes away.
  */
 static struct apfs_mount *apfs_the_mount;
-static LCK_MTX_DECLARE(apfs_pool_lock, &apfs_lck_grp);   /* the pool's threads, and apfs_mounts */
+static LCK_MTX_DECLARE(apfs_pool_lock, &apfs_lck_grp);
 
 /*
  * Every APFS mount, for a mount of another container of the same device to find that the
@@ -251,7 +248,6 @@ apfs_lock_report(struct apfs_mount *am, char *buf, size_t len)
 		const struct apfs_lock_proc *lp = &am->am_procs[i];
 		uint64_t wmax;
 
-		/* (only who waited 1 ms or more in all, or read 1 MB or more) */
 		if (apfs_ticks_ms(lp->wait) == 0 && lp->read_bytes + lp->pagein_bytes < (1 << 20)) {
 			continue;
 		}
@@ -402,18 +398,18 @@ apfs_stats_print(void)
 	    (unsigned long long)nx->dev_calls,
 	    (unsigned long long)apfs_ticks_ms(nx->dev_ticks),
 	    (unsigned long long)nx->dev_bytes);
-	/* file contents, read without the lock (the line above is metadata, with it) */
+
 	printf("apfs: data    %llu calls  %llu ms  %llu bytes\n",
 	    (unsigned long long)nx->data_calls,
 	    (unsigned long long)apfs_ticks_ms(nx->data_ticks),
 	    (unsigned long long)nx->data_bytes);
-	/* "by zlib": streams libdeflate refused (bad, or more out than the piece holds), zlib's then */
+
 	printf("apfs: inflate %llu calls  %llu ms  %llu bytes in  %llu bytes out  %llu by zlib\n",
 	    (unsigned long long)nx->inflate_calls,
 	    (unsigned long long)apfs_ticks_ms(nx->inflate_ticks),
 	    (unsigned long long)nx->inflate_in, (unsigned long long)nx->inflate_out,
 	    (unsigned long long)nx->inflate_fallbacks);
-	/* requests whose whole pieces went out together (nx->parallel), and how many pieces */
+
 	printf("apfs: batch   %llu requests  %llu pieces  %u threads at most\n",
 	    (unsigned long long)nx->batch_calls, (unsigned long long)nx->batch_pieces,
 	    nx->parallel != NULL ? nx->parallel_max : 1);
@@ -464,7 +460,6 @@ SYSCTL_PROC(_kern, OID_AUTO, apfs_stats, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_L
 static uint32_t
 apfs_hash_index(uint64_t obj_id)
 {
-	/* the low bits of an identifier are the ones that differ between neighbours */
 	return (uint32_t)((obj_id ^ (obj_id >> 17)) % APFS_HASH_BUCKETS);
 }
 
@@ -481,7 +476,6 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 	enum vtype vtype;
 	int error;
 
-	/* already have one? */
 	apfs_lock(am);
 	for (an = am->am_hash[b]; an != NULL; an = an->an_next) {
 		if (an->an_id == obj_id && an->an_attached) {
@@ -491,14 +485,7 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 			apfs_unlock(am);
 			if (vnode_getwithvid(vp, vid) == 0) {
 				os_atomic_inc(&am->am_node_found, relaxed);
-				/*
-				 * Found by a lookup: the name goes into the name cache, as vnode_create
-				 * puts it there for a new vnode -- else every later lookup of this
-				 * name comes back here for the lock.  (The volume does not change;
-				 * a synthetic name is looked for only where there is no real one, and
-				 * adding one purges its directory's entries.)  The name cache keeps
-				 * one name per vnode and leaves one that has a name already as it is.
-				 */
+
 				if (dvp != NULLVP && cnp != NULL && (cnp->cn_flags & MAKEENTRY)) {
 					cache_enter(dvp, vp, cnp);
 					os_atomic_inc(&am->am_node_named, relaxed);
@@ -506,14 +493,13 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 				*vpp = vp;
 				return 0;
 			}
-			/* it was going away under us: fall through and make a new one */
+
 			apfs_lock(am);
 			break;
 		}
 	}
 
 	if (obj_id >= APFS_SYNTH_BASE) {
-		/* a synthetic directory: an empty one, root's, made up here */
 		const struct apfs_synth *sy = NULL;
 		uint32_t i;
 
@@ -538,10 +524,10 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 
 			error = apfs_inode_size(&am->am_vol, &ino, &size);
 			if (error) {
-				size = ino.size;       /* the stream's size is still better than nothing */
+				size = ino.size;
 				error = 0;
 			}
-			/* a directory with another name: ".." is where that name is */
+
 			for (i = 0; i < am->am_nsynth; i++) {
 				if (am->am_synth[i].alias && am->am_synth[i].id == obj_id) {
 					ino.parent_id = am->am_synth[i].parent;
@@ -575,7 +561,7 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 	an->an_parent = ino.parent_id;
 	an->an_mode = ino.mode;
 	an->an_size = size;
-	an->an_ino = ino;       /* nothing here can change: the mount is read only */
+	an->an_ino = ino;
 
 	bzero(&vfsp, sizeof(vfsp));
 	vfsp.vnfs_mp = am->am_mp;
@@ -589,7 +575,7 @@ apfs_node_vnode(struct apfs_mount *am, uint64_t obj_id, vnode_t dvp,
 	vfsp.vnfs_rdev = (vtype == VCHR || vtype == VBLK) ? (dev_t)ino.rdev : 0;
 	vfsp.vnfs_filesize = size;
 	vfsp.vnfs_cnp = cnp;
-	/* let VFS cache the name only when it came from a lookup that has one */
+
 	vfsp.vnfs_flags = (dvp != NULL && cnp != NULL) ? 0 : VNFS_NOCACHE;
 
 	error = vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &vfsp, &an->an_vp);
@@ -645,7 +631,7 @@ apfs_sysctl_synthetic SYSCTL_HANDLER_ARGS
 	int error;
 
 	if (req->newptr == USER_ADDR_NULL) {
-		return SYSCTL_OUT(req, "", 1);          /* reading it says nothing */
+		return SYSCTL_OUT(req, "", 1);
 	}
 	if ((error = suser(kauth_cred_get(), NULL)) != 0) {
 		return error;
@@ -685,7 +671,7 @@ apfs_sysctl_synthetic SYSCTL_HANDLER_ARGS
 		error = EINVAL;
 		goto out;
 	}
-	strlcpy(name, slash + 1, sizeof(name));        /* before the path is cut to its parent */
+	strlcpy(name, slash + 1, sizeof(name));
 	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
 		error = EINVAL;
 		goto out;
@@ -695,7 +681,7 @@ apfs_sysctl_synthetic SYSCTL_HANDLER_ARGS
 		error = EEXIST;
 		goto out;
 	}
-	path[slash - path == 0 ? 1 : slash - path] = '\0';     /* the parent ("/" for "/name") */
+	path[slash - path == 0 ? 1 : slash - path] = '\0';
 	error = vnode_lookup(path, 0, &dvp, vfs_context_current());
 	if (error) {
 		goto out;
@@ -728,7 +714,7 @@ apfs_sysctl_synthetic SYSCTL_HANDLER_ARGS
 		if (tvp == NULLVP && apfs_inode_get(&am->am_vol, id, &ino) != ENOENT) {
 			error = EEXIST;
 		} else if (am->am_nsynth != n0 || apfs_synth_find(am, dn->an_id, name, len) != NULL) {
-			error = EBUSY;          /* another was made meanwhile: try again */
+			error = EBUSY;
 		} else {
 			struct apfs_synth *sy = &am->am_synth[am->am_nsynth];
 
@@ -743,7 +729,7 @@ apfs_sysctl_synthetic SYSCTL_HANDLER_ARGS
 	apfs_unlock(am);
 	/* the parent's entries changed: what the name cache has of it is stale */
 	cache_purge(dvp);
-	cache_purge_negatives(dvp);     /* (the new name was known not to be there) */
+	cache_purge_negatives(dvp);
 	vnode_put(dvp);
 out:
 	if (tvp != NULLVP) {
@@ -779,7 +765,7 @@ apfs_node_detach(struct apfs_node *an)
 static void
 apfs_lib_unlock(void *ctx)
 {
-	apfs_unlock_inner((struct apfs_mount *)ctx);     /* the operation goes on */
+	apfs_unlock_inner((struct apfs_mount *)ctx);
 }
 
 static void
@@ -808,15 +794,15 @@ struct apfs_pjob {
 	void             *pj_arg;
 	uint32_t          pj_items;
 	uint32_t          pj_workers;
-	volatile SInt32   pj_taken;     /* items handed out so far (may run past pj_items) */
+	volatile SInt32   pj_taken;
 	volatile SInt32   pj_error;
-	uint32_t          pj_joined;    /* worker numbers given out; under apfs_pool_lock */
-	uint32_t          pj_active;    /* helpers inside the job now; under apfs_pool_lock */
+	uint32_t          pj_joined;
+	uint32_t          pj_active;
 };
 
-static struct apfs_pjob *apfs_pool_jobs;        /* oldest first */
+static struct apfs_pjob *apfs_pool_jobs;
 static uint32_t apfs_pool_threads;
-static uint32_t apfs_par_max;                   /* threads on one request, the caller's included */
+static uint32_t apfs_par_max;
 
 static void
 apfs_pjob_work(struct apfs_pjob *pj, uint32_t worker)
@@ -876,7 +862,7 @@ apfs_parallel(__unused void *ctx, uint32_t items, uint32_t workers,
 	pj.pj_arg = arg;
 	pj.pj_items = items;
 	pj.pj_workers = workers;
-	pj.pj_joined = 1;               /* the caller is worker 0 */
+	pj.pj_joined = 1;
 
 	lck_mtx_lock(&apfs_pool_lock);
 	for (pp = &apfs_pool_jobs; *pp != NULL; pp = &(*pp)->pj_next) {
@@ -1025,7 +1011,7 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 
 			error = apfs_dev_read(dc, 0, sb, APFS_META_CHUNK);
 			if (error == 0 && memcmp(sb + 32, "NXSB", 4) != 0) {
-				error = EINVAL;         /* (no container here: as the root, the next filesystem's turn) */
+				error = EINVAL;
 			}
 			if (error) {
 				break;
@@ -1066,11 +1052,6 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 
 	error = apfs_nx_open(&am->am_nx, &dev);
 	if (error) {
-		/*
-		 * EINVAL means the magic was not there, so this is not an APFS container at
-		 * all: as the root filesystem that lets vfs_mountroot() try the next one
-		 * without a word.
-		 */
 		if (error != EINVAL) {
 			printf("apfs: cannot read the container: %d\n", error);
 		}
@@ -1079,7 +1060,6 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 		return error;
 	}
 
-	/* apfs_nx_open() starts from a clean slate, so the lock is handed over only now */
 	am->am_nx.unlock = apfs_lib_unlock;
 	am->am_nx.relock = apfs_lib_relock;
 	am->am_nx.lock_ctx = am;
@@ -1120,12 +1100,10 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 		am->am_nx.parallel_max = apfs_pool_threads + 1;
 	}
 
-	/* the first volume that has a root directory */
 	{
 		uint32_t i;
 		bool got = false;
 
-		/* with the lock, as every call into apfs_lib from now on (it may let go of it) */
 		apfs_lock(am);
 		for (i = 0; i < APFS_NX_MAX_FILE_SYSTEMS && !got; i++) {
 			struct apfs_inode ino;
@@ -1163,7 +1141,7 @@ apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t contain
 	sp->f_bused = am->am_vol.alloc_count;
 	sp->f_files = am->am_vol.num_files + am->am_vol.num_dirs;
 	sp->f_ffree = 0;
-	/* (several volumes of one device are told apart by which container and volume) */
+
 	sp->f_fsid.val[0] = (int32_t)vnode_specrdev(devvp);
 	sp->f_fsid.val[1] = (int32_t)((vfs_typenum(mp) & 0xff) | (container << 8) | (am->am_vol.index << 20));
 	strlcpy(sp->f_fstypename, "apfs", sizeof(sp->f_fstypename));
@@ -1214,11 +1192,9 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 	int error;
 
 	if (vfs_isupdate(mp)) {
-		/* nothing about a mounted volume can change, least of all to read-write */
 		return vfs_iswriteupgrade(mp) ? EROFS : 0;
 	}
 	if (devvp != NULLVP) {
-		/* mounted as the root: VFS found the device and owns the vnode */
 		return apfs_mountroot(mp, devvp, ctx);
 	}
 	if (data == USER_ADDR_NULL) {
@@ -1229,13 +1205,12 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 		return ENOMEM;
 	}
 	if (vfs_iskernelmount(mp)) {
-		/* kernel_mount() hands the pointer through untouched */
 		error = (strlcpy(path, CAST_DOWN(char *, data), MAXPATHLEN) < MAXPATHLEN)
 		    ? 0 : ENAMETOOLONG;
 	} else {
 		error = copyinstr(data, path, MAXPATHLEN, &len);
 	}
-	/* "DEVICE[,c=N][,v=M]": the container (from 0) and the volume (by index) */
+
 	if (error == 0) {
 		char *opt = strchr(path, ',');
 
@@ -1264,24 +1239,15 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 
 		error = VNOP_OPEN(vp, FREAD, ctx);
 		if (error == EBUSY && apfs_device_held(vnode_specrdev(vp))) {
-			/*
-			 * Mounted already -- by us, another container of it (the root's RAM disk and the
-			 * cryptex after the boot volume): read through it as it is open, not opened
-			 * again.  Anything else mounted on a device stays EBUSY.
-			 */
 			shared = true;
 			error = 0;
 		}
 		if (error == 0) {
-			/*
-			 * The iocount from the lookup is kept for as long as the volume is
-			 * mounted; apfs_unmount() closes and drops it.
-			 */
 			error = apfs_mount_common(mp, vp, ctx, container, volume);
 			if (error == 0) {
 				APFS_MP(mp)->am_owns_devvp = true;
 				APFS_MP(mp)->am_shares_devvp = shared;
-				/* what mount(8) and df show as where it came from */
+
 				if (vfs_statfs(mp)->f_mntfromname[0] == '\0' || container != 0 || volume >= 0) {
 					char opts[40] = "";
 
@@ -1373,12 +1339,7 @@ apfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		bool nocase = (am->am_vol.incompat & APFS_INCOMPAT_CASE_INSENSITIVE) != 0;
 
 		bzero(cap, sizeof(*cap));
-		/*
-		 * An object's identifier never changes and apfs_vget() finds an object by it,
-		 * which is what lets fsgetpath(2) and /.vol work for this volume: without it,
-		 * what asks for a file's path by its identifier (LaunchServices among them) gets
-		 * nothing.
-		 */
+
 		cap->capabilities[VOL_CAPABILITIES_FORMAT] =
 		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
 		    VOL_CAP_FMT_SYMBOLICLINKS |

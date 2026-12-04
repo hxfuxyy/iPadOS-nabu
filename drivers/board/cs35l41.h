@@ -202,7 +202,6 @@ cs35l41_setup(struct i2c_gpio *bus, uint8_t address, unsigned slot)
 		return false;
 	}
 
-	/* 48 kHz DSP_A, eight 32-bit slots, 24 valid bits, 12.288 MHz PLL input. */
 	static const struct cs35l41_reg format[] = {
 		{ CS35_ASP_HIZ, 3 }, { CS35_GLOBAL_CLK, 3 },
 		{ CS35_ASP_FORMAT, 0x20200000 }, { CS35_ASP_RX_WIDTH, 24 },
@@ -210,8 +209,7 @@ cs35l41_setup(struct i2c_gpio *bus, uint8_t address, unsigned slot)
 		{ CS35_PLL, 0x800 }, { CS35_PLL, 0x800 | (CS35_BCLK_12M288 << 5) },
 		{ CS35_PLL, CS35_BCLK_12M288 << 5 }, { CS35_PLL, (CS35_BCLK_12M288 << 5) | 0x10 },
 	};
-	/* Android routes ASPRX1 (the DAC source) to slots 4-7 of the 8-slot TDM frame;
-	 * slots 0-3 carry silence on Nabu's QUAT TDM bus. Preserve PCM HPF/ramp bits. */
+
 	return cs35l41_update(bus, address, CS35_VOLUME, CS35_VOLUME_MASK, CS35_MUTE) &&
 	    cs35l41_update(bus, address, CS35_GAIN, CS35_PCM_GAIN_MASK, CS35_PCM_GAIN_4P5DB) &&
 	    cs35l41_update(bus, address, CS35_ASP_RATE, 0x3f, CS35_NABU_ASP_RATE) &&

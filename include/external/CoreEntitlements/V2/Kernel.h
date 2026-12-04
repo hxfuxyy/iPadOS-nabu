@@ -7,4 +7,4 @@
  * is in the closed framework.
  */
 typedef struct CEKernelAPI CEKernelAPI_t;
-#endif /* _COREENTITLEMENTS_V2_KERNEL_H */
+#endif

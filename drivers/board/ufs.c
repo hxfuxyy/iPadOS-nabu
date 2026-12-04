@@ -59,14 +59,14 @@
 #include "kernel.h"
 #include "ufshc.h"
 
-#include "board.h"             /* storage { }: the one partition a write may reach */
+#include "board.h"
 
 /* the page the loader publishes: the same layout as struct loader_block in xnuloader/loader.c */
-#define BLOCK_MAGIC        0x4b434f4c42574452ULL       /* "RDWBLOCK" */
+#define BLOCK_MAGIC        0x4b434f4c42574452ULL
 #define BLOCK_VERSION      3
 #define BLOCK_MAX_PARTS    160
 #define BLOCK_MAX_UNITS    16
-#define BLOCK_PART_UNIT    1u                          /* a whole logical unit, not a partition */
+#define BLOCK_PART_UNIT    1u
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
@@ -82,18 +82,18 @@
  * (arch/arm64/boot/src/own_partition.c).
  */
 #define UFS_OWN            (hakios_board() != NULL && hakios_board()->storage.blocks != 0)
-#define UFS_WRITE_FIRST    (UFS_OWN ? hakios_board()->storage.write_first : UINT64_MAX)        /* darwin's blocks of 4096 */
-#define UFS_DARWIN_FIRST   (UFS_OWN ? hakios_board()->storage.first_lba : UINT64_MAX)          /* its first LBA on the unit, as the GPT has it */
+#define UFS_WRITE_FIRST    (UFS_OWN ? hakios_board()->storage.write_first : UINT64_MAX)
+#define UFS_DARWIN_FIRST   (UFS_OWN ? hakios_board()->storage.first_lba : UINT64_MAX)
 #define UFS_DARWIN_BLOCKS  (UFS_OWN ? hakios_board()->storage.blocks : 0)
 
 struct loader_block_part {
 	char name[36];
 	uint32_t block_size;
 	uint64_t blocks;
-	uint64_t start_lba;            /* where it begins on its unit, in the unit's blocks */
-	uint16_t unit;                 /* the unit it is on, its number among the units; 0xffff: not known */
-	uint8_t lun;                   /* a unit's logical unit number as its device path says; 0xff: it does not */
-	uint8_t flags;                 /* BLOCK_PART_UNIT */
+	uint64_t start_lba;
+	uint16_t unit;
+	uint8_t lun;
+	uint8_t flags;
 	uint32_t reserved;
 };
 
@@ -117,7 +117,7 @@ struct loader_block {
 		volatile uint32_t request;
 		uint32_t part;
 		uint64_t lba, count;
-		uint32_t op;                   /* BLOCK_OP_READ, BLOCK_OP_WRITE */
+		uint32_t op;
 		uint32_t reserved;
 	} ask __attribute__((aligned(128)));
 	struct {
@@ -135,12 +135,12 @@ struct loader_block {
 		uint32_t uefi_utrlba, uefi_utrlbau;
 	} native __attribute__((aligned(128)));
 	struct {
-		volatile uint32_t take_back;   /* the loader's: it takes the controller back, send nothing more */
+		volatile uint32_t take_back;
 	} loader_native __attribute__((aligned(128)));
 	struct {
-		volatile uint32_t list_in;     /* this kernel's: its list is in */
+		volatile uint32_t list_in;
 		uint32_t switched_in, switched_out;
-		volatile uint32_t cnr_at_switch;       /* UTRLCNR when its list went in (for the loader's take-back) */
+		volatile uint32_t cnr_at_switch;
 	} kernel_native __attribute__((aligned(128)));
 };
 
@@ -148,19 +148,19 @@ _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
     "the loader's page must stay the size it was: what is before ask has to fit in its padding");
 
 #define UFS_PAGE           0x4000UL
-#define UFS_TIMEOUT_MS     20000        /* core 0 answers in well under a second; this is for a dead loader */
+#define UFS_TIMEOUT_MS     20000
 
 static volatile struct loader_block *ufs_page;
-static uint8_t *ufs_buffer;             /* the loader's data buffer: filled by it for a read, here for a write */
+static uint8_t *ufs_buffer;
 static uint32_t ufs_buffer_size, ufs_parts, ufs_seq;
-static volatile bool ufs_closing;      /* the run is ending: nothing more is asked of the loader */
-static uint32_t ufs_bsize[BLOCK_MAX_PARTS];   /* the block size each device is counted in (spec_open sets 512) */
+static volatile bool ufs_closing;
+static uint32_t ufs_bsize[BLOCK_MAX_PARTS];
 static int ufs_bmajor = -1, ufs_cmajor = -1;
 static bool ufs_ready, ufs_dead;
 static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us;
-static uint64_t ufs_copy_us;                    /* copying out of the loader's buffer */
-static uint64_t ufs_small, ufs_medium, ufs_large; /* requests of <= 4 KB, <= 64 KB, more */
-static uint64_t ufs_sequential;                 /* requests that start where the one before ended */
+static uint64_t ufs_copy_us;
+static uint64_t ufs_small, ufs_medium, ufs_large;
+static uint64_t ufs_sequential;
 static uint32_t ufs_last_part = ~0u;
 static uint64_t ufs_last_end;
 
@@ -169,10 +169,10 @@ static uint64_t ufs_last_end;
  * unit and where it begins there, in bytes; reads go that way unless it fails, and then through
  * the loader again. While its list is in the controller the loader is asked for nothing.
  */
-static uint8_t ufs_lun[BLOCK_MAX_PARTS];         /* 0xff: not known, read through the loader */
+static uint8_t ufs_lun[BLOCK_MAX_PARTS];
 static uint64_t ufs_lun_offset[BLOCK_MAX_PARTS];
 static bool ufs_native_mapped;
-static uint32_t ufs_native_luns;                /* how many units are mapped (LUN 0..n-1) */
+static uint32_t ufs_native_luns;
 static volatile bool ufs_native_on;
 static uint64_t ufs_native_fallbacks, ufs_mailbox_refused;
 
@@ -215,8 +215,8 @@ static int ufs_var_busy_pid;
 static int ufs_data_part = -1;
 static bool ufs_data_mode, ufs_data_writable;
 static int ufs_write_part = -1;
-static volatile bool ufs_write_busy;            /* a write of ours has this kernel's list out: not a failure */
-static bool ufs_write_out, ufs_write_was_native;        /* the list is out for writing, and was in before */
+static volatile bool ufs_write_busy;
+static bool ufs_write_out, ufs_write_was_native;
 static uint64_t ufs_writes, ufs_write_bytes, ufs_write_errors, ufs_write_refused;
 
 SYSCTL_DECL(_kern_hakios);
@@ -250,9 +250,9 @@ ufs_sysctl_var_save(__unused struct sysctl_oid *oidp, __unused void *arg1, __unu
 		return error;
 	}
 	if (value == VAR_SAVE_IDLE && ufs_var_save != VAR_SAVE_WANTED) {
-		ufs_var_save = VAR_SAVE_IDLE;           /* a saver is there; it is the one that will be asked */
+		ufs_var_save = VAR_SAVE_IDLE;
 	} else if (value == VAR_SAVE_DONE && ufs_var_save == VAR_SAVE_WANTED) {
-		ufs_var_save = VAR_SAVE_DONE;           /* and it has finished: the way out may go on */
+		ufs_var_save = VAR_SAVE_DONE;
 	} else if (value == VAR_SAVE_NONE) {
 		ufs_var_save = VAR_SAVE_NONE;
 	} else {
@@ -282,7 +282,7 @@ ufs_sysctl_var_busy(__unused struct sysctl_oid *oidp, __unused void *arg1, __unu
 			if (held != NULL) {
 				proc_rele(held);
 				lck_mtx_unlock(&ufs_write_mtx);
-				return EBUSY;   /* another saver has it and is alive: one at a time */
+				return EBUSY;
 			}
 			printf("var_store: the claim on the store was left by process %d, which is gone\n",
 			    ufs_var_busy_pid);
@@ -311,7 +311,7 @@ ufs_barrier(void)
 #if defined(__arm64__) || defined(__aarch64__)
 	__asm__ volatile ("dmb sy" ::: "memory");
 #else
-	__asm__ volatile ("" ::: "memory");     /* (the host tests on another processor) */
+	__asm__ volatile ("" ::: "memory");
 #endif
 }
 
@@ -366,10 +366,6 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		ufs_last_part = part;
 		ufs_last_end = lba + count;
 	} else if (op == BLOCK_OP_WRITE) {
-		/*
-		 * The data into the buffer and out of this core's cache before the request is raised:
-		 * core 0 drops its own lines of the buffer and hands it to UEFI's driver.
-		 */
 		memcpy(ufs_buffer, src, (size_t)bytes);
 		FlushPoC_DcacheRegion((vm_offset_t)ufs_buffer, (size_t)bytes);
 		ufs_last_part = ~0u;
@@ -384,19 +380,16 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 
 	started = mach_absolute_time();
 	while (ufs_page->answer.answered != seq) {
-		/* spin briefly for a quick answer, then sleep a millisecond at a time */
 		uint64_t us;
 
 		absolutetime_to_nanoseconds(mach_absolute_time() - started, &us);
 		us /= 1000;
 		if (us < 2000) {
-			/* the answer to a small request comes in tens of microseconds: look often */
 			__builtin_arm_yield();
 			continue;
 		}
 		IOSleep(1);
 		if (++waited_ms > UFS_TIMEOUT_MS) {
-			/* no answer: the loader is gone or stuck; nothing more is asked of it */
 			printf("ufs: no answer from the loader to request %u in %u s: the storage is off from now on\n",
 			    seq, UFS_TIMEOUT_MS / 1000);
 			ufs_dead = true;
@@ -425,19 +418,12 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	if (op == BLOCK_OP_FLUSH)
 		return 0;
 	if (op == BLOCK_OP_WRITE) {
-		/* the loader has read the blocks back and found them the same */
 		ufs_writes++;
 		ufs_write_bytes += bytes;
 		return 0;
 	}
 	started = mach_absolute_time();
-	/*
-	 * The buffer is mapped cacheable here (copying out of an uncached mapping went at 870 MB/s,
-	 * as slow as the storage itself). Core 0 cleans and invalidates it after every read, and this
-	 * side only ever fills it for a write of its own and cleans its lines then; whatever this
-	 * core may still hold of an earlier request -- a line brought in by a prefetch, say -- goes
-	 * before the copy.
-	 */
+
 	FlushPoC_DcacheRegion((vm_offset_t)ufs_buffer, (size_t)bytes);
 	memcpy(dst, ufs_buffer, (size_t)bytes);
 	{
@@ -518,7 +504,6 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		}
 	}
 	if (ufshc_list_in()) {
-		/* this kernel's own transfer list is in the controller: UEFI's driver must not be asked to ring */
 		if (ufs_mailbox_refused++ < 4) {
 			printf("ufs: %s: not asked of the loader while this kernel's own transfer list is in\n",
 			    ufs_page->part[part].name);
@@ -538,7 +523,7 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 			take = len;
 		}
 		if (skip == 0 && take == count * nbs) {
-			error = ufs_request(BLOCK_OP_READ, part, first, count, dst, NULL);   /* whole blocks: straight in */
+			error = ufs_request(BLOCK_OP_READ, part, first, count, dst, NULL);
 		} else {
 			error = ufs_request(BLOCK_OP_READ, part, first, count, bounce, NULL);
 			if (error == 0) {
@@ -570,7 +555,7 @@ ufs_native_in(bool prove)
 	int error;
 
 	lck_mtx_lock(&ufs_lock);
-	/* (a loader that did not answer may still be inside UEFI's driver) */
+
 	error = ufs_dead ? EIO : ufshc_switch_in(prove);
 	lck_mtx_unlock(&ufs_lock);
 	return error;
@@ -598,7 +583,6 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 			return 0;
 		}
 		if (ufs_write_busy) {
-			/* the list is out for a write of ours, not broken: this read goes the other way */
 			return ufs_read_mailbox(part, offset, dst, len);
 		}
 		if (ufs_native_on) {
@@ -632,24 +616,16 @@ ufs_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
 	}
 	nbs = ufs_page->part[part].block_size;
 	if (len == 0 || offset % nbs != 0 || len % nbs != 0) {
-		return EINVAL;          /* whole blocks only: nothing is read before a write */
+		return EINVAL;
 	}
 	if (offset / nbs < UFS_WRITE_FIRST || offset > ufs_part_bytes(part) ||
 	    len > ufs_part_bytes(part) - offset) {
-		/* the Darwin volume, the cryptexes, and anything past the partition's end: never */
 		ufs_write_refused++;
 		return EROFS;
 	}
 	per = ufs_buffer_size / nbs;
 	lck_mtx_lock(&ufs_write_mtx);
-	/*
-	 * The list goes out once, at the first write, and comes back when the device is closed: a
-	 * whole data volume is written a bufferful at a time, and switching the controller's list
-	 * for each of those would say so a hundred times over and buy nothing. ufs_native_on is
-	 * cleared first, so that a reader about to start goes the other way of its own accord; one
-	 * already inside this kernel's driver gets an error and is sent the other way by
-	 * ufs_write_busy.
-	 */
+
 	if (!ufs_write_out) {
 		ufs_write_was_native = ufs_native_on;
 		ufs_write_busy = true;
@@ -667,7 +643,6 @@ ufs_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
 		}
 		lck_mtx_lock(&ufs_lock);
 		if (ufshc_list_in()) {
-			/* it did not go out after all: UEFI's driver must not be asked to ring */
 			error = EIO;
 		} else {
 			error = ufs_request(BLOCK_OP_WRITE, part, offset / nbs, count, NULL, src);
@@ -778,7 +753,7 @@ ufs_open(dev_t dev, int flags, __unused int devtype, __unused proc_t p)
 		return ENXIO;
 	}
 	if ((flags & FWRITE) && !((int)minor(dev) == ufs_data_part && ufs_data_writable)) {
-		return EROFS;           /* a block device of this driver never writes */
+		return EROFS;
 	}
 	return 0;
 }
@@ -877,11 +852,7 @@ ufs_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused proc
 		*(uint32_t *)data = ufs_bsize[part];
 		return 0;
 	case DKIOCSETBLOCKSIZE:
-		/*
-		 * spec_open() sets the block size to 512 to count the device in 512-byte blocks and
-		 * then back, and treats a refusal as a broken device; reads are by byte here, so any
-		 * power of two from 512 to the native block size will do.
-		 */
+
 		if (*(uint32_t *)data < 512 || *(uint32_t *)data > native ||
 		    (*(uint32_t *)data & (*(uint32_t *)data - 1)) != 0) {
 			return EINVAL;
@@ -1015,7 +986,6 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 		return EROFS;
 	}
 	if (ufs_var_busy_pid != proc_selfpid()) {
-		/* one writer of the store at a time, and it says so first (kern.hakios.var_busy) */
 		ufs_write_refused++;
 		return EPERM;
 	}
@@ -1038,7 +1008,6 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 		if (error == 0) {
 			error = ufs_write(part, (uint64_t)at, bounce, (uint64_t)want);
 			if (error != 0) {
-				/* these bytes did not go in: the write is to say so, not to count them */
 				uio_setoffset(uio, at);
 				uio_setresid(uio, uio_resid(uio) + want);
 			}
@@ -1100,7 +1069,6 @@ hakios_var_save_on_return(void)
 		waited += 20;
 	}
 	if (ufs_var_save == VAR_SAVE_DONE) {
-		/* what it made of it is in its own lines: this only says it answered */
 		printf("var_store: the saver has finished after %llu ms\n", waited);
 	} else {
 		printf("var_store: the saver did not answer in %u ms: the store keeps what it had\n", ms);
@@ -1481,7 +1449,7 @@ ufs_native_check(void)
 		return;
 	}
 	printf("ufs: native check: through the loader and through this kernel's own driver, compared\n");
-	/* every unit's GPT: protective MBR, header, table; the backup table and header at the end */
+
 	for (uint32_t i = 0; going && i < ufs_parts; i++) {
 		volatile struct loader_block_part *e = &ufs_page->part[i];
 		uint64_t entries_lba, count, size, table, alt, alt_entries;
@@ -1515,7 +1483,7 @@ ufs_native_check(void)
 		}
 		going = ufs_compare(i, alt_entries * 4096, (alt + 1 - alt_entries) * 4096, 0, "backup GPT (table, header)");
 	}
-	/* the partitions there are images of, whole */
+
 	for (part = 0; going && part < ufs_parts; part++) {
 		if ((ufs_page->part[part].flags & BLOCK_PART_UNIT) || ufs_lun[part] == 0xff) {
 			continue;
@@ -1526,11 +1494,11 @@ ufs_native_check(void)
 			}
 		}
 	}
-	/* super's geometry and metadata */
+
 	if (going && (part = ufs_entry("super")) < BLOCK_MAX_PARTS && ufs_lun[part] != 0xff) {
 		going = ufs_compare(part, 0, 8 << 20, 0, "first 8 MB (geometry, metadata)");
 	}
-	/* darwin: 32 spread megabytes, 256 scattered blocks, 32 pieces that begin and end inside a block */
+
 	if (going && (part = ufs_entry("darwin")) < BLOCK_MAX_PARTS && ufs_lun[part] != 0xff) {
 		struct ufs_span s[256];
 		uint64_t bytes = ufs_part_bytes(part), seed = 0x9e3779b97f4a7c15ULL, total = 0;
@@ -1721,7 +1689,7 @@ hakios_ufs_init(void)
 	ufs_buffer = (uint8_t *)(ml_io_map_unmappable((vm_offset_t)(buffer_pa & ~(UFS_PAGE - 1)),
 	    ((buffer_pa & (UFS_PAGE - 1)) + ufs_buffer_size + UFS_PAGE - 1) & ~(UFS_PAGE - 1), VM_WIMG_DEFAULT) +
 	    (buffer_pa & (UFS_PAGE - 1)));
-	ufs_seq = ufs_page->answer.answered;      /* a loader that served an earlier kernel counts on from there */
+	ufs_seq = ufs_page->answer.answered;
 
 	ufs_bmajor = bdevsw_add(-1, &ufs_bdevsw);
 	ufs_cmajor = ufs_bmajor < 0 ? -1 : cdevsw_add_with_bdev(-1, &ufs_cdevsw, ufs_bmajor);
@@ -1735,7 +1703,7 @@ hakios_ufs_init(void)
 		ufs_bsize[i] = ufs_page->part[i].block_size;
 		if ((ufs_page->part[i].flags & BLOCK_PART_UNIT) ||
 		    ((ufs_page->part[i].flags & BLOCK_PART_DSUDATA) && (int)i != ufs_data_part)) {
-			continue;               /* the units are for this kernel's own driver to be checked against */
+			continue;
 		}
 		snprintf(name, sizeof(name), "ufs_%s", ufs_page->part[i].name);
 		if (devfs_make_node(makedev(ufs_bmajor, i), DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0640, "%s", name) == NULL) {
@@ -1778,9 +1746,6 @@ hakios_ufs_init(void)
 			} else if (ufs_page->part[i].flags & BLOCK_PART_UNIT) {
 				why = "it is a whole logical unit, not the partition";
 			} else if (ufs_page->part[i].unit != 0) {
-				/* the first unit UEFI lists, which this kernel's own driver reads as LUN 0 and
-				 * has compared with the loader's reads; the device path this firmware gives
-				 * says no logical unit number at all, so part[].lun is 0xff for every unit */
 				why = "it is not on the first logical unit";
 			} else if (ufs_page->part[i].start_lba != UFS_DARWIN_FIRST) {
 				why = "it does not begin where it did";
@@ -1841,7 +1806,6 @@ hakios_ufs_init(void)
 		} else if (ufs_native_map(true)) {
 			ufs_native_mapped = true;
 			if (compare != 0) {
-				/* right here, in bsd_init's thread, and then back to the loader */
 				ufs_native_check();
 				hakios_ufs_report("after the check");
 				loader_return();
@@ -1861,7 +1825,6 @@ hakios_ufs_init(void)
 	}
 
 	if (PE_parse_boot_argn("ufs_bench", &check, sizeof(check)) && check != 0) {
-		/* right here, in bsd_init's thread, and then back to the loader: nothing else is wanted */
 		ufs_bench(NULL, THREAD_AWAKENED);
 		loader_return();
 	}

@@ -98,7 +98,7 @@ watch_main_loop(void)
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
-#define CACHE_BASE 0x180000000UL                /* where the cache was built to be, before the slide */
+#define CACHE_BASE 0x180000000UL
 
 static uintptr_t slide;
 
@@ -441,8 +441,8 @@ plain_vibrancy(void)
  * Where the button's events come from -- inject.c, in backboardd -- it is known whether the button
  * is still held; a long press of a button that is not is dropped here.
  */
-#define GESTURE_BEGAN                   1       /* UIGestureRecognizerState */
-#define GESTURE_ENDED                   3       /* and cancelled, failed after it */
+#define GESTURE_BEGAN                   1
+#define GESTURE_ENDED                   3
 
 static void (*original_lock_long_press)(id self, SEL selector, id recognizer);
 
@@ -456,7 +456,6 @@ lock_button_held(void)
 		token = NOTIFY_TOKEN_INVALID;
 		return true;
 	}
-	/* 1 = released; held, or not known: as SpringBoard has it */
 	return notify_get_state(token, &state) != NOTIFY_STATUS_OK || state != 1;
 }
 
@@ -485,7 +484,7 @@ lock_long_press(id self, SEL selector, id recognizer)
 
 /* ---- remote control ------------------------------------------------------------------------------ */
 
-#define UNLOCK_SOURCE_COVER_SHEET       24      /* what the lock screen itself passes */
+#define UNLOCK_SOURCE_COVER_SHEET       24
 
 static void
 unlock(void)
@@ -578,7 +577,7 @@ poster_switcher_allowed(id self, SEL selector, id *explanation)
 #define SEND1(type, object, name, argument_type, argument) \
 	((type (*)(id, SEL, argument_type))objc_msgSend)((id)(object), sel_registerName(name), argument)
 
-static const char *layers_of = "";               /* in another program than SpringBoard: " of" and its name */
+static const char *layers_of = "";
 
 static const char *
 text_of(id object)
@@ -722,7 +721,7 @@ layer_filter(id filter, const char *what, int depth)
 	size_t n;
 
 	if (!class_respondsToSelector(object_getClass(filter), sel_registerName("type"))) {
-		say("hakios: layers%s: %*s  %s %s\n", layers_of, 2 * depth, "", what, text_of(filter));     /* a name alone */
+		say("hakios: layers%s: %*s  %s %s\n", layers_of, 2 * depth, "", what, text_of(filter));
 		return;
 	}
 	n = (size_t)snprintf(line, sizeof(line), "%s %s \"%s\"%s", what, text_of(SEND(id, filter, "type")),
@@ -768,12 +767,6 @@ layer_line(id layer, const char *role, int depth)
 		char flat[300];
 		size_t k = 0;
 
-		/*
-		 * What a CGImage says about itself runs over several lines -- its colour space, how big
-		 * it is, how its pixels are laid out -- and all of that is worth having on the one line,
-		 * because the size and the colour space are the first things to look at when a picture
-		 * comes out wrong. Every run of spaces and newlines becomes one space.
-		 */
 		while (from != NULL && *from != 0 && k + 1 < sizeof(flat)) {
 			if (*from == ' ' || *from == '\n' || *from == '\t' || *from == '\r') {
 				if (k > 0 && flat[k - 1] != ' ') {
@@ -841,8 +834,6 @@ layer_line(id layer, const char *role, int depth)
 		    SEND(BOOL, layer, "rendersAsynchronously") ? " (asynchronously)" : "");
 	}
 	{
-		/* the view a layer belongs to, which is the only thing that names a layer UIKit left
-		   unnamed -- and the switcher's wash of wallpaper is such a layer */
 		id delegate = SEND(id, layer, "delegate");
 
 		if (delegate != NULL) {
@@ -923,8 +914,6 @@ layers(void)
 
 	say("hakios: layers%s: %ld windows\n", layers_of, windows ? SEND(long, windows, "count") : 0L);
 	if (authentication != NULL) {
-		/* (each asked only where the controller has it: Darwin 27's has no inSecureDisplayMode, and asking it ended
-		 * SpringBoard, an unrecognized selector, at every com.hakios.layers) */
 		Class controller = object_getClass(authentication);
 		int authenticated = class_respondsToSelector(controller, sel_registerName("isAuthenticated")) ?
 		    SEND(BOOL, authentication, "isAuthenticated") : -1;
@@ -990,14 +979,6 @@ switcher(void)
 	}
 	say("hakios: the switcher: opening it (%s, %s)\n", object_getClassName(shared),
 	    method_getTypeEncoding(method) != NULL ? method_getTypeEncoding(method) : "?");
-	/*
-	 * It answers whether it took the request. The source is an analytics label and not every one
-	 * of them is allowed from every state, so they are tried in turn until one is taken.
-	 */
-	/*
-	 * Not animated: the animated one is taken and then nothing comes of it -- the transition it
-	 * starts is the gesture's to carry, and there is no gesture here.
-	 */
 	for (long source = 0; source < 10; source++) {
 		BOOL taken = ((BOOL (*)(id, SEL, long, BOOL))objc_msgSend)(shared, activate, source, NO);
 
@@ -1100,7 +1081,7 @@ load_tweaks(void)
 	struct stat st;
 
 	if (stat("/var/jb/usr/lib/TweakInject", &st) != 0) {
-		return;                 /* no package manager's prefix here, so no tweaks */
+		return;
 	}
 	if (dlopen(HAKIOS_TWEAK_LOADER, RTLD_NOW | RTLD_GLOBAL) == NULL) {
 		say("hakios: the tweak loader %s: %s\n", HAKIOS_TWEAK_LOADER, dlerror());
@@ -1132,7 +1113,7 @@ static unsigned dl_said;
 static const frame_rate_range display_link_120 = { 120, 120, 120 };
 #define DL_SAY_MAX 300
 #define DL_FULL_FOR "UIViewInProcessAnimationManager"
-static char dl_full;                    /* the key of the mark a display link made for DL_FULL_FOR carries */
+static char dl_full;
 
 /* (a mark on the link itself: UIKit makes one of these for every animation, and a list of them filled up at once) */
 static bool
@@ -1292,7 +1273,6 @@ screen_rates(void)
 	Method maximum = class_getInstanceMethod(screen, sel_registerName("maximumFramesPerSecond"));
 
 	screen_raw_max_fps = sel_registerName("_maximumFramesPerSecond");
-	/* The public getter has an additional 60 fps policy. The private getter reads CADisplay. */
 	if (maximum != NULL && class_getInstanceMethod(screen, screen_raw_max_fps) != NULL) {
 		original_screen_max_fps = (long (*)(id, SEL))method_setImplementation(maximum, (IMP)screen_max_fps);
 		say("hakios: UIScreen main display maximumFramesPerSecond follows QuartzCore (fb_hz=120)\n");
@@ -1430,30 +1410,14 @@ hakios_springboard_init(void)
 #ifdef HAKIOS_CA_IOMFB
 	trace_ca_display_init();
 #endif
-	/* (the rates SpringBoard's display links and animations ask the window server for: dl_max, anim_max) */
 	display_link_rates();
-	/*
-	 * Everything the Metal driver says, it says with printf, and SpringBoard's standard output
-	 * goes nowhere -- so inside this process every refusal our driver prints has been invisible.
-	 * That is not a small blindness: the boot of 22 October showed SpringBoard dying in Siri's
-	 * orb with MTLCreateSystemDefaultDevice() answering HakiosMetalDevice, which means our
-	 * device was there and refused something, and the sentence naming what was written to a
-	 * file descriptor that is closed. Pointing stdout at stderr, which IS the console here, is
-	 * the whole fix and it costs nothing: the driver keeps its printf, and we get to read it.
-	 */
 	if (dup2(say_fd, 1) < 0) {
 		say("hakios: stdout could not be pointed at the console; the driver's own lines stay lost\n");
 	}
-	/*
-	 * And unbuffered, which is the half of this that is easy to leave out and would waste the
-	 * boot it is meant to serve: stdio chose its buffering when stdout was still going nowhere,
-	 * so it is fully buffered, and the process we are trying to hear from ABORTS -- the buffer
-	 * would go with it, holding exactly the sentence we wanted.
-	 */
 	setvbuf(stdout, NULL, _IONBF, 0);
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	activation = replace_method("SBLockdownManager", "_setupActivationState", 0x1c4bc8dfcUL, (IMP)setup_activation_state);
-	_dyld_register_func_for_add_image(image_added);         /* Siri's orb, whose framework comes late */
+	_dyld_register_func_for_add_image(image_added);
 	original_set_setup_required_reason = (void (*)(id, SEL, long))replace_method("SBSetupManager",
 	    "_setSetupRequiredReason:", 0x1c4cdd3a4UL, (IMP)set_setup_required_reason);
 	snapshot_format = replace_method_of_kind('+', "XBApplicationSnapshotManifestImpl", "_outputFormatForSnapshot:",
@@ -1466,11 +1430,6 @@ hakios_springboard_init(void)
 	original_poster_switcher_allowed = (BOOL (*)(id, SEL, id *))poster_switcher;
 	original_switcher_wallpaper_overlay = (void (*)(id, SEL))replace_method("SBAppSwitcherPageView",
 	    "_createOrDestroyWallpaperOverlayView", 0x1c4af7860UL, (IMP)switcher_wallpaper_overlay);
-	/*
-	 * Battery hooks on UIDevice: these are the methods every app and SpringBoard itself calls, so
-	 * hooking them here in the SpringBoard process covers both the status bar and any app that
-	 * reads [UIDevice currentDevice].batteryLevel. The addresses are for Darwin 16.5 (20F66).
-	 */
 	original_battery_level = (float (*)(id, SEL))replace_method("UIDevice", "batteryLevel", 0x1897021b0UL, (IMP)battery_level);
 	original_battery_state = (long (*)(id, SEL))replace_method("UIDevice", "batteryState", 0x189209794UL, (IMP)battery_state);
 	original_battery_view_shows_percentage = (BOOL (*)(id, SEL))replace_method("_UIBatteryView", "showsPercentage",
@@ -1510,11 +1469,6 @@ hakios_springboard_init(void)
 			usleep((useconds_t)(atof(delay + 9) * 1e6));
 		}
 	}
-	/*
-	 * UIDevice won't call batteryLevel/batteryState unless monitoring is enabled. Flip it on once
-	 * SpringBoard's run loop is running (the dispatch_after fires on the main queue, which means
-	 * we are past UIApplication startup).
-	 */
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
 		Class uidev = objc_getClass("UIDevice");
 		SEL current = sel_registerName("currentDevice");

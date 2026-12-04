@@ -36,8 +36,8 @@
 extern "C" {
 #endif
 
-#define CA_PATHS_BAND 16                /* rows a band of the map */
-#define CA_PATHS_MASK 2                 /* the colour attachment the path renderer keeps its mask in */
+#define CA_PATHS_BAND 16
+#define CA_PATHS_MASK 2
 
 enum ca_path_role { CA_PATH_NONE, CA_PATH_RECT, CA_PATH_CUBIC, CA_PATH_BLIT, CA_PATH_CLEAR };
 
@@ -50,7 +50,7 @@ struct ca_paths_viewport {
 struct ca_paths_map {
 	float *lo, *hi;
 	unsigned bands;
-	double width, height;           /* the pass's, in pixels */
+	double width, height;
 };
 
 /* a map for a pass of WIDTH x HEIGHT: every column of every band unless CLEARED (the pass clears the mask to 0);

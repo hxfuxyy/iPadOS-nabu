@@ -26,14 +26,14 @@
 
 /* How much is read out of a file at a time when copying into a uio. */
 
-extern integer_t thread_kern_get_pri(thread_t thr);    /* the thread's base priority */
+extern integer_t thread_kern_get_pri(thread_t thr);
 extern void thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run);
 
 /* The statistics of the calling process (with the lock held) */
 static struct apfs_lock_proc *
 lock_proc(struct apfs_mount *am)
 {
-	static struct apfs_lock_proc nowhere;   /* (no table: counted, and never shown) */
+	static struct apfs_lock_proc nowhere;
 	struct apfs_lock_proc *lp;
 	char name[MAXCOMLEN + 1];
 	uint32_t i;
@@ -76,7 +76,7 @@ lock_site(struct apfs_mount *am, const char *name)
 		}
 	}
 	if (i == APFS_LOCK_SITES) {
-		i = APFS_LOCK_SITES - 1;        /* (more callers than kept: the last one takes the rest) */
+		i = APFS_LOCK_SITES - 1;
 	} else {
 		am->am_sites[i].name = name;
 	}
@@ -104,7 +104,7 @@ lock_take(struct apfs_mount *am, const char *site, bool relock)
 	os_atomic_dec(&am->am_lock_waiting, relaxed);
 	waited = apfs_ticks() - t0;
 	long_wait = limits[3];
-	/* (the holder's own: no atomics needed) */
+
 	am->am_lock_wait_ticks += waited;
 	am->am_lock_waits++;
 	for (k = 0; k < 4 && waited >= limits[k]; k++) {
@@ -124,7 +124,7 @@ lock_take(struct apfs_mount *am, const char *site, bool relock)
 
 			am->am_prio_long[b]++;
 			am->am_prio_long_wait[b] += waited;
-			/* where the time went: runnable includes running, and the rest was blocked */
+
 			thread_runnable_and_run_self(&runnable, &run);
 			runnable -= runnable0;
 			run -= run0;
@@ -145,7 +145,6 @@ lock_take(struct apfs_mount *am, const char *site, bool relock)
 		lp->wait_long += waited >= limits[3];
 	}
 	if (relock) {
-		/* apfs_lib taking it back in the middle of an operation: the operation's */
 		thread_t self = current_thread();
 		uint32_t i;
 
@@ -292,11 +291,6 @@ apfs_vnop_lookup(struct vnop_lookup_args *ap)
 		return apfs_node_vnode(am, dn->an_parent, NULLVP, NULL, ap->a_vpp);
 	}
 
-	/*
-	 * The name cache first, as a file system's lookup is to ask it (namei's own quick path
-	 * leaves the entries for names that are not there to us): -1, the vnode, with an iocount;
-	 * ENOENT, known not to be there (for a CREATE or RENAME it says 0 and forgets the entry).
-	 */
 	error = cache_lookup(dvp, ap->a_vpp, cnp);
 	if (error == -1) {
 		os_atomic_inc(&am->am_lookup_positive_hits, relaxed);
@@ -309,7 +303,7 @@ apfs_vnop_lookup(struct vnop_lookup_args *ap)
 
 	apfs_lock(am);
 	if (dn->an_id >= APFS_SYNTH_BASE) {
-		error = ENOENT;                 /* nothing of a synthetic directory is on the volume */
+		error = ENOENT;
 	} else {
 		error = apfs_lookup(&am->am_vol, dn->an_id, cnp->cn_nameptr,
 		    (size_t)cnp->cn_namelen, &id, &dt);
@@ -324,21 +318,12 @@ apfs_vnop_lookup(struct vnop_lookup_args *ap)
 		}
 	}
 	apfs_unlock(am);
-	/*
-	 * What is there is found whatever the caller means to do with it -- VFS refuses the
-	 * change itself on a read-only mount, and mkdir of a directory that exists is to fail
-	 * with EEXIST, not EROFS (xpcproxy gives up on the latter).  Only a name that is not
-	 * there and is to be made is refused here.
-	 */
+
 	if (error == ENOENT && (cnp->cn_flags & ISLASTCN) &&
 	    (cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME)) {
 		return EROFS;
 	}
-	/*
-	 * A name that is not there stays not there (the volume cannot change; a synthetic
-	 * directory added later purges its parent's entries): the name cache says so from now on,
-	 * instead of asking again -- Darwin asks for missing files thousands of times after a boot.
-	 */
+
 	if (error == ENOENT && cnp->cn_nameiop == LOOKUP && (cnp->cn_flags & MAKEENTRY)) {
 		cache_enter(dvp, NULLVP, cnp);
 		os_atomic_inc(&am->am_lookup_negative, relaxed);
@@ -364,11 +349,7 @@ apfs_vnop_getattr(struct vnop_getattr_args *ap)
 
 	ino = an->an_ino;
 	size = an->an_size;
-	/*
-	 * A directory's count is of its entries (j_inode_val's nchildren): Apple's APFS says that and
-	 * "." and ".." as its links, and 32 bytes for each as its size. (Not 2 links: fts would take
-	 * that for a directory without subdirectories.)
-	 */
+
 	if (vnode_isdir(vp)) {
 		size = ((uint64_t)ino.nchildren + 2) * 32;
 	}
@@ -393,7 +374,6 @@ apfs_vnop_getattr(struct vnop_getattr_args *ap)
 	VATTR_RETURN(vap, va_gen, 0);
 	VATTR_RETURN(vap, va_type, vnode_vtype(vp));
 
-	/* the times are nanoseconds since the Unix epoch */
 	if (VATTR_IS_ACTIVE(vap, va_access_time)) {
 		vap->va_access_time.tv_sec = (long)(ino.access_time / 1000000000ULL);
 		vap->va_access_time.tv_nsec = (long)(ino.access_time % 1000000000ULL);
@@ -463,7 +443,7 @@ apfs_iobuf_put(struct apfs_mount *am, uint8_t *buf)
  * piece decompressed for a small read would be decompressed again for the next one.
  */
 #define APFS_FILL_ALIGN         (64 * 1024)
-#define APFS_FILL_MAX           (1024 * 1024)   /* at most this much in one UPL */
+#define APFS_FILL_MAX           (1024 * 1024)
 /*
  * A reader going through a file in order (it starts where the last read(2) of the file ended)
  * is given more than it asked for, twice as much each time it comes to the end of what it was
@@ -495,7 +475,7 @@ apfs_fill(struct apfs_mount *am, vnode_t vp, struct apfs_inode *ino, uint64_t si
 			break;
 		}
 		if (got == 0) {
-			bzero(dst, len);        /* (shorter than its size says: zeros, as pagein gives) */
+			bzero(dst, len);
 			break;
 		}
 		at += (off_t)got;
@@ -521,7 +501,6 @@ apfs_read_cached(struct apfs_mount *am, vnode_t vp, struct uio *uio, struct apfs
 		upl_t upl = NULL;
 		int upl_size;
 
-		/* what the cache has already, up to the first page it has not */
 		error = cluster_copy_ubc_data(vp, uio, &resid, 0);
 		*cached += (uint64_t)(count - resid);
 		if (error) {
@@ -531,7 +510,6 @@ apfs_read_cached(struct apfs_mount *am, vnode_t vp, struct uio *uio, struct apfs
 			continue;
 		}
 
-		/* the rest: the pages from there, the missing ones read in */
 		pos = uio_offset(uio);
 		left = MIN((uint64_t)uio_resid(uio), size - (uint64_t)pos);
 		want_end = pos + (off_t)left;
@@ -541,7 +519,6 @@ apfs_read_cached(struct apfs_mount *am, vnode_t vp, struct uio *uio, struct apfs
 			struct apfs_node *an = APFS_VP(vp);
 			uint32_t window = APFS_FILL_ALIGN;
 
-			/* (where this read(2) began: before what the cache gave it just now) */
 			if ((uint64_t)pos - (uint64_t)(count - resid) == os_atomic_load(&an->an_read_next, relaxed)) {
 				window = MIN(MAX(os_atomic_load(&an->an_read_window, relaxed) * 2,
 				    (uint32_t)APFS_FILL_ALIGN), (uint32_t)APFS_FILL_MAX);
@@ -587,7 +564,7 @@ apfs_read_cached(struct apfs_mount *am, vnode_t vp, struct uio *uio, struct apfs
 			ubc_upl_abort_range(upl, 0, (upl_size_t)upl_size, UPL_ABORT_FREE_ON_EMPTY);
 			break;
 		}
-		/* out of the UPL what this read asked for; then the pages go into the cache */
+
 		copy = (int)(MIN(upl_end, want_end) - pos);
 		copy_resid = copy;
 		error = cluster_copy_upl_data(uio, upl, (int)(pos - upl_pos), &copy_resid);
@@ -597,7 +574,7 @@ apfs_read_cached(struct apfs_mount *am, vnode_t vp, struct uio *uio, struct apfs
 			break;
 		}
 		if (copy_resid == copy) {
-			error = EIO;            /* (nothing copied: cannot happen, and must not loop) */
+			error = EIO;
 			break;
 		}
 	}
@@ -626,7 +603,7 @@ apfs_read_direct(struct vnop_read_args *ap)
 		if (buf == NULL) {
 			return ENOMEM;
 		}
-		/* (how many reads are going on: a hint to apfs_lib, kept without the lock) */
+
 		os_atomic_inc(&am->am_nx.requests, relaxed);
 		apfs_lock(am);
 		{
@@ -635,11 +612,7 @@ apfs_read_direct(struct vnop_read_args *ap)
 			os_atomic_add(&lp->read_bytes,
 			    (uint64_t)MIN((uint64_t)uio_resid(uio), size - (uint64_t)uio_offset(uio)), relaxed);
 		}
-		/*
-		 * The lock is held for the reading of each round and let go of for its uiomove;
-		 * taken again only if another round follows.  What comes after the last one (the
-		 * buffer given back, the counts) needs no am_lock.
-		 */
+
 		for (;;) {
 			size_t round = (os_atomic_load(&am->am_nx.requests, relaxed) <= 1)
 			    ? am->am_iobuf_size : MIN(am->am_iobuf_size, APFS_ROUND_SHARED);
@@ -666,7 +639,6 @@ apfs_read_direct(struct vnop_read_args *ap)
 		apfs_iobuf_put(am, buf);
 	}
 	if (lp != NULL) {
-		/* (the entry stays where it is; a zeroing meanwhile costs at most this one read's time) */
 		os_atomic_add(&lp->read_ticks, apfs_ticks() - t0, relaxed);
 	}
 	os_atomic_add(&am->am_read_ticks, apfs_ticks() - t0, relaxed);
@@ -760,11 +732,6 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 		return error;
 	}
 
-	/*
-	 * Say once how big a range the paging machinery asks for.  It decides how much the
-	 * holding of a decompressed piece can save: if a request already covers a whole
-	 * 64 KB piece, the piece was being decompressed once per request anyway.
-	 */
 	{
 		static bool said;
 
@@ -780,7 +747,7 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 		size_t want, got = 0;
 
 		if ((uint64_t)at >= size) {
-			bzero(dst, (size_t)(end - at));         /* past the end of the file */
+			bzero(dst, (size_t)(end - at));
 			break;
 		}
 		want = (size_t)MIN(end - at, (off_t)(size - (uint64_t)at));
@@ -803,7 +770,7 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 			break;
 		}
 		at += got;
-		/* the last page of the file: zero what lies past its end */
+
 		if ((uint64_t)at >= size && at < end) {
 			bzero((uint8_t *)address + upl_offset + (at - offset),
 			    (size_t)(end - at));
@@ -812,7 +779,7 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 	}
 
 	ubc_upl_unmap(upl);
-	/* (the counts: without the lock, which would be taken for nothing else) */
+
 	if (lp != NULL) {
 		os_atomic_add(&lp->pagein_ticks, apfs_ticks() - t0, relaxed);
 	}
@@ -838,8 +805,8 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 
 struct apfs_rd_ctx {
 	struct uio *rd_uio;
-	off_t       rd_start;           /* where this call is to resume */
-	off_t       rd_pos;             /* where we are in the stream of entries */
+	off_t       rd_start;
+	off_t       rd_pos;
 	int         rd_count;
 	bool        rd_full;
 	int         rd_error;
@@ -852,7 +819,7 @@ apfs_vnop_readdir_one(struct apfs_rd_ctx *rc, const char *name, size_t name_len,
 	struct dirent de;
 
 	if (name_len > MAXNAMLEN) {
-		return 0;               /* cannot be named through this interface; skip it */
+		return 0;
 	}
 	bzero(&de, sizeof(de));
 	de.d_fileno = (ino_t)file_id;
@@ -863,7 +830,7 @@ apfs_vnop_readdir_one(struct apfs_rd_ctx *rc, const char *name, size_t name_len,
 	if (rc->rd_pos >= rc->rd_start) {
 		if (uio_resid(rc->rd_uio) < (user_ssize_t)de.d_reclen) {
 			rc->rd_full = true;
-			return EEXIST;      /* stop the walk: no room for this one */
+			return EEXIST;
 		}
 		memcpy(de.d_name, name, name_len);
 		rc->rd_error = uiomove((caddr_t)&de, de.d_reclen, rc->rd_uio);
@@ -902,11 +869,6 @@ apfs_vnop_readdir(struct vnop_readdir_args *ap)
 	rc.rd_uio = ap->a_uio;
 	rc.rd_start = uio_offset(ap->a_uio);
 
-	/*
-	 * A directory's entries are a run of records in the tree with no index, so there is
-	 * nothing to seek to: the walk starts at the beginning every time and skips what
-	 * has already been handed over.  "." and ".." come first and are not in the tree.
-	 */
 	error = apfs_vnop_readdir_one(&rc, ".", 1, an->an_id, DT_DIR);
 	if (error == 0) {
 		error = apfs_vnop_readdir_one(&rc, "..", 2, an->an_parent, DT_DIR);
@@ -918,7 +880,7 @@ apfs_vnop_readdir(struct vnop_readdir_args *ap)
 		if (an->an_id < APFS_SYNTH_BASE) {
 			error = apfs_readdir(&am->am_vol, an->an_id, apfs_readdir_cb, &rc);
 		}
-		/* the synthetic directories in this one, after what is on the volume */
+
 		for (i = 0; error == 0 && i < am->am_nsynth; i++) {
 			if (am->am_synth[i].parent == an->an_id) {
 				error = apfs_vnop_readdir_one(&rc, am->am_synth[i].name,
@@ -928,7 +890,7 @@ apfs_vnop_readdir(struct vnop_readdir_args *ap)
 		apfs_unlock(am);
 	}
 	if (error == EEXIST) {
-		error = 0;              /* we stopped it ourselves */
+		error = 0;
 	}
 	if (rc.rd_error != 0) {
 		return rc.rd_error;
@@ -962,7 +924,6 @@ apfs_vnop_readlink(struct vnop_readlink_args *ap)
 	}
 	link = os_atomic_load(&an->an_link, acquire);
 	if (link == NULL) {
-		/* the first time: from the tree, with the lock; kept for every time after */
 		buf = kalloc_data(MAXPATHLEN, Z_WAITOK);
 		if (buf == NULL) {
 			return ENOMEM;
@@ -984,7 +945,7 @@ apfs_vnop_readlink(struct vnop_readlink_args *ap)
 		memcpy(link->text, buf, n);
 		kfree_data(buf, MAXPATHLEN);
 		if (!os_atomic_cmpxchg(&an->an_link, NULL, link, release)) {
-			kfree_data(link, sizeof(*link) + n);        /* somebody else's is in */
+			kfree_data(link, sizeof(*link) + n);
 			link = os_atomic_load(&an->an_link, acquire);
 		}
 	}
@@ -1031,7 +992,7 @@ apfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 	}
 	whole = (xa.flags & APFS_XATTR_DATA_STREAM) ? (size_t)xa.stream_size : xa.data_len;
 	if (ap->a_uio == NULL) {
-		*ap->a_size = whole;    /* only the size was asked for */
+		*ap->a_size = whole;
 		return 0;
 	}
 	if (uio_resid(ap->a_uio) < (user_ssize_t)whole) {
@@ -1126,7 +1087,6 @@ apfs_vnop_close(__unused struct vnop_close_args *ap)
 static int
 apfs_vnop_mmap(__unused struct vnop_mmap_args *ap)
 {
-	/* the mount is read-only, so VFS has already refused a writable mapping */
 	return 0;
 }
 
@@ -1156,11 +1116,7 @@ apfs_vnop_inactive(struct vnop_inactive_args *ap)
 	if (an == NULL) {
 		return 0;
 	}
-	/*
-	 * Most files hold nothing to give back (a directory, a link, a file not compressed): then
-	 * not even the lock. Looked at without it: a state being set up meanwhile is given back with
-	 * the vnode instead (apfs_vnop_reclaim), which is all a wrong "nothing" can cost.
-	 */
+
 	if (os_atomic_load(&an->an_cf.piece_off, relaxed) == NULL &&
 	    os_atomic_load(&an->an_cf.piece_len, relaxed) == NULL &&
 	    os_atomic_load(&an->an_cf.held_data, relaxed) == NULL &&

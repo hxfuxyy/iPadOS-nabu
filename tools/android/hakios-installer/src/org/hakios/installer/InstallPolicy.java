@@ -32,7 +32,6 @@ final class InstallPolicy {
     }
     static String command(long image, long userdataGb, boolean staged, String stagedPath) {
         String install = "gsi_tool install --no-reboot --gsi-size " + image + " --userdata-size " + userdataGb * GIB;
-        // Pass a pipe to gsid. A file redirection passes the file descriptor itself.
         return staged ? "set -o pipefail; cat \"" + stagedPath + "\" | " + install : install;
     }
     static String cleanOutput(String line) { return TERMINAL.matcher(line).replaceAll(""); }

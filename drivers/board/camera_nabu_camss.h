@@ -12,7 +12,7 @@
 #define NABU_PHY_COMMON         0x800
 #define NABU_PHY_LANES          (NABU_PHY_COMMON + 5 * 4)
 #define NABU_PHY_POWER          (NABU_PHY_COMMON + 6 * 4)
-#define NABU_CSID_FULL_RDI      0x100   /* move the existing Lite RDI registers to the full CSID window */
+#define NABU_CSID_FULL_RDI      0x100
 #define NABU_CSID_FULL_IRQ      0x10
 #define NABU_IFE_RESET_ACK      (1u << 31)
 #define NABU_IFE_WM0_DONE       1
@@ -130,30 +130,30 @@ nabu_pll_up(struct nabu_pll *p)
 static struct nabu_clock {
 	bool gcc, root;
 	uint16_t offset;
-	uint16_t cfg;                   /* RCG selector/HID or CBCR enable */
+	uint16_t cfg;
 	uint32_t saved;
 	bool changed;
-	uint8_t phy;                    /* 0 for shared clocks, otherwise CSIPHY index + 1 */
+	uint8_t phy;
 } nabu_clocks[] = {
-	{ true,  false, 0xb030, 1, 0, false, 0 },     /* GCC camera HF AXI */
-	{ true,  false, 0xb034, 1, 0, false, 0 },     /* GCC camera SF AXI */
-	{ false, true,  0x7058, 0x20e, 0, false, 0 }, /* Slow AHB 80 MHz, PLL0 even / 7.5 */
-	{ false, true,  0xc170, 0x105, 0, false, 0 }, /* CAMNOC 400 MHz, PLL0 main / 3 */
-	{ false, true,  0xa064, 0x301, 0, false, 0 }, /* PHY RX 400 MHz, PLL0 odd */
-	{ false, true,  0x6028, 0x203, 0, false, 2 }, /* PHY1 timer 300 MHz, PLL0 even / 2 */
-	{ false, true,  0x6004, 0x203, 0, false, 1 }, /* PHY0 timer 300 MHz, PLL0 even / 2 */
-	{ false, true,  0xa03c, 0x301, 0, false, 0 }, /* CSID0 400 MHz, PLL0 odd */
-	{ false, true,  0xa010, 0x601, 0, false, 0 }, /* IFE0 400 MHz, PLL3 even */
-	{ false, false, 0xc168, 1, 0, false, 0 },     /* CPAS AHB */
-	{ false, false, 0xc18c, 1, 0, false, 0 },     /* CAMNOC AXI */
-	{ false, false, 0x6040, 1, 0, false, 2 },     /* PHY1 timer */
-	{ false, false, 0x6044, 1, 0, false, 2 },     /* PHY1 RX */
-	{ false, false, 0x601c, 1, 0, false, 1 },     /* PHY0 timer */
-	{ false, false, 0x6020, 1, 0, false, 1 },     /* PHY0 RX */
-	{ false, false, 0xa080, 1, 0, false, 0 },     /* IFE0 AXI */
-	{ false, false, 0xa028, 1, 0, false, 0 },     /* IFE0 core */
-	{ false, false, 0xa07c, 1, 0, false, 0 },     /* IFE0 CPHY RX branch (also clocked in D-PHY) */
-	{ false, false, 0xa054, 1, 0, false, 0 },     /* CSID0 */
+	{ true,  false, 0xb030, 1, 0, false, 0 },
+	{ true,  false, 0xb034, 1, 0, false, 0 },
+	{ false, true,  0x7058, 0x20e, 0, false, 0 },
+	{ false, true,  0xc170, 0x105, 0, false, 0 },
+	{ false, true,  0xa064, 0x301, 0, false, 0 },
+	{ false, true,  0x6028, 0x203, 0, false, 2 },
+	{ false, true,  0x6004, 0x203, 0, false, 1 },
+	{ false, true,  0xa03c, 0x301, 0, false, 0 },
+	{ false, true,  0xa010, 0x601, 0, false, 0 },
+	{ false, false, 0xc168, 1, 0, false, 0 },
+	{ false, false, 0xc18c, 1, 0, false, 0 },
+	{ false, false, 0x6040, 1, 0, false, 2 },
+	{ false, false, 0x6044, 1, 0, false, 2 },
+	{ false, false, 0x601c, 1, 0, false, 1 },
+	{ false, false, 0x6020, 1, 0, false, 1 },
+	{ false, false, 0xa080, 1, 0, false, 0 },
+	{ false, false, 0xa028, 1, 0, false, 0 },
+	{ false, false, 0xa07c, 1, 0, false, 0 },
+	{ false, false, 0xa054, 1, 0, false, 0 },
 };
 
 static bool
@@ -297,7 +297,6 @@ nabu_camss_clocks_down(void)
 static void
 nabu_csiphy_up(const struct nabu_capture_mode *mode)
 {
-	/* CSIPHY v1.1 D-PHY. Data lanes are 0x200 apart, clock lane at 0x700. */
 	static const struct { uint8_t offset, value; } lane[] = {
 		{ 0x04, 0x0c }, { 0x2c, 0x01 }, { 0x34, 0x0f }, { 0x1c, 0x0a },
 		{ 0x14, 0x60 }, { 0x3c, 0xb8 }, { 0x10, 0x52 }, { 0x60, 0x00 }, { 0x64, 0x7f },
@@ -338,15 +337,14 @@ nabu_csiphy_up(const struct nabu_capture_mode *mode)
 static bool
 nabu_csid_up(const struct nabu_capture_mode *mode)
 {
-	/* Full Titan 175 has IPP and PPP in addition to the three RDI paths. */
 	static const struct { uint16_t status, cfg; uint32_t clear, prepare; } paths[] = {
-		{ 0x30, 0x200, 0x7fff, 1 },   /* IPP */
-		{ 0x40, 0x300, 0x7fff, 2 },   /* RDI0 */
-		{ 0x50, 0x400, 0x7fff, 2 },   /* RDI1 */
-		{ 0x60, 0x500, 0x7fff, 2 },   /* RDI2 */
-		{ 0xa0, 0x700, 0xffff, 1 },   /* PPP */
+		{ 0x30, 0x200, 0x7fff, 1 },
+		{ 0x40, 0x300, 0x7fff, 2 },
+		{ 0x50, 0x400, 0x7fff, 2 },
+		{ 0x60, 0x500, 0x7fff, 2 },
+		{ 0xa0, 0x700, 0xffff, 1 },
 	};
-	const uint32_t cfg = (RAW10_DT << 16) | (0xfu << 12) | 7; /* VC0/DT ID0, packed payload */
+	const uint32_t cfg = (RAW10_DT << 16) | (0xfu << 12) | 7;
 	const vm_offset_t rdi = csid + NABU_CSID_FULL_RDI;
 
 	wr(csid + CSID_CSI2_RX_IRQ_MASK, 0);
@@ -358,7 +356,7 @@ nabu_csid_up(const struct nabu_capture_mode *mode)
 	}
 	wr(csid + CSID_CSI2_RX_CFG1, 0x80);
 	wr(csid + CSID_TOP_IRQ_MASK, 1);
-	const uint32_t strobes[] = { 0x1e, 1 }; /* hardware, then software registers */
+	const uint32_t strobes[] = { 0x1e, 1 };
 	for (unsigned i = 0; i < sizeof(strobes) / sizeof(strobes[0]); i++) {
 		wr(csid + CSID_TOP_IRQ_CLEAR, 1);
 		wr(csid + CSID_IRQ_CMD, 1);
@@ -380,10 +378,10 @@ nabu_csid_up(const struct nabu_capture_mode *mode)
 	wr(csid + CSID_RDI0_IRQ_MASK + NABU_CSID_FULL_IRQ, 0);
 
 	wr(csid + CSID_CSI2_RX_CFG0, hw->csiphy << 20 | mode->lane_map << 4 | (mode->lanes - 1));
-	wr(csid + CSID_CSI2_RX_CFG1, 1u << 6 | 1); /* MISR and packet ECC */
+	wr(csid + CSID_CSI2_RX_CFG1, 1u << 6 | 1);
 	wr(rdi + CSID_RDI0_CTRL, 0);
 	wr(rdi + CSID_RDI0_CFG0, cfg);
-	wr(rdi + CSID_RDI0_CFG1, 2); /* timestamp after IRQ */
+	wr(rdi + CSID_RDI0_CFG1, 2);
 	wr(rdi + CSID_RDI0_FRM_DROP_PATTERN, 0);
 	wr(rdi + CSID_RDI0_FRM_DROP_PERIOD, 1);
 	wr(rdi + CSID_RDI0_IRQ_SUB_PATTERN, 0);
@@ -393,7 +391,7 @@ nabu_csid_up(const struct nabu_capture_mode *mode)
 	wr(rdi + CSID_RDI0_LINE_DROP_PATTERN, 0);
 	wr(rdi + CSID_RDI0_LINE_DROP_PERIOD, 1);
 	wr(rdi + CSID_RDI0_CFG0, cfg | 1u << 31);
-	wr(rdi + CSID_RDI0_CTRL, 1); /* resume at the next frame boundary */
+	wr(rdi + CSID_RDI0_CTRL, 1);
 	return true;
 }
 
@@ -640,7 +638,7 @@ nabu_dma_up(uint32_t frame_bytes)
 
 	say("camera: IFE0 DMA target %#x, %u bytes, apps SMMU SCR0 %#x\n",
 	    nabu_camss.dma_address, frame_bytes, scr0);
-	if (scr0 & 1) { /* CLIENTPD: all clients bypass. */
+	if (scr0 & 1) {
 		return true;
 	}
 	if ((scr0 & 8) || !(rd(smmu + SMMU_IDR0) & 1u << 27)) {
@@ -672,7 +670,7 @@ static bool
 nabu_camss_stop(void)
 {
 	if (nabu_camss.csid_ready) {
-		wr(csid + CSID_RDI0_CTRL + NABU_CSID_FULL_RDI, 2); /* halt immediately */
+		wr(csid + CSID_RDI0_CTRL + NABU_CSID_FULL_RDI, 2);
 		wr(csid + CSID_RDI0_CFG0 + NABU_CSID_FULL_RDI, 0);
 		wr(csid + CSID_CSI2_RX_CFG1, 0);
 		nabu_camss.csid_ready = false;
@@ -748,7 +746,7 @@ static void
 nabu_frame_log(const struct nabu_capture_mode *mode, uint32_t stride, uint32_t frame_bytes)
 {
 	const uint8_t *data = (const void *)frames;
-	uint32_t checksum = 2166136261u; /* FNV-1a */
+	uint32_t checksum = 2166136261u;
 
 	hakios_cache_invalidate(frames, frames + frames_bytes);
 	if (!nabu_frame_changed(data, 0) || !nabu_frame_changed(data, (mode->height - 1) * stride)) {
@@ -769,8 +767,8 @@ nabu_frame_log(const struct nabu_capture_mode *mode, uint32_t stride, uint32_t f
 static bool
 nabu_arm_write_master(uint32_t frame_bytes)
 {
-	nabu_camss.wm_armed = true;   /* Reset the write path after partial configuration too. */
-	/* The sensor can produce another frame before we stop it. Reuse the single DMA buffer. */
+	nabu_camss.wm_armed = true;
+
 	return ife_config(nabu_camss.dma_address, frame_bytes, 0);
 }
 

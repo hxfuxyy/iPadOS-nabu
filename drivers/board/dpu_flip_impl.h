@@ -108,7 +108,7 @@ flip_discover(void)
             b->display.intf, mdss + DPU_INTF(0), mdss + DPU_INTF(1));
         return false;
     }
-    if (!display_registers_start(true) || !flip_accessible()) return false; /* checks log the failing values */
+    if (!display_registers_start(true) || !flip_accessible()) return false;
     if (!flip_mdss) flip_mdss = ml_io_map(mdss, FLIP_MDSS_SIZE);
     if (!flip_smmu) flip_smmu = ml_io_map(smmu, FLIP_SMMU_SIZE);
     if (!flip_mdss || !flip_smmu) {
@@ -142,8 +142,7 @@ flip_discover(void)
                 rd(flip_mdss+0x45000+0x1000*m+4));
             if (!route && !ext && !ext2 && !ext3) continue;
             used = true; mixers++;
-            /* Border bit 24 is harmless; all other non-pipe route fields
-             * and all extension/multirect routes must be absent. */
+
             bool route_ok = !ext && !ext2 && !ext3 && !(route & ~0x1dfc01ffu);
             bool firmware_mixer = route_ok && c == 0 && m < 2 &&
                 route == (0x01000000u | (5u << (3*m)));
@@ -166,9 +165,9 @@ flip_discover(void)
         }
         if (used) {
             controllers++; ctl = dpu_ctl(c);
-            /* Video mode, idle flush queue. Never issue CTL_START. */
+
             if ((rd(cb+DPU_CTL_TOP) & (1u<<17)) || rd(cb+DPU_CTL_FLUSH) ||
-                rd(cb+DPU_CTL_INTF_ACTIVE) != 0x6) ctl_ok = false; /* INTF1 + INTF2 only */
+                rd(cb+DPU_CTL_INTF_ACTIVE) != 0x6) ctl_ok = false;
         }
     }
     unsigned n = 0, coverage = 0;
@@ -182,9 +181,7 @@ flip_discover(void)
             DPU_STRIDE,DPU_FORMAT,DPU_UNPACK,DPU_OP_MODE,DPU_SECURE};
         for (unsigned k=0;k<sizeof(offsets)/sizeof(offsets[0]);k++) (void)flip_watch(dpu_sspp[p]+offsets[k]);
         for (unsigned k=1;k<4;k++) (void)flip_watch(dpu_sspp[p]+DPU_ADDR(k));
-        /* Same raw BGRA bytes as the existing boot-buffer copy; retain the
-         * firmware's channel unpack, alpha, crop and mixer programming.
-         * No UBWC, YUV, rotation, secure, scaling or second rect. */
+
         uint32_t image = rd(s+DPU_IMG_SIZE), op = rd(s+DPU_OP_MODE);
         bool firmware_pipe = p < 2 && a == DPU_BOOT_FB && xy == p*800 &&
             sz == (2560u<<16 | 800u) && rd(s+DPU_OUT_XY) == xy &&
@@ -228,7 +225,7 @@ flip_discover(void)
             hakios_tl("fb_flip: nabu split signature LM0/LM1 stage 5 SSPP0/SSPP1 image 0 op 0x80000000\n");
         }
     }
-    /* Two independent CTLs cannot be updated atomically by this path. */
+
     bool valid = version_ok && ctl_ok && mixer_ok && pipe_ok && intf_ok;
     bool layout = valid && coverage == 3 && controllers == 1 && mixers >= 1 && mixers <= 2 && n >= 1 && n <= 2;
     bool proven = flip_smmu_prove(smmu, layout);
@@ -257,7 +254,7 @@ hakios_display_flip_prepare(void)
 {
     static bool said_smmu;
     flip_probe();
-    /* Discovery already logged why it failed. Keep that result for this boot. */
+
     if (!flip_known || !flip_accessible()) return false;
     if (!flip_smmu_unchanged()) {
         if (!said_smmu) {
@@ -290,7 +287,7 @@ hakios_display_flip_queue(uint64_t pa)
         wr(flip_mdss+dpu_sspp[p]+DPU_ADDR(0),addresses[p]);
         flip_expected[p] = addresses[p];
     }
-    __asm__ volatile ("dsb sy" ::: "memory"); /* shadows visible before flush */
+    __asm__ volatile ("dsb sy" ::: "memory");
     wr(flip_mdss+flip_ctl+DPU_CTL_FLUSH,flip_mask);
     __asm__ volatile ("dsb sy" ::: "memory");
     flip_consumed = false;

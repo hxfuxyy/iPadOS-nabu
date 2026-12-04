@@ -68,18 +68,15 @@ reset(unsigned requested)
 int
 main(void)
 {
-	/* The FW_READY failure leaves the remote cores, services and memory alone. */
 	reset(14);
 	run_steps();
 	assert(step == 13 && new_from == WCN3990_STEPS + 1 && dsp_started && link_runs && wcn3990_msa_attempted);
 	assert(pas_calls == 0 && link_stops == 0 && qmi_releases == 0 && mode_changes == 0);
 	assert(ce_cleanups == 0 && rmtfs_releases == 0 && discards == 0);
 
-	/* Later PAS success without an SMP2P ACK still preserves the DSP memory. */
 	assert(dsp_shutdown("explicit stop") && !dsp_started && !stopped_by_its_word && pas_calls == 1);
 	assert(ce_cleanups == 0 && rmtfs_releases == 0 && discards == 0);
 
-	/* An ambiguous SCM failure gets the same treatment, including panic shutdown. */
 	reset(13);
 	wlan_steps[2] = partial_assign_failure;
 	run_steps();
@@ -91,27 +88,23 @@ main(void)
 	assert(dsp_shutdown("panic with PAS success") && !dsp_started && pas_calls == 2);
 	assert(ce_cleanups == 0 && rmtfs_releases == 0 && discards == 0);
 
-	/* Success still stops the diagnostic while keeping memory after assignment. */
 	reset(13);
 	wlan_steps[2] = assign_pass;
 	run_steps();
 	assert(step == 13 && !dsp_started && pas_calls == 1 && qmi_releases == 2);
 	assert(ce_cleanups == 0 && rmtfs_releases == 0 && discards == 0);
 
-	/* Refusing WLAN_MODE off after mission also keeps the running services. */
 	reset(18);
 	wcn3990_msa_attempted = wcn3990_mode_attempted = true;
 	mode_ack = false;
 	assert(!steps_over(18) && dsp_started && link_runs && mode_changes == 1);
 	assert(pas_calls == 0 && qmi_releases == 0 && ce_cleanups == 0 && rmtfs_releases == 0);
 
-	/* Pre-assignment failures retain the ordinary shutdown and reclaim path. */
 	reset(13);
 	wlan_steps[2] = before_assign_failure;
 	run_steps();
 	assert(step == 12 && !dsp_started && !wcn3990_msa_attempted && pas_calls == 1);
 	assert(link_stops == 1 && qmi_releases == 2 && ce_cleanups == 1 && rmtfs_releases != 0 && discards == 1);
-	/* Only a fully published scan station keeps the runtime firmware and QMI. */
 	reset(WCN3990_STEPS);
 	wlan_steps[2] = assign_pass;
 	wlan_steps[3] = pass;

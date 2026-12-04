@@ -59,4 +59,4 @@ now_us(void)
 	return ns / NSEC_PER_USEC;
 }
 
-#endif /* HAKIOS_TIME_H */
+#endif

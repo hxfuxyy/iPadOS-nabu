@@ -70,4 +70,4 @@ wr(vm_offset_t address, uint32_t value)
 
 #endif
 
-#endif /* HAKIOS_MMIO_H */
+#endif

@@ -6,12 +6,12 @@ static int block_probe_requested;       /* ufs_probe=1: block_io2_probe() at blo
 static efi_block_io *block_bios[BLOCK_MAX_PARTS];
 static int block_enabled;
 static int block_write_requested;       /* ufs_write=1 on the command line */
-static int block_write_part = -1;       /* the only partition a write may reach; -1: none, writes refused */
+static int block_write_part = -1;
 static int block_data_writable;
 static int block_data_requested, block_data_part = -1;
 static int block_data_auto, block_hfs_requested;
 static char block_data_identity[65];
-static int block_dsu_part = -1;         /* the DSU image's entry (BLOCK_PART_DSU); -1: none */
+static int block_dsu_part = -1;
 static uint64_t block_writes, block_writes_refused, block_write_bytes;
 
 /* the bytes of a device path before its end node */
@@ -72,7 +72,7 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
  * touches the storage; it reads for the kernel (block_poll) and writes the log (write_logs) only
  * while UEFI's list is the one in the controller.
  */
-#define HC_PA              (PLAT->ufs)         /* the SoC file's platform { } ufs: the device tree's ufshc node, "ufs_mem" */
+#define HC_PA              (PLAT->ufs)
 #define HC_CAP             0x00
 #define HC_VER             0x08
 #define HC_IS              0x20
@@ -93,7 +93,7 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
 
 static uint8_t hc_area[HC_AREA_SIZE] __attribute__((aligned(0x2000)));
 static int hc_requested;                /* ufs_native= on the command line */
-static int hc_known;                    /* UEFI's list address is kept here: check it, put it back */
+static int hc_known;
 static uint32_t hc_uefi_lo, hc_uefi_hi;
 static int hc_refused_reads;
 
@@ -177,7 +177,7 @@ hc_take_back(const char *when)
 			print("ufs: %s: doorbell %x after the clear\n", when, (uint64_t)db);
 		}
 	}
-	/* the completion notifications the kernel's requests left (it says what there was when its list went in) */
+
 	flush_dcache((uint64_t)(uintptr_t)&block_shared.kernel_native,
 	    (uint64_t)(uintptr_t)&block_shared.kernel_native + sizeof(block_shared.kernel_native));
 	if (block_shared.kernel_native.switched_in != 0) {

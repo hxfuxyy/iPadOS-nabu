@@ -108,7 +108,6 @@ static BOOL inside(NSString *path, NSString *base)
  * Symlinks are delayed until all regular files have been written with O_NOFOLLOW|O_EXCL. */
 static BOOL unpack(NSString *ipa, NSString *stage)
 {
-    // Normalize the existing staging directory before appending paths that do not exist yet.
     stage = stage.stringByStandardizingPath;
     struct archive *a = archive_read_new(); struct archive_entry *e;
     if (!a) { NSLog(@"trollinstall: could not allocate an archive reader"); return NO; }
@@ -182,7 +181,7 @@ static BOOL unpack(NSString *ipa, NSString *stage)
     }
     if (ok && next != 1) NSLog(@"trollinstall: reading IPA header %lu failed (archive status %d, error %d)",
                                (unsigned long)(index + 1), next, archive_errno(a));
-    ok = ok && next == 1; /* ARCHIVE_EOF */
+    ok = ok && next == 1;
     archive_read_free(a);
     for (NSString *path in links) {
         if (!ok) break;

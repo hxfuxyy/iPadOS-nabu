@@ -13,11 +13,11 @@
 static struct {
 	uint32_t base;
 	uint32_t cfg[PINS], io[PINS];
-	bool input[PINS];               /* what is outside on the pin */
+	bool input[PINS];
 	unsigned reads, writes, elsewhere;
-	unsigned drove_wrong;           /* a pin became an output while its level was not the one asked for last */
-	int wanted[PINS];               /* -1: nothing asked yet */
-	void (*after_write)(void);      /* for a test with something on the pins: called when a pin's registers changed */
+	unsigned drove_wrong;
+	int wanted[PINS];
+	void (*after_write)(void);
 } model;
 
 static inline uint32_t
@@ -48,7 +48,7 @@ tlmm_model_wr(vm_offset_t address, uint32_t value)
 		model.wanted[pin] = (value & 2) ? 1 : 0;
 	} else {
 		if ((value & 1u << 9) && !(model.cfg[pin] & 1u << 9) && model.wanted[pin] < 0) {
-			model.drove_wrong++;    /* an output before anybody said which level */
+			model.drove_wrong++;
 		}
 		model.cfg[pin] = value;
 	}
@@ -67,4 +67,4 @@ tlmm_model_at(uint32_t base)
 	}
 }
 
-#endif /* TLMM_MODEL_H */
+#endif

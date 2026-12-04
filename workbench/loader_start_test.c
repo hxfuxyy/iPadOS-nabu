@@ -28,11 +28,11 @@ int main(int argc, char **argv)
 {
     if (argc == 1) { puts("startup"); return 0; }
     assert(strcmp(argv[1], "startup") == 0);
-    check(0, 0, 0, 1, "K");       /* existing one-shot */
-    check(1, 0, 1, 1, "UFL");     /* existing --usb still waits */
-    check(1, 1, 1, 1, "URKFL");   /* USB before kernel; loop after stop */
-    check(1, 1, 0, 1, "UK");      /* unavailable USB never prevents boot */
-    check(1, 1, 1, 0, "URKNCFL"); /* failed kernel remains debuggable */
+    check(0, 0, 0, 1, "K");
+    check(1, 0, 1, 1, "UFL");
+    check(1, 1, 1, 1, "URKFL");
+    check(1, 1, 0, 1, "UK");
+    check(1, 1, 1, 0, "URKNCFL");
     puts("loader_start_test: ok");
     return 0;
 }

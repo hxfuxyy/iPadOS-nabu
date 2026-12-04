@@ -52,15 +52,15 @@
 
 /* The limits, in eighths of a dB under full scale at Android's level (powers: under a full-scale square wave's) */
 #define PEAK_LIMIT              (3 * 8)
-#define RMS_LIMIT               (6 * 8)         /* a full-scale sine is 3 dB under a square wave: these are 3, 6, 9 dB under it */
+#define RMS_LIMIT               (6 * 8)
 #define FAST_LIMIT              (9 * 8)
 #define SLOW_LIMIT              (12 * 8)
 /* ... and the averages' time constants, in frames (48 kHz) */
-#define RMS_FRAMES              9600            /* 0.2 s */
-#define FAST_FRAMES             144000          /* 3 s */
-#define SLOW_FRAMES             2880000         /* 60 s */
-#define RELEASE_SHIFT           11              /* the peak limiter lets go with a time constant of 2048 frames, 43 ms */
-#define MAX_FRAMES              1024            /* the most frames processed at once (the feeder's period: 960) */
+#define RMS_FRAMES              9600
+#define FAST_FRAMES             144000
+#define SLOW_FRAMES             2880000
+#define RELEASE_SHIFT           11
+#define MAX_FRAMES              1024
 
 /* 10^(-n/160), n = 0..47, in Q30: an attenuation of n eighths of a dB, as a factor of amplitude */
 static const uint32_t eighths[48] = {
@@ -70,7 +70,7 @@ static const uint32_t eighths[48] = {
 	697268218, 687305580, 677485290, 667805313, 658263644, 648858308, 639587356, 630448869, 621440953, 612561743,
 	603809400, 595182112, 586678091, 578295576, 570032831, 561888146, 553859832, 545946228,
 };
-#define SIX_DB                  538145694       /* 10^(-6/20) in Q30 */
+#define SIX_DB                  538145694
 
 /* the high-pass filter, 200 Hz at 48 kHz, Q = 1/sqrt(2): b0, b1, b2, a1, a2 in Q30 (RBJ's cookbook) */
 static const int64_t hpf_b0 = 1054047540, hpf_b1 = -2108095079, hpf_b2 = 1054047540;
@@ -78,13 +78,13 @@ static const int64_t hpf_a1 = -2107733822, hpf_a2 = 1034714513;
 
 static struct {
 	bool hpf;
-	uint64_t gain;                          /* the gain before everything, Q30 (1 to 4) */
-	volatile uint32_t attenuation;          /* the amplifiers' level under Android's, eighths of a dB; HAKIOS_GUARD_SILENT: off */
-	volatile uint32_t monitor;              /* the monitor's reduction, eighths of a dB */
-	int64_t x1[2], x2[2], y1[2], y2[2];     /* the filter's past, in 1/256 of a sample */
-	uint64_t rms[2], fast[2], slow[2];      /* average powers at each speaker, Q30 of a full-scale square wave at Android's level */
-	uint64_t level;                         /* the power guard's and the monitor's gain at the end of the last block */
-	uint64_t envelope;                      /* the peak limiter's, 1/65536 of a sample */
+	uint64_t gain;
+	volatile uint32_t attenuation;
+	volatile uint32_t monitor;
+	int64_t x1[2], x2[2], y1[2], y2[2];
+	uint64_t rms[2], fast[2], slow[2];
+	uint64_t level;
+	uint64_t envelope;
 	struct hakios_guard_report report;
 } guard = { .hpf = true, .attenuation = HAKIOS_GUARD_SILENT, .gain = ONE, .level = ONE, .report = { .least_gain = ONE, .least_peak_gain = 65536 } };
 
@@ -136,7 +136,7 @@ void
 hakios_guard_configure(bool hpf, uint32_t gain)
 {
 	guard.hpf = hpf;
-	/* 10^(gain/160): one over the attenuation by as much */
+
 	guard.gain = (1ull << 60) / amplitude(gain > HAKIOS_GUARD_MAX_GAIN ? HAKIOS_GUARD_MAX_GAIN : gain);
 }
 
@@ -161,10 +161,9 @@ block(int16_t *frames, uint32_t count)
 	uint64_t sum[2] = { 0, 0 }, g2 = ONE, g, start = guard.level, ceiling;
 	uint32_t binding = 0;
 
-	/* the high-pass filter, and what comes out of it: its power, per channel */
 	for (uint32_t i = 0; i < 2 * count; i++) {
 		unsigned c = i & 1;
-		int64_t x = (int64_t)frames[i] * (int64_t)guard.gain >> 22, y;    /* (the gain, and 1/256 of a sample) */
+		int64_t x = (int64_t)frames[i] * (int64_t)guard.gain >> 22, y;
 		uint32_t level = frames[i] < 0 ? (uint32_t)-frames[i] : (uint32_t)frames[i];
 
 		if (level > r->peak_in) {
@@ -183,9 +182,7 @@ block(int16_t *frames, uint32_t count)
 		sum[c] += (uint64_t)((int64_t)work[i] * work[i]);
 	}
 
-	/* the averages at the speakers, and the gain that keeps all three under their limits */
 	for (unsigned c = 0; c < 2; c++) {
-		/* the block's power, Q30 of full scale (a square wave at 32768), then as it reaches the speaker */
 		uint64_t power = (uint64_t)((unsigned __int128)(sum[c] / count) * to_speaker >> 30), h;
 
 		guard.rms[c] = (uint64_t)((int64_t)guard.rms[c] + ((int64_t)power - (int64_t)guard.rms[c]) * count / RMS_FRAMES);
@@ -220,13 +217,11 @@ block(int16_t *frames, uint32_t count)
 		r->least_gain = g;
 	}
 
-	/* the peaks: no sample over the limit at the speaker (and none over full scale) */
 	ceiling = FULL_SCALE - 1;
 	if (attenuation != HAKIOS_GUARD_SILENT && attenuation < PEAK_LIMIT) {
 		ceiling = (uint64_t)FULL_SCALE * amplitude(PEAK_LIMIT - attenuation) >> 30;
 	}
 	for (uint32_t f = 0; f < count; f++) {
-		/* (the power guard's gain moves from the last block's to this one's across the block) */
 		uint64_t gain = (uint64_t)((int64_t)start + ((int64_t)g - (int64_t)start) * (int64_t)(f + 1) / (int64_t)count);
 		int64_t y[2];
 		uint64_t level, peak_gain = 65536;
@@ -295,7 +290,7 @@ hakios_guard_decibels(uint64_t ratio)
 	static const uint16_t fraction[17] = {
 		0, 5732, 11136, 16248, 21098, 25711, 30109, 34312, 38336, 42196, 45904, 49472, 52911, 56229, 59434, 62534, 65535,
 	};
-	int64_t log2;                           /* Q16 */
+	int64_t log2;
 	unsigned top = 63;
 
 	if (ratio == 0) {
@@ -305,7 +300,6 @@ hakios_guard_decibels(uint64_t ratio)
 		top--;
 	}
 	{
-		/* the 4 bits under the top one choose a segment, the next 12 where in it */
 		uint64_t mantissa = top >= 16 ? ratio >> (top - 16) : ratio << (16 - top);
 		unsigned index = (unsigned)(mantissa >> 12) & 15, within = (unsigned)mantissa & 4095;
 

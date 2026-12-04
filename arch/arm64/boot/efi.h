@@ -74,7 +74,7 @@ struct efi_time {
 	uint16_t year;
 	uint8_t  month, day, hour, minute, second, pad1;
 	uint32_t nanosecond;
-	int16_t  timezone;              /* minutes; 0x7FF = not specified */
+	int16_t  timezone;
 	uint8_t  daylight, pad2;
 };
 
@@ -96,14 +96,14 @@ typedef struct {
 	efi_handle stderr_handle; efi_text_output *std_err;
 	efi_runtime_services *rt;
 	efi_boot_services *bs;
-	uint64_t nr_tables;                     /* the configuration tables: ACPI, a device tree, ... */
+	uint64_t nr_tables;
 	struct { efi_guid guid; void *table; } *tables;
 } efi_system_table;
 
 /* a device path is a list of these, each followed by its data, ending with type 0x7f subtype 0xff */
 typedef struct {
 	uint8_t type, subtype;
-	uint8_t length[2];                      /* of the whole node, header included, little endian */
+	uint8_t length[2];
 } efi_device_path;
 
 /* Graphics Output */
@@ -266,4 +266,4 @@ typedef struct efi_rng {
 } efi_rng;
 #define EFI_RNG_PROTOCOL_GUID    { 0x3152bca5, 0xeade, 0x433d, { 0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44 } }
 
-#endif /* XNULOADER_EFI_H */
+#endif

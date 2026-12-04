@@ -22,12 +22,12 @@
 #include "time.h"
 
 static LCK_GRP_DECLARE(mic_lock_group, "hakios-mic");
-static LCK_MTX_DECLARE(mic_lock, &mic_lock_group);      /* what is asked for, and given back */
+static LCK_MTX_DECLARE(mic_lock, &mic_lock_group);
 
 static uint32_t level;
 static bool running;
 static bool slimbus_probe;
-static volatile bool stopping;                  /* the run ends (hakios_mic_dsp_down()) */
+static volatile bool stopping;
 
 static int say(const char *format, ...) __printflike(1, 2);
 
@@ -94,7 +94,7 @@ static vm_offset_t nabu_tlmm;
 #include "cmd_db.h"
 #include "rpmh.h"
 
-static bool broken;                     /* a write that did not read back: nothing more is written, all is undone */
+static bool broken;
 static char last_write[120] = "nothing written";
 
 struct block {
@@ -222,7 +222,7 @@ afe_service_param(const char *what, uint32_t module, uint32_t param, const void 
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
 	bzero(packet, sizeof(packet));
-	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
+	head[0] = (uint32_t)sizeof(*p) + size;
 	p->module = module;
 	p->param = param;
 	p->size = size;
@@ -312,10 +312,10 @@ clocks_off(void)
 static struct block tx_macro = { "the TX macro", 0, 0x1000 };
 static struct block va_macro = { "the VA macro", 0, 0x1000 };
 static struct block tx_swr = { "the TX SoundWire master", 0, 0x2000 };
-static struct block tx_hctl = { "the TX SoundWire master's HCTL", 0, 0x1000 };        /* the page of its register ... */
-#define HCTL                    (hakios_board()->lpass.tx_swr_hctl & 0xfffu)            /* ... and where in it that is */
+static struct block tx_hctl = { "the TX SoundWire master's HCTL", 0, 0x1000 };
+#define HCTL                    (hakios_board()->lpass.tx_swr_hctl & 0xfffu)
 static struct block lpi = { "the LPASS pins", 0, 0x10000 };
-static struct block tlmm = { "the pin controller", 0, 0x100000 };       /* where: the SoC file's pins { }, at the start */
+static struct block tlmm = { "the pin controller", 0, 0x100000 };
 /* the TX SoundWire's pins (the SoC file's lpass { } swr-tx-pins): the clock without a pull, the data lines pulled down */
 #define SWR_PINS                (hakios_board()->lpass.swr_tx_pin_count)
 #define SWR_PIN(i)              ((unsigned)hakios_board()->lpass.swr_tx_pins[i])
@@ -367,7 +367,7 @@ look(void)
 	}
 	(void)get(&tlmm, reset_name("config (the codec's reset)"), TLMM_CFG_RESET);
 	(void)get(&tlmm, reset_name("in/out"), TLMM_IO_RESET);
-	/* (last: the master is a block of its own, and not yet known; with its version above 1.5.1 the votes are all it needs) */
+
 	for (size_t i = 0; i < sizeof(swr) / sizeof(swr[0]); i++) {
 		(void)get(&tx_swr, swr[i].name, swr[i].offset);
 	}
@@ -388,7 +388,7 @@ reset_release(void)
 	found_reset_cfg = rd(tlmm.base + TLMM_CFG_RESET);
 	found_reset_io = rd(tlmm.base + TLMM_IO_RESET);
 	reset_taken = true;
-	/* the sleep state: gpio, 16 mA, no pull, output low; 20 us; the active state: output high */
+
 	if (!put(&tlmm, reset_name("out (the codec's reset)"), TLMM_IO_RESET, 0, 2) ||
 	    !put(&tlmm, reset_name("config: gpio, 16 mA, no pull, output"), TLMM_CFG_RESET, 0x3c0, 0x3ff)) {
 		return false;
@@ -407,15 +407,15 @@ reset_restore(void)
 	if (!reset_taken) {
 		return;
 	}
-	broken = false;         /* (putting back is done whatever went before) */
+	broken = false;
 	(void)put(&tlmm, reset_name("out: low (the codec in reset)"), TLMM_IO_RESET, 0, 2);
 	(void)put(&tlmm, reset_name("config, as it was found"), TLMM_CFG_RESET, found_reset_cfg, 0x3ff);
 	(void)put(&tlmm, reset_name("out, as it was found"), TLMM_IO_RESET, found_reset_io & 2, 2);
 	reset_taken = false;
 }
 
-static struct block lpi_slew = { "the LPASS pins' slew rates", 0, 0x1000 };     /* where: the SoC file's lpass { } */
-static uint32_t found_pin_cfg[4], found_pin_dir[4], found_slew, slew_mask;   /* (the slew bits the pins have) */
+static struct block lpi_slew = { "the LPASS pins' slew rates", 0, 0x1000 };
+static uint32_t found_pin_cfg[4], found_pin_dir[4], found_slew, slew_mask;
 static bool pins_taken;
 
 /* where each block is: the SoC file's pins { } and lpass { } */
@@ -457,7 +457,6 @@ pins_on(void)
 		return false;
 	}
 	for (unsigned i = 0; i < SWR_PINS; i++) {
-		/* [1:0] pull, [5:2] function, [8:6] drive (mA / 2 - 1), [9] output: function 1, 2 mA, not an output */
 		uint32_t cfg = (found_pin_cfg[i] & ~0x3ffu) | SWR_PULL(i) | 1u << 2;
 
 		if (!put(&lpi, i == 0 ? "the SoundWire TX clock's pin" : "a SoundWire TX data pin", 0x1000 * SWR_PIN(i), cfg, 0x3ff) ||
@@ -513,11 +512,11 @@ pins_restore(void)
 #define SWRM_MCP_CFG                    0x1048
 #define SWRM_MCP_SLV_STATUS             0x1090
 #define SWRM_INTERRUPT_STATUS_MASK      0x1fdfd
-#define SWR_BUS_HZ                      9600000         /* MCLK_FREQ: FREQ_MCLK 1 is 9.6 MHz */
+#define SWR_BUS_HZ                      9600000
 #define SWR_ROWS                        50
 #define SWR_COLUMNS                     2
 #define SWR_FRAME_SYNC_HZ               4000
-#define CODEC_TX_ID                     0x000d01170223ull       /* the tree's wcd938x-tx-slave */
+#define CODEC_TX_ID                     0x000d01170223ull
 #define SWRS_SCP_INT_STATUS_MASK_1      0x41
 
 static bool tx_clocks_taken, master_taken;
@@ -528,19 +527,16 @@ static bool
 tx_clocks_on(void)
 {
 	tx_clocks_taken = true;
-	/* bolero_clk_rsc_fs_gen_request(): the tree's qcom,fs-gen-sequence, register, mask, value */
+
 	return put_bits(&va_macro, "MCLK_CONTROL (fs-gen)", VA_MCLK_CONTROL, 0x01, 0x01) &&
 	       put_bits(&va_macro, "FS_CNT_CONTROL (fs-gen)", VA_FS_CNT_CONTROL, 0x03, 0x03) &&
 	       put_bits(&va_macro, "FS_CNT_CONTROL (fs-gen)", VA_FS_CNT_CONTROL, 0x03, 0x01) &&
 	       put_bits(&va_macro, "TOP_CFG0 (fs-gen)", VA_TOP_CFG0, 0x02, 0x02) &&
-	       /*
-	        * tx_macro_mclk_enable(): "9.6 MHz MCLK" -- written as Android writes it; on the phone it reads
-	        * 0 back whether the macro's clock runs or not (Android never reads it)
-	        */
+
 	       put(&tx_macro, "FREQ_MCLK: 9.6 MHz (it reads 0 back whatever is written)", TX_FREQ_MCLK, 1, 0) &&
 	       put_bits(&tx_macro, "MCLK_CONTROL: on", TX_MCLK_CONTROL, 0x01, 0x01) &&
 	       put_bits(&tx_macro, "FS_CNT_CONTROL: on", TX_FS_CNT_CONTROL, 0x01, 0x01) &&
-	       /* tx_macro_tx_va_mclk_enable(): the SoundWire clock, with the first reset */
+
 	       put_bits(&tx_macro, "SWR_CONTROL: reset", TX_SWR_CONTROL, 0x02, 0x02) &&
 	       put_bits(&tx_macro, "SWR_CONTROL: clock on", TX_SWR_CONTROL, 0x01, 0x01) &&
 	       put_bits(&tx_macro, "SWR_CONTROL: reset over", TX_SWR_CONTROL, 0x02, 0x00);
@@ -583,17 +579,17 @@ master_on(void)
 	}
 	found_hctl = rd(tx_hctl.base + HCTL);
 	master_taken = true;
-	/* "SW workaround to gate hw_ctl for SWR version >= 1.6" */
+
 	if (!put(&tx_hctl, "HCTL: bit 1 cleared", HCTL, found_hctl & ~2u, 0x3)) {
 		return false;
 	}
 	spin_us(505);
-	/* swrm_runtime_resume(): the reset written twice, as it does */
+
 	if (!put(&tx_swr, "COMP_SW_RESET", SWRM_COMP_SW_RESET, 1, 0) || !put(&tx_swr, "COMP_SW_RESET", SWRM_COMP_SW_RESET, 1, 0) ||
 	    !put(&tx_swr, "MCP_BUS_CTRL", SWRM_MCP_BUS_CTRL, 1, 0)) {
 		return false;
 	}
-	/* swrm_master_init() */
+
 	cfg = (swr_rd(SWRM_MCP_CFG) & ~0x3e0000u) | 0x1fu << 17;
 	if (!put(&tx_swr, "MCP_FRAME_CTRL_BANK0: 50 rows, 2 columns", SWRM_MCP_FRAME_CTRL_BANK0, 1u << 3 | 0u | (ssp - 1) << 16,
 	    0xffffffff) ||
@@ -822,7 +818,7 @@ broadcast(uint16_t reg, uint8_t value)
 {
 	swr_write(0xf, reg, value, 0xf);
 	note("mic: SoundWire, to all: 0x%04x <- 0x%02x\n", reg, value);
-	sleep_ms(10);           /* ("10 ms for the broadcast to complete", swrm_cmd_fifo_wr_cmd()) */
+	sleep_ms(10);
 }
 
 /* to all devices, with an ordinary command id (swrm_cmd_fifo_wr_cmd(..., 0xF, 0x00, ...)) */
@@ -839,7 +835,7 @@ static bool
 codec_init(void)
 {
 	uint8_t efuse = 0;
-	/* the tree's qcom,cdc-micbias1..4-mv: 2750 mV, (2750 - 1000) / 50 */
+
 	const uint8_t vout = (2750 - 1000) / 50;
 
 	if (!codec_put(WCD_INTR_LEVEL_0, 0, 0xff) || !codec_put(WCD_INTR_LEVEL_0 + 1, 0, 0xff) ||
@@ -905,7 +901,6 @@ port_config(uint8_t bank, bool first)
 {
 	uint8_t codec_interval = main_timing ? 7 : 3, master_interval = 7;
 
-	/* the codec's side (swrm_apply_port_config() first: the devices' clock halved in that bank) */
 	if (first) {
 		to_all(SWRS_SCP_HOST_CLK_DIV2_CTL_BANK(bank), 0x01);
 	}
@@ -922,12 +917,12 @@ port_config(uint8_t bank, bool first)
 	write_id = write_id < 14 ? write_id + 1 : 0;
 	swr_write(codec_device, SWRS_DP_LANE_CONTROL_BANK(0, bank), 1, write_id);
 	note("mic: the codec's data port 1, bank %u: channel 1 on, sample interval %u, offsets 0 0, lane 1\n", bank, codec_interval);
-	/* the master's port 1 */
+
 	return put(&tx_swr, "DP_PORT_CTRL (port 1): channel 1, offsets 0 0, interval 7", SWRM_DP_PORT_CTRL_BANK(1, bank),
 	           0x01u << 24 | 0u << 16 | 0u << 8 | master_interval, 0xffffffff) &&
 	       put(&tx_swr, "DP_SAMPLECTRL2 (port 1)", SWRM_DP_SAMPLECTRL2_BANK(1, bank), 0, 0xff) &&
 	       put(&tx_swr, "DP_PORT_CTRL_2 (port 1): lane 1", SWRM_DP_PORT_CTRL_2_BANK(1, bank), 1, 0xff) &&
-	       /* (it reads 0 back on the phone whatever is written; Android writes it and never reads it) */
+
 	       put(&tx_swr, "DP_PORT_HCTRL (port 1): hstop 15, hstart 0", SWRM_DP_PORT_HCTRL_BANK(1, bank), 0xf0, 0);
 }
 
@@ -938,7 +933,6 @@ datapath_on(void)
 	uint8_t current = 0, bank, rate = main_timing ? 1 : 0;
 	uint32_t frame;
 
-	/* wcd938x_codec_enable_adc(): the codec's TX clock rate in the bank about to be used */
 	if (!swr_read(codec_device, SWRS_SCP_CONTROL, &current)) {
 		return false;
 	}
@@ -946,7 +940,7 @@ datapath_on(void)
 	if (!codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0xf0 : 0x0f, (uint8_t)(bank ? rate << 4 : rate))) {
 		return false;
 	}
-	/* swrm_slvdev_datapath_control() */
+
 	bank = (swr_rd(SWRM_MCP_STATUS) & 1) ? 0 : 1;
 	if (!put(&tx_swr, "CPU1_INTERRUPT_EN", SWRM_CPU1_INTERRUPT_EN, SWRM_INTERRUPT_STATUS_MASK, 0) || !port_config(bank, true)) {
 		return false;
@@ -961,17 +955,17 @@ datapath_on(void)
 	    "MCP_FRAME_CTRL (the bank to come): 50 x 16, MCLK / 1", SWRM_MCP_FRAME_CTRL_BANK(bank), frame, 0xff07ff)) {
 		return false;
 	}
-	broadcast(SWRS_SCP_FRAME_CTRL_BANK(bank), 1u << 3 | 7u);       /* (enable_bank_switch(): the switch itself) */
+	broadcast(SWRS_SCP_FRAME_CTRL_BANK(bank), 1u << 3 | 7u);
 	bank_now = (swr_rd(SWRM_MCP_STATUS) & 1);
 	say("mic: the banks switched: the master is in bank %u now (asked for %u)\n", bank_now, bank);
 	if (bank_now != bank || !port_config(bank ? 0 : 1, false)) {
 		return false;
 	}
-	/* and the codec's rate in the other bank */
+
 	if (!codec_bits(WCD_SWR_TX_CLK_RATE, bank ? 0x0f : 0xf0, (uint8_t)(bank ? rate : rate << 4))) {
 		return false;
 	}
-	/* (what the codec's port says it is set to, both banks; its interrupts) */
+
 	for (uint8_t b = 0; b < 2; b++) {
 		uint8_t v[6] = { 0 };
 
@@ -1005,7 +999,7 @@ adc1_on(void)
 	       codec_bits(WCD_CDC_ANA_TX_CLK_CTL, 0x01, 0x01) && codec_bits(WCD_MICB1_TEST_CTL_2, 0x01, 0x01) &&
 	       codec_bits(WCD_MICB2_TEST_CTL_2, 0x01, 0x01) && codec_bits(WCD_MICB3_TEST_CTL_2, 0x01, 0x01) &&
 	       codec_bits(WCD_MICB4_TEST_CTL_2, 0x01, 0x01) && codec_bits(WCD_ANA_MICB1, 0xc0, (test_bits & 1) ? 0x00 : 0x40) &&
-	       /* "ADC1 Volume" 6 (Xiaomi's mixer paths) */
+
 	       codec_bits(WCD_ANA_TX_CH1, 0x1f, 6) &&
 	       codec_bits(WCD_CDC_ANA_CLK_CTL, 0x08, 0x08) && codec_bits(WCD_CDC_ANA_CLK_CTL, 0x10, 0x10) &&
 	       codec_bits(WCD_CDC_REQ_CTL, 0x02, 0x02) && codec_bits(WCD_CDC_REQ_CTL, 0x01, 0x00) &&
@@ -1035,8 +1029,8 @@ adc1_on(void)
 static uint32_t found_dec[10], found_va_mic[3];
 static uint32_t smic_input = 1;         /* boot-arg mic_input=N: TX SMIC MUX1's input (1 SWR_MIC0, Android's; 0 ZERO, a test) */
 static bool dec_taken, va_mic_taken;
-static unsigned bolero_version;         /* 20 or 21: the digital codec's own core ID (bolero_soc_codec_probe()) */
-static uint8_t hpf_cut_off;             /* the decimator's high-pass filter as it was found */
+static unsigned bolero_version;
+static uint8_t hpf_cut_off;
 
 static const uint32_t dec_regs[] = {
 	TX_TOP_CSR_SWR_CTRL, TX_SWR_MIC0_CTL, TX_SWR_MIC1_CTL, TX_SWR_MIC2_CTL, TX_SWR_MIC2_CTL + 4, TX_SWR_MIC2_CTL + 8,
@@ -1083,10 +1077,10 @@ dec1_on(void)
 	    0x0f, smic_input & 0x0f) ||
 	    !put_bits(&tx_macro, "ADC_MUX1_CFG1: SWR_MIC", TX_ADC_MUX1_CFG1, 0x03, 0x01) ||
 	    !put_bits(&tx_macro, "TX1_TX_PATH_CTL: 48 kHz", TX1_PATH_CTL, 0x0f, 0x04) ||
-	    /* PRE_PMU: the decimator's mode (0), its PGA muted */
+
 	    !put_bits(&tx_macro, "TX1_TX_PATH_CFG0: mode 0", TX1_PATH_CFG0, 0x06, 0x00) ||
 	    !put_bits(&tx_macro, "TX1_TX_PATH_CTL: muted", TX1_PATH_CTL, 0x10, 0x10) ||
-	    /* POST_PMU: on; the high-pass filter at 150 Hz while it settles */
+
 	    !put_bits(&tx_macro, "TX1_TX_PATH_CTL: on", TX1_PATH_CTL, 0x20, 0x20)) {
 		return false;
 	}
@@ -1104,14 +1098,14 @@ dec1_on(void)
 			return false;
 		}
 	}
-	/* the gain, written again after the decimator is on ("TX_DEC1 Volume" 84: 0 dB) */
+
 	if (!put(&tx_macro, "TX1_TX_VOL_CTL: 0 dB", TX1_VOL_CTL, get(&tx_macro, "TX1_TX_VOL_CTL", TX1_VOL_CTL), 0xff)) {
 		return false;
 	}
 	if (bolero_version != 20) {
 		return true;
 	}
-	/* bolero 2.0 only: the SoundWire mics' clocks */
+
 	return put_bits(&tx_macro, "TOP_CSR_SWR_CTRL", TX_TOP_CSR_SWR_CTRL, 0x01, 0x01) &&
 	       put_bits(&tx_macro, "SWR_MIC0_CTL", TX_SWR_MIC0_CTL, 0x0e, 0x0c) &&
 	       put_bits(&tx_macro, "SWR_MIC1_CTL", TX_SWR_MIC1_CTL, 0x0e, 0x0c) &&
@@ -1176,8 +1170,8 @@ va_mic_off(void)
 #define AFE_MODULE_AUDIO_DEV_INTERFACE          0x0001020cu
 #define AFE_PARAM_ID_CODEC_DMA_CONFIG           0x000102b8u
 #define AFE_PARAM_ID_SLIMBUS_CONFIG             0x00010212u
-#define MIC_PORT                                0xb037          /* TX_CDC_DMA_TX_3 */
-#define NABU_MIC_PORT                           0x4001          /* SLIMBUS_0_TX */
+#define MIC_PORT                                0xb037
+#define NABU_MIC_PORT                           0x4001
 #define ADM_CMD_DEVICE_OPEN_V5                  0x00010326u
 #define ADM_CMDRSP_DEVICE_OPEN_V5               0x00010329u
 #define ADM_CMD_DEVICE_CLOSE_V5                 0x00010327u
@@ -1198,13 +1192,13 @@ va_mic_off(void)
 #define ASM_TOPOLOGY_NONE                       0x00010c68u
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2      0x00010da5u
 #define ASM_SHMEM_4K_POOL                       3
-#define MIC_SESSION                             2               /* (the speakers' is 1) */
+#define MIC_SESSION                             2
 #define MIC_STREAM_PORT                         (MIC_SESSION << 8 | 1)
-#define READ_TOKEN                              0x40000000u     /* | the period */
+#define READ_TOKEN                              0x40000000u
 #define PCM_CHANNEL_FC                          3
 #define MIC_RATE                                48000
 #define MIC_PERIODS                             8
-#define MIC_PERIOD_FRAMES                       960             /* 20 ms, one channel of 16 bits */
+#define MIC_PERIOD_FRAMES                       960
 #define MIC_PERIOD_BYTES                        (MIC_PERIOD_FRAMES * 2)
 
 static uintptr_t mic_memory;
@@ -1473,7 +1467,6 @@ nabu_ngd_send(vm_offset_t ngd, uint8_t type, uint8_t code, uint8_t address, cons
 static bool
 nabu_tavil_read_id(vm_offset_t ngd, uint8_t address)
 {
-	/* Four-byte slice of the codec's page-zero register window. */
 	const uint16_t element = ((TAVIL_SLIM_REG_BASE + TAVIL_CHIP_ID) << 4) | 0x0b;
 	const uint8_t query[] = { 2, (uint8_t)element, (uint8_t)(element >> 8) };
 	uint8_t reply[32];
@@ -1513,12 +1506,12 @@ static bool
 nabu_tavil_init(vm_offset_t ngd, uint8_t address)
 {
 	static const struct { uint8_t reg, value; bool delay; } init[] = {
-		{ 0x09, 0x01 },                      /* CODEC_RPM_RST_CTL */
-		{ 0x00, 0x07 },                      /* page select */
-		{ 0x1b, 0x19 },                      /* SIDO_NEW_VOUT_A_STARTUP */
-		{ 0x1c, 0x15, true },                /* SIDO_NEW_VOUT_D_STARTUP */
+		{ 0x09, 0x01 },
+		{ 0x00, 0x07 },
+		{ 0x1b, 0x19 },
+		{ 0x1c, 0x15, true },
 		{ 0x00, 0x00 },
-		{ 0x11, 0x05 }, { 0x11, 0x07 },       /* CODEC_RPM_PWR_CDC_DIG_HM_CTL */
+		{ 0x11, 0x05 }, { 0x11, 0x07 },
 		{ 0x09, 0x03 }, { 0x09, 0x07 },
 		{ 0x11, 0x03 },
 	};
@@ -1560,7 +1553,6 @@ nabu_slim_source(vm_offset_t ngd, uint8_t pgd, bool connect)
 static bool
 nabu_tavil_ifd(vm_offset_t ngd, uint8_t *address)
 {
-	/* TI, then the Tavil interface device's enumeration address in the stock DT. */
 	const uint8_t query[] = { 3, 0x00, 0x00, 0x50, 0x02, 0x17, 0x02 };
 	uint8_t reply[32];
 
@@ -1612,7 +1604,7 @@ nabu_tavil_clock(bool enable)
 		if (!rsc) {
 			return false;
 		}
-		request = clock + 4;  /* RPMh VRM enable register */
+		request = clock + 4;
 	}
 	uint32_t vote = enable;
 	hakios_rpmh_lock();
@@ -1730,7 +1722,7 @@ nabu_tavil_capture(vm_offset_t ngd, uint8_t pgd)
 	if (!nabu_tavil_ifd(ngd, &ifd)) {
 		return;
 	}
-	/* The vendor codec configures TX auto-recovery before enabling its port. */
+
 	if (!nabu_tavil_write(ngd, ifd, recovery_cfg, 0x02) ||
 	    !nabu_tavil_write(ngd, ifd, channel_mask, 1u << r->tx_port) ||
 	    !nabu_tavil_write(ngd, ifd, channel_mask + 1, 0) ||
@@ -1756,7 +1748,7 @@ static void
 nabu_ngd_address_probe(vm_offset_t ngd, uint32_t status, bool owns_reset)
 {
 	const uint8_t satellite[] = { 0xd9, 0xc5, 1, 1 };
-	/* Transaction ID, then the Tavil PGD enumeration address from Nabu's DT. */
+
 	const uint8_t query[] = { 1, 0x00, 0x01, 0x50, 0x02, 0x17, 0x02 };
 	uint8_t response[32] = { 0 };
 	const uint32_t cfg = rd(ngd + NABU_SLIM_NGD_CFG);
@@ -2054,9 +2046,9 @@ dsp_off(uint16_t port)
  * reader about 40 ms behind the DSP (it comes in 20 ms periods), and nothing until that much is
  * there; the audio server makes up the rest with silence.
  */
-#define RING_FRAMES             32768           /* 682 ms; a power of two */
-#define RING_KEEP               2880            /* 60 ms: how far behind the DSP a reader is kept */
-#define RING_MOST               14400           /* 300 ms: more than this waiting, and the oldest is skipped */
+#define RING_FRAMES             32768
+#define RING_KEEP               2880
+#define RING_MOST               14400
 
 static LCK_MTX_DECLARE(ring_lock, &mic_lock_group);
 static int16_t *ring;
@@ -2128,7 +2120,6 @@ mic_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		uint64_t at = ring_read % RING_FRAMES;
 		uint64_t chunk = MIN(count, MIN(MIC_PERIOD_FRAMES, RING_FRAMES - at));
 
-		/* Copy a bounded chunk before touching user pages. */
 		memcpy(samples, &ring[at], chunk * sizeof(int16_t));
 		ring_read += chunk;
 		count -= chunk;
@@ -2201,7 +2192,7 @@ listen(bool for_darwin)
 	bool unmuted = slimbus_probe, settled = slimbus_probe;
 	uint64_t began = mach_absolute_time(), now, elapsed_ms;
 
-	struct hakios_apr_answer answer = { 0 };      /* (said when the DSP did not answer) */
+	struct hakios_apr_answer answer = { 0 };
 
 	read_ready = 0;
 	reads_done = read_errors = 0;
@@ -2225,10 +2216,10 @@ listen(bool for_darwin)
 	for (;;) {
 		absolutetime_to_nanoseconds(mach_absolute_time() - began, &now);
 		elapsed_ms = now / NSEC_PER_MSEC;
-		if (!unmuted && elapsed_ms >= 200) {            /* TX_MACRO_AMIC_UNMUTE_DELAY_MS */
+		if (!unmuted && elapsed_ms >= 200) {
 			unmuted = dec1_unmute();
 		}
-		if (!settled && elapsed_ms >= 300) {            /* TX_MACRO_AMIC_HPF_DELAY_MS */
+		if (!settled && elapsed_ms >= 300) {
 			settled = dec1_settled();
 		}
 		if (tap && elapsed_ms >= 2000 && elapsed_ms < 3000) {
@@ -2292,19 +2283,17 @@ listen(bool for_darwin)
 				rms++;
 			}
 			if (rms > 0) {
-				/* 20 log10(rms / 32768), in tenths, by a table of halvings: good enough to tell loud from quiet */
 				uint32_t r = rms;
 				int tenths = 0;
 
 				while (r < 16384) {
 					r *= 2;
-					tenths -= 60;   /* 6.02 dB a halving, near enough */
+					tenths -= 60;
 				}
 				db10 = tenths - (int)((32768 - r) * 60 / 16384);
 			}
 			seconds++;
 			if (!for_darwin || seconds <= 3 || seconds % 30 == 0) {
-				/* Standard deviation distinguishes microphone signal from a DC offset. */
 				uint64_t sum_magnitude = sum < 0 ? (uint64_t)-sum : (uint64_t)sum;
 				uint64_t variance = (squares * frames - sum_magnitude * sum_magnitude) / ((uint64_t)frames * frames);
 				uint32_t ac_rms = 0;
@@ -2349,11 +2338,11 @@ path_up(void)
 	if (!reset_release() || !pins_on() || !tx_clocks_on() || !master_on()) {
 		return false;
 	}
-	sleep_ms(5);    /* ("5 ms for SoundWire's auto-enumeration", wcd938x_bind()) */
+	sleep_ms(5);
 	if ((codec_device = codec_wait()) == 0) {
 		return false;
 	}
-	swr_write(0xf, SWRS_SCP_INT_STATUS_MASK_1, 0x04, 0xf);  /* (swrm_runtime_resume(): broadcast) */
+	swr_write(0xf, SWRS_SCP_INT_STATUS_MASK_1, 0x04, 0xf);
 	sleep_ms(10);
 	if (!quiet) {
 		codec_look();
@@ -2361,7 +2350,7 @@ path_up(void)
 	if (level < 3) {
 		return true;
 	}
-	/* the stream and path, the port's format and start, the codec's widgets */
+
 	return bolero_look() && codec_init() && dsp_path_on(MIC_PORT) && dsp_port_on() && dec1_on() && (!adc_on || adc1_on()) &&
 	       datapath_on();
 }
@@ -2431,7 +2420,7 @@ for_darwin(void)
 				say("mic: three recordings broke off: the microphone stays off until the run ends\n");
 				break;
 			}
-			/* (not again until Darwin has closed the device and opened it again) */
+
 			while (mic_capture_requested() && !stopping) {
 				sleep_ms(20);
 			}
@@ -2497,7 +2486,6 @@ hakios_mic_dsp_up(void)
 	/* On Nabu, mic=9 serves the top microphone on demand via /dev/hakios-mic. */
 	slimbus_probe = level <= 9 && board != NULL && strcmp(board->name, "nabu") == 0;
 	if (!slimbus_probe && !hakios_board_has(HAKIOS_HAS_MIC_WCD938X)) {
-		/* the codec, its pins and its SoundWire wiring below are one phone's */
 		say("mic: disabled: this board's board.dts lists no \"mic-wcd938x\"\n");
 		level = 0;
 		return;

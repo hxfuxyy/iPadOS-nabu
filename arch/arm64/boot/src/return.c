@@ -6,7 +6,7 @@ reboot(void)
 {
 	hc_take_back("before the reset");
 	flush_log();
-	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+	ST->rt->reset_system(0 , 0, 0, NULL);
 	for (;;) {
 	}
 }
@@ -28,7 +28,7 @@ reboot(void)
 enum {
 	CTX_TTBR0, CTX_TCR, CTX_MAIR, CTX_SCTLR, CTX_VBAR, CTX_CPACR, CTX_SP, CTX_SPSEL, CTX_DAIF,
 	CTX_CNTV_CTL, CTX_CNTV_CVAL, CTX_CNTP_CTL, CTX_CNTP_CVAL, CTX_CNTKCTL,
-	CTX_X18, CTX_X19, /* ... x30 */
+	CTX_X18, CTX_X19,
 	CTX_LOG_PA = CTX_X19 + 12, CTX_LOG_LEN, CTX_REASON, CTX_ESR, CTX_ELR, CTX_FAR, CTX_LR, CTX_KSP,
 	CTX_TPIDR_EL1, CTX_TPIDR_EL0, CTX_TPIDRRO_EL0, CTX_SP_EL0, CTX_CONTEXTIDR, CTX_MDSCR, CTX_FPCR, CTX_FPSR,
 	CTX_ICC_PMR, CTX_ICC_IGRPEN1, CTX_ICC_BPR1, CTX_COUNT
@@ -70,7 +70,7 @@ __asm__ (
         "  mrs x9, icc_igrpen1_el1\n str x9, [x10, #352]\n"
         "  mrs x9, icc_bpr1_el1\n    str x9, [x10, #360]\n"
         "  mrs x9, spsel\n"
-        "  cbz x9, 1f\n"                  /* SP_EL0 is only accessible while running on SP_EL1 */
+        "  cbz x9, 1f\n"
         "  mrs x9, sp_el0\n        str x9, [x10, #304]\n"
         "1:\n"
         "  str x18, [x10, #112]\n"
@@ -89,8 +89,8 @@ __asm__ (
         /* PSTATE bits the kernel may have left set. PAN in particular is fatal:
          * UEFI maps its memory as EL0-accessible, so with PAN every data access
          * (including the exception handler's own stack push) faults. */
-        "  .inst 0xd500409f\n"          /* msr PAN, #0 */
-        "  .inst 0xd500407f\n"          /* msr UAO, #0 */
+        "  .inst 0xd500409f\n"
+        "  .inst 0xd500407f\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
@@ -140,10 +140,10 @@ __asm__ (
         "  ldp x25, x26, [x10, #168]\n"
         "  ldp x27, x28, [x10, #184]\n"
         "  ldp x29, x30, [x10, #200]\n"
-        "  stp x0, x1, [x10, #216]\n"   /* kernel log PA and length, stored with caches on */
-        "  stp x2, x3, [x10, #232]\n"   /* reason, ESR */
-        "  stp x4, x5, [x10, #248]\n"   /* ELR, FAR */
-        "  stp x6, x7, [x10, #264]\n"   /* LR, SP */
+        "  stp x0, x1, [x10, #216]\n"
+        "  stp x2, x3, [x10, #232]\n"
+        "  stp x4, x5, [x10, #248]\n"
+        "  stp x6, x7, [x10, #264]\n"
         "  ldr x9, [x10, #64]\n  msr daif, x9\n"
         "  mov x0, #1\n"
         "  ret\n"
@@ -154,8 +154,7 @@ jump_to_kernel(uint64_t entry, uint64_t boot_args_pa)
 {
 	__asm__ volatile (
                 "msr daifset, #0xf\n"
-                /* Last thing before the MMU goes off: write this stack back to RAM
-                 * (dirty cache lines do not survive, and we come back to this frame). */
+
                 "mov x2, sp\n"
                 "sub x2, x2, #0x400\n"
                 "bic x2, x2, #63\n"
@@ -166,9 +165,9 @@ jump_to_kernel(uint64_t entry, uint64_t boot_args_pa)
                 "b.lo 1b\n"
                 "dsb sy\n"
                 "mrs x2, sctlr_el1\n"
-                "bic x2, x2, #0x1\n"    /* M: MMU off */
-                "bic x2, x2, #0x4\n"    /* C: data cache off */
-                "bic x2, x2, #0x1000\n" /* I: instruction cache off */
+                "bic x2, x2, #0x1\n"
+                "bic x2, x2, #0x4\n"
+                "bic x2, x2, #0x1000\n"
                 "msr sctlr_el1, x2\n"
                 "isb\n"
                 "ic iallu\n"

@@ -98,7 +98,7 @@ set_pon(uint8_t status)
 static void
 set_volume_up(bool held)
 {
-	spmi_set(&pin_model, 0x10, held ? 0 : 1);       /* the key pulls the pin low */
+	spmi_set(&pin_model, 0x10, held ? 0 : 1);
 }
 
 static void
@@ -118,19 +118,18 @@ phone(const char *name)
 	spmi.observer = b->spmi.observer + 0x10000 * spmi.ee;
 	pon_model.id = b->buttons.pon;
 	pin_model.id = b->buttons.volume_up;
-	other_model.id = 0x3c0;                 /* somebody else's peripheral, in the table between the two */
-	/* channels 3, 7 and 9; the pin also has a channel of another system's, as real tables do */
+	other_model.id = 0x3c0;
 	spmi_channel(3, &pon_model, spmi.ee);
 	spmi_channel(5, &pin_model, 3);
 	spmi_channel(7, &other_model, spmi.ee);
 	spmi_channel(9, &pin_model, spmi.ee);
-	pon_model.reg[0x04] = 0x01;             /* a power-on block, the half for the operating system */
+	pon_model.reg[0x04] = 0x01;
 	pon_model.reg[0x05] = 0x09;
-	pin_model.reg[0x04] = 0x10;             /* a GPIO of the low voltage kind */
+	pin_model.reg[0x04] = 0x10;
 	pin_model.reg[0x05] = 0x10;
-	pin_model.reg[0x40] = 0x00;             /* an input */
-	pin_model.reg[0x42] = 0x00;             /* pulled up */
-	pin_model.reg[0x46] = 0x80;             /* switched on */
+	pin_model.reg[0x40] = 0x00;
+	pin_model.reg[0x42] = 0x00;
+	pin_model.reg[0x46] = 0x80;
 	set_pon(0);
 	set_volume_up(false);
 }
@@ -171,7 +170,7 @@ static void
 three_keys(void)
 {
 	phone("phone-cmd");
-	set_pon(0x03); /* gen2 status bits are unrelated inputs on gen3 */
+	set_pon(0x03);
 	boot_args = "buttons=1";
 	hakios_buttons_init();
 	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
@@ -199,7 +198,7 @@ nabu_gen2(bool held_at_start)
 	phone("nabu");
 	CHECK(pon_model.id == 0x008 && pin_model.id == 0x0c5, "nabu: PON and GPIO6 on slave 0");
 	pon_model.reg[0x05] = 0x04;
-	set_pon(held_at_start ? 0x03 : 0xc0); /* gen3 bits must not be interpreted as keys */
+	set_pon(held_at_start ? 0x03 : 0xc0);
 	boot_args = "buttons=1";
 	hakios_buttons_init();
 	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
@@ -394,11 +393,11 @@ static void
 one_look_is_not_a_press(void)
 {
 	static const uint8_t looks[] = {
-		0, PON_KPDPWR, 0, 0,                    /* pressed at one look only: nothing */
-		PON_KPDPWR, PON_KPDPWR,                 /* at two: pressed */
-		0, PON_KPDPWR, PON_KPDPWR,              /* released at one look only while held: still held */
-		0, 0,                                   /* at two: released */
-		PON_RESIN, 0, PON_RESIN, 0, 0,          /* the other key of the block, never twice in a row: nothing */
+		0, PON_KPDPWR, 0, 0,
+		PON_KPDPWR, PON_KPDPWR,
+		0, PON_KPDPWR, PON_KPDPWR,
+		0, 0,
+		PON_RESIN, 0, PON_RESIN, 0, 0,
 	};
 
 	phone("phone-cmd");
@@ -424,16 +423,14 @@ static void
 presses_are_counted(void)
 {
 	phone("phone-cmd");
-	fake_delay_divisor = 2;                 /* the summary comes once, after 10 s of looks: five seconds here, for the
-	                                         * three presses to be made before it on a busy machine as well (two
-	                                         * seconds were too few with other tests running beside it) */
+	fake_delay_divisor = 2;
 	boot_args = "buttons=1";
 	hakios_buttons_init();
 	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
 	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
 	press_and_release(power_down, pon_up, HAKIOS_BUTTON_LOCK, "power");
 	press_and_release(volume_up_down, volume_up_up, HAKIOS_BUTTON_VOLUME_UP, "volume up");
-	WAIT_FOR(logged("buttons: so far"), 30000);       /* (as many looks as 10 s hold: long on a busy machine) */
+	WAIT_FOR(logged("buttons: so far"), 30000);
 	CHECK(logged("buttons: so far 2 presses of power, 1 of volume up, 0 of volume down; now none held"), "the summary: %s", log_text);
 	no_write();
 }
@@ -466,7 +463,7 @@ static void
 another_part_at_the_pin(void)
 {
 	phone("phone-cmd");
-	pin_model.reg[0x04] = 0x21;                 /* not a GPIO */
+	pin_model.reg[0x04] = 0x21;
 	boot_args = "buttons=1";
 	hakios_buttons_init();
 	WAIT_FOR(logged("step 5: watching power volume-down,"), 3000);
@@ -484,7 +481,7 @@ static void
 pin_not_set_up(void)
 {
 	phone("phone-cmd");
-	pin_model.reg[0x42] = 0x05;                 /* no pull */
+	pin_model.reg[0x42] = 0x05;
 	boot_args = "buttons=1";
 	hakios_buttons_init();
 	WAIT_FOR(logged("step 5: watching"), 3000);
@@ -683,7 +680,6 @@ main(int argc, char **argv)
 	}
 	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], scenarios[i].name) == 0) {
-			/* the driver's own printing of its log is not the test's result (the log is kept: logged()) */
 			if (freopen("/dev/null", "w", stdout) == NULL) {
 				return 2;
 			}

@@ -29,7 +29,7 @@ extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 extern kern_return_t cpu_xcall(int cpu_number, broadcastFunc func, void *param);
 
 #define PROF_CPUS       8
-#define PROF_SLOTS      8192u           /* distinct PCs a period */
+#define PROF_SLOTS      8192u
 
 static struct {
 	uint64_t pc;
@@ -73,12 +73,12 @@ prof_sample_cpu(void *arg __unused)
 		return;
 	}
 	if (PSR64_IS_USER(get_saved_state_cpsr(st))) {
-		prof_count(get_saved_state_pc(st) & 0x0000ffffffffffffull);   /* (the PAC bits off) */
-		/* ... and who called the leaf it is in (its return address, LR): marked 2 */
+		prof_count(get_saved_state_pc(st) & 0x0000ffffffffffffull);
+
 		prof_count((get_saved_state_lr(st) & 0x0000fffffffffffcull) | 2);
 		prof_user++;
 	} else {
-		prof_count(get_saved_state_pc(st) | 1);                         /* (odd: a kernel PC) */
+		prof_count(get_saved_state_pc(st) | 1);
 	}
 	prof_samples++;
 }

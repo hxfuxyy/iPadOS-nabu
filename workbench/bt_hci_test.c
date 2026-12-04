@@ -172,14 +172,14 @@ supported_commands(void)
 	p[3] = 1;
 	p[4] = 0x02;
 	p[5] = 0x10;
-	p[7 + 5] = 0x80;                        /* (a bit of the controller's own) */
+	p[7 + 5] = 0x80;
 	memcpy(before, p, sizeof(p));
 	CHECK(bt_rewrite(p, sizeof(p), BT_Q_DEFAULT) == sizeof(p), "handed on");
 	CHECK(p[7 + 25] == 0xf7 && p[7 + 26] == 0xff && p[7 + 27] == 0xff && p[7 + 28] == 0x7f && p[7 + 24] == 0x60 && p[7 + 18] == 0x0c,
 	    "the LE commands and the reporting: %02x %02x %02x %02x %02x %02x", p[32], p[33], p[34], p[35], p[31], p[25]);
 	CHECK(p[7 + 5] == 0x80 && p[7 + 63] == 0, "the controller's own bits kept");
 	memcpy(p, before, sizeof(p));
-	p[6] = 1;                               /* (an error: no bits to speak of) */
+	p[6] = 1;
 	CHECK(bt_rewrite(p, sizeof(p), BT_Q_DEFAULT) == sizeof(p) && p[7 + 25] == 0, "a failed read: as it is");
 	memcpy(p, before, sizeof(p));
 	CHECK(bt_rewrite(p, sizeof(p) - 1, BT_Q_DEFAULT) == sizeof(p) - 1 && p[7 + 25] == 0, "a short one: as it is");
@@ -277,7 +277,6 @@ controller_replies(void)
 static void
 discovery_capabilities(void)
 {
-	/* Complete replies and the available prefix of Read Local Supported Commands from bt9-live.log. */
 	static const uint8_t capabilities[][15] = {
 		{ 4, 0x0e, 12, 1, 0x01, 0x10, 0, 0x0b, 0, 0, 0x0b, 0x1d, 0, 0x3f, 0x37 },
 		{ 4, 0x0e, 12, 1, 0x03, 0x10, 0, 0xff, 0xfe, 0x8f, 0xfe, 0xd8, 0x3f, 0x5b, 0x87 },

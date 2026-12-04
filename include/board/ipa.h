@@ -50,5 +50,5 @@ void hakios_cell_session(bool up, uint32_t address, uint32_t mask, uint32_t gate
 /* Make en1 on the IPA's data path once hakios_ipa_data_setup() has succeeded. */
 void hakios_cell_attach(void);
 
-#endif /* KERNEL */
-#endif /* _SYS_HAKIOS_IPA_H_ */
+#endif
+#endif

@@ -59,7 +59,6 @@ display_device_name(void)
 	if (!is_nabu) {
 		return name;
 	}
-	/* lockdownd can persist the Apple family name even on a fresh install. */
 	if (!name.length || [name isEqualToString:@"iPad"]) {
 		return product_name;
 	}
@@ -99,12 +98,10 @@ display_answer(CFStringRef key, CFDictionaryRef options)
 		return CFRetain(CFSTR(""));
 	}
 	if (CFEqual(key, CFSTR("SerialNumber"))) {
-		/* The bundle uses its localized unavailable-value placeholder if the answer is empty. */
 		return CFBridgingRetain(about_serial ?: @"");
 	}
 	CFTypeRef answer = MGCopyAnswer(key, options);
 	if (CFEqual(key, CFSTR("ArtworkTraits")) && answer && CFGetTypeID(answer) == CFDictionaryGetTypeID()) {
-		/* _modelNameString localizes this description via ModelNames.loctable. */
 		CFMutableDictionaryRef traits = CFDictionaryCreateMutableCopy(NULL, 0, answer);
 		if (traits) {
 			CFDictionarySetValue(traits, CFSTR("ArtworkDeviceProductDescription"), (__bridge CFStringRef)product_name);

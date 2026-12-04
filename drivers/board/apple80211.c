@@ -12,8 +12,8 @@
 #include <sys/systm.h>
 #include "board.h"
 
-#define SIOCSA80211             0x802869c8u     /* _IOW('i', 200, struct apple80211req) */
-#define SIOCGA80211             0xc02869c9u     /* _IOWR('i', 201, struct apple80211req) */
+#define SIOCSA80211             0x802869c8u
+#define SIOCGA80211             0xc02869c9u
 
 struct apple80211req {
 	char req_if_name[16];
@@ -57,7 +57,7 @@ type_name(int32_t type)
 #define CHANNEL_20MHZ           0x2u
 #define CHANNEL_2GHZ            0x8u
 #define CHANNEL_5GHZ            0x10u
-#define CHANNEL_ACTIVE          0x80u           /* the radio may send there */
+#define CHANNEL_ACTIVE          0x80u
 #define CHANNEL_DFS             0x100u
 
 struct apple80211_channel {
@@ -88,7 +88,7 @@ struct apple80211_scan_request {
 	uint8_t bssid[6], unused_0[2];
 	uint32_t ssid_length;
 	uint8_t ssid[32];
-	uint32_t scan_type;                     /* 1: asking, 2: listening only */
+	uint32_t scan_type;
 	uint32_t phy_mode;
 	uint16_t dwell_ms, unused_1;
 	uint32_t rest_ms;
@@ -96,7 +96,7 @@ struct apple80211_scan_request {
 	struct apple80211_channel channels[400];
 	uint64_t flags;
 	uint32_t unused_2;
-	uint32_t name_count;                    /* networks asked for by name, each in 56 bytes */
+	uint32_t name_count;
 	uint8_t names[10][56];
 	uint32_t short_ssid, unused_3;
 };
@@ -110,11 +110,11 @@ struct apple80211_scan_result {
 	uint16_t beacon_interval, capability;
 	uint8_t bssid[6];
 	uint8_t rate_count, unused_0;
-	uint32_t rates[15];                     /* Mbit/s */
+	uint32_t rates[15];
 	uint8_t ssid_length, ssid[32], unused_1[3];
 	uint32_t age_ms;
 	uint8_t flags, unused_2;
-	uint16_t elements_length;               /* comes in as the room there is */
+	uint16_t elements_length;
 	uint8_t elements[1024];
 };
 
@@ -125,7 +125,7 @@ struct apple80211_assoc {
 	uint32_t ssid_length;
 	uint8_t ssid[32];
 	uint8_t bssid[6], unused_1[2];
-	uint32_t key_version, key_length, key_cipher;   /* cipher 10: a passphrase as typed; 6: the key (from 64 hex digits) */
+	uint32_t key_version, key_length, key_cipher;
 	uint16_t key_flags, key_index;
 	uint8_t key[64];
 	uint8_t rest[0x250 - 0x88];
@@ -188,12 +188,12 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
        EVENT_SCAN_DONE = 10 };
 
-static const char interface_name[16] = "en0";   /* (drivers/net/hakios_net.c makes one interface, and that is its name) */
+static const char interface_name[16] = "en0";
 
 static LCK_GRP_DECLARE(apple80211_lock_group, "hakios-apple80211");
 static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
-static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
-static uint32_t join_result;                    /* of the last join asked for: 0 while it runs, then Apple80211's number */
+static unsigned result_next;
+static uint32_t join_result;
 static unsigned current_network_trace;
 static unsigned join_state_trace;
 
@@ -210,7 +210,7 @@ channel_frequency(const struct apple80211_channel *channel)
 {
 	bool low = channel->flags & CHANNEL_2GHZ ? true : channel->flags & CHANNEL_5GHZ ? false : channel->channel <= 14;
 
-	if (channel->channel == 0 || channel->channel > 196 || (channel->flags & 0x2000)) {     /* (0x2000: 6 GHz) */
+	if (channel->channel == 0 || channel->channel > 196 || (channel->flags & 0x2000)) {
 		return 0;
 	}
 	return low ? (channel->channel == 14 ? 2484 : 2407 + 5 * channel->channel) : 5000 + 5 * channel->channel;
@@ -291,7 +291,7 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 	result->age_ms = bss->age_ms;
 	result->elements_length = (uint16_t)(elements <= room ? elements : 0);
 	memcpy(result->elements, bss->elements, result->elements_length);
-	/* the rates it says it has (elements 1 and 50: units of 500 kbit/s, the top bit marks the ones everybody must have) */
+
 	for (unsigned at = 0; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements;
 	    at += 2 + bss->elements[at + 1]) {
 		for (unsigned i = 0; (bss->elements[at] == 1 || bss->elements[at] == 50) && i < bss->elements[at + 1]; i++) {
@@ -331,19 +331,12 @@ get(struct apple80211req *request)
 
 	switch (request->req_type) {
 	case 43:
-	case 44: {                              /* the driver's and the hardware's name: the text alone, in 256 bytes */
+	case 44: {
 		static const char name[256] = "hakios: WCN3990 WLAN";
 
 		return give(request, name, sizeof(name));
 	}
 	case 12: {
-		/*
-		 * What the card can do, a bit each (apple80211_var.h: APPLE80211_CAP_*): the 13 bytes are the
-		 * bits alone, from the first (the framework hands in a buffer that begins after the old
-		 * header's version word). AES, AES-CCM, power management, short slot and preamble, WPA2, WME,
-		 * short guard interval at 20 MHz. Read wrong, the framework sees no WPA2 and builds no join
-		 * for a WPA2 network ("Unable to join").
-		 */
 		uint8_t bits[13] = { 0 };
 		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
 
@@ -352,18 +345,18 @@ get(struct apple80211req *request)
 		}
 		return give(request, bits, sizeof(bits));
 	}
-	case 19: {                              /* the radio's power: one radio. Until the driver is up it counts as on: it */
-		struct {                        /* is being brought up, and Darwin asks this once, early */
+	case 19: {
+		struct {
 			uint32_t version, radios, state[4];
 		} answer = { .version = 1, .radios = 1, .state = { hakios_sta_powered() } };
 
 		return give(request, &answer, sizeof(answer));
 	}
-	case 15:                                /* the mode: a station (APPLE80211_M_STA) */
+	case 15:
 		request->req_val = 1;
 		return 0;
 	case 27:
-	case 254: {                             /* the channels the radio may tune to */
+	case 254: {
 		struct apple80211_channels *answer;
 		struct hakios_sta_channel channels[96];
 		unsigned count = hakios_sta_channels(channels, 96);
@@ -380,7 +373,7 @@ get(struct apple80211req *request)
 		kfree_data(answer, sizeof(*answer));
 		return error;
 	}
-	case 207: {                             /* ... and more of each */
+	case 207: {
 		struct apple80211_channels_info *answer;
 		struct hakios_sta_channel channels[96];
 		unsigned count = hakios_sta_channels(channels, 96);
@@ -402,12 +395,12 @@ get(struct apple80211req *request)
 		kfree_data(answer, sizeof(*answer));
 		return error;
 	}
-	case 21:                                /* how the last join went (0: not over yet) */
+	case 21:
 		lck_mtx_lock(&apple80211_lock);
 		request->req_val = (int32_t)join_result;
 		lck_mtx_unlock(&apple80211_lock);
 		return 0;
-	case 11: {                              /* what the last scan heard, one access point a request; EIO: that was all */
+	case 11: {
 		struct hakios_sta_bss *bss = kalloc_data(sizeof(*bss), Z_WAITOK);
 		unsigned index;
 		bool there;
@@ -427,27 +420,26 @@ get(struct apple80211req *request)
 		break;
 	}
 
-	/* the rest is about the network joined, and there is none unless the station says so */
 	if ((state = kalloc_data(sizeof(*state), Z_WAITOK)) == NULL) {
 		return ENOMEM;
 	}
 	hakios_sta_state(state);
 	switch (request->req_type) {
-	case 13:                                /* the state: APPLE80211_S_INIT 0, _SCAN 1, _AUTH 2, _ASSOC 3, _RUN 4 */
+	case 13:
 		request->req_val = state->phase == HAKIOS_STA_JOINED ? 4 : state->phase == HAKIOS_STA_JOINING ? 2 :
 		    state->phase == HAKIOS_STA_SCANNING ? 1 : 0;
 		break;
-	case 1:                                 /* its name; the length goes back in the request */
+	case 1:
 		if (state->phase != HAKIOS_STA_JOINED) {
 			error = ENXIO;
 		} else if ((error = give(request, state->bss.ssid, bss_ssid_length(&state->bss))) == 0) {
 			request->req_len = bss_ssid_length(&state->bss);
 		}
 		break;
-	case 9:                                 /* its access point's address */
+	case 9:
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, state->bss.bssid, 6);
 		break;
-	case 4: {                               /* its channel */
+	case 4: {
 		struct {
 			uint32_t version;
 			struct apple80211_channel channel;
@@ -461,7 +453,7 @@ get(struct apple80211req *request)
 		}
 		break;
 	}
-	case 16: {                              /* how strongly it is heard: dBm, per radio and all together, twice over */
+	case 16: {
 		struct {
 			uint32_t version, radios, unit;
 			int32_t each[4], all, each_ext[4], all_ext;
@@ -471,10 +463,10 @@ get(struct apple80211req *request)
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
 		break;
 	}
-	case 103:                               /* all of it, as a scan's result */
+	case 103:
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give_network(request, &state->bss);
 		break;
-	case 2: {                               /* Open System with either no upper authentication or WPA2-PSK */
+	case 2: {
 		struct {
 			uint32_t version, lower, upper, extended;
 		} answer = { .version = 1, .lower = 1,
@@ -501,12 +493,11 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 	unsigned unknown = 0;
 	int error = 0;
 
-	/* Darwin 26's wifid sends 5528 bytes (72 more than the layout above, Darwin 16's): the fields above are read from its start */
 	if (request->req_len < sizeof(*asked)) {
 		return EINVAL;
 	}
 	if (!hakios_sta_present()) {
-		return EBUSY;                   /* (the radio is still being brought up: the framework tries again) */
+		return EBUSY;
 	}
 	asked = kalloc_data(sizeof(*asked), Z_WAITOK);
 	what = kalloc_data(sizeof(*what), Z_WAITOK | Z_ZERO);
@@ -520,7 +511,7 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	what->passive = asked->scan_type == 2;
 	what->dwell_ms = asked->dwell_ms;
-	/* (more channels than there is room to name: every channel) */
+
 	for (unsigned i = 0; i < asked->channel_count && i < 400 && asked->channel_count <= 64; i++) {
 		unsigned frequency = channel_frequency(&asked->channels[i]);
 
@@ -534,7 +525,7 @@ set_scan(const struct apple80211req *request, char *said, size_t said_size)
 	    "%u more names, flags %#llx)", asked->scan_type, asked->channel_count, unknown, asked->dwell_ms, asked->ssid_length,
 	    asked->name_count, (unsigned long long)asked->flags);
 	if (asked->channel_count != 0 && asked->channel_count <= 64 && what->frequency_count == 0) {
-		error = EINVAL;                 /* (nothing of what is asked for is a channel of this radio's) */
+		error = EINVAL;
 	} else {
 		lck_mtx_lock(&apple80211_lock);
 		result_next = 0;
@@ -580,7 +571,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	const uint8_t *ssid = ios27 ? asked->recent.ssid : asked->legacy.ssid;
 	const uint8_t *bssid = ios27 ? asked->recent.bssid : asked->legacy.bssid;
 	const uint8_t *key = ios27 ? asked->recent.key : asked->legacy.key;
-	/* Lengths and kinds only. The SSID, BSSID and key stay out of the log. */
+
 	snprintf(said, said_size, " (a join: a name of %u bytes, %s access point, authentication %#x/%#x, a key of %u bytes of kind %u)",
 	    ssid_length, bssid[0] | bssid[1] | bssid[2] | bssid[3] | bssid[4] | bssid[5] ? "a given" : "any",
 	    auth_lower, auth_upper, key_length, key_cipher);
@@ -626,9 +617,9 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	switch (request->req_type) {
 	case 20:
 		return set_join(request, said, said_size);
-	case 22:                                /* leave the network */
+	case 22:
 		return hakios_sta_ask_leave();
-	case 19: {                              /* the radio's power */
+	case 19: {
 		struct {
 			uint32_t version, radios, state[4];
 		} asked;
@@ -713,7 +704,7 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 	}
 	case HAKIOS_STA_LINK: {
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
-			                                .reason = status != 1 && status != 0 ? 4 : 0 };      /* (4: gone, not asked) */
+			                                .reason = status != 1 && status != 0 ? 4 : 0 };
 		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
 
 		if (state != NULL) {
@@ -816,7 +807,7 @@ hakios_apple80211_ioctl(u_long command, void *data)
 			break;
 		}
 	}
-	/* Always record sets, join results, and unexpected errors; cap noisy gets after boot. */
+
 	if (trace || is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200) {
 		said++;
 		if (error == 0 || error == EOPNOTSUPP) {

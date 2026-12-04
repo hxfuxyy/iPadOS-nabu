@@ -94,7 +94,7 @@ bt_ring_take(struct bt_ring *r, uint8_t *out)
 	unsigned length = bt_ring_next(r);
 
 	if (length == 0 || length > r->count) {
-		r->head = r->count = 0;         /* (cannot be: only whole packets are put; nothing is made of what is there) */
+		r->head = r->count = 0;
 		return 0;
 	}
 	for (unsigned i = 0; out != NULL && i < length; i++) {
@@ -105,4 +105,4 @@ bt_ring_take(struct bt_ring *r, uint8_t *out)
 	return length;
 }
 
-#endif /* BOARD_BT_QUEUE_H */
+#endif

@@ -28,24 +28,24 @@
 
 enum {
 	kAKSOpenCheck           = 0x00,
-	kAKSGetLockState        = 0x07,         /* in: handle; out: state flags */
+	kAKSGetLockState        = 0x07,
 	kAKSLockDevice          = 0x08,
 	kAKSUnlockDevice        = 0x09,
-	kAKSWrapKey             = 0x0a,         /* in: handle, class; a key; out: the class, the key wrapped */
-	kAKSUnwrapKey           = 0x0b,         /* in: handle, class; a wrapped key; out: the key */
+	kAKSWrapKey             = 0x0a,
+	kAKSUnwrapKey           = 0x0b,
 	kAKSUnlockBag           = 0x0c,
-	kAKSGetSystem           = 0x0e,         /* out: the handle of the system keybag */
-	kAKSGetDeviceState      = 0x11,         /* in: handle; out: DER */
-	kAKSGetBagUUID          = 0x17,         /* out: 16 bytes */
+	kAKSGetSystem           = 0x0e,
+	kAKSGetDeviceState      = 0x11,
+	kAKSGetBagUUID          = 0x17,
 	kAKSAssertHold          = 0x1a,
 	kAKSAssertDrop          = 0x1b,
-	kAKSGetConfiguration    = 0x1f,         /* in: handle; out: DER (a big buffer, so out of line) */
+	kAKSGetConfiguration    = 0x1f,
 	kAKSLockDeviceNow       = 0x20,
-	kAKSGetExtendedState    = 0x23,         /* as kAKSGetDeviceState */
+	kAKSGetExtendedState    = 0x23,
 	kAKSGeneration          = 0x28,
 	kAKSAssertPromote       = 0x64,
 	kAKSAssertConsume       = 0x65,
-	kAKSNotifyStateSet      = 0x66,         /* "the first-unlock notification has been posted" */
+	kAKSNotifyStateSet      = 0x66,
 	kAKSNotifyStateIsSet    = 0x67,
 	kAKSPrewarm             = 0x73,
 };
@@ -55,7 +55,7 @@ enum {
 /* lock state: 0 unlocked, 1 locked, 2 locking, 3 disabled (no passcode) */
 #define kAKSLockStateDisabled   3
 
-static uint64_t gAKSLogged[4];          /* selectors already reported */
+static uint64_t gAKSLogged[4];
 static bool     gAKSNotifyState;
 
 /* Append SEQUENCE { UTF8String key, INTEGER value } for a value below 128; returns the new length. */
@@ -82,15 +82,15 @@ deviceState(uint8_t * buf)
 {
 	size_t length = 2;
 
-	length = derPut(buf, length, "sb", 0);          /* backoff */
+	length = derPut(buf, length, "sb", 0);
 	length = derPut(buf, length, "sr", 0);
 	length = derPut(buf, length, "ss", kAKSStateFlags);
-	length = derPut(buf, length, "sas", 0);         /* assertion set */
-	length = derPut(buf, length, "sfa", 0);         /* failed attempts */
-	length = derPut(buf, length, "sgs", 0);         /* generation state */
+	length = derPut(buf, length, "sas", 0);
+	length = derPut(buf, length, "sfa", 0);
+	length = derPut(buf, length, "sgs", 0);
 	length = derPut(buf, length, "sls", kAKSLockStateDisabled);
-	length = derPut(buf, length, "sgpe", 0);        /* grace period enabled */
-	length = derPut(buf, length, "srcd", 0);        /* recovery countdown */
+	length = derPut(buf, length, "sgpe", 0);
+	length = derPut(buf, length, "srcd", 0);
 	buf[0] = 0x31;
 	buf[1] = (uint8_t) (length - 2);
 	return length;
@@ -101,9 +101,9 @@ configuration(uint8_t * buf)
 {
 	size_t length = 2;
 
-	length = derPut(buf, length, "bd", 0);          /* backoff delay */
-	length = derPut(buf, length, "gp", 0);          /* grace period */
-	length = derPut(buf, length, "mua", 10);        /* maximum unlock attempts */
+	length = derPut(buf, length, "bd", 0);
+	length = derPut(buf, length, "gp", 0);
+	length = derPut(buf, length, "mua", 10);
 	buf[0] = 0x31;
 	buf[1] = (uint8_t) (length - 2);
 	return length;
@@ -319,7 +319,6 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 void
 MiniAppleKeyStoreStart(void)
 {
-	/* user space looks for it by class, and by the path IOService:/IOResources/AppleKeyStore */
 	IOService * resources = IOService::getResourceService();
 	AppleKeyStore * store = OSTypeAlloc(AppleKeyStore);
 

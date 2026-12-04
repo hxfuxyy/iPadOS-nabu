@@ -28,9 +28,9 @@
 #define SPMI_DROPPED            0x8
 
 struct spmi_peripheral {
-	uint16_t id;                    /* slave << 8 | peripheral */
+	uint16_t id;
 	uint8_t reg[256];
-	bool silent;                    /* nobody at that address: a transfer fails */
+	bool silent;
 	/* a write the test wants to see or to change; NULL: the register takes the value */
 	void (*written)(struct spmi_peripheral *p, uint8_t reg, uint8_t value);
 	/* called before a read is answered: a test that wants a register to hold something for exactly one read */
@@ -39,20 +39,19 @@ struct spmi_peripheral {
 };
 
 static struct spmi_model {
-	uint32_t core, cnfg, observer, channels;        /* observer: this system's part of the block */
-	uint32_t channel_map;           /* version 8: where its table of channels is (its cnfg a word a channel, its observer
-	                                 * and write channels closer together); 0: version 5 */
+	uint32_t core, cnfg, observer, channels;
+	uint32_t channel_map;
 	uint32_t version, ee;
-	uint32_t says_channels;         /* what the arbiter says of its number of channels, if not the model's own */
+	uint32_t says_channels;
 	uint32_t map[SPMI_CHANNELS], owner[SPMI_CHANNELS];
 	struct spmi_peripheral *peripheral[SPMI_PERIPHERALS];
-	uint32_t status[SPMI_CHANNELS], data0[SPMI_CHANNELS], data1[SPMI_CHANNELS];     /* a channel's read */
-	uint32_t wstatus[SPMI_CHANNELS], wdata0[SPMI_CHANNELS];                         /* ... and its write */
+	uint32_t status[SPMI_CHANNELS], data0[SPMI_CHANNELS], data1[SPMI_CHANNELS];
+	uint32_t wstatus[SPMI_CHANNELS], wdata0[SPMI_CHANNELS];
 	unsigned transfers, writes, denied;
-	unsigned elsewhere;             /* accesses where nothing of the arbiter is, and commands that are none */
-	unsigned past_the_table;        /* reads of a channel's entry past the number the arbiter says it has */
-	bool deaf;                      /* the arbiter takes commands and never ends one */
-	unsigned drop_reads, drop_writes;       /* so many of the next reads, of the next writes, dropped (not made) */
+	unsigned elsewhere;
+	unsigned past_the_table;
+	bool deaf;
+	unsigned drop_reads, drop_writes;
 	pthread_mutex_t lock;
 } spmi = { .version = 0x50000000, .lock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -195,13 +194,11 @@ spmi_model_rd(uintptr_t address)
 static inline void
 spmi_model_wr(uintptr_t address, uint32_t value)
 {
-	/* (version 8: the observer 0x20 a channel, the write channels 0x200) */
 	uint32_t observer_channel = spmi.channel_map ? 0x20 : 0x80, write_channel = spmi.channel_map ? 0x200 : 0x10000;
 
 	pthread_mutex_lock(&spmi.lock);
 	if (address >= spmi.observer && address < spmi.observer + observer_channel * SPMI_CHANNELS &&
 	    (address - spmi.observer) % observer_channel == 0) {
-		/* a system's read: "count bytes from register reg on" */
 		uint32_t channel = (uint32_t)(address - spmi.observer) / observer_channel, reg = value >> 4 & 0xff, count = (value & 7) + 1;
 		struct spmi_peripheral *p = spmi_peripheral_of(channel);
 		uint8_t bytes[8] = { 0 };
@@ -235,7 +232,6 @@ spmi_model_wr(uintptr_t address, uint32_t value)
 		if (reg == 0x10) {
 			spmi.wdata0[channel] = value;
 		} else if (reg == 0x00 && !(value & 1u << 27) && (value & 7) == 0) {
-			/* a write of one byte, by the system the channel is of */
 			spmi.transfers++;
 			if (spmi.deaf) {
 				spmi.wstatus[channel] = 0;
@@ -270,4 +266,4 @@ spmi_model_wr(uintptr_t address, uint32_t value)
 	pthread_mutex_unlock(&spmi.lock);
 }
 
-#endif /* SPMI_MODEL_H */
+#endif

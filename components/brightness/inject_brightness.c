@@ -77,8 +77,6 @@ number_of(CFTypeRef value, double *out)
 	if (CFGetTypeID(value) == CFNumberGetTypeID()) {
 		return CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, out);
 	}
-	/* iOS 27's slider sends DisplayBrightness as a dictionary (the level beside a transaction's own keys): its number is
-	 * the entry whose key names the brightness or the value */
 	if (CFGetTypeID(value) == CFDictionaryGetTypeID()) {
 		static const char *const names[] = { "DisplayBrightness", "Brightness", "brightness", "Value", "value", "Level", "level" };
 		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -116,7 +114,6 @@ trace_key(const char *what, int which, CFTypeRef key, CFTypeRef value)
 	} else {
 		char kind[256] = "";
 		if (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
-			/* say what the dictionary holds, so its keys can be read off the log */
 			CFStringRef text = CFCopyDescription(value);
 			if (text != NULL) {
 				CFStringGetCString(text, kind, sizeof(kind), kCFStringEncodingUTF8);
@@ -143,8 +140,6 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 
 		write_value("hw.backlight.level", level < 0 ? 0 : level > 1000 ? 1000 : level);
 	} else if (key_is(key, CFSTR("DisplayBrightnessAuto"))) {
-		/* automatic brightness follows the light sensor, and there is none yet (the SLPI's): the kernel's automatic
-		 * level would sit at its floor and leave the panel dim, so the panel follows the slider whatever iOS asks */
 		(void)number;
 		write_value("hw.backlight.auto", 0);
 	}
@@ -173,8 +168,6 @@ from_kernel(CFTypeRef key)
 		}
 		return CFRetain(value ? kCFBooleanTrue : kCFBooleanFalse);
 	}
-	/* the slider in Control Center and Settings is enabled only when CoreBrightness says it can control the panel:
-	 * it can, through the kernel, whenever the kernel has a backlight that writes */
 	if (key_is(key, CFSTR("CBBrightnessControlAvailable"))) {
 		if (!read_value("hw.backlight.level", &value)) {
 			return NULL;
@@ -255,7 +248,7 @@ hook(int which)
 	char set_types[32] = "?", copy_types[32] = "?", line[256];
 
 	if (cls == NULL) {
-		return;                 /* (this process has not got that half, or not yet) */
+		return;
 	}
 	looked[which] = true;
 	if (set != NULL && types_of(set, set_types, sizeof(set_types)) &&

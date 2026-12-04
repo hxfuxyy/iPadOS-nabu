@@ -11,36 +11,34 @@
 #define WCN3990_HTT_RX_MSDU_END 48u
 #define WCN3990_HTT_RX_PAYLOAD 360u
 #define WCN3990_HTT_RX_DONE (1u << 31)
-#define WCN3990_HTT_FRAG_DESC_SIZE 72u /* five TSO words, four flag bytes, six 8-byte fragments */
+#define WCN3990_HTT_FRAG_DESC_SIZE 72u
 
 static inline void
 wcn3990_htt_bank_command(uint8_t out[WCN3990_HTT_BANK_CMD_SIZE], uint64_t iova)
 {
 	memset(out, 0, WCN3990_HTT_BANK_CMD_SIZE);
-	out[0] = 6; /* FRAG_DESC_BANK_CFG, queue-state DMA disabled */
-	out[2] = 1; /* bank count */
+	out[0] = 6;
+	out[2] = 1;
 	out[3] = WCN3990_HTT_FRAG_DESC_SIZE;
 	wcn3990_wmi_put32(out + 4, (uint32_t)iova);
 	wcn3990_wmi_put32(out + 8, (uint32_t)(iova >> 32));
 	wcn3990_wmi_put32(out + 36, (WCN3990_WMI_MSDUS - 1) << 16);
-	out[60] = 1; /* queue-state record size, as in ath10k */
+	out[60] = 1;
 }
 
 static inline void
 wcn3990_htt_ring_command(uint8_t out[WCN3990_HTT_RING_CMD_SIZE], uint32_t index, uint32_t ring,
     uint16_t entries, uint16_t fill, uint16_t buffer_size)
 {
-	/* Offsets in dwords, in HTT order. */
 	const uint8_t offsets[] = { 74, WCN3990_HTT_RX_PAYLOAD / 4, 27, 37, 4, 26,
 		WCN3990_HTT_RX_MSDU_START / 4, WCN3990_HTT_RX_MSDU_END / 4, WCN3990_HTT_RX_ATTENTION / 4, 2 };
 	memset(out, 0, WCN3990_HTT_RING_CMD_SIZE);
-	out[0] = 2; /* RX_RING_CFG */
-	out[1] = 1; /* a single ring */
+	out[0] = 2;
+	out[1] = 1;
 	wcn3990_wmi_put32(out + 4, index);
 	wcn3990_wmi_put32(out + 12, ring);
 	wcn3990_wmi_put32(out + 20, (uint32_t)entries | (uint32_t)buffer_size << 16);
-	/* Request descriptor fields and unicast/multicast data. Scan management
-	 * frames come over WMI. */
+
 	wcn3990_wmi_put32(out + 24, 0x0fffu | (uint32_t)fill << 16);
 	for (unsigned i = 0; i < sizeof(offsets); i++) {
 		out[28 + i * 2] = offsets[i];
@@ -75,15 +73,15 @@ wcn3990_htt_data_command(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, ui
 	unsigned copied = length < 50 ? length : 50;
 	unsigned prefix = (copied + 3) & ~3u;
 	memset(out, 0, WCN3990_HTT_DATA_HEADER + prefix);
-	out[0] = 1; /* TX_FRM */
-	out[1] = 2u << 5; /* Ethernet packet type. Firmware supplies the 802.11 header. */
-	uint16_t flags = vdev | (16u << 6) | (1u << 11); /* Non-QoS TID, no host inspection. */
+	out[0] = 1;
+	out[1] = 2u << 5;
+	uint16_t flags = vdev | (16u << 6) | (1u << 11);
 	out[2] = (uint8_t)flags;
 	out[3] = (uint8_t)(flags >> 8);
 	wcn3990_wmi_put32(out + 4, length | (uint32_t)id << 16);
 	wcn3990_wmi_put32(out + 8, (uint32_t)fragment);
 	wcn3990_wmi_put32(out + 12, (uint32_t)(fragment >> 32));
-	wcn3990_wmi_put32(out + 16, 0xffff); /* Let the firmware select the peer; home channel. */
+	wcn3990_wmi_put32(out + 16, 0xffff);
 	memcpy(out + WCN3990_HTT_DATA_HEADER, ethernet, copied);
 	return WCN3990_HTT_DATA_HEADER + prefix;
 }
@@ -156,7 +154,7 @@ wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned le
 	unsigned header;
 	if (format == 1) {
 		static const uint8_t snap[] = { 0xaa, 0xaa, 3, 0, 0 };
-		header = 32; /* three-address native Wi-Fi header and LLC/SNAP */
+		header = 32;
 		if (length < header || frame[0] != 0x08 || (frame[1] & 0xc7) != 2 || (frame[22] & 15) != 0 ||
 		    memcmp(frame + 10, bssid, 6) != 0 || memcmp(frame + 24, snap, sizeof(snap)) != 0 ||
 		    (frame[29] != 0 && frame[29] != 0xf8)) {

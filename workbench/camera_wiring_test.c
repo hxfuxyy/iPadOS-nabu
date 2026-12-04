@@ -101,7 +101,7 @@ struct fake_lock hakios_smmu_lock = { PTHREAD_MUTEX_INITIALIZER };
 #include "board/camera.c"
 #undef printf
 
-uint64_t loader_recording[3];          /* (the loader's, where the driver says which memory holds a recording) */
+uint64_t loader_recording[3];
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -216,7 +216,6 @@ clock_plan(void)
 		    rcgs[i].source, rcgs[i].divider);
 	}
 	CHECK(accesses == 0, "no register touched: %u", accesses);
-	/* a PLL0 that makes none of those rates, and a PLL2 that makes no 24 MHz: refused, with the rate */
 	board = board_to_change();
 	board->camera.pll0_config[0] = 0x30;
 	board->camera.pll0_config[2] = 0;

@@ -63,7 +63,7 @@ dpu_walk_s1(uint64_t iova, uint32_t tcr, uint32_t tcr2, uint64_t ttbr0, uint64_t
             if (!output) return DPU_WALK_BAD;
             table = output;
             index_mask = 511;
-            user &= !(walk.pte & (1ull << 61)); /* APTable prohibits EL0 */
+            user &= !(walk.pte & (1ull << 61));
             continue;
         }
         if (level == 0 || (level == 3 && !(walk.pte & 2)) ||

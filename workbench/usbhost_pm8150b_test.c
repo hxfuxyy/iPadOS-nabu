@@ -24,7 +24,7 @@ model_read(void *context, uint8_t reg, uint8_t *bytes, uint32_t count)
 	if (reg >= PDPHY_RX_BUFFER) {
 		model->payload_reads++;
 		if (model->replace_payload && model->payload_reads == 2) {
-			model->reg[PDPHY_RX_BUFFER + 1] ^= 2; /* different message ID */
+			model->reg[PDPHY_RX_BUFFER + 1] ^= 2;
 		}
 		if (model->clear_token) {
 			model->reg[PDPHY_RX_ACK] = 0;
@@ -65,8 +65,8 @@ test_typec(void)
 	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0) == TYPEC_PARTNER_SOURCE);
 	assert(typec_attachment(source, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
 	assert(typec_attachment(source | TYPEC_CC2, TYPEC_SRC_RD_RA | (1u << 5)) == TYPEC_PARTNER_SINK);
-	assert(typec_attachment(source, 1) == TYPEC_ACCESSORY); /* Ra/Ra */
-	assert(typec_attachment(source, 0x10) == TYPEC_ACCESSORY); /* debug */
+	assert(typec_attachment(source, 1) == TYPEC_ACCESSORY);
+	assert(typec_attachment(source, 0x10) == TYPEC_ACCESSORY);
 	assert(typec_attachment(source | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_OPEN) == TYPEC_FAULT);
 	assert(typec_attachment(TYPEC_WATER, 0) == TYPEC_FAULT);
 }
@@ -94,7 +94,7 @@ test_source_caps(void)
 	unsigned mv, ma;
 	put_pdo(&model, 0, (100u << 10) | 300u | (1u << 29));
 	put_pdo(&model, 1, (180u << 10) | 200u);
-	put_pdo(&model, 2, 3u << 30); /* APDO */
+	put_pdo(&model, 2, 3u << 30);
 	assert(pd_peek(model_read, &model, &frame) == PD_FRAME && frame.length == 14);
 	assert(model.payload_reads == 4);
 	assert(model.reg[PDPHY_RX_ACK] == 1);
@@ -110,10 +110,10 @@ static void
 test_capture(void)
 {
 	struct pd_frame frame;
-	struct pd_model model = pending_frame(0x0186); /* PS_RDY */
+	struct pd_model model = pending_frame(0x0186);
 	assert(pd_peek(model_read, &model, &frame) == PD_FRAME && pd_header(&frame) == 0x0186);
 	assert(!pd_source_caps(pd_header(&frame)));
-	assert(!pd_source_caps(0x1081)); /* sink role */
+	assert(!pd_source_caps(0x1081));
 	model = pending_frame(0x7181);
 	assert(pd_peek(model_read, &model, &frame) == PD_FRAME && frame.length == PD_MAX_FRAME);
 	assert(model.payload_reads == 8);
@@ -122,8 +122,8 @@ test_capture(void)
 	model = pending_frame(0x1181);
 	model.reg[PDPHY_RX_SIZE] = 1;
 	assert(pd_peek(model_read, &model, &frame) == PD_NO_FRAME && frame.length == 0);
-	model = pending_frame(0x0183); /* Accept */
-	model.reg[PDPHY_RX_STATUS] = 1; /* SOP prime */
+	model = pending_frame(0x0183);
+	model.reg[PDPHY_RX_STATUS] = 1;
 	assert(pd_peek(model_read, &model, &frame) == PD_NO_FRAME && model.payload_reads == 0);
 	model.reg[PDPHY_RX_STATUS] = 0;
 	model.reg[PDPHY_FRAME_FILTER] = 0;

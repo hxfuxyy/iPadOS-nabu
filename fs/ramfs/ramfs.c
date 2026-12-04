@@ -47,7 +47,7 @@
 #include <sys/xattr.h>
 #include <uuid/uuid.h>
 #include <vfs/vfs_support.h>
-#include <miscfs/fifofs/fifo.h>          /* (after sys/vnode_internal.h: it needs vfs_context_t) */
+#include <miscfs/fifofs/fifo.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
 
@@ -61,15 +61,15 @@ struct ramfs_node;
 struct ramfs_dirent {
 	TAILQ_ENTRY(ramfs_dirent) rd_link;
 	struct ramfs_node *rd_node;
-	char              *rd_name;             /* rd_namelen bytes and a terminator */
+	char              *rd_name;
 	uint32_t           rd_namelen;
-	uint64_t           rd_cookie;           /* where readdir finds it: the directory's count of entries made */
+	uint64_t           rd_cookie;
 };
 
 /* An extended attribute: Darwin keeps container metadata, ACLs and much else in them. */
 struct ramfs_xattr {
 	TAILQ_ENTRY(ramfs_xattr) rx_link;
-	char   *rx_name;                        /* rx_namelen bytes and a terminator */
+	char   *rx_name;
 	size_t  rx_namelen;
 	void   *rx_data;
 	size_t  rx_size;
@@ -79,40 +79,40 @@ struct ramfs_node {
 	struct ramfs_mount *rn_mount;
 	uint64_t            rn_ino;
 	enum vtype          rn_type;
-	uint32_t            rn_mode;            /* permission bits only */
+	uint32_t            rn_mode;
 	uid_t               rn_uid;
 	gid_t               rn_gid;
 	uint32_t            rn_bsdflags;
-	uint32_t            rn_dpclass;         /* data protection class: a label only, nothing is encrypted */
+	uint32_t            rn_dpclass;
 	uint32_t            rn_nlink;
 	uint32_t            rn_state;
 	vnode_t             rn_vp;
 	uint32_t            rn_vid;
 	struct timespec     rn_atime, rn_mtime, rn_ctime, rn_btime;
-	uint64_t            rn_size;            /* file: bytes; symlink: target length */
+	uint64_t            rn_size;
 
 	/* directory */
-	struct ramfs_node  *rn_parent;          /* NULL once the directory has been removed */
-	TAILQ_HEAD(, ramfs_dirent) rn_entries;  /* in the order they were made: their cookies rising */
+	struct ramfs_node  *rn_parent;
+	TAILQ_HEAD(, ramfs_dirent) rn_entries;
 	uint32_t            rn_nentries;
-	uint64_t            rn_cookies;         /* entries ever made in it; the next one's cookie is this and 2 */
+	uint64_t            rn_cookies;
 
 	/* regular file */
-	void              **rn_pages;           /* rn_nslots slots; NULL is a hole that reads as zeros */
+	void              **rn_pages;
 	uint64_t            rn_nslots;
-	uint64_t            rn_nalloc;          /* pages actually allocated */
-	bool                rn_mapped_write;    /* has been mapped writable: the page cache may be ahead of us */
+	uint64_t            rn_nalloc;
+	bool                rn_mapped_write;
 
 	/* symlink */
 	char               *rn_target;
 
-	struct ramfs_node  *rn_hnext;           /* the next node in rm_hash's chain */
+	struct ramfs_node  *rn_hnext;
 	bool                rn_hashed;
 
 	TAILQ_HEAD(, ramfs_xattr) rn_xattrs;
 };
-#define RAMFS_N_CREATING        0x1         /* a thread is in vnode_create() for this node */
-#define RAMFS_N_WANTED          0x2         /* somebody sleeps on the node */
+#define RAMFS_N_CREATING        0x1
+#define RAMFS_N_WANTED          0x2
 
 struct ramfs_mount {
 	mount_t             rm_mp;
@@ -120,17 +120,17 @@ struct ramfs_mount {
 	struct ramfs_node  *rm_root;
 	uint64_t            rm_next_ino;
 	uint64_t            rm_nodes;
-	uint64_t            rm_pages;           /* file pages in use */
+	uint64_t            rm_pages;
 	uint64_t            rm_max_pages;
 	uint64_t            rm_alloc_failures;
-	struct ramfs_node **rm_hash;            /* every node by its number, for vfs_vget */
+	struct ramfs_node **rm_hash;
 };
 
-#define RAMFS_HASH_SIZE         4096u       /* chains, a power of two */
+#define RAMFS_HASH_SIZE         4096u
 
 /* file pages in use on all the mounts together (each mount has its own lock): for the kernel's memory report */
 _Atomic uint64_t ramfs_pages_in_use;
-extern unsigned int vm_page_free_count;      /* osfmk/vm/vm_resident.c, for a refusal's line */
+extern unsigned int vm_page_free_count;
 
 #define RAMFS_MP(mp)    ((struct ramfs_mount *)vfs_fsprivate(mp))
 #define RAMFS_NODE(vp)  ((struct ramfs_node *)vnode_fsnode(vp))
@@ -153,12 +153,7 @@ ramfs_node_alloc(struct ramfs_mount *rm, enum vtype type, struct vnode_attr *vap
 	node->rn_mount = rm;
 	node->rn_type = type;
 	node->rn_mode = type == VLNK ? 0755 : (type == VDIR ? 0755 : 0644);
-	/*
-	 * hakios: a protection class for every file, D (none) unless one is asked for. Darwin 26 checks the
-	 * class of what it stores (PosterBoard's data store must be NSFileProtectionNone throughout, and
-	 * migrates it there when it is not); without one the check fails, setting it fails, and the
-	 * wallpaper store is never made. The class is kept and told, nothing is encrypted.
-	 */
+
 	node->rn_dpclass = PROTECTION_CLASS_D;
 	node->rn_atime = node->rn_mtime = node->rn_ctime = node->rn_btime = now;
 	TAILQ_INIT(&node->rn_entries);
@@ -289,7 +284,6 @@ ramfs_page_alloc(bool wait)
 		kr = kmem_alloc(kernel_map, &addr, PAGE_SIZE, flags | KMA_DATA_SHARED, VM_KERN_MEMORY_FILE);
 	}
 	if (kr != KERN_SUCCESS) {
-		/* Which refusal it was: no page (the free list), or no room in the kernel's data ranges. */
 		uint32_t n = os_atomic_inc(&refusals, relaxed);
 		if ((n & (n - 1)) == 0) {
 			printf("ramfs: kmem_alloc refused a page (%u total): kern_return %d, waiting %d, free pages %u\n",
@@ -350,7 +344,7 @@ ramfs_reserve_slots(struct ramfs_mount *rm, struct ramfs_node *node, uint64_t in
 		if (slots == NULL) {
 			return;
 		}
-		kfree_type(void *, want, slots);        /* it grew meanwhile: look again */
+		kfree_type(void *, want, slots);
 	}
 }
 
@@ -484,7 +478,7 @@ static void
 ramfs_dir_add(struct ramfs_node *dir, struct ramfs_dirent *de, struct ramfs_node *node)
 {
 	de->rd_node = node;
-	de->rd_cookie = 2 + dir->rn_cookies++;  /* (0 and 1 are . and ..) */
+	de->rd_cookie = 2 + dir->rn_cookies++;
 	TAILQ_INSERT_TAIL(&dir->rn_entries, de, rd_link);
 	dir->rn_nentries++;
 	ramfs_touch(dir, true);
@@ -527,12 +521,11 @@ ramfs_vget_locked(struct ramfs_mount *rm, struct ramfs_node *node, vnode_t dvp, 
 			*vpp = vp;
 			return 0;
 		}
-		/* being reclaimed: give it a moment */
+
 		tsleep(rm, PINOD, "ramfs_reclaim", 1);
 		return EAGAIN;
 	}
 
-	/* The CREATING mark keeps the node in place: nobody can unlink what they cannot get a vnode for. */
 	node->rn_state |= RAMFS_N_CREATING;
 	lck_mtx_unlock(&rm->rm_lock);
 
@@ -543,7 +536,7 @@ ramfs_vget_locked(struct ramfs_mount *rm, struct ramfs_node *node, vnode_t dvp, 
 	param.vnfs_dvp = dvp;
 	param.vnfs_fsnode = node;
 #if FIFO && SOCKETS
-	/* a named pipe: fifofs does its opening, reading and writing; its attributes and its end are ramfs' */
+
 	param.vnfs_vops = node->rn_type == VFIFO ? ramfs_fifoop_p : ramfs_vnodeop_p;
 #else
 	param.vnfs_vops = ramfs_vnodeop_p;
@@ -551,7 +544,7 @@ ramfs_vget_locked(struct ramfs_mount *rm, struct ramfs_node *node, vnode_t dvp, 
 	param.vnfs_markroot = (node == rm->rm_root);
 	param.vnfs_filesize = node->rn_type == VREG ? (off_t)node->rn_size : 0;
 	param.vnfs_cnp = cnp;
-	/* names change under rename and unlink at any time: keep them out of the name cache */
+
 	param.vnfs_flags = VNFS_NOCACHE | VNFS_CANTCACHE;
 	error = vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &param, &vp);
 
@@ -610,8 +603,7 @@ ramfs_grow_slots(struct ramfs_node *node, uint64_t index, bool can_wait)
 		    node->rn_ino, index, want, want * sizeof(void *));
 		return can_wait ? ENOMEM : ENOSPC;
 	}
-	/* Another writer may have grown the table while the lock was dropped.
-	 * The vnode keeps the node alive; copy the current table, never a snapshot. */
+
 	if (index < node->rn_nslots) {
 		kfree_type(void *, want, slots);
 		return 0;
@@ -642,7 +634,6 @@ ramfs_store(struct ramfs_node *node, uint64_t off, const void *src, size_t len, 
 	}
 	if (node->rn_pages[index] == NULL) {
 		if (*spare == NULL || rm->rm_pages >= rm->rm_max_pages) {
-			/* Count every failure without flooding the console under pressure. */
 			uint64_t failures = ++rm->rm_alloc_failures;
 			if ((failures & (failures - 1)) == 0) {
 				printf("ramfs: page allocation failed (%llu total): inode %llu, offset %llu, spare %p, pages %llu/%llu\n",
@@ -716,14 +707,13 @@ ramfs_refresh_cache(vnode_t vp, struct ramfs_node *node, uint64_t start, uint64_
 		int flags = 0;
 
 		if (ubc_page_op(vp, (off_t)page, 0, NULL, &flags) != KERN_SUCCESS) {
-			continue;                       /* not in the page cache: the next page-in fetches it */
+			continue;
 		}
 		if (ubc_create_upl_kernel(vp, (off_t)page, PAGE_SIZE, &upl, &pl, UPL_SET_LITE | UPL_WILL_MODIFY,
 		    VM_KERN_MEMORY_FILE) != KERN_SUCCESS || upl == NULL) {
 			continue;
 		}
 		if (!upl_page_present(pl, 0) || ubc_upl_map(upl, &addr) != KERN_SUCCESS) {
-			/* (gone meanwhile: the page the request made is thrown away again) */
 			ubc_upl_abort_range(upl, 0, PAGE_SIZE, UPL_ABORT_FREE_ON_EMPTY);
 			continue;
 		}
@@ -789,7 +779,7 @@ ramfs_lookup(struct vnop_lookup_args *ap)
 		}
 		if (target == NULL) {
 			lck_mtx_unlock(&rm->rm_lock);
-			/* a name that may be created: tell VFS to go ahead (unless the directory itself is gone) */
+
 			if (!dotdot && dir->rn_nlink != 0 && (cnp->cn_flags & ISLASTCN) &&
 			    (cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME)) {
 				return EJUSTRETURN;
@@ -825,7 +815,7 @@ ramfs_make(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct vnode_at
 	lck_mtx_lock(&rm->rm_lock);
 	rm->rm_nodes++;
 	if (dir->rn_nlink == 0) {
-		error = ENOENT;         /* the directory has been removed */
+		error = ENOENT;
 	} else if (ramfs_dir_find(dir, cnp->cn_nameptr, (size_t)cnp->cn_namelen) != NULL) {
 		error = EEXIST;
 	} else {
@@ -848,7 +838,6 @@ ramfs_make(vnode_t dvp, vnode_t *vpp, struct componentname *cnp, struct vnode_at
 	}
 	ramfs_dir_add(dir, de, node);
 
-	/* a fresh node has no vnode and no other suitor: this cannot ask for a retry */
 	error = ramfs_vget_locked(rm, node, dvp, cnp, vpp);
 	if (error) {
 		lck_mtx_lock(&rm->rm_lock);
@@ -923,7 +912,7 @@ ramfs_remove(struct vnop_remove_args *ap)
 	node->rn_nlink--;
 	ramfs_touch(node, false);
 	lck_mtx_unlock(&rm->rm_lock);
-	/* with no links left the node goes away when its vnode does: see ramfs_inactive() */
+
 	return 0;
 }
 
@@ -1016,7 +1005,6 @@ ramfs_rename(struct vnop_rename_args *ap)
 		goto out;
 	}
 	if (node->rn_type == VDIR) {
-		/* a directory cannot move into itself or below itself */
 		for (struct ramfs_node *up = tdir; up != NULL; up = (up == rm->rm_root) ? NULL : up->rn_parent) {
 			if (up == node) {
 				error = EINVAL;
@@ -1025,7 +1013,6 @@ ramfs_rename(struct vnop_rename_args *ap)
 		}
 	}
 	if (tde != NULL && tde->rd_node == node) {
-		/* two names of the same file: POSIX wants the rename to do nothing */
 		goto out;
 	}
 
@@ -1126,7 +1113,7 @@ ramfs_renamex(struct vnop_renamex_args *ap)
 		error = ENOENT;
 		goto out;
 	}
-	/* neither may end up inside itself */
+
 	for (struct ramfs_node *up = tdir; fnode->rn_type == VDIR && up != NULL; up = (up == rm->rm_root) ? NULL : up->rn_parent) {
 		if (up == fnode) {
 			error = EINVAL;
@@ -1216,10 +1203,7 @@ ramfs_getattr(struct vnop_getattr_args *ap)
 	VATTR_RETURN(vap, va_dataprotect_class, node->rn_dpclass);
 	if (node->rn_type == VDIR && node->rn_parent != NULL) {
 		VATTR_RETURN(vap, va_parentid, node->rn_parent->rn_ino);
-		/*
-		 * And its name, from its entry in the parent: what the kernel asks for to make a path out of a
-		 * number alone (fsgetpath() of a vnode vfs_vget made, which has no name of its own).
-		 */
+
 		if (VATTR_IS_ACTIVE(vap, va_name) && vap->va_name != NULL && node != rm->rm_root) {
 			struct ramfs_dirent *de;
 
@@ -1253,15 +1237,14 @@ ramfs_setattr(struct vnop_setattr_args *ap)
 		if (node->rn_type != VREG) {
 			return EINVAL;
 		}
-		/* what a mapping changed must reach us before the size moves under it */
+
 		ramfs_sync_mapping(vp, node);
 	}
 
 	lck_mtx_lock(&rm->rm_lock);
 	if (VATTR_IS_ACTIVE(vap, va_data_size)) {
 		size = vap->va_data_size;
-		/* A shared mapping cannot extend EOF. Reserve its pointer table here,
-		 * while sleeping is possible, so pageout needs no large allocation. */
+
 		if (size > node->rn_size) {
 			int error = ramfs_grow_slots(node, (size - 1) / PAGE_SIZE, true);
 			if (error) {
@@ -1272,7 +1255,7 @@ ramfs_setattr(struct vnop_setattr_args *ap)
 		ramfs_resize(node, size);
 		resized = true;
 		VATTR_SET_SUPPORTED(vap, va_data_size);
-		/* (cut or grown by anybody but root: as a write, no longer run as its owner or its group) */
+
 		if (!VATTR_IS_ACTIVE(vap, va_mode) && !kauth_cred_issuser(vfs_context_ucred(ap->a_context))) {
 			node->rn_mode &= ~(S_ISUID | S_ISGID);
 		}
@@ -1414,7 +1397,6 @@ ramfs_write(struct vnop_write_args *ap)
 		error = ramfs_store(node, off, bounce, len, &spare, true);
 		lck_mtx_unlock(&rm->rm_lock);
 		if (error) {
-			/* nothing of this piece was stored: hand it back to the caller's count */
 			uio_setoffset(uio, (off_t)off);
 			uio_setresid(uio, uio_resid(uio) + (user_ssize_t)len);
 			break;
@@ -1430,10 +1412,7 @@ ramfs_write(struct vnop_write_args *ap)
 
 		lck_mtx_lock(&rm->rm_lock);
 		ramfs_touch(node, true);
-		/*
-		 * Written by anybody but root: no longer run as its owner or its group. What was changed may not be what
-		 * was made set-user-ID (HFS, APFS and UFS do the same on a write; a truncate does it in ramfs_setattr).
-		 */
+
 		if ((node->rn_mode & (S_ISUID | S_ISGID)) && !kauth_cred_issuser(vfs_context_ucred(ap->a_context))) {
 			node->rn_mode &= ~(S_ISUID | S_ISGID);
 		}
@@ -1443,11 +1422,11 @@ ramfs_write(struct vnop_write_args *ap)
 		if (new_size != old_size) {
 			(void)ubc_setsize(vp, (off_t)new_size);
 		}
-		/* cached pages of the range are stale now: brought up to date in place */
+
 		if (ubc_pages_resident(vp)) {
 			ramfs_refresh_cache(vp, node, start, (uint64_t)uio_offset(uio));
 		}
-		/* a partial write is a success */
+
 		if (error == ENOSPC || error == ENOMEM) {
 			error = 0;
 		}
@@ -1465,7 +1444,7 @@ ramfs_readdir(struct vnop_readdir_args *ap)
 	struct ramfs_node *dir = RAMFS_NODE(vp);
 	struct ramfs_mount *rm = dir->rn_mount;
 	struct ramfs_dirent *de;
-	off_t start = uio_offset(uio), pos = 0;     /* (positions are cookies: . 0, .. 1, an entry its own) */
+	off_t start = uio_offset(uio), pos = 0;
 	size_t room = (size_t)MIN((user_ssize_t)PAGE_SIZE, uio_resid(uio));
 	size_t used = 0;
 	uint32_t entry = 0;
@@ -1479,15 +1458,11 @@ ramfs_readdir(struct vnop_readdir_args *ap)
 	if (dir->rn_type != VDIR) {
 		return ENOTDIR;
 	}
-	/* the entries are collected under the lock and copied out after it is dropped */
+
 	buf = kalloc_data(PAGE_SIZE, Z_WAITOK | Z_NOFAIL);
 
 	lck_mtx_lock(&rm->rm_lock);
-	/*
-	 * A position is where an entry stays for as long as it is there: entries removed before it do not move it.
-	 * A byte count from the first entry would: a program that removes what it has read, reading on, would pass
-	 * over as many entries as it removed.
-	 */
+
 	de = TAILQ_FIRST(&dir->rn_entries);
 	for (;; entry++) {
 		struct dirent d;
@@ -1521,7 +1496,7 @@ ramfs_readdir(struct vnop_readdir_args *ap)
 		d.d_reclen = (uint16_t)RAMFS_DIRSIZ(d.d_namlen);
 		if (pos >= start) {
 			if (used + d.d_reclen > room) {
-				break;                  /* (the next read begins with this one: pos) */
+				break;
 			}
 			memcpy(d.d_name, name, d.d_namlen);
 			memcpy(buf + used, &d, d.d_reclen);
@@ -1530,7 +1505,7 @@ ramfs_readdir(struct vnop_readdir_args *ap)
 		}
 	}
 	if (eof) {
-		pos = (off_t)(2 + dir->rn_cookies);     /* (past every entry there is, and any made later is after it) */
+		pos = (off_t)(2 + dir->rn_cookies);
 	}
 	lck_mtx_unlock(&rm->rm_lock);
 
@@ -1557,7 +1532,7 @@ ramfs_readlink(struct vnop_readlink_args *ap)
 	if (node->rn_type != VLNK) {
 		return EINVAL;
 	}
-	/* a symlink never changes after it is made */
+
 	return uiomove(node->rn_target, (int)node->rn_size, ap->a_uio);
 }
 
@@ -1692,7 +1667,7 @@ ramfs_pagein(struct vnop_pagein_args *ap)
 		if (valid != 0) {
 			ubc_upl_commit_range(upl, ap->a_pl_offset, valid, UPL_COMMIT_CLEAR_DIRTY | UPL_COMMIT_FREE_ON_EMPTY);
 		}
-		/* pages wholly past the end of the file do not exist */
+
 		if (valid < size) {
 			ubc_upl_abort_range(upl, ap->a_pl_offset + valid, size - valid, UPL_ABORT_ERROR | UPL_ABORT_FREE_ON_EMPTY);
 		}
@@ -1730,7 +1705,7 @@ ramfs_pageout(struct vnop_pageout_args *ap)
 	for (upl_size_t done = 0; done < size && off + done < node->rn_size && !error; done += PAGE_SIZE) {
 		size_t len = (size_t)MIN((uint64_t)PAGE_SIZE, node->rn_size - (off + done));
 		uint64_t index = (off + done) / PAGE_SIZE;
-		/* this may be the pageout daemon looking for memory: never wait for more of it here */
+
 		void *spare = index < node->rn_nslots && node->rn_pages[index] != NULL ? NULL : ramfs_page_alloc(false);
 
 		error = ramfs_store(node, off + done, (const void *)(addr + done), len, &spare, false);
@@ -1746,7 +1721,6 @@ ramfs_pageout(struct vnop_pageout_args *ap)
 
 	if (commit) {
 		if (error) {
-			/* the pages stay dirty and will be offered again */
 			ubc_upl_abort_range(upl, ap->a_pl_offset, size, UPL_ABORT_FREE_ON_EMPTY);
 		} else {
 			ubc_upl_commit_range(upl, ap->a_pl_offset, size, UPL_COMMIT_CLEAR_DIRTY | UPL_COMMIT_FREE_ON_EMPTY);
@@ -1791,7 +1765,6 @@ ramfs_getxattr(struct vnop_getxattr_args *ap)
 			if ((size_t)uio_resid(ap->a_uio) < size) {
 				error = ERANGE;
 			} else if (size != 0) {
-				/* copied out after the lock is dropped: the attribute may be replaced meanwhile */
 				copy = kalloc_data(size, Z_NOWAIT);
 				if (copy == NULL) {
 					error = ENOMEM;
@@ -2045,12 +2018,7 @@ ramfs_mount(mount_t mp, __unused vnode_t devvp, __unused user_addr_t data, __unu
 	lck_mtx_init(&rm->rm_lock, &ramfs_lck_grp, LCK_ATTR_NULL);
 	rm->rm_mp = mp;
 	rm->rm_next_ino = RAMFS_ROOT_INO + 1;
-	/*
-	 * A runaway writer must not be able to take the whole machine: half of memory at most (pages are taken
-	 * only as files are written). A quarter was too little once /private/var was kept between boots
-	 * (var_store): its 580 MB left some 470 MB of 1 GB free, and Camera.app said "iPhone Storage Full"
-	 * and would not capture.
-	 */
+
 	rm->rm_max_pages = (max_mem / 2) / PAGE_SIZE;
 
 	rm->rm_hash = kalloc_type(struct ramfs_node *, RAMFS_HASH_SIZE, Z_WAITOK | Z_ZERO | Z_NOFAIL);
@@ -2063,7 +2031,7 @@ ramfs_mount(mount_t mp, __unused vnode_t devvp, __unused user_addr_t data, __unu
 
 	vfs_setfsprivate(mp, rm);
 	vfs_setlocklocal(mp);
-	/* ACLs and owner UUIDs: VFS keeps them in an extended attribute of the file */
+
 	vfs_setextendedsecurity(mp);
 	vfs_getnewfsid(mp);
 
@@ -2073,7 +2041,7 @@ ramfs_mount(mount_t mp, __unused vnode_t devvp, __unused user_addr_t data, __unu
 	sp->f_blocks = rm->rm_max_pages;
 	sp->f_bfree = sp->f_bavail = rm->rm_max_pages;
 	sp->f_bused = 0;
-	/* there is no table of nodes to run out of; report as many as there could be pages */
+
 	sp->f_files = rm->rm_max_pages;
 	sp->f_ffree = rm->rm_max_pages - 1;
 	strlcpy(sp->f_mntfromname, "ramfs", sizeof(sp->f_mntfromname));
@@ -2190,12 +2158,7 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		    VOL_CAP_FMT_CASE_PRESERVING |
 		    VOL_CAP_FMT_FAST_STATFS |
 		    VOL_CAP_FMT_2TB_FILESIZE |
-		    /*
-		     * A file keeps its number for as long as it exists (the life of the mount, a boot), a node is
-		     * found by it (vfs_vget) and a path made from it (fsgetpath): LaunchServices keeps an
-		     * application by number, and takes none from a volume that does not say so -- everything a
-		     * package installed under the prefix was "Unable to register", with nothing tried on its files.
-		     */
+
 		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
 		    VOL_CAP_FMT_PATH_FROM_ID;
 		cap->capabilities[VOL_CAPABILITIES_INTERFACES] =
@@ -2241,18 +2204,13 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		    VOL_CAP_INT_RENAME_EXCL;
 		VFSATTR_SET_SUPPORTED(fsap, f_capabilities);
 	}
-	/*
-	 * The rest of what getattrlist(2) may be asked about a volume. Unless the caller also asks
-	 * which attributes came back, one that the filesystem leaves out fails the whole call with
-	 * EINVAL, and callers take that badly: CacheDelete then hands assetsd a nil volume, which
-	 * ends in an uncaught exception.
-	 */
+
 	VFSATTR_RETURN(fsap, f_filecount, nodes);
 	VFSATTR_RETURN(fsap, f_dircount, 0);
 	VFSATTR_RETURN(fsap, f_maxobjcount, rm->rm_max_pages);
 	VFSATTR_RETURN(fsap, f_owner, 0);
 	VFSATTR_RETURN(fsap, f_fssubtype, 0);
-	VFSATTR_RETURN(fsap, f_signature, 0x4244);              /* 'BD', what the VFS layer defaults to */
+	VFSATTR_RETURN(fsap, f_signature, 0x4244);
 	VFSATTR_RETURN(fsap, f_carbon_fsid, 0);
 	VFSATTR_RETURN(fsap, f_quota, 0);
 	VFSATTR_RETURN(fsap, f_reserved, 0);
@@ -2265,7 +2223,6 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		struct timeval boot;
 		struct timespec since = { .tv_sec = 0, .tv_nsec = 0 };
 
-		/* nothing here is older than this boot */
 		boottime_timeval(&boot);
 		since.tv_sec = boot.tv_sec;
 		VFSATTR_RETURN(fsap, f_create_time, since);
@@ -2275,7 +2232,6 @@ ramfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		VFSATTR_RETURN(fsap, f_backup_time, since);
 	}
 	if (VFSATTR_IS_ACTIVE(fsap, f_uuid)) {
-		/* the same at every boot as long as the mounts are made in the same order: programs key caches by it */
 		static const uuid_t base = { 'r', 'e', 'd', 'w', 'o', 'o', 0x50, 'd', 0x80, 'R', 0, 0, 0, 0, 0, 0 };
 		fsid_t fsid = vfs_statfs(mp)->f_fsid;
 

@@ -23,7 +23,7 @@ static unsigned sda_pin = 12, scl_pin = 13, first_address = 0x35;
 
 extern char log_text[];
 
-#define AS_FOUND        (1u << 2 | 3u)          /* the bus's pins: the serial engine's function, pulled up */
+#define AS_FOUND        (1u << 2 | 3u)
 
 uint32_t
 hakios_test_rd(vm_offset_t address)
@@ -39,13 +39,13 @@ vm_offset_t ml_io_map_wcomb(vm_offset_t phys __unused, vm_size_t size __unused) 
 
 /* what is written into the amplifiers, for the scenarios that prepare them: [0] the first, [1] the second */
 static bool register_written[2][128];
-static int first_written[2] = { -1, -1 };       /* the register each one was written first */
+static int first_written[2] = { -1, -1 };
 static unsigned soft_resets[2], writes_into[2];
-static unsigned uncalibrated;                   /* the profile's own value written where the calibration goes */
-static int loudest[2] = { -1, -1 }, last_volume[2] = { -1, -1 };       /* the attenuation written, eighths of a dB */
-static int biggest_step;                        /* ... and the largest change from one write to the next */
-static unsigned amplifier_on[2];                /* writes of 0x04 with both power-down bits clear: the power stage runs */
-static int deaf_register = -1;                  /* a register of the first amplifier that does not take what is written */
+static unsigned uncalibrated;
+static int loudest[2] = { -1, -1 }, last_volume[2] = { -1, -1 };
+static int biggest_step;
+static unsigned amplifier_on[2];
+static int deaf_register = -1;
 
 static void
 amplifier_written(uint8_t index, uint8_t value)
@@ -59,11 +59,8 @@ amplifier_written(uint8_t index, uint8_t value)
 	}
 	uncalibrated += reg == 0x50 && (index & 1) && value == 0x77;
 	if (reg == 0) {
-		/* 0x55aa into the chip ID's register resets the chip; the ID stays what it is */
 		if ((index & 1) && value == 0xaa) {
 			soft_resets[which]++;
-			/* powered down; so that each of the three bits the driver is to keep differs from a profile's
-			 * somewhere, the first comes up muted with its amplifier on, the second the other way round */
 			device.bank[0x04 * 2] = which ? 0x02 : 0x03;
 			device.bank[0x04 * 2 + 1] = which ? 0x03 : 0x01;
 		}
@@ -118,7 +115,7 @@ phone(const char *name)
 {
 	static const struct resource supplies[] = {
 		{ "lcx.lvl", 0x30000, NULL, 0 }, { "lmx.lvl", 0x30010, NULL, 0 }, { "cx.lvl", 0x30020, NULL, 0 },
-		{ "mx.lvl", 0x30030, NULL, 0 },         /* (no "xo.lvl": the driver is to say so) */
+		{ "mx.lvl", 0x30030, NULL, 0 },
 	};
 
 	board = name;
@@ -182,7 +179,7 @@ look(const char *args)
 /* ---- the configuration file, as Awinic's tool writes it (the part the driver reads) ---------------- */
 
 static uint8_t acf[0x600];
-static unsigned acf_size, acf_entries, registers_end;   /* (where the last list of registers ends) */
+static unsigned acf_size, acf_entries, registers_end;
 
 static void
 put32(uint8_t *at, uint32_t value)
@@ -203,11 +200,11 @@ acf_registers(unsigned device_number, unsigned profile, const uint16_t (*pairs)[
 	memcpy(entry + 4, "aw88261", 8);
 	entry[20] = (uint8_t)device_number;
 	entry[26] = (uint8_t)profile;
-	put32(entry + 28, 4);                   /* registers */
+	put32(entry + 28, 4);
 	put32(entry + 32, length);
 	put32(entry + 36, acf_size);
 	put32(block + 0x10, 4 + 4 * count);
-	put32(block + 0x20, 2);                 /* a register's number and its value are two bytes each */
+	put32(block + 0x20, 2);
 	put32(block + 0x24, 2);
 	put32(block + 0x3c, count);
 	for (unsigned i = 0; i < count; i++) {
@@ -238,7 +235,7 @@ acf_monitor_table(unsigned device_number, const struct row *temps, unsigned temp
 
 	memcpy(entry + 4, "aw88261", 8);
 	entry[20] = (uint8_t)device_number;
-	put32(entry + 28, 10);                  /* a monitor's table */
+	put32(entry + 28, 10);
 	put32(entry + 32, length);
 	put32(entry + 36, acf_size);
 	put32(block + 0x2c, temp_count);
@@ -289,10 +286,10 @@ file(void)
 {
 	memset(acf, 0, sizeof(acf));
 	acf_entries = 0;
-	acf_size = 0x50 + 6 * 0x30;             /* the header, then room for six entries */
+	acf_size = 0x50 + 6 * 0x30;
 	put32(acf + 0x3c, 0x50);
 	acf_registers(0, 0, music_a, 8);
-	acf_registers(0, 1, another_profile, 4);        /* (a profile that is not Music: not to be used) */
+	acf_registers(0, 1, another_profile, 4);
 	acf_registers(1, 0, music_b, 8);
 	acf_monitor_table(0, temps, 4, vbats, 3);
 	acf_monitor_table(1, temps, 4, vbats, 3);
@@ -304,7 +301,7 @@ phone_with_file(const char *name)
 {
 	phone(name);
 	device.written = amplifier_written;
-	wide(device.reg, 0x78, 0x0005);         /* the calibration fuses, two copies of each */
+	wide(device.reg, 0x78, 0x0005);
 	wide(device.reg, 0x7c, 0x0003);
 	wide(device.reg, 0x79, 0x03fe);
 	wide(device.reg, 0x7d, 0x03fe);
@@ -488,12 +485,10 @@ prepared(void)
 			    "amplifier %u: register %#x %s", which, reg, register_written[which][reg] ? "was written" : "was not written");
 		}
 		CHECK(reads(bank, 0x03) == 0xffff, "amplifier %u: every interrupt masked, not %#x", which, reads(bank, 0x03));
-		/* the profile's with the chip's own power-down, amplifier power-down and mute (not the profile's), and the power stage's mute */
 		CHECK(reads(bank, 0x04) == (which ? 0x4203 : 0x4301), "amplifier %u: 0x04 is %#x", which, reads(bank, 0x04));
 		CHECK(reads(bank, 0x08) == 0x4a0c, "amplifier %u: the transmitter is off: %#x", which, reads(bank, 0x08));
 		CHECK(reads(bank, 0x05) == 0x17c0, "amplifier %u: the lowest volume, the profile's other bits: %#x", which, reads(bank, 0x05));
 		CHECK(reads(bank, 0x06) == (which ? 0x35e8 : 0x34e8) && reads(bank, 0x52) == 0x1f0c, "amplifier %u: the rest as the profile has it", which);
-		/* 8192 * icalk / vcalk: fuses 5 and 3 or-ed are 7, and-ed 1; 0x3fe is -2 */
 		CHECK(reads(bank, 0x50) == (which ? 8192 * 1001 / 998 : 8192 * 1007 / 998), "amplifier %u: the calibration is %#x", which,
 		    reads(bank, 0x50));
 		CHECK(uncalibrated == 0, "the profile's own value was written where the calibration goes");
@@ -520,7 +515,7 @@ second_is_missing(void)
 {
 	phone_with_file("phone-video");
 	device.address_b = 0;
-	wide(device.reg, 0x04, 0x4000);         /* (as if it had been left running) */
+	wide(device.reg, 0x04, 0x4000);
 	CHECK(!hakios_speaker_prepare(acf, acf_size), "refused: %s", log_text);
 	CHECK(logged("nobody at I2C address 0x34") && logged("BOTH AMPLIFIERS ARE POWERED DOWN AT ONCE"), "said: %s", log_text);
 	CHECK((reads(device.reg, 0x04) & 0x103) == 0x103, "the first is powered down and muted: %#x", reads(device.reg, 0x04));
@@ -555,7 +550,7 @@ file_not_trusted(void)
 	static const uint16_t fuse[][2] = { { 0x04, 0x0300 }, { 0x05, 0x1403 }, { 0x08, 0x4a4c }, { 0x78, 0x0001 } };
 
 	phone_with_file("phone-video");
-	acf[registers_end - 2] ^= 1;            /* a value of the second amplifier's profile */
+	acf[registers_end - 2] ^= 1;
 	CHECK(!hakios_speaker_prepare(acf, acf_size), "a sum that is off: %s", log_text);
 	CHECK(logged("device 1's Music profile does not add up"), "said: %s", log_text);
 	file();
@@ -582,7 +577,6 @@ running(void)
 	phone_with_file("phone-video");
 	wide(device.reg_b, 0x01, 0x0311);
 	CHECK(hakios_speaker_prepare(acf, acf_size), "prepared: %s", log_text);
-	/* (the volume is watched from here on: while they are powered down the profile's own goes through) */
 	loudest[0] = loudest[1] = -1;
 	biggest_step = 0;
 	CHECK(hakios_speaker_start(), "started: %s", log_text);
@@ -591,7 +585,7 @@ running(void)
 static bool
 down(const uint8_t *bank)
 {
-	return (reads(bank, 0x04) & 1) == 1;            /* powered down */
+	return (reads(bank, 0x04) & 1) == 1;
 }
 
 /* Started: powered up and unmuted, the transmitter as the profile has it, still at the lowest volume. */
@@ -662,7 +656,7 @@ fault_while_playing(void)
 
 	running();
 	CHECK(hakios_speaker_volume(0, 0) && hakios_speaker_healthy(), "playing: %s", log_text);
-	wide(device.reg_b, 0x01, 0x0311 | 1u << 3);      /* over-current */
+	wide(device.reg_b, 0x01, 0x0311 | 1u << 3);
 	CHECK(!hakios_speaker_healthy(), "the fault is seen: %s", log_text);
 	CHECK(logged("the amplifier 0x34, slot 1: status 0x0319") && logged("an amplifier reports a fault: BOTH AMPLIFIERS ARE POWERED DOWN AT ONCE"),
 	    "said: %s", log_text);
@@ -708,7 +702,6 @@ monitor(void)
 
 	running();
 	CHECK(logged("the amplifier 0x35, slot 0's monitor: at 2 to 5 degrees, 3.000 dB less"), "the table was read: %s", log_text);
-	/* (a battery row has a vmax only: turned into dB in the proportion of the first temperature row that has both) */
 	CHECK(logged("the amplifier 0x34, slot 1's monitor: at 3650 to 3750 mV, 1.625 dB less"), "the battery's rows: %s", log_text);
 	before[0] = writes_into[0];
 	before[1] = writes_into[1];
@@ -749,7 +742,7 @@ monitor_table_not_trusted(void)
 {
 	phone_with_file("phone-video");
 	wide(device.reg_b, 0x01, 0x0311);
-	acf[acf_size - 1] ^= 0x40;              /* in the second amplifier's table */
+	acf[acf_size - 1] ^= 0x40;
 	CHECK(hakios_speaker_prepare(acf, acf_size) && hakios_speaker_start(), "prepared and started all the same: %s", log_text);
 	CHECK(logged("device 1's monitor table is not of the shape known: not used"), "said: %s", log_text);
 	measures(device.reg, 25, 4000);
@@ -780,8 +773,8 @@ monitor_rows_past_the_end(void)
 	uint8_t *block;
 
 	phone_with_file("phone-video");
-	block = acf + acf_size - length;        /* (the second amplifier's, the last in the file) */
-	put32(block + 0x34, length - 12);       /* its temperatures' four rows begin one row before its end */
+	block = acf + acf_size - length;
+	put32(block + 0x34, length - 12);
 	for (uint32_t i = 4; i < length; i++) {
 		sum += block[i];
 	}
@@ -866,7 +859,7 @@ not_a_list(unsigned at, uint32_t value)
 
 static void eight_bit_numbers(void) { not_a_list(0x20, 1); }
 static void eight_bit_values(void) { not_a_list(0x24, 1); }
-static void a_register_fewer(void) { not_a_list(0x3c, 7); }      /* (its length still that of 8) */
+static void a_register_fewer(void) { not_a_list(0x3c, 7); }
 
 int
 main(int argc, char **argv)

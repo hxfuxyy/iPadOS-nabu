@@ -13,7 +13,7 @@ struct board_bt_controller {
 	const char *name;
 	uint8_t address[6];
 	uint32_t baud, chip_id;
-	bool firmware_loaded; /* Controller initialized for the Nabu BlueTool handoff. */
+	bool firmware_loaded;
 	/* one whole H4 packet to the controller: 0, or an errno */
 	int (*send)(const uint8_t *h4, unsigned length);
 	/* one whole H4 packet from it, waiting WAIT_MS at most: its length; 0 when none came; < 0 when it failed */
@@ -28,4 +28,4 @@ int board_bt_prepare(const uint8_t address[6], uint32_t baud, uint32_t chip_id, 
 void board_bt_publish(void);
 void board_bt_unpublish(void);
 
-#endif /* _SYS_BOARD_BT_H */
+#endif

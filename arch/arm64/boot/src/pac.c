@@ -111,10 +111,10 @@ pac_match_kernel_tcr(void)
 
 	__asm__ volatile("mrs %0, TCR_EL1" : "=r"(tcr));
 	was = tcr;
-	tcr &= ~(0x3FULL << 16);     /* T1SZ */
-	tcr |= (26ULL << 16);        /* T1SZ_BOOT */
-	tcr &= ~(1ULL << 38);        /* TBI1=0:  kernel does not define CONFIG_KERNEL_TBI */
-	tcr &= ~(1ULL << 52);        /* TBID1=0: std-PAC kernel (TBID1 is HAS_APPLE_PAC only) */
+	tcr &= ~(0x3FULL << 16);
+	tcr |= (26ULL << 16);
+	tcr &= ~(1ULL << 38);
+	tcr &= ~(1ULL << 52);
 	__asm__ volatile("msr TCR_EL1, %0\n\tisb" : : "r"(tcr));
 	return was;
 }
@@ -160,7 +160,6 @@ pac_sign_chain(const struct segment_command_64 *sg, uint64_t off, uint64_t imgba
 		unsigned is_auth = (raw >> 63) & 1;
 
 		if (is_bind) {
-			/* a standalone kernel image binds nothing; imports_count == 0 is checked first */
 			(*skipped)++;
 			break;
 		}
@@ -169,15 +168,7 @@ pac_sign_chain(const struct segment_command_64 *sg, uint64_t off, uint64_t imgba
 			uint32_t diversity = (uint32_t)((raw >> 32) & 0xFFFF);
 			unsigned addr_div = (raw >> 48) & 1;
 			uint32_t key = (uint32_t)(raw >> 49) & 3;
-			/*
-			 * The modifier clang forms at the use site.  Not address-diversified: the
-			 * bare 16-bit diversity.  Address-diversified: the slot's own virtual address,
-			 * and then -- only when there is a diversity constant -- its top 16 bits
-			 * replaced by that constant (a movk at bit 48).  With no constant the whole
-			 * 64-bit address is the modifier, so a kernel (TTBR1) address keeps its 0xffff
-			 * top; truncating it to 48 bits, as a userland blend would, is the mismatch
-			 * that faults every addrDiv pointer that has no constant.
-			 */
+
 			uint64_t modifier;
 			if (addr_div) {
 				modifier = va;
@@ -251,7 +242,7 @@ kernel_pac_setup(const uint8_t *file, const struct mach_header_64 *mh, uint64_t 
 		keys[i] = pac_mix64(&state);
 	}
 	memcpy((void *)(uintptr_t)keys_pa, keys, sizeof(keys));
-	g_probe_keys_pa = keys_pa;      /* hakios: let the core-200 probe read the same block */
+	g_probe_keys_pa = keys_pa;
 	pac_program_keys(keys);
 	uint64_t sctlr_before, sctlr_after;
 	__asm__ volatile("mrs %0, SCTLR_EL1" : "=r"(sctlr_before));
@@ -306,8 +297,6 @@ kernel_pac_setup(const uint8_t *file, const struct mach_header_64 *mh, uint64_t 
 					continue;
 				}
 				if (start & CHAINED_PTR_START_MULTI) {
-					/* several chains on one page: page_start[idx] is a list of their
-					 * starts, the last one flagged CHAINED_PTR_START_LAST */
 					uint32_t idx = start & (uint16_t)~CHAINED_PTR_START_MULTI;
 					for (;;) {
 						uint16_t e = cs->page_start[idx];
@@ -326,16 +315,9 @@ kernel_pac_setup(const uint8_t *file, const struct mach_header_64 *mh, uint64_t 
 		}
 	}
 	print("pac: keys IA %x %x IB %x %x GA %x %x\n", keys[0], keys[1], keys[2], keys[3], keys[8], keys[9]);
-	/*
-	 * hakios: PAC round-trip self-test on THIS hardware, with the kernel's keys + the exact IA
-	 * key and modifier the first failing kernel auth uses (static_if_init: blraa x8, #0x2abe).
-	 * On real FPAC silicon (Oryon) a failed autia faults; so if we print ROUNDTRIP-OK the loader's
-	 * IA sign matches what the kernel's blraa expects (a kernel-side failure is then a key-load /
-	 * context problem), and if the loader faults before this line the mismatch is the loader's own
-	 * pacia/autia on this CPU.  xpaci-strip is also shown to see the PAC field width.
-	 */
+
 	{
-		uint64_t v = 0xfffffff007004000ULL;     /* a canonical kernel code VA (TTBR1 high half) */
+		uint64_t v = 0xfffffff007004000ULL;
 		uint64_t mod = 0x2abe;
 		uint64_t s = v, stripped = 0, a;
 		__asm__ volatile(".arch_extension pauth\n\tpacia %0, %1" : "+r"(s) : "r"(mod));
@@ -346,15 +328,7 @@ kernel_pac_setup(const uint8_t *file, const struct mach_header_64 *mh, uint64_t 
 		print("pac: SELFTEST IA mod=%x v=%x signed=%x xpaci=%x authed=%x %s\n",
 		    mod, v, s, stripped, a, a == v ? "ROUNDTRIP-OK" : "ROUNDTRIP-FAIL");
 	}
-	/*
-	 * hakios: isolate "key register as programmed" vs "key as the kernel re-loads it from
-	 * pac_std_keys memory".  Read the 10 key words back out of the section (exactly what the
-	 * kernel's PAC_INIT_KEY_STATE does), compare to what we programmed, re-program from the
-	 * read-back copy, and re-check STARTUP[0]'s auth.  If this now faults/poisons, the keys the
-	 * kernel loads from memory differ from the ones the image was signed with (memcpy / coherency /
-	 * wrong section) -- a core-0-visible bug.  If it still auths, the in-memory keys are correct and
-	 * the kernel-side failure is genuinely local to the core the kernel runs on.
-	 */
+
 	{
 		const uint64_t *mem = (const uint64_t *)(uintptr_t)keys_pa;
 		int mism = 0;

@@ -35,15 +35,14 @@ zap_layout(void)
 	struct a640_zap_layout l;
 	uint64_t size = metadata(3);
 	CHECK(valid(size, &l) && l.count == 3 && l.base == 0x5000 && l.span == 0x1000 && l.relocate);
-	/* Multiple loadable segments, gaps and BSS within the two-page reserved region. */
 	size = metadata(4); segment(3, 0x6000, 16, 0x1000, 1u << 27);
 	CHECK(valid(size, &l) && l.span == 0x2000);
 	segment(3, 0x6000, 0, 0x1000, 1u << 27);
-	CHECK(valid(size, &l)); /* pure BSS */
+	CHECK(valid(size, &l));
 	segment(3, 0x6000, 0x1001, 0x1000, 1u << 27); CHECK(!valid(size, &l));
-	segment(3, 0x5700, 0x10, 0x100, 1u << 27); CHECK(!valid(size, &l)); /* overlap */
-	segment(3, 0x7000, 0, 1, 1u << 27); CHECK(!valid(size, &l)); /* beyond carveout */
-	segment(3, 0xfffffff0, 0, 32, 1u << 27); CHECK(!valid(size, &l)); /* 32-bit wrap */
+	segment(3, 0x5700, 0x10, 0x100, 1u << 27); CHECK(!valid(size, &l));
+	segment(3, 0x7000, 0, 1, 1u << 27); CHECK(!valid(size, &l));
+	segment(3, 0xfffffff0, 0, 32, 1u << 27); CHECK(!valid(size, &l));
 	size = metadata(3); segment(2, A640_ZAP_MEMORY, 0x10, 0x2000, 0);
 	CHECK(valid(size, &l) && !l.relocate && l.base == A640_ZAP_MEMORY && l.span == 0x2000);
 	segment(2, A640_ZAP_MEMORY - 1, 1, 1, 0); CHECK(!valid(size, &l));
@@ -85,13 +84,13 @@ stream_ownership(void)
 {
 	uint32_t smr[6] = { 0x84000005, 0, 0x84000002, 0, 0, 0 };
 	uint32_t s2cr[6] = { 1, 0, 2, 0, 0, 0 };
-	CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == 1); /* observed GMU occupies match 0 */
+	CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == 1);
 	smr[1] = 0x84010000; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == 1);
-	smr[3] = smr[1]; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u); /* duplicate */
-	smr[3] = 0; smr[1] = 0x84000000; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u); /* partial match */
-	smr[1] = 0x84010001; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u); /* noncanonical SID */
-	smr[1] = 0; smr[2] = 0x84010002; s2cr[2] = 0; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u); /* secure context shared */
-	s2cr[2] = 2; smr[2] = 0x84030000; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u); /* mask captures secure SID */
+	smr[3] = smr[1]; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u);
+	smr[3] = 0; smr[1] = 0x84000000; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u);
+	smr[1] = 0x84010001; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u);
+	smr[1] = 0; smr[2] = 0x84010002; s2cr[2] = 0; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u);
+	s2cr[2] = 2; smr[2] = 0x84030000; CHECK(adreno_a640_core_match(smr, s2cr, 6, 0, 0) == ~0u);
 	CHECK(adreno_a640_core_match(smr, s2cr, 0, 0, 0) == ~0u);
 }
 /* Script the actual retry engine; assert each register image sent to firmware. */
@@ -136,7 +135,6 @@ scm_resumes(void)
 	CHECK(sent[1].x[1] == request.x[1] && sent[2].x[3] == request.x[3]);
 	CHECK(sent[3].x[0] == request.x[0] && sent[3].x[6] == 0);
 	CHECK(result.x[1] == 0xabc && result.x[2] == 0xdef && result.x[3] == 0x123);
-	/* Firmware error is final, including 32-bit-encoded negative status. */
 	retry_reset(); reply_count = 1; replies[0].x[0] = 0xfffffffd;
 	CHECK(retry_run() == -3 && sent_count == 1);
 }
@@ -156,7 +154,6 @@ scm_waitq(void)
 	CHECK(sent[3].x[1] == 1 && sent[3].x[2] == 0x42 && sent[3].x[3] == 0);
 	CHECK(sent[4].x[0] == 1 && sent[4].x[6] == 0xabc);
 	CHECK(sent[5].x[0] == sent[3].x[0] && sent[5].x[2] == 0x42 && sent[5].x[6] == 0);
-	/* An unrelated wake must never resume this PAS context. */
 	retry_reset(); reply_count = 2;
 	replies[0].x[0] = SCM_WAITQ_SLEEP; replies[0].x[2] = 0x42;
 	replies[1].x[1] = 5; replies[1].x[2] = 1;
@@ -174,7 +171,6 @@ scm_limits(void)
 	retry_reset(); reply_count = 2;
 	replies[0].x[0] = SCM_WAITQ_SLEEP; replies[1].x[0] = (uint64_t)SCM_BUSY;
 	CHECK(retry_run() == SCM_GAVE_UP && sent_count < SCM_RETRY_LIMIT);
-	/* A single slow return also fails instead of continuing PAS initialization. */
 	retry_reset(); reply_count = 1; invocation_us = SCM_TIMEOUT_US;
 	CHECK(retry_run() == SCM_GAVE_UP && sent_count == 1);
 }

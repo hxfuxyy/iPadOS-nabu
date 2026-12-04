@@ -13,12 +13,12 @@
 
 #include <mach/mach_types.h>
 
-#define GLINK_OUR_TAIL          0               /* the descriptor's words: how far the other side has read our queue (its to move) */
-#define GLINK_OUR_HEAD          4               /* how far we have written it */
-#define GLINK_THEIR_TAIL        8               /* how far we have read the other side's queue */
-#define GLINK_THEIR_HEAD        12              /* how far it has written it (its to move) */
+#define GLINK_OUR_TAIL          0
+#define GLINK_OUR_HEAD          4
+#define GLINK_THEIR_TAIL        8
+#define GLINK_THEIR_HEAD        12
 #define GLINK_DESCRIPTOR_SIZE   32
-#define GLINK_RESERVE           16              /* of our queue, never filled (Linux's reserve, and room for one short message) */
+#define GLINK_RESERVE           16
 #define GLINK_SMALLEST_QUEUE    1024
 
 /* Are two queues of those sizes of a shape this knows: large enough, and whole messages of eight bytes? */
@@ -119,4 +119,4 @@ glink_message_length(const struct glink_message *message, uint32_t piece)
 	return (whole + 7) & ~7ull;
 }
 
-#endif /* HAKIOS_GLINK_QUEUE_H */
+#endif

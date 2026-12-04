@@ -28,7 +28,7 @@ main(int argc, char **argv, char **envp)
 		close(fd);
 	}
 	printf("\n=== stage0dsu: the system volume from the phone's storage (/dev/ufs_dsu) ===\n");
-	/* (the node is made before the first process runs; a few tries in case it is not there yet) */
+
 	for (tries = 0; tries < 50; tries++) {
 		if (mount("apfs", "/flash", MNT_RDONLY, (void *)"/dev/ufs_dsu") == 0) {
 			break;
@@ -45,6 +45,6 @@ main(int argc, char **argv, char **envp)
 		execve(init_argv[0], init_argv, envp);
 		printf("stage0dsu: cannot run %s: %s\n", init_argv[0], strerror(errno));
 	}
-	reboot(0x08 /* RB_HALT */);
+	reboot(0x08 );
 	return 1;
 }

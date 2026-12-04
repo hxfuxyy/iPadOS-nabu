@@ -234,7 +234,7 @@ ufs_dump_super(efi_block_io *bio)
 	ufs_dump("geometry", geometry, 52);
 	max_size = *(const uint32_t *)(geometry + 40);
 	slots = *(const uint32_t *)(geometry + 44);
-	/* a slot per A/B slot: the first describes super as slot _a sees it, the second as _b does */
+
 	for (uint32_t slot = 0; slot < slots && slot < 2; slot++) {
 		const uint8_t *header = ufs_buffer + 3 * 4096 + (uint64_t)slot * max_size;
 		uint32_t header_size, tables_size;
@@ -265,7 +265,6 @@ ufs_survey(void)
 	efi_handle *handles;
 	uint64_t count, units = 0, partitions = 0;
 
-	/* the raw logical units: the block devices that are not partitions of another */
 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
 		for (uint64_t i = 0; i < count; i++) {
 			efi_block_io *bio;
@@ -280,7 +279,7 @@ ufs_survey(void)
 			ufs_check_gpt(bio, units - 1);
 		}
 	}
-	/* the GPT partitions, with the hash of those there are images of */
+
 	if (EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &part_guid, NULL, &count, &handles))) {
 		print("ufs: no partition information in this UEFI\n");
 		return;

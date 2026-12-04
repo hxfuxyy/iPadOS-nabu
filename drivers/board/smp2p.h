@@ -14,10 +14,10 @@
 
 /* An SMP2P item: who it is from and to, and up to 16 named words. */
 struct smp2p {
-	uint32_t magic;                         /* "$SMP" */
-	uint32_t version;                       /* [7:0]; [31:8] features: bit 0, "restarts are acknowledged" */
+	uint32_t magic;
+	uint32_t version;
 	uint16_t local, remote, total, valid;
-	uint32_t flags;                         /* bit 0 "restart done", bit 1 "restart acknowledged" */
+	uint32_t flags;
 	struct {
 		char name[16];
 		uint32_t value;
@@ -25,13 +25,13 @@ struct smp2p {
 };
 #define SMP2P_MAGIC             0x504d5324
 #define SMP2P_VERSION           1
-#define SMP2P_RESTART_ACKS      1u              /* the feature: a side that restarts says so in its flags, the other answers in its own */
-#define SMP2P_RESTART_DONE      (1u << 0)       /* flags: toggled by the side that has restarted */
-#define SMP2P_RESTART_ACK       (1u << 1)       /* ... and made equal to it by the other */
+#define SMP2P_RESTART_ACKS      1u
+#define SMP2P_RESTART_DONE      (1u << 0)
+#define SMP2P_RESTART_ACK       (1u << 1)
 /* where the words of an item are, for writing them one at a time */
 #define SMP2P_AT_VERSION        4
 #define SMP2P_AT_PROCESSORS     8
-#define SMP2P_AT_COUNTS         12              /* entries there is room for; << 16: entries that are valid */
+#define SMP2P_AT_COUNTS         12
 #define SMP2P_AT_FLAGS          16
 #define SMP2P_AT_NAME(i)        (20 + 20 * (i))
 #define SMP2P_AT_VALUE(i)       (36 + 20 * (i))
@@ -48,4 +48,4 @@ smp2p_entry(const struct smp2p *words, const char *name)
 	return -1;
 }
 
-#endif /* HAKIOS_SMP2P_H */
+#endif

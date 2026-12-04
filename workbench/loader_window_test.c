@@ -71,7 +71,7 @@ get_memory_map(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size, ui
 	if (*size < range_count * descriptor_size) {
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	memset(map, 0xff, range_count * descriptor_size);      /* (what a larger descriptor has after the fields known) */
+	memset(map, 0xff, range_count * descriptor_size);
 	for (unsigned i = 0; i < range_count; i++) {
 		efi_memory_descriptor d = { .type = ranges[i].type, .phys_start = ranges[i].from, .pages = (ranges[i].to - ranges[i].from) >> 12 };
 
@@ -96,11 +96,11 @@ allocate_pages(int how, int kind, uint64_t pages, uint64_t *at)
 	claim_count++;
 	if (how == AllocateMaxAddress) {
 		if (!EFI_ERROR(low_status)) {
-			*at = 0x90000000ULL;            /* somewhere under the limit it gave */
+			*at = 0x90000000ULL;
 		}
 		return low_status;
 	}
-	return claim_status;            /* (also for a claim of nothing: firmwares differ) */
+	return claim_status;
 }
 
 static efi_boot_services services = { .get_memory_map = get_memory_map, .allocate_pages = allocate_pages };
@@ -138,9 +138,9 @@ static void
 phone_8gb(void)
 {
 	range(EfiConventionalMemory, 0x80000000ULL, 0x9fe00000ULL);
-	range(0, 0x9fe00000ULL, 0xc0000000ULL);                 /* the firmware's own, the other processors' */
+	range(0, 0x9fe00000ULL, 0xc0000000ULL);
 	range(EfiConventionalMemory, 0xc0000000ULL, 0x27fe00000ULL);
-	range(4, 0x27fe00000ULL, 0x280000000ULL);               /* boot services' data at the top */
+	range(4, 0x27fe00000ULL, 0x280000000ULL);
 	CHECK(choose() == 1, "a window is found");
 	CHECK(win_base == 0xf4000000ULL && win_size == 0x27e000000ULL - 0xf4000000ULL, "from the payload's end to the last whole 32 MB: %#llx + %#llx",
 	    (unsigned long long)win_base, (unsigned long long)win_size);
@@ -148,7 +148,6 @@ phone_8gb(void)
 	CHECK(claim_count == 2 && claims[1].how == AllocateMaxAddress && claims[1].at == 0xffffffffULL && claims[1].pages == LOW_DMA_SIZE >> 12,
 	    "memory under 4 GB is asked for as well, once");
 	CHECK(low_dma == 0x90000000ULL, "and kept: %#llx", (unsigned long long)low_dma);
-	/* asked again (the next run of a kernel): the same window, the firmware is not asked */
 	CHECK(choose() == 1 && maps_asked == 1 && claim_count == 2, "the window is chosen once");
 }
 
@@ -189,7 +188,7 @@ ends_are_cut(void)
 static void
 more_than_the_kernel_takes(void)
 {
-	range(EfiConventionalMemory, 0x100000000ULL, 0x400000000ULL);  /* 12 GB */
+	range(EfiConventionalMemory, 0x100000000ULL, 0x400000000ULL);
 	CHECK(choose() == 1 && win_base == 0x100000000ULL && win_size == MAX_MEM_SIZE, "%#llx + %#llx", (unsigned long long)win_base,
 	    (unsigned long long)win_size);
 	sound();
@@ -200,7 +199,7 @@ static void
 largest_free_range(void)
 {
 	range(EfiConventionalMemory, 0x40000000ULL, 0x60000000ULL);
-	range(3, 0x100000000ULL, 0x300000000ULL);               /* boot services' code: not free */
+	range(3, 0x100000000ULL, 0x300000000ULL);
 	range(EfiConventionalMemory, 0x300000000ULL, 0x340000000ULL);
 	range(EfiConventionalMemory, 0x60000000ULL, 0x70000000ULL);
 	CHECK(choose() == 1 && win_base == 0x300000000ULL && win_size == 1 * GB, "%#llx + %#llx", (unsigned long long)win_base,
@@ -226,7 +225,7 @@ static void
 nothing_free(void)
 {
 	range(4, 0x80000000ULL, 0x280000000ULL);
-	range(EfiConventionalMemory, 0x40001000ULL, 0x41fff000ULL);     /* (31.99 MB) */
+	range(EfiConventionalMemory, 0x40001000ULL, 0x41fff000ULL);
 	CHECK(choose() == 0 && win_size == 0, "no window: %#llx + %#llx", (unsigned long long)win_base, (unsigned long long)win_size);
 	CHECK(claim_count == 0, "the firmware is not asked for a window of nothing");
 	CHECK(strstr(said, "no free range of 32 MB") != NULL, "and why is said: %s", said);

@@ -74,8 +74,6 @@ flip_pool_address(uint64_t pa)
 static bool
 flip_table_ram(uint64_t page)
 {
-    /* Nabu DRAM apertures from the vendor System RAM map. UEFI's tables can
-     * predate XNU's allocation window (which starts at 0xc0000000). */
     static const uint64_t ram[][2] = {
         {0x80000000, 0x85700000}, {0x85f40000, 0x86000000},
         {0x98f17000, 0x99000000}, {0x9a500000, 0x9e400000},
@@ -187,7 +185,7 @@ flip_fill(uint64_t iova, uint64_t end, struct dpu_walk *walk, uint64_t attrs, bo
             kmem_free(kernel_map, page, PAGE_SIZE);
             return false;
         }
-        /* Once linked, this wired page belongs to the context for this boot. */
+
         if (flip_walk(iova, walk) != DPU_WALK_HOLE || walk->pte != 0) return false;
     }
     return flip_install_pte(walk->slot, iova | attrs | (walk->level == 3 ? 3 : 1), changed);
@@ -274,9 +272,7 @@ flip_smmu_prove(uint32_t base, bool layout)
     hakios_tl("fb_flip: CB2 CBAR %#x CBA2R %#x SCTLR %#x TCR %#x TCR2 %#x TTBR0 %#llx TTBR1 %#llx MAIR %#llx\n",
         flip_ctx.cbar, flip_ctx.cba2r, flip_ctx.sctlr, flip_ctx.tcr, flip_ctx.tcr2,
         (unsigned long long)flip_ctx.ttbr0, (unsigned long long)flip_ctx.ttbr1, (unsigned long long)flip_ctx.mair);
-    /* A stage-1 context whose translation is off (SCTLR.M 0) passes every address through unchanged: the
-     * UEFI leaves nabu's MDP so (CB2 SCTLR 0xe0, TTBR0 0, seen on the tablet). That is the identity the flip
-     * needs for any buffer below 4 GiB, the same as a bypassed stream. */
+
     if (((flip_ctx.cbar >> 16) & 3) == 1 && (flip_ctx.sctlr & 1) == 0 && !(flip_ctx.sctlr & 0x10)) {
         hakios_tl("fb_flip: CB2 translation off (SCTLR %#x): addresses pass unchanged, flips allowed\n", flip_ctx.sctlr);
         return true;
@@ -288,8 +284,7 @@ flip_smmu_prove(uint32_t base, bool layout)
     struct dpu_walk boot;
     enum dpu_walk_status status = flip_walk(DPU_BOOT_FB, &boot);
     unsigned privcfg = flip_route >> 24;
-    /* With device-selected privilege, live scanout through an EL1-only
-     * boot mapping proves that the firmware's unchanged requester can read it. */
+
     flip_privileged = privcfg == 3 || (!privcfg && status == DPU_WALK_OK &&
         !boot.user && (boot.pte & DPU_PTE_AF));
     flip_log_walk("boot", DPU_BOOT_FB, status, &boot);
@@ -304,7 +299,6 @@ flip_smmu_prove(uint32_t base, bool layout)
             !flip_walk_pool(FLIP_POOL_PREFLIGHT, 0, &changed)) {
             hakios_tl("fb_flip: CB2 map preflight refused\n");
         } else if (flip_smmu_unchanged()) {
-            /* Reuse boot AttrIndx/SH. Device-readable, read-only, AF, nG, XN. */
             uint64_t attrs = (boot.pte & 0x31c) | DPU_PTE_AF | DPU_PTE_USER |
                 (1ull << 7) | (1ull << 11) | (3ull << 53);
             bool installed = flip_walk_pool(FLIP_POOL_INSTALL, attrs, &changed);

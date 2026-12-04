@@ -119,8 +119,6 @@ wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20, bool pas
 	}
 	wcn3990_wmi_put32(p + 12, mode | (passive ? WCN3990_CHAN_PASSIVE : 0));
 	if (auth) {
-		/* Nabu's copy_channel_info encodes the regulatory limit in both
-		 * REG_POWER and MAX_TX_POWER. Cap MAX_POWER at the same value. */
 		p[17] = p[18] = p[21] = WCN3990_REG_TX_POWER_DBM;
 	}
 	return p + 24;
@@ -133,15 +131,15 @@ wcn3990_auth_regdomain(uint8_t out[WCN3990_PDEV_REGDOMAIN_SIZE], uint32_t eeprom
 	if (eeprom_rd != 0x809cu) {
 		return false;
 	}
-	/* Match stock Nabu's fixed TLV, including unused DFS and sub-band fields. */
+
 	memset(out, 0, WCN3990_PDEV_REGDOMAIN_SIZE);
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_PDEV_REGDOMAIN, WCN3990_PDEV_REGDOMAIN_SIZE - 4);
-	wcn3990_wmi_put32(p, 0); /* pdev id */
+	wcn3990_wmi_put32(p, 0);
 	wcn3990_wmi_put32(p + 4, 0x52);
 	wcn3990_wmi_put32(p + 8, 0x52);
 	wcn3990_wmi_put32(p + 12, 0x52);
-	wcn3990_wmi_put32(p + 16, 0x30); /* 2 GHz CTL_ETSI */
-	wcn3990_wmi_put32(p + 20, 0x10); /* 5 GHz CTL_FCC */
+	wcn3990_wmi_put32(p + 16, 0x30);
+	wcn3990_wmi_put32(p + 20, 0x10);
 	return true;
 }
 
@@ -179,12 +177,12 @@ wcn3990_start_scan(uint8_t out[WCN3990_SCAN_CMD_SIZE], unsigned id,
 	if (count == 0 || count > WCN3990_SCAN_CHANNELS) {
 		return 0;
 	}
-	/* Fixed part is 15 common dwords, six TLV-specific dwords and two WMI MACs. */
+
 	const uint32_t config[] = {
 		id, WCN3990_SCAN_REQUESTOR, WCN3990_SCAN_VDEV, 1,
 		WCN3990_SCAN_STARTED | WCN3990_SCAN_COMPLETED | WCN3990_SCAN_FOREIGN_CHANNEL | WCN3990_SCAN_START_FAILED,
 		dwell, dwell, 50, 500, 0, 0, 0, WCN3990_SCAN_MAX_MS, 0,
-		0x21, /* passive and TLV's inverted probe-request filter */
+		0x21,
 		0, count, 1, 0, 0, 0,
 	};
 	_Static_assert(sizeof(config) + 16 == WCN3990_SCAN_FIXED_SIZE, "scan fixed layout");
@@ -197,10 +195,10 @@ wcn3990_start_scan(uint8_t out[WCN3990_SCAN_CMD_SIZE], unsigned id,
 	for (unsigned i = 0; i < count; i++, p += 4) {
 		wcn3990_wmi_put32(p, frequencies[i]);
 	}
-	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0); /* SSIDs */
-	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 8); /* wildcard BSSID */
+	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0);
+	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 8);
 	memset(p, 0xff, 6);
-	p = wcn3990_put_tlv(p + 8, WMI_ARRAY_BYTE, 0); /* probe IEs */
+	p = wcn3990_put_tlv(p + 8, WMI_ARRAY_BYTE, 0);
 	return (unsigned)(p - out);
 }
 
@@ -235,11 +233,11 @@ wcn3990_start_probe(uint8_t out[WCN3990_PROBE_CMD_SIZE], unsigned id, const stru
 	memcpy(p + 4, target->ssid, target->ssid_length);
 	p = wcn3990_put_tlv(p + 36, WMI_ARRAY_FIXED, 8);
 	memset(p, 0xff, 6);
-	p = wcn3990_put_tlv(p + 8, WMI_ARRAY_BYTE, 0); /* Probe IEs */
-	p = wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0); /* Vendor OUI whitelist */
-	p = wcn3990_put_tlv(p, WMI_ARRAY_BYTE, 0); /* PHY modes */
-	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0); /* Short SSID hints */
-	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0); /* BSSID hints */
+	p = wcn3990_put_tlv(p + 8, WMI_ARRAY_BYTE, 0);
+	p = wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0);
+	p = wcn3990_put_tlv(p, WMI_ARRAY_BYTE, 0);
+	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0);
+	p = wcn3990_put_tlv(p, WMI_ARRAY_FIXED, 0);
 	return (unsigned)(p - out);
 }
 
@@ -286,7 +284,7 @@ static inline void
 wcn3990_set_country(uint8_t out[12], const char cc[3])
 {
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_SET_COUNTRY, 8);
-	wcn3990_wmi_put32(p, 1); /* Physical MAC, as in the Nabu Android trace. */
+	wcn3990_wmi_put32(p, 1);
 	wcn3990_wmi_put32(p + 4, (uint8_t)cc[0] | (uint32_t)(uint8_t)cc[1] << 8);
 }
 
@@ -394,7 +392,7 @@ wcn3990_scan_bss(const uint8_t *p, unsigned size, struct hakios_sta_bss *bss)
 	memset(bss, 0, sizeof(*bss));
 	memcpy(bss->bssid, frame + 16, 6);
 	bss->frequency = (uint16_t)frequency;
-	bss->rssi = (int16_t)((int)snr - 95); /* ath10k's WMI noise-floor estimate */
+	bss->rssi = (int16_t)((int)snr - 95);
 	bss->beacon_interval = wcn3990_le16(frame + 32);
 	bss->capability = wcn3990_le16(frame + 34);
 	bool ssid = false;
@@ -423,8 +421,7 @@ wcn3990_scan_bss(const uint8_t *p, unsigned size, struct hakios_sta_bss *bss)
 		}
 		off += n + 2;
 	}
-	/* WMI reports the scanning channel, which can hear an adjacent BSS.
-	 * Use the advertised primary channel for 2.4 GHz cache and join. */
+
 	unsigned primary = ds_channel != 0 ? ds_channel : ht_channel;
 	if (frequency < 3000 && primary != 0) {
 		bss->frequency = (uint16_t)(2407 + primary * 5);

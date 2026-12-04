@@ -14,7 +14,7 @@ extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 #include <sys/systm.h>
 
 #include "MiniIOSurface.h"
-#include <vm/vm_kern_xnu.h>             /* kmem_alloc for the allocation diagnostic (gemNew) */
+#include <vm/vm_kern_xnu.h>
 extern "C" unsigned int vm_page_free_count, vm_page_wire_count;
 
 extern "C" void hakios_tl(const char * format, ...) __printflike(1, 2);
@@ -27,7 +27,7 @@ uint64_t hakios_gpu_address(uint64_t size);
 void hakios_gpu_address_free(uint64_t address, uint64_t size);
 void hakios_gpu_space(uint64_t * used, uint32_t * live, uint64_t * largest, unsigned * holes, unsigned * most,
     uint64_t * lost, uint32_t * refused);
-extern uint32_t gpu_va;                 /* boot-arg gpu_va: 0 as before, 1 describe the addresses, 2 also guard them */
+extern uint32_t gpu_va;
 bool hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only);
 void hakios_gpu_mapped(void);
 void hakios_gpu_unmap(uint64_t address, uint64_t size);
@@ -66,15 +66,15 @@ enum {
 	kMsmSubmitQueueNew      = 0x4a,
 	kMsmSubmitQueueClose    = 0x4b,
 	kMsmSubmitQueueQuery    = 0x4c,
-	kHakiosUserMemory      = 0x7b,         /* ours: pages of the caller's own as a buffer (Linux's userptr: hakios-metal, Turnip) */
-	kHakiosHost            = 0x7c,         /* ours: pages of the caller's own memory as a buffer (Metal's no-copy buffers) */
-	kHakiosGPUWorked       = 0x7d,         /* ours: how long the 3D core itself has worked, and on how many */
-	kHakiosSurface         = 0x7e,         /* ours: an IOSurface's memory as a buffer */
-	kHakiosShow            = 0x7f,         /* ours: pixels of the caller's onto the panel, to see a test's result */
+	kHakiosUserMemory      = 0x7b,
+	kHakiosHost            = 0x7c,
+	kHakiosGPUWorked       = 0x7d,
+	kHakiosSurface         = 0x7e,
+	kHakiosShow            = 0x7f,
 };
 
 struct msm_timespec {
-	int64_t seconds, nanoseconds;           /* of the clock that goes on while the machine sleeps */
+	int64_t seconds, nanoseconds;
 };
 struct msm_param {
 	uint32_t pipe, param;
@@ -129,8 +129,8 @@ struct drm_gem_close {
 	uint32_t handle, pad;
 };
 struct hakios_user_memory {
-	uint64_t address, size;                 /* in the caller, in whole pages */
-	uint32_t handle;                        /* back: the buffer */
+	uint64_t address, size;
+	uint32_t handle;
 	uint32_t flags;
 };
 /*
@@ -142,16 +142,16 @@ struct hakios_host {
 	uint64_t address;
 	uint64_t bytes;
 	uint32_t handle;
-	uint32_t flags;                         /* MSM_BO_GPU_READONLY, or 0 */
+	uint32_t flags;
 };
-#define GPU_BUFFER_HOST         0x40000000u     /* in gpu_buffer.flags: a kHakiosHost buffer (never kept for another) */
+#define GPU_BUFFER_HOST         0x40000000u
 
 struct hakios_surface {
-	uint32_t surface;                       /* the IOSurface's ID */
-	uint32_t handle;                        /* kHakiosDescribe: no buffer is wanted; else, back: the buffer, */
-	uint64_t size;                          /* how big it is, */
-	uint32_t offset, rowBytes;              /* where the pixels start in it and how long a row of them is, */
-	uint32_t width, height, pixelFormat, planes;    /* and what they are */
+	uint32_t surface;
+	uint32_t handle;
+	uint64_t size;
+	uint32_t offset, rowBytes;
+	uint32_t width, height, pixelFormat, planes;
 };
 struct hakios_show {
 	uint64_t pixels;
@@ -176,9 +176,9 @@ struct hakios_show {
  * will see gaps in those lines, and that is expected rather than a fault.
  */
 struct hakios_worked {
-	uint64_t microseconds;                  /* the core's own time on the submissions counted here */
-	uint32_t submissions;                   /* how many of them it timed; 0 means nothing finished since */
-	uint32_t by[7];                         /* ... of which under 0.1, 0.25, 0.5, 1, 2, 4 ms, and longer */
+	uint64_t microseconds;
+	uint32_t submissions;
+	uint32_t by[7];
 };
 
 #define kHakiosDescribe        0xffffffffu
@@ -193,21 +193,21 @@ struct hakios_worked {
 #define MSM_SUBMIT_CMD_BUF      1
 #define MSM_SUBMIT_FENCE_FD_OUT 0x20000000
 
-#define MSM_SUBMIT_BO_READ      0x0001          /* a submission's buffer flags: read by it ... */
-#define MSM_SUBMIT_BO_WRITE     0x0002          /* ... written by it */
-#define GPU_BUFFERS             8192            /* a client's, at most */
+#define MSM_SUBMIT_BO_READ      0x0001
+#define MSM_SUBMIT_BO_WRITE     0x0002
+#define GPU_BUFFERS             8192
 #define GPU_BUFFER_MAX          (256u << 20)
 #define GPU_SUBMIT_CMDS         128
-#define GPU_IB_WORDS_MOST       0xfffffu        /* CP_INDIRECT_BUFFER's size field: 20 bits */
+#define GPU_IB_WORDS_MOST       0xfffffu
 #define GPU_SUBMIT_BOS          8192
-#define GPU_SHOWN_WAIT_MS       30              /* a submission waits for the display's copy of its surface this long at most */
-#define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
-                                                 * "drawn" mark only, not to be pushed out of the cache here (the plugin does) */
-#define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
-#define GPU_ASK_AGAIN_US        50              /* while waiting for the core: how long between two looks at how far it is */
-#define GPU_PUSH_AGAIN_MS       16              /* a surface is pushed out of the cache again for a submission this long after the last (4 ms was 8 MB a submission, 2.4 GB/s on the home screen; 100 ms left a writer that does not say so stale for a tenth of a second, black or old blocks that flicker: one frame) */
+#define GPU_SHOWN_WAIT_MS       30
+#define GPU_SUBMIT_BO_TRACK     0x8000u
 
-static IOLock * gGPULock;                       /* around everything that is the GPU's (hakios_gpu_...) */
+#define GPU_PATIENCE_MS         5000
+#define GPU_ASK_AGAIN_US        50
+#define GPU_PUSH_AGAIN_MS       16
+
+static IOLock * gGPULock;
 static thread_call_t gGPUIdleCall;
 static thread_call_t gGPUStockCall;
 static void gpuStock(thread_call_param_t, thread_call_param_t);
@@ -260,17 +260,17 @@ hakios_gpu_ui_last(void)
 }
 extern "C" void hakios_cputop_start(void);
 static TUNABLE(uint32_t, gGPUClientSnapshot, "gpu_client_snapshot", 1);
-static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
+static bool gGPUSaidSetIova;
 
 /* What the last seconds' submissions were and cost here, for the log. */
 static struct {
-	uint64_t since, flushing, waiting, taking;      /* times of the processor's clock */
-	uint64_t flushed;                       /* bytes sent out of the cache */
+	uint64_t since, flushing, waiting, taking;
+	uint64_t flushed;
 	uint32_t submissions, commands, buffers, surfaces, waits, over;
 	uint32_t made, given_again, stocked;
-	uint64_t making;                        /* ... and the time it took to make the others */
-	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
-	uint32_t olderPending[3];               /* 0, 1, 2+ older ring submissions pending at submit */
+	uint64_t making;
+	uint32_t shownWaits;
+	uint32_t olderPending[3];
 	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3];
 	uint64_t bgHolding;
 } gGPUStat;
@@ -291,7 +291,7 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 			return true;
 		}
 		if (mach_absolute_time() - began >= patience || gGPUReported) {
-			break;                  /* (a GPU that has stopped answering is not waited for again) */
+			break;
 		}
 		IOLockUnlock(gGPULock);
 		delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
@@ -436,7 +436,7 @@ HakiosGPUPresent(MiniIOSurface *s, const uint8_t *panel)
     const uint64_t bytes = 6400ull * 2560;
     uint64_t chip = 0;
     if ((!gGPUPresent && gFBFlip != 1) || !gGPULock || s->client || s->info.width != 1600 || s->info.height != 2560 ||
-        s->info.bytesPerRow != 6400 || s->info.pixelFormat != 0x42475241 || s->info.planeCount > 1 /* 0: an IOSurface of one plane */ ||
+        s->info.bytesPerRow != 6400 || s->info.pixelFormat != 0x42475241 || s->info.planeCount > 1  ||
         (s->info.offset & 63) || s->info.offset > s->info.allocSize || bytes > s->info.allocSize - s->info.offset ||
         ml_vtophys((vm_offset_t)panel) != 0x9c000000) {
         static int told;
@@ -497,9 +497,7 @@ HakiosGPUPresent(MiniIOSurface *s, const uint8_t *panel)
         if (!commands.copy(source->address + s->info.offset, gPresentPanel, gPresentCommands.address + 2048, 1600, 2560, 6400)) { why = "no blit commands"; goto out; }
         bzero(cpu, 4096); memcpy(cpu, commands.words, commands.count * 4);
         prepared = mach_absolute_time();
-        /* drawn is published only AFTER the producer IB is on the single ring,
-         * under this same lock (submit()). Its CACHE_FLUSH_TS precedes our IB.
-         * A later CPU lock changes seed; those pixels still need a CPU clean. */
+
         bool gpuWritten = s->drawn != 0 && s->drawnSeed == s->shared()->seed;
         if (!gpuWritten) hakios_gpu_to_memory(s->pixels(), bytes);
         hakios_gpu_to_memory(cpu, 4096);
@@ -626,12 +624,12 @@ millisecondsUntil(const struct msm_timespec * when)
 	int64_t left, end;
 
 	absolutetime_to_nanoseconds(mach_continuous_time(), &now);
-	/* the seconds are the caller's: a number too big to be nanoseconds is a time far ahead (or far behind), not a wrapped one */
+
 	if (__builtin_mul_overflow(when->seconds, (int64_t) NSEC_PER_SEC, &end) || __builtin_add_overflow(end, when->nanoseconds, &end)) {
 		return when->seconds > 0 && when->nanoseconds >= 0 ? GPU_PATIENCE_MS : 0;
 	}
 	if (end <= 0) {
-		return 0;                       /* (the clock's reading is never negative: this is past) */
+		return 0;
 	}
 	left = end - (int64_t) now;
 	if (left <= 0) {
@@ -694,7 +692,7 @@ HakiosGPUStart(void)
 	gGPUCached = PE_parse_boot_argn("gpu_cached", &cached, sizeof(cached)) && cached != 0;
 	(void)PE_parse_boot_argn("gpu_fair_ms", &gGPUFairMs, sizeof(gGPUFairMs));
 	hakios_cputop_start();                         /* (boot-arg cputop=S: who the CPUs work for; bsd/dev/board/cputop.c) */
-	gGPUFairMs = MIN(gGPUFairMs, 500u);             /* (a wait of a second is taken for a GPU that has stopped: gpuWait) */
+	gGPUFairMs = MIN(gGPUFairMs, 500u);
 	gGPULock = IOLockAlloc();
 	const uint64_t idleDeadline = hakios_gpu_dcvs_deadline();
 	if (idleDeadline != 0) gGPUIdleCall = thread_call_allocate(gpuIdle, NULL);
@@ -729,19 +727,19 @@ HakiosGPUStop(void)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 struct gpu_buffer {
-	IOMemoryDescriptor *            memory;         /* NULL: this handle is free */
-	uint8_t *                       kernel;         /* where it is in the kernel */
-	MiniIOSurface *                 surface;        /* whose memory it is, when not its own */
-	bool                            client;         /* the client's own pages (no kernel view: out of the cache by their physical addresses) */
-	uint64_t                        address;        /* the GPU's for it */
+	IOMemoryDescriptor *            memory;
+	uint8_t *                       kernel;
+	MiniIOSurface *                 surface;
+	bool                            client;
+	uint64_t                        address;
 	uint64_t                        size;
 	uint32_t                        flags;
-	uint32_t                        seed;           /* the surface's when it was last pushed out of the cache, */
-	uint64_t                        pushed;         /* ... and when that was */
-	bool                            seen;           /* by the program: mapped, and from then on written by it */
-	uint32_t                        fence;          /* the last submission that names it (0: none has) */
-	uint64_t                        flushSize;      /* what of it is pushed out of the cache, when not all (0: all) */
-	IOMemoryMap *                   map;            /* a kHakiosHost buffer's pages in the kernel (for the cache pushes) */
+	uint32_t                        seed;
+	uint64_t                        pushed;
+	bool                            seen;
+	uint32_t                        fence;
+	uint64_t                        flushSize;
+	IOMemoryMap *                   map;
 };
 
 /*
@@ -753,7 +751,7 @@ struct gpu_buffer {
  */
 struct gpu_left {
 	IOMemoryDescriptor *            memory;
-	IOMemoryMap *                   map;            /* gpu_buffer's */
+	IOMemoryMap *                   map;
 	MiniIOSurface *                 surface;
 	bool                            client;
 	uint64_t                        address, size;
@@ -774,7 +772,7 @@ struct gpu_left {
  * slowly instead of 77, the window server's frames drawn in 6.8 ms instead of 9.3-10 (median).
  */
 struct gpu_kept {
-	IOMemoryDescriptor *            memory;         /* NULL: this place is free */
+	IOMemoryDescriptor *            memory;
 	uint8_t *                       kernel;
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
@@ -795,14 +793,14 @@ class HakiosGPUUserClient : public IOUserClient
 	OSDeclareDefaultStructors(HakiosGPUUserClient);
 
 	task_t                  fTask;
-	struct gpu_buffer *     fBuffers;               /* handle n is fBuffers[n - 1] */
+	struct gpu_buffer *     fBuffers;
 	uint32_t                fNextQueue;
-	uint32_t                fNextBuffer;            /* where the search for a free handle starts: one given back is not the next given */
+	uint32_t                fNextBuffer;
 	uint32_t                fBufferCount;
 	uint64_t                fBufferBytes;
 	uint32_t                fSubmits;
-	uint32_t                fStrangers;             /* requests that named a buffer the client does not have */
-	bool                    fYields;                /* waits for other programs' submissions (gpu_fair_ms): not the window server */
+	uint32_t                fStrangers;
+	bool                    fYields;
 	uint32_t                fTag;
 	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
@@ -939,10 +937,6 @@ HakiosGPUUserClient::listed(bool in)
 void
 HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
 {
-	/*
-	 * gpuWait() below lets go of the lock: take the buffer out of its handle first and work on a copy, so that
-	 * a second close of the same handle (or the client's closing) cannot free the same memory and address twice.
-	 */
 	struct gpu_buffer saved = *slot;
 	struct gpu_buffer * b = &saved;
 
@@ -956,7 +950,7 @@ HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
 	bool busy = hakios_gpu_ready() && b->fence != 0 && !hakios_gpu_done(b->fence);
 
 	if (busy && fLeftCount == GPU_LEFT) {
-		busy = !gpuWait(b->fence, 1000);        /* (nowhere to keep it: this one is waited for) */
+		busy = !gpuWait(b->fence, 1000);
 	}
 	if (busy && fLeftCount < GPU_LEFT) {
 		struct gpu_left * left = &fLeft[fLeftCount++];
@@ -983,7 +977,7 @@ HakiosGPUUserClient::freeBuffer(struct gpu_buffer * slot)
 			}
 		} else if (b->surface == NULL && !b->client && hakios_gpu_ready() &&
 		    keep(b->memory, b->kernel, b->address, b->size, b->flags)) {
-			b->memory = NULL;               /* (now the kept one's) */
+			b->memory = NULL;
 		} else if (hakios_gpu_ready()) {
 			hakios_gpu_unmap(b->address, b->size);
 			hakios_gpu_address_free(b->address, b->size);
@@ -1043,7 +1037,7 @@ HakiosGPUUserClient::clientClose(void)
 	}
 	if (fBuffers != NULL) {
 		IOLockLock(gGPULock);
-		/* what the client had the GPU do last may still be going on, in these buffers */
+
 		if (hakios_gpu_ready()) {
 			gpuWaitAll(1000);
 		}
@@ -1100,7 +1094,6 @@ struct gpu_buffer *
 HakiosGPUUserClient::buffer(uint32_t handle)
 {
 	if (handle == 0 || handle > GPU_BUFFERS || fBuffers[handle - 1].memory == NULL) {
-		/* (a program that names a buffer it has given back draws into somebody else's next: worth knowing) */
 		if (handle != 0 && fStrangers++ < 16) {
 			IOLog("HakiosGPU: buffer %u is asked for and is not there\n", handle);
 		}
@@ -1138,12 +1131,6 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
 		IOByteCount got = 0;
 		addr64_t phys;
 
-		/*
-		 * `shift`: memory that does not start on a page of the GPU's (a program's own, which a
-		 * surface was made around): GPU page n holds the physical page that byte n * 4096 - shift
-		 * of the memory is in, so the memory's first byte is at the buffer's `shift`. No byte past
-		 * `length` is asked for: the last page is the one the last byte is in.
-		 */
 		if (shift != 0 || length != 0) {
 			uint64_t at = offset > shift ? offset - shift : 0;
 
@@ -1243,7 +1230,7 @@ bool
 HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags)
 {
 	if (flags & GPU_BUFFER_HOST) {
-		return false;                   /* the program's own pages: never another's */
+		return false;
 	}
 	struct gpu_kept * place = NULL;
 	const uint64_t cap = fYields ? GPU_KEPT_BG_BYTES : GPU_KEPT_BYTES;
@@ -1484,7 +1471,7 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	if (size == 0 || size > GPU_BUFFER_MAX) {
 		return kIOReturnBadArgument;
 	}
-	/* one kept of this size and kind, if there is one (the one kept last: likeliest still in the caches' way) */
+
 	IOLockLock(gGPULock);
 	reap();
 	struct gpu_kept * found = NULL;
@@ -1529,15 +1516,9 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		}
 	}
 	IOLockUnlock(gGPULock);
-	/*
-	 * The memory is no task's (pageable, wired here by prepare(), mapped only into the client that asks for it), not
-	 * the kernel's: kernel buffers come from the kernel's shared data range, which the Metal clients' buffers filled until
-	 * every allocation of the system's, IOSurfaces' too, failed with KERN_NO_SPACE. prepare() zero-fills
-	 * the pages through the cache; those lines are pushed out by physical address.
-	 */
+
 	memory = gpuMemory(size);
 	if (memory == NULL) {
-		/* Why: the same size from the kernel's shared data range directly, for its error */
 		static uint32_t asked;
 		if (asked++ < 6) {
 			vm_offset_t probe = 0;
@@ -1589,7 +1570,7 @@ HakiosGPUUserClient::hostBuffer(struct hakios_host * request)
 		memory->release();
 		return ret;
 	}
-	IOMemoryMap * map = memory->map(kIOMapAnywhere);       /* the kernel's view, to push the program's writes out of the cache */
+	IOMemoryMap * map = memory->map(kIOMapAnywhere);
 	if (map == NULL) {
 		memory->complete();
 		memory->release();
@@ -1602,7 +1583,7 @@ HakiosGPUUserClient::hostBuffer(struct hakios_host * request)
 		b->map = map;
 		b->kernel = (uint8_t *) map->getVirtualAddress() + from;
 		b->flushSize = request->bytes;
-		b->seen = true;                 /* the program writes it whenever it likes: pushed out for every submission */
+		b->seen = true;
 	}
 	IOLockUnlock(gGPULock);
 	if (b == NULL) {
@@ -1642,11 +1623,7 @@ HakiosGPUUserClient::surfaceBuffer(struct hakios_surface * request)
 		MiniIOSurfaceDrop(s);
 		return kIOReturnNoMemory;
 	}
-	/*
-	 * (the GPU's buffer runs past the surface: freedreno lays an image out with its height aligned to four
-	 * rows, and SpringBoard's 2622x1206 surfaces -- 1208 rows of 10496 bytes -- were refused for wanting
-	 * 14 KB more than they have; the pages past the end repeat the last one, as for a program's memory)
-	 */
+
 	uint64_t mapped = round_page_64(size + 4 * (uint64_t)s->info.bytesPerRow) + PAGE_SIZE;
 
 	request->size = mapped;
@@ -1706,9 +1683,6 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 	struct gpu_buffer * b = NULL;
 	uint64_t length = s->info.allocSize, shift = s->clientAddress & 4095, size;
 
-	/* (a page more than the memory: freedreno lays an image out with its height aligned to four
-	 * rows, and a 41-row icon was refused for wanting 44; the page past the end repeats the last
-	 * one of the memory, so whatever reads there reads the program's own bytes) */
 	size = round_page_64(shift + length) + PAGE_SIZE;
 	if (length == 0 || size > GPU_BUFFER_MAX) {
 		MiniIOSurfaceDrop(s);
@@ -1716,7 +1690,7 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 	}
 	request->size = size;
 	request->offset = (uint32_t) (s->info.offset + shift);
-	if (gGPUClientSnapshot && s->kpixels != NULL) {          /* (as the copy below will be) */
+	if (gGPUClientSnapshot && s->kpixels != NULL) {
 		request->size = round_page_64(length + 4 * (uint64_t) s->info.bytesPerRow) + PAGE_SIZE;
 		request->offset = (uint32_t) s->info.offset;
 	}
@@ -1742,7 +1716,6 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 	if (b != NULL) {
 		MiniIOSurfaceDrop(s);
 	} else if (gGPUClientSnapshot && s->snapshot != NULL) {
-		/* the copy made with the surface (MiniIOSurface.h `snapshot`), again if its maker has written it since */
 		IOBufferMemoryDescriptor * copy = s->snapshot;
 
 		if (s->shared()->seed != s->snapshotSeed) {
@@ -1829,7 +1802,7 @@ HakiosGPUUserClient::userBuffer(struct hakios_user_memory * request)
 		}
 		return kIOReturnBadArgument;
 	}
-	/* pages the client may only read (a window server's view of another program's backing store): the GPU reads them only */
+
 	IOReturn prepared = kIOReturnNoMemory;
 	for (int pass = 0; pass < 2 && prepared != kIOReturnSuccess; pass++) {
 		memory = IOMemoryDescriptor::withAddressRange(request->address, request->size,
@@ -1858,7 +1831,7 @@ HakiosGPUUserClient::userBuffer(struct hakios_user_memory * request)
 	IOLockLock(gGPULock);
 	b = newBuffer(memory, 0, request->size, request->flags, &request->handle);
 	if (b != NULL) {
-		b->memory = memory;             /* (its pages unwired as it goes: IOGeneralMemoryDescriptor::free) */
+		b->memory = memory;
 		b->kernel = NULL;
 		b->client = true;
 		b->seen = true;
@@ -1891,24 +1864,10 @@ HakiosGPUUserClient::gemInfo(struct msm_gem_info * request)
 	if (b == NULL) {
 		ret = kIOReturnBadArgument;
 	} else if (request->info == MSM_INFO_GET_OFFSET) {
-		request->value = (uint64_t) request->handle << 32;      /* nobody maps by it here */
+		request->value = (uint64_t) request->handle << 32;
 	} else if (request->info == MSM_INFO_GET_IOVA) {
-		/*
-		 * The address the buffer was given when it was made, and the buffer's until it is
-		 * given back. Nothing here ever moves a live buffer, so a caller may ask once and
-		 * keep the answer -- which is what freedreno does (fd_bo_init_common).
-		 */
 		request->value = b->address;
 	} else if (request->info == MSM_INFO_SET_IOVA) {
-		/*
-		 * Where a buffer goes is not the program's to choose here: every client is in the
-		 * one SMMU context 0, so an address one program picked would be a place in every
-		 * other program's space as well. Linux draws the line in the same place for the
-		 * two parameters that describe a space -- VA_START and VA_SIZE are refused unless
-		 * the client has page tables of its own (adreno_gpu.c, adreno_get_param) -- and
-		 * placing a buffer is the stronger request of the two. Said once, by name, rather
-		 * than returned as a bare code nobody can look up.
-		 */
 		if (!gGPUSaidSetIova) {
 			gGPUSaidSetIova = true;
 			IOLog("HakiosGPU: a program asked to place buffer %u at %#llx itself: refused. There is one "
@@ -1918,7 +1877,7 @@ HakiosGPUUserClient::gemInfo(struct msm_gem_info * request)
 		ret = kIOReturnUnsupported;
 	} else if (request->info == MSM_INFO_GET_FLAGS) {
 		request->value = b->flags;
-	} else if (request->info != MSM_INFO_SET_NAME) {            /* a name for somebody's debugger: not kept */
+	} else if (request->info != MSM_INFO_SET_NAME) {
 		ret = kIOReturnUnsupported;
 	}
 	IOLockUnlock(gGPULock);
@@ -1980,13 +1939,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			gGPUStat.bgHolding += mach_absolute_time() - held;
 		}
 	}
-	/*
-	 * A surface this submission draws into that the display's driver is copying to the panel right now: waited for, the
-	 * lock let go meanwhile (MiniIOSurface shownReading). A copy takes some 10 ms at most; past GPU_SHOWN_WAIT_MS the
-	 * submission goes on all the same, as before. The asynchronous presenter
-	 * owns one reader count: a GPU writer can follow that copy on the ordered
-	 * ring without a CPU wait. Other (CPU) readers still require the wait.
-	 */
+
 	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
 		presentRetire();
 		flipAdvance();
@@ -2032,9 +1985,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			MiniIOSurface * s = b->surface;
 			uint32_t seed = s->shared()->seed;
 
-			/* a snapshot of its maker's memory (MiniIOSurface.h): taken again only when the maker has written the
-			 * surface under a lock since, and then out of the cache; never merely because time has passed, which
-			 * would copy whatever the maker has drawn into that memory since */
 			if (s->snapshot != NULL && b->memory == s->snapshot) {
 				if (seed == s->snapshotSeed) {
 					continue;
@@ -2047,15 +1997,12 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			    (b->size >= (4ull << 20) || seed > 1 || began - b->pushed < again || (s->drawn != 0 && s->drawnSeed == seed))) {
 				continue;
 			} else if (s->flipPoolBacked && b->pushed != 0) {
-				/* a display buffer of the flip pool: drawn by the GPU only, scanned out by the DPU; out of the cache
-				 * once, when first taken -- 16 MB again on every submission cost ~1 ms of a 8.3 ms frame */
 				continue;
 			} else {
 				b->seed = seed;
 				b->pushed = began;
 			}
 		} else if (b->client) {
-			/* the client's own pages are ordinary memory: out of the cache every time, by their physical addresses */
 			for (uint64_t offset = 0; offset < b->size;) {
 				IOByteCount length = 0;
 				addr64_t phys = b->memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
@@ -2070,22 +2017,22 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			gGPUStat.flushed += b->size;
 			continue;
 		} else if (!(b->flags & GPU_BUFFER_HOST) && (!b->seen || !gGPUCached)) {
-			continue;               /* (a kHakiosHost buffer is the program's cached memory: pushed out every time) */
+			continue;
 		}
 		if (b->kernel == NULL) {
-			continue;               /* (a buffer of no kernel mapping: write-combined for the program, nothing cached) */
+			continue;
 		}
 		hakios_gpu_to_memory(b->kernel, b->flushSize ? b->flushSize : b->size);
 		gGPUStat.flushed += b->flushSize ? b->flushSize : b->size;
 	}
-	hakios_gpu_to_memory(NULL, 0);                 /* (and what was written last is in memory: a barrier) */
+	hakios_gpu_to_memory(NULL, 0);
 	gGPUStat.flushing += mach_absolute_time() - began;
 	gGPUStat.buffers += request->nr_bos;
 	for (uint32_t i = 0; i < request->nr_cmds; i++) {
 		struct gpu_buffer * b = cmds[i].submit_idx < request->nr_bos ? buffer(bos[cmds[i].submit_idx].handle) : NULL;
 
 		if (cmds[i].type != MSM_SUBMIT_CMD_BUF) {
-			continue;                               /* the other kinds are for a GPU shared between address spaces */
+			continue;
 		}
 		if (b == NULL || cmds[i].nr_relocs != 0 || (cmds[i].size & 3) || (cmds[i].submit_offset & 3) ||
 		    (uint64_t) cmds[i].submit_offset + cmds[i].size > b->size || cmds[i].size / 4 > GPU_IB_WORDS_MOST) {
@@ -2098,7 +2045,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		words[count++] = cmds[i].size / 4;
 	}
 	if (count == 0) {
-		/* (every one of another kind: nothing for this GPU to run, and nothing to say it ran) */
 		IOLog("HakiosGPU: a submission of %u command buffers, none of them for this GPU: not taken\n", request->nr_cmds);
 		IOLockUnlock(gGPULock);
 		goto out;
@@ -2110,7 +2056,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			((flags & MSM_SUBMIT_BO_WRITE) || !(flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)))) {
 			IOLockUnlock(gGPULock);
 			ret = kIOReturnBusy;
-			goto out; /* Never let the timeout bypass a DPU reader. */
+			goto out;
 		}
 	}
 	uint32_t last, pending;
@@ -2147,7 +2093,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUStat.uiOlder[pending]++;
 	}
 	if (gpu_log && request->fence != 0) {
-		/* "tl: Q FENCE at US: N buffers, B of 4 MB or more, W words of commands": what was given (tl: q: what it took) */
 		uint32_t big = 0, all_words = 0;
 		uint64_t ns;
 
@@ -2165,17 +2110,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	if (request->flags & MSM_SUBMIT_FENCE_FD_OUT) {
 		request->fence_fd = -1;
 	}
-	/*
-	 * The surfaces named are being drawn into, or read, until this submission is done: the
-	 * display's driver waits for that before it puts one on the panel (MiniIOSurfaceDrawn()).
-	 * A surface's "drawn" mark is the last submission that WRITES it, where the client says
-	 * which (hakios-metal does: an attachment or a copy's destination is written, a texture read).
-	 * Marked by a read too, a surface that a later submission only read looked drawn again when
-	 * it was swapped before its own frame's submission had come (show() waits for a newer mark
-	 * only when there is none), and the panel showed a picture some frames old: a dismissed alert
-	 * back for one frame. freedreno names every buffer for reading and writing alike, and a buffer
-	 * with neither flag is taken as written, as before.
-	 */
+
 	for (uint32_t i = 0; request->fence != 0 && i < request->nr_bos; i++) {
 		struct gpu_buffer * b = buffer(bos[i].handle);
 		uint32_t flags = bos[i].flags;
@@ -2191,11 +2126,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	}
 	reap();
 	if (fSubmits++ < 4) {
-		/* (addresses and words are only set up to `count`: with no command buffer among the commands, the first would be stack garbage) */
 		IOLog("HakiosGPU: submission %u: %u command buffers, the first at %#llx, %u words\n", request->fence, count,
 		    count != 0 ? addresses[0] : 0ull, count != 0 ? words[0] : 0u);
 	}
-	/* every five seconds in which something was submitted: how much, and what it cost here */
+
 	gGPUStat.submissions++;
 	gGPUStat.commands += count;
 	if (gGPUStat.since == 0) {
@@ -2258,12 +2192,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			hakios_tl("%s\n", line);
 		}
 		if (gpu_va != 0) {
-			/*
-			 * The address space itself, because nothing else said anything about it: what
-			 * argument buffers and heaps are built on is that this allocator holds, and
-			 * "lost" and "refused" are the two ways it stops holding (bsd/dev/
-			 * board/adreno.c, hakios_gpu_address_free).
-			 */
 			uint64_t used, largest, lost;
 			uint32_t live, refused;
 			unsigned holes, most;
@@ -2299,7 +2227,7 @@ HakiosGPUUserClient::show(const struct hakios_show * request)
 	    request->rowBytes < 4 * request->width) {
 		return kIOReturnBadArgument;
 	}
-	/* rowBytes is the caller's own number: without a limit it asks for terabytes of wired memory (no more than a buffer may be) */
+
 	if (size > GPU_BUFFER_MAX) {
 		return kIOReturnBadArgument;
 	}
@@ -2365,7 +2293,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		return kIOReturnBadArgument;
 	}
 	if (!hakios_gpu_ready() && selector != kHakiosShow) {
-		return kIOReturnNotReady;                       /* given back: the run is ending */
+		return kIOReturnNotReady;
 	}
 	bzero(&r, sizeof(r));
 	memcpy(&r, args->structureInput, size);
@@ -2374,7 +2302,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	case kMsmGetParam:
 		ret = hakios_gpu_parameter(r.param.param, &r.param.value) ? kIOReturnSuccess : kIOReturnBadArgument;
 		break;
-	case kMsmSetParam:                              /* the program's name, for Linux's lists of who uses the GPU */
+	case kMsmSetParam:
 	case kMsmGemCpuFini:
 	case kMsmSubmitQueueClose:
 		break;
@@ -2384,11 +2312,8 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	case kMsmGemInfo:
 		ret = gemInfo(&r.gemInfo);
 		break;
-	case kMsmGemCpuPrep:                            /* is the GPU done with a buffer: with every submission that named it */
-		/*
-		 * (with all the GPU had been given, before: anybody's -- a widget's wait for its own buffer waited for the wallpaper's
-		 * 40-55 ms frames too. A surface's last submission may be another program's: the later of the two.)
-		 */
+	case kMsmGemCpuPrep:
+
 		waitBegan = mach_absolute_time();
 		IOLockLock(gGPULock);
 		patience = (r.cpuPrep.op & MSM_PREP_NOSYNC) ? 0 : millisecondsUntil(&r.cpuPrep.timeout);
@@ -2417,7 +2342,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	case kMsmWaitFence:
 		waitBegan = mach_absolute_time();
 		IOLockLock(gGPULock);
-		/* a fence that was never issued is never done: refuse it, so that waiting for it cannot make gpuWait() declare the GPU dead for every client */
+
 		if ((int32_t)(r.waitFence.fence - hakios_gpu_last()) > 0) {
 			IOLockUnlock(gGPULock);
 			ret = kIOReturnBadArgument;
@@ -2439,7 +2364,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 	case kMsmSubmitQueueNew:
 		r.queue.id = ++fNextQueue;
 		break;
-	case kMsmSubmitQueueQuery:                      /* how often the GPU has faulted on this client's commands */
+	case kMsmSubmitQueueQuery:
 		if (r.query.data != 0 && r.query.len >= sizeof(zero)) {
 			copyout(&zero, (user_addr_t) r.query.data, sizeof(zero));
 		}
@@ -2456,15 +2381,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		IOLockUnlock(gGPULock);
 		break;
 	case kHakiosGPUWorked:
-		/*
-		 * Under gGPULock because hakios_gpu_worked() calls gpu_times(), which reads the
-		 * scratch page and advances the same counters the submit path advances -- and
-		 * submit() holds this lock while it does exactly that. The output goes back
-		 * through the common copy at the end of this method, so a caller that passes a
-		 * struct of this size in gets it filled on the way out; one that passes fewer
-		 * bytes gets as many as it asked for, and the rest of the numbers are lost with
-		 * the reset, which is the one way to misuse this request.
-		 */
+
 		IOLockLock(gGPULock);
 		hakios_gpu_worked(&r.worked.microseconds, &r.worked.submissions, r.worked.by);
 		IOLockUnlock(gGPULock);
@@ -2474,7 +2391,7 @@ HakiosGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 		uint32_t asked = r.surface.handle;
 
 		ret = surfaceBuffer(&r.surface);
-		/* (the first few, and every refusal of the first forty: which surfaces a program could not have) */
+
 		if (said < 40 && (ret != kIOReturnSuccess || said < 12)) {
 			said++;
 			IOLog("HakiosGPU: surface %u%s for pid %d: %#x (%ux%u '%c%c%c%c', %u a row, offset %u, %llu bytes)\n",

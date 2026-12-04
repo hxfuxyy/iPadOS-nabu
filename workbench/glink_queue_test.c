@@ -16,7 +16,7 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 #define SIZE    1024u
-static uint8_t memory[32 + SIZE + 32];          /* (a canary before and after the queue) */
+static uint8_t memory[32 + SIZE + 32];
 #define QUEUE   (memory + 32)
 
 static void
@@ -56,7 +56,6 @@ room(void)
 	CHECK(glink_queue_room(8, 512, SIZE) == 504 - GLINK_RESERVE, "the head behind the tail: up to the tail");
 	CHECK(glink_queue_room(500, 508, SIZE) == 0, "less than the reserve left: none");
 	CHECK(glink_queue_room(SIZE, 0, SIZE) == 0 && glink_queue_room(0, SIZE, SIZE) == 0, "a mark outside the queue: no room");
-	/* what room says may be written never reaches the tail */
 	for (uint32_t head = 0; head < SIZE; head += 8) {
 		for (uint32_t tail = 0; tail < SIZE; tail += 8) {
 			uint32_t may = glink_queue_room(head, tail, SIZE), free = tail <= head ? SIZE - head + tail : tail - head;
@@ -76,7 +75,7 @@ in_and_out(void)
 	uint32_t moved;
 
 	fresh();
-	QUEUE[15] = QUEUE[16 + 24] = 0x5a;      /* (what is there before it and after it is not the message's) */
+	QUEUE[15] = QUEUE[16 + 24] = 0x5a;
 	moved = glink_queue_put(QUEUE, SIZE, 16, "header..", 8, "and more", 9);
 	CHECK(moved == 24 && memcmp(QUEUE + 16, "header..and more", 17) == 0, "two pieces, one after the other: %u bytes", moved);
 	CHECK(QUEUE[16 + 17] == 0 && QUEUE[16 + 23] == 0 && QUEUE[16 + 24] == 0x5a && QUEUE[15] == 0x5a,
@@ -124,10 +123,6 @@ marks_of_nonsense(void)
 	glink_queue_put(QUEUE, SIZE, SIZE * 5 + 1020, "12345678", 8, NULL, 0);
 	CHECK(canaries_whole(), "a head past the end writes inside the queue");
 	CHECK(glink_queue_after(0xfffffff0, 0xfffffff0, SIZE) < SIZE, "the mark after it is inside");
-	/*
-	 * ... and at the place the mark means, also where mark and offset together are more than a number holds:
-	 * in a queue whose size is not a power of two that is another byte than the sum's remainder.
-	 */
 	{
 		static uint8_t odd[1032];
 		const uint32_t tail = 0xfffffff8u, offset = 0x20;
@@ -158,16 +153,15 @@ message_lengths(void)
 
 	CHECK(glink_message_length(&m, 0) == 8, "a message alone: 8");
 	m.command = GLINK_OPEN;
-	m.param2 = 5;                           /* a name of five bytes */
+	m.param2 = 5;
 	CHECK(glink_message_length(&m, 0) == 16, "an OPEN with a name of 5: 16, not 13: %llu", (unsigned long long)glink_message_length(&m, 0));
 	m.command = GLINK_INTENT;
-	m.param2 = 3;                           /* three intents of eight bytes */
+	m.param2 = 3;
 	CHECK(glink_message_length(&m, 0) == 32, "three intents: 32");
 	m.command = GLINK_DATA;
 	CHECK(glink_message_length(&m, 100) == 120, "a piece of 100 bytes: 16 + 100, filled up: 120");
 	m.command = GLINK_DATA_MORE;
 	CHECK(glink_message_length(&m, 0) == 16, "an empty piece: 16");
-	/* counts that 32 bits would wrap */
 	m.command = GLINK_INTENT;
 	m.param2 = 1u << 29;
 	CHECK(glink_message_length(&m, 0) == 8 + (8ull << 29), "2^29 intents are 4 GiB, not 0: %llu", (unsigned long long)glink_message_length(&m, 0));

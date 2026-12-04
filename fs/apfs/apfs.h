@@ -52,9 +52,9 @@ struct apfs_node;
 #define APFS_SYNTH_BASE    0x0FFFFFFFFFFFF000ULL
 
 struct apfs_synth {
-	uint64_t parent;                /* the directory it is in (a real one, or synthetic) */
-	uint64_t id;                    /* its own, or the directory it is another name for */
-	bool     alias;                 /* another name for a directory of the volume */
+	uint64_t parent;
+	uint64_t id;
+	bool     alias;
 	char     name[APFS_SYNTH_NAMELEN];
 };
 
@@ -65,10 +65,10 @@ struct apfs_mount {
 	struct apfs_nx     am_nx;
 	struct apfs_vol    am_vol;
 	uint32_t           am_devblock;
-	bool               am_owns_devvp;  /* we opened it, so we close it */
-	bool               am_shares_devvp; /* another container of a device one of ours has open: not opened again */
-	dev_t              am_rdev;         /* the device, for those other containers to find (apfs_mounts) */
-	struct apfs_mount *am_next;         /* in apfs_mounts */
+	bool               am_owns_devvp;
+	bool               am_shares_devvp;
+	dev_t              am_rdev;
+	struct apfs_mount *am_next;
 	struct apfs_node  *am_hash[APFS_HASH_BUCKETS];
 	uint64_t           am_root_id;
 	/*
@@ -87,7 +87,7 @@ struct apfs_mount {
 	uint64_t           am_lock_waits;
 	uint64_t           am_lock_wait_ticks;
 	uint64_t           am_lock_held_ticks;
-	uint64_t           am_lock_t0;      /* when the holder took it; only the holder writes */
+	uint64_t           am_lock_t0;
 	/* how long takes waited: up to 2 us, 10 us, 100 us, 1 ms, more; and the longest (the holder writes) */
 	uint64_t           am_lock_wait_hist[5];
 	uint64_t           am_lock_wait_max;
@@ -100,7 +100,7 @@ struct apfs_mount {
 	struct {
 		thread_t           th;
 		uint64_t           epoch;
-		const char        *site;        /* the function that began it */
+		const char        *site;
 	}                  am_ops[APFS_OPS_MAX];
 	/*
 	 * The lock by who takes it (the function that called apfs_lock; apfs_lib's taking it back in
@@ -114,15 +114,15 @@ struct apfs_mount {
 		uint64_t           wait, wait_max, wait_long;
 		uint64_t           hold, hold_max, hold_long;
 	}                  am_sites[APFS_LOCK_SITES];
-	const char        *am_lock_site;    /* the holder's */
-	uint32_t           am_lock_waiting; /* threads waiting for it now (atomic) */
-	uint64_t           am_waiters_hist[5];  /* others waiting when it was taken: 0, 1, 2-3, 4-7, 8 or more */
-	uint64_t           am_lookup_negative;  /* names not there, now known to the name cache */
-	uint64_t           am_lookup_negative_hits;     /* lookups the name cache answered with "not there" */
-	uint64_t           am_inactive_free;    /* vnop_inactive with nothing to give back: no lock taken */
-	uint64_t           am_lookup_positive_hits;     /* lookups the name cache answered with the vnode */
-	uint64_t           am_node_found, am_node_made; /* apfs_node_vnode: a vnode there already, a new one */
-	uint64_t           am_node_named;       /* of those there already, entered in the name cache by a lookup */
+	const char        *am_lock_site;
+	uint32_t           am_lock_waiting;
+	uint64_t           am_waiters_hist[5];
+	uint64_t           am_lookup_negative;
+	uint64_t           am_lookup_negative_hits;
+	uint64_t           am_inactive_free;
+	uint64_t           am_lookup_positive_hits;
+	uint64_t           am_node_found, am_node_made;
+	uint64_t           am_node_named;
 	/* waiting by the waiter's base priority: up to 4, 20, 31, 46, higher (all waits; those over 1 ms) */
 	uint64_t           am_prio_wait[5], am_prio_long[5], am_prio_long_wait[5];
 	/*
@@ -130,7 +130,7 @@ struct apfs_mount {
 	 * queued (runnable, no processor to run on), on a processor (spinning, the lock's own work).
 	 */
 	uint64_t           am_long_blocked[5], am_long_queued[5], am_long_oncpu[5];
-	uint64_t           am_long_cpu[8];      /* the processor each one ended on */
+	uint64_t           am_long_cpu[8];
 	/*
 	 * Who waits (waits over 10 us) and who reads (read(2), pagein), by process name; the
 	 * first APFS_LOCK_PROCS-1 names, the last entry takes the rest.  Changed under am_lock,
@@ -142,13 +142,13 @@ struct apfs_mount {
 		char       name[MAXCOMLEN + 1];
 		uint64_t   waits, wait, wait_max, wait_long;
 		uint64_t   read_calls, read_bytes, pagein_calls, pagein_bytes;
-		uint64_t   read_ticks, pagein_ticks;     /* time in them, added without the lock (atomic) */
+		uint64_t   read_ticks, pagein_ticks;
 	}                 *am_procs;
 	uint32_t           am_nprocs;
-	lck_spin_t         am_procs_spin;   /* finding or adding an entry (a read from the page cache has no am_lock) */
-	bool               am_ubc_read;     /* read(2) through the page cache (boot-arg apfs_ubc_read, default 1) */
+	lck_spin_t         am_procs_spin;
+	bool               am_ubc_read;
 	uint32_t           am_nops;
-	uint32_t           am_untracked;    /* operations the table had no room for: nothing is freed meanwhile */
+	uint32_t           am_untracked;
 	/* how long it was held: up to 10 us, 100 us, 1 ms, 10 ms, more; and the longest */
 	uint64_t           am_lock_hold_hist[5];
 	uint64_t           am_lock_hold_max;
@@ -158,7 +158,7 @@ struct apfs_mount {
 	 */
 	void              *am_iobuf[APFS_IOBUF_KEEP];
 	uint32_t           am_iobuf_kept;
-	lck_spin_t         am_iobuf_spin;   /* the two above: their own lock, not am_lock */
+	lck_spin_t         am_iobuf_spin;
 	uint32_t           am_iobuf_size;
 	/*
 	 * Synthetic directories: empty directories that are not on the volume, for mount
@@ -168,20 +168,20 @@ struct apfs_mount {
 	 * directory of the same volume ("PATH=TARGET"): the directory itself, with PATH's
 	 * parent for its "..".  Under am_lock.
 	 */
-	struct apfs_synth *am_synth;        /* APFS_SYNTH_MAX of them, made at the first */
+	struct apfs_synth *am_synth;
 	uint32_t           am_nsynth;
 };
 
 /* The private part of a vnode: which object it is. */
 struct apfs_node {
-	struct apfs_node  *an_next;     /* the hash chain */
+	struct apfs_node  *an_next;
 	struct apfs_mount *an_mount;
 	vnode_t            an_vp;
-	uint64_t           an_id;       /* the object identifier */
+	uint64_t           an_id;
 	uint64_t           an_parent;
 	uint16_t           an_mode;
-	uint64_t           an_size;     /* the logical size, as a reader of the file sees it */
-	bool               an_attached; /* an_vp is set and the node is in the hash */
+	uint64_t           an_size;
+	bool               an_attached;
 	/*
 	 * What has been worked out about how this file's contents are stored, kept for as
 	 * long as the vnode lives: the table of compressed pieces and the piece last
@@ -214,7 +214,7 @@ struct apfs_link {
 
 #define APFS_MP(mp)       ((struct apfs_mount *)vfs_fsprivate(mp))
 const struct apfs_synth *apfs_synth_find(struct apfs_mount *am, uint64_t parent,
-    const char *name, size_t len);      /* with am_lock held */
+    const char *name, size_t len);
 
 #define APFS_VP(vp)       ((struct apfs_node *)vnode_fsnode(vp))
 #define APFS_VP_MOUNT(vp) (APFS_VP(vp)->an_mount)
@@ -229,14 +229,14 @@ void apfs_node_detach(struct apfs_node *an);
 /* the breakdown of where the time went, straight to the log (apfs_vfsops.c) */
 void apfs_stats_print(void);
 
-void apfs_lock_at(struct apfs_mount *am, const char *site);  /* an operation begins */
+void apfs_lock_at(struct apfs_mount *am, const char *site);
 #define apfs_lock(am) apfs_lock_at((am), __func__)
-void apfs_unlock(struct apfs_mount *am);         /* and ends */
-void apfs_lock_inner(struct apfs_mount *am);     /* the lock taken back in the middle of one (apfs_lib) */
-void apfs_unlock_inner(struct apfs_mount *am);   /* let go of in the middle of one */
+void apfs_unlock(struct apfs_mount *am);
+void apfs_lock_inner(struct apfs_mount *am);
+void apfs_unlock_inner(struct apfs_mount *am);
 
 /* apfs_vnops.c */
 extern const struct vnodeopv_desc apfs_vnodeop_opv_desc;
 extern int (**apfs_vnodeop_p)(void *);
 
-#endif /* _MISCFS_APFS_APFS_H_ */
+#endif

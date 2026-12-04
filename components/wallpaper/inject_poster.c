@@ -61,11 +61,11 @@ static descriptor_fn original_static_descriptor, original_dynamic_descriptor;
 static create_descriptor_fn original_create_descriptor;
 static BOOL (*original_set_purgable)(id, SEL, BOOL, id *);
 
-static bool os_poster;                  /* system-volume marker: survives the fresh /var at each boot */
-static bool setting_up;                 /* inside +initialPosterConfigurationsWithModelCoordinatorProvider:role: */
-static bool replacing;                  /* Mercury was asked for: its descriptor is next */
-static id original_descriptor;          /* the descriptor identifier the original provider came with */
-static id chosen_descriptor;            /* the selected provider's descriptor identifier */
+static bool os_poster;
+static bool setting_up;
+static bool replacing;
+static id original_descriptor;
+static id chosen_descriptor;
 
 static void
 say(const char *text)
@@ -109,9 +109,6 @@ static id
 coordinator_for(id self, SEL selector, id extension, id *error)
 {
 	if (setting_up && os_poster && (same(extension, MERCURY) || same(extension, COLLECTIONS))) {
-		/* 24B119's _defaultLockScreenWallpaperExtensionIdentifier supplies celosia.timeOfDay
-		 * for the current hero. Some product types still select the legacy collections provider.
-		 * Use the same native Mercury descriptor for those too, on both initial-screen roles. */
 		chosen_descriptor = (id)CFSTR("celosia.timeOfDay");
 		replacing = true;
 		extension = (id)MERCURY;

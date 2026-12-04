@@ -116,7 +116,7 @@ report_pd(const struct pd_frame *frame)
 {
 	uint16_t header = pd_header(frame);
 	if (header & 0x8000u) {
-		return; /* Extended messages are outside these diagnostics. */
+		return;
 	}
 	if (pd_source_caps(header)) {
 		for (unsigned i = 0; i < pd_object_count(header); i++) {
@@ -145,7 +145,6 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 
 	thread_set_thread_name(current_thread(), "nabu USB port monitor");
 	for (;;) {
-		/* A single arbiter transaction samples both CC status registers and VBUS. */
 		uint8_t status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
 		if (!read_registers(typec_observer, TYPEC_SINK_STATUS, status, sizeof(status))) {
 			if (!typec_failed) {

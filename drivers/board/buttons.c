@@ -131,8 +131,7 @@ hakios_hall_init(void)
 		printf("hall: could not map TLMM\n");
 		return;
 	}
-	/* GPIO9 also appears in a secondary display pinctrl state. Keep firmware's
-	 * pull and only use the pin if firmware left it as a GPIO input. */
+
 	uint32_t cfg = rd(GPIO_CFG(HALL_GPIO));
 	if (cfg & (CFG_FUNCTION(15) | CFG_OUTPUT)) {
 		printf("hall: GPIO9 cfg %#x is not a GPIO input\n", cfg);
@@ -175,14 +174,14 @@ hakios_spmi_unlock(void)
 
 struct peripheral {
 	const char *    name;
-	uint16_t        id;             /* slave << 8 | peripheral: the high byte of its register addresses */
+	uint16_t        id;
 	uint16_t        channel;
 	bool            found;
 };
 /* The board's buttons { }; e.g. PON 0x013 on PMK8350, 0x008 on PM8150 (both slave 0). */
 static struct peripheral pon = { .name = "the power-on block" };
 static struct peripheral pin = { .name = "volume up's GPIO" };
-#define REGISTERS(p)            (((p)->id & 0xffu) << 8)        /* where its registers begin, on its slave */
+#define REGISTERS(p)            (((p)->id & 0xffu) << 8)
 
 /* How the reads have gone: said once a minute. */
 static struct {
@@ -246,8 +245,8 @@ find_channel(struct peripheral *p)
 /* every peripheral of these PMICs */
 #define REG_TYPE                0x04
 #define REG_SUBTYPE             0x05
-#define REG_RT_STATUS           0x10            /* the inputs as they are now */
-#define REG_INT_SET_TYPE        0x11            /* interrupts: a bit per input in each of these */
+#define REG_RT_STATUS           0x10
+#define REG_INT_SET_TYPE        0x11
 #define REG_INT_POLARITY_HIGH   0x12
 #define REG_INT_POLARITY_LOW    0x13
 #define REG_INT_ENABLED         0x15
@@ -260,7 +259,7 @@ find_channel(struct peripheral *p)
 #define PON_GEN2_KPDPWR          0x01
 #define PON_GEN2_RESIN           0x02
 #define PON_SUBTYPE_HLOS        0x09
-#define PON_KPDPWR              0x80            /* in the status and in the interrupt registers */
+#define PON_KPDPWR              0x80
 #define PON_RESIN               0x40
 
 /* Selected only after reading type/subtype; status and interrupt bits share these masks. */
@@ -269,12 +268,12 @@ static uint8_t pon_kpdpwr, pon_resin;
 /* a GPIO of the low or medium voltage kind */
 #define GPIO_TYPE               0x10
 #define GPIO_SUBTYPE_LV         0x10
-#define GPIO_SUBTYPE_MV_VIN3    0x13            /* 0x10 to 0x13: one layout */
-#define GPIO_LEVEL              0x01            /* in the status */
-#define GPIO_REG_MODE           0x40            /* [1:0]: 0 input, 1 output, 2 both, 3 analog */
+#define GPIO_SUBTYPE_MV_VIN3    0x13
+#define GPIO_LEVEL              0x01
+#define GPIO_REG_MODE           0x40
 #define GPIO_REG_SUPPLY         0x41
-#define GPIO_REG_PULL           0x42            /* [2:0]: 0 to 3 up (30, 1.5, 31.5 uA, 1.5 with a boost), 4 down, 5 none */
-#define GPIO_REG_ENABLE         0x46            /* [7] */
+#define GPIO_REG_PULL           0x42
+#define GPIO_REG_ENABLE         0x46
 
 #define POLL_MS                 16
 #define MINUTE_TICKS            (60 * 1000 / POLL_MS)
@@ -284,12 +283,12 @@ static bool rotate_chord_enabled;
 
 static struct button {
 	const char *    name;
-	uint32_t        record;         /* HAKIOS_BUTTON_* */
-	bool            usable;         /* its input is what it was taken for */
-	bool            live;           /* it has been seen released */
-	bool            last;           /* the look before this one */
-	bool            down;           /* as reported */
-	uint64_t        since;          /* when it went down */
+	uint32_t        record;
+	bool            usable;
+	bool            live;
+	bool            last;
+	bool            down;
+	uint64_t        since;
 	uint32_t        presses;
 } power = { .name = "power", .record = HAKIOS_BUTTON_LOCK },
     volume_up = { .name = "volume up", .record = HAKIOS_BUTTON_VOLUME_UP },
@@ -577,7 +576,7 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 		    "seen released\n", power.last ? " power" : "", volume_up.last ? " volume-up" : "",
 		    volume_down.last ? " volume-down" : "");
 	}
-	/* (a key that is released now is believed at once) */
+
 	power.live = power.usable && !power.last;
 	volume_down.live = volume_down.usable && !volume_down.last;
 	volume_up.live = volume_up.usable && !volume_up.last;
@@ -595,7 +594,7 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 	    volume_up.usable ? " volume-up" : "", volume_down.usable ? " volume-down" : "", POLL_MS);
 	for (unsigned tick = 1;; tick++) {
 		buttons_poll();
-		/* once early on as well: a short run is to say what the reads cost too */
+
 		if (tick % MINUTE_TICKS == 0 || tick == 10 * 1000 / POLL_MS) {
 			say_summary();
 		}
@@ -640,7 +639,7 @@ hakios_buttons_init(void)
 		printf("buttons: disabled: no spmi { } in the SoC file or no buttons { } in the board file\n");
 		return;
 	}
-	/* buttons_thread still checks the arbiter's version and that each peripheral is of the kind taken for. */
+
 	pon.id = board->buttons.pon;
 	pin.id = board->buttons.volume_up;
 	if (board->buttons.pon_name != NULL) {

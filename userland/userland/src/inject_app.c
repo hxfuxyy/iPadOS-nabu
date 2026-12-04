@@ -379,12 +379,6 @@ watched_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *ac
 	for (int i = 0; argv != NULL && argv[i] != NULL && n >= 0 && n < (int)sizeof(line) - 40; i++) {
 		n += snprintf(line + n, sizeof(line) - (size_t)n, " %s", argv[i]);
 	}
-	/*
-	 * The size of what it is about to move, while the file is still there: apt refuses the
-	 * package Sileo puts in its archives ("Unable to fetch some archives") and takes the very
-	 * same package when apt itself fetched it, so the first thing to know is whether the file
-	 * is whole.
-	 */
 	if (n >= 0 && n < (int)sizeof(line) - 40 && argv != NULL && argv[0] != NULL &&
 	    strcmp(argv[0], "mv") == 0 && argv[1] != NULL) {
 		struct stat st;
@@ -529,10 +523,6 @@ hakios_app_init(void)
 	}
 	who = name;
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
-	/*
-	 * An application's standard error goes nowhere here, and that is where the Swift runtime says
-	 * what it is about to die of ("Fatal error: ..."), so it is pointed at the console.
-	 */
 	console = open("/dev/console", O_WRONLY);
 	if (console >= 0) {
 		dup2(console, 2);
@@ -556,10 +546,6 @@ hakios_app_init(void)
 		dispatch_async(dispatch_get_main_queue(), ^{ keep_to_the_repositories(); });
 	}
 	watch("UIApplication", "beginBackgroundTaskWithExpirationHandler:", (IMP)watched_begin_task, &begin_task);
-	/*
-	 * NSURLSessionTask alone: its subclasses inherit the very same method, and watching it twice
-	 * would leave ours as the "original" of itself -- a call that never returns.
-	 */
 	watch("NSURLSessionTask", "resume", (IMP)watched_resume_task, &resume_task);
 	watch("NSFileManager", "moveItemAtURL:toURL:error:", (IMP)watched_move_url, &move_url);
 	watch("NSFileManager", "copyItemAtURL:toURL:error:", (IMP)watched_copy_url, &copy_url);

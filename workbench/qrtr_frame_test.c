@@ -27,9 +27,9 @@ version1(uint32_t type, uint32_t size, uint32_t datagram)
 	memset(message, 0, sizeof(message));
 	put32(0, 1);
 	put32(4, type);
-	put32(8, 5);                    /* from node 5 */
-	put32(12, 0x4001);              /* port */
-	put32(16, 1);                   /* confirm */
+	put32(8, 5);
+	put32(12, 0x4001);
+	put32(16, 1);
 	put32(20, size);
 	put32(24, QRTR_US);
 	put32(28, 0x4000);
@@ -48,7 +48,7 @@ version2(uint8_t options, uint32_t size, uint32_t datagram)
 	message[3] = options;
 	put32(4, size);
 	message[8] = 5;
-	message[10] = 0xfe, message[11] = 0xff;        /* from the control port */
+	message[10] = 0xfe, message[11] = 0xff;
 	message[12] = QRTR_US;
 	message[14] = 0x00, message[15] = 0x40;
 	memset(message + 16 + options, 0xcd, datagram);

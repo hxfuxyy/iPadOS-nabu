@@ -49,8 +49,8 @@ wcn3990_mlme_auth(uint8_t out[WCN3990_AUTH_LENGTH], const uint8_t station[6], co
 		return 0;
 	}
 	wcn3990_mlme_request(out, 0xb0, station, bssid, sequence);
-	wcn3990_mlme_put16(out + 24, 0); /* open-system algorithm */
-	wcn3990_mlme_put16(out + 26, 1); /* transaction sequence */
+	wcn3990_mlme_put16(out + 24, 0);
+	wcn3990_mlme_put16(out + 26, 1);
 	wcn3990_mlme_put16(out + 28, 0);
 	return WCN3990_AUTH_LENGTH;
 }
@@ -131,7 +131,7 @@ wcn3990_mlme_assoc_with_rsn(uint8_t out[WCN3990_ASSOC_RSN_LENGTH], const uint8_t
 	wcn3990_mlme_request(out, 0x00, station, bss->bssid, sequence);
 	uint16_t capability = 1;
 	if (bss->frequency < 3000) {
-		capability |= bss->capability & (0x20u | 0x400u); /* short preamble and short slots */
+		capability |= bss->capability & (0x20u | 0x400u);
 	}
 	wcn3990_mlme_put16(out + 24, capability);
 	wcn3990_mlme_put16(out + 26, listen_interval);
@@ -231,7 +231,7 @@ wcn3990_mlme_tx(uint8_t out[WCN3990_MGMT_TX_SIZE], uint32_t descriptor, uint64_t
 	wcn3990_wmi_put32(p + 12, (uint32_t)iova);
 	wcn3990_wmi_put32(p + 16, (uint32_t)(iova >> 32));
 	wcn3990_wmi_put32(p + 20, length);
-	/* Nabu counts the bytes copied, while the ARRAY_BYTE TLV is aligned. */
+
 	wcn3990_wmi_put32(p + 24, copied);
 	p = wcn3990_put_tlv(p + WCN3990_MGMT_TX_FIXED, WMI_ARRAY_BYTE, padded);
 	memcpy(p, frame, copied);

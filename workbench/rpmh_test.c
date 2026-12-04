@@ -24,7 +24,7 @@ static void
 sequencer(void)
 {
 	rsc.base = TCS;
-	rsc.irq_enable = 0x6;                   /* (other slot sets' interrupts: not ours to change) */
+	rsc.irq_enable = 0x6;
 	fake_delay_divisor = 20;
 }
 

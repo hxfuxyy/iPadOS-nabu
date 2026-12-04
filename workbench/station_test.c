@@ -65,7 +65,7 @@ call(const char *what)
 }
 
 static volatile int power_error;
-static volatile unsigned scan_takes_ms, state_takes_ms;        /* a call that takes a while */
+static volatile unsigned scan_takes_ms, state_takes_ms;
 static volatile bool scan_returned, state_returned;
 
 static int
@@ -131,7 +131,7 @@ radio_channels_of(struct hakios_sta_channel *out, unsigned most)
 	for (unsigned i = 0; i < radio_channels && i < most; i++) {
 		out[i].frequency = (uint16_t)(5000 + 5 * i);
 	}
-	return radio_channels;          /* (how many it has: more, some day, than it was given room for) */
+	return radio_channels;
 }
 
 static const struct hakios_sta_ops radio = {

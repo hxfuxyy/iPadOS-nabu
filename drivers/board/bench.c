@@ -12,7 +12,7 @@
 #include <sys/board/input.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 
 #include "log.h"
 
@@ -126,7 +126,7 @@ static void
 bench_all(void *arg __unused, wait_result_t wr __unused)
 {
 	const uint32_t threads = MIN(ml_get_topology_info()->num_cpus, BENCH_THREADS);
-	const uint64_t mb = 4 * 16;                     /* per thread and test */
+	const uint64_t mb = 4 * 16;
 	uint64_t total[3] = { 0, 0, 0 };
 
 	delay_for_interval(2000, NSEC_PER_MSEC);

@@ -97,7 +97,7 @@ main(int argc, char **argv)
 		print_item("read", status, back);
 		if (back != NULL) {
 			CFRelease(back);
-			return 0;               /* an earlier boot's item, still readable: nothing to do */
+			return 0;
 		}
 		return item_add() == 0 ? 0 : 1;
 	}
@@ -120,7 +120,6 @@ main(int argc, char **argv)
 		return status == 0 ? 0 : 1;
 	}
 
-	/* no argument: the whole round trip, as this program always did */
 	{
 		static const char secret[] = "hello from the keychain";
 

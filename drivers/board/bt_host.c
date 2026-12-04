@@ -206,8 +206,8 @@ static bool pipe_ready;
 static uintptr_t pipe_context;
 static kern_channel_ring_t tx_ring, rx_ring;
 static kern_pbufpool_t tx_pool, rx_pool;
-static bool channel_open;                       /* bluetoothd has the channel: what the controller says is queued for it */
-static bool tx_waiting;                         /* a packet of bluetoothd's is left in the TX ring for want of room */
+static bool channel_open;
+static bool tx_waiting;
 
 static errno_t pipe_domain_init(__unused kern_nexus_domain_provider_t d) { return 0; }
 static void pipe_domain_fini(__unused kern_nexus_domain_provider_t d) { }
@@ -381,7 +381,7 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 		unsigned length = bt_ring_next(&rx_ring_queue);
 
 		if (length == 0) {
-			(void)bt_ring_take(&rx_ring_queue, NULL);      /* (cannot be: only whole packets are queued) */
+			(void)bt_ring_take(&rx_ring_queue, NULL);
 			break;
 		}
 		error = kern_pbufpool_alloc_nosleep(rx_pool, 1, &packet);
@@ -392,7 +392,7 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 		base = buflet != NULL ? kern_buflet_get_data_address(buflet) : NULL;
 		if (base == NULL || kern_buflet_get_data_limit(buflet) < length) {
 			kern_pbufpool_free(rx_pool, packet);
-			(void)bt_ring_take(&rx_ring_queue, NULL);      /* (one that does not fit a slot: dropped) */
+			(void)bt_ring_take(&rx_ring_queue, NULL);
 			rx_dropped++;
 			continue;
 		}
@@ -542,8 +542,8 @@ struct program_termios {
 };
 _Static_assert(sizeof(struct program_termios) == 72, "an arm64 program's termios");
 
-#define OPTION_CHANNEL_UUID     0x40105412u     /* getsockopt: the Skywalk channel's UUID */
-#define OPTION_CHANNEL_CONFIG   0x800c5414u     /* setsockopt: requested slot length and ring sizes */
+#define OPTION_CHANNEL_UUID     0x40105412u
+#define OPTION_CHANNEL_CONFIG   0x800c5414u
 #define OPTION_TIOCGETA         0x40487413u
 #define OPTION_TIOCSETA         0x80487414u
 #define OPTION_TIOCSETAW        0x80487415u
@@ -559,7 +559,7 @@ control_connect(__unused kern_ctl_ref r, struct sockaddr_ctl *address, __unused 
 	char name[32] = "";
 
 	lck_mtx_lock(&bt_host_lock);
-	tx_line.count = 0;                      /* (nothing of a socket before this one's) */
+	tx_line.count = 0;
 	lck_mtx_unlock(&bt_host_lock);
 	proc_selfname(name, sizeof(name));
 	BT_TRACE("kctl connect com.apple.uart.sk.bluetooth pid=%d name=%s id=%u unit=%u\n",
@@ -611,7 +611,6 @@ control_setopt(__unused kern_ctl_ref r, u_int32_t unit, __unused void *context, 
 	uint32_t o = (uint32_t)option;
 	errno_t error = 0;
 
-	/* Skywalk publishes the actual ring geometry when the channel is opened. */
 	if (o == OPTION_CHANNEL_CONFIG) {
 		if (data != NULL && length == 3 * sizeof(uint32_t)) {
 			const uint32_t *configuration = data;

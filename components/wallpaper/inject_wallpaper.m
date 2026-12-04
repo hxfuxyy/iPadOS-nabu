@@ -110,8 +110,6 @@ picture(CALayer *layer, unsigned depth)
 	CGFloat scale = 0;
 
 	if (layer == nil || depth > 24) return 0;
-	/* (kept: this file is built without ARC, and the table as made is autoreleased -- stored as it was, it was freed with
-	 * the pool, and the next look at it took CollectionsPoster down in objc_msgSend, again and again) */
 	if (drawn == nil) drawn = [[NSMapTable weakToStrongObjectsMapTable] retain];
 	for (CALayer *s in [layer sublayers]) {
 		if ([s isKindOfClass:[CAShapeLayer class]]) shapes++, scale = MAX(scale, [s contentsScale]);
@@ -128,7 +126,6 @@ picture(CALayer *layer, unsigned depth)
 		if (cx != NULL) {
 			[CATransaction begin];
 			[CATransaction setDisableActions:YES];
-			/* (the shapes shown and the picture taken away for the drawing: renderInContext draws the layers as set) */
 			[layer setContents:nil];
 			[layer setShouldRasterize:NO];
 			for (CALayer *s in [layer sublayers]) {
@@ -170,8 +167,6 @@ look(void)
 			if ([w layer] != nil) [roots addObject:[w layer]];
 		}
 	}
-	/* ... and every layer tree this process hands the window server outside a window: the poster's second instance draws
-	 * the stripes it zooms while an application opens (896x1856) in a context of its own (+[CAContext allContexts]) */
 	Class context = NSClassFromString(@"CAContext");
 	SEL contexts = NSSelectorFromString(@"allContexts");
 	if (context != Nil && [context respondsToSelector:contexts]) {
@@ -180,7 +175,6 @@ look(void)
 			if (l != nil && ![roots containsObject:l]) [roots addObject:l];
 		}
 	}
-	/* (what was found, said when it changes: how many trees, and each layer with shape layers under it) */
 	{
 		static NSString *said;
 		NSMutableString *now = [NSMutableString stringWithFormat:@"%lu trees", (unsigned long)[roots count]];
@@ -230,7 +224,6 @@ start(void)
 	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
 	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 10);
 	dispatch_source_set_event_handler(timer, ^{
-		/* (every second for a minute, then every fifth) */
 		if (++ticks <= 60 || ticks % 5 == 0) look();
 	});
 	dispatch_resume(timer);

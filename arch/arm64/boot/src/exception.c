@@ -12,7 +12,7 @@ exception_handler(int64_t type, uint64_t *ctx)
 	print("loader image base %x (elr offset %x)\n", (uint64_t)(uintptr_t)&__ImageBase,
 	    ctx[EXC_CTX_ELR] - (uint64_t)(uintptr_t)&__ImageBase);
 	flush_log();
-	ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+	ST->rt->reset_system(0 , 0, 0, NULL);
 	for (;;) {
 	}
 }
@@ -26,7 +26,7 @@ install_exception_hook(void)
 	if (EFI_ERROR(BS->locate_protocol(&cpu_guid, NULL, (void **)&cpu))) {
 		return;
 	}
-	for (int64_t type = 0; type <= 3; type += 3) { /* synchronous, SError */
+	for (int64_t type = 0; type <= 3; type += 3) {
 		cpu->register_interrupt_handler(cpu, type, NULL);
 		efi_status s = cpu->register_interrupt_handler(cpu, type, exception_handler);
 		if (EFI_ERROR(s)) {

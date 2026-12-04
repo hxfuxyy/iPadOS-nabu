@@ -44,7 +44,7 @@ request(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid, uint32_
     const uint8_t *payload, uint8_t size)
 {
 	uint8_t uid[18] = { 0x09, [9] = 0x11 };
-	const uint8_t config[] = { 0x08, 1, 0x10, 0 }; /* APSS, wakeup delivery */
+	const uint8_t config[] = { 0x08, 1, 0x10, 0 };
 	uint8_t body[48];
 	uint8_t *body_end = put_bytes(body, 2, payload, size);
 	uint8_t *protobuf = out + 12, *at;
@@ -52,20 +52,20 @@ request(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid, uint32_
 	write_le(uid + 1, suid.low, 8);
 	write_le(uid + 10, suid.high, 8);
 	at = put_bytes(protobuf, 1, uid, sizeof(uid));
-	*at++ = 0x15; /* fixed32 message ID */
+	*at++ = 0x15;
 	write_le(at, id, 4);
 	at += 4;
 	at = put_bytes(at, 3, config, sizeof(config));
 	at = put_bytes(at, 4, body, (uint8_t)(body_end - body));
 
-	out[0] = 0; /* QMI request */
+	out[0] = 0;
 	write_le(out + 1, txn, 2);
 	write_le(out + 3, SEE_QMI_REQUEST, 2);
 	write_le(out + 5, (size_t)(at - (out + 7)) + 4, 2);
-	out[7] = 1; /* mandatory counted byte array */
+	out[7] = 1;
 	write_le(out + 8, (size_t)(at - protobuf) + 2, 2);
 	write_le(out + 10, (size_t)(at - protobuf), 2);
-	*at++ = 0x10; /* request jumbo report support */
+	*at++ = 0x10;
 	*at++ = 1;
 	*at++ = 0;
 	*at++ = 1;
@@ -81,9 +81,9 @@ see_lookup(uint8_t out[SEE_PACKET_MAX], uint16_t txn, const char *name)
 		return 0;
 	}
 	uint8_t *at = put_bytes(payload, 1, name, (uint8_t)len);
-	*at++ = 0x10; /* register updates while the sensor PD starts */
+	*at++ = 0x10;
 	*at++ = 1;
-	*at++ = 0x18; /* select the default SUID */
+	*at++ = 0x18;
 	*at++ = 1;
 	return request(out, txn, see_lookup_suid, SEE_SUID_REQUEST, payload, (uint8_t)(at - payload));
 }
@@ -91,7 +91,7 @@ see_lookup(uint8_t out[SEE_PACKET_MAX], uint16_t txn, const char *name)
 size_t
 see_config(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid, bool on_change)
 {
-	const uint8_t rate[] = { 0x0d, 0, 0, 0xc8, 0x41 }; /* 25 Hz as IEEE 754 */
+	const uint8_t rate[] = { 0x0d, 0, 0, 0xc8, 0x41 };
 	return request(out, txn, suid, on_change ? SEE_ON_CHANGE_CONFIG : SEE_STREAM_CONFIG,
 	    rate, on_change ? 0 : sizeof(rate));
 }
@@ -289,7 +289,6 @@ see_events(struct see_bytes report, see_event_fn callback, void *context)
 	struct see_suid uid = { 0 };
 	bool found = false;
 
-	/* Fields may be reordered. Validate all wrappers before delivering any samples. */
 	while (in.size) {
 		if (!pb_next(&in, &field)) {
 			return false;
@@ -335,7 +334,7 @@ see_parse_sample(struct see_bytes in, uint32_t values[], unsigned wanted)
 			return false;
 		}
 		if (field.number != 1) {
-			continue; /* sample quality is optional on some sensor streams */
+			continue;
 		}
 		if (field.wire == 5) {
 			if (n < wanted) {

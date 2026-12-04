@@ -20,7 +20,6 @@ download_room(int to, int append, uint64_t patch_at, uint64_t resident, uint64_t
 	*before = 0;
 	*room = 0;
 	if (to == 2) {
-		/* the image the patch was for may have gone since ("oem ramdisk none", "oem dsu", a run's own) */
 		if (patch_at >= resident) {
 			return "no resident image there";
 		}

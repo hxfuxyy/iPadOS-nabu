@@ -7,7 +7,7 @@
 #include <sys/board/input.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 
 #include "kernel.h"
 #include "board.h"
@@ -17,7 +17,7 @@
 #include "thermal_core.h"
 #include "time.h"
 
-extern void hakios_tl(const char *format, ...) __printflike(1, 2);   /* the kernel's log beside the console (input.c) */
+extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 
 /* (the loader's log as well: this runs early, and the kernel's own log of a run keeps only its end) */
 #define tell hakios_say
@@ -28,11 +28,11 @@ extern void hakios_tl(const char *format, ...) __printflike(1, 2);   /* the kern
  * 0x1000 at 0x18591000 -- four small cores, three big, one biggest.
  */
 #define EPSS_DOMAINS            HAKIOS_CPU_GROUPS
-#define EPSS_FREQ_TABLE         0x100           /* a word per row: [31:30] clock source, [7:0] multiple of 19.2 MHz */
+#define EPSS_FREQ_TABLE         0x100
 #define EPSS_TABLE_ROWS         40
-#define EPSS_PERF_STATE         0x320           /* the row that is wanted */
+#define EPSS_PERF_STATE         0x320
 #define XO_KHZ                  19200
-#define ALTERNATE_KHZ           300000          /* source 0: a fixed 300 MHz */
+#define ALTERNATE_KHZ           300000
 
 /* How fast a simple loop runs, in thousands of iterations per millisecond. */
 static uint32_t
@@ -106,7 +106,7 @@ read_table(vm_offset_t base, uint32_t *khz, uint32_t *index)
 		if (row > 0 && (osm ? freq == previous : freq <= previous)) {
 			if (osm && (count == 0 || index[count - 1] != row - 1)) {
 				khz[count] = previous;
-				index[count++] = row - 1;   /* final turbo row, as Linux's boost entry */
+				index[count++] = row - 1;
 			}
 			break;
 		}
@@ -155,7 +155,7 @@ l3_chase_ns(vm_offset_t buffer)
 	volatile uint64_t *at = (volatile uint64_t *)buffer;
 
 	for (uint32_t i = 0; i < L3_CHASE_STEPS / 8; i++) {
-		at = (volatile uint64_t *)(uintptr_t)*at;       /* (warm) */
+		at = (volatile uint64_t *)(uintptr_t)*at;
 	}
 	began = mach_absolute_time();
 	for (uint32_t i = 0; i < L3_CHASE_STEPS; i++) {
@@ -163,7 +163,7 @@ l3_chase_ns(vm_offset_t buffer)
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - began, &t);
 	(void)at;
-	return t * 100 / L3_CHASE_STEPS;        /* hundredths of a ns a load */
+	return t * 100 / L3_CHASE_STEPS;
 }
 
 static void
@@ -211,7 +211,6 @@ l3_raise(void)
 		}
 		tell("l3: words not 0:%s\n", line);
 		if (kmem_alloc(kernel_map, &buffer, L3_CHASE_BYTES, KMA_KOBJECT | KMA_DATA, VM_KERN_MEMORY_DIAG) == KERN_SUCCESS) {
-			/* a random cycle through every 64-byte line: each load waits for the one before */
 			static uint32_t perm[L3_CHASE_BYTES / 64];
 
 			for (uint32_t i = 0; i < lines; i++) perm[i] = i;
@@ -258,14 +257,14 @@ l3_raise(void)
 #define LLCC_BANK0              0x09200000
 #define LLCC_BCAST              0x09600000
 #define LLCC_SIZE               0x58000
-#define LLCC_HW_INFO            0x30000         /* (broadcast) the version: 0xMMmmpp00 */
-#define LLCC_STATUS0            0x3000c         /* (a bank) [31:28] the number of banks */
-#define LLCC_ACT_CTRL(n)        ((n) * 0x1000)  /* [0] trigger, [2:1] opcode: 1 activate, 2 deactivate */
-#define LLCC_ACT_STATUS(n)      (4 + (n) * 0x1000)      /* [0] active, [1] inactive */
-#define LLCC_ATTR0(n)           (0x21000 + 8 * (n))     /* [15:0] reserved ways, [31:16] bonus ways */
-#define LLCC_ATTR1(n)           (0x21004 + 8 * (n))     /* [1:0] mode, [2] probe target, [3] fixed, [6:4] priority, [31:16] lines a bank */
+#define LLCC_HW_INFO            0x30000
+#define LLCC_STATUS0            0x3000c
+#define LLCC_ACT_CTRL(n)        ((n) * 0x1000)
+#define LLCC_ACT_STATUS(n)      (4 + (n) * 0x1000)
+#define LLCC_ATTR0(n)           (0x21000 + 8 * (n))
+#define LLCC_ATTR1(n)           (0x21004 + 8 * (n))
 #define LLCC_DIS_CAP_ALLOC      0x21f00
-#define LLCC_PCB_ACT            0x21f04         /* a bit a slice: kept through a power collapse */
+#define LLCC_PCB_ACT            0x21f04
 #define LLCC_WRSC_EN            0x21f20
 #define LLCC_WRSC_CACHEABLE_EN  0x21f2c
 #define LLCC_CHASE_MAX          (6u << 20)
@@ -274,10 +273,10 @@ static const struct llcc_slice {
 	uint8_t id, priority, fixed, retain, activate;
 	uint16_t kb;
 } llcc_slices[] = {
-	{ 1, 1, 0, 1, 1, 768 },         /* CPUSS: the processors */
-	{ 11, 1, 1, 1, 0, 256 },        /* GPUHTW: the GPU's SMMU table walks */
-	{ 12, 1, 0, 1, 0, 512 },        /* GPU */
-	{ 13, 1, 1, 0, 1, 256 },        /* MMUHWT: the system SMMU's table walks */
+	{ 1, 1, 0, 1, 1, 768 },
+	{ 11, 1, 1, 1, 0, 256 },
+	{ 12, 1, 0, 1, 0, 512 },
+	{ 13, 1, 1, 0, 1, 256 },
 };
 static vm_offset_t llcc_bcast;
 static bool llcc_activated;
@@ -322,9 +321,9 @@ llcc_act(uint32_t id, bool activate)
 	volatile uint32_t *status = (volatile uint32_t *)(llcc_bcast + LLCC_ACT_STATUS(id));
 	uint32_t opcode = activate ? 1u << 1 : 2u << 1, waiting_for = activate ? 2u : 1u;
 
-	*ctrl = opcode | 1;             /* the trigger up, then down (Linux: llcc_update_act_ctrl()) */
+	*ctrl = opcode | 1;
 	*ctrl = opcode;
-	for (int i = 0; i < 2000; i++) {        /* (reads only, no delay: this runs with interrupts off as well) */
+	for (int i = 0; i < 2000; i++) {
 		if ((*status & waiting_for) == 0) {
 			return true;
 		}
@@ -440,15 +439,15 @@ llcc_quiesce(void)
  * a burst of compiles gets all seven, a gesture the four. The scheduler's own failsafe gives every core back to a
  * real-time thread that would otherwise wait.
  */
-#define PARK_MS                 8               /* how often the big cores' load is looked at */
-#define PARK_BUSY               96              /* % busy of the least busy big core: every big core is taken */
-#define PARK_BUSY_TIMES         5               /* ... that many looks in a row (40 ms) so interactive bursts stay off small cores */
+#define PARK_MS                 8
+#define PARK_BUSY               96
+#define PARK_BUSY_TIMES         5
 #define PARK_BUSY_UI_TIMES      25
 #define PARK_UI_MS              100
-#define PARK_CALM               60              /* % busy of the least busy big core under which the small ones go again */
-#define PARK_CALM_TIMES         8               /* ... that many looks in a row (64 ms) */
+#define PARK_CALM               60
+#define PARK_CALM_TIMES         8
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
-extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);    /* osfmk/arm64/machine_routines.c (patches/0002) */
+extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #ifdef HAKIOS_MMIO_TEST
 uint64_t hakios_gpu_ui_last(void) __attribute__((weak));
 #else
@@ -470,7 +469,7 @@ park_ui_active(uint64_t now, uint64_t window)
 }
 
 static struct {
-	uint32_t looks, unparked, parks;        /* since the last line in the log */
+	uint32_t looks, unparked, parks;
 } park_stat;
 static bool park_wanted;
 
@@ -491,10 +490,10 @@ static bool park_wanted;
 #define GOV_DOWN_LOOKS          30
 #define GOV_ROWS                40
 static struct gov_group {
-	vm_offset_t base;               /* 0: not governed */
+	vm_offset_t base;
 	uint32_t rows, khz[GOV_ROWS], index[GOV_ROWS], top, floor, row, down_looks, down_most;
-	uint32_t cores;                 /* the kernel's cores in it, by cpu number */
-	uint64_t looks_at[GOV_ROWS];    /* (for the log: how many looks at each row) */
+	uint32_t cores;
+	uint64_t looks_at[GOV_ROWS];
 } gov[EPSS_DOMAINS];
 static bool gov_on;
 
@@ -544,7 +543,7 @@ gov_start(void)
 		uint32_t hardware_row;
 
 		if (had[d] == 0 || had[d] != board->cpufreq.domain_cores[d]) {
-			continue;               /* (none of ours, or a core of the loader's in it) */
+			continue;
 		}
 		g->base = map_domain(d);
 		if (g->base == 0) {
@@ -612,7 +611,7 @@ gov_look(const uint32_t *busy)
 			g->looks_at[0]++;
 			continue;
 		}
-		/* what the busiest core did, at the speed it had, with room to spare */
+
 		cap = th_row(g->top, g->floor, step);
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
 		for (want = 0; want < cap && g->khz[want] < need; want++) {
@@ -710,7 +709,6 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			gov_look(busy_of);
 		}
 		if (!parking) {
-			/* (no parking: the governor alone) */
 		} else if (parked) {
 			busy_looks = least >= PARK_BUSY ? busy_looks + 1 : 0;
 			if (busy_looks >= (park_ui_active(now, ui_window) ? PARK_BUSY_UI_TIMES : PARK_BUSY_TIMES)) {
@@ -733,7 +731,6 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			char rows[96] = "";
 			size_t at = 0;
 
-			/* (and how many looks each governed group spent at each row, its top last: "g1 0:12 7:30 ...") */
 			for (uint32_t d = 0; gov_on && d < EPSS_DOMAINS && at < sizeof(rows) - 16; d++) {
 				if (gov[d].base == 0) {
 					continue;
@@ -785,9 +782,9 @@ hakios_cpufreq_init(void)
 
 	hakios_cpuload_start();
 	PE_parse_boot_argn("cpufreq", &enabled, sizeof(enabled));
-	hakios_ddr_init(enabled != 0);          /* (the memory first, as before: bsd/dev/board/ddr.c) */
+	hakios_ddr_init(enabled != 0);
 	if (!enabled) {
-		park_start();           /* (the small cores parked all the same: no clocks are touched for that) */
+		park_start();
 		return;
 	}
 	if (!hakios_board_has(HAKIOS_HAS_CPUFREQ_EPSS) && !hakios_board_has(HAKIOS_HAS_CPUFREQ_OSM)) {
@@ -802,7 +799,7 @@ hakios_cpufreq_init(void)
 			cores[domain]++;
 		}
 	}
-	/* (whichever core this thread happens to be on, and stays on or not: it only goes to the log) */
+
 	here = (uint32_t)(__builtin_arm_rsr64("MPIDR_EL1") >> 8) & 0xff;
 	before = loop_speed();
 	for (uint32_t domain = 0; domain < EPSS_DOMAINS; domain++) {
@@ -811,10 +808,10 @@ hakios_cpufreq_init(void)
 		}
 	}
 	tell("cpufreq: on core %u a loop ran at %u, now at %u\n", here, before, loop_speed());
-	hakios_membench();                      /* (after the cores' clocks: bsd/dev/board/bench.c) */
+	hakios_membench();
 	l3_raise();
 	llcc_setup();
-	/* the groups by their load from here on (cpu_gov), and the small cores parked (park_small): one thread looks */
+
 	gov_start();
 	park_start();
 }

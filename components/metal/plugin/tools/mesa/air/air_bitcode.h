@@ -32,7 +32,7 @@ enum air_abbrev_op_kind {
 
 struct air_abbrev_op {
    enum air_abbrev_op_kind kind;
-   uint64_t value; /* the literal, or the width of FIXED/VBR */
+   uint64_t value;
 };
 
 struct air_abbrev {
@@ -54,10 +54,10 @@ struct air_bs_scope {
 
 enum air_bs_entry_kind {
    AIR_BS_ERROR,
-   AIR_BS_END,          /* end of the stream */
-   AIR_BS_ENTER_BLOCK,  /* .id; the caller enters it or skips it */
+   AIR_BS_END,
+   AIR_BS_ENTER_BLOCK,
    AIR_BS_END_BLOCK,
-   AIR_BS_RECORD,       /* .id is the record code, ops/blob below */
+   AIR_BS_RECORD,
 };
 
 struct air_bs_entry {
@@ -126,4 +126,4 @@ char *air_bs_ops_to_string(void *mem_ctx, const uint64_t *ops, unsigned n);
 }
 #endif
 
-#endif /* AIR_BITCODE_H */
+#endif

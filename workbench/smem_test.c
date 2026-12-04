@@ -19,7 +19,7 @@ static int failures;
 
 #define SIZE            0x10000u
 #define TABLE           (SIZE - 0x1000u)
-static uint8_t bytes[SIZE + 64];                /* (what lies after the area is the canary's) */
+static uint8_t bytes[SIZE + 64];
 static const struct hakios_smem area = { bytes, SIZE };
 static unsigned partitions;
 
@@ -97,7 +97,7 @@ as_a_boot_loader_lays_it_out(void)
 	empty();
 	partition(0x1000, 0x2000, US, DSP, 64);
 	partition(0x4000, 0x3000, SMEM_GLOBAL, SMEM_GLOBAL, 32);
-	partition(0x8000, 0x1000, DSP, RADIO, 64);              /* (two others': not ours to look into) */
+	partition(0x8000, 0x1000, DSP, RADIO, 64);
 	dsp_at = 0x1000;
 	global_at = 0x4000;
 	first_at = from_the_bottom(dsp_at, 443, "their words", 12, 4);
@@ -192,14 +192,14 @@ smp2p_words(void)
 	struct smp2p words = { .magic = SMP2P_MAGIC, .version = SMP2P_VERSION, .total = 16, .valid = 3 };
 
 	memcpy(words.entry[0].name, "master-kernel", 14);
-	memcpy(words.entry[1].name, "sixteen letters!", 16);    /* (no zero after it) */
+	memcpy(words.entry[1].name, "sixteen letters!", 16);
 	memcpy(words.entry[2].name, "sleepstate", 11);
 	memcpy(words.entry[3].name, "not valid yet", 14);
 	CHECK(smp2p_entry(&words, "master-kernel") == 0 && smp2p_entry(&words, "sleepstate") == 2, "by name");
 	CHECK(smp2p_entry(&words, "sixteen letters!") == 1, "a name that fills its sixteen bytes");
 	CHECK(smp2p_entry(&words, "master") == -1 && smp2p_entry(&words, "") == -1, "the whole name");
 	CHECK(smp2p_entry(&words, "not valid yet") == -1, "only among the words that are valid");
-	words.valid = 60000;                                    /* (as the other side might write) */
+	words.valid = 60000;
 	CHECK(smp2p_entry(&words, "not valid yet") == 3 && smp2p_entry(&words, "nobody") == -1, "a count beyond sixteen is sixteen");
 	CHECK(sizeof(words) == 20 + 16 * 20 && SMP2P_AT_NAME(1) == 40 && SMP2P_AT_VALUE(0) == 36, "the item's shape: %zu bytes", sizeof(words));
 }
@@ -262,12 +262,12 @@ lies_about_itself(void)
 
 	as_a_boot_loader_lays_it_out();
 	memcpy(&entry, bytes + TABLE + sizeof(struct smem_table), sizeof(entry));
-	entry.offset = SIZE - 0x800;                    /* a partition inside the table of partitions */
+	entry.offset = SIZE - 0x800;
 	memcpy(bytes + TABLE + sizeof(struct smem_table), &entry, sizeof(entry));
 	CHECK(hakios_smem_partition(&area, US, DSP, &cacheline, &size) == 0, "a partition that would overlap the table");
 	as_a_boot_loader_lays_it_out();
 	memcpy(&header, bytes + dsp_at, sizeof(header));
-	header.size = 0x900000;                         /* not what the table says */
+	header.size = 0x900000;
 	memcpy(bytes + dsp_at, &header, sizeof(header));
 	CHECK(hakios_smem_partition(&area, US, DSP, &cacheline, &size) == 0, "a header and a table that disagree");
 	as_a_boot_loader_lays_it_out();
@@ -277,11 +277,11 @@ lies_about_itself(void)
 	CHECK(hakios_smem_items(&area, dsp_at, 64, found, 16) == 0, "free space beyond the partition's end");
 	as_a_boot_loader_lays_it_out();
 	memcpy(&first, bytes + dsp_at + sizeof(header), sizeof(first));
-	first.size = 0xfffffff0;                        /* the next entry would be far outside */
+	first.size = 0xfffffff0;
 	memcpy(bytes + dsp_at + sizeof(header), &first, sizeof(first));
 	CHECK(hakios_smem_items(&area, dsp_at, 64, found, 16) <= 2, "an item longer than its partition ends the walk from the bottom");
 	as_a_boot_loader_lays_it_out();
-	bytes[dsp_at + sizeof(header)] = 0;             /* the first entry's canary */
+	bytes[dsp_at + sizeof(header)] = 0;
 	CHECK(hakios_smem_items(&area, dsp_at, 64, found, 16) == 2, "an entry without its canary ends that walk: the two from the top remain");
 	CHECK(!hakios_smem_peek(&area, SIZE - 4, out, 8) && out[0] == 1 && out[7] == 8, "a piece that is half outside is not copied at all");
 	CHECK(!hakios_smem_peek(&area, 0xffffffffffull, out, 8), "nor one far outside");
@@ -309,20 +309,17 @@ items_lie_inside(void)
 	as_a_boot_loader_lays_it_out();
 	INSIDE("as laid out");
 	CHECK(count == 4, "(four items as laid out: %u)", count);
-	/* padding larger than the item: its size would be a number near four thousand million */
 	memcpy(&entry, FIRST_ENTRY, sizeof(entry));
 	entry.padding_data = (uint16_t)(entry.size + 1);
 	memcpy(FIRST_ENTRY, &entry, sizeof(entry));
 	INSIDE("padding larger than the item");
 	CHECK(count == 2, "that entry ends the walk from the bottom: the two from the top remain (%u)", count);
-	/* a header's padding that puts the item past the partition's end */
 	as_a_boot_loader_lays_it_out();
 	memcpy(&entry, FIRST_ENTRY, sizeof(entry));
 	entry.padding_header = 0xfff0;
 	memcpy(FIRST_ENTRY, &entry, sizeof(entry));
 	INSIDE("an item moved out by its header's padding");
 	CHECK(count == 2, "the same (%u)", count);
-	/* an item that would reach into the part that is still free */
 	as_a_boot_loader_lays_it_out();
 	memcpy(&header, bytes + dsp_at, sizeof(header));
 	memcpy(&entry, FIRST_ENTRY, sizeof(entry));
@@ -330,14 +327,12 @@ items_lie_inside(void)
 	memcpy(FIRST_ENTRY, &entry, sizeof(entry));
 	INSIDE("an item longer than what is allocated");
 	CHECK(count == 2, "the same (%u)", count);
-	/* from the top: an item that would begin below where the items from the top begin */
 	as_a_boot_loader_lays_it_out();
 	memcpy(&header, bytes + dsp_at, sizeof(header));
-	header.free_cached = header.size - 8;           /* (only the last eight bytes are said to be taken) */
+	header.free_cached = header.size - 8;
 	memcpy(bytes + dsp_at, &header, sizeof(header));
 	INSIDE("items from the top below their part");
 	CHECK(count == 2, "none from the top is given out: the two from the bottom remain (%u)", count);
-	/* a partition that has grown past the area since it was found (another processor writes while we look) */
 	as_a_boot_loader_lays_it_out();
 	memcpy(&header, bytes + dsp_at, sizeof(header));
 	header.size = SIZE;
@@ -371,16 +366,16 @@ table_limits(void)
 
 	empty();
 	for (unsigned i = 0; i < SMEM_MOST_PARTITIONS - 1; i++) {
-		partition(0x100 + 0x10 * i, 0x10, 30, 31, 64);  /* (others', small) */
+		partition(0x100 + 0x10 * i, 0x10, 30, 31, 64);
 	}
-	partition(TABLE - 0x1000, 0x1000, US, DSP, 64);         /* the 64th, ending where the table begins */
+	partition(TABLE - 0x1000, 0x1000, US, DSP, 64);
 	CHECK(hakios_smem_partition(&area, US, DSP, &cacheline, &size) == TABLE - 0x1000 && size == 0x1000,
 	    "the 64th found, ending at the table: %#x", size);
-	partition(0x2000, 0x1000, US, RADIO, 64);               /* a 65th: the table says too many */
+	partition(0x2000, 0x1000, US, RADIO, 64);
 	CHECK(hakios_smem_partition(&area, US, DSP, &cacheline, &size) == 0, "65: none");
 	empty();
 	partition(0x2000, 0x1000, US, DSP, 64);
-	memcpy(bytes + TABLE + sizeof(struct smem_table) + sizeof(stray), &stray, sizeof(stray));       /* (after the count) */
+	memcpy(bytes + TABLE + sizeof(struct smem_table) + sizeof(stray), &stray, sizeof(stray));
 	CHECK(hakios_smem_partition(&area, US, RADIO, &cacheline, &size) == 0, "an entry after the count is not looked at");
 	empty();
 	memcpy(bytes + TABLE + sizeof(struct smem_table), &zero, sizeof(zero));
@@ -414,12 +409,10 @@ items_to_the_byte(void)
 	CHECK(n == 2 && item_of(found, n, 10) && item_of(found, n, 20), "two items: %u", n);
 	CHECK(item_of(found, n, 20) && item_of(found, n, 20)->size == 4 && item_of(found, n, 20)->offset == 0x1000 + 0x400 - 16 - 16,
 	    "the top one where its entry, a line below the top, says");
-	/* the bottom's items filling it exactly */
 	header.free_uncached = header.free_cached;
 	memcpy(bytes + 0x1000, &header, sizeof(header));
 	n = hakios_smem_items(&area, 0x1000, 0, found, 8);
 	CHECK(n == 1 && found[0].item == 10, "the bottom's, its room to the byte, and with no cache line the top's not looked for: %u", n);
-	/* free_uncached at the partition's very end */
 	header.free_uncached = header.size;
 	header.free_cached = header.size;
 	memcpy(bytes + 0x1000, &header, sizeof(header));

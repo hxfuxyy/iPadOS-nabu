@@ -122,7 +122,7 @@ head_unpack(const uint8_t *blk, int slot, uint64_t payload_max, struct apfs_stor
 		return false;
 	}
 	if (get_le64(blk + 56) != fnv1a(blk, 56, FNV_INIT)) {
-		return false;           /* a header half written, or never written at all */
+		return false;
 	}
 	h->version = get_le32(blk + 8);
 	h->slot = get_le32(blk + 12);
@@ -195,23 +195,13 @@ apfs_store_open(struct apfs_vol *vol, struct apfs_store *st, const char **why)
 
 	memset(st, 0, sizeof(*st));
 	st->vol = vol;
-	/*
-	 * The name is a gate, not decoration: it is the only thing that says this volume is the
-	 * store, and without it a store pointed at the wrong volume would write over whatever
-	 * files of it happened to be called slot0 and slot1.
-	 */
+
 	if (strncmp(vol->name, APFS_STORE_VOLNAME, sizeof(vol->name)) != 0) {
 		reason = "the volume is not named " APFS_STORE_VOLNAME;
 		error = ENOENT;
 		goto out;
 	}
-	/*
-	 * Whether the store can be written is not asked here.  A store is read at every boot off a
-	 * volume mounted read-only -- which is every mount this driver makes -- and only the one
-	 * program that saves ever has a device that takes writes.  apfs_write_in_place() asks the
-	 * question itself, at the first block, and nothing between here and there can change the
-	 * answer; apfs_store_writable() is for a caller that wants to say so up front.
-	 */
+
 	for (i = 0; i < APFS_STORE_SLOTS; i++) {
 		struct apfs_inode ino;
 		uint64_t id = 0;
@@ -234,13 +224,7 @@ apfs_store_open(struct apfs_vol *vol, struct apfs_store *st, const char **why)
 			error = ENOENT;
 			goto out;
 		}
-		/*
-		 * The likeliest way to get a store wrong is to build its volume with
-		 * compression on: a compressed file keeps its bytes in an attribute or a
-		 * resource fork and has no data stream at all, so it would be refused anyway --
-		 * but by a message that does not say what to change (mkstore.py does not pass
-		 * -z to mkapfs.py; something else did).
-		 */
+
 		if (apfs_xattr_lookup(vol, id, APFS_DECMPFS_XATTR_NAME, &xa) == 0) {
 			reason = "a slot was stored compressed: its volume must be built without -z";
 			error = ENOENT;
@@ -348,7 +332,7 @@ apfs_store_newest(struct apfs_store *st, void *scratch, size_t scratch_len,
 			continue;
 		}
 		if (best >= 0 && h.generation <= head->generation) {
-			continue;       /* older than one we already have; do not pay to sum it */
+			continue;
 		}
 		if (slot_payload_ok(st, slot, &h, scratch, scratch_len, &ok) != 0 || !ok) {
 			apfs_log("store: slot %d says generation %llu but its payload does not "
@@ -386,7 +370,7 @@ apfs_store_begin(struct apfs_store *st, void *scratch, size_t scratch_len,
 	w->st = st;
 	w->sum = FNV_INIT;
 	best = apfs_store_newest(st, scratch, scratch_len, &newest);
-	/* the slot that is not the newest good one; either, when neither is good */
+
 	w->slot = (best == 0) ? 1 : 0;
 	w->generation = newest.generation + 1;
 
@@ -394,11 +378,7 @@ apfs_store_begin(struct apfs_store *st, void *scratch, size_t scratch_len,
 	if (blk == NULL) {
 		return ENOMEM;
 	}
-	/*
-	 * The old header out first, over a block of zeros.  Until the commit this slot says
-	 * nothing, which is the point: a save that stops anywhere in the middle is not mistaken
-	 * for the save before it.
-	 */
+
 	memset(blk, 0, APFS_STORE_PAYLOAD);
 	error = slot_write(st, w->slot, 0, blk, APFS_STORE_PAYLOAD, &w->blocks);
 	apfs_free(blk, APFS_STORE_PAYLOAD);

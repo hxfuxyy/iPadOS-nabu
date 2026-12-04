@@ -23,48 +23,48 @@
  * compiled alone. Each is a topic; a part may use what the parts before it define. arch/arm64/boot/README.md
  * says what each is for.
  */
-#include "src/conventions.h"      /* what the boot shim, the packer and the kernel agree on with the loader */
-#include "src/xnu.h"              /* the kernel's own structures the loader fills in or reads */
-#include "src/base.c"             /* the loader's globals, memory and strings */
-#include "src/console.c"          /* what the loader says, on the screen and into its log; the caches */
-#include "src/logstore.c"         /* the log kept across runs: a raw write to a partition (phone only) */
-#include "src/devicetree.c"       /* the writer of the Apple-format device tree */
-#include "src/platform.h"         /* struct platform: what the loader needs to know of a machine; includes the generated platforms.h */
-#include "src/return.c"           /* the reset, the way back from the kernel, the jump into it */
-#include "src/othercore.c"        /* the kernel on another core: the stub it starts in, its log read while it runs */
-#include "src/charger.c"          /* the battery, read through the firmware's charger protocols */
+#include "src/conventions.h"
+#include "src/xnu.h"
+#include "src/base.c"
+#include "src/console.c"
+#include "src/logstore.c"
+#include "src/devicetree.c"
+#include "src/platform.h"
+#include "src/return.c"
+#include "src/othercore.c"
+#include "src/charger.c"
 #include "src/ufs_survey.c"       /* ufs=1: what the phone's storage holds, read only */
-#include "src/block_page.h"       /* the page through which the kernel asks for the storage's blocks, as both sides lay it out */
+#include "src/block_page.h"
 #include "src/ufs_block.c"        /* ufs=2: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables */
-#include "src/own_partition.c"    /* the one partition a write may reach: is this it? */
-#include "src/partition_named.c"  /* a partition of the phone's storage, by its name */
-#include "src/dsu_extents.c"      /* where the DSU image lies in userdata: Android's lp_metadata, read */
-#include "src/dsu_place.c"        /* the DSU image found on the phone, and read through its extents */
+#include "src/own_partition.c"
+#include "src/partition_named.c"
+#include "src/dsu_extents.c"
+#include "src/dsu_place.c"
 #include "src/dsu_legacy.c"
 #include "src/dsu_active.c"
 #include "src/dsu_write.c"
 #include "src/dsu_hfs_format.c"
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
-#include "src/charger_start.c"    /* the firmware's charger protocols found, the first reading (charger.c reads) */
-#include "src/othercore_start.c"  /* the kernel on another core: started through the firmware's power interface, watched */
-#include "src/watchdog.c"         /* the hypervisor's watchdog */
-#include "src/exception.c"        /* a fault of the loader into the log instead of onto the screen */
-#include "src/payload.c"          /* the payload: kernel, images and boot arguments, found and taken apart */
-#include "src/nvram.c"            /* the NVRAM image the kernel is given */
-#include "src/unit.c"             /* this unit's identity: serial numbers, ECID, addresses, from one seed */
-#include "src/android_identity.c" /* the About serial derived from Android or Qualcomm socinfo */
-#include "src/window.c"           /* the kernel's memory: the firmware's map and the block chosen from it */
-#include "src/pac.c"              /* pointer authentication of the kernel image: keys, and the image's pointers signed */
+#include "src/charger_start.c"
+#include "src/othercore_start.c"
+#include "src/watchdog.c"
+#include "src/exception.c"
+#include "src/payload.c"
+#include "src/nvram.c"
+#include "src/unit.c"
+#include "src/android_identity.c"
+#include "src/window.c"
+#include "src/pac.c"
 #include "src/pull.c"             /* pull=1: resident USB export mailbox and buffer */
-#include "src/usb.c"              /* the USB command channel: a small server of the fastboot protocol */
+#include "src/usb.c"
 #include "src/usbnet.c"           /* usbnet=1: resident Ethernet rings and USB commands */
-#include "src/run.c"              /* the kernel loaded, given its device tree and boot arguments, and run */
+#include "src/run.c"
 
-#include "src/dsu.c"              /* the Darwin system image as an Android DSU image ("oem dsu") */
-#include "src/download.c"         /* where a download over USB goes, and how much of it fits */
-#include "src/pull_command.c"     /* USB export commands, also exercised by host tests */
-#include "src/commands.c"         /* the commands taken over USB */
-#include "src/start.c"            /* wait for USB, or boot now with USB available */
+#include "src/dsu.c"
+#include "src/download.c"
+#include "src/pull_command.c"
+#include "src/commands.c"
+#include "src/start.c"
 
 efi_status EFIAPI
 efi_main(efi_handle image, efi_system_table *st)

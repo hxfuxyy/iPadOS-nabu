@@ -145,7 +145,7 @@ hakios_metallib_parse(const uint8_t *data, size_t size, struct hakios_metallib *
 }
 
 #define FAT_MAGIC       0xcafebabeu
-#define CPU_TYPE_AIR64  0x01000017u     /* the AIR slice's cputype, as Metal looks for it */
+#define CPU_TYPE_AIR64  0x01000017u
 
 static uint32_t
 be32(const uint8_t *p)

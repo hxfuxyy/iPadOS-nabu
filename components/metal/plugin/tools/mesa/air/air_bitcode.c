@@ -30,7 +30,7 @@ static void
 bs_fail(struct air_bitstream *bs, const char *fmt, ...)
 {
    if (bs->error[0])
-      return; /* the first error is the one that explains */
+      return;
    va_list ap;
    va_start(ap, fmt);
    vsnprintf(bs->error, sizeof(bs->error), fmt, ap);
@@ -150,7 +150,6 @@ read_abbrev(struct air_bitstream *bs)
          bs_fail(bs, "unknown abbreviation encoding");
          return a;
       }
-      /* a zero-width fixed or VBR field reads nothing: it is the literal 0 */
       if ((op->kind == AIR_ABBREV_FIXED || op->kind == AIR_ABBREV_VBR) && op->value == 0) {
          op->kind = AIR_ABBREV_LITERAL;
          op->value = 0;
@@ -293,7 +292,6 @@ read_blockinfo(struct air_bitstream *bs, unsigned width, uint64_t end)
          }
          if (code == BLOCKINFO_CODE_SETBID)
             target = blockinfo_for(bs, first, true);
-         /* BLOCKNAME and SETRECORDNAME only name things for dumpers */
       } else if (id == ABBREV_ID_ENTER_SUBBLOCK) {
          bs_fail(bs, "a block inside BLOCKINFO");
          return false;

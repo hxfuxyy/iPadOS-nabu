@@ -20,7 +20,6 @@ service_capabilities(void)
 	wcn3990_wmi_put32(event + 20, 0x4c4d);
 	wcn3990_wmi_put32(event + 40, 2);
 	uint8_t *bitmap = wcn3990_put_tlv(event + 80, 16, 96);
-	/* IDs 65, 76 and 92 occupy words 16, 19 and 23. */
 	bitmap[64] = 2;
 	bitmap[76] = 1 | 8;
 	bitmap[92] = 1;
@@ -300,7 +299,7 @@ join_preparation(void)
 	assert(!wcn3990_vdev_event(0x5001, response, sizeof(response), &status, &radio));
 	wcn3990_wmi_put32(response + 4, 0);
 	wcn3990_wmi_put32(response + 12, 1);
-	assert(!wcn3990_vdev_event(0x5001, response, sizeof(response), &status, &radio)); /* restart */
+	assert(!wcn3990_vdev_event(0x5001, response, sizeof(response), &status, &radio));
 	wcn3990_wmi_put32(response + 12, 0);
 	wcn3990_wmi_put32(response + 16, 2);
 	assert(wcn3990_vdev_event(0x5001, response, sizeof(response), &status, &radio) && status == 2);
@@ -350,7 +349,7 @@ bss_parse(void)
 	const uint8_t station[6] = { 2, 7, 8, 9, 10, 11 };
 	memcpy(frame + 4, station, 6);
 	memcpy(frame + 10, bssid, 6);
-	assert(!wcn3990_probe_reply(event, sizeof(event), station, bssid)); /* Beacon */
+	assert(!wcn3990_probe_reply(event, sizeof(event), station, bssid));
 	frame[0] = 0x50;
 	assert(wcn3990_probe_reply(event, sizeof(event), station, bssid));
 	assert(!wcn3990_probe_reply(event, sizeof(event) - 1, station, bssid));

@@ -53,19 +53,10 @@ charger_poll(void)
 				have_voltage = 1;
 				flags |= LOADER_BATTERY_VOLTAGE_VALID;
 			}
-			/*
-			 * GetChargingAction returns the firmware's state of charge in word [2] of its
-			 * output (confirmed by dumping the raw buffer on this device). We use it as-is
-			 * EXCEPT when the fuel gauge is clearly not ready yet: right after initialize()
-			 * it can report a near-empty SOC while the cell voltage says otherwise, which is
-			 * where the old "shows 1% on a half-full battery" came from. A Li-ion cell above
-			 * ~3.6 V is never under 5%, so in that case we distrust the gauge and fall back to
-			 * the voltage estimate below until it settles.
-			 */
+
 			if (status.state_of_charge >= 0 && status.state_of_charge <= 100) {
 				int vmv = have_voltage ? charger_shared.voltage_mv : 0;
 				if (status.state_of_charge < 5 && vmv > 3600) {
-					/* fuel gauge not settled; leave it to the voltage fallback */
 				} else {
 					charger_shared.soc_percent = status.state_of_charge;
 					have_soc = 1;

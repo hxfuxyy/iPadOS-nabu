@@ -451,7 +451,7 @@ test_tqftp_read(void)
 	assert(last_packet()[1] == TFTP_DATA && last_packet()[3] == 2);
 	assert(memcmp(last_packet() + 4, "89ABCDEF", 8) == 0);
 	tftp_reply(port, 2, TFTP_ACK, 3, NULL, 0);
-	assert(port->receive != NULL); /* An ACK beyond the sent window cannot complete a transfer. */
+	assert(port->receive != NULL);
 	tftp_reply(port, 2, TFTP_ACK, 2, NULL, 0);
 	assert(last_packet()[3] == 3 && sent[sends - 1].size == 4);
 	tftp_reply(port, 2, TFTP_ACK, 3, NULL, 0);
@@ -496,10 +496,10 @@ test_tftp_server_check(void)
 	tftp_reply(writer, 2, TFTP_DATA, 1, "server c", 8);
 	assert(sends == before);
 	tftp_request(3, rrq, sizeof(rrq));
-	assert(last_packet()[3] == TFTP_ENOENT); /* Readers see only complete writes. */
+	assert(last_packet()[3] == TFTP_ENOENT);
 	tftp_reply(writer, 2, TFTP_DATA, 2, "hek", 3);
 	expect_packet(ack2, sizeof(ack2));
-	tftp_reply(writer, 2, TFTP_DATA, 2, "hek", 3); /* Lost final ACK. */
+	tftp_reply(writer, 2, TFTP_DATA, 2, "hek", 3);
 	expect_packet(ack2, sizeof(ack2));
 
 	struct hakios_qrtr_port *reader = tftp_request(3, rrq, sizeof(rrq));
@@ -587,7 +587,7 @@ test_tftp_large_window(void)
 	unsigned first = sends;
 	tftp_reply(reader, 3, TFTP_ACK, 0, NULL, 0);
 	assert(sends == first + 16 && last_packet()[3] == 16);
-	assert(memcmp(sent[first].bytes + 4, bytes, 256) == 0); /* Across two RAM chunks. */
+	assert(memcmp(sent[first].bytes + 4, bytes, 256) == 0);
 	tftp_poll();
 	assert(sends == first + 17 && last_packet()[3] == 17);
 	assert(sent[sends - 1].size == 4 + sizeof(bytes) - 4000 - 16 * 256);

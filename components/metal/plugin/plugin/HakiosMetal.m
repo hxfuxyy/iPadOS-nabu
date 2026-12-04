@@ -35,9 +35,9 @@
 
 #include "hakios-metal/boot_args.h"
 
-static Class gBase;                     /* Metal's private _MTLDevice */
-static unsigned int gPort;              /* the IOAcceleratorES service this device was made for */
-static id gDevice;                      /* the device, once made: there is one */
+static Class gBase;
+static unsigned int gPort;
+static id gDevice;
 
 static void
 say(NSString * text)
@@ -54,7 +54,7 @@ deviceInit(id self, SEL _cmd, unsigned int port)
 
 	self = send(&sup, @selector(init));
 	gPort = port;
-	gDevice = self;                         /* what the objects it hands out answer to -device */
+	gDevice = self;
 	say([NSString stringWithFormat:@"a device for the accelerator port %u (%@)", port, self ? @"made" : @"_MTLDevice's init gave nil"]);
 	return self;
 }
@@ -103,20 +103,20 @@ static Class gQueueClass;
 
 static void **stateOf(id self);
 
-static hakios_metal_device *gGPU;               /* opened once; NULL: the kernel has no GPU to give */
+static hakios_metal_device *gGPU;
 static Class gCommandBufferClass, gBlitEncoderClass;
 
 struct commandbuffer {
 	hakios_metal_cb *cb;
-	id queue;                               /* retained */
-	NSMutableArray *handlers;               /* the completed handlers, copied */
-	NSMutableArray *scheduled;              /* the scheduled handlers, copied */
+	id queue;
+	NSMutableArray *handlers;
+	NSMutableArray *scheduled;
 	BOOL committed;
 	id label;
 };
 
 struct blitencoder {
-	id commandBuffer;                       /* retained */
+	id commandBuffer;
 	BOOL ended;
 	id label;
 };
@@ -128,8 +128,6 @@ gpu(void)
 
 	dispatch_once(&once, ^{
 #if !TARGET_OS_IPHONE
-		/* on a Mac, HAKIOS_METAL_FAKE=1: the core's fake GPU, which runs the command streams it is given, so that command
-		 * buffers and blits are tried there too (plugin/tests/metal-plugin-test.sh, GPU=1) */
 		gGPU = getenv("HAKIOS_METAL_FAKE") != NULL ? hakios_metal_open_fake() : hakios_metal_open();
 #else
 		gGPU = hakios_metal_open();
@@ -263,10 +261,10 @@ deviceForward(id self, SEL _cmd, id invocation)
  * the work list of this plug-in (docs/metal-plan.md).
  */
 static const struct stubSpec {
-	const char * selector;          /* the device's method that makes it */
-	const char * cls;               /* our class */
-	const char * base;              /* Metal's private base class, if the system has it */
-	const char * protocol;          /* the public protocol, and the family of private ones beginning with it */
+	const char * selector;
+	const char * cls;
+	const char * base;
+	const char * protocol;
 } gStubSpecs[] = {
 	{ "newDepthStencilStateWithDescriptor:", "HakiosMetalDepthStencilState", "_MTLDepthStencilState", "MTLDepthStencilState" },
 	{ "newSamplerStateWithDescriptor:", "HakiosMetalSamplerState", "_MTLSamplerState", "MTLSamplerState" },
@@ -326,23 +324,23 @@ static Class gBufferClass, gLibraryClass, gFunctionClass;
 struct buffer {
 	void *memory;
 	uint64_t length;
-	unsigned long options;                  /* MTLResourceOptions: cache mode, storage mode, hazard tracking */
-	void (^deallocator)(void *, NSUInteger); /* for ...NoCopy: the caller's, called with its memory when the buffer goes */
-	BOOL mapped;                            /* ours, from mmap */
+	unsigned long options;
+	void (^deallocator)(void *, NSUInteger);
+	BOOL mapped;
 	id label;
-	void *gpu;                              /* (HAKIOS_METAL_GPU) GPU memory of hakios-metal's, when the kernel has a GPU */
+	void *gpu;
 };
 
 struct library {
-	NSData *data;                           /* the file's bytes, kept for as long as a function of it may want its module */
+	NSData *data;
 	struct hakios_metallib info;
 	struct hakios_metallib_function *functions;
 	id label;
-	id names;                               /* NSArray of the functions' names, made once */
+	id names;
 };
 
 struct function {
-	id library;                             /* retained: the module is in its bytes */
+	id library;
 	struct hakios_metallib_function f;
 	id name;
 	id label;
@@ -395,7 +393,6 @@ static void
 queueDealloc(id self, SEL _cmd)
 {
 #ifdef HAKIOS_METAL_GPU
-	/* (no command buffer is in flight: each holds its queue) */
 	deallocPlain(self, _cmd, (void (*)(void *))hakios_metal_queue_free);
 #else
 	deallocPlain(self, _cmd, NULL);
@@ -470,7 +467,7 @@ bufferFree(void *state)
 		munmap(b->memory, b->length ? b->length : 1);
 #ifdef HAKIOS_METAL_GPU
 	} else if (b->gpu != NULL) {
-		hakios_metal_buffer_free(b->gpu);       /* (a command buffer still using it keeps the memory until it is done) */
+		hakios_metal_buffer_free(b->gpu);
 #endif
 	} else if (b->deallocator != nil) {
 		b->deallocator(b->memory, (NSUInteger)b->length);
@@ -861,7 +858,6 @@ libraryMake(NSData *data, NSString *where, NSError **error)
 	if (gLibraryClass == Nil) {
 		return libraryError(MTLLibraryErrorInternal, @"a library: this system has no class for one", error);
 	}
-	/* a universal file (AIR64 beside code for Apple's GPUs): its AIR64 slice is the library, as Metal itself takes it */
 	const uint8_t *thin;
 	size_t thin_size;
 	if (hakios_metallib_thin([data bytes], [data length], &thin, &thin_size, &why) != 0) {
@@ -939,7 +935,7 @@ deviceNewLibraryData(__unused id self, __unused SEL _cmd, dispatch_data_t data, 
 		return libraryError(MTLLibraryErrorFileNotFound, @"a library from data: no data", error);
 	}
 	map = dispatch_data_create_map(data, &bytes, &size);
-	copy = [NSData dataWithBytes:bytes length:size];        /* the caller may let go of its data; the library keeps its own */
+	copy = [NSData dataWithBytes:bytes length:size];
 	dispatch_release(map);
 	return libraryMake(copy, @"data", error);
 }
@@ -966,7 +962,7 @@ deviceNewDefaultLibrary(id self, SEL _cmd)
 static BOOL
 deviceUnifiedMemory(__unused id self, __unused SEL _cmd)
 {
-	return YES;                             /* the Adreno has no memory of its own */
+	return YES;
 }
 
 /*
@@ -1243,7 +1239,7 @@ commandBufferWait(id self, __unused SEL _cmd)
 	struct commandbuffer *c = slotState(self);
 
 	if (c != NULL && c->committed) {
-		hakios_metal_cb_wait(c->cb);    /* (its completed handlers have run when this returns) */
+		hakios_metal_cb_wait(c->cb);
 	}
 }
 
@@ -1411,7 +1407,6 @@ blitEnd(id self, __unused SEL _cmd)
 static void
 blitNothing(__unused id self, __unused SEL _cmd, __unused id resource)
 {
-	/* synchronizeResource: the memory is the CPU's and the GPU's both (write-combined): there is nothing to copy back */
 }
 
 static void
@@ -1464,11 +1459,6 @@ registerQueueClass(void)
 	if (gProtocolCount < sizeof(gProtocols) / sizeof(gProtocols[0])) {
 		gProtocols[gProtocolCount++] = protocol;
 	}
-	/*
-	 * The third run: -setCompletionQueue: is not in MTLCommandQueue but in a private protocol of Metal's own (as MTLDeviceSPI is
-	 * for the device), and the window server sends it. Every protocol of this process whose name begins with MTLCommandQueue is
-	 * taken, so that the stub answers what any of them declares; their names go to the log, which is how the next one is found.
-	 */
 	unsigned int count = 0;
 	Protocol * __unsafe_unretained * all = objc_copyProtocolList(&count);
 
@@ -1529,7 +1519,7 @@ listedBesideTheBundle(const char *name)
 	if (dladdr((const void *)&listedBesideTheBundle, &info) == 0 || info.dli_fname == NULL) {
 		return NO;
 	}
-	strlcpy(path, info.dli_fname, sizeof(path));            /* <Extensions>/HakiosMetal.bundle/HakiosMetal */
+	strlcpy(path, info.dli_fname, sizeof(path));
 	if ((slash = strrchr(path, '/')) == NULL) {
 		return NO;
 	}
@@ -1595,17 +1585,8 @@ registerDevice(void)
 		say(@"could not make the class HakiosMetalDevice");
 		return;
 	}
-	/*
-	 * The first run said it: MTLAddDevice asserts [newDevice conformsToProtocol:@protocol(MTLDevice)] and aborts the process
-	 * (backboardd) when the class does not declare it. _MTLDevice itself does not, so the class does.
-	 */
 	class_addProtocol(device, @protocol(MTLDevice));
 	gProtocols[gProtocolCount++] = @protocol(MTLDevice);
-	/*
-	 * ... and the second run said that MTLAddDevice asserts the private protocol MTLDeviceSPI as well (line 835). Private
-	 * protocols are not in the SDK, so they are taken by name from the system's own Metal; each next assertion of this kind
-	 * that a run shows is a name for this list.
-	 */
 	static const char * const privateProtocols[] = { "MTLDeviceSPI", NULL };
 	for (const char * const * name = privateProtocols; *name != NULL; name++) {
 		Protocol * protocol = objc_getProtocol(*name);

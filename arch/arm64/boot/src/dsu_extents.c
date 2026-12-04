@@ -1,7 +1,7 @@
 /* Android liblp export-file parser. Candidates never modify a published map. */
 #include "dsu_sha256.c"
 #define DSU_MAX_EXTENTS 4096
-#define DSU_MAX_METADATA (256u << 10)   /* Android's gsid makes 256 KiB of metadata room (geometry max 0x40000, seen on nabu) */
+#define DSU_MAX_METADATA (256u << 10)
 #define LP_GEOMETRY_MAGIC 0x616c4467u
 #define LP_HEADER_MAGIC 0x414c5030u
 struct dsu_extent {
@@ -99,7 +99,7 @@ static void dsu_describe(const uint8_t *p, uint64_t room, uint64_t at)
 		const uint8_t *e=h+hs+po+i*ps;
 		char name[37];
 		memcpy(name,e,36); name[36]=0;
-		/* Keep corrupt names from injecting control characters into device logs. */
+
 		for (unsigned k=0;k<36 && name[k];k++)
 			if ((uint8_t)name[k]<32 || (uint8_t)name[k]>126) name[k]='?';
 		uint64_t f=dsu_u32(e+40), n=dsu_u32(e+44), bytes=0;
@@ -154,7 +154,7 @@ static int dsu_parse_into(const uint8_t *p, uint64_t room, uint64_t sectors, str
 	DSU_REJECT_IF(ts > room - 4096 - hs, "header magic/version/size/bounds/checksum", 4096, hs, ts, room, dsu_u32(p+40));
 	DSU_REJECT_IF(hs + (uint64_t)ts > dsu_u32(p + 40), "header magic/version/size/bounds/checksum", 4096, hs, ts, room, dsu_u32(p+40));
 	DSU_REJECT_IF(!dsu_hash_ok(h, hs, 12), "header magic/version/size/bounds/checksum", 4096, hs, ts, room, dsu_u32(p+40));
-	if (hs == 256) { /* no virtual A/B flags or unknown header extensions */
+	if (hs == 256) {
 		for (unsigned i = 128; i < 256; i++)
 			DSU_REJECT_IF(h[i], "unsupported header extension", 4096+i, i, h[i], 0, 0);
 	}
@@ -197,7 +197,7 @@ static int dsu_parse_into(const uint8_t *p, uint64_t room, uint64_t sectors, str
 		DSU_REJECT_IF(!dsu_canonical_name(g), "group name/flags", 4096+hs+off[2]+i*48, i, dsu_u32(g+36), 0, 0);
 		DSU_REJECT_IF(dsu_u32(g + 36), "group name/flags", 4096+hs+off[2]+i*48, i, dsu_u32(g+36), 0, 0);
 	}
-	/* Validate every extent, then prohibit physical overlap even across names. */
+
 	for (unsigned i = 0; i < num[1]; i++) {
 		const uint8_t *e = t + off[1] + i * 24;
 		uint64_t n = dsu_u64(e), s = dsu_u64(e + 12);
@@ -269,7 +269,7 @@ static int dsu_parse_into(const uint8_t *p, uint64_t room, uint64_t sectors, str
 		DSU_REJECT_IF(maximum && total > maximum, "group quota", 4096+hs+off[2]+g*48, total, maximum, g, 0);
 	}
 	DSU_REJECT_IF(!out->system.n, "missing system_gsi", 4096+hs+off[0], num[0], 0, 0, 0);
-	/* Bind the entire export (geometry padding, header, tables), not just first extents. */
+
 	dsu_sha256(p, 4096 + hs + ts, out->identity, 0, 0);
 	return 1;
 }

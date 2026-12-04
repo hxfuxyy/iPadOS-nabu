@@ -19,7 +19,7 @@ dev_read(void *ctx, uint64_t off, void *buf, size_t len)
 {
 	(void)ctx;
 	if (off % BS != 0 || len % BS != 0 || off + len > sizeof(disk)) {
-		return EINVAL;          /* whole blocks only, as apfs_dev.read promises */
+		return EINVAL;
 	}
 	memcpy(buf, disk + off, len);
 	return 0;
@@ -75,7 +75,7 @@ main(void)
 
 			memcpy(want + run->at, disk + run->addr * BS + run->skew, run->len);
 		}
-		memset(dst, 0xAA, sizeof(dst));         /* what is not written shows */
+		memset(dst, 0xAA, sizeof(dst));
 		error = stream_fetch(&nx, fc->runs, fc->nruns, fc->covered, dst, bounce, &calls,
 		    &bytes);
 		if (error != 0 || memcmp(dst, want, fc->covered) != 0 || dst[fc->covered] != 0xAA) {

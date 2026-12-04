@@ -47,7 +47,7 @@ static char out_buf[2 * 1024 * 1024];
 /* the storage's reads for the kernel land here (block_poll); also where the log is read back */
 #define BLOCK_BUFFER_SIZE  (4u << 20)
 static uint8_t block_buffer[BLOCK_BUFFER_SIZE] __attribute__((aligned(0x2000)));
-static const char *staged_data = out_buf;   /* what "upload" sends: normally the log in out_buf */
+static const char *staged_data = out_buf;
 static uint64_t staged_len;
 /*
  * Where the last run's kernel log is in out_buf, from its separator to its end marker. It stays after the
@@ -65,7 +65,7 @@ compose_logs(const char *klog, uint64_t klog_len)
 
 	staged_data = out_buf;
 	if (klog == NULL && kernel_part_len != 0 && n + kernel_part_len <= sizeof(out_buf)) {
-		memmove(out_buf + n, out_buf + kernel_part_at, kernel_part_len);     /* (the loader's log may have grown) */
+		memmove(out_buf + n, out_buf + kernel_part_at, kernel_part_len);
 		kernel_part_at = n;
 		memcpy(out_buf, log_buf, log_len);
 		n += kernel_part_len;
@@ -93,7 +93,7 @@ compose_logs(const char *klog, uint64_t klog_len)
 }
 
 static int hc_list_is_uefis(void);
-static int hc_log_skips;                /* logs not written this run (said twice at most) */
+static int hc_log_skips;
 static void hc_print_state(const char *when);
 static void hc_take_back(const char *when);
 
@@ -104,7 +104,6 @@ write_logs(const char *klog, uint64_t klog_len)
 
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
-		/* No log partition: echo the returned kernel log on the console instead. */
 		if (klog != NULL) {
 			print("\n== KERNEL LOG ==\n");
 			for (uint64_t i = 0; i < klog_len; i++) {
@@ -119,7 +118,6 @@ write_logs(const char *klog, uint64_t klog_len)
 	efi_status ws, rs = 0;
 	int same = 0;
 
-	/* only through UEFI's own transfer list (see hc_take_back) */
 	if (!hc_list_is_uefis()) {
 		if (hc_log_skips++ < 2) {
 			hc_print_state("log not written");
@@ -132,11 +130,7 @@ write_logs(const char *klog, uint64_t klog_len)
 
 	if (!EFI_ERROR(ws)) {
 		bio->flush_blocks(bio);
-		/*
-		 * And read back: that the log is in the partition is what a run of the kernel's own UFS
-		 * driver must leave possible (the controller is shared with this one). The line goes into
-		 * the copy the host fetches over USB, not into the partition, which already has the rest.
-		 */
+
 		if (len <= sizeof(block_buffer)) {
 			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;

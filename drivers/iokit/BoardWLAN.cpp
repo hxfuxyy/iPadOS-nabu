@@ -113,7 +113,7 @@ HakiosWLANStart(const char * interface, const uint8_t * address)
 {
 	IOService * platform = IOService::getPlatform();
 	OSDictionary * match = IOService::nameMatching("wlan");
-	IOService * node = match != NULL ? IOService::copyMatchingService(match) : NULL;   /* the device tree's */
+	IOService * node = match != NULL ? IOService::copyMatchingService(match) : NULL;
 	IO80211Controller * controller = OSTypeAlloc(IO80211Controller);
 	HakiosWLAN * wlan = OSTypeAlloc(HakiosWLAN);
 	OSData * mac;
@@ -130,7 +130,7 @@ HakiosWLANStart(const char * interface, const uint8_t * address)
 	if ((mac = OSData::withBytes(address, 6)) != NULL) {
 		controller->setProperty("IOMACAddress", mac);
 		if (node != NULL) {
-			node->setProperty("local-mac-address", mac);     /* where MobileGestalt reads it first */
+			node->setProperty("local-mac-address", mac);
 		}
 		mac->release();
 	}
@@ -147,7 +147,7 @@ HakiosWLANStart(const char * interface, const uint8_t * address)
 	wlan->setProperty("IOInterfaceName", interface);
 	wlan->setProperty("BSD Name", interface);
 	wlan->setProperty("IOInterfaceNamePrefix", "en");
-	if ((number = OSNumber::withNumber(6ULL, 32)) != NULL) {        /* IFT_ETHER */
+	if ((number = OSNumber::withNumber(6ULL, 32)) != NULL) {
 		wlan->setProperty("IOInterfaceType", number);
 		number->release();
 	}

@@ -38,7 +38,7 @@
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
 #include <vm/vm_map.h>
-#include <vm/vm_map_xnu.h>  /* xnu-12377 internal VM API split */
+#include <vm/vm_map_xnu.h>
 #include <security/mac_framework.h>
 #include <security/mac_policy.h>
 
@@ -52,10 +52,7 @@ miniamfi_vnode_check_signature(__unused struct vnode *vp, __unused struct label 
 	if (cs_blob == NULL) {
 		return 0;
 	}
-	/*
-	 * Accepting a signature is what marks the process as signed; the
-	 * kernel consults the signature of a process only when that is set.
-	 */
+
 	*cs_flags |= CS_SIGNED;
 	if (*cs_flags & CS_ADHOC) {
 		*cs_flags |= CS_PLATFORM_BINARY;
@@ -135,7 +132,7 @@ miniamfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
 		return error;
 	}
 	if (call != AMFI_SYSCALL_CHECK_DYLD_POLICY) {
-		return ENOPOLICY;               /* what user space got before there was a handler */
+		return ENOPOLICY;
 	}
 	/*
 	 * boot-arg inject_strict=1: backboardd may not go on without an inserted library (bit 0x20, "failed
@@ -299,7 +296,7 @@ minisandbox_container_path(user_addr_t arg)
 		proc_rele(p);
 		return ENOENT;
 	}
-	/* the same way as sysctl_procargsx(): the task keeps the map alive once the process is let go */
+
 	task_reference(task);
 	proc_rele(p);
 	map = get_task_map_reference(task);
@@ -440,7 +437,7 @@ minisandbox_priv_grant(kauth_cred_t cred, int priv)
 	if (priv == PRIV_WORK_INTERVAL) {
 		return 0;
 	}
-	/* (the entitlements are the current process's: only for a question about its own credential) */
+
 	for (unsigned i = 0; minisandbox_by_entitlement && cred == kauth_cred_get() &&
 	    i < sizeof(minisandbox_privileges) / sizeof(minisandbox_privileges[0]); i++) {
 		if (minisandbox_privileges[i].priv == priv) {

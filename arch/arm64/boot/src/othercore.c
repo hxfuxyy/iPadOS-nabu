@@ -14,22 +14,22 @@
 
 #define PSCI_CPU_OFF       0x84000002u
 #define PSCI_CPU_ON        0xC4000003u
-#define PSCI_AFFINITY_INFO 0xC4000004u      /* (MPIDR, 0): 0 = that core is on, 1 = off, 2 = being started */
+#define PSCI_AFFINITY_INFO 0xC4000004u
 #define PSCI_NOT_SUPPORTED (-1)
 
 /* each alone in a cache line: one core reads them with its caches off */
 static struct {
 	uint64_t entry, boot_args, probe_keys_pa, probe_slot_pa;
 } other_cpu_start __attribute__((aligned(64)));
-volatile uint64_t other_cpu_stage __attribute__((aligned(64)));  /* 1: that core has reached other_cpu_entry */
-volatile uint64_t other_cpu_done __attribute__((aligned(64)));   /* 1: the kernel is back (other_cpu_return_stub) */
+volatile uint64_t other_cpu_stage __attribute__((aligned(64)));
+volatile uint64_t other_cpu_done __attribute__((aligned(64)));
 uint64_t psci_by_hvc __attribute__((aligned(64)));
 /* hakios core-200 PAC probe: what the kernel's core reads for the IA key straight from physical
  * pac_std_keys (MMU/caches off), and the result of autia'ing the actual signed startup slot with it */
 volatile uint64_t other_cpu_probe_key0 __attribute__((aligned(64)));
 volatile uint64_t other_cpu_probe_key1 __attribute__((aligned(64)));
 volatile uint64_t other_cpu_probe_autia __attribute__((aligned(64)));
-uint64_t g_probe_keys_pa;   /* hakios: physical pac_std_keys, set while signing, read by the probe */
+uint64_t g_probe_keys_pa;
 void other_cpu_entry(void);
 void other_cpu_return_stub(void);
 void secondary_cpu_entry(void);
@@ -58,7 +58,7 @@ __asm__ (
         "  msr vbar_el1, x9\n"
         /* (constants and other_cpu_start only: the core reads memory with its caches off, and those
          * are what was written back before the kernel started; loader_ctx and g_probe_keys_pa may not be) */
-        "  movz x9, #0x30, lsl #16\n"          /* CPACR: FP and SIMD allowed (0x300000) */
+        "  movz x9, #0x30, lsl #16\n"
         "  msr cpacr_el1, x9\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
@@ -69,12 +69,12 @@ __asm__ (
         "  .arch_extension pauth\n"
         "  movz x15, #0x3514\n"
         "  movk x15, #0x809a, lsl #16\n"
-        "  movk x15, #0x0004, lsl #32\n"       /* the TCR the kernel's first core was given */
+        "  movk x15, #0x0004, lsl #32\n"
         "  msr tcr_el1, x15\n"
         "  adrp x11, other_cpu_start\n"
         "  add  x11, x11, :lo12:other_cpu_start\n"
-        "  ldr x11, [x11, #16]\n"               /* probe_keys_pa: physical pac_std_keys */
-        "  cbz x11, 3f\n"                       /* no keys (as in other_cpu_entry): no keys, no probe */
+        "  ldr x11, [x11, #16]\n"
+        "  cbz x11, 3f\n"
         "  ldp x12, x13, [x11, #0]\n   msr APIAKeyLo_EL1, x12\n  msr APIAKeyHi_EL1, x13\n"
         "  ldp x12, x13, [x11, #16]\n  msr APIBKeyLo_EL1, x12\n  msr APIBKeyHi_EL1, x13\n"
         "  ldp x12, x13, [x11, #32]\n  msr APDAKeyLo_EL1, x12\n  msr APDAKeyHi_EL1, x13\n"
@@ -90,7 +90,7 @@ __asm__ (
         "  mov x17, x14\n  pacib x17, x15\n  str x17, [x16, #0]\n"
         "  mrs x17, APIBKeyLo_EL1\n  str x17, [x16, #8]\n"
         "  mrs x17, cpacr_el1\n  str x17, [x16, #16]\n"
-        "  .inst 0x9e6703e0\n"                  /* fmov d0, xzr: a first FP instruction */
+        "  .inst 0x9e6703e0\n"
         "  mrs x17, cpacr_el1\n  str x17, [x16, #24]\n"
         "  mov x17, x14\n  pacib x17, x15\n  str x17, [x16, #32]\n"
         "  mrs x17, APIBKeyLo_EL1\n  str x17, [x16, #40]\n"
@@ -125,7 +125,7 @@ __asm__ (
         ".text\n"
         ".balign 64\n"
         ".globl other_cpu_entry\n"
-        "other_cpu_entry:\n"                    /* x0 = &other_cpu_start; MMU and caches are off */
+        "other_cpu_entry:\n"
         "  msr daifset, #0xf\n"
         /* until the kernel has vectors of its own, an exception must not go nowhere */
         "  adrp x9, other_cpu_vectors\n"
@@ -151,10 +151,10 @@ __asm__ (
          * one). secondary_cpu_entry does the same for the kernel's other cores.
          */
         "  .arch_extension pauth\n"
-        "  ldr x11, [x0, #16]\n"               /* probe_keys_pa: physical pac_std_keys */
+        "  ldr x11, [x0, #16]\n"
         "  movz x15, #0x3514\n"
         "  movk x15, #0x809a, lsl #16\n"
-        "  movk x15, #0x0004, lsl #32\n"       /* x15 = 0x00000004809a3514 = loader's final TCR */
+        "  movk x15, #0x0004, lsl #32\n"
         "  msr tcr_el1, x15\n"
         /* no keys (a kernel without __pac_keys, a core without pointer authentication, whose key
          * registers do not exist): nothing to put in place */
@@ -173,7 +173,7 @@ __asm__ (
         "  ldp x9, x10, [x0]\n"
         "  mov x0, x10\n"
         "  br x9\n"
-        "other_cpu_fault:\n"                    /* as an early exception in the kernel: reason 1 */
+        "other_cpu_fault:\n"
         "  mrs x3, esr_el1\n"
         "  mrs x4, elr_el1\n"
         "  mrs x5, far_el1\n"
@@ -195,10 +195,10 @@ __asm__ (
         "  b other_cpu_fault\n  .balign 0x80\n  b other_cpu_fault\n  .balign 0x80\n"
         ".balign 64\n"
         ".globl other_cpu_return_stub\n"
-        "other_cpu_return_stub:\n"              /* x0..x7 as for loader_return_stub */
+        "other_cpu_return_stub:\n"
         "  msr daifset, #0xf\n"
-        "  .inst 0xd500409f\n"                  /* msr PAN, #0 */
-        "  .inst 0xd500407f\n"                  /* msr UAO, #0 */
+        "  .inst 0xd500409f\n"
+        "  .inst 0xd500407f\n"
         "  mrs x9, sctlr_el1\n"
         "  bic x9, x9, #0x1\n"
         "  bic x9, x9, #0x4\n"
@@ -207,10 +207,10 @@ __asm__ (
         "  isb\n"
         "  adrp x10, loader_ctx\n"
         "  add  x10, x10, :lo12:loader_ctx\n"
-        "  stp x0, x1, [x10, #216]\n"           /* kernel log PA and length */
-        "  stp x2, x3, [x10, #232]\n"           /* reason, ESR */
-        "  stp x4, x5, [x10, #248]\n"           /* ELR, FAR */
-        "  stp x6, x7, [x10, #264]\n"           /* LR, SP */
+        "  stp x0, x1, [x10, #216]\n"
+        "  stp x2, x3, [x10, #232]\n"
+        "  stp x4, x5, [x10, #248]\n"
+        "  stp x6, x7, [x10, #264]\n"
         "  adrp x10, other_cpu_done\n"
         "  add  x10, x10, :lo12:other_cpu_done\n"
         "  mov x9, #1\n"
@@ -220,7 +220,7 @@ __asm__ (
         "  adrp x10, psci_by_hvc\n"
         "  add  x10, x10, :lo12:psci_by_hvc\n"
         "  ldr x9, [x10]\n"
-        "  mov x0, #0x0002\n"                   /* PSCI CPU_OFF: does not return */
+        "  mov x0, #0x0002\n"
         "  movk x0, #0x8400, lsl #16\n"
         "  cbnz x9, 2f\n"
         "  smc #0\n"
@@ -238,15 +238,15 @@ static void flush_dcache(uint64_t start, uint64_t end);
 
 /* What the kernel shows a watching loader (struct loader_live in XNU's loader_return.c). */
 struct kernel_live {
-	uint64_t magic;                 /* "XNULIVE!" */
-	uint64_t heartbeat;             /* goes up every 10 seconds while the kernel is alive */
-	uint64_t log, log_len, log_ring_at, log_wrapped;        /* the kernel's virtual addresses: add the slide */
-	uint64_t log_head, log_ring;    /* the log: this much from the start of the boot, then a ring this big */
-	uint64_t recording;             /* (a virtual address too) { physical address, bytes } of a screen recording */
-	uint64_t stop;                  /* ours to write: the host wants the run to end ("oem stop") */
-	uint64_t magic2;                /* "XNULIVE2": the kernel is new enough to have what follows */
-	uint64_t sound;                 /* (a virtual address too) the same for a recording of the sound */
-	uint64_t crumb;                 /* the last loader_checkpoint(n) the kernel passed */
+	uint64_t magic;
+	uint64_t heartbeat;
+	uint64_t log, log_len, log_ring_at, log_wrapped;
+	uint64_t log_head, log_ring;
+	uint64_t recording;
+	uint64_t stop;
+	uint64_t magic2;
+	uint64_t sound;
+	uint64_t crumb;
 };
 
 /*
@@ -254,7 +254,7 @@ struct kernel_live {
  * boot-service client on core 0 while XNU runs on another core.  The loader is
  * therefore the one safe place to call it; XNU only reads this cache.
  */
-#define LOADER_BATTERY_MAGIC            0x2154544142574452ULL /* "RDWBATT!" */
+#define LOADER_BATTERY_MAGIC            0x2154544142574452ULL
 #define LOADER_BATTERY_VERSION          1
 #define LOADER_BATTERY_VALID            (1u << 0)
 #define LOADER_BATTERY_PRESENT          (1u << 1)
@@ -315,11 +315,11 @@ static const char *sound_data;
 static uint64_t sound_len;
 #define KERNEL_LIVE_MAGIC2      0x324556494c554e58ULL
 #define KERNEL_LIVE_MAGIC       0x214556494c554e58ULL
-#define OTHER_CPU_NOT_STARTED   1000    /* run_on_other_cpu(): the firmware said yes but the core never arrived */
-#define OTHER_CPU_HUNG          1001    /* ... the kernel stopped giving signs of life */
+#define OTHER_CPU_NOT_STARTED   1000
+#define OTHER_CPU_HUNG          1001
 #define START_SECONDS           5
 #define SILENCE_SECONDS         50
-#define NOTE_SECONDS            24      /* how long the kernel's progress is written down as it happens */
+#define NOTE_SECONDS            24
 
 static void wdt_pet(void);
 static int wdt_armed;
@@ -373,7 +373,6 @@ log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 	len = *(volatile uint32_t *)(live->log_len + slide);
 	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
-		/* rotate the ring left by ring_at: three reversals */
 		reverse(log + live->log_head, ring_at);
 		reverse(log + live->log_head + ring_at, live->log_ring - ring_at);
 		reverse(log + live->log_head, live->log_ring);

@@ -47,12 +47,7 @@ split_name(const char *name, struct air_name *out)
 {
    out->num = 0;
    out->part[0][0] = 0;
-   const char *p = name + 4; /* past "air." */
-   /* "air." with nothing after it names no operation. Without this the loop
-    * below never runs, split_name returns true all the same, and the
-    * dispatcher compares a part[0] nothing wrote -- which gcc points out as
-    * soon as the first comparison is made unconditionally.
-    */
+   const char *p = name + 4;
    if (!*p)
       return false;
    while (*p && out->num < AIR_MAX_PARTS) {
@@ -148,34 +143,20 @@ static nir_def *
 air_fmod(nir_builder *b, nir_def *x, nir_def *y)
 {
    uint64_t sign_bit = 1ull << (x->bit_size - 1);
-   /* The sign of a float is taken and planted with integer bit operations and
-    * never with a multiply by zero or a copysign built out of one: this
-    * builder runs with exact off (Metal's fast library), and
-    * nir_opt_algebraic's inexact rule (('~fmul', a, 0.0), 0.0) would throw
-    * away exactly the bit being carried. iand and ior cannot be rewritten by
-    * a float rule because they are not float operations.
-    */
    nir_def *sx = nir_iand_imm(b, x, sign_bit);
    nir_def *ay = nir_fabs(b, y);
-   nir_def *y_as_x = nir_ior(b, ay, sx);              /* copysign(|y|, x) */
+   nir_def *y_as_x = nir_ior(b, ay, sx);
 
    nir_def *q = nir_ftrunc(b, nir_fdiv(b, x, y));
    nir_def *r = nir_ffma(b, nir_fneg(b, y), q, x);
 
-   /* |r| >= |y|: the quotient was one too small. A NaN fails this comparison
-    * (an ordered fge is false for one) and fails the feq against zero at the
-    * end; the middle correction may well fire for a NaN, and adding to a NaN
-    * gives a NaN, so a NaN comes out of all three unchanged.
-    */
    nir_def *y_as_r = nir_ior(b, ay, nir_iand_imm(b, r, sign_bit));
    r = nir_bcsel(b, nir_fge(b, nir_fabs(b, r), ay), nir_fsub(b, r, y_as_r), r);
 
-   /* r's sign is not x's: the quotient was one too large */
    nir_def *wrong_sign = nir_ine(b, nir_iand_imm(b, r, sign_bit), sx);
    r = nir_bcsel(b, nir_iand(b, wrong_sign, nir_fneu_imm(b, r, 0.0)),
                  nir_fadd(b, r, y_as_x), r);
 
-   /* and a zero result is the dividend's zero */
    return nir_bcsel(b, nir_feq_imm(b, r, 0.0), sx, r);
 }
 
@@ -187,10 +168,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    const char *op = n->part[0];
    unsigned argc = in->num_operands - 1;
 
-   /* the families this file does not handle are named before the arguments
-    * are touched, so that their error says so rather than complaining about
-    * a texture handle used as a number
-    */
    if (strstr(op, "texture") || strstr(op, "_depth_") || !strncmp(op, "sample", 6) ||
        !strncmp(op, "gather", 6) || !strncmp(op, "read_", 5) || !strncmp(op, "write_", 6) ||
        strstr(op, "_lod_")) {
@@ -204,12 +181,10 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
          return false;
 
    bool is_float = air_type_is_float(air_type_scalar(in->base.type));
-   /* the sign of an integer operation is the last-but-one part: air.min.s.i32 */
    bool is_signed = n->num >= 3 ? is_signed_part(n->part[1]) : true;
    nir_def *r = NULL;
    *handled = true;
 
-   /* fast math is what every one of these means: Metal's "fast" library */
    bool was_exact = c->b.exact;
    c->b.exact = false;
 
@@ -224,18 +199,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "fast_ceil") || !strcmp(op, "ceil")) {
       r = nir_fceil(&c->b, a[0]);
    } else if (!strcmp(op, "fast_round") || !strcmp(op, "round")) {
-      /* round() takes a half away from zero; rint() takes it to even, and
-       * Apple's compiler has both air.fast_round and air.fast_rint, so this
-       * one is not the even one. (It was nir_fround_even here until the
-       * vocabulary table said otherwise.)
-       *
-       * Truncate, then step one away from zero if the remainder reaches a
-       * half. Not trunc(x + copysign(0.5, x)): that addition rounds for an x
-       * just under a half and answers 1 where the answer is 0. x - trunc(x)
-       * is exact for every float, so this needs no magnitude guard, and it
-       * keeps the sign of a negative zero. Checked bit-exact against C's
-       * roundf over the halves, the sub-halves, both zeros and 2^24.
-       */
       nir_def *t = nir_ftrunc(&c->b, a[0]);
       nir_def *d = nir_fabs(&c->b, nir_fsub(&c->b, a[0], t));
       r = nir_bcsel(&c->b, nir_fge_imm(&c->b, d, 0.5),
@@ -252,63 +215,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       r = nir_fcos(&c->b, a[0]);
    } else if (!strcmp(op, "fast_cospi") || !strcmp(op, "cospi") ||
               !strcmp(op, "fast_sinpi") || !strcmp(op, "sinpi")) {
-      /* cos(pi*x) and sin(pi*x), which are their own operations in Apple's
-       * vocabulary because multiplying by pi is where the accuracy goes.
-       *
-       * APPLE'S OWN NAMES, and not the 137 of section 3.2: `air.cospi`,
-       * `air.sinpi`, `air.tanpi`, their three `air.fast_*` forms and
-       * `air.acospi`, `air.asinpi`, `air.atanpi`, `air.atan2pi` are C strings
-       * in the device's shared cache, in the AIR front end's own builtin table
-       * (dyld_shared_cache_arm64.17, `air.cospi` at file offset 95 195 301 --
-       * the same region carries AIRNTEmitDylibImage and Air.DylibScript). That
-       * table spells the whole name, prefix and all, which is why it holds 911
-       * single-segment entries where AGXCompilerCore's holds 137 suffixes.
-       * `tanpi` and the four inverse ones are deliberately NOT here: a
-       * declaration scan over every .metallib of the image finds only
-       * cospi.{f16,f32}, fast_cospi.f32 and sinpi.{f16,f32}, and tanpi's poles
-       * and zero signs are four more places to be silently wrong for no
-       * customer.
-       *
-       * STEP ONE, AND IT IS EXACT: r = x - 2*rint(x/2) lies in [-1, 1] and is
-       * exactly representable for EVERY x, which is why this is not fmul(x, pi)
-       * followed by a cosine. Above 2^(p+1) every float is an even integer, so
-       * r is zero; below it x and 2*rint(x/2) are within a factor of two of
-       * each other, where a subtraction is exact. An infinity reduces to
-       * inf - inf = NaN, which is what cospi(inf) is, so there is no edge case
-       * to add and none is added.
-       *
-       * STEP TWO IS A QUARTER AND NOT A HALF, and that is the part worth the
-       * instructions. Both functions are near a zero somewhere in [-1, 1], and
-       * a cosine evaluated near its own zero has no relative accuracy left:
-       * r*pi carries about 1e-7 of absolute error from pi's own rounding, which
-       * is nothing beside 1 and everything beside cospi(0.49999997). Measured,
-       * on the pool this suite already runs: the half-period form answers
-       * 7.55e-08 where the host libm's cospi says 9.36e-08 -- 2 551 410 f32 ulp,
-       * on the one input class the operation exists for. So |r| is folded into
-       * [0, 1/4], where neither function is near a zero, and which of sin and
-       * cos answers is chosen by the quarter it came from. Both are evaluated,
-       * because a bcsel is not a branch; the ARGUMENTS are selected first, so
-       * the cost is one sine and one cosine and not three.
-       *
-       * A HALF IS WIDENED TO f32 FIRST, measured and not assumed. pi rounded to
-       * f16 is 3.140625, a relative error of 3e-4, and near the zeros that is
-       * the whole answer: computed entirely at f16 the half-period form is
-       * bit-exact against the host libm's cospi on 50 064 of the 65 536 half
-       * inputs with 1 614 wrong by more than four half-ulp (sinpi 42 494) --
-       * which is a C model of that formula and not this code, since the
-       * un-widened lowering was never built.
-       * `components/metal/tools/air/intrincheck.py --domain16` sweeps that whole domain -- the
-       * only width where "does it ever disagree" can be answered rather than
-       * sampled -- and this lowering is bit-exact on 65 536 of 65 536 for both.
-       *
-       * THE SIGN OF sinpi's ZERO is read off the argument's sign BIT and not
-       * compared, because -0 == 0. sinpi is zero at every integer with the sign
-       * of its argument, which the formula cannot produce on its own: for
-       * x = -2 the reduction gives r = +0 and for x = 3 it gives r = -1, so
-       * both the even and the odd integers need it. cospi needs no such case --
-       * at |r| = 1/2 the middle quarter evaluates sin(0), which is exactly
-       * zero.
-       */
       bool is_sin = !strcmp(op, "sinpi") || !strcmp(op, "fast_sinpi");
       nir_def *x = a[0];
       bool narrow = a[0]->bit_size == 16;
@@ -319,21 +225,11 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       nir_def *red = nir_fsub(&c->b, x, nir_fmul_imm(&c->b, n, 2.0));
       nir_def *u = nir_fabs(&c->b, red);
       nir_def *one = nir_imm_floatN_t(&c->b, 1.0, bits);
-      /* 1/2 - |r| and 1 - |r| are both exact: Sterbenz, since |r| <= 1 */
       nir_def *half_less = nir_fsub(&c->b, nir_imm_floatN_t(&c->b, 0.5, bits), u);
       nir_def *one_less = nir_fsub(&c->b, one, u);
-      /* |r| <= 1/4 and |r| >= 3/4, spelled with the two comparisons the
-       * builder has: there is no nir_fle_imm, and `not (u > 1/4)` is not the
-       * same predicate as `u <= 1/4` for a NaN -- which is the right way round
-       * here, since a NaN must reach the cosine and come back a NaN rather than
-       * be routed by a comparison that answered false.
-       */
       nir_def *lo = nir_inot(&c->b, nir_flt_imm(&c->b, nir_fneg(&c->b, u), -0.25));
       nir_def *hi = nir_fge_imm(&c->b, u, 0.75);
       if (is_sin) {
-         /* |r| in [0, 1/4] or (3/4, 1]: sin of the distance to the nearer
-          * integer; in between: cos of the distance to the nearer half
-          */
          nir_def *mid = nir_inot(&c->b, nir_ior(&c->b, lo, hi));
          nir_def *as = nir_bcsel(&c->b, lo, u, one_less);
          nir_def *v =
@@ -346,19 +242,12 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
                                nir_feq_imm(&c->b, u, 1.0)),
                        nir_iand_imm(&c->b, x, 1ull << (bits - 1)), v);
       } else {
-         /* |r| in [0, 1/4] or [3/4, 1]: cos of the distance to the nearer
-          * integer, negated past a half; in between: sin of the distance to
-          * the nearer half
-          */
          nir_def *mid = nir_inot(&c->b, nir_ior(&c->b, lo, hi));
          nir_def *ac = nir_bcsel(&c->b, lo, u, one_less);
          nir_def *v =
             nir_bcsel(&c->b, mid,
                       nir_fsin(&c->b, nir_fmul_imm(&c->b, half_less, M_PI)),
                       nir_fcos(&c->b, nir_fmul_imm(&c->b, ac, M_PI)));
-         /* `hi` alone and not `hi && !mid`: mid is the complement of
-          * `lo || hi`, so the two can never both hold
-          */
          r = nir_bcsel(&c->b, hi, nir_fneg(&c->b, v), v);
       }
       if (narrow)
@@ -366,25 +255,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "fast_tan") || !strcmp(op, "tan")) {
       r = nir_fdiv(&c->b, nir_fsin(&c->b, a[0]), nir_fcos(&c->b, a[0]));
    } else if (!strcmp(op, "fast_atan2") || !strcmp(op, "atan2")) {
-      /* Mesa's nir_atan2 is right everywhere but the origin, where its own
-       * comment says it deliberately pretends 0/0 = 1 because GLSL licenses an
-       * implementation to deviate from IEEE at (0, 0). That gives
-       * atan2(0, 0) = 3*pi/4. Metal's atan2 is OpenCL's, which keeps the IEEE
-       * values:
-       *
-       *    atan2(+-0, x > 0) = +-0        atan2(+-0, +0) = +-0
-       *    atan2(+-0, x < 0) = +-pi       atan2(+-0, -0) = +-pi
-       *
-       * so a shader taking the angle of a vector that happens to be zero gets
-       * 135 degrees instead of 0. That is not a precision deviation of the
-       * kind the fast_ prefix allows, so the origin is handled here and the
-       * rest left to Mesa.
-       *
-       * The sign of a zero cannot be had from a float comparison -- -0 == 0 --
-       * so the sign bit is read as an integer. A NIR value is a bit vector and
-       * ilt reinterprets it; nir_atan2 avoids this only to match the GLSL
-       * front-end, which is not a constraint here.
-       */
       nir_def *y = a[0], *x = a[1];
       nir_def *origin = nir_iand(&c->b, nir_feq_imm(&c->b, y, 0.0),
                                  nir_feq_imm(&c->b, x, 0.0));
@@ -397,35 +267,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       r = nir_bcsel(&c->b, origin, at_origin, nir_atan2(&c->b, y, x));
    } else if (!strcmp(op, "fast_asin") || !strcmp(op, "asin") ||
               !strcmp(op, "fast_acos") || !strcmp(op, "acos")) {
-      /* The inverse sine and cosine, reduced to atan2, which this file
-       * already has and which Mesa implements:
-       *
-       *    asin(x) = atan2(x, sqrt(1 - x*x))
-       *    acos(x) = atan2(sqrt(1 - x*x), x)
-       *
-       * The reduction is exact rather than an approximation of its own, which
-       * is why it is preferred to the polynomial in Mesa's SPIR-V front end
-       * (build_asin in vtn_glsl450.c): that one's own comment says it "isn't
-       * precise enough to meet half-float precision requirements" and names
-       * this formula as the alternative it rejected for cost. Cost is the
-       * right thing to spend here -- air.fast_acos is called by 183 of
-       * Resident Evil 4's modules and the shape of a terminator's lighting
-       * depends on it.
-       *
-       * (1 - x)*(1 + x) and not 1 - x*x: the two are the same number in exact
-       * arithmetic and not in a float. Near |x| = 1 the subtraction of two
-       * close values loses most of the significand -- at x = 1 - 2^-20 the
-       * product form keeps the result to a few ulp where 1 - x*x has none of
-       * the low bits left -- and |x| near 1 is exactly where a normal dotted
-       * with a light direction spends its time.
-       *
-       * The edges fall out of atan2 rather than needing a case: the second
-       * argument is a square root and so never negative, both forms reach
-       * atan2(0, +-1) = {0, pi} at x = +-1, |x| > 1 takes the root of a
-       * negative and gives NaN as the domain demands, and neither form can
-       * reach atan2(0, 0) -- x and 1 - x*x are not both zero -- so the origin
-       * this file corrects for plain atan2 is unreachable from here.
-       */
       nir_def *x = a[0];
       nir_def *root = nir_fsqrt(&c->b,
          nir_fmul(&c->b, nir_fsub(&c->b, nir_imm_floatN_t(&c->b, 1.0, x->bit_size), x),
@@ -433,25 +274,8 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       bool is_asin = !strcmp(op, "fast_asin") || !strcmp(op, "asin");
       r = is_asin ? nir_atan2(&c->b, x, root) : nir_atan2(&c->b, root, x);
    } else if (!strcmp(op, "fast_atan") || !strcmp(op, "atan")) {
-      /* one argument: the arc tangent of a ratio already taken, which is
-       * Metal's atan(y_over_x) and GLSL's atan(y_over_x) both
-       */
       r = nir_atan(&c->b, a[0]);
    } else if (!strcmp(op, "fast_sinh") || !strcmp(op, "sinh")) {
-      /* 0.5 * (e^x - e^-x), which is Mesa's own lowering of GLSL sinh
-       * (vtn_glsl450.c), with the small-argument case taken out of it.
-       *
-       * A DIFFERENCE OF TWO EXPONENTIALS HAS NO LOW BITS LEFT NEAR ZERO: at
-       * x = 1e-8 both e^x and e^-x round to 1.0 in a float, so the formula
-       * answers 0 where sinh(1e-8) is 1e-8 -- not an imprecise answer but a
-       * wrong one, and the first thing components/metal/tools/air/intrincheck.py said about
-       * this lowering. sinh(x) = x + x^3/6, so below the x where x^3/6 falls
-       * under the type's own precision the argument IS the answer, exactly;
-       * 2^-12 is that point for a float (x^2/6 < 2^-24) and 2^-5 for a half.
-       * Above it the formula keeps a few thousand ulp of relative error near
-       * the threshold, which is what a difference of exponentials costs and
-       * what the fast_ prefix licenses.
-       */
       unsigned bits = a[0]->bit_size;
       nir_def *big = nir_fge_imm(&c->b, nir_fabs(&c->b, a[0]),
                                  bits > 16 ? 0x1p-12 : 0x1p-5);
@@ -464,24 +288,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       r = nir_fmul_imm(&c->b, nir_fadd(&c->b, nir_fexp(&c->b, a[0]),
                                        nir_fexp(&c->b, nir_fneg(&c->b, a[0]))), 0.5);
    } else if (!strcmp(op, "fast_tanh") || !strcmp(op, "tanh")) {
-      /* (e^x - e^-x) / (e^x + e^-x), with the two guards Mesa's own lowering
-       * of GLSL tanh carries and for the same reasons (vtn_glsl450.c):
-       *
-       *  - the argument is clamped to +-10, above which e^x overflows while
-       *    the answer has been 1.0 to the last bit of a float since |x| = 9;
-       *  - and the clamp would turn a NaN into 10 and so a NaN into 1, so the
-       *    result is taken only where the argument is large enough and handed
-       *    back otherwise. That also keeps tanh(-0) = -0, which the division
-       *    would give as +0... and this one is EXACTLY the shape of the
-       *    air.sign bug recorded further up this file: a sign of zero that
-       *    NIR's folder keeps and a backend need not.
-       *
-       * The threshold is 2^-12 (2^-5 for a half) and not zero, which is where
-       * this differs from Mesa's: tanh(x) = x - x^3/3, so below that point
-       * the argument is the answer to the last bit, and above it the
-       * difference of exponentials loses the low bits the same way sinh's
-       * does. With Mesa's threshold of zero, tanh(1e-8) came back 0.
-       */
       unsigned bits = a[0]->bit_size;
       nir_def *x = nir_fmin(&c->b, nir_fmax(&c->b, a[0],
                                             nir_imm_floatN_t(&c->b, bits > 16 ? -10.0 : -4.2, bits)),
@@ -496,21 +302,19 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
                     nir_fdiv(&c->b, nir_fsub(&c->b, ex, enx), nir_fadd(&c->b, ex, enx)),
                     a[0]);
    } else if (!strcmp(op, "fast_exp") || !strcmp(op, "exp")) {
-      /* the natural one: Apple's compiler names exp and exp2 separately */
       r = nir_fexp2(&c->b, nir_fmul_imm(&c->b, a[0], M_LOG2E));
    } else if (!strcmp(op, "fast_exp2") || !strcmp(op, "exp2")) {
       r = nir_fexp2(&c->b, a[0]);
    } else if (!strcmp(op, "fast_exp10") || !strcmp(op, "exp10")) {
-      r = nir_fexp2(&c->b, nir_fmul_imm(&c->b, a[0], 3.321928094887362)); /* log2(10) */
+      r = nir_fexp2(&c->b, nir_fmul_imm(&c->b, a[0], 3.321928094887362));
    } else if (!strcmp(op, "fast_log") || !strcmp(op, "log")) {
       r = nir_fmul_imm(&c->b, nir_flog2(&c->b, a[0]), 1.0 / M_LOG2E);
    } else if (!strcmp(op, "fast_log2") || !strcmp(op, "log2")) {
       r = nir_flog2(&c->b, a[0]);
    } else if (!strcmp(op, "fast_log10") || !strcmp(op, "log10")) {
-      r = nir_fmul_imm(&c->b, nir_flog2(&c->b, a[0]), 0.30102999566398120); /* 1/log2(10) */
+      r = nir_fmul_imm(&c->b, nir_flog2(&c->b, a[0]), 0.30102999566398120);
    } else if (!strcmp(op, "fast_pow") || !strcmp(op, "pow") ||
               !strcmp(op, "fast_powr") || !strcmp(op, "powr")) {
-      /* powr is pow with x >= 0 promised, which is what nir_fpow computes */
       r = nir_fpow(&c->b, a[0], a[1]);
    } else if (!strcmp(op, "fast_fmod") || !strcmp(op, "fmod") ||
               !strcmp(op, "fast_mod") || !strcmp(op, "mod")) {
@@ -530,28 +334,14 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "saturate") || !strcmp(op, "fast_saturate")) {
       r = nir_fsat(&c->b, a[0]);
    } else if (!strcmp(op, "sign") && is_float) {
-      /* Metal's sign is OpenCL's: sign(-0) is -0, sign(+0) is +0, sign(NaN)
-       * is +0. nir_fsign will not promise that -- its own documentation says
-       * that for a zero source "there is a preference for the result to have
-       * the same sign, but this is not required (it is required by OpenCL)",
-       * and likewise for NaN. A backend is therefore licensed to lose it, and
-       * softpipe does: it answered +0 for -0 where NIR's own constant folder
-       * answered -0, so folding the shader could never have shown this.
-       *
-       * Built from comparisons instead, which promise what Metal needs:
-       * +1 where positive, -1 where negative, 0 for NaN because neither
-       * comparison holds, and a zero handed back as it came so it keeps its
-       * sign. No immediate is replicated, so this is the same for a vector.
-       */
       nir_def *x = a[0];
       nir_def *pos = nir_b2fN(&c->b, nir_fgt_imm(&c->b, x, 0.0), x->bit_size);
       nir_def *neg = nir_b2fN(&c->b, nir_flt_imm(&c->b, x, 0.0), x->bit_size);
       r = nir_bcsel(&c->b, nir_feq_imm(&c->b, x, 0.0), x,
                     nir_fsub(&c->b, pos, neg));
    } else if (!strcmp(op, "sign")) {
-      r = nir_isign(&c->b, a[0]);   /* the float case is above */
+      r = nir_isign(&c->b, a[0]);
    } else if (!strcmp(op, "mix")) {
-      /* mix(x, y, a) = x + a * (y - x), and that is what Metal defines */
       r = nir_fadd(&c->b, a[0],
                    nir_fmul(&c->b, a[2], nir_fsub(&c->b, a[1], a[0])));
    } else if (!strcmp(op, "dot")) {
@@ -572,23 +362,7 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       r = nir_fmax(&c->b, lo, nir_fmin(&c->b, hi, a[2]));
    } else if (!strcmp(op, "fast_fmin3") || !strcmp(op, "fmin3") ||
               !strcmp(op, "fast_fmax3") || !strcmp(op, "fmax3")) {
-      /* The least or the greatest of THREE, which Metal spells min3/max3 and
-       * the Adreno has an instruction for. Built out of the two-argument form
-       * above rather than given one of its own, which is exact and not merely
-       * convenient: min and max are associative over a total order, and the
-       * order the project's reference uses puts -0.0 below +0.0 and has no NaN
-       * to order (every module here is compiled nnan), so min(min(a,b),c) is
-       * the same value whichever way it is grouped. `clamp` just above is the
-       * same composition of the same two operations.
-       *
-       * 11 of RenderBox's 47 modules call air.fmax3.f16 -- it is how a shape
-       * function takes the widest of three coverage estimates -- and
-       * air.fmin3.f16 beside it. components/metal/tools/air/intrincheck.py now carries the
-       * reference for both, so each is folded and drawn against it like every
-       * other operation here, and components/metal/tools/air/airdefs.py emits an LLVM body so
-       * that a whole module calling one can still be compared on the CPU.
-       */
-      bool lo = strstr(op, "min") != NULL;   /* fmin3 or fmax3 */
+      bool lo = strstr(op, "min") != NULL;
       if (is_float)
          r = lo ? nir_fmin(&c->b, nir_fmin(&c->b, a[0], a[1]), a[2])
                 : nir_fmax(&c->b, nir_fmax(&c->b, a[0], a[1]), a[2]);
@@ -626,7 +400,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "clz")) {
       r = nir_uclz(&c->b, a[0]);
    } else if (!strcmp(op, "ctz")) {
-      /* Metal's ctz returns the type's width when the value is zero */
       nir_def *lsb = nir_find_lsb(&c->b, a[0]);
       r = nir_bcsel(&c->b, nir_ieq_imm(&c->b, a[0], 0),
                     nir_imm_intN_t(&c->b, a[0]->bit_size, a[0]->bit_size), lsb);
@@ -657,31 +430,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       r = nir_bany(&c->b, a[0]);
    } else if (!strcmp(op, "simd_sum") || !strcmp(op, "simd_min") ||
               !strcmp(op, "simd_max") || !strcmp(op, "simd_prefix_exclusive_sum")) {
-      /* A REDUCTION OVER THE SIMD GROUP, given to every lane. NIR's reduce with
-       * cluster_size 0 is that, and ir3 has it (nir_intrinsic_reduce in
-       * ir3_compiler_nir.c, emit_intrinsic_reduce) and splits a vector into
-       * scalars on the way (nir_lower_subgroups with lower_to_scalar). The
-       * prefix scan is nir_exclusive_scan, which the same ir3 function emits
-       * from the same `scan` instruction's third destination.
-       *
-       * FOUR OF APPLE'S SEVENTEEN, and the four are the ones with a customer.
-       * This used to read "only the sum, because only the sum occurs", which
-       * was true of the corpus and never checked against the image: of the
-       * image's 10 242 modules, 9 call air.simd_sum, 4 air.simd_max, 3
-       * air.simd_min and 2 air.simd_prefix_exclusive_sum, and the last three
-       * names were the FIRST wall of 4 of them (Portrait.framework and
-       * MPSImage). The thirteen still missing -- product, and, or, xor, ballot,
-       * the inclusive scans, the prefix products -- are called by nothing in
-       * either, so each would still be code with no case behind it.
-       *
-       * What no amount of this can be checked against: a float reduction has no
-       * defined order in Metal or in NIR, so a sum over the group is not a
-       * number any reference can predict bit-exactly, on the phone or
-       * anywhere. Min and max are better off -- they are order-independent for
-       * every input that is not a NaN -- and the prefix sum is worse, because
-       * it is an order written into the operation's name over a group whose
-       * width is the hardware's.
-       */
       nir_op rop = is_float ? nir_op_fadd : nir_op_iadd;
       if (!strcmp(op, "simd_min"))
          rop = is_float ? nir_op_fmin : is_signed ? nir_op_imin : nir_op_umin;
@@ -695,26 +443,9 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
              ? nir_exclusive_scan(&c->b, a[0], .reduction_op = rop)
              : nir_reduce(&c->b, a[0], .reduction_op = rop);
    } else if (!strcmp(op, "normalize_function_constant_predicate")) {
-      /* Metal's compiler stores the predicates that say whether a dependent
-       * function constant applies in `__metal_implicit_fc_pred_N` bytes, and
-       * puts every one through this before storing it. The name is in Apple's
-       * own vocabulary (it sits between air.nextafter and air.pack.snorm1x8 in
-       * AGXCompilerCore's list of operation names, section 3.2), but no string
-       * or symbol in that binary says what it computes, so the reading here is
-       * C's: a byte is a predicate if it is not zero.
-       *
-       * THE CORPUS CANNOT TELL THAT APART FROM THE IDENTITY, and saying so is
-       * the point: every argument it is given in these modules is a
-       * `zext i1 ... to i8`, already 0 or 1, and any function that agrees with
-       * the identity on {0, 1} gives the same answer. A byte of 2 would
-       * discriminate, and nothing produces one here -- so this is a reading
-       * that no measurement available on this machine can confirm or refute,
-       * and a shader that fed it a wider byte would be the first test of it.
-       */
       r = nir_b2iN(&c->b, nir_ine_imm(&c->b, a[0], 0),
                    air_nir_bit_size(c, in->base.type));
    } else if (!strcmp(op, "convert")) {
-      /* air.convert.<dst sign>.<dst type>.<src sign>.<src type> */
       if (n->num < 5) {
          c->b.exact = was_exact;
          return air_error(c, "intrinsic: %s (a convert without both types)", op);
@@ -728,16 +459,6 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       nir_def *x = a[0];
       if (!src_float && air_type_bit_size(air_type_scalar(st)) == 1)
          x = src_signed ? nir_ineg(&c->b, nir_b2i32(&c->b, x)) : nir_b2i32(&c->b, x);
-      /* A BOOL DESTINATION IS NOT A CONVERSION. C's rule, which MSL inherits,
-       * is `x != 0`, and in NIR a boolean is a 1-bit def -- so asking
-       * nir_f2uN for one bit produces f2u1, an opcode ir3 has no instruction
-       * for and no lowering of. That is the whole of why
-       * variable_blur_frag_{lpf,lph} were the only two modules of QuartzCore's
-       * library to reach the backend and die there: "Unhandled ALU op: f2u1",
-       * from air.convert.u.i1.f.f32. The comparison is also the right answer
-       * rather than a way round the backend: a conversion would have a
-       * rounding mode, and bool(0.5) is true, not false.
-       */
       if (bits == 1)
          r = src_float ? nir_fneu_imm(&c->b, x, 0.0) : nir_ine_imm(&c->b, x, 0);
       else if (dst_float && src_float)
@@ -788,15 +509,6 @@ fc_defined_op(struct air_ctx *c, const struct air_inst *in)
    if (p->kind != AIR_VAL_PTR || p->ptr.class != AIR_PTR_FUNCTION_CONSTANT)
       return air_error(c, "intrinsic: air.is_function_constant_defined of something "
                           "that is not a function constant");
-   /*
-    * Defined means SUPPLIED BY THE PIPELINE, not "declared by the module".
-    *
-    * This loop used to answer true whenever the index was in the array, and the array is
-    * every constant the module declares -- so the answer was always true, and the value
-    * handed over with it was the zero nobody had filled in. The question these 80
-    * constants of the corpus ask is exactly the one that was being answered wrongly:
-    * each is guarded by this intrinsic and has a branch for not having been supplied.
-    */
    bool defined = false;
    for (unsigned i = 0; c->options && i < c->options->num_constants; i++) {
       if (c->options->constants[i].index == p->ptr.binding) {
@@ -813,9 +525,6 @@ fc_defined_op(struct air_ctx *c, const struct air_inst *in)
 static bool
 atomic_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n)
 {
-   /* air.atomic.{global,local}.<op>[.<sign>].<type>(ptr, value?, order,
-    * scope, volatile)
-    */
    if (n->num < 3)
       return air_error(c, "intrinsic: an atomic without a name");
    const char *where = n->part[1];
@@ -836,48 +545,11 @@ atomic_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n
 
    nir_def *off = p.offset ? p.offset : nir_imm_int(&c->b, 0);
 
-   /* Compare-exchange, refused before the memory order is read -- because its
-    * arguments are in different places and reading them as the others' gave a
-    * sentence about the wrong thing. Its signature, decoded from the call
-    * sites so that implementing it needs no second reading:
-    *
-    *   i32 air.atomic.<global|local>.cmpxchg.weak.i32(
-    *          ptr object, ptr expected, i32 desired,
-    *          i32 success_order, i32 failure_order, i32 scope, i1 volatile)
-    *
-    * so the order this used to read as argument 3 is the DESIRED VALUE, which
-    * is not a constant, and 4 modules of Resident Evil 4 were told "with a
-    * memory order that is not a constant" about an operation this does not
-    * implement at all.
-    *
-    * THE RESULT IS THE OBJECT'S OLD VALUE and not a boolean, which is read off
-    * what the callers do with it rather than from the name: Metal's
-    * atomic_compare_exchange_weak_explicit returns bool, and every call site
-    * here instead feeds the result to `icmp ne i32 %expected, %result` and
-    * then re-loads *expected -- the weak-CAS retry loop HLSL's
-    * InterlockedCompareExchange compiles to. A lowering is three operations
-    * (load *expected, nir_atomic_op_cmpxchg, store the old value back through
-    * `expected`, whose conditional-on-failure store may be unconditional
-    * because on success it writes the value already there), and what stops it
-    * is not the operation but the check: nothing in components/metal/tools/air/atomiccheck.py
-    * can make a wrong compare-exchange show, and an atomic that is only
-    * compiled is the one kind this project will not claim.
-    */
    if (!strcmp(op, "cmpxchg"))
       return air_error(c, "intrinsic: air.atomic.%s.cmpxchg -- compare-exchange, whose "
                           "result is the old value and whose `expected` is a pointer "
                           "this does not write back yet", where);
 
-   /* The memory order, which this lowering is right for exactly one value of.
-    * That argument is Metal's memory_order, and every atomic in the corpus
-    * passes 0 -- memory_order_relaxed. A relaxed load or store of an aligned
-    * 32-bit word is a plain load or store, which is what happens below, and a
-    * relaxed read-modify-write needs no barrier either. A stronger order would
-    * need one that is not emitted, so rather than ignore the argument and be
-    * quietly wrong on a shader that asks for more, refuse it by name. Read
-    * through air_const_uint because a zero arrives as CST_CODE_NULL about as
-    * often as as an integer.
-    */
    unsigned iorder = !strcmp(op, "load") ? 2 : 3;
    uint64_t order;
    if (in->num_operands <= iorder ||
@@ -933,42 +605,9 @@ atomic_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n
 static bool
 barrier_op(struct air_ctx *c, const struct air_inst *in, bool simdgroup)
 {
-   /* air.wg.barrier(i32 flags, i32 scope) and air.simdgroup.barrier(i32 flags,
-    * i32 scope). BOTH ARGUMENTS ARE NOW APPLE'S OWN WORDS rather than a
-    * census: the Metal headers shipped with this device's own shader compiler
-    * (GPUCompiler.framework/.../include/metal/metal_compute) define the two
-    * library functions as
-    *
-    *    threadgroup_barrier(mem_flags f) { __metal_wg_barrier(int(f),
-    *                                          __METAL_MEMORY_SCOPE_THREADGROUP__); }
-    *    simdgroup_barrier(mem_flags f)   { __metal_simdgroup_barrier(int(f),
-    *                                          __METAL_MEMORY_SCOPE_THREADGROUP__); }
-    *
-    * so the second argument is the MEMORY scope and is the threadgroup in
-    * both -- the 1 the corpus passes, now sourced rather than observed -- and
-    * the only difference between the two operations is the EXECUTION scope:
-    * the threadgroup for one, the SIMD-group for the other. That is the whole
-    * of what `simdgroup` selects below.
-    *
-    * The flags are `enum class mem_flags` of the same header: mem_none,
-    * mem_device, mem_threadgroup, mem_threadgroup_imageblock, mem_texture,
-    * mem_object_data. The numbers are compiler built-ins and not in the
-    * header, so 1 = device, 2 = threadgroup, 4 = texture, 8 = imageblock stays
-    * a reading of the calls -- but `mem_threadgroup_imageblock` NAMES flag 8's
-    * memory as threadgroup memory, which is the thing the fallback below used
-    * to be guessing.
-    *
-    * The flag census of the corpus, kept because it is what a reader can
-    * check: 46 of the 852 modules call air.wg.barrier at all, and they pass 1
-    * in 3 of them (6 calls), 2 in 25 (43 calls) and 8 in 15 (15 calls). The
-    * fifteen are exactly the fifteen CMImaging modules with an explicit
-    * imageblock, which stop at the interface (air_to_nir.c) and so never
-    * arrive here. No module of the corpus calls air.simdgroup.barrier; 509 of
-    * the image's 10 242 do, and 106 of those stop here (components/metal/docs/air.md 10).
-    */
    uint64_t flags = 2;
    if (in->num_operands > 1)
-      air_const_uint(in->operands[1], &flags); /* left alone when not readable */
+      air_const_uint(in->operands[1], &flags);
 
    nir_variable_mode modes = 0;
    if (flags & 1)
@@ -977,43 +616,15 @@ barrier_op(struct air_ctx *c, const struct air_inst *in, bool simdgroup)
       modes |= nir_var_mem_shared;
    if (flags & 4)
       modes |= nir_var_image;
-   /* Flag 8 is mem_threadgroup_imageblock, and the header's name for it is why
-    * it gets threadgroup memory rather than the old catch-all fallback: an
-    * explicit imageblock is per-threadgroup storage and Apple calls it that.
-    * It still cannot reach this function -- an imageblock input is refused at
-    * the interface -- so this is a mode for a case that does not arrive, which
-    * is better than a default that answers for it silently.
-    */
    if (flags & 8)
       modes |= nir_var_mem_shared;
 
-   /* mem_none == 0 ORDERS NO MEMORY, and that is the one place the old code
-    * said something Apple's header contradicts. It read `if (!modes) modes =
-    * nir_var_mem_shared;` and called that right-for-the-wrong-reason about
-    * flag 8; but 0 is `mem_none`, a value the enumeration defines, and six
-    * calls in the image pass it (five in MLCompute, one in
-    * CameraColorProcessing, all of them to simdgroup.barrier). For those the
-    * fallback invented a threadgroup-memory fence the shader did not ask for.
-    * It was conservative and therefore not a wrong answer, but it was an
-    * answer to a question nobody asked, and a barrier that orders nothing is
-    * exactly what an execution-only barrier is.
-    */
    nir_barrier(&c->b,
                .execution_scope = simdgroup ? SCOPE_SUBGROUP : SCOPE_WORKGROUP,
                .memory_scope = modes ? SCOPE_WORKGROUP : SCOPE_NONE,
                .memory_semantics = modes ? NIR_MEMORY_ACQ_REL : 0,
                .memory_modes = modes);
 
-   /* The SIMD-group's width is the hardware's and not Metal's 32 (simd_op
-    * below has the whole argument). For a barrier that costs less than it does
-    * for a shuffle -- a barrier over MORE lanes than the shader expects still
-    * orders the ones it expects -- but a shader that uses a simdgroup barrier
-    * INSTEAD of a threadgroup one because it knows its threadgroup is one
-    * 32-lane SIMD-group is relying on the width, and on this hardware the
-    * group is 64 or 128, so a threadgroup of 64 that Apple's compiler would
-    * have split into two SIMD-groups is one here. That changes which lanes the
-    * barrier covers, in the safe direction.
-    */
    if (simdgroup)
       air_note(c, "air.simdgroup.barrier is taken over the SIMD group this "
                   "implementation has, which is not Metal's 32 lanes: ir3 runs 64 or "
@@ -1159,16 +770,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
 {
    const char *op = n->part[0];
 
-   /* THE NAME IS DECIDED BEFORE AN ARGUMENT IS TOUCHED, which is the same rule
-    * math_op states above it and fc_defined_op exists for -- and getting it
-    * wrong here cost 46 modules of the 456 for the length of one commit. This
-    * function used to resolve its first argument before asking whether the
-    * name was one of its own, and every texture operation passes a texture
-    * HANDLE as that argument: air.sample_texture_2d came back "instruction: a
-    * pointer where a number belongs", which reads like a broken module and
-    * names no operation at all. The count was the only visible symptom and it
-    * was briefly attributed to somebody else's commit.
-    */
    if (strncmp(op, "simd_", 5) && strncmp(op, "quad_", 5) &&
        strcmp(op, "get_sample_position") && strcmp(op, "is_uniform")) {
       *handled = false;
@@ -1177,11 +778,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    *handled = true;
 
    if (!strcmp(op, "simd_is_helper_thread")) {
-      /* Exact, and width-independent: a helper thread is one whose results
-       * are discarded, which is a property of the thread and not of a group.
-       * ir3 runs nir_lower_is_helper_invocation itself, and this is the other
-       * half of the discard above -- a demoted lane must answer yes here.
-       */
       if (c->nir->info.stage != MESA_SHADER_FRAGMENT)
          return air_error(c, "intrinsic: air.simd_is_helper_thread in a %s shader "
                              "(there are no helper threads outside the fragment "
@@ -1195,8 +791,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
       return false;
 
    if (!strcmp(op, "simd_ballot")) {
-      /* Resident Evil 4's culling passes elect a lane with it (a ballot of the
-       * live lanes, then a popcount of the ones below this lane) */
       if (!a0 || a0->bit_size != 1 || in->base.type->kind != AIR_TYPE_INT ||
           in->base.type->bits != 64)
          return air_error(c, "intrinsic: air.simd_ballot of something other than a "
@@ -1222,11 +816,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
       return true;
    }
 
-   /* air.is_uniform (Metal's simd_is_uniform, mediaserverd's CNN kernels): whether
-    * every active lane holds the same value -- NIR's vote_ieq / vote_feq, over the
-    * group this hardware has (the note above). A 16-bit value is widened first,
-    * which keeps equality as it was.
-    */
    if (!strcmp(op, "is_uniform")) {
       if (!a0)
          return air_error(c, "intrinsic: air.is_uniform with no value");
@@ -1257,38 +846,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "simd_is_first")) {
-      /* simd_is_first(): true in exactly one lane of the SIMD group, the
-       * lowest-numbered ACTIVE one. NIR's `elect` is that operation and
-       * nothing else -- it is SPIR-V's OpGroupNonUniformElect -- and ir3 emits
-       * it directly (nir_intrinsic_elect in ir3_compiler_nir.c), with no
-       * lowering in between to disagree with.
-       *
-       * This is one of the few cross-lane operations whose MEANING does not
-       * depend on the group's width: "the first active lane" is the first
-       * active lane at 32, 64 or 128. What does depend on the width is what
-       * the shader then does with it, and in the two corpus modules that call
-       * this the dependence is total: CMISharpnessScore::sumScoreStep{1,2}
-       * elect one lane per SIMD-group to write that group's air.simd_sum into
-       * `simdGroupSums`, a threadgroup array declared `[32 x float]` and
-       * indexed by the SIMD-group's index in the threadgroup, and then read
-       * back at `simd_lane_id`. At 64 lanes that read is past the end of the
-       * array. So translating this operation makes those two modules COMPILE
-       * and does not make them right, and the note says which.
-       *
-       * The reading "lane 0" would agree with `elect` on every case those two
-       * modules can produce, because both calls sit in reconvergent control
-       * flow where lane 0 is active -- which is exactly the kind of test that
-       * passes for the wrong reason. The reason to prefer `elect` is not the
-       * corpus: it is that Apple's own header gates the function on
-       * __HAVE_SIMDGROUP_IS_FIRST__ beside simd_is_helper_thread, whose whole
-       * subject is which lanes are live, and that a lane-0 reading would need
-       * air.get_simd_lane_id, which the operation does not take.
-       */
-      /* NO SEMICOLON IN A NOTE. air2nir's --report joins the notes of a module
-       * with `;` and corpus.py splits them on it, so a note with one in it
-       * arrives in the report as two rows, the second of them starting
-       * mid-sentence. Found by reading the report after adding this one.
-       */
       air_note(c, "air.simd_is_first elects one lane of the SIMD group this "
                   "implementation has, which is not Metal's 32 lanes: ir3 runs 64 or "
                   "128 of them on this hardware. The election itself is exact at any "
@@ -1300,11 +857,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "simd_broadcast")) {
-      /* simd_broadcast(data, lane): the value held by one named lane, given to
-       * every lane. NIR's read_invocation, which is the same operation; ir3
-       * lowers it to read_invocation_cond_ir3 (lower_read_invocation_to_cond)
-       * rather than refusing it.
-       */
       nir_def *lane = air_get_ssa(c, in->operands[2]);
       if (!lane)
          return false;
@@ -1318,24 +870,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
 
    if (!strcmp(op, "simd_shuffle_up") || !strcmp(op, "simd_shuffle_down") ||
        !strcmp(op, "simd_shuffle_xor")) {
-      /* simd_shuffle_{up,down,xor}(data, delta): the value held by the lane
-       * `lane - delta`, `lane + delta` or `lane ^ delta`. NIR has all three
-       * with the same definition, and in both languages the result is
-       * UNDEFINED when the computed lane is outside the group -- SPIR-V's
-       * OpGroupNonUniformShuffle{Up,Down,Xor} say so and Metal says so -- so
-       * the pair agrees on the defined cases and neither promises anything
-       * about the rest. That is why these three are translated and
-       * air.simd_shuffle_and_fill_* below is not.
-       *
-       * THE WIDTH IS WORSE HERE THAN FOR A VOTE, and the note says so. A
-       * reduction written as a shuffle ladder -- deltas 16, 8, 4, 2, 1 -- puts
-       * the sum of lanes 0..31 in lane 0 whatever the group's width is, because
-       * lane 0 never reads above lane 31; but every OTHER lane of a 64- or
-       * 128-wide group reads across the 32-lane window the shader believes in,
-       * so a shader that uses more than lane 0's answer gets a different number
-       * here than on an Apple GPU. Which of the two it is cannot be decided by
-       * this function: it is a property of the shader.
-       */
       nir_def *delta = air_get_ssa(c, in->operands[2]);
       if (!delta)
          return false;
@@ -1356,49 +890,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
 
    if (!strcmp(op, "simd_shuffle_and_fill_down") ||
        !strcmp(op, "simd_shuffle_and_fill_up")) {
-      /* REFUSED BY NAME, and the refusal says where the answer is rather than
-       * that there is none -- which is the difference between a wall and a
-       * shrug, and this one has an address.
-       *
-       * The signature is Apple's: metal_simdgroup on this device declares
-       * `simd_shuffle_and_fill_down(T data, T filling_data, ushort delta,
-       * ushort modulo)` and a two-argument overload that passes
-       * `__metal_get_simdgroup_size()` as the modulo. So `modulo` is a WINDOW
-       * width, and the operation shuffles within a window of that many lanes
-       * and takes `filling_data` where the source lane would leave it. What the
-       * header does not state is which lane of `filling_data` it takes, and the
-       * two readings -- the lane `delta` from the window's start, or the same
-       * lane the shuffle would have had, counted on past the window -- give
-       * different answers for every call.
-       *
-       * And the modulo is not a formality that could be ignored: Apple's own
-       * calls pass a LITERAL. CMISharpnessScore::sharpnessScoreCalculatorFloat
-       * passes 32 twice and 4 once; FRC's modules pass 4, 8 and a runtime
-       * value. A literal 32 is Apple's group width written into the shader, and
-       * on a 64- or 128-lane group a plain shuffle crosses that window instead
-       * of filling at it, which is a wrong value and not an undefined one. A
-       * literal 4 is not the group width at all and would be wrong on an Apple
-       * GPU too if it were read as one.
-       *
-       * WHERE THE ANSWER IS: AGXCompilerCore in this device's own cache lowers
-       * it, and the symbols are not hidden --
-       * `AGCLLVMGen::TargetLowerer::buildShuffleAndFill` (`0x1bbefa8a4`),
-       * `...::buildShuffleAndFillCore` (`0x1bbefaa1c`) and
-       * `...::buildShuffleAndFillIfModuloIsAlpha` (`0x1bbefaf74`). The first
-       * reads one byte at offset 0x10 of the `modulo` operand -- where
-       * `llvm::Value` keeps its SubclassID -- and takes `...Core` for one value
-       * of it and `...IfModuloIsAlpha` for the rest, so a constant modulo has a
-       * path of its own, which is the path every call in this image takes. That
-       * binary also carries the string `AGC_SIMD_ROTATE_AS_SHUFFLE_AND_FILL`,
-       * which is why the rotate refusal below is this same wall and not another
-       * one. Reading `...Core` out is what would settle the fill's source lane;
-       * it has not been read, and inventing the formula instead is the thing
-       * this frontend does not do (components/metal/docs/air.md 10.3).
-       */
-      /* INSIDE air_error's 255 BYTES, counted rather than hoped: the name is 30
-       * of them and the tail is 198, so the whole sentence arrives. The detail
-       * that does not fit is the comment above and components/metal/docs/air.md 10.3.
-       */
       return air_error(c, "intrinsic: air.%s -- the `modulo` lane window (Apple passes "
                           "32, 4 and 8). Which lane of `filling_data` fills is settled "
                           "by AGXCompilerCore buildShuffleAndFillCore 0x1bbefaa1c, "
@@ -1406,18 +897,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "simd_shuffle_rotate_down") || !strcmp(op, "simd_shuffle_rotate_up")) {
-      /* A rotation inside the SIMD group: `(lane + delta) mod modulo`, which
-       * names a different lane at 32 than at 64 in EVERY lane rather than only
-       * near the edge. NIR has nir_rotate and ir3 lowers it
-       * (lower_rotate_clustered_to_shuffle), so the operation exists on both
-       * sides; what does not exist here is the window to rotate within.
-       *
-       * It is the fill's wall and not a second one, which Apple's own compiler
-       * says rather than this file inferring it: AGXCompilerCore carries
-       * `AGC_SIMD_ROTATE_AS_SHUFFLE_AND_FILL`, so the rotate is built out of
-       * the operation above. No module of either the corpus or the image calls
-       * one, so this is a refusal with no customer rather than a gap in reach.
-       */
       return air_error(c, "intrinsic: air.%s -- a rotation in the SIMD group, which "
                           "AGXCompilerCore builds out of shuffle-and-fill "
                           "(AGC_SIMD_ROTATE_AS_SHUFFLE_AND_FILL), so it is that "
@@ -1425,21 +904,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "quad_shuffle") || !strcmp(op, "quad_broadcast")) {
-      /* Apple's two names for one operation, and the header says so:
-       * metal_quadgroup declares `quad_shuffle(T data, ushort quad_lane_id)`
-       * and `quad_broadcast(T data, ushort broadcast_lane_id)` -- an absolute
-       * lane WITHIN the quad in both cases. NIR's quad_broadcast is that, and
-       * it is exact at any SIMD-group width because a quad is four consecutive
-       * lanes on both machines.
-       *
-       * NIR inherits SPIR-V's requirement that the index be uniform across the
-       * quad, and so does Metal's own quad_broadcast; `quad_shuffle` is the
-       * name for the non-uniform reading, which is why both are here and only
-       * a constant or a quad-uniform index is honest. Nothing enforces that:
-       * the index is not inspected, because a value this frontend cannot prove
-       * uniform is not a value it can prove non-uniform either, and refusing
-       * every non-constant index would refuse the uniform ones with it.
-       */
       nir_def *lane = air_get_ssa(c, in->operands[2]);
       if (!lane)
          return false;
@@ -1449,20 +913,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "quad_shuffle_down") || !strcmp(op, "quad_shuffle_up")) {
-      /* quad_shuffle_{down,up}(data, delta): the lane `delta` along inside the
-       * quad, undefined when that leaves the quad. NIR has no quad-restricted
-       * shuffle, so this is nir_shuffle_{down,up} over the SIMD group -- which
-       * gives the same lane for every case the quad contains, and reads the
-       * neighbouring quad for the cases Metal leaves undefined.
-       *
-       * That substitution is sound in exactly the way the `and_fill` one above
-       * is not: there, the out-of-window case has a DEFINED result that this
-       * would get wrong; here it has none, so a real neighbour's value is as
-       * conforming as anything else. What it is not is identical to Apple's
-       * hardware, and a shader written against that hardware's actual
-       * behaviour out of range would differ -- which no reading of the bitcode
-       * can detect, so it is a note and not a check.
-       */
       nir_def *delta = air_get_ssa(c, in->operands[2]);
       if (!delta)
          return false;
@@ -1478,18 +928,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
    }
 
    if (!strcmp(op, "quad_shuffle_xor")) {
-      /* quad_shuffle_xor(data, mask) hands each lane the value of the lane
-       * whose number is its own exclusive-ored with the mask. Within a quad
-       * that is one of three fixed swaps, which is exactly the three NIR has:
-       * 1 swaps the two columns, 2 the two rows, 3 the diagonal. A mask of 0
-       * is the identity.
-       *
-       * A mask that is not a constant, or is 4 or more, is refused rather
-       * than translated: the first would need a selection over the three
-       * swaps, and the second leaves the quad, where Metal's own definition
-       * stops. Every call in Resident Evil 4's three modules passes a
-       * constant.
-       */
       nir_def *mask = air_get_ssa(c, in->operands[2]);
       if (!mask)
          return false;
@@ -1514,24 +952,6 @@ simd_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n,
       }
    }
 
-   /* air.get_sample_position(index, 0): the position of one sample within the
-    * pixel, which the hardware's sample pattern decides.
-    *
-    * REFUSED BY NAME, and the reason is half a pixel. NIR has the operation
-    * and the Adreno has the instruction -- nir_load_sample_pos_from_id, which
-    * ir3 emits as RGETPOS -- but that intrinsic's convention is an OFFSET
-    * from the pixel's centre, in [-0.5, 0.5]: ir3's own lowering of
-    * gl_SamplePosition adds (0.5, 0.5) to it and cites the dEQP case that
-    * fixes the difference (ir3_nir_lower_load_barycentric_at_sample.c).
-    * Metal's convention is not stated by anything on this machine -- not by
-    * the metal_graphics header on the device, which only names the function
-    * and its MSL section, and not by any string in the compiler libraries --
-    * and the two readings differ by exactly half a pixel, which is the kind
-    * of wrongness that looks like a slightly soft image rather than like a
-    * bug. 4 of Resident Evil 4's 7 879 modules call it, and the way to settle
-    * it is a measurement on the phone (draw one multisampled pixel, read the
-    * positions back) rather than a choice made here.
-    */
    if (!strcmp(op, "get_sample_position"))
       return air_error(c, "intrinsic: air.%s -- NIR's sample position is an offset "
                           "from the pixel centre and Metal's convention is not "
@@ -1548,13 +968,10 @@ static bool
 llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
 {
    if (!strncmp(name, "llvm.lifetime.", 14))
-      return true; /* scope markers: nothing to emit */
-   /* a promise to the optimizer that its condition holds (MPS's CNN kernels
-    * carry them): it changes nothing a shader computes, so nothing either */
+      return true;
    if (!strcmp(name, "llvm.assume"))
       return true;
    if (!strncmp(name, "llvm.memcpy.", 12)) {
-      /* a copy between two of our pointers, of a constant length */
       struct air_val *dst = air_get(c, in->operands[1]);
       struct air_val *src = air_get(c, in->operands[2]);
       if (!dst || !src)
@@ -1564,9 +981,6 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
       uint64_t bytes;
       if (!air_const_uint(in->operands[3], &bytes))
          return air_error(c, "intrinsic: memcpy of a run-time length");
-      /* in 4-byte pieces, which is what every memcpy in the corpus is a
-       * multiple of (they copy float vectors out of constant buffers)
-       */
       if (bytes % 4)
          return air_error(c, "intrinsic: memcpy of %u bytes", (unsigned)bytes);
       for (uint64_t off = 0; off < bytes; off += 4) {
@@ -1593,22 +1007,6 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
          return air_error(c, "intrinsic: memset of a run-time byte");
       uint32_t b = nir_src_as_uint(nir_src_for_ssa(byte)) & 0xff;
       uint32_t word = b | b << 8 | b << 16 | b << 24;
-      /* WHOLE WORDS, THEN WHATEVER IS LEFT. The length used to have to be a
-       * multiple of four, and the one llvm.memset in all 852 modules of the
-       * corpus is not: DepthProcessorV1's `kernelComputeStage1` zeroes EIGHTEEN
-       * bytes of a `device` buffer, which is four words and a short. So that
-       * rule never once applied to anything it allowed. There is nothing to
-       * decide here -- a memset's meaning is LLVM's own and the bytes it writes
-       * are not open to interpretation -- so the tail is written at the width it
-       * is, 16 bits and then 8, which air_store_ptr carries because a store is a
-       * store of whatever bit size the value has.
-       *
-       * Three stores and not a byte loop, because the length is a constant and
-       * a byte loop would emit eighteen of them. `llvm.memcpy` keeps its
-       * multiple-of-four refusal: a tail there needs a LOAD of the same odd
-       * width as well, nothing in the image asks for one, and a lowering with
-       * no customer is a lowering with no test.
-       */
       uint64_t off = 0;
       for (; off + 4 <= bytes; off += 4) {
          struct air_ptr d = air_ptr_add(c, dst->ptr, nir_imm_int(&c->b, off));
@@ -1670,8 +1068,6 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
       air_set(c, &in->base, air_val_ssa(c, nir_fabs(&c->b, a)));
       return true;
    }
-   /* LLVM's integer minimum and maximum, which a later Metal compiler writes where an earlier wrote a compare
-    * and a select (iOS 27.2's stroke_arc_instanced_vert_*: llvm.umax.i32(n, 1)); scalars and vectors alike */
    static const struct { const char *prefix; nir_op op; } minmax[] = {
       { "llvm.umax.", nir_op_umax }, { "llvm.umin.", nir_op_umin },
       { "llvm.smax.", nir_op_imax }, { "llvm.smin.", nir_op_imin },
@@ -1756,14 +1152,14 @@ llvm_op(struct air_ctx *c, const struct air_inst *in, const char *name)
  */
 
 struct air_tex_name {
-   const char *op;        /* "sample", "gather", "read", "write", "get", "lod" */
-   const char *query;     /* for "get": width, height, depth, array_size, ... */
-   bool compare;          /* sample_compare / gather_compare */
-   bool depth;            /* a depth texture rather than a colour one */
+   const char *op;
+   const char *query;
+   bool compare;
+   bool depth;
    enum glsl_sampler_dim dim;
    bool is_array, is_ms, is_buffer;
-   bool grad;             /* the _grad form: explicit dPdx and dPdy */
-   bool no_offset;        /* this dimensionality takes no offset argument */
+   bool grad;
+   bool no_offset;
 };
 
 static bool
@@ -1829,20 +1225,12 @@ parse_tex_name(const char *name, struct air_tex_name *t)
    else if (!eat(&s, "texture_"))
       return false;
 
-   /* The gradient form appends _grad to the DIMENSIONALITY and not to the
-    * operation: Apple's builtin is __metal_sample_texture_2d_array_t_grad, so
-    * the air.* name is air.sample_texture_2d_array_grad. Taking it off here
-    * rather than giving the table nine more rows is what keeps one name for
-    * one dimensionality -- and the exact comparison below is why 858 modules
-    * used to stop at "a texture name this cannot take apart".
-    */
    size_t len = strlen(s);
    if (len > 5 && !strcmp(s + len - 5, "_grad")) {
       t->grad = true;
       len -= 5;
    }
 
-   /* the dimensionality, and whether it has an offset argument at all */
    static const struct {
       const char *suffix;
       enum glsl_sampler_dim dim;
@@ -1891,7 +1279,6 @@ tex_dest_type(struct air_ctx *c, const struct air_type *ret, const struct air_na
    unsigned bits = air_type_bit_size(scalar);
    if (air_type_is_float(scalar))
       return nir_type_float | bits;
-   /* the signedness is in the name, not in the type: .s or .u */
    for (unsigned i = 1; i < n->num; i++) {
       if (!strcmp(n->part[i], "s"))
          return nir_type_int | bits;
@@ -1974,7 +1361,6 @@ set_tex_result(struct air_ctx *c, const struct air_inst *in, nir_def *value)
    agg->elems = rzalloc_array(c->mem_ctx, struct air_val *, MAX2(ret->num_members, 1));
    agg->elems[0] = air_val_ssa(c, value);
    for (unsigned i = 1; i < ret->num_members; i++) {
-      /* the sparse-residency byte: nothing in the corpus reads it */
       unsigned bits = air_nir_bit_size(c, ret->members[i]);
       agg->elems[i] = air_val_ssa(c, nir_imm_intN_t(&c->b, 0, bits));
    }
@@ -1990,9 +1376,6 @@ query_texture(struct air_ctx *c, const struct air_ptr *tex, const struct air_tex
       nir_def *index = image_index(c, tex);
       switch (op) {
       case nir_texop_txs: {
-         /* an image size has as many components as the image has dimensions;
-          * the caller passes 0 for "as many as there are"
-          */
          unsigned n = comps ? comps :
             (t->dim == GLSL_SAMPLER_DIM_1D || t->dim == GLSL_SAMPLER_DIM_BUF ? 1 :
              t->dim == GLSL_SAMPLER_DIM_3D ? 3 : 2) + (t->is_array ? 1 : 0);
@@ -2018,10 +1401,6 @@ query_texture(struct air_ctx *c, const struct air_ptr *tex, const struct air_tex
    if (lod)
       q->src[0] = (nir_tex_src){ .src_type = nir_tex_src_lod, .src = nir_src_for_ssa(lod) };
    texture_offset_src(tex, q);
-   /* NIR fixes the size of a query's result itself -- txs is two components
-    * for a 2D texture whatever the caller asks one of them for -- so it is
-    * asked here and the component picked afterwards.
-    */
    if (comps == 0)
       comps = nir_tex_instr_dest_size(q);
    nir_def_init(&q->instr, &q->def, comps, 32);
@@ -2116,78 +1495,15 @@ tex_coord_and_layer(struct air_ctx *c, const struct air_inst *in,
 static bool
 texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n)
 {
-   /* THE NULL TEXTURE, named before the parser gets to shrug at it. 26 calls of
-    * air.get_null_texture_2d and 8 of air.get_null_texture_3d in the system
-    * corpus, all of them in QuartzCore's two YCbCr uber shaders -- and
-    * fixed_frag_lph_cph is the module this driver is asked for more than any
-    * other (104 of 105 pipeline refusals in one boot), so this is the last
-    * thing between it and a pipeline.
-    *
-    * WHAT APPLE'S COMPILER DOES WITH IT, read rather than remembered.
-    * AGCLLVMUserObject::replaceTexturesAndSamplers (0x1bbde9754) walks the
-    * module's function list (body 0x1bbde9ed8, latch 0x1bbdea168) and looks
-    * each name up with llvm::StringMapImpl::FindKey (0x1bbde9f04, libLLVM
-    * 0x1bd5ddba0) in getGetNullTextureFunctionSet (0x1bbdf34a0, object
-    * 0x1e29980c0), whose 16 names are "air.get_null_" (0x1bbf4867f) joined to
-    * each suffix of the table at 0x1d9274398 -- texture_buffer_1d, texture_1d,
-    * texture_1d_array, texture_2d, texture_2d_array, texture_3d, texture_cube,
-    * texture_cube_array, texture_2d_ms, texture_2d_ms_array, depth_2d,
-    * depth_2d_array, depth_cube, depth_cube_array, depth_2d_ms,
-    * depth_2d_ms_array. On a hit it takes the function's return type and
-    * replaces every call of it with a CONSTANT:
-    *
-    *   with a texture heap  ConstantInt::get(intTy, [this+0x84c], false)
-    *                        (0x1bbde9f70, libLLVM 0x1bce62ec8) then
-    *                        ConstantExpr::getIntToPtr(.., retTy, false)
-    *                        (0x1bbde9f7c, libLLVM 0x1bce63694)
-    *   without one          Constant::getNullValue(retTy)
-    *                        (0x1bbdea178, libLLVM 0x1bce62bf4)
-    *
-    * and [this+0x84c] is written at 0x1bbe988b4 in
-    * createTextureHeapIndexArray, from the SmallVector's own Size -- so the
-    * heap index is ONE PAST THE LAST real texture.
-    *
-    * SO THERE IS NO RULE HERE FOR WHAT SAMPLING ONE YIELDS. Apple's compiler
-    * substitutes a handle and leaves the answer to the descriptor that handle
-    * names; the behaviour is the hardware's. Folding the sample to a value at
-    * translation time therefore cannot be justified out of this -- it would
-    * need the MSL specification or a measurement on an Apple GPU, and neither
-    * is in reach, so it is NOT the road and that is a reading and not a
-    * shrug.
-    *
-    * What the read does give is the other road's precedent, in Apple's own
-    * structure: where textures are indices into a table, a null texture is a
-    * RESERVED INDEX in that table. This frontend's textures are indices too
-    * (Metal's own `[[texture(n)]]`, resolved while translating), so the
-    * analogue is exact -- a zero-filled 1x1 texture the runtime binds at an
-    * index past the module's last. components/metal/docs/air.md 3 costs it: for
-    * fixed_frag_lph_cph that index is 15, because it declares 0..14, and
-    * RWA_MAX_TEXTURES is 16, so it fits with nothing to spare. The frontend's
-    * half is small and the runtime's is not this file's.
-    */
    if (!strncmp(n->part[0], "get_null_texture", 16)) {
-      /* ROAD B, and the frontend's whole half of it: a reserved slot, flagged,
-       * for the runtime to bind a 1x1 texture of zeros at. The sample through
-       * it is an ordinary sample at an ordinary index, which is why nothing
-       * else in this file changes -- and the shape the runtime must make it is
-       * derived from that sample like any other slot's (slot_shapes), so a
-       * `get_null_texture_3d` reaches the driver as a 3D slot without this
-       * function saying so.
-       */
       int slot = air_null_texture_slot(c);
       if (slot < 0)
-         return false;      /* null_texture_slot has said why */
+         return false;
       struct air_ptr p = { .class = AIR_PTR_TEXTURE, .binding = (unsigned)slot };
       air_set(c, &in->base, air_val_ptr(c, p));
       return true;
    }
    if (!strncmp(n->part[0], "is_null_texture", 15)) {
-      /* Exact, and a constant, because the question is one this frontend has
-       * already answered: a texture is resolved to an index while translating,
-       * so "is this the null one" is "is this the reserved slot". Folding it
-       * here is not an optimisation -- an argument that did not resolve to a
-       * texture never reaches this line, because tex_handle refuses it first.
-       */
       struct air_val *t = air_get(c, in->operands[1]);
       if (!t)
          return false;
@@ -2199,7 +1515,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       air_set(c, &in->base, air_val_ssa(c, nir_imm_bool(&c->b, is_null)));
       return true;
    }
-   /* iOS 26 and later: a texel read takes a sampler too, the one this returns (below) */
    if (!strcmp(n->part[0], "get_read_sampler")) {
       struct air_ptr p = { .class = AIR_PTR_SAMPLER, .binding = AIR_READ_SAMPLER_BINDING };
       air_set(c, &in->base, air_val_ptr(c, p));
@@ -2212,11 +1527,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                        n->part[0]);
    if (t.is_buffer)
       return air_error(c, "intrinsic: air.%s (texture buffers, not yet)", n->part[0]);
-   /* A comparison belongs to a depth texture and to a sample: Apple's header declares
-    * sample_compare and gather_compare on depth2d and depth2d_array and on nothing
-    * else, so a name claiming either of the other two shapes is a misparse and not a
-    * gap. Said by name rather than translated into a plausible instruction.
-    */
    if (t.compare && !t.depth)
       return air_error(c, "intrinsic: air.%s (a comparison of a colour texture, which "
                           "Metal declares on depth textures only)", n->part[0]);
@@ -2225,11 +1535,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                           "instruction, which nothing measured here attests -- no module "
                           "of the 456 and none of Resident Evil 4's 7 879 calls one -- so "
                           "there is nothing to check an answer against)", n->part[0]);
-   /* Only a sample has a gradient form -- Apple's header has
-    * __metal_sample_*_t_grad and no gather, read or write counterpart -- and a
-    * name that claimed one would be read by the sample branch's rules below,
-    * which is the kind of silent misparse this file refuses instead.
-    */
    if (t.grad && strcmp(t.op, "sample"))
       return air_error(c, "intrinsic: air.%s (a gradient form of %s, which Metal has no "
                           "signature for)", n->part[0], t.op);
@@ -2246,7 +1551,7 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    if (!choice && !tex_handle(c, in, 1, AIR_PTR_TEXTURE, &tex))
       return false;
 
-   unsigned arg = 2;   /* operands[0] is the callee, [1] the texture */
+   unsigned arg = 2;
    struct air_ptr samp = { 0 };
    bool have_sampler = !strcmp(t.op, "sample") || !strcmp(t.op, "gather") ||
                        !strcmp(t.op, "lod");
@@ -2258,17 +1563,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                              "is a texel read's and names no filter or addressing", n->part[0]);
       arg++;
    }
-   /* iOS 26 and 27's AIR passes a texel read a sampler as well, the one air.get_read_sampler()
-    * returns, and an offset after the coordinate:
-    *   { <4 x half>, i8 } air.read_texture_2d.v4f16(ptr as(1) tex, ptr as(2) sampler,
-    *                                                 <2 x i32> coord, <2 x i32> offset,
-    *                                                 i32 lod, i32)
-    * (QuartzCore's fixed_frag_* of iOS 26's 23G90, and 45 of the 249 functions of iOS 27.2's, among them
-    * compute_average_luma and the compute blurs). A texel fetch has no use for a sampler -- no
-    * filter, no addressing beyond the texture's own size -- so it is passed over, and the offset
-    * is taken when it is zero, which is every call seen; another is refused. (The first
-    * generation's front end, components/metal/tools/mesa/air, found this on iOS 26.)
-    */
    bool read_with_sampler = false;
    if (!strcmp(t.op, "read") && in->num_operands > arg &&
        in->operands[arg]->type->kind == AIR_TYPE_POINTER &&
@@ -2277,10 +1571,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       read_with_sampler = true;
    }
 
-   /* A depth texture takes a plane or aspect selector before the coordinate,
-    * and every call in the corpus passes 1. What else it can be is not known
-    * from the data, so anything else is refused rather than assumed.
-    */
    if (t.depth) {
       uint64_t plane;
       if (!tex_flag(c, in, arg, &plane))
@@ -2296,7 +1586,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    unsigned dest_bits = nir_alu_type_get_type_size(dest_type);
 
    if (!strcmp(t.op, "get")) {
-      /* the queries: a size, a level count or a sample count */
       nir_def *res;
       if (!strcmp(t.query, "num_samples")) {
          res = query_texture(c, &tex, &t, nir_texop_texture_samples, NULL, 1);
@@ -2330,18 +1619,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       nir_def *coord = tex_coord_and_layer(c, in, &t, n, &arg, ncoord);
       if (!coord)
          return false;
-      /* The store's type is the VALUE's, not the call's: a write returns void,
-       * so dest_type above (from the return type) can only say "uint", and ir3
-       * would then emit stib.b.typed.*.u16/u32 for a half or float value --
-       * a typed store converts its source as the type says, so the texture
-       * would receive the bit pattern of 1.0h read as the integer 15360 (that
-       * much is the ISA's rule, not a measurement: hakios-metal's dispatch
-       * refuses a uint-typed kernel over a float format before it runs, and
-       * that refusal is what the old typing hit on the phone with Apple's
-       * MetalFaceMask_Clear, a texture2d<half, write>). With the store typed
-       * by its value, hakios-metal's tex_fill_h.ll landed 2048 of 2048 exact
-       * half bit patterns in an RGBA16Float image on 29 October (hakios
-       * logs/012127-run.log). Signedness still comes from the name (.u/.s). */
       unsigned value_arg = arg;
       nir_def *value = air_get_ssa(c, in->operands[arg++]);
       if (!value)
@@ -2365,7 +1642,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       return true;
    }
 
-   /* sample, gather, read: a texture instruction, or an image load */
    nir_def *coord = tex_coord_and_layer(c, in, &t, n, &arg, ncoord);
    if (!coord)
       return false;
@@ -2399,22 +1675,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       return true;
    }
 
-   /* The value a depth texel is compared against, which Metal passes straight after
-    * the coordinate AND AFTER THE ARRAY INDEX -- __metal_sample_compare_depth_2d_t
-    * takes (tex, samp, coord, compare_value, ...) and the _2d_array form takes (tex,
-    * samp, coord, array, compare_value, ...), so the layer comes first in exactly the
-    * place tex_coord_and_layer has already consumed it. Read here and not in the
-    * branches below because it is before the offset pair in the plain form and before
-    * the gradients in the _grad one: one position, not two.
-    *
-    * At the AIR level there is also the aspect selector the depth branch above ate, as
-    * there is in air.sample_depth_2d -- Apple's header has no such argument and the
-    * declaration in texturedFragment2DDepth does:
-    *   { float, i8 } air.sample_depth_2d.f32(ptr as(1), ptr as(2), i32, <2 x float>,
-    *                                         i1, <2 x i32>, i1, float, float, i32)
-    * which is where the `i32` between the sampler and the coordinate comes from, and
-    * the only reason the compare form's shape could be read off the header at all.
-    */
    nir_def *compare = NULL;
    if (t.compare) {
       if (in->num_operands <= arg)
@@ -2426,22 +1686,10 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
          return air_error(c, "intrinsic: air.%s compares against %u components, and a "
                              "depth comparison takes one", n->part[0],
                           compare->num_components);
-      /* The texel and the value compared with it go into one register tuple on the
-       * Adreno -- ir3 puts the comparison straight after the coordinates in src0 --
-       * so a 16-bit comparison value beside 32-bit coordinates is a half register in a
-       * full tuple. Metal's own signature is `float`, so this never fires on anything
-       * Apple's compiler emits; it is here so that if something does, it is widened
-       * and not mixed.
-       */
       if (compare->bit_size != coord->bit_size)
          compare = nir_f2fN(&c->b, compare, coord->bit_size);
    }
 
-   /* Seven and not six: a compare sample in the gradient form carries a coordinate, a
-    * comparison value, an offset, two derivatives and a minimum level at once, which is
-    * exactly six, and the next source anyone adds should not be the one that overflows
-    * this silently.
-    */
    nir_tex_src srcs[7];
    unsigned nsrc = 0;
    srcs[nsrc++] = (nir_tex_src){ .src_type = nir_tex_src_coord,
@@ -2452,16 +1700,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
 
    nir_texop op;
    if (!strcmp(t.op, "sample")) {
-      /* The offset pair, for the dimensionalities that have one. A cube does
-       * not, and reading one there consumed the level flag and the level and
-       * left the minimum level to be read as the flags word -- which is the
-       * refusal 621 of Resident Evil 4's modules used to earn, "argument 5 is
-       * not a constant", from a float that indeed is not an integer constant.
-       *
-       * In the gradient form this pair comes AFTER the gradients, so the
-       * reading is a small state machine over the signature rather than one
-       * fixed order: see the table at the head of this section.
-       */
       uint64_t has_offset = 0, is_level = 0;
       nir_def *offset = NULL, *ddx = NULL, *ddy = NULL, *min_lod = NULL, *level = NULL;
 
@@ -2500,21 +1738,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                                        .src = nir_src_for_ssa(nir_u2u32(&c->b, offset)) };
 
       if (t.grad) {
-         /* An explicit pair of derivatives of the coordinate, which is what
-          * Metal's sample(..., gradient2d(dPdx, dPdy)) is for: a shader that
-          * knows better than the quad's own differences -- a ray-marched or
-          * reprojected coordinate, or one sampled inside a branch the quad
-          * does not take together. NIR has the operation (txd) and so does
-          * the Adreno; ir3 emits it and softpipe's interpreter has TXD, so
-          * unlike most of this family it can be both compiled and run here.
-          *
-          * The gradients carry the coordinate's components WITHOUT the array
-          * layer, which is what NIR asks for too (nir_tex_instr_src_size:
-          * coord_components minus is_array for ddx and ddy) and what AIR
-          * passes -- <2 x float> for a 2d_array whose coordinate is also
-          * <2 x float>. So nothing is added or dropped here, and that
-          * agreement is the reason this needs no reshaping.
-          */
          op = nir_texop_txd;
          srcs[nsrc++] = (nir_tex_src){ .src_type = nir_tex_src_ddx,
                                        .src = nir_src_for_ssa(ddx) };
@@ -2555,10 +1778,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
                                        .src = nir_src_for_ssa(nir_u2u32(&c->b, offset)) };
       op = nir_texop_tg4;
    } else {
-      /* read: a fetch by integer coordinate, with a level or a sample. Neither
-       * has to be a constant -- read_texture_2d_ms is called with a computed
-       * sample index throughout AppleMetalGLRenderer.
-       */
       nir_def *which = air_get_ssa(c, in->operands[arg++]);
       if (!which)
          return false;
@@ -2574,13 +1793,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    tex_instr->op = op;
    tex_instr->sampler_dim = t.dim;
    tex_instr->is_array = t.is_array;
-   /* is_new_style_shadow because Metal's sample_compare returns ONE value, which the
-    * declaration says too -- air.sample_compare_depth_2d.f32 returns { float, i8 }, not
-    * { <4 x float>, i8 } the way a colour sample does. NIR's old-style shadow
-    * replicates the comparison into four components and would leave the shader reading
-    * component 0 of four where the signature has one, which is the same answer by
-    * accident; this says what the operation is.
-    */
    tex_instr->is_shadow = t.compare;
    tex_instr->is_new_style_shadow = t.compare;
    tex_instr->dest_type = dest_type;
@@ -2601,11 +1813,6 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
    if (value_type->kind == AIR_TYPE_STRUCT && value_type->num_members)
       value_type = value_type->members[0];
 
-   /* The width of the result is NIR's to decide: a sample is four components
-    * whatever the shader does with them. Metal's depth2d.sample() returns one
-    * float, which is channel 0 of those four -- the same thing GLSL gets from
-    * a depth texture read without a comparison.
-    */
    unsigned nir_comps = nir_tex_instr_dest_size(tex_instr);
    nir_def_init(&tex_instr->instr, &tex_instr->def, nir_comps, dest_bits);
    nir_def *res = &tex_instr->def;
@@ -2945,9 +2152,6 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
       if (handled)
          return true;
    }
-   /* before math_op, which resolves every argument as a number: these take a
-    * lane number or nothing at all, and air.simd_sum falls through to it
-    */
    if (!simd_op(c, in, &n, &handled))
       return false;
    if (handled)

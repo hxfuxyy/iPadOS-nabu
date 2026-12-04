@@ -38,7 +38,7 @@
  * else such a CPU cannot execute is counted as left over (for the kernel's EL0 emulator), per class and
  * per image. Data words inside code sections that happen to match are rewritten too (upper bound).
  */
-#define _GNU_SOURCE /* copy_file_range */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -88,7 +88,7 @@ static const char *const rew_name[NREW] = {
 /* left over: what such a CPU cannot execute and pacstrip cannot rewrite */
 struct lclass {
 	const char *name;
-	uint32_t mask, value; /* 0, 0: decided in classify() */
+	uint32_t mask, value;
 };
 enum { L_LDRA_NOWB, L_LDRA_WB, L_RCPC2_OFF, L_LDAPURS, L_TABLE };
 static const struct lclass left_class[] = {
@@ -130,7 +130,7 @@ static const struct lclass left_class[] = {
 static int
 classify(uint32_t x, uint32_t *out)
 {
-	uint32_t base = x & 0x3ffu; /* Rn:Rt (Rn at 9..5, Rt/Rd at 4..0) */
+	uint32_t base = x & 0x3ffu;
 	uint32_t rn = (x >> 5) & 31;
 
 	if ((x & 0xfffffbffu) == 0xd65f0bffu) {
@@ -154,7 +154,6 @@ classify(uint32_t x, uint32_t *out)
 		return R_BLRAZ;
 	}
 	if ((x & 0xffffc000u) == 0xdac10000u) {
-		/* opcode 0..7: PACIA..AUTDB Xd, Xn|SP; 8..15: PACIZA..AUTDZB Xd (Rn must be 11111) */
 		if (((x >> 10) & 15) < 8 || rn == 31) {
 			*out = NOP;
 			return R_PACAUT;
@@ -170,7 +169,6 @@ classify(uint32_t x, uint32_t *out)
 		return R_PACGA;
 	}
 	if ((x & 0xff200400u) == 0xf8200400u) {
-		/* LDRAA/LDRAB: M at 23, S at 22, imm9 at 20..12, W at 11; offset = SExt(S:imm9) * 8 */
 		int32_t imm = (int32_t)(((x >> 12) & 0x1ff) | ((x >> 22) & 1) << 9);
 		int32_t off;
 
@@ -195,23 +193,22 @@ classify(uint32_t x, uint32_t *out)
 		return LEFT0 + L_LDRA_WB;
 	}
 	if ((x & 0x3f200c00u) == 0x19000000u) {
-		/* RCPC2: size at 31..30, opc at 23..22, imm9 at 20..12 */
 		uint32_t size = x >> 30, opc = (x >> 22) & 3, imm9 = (x >> 12) & 0x1ff;
 
 		switch (opc) {
-		case 0: /* STLURB/STLURH/STLUR W/X */
+		case 0:
 			if (imm9 != 0)
 				return LEFT0 + L_RCPC2_OFF;
 			*out = size << 30 | 0x089ffc00u | base;
 			return R_STLUR0;
-		case 1: /* LDAPURB/LDAPURH/LDAPUR W/X */
+		case 1:
 			if (imm9 != 0)
 				return LEFT0 + L_RCPC2_OFF;
 			*out = size << 30 | 0x38bfc000u | base;
 			return R_LDAPUR0;
-		case 2: /* LDAPURSB/LDAPURSH/LDAPURSW Xt; size 3 unallocated */
+		case 2:
 			return size < 3 ? LEFT0 + L_LDAPURS : C_NONE;
-		default: /* LDAPURSB/LDAPURSH Wt; size 2/3 unallocated */
+		default:
 			return size < 2 ? LEFT0 + L_LDAPURS : C_NONE;
 		}
 	}
@@ -392,7 +389,7 @@ copy_file(const char *in, const char *out)
 		errno = EINVAL;
 		die("output is the input file", out);
 	}
-	fo = open(out, O_WRONLY | O_CREAT | O_TRUNC, (si.st_mode & 0777) | 0200);     /* (rewritten in place below) */
+	fo = open(out, O_WRONLY | O_CREAT | O_TRUNC, (si.st_mode & 0777) | 0200);
 	if (fo < 0)
 		die("create", out);
 	left_bytes = si.st_size;
@@ -496,9 +493,9 @@ be32(const uint8_t *p)
 #define DYLD_CACHE_MAPPING_TEXT_STUBS 8u
 
 struct cmap {
-	uint64_t addr, size, off, flags; /* flags: dyld_cache_mapping_and_slide_info */
+	uint64_t addr, size, off, flags;
 	uint32_t initprot;
-	uint8_t *base; /* file mapping */
+	uint8_t *base;
 	uint64_t filesize;
 	const char *path;
 };
@@ -526,7 +523,7 @@ cmp_range(const void *a, const void *b)
 
 	if (x->addr != y->addr)
 		return x->addr < y->addr ? -1 : 1;
-	return x->size > y->size ? -1 : x->size < y->size; /* longest first */
+	return x->size > y->size ? -1 : x->size < y->size;
 }
 
 static int
@@ -653,7 +650,7 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 	const char **hpath = NULL;
 	struct range *ranges = NULL;
 	uint64_t nranges = 0, capranges = 0;
-	struct range *done = NULL; /* processed pieces, ascending */
+	struct range *done = NULL;
 	uint64_t ndone = 0, capdone = 0;
 	uint64_t cursor = 0, nonexec = 0, unresolved = 0;
 
@@ -689,7 +686,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 		cf[i].map = map_file(cf[i].path, !census, &cf[i].size);
 	}
 
-	/* all mappings of all files */
 	for (int i = 0; i < nfiles; i++) {
 		const uint8_t *h = cf[i].map;
 		uint32_t moff, mcnt, mwsoff = 0, mwscnt = 0;
@@ -729,7 +725,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 			fprintf(stderr, "warning: mappings overlap at %#llx\n", (unsigned long long)cmaps[m].addr);
 	fprintf(stderr, "%u mappings\n", ncmaps);
 
-	/* every image header: imagesOffset/Count (or the old fields), imagesText, dyldInCacheMH */
 	for (int i = 0; i < nfiles; i++) {
 		const uint8_t *h = cf[i].map;
 		uint32_t moff, ioff, icnt;
@@ -780,7 +775,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 		}
 	}
 
-	/* dedupe header addresses (keep the first path seen) */
 	{
 		uint64_t *idx = malloc(nhaddr * 2 * sizeof(uint64_t));
 
@@ -801,7 +795,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 	}
 	fprintf(stderr, "%u distinct image headers\n", nimages);
 
-	/* code sections of every image */
 	for (uint32_t k = 0; k < nimages; k++) {
 		const uint8_t *mh = resolve(images[k].addr, 32, NULL);
 		uint32_t ncmds, sizeofcmds;
@@ -850,10 +843,7 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 			lc += cmdsize;
 		}
 	}
-	/*
-	 * TEXT_STUBS mappings: stub islands the cache builder emits for branches between subcaches
-	 * (adrp/add/ldr/braa x16, x17). They belong to no image's load commands but are pure code.
-	 */
+
 	for (uint32_t m = 0; m < ncmaps; m++) {
 		const char *bn;
 		char *name;
@@ -881,7 +871,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 	sections = nranges - stubmaps;
 	qsort(ranges, nranges, sizeof(*ranges), cmp_range);
 
-	/* process each address once */
 	for (uint64_t r = 0; r < nranges; r++) {
 		uint64_t s = ranges[r].addr, e = ranges[r].addr + ranges[r].size;
 
@@ -932,7 +921,6 @@ do_cache(int census, const char *outdir, int nfiles, char **files)
 		fprintf(stderr, "code section bytes skipped: %llu in non-executable mappings, %llu unmapped\n",
 		    (unsigned long long)nonexec, (unsigned long long)unresolved);
 
-	/* executable mapping words outside every code section */
 	{
 		uint64_t d = 0;
 
@@ -1036,7 +1024,7 @@ do_macho(int census, const char *in, const char *out)
 
 		if (cmdsize < 8 || lc + cmdsize > f + soff + 32 + sizeofcmds)
 			break;
-		if (cmd == 0x1d /* LC_CODE_SIGNATURE */ && cmdsize >= 16) {
+		if (cmd == 0x1d  && cmdsize >= 16) {
 			sigoff = rd32(lc + 8);
 			sigsize = rd32(lc + 12);
 		}
@@ -1049,7 +1037,7 @@ do_macho(int census, const char *in, const char *out)
 				uint64_t size = rd64(sec + 40);
 				int code = is_code_section(sec, rd32(lc + 60));
 
-				if (!code || size == 0 || type == 1 /* S_ZEROFILL */ || off == 0)
+				if (!code || size == 0 || type == 1  || off == 0)
 					continue;
 				if (off + size > ssize || (off & 3)) {
 					fprintf(stderr, "%.16s,%.16s: outside the slice, skipped\n", sec + 16, sec);
@@ -1108,7 +1096,7 @@ main(int argc, char **argv)
 			return do_cache(1, NULL, argc - 2, argv + 2);
 		return do_macho(1, argv[2], NULL);
 	}
-	/* after a later edit of a rewritten cache file (darwin/tools/fips26.py): its signature again */
+
 	if (argc >= 3 && strcmp(argv[1], "resign") == 0) {
 		for (int a = 2; a < argc; a++) {
 			uint64_t size;

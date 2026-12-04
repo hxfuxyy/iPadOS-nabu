@@ -5,7 +5,7 @@
 
 #define RPC_PAGE 4096u
 #define RPC_ALIGNMENT 128u
-#define RPC_METADATA_TAIL (16u * 8 + 64u * 4) /* fd list and CRC list */
+#define RPC_METADATA_TAIL (16u * 8 + 64u * 4)
 #define RPC_INIT_HANDLE 1u
 #define RPC_INIT_ATTACH 0u
 #define RPC_SENSORS_PD 2u
@@ -94,7 +94,7 @@ rpc_payload(uint8_t *arena, uint32_t capacity, uint64_t physical, uint32_t sc,
 		if (!len) {
 			continue;
 		}
-		/* Linux puts the AP buffer VA in pv and its DMA page in the page list. */
+
 		buffers[i] = (struct rpc_buf){ (uintptr_t)(arena + at), len };
 		pages[i] = (struct rpc_phy_page){ physical + (at & ~(RPC_PAGE - 1)),
 		    rpc_align((at & (RPC_PAGE - 1)) + len, RPC_PAGE) };

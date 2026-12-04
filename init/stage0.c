@@ -30,6 +30,6 @@ main(int argc, char **argv, char **envp)
 		execve(init_argv[0], init_argv, envp);
 		printf("stage0: cannot run %s: %s\n", init_argv[0], strerror(errno));
 	}
-	reboot(0x08 /* RB_HALT */);
+	reboot(0x08 );
 	return 1;
 }

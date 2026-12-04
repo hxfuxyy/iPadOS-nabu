@@ -37,10 +37,10 @@
 
 static vm_offset_t scmi_shmem, scmi_mailbox;
 static uint32_t scmi_token, scmi_doorbell;
-static unsigned scmi_domains;                   /* domains with both their level and limits known */
+static unsigned scmi_domains;
 static uint32_t scmi_found[SCMI_DOMAINS_MAX], scmi_top[SCMI_DOMAINS_MAX], scmi_now[SCMI_DOMAINS_MAX];
 static LCK_GRP_DECLARE(scmi_lock_group, "hakios-scmi-perf");
-static LCK_MTX_DECLARE(scmi_lock, &scmi_lock_group);   /* one message on the channel at a time */
+static LCK_MTX_DECLARE(scmi_lock, &scmi_lock_group);
 
 static volatile uint32_t *
 scmi_word(unsigned offset)
@@ -142,7 +142,6 @@ hakios_scmi_perf_init(void)
 		uint32_t level = 0, limits[2] = { 0, 0 }, attr[4];
 		bool have_level, have_limits;
 
-		/* what this agent may do with the domain, as the firmware says (PERFORMANCE_DOMAIN_ATTRIBUTES) */
 		if (scmi_query(SCMI_PERF_DOMAIN_ATTRIBUTES, &domain, 1, attr, 4, &words) == 0 && words >= 1) {
 			hakios_say("scmi-perf: domain %u attributes %#x: set limits %u, set level %u, fast channels %u, "
 			    "level indexing %u, sustained %u kHz at level %u\n", domain, attr[0], attr[0] >> 31, (attr[0] >> 30) & 1,
@@ -157,7 +156,7 @@ hakios_scmi_perf_init(void)
 		if (have_limits) {
 			hakios_say("scmi-perf: domain %u limits %u..%u\n", domain, limits[1], limits[0]);
 		}
-		/* only a prefix of domains that answered both is handed on: a gap would shift the numbering */
+
 		if (!have_level || !have_limits || domain != scmi_domains || limits[0] < level) {
 			continue;
 		}

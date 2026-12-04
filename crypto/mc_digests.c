@@ -395,7 +395,7 @@ mc_digest_selftest(void)
 		if (memcmp(out, vec->abc, vec->di->output_size) != 0) {
 			return vec->name;
 		}
-		/* feed the pattern in uneven pieces to exercise the buffering */
+
 		ccdigest_di_decl(vec->di, ctx);
 		ccdigest_init(vec->di, ctx);
 		ccdigest_update(vec->di, ctx, 1, pattern);

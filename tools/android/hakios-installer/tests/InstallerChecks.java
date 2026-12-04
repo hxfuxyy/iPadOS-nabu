@@ -43,8 +43,6 @@ public final class InstallerChecks {
         Thread reader = new Thread(records);
         reader.start(); reader.join();
         check(lines.size() == 3 && lines.get(2).equals("last line"), "CR, CRLF and final unterminated line");
-        // Exercise the reported failure: the consumer exits before stdin completes; the useful
-        // error is late on stderr, beyond the old 32 KiB capture limit. Join BOTH readers first.
         Process child = new ProcessBuilder("sh", "-c", "exec 0<&-; i=0; while [ $i -lt 5000 ]; do echo diagnostic-padding >&2; i=$((i+1)); done; echo 'Could not start live image install: error code 3' >&2; echo stdout-complete; exit 1").start();
         ProcessOutput stdout = new ProcessOutput(child.getInputStream(), line -> { });
         ProcessOutput stderr = new ProcessOutput(child.getErrorStream(), line -> { });

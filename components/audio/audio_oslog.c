@@ -92,7 +92,6 @@ log_name(os_log_t log, void *dso, char *room, size_t size)
 	}
 	os_unfair_lock_unlock(&names_lock);
 image:
-	/* not created through a tapped image (or before the tap): the image that logs */
 	if (dso != NULL && dladdr(dso, &info) && info.dli_fname != NULL) {
 		const char *slash = strrchr(info.dli_fname, '/');
 
@@ -510,7 +509,6 @@ tap_say(void *dso, os_log_t log, os_log_type_t type, const char *format, const u
 		struct line message = { .used = 0 };
 
 		render(&message, format, buffer, size);
-		/* VirtualAudio's "%25s:%-5d " file:line prefix is right-aligned: drop the padding */
 		for (text = message.text; *text == ' '; text++) {
 		}
 		put(&l, text, strlen(text));
@@ -579,8 +577,6 @@ static bool (*original_gestalt_bool)(CFStringRef);
 static bool
 virtual_audio_gestalt_bool(CFStringRef key)
 {
-	/* A persisted Gestalt answer can make VirtualAudio request actuator
-	 * settings on a board without a supported Apple haptics device. */
 	if (key != NULL && CFEqual(key, CFSTR("DeviceSupportsHaptics"))) {
 		static bool logged;
 		if (!__atomic_exchange_n(&logged, true, __ATOMIC_RELAXED))
@@ -598,8 +594,8 @@ static struct tap_target {
 	void **original;
 	void *replacement;
 	int minimum_level;
-	uintptr_t address;              /* the original's address, without a signature */
-	unsigned slots;                 /* entries redirected, over all images */
+	uintptr_t address;
+	unsigned slots;
 	bool virtual_audio_only;
 } targets[] = {
 	{ "_os_log_impl", (void **)&original_impl, (void *)tap_impl, 1, 0, 0, false },
@@ -654,7 +650,6 @@ tap_section(const struct section_64 *s, intptr_t slide, bool constant, bool virt
 			}
 			replacement = (uintptr_t)ptrauth_strip(targets[t].replacement, ptrauth_key_function_pointer);
 			if (raw != plain) {
-				/* an __auth_got entry: key IA, diversified by its own address (what braa x16, x17 checks) */
 				expected = (uintptr_t)ptrauth_sign_unauthenticated((void *)plain, ptrauth_key_asia, &slot[i]);
 				if (expected != raw) {
 					say("hakios: oslog: %s at %p signed some other way; left alone\n", targets[t].symbol, (void *)&slot[i]);
@@ -784,6 +779,5 @@ oslog_tap_start(void)
 	say("hakios: oslog: level %d (audiolog=N: 0 off, 1 default/error/fault, 2 +info, 3 +debug), "
 	    "%d lines/s after a burst of %d, %d per format in %d s\n", oslog_level, LOG_PER_SECOND, LOG_BURST,
 	    LOG_PER_FORMAT, LOG_FORMAT_WINDOW);
-	/* the images there now, and every one loaded later (VirtualAudio may come after us) */
 	_dyld_register_func_for_add_image(tap_image);
 }

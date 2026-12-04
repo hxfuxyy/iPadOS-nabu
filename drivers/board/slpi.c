@@ -59,8 +59,8 @@
 #define SLPI_HANDOVER            4u
 #define SLPI_STOP_ACK            8u
 #define SLPI_AOSS_SIZE           0x1000
-#define SLPI_RSC_SIZE            0x4000  /* APPS DRV2 and its TCS window */
-#define SLPI_PROXY_LEVEL         384    /* stock ARC regulator binding requests level + 1 (0x181) */
+#define SLPI_RSC_SIZE            0x4000
+#define SLPI_PROXY_LEVEL         384
 #define SLPI_MAX_SEGMENTS        32
 
 extern lck_mtx_t hakios_aop_mailbox_lock, hakios_smem_alloc_lock;
@@ -77,7 +77,6 @@ static uint32_t restart_flag;
 static vm_offset_t
 slpi_map(const char *name, vm_offset_t phys, vm_size_t size, unsigned wimg)
 {
-	/* XNU's early io_map path steals permanent VA even for this API. */
 	if (startup_phase < STARTUP_SUB_KMEM) {
 		hakios_say("SLPI: cannot map %s before kernel VM initialization\n", name);
 		return 0;
@@ -93,7 +92,6 @@ static void
 slpi_unmap(const char *name, vm_offset_t addr, vm_size_t size)
 {
 	if (addr) {
-		/* io_map returns base + physical page offset, even for unmappable IO. */
 		vm_offset_t base = trunc_page(addr);
 		hakios_say("SLPI: unmap %s\n", name);
 		ml_io_unmap(base, round_page(size + (addr - base)));
@@ -220,7 +218,7 @@ edge_alloc(uint16_t id, uint32_t bytes)
 	smem_write(at + 4, padded);
 	smem_write(at + 8, padded - bytes);
 	smem_write(at + 12, 0);
-	/* FIFO contents become valid as the producer publishes its head. */
+
 	if (id != SLPI_GLINK_TX) {
 		for (uint32_t i = 0; i < padded; i += 4) {
 			smem_write(item + i, 0);
@@ -375,7 +373,7 @@ proxy_power(const struct hakios_board *board)
 	for (unsigned i = 0; i < count; i++) {
 		hakios_say("SLPI: RPMh send %s address=%#x data=%u\n", names[i], address[i], value[i]);
 	}
-	/* Use the same APPS DRV2 active TCS0 transaction as Bluetooth and ADSP. */
+
 	hakios_say("SLPI: RPMh APPS DRV2 submit %u votes via shared active TCS0 at offset %#x\n",
 	    count, board->rpmh.tcs_offset);
 	const char *error = hakios_rpmh_send_rsc(rsc, board->rpmh.tcs_offset, address, value, count);
@@ -788,7 +786,7 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 		hakios_say("SLPI: 1 firmware missing in " HAKIOS_FWPART_IMAGE " and /fw\n");
 		goto out;
 	}
-	/* Stock APCS mailbox +0xc: GLINK bit 24, SMP2P bit 26 and AOP bit 0. */
+
 	apcs = slpi_map("APCS IPC page", board->ipc.apcs, sizeof(uint32_t), VM_WIMG_IO);
 	aoss = slpi_map("AOSS QMP message RAM", board->ipc.aoss, SLPI_AOSS_SIZE, VM_WIMG_IO);
 	mutex_reg = slpi_map("SMEM TCSR mutex", board->ipc.smem_lock, sizeof(uint32_t), VM_WIMG_IO);
@@ -821,13 +819,13 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 	if (!smp_ready()) {
 		goto out;
 	}
-	/* The GLINK edge comes up after PAS, like the Linux remoteproc subdevice. */
+
 	stage = 2;
 	if (!glink_prepare() || !link_start()) {
 		goto out;
 	}
 	stage = 3;
-	/* Four control calls plus GLINK open, each with bounded transport waits. */
+
 	uint64_t open_until = now_us() + 5000000;
 	uint64_t until = now_us() + 60000000;
 	while (!fastrpc_slpi_ready() && now_us() < until &&
@@ -848,7 +846,7 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 	}
 	stage = 5;
 	see_start_consumers();
-	/* Steady-state sampling. Each pass has a finite work budget and yields. */
+
 	while (slpi_poll()) {
 		sleep_ms(5);
 	}
@@ -914,7 +912,7 @@ hakios_slpi_init(void)
 	}
 	als_auto = !PE_parse_boot_argn("als_auto", &auto_arg, sizeof(auto_arg)) || auto_arg == 1;
 	rotate = PE_parse_boot_argn("rotate", &rotate_arg, sizeof(rotate_arg)) && rotate_arg == 1;
-	/* Reserve contiguous pages before the worker's launchd wait and firmware load. */
+
 	if (!fastrpc_slpi_reserve()) {
 		return;
 	}

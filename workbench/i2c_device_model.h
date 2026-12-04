@@ -20,25 +20,25 @@
 #include "tlmm_model.h"
 
 static struct {
-	uint8_t reg[256], at;           /* its registers, and which is next */
-	uint8_t address_b, reg_b[256];  /* a second device on the same lines, if the test gives it an address */
-	uint8_t *bank;                  /* the registers of the device that was addressed */
-	bool wide;                      /* registers of two bytes, the most significant first: register r is bytes 2r and 2r + 1 */
+	uint8_t reg[256], at;
+	uint8_t address_b, reg_b[256];
+	uint8_t *bank;
+	bool wide;
 	bool active, reading, first, expect_register, pending_read, master_acked;
-	unsigned bit;                   /* clock pulses seen of the nine a byte takes */
+	unsigned bit;
 	uint8_t shift, out;
-	bool sda_low, scl_low;          /* what it drives */
+	bool sda_low, scl_low;
 	bool was_sda, was_scl;
-	unsigned starts, stops, bytes_in, bytes_out, stretch;   /* stretch: hold the clock this many looks before each acknowledge */
+	unsigned starts, stops, bytes_in, bytes_out, stretch;
 	unsigned stretch_left;
-	bool absent;                    /* nobody at the address */
-	bool stuck;                     /* it holds the data line low for good (a transfer that was cut off) */
-	unsigned midbyte;               /* it holds the data line low until it has seen this many more clocks */
-	unsigned driven_high;           /* a line driven high by the SoC: never, on an open-drain bus */
-	unsigned writes;                /* bytes written into its registers */
-	void (*written)(uint8_t reg, uint8_t value);    /* a write the test wants to see or to change; NULL: the register takes it */
-	uint8_t (*read)(uint8_t reg);   /* a read the test answers; NULL: the register's value */
-	bool streams;                   /* stream_register is a port: bytes after the first go to it too, not to the next */
+	bool absent;
+	bool stuck;
+	unsigned midbyte;
+	unsigned driven_high;
+	unsigned writes;
+	void (*written)(uint8_t reg, uint8_t value);
+	uint8_t (*read)(uint8_t reg);
+	bool streams;
 	uint8_t stream_register;
 } device;
 
@@ -74,13 +74,12 @@ changed(void)
 	}
 	lines();
 	if (device.midbyte != 0 && !model.input[I2C_DEVICE_SCL] && device.was_scl) {
-		device.midbyte--;               /* a clock: one bit less of the byte it was cut off in */
+		device.midbyte--;
 		lines();
 	}
 	sda = model.input[I2C_DEVICE_SDA];
 	scl = model.input[I2C_DEVICE_SCL];
 	if (scl && device.was_scl && device.was_sda && !sda) {
-		/* a start (also a repeated one): an address follows */
 		device.starts++;
 		device.active = true;
 		device.first = true;
@@ -93,7 +92,6 @@ changed(void)
 		device.active = false;
 		device.sda_low = false;
 	} else if (scl && !device.was_scl && device.active) {
-		/* the clock went up: a bit is read */
 		if (device.bit < 8) {
 			if (!device.reading) {
 				device.shift = (uint8_t)(device.shift << 1 | sda);
@@ -103,7 +101,6 @@ changed(void)
 		}
 		device.bit++;
 	} else if (!scl && device.was_scl && device.active) {
-		/* the clock went down: what is on the data line may change */
 		if (device.bit == 8) {
 			if (!device.reading) {
 				bool ours = true;
@@ -130,13 +127,13 @@ changed(void)
 					device.writes++;
 				}
 				device.active = ours;
-				device.sda_low = ours;          /* the acknowledge */
+				device.sda_low = ours;
 				if (ours && device.stretch) {
-					device.scl_low = true;  /* ... when it is ready */
+					device.scl_low = true;
 					device.stretch_left = device.stretch;
 				}
 			} else {
-				device.sda_low = false;         /* the SoC's turn to acknowledge */
+				device.sda_low = false;
 			}
 		} else if (device.bit == 9) {
 			device.bit = 0;
@@ -154,7 +151,7 @@ changed(void)
 					device.bytes_out++;
 					device.sda_low = !(device.out & 0x80);
 				} else {
-					device.active = false;  /* the last byte was said to be the last */
+					device.active = false;
 				}
 			}
 		} else if (device.reading) {
@@ -176,4 +173,4 @@ i2c_device_looked_at(vm_offset_t address)
 	}
 }
 
-#endif /* I2C_DEVICE_MODEL_H */
+#endif

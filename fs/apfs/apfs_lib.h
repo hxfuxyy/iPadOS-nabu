@@ -77,7 +77,7 @@ apfs_ticks(void)
  * picked by a clock hand (a block used since the hand last passed gets another round).
  */
 #define APFS_CACHE_BLOCKS 2048
-#define APFS_CACHE_HASH   4096          /* a power of two */
+#define APFS_CACHE_HASH   4096
 
 /* Room for a symbolic link's target (Darwin's own limit is 1024 bytes; it is kept in an xattr) */
 #define APFS_LINK_MAX 4096
@@ -102,7 +102,7 @@ apfs_ticks(void)
  */
 struct apfs_dev {
 	void     *ctx;
-	uint64_t  size;                 /* bytes, 0 if not known */
+	uint64_t  size;
 	int     (*read)(void *ctx, uint64_t off, void *buf, size_t len);
 	int     (*read_data)(void *ctx, uint64_t off, void *buf, size_t len);
 	int     (*write)(void *ctx, uint64_t off, const void *buf, size_t len);
@@ -117,11 +117,11 @@ struct apfs_retired {
 
 /* One cached block of metadata. */
 struct apfs_buf {
-	uint64_t  addr;                 /* block address, APFS_BUF_EMPTY if unused */
-	int32_t   next;                 /* the next in its hash chain, or -1 */
-	bool      ref;                  /* used since the clock hand last passed it */
-	uint32_t  used;                 /* nx->fetches when it was last used */
-	bool      checked;              /* its checksum has been verified */
+	uint64_t  addr;
+	int32_t   next;
+	bool      ref;
+	uint32_t  used;
+	bool      checked;
 	uint8_t  *data;
 };
 
@@ -144,11 +144,11 @@ struct apfs_buf {
 /* A B-tree, ready to be walked. */
 struct apfs_btree {
 	struct apfs_nx *nx;
-	struct apfs_omap *omap;         /* NULL for a tree whose node ids are block addresses */
-	uint64_t  root;                 /* block address of the root node */
-	uint64_t  root_oid;             /* its object id: a sealed tree names its nodes from it */
-	uint32_t  flags;                /* bt_flags out of the root's btree_info */
-	uint32_t  key_size;             /* nonzero only for fixed-size keys */
+	struct apfs_omap *omap;
+	uint64_t  root;
+	uint64_t  root_oid;
+	uint32_t  flags;
+	uint32_t  key_size;
 	uint32_t  val_size;
 	uint64_t  key_count;
 	uint64_t  node_count;
@@ -166,28 +166,28 @@ struct apfs_omap {
  * The mount is read-only at one checkpoint, so an answer never goes stale.  One cache
  * for the container's map and its volumes', direct-mapped, made at apfs_nx_open.
  */
-#define APFS_OMAP_CACHE 2048            /* a power of two */
+#define APFS_OMAP_CACHE 2048
 
 struct apfs_omap_hit {
-	uint64_t map;                   /* which object map: the root of its tree */
-	uint64_t oid;                   /* 0: empty */
+	uint64_t map;
+	uint64_t oid;
 	uint64_t xid;
 	uint64_t addr;
 };
 
-struct apfs_scratch;            /* apfs_lib.c's own */
+struct apfs_scratch;
 
 /* A mounted container. */
 struct apfs_nx {
 	struct apfs_dev   dev;
 	uint32_t          block_size;
 	uint64_t          block_count;
-	apfs_xid_t        xid;          /* the checkpoint we are reading */
+	apfs_xid_t        xid;
 	uint64_t          omap_addr;
 	apfs_oid_t        fs_oid[APFS_NX_MAX_FILE_SYSTEMS];
 	uint32_t          fs_count;
 	uint8_t           uuid[16];
-	struct apfs_omap  omap;         /* resolves volume superblocks */
+	struct apfs_omap  omap;
 	/*
 	 * The checkpoint rings, as the live superblock names them.  The read path does not
 	 * need the data ring at all and reads the descriptor ring only at open; they are kept
@@ -207,11 +207,11 @@ struct apfs_nx {
 	void            (*unlock)(void *ctx);
 	void            (*relock)(void *ctx);
 	void             *lock_ctx;
-	struct apfs_buf  *cache;        /* APFS_CACHE_BLOCKS of them, made at apfs_nx_open */
-	int32_t          *cache_hash;   /* APFS_CACHE_HASH chain heads, -1 for none */
+	struct apfs_buf  *cache;
+	int32_t          *cache_hash;
 	uint32_t          hand;
-	uint32_t          fetches;      /* blocks read into the cache, ever (wraps) */
-	uint8_t          *cluster;      /* APFS_META_CLUSTER blocks, made at the first miss */
+	uint32_t          fetches;
+	uint8_t          *cluster;
 	/*
 	 * With a caller's lock (unlock/relock set), a block of metadata missing from the cache is
 	 * read with the lock let go of -- other threads go on meanwhile -- into memory of its own,
@@ -221,11 +221,11 @@ struct apfs_nx {
 	 * gets new memory; the caller frees what no operation still running can be looking at
 	 * (apfs_nx_reclaim, with the oldest epoch any of its operations began at).
 	 */
-	uint64_t          lookups_hashed, lookups_scanned;     /* names found by their hash, by reading the directory */
+	uint64_t          lookups_hashed, lookups_scanned;
 	uint64_t          epoch;
-	struct apfs_retired *retired;   /* newest first */
+	struct apfs_retired *retired;
 	uint64_t          retired_now, retired_most, unlocked_fills, fill_races;
-	uint32_t          meta_cluster; /* blocks a metadata read brings in, 1..APFS_META_CLUSTER (0: the default) */
+	uint32_t          meta_cluster;
 	/*
 	 * A request to the device costs next to nothing (a disk in memory): no reading pieces
 	 * together in batch_group, one block a metadata read.  Set by the caller; from the
@@ -233,7 +233,7 @@ struct apfs_nx {
 	 * ramdisk, from its flash it saved 52.9 -> 46.3 s over the root volume.
 	 */
 	bool              cheap_requests;
-	uint64_t          prefetched, prefetch_used;   /* neighbours brought in, and later asked for */
+	uint64_t          prefetched, prefetch_used;
 	uint64_t          reads;
 	uint64_t          hits;
 	/*
@@ -248,10 +248,10 @@ struct apfs_nx {
 	 * no driver for its own storage, so a volume there has to live in a RAM disk, and
 	 * that says how much of the front of the image would be enough.
 	 */
-	uint64_t          max_addr;             /* any block */
-	uint64_t          max_data_addr;        /* blocks of file contents only */
+	uint64_t          max_addr;
+	uint64_t          max_data_addr;
 	uint64_t          inflate_calls, inflate_ticks, inflate_in, inflate_out;
-	uint64_t          inflate_fallbacks;   /* streams libdeflate refused and zlib took */
+	uint64_t          inflate_fallbacks;
 	/*
 	 * Decompressors and buffers for reading compressed pieces, kept from one read to the
 	 * next instead of allocated for each; touched only with the lock held.
@@ -268,7 +268,7 @@ struct apfs_nx {
 	int             (*parallel)(void *ctx, uint32_t items, uint32_t workers,
 	    int (*fn)(void *arg, uint32_t item, uint32_t worker), void *arg);
 	void             *parallel_ctx;
-	uint32_t          parallel_max;         /* threads it can bring, the caller's included */
+	uint32_t          parallel_max;
 	/*
 	 * Reads in flight on the container, kept by the caller with the lock held.  The
 	 * threads nx->parallel brings are shared out among them, parallel_max / requests
@@ -278,9 +278,9 @@ struct apfs_nx {
 	 * machine) counts as alone.
 	 */
 	uint32_t          requests;
-	uint64_t          batch_calls, batch_pieces;   /* how many requests used it, for how much */
-	uint64_t          ra_batches, ra_pieces, ra_hits;  /* read-ahead: filled, and used */
-	struct apfs_omap_hit *omap_cache;       /* APFS_OMAP_CACHE of them, or NULL */
+	uint64_t          batch_calls, batch_pieces;
+	uint64_t          ra_batches, ra_pieces, ra_hits;
+	struct apfs_omap_hit *omap_cache;
 	uint64_t          omap_hits, omap_misses;
 };
 
@@ -317,16 +317,16 @@ struct apfs_vol {
 	 * (apfs_extentref_open): a whole struct apfs_btree more in every mount would put
 	 * struct apfs_mount over the 16 KB a mount is allowed (apfs_vfsops.c).
 	 */
-	apfs_oid_t        extentref_oid;        /* a block address: the tree is physical; 0 if none */
-	uint64_t          num_snapshots;        /* a snapshot shares blocks with the live tree */
-	apfs_oid_t        integrity_meta_oid;   /* a sealed volume: hashes of the files' contents */
+	apfs_oid_t        extentref_oid;
+	uint64_t          num_snapshots;
+	apfs_oid_t        integrity_meta_oid;
 	uint64_t          num_files;
 	uint64_t          num_dirs;
 	uint64_t          num_symlinks;
 	uint64_t          alloc_count;
 	char              name[APFS_VOLNAME_LEN];
-	struct apfs_omap  omap;         /* resolves the nodes of the tree below */
-	struct apfs_btree tree;         /* the file-system tree */
+	struct apfs_omap  omap;
+	struct apfs_btree tree;
 };
 
 /* One record out of a file-system tree: pointers into a cached block. */
@@ -349,11 +349,11 @@ struct apfs_rec {
 struct apfs_cursor {
 	struct apfs_btree *tree;
 	int                depth;
-	uint64_t           node[APFS_MAX_LEVELS];  /* the block address at each level,
-	                                            * never an object identifier */
+	uint64_t           node[APFS_MAX_LEVELS];
+
 	uint32_t           index[APFS_MAX_LEVELS];
-	uint64_t           hash8[APFS_MAX_LEVELS];  /* a sealed tree's nodes: the first 8 bytes of the
-	                                            * SHA-256 the parent keeps of each (0 for the root) */
+	uint64_t           hash8[APFS_MAX_LEVELS];
+
 	bool               done;
 };
 
@@ -361,18 +361,18 @@ struct apfs_cursor {
 struct apfs_inode {
 	uint64_t obj_id;
 	uint64_t parent_id;
-	uint64_t private_id;            /* the data stream's id, for a regular file */
+	uint64_t private_id;
 	uint64_t create_time;
 	uint64_t mod_time;
 	uint64_t change_time;
 	uint64_t access_time;
 	uint64_t internal_flags;
-	int32_t  nchildren;             /* a directory: children; otherwise: links */
+	int32_t  nchildren;
 	uint32_t bsd_flags;
 	uint32_t owner;
 	uint32_t group;
 	uint16_t mode;
-	uint64_t size;                  /* the logical size, what stat reports */
+	uint64_t size;
 	uint64_t alloced_size;
 	uint32_t rdev;
 	bool     has_dstream;
@@ -383,15 +383,15 @@ struct apfs_inode {
 struct apfs_extent {
 	uint64_t logical;
 	uint64_t length;
-	uint64_t phys;                  /* 0 is a hole */
+	uint64_t phys;
 };
 
 /* An extended attribute, as found in its record. */
 struct apfs_xattr {
 	uint16_t       flags;
-	const uint8_t *data;            /* embedded value, or an apfs_j_xattr_dstream */
+	const uint8_t *data;
 	uint16_t       data_len;
-	uint64_t       stream_id;       /* when the value is in its own stream */
+	uint64_t       stream_id;
 	uint64_t       stream_size;
 };
 
@@ -415,26 +415,26 @@ struct apfs_xattr {
  * and is the slow way.
  */
 struct apfs_cfile {
-	bool      ready;                /* set up, for the inode in obj_id */
+	bool      ready;
 	uint64_t  obj_id;
 	bool      compressed;
-	uint32_t  type;                 /* decmpfs compression type */
-	uint64_t  size;                 /* uncompressed size */
-	bool      in_rsrc;              /* the bytes are in com.apple.ResourceFork */
+	uint32_t  type;
+	uint64_t  size;
+	bool      in_rsrc;
 
 	/* the resource fork and its table of pieces, read once */
 	uint64_t  rsrc_id;
 	uint64_t  rsrc_size;
 	uint64_t  table_base;
 	uint32_t  piece_count;
-	uint32_t *piece_off;            /* piece_count entries, from table_base */
+	uint32_t *piece_off;
 	uint32_t *piece_len;
 
 	/* the piece last decompressed */
-	uint64_t  held;                 /* its index, or APFS_NO_PIECE */
+	uint64_t  held;
 	uint8_t  *held_data;
 	size_t    held_len;
-	size_t    held_cap;             /* 0 when this file is not worth holding */
+	size_t    held_cap;
 
 	/*
 	 * Read-ahead.  A reader with threads to spare (alone on the volume, or one of two)
@@ -444,11 +444,11 @@ struct apfs_cfile {
 	 * and its next reads are copies out of that.  All of it happens inside the request
 	 * that asked; ra_filling keeps everyone else off ra_data while the lock is let go of.
 	 */
-	uint64_t  ra_expect;            /* the piece the last whole-piece read ended before */
-	uint64_t  ra_first;             /* the first piece in ra_data */
-	uint32_t  ra_count;             /* how many are there; 0: none */
+	uint64_t  ra_expect;
+	uint64_t  ra_first;
+	uint32_t  ra_count;
 	bool      ra_filling;
-	uint8_t  *ra_data;              /* APFS_RA_PIECES pieces, made when first wanted */
+	uint8_t  *ra_data;
 	uint32_t  ra_len[APFS_RA_PIECES];
 };
 
@@ -590,4 +590,4 @@ uint64_t apfs_fletcher64(const uint8_t *data, size_t len);
 bool apfs_checksum_ok(const uint8_t *block, uint32_t block_size);
 uint16_t apfs_mode_to_dtype(uint16_t mode);
 
-#endif /* _MISCFS_APFS_APFS_LIB_H_ */
+#endif

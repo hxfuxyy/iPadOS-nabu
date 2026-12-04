@@ -6,7 +6,7 @@ extern char log_text[];
 
 #define TEST_TLMM_SIZE       0x100000u
 static uint32_t pin_regs[TEST_TLMM_SIZE / 4];
-static vm_offset_t tlmm_at;             /* where the driver mapped it (the fake maps a block at its address) */
+static vm_offset_t tlmm_at;
 static unsigned toggling[2] = { ~0u, ~0u }, reads[2];
 static unsigned written_cfg[256], written_io[256];
 
@@ -17,8 +17,8 @@ static unsigned written_cfg[256], written_io[256];
 #define CONTEXT_AT(n)   (SMMU_AT + (128u + (n)) * 0x1000u)
 static uint32_t smmu_regs[SMMU_BYTES / 4];
 static unsigned smmu_writes, tlb_looks;
-static bool tlb_stuck;                  /* a context's TLB sync that never ends */
-static bool smr_deaf;                   /* the match registers keep none of what is written */
+static bool tlb_stuck;
+static bool smr_deaf;
 
 static uint32_t *
 smmu(uint32_t address)
@@ -32,7 +32,7 @@ hakios_test_rd(vm_offset_t address)
 	uint32_t offset = (uint32_t)(address - tlmm_at);
 
 	if (address >= SMMU_AT && address < SMMU_AT + SMMU_BYTES) {
-		if (address >= CONTEXT_AT(0) && (address & 0xfff) == 0x7f4) {        /* (SMMU_CB_TLBSTATUS) */
+		if (address >= CONTEXT_AT(0) && (address & 0xfff) == 0x7f4) {
 			tlb_looks++;
 			return tlb_stuck;
 		}
@@ -40,7 +40,7 @@ hakios_test_rd(vm_offset_t address)
 	}
 	for (unsigned i = 0; i < 2; i++) {
 		if (toggling[i] != ~0u && offset == 0x1000u * toggling[i] + 4) {
-			return reads[i]++ & 1;          /* a pin that changes at every read */
+			return reads[i]++ & 1;
 		}
 	}
 	return offset < TEST_TLMM_SIZE ? pin_regs[offset / 4] : 0;
@@ -53,10 +53,9 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 
 	if (address >= SMMU_AT && address < SMMU_AT + SMMU_BYTES) {
 		smmu_writes++;
-		if (address >= CONTEXT_AT(0) && (address & 0xfff) == 0x58) {       /* (a context's FSR: what is written is cleared) */
+		if (address >= CONTEXT_AT(0) && (address & 0xfff) == 0x58) {
 			*smmu((uint32_t)address) &= ~value;
 		} else if (smr_deaf && address >= SMMU_AT + 0x800 && address < SMMU_AT + 0xc00) {
-			/* (kept nothing) */
 		} else {
 			*smmu((uint32_t)address) = value;
 		}
@@ -242,7 +241,7 @@ no_frames(void)
 
 /* ---- the SMMU: the DSP's view of the buffers ---------------------------------------------------------------- */
 
-#define AUDIO           0x1801u         /* the made-up SoC's audio-stream */
+#define AUDIO           0x1801u
 
 /* an SMMU of 16 match registers and 8 contexts, of which the boot chain has used two of each for other streams */
 static void
@@ -256,7 +255,7 @@ an_smmu(void)
 	*smmu(SMMU_AT + SMMU_S2CR(0)) = 0;
 	*smmu(SMMU_AT + SMMU_SMR(1)) = 1u << 31 | 0x0200;
 	*smmu(SMMU_AT + SMMU_S2CR(1)) = 1;
-	*smmu(SMMU_AT + SMMU_SMR(2)) = 0x0333;          /* (not valid: free, whatever it says) */
+	*smmu(SMMU_AT + SMMU_SMR(2)) = 0x0333;
 	*smmu(SMMU_AT + SMMU_S2CR(2)) = 0x0444;
 }
 
@@ -308,8 +307,8 @@ smmu_let_through(void)
 	uint32_t bytes = 0;
 
 	an_smmu();
-	*smmu(SMMU_AT + SMMU_SMR(1)) = 1u << 31 | 0x1u << 16 | 0x1800;       /* 0x1800 and 0x1801 ... */
-	*smmu(SMMU_AT + SMMU_S2CR(1)) = 1u << 16;                               /* ... let through */
+	*smmu(SMMU_AT + SMMU_SMR(1)) = 1u << 31 | 0x1u << 16 | 0x1800;
+	*smmu(SMMU_AT + SMMU_S2CR(1)) = 1u << 16;
 	smmu_writes = 0;
 	CHECK(memory(&at, &dsp, &bytes), "given: %s", log_text);
 	CHECK(dsp == ((uint64_t)buffer | 1ull << 32) + BUFFER_BYTES, "at its own address: %#llx", (unsigned long long)dsp);
@@ -333,11 +332,11 @@ smmu_left_alone(void)
 
 	an_smmu();
 	switch (i) {
-	case 0: *smmu(SMMU_AT + SMMU_SMR(0)) = 1u << 31 | AUDIO; break;         /* translated, through somebody's context */
+	case 0: *smmu(SMMU_AT + SMMU_SMR(0)) = 1u << 31 | AUDIO; break;
 	case 1: *smmu(SMMU_AT + SMMU_SCR0) = 1u << 3; break;
 	case 2: *smmu(SMMU_AT + SMMU_IDR1) = 7u << 28 | 8; break;
 	case 3: for (unsigned n = 2; n < 16; n++) { *smmu(SMMU_AT + SMMU_SMR(n)) = 1u << 31 | n; } break;
-	case 4: *smmu(SMMU_AT + SMMU_IDR1) = 6u << 28 | 2; break;                /* two contexts, both used */
+	case 4: *smmu(SMMU_AT + SMMU_IDR1) = 6u << 28 | 2; break;
 	case 5: *smmu(CONTEXT_AT(2) + SMMU_CB_SCTLR) = 1; break;
 	case 6: tlb_stuck = true; break;
 	default: smr_deaf = true; break;
@@ -475,12 +474,12 @@ darwins_frames_through_the_ring(void)
 	darwin_peak = 200;
 	CHECK(darwin_sink(frames + 2, 1) == 1 && darwin_peak == 300, "a louder left alone raises the peak: %u", darwin_peak);
 
-	ring_tail = ring_head = 0u - 2;         /* (two frames before the indices wrap) */
+	ring_tail = ring_head = 0u - 2;
 	CHECK(darwin_sink(frames, 4) == 4 && ring_head == 2, "taken across the wrap: head %u", ring_head);
 	period_fill_darwin(1);
 	in_order = true;
 	for (unsigned i = 0; i < 8; i++) {
-		in_order &= periods[4096 / 2 + i] == frames[i];      /* (a period every 4096 bytes) */
+		in_order &= periods[4096 / 2 + i] == frames[i];
 	}
 	CHECK(in_order && ring_tail == 2, "and given out in order across it");
 
@@ -607,7 +606,6 @@ main(int argc, char **argv)
 	const char *colon;
 
 	if (argc < 2) {
-		/* a scenario with several cases is listed once for each: NAME:N (the driver's state is a process's) */
 		for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 			for (unsigned c = 0; c < scenarios[i].cases; c++) {
 				if (scenarios[i].cases == 1) {

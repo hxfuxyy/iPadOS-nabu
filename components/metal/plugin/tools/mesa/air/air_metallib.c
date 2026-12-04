@@ -116,9 +116,6 @@ air_metallib_parse(void *mem_ctx, const void *data, size_t size, struct air_meta
 const char *
 air_metallib_type_name(int type)
 {
-   /* the container's TYPE tag; 4 is what the 135 stitchable functions of
-    * PortraitFilters carry, whose metadata says air.visible
-    */
    switch (type) {
    case 0: return "vertex";
    case 1: return "fragment";

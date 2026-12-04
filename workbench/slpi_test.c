@@ -121,7 +121,7 @@ protocol(void)
 	malformed[10]++;
 	assert(!see_parse_qmi(BYTES(malformed), &qmi));
 	malformed[10]--;
-	malformed[46] = 0xff; /* second event extends past the first envelope */
+	malformed[46] = 0xff;
 	assert(see_parse_qmi(BYTES(malformed), &qmi));
 	assert(!see_events(qmi.report, accel_event, &sim) && sim.events == 2);
 
@@ -138,10 +138,10 @@ protocol(void)
 	assert(see_parse_sample(BYTES(als), &lux, 1) && see_scale_sample(lux, &mlx) && mlx == 123500);
 	const uint8_t bad_packed[] = { 0x0a, 5, 0, 0, 0, 0, 0 };
 	assert(!see_parse_sample(BYTES(bad_packed), &lux, 1));
-	assert(!see_scale_sample(0x7fc00000, &mlx)); /* NaN */
-	assert(!see_scale_sample(0x7f800000, &mlx)); /* infinity */
-	assert(!see_scale_sample(0x4a800000, &mlx)); /* too large */
-	assert(see_scale_sample(0x80000001, &mlx) && mlx == 0); /* negative subnormal */
+	assert(!see_scale_sample(0x7fc00000, &mlx));
+	assert(!see_scale_sample(0x7f800000, &mlx));
+	assert(!see_scale_sample(0x4a800000, &mlx));
+	assert(see_scale_sample(0x80000001, &mlx) && mlx == 0);
 }
 
 static void

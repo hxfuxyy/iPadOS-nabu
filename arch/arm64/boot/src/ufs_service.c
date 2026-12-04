@@ -18,7 +18,7 @@ block_start(void)
 
 	memset(&block_shared, 0, sizeof(block_shared));
 	block_tables();
-	/* the logical units: the block devices that are not partitions of another */
+
 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
 		for (uint64_t i = 0; i < count && nunits < BLOCK_MAX_UNITS; i++) {
 			efi_block_io *bio;
@@ -57,7 +57,7 @@ block_start(void)
 		bp->start_lba = info->start_lba;
 		bp->unit = 0xffff;
 		bp->lun = 0xff;
-		/* its unit: the one whose device path its own begins with */
+
 		if (!EFI_ERROR(BS->handle_protocol(handles[i], &dp_guid, (void **)&dp))) {
 			uint64_t bytes = device_path_bytes(dp);
 
@@ -94,10 +94,7 @@ block_start(void)
 		bp->flags = BLOCK_PART_UNIT;
 		block_bios[block_shared.parts++] = units[u].bio;
 	}
-	/*
-	 * The Darwin system image installed as an Android DSU image, as one more partition: "dsu", its
-	 * blocks those of the image, wherever on userdata its extents put them (block_poll). Read only.
-	 */
+
 	{
 		efi_block_io *data;
 
@@ -109,7 +106,7 @@ block_start(void)
 				found = offer_data = dsu_find_active(&data);
 				if (!found) {
 					print("dsudata: live gsid installation could not be validated; writes disabled\n");
-					found = dsu_find(&data); /* system only */
+					found = dsu_find(&data);
 				}
 			} else {
 				found = offer_data ? dsu_find(&data) : dsu_find_legacy(&data);
@@ -156,7 +153,7 @@ block_start(void)
 
 		}
 	}
-	/* the kernel's own transfer list: this loader's area, if the controller is as UEFI keeps it */
+
 	if (!block_data_requested && hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
 		memset(hc_area, 0, sizeof(hc_area));
 		flush_dcache((uint64_t)(uintptr_t)hc_area, (uint64_t)(uintptr_t)hc_area + sizeof(hc_area));
@@ -175,8 +172,7 @@ block_start(void)
 	}
 	hc_refused_reads = 0;
 	hc_log_skips = 0;
-	/* per run, like the two above: this loader stays resident across runs, and a tally carried
-	 * over from the run before is read as this one's */
+
 	block_writes = block_writes_refused = block_write_bytes = 0;
 	if (block_write_part >= 0) {
 		block_shared.write_part_plus_one = (uint32_t)block_write_part + 1;
@@ -235,14 +231,13 @@ block_io2_probe(efi_handle h, efi_block_io *bio)
 	t_sync = READ_SYSREG(CNTVCT_EL0) - t0;
 	for (int i = 0; i < 8; i++) {
 		tokens[i].transaction_status = 0;
-		if (EFI_ERROR(create_event(0, 8 /* TPL_CALLBACK */, NULL, NULL, &tokens[i].event))) {
+		if (EFI_ERROR(create_event(0, 8 , NULL, NULL, &tokens[i].event))) {
 			print("ufs: probe: no event\n");
 			return;
 		}
 	}
 	t0 = READ_SYSREG(CNTVCT_EL0);
 	for (int i = 0; i < 8; i++) {
-		/* other places than the synchronous reads, so that nothing the storage kept is read again */
 		s = bio2->read_blocks_ex(bio2, bio2->media->media_id, (uint64_t)i * (64ULL << 20) / bs + 1031,
 		    &tokens[i], bs, block_buffer + 1048576 + i * 65536);
 		if (EFI_ERROR(s)) {
@@ -250,7 +245,7 @@ block_io2_probe(efi_handle h, efi_block_io *bio)
 			return;
 		}
 		if (check_event(tokens[i].event) == 0) {
-			returned_done++;        /* already signalled when the call came back */
+			returned_done++;
 		}
 	}
 	t_issue = READ_SYSREG(CNTVCT_EL0) - t0;

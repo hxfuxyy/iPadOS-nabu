@@ -36,7 +36,7 @@ bl_light_q16(uint32_t level)
 	if (level >= BL_LEVEL_MAX) {
 		return bl_gamma_table[16];
 	}
-	at = level * 16 * 256 / BL_LEVEL_MAX;           /* where the level falls in the table, in 256ths of a step */
+	at = level * 16 * 256 / BL_LEVEL_MAX;
 	i = at >> 8;
 	part = at & 255;
 	return bl_gamma_table[i] + (uint32_t)(((uint64_t)(bl_gamma_table[i + 1] - bl_gamma_table[i]) * part) >> 8);
@@ -86,19 +86,18 @@ bl_dim_pixel(uint32_t pixel, uint32_t dim)
 static inline uint32_t
 bl_log2_lux_q8(uint32_t millilux)
 {
-	uint64_t x = (uint64_t)millilux + 1000;         /* 1 + lux, in thousandths */
+	uint64_t x = (uint64_t)millilux + 1000;
 	uint32_t whole = 0, frac;
 
-	/* the whole part, from the highest bit of x / 1000 */
 	while ((x >> 1) >= 1000) {
 		x >>= 1;
 		whole++;
 	}
-	/* now 1000 <= x < 2000: the rest, log2(x / 1000), by the curve log2(1 + t) ~ t (1.4 - 0.4 t) */
-	{
-		uint32_t t = (uint32_t)((x - 1000) * 256 / 1000);       /* 0 to 255 */
 
-		frac = (t * (358 - (t * 102 >> 8))) >> 8;               /* 358 = 1.4 * 256, 102 = 0.4 * 256 */
+	{
+		uint32_t t = (uint32_t)((x - 1000) * 256 / 1000);
+
+		frac = (t * (358 - (t * 102 >> 8))) >> 8;
 		frac = frac > 255 ? 255 : frac;
 	}
 	return whole * 256 + frac;
@@ -231,14 +230,14 @@ bl_dcs_brightness_words(uint32_t raw, unsigned bytes, bool little_endian, unsign
 		length = 4;
 	} else if (bytes == 2) {
 		raw = raw > 0xffff ? 0xffff : raw;
-		b[0] = 3;                       /* word count, low byte */
-		b[1] = 0;                       /* ... high byte */
+		b[0] = 3;
+		b[1] = 0;
 		b[2] = (uint8_t)(channel << 6 | DSI_DT_DCS_LONG_WRITE);
 		b[3] = DSI_CMD_LAST | DSI_CMD_LONG;
 		b[4] = DCS_SET_DISPLAY_BRIGHTNESS;
 		b[5] = (uint8_t)(little_endian ? raw & 0xff : raw >> 8);
 		b[6] = (uint8_t)(little_endian ? raw >> 8 : raw & 0xff);
-		length = 7;                     /* padded with 0xff to 8 */
+		length = 7;
 	} else {
 		return 0;
 	}
@@ -253,4 +252,4 @@ bl_dcs_brightness_words(uint32_t raw, unsigned bytes, bool little_endian, unsign
 	return n;
 }
 
-#endif /* _HAKIOS_BACKLIGHT_CORE_H */
+#endif

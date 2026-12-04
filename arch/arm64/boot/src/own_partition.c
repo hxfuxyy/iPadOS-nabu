@@ -12,7 +12,7 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 
 	for (unsigned i = 0; i < sizeof(name); i++) {
 		if (bp->name[i] != name[i]) {
-			return 0;               /* another partition: nothing to say about it */
+			return 0;
 		}
 	}
 	if (BLOCK_DARWIN_LAST == 0 || BLOCK_DARWIN_LAST < BLOCK_DARWIN_FIRST) {
@@ -24,8 +24,6 @@ block_is_darwin(const efi_partition_info *info, const efi_block_io *bio, const s
 	} else if (info->start_lba != BLOCK_DARWIN_FIRST || info->end_lba != BLOCK_DARWIN_LAST) {
 		why = "it does not begin and end where it did";
 	} else if (bp->unit != 0) {
-		/* the first unit UEFI lists: this firmware's device paths say no logical unit number
-		 * (device_path_print finds no 3.19 node), so bp->lun is 0xff for every unit */
 		why = "it is not on the first logical unit";
 	} else if (bp->block_size != 4096 || bp->blocks != BLOCK_DARWIN_LAST - BLOCK_DARWIN_FIRST + 1) {
 		why = "its blocks are not what they were";

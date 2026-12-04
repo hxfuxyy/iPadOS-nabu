@@ -19,12 +19,12 @@
  * "oem dsu hfs"        install the next staged empty HFS+ package inside verified userdata_gsi
  */
 
-static efi_block_io *dsu_patch_data;     /* "oem dsu patch": the next download goes into the image */
+static efi_block_io *dsu_patch_data;
 static uint64_t dsu_patch_offset;
 
 /* "oem dsu hfs": consume exactly one ordinary fastboot stage download. */
 static int dsu_hfs_pending;
-int dsu_hfs_force;      /* "oem dsu hfs force": the volume there may be replaced (a dirty, still empty one) */
+int dsu_hfs_force;
 
 static void
 dsu_command(char *cmd)
@@ -48,11 +48,6 @@ dsu_command(char *cmd)
 		return;
 	}
 	if (starts_with(cmd, "oem dsu patch ")) {
-		/*
-		 * "oem dsu patch OFFSET" (hex): the next download (whole blocks, at most the download buffer)
-		 * replaces those bytes of the image on the storage -- and in the resident area, if the image
-		 * is loaded there.
-		 */
 		dsu_patch_offset = parse_number(cmd + 14, 16);
 		if (dsu_patch_offset >= dsu_bytes || dsu_patch_offset % data->media->block_size) {
 			fb_reply("FAIL", "bad offset");

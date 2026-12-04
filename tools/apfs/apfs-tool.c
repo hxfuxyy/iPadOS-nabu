@@ -148,7 +148,7 @@ host_parallel(void *ctx, uint32_t items, uint32_t workers,
 	return atomic_load(&hp.error);
 }
 
-static bool want_lock;                 /* the library under a lock, as in the kernel (walkers, cfrace) */
+static bool want_lock;
 static void host_locking(struct apfs_nx *nx);
 static void op_begin(void);
 static void op_end(void);
@@ -159,8 +159,8 @@ static void op_end(void);
  * Without it nothing refuses; --fail-after 0 refuses the very first block.
  */
 static bool want_write;
-static bool write_fails;                /* --fail-after was given; 0 of them is a failure too */
-static bool write_corrupts;             /* --corrupt-after: a device that lies about a write */
+static bool write_fails;
+static bool write_corrupts;
 static uint64_t write_fail_after;
 static uint64_t writes_done;
 
@@ -176,11 +176,6 @@ file_write(void *ctx, uint64_t off, const void *buf, size_t len)
 		return EIO;
 	}
 	if (write_corrupts && writes_done >= write_fail_after) {
-		/*
-		 * A device that says the write went through and puts something else on the
-		 * platter: the one failure no checking before the write can catch, and what the
-		 * read-back comparison in apfs_write.c is there for.
-		 */
 		copy = malloc(len);
 		if (copy == NULL) {
 			return EIO;
@@ -221,7 +216,7 @@ open_image(const char *path, struct apfs_nx *nx, struct apfs_vol *vol)
 	dev.ctx = (void *)(intptr_t)fd;
 	dev.size = (uint64_t)lseek(fd, 0, SEEK_END);
 	dev.read = file_read;
-	dev.read_data = file_read;      /* pread is as good without a lock as with one */
+	dev.read_data = file_read;
 	if (want_write) {
 		dev.write = file_write;
 	}
@@ -243,7 +238,6 @@ open_image(const char *path, struct apfs_nx *nx, struct apfs_vol *vol)
 		want_lock = true;
 	}
 	if (want_lock) {
-		/* handed over now, as the kernel's mount does; from here on every call is with the lock */
 		host_locking(nx);
 		op_begin();
 	}
@@ -479,7 +473,6 @@ cmd_cat(const char *path, const char *where)
 	{
 		uint64_t size = 0;
 
-		/* (a compressed file's size is in its decmpfs header, not its inode) */
 		if (apfs_inode_size(&vol, &ino, &size) == 0) {
 			ino.size = size;
 		}
@@ -518,7 +511,7 @@ cmd_cat(const char *path, const char *where)
  * (apfs_nx_reclaim). The same here, with a pthread mutex, so that it can be run under
  * ThreadSanitizer: op_begin/op_end are the kernel's apfs_lock/apfs_unlock.
  */
-static pthread_mutex_t host_lock;      /* error checking: unlocking one not held aborts, as the kernel panics */
+static pthread_mutex_t host_lock;
 static struct apfs_nx *host_nx;
 
 static void
@@ -600,13 +593,13 @@ host_locking(struct apfs_nx *nx)
 
 struct census {
 	struct apfs_vol *vol;
-	char            *path;          /* the directory being walked, with a trailing / */
+	char            *path;
 	size_t           path_len;
 	size_t           path_cap;
 	uint8_t         *buf;
 	long             max;
 	long             seen;
-	size_t           chunk;         /* how much each read asks for */
+	size_t           chunk;
 	bool             meta_only;
 	int              error;
 };
@@ -659,7 +652,6 @@ census_cb(void *ctx, const char *name, size_t name_len, uint64_t file_id, uint8_
 	if (cs->max > 0 && cs->seen >= cs->max) {
 		return EEXIST;
 	}
-	/* append "/name" to the path we are at */
 	while (cs->path_len + name_len + 2 > cs->path_cap) {
 		cs->path_cap *= 2;
 		cs->path = realloc(cs->path, cs->path_cap);
@@ -741,11 +733,6 @@ cmd_census(const char *path, const char *where, bool meta_only)
 	cs.vol = &vol;
 	cs.path_cap = 4096;
 	cs.path = malloc(cs.path_cap);
-	/*
-	 * APFS_TOOL_CHUNK: reads of another size than 64 KB (say 4096, or 12345 and 200000,
-	 * which never line up with a compressed file's 64 KB pieces), so that the roads through
-	 * apfs_read_file the census does not otherwise take are checked over a whole volume too.
-	 */
 	cs.chunk = 65536;
 	if (getenv("APFS_TOOL_CHUNK") != NULL) {
 		long c = strtol(getenv("APFS_TOOL_CHUNK"), NULL, 0);
@@ -821,7 +808,7 @@ static int pbusy;
 
 struct pwalker {
 	struct apfs_vol *vol;
-	const char      *dir;           /* the directory being walked */
+	const char      *dir;
 	uint8_t         *buf;
 	size_t           chunk;
 	bool             meta_only;
@@ -1008,8 +995,8 @@ struct cf_file {
 	uint64_t           id;
 	struct apfs_inode  ino;
 	uint64_t           size;
-	uint64_t           want;        /* the hash on one thread */
-	struct apfs_cfile  cf;          /* shared by the threads, touched with the lock held */
+	uint64_t           want;
+	struct apfs_cfile  cf;
 };
 
 static struct cf_file *cf_files;
@@ -1123,7 +1110,7 @@ cmd_cfrace(const char *path, int n, int rounds)
 	fprintf(stderr, "apfs-tool: cfrace: %zu compressed files of 192 KB or more, %d threads, %d rounds\n", cf_nfiles,
 	    n, rounds);
 	if (nx.parallel == NULL) {
-		nx.parallel = host_parallel;    /* read-ahead needs helpers to spare */
+		nx.parallel = host_parallel;
 		nx.parallel_max = 4;
 	}
 	for (int r = 0; r < rounds; r++) {
@@ -1143,7 +1130,6 @@ cmd_cfrace(const char *path, int n, int rounds)
 	fprintf(stderr, "apfs-tool: cfrace: %u reads, %u different; metadata read without the lock %" PRIu64
 	    " times, %" PRIu64 " of them already in; read ahead %" PRIu64 " times\n", atomic_load(&cf_reads),
 	    atomic_load(&cf_bad), nx.unlocked_fills, nx.fill_races, nx.ra_batches);
-	/* all given back, so that a leak checker sees only what the library lost */
 	for (size_t i = 0; i < cf_nfiles; i++) {
 		apfs_cfile_fini(&cf_files[i].cf);
 	}

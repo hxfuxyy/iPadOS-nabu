@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define KERNEL 1                        /* (the kernel's half of sys/board/audio.h) */
+#define KERNEL 1
 #include "board/guard.c"
 
 static int failures;
@@ -19,14 +19,14 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 #define RATE            48000
-#define PERIOD          960             /* the feeder's: 20 ms */
+#define PERIOD          960
 #define FULL            32767
 
 /* limits as fractions of a full-scale square wave's power, and of full scale: 10^(-dB/10), 10^(-dB/20) */
 #define MINUS_6_DB      0.251189
 #define MINUS_9_DB      0.125893
 #define MINUS_12_DB     0.063096
-#define PEAK_CEILING    23198           /* 3 dB under full scale */
+#define PEAK_CEILING    23198
 
 /* a sine without the maths library: the cosine of the step by its series, then a rotation */
 static struct { double s, c, step_s, step_c; } tone;
@@ -54,7 +54,7 @@ static double
 next(void)
 {
 	double s = tone.s * tone.step_c + tone.c * tone.step_s, c = tone.c * tone.step_c - tone.s * tone.step_s;
-	double norm = 1.5 - 0.5 * (s * s + c * c);      /* (kept on the circle) */
+	double norm = 1.5 - 0.5 * (s * s + c * c);
 
 	tone.s = s * norm;
 	tone.c = c * norm;
@@ -181,7 +181,7 @@ static void
 amplifiers_off(void)
 {
 	tone_of(1000);
-	play(FULL, 5);                          /* (the guard starts silent: the amplifiers are off) */
+	play(FULL, 5);
 	hakios_guard_take_report(&report);
 	CHECK(report.rms == 0 && report.fast == 0 && report.slow == 0 && report.least_gain == ONE, "nothing reached a speaker");
 	hakios_guard_attenuation(0);
@@ -238,11 +238,10 @@ gain_is_limited_not_clipped(void)
 	hakios_guard_configure(true, 12 * 8);
 	hakios_guard_attenuation(0);
 	tone_of(1000);
-	play(820, 2);                           /* 32 dB under full scale */
+	play(820, 2);
 	CHECK(peak_out >= 3210 && peak_out <= 3300, "12 dB more: %d comes out at %d", 820, peak_out);
 	play(FULL, 1);
 	CHECK(peak_ever <= PEAK_CEILING, "a sample of %d is over the peak limit", peak_ever);
-	/* a clipped sine sits at one value for many samples running; a limited one does not */
 	for (int f = 0; f < PERIOD; f++) {
 		frames[2 * f] = frames[2 * f + 1] = (int16_t)(next() * FULL);
 	}
@@ -284,13 +283,12 @@ amplifiers_turned_down(void)
 {
 	hakios_guard_attenuation(12 * 8);
 	tone_of(1000);
-	play(28000, 20);                        /* (so that the filter's ringing at the start stays under full scale) */
+	play(28000, 20);
 	hakios_guard_take_report(&report);
 	CHECK(report.least_gain == ONE && report.limited_frames == 0, "a tone near full scale 12 dB down is under every limit");
 	CHECK(peak_out >= 27900 && peak_out <= 28010, "... and comes out whole: %d", peak_out);
 	hakios_guard_attenuation(8);
 	play(FULL, 1);
-	/* 1 dB down: the peak limit is 2 dB under full scale for the samples */
 	CHECK(peak_out <= 26030 && peak_out >= 25000, "1 dB down, the peaks are held 2 dB under full scale: %d", peak_out);
 }
 
@@ -344,7 +342,6 @@ decibels(void)
 	    hakios_guard_decibels(ONE / 1000));
 	CHECK(hakios_guard_decibels(1) <= -902 && hakios_guard_decibels(1) >= -904, "the smallest is -90.3 dB: %d", hakios_guard_decibels(1));
 	CHECK(hakios_guard_decibels(0) == -999, "nothing is said as -99.9 dB");
-	/* the table of attenuations the limits are computed from: 6 dB is a half, to a part in a thousand */
 	CHECK(amplitude(48) > ONE / 2 && amplitude(48) < ONE / 2 + ONE / 400, "6 dB down is %llu", (unsigned long long)amplitude(48));
 	CHECK(amplitude(0) == ONE && amplitude(160) > ONE / 10 - ONE / 2000 && amplitude(160) < ONE / 10 + ONE / 2000, "20 dB down is a tenth: %llu",
 	    (unsigned long long)amplitude(160));

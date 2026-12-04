@@ -23,18 +23,18 @@ static const uint32_t osm_base[3] = { 0x18323000, 0x18325800, 0x18327800 };
 static bool osm_model;
 static unsigned osm_disabled;
 
-static uint32_t sensor[2][16];          /* status words */
-static uint32_t perf[3];                /* each group's row */
-static uint32_t lmh[3];                 /* each group's DOMAIN_STATE: what the hardware allows, times 19.2 MHz */
-static char tl_lines[8192];             /* the "tl:" lines the driver wrote */
+static uint32_t sensor[2][16];
+static uint32_t perf[3];
+static uint32_t lmh[3];
+static char tl_lines[8192];
 static unsigned writes, foreign;
-static unsigned same_again;             /* writes of the row a group already had */
-static unsigned between[2][16];         /* a sensor caught between two readings: this many reads in a row give none */
+static unsigned same_again;
+static unsigned between[2][16];
 static unsigned asked[2][16];
 static volatile uint32_t cap = 1000;
 
 /* the frequency table: 300 MHz (alternate source), then multiples of 19.2 MHz, then the last again */
-static const uint32_t table_mult[ROWS] = { 0, 30, 40, 53, 65, 78, 89, 94, 100 };   /* 576 ... 1920 MHz */
+static const uint32_t table_mult[ROWS] = { 0, 30, 40, 53, 65, 78, 89, 94, 100 };
 
 static void
 temperature(unsigned controller, unsigned which, int tenths)
@@ -54,7 +54,6 @@ hakios_test_rd(vm_offset_t a)
 			if (a < base + 0xa0 || a >= base + 0xe0) {
 				return 0;
 			}
-			/* (of every between + 1 reads the last has the reading) */
 			if (between[c][which] != 0 && asked[c][which]++ % (between[c][which] + 1) != between[c][which]) {
 				return 0;
 			}
@@ -83,7 +82,7 @@ hakios_test_rd(vm_offset_t a)
 			return (row == 2 || row == 8 ? 1u : 7u) << 16 |
 			       (row ? 1u << 30 | (row == 8 ? 154 : table_mult[row]) : 0);
 		}
-		foreign++;                   /* includes EPSS offsets: never read on OSM */
+		foreign++;
 		return 0;
 	}
 	if (a >= EPSS && a < EPSS + 0x3000) {
@@ -191,13 +190,13 @@ phone(int tenths)
 	board = "phone-cmd";
 	for (unsigned c = 0; c < 2; c++) {
 		for (unsigned s = 0; s < 16; s++) {
-			sensor[c][s] = 0;               /* not wired up */
+			sensor[c][s] = 0;
 		}
 	}
 	temperature(0, 3, tenths);
 	temperature(1, 1, tenths - 50);
 	perf[0] = perf[1] = perf[2] = ROWS - 1;      /* (cpufreq=1 has raised them) */
-	lmh[0] = lmh[1] = lmh[2] = 100;             /* the hardware allows the top row: cool */
+	lmh[0] = lmh[1] = lmh[2] = 100;
 }
 
 /* with no boot-arg it looks: the hottest read, a line a look with what the hardware allows, nothing written */
@@ -233,7 +232,7 @@ throttled_by_the_hardware(void)
 {
 	phone(600);
 	temperature(1, 5, 820);
-	lmh[1] = 63;                            /* 1209.6 MHz */
+	lmh[1] = 63;
 	boot_args = "thermal=1 th_period_ms=100";
 	hakios_thermal_init();
 	WAIT_FOR(strstr(tl_lines, "limit") != NULL, 1000);
@@ -267,15 +266,13 @@ heat_and_cool(void)
 	phone(720);
 	WAIT_FOR(get("step") >= 2, 2000);
 	CHECK(perf[0] <= ROWS - 3 && perf[0] >= 3, "a step a look: row %u", perf[0]);
-	/* (the step is counted, then the groups' rows and the panel's limit follow it: waited for all of them) */
 	WAIT_FOR(get("step") == 5 && perf[0] == 3 && perf[1] == 4 && perf[2] == 4 && cap == 600, 3000);
 	CHECK(perf[0] == 3 && perf[1] == 4 && perf[2] == 4, "at the floors: %u %u %u", perf[0], perf[1], perf[2]);
 	CHECK(cap == 600, "the panel held back too: %u", cap);
 	WAIT_FOR(logged("held back 5 of 5 (rows 3 4 4)"), 1000);
 	CHECK(logged("thermal: 72.0 C: held back 1 of 5 (rows 7 7 7)") && logged("held back 5 of 5 (rows 3 4 4)"), "each step is said: %s", log_text);
-	/* the two groups whose floor is a row higher are at it one step before the first: not written again */
 	CHECK(writes == 5 + 4 + 4 && same_again == 0, "a group is written when its row changes: %u writes, %u of the row it had", writes, same_again);
-	phone(660);                            /* between clear and trip */
+	phone(660);
 	usleep(500000);
 	CHECK(get("step") == 5, "held: %u", get("step"));
 	phone(550);
@@ -448,13 +445,13 @@ never_raises(void)
 static void
 sensor_between_readings(void)
 {
-	phone(900);                             /* the hottest is 90.0 C, the other 85.0 C */
-	between[0][3] = 3;                      /* the hottest answers every fourth time it is asked */
+	phone(900);
+	between[0][3] = 3;
 	boot_args = "thermal=1 th_period_ms=100";
 	hakios_thermal_init();
 	usleep(500000);
 	CHECK((int32_t)get("hottest") == 900, "the hottest is still seen: %d", (int32_t)get("hottest"));
-	between[0][3] = 5;                      /* ... and one that does not answer in four tries is left out that time */
+	between[0][3] = 5;
 	WAIT_FOR((int32_t)get("hottest") == 850, 2000);
 	CHECK((int32_t)get("hottest") == 850, "the other sensor's reading then: %d", (int32_t)get("hottest"));
 	CHECK(writes == 0 && foreign == 0, "looking only");
@@ -469,7 +466,7 @@ silent_sensors(void)
 	WAIT_FOR(get("step") >= 3, 2000);
 	for (unsigned c = 0; c < 2; c++) {
 		for (unsigned s = 0; s < 16; s++) {
-			sensor[c][s] = s & 1 ? (1u << 21) | 0x7ff : 0;     /* nonsense or nothing */
+			sensor[c][s] = s & 1 ? (1u << 21) | 0x7ff : 0;
 		}
 	}
 	WAIT_FOR(get("step") == 0 && (int32_t)get("hottest") == TH_NONE, 3000);

@@ -44,8 +44,7 @@ dsu_legacy_parse(const uint8_t *p, uint64_t room, uint64_t userdata_sectors)
 			const uint8_t *ex = t + eo + (uint64_t)(first + x) * es;
 			uint64_t count = dsu_u64(ex), sector = dsu_u64(ex + 12);
 
-			/* (not "sector + count > userdata_sectors": a start or a length near 2^64 makes that sum small) */
-			if (*(const uint32_t *)(ex + 8) != 0 /* linear */ || count > userdata_sectors || sector > userdata_sectors - count) {
+			if (*(const uint32_t *)(ex + 8) != 0  || count > userdata_sectors || sector > userdata_sectors - count) {
 				return dsu_bad("legacy system extent type/bounds", (uint64_t)(ex-p), sector, count, userdata_sectors, dsu_u32(ex+8));
 			}
 			dsu_extent[x].sector = sector;
@@ -80,7 +79,7 @@ dsu_find_legacy(efi_block_io **userdata_out)
 			print("dsu: metadata read failed at %x\n", at);
 			return 0;
 		}
-		/* only blocks in the first part of the window start a copy: the last 64 KB are read again next time */
+
 		for (uint64_t b = 0; b + 4096 <= n && (b < chunk - 64 * 1024 || at + n == meta_bytes); b += 4096) {
 			if (*(const uint32_t *)(ufs_buffer + b) != LP_GEOMETRY_MAGIC)
 				continue;

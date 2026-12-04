@@ -54,7 +54,7 @@
 
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 
-#define CACHE_BASE 0x180000000UL                /* where the cache was built to be, before the slide */
+#define CACHE_BASE 0x180000000UL
 #define HAKIOS_GL "/hakios/lib/libhakios-gl.dylib"
 
 static uintptr_t slide;
@@ -88,7 +88,6 @@ replace_virtual(const char *what, uintptr_t slot, uintptr_t expected, void *repl
 		say("hakios: %s: found %#lx, expected %#lx; left alone\n", what, *entry - slide, expected);
 		return NULL;
 	}
-	/* the tables are in read-only memory shared by every process: get a private writable copy of the page */
 	kr = vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
 	if (kr != KERN_SUCCESS) {
 		say("hakios: %s: cannot make the table writable (%d)\n", what, kr);
@@ -102,8 +101,8 @@ replace_virtual(const char *what, uintptr_t slot, uintptr_t expected, void *repl
 
 /* ---- backboardd: CA::WindowServer ------------------------------------------------------------ */
 
-#define VT_APPLE_CLCD_DISPLAY   0x1d5b44520UL   /* vtable for CA::WindowServer::AppleCLCDDisplay */
-#define VT_EAGL_SERVER          0x1d5b45c58UL   /* vtable for CA::WindowServer::EAGLServer */
+#define VT_APPLE_CLCD_DISPLAY   0x1d5b44520UL
+#define VT_EAGL_SERVER          0x1d5b45c58UL
 #define VSLOT(vtable, offset)   ((vtable) + 0x10 + (offset))
 
 #ifdef HAKIOS_CA_IOMFB
@@ -140,7 +139,7 @@ did_set_mode_120(void *server)
 static void
 install_iomfb_vsync(void)
 {
-	const uintptr_t tables[] = { 0x1e22584b8UL, 0x1e2258720UL }; /* IOMFBServer, AccelServer */
+	const uintptr_t tables[] = { 0x1e22584b8UL, 0x1e2258720UL };
 	for (unsigned i = 0; i < sizeof(tables) / sizeof(tables[0]); i++) {
 		void *transition = replace_virtual("IOMFB display transition", VSLOT(tables[i], 0xd0),
 		    0x184367e00UL, display_transition_120);
@@ -195,7 +194,6 @@ my_ignore_update_p(void *display, void *update)
 
 	if (ignore != last_ignore || calls_ignore < 3) {
 #ifdef HAKIOS_CA_IOMFB
-		/* The old AppleCLCDDisplay/Update diagnostic offsets are not IOMFB's layout. */
 		say("hakios: ignore_update_p -> %d (call %u)\n", ignore, calls_ignore);
 #else
 		uint64_t *q = (uint64_t *)((char *)display + 0x220);
@@ -288,10 +286,10 @@ my_render_update(void *server, void *update, unsigned *flags)
  * (The last of the ninety, "cst", is not asked about: the OpenGL ES renderer draws it with no
  * program at all. The lock screen's wallpaper goes that way; see plain_draw_begin() in eagl.c.)
  */
-#define VT_GLES_CONTEXT         0x1d5b3b540UL   /* vtable for CA::OGL::GLESContext */
+#define VT_GLES_CONTEXT         0x1d5b3b540UL
 
-static int gl_loaded;                           /* CoreAnimation draws with OpenGL ES (opengl_es() below) */
-static void (*gl_function_refused)(unsigned function);  /* our OpenGL ES library keeps count (eagl.c, the census) */
+static int gl_loaded;
+static void (*gl_function_refused)(unsigned function);
 static int (*orig_function_supported)(void *context);
 
 /*
@@ -329,11 +327,6 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
 		pc = (uintptr_t)__darwin_arm_thread_state64_get_pc(context->uc_mcontext->__ss);
 		lr = (uintptr_t)__darwin_arm_thread_state64_get_lr(context->uc_mcontext->__ss);
 	}
-	/*
-	 * And who called, by walking the frame pointers: on arm64 each frame holds the previous one
-	 * at [fp] and its return address at [fp + 8]. The crash itself is usually in a library
-	 * function -- strdup of a null name, say -- and the frame that matters is two or three up.
-	 */
 	char frames[8 * 20 + 1] = "";
 	size_t used = 0;
 	uintptr_t fp = context != NULL && context->uc_mcontext != NULL ? (uintptr_t)__darwin_arm_thread_state64_get_fp(context->uc_mcontext->__ss) : 0;
@@ -345,7 +338,7 @@ say_the_fault(int signal_number, siginfo_t *info, void *context_in)
 			break;
 		}
 		used += (size_t)snprintf(frames + used, sizeof(frames) - used, " %#lx", ret - slide);
-		fp = next > fp ? next : 0;      /* the chain only ever goes up the stack */
+		fp = next > fp ? next : 0;
 	}
 	say("hakios: signal %d at %p, pc %#lx, lr %#lx, called from%s (unslid)\n", signal_number,
 	    info != NULL ? info->si_addr : NULL, pc - slide, lr - slide, frames);
@@ -363,9 +356,6 @@ watch_for_faults(void)
 	action.sa_flags = SA_SIGINFO | SA_RESETHAND;
 	sigaction(SIGSEGV, &action, NULL);
 	sigaction(SIGBUS, &action, NULL);
-	/* An Objective-C exception that nobody catches ends in abort(), not in a fault, and a program
-	   that dies that way says nothing at all here -- a run that restarted a daemon 31 times was
-	   silent until these three were watched as well. */
 	sigaction(SIGABRT, &action, NULL);
 	sigaction(SIGILL, &action, NULL);
 	sigaction(SIGTRAP, &action, NULL);
@@ -428,7 +418,6 @@ give_the_renderer_a_shader(unsigned function, const char *source)
 		say("hakios: CoreAnimation's function %u has a shader of its own; left alone\n", function);
 		return;
 	}
-	/* the table is read-only memory shared by every process: a private writable copy of the page */
 	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
 	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
 		say("hakios: CoreAnimation's function %u: cannot make the table of shaders writable\n", function);
@@ -489,8 +478,6 @@ my_compile_shader(void *context, const char *source)
 {
 	static unsigned told, seen;
 
-	/* that it is called at all is worth one line, because a renderer that compiles nothing here
-	   would mean the text is assembled and compiled somewhere this table does not reach */
 	if (seen++ == 0) {
 		say("hakios: CoreAnimation compiles its shaders through the table (the first of them, %zu characters)\n",
 		    source != NULL ? strlen(source) : 0);
@@ -611,8 +598,8 @@ my_function_uniform(void *context, unsigned index, size_t components, size_t cou
  * Metal road deliberately -- which needs QuartzCore's default.metallib in the image first, or this
  * same assertion comes back.
  */
-#define MTL_DEVICE_ARRAY        0x1e1efe9a0UL   /* Metal's static NSMutableArray *_deviceArray */
-#define CA_DETECT_DISPLAYS      0x1884da264UL   /* -[CAWindowServer _detectDisplays] */
+#define MTL_DEVICE_ARRAY        0x1e1efe9a0UL
+#define CA_DETECT_DISPLAYS      0x1884da264UL
 
 extern id objc_retain(id object);
 
@@ -786,7 +773,7 @@ typedef struct __IOHIDServiceClient *IOHIDServiceClientRef;
 
 /* IOHIDVirtualServiceClientCallbacksV2 */
 struct virtual_service_callbacks {
-	uint64_t version;               /* 2 */
+	uint64_t version;
 	void (*notification)(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type, CFDictionaryRef property);
 	Boolean (*setProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key, CFTypeRef value);
 	CFTypeRef (*copyProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key);
@@ -812,21 +799,21 @@ extern IOHIDEventRef IOHIDEventCreateKeyboardEvent(CFAllocatorRef allocator, uin
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
 extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
 
-#define HID_CLIENT_SIMPLE               4       /* a client that only sends */
-#define HID_CLIENT_RATE_CONTROLLED      3       /* what IOHIDEventSystemClientCreate() makes */
+#define HID_CLIENT_SIMPLE               4
+#define HID_CLIENT_RATE_CONTROLLED      3
 #define HID_PAGE_DIGITIZER              0x0d
 #define HID_USAGE_TOUCH_SCREEN          0x04
 #define HID_PAGE_CONSUMER               0x0c
 #define HID_USAGE_CONSUMER_CONTROL      0x01
-#define HID_USAGE_POWER                 0x30    /* the lock button */
-#define HID_USAGE_MENU                  0x40    /* the home button */
+#define HID_USAGE_POWER                 0x30
+#define HID_USAGE_MENU                  0x40
 #define HID_USAGE_VOLUME_UP             0xe9
 #define HID_USAGE_VOLUME_DOWN           0xea
-#define DIGITIZER_HAND                  3       /* kIOHIDDigitizerTransducerTypeHand */
-#define DIGITIZER_RANGE                 0x1     /* event mask: what has changed */
+#define DIGITIZER_HAND                  3
+#define DIGITIZER_RANGE                 0x1
 #define DIGITIZER_TOUCH                 0x2
 #define DIGITIZER_POSITION              0x4
-#define DIGITIZER_FROM_EDGE_TIP         0x800   /* not a change: this finger came in over an edge of the screen */
+#define DIGITIZER_FROM_EDGE_TIP         0x800
 #define FIELD_IS_BUILT_IN               0x4
 #define FIELD_DIGITIZER_DISPLAY_INTEGRATED 0xb0019
 
@@ -841,7 +828,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
  */
 #define EDGE_SIDE       (16.0 / 375)
 #define EDGE_TOP        (16.0 / 812)
-#define EDGE_BOTTOM     (34.0 / 812)    /* the strip below the applications' content, where the home bar is */
+#define EDGE_BOTTOM     (34.0 / 812)
 
 static struct {
 	bool touching, edge;
@@ -860,7 +847,7 @@ static bool sleep_key;
 struct service {
 	CFMutableDictionaryRef properties;
 	volatile bool opened;
-	volatile long long report_interval;     /* "ReportInterval" set by locationd (microseconds; -1 = unset) */
+	volatile long long report_interval;
 };
 
 /* The properties of a service of ours; the event server asks for them one at a time. */
@@ -903,7 +890,6 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	char name[96] = "?", text[160] = "?";
 	CFStringRef description;
 
-	/* the last thing the event server does when it opens a service; see make_service() */
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)) {
 		((struct service *)refcon)->opened = true;
@@ -983,9 +969,6 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
-	/* Advertise Telephony / Phone alongside Consumer Control for backboardd's
-	 * button collection matching (tablet qualification pending). Events remain Consumer Power 0x30;
-	 * do not send a second key event on the Telephony page. */
 	if (sleep_key && !display && page == HID_PAGE_CONSUMER) {
 		CFMutableDictionaryRef phone = CFDictionaryCreateMutable(NULL, 0,
 		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -1014,14 +997,12 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	if (display) {
 		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
 	}
-	/* (the dictionary holds what it was given: these references are let go) */
 	CFRelease(name);
 	CFRelease(page_number);
 	CFRelease(usage_number);
 	CFRelease(zero);
 	CFRelease(pairs);
 	CFRelease(pair);
-	/* the dictionary stays: it is what service_copy_property() answers from */
 	made->properties = properties;
 	made->report_interval = -1;
 	if (kept != NULL) {
@@ -1161,7 +1142,7 @@ input_thread(__unused void *arg)
 	IOHIDEventSystemClientRef client = NULL;
 	IOHIDServiceClientRef screen = NULL, buttons = NULL;
 	struct hakios_touch t;
-	unsigned count = 0, waking = 0;         /* waking: the fingers whose touch went into waking the display */
+	unsigned count = 0, waking = 0;
 	bool lock_held = false;
 	int device;
 
@@ -1188,9 +1169,8 @@ input_thread(__unused void *arg)
 		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
 		return NULL;
 	}
-	sleep(3);                       /* let backboardd get as far as starting its event server */
+	sleep(3);
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
-		/* this waits until the server (this very program) answers */
 		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
 		if (client == NULL) {
 			say("hakios: input: no HID client of type %d\n", types[i]);
@@ -1207,7 +1187,7 @@ input_thread(__unused void *arg)
 		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
-	dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
+	dispatch_semaphore_signal(input_services_made);
 	if (screen == NULL) {
 		return NULL;
 	}
@@ -1229,10 +1209,6 @@ input_thread(__unused void *arg)
 				send_button(buttons, &t);
 			}
 		} else if (t.type == HAKIOS_TOUCH_DOWN && !sleep_key && (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL) {
-			/*
-			 * The display is off and a tap is to wake it. The lock button is what wakes it here:
-			 * press it for the finger, and keep the rest of this touch to ourselves.
-			 */
 			struct hakios_touch press = { .time = t.time, .type = HAKIOS_BUTTON_DOWN, .finger = HAKIOS_BUTTON_LOCK };
 
 			send_button(buttons, &press);
@@ -1315,7 +1291,7 @@ opengl_es(void)
 	int wanted = -1, told = 0;
 
 	if (access(HAKIOS_GL, R_OK) != 0) {
-		return;                                 /* (an image built without it) */
+		return;
 	}
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 		functions_said_yes(arguments);
@@ -1475,7 +1451,6 @@ dc_report(void *unused)
 
 		sleep(5);
 		lost = atomic_exchange(&dc_lost, 0);
-		/* the eight call sites asked most, each taken out of the running as it is said */
 		uint32_t counts[DC_SLOTS];
 
 		for (unsigned i = 0; i < DC_SLOTS; i++) {
@@ -1563,8 +1538,6 @@ ds_sampler(void *unused)
 	if (dladdr((const void *)(uintptr_t)ptrauth_strip((void *)&dladdr, ptrauth_key_function_pointer), &me) && me.dli_fbase != NULL) {
 		text_range((const struct mach_header_64 *)me.dli_fbase, &llo, &lhi);
 	}
-	/* (libsystem_trace and libsystem_asl as well: dyld was found working for syslog's os_log shim, and the code that
-	 * asks is the caller of syslog, two libraries further out) */
 	if (dladdr((const void *)(uintptr_t)ptrauth_strip((void *)&os_log_type_enabled, ptrauth_key_function_pointer), &trace) &&
 	    trace.dli_fbase != NULL) {
 		text_range((const struct mach_header_64 *)trace.dli_fbase, &tlo, &thi);
@@ -1650,7 +1623,6 @@ ds_sampler(void *unused)
 		if (++ticks % 5000 != 0) {
 			continue;
 		}
-		/* every five thousand looks (some five seconds and more): the callers dyld was found working for */
 		say("hakios: dyldcount: %u threads seen running or waiting, %u of them inside dyld (%u callers past %u)\n",
 		    ds_samples, ds_in_dyld, ds_lost, DS_SLOTS);
 		for (unsigned k = 0; k < 10; k++) {
@@ -1722,7 +1694,7 @@ static struct {
 static struct {
 	mach_port_name_t port;
 	uint64_t cpu;
-	unsigned changed, seen;         /* (seen: the last look that found it; a thread gone is let go, its slot reused) */
+	unsigned changed, seen;
 } ws_threads[WS_THREADS];
 
 static void
@@ -1742,7 +1714,7 @@ ws_frame(char *out, size_t size, uintptr_t address, uintptr_t cache, size_t cach
 	}
 }
 
-static mach_port_t ws_main;            /* the process's main thread: its outer frames kept, as CoreAnimation's are */
+static mach_port_t ws_main;
 
 /*
  * waitstack=sb: SpringBoard's main thread through each turn of its run loop that lasts over WS_TURN_MS -- what a tap
@@ -1754,14 +1726,14 @@ static mach_port_t ws_main;            /* the process's main thread: its outer f
 #define WS_TURN_MS 30
 #define WS_TURN_SLOTS 2048
 static bool ws_turn_on;                         /* waitstack=sb */
-static uintptr_t ws_main_lo, ws_main_hi;        /* the main thread's stack */
-static volatile uint64_t ws_turn_woke;          /* mach time the main run loop woke; 0 while it waits */
-static volatile uint32_t ws_turns;              /* turns ended */
+static uintptr_t ws_main_lo, ws_main_hi;
+static volatile uint64_t ws_turn_woke;
+static volatile uint32_t ws_turns;
 static struct {
 	uintptr_t pc;
 	uint32_t count, depth;
 } ws_turn_pc[WS_TURN_SLOTS], ws_turn_leaf[WS_TURN_SLOTS];
-static uint32_t ws_turn_samples, ws_turn_of;    /* samples of the turn being profiled; ws_turns + 1 at its start */
+static uint32_t ws_turn_samples, ws_turn_of;
 static uint64_t ws_turn_from;
 /* the main thread's processor time (us) and the time (mach) at the turn's first and last samples: busy, or waiting
  * for a core, or for something else */
@@ -1816,7 +1788,6 @@ ws_turn_say(uintptr_t cache, size_t cache_length)
 	    (unsigned long long)((mach_absolute_time() - ws_turn_from) * tb.numer / tb.denom / 1000000),
 	    (unsigned long long)((ws_turn_at[1] - ws_turn_at[0]) * tb.numer / tb.denom / 1000000),
 	    (unsigned long long)((ws_turn_cpu[1] - ws_turn_cpu[0]) / 1000));
-	/* the shared path, from the outermost in */
 	used = (size_t)snprintf(line, sizeof(line), "hakios: sbturn path:");
 	for (uint32_t d = 0; d < 64; d++) {
 		for (unsigned i = 0; i < WS_TURN_SLOTS; i++) {
@@ -1830,12 +1801,11 @@ ws_turn_say(uintptr_t cache, size_t cache_length)
 			ws_frame(line + used, sizeof(line) - used, ws_turn_pc[i].pc, cache, cache_length);
 			used += strlen(line + used);
 			used += (size_t)snprintf(line + used, sizeof(line) - used, ":%u", ws_turn_pc[i].count);
-			ws_turn_pc[i].count = 0;   /* (said) */
+			ws_turn_pc[i].count = 0;
 		}
 	}
 	snprintf(line + used, sizeof(line) - used, "\n");
 	write(2, line, strlen(line));
-	/* below it: the addresses seen most often, then the innermost frames */
 	for (int leaf = 0; leaf < 2; leaf++) {
 		__typeof__(ws_turn_pc[0]) *table = leaf ? ws_turn_leaf : ws_turn_pc;
 
@@ -1999,12 +1969,9 @@ ws_sampler(void *unused)
 					if ((strncmp(ext.pth_name, "com.apple.coreanim", 18) == 0 || threads[t] == ws_main) && n > WS_DEPTH) {
 						uint32_t before = 0;
 						vm_size_t read = 0;
-						/* in a system call (the instruction before the pc an svc): where it waits; running: anywhere, 2 */
 						const bool waiting = vm_read_overwrite(mach_task_self(), (vm_address_t)(all[0] - 4), 4,
 						    (vm_address_t)(uintptr_t)&before, &read) == KERN_SUCCESS && read == 4 && before == 0xd4001001u;
 
-						/* waiting: its ten innermost frames (who asked for the lock or the message), then the
-						 * outermost nine; running: only where in the run loop */
 						const unsigned inner = waiting ? 10 : 0;
 
 						if (!waiting) {
@@ -2055,7 +2022,7 @@ ws_sampler(void *unused)
 		}
 		mach_port_deallocate(mach_task_self(), self);
 		if (ws_turn_samples != 0 && ws_turn_of != ws_turns + 1) {
-			ws_turn_say(cache, cache_length);   /* (the long turn is over) */
+			ws_turn_say(cache, cache_length);
 		}
 		if (ticks % 2500 != 0) {
 			continue;
@@ -2102,7 +2069,7 @@ wait_stack_start(const char *arguments)
 	if (strstr(arguments, "waitstack=1") == NULL) {
 		return;
 	}
-	ws_main = mach_thread_self();   /* (called from the constructor, on the main thread) */
+	ws_main = mach_thread_self();
 	if (pthread_create(&thread, NULL, ws_sampler, NULL) == 0) {
 		pthread_detach(thread);
 	}
@@ -2128,7 +2095,7 @@ hakios_init(void)
 		/* boot-arg waitstack=sb: the sampler in SpringBoard instead (its image made with WAITSTACK_SB=1, root26-darwin.sh),
 		 * and its main thread's long run loop turns profiled (ws_turn_say) */
 		if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0 && strstr(arguments, "waitstack=sb") != NULL) {
-			const pthread_t me = pthread_self();   /* (the constructor runs on the main thread) */
+			const pthread_t me = pthread_self();
 
 			ws_main_hi = (uintptr_t)pthread_get_stackaddr_np(me);
 			ws_main_lo = ws_main_hi - pthread_get_stacksize_np(me);
@@ -2163,8 +2130,6 @@ hakios_init(void)
 			say("hakios: ca_vbl=1: CoreAnimation is to take the display driver's refresh notifications\n");
 		}
 #ifdef HAKIOS_CA_IOMFB
-		/* 24B119 AppleInternalDisplay::heartbeat_rate reads this before using the
-		 * fixed interval from IOMFBDisplayRefresh. caenv can override it below. */
 		if (boot_arg_is(arguments, "fb_hz", "120") && setenv("CA_HEARTBEAT_RATE", "120", 0) == 0) {
 			say("hakios: window server heartbeat CA_HEARTBEAT_RATE=%s (fb_hz=120)\n",
 			    getenv("CA_HEARTBEAT_RATE"));
@@ -2197,13 +2162,6 @@ hakios_init(void)
 		}
 		opengl_es();
 		window_server_fixes();
-		/*
-		 * brightness_fixes() is not used for now: with it backboardd no longer took our touch
-		 * screen service for its own ("still waiting for a main screen digitizer"), whether the
-		 * service was made before or after the touch processing starts. (Most likely it only
-		 * moved the start of the event server onto the moment make_service() now knows how to
-		 * survive; not tried again since, and until it is, the five seconds stay.)
-		 */
 		input_start();
 	} else if (strncmp(name, "containermanagerd", 17) == 0) {
 		container_manager_fixes();

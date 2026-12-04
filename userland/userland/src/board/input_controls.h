@@ -49,12 +49,6 @@ orientation_start(void)
 		return;
 	}
 
-	/*
-	 * iPadOS 27.2 (24B119) backboardd's HID delegate calls this singleton
-	 * with change source 2. The manager applies orientation-lock policy and
-	 * notifies the normal subscribers, which build device-orientation HID
-	 * events where needed. The input to the manager is a device enum.
-	 */
 	Class cls = objc_getClass("BKOrientationManager");
 	SEL shared = sel_registerName("sharedInstance");
 	SEL update = sel_registerName("updateDeviceOrientation:changeSource:");

@@ -68,31 +68,31 @@ extern int hakios_scmi_perf_set(unsigned domain, uint32_t level);
 
 /* ---- what differs between devices: the board's data (board/board.h) -------------------------------- */
 
-#define TH_CONTROLLERS          HAKIOS_TSENS_MAX        /* a SoC has up to so many TSENS controllers ... */
-#define TH_SENSORS              16              /* ... of up to 16 sensors each */
-#define TH_DOMAINS              HAKIOS_CPU_GROUPS       /* the groups of cores, at most (the board says how many) */
+#define TH_CONTROLLERS          HAKIOS_TSENS_MAX
+#define TH_SENSORS              16
+#define TH_DOMAINS              HAKIOS_CPU_GROUPS
 
 #define TSENS_STATUS(sensor)    (0xa0 + 4 * (sensor))
-#define EPSS_DOMAIN_STATE       0x20            /* [7:0]: the frequency the hardware allows now, times 19.2 MHz (LMh) */
+#define EPSS_DOMAIN_STATE       0x20
 #define EPSS_FREQ_TABLE         0x100
 #define EPSS_TABLE_ROWS         40
-#define OSM_FREQ_TABLE          0x110           /* 32 bytes per row, cpufreq-hw v1 */
-#define OSM_CURRENT_VOTE        0x704           /* [9:0] times XO, Linux qcom_lmh_get_throttle_freq */
+#define OSM_FREQ_TABLE          0x110
+#define OSM_CURRENT_VOTE        0x704
 #define OSM_PERF_STATE          0x920
 #define EPSS_PERF_STATE         0x320
 #define XO_KHZ                  19200
 #define ALTERNATE_KHZ           300000
 
-static const struct hakios_board *this_board;      /* (hakios_board(), looked up once) */
+static const struct hakios_board *this_board;
 static uint32_t mode = 1;
 static struct th_policy policy = { 700, 620, 950 };
 static vm_offset_t tsens[TH_CONTROLLERS], epss[TH_DOMAINS];
 static uint32_t top_row[TH_DOMAINS], floor_row[TH_DOMAINS], row_now[TH_DOMAINS];
-static unsigned groups;                         /* how many groups of cores the board has */
-static bool osm;                                /* cpufreq-hw v1, explicit domain bases */
+static unsigned groups;
+static bool osm;
 static bool governed[TH_DOMAINS];
-static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS]; /* usable rows -> hardware rows (skip intermediate turbo) */
-static bool scmi;                               /* the groups are SCMI performance domains (no EPSS) */
+static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS];
+static bool scmi;
 static volatile int32_t hottest = TH_NONE;
 static volatile uint32_t step, most;
 
@@ -123,7 +123,6 @@ read_hottest(unsigned *which)
 		for (unsigned s = 0; s < TH_SENSORS; s++) {
 			int32_t t = TH_NONE;
 
-			/* a sensor caught between two readings has none for a moment: asked again */
 			for (unsigned again = 0; tsens[c] != 0 && again < 4 && t == TH_NONE; again++) {
 				t = th_tsens_tenths(rd(tsens[c] + TSENS_STATUS(s)));
 			}
@@ -231,14 +230,14 @@ read_table(unsigned d)
 		uint32_t khz = (entry >> 30) ? XO_KHZ * (entry & 0xff) : ALTERNATE_KHZ;
 
 		if (row > 0 && khz <= top_khz) {
-			break;                  /* the table ends by repeating its last row */
+			break;
 		}
 		top_khz = khz;
 		if (floor_row[d] == UINT32_MAX && khz >= this_board->thermal.floor_mhz[d] * 1000) {
 			floor_row[d] = row;
 		}
 	}
-	/* never above where the group is now: this only holds back, it does not raise */
+
 	top_row[d] = row_now[d] = rd(epss[d] + EPSS_PERF_STATE);
 	if (floor_row[d] == UINT32_MAX || floor_row[d] > top_row[d]) {
 		floor_row[d] = top_row[d];
@@ -266,7 +265,7 @@ apply(uint32_t s)
 }
 
 #define PERIOD_MS       1000
-static uint32_t period_ms = PERIOD_MS;          /* boot-arg th_period_ms (100 to 10000) */
+static uint32_t period_ms = PERIOD_MS;
 
 static int poke;
 
@@ -358,7 +357,6 @@ hakios_thermal_init(void)
 	if (mode >= 2 && this_board->cpufreq.epss == 0 && !osm) {
 		uint32_t found, top;
 
-		/* SCMI: the firmware's levels are the rows, its highest the top, where it was found the floor */
 		for (groups = 0; groups < TH_DOMAINS && hakios_scmi_perf_domain(groups, &found, &top); groups++) {
 			top_row[groups] = row_now[groups] = top;
 			floor_row[groups] = found;
@@ -402,7 +400,7 @@ hakios_thermal_init(void)
 	} else {
 		groups = hakios_board_cpu_groups();
 	}
-	/* (looking only, the groups' registers are read and never written: what the hardware allows, in tell_look) */
+
 	for (unsigned d = 0; d < groups && !scmi && (this_board->cpufreq.epss != 0 || osm); d++) {
 #ifdef HAKIOS_MMIO_TEST
 		if (hakios_cpufreq_thermal_range != NULL)
@@ -413,7 +411,7 @@ hakios_thermal_init(void)
 		if (osm) {
 			epss[d] = this_board->cpufreq.osm[d] ? ml_io_map(this_board->cpufreq.osm[d], 0x1400) : 0;
 			if (epss[d] == 0 || !(rd(epss[d]) & 1)) {
-				epss[d] = 0;          /* firmware has not enabled this domain */
+				epss[d] = 0;
 				continue;
 			}
 		} else {
@@ -448,8 +446,6 @@ hakios_thermal_init(void)
 void
 hakios_thermal_quiesce(void)
 {
-	/* SCMI: nothing is asked here -- the other processors are stopped and no lock may be taken; the
-	 * loader runs at whatever level the firmware has, as it does after any SCMI request */
 	if (mode < 2 || hakios_thermal_step(NULL) == 0 || scmi) {
 		return;
 	}

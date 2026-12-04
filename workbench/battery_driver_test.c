@@ -16,7 +16,7 @@ extern char log_text[];
 /* ---- the loader's page -------------------------------------------------------------------------- */
 
 #define PAGE            0x4000ul
-#define CACHE_PA        0x9f6c0140ull           /* (not at the start of its page, as the loader's is not) */
+#define CACHE_PA        0x9f6c0140ull
 #define MAGIC           0x2154544142574452ull
 #define VALID           (1u << 0)
 #define PRESENT         (1u << 1)
@@ -102,7 +102,7 @@ copy_while_updated(void *to, const void *from, size_t size)
 #define memcpy copy_while_updated
 #include "board/battery.c"
 #undef memcpy
-#undef printf                           /* (the driver's is its own: what the test prints is the test's) */
+#undef printf
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
@@ -117,7 +117,7 @@ phone(const char *name)
 	static char arguments[96];
 
 	board = name;
-	fake_delay_divisor = 100;               /* the driver looks every 5 seconds: every 50 ms here */
+	fake_delay_divisor = 100;
 	snprintf(arguments, sizeof(arguments), "battery=1 battery_shared_pa=%#llx", CACHE_PA);
 	boot_args = arguments;
 	cache->magic = MAGIC;
@@ -135,7 +135,6 @@ read_and_followed(void)
 	publish(VALID | PRESENT | CHARGER | VOLTAGE_VALID | CHARGING, 73, 4012, 850, 31);
 	CHECK(hakios_battery_temperature() == -273, "the temperature is not known before the first look");
 	hakios_battery_init();
-	/* (a look's values are taken one after another: waited for until the last of them is in) */
 	WAIT_FOR(s("battery_soc") == 73 && s("battery_temperature_c") == 31 && s("battery_charger_action") == 7, 2000);
 	CHECK(s("battery_soc") == 73 && s("battery_voltage_mv") == 4012 && s("battery_current_ma") == 850 &&
 	    s("battery_temperature_c") == 31, "charge %d, %d mV, %d mA, %d C", s("battery_soc"), s("battery_voltage_mv"),
@@ -145,7 +144,6 @@ read_and_followed(void)
 	CHECK(hakios_battery_temperature() == 31, "... and for the flashlight's guard: %d C", hakios_battery_temperature());
 	CHECK(mapped == 1 && mapped_elsewhere == 0, "the cache's page is mapped once, and nothing else");
 	CHECK(logged("battery: Qualcomm UEFI cache at pa") && logged("polling every 5 seconds"), "said where a run can be watched: %s", log_text);
-	/* (the thread takes the values, then says them: the line is waited for on its own) */
 	EVENTUALLY(logged("battery: SOC=73%, V=4012 mV, I=850 mA, T=31 C"), 2000, "the first reading too: %s", log_text);
 	publish(VALID | PRESENT | VOLTAGE_VALID, 72, 3987, -410, 33);
 	WAIT_FOR(s("battery_soc") == 72 && s("battery_current_ma") == -410 && s("battery_charging") == 0 && s("battery_charger_present") == 0, 2000);
@@ -174,14 +172,14 @@ torn_update(void)
 	publish(VALID | PRESENT | VOLTAGE_VALID, 55, 3800, -200, 28);
 	hakios_battery_init();
 	WAIT_FOR(s("battery_soc") == 55, 2000);
-	cache->sequence++;                      /* an update begins ... */
+	cache->sequence++;
 	cache->soc_percent = 99;
 	cache->voltage_mv = 1;
-	usleep(300 * 1000);                     /* ... and several looks fall into it */
+	usleep(300 * 1000);
 	CHECK(s("battery_soc") == 55 && s("battery_voltage_mv") == 3800, "the last whole values stand: %d%%, %d mV",
 	    s("battery_soc"), s("battery_voltage_mv"));
 	cache->voltage_mv = 4100;
-	cache->sequence++;                      /* ... and ends */
+	cache->sequence++;
 	WAIT_FOR(s("battery_soc") == 99 && s("battery_voltage_mv") == 4100, 2000);
 	CHECK(s("battery_soc") == 99 && s("battery_voltage_mv") == 4100, "and the whole update is taken once it is whole");
 }
@@ -195,9 +193,9 @@ updated_while_copied(void)
 	hakios_battery_init();
 	WAIT_FOR(s("battery_soc") == 30, 2000);
 	race_mv = 4200;
-	race_soc = 90;                          /* (armed: the next copy is torn -- its percent the old, its voltage the new) */
+	race_soc = 90;
 	WAIT_FOR(race_soc == -1, 2000);
-	usleep(15 * 1000);                      /* (a third of a look: the copy made again at once, not at the next look) */
+	usleep(15 * 1000);
 	CHECK(s("battery_soc") == 90 && s("battery_voltage_mv") == 4200, "the whole new update, not half of each: %d%%, %d mV",
 	    s("battery_soc"), s("battery_voltage_mv"));
 }
@@ -391,7 +389,7 @@ from_the_dsp(void)
 	CHECK(s("battery_full_uah") == 4100000 && s("battery_design_uah") == 4250000 && s("battery_cycles") == 212,
 	    "what the gauge has learnt");
 	CHECK(reported == 1 && reported_size == sizeof(state), "handed on whole to the power source Darwin reads");
-	state.percent_hundredths = 10160;       /* (a gauge above its own full charge: 102%) */
+	state.percent_hundredths = 10160;
 	state.full_uah = 0;
 	hakios_battery_report(&state);
 	CHECK(s("battery_soc") == 100 && s("battery_full_uah") == 4100000, "never above 100%%; a value not known yet keeps the last");
@@ -400,7 +398,7 @@ from_the_dsp(void)
 	state.present = 0;
 	state.external = 0;
 	state.status = 2;
-	state.percent_hundredths = -100;        /* (a gauge that has lost its way: under nothing) */
+	state.percent_hundredths = -100;
 	hakios_battery_report(&state);
 	CHECK(s("battery_design_uah") == 4250000 && s("battery_cycles") == 212, "nor the design's charge, nor the cycles");
 	CHECK(s("battery_present") == 0 && s("battery_charger_present") == 0 && s("battery_charging") == 0, "no battery, no charger: said");
@@ -546,7 +544,6 @@ main(int argc, char **argv)
 	}
 	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], scenarios[i].name) == 0) {
-			/* the driver's own lines are not the test's result */
 			if (freopen("/dev/null", "w", stdout) == NULL) {
 				return 2;
 			}

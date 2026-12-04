@@ -152,8 +152,8 @@ enum {
 	OBJECT_HAWKING, OBJECT_HAWKING_INPUT,
 	OBJECT_ACTUATOR, OBJECT_ACTUATOR_OUTPUT,
 	OBJECT_CODEC, OBJECT_CODEC_INPUT,
-	OBJECT_SPEAKER_VOLUME,          /* the speaker output's volume control */
-	OBJECT_CODEC_SOURCE,            /* the codec input's data source control: its microphones */
+	OBJECT_SPEAKER_VOLUME,
+	OBJECT_CODEC_SOURCE,
 #ifdef HAKIOS_IOS27
 	OBJECT_SPEAKER_MUTE,
 #ifdef HAKIOS_AUDIO_IPAD9
@@ -167,25 +167,25 @@ enum {
 #endif
 };
 
-#define VOLUME_RANGE_DB         48.0    /* from the loudest the kernel allows down to the quietest step above 0 */
-#define SPEAKER_SOURCE          'ispk'  /* CoreAudio's internal speaker source for default-output ranking */
-#define STREAM_IS_TAP           'taps'  /* stream property VirtualAudio reads to find a device's tap stream */
+#define VOLUME_RANGE_DB         48.0
+#define SPEAKER_SOURCE          'ispk'
+#define STREAM_IS_TAP           'taps'
 
 struct device {
 	AudioObjectID object;
-	CFStringRef uid;                /* the name the virtual audio device knows it by */
-	AudioObjectID output, input;    /* its streams; 0 = none */
+	CFStringRef uid;
+	AudioObjectID output, input;
 	UInt32 output_channels, input_channels;
 	/* its clock, running while anybody does I/O */
-	unsigned running;               /* how many clients have started I/O */
-	UInt64 anchor;                  /* mach_absolute_time() when the first of them did */
-	UInt64 periods;                 /* whole timestamp periods since */
-	UInt64 timestamp, seed;         /* latest host timestamp and clock discontinuity counter */
+	unsigned running;
+	UInt64 anchor;
+	UInt64 periods;
+	UInt64 timestamp, seed;
 	UInt64 dma_frames;
 	UInt32 dma_generation;
 	Boolean dma_active;
 	Boolean dma_progress_logged;
-	UInt64 written, refused;        /* output frames since this device started */
+	UInt64 written, refused;
 };
 
 /*
@@ -231,8 +231,8 @@ static UInt32 mic_selected_count = MIC_SOURCES;
 static UInt32 mic_selected[MIC_SOURCES] = { MIC_SOURCE };
 static UInt32 mic_selected_count = 1;
 #endif
-#define CUSTOM_MAX_INPUT_CHANNELS 'MCCs'        /* the codec's custom property: { "MaxInputChannelCount": N } */
-#define CUSTOM_TYPE_PROPERTY_LIST 'plst'        /* kAudioServerPlugInCustomPropertyDataTypeCFPropertyList */
+#define CUSTOM_MAX_INPUT_CHANNELS 'MCCs'
+#define CUSTOM_TYPE_PROPERTY_LIST 'plst'
 
 static struct device devices[] = {
 	/* (iPad 9: the input is the tap stream; initialize() takes it away again with audio_tap=0) */
@@ -265,13 +265,13 @@ static unsigned published_devices = DEVICES;
  */
 #define MANUFACTURER            CFSTR("HakiOS")
 #define SOFTWARE_TIMESTAMP_PERIOD 16384
-#define SPEAKER_CLOCK_DOMAIN    'hspk'  /* distinct from the host-clocked companion devices */
+#define SPEAKER_CLOCK_DOMAIN    'hspk'
 
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static int sink = -1;                   /* /dev/hakios-audio */
+static int sink = -1;
 static Float64 ticks_per_frame;
-static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
+static Boolean inactive[OBJECT_LAST + 1];
 static Float32 volume = 1.0f;
 static bool muted;
 static bool trace_io;
@@ -380,7 +380,7 @@ query_interface(void *driver, REFIID uuid, LPVOID *interface)
 	if (interface == NULL || !ours) {
 		return E_NOINTERFACE;
 	}
-	*interface = driver;            /* one driver, never freed: no counting */
+	*interface = driver;
 	return S_OK;
 }
 
@@ -487,7 +487,7 @@ configuration_change(__unused AudioServerPlugInDriverRef driver, __unused AudioO
 struct value {
 	UInt32 size;
 	bool empty;
-	bool string;                    /* a CFString: whoever is given it gets a reference of their own */
+	bool string;
 	union {
 		UInt32 words[4];
 		Float64 number;
@@ -564,7 +564,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioLevelControlPropertyConvertScalarToDecibels:
 		case kAudioLevelControlPropertyConvertDecibelsToScalar:
-			FLOAT(0);       /* (converts what it is given: get_property_data()) */
+			FLOAT(0);
 			break;
 		}
 		return v;
@@ -717,18 +717,11 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 #ifdef HAKIOS_IOS27
 		case kAudioDevicePropertyAllowsAutoRoute:
-			/* A false value disables CoreAudio's default-device eligibility. */
 			if (scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
 				WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC);
 			}
 			break;
 		case DEVICE_ROUTE_OVERRIDE:
-			/*
-			 * No route-ranking override on any device: CoreAudio then ranks by transport 'bltn',
-			 * 'dflt'/'sflt'/'auto' and the output data source ('ispk'), where only Speaker qualifies.
-			 * Answered for every device (audio5-live.log: 'drte' unsupported on Hawking and Actuator
-			 * sent CoreAudio down a separate model-UID ('muid') path for exactly those two).
-			 */
 			if (scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
 				WORD(0);
 			}
@@ -746,7 +739,6 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioDevicePropertyIsHidden:
 #ifdef HAKIOS_AUDIO_IPAD9
-			/* Keep the haptic endpoint registered by UID, off the normal playback device list. */
 			WORD(object == OBJECT_ACTUATOR);
 #else
 			WORD(0);
@@ -754,7 +746,6 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioDevicePropertyDeviceIsAlive:
 #ifdef HAKIOS_IOS27
-			/* The PCM node is published before launchd. Its DSP sink can attach later. */
 			WORD(object != OBJECT_SPEAKER || sink >= 0);
 #else
 			WORD(1);
@@ -818,7 +809,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					    &kCFTypeDictionaryValueCallBacks);
 					CFRelease(count);
 				}
-				STRING((CFStringRef)channels);  /* (a property list given with a reference of its own, as a string is) */
+				STRING((CFStringRef)channels);
 			}
 			break;
 #endif
@@ -856,7 +847,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioStreamPropertyTerminalType:
 #ifdef HAKIOS_AUDIO_IPAD9
 			if (object == OBJECT_SPEAKER_INPUT) {
-				WORD(kAudioStreamTerminalTypeSpeaker);  /* what it carries: the speaker's own signal */
+				WORD(kAudioStreamTerminalTypeSpeaker);
 				break;
 			}
 #endif
@@ -864,7 +855,6 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 #ifdef HAKIOS_AUDIO_IPAD9
 		case STREAM_IS_TAP:
-			/* only the speaker's input is a tap stream; the others keep not having the property */
 			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal) {
 				WORD(1);
 			}
@@ -950,12 +940,6 @@ property_settable(AudioObjectID object, UInt32 selector)
 		return selector == kAudioSelectorControlPropertyCurrentItem;
 	}
 #if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_IPAD9)
-	/*
-	 * VirtualAudio's Device_Speaker checks that the speaker's output data source is settable
-	 * ("Device data sources and telemetry from driver do not align ... is settable") and then
-	 * sets it when it configures the speaker port ("Setting output data sources" / "Failed to
-	 * set output data sources" throws). A read-only 'ispk' fails that step.
-	 */
 	if (object == OBJECT_SPEAKER_SOURCE) {
 		return selector == kAudioSelectorControlPropertyCurrentItem;
 	}
@@ -1008,7 +992,6 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	}
 	if (object == OBJECT_SPEAKER_VOLUME && (address->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels ||
 	    address->mSelector == kAudioLevelControlPropertyConvertDecibelsToScalar)) {
-		/* what is in the buffer, converted where it is */
 		if (room < sizeof(Float32) || data == NULL) {
 			return kAudioHardwareBadPropertySizeError;
 		}
@@ -1026,7 +1009,6 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	}
 #endif
 	if (v.size > room) {
-		/* a list may be asked for in part; anything else must fit */
 		if (address->mSelector != kAudioObjectPropertyOwnedObjects && address->mSelector != kAudioDevicePropertyStreams &&
 		    address->mSelector != kAudioPlugInPropertyDeviceList) {
 			return kAudioHardwareBadPropertySizeError;
@@ -1122,7 +1104,6 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 #endif
 #if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_IPAD9)
 	if (object == OBJECT_SPEAKER_SOURCE) {
-		/* VirtualAudio (re)selects the speaker's one source; accept 'ispk' (one or more times), refuse others */
 		const UInt32 *items = data, count = size / sizeof(UInt32);
 		const AudioObjectPropertyAddress changed = { kAudioSelectorControlPropertyCurrentItem, kAudioObjectPropertyScopeGlobal, 0 };
 
@@ -1143,7 +1124,6 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	}
 #endif
 	if (object == OBJECT_CODEC_SOURCE) {
-		/* one or more of the microphones listed (VirtualAudio sets all of a port's at once); all of them are the one there is */
 		const UInt32 *items = data, count = size / sizeof(UInt32);
 		AudioObjectPropertyAddress changed = { kAudioSelectorControlPropertyCurrentItem, kAudioObjectPropertyScopeGlobal, 0 };
 
@@ -1181,7 +1161,6 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	if (address->mSelector == kAudioDevicePropertyNominalSampleRate) {
 		return size == sizeof(Float64) && *(const Float64 *)data == HAKIOS_AUDIO_RATE ? 0 : kAudioDeviceUnsupportedFormatError;
 	}
-	/* a format: the one we have, or nothing */
 	if (size != sizeof(AudioStreamBasicDescription)) {
 		return kAudioHardwareBadPropertySizeError;
 	} else {
@@ -1393,7 +1372,6 @@ speaker_dma_time(struct device *d)
 	}
 	if (clock.attached) {
 		if (clock.host_time <= d->timestamp) {
-			/* CoreAudio can start I/O while the kernel is still priming its DMA queue. */
 			return d->dma_active;
 		}
 		if (!d->dma_active || clock.generation != d->dma_generation) {
@@ -1512,8 +1490,6 @@ speaker_write(const int16_t *samples, UInt32 frames)
 
 		for (UInt32 i = 0; i < count; i++) {
 			const int16_t *pair = &samples[(sent + i) * SPEAKER_CHANNELS];
-			/* Sum each stereo pair (+6 dB over average) with saturation; the kernel
-			 * guard adds up to +12 dB with a smooth peak limiter so music does not clip. */
 			int32_t l = (int32_t)pair[0] + pair[1];
 			int32_t r = (int32_t)pair[2] + pair[3];
 
@@ -1548,7 +1524,7 @@ speaker_write(const int16_t *samples, UInt32 frames)
  * tree says the phone's haptics are "closed-loop": see mkidentity.py.) Said the first times, with
  * how loud.
  */
-static int haptic = -1;          /* the motor driver; -2: not there (the kernel runs without haptic=5) */
+static int haptic = -1;
 static unsigned haptic_said;
 
 static void
@@ -1592,7 +1568,6 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 	if (operation == kAudioServerPlugInIOOperationReadInput && stream == OBJECT_CODEC_INPUT) {
 		codec_read(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationReadInput && stream == d->input) {
-		/* the speaker's and Hawking's inputs: silence */
 		memset(buffer, 0, (size_t)frames * 2 * d->input_channels);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_ACTUATOR_OUTPUT) {
 		actuator_write(buffer, frames);

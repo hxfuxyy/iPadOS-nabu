@@ -56,4 +56,4 @@ hakios_cache_invalidate(uintptr_t start, uintptr_t end)
 	HAKIOS_CACHE_LINES("ivac", start, end);
 }
 
-#endif /* _HAKIOS_CACHE_H */
+#endif

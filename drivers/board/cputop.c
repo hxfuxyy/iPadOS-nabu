@@ -23,8 +23,8 @@ extern task_t proc_task(proc_t);
 
 struct cputop_entry {
 	int             pid;
-	uint64_t        total;          /* user and system, absolute time */
-	uint64_t        took;           /* since the last look */
+	uint64_t        total;
+	uint64_t        took;
 	char            name[24];
 };
 
@@ -85,7 +85,7 @@ cputop_thread(void *arg __unused, wait_result_t w __unused)
 		for (uint32_t i = 0; i < cputop_now_count; i++) {
 			all += cputop_now[i].took;
 		}
-		/* the CPUTOP_SHOWN that took most, by selection: a few hundred processes */
+
 		for (uint32_t shown = 0; shown < CPUTOP_SHOWN && shown < cputop_now_count; shown++) {
 			uint32_t best = shown;
 

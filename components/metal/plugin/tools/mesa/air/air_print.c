@@ -23,12 +23,12 @@
 struct printer {
    const struct air_module *m;
    FILE *fp;
-   struct hash_table *md_numbers; /* air_md * -> number + 1 */
+   struct hash_table *md_numbers;
    unsigned num_md_numbers;
    struct air_md **md_order;
    unsigned cap_md_order;
    /* slots of the current function */
-   struct hash_table *slots;      /* air_value * or air_block * -> slot + 1 */
+   struct hash_table *slots;
 };
 
 static void print_type(struct printer *p, const struct air_type *t);
@@ -141,14 +141,12 @@ print_float(struct printer *p, const struct air_type *t, uint64_t bits)
       fprintf(p->fp, "0xR%04" PRIX64, bits & 0xffff);
       break;
    case AIR_TYPE_FLOAT: {
-      /* LLVM writes float constants as the double of the same value */
       uint32_t u = bits;
       float f;
       memcpy(&f, &u, 4);
       double d = f;
       uint64_t du;
       memcpy(&du, &d, 8);
-      /* a NaN's payload must survive: shift it into the double's mantissa */
       if (f != f) {
          du = ((uint64_t)(u >> 31) << 63) | (0x7ffull << 52) | ((uint64_t)(u & 0x7fffff) << 29);
       }
@@ -206,9 +204,6 @@ print_constant(struct printer *p, const struct air_constant *c)
       print_float(p, t, c->u);
       break;
    case AIR_CONST_NULL:
-      /* a scalar zero prints as a zero of its type; only aggregates get
-       * LLVM's zeroinitializer
-       */
       if (t->kind == AIR_TYPE_POINTER)
          fputs("null", fp);
       else if (t->kind == AIR_TYPE_INT)
@@ -257,7 +252,6 @@ print_constant(struct printer *p, const struct air_constant *c)
             "fpext", "ptrtoint", "inttoptr", "bitcast", "addrspacecast",
          };
          const struct air_value *op = c->operands[0];
-         /* with opaque pointers a pointer-to-pointer bitcast is nothing */
          if (c->expr_sub == AIR_CAST_BITCAST && t->kind == AIR_TYPE_POINTER &&
              op->type->kind == AIR_TYPE_POINTER && op->type->addrspace == t->addrspace) {
             print_value(p, op);
@@ -299,7 +293,7 @@ print_value(struct printer *p, const struct air_value *v)
       print_constant(p, (const struct air_constant *)v);
       return;
    case AIR_VALUE_METADATA:
-      fputs("!{}", p->fp); /* not in AIR; kept printable */
+      fputs("!{}", p->fp);
       return;
    default: {
       if (v->name) {
@@ -578,7 +572,6 @@ print_inst(struct printer *p, const struct air_inst *in)
    case AIR_OP_CALL: {
       fputs(in->tail ? "tail call " : "call ", fp);
       print_fmf(p, in->flags);
-      /* LLVM's CallingConv::ID, of which AIR uses only C and fastcc */
       if (in->cc == 8)
          fputs("fastcc ", fp);
       else if (in->cc)
@@ -692,7 +685,6 @@ linkage_name(unsigned l)
 static const char *
 cc_name(unsigned cc)
 {
-   /* LLVM's CallingConv::ID; AIR uses only C (0) and fastcc (8) */
    switch (cc) {
    case 0: return "";
    case 8: return "fastcc ";
@@ -770,7 +762,6 @@ print_function(struct printer *p, const struct air_function *f)
       print_typed(p, &f->args[i]);
    }
    fputc(')', fp);
-   /* after the argument list, where the syntax puts it */
    if (f->unnamed_addr)
       fprintf(fp, " %s", f->unnamed_addr == 1 ? "unnamed_addr" : "local_unnamed_addr");
    if (f->align)
@@ -787,7 +778,6 @@ print_function(struct printer *p, const struct air_function *f)
          if (b > 0)
             fputc('\n', fp);
          if (blk->name) {
-            /* a label is a name without its sigil */
             print_name(p, '%', blk->name);
             fputs(":\n", fp);
          } else {
@@ -840,7 +830,6 @@ air_module_print(const struct air_module *m, FILE *fp)
    }
    fputc('\n', fp);
 
-   /* metadata numbers: the module's first, then what instructions attach */
    for (unsigned i = 0; i < m->num_named_md; i++)
       for (unsigned k = 0; k < m->named_md[i].num_ops; k++)
          number_md(&p, m->named_md[i].ops[k]);

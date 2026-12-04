@@ -38,23 +38,23 @@
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 
 #include "kernel.h"
 
-#define CHUNK_FRAMES    1024            /* what one pass of write() moves */
-#define QUIET_MS        500             /* no write for this long: the writer has stopped */
-#define SILENCE         8               /* samples no larger than this are silence */
-#define REC_MAX_SECONDS 1200            /* 220 MB */
+#define CHUNK_FRAMES    1024
+#define QUIET_MS        500
+#define SILENCE         8
+#define REC_MAX_SECONDS 1200
 
 struct rec_header {
-	char     magic[8];              /* "RWSND001" */
-	uint32_t rate, channels;        /* HAKIOS_AUDIO_RATE, HAKIOS_AUDIO_CHANNELS; the samples are 16-bit */
+	char     magic[8];
+	uint32_t rate, channels;
 	uint32_t blocks;
 	uint32_t reserved;
 };
 struct rec_block {
-	uint64_t nanoseconds;           /* when it was written, since the kernel started */
+	uint64_t nanoseconds;
 	uint32_t frames;
 	uint32_t reserved;
 };
@@ -76,10 +76,10 @@ static uint64_t rec_size, rec_used;
 static uint64_t rec_frames, rec_frames_max;
 
 /* the stretch of writing in progress */
-static uint64_t stretch_first, stretch_last;    /* mach_absolute_time() of its first and its latest write */
-static uint64_t stretch_frames, stretch_latest; /* frames written, and how many of them by the latest write */
-static uint64_t stretch_sound, stretch_lost;    /* frames in writes that were not silence; frames the sink did not take */
-static uint32_t stretch_peak;                   /* the largest sample, as an absolute value */
+static uint64_t stretch_first, stretch_last;
+static uint64_t stretch_frames, stretch_latest;
+static uint64_t stretch_sound, stretch_lost;
+static uint32_t stretch_peak;
 static thread_call_t report_call;
 static bool report_armed;
 
@@ -92,7 +92,6 @@ audio_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	lck_mtx_lock(&audio_lock);
 	absolutetime_to_nanoseconds(mach_absolute_time() - stretch_last, &since);
 	if (since < QUIET_MS * NSEC_PER_MSEC) {
-		/* still writing: look again later */
 		clock_interval_to_deadline(2 * QUIET_MS, NSEC_PER_MSEC, &deadline);
 		thread_call_enter_delayed(report_call, deadline);
 		lck_mtx_unlock(&audio_lock);
@@ -112,7 +111,6 @@ audio_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	printf("hakios-audio: %llu.%02llu s written", frames / HAKIOS_AUDIO_RATE,
 	    frames % HAKIOS_AUDIO_RATE * 100 / HAKIOS_AUDIO_RATE);
 	if (lasted >= NSEC_PER_SEC) {
-		/* what was written before the latest write took the time between the first and the latest */
 		printf(" at %llu frames a second", (frames - latest) * NSEC_PER_SEC / lasted);
 	}
 	printf(", %llu.%02llu s of it sound, peak %u%% of full scale", sound / HAKIOS_AUDIO_RATE,
@@ -134,7 +132,7 @@ audio_record(const int16_t *frames, uint32_t count)
 	if (rec_base == NULL || rec_frames >= rec_frames_max || rec_used + sizeof(block) + bytes > rec_size) {
 		return;
 	}
-	/* (copied in: after a write of an odd number of frames a block starts on a 4-byte boundary only) */
+
 	absolutetime_to_nanoseconds(mach_absolute_time(), &block.nanoseconds);
 	memcpy(rec_base + rec_used, &block, sizeof(block));
 	memcpy(rec_base + rec_used + sizeof(block), frames, bytes);
@@ -344,10 +342,10 @@ audio_recording_init(void)
 	if (seconds > REC_MAX_SECONDS) {
 		seconds = REC_MAX_SECONDS;
 	}
-	/* the samples, and a block header for every write of ten milliseconds or more */
+
 	size = sizeof(*header) + (uint64_t)seconds * (HAKIOS_AUDIO_RATE * HAKIOS_AUDIO_FRAME + 100 * sizeof(struct rec_block));
 	size = round_page(size);
-	/* one piece of physical memory: the loader will send it over USB as it lies */
+
 	if (kmem_alloc_contig(kernel_map, &memory, size, PAGE_MASK, 0, 0, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		printf("hakios-audio: no memory for a recording of %u s (%llu MB)\n", seconds, size >> 20);

@@ -25,10 +25,10 @@
 #define TLMM_OFFSET(n) (hakios_board()->pins.offsets ? hakios_board()->pins.offsets[(n)] : 0x1000UL * (n))
 #else
 #define TLMM_OFFSET(n) (0x1000UL * (n))
-#define TLMM_SIZE               0x100000UL      /* 256 pins of 0x1000 each */
+#define TLMM_SIZE               0x100000UL
 #endif
-#define GPIO_CFG(n)             ((HAKIOS_TLMM) + TLMM_OFFSET(n))        /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
-#define GPIO_IO(n)              ((HAKIOS_TLMM) + TLMM_OFFSET(n) + 4)    /* bit 0 in, bit 1 out */
+#define GPIO_CFG(n)             ((HAKIOS_TLMM) + TLMM_OFFSET(n))
+#define GPIO_IO(n)              ((HAKIOS_TLMM) + TLMM_OFFSET(n) + 4)
 #define PULL_NONE               0
 #define PULL_DOWN               1
 #define PULL_KEEPER             2
@@ -39,8 +39,8 @@
 #define CFG_DRIVE_MA(ma)        ((uint32_t)((ma) / 2 - 1) << 6)
 #define CFG_OUTPUT              (1u << 9)
 #define CFG_GPIO_MASK           0x3ffu
-#define CFG_EGPIO_PRESENT       (1u << 11)       /* SM8150: read-only, pad can be routed to an island */
-#define CFG_EGPIO_ENABLE        (1u << 12)       /* SM8150: route the pad to chip TLMM */
+#define CFG_EGPIO_PRESENT       (1u << 11)
+#define CFG_EGPIO_ENABLE        (1u << 12)
 #define IO_PAD                  (1u << 0)
 #define IO_LATCH                (1u << 1)
 
@@ -104,8 +104,8 @@ gpio_latched(unsigned pin)
 static inline void __attribute__((unused))
 gpio_output(unsigned pin, bool high, unsigned pull, unsigned ma)
 {
-	gpio_set(pin, high);            /* the level first, so that the pin never drives the wrong one */
+	gpio_set(pin, high);
 	gpio_configure(pin, 0, pull, ma, true);
 }
 
-#endif /* HAKIOS_TLMM_H */
+#endif

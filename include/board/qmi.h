@@ -31,38 +31,38 @@
 #define QMI_REQUEST             0
 #define QMI_RESPONSE            2
 #define QMI_INDICATION          4
-#define QMI_HEADER_SIZE         7       /* type (1), transaction (2), message id (2), length of the rest (2) */
+#define QMI_HEADER_SIZE         7
 
 /* The kind of an element of a message's description. */
 enum qmi_elem_type {
-	QMI_EOTI,                       /* the end of the table */
-	QMI_OPT_FLAG,                   /* a byte of the C structure, not of the message: whether the element after it is there */
-	QMI_DATA_LEN,                   /* the number of entries in the array after it: a uint32_t in C; elem_size 1
-	                                 * or 2 is its size in the message */
+	QMI_EOTI,
+	QMI_OPT_FLAG,
+	QMI_DATA_LEN,
+
 	QMI_UNSIGNED_1_BYTE,
 	QMI_UNSIGNED_2_BYTE,
 	QMI_UNSIGNED_4_BYTE,
 	QMI_UNSIGNED_8_BYTE,
 	QMI_SIGNED_2_BYTE_ENUM,
 	QMI_SIGNED_4_BYTE_ENUM,
-	QMI_STRUCT,                     /* described by ei_array */
-	QMI_STRING,                     /* in C: characters and a zero in elem_len bytes */
+	QMI_STRUCT,
+	QMI_STRING,
 };
 
 enum qmi_array_type {
 	NO_ARRAY,
-	STATIC_ARRAY,                   /* always elem_len entries */
-	VAR_LEN_ARRAY,                  /* as many as the QMI_DATA_LEN element before it says, at most elem_len */
+	STATIC_ARRAY,
+	VAR_LEN_ARRAY,
 };
 
 struct qmi_elem_info {
 	enum qmi_elem_type      data_type;
-	uint32_t                elem_len;       /* entries (for a string: bytes in C, the zero included) */
-	uint32_t                elem_size;      /* bytes of one entry in C; of a basic type, on the wire as well */
+	uint32_t                elem_len;
+	uint32_t                elem_size;
 	enum qmi_array_type     array_type;
-	uint8_t                 tlv_type;       /* at the top level: the type of the TLV the element is in */
-	uint32_t                offset;         /* where it is in the C structure */
-	const struct qmi_elem_info *ei_array;   /* QMI_STRUCT: its elements */
+	uint8_t                 tlv_type;
+	uint32_t                offset;
+	const struct qmi_elem_info *ei_array;
 };
 
 #define QMI_COMMON_TLV_TYPE     0
@@ -115,14 +115,14 @@ struct sockaddr_qrtr {
 
 struct qmi_handle;
 struct qmi_txn;
-struct socket;                          /* (only ever a pointer here: what a handle's `sock` is called in Linux) */
+struct socket;
 
 /* A server of a service that was looked up. */
 struct qmi_service {
 	unsigned int service, version, instance;
 	unsigned int node, port;
-	void *priv;                     /* the user's */
-	struct qmi_service *next;       /* the helpers' */
+	void *priv;
+	struct qmi_service *next;
 };
 
 struct qmi_ops {
@@ -139,15 +139,15 @@ struct qmi_ops {
 
 /* What to do with a message that is no reply to a transaction; the list ends with an entry without fn. */
 struct qmi_msg_handler {
-	unsigned int type;              /* QMI_INDICATION (or QMI_REQUEST, QMI_RESPONSE) */
+	unsigned int type;
 	unsigned int msg_id;
 	const struct qmi_elem_info *ei;
-	size_t decoded_size;            /* of the C structure, which is made, filled in and freed around fn */
+	size_t decoded_size;
 	void (*fn)(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi_txn *txn, const void *decoded);
 };
 
 struct qmi_handle {
-	struct socket *sock;            /* what kernel_connect() is given; not NULL while the handle is in use */
+	struct socket *sock;
 };
 
 struct hakios_qrtr_ops;
@@ -155,10 +155,10 @@ struct hakios_qrtr_ops;
 struct qmi_txn {
 	struct qmi_handle *qmi;
 	uint16_t id;
-	int result;                     /* of decoding the reply */
-	const struct qmi_elem_info *ei; /* the reply's description, and ... */
-	void *dest;                     /* ... the structure it goes into */
-	struct qmi_txn *next;           /* the helpers' */
+	int result;
+	const struct qmi_elem_info *ei;
+	void *dest;
+	struct qmi_txn *next;
 	bool done, waiting;
 };
 
@@ -209,10 +209,10 @@ int hakios_qmi_connect(struct socket *sock, uint32_t node, uint32_t port);
 static inline int
 kernel_connect(struct socket *sock, void *address, __attribute__((unused)) int length, __attribute__((unused)) int flags)
 {
-	const struct sockaddr_qrtr *sq = address;       /* (a pointer of whatever type the caller's Linux has for it) */
+	const struct sockaddr_qrtr *sq = address;
 
 	return hakios_qmi_connect(sock, sq->sq_node, sq->sq_port);
 }
 #endif
 
-#endif /* _SYS_HAKIOS_QMI_H_ */
+#endif

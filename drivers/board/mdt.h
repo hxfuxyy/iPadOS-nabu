@@ -15,10 +15,10 @@
 struct elf_segment {
 	uint32_t type, offset, vaddr, paddr, file_size, memory_size, flags, align;
 };
-#define MDT_ELF_HEADER          52                              /* the ELF header; the table of segments follows it */
-#define MDT_SEGMENT             32                              /* one entry of the table */
+#define MDT_ELF_HEADER          52
+#define MDT_SEGMENT             32
 #define MDT_LOAD                1                               /* a segment's type: one that is loaded */
-#define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)      /* the segment that is the block of hashes */
+#define MDT_HASH(flags)         (((flags) >> 24 & 7) == 2)
 
 /*
  * How many segments the header file describes, when it is one: a 32-bit ELF, at least three segments (the
@@ -70,4 +70,4 @@ mdt_header_whole(uint32_t count, uint32_t hashes, uint64_t size)
 	return MDT_ELF_HEADER + (uint64_t)MDT_SEGMENT * count + hashes == size;
 }
 
-#endif /* HAKIOS_MDT_H */
+#endif

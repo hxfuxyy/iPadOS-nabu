@@ -10,9 +10,9 @@
 
 #include <stdint.h>
 
-#define SCM_FAST                (1ull << 31)            /* answered at once; without it a call may be preempted */
+#define SCM_FAST                (1ull << 31)
 #define SCM_64                  (1ull << 30)
-#define SCM_SIP                 (2ull << 24)            /* a call of the SoC maker's, not one of the Arm standard */
+#define SCM_SIP                 (2ull << 24)
 #define SCM_CALL(service, command) ((uint64_t)(service) << 8 | (command))
 #define SCM_IS_CALL_AVAILABLE   SCM_CALL(6, 1)
 #define SCM_PAS_INIT_IMAGE      SCM_CALL(2, 1)
@@ -20,11 +20,11 @@
 #define SCM_PAS_AUTH_AND_RESET  SCM_CALL(2, 5)
 #define SCM_PAS_SHUTDOWN        SCM_CALL(2, 6)
 #define SCM_PAS_IS_SUPPORTED    SCM_CALL(2, 7)
-#define SCM_ONE_VALUE           1                       /* the word describing the arguments: one, a plain number */
+#define SCM_ONE_VALUE           1
 #define SCM_THREE_VALUES        3
-#define SCM_VALUE_AND_BUFFER    (2 | 2 << 6)            /* two: a number, and the address of memory it may read and write */
-#define SCM_INTERRUPTED         1                       /* a call that was preempted says so, and is made again so */
-#define SCM_GAVE_UP             (-1000)                 /* hakios_scm_call(): preempted a hundred times over */
+#define SCM_VALUE_AND_BUFFER    (2 | 2 << 6)
+#define SCM_INTERRUPTED         1
+#define SCM_GAVE_UP             (-1000)
 
 /* Execute exactly one SMCCC instruction; callers own resume/retry policy. */
 static inline void
@@ -79,4 +79,4 @@ hakios_scm_call(uint64_t function, uint64_t arguments, uint64_t first, uint64_t 
 	return SCM_GAVE_UP;
 }
 
-#endif /* _HAKIOS_SCM_H */
+#endif

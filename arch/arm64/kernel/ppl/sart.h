@@ -8,4 +8,4 @@ static inline void
 sart_bootstrap(void)
 {
 }
-#endif /* _ARM64_PPL_SART_H_ */
+#endif

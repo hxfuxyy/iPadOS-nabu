@@ -42,23 +42,23 @@
 ; as the computerator examples do.
 
 @localsize 64, 1, 1
-@buf 1024                        ; g[0]: 1024 dwords = 4096 bytes, IBO 0
-@const(c0.x) 0x00001234, 0, 0, 0 ; c in c0.x; the driver sets it (immediates[0])
-@wgid(r48.x)                     ; r48.xyz = workgroup id
-@invocationid(r0.x)              ; r0.xyz = local invocation id
+@buf 1024
+@const(c0.x) 0x00001234, 0, 0, 0
+@wgid(r48.x)
+@invocationid(r0.x)
 
-shl.b r1.x, r48.x, 6             ; r1.x = wgid.x * 64
-mov.u32u32 r2.x, 0x9e3779b1      ; r2.x = K (fills one of the three delay slots)
+shl.b r1.x, r48.x, 6
+mov.u32u32 r2.x, 0x9e3779b1
 (rpt1)nop
-add.u r1.x, r1.x, r0.x           ; r1.x = gid
+add.u r1.x, r1.x, r0.x
 (rpt2)nop
-mull.u r3.x, r1.x, r2.x          ; lo16(gid) * lo16(K)
+mull.u r3.x, r1.x, r2.x
 (rpt2)nop
-madsh.m16 r3.x, r1.x, r2.x, r3.x ; += (lo16(gid) * hi16(K)) << 16
+madsh.m16 r3.x, r1.x, r2.x, r3.x
 (rpt2)nop
-madsh.m16 r3.x, r2.x, r1.x, r3.x ; += (lo16(K) * hi16(gid)) << 16  -> gid*K mod 2^32
+madsh.m16 r3.x, r2.x, r1.x, r3.x
 (rpt2)nop
-add.u r3.x, r3.x, c0.x           ; + c
+add.u r3.x, r3.x, c0.x
 (rpt5)nop
-stib.b.untyped.1d.u32.1.imm r3.x, r1.x, 0   ; out[gid] = r3.x (IBO 0, element r1.x)
+stib.b.untyped.1d.u32.1.imm r3.x, r1.x, 0
 end

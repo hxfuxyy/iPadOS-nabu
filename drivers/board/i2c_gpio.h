@@ -19,16 +19,16 @@
 enum { I2C_GPIO_SDA, I2C_GPIO_SCL };
 
 struct i2c_gpio {
-	bool clock_timeout;            /* sticky until take(): a clock stretch never ended */
-	bool claim_egpio;               /* take SM8150 eGPIO ownership while the lines are in use */
-	unsigned sda, scl;              /* the two pins, by number */
-	uint32_t found_cfg[2], found_io[2];     /* as they were when the bus was taken */
+	bool clock_timeout;
+	bool claim_egpio;
+	unsigned sda, scl;
+	uint32_t found_cfg[2], found_io[2];
 };
 
 static inline void
 i2c_gpio_half_bit(void)
 {
-	spin_us(5);                     /* 100 kHz at most */
+	spin_us(5);
 }
 
 /* a line let go (high, unless the other side holds it) or driven low */
@@ -89,7 +89,7 @@ i2c_gpio_bit(struct i2c_gpio *bus, bool out)
 	i2c_gpio_half_bit();
 	i2c_gpio_line(bus, I2C_GPIO_SCL, true);
 	for (unsigned stretched = 0; !i2c_gpio_level(bus->scl) && stretched < 100; stretched++) {
-		i2c_gpio_half_bit();    /* (a device may hold the clock low until it is ready) */
+		i2c_gpio_half_bit();
 	}
 	if (!i2c_gpio_level(bus->scl)) {
 		bus->clock_timeout = true;
@@ -121,7 +121,7 @@ i2c_gpio_read(struct i2c_gpio *bus, bool more)
 	for (int bit = 7; bit >= 0; bit--) {
 		byte = (uint8_t)(byte << 1 | i2c_gpio_bit(bus, true));
 	}
-	i2c_gpio_bit(bus, !more);       /* acknowledge all but the last byte */
+	i2c_gpio_bit(bus, !more);
 	return byte;
 }
 
@@ -195,4 +195,4 @@ i2c_gpio_unwedge(struct i2c_gpio *bus, unsigned *clocks)
 	return false;
 }
 
-#endif /* HAKIOS_I2C_GPIO_H */
+#endif

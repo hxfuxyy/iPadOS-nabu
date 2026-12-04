@@ -5,9 +5,9 @@
 #define WCN3990_SHADOW_PHYS     0x18830000u
 #define WCN3990_SHADOW_SIZE     0x4000u
 #define WCN3990_SHADOW_SRC      0x2000u
-#define WCN3990_CE_PHYS         0x18a40000u /* ICNSS base + WCN3990 CE0 offset */
+#define WCN3990_CE_PHYS         0x18a40000u
 #define WCN3990_CE_STRIDE       0x1000u
-#define WCN3990_CE_MAP_SIZE     0x10000u   /* 12 engines and their wrapper */
+#define WCN3990_CE_MAP_SIZE     0x10000u
 #define WCN3990_SID             0x640u
 #define WCN3990_SID_MASK        1u
 #define WCN3990_IOVA            0xa0000000u
@@ -30,7 +30,7 @@
 #define WCN3990_HTT_BUFFERS     0x58000u
 #define WCN3990_HTT_ENTRIES     512u
 #define WCN3990_HTT_FILL        (WCN3990_HTT_ENTRIES / 2 - 1)
-#define WCN3990_RX_BATCH        8u /* 128-byte descriptor blocks */
+#define WCN3990_RX_BATCH        8u
 #define WCN3990_WMI_MEMORY      0xd8000u
 #define WCN3990_TXLOG_RING      0x1c0000u
 #define WCN3990_TXLOG_DATA      0x1c1000u
@@ -349,7 +349,7 @@ wcn3990_ce_post_receive(void)
 		}
 		wcn3990_dma.first[i] = read;
 		wcn3990_dma.posted[i] = (read + WCN3990_RX_ENTRIES - 1) % WCN3990_RX_ENTRIES;
-		/* The WMI READY-only diagnostic never recycles its buffers. */
+
 		if (last_step > 18) {
 			wcn3990_dma.posted[i] &= ~(WCN3990_RX_BATCH - 1);
 		}
@@ -411,7 +411,6 @@ wcn3990_ce_wait(unsigned endpoint, uint32_t id, unsigned *size)
 	unsigned tx_pipe = endpoint == 0 ? 0 : 3;
 	vm_offset_t tx = wcn3990_dma.ce + tx_pipe * WCN3990_CE_STRIDE;
 
-	/* Keep completed buffers owned by the host until this boot diagnostic stops. */
 	for (unsigned wait = 0; wait < 5000 && link_runs && !os_atomic_load(&wcn3990_gone, acquire); wait += 10) {
 		vm_offset_t cb = wcn3990_dma.cb;
 		uint32_t fault = rd(cb + SMMU_CB_FSR) & SMMU_FSR_ALL;
@@ -565,7 +564,6 @@ wcn3990_ce_connect_service(uint16_t service, uint8_t *endpoint)
 {
 	uint8_t frame[WCN3990_HTC_CTL_FRAME];
 
-	/* ath10k allocates one WMI credit on WCN3990 independently of the advertised total. */
 	wcn3990_htc_connect_frame(frame, service, 1);
 	if (!wcn3990_ce_send(0, frame, sizeof(frame))) {
 		return false;
@@ -613,7 +611,7 @@ wcn3990_ce_htc(void)
 		}
 	}
 	wcn3990_htc_setup_frame(setup);
-	setup[5] = wcn3990_dma.txlog_endpoint != 0 ? 3 : 2; /* CE0 connect requests. */
+	setup[5] = wcn3990_dma.txlog_endpoint != 0 ? 3 : 2;
 	if (!wcn3990_ce_send(0, setup, sizeof(setup))) {
 		return false;
 	}
@@ -648,8 +646,7 @@ wcn3990_ce_wmi(void)
 		    service.eeprom_rd, service.eeprom_rd_ext, service.rf_chains, service.wireless_modes,
 		    service.low_2g, service.high_2g, service.low_5g, service.high_5g);
 	}
-	/* Base WCN3990 uses the by-reference format. Constrain this opt-in TX
-	 * path to the stock build tested by the station bring-up. */
+
 	wcn3990_dma.mgmt_by_ref = service.mgmt_tx_wmi && service.build == WCN3990_NABU_WMI_BUILD;
 	wcn3990_dma.peer_assoc_conf = service.peer_assoc_conf;
 	wcn3990_dma.sync_delete = service.sync_delete;

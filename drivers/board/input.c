@@ -75,7 +75,7 @@ sysctl_orientation SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern_hakios, OID_AUTO, orientation, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_orientation, "I", "Device orientation: -1 unknown, 0 portrait, 1 landscape left, 2 upside-down, 3 landscape right");
 
-#define TOUCH_QUEUE     512             /* records; a power of two */
+#define TOUCH_QUEUE     512
 
 /*
  * Boot-arg touch_lat=1: for measuring how long a touch takes to reach the panel, a line for every
@@ -84,7 +84,7 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, orientation, CTLTYPE_INT | CTLFLAG_RW | CTLF
  * (eagl.c) and the display driver's about the frame (MiniIOMobileFramebuffer.cpp): see
  * tools/latency.py.
  */
-static uint32_t touch_lat = 2;          /* 2: not yet looked up */
+static uint32_t touch_lat = 2;
 
 extern void loader_log_line(const char *line);
 
@@ -125,8 +125,8 @@ static LCK_MTX_DECLARE(rpmh_slot_lock, &touch_lck_grp);
 void hakios_rpmh_lock(void) { lck_mtx_lock(&rpmh_slot_lock); }
 void hakios_rpmh_unlock(void) { lck_mtx_unlock(&rpmh_slot_lock); }
 static struct hakios_touch touch_queue[TOUCH_QUEUE];
-static uint32_t sleep_contacts;          /* dark contacts stay suppressed until lift */
-static uint32_t touch_head, touch_tail;        /* read from head, add at tail */
+static uint32_t sleep_contacts;
+static uint32_t touch_head, touch_tail;
 
 /* Published once the presenter has resolved identity dimensions and fb* boot arguments. */
 static struct hakios_display_fit touch_fit;
@@ -149,7 +149,7 @@ hakios_touch_set_display(uint32_t w, uint32_t h, uint32_t pw, uint32_t ph)
 
 extern void hakios_end_run(const char *reason);
 static thread_call_t exit_call;
-static uint32_t fingers_down;           /* one bit for each finger a driver says is down */
+static uint32_t fingers_down;
 
 static void
 exit_hold_elapsed(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
@@ -188,8 +188,7 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 	struct hakios_touch *t;
 
 	lck_mtx_lock(&touch_lock);
-	/* Drop contact samples while dark, including userspace injection. Buttons
-	 * remain live. An UP always passes to release a pre-sleep contact. */
+
 	if (type >= HAKIOS_TOUCH_DOWN && type <= HAKIOS_TOUCH_UP) {
 		uint32_t bit = 1u << (finger & 31);
 		if (type == HAKIOS_TOUCH_UP) {
@@ -205,7 +204,7 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 		y = hakios_display_fit_touch(&touch_fit, y, 1);
 	}
 	if (touch_tail - touch_head == TOUCH_QUEUE) {
-		touch_head++;                   /* nobody reads: drop the oldest */
+		touch_head++;
 	}
 	t = &touch_queue[touch_tail++ % TOUCH_QUEUE];
 	t->time = mach_absolute_time();

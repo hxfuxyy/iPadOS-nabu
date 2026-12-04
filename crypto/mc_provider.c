@@ -102,7 +102,6 @@ mc_prng_init(struct cckprng_ctx *ctx, size_t seed_nbytes, const void *seed, size
 static void
 mc_prng_initgen(struct cckprng_ctx *ctx __unused, unsigned gen_idx __unused)
 {
-	/* one generator shared by all CPUs */
 }
 
 /* Mix caller-supplied bytes into the generator (HMAC-DRBG "additional input"). */
@@ -222,7 +221,7 @@ mc_random_kmem_init(crypto_random_ctx_t ctx)
 	struct mc_random_ctx *r = ctx;
 
 	read_random(r->s, sizeof(r->s));
-	r->s[0] |= 1; /* the all-zero state is invalid */
+	r->s[0] |= 1;
 }
 
 static void
@@ -246,7 +245,7 @@ mc_random_uniform(crypto_random_ctx_t ctx, uint64_t bound, uint64_t *random)
 		*random = 0;
 		return;
 	}
-	/* rejection sampling keeps the distribution flat */
+
 	uint64_t limit = UINT64_MAX - (UINT64_MAX % bound);
 	uint64_t v;
 	do {
@@ -461,9 +460,9 @@ minicrypto_init(void)
 
 	mc_funcs.ccsha256_di = ccsha256_di();
 	if (register_crypto_functions(&mc_funcs) != 0) {
-		return; /* a real provider got there first */
+		return;
 	}
-	/* The PRNG context is ours; the kernel only hands the pointer back to us. */
+
 	register_and_init_prng((struct cckprng_ctx *)(void *)&mc_prng, &mc_prng_funcs);
 	printf("minicrypto: registered (md5, sha1, sha2, hmac, aes-ecb/cbc/ctr, hmac-drbg prng); no xts/gcm, no RSA\n");
 }

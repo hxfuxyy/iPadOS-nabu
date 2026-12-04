@@ -25,12 +25,12 @@
  * nothing of its own in its cache to write back over the data; the kernel, which fills the buffer
  * for a write, cleans its own lines of it before it asks.
  */
-#define BLOCK_MAGIC        0x4b434f4c42574452ULL       /* "RDWBLOCK" */
+#define BLOCK_MAGIC        0x4b434f4c42574452ULL
 #define BLOCK_VERSION      3
 #define BLOCK_MAX_PARTS    160
 #define BLOCK_MAX_UNITS    16
-#define BLOCK_PART_UNIT    1u                          /* the entry is a whole logical unit, not a partition */
-#define BLOCK_PART_DSU     2u                          /* the DSU image: blocks mapped through its extents, read only */
+#define BLOCK_PART_UNIT    1u
+#define BLOCK_PART_DSU     2u
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
@@ -46,8 +46,8 @@
  * same partition, named the same, of the same size, in the same place, on logical unit 0.
  */
 /* (which partition that is on a phone, and from which block: the board file's storage { }, in struct platform) */
-#define BLOCK_WRITE_FIRST  (PLAT->own.write_first)      /* darwin's blocks of 4096: past what the build put there */
-#define BLOCK_DARWIN_FIRST (PLAT->own.first_lba)        /* its first and last LBA of unit 0, as the GPT has them */
+#define BLOCK_WRITE_FIRST  (PLAT->own.write_first)
+#define BLOCK_DARWIN_FIRST (PLAT->own.first_lba)
 #define BLOCK_DARWIN_LAST  (PLAT->own.last_lba)
 
 /*
@@ -60,10 +60,10 @@ struct loader_block_part {
 	char name[36];
 	uint32_t block_size;
 	uint64_t blocks;
-	uint64_t start_lba;            /* where it begins on its unit, in the unit's blocks (0 for a unit) */
-	uint16_t unit;                 /* the unit it is on, its number among the units; 0xffff: not known */
-	uint8_t lun;                   /* a unit's logical unit number as its device path says; 0xff: it does not */
-	uint8_t flags;                 /* BLOCK_PART_UNIT */
+	uint64_t start_lba;
+	uint16_t unit;
+	uint8_t lun;
+	uint8_t flags;
 	uint32_t reserved;
 };
 
@@ -89,15 +89,15 @@ struct loader_block {
 	struct {
 		volatile uint32_t request;
 		uint32_t part;
-		uint64_t lba, count;           /* in the partition's own blocks */
-		uint32_t op;                   /* BLOCK_OP_READ, BLOCK_OP_WRITE */
+		uint64_t lba, count;
+		uint32_t op;
 		uint32_t reserved;
 	} ask __attribute__((aligned(128)));
 	/* written by the loader: answered becomes request when the data is in the buffer */
 	struct {
 		volatile uint32_t answered;
 		uint32_t reserved;
-		int64_t status;                /* the EFI status of the read, 0 when it went well */
+		int64_t status;
 		uint64_t served, failed, bytes, ticks;
 	} answer __attribute__((aligned(128)));
 	struct loader_block_part part[BLOCK_MAX_PARTS] __attribute__((aligned(128)));
@@ -107,8 +107,8 @@ struct loader_block {
 	 * run (hc_area, below), and UEFI's, which the loader puts back. hc_pa 0: it may not.
 	 */
 	struct {
-		uint64_t hc_pa;                /* the controller's registers */
-		uint64_t area_pa;              /* the list (1 KB, at the start) and command descriptors */
+		uint64_t hc_pa;
+		uint64_t area_pa;
 		uint32_t area_size, ucd_offset, ucd_size, slots;
 		uint32_t uefi_utrlba, uefi_utrlbau;
 	} native __attribute__((aligned(128)));
@@ -120,7 +120,7 @@ struct loader_block {
 	struct {
 		volatile uint32_t list_in;
 		uint32_t switched_in, switched_out;
-		volatile uint32_t cnr_at_switch;       /* UTRLCNR when the kernel's list went in */
+		volatile uint32_t cnr_at_switch;
 	} kernel_native __attribute__((aligned(128)));
 };
 

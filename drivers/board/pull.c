@@ -23,7 +23,7 @@ static int pull_map(void)
     if (pull) return 0;
     if (!PE_parse_boot_argn("pull", &enabled, sizeof(enabled)) || enabled != 1 ||
         !PE_parse_boot_argn("pull_shared_pa", &pa, sizeof(pa)) || !pa || (pa & 0x3fff)) return ENXIO;
-    /* Uncached metadata: each side can observe the other's cache-line publication. */
+
     struct hk_pull_shared *s = (void *)ml_io_map_unmappable((vm_offset_t)pa, 0x4000, VM_WIMG_WCOMB);
     if (!s) return ENOMEM;
     if (s->magic != HK_PULL_MAGIC || s->version != 1 || s->capacity != HK_PULL_MAX ||
@@ -73,12 +73,11 @@ static int pull_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1,
 {
     int error;
     struct hk_pull_packet p;
-    /* CTLFLAG_ANYBODY is deliberately absent; also protect reads (file names). */
+
     if (suser(kauth_cred_get(), NULL)) return EPERM;
     if (__sync_lock_test_and_set(&pull_lock, 1)) return EBUSY;
     if ((error = pull_map())) goto out;
     if (!req->newptr) {
-        /* Suppress requests already claimed, including by a manually invoked tool. */
         __asm__ volatile("dmb sy" ::: "memory");
         struct hk_pull_request r;
         pull_read_ask(&r, pull);

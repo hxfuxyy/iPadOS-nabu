@@ -92,7 +92,7 @@ static efi_status dsu_map_read(efi_block_io *data, const struct dsu_map *map, ui
 	uint64_t bs = data->media->block_size, image_at = 0;
 
 	if (!bs || offset > map->bytes || n > map->bytes - offset || offset % bs || n % bs) {
-		return 0x8000000000000002ULL; /* EFI_INVALID_PARAMETER */
+		return 0x8000000000000002ULL;
 	}
 	for (unsigned x = 0; x < map->n && n > 0; x++) {
 		uint64_t len = map->extent[x].count * 512;

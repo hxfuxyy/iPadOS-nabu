@@ -17,10 +17,10 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 
-struct cmd_db_slave {                           /* the resources of one kind */
-	uint16_t id;                            /* the kind; 0: unused */
-	uint16_t header_offset;                 /* where its entries are, from `data' */
-	uint16_t data_offset;                   /* where its entries' own data is, from `data' */
+struct cmd_db_slave {
+	uint16_t id;
+	uint16_t header_offset;
+	uint16_t data_offset;
 	uint16_t count, version, reserved[3];
 };
 struct cmd_db_header {
@@ -31,18 +31,18 @@ struct cmd_db_header {
 	uint8_t data[];
 };
 struct cmd_db_entry {
-	char id[8];                             /* the name, filled up with zeros: not ended by one when it has eight letters */
+	char id[8];
 	uint32_t priority[2];
-	uint32_t address;                       /* what RPMh is told */
-	uint16_t length, offset;                /* its own data, from the slave's data_offset */
+	uint32_t address;
+	uint16_t length, offset;
 };
 
 #define CMD_DB_SLAVES           8
-#define CMD_DB_MOST_ENTRIES     512             /* more than any database has: one that says more is not believed */
+#define CMD_DB_MOST_ENTRIES     512
 #define CMD_DB_ANY              0
-#define CMD_DB_ARC              3               /* kinds (a slave's id): rails asked for by level */
-#define CMD_DB_VRM              4               /* regulators asked for by voltage */
-#define CMD_DB_BCM              5               /* bus clock managers */
+#define CMD_DB_ARC              3
+#define CMD_DB_VRM              4
+#define CMD_DB_BCM              5
 
 /* Is that a command database at all? */
 static inline bool
@@ -98,7 +98,7 @@ hakios_cmd_db_find(const struct cmd_db_header *db, uint32_t size, const char *na
 	if (!hakios_cmd_db_valid(db)) {
 		return NULL;
 	}
-	/* (the database holds a name of eight letters with no zero after it) */
+
 	for (unsigned i = 0; i < sizeof(id) && name[i] != 0; i++) {
 		id[i] = name[i];
 	}
@@ -153,11 +153,11 @@ hakios_cmd_db_levels(const struct cmd_db_header *db, uint32_t size, const char *
 	for (unsigned l = 0; data != NULL && levels != NULL && count != NULL && l < length / 2u && l < max; l++) {
 		levels[l] = (uint16_t)(data[2 * l] | data[2 * l + 1] << 8);
 		if (l > 0 && levels[l] == 0) {
-			break;                  /* (the list is filled up with zeros; the first level may be zero itself) */
+			break;
 		}
 		*count = l + 1;
 	}
 	return entry->address;
 }
 
-#endif /* HAKIOS_CMD_DB_H */
+#endif

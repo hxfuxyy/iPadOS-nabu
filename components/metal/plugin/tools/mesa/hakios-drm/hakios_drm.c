@@ -22,9 +22,9 @@
 #include "drm-uapi/msm_drm.h"
 
 #define HAKIOS_GPU_SERVICE     "HakiosGPU"
-#define HAKIOS_GPU_USER_MEMORY 0x7b            /* ours too: pages of this process as a buffer */
-#define HAKIOS_GPU_SURFACE     0x7e            /* the request that is not Linux's */
-#define HAKIOS_GPU_DESCRIBE    0xffffffffu     /* ... asked only what the buffer would be like */
+#define HAKIOS_GPU_USER_MEMORY 0x7b
+#define HAKIOS_GPU_SURFACE     0x7e
+#define HAKIOS_GPU_DESCRIBE    0xffffffffu
 
 static io_connect_t connection;
 static int connection_fd = -1;
@@ -163,13 +163,8 @@ hakios_drm_map(int fd, uint32_t handle, uint64_t size)
 
 	(void)fd;
 	(void)size;
-	/*
-	 * Linux gives freedreno its buffers write-combined, with no cache of this processor's between
-	 * the program and the memory the GPU sees. So does the kernel's driver here: the memory is
-	 * made that way, and this mapping is as the memory is.
-	 */
 	if (IOConnectMapMemory64(connection, handle, mach_task_self(), &address, &mapped, kIOMapAnywhere) != 0) {
-		return (void *)-1;              /* mmap()'s MAP_FAILED */
+		return (void *)-1;
 	}
 	return (void *)(uintptr_t)address;
 }
@@ -245,7 +240,7 @@ NONE(drmSyncobjExportSyncFile, __attribute__((unused)) int fd, __attribute__((un
 
 struct syncobj {
 	bool used;
-	uint64_t reached;                       /* the last point known reached */
+	uint64_t reached;
 	unsigned pending;
 	struct { uint64_t point; uint32_t fence; } on_the_way[PENDING];
 };
@@ -302,7 +297,6 @@ syncobj_add(struct syncobj *s, uint64_t point, uint32_t fence)
 		syncobj_poll(s);
 	}
 	if (s->pending == PENDING) {
-		/* (full: the oldest is waited for, its point taken as reached) */
 		fence_done(s->on_the_way[0].fence, now_ns() + 10000000000LL);
 		if (s->on_the_way[0].point > s->reached) s->reached = s->on_the_way[0].point;
 		memmove(&s->on_the_way[0], &s->on_the_way[1], (PENDING - 1) * sizeof(s->on_the_way[0]));
@@ -463,12 +457,10 @@ drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points, unsigned cou
 			break;
 		}
 		if (have_fence && unknown == 0) {
-			/* every point is on its way: the earliest submission among them waited for, without the lock */
 			pthread_mutex_unlock(&syncobj_lock);
 			fence_done(wait_fence, deadline);
 			pthread_mutex_lock(&syncobj_lock);
 		} else {
-			/* some point not submitted yet: until a submission or a signal, in steps of a millisecond at most */
 			struct timespec until;
 			int64_t step = now_ns() + 1000000;
 			struct timeval tv;
@@ -522,7 +514,7 @@ drmSyncobjTransfer(int fd, uint32_t dst, uint64_t dst_point, uint32_t src, uint6
 	return 0;
 }
 
-static uint32_t last_fence;     /* the fence of the last submission the kernel took */
+static uint32_t last_fence;
 
 static int
 submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
@@ -534,7 +526,6 @@ submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
 	const uint32_t nout = (submit->flags & MSM_SUBMIT_SYNCOBJ_OUT) ? submit->nr_out_syncobjs : 0;
 	int error;
 
-	/* what it waits for first (this queue's own submissions are in order on the one ring anyway) */
 	for (uint32_t i = 0; i < nin; i++) {
 		const struct drm_msm_gem_submit_syncobj *x = (const void *)((const uint8_t *)in + i * stride);
 		uint32_t h = x->handle;
@@ -548,10 +539,6 @@ submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
 	submit->in_syncobjs = submit->out_syncobjs = 0;
 	submit->nr_in_syncobjs = submit->nr_out_syncobjs = 0;
 	if (submit->nr_cmds == 0) {
-		/*
-		 * Nothing for the GPU (Turnip's submissions that only signal): the kernel takes none, and what it stands for
-		 * is done when everything submitted before it is, the last fence -- there is one ring.
-		 */
 		submit->fence = __atomic_load_n(&last_fence, __ATOMIC_ACQUIRE);
 	} else {
 		error = call((unsigned)(DRM_COMMAND_BASE + DRM_MSM_GEM_SUBMIT), submit, size);
@@ -563,7 +550,7 @@ submit_with_syncobjs(struct drm_msm_gem_submit *submit, unsigned long size)
 		const struct drm_msm_gem_submit_syncobj *x = (const void *)((const uint8_t *)out + i * stride);
 		struct syncobj *s = syncobj_of(x->handle);
 		if (s == NULL) continue;
-		if (x->point == 0) s->reached = 0, s->pending = 0;   /* a binary one: what it holds now is this submission */
+		if (x->point == 0) s->reached = 0, s->pending = 0;
 		syncobj_add(s, x->point != 0 ? x->point : 1, submit->fence);
 	}
 	pthread_cond_broadcast(&syncobj_submitted);
@@ -589,7 +576,7 @@ static struct { uintptr_t base; uint64_t size; uint32_t surface; } host_surfaces
 static unsigned host_surfaces_next;
 static pthread_mutex_t host_surfaces_lock = PTHREAD_MUTEX_INITIALIZER;
 
-__attribute__((visibility("default")))     /* (called by AdrenoMetal's frontend, outside Turnip) */
+__attribute__((visibility("default")))
 void
 hakios_drm_host_surface(const void *base, uint64_t size, uint32_t surface)
 {

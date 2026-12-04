@@ -32,7 +32,6 @@ read_storage(struct storage_space *space)
 	    system_bytes > INT64_MAX || data_bytes > INT64_MAX - system_bytes) {
 		return false;
 	}
-	/* Use the data volume's current available blocks, excluding any reserve. */
 	uint64_t free_blocks = data.f_bavail < data.f_blocks ? data.f_bavail : data.f_blocks;
 	*space = (struct storage_space){ system_bytes, data_bytes, free_blocks * data.f_bsize };
 	return true;
@@ -341,7 +340,6 @@ data_space_init(id self __attribute__((ns_consumed)), SEL selector, int64_t tota
 {
 	struct storage_space space;
 	if (read_storage(&space)) {
-		/* The CacheDelete purgeable estimate belongs to the stock APFS layout. */
 		return original_space_init(self, selector, space.system + space.data, space.free, 0);
 	}
 	return original_space_init(self, selector, total, free, purgeable);
@@ -358,8 +356,6 @@ static NSDictionary *
 data_resource_values(NSURL *url, SEL selector, NSArray *keys, NSError **error)
 {
 	struct storage_space space;
-	/* StorageUI.Volume's built-in volume has mount path "/". Its Swift
-	 * URL.resourceValues(forKeys:) calls this Objective-C method. */
 	if (![keys containsObject:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
 	    !url.isFileURL || ![url.path isEqualToString:@"/"] || !read_storage(&space)) {
 		return original_resource_values(url, selector, keys, error);
@@ -402,7 +398,6 @@ seed_storage_ui_capacity(int64_t total)
 		fprintf(stderr, "hakios-storage: StorageUI capacity cache layout unavailable\n");
 		return;
 	}
-	/* The two ADRP instructions above address these adjacent data slots. */
 	uintptr_t page = ((uintptr_t)function & ~(uintptr_t)0xfff) + 0x2638a000;
 	dispatch_once_t *once = (dispatch_once_t *)(page + 0xa68);
 	CFNumberRef *capacity = (CFNumberRef *)(page + 0xa60);

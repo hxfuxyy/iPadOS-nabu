@@ -130,7 +130,6 @@ test_aes128_wrap(const uint8_t kek[16], const uint8_t *plain, unsigned n_blocks,
 static void
 crypto_vectors(void)
 {
-	/* RFC 6070 section 2 test vector 3 for PBKDF2-HMAC-SHA1 (4096 iterations). */
 	static const uint8_t pass[] = "password";
 	static const uint8_t salt[] = "salt";
 	static const uint8_t expect_pmk[32] = {
@@ -143,7 +142,6 @@ crypto_vectors(void)
 	wcn3990_wpa_pbkdf2_sha1(pass, 8, salt, 4, pmk);
 	assert(memcmp(pmk, expect_pmk, 32) == 0);
 
-	/* IEEE 802.11i Appendix H.4 / standard vector: "password" + "IEEE" */
 	static const uint8_t ieee_expect[32] = {
 		0xf4, 0x2c, 0x6f, 0xc5, 0x2d, 0xf0, 0xeb, 0xef,
 		0x9e, 0xbb, 0x4b, 0x90, 0xb3, 0x8a, 0x5f, 0x90,
@@ -153,7 +151,6 @@ crypto_vectors(void)
 	wcn3990_wpa_pbkdf2_sha1((const uint8_t *)"password", 8, (const uint8_t *)"IEEE", 4, pmk);
 	assert(memcmp(pmk, ieee_expect, 32) == 0);
 
-	/* RFC 3394 section 4.1: 128-bit KEK, 128-bit Key Data */
 	static const uint8_t kek[16] = {
 		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
 		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
@@ -189,7 +186,6 @@ handshake_and_wmi(void)
 		.elements = {
 			1, 8, 0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36,
 			50, 4, 48, 72, 96, 108,
-			/* Mixed WPA2/WPA3 RSN IE offering CCMP group, CCMP pairwise, PSK + SAE AKMs, PMFC */
 			48, 24, 1, 0,
 			0x00, 0x0f, 0xac, 4,
 			1, 0, 0x00, 0x0f, 0xac, 4,
@@ -203,19 +199,16 @@ handshake_and_wmi(void)
 	assert(wcn3990_wpa_select_rsn(&bss, &rsn));
 	assert(rsn.group_cipher == WCN3990_CIPHER_AES_CCM && rsn.pairwise_cipher == WCN3990_CIPHER_AES_CCM);
 
-	/* Reject MFPR-required BSS for now */
 	bss.elements[16 + 24] |= 0x40u;
 	assert(!wcn3990_wpa_select_rsn(&bss, &rsn));
 	bss.elements[16 + 24] &= (uint8_t)~0x40u;
 	assert(wcn3990_wpa_select_rsn(&bss, &rsn));
 
-	/* AssocReq with RSN IE */
 	uint8_t assoc[WCN3990_ASSOC_RSN_LENGTH];
 	unsigned assoc_len = wcn3990_mlme_assoc_with_rsn(assoc, station, &bss, 9, 10, rsn.ie, sizeof(rsn.ie));
 	assert(assoc_len == 28 + 2 + 14 + 10 + 6 + WCN3990_RSN_IE_LENGTH);
 	assert(memcmp(assoc + assoc_len - WCN3990_RSN_IE_LENGTH, rsn.ie, WCN3990_RSN_IE_LENGTH) == 0);
 
-	/* Synthetic M1 from AP */
 	uint8_t pmk[32], anonce[32], snonce[32], gtk[16];
 	wcn3990_wpa_pbkdf2_sha1((const uint8_t *)"12345678", 8, bss.ssid, bss.ssid_length, pmk);
 	for (unsigned i = 0; i < 32; i++) {
@@ -237,7 +230,7 @@ handshake_and_wmi(void)
 	m1[18] = 2;
 	wcn3990_put_be16(m1 + 19, 0x008a);
 	wcn3990_put_be16(m1 + 21, 16);
-	m1[30] = 1; /* replay = 1 */
+	m1[30] = 1;
 	memcpy(m1 + 31, anonce, 32);
 
 	uint8_t rx_anonce[32], replay1[8], ptk[48];
@@ -249,7 +242,6 @@ handshake_and_wmi(void)
 	wcn3990_wpa_build_m2(m2, station, bssid, replay1, snonce, &rsn, ptk);
 	assert(m2[12] == 0x88 && m2[13] == 0x8e && wcn3990_be16(m2 + 19) == 0x010a);
 
-	/* Synthetic M3 wrapping AP RSN IE + GTK KDE (26 + 24 = 50 -> padded to 56 bytes) */
 	uint8_t kd_plain[56] = { 0 };
 	memcpy(kd_plain, rsn.ap_ie, rsn.ap_ie_length);
 	unsigned kde_off = rsn.ap_ie_length;
@@ -259,11 +251,11 @@ handshake_and_wmi(void)
 	kd_plain[kde_off++] = 0x0f;
 	kd_plain[kde_off++] = 0xac;
 	kd_plain[kde_off++] = 0x01;
-	kd_plain[kde_off++] = 0x02; /* key_id = 2 */
+	kd_plain[kde_off++] = 0x02;
 	kd_plain[kde_off++] = 0x00;
 	memcpy(kd_plain + kde_off, gtk, 16);
 	kde_off += 16;
-	kd_plain[kde_off] = 0xdd; /* IEEE 802.11 padding */
+	kd_plain[kde_off] = 0xdd;
 
 	uint8_t kd_wrapped[64];
 	test_aes128_wrap(ptk + 16, kd_plain, 56 / 8, kd_wrapped);
@@ -279,9 +271,9 @@ handshake_and_wmi(void)
 	m3[18] = 2;
 	wcn3990_put_be16(m3 + 19, 0x13ca);
 	wcn3990_put_be16(m3 + 21, 16);
-	m3[30] = 2; /* replay = 2 */
+	m3[30] = 2;
 	memcpy(m3 + 31, anonce, 32);
-	m3[79] = 0x44; /* GTK RSC */
+	m3[79] = 0x44;
 	wcn3990_put_be16(m3 + 18 + 93, sizeof(kd_wrapped));
 	memcpy(m3 + 18 + 95, kd_wrapped, sizeof(kd_wrapped));
 	uint8_t m3_mic[20];
@@ -295,17 +287,14 @@ handshake_and_wmi(void)
 	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_OK);
 	assert(rx_gtk_len == 16 && gtk_id == 2 && rsc[0] == 0x44 && memcmp(rx_gtk, gtk, 16) == 0);
 
-	/* Tampered MIC must return BAD_MIC */
 	m3[sizeof(m3) - 1] ^= 1;
 	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &rsn,
 	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_BAD_MIC);
 
-	/* M4 build */
 	uint8_t m4[WCN3990_EAPOL_M4_LENGTH];
 	wcn3990_wpa_build_m4(m4, station, bssid, replay3, ptk);
 	assert(wcn3990_be16(m4 + 19) == 0x030a && m4[30] == 2);
 
-	/* WMI Install Key & Peer Authorize binary layout */
 	uint8_t key_cmd[WCN3990_INSTALL_KEY_MAX];
 	unsigned key_cmd_len = wcn3990_wmi_install_key(key_cmd, 0, bssid, 0, WCN3990_KEY_PAIRWISE,
 	    WCN3990_CIPHER_AES_CCM, NULL, ptk + 32, 16);

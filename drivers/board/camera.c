@@ -2,7 +2,7 @@
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <machine/machine_routines.h>
@@ -31,7 +31,7 @@ HAKIOS_DEFINE_SAY(!leaving && ml_get_interrupts_enabled())
 #include "mmio.h"
 #include "time.h"
 
-#define wait_ms(ms)             hakios_wait_ms((ms), leaving)   /* (spun on the way out) */
+#define wait_ms(ms)             hakios_wait_ms((ms), leaving)
 
 static void
 give_up(const char *why)
@@ -44,10 +44,10 @@ give_up(const char *why)
 
 /* ---- pins ------------------------------------------------------------------------------------------ */
 
-#define TLMM_PHYS               (hakios_board()->pins.tlmm)     /* the SoC file's pins { } */
+#define TLMM_PHYS               (hakios_board()->pins.tlmm)
 static vm_offset_t tlmm;
 #define HAKIOS_TLMM             tlmm
-#include "tlmm.h"                    /* a pin's two registers, and the four things done with them */
+#include "tlmm.h"
 
 /*
  * The sensors come from the board (camera { } and its sensor@N { } in board.dts): where each is wired
@@ -59,19 +59,19 @@ static vm_offset_t tlmm;
  * without it, the board's test-sensor, and for cam=5 its darwin-sensor (the back camera; darwin-front, the front one).
  */
 enum {
-	REGS_OV_PAGED,                  /* OmniVision, 8-bit registers in pages (0xfd): exposure 0x0e/0x0f, gain 0x22, VTS 0x14/0x15 */
-	REGS_SMIA,                      /* SMIA: frame length 0x0340, coarse integration 0x0202, analog gain 0x0204, hold 0x0104 */
-	REGS_OV16,                      /* OmniVision, 16-bit addresses: exposure 0x3500.., gain 0x3508, VTS 0x380e, hold 0x3208 */
+	REGS_OV_PAGED,
+	REGS_SMIA,
+	REGS_OV16,
 };
 /* the sensor chips this driver knows (tools/boards.py's CAMERA_CHIPS is this list's names) */
 static const struct chip {
-	const char *    name;           /* as the board names it, and for the frames' header */
-	const char *    tab;            /* its module file, in fw/ of the small image (components/camera/tools/camsensor.py) */
-	uint8_t         regs;           /* the exposure registers: REGS_OV_PAGED, REGS_SMIA or REGS_OV16 */
-	uint8_t         bayer;          /* the picture's order as it comes here (camraw.py's codes: 1 GRBG, 3 BGGR) */
-	uint8_t         pattern_bayer;  /* ... and its own colour bars' (its module file's "tpgon") */
-	bool            exposure;       /* cam_shutter, cam_gain and cam_vblank have been tried on it */
-	uint16_t        gain_unity, gain_max;   /* the analog gain register's 1x, and the most it is given */
+	const char *    name;
+	const char *    tab;
+	uint8_t         regs;
+	uint8_t         bayer;
+	uint8_t         pattern_bayer;
+	bool            exposure;
+	uint16_t        gain_unity, gain_max;
 } chips[] = {
 	{ "OV02B10", "camera-ov02b10.tab", REGS_OV_PAGED, 3, 2, true, 16, 0xf8 },
 	{ "S5KHM2SD", "camera-s5khm2sd.tab", REGS_SMIA, 1, 2, true, 32, 0x800 },
@@ -80,9 +80,9 @@ static const struct chip {
 };
 /* a sensor as the rest of this file works on it: the board's wiring, its chip's ways, its clocks' registers */
 struct sensor_hw {
-	char            name[40];       /* "macro (OV02B10)" */
+	char            name[40];
 	const char *    tab;
-	char            bus_name[24];   /* "CCI 1 master 0" */
+	char            bus_name[24];
 	unsigned        sda, scl, reset;
 	uint32_t        mclk_cmd, mclk_cbcr;
 	unsigned        mclk_pin;
@@ -91,8 +91,8 @@ struct sensor_hw {
 	uint32_t        phy_cbcr, timer_cmd, timer_cbcr;
 	uint8_t         regs, bayer, pattern_bayer;
 	bool            exposure, focus_motor;
-	const char *    chip;           /* for the frames' header */
-	unsigned        mclk_drive;     /* 0 for the legacy 4 mA setting */
+	const char *    chip;
+	unsigned        mclk_drive;
 	uint16_t        gain_unity, gain_max;
 };
 static struct sensor_hw sensors[4];
@@ -179,19 +179,19 @@ static void
 reset_pin(bool high)
 {
 	wr(GPIO_IO(hw->reset), high ? 2 : 0);
-	wr(GPIO_CFG(hw->reset), CFG_OUTPUT | CFG_DRIVE_MA(2));         /* GPIO, no pull, 2 mA: Android's cam_sensor_active_* */
+	wr(GPIO_CFG(hw->reset), CFG_OUTPUT | CFG_DRIVE_MA(2));
 }
 
 /* ---- I2C by hand (as in board/haptic.c) ---------------------------------------------------------- */
 
-#include "i2c_gpio.h"                /* the two lines, a bit, a byte, the bus taken, given back, and freed of a stuck device */
+#include "i2c_gpio.h"
 
 struct bus {
 	const char *    name;
 	struct i2c_gpio pins;
 };
-static struct bus pmic_bus = { .name = "the PM8008i's I2C" };    /* (its pins: the board's camera { } pmic_pins) */
-static struct bus cci_bus;              /* the sensor's (from hw) */
+static struct bus pmic_bus = { .name = "the PM8008i's I2C" };
+static struct bus cci_bus;
 
 static void
 i2c_start(struct bus *b)
@@ -283,14 +283,14 @@ i2c_transfer(struct bus *b, uint8_t address, const uint8_t *out, unsigned out_co
 
 #define PGPIO_ID                (nabu_camera ? 0x4c2 : hakios_board()->cameras.pmic_reset)
 #define PGPIO_NAME              (nabu_camera ? "PM8150L camera VDIG enable" : "the PM8008i's reset")
-#define PGPIO_TYPE              0x04    /* 0x10: a GPIO */
+#define PGPIO_TYPE              0x04
 #define PGPIO_SUBTYPE           0x05
-#define PGPIO_RT_STS            0x10    /* [0] what the pin is at */
-#define PGPIO_MODE_CTL          0x40    /* LV/MV: [1:0] direction (1 output) */
-#define PGPIO_DIG_VIN_CTL       0x41    /* [2:0] which supply: 0 = VIN0 ("power-source 0") */
-#define PGPIO_DIG_PULL_CTL      0x42    /* [2:0] 5 = no pull */
-#define PGPIO_OUT_SOURCE_CTL    0x44    /* LV/MV: [7] the level (inverted "normal"), [3:0] the function: 0 normal */
-#define PGPIO_EN_CTL            0x46    /* [7] enabled */
+#define PGPIO_RT_STS            0x10
+#define PGPIO_MODE_CTL          0x40
+#define PGPIO_DIG_VIN_CTL       0x41
+#define PGPIO_DIG_PULL_CTL      0x42
+#define PGPIO_OUT_SOURCE_CTL    0x44
+#define PGPIO_EN_CTL            0x46
 
 static struct hakios_spmi arb;
 static vm_offset_t pgpio_write;
@@ -387,7 +387,7 @@ pgpio_find(void)
 }
 
 /* GPIO 3 as Android's "pm8008i_active" has it: enabled, an output of the normal function, high, VIN0, no pull. */
-static uint8_t pgpio_found_regs[5];             /* DIG_VIN_CTL, DIG_PULL_CTL, MODE_CTL, OUT_SOURCE_CTL, EN_CTL as found */
+static uint8_t pgpio_found_regs[5];
 static bool pgpio_changed;
 
 static bool
@@ -411,16 +411,16 @@ pgpio_read_all(uint8_t *regs)
 
 /* ---- the PM8008i ----------------------------------------------------------------------------------- */
 
-#define PM8008_CHIP             0x08    /* its I2C addresses: the chip ... */
-#define PM8008_REGULATORS       0x09    /* ... and its regulators */
+#define PM8008_CHIP             0x08
+#define PM8008_REGULATORS       0x09
 #define REVID_BASE              0x0100
-#define MISC_CHIP_ENABLE        0x0950  /* [0] */
+#define MISC_CHIP_ENABLE        0x0950
 #define LDO_BASE(n)             (0x4000 + 0x100 * ((n) - 1))
-#define LDO_STATUS1             0x08    /* [7] ready, [5] over-current, [1:0] mode: 3 normal, 2 low power */
-#define LDO_VSET_LB             0x40    /* the set point in mV, low byte ... */
-#define LDO_VSET_UB             0x41    /* ... high byte */
-#define LDO_MODE_CTL1           0x45    /* [2:0] 7 normal, 4 low power */
-#define LDO_ENABLE              0x46    /* [7] */
+#define LDO_STATUS1             0x08
+#define LDO_VSET_LB             0x40
+#define LDO_VSET_UB             0x41
+#define LDO_MODE_CTL1           0x45
+#define LDO_ENABLE              0x46
 
 /* LDO n is one of the sensor's supplies, at that set point. */
 static bool
@@ -543,18 +543,12 @@ ldo_on(unsigned n, unsigned mv)
 		return false;
 	}
 	for (int tries = 0, allones = 0; tries < 10; tries++) {
-		spin_us(20 + mv * 1000 / 38400 + 1);   /* the driver's wait: 20 us and the set point at the stepper's 38.4 mV/us */
+		spin_us(20 + mv * 1000 / 38400 + 1);
 		if (!pm8008_get(PM8008_REGULATORS, (uint16_t)(base + LDO_STATUS1), &status, 1)) {
 			give_up("a PM8008i that does not answer");
 			return false;
 		}
-		/*
-		 * A byte with every bit set is not a status: a good one reads 0x87, and the bits between
-		 * "ready" and the mode are not used. It is what this bus reads when the PM8008i has not
-		 * answered properly, as it does for a few goes right after the front camera's rails have
-		 * gone down -- and it was read as an over-current, which switched the camera off for the
-		 * rest of the run just as Camera.app went back to the wide camera. Ask again.
-		 */
+
 		if (status == 0xff) {
 			if (allones++ == 0) {
 				say("camera: PM8008i LDO%u: a status of all ones, which is no answer: asking again\n", n);
@@ -564,7 +558,6 @@ ldo_on(unsigned n, unsigned mv)
 		if (status & 0x20) {
 			uint8_t again = 0;
 
-			/* as healthy() does while it runs: an over-current counts when it is still there */
 			wait_ms(2);
 			if (pm8008_get(PM8008_REGULATORS, (uint16_t)(base + LDO_STATUS1), &again, 1) && !(again & 0x20)) {
 				say("camera: PM8008i LDO%u: status 0x%02x, and 0x%02x when asked again\n", n, status, again);
@@ -604,19 +597,19 @@ ldo_off(unsigned n)
 
 /* ---- the camera's clocks: camcc --------------------------------------------------------------------- */
 
-#define GCC_PHYS                (hakios_board()->clocks.gcc)    /* the SoC file's clocks { } */
-#define CAMERA                  (hakios_board()->camera)        /* the SoC file's camera { } */
-#define GCC_CAMERA_AHB_CBCR     (CAMERA.gcc_ahb_branch)         /* always on (Linux keeps it so) */
+#define GCC_PHYS                (hakios_board()->clocks.gcc)
+#define CAMERA                  (hakios_board()->camera)
+#define GCC_CAMERA_AHB_CBCR     (CAMERA.gcc_ahb_branch)
 #define GCC_CAMERA_XO_CBCR      (CAMERA.gcc_xo_branch)
 #define CAMCC_PHYS              (CAMERA.camcc)
 #define CAMCC_SIZE              0x20000UL
-#define MCLK_CMD_RCGR           (hw->mclk_cmd)          /* [0] update, [31] the root is off */
-#define MCLK_CFG_RCGR           (hw->mclk_cmd + 4)      /* [4:0] divider (2n - 1), [10:8] source (0: the crystal), [13:12] M/N mode */
+#define MCLK_CMD_RCGR           (hw->mclk_cmd)
+#define MCLK_CFG_RCGR           (hw->mclk_cmd + 4)
 #define MCLK_M                  (hw->mclk_cmd + 8)
 #define MCLK_N                  (hw->mclk_cmd + 12)
 #define MCLK_D                  (hw->mclk_cmd + 16)
-#define MCLK_CBCR               (hw->mclk_cbcr)         /* [0] enable, [31] the clock is off */
-#define TITAN_TOP_GDSCR         (nabu_camera ? 0xc1bc : CAMERA.top_gdsc)       /* [0] collapse, [11] keep the registers, [31] on */
+#define MCLK_CBCR               (hw->mclk_cbcr)
+#define TITAN_TOP_GDSCR         (nabu_camera ? 0xc1bc : CAMERA.top_gdsc)
 #define CBCR_OFF                (1u << 31)
 #define CMD_UPDATE              1u
 #define GDSC_COLLAPSE           1u
@@ -635,16 +628,16 @@ static bool gdsc_switched, mclk_switched, pll2_switched;
  * Taken down as clk_zonda_pll_disable() does, with the MCLK.
  */
 #define PLL2_BASE               (CAMERA.pll2)
-#define PLL2_MODE               0x00            /* [0] outputs, [1] out of bypass, [2] out of reset, [20] voted, [29] frequency locked, [31] locked */
+#define PLL2_MODE               0x00
 #define PLL2_L_VAL              0x04
-#define PLL2_USER_CTL           0x0c            /* [3:0] the outputs */
+#define PLL2_USER_CTL           0x0c
 #define PLL2_CONFIG_CTL         0x10
 #define PLL2_CONFIG_CTL_U       0x14
 #define PLL2_CONFIG_CTL_U1      0x18
-#define PLL2_TEST_CTL           0x1c            /* [16] stays in CFA (then the frequency lock is what to wait for) */
-#define PLL2_OPMODE             0x28            /* 0 standby, 1 run */
+#define PLL2_TEST_CTL           0x1c
+#define PLL2_OPMODE             0x28
 #define PLL2_STATUS             0x38
-#define XO_KHZ                  19200           /* the crystal the PLLs multiply */
+#define XO_KHZ                  19200
 
 /* PLL2's rate: L times the crystal (a Zonda PLL here has no fraction) */
 static uint32_t
@@ -752,8 +745,8 @@ pll2_up(void)
 		return false;
 	}
 	pll2_switched = true;
-	/* clk_zonda_pll_configure() */
-	const uint32_t *config = CAMERA.pll2_config;      /* L, config, config_u, config_u1, user */
+
+	const uint32_t *config = CAMERA.pll2_config;
 
 	if (!camcc_put(PLL2_BASE + PLL2_L_VAL, config[0], ~0u) || !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL, config[1], ~0u) ||
 	    !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL_U, config[2], ~0u) || !camcc_put(PLL2_BASE + PLL2_CONFIG_CTL_U1, config[3], ~0u) ||
@@ -764,7 +757,7 @@ pll2_up(void)
 	    !camcc_put(PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) | 4u, 4)) {
 		return false;
 	}
-	/* clk_zonda_pll_enable(): out of bypass, 1 us, out of reset, run, locked, the outputs on */
+
 	if (!camcc_put(PLL2_BASE + PLL2_MODE, rd(camcc + PLL2_BASE + PLL2_MODE) | 2u, 2)) {
 		return false;
 	}
@@ -824,7 +817,6 @@ mclk_on(uint32_t khz)
 		return false;
 	}
 	if (pll) {
-		/* __clk_rcg2_configure(): M 1, N as ~(n - m), D as ~2d (2d = n), then PLL2's source, divider 2 * 10 - 1, dual-edge M/N */
 		if (!pll2_up() || !camcc_put(MCLK_M, (found_mclk_mnd[0] & ~0xffu) | 1, 0xff) ||
 		    !camcc_put(MCLK_N, (found_mclk_mnd[1] & ~0xffu) | (~(n - 1) & 0xff), 0xff) ||
 		    !camcc_put(MCLK_D, (found_mclk_mnd[2] & ~0xffu) | (~n & 0xff), 0xff)) {
@@ -893,14 +885,14 @@ mclk_off(void)
  * register tables (init, res0.., on, off, ...).
  */
 struct ctab_head {
-	char            magic[8];       /* "RWCTAB02" */
+	char            magic[8];
 	uint32_t        slave, address_bytes, data_bytes, id_address, id, id_mask, lane_assign, modes;
 };
 struct ctab_mode {
 	uint32_t        width, height, x, y, lanes, cphy, settle, pixel_clock, line_length, frame_length, fps_milli, data_type;
 };
 struct ctab_entry {
-	uint16_t        address, data;  /* (a power sequence's: kind, value -- MCLK in kHz) */
+	uint16_t        address, data;
 	uint8_t         address_bytes, data_bytes, operation, zero;
 	uint32_t        delay_us;
 };
@@ -989,7 +981,7 @@ ctab_find(const char *name, uint32_t *count)
 static uint8_t
 sensor_address(void)
 {
-	return (uint8_t)(ctab->slave >> 1);    /* (the module file's is the 8-bit one) */
+	return (uint8_t)(ctab->slave >> 1);
 }
 
 static bool chip_enable_switched, powered, reset_driven, vana_gpio_switched;
@@ -1109,7 +1101,7 @@ power_down(void)
 	for (uint32_t i = 0; e != NULL && i < count; i++) {
 		(void)power_step(&e[i], false);
 	}
-	/* (whatever the sequence did not reach) */
+
 	mclk_off();
 	if (reset_driven) {
 		reset_pin(false);
@@ -1118,14 +1110,7 @@ power_down(void)
 	supply_off(&hw->vana);
 	supply_off(&hw->vdig);
 	gdsc_off();
-	/*
-	 * The PM8008i itself stays as it is between one use of the camera and the next: out of reset and
-	 * enabled, with its LDOs off (they are switched above). Put back into reset it does come out
-	 * again -- it answers for its revision at 0x08 -- but its regulators are deaf from then on (a
-	 * write to 0x09 reads back 0xff), and the camera is gone for the rest of the run. It is put back
-	 * as it was found when the kernel leaves (hakios_camera_quiesce), which is where Android gets
-	 * the phone back.
-	 */
+
 	if (leaving && chip_enable_switched) {
 		uint8_t enable = 0;
 
@@ -1172,7 +1157,7 @@ pm8008_up(void)
 		give_up("the PM8008i's reset GPIO cannot be read");
 		return false;
 	}
-	if (!pgpio_changed) {           /* (as Android left it, which is what the run's end puts back) */
+	if (!pgpio_changed) {
 		memcpy(pgpio_found_regs, regs, sizeof(regs));
 	}
 	if (!pgpio_active(regs)) {
@@ -1183,7 +1168,6 @@ pm8008_up(void)
 		    "Android lets it out\n", regs[0], regs[1], regs[2], regs[3], regs[4]);
 		pgpio_changed = true;
 		for (int i = 0; i < 5; i++) {
-			/* (only what differs, in the order Android's pinctrl driver writes them: the enable last) */
 			if (want[i] != regs[i] && !pgpio_put(pgpio_which[i], want[i], false)) {
 				return false;
 			}
@@ -1240,13 +1224,6 @@ read_chip_id(void)
 	unsigned out = ctab->address_bytes == 2 ? 2 : 1, in = ctab->data_bytes >= 1 && ctab->data_bytes <= 4 ? ctab->data_bytes : 2;
 	uint32_t chip = 0;
 
-	/*
-	 * The first word asked of the sensor after its supplies have come up. Powered up again within a
-	 * run -- the capture graph stops and starts the stream as the application reconfigures its
-	 * session -- it is not always ready by the time the power sequence's own waits are over, and one
-	 * unanswered transfer used to end the camera for the rest of the run. It is asked again, for as
-	 * long as the sensor's own data sheet would have it waiting.
-	 */
 	unsigned go;
 
 	for (go = 0; go < 20; go++) {
@@ -1316,16 +1293,16 @@ healthy(void)
  * regulators (PM8350C S2 and S10); what the SMMU has for the IFEs' streams (dt: 0x800 and 0xc00 with
  * the mask 0x4e0); camcc's PLL0 and PLL6.
  */
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
+#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)
 #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
-#define RSC_PHYS                (hakios_board()->rpmh.rsc)      /* DRV 2's (dt: rsc@18200000, drv-id 2) */
+#define RSC_PHYS                (hakios_board()->rpmh.rsc)
 #define RSC_TCS_BASE            (hakios_board()->rpmh.tcs_offset)
 #define RSC_TCS(n)              (RSC_TCS_BASE + 672 * (n))
 #define TCS_CONTROL             0x14
 #define TCS_STATUS              0x18
 #define TCS_ENABLED             0x1c
-#define TCS_COMMAND(c)          (0x30 + 20 * (c))       /* message id, address, value, status */
-#define RSC_TCS_COUNT           8               /* dt qcom,tcs-config: 2 active, 3 sleep, 3 wake */
+#define TCS_COMMAND(c)          (0x30 + 20 * (c))
+#define RSC_TCS_COUNT           8
 
 #include "cmd_db.h"
 
@@ -1356,7 +1333,7 @@ show_rail(const char *name, uint32_t *address)
 		at += snprintf(line + at, sizeof(line) - (size_t)at, " %u", levels[l]);
 	}
 	say("%s\n", line);
-	/* what DRV 2's sequencer holds for it, in any of its TCSs */
+
 	for (unsigned t = 0; *address != 0 && t < RSC_TCS_COUNT; t++) {
 		uint32_t enabled = rd(rsc + RSC_TCS(t) + TCS_ENABLED);
 
@@ -1372,8 +1349,8 @@ show_rail(const char *name, uint32_t *address)
 	}
 }
 
-#define SMMU_PHYS               ((unsigned long)hakios_board()->smmu.apps)      /* the SoC file's smmu { } */
-#define IFE_STREAM              (hakios_board()->smmu.camera_stream[0])     /* the SoC file's smmu { } */
+#define SMMU_PHYS               ((unsigned long)hakios_board()->smmu.apps)
+#define IFE_STREAM              (hakios_board()->smmu.camera_stream[0])
 #define IFE_STREAM_MASK         (hakios_board()->smmu.camera_stream[1])
 
 static vm_offset_t smmu;
@@ -1471,9 +1448,9 @@ look_around(void)
 #define TCS_ACTIVE_MODE         (1u << 16)
 #define TCS_TRIGGER             (1u << 24)
 #define MSGID_WRITE_WAITED      (8u | 1u << 8 | 1u << 16)
-#define CAMERA_TCS              1                       /* the second TCS for requests made at once (the audio DSP's driver takes the first) */
-#define CX_LEVEL                128                     /* SVS */
-#define MX_LEVEL                192                     /* SVS_L1 */
+#define CAMERA_TCS              1
+#define CX_LEVEL                128
+#define MX_LEVEL                192
 
 static bool rails_voted;
 
@@ -1515,7 +1492,7 @@ rpmh_write(unsigned n, const uint32_t *addresses, const uint32_t *values)
 	wr(tcs + TCS_CONTROL, rd(tcs + TCS_CONTROL) & ~TCS_TRIGGER);
 	wr(tcs + TCS_CONTROL, rd(tcs + TCS_CONTROL) | TCS_ACTIVE_MODE);
 	wr(tcs + TCS_CONTROL, rd(tcs + TCS_CONTROL) | TCS_TRIGGER);
-	/* (each command's status: [8] issued, [16] completed -- the TCS's interrupt may not be enabled for this one) */
+
 	for (unsigned waited = 0; waited < 100000 && !done; waited += 50) {
 		unsigned completed = 0;
 
@@ -1559,16 +1536,16 @@ rails(bool on)
 
 /* camcc's PLL0 (Lucid; where it is: the SoC file's camera { } pll0): the registers of clk-alpha-pll.c's Lucid layout */
 #define PLL0                    (CAMERA.pll0)
-#define PLL_MODE                0x00            /* [0] outputs, [2] out of reset, [23] update bypass, [31] locked */
+#define PLL_MODE                0x00
 #define PLL_L_VAL               0x04
 #define PLL_CAL_L_VAL           0x08
-#define PLL_USER_CTL            0x0c            /* [2:0] the outputs: main, even, odd */
+#define PLL_USER_CTL            0x0c
 #define PLL_USER_CTL_U          0x10
 #define PLL_USER_CTL_U1         0x14
 #define PLL_CONFIG_CTL          0x18
 #define PLL_CONFIG_CTL_U        0x1c
 #define PLL_CONFIG_CTL_U1       0x20
-#define PLL_OPMODE              0x38            /* 0 standby, 1 run */
+#define PLL_OPMODE              0x38
 #define PLL_ALPHA_VAL           0x40
 
 static bool pll_on;
@@ -1608,7 +1585,6 @@ camcc_any(uint32_t offset, uint32_t value, uint32_t check)
 static bool
 pll0_up(void)
 {
-	/* the SoC file's camera { } pll0-config, in this order (camcc-CODENAME.c's cam_cc_pll0_config) */
 	static const uint32_t config[] = { PLL_L_VAL, PLL_CAL_L_VAL, PLL_ALPHA_VAL, PLL_CONFIG_CTL, PLL_CONFIG_CTL_U,
 	                                   PLL_CONFIG_CTL_U1, PLL_USER_CTL, PLL_USER_CTL_U, PLL_USER_CTL_U1 };
 
@@ -1625,13 +1601,13 @@ pll0_up(void)
 		}
 	}
 	pll_on = true;
-	/* clk_lucid_pll_configure(): update bypass, outputs off, standby, out of reset */
+
 	if (!camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1u << 23, 1u << 23) ||
 	    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) & ~1u, 1) || !camcc_any(PLL0 + PLL_OPMODE, 0, 1) ||
 	    !camcc_any(PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) | 1u << 2, 1u << 2)) {
 		return false;
 	}
-	/* alpha_pll_lucid_enable(): run, locked, the outputs on */
+
 	if (!camcc_any(PLL0 + PLL_OPMODE, 1, 1)) {
 		return false;
 	}
@@ -1655,7 +1631,7 @@ pll0_down(void)
 	if (!pll_on) {
 		return;
 	}
-	/* alpha_pll_lucid_disable(), then back into reset as it was found */
+
 	wr(camcc + PLL0 + PLL_MODE, rd(camcc + PLL0 + PLL_MODE) & ~1u);
 	wr(camcc + PLL0 + PLL_USER_CTL, rd(camcc + PLL0 + PLL_USER_CTL) & ~7u);
 	wr(camcc + PLL0 + PLL_OPMODE, 0);
@@ -1672,18 +1648,18 @@ pll0_down(void)
 struct rcg {
 	const char *    name;
 	uint32_t        khz;
-	bool            odd;            /* from PLL0's odd output, not its even one */
+	bool            odd;
 	uint32_t        cmd, source, divider;
 	uint32_t        found_cfg;
 	bool            set;
 };
-static struct rcg rcgs[] = {                    /* (where each is: the SoC file's camera { }, in clocks_up()) */
-	{ .name = "slow_ahb", .khz = 80000, .odd = false },            /* (an SM7325's PLL0 even, 600 MHz, / 7.5) */
-	{ .name = "camnoc_axi", .khz = 150000, .odd = false },         /* / 4 */
-	{ .name = "cphy_rx", .khz = 400000, .odd = false },            /* / 1.5 */
-	{ .name = "csiNphytimer", .khz = 300000, .odd = false },       /* / 2 (the sensor's CSIPHY's) */
-	{ .name = "ife_lite_0_csid", .khz = 400000, .odd = false },    /* / 1.5 */
-	{ .name = "ife_lite_0", .khz = 400000, .odd = true },          /* (PLL0 odd, 400 MHz, / 1) */
+static struct rcg rcgs[] = {
+	{ .name = "slow_ahb", .khz = 80000, .odd = false },
+	{ .name = "camnoc_axi", .khz = 150000, .odd = false },
+	{ .name = "cphy_rx", .khz = 400000, .odd = false },
+	{ .name = "csiNphytimer", .khz = 300000, .odd = false },
+	{ .name = "ife_lite_0_csid", .khz = 400000, .odd = false },
+	{ .name = "ife_lite_0", .khz = 400000, .odd = true },
 };
 
 /* each RCG's source and divider, of PLL0's outputs; false (and said which) when a rate is not to be had */
@@ -1711,7 +1687,7 @@ struct branch {
 	uint32_t        cbcr;
 	bool            set;
 };
-static struct branch branches[] = {            /* (the same) */
+static struct branch branches[] = {
 	{ .name = "gcc camera_hf_axi", .gcc = true }, { .name = "gcc camera_sf_axi", .gcc = true },
 	{ .name = "cpas_ahb" }, { .name = "camnoc_axi" }, { .name = "csiphyN" }, { .name = "csiNphytimer" },
 	{ .name = "ife_lite_0_csid" }, { .name = "ife_lite_0_cphy_rx" }, { .name = "ife_lite_0" },
@@ -1759,7 +1735,7 @@ clocks_up(void)
 		vm_offset_t base = b->gcc ? gcc : camcc;
 
 		if (rd(base + b->cbcr) & 1) {
-			continue;               /* (on already: left on at the end too) */
+			continue;
 		}
 		wr(base + b->cbcr, rd(base + b->cbcr) | 1);
 		if (!(rd(base + b->cbcr) & 1)) {
@@ -1809,31 +1785,31 @@ clocks_down(void)
 
 /* ---- the frames' memory, and the SMMU ---------------------------------------------------------------- */
 
-#define FRAME_ADDRESSES         0x40000000ull           /* the IFE's addresses for it (in dt's iova pool 0x100000-0xfff00000) */
+#define FRAME_ADDRESSES         0x40000000ull
 #define CAM_HEADER_BYTES        4096
 #define CAM_FRAMES              2
 #define SMMU_SCTLR_ON           (1u << 0 | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 8 | 1u << 12)
-#define CAM_PTE                 (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)       /* as board/sound.c's */
+#define CAM_PTE                 (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)
 
 /* What the loader hands to the host (components/camera/tools/camraw.py reads it). */
 struct cam_header {
-	char            magic[8];       /* "RWCAM001" */
-	uint32_t        width, height;  /* pixels */
-	uint32_t        stride;         /* bytes from one line to the next */
-	uint32_t        format;         /* 1: MIPI RAW10, packed (four pixels in five bytes) */
-	uint32_t        bayer;          /* 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR */
-	uint32_t        frames;         /* how many were written whole */
-	uint32_t        frame_bytes;    /* each, from CAM_HEADER_BYTES on */
-	uint32_t        source;         /* 0: the CSID's test pattern, 1: the sensor */
+	char            magic[8];
+	uint32_t        width, height;
+	uint32_t        stride;
+	uint32_t        format;
+	uint32_t        bayer;
+	uint32_t        frames;
+	uint32_t        frame_bytes;
+	uint32_t        source;
 	char            sensor[16];
-	uint32_t        last;           /* which of the frames' places holds the last one written */
+	uint32_t        last;
 };
 
 extern uint64_t loader_recording[3];
 extern lck_mtx_t hakios_smmu_lock;
 
 static vm_offset_t frames, smmu_second, smmu_context, page_tables;
-static vm_offset_t keep;                /* memory in one piece, taken at boot (hakios_camera_init()) */
+static vm_offset_t keep;
 static uint64_t keep_bytes;
 static uint64_t frames_bytes;
 static uint32_t smmu_match = ~0u, smmu_context_n, smmu_old_smr, smmu_old_s2cr, smmu_pages_size, smmu_pages;
@@ -1854,7 +1830,7 @@ frames_alloc(uint32_t width, uint32_t height, uint32_t stride, uint32_t source)
 
 	frames_bytes = round_page(CAM_HEADER_BYTES + (uint64_t)CAM_FRAMES * frame_bytes);
 	if (keep != 0 && keep_bytes >= frames_bytes) {
-		frames = keep;                  /* (the piece taken at boot: hakios_camera_init()) */
+		frames = keep;
 		bzero((void *)frames, CAM_HEADER_BYTES);
 	} else if (kmem_alloc_contig(kernel_map, &frames, frames_bytes, PAGE_MASK, 0, 0, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
@@ -1867,11 +1843,11 @@ frames_alloc(uint32_t width, uint32_t height, uint32_t stride, uint32_t source)
 	h->height = height;
 	h->stride = stride;
 	h->format = 1;
-	h->bayer = 0;                   /* (RGGB: the CSID's test pattern; a sensor's picture: capture_sensor()) */
+	h->bayer = 0;
 	h->frame_bytes = frame_bytes;
 	h->source = source;
 	strlcpy(h->sensor, !source ? "CSID TPG" : hw->chip, sizeof(h->sensor));
-	/* (what the processor wrote out of its caches; the IFE writes past them) */
+
 	hakios_cache_flush(frames, frames + frames_bytes);
 	loader_recording[0] = kvtophys(frames);
 	loader_recording[1] = frames_bytes;
@@ -2119,7 +2095,7 @@ smmu_down(void)
 
 /* ---- CSID-lite 0 and IFE-lite 0 ----------------------------------------------------------------------- */
 
-#define CSID_PHYS               (hakios_board()->camera.csid)   /* the SoC file's camera { } */
+#define CSID_PHYS               (hakios_board()->camera.csid)
 #define IFE_PHYS                (hakios_board()->camera.ife)
 #define CSIPHY_PHYS(n)          (hakios_board()->camera.csiphy + 0x2000UL * (n))
 
@@ -2296,7 +2272,6 @@ csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t wi
 		return false;
 	}
 	if (phy < 0) {
-		/* cam_ife_csid_config_tpg(): one data type, frames without end, blanking 0x3ff lines and 0x740 pixels, RAW10, colour bars */
 		if (!blk_put(csid, "CSID", CSID_TPG_VC_CFG0, 0u << 16 | 1u << 10 | vc, true) ||
 		    !blk_put(csid, "CSID", CSID_TPG_VC_CFG1, 0x3ffu << 12 | 0x740, true) ||
 		    !blk_put(csid, "CSID", CSID_TPG_LFSR_SEED, 0x12345678, true) ||
@@ -2308,7 +2283,7 @@ csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t wi
 			return false;
 		}
 	}
-	/* cam_ife_csid_init_config_rdi_path() */
+
 	if (!blk_put(csid, "CSID", CSID_RDI0_CFG0, cfg0, true) || !blk_put(csid, "CSID", CSID_RDI0_CFG1, 2, true) ||
 	    !blk_put(csid, "CSID", CSID_RDI0_FRM_DROP_PERIOD, 1, true) || !blk_put(csid, "CSID", CSID_RDI0_FRM_DROP_PATTERN, 0, true) ||
 	    !blk_put(csid, "CSID", CSID_RDI0_IRQ_SUB_PERIOD, 1, true) || !blk_put(csid, "CSID", CSID_RDI0_IRQ_SUB_PATTERN, 0, true) ||
@@ -2319,7 +2294,7 @@ csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t wi
 		return false;
 	}
 	csid_running = true;
-	/* cam_ife_csid_enable_rdi_path(): resume at the frame's boundary; the reset, overflow and count errors seen */
+
 	return blk_put(csid, "CSID", CSID_RDI0_CTRL, 1, true) &&
 	       blk_put(csid, "CSID", CSID_RDI0_IRQ_MASK, 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6, true);
 }
@@ -2327,7 +2302,6 @@ csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t wi
 static bool
 tpg_start(void)
 {
-	/* cam_ife_csid_tpg_start(): four lanes' worth */
 	if (!blk_put(csid, "CSID", CSID_TPG_CTRL, 4u << 20 | 0x80u << 8 | 3u << 4 | 7u, true)) {
 		return false;
 	}
@@ -2363,7 +2337,7 @@ ife_config(uint64_t address, uint32_t frame_bytes, uint32_t frame_inc)
 		return false;
 	}
 	ife_running = true;
-	/* the RDI 0 resource's start: its register update */
+
 	return blk_put(ife, "IFE", IFE_REG_UPDATE, 0x2, false);
 }
 
@@ -2386,7 +2360,6 @@ paths_down(void)
 		tpg_running = false;
 	}
 	if (csid_running) {
-		/* cam_ife_csid_disable_rdi_path(): halted at once, then the path off */
 		wr(csid + CSID_RDI0_IRQ_MASK, 0);
 		wr(csid + CSID_RDI0_CTRL, (rd(csid + CSID_RDI0_CTRL) & ~3u) | 2);
 		wr(csid + CSID_RDI0_CFG0, rd(csid + CSID_RDI0_CFG0) & ~(1u << 31));
@@ -2414,7 +2387,7 @@ titan_up(void)
 	if (csiphys[hw->csiphy] == 0) {
 		csiphys[hw->csiphy] = ml_io_map(CSIPHY_PHYS(hw->csiphy), 0x2000);
 	}
-	csiphy = csiphys[hw->csiphy];   /* (the sensor's: another one after a change of sensor) */
+	csiphy = csiphys[hw->csiphy];
 	if (!(rd(camcc + TITAN_TOP_GDSCR) & GDSC_ON) && !gdsc_on()) {
 		return false;
 	}
@@ -2467,7 +2440,7 @@ capture_tpg(void)
 	show_paths("after the frames");
 	smmu_faults();
 	titan_down();
-	/* (what the IFE wrote, a look: the first bytes of the frame, past the processor's caches) */
+
 	hakios_cache_flush(frames, frames + CAM_HEADER_BYTES + 256);
 	const uint8_t *p = (const uint8_t *)(frames + CAM_HEADER_BYTES);
 	say("camera: the frame's first bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x ... (frames done: %u)\n", p[0], p[1], p[2],
@@ -2559,7 +2532,7 @@ csiphy_common(uint32_t lane_enable, bool cphy)
 static bool
 csiphy_dphy(unsigned settle)
 {
-	static const uint32_t lanes[5][2] = {           /* each lane position's two blocks: data lane 0, the clock lane, data lanes 1, 2, 3 */
+	static const uint32_t lanes[5][2] = {
 		{ 0x000, 0x900 }, { 0x700, 0xc80 }, { 0x200, 0xa00 }, { 0x400, 0xb00 }, { 0x600, 0xc00 },
 	};
 
@@ -2595,7 +2568,7 @@ csiphy_cphy(unsigned settle, uint64_t bits_per_trio)
 	static const uint32_t trios[3][2] = { { 0x100, 0x980 }, { 0x300, 0xa80 }, { 0x500, 0xb80 } };
 	static const struct {
 		uint64_t        bandwidth;
-		uint8_t         r144, r164, r16c, rb4;  /* (rb4: 0 for none) */
+		uint8_t         r144, r164, r16c, rb4;
 	} rates[3] = {
 		{ 5700000000ull, 0x32, 0x0b, 0x25, 0 }, { 7980000000ull, 0xb2, 0x33, 0x1d, 0x03 }, { 10260000000ull, 0xb2, 0x33, 0x25, 0x02 },
 	};
@@ -2653,7 +2626,6 @@ csiphy_up(unsigned lanes, bool cphy, uint32_t lane_assign, unsigned settle, uint
 	static const uint8_t irq_masks[11] = { 0xff, 0xff, 0xfb, 0xff, 0x7f, 0xff, 0xff, 0xef, 0xff, 0xff, 0xff };
 	uint32_t lane_enable = 0;
 
-	/* cam_csiphy_get_lane_enable(): D-PHY data lane n at bit 2n, the clock lane at 7; C-PHY trio n at bit 2n + 1 */
 	for (unsigned l = 0; l < lanes; l++, lane_assign >>= 4) {
 		unsigned n = lane_assign & 0xf;
 
@@ -2751,14 +2723,14 @@ sensor_write(uint16_t address, uint16_t value, bool sixteen)
  * powered down.
  */
 #define AF_ADDRESS              0x0c
-#define AF_CONTROL              0x02            /* [0] power down, [1] ring control */
-#define AF_POSITION             0x03            /* and 0x04: ten bits */
+#define AF_CONTROL              0x02
+#define AF_POSITION             0x03
 #define AF_MODE                 0x06
 #define AF_TIMING               0x07
-#define VRM_VOLTAGE             0x0             /* an RPMh VRM resource's registers (rpmh-regulator.c) */
+#define VRM_VOLTAGE             0x0
 #define VRM_ENABLE              0x4
 #define VRM_MODE                0x8
-#define VRM_MODE_HPM            7               /* a PMIC5 LDO's high power mode */
+#define VRM_MODE_HPM            7
 
 static bool vaf_voted;
 static uint32_t af_position = HAKIOS_CAMERA_NO_FOCUS;
@@ -2882,7 +2854,6 @@ static void
 af_down(void)
 {
 	if (af_position != HAKIOS_CAMERA_NO_FOCUS) {
-		/* down in steps, not to knock the lens against its stop */
 		while (af_position > 0) {
 			uint32_t was = af_position;
 
@@ -2922,7 +2893,7 @@ exposure(const struct ctab_mode *mode)
 	}
 	vblank = vblank > 0x3fff ? 0x3fff : vblank;
 	if (shutter > mode->frame_length + vblank - 40) {
-		shutter = mode->frame_length + vblank - 40;     /* (within the frame's lines, as the sensors want) */
+		shutter = mode->frame_length + vblank - 40;
 	}
 	if (hw->regs == REGS_OV_PAGED) {
 		gain = gain > 0xf8 ? 0xf8 : gain;
@@ -2977,7 +2948,7 @@ capture_sensor(void)
 	(void)PE_parse_boot_argn("cam_frames", &wanted, sizeof(wanted));
 	wanted = wanted < 1 ? 1 : wanted > 300 ? 300 : wanted;
 	if (!PE_parse_boot_argn("cam_settle", &settle, sizeof(settle)) || settle == 0) {
-		settle = mode->settle;  /* (the module file's, for this mode) */
+		settle = mode->settle;
 	}
 	if (mode->lanes < 1 || mode->lanes > (mode->cphy ? 3u : 4u) || mode->data_type != RAW10_DT || width % 4 != 0) {
 		say("camera: mode %u: %u lanes, data type %#x: not what this is written for\n", mode_n, mode->lanes, mode->data_type);
@@ -3021,7 +2992,6 @@ capture_sensor(void)
 	}
 	h->bayer = pattern ? hw->pattern_bayer : hw->bayer;
 	if ((pattern == 0 || sensor_table("tpgon")) && sensor_table("on") && exposure(mode)) {
-		/* frames one after the other into the two places, the last of `wanted' kept (the first ones come before the exposure) */
 		for (unsigned ms = 0, done = 0; ms < 5000 && done < wanted; ms += 2) {
 			sensor_delay(2000);
 			if (!(rd(ife + BUS_IRQ_STATUS1) & 1)) {
@@ -3080,15 +3050,15 @@ capture_sensor(void)
  * piece of memory the loader hands over after the run, as cam=3 and cam=4's frames do (the first generation's xl camera).
  */
 #define RING                    3
-#define PLACE_SPARE             (256u << 10)    /* room after each frame: some come longer than the mode's lines */
+#define PLACE_SPARE             (256u << 10)
 #define IDLE_MS                 1000
 #define FRAME_TIMEOUT_MS        1500
 #define EXPOSURE_MARGIN         40
 #define GAIN_UNITY              (hw->gain_unity)
 #define GAIN_MAX                (hw->gain_max)
 #define FRAME_LINES_MAX         0xfff0
-#define RDI0_SOF                (1u << 27)      /* IFE_IRQ_STATUS0 (cam_vfe_lite16x.h: sof_irq_mask of RDI 0) */
-#define WM0_DONE                1u              /* BUS_IRQ_STATUS1 */
+#define RDI0_SOF                (1u << 27)
+#define WM0_DONE                1u
 
 enum { PLACE_FREE, PLACE_WRITING, PLACE_READY, PLACE_READING };
 
@@ -3105,8 +3075,8 @@ static uint64_t ring_bytes, ring_tables_bytes, ring_place_bytes;
 static uint32_t ring_frame_bytes, darwin_odd_frames;
 static const struct ctab_mode *darwin_mode;
 static uint32_t darwin_mode_n, darwin_line_ns;
-static volatile bool darwin_open, darwin_streaming, darwin_wanted;  /* open; frames coming; a read wants them */
-#define DARWIN_OPEN_CHANNEL        ((void *)(uintptr_t)&darwin_open)  /* what a wait on darwin_open sleeps on: its address */
+static volatile bool darwin_open, darwin_streaming, darwin_wanted;
+#define DARWIN_OPEN_CHANNEL        ((void *)(uintptr_t)&darwin_open)
 static uint64_t darwin_last_read, darwin_given, darwin_frames_done, darwin_writes_late;
 /*
  * Reads copying out of the ring now (camdev_read, which copies with darwin_lock let go): the ring is not freed
@@ -3125,7 +3095,7 @@ static struct { uint32_t lines, gain, frame_lines; uint64_t from; } darwin_now, 
 enum { SOURCE_SENSOR, SOURCE_SENSOR_PATTERN, SOURCE_CSID_TPG };
 static int darwin_source = SOURCE_SENSOR;
 /* HAKIOS_CAMERA_SENSOR: the sensor (and mode) to change to, taken between sessions */
-static volatile unsigned darwin_switch_to;         /* 1 + the sensor's index; 0: none asked for */
+static volatile unsigned darwin_switch_to;
 static uint32_t darwin_switch_mode;
 static uint32_t nabu_camera_session, nabu_capture_session;
 static unsigned nabu_camera_failures;
@@ -3233,7 +3203,7 @@ ring_alloc(uint32_t frame_bytes)
 		return false;
 	}
 	hakios_cache_flush(ring, ring + ring_bytes);
-	frames = ring;                  /* (what smmu_up() maps) */
+	frames = ring;
 	frames_bytes = ring_bytes;
 	ring_tables_bytes = (2 + ((ring_bytes + 0x1fffff) >> 21)) * 4096;
 	say("camera: RAW10 DMA slots=%u payload=%u bytes/slot=%llu ring=%llu page_tables=%llu bytes\n",
@@ -3256,7 +3226,7 @@ darwin_stop(const char *why)
 		(void)sensor_table("off");
 	}
 	af_down();
-	/* (only when the paths were set up: a start that failed before them -- a PMIC that did not answer -- has no CSID mapped) */
+
 	if (csid_running || ife_running) {
 		show_paths("at the end");
 	}
@@ -3339,7 +3309,7 @@ darwin_start(void)
 static void
 darwin_session(void)
 {
-	int writing = 0, next = 0;      /* (place 0's address is the write master's from ife_config(): taken at the first SOF) */
+	int writing = 0, next = 0;
 	uint64_t last_frame;
 
 	if (!darwin_start()) {
@@ -3401,13 +3371,13 @@ darwin_session(void)
 		}
 		if (top & RDI0_SOF) {
 			if (next >= 0) {
-				writing = next;         /* (the address given at the last SOF, taken at this one) */
+				writing = next;
 				next = -1;
 			} else {
-				darwin_writes_late++;      /* no address waiting: this frame goes where the last one went */
+				darwin_writes_late++;
 			}
 			place[writing].state = PLACE_WRITING;
-			/* the address for the frame after this one, taken at the next SOF: a whole frame's time to give it in */
+
 			for (int i = 0; i < RING; i++) {
 				int c = (writing + 1 + i) % RING;
 
@@ -3492,7 +3462,7 @@ fake_line(uint8_t *out, uint32_t width, bool odd, bool ramp, uint64_t light)
 		for (int i = 0; i < 4; i++) {
 			uint32_t px = x + (uint32_t)i, site = (odd ? 2u : 0u) + (px & 1), c = site == (uint32_t)r ? 0 : site == (uint32_t)b ? 2 : 1;
 			uint64_t refl = ramp ? (uint64_t)px * 1000 / width : fake_bars[px * 8 / width][c];
-			/* (2/15 of a 10-bit step per thousandth of reflectance and line at 1x: 18 % grey at AE's 15 % of white near 6000) */
+
 			uint64_t level = 64 + refl * light * 2 / 15000;
 
 			v[i] = level > 1023 ? 1023 : (uint32_t)level;
@@ -3698,12 +3668,12 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (b >= 0) {
 			break;
 		}
-		if (darwin_ms() - since > (darwin_streaming ? 3000u : 15000u)) {      /* (the sensor's tables take seconds) */
+		if (darwin_ms() - since > (darwin_streaming ? 3000u : 15000u)) {
 			lck_mtx_unlock(&darwin_lock);
 			return EAGAIN;
 		}
 		if (!darwin_streaming && !darwin_wanted) {
-			darwin_wanted = true;      /* (the frames stopped meanwhile: another sensor) */
+			darwin_wanted = true;
 			wakeup(DARWIN_OPEN_CHANNEL);
 		}
 		struct timespec ts = { 0, 100 * NSEC_PER_MSEC };
@@ -3761,7 +3731,6 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 
 		uint64_t t0 = mach_absolute_time(), t1, t2;
 
-		/* (what the IFE wrote went past the processor's caches) */
 		if (nabu_camera_mode != 3) {
 			hakios_cache_flush(at, at + n);
 		}
@@ -3800,7 +3769,7 @@ keep_picture(const struct hakios_camera_command *c, struct uio *uio)
 		return EINVAL;
 	}
 	if (keep == 0 || keep_bytes < want) {
-		return ENOSPC;                  /* (the piece is made when the device is, while there is memory in one piece) */
+		return ENOSPC;
 	}
 	h = (struct cam_header *)keep;
 	bzero(h, CAM_HEADER_BYTES);
@@ -3833,7 +3802,7 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		return EINVAL;
 	}
 	if ((error = uiomove((caddr_t)&c, sizeof(c), uio)) != 0) {
-		return error;           /* (the writer's memory could not be read: its own error, not "invalid") */
+		return error;
 	}
 	if (nabu_camera_mode == 3 && c.command == HAKIOS_CAMERA_SENSOR) {
 		if (c.a >= 2) {
@@ -4016,7 +3985,6 @@ serve_darwin(void)
 			break;
 		}
 		if (to != 0) {
-			/* (the last session is over: everything is down) */
 			if (!darwin_select(to - 1, darwin_switch_mode)) {
 				give_up("a sensor that cannot be used");
 				break;
@@ -4108,13 +4076,13 @@ camera_thread(__unused void *parameter, __unused wait_result_t result)
 		say("camera: done\n");
 		thread_terminate(current_thread());
 	}
-	wait_ms(secs * 1000);           /* (the system up first: nothing else is on these buses then) */
+	wait_ms(secs * 1000);
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
 	gcc = ml_io_map(GCC_PHYS, 0x30000);
 	camcc = ml_io_map(CAMCC_PHYS, CAMCC_SIZE);
 	if (!hakios_spmi_map(&arb)) {
 		say("camera: PMIC arbiter version %#x, not 5: the PM8008i's reset GPIO is left alone\n", arb.version);
-		arb.channels = 0;       /* (no channel is looked for, so nothing of a PMIC is read or written) */
+		arb.channels = 0;
 	}
 	say("camera: cam=%u: the %s camera%s\n", level, hw->name, level == 5 ? ": its frames for Darwin" :
 	    level == 4 ? ": its frames through its CSIPHY and RDI 0 into memory" :
@@ -4162,7 +4130,6 @@ hakios_camera_init(void)
 		return;
 	}
 	if (!hakios_board_has(HAKIOS_HAS_CAMERA_SM7325)) {
-		/* the camera blocks are an SM7325's, the sensors' supplies a PM8008's: not on a board that does not say so */
 		say("camera: disabled: this board's board.dts lists no \"camera-sm7325\"\n");
 		level = 0;
 		return;
@@ -4225,7 +4192,7 @@ hakios_camera_quiesce(void)
 		return;
 	}
 	leaving = true;
-	broken = false;                 /* (one last time, whatever went before) */
+	broken = false;
 	csiphy_down();
 	titan_down();
 	power_down();

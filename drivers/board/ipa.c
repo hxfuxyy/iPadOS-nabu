@@ -42,7 +42,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 #include <sys/board/ipa.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -64,11 +64,11 @@ static LCK_MTX_DECLARE(ipa_lock, &ipa_lock_group);
 #define IPA_REGS_PHYS_DEFAULT   0x01e40000ull
 #define GSI_PHYS_DEFAULT        0x01e04000ull
 #define IPA_REGS_SIZE           0x1000
-#define GSI_FROM                0xc000          /* what is used of the GSI's registers: from the inter-EE masks (0xc020) to the scratch (0x12400) */
+#define GSI_FROM                0xc000
 #define GSI_SIZE                0x7000
 
 static uint64_t ipa_regs_phys = IPA_REGS_PHYS_DEFAULT, gsi_phys = GSI_PHYS_DEFAULT;
-static vm_offset_t ipa_regs, gsi_regs;         /* gsi_regs maps gsi_phys + GSI_FROM */
+static vm_offset_t ipa_regs, gsi_regs;
 
 static inline uint32_t
 ipa_rd(uint32_t offset)
@@ -97,10 +97,10 @@ gsi_wr(uint32_t offset, uint32_t value)
 }
 
 /* The GSI's registers for our execution environment (EE 0; another EE's are 0x4000 further) */
-#define CH_CNTXT(c, n)          (0xf000 + 0x80 * (c) + 4 * (n))        /* n 0..3: type/dir/event ring/state, length, address */
+#define CH_CNTXT(c, n)          (0xf000 + 0x80 * (c) + 4 * (n))
 #define CH_QOS(c)               (0xf05c + 0x80 * (c))
 #define CH_SCRATCH(c, n)        (0xf060 + 0x80 * (c) + 4 * (n))
-#define EV_CNTXT(e, n)          (0x10000 + 0x80 * (e) + 4 * (n))       /* n 0..13: type/state, length, address, read/write pointers, moderation, MSI */
+#define EV_CNTXT(e, n)          (0x10000 + 0x80 * (e) + 4 * (n))
 #define CH_DOORBELL(c)          (0x11000 + 8 * (c))
 #define EV_DOORBELL(e)          (0x11100 + 8 * (e))
 #define GSI_STATUS              0x12000
@@ -129,19 +129,19 @@ gsi_wr(uint32_t offset, uint32_t value)
 #define INTER_EE_SRC_CH_IRQ_MSK 0xc020
 #define INTER_EE_SRC_EV_CH_IRQ_MSK 0xc024
 
-#define GSI_CH_ALLOCATE         0x0     /* channel commands (CH_CMD bits 31:24; the channel in 7:0) */
+#define GSI_CH_ALLOCATE         0x0
 #define GSI_CH_START            0x1
 #define GSI_CH_STOP             0x2
 #define GSI_CH_RESET            0x9
 #define GSI_CH_DE_ALLOC         0xa
-#define GSI_EVT_ALLOCATE        0x0     /* event ring commands (EV_CH_CMD, the same layout) */
+#define GSI_EVT_ALLOCATE        0x0
 #define GSI_EVT_RESET           0x9
 #define GSI_EVT_DE_ALLOC        0xa
-#define CH_STATE_NOT_ALLOCATED  0       /* CH_CNTXT 0 bits 23:20 */
+#define CH_STATE_NOT_ALLOCATED  0
 #define CH_STATE_ALLOCATED      1
 #define CH_STATE_STARTED        2
 #define CH_STATE_STOPPED        3
-#define EV_STATE_NOT_ALLOCATED  0       /* EV_CNTXT 0 bits 23:20 */
+#define EV_STATE_NOT_ALLOCATED  0
 #define EV_STATE_ALLOCATED      1
 #define GSI_CHANNEL_TYPE_GPI    2
 #define ELEMENT_SIZE            16
@@ -159,7 +159,7 @@ gsi_wr(uint32_t offset, uint32_t value)
 #define ENDP_INIT_RSRC_GRP(ep)  (0x838 + 0x70 * (ep))
 #define ENDP_INIT_SEQ(ep)       (0x83c + 0x70 * (ep))
 #define ENDP_STATUS(ep)         (0x840 + 0x70 * (ep))
-#define IPA_SHARED_MEM_SIZE     0x54            /* bits 31:16: the local memory's offset in 8-byte units */
+#define IPA_SHARED_MEM_SIZE     0x54
 #define IPA_FILT_ROUT_HASH_FLUSH 0x14c
 
 /* ---- memory the hardware reads and writes ------------------------------------------------------ */
@@ -198,19 +198,19 @@ dma_sync(vm_offset_t virt, size_t size)
 
 struct tre {
 	uint64_t        addr;
-	uint16_t        len_opcode;     /* bytes to transfer, or the immediate command's opcode */
+	uint16_t        len_opcode;
 	uint16_t        reserved;
-	uint32_t        flags;          /* TRE_* */
+	uint32_t        flags;
 };
 #define TRE_CHAIN               (1u << 0)
-#define TRE_IEOT                (1u << 9)       /* an event when done */
-#define TRE_BEI                 (1u << 10)      /* ... but no interrupt for it */
+#define TRE_IEOT                (1u << 9)
+#define TRE_BEI                 (1u << 10)
 #define TRE_TYPE_XFER           (2u << 16)
 #define TRE_TYPE_COMMAND        (3u << 16)
 
 struct event {
-	uint64_t        xfer;           /* the address of the TRE that finished */
-	uint16_t        len;            /* bytes moved (what a receive buffer got) */
+	uint64_t        xfer;
+	uint16_t        len;
 	uint8_t         reserved1;
 	uint8_t         code;
 	uint16_t        reserved2;
@@ -220,17 +220,17 @@ struct event {
 
 struct channel {
 	const char *    name;
-	uint8_t         id, ring_id, endpoint;  /* the channel, its event ring, the IPA's endpoint */
+	uint8_t         id, ring_id, endpoint;
 	bool            to_ipa, command, qmap, aggregate, close_eof;
-	uint32_t        slots;          /* TREs in the ring, and buffers (a power of two; they fit one page: at most 1024) */
-	uint32_t        tlv;            /* the endpoint's TLV FIFO: how many TREs may be outstanding (ipa_data-v4.11.c tlv_count) */
-	uint32_t        buffer_size;    /* bytes per slot (a divisor or a multiple of the page size) */
+	uint32_t        slots;
+	uint32_t        tlv;
+	uint32_t        buffer_size;
 	struct dma      tre_ring, event_ring;
-	struct dma *    pages;          /* the buffers, slot by slot */
+	struct dma *    pages;
 	uint32_t        page_count;
-	uint32_t        next;           /* the next TRE to fill (counts up; the slot is next % slots) */
-	uint32_t        done;           /* the next TRE whose completion is awaited (transmit) */
-	uint32_t        events;         /* the next event to read (counts up) */
+	uint32_t        next;
+	uint32_t        done;
+	uint32_t        events;
 	bool            started;
 	uint64_t        packets, bytes, dropped, errors;
 };
@@ -241,17 +241,17 @@ struct channel {
  * slot (the IPA aggregates into it) and 2 KB for a transmit slot (one packet and its header).
  */
 static struct channel command = { "command", 5, 0, 7, true, true, false, false, false, 16, 20, 64 };
-#define RECEIVE_BUFFER          16384           /* a page: the IPA aggregates into it */
+#define RECEIVE_BUFFER          16384
 static struct channel lan_rx = { "lan-rx", 14, 1, 9, false, false, false, true, false, 16, 9, RECEIVE_BUFFER };
 static struct channel modem_tx = { "modem-tx", 2, 2, 2, true, false, true, false, false, 64, 16, 2048 };
 static struct channel modem_rx = { "modem-rx", 7, 3, 16, false, false, true, true, true, 64, 9, RECEIVE_BUFFER };
 static struct channel *channels[] = { &command, &lan_rx, &modem_tx, &modem_rx };
-#define AGGR_LIMIT_KB           12              /* the IPA closes a receive buffer once this much is in it (a page holds another 4 KB packet) */
-#define AGGR_TIME_TICKS         5               /* ... or after 5 ticks of the first pulse generator: 500 us (TIMERS_PULSE_GRAN_CFG gran 0 = 100 us) */
+#define AGGR_LIMIT_KB           12
+#define AGGR_TIME_TICKS         5
 
 static bool ready, trace;
-static uint32_t mem_offset;                     /* the local memory's offset within the IPA's shared memory */
-static struct dma table, zero;                  /* the tables' page (below) and a page of zeros */
+static uint32_t mem_offset;
+static struct dma table, zero;
 
 static inline vm_offset_t
 slot_virt(const struct channel *ch, uint32_t slot)
@@ -333,7 +333,7 @@ gsi_command(struct channel *ch, bool event, uint32_t opcode, uint32_t wanted)
 		}
 		delay_for_interval(100, NSEC_PER_USEC);
 	}
-	/* (the completion is also flagged as an interrupt source, masked: cleared) */
+
 	gsi_wr(event ? CNTXT_SRC_EV_CH_IRQ_CLR : CNTXT_SRC_CH_IRQ_CLR, 1u << number);
 	if (state != wanted) {
 		printf("ipa: %s: command %#x on %s %u leaves it in state %u, not %u\n", ch->name, opcode, event ? "event ring" : "channel", number,
@@ -368,15 +368,15 @@ channel_setup(struct channel *ch)
 	if (!gsi_command(ch, true, GSI_EVT_ALLOCATE, EV_STATE_ALLOCATED)) {
 		return false;
 	}
-	gsi_wr(EV_CNTXT(e, 0), GSI_CHANNEL_TYPE_GPI | 1u << 16 /* INTYPE: interrupt, not MSI */ | ELEMENT_SIZE << 24);
+	gsi_wr(EV_CNTXT(e, 0), GSI_CHANNEL_TYPE_GPI | 1u << 16  | ELEMENT_SIZE << 24);
 	gsi_wr(EV_CNTXT(e, 1), ch->slots * ELEMENT_SIZE);
 	gsi_wr(EV_CNTXT(e, 2), (uint32_t)ch->event_ring.phys);
 	gsi_wr(EV_CNTXT(e, 3), (uint32_t)(ch->event_ring.phys >> 32));
-	gsi_wr(EV_CNTXT(e, 8), 32 /* moderation: 1 ms at 32 kHz */ | 1u << 16 /* MODC */);
+	gsi_wr(EV_CNTXT(e, 8), 32  | 1u << 16 );
 	for (unsigned n = 9; n <= 13; n++) {
-		gsi_wr(EV_CNTXT(e, n), 0);              /* no MSI, no read pointer updates */
+		gsi_wr(EV_CNTXT(e, n), 0);
 	}
-	/* "the last processed event": the ring's last entry, as nothing has been processed */
+
 	gsi_wr(EV_DOORBELL(e), (uint32_t)(ch->event_ring.phys + (ch->slots - 1) * ELEMENT_SIZE));
 
 	if (!gsi_command(ch, false, GSI_CH_ALLOCATE, CH_STATE_ALLOCATED)) {
@@ -386,10 +386,10 @@ channel_setup(struct channel *ch)
 	gsi_wr(CH_CNTXT(c, 1), ch->slots * ELEMENT_SIZE);
 	gsi_wr(CH_CNTXT(c, 2), (uint32_t)ch->tre_ring.phys);
 	gsi_wr(CH_CNTXT(c, 3), (uint32_t)(ch->tre_ring.phys >> 32));
-	/* QOS: the command channel gets the lowest round-robin weight and no escape buffer; the doorbell counts bytes */
-	value = (ch->command ? 0xf : 0) | (ch->command ? 0 : 1u << 10 /* PREFETCH_MODE: escape buffer only */) | 1u << 24;
+
+	value = (ch->command ? 0xf : 0) | (ch->command ? 0 : 1u << 10 ) | 1u << 24;
 	gsi_wr(CH_QOS(c), value);
-	/* the GPI scratch: the most outstanding TREs (in bytes), the threshold 2 TREs */
+
 	gsi_wr(CH_SCRATCH(c, 0), (ch->tlv * ELEMENT_SIZE) << 16);
 	gsi_wr(CH_SCRATCH(c, 1), (2 * ELEMENT_SIZE) << 16);
 	gsi_wr(CH_SCRATCH(c, 2), 0);
@@ -403,50 +403,48 @@ endpoint_program(const struct channel *ch)
 {
 	uint32_t ep = ch->endpoint, value;
 
-	ipa_wr(ENDP_INIT_CFG(ep), 0);                   /* no fragment or checksum offload */
-	ipa_wr(ENDP_INIT_NAT(ep), 0);                   /* NAT bypassed */
+	ipa_wr(ENDP_INIT_CFG(ep), 0);
+	ipa_wr(ENDP_INIT_NAT(ep), 0);
 	value = 0;
 	if (ch->qmap) {
-		value = 4 /* HDR_LEN */ | 1u << 6 /* HDR_OFST_METADATA_VALID, at 0 */;
+		value = 4  | 1u << 6 ;
 		if (!ch->to_ipa) {
-			/* where the IPA writes the mux id (byte 1) and the packet's length (bytes 2-3) of the header it makes */
-			value |= 1u << 7 /* HDR_OFST_METADATA */ | 1u << 19 /* HDR_OFST_PKT_SIZE_VALID */ | 2u << 20 /* HDR_OFST_PKT_SIZE */;
+			value |= 1u << 7  | 1u << 19  | 2u << 20 ;
 		}
 	}
 	ipa_wr(ENDP_INIT_HDR(ep), value);
 	value = 0;
 	if (ch->qmap) {
-		value = 1 /* HDR_ENDIANNESS: big */;
+		value = 1 ;
 		if (!ch->to_ipa) {
-			value |= 1u << 1 /* HDR_TOTAL_LEN_OR_PAD_VALID (pad) */ | 1u << 3 /* HDR_PAYLOAD_LEN_INC_PADDING */;
+			value |= 1u << 1  | 1u << 3 ;
 		}
 	}
 	ipa_wr(ENDP_INIT_HDR_EXT(ep), value);
 	if (!ch->to_ipa) {
-		ipa_wr(ENDP_INIT_HDR_METADATA_MASK(ep), ch->qmap ? 0xff000000 : 0);   /* the metadata's low byte, big-endian */
+		ipa_wr(ENDP_INIT_HDR_METADATA_MASK(ep), ch->qmap ? 0xff000000 : 0);
 	} else {
-		/* the command endpoint moves its data to the LAN receive endpoint (DMA mode); the rest is basic */
 		ipa_wr(ENDP_INIT_MODE(ep), ch->command ? 3 | (uint32_t)lan_rx.endpoint << 4 : 0);
 	}
 	if (!ch->to_ipa && ch->aggregate) {
-		value = 1 /* AGGR_EN: aggregate */ | 4u << 2 /* AGGR_TYPE: generic */ | AGGR_LIMIT_KB << 5 | AGGR_TIME_TICKS << 12 |
-		    (ch->close_eof ? 1u << 23 /* SW_EOF_ACTIVE */ : 0);
+		value = 1  | 4u << 2  | AGGR_LIMIT_KB << 5 | AGGR_TIME_TICKS << 12 |
+		    (ch->close_eof ? 1u << 23  : 0);
 	} else if (ch->to_ipa && ch->qmap) {
-		value = 2 /* AGGR_EN: deaggregate */ | 6u << 2 /* AGGR_TYPE: QCMAP */;
+		value = 2  | 6u << 2 ;
 	} else {
 		value = 0;
 	}
 	ipa_wr(ENDP_INIT_AGGR(ep), value);
 	if (!ch->to_ipa) {
-		ipa_wr(ENDP_INIT_HOL_BLOCK_EN(ep), 0);  /* no head-of-line blocking drops */
+		ipa_wr(ENDP_INIT_HOL_BLOCK_EN(ep), 0);
 	} else {
 		ipa_wr(ENDP_INIT_DEAGGR(ep), 0);
 	}
-	ipa_wr(ENDP_INIT_RSRC_GRP(ep), 0);              /* resource group 0: UL/DL (the only one with limits) */
+	ipa_wr(ENDP_INIT_RSRC_GRP(ep), 0);
 	if (ch->to_ipa) {
-		ipa_wr(ENDP_INIT_SEQ(ep), ch->command ? 0 /* DMA */ : 4 /* 2_PASS_SKIP_LAST_UC */);
+		ipa_wr(ENDP_INIT_SEQ(ep), ch->command ? 0  : 4 );
 	}
-	ipa_wr(ENDP_STATUS(ep), 0);                     /* no status packets */
+	ipa_wr(ENDP_STATUS(ep), 0);
 }
 
 /* The TRE at `index` of the channel's ring, filled and written out; the doorbell is rung separately. */
@@ -573,7 +571,7 @@ ipa_command(const char *what, uint8_t opcode, const void *payload, size_t size)
  * headers 0x688, 0x440 bytes in all.
  */
 #define FILTERED_ENDPOINTS      ((1ull << 2) | (1ull << 5) | (1ull << 8))
-#define FILTER_ENTRIES          4               /* the bitmap and one per filtering endpoint */
+#define FILTER_ENTRIES          4
 #define ROUTE_ENTRIES           15
 
 static bool
@@ -601,8 +599,8 @@ tables_setup(void)
 		uint32_t flags, reserved;
 	} headers;
 
-	t[0] = 0;                                       /* the zero rule */
-	t[1] = FILTERED_ENDPOINTS << 1;                 /* the filter bitmap */
+	t[0] = 0;
+	t[1] = FILTERED_ENDPOINTS << 1;
 	for (unsigned n = 0; n < ROUTE_ENTRIES; n++) {
 		t[2 + n] = table.phys;
 	}
@@ -619,7 +617,7 @@ tables_setup(void)
 	if (!ipa_command("header table init", IPA_CMD_HDR_INIT_LOCAL, &headers, sizeof(headers))) {
 		return false;
 	}
-	ipa_wr(IPA_FILT_ROUT_HASH_FLUSH, 0x1111);      /* the hashed tables' caches, flushed */
+	ipa_wr(IPA_FILT_ROUT_HASH_FLUSH, 0x1111);
 	return true;
 }
 
@@ -652,7 +650,7 @@ receive_event(struct channel *ch, const struct event *e, void *context)
 		}
 		return;
 	}
-	/* receives complete in order; ch->done is the next expected slot, ch->next the next to post (slots-1 ahead) */
+
 	if (slot != ch->done % ch->slots) {
 		if (ch->errors++ < 4) {
 			printf("ipa: %s: slot %u finished while slot %u was expected\n", ch->name, slot, ch->done % ch->slots);
@@ -689,9 +687,9 @@ receive_event(struct channel *ch, const struct event *e, void *context)
 			at += 4 + packet;
 		}
 	} else {
-		ch->packets++;                          /* the LAN endpoint: looked at, dropped */
+		ch->packets++;
 	}
-	/* the slot posted again -- the one at the ring's next TRE, which is this one while the hardware finishes in order */
+
 	receive_post(ch, ch->next % ch->slots);
 	channel_doorbell(ch);
 }
@@ -719,14 +717,14 @@ hakios_ipa_transmit(uint8_t mux, const void *packet, size_t length)
 	}
 	lck_mtx_lock(&ipa_lock);
 	channel_events(ch, transmit_event, NULL);
-	if (ch->next - ch->done >= ch->slots - 1) {     /* one slot always left free: write==read means empty */
+	if (ch->next - ch->done >= ch->slots - 1) {
 		ch->dropped++;
 		lck_mtx_unlock(&ipa_lock);
 		return false;
 	}
 	slot = ch->next % ch->slots;
 	buffer = (uint8_t *)slot_virt(ch, slot);
-	buffer[0] = 0;                                  /* no pad, not a command */
+	buffer[0] = 0;
 	buffer[1] = mux;
 	buffer[2] = (uint8_t)(length >> 8);
 	buffer[3] = (uint8_t)length;
@@ -763,8 +761,8 @@ hakios_ipa_poll(void (*receive)(uint8_t mux, const uint8_t *packet, size_t lengt
 void
 hakios_ipa_modem_endpoints(uint32_t *to_modem, uint32_t *from_modem)
 {
-	*to_modem = modem_tx.endpoint;          /* 2: what Linux exports as modem/tx_endpoint_id */
-	*from_modem = modem_rx.endpoint;        /* 16: modem/rx_endpoint_id */
+	*to_modem = modem_tx.endpoint;
+	*from_modem = modem_rx.endpoint;
 }
 
 bool
@@ -855,8 +853,6 @@ hakios_ipa_data_setup(void)
 		}
 		ch->started = true;
 		if (!ch->to_ipa) {
-			/* one short of the ring: the doorbell is the write pointer, and writing it level with
-			 * the read pointer (base) would mean "empty", not "full" */
 			for (uint32_t slot = 0; slot + 1 < ch->slots; slot++) {
 				receive_post(ch, slot);
 			}

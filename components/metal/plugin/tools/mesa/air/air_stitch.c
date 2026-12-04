@@ -63,7 +63,6 @@ static bool
 parse_arg(const char *tok, struct air_stitch_arg *out)
 {
    static const struct { const char *prefix; enum air_stitch_arg_kind kind; } kinds[] = {
-      /* "in" before "n", or `in0' would read as node 0 of a prefix "n" */
       { "in",   AIR_STITCH_INPUT },
       { "tex",  AIR_STITCH_TEXTURE },
       { "samp", AIR_STITCH_SAMPLER },
@@ -205,7 +204,7 @@ air_stitch_functions_of(void *mem_ctx, const struct air_stitch_graph *g,
       for (unsigned k = 0; k < num; k++)
          have |= !strcmp(fns[k].name, name);
       if (have)
-         continue;      /* two nodes calling one function need it once */
+         continue;
 
       const struct air_metallib_function *found = NULL;
       for (unsigned k = 0; k < lib.num_functions; k++)

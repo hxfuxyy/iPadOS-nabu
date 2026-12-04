@@ -161,6 +161,6 @@
 	PAC_STD_LOAD_B_KEYS \base, \id, \lo, \hi, \t1, \t2, \t3, \t4
 .endm
 
-#endif /* _ARM64_PAC_STD_ASM_H_ */
+#endif
 
 /* vim: set ts=4 ft=asm: */

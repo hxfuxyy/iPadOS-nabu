@@ -32,7 +32,7 @@ static bool clocks_off_until_voted;
 static unsigned se_reads_off, m_cancels, tx_starts;
 static bool rcg_stuck, rx_error, coalesced, sw_low, not_an_event, darwins_turn;
 static bool shortest_version, short_complete, other_first, last_word_four;
-static vm_offset_t unmapped;    /* a block ml_io_map() gives nothing for */
+static vm_offset_t unmapped;
 
 /*
  * The controller's firmware, as the RAM disks have it (hakios_image_file below) and as the model takes it: the files
@@ -129,7 +129,6 @@ peer(void)
 		return;
 	}
 	if (tx_size >= 6 && tx[0] == 1 && tx[1] == 0x00 && tx[2] == 0xfc && tx[4] == 0x1e) {
-		/* a segment of the firmware: kept as the file it is part of, answered when the file's mode or its end says */
 		unsigned length = tx[5];
 
 		CHECK(fw_now < 2 && tx[3] == 2 + length && tx_size == 6u + length && length <= 243, "a segment as the controller takes it");
@@ -163,7 +162,7 @@ peer(void)
 		return;
 	}
 	if (firmware_done && tx_size == sizeof(reset_cmd) && memcmp(tx, reset_cmd, sizeof(reset_cmd)) == 0) {
-		memcpy(rx, reset_evt, sizeof(reset_evt));      /* (the reset after the firmware) */
+		memcpy(rx, reset_evt, sizeof(reset_evt));
 		rx_size = reset_unanswered ? 0 : sizeof(reset_evt);
 		rx_pos = 0;
 		firmware_done = false;
@@ -202,7 +201,7 @@ peer(void)
 	}
 	if (nabu_live_rom && darwins_turn && tx_size == sizeof(reset_cmd) && !memcmp(tx, reset_cmd, sizeof(reset_cmd))) {
 		CHECK(engine[0x48 / 4] == 0x11 && engine[0x25c / 4] == 0, "Darwin Reset sent at operating rate with CTS/RTS");
-		rx[0] = 0xfd; /* Controller wake before its Reset Command Complete. */
+		rx[0] = 0xfd;
 		memcpy(rx + 1, reset_evt, sizeof(reset_evt));
 		rx_size = sizeof(reset_evt) + 1;
 		rx_pos = 0;
@@ -210,8 +209,6 @@ peer(void)
 		return;
 	}
 	if (darwins_turn) {
-		/* (Darwin's packets: kept in tx for the scenario to look at; done once each byte has had a look's time to leave --
-		 * or never, stuck_tx) */
 		engine[0x610 / 4] = stuck_tx ? 0 : 1;
 		done_after = tx_size;
 		return;
@@ -254,9 +251,8 @@ peer(void)
 		}
 	}
 	if (loopback) {
-		/* Internal engine loopback works even when the external controller is silent. */
 		memcpy(rx, tx, tx_size);
-		rx[2] ^= garbled ? 0xff : 0;    /* (loopback_garbled: a byte comes back changed) */
+		rx[2] ^= garbled ? 0xff : 0;
 		rx_size = tx_size;
 		rx_pos = 0;
 		engine[0x610 / 4] = stuck_tx ? 0 : 1;
@@ -270,7 +266,7 @@ peer(void)
 			rx[6] = 1;
 		}
 		if (not_an_event) {
-			rx[0] = 2;              /* (an ACL data packet's type where the reset's event was to come) */
+			rx[0] = 2;
 		}
 	} else {
 		CHECK(tx_size == sizeof(ver_cmd) && !memcmp(tx, ver_cmd, sizeof(ver_cmd)), "exact H4 EDL_PATCH_GETVER");
@@ -296,16 +292,15 @@ peer(void)
 			rx[2] = 4;
 		}
 		if (shortest_version) {
-			rx_size = 5;            /* (a vendor event with its response type and nothing after) */
+			rx_size = 5;
 			rx[2] = 2;
 		}
 		if (short_complete) {
-			memcpy(rx, complete, 7);        /* (a Command Complete of 0xfc00 with its status and nothing after) */
+			memcpy(rx, complete, 7);
 			rx[2] = 4;
 			rx_size = 7;
 		}
 		if (other_first) {
-			/* (another command's Command Complete before it, as long as one of 0xfc00 cut short) */
 			static const uint8_t other[] = { 4, 0x0e, 4, 1, 0x05, 0x10, 0 };
 
 			memmove(rx + sizeof(other), rx, rx_size);
@@ -382,7 +377,6 @@ hakios_test_rd(vm_offset_t address)
 		}
 		if (reg == 0x804) {
 			unsigned left = rx_size - rx_pos;
-			/* (the last word's valid bytes: 1 to 3, and for a whole word 0 -- or 4, as an engine may say it) */
 			unsigned valid = left % 4 != 0 ? left % 4 : last_word_four ? 4 : 0;
 
 			return left ? (left + 3) / 4 | (1u << 31) | (valid << 28) : 0;
@@ -398,7 +392,6 @@ hakios_test_rd(vm_offset_t address)
 			return 1u << 24;
 		}
 		if (reg == 0x800) {
-			/* the TX FIFO: the words written and not yet gone, a byte going for each look (a word for four) */
 			static unsigned looks;
 			unsigned words = fifo_words;
 
@@ -406,7 +399,7 @@ hakios_test_rd(vm_offset_t address)
 			return words;
 		}
 		if (reg == 0x610 && done_after > 0) {
-			done_after--;           /* (at 115200 baud a byte takes 87 us: about one of the driver's looks) */
+			done_after--;
 			return 0;
 		}
 		return engine[reg / 4];
@@ -421,7 +414,7 @@ hakios_test_rd(vm_offset_t address)
 		}
 		if (clocks_off_until_voted && !voted() &&
 		    (reg == b->bluetooth.clocks[0] || reg == b->bluetooth.clocks[1] || reg == b->bluetooth.clocks[2])) {
-			return 1u << 31;        /* (the halt register: off) */
+			return 1u << 31;
 		}
 		return clocks[reg / 4];
 	}
@@ -434,7 +427,7 @@ hakios_test_rd(vm_offset_t address)
 		return tlmm_model_rd(pin);
 	}
 	if (address == b->rpmh.rsc) {
-		return 0x00020000;      /* RSC_DRV_ID: a version 2 sequencer, as the model's slot set is laid out */
+		return 0x00020000;
 	}
 	if (address >= rsc.base && address < rsc.base + 0x2a0) {
 		return rsc_model_rd(address);
@@ -468,7 +461,7 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 		} else if (reg == 0x604) {
 			CHECK(value == 1u << 2 || value == 1u << 1, "TX cancel or abort");
 			m_cancels += value == 1u << 2;
-			engine[0x610 / 4] |= value == 1u << 2 ? 1u << 4 : 1u << 5;     /* (cancelled, or aborted) */
+			engine[0x610 / 4] |= value == 1u << 2 ? 1u << 4 : 1u << 5;
 			fifo_words = 0;
 		} else if (reg == 0x630) {
 			CHECK(value == ((1u << 27) | (b->bluetooth.wcn3990 && read_starts >= 3 ? 1u << 7 : 0)),
@@ -525,7 +518,7 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 			enable_assertions++;
 		}
 		if (nabu_bad_mux && pin == model.base + 43 * 0x1000 && value == 4) {
-			return;  /* mux write rejected by the pin controller */
+			return;
 		}
 		tlmm_model_wr(pin, value);
 		if (b->bluetooth.wcn3990 && pin == model.base + (unsigned)b->bluetooth.enable_gpio * 0x1000 + 4) {
@@ -658,7 +651,7 @@ setup(const char *name)
 	en.reg[5] = 0x10;
 	en.looked_at = pmic_looked;
 	en.written = pmic_written;
-	spmi_channel(3, &en, 3);          /* another system's alias first */
+	spmi_channel(3, &en, 3);
 	spmi_channel(7, &en, spmi.ee);
 	rsc.base = b->rpmh.rsc + b->rpmh.tcs_offset;
 	tlmm_model_at(b->pins.tlmm);
@@ -729,8 +722,6 @@ static void
 packing_and_clock(void)
 {
 	uint32_t cfg[2] = { 0, 0 };
-	/* Recompute Linux geni_se_config_packing(8, 4, false, true, true):
-	 * start index [9:5], direction [4], length-1 [3:1], final vector stop [0]. */
 	for (unsigned i = 0; i < 4; i++) {
 		uint32_t vector = ((i * 8) << 5) | (7 << 1) | (i == 3);
 		cfg[i / 2] |= vector << ((i % 2) * 10);
@@ -757,7 +748,6 @@ firmware_checks(const char *scenario)
 		    fw[i].name, fw[i].got, fw[i].size);
 	}
 	CHECK(segments_seen == 5 + 3, "five segments of the patch, three of the configuration (%u)", segments_seen);
-	/* the TLV patch says its controller answers only its last segment (mode 3); an ELF one is answered for each */
 	CHECK(answers_given == (fw[0].mode == 3 ? 1u : 5u) + 3, "%u answers", answers_given);
 	CHECK(logged(fw[0].mode == 3 ? "a TLV patch, 1000 bytes in 5 segments (download mode 3" : "an ELF patch, 1000 bytes in 5 segments"),
 	    "what was sent, said: %s", log_text);
@@ -790,7 +780,6 @@ darwins(void)
 	CHECK(handed != NULL && handed->send != NULL && handed->receive != NULL && logged("the controller is Darwin's from here on"),
 	    "handed to Darwin: %s", log_text);
 	darwins_turn = true;
-	/* a packet longer than the FIFO (16 words): all of it, in order, once there is room */
 	packet[0] = 2;
 	packet[1] = 0x01;
 	packet[2] = 0x20;
@@ -802,7 +791,6 @@ darwins(void)
 	CHECK(handed->send(packet, 1021) == 0 && tx_size == 1021 && memcmp(tx, packet, 1021) == 0, "a long ACL packet sent whole: %u bytes",
 	    tx_size);
 	CHECK(handed->send(complete + 0, 4) == 0 && tx_size == 4, "a short one after it");
-	/* the controller's packets, one whole one a call, and the FIFO's words split between them */
 	memcpy(packet, complete, sizeof(complete));
 	packet[7] = 2;
 	packet[8] = 0x01;
@@ -816,8 +804,6 @@ darwins(void)
 	CHECK((n = handed->receive(got, sizeof(got), 5)) == 7 && memcmp(got, complete, 7) == 0, "the event: %d bytes", n);
 	CHECK((n = handed->receive(got, sizeof(got), 5)) == 31 && memcmp(got, packet + 7, 31) == 0, "then the ACL packet: %d bytes", n);
 	CHECK((n = handed->receive(got, sizeof(got), 5)) == 0, "then nothing: %d", n);
-	/* out of step: a byte no packet begins with; a packet cut short; one longer than the room for it */
-	/* an event without parameters, an ISO packet: each its own length, from the header each has */
 	controller_says((const uint8_t[]){ 4, 0x10, 0, 5, 0x01, 0x00, 4, 0, 9, 8, 7, 6, 4, 0x0e, 4, 1, 0x03, 0x0c, 0 }, 19);
 	CHECK((n = handed->receive(got, 4, 5)) == 0, "no room for a header: nothing read (%d)", n);
 	CHECK((n = handed->receive(got, 5, 5)) == 3 && got[1] == 0x10, "room for a header to the byte: an event of three bytes: %d", n);
@@ -833,8 +819,6 @@ darwins(void)
 	controller_says((const uint8_t[]){ 4, 0x3e, 200, 1 }, 4);
 	CHECK(handed->receive(got, 100, 5) == -1 && logged("a packet of 203 bytes from the controller, room for 100"), "too long: %s",
 	    log_text);
-	/* a packet that does not go out whole (the engine never says done): the engine's command cancelled, and the
-	 * controller, out of step with whatever would follow, sent nothing more -- however the engine is after it */
 	{
 		unsigned starts;
 
@@ -935,7 +919,7 @@ nabu_test(const char *scenario)
 	nvm[8] = 17;
 	nvm[10] = 3;
 	nvm[20] = 0x82;
-	nvm[21] = 0x55; /* WCN3990 and WCN3998 keep byte 1 intact. */
+	nvm[21] = 0x55;
 	nvm[22] = 0x11;
 	nvm[23] = 27;
 	nvm[25] = 1;
@@ -1103,7 +1087,6 @@ main(int argc, char **argv)
 		fprintf(stderr, "%-20s %s\n", scenario, failures ? "FAILED" : "ok");
 		return failures ? 1 : 0;
 	}
-	/* what is refused before anything is written, and what it is said as */
 	static const struct { const char *scenario, *said; } refusals[] = {
 		{ "not_vrm", "resource is not VRM" }, { "missing_resource", "resource is not VRM" },
 		{ "enable_not_ours", "no owned enable GPIO channel" }, { "enable_not_gpio", "enable GPIO is not LV/MV" },
@@ -1116,21 +1099,21 @@ main(int argc, char **argv)
 	}
 	if (!strcmp(scenario, "not_vrm")) {
 		odd_resource = 2;
-		odd_address = 0x30200;          /* (an ARC resource's, slave kind 3) */
+		odd_address = 0x30200;
 	} else if (!strcmp(scenario, "missing_resource")) {
 		odd_resource = 6;
-		odd_name = "nothing.lvl";       /* (the RF clock's name nowhere in the database) */
+		odd_name = "nothing.lvl";
 	}
 	setup("phone-video");
 	boot_args = "bt=1";
 	if (!strcmp(scenario, "enable_not_ours")) {
-		spmi.map[7] = 0;                /* (only another system's alias of the enable GPIO is left) */
+		spmi.map[7] = 0;
 	} else if (!strcmp(scenario, "enable_not_gpio")) {
-		en.reg[5] = 0x09;               /* (a subtype that is no LV/MV GPIO's) */
+		en.reg[5] = 0x09;
 	} else if (!strcmp(scenario, "tx_fifo_busy")) {
-		engine[0x64 / 4] = 1;           /* (something still in the TX FIFO, the engine otherwise idle) */
+		engine[0x64 / 4] = 1;
 	} else if (!strcmp(scenario, "mv_gpio")) {
-		en.reg[5] = 0x13;               /* (the last of the LV/MV subtypes) */
+		en.reg[5] = 0x13;
 	}
 	if (!strcmp(scenario, "off") || !strcmp(scenario, "zero")) {
 		boot_args = !strcmp(scenario, "off") ? "" : "bt=0";
@@ -1141,7 +1124,7 @@ main(int argc, char **argv)
 		boot_args = "bt=3";
 		hakios_bt_uart_init();
 		for (unsigned i = 0; i < 300 && !logged("bt-uart: done"); i++) {
-			usleep(1000);           /* (time for a thread started after all to have done something) */
+			usleep(1000);
 		}
 		CHECK(!touches && !mappings && !log_text[0], "unsupported mode does nothing: %s", log_text);
 	} else {
@@ -1161,9 +1144,7 @@ main(int argc, char **argv)
 		shortest_version = !strcmp(scenario, "shortest_version");
 		short_complete = !strcmp(scenario, "short_complete");
 		last_word_four = !strcmp(scenario, "last_word_four");
-		/* (with another event first the version's answer ends on a whole word: 7 + 17 bytes, whose last valid count is 4) */
 		other_first = !strcmp(scenario, "other_first") || last_word_four;
-		/* the engine's FIFOs: words 32 bits wide, the TX one at least four deep, the RX one too */
 		if (!strcmp(scenario, "fifo_narrow")) { engine[0xe24 / 4] = (16u << 24) | (16u << 16); }
 		if (!strcmp(scenario, "fifo_shallow")) { engine[0xe24 / 4] = (32u << 24) | (3u << 16); }
 		if (!strcmp(scenario, "fifo_four")) { engine[0xe24 / 4] = (32u << 24) | (4u << 16); }
@@ -1178,14 +1159,13 @@ main(int argc, char **argv)
 		firmware_files();
 		if (!strncmp(scenario, "firmware", 8)) {
 			boot_args = !strcmp(scenario, "firmware_rom") ? "bt=2 bt_fw=0" : "bt=2";
-			refuse_segment = !strcmp(scenario, "firmware_refused") ? 4 : -1;   /* (the patch's last: always answered) */
+			refuse_segment = !strcmp(scenario, "firmware_refused") ? 4 : -1;
 			fw[1].there = strcmp(scenario, "firmware_missing") != 0;
 			reset_unanswered = !strcmp(scenario, "firmware_no_reset");
 			if (!strcmp(scenario, "firmware_junk")) {
-				fw[0].file[0] = 9;              /* (a type of TLV file there is not) */
+				fw[0].file[0] = 9;
 			}
 			if (!strcmp(scenario, "firmware_elf")) {
-				/* an ELF patch (.mbn): sent as it is, every segment answered */
 				memcpy(fw[0].file, "\x7f" "ELF\x02\x01\x01", 7);
 				fw[0].mode = 0;
 			}
@@ -1248,7 +1228,6 @@ main(int argc, char **argv)
 			CHECK(!other_first || !logged("too short"), "another command's answer passed over, not taken for the version's: %s", log_text);
 			CHECK(loopbacks == 1 && read_starts == 2 && rx_cancels == 1, "first configuration succeeds after loopback RX restart");
 			if (garbled) {
-				/* (said, and nothing more: the controller may still answer, and it does) */
 				CHECK(logged("loopback: 5 of 5 bytes back\n") && !logged(", the same"), "a changed byte is not the same: %s", log_text);
 			} else {
 				CHECK(logged("loopback: 5 of 5 bytes back, the same"), "all probe bytes echoed intact");

@@ -56,10 +56,6 @@ memcpy(void *dst, const void *src, size_t n)
 	uint8_t *d = dst;
 	const uint8_t *s = src;
 
-	/*
-	 * Word at a time when possible: USB transfer buffers are uncached, where
-	 * a byte loop costs one bus access per byte (6 MB/s instead of 30+).
-	 */
 	if ((((uintptr_t)d | (uintptr_t)s) & 7) == 0) {
 		uint64_t *dw = (uint64_t *)d;
 		const uint64_t *sw = (const uint64_t *)s;

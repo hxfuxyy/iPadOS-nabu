@@ -14,16 +14,16 @@
 
 #define COMMANDS        16
 static struct {
-	uint32_t base;                  /* the slot set: the sequencer's address + rpmh { } tcs_offset of the board */
+	uint32_t base;
 	uint32_t irq_enable, irq_status, wait, control, enabled;
 	uint32_t message[COMMANDS], address[COMMANDS], data[COMMANDS];
-	bool deaf;                      /* RPMh never says a request is done */
-	bool busy;                      /* the slot set never becomes idle */
+	bool deaf;
+	bool busy;
 	/* what was sent: each trigger's commands */
 	struct { uint32_t address, data, message; } sent[8];
 	unsigned sends, triggers, writes, elsewhere;
-	uint32_t wait_at_trigger;       /* which commands' answers were to be waited for, when the last was sent */
-	unsigned changed_while_sent;    /* a command or which are enabled, written while the trigger was set */
+	uint32_t wait_at_trigger;
+	unsigned changed_while_sent;
 } rsc;
 
 static inline uint32_t
@@ -38,7 +38,6 @@ rsc_model_rd(vm_offset_t address)
 		       reg == 0x18 ? !rsc.busy : reg == 0x1c ? rsc.enabled : reg < 0x30 ? 0 :
 		       field == 0 ? rsc.message[c] : field == 4 ? rsc.address[c] : field == 8 ? rsc.data[c] : 0;
 	}
-	/* (a look at every slot set reads the eight after this one: nothing in them) */
 	if (rsc.base != 0 && address >= rsc.base && reg < 0x2a0 * 9) {
 		return 0;
 	}
@@ -75,7 +74,6 @@ rsc_model_wr(vm_offset_t address, uint32_t value)
 
 		rsc.control = value;
 		if (!was && (value & 1u << 24) && (value & 1u << 16)) {
-			/* triggered: every enabled command goes to RPMh */
 			rsc.triggers++;
 			rsc.wait_at_trigger = rsc.wait;
 			for (unsigned c = 0; c < COMMANDS; c++) {
@@ -102,4 +100,4 @@ rsc_model_wr(vm_offset_t address, uint32_t value)
 	}
 }
 
-#endif /* RSC_MODEL_H */
+#endif

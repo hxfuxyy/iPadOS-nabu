@@ -110,7 +110,6 @@ static bool flipRestore(void)
 {
     if (!gFlipFront && !gFlipPending && !gFlipPrevious) return true;
     if (!gFlipRestoring) {
-        /* Finish any pending transaction before submitting the restore. */
         if (gFlipPending && !flipWait()) return false;
         if (!hakios_display_flip_queue(0x9c000000)) return false;
         gFlipRestoring = true;
@@ -169,8 +168,7 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
     IOByteCount length = 0;
     uint64_t pa = eligible ? s->memory->getPhysicalSegment(PAGE_SIZE+s->info.offset,&length,kIOMemoryMapperNone) : 0;
     eligible = eligible && pa && !(pa & 63) && length >= 6400ull*2560 && pa <= 0xffffffffull-(6400ull*2560-1);
-    /* MiniIOSurfaceDrawn's legacy !ready success is insufficient for scanout;
-     * under the lock below require a live GPU and recheck the latest fence. */
+
     bool drawn = eligible && MiniIOSurfaceDrawn(s, 500);
     IOLockLock(gGPULock);
     bool handled = false, queued = false;
@@ -184,7 +182,7 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
         flipSay(3, "firmware route or display SMMU not supported; copy fallback");
         handled = !flipRestoreTimed(); goto out;
     }
-    presentDrain(); /* complete any older GPU copy before first direct scanout */
+    presentDrain();
     if (pipeline && !gFlipCall) gFlipCall = thread_call_allocate(flipPoll, NULL);
     step = mach_absolute_time();
     if (gFlipPending) {
@@ -202,8 +200,7 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
     }
     gFlipCost[kFlipCostLatch] += mach_absolute_time() - step;
     if (s == gFlipFront) { handled = true; goto out; }
-    /* Acquire writer exclusion BEFORE waiting. gpuWait drops the lock, but
-     * submit() must now refuse writes to this surface, including on timeout. */
+
     flipHold(s);
     step = mach_absolute_time();
     if ((s->drawn && !gpuWait(s->drawn,500)) || !hakios_gpu_ready() || gGPUReported) {

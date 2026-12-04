@@ -21,8 +21,8 @@ extern char log_text[];
 static struct {
 	bool osm;
 	uint32_t bases[GROUPS], enabled;
-	uint32_t base, size;            /* where the test put the block: from the board the driver reads */
-	uint32_t table[GROUPS][ROWS];   /* [31:30] the clock source, [7:0] the multiple of 19.2 MHz */
+	uint32_t base, size;
+	uint32_t table[GROUPS][ROWS];
 	uint32_t wanted[GROUPS];
 	unsigned writes[GROUPS], elsewhere;
 } epss;
@@ -129,9 +129,9 @@ all_writes(void)
 static void
 phone(const char *name, unsigned cores)
 {
-	static const uint8_t small[] = { 30, 40, 53, 65, 78, 89, 94 };         /* ... 1804 MHz */
-	static const uint8_t big[] = { 37, 49, 63, 80, 94, 104, 114, 125 };    /* ... 2400 MHz */
-	static const uint8_t prime[] = { 44, 62, 85, 109, 125, 141 };          /* ... 2707 MHz */
+	static const uint8_t small[] = { 30, 40, 53, 65, 78, 89, 94 };
+	static const uint8_t big[] = { 37, 49, 63, 80, 94, 104, 114, 125 };
+	static const uint8_t prime[] = { 44, 62, 85, 109, 125, 141 };
 	const struct hakios_board *b;
 
 	board = name;
@@ -230,7 +230,7 @@ odd_tables(void)
 	}
 	table(1, sizeof(rising), rising);
 	for (unsigned row = 0; row < ROWS; row++) {
-		epss.table[2][row] = 0;         /* the third group has the fixed 300 MHz and nothing above it */
+		epss.table[2][row] = 0;
 	}
 	boot_args = "cpufreq=1 cpu_gov=0";
 	hakios_cpufreq_init();
@@ -291,12 +291,11 @@ osm_tables(void)
 		for (unsigned r = 0; r < ROWS; r++) {
 			epss.table[d][r] = (1u << 30) | (7u << 16) | (d == 0 ? 93 : d == 1 ? 126 : 154);
 		}
-		epss.table[d][0] = 0xff;     /* alternate / 2, not XO * 255 */
+		epss.table[d][0] = 0xff;
 		epss.table[d][1] = (2u << 30) | (7u << 16) | 37;
-		epss.table[d][2] = (1u << 30) | (1u << 16) | 50; /* intermediate turbo */
+		epss.table[d][2] = (1u << 30) | (1u << 16) | 50;
 		epss.table[d][3] = (3u << 30) | (7u << 16) | 60;
 	}
-	/* Final prime row is turbo, followed by the same frequency: Linux admits this as boost. */
 	epss.table[2][4] = (1u << 30) | (1u << 16) | 154;
 	boot_args = "cpufreq=1 cpu_gov=0 park_small=0";
 	hakios_cpufreq_init();
@@ -304,7 +303,6 @@ osm_tables(void)
 	CHECK(logged("1785 MHz") && logged("2419 MHz") && logged("2956 MHz"), "SM8150 maxima decoded: %s", log_text);
 	CHECK(read_table(epss.bases[0], khz, index) == 4, "intermediate turbo omitted");
 	CHECK(khz[0] == 300000 && khz[1] == 710400 && index[2] == 3, "source and core count fields decoded");
-	/* Exercise governor writes without its background thread, including quiesce. */
 	boot_args = "cpufreq=1 cpu_gov=1 park_small=0";
 	gov_start();
 	CHECK(gov_on && gov[0].rows == 4 && gov[2].rows == 4, "governor starts with compact OSM tables");

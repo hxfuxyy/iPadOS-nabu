@@ -5,7 +5,7 @@ enum {
 	EXT4_NEEDS_RECOVERY = 0x4,
 	EXT4_64BIT = 0x80,
 	EXT4_EXTENTS = 0x80000,
-	EXT4_UNSUPPORTED_INODE = 0x10000800, /* inline data or encryption */
+	EXT4_UNSUPPORTED_INODE = 0x10000800,
 };
 
 struct dsu_ext4 {
@@ -62,8 +62,7 @@ dsu_ext4_open(struct dsu_ext4 *fs, efi_block_io *io)
 
 	uint32_t incompatible = dsu_u32(sb + 96);
 	uint32_t log_block_size = dsu_u32(sb + 24);
-	/* File types, extents, 64-bit descriptors, flex_bg, checksum seed,
-	 * large directories and encryption on other inodes are understood. */
+
 	const uint32_t supported = 0x2 | 0x40 | EXT4_64BIT | 0x200 | 0x2000 | 0x4000 | 0x10000;
 	uint16_t state = dsu_ext4_u16(sb + 58);
 	if ((incompatible & (EXT4_NEEDS_RECOVERY | ~supported)) || state != 1 ||
@@ -97,7 +96,7 @@ dsu_ext4_inode(const struct dsu_ext4 *fs, uint32_t ino, uint16_t type, uint8_t *
 
 	if (at + fs->desc_size > (uint64_t)fs->blocks * fs->block_size ||
 	    !dsu_ext4_read(fs, at, group, fs->desc_size) ||
-	    (dsu_ext4_u16(group + 18) & 1) ||  /* uninitialized inode bitmap */
+	    (dsu_ext4_u16(group + 18) & 1) ||
 	    (fs->desc_size == 64 && (dsu_u32(group + 36) || dsu_u32(group + 40))))
 		return 0;
 	uint32_t bitmap_block = dsu_u32(group + 4), table = dsu_u32(group + 8);

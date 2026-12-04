@@ -30,7 +30,6 @@ fill(__unused void *context, AudioQueueRef queue, AudioQueueBufferRef buffer)
 	uint32_t count = 0;
 
 	for (; count < BUFFER_FRAMES && frame < frames_wanted; count++, frame++) {
-		/* a hundredth of a second to come in and to go out: no click */
 		double edge = frame < RATE / 100 ? frame / (RATE / 100.0) :
 		    frames_wanted - frame < RATE / 100 ? (frames_wanted - frame) / (RATE / 100.0) : 1;
 
@@ -81,7 +80,6 @@ raw(double seconds)
 			break;
 		}
 		written += count;
-		/* stay 100 ms ahead of the clock, not more: the kernel's ring holds 0.68 s */
 		due = start + (written > RATE / 10 ? written - RATE / 10 : 0) * 1000000000ull / RATE * timebase.denom / timebase.numer;
 		if (mach_absolute_time() < due) {
 			mach_wait_until(due);
@@ -105,7 +103,6 @@ tone(double seconds)
 
 	frame = 0;
 	frames_wanted = (uint64_t)(seconds * RATE);
-	/* no run loop given: the queue asks for more on a thread of its own, also while we are busy talking */
 	status = AudioQueueNewOutput(&format, fill, NULL, NULL, NULL, 0, &queue);
 	if (status != 0) {
 		printf("sound_test: AudioQueueNewOutput: %d\n", (int)status);
@@ -126,11 +123,10 @@ tone(double seconds)
 	    frequency[1], peak, seconds,
 	    (int)status);
 	if (status == 0) {
-		/* a slow machine may take its time: wait for the end, three times as long as it should take at most */
 		for (int tenths = 0; frame < frames_wanted && tenths < 30 * seconds + 100; tenths++) {
 			usleep(100000);
 		}
-		usleep(1500000);                /* the last buffers are still to be played */
+		usleep(1500000);
 		printf("sound_test: %llu of %llu frames handed over\n", frame, frames_wanted);
 	}
 	AudioQueueDispose(queue, true);
@@ -238,7 +234,6 @@ hal_route(void)
 		{ 'dOut', "default output" },
 		{ 'sOut', "default system output" },
 	};
-	/* kAudioHardwarePropertyPhysicalDevices, the same list VirtualAudio reads. */
 	const struct hal_property_address physical = { 'rdv#', 'glob', 0 };
 	void *coreaudio = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY | RTLD_LOCAL);
 	hal_get_property_data get = coreaudio == NULL ? NULL : dlsym(coreaudio, "AudioObjectGetPropertyData");
@@ -453,7 +448,6 @@ haptic(double seconds)
 		return 1;
 	}
 	{
-		/* what an application asks first, and what UIKit's feedback generators go by */
 		id capabilities = send((id)objc_getClass("CHHapticEngine"), "capabilitiesForHardware");
 		SEL first = sel_registerName("supports1stPartyHaptics");
 		BOOL answers = capabilities && ((BOOL (*)(id, SEL, SEL))objc_msgSend)(capabilities,

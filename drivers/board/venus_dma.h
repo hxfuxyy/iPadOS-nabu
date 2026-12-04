@@ -31,7 +31,7 @@ venus_dma_tables(uint64_t *tables, const uint64_t *table_pa, uint64_t queue_pa)
 	for (unsigned i = 0; i < VENUS_SMMU_LEAVES; i++) {
 		middle[((VENUS_IOVA >> 21) & 511) + i] = table_pa[2 + i] | 3;
 	}
-	/* RW at either privilege, AF, inner shareable, nG, XN, normal noncacheable. */
+
 	for (unsigned offset = 0; offset < VENUS_UC_SIZE; offset += VENUS_SMMU_PAGE) {
 		leaf[offset / VENUS_SMMU_PAGE] = (queue_pa + offset) | VENUS_DMA_PAGE_ATTRS;
 	}

@@ -76,7 +76,7 @@
 
 static vm_offset_t tlmm, gcc, cmd_db;
 static uint32_t probe_level;
-static bool leaving;                    /* on a panic's way out: nothing sleeps, nothing is said but to the loader */
+static bool leaving;
 
 /* Every line to the loader's log as well: what is written to the amplifiers should be known even if the kernel dies. */
 HAKIOS_DEFINE_SAY(!leaving)
@@ -84,15 +84,15 @@ HAKIOS_DEFINE_SAY(!leaving)
 #include "mmio.h"
 #include "time.h"
 
-#define wait_ms(ms)             hakios_wait_ms((ms), leaving)   /* (spun on the way out) */
+#define wait_ms(ms)             hakios_wait_ms((ms), leaving)
 
 /* ---- pins ------------------------------------------------------------------------------------------ */
 
-#define TLMM_PHYS               (hakios_board()->pins.tlmm)     /* the SoC file's pins { } */
+#define TLMM_PHYS               (hakios_board()->pins.tlmm)
 #define HAKIOS_TLMM             tlmm
-#include "tlmm.h"                    /* a pin's two registers, and the four things done with them */
+#include "tlmm.h"
 
-#include "i2c_gpio.h"                /* the two lines, a bit, a byte, the bus taken and given back */
+#include "i2c_gpio.h"
 
 /* which pins the bus is on, and each amplifier's address and interrupt pin, are the board's (speaker { }) */
 static struct i2c_gpio i2c_bus;
@@ -111,7 +111,6 @@ show_pin(unsigned pin, const char *what)
 static void
 show_pins(void)
 {
-	/* the sound's own pins, as the board has them (board/sound.c sets them up) */
 	static const char *const sound[4] = { "the sound's bit clock", "the sound's frame sync", "the sound's data in", "the sound's data out" };
 
 	show_pin(PIN_SDA, "I2C data");
@@ -208,19 +207,19 @@ amplifier_name(uint16_t id)
 
 /* ---- the amplifiers, as Android's driver runs them -------------------------------------------------- */
 
-#define AW_ID                   0x00            /* reads the chip ID; 0x55aa written resets the chip */
+#define AW_ID                   0x00
 #define AW_ID_AW88261           0x2113
 #define AW_SOFT_RESET           0x55aa
 #define AW_SYSST                0x01
-#define AW_SYSINT               0x02            /* read: cleared */
+#define AW_SYSINT               0x02
 #define AW_SYSINTM              0x03
 #define AW_SYSCTRL              0x04
-#define AW_SYSCTRL2             0x05            /* [9:0] the volume, attenuation: [9:6] 6 dB steps, [5:0] eighths of a dB */
+#define AW_SYSCTRL2             0x05
 #define AW_I2SCTRL3             0x08
-#define AW_VBAT                 0x21            /* [9:0] the battery's voltage as the amplifier sees it: x 6025 / 1023 mV */
-#define AW_TEMP                 0x22            /* [9:0] the amplifier's temperature, degrees Celsius, two's complement */
-#define AW_PVDD                 0x23            /* [9:0] its boosted supply */
-#define AW_ISNDAT               0x24            /* the current and voltage sense, as last measured */
+#define AW_VBAT                 0x21
+#define AW_TEMP                 0x22
+#define AW_PVDD                 0x23
+#define AW_ISNDAT               0x24
 #define AW_VSNDAT               0x25
 #define AW_DBGCTRL              0x14
 #define AW_VSNTM1               0x50
@@ -234,7 +233,7 @@ amplifier_name(uint16_t id)
 #define SYSCTRL_HMUTE           (1u << 8)
 #define SYSCTRL_ULS_HMUTE       (1u << 14)
 #define I2SCTRL3_TXEN           (1u << 6)
-#define DBGCTRL_EF_OR           (1u << 3)       /* the fuses' two copies are or-ed; else and-ed */
+#define DBGCTRL_EF_OR           (1u << 3)
 #define SYSINTM_DEFAULT         0xffff
 
 #define SYSST_PLLS              (1u << 0)
@@ -252,33 +251,33 @@ amplifier_name(uint16_t id)
 #define SYSST_CHECK             (SYSST_BSTS | SYSST_SWS | SYSST_CLKS | SYSST_PLLS)
 #define SYSST_FAULTS            (SYSST_OVP2S | SYSST_UVLS | SYSST_BSTOCS | SYSST_WDS | SYSST_NOCLKS | SYSST_OCDS | SYSST_OTHS)
 
-#define VOLUME_LOWEST           (90 * 8)        /* the driver's "mute volume", in eighths of a dB */
+#define VOLUME_LOWEST           (90 * 8)
 #define VOLUME_STEP             (6 * 8)
-#define STATUS_TRIES            10              /* the driver's AW_DEV_SYSST_CHECK_MAX, 2 ms apart */
+#define STATUS_TRIES            10
 
 /* Android's configuration file ("ACF", Awinic's format; Linux: sound/soc/codecs/aw88395/aw88395_lib.c) */
 #define ACF_PROFILE_MUSIC       0
-#define ACF_DATA_REGISTERS      4               /* a block with a header of its own and registers in it */
-#define ACF_DATA_MONITOR        10              /* the driver's "monitor": what to do when the chip is cold or the battery low */
+#define ACF_DATA_REGISTERS      4
+#define ACF_DATA_MONITOR        10
 #define MONITOR_ROWS            8
 #define ACF_BLOCK_HEADER        0x3c
 
 struct amplifier {
 	uint8_t address;
-	unsigned device;                /* the file's device number for it (Android's sound-channel) */
-	char where[20];                 /* for the log: "0x35, slot 0" */
-	uint16_t profile[64][2];        /* register, value */
+	unsigned device;
+	char where[20];
+	uint16_t profile[64][2];
 	unsigned count;
-	uint16_t sysctrl;               /* what the profile has for 0x04, 0x08 and 0x05 */
+	uint16_t sysctrl;
 	uint16_t i2sctrl3;
-	uint16_t volume_at;             /* Android's level: from the profile's 0x05, in eighths of a dB of attenuation */
-	uint16_t volume;                /* where it is now */
-	uint16_t volume_high;           /* the profile's bits 15:10 of 0x05, which the volume leaves as they are */
+	uint16_t volume_at;
+	uint16_t volume;
+	uint16_t volume_high;
 	bool prepared, started;
 	/* the monitor's tables (from the file) and what was last seen */
 	struct { int16_t min, max; uint16_t less; } temp_rows[MONITOR_ROWS], vbat_rows[MONITOR_ROWS];
 	unsigned temp_count, vbat_count;
-	uint64_t looks;                 /* (64 bits: the average divides by as many as there have been, up to three) */
+	uint64_t looks;
 	int temps[3], vbats[3];
 	int temp_row, vbat_row;
 };
@@ -287,7 +286,7 @@ static struct amplifier amplifiers[2] = {
 	{ .device = 0, .temp_row = -1, .vbat_row = -1 },
 	{ .device = 1, .temp_row = -1, .vbat_row = -1 },
 };
-static bool broken;                     /* something went wrong: both have been powered down, nothing more is done */
+static bool broken;
 
 /* The board's speaker { } taken: the bus's pins, each amplifier's address. False if the board file has none. */
 static bool
@@ -473,7 +472,6 @@ acf_profiles(const uint8_t *acf, uint64_t size)
 				a->i2sctrl3 = value;
 				have[1] = true;
 			} else if (reg == AW_SYSCTRL2) {
-				/* the driver's aw_pid_2113_reg_val_to_db() */
 				a->volume_at = (uint16_t)(((value & 0x3ff) >> 6) * VOLUME_STEP + (value & 0x3f));
 				a->volume_high = value & 0xfc00;
 				have[2] = true;
@@ -580,9 +578,9 @@ set_volume(struct amplifier *a, uint16_t volume)
 		volume = VOLUME_LOWEST;
 	}
 	if (volume < a->volume_at) {
-		volume = a->volume_at;  /* never louder than Android */
+		volume = a->volume_at;
 	}
-	/* (the other bits as the profile has them and as they were written: not read first, for a quick fade) */
+
 	value = (uint16_t)(a->volume_high | (volume / VOLUME_STEP) << 6 | volume % VOLUME_STEP);
 	if (broken || !put(a, AW_SYSCTRL2, value)) {
 		return false;
@@ -596,7 +594,7 @@ static bool
 faulty(struct amplifier *a, uint16_t *status)
 {
 	if (!get(a, AW_SYSST, status)) {
-		*status = 0xffff;       /* (said in the line that reports the fault: not what was in memory) */
+		*status = 0xffff;
 		return true;
 	}
 	return (*status & SYSST_FAULTS) != 0;
@@ -645,7 +643,7 @@ hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 				ef_or = a->profile[r][1] & DBGCTRL_EF_OR;
 			}
 		}
-		/* the driver's aw_dev_get_icalk(), aw_dev_get_vcalk() and aw_dev_set_vcalb() */
+
 		icalk_bits = ef_or ? ((h4 & 0x3ff) | (l4 & 0x3ff)) : ((h4 & 0x3ff) & (l4 & 0x3ff));
 		vcalk_bits = ef_or ? ((h3 & 0x3ff) | (l3 & 0x3ff)) : ((h3 & 0x3ff) & (l3 & 0x3ff));
 		icalk = 1000 + ((icalk_bits & 0x200) ? (int)icalk_bits - 0x400 : (int)icalk_bits);
@@ -674,7 +672,7 @@ hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 				value = SYSINTM_DEFAULT;
 				break;
 			case AW_SYSCTRL:
-				/* the three power and mute bits stay as they are; the power stage's mute on */
+
 				if (!get(a, AW_SYSCTRL, &now)) {
 					power_down_now("0x04 could not be read");
 					return false;
@@ -753,7 +751,7 @@ hakios_speaker_start(void)
 			    "the driver wants it");
 			return false;
 		}
-		if (!put(a, AW_I2SCTRL3, a->i2sctrl3) ||        /* the feedback on, as the profile has it */
+		if (!put(a, AW_I2SCTRL3, a->i2sctrl3) ||
 		    !sysctrl(a, SYSCTRL_ULS_HMUTE, false) || !sysctrl(a, SYSCTRL_HMUTE, false)) {
 			return false;
 		}
@@ -789,7 +787,7 @@ hakios_speaker_volume(uint32_t below, uint32_t step_ms)
 		say("speaker: the amplifier %s: the volume to -%u.%03u dB (Android's level less %u.%03u dB), 6 dB a step every %u ms\n",
 		    a->where, target / 8, target % 8 * 125, (target - a->volume_at) / 8, (target - a->volume_at) % 8 * 125, step_ms);
 	}
-	/* both together, a step every step_ms, the status looked at after every step */
+
 	for (;;) {
 		bool moved = false;
 
@@ -808,7 +806,7 @@ hakios_speaker_volume(uint32_t below, uint32_t step_ms)
 			if (!set_volume(a, (uint16_t)next)) {
 				return false;
 			}
-			/* (a slow fade looks at the status after every step, a quick one once it is over) */
+
 			if (step_ms >= 10 && faulty(a, &status)) {
 				say("speaker: the amplifier %s: status 0x%04x\n", a->where, status);
 				power_down_now("an amplifier reports a fault");
@@ -917,7 +915,7 @@ void
 hakios_speaker_stop(void)
 {
 	if (broken) {
-		return;                 /* (already powered down) */
+		return;
 	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
@@ -968,7 +966,6 @@ hakios_speaker_quiesce(void)
 static void
 show_amplifiers(void)
 {
-	/* the chip ID, then registers that every chip of the family has at the same place and that reading does not change */
 	static const struct {
 		uint8_t reg;
 		const char *name;
@@ -992,9 +989,9 @@ show_amplifiers(void)
 
 /* ---- power names of the audio subsystem ------------------------------------------------------------- */
 
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
+#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)
 #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
-#define GCC_PHYS                (hakios_board()->clocks.gcc)    /* the SoC file's clocks { } */
+#define GCC_PHYS                (hakios_board()->clocks.gcc)
 #define GCC_SIZE                0x60000UL
 
 #include "cmd_db.h"
@@ -1011,7 +1008,6 @@ rpmh_address(const char *name)
 static void
 show_power(void)
 {
-	/* the subsystem's two supplies and, for the DSP, the processor's own two and the crystal */
 	static const char *const supplies[] = { "lcx.lvl", "lmx.lvl", "cx.lvl", "mx.lvl", "xo.lvl" };
 
 	for (unsigned i = 0; i < sizeof(supplies) / sizeof(supplies[0]); i++) {
@@ -1023,11 +1019,7 @@ show_power(void)
 			say("speaker: no supply \"%s\" in the command database\n", supplies[i]);
 		}
 	}
-	/*
-	 * (The audio subsystem's bus clock, GCC_CFG_NOC_LPASS_CBCR, is not read: on the phone that read
-	 * stops the kernel with a synchronous external abort -- the register is not the main processors'
-	 * to read while the audio subsystem belongs to its DSP.)
-	 */
+
 }
 
 static void
@@ -1037,7 +1029,7 @@ probe_thread(__unused void *parameter, __unused wait_result_t result)
 		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
 	}
 	gcc = ml_io_map(GCC_PHYS, GCC_SIZE);
-	cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);      /* memory, not registers: no alignment rules */
+	cmd_db = ml_io_map_wcomb(CMD_DB_PHYS, CMD_DB_SIZE);
 	say("speaker: a look at the phone's sound hardware (level %u; nothing is switched on)\n", probe_level);
 	show_pins();
 	show_power();
@@ -1057,7 +1049,6 @@ hakios_speaker_init(void)
 		return;
 	}
 	if (!hakios_board_has(HAKIOS_HAS_SPEAKER_AW88261)) {
-		/* every address below is one phone's: not on a board that does not say it is wired the same */
 		say("speaker: disabled: this board's board.dts lists no \"speaker-aw88261\"\n");
 		probe_level = 0;
 		return;

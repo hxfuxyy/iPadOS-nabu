@@ -26,7 +26,7 @@
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
-#include <vm/vm_compressor_xnu.h>  /* xnu-12377 split */
+#include <vm/vm_compressor_xnu.h>
 
 /*
  * The console log handed back to the loader. A long session writes more than fits, and both
@@ -61,7 +61,7 @@ extern void hakios_bt_uart_quiesce(void);
 extern void hakios_ufs_quiesce(void);
 extern void hakios_ufs_close(void);
 extern void hakios_hfs_sync_for_exit(const char *reason);
-extern void hakios_var_save_on_return(void);   /* bsd/dev/board/ufs.c: the data volume into the flash */
+extern void hakios_var_save_on_return(void);
 void loader_checkpoint(uint64_t n);
 
 /* Also referenced from the early exception vector in start.s. */
@@ -73,9 +73,9 @@ static bool     loader_return_entered;
 static uint64_t loader_l1[512] __attribute__((aligned(4096)));
 static uint64_t loader_l2[512] __attribute__((aligned(4096)));
 
-static uint32_t loader_log_ring_at;      /* where the next character goes in the ring */
+static uint32_t loader_log_ring_at;
 static bool     loader_log_wrapped;
-static bool     loader_log_linear;       /* the pieces have been put in order: only appending from now on */
+static bool     loader_log_linear;
 static char     loader_log_scratch[LOADER_LOG_RING];
 
 /*
@@ -134,7 +134,7 @@ loader_keep_wanted(const char *line)
 			w = *end == ',' ? end + 1 : end;
 		}
 	}
-	/* launchd on SpringBoard or backboardd going away: why (the respring the user sees as a log out) */
+
 	{
 		bool exited = false, ours = false;
 
@@ -146,7 +146,7 @@ loader_keep_wanted(const char *line)
 		if (exited && ours) {
 			return true;
 		}
-		/* ... and what either says when it gives up: an assertion, an exception, an abort */
+
 		if (ours) {
 			static const char *const words[] = { "Assertion failed", "uncaught exception", "Terminating app",
 				"RBSTerminateContext", "watchdog", "Watchdog", "8badf00d", "Fatal error", "BUG IN CLIENT",
@@ -166,7 +166,7 @@ loader_keep_wanted(const char *line)
 				}
 			}
 		}
-		/* ... and what either says when it gives up: an assertion, an exception, an abort */
+
 		if (ours) {
 			static const char *const words[] = { "ssert", "xception", "erminat", "atal", "bort", "BUG IN", "rash" };
 
@@ -316,7 +316,7 @@ loader_log_linearize(void)
 	}
 	__builtin_memcpy(loader_log_scratch, loader_log + LOADER_LOG_HEAD + loader_log_ring_at, older);
 	__builtin_memcpy(loader_log_scratch + older, loader_log + LOADER_LOG_HEAD, loader_log_ring_at);
-	/* the note takes the place of the oldest characters of the ring */
+
 	__builtin_memcpy(loader_log + n, note, sizeof(note) - 1);
 	n += sizeof(note) - 1;
 	__builtin_memcpy(loader_log + n, loader_log_scratch + sizeof(note) - 1, LOADER_LOG_RING - (sizeof(note) - 1));
@@ -335,18 +335,18 @@ extern uint64_t loader_stub_slot[4];
  * valid from the first instruction; the loader knows the distance to the physical ones.
  */
 struct loader_live {
-	uint64_t magic;                 /* "XNULIVE!" */
-	uint64_t heartbeat;             /* goes up every HV_WDT_PET_SECONDS while the kernel is alive */
-	const char *log;                /* loader_log */
-	const uint32_t *log_len;        /* how much of it is in use */
-	const uint32_t *log_ring_at;    /* where the ring part is being written */
-	const bool *log_wrapped;        /* the ring has gone round */
-	uint64_t log_head, log_ring;    /* sizes of the two parts */
-	const uint64_t *recording;      /* loader_recording: { physical address, length } of a screen recording */
-	volatile uint64_t stop;         /* the loader's to write: the host has asked for the run to end */
-	uint64_t magic2;                /* "XNULIVE2": what follows is there (a loader may meet an older kernel) */
-	const uint64_t *sound;          /* loader_sound: the same for a recording of the sound */
-	volatile uint64_t crumb;        /* the last loader_checkpoint(n) passed, for a watching loader */
+	uint64_t magic;
+	uint64_t heartbeat;
+	const char *log;
+	const uint32_t *log_len;
+	const uint32_t *log_ring_at;
+	const bool *log_wrapped;
+	uint64_t log_head, log_ring;
+	const uint64_t *recording;
+	volatile uint64_t stop;
+	uint64_t magic2;
+	const uint64_t *sound;
+	volatile uint64_t crumb;
 };
 
 /*
@@ -389,7 +389,7 @@ loader_jump(uint64_t reason, uint64_t code)
 
 	tcr = __builtin_arm_rsr64("TCR_EL1");
 	t0sz = tcr & 0x3f;
-	/* The TTBR0 walk must start at L1 (1 GB per entry) and reach the stub. */
+
 	if (t0sz < 25 || t0sz > 33 || (stub >> (64 - t0sz)) != 0) {
 		return;
 	}
@@ -413,14 +413,10 @@ loader_jump(uint64_t reason, uint64_t code)
 	    ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_AP(AP_RWNA) |
 	    ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_WRITEBACK);
 
-	/*
-	 * The stub turns the MMU off, and on real hardware dirty cache lines do
-	 * not survive that: write the log back to RAM first.
-	 */
 	for (uintptr_t p = (uintptr_t)loader_log & ~63UL; p < (uintptr_t)loader_log + loader_log_len; p += 64) {
 		__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
 	}
-	/* ... and a screen recording, and the note of where it is */
+
 	for (uintptr_t p = loader_recording[2] & ~63UL; p < loader_recording[2] + loader_recording[1]; p += 64) {
 		__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
 	}
@@ -443,7 +439,7 @@ loader_jump(uint64_t reason, uint64_t code)
 
 	__asm__ volatile (
                 "msr DAIFSet, #0xf\n"
-                "bic x4, x4, #0x80\n"           /* TCR_EL1.EPD0: allow TTBR0 walks */
+                "bic x4, x4, #0x80\n"
                 "msr TCR_EL1, x4\n"
                 "msr TTBR0_EL1, x0\n"
                 "isb\n"
@@ -459,7 +455,7 @@ loader_jump(uint64_t reason, uint64_t code)
 	__builtin_unreachable();
 #else
 	(void)reason; (void)code;
-#endif /* ARM_PGSHIFT == 12 */
+#endif
 }
 
 extern char *debug_buf_base, *debug_buf_ptr;
@@ -468,9 +464,9 @@ extern char *debug_buf_base, *debug_buf_ptr;
 struct msgbuf {
 	int   msg_magic;
 	int   msg_size;
-	int   msg_bufx;         /* write pointer */
-	int   msg_bufr;         /* read pointer */
-	char *msg_bufc;         /* buffer */
+	int   msg_bufx;
+	int   msg_bufr;
+	char *msg_bufc;
 };
 extern struct msgbuf *msgbufp;
 
@@ -495,7 +491,7 @@ loader_log_append_msgbuf(void)
 		return;
 	}
 	loader_log_puts("\n--- kernel message buffer ---\n");
-	/* oldest data first: [bufx, size) is only meaningful once the buffer has wrapped */
+
 	for (int pass = 0; pass < 2; pass++) {
 		int from = pass == 0 ? mb->msg_bufx : 0;
 		int to = pass == 0 ? mb->msg_size : mb->msg_bufx;
@@ -510,7 +506,6 @@ loader_log_append_msgbuf(void)
 static bool
 loader_in_thread(void)
 {
-	/* Raw handoff also runs from the debugger and from cross-call IPIs. */
 	return !panic_active() && not_in_kdp && ml_get_interrupts_enabled() &&
 	       !ml_at_interrupt_context() && get_preemption_level() == 0;
 }
@@ -558,30 +553,22 @@ loader_return(void)
 		loader_stop_dsps_once();
 	}
 	loader_sync_hfs_if_thread("loader return");
-	hakios_ufs_close();             /* no read of the storage in flight from here on */
+	hakios_ufs_close();
 #if defined(GENERIC_PSCI_SMP)
-	/*
-	 * With more than one processor: the others switch themselves off first, and the rest of
-	 * this is done by the boot processor, the one the loader gave us. This call comes back
-	 * on that processor only (on another one it has it call loader_return() in its turn).
-	 */
+
 	psci_smp_stop_others();
 #endif
-	hakios_bt_uart_quiesce();     /* Bluetooth enable low and its power/clock votes dropped */
-	hakios_ufs_quiesce();          /* this kernel's requests to the storage done, UEFI's list as it was, for the log */
+	hakios_bt_uart_quiesce();
+	hakios_ufs_quiesce();
 	hakios_adreno_quiesce();
 	hakios_adsp_quiesce();
 	hakios_mpss_quiesce();
 	hakios_ddr_quiesce();
 	hakios_backlight_quiesce();
-	hakios_thermal_quiesce();       /* the processors' groups back at the rows they were found at */
-	hakios_camera_quiesce();       /* the camera powered down, if it was powered up */
-	hakios_mic_quiesce();          /* (what the microphones' path did, said again: it happens in the log's middle) */
-	/*
-	 * A panic's text is first collected in the panic buffer and only later
-	 * flushed to the console; if the console itself is what failed, that
-	 * never happens. Append the buffer so the loader gets it either way.
-	 */
+	hakios_thermal_quiesce();
+	hakios_camera_quiesce();
+	hakios_mic_quiesce();
+
 	loader_log_linearize();
 	if (!loader_return_entered && loader_keep_len != 0) {
 		loader_log_puts("\n--- kept lines (dtouch, hakios26, exec) ---\n");
@@ -664,7 +651,7 @@ hakios_boot_watchdog_surface(const char *name, bool created)
 		return;
 	}
 	lck_mtx_lock(&hk_boot_watchdog_lock);
-	/* The failing boot opened IOSurface but may never have created one. */
+
 	if (!hk_boot_watchdog_done && !hk_boot_watchdog_created &&
 	    (created || !hk_boot_watchdog_opened)) {
 		uint64_t window;
@@ -771,25 +758,19 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 		loader_log_putc(*c);
 	}
 	PE_parse_boot_argn("return_panic", &as_panic, sizeof(as_panic));
-	/* the watched processes once more, as the run ends: what is written now reaches the host in the
-	 * log the loader stages after the return, and the one of ten seconds ago may have been pushed out
-	 * of the ring by then (a megabyte of the window server's lines in ten seconds) */
+
 	if (PE_parse_boot_arg_str("stacks", (char [8]){ 0 }, 8)) {
 		hk_stack_snapshot(false);
 	}
 	if (!as_panic) {
 		hakios_hfs_sync_for_exit("loader_return_after");
-		hakios_var_save_on_return();   /* the data volume kept, while the system is still whole */
+		hakios_var_save_on_return();
 		hakios_adreno_stop();
 		loader_stop_dsps_once();
 	}
-	/*
-	 * The return is the boot processor's to make (it is the core the loader gave the kernel; the others
-	 * are switched off first). A timer that fires on another core hands it over and waits: making the
-	 * hand-over itself (psci_smp_stop_others) from a secondary core died in a data abort.
-	 */
+
 	{
-		int boot_cpu = master_processor->cpu_id;      /* (not master_cpu: that one is not set on this path) */
+		int boot_cpu = master_processor->cpu_id;
 
 		if (!PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu_number() != boot_cpu) {
 			cpu = (uint32_t)boot_cpu;
@@ -803,7 +784,7 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 	if (PE_parse_boot_argn("return_cpu", &cpu, sizeof(cpu)) && cpu <= (uint32_t)ml_get_max_cpu_number() &&
 	    cpu_xcall((int)cpu, loader_return_test, (void *)(uintptr_t)(as_panic ? 2 : 1)) == KERN_SUCCESS) {
 		for (;;) {
-			delay_for_interval(1000, NSEC_PER_MSEC);        /* that processor ends it */
+			delay_for_interval(1000, NSEC_PER_MSEC);
 		}
 	}
 	loader_return_test((void *)(uintptr_t)(as_panic ? 2 : 1));
@@ -822,7 +803,7 @@ loader_return_timer_init(void)
 	thread_call_t call = thread_call_allocate(loader_return_timer, NULL);
 	clock_interval_to_deadline(seconds, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(call, deadline);
-	/* the snapshot of the watched processes ten seconds before: the host's last look at the live log has it */
+
 	if (seconds > 20) {
 		thread_call_t snap = thread_call_allocate(hk_stack_snapshot_call, NULL);
 		clock_interval_to_deadline(seconds - 10, NSEC_PER_SEC, &deadline);
@@ -874,7 +855,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_stop_poll_init);
 static thread_call_t hv_wdt_call;
 static uint32_t hv_wdt_enabled;
 
-#define MEMORY_REPORT_BEATS     6               /* a line about memory every so many heartbeats */
+#define MEMORY_REPORT_BEATS     6
 
 extern unsigned int memorystatus_available_pages;
 /* xnu-12377 keeps the jetsam thresholds behind these; the old memorystatus_available_pages_critical
@@ -929,7 +910,7 @@ memory_report(void)
 
 	hakios_memory_line(line, sizeof(line));
 	loader_log_line(line);
-	hakios_adreno_minute();                /* (and how warm the GPU is, if it is in use) */
+	hakios_adreno_minute();
 }
 
 #define MEMORY_SPARE_MB         256
@@ -1021,7 +1002,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hv_wdt_pet_init);
 #include <arm/thread.h>
 #include <libkern/copyio.h>
 
-#define HK_USER_ADDR(a) ((a) & 0x0000007fffffffffULL)  /* without the pointer's signature */
+#define HK_USER_ADDR(a) ((a) & 0x0000007fffffffffULL)
 
 void hk_crash_report(const char *name, int pid, int sig);
 
@@ -1058,9 +1039,7 @@ hk_crash_report(const char *name, int pid, int sig)
 		}
 		fp = frame[0];
 	}
-	/* and where this project's own libraries were loaded in it, for the frames that are in them
-	 * (dyld's all_image_infos: version, count, then the array of { load address, path, date });
-	 * ours are those of the small image, which stage0 mounts at /hakios */
+
 	if (task->all_image_info_addr != 0) {
 		uint32_t head[2];
 		uint64_t array = 0;
@@ -1394,7 +1373,6 @@ hk_watchdog_user_frames(vm_map_t map, const struct hk_kernel_thread *entry)
 static void
 hk_watchdog_user_images(vm_map_t map, const struct hk_kernel_thread *entry)
 {
-	/* arm64 dyld_all_image_infos prefix and its dyld_image_info array. */
 	struct {
 		uint32_t version;
 		uint32_t count;
@@ -1415,7 +1393,7 @@ hk_watchdog_user_images(vm_map_t map, const struct hk_kernel_thread *entry)
 			break;
 		}
 		if (info[0] >= 0x180000000ull && info[0] < 0x300000000ull) {
-			continue; /* shared-cache image */
+			continue;
 		}
 		if (vm_map_read_user(map, info[1], path, sizeof(path) - 1) != KERN_SUCCESS) {
 			continue;
@@ -1439,7 +1417,6 @@ hk_snapshot_kernel(void)
 	unsigned capacity, used = 0;
 	thread_t thread;
 
-	/* Size the temporary buffer for every thread, and grow if the list changed. */
 	for (;;) {
 		lck_mtx_lock(&tasks_threads_lock);
 		capacity = (unsigned)threads_count + 32;
@@ -1541,7 +1518,7 @@ hk_snapshot_kernel(void)
 			loader_log_line(line);
 		}
 	}
-	/* copyin can fault in the target task's map. Emit all kernel records first. */
+
 	loader_log_line("hakios: display watchdog: kernel snapshot complete; reading user stacks\n");
 	for (unsigned i = 0; i < used; i++) {
 		const struct hk_kernel_thread *entry = &entries[i];
@@ -1591,12 +1568,6 @@ hk_snapshot_kernel(void)
 static void
 hk_stack_snapshot(bool kernel)
 {
-	/*
-	 * Only references and registers are taken under the locks; the user memory (dyld's image
-	 * list, the frame chains) is read after they are let go of. Read under tasks_threads_lock,
-	 * a page of it that had to come from the phone's storage (the DSU root is read on demand)
-	 * stalled the snapshot -- most runs ended without one.
-	 */
 	enum { HK_TASKS = 4, HK_THREADS = 96 };
 	char wanted[128] = "backboardd SpringBoard";
 	char line[200];
@@ -1645,8 +1616,7 @@ hk_stack_snapshot(bool kernel)
 			nregs++;
 		}
 		task_unlock(task);
-		/* the images outside the shared cache, where they were loaded: dyld's all_image_infos
-		 * (version, count, then a pointer to the array of { load address, path, mod date }) */
+
 		if (task->all_image_info_addr != 0) {
 			uint32_t head[2];
 			uint64_t array = 0;
@@ -1661,7 +1631,7 @@ hk_stack_snapshot(bool kernel)
 						break;
 					}
 					if (info[0] >= 0x180000000ull && info[0] < 0x300000000ull) {
-						continue;       /* in the shared cache */
+						continue;
 					}
 					(void)vm_map_read_user(task->map, info[1], path, sizeof(path) - 1);
 					path[sizeof(path) - 1] = '\0';

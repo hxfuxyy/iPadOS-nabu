@@ -10,7 +10,7 @@
 extern "C" {
 #include <pexpert/pexpert.h>
 
-extern int master_cpu;   /* hakios: boot CPU number, set by arm_init(); not in a C++-visible header on xnu-12377 */
+extern int master_cpu;
 #include <pexpert/arm64/board_config.h>
 #include <kern/cpu_number.h>
 }
@@ -53,7 +53,7 @@ class GenericARMCPU : public IOCPU
 {
 	OSDeclareDefaultStructors(GenericARMCPU);
 
-	uint32_t physID;        /* the device tree's "reg": the low affinity fields of the core's MPIDR */
+	uint32_t physID;
 
 public:
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
@@ -129,15 +129,10 @@ GenericARMCPU::run(void)
 void
 GenericARMCPU::initCPU(bool boot)
 {
-	/* The interrupt controller and timer were set up in arm_init / arm_init_cpu (pe_init_fiq). */
 	setCPUState(kIOCPUStateRunning);
 	if (ml_get_cpu_count() > 1) {
 		psci_smp_cpu_running();
-		/*
-		 * A processor takes no signals until it has handled an interrupt for one
-		 * (cpu_signal_handler() lifts SIGPdisabled), and until then it does not go to
-		 * sleep when idle either: send it its first.
-		 */
+
 		gic_v3_irq_signal(physID);
 	}
 }
@@ -201,10 +196,6 @@ OSDefineMetaClassAndStructors(GenericARMPE, IODTPlatformExpert);
 IOService *
 GenericARMPE::probe(IOService * provider, SInt32 * score)
 {
-	/*
-	 * IODTPlatformExpert::probe() wants an IONameMatch against the root
-	 * node; this expert is the only one built in, so it takes any board.
-	 */
 	if (!IOPlatformExpert::probe(provider, score)) {
 		return NULL;
 	}
@@ -218,19 +209,10 @@ GenericARMPE::start(IOService * provider)
 		return false;
 	}
 	IOLog("GenericARMPE: platform \"%s\"\n", provider->getName());
-	/*
-	 * The time of day is this platform expert's (getGMTTimeOfDay(): the loader's boot epoch), not an
-	 * RTC driver's: say so, or bsd_init's IOKitInitializeTime() waits 30 seconds for an "IORTC" that
-	 * never comes before it reads the calendar from here all the same.
-	 */
+
 	publishResource("IORTC", this);
 
-	/*
-	 * super::start() published the /cpus children as nubs. Attach a CPU driver to each
-	 * one the kernel has a number for, register them all -- that settles the CPU count --
-	 * and then start them, the boot processor (number master_cpu) first.
-	 */
-	static GenericARMCPU * cpus[MAX_CPUS];        /* (static: the slower cores may be started later, see below) */
+	static GenericARMCPU * cpus[MAX_CPUS];
 	unsigned int count = 0;
 	OSIterator * iter = getChildIterator(gIOServicePlane);
 	if (iter != NULL) {
@@ -245,7 +227,7 @@ GenericARMPE::start(IOService * provider)
 			GenericARMCPU * cpu = new GenericARMCPU;
 			if (cpu != NULL && cpu->init() && cpu->attach(nub)) {
 				if (cpu->start(nub)) {
-					cpus[number] = cpu;     /* kept: the kernel has its address as the cpu's id */
+					cpus[number] = cpu;
 					count++;
 					continue;
 				}
@@ -258,7 +240,6 @@ GenericARMPE::start(IOService * provider)
 		iter->release();
 	}
 	if (cpus[master_cpu] != NULL) {
-		/* Unblocks everything that waits for the CPU count to be known. */
 		ml_set_max_cpus(count);
 		if (count > 1) {
 			psci_smp_init();
@@ -273,7 +254,7 @@ GenericARMPE::start(IOService * provider)
 		 */
 		uint32_t later = 28;
 		static thread_call_t later_call;
-		static bool held;               /* (some core waits for that: not on a machine whose cores are all alike) */
+		static bool held;
 
 		PE_parse_boot_argn("small_cores_after", &later, sizeof(later));
 		cpus[master_cpu]->run();
@@ -286,7 +267,7 @@ GenericARMPE::start(IOService * provider)
 				cpus[number]->run();
 			}
 		}
-		/* the slower cores' start, if any wait; and, a moment after the last has started, how many run */
+
 		uint64_t deadline;
 
 		later_call = thread_call_allocate([](thread_call_param_t, thread_call_param_t) {
@@ -305,13 +286,8 @@ GenericARMPE::start(IOService * provider)
 		}
 	}
 
-	/* BSD looks the platform expert up by class (IOSecureBSDRoot). */
 	registerService();
-	/*
-	 * The clock is this platform expert (getGMTTimeOfDay below). IOKitInitializeTime waits up to 30 s for a
-	 * resource "IORTC", which a real-time clock's driver publishes, before it sets the calendar: without it
-	 * every boot of xnu-12377 stood still for those 30 s at "bsd_init: calling IOKitInitializeTime".
-	 */
+
 	publishResource("IORTC", this);
 
 	/*
@@ -355,7 +331,6 @@ GenericARMPE::start(IOService * provider)
 		thread_call_enter_delayed(busy_call, deadline);
 	}
 
-	/* Stand-ins for the closed graphics drivers that the Darwin window server talks to. */
 	MiniIOSurfaceStart(this);
 	MiniIOMobileFramebufferStart(this);
 	MiniAppleKeyStoreStart();
@@ -370,7 +345,7 @@ GenericARMPE::start(IOService * provider)
  * firmware's clock) -- and the kernel's own timer counts from there. Without either the
  * calendar starts in 1970, as before.
  */
-static long gBootEpoch;         /* the calendar time at which the system timer read zero */
+static long gBootEpoch;
 static bool gBootEpochKnown;
 
 static void

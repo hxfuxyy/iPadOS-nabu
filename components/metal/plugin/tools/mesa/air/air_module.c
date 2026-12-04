@@ -191,7 +191,7 @@ struct reader {
 
    unsigned num_bodies_read;
    struct air_function *cur_fn;
-   unsigned cur_inst_id;     /* all instructions, for attachments */
+   unsigned cur_inst_id;
    unsigned num_fn_insts, cap_fn_insts;
    struct air_inst **fn_insts;
 
@@ -477,11 +477,7 @@ read_constants_block(struct reader *r)
       case CST_CODE_FLOAT:
          if (e.num_ops < 1)
             return fail(r, "FLOAT constant without a value");
-         /* Newer LLVM writers also encode a floating-point vector splat
-          * as a single FLOAT record with a vector SETTYPE.
-          */
          if (cur->kind == AIR_TYPE_VECTOR && cur->elem && air_type_is_float(cur->elem)) {
-            /* Bound expansion to the vector sizes the NIR frontend accepts. */
             if (cur->count == 0 || cur->count > 16)
                return fail(r, "FLOAT splat with %" PRIu64 " vector components", cur->count);
             c = new_constant(r, cur, AIR_CONST_DATA);
@@ -559,7 +555,7 @@ read_constants_block(struct reader *r)
             return fail(r, "CE_GEP with an odd operand list");
          expr_operands(r, c, (e.num_ops - i) / 2);
          for (unsigned k = 0; i < e.num_ops; i += 2, k++)
-            c->pending[k] = e.ops[i + 1]; /* (type, value) pairs */
+            c->pending[k] = e.ops[i + 1];
          break;
       }
       case CST_CODE_CE_SELECT:
@@ -616,7 +612,6 @@ read_constants_block(struct reader *r)
          return false;
    }
 
-   /* aggregates and expressions may name constants that come after them */
    for (unsigned i = first; i < r->num_values; i++) {
       struct air_constant *c = (struct air_constant *)r->values[i];
       if (!c->pending)
@@ -662,7 +657,6 @@ read_md_strings(struct reader *r, const struct air_bs_entry *e)
    if (lengths_size > e->blob_size)
       return fail(r, "METADATA_STRINGS offsets past the blob");
 
-   /* the lengths are a little bitstream of VBR6 values */
    struct air_bitstream lens = {
       .mem_ctx = r->m,
       .data = e->blob,
@@ -695,9 +689,6 @@ read_md_strings(struct reader *r, const struct air_bs_entry *e)
 static bool
 md_other_code(unsigned code)
 {
-   /* records that define one metadata node each and that the frontend does
-    * not look into: locations and the DI* family
-    */
    return code == METADATA_LOCATION || (code >= 12 && code <= 34) || code == 37 ||
           code == 40 || code == 41 || code == 44 || code == 45 || code == 47;
 }
@@ -744,7 +735,7 @@ read_metadata_block(struct reader *r)
          md->ops = rzalloc_array(r->m, struct air_md *, MAX2(e.num_ops, 1));
          md->pending = rzalloc_array(r->m, unsigned, MAX2(e.num_ops, 1));
          for (unsigned i = 0; i < e.num_ops; i++)
-            md->pending[i] = e.ops[i]; /* id + 1, 0 for null */
+            md->pending[i] = e.ops[i];
          break;
       case METADATA_NAME:
          r->pending_md_name = air_bs_ops_to_string(r->m, e.ops, e.num_ops);
@@ -759,7 +750,6 @@ read_metadata_block(struct reader *r)
          r->pending_md_name = NULL;
          n->num_ops = e.num_ops;
          n->ops = rzalloc_array(m, struct air_md *, MAX2(e.num_ops, 1));
-         /* resolved below: these ids are plain, not + 1 */
          for (unsigned i = 0; i < e.num_ops; i++)
             n->ops[i] = (struct air_md *)(uintptr_t)(e.ops[i] + 1);
          break;
@@ -779,7 +769,7 @@ read_metadata_block(struct reader *r)
       case METADATA_INDEX_OFFSET:
       case METADATA_INDEX:
       case METADATA_GLOBAL_DECL_ATTACHMENT:
-         break; /* for lazy loading and global attachments; nothing AIR needs */
+         break;
       case METADATA_OLD_NODE:
       case METADATA_OLD_FN_NODE:
       case METADATA_ARG_LIST:
@@ -796,7 +786,6 @@ read_metadata_block(struct reader *r)
          return false;
    }
 
-   /* nodes may name later nodes */
    for (unsigned i = first; i < r->num_md; i++) {
       struct air_md *md = r->md[i];
       if (md->kind != AIR_MD_NODE || !md->pending)
@@ -1070,10 +1059,6 @@ static const struct air_type *
 gep_result_type(struct reader *r, const struct air_type *src, const struct air_type *ptr_type,
                 struct air_inst *in, unsigned first_index)
 {
-   /* the result is a pointer in the base's address space; its element type
-    * (for printing typed pointers) is what the indices reach
-    */
-   /* index 0 steps over the pointer; the ones after it go into the type */
    const struct air_type *t = src;
    for (unsigned i = first_index + 2; i < in->num_operands && t; i++) {
       if (t->kind == AIR_TYPE_STRUCT) {
@@ -1091,7 +1076,7 @@ gep_result_type(struct reader *r, const struct air_type *src, const struct air_t
    }
    unsigned as = air_type_scalar(ptr_type)->addrspace;
    if (ptr_type->kind == AIR_TYPE_VECTOR)
-      return NULL; /* vector GEPs: not in AIR */
+      return NULL;
    return pointer_to(r, t, as);
 }
 
@@ -1117,7 +1102,6 @@ add_inst(struct reader *r, struct air_block **block, struct air_inst *in)
    if (in->base.type && in->base.type->kind != AIR_TYPE_VOID)
       push_value(r, &in->base);
 
-   /* terminators move on to the next block */
    if (in->op == AIR_OP_RET || in->op == AIR_OP_BR || in->op == AIR_OP_SWITCH ||
        in->op == AIR_OP_UNREACHABLE) {
       struct air_function *f = r->cur_fn;
@@ -1206,7 +1190,7 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       if (!t)
          return false;
       in = new_inst(r, AIR_OP_SELECT, t, 3);
-      in->operand_ids[0] = c; /* condition first, like LLVM's operand order */
+      in->operand_ids[0] = c;
       in->operand_ids[1] = a;
       in->operand_ids[2] = b;
       if (more(&rc))
@@ -1249,7 +1233,6 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
          return false;
       if (t->kind != AIR_TYPE_VECTOR || mt->kind != AIR_TYPE_VECTOR)
          return fail(r, "shufflevector of non-vectors");
-      /* the result has the mask's length and the inputs' element */
       const struct air_type *rt = NULL;
       for (unsigned i = 0; i < m->num_types; i++) {
          const struct air_type *x = &m->types[i];
@@ -1274,7 +1257,6 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       const struct air_type *t = type_of_id(r, a);
       if (!t)
          return false;
-      /* i1, or a vector of i1 as long as the operands */
       const struct air_type *rt = NULL;
       for (unsigned i = 0; i < m->num_types; i++) {
          const struct air_type *x = &m->types[i];
@@ -1326,25 +1308,9 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       }
       break;
    case FUNC_CODE_INST_SWITCH: {
-      /* [ type of the condition, condition, default block,
-       *   (case constant, block)* ]
-       *
-       * The condition is a RELATIVE value number and each case constant is an
-       * ABSOLUTE one, because that is what the writer does -- pushValue for
-       * the condition, getValueID for each case value. Reading them the same
-       * way gives the wrong constant for every case in any function that has
-       * more than a handful of values, which is every function here.
-       *
-       * The blocks are block numbers, as br's are, not value numbers.
-       */
       if (e->num_ops < 3 || (e->num_ops - 3) % 2)
          return fail(r, "a switch of %u operands", e->num_ops);
       unsigned ty = take(&rc);
-      /* LLVM 3.0 wrote switches over ranges, with the case count and a bit
-       * width packed into the first operand under this magic instead of a type
-       * id. Nothing Apple's compiler emits uses it, and reading it as a type
-       * would silently take the wrong path, so it is named and refused.
-       */
       if ((ty >> 16) == 0x4B5)
          return fail(r, "a switch in LLVM 3.0's range form (SWITCH_INST_MAGIC)");
       unsigned cond = take_value(r, &rc);
@@ -1353,9 +1319,6 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       in = new_inst(r, AIR_OP_SWITCH, NULL, 1 + n);
       in->num_targets = 1 + n;
       in->target_ids = ralloc_array(m, unsigned, 1 + n);
-      /* target 0 and operand 0 are the default edge and the condition; the
-       * cases follow, so case k is operand k+1 and target k+1
-       */
       in->target_ids[0] = deflt;
       in->operand_ids[0] = cond;
       for (unsigned k = 0; k < n; k++) {
@@ -1397,7 +1360,7 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       unsigned as = more(&rc) ? take(&rc) : 0;
       in = new_inst(r, AIR_OP_ALLOCA, pointer_to(r, allocated, as), 1);
       in->aux_type = allocated;
-      in->operand_ids[0] = size; /* absolute, unlike other operands */
+      in->operand_ids[0] = size;
       in->align = ((align & 31) | ((align >> 8) << 5)) ? 1u << (((align & 31) | ((align >> 8) << 5)) - 1) : 0;
       break;
    }
@@ -1419,10 +1382,10 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       break;
    }
    case FUNC_CODE_INST_STORE: {
-      a = take_value_type(r, &rc); /* the pointer */
-      b = take_value_type(r, &rc); /* the value */
+      a = take_value_type(r, &rc);
+      b = take_value_type(r, &rc);
       in = new_inst(r, AIR_OP_STORE, NULL, 2);
-      in->operand_ids[0] = b; /* value first, as LLVM orders them */
+      in->operand_ids[0] = b;
       in->operand_ids[1] = a;
       in->align = decode_align(take(&rc));
       in->is_volatile = take(&rc);
@@ -1467,7 +1430,7 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       break;
    }
    case FUNC_CODE_INST_CALL: {
-      take(&rc); /* paramattrs: an index into PARAMATTR, nothing the translation uses */
+      take(&rc);
       uint64_t cc = take(&rc);
       unsigned fmf = 0;
       if (cc & (1u << CALL_FMF_BIT))
@@ -1520,7 +1483,7 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
    }
    case FUNC_CODE_DEBUG_LOC:
    case FUNC_CODE_DEBUG_LOC_AGAIN:
-      return true; /* not instructions */
+      return true;
    case FUNC_CODE_DECLAREBLOCKS:
       return fail(r, "DECLAREBLOCKS twice");
    case FUNC_CODE_OPERAND_BUNDLE:
@@ -1547,7 +1510,7 @@ read_attachments(struct reader *r)
       if (e.id != METADATA_ATTACHMENT)
          continue;
       if (e.num_ops % 2 == 0)
-         continue; /* attachments of the function itself */
+         continue;
       unsigned inst = e.ops[0];
       if (inst >= r->num_fn_insts)
          return fail(r, "attachment to instruction %u of %u", inst, r->num_fn_insts);
@@ -1653,7 +1616,7 @@ read_function_block(struct reader *r)
             ok = read_function_vst(r, first_local);
             break;
          default:
-            ok = air_bs_skip_block(&r->bs); /* USELIST and the like */
+            ok = air_bs_skip_block(&r->bs);
             break;
          }
          if (!ok)
@@ -1677,13 +1640,11 @@ read_function_block(struct reader *r)
          return false;
    }
 
-   /* operands, now that every value of the function exists */
    for (unsigned i = 0; i < r->num_fn_insts; i++) {
       struct air_inst *in = r->fn_insts[i];
       for (unsigned k = 0; k < in->num_operands; k++) {
          if (in->op == AIR_OP_CALL && k > 0 && k - 1 < in->aux_type->num_members &&
              in->aux_type->members[k - 1]->kind == AIR_TYPE_METADATA) {
-            /* a metadata argument: the id is a metadata id */
             unsigned id = in->operand_ids[k];
             if (id >= r->num_md)
                return fail(r, "metadata argument !%u", id);
@@ -1717,7 +1678,6 @@ read_function_block(struct reader *r)
       return false;
 
    f->num_values = r->num_values - module_values;
-   /* the function's values and metadata are its own: the next one starts over */
    r->num_values = module_values;
    r->num_md = module_md;
    r->cur_fn = NULL;
@@ -1781,7 +1741,6 @@ read_module_block(struct reader *r)
             break;
          case FUNCTION_BLOCK_ID:
             if (!module_md_resolved) {
-               /* module-level values are complete once bodies begin */
                m->num_module_values = r->num_values;
                ok = resolve_md_values(r, 0) && resolve_named_md(r);
                m->num_md = r->num_md;
@@ -1791,7 +1750,6 @@ read_module_block(struct reader *r)
             ok = ok && read_function_block(r);
             break;
          case VALUE_SYMTAB_BLOCK_ID:
-            /* a version 1 module's names (read_module_vst); version 2's are the string table's */
             if (m->version < 2) {
                air_bs_enter(&r->bs, e.id);
                ok = read_module_vst(r);
@@ -1800,9 +1758,6 @@ read_module_block(struct reader *r)
             }
             break;
          default:
-            /* attributes, operand bundle tags, sync scopes, use lists: nothing
-             * the translation depends on
-             */
             ok = air_bs_skip_block(&r->bs);
             break;
          }
@@ -1841,7 +1796,7 @@ read_module_block(struct reader *r)
       case MODULE_CODE_VSTOFFSET:
       case MODULE_CODE_HASH:
       case MODULE_CODE_GCNAME:
-      case MODULE_CODE_GUIDLIST: /* LLVM summary GUIDs, unused by AIR translation */
+      case MODULE_CODE_GUIDLIST:
          break;
       default:
          return fail(r, "unsupported module record %u", e.id);
@@ -1854,11 +1809,9 @@ read_module_block(struct reader *r)
          return false;
       m->num_md = r->num_md;
    }
-   /* (the arrays may have moved while function bodies grew them) */
    m->module_values = r->values;
    m->md = r->md;
 
-   /* global initializers name module-level constants */
    for (unsigned i = 0; i < m->num_globals; i++) {
       struct air_global *g = m->globals[i];
       if (g->init_id && !(g->init = value_by_id(r, g->init_id - 1)))
@@ -1967,7 +1920,7 @@ air_module_read(void *mem_ctx, const void *data, size_t size, const char **error
          ok = read_identification_block(&r);
          break;
       default:
-         ok = air_bs_skip_block(&r.bs); /* SYMTAB */
+         ok = air_bs_skip_block(&r.bs);
          break;
       }
       if (!ok)
@@ -1978,9 +1931,6 @@ air_module_read(void *mem_ctx, const void *data, size_t size, const char **error
       goto out;
    }
 
-   /* the string table comes after the module, so names come last (a version 1
-    * module named them from its symbol table already, read_module_vst)
-    */
    for (unsigned i = 0; m->version >= 2 && i < m->num_globals; i++)
       if (!(m->globals[i]->base.name =
                strtab_name(&r, m->globals[i]->strtab_offset, m->globals[i]->strtab_size)))
@@ -2016,6 +1966,5 @@ air_md_string(const struct air_md *md)
 {
    if (!md || md->kind != AIR_MD_STRING)
       return NULL;
-   /* strings from METADATA_STRINGS point into the blob and are not terminated */
    return ralloc_strndup((void *)md, md->str, md->len);
 }

@@ -41,21 +41,21 @@ _Static_assert(sizeof(struct hakios_touch) == 24, "a touch sample is 24 bytes");
 #ifdef KERNEL
 /* For drivers; not from interrupt context. */
 void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
-void hakios_drivers_init(void);         /* every driver started, in order: bsd_init() calls it (bsd/dev/board/drivers.c) */
-void hakios_input_init(void);          /* /dev/hakios-touch */
-void hakios_rpmh_lock(void);          /* APPS DRV2/TCS0 transaction; thread context only */
+void hakios_drivers_init(void);
+void hakios_input_init(void);
+void hakios_rpmh_lock(void);
 void hakios_rpmh_unlock(void);
 void hakios_nt36523_init(void);         /* touchscreen=1: flash-less Novatek NT36523 */
 void hakios_buttons_init(void);        /* boot-arg buttons=1: the phone's power and volume keys */
-int hakios_orientation_advance(void);  /* advance the manual orientation and return the new value */
+int hakios_orientation_advance(void);
 void hakios_hall_init(void);           /* hall=1 sleep_key=1: nabu's magnetic cover */
 void hakios_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
-void hakios_ufs_report(const char *when); /* where reading the storage has spent its time so far */
-bool hakios_ufs_dev(dev_t dev);           /* one of the storage's devices */
-int hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes); /* for drivers */
+void hakios_ufs_report(const char *when);
+bool hakios_ufs_dev(dev_t dev);
+int hakios_ufs_read_partition(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes);
 int hakios_ufs_read_partition_exact(const char *name, uint64_t offset, uint8_t *dst, uint64_t len, uint64_t *bytes);
 void hakios_battery_init(void);        /* boot-arg battery=1: Qualcomm UEFI charger state shared by xnuloader */
-int hakios_battery_temperature(void);  /* the battery's temperature in C, -273 while it is not known */
+int hakios_battery_temperature(void);
 /* one transfer at a time through the PMIC arbiter for this system (bsd/dev/board/buttons.c) */
 void hakios_spmi_lock(void);
 void hakios_spmi_unlock(void);
@@ -66,33 +66,33 @@ void hakios_spmi_unlock(void);
  * is repeated there (this header is not seen from iokit/), and `size` tells whether the two agree.
  */
 struct hakios_battery_state {
-	uint32_t size;                  /* sizeof(struct hakios_battery_state) */
-	int32_t percent_hundredths;     /* the charge, 0..10000 */
+	uint32_t size;
+	int32_t percent_hundredths;
 	int32_t voltage_uv;
-	int32_t current_ua;             /* more than 0 while the battery takes charge */
-	int32_t temperature_hundredths; /* of a degree Celsius */
-	int32_t present;                /* 1 if there is a battery */
-	int32_t external;               /* 1 if a charger or a computer is on the USB port */
-	int32_t status;                 /* Linux's POWER_SUPPLY_STATUS_*: 1 charging, 2 discharging, 3 not charging, 4 full */
-	int32_t charge_uah, full_uah, design_uah, cycles;      /* 0 when not known (yet) */
-	int32_t usb_type;               /* Linux's POWER_SUPPLY_USB_TYPE_*: 1 a computer's port, 2 a charger, ... */
-	int32_t usb_voltage_uv, usb_current_ua;                 /* what the port gives */
+	int32_t current_ua;
+	int32_t temperature_hundredths;
+	int32_t present;
+	int32_t external;
+	int32_t status;
+	int32_t charge_uah, full_uah, design_uah, cycles;
+	int32_t usb_type;
+	int32_t usb_voltage_uv, usb_current_ua;
 };
 void hakios_battery_report(const struct hakios_battery_state *state);
-void hakios_net_init(void);            /* en0, if there is something to carry its frames: sys/board/net.h */
+void hakios_net_init(void);
 void hakios_cpufreq_init(void);        /* boot-arg cpufreq=1: the phone's processor at full speed */
 void hakios_ddr_init(bool with_cpufreq); /* boot-arg ddr=: the memory's bandwidth, asked of RPMh (bsd/dev/board/ddr.c) */
-void hakios_ddr_quiesce(void);         /* ... and given back on the way to the loader */
+void hakios_ddr_quiesce(void);
 void hakios_cpuload_start(void);        /* boot-arg cpuload=MS: how busy each core is, to the loader's log (bsd/dev/board/bench.c) */
 void hakios_membench(void);             /* boot-arg membench=: how fast the cores get at memory */
 void hakios_adreno_init(void);         /* boot-arg adreno=N: the first N steps of waking the phone's GPU */
-void hakios_adreno_quiesce(void);      /* on the way back to the loader: the GPU block stopped, out of our memory */
-void hakios_adreno_stop(void);         /* before that, where the ending is no panic's: the GPU given back in order */
-void hakios_adreno_minute(void);       /* once a minute: a line about how warm the GPU is, if it is in use */
+void hakios_adreno_quiesce(void);
+void hakios_adreno_stop(void);
+void hakios_adreno_minute(void);
 void hakios_adsp_init(void);           /* boot-arg adsp=1: the phone's audio DSP started and linked; adsp_step=N: the first N steps */
 void hakios_mpss_init(void);           /* boot-arg modem=1: the phone's modem started and linked */
 int hakios_wifi_tell(const char *format, ...) __printflike(1, 2);     /* ... one that is said even with wifi=1 */
-const uint8_t *hakios_wifi_file(const char *name, uint64_t *size);     /* fw/ file from the firmware image */
+const uint8_t *hakios_wifi_file(const char *name, uint64_t *size);
 
 /*
  * The GPU kept on (boot-arg adreno_keep=1), for iokit/Kernel/BoardGPU.cpp: see "the GPU kept on"
@@ -104,7 +104,7 @@ uint64_t hakios_gpu_address(uint64_t size);
 void hakios_gpu_address_free(uint64_t address, uint64_t size);
 void hakios_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsigned *holes, unsigned *most,
     uint64_t *lost, uint32_t *refused);
-extern uint32_t gpu_va;                 /* boot-arg gpu_va: 0 as before, 1 describe the addresses, 2 also guard them */
+extern uint32_t gpu_va;
 bool hakios_gpu_map(uint64_t address, uint64_t phys, bool read_only);
 void hakios_gpu_mapped(void);
 void hakios_gpu_unmap(uint64_t address, uint64_t size);

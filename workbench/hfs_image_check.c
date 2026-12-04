@@ -10,7 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-typedef char uuid_string_t[37]; /* Darwin UUID text ABI, absent from Linux uuid.h. */
+typedef char uuid_string_t[37];
 #include "hfs_format.h"
 _Static_assert(sizeof(HFSPlusVolumeHeader) == 512, "volume ABI");
 _Static_assert(sizeof(HFSPlusForkData) == 80, "fork ABI");

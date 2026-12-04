@@ -23,7 +23,6 @@ static id (*original_client_init)(id, SEL, CFRunLoopRef);
 static BOOL
 allow_request(id self, SEL selector, NSInteger type)
 {
-	/* Synchronous getters, including powerOn, have a local unsupported path. */
 	return !station_absent() && original_allow(self, selector, type);
 }
 
@@ -51,7 +50,6 @@ async_proxy(id self, SEL selector, void (^error_handler)(NSError *))
 static id
 shared_client(id self, SEL selector)
 {
-	/* Skip the singleton initializer and its MobileWiFi MIG registration. */
 	return station_absent() ? nil : original_shared_client(self, selector);
 }
 

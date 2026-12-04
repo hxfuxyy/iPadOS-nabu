@@ -11,10 +11,10 @@
 #define SIZE            0x2000u
 static union {
 	struct cmd_db_header header;
-	uint8_t bytes[SIZE + 64];               /* (what lies after the mapping is the canary's) */
+	uint8_t bytes[SIZE + 64];
 } image;
 #define DB              (&image.header)
-static unsigned entries_at, data_at;            /* from `data': where the next slave's entries and data go */
+static unsigned entries_at, data_at;
 
 static inline void
 empty(void)
@@ -74,4 +74,4 @@ canary_whole(void)
 	return true;
 }
 
-#endif /* CMD_DB_IMAGE_H */
+#endif

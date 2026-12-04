@@ -20,22 +20,22 @@
 #include "time.h"
 
 /* a slot set's registers, from where it begins */
-#define TCS_IRQ_ENABLE          0x00            /* a bit per slot set of the sequencer; ours is the first */
+#define TCS_IRQ_ENABLE          0x00
 #define TCS_IRQ_STATUS          0x04
 #define TCS_IRQ_CLEAR           0x08
-#define TCS_WAIT_FOR_COMPLETION 0x10            /* a bit per command: its answer is waited for */
+#define TCS_WAIT_FOR_COMPLETION 0x10
 #define TCS_CONTROL             0x14
 #define TCS_CONTROL_ENABLE      (1u << 16)
 #define TCS_CONTROL_TRIGGER     (1u << 24)
-#define TCS_STATUS              0x18            /* 0 while busy */
-#define TCS_CMD_ENABLE          0x1c            /* a bit per command */
+#define TCS_STATUS              0x18
+#define TCS_CMD_ENABLE          0x1c
 #define TCS_CMD_MSGID(n)        (0x30 + 20 * (n))
 #define TCS_CMD_ADDR(n)         (0x34 + 20 * (n))
 #define TCS_CMD_DATA(n)         (0x38 + 20 * (n))
 #define MSGID_WRITE_4_BYTES     0x10008
 #define MSGID_RESPONSE          0x100
 #define RPMH_MOST_COMMANDS      16
-#define RPMH_TRIES              2000            /* of 100 microseconds each: a fifth of a second */
+#define RPMH_TRIES              2000
 
 #define RPMH_SAYS_BUSY          "the command slots stay busy"
 #define RPMH_SAYS_NO_ANSWER     "no answer to the request"
@@ -69,7 +69,7 @@ hakios_rpmh_send_with(vm_offset_t tcs, struct hakios_rpmh_layout l, const uint32
 		return RPMH_SAYS_NOT_ONE;
 	}
 	irq_enable = rd(tcs + TCS_IRQ_ENABLE);
-	/* the slot set must be idle, and switched off the way the hardware wants it: trigger, then enable */
+
 	for (int i = 0; rd(tcs + l.status) == 0; i++) {
 		if (i > RPMH_TRIES) {
 			return RPMH_SAYS_BUSY;
@@ -86,7 +86,7 @@ hakios_rpmh_send_with(vm_offset_t tcs, struct hakios_rpmh_layout l, const uint32
 	}
 	wr(tcs + l.wait, (uint32_t)((1ull << count) - 1));
 	wr(tcs + l.cmd_enable, (uint32_t)((1ull << count) - 1));
-	wr(tcs + TCS_IRQ_ENABLE, irq_enable | 1);       /* the status bit follows the enable; the interrupt itself stays masked */
+	wr(tcs + TCS_IRQ_ENABLE, irq_enable | 1);
 	wr(tcs + l.control, TCS_CONTROL_ENABLE);
 	wr(tcs + l.control, TCS_CONTROL_ENABLE | TCS_CONTROL_TRIGGER);
 	for (int i = 0; i < RPMH_TRIES && !done; i++) {
@@ -120,4 +120,4 @@ hakios_rpmh_send_rsc(vm_offset_t rsc, uint32_t tcs_offset, const uint32_t *addre
 	           address, data, count);
 }
 
-#endif /* HAKIOS_RPMH_H */
+#endif

@@ -14,7 +14,6 @@ sns_reg_path(const char *path, char mapped[SNS_REG_PATH_MAX])
 	const char *prefix = "", *part = path;
 	size_t base;
 
-	/* The sensors PD also probes the mount containing its persist subtree. */
 	if (!strcmp(path, "/mnt/vendor") || !strcmp(path, "/mnt/vendor/")) {
 		memcpy(mapped, mnt, sizeof(mnt));
 		return true;
@@ -33,7 +32,6 @@ sns_reg_path(const char *path, char mapped[SNS_REG_PATH_MAX])
 		}
 		base = sizeof(vendor) - 1;
 		if (strncmp(part, vendor, base) || (part[base] && part[base] != '/')) {
-			/* Stock sns_reg_config names a handful of SoC identity files. */
 			static const char *const props[] = {
 				"hw_platform", "platform_subtype", "platform_subtype_id",
 				"platform_version", "soc_id", "revision",
@@ -56,9 +54,7 @@ sns_reg_path(const char *path, char mapped[SNS_REG_PATH_MAX])
 	memcpy(mapped + add, part, base);
 	size_t floor = add + base, used = floor;
 	part += base;
-	/* The firmware may use registry/../sns_reg_version. Resolve lexically
-	 * with the exported subtree as the floor and disallow symlinks in VFS.
-	 */
+
 	while (*part) {
 		while (*part == '/') {
 			part++;

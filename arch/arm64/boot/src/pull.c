@@ -26,7 +26,7 @@ static int pull_start(int enabled)
         const uint64_t bytes = HK_PULL_MAX + 0x4000;
         if (EFI_ERROR(BS->get_memory_map(&size, map, &key, &stride, &version)) ||
             stride < sizeof(efi_memory_descriptor)) return 0;
-        /* Some firmware calls the payload free. Explicitly exclude it, as choose_window does. */
+
         for (uint64_t off = 0; off + stride <= size; off += stride) {
             efi_memory_descriptor *d = (void *)(map + off);
             if (d->type != EfiConventionalMemory || d->pages > (~0ULL >> 12)) continue;
@@ -34,7 +34,6 @@ static int pull_start(int enabled)
             uint64_t lo = (d->phys_start + 0x3fff) & ~0x3fffULL;
             if (hi < d->phys_start || lo < d->phys_start) continue;
             if (lo < payload_at + PAYLOAD_MAX_SIZE && hi > payload_at) {
-                /* Try below the payload first, then above it. */
                 if (lo > payload_at || bytes > payload_at - lo)
                     lo = (payload_at + PAYLOAD_MAX_SIZE + 0x3fff) & ~0x3fffULL;
                 else hi = payload_at;
@@ -61,7 +60,6 @@ static int pull_start(int enabled)
 
 static void pull_snapshot(void)
 {
-    /* Only XNU writes answer. Our clean initialization preceded XNU's mapping. */
     uint64_t at = (uint64_t)(uintptr_t)&pull_shared->answer;
     flush_dcache(at, at + sizeof(pull_shared->answer));
 }

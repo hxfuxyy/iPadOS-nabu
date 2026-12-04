@@ -27,7 +27,7 @@ dsu_hfs_layout(uint32_t total)
 		.extents_blocks = 16, .catalog_blocks = 32, .attributes_blocks = 32,
 		.extents_clump = 16, .catalog_clump = 32, .attributes_clump = 32,
 	};
-	/* Use the newfs_hfs 16 GiB table row for the DSU large-volume layout. */
+
 	if (total >= 16u * 1024 * mib) {
 		layout.extents_blocks = 8 * mib;
 		layout.catalog_blocks = 64 * mib;
@@ -62,7 +62,7 @@ dsu_hfs_fork(uint8_t *p, uint32_t start, uint32_t blocks, uint32_t clump)
 {
 	uint32_t bytes = blocks * DSU_HFS_BLOCK;
 
-	dsu_hfs_put32(p + 4, bytes);  /* low half of logical size */
+	dsu_hfs_put32(p + 4, bytes);
 	dsu_hfs_put32(p + 8, clump * DSU_HFS_BLOCK);
 	dsu_hfs_put32(p + 12, blocks);
 	dsu_hfs_put32(p + 16, start);
@@ -75,22 +75,22 @@ dsu_hfs_tree_header(uint8_t *node, unsigned size, unsigned max_key, unsigned nod
 {
 	uint8_t *header = node + 14;
 
-	node[8] = 1;  /* header node, three records */
+	node[8] = 1;
 	dsu_hfs_put16(node + 10, 3);
 	if (catalog) {
-		dsu_hfs_put16(header, 1);      /* height */
-		dsu_hfs_put32(header + 2, 1);  /* root */
-		dsu_hfs_put32(header + 6, 2);  /* leaf records */
-		dsu_hfs_put32(header + 10, 1); /* first leaf */
-		dsu_hfs_put32(header + 14, 1); /* last leaf */
+		dsu_hfs_put16(header, 1);
+		dsu_hfs_put32(header + 2, 1);
+		dsu_hfs_put32(header + 6, 2);
+		dsu_hfs_put32(header + 10, 1);
+		dsu_hfs_put32(header + 14, 1);
 	}
 	dsu_hfs_put16(header + 18, size);
 	dsu_hfs_put16(header + 20, max_key);
 	dsu_hfs_put32(header + 22, nodes);
 	dsu_hfs_put32(header + 26, nodes - (catalog ? 2 : 1));
 	dsu_hfs_put32(header + 32, clump_bytes);
-	header[37] = extents ? 0 : 0xbc; /* binary compare */
-	dsu_hfs_put32(header + 38, extents ? 2 : 6); /* big keys, variable index keys except extents */
+	header[37] = extents ? 0 : 0xbc;
+	dsu_hfs_put32(header + 38, extents ? 2 : 6);
 	node[248] = catalog ? 0xc0 : 0x80;
 	dsu_hfs_put16(node + size - 2, 14);
 	dsu_hfs_put16(node + size - 4, 120);
@@ -115,12 +115,11 @@ dsu_hfs_catalog_leaf(uint8_t *node, unsigned size)
 	unsigned pos = 14;
 	uint8_t *record = node + pos;
 
-	node[8] = 0xff; /* leaf */
+	node[8] = 0xff;
 	node[9] = 1;
 	dsu_hfs_put16(node + 10, 2);
 	dsu_hfs_put16(node + size - 2, pos);
 
-	/* Root folder key (parent 1, volume label) and folder record (CNID 2). */
 	unsigned name_bytes = dsu_hfs_unicode(record + 6);
 	dsu_hfs_put16(record, 4 + name_bytes);
 	dsu_hfs_put32(record + 2, 1);
@@ -134,7 +133,6 @@ dsu_hfs_catalog_leaf(uint8_t *node, unsigned size)
 	dsu_hfs_put16(record + 42, 0040755);
 	pos += 88;
 
-	/* Root folder thread key (CNID 2, empty name) and parent/label record. */
 	dsu_hfs_put16(node + size - 4, pos);
 	record = node + pos;
 	dsu_hfs_put16(record, 6);
@@ -185,7 +183,6 @@ dsu_hfs_write_metadata(efi_block_io *data, uint32_t total,
 		uint32_t bytes = count * block;
 		uint32_t first_bit = i * block * 8;
 
-		/* Reserve both header blocks, all metadata, and padding beyond the volume. */
 		for (uint32_t j = 0; j < bytes; j++) {
 			uint32_t bit = first_bit + 8 * j;
 
@@ -234,9 +231,9 @@ dsu_hfs_prepare(efi_block_io *data)
 	const struct dsu_hfs_layout layout = dsu_hfs_layout(total);
 	const uint32_t next = layout.next;
 
-	dsu_hfs_put32(vh, 0x48580005);       /* HFSX version 5 */
-	dsu_hfs_put32(vh + 4, 0x100);       /* clean, non-journaled */
-	dsu_hfs_put32(vh + 8, 0x31302e30);  /* lastMountedVersion: 10.0 */
+	dsu_hfs_put32(vh, 0x48580005);
+	dsu_hfs_put32(vh + 4, 0x100);
+	dsu_hfs_put32(vh + 8, 0x31302e30);
 	dsu_hfs_put32(vh + 16, DSU_HFS_STAMP);
 	dsu_hfs_put32(vh + 20, DSU_HFS_STAMP);
 	dsu_hfs_put32(vh + 28, DSU_HFS_STAMP);
@@ -255,7 +252,7 @@ dsu_hfs_prepare(efi_block_io *data)
 
 	if (EFI_ERROR(dsu_map_read(data, map, 0, block, buf)))
 		return 0;
-	/* Preserve recognizable HFS even when its geometry needs repair. */
+
 	const uint8_t *primary = buf + DSU_HFS_HEADER;
 	if (dsu_hfs_signature(primary)) {
 		uint32_t format = dsu_hfs_be32(primary);
@@ -281,9 +278,6 @@ dsu_hfs_prepare(efi_block_io *data)
 		return 0;
 	}
 
-	/* Record intent before replacing metadata. A retry can finish even after
-	 * the alternate header is written. Commit by replacing the intent with
-	 * the primary header only after all metadata has been flushed and verified. */
 	if ((!pending && !dsu_map_write(data, map, 0, buf + block, block)) ||
 	    !dsu_hfs_write_metadata(data, total, &layout))
 		return 0;
@@ -318,7 +312,6 @@ dsu_hfs_install(const uint8_t *src, uint64_t bytes)
 	memcpy(identity, src + prefix + block, identity_size);
 	identity[identity_size] = 0;
 
-	/* Accept current HFSX packages and existing HFS+ packages. */
 	uint32_t format = dsu_hfs_be32(vh);
 	if ((format != 0x48580005 && format != 0x482b0004) || dsu_hfs_be32(vh + 4) != 0x100 ||
 	    dsu_hfs_be32(vh + 32) || dsu_hfs_be32(vh + 36) || dsu_hfs_be32(vh + 40) != block ||
@@ -332,8 +325,6 @@ dsu_hfs_install(const uint8_t *src, uint64_t bytes)
 	if (compact) {
 		uint8_t forks[5 * 80] = {0};
 
-		/* Compact packages contain the bitmap and each tree's initialized
-		 * nodes. Derive all write offsets from the known formatter layout. */
 		dsu_hfs_fork(forks, 1, layout.bitmap_blocks, layout.bitmap_blocks);
 		dsu_hfs_fork(forks + 80, layout.extents, layout.extents_blocks, layout.extents_clump);
 		dsu_hfs_fork(forks + 160, layout.catalog, layout.catalog_blocks, layout.catalog_clump);
@@ -353,11 +344,11 @@ dsu_hfs_install(const uint8_t *src, uint64_t bytes)
 
 	const struct dsu_map *map = &dsu_maps.data;
 	extern int dsu_hfs_force;
-	/* An existing volume is replaced only when asked ("oem dsu hfs force"): a fresh one left dirty by a panic */
+
 	if (EFI_ERROR(dsu_map_read(data, map, 0, block, dsu_check)) || (!dsu_hfs_force && dsu_hfs_signature(dsu_check + header)) ||
 	    EFI_ERROR(dsu_map_read(data, map, size - block, block, dsu_check)))
 		return 0;
-	/* A matching backup is permitted when retrying an interrupted installation. */
+
 	if (!dsu_hfs_force && dsu_hfs_signature(dsu_check + alt) && memcmp(dsu_check + alt, vh, 512))
 		return 0;
 	if (dsu_hfs_force)

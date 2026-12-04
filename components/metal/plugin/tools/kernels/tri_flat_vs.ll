@@ -43,8 +43,6 @@ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f3
 target triple = "air64-apple-ios16.5.0"
 
 define <4 x float> @tri_flat_vs(i32 %vid) local_unnamed_addr {
-  ; the chain runs from vertex 4 down to vertex 0 so that the default (vertex 5's
-  ; position) is also what every vid of 6 or more gets
   %c4 = icmp eq i32 %vid, 4
   %p4 = select i1 %c4, <4 x float> <float 1.000000e+00, float 1.000000e+00, float 0.000000e+00, float 1.000000e+00>, <4 x float> <float -1.000000e+00, float 1.000000e+00, float 0.000000e+00, float 1.000000e+00>
   %c3 = icmp eq i32 %vid, 3

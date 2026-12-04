@@ -67,17 +67,17 @@ tavil_model_message(uint32_t word)
 
 /* ---- the TX SoundWire master, where a scenario wants it: its link, its command FIFO and a device's registers - */
 
-#define SWR             0x04230000u     /* the made-up SoC's tx-swr */
+#define SWR             0x04230000u
 static struct {
 	bool modelled, answers, wrong_id, fifo_full, reads_unanswered;
-	unsigned answer_after;                  /* an answer comes after that many looks at the FIFO's status */
+	unsigned answer_after;
 	bool linked;
-	uint32_t answer;                        /* the read FIFO's word, while one waits there */
+	uint32_t answer;
 	bool waiting;
-	uint8_t device_reg[16][0x10000];        /* what each device's registers hold */
-	uint16_t stuck_reg;                     /* a register that keeps none of what is written (0: none) */
+	uint8_t device_reg[16][0x10000];
+	uint16_t stuck_reg;
 	unsigned status_reads, fifo_status_reads, fifo_reads, commands, slave_status_reads;
-	uint8_t ids[32];                        /* the ids reads were sent with */
+	uint8_t ids[32];
 	unsigned id_count;
 } swr;
 
@@ -88,18 +88,18 @@ swr_model_rd(uint64_t address, uint32_t *value)
 		return false;
 	}
 	switch ((uint32_t)(address - SWR)) {
-	case 0x0014:                            /* COMP_STATUS */
+	case 0x0014:
 		swr.status_reads++;
 		*value = swr.linked;
 		return true;
-	case 0x030c:                            /* CMD_FIFO_STATUS: [12:8] commands queued, [20:16] answers waiting */
+	case 0x030c:
 		swr.fifo_status_reads++;
 		if (swr.answer_after > 0) {
 			swr.answer_after--;
 		}
 		*value = (swr.fifo_full ? 16u << 8 : 0) | (swr.waiting && swr.answer_after == 0 ? 1u << 16 : 0);
 		return true;
-	case 0x0318:                            /* CMD_FIFO_RD_FIFO */
+	case 0x0318:
 		swr.fifo_reads++;
 		*value = swr.answer;
 		swr.waiting = false;
@@ -118,16 +118,16 @@ swr_model_wr(uint64_t address, uint32_t value)
 		return;
 	}
 	switch ((uint32_t)(address - SWR)) {
-	case 0x0004:                            /* COMP_CFG: 3, on; the link comes up if anybody is on the bus */
+	case 0x0004:
 		swr.linked = value == 3 && swr.answers;
 		break;
-	case 0x0300:                            /* CMD_FIFO_WR_CMD */
+	case 0x0300:
 		swr.commands++;
 		if (reg != swr.stuck_reg || reg == 0) {
 			swr.device_reg[device][reg] = (uint8_t)(value >> 24);
 		}
 		break;
-	case 0x0304:                            /* CMD_FIFO_RD_CMD */
+	case 0x0304:
 		swr.commands++;
 		if (swr.id_count < 32) {
 			swr.ids[swr.id_count++] = id;
@@ -145,7 +145,7 @@ hakios_test_rd(vm_offset_t address)
 {
 	uint32_t value;
 
-	swr.slave_status_reads += address == SWR + 0x1090;     /* (MCP_SLV_STATUS, modelled or not) */
+	swr.slave_status_reads += address == SWR + 0x1090;
 	return swr_model_rd(address, &value) ? value : *cell(address);
 }
 
@@ -264,7 +264,7 @@ hakios_adsp_apr(uint8_t service __unused, uint16_t port __unused, uint32_t token
 		answer->words[1] = dsp_script[n].status;
 		return true;
 	case DSP_OWN_ANSWER:
-		answer->opcode = opcode + 1;    /* (the vote's answer is the request's opcode and one) */
+		answer->opcode = opcode + 1;
 		answer->length = 4;
 		answer->words[0] = dsp_script[n].word;
 		return true;
@@ -524,7 +524,7 @@ the_socs_hctl(void)
 {
 	blocks_from_board();
 	*cell(HCTL_REGISTER) = 0x3;
-	(void)master_on();              /* (no link comes up: nothing answers on the bus) */
+	(void)master_on();
 	CHECK(written(HCTL_REGISTER) == 1 && *cell(HCTL_REGISTER) == 0x1, "bit 1 cleared there: %u writes, %#x",
 	    written(HCTL_REGISTER), *cell(HCTL_REGISTER));
 	CHECK(written(HCTL_REGISTER & ~0xfffu) == 0 && written(HCTL_REGISTER - 0xb0 + 0xa8) == 0, "not at the page's start, "
@@ -715,7 +715,7 @@ a_full_fifo(void)
 
 /* ---- the codec, on the bus ------------------------------------------------------------------------------- */
 
-#define CODEC_ID        0x000d01170223ull       /* the WCD938x's TX device */
+#define CODEC_ID        0x000d01170223ull
 
 /* what the master's enumerator says is device d: its ID, and its status (0 gone, 1 attached, 2 alert) */
 static void
@@ -731,13 +731,13 @@ static void
 the_codec_found(void)
 {
 	blocks_from_board();
-	enumerated(1, 0x000d01170224ull, 1);            /* its RX device */
+	enumerated(1, 0x000d01170224ull, 1);
 	enumerated(4, CODEC_ID, 1);
 	CHECK(codec_wait() == 4, "device 4: %s", log_text);
 	enumerated(4, CODEC_ID, 2);
 	CHECK(codec_wait() == 4, "asking for attention, still found");
 	enumerated(4, CODEC_ID, 0);
-	enumerated(5, CODEC_ID | 0x1000000000000ull, 1);       /* (the ID's top bits are not the part's: 48 bits are) */
+	enumerated(5, CODEC_ID | 0x1000000000000ull, 1);
 	CHECK(codec_wait() == 5, "by the 48 bits of its ID");
 }
 
@@ -747,7 +747,7 @@ the_codec_not_there(void)
 {
 	blocks_from_board();
 	enumerated(1, 0x000d01170224ull, 1);
-	enumerated(4, CODEC_ID, 0);                     /* (seen once, gone) */
+	enumerated(4, CODEC_ID, 0);
 	CHECK(codec_wait() == 0, "none");
 	CHECK(swr.slave_status_reads == 200 * 11 + 1, "two hundred looks at each of the 11 devices, and once to say it: %u",
 	    swr.slave_status_reads);
@@ -764,18 +764,18 @@ codec(void)
 	CHECK(master_on(), "on");
 	codec_device = 4;
 	memset(swr.device_reg[4], 0xa5, sizeof(swr.device_reg[4]));
-	swr.device_reg[4][0x34ce] = 0x05;               /* EFUSE_REG_30 */
+	swr.device_reg[4][0x34ce] = 0x05;
 }
 
 static void
 the_codec_set_up(void)
 {
 	static const struct { uint16_t reg; uint8_t mask, value; } wanted[] = {
-		{ 0x3474, 0xff, 0x00 }, { 0x3475, 0xff, 0x00 }, { 0x3476, 0xff, 0x00 },         /* INTR_LEVEL_0..2 */
-		{ 0x3022, 0x3f, 35 }, { 0x3023, 0x3f, 35 }, { 0x3025, 0x3f, 35 }, { 0x3026, 0x3f, 35 }, /* MICB1..4: 2750 mV */
-		{ 0x3103, 0xce, 0xca },                         /* SLEEP_CTL: 0x80, 0x40, the efuse's 5 << 1 */
-		{ 0x312a, 0x10, 0x00 }, { 0x3029, 0xf0, 0x80 }, /* LDORXTX_CONFIG, BIAS_VBG_FINE_ADJ */
-		{ 0x3001, 0xc0, 0x80 },                         /* ANA_BIAS: 0x40 set and taken away again */
+		{ 0x3474, 0xff, 0x00 }, { 0x3475, 0xff, 0x00 }, { 0x3476, 0xff, 0x00 },
+		{ 0x3022, 0x3f, 35 }, { 0x3023, 0x3f, 35 }, { 0x3025, 0x3f, 35 }, { 0x3026, 0x3f, 35 },
+		{ 0x3103, 0xce, 0xca },
+		{ 0x312a, 0x10, 0x00 }, { 0x3029, 0xf0, 0x80 },
+		{ 0x3001, 0xc0, 0x80 },
 		{ 0x3132, 0xf0, 0x00 }, { 0x3140, 0x1f, 0x15 }, { 0x3141, 0x1f, 0x15 }, { 0x30dd, 0xc0, 0x80 },
 		{ 0x345b, 0x02, 0x02 }, { 0x31e1, 0xff, 0x14 }, { 0x31df, 0x1f, 0x08 },
 		{ 0x34d0, 0xff, 0x55 }, { 0x34d1, 0xff, 0x44 }, { 0x34d2, 0xff, 0x11 }, { 0x34d3, 0xff, 0x00 }, { 0x34d4, 0xff, 0x00 },
@@ -801,7 +801,7 @@ the_codec_left_as_it_is(void)
 	unsigned before;
 
 	codec();
-	swr.device_reg[4][0x3022] = 0xa3;               /* MICB1 at 2750 mV already */
+	swr.device_reg[4][0x3022] = 0xa3;
 	before = swr.commands;
 	CHECK(codec_bits(0x3022, 0x3f, 35) && swr.commands == before + 1, "one read, no write: %u", swr.commands - before);
 	CHECK(codec_bits(0x3022, 0x3f, 36) && swr.commands == before + 4 && swr.device_reg[4][0x3022] == 0xa4,
@@ -813,7 +813,7 @@ static void
 the_codec_does_not_take_it(void)
 {
 	codec();
-	swr.stuck_reg = 0x3023;                         /* MICB2 */
+	swr.stuck_reg = 0x3023;
 	CHECK(!codec_init(), "not set up");
 	CHECK(strstr(log_text, "the codec's 0x3023 <- 0xa3, but it reads 0xa5: STOPPING HERE") != NULL, "said: %s", log_text);
 	CHECK(swr.device_reg[4][0x3022] == 0xa3 && swr.device_reg[4][0x3025] == 0xa5 && swr.device_reg[4][0x3103] == 0xa5,
@@ -936,7 +936,7 @@ the_ring_darwin_reads(void)
 	hear(5000);
 	CHECK(read_frames(480, 8000 - RING_KEEP, &in_order) == 480 && in_order && ring_skipped == 6000 - RING_KEEP,
 	    "more than 100 ms waiting: the oldest skipped, the reader 40 ms behind (%llu skipped)", (unsigned long long)ring_skipped);
-	hear(16384 - 8000 + 1000);      /* (frames 15464 to 17383 waiting: across the ring's end) */
+	hear(16384 - 8000 + 1000);
 	CHECK(read_frames(RING_KEEP, 17384 - RING_KEEP, &in_order) == RING_KEEP && in_order, "across the ring's end, in order");
 	CHECK(ring_dry == 1, "a read of just what was there did not run dry (%llu)", (unsigned long long)ring_dry);
 	skipped = ring_skipped;

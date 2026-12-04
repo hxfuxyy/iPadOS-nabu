@@ -50,7 +50,7 @@ headers(void)
 	file[44] = 0xff, file[45] = 0xff;
 	CHECK(mdt_segment_count(file, LARGEST, 0xffff, LARGEST) == 0, "65535 segments in a file of 16 KiB: not one");
 	size = header(4, 0);
-	file[4] = 2;                            /* a 64-bit ELF */
+	file[4] = 2;
 	CHECK(mdt_segment_count(file, size, MOST, LARGEST) == 0, "a 64-bit ELF: not one");
 	size = header(4, 0);
 	file[0] = 0;
@@ -67,10 +67,10 @@ segments(void)
 	struct elf_segment s;
 
 	header(4, 0);
-	segment(0, 6, 0, 0, 0x34, 0x34);                        /* the ELF header itself (PT_PHDR-like): not loaded */
-	segment(1, MDT_LOAD, 2u << 24, 0x9f000000, 0x1000, 0x1000);     /* the hashes */
+	segment(0, 6, 0, 0, 0x34, 0x34);
+	segment(1, MDT_LOAD, 2u << 24, 0x9f000000, 0x1000, 0x1000);
 	segment(2, MDT_LOAD, 0, 0x9f000000, 0x2000, 0x3000);
-	segment(3, MDT_LOAD, 0, 0x9f003000, 0, 0);              /* empty */
+	segment(3, MDT_LOAD, 0, 0x9f003000, 0, 0);
 	mdt_segment(file, 0, &s);
 	CHECK(!mdt_loaded(&s), "a segment of another type is not loaded");
 	mdt_segment(file, 1, &s);
@@ -97,7 +97,6 @@ within(void)
 	s.paddr = base;
 	s.file_size = 0x3000;
 	CHECK(!mdt_within(&s, base, size), "more in its file than in memory");
-	/* sizes and addresses whose sums would wrap */
 	s.file_size = 0;
 	s.memory_size = 0xffffffffu;
 	s.paddr = 0x9f001000;

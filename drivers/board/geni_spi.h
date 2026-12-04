@@ -40,10 +40,10 @@ rcg_rate(uint32_t cfg, uint32_t m, uint32_t not_n_minus_m)
 #define GENI_FORCE_DEFAULT      (se + 0x020)
 #define GENI_OUTPUT_CTRL        (se + 0x024)
 #define GENI_CGC_CTRL           (se + 0x028)
-#define GENI_STATUS             (se + 0x040)    /* bit 0: a command is running */
-#define GENI_SER_M_CLK_CFG      (se + 0x048)    /* bit 0 enable, [15:4] divider */
-#define GENI_IF_DISABLE_RO      (se + 0x064)    /* bit 0: no FIFO interface */
-#define GENI_FW_REVISION_RO     (se + 0x068)    /* [15:8] protocol: 1 = SPI */
+#define GENI_STATUS             (se + 0x040)
+#define GENI_SER_M_CLK_CFG      (se + 0x048)
+#define GENI_IF_DISABLE_RO      (se + 0x064)
+#define GENI_FW_REVISION_RO     (se + 0x068)
 #define GENI_CLK_SEL            (se + 0x07c)
 #define SPI_CPHA                (se + 0x224)
 #define SPI_LOOPBACK            (se + 0x22c)
@@ -61,16 +61,16 @@ rcg_rate(uint32_t cfg, uint32_t m, uint32_t not_n_minus_m)
 #define SPI_DELAY_COUNTERS      (se + 0x278)
 #define GENI_RX_PACKING_CFG0    (se + 0x284)
 #define GENI_RX_PACKING_CFG1    (se + 0x288)
-#define GENI_M_CMD0             (se + 0x600)    /* [31:27] operation */
-#define GENI_M_CMD_CTRL         (se + 0x604)    /* bit 2 cancel, bit 1 abort */
+#define GENI_M_CMD0             (se + 0x600)
+#define GENI_M_CMD_CTRL         (se + 0x604)
 #define GENI_M_IRQ_STATUS       (se + 0x610)
 #define GENI_M_IRQ_EN           (se + 0x614)
 #define GENI_M_IRQ_CLEAR        (se + 0x618)
 #define GENI_S_IRQ_CLEAR        (se + 0x648)
 #define GENI_TX_FIFO            (se + 0x700)
 #define GENI_RX_FIFO            (se + 0x780)
-#define GENI_TX_FIFO_STATUS     (se + 0x800)    /* [27:0] words */
-#define GENI_RX_FIFO_STATUS     (se + 0x804)    /* bit 31 last, [30:28] bytes of the last word, [24:0] words */
+#define GENI_TX_FIFO_STATUS     (se + 0x800)
+#define GENI_RX_FIFO_STATUS     (se + 0x804)
 #define GENI_TX_WATERMARK       (se + 0x80c)
 #define GENI_RX_WATERMARK       (se + 0x810)
 #define GENI_RX_RFR_WATERMARK   (se + 0x814)
@@ -78,7 +78,7 @@ rcg_rate(uint32_t cfg, uint32_t m, uint32_t not_n_minus_m)
 #define SE_DMA_RX_IRQ_CLR       (se + 0xd44)
 #define SE_GSI_EVENT_EN         (se + 0xe18)
 #define SE_IRQ_EN               (se + 0xe1c)
-#define SE_HW_PARAM_0           (se + 0xe24)    /* [21:16] FIFO depth in words */
+#define SE_HW_PARAM_0           (se + 0xe24)
 #define SE_DMA_GENERAL_CFG      (se + 0xe30)
 
 #define M_CMD_DONE              (1u << 0)
@@ -118,11 +118,10 @@ geni_spi_init(uint32_t hz)
 	wr(GENI_RX_WATERMARK, fifo_depth - 3);
 	wr(GENI_RX_RFR_WATERMARK, fifo_depth - 2);
 	wr(GENI_TX_WATERMARK, 0);
-	/* the status bits we poll follow these enables; the interrupt itself stays masked at the GIC */
+
 	wr(SE_IRQ_EN, rd(SE_IRQ_EN) | 0xf);
 	wr(GENI_M_IRQ_EN, rd(GENI_M_IRQ_EN) | 0x7fc0007f);
 
-	/* mode 0, chip select 0, 8 bits, most significant first, four bytes in a FIFO word */
 	wr(SPI_LOOPBACK, 0);
 	wr(SPI_DEMUX_SEL, 0);
 	wr(SPI_CPHA, 0);
@@ -239,4 +238,4 @@ geni_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 	return false;
 }
 
-#endif /* HAKIOS_GENI_SPI_H */
+#endif

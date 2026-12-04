@@ -20,7 +20,7 @@ pull_command(const char *cmd, int busy)
 			fb_reply("FAIL", "pull busy (or request ids exhausted)");
 			return;
 		}
-		/* Invalidate an older export before allowing XNU to change its bytes. */
+
 		if (staged_data == (const char *)(uintptr_t)pull_shared->buffer_pa) {
 			staged_data = NULL; staged_len = 0;
 		}

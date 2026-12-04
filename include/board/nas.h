@@ -9,11 +9,11 @@
 struct hakios_nas_state {
 	bool registered;
 	bool has_signal;
-	uint8_t radio_interface; /* QMI NAS: 4 GSM, 5 UMTS, 8 LTE, 12 NR */
-	int16_t dbm;            /* LTE/NR RSRP; GSM/UMTS RSSI */
-	uint8_t bars;           /* 0 until registration and a valid signal reading */
-	uint16_t mcc, mnc;      /* the current PLMN (serving system TLV 0x10); 0: none told */
-	char operator_name[32]; /* its description, as the network gives it; "" when none */
+	uint8_t radio_interface;
+	int16_t dbm;
+	uint8_t bars;
+	uint16_t mcc, mnc;
+	char operator_name[32];
 };
 
 /* Apply one complete QMI NAS frame. 1: state changed; 0: ignored; -1: malformed. */
@@ -32,7 +32,7 @@ struct hakios_nas_client {
 	void *context;
 	uint32_t peer_node, peer_port;
 	uint16_t transaction;
-	uint32_t answers;       /* NAS frames received, changed or not */
+	uint32_t answers;
 	bool connected;
 };
 

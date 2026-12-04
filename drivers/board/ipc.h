@@ -21,25 +21,25 @@
 
 /* the mailbox's words */
 #define QMP_MAGIC               0x00
-#define QMP_MAGIC_VALUE         0x4d41494c      /* "LIAM" */
+#define QMP_MAGIC_VALUE         0x4d41494c
 #define QMP_VERSION             0x04
 #define QMP_FEATURES            0x08
 #define QMP_THEIR_LINK          0x0c
-#define QMP_THEIR_LINK_ACK      0x10            /* ours to write: we have seen their link state */
+#define QMP_THEIR_LINK_ACK      0x10
 #define QMP_THEIR_CHANNEL       0x14
-#define QMP_THEIR_CHANNEL_ACK   0x18            /* ours to write */
+#define QMP_THEIR_CHANNEL_ACK   0x18
 #define QMP_THEIR_BOX_SIZE      0x1c
 #define QMP_THEIR_BOX           0x20
-#define QMP_OUR_LINK            0x24            /* ours to write */
+#define QMP_OUR_LINK            0x24
 #define QMP_OUR_LINK_ACK        0x28
-#define QMP_OUR_CHANNEL         0x2c            /* ours to write */
+#define QMP_OUR_CHANNEL         0x2c
 #define QMP_OUR_CHANNEL_ACK     0x30
 #define QMP_OUR_BOX_SIZE        0x34
 #define QMP_OUR_BOX             0x38
 #define QMP_UP                  0x0000ffffu
 #define QMP_DOWN                0xffff0000u
-#define QMP_MESSAGE             64              /* what Linux sends, whatever the text's length */
-#define QMP_BOXES_FROM          0x3c            /* the mailboxes lie after the words above */
+#define QMP_MESSAGE             64
+#define QMP_BOXES_FROM          0x3c
 
 /*
  * Is our mailbox, as the always-on processor says where it is and how big (QMP_OUR_BOX, QMP_OUR_BOX_SIZE),
@@ -53,14 +53,14 @@ qmp_box_usable(uint32_t box, uint32_t size, uint64_t block)
 }
 
 /* the doorbells' registers */
-#define IPCC_SEND               0x0c            /* write client << 16 | signal: ring it */
-#define IPCC_RECEIVED           0x10            /* who rang us, the same way; all ones: nobody */
-#define IPCC_ENABLE             0x14            /* write: hear that client's signal */
-#define IPCC_DISABLE            0x18            /* write: no longer */
-#define IPCC_CLEAR              0x1c            /* write: that one has been heard */
+#define IPCC_SEND               0x0c
+#define IPCC_RECEIVED           0x10
+#define IPCC_ENABLE             0x14
+#define IPCC_DISABLE            0x18
+#define IPCC_CLEAR              0x1c
 #define IPCC_NOBODY             0xffffffffu
-#define IPCC_AOP                0u              /* the client that is the always-on processor */
-#define IPCC_GLINK              0u              /* signals: the mailbox, or GLINK */
-#define IPCC_SMP2P              2u              /* ... and SMP2P */
+#define IPCC_AOP                0u
+#define IPCC_GLINK              0u
+#define IPCC_SMP2P              2u
 
-#endif /* HAKIOS_IPC_H */
+#endif

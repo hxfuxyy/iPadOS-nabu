@@ -62,6 +62,6 @@ struct chained_starts_in_segment {
 	uint16_t page_start[1];
 };
 #define CHAINED_PTR_START_NONE    0xFFFF
-#define CHAINED_PTR_START_MULTI   0x8000  /* page_start[] entry is an index into an overflow list */
-#define CHAINED_PTR_START_LAST    0x8000  /* in that overflow list, the last chain start on the page */
+#define CHAINED_PTR_START_MULTI   0x8000
+#define CHAINED_PTR_START_LAST    0x8000
 #define CHAINED_PTR_ARM64E_KERNEL 7

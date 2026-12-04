@@ -16,7 +16,7 @@
 #include <sys/vnode.h>
 #include <sys/vnode_internal.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 #include <sys/board/audio.h>
 #include <sys/board/fwpart.h>
 #include <sys/board/input.h>
@@ -36,10 +36,10 @@ static LCK_GRP_DECLARE(adsp_lock_group, "hakios-adsp");
 #define STEPS                   11
 
 static uint32_t last_step, pause_ms = 2200, listen_seconds = 3;
-static uint32_t step;                   /* the one being performed */
-static uint32_t new_from;               /* the first of the steps that have not been seen to work: they wait */
+static uint32_t step;
+static uint32_t new_from;
 static char last_write[96] = "nothing written";
-static bool leaving;                    /* on the way back to the loader after a panic: no lock is taken, nothing sleeps */
+static bool leaving;
 
 /*
  * Every line goes to the log the loader reads from another core as well (as in board/wifi.c);
@@ -165,12 +165,12 @@ put(struct block *b, const char *name, uint32_t offset, uint32_t value)
 
 /* ---- the shared memory (board/wifi.c, step 1) --------------------------------------------------- */
 
-#define SMEM_PHYS               ((unsigned long)hakios_board()->ipc.smem)       /* the SoC file's ipc { } */
+#define SMEM_PHYS               ((unsigned long)hakios_board()->ipc.smem)
 #define SMEM_SIZE               (hakios_board()->ipc.smem_size)
 #define SMEM_US                 0
-#define SMEM_ADSP               2               /* dt: qcom,remote-pid of qcom,smp2p-adsp and qcom,glink/adsp */
+#define SMEM_ADSP               2
 
-#include "smem.h"                    /* the area's structures, its partitions and their items */
+#include "smem.h"
 
 /*
  * The DSP's items (dt: qcom,smem of qcom,smp2p-adsp, <443 429>: the item the DSP writes first, then
@@ -266,7 +266,7 @@ show_partition(void)
 
 /* ---- SMP2P ---------------------------------------------------------------------------------------- */
 
-#include "smp2p.h"                   /* an SMP2P item's shape, and a word of it by name */
+#include "smp2p.h"
 
 /* The bits of the DSP's entry "slave-kernel" (dt: the interrupts of qcom,lpass@3700000). */
 #define DSP_FATAL               (1u << 0)
@@ -338,13 +338,13 @@ show_crash_reason(void)
 
 /* ---- the doorbells, and the mailbox to the always-on processor (board/wifi.c, steps 2 and 7) ------ */
 
-#include "ipc.h"                     /* the mailbox's words and the doorbells' registers */
+#include "ipc.h"
 
-static struct block aoss = { "mailbox", 0, 0x400 };              /* where: the SoC file's ipc { }, at the start */
+static struct block aoss = { "mailbox", 0, 0x400 };
 
-#define IPCC_LPASS              3u              /* dt: mboxes of qcom,smp2p-adsp and qcom,glink/adsp */
+#define IPCC_LPASS              3u
 
-static struct block ipcc = { "ipcc", 0, 0x1000 };                /* where: the SoC file's ipc { }, at the start */
+static struct block ipcc = { "ipcc", 0, 0x1000 };
 static struct block apcs = { "APCS doorbell", 0, 4 };
 
 /* SM8150 receives link/state changes through SMEM polling and rings APCS to notify peers. */
@@ -395,7 +395,7 @@ doorbells(void)
 	}
 }
 
-static uint32_t our_box;                /* where in the message memory our mailbox is; 0: not open */
+static uint32_t our_box;
 
 static bool
 mailbox_wait(uint32_t offset, uint32_t value, uint32_t ms)
@@ -534,14 +534,14 @@ out:
  * the list of its levels that the boot loader's command database keeps (cmd-db.c), the first
  * position at or above the level wanted.
  */
-#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)           /* the SoC file's rpmh { } */
+#define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)
 #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
 
 #include "cmd_db.h"
 
 static const struct cmd_db_header *cmd_db;
 
-static struct block rsc = { "rsc", 0, 0x10000 };        /* where: the SoC file's rpmh { }, at the start */
+static struct block rsc = { "rsc", 0, 0x10000 };
 #include "rpmh.h"
 
 /* The level position RPMh takes for that rail and level; -1: not found. */
@@ -601,20 +601,17 @@ rails_locked(uint32_t level)
 	uint32_t addresses[2] = {0}, values[2];
 	const char *error;
 
-	/* The SM8150 proxy resources share the AP's active vote. Retain those
-	 * votes for this boot instead of clearing the inherited AP floor. */
 	if (apcs.phys && level == 0) {
 		return true;
 	}
 	if (apcs.phys) {
-		level = 385; /* qcom,lpass@17300000 */
+		level = 385;
 	}
 	for (unsigned r = 0; r < count; r++) {
 		const char *name = apcs.phys ? (r == 0 ? "cx.lvl" : "xo.lvl") : names[r];
 		int position;
 
 		if (apcs.phys && r == 1) {
-			/* clk-rpmh.c: SM8150 RPMH_CXO_CLK has an active value of 3. */
 			addresses[r] = hakios_cmd_db_address(cmd_db, CMD_DB_SIZE, name);
 			position = 3;
 		} else {
@@ -663,12 +660,12 @@ step_survey(void)
 
 /* ---- step 2: the firmware -------------------------------------------------------------------------- */
 
-#define ADSP_MEMORY             adsp_memory     /* dt: the reserved memory the DSP's node points at (memory-region) */
+#define ADSP_MEMORY             adsp_memory
 #define ADSP_MEMORY_SIZE        adsp_memory_size
-static uint32_t adsp_memory, adsp_memory_size;  /* the board's adsp { } memory and memory_size */
-static const char *adsp_firmware = "fw";        /* ... and its firmware directory */
-static uint32_t charge_counter_divisor = 1;     /* ... and what its battery manager counts charge in */
-#define PAS_ADSP                1               /* dt: qcom,pas-id */
+static uint32_t adsp_memory, adsp_memory_size;
+static const char *adsp_firmware = "fw";
+static uint32_t charge_counter_divisor = 1;
+#define PAS_ADSP                1
 
 /*
  * A file of /fw on the root file system, read whole into memory of ours: the system image, where
@@ -717,20 +714,15 @@ root_file(const char *name, uint64_t *size)
 	return data;
 }
 
-static bool from_root;                  /* firmware read into owned buffers, to be freed after use */
+static bool from_root;
 static const char *adsp_fw_partition;
 
 /* For the sound (board/sound.c): a file of /fw on the root, read whole into memory of ours, and given back. */
-extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);   /* board/image.c */
+extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
 
 const uint8_t *
 hakios_adsp_fw_file(const char *name, uint64_t *size)
 {
-	/*
-	 * fw/ of the small image first, where Darwin 26/27's boots have the phone's firmware (firmware/BOARD/fw/;
-	 * their system image has no /fw): a copy, so that the caller gives back what it was given either way
-	 * (hakios_adsp_fw_free()). Then the root's, as on 16.5.
-	 */
 	uint64_t found = 0;
 	const uint8_t *in_image = hakios_image_file("fw", name, &found, NULL);
 	uint8_t *copy;
@@ -771,7 +763,7 @@ image_file(const char *name, uint64_t *size)
 	return data;
 }
 
-#include "mdt.h"                    /* the header file and its segments, checked */
+#include "mdt.h"
 #define MAX_SEGMENTS            48
 
 static struct {
@@ -930,8 +922,8 @@ step_mailbox(void)
 
 /* ---- TrustZone, and stopping the DSP --------------------------------------------------------------- */
 
-static LCK_MTX_DECLARE(dsp_lock, &adsp_lock_group);     /* the DSP being started or stopped */
-static bool rails_asked;                /* our request for its rails stands (until it asks for its own, or is shut down) */
+static LCK_MTX_DECLARE(dsp_lock, &adsp_lock_group);
+static bool rails_asked;
 static bool dsp_started;
 static bool stopped_by_its_word;
 static uint32_t our_item;
@@ -1199,13 +1191,13 @@ step_image(void)
 	hakios_barrier();
 	ml_io_unmap((vm_offset_t)dsp_memory, ADSP_MEMORY_SIZE);
 	image_written = wrong == 0;
-	image_forget();                         /* (it is in the DSP's memory now: what was read of the root, given back) */
+	image_forget();
 	return image_written;
 }
 
 /* ---- step 6: our SMP2P item ------------------------------------------------------------------------ */
 
-static struct block smem_lock = { "shared memory's lock", 0, 0x1000 }; /* where: the SoC file's ipc { }, at the start */
+static struct block smem_lock = { "shared memory's lock", 0, 0x1000 };
 #define LOCK_OWNER              0x000
 #define LOCK_US                 1u
 
@@ -1219,7 +1211,7 @@ smem_alloc(uint32_t partition, uint32_t partition_size, uint16_t item, uint32_t 
 	uint32_t owner = ~0u, at;
 	bool made = false;
 
-	lck_mtx_lock(&hakios_smem_alloc_lock);         /* (the Wi-Fi's start allocates under the same hardware lock) */
+	lck_mtx_lock(&hakios_smem_alloc_lock);
 	need(&smem_lock);
 	printf("adsp: %u: about to take the lock (%#x), write an entry for item %u with %u bytes behind it at the partition's mark, "
 	    "move the mark by %u, and release the lock\n", step, smem_lock.phys + LOCK_OWNER, item, item_size, need_bytes);
@@ -1313,7 +1305,7 @@ step_our_item(void)
 		}
 		printf("adsp: %u: item %u made, at %#lx\n", step, ITEM_SMP2P_OURS, SMEM_PHYS + our_item);
 	}
-	/* zeroes; from processor 0 to 2, room for 16 entries, "master-kernel" at zero, feature bit 0; last the version */
+
 	snprintf(last_write, sizeof(last_write), "step %u filled in our SMP2P item", step);
 	for (uint32_t at = 0; at < sizeof(ours); at += 4) {
 		smem_poke(our_item + at, 0);
@@ -1462,7 +1454,6 @@ step_start(void)
 		show_words("our item (429) now", &words);
 	}
 	{
-		/* (what is at the bottom of our partition, entry by entry, as it is now) */
 		uint32_t cacheline = 0, size = 0, partition = smem_partition(SMEM_US, SMEM_ADSP, &cacheline, &size);
 		struct smem_partition header;
 		struct smem_entry entry;
@@ -1497,7 +1488,7 @@ step_start(void)
 #define ITEM_GLINK_DESCRIPTOR   478
 #define ITEM_GLINK_OUR_QUEUE    479
 #define ITEM_GLINK_THEIR_QUEUE  480
-#include "glink_queue.h"             /* the descriptor's words, and the arithmetic of the two queues' marks */
+#include "glink_queue.h"
 
 #define GLINK_INTENT_REUSE      1u
 
@@ -1518,23 +1509,23 @@ enum { CHANNEL_QRTR, CHANNEL_APR, CHANNEL_PMIC, CHANNELS };
 
 struct glink_channel {
 	const char *name;
-	uint32_t ours;                          /* our number for it */
+	uint32_t ours;
 	struct {
 		uint32_t size, count;
 	} intents[3];
-	uint32_t theirs;                        /* the DSP's number for it; 0: it has not opened it */
-	bool asked, acknowledged, open;         /* our open sent; acknowledged; both ways done and our intents told */
-	bool request_answered, request_granted; /* our last request for an intent */
+	uint32_t theirs;
+	bool asked, acknowledged, open;
+	bool request_answered, request_granted;
 	struct {
 		uint32_t id, size;
 		bool there, in_use;
-	} their_intents[64];                    /* what we may send into */
+	} their_intents[64];
 	struct {
 		uint32_t size, fill;
 		uint8_t *data;
-	} our_intents[24];                      /* what the DSP may send into; an intent's number is its place here + 1 */
+	} our_intents[24];
 	uint32_t our_intent_count;
-	struct glink_packet *first, *last;      /* received, in order */
+	struct glink_packet *first, *last;
 };
 
 static LCK_MTX_DECLARE(glink_lock, &adsp_lock_group);
@@ -1545,7 +1536,7 @@ static struct {
 	bool agreed;
 	struct glink_channel channel[CHANNELS];
 	uint32_t said, heard, trace;
-	char others[4][33];                     /* the channels the DSP opens that nobody here speaks (for the log) */
+	char others[4][33];
 } glink = {
 	.channel = {
 		[CHANNEL_QRTR] = { .name = "IPCRTR", .ours = 1, .intents = { { 0x800, 5 }, { 0x2000, 3 }, { 0x4400, 2 } } },
@@ -1765,7 +1756,7 @@ glink_pump(void)
 			glink_peek(words, 8, 8);
 			piece = words[0];
 		}
-		whole = glink_message_length(&message, piece);   /* (64 bits: the counts are the DSP's) */
+		whole = glink_message_length(&message, piece);
 		length = whole > UINT32_MAX ? UINT32_MAX : (uint32_t)whole;
 		if (whole > glink.theirs_size - 8) {
 			printf("adsp: glink: A MESSAGE OF %u BYTES (%s %u %#x): not believed, and nothing more is read\n", length,
@@ -2017,7 +2008,7 @@ glink_send(struct glink_channel *channel, const void *data, uint32_t length)
 
 /* ---- QRTR: service announcements and a QMI client on the ADSP link ---- */
 
-#include "qrtr_frame.h"             /* the header in either version, its constants, and where the datagram is */
+#include "qrtr_frame.h"
 
 static struct {
 	uint32_t service, instance, node, port;
@@ -2196,7 +2187,7 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 		lck_mtx_unlock(&adsp_qrtr_lock);
 		break;
 	case QRTR_NEW_LOOKUP:
-		/* the DSP looks for a service of ours (a protection domain's locator, say): there are none yet */
+
 		if (qrtr_lookups++ < 16) {
 			printf("adsp: qrtr: the DSP looks for service %u (%#x), instance %u: nobody here offers it\n", control->words[0],
 			    control->words[0], control->words[1]);
@@ -2272,7 +2263,7 @@ qrtr_input(const uint8_t *data, uint32_t length)
 #define APR_DOMAIN_APPS                 5
 #define APR_SVC_ADSP_CORE               3
 #define APR_MSG_TYPE_SEQ_CMD            2
-#define APR_HDR_FIELD(type, bytes)      ((uint16_t)((type) << 8 | ((bytes) / 4) << 4))      /* version 0 */
+#define APR_HDR_FIELD(type, bytes)      ((uint16_t)((type) << 8 | ((bytes) / 4) << 4))
 #define APR_BASIC_RSP_RESULT            0x000110e8u
 #define AVCS_GET_VERSIONS               0x00012905u
 #define AVCS_GET_VERSIONS_RSP           0x00012906u
@@ -2294,11 +2285,11 @@ static struct {
 	volatile bool there;
 } apr_answer;
 static uint32_t apr_in, apr_out, apr_next_token = 1;
-static bool audio_up;                   /* the core service has said that the audio services are up (step 11) */
-static uint32_t apr_waited_for;         /* the token a question waits for the answer to; 0: none */
-static hakios_apr_events_t apr_events; /* the sound's (board/sound.c): what nobody waits for */
-static hakios_apr_events_t apr_events_second;  /* the microphones' (board/mic.c) */
-static LCK_MTX_DECLARE(apr_lock, &adsp_lock_group);     /* one question at a time */
+static bool audio_up;
+static uint32_t apr_waited_for;
+static hakios_apr_events_t apr_events;
+static hakios_apr_events_t apr_events_second;
+static LCK_MTX_DECLARE(apr_lock, &adsp_lock_group);
 
 /* A packet from the DSP's audio services. From the link's thread. */
 static void
@@ -2383,7 +2374,6 @@ hakios_adsp_apr(uint8_t service, uint16_t port, uint32_t token, uint32_t opcode,
 		memcpy(packet + sizeof(*header), payload, length);
 	}
 	if (ms == 0) {
-		/* (sent and not waited for: what comes back is the events' handler's) */
 		header->token = token;
 		error = glink_send(&glink.channel[CHANNEL_APR], packet, (uint32_t)sizeof(*header) + length);
 		apr_out += error == 0;
@@ -2469,26 +2459,26 @@ apr_ask(uint8_t service, uint32_t opcode, const void *payload, uint32_t length, 
 #define BATTMGR_NOTICE          2
 #define BATTMGR_BATTERY_GET     0x30
 #define BATTMGR_USB_GET         0x32
-#define BATT_STATUS             0               /* Linux's POWER_SUPPLY_STATUS_*: 1 charging, 2 discharging, 3 not charging, 4 full */
+#define BATT_STATUS             0
 #define BATT_HEALTH             1
 #define BATT_PRESENT            2
 #define BATT_CAPACITY           4
 #define BATT_VOLT_NOW           7
 #define BATT_CURR_NOW           9
-#define BATT_TEMP               13              /* hundredths of a degree: 3900 when Android says 39.0 */
-#define BATT_CHG_COUNTER        15              /* the charge in the battery now, uAh */
+#define BATT_TEMP               13
+#define BATT_CHG_COUNTER        15
 #define BATT_CYCLE_COUNT        16
-#define BATT_CHG_FULL_DESIGN    17              /* 5000000 uAh */
-#define BATT_CHG_FULL           18              /* the full charge as the fuel gauge has learnt it, uAh */
-#define USB_VOLT_NOW            1               /* uV */
-#define USB_CURR_NOW            3               /* uA, what the port gives */
-#define USB_TYPE                6               /* Linux's POWER_SUPPLY_USB_TYPE_*: 1 here, a computer's port */
+#define BATT_CHG_FULL_DESIGN    17
+#define BATT_CHG_FULL           18
+#define USB_VOLT_NOW            1
+#define USB_CURR_NOW            3
+#define USB_TYPE                6
 #define USB_ONLINE              0
 #define BATTMGR_SECONDS         10
 
 struct battmgr_message {
 	uint32_t owner, type, opcode;
-	uint32_t words[3];                      /* asked: battery, property, value; answered: property, value, result */
+	uint32_t words[3];
 };
 
 static struct {
@@ -2538,7 +2528,7 @@ battmgr_get(uint32_t opcode, uint32_t property, uint32_t *value)
 	for (unsigned ms = 0; ms < 1000; ms++) {
 		if (os_atomic_load(&battmgr.answers, acquire) != before) {
 			if (battmgr.opcode != opcode || battmgr.property != property || battmgr.length < sizeof(struct battmgr_message)) {
-				before = battmgr.answers;       /* (somebody else's answer: wait on) */
+				before = battmgr.answers;
 				continue;
 			}
 			if (battmgr.result != 0) {
@@ -2605,7 +2595,6 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
 		    battmgr_get(BATTMGR_USB_GET, USB_ONLINE, &usb);
 
 		if (good) {
-			/* (what may be missing without harm, and the capacities and the cycles only now and then: they hardly change) */
 			(void)battmgr_get(BATTMGR_BATTERY_GET, BATT_CHG_COUNTER, &charge);
 			charge = battmgr_charge_uah(charge);
 			if (usb) {
@@ -2663,7 +2652,6 @@ battmgr_start(void)
 		return;
 	}
 	if (option("battery")) {
-		/* (the loader's way, through Qualcomm's UEFI charger drivers: one way to the battery at a time) */
 		tell("adsp: battmgr: not with battery=1: the battery is asked about the loader's way\n");
 		return;
 	}
@@ -2982,7 +2970,7 @@ hakios_adsp_stop(void)
 {
 	battmgr_stop();
 	hakios_mic_dsp_down();
-	hakios_sound_dsp_down();               /* the amplifiers, the stream and the port first, while the DSP still listens */
+	hakios_sound_dsp_down();
 	lck_mtx_lock(&dsp_lock);
 	if (dsp_started) {
 		unsigned services = 0;
@@ -2993,7 +2981,7 @@ hakios_adsp_stop(void)
 			services += qrtr_servers[i].there;
 		}
 		down = dsp_shutdown("the run is about to end");
-		/* (said again at the end: a long run's log keeps its beginning and its end, and the middle may be gone) */
+
 		tell("adsp: the audio DSP is off: it had been up%s (node %u, %u services; audio services %s), it %s, and TrustZone %s\n",
 		    node ? " and linked" : ", NOT LINKED", node, services, audio_up ? "up" : "NOT UP", stopped_by_its_word ?
 		    "stopped when asked" : "DID NOT SAY IT HAD STOPPED", down ? "has shut it down" : "DID NOT SHUT IT DOWN");
@@ -3005,7 +2993,7 @@ hakios_adsp_stop(void)
 void
 hakios_adsp_quiesce(void)
 {
-	hakios_sound_quiesce();                /* the amplifiers off, whatever the DSP's state */
+	hakios_sound_quiesce();
 	if (!dsp_started) {
 		return;
 	}
@@ -3039,7 +3027,6 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 	uint64_t began = now_us();
 	unsigned services = 0;
 
-	/* (the firmware may be on the root file system, which is not mounted yet when this begins: a minute at most) */
 	for (unsigned waited = 0; waited < 300 && rootvnode == NULLVP; waited++) {
 		sleep_ms(200);
 	}
@@ -3089,7 +3076,7 @@ hakios_adsp_init(void)
 	ipcc.phys = board->ipc.ipcc;
 	apcs.phys = board->ipc.apcs;
 	if (apcs.phys) {
-		aoss.size = 0x1000; /* qmp_aop message RAM on SM8150 */
+		aoss.size = 0x1000;
 	}
 	smem_lock.phys = board->ipc.smem_lock;
 	adsp_firmware = board->adsp.firmware;
@@ -3099,7 +3086,6 @@ hakios_adsp_init(void)
 		charge_counter_divisor = board->adsp.charge_counter_divisor;
 	}
 	if (last_step == 0) {
-		/* all of it, on a thread of its own, and left up */
 		last_step = STEPS;
 		keep = true;
 		quiet = true;

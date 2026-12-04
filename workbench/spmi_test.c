@@ -136,9 +136,9 @@ static void
 channels_not_said(void)
 {
 	phone("phone-video");
-	spmi.says_channels = 0 + 1;             /* none */
+	spmi.says_channels = 0 + 1;
 	CHECK(hakios_spmi_map(&arb) && arb.channels == 512, "no channels said: %u", arb.channels);
-	spmi.says_channels = 0x7ff + 1;         /* more than an arbiter has */
+	spmi.says_channels = 0x7ff + 1;
 	CHECK(hakios_spmi_map(&arb) && arb.channels == 512, "2047 said: %u", arb.channels);
 	spmi.says_channels = 512 + 1;
 	CHECK(hakios_spmi_map(&arb) && arb.channels == 512, "512 said: %u", arb.channels);

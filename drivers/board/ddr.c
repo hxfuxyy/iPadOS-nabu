@@ -36,15 +36,15 @@
  */
 #define tell hakios_say
 
-extern void hakios_cpufreq_quiesce(void);      /* board/cpufreq.c */
+extern void hakios_cpufreq_quiesce(void);
 
 /*
  * Boot-arg ddr=1: the memory's bus clock managers ("BCM") in the command database the boot loader
  * left, with what is needed to vote for bandwidth on them -- only read. (membench=2 says the cores
  * together get no more from memory than one alone: 12 GB/s; nobody here votes for more.)
  */
-#define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)      /* where it is: the SoC file's rpmh { } */
-struct cmd_db_bcm {                             /* a BCM's auxiliary data (Linux: struct bcm_db) */
+#define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
+struct cmd_db_bcm {
 	uint32_t unit;
 	uint16_t width;
 	uint8_t vcd, reserved;
@@ -53,7 +53,6 @@ struct cmd_db_bcm {                             /* a BCM's auxiliary data (Linux
 static void
 ddr_look(void)
 {
-	/* (memory, not registers: mapped so that reads of any size and alignment are allowed) */
 	const struct cmd_db_header *db = (const struct cmd_db_header *)ml_io_map_wcomb(hakios_board()->rpmh.cmd_db, CMD_DB_SIZE);
 
 	if (!hakios_cmd_db_valid(db)) {
@@ -88,7 +87,7 @@ ddr_look(void)
  * each (SM7325 and SM8150 qcom,tcs-config; counts from the SoC file): every command with an address, and which of them go to the BCMs
  * above -- the bandwidth it asked for, and that is in force whenever the processors are awake.
  */
-#define RSC_SIZE                0x10000UL       /* where it is: the SoC file's rpmh { } */
+#define RSC_SIZE                0x10000UL
 #define RSC_TCS(n, reg)         (hakios_board()->rpmh.tcs_offset + 0x2a0 * (n) + (reg))
 #define RSC_CMDS                16
 
@@ -232,7 +231,7 @@ hakios_ddr_quiesce(void)
 	uint32_t rest, data[2];
 	bool done;
 
-	hakios_cpufreq_quiesce();       /* the cores' groups at their top rows, the cache slices as they were (cpufreq.c) */
+	hakios_cpufreq_quiesce();
 	if (!ddr_voted) {
 		return;
 	}
@@ -240,7 +239,7 @@ hakios_ddr_quiesce(void)
 	rest = hakios_board()->rpmh.ddr_rest;
 	PE_parse_boot_argn("ddr_rest", &rest, sizeof(rest));
 	rest = MIN(rest, 0x3fff);
-	data[0] = data[1] = rest != 0 ? BCM_VOTE(rest, rest) : BCM_COMMIT;     /* 0: no request */
+	data[0] = data[1] = rest != 0 ? BCM_VOTE(rest, rest) : BCM_COMMIT;
 	done = ddr_rpmh_write(address, data, 2);
 	tell("ddr: memory bandwidth vote %u for the loader: %s\n", rest, done ? "done" : "FAILED");
 }
@@ -257,7 +256,7 @@ hakios_ddr_init(bool with_cpufreq)
 
 	PE_parse_boot_argn("ddr", &level, sizeof(level));
 	if (level == 0 || (level == 2 && !with_cpufreq)) {
-		return;                 /* not asked for: nothing read, nothing said */
+		return;
 	}
 	if (!hakios_board_has(HAKIOS_HAS_DDR_RPMH)) {
 		tell("ddr: no RPMh vote on this board (its board.dts lists no \"ddr-rpmh\")\n");

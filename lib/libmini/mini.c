@@ -541,7 +541,7 @@ vdprintf(int fd, const char *format, va_list ap)
 			value = longs ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned int);
 			break;
 		default:
-			/* unknown conversion: show it as written */
+
 			out_char(&o, '%');
 			if (*p) {
 				out_char(&o, *p);
@@ -560,7 +560,6 @@ vdprintf(int fd, const char *format, va_list ap)
 		} while (value);
 		if (negative) {
 			if (pad == '0' && !left) {
-				/* the sign goes before the zero padding */
 				out_char(&o, '-');
 				width = width > 0 ? width - 1 : 0;
 			} else {

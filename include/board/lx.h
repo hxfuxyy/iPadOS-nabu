@@ -14,7 +14,7 @@
 #include "sta.h"
 
 /* ---- memory ---- */
-void	*lx_os_alloc(unsigned long size);			/* zeroed; NULL when there is none */
+void	*lx_os_alloc(unsigned long size);
 void	 lx_os_free(void *memory, unsigned long size);
 /*
  * Memory the radio itself reads and writes: whole pages, zeroed, which the radio knows from
@@ -23,16 +23,16 @@ void	 lx_os_free(void *memory, unsigned long size);
  * reading it slow. NULL when there is none; never given back.
  */
 void	*lx_os_radio_memory(unsigned long size, unsigned long long *address);
-void	*lx_os_map_registers(unsigned long long physical, unsigned long size);	/* never unmapped */
+void	*lx_os_map_registers(unsigned long long physical, unsigned long size);
 
 /* ---- saying things ---- */
-void	 lx_os_print(const char *text);				/* for whoever looks for a fault: may be kept back */
-void	 lx_os_tell(const char *text);				/* for whoever runs the machine: always said */
+void	 lx_os_print(const char *text);
+void	 lx_os_tell(const char *text);
 void	 lx_os_panic(const char *text) __attribute__((noreturn));
 
 /* ---- time, threads, sleeping ---- */
-unsigned long long lx_os_nanoseconds(void);			/* since some moment; never goes back */
-void	*lx_os_thread_self(void);				/* a value that tells the kernel's threads apart */
+unsigned long long lx_os_nanoseconds(void);
+void	*lx_os_thread_self(void);
 /* a thread that runs function(argument) and ends when that returns: 0, or an errno */
 int	 lx_os_thread(const char *name, void (*function)(void *), void *argument);
 /*
@@ -44,10 +44,10 @@ int	 lx_os_thread(const char *name, void (*function)(void *), void *argument);
 void	 lx_os_lock(void);
 void	 lx_os_unlock(void);
 int	 lx_os_sleep(const void *address, unsigned long long nanoseconds);
-void	 lx_os_wakeup(const void *address);			/* everyone asleep on it */
+void	 lx_os_wakeup(const void *address);
 
 /* ---- the rest of the machine ---- */
-void	 lx_os_random(void *buffer, unsigned long size);	/* bytes nobody can guess */
+void	 lx_os_random(void *buffer, unsigned long size);
 /* a number given to the kernel when it was started ("wifi_lx=2"); 0 if it was not */
 unsigned lx_os_option(const char *name);
 /* Physical radio model: 0 WCN6750/AHB, 1 WCN6855 HW2.0/PCIe. */
@@ -68,9 +68,9 @@ int	 lx_os_radio_address(unsigned char *address);
 int	 lx_os_network(unsigned char *name, unsigned *name_length, unsigned char *passphrase, unsigned *passphrase_length);
 
 /* ---- frames: the radio as what carries the machine's network interface ---- */
-void	 lx_os_net_attach(const unsigned char *address);	/* there is a radio, and this is its address */
-void	 lx_os_net_link(int up);				/* frames can pass now (a network is joined) / no longer */
-void	 lx_os_net_input(const unsigned char *frame, unsigned long length);	/* an Ethernet frame has arrived */
+void	 lx_os_net_attach(const unsigned char *address);
+void	 lx_os_net_link(int up);
+void	 lx_os_net_input(const unsigned char *frame, unsigned long length);
 
 /*
  * ---- the radio's interrupts (wifi_irq=1). The radio raises one by writing a number to an address
@@ -79,16 +79,16 @@ void	 lx_os_net_input(const unsigned char *frame, unsigned long length);	/* an E
  * function given for a vector is called there after it has fired, with the vector masked until
  * lx_os_irq_enable(). Nothing of the driver runs in an interrupt.
  */
-int	 lx_os_irq_msi(unsigned long long *address, unsigned *data);	/* where and what: 1, or 0 (no interrupts) */
-int	 lx_os_irq_attach(unsigned vector, void (*function)(void *), void *argument);	/* masked to begin with; 0 or an errno */
+int	 lx_os_irq_msi(unsigned long long *address, unsigned *data);
+int	 lx_os_irq_attach(unsigned vector, void (*function)(void *), void *argument);
 void	 lx_os_irq_enable(unsigned vector);
-void	 lx_os_irq_disable(unsigned vector);			/* returns when its function is not running */
-void	 lx_os_irq_detach_all(void);				/* returns when no function is running */
-unsigned long long lx_os_irq_count(unsigned vector);		/* how many have arrived */
+void	 lx_os_irq_disable(unsigned vector);
+void	 lx_os_irq_detach_all(void);
+unsigned long long lx_os_irq_count(unsigned vector);
 
 /* ---- the station: scanning and joining, for whoever asks the kernel (board/sta.h) ---- */
-void	 lx_os_station(const struct hakios_sta_ops *ops);	/* here it is, to be asked; NULL: no longer (returns when no call is under way) */
-void	 lx_os_station_lost(int error);				/* the network joined is gone by itself */
+void	 lx_os_station(const struct hakios_sta_ops *ops);
+void	 lx_os_station_lost(int error);
 
 /*
  * ---- the names the object shows the kernel. lx_start(): bring the driver up on the radio and

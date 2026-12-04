@@ -7,10 +7,10 @@
 
 struct hakios_gl;
 
-struct hakios_gl *hakios_gl_create(int version);              /* a context of OpenGL ES 2 or 3; NULL: none to be had */
-int hakios_gl_make_current(struct hakios_gl *gl);             /* ... the calling thread's (NULL: none); 0 on failure */
+struct hakios_gl *hakios_gl_create(int version);
+int hakios_gl_make_current(struct hakios_gl *gl);
 void hakios_gl_destroy(struct hakios_gl *gl);
-const char *hakios_gl_library(void);                           /* for the log */
+const char *hakios_gl_library(void);
 
 /*
  * The texture bound to GL_TEXTURE_2D made of an IOSurface's own memory: what is drawn into the

@@ -218,7 +218,6 @@ bt_bluetool_reply(xpc_connection_t connection, xpc_object_t request)
 		    xpc_get_type(args) == XPC_TYPE_DICTIONARY) {
 			const char *script = xpc_dictionary_get_string(args, "script");
 
-			/* The kernel has completed boot and init and leaves the UART powered between sessions. */
 			if (script != NULL && (strcmp(script, "boot") == 0 || strcmp(script, "init") == 0 ||
 			    strcmp(script, "deepsleep") == 0) && firmware_already_loaded()) {
 				xpc_object_t reply = xpc_dictionary_create(NULL, NULL, 0);
@@ -228,7 +227,7 @@ bt_bluetool_reply(xpc_connection_t connection, xpc_object_t request)
 					unsigned phase = script[0] == 'b' ? 0 : script[0] == 'i' ? 1 : 2;
 
 					xpc_dictionary_set_int64(reply, "result", 0);
-					xpc_dictionary_set_int64(reply, "manufacturer", 29); /* Qualcomm, from Read Local Version */
+					xpc_dictionary_set_int64(reply, "manufacturer", 29);
 					xpc_dictionary_set_string(reply, "firmware", "Qualcomm WCN3990");
 					if (trace_once_per_second(&traces[phase])) {
 						fprintf(stderr, "bt-darwin: BlueTool RunBuiltinScript %s result=0 (kernel-initialized WCN3990)\n", script);
@@ -279,7 +278,6 @@ bt_channel_create(const uuid_t uuid, uint16_t port)
 static io_service_t
 bt_matching_service(mach_port_t main_port, CFDictionaryRef matching)
 {
-	/* The native call consumes matching. Read the name before calling it. */
 	CFTypeRef name = matching != NULL ? CFDictionaryGetValue(matching, CFSTR(kIONameMatchKey)) : NULL;
 	bool bluetooth = false;
 	if (name != NULL && CFEqual(name, CFSTR("bluetooth"))) {
@@ -348,7 +346,6 @@ __attribute__((constructor))
 static void
 bt_address_init(void)
 {
-	/* References in the interposing image call IOKit directly. Probe the native path. */
 	probe_registry();
 }
 #endif

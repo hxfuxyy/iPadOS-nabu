@@ -54,7 +54,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		return 0;
 	}
 
-	/* --- kernel extent -------------------------------------------------- */
 	uint64_t vm_lo = ~0ULL, vm_hi = 0, entry_va = 0;
 	const struct load_command *lc = (const struct load_command *)(mh + 1);
 	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
@@ -70,7 +69,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 				vm_hi = sg->vmaddr + sg->vmsize;
 			}
 		} else if (lc->cmd == LC_UNIXTHREAD) {
-			/* cmd, cmdsize, flavor, count, x0..x28, fp, lr, sp, pc */
 			entry_va = ((const uint64_t *)((const uint8_t *)lc + 16))[32];
 		}
 	}
@@ -79,20 +77,20 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("unexpected kernel layout\n");
 		return 0;
 	}
-	/* Reserve the export before the kernel claims the largest free window. */
+
 	if (!pull_start(pull_boot_enabled(pi.cmdline))) print("pull: allocation failed; USB export disabled\n");
 	if (!choose_window(&pi)) {
 		return 0;
 	}
 
 	uint64_t phys_base = win_base;
-	uint64_t slide = phys_base - KERNEL_VIRT_BASE; /* pa = va + slide */
+	uint64_t slide = phys_base - KERNEL_VIRT_BASE;
 	uint64_t kern_lo = vm_lo + slide, kern_hi = (vm_hi + slide + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
-	/* The ramdisk must sit inside the kernel's static mapping, i.e. below topOfKernelData. */
+
 	uint64_t rd_pa = kern_hi;
 	uint64_t rd_size = (pi.ramdisk_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
 	int rd_resident = 0;
-	/* A resident image next to a payload ramdisk: two disks (which is which is decided where the device tree is written). */
+
 	uint64_t rd1_pa = 0, rd1_size = 0;
 
 	if (pi.resident_rd != 0) {
@@ -115,7 +113,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			rd1_size = res_size;
 		}
 	}
-	/* everything up to topOfKernelData is the kernel's static region: it must cover both images */
+
 	uint64_t dt_pa = rd1_size != 0 ? rd1_pa + rd1_size : rd_pa + rd_size;
 	uint64_t dt_max = 0x10000;
 	uint64_t ba_pa = dt_pa + dt_max;
@@ -126,7 +124,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		return 0;
 	}
 
-	/* --- load segments -------------------------------------------------- */
 	lc = (const struct load_command *)(mh + 1);
 	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
 		const struct segment_command_64 *sg = (const void *)lc;
@@ -158,10 +155,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	/* "cam=5" there too: the phone's wide camera is Darwin's (bsd/dev/board/camera.c) */
 	int camera_requested = 0;
 	int bluetooth_requested = 0;
-	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
+
 	gamut_p3 = 0;
-	/* a run that does not ask for writes does not get them, whatever an earlier run of this
-	 * loader asked for (the loader stays resident across runs) */
+
 	block_data_requested = block_data_auto = block_hfs_requested = 0;
 	block_data_identity[0] = 0;
 	block_data_part = -1;
@@ -224,7 +220,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		kernel_mpidr = this_mpidr;
 	}
 
-	/* where the kernel will show its signs of life, and how long it has said it will run */
 	const struct kernel_live *kernel_live = NULL;
 	uint64_t kernel_budget = 0;
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
@@ -251,9 +246,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("usbnet: requires resident USB and bootcpu on another core\n");
 	}
 
-	/* Give the kernel the address of our return stub and the checkpoint to stop at. */
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
-		if (*q == 0x545352444C554E58ULL /* "XNULDRST" */) {
+		if (*q == 0x545352444C554E58ULL ) {
 			q[1] = kernel_mpidr != this_mpidr ? (uint64_t)(uintptr_t)&other_cpu_return_stub :
 			    (uint64_t)(uintptr_t)&loader_return_stub;
 			q[2] = checkpoint;
@@ -263,9 +257,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		}
 	}
 
-	/* --- boot_args ------------------------------------------------------ */
 	struct boot_args *ba = (struct boot_args *)ba_pa;
-	memset(ba, 0, PAGE_SIZE_MAX);   /* the whole page: whatever layout the kernel reads, nothing left from before (see BOOT_LINE_LENGTH) */
+	memset(ba, 0, PAGE_SIZE_MAX);
 	ba->revision = 2;
 	ba->version = 2;
 	ba->virtBase = KERNEL_VIRT_BASE;
@@ -273,12 +266,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->memSize = win_size - PANIC_LOG_RESERVE;
 	ba->memSizeActual = win_size - PANIC_LOG_RESERVE;
 	ba->topOfKernelData = top;
-	/* any display the firmware has set up: the phone's panel, or QEMU's ramfb */
+
 	if (SCREEN.base != 0) {
-		/*
-		 * v_display is how iBoot says "graphics mode": the kernel then keeps
-		 * its text off the screen. A verbose boot (-v) wants the text.
-		 */
 		int verbose = 0;
 		for (const char *c = pi.cmdline; *c; c++) {
 			verbose |= starts_with(c, "-v") && (c[2] == ' ' || c[2] == 0) && (c == pi.cmdline || c[-1] == ' ');
@@ -290,12 +279,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		ba->video.v_height = SCREEN.height;
 		ba->video.v_depth = 32;
 	}
-	/*
-	 * No "-v" by default: on the phone the verbose console is a text
-	 * framebuffer that scrolls 10 MB per line and slows boot to a crawl.
-	 * The log comes back through the loader instead. Add -v via the
-	 * payload's cmdline entry to watch the boot on screen.
-	 */
+
 	/*
 	 * serial=3 sends the console to the UART. Where there is none it would
 	 * only silence the screen; and a "serial=" in the payload's own
@@ -316,7 +300,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		for (int shift = 28; shift >= 0; shift -= 4) {
 			text[k++] = "0123456789abcdef"[(low_dma >> shift) & 0xF];
 		}
-		/* and how much: a kernel must not assume more than the loader it came from kept */
+
 		for (const char *m = " lowdma_mb="; *m; m++) {
 			text[k++] = *m;
 		}
@@ -337,7 +321,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			ba->commandLine[n++] = *c;
 		}
 	}
-	/* the root is the first RAM disk unless the payload says otherwise */
+
 	int own_root = 0;
 	for (const char *c = pi.cmdline; *c; c++) {
 		own_root |= starts_with(c, "rd=") && (c == pi.cmdline || c[-1] == ' ');
@@ -400,7 +384,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		const char *arg = c;
 		int skip = len == 0 || starts_with(c, "dsudata_id=") || starts_with(c, "loader_return_after=");
 		if (starts_with(c, "dsudata=")) {
-			/* The kernel and init use the numeric feature gate. */
 			arg = block_data_requested ? "dsudata=1" : "dsudata=0";
 			len = 9;
 		}
@@ -419,14 +402,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		c = e;
 	}
 
-	/* --- device tree ---------------------------------------------------- */
 	const struct platform *plat = PLAT;
 	struct dt_writer w = { .base = (uint8_t *)dt_pa, .cur = (uint8_t *)dt_pa, .depth = 0 };
 	uint64_t cntfrq = READ_SYSREG(CNTFRQ_EL0);
 	uint64_t ranges[3] = { 0, plat->io_base, plat->io_size };
 	uint64_t reg2[2];
-	/* Darwin 26 (xnu-12377) asks the bootloader for 4*SHA512 = 256 entropy bytes (prng_random.c);
-	 * xnu-8796 only read the first 64, so a larger seed stays compatible with both. */
+
 	uint8_t seed[256];
 	struct unit_identity unit;
 	uint64_t unit_seed = 0;
@@ -446,14 +427,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	    unit_given ? "" : " (a random one: another device at every boot; identity= keeps one, tools/identity.py)");
 
 	dt_begin(&w, "device-tree");
-	/*
-	 * The identity is the iPhone's (model, compatible, target-type ...): Darwin user space looks
-	 * its device up by these, and its files -- the dyld shared cache to begin with -- are
-	 * those of that phone. XNU itself does not care; the hardware is described further down.
-	 */
+
 	dt_identity(&w, identity_root, sizeof(identity_root) / sizeof(identity_root[0]), identity_root_data);
-	dt_prop_str(&w, "platform-name", IDENTITY_PLATFORM_NAME);  /* the iPhone's SoC (identity.h, from its /arm-io) */
-	/* what iBoot takes from the factory configuration of a real phone; fixed size fields */
+	dt_prop_str(&w, "platform-name", IDENTITY_PLATFORM_NAME);
+
 	dt_prop_padded(&w, "serial-number", unit.serial, 32);
 	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
 	dt_prop_padded(&w, "model-number", "MQAC2", 32);
@@ -468,13 +445,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
 	dt_prop_u32(&w, "debug-enabled", 1);
-	/*
-	 * The iPhone's screen (identity.h, from its /product): what MobileGestalt answers "main screen scale" from,
-	 * and the size the kernel's display reports (MiniIOMobileFramebuffer), whatever the panel really is
-	 */
+
 	dt_prop_u32(&w, "display-scale", IDENTITY_SCREEN_SCALE);
 	{
-		/* a board whose panel has another shape than the identity's screen may name its own (loader { screen-size }) */
 		uint32_t size[2] = { IDENTITY_SCREEN_WIDTH, IDENTITY_SCREEN_HEIGHT };
 
 		if (plat->screen_width != 0 && plat->screen_height != 0) {
@@ -484,12 +457,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop(&w, "display-size", size, sizeof(size));
 	}
 	dt_prop_u32(&w, "display-rotation", 0);
-	/* how the kernel is to ask the firmware for more cores (PSCI) */
+
 	dt_prop_str(&w, "psci-method", plat->psci_hvc ? "hvc" : "smc");
-	/*
-	 * which machine this is, for the kernel (bsd/dev/board/board.c finds the board's row by it): a board
-	 * the kernel has no row for gets no access to anything of a phone
-	 */
+
 	dt_prop_str(&w, "darwin-board", plat->name);
 	if (str_eq(plat->name, "nabu")) {
 		print("identity: About serial source: %s\n", nabu_serial_source ? nabu_serial_source : "unavailable");
@@ -497,15 +467,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			dt_prop_str(&w, "hakios,about-serial", nabu_serial);
 		}
 	}
-	/*
-	 * where the kernel is to start its other cores: the PAC keys first (secondary_cpu_entry), when the
-	 * kernel has keys (kernel_pac_setup()). Without, its own reset vector: a core without pointer
-	 * authentication (QEMU's cortex-a76) takes the keys' instructions for undefined ones.
-	 */
+
 	if (g_probe_keys_pa != 0) {
 		dt_prop_u64(&w, "hakios,secondary-entry", (uint64_t)(uintptr_t)&secondary_cpu_entry);
 	}
-	/* the time now, by the firmware's clock (the kernel has no real-time clock driver) */
+
 	uint64_t epoch = firmware_epoch();
 	if (epoch != 0) {
 		dt_prop_u64(&w, "boot-epoch", epoch);
@@ -533,7 +499,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "production-cert", 1);
 	dt_prop_u32(&w, "development-cert", 0);
 	dt_prop_u32(&w, "embedded-panic-log-size", PANIC_LOG_SIZE);
-	/* An empty but well-formed NVRAM image: IOKit refuses to start without it. */
+
 	static uint8_t nvram_image[NVRAM_BANK_SIZE];
 	build_nvram_image(nvram_image);
 	dt_prop_u32(&w, "nvram-bank-size", NVRAM_BANK_SIZE);
@@ -541,12 +507,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "nvram-current-bank", 0);
 	dt_prop(&w, "nvram-proxy-data", nvram_image, sizeof(nvram_image));
 	dt_begin(&w, "memory-map");
-	/*
-	 * "RAMDisk" becomes /dev/md0, the root (the kernel and launchd treat
-	 * only md0 as a RAM disk boot); "RAMDisk1" becomes /dev/md1. With both
-	 * images present the big resident one is the root and the payload's
-	 * small one is the second disk.
-	 */
+
 	if (rd_size != 0 || rd1_size != 0) {
 		uint64_t first[2] = { rd1_size != 0 ? rd1_pa : rd_pa, rd1_size != 0 ? rd1_size : rd_size };
 		dt_prop(&w, "RAMDisk", first, sizeof(first));
@@ -557,41 +518,29 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	dt_end(&w);
 	if (more_cores && plat->timeout_scale != 0) {
-		/* multiplies every "machine timeout" of the kernel (machine_timeout_init_with_suffix()) */
 		dt_begin(&w, "machine-timeouts");
 		dt_prop_u32(&w, "global-scale", plat->timeout_scale);
 		dt_end(&w);
 	}
 	dt_end(&w);
 
-	/*
-	 * What iBoot's device tree tells the kernel to do unless told otherwise. The compressor: an
-	 * embedded kernel left to itself keeps it for the freezer alone, and with nothing being
-	 * compressed the memory is gone twice as fast (2 = VM_PAGER_COMPRESSOR_NO_SWAP, as on a phone).
-	 */
 	dt_begin(&w, "defaults");
 	dt_prop_u32(&w, "kern.vm_compressor", 2);
 	if (plat->uart != 0) {
-		dt_prop_u32(&w, "serial-device", UART_PHANDLE);    /* the console: the UART below (pe_serial.c) */
+		dt_prop_u32(&w, "serial-device", UART_PHANDLE);
 	}
 	dt_end(&w);
 
-	/* the product: screen class, artwork scale, name ... as on the real phone */
 	dt_begin(&w, "product");
 	dt_identity(&w, identity_product, sizeof(identity_product) / sizeof(identity_product[0]), identity_product_data);
 #ifdef IDENTITY_ACOUSTIC_ID
-	/* VirtualAudio uses this to select its signal graphs from Library/Audio/Tunings/AID*. */
+
 	dt_begin(&w, "audio");
 	dt_prop_u32(&w, "acoustic-id", IDENTITY_ACOUSTIC_ID);
 	dt_end(&w);
 	print("identity: /product/audio acoustic-id %d\n", (uint64_t)IDENTITY_ACOUSTIC_ID);
 #endif
-	/*
-	 * and its haptics: "closed-loop" (MobileGestalt's DeviceSupportsClosedLoopHaptics) makes Darwin play
-	 * its vibrations and feedbacks as waveforms on the "Actuator" audio device (the audio plug-in
-	 * hands them to the kernel's motor driver); without it Darwin looks for an IOKit vibration motor
-	 * that the iPhone X does not have, and nothing vibrates.
-	 */
+
 	if (!str_eq(identity_haptics[0].name, "hakios-placeholder")) {
 		dt_begin(&w, "haptics");
 		dt_identity(&w, identity_haptics, sizeof(identity_haptics) / sizeof(identity_haptics[0]), identity_haptics_data);
@@ -611,22 +560,14 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	dt_end(&w);
 
-	/*
-	 * The buttons, as the iPhone 17 Pro's own device tree has them (DeviceTree.v53ap): home-button-type 2,
-	 * no home button but the gesture -- MobileGestalt's HomeButtonType. Without the node Darwin 26 took the
-	 * phone for one with a home button ("Press home to open" on the lock screen, instead of swiping up).
-	 * No compatible: no driver matches it; the phone's real keys are the kernel's (bsd/dev/board/buttons.c).
-	 */
 	dt_begin(&w, "buttons");
 	dt_prop_u32(&w, "home-button-type", 2);
 	dt_prop_u32(&w, "opposed-power-vol-buttons", 1);
 	dt_end(&w);
 
-	/* IOKit publishes its NVRAM object on this node; without it IOKit asserts. */
 	dt_begin(&w, "options");
 	dt_end(&w);
 
-	/* Panic log region: the last MB of the window, kept out of XNU's memory (memSize above). */
 	uint64_t pram_reg[2] = { PANIC_LOG_BASE, PANIC_LOG_SIZE };
 	memset((void *)PANIC_LOG_BASE, 0, PANIC_LOG_SIZE);
 	dt_begin(&w, "pram");
@@ -698,10 +639,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "#address-cells", 2);
 	dt_prop_u32(&w, "#size-cells", 2);
 	if (nabu_bluetooth) {
-		/* Board data. BoardBluetooth registers the live IOService only after HCI Reset succeeds. */
 		dt_begin(&w, "bluetooth");
 		dt_prop(&w, "local-mac-address", unit.bluetooth_address, sizeof(unit.bluetooth_address));
-		dt_prop_u32(&w, "transport-encoding", 3); /* H4BC */
+		dt_prop_u32(&w, "transport-encoding", 3);
 		dt_prop_u32(&w, "transport-speed", 115200);
 		dt_end(&w);
 	}
@@ -753,22 +693,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
-	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
+
 	wdt_set_ms(60000);
 
-	/* --- hand off (UEFI is left resident, see loader_save_ctx) ------------ */
 	if (loader_save_ctx() == 0) {
-		/*
-		 * On real hardware (under the Qualcomm hypervisor) dirty data-cache
-		 * lines do not survive the MMU-off round trip. UEFI stays resident,
-		 * so everything it owns must be written back to RAM first: clean
-		 * every allocated region in the memory map, then this stack again.
-		 */
 		map_size = sizeof(map_buf);
 		if (!EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
 			for (uint64_t off = 0; off < map_size; off += desc_size) {
 				efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
-				/* loader/boot-services/runtime code and data, ACPI tables; XNU's own window is handled below */
+
 				if (d->phys_start >= win_base && d->phys_start < win_base + win_size) {
 					continue;
 				}
@@ -781,7 +714,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		clean_dcache(sp_now - 0x2000, sp_now + 0x2000);
 		flush_dcache(phys_base, top);
 		if (checkpoint == CHECKPOINT_SELFTEST) {
-			/* Do not enter the kernel at all: exercise only the return path. */
 			jump_to_kernel((uint64_t)(uintptr_t)&loader_return_stub, 0);
 		}
 		if (kernel_mpidr != this_mpidr) {
@@ -789,18 +721,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 			wdt_set_ms(WDT_BITE_MS);
 			if (status != 0) {
-				/* a kernel that hung may have left its own transfer list in the controller */
 				hc_take_back(status == OTHER_CPU_HUNG ? "the kernel hung" : "the kernel did not start");
 			}
 			if (status == OTHER_CPU_HUNG) {
-				/* the kernel still has that core; what it logged can be had all the same */
 				print("THE KERNEL HUNG on core %x: no sign of life for %d seconds; its log follows\n", kernel_mpidr,
 				    (uint64_t)SILENCE_SECONDS);
 				set_result("hung", loader_ctx[CTX_LOG_LEN], 0);
 				write_logs((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN]);
 				return 1;
 			} else if (status != 0) {
-				/* the kernel was told it would be on that core (return path, device tree): no second try */
 				if (status == OTHER_CPU_NOT_STARTED) {
 					print("core %x was started but never arrived\n", kernel_mpidr);
 				} else {
@@ -815,9 +744,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		}
 	}
 
-	/* --- the kernel came back ------------------------------------------- */
 	wdt_set_ms(WDT_BITE_MS);
-	hc_take_back("the kernel came back");   /* before anything here touches the storage */
+	hc_take_back("the kernel came back");
 	if (hc_known) {
 		flush_dcache((uint64_t)(uintptr_t)&block_shared.kernel_native,
 		    (uint64_t)(uintptr_t)&block_shared.kernel_native + sizeof(block_shared.kernel_native));
@@ -828,7 +756,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("ufs: %d writes into darwin, %d bytes, read back the same; %d refused\n", block_writes,
 		    block_write_bytes, block_writes_refused);
 	}
-	/* ... and its other cores should all be off again: the next kernel cannot start one that is not */
+
 	for (int i = 1; i < cpu_count; i++) {
 		int64_t state = psci_call(PSCI_AFFINITY_INFO, cpu_mpidr[i], 0, 0);
 
@@ -889,7 +817,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	write_logs(klog, klog_len);
 	if (reboot_after_return && reason == 0) {
 		reboot_after_return = 0;
-		ST->rt->reset_system(0 /* EfiResetCold */, 0, 0, NULL);
+		ST->rt->reset_system(0 , 0, 0, NULL);
 	}
 	return 1;
 }

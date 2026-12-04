@@ -167,12 +167,6 @@ library_byte(unsigned i)
 static uint8_t
 pattern_byte(unsigned i)
 {
-   /* A stitched graph reads the wrapper's argument slots, so it is filled the
-    * wrapper's way. Not a detail: with the byte pattern a one-node graph gave
-    * `1 0 0 1` where the wrapper gave `4.5 0 0 1` for the same function, which
-    * reads exactly like a mistranslation and was two harnesses handing the
-    * same shader different numbers.
-    */
    return (library_wrapper || stitch) ? library_byte(i) : (i * 7 + 13) & 0xff;
 }
 
@@ -194,7 +188,6 @@ fold_buffer_loads(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
    unsigned index = nir_src_as_uint(intr->src[isrc]);
    unsigned offset = nir_src_as_uint(intr->src[osrc]);
 
-   /* only a buffer the interface actually declared, and only within its size */
    unsigned size = 0;
    bool found = false;
    for (unsigned i = 0; i < st->info->num_resources; i++) {
@@ -400,31 +393,6 @@ eval_module(const struct module_ref *mod)
    struct eval_state st = { .info = &info };
    nir_shader_intrinsics_pass(nir, fold_buffer_loads, nir_metadata_control_flow, &st);
 
-   /* Fold what the loads made foldable, and nothing else: no algebraic
-    * rewriting, so the arithmetic is IEEE and comparable with LLVM's.
-    *
-    * Control flow is simplified, though, and that is not a rewriting of any
-    * arithmetic: once a comparison has folded, the branch under it is dead and
-    * the phi below it has one live source. Without this, 20 of the corpus's
-    * library functions had no folded value at all -- every one of them is
-    * straight-line arithmetic behind one `if` -- and a shader with a branch
-    * could never be compared against LLVM, which has no such trouble.
-    *
-    * Dead vector components are dropped for the same reason, and it is the
-    * same kind of reason: an `insertelement undef, x, 0` arrives as
-    * `vec3 x, undef.y, undef.z`, and a vector with one undefined component in
-    * it is not a constant, so the fold stopped there and took everything
-    * downstream with it -- although nothing ever reads that component.
-    * nir_opt_shrink_vectors removes exactly the components nothing reads and
-    * rewrites the swizzles; the lanes that remain are computed by the same
-    * instruction over the same bits, so no arithmetic is touched. Four more of
-    * the library functions reduce to a value with it: the LLVM comparison of
-    * the exactly-defined ones went from 54 of 57 to 57 of 57 (and the three
-    * missing sides were ours, not LLVM's), and the softpipe comparison from
-    * 120 to 124 -- with the 255 entry points that already agreed with LLVM
-    * still agreeing, bit for bit, which is what says the pass changed no
-    * number anywhere.
-    */
    bool progress;
    unsigned rounds = 0;
    do {
@@ -524,17 +492,6 @@ interface_module(const struct module_ref *mod)
              info.varyings[i].name ? info.varyings[i].name : "-");
    for (unsigned i = 0; i < info.num_resources; i++) {
       const struct air_resource *r = &info.resources[i];
-      /* set and id are the Metal name of an argument-buffer member, which is
-       * the one case where index is this frontend's number and not Metal's --
-       * so a check can see both halves of the mapping and not just the one it
-       * would have guessed (components/metal/tools/air/argbufcheck.py)
-       *
-       * write and ir_write are two readings of one fact and are printed apart
-       * for the same reason: write is what Metal declares the shader may do to
-       * the buffer, ir_write is what the translated IR does to it, and a
-       * runtime that serves an unaligned `device` buffer by uploading a copy
-       * needs the second one with the first beside it as a cross-check.
-       */
       printf("resource\tkind=%d\tindex=%u\tsize=%u\tname=%s\tset=%d\tid=%d"
              "\tread=%d\twrite=%d\tir_write=%d\n",
              r->kind, r->index, r->size, r->name ? r->name : "-",
@@ -576,10 +533,6 @@ report_one(const struct module_ref *mod)
    for (const char *c = calls; c && *c; c += strlen(c) + 1)
       printf("%s%s", c == calls ? "" : ",", c);
 
-   /* Function constants are values the API supplies at pipeline creation. The
-    * report has no API, so it compiles with every one set to zero and says so:
-    * a module that needs values is not a module the translator cannot handle.
-    */
    struct air_constant_value *fc;
    unsigned num_fc = air_module_function_constants(ctx, mod->bitcode, mod->size, &fc);
    if (!apply_fc_set(fc, num_fc))
@@ -611,12 +564,6 @@ report_one(const struct module_ref *mod)
       }
    }
    printf("\ttranslate=ok\tnir_instrs=%u", instrs);
-   /* What was translated with a caveat: the shader was accepted and something
-    * other than exactly what it asked for was done (air_shader_info.notes).
-    * On the report line rather than on stderr, because the report is the only
-    * output anything parses, and a caveat nobody can count is the silence this
-    * channel exists to end.
-    */
    for (unsigned i = 0; i < info.num_notes; i++) {
       fputs(i ? ";" : "\tnotes=", stdout);
       one_line(info.notes[i], stdout);
@@ -682,10 +629,6 @@ main(int argc, char **argv)
    void *ctx = ralloc_context(NULL);
    int status = 0;
 
-   /* The module translated is the OUTPUT node's: a stitched graph is still
-    * handed to air_to_nir as one module plus a graph, and that module has to
-    * be one of the graph's own functions.
-    */
    const char *only = NULL;
    if (stitch_text) {
       char why[256] = { 0 };

@@ -10,7 +10,6 @@ static void
 test_dma_tables(void)
 {
 	uint64_t tables[VENUS_SMMU_TABLE_BYTES / sizeof(uint64_t)] = { 0 };
-	/* A 16 KiB-aligned pool with no 2 MiB alignment requirement. */
 	const uint64_t pool = 0xb1204000;
 	const uint64_t pa[] = { 0x140001000, 0x180004000, 0x100005000, 0x170006000 };
 	const uint64_t attrs = (3ull << 53) | 0xf43;

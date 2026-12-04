@@ -38,7 +38,7 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 static struct i2c_gpio bus = { .sda = SDA, .scl = SCL };
-#define AS_FOUND        (1u << 2 | 3u)          /* the serial engine's function, pulled up: as a boot loader leaves the two */
+#define AS_FOUND        (1u << 2 | 3u)
 
 static void
 a_bus(void)
@@ -167,7 +167,7 @@ not_at_rest(void)
 	a_bus();
 	device.stuck = true;
 	lines();
-	device.was_sda = false;         /* (it was low before we came) */
+	device.was_sda = false;
 	CHECK(!i2c_gpio_take(&bus), "not taken");
 	CHECK(model.cfg[SDA] == AS_FOUND && model.cfg[SCL] == AS_FOUND && !soc_low(SDA) && !soc_low(SCL),
 	    "the pins are as they were, and neither line is driven");
@@ -273,7 +273,7 @@ static void
 given_back(void)
 {
 	a_bus();
-	model.cfg[SDA] = 2u << 2 | 1u << 6;             /* (another function, another drive strength, no pull) */
+	model.cfg[SDA] = 2u << 2 | 1u << 6;
 	model.cfg[SCL] = 2u << 2 | 1u << 6;
 	CHECK(i2c_gpio_take(&bus), "taken");
 	i2c_gpio_start(&bus);

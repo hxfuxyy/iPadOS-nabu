@@ -68,7 +68,7 @@ board_bt_prepare(const uint8_t address[6], uint32_t baud, uint32_t chip_id, bool
 		service->setName(bluetooth_name);
 		service->setName(bluetooth_name, gIOServicePlane);
 		service->setName(bluetooth_name, gIODTPlane);
-		/* Matching uses the global name. All planes on this object share one property table. */
+
 		if (strcmp(service->getName(), bluetooth_name) == 0 &&
 		    strcmp(service->getName(gIODTPlane), bluetooth_name) == 0 &&
 		    parent->attachToParent(arm_io, gIODTPlane) && service->attachToParent(parent, gIODTPlane) &&
@@ -99,7 +99,7 @@ board_bt_publish(void)
 	const bool ready = (state & (kIOServiceRegisteredState | kIOServiceInactiveState)) == kIOServiceRegisteredState &&
 	    bluetooth->setProperty(ready_key, true);
 	OSDictionary *match = IOService::nameMatching(bluetooth_name);
-	/* Mirror the visibility filter applied by the userspace matching RPC. */
+
 	IOService *found = match != NULL && match->setObject(kIOServiceNotificationUserKey, kOSBooleanTrue)
 	    ? IOService::copyMatchingService(match) : NULL;
 	OSObject *value = found != NULL

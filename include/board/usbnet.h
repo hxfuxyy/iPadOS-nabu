@@ -3,7 +3,7 @@
 #define HK_USBNET_H
 #include <stdint.h>
 
-#define HK_NET_MAGIC 0x324e4b48u /* HKN2, shared layout version */
+#define HK_NET_MAGIC 0x324e4b48u
 #define HK_NET_PAGE  16384u
 #define HK_NET_SLOTS 256u
 #define HK_NET_MIN   14u
@@ -40,7 +40,7 @@ struct hk_net_ring {
 
 struct hk_net_shared {
 	uint32_t magic;
-	struct hk_net_index ready; /* written by XNU after the Ethernet interface attaches */
+	struct hk_net_index ready;
 	struct hk_net_ring to_kernel;
 	struct hk_net_ring to_host;
 };

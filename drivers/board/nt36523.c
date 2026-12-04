@@ -45,22 +45,22 @@ nt36523_sleep_us(uint32_t us)
 #define WIRED (&hakios_board()->touch)
 /* ---- clocks (GCC) -------------------------------------------------------------------------------- */
 
-#define GCC_PHYS                (hakios_board()->clocks.gcc)    /* the SoC file's clocks { } */
+#define GCC_PHYS                (hakios_board()->clocks.gcc)
 #define GCC_SIZE                0x60000UL
-#define GCC_VOTE                (gcc + WIRED->vote_register)    /* the application processor's votes */
+#define GCC_VOTE                (gcc + WIRED->vote_register)
 /* the clocks of the touch controller's serial engine (SE) and of its group (QUP): which bits and offsets is the board's */
 #define VOTE_QUP_CORE_2X        (WIRED->vote[0] < 32 ? 1u << WIRED->vote[0] : 0)
 #define VOTE_QUP_CORE           (WIRED->vote[1] < 32 ? 1u << WIRED->vote[1] : 0)
 #define VOTE_QUP_M_AHB          (WIRED->vote[2] < 32 ? 1u << WIRED->vote[2] : 0)
 #define VOTE_QUP_S_AHB          (WIRED->vote[3] < 32 ? 1u << WIRED->vote[3] : 0)
 #define VOTE_SE                 (WIRED->vote[4] < 32 ? 1u << WIRED->vote[4] : 0)
-#define GCC_QUP_M_AHB_CBCR      (gcc + WIRED->m_ahb_clock)      /* bit 31: the clock is off */
+#define GCC_QUP_M_AHB_CBCR      (gcc + WIRED->m_ahb_clock)
 #define GCC_QUP_S_AHB_CBCR      (gcc + WIRED->s_ahb_clock)
 #define GCC_SE_CBCR             (gcc + WIRED->se_clock)
 /* the engine's rate generator follows its clock, at the same distances for every engine */
-#define GCC_SE_CMD              (gcc + WIRED->se_clock + 0x04)  /* bit 0: take the new configuration */
-#define GCC_SE_CFG              (gcc + WIRED->se_clock + 0x08)  /* [4:0] 2*divider-1, [10:8] source, [13:12] mode */
-#define GCC_SE_DFSR             (gcc + WIRED->se_clock + 0x18)  /* bit 0: the engine chooses among preset rates itself */
+#define GCC_SE_CMD              (gcc + WIRED->se_clock + 0x04)
+#define GCC_SE_CFG              (gcc + WIRED->se_clock + 0x08)
+#define GCC_SE_DFSR             (gcc + WIRED->se_clock + 0x18)
 #define GCC_SE_PERF_CFG(l)      (gcc + WIRED->se_clock + 0x20 + 4 * (l))
 #define GCC_SE_PERF_M(l)        (gcc + WIRED->se_clock + 0x60 + 4 * (l))
 #define GCC_SE_PERF_N(l)        (gcc + WIRED->se_clock + 0xa0 + 4 * (l))
@@ -79,15 +79,13 @@ nt36523_ahb_clock_ready(uint32_t status)
 }
 
 #define GENI_SPI_NAME           "nt36523"
-#include "geni_spi.h"               /* the engine's registers, SPI set up, a transfer, a recovery;
-                                         * the engine's clock's rate */
+#include "geni_spi.h"
 
 static bool
 clocks_on(uint32_t target_hz)
 {
 	wr(GCC_VOTE, rd(GCC_VOTE) | VOTE_QUP_CORE_2X | VOTE_QUP_CORE | VOTE_QUP_M_AHB | VOTE_QUP_S_AHB);
 	if (rd(GCC_SE_DFSR) & 1) {
-		/* Pick a source no lower than the requested SPI frequency. */
 		for (uint32_t level = 0; level < 8; level++) {
 			uint32_t hz = rcg_rate(rd(GCC_SE_PERF_CFG(level)), rd(GCC_SE_PERF_M(level)),
 			    rd(GCC_SE_PERF_N(level)));
@@ -102,7 +100,6 @@ clocks_on(uint32_t target_hz)
 			return false;
 		}
 	} else {
-		/* the crystal, undivided: nothing else has to be running */
 		wr(GCC_SE_CFG, (rd(GCC_SE_CFG) & ~0x371fu) | 1);
 		wr(GCC_SE_CMD, rd(GCC_SE_CMD) | 1);
 		for (int i = 0; i < 500 && (rd(GCC_SE_CMD) & 1); i++) {
@@ -473,12 +470,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
     gpio_configure(WIRED->interrupt, 0, PULL_DOWN, 16, false);
     if (!nt_identify() || !nt_ready()) { goto done; }
     printf("nt36523: ten contacts, polling every %u us, game mode\n", nt_poll_interval_us());
-    /*
-     * The controller pulses its interrupt line low when a report is ready (falling edge, as the board's
-     * tree says). The pin latches that edge, so a pulse between two looks is not missed, and the report
-     * is read only then: between reports the buffer holds no frame with a valid checksum, which is not
-     * a failure. Only the bus failing, or the firmware's own recovery frames, start it again.
-     */
+
     gpio_latch_falling(WIRED->interrupt);
     for (;;) {
         uint8_t d[65];
@@ -508,7 +500,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
                 recoveries = 0;
                 good_frames = 0;
             }
-            (void)nt_report(d);     /* a frame with a bad checksum is dropped, the contacts kept */
+            (void)nt_report(d);
         }
         nt36523_sleep_us(nt_poll_interval_us());
     }

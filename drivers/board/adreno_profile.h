@@ -12,14 +12,14 @@
 struct adreno_speed { uint32_t khz, level; };
 struct adreno_board_profile {
 	const char *board, *model, *firmware_directory;
-	const char *alt_model;                  /* what the speed bins alt_bins are sold as (NULL: none) */
+	const char *alt_model;
 	uint32_t alt_bins[2];
 	uint32_t chip_id, gmem_bytes, primitive_fifo, hang_cycles;
-	uint32_t uche_cmdq_config;              /* 0: not written */
+	uint32_t uche_cmdq_config;
 	uint32_t speed_fuse, gaming_fuse, highest_bank_bit;
 	uint32_t gcc_debug_gpucc;
-	bool zap_must_authenticate;             /* stop when TrustZone does not confirm the zap shader */
-	uint32_t speed_count, default_speed;    /* speeds[0] is "off": the board's speeds follow from 1 */
+	bool zap_must_authenticate;
+	uint32_t speed_count, default_speed;
 	struct adreno_speed speeds[7];
 	bool a640;
 	const char *gmu_firmware, *sqe_firmware, *zap_header, *zap_segment;

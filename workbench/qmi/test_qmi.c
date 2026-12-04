@@ -28,12 +28,12 @@
 #include <sys/board/qmi.h>
 #include <sys/board/qrtr.h>
 
-#define HZ 250                          /* what a Linux might have: qmi_txn_wait() must take it from here */
+#define HZ 250
 #define msecs_to_jiffies(ms)    ((unsigned long)(ms) * HZ / 1000)
 
 #ifndef NO_ATH11K
-#include "qmi.h"                        /* ath11k's, as it is */
-#include "tables.inc"                   /* ath11k's tables, taken out of its qmi.c by extract.py */
+#include "qmi.h"
+#include "tables.inc"
 #endif
 
 static int checks, failures;
@@ -90,27 +90,27 @@ struct inner {
 	uint16_t a;
 	uint32_t pairs_len;
 	uint8_t pairs[4];
-	char name[10];                  /* up to 9 characters: a 1-byte length before it in a message */
+	char name[10];
 };
 struct outer {
-	uint8_t first;                  /* TLV 1 */
+	uint8_t first;
 	uint8_t second_valid;
-	uint32_t second;                /* TLV 0x10 */
+	uint32_t second;
 	uint8_t list_valid;
 	uint32_t list_len;
-	uint16_t list[5];               /* TLV 0x11 */
-	uint64_t fixed[2];              /* TLV 2: always two */
+	uint16_t list[5];
+	uint64_t fixed[2];
 	uint8_t inners_valid;
 	uint32_t inners_len;
-	struct inner inners[3];         /* TLV 0x12 */
+	struct inner inners[3];
 	uint8_t text_valid;
-	char text[300];                 /* TLV 0x13: at the top level, no length before it */
-	int16_t kind;                   /* TLV 3 */
+	char text[300];
+	int16_t kind;
 	uint8_t big_valid;
 	struct {
-		char name[300];         /* over 255: a 2-byte length before it */
+		char name[300];
 		uint32_t n;
-	} big;                          /* TLV 0x14 */
+	} big;
 };
 
 static const struct qmi_elem_info inner_ei[] = {
@@ -147,37 +147,34 @@ static const struct qmi_elem_info outer_ei[] = {
 static void
 test_own_tables(void)
 {
-	/* everything there */
 	static const uint8_t full[] = {
-		0x00, 0x34, 0x12, 0xcd, 0xab, 0x51, 0x00,               /* a request, transaction 0x1234, message 0xabcd, 81 bytes follow */
-		0x01, 0x01, 0x00, 0x7f,                                 /* first */
-		0x10, 0x04, 0x00, 0x78, 0x56, 0x34, 0x12,               /* second */
-		0x11, 0x06, 0x00, 0x02, 0x00, 0x01, 0x00, 0xff, 0xff,   /* list: a 2-byte count, two entries */
-		0x02, 0x10, 0x00, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 0x80,    /* fixed */
-		0x12, 0x0e, 0x00, 0x02,                                 /* inners: a 1-byte count, two of them */
-		0x11, 0x22, 0x03, 0xa1, 0xa2, 0xa3, 0x02, 'h', 'i',     /*   a, a count and three bytes, a length and "hi" */
-		0x33, 0x44, 0x00, 0x00,                                 /*   a, no pairs, an empty string */
-		0x13, 0x05, 0x00, 'h', 'e', 'l', 'l', 'o',              /* text: the TLV's length is the string's */
-		0x03, 0x02, 0x00, 0xfe, 0xff,                           /* kind = -2 */
-		0x14, 0x09, 0x00, 0x03, 0x00, 'x', 'y', 'z', 0x2a, 0, 0, 0,     /* big: a 2-byte length, "xyz", n */
+		0x00, 0x34, 0x12, 0xcd, 0xab, 0x51, 0x00,
+		0x01, 0x01, 0x00, 0x7f,
+		0x10, 0x04, 0x00, 0x78, 0x56, 0x34, 0x12,
+		0x11, 0x06, 0x00, 0x02, 0x00, 0x01, 0x00, 0xff, 0xff,
+		0x02, 0x10, 0x00, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 0x80,
+		0x12, 0x0e, 0x00, 0x02,
+		0x11, 0x22, 0x03, 0xa1, 0xa2, 0xa3, 0x02, 'h', 'i',
+		0x33, 0x44, 0x00, 0x00,
+		0x13, 0x05, 0x00, 'h', 'e', 'l', 'l', 'o',
+		0x03, 0x02, 0x00, 0xfe, 0xff,
+		0x14, 0x09, 0x00, 0x03, 0x00, 'x', 'y', 'z', 0x2a, 0, 0, 0,
 	};
-	/* nothing optional: only the three that have no flag, in the table's order */
 	static const uint8_t bare[] = {
-		0x04, 0x00, 0x00, 0x01, 0x00, 0x1c, 0x00,               /* an indication */
+		0x04, 0x00, 0x00, 0x01, 0x00, 0x1c, 0x00,
 		0x01, 0x01, 0x00, 0x00,
 		0x02, 0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		0x03, 0x02, 0x00, 0x05, 0x00,
 	};
-	/* as `full` says it, but the TLVs in another order, one unknown among them, one given twice */
 	static const uint8_t shuffled[] = {
 		0x02, 0x01, 0x00, 0x02, 0x00, 0x26, 0x00,
 		0x03, 0x02, 0x00, 0x09, 0x00,
-		0xe0, 0x03, 0x00, 1, 2, 3,                              /* nobody knows 0xe0 */
+		0xe0, 0x03, 0x00, 1, 2, 3,
 		0x10, 0x04, 0x00, 1, 0, 0, 0,
-		0x05, 0x01, 0x00, 0x99,                                 /* nor 5, which is below 0x10 */
+		0x05, 0x01, 0x00, 0x99,
 		0x01, 0x01, 0x00, 0x11,
-		0x10, 0x04, 0x00, 2, 0, 0, 0,                           /* the later one counts */
-		0x11, 0x02, 0x00, 0x00, 0x00,                           /* a list of none */
+		0x10, 0x04, 0x00, 2, 0, 0, 0,
+		0x11, 0x02, 0x00, 0x00, 0x00,
 	};
 	struct outer o, back;
 	uint8_t buffer[512];
@@ -223,7 +220,7 @@ test_own_tables(void)
 
 	memset(&o, 0, sizeof(o));
 	o.kind = 5;
-	o.second = 77;                  /* not valid: must not be sent */
+	o.second = 77;
 	o.list_len = 3;
 	n = hakios_qmi_encode(QMI_INDICATION, 1, 0, outer_ei, &o, buffer, sizeof(buffer));
 	check_bytes(buffer, n, bare, sizeof(bare), "own table, nothing optional");
@@ -237,7 +234,6 @@ test_own_tables(void)
 	    "own table: TLVs out of order, unknown ones and a repeated one (%d)", n);
 	check(back.fixed[0] == 0xeeeeeeeeeeeeeeeeULL, "own table: a TLV that is not in the message was written to");
 
-	/* what must be refused */
 	memset(&o, 0, sizeof(o));
 	check(hakios_qmi_encode(QMI_REQUEST, 1, 1, outer_ei, &o, buffer, 34) == -EMSGSIZE, "a buffer one byte too small is not refused");
 	check(hakios_qmi_encode(QMI_REQUEST, 1, 1, outer_ei, &o, buffer, 35) == 35, "a buffer of exactly the size is refused");
@@ -265,14 +261,13 @@ test_own_tables(void)
 		check(hakios_qmi_decode(stray_byte, sizeof(stray_byte), outer_ei, &back) == -EINVAL, "a stray byte after the last TLV is let pass");
 		check(hakios_qmi_decode(inner_short, sizeof(inner_short), outer_ei, &back) == -EINVAL, "a structure cut short is decoded");
 		memset(long_string, 'b', sizeof(long_string));
-		memcpy(long_string, "\0\0\0\0\0\x2f\x01\x13\x2c\x01", 10);     /* a string of exactly 300 */
+		memcpy(long_string, "\0\0\0\0\0\x2f\x01\x13\x2c\x01", 10);
 		check(hakios_qmi_decode(long_string, sizeof(long_string), outer_ei, &back) == -EINVAL, "a string that fills its buffer is decoded");
 		long_string[5] = 0x2e;
-		long_string[8] = 0x2b;                                          /* 299: fits, with its zero */
+		long_string[8] = 0x2b;
 		check(hakios_qmi_decode(long_string, sizeof(long_string) - 1, outer_ei, &back) == 7 + 3 + 299 && strlen(back.text) == 299,
 		    "a string one short of its buffer is not decoded");
 	}
-	/* the reply every response starts with */
 	{
 		static const uint8_t ok[] = { 0x02, 0x07, 0x00, 0x22, 0x00, 0x07, 0x00, 0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
 		static const uint8_t no[] = { 0x02, 0x07, 0x00, 0x22, 0x00, 0x07, 0x00, 0x02, 0x04, 0x00, 0x01, 0x00, 0x5e, 0x00 };
@@ -288,7 +283,6 @@ test_own_tables(void)
 		    r.error == QMI_ERR_NOT_SUPPORTED_V01, "the common reply, failure");
 		check_bytes(buffer, hakios_qmi_encode(QMI_RESPONSE, 0x22, 7, reply_ei, &r, buffer, sizeof(buffer)), no, sizeof(no), "the common reply");
 	}
-	/* a request with nothing in it */
 	{
 		static const uint8_t empty[] = { 0x00, 0x09, 0x00, 0x24, 0x00, 0x00, 0x00 };
 		static const struct qmi_elem_info none_ei[] = { { QMI_EOTI, 0, 0, NO_ARRAY, 0, 0, NULL } };
@@ -308,16 +302,15 @@ test_wlfw_by_hand(void)
 {
 	uint8_t buffer[8192];
 
-	/* "tell me when these happen": six flags and a client's number */
 	{
 		static const uint8_t want[] = {
 			0x00, 0x05, 0x00, 0x20, 0x00, 0x1b, 0x00,
-			0x10, 0x01, 0x00, 0x01,                                 /* fw_ready_enable */
-			0x15, 0x04, 0x00, 0x4c, 0x45, 0x4e, 0x4b,               /* client_id */
-			0x16, 0x01, 0x00, 0x01,                                 /* request_mem_enable */
-			0x17, 0x01, 0x00, 0x01,                                 /* fw_mem_ready_enable */
-			0x18, 0x01, 0x00, 0x01,                                 /* fw_init_done_enable */
-			0x1b, 0x01, 0x00, 0x01,                                 /* cal_done_enable */
+			0x10, 0x01, 0x00, 0x01,
+			0x15, 0x04, 0x00, 0x4c, 0x45, 0x4e, 0x4b,
+			0x16, 0x01, 0x00, 0x01,
+			0x17, 0x01, 0x00, 0x01,
+			0x18, 0x01, 0x00, 0x01,
+			0x1b, 0x01, 0x00, 0x01,
 		};
 		struct qmi_wlanfw_ind_register_req_msg_v01 req;
 
@@ -334,16 +327,15 @@ test_wlfw_by_hand(void)
 		req.fw_init_done_enable = 1;
 		req.cal_done_enable_valid = 1;
 		req.cal_done_enable = 1;
-		req.pin_connect_result_enable = 1;      /* (not valid: stays out) */
+		req.pin_connect_result_enable = 1;
 		check_bytes(buffer, hakios_qmi_encode(QMI_REQUEST, 0x20, 5, qmi_wlanfw_ind_register_req_msg_v01_ei, &req, buffer,
 		    sizeof(buffer)), want, sizeof(want), "WLFW indication register request");
 	}
-	/* the mode: one number that is always there, one byte that may be */
 	{
 		static const uint8_t want[] = {
 			0x00, 0x09, 0x00, 0x22, 0x00, 0x0b, 0x00,
-			0x01, 0x04, 0x00, 0x07, 0x00, 0x00, 0x00,               /* mode 7: cold boot calibration */
-			0x10, 0x01, 0x00, 0x00,                                 /* hw_debug */
+			0x01, 0x04, 0x00, 0x07, 0x00, 0x00, 0x00,
+			0x10, 0x01, 0x00, 0x00,
 		};
 		struct qmi_wlanfw_wlan_mode_req_msg_v01 req = { .mode = 7, .hw_debug_valid = 1, .hw_debug = 0 };
 		struct qmi_wlanfw_wlan_mode_req_msg_v01 back;
@@ -354,17 +346,16 @@ test_wlfw_by_hand(void)
 		check(hakios_qmi_decode(want, sizeof(want), qmi_wlanfw_wlan_mode_req_msg_v01_ei, &back) == (int)sizeof(want) &&
 		    back.mode == 7 && back.hw_debug_valid == 1 && back.hw_debug == 0, "WLFW mode request, decoded");
 	}
-	/* a piece of the board file: an array of bytes with a 2-byte count */
 	{
 		static const uint8_t want[] = {
 			0x00, 0x02, 0x01, 0x25, 0x00, 0x2b, 0x00,
-			0x01, 0x01, 0x00, 0x01,                                 /* valid */
-			0x10, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,               /* file_id */
-			0x11, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,               /* total_size */
-			0x12, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,               /* seg_id */
-			0x13, 0x07, 0x00, 0x05, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x01,     /* data */
-			0x14, 0x01, 0x00, 0x01,                                 /* end */
-			0x15, 0x01, 0x00, 0x01,                                 /* bdf_type: ELF */
+			0x01, 0x01, 0x00, 0x01,
+			0x10, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x11, 0x04, 0x00, 0x05, 0x00, 0x00, 0x00,
+			0x12, 0x04, 0x00, 0x02, 0x00, 0x00, 0x00,
+			0x13, 0x07, 0x00, 0x05, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x01,
+			0x14, 0x01, 0x00, 0x01,
+			0x15, 0x01, 0x00, 0x01,
 		};
 		static struct qmi_wlanfw_bdf_download_req_msg_v01 req, back;
 
@@ -390,20 +381,19 @@ test_wlfw_by_hand(void)
 		    back.data_valid == 1 && back.data_len == 5 && memcmp(back.data, "\xde\xad\xbe\xef\x01", 5) == 0 && back.seg_id == 2 &&
 		    back.end == 1 && back.bdf_type == 1, "WLFW board data request, decoded");
 	}
-	/* what the firmware says of itself: structures, a string inside one, a string at the top level */
 	{
 		static const uint8_t reply[] = {
 			0x02, 0x03, 0x00, 0x24, 0x00, 0x61, 0x00,
-			0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,               /* result */
-			0x10, 0x08, 0x00, 0x18, 0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00,       /* chip_info: id 0x18, family 0x0b */
-			0x11, 0x04, 0x00, 0xff, 0x00, 0x00, 0x00,               /* board_info: 0xff */
-			0x12, 0x04, 0x00, 0x20, 0x03, 0x02, 0x40,               /* soc_info */
-			0x13, 0x15, 0x00, 0x21, 0x43, 0x65, 0x87, 0x10,         /* fw_version_info: a number, then a string of 16 */
+			0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+			0x10, 0x08, 0x00, 0x18, 0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00,
+			0x11, 0x04, 0x00, 0xff, 0x00, 0x00, 0x00,
+			0x12, 0x04, 0x00, 0x20, 0x03, 0x02, 0x40,
+			0x13, 0x15, 0x00, 0x21, 0x43, 0x65, 0x87, 0x10,
 			'2', '0', '2', '3', '-', '0', '4', '-', '1', '5', ' ', '0', '1', ':', '2', '7',
-			0x14, 0x22, 0x00,                                       /* fw_build_id: 34 characters, no length before them */
+			0x14, 0x22, 0x00,
 			'W', 'L', 'A', 'N', '.', 'M', 'S', 'L', '.', '1', '.', '0', '.', '1', '-', '0', '1', '2', '7', '7', '-',
 			'Q', 'C', 'A', 'M', 'S', 'L', 'S', 'W', 'C', 'B', 'T', '-', '1',
-			0x15, 0x01, 0x00, 0x02,                                 /* num_macs */
+			0x15, 0x01, 0x00, 0x02,
 		};
 		static struct qmi_wlanfw_cap_resp_msg_v01 cap;
 
@@ -419,15 +409,14 @@ test_wlfw_by_hand(void)
 		check_bytes(buffer, hakios_qmi_encode(QMI_RESPONSE, 0x24, 3, qmi_wlanfw_cap_resp_msg_v01_ei, &cap, buffer, sizeof(buffer)),
 		    reply, sizeof(reply), "WLFW capabilities reply, encoded again");
 	}
-	/* "give me memory": an array of structures, each with an array of structures in it */
 	{
 		static const uint8_t indication[] = {
 			0x04, 0x00, 0x00, 0x35, 0x00, 0x23, 0x00,
-			0x01, 0x20, 0x00, 0x02,                                 /* two segments */
-			0x00, 0x00, 0x40, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,   /*   4 MB of type 1, one configuration: */
-			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   /*     offset 0 (8 bytes), size 0, secure 0 */
+			0x01, 0x20, 0x00, 0x02,
+			0x00, 0x00, 0x40, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 			0x00, 0x00, 0x00, 0x00,
-			0x00, 0x00, 0x08, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,   /*   512 KB of type 4, no configuration */
+			0x00, 0x00, 0x08, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
 		};
 		static struct qmi_wlanfw_request_mem_ind_msg_v01 ind;
 
@@ -456,7 +445,7 @@ rnd(void)
 static void
 put_native(uint8_t *to, uint64_t value, unsigned size)
 {
-	memcpy(to, &value, size);       /* this machine is little-endian, as the phone is */
+	memcpy(to, &value, size);
 }
 
 static uint64_t
@@ -591,21 +580,14 @@ test_ath11k_tables(void)
 		if (!m->message) {
 			free(a);
 			free(b);
-			continue;               /* a structure inside a message: gone through with the messages that have it */
+			continue;
 		}
 		messages++;
 
-		/* filled to the brim: as long as ath11k's header says the message can get */
 		fill(m->ei, a, true, FILL_MOST);
 		length = hakios_qmi_encode(QMI_REQUEST, 1, 1, m->ei, a, message, sizeof(message));
 		check(length >= QMI_HEADER_SIZE, "%s: cannot be encoded when full (%d)", m->name, length);
 		if (m->limit >= 0) {
-			/*
-			 * Two of ath11k's tables say less than the interface they are of, and its header's figure
-			 * is the interface's: "rejuvenate_enable" is a 32-bit number there and in the C structure
-			 * and one byte in the table (3 bytes less), and the host capabilities' table has 14 of the
-			 * interface's elements (72 bytes less). What counts on the wire is the table, for Linux too.
-			 */
 			int expected = strcmp(m->name, "qmi_wlanfw_ind_register_req_msg_v01") == 0 ? m->limit - 3 :
 			    strcmp(m->name, "qmi_wlanfw_host_cap_req_msg_v01") == 0 ? m->limit - 72 : m->limit;
 
@@ -616,10 +598,8 @@ test_ath11k_tables(void)
 		}
 		check(hakios_qmi_decode(message, (size_t)length, m->ei, b) == length && same(m->ei, a, b, true), "%s: full, it does not come back the same",
 		    m->name);
-		/* (the bytes after a structure are guard bytes: nothing may have been written there) */
 		check(memcmp(b + m->size, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) == 0, "%s: decoding wrote past the structure", m->name);
 
-		/* at random, 300 times: encode, decode, compare; encode what was decoded, compare the bytes */
 		for (int round = 0; round < 300; round++) {
 			memset(a, 0, m->size);
 			memset(b, 0, m->size);
@@ -635,7 +615,6 @@ test_ath11k_tables(void)
 				check(false, "%s: round %d: encoded again, the bytes differ", m->name, round);
 				break;
 			}
-			/* and the same message damaged: it may be refused, it may not be read or written out of bounds */
 			for (int k = 0; k < 10 && length > QMI_HEADER_SIZE; k++) {
 				size_t cut = (size_t)length;
 
@@ -649,7 +628,6 @@ test_ath11k_tables(void)
 				}
 				memset(b, 0, m->size);
 				{
-					/* exactly as much memory as the message is long, so that the sanitizer sees a read past it */
 					uint8_t *exact = malloc(cut ? cut : 1);
 
 					memcpy(exact, damaged, cut);
@@ -667,7 +645,7 @@ test_ath11k_tables(void)
 	    sizeof(ath11k_messages) / sizeof(ath11k_messages[0]), messages, with_limit, exact);
 }
 
-#endif /* !NO_ATH11K */
+#endif
 
 /* ---- 3. the helpers, over a router made up here ------------------------------------------------------ */
 
@@ -684,7 +662,7 @@ struct hakios_qrtr_port {
 	uint32_t last_node, last_port;
 	uint8_t last[8192 + 16];
 	size_t last_length;
-	int send_error;                 /* what send answers */
+	int send_error;
 	/* what the other side does with a datagram: called from send (as a router that delivers at once would) */
 	void (*peer)(struct hakios_qrtr_port *port, const uint8_t *data, size_t length);
 };
@@ -782,7 +760,7 @@ plain_reply(uint8_t *reply, const uint8_t *request, uint16_t result, uint16_t er
 	static const uint8_t body[] = { 0x02, 0x04, 0x00 };
 
 	reply[0] = QMI_RESPONSE;
-	memcpy(reply + 1, request + 1, 4);      /* the transaction and the message id */
+	memcpy(reply + 1, request + 1, 4);
 	reply[5] = 7;
 	reply[6] = 0;
 	memcpy(reply + 7, body, 3);
@@ -828,11 +806,11 @@ static struct {
 	unsigned arrived, left, news;
 	struct qmi_service last;
 	struct qmi_service *last_pointer;
-	int answer;                     /* what new_server says */
+	int answer;
 	struct news last_news;
 	struct sockaddr_qrtr news_from;
 	uint16_t news_transaction;
-	bool news_sends;                /* the handler sends a request of its own, as ath11k's handlers may */
+	bool news_sends;
 } seen;
 
 static int
@@ -846,7 +824,6 @@ on_new_server(struct qmi_handle *qmi, struct qmi_service *service)
 	if (seen.answer < 0) {
 		return seen.answer;
 	}
-	/* what ath11k does here, word for word but for the type its Linux has for an address */
 	return kernel_connect(qmi->sock, (void *)&sq, sizeof(sq), 0);
 }
 
@@ -941,7 +918,6 @@ test_helpers(void)
 	size_t n;
 	int id, result;
 
-	/* no router: no handle */
 	hakios_qmi_set_transport(NULL);
 	check(qmi_handle_init(&qmi, 8192, &handle_ops, handle_handlers) == -ENXIO && qmi.sock == NULL, "a handle is made with no router there");
 
@@ -949,13 +925,11 @@ test_helpers(void)
 	memset(&seen, 0, sizeof(seen));
 	check(qmi_handle_init(&qmi, 8192, &handle_ops, handle_handlers) == 0 && qmi.sock != NULL && router.open, "no handle with a router there");
 
-	/* a request before anybody is connected to */
 	id = qmi_txn_init(&qmi, &txn, answer_ei, &answer);
 	check(id >= 0 && txn.id == id, "no transaction (%d)", id);
 	check(qmi_send_request(&qmi, NULL, &txn, MESSAGE_ASK, 16, ask_ei, &ask) == -ENOTCONN && router.sent == 0, "a request goes out with nowhere to go");
 	qmi_txn_cancel(&txn);
 
-	/* looking the service up; a server appears */
 	check(qmi_add_lookup(&qmi, 0x45, 1, 3) == 0 && router.lookups == 1 && router.looked_service == 0x45 && router.looked_version == 1 &&
 	    router.looked_instance == 3, "the lookup does not reach the router");
 	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);
@@ -964,7 +938,6 @@ test_helpers(void)
 	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);
 	check(seen.arrived == 1, "the same server arrives twice");
 
-	/* a request and its reply, delivered at once (inside send) */
 	router.peer = doubling_peer;
 	memset(&answer, 0, sizeof(answer));
 	id = qmi_txn_init(&qmi, &txn, answer_ei, &answer);
@@ -979,7 +952,6 @@ test_helpers(void)
 	check(result == 21 && answer.resp.result == 0 && answer.twice_valid == 1 && answer.twice == 42, "the reply does not arrive (%d, %u)", result,
 	    answer.twice);
 
-	/* ... and from the router's own thread, 50 ms later, while the caller waits */
 	router.peer = NULL;
 	memset(&answer, 0, sizeof(answer));
 	id = qmi_txn_init(&qmi, &txn, answer_ei, &answer);
@@ -989,7 +961,6 @@ test_helpers(void)
 	{
 		pthread_t thread = deliver_later(reply, n, 50);
 
-		/* in the caller's jiffies: HZ is 250 here, so 250 of them are a second */
 		result = qmi_txn_wait(&txn, 250);
 		pthread_join(thread, NULL);
 	}
@@ -997,19 +968,17 @@ test_helpers(void)
 	    now_ms() - start >= 45 && now_ms() - start < 900, "the reply from another thread (%d after %llu ms)", result,
 	    (unsigned long long)(now_ms() - start));
 
-	/* no reply: the wait ends when it says it will; the reply that comes after is nobody's */
 	id = qmi_txn_init(&qmi, &txn, answer_ei, &answer);
 	check(qmi_send_request(&qmi, NULL, &txn, MESSAGE_ASK, 16, ask_ei, &ask) == 0, "the request is not sent");
 	n = plain_reply(reply, router.last, 0, 0);
 	start = now_ms();
-	result = qmi_txn_wait(&txn, 30);                /* 30 jiffies of 4 ms */
+	result = qmi_txn_wait(&txn, 30);
 	check(result == -ETIMEDOUT && now_ms() - start >= 115 && now_ms() - start < 600, "the wait for nothing: %d after %llu ms", result,
 	    (unsigned long long)(now_ms() - start));
 	memset(&answer, 0x55, sizeof(answer));
 	deliver(reply, n);
 	check(answer.resp.result == 0x5555 && seen.news == 0, "a reply after its time is still taken");
 
-	/* a transaction given up; a reply with another number; a reply that cannot be decoded */
 	id = qmi_txn_init(&qmi, &txn, answer_ei, &answer);
 	check(qmi_send_request(&qmi, NULL, &txn, MESSAGE_ASK, 16, ask_ei, &ask) == 0, "the request is not sent");
 	n = plain_reply(reply, router.last, 0, 0);
@@ -1022,14 +991,13 @@ test_helpers(void)
 	check(qmi_send_request(&qmi, NULL, &txn, MESSAGE_ASK, 16, ask_ei, &ask) == 0, "the request is not sent");
 	n = plain_reply(reply, router.last, 0, 0);
 	reply[1] ^= 0x40;
-	deliver(reply, n);                              /* not ours */
+	deliver(reply, n);
 	reply[1] ^= 0x40;
-	reply[8] = 9;                                   /* the TLV says more than the message has */
+	reply[8] = 9;
 	deliver(reply, n);
 	result = hakios_qmi_txn_wait_ms(&txn, 200);
 	check(result == -EINVAL, "a reply that cannot be decoded gives %d", result);
 
-	/* three at once have three numbers; two threads ask, the replies come in the other order */
 	{
 		struct qmi_txn t1, t2, t3;
 		int a = qmi_txn_init(&qmi, &t1, NULL, NULL), b = qmi_txn_init(&qmi, &t2, NULL, NULL), c = qmi_txn_init(&qmi, &t3, NULL, NULL);
@@ -1050,7 +1018,6 @@ test_helpers(void)
 		usleep(30000);
 		memcpy(r2, router.last, 14);
 		check(memcmp(r1 + 1, r2 + 1, 2) != 0, "two requests in the air have one number");
-		/* the second one's reply first; each reply says the number that was asked */
 		for (int k = 1; k >= 0; k--) {
 			const uint8_t *request = k ? r2 : r1;
 
@@ -1067,7 +1034,6 @@ test_helpers(void)
 		    one.result, one.answer.twice, two.result, two.answer.twice);
 	}
 
-	/* an indication: to its handler, decoded; from the handler a request may be sent */
 	{
 		static const uint8_t news[] = { 0x04, 0x33, 0x00, 0x78, 0x00, 0x07, 0x00, 0x10, 0x04, 0x00, 0xef, 0xbe, 0xad, 0xde };
 		static const uint8_t nobody[] = { 0x04, 0x00, 0x00, 0x99, 0x00, 0x00, 0x00 };
@@ -1084,15 +1050,14 @@ test_helpers(void)
 		check(router.sent == sent + 1, "the handler's own request did not go out");
 		seen.news_sends = false;
 		deliver(nobody, sizeof(nobody));
-		deliver(request_to_us, sizeof(request_to_us));          /* the same id, but a request: no handler is for that */
+		deliver(request_to_us, sizeof(request_to_us));
 		deliver(bad_news, sizeof(bad_news));
-		deliver(news, 5);                                       /* shorter than a header */
+		deliver(news, 5);
 		memcpy(huge, news, sizeof(news));
-		deliver(huge, sizeof(huge));                            /* more than the handle said it takes */
+		deliver(huge, sizeof(huge));
 		check(seen.news == 1, "a message that is no indication we know reached the handler (%u)", seen.news);
 	}
 
-	/* to another address; the router refusing; the service going away */
 	{
 		struct sockaddr_qrtr elsewhere = { .sq_family = AF_QIPCRTR, .sq_node = 9, .sq_port = 99 };
 
@@ -1111,13 +1076,12 @@ test_helpers(void)
 	check(seen.left == 1, "del_server is not told (%u)", seen.left);
 	router.server(router.context, false, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);
 	check(seen.left == 1, "the same server leaves twice");
-	/* a server new_server does not want is forgotten: its leaving is not told */
 	seen.answer = -EIO;
 	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT + 1);
 	router.server(router.context, false, 0x45, 1, 3, SERVER_NODE, SERVER_PORT + 1);
 	check(seen.arrived == 2 && seen.left == 1, "a refused server: arrived %u, left %u", seen.arrived, seen.left);
 	seen.answer = 0;
-	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);      /* (one left behind for release to free) */
+	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);
 
 	qmi_handle_release(&qmi);
 	check(router.closed == 1 && !router.open && qmi.sock == NULL, "release does not close the port");
@@ -1135,7 +1099,7 @@ test_helpers(void)
  * structures and its largest lengths.
  */
 static struct {
-	unsigned char file[20000];      /* the board file the host sends */
+	unsigned char file[20000];
 	unsigned char got[20000];
 	size_t got_length;
 	unsigned segments, requests[0x50];
@@ -1169,7 +1133,7 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 	firmware.requests[message]++;
 	n = (int)plain_reply(reply, data, 0, 0);
 	switch (message) {
-	case 0x20: {                    /* indication register */
+	case 0x20: {
 		static struct qmi_wlanfw_ind_register_req_msg_v01 req;
 		struct qmi_wlanfw_ind_register_resp_msg_v01 resp = { .fw_status_valid = 1, .fw_status = 0 };
 
@@ -1180,7 +1144,7 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 		    reply, sizeof(reply));
 		break;
 	}
-	case 0x34: {                    /* host capabilities */
+	case 0x34: {
 		static struct qmi_wlanfw_host_cap_req_msg_v01 req;
 
 		memset(&req, 0, sizeof(req));
@@ -1188,7 +1152,7 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 		    req.num_clients != 1 || !req.mem_cfg_mode_valid || req.m3_support != 0;
 		break;
 	}
-	case 0x24: {                    /* capabilities */
+	case 0x24: {
 		static struct qmi_wlanfw_cap_resp_msg_v01 resp;
 
 		memset(&resp, 0, sizeof(resp));
@@ -1209,7 +1173,7 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 		    sizeof(reply));
 		break;
 	}
-	case 0x4c: {                    /* device info: where the registers are */
+	case 0x4c: {
 		struct qmi_wlanfw_device_info_resp_msg_v01 resp = { .bar_addr = 0x17a00000, .bar_size = 0x200000, .bar_addr_valid = 1,
 			                                            .bar_size_valid = 1 };
 
@@ -1217,7 +1181,7 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 		    reply, sizeof(reply));
 		break;
 	}
-	case 0x25: {                    /* a piece of a file */
+	case 0x25: {
 		static struct qmi_wlanfw_bdf_download_req_msg_v01 req;
 
 		memset(&req, 0, sizeof(req));
@@ -1236,18 +1200,18 @@ firmware_peer(struct hakios_qrtr_port *port, const uint8_t *data, size_t length)
 		}
 		break;
 	}
-	case 0x22: {                    /* mode */
+	case 0x22: {
 		struct qmi_wlanfw_wlan_mode_req_msg_v01 req = { 0 };
 
 		firmware.bad |= hakios_qmi_decode(data, length, qmi_wlanfw_wlan_mode_req_msg_v01_ei, &req) < 0 || firmware.modes >= 4;
 		firmware.mode[firmware.modes++ & 3] = req.mode;
-		if (req.mode == 7) {            /* cold boot calibration: done after a while, then ready */
+		if (req.mode == 7) {
 			firmware_indicates(QMI_WLFW_COLD_BOOT_CAL_DONE_IND_V01, 30);
 			firmware_indicates(QMI_WLFW_FW_READY_IND_V01, 60);
 		}
 		break;
 	}
-	case 0x23: {                    /* configuration: the pipes */
+	case 0x23: {
 		static struct qmi_wlanfw_wlan_cfg_req_msg_v01 req;
 
 		memset(&req, 0, sizeof(req));
@@ -1399,7 +1363,6 @@ test_conversation(void)
 	router.server(router.context, true, 0x45, 1, 3, SERVER_NODE, SERVER_PORT);
 	check(host_waits(&host.server, 1000), "conversation: the server does not arrive");
 
-	/* indication register: fixed firmware memory, so no memory indications are asked for */
 	memset(&reg, 0, sizeof(reg));
 	reg.client_id_valid = 1;
 	reg.client_id = 0x4b4e454c;
@@ -1443,7 +1406,6 @@ test_conversation(void)
 	check(ret >= 0 && info.bar_addr_valid && info.bar_addr == 0x17a00000 && info.bar_size == ATH11K_QMI_DEVICE_BAR_SIZE,
 	    "conversation: device info (%d)", ret);
 
-	/* the board file, 6144 bytes at a time, as ath11k_qmi_load_file_target_mem() sends it */
 	while (left > 0) {
 		memset(&bdf, 0, sizeof(bdf));
 		bdf.valid = 1;
@@ -1477,7 +1439,7 @@ test_conversation(void)
 	check(longest == 6182 + QMI_HEADER_SIZE, "conversation: the longest datagram was %zu bytes, not the 6189 agreed", longest);
 
 	check(host_waits(&host.init_done, 2000), "conversation: no \"firmware init done\"");
-	mode.mode = 7;                          /* ATH11K_FIRMWARE_MODE_COLD_BOOT */
+	mode.mode = 7;
 	mode.hw_debug_valid = 1;
 	mode.hw_debug = 0;
 	ret = exchange(&qmi, 0x22, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, qmi_wlanfw_wlan_mode_req_msg_v01_ei, &mode,
@@ -1486,7 +1448,6 @@ test_conversation(void)
 	check(host_waits(&host.cal_done, 2000), "conversation: no \"cold boot calibration done\"");
 	check(host_waits(&host.ready, 2000), "conversation: no \"firmware ready\"");
 
-	/* the configuration: nine pipes, twenty services, as wcn6750's tables have them */
 	memset(&cfg, 0, sizeof(cfg));
 	strcpy(cfg.host_version, ATH11K_HOST_VERSION_STRING);
 	cfg.host_version_valid = 1;
@@ -1511,7 +1472,7 @@ test_conversation(void)
 	    qmi_wlanfw_wlan_cfg_resp_msg_v01_ei, &cfg_resp);
 	check(ret >= 0 && cfg_resp.resp.result == 0, "conversation: configuration (%d)", ret);
 
-	mode.mode = 0;                          /* ATH11K_FIRMWARE_MODE_NORMAL */
+	mode.mode = 0;
 	ret = exchange(&qmi, 0x22, QMI_WLANFW_WLAN_MODE_REQ_MSG_V01_MAX_LEN, qmi_wlanfw_wlan_mode_req_msg_v01_ei, &mode,
 	    qmi_wlanfw_wlan_mode_resp_msg_v01_ei, &mode_resp);
 	check(ret >= 0 && mode_resp.resp.result == 0 && firmware.modes == 2 && firmware.mode[0] == 7 && firmware.mode[1] == 0,
@@ -1527,7 +1488,7 @@ test_conversation(void)
 	hakios_qmi_set_transport(NULL);
 }
 
-#endif /* !NO_ATH11K */
+#endif
 
 int
 main(void)

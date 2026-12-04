@@ -47,7 +47,6 @@ print(const char *format, ...)
 {
 	va_list list;
 
-	/* (the loader's own format has %x and %d of 64 bits and %s: enough for the host's to show the text) */
 	va_start(list, format);
 	va_end(list);
 	snprintf(said + strlen(said), sizeof(said) - strlen(said), "%s", format);
@@ -75,7 +74,6 @@ memory_and_strings(void)
 {
 	static uint8_t from[300], to[320], expect[320];
 
-	/* every alignment of both ends and every length up to 260: the word-at-a-time path and its edges */
 	for (unsigned i = 0; i < sizeof(from); i++) {
 		from[i] = (uint8_t)(i * 7 + 1);
 	}
@@ -94,7 +92,7 @@ memory_and_strings(void)
 		}
 	}
 	memset(to, 0x11, sizeof(to));
-	loader_memset(to + 3, 0xabc, 17);       /* (the value is taken as a byte) */
+	loader_memset(to + 3, 0xabc, 17);
 	CHECK(to[2] == 0x11 && to[3] == 0xbc && to[19] == 0xbc && to[20] == 0x11, "memset writes 17 bytes and no more");
 	loader_memset(to, 0, 0);
 	CHECK(to[0] == 0x11, "... and none when asked for none");
@@ -129,10 +127,10 @@ walk(const uint8_t *at, const char *parent)
 		memcpy(s->name, at, 32);
 		s->name[32] = 0;
 		for (size_t i = strlen(s->name); i < 32; i++) {
-			bad_name += at[i] != 0;                 /* what follows the name in its field is zeros */
+			bad_name += at[i] != 0;
 		}
 		for (uint32_t i = length; i < padded; i++) {
-			bad_padding += at[36 + i] != 0;         /* ... and so is the value's padding */
+			bad_padding += at[36 + i] != 0;
 		}
 		s->length = length;
 		s->value = at + 36;
@@ -168,14 +166,14 @@ device_tree(void)
 	const uint8_t *end;
 	uint64_t big = 0x1122334455667788ULL;
 
-	memset(tree, 0xaa, sizeof(tree));       /* (memory as it is found: whatever was there) */
+	memset(tree, 0xaa, sizeof(tree));
 	dt_begin(&w, "device-tree");
 	dt_prop_u32(&w, "#address-cells", 2);
 	dt_prop_str(&w, "model", "a phone");
 	dt_begin(&w, "chosen");
 	dt_prop_str(&w, "darwin-board", "phone-cmd");
 	dt_prop_u64(&w, "ram-size", big);
-	dt_prop(&w, "seven", "1234567", 7);     /* (a value that is not a multiple of four) */
+	dt_prop(&w, "seven", "1234567", 7);
 	dt_prop(&w, "nothing", "", 0);
 	dt_begin(&w, "memory-map");
 	dt_prop_padded(&w, "a-thirty-one-letter-name-123456", "ab", 16);
@@ -273,14 +271,12 @@ clock_as_seconds(void)
 	table.rt = &runtime;
 	CHECK(firmware_epoch() == 0, "... nor one without the call");
 	runtime.get_time = get_time;
-	/* (what a calendar says for these moments) */
 	CHECK(epoch_of(2026, 11, 11, 12, 30, 45, 0x7ff) == 1794400245ULL, "a day in November: %llu", (unsigned long long)firmware_epoch());
 	CHECK(epoch_of(2024, 2, 29, 0, 0, 0, 0x7ff) == 1709164800ULL, "the 29th of February of a leap year");
 	CHECK(epoch_of(2024, 3, 1, 0, 0, 0, 0x7ff) == 1709251200ULL, "the day after it");
 	CHECK(epoch_of(2025, 1, 1, 0, 0, 0, 0x7ff) == 1735689600ULL, "the first day after a leap year");
 	CHECK(epoch_of(2028, 12, 31, 23, 59, 59, 0x7ff) == 1861919999ULL, "the last second of a leap year");
 	CHECK(epoch_of(2099, 1, 1, 0, 0, 0, 0x7ff) == 4070908800ULL, "the last year taken");
-	/* local time is UTC less the zone's minutes: 12:30 at +3 h is said with a zone of -180 */
 	CHECK(epoch_of(2026, 11, 11, 15, 30, 45, -180) == 1794400245ULL, "a clock that keeps local time, east of Greenwich");
 	CHECK(epoch_of(2026, 11, 11, 7, 30, 45, 300) == 1794400245ULL, "... and west of it");
 	CHECK(epoch_of(2026, 11, 11, 12, 30, 45, 0) == 1794400245ULL, "... and one that says it keeps UTC");
@@ -307,7 +303,6 @@ nvram(void)
 			break;
 		}
 	}
-	/* a CHRP header: signature, checksum, length in blocks of 16 bytes, a name of 12 */
 	for (unsigned at = 0; at <= 0x20; at += 0x20) {
 		unsigned sum = image[at];
 
@@ -321,7 +316,6 @@ nvram(void)
 	CHECK(image[0] == 0x5a && image[2] == 2 && image[3] == 0 && memcmp(image + 4, "nvram\0\0\0\0\0\0\0", 12) == 0, "Apple's header: two blocks, \"nvram\"");
 	CHECK(image[0x20] == 0x70 && (image[0x22] | image[0x23] << 8) == (NVRAM_BANK_SIZE - 0x20) / 16 && memcmp(image + 0x24, "common", 7) == 0,
 	    "the common partition takes the rest");
-	/* Adler-32 of everything after the checksum's own field */
 	for (unsigned i = 20; i < NVRAM_BANK_SIZE; i++) {
 		a = (a + image[i]) % 65521;
 		b = (b + a) % 65521;
@@ -383,7 +377,7 @@ payload(void)
 	entry("checkpoint", "17", 3);
 	entry("physbase", "a2000000", 9);
 	entry("rdres", "4c000000", 9);
-	entry("something", "new", 4);                   /* (an entry a newer packer adds is passed over) */
+	entry("something", "new", 4);
 	CHECK(parse_payload(&info, 1) == 1, "a payload is taken: %s", said);
 	CHECK(info.kernel == kernel && info.ramdisk == ramdisk && info.ramdisk_size == 9, "the kernel and the root image where they are");
 	CHECK(strcmp(info.cmdline, "debug=0x14e cpus=8 wifi=0") == 0, "the boot arguments: %s", info.cmdline);
@@ -401,7 +395,6 @@ payload(void)
 	CHECK(parse_payload(&info, 0) == 0 && info.kernel == NULL && info.cmdline[0] == 0, "what is not a payload is none");
 	CHECK(strstr(said, "no payload") != NULL, "and that is said");
 
-	/* the directory ends at an empty name, or where the header says */
 	payload_begin();
 	entry("kernel", "k", 2);
 	payload_next += sizeof(struct payload_entry);
@@ -423,7 +416,6 @@ packed(const char *directory, const char *arguments)
 	FILE *file;
 	size_t length;
 
-	/* (the packer is beside the loader: this file is workbench/loader_test.c of the same tree) */
 	snprintf(tools, sizeof(tools), "%s", __FILE__);
 	*strrchr(tools, '/') = 0;
 	snprintf(path, sizeof(path), "%s/payload.bin", directory);
@@ -432,7 +424,7 @@ packed(const char *directory, const char *arguments)
 	if (system(command) != 0 || (file = fopen(path, "rb")) == NULL) {
 		return 0;
 	}
-	memset(payload_area, 0xee, sizeof(payload_area));       /* (whatever was in memory before the payload) */
+	memset(payload_area, 0xee, sizeof(payload_area));
 	length = fread(payload_area, 1, sizeof(payload_area), file);
 	fclose(file);
 	said[0] = 0;
@@ -490,7 +482,6 @@ unit(void)
 	    memcmp(a.wifi_address, "\x2e\x2c\x55\x46\x7d\x6d", 6) == 0, "what tools/identity.py says of this seed (workbench/identity_test.py)");
 	CHECK(strcmp(a.serial, c.serial) != 0 && a.ecid != c.ecid && memcmp(a.wifi_address, c.wifi_address, 6) != 0 &&
 	    memcmp(a.manifest_hash, c.manifest_hash, 48) != 0, "another seed, another identity");
-	/* serial numbers of many seeds: no two alike, and every character of the alphabet in use */
 	{
 		static char seen[2000][11];
 		unsigned used[34] = { 0 }, same = 0;
@@ -510,7 +501,6 @@ unit(void)
 			CHECK(used[k] > 300 && used[k] < 900, "character %c, %u times in 20000", alphabet[k], used[k]);
 		}
 	}
-	/* the seed among the boot arguments */
 	CHECK(unit_seed_from_args("rd=md0 identity=00112233AABBccdd debug=1", &seed) == 1 && seed == 0x00112233aabbccddULL,
 	    "identity= read: %llx", (unsigned long long)seed);
 	CHECK(unit_seed_from_args("identity=0011223344556677", &seed) == 1 && seed == 0x0011223344556677ULL, "at the start");

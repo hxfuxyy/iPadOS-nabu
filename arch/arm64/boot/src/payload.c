@@ -12,7 +12,7 @@ struct payload_info {
 	const char *cmdline;
 	uint64_t checkpoint;
 	uint64_t forced_base;
-	uint64_t resident_rd;           /* size of a root image the host put at the resident address */
+	uint64_t resident_rd;
 	int usb_mode;
 	int autoboot;
 };
@@ -53,22 +53,22 @@ parse_payload(struct payload_info *pi, int verbose)
 			print("payload entry '%s' size %x\n", e->name, (uint64_t)e->size);
 		}
 		if (str_eq(e->name, "ramdisk")) {
-			pi->ramdisk = p + sizeof(*e);             /* becomes /dev/md0, the root device */
+			pi->ramdisk = p + sizeof(*e);
 			pi->ramdisk_size = e->size;
 		} else if (str_eq(e->name, "kernel")) {
 			pi->kernel = p + sizeof(*e);
 		} else if (str_eq(e->name, "cmdline")) {
 			pi->cmdline = text;
 		} else if (str_eq(e->name, "physbase")) {
-			pi->forced_base = parse_number(text, 16); /* testing aid; must be free RAM */
+			pi->forced_base = parse_number(text, 16);
 		} else if (str_eq(e->name, "rdres")) {
-			pi->resident_rd = parse_number(text, 16); /* resident root image address; see RESIDENT_RD_OFFSET */
+			pi->resident_rd = parse_number(text, 16);
 		} else if (str_eq(e->name, "checkpoint")) {
-			pi->checkpoint = parse_number(text, 10);  /* where the kernel should stop and come back */
+			pi->checkpoint = parse_number(text, 10);
 		} else if (str_eq(e->name, "usb")) {
-			pi->usb_mode = 1;                         /* stay in the loader and take commands over USB */
+			pi->usb_mode = 1;
 		} else if (str_eq(e->name, "usb-autoboot")) {
-			pi->usb_mode = pi->autoboot = 1;          /* USB is optional; the embedded kernel starts now */
+			pi->usb_mode = pi->autoboot = 1;
 		}
 		p += sizeof(*e) + ((e->size + 15) & ~15u);
 	}

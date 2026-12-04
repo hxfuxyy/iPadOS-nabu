@@ -68,7 +68,7 @@ adreno_a640_core_match(const uint32_t *smr, const uint32_t *s2cr, uint32_t count
 
 struct a640_zap_layout {
 	uint32_t count, span;
-	uint64_t base; /* subtract from ELF paddr to obtain offset in reserved memory */
+	uint64_t base;
 	bool relocate;
 };
 
@@ -77,7 +77,7 @@ adreno_a630_sqe_valid(const uint8_t *file, uint64_t size)
 {
 	uint32_t version, patch;
 	if (file == NULL || size < 16 || size > 0x40000 || (size & 3)) { return false; }
-	/* Skip the file header, just as adreno_fw_create_bo does. */
+
 	memcpy(&version, file + 4, 4);
 	memcpy(&patch, file + 12, 4);
 	return (version & 0xfff) >= 0x190 || ((version & 0xf) == 0xa && (patch & 0xf) >= 1);

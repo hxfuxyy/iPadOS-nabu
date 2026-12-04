@@ -84,7 +84,7 @@
 #include <sys/systm.h>
 #include <sys/board/audio.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 
 #include "kernel.h"
 #include "smmu.h"
@@ -98,7 +98,7 @@ extern lck_mtx_t hakios_smmu_lock;
 extern int hakios_orientation_get(void);
 
 static LCK_GRP_DECLARE(sound_lock_group, "hakios-sound");
-static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);  /* the path being set up or taken down */
+static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);
 
 static uint32_t level, seconds = 3, below = 240, pause_ms = 1000, gain = HAKIOS_GUARD_MAX_GAIN;
 static uint32_t guard_as = UINT32_MAX;  /* boot-arg sound_guard_as=N: the guard reckons the amplifiers at most N under (a test) */
@@ -416,9 +416,9 @@ cs35l41_restore_reset(void)
 #define TDM_PINS                4
 static struct {
 	unsigned pin;
-	char name[32];                  /* "gpioN (bit clock)" */
+	char name[32];
 	const char *what;
-	uint32_t cfg, io;               /* without the function, which is the board's */
+	uint32_t cfg, io;
 } tdm_pins[TDM_PINS] = {
 	{ .what = "bit clock", .cfg = CFG_8MA | CFG_OUTPUT, .io = 2 },
 	{ .what = "frame sync", .cfg = CFG_8MA | CFG_OUTPUT, .io = 2 },
@@ -568,10 +568,10 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
  */
 #define TDM                     (cirrus ? 3u : (uint32_t)hakios_board()->speaker.tdm)
 #define PORT                    (0x9000u + 0x10u * TDM)
-#define GROUP                   (PORT + 0x100u)                 /* *_TDM_RX */
-#define GROUP_OTHER_PORT        (PORT + 2u)                     /* *_TDM_RX_1 */
+#define GROUP                   (PORT + 0x100u)
+#define GROUP_OTHER_PORT        (PORT + 2u)
 #define PORT_INVALID            0xffff
-#define CLOCK_TDM_IBIT          (0x200u + 2u * TDM)             /* Q6AFE_LPASS_CLK_ID_*_TDM_IBIT */
+#define CLOCK_TDM_IBIT          (0x200u + 2u * TDM)
 #define CLOCK_INVERT_COUPLE_NO  4
 #define RATE                    48000
 #define SLOTS                   (cirrus ? 8 : 2)
@@ -625,7 +625,7 @@ afe_service_param(const char *what, uint32_t module, uint32_t param, const void 
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
 	bzero(packet, sizeof(packet));
-	head[0] = (uint32_t)sizeof(*p) + size;          /* payload size; address 0 and handle 0: in band */
+	head[0] = (uint32_t)sizeof(*p) + size;
 	p->module = module;
 	p->param = param;
 	p->size = size;
@@ -725,32 +725,32 @@ afe_off(void)
 
 /* ---- the DSP's view of our memory: stream 0x1801 of the SMMU ------------------------------------------- */
 
-static struct block apps_smmu = { "apps smmu", 0, 0x2000 };     /* where: the SoC file's smmu { }, at the start */
-static struct block apps_smmu_second = { "apps smmu", 0, 0x1000 };              /* the second page: a word per context */
+static struct block apps_smmu = { "apps smmu", 0, 0x2000 };
+static struct block apps_smmu_second = { "apps smmu", 0, 0x1000 };
 static struct block apps_smmu_context = { "apps smmu, the audio context", 0, 0x1000 };
 #define SMMU_SCTLR_ON           (1u << 0 | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 8 | 1u << 12)
 #define PTE_ADDRESS             0x0000fffffffff000ull
-#define AUDIO_PTE               (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)       /* as board/wifi.c's */
+#define AUDIO_PTE               (3ull | 1ull << 6 | 2ull << 8 | 1ull << 10 | 1ull << 11)
 
-#define AUDIO_STREAM            (hakios_board()->smmu.audio_stream[0])     /* the SoC file's smmu { } */
+#define AUDIO_STREAM            (hakios_board()->smmu.audio_stream[0])
 #define AUDIO_STREAM_MASK       (hakios_board()->smmu.audio_stream[1])
-#define AUDIO_ADDRESSES         0x10000000ull   /* dt: qcom,iommu-dma-addr-pool of qcom,msm-audio-ion */
-#define AUDIO_STREAM_BITS       ((uint64_t)(AUDIO_STREAM & 0xf) << 32)    /* the stream's low bits, where the DSP takes them from */
+#define AUDIO_ADDRESSES         0x10000000ull
+#define AUDIO_STREAM_BITS       ((uint64_t)(AUDIO_STREAM & 0xf) << 32)
 
 #define PERIODS                 8
-#define PERIOD_FRAMES           (cirrus ? 480 : 960)  /* 10 ms quad or 20 ms stereo */
+#define PERIOD_FRAMES           (cirrus ? 480 : 960)
 #define PERIOD_BYTES            (960 * 2 * sizeof(int16_t))
-#define BUFFER_BYTES            (PERIODS * 4096)        /* a page each */
-#define MIC_BYTES               (16 * 4096)             /* the microphones' (board/mic.c), behind the periods */
+#define BUFFER_BYTES            (PERIODS * 4096)
+#define MIC_BYTES               (16 * 4096)
 #define SHARED_BYTES            (BUFFER_BYTES + MIC_BYTES)
 
 static struct {
-	bool found, on, passed;         /* passed: the boot chain lets the stream through untranslated */
+	bool found, on, passed;
 	uint32_t page, pages, match, context, old_smr, old_s2cr, old_sctlr;
-	vm_offset_t tables;             /* three of 4K: the root, one of the second level, one of the third */
+	vm_offset_t tables;
 } space;
-static vm_offset_t buffer;              /* BUFFER_BYTES of ours, the periods (and MIC_BYTES behind them: the microphones') */
-static uint64_t buffer_address;         /* as the DSP is to know it */
+static vm_offset_t buffer;
+static uint64_t buffer_address;
 
 static bool
 space_find(void)
@@ -1009,16 +1009,16 @@ hakios_audio_dsp_memory_put(void)
 #define ASM_SHMEM_4K_POOL                       3
 #define SESSION                                 1
 #define STREAM_PORT                             (SESSION << 8 | 1)
-#define WRITE_TOKEN                             0x80000000u     /* | the period: what a write's "done" carries back */
+#define WRITE_TOKEN                             0x80000000u
 #define PCM_CHANNEL_FL                          1
 #define PCM_CHANNEL_FR                          2
 #define PCM_CHANNEL_LS                          4
 #define PCM_CHANNEL_RS                          5
 
-static volatile bool stopping;          /* the run is ending: whatever plays stops */
+static volatile bool stopping;
 static bool mapped, copp_open, stream_open;
 static uint32_t map_handle, copp;
-static volatile uint32_t returned;      /* the periods the DSP has said it is done with (a bit each) */
+static volatile uint32_t returned;
 static volatile uint32_t written_done, underflows, write_errors;
 
 /* The DSP's events: the "done" of every write, and underflows. On the link's thread. */
@@ -1039,7 +1039,6 @@ events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token,
 		return true;
 	}
 	if (opcode == APR_BASIC_RSP_RESULT && (token & WRITE_TOKEN)) {
-		/* (a write the DSP refused outright: it answers it as a command) */
 		OSIncrementAtomic((volatile SInt32 *)&write_errors);
 		OSIncrementAtomic((volatile SInt32 *)&written_done);
 		OSBitOrAtomic(1u << (token & 31), &returned);
@@ -1111,7 +1110,7 @@ stream_on(void)
 		return false;
 	}
 	copp_open = true;
-	copp = answer.words[1] & 0xffff;        /* (the upper half is reserved) */
+	copp = answer.words[1] & 0xffff;
 	route.copp[0] = (uint16_t)copp;
 	say("sound: the device path is open: COPP %u\n", copp);
 	if (!command("the stream, opened for writing: 16-bit linear PCM, no processing", APR_SVC_ASM, STREAM_PORT,
@@ -1168,7 +1167,7 @@ period_fill(unsigned period, bool silent)
 			samples[PLAYBACK_CHANNELS * frame + channel] = sample;
 		}
 	}
-	/* the DSP reads memory, not our caches */
+
 	hakios_cache_clean((uintptr_t)samples, (uintptr_t)samples + PERIOD_BYTES);
 }
 
@@ -1277,16 +1276,16 @@ play(uint32_t ms, bool amplifiers)
  * (and fades them in to sound_below) when a write is not silence, and stops them after three
  * seconds of silence or no writes.
  */
-#define RING_FRAMES             32768           /* 0.68 s; a power of two, the indices run on and wrap */
-#define SILENCE                 8               /* samples no larger than this are silence (as board/audio.c's) */
+#define RING_FRAMES             32768
+#define SILENCE                 8
 #define QUIET_BEFORE_OFF_US     3000000ull
 
 static int16_t ring[RING_FRAMES * 2];
-static volatile uint32_t ring_head, ring_tail;  /* frames: written by the sink, taken by the feeder */
-static volatile uint64_t last_sound_us;         /* when the latest write that was not silence came */
+static volatile uint32_t ring_head, ring_tail;
+static volatile uint64_t last_sound_us;
 static volatile bool feeder_runs, watcher_runs;
 static uint64_t fed_frames, silent_frames, darwin_frames;
-static volatile uint32_t darwin_peak;              /* the largest sample since the amplifiers last started */
+static volatile uint32_t darwin_peak;
 
 /* From the writer's thread, under board/audio.c's lock: never waits. */
 static uint32_t
@@ -1315,8 +1314,8 @@ darwin_sink(const int16_t *frames, uint32_t count)
 	return taken;
 }
 
-static uint32_t guard_periods;                  /* periods through the guard */
-static volatile bool guard_on;                  /* the amplifiers are on: what the guard lets through is heard */
+static uint32_t guard_periods;
+static volatile bool guard_on;
 
 /* tenths of a dB as text: "-5.7" */
 static const char *
@@ -1337,7 +1336,7 @@ guard_say(const char *when, bool quiet)
 	if (r.blocks == 0 || quiet) {
 		return;
 	}
-	/* (levels at the speakers: dB under a full-scale square wave at Android's level; gains in dB) */
+
 	say("sound: the guard%s: peaks in %u, out %u (of 32768); gain now %s dB, least %s dB, held down by the 0.2 s/3 s/60 s "
 	    "averages in %u/%u/%u of %u periods; peaks limited in %u frames (by %s dB at most); averages %s/%s/%s dB\n",
 	    when, r.peak_in, r.peak_out, db_text(t[0], hakios_guard_decibels(r.gain * r.gain >> 30)),
@@ -1364,7 +1363,7 @@ period_fill_darwin(unsigned period)
 	ring_tail = tail + n;
 	fed_frames += n;
 	silent_frames += PERIOD_FRAMES - n;
-	/* the guard, on every period, silence too: its filter and its averages go on (board/guard.c) */
+
 	hakios_guard_process(samples, PERIOD_FRAMES);
 	if (n != 0 && hakios_audio_recording_fed()) {
 		hakios_audio_record_fed(samples, n);
@@ -1373,22 +1372,21 @@ period_fill_darwin(unsigned period)
 		int orient = hakios_orientation_get();
 		for (unsigned i = PERIOD_FRAMES; i-- > 0;) {
 			int16_t left = samples[2 * i], right = samples[2 * i + 1];
-			/* Slot order: [0]=TR, [1]=BR, [2]=TL, [3]=BL (portrait frame).
-			 * Rotate stereo pairs to match physical left/right like iPad. */
+
 			switch (orient) {
-			case 1: /* landscape left (90 CCW): TR+TL left, BR+BL right */
+			case 1:
 				samples[4 * i] = samples[4 * i + 2] = left;
 				samples[4 * i + 1] = samples[4 * i + 3] = right;
 				break;
-			case 2: /* portrait upside-down (180): TR+BR left, TL+BL right */
+			case 2:
 				samples[4 * i] = samples[4 * i + 1] = left;
 				samples[4 * i + 2] = samples[4 * i + 3] = right;
 				break;
-			case 3: /* landscape right (90 CW): BR+BL left, TR+TL right */
+			case 3:
 				samples[4 * i + 1] = samples[4 * i + 3] = left;
 				samples[4 * i] = samples[4 * i + 2] = right;
 				break;
-			default: /* portrait upright (0) or unknown (-1): TL+BL left, TR+BR right */
+			default:
 				samples[4 * i] = samples[4 * i + 1] = right;
 				samples[4 * i + 2] = samples[4 * i + 3] = left;
 				break;
@@ -1415,7 +1413,7 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 		static bool was_on;
 
 		if (guard_on && !was_on) {
-			guard_say("", true);    /* (what it did to the silence meanwhile is of no interest) */
+			guard_say("", true);
 			guard_periods = 0;
 		} else if (was_on && !guard_on) {
 			guard_say(" until the amplifiers stopped", false);
@@ -1484,7 +1482,7 @@ watch(void)
 	uint64_t last_look = 0, last_monitor = 0;
 	uint32_t starts = 0, changes = 0, generation = 0, extra = 0, monitor = 0, monitor_looks = 0;
 
-	guard_level(below);                     /* (from the first sample on: see guard_off()) */
+	guard_level(below);
 
 	while (!stopping) {
 		uint64_t now = now_us(), sounded = last_sound_us;
@@ -1528,7 +1526,7 @@ watch(void)
 				last_look = now_us();
 				last_monitor = 0;
 				monitor_looks = 0;
-				/* (what is written now is heard after the periods already queued at the DSP: PERIODS x 20 ms) */
+
 				say("sound: the amplifiers are up %llu ms after the first write that was not silence; that write reaches "
 				    "them %u ms after it was made, behind the periods queued at the DSP\n", (last_look - sounded) / 1000,
 				    PERIODS * PERIOD_FRAMES / 48);
@@ -1547,7 +1545,6 @@ watch(void)
 				on = false;
 				given_up = true;
 			} else if (now - last_monitor >= 1000000) {
-				/* the amplifiers' temperature and the battery as they see it, every second: a reduction if Android's table asks for one */
 				uint32_t wanted;
 
 				last_monitor = now;
@@ -1716,13 +1713,12 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		thread_terminate(current_thread());
 	}
 	if (level >= 3) {
-		/* the clock runs (the port is started, the stream as well): the amplifiers can lock to it */
 		announce("the amplifiers, set up from Android's Music profile, then started at the lowest volume");
 		if (!hakios_speaker_prepare(acf, acf_size) || !speaker_start()) {
 			goto out;
 		}
 	}
-	/* (the amplifiers are faded in before the tone begins: they fade in on silence, and the tone starts at that level) */
+
 	if (level >= 3 && !speaker_volume(below, 50)) {
 		goto out;
 	}
@@ -1759,7 +1755,6 @@ hakios_sound_dsp_up(void)
 		return;
 	}
 	if (!cirrus && !hakios_board_has(HAKIOS_HAS_SPEAKER_AW88261)) {
-		/* what the DSP is told here is for those amplifiers and their wiring */
 		say("sound: disabled: this board's board.dts lists no \"speaker-aw88261\"\n");
 		level = 0;
 		return;
@@ -1797,7 +1792,7 @@ hakios_sound_dsp_up(void)
 	}
 	hakios_guard_configure(true, gain);
 	if ((cirrus || (level >= 2 && level <= 3)) && seconds > 3) {
-		seconds = 3;            /* the test tone: three seconds at most */
+		seconds = 3;
 	}
 	running = true;
 	if (kernel_thread_start(sound_thread, NULL, &thread) != KERN_SUCCESS) {

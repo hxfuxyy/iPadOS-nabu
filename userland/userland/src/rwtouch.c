@@ -64,7 +64,7 @@ button(uint32_t which, int ms)
 	write(device, &t, sizeof(t));
 }
 
-#define SAMPLE_MS       8               /* a sample every so many milliseconds: what the touch screen gives */
+#define SAMPLE_MS       8
 
 static mach_timebase_info_data_t timebase;
 
@@ -93,11 +93,6 @@ drag(double x0, double y0, double x1, double y1, int ms, int hold, int grab)
 	uint64_t start, total_us = (uint64_t)(ms > 0 ? ms : 1) * 1000;
 
 	post(HAKIOS_TOUCH_DOWN, x0, y0);
-	/*
-	 * grab: stay where the finger landed before moving at all. An icon of the home screen is
-	 * picked up by a long press and only then dragged, and it has to be one touch throughout --
-	 * a press that ends puts up the icon's menu instead.
-	 */
 	for (int waited = 0; waited < grab; waited += 100) {
 		usleep(100000);
 		post(HAKIOS_TOUCH_MOVE, x0, y0);
@@ -118,7 +113,6 @@ drag(double x0, double y0, double x1, double y1, int ms, int hold, int grab)
 	}
 	usleep(16000);
 	if (hold > 0) {
-		/* (a sample now and then, as a finger that stays still still gives) */
 		for (int waited = 0; waited < hold; waited += 100) {
 			usleep(100000);
 			post(HAKIOS_TOUCH_MOVE, x1, y1);
@@ -153,7 +147,6 @@ zigzag(double x, double y0, double y1, int ms, int times, int step_ms)
 int
 main(int argc, char **argv)
 {
-	/* a gesture is a matter of timing: do not let the rest of a busy system stretch it */
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	mach_timebase_info(&timebase);
 	device = open(HAKIOS_TOUCH_DEVICE, O_RDWR);

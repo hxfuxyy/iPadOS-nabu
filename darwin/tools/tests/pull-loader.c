@@ -88,10 +88,10 @@ int main(void) {
     pull_command("oem pull stage", 1);
     assert(!strcmp(reply,"OKAY") && staged_len == HK_PULL_MAX && (uintptr_t)staged_data == shared.buffer_pa);
     assert(flushed_start == shared.buffer_pa && flushed_end == shared.buffer_pa + HK_PULL_MAX);
-    pull_command("oem pull stage", 1); assert(!strcmp(reply,"OKAY")); /* retry stable data */
+    pull_command("oem pull stage", 1); assert(!strcmp(reply,"OKAY"));
     pull_command("oem pull request /next", 1);
     assert(!strcmp(reply,"OKAY") && shared.ask.id == 2 && !staged_len && !staged_data);
-    pull_command("oem pull stage", 1); assert(!strcmp(reply,"FAIL")); /* stale READY */
+    pull_command("oem pull stage", 1); assert(!strcmp(reply,"FAIL"));
     shared.answer = (struct hk_pull_answer){2, HK_PULL_ERROR, 123, 5};
     pull_command("oem pull status", 1); assert(!strcmp(reply,"OKAY"));
     pull_command("oem pull stage", 1); assert(!strcmp(reply,"FAIL"));

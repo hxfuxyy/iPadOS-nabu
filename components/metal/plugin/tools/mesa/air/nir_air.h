@@ -29,8 +29,8 @@ typedef struct nir_shader_compiler_options nir_shader_compiler_options;
 
 struct air_metallib_function {
    const char *name;
-   int type;               /* the container's TYPE tag, see air_metallib_type_name() */
-   const void *bitcode;    /* the module, still in its 0x0B17C0DE wrapper */
+   int type;
+   const void *bitcode;
    size_t bitcode_size;
 };
 
@@ -47,12 +47,12 @@ const char *air_metallib_type_name(int type);
 /* -- what the translated shader expects of the runtime ---------------------- */
 
 enum air_resource_kind {
-   AIR_RESOURCE_CONSTANT_BUFFER,    /* UBO at .index */
-   AIR_RESOURCE_DEVICE_BUFFER,      /* SSBO at .index */
-   AIR_RESOURCE_THREADGROUP_BUFFER, /* sized at dispatch */
-   AIR_RESOURCE_TEXTURE,            /* sampler view at .index */
-   AIR_RESOURCE_IMAGE,              /* storage image at .index */
-   AIR_RESOURCE_SAMPLER,            /* sampler state at .index */
+   AIR_RESOURCE_CONSTANT_BUFFER,
+   AIR_RESOURCE_DEVICE_BUFFER,
+   AIR_RESOURCE_THREADGROUP_BUFFER,
+   AIR_RESOURCE_TEXTURE,
+   AIR_RESOURCE_IMAGE,
+   AIR_RESOURCE_SAMPLER,
 };
 
 /* Metal's `constexpr sampler`, as the 64-bit word a shader carries encodes it.
@@ -79,35 +79,35 @@ enum air_resource_kind {
  * not land on.
  */
 enum air_sampler_address {
-   AIR_SAMPLER_CLAMP_TO_ZERO = 0,   /* transparent black, and not a border colour */
-   AIR_SAMPLER_CLAMP_TO_EDGE = 1,   /* the default */
+   AIR_SAMPLER_CLAMP_TO_ZERO = 0,
+   AIR_SAMPLER_CLAMP_TO_EDGE = 1,
    AIR_SAMPLER_REPEAT = 2,
    AIR_SAMPLER_MIRRORED_REPEAT = 3,
    AIR_SAMPLER_CLAMP_TO_BORDER = 4,
 };
 
 enum air_sampler_filter {
-   AIR_SAMPLER_NEAREST = 0,         /* the default */
+   AIR_SAMPLER_NEAREST = 0,
    AIR_SAMPLER_LINEAR = 1,
    AIR_SAMPLER_BICUBIC = 2,
 };
 
 enum air_sampler_mip_filter {
-   AIR_SAMPLER_MIP_NONE = 0,        /* the default */
+   AIR_SAMPLER_MIP_NONE = 0,
    AIR_SAMPLER_MIP_NEAREST = 1,
    AIR_SAMPLER_MIP_LINEAR = 2,
 };
 
 struct air_sampler_state {
-   enum air_sampler_address address[3];   /* s, t, r */
+   enum air_sampler_address address[3];
    enum air_sampler_filter mag_filter, min_filter;
    enum air_sampler_mip_filter mip_filter;
-   bool pixel_coord;              /* coord::pixel; the default is normalized */
+   bool pixel_coord;
    unsigned compare_func;
-   unsigned max_anisotropy;       /* 1 to 16 */
-   uint16_t lod_min, lod_max;     /* halves, as their bits */
+   unsigned max_anisotropy;
+   uint16_t lod_min, lod_max;
    unsigned border_color;
-   unsigned reduction;            /* AGX does not read this field */
+   unsigned reduction;
 };
 
 /* HOW MANY TEXTURE SLOTS A SHADER MAY REACH, and it is freedreno's number and
@@ -128,10 +128,8 @@ struct air_sampler_state {
 
 struct air_resource {
    enum air_resource_kind kind;
-   unsigned index;   /* Metal's [[buffer(n)]], [[texture(n)]], [[sampler(n)]] --
-                      * EXCEPT for an argument-buffer member, where it is the
-                      * index this frontend allocated: see argbuf_set below */
-   unsigned size;    /* air.buffer_size when given, else 0 */
+   unsigned index;
+   unsigned size;
    bool read, write;
 
    /* Whether the TRANSLATED SHADER stores through this binding -- a different
@@ -195,8 +193,8 @@ struct air_resource {
     */
    bool null_texture;
 
-   unsigned param;   /* the entry point's parameter; ~0u for an inline sampler */
-   const char *name; /* air.arg_name */
+   unsigned param;
+   const char *name;
    const char *type_name;
 
    /* A sampler the shader declares itself (Metal's constexpr sampler) rather
@@ -205,8 +203,8 @@ struct air_resource {
     * samplers. The word's layout is not decoded yet -- see components/metal/docs/air.md.
     */
    bool inline_sampler;
-   uint64_t sampler_state;         /* the word itself, for a runtime that wants it raw */
-   struct air_sampler_state sampler;  /* ... and decoded */
+   uint64_t sampler_state;
+   struct air_sampler_state sampler;
 
    /* Metal's `[[raster_order_group(n)]]` on this resource: accesses to it from
     * overlapping fragments happen in rasterization order. -1 when the shader
@@ -259,8 +257,8 @@ struct air_argbuf_set {
 };
 
 struct air_varying {
-   const char *name;  /* the AIR name that links vertex to fragment */
-   unsigned slot;     /* gl_varying_slot assigned by the translator */
+   const char *name;
+   unsigned slot;
    unsigned components;
    bool flat, centroid, sample, no_perspective;
 };
@@ -274,9 +272,9 @@ struct air_varying {
  * checks.
  */
 enum air_attribute_base_type {
-   AIR_ATTRIB_FLOAT,   /* `float`, `half` */
-   AIR_ATTRIB_INT,     /* `char`, `short`, `int` -- and the fallback with no type name */
-   AIR_ATTRIB_UINT,    /* `uchar`, `ushort`, `uint` */
+   AIR_ATTRIB_FLOAT,
+   AIR_ATTRIB_INT,
+   AIR_ATTRIB_UINT,
 };
 
 /* One member of a vertex function's `[[stage_in]]` struct: Metal's
@@ -291,9 +289,9 @@ enum air_attribute_base_type {
  * which indices it reads and what it wants each to be.
  */
 struct air_vertex_attribute {
-   unsigned index;        /* Metal's `[[attribute(n)]]`, `air.location_index` */
-   unsigned location;     /* VERT_ATTRIB_GENERIC0 + index, the NIR input's location */
-   unsigned components;   /* 1 to 4 */
+   unsigned index;
+   unsigned location;
+   unsigned components;
 
    /* The NIR input's driver_location, and the one field here a runtime cannot
     * do without: Gallium matches vertex elements to shader inputs BY POSITION,
@@ -319,8 +317,8 @@ struct air_vertex_attribute {
    unsigned bit_size;
    enum air_attribute_base_type base_type;
 
-   const char *name;      /* air.arg_name */
-   const char *type_name; /* air.arg_type_name: "float4", "half4", "uchar4" ... */
+   const char *name;
+   const char *type_name;
 
    /* False when Apple's metadata marks the parameter `air.arg_unused`: the
     * attribute is in the shader's interface and nothing reads it, so there is
@@ -344,7 +342,7 @@ struct air_vertex_attribute {
 };
 
 struct air_shader_info {
-   gl_shader_stage stage;     /* MESA_SHADER_NONE for an air.visible function */
+   gl_shader_stage stage;
    const char *entry_point;
    unsigned num_resources;
    struct air_resource *resources;
@@ -352,7 +350,7 @@ struct air_shader_info {
    struct air_argbuf_data *argbuf_data;
    unsigned num_argbuf_sets;
    struct air_argbuf_set *argbuf_sets;
-   unsigned num_varyings;     /* vertex outputs or fragment inputs */
+   unsigned num_varyings;
    struct air_varying *varyings;
 
    /* The `[[stage_in]]` members of a vertex function, in the order AIR lists
@@ -414,7 +412,7 @@ struct air_shader_info {
    unsigned num_notes;
    const char **notes;
 
-   unsigned threadgroup_bytes; /* static threadgroup memory */
+   unsigned threadgroup_bytes;
 
    /* A [[threadgroup(0)]] argument, sized by the encoder (setThreadgroupMemoryLength:):
     * it starts at threadgroup_arg_base bytes, past the static arrays, so the runtime
@@ -432,8 +430,8 @@ struct air_sampler_state air_decode_sampler_state(uint64_t word);
 /* -- the translator --------------------------------------------------------- */
 
 struct air_constant_value {
-   unsigned index;     /* the function constant's index */
-   uint64_t bits;      /* its value, as the bits of its type */
+   unsigned index;
+   uint64_t bits;
 
    /*
     * Whether the PIPELINE actually supplied that value, which is not the same question
@@ -478,12 +476,12 @@ struct air_constant_value {
  * stitching ABI, before any of it is built").
  */
 enum air_stitch_arg_kind {
-   AIR_STITCH_NODE,            /* another node's result; index is the node */
-   AIR_STITCH_INPUT,           /* the stitched function's own argument i */
-   AIR_STITCH_TEXTURE,         /* a texture bound at index */
-   AIR_STITCH_SAMPLER,         /* a sampler bound at index */
-   AIR_STITCH_BUFFER,          /* a constant buffer bound at index */
-   AIR_STITCH_GRID_POSITION,   /* thread_position_in_grid */
+   AIR_STITCH_NODE,
+   AIR_STITCH_INPUT,
+   AIR_STITCH_TEXTURE,
+   AIR_STITCH_SAMPLER,
+   AIR_STITCH_BUFFER,
+   AIR_STITCH_GRID_POSITION,
 };
 
 struct air_stitch_arg {
@@ -492,16 +490,16 @@ struct air_stitch_arg {
 };
 
 struct air_stitch_node {
-   const char *function;                 /* the air.visible function this node calls */
+   const char *function;
    unsigned num_args;
    const struct air_stitch_arg *args;
 };
 
 struct air_stitch_graph {
-   const char *name;                     /* the stitched function's name */
+   const char *name;
    unsigned num_nodes;
-   const struct air_stitch_node *nodes;  /* in dependency order */
-   unsigned output_node;                 /* whose result the function returns */
+   const struct air_stitch_node *nodes;
+   unsigned output_node;
 };
 
 /* One function available to a graph: a module of the library, by name. The
@@ -624,4 +622,4 @@ int air_module_stage(void *mem_ctx, const void *bitcode, size_t size, const char
 }
 #endif
 
-#endif /* NIR_AIR_H */
+#endif

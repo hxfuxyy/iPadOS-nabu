@@ -104,7 +104,7 @@ os_wake(__unused struct os_lock *l, void *what)
 
 #define os_log(...)     printf(__VA_ARGS__)
 
-#else /* a program on the machine that builds this: the tests */
+#else
 
 #include <errno.h>
 #include <pthread.h>
@@ -171,7 +171,7 @@ os_wait(struct os_lock *l, void *what, uint64_t ms)
 {
 	struct timespec until;
 
-	(void)what;                     /* one condition for all: whoever is woken looks again */
+	(void)what;
 	clock_gettime(CLOCK_REALTIME, &until);
 	until.tv_sec += (time_t)(ms / 1000);
 	until.tv_nsec += (long)(ms % 1000) * 1000000;
@@ -333,7 +333,7 @@ encode_value(struct writer *w, const struct qmi_elem_info *e, const uint8_t *fro
 		size_t length = strnlen((const char *)from, e->elem_len);
 
 		if (length >= e->elem_len) {
-			return -EINVAL;                 /* no zero in the buffer */
+			return -EINVAL;
 		}
 		if (!top && !put_number(w, length, e->elem_len <= 255 ? 1 : 2)) {
 			return -EMSGSIZE;
@@ -365,7 +365,7 @@ encode_counted(struct writer *w, const struct qmi_elem_info **e, const uint8_t *
 	} else if ((*e)->array_type == STATIC_ARRAY) {
 		count = (*e)->elem_len;
 	} else if ((*e)->array_type != NO_ARRAY) {
-		return -EINVAL;                         /* a variable array nothing counts */
+		return -EINVAL;
 	}
 	return encode_value(w, *e, structure + (*e)->offset, count, top);
 }
@@ -401,7 +401,6 @@ hakios_qmi_encode(uint8_t type, uint16_t message, uint16_t transaction, const st
 
 		if (e->data_type == QMI_OPT_FLAG) {
 			if (!load((const uint8_t *)structure + e->offset, 1)) {
-				/* not there: on to the next element of another TLV */
 				while (e[1].data_type != QMI_EOTI && e[1].tlv_type == tlv_type) {
 					e++;
 				}
@@ -468,7 +467,7 @@ decode_value(struct reader *r, const struct qmi_elem_info *e, uint8_t *to, uint3
 		return 0;
 	}
 	if (e->data_type == QMI_STRING && count == 1) {
-		value = (uint64_t)(r->end - r->at);             /* at the top level: all of the TLV */
+		value = (uint64_t)(r->end - r->at);
 		if (!top && !get_number(r, &value, e->elem_len <= 255 ? 1 : 2)) {
 			return -EINVAL;
 		}
@@ -556,7 +555,7 @@ hakios_qmi_decode(const void *buffer, size_t length, const struct qmi_elem_info 
 		for (e = ei; e->data_type != QMI_EOTI && e->tlv_type != tlv_type; e++) {
 		}
 		if (e->data_type == QMI_EOTI) {
-			continue;                       /* nothing we know: a newer firmware's, say */
+			continue;
 		}
 		if (e->data_type == QMI_OPT_FLAG) {
 			store((uint8_t *)structure + e->offset, 1, 1);
@@ -592,7 +591,7 @@ struct qmi_state {
 	struct qmi_handle *handle;
 	const struct hakios_qrtr_ops *transport;
 	struct hakios_qrtr_port *port;
-	struct os_lock lock;                    /* the lists below and the transactions in them */
+	struct os_lock lock;
 	struct qmi_ops ops;
 	const struct qmi_msg_handler *handlers;
 	size_t largest;
@@ -706,7 +705,7 @@ qmi_receive(void *context, uint32_t node, uint32_t port, const void *data, size_
 		}
 		os_unlock(&s->lock);
 		if (txn == NULL) {
-			return;                         /* a reply to nothing: late, after its transaction was given up */
+			return;
 		}
 	}
 	to_handler(s, type, id, message, node, port, data, length);
@@ -779,7 +778,7 @@ hakios_qmi_handle_init_transport(struct qmi_handle *qmi, size_t largest, const s
 		s->ops = *ops;
 	}
 	os_lock_init(&s->lock);
-	qmi->sock = (struct socket *)(void *)s;         /* before the port: callbacks may come at once */
+	qmi->sock = (struct socket *)(void *)s;
 	s->port = transport->open(qmi_receive, qmi_server, s);
 	if (s->port == NULL) {
 		qmi->sock = NULL;
@@ -806,7 +805,7 @@ qmi_handle_release(struct qmi_handle *qmi)
 	if (s == NULL) {
 		return;
 	}
-	s->transport->close(s->port);                   /* no callback after this */
+	s->transport->close(s->port);
 	while ((svc = s->services) != NULL) {
 		s->services = svc->next;
 		os_free(svc, sizeof(*svc));
@@ -859,7 +858,7 @@ qmi_txn_init(struct qmi_handle *qmi, struct qmi_txn *txn, const struct qmi_elem_
 	txn->ei = ei;
 	txn->dest = structure;
 	os_lock(&s->lock);
-	/* the next number nobody else has (0 to 65534, round and round) */
+
 	for (id = (uint16_t)(s->last_id + 1);; id++) {
 		if (id == 0xffff) {
 			id = 0;
@@ -869,7 +868,7 @@ qmi_txn_init(struct qmi_handle *qmi, struct qmi_txn *txn, const struct qmi_elem_
 		}
 		if (id == s->last_id) {
 			os_unlock(&s->lock);
-			return -ENOMEM;                 /* 65535 of them at once */
+			return -ENOMEM;
 		}
 	}
 	s->last_id = id;

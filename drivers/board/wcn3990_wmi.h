@@ -116,18 +116,17 @@ wcn3990_wmi_init_frame(uint8_t frame[WCN3990_WMI_INIT_MAX], uint8_t endpoint,
 {
 	uint32_t resources[WCN3990_WMI_CONFIG_WORDS] = {
 		[0] = WCN3990_WMI_VDEVS, [1] = WCN3990_WMI_PEERS,
-		[4] = 2, [5] = 2 * WCN3990_WMI_PEERS, [6] = 16, /* keys, TIDs, AST skid */
-		[7] = 7, [8] = 7, /* TX/RX chain masks */
-		[9] = 100, [10] = 100, [11] = 100, [12] = 40, /* RX priorities */
-		[13] = 1, [14] = 4, /* native Wi-Fi decap, pending scans */
+		[4] = 2, [5] = 2 * WCN3990_WMI_PEERS, [6] = 16,
+		[7] = 7, [8] = 7,
+		[9] = 100, [10] = 100, [11] = 100, [12] = 40,
+		[13] = 1, [14] = 4,
 		[15] = WCN3990_WMI_VDEVS, [16] = WCN3990_WMI_VDEVS, [17] = 8,
-		[21] = 1024, [22] = 2, /* TX debug log, WDS entries */
-		[27] = 2, [28] = WCN3990_WMI_MSDUS, [29] = 2, /* GTK offload, MSDUs, fragments */
+		[21] = 1024, [22] = 2,
+		[27] = 2, [28] = WCN3990_WMI_MSDUS, [29] = 2,
 		[30] = 1, [31] = 32, [32] = 2, [33] = 5, [34] = 22, [35] = 6,
 		[37] = 1, [38] = 1,
 	};
-	/* Match the Android host ABI and fixed resource TLV for this firmware.
-	 * Optional extensions remain disabled. */
+
 	bool nabu_abi = service->build == WCN3990_NABU_WMI_BUILD;
 	unsigned resource_bytes = 4 * (nabu_abi ? WCN3990_NABU_CONFIG_WORDS : WCN3990_WMI_CONFIG_WORDS);
 	unsigned length = WCN3990_WMI_INIT_FIXED - sizeof(resources) + resource_bytes + service->count * WCN3990_WMI_MEM_CHUNK;
@@ -141,20 +140,18 @@ wcn3990_wmi_init_frame(uint8_t frame[WCN3990_WMI_INIT_MAX], uint8_t endpoint,
 		resources[2] = resources[3] = WCN3990_WMI_VDEVS;
 	}
 	if (nabu_abi) {
-		/* Fixed values from Nabu wma_open and init_cmd_send_tlv.
-		 * The HTT RX handler accepts Ethernet II decapsulation. */
-		resources[13] = 2; /* Ethernet II RX decapsulation */
-		resources[14] = 8; /* pending scan requests */
-		resources[15] = resources[16] = 3; /* beacon-miss and roam offload vdevs */
-		resources[22] = 3; /* WDS entries */
-		resources[27] = 3; /* GTK offload vdevs */
+		resources[13] = 2;
+		resources[14] = 8;
+		resources[15] = resources[16] = 3;
+		resources[22] = 3;
+		resources[27] = 3;
 	}
-	/* The Nabu firmware reports the usable radio-chain count in SERVICE_READY. */
+
 	if (nabu_abi && service->rf_chains > 0 && service->rf_chains <= 2) {
 		resources[7] = resources[8] = (1u << service->rf_chains) - 1;
 	}
 	memset(frame, 0, length);
-	/* HTC length excludes its header. TX bit 0 requests a credit update. */
+
 	wcn3990_wmi_put32(frame, endpoint | (1u << 8) | (length - WCN3990_HTC_HEADER) << 16);
 	p = frame + WCN3990_HTC_HEADER;
 	wcn3990_wmi_put32(p, WCN3990_WMI_INIT);

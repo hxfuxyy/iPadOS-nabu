@@ -46,4 +46,4 @@ struct hakios_qrtr_ops {
 /* The transport there is; NULL takes it away (handles made before keep the one they were made with). */
 void hakios_qmi_set_transport(const struct hakios_qrtr_ops *ops);
 
-#endif /* _SYS_HAKIOS_QRTR_H_ */
+#endif

@@ -25,7 +25,7 @@
 #define DPU_CTL_FLUSH 0x018
 #define DPU_CTL_INTF_ACTIVE 0x0f4
 #define DPU_CTL_LAYER_EXT(n) (0x040 + 4 * (n))
-#define DPU_INTF(n) (0x6b800u + 0x800u * (n)) /* n=0: INTF1, n=1: INTF2 */
+#define DPU_INTF(n) (0x6b800u + 0x800u * (n))
 #define DPU_INTF_HSYNC_CTL 0x008
 #define DPU_INTF_VSYNC_PERIOD 0x00c
 #define DPU_FRAME_COUNT 0x0ac
@@ -89,8 +89,6 @@ static inline uint32_t dpu_vsync_lines(uint32_t hsync_ctl, uint32_t vsync_period
 /* Unsigned difference handles counter wrap; two boundaries after flush
  * consumption conservatively cover the old frame's outstanding reads. */
 static inline bool dpu_retired(uint32_t before, uint32_t now) {
-    /* taken once the flush cleared (the address latched at that frame's start): one frame later the old buffer is no
-     * longer read */
     return (uint32_t)(now - before) >= 1 && (uint32_t)(now - before) < 0x80000000u;
 }
 #endif

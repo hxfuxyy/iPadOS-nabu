@@ -26,7 +26,7 @@
 #define VIDEO_BASE       0x0aa00000
 #define VIDEO_CC         0x0ab00000
 #define LLCC_BCAST       0x09600000
-#define FW_BASE          0x97600000 /* Stock pil_video_mem, referenced by PAS 9. */
+#define FW_BASE          0x97600000
 #define FW_SIZE          0x00500000
 #define PAS_VENUS        9
 #define VENUS_VIDEO_VAR  SCM_CALL(0x0c, 8)
@@ -82,16 +82,16 @@ struct venus_gate {
 };
 
 static const struct venus_gate venus_gates[] = {
-	{ 0xb004, 0, 1, 0, 0, true },                  /* GCC video config AHB */
-	{ 0xb040, 0, 1, 0, 0, true },                  /* GCC video XO */
-	{ 0x984, 0, 1, 0, 0, false },                  /* VideoCC XO */
-	{ 0x814, 1, 0, 1u << 31, 1u << 31, false },    /* MVSC */
-	{ 0x874, 3, 0, 1u << 31, 1u << 31, false },    /* MVS0, software control */
-	{ 0x8f4, 0, 1, 1u << 31, 0, false },           /* Iris AHB */
-	{ 0x850, 0, 1, 1u << 31, 0, false },           /* MVSC core */
-	{ 0x890, 0, 1, 1u << 31, 0, false },           /* MVS0 core */
-	{ 0xb02c, 0, 1, 1u << 31, 0, true },           /* GCC AXI control */
-	{ 0xb024, 0, 1, 1u << 31, 0, true },           /* GCC AXI0 */
+	{ 0xb004, 0, 1, 0, 0, true },
+	{ 0xb040, 0, 1, 0, 0, true },
+	{ 0x984, 0, 1, 0, 0, false },
+	{ 0x814, 1, 0, 1u << 31, 1u << 31, false },
+	{ 0x874, 3, 0, 1u << 31, 1u << 31, false },
+	{ 0x8f4, 0, 1, 1u << 31, 0, false },
+	{ 0x850, 0, 1, 1u << 31, 0, false },
+	{ 0x890, 0, 1, 1u << 31, 0, false },
+	{ 0xb02c, 0, 1, 1u << 31, 0, true },
+	{ 0xb024, 0, 1, 1u << 31, 0, true },
 };
 
 static bool
@@ -120,7 +120,7 @@ venus_vote(struct venus *v)
 	const struct hakios_board *board = hakios_board();
 	const struct cmd_db_header *db = (const void *)ml_io_map_unmappable(board->rpmh.cmd_db,
 	    board->rpmh.cmd_db_size, VM_WIMG_WCOMB);
-	/* The board DDR driver owns SH0, MC0 and ACV. Keep its existing votes. */
+
 	const char *names[] = { "mmcx.lvl", "CN0", "MM2", "MM3" };
 	uint32_t addr[4], data[4];
 	bool valid = db != NULL;
@@ -159,7 +159,7 @@ venus_vote(struct venus *v)
 			valid = false;
 			break;
 		}
-		/* PIL's 304 MB/s peak vote, normalized by the path and BCM bus widths. */
+
 		static const unsigned path_width[] = { 0, 4, 32, 8 };
 		uint64_t kbps = i == 1 ? 1000 : 304000;
 		uint32_t peak = (uint32_t)MIN(0x3fffULL,
@@ -224,19 +224,19 @@ venus_clock_rate(struct venus *v)
 			v->pll_old[i] = rd(pll + venus_pll_regs[i]);
 		}
 		v->pll_changed = true;
-		venus_write(pll, mode & ~5u); /* assert reset, disable output */
+		venus_write(pll, mode & ~5u);
 		for (unsigned i = 1; i < sizeof(venus_pll_regs); i++) {
 			venus_write(pll + venus_pll_regs[i], config[i]);
 		}
 		venus_write(pll, mode | 4);
-		venus_write(pll + 0x38, 1); /* RUN */
+		venus_write(pll + 0x38, 1);
 		if (!venus_poll(pll, 1u << 31, 1u << 31)) {
 			return false;
 		}
 		venus_write(pll + 0x0c, 7);
 		venus_write(pll, rd(pll) | 1);
 	}
-	return venus_set_parent(v, 0x103); /* PLL0, HID divider 2 */
+	return venus_set_parent(v, 0x103);
 }
 
 static bool
@@ -384,7 +384,7 @@ venus_boot(struct venus *v, const struct venus_firmware *fw)
 	}
 	memcpy((void *)md, fw->header, fw->header_size);
 	hakios_cache_flush(md, md + PAGE_SIZE);
-	/* Even an interrupted INIT_IMAGE can still have PAS state to shut down. */
+
 	v->pas_attempted = true;
 	bool ok = venus_scm("INIT_IMAGE", SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_VENUS, metadata_pa, 0) &&
 	    venus_scm("MEM_SETUP", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, FW_BASE, FW_SIZE);
@@ -398,7 +398,6 @@ venus_boot(struct venus *v, const struct venus_firmware *fw)
 			for (unsigned i = 0; i < fw->count; i++) {
 				const struct elf_segment *s = &fw->segment[i];
 				if (mdt_loaded(s)) {
-					/* The write-combining alias faults on unaligned wide stores. */
 					volatile uint8_t *dest = (volatile uint8_t *)image + (s->paddr - fw->base);
 					for (uint32_t j = 0; j < s->memory_size; j++) {
 						dest[j] = j < s->file_size ? fw->file[i][j] : 0;
@@ -552,9 +551,7 @@ venus_dma(struct venus *v, bool decode)
 	venus_dma_tables((void *)v->tables, table_pa, phys);
 	hakios_cache_clean(v->tables, v->tables + VENUS_SMMU_TABLE_BYTES);
 	hakios_cache_flush(pool, pool + VENUS_UC_SIZE);
-	/* The stock driver allocates HFI queues through the nonsecure context.
-	 * PAS and VIDEO_VAR manage the protected firmware and CP regions.
-	 */
+
 	v->queue_alias = ml_io_map_unmappable(phys, VENUS_UC_SIZE, VM_WIMG_WCOMB);
 	if (!v->queue_alias) {
 		hakios_say("venus: could not map HFI pool at %#llx\n", (unsigned long long)phys);
@@ -645,7 +642,7 @@ venus_llcc(struct venus *v)
 	for (unsigned slice = 2; slice <= 3; slice++) {
 		vm_offset_t attr = v->llcc + 0x21000 + 8 * slice;
 		uint32_t status = rd(v->llcc + slice * 0x1000 + 4);
-		/* 512 KiB / 4 banks / 64-byte lines, fixed size, priority 2. */
+
 		uint32_t attr1 = 2048u << 16 | 2u << 4 | 1u << 3;
 		if (status & 1) {
 			if (rd(attr + 4) != attr1) {
@@ -745,13 +742,12 @@ venus_receive(struct venus *v, uint32_t type, uint32_t session, uint32_t *packet
 static void
 venus_capabilities(const uint32_t *data, unsigned words, unsigned properties)
 {
-	/* HFI Gen1 properties have implicit lengths. Stop at an unknown one. */
 	for (unsigned at = 0; at < words && properties; properties--) {
 		uint32_t property = data[at++];
 		unsigned left = words - at;
 		const uint32_t *p = data + at;
 		switch (property) {
-		case 0x1004: { /* uncompressed format supported */
+		case 0x1004: {
 			if (left < 2) {
 				return;
 			}
@@ -768,36 +764,36 @@ venus_capabilities(const uint32_t *data, unsigned words, unsigned properties)
 			}
 			break;
 		}
-		case 0x1008: /* properties supported */
+		case 0x1008:
 			if (!left || p[0] > left - 1) {
 				return;
 			}
 			at += 1 + p[0];
 			break;
-		case 0x100a: /* NAL stream formats */
-		case 0x1010: /* max sessions */
+		case 0x100a:
+		case 0x1010:
 			if (!left) {
 				return;
 			}
 			hakios_say("venus: %s %#x\n", property == 0x100a ? "NAL stream formats" : "max sessions", p[0]);
 			at++;
 			break;
-		case 0x100e: /* codec mask/domain heading */
+		case 0x100e:
 			if (left < 2) {
 				return;
 			}
 			hakios_say("venus: following capabilities apply to codecs %#x domains %#x\n", p[0], p[1]);
 			at += 2;
 			break;
-		case 0x1009: /* codec supported */
+		case 0x1009:
 			if (left < 2) {
 				return;
 			}
 			hakios_say("venus: firmware codec masks decode %#x encode %#x\n", p[0], p[1]);
 			at += 2;
 			break;
-		case 0x1007: /* capability supported */
-		case 0x1006: { /* profile/level supported */
+		case 0x1007:
+		case 0x1006: {
 			unsigned stride = property == 0x1007 ? 4 : 2;
 			if (!left || p[0] > (left - 1) / stride) {
 				return;
@@ -834,7 +830,7 @@ venus_probe_hfi(struct venus *v, uint32_t *p)
 	venus_write(cpu + 0x54, VENUS_IOVA);
 	venus_write(cpu + 0x50, 1);
 	venus_write(cpu + 0x5c, VENUS_IOVA + VENUS_SFR_OFFSET);
-	/* Iris1 points the unused CVP aperture at the same HFI region. */
+
 	venus_write(cpu + 0x34, VENUS_IOVA);
 	venus_write(cpu + 0x38, VENUS_IOVA);
 	venus_write(cpu + 0x3c, VENUS_UC_SIZE);
@@ -1288,7 +1284,7 @@ hakios_venus_init(void)
 	    strcmp(hakios_board()->name, "nabu") != 0) {
 		return;
 	}
-	/* The vendor DT carveout must be outside both XNU RAM and the loader's low DMA arena. */
+
 	uint64_t low_dma = 0;
 	unsigned low_dma_mb = 128;
 	PE_parse_boot_argn("lowdma", &low_dma, sizeof(low_dma));

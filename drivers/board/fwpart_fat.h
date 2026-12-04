@@ -89,7 +89,7 @@ fat_mount(struct fat_volume *v, uint64_t partition_bytes)
 	if ((entries * v->type + 7) / 8 > (uint64_t)fat_sectors * sector) {
 		return EINVAL;
 	}
-	v->root_cluster = 0;  /* fixed root directory on FAT12/16 */
+	v->root_cluster = 0;
 	if (v->type == 32) {
 		flags = fat_le16(b + 40);
 		active = flags & 0x80 ? flags & 0x0f : 0;
@@ -170,7 +170,7 @@ fat_next(struct fat_volume *v, uint32_t cluster, uint32_t *next)
 }
 
 struct fat_lfn {
-	uint16_t name[260];   /* 20 directory slots, 13 UTF-16 code units each */
+	uint16_t name[260];
 	unsigned slots, next;
 	uint8_t checksum;
 };
@@ -304,7 +304,7 @@ fat_find(struct fat_volume *v, uint32_t dir, const char *name, size_t len, bool 
 			if (error || dir == checkpoint) {
 				return error ? error : EINVAL;
 			}
-			/* Brent cycle detection, keeping the directory walk in constant space. */
+
 			if (++seen == span) {
 				checkpoint = dir;
 				span *= 2;
@@ -360,7 +360,7 @@ fat_read_file(struct fat_volume *v, const struct fat_entry *file, uint8_t *dst)
 			run += take;
 			left -= take;
 			if ((next == FAT_EOC) != (left == 0)) {
-				return EINVAL; /* a short, overlong or cyclic chain */
+				return EINVAL;
 			}
 			cluster++;
 		} while (left && next == cluster && run < (1u << 20));

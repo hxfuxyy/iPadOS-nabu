@@ -43,22 +43,22 @@ enum air_type_kind {
    AIR_TYPE_VECTOR,
    AIR_TYPE_STRUCT,
    AIR_TYPE_FUNCTION,
-   AIR_TYPE_UNKNOWN, /* x86_fp80 and the like: legal bitcode, never AIR */
+   AIR_TYPE_UNKNOWN,
 };
 
 struct air_type {
    enum air_type_kind kind;
    unsigned id;
-   unsigned bits;                 /* INT */
-   unsigned addrspace;            /* POINTER */
-   const struct air_type *elem;   /* POINTER (NULL: opaque), ARRAY, VECTOR; FUNCTION: return */
-   uint64_t count;                /* ARRAY, VECTOR */
-   unsigned num_members;          /* STRUCT members, FUNCTION parameters */
+   unsigned bits;
+   unsigned addrspace;
+   const struct air_type *elem;
+   uint64_t count;
+   unsigned num_members;
    const struct air_type **members;
-   bool packed;                   /* STRUCT */
-   bool opaque;                   /* STRUCT without a body */
-   bool vararg;                   /* FUNCTION */
-   const char *name;              /* named STRUCT */
+   bool packed;
+   bool opaque;
+   bool vararg;
+   const char *name;
 };
 
 enum air_value_kind {
@@ -67,25 +67,25 @@ enum air_value_kind {
    AIR_VALUE_CONSTANT,
    AIR_VALUE_ARGUMENT,
    AIR_VALUE_INSTRUCTION,
-   AIR_VALUE_METADATA, /* a metadata operand of a call (llvm.* intrinsics only) */
+   AIR_VALUE_METADATA,
 };
 
 struct air_value {
    enum air_value_kind kind;
    const struct air_type *type;
-   unsigned id;      /* value number: module-wide for globals/constants, per function otherwise */
-   const char *name; /* NULL when the module has none (stripped) */
+   unsigned id;
+   const char *name;
 };
 
 enum air_const_kind {
    AIR_CONST_INT,
    AIR_CONST_FLOAT,
-   AIR_CONST_NULL,      /* zeroinitializer / null */
+   AIR_CONST_NULL,
    AIR_CONST_UNDEF,
    AIR_CONST_POISON,
-   AIR_CONST_AGGREGATE, /* struct, array or vector of other constants */
-   AIR_CONST_DATA,      /* array or vector of plain integers/floats, in .data */
-   AIR_CONST_EXPR,      /* a constant expression: .expr_op, .operands */
+   AIR_CONST_AGGREGATE,
+   AIR_CONST_DATA,
+   AIR_CONST_EXPR,
 };
 
 enum air_opcode {
@@ -138,7 +138,7 @@ enum air_pred {
 };
 
 /* fast-math flags as the bitcode stores them */
-#define AIR_FMF_UNSAFE_ALGEBRA (1u << 0) /* the old "fast": everything below */
+#define AIR_FMF_UNSAFE_ALGEBRA (1u << 0)
 #define AIR_FMF_NNAN           (1u << 1)
 #define AIR_FMF_NINF           (1u << 2)
 #define AIR_FMF_NSZ            (1u << 3)
@@ -158,15 +158,15 @@ struct air_md;
 struct air_constant {
    struct air_value base;
    enum air_const_kind ckind;
-   uint64_t u;                    /* INT (two's complement, low bits), FLOAT (the bits) */
+   uint64_t u;
    unsigned num_elems;
-   struct air_value **elems;      /* AGGREGATE */
-   uint64_t *data;                /* DATA */
+   struct air_value **elems;
+   uint64_t *data;
    /* EXPR */
-   enum air_opcode expr_op;       /* CAST, BINOP, GEP, CMP, SELECT, EXTRACTELT, ... */
-   unsigned expr_sub;             /* the cast/binop opcode or predicate */
+   enum air_opcode expr_op;
+   unsigned expr_sub;
    bool inbounds;
-   const struct air_type *src_type; /* GEP source element type */
+   const struct air_type *src_type;
    unsigned num_operands;
    struct air_value **operands;
    /* while reading: value numbers not yet resolved */
@@ -174,39 +174,39 @@ struct air_constant {
 };
 
 struct air_global {
-   struct air_value base;          /* type: the pointer */
+   struct air_value base;
    const struct air_type *value_type;
    unsigned addrspace;
    bool is_const;
    bool externally_initialized;
    unsigned linkage;
    unsigned align;
-   unsigned unnamed_addr;          /* 0 none, 1 unnamed_addr, 2 local_unnamed_addr */
+   unsigned unnamed_addr;
    const char *section;
-   struct air_value *init;         /* NULL for a declaration */
-   unsigned init_id;               /* while reading: value number + 1, 0 for none */
+   struct air_value *init;
+   unsigned init_id;
    uint64_t strtab_offset, strtab_size;
 };
 
 struct air_inst {
-   struct air_value base;          /* type: the result (void when none) */
+   struct air_value base;
    enum air_opcode op;
-   unsigned sub;                   /* binop/cast/unop opcode, cmp predicate, rmw operation */
-   unsigned flags;                 /* AIR_FLAG_*, AIR_FMF_* */
-   unsigned align;                 /* bytes; 0 when not given */
+   unsigned sub;
+   unsigned flags;
+   unsigned align;
    bool is_volatile;
    bool inbounds;
    bool tail;
-   unsigned cc;                     /* call: LLVM's calling convention number */
-   const struct air_type *aux_type; /* GEP source type, alloca's allocated type, call's function type */
+   unsigned cc;
+   const struct air_type *aux_type;
    unsigned num_operands;
-   struct air_value **operands;     /* call: callee first, then the arguments */
-   unsigned *operand_ids;           /* while reading */
+   struct air_value **operands;
+   unsigned *operand_ids;
    unsigned num_indices;
-   uint32_t *indices;              /* extractvalue/insertvalue */
+   uint32_t *indices;
    unsigned num_targets;
-   struct air_block **targets;     /* br: dest, or then/else; phi: the incoming blocks */
-   unsigned *target_ids;           /* while reading */
+   struct air_block **targets;
+   unsigned *target_ids;
    struct air_block *parent;
    unsigned num_attachments;
    struct { unsigned kind; struct air_md *md; } *attachments;
@@ -220,7 +220,7 @@ struct air_block {
 };
 
 struct air_function {
-   struct air_value base;          /* type: pointer to the function type */
+   struct air_value base;
    const struct air_type *fn_type;
    bool is_declaration;
    unsigned linkage;
@@ -228,12 +228,12 @@ struct air_function {
    unsigned unnamed_addr;
    unsigned align;
    const char *section;
-   unsigned paramattr;             /* index into the module's attribute lists, 0 for none */
+   unsigned paramattr;
    unsigned num_args;
    struct air_value *args;
    unsigned num_blocks;
    struct air_block *blocks;
-   unsigned num_values;            /* per-function value numbers in use, all kinds */
+   unsigned num_values;
    uint64_t strtab_offset, strtab_size;
 };
 
@@ -241,21 +241,21 @@ enum air_md_kind {
    AIR_MD_STRING,
    AIR_MD_VALUE,
    AIR_MD_NODE,
-   AIR_MD_OTHER, /* debug info and other specialized nodes, kept only to keep the numbering */
+   AIR_MD_OTHER,
 };
 
 struct air_md {
    enum air_md_kind kind;
    unsigned id;
    bool distinct;
-   unsigned code;            /* OTHER: the record code */
-   const char *str;          /* STRING (not NUL-safe: see len) */
+   unsigned code;
+   const char *str;
    unsigned len;
-   struct air_value *value;  /* VALUE */
+   struct air_value *value;
    unsigned num_ops;
-   struct air_md **ops;      /* NODE; NULL operands are null */
-   unsigned *pending;        /* while reading: md ids + 1 */
-   unsigned value_id;        /* while reading */
+   struct air_md **ops;
+   unsigned *pending;
+   unsigned value_id;
    const struct air_type *value_type;
    bool function_local;
 };
@@ -268,7 +268,7 @@ struct air_named_md {
 
 struct air_module {
    void *mem_ctx;
-   unsigned version;               /* MODULE_CODE_VERSION: 2 = relative ids + strtab */
+   unsigned version;
    const char *identification;
    const char *triple;
    const char *datalayout;
@@ -282,16 +282,16 @@ struct air_module {
    unsigned num_functions;
    struct air_function **functions;
 
-   unsigned num_module_values;     /* globals + functions + module-level constants */
+   unsigned num_module_values;
    struct air_value **module_values;
 
-   unsigned num_md;                /* module-level metadata */
+   unsigned num_md;
    struct air_md **md;
    unsigned num_named_md;
    struct air_named_md *named_md;
 
    unsigned num_md_kinds;
-   const char **md_kind_names;     /* indexed by kind id; NULL where none */
+   const char **md_kind_names;
 
    const char **section_names;
    unsigned num_section_names;
@@ -357,16 +357,16 @@ air_type_scalar(const struct air_type *t)
    return t->kind == AIR_TYPE_VECTOR ? t->elem : t;
 }
 
-unsigned air_type_bit_size(const struct air_type *t); /* scalar bits: i1 -> 1, float -> 32, ptr -> 64 */
+unsigned air_type_bit_size(const struct air_type *t);
 uint64_t air_type_alloc_size(const struct air_module *m, const struct air_type *t);
 unsigned air_type_abi_align(const struct air_module *m, const struct air_type *t);
 uint64_t air_struct_member_offset(const struct air_module *m, const struct air_type *t, unsigned i);
 
 const struct air_function *air_module_find_function(const struct air_module *m, const char *name);
-const char *air_md_string(const struct air_md *md); /* NUL-terminated copy, or NULL when not a string */
+const char *air_md_string(const struct air_md *md);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* AIR_MODULE_H */
+#endif

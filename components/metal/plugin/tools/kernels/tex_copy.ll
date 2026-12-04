@@ -55,7 +55,6 @@ declare void @air.write_texture_2d.u.v4i32(ptr addrspace(1), <2 x i32>, <4 x i32
 
 define void @tex_copy(ptr addrspace(1) %in, ptr addrspace(1) %out, <2 x i32> %gid) local_unnamed_addr {
   %r = tail call { <4 x i32>, i8 } @air.read_texture_2d.u.v4i32(ptr addrspace(1) %in, <2 x i32> %gid, i32 0, i32 0)
-  ; field 1 is Metal's sparse-residency byte; nothing reads it
   %v = extractvalue { <4 x i32>, i8 } %r, 0
   tail call void @air.write_texture_2d.u.v4i32(ptr addrspace(1) %out, <2 x i32> %gid, <4 x i32> %v, i32 0, i32 0)
   ret void

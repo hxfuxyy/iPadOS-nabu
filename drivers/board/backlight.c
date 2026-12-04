@@ -104,17 +104,17 @@ static const char *const bl_backend_names[] = { "none", "dcs", "soft", "ktz8866"
  * clocks { } and display { }) with the boot-args over them.
  */
 struct bl_profile {
-	const char *board;              /* /chosen darwin-board */
+	const char *board;
 	enum bl_backend backend;
 	uint32_t i2c;
 	uint8_t address, sda, scl;
 	/* backend dcs */
-	uint32_t dsi;                   /* the DSI controller's registers (dt: mdss_dsi0 "dsi_ctrl") */
-	uint32_t raw_min, raw_max;      /* the panel's numbers: qcom,mdss-dsi-bl-min-level, -max-level (without HBM) */
-	uint32_t raw_restore;           /* what the panel is left at for the loader (qcom,mdss-brightness-init-level) */
-	uint8_t bytes;                  /* 0x51 takes 1 or 2 bytes */
-	bool little_endian;             /* (2 bytes) least significant first: no qcom,mdss-dsi-bl-inverted-dbv */
-	bool video_mode;                /* a video-mode panel: commands go between frames */
+	uint32_t dsi;
+	uint32_t raw_min, raw_max;
+	uint32_t raw_restore;
+	uint8_t bytes;
+	bool little_endian;
+	bool video_mode;
 	/* the clocks the DSI controller's registers need (the same chain as the display scan) */
 	uint32_t gcc, gcc_disp_ahb_cbcr;
 	uint32_t dispcc, dispcc_core_gdscr, dispcc_ahb_cbcr;
@@ -138,7 +138,7 @@ bl_choose(void)
 	chosen = true;
 	bzero(&profile, sizeof(profile));
 	if (board == NULL) {
-		profile.backend = BL_SOFT;      /* a board the table has not got: only what is safe anywhere */
+		profile.backend = BL_SOFT;
 		profile.board = "unknown";
 	} else {
 		profile.board = board->name;
@@ -203,22 +203,22 @@ bl_choose(void)
 
 /* ---- state ------------------------------------------------------------------------------------- */
 
-static volatile uint32_t user_level = 600;      /* the slider */
-static volatile uint32_t automatic;             /* automatic brightness */
-static volatile uint32_t power = 1;             /* the display: 0 off, 1 on, 2 dimmed (hw.backlight.power) */
-static volatile uint32_t thermal_cap = BL_LEVEL_MAX;    /* the most the panel may show while the phone is hot */
-static volatile int32_t auto_offset;            /* the user's move of the curve */
-static volatile uint32_t ambient_mlx = 300000;  /* the light around, thousandths of a lux (an office until told) */
+static volatile uint32_t user_level = 600;
+static volatile uint32_t automatic;
+static volatile uint32_t power = 1;
+static volatile uint32_t thermal_cap = BL_LEVEL_MAX;
+static volatile int32_t auto_offset;
+static volatile uint32_t ambient_mlx = 300000;
 static const char *ambient_source = "virtual";
-static volatile uint32_t shown_level;           /* on the panel now, 0 to 1000 */
+static volatile uint32_t shown_level;
 static volatile uint32_t shown_raw;
-static volatile uint32_t soft_dim = 256;        /* backend soft: what the display driver keeps of a pixel */
+static volatile uint32_t soft_dim = 256;
 static uint32_t soft_floor = 24;
-static bool broken;                             /* backend dcs: something went wrong, nothing more is written */
-static int poke;                                /* the thread's wait channel */
+static bool broken;
+static int poke;
 static void (*soft_redraw)(void);
 
-static volatile uint32_t pokes;                 /* how many times it was poked: what a turn of the thread read may be older */
+static volatile uint32_t pokes;
 
 static void
 bl_poke(void)
@@ -250,7 +250,7 @@ bl_poke(void)
 #define   INT_STATUS_BITS               (0x1u | 0x100u | 0x400u | 0x1000u | 0x4000u | 0x10000u | 0x100000u | \
 	                                 0x1000000u | 0x10000000u | 0x40000000u)
 #define DSI_TEST_PATTERN_GEN_CTRL       0x15c
-#define   TPG_CMD_DMA_FIFO              ((1u << 1) | (1u << 2) | (3u << 16))   /* TPG on, its DMA FIFO, our pattern */
+#define   TPG_CMD_DMA_FIFO              ((1u << 1) | (1u << 2) | (3u << 16))
 #define DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL 0x17c
 #define DSI_TPG_DMA_FIFO_RESET          0x1ec
 #define DSI_SIZE                        0x400
@@ -374,11 +374,9 @@ dcs_send(uint32_t raw)
 		return false;
 	}
 	if (profile.video_mode) {
-		/* between two frames: the end of one, then the command in the blanking after it */
 		int_clear(INT_VIDEO_DONE);
 		(void)int_wait(INT_VIDEO_DONE, 40000);
 	} else {
-		/* not while a frame is on its way to a command-mode panel (about half of every frame) */
 		uint64_t until = now_us() + 20000;
 
 		while ((rd(dsi + DSI_STATUS) & DSI_STATUS_CMD_MDP_BUSY) && now_us() < until) {
@@ -386,10 +384,10 @@ dcs_send(uint32_t raw)
 		}
 	}
 	if (!(control & DSI_CTRL_CMD_MODE)) {
-		wr(dsi + DSI_CTRL, control | DSI_CTRL_CMD_MODE);       /* (Linux's driver does the same for a video panel) */
+		wr(dsi + DSI_CTRL, control | DSI_CTRL_CMD_MODE);
 	}
 	int_clear(INT_CMD_DMA_DONE);
-	/* the command into the FIFO, then the length, embedded mode, high speed, this controller alone, and go */
+
 	wr(dsi + DSI_TEST_PATTERN_GEN_CTRL, TPG_CMD_DMA_FIFO);
 	for (unsigned i = 0; i < n; i++) {
 		wr(dsi + DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, words[i]);
@@ -399,7 +397,7 @@ dcs_send(uint32_t raw)
 	wr(dsi + DSI_DMA_CMD_LENGTH, length);
 	wr(dsi + DSI_CMD_MODE_DMA_SW_TRIGGER, 1);
 	sent = int_wait(INT_CMD_DMA_DONE, 20000);
-	/* the FIFO emptied and the pattern generator off, as after every command of Linux's */
+
 	wr(dsi + DSI_TEST_PATTERN_GEN_CTRL, 0);
 	wr(dsi + DSI_TPG_DMA_FIFO_RESET, 1);
 	delay(1);
@@ -519,17 +517,13 @@ ktz_start(void)
 	shown_raw = (uint32_t)msb << 3 | (lsb & 7);
 	say("backlight: ktz8866: SE %#x address %#x SDA %u SCL %u: id %#x, BL_EN %#x, cfg1 %#x, ramp %#x/%#x, raw %u\n",
 	    profile.i2c, profile.address, profile.sda, profile.scl, id, en, cfg1, cfg2, dimming, shown_raw);
-	/* No guessed device-ID mask: upstream defines the register but no expected value.
-	 * Refuse an unlit device rather than changing sink/bias/enable state behind firmware.
-	 */
+
 	if (id == 0xff || !(en & 0x40) || !(en & 0x3f) || shown_raw == 0) {
 		say("backlight: ktz8866: no enabled firmware backlight; nothing written\n");
 		return false;
 	}
 	profile.raw_restore = shown_raw;
-	/* Invert the existing perceptual curve. Keep the exact raw value until a request
-	 * changes it: rounding this inverse must not cause a flash on the first frame.
-	 */
+
 	uint32_t best = 0, distance = UINT32_MAX;
 	for (uint32_t level = 0; level <= BL_LEVEL_MAX; level++) {
 		uint32_t raw = bl_level_to_raw(level, profile.raw_min, profile.raw_max);
@@ -637,7 +631,7 @@ wanted_level(void)
 static void
 bl_thread(__unused void *argument, __unused wait_result_t result)
 {
-	uint32_t now = (profile.backend == BL_KTZ8866 ? shown_level : user_level) << 10;        /* in 1024ths of a level */
+	uint32_t now = (profile.backend == BL_KTZ8866 ? shown_level : user_level) << 10;
 	uint32_t reference_mlx = ambient_mlx, target = wanted_level();
 
 	bool dark = false, scanout_drained = false;
@@ -662,7 +656,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 			}
 			assert_wait(&poke, THREAD_UNINT);
 			if (__atomic_load_n(&pokes, __ATOMIC_ACQUIRE) != seen) {
-				clear_wait(current_thread(), THREAD_AWAKENED);  /* (as at the loop's end: poked since `power' was read) */
+				clear_wait(current_thread(), THREAD_AWAKENED);
 				continue;
 			}
 			thread_block(THREAD_CONTINUE_NULL);
@@ -683,7 +677,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		if (dark) {
 			dark = false;
 			if (profile.backend == BL_KTZ8866 && hakios_sleep_key_enabled() && ktz_send(resume_raw)) {
-				shown_raw = resume_raw;       /* exact inherited raw, without inverse-curve rounding */
+				shown_raw = resume_raw;
 				shown_level = (now + 512) >> 10;
 			} else {
 				apply((now + 512) >> 10);
@@ -696,14 +690,12 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		if (!automatic) {
 			target = want;
 		} else if (bl_lux_moved(ambient_mlx, reference_mlx) || (want > target ? want - target : target - want) > 20) {
-			/* a real change of the light (not a flicker), or the user's own move of the curve */
 			reference_mlx = ambient_mlx;
 			target = want;
 		}
 		goal = power == 2 && target > BL_DIMMED_MAX ? BL_DIMMED_MAX : target;
 		goal = goal > thermal_cap ? thermal_cap : goal;
 		if (now != goal << 10) {
-			/* by hand: there in a fifth of a second; automatic: bl_step()'s pace */
 			now = automatic ? bl_step(now, goal << 10) : (now < goal << 10 ?
 			    now + ((goal << 10) - now + 3) / 4 : now - (now - (goal << 10) + 3) / 4);
 			apply((now + 512) >> 10);
@@ -713,11 +705,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		} else {
 			assert_wait_timeout(&poke, THREAD_UNINT, TICK_MS, NSEC_PER_MSEC);
 		}
-		/*
-		 * A poke that came after this turn read what it acted on and before the wait above was
-		 * declared has woken nobody: without this look the thread would sleep on what it no longer
-		 * knows to be true -- for good, where it waits without a time.
-		 */
+
 		if (__atomic_load_n(&pokes, __ATOMIC_ACQUIRE) != seen) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 			continue;
@@ -859,7 +847,6 @@ sysctl_level SYSCTL_HANDLER_ARGS
 		value = value > BL_LEVEL_MAX ? BL_LEVEL_MAX : value;
 		user_level = value;
 		if (automatic) {
-			/* by hand while automatic: the curve moves by the difference */
 			auto_offset = (int32_t)value - (int32_t)bl_auto_level(ambient_mlx);
 		}
 	} else if (arg1 == &automatic) {

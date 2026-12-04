@@ -154,7 +154,7 @@ read_lengths(void)
 	CHECK(hc_refusal(upiu, UTRD_CT_UFS | UTRD_DD_IN, 1, false) != NULL, "64 blocks expected as 63");
 	command(upiu, UPIU_COMMAND, UPIU_FLAG_READ, 0, 0x10000u * 4096u, 0x88, 0, 0x10000);
 	CHECK(hc_refusal(upiu, UTRD_CT_UFS | UTRD_DD_IN, 1, false) == NULL, "READ(16) of 65536 blocks, as expected");
-	command(upiu, UPIU_COMMAND, UPIU_FLAG_READ, 0, 0, 0x88, 0, 0x100000);    /* 4 GiB: wraps a 32-bit expectation to 0 */
+	command(upiu, UPIU_COMMAND, UPIU_FLAG_READ, 0, 0, 0x88, 0, 0x100000);
 	CHECK(hc_refusal(upiu, UTRD_CT_UFS | UTRD_DD_IN, 1, false) != NULL, "READ(16) of 2^20 blocks expected as 0 bytes");
 	command(upiu, UPIU_COMMAND, 0, 0, 4096, 0x28, 0, 1);
 	CHECK(hc_refusal(upiu, UTRD_CT_UFS | UTRD_DD_IN, 1, false) != NULL, "a read without the R flag");
@@ -237,7 +237,7 @@ entries_exactly(void)
 	struct hc_slot s = a_slot();
 	struct hc_cmd c;
 
-	hc_make_read(&c, 0, 1, 0, 128);         /* 512 KB */
+	hc_make_read(&c, 0, 1, 0, 128);
 	CHECK(hc_place(&s, &c, 128 * 4096) == 0 && (slot_utrd[7] & 0xffff) == 2, "two entries: %u", slot_utrd[7] & 0xffff);
 	CHECK(slot_ucd[(UCD_PRDT + 16) / 4 + 3] == (256u << 10) - 1, "the second whole");
 	s = a_slot();

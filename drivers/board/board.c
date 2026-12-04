@@ -47,7 +47,6 @@ const struct hakios_board *
 hakios_board(void)
 {
 	if (!looked) {
-		/* (twice at once finds the same row twice: nothing to guard) */
 		for (unsigned i = 0; i < hakios_board_count; i++) {
 			if (loader_named(hakios_boards[i].name)) {
 				found = &hakios_boards[i];
@@ -115,11 +114,10 @@ void
 hakios_board_init(void)
 {
 	const struct hakios_board *board = hakios_board();
-	char features[HAKIOS_FEATURES_TEXT], line[160 + HAKIOS_FEATURES_TEXT];   /* (a board with every feature fits) */
+	char features[HAKIOS_FEATURES_TEXT], line[160 + HAKIOS_FEATURES_TEXT];
 
 	features_text(board, features, sizeof(features));
 	if (board != NULL) {
-		/* (the SoC only when it is named apart from the board: a package's soc.dtsi takes the board's name) */
 		bool soc_of_its_own = strcmp(board->soc, board->name) != 0;
 
 		snprintf(line, sizeof(line), "board: %s (%s%s%s): %s\n", board->name, board->description,

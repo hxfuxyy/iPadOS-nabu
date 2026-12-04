@@ -20,7 +20,7 @@
 #include <mach/machine/thread_status.h>
 #include <string.h>
 #include <vm/vm_map.h>
-#include <vm/vm_map_xnu.h>          /* xnu-12377 split the kernel-internal VM API into *_xnu.h */
+#include <vm/vm_map_xnu.h>
 #include <vm/vm_shared_region.h>
 #include <vm/vm_shared_region_xnu.h>
 
@@ -197,13 +197,13 @@ ustacks_task(task_t task, struct proc *proc)
 	static struct {
 		uint64_t tid, pc, lr, fp;
 		int state;
-		char name[64];          /* (bsd_getthreadname() copies MAXTHREADNAMESIZE, 64) */
+		char name[64];
 	} snap[USTACKS_MAX_THREADS];
 	char line[512];
 	int at;
 	vm_shared_region_t region;
 	vm_map_t map;
-	vm_map_switch_context_t old_map;  /* xnu-12377: switch returns an opaque context */
+	vm_map_switch_context_t old_map;
 	thread_t thread;
 	uint32_t slide = 0;
 	unsigned count = 0;
@@ -259,7 +259,6 @@ ustacks_task(task_t task, struct proc *proc)
 	for (unsigned i = 0; i < count; i++) {
 		uint64_t frame[2], fp = snap[i].fp;
 
-		/* (a thread that runs shows where it last came into the kernel, not where it is) */
 		at = snprintf(line, sizeof(line), "ustacks:  thread 0x%llx%s%s%s%s: 0x%llx 0x%llx", (unsigned long long)snap[i].tid,
 		    snap[i].name[0] ? " \"" : "", snap[i].name, snap[i].name[0] ? "\"" : "",
 		    (snap[i].state & TH_RUN) ? " (running)" : "", (unsigned long long)snap[i].pc, (unsigned long long)snap[i].lr);
@@ -295,9 +294,9 @@ ustacks_top(void)
 {
 	static struct {
 		int pid;
-		uint64_t total;                 /* user + system time so far, in Mach time units */
-		uint64_t used;                  /* ... of it since the last time */
-		char name[33];                  /* as long as a process name gets (2 * MAXCOMLEN + 1) */
+		uint64_t total;
+		uint64_t used;
+		char name[33];
 	} now[USTACKS_TOP_TASKS];
 	static struct {
 		int pid;
@@ -325,7 +324,6 @@ ustacks_top(void)
 	}
 	lck_mtx_unlock(&tasks_threads_lock);
 
-	/* a process that was not there the last time has used all it has since */
 	for (unsigned i = 0; i < count; i++) {
 		uint64_t earlier = 0;
 

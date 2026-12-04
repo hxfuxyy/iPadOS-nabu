@@ -55,10 +55,10 @@
 #define GICD_IGRPMODR(n)        (0x0d00 + 4 * (n))
 #define GICD_IROUTER(n)         (0x6000 + 8 * (n))
 
-#define GICR_FRAME_SIZE         0x20000     /* RD_base + SGI_base per CPU */
+#define GICR_FRAME_SIZE         0x20000
 #define GICR_TYPER              0x0008
 #define GICR_TYPER_LAST         (1u << 4)
-#define GICR_TYPER_VLPIS        (1u << 1)   /* GICv4: two more 64 KB frames (VLPI_base, reserved) */
+#define GICR_TYPER_VLPIS        (1u << 1)
 #define GICR_WAKER              0x0014
 #define GICR_WAKER_PROCSLEEP    (1u << 1)
 #define GICR_WAKER_CHILDASLEEP  (1u << 2)
@@ -71,17 +71,17 @@
 #define GICR_IPRIORITYR(n)      (GICR_SGI_BASE + 0x0400 + (n))
 #define GICR_IGRPMODR0          (GICR_SGI_BASE + 0x0d00)
 
-#define GIC_SGI_SIGNAL          0           /* cpu_signal(): another processor wants this one's attention */
-#define GIC_SGI_STOP            1           /* psci_smp_stop_here(): the system is going back to the boot loader */
+#define GIC_SGI_SIGNAL          0
+#define GIC_SGI_STOP            1
 #define GIC_INTID_SPI_MIN       32
 #define GIC_INTID_SPURIOUS_MIN  1020
-#define GIC_SPI_MOST            48          /* attached at a time */
+#define GIC_SPI_MOST            48
 #define GIC_PRIORITY_DEFAULT    0xa0
 
-static uint32_t    gic_vtimer_intid = 27; /* EL1 virtual timer PPI */
+static uint32_t    gic_vtimer_intid = 27;
 static vm_offset_t gicd_base, gicr_base;
 static vm_size_t   gicr_size;
-static vm_offset_t gicr_cpu_base[MAX_CPUS]; /* each processor's redistributor frame */
+static vm_offset_t gicr_cpu_base[MAX_CPUS];
 
 /*
  * Acknowledged, not yet EOI'd; 0: none. The signal between processors is interrupt 0 and reads
@@ -101,10 +101,10 @@ uint32_t        gic_last_unhandled;
  * without a lock.
  */
 struct gic_spi {
-	uint32_t intid;                     /* 0: a free slot */
+	uint32_t intid;
 	void   (*handler)(void *context, uint32_t intid);
 	void    *context;
-	uint32_t busy;                      /* handlers of it running now */
+	uint32_t busy;
 	uint64_t count;
 };
 static struct gic_spi gic_spi[GIC_SPI_MOST];
@@ -154,7 +154,6 @@ gic_send_sgi(uint32_t phys_id, uint32_t sgi)
 {
 	uint64_t aff0 = phys_id & 0xff, aff1 = (phys_id >> 8) & 0xff, aff2 = (phys_id >> 16) & 0xff;
 
-	/* (Aff2 in [39:32]: cluster affinity level 2) */
 	__builtin_arm_wsr64("ICC_SGI1R_EL1", ((uint64_t)sgi << 24) | (aff2 << 32) | (aff1 << 16) | (1ULL << (aff0 & 15)));
 	__builtin_arm_isb(ISB_SY);
 }
@@ -196,7 +195,6 @@ static void
 gic_distributor_settle(void)
 {
 	while (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
-		/* wait for the change to take effect */
 	}
 }
 
@@ -261,7 +259,7 @@ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint
 	*(volatile uint8_t *)(gicd_base + GICD_IPRIORITYR(intid)) = GIC_PRIORITY_DEFAULT;
 	config = gic_read32(gicd_base + GICD_ICFGR(intid / 16)) & ~(3u << (intid % 16 * 2));
 	gic_write32(gicd_base + GICD_ICFGR(intid / 16), config | (edge ? 2u : 0u) << (intid % 16 * 2));
-	/* GICD_IROUTER: Aff3 in [39:32], Aff2.Aff1.Aff0 in [23:0]; bit 31 (any processor) clear */
+
 	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = (mpidr & 0xff00000000ull) | (mpidr & 0xffffff);
 	gic_distributor_settle();
 	gic_v3_spi_unmask(intid);
@@ -280,7 +278,6 @@ gic_v3_spi_detach(uint32_t intid)
 		if (gic_spi[i].intid == intid) {
 			os_atomic_store(&gic_spi[i].intid, 0, release);
 			while (os_atomic_load(&gic_spi[i].busy, acquire) != 0) {
-				/* a handler of it on another processor is finishing */
 			}
 		}
 	}
@@ -313,18 +310,14 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
 		if (intid == gic_vtimer_intid) {
-			/* same sequence as the FIQ path in sleh_fiq() */
-			getCpuDatap()->cpu_decrementer = -1; /* Large */
+			getCpuDatap()->cpu_decrementer = -1;
 			rtclock_intr(TRUE);
 		} else if (intid == GIC_SGI_SIGNAL) {
 			cpu_signal_handler();
 		} else if (intid == GIC_SGI_STOP) {
-			/* comes back only if nobody has in fact asked for that */
 			psci_smp_stop_here();
 		} else if (intid >= GIC_INTID_SPI_MIN && gic_spi_handle(intid)) {
-			/* a driver's */
 		} else {
-			/* nobody owns this interrupt yet: keep it from storming */
 			gic_mask(intid);
 			gic_unhandled_count++;
 			gic_last_unhandled = intid;
@@ -348,10 +341,10 @@ gic_v3_irq_quiesce(void)
 	int cpu;
 
 	if (gicd_base == 0) {
-		return;         /* as early as this there is no interrupt, nor a cpu number to ask for */
+		return;
 	}
 	cpu = cpu_number();
-	/* (what drivers had of the shared interrupts goes with this kernel: none of them may fire under the loader) */
+
 	for (unsigned i = 0; i < GIC_SPI_MOST; i++) {
 		uint32_t intid = gic_spi[i].intid;
 
@@ -401,7 +394,7 @@ static vm_offset_t
 gic_find_redistributor(void)
 {
 	uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");
-	/* GICR_TYPER[63:32] packs Aff3.Aff2.Aff1.Aff0 */
+
 	uint32_t affinity = (uint32_t)(((mpidr >> 32) & 0xff) << 24 | (mpidr & 0xffffff));
 
 	for (vm_offset_t frame = gicr_base; frame + GICR_FRAME_SIZE <= gicr_base + gicr_size;) {
@@ -464,7 +457,6 @@ gic_v3_irq_cpu_init(void)
 
 	mine = 1u << gic_vtimer_intid;
 
-	/* System-register CPU interface */
 	__builtin_arm_wsr64("ICC_SRE_EL1", __builtin_arm_rsr64("ICC_SRE_EL1") | 1);
 	__builtin_arm_isb(ISB_SY);
 
@@ -474,46 +466,31 @@ gic_v3_irq_cpu_init(void)
 	if (waker & (GICR_WAKER_PROCSLEEP | GICR_WAKER_CHILDASLEEP)) {
 		gic_write32(gicr + GICR_WAKER, waker & ~GICR_WAKER_PROCSLEEP);
 		while (gic_read32(gicr + GICR_WAKER) & GICR_WAKER_CHILDASLEEP) {
-			/* spin until the redistributor is awake */
 		}
 	}
 
-	/*
-	 * The interrupts between processors, where there is more than one. A core that an earlier
-	 * kernel switched off in the middle of one (a return to the boot loader, started again
-	 * since) may still have it marked active, and would then never see another.
-	 */
 	if (ml_get_cpu_count() > 1) {
 		uint32_t sgis = (1u << GIC_SGI_SIGNAL) | (1u << GIC_SGI_STOP);
 
 		gic_write32(gicr + GICR_ICACTIVER0, sgis);
-		gic_write32(gicr + GICR_ICPENDR0, sgis);        /* ... or one that it never took */
+		gic_write32(gicr + GICR_ICPENDR0, sgis);
 		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_SGI_SIGNAL)) = GIC_PRIORITY_DEFAULT;
 		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_SGI_STOP)) = GIC_PRIORITY_DEFAULT;
 		mine |= sgis;
 	}
 
-	/* Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled */
 	gic_write32(gicr + GICR_IGROUPR0, gic_read32(gicr + GICR_IGROUPR0) | mine);
 	gic_write32(gicr + GICR_IGRPMODR0, gic_read32(gicr + GICR_IGRPMODR0) & ~mine);
 	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_vtimer_intid)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicr + GICR_ISENABLER0, mine);
 
-	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
 	uint32_t ctlr = gic_read32(gicd_base + GICD_CTLR);
 	if ((ctlr & (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) != (GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS)) {
 		gic_write32(gicd_base + GICD_CTLR, ctlr | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ARE_NS);
 		while (gic_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP) {
-			/* wait for the write to take effect */
 		}
 	}
 
-	/*
-	 * CPU interface: accept all priorities, no preemption grouping, Group 1 on. And no priority
-	 * active: a core that the firmware switches off and on again need not lose that, and a
-	 * kernel that left in the middle of an interrupt without ending it would leave this one
-	 * waiting for an end that never comes.
-	 */
 	__builtin_arm_wsr64("ICC_AP1R0_EL1", 0);
 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
 	__builtin_arm_wsr64("ICC_BPR1_EL1", 0);
@@ -525,4 +502,4 @@ gic_v3_irq_cpu_init(void)
 	    (void *)gicd_base, cpu, (void *)gicr, gic_vtimer_intid);
 }
 
-#endif /* GENERIC_GIC_V3_IRQ */
+#endif

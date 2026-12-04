@@ -142,15 +142,6 @@ apfs_write_volume_ok(struct apfs_vol *vol, const char **why)
 	} else if (vol->num_snapshots != 0) {
 		reason = "the volume has snapshots, which share its blocks";
 	} else if (vol->role == APFS_VOL_ROLE_SYSTEM || vol->role == APFS_VOL_ROLE_PREBOOT) {
-		/*
-		 * Not an APFS rule but this port's: the system volume of Darwin is not ours to
-		 * change.  It is worth saying out loud because the gates above do not catch it --
-		 * on an iPhone that volume is sealed, but the copy this port boots from was
-		 * unpacked out of an IPSW and is not, so it would otherwise pass every check
-		 * here.  What keeps it safe on the phone is where a write may go at all (the
-		 * loader's BLOCK_WRITE_FIRST and a kernel whose block devices refuse every
-		 * write); this is one more fence in front of that, not instead of it.
-		 */
 		reason = "the volume is Darwin's own system or preboot volume";
 	} else if (vol->extentref_oid == 0) {
 		reason = "no extent-reference tree: nothing can say a block is not shared";
@@ -177,7 +168,7 @@ blocks_are_free_ground(struct apfs_nx *nx, uint64_t start, uint64_t count)
 		return false;
 	}
 	end = start + count;
-	/* the two checkpoint rings, as the live container superblock names them */
+
 	if (nx->xp_desc_blocks != 0 && start < nx->xp_desc_base + nx->xp_desc_blocks &&
 	    end > nx->xp_desc_base) {
 		return false;
@@ -186,7 +177,7 @@ blocks_are_free_ground(struct apfs_nx *nx, uint64_t start, uint64_t count)
 	    end > nx->xp_data_base) {
 		return false;
 	}
-	/* the container's object map, which is at a block address and not behind one */
+
 	if (nx->omap_addr >= start && nx->omap_addr < end) {
 		return false;
 	}
@@ -310,11 +301,7 @@ apfs_write_in_place(struct apfs_vol *vol, uint64_t obj_id, uint64_t off, const v
 		error = EROFS;
 		goto refuse;
 	}
-	/*
-	 * A compressed file keeps its bytes in an attribute or a resource fork and its decmpfs
-	 * header states the uncompressed size, so writing over its extents writes over nothing
-	 * a reader looks at -- or over the resource fork, which is a different stream.
-	 */
+
 	error = apfs_xattr_lookup(vol, obj_id, APFS_DECMPFS_XATTR_NAME, &xa);
 	if (error == 0) {
 		why = "the file is compressed: its bytes are not in its extents";
@@ -347,11 +334,6 @@ apfs_write_in_place(struct apfs_vol *vol, uint64_t obj_id, uint64_t off, const v
 		goto refuse;
 	}
 
-	/*
-	 * An extent at a time.  Looking one up walks the stream's extents from the front, so a
-	 * write across a badly fragmented file costs more than it looks -- which is fine for what
-	 * this is for (a file of a few extents written whole) and would not be for a filesystem.
-	 */
 	while (left > 0) {
 		struct apfs_extent ext;
 		uint64_t ext_blocks, piece;
@@ -377,17 +359,12 @@ apfs_write_in_place(struct apfs_vol *vol, uint64_t obj_id, uint64_t off, const v
 		if (error) {
 			goto refuse;
 		}
-		/* how much of this extent the write still wants */
+
 		piece = ext.length - (at - ext.logical);
 		if (piece > left) {
 			piece = left;
 		}
 
-		/*
-		 * Whole blocks only: the write path on the phone takes nothing else, and a
-		 * partial block is the file's own bytes either way, so it is read, patched and
-		 * written back whole.
-		 */
 		while (piece > 0) {
 			uint64_t in_block = (at - ext.logical) % bs;
 			uint64_t take = bs - in_block;

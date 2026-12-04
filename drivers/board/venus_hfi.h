@@ -168,7 +168,7 @@ venus_hfi_init(volatile struct venus_hfi *hfi)
 	hfi->first_queue = __builtin_offsetof(struct venus_hfi, queue);
 	hfi->queue_size = sizeof(struct venus_queue);
 	hfi->count = hfi->active = VENUS_QUEUES;
-	hfi->host_cookie = 1; /* A token, rather than sharing a host kernel pointer. */
+	hfi->host_cookie = 1;
 	hfi->name[0] = 'v';
 	hfi->name[1] = 'i';
 	hfi->name[2] = 'd';

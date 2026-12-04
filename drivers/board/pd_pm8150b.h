@@ -43,7 +43,6 @@ pd_object_count(uint16_t header)
 static inline bool
 pd_source_caps(uint16_t header)
 {
-	/* Unextended Source_Capabilities data message from a power source. */
 	return (header & 0x811fu) == 0x0101u && pd_object_count(header) != 0;
 }
 

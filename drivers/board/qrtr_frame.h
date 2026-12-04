@@ -10,17 +10,17 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 
-#define QRTR_US                 1u              /* our node */
-#define QRTR_CONTROL            0xfffffffeu     /* the control port */
+#define QRTR_US                 1u
+#define QRTR_CONTROL            0xfffffffeu
 enum { QRTR_DATA = 1, QRTR_HELLO = 2, QRTR_BYE = 3, QRTR_NEW_SERVER = 4, QRTR_DEL_SERVER = 5, QRTR_DEL_CLIENT = 6, QRTR_RESUME_TX = 7,
        QRTR_NEW_LOOKUP = 10, QRTR_DEL_LOOKUP = 11 };
 
-struct qrtr_header {                            /* version 1, which Linux sends; version 2 is read as well */
+struct qrtr_header {
 	uint32_t version, type, from_node, from_port, confirm, size, to_node, to_port;
 };
 struct qrtr_control {
 	uint32_t command;
-	uint32_t words[4];                      /* a server: service, instance, node, port; a client: node, port */
+	uint32_t words[4];
 };
 
 enum qrtr_frame_result { QRTR_FRAME_OK, QRTR_FRAME_NO_DATAGRAM, QRTR_FRAME_SIZE_WRONG };
@@ -36,7 +36,6 @@ qrtr_frame(const uint8_t *data, uint32_t length, struct qrtr_header *header, uin
 		memcpy(header, data, sizeof(*header));
 		*at = sizeof(*header);
 	} else if (length >= 16 && data[0] == 3) {
-		/* version 2: version, type, flags, a length of options; the size; then four numbers of 16 bits */
 		bzero(header, sizeof(*header));
 		header->version = 2;
 		header->type = data[1];
@@ -59,4 +58,4 @@ qrtr_frame(const uint8_t *data, uint32_t length, struct qrtr_header *header, uin
 	return QRTR_FRAME_OK;
 }
 
-#endif /* HAKIOS_QRTR_FRAME_H */
+#endif

@@ -14,21 +14,21 @@ extern char log_text[];
 /* ---- the engine ------------------------------------------------------------------------------------- */
 
 #define SE_AT           0x00a8c000u
-#define DEPTH           16              /* the FIFOs' words */
+#define DEPTH           16
 
 static uint32_t regs[0x4000 / 4];
 static struct {
 	unsigned protocol, depth;
 	bool no_fifo;
-	uint32_t errors;                /* error bits it says once a command runs */
-	bool busy;                      /* a command runs that never ends */
-	bool deaf;                      /* a cancel and an abort are not taken */
+	uint32_t errors;
+	bool busy;
+	bool deaf;
 	bool running;
-	uint32_t length, sent, made;    /* the command's bytes; of them sent out, and answered into the RX FIFO */
-	uint8_t out[256];               /* what went out */
-	uint32_t tx_words, most_tx_words;       /* the TX FIFO's words not yet sent, and the most there were */
-	uint32_t rx[64], rx_head, rx_tail;      /* the RX FIFO */
-	uint32_t status;                /* the command's interrupt status */
+	uint32_t length, sent, made;
+	uint8_t out[256];
+	uint32_t tx_words, most_tx_words;
+	uint32_t rx[64], rx_head, rx_tail;
+	uint32_t status;
 	unsigned cancels, aborts;
 } engine = { .protocol = 1, .depth = DEPTH };
 
@@ -65,7 +65,7 @@ wire(void)
 	}
 	if (engine.running && engine.made == engine.length && engine.errors == 0) {
 		engine.running = false;
-		engine.status |= 1;             /* M_CMD_DONE */
+		engine.status |= 1;
 	}
 }
 
@@ -87,7 +87,7 @@ rd(vm_offset_t address)
 		uint32_t words = engine.rx_tail - engine.rx_head, status = words;
 
 		if (words > 0 && engine.made == engine.length && engine.length % 4 != 0) {
-			status |= 0x80000000u | (engine.length % 4) << 28;     /* the last word, so many bytes of it */
+			status |= 0x80000000u | (engine.length % 4) << 28;
 		}
 		return status;
 	}
@@ -103,13 +103,13 @@ wr(vm_offset_t address, uint32_t value)
 
 	*reg(offset) = value;
 	switch (offset) {
-	case 0x600:                             /* a command: full duplex, so many bytes */
+	case 0x600:
 		engine.running = true;
 		engine.length = *reg(0x26c);
 		engine.sent = engine.made = 0;
 		engine.rx_head = engine.rx_tail = 0;
 		break;
-	case 0x618:                             /* status cleared */
+	case 0x618:
 		engine.status &= ~value;
 		break;
 	case 0x604:
@@ -120,7 +120,7 @@ wr(vm_offset_t address, uint32_t value)
 		engine.cancels += (value & 4) != 0;
 		engine.aborts += (value & 2) != 0;
 		break;
-	case 0x700:                             /* a word out */
+	case 0x700:
 		for (int j = 0; j < 4 && engine.sent < engine.length && engine.sent < sizeof(engine.out); j++, engine.sent++) {
 			engine.out[engine.sent] = (uint8_t)(value >> (8 * j));
 		}

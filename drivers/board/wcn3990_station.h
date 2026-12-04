@@ -352,7 +352,7 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 		return;
 	}
 	if (endpoint == wcn3990_dma.htt_endpoint) {
-		if (p[0] == 0 && !wcn3990_sta.htt_version) { /* VERSION_CONF */
+		if (p[0] == 0 && !wcn3990_sta.htt_version) {
 			wcn3990_sta.htt_minor = p[1];
 			wcn3990_sta.htt_major = p[2];
 			wcn3990_sta.htt_version = true;
@@ -486,7 +486,7 @@ wcn3990_txlog_setup(void)
 		return false;
 	}
 	wcn3990_dma.txlog_first = read;
-	/* One diagnostic window per boot. Completed entries aren't reposted. */
+
 	wcn3990_dma.txlog_posted = (read + WCN3990_RX_ENTRIES - 1) % WCN3990_RX_ENTRIES;
 	wr(reg + CE_DST_WR, wcn3990_dma.txlog_posted);
 	wcn3990_dma.txlog_ready = true;
@@ -564,7 +564,6 @@ wcn3990_station_poll(void)
 		}
 		wcn3990_dma.first[i] = first;
 
-		/* Repost only entire host-owned cache blocks. DMA may still be updating adjacent blocks. */
 		unsigned free = first > posted ? first - posted : WCN3990_RX_ENTRIES + first - posted;
 		while (free > WCN3990_RX_BATCH) {
 			for (unsigned j = 0; j < WCN3990_RX_BATCH; j++) {
@@ -600,7 +599,7 @@ wcn3990_htt_send(const uint8_t *command, unsigned size)
 static bool
 wcn3990_htt_init(void)
 {
-	const uint8_t version[4] = { 0 }; /* VERSION_REQ */
+	const uint8_t version[4] = { 0 };
 	if (!wcn3990_ce_init_tx(2) || !wcn3990_htt_send(version, sizeof(version))) {
 		return false;
 	}
@@ -625,7 +624,7 @@ wcn3990_htt_init(void)
 
 	if (wcn3990_auth_enabled() && wcn3990_dma.mgmt_by_ref) {
 		uint8_t bank[WCN3990_HTT_BANK_CMD_SIZE];
-		/* WCN3990 uses continuous 64-bit fragment descriptors. The arena is zeroed. */
+
 		wcn3990_htt_bank_command(bank, WCN3990_IOVA + WCN3990_HTT_FRAG_BANK);
 		if (!wcn3990_htt_send(bank, sizeof(bank))) {
 			return false;
@@ -641,7 +640,7 @@ wcn3990_htt_init(void)
 	*index = WCN3990_HTT_FILL;
 	FlushPoC_DcacheRegion((vm_offset_t)ring, WCN3990_HTT_ENTRIES * sizeof(*ring));
 	FlushPoC_DcacheRegion((vm_offset_t)index, sizeof(*index));
-	/* The whole DMA arena was cleared and cleaned before CE setup. */
+
 	uint8_t command[WCN3990_HTT_RING_CMD_SIZE];
 	wcn3990_htt_ring_command(command, WCN3990_IOVA + WCN3990_HTT_INDEX,
 	    WCN3990_IOVA + WCN3990_HTT_RING, WCN3990_HTT_ENTRIES, WCN3990_HTT_FILL, WCN3990_RX_SIZE);
@@ -743,7 +742,7 @@ wcn3990_auth_debug_event(const uint8_t *p, unsigned size)
 		return;
 	}
 	++wcn3990_auth.debug_events;
-	/* Qualcomm F3 begins with a dropped-record count, then timestamp, header and arguments. */
+
 	for (unsigned offset = 4; bytes.size - offset >= 8 && wcn3990_auth.debug_records < 24;) {
 		const uint8_t *record = bytes.data + offset;
 		uint32_t header = wcn3990_le32(record + 4);
@@ -788,8 +787,7 @@ wcn3990_auth_wmi_event(uint32_t id, const uint8_t *p, unsigned size)
 		wcn3990_auth_debug_event(p, size);
 		return;
 	}
-	/* Completion can follow a timeout and the deletion of the AP peer.
-	 * Retire the buffer by exact descriptor, even after the probe returned. */
+
 	struct wcn3990_mgmt_completion completion;
 	if (id == WCN3990_WMI_MGMT_TX_COMPLETE && wcn3990_auth.pending &&
 	    wcn3990_mlme_tx_complete(p, size, wcn3990_auth.descriptor, &completion)) {
@@ -854,7 +852,7 @@ wcn3990_pdev_param(uint32_t id, uint32_t value)
 {
 	uint8_t command[16];
 	uint8_t *p = wcn3990_put_tlv(command, WMI_TAG_PDEV_PARAM, sizeof(command) - 4);
-	wcn3990_wmi_put32(p, 0); /* SoC pdev ID, as used in the Android trace. */
+	wcn3990_wmi_put32(p, 0);
 	wcn3990_wmi_put32(p + 4, id);
 	wcn3990_wmi_put32(p + 8, value);
 	return wcn3990_wmi_command(WCN3990_WMI_PDEV_PARAM, command, sizeof(command));
@@ -880,13 +878,12 @@ wcn3990_station_setup(void)
 	bool auth = wcn3990_auth_enabled();
 	bool native_tx = auth && wcn3990_dma.mgmt_by_ref;
 	if (native_tx) {
-		/* Android programs these TX policy parameters before VDEV_CREATE. */
 		static const struct { uint8_t id, value; } policy[] = {
-			{ 0x96, 0 }, /* ABG_MODE_TX_CHAIN_NUM */
-			{ 0x4d, 1 }, /* TX_CHAIN_MASK_1SS */
-			{ 0x6d, 15 }, /* MGMT_RETRY_LIMIT */
-			{ 0x90, 0 }, /* SMART_CHAINMASK_SCHEME */
-			{ 0x91, 0 }, /* ALTERNATIVE_CHAINMASK_SCHEME */
+			{ 0x96, 0 },
+			{ 0x4d, 1 },
+			{ 0x6d, 15 },
+			{ 0x90, 0 },
+			{ 0x91, 0 },
 		};
 		for (unsigned i = 0; i < sizeof(policy) / sizeof(policy[0]); ++i) {
 			if (!wcn3990_pdev_param(policy[i].id, policy[i].value)) {
@@ -895,14 +892,14 @@ wcn3990_station_setup(void)
 		}
 		tell("WCN3990: sent stock Nabu PDEV TX policy\n");
 	}
-	if (!wcn3990_pdev_param(0x25, 1) || /* ANI_ENABLE */
-	    !wcn3990_pdev_param(0x2c, native_tx)) { /* IDLE_PS_CONFIG */
+	if (!wcn3990_pdev_param(0x25, 1) ||
+	    !wcn3990_pdev_param(0x2c, native_tx)) {
 		return false;
 	}
 	if (auth && !wcn3990_unicast(wcn3990_dma.ready_mac)) {
 		uint8_t base[16], radio_address[6];
 		bool provisioned = hakios_wifi_radio_address(radio_address);
-		/* Android provisions the physical MAC separately from the STA address. */
+
 		wcn3990_base_mac(base, provisioned ? radio_address : wcn3990_net.address);
 		if (!wcn3990_wmi_command(WCN3990_WMI_SET_BASE_MAC, base, sizeof(base))) {
 			return false;
@@ -1014,7 +1011,7 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 	    request->ssid_length > sizeof(request->ssid)) {
 		return EINVAL;
 	}
-	/* Drain traffic and any old scan events before assigning the next scan ID. */
+
 	if (!wcn3990_station_poll()) {
 		return EIO;
 	}
@@ -1029,12 +1026,9 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 
 	unsigned dwell = request->dwell_ms != 0 ? MAX(110, MIN(160, request->dwell_ms)) : 130;
 	if (request->ssid_length != 0) {
-		/* A passive lookup needs to hear the beacon for this specific SSID. */
 		dwell = MAX(dwell, 230);
 	}
-	/* The firmware asserted in NAN availability on a 5 GHz-only rescan.
-	 * Use the boot scan's channel list and filter the results in software.
-	 */
+
 	unsigned size = probe_target != NULL ? wcn3990_start_probe(command, wcn3990_sta.id, probe_target) :
 	    wcn3990_start_scan(command, wcn3990_sta.id, wcn3990_reg.scan_frequencies, wcn3990_reg.scan_count, dwell);
 	bool sent = size != 0 && wcn3990_wmi_command(WCN3990_WMI_START_SCAN, command, size);
@@ -1102,7 +1096,6 @@ wcn3990_station_scan(const struct hakios_sta_scan *request)
 	wcn3990_sta.boot_scan_us = 0;
 	int error = 0;
 	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
-		/* Keep the cached discovery results while the vdev owns its channel. */
 	} else if (boot != 0 && now_us() - boot < 5000000 && request->frequency_count == 0 &&
 	    request->ssid_length == 0 && request->dwell_ms == 0 && wcn3990_transport_live() &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
@@ -1242,7 +1235,7 @@ wcn3990_mlme_exchange(const struct hakios_sta_bss *bss, unsigned exchange)
 		return EIO;
 	}
 	tell("WCN3990: auth probe %s sent descriptor=%u\n", name, descriptor);
-	/* The AP reply can arrive before the asynchronous WMI completion. */
+
 	int error = wcn3990_auth_wait(wcn3990_auth_tx_done, 2000);
 	if (error == 0 && wcn3990_auth.tx_status == 0) {
 		error = wcn3990_auth_wait(wcn3990_auth_ap_replied, 500);
@@ -1335,7 +1328,7 @@ wcn3990_join_start(const struct hakios_sta_bss *bss, bool auth, uint32_t domain,
 	}
 	tell("WCN3990: VDEV_%s on %u MHz domain=%#x\n", restart ? "RESTART" : "START", bss->frequency, domain);
 	int error = wcn3990_vdev_wait();
-	/* A missing response does not establish that the firmware left the vdev stopped. */
+
 	if (needs_stop != NULL) {
 		*needs_stop = error != 0 || wcn3990_sta.vdev_status == 0;
 	}
@@ -1379,7 +1372,7 @@ wcn3990_auth_read_tpc(uint16_t frequency)
 	uint8_t command[12] = { 0 };
 	uint8_t *p = wcn3990_put_tlv(command, WMI_TAG_GET_TPC_CONFIG, sizeof(command) - 4);
 	wcn3990_wmi_put32(p, WMI_PDEV_FIRST);
-	wcn3990_wmi_put32(p + 4, 1); /* Request the TPC table for the operating channel. */
+	wcn3990_wmi_put32(p + 4, 1);
 	wcn3990_auth.tpc_frequency = frequency;
 	if (wcn3990_wmi_command(WCN3990_WMI_GET_TPC_CONFIG, command, sizeof(command))) {
 		uint64_t deadline = now_us() + 150000;
@@ -1445,7 +1438,7 @@ wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vde
 		wcn3990_vdev_down(down);
 		if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_DOWN, down, sizeof(down))) {
 			error = EIO;
-			vdev_up = false; /* Let cleanup retry DOWN after STOP. */
+			vdev_up = false;
 		}
 	}
 	if (wcn3990_auth.bss != NULL && !wcn3990_auth_delete_peer(bss)) {
@@ -1465,8 +1458,7 @@ wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vde
 		return EIO;
 	}
 	tell("WCN3990: join probe VDEV_STOP confirmed, start error=%d\n", error);
-	/* WCN3990 can discard frames on the next attempt if a station vdev
-	 * that never came up is only stopped. DOWN requires the peer to be gone. */
+
 	if (!vdev_up && !wcn3990_sta.scan_blocked) {
 		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
 		wcn3990_vdev_down(down);
@@ -1493,7 +1485,7 @@ wcn3990_join_probe(const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
 	if (!wcn3990_station_poll()) {
 		return EIO;
 	}
-	/* Apply Redwood's channel-first order using WCN3990 WMI commands. */
+
 	bool needs_stop = false, vdev_up = false;
 	int error = wcn3990_join_start(bss, auth, domain, false, &needs_stop);
 	if (auth && error == 0) {
@@ -1501,8 +1493,7 @@ wcn3990_join_probe(const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
 	}
 	if (auth && error == 0) {
 		wcn3990_auth.tx_status = UINT32_MAX;
-		/* Keep the normal settling window. During an AUTH trace observe up
-		 * to two beacon intervals to tell whether management RX is active. */
+
 		uint64_t began = now_us();
 		uint64_t deadline = began + 25000;
 		wcn3990_auth.saw_beacon = false;
@@ -1549,7 +1540,7 @@ wcn3990_join_probe(const struct hakios_sta_bss *bss, bool auth, uint32_t domain)
 		    wcn3990_auth.tracing) {
 			wcn3990_auth_read_tpc(bss->frequency);
 		}
-		/* Open System authentication precedes both open and WPA2-PSK association. */
+
 		if (error == 0 && ((bss->capability & 0x10u) == 0 || wcn3990_auth.rsn_ie_length != 0)) {
 			error = wcn3990_mlme_exchange_retry(bss, WCN3990_MLME_ASSOC);
 			if (error == 0) {
@@ -1570,8 +1561,8 @@ wcn3990_request_txlog(bool enable)
 	uint8_t command[16] = { 0 };
 	if (enable) {
 		uint8_t *p = wcn3990_put_tlv(command, 165, 12);
-		wcn3990_wmi_put32(p + 4, 2); /* TX event mask */
-		wcn3990_wmi_put32(p + 8, 1); /* Force TX logging */
+		wcn3990_wmi_put32(p + 4, 2);
+		wcn3990_wmi_put32(p + 8, 1);
 		return wcn3990_wmi_command(0x4004, command, sizeof(command));
 	}
 	wcn3990_put_tlv(command, 166, 4);
@@ -1581,10 +1572,9 @@ wcn3990_request_txlog(bool enable)
 static bool
 wcn3990_auth_debug_config(unsigned module, unsigned level)
 {
-	/* Stock Nabu send_dbglog_cmd_tlv uses tag 190 and a 16-word bitmap. */
 	uint8_t command[80] = { 0 };
 	uint8_t *p = wcn3990_put_tlv(command, 190, 8);
-	wcn3990_wmi_put32(p, 1); /* Set module log level. */
+	wcn3990_wmi_put32(p, 1);
 	wcn3990_wmi_put32(p + 4, module << 16 | level);
 	wcn3990_put_tlv(p + 8, WMI_ARRAY_UINT32, 64);
 	return wcn3990_wmi_command(WCN3990_WMI_DEBUG_LOG_CONFIG, command, sizeof(command));
@@ -1593,7 +1583,6 @@ wcn3990_auth_debug_config(unsigned module, unsigned level)
 static void
 wcn3990_auth_debug_flush(void)
 {
-	/* Stock Nabu send_flush_logs_to_fw_cmd_tlv uses tag 399 and a reserved zero word. */
 	uint8_t command[8] = { 0 };
 	wcn3990_put_tlv(command, 399, sizeof(command) - 4);
 	if (!wcn3990_wmi_command(WCN3990_WMI_DEBUG_MESG_FLUSH, command, sizeof(command))) {
@@ -1629,8 +1618,7 @@ wcn3990_join_auth_channel(const struct hakios_sta_bss *bss)
 	    wcn3990_wmi_command(WCN3990_WMI_PDEV_REGDOMAIN, reg, sizeof(reg)));
 	if (rules_ok && wcn3990_send_channels(bss->frequency, ht20)) {
 		tell("WCN3990: auth probe regulatory settings sent for %u MHz (%s)\n", bss->frequency, ht20 ? "HT20" : "legacy");
-		/* Join the selected BSS directly. A separate active scan is only
-		 * useful when diagnosing firmware-generated probe requests. */
+
 		uint32_t directed_probe = 0;
 		if (!dfs && PE_parse_boot_argn("wifi_directed_probe", &directed_probe, sizeof(directed_probe)) && directed_probe == 1) {
 			static const struct hakios_sta_scan directed = { 0 };
@@ -1740,7 +1728,7 @@ wcn3990_station_tx_raw(const void *frame, unsigned length, bool no_encrypt)
 		return EINVAL;
 	}
 	if (no_encrypt) {
-		command[1] |= 0x04u; /* HTT_DATA_TX_DESC_FLAGS0_NO_ENCRYPT */
+		command[1] |= 0x04u;
 	}
 	wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
 	FlushPoC_DcacheRegion(payload, length);
@@ -1847,7 +1835,6 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 
 	wcn3990_wpa_build_m4(m4, wcn3990_net.address, bss->bssid, replay3, ptk);
 
-	/* Install PTK before M4 (with NO_ENCRYPT on M4) so hardware allows post-M3 TX. */
 	unsigned key_len = wcn3990_wmi_install_key(key_cmd, WCN3990_SCAN_VDEV, bss->bssid,
 	    0, WCN3990_KEY_PAIRWISE, WCN3990_CIPHER_AES_CCM, NULL, ptk + 32, 16u);
 	if (key_len == 0 || !wcn3990_wmi_command(WCN3990_WMI_VDEV_INSTALL_KEY, key_cmd, key_len)) {
@@ -1936,7 +1923,7 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 		if (bss == NULL) {
 			struct hakios_sta_scan scan = { .ssid_length = request->ssid_length, .passive = true };
 			memcpy(scan.ssid, request->ssid, request->ssid_length);
-			/* As on Redwood, retry discovery only when a completed scan missed the AP. */
+
 			for (unsigned attempt = 0; attempt < 3 && error == 0 && bss == NULL; attempt++) {
 				error = wcn3990_scan_locked(&scan, NULL);
 				if (error == 0) {

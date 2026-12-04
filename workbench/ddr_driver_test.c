@@ -67,7 +67,7 @@ static int failures;
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
 #define VOTE(n)         (1u << 30 | 1u << 29 | (uint32_t)(n) << 14 | (uint32_t)(n))
-#define KEEP_ON         (1u << 30 | 1u << 29 | 8u)      /* ACV: the memory kept on for this processor */
+#define KEEP_ON         (1u << 30 | 1u << 29 | 8u)
 
 static const struct { uint32_t unit; uint16_t width; uint8_t vcd, reserved; } mc0 = { 1000, 14, 0, 0 };
 
@@ -89,7 +89,7 @@ phone(const char *name, bool with_sh0)
 	board = name;
 	fake_delay_divisor = 20;
 	empty();
-	slave(0, CMD_DB_ARC, rails, 2);         /* (a rail that happens to be named as a bus clock manager is: not it) */
+	slave(0, CMD_DB_ARC, rails, 2);
 	if (with_sh0) {
 		slave(1, CMD_DB_BCM, buses, 4);
 	} else {
@@ -106,7 +106,7 @@ phone(const char *name, bool with_sh0)
 		database_at = b->rpmh.cmd_db;
 		database_size = b->rpmh.cmd_db_size;
 	}
-	rsc.irq_enable = 0x6;                   /* (other slot sets' interrupts, which are not ours to change) */
+	rsc.irq_enable = 0x6;
 	rsc.control = 0;
 }
 
@@ -219,7 +219,7 @@ look_only(void)
 {
 	phone("phone-cmd", true);
 	boot_args = "ddr=1";
-	rsc.address[2] = 0x50000;               /* (as a boot loader leaves a vote of its own in a slot) */
+	rsc.address[2] = 0x50000;
 	rsc.data[2] = VOTE(2000);
 	rsc.enabled = 0x4;
 	hakios_ddr_init(true);
@@ -268,7 +268,6 @@ one_missing(void)
 	hakios_ddr_init(true);
 	CHECK(logged("ddr: no vote (MC0 0x50000, SH0 0, ACV 0x50008, vote 16383)"), "said, with which: %s", log_text);
 	CHECK(rsc.writes == 0, "nothing sent");
-	/* ... and so for each of the other two */
 	left_out = "MC0";
 	phone("phone-cmd", false);
 	hakios_ddr_init(true);

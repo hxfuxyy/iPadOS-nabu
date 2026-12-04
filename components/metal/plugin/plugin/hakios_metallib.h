@@ -22,22 +22,22 @@ enum hakios_metallib_type {
 	HAKIOS_METALLIB_VISIBLE = 4,
 	HAKIOS_METALLIB_EXTERN = 5,
 	HAKIOS_METALLIB_INTERSECTION = 6,
-	HAKIOS_METALLIB_NO_TYPE = 255,          /* the entry has no TYPE tag */
+	HAKIOS_METALLIB_NO_TYPE = 255,
 };
 
 struct hakios_metallib_function {
-	const char *name;                       /* into the file's bytes, NAME_LENGTH long; not NUL-terminated of itself */
+	const char *name;
 	uint32_t name_length;
-	uint8_t type;                           /* enum hakios_metallib_type, or the number as the file has it */
-	uint16_t air[4];                        /* VERS: the AIR version (2.8.4.0) */
-	uint64_t module_offset;                 /* the module's first byte, from the start of the file */
+	uint8_t type;
+	uint16_t air[4];
+	uint64_t module_offset;
 	uint64_t module_size;
 };
 
 struct hakios_metallib {
-	uint16_t version[2];                    /* the container's (32769.2 on Darwin userland 16.5) */
-	uint64_t file_size;                     /* what the header says the file is */
-	uint32_t count;                         /* the functions in the file (more than were kept, if the caller's array was short) */
+	uint16_t version[2];
+	uint64_t file_size;
+	uint32_t count;
 };
 
 /*

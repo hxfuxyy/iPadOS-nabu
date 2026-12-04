@@ -27,17 +27,17 @@
 #include <sys/board/ipa.h>
 
 #define CELL_UNIT               1
-#define CELL_MUX                1               /* the QMAP mux id the session is bound to (WDS Bind Mux Data Port) */
+#define CELL_MUX                1
 
-static const uint8_t cell_mac[6] = { 0x02, 0x68, 0x61, 0x6b, 0x69, 0x01 };      /* locally administered: "haki", 1 */
+static const uint8_t cell_mac[6] = { 0x02, 0x68, 0x61, 0x6b, 0x69, 0x01 };
 static const uint8_t router_mac[6] = { 0x02, 0x68, 0x61, 0x6b, 0x69, 0xfe };
 
 static LCK_GRP_DECLARE(cell_lock_group, "hakios-cell");
 static LCK_MTX_DECLARE(cell_lock, &cell_lock_group);
 static struct {
 	bool            up;
-	uint32_t        address, mask, router, dns1, dns2, mtu;        /* host order; what DHCP gives out */
-	uint32_t        modem_mask, modem_gateway;                      /* what the modem said, for the log */
+	uint32_t        address, mask, router, dns1, dns2, mtu;
+	uint32_t        modem_mask, modem_gateway;
 } session;
 static struct {
 	uint64_t        arp, dhcp, to_modem, from_modem, dropped_out, dropped_in, not_ip4;
@@ -87,19 +87,18 @@ arp_answer(const uint8_t *frame, size_t length)
 	const uint8_t *arp = frame + 14;
 	uint8_t reply[42];
 
-	/* Ethernet/IPv4, a request, not for our own address */
 	if (length < 42 || get32(arp) != 0x00010800 || arp[4] != 6 || arp[5] != 4 || arp[7] != 1 || get32(arp + 24) == session.address) {
 		return false;
 	}
-	memcpy(reply, frame + 6, 6);                    /* to the asker */
+	memcpy(reply, frame + 6, 6);
 	memcpy(reply + 6, router_mac, 6);
 	put16(reply + 12, 0x0806);
 	put32(reply + 14, 0x00010800);
 	reply[18] = 6; reply[19] = 4;
-	put16(reply + 20, 2);                           /* a reply */
-	memcpy(reply + 22, router_mac, 6);              /* "that address is me" */
+	put16(reply + 20, 2);
+	memcpy(reply + 22, router_mac, 6);
 	memcpy(reply + 28, arp + 24, 4);
-	memcpy(reply + 32, arp + 8, 10);                /* the asker's addresses */
+	memcpy(reply + 32, arp + 8, 10);
 	cell_count.arp++;
 	if (cell_trace) {
 		printf("cell: ARP: %u.%u.%u.%u is the router\n", arp[24], arp[25], arp[26], arp[27]);
@@ -146,7 +145,7 @@ dhcp_answer(const uint8_t *frame, size_t length, const uint8_t *udp)
 	if (request[0] != 1 || request[1] != 1 || request[2] != 6 || get32(request + 236) != 0x63825363) {
 		return false;
 	}
-	/* the options: the message type, the address asked for */
+
 	for (option = request + 240; option + 2 <= end && *option != 255; option += option[0] == 0 ? 1 : 2 + option[1]) {
 		if (option[0] == 0) {
 			continue;
@@ -165,21 +164,21 @@ dhcp_answer(const uint8_t *frame, size_t length, const uint8_t *udp)
 	}
 	kind = type == DHCP_DISCOVER ? DHCP_OFFER : wanted != 0 && wanted != session.address ? DHCP_NAK : DHCP_ACK;
 	bzero(reply, sizeof(reply));
-	/* BOOTP */
-	bootp[0] = 2; bootp[1] = 1; bootp[2] = 6;      /* a reply, Ethernet */
-	memcpy(bootp + 4, request + 4, 4);              /* the transaction */
-	memcpy(bootp + 10, request + 10, 2);            /* the flags (broadcast) */
+
+	bootp[0] = 2; bootp[1] = 1; bootp[2] = 6;
+	memcpy(bootp + 4, request + 4, 4);
+	memcpy(bootp + 10, request + 10, 2);
 	if (kind != DHCP_NAK) {
-		put32(bootp + 16, session.address);     /* yiaddr */
-		put32(bootp + 20, session.router);      /* siaddr */
+		put32(bootp + 16, session.address);
+		put32(bootp + 20, session.router);
 	}
-	memcpy(bootp + 28, request + 28, 16);           /* the client's hardware address */
+	memcpy(bootp + 28, request + 28, 16);
 	put32(bootp + 236, 0x63825363);
 	o = bootp + 240;
 	*o++ = 53; *o++ = 1; *o++ = (uint8_t)kind;
-	*o++ = 54; *o++ = 4; put32(o, session.router); o += 4;      /* the server: the router */
+	*o++ = 54; *o++ = 4; put32(o, session.router); o += 4;
 	if (kind != DHCP_NAK) {
-		*o++ = 51; *o++ = 4; put32(o, 86400); o += 4;           /* a day's lease */
+		*o++ = 51; *o++ = 4; put32(o, 86400); o += 4;
 		*o++ = 1; *o++ = 4; put32(o, session.mask); o += 4;
 		*o++ = 3; *o++ = 4; put32(o, session.router); o += 4;
 		if (session.dns1 != 0 || session.dns2 != 0) {
@@ -194,11 +193,11 @@ dhcp_answer(const uint8_t *frame, size_t length, const uint8_t *udp)
 	*o++ = 255;
 	size = (size_t)(o - bootp);
 	if (size < 300) {
-		size = 300;                             /* the traditional minimum, padded with zeros */
+		size = 300;
 	}
-	/* UDP 67 -> 68, no checksum */
+
 	put16(rudp, 67); put16(rudp + 2, 68); put16(rudp + 4, (uint32_t)(8 + size)); put16(rudp + 6, 0);
-	/* IPv4 from the router to everyone */
+
 	ip[0] = 0x45; ip[1] = 0;
 	put16(ip + 2, (uint32_t)(20 + 8 + size));
 	put16(ip + 4, 0); put16(ip + 6, 0);
@@ -206,7 +205,7 @@ dhcp_answer(const uint8_t *frame, size_t length, const uint8_t *udp)
 	put32(ip + 12, session.router);
 	put32(ip + 16, 0xffffffff);
 	put16(ip + 10, checksum(ip, 20));
-	/* Ethernet to the client */
+
 	memcpy(reply, request + 28, 6);
 	memcpy(reply + 6, router_mac, 6);
 	put16(reply + 12, 0x0800);
@@ -250,7 +249,7 @@ cell_transmit(mbuf_t packet, size_t length)
 			cell_count.dropped_out++;
 		}
 	} else {
-		cell_count.not_ip4++;                   /* IPv6 and the rest: not carried */
+		cell_count.not_ip4++;
 		ok = false;
 	}
 	lck_mtx_unlock(&cell_lock);
@@ -314,7 +313,7 @@ hakios_cell_session(bool up, uint32_t address, uint32_t mask, uint32_t gateway, 
 	lck_mtx_lock(&cell_lock);
 	session.modem_mask = mask;
 	session.modem_gateway = gateway;
-	/* a /24 around the address, with the router in it (see the top of the file) */
+
 	mask = 0xffffff00;
 	router = (address & mask) | 1;
 	if (router == address) {

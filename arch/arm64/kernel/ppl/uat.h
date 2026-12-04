@@ -8,4 +8,4 @@ static inline void
 uat_bootstrap(void)
 {
 }
-#endif /* _ARM64_PPL_UAT_H_ */
+#endif

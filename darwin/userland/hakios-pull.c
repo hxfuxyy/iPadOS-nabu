@@ -93,7 +93,6 @@ static int walk(int parent, const char *name, const char *path, unsigned depth)
         if (emit(data, (uint32_t)got)) goto out;
         left -= (uint64_t)got;
     }
-    /* Catch truncation/growth/replacement while reading; archive contains the initial size. */
     struct stat after;
     if (fstat(fd, &after)) goto out;
     if (after.st_size != st.st_size || after.st_mtime != st.st_mtime) { errno = EAGAIN; goto out; }
@@ -148,7 +147,7 @@ int main(int argc, char **argv)
         for (;;) {
             struct hk_pull_request r;
             if (get_request(&r)) {
-                if (errno == ENXIO || errno == ENOENT || errno == ENOTSUP) return 0; /* pull disabled */
+                if (errno == ENXIO || errno == ENOENT || errno == ENOTSUP) return 0;
                 if (errno != EBUSY) perror("hakios-pull: request");
             } else if (r.path[0]) {
                 request_id = r.id;

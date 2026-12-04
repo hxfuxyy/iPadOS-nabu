@@ -43,15 +43,15 @@ auth_frames(void)
 	assert(wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status) && status == 0);
 	wcn3990_mlme_put16(frame + 28, 13);
 	assert(wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status) && status == 13);
-	frame[1] = 8; /* retry */
+	frame[1] = 8;
 	assert(wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status));
 	frame[1] = 0x40;
 	assert(!wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status));
 	frame[1] = 0;
-	frame[22] |= 1; /* fragment */
+	frame[22] |= 1;
 	assert(!wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status));
 	frame[22] &= 0xf0;
-	wcn3990_mlme_put16(frame + 24, 1); /* shared key */
+	wcn3990_mlme_put16(frame + 24, 1);
 	assert(!wcn3990_mlme_auth_reply(frame, sizeof(frame), station, ap, &status));
 	wcn3990_mlme_put16(frame + 24, 0);
 	wcn3990_mlme_put16(frame + 26, 1);
@@ -84,15 +84,15 @@ association_frames(void)
 	assert(wcn3990_le16(out + 24) == 0x421 && wcn3990_le16(out + 26) == 3);
 	assert(memcmp(out + 28, expected, sizeof(expected)) == 0);
 	bss.elements_length--;
-	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0); /* truncated IE */
+	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0);
 	bss.elements_length++;
 	bss.frequency = 5180;
-	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0); /* mandatory CCK on 5 GHz */
+	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0);
 	bss.elements[2] = 2;
 	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 44);
 	assert(wcn3990_le16(out + 24) == 1);
 	bss.capability |= 0x10;
-	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0); /* no downgrade */
+	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0);
 
 	uint8_t reply[33] = { 0 };
 	receiver_header(reply, 0x10);
@@ -180,10 +180,10 @@ wmi_transport(void)
 	assert(wcn3990_mlme_rx(message, sizeof(message), 5180, &length) == frame && length == 30);
 	wcn3990_wmi_put32(header, 5180);
 	assert(wcn3990_mlme_rx(message, sizeof(message), 5180, &length) == frame && length == 30);
-	wcn3990_wmi_put32(header + 20, 0x41); /* CRC error */
+	wcn3990_wmi_put32(header + 20, 0x41);
 	assert(wcn3990_mlme_rx(message, sizeof(message), 5180, &length) == NULL);
 	wcn3990_wmi_put32(header + 20, 0);
-	wcn3990_wmi_put32(header + 16, 33); /* past byte array */
+	wcn3990_wmi_put32(header + 16, 33);
 	assert(wcn3990_mlme_rx(message, sizeof(message), 5180, &length) == NULL);
 }
 

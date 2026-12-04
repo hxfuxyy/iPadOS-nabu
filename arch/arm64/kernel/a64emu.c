@@ -70,16 +70,16 @@ js_int32(uint64_t bits, bool *exact)
 	uint32_t result;
 	bool inexact, overflow;
 
-	if (exponent == 0x7ff) {                        /* infinity, NaN */
+	if (exponent == 0x7ff) {
 		*exact = false;
 		return 0;
 	}
-	if (exponent == 0) {                            /* zero, subnormal */
-		*exact = fraction == 0 && !negative;    /* (-0 is not exact) */
+	if (exponent == 0) {
+		*exact = fraction == 0 && !negative;
 		return 0;
 	}
 	int shift = exponent - 1075;
-	if (shift >= 0) {                               /* |value| >= 2^52: an integer, out of range */
+	if (shift >= 0) {
 		result = shift < 32 ? (uint32_t)(mantissa << shift) : 0;
 		*exact = false;
 		return negative ? (uint32_t)-result : result;
@@ -104,17 +104,17 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 	uint64_t pc = get_saved_state_pc(ss);
 	unsigned rd = instr & 31, rn = (instr >> 5) & 31, rm = (instr >> 16) & 31;
 
-	if ((instr & 0xfffffbffU) == 0xd65f0bffU) {                     /* RETAA, RETAB */
+	if ((instr & 0xfffffbffU) == 0xd65f0bffU) {
 		*kind = EMU_RET;
 		set_saved_state_pc(ss, get_saved_state_reg(ss, 30));
 		return true;
 	}
-	if ((instr & 0xfffff800U) == 0xd71f0800U || (instr & 0xfffff81fU) == 0xd61f081fU) {     /* BRAA/BRAB, BRAAZ/BRABZ */
+	if ((instr & 0xfffff800U) == 0xd71f0800U || (instr & 0xfffff81fU) == 0xd61f081fU) {
 		*kind = EMU_BR;
 		set_saved_state_pc(ss, xreg(ss, rn, false));
 		return true;
 	}
-	if ((instr & 0xfffff800U) == 0xd73f0800U || (instr & 0xfffff81fU) == 0xd63f081fU) {     /* BLRAA/BLRAB, BLRAAZ/BLRABZ */
+	if ((instr & 0xfffff800U) == 0xd73f0800U || (instr & 0xfffff81fU) == 0xd63f081fU) {
 		uint64_t target = xreg(ss, rn, false);
 
 		*kind = EMU_BLR;
@@ -122,24 +122,24 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 		set_saved_state_pc(ss, target);
 		return true;
 	}
-	if ((instr & 0xffffc000U) == 0xdac10000U || (instr & 0xfffffbe0U) == 0xdac143e0U) {      /* PAC*, AUT*, XPACI/XPACD */
+	if ((instr & 0xffffc000U) == 0xdac10000U || (instr & 0xfffffbe0U) == 0xdac143e0U) {
 		*kind = EMU_PAC;
 		set_saved_state_pc(ss, pc + 4);
 		return true;
 	}
-	if ((instr & 0xffe0fc00U) == 0x9ac03000U) {                     /* PACGA */
+	if ((instr & 0xffe0fc00U) == 0x9ac03000U) {
 		*kind = EMU_PACGA;
 		set_xreg(ss, rd, xreg(ss, rn, false) ^ xreg(ss, rm, false), false);
 		set_saved_state_pc(ss, pc + 4);
 		return true;
 	}
-	if ((instr & 0xff200400U) == 0xf8200400U) {                     /* LDRAA, LDRAB */
+	if ((instr & 0xff200400U) == 0xf8200400U) {
 		int64_t offset = (int64_t)((uint64_t)(((instr >> 12) & 0x1ff) | ((instr >> 13) & 0x200)) << 54) >> 51;
 		uint64_t address = xreg(ss, rn, true) + (uint64_t)offset, value;
 
 		*kind = EMU_LDRA;
 		if (copyin((user_addr_t)address, &value, sizeof(value)) != 0) {
-			return false;                   /* (a bad address: the undefined instruction stands) */
+			return false;
 		}
 		if (instr & (1U << 11)) {
 			set_xreg(ss, rn, address, true);
@@ -148,32 +148,32 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 		set_saved_state_pc(ss, pc + 4);
 		return true;
 	}
-	if ((instr & 0x3f200c00U) == 0x19000000U) {                     /* LDAPUR*, STLUR* */
+	if ((instr & 0x3f200c00U) == 0x19000000U) {
 		unsigned size = 1U << (instr >> 30), opc = (instr >> 22) & 3;
 		int64_t offset = (int64_t)((uint64_t)((instr >> 12) & 0x1ff) << 55) >> 55;
 		uint64_t address = xreg(ss, rn, true) + (uint64_t)offset, value = 0;
 
 		*kind = EMU_RCPC2;
-		if (opc == 0) {                                         /* STLUR: release, then the store */
+		if (opc == 0) {
 			value = xreg(ss, rd, false);
-			__builtin_arm_dmb(0xb);                         /* DMB ISH */
+			__builtin_arm_dmb(0xb);
 			if (copyout(&value, (user_addr_t)address, size) != 0) {
 				return false;
 			}
 		} else {
 			if ((size == 8 && opc != 1) || (size == 4 && opc == 3)) {
-				return false;                           /* (unallocated) */
+				return false;
 			}
 			if (copyin((user_addr_t)address, &value, size) != 0) {
 				return false;
 			}
-			__builtin_arm_dmb(0x9);                         /* DMB ISHLD: acquire */
-			if (opc >= 2 && size < 8) {                     /* LDAPURS*: sign-extended */
+			__builtin_arm_dmb(0x9);
+			if (opc >= 2 && size < 8) {
 				unsigned bits = size * 8;
 
 				value = (uint64_t)((int64_t)(value << (64 - bits)) >> (64 - bits));
 				if (opc == 3) {
-					value &= 0xffffffffULL;         /* (to a W register) */
+					value &= 0xffffffffULL;
 				}
 			}
 			set_xreg(ss, rd, value, false);
@@ -181,7 +181,7 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 		set_saved_state_pc(ss, pc + 4);
 		return true;
 	}
-	if ((instr & 0xfffffc00U) == 0x1e7e0000U) {                     /* FJCVTZS Wd, Dn */
+	if ((instr & 0xfffffc00U) == 0x1e7e0000U) {
 		uint64_t bits;
 		bool exact;
 		uint32_t result;
@@ -194,7 +194,7 @@ emulate(arm_context_t *context, uint32_t instr, unsigned *kind)
 		set_saved_state_pc(ss, pc + 4);
 		return true;
 	}
-	if (instr == 0xd50330ffU) {                                     /* SB */
+	if (instr == 0xd50330ffU) {
 		*kind = EMU_SB;
 		set_saved_state_pc(ss, pc + 4);
 		return true;

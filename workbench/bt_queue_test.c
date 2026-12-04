@@ -31,7 +31,7 @@ packet(uint8_t *p, uint8_t type, unsigned length, uint8_t seed)
 		p[2] = (uint8_t)length;
 		header = 3;
 		break;
-	default:                                        /* ACL */
+	default:
 		p[1] = seed;
 		p[2] = 0x20;
 		p[3] = (uint8_t)length;
@@ -99,7 +99,7 @@ ring_wraps(void)
 {
 	static uint8_t storage[32], in[64], out[64];
 	struct bt_ring r = { storage, sizeof(storage), 0, 0 };
-	unsigned n = packet(in, BT_H4_EVENT, 7, 9);        /* (10 bytes) */
+	unsigned n = packet(in, BT_H4_EVENT, 7, 9);
 
 	CHECK(bt_ring_next(&r) == 0 && bt_ring_take(&r, out) == 0, "empty: nothing");
 	for (unsigned round = 0; round < 20; round++) {
@@ -120,18 +120,18 @@ static void
 ring_drops_and_headers(void)
 {
 	static uint8_t storage[16], in[64], out[64];
-	struct bt_ring r = { storage, sizeof(storage), 14, 0 };   /* (the next byte goes in two before the end) */
-	unsigned n = packet(in, BT_H4_ACL, 4, 5);          /* (9 bytes: its header across the end) */
+	struct bt_ring r = { storage, sizeof(storage), 14, 0 };
+	unsigned n = packet(in, BT_H4_ACL, 4, 5);
 
 	CHECK(bt_ring_put(&r, in, n) && bt_ring_next(&r) == n, "a header across the end, read whole");
 	CHECK(bt_ring_take(&r, NULL) == n && r.count == 0 && r.head == (14 + n) % 16, "taken unread: gone");
 	CHECK(bt_ring_put(&r, in, n) && bt_ring_take(&r, out) == n && memcmp(out, in, n) == 0, "and the next one as it was");
 	r.head = 5;
-	r.count = 3;                                    /* (bytes that are no whole packet: cannot be, and are not used) */
+	r.count = 3;
 	storage[r.head] = BT_H4_ACL;
 	CHECK(bt_ring_take(&r, out) == 0 && r.count == 0 && r.head == 0, "a header cut short: emptied");
 	r.head = 5;
-	r.count = 5;                                    /* (a whole header that says more than there is) */
+	r.count = 5;
 	memcpy(storage + 5, (const uint8_t[]){ BT_H4_ACL, 1, 0x20, 100, 0 }, 5);
 	CHECK(bt_ring_take(&r, out) == 0 && r.count == 0 && r.head == 0, "a packet longer than what is there: emptied");
 }
@@ -175,7 +175,6 @@ against_a_list(void)
 				received++;
 			}
 		} else {
-			/* the line: a command written in two pieces, taken back whole */
 			unsigned n = packet(in, BT_H4_COMMAND, (seed >> 8) % 40, (uint8_t)step), cut = (seed >> 4) % n;
 
 			if (bt_line_put(&l, in, cut) && bt_line_put(&l, in + cut, n - cut)) {

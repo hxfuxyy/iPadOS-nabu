@@ -41,7 +41,7 @@ print(const char *format, ...)
 	va_end(list);
 }
 
-#include "src/platform.h"                       /* struct platform, and the tests' boards (platforms.h) */
+#include "src/platform.h"
 static const struct platform *PLAT;
 #include "src/block_page.h"
 #include "src/own_partition.c"
@@ -155,7 +155,7 @@ static void
 board_names_none(void)
 {
 	PLAT = &platform_qemu_virt;
-	the_boards_own();                       /* (a partition that is exactly what "nothing" describes) */
+	the_boards_own();
 	CHECK(asked() == 0 && strstr(said, "does not say which partition that is (storage { })") != NULL, "no: %s", said);
 	PLAT = &platform_phone_video;
 	the_boards_own();

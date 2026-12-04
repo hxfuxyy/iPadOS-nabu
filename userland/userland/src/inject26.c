@@ -49,15 +49,12 @@ say(const char *format, ...)
 	va_list ap;
 	int n, console;
 
-	/* (two bytes kept free for the "hakios26: " below: a line that filled the buffer was moved two bytes past
-	 * its end, and the fortified memmove trapped -- PosterBoard died of it on every launch, run glass6) */
 	va_start(ap, format);
 	n = vsnprintf(line, sizeof(line) - 2, format, ap);
 	va_end(ap);
 	if (n > (int)sizeof(line) - 3) {
 		n = sizeof(line) - 3;
 	}
-	/* (the two prefixes' lengths from the strings themselves: "hakios: " becomes "hakios26: ", two bytes more) */
 	if (n > (int)sizeof(PREFIX) - 1 && strncmp(line, PREFIX, sizeof(PREFIX) - 1) == 0) {
 		memmove(line + sizeof(PREFIX26) - 1, line + sizeof(PREFIX) - 1, (size_t)n - (sizeof(PREFIX) - 1) + 1);
 		memcpy(line, PREFIX26, sizeof(PREFIX26) - 1);
@@ -84,7 +81,7 @@ typedef struct __IOHIDServiceClient *IOHIDServiceClientRef;
 
 /* IOHIDVirtualServiceClientCallbacksV2 */
 struct virtual_service_callbacks {
-	uint64_t version;               /* 2 */
+	uint64_t version;
 	void (*notification)(void *target, void *refcon, IOHIDServiceClientRef service, uint32_t type, CFDictionaryRef property);
 	Boolean (*setProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key, CFTypeRef value);
 	CFTypeRef (*copyProperty)(void *target, void *refcon, IOHIDServiceClientRef service, CFStringRef key);
@@ -110,21 +107,21 @@ extern IOHIDEventRef IOHIDEventCreateKeyboardEvent(CFAllocatorRef allocator, uin
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
 extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
 
-#define HID_CLIENT_SIMPLE               4       /* a client that only sends */
-#define HID_CLIENT_RATE_CONTROLLED      3       /* what IOHIDEventSystemClientCreate() makes */
+#define HID_CLIENT_SIMPLE               4
+#define HID_CLIENT_RATE_CONTROLLED      3
 #define HID_PAGE_DIGITIZER              0x0d
 #define HID_USAGE_TOUCH_SCREEN          0x04
 #define HID_PAGE_CONSUMER               0x0c
 #define HID_USAGE_CONSUMER_CONTROL      0x01
-#define HID_USAGE_POWER                 0x30    /* the lock button */
-#define HID_USAGE_MENU                  0x40    /* the home button */
+#define HID_USAGE_POWER                 0x30
+#define HID_USAGE_MENU                  0x40
 #define HID_USAGE_VOLUME_UP             0xe9
 #define HID_USAGE_VOLUME_DOWN           0xea
-#define DIGITIZER_HAND                  3       /* kIOHIDDigitizerTransducerTypeHand */
-#define DIGITIZER_RANGE                 0x1     /* event mask: what has changed */
+#define DIGITIZER_HAND                  3
+#define DIGITIZER_RANGE                 0x1
 #define DIGITIZER_TOUCH                 0x2
 #define DIGITIZER_POSITION              0x4
-#define DIGITIZER_FROM_EDGE_TIP         0x800   /* not a change: this finger came in over an edge of the screen */
+#define DIGITIZER_FROM_EDGE_TIP         0x800
 #define FIELD_IS_BUILT_IN               0x4
 #define FIELD_DIGITIZER_DISPLAY_INTEGRATED 0xb0019
 
@@ -139,7 +136,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
  */
 #define EDGE_SIDE       (16.0 / 402)
 #define EDGE_TOP        (16.0 / 874)
-#define EDGE_BOTTOM     (34.0 / 874)    /* the strip below the applications' content, where the home bar is */
+#define EDGE_BOTTOM     (34.0 / 874)
 
 static struct {
 	bool touching, edge;
@@ -158,7 +155,7 @@ static bool sleep_key;
 struct service {
 	CFMutableDictionaryRef properties;
 	volatile bool opened;
-	volatile long long report_interval;     /* "ReportInterval" set by locationd (microseconds; -1 = unset) */
+	volatile long long report_interval;
 };
 
 /* The properties of a service of ours; the event server asks for them one at a time. */
@@ -201,7 +198,6 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	char name[96] = "?", text[160] = "?";
 	CFStringRef description;
 
-	/* the last thing the event server does when it opens a service; see make_service() */
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)) {
 		((struct service *)refcon)->opened = true;
@@ -281,9 +277,6 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
-	/* Advertise Telephony / Phone alongside Consumer Control for backboardd's
-	 * button collection matching (tablet qualification pending). Events remain Consumer Power 0x30;
-	 * do not send a second key event on the Telephony page. */
 	if (sleep_key && !display && page == HID_PAGE_CONSUMER) {
 		CFMutableDictionaryRef phone = CFDictionaryCreateMutable(NULL, 0,
 		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -312,14 +305,12 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	if (display) {
 		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
 	}
-	/* (the dictionary holds what it was given: these references are let go) */
 	CFRelease(name);
 	CFRelease(page_number);
 	CFRelease(usage_number);
 	CFRelease(zero);
 	CFRelease(pairs);
 	CFRelease(pair);
-	/* the dictionary stays: it is what service_copy_property() answers from */
 	made->properties = properties;
 	made->report_interval = -1;
 	if (kept != NULL) {
@@ -353,7 +344,7 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 
 #include "hid_sensors.h"
 
-static pthread_mutex_t touch_lock = PTHREAD_MUTEX_INITIALIZER;   /* the screen's fingers: the panel's and the script's */
+static pthread_mutex_t touch_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* One frame of the touch screen: the hand, and under it every finger that is down or has just lifted. */
 static void
@@ -475,7 +466,7 @@ input_thread(__unused void *arg)
 	IOHIDEventSystemClientRef client = NULL;
 	IOHIDServiceClientRef screen = NULL, buttons = NULL;
 	struct hakios_touch t;
-	unsigned count = 0, waking = 0;         /* waking: the fingers whose touch went into waking the display */
+	unsigned count = 0, waking = 0;
 	bool lock_held = false;
 	int device;
 
@@ -503,9 +494,8 @@ input_thread(__unused void *arg)
 		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
 		return NULL;
 	}
-	sleep(3);                       /* let backboardd get as far as starting its event server */
+	sleep(3);
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
-		/* this waits until the server (this very program) answers */
 		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
 		if (client == NULL) {
 			say("hakios: input: no HID client of type %d\n", types[i]);
@@ -523,7 +513,7 @@ input_thread(__unused void *arg)
 		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
-	dispatch_semaphore_signal(input_services_made); /* see wait_for_als_arrival() */
+	dispatch_semaphore_signal(input_services_made);
 	if (screen == NULL) {
 		return NULL;
 	}
@@ -543,10 +533,6 @@ input_thread(__unused void *arg)
 				send_button(buttons, &t);
 			}
 		} else if (t.type == HAKIOS_TOUCH_DOWN && !sleep_key && (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL) {
-			/*
-			 * The display is off and a tap is to wake it. The lock button is what wakes it here:
-			 * press it for the finger, and keep the rest of this touch to ourselves.
-			 */
 			struct hakios_touch press = { .time = t.time, .type = HAKIOS_BUTTON_DOWN, .finger = HAKIOS_BUTTON_LOCK };
 
 			send_button(buttons, &press);
@@ -749,7 +735,6 @@ swaplog_on(void)
 
 		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "swaplog=1") != NULL;
 	}
-	/* the first 40 swaps, then one in 200 */
 	return on && (swaplog_count < 40 || swaplog_count % 200 == 0);
 }
 
@@ -985,7 +970,6 @@ springboard_fixes(void)
 		size_t size = sizeof(args) - 1;
 
 		if (!(sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "sb_wallpaper=0") != NULL)) {
-			/* not on the main queue: the service answers from SpringBoard's main thread, so asking there waits on itself */
 			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), NULL,
 			    sb_wake_posterboard);
 			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), NULL,
@@ -1214,7 +1198,6 @@ pb_make_initial_posters(id role)
 		id configuration = ((id (*)(id, SEL, unsigned long))objc_msgSend)(configurations, sel_registerName("objectAtIndex:"), i);
 
 		say("hakios: PosterBoard: handing in %s\n", pb_desc(configuration, b, sizeof(b)));
-		/* answered (nil, NSError) on failure: only the second argument is looked at */
 		((void (*)(id, SEL, id, void (^)(id, id)))objc_msgSend)(pb_store, ingest, configuration, ^(id result, id error) {
 			char e[600];
 
@@ -1223,7 +1206,6 @@ pb_make_initial_posters(id role)
 			    error != nil ? pb_desc(error, e, sizeof(e)) : "");
 		});
 	}
-	/* and what the roles hold afterwards */
 	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), NULL, pb_report);
 }
 
@@ -1235,10 +1217,6 @@ pb_report(void *context)
 
 	(void)context;
 	if (pb_store == nil) {
-		/* nobody has asked PosterBoard anything yet (SpringBoard asks only once there is a poster): its data
-		 * store, and with it the role coordinators and their first posters, made the way a client's request makes it.
-		 * -dataStore only answers the one already made (nil: runs wp3, wp4); -_dataStoreWithError: makes it
-		 * (-_lock_dataStoreWithError:: base URL, migrations, buildDataStoreForURL:...) and says why it could not. */
 		Class glue = objc_getClass("PBFPosterExtensionDataStoreXPCServiceGlue");
 		id shared = glue != Nil ? ((id (*)(Class, SEL))objc_msgSend)(glue, sel_registerName("sharedInstance")) : nil;
 		id error = nil;
@@ -1376,7 +1354,6 @@ pb_fm_create(id self, SEL sel, id url, BOOL intermediate, id attributes, id *err
 	if (!ok) {
 		say("hakios: PosterBoard: mkdir %s (attributes %s) FAILED: %s\n", pb_desc(url, a, sizeof(a)),
 		    pb_desc(attributes, b, sizeof(b)), pb_desc(e, c, sizeof(c)));
-		/* this port's /var has no data protection classes (no keybag): once more without the class */
 		id plain = pb_without(attributes, "NSFileProtectionKey");
 		if (plain != nil) {
 			local = nil;
@@ -1730,8 +1707,6 @@ rw_sample(void *context)
 	thread_act_array_t threads;
 	mach_msg_type_number_t count = 0;
 	thread_t self = mach_thread_self();
-	/* copied while a thread is suspended, said after it runs again: one that is stopped while it
-	 * holds malloc's or dyld's lock would otherwise hang this one in say() or dladdr() */
 	static uintptr_t pcs[18];
 
 	if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {

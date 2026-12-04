@@ -112,7 +112,6 @@ rpc_assign_pool(bool share)
 bool
 fastrpc_slpi_reserve(void)
 {
-	/* As in Nabu rmtfs, keep one HLOS-only page on each side of the shared pool. */
 	if (kmem_alloc_contig(kernel_map, &rpc.allocation, RPC_ALLOCATION_BYTES, PAGE_MASK,
 	    UINT32_MAX >> PAGE_SHIFT, 0,
 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
@@ -216,7 +215,7 @@ rpc_prepare(struct rpc_call *call, uint32_t pid, uint32_t handle, uint32_t sc,
 		}
 		hakios_cache_flush(rpc.arena + at, rpc.arena + at + bytes);
 	}
-	/* Keep the Linux context index in bits 4..11 and a generation above it. */
+
 	uint64_t sequence = rpc.sequence++;
 	uint64_t index = sequence % 255 + 1;
 	uint64_t context = (sequence / 255) << 12 | index << 4;
@@ -274,7 +273,7 @@ rpc_control_step(void)
 	case RPC_ATTACH: {
 		uint32_t pid = RPC_PROCESS;
 		const struct sns_reg_arg arg = rpc_input(&pid, sizeof(pid));
-		/* INIT_ATTACH_SNS creates a client group in the already running PD. */
+
 		return rpc_prepare(call, 0, RPC_INIT_HANDLE, RPC_SC(RPC_INIT_ATTACH, 1, 0), &arg);
 	}
 	case RPC_INIT_LISTENER:
@@ -308,7 +307,6 @@ rpc_finish_control(void)
 	};
 	hakios_say("fastrpc: %s result=%#x handle=%#x\n", names[rpc.step], call->result, handle);
 	if (call->result) {
-		/* A completed INIT_ATTACH_SNS refusal can precede sensors PD readiness. */
 		if (rpc.step == RPC_ATTACH && call->result == -1 && rpc.attach_retries < 3) {
 			rpc.attach_retries++;
 			rpc.attach_retry_at = now_us() + 500000;
@@ -342,7 +340,7 @@ rpc_finish_listener(void)
 	if (size > RPC_REVERSE_MAX || !rpc_unpack(sc, rpc_data(call, 3), size, in,
 	    rpc.reply, RPC_REVERSE_MAX, out, &rpc.reverse_size)) {
 		hakios_say("fastrpc: invalid reverse invoke handle=%#x sc=%#x size=%u\n", handle, sc, size);
-		rpc.reverse_result = 14; /* AEE_EBADPARM */
+		rpc.reverse_result = 14;
 	} else {
 		rpc.reverse_result = sns_reg_invoke(handle, sc, in, (sc >> 16) & 255, out, (sc >> 8) & 255);
 		if (rpc.reverse_result) {
@@ -367,7 +365,7 @@ rpc_flush(struct rpc_call *call, slpi_rpc_send_fn send)
 			rpc.announced = true;
 		}
 	}
-	/* An idle next2 is a long poll. Only its transmit has a deadline. */
+
 	if ((call->queued || (call == &rpc.control && call->waiting)) && now_us() >= call->deadline) {
 		hakios_say("fastrpc: timeout %s handle=%#x sc=%#x\n",
 		    call->queued ? "sending" : "waiting for", call->msg.handle, call->msg.scalars);
@@ -429,7 +427,7 @@ fastrpc_slpi_poll(slpi_rpc_send_fn send)
 	    now_us() >= rpc.attach_retry_at && !rpc_control_step()) {
 		rpc.failed = true;
 	}
-	/* Queue next2 before register, which can make reverse services runnable. */
+
 	if (!rpc.failed && rpc.step >= RPC_REGISTER && !rpc.listener.queued && !rpc.listener.waiting &&
 	    !rpc_next()) {
 		rpc.failed = true;

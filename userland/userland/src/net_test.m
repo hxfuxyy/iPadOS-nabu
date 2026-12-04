@@ -368,10 +368,6 @@ fetch(const char *address)
 				    close.location - NSMaxRange(title))].UTF8String);
 			}
 			printf("\n");
-			/* The answer's own "x-" headers, which are where Apple's services say what they decided: a bag
-			   request made with no storefront comes back with X-Set-Apple-Store-Front, and that header is
-			   the whole question for the App Store (see rc.jobs.store). Nothing else is printed: a header
-			   of ours could carry a token. */
 			for (NSString *name in headers) {
 				if ([name rangeOfString:@"x-" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location == 0) {
 					printf("net_test: fetch %s: %s: %.200s\n", address, name.UTF8String,
@@ -518,7 +514,7 @@ struct apple80211req {
 static void
 wrongjoin(void)
 {
-	static const char wrong[] = "not-the-passphrase-0";     /* (a passphrase nobody has: the test is that it fails) */
+	static const char wrong[] = "not-the-passphrase-0";
 	uint8_t ssid[32], assoc[592];
 	struct apple80211req request = { .name = "en0" };
 	int s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -536,9 +532,6 @@ wrongjoin(void)
 		return;
 	}
 	length = request.length;
-	/* the layout of Darwin 16.5 (bsd/dev/board/apple80211.c of the kernel): version, mode, authentication lower and
-	 * upper, the name's length and the name, the access point (none: any), the key's version, length and kind (10:
-	 * a passphrase as typed), the key */
 	memset(assoc, 0, sizeof(assoc));
 	*(uint32_t *)(assoc + 0x00) = 1;
 	*(uint16_t *)(assoc + 0x04) = 1;
@@ -632,17 +625,17 @@ announce(const char *interface, double period)
 		struct in_addr address;
 
 		if (link_and_address(interface, mac, &address)) {
-			memset(frame, 0xff, 6);                         /* to everybody ... */
-			memcpy(frame + 6, mac, 6);                      /* ... from us: an ARP */
+			memset(frame, 0xff, 6);
+			memcpy(frame + 6, mac, 6);
 			frame[12] = 0x08, frame[13] = 0x06;
-			frame[14] = 0, frame[15] = 1;                   /* Ethernet's addresses ... */
-			frame[16] = 0x08, frame[17] = 0;                /* ... for IPv4's */
+			frame[14] = 0, frame[15] = 1;
+			frame[16] = 0x08, frame[17] = 0;
 			frame[18] = 6, frame[19] = 4;
-			frame[20] = 0, frame[21] = 1;                   /* a request, */
-			memcpy(frame + 22, mac, 6);                     /* from us, */
+			frame[20] = 0, frame[21] = 1;
+			memcpy(frame + 22, mac, 6);
 			memcpy(frame + 28, &address, 4);
 			memset(frame + 32, 0, 6);
-			memcpy(frame + 38, &address, 4);                /* for our own address: an announcement */
+			memcpy(frame + 38, &address, 4);
 			if (write(bpf, frame, sizeof(frame)) == (ssize_t)sizeof(frame) && sent++ == 0) {
 				printf("net_test: announce %s: the first went out (%s)\n", interface, inet_ntoa(address));
 			}

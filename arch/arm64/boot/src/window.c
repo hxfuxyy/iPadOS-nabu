@@ -8,9 +8,9 @@ static struct {
 	uint64_t base;
 	uint32_t width, height, stride;
 } SCREEN;
-static uint64_t win_base, win_size; /* XNU's physical memory window, claimed once */
-static uint64_t resident_rd_size;   /* root image kept at win_base + RESIDENT_RD_OFFSET, 0 if none */
-static uint64_t download_ramdisk_patch; /* "oem ramdisk patch": where the next download goes in it */
+static uint64_t win_base, win_size;
+static uint64_t resident_rd_size;
+static uint64_t download_ramdisk_patch;
 #define RAMDISK_CRC_CHUNK (256ULL << 20)
 static char last_result[64] = "idle";
 
@@ -61,7 +61,7 @@ print_memory_map(void)
 	}
 }
 
-#define LOW_DMA_SIZE        0x8000000ULL    /* 128 MB: the sound (64 KiB), the Wi-Fi chip's firmware, its memory and rings, the driver's buffers (124 MB from 4 MB on; 60 ran out before the first receive buffers: run wifi22) */
+#define LOW_DMA_SIZE        0x8000000ULL
 static uint64_t low_dma;
 
 static int
@@ -86,7 +86,7 @@ choose_window(const struct payload_info *pi)
 			continue;
 		}
 		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
-		/* the payload sits in RAM that UEFI may consider free: stay clear of it */
+
 		if (lo < pay_hi && hi > pay_lo) {
 			if (pay_lo - lo > hi - pay_hi && pay_lo > lo) {
 				hi = pay_lo;
@@ -110,11 +110,10 @@ choose_window(const struct payload_info *pi)
 		best_size = MAX_MEM_SIZE;
 	}
 	if (best_size == 0) {
-		/* (said here: what a firmware answers to a claim of no pages at address 0 is its own affair) */
 		print("no free range of 32 MB in the firmware's memory map: the kernel has nowhere to run (\"oem memmap\" shows the map)\n");
 		return 0;
 	}
-	/* UEFI stays alive while the kernel runs, so the kernel must own all of its window. */
+
 	uint64_t claim = best_base;
 	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, best_size >> 12, &claim);
 	print("phys window %x size %x, claim status %x\n", best_base, best_size, s);

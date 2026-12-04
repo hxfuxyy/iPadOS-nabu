@@ -81,7 +81,6 @@ setup(bool cascaded)
     spi_transfer = chip_spi;
     memset(memory, 0, sizeof(memory));
     memset(firmware, 0, sizeof(firmware));
-    /* ILM exceeds a transfer chunk and crosses many 128-byte page boundaries. */
     put32(0, 0x80); put32(4, 0x10000); put32(8, 0x10000);
     put32(12, 0x11000); put32(16, 0x30000); put32(20, 0x100);
     put32(24, 0x12345678); put32(28, 0x89abcdef);

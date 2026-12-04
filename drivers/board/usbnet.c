@@ -23,7 +23,6 @@ SYSCTL_UINT(_kern_hakios, OID_AUTO, usbnet, CTLFLAG_RD | CTLFLAG_LOCKED,
 static void
 usbnet_barrier(void)
 {
-	/* Complete writes from the non-cacheable XNU mapping before publication. */
 	__asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -68,7 +67,7 @@ usbnet_transmit(mbuf_t packet, size_t length)
 	if (length < HK_NET_MIN || length > HK_NET_MAX || head - ring->tail.value >= HK_NET_SLOTS) return false;
 	usbnet_barrier();
 	struct hk_net_slot *slot = hk_net_slot(ring, head);
-	static uint32_t out[(sizeof(struct hk_net_slot) + 3) / 4];   /* output is serialized */
+	static uint32_t out[(sizeof(struct hk_net_slot) + 3) / 4];
 	uint8_t *buf = (uint8_t *)out;
 	if (mbuf_copydata(packet, 0, length, buf + 2) != 0) return false;
 	uint16_t len16 = (uint16_t)length;
@@ -90,7 +89,7 @@ usbnet_poll(void)
 	uint8_t *frame = (uint8_t *)raw + 2;
 
 	if (!count || count > HK_NET_SLOTS) return 0;
-	/* Publish space during a burst, then let the network thread repoll immediately. */
+
 	if (count > USBNET_POLL_FRAMES) count = USBNET_POLL_FRAMES;
 	usbnet_barrier();
 	for (uint32_t i = 0; i < count; i++) {

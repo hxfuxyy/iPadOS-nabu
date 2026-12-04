@@ -44,9 +44,9 @@ typedef void (*thread_continue_t)(void *, wait_result_t);
 uint64_t mach_absolute_time(void);
 void absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 void nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
-void clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline);  /* now + interval x scale */
+void clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline);
 void delay(int usec);
-void delay_for_interval(uint32_t interval, uint32_t scale);     /* (scale: nanoseconds a unit) */
+void delay_for_interval(uint32_t interval, uint32_t scale);
 typedef unsigned long clock_sec_t;
 typedef unsigned int clock_usec_t;
 void clock_get_calendar_microtime(clock_sec_t *seconds, clock_usec_t *micro);
@@ -118,9 +118,9 @@ void kmem_free(void *map, vm_offset_t address, vm_size_t size);
 #include <sched.h>
 #define __builtin_arm_yield()           sched_yield()
 void IOSleep(unsigned int milliseconds);
-#define VM_WIMG_DEFAULT                 0       /* how memory is mapped (vm/memory_types.h): the host maps nothing */
+#define VM_WIMG_DEFAULT                 0
 #define VM_WIMG_WCOMB                   1
-uint32_t crc32(uint32_t crc, const void *data, size_t size);    /* libkern/crc.h: zlib's */
+uint32_t crc32(uint32_t crc, const void *data, size_t size);
 
 /* processes (sys/proc.h): the calling one is fake_pid, and the processes alive are it and fake_other_pid (0: none) */
 extern int fake_pid, fake_other_pid;
@@ -135,13 +135,13 @@ void thread_wakeup(void *event);
 kern_return_t kernel_thread_start(thread_continue_t fn, void *arg, thread_t *thread);
 void thread_deallocate(thread_t thread);
 thread_t current_thread(void);
-kern_return_t clear_wait(thread_t thread, wait_result_t result);   /* a wait that was declared is taken back */
+kern_return_t clear_wait(thread_t thread, wait_result_t result);
 /*
  * Called, if a test sets it, when a thread is about to declare a wait without a time: the moment between
  * what the thread last read and its sleep, where a wake-up from elsewhere wakes nobody.
  */
 extern void (*fake_before_wait)(void);
-kern_return_t thread_terminate(thread_t thread);        /* (the calling thread's end) */
+kern_return_t thread_terminate(thread_t thread);
 
 bool ml_get_interrupts_enabled(void);
 bool PE_parse_boot_argn(const char *name, void *value, int size);
@@ -159,7 +159,7 @@ struct sysctl_req {
 typedef int (*sysctl_handler_t) SYSCTL_HANDLER_ARGS;
 struct sysctl_oid {
 	const char *name;
-	int kind;               /* 0 handler, 1 unsigned, 2 signed */
+	int kind;
 	void *arg1;
 	int arg2;
 	sysctl_handler_t handler;
@@ -196,16 +196,16 @@ struct proc;
 struct uio {
 	char *base;
 	size_t resid;
-	bool to_kernel;                 /* a write(): the bytes go from the program to the driver */
-	off_t offset;                   /* where in the device the next byte is */
+	bool to_kernel;
+	off_t offset;
 };
 user_ssize_t uio_resid(struct uio *uio);
 off_t uio_offset(struct uio *uio);
 void uio_setoffset(struct uio *uio, off_t offset);
 void uio_setresid(struct uio *uio, user_ssize_t resid);
 int uiomove(caddr_t kernel, int n, struct uio *uio);
-extern unsigned fake_uiomove_calls, fake_uiomove_fault_at;     /* (the call numbered fault_at, from 1, faults) */
-extern unsigned fake_threads_started, fake_threads_released;    /* (kernel_thread_start's references, and thread_deallocate's) */
+extern unsigned fake_uiomove_calls, fake_uiomove_fault_at;
+extern unsigned fake_threads_started, fake_threads_released;
 struct cdevsw {
 	int (*d_open)(dev_t dev, int flags, int type, struct proc *p);
 	int (*d_close)(dev_t dev, int flags, int type, struct proc *p);
@@ -214,7 +214,7 @@ struct cdevsw {
 	void *d_ioctl, *d_stop, *d_reset, *d_ttys, *d_select, *d_mmap, *d_strategy, *d_reserved_1, *d_reserved_2;
 	int d_type;
 };
-#define eno_rdwrt               NULL            /* (a node that cannot be read, or written) */
+#define eno_rdwrt               NULL
 #define eno_ioctl               NULL
 #define eno_stop                NULL
 #define eno_reset               NULL
@@ -233,7 +233,7 @@ int fake_dev_read(const char *name, void *data, size_t size);
 int fake_dev_pwrite(const char *name, const void *data, size_t size, off_t offset, size_t *done);
 int fake_dev_pread(const char *name, void *data, size_t size, off_t offset, size_t *done);
 int fake_dev_open(const char *name, int flags);
-int fake_dev_ioctl(const char *name, unsigned long cmd, void *data);     /* -1 when there is no such node or it takes none */
+int fake_dev_ioctl(const char *name, unsigned long cmd, void *data);
 int fake_dev_close(const char *name);
 
 /*
@@ -245,8 +245,8 @@ int fake_dev_close(const char *name);
 typedef struct proc *proc_t;
 typedef struct buf {
 	int flags, error;
-	dev_t dev;                      /* the node the request is for */
-	int64_t blkno;                  /* in 512-byte sectors */
+	dev_t dev;
+	int64_t blkno;
 	uint32_t count, resid;
 	void *data;
 	int map_error;
@@ -316,7 +316,7 @@ int SecureDTGetProperty(const DTEntry entry, const char *name, void const **valu
 #define MAX_CPUS                8
 typedef struct {
 	uint32_t phys_id;
-	uint32_t l2_access_penalty;     /* 0 on the big cores, as the kernel's own tables say of them */
+	uint32_t l2_access_penalty;
 } ml_topology_cpu_t;
 typedef struct {
 	unsigned int num_cpus;
@@ -324,8 +324,8 @@ typedef struct {
 } ml_topology_info_t;
 const ml_topology_info_t *ml_get_topology_info(void);
 bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
-extern unsigned fake_cores;             /* how many cores the kernel has (1) */
-extern unsigned fake_core;              /* the core "this" code runs on (0) */
+extern unsigned fake_cores;
+extern unsigned fake_core;
 #define __builtin_arm_rsr64(name)       ((uint64_t)fake_core << 8)
 
 /*
@@ -341,7 +341,7 @@ typedef uint64_t user_addr_t;
 #endif
 int copyin(user_addr_t from, void *to, size_t length);
 int copyout(const void *from, user_addr_t to, size_t length);
-extern size_t fake_copied_out;          /* how many bytes the last copyout() wrote */
+extern size_t fake_copied_out;
 void proc_selfname(char *buffer, int size);
 int memset_s(void *to, size_t room, int value, size_t length);
 #define KEV_VENDOR_APPLE                1
@@ -355,8 +355,8 @@ struct kev_msg {
 	struct kev_d_vectors dv[5];
 };
 int kev_post_msg(struct kev_msg *message);
-extern struct kev_msg fake_last_event;  /* (its data pointers are the poster's, gone once it returns) */
-extern unsigned fake_events;            /* how many were posted */
+extern struct kev_msg fake_last_event;
+extern unsigned fake_events;
 
 /* for the tests (fakekernel.c) */
 /*
@@ -366,14 +366,14 @@ extern unsigned fake_events;            /* how many were posted */
  */
 #define EVENTUALLY(cond, ms, ...) do { WAIT_FOR(cond, ms); CHECK(cond, __VA_ARGS__); } while (0)
 
-extern unsigned fake_delay_divisor;     /* a driver's waits are this many times shorter (1: as long as it asks) */
+extern unsigned fake_delay_divisor;
 extern const char *boot_args;
-extern const char *board;               /* /chosen/darwin-board; NULL: the loader named none */
+extern const char *board;
 bool logged(const char *text);
 uint32_t get(const char *name);
 const char *get_string(const char *name);
 void set(const char *name, uint32_t value);
 void set_as_root(const char *name, int32_t value);
-int try_as_root(const char *name, int32_t value);       /* the same, with what the sysctl's handler answered (an errno) */
-uint64_t get64(const char *name);                       /* a 64-bit counter (SYSCTL_QUAD) */
+int try_as_root(const char *name, int32_t value);
+uint64_t get64(const char *name);
 #endif

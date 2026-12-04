@@ -28,29 +28,29 @@
 struct apfs_store_head {
 	uint32_t version;
 	uint32_t slot;
-	uint64_t generation;            /* the newest good slot is the one with the highest */
-	uint64_t bytes;                 /* the payload, as the writer handed it over */
-	uint64_t seconds;               /* when it was written, by the writer's clock */
-	uint64_t note;                  /* the writer's own number, kept and handed back */
-	uint64_t sum;                   /* of the payload */
+	uint64_t generation;
+	uint64_t bytes;
+	uint64_t seconds;
+	uint64_t note;
+	uint64_t sum;
 };
 
 /* The store, as apfs_store_open() finds it.  The caller keeps this while it uses the store. */
 struct apfs_store {
 	struct apfs_vol *vol;
-	uint64_t         slot_id[APFS_STORE_SLOTS];      /* the inodes of the slot files */
-	uint64_t         slot_bytes;                     /* the length of a slot, from its own inode */
-	uint64_t         payload_max;                    /* slot_bytes - APFS_STORE_PAYLOAD */
+	uint64_t         slot_id[APFS_STORE_SLOTS];
+	uint64_t         slot_bytes;
+	uint64_t         payload_max;
 };
 
 /* A save in progress: begun, written to, then committed. */
 struct apfs_store_write {
 	struct apfs_store *st;
 	int                slot;
-	uint64_t           generation;                   /* one more than the newest good one */
-	uint64_t           at;                           /* payload bytes put so far */
+	uint64_t           generation;
+	uint64_t           at;
 	uint64_t           sum;
-	uint64_t           blocks;                       /* blocks written, for the report */
+	uint64_t           blocks;
 	bool               open;
 };
 
@@ -101,4 +101,4 @@ int apfs_store_commit(struct apfs_store_write *w, uint64_t seconds, uint64_t not
 int apfs_store_save(struct apfs_store *st, const void *data, uint64_t len, uint64_t seconds,
     uint64_t note, void *scratch, size_t scratch_len, struct apfs_store_write *w);
 
-#endif /* _MISCFS_APFS_APFS_STORE_H_ */
+#endif

@@ -45,7 +45,7 @@ unit_next(uint64_t *state)
 static void
 unit_characters(uint64_t *state, char *out, unsigned count)
 {
-	static const char alphabet[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";       /* 34: no I, no O */
+	static const char alphabet[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 	for (unsigned i = 0; i < count; i++) {
 		out[i] = alphabet[unit_next(state) % (sizeof(alphabet) - 1)];
@@ -61,7 +61,7 @@ unit_address(uint64_t *state, uint8_t address[6])
 	for (unsigned i = 0; i < 6; i++) {
 		address[i] = (uint8_t)(r >> (8 * i));
 	}
-	address[0] = (uint8_t)((address[0] & ~3u) | 2u);       /* unicast, locally administered */
+	address[0] = (uint8_t)((address[0] & ~3u) | 2u);
 }
 
 static void
@@ -77,7 +77,7 @@ unit_from_seed(uint64_t seed, struct unit_identity *id)
 	unit_address(&state, id->wifi_address);
 	unit_address(&state, id->bluetooth_address);
 	if (id->bluetooth_address[5] == id->wifi_address[5]) {
-		id->bluetooth_address[5] ^= 1;          /* (never the Wi-Fi's) */
+		id->bluetooth_address[5] ^= 1;
 	}
 	for (unsigned i = 0; i < sizeof(id->manifest_hash); i += 8) {
 		uint64_t r = unit_next(&state);

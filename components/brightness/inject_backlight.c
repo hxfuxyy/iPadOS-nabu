@@ -105,14 +105,14 @@ transition(id self, SEL selector, long long mode, double duration, id curve_chan
 	int power = power_for(mode);
 
 	if (power > 0) {
-		set_power(power);               /* lit or dimmed from the start of the ramp */
+		set_power(power);
 	}
 	id display = objc_retain(self);
 	original_transition(self, selector, mode, duration, curve_changed);
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * 1e9)),
 	    completion_queue, ^{
 		if (power == 0) {
-			set_power(0);           /* dark once the ramp is over */
+			set_power(0);
 		}
 		((complete_fn)objc_msgSend)(display, complete_sel, mode, nil);
 		objc_release(display);

@@ -11,12 +11,12 @@
 
 /* What a write did, or why it was refused.  Filled in whether it went well or not. */
 struct apfs_write_report {
-	const char *why;                /* NULL when the write went through */
-	uint64_t    first_block;        /* the first block written, 0 if none was */
-	uint64_t    blocks;             /* blocks written */
-	uint64_t    bytes;              /* bytes of the file the caller asked to replace */
-	uint64_t    partial;            /* blocks read, patched and written back whole */
-	uint64_t    calls;              /* calls to dev.write */
+	const char *why;
+	uint64_t    first_block;
+	uint64_t    blocks;
+	uint64_t    bytes;
+	uint64_t    partial;
+	uint64_t    calls;
 };
 
 /*
@@ -38,4 +38,4 @@ int apfs_write_volume_ok(struct apfs_vol *vol, const char **why);
 int apfs_write_in_place(struct apfs_vol *vol, uint64_t obj_id, uint64_t off,
     const void *buf, size_t len, struct apfs_write_report *rep);
 
-#endif /* _MISCFS_APFS_APFS_WRITE_H_ */
+#endif

@@ -15,8 +15,8 @@
 #define USB_CHUNK    (1024 * 1024)
 
 static usb_device_protocol *USB;
-static int download_to_ramdisk;     /* set by "oem ramdisk" for the one download that follows */
-static int download_ramdisk_append; /* ... "oem ramdisk append": after what is there (an image over 4 GB, in pieces) */
+static int download_to_ramdisk;
+static int download_ramdisk_append;
 static uint8_t *usb_rx_buf, *usb_tx_buf;
 static int usb_connected;
 
@@ -24,7 +24,7 @@ static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 
 static const uint8_t usb_ss_dev_desc[18] = { 18, 1, 0x00, 0x03, 0, 0, 0, 9, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
 static const uint8_t usb_cfg_desc[32] = {
 	9, 2, 32, 0, 1, 1, 0, 0x80, 0x50,
-	9, 4, 0, 0, 2, 0xff, 0x42, 0x03, 4,   /* fastboot interface */
+	9, 4, 0, 0, 2, 0xff, 0x42, 0x03, 4,
 	7, 5, USB_EP_IN, 2, 0x00, 0x02, 0,
 	7, 5, USB_EP_OUT, 2, 0x00, 0x02, 0,
 };
@@ -62,8 +62,7 @@ usb_start(void)
 	static usb_device_descriptor_set set;
 	void *event;
 
-	/* Ask the platform to bring the controller up in peripheral mode (as the stock fastboot does). */
-	if (!EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
+	if (!EFI_ERROR(BS->create_event_ex(0x200 , 8 , usb_dummy_notify, NULL,
 	    &init_guid, &event))) {
 		BS->signal_event(event);
 		BS->close_event(event);
@@ -104,7 +103,6 @@ usb_start(void)
 static int64_t
 usb_wait(uint8_t endpoint)
 {
-	/* static: a long transfer is many short waits, and the watchdog must be fed across them */
 	static uint64_t last_pet;
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
 
@@ -118,7 +116,7 @@ usb_wait(uint8_t endpoint)
 			usb_connected = (data.device_state == UsbDeviceStateConnected);
 			return -1;
 		}
-		/* with a kernel running, a host that went away must not keep this core from watching it */
+
 		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
 			return -1;
 		}
@@ -132,13 +130,13 @@ usb_wait(uint8_t endpoint)
 	}
 }
 
-static int usb_rx_queued;       /* usb_poll_command() has left the receive for the next command with the controller */
+static int usb_rx_queued;
 
 static int64_t
 usb_rx(uint8_t *buf, uint64_t len)
 {
 	if (usb_rx_queued) {
-		usb_rx_queued = 0;      /* (every command is received the same way, into the same buffer) */
+		usb_rx_queued = 0;
 	} else if (EFI_ERROR(USB->send(USB_EP_OUT, len, buf))) {
 		return -1;
 	}

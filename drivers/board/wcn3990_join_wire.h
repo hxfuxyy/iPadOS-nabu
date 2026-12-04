@@ -35,7 +35,7 @@ static inline void
 wcn3990_base_mac(uint8_t out[16], const uint8_t address[6])
 {
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_SET_BASE_MAC, 12);
-	wcn3990_wmi_put32(p, 0); /* WMI_PDEV_ID_SOC */
+	wcn3990_wmi_put32(p, 0);
 	memcpy(p + 4, address, 6);
 	p[10] = p[11] = 0;
 }
@@ -47,15 +47,14 @@ wcn3990_vdev_create(uint8_t out[WCN3990_VDEV_CREATE_SIZE], const uint8_t address
 	unsigned fixed = extended ? WCN3990_VDEV_CREATE_FIXED : WCN3990_VDEV_CREATE_LEGACY - 4;
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_VDEV_CREATE, fixed);
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
-	wcn3990_wmi_put32(p + 4, 2); /* STA */
+	wcn3990_wmi_put32(p + 4, 2);
 	memcpy(p + 12, address, 6);
 	if (!extended) {
 		return WCN3990_VDEV_CREATE_LEGACY;
 	}
-	/* The stock driver attaches separate stream limits for 2.4 and 5 GHz.
-	 * Request one stream in each direction, matching the AUTH channel setup. */
+
 	wcn3990_wmi_put32(p + 20, 2);
-	/* The firmware advertises PHY 0 as physical pdev 1. */
+
 	wcn3990_wmi_put32(p + 24, WMI_PDEV_FIRST);
 	p = wcn3990_put_tlv(p + fixed, WMI_ARRAY_STRUCT, 32);
 	for (unsigned band = 0; band < 2; band++) {
@@ -116,18 +115,18 @@ wcn3990_vdev_start_sta(uint8_t out[WCN3990_VDEV_START_SIZE], const struct hakios
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
 	wcn3990_wmi_put32(p + 8, bss->beacon_interval);
 	if (auth) {
-		wcn3990_wmi_put32(p + 12, 1); /* Initial STA DTIM until associated. */
+		wcn3990_wmi_put32(p + 12, 1);
 		wcn3990_wmi_put32(p + 16, WCN3990_VDEV_START_LDPC_RX);
-		/* The stock STA start request carries its configured SSID. */
+
 		if (bss->ssid_length <= sizeof(bss->ssid)) {
 			wcn3990_wmi_put32(p + 20, bss->ssid_length);
 			memcpy(p + 24, bss->ssid, bss->ssid_length);
 		}
-		wcn3990_wmi_put32(p + 72, 1); /* Preferred TX streams. */
-		wcn3990_wmi_put32(p + 76, 1); /* Preferred RX streams. */
-		wcn3990_wmi_put32(p + 88, domain); /* Regulatory domain validated for this join. */
+		wcn3990_wmi_put32(p + 72, 1);
+		wcn3990_wmi_put32(p + 76, 1);
+		wcn3990_wmi_put32(p + 88, domain);
 	}
-	wcn3990_wmi_put32(p + 68, !auth); /* disable HW ACK for a passive probe */
+	wcn3990_wmi_put32(p + 68, !auth);
 	p = wcn3990_channel(p + WCN3990_VDEV_START_FIXED, bss->frequency, auth, auth && wcn3990_bss_ht20(bss), !auth, false);
 	wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0);
 }
@@ -240,7 +239,7 @@ wcn3990_pdev_tx_counters(const uint8_t *body, unsigned size, struct wcn3990_tx_c
 	    wcn3990_le32(fixed.data + 4) != 1 || data.size < 240) {
 		return false;
 	}
-	/* The stock 240-byte record has v2 WAL TX counters after its 28-byte prefix. */
+
 	const uint8_t *p = data.data;
 	*counters = (struct wcn3990_tx_counters){
 		.pdev = wcn3990_le32(fixed.data + 28), .frames = wcn3990_le32(p + 4),

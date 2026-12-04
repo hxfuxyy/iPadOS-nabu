@@ -289,7 +289,7 @@ see_discover(void)
 			}
 		}
 	}
-	/* Keep the update subscriptions active while the DSP enumerates its registry. */
+
 	until = now_us() + 60000000;
 	while (now_us() < until && slpi_poll()) {
 		unsigned count = 0;
@@ -299,7 +299,7 @@ see_discover(void)
 		if (count == SENSOR_COUNT) {
 			return true;
 		}
-		/* Each poll can service another reverse call during registry regeneration. */
+
 		sleep_ms(2);
 	}
 	for (unsigned i = 0; i < SENSOR_COUNT; i++) {
@@ -323,7 +323,7 @@ see_start_streams(void)
 		if (have_suid(sensor->uid)) {
 			uint8_t packet[SEE_PACKET_MAX];
 			size_t length = see_config(packet, ++see_txn, sensor->uid, id == SENSOR_ALS);
-			sensor->requested = true; /* capture reports that precede the QMI response */
+			sensor->requested = true;
 			sensor->configured = see_exchange(4, sensor->name, packet, length);
 			sensor->requested = sensor->configured;
 			if (link.broken || see_departed) {

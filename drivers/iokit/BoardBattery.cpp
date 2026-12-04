@@ -33,7 +33,7 @@ struct hakios_battery_state {
 	uint32_t size;
 	int32_t percent_hundredths;
 	int32_t voltage_uv;
-	int32_t current_ua;             /* more than 0 while the battery takes charge */
+	int32_t current_ua;
 	int32_t temperature_hundredths;
 	int32_t present, external, status;
 	int32_t charge_uah, full_uah, design_uah, cycles;
@@ -103,12 +103,12 @@ static unsigned
 family_code(int usb_type)
 {
 	switch (usb_type) {
-	case 1: return 0xe0004000;      /* SDP, a computer's port: kIOPSFamilyCodeUSBHost */
-	case 2: return 0xe0004004;      /* DCP, a charger: kIOPSFamilyCodeUSBChargingPortDedicated */
-	case 3: return 0xe0004005;      /* CDP, a computer's charging port: kIOPSFamilyCodeUSBChargingPortDownstream */
-	case 5: return 0xe0004009;      /* USB-C: kIOPSFamilyCodeUSBCTypeC */
-	case 6: case 7: case 8: return 0xe000400a;      /* USB Power Delivery: kIOPSFamilyCodeUSBCPD */
-	default: return 0xe0004007;     /* kIOPSFamilyCodeUSBUnknown */
+	case 1: return 0xe0004000;
+	case 2: return 0xe0004004;
+	case 3: return 0xe0004005;
+	case 5: return 0xe0004009;
+	case 6: case 7: case 8: return 0xe000400a;
+	default: return 0xe0004007;
 	}
 }
 
@@ -116,14 +116,14 @@ void
 HakiosBattery::report(const struct hakios_battery_state * b)
 {
 	int percent = (b->percent_hundredths + 50) / 100;
-	bool charging = b->external && b->status == 1;          /* POWER_SUPPLY_STATUS_CHARGING */
+	bool charging = b->external && b->status == 1;
 
 	percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
 	setBatteryInstalled(b->present != 0);
 	setExternalConnected(b->external != 0);
 	setExternalChargeCapable(b->external != 0);
 	setIsCharging(charging);
-	flag("FullyCharged", b->external && (b->status == 4 || percent == 100));    /* POWER_SUPPLY_STATUS_FULL */
+	flag("FullyCharged", b->external && (b->status == 4 || percent == 100));
 	flag("AppleRawExternalConnected", b->external != 0);
 	setCurrentCapacity((unsigned) percent);
 	setMaxCapacity(100);
@@ -173,7 +173,7 @@ HakiosBattery::report(const struct hakios_battery_state * b)
 		}
 	} else {
 		OSDictionary * none = OSDictionary::withCapacity(1);
-		OSNumber * n = OSNumber::withNumber(0ULL, 32);    /* kIOPSFamilyCodeDisconnected */
+		OSNumber * n = OSNumber::withNumber(0ULL, 32);
 
 		if (none != NULL && n != NULL) {
 			none->setObject(kIOPMPSAdapterDetailsFamilyKey, n);
@@ -209,7 +209,7 @@ HakiosBatteryReport(const void * state, unsigned size)
 			OSSafeReleaseNULL(made);
 			return;
 		}
-		made->report(b);        /* (the properties are there before anybody finds the service) */
+		made->report(b);
 		if (!made->attach(platform)) {
 			made->release();
 			return;

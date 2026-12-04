@@ -187,7 +187,6 @@ tone_db(const int16_t *samples, long from, long to, double hz)
 		s1 = s0;
 	}
 	power = s1 * s1 + s2 * s2 - c * s1 * s2;
-	/* (a Hann window halves the amplitude: a full-scale sine gives (n/4)^2) */
 	return 10 * log10(power / ((n / 4.0) * (n / 4.0)) + 1e-20);
 }
 

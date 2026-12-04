@@ -26,9 +26,6 @@ hakios_vsay(bool kernel_log_too, const char *format, va_list list)
 	char line[400];
 	int length = vsnprintf(line, sizeof(line), format, list);
 
-	/* the whole line under the log's lock (loader_return.c): a driver's own thread and a caller of it
-	 * that both say something were written a character each, interleaved -- the workbench's torch
-	 * test read "THE LIGHT IS DARWIN'S (/dev/hakiotorch: 43813.389 s: a s-torch) fregister thrat" */
 	loader_log_line(line);
 	if (kernel_log_too) {
 		printf("%s", line);
@@ -66,4 +63,4 @@ hakios_say(const char *format, ...)
 		return length;                                                  \
 	}
 
-#endif /* _HAKIOS_LOG_H */
+#endif

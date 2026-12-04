@@ -54,16 +54,16 @@
 #include "mini.h"
 
 #define BLOCK           4096
-#define BUFFER          (4u << 20)              /* the loader's own buffer: one request a write */
+#define BUFFER          (4u << 20)
 /*
  * Where the store is. The partition darwin of the phones that have one: the slots past the cryptexes, the boot state
  * before them. Otherwise, where the loader serves an Android DSU's data partition as /dev/rufs_dsudata (dsudata=1,
  * the Xiaomi Pad 5): that whole partition is ours, so the two slots split it after a first megabyte left empty, each
  * at most 2 GiB, and there is no boot state (the loader's boot guard is the darwin partition's alone).
  */
-#define DARWIN_STORE_AT 8589934592LL            /* darwin's block 2097152: past the cryptexes, with room to spare */
-#define DARWIN_STATE_AT 8566865920LL            /* darwin's block 2091520: the boot state (common/flash/bundlefmt.py) */
-#define MAX_SLOT        0x80000000LL            /* 2 GiB a slot, two slots */
+#define DARWIN_STORE_AT 8589934592LL
+#define DARWIN_STATE_AT 8566865920LL
+#define MAX_SLOT        0x80000000LL
 #define SLOTS           2
 #define DATA_DEVICE     "/dev/rufs_dsudata"
 #define DATA_STORE_AT   (1LL << 20)
@@ -71,8 +71,8 @@ static const char *DEVICE = "/dev/rufs_darwin";
 static int dsu_archive_blocked;
 static long long STORE_AT = DARWIN_STORE_AT, SLOT_BYTES = MAX_SLOT, STATE_AT = DARWIN_STATE_AT;
 
-#define DKIOCGETBLOCKSIZE_  0x40046418UL        /* _IOR('d', 24, uint32_t) */
-#define DKIOCGETBLOCKCOUNT_ 0x40086419UL        /* _IOR('d', 25, uint64_t) */
+#define DKIOCGETBLOCKSIZE_  0x40046418UL
+#define DKIOCGETBLOCKCOUNT_ 0x40086419UL
 
 /* Older raw archives share userdata_gsi with HFS+ and must never write over it. */
 static int
@@ -131,29 +131,29 @@ pick_device(void)
 	SLOT_BYTES = slot;
 	STATE_AT = -1;
 }
-#define BOOTOK_AFTER    60                      /* seconds of a run that make it a good start */
+#define BOOTOK_AFTER    60
 #define ROOT            "/private/var"
 #define MAX_PATH        1024
 #define MAX_DEPTH       32
-#define MAX_XATTR       (256u << 10)            /* one attribute's value; Darwin keeps small ones */
-#define XPACK           (512u << 10)            /* all the attributes of one file, packed */
-#define LINKS           8192                    /* names remembered for hard links */
+#define MAX_XATTR       (256u << 10)
+#define XPACK           (512u << 10)
+#define LINKS           8192
 #define LINK_PATH       256
 /*
  * The file flags put back: the ones a tree of files can mean. UF_COMPRESSED is not among them
  * (a ramfs file is not a compressed HFS one, and the flag would make it read as empty), nor are
  * the flags only a single-user boot can clear.
  */
-#define FLAGS_KEPT      (0x1u | 0x2u | 0x4u | 0x8u | 0x8000u)   /* nodump, immutable, append, opaque, hidden */
+#define FLAGS_KEPT      (0x1u | 0x2u | 0x4u | 0x8u | 0x8000u)
 
 /* the directories whose contents are not kept (the directory itself is) */
 static const char *const SKIP[] = {
-	"tmp",                  /* its name says it */
-	"run",                  /* runtime sockets and pid files: this boot's, not the last one's */
-	"vm",                   /* the compressor's swap */
-	"log", "logs",          /* what the last boot said */
-	"db/diagnostics", "db/uuidtext",        /* logd's archive: tens of MB a boot, and remade */
-	"jb",                   /* the package prefix, grafted from the read-only image at every boot */
+	"tmp",
+	"run",
+	"vm",
+	"log", "logs",
+	"db/diagnostics", "db/uuidtext",
+	"jb",
 	/* chronod's state (ChronoKit, the widgets' timelines): restored into a new boot under iOS 27 it had SpringBoard
 	 * stand at the boot logo, no frame drawn (found by halves with var_store_skip: everything else of the volume
 	 * restored, the boot came up); the widgets are made again instead */
@@ -178,7 +178,7 @@ is_launchservices_store(const char *relative)
 
 	for (const char *at = relative; *at != 0; at++) {
 		if ((at == relative || at[-1] == '/') && strncmp(at, name, sizeof(name) - 1) == 0) {
-			return 1;       /* (the name of the path or of a directory on it) */
+			return 1;
 		}
 	}
 	return 0;
@@ -193,24 +193,24 @@ struct head {
 	char     magic[8];
 	uint32_t version;
 	uint32_t slot;
-	uint64_t generation;            /* the newest good slot is the one with the highest */
-	uint64_t bytes;                 /* the archive, without the padding to a whole block */
+	uint64_t generation;
+	uint64_t bytes;
 	uint64_t entries;
-	uint64_t seconds;               /* when it was written */
-	uint32_t crc;                   /* of those bytes */
-	uint32_t head_crc;              /* of this structure with head_crc zero */
+	uint64_t seconds;
+	uint32_t crc;
+	uint32_t head_crc;
 };
 
 struct entry {
 	uint32_t kind;
-	uint32_t mode;                  /* permission bits */
+	uint32_t mode;
 	uint32_t uid, gid;
-	uint32_t flags;                 /* st_flags */
+	uint32_t flags;
 	uint32_t pathlen;
 	uint32_t nxattr;
 	uint32_t mtime_nsec;
 	int64_t  mtime_sec;
-	uint64_t size;                  /* a file's contents, a link's target, a hard link's first name */
+	uint64_t size;
 };
 
 /* ---- the kernel's side of it: the boot-arg, the handshake, the claim ---- */
@@ -323,7 +323,7 @@ load_skipped(const char *relative)
 			return 1;
 		}
 		if (n != 0 && glob_n(p, n, relative)) {
-			return 1;   /* (a pattern: mobile/Library/[A-M]* -- what it names and, '*' taking '/', what is under it) */
+			return 1;
 		}
 		p += n;
 		if (*p == ',') {
@@ -337,7 +337,7 @@ load_skipped(const char *relative)
 static int
 load_skipped_any(void)
 {
-	(void)load_skipped("\001");    /* (reads the list) */
+	(void)load_skipped("\001");
 	return skip_list_set;
 }
 
@@ -424,14 +424,14 @@ head_checksum(const struct head *h)
 
 static int fd = -1;
 static uint8_t *buffer;
-static uint8_t *already;                /* what the slot holds there now, to not write it again */
+static uint8_t *already;
 static uint64_t skipped_blocks, written_blocks;
-static uint64_t buffered;               /* bytes in the buffer: to be written, or still to be read */
-static uint64_t taken;                  /* of those, already read out (load) */
-static off_t at;                        /* where in the device the buffer begins */
-static uint64_t stream_bytes;           /* the archive's own bytes so far */
-static uint64_t stream_left;            /* bytes of the archive still to come (load) */
-static off_t stream_limit;              /* the end of the slot: nothing is read or written past it */
+static uint64_t buffered;
+static uint64_t taken;
+static off_t at;
+static uint64_t stream_bytes;
+static uint64_t stream_left;
+static off_t stream_limit;
 static uint32_t stream_crc;
 static uint64_t entries;
 
@@ -492,7 +492,6 @@ out_flush(int last)
 		return 1;
 	}
 	if (last) {
-		/* whole blocks only: the tail is padded, and the header says where the archive ends */
 		while (n % BLOCK != 0) {
 			buffer[n++] = 0;
 		}
@@ -501,13 +500,7 @@ out_flush(int last)
 		printf("var_store: the archive does not fit in its slot: nothing more is written\n");
 		return 0;
 	}
-	/*
-	 * What is already there is read first, and if it is what we were about to write, it is not
-	 * written. A volume that Darwin has stopped touching packs to the very same bytes -- measured:
-	 * two saves a minute apart came out with the same checksum -- and the slots hold alternate
-	 * copies of it, so a save that changes nothing then costs reads and no writes at all. Reads
-	 * of this storage are several times cheaper than writes, and flash wears by writing.
-	 */
+
 	if (already != NULL && device_read(at, already, n) && memcmp(already, buffer, (size_t)n) == 0) {
 		skipped_blocks += n / BLOCK;
 	} else if (!device_write(at, buffer, n)) {
@@ -687,7 +680,7 @@ newest(struct head *out_head)
  */
 static uint64_t last_saved_at, changed_entries, changed_bytes;
 
-static char path[MAX_PATH];               /* the whole path, under ROOT */
+static char path[MAX_PATH];
 static struct { uint64_t ino; char path[LINK_PATH]; } *links;
 static uint64_t skipped_kinds, skipped_big;
 
@@ -720,7 +713,7 @@ link_name(uint64_t ino, const char *relative)
 			return NULL;
 		}
 	}
-	return NULL;                    /* the table is full: this one is written out whole */
+	return NULL;
 }
 
 /*
@@ -729,8 +722,8 @@ link_name(uint64_t ino, const char *relative)
  * before them. One that does not fit is left out and counted.
  */
 static uint8_t xpack[XPACK];
-#define ACL_NAME        "com.hakios.acl"        /* the access control list in the archive (pack_xattrs) */
-static uint8_t acl[MAX_XATTR];                  /* the entry being made's, put on after its owner and mode */
+#define ACL_NAME        "com.hakios.acl"
+static uint8_t acl[MAX_XATTR];
 static size_t acl_size;
 
 static uint64_t
@@ -746,8 +739,6 @@ pack_xattrs(uint32_t *count)
 		uint32_t namelen = (uint32_t)strlen(names + i), vlen;
 		ssize_t size;
 
-		/* (com.apple.system.*, the kernel's own -- the access control list among them -- are not read or written as
-		 * attributes: the list is taken below) */
 		if (strncmp(names + i, "com.apple.system.", 17) == 0) {
 			continue;
 		}
@@ -767,13 +758,7 @@ pack_xattrs(uint32_t *count)
 		used += 8 + namelen + vlen;
 		(*count)++;
 	}
-	/*
-	 * The access control list, as an attribute of ours (ACL_NAME): the kernel's struct kauth_filesec as lstat_extended
-	 * gives it, put back by chmod_extended. iOS 27's container manager makes its containers root's, 755, and gives the
-	 * program they are for its access by a list (systemgroup.com.apple.installcoordinationd and its Library, mode 0,
-	 * nobody's): without the list a restored volume had installcoordinationd abort at every start ("Failed to create
-	 * data directory", EACCES) and SpringBoard never answer a touch.
-	 */
+
 	{
 		struct stat st;
 		size_t size = sizeof(value);
@@ -835,11 +820,11 @@ pack_one(const char *relative, const struct stat *st)
 		}
 		in_fd = open(path, O_RDONLY, 0);
 		if (in_fd < 0) {
-			return 1;       /* gone, or not ours to read: it is not in the archive */
+			return 1;
 		}
 		break;
 	default:
-		skipped_kinds++;        /* a socket, a fifo, a device: a new boot makes its own */
+		skipped_kinds++;
 		return 1;
 	}
 
@@ -882,7 +867,6 @@ pack_one(const char *relative, const struct stat *st)
 			ssize_t got = read(in_fd, piece, (size_t)want);
 
 			if (got <= 0) {
-				/* the file shrank under us: the rest is zeros, so the archive stays whole */
 				memset(piece, 0, (size_t)want);
 				got = (ssize_t)want;
 			}
@@ -937,7 +921,6 @@ static uint64_t arena_used, names_used, unsorted_dirs;
 static void
 sort_names(uint32_t *at, uint64_t n)
 {
-	/* insertion sort: a directory holds tens of names, and this keeps the program small */
 	for (uint64_t i = 1; i < n; i++) {
 		uint32_t v = at[i];
 		uint64_t j = i;
@@ -985,7 +968,7 @@ gather_names(int dir_fd, char *buf, size_t bufsize, uint64_t mark_a, uint64_t ma
 static int
 pack_tree(const char *relative)
 {
-	static char dirbuf[MAX_DEPTH][4096];    /* one read buffer a level */
+	static char dirbuf[MAX_DEPTH][4096];
 	static int depth;
 	struct stat st;
 	size_t base = strlen(path), rbase = strlen(relative);
@@ -1013,12 +996,11 @@ pack_tree(const char *relative)
 		long count = gather_names(dir_fd, dirbuf[depth - 1], sizeof(dirbuf[0]), mark_a, mark_n);
 
 		if (count < 0) {
-			/* more names than the arena holds: this one goes in whatever order it is given */
 			unsorted_dirs++;
 		}
 		for (long k = 0; ok && k < count; k++) {
 			const char *name = name_arena + name_at[mark_n + k];
-			char child[MAX_PATH];           /* the caller's while this one recurses: not static */
+			char child[MAX_PATH];
 
 			if (base + 1 + strlen(name) >= MAX_PATH || rbase + 1 + strlen(name) >= MAX_PATH) {
 				printf("var_store: %s/%s: the path is too long\n", path, name);
@@ -1062,7 +1044,6 @@ save(void)
 	printf("var_store: saving into slot %d (slot %d holds generation %llu)\n", slot, best,
 	    best < 0 ? 0ULL : (unsigned long long)old.generation);
 
-	/* the slot's header first, so that a save cut short cannot leave an old header over a new archive */
 	memset(block, 0, sizeof(block));
 	if (!device_write(slot_at(slot), block, BLOCK)) {
 		return 0;
@@ -1073,7 +1054,7 @@ save(void)
 	changed_entries = changed_bytes = 0;
 	skipped_blocks = written_blocks = 0;
 	arena_used = names_used = unsorted_dirs = 0;
-	/* a watcher saves more than once: nothing of the save before is carried into this one */
+
 	memset(links, 0, LINKS * sizeof(*links));
 	skipped_kinds = skipped_big = 0;
 	strcpy(path, ROOT);
@@ -1143,7 +1124,7 @@ whole_path(const char *relative, uint32_t len)
 	for (uint32_t i = 0; i + 1 < len; i++) {
 		if (relative[i] == '.' && relative[i + 1] == '.' &&
 		    (i == 0 || relative[i - 1] == '/') && (i + 2 == len || relative[i + 2] == '/')) {
-			return 0;       /* nothing of this archive is unpacked outside ROOT */
+			return 0;
 		}
 	}
 	strcpy(path, ROOT);
@@ -1190,13 +1171,13 @@ unpack_one(int make)
 	}
 	relative[e.pathlen] = 0;
 	if (make && !whole_path(relative, e.pathlen)) {
-		make = 0;               /* read past it: an archive is not to make names of its own choosing */
+		make = 0;
 	}
 	if (make && load_skipped(relative)) {
-		make = 0;               /* (var_store_skip) */
+		make = 0;
 		skipped_load++;
 	}
-	/* (what is under a directory of SKIP is not put back either: an archive saved before it was listed holds it) */
+
 	for (int i = 0; make && SKIP[i] != NULL; i++) {
 		const size_t n = strlen(SKIP[i]);
 
@@ -1228,8 +1209,8 @@ unpack_one(int make)
 			break;
 		}
 	}
-	/* the attributes, before the contents, as they were packed */
-	acl_size = 0;   /* (this entry's list, if it has one) */
+
+	acl_size = 0;
 	for (uint32_t i = 0; i < e.nxattr; i++) {
 		uint32_t namelen, vlen;
 
@@ -1260,7 +1241,7 @@ unpack_one(int make)
 		}
 		return 0;
 	}
-	/* the contents */
+
 	if (e.kind == ENT_FILE) {
 		static uint8_t piece[256 * 1024];
 		uint64_t left = e.size, in_file = 0;
@@ -1272,13 +1253,7 @@ unpack_one(int make)
 				ok = 0;
 				break;
 			}
-			/*
-			 * A whole data volume goes in at once, faster than the memory filesystem can find
-			 * pages for it, and it then says ENOSPC for want of one page rather than for want
-			 * of room (bsd/miscfs/ramfs, ramfs_grow_slots and the page limit). So a short write
-			 * is waited out and tried again, and only a file that will not go in at all after a
-			 * second of trying is given up on -- with its name, so it is known which.
-			 */
+
 			while (out_fd >= 0 && done < want) {
 				ssize_t wrote = write(out_fd, piece + done, (size_t)(want - done));
 
@@ -1315,7 +1290,6 @@ unpack_one(int make)
 		} else {
 			target[e.size] = 0;
 			if (make && e.kind == ENT_SYMLINK) {
-				/* a name the skeleton made too comes out as the store has it */
 				unlink(path);
 				if (symlink(target, path) == 0) {
 					made_links++;
@@ -1347,13 +1321,10 @@ unpack_one(int make)
 	if (!make) {
 		return 1;
 	}
-	/*
-	 * Owner, then permissions, then the access control list, then the times (writing moved them), and the flags last of
-	 * all: one of them may be what keeps the file from being changed again.
-	 */
+
 	switch (e.kind) {
 	case ENT_DIR:
-		/* its flags wait for ENT_DIRTIME: one of them may be what stops anything being made in it */
+
 		chown(path, (int)e.uid, (int)e.gid);
 		chmod(path, (int)e.mode);
 		if (acl_size != 0) chmod_extended(path, KAUTH_UID_NONE, KAUTH_GID_NONE, -1, acl);
@@ -1368,7 +1339,7 @@ unpack_one(int make)
 		lchown(path, (int)e.uid, (int)e.gid);
 		break;
 	case ENT_HARDLINK:
-		break;                  /* the same inode: it has them already */
+		break;
 	default:
 		chown(path, (int)e.uid, (int)e.gid);
 		chmod(path, (int)e.mode);
@@ -1419,12 +1390,11 @@ load(void)
 	printf("var_store: slot %d: generation %llu of %llu seconds, %llu entries, %llu bytes\n", best,
 	    (unsigned long long)h.generation, (unsigned long long)h.seconds,
 	    (unsigned long long)h.entries, (unsigned long long)h.bytes);
-	/* read once to prove the checksum, and only then make anything */
+
 	if (!pass(&h, 0)) {
 		struct head other;
 		int left = -1;
 
-		/* the newest is torn: the one before it, which a save never touches, may still be whole */
 		for (int slot = 0; slot < SLOTS; slot++) {
 			if (slot != best && read_head(slot, &other) && pass(&other, 0)) {
 				left = slot;
@@ -1503,12 +1473,6 @@ save_once(void)
 {
 	int ok;
 
-	/*
-	 * The device is opened for the save and closed again, not held: while a write is in flight
-	 * this kernel's own transfer list is out of the controller, and it goes back in when the
-	 * device is closed (bsd/dev/board/ufs.c, ufs_cclose). A watcher that kept the device open
-	 * would leave Darwin reading the flash through the loader for the rest of the run.
-	 */
 	fd = open(DEVICE, O_RDWR, 0);
 	if (fd < 0) {
 		printf("var_store: %s: %s\n", DEVICE, strerror(errno));
@@ -1524,7 +1488,7 @@ save_once(void)
 /* The boot state's block, as the loader keeps it (the layout: common/flash/bundlefmt.py). */
 struct boot_state {
 	char magic[8];
-	uint64_t trying, tries_flags;    /* tries_flags: u32 tries, u32 flags */
+	uint64_t trying, tries_flags;
 	uint64_t good, boots, bad, sum;
 };
 
@@ -1550,7 +1514,7 @@ bootok(void)
 	int ok;
 
 	if (STATE_AT < 0) {
-		return 1;               /* (the DSU's data partition has no boot state: nothing to tell) */
+		return 1;
 	}
 	fd = open(DEVICE, O_RDWR, 0);
 	if (fd < 0) {
@@ -1572,7 +1536,7 @@ bootok(void)
 		return 1;
 	}
 	st.good = st.trying;
-	st.tries_flags &= ~0xffffffffULL;        /* tries = 0, the flags kept */
+	st.tries_flags &= ~0xffffffffULL;
 	if (st.bad == st.trying) {
 		st.bad = 0;
 	}
@@ -1637,7 +1601,6 @@ watch(int seconds)
 			}
 			last = (uint64_t)tv.tv_sec;
 			if (asked) {
-				/* answered either way: the kernel is waiting on this to go back to the loader */
 				(void)sysctl_set_int("kern.hakios.var_save", VAR_SAVE_DONE);
 				return ok;
 			}
@@ -1703,7 +1666,7 @@ main(int argc, char **argv, char **envp)
 	if (strcmp(what, "stamp") == 0) {
 		return stamp(argc > 2 ? argv[2] : "/private/var/hakios-stamp") ? 0 : 1;
 	}
-	/* ls DIR...: the names in each (there is no ls here) */
+
 	if (strcmp(what, "ls") == 0) {
 		static char buf[8192];
 
@@ -1727,8 +1690,7 @@ main(int argc, char **argv, char **envp)
 		}
 		return 0;
 	}
-	/* stat PATH...: each directory on the way to PATH and PATH itself -- mode, owner, flags and the names of its extended
-	 * attributes -- for telling what a restored volume differs in from one a boot made (there is no ls here) */
+
 	if (strcmp(what, "stat") == 0) {
 		for (int i = 2; i < argc; i++) {
 			char path[1024];
@@ -1770,7 +1732,7 @@ main(int argc, char **argv, char **envp)
 		printf("var_store: no memory for the buffers\n");
 		return 1;
 	}
-	/* for comparing with what the slot holds before writing over it; doing without is only slower */
+
 	already = mmap(NULL, BUFFER, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (already == MAP_FAILED) {
 		already = NULL;
@@ -1781,7 +1743,7 @@ main(int argc, char **argv, char **envp)
 			printf("var_store: not asked to keep the data volume (var_store=1): nothing to watch\n");
 			return 0;
 		}
-		/* (a boot that left parts of the store out is a look at it, not one to keep: the store stays as it was) */
+
 		if (load_skipped("") || load_skipped_any()) {
 			printf("var_store: var_store_skip: the store is only looked at this boot, not saved\n");
 			return 0;
@@ -1800,7 +1762,7 @@ main(int argc, char **argv, char **envp)
 	} else if (strcmp(what, "load") == 0) {
 		ok = load();
 	} else if (strcmp(what, "erase") == 0) {
-		ok = claim() && erase();        /* a write like any other: the claim first */
+		ok = claim() && erase();
 		release();
 	} else {
 		show();

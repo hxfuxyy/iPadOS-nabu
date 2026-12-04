@@ -24,4 +24,4 @@ extern const struct ccmode_cbc mc_aes_cbc_encrypt, mc_aes_cbc_decrypt;
 extern const struct ccmode_ctr mc_aes_ctr_crypt;
 const char *mc_aes_selftest(void);
 
-#endif /* _MINICRYPTO_H_ */
+#endif

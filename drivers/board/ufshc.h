@@ -9,14 +9,14 @@
 
 /* what the loader's page says about it (struct loader_block's native sections) */
 struct ufshc_loader {
-	uint64_t hc_pa;                         /* the controller's registers; 0: not offered */
-	uint64_t area_pa;                       /* the loader's memory for this kernel's list and command descriptors */
+	uint64_t hc_pa;
+	uint64_t area_pa;
 	uint32_t area_size, ucd_offset, ucd_size, slots;
-	uint32_t uefi_lo, uefi_hi;              /* UEFI's list */
-	volatile uint32_t *take_back;           /* the loader's: it takes the controller back, send nothing more */
-	volatile uint32_t *list_in;             /* this kernel's: its list is in */
+	uint32_t uefi_lo, uefi_hi;
+	volatile uint32_t *take_back;
+	volatile uint32_t *list_in;
 	uint32_t *switched_in, *switched_out;
-	volatile uint32_t *cnr_at_switch;       /* this kernel's: UTRLCNR when its list went in */
+	volatile uint32_t *cnr_at_switch;
 };
 
 bool ufshc_probe(const struct ufshc_loader *loader, bool only);

@@ -31,9 +31,6 @@ target triple = "air64-apple-ios16.5.0"
 ; the buffer index (air_to_nir.c, the air.address_space switch).
 define void @fill_id(ptr addrspace(1) %out, ptr addrspace(2) %c, i32 %gid) local_unnamed_addr {
   %cv = load i32, ptr addrspace(2) %c, align 4
-  ; 0x9E3779B1 is odd, so gid -> gid*K is a bijection on 32-bit values: no two
-  ; invocations can write the same word, which is what makes a readback of the
-  ; buffer a check of WHICH invocation wrote each slot and not only that one did.
   %m = mul i32 %gid, -1640531535
   %v = add i32 %m, %cv
   %t = zext i32 %gid to i64

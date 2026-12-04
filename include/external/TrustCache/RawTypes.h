@@ -100,4 +100,4 @@ typedef struct _TrustCacheModule2 {
 } __attribute__((packed)) TrustCacheModule2_t;
 
 __END_DECLS
-#endif /* libTrustCache_RawTypes_h */
+#endif

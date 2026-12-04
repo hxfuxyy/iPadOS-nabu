@@ -7,7 +7,7 @@
 
 struct dt_writer {
 	uint8_t *base, *cur;
-	uint32_t *counts[16]; /* [depth] -> {nProperties, nChildren} of the open node */
+	uint32_t *counts[16];
 	int depth;
 };
 
@@ -59,7 +59,7 @@ firmware_epoch(void)
 	}
 	uint64_t secs = days * 86400 + (uint64_t)t.hour * 3600 + (uint64_t)t.minute * 60 + t.second;
 	if (t.timezone != 0x7FF) {
-		secs += (int64_t)t.timezone * 60;       /* local time = UTC - timezone */
+		secs += (int64_t)t.timezone * 60;
 	}
 	return secs;
 }

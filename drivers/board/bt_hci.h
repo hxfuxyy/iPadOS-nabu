@@ -25,17 +25,17 @@
 #define BT_H4_SCO               3
 #define BT_H4_EVENT             4
 #define BT_H4_ISO               5
-#define BT_H4_MOST              (5 + 0x3fff)    /* the longest packet there is (ISO) */
+#define BT_H4_MOST              (5 + 0x3fff)
 
 /* What is answered or changed, a bit each (bt_quirks=, default BT_Q_DEFAULT) */
-#define BT_Q_VENDOR             0x01u   /* Broadcom's and Apple's vendor commands (OGF 0x3f) answered done, with the data
-                                         * bluetoothd's parsers read after the status; never sent to the controller */
-#define BT_Q_ERRDATA            0x02u   /* Read/Write Default Erroneous Data Reporting answered (the controller may not have it:
-                                         * bluetoothd's HCI initialisation ends with it, and fails without it) */
-#define BT_Q_LE_COMMANDS        0x04u   /* Read Local Supported Commands: the LE commands bluetoothd counts on, and the two above, said */
-#define BT_Q_VENDOR_EVENTS      0x08u   /* the controller's own vendor events (0xff) not handed on: bluetoothd takes them for Broadcom's */
-#define BT_Q_LEGACY_LE          0x10u   /* LE Read Periodic Advertiser List Size answered: the one extended-advertising command of the
-                                         * initialisation, after which a controller may refuse legacy LE scanning (Core 5.x, Vol 4 E 3.1.1) */
+#define BT_Q_VENDOR             0x01u
+
+#define BT_Q_ERRDATA            0x02u
+
+#define BT_Q_LE_COMMANDS        0x04u
+#define BT_Q_VENDOR_EVENTS      0x08u
+#define BT_Q_LEGACY_LE          0x10u
+
 #define BT_Q_DFS_3MBAUD         0x20u
 #define BT_Q_SPLIT_IO           0x40u
 #define BT_Q_DEFAULT            (BT_Q_VENDOR | BT_Q_ERRDATA | BT_Q_LE_COMMANDS | BT_Q_VENDOR_EVENTS | BT_Q_LEGACY_LE | BT_Q_SPLIT_IO)
@@ -86,7 +86,7 @@ bt_h4_from_host(const uint8_t *q, unsigned have, unsigned room)
 	if (q[0] == BT_H4_EVENT || (have >= 5 && n == 0) || n > room) {
 		return -1;
 	}
-	return n <= have ? (int)n : 0;           /* (n is 0 while its header is not all there) */
+	return n <= have ? (int)n : 0;
 }
 
 /* Classic inquiry results or LE advertising reports from the physical controller. */
@@ -97,11 +97,11 @@ bt_scan_report(const uint8_t *event, unsigned n)
 		return false;
 	}
 	switch (event[1]) {
-	case 0x02: /* Inquiry Result */
-	case 0x22: /* Inquiry Result with RSSI */
-	case 0x2f: /* Extended Inquiry Result */
+	case 0x02:
+	case 0x22:
+	case 0x2f:
 		return event[3] != 0;
-	case 0x3e: /* LE Meta Event */
+	case 0x3e:
 		return (event[3] == 0x02 || event[3] == 0x0d) && event[4] != 0;
 	default:
 		return false;
@@ -125,7 +125,7 @@ bt_command_complete(uint8_t *event, unsigned room, uint16_t opcode, unsigned dat
 	event[0] = BT_H4_EVENT;
 	event[1] = 0x0e;
 	event[2] = (uint8_t)(4 + data);
-	event[3] = 1;                           /* (the controller may take one more command) */
+	event[3] = 1;
 	event[4] = (uint8_t)opcode;
 	event[5] = (uint8_t)(opcode >> 8);
 	event[6] = 0;
@@ -149,22 +149,15 @@ bt_answer_here(const uint8_t *c, unsigned n, uint32_t quirks, uint8_t *event, un
 		return 0;
 	}
 	if ((op == 0x0c5a || op == 0x0c5b) && (quirks & BT_Q_ERRDATA)) {
-		/* Read (0x0c5a): status, then the mode, 0, reporting off -- which is what a controller without it does */
 		return bt_command_complete(event, room, op, op == 0x0c5a ? 1 : 0, 0);
 	}
 	if (op == 0x204a && (quirks & BT_Q_LEGACY_LE)) {
-		return bt_command_complete(event, room, op, 1, 0x10);   /* (sixteen, what one such controller said itself) */
+		return bt_command_complete(event, room, op, 1, 0x10);
 	}
 	if ((op >> 10) != 0x3f || !(quirks & BT_Q_VENDOR)) {
 		return 0;
 	}
-	/*
-	 * A vendor command: done. Its answer has what the command's parser in bluetoothd reads after the status, zeros:
-	 * 0xfd1b (calibration) 64 bytes, the first 0x51; 0xfce2 (a family) by its sub-command -- 0x15 and 0x36 (antennas) 16,
-	 * 0x0d (profiling statistics, parsed as four 16-bit numbers: bluetoothd aborts with fewer) 8, 0x2d 4, 0x05 and 0x0a 1;
-	 * 0xfd48 1; every other none. More than a parser reads is not harmless: 0xfce9's stalled the initialisation.
-	 * (Write_BD_ADDR, 0xfc01, is among them: the controller keeps the address it has.)
-	 */
+
 	{
 		uint8_t sub = n >= 5 ? c[4] : 0;
 		unsigned data = 0;
@@ -191,20 +184,20 @@ bt_rewrite(uint8_t *p, unsigned n, uint32_t quirks)
 	if (n >= 3 && p[0] == BT_H4_EVENT && p[1] == 0xff && (quirks & BT_Q_VENDOR_EVENTS)) {
 		return 0;
 	}
-	/* Read Local Supported Commands (0x1002): 64 bytes of bits after the status */
+
 	if ((quirks & BT_Q_LE_COMMANDS) && n >= 7 + 64 && p[0] == BT_H4_EVENT && p[1] == 0x0e && p[2] >= 4 + 64 && p[4] == 0x02 &&
 	    p[5] == 0x10 && p[6] == 0) {
-		static const uint8_t le[4] = { 0xf7, 0xff, 0xff, 0x7f };        /* octets 25 to 28: the LE commands of 4.0 to 4.2 */
+		static const uint8_t le[4] = { 0xf7, 0xff, 0xff, 0x7f };
 
 		for (unsigned i = 0; i < 4; i++) {
 			p[7 + 25 + i] |= le[i];
 		}
-		p[7 + 24] |= 0x60;                      /* LE Read Buffer Size, LE Read Local Supported Features */
+		p[7 + 24] |= 0x60;
 		if (quirks & BT_Q_ERRDATA) {
-			p[7 + 18] |= 0x0c;              /* Read/Write Default Erroneous Data Reporting: answered by bt_answer_here() */
+			p[7 + 18] |= 0x0c;
 		}
 	}
 	return n;
 }
 
-#endif /* BOARD_BT_HCI_H */
+#endif

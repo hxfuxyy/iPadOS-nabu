@@ -15,7 +15,7 @@
 
 #if defined(KERNEL) || defined(APFS_HOST_UNICODE)
 #define APFS_HAVE_UNICODE 1
-#include <sys/unicode.h>                /* utf8_normalizeOptCaseFoldAndHash, ...AndCompare (bsd/vfs/vfs_unicode.c) */
+#include <sys/unicode.h>
 #else
 #define APFS_HAVE_UNICODE 0
 #endif
@@ -136,7 +136,7 @@ cache_retire(struct apfs_nx *nx, uint8_t *data)
 	struct apfs_retired *r = apfs_alloc(sizeof(*r));
 
 	if (r == NULL) {
-		return;                 /* never freed then: that is safe, merely a block lost */
+		return;
 	}
 	r->data = data;
 	r->epoch = nx->epoch++;
@@ -152,7 +152,6 @@ apfs_nx_reclaim(struct apfs_nx *nx, uint64_t oldest)
 {
 	struct apfs_retired **pp = &nx->retired, *r;
 
-	/* newest first: past the first one old enough, all are */
 	while (*pp != NULL && (*pp)->epoch >= oldest) {
 		pp = &(*pp)->next;
 	}
@@ -213,7 +212,6 @@ cache_victim(struct apfs_nx *nx)
 		}
 		victim->ref = false;
 		if (++steps >= 2 * APFS_CACHE_BLOCKS) {
-			/* every block used that recently: the one used longest ago, then */
 			uint32_t k, best = 0;
 
 			for (k = 1; k < APFS_CACHE_BLOCKS; k++) {
@@ -226,7 +224,6 @@ cache_victim(struct apfs_nx *nx)
 		}
 	}
 	if (nx->unlock != NULL && victim->data != NULL && victim->addr != APFS_BUF_EMPTY) {
-		/* somebody may still be reading the block that had it: new memory for the new one */
 		uint8_t *fresh = apfs_alloc(nx->block_size);
 
 		if (fresh == NULL) {
@@ -236,7 +233,6 @@ cache_victim(struct apfs_nx *nx)
 		victim->data = fresh;
 	}
 	if (victim->addr != APFS_BUF_EMPTY) {
-		/* out of its old chain */
 		for (pp = &nx->cache_hash[cache_bucket(victim->addr)]; *pp >= 0;
 		    pp = &nx->cache[*pp].next) {
 			if (&nx->cache[*pp] == victim) {
@@ -313,7 +309,7 @@ nx_block_unlocked(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool v
 	nx->fetches++;
 	b = cache_find(nx, addr);
 	if (b != NULL) {
-		nx->fill_races++;               /* in already, by somebody else's read */
+		nx->fill_races++;
 		if (verify && !b->checked) {
 			if (!apfs_checksum_ok(b->data, bs)) {
 				apfs_log("block %llu: bad checksum\n", (unsigned long long)addr);
@@ -333,14 +329,14 @@ nx_block_unlocked(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool v
 		if (verify && !apfs_checksum_ok(b->data, bs)) {
 			apfs_log("block %llu: bad checksum\n", (unsigned long long)addr);
 			apfs_free(mine, (size_t)count * bs);
-			return EIO;             /* (the slot stays empty: cache_victim took it out of its chain) */
+			return EIO;
 		}
 		b->checked = verify;
 		cache_link(nx, b, addr);
 	}
 	b->ref = true;
 	b->used = nx->fetches;
-	/* the neighbours not there yet: kept as if long unused, checked when asked for */
+
 	for (i = first; i < first + count; i++) {
 		struct apfs_buf *nb;
 
@@ -379,7 +375,6 @@ nx_block(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool verify)
 	b = cache_find(nx, addr);
 	if (b != NULL) {
 		if (verify && !b->checked) {
-			/* brought in as a neighbour, asked for now */
 			if (!apfs_checksum_ok(b->data, nx->block_size)) {
 				apfs_log("block %llu: bad checksum\n", (unsigned long long)addr);
 				return EIO;
@@ -387,7 +382,7 @@ nx_block(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool verify)
 			b->checked = true;
 		}
 		if (!b->ref && nx->fetches - b->used >= APFS_CACHE_RECENT) {
-			nx->prefetch_used++;    /* (or one used long ago; near enough) */
+			nx->prefetch_used++;
 		}
 		b->ref = true;
 		b->used = nx->fetches;
@@ -414,7 +409,6 @@ nx_block(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool verify)
 		    nx->cheap_requests ? 1 : APFS_META_CLUSTER_DEFAULT;
 
 		if (nx->cluster != NULL && k > 1) {
-			/* the block and its aligned neighbours, in one request */
 			first = addr - addr % k;
 			count = nx->block_count - first < k ? nx->block_count - first : k;
 			error = nx->dev.read_data(nx->dev.ctx, first * (uint64_t)nx->block_size,
@@ -444,10 +438,7 @@ nx_block(struct apfs_nx *nx, uint64_t addr, const uint8_t **out, bool verify)
 	victim->ref = true;
 	victim->used = nx->fetches;
 	cache_link(nx, victim, addr);
-	/*
-	 * The neighbours: kept as if long unused, so that they are the first to go if nobody
-	 * asks for them, and checked when somebody does.
-	 */
+
 	for (i = first; i < first + count; i++) {
 		struct apfs_buf *nb;
 
@@ -552,7 +543,7 @@ node_parse(struct apfs_btree *tree, const uint8_t *blk, struct node *n)
 	if (n->key_base > n->val_end) {
 		return EIO;
 	}
-	/* the table of contents must hold the entries the header claims */
+
 	ent = n->fixed ? 4u : 8u;
 	if (n->nkeys > (bs / ent)) {
 		return EIO;
@@ -562,7 +553,7 @@ node_parse(struct apfs_btree *tree, const uint8_t *blk, struct node *n)
 		return EIO;
 	}
 	if (n->fixed && n->leaf && tree->key_size == 0) {
-		return EIO;         /* fixed layout with no size to use */
+		return EIO;
 	}
 	return 0;
 }
@@ -591,7 +582,7 @@ node_entry(struct apfs_btree *tree, const struct node *n, uint32_t i,
 		voff = le16(n->blk + n->toc_off + 8 * i + 4);
 		vl = le16(n->blk + n->toc_off + 8 * i + 6);
 	}
-	/* a key lives at key_base + offset and must end before the value area */
+
 	if (koff > n->val_end - n->key_base || kl > n->val_end - n->key_base - koff) {
 		return EIO;
 	}
@@ -603,7 +594,7 @@ node_entry(struct apfs_btree *tree, const struct node *n, uint32_t i,
 		*vlen = 0;
 		return 0;
 	}
-	/* a value is measured backwards from the end of the value area */
+
 	if (voff > n->val_end || vl > voff || n->val_end - voff < n->key_base) {
 		return EIO;
 	}
@@ -707,7 +698,7 @@ node_at_h(struct apfs_btree *tree, uint64_t addr, uint64_t hash8, const uint8_t 
 		}
 		if (addr != tree->root) {
 			if (hash8 == 0) {
-				return EIO;     /* (a node below the root always comes with its parent's hash) */
+				return EIO;
 			}
 			memcpy(h, &hash8, 8);
 			error = node_hash_check(tree->nx, addr, *blk, h, 8);
@@ -810,7 +801,7 @@ btree_open(struct apfs_nx *nx, struct apfs_omap *omap, uint64_t root_oid,
 	memset(tree, 0, sizeof(*tree));
 	tree->nx = nx;
 	tree->omap = omap;
-	/* the root is found the same way as any node, but its flags are not known yet */
+
 	if (omap == NULL) {
 		addr = root_oid;
 	} else {
@@ -829,7 +820,6 @@ btree_open(struct apfs_nx *nx, struct apfs_omap *omap, uint64_t root_oid,
 	info = blk + bs - sizeof(struct apfs_btree_info);
 	if (le64(blk) == 0 && le64(blk + 8) == 0 && le32(blk + 24) == 0 &&
 	    (le16(blk + 32) & APFS_BTNODE_NOHEADER) && (le32(info) & APFS_BTREE_NOHEADER)) {
-		/* a sealed tree's root: no header, no checksum (see node_hash_check) */
 	} else {
 		error = nx_block(nx, addr, &blk, true);
 		if (error) {
@@ -866,7 +856,7 @@ omap_open(struct apfs_nx *nx, uint64_t omap_addr, struct apfs_omap *omap)
 		apfs_log("block %llu is not an object map\n", (unsigned long long)omap_addr);
 		return EIO;
 	}
-	tree_oid = le64(blk + 48);          /* om_tree_oid, a physical tree */
+	tree_oid = le64(blk + 48);
 	error = btree_open(nx, NULL, tree_oid, &omap->tree);
 	if (error) {
 		return error;
@@ -919,7 +909,7 @@ omap_find(struct apfs_omap *omap, uint64_t oid, apfs_xid_t want_xid, uint64_t *a
 		if (n.nkeys == 0) {
 			return ENOENT;
 		}
-		/* the last entry whose key is at or before what we are looking for: halving */
+
 		hi = n.nkeys;
 		while (lo < hi) {
 			uint32_t mid = lo + (hi - lo) / 2;
@@ -960,7 +950,7 @@ omap_find(struct apfs_omap *omap, uint64_t oid, apfs_xid_t want_xid, uint64_t *a
 			if (v == NULL || vl < 16) {
 				return EIO;
 			}
-			/* omap_val: flags, size, then the block address */
+
 			*addr = le64(v + 8);
 			if (*addr == 0 || *addr >= tree->nx->block_count) {
 				return EIO;
@@ -986,7 +976,7 @@ omap_find(struct apfs_omap *omap, uint64_t oid, apfs_xid_t want_xid, uint64_t *a
 			return error;
 		}
 	}
-	return EIO;             /* deeper than any real tree: treat as damage */
+	return EIO;
 }
 
 /* ------------------------------------------------------------------ container */
@@ -1020,7 +1010,7 @@ apfs_nx_open(struct apfs_nx *nx, const struct apfs_dev *dev)
 	nx->cache = apfs_alloc(APFS_CACHE_BLOCKS * sizeof(*nx->cache));
 	nx->cache_hash = apfs_alloc(APFS_CACHE_HASH * sizeof(*nx->cache_hash));
 	if (nx->cache == NULL || nx->cache_hash == NULL) {
-		return ENOMEM;                  /* apfs_nx_close() frees what there is */
+		return ENOMEM;
 	}
 	for (i = 0; i < APFS_CACHE_BLOCKS; i++) {
 		nx->cache[i].addr = APFS_BUF_EMPTY;
@@ -1029,14 +1019,9 @@ apfs_nx_open(struct apfs_nx *nx, const struct apfs_dev *dev)
 	for (i = 0; i < APFS_CACHE_HASH; i++) {
 		nx->cache_hash[i] = -1;
 	}
-	/* zeroed, so every slot is empty; without it the object maps are simply walked */
+
 	nx->omap_cache = apfs_alloc(APFS_OMAP_CACHE * sizeof(*nx->omap_cache));
 
-	/*
-	 * Block zero holds a container superblock, but it can be behind: the live one is
-	 * whichever copy in the checkpoint descriptor area has the largest transaction
-	 * identifier.  Block zero is read only to find that area.
-	 */
 	block0 = apfs_alloc(APFS_NX_MINIMUM_BLOCK_SIZE);
 	if (block0 == NULL) {
 		return ENOMEM;
@@ -1047,7 +1032,7 @@ apfs_nx_open(struct apfs_nx *nx, const struct apfs_dev *dev)
 	}
 	error = EINVAL;
 	if (le32(block0 + 32) != APFS_NX_MAGIC) {
-		goto out;           /* not an APFS container; let the caller try something else */
+		goto out;
 	}
 	bs = le32(block0 + 36);
 	if (bs < APFS_NX_MINIMUM_BLOCK_SIZE || bs > APFS_NX_MAXIMUM_BLOCK_SIZE ||
@@ -1076,10 +1061,6 @@ apfs_nx_open(struct apfs_nx *nx, const struct apfs_dev *dev)
 	}
 
 	for (i = 0; i < desc_blocks; i++) {
-		/*
-		 * Most of the descriptor area is free or holds older checkpoints, so a block
-		 * that fails its checksum here is ordinary and is passed over without a word.
-		 */
 		if (nx_block(nx, desc_base + i, &blk, false) != 0) {
 			continue;
 		}
@@ -1216,7 +1197,7 @@ apfs_vol_open(struct apfs_nx *nx, uint32_t index, struct apfs_vol *vol)
 	memcpy(vol->name, blk + 704, APFS_VOLNAME_LEN);
 	vol->name[APFS_VOLNAME_LEN - 1] = '\0';
 	vol->role = le16(blk + 964);
-	fext_oid = le64(blk + 0x408);           /* apfs_fext_tree_oid, apfs_fext_tree_type */
+	fext_oid = le64(blk + 0x408);
 	fext_type = le32(blk + 0x410);
 	vol->hashed_names = (vol->incompat & (APFS_INCOMPAT_CASE_INSENSITIVE |
 	    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE)) != 0;
@@ -1232,7 +1213,7 @@ apfs_vol_open(struct apfs_nx *nx, uint32_t index, struct apfs_vol *vol)
 		apfs_log("volume %u (%s) is encrypted\n", index, vol->name);
 		return ENOTSUP;
 	}
-	/* the volume's own map resolves the nodes of its file-system tree */
+
 	error = omap_open(nx, omap_oid, &vol->omap);
 	if (error) {
 		return error;
@@ -1253,12 +1234,7 @@ apfs_vol_open(struct apfs_nx *nx, uint32_t index, struct apfs_vol *vol)
 		}
 		vol->has_fext = true;
 	}
-	/*
-	 * The extent-reference tree is of no use to a reader, so it is not opened here: only
-	 * noted, and only when it is the physical tree it should be.  A volume that mounts
-	 * today goes on mounting whatever is wrong with it; not having it means no more than
-	 * that apfs_write.c will refuse to write anything here.
-	 */
+
 	if (er_oid != 0 && (er_type & APFS_OBJ_STORAGETYPE_MASK) == APFS_OBJ_PHYSICAL) {
 		vol->extentref_oid = er_oid;
 	}
@@ -1333,7 +1309,7 @@ seek_to(struct apfs_btree *tree, const struct seek_target *t, struct apfs_cursor
 			cur->done = true;
 			return 0;
 		}
-		/* the first key at or after the target, by halving: keys sort the way seek_cmp does */
+
 		{
 			uint32_t lo = 0, hi = n.nkeys;
 
@@ -1361,11 +1337,7 @@ seek_to(struct apfs_btree *tree, const struct seek_target *t, struct apfs_cursor
 			cur->index[cur->depth] = i;
 			return 0;
 		}
-		/*
-		 * The last child that starts before what we want.  A child's key is the
-		 * smallest key in it, so going left on a tie cannot skip a record: the walk
-		 * forward will reach it.
-		 */
+
 		pick = (i > 0) ? i - 1 : 0;
 		cur->index[cur->depth] = pick;
 		{
@@ -1440,7 +1412,7 @@ apfs_cursor_next(struct apfs_cursor *cur, struct apfs_rec *rec)
 			rec->type = jkey_type(k);
 			return 0;
 		}
-		/* this leaf is done: step the path to the next one */
+
 		for (;;) {
 			if (cur->depth == 0) {
 				cur->done = true;
@@ -1459,7 +1431,7 @@ apfs_cursor_next(struct apfs_cursor *cur, struct apfs_rec *rec)
 				break;
 			}
 		}
-		/* and down the left edge of the subtree we just moved into */
+
 		for (;;) {
 			uint64_t child;
 
@@ -1524,7 +1496,7 @@ xfields_find(const uint8_t *buf, uint16_t len, uint8_t want, const uint8_t **out
 			return 0;
 		}
 		if ((uint32_t)off + pad > len) {
-			return ENOENT;  /* the last field, padding cut short */
+			return ENOENT;
 		}
 		off = (uint16_t)(off + pad);
 	}
@@ -1570,7 +1542,6 @@ apfs_inode_get(struct apfs_vol *vol, uint64_t obj_id, struct apfs_inode *ino)
 	ino->mode = le16(rec.val + 80);
 	ino->is_sparse = (ino->internal_flags & APFS_INODE_IS_SPARSE) != 0;
 
-	/* the size of the contents is in an extended field, not in the fixed part */
 	xf = rec.val + 92;
 	xf_len = (uint16_t)(rec.val_len - 92);
 	if (xfields_find(xf, xf_len, APFS_INO_EXT_TYPE_DSTREAM, &xf, &xf_len) == 0 &&
@@ -1607,7 +1578,7 @@ apfs_inode_size(struct apfs_vol *vol, const struct apfs_inode *ino, uint64_t *si
 		*size = n;
 		return 0;
 	}
-	/* only the decmpfs header is needed here, not the table of pieces */
+
 	error = cfile_header(vol, ino, &compressed, &type, &csize, &in_rsrc);
 	if (error) {
 		return error;
@@ -1645,11 +1616,7 @@ apfs_readdir(struct apfs_vol *vol, uint64_t dir_id, apfs_dir_cb cb, void *ctx)
 		if (rec.obj_id != dir_id || rec.type != APFS_TYPE_DIR_REC) {
 			return 0;
 		}
-		/*
-		 * Darwin uses the hashed key: a word holding the name's length and a hash of it,
-		 * then the name.  The plain key has a 16-bit length instead; both are handled
-		 * so that a volume made elsewhere still reads.
-		 */
+
 		if (vol->hashed_names) {
 			if (rec.key_len < 12) {
 				return EIO;
@@ -1675,7 +1642,7 @@ apfs_readdir(struct apfs_vol *vol, uint64_t dir_id, apfs_dir_cb cb, void *ctx)
 			}
 			memcpy(name, rec.key + 10, name_len);
 		}
-		name_len--;                     /* the stored length counts the zero byte */
+		name_len--;
 		name[name_len] = '\0';
 		if (rec.val == NULL || rec.val_len < 18) {
 			return EIO;
@@ -1717,7 +1684,7 @@ lookup_cb(void *ctx, const char *name, size_t name_len, uint64_t file_id, uint8_
 	lc->file_id = file_id;
 	lc->d_type = d_type;
 	lc->found = true;
-	return EEXIST;                          /* stop the walk; not an error */
+	return EEXIST;
 }
 
 /*
@@ -1792,7 +1759,7 @@ apfs_name_hash(const char *name, size_t name_len, bool fold, uint32_t *hash)
 			uint32_t c = (uint8_t)name[i];
 
 			if (fold && c >= 'A' && c <= 'Z') {
-				c += 'a' - 'A';         /* the caseless form of an ASCII letter */
+				c += 'a' - 'A';
 			}
 			crc = crc32c_code_point(crc, c);
 		}
@@ -1801,7 +1768,7 @@ apfs_name_hash(const char *name, size_t name_len, bool fold, uint32_t *hash)
 	}
 #if APFS_HAVE_UNICODE
 	if (utf8_normalizeOptCaseFoldAndHash(name, name_len, !fold, name_hash_feed, &crc) != 0) {
-		return false;                   /* not well-formed UTF-8 (or not stream safe) */
+		return false;
 	}
 	*hash = crc & 0x3fffff;
 	return true;
@@ -1877,14 +1844,14 @@ lookup_hashed(struct apfs_vol *vol, uint64_t dir_id, const char *name, size_t na
 
 		error = apfs_cursor_next(&cur, &rec);
 		if (error) {
-			return error;   /* ENOENT at the end of the tree */
+			return error;
 		}
 		if (rec.obj_id != dir_id || rec.type != APFS_TYPE_DIR_REC || rec.key_len < 12) {
 			return ENOENT;
 		}
 		nlh = le32(rec.key + 8);
 		if ((nlh >> APFS_J_DREC_HASH_SHIFT) != hash) {
-			return ENOENT;  /* past the records with this hash */
+			return ENOENT;
 		}
 		len = nlh & APFS_J_DREC_LEN_MASK;
 		if (len >= 1 && 12 + len <= rec.key_len &&
@@ -2098,7 +2065,7 @@ apfs_xattr_list(struct apfs_vol *vol, uint64_t obj_id, apfs_xattr_cb cb, void *c
 struct xattr_find_ctx {
 	const char *want;
 	size_t      want_len;
-	uint8_t    *buf;                /* NULL when only the metadata is wanted */
+	uint8_t    *buf;
 	size_t      len;
 	size_t      copied;
 	uint16_t    flags;
@@ -2121,14 +2088,14 @@ xattr_find_cb(void *ctx, const char *name, size_t name_len, const struct apfs_xa
 	fc->data_len = xa->data_len;
 	fc->stream_id = xa->stream_id;
 	fc->stream_size = xa->stream_size;
-	/* an embedded value is copied now, while the record is still in a cached block */
+
 	if ((xa->flags & APFS_XATTR_DATA_EMBEDDED) && fc->buf != NULL) {
 		size_t n = xa->data_len < fc->len ? xa->data_len : fc->len;
 
 		memcpy(fc->buf, xa->data, n);
 		fc->copied = n;
 	}
-	return EEXIST;                  /* stop the walk; not a failure */
+	return EEXIST;
 }
 
 static int
@@ -2234,7 +2201,7 @@ fext_seek(struct apfs_btree *tree, uint64_t id, uint64_t off, struct apfs_cursor
 			cur->done = true;
 			return 0;
 		}
-		/* the last entry at or before (id, off), by halving */
+
 		while (lo < hi) {
 			uint32_t mid = lo + (hi - lo) / 2;
 			const uint8_t *k, *v;
@@ -2304,7 +2271,7 @@ ext_next(struct ext_iter *it, uint64_t *logical, uint64_t *length, uint64_t *phy
 			}
 			id = le64(rec.key);
 			if (id < it->id) {
-				continue;       /* (the seek may land on the stream before) */
+				continue;
 			}
 			if (id > it->id) {
 				return ENOENT;
@@ -2336,10 +2303,7 @@ apfs_extent_at(struct apfs_vol *vol, uint64_t stream_id, uint64_t off,
 	if (error) {
 		return error;
 	}
-	/*
-	 * The seek lands at or before the extent wanted (a tree keyed by offset cannot be
-	 * asked for "the one containing"), so step forward until one covers `off`.
-	 */
+
 	for (;;) {
 		error = ext_next(&it, &logical, &length, &phys);
 		if (error) {
@@ -2347,10 +2311,10 @@ apfs_extent_at(struct apfs_vol *vol, uint64_t stream_id, uint64_t off,
 		}
 		if (length == 0 || (length % vol->nx->block_size) != 0 ||
 		    (logical % vol->nx->block_size) != 0) {
-			return EIO;     /* an extent of APFS begins and ends on a block */
+			return EIO;
 		}
 		if (off < logical) {
-			return ENOENT;          /* a gap in the records: not a hole, damage */
+			return ENOENT;
 		}
 		if (off < logical + length) {
 			ext->logical = logical;
@@ -2413,7 +2377,7 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
 		len = (size_t)(stream_size - off);
 	}
 	end = off + len;
-	/* holes read as zeros, so start from zeros and fill in what the extents cover */
+
 	memset(dst, 0, len);
 
 	error = ext_begin(vol, stream_id, off, &it);
@@ -2434,10 +2398,10 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
 			return EIO;
 		}
 		if (logical >= end) {
-			break;                  /* extents are in order: past what we need */
+			break;
 		}
 		if (logical + length <= off || phys == 0) {
-			continue;               /* before what we need, or a hole */
+			continue;
 		}
 		if (phys >= vol->nx->block_count ||
 		    length / bs > vol->nx->block_count - phys) {
@@ -2446,7 +2410,7 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
 		if (phys + length / bs - 1 > vol->nx->max_data_addr) {
 			vol->nx->max_data_addr = phys + length / bs - 1;
 		}
-		/* the overlap of [logical, logical+length) with [off, end) */
+
 		{
 			uint64_t from = logical > off ? logical : off;
 			uint64_t to = (logical + length) < end ? (logical + length) : end;
@@ -2462,7 +2426,7 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
 				if (n > nbytes) {
 					n = nbytes;
 				}
-				/* file data has no object header and so no checksum */
+
 				error = nx_block(vol->nx, addr, &blk, false);
 				if (error) {
 					return error;
@@ -2489,10 +2453,10 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
  * dev.read_data -- one request a run, whole blocks straight into the destination.
  */
 struct apfs_run {
-	uint64_t at;                    /* bytes into the request */
-	uint64_t addr;                  /* the run's first block on the device */
-	uint32_t skew;                  /* bytes into that block where the run starts */
-	uint64_t len;                   /* bytes */
+	uint64_t at;
+	uint64_t addr;
+	uint32_t skew;
+	uint64_t len;
 };
 
 #define APFS_MAX_RUNS 8
@@ -2532,10 +2496,10 @@ stream_plan(struct apfs_vol *vol, uint64_t stream_id, uint64_t off, uint64_t len
 			return EIO;
 		}
 		if (logical >= end) {
-			break;                  /* extents are in order: past what we need */
+			break;
 		}
 		if (logical + length <= off || phys == 0) {
-			continue;               /* before what we need, or a hole */
+			continue;
 		}
 		if (phys >= vol->nx->block_count ||
 		    length / bs > vol->nx->block_count - phys) {
@@ -2544,7 +2508,7 @@ stream_plan(struct apfs_vol *vol, uint64_t stream_id, uint64_t off, uint64_t len
 		if (phys + length / bs - 1 > vol->nx->max_data_addr) {
 			vol->nx->max_data_addr = phys + length / bs - 1;
 		}
-		/* the overlap of [logical, logical+length) with [off, end) */
+
 		from = logical > off ? logical : off;
 		to = (logical + length) < end ? (logical + length) : end;
 		inner = from - logical;
@@ -2595,7 +2559,7 @@ stream_fetch(struct apfs_nx *nx, const struct apfs_run *runs, uint32_t nruns,
 		if (at > done) {
 			memset(dst + done, 0, (size_t)(at - done));
 		}
-		if (skew != 0 || left < bs) {   /* starts inside a block, or is less than one */
+		if (skew != 0 || left < bs) {
 			uint64_t n = bs - skew < left ? bs - skew : left;
 
 			error = dev_read_data(nx, addr, bounce, bs, calls, bytes);
@@ -2618,7 +2582,7 @@ stream_fetch(struct apfs_nx *nx, const struct apfs_run *runs, uint32_t nruns,
 			left -= n;
 			addr += n / bs;
 		}
-		if (left > 0) {                 /* the start of one more block */
+		if (left > 0) {
 			error = dev_read_data(nx, addr, bounce, bs, calls, bytes);
 			if (error) {
 				return error;
@@ -2643,7 +2607,7 @@ apfs_readlink(struct apfs_vol *vol, uint64_t obj_id, char *buf, size_t len, size
 	if (error) {
 		return error;
 	}
-	/* the stored target ends with a zero byte that is not part of the name */
+
 	while (n > 0 && buf[n - 1] == '\0') {
 		n--;
 	}
@@ -2667,7 +2631,7 @@ cfile_header(struct apfs_vol *vol, const struct apfs_inode *ino, bool *compresse
 	error = apfs_xattr_read(vol, ino->obj_id, APFS_DECMPFS_XATTR_NAME, hdr, sizeof(hdr),
 	    &n);
 	if (error == ENOENT) {
-		return 0;               /* not compressed */
+		return 0;
 	}
 	if (error) {
 		return error;
@@ -2794,7 +2758,7 @@ cfile_read_table(struct apfs_vol *vol, const struct apfs_inode *ino,
 		return error;
 	}
 	if ((xa.flags & APFS_XATTR_DATA_STREAM) == 0) {
-		return ENOTSUP;         /* a resource fork small enough to be embedded */
+		return ENOTSUP;
 	}
 	cf->rsrc_id = xa.stream_id;
 	cf->rsrc_size = xa.stream_size;
@@ -2886,13 +2850,13 @@ apfs_cfile_init(struct apfs_vol *vol, const struct apfs_inode *ino,
 	int error;
 
 	if (cf->ready && cf->obj_id == ino->obj_id) {
-		return 0;               /* already worked out, with its table and piece */
+		return 0;
 	}
 	memset(&mine, 0, sizeof(mine));
 	mine.held = APFS_NO_PIECE;
 	error = cfile_setup(vol, ino, &mine);
 	if (error) {
-		return error;           /* (cfile_setup gave back what it had) */
+		return error;
 	}
 	if (cf->ready && cf->obj_id == ino->obj_id) {
 		apfs_cfile_fini(&mine);
@@ -2927,11 +2891,10 @@ cfile_setup(struct apfs_vol *vol, const struct apfs_inode *ino, struct apfs_cfil
 		}
 		cf->held_cap = APFS_DECMPFS_BLOCK_SIZE;
 	} else if (cf->size <= APFS_DECMPFS_BLOCK_SIZE) {
-		/* the whole thing is in the attribute and fits: hold it as one piece */
 		cf->held_cap = (size_t)cf->size;
 		cf->piece_count = 1;
 	} else {
-		cf->held_cap = 0;       /* too big to hold; it is read afresh each time */
+		cf->held_cap = 0;
 	}
 	if (cf->held_cap != 0) {
 		cf->held_data = apfs_alloc(cf->held_cap);
@@ -3047,7 +3010,7 @@ apfs_inflate_fast(struct libdeflate_decompressor *d, const uint8_t *src, size_t 
 	if (src_len == 0) {
 		return EIO;
 	}
-	if (src[0] == 0xFF) {           /* stored, not compressed */
+	if (src[0] == 0xFF) {
 		size_t n = src_len - 1 < dst_len ? src_len - 1 : dst_len;
 
 		memcpy(dst, src + 1, n);
@@ -3069,7 +3032,7 @@ apfs_inflate_fast(struct libdeflate_decompressor *d, const uint8_t *src, size_t 
 		*out = got;
 		return 0;
 	}
-	*fell_back = true;              /* counted by the caller, which may not hold the lock now */
+	*fell_back = true;
 	return apfs_inflate_counted(NULL, src, src_len, dst, dst_len, out);
 }
 
@@ -3224,7 +3187,7 @@ read_cfile_attr(struct apfs_vol *vol, const struct apfs_inode *ino,
 
 	*out = 0;
 	if (cf->held_cap != 0 && cf->held == 0) {
-		plain = cf->held_data;          /* produced on an earlier call */
+		plain = cf->held_data;
 		plain_len = cf->held_len;
 		held = true;
 		goto copy;
@@ -3311,7 +3274,7 @@ out:
  * lock held, and the 64 KB one big enough that the kernel goes to the VM for it.  They are
  * kept on the container now, taken and given back with the lock held, a few at most.
  */
-#define APFS_PIECE_CAP    (APFS_DECMPFS_BLOCK_SIZE + 1024)   /* stored: 1 + 64 KB; zlib: a few bytes more */
+#define APFS_PIECE_CAP    (APFS_DECMPFS_BLOCK_SIZE + 1024)
 #define APFS_SCRATCH_KEEP 16
 
 /*
@@ -3322,15 +3285,15 @@ out:
  * on one processor while the others idle.
  */
 struct apfs_piece_job {
-	uint64_t addr;                  /* the first block the piece lies in */
-	uint32_t skew;                  /* where in that block it starts */
-	uint32_t plen;                  /* compressed */
-	uint8_t *dst;                   /* the caller's, `want` bytes */
+	uint64_t addr;
+	uint32_t skew;
+	uint32_t plen;
+	uint8_t *dst;
 	size_t   want;
-	bool     ra;                    /* read ahead, not asked for: its failure fails nothing */
+	bool     ra;
 	uint32_t type;                  /* the file's decmpfs type: how the piece is decoded */
 	int      error;
-	const uint8_t *src;             /* its compressed bytes, already read with its neighbours; or NULL */
+	const uint8_t *src;
 };
 
 #define APFS_BATCH   32
@@ -3340,16 +3303,16 @@ struct apfs_piece_job {
 struct apfs_scratch {
 	struct apfs_scratch            *next;
 	struct libdeflate_decompressor *dec;
-	uint8_t                        *piece;  /* APFS_PIECE_CAP */
-	uint8_t                        *mine;   /* APFS_DECMPFS_BLOCK_SIZE, made when first wanted */
+	uint8_t                        *piece;
+	uint8_t                        *mine;
 	/*
 	 * The blocks a piece lies in, read in one request (APFS_PIECE_CAP and a block either
 	 * side); also the bounce block for the ends of runs.
 	 */
 	uint8_t                        *raw;
 	size_t                          raw_cap;
-	struct apfs_piece_job          *jobs;   /* APFS_BATCH, made when first wanted */
-	uint8_t                        *group;  /* APFS_GROUP_CAP: neighbouring pieces read together */
+	struct apfs_piece_job          *jobs;
+	uint8_t                        *group;
 };
 
 static void
@@ -3498,7 +3461,7 @@ batch_group(struct apfs_nx *nx, struct apfs_scratch *sc, uint32_t n, uint64_t *c
 		sc->jobs[k].src = NULL;
 	}
 	if (nx->cheap_requests) {
-		return;                 /* each piece reads itself, on its own thread */
+		return;
 	}
 	if (sc->group == NULL) {
 		sc->group = apfs_alloc(APFS_GROUP_CAP);
@@ -3511,7 +3474,6 @@ batch_group(struct apfs_nx *nx, struct apfs_scratch *sc, uint32_t n, uint64_t *c
 		uint64_t end = start + sc->jobs[k].plen, first_block = start / bs, span;
 		uint32_t last = k;
 
-		/* as far as the next piece starts where this one ends, and it all fits */
 		while (last + 1 < n) {
 			uint64_t s2 = sc->jobs[last + 1].addr * bs + sc->jobs[last + 1].skew;
 			uint64_t e2 = s2 + sc->jobs[last + 1].plen;
@@ -3557,7 +3519,6 @@ batch_run(struct apfs_vol *vol, struct apfs_scratch *sc, uint32_t n)
 	b.jobs = sc->jobs;
 	b.sc[0] = sc;
 	if (nx->parallel != NULL && n > 1) {
-		/* the threads shared out among the requests in flight: all of them to one alone */
 		workers = nx->requests > 1 ? nx->parallel_max / nx->requests : nx->parallel_max;
 		if (workers < 1) {
 			workers = 1;
@@ -3616,11 +3577,11 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
     struct apfs_cfile *cf, uint64_t off, uint8_t *buf, size_t len, size_t *out)
 {
 	struct apfs_scratch *sc = NULL;
-	uint8_t *big = NULL;            /* a piece bigger than APFS_PIECE_CAP, should there be one */
+	uint8_t *big = NULL;
 	size_t big_cap = 0;
 	uint32_t bs = vol->nx->block_size;
-	uint32_t nbatch = 0;            /* whole pieces gathered in sc->jobs, not yet done */
-	uint32_t ra_at = 0, nra = 0;    /* read-ahead jobs: sc->jobs[ra_at .. ra_at + nra) */
+	uint32_t nbatch = 0;
+	uint32_t ra_at = 0, nra = 0;
 	uint64_t first, last, i;
 	int error = 0;
 
@@ -3653,7 +3614,6 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 		if (cf->held != i && cf->ra_count > 0 && !cf->ra_filling &&
 		    i >= cf->ra_first && i - cf->ra_first < cf->ra_count &&
 		    cf->ra_len[i - cf->ra_first] == want) {
-			/* read ahead by an earlier request of this reader's */
 			n = want - from_in_piece;
 			if (n > len - *out) {
 				n = len - *out;
@@ -3672,13 +3632,7 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 			uint32_t nruns = 0;
 			uint64_t covered = 0, calls = 0, bytes = 0, t0, t1, t2;
 			bool planned = false, fell_back = false;
-			/*
-			 * The whole piece wanted, from its start (a 64 KB read at a 64 KB
-			 * offset, which is what read(2) in big chunks and pagein ask for):
-			 * straight into the caller's buffer, and the file's cache is left as
-			 * it was.  Otherwise into a buffer of our own, which goes into the
-			 * file's cache once the lock is back, by swapping buffers.
-			 */
+
 			bool direct = !raw_type && from_in_piece == 0 && len - *out >= want;
 			const uint8_t *src;
 			uint8_t *piece, *dst = NULL;
@@ -3702,10 +3656,6 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 				planned = (covered == plen);
 			}
 			if (!planned) {
-				/*
-				 * Bigger than a piece should be, running past the fork's end, or
-				 * in more runs than a plan holds: the old way, with the lock.
-				 */
 				if (plen > APFS_PIECE_CAP) {
 					if (plen > big_cap) {
 						if (big != NULL) {
@@ -3732,7 +3682,6 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 			}
 			if (direct && planned && nruns == 1 && runs[0].at == 0 &&
 			    runs[0].len == plen) {
-				/* its place in the caller's buffer is kept; batch_run fills it */
 				struct apfs_piece_job *j;
 
 				if (sc->jobs == NULL) {
@@ -3758,22 +3707,13 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 						goto out;
 					}
 				}
-				/*
-				 * The last piece of this request, the one right after where this
-				 * reader's last request ended, and threads to spare for it (the
-				 * share batch_run would give it is two or more): the pieces after it
-				 * go into this batch as well, into ra_data.
-				 */
+
 				if (i == last && i >= 1 && i == cf->ra_expect && !cf->ra_filling &&
 				    vol->nx->parallel != NULL && i + 1 < cf->piece_count &&
 				    vol->nx->parallel_max / (vol->nx->requests > 1 ?
 				    vol->nx->requests : 1) >= 2) {
 					uint64_t k;
 
-					/*
-					 * Claimed before the pieces are planned: planning reads the tree,
-					 * which can let go of the lock, and nobody else may fill ra_data.
-					 */
 					cf->ra_filling = true;
 					if (cf->ra_data == NULL) {
 						cf->ra_data = apfs_alloc((size_t)APFS_RA_PIECES *
@@ -3799,7 +3739,7 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 						    APFS_MAX_RUNS, &knruns, &kcovered) != 0 ||
 						    kcovered != kplen || knruns != 1 || kruns[0].at != 0 ||
 						    kruns[0].len != kplen) {
-							break;  /* not one for a batch: the read-ahead stops here */
+							break;
 						}
 						j = &sc->jobs[nbatch++];
 						j->addr = kruns[0].addr;
@@ -3829,19 +3769,10 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 			}
 			dst = direct ? buf + *out : sc->mine;
 
-			/*
-			 * Without the lock from here: reading the piece off the device and
-			 * decompressing it touch nothing anyone else can see.  Decompressing
-			 * is most of the time spent here -- with the lock held through it,
-			 * four readers on eight processors kept the lock busy 94% of the
-			 * time.  Two readers of the same file may decompress the same piece
-			 * once each; that is the price, and the cache stays right either way.
-			 */
 			t0 = apfs_ticks();
 			nx_unlock(vol->nx);
 			src = piece;
 			if (planned && nruns == 1 && runs[0].at == 0 && runs[0].len == plen) {
-				/* the usual case: the blocks the piece lies in, in one request */
 				size_t span = ((size_t)runs[0].skew + plen + bs - 1) / bs * bs;
 
 				error = dev_read_data(vol->nx, runs[0].addr, sc->raw, span, &calls,
@@ -3888,7 +3819,7 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 					*out += want;
 					continue;
 				}
-				/* in it goes: the old piece's buffer becomes ours */
+
 				{
 					uint8_t *t = cf->held_data;
 
@@ -3919,7 +3850,7 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 		cf->ra_count = nra;
 		for (k = 0; k < nra; k++) {
 			if (sc->jobs[ra_at + k].error != 0) {
-				cf->ra_count = k;       /* what came before the first that failed */
+				cf->ra_count = k;
 				break;
 			}
 		}
@@ -3934,7 +3865,6 @@ read_cfile_rsrc(struct apfs_vol *vol, const struct apfs_inode *ino,
 	}
 out:
 	if (nra > 0) {
-		/* given up on before the batch ran: nothing in ra_data is good */
 		cf->ra_count = 0;
 		cf->ra_filling = false;
 	}
@@ -3981,7 +3911,7 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 			break;
 		}
 		if (covered == 0) {
-			error = EIO;            /* cannot happen: a plan covers at least its first run */
+			error = EIO;
 			break;
 		}
 		t0 = apfs_ticks();
@@ -4014,11 +3944,6 @@ apfs_read_file(struct apfs_vol *vol, const struct apfs_inode *ino,
 
 	*out = 0;
 	if ((ino->mode & APFS_S_IFMT) == APFS_S_IFLNK) {
-		/*
-		 * The whole target, then the part asked for.  Reading only `len` bytes of it and
-		 * then counting from `off` gave the wrong bytes to anyone reading a link in
-		 * pieces smaller than its target (the host tool, reading a byte at a time).
-		 */
 		size_t n = 0;
 		char *target = apfs_alloc(APFS_LINK_MAX);
 
@@ -4033,10 +3958,7 @@ apfs_read_file(struct apfs_vol *vol, const struct apfs_inode *ino,
 		apfs_free(target, APFS_LINK_MAX);
 		return error;
 	}
-	/*
-	 * Without a context from the caller, one is made for this call alone -- correct, and
-	 * the slow way: the table and the piece are then found again on the next call.
-	 */
+
 	if (cf == NULL) {
 		memset(&own, 0, sizeof(own));
 		own.held = APFS_NO_PIECE;

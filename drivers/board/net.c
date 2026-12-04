@@ -35,7 +35,7 @@
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
-extern void HakiosWLANStart(const char *interface, const uint8_t *address);  /* iokit/Kernel/BoardWLAN.cpp */
+extern void HakiosWLANStart(const char *interface, const uint8_t *address);
 
 SYSCTL_DECL(_kern_hakios);
 
@@ -55,9 +55,9 @@ static LCK_GRP_DECLARE(net_lck_grp, "hakios-net");
 struct net_if {
 	unsigned        unit;
 	const struct hakios_net_link *link;
-	bool            up;             /* the link says frames can pass */
+	bool            up;
 	ifnet_t         ifp;
-	lck_mtx_t       tx_lock;        /* one frame at a time to the link */
+	lck_mtx_t       tx_lock;
 	/* What has gone through: said once a minute while anything moves. */
 	struct {
 		uint64_t sent, received, sent_bytes, received_bytes, dropped_out, dropped_in;
@@ -107,7 +107,6 @@ trace_frame(const char *way, const uint8_t *frame, size_t length, size_t whole)
 			const uint8_t *label = l4 + 8 + 12;
 			size_t n = 0;
 
-			/* the question: lengths and labels, up to a zero */
 			while (label < end && *label != 0 && *label < 64 && label + 1 + *label < end && n + *label + 2 < sizeof(name)) {
 				memcpy(name + n, label + 1, *label);
 				n += *label;
@@ -201,7 +200,7 @@ hakios_net_input_unit(unsigned unit, const uint8_t *frame, size_t length)
 		n->count.dropped_in++;
 		return;
 	}
-	/* as every Ethernet driver hands a frame up: the header noted and stepped over */
+
 	header = mbuf_data(packet);
 	mbuf_pkthdr_setrcvif(packet, n->ifp);
 	mbuf_pkthdr_setheader(packet, header);
@@ -225,7 +224,7 @@ static errno_t
 net_ioctl(ifnet_t ifp, u_long command, void *data)
 {
 	struct net_if *n = net_if_of(ifp);
-	/* (a radio says it is one here too: IO80211.framework lists the interfaces whose media is 802.11) */
+
 	const int media[] = { (n->link->wireless ? IFM_IEEE80211 : IFM_ETHER) | IFM_AUTO };
 	struct ifreq *request = data;
 	struct ifmediareq *media_request = data;
@@ -239,7 +238,6 @@ net_ioctl(ifnet_t ifp, u_long command, void *data)
 	} else if (n->link->wireless && net_ioctls_said < 80) {
 		char who[32] = "?";
 
-		/* (while Darwin's Wi-Fi side is being got to talk to this: who asks the interface what) */
 		proc_selfname(who, sizeof(who));
 		if (strcmp(who, "configd") != 0) {
 			net_ioctls_said++;
@@ -251,12 +249,12 @@ net_ioctl(ifnet_t ifp, u_long command, void *data)
 		ifnet_set_flags(ifp, IFF_UP, IFF_UP);
 		break;
 	case SIOCSIFFLAGS:
-		/* running whenever it is up: the link is there or it is not, nothing is switched on */
+
 		ifnet_set_flags(ifp, (ifnet_flags(ifp) & IFF_UP) ? IFF_RUNNING : 0, IFF_RUNNING);
 		break;
 	case SIOCGIFMEDIA32:
 	case SIOCGIFMEDIA64:
-		/* what configd asks to learn whether the cable is in */
+
 		list = command == SIOCGIFMEDIA64 ? ((struct ifmediareq64 *)media_request)->ifmu_ulist :
 		    CAST_USER_ADDR_T(((struct ifmediareq32 *)media_request)->ifmu_ulist);
 		media_request->ifm_active = media_request->ifm_current = media[0];
@@ -277,9 +275,9 @@ net_ioctl(ifnet_t ifp, u_long command, void *data)
 		break;
 	case SIOCADDMULTI:
 	case SIOCDELMULTI:
-		break;                          /* the link hands us everything anyway */
+		break;
 	default:
-		/* what Darwin's Wi-Fi side asks of a radio's interface: bsd/dev/board/apple80211.c */
+
 		error = n->link->wireless ? hakios_apple80211_ioctl(command, data) : EOPNOTSUPP;
 		break;
 	}
@@ -336,7 +334,7 @@ net_thread(void *parameter, __unused wait_result_t result)
 
 	for (unsigned tick = 1;; tick++) {
 		quiet = n->link->poll != NULL && n->link->poll() ? 0 : quiet + (quiet < 100);
-		/* Use elapsed time for links that can repoll without a delay. */
+
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;
 		if (total != said && (n->link->poll_fast_us ? mach_absolute_time() >= next_report : tick % 8192 == 0)) {
 			said = total;
@@ -345,11 +343,7 @@ net_thread(void *parameter, __unused wait_result_t result)
 			    n->unit, n->count.sent, n->count.sent_bytes, n->count.received, n->count.received_bytes,
 			    n->count.dropped_out, n->count.dropped_in);
 		}
-		/*
-		 * While frames come, ask again soon: a TCP sender waits for the acknowledgements this brings in,
-		 * and 2 ms between askings held a stream from the machine to a few MB a second. Quiet: every
-		 * 2 ms, then (after 100 empty askings) every 10.
-		 */
+
 		if (n->link->poll_fast_us) {
 			if (quiet) delay_for_interval(quiet < 100 ? n->link->poll_fast_us : 2000, NSEC_PER_USEC);
 		} else {
@@ -367,10 +361,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 	struct ifnet_init_eparams init = {
 		.ver = IFNET_INIT_CURRENT_VERSION,
 		.len = sizeof(init),
-		/*
-		 * The simple model: every frame straight to net_output(). And no Skywalk "nexus" made for
-		 * the interface by itself: sockets are all that is asked of it so far.
-		 */
+
 		.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO,
 		.uniqueid = uniqueid,
 		.uniqueid_len = 11,
@@ -435,7 +426,6 @@ hakios_net_attach(const struct hakios_net_link *link)
 		net_link_event(ifp, KEV_DL_LINK_ON);
 	}
 	if (link->wireless) {
-		/* (a radio's address is the phone's own: not for the log; and Darwin's Wi-Fi side finds the interface by a service) */
 		printf("net: en%u attached on %s (a radio), link %s\n", unit, link->name, n->up ? "up" : "down");
 		HakiosWLANStart(uniqueid + 7, address);
 	} else {

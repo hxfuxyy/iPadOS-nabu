@@ -317,4 +317,4 @@ typedef struct _TrustCacheRuntime {
 } TrustCacheRuntime_t;
 
 __END_DECLS
-#endif /* libTrustCache_Types_h */
+#endif

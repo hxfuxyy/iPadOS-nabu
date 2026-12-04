@@ -13,7 +13,7 @@
 static const struct platform *PLAT;
 static int wdt_armed;
 
-static uint64_t smc_x3;             /* the fourth argument register, for the one call that has one */
+static uint64_t smc_x3;
 
 static uint64_t
 smc_call(uint64_t id, uint64_t a1, uint64_t a2, uint64_t *r1, uint64_t *r2)

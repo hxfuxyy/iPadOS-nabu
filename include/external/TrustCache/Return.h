@@ -120,4 +120,4 @@ buildTCRet(uint8_t component,
 }
 
 __END_DECLS
-#endif /* libTrustCache_Return_h */
+#endif

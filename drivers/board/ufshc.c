@@ -62,7 +62,7 @@
 #include <sys/systm.h>
 #include <sys/sysctl.h>
 #include <vm/vm_kern.h>
-#include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
+#include <vm/vm_kern_xnu.h>
 #include <vm/memory_types.h>
 #include "kernel.h"
 #include "cache.h"
@@ -72,7 +72,7 @@
 extern boolean_t pmap_valid_address(uint64_t addr);
 extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 
-#define UFSHC_PHYS          (hc_at)             /* where the loader says the controller is (its SoC file's platform { } ufs) */
+#define UFSHC_PHYS          (hc_at)
 #define UFSHC_SIZE          0x3000
 
 /* UFSHCI registers (JESD223). 0x38..0x48, the UIC error codes, clear when read: never read here. */
@@ -101,14 +101,14 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 #define CAP_64AS            (1u << 24)
 #define HCS_DP              (1u << 0)
 #define HCS_UTRLRDY         (1u << 1)
-#define IS_FATAL            ((1u << 2) | (1u << 11) | (1u << 12) | (1u << 16) | (1u << 17))  /* UE, DFES, UTPES, HCFES, SBFES */
+#define IS_FATAL            ((1u << 2) | (1u << 11) | (1u << 12) | (1u << 16) | (1u << 17))
 
 /* the request descriptor's first word: command type, data direction */
 #define UTRD_CT_MASK        0xf0000000u
 #define UTRD_CT_UFS         (1u << 28)
 #define UTRD_DD_MASK        (3u << 25)
 #define UTRD_DD_NONE        (0u << 25)
-#define UTRD_DD_OUT         (1u << 25)          /* host to device: never */
+#define UTRD_DD_OUT         (1u << 25)
 #define UTRD_DD_IN          (2u << 25)
 #define OCS_SUCCESS         0x0
 #define OCS_INVALID         0xf
@@ -119,13 +119,13 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
 #define UPIU_FLAG_WRITE     0x20
 #define LUN_WELL_KNOWN      0x80
 
-#define SLOTS               32                  /* this kernel's list */
+#define SLOTS               32
 #define SLOT_PROOF          0
 #define UCD_RESPONSE        512
 #define UCD_PRDT            1024
-#define PRD_MAX             (256u << 10)        /* the most one table entry describes */
+#define PRD_MAX             (256u << 10)
 #define SLOT_BUFFER_DEFAULT (256u << 10)
-#define BLOCK               4096u               /* the logical block size of every unit here */
+#define BLOCK               4096u
 
 #define TIMEOUT_MS          10000
 
@@ -135,30 +135,30 @@ struct hc_cmd {
 };
 
 struct hc_slot {
-	uint32_t number;                        /* in this kernel's list */
-	volatile uint32_t *utrd;                /* its descriptor (the loader's memory, not cached here) */
-	volatile uint32_t *ucd;                 /* its command descriptor (likewise) */
+	uint32_t number;
+	volatile uint32_t *utrd;
+	volatile uint32_t *ucd;
 	uint64_t ucd_pa;
-	uint8_t *data;                          /* this kernel's memory, cached */
+	uint8_t *data;
 	uint64_t data_pa;
 };
 
-static uint64_t hc_at;                          /* where the controller is, as the loader said */
-static vm_offset_t hc;                          /* the registers */
+static uint64_t hc_at;
+static vm_offset_t hc;
 static struct ufshc_loader hc_loader;
-static uint32_t hc_list_lo, hc_list_hi;         /* this kernel's list's address */
-static volatile uint32_t *hc_uefi_list;         /* UEFI's list, not cached here, only read */
+static uint32_t hc_list_lo, hc_list_hi;
+static volatile uint32_t *hc_uefi_list;
 static uint64_t hc_uefi_map_pa, hc_uefi_map_size;
 static vm_offset_t hc_uefi_map_va;
 static struct hc_slot hc_slots[SLOTS];
-static uint32_t hc_nslots;                      /* slots 1..hc_nslots carry reads */
-static uint32_t hc_free;                        /* bit i: hc_slots[i] free */
+static uint32_t hc_nslots;
+static uint32_t hc_free;
 static uint32_t hc_slot_buffer = SLOT_BUFFER_DEFAULT;
-static uint32_t hc_lun_mask = 1;                /* the logical units reads may go to: LUN 0 */
+static uint32_t hc_lun_mask = 1;
 static bool hc_usable;
 static uint32_t hc_leave;                       /* ufs_native_leave=1 (a test): the list left in at the end, for the loader */
 static volatile bool hc_in, hc_closed, hc_dead;
-static uint32_t hc_is_in, hc_cnr_in;            /* IS and UTRLCNR when this kernel's list went in */
+static uint32_t hc_is_in, hc_cnr_in;
 static uint64_t hc_requests, hc_errors, hc_bytes, hc_wait_us, hc_refused, hc_most_in_flight, hc_proofs;
 static uint64_t hc_switch_in_count, hc_switch_out_count;
 static uint32_t hc_in_flight;
@@ -252,14 +252,13 @@ hc_refusal(const uint8_t *upiu, uint32_t dw0, uint32_t lun_mask, bool any_comman
 	uint64_t expected = (uint64_t)upiu[12] << 24 | (uint64_t)upiu[13] << 16 | (uint64_t)upiu[14] << 8 | upiu[15];
 	uint8_t lun = upiu[2];
 
-	/* the data direction: from the device, or none -- never to it */
 	if (dd == UTRD_DD_OUT || dd == UTRD_DD_MASK) {
 		return "data from host to device";
 	}
 	if (!any_command_type && (dw0 & UTRD_CT_MASK) != UTRD_CT_UFS) {
 		return "not a UFS storage command type";
 	}
-	/* a SCSI command, and its flags: never W */
+
 	if ((upiu[0] & 0x3f) != UPIU_COMMAND) {
 		return "not a SCSI command (a query, task management, NOP, ...)";
 	}
@@ -269,17 +268,17 @@ hc_refusal(const uint8_t *upiu, uint32_t dw0, uint32_t lun_mask, bool any_comman
 	if (upiu[4] & 0x0f) {
 		return "not the SCSI command set";
 	}
-	/* a normal logical unit, and one reads may go to now */
+
 	if (lun & LUN_WELL_KNOWN) {
 		return "a well-known logical unit";
 	}
 	if (lun >= 8 || (lun_mask & (1u << lun)) == 0) {
 		return "a logical unit reads do not go to now";
 	}
-	/* the operation */
+
 	switch (cdb[0]) {
-	case 0x28:      /* READ(10) */
-	case 0x88: {    /* READ(16) */
+	case 0x28:
+	case 0x88: {
 		uint64_t blocks = cdb[0] == 0x28 ? ((uint64_t)cdb[7] << 8 | cdb[8]) :
 		    ((uint64_t)cdb[10] << 24 | (uint64_t)cdb[11] << 16 | (uint64_t)cdb[12] << 8 | cdb[13]);
 
@@ -291,14 +290,14 @@ hc_refusal(const uint8_t *upiu, uint32_t dw0, uint32_t lun_mask, bool any_comman
 		}
 		return NULL;
 	}
-	case 0x00:      /* TEST UNIT READY */
+	case 0x00:
 		return dd == UTRD_DD_NONE && expected == 0 && (upiu[1] & UPIU_FLAG_READ) == 0 ? NULL :
 		       "TEST UNIT READY with data";
-	case 0x03:      /* REQUEST SENSE */
-	case 0x12:      /* INQUIRY */
-	case 0x25:      /* READ CAPACITY(10) */
+	case 0x03:
+	case 0x12:
+	case 0x25:
 		return NULL;
-	case 0x9e:      /* SERVICE ACTION IN(16): READ CAPACITY(16) only */
+	case 0x9e:
 		return (cdb[1] & 0x1f) == 0x10 ? NULL : "a SERVICE ACTION IN other than READ CAPACITY(16)";
 	default:
 		return "a SCSI operation not on the list";
@@ -327,21 +326,21 @@ hc_make_read(struct hc_cmd *c, uint8_t lun, uint8_t tag, uint32_t lba, uint32_t 
 
 	bzero(c, sizeof(*c));
 	c->upiu[0] = UPIU_COMMAND;
-	c->upiu[1] = UPIU_FLAG_READ;            /* simple task attribute */
+	c->upiu[1] = UPIU_FLAG_READ;
 	c->upiu[2] = lun;
 	c->upiu[3] = tag;
 	c->upiu[12] = (uint8_t)(bytes >> 24);
 	c->upiu[13] = (uint8_t)(bytes >> 16);
 	c->upiu[14] = (uint8_t)(bytes >> 8);
 	c->upiu[15] = (uint8_t)bytes;
-	c->upiu[16] = 0x28;                     /* READ(10) */
+	c->upiu[16] = 0x28;
 	c->upiu[18] = (uint8_t)(lba >> 24);
 	c->upiu[19] = (uint8_t)(lba >> 16);
 	c->upiu[20] = (uint8_t)(lba >> 8);
 	c->upiu[21] = (uint8_t)lba;
 	c->upiu[23] = (uint8_t)(blocks >> 8);
 	c->upiu[24] = (uint8_t)blocks;
-	c->dw0 = UTRD_CT_UFS | UTRD_DD_IN;      /* no interrupt, no inline encryption */
+	c->dw0 = UTRD_CT_UFS | UTRD_DD_IN;
 }
 
 static void
@@ -351,7 +350,7 @@ hc_make_tur(struct hc_cmd *c, uint8_t lun, uint8_t tag)
 	c->upiu[0] = UPIU_COMMAND;
 	c->upiu[2] = lun;
 	c->upiu[3] = tag;
-	c->upiu[16] = 0x00;                     /* TEST UNIT READY */
+	c->upiu[16] = 0x00;
 	c->dw0 = UTRD_CT_UFS | UTRD_DD_NONE;
 }
 
@@ -364,8 +363,8 @@ hc_whitelist_selftest(void)
 {
 	static const struct {
 		uint8_t type, flags, lun, op, cdb1;
-		uint16_t blocks;                /* the CDB's length (READ(10)/(16)) */
-		uint32_t expected;              /* the UPIU's */
+		uint16_t blocks;
+		uint32_t expected;
 		uint32_t dd;
 		bool pass;
 		const char *what;
@@ -431,7 +430,7 @@ hc_whitelist_selftest(void)
 			right = false;
 		}
 	}
-	/* and what this file makes */
+
 	{
 		struct hc_cmd c;
 
@@ -442,7 +441,7 @@ hc_whitelist_selftest(void)
 		hc_make_tur(&c, 0, 0);
 		right &= hc_refusal(c.upiu, c.dw0, 1u << 0, false) == NULL;
 	}
-	/* (the verdict first: a line is kept to 207 characters, and the list after it is long) */
+
 	hc_say("ufs: native: the whitelist is %s, tried on %u commands made up and never sent\n", right ? "as it should be" : "WRONG",
 	    (unsigned)(sizeof(cases) / sizeof(cases[0])) + 3);
 	hc_say("ufs: native:   pass: READ(10/16), TEST UNIT READY, READ CAPACITY of LUN 0; refused: WRITE(10/16), UNMAP, a READ "
@@ -498,8 +497,8 @@ hc_place(struct hc_slot *s, const struct hc_cmd *c, uint32_t bytes)
 	s->utrd[3] = 0;
 	s->utrd[4] = (uint32_t)s->ucd_pa;
 	s->utrd[5] = (uint32_t)(s->ucd_pa >> 32);
-	s->utrd[6] = ((UCD_RESPONSE / 4) << 16) | (UCD_RESPONSE / 4);   /* response: offset, length in dwords */
-	s->utrd[7] = ((UCD_PRDT / 4) << 16) | n;                        /* PRD table: offset in dwords, entries */
+	s->utrd[6] = ((UCD_RESPONSE / 4) << 16) | (UCD_RESPONSE / 4);
+	s->utrd[7] = ((UCD_PRDT / 4) << 16) | n;
 	hakios_barrier();
 	for (int i = 0; i < 8; i++) {
 		back[i] = s->ucd[i];
@@ -558,7 +557,6 @@ hc_hang(uint32_t slot)
 {
 	static int parm;
 
-	/* (into the loader's log directly as well: a hung kernel's own log never comes back to it) */
 	hc_say_late("ufs: native: ufs_native_hang=%u: the kernel stops HERE, every processor spinning with interrupts "
 	    "off; slot %u just rung, doorbell %08x, %u reads in flight, this kernel's list in\n", hc_hang_after, slot,
 	    hc_read(UFSHC_UTRLDBR), hc_in_flight);
@@ -582,10 +580,10 @@ hc_off(void)
  * slot is done. So the processors are not all taken by threads spinning on the doorbell, which
  * kept others -- one woken because the volume's lock came free, say -- from running.
  */
-static volatile uint32_t hc_waiting;            /* slots whose waiters sleep (hc_lock) */
-static uint32_t hc_done;                        /* slots the poller has seen done, not yet collected (hc_lock) */
+static volatile uint32_t hc_waiting;
+static uint32_t hc_done;
 static bool hc_poller_asleep;
-static uint32_t hc_spin_us = 40;                /* boot-arg ufs_native_spin */
+static uint32_t hc_spin_us = 40;
 static uint64_t hc_sleeps, hc_poller_polls, hc_poller_rounds;
 
 static void
@@ -603,7 +601,7 @@ hc_poller(__unused void *arg, __unused wait_result_t wr)
 		waiting = hc_waiting;
 		lck_mtx_unlock(&hc_lock);
 		hc_poller_rounds++;
-		/* until one of them is done, or another waiter comes */
+
 		while (((db = hc_read(UFSHC_UTRLDBR)) & waiting) == waiting && hc_waiting == waiting) {
 			hc_poller_polls++;
 			__builtin_arm_yield();
@@ -668,7 +666,6 @@ hc_complete(struct hc_slot *s, const char *what, bool tur)
 	ocs = s->utrd[2] & 0xff;
 	if (ocs != OCS_SUCCESS || (r[0] & 0x3f) != UPIU_RESPONSE || r[3] != s->number || r[6] != 0 ||
 	    (r[7] != 0 && !(tur && r[7] == 0x02))) {
-		/* sense data follows the 32 bytes of the header: its length (2), then the fixed format */
 		hc_say("ufs: native: slot %u (%s): OCS %x, response %02x tag %02x, response %02x status %02x, "
 		    "sense key %x asc %02x ascq %02x\n", s->number, what, ocs, r[0], r[3], r[6], r[7],
 		    r[34 + 2] & 0x0f, r[34 + 12], r[34 + 13]);
@@ -742,7 +739,6 @@ ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
 		return ENXIO;
 	}
 	while ((len > 0 && error == 0) || head != tail) {
-		/* as many more reads as there are free slots (and one, waiting for it, if none is in flight) */
 		while (len > 0 && error == 0 && tail - head < SLOTS) {
 			uint64_t first = offset / BLOCK, skip = offset % BLOCK;
 			uint64_t blocks = (skip + len + BLOCK - 1) / BLOCK, take;
@@ -752,7 +748,7 @@ ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
 
 			if (s == NULL) {
 				if (head == tail) {
-					error = ENXIO;                  /* the path went off while waiting */
+					error = ENXIO;
 				}
 				break;
 			}
@@ -769,7 +765,7 @@ ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
 				take = len;
 			}
 			hc_make_read(&c, lun, (uint8_t)s->number, (uint32_t)first, (uint32_t)blocks);
-			/* nothing of the buffer is left in a cache to be written back over what the controller writes */
+
 			FlushPoC_DcacheRegion((vm_offset_t)s->data, (size_t)blocks * BLOCK);
 			e = hc_place(s, &c, (uint32_t)blocks * BLOCK);
 			if (e == 0) {
@@ -795,7 +791,7 @@ ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
 			dst += take;
 			len -= take;
 		}
-		/* the oldest one done, copied out, its slot free again */
+
 		if (head != tail) {
 			typeof(q[0]) *e = &q[head % SLOTS];
 			char what[48];
@@ -814,7 +810,7 @@ ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len)
 				error = r;
 			}
 			if (r != ETIMEDOUT) {
-				hc_give(e->slot);                       /* (a slot that never came back is not used again) */
+				hc_give(e->slot);
 			}
 			head++;
 		}
@@ -897,7 +893,7 @@ hc_put_back(struct hc_put_back_result *r)
 			__builtin_arm_yield();
 		}
 	}
-	/* the completion notifications this kernel's requests left: exactly those bits, written with ones */
+
 	r->cnr_ours = hc_read(UFSHC_UTRLCNR) & ~hc_cnr_in;
 	if (r->cnr_ours != 0) {
 		hc_write(UFSHC_UTRLCNR, r->cnr_ours);
@@ -991,7 +987,7 @@ ufshc_switch_in(bool prove)
 		}
 		if (hc_read(UFSHC_UTRLRSR) & 1) {
 			no = "the list did not stop";
-			hc_write(UFSHC_UTRLRSR, 1);     /* (UEFI's list, running, as it was) */
+			hc_write(UFSHC_UTRLRSR, 1);
 		} else {
 			hc_write(UFSHC_UTRLBA, hc_list_lo);
 			hc_write(UFSHC_UTRLBAU, hc_list_hi);
@@ -1050,10 +1046,10 @@ ufshc_switch_out(const char *why)
 		lck_mtx_unlock(&hc_lock);
 		return 0;
 	}
-	hc_in = false;                          /* nothing more is rung */
+	hc_in = false;
 	wakeup(&hc_free);
 	lck_mtx_unlock(&hc_lock);
-	/* what is in flight finishes (whoever waits for it sees it done) */
+
 	for (started = mach_absolute_time(); hc_read(UFSHC_UTRLDBR) != 0 && hc_us_since(started) < 2000000;) {
 		IOSleep(1);
 	}
@@ -1215,7 +1211,6 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		no = "UEFI's transfer list is in memory this kernel manages";
 	}
 	if (no == NULL) {
-		/* UEFI's list and command descriptor (the page they are in), not cached here, only read */
 		hc_uefi_map_pa = uefi_pa & ~(uint64_t)PAGE_MASK;
 		hc_uefi_map_size = PAGE_SIZE;
 		hc_uefi_map_va = ml_io_map_unmappable((vm_offset_t)hc_uefi_map_pa, PAGE_SIZE, VM_WIMG_WCOMB);
@@ -1237,7 +1232,6 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		return false;
 	}
 
-	/* this kernel's list and command descriptors, in the loader's area; every slot TEST UNIT READY to begin with */
 	area = ml_io_map_unmappable((vm_offset_t)(loader->area_pa & ~(uint64_t)PAGE_MASK),
 	    (vm_size_t)round_page((loader->area_pa & PAGE_MASK) + loader->area_size), VM_WIMG_WCOMB) +
 	    (vm_offset_t)(loader->area_pa & PAGE_MASK);
@@ -1284,7 +1278,7 @@ ufshc_probe(const struct ufshc_loader *loader, bool only)
 		thread_deallocate(th);
 	}
 	hc_nslots = slots;
-	hc_free = (uint32_t)(((1ULL << (slots + 1)) - 1) & ~1ULL);       /* slots 1..n */
+	hc_free = (uint32_t)(((1ULL << (slots + 1)) - 1) & ~1ULL);
 	hc_usable = true;
 	hc_say("ufs: native: usable: a list of %u slots at %llx (the loader's), reads in %u of them, %u KB each (the logical units reads may go to are set by board/ufs.c)%s\n",
 	    SLOTS, loader->area_pa, slots, hc_slot_buffer >> 10, hc_leave ? "; ufs_native_leave=1: the list is left in "

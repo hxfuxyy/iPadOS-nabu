@@ -318,7 +318,6 @@ wcn3990_log_qmi(const void *data, size_t length, const char *direction)
 		hex[at++] = digits[bytes[i] & 15];
 	}
 	if (bytes[0] == QMI_REQUEST && id == WCN3990_BDF_DOWNLOAD && length > shown) {
-		/* Include the end and type TLVs after the bulk data. */
 		size_t tail = length - 8;
 		if (tail > shown) {
 			memcpy(hex + at, "...", 3);
@@ -360,7 +359,6 @@ wcn3990_send(struct hakios_qrtr_port *port, uint32_t node, uint32_t to, const vo
 static struct hakios_qrtr_port *
 wcn3990_open(hakios_qrtr_receive_t receive, hakios_qrtr_server_t server, void *context)
 {
-	/* Both handles use the same codec callback with their own contexts. */
 	if (wcn3990_qmi_receive == NULL) {
 		wcn3990_qmi_receive = receive;
 	}
@@ -460,7 +458,7 @@ wcn3990_exchange(struct qmi_handle *qmi, const char *name, uint16_t id, size_t s
 		tell("WCN3990: WLFW server disappeared before %s\n", name);
 		return -ENOTCONN;
 	}
-	/* Preserve failure if the reply omits the result or cannot be decoded. */
+
 	response->result = QMI_RESULT_FAILURE_V01;
 	error = qmi_txn_init(qmi, &txn, resp_ei, response);
 	if (error >= 0) {
@@ -469,7 +467,7 @@ wcn3990_exchange(struct qmi_handle *qmi, const char *name, uint16_t id, size_t s
 			error = hakios_qmi_txn_wait_ms(&txn, qmi == &wcn3990_daemon_qmi ?
 			    WCN3990_DAEMON_TIMEOUT_MS : WCN3990_TIMEOUT_MS);
 			if (error > 0) {
-				error = 0; /* The codec returns the decoded message length. */
+				error = 0;
 			}
 		} else {
 			qmi_txn_cancel(&txn);
@@ -677,7 +675,7 @@ wcn3990_download_file(const char *name, bool regdb, bool *found)
 	}
 	req->valid = req->file_valid = req->size_valid = req->segment_valid = 1;
 	req->data_valid = req->end_valid = req->type_valid = 1;
-	/* Match the Nabu daemon: file ID zero and the complete size in every segment. */
+
 	req->file = 0;
 	req->size = (uint32_t)size;
 	req->type = regdb ? WCN3990_BDF_REGDB :
@@ -701,7 +699,6 @@ wcn3990_download_file(const char *name, bool regdb, bool *found)
 			goto out_request;
 		}
 		if (reply.response.result != QMI_RESULT_SUCCESS_V01 || reply.response.error != QMI_ERR_NONE_V01) {
-			/* Some valid releases fail the firmware CRC check on the last segment. */
 			if (regdb || !req->end || reply.response.result != QMI_RESULT_FAILURE_V01 ||
 			    reply.response.error != QMI_ERR_MALFORMED_MSG_V01) {
 				goto out_request;
@@ -749,7 +746,6 @@ wcn3990_download_board(void)
 	snprintf(path, sizeof(path), "image/%s", board);
 	tell("WCN3990: selecting %s (hwc=%s)\n", path, hwc[0] ? hwc : "unspecified");
 
-	/* The instance-0 Android daemon sends optional regdb before its board file. */
 	if (!wcn3990_download_file("image/regdb.bin", true, &found)) {
 		if (found) {
 			tell("WCN3990: optional regdb.bin download failed\n");
@@ -774,7 +770,6 @@ wcn3990_wait_ready(void)
 		goto pd_lost;
 	}
 	if (!already_ready) {
-		/* Match the daemon with an empty /data/vendor/wifi calibration cache. */
 		const struct wcn3990_cal_report report = { .cal_remove_valid = 1 };
 		struct wcn3990_response reply = { 0 };
 
@@ -785,7 +780,7 @@ wcn3990_wait_ready(void)
 		if (!board_sent) {
 			return false;
 		}
-		/* The previous run lost the WLAN PD after CAL_REPORT. Enable logging first. */
+
 		const struct wcn3990_ini_req ini = { .fwlog_valid = 1, .fwlog = 1 };
 		wcn3990_request(&wcn3990_qmi, "INI (enablefwlog=1)", WCN3990_INI, 4, wcn3990_ini_ei,
 		    &ini, wcn3990_response_ei, &reply.response);
@@ -821,7 +816,6 @@ wcn3990_wait_ready(void)
 		if (os_atomic_load(&wcn3990_ready, acquire)) {
 			bool pin_seen = os_atomic_load(&wcn3990_pin_seen, acquire);
 
-			/* ICNSS records pins independently of FW_READY. Allow late delivery. */
 			if (pin_until == 0) {
 				pin_until = now + WCN3990_PIN_GRACE_US;
 			}

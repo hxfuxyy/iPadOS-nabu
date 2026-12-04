@@ -10,9 +10,9 @@
 #ifndef HAKIOS_HID_SENSORS_H
 #define HAKIOS_HID_SENSORS_H
 
-#define SENSOR_KERNEL_MS        40      /* SLPI 25 Hz stream period */
-#define SENSOR_LOOK_MS          40      /* polling cadence in backboardd */
-#define SENSOR_WAIT_S           90      /* wait for SLPI bring-up after backboardd starts */
+#define SENSOR_KERNEL_MS        40
+#define SENSOR_LOOK_MS          40
+#define SENSOR_WAIT_S           90
 #define SENSOR_NOT_CONFIGURED   0xffffffffLL
 
 #define HID_PAGE_APPLE_VENDOR   0xff00
@@ -136,7 +136,7 @@ struct sensor_worker_cfg {
 	const char *flag_sysctl;
 	const char *symbol;
 	int usage;
-	int kind; /* 0 = accel, 1 = gyro, 2 = compass */
+	int kind;
 };
 
 static void *
@@ -251,4 +251,4 @@ sensors_hid_start(IOHIDEventSystemClientRef client)
 	    "IOHIDEventCreateCompassEvent", HID_USAGE_COMPASS, 2);
 }
 
-#endif /* HAKIOS_HID_SENSORS_H */
+#endif

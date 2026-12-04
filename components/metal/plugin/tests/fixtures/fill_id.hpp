@@ -170,4 +170,4 @@ end
 // ; CL prog 0/0: 0 sstall, 0 (ss), 0 systall, 0 (sy), 0 loops
 // 
 
-} // namespace hakios::metal::kernels
+}

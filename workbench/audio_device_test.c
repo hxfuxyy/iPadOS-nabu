@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #include "fakekernel.h"
-#define KERNEL 1                        /* (the header's declarations for the kernel's drivers) */
+#define KERNEL 1
 #include <sys/board/audio.h>
 
 extern char log_text[];
@@ -29,7 +29,7 @@ said(const char *format, ...)
 }
 
 uint64_t loader_sound[3];
-uint64_t kvtophys(vm_offset_t va) { return (uint64_t)va ^ 0x8000000000000000ull; }    /* (an address the loader would be given) */
+uint64_t kvtophys(vm_offset_t va) { return (uint64_t)va ^ 0x8000000000000000ull; }
 bool hakios_audio_recording_fed(void);
 bool hakios_audio_recording_mic(void);
 void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
@@ -89,7 +89,6 @@ played_and_said(void)
 	CHECK(play(4800, 16384) == 0, "a tenth of a second written");
 	CHECK(sunk == 4800 && sink_calls == 5 && last_sample == -16384, "to the sink, in passes of 1024: %llu frames in %llu calls",
 	    (unsigned long long)sunk, (unsigned long long)sink_calls);
-	/* (the line comes from the driver's own thread once it sees the writer gone: on a loaded machine, late) */
 	EVENTUALLY(logged("hakios-audio: 0.10 s written, 0.10 s of it sound, peak 50% of full scale"), 15000, "once the writer stopped: %s",
 	    log_text);
 }
@@ -223,7 +222,7 @@ rate_said(void)
 	hakios_audio_set_sink("a test's sink", sink);
 	for (int i = 0; i < 5; i++) {
 		CHECK(play(9600, 4000) == 0, "a fifth of a second written");
-		usleep(300 * 1000);             /* (under the half second that ends a stretch) */
+		usleep(300 * 1000);
 	}
 	EVENTUALLY(logged("hakios-audio: 1.00 s written at "), 15000, "the rate of a second and more of writing: %s", log_text);
 }

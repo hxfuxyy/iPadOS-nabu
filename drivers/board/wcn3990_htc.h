@@ -90,6 +90,6 @@ wcn3990_htc_connect_frame(uint8_t frame[WCN3990_HTC_CTL_FRAME], uint16_t service
 	if (service == WCN3990_HTC_WMI) {
 		frame[13] = credits;
 	} else {
-		frame[12] = 8; /* Disable HTC credit flow for HTT. */
+		frame[12] = 8;
 	}
 }

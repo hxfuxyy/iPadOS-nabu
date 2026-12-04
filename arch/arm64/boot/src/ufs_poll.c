@@ -5,9 +5,8 @@ block_poll(void)
 	uint64_t ask = (uint64_t)(uintptr_t)&block_shared.ask;
 	uint32_t request, part, op;
 	uint64_t lba, count, bytes, started;
-	efi_status s = 0x8000000000000002ULL;     /* EFI_INVALID_PARAMETER: a request out of bounds */
+	efi_status s = 0x8000000000000002ULL;
 
-	/* the kernel writes the request into memory past this core's cache: look at memory */
 	flush_dcache(ask, ask + sizeof(block_shared.ask));
 	request = block_shared.ask.request;
 	if (request == block_shared.answer.answered) {
@@ -34,15 +33,14 @@ block_poll(void)
 
 		bytes = count * block_shared.part[part].block_size;
 		if (!hc_list_is_uefis()) {
-			/* the kernel's own list is in: UEFI's driver must not ring now (the kernel should not ask) */
 			if (hc_refused_reads++ < 4) {
 				print("ufs: a read asked for while the kernel's own transfer list is in the controller: refused\n");
 			}
-			s = 0x800000000000000FULL;      /* EFI_ACCESS_DENIED */
+			s = 0x800000000000000FULL;
 			bytes = 0;
 		} else if ((int)part == block_dsu_part) {
 			if (op != BLOCK_OP_READ) {
-				s = 0x800000000000000FULL;      /* EFI_ACCESS_DENIED: the image is read only here */
+				s = 0x800000000000000FULL;
 				bytes = 0;
 			} else {
 				s = dsu_read(bio, lba * 4096, bytes, block_buffer);
@@ -50,20 +48,13 @@ block_poll(void)
 			}
 		} else if (op == BLOCK_OP_WRITE) {
 			if (block_write_part < 0 || part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
-				/* not darwin, or not past what the build writes from the computer: never */
 				if (block_writes_refused++ < 8) {
 					print("ufs: a write of %d blocks from %d of %s: REFUSED\n", count, lba,
 					    block_shared.part[part].name);
 				}
-				s = 0x800000000000000FULL;      /* EFI_ACCESS_DENIED */
+				s = 0x800000000000000FULL;
 				bytes = 0;
 			} else {
-				/*
-				 * The kernel filled the buffer and cleaned its lines of it; drop whatever this
-				 * core holds, write, and read back -- the answer says the blocks hold what the
-				 * kernel gave, or the write is no good. The read back overwrites the buffer,
-				 * which the kernel does not need: it has the data.
-				 */
 				uint32_t want;
 
 				flush_dcache((uint64_t)(uintptr_t)block_buffer,
@@ -78,7 +69,7 @@ block_poll(void)
 					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
 						print("ufs: %d blocks from %d of darwin read back DIFFERENT\n",
 						    count, lba);
-						s = 0x800000000000000AULL;      /* EFI_VOLUME_CORRUPTED */
+						s = 0x800000000000000AULL;
 					}
 				}
 				if (!EFI_ERROR(s)) {
@@ -88,10 +79,10 @@ block_poll(void)
 			}
 		} else if (op == BLOCK_OP_READ) {
 			s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
-			/* what the controller wrote is in memory; drop whatever this core held of the buffer */
+
 			flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
 		} else {
-			bytes = 0;              /* an operation this loader does not know: nothing is touched */
+			bytes = 0;
 		}
 	}
 	block_shared.answer.status = (int64_t)s;

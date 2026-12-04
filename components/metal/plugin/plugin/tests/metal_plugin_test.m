@@ -53,7 +53,6 @@ main(int argc, char **argv)
 		MTLSize most = [device maxThreadsPerThreadgroup];
 		check("maxThreadsPerThreadgroup: the Adreno's 1024 (it was zero: a stub)", most.width == 1024 && most.height == 1024 && most.depth == 1024);
 
-		/* buffers */
 		id<MTLBuffer> b = [device newBufferWithLength:10000 options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
 		check("newBufferWithLength: a buffer of that length, zeroed, conforming to MTLBuffer", b != nil && [b length] == 10000 &&
 		    ((uint8_t *)[b contents])[9999] == 0 && [(id)b conformsToProtocol:@protocol(MTLBuffer)]);
@@ -79,7 +78,6 @@ main(int argc, char **argv)
 		[n release];
 		check("... and its deallocator is called when the buffer goes", freed == 1);
 
-		/* libraries */
 		NSError *error = nil;
 		const char junk[] = "not a metallib at all, and long enough to have a header's worth of bytes in it......";
 		dispatch_data_t data = dispatch_data_create(junk, sizeof(junk), NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
@@ -96,7 +94,6 @@ main(int argc, char **argv)
 			NSArray *names = [library functionNames];
 			char label[512];
 
-			/* (a library may have no function at all: SafariSharedUI's default.metallib is 118 bytes of header) */
 			snprintf(label, sizeof(label), "%s: a library with its functions' names (%lu)", argv[i], (unsigned long)[names count]);
 			check(label, library != nil && names != nil && [(id)library conformsToProtocol:@protocol(MTLLibrary)]);
 			if (library == nil || [names count] == 0) {
@@ -108,7 +105,6 @@ main(int argc, char **argv)
 				NSData *module = [(id)f performSelector:sel_registerName("hakiosBitcode")];
 
 				typed += f != nil && [[f name] isEqualToString:name] && [f functionType] >= MTLFunctionTypeVertex && [f device] == device;
-				/* LLVM bitcode starts with "BC" 0xC0DE */
 				bitcode += [module length] > 4 && memcmp([module bytes], "BC\xc0\xde", 4) == 0;
 				[f release];
 			}
@@ -117,7 +113,6 @@ main(int argc, char **argv)
 			check("a name the library does not have: nil", [library newFunctionWithName:@"no such function"] == nil);
 			[library release];
 		}
-		/* the first library again, as a universal file (an Apple-GPU slice, then the AIR64 one) given as data */
 		if (argc > 1) {
 			NSData *thin = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
 			NSMutableData *fat = [NSMutableData dataWithLength:4096];
@@ -138,8 +133,6 @@ main(int argc, char **argv)
 			[universal release];
 			[plain release];
 		}
-		/* the queue: without a GPU it makes no command buffers; with one (GPU=1: the core's fake one) command buffers and blits,
-		 * as metal_test asks for them on the phone -- and every object let go of afterwards, which is where the phone's faulted */
 		id<MTLCommandQueue> queue = [device newCommandQueue];
 		check("newCommandQueue: a queue, conforming to MTLCommandQueue", queue != nil && [(id)queue conformsToProtocol:@protocol(MTLCommandQueue)]);
 		if (getenv("HAKIOS_METAL_FAKE") == NULL) {

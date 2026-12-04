@@ -15,7 +15,7 @@ static bool station_present = true;
 bool hakios_board_has(uint32_t feature __unused) { return false; }
 bool hakios_sta_present(void) { return station_present; }
 bool hakios_sta_powered(void) { return true; }
-static int power_asked = -1;              /* (what the last power request asked for: 1 on, 0 off) */
+static int power_asked = -1;
 int hakios_sta_ask_power(bool on) { power_asked = on; return 0; }
 int hakios_sta_ask_leave(void) { return 0; }
 void hakios_sta_state(struct hakios_sta_state *out) { *out = state; }
@@ -81,7 +81,7 @@ printed_has(const char *text)
 }
 
 /* (the fake kernel's get and set are the sysctls' helpers; the driver has its own) */
-#include <sys/board/input.h>                  /* (before printf is the test's: they name it in a format attribute) */
+#include <sys/board/input.h>
 #include <sys/board/net.h>
 static uint8_t event_payload[0x21c];
 
@@ -146,7 +146,6 @@ network(const char *name, bool wild)
 
 	bss.ssid_length = (uint8_t)strlen(name);
 	memcpy(bss.ssid, name, bss.ssid_length);
-	/* the rates element: 6, 12 and 24 Mbit/s, then one that is not a rate */
 	bss.elements[0] = 1;
 	bss.elements[1] = 4;
 	bss.elements[2] = 0x8c;
@@ -184,7 +183,6 @@ scan_results(void)
 		CHECK(result.rssi == -55 && result.bssid[5] == 12, "how strongly and from where");
 	}
 	CHECK(request(false, 11, &result, sizeof(result), NULL) == EIO, "that was all");
-	/* a scan that is over starts the list again, and Darwin is told */
 	hakios_apple80211_event(HAKIOS_STA_SCAN_DONE, 0);
 	CHECK(fake_events == 1 && fake_last_event.kev_class == KEV_IEEE80211_CLASS && fake_last_event.kev_subclass == 1 &&
 	    fake_last_event.event_code == EVENT_SCAN_DONE && fake_last_event.dv[0].data_length == 16,
@@ -206,7 +204,6 @@ radio_says_too_much(void)
 	CHECK(result.elements_length == sizeof(result.elements), "elements as many as there is room for: %u", result.elements_length);
 	CHECK(fake_copied_out == sizeof(result), "the layout's length copied out: %zu", fake_copied_out);
 
-	/* and the network joined, asked for by its name: 32 bytes, and the length given back says so */
 	uint8_t name[64];
 	struct apple80211req answered;
 
@@ -314,7 +311,6 @@ join(void)
 	    asked_join.security == HAKIOS_STA_WPA2_PSK, "the key itself");
 	CHECK(joins == 5, "nothing refused reached the station (five taken): %u", joins);
 
-	/* how it went, in Apple80211's numbers */
 	static const struct { int status; int32_t result; } outcomes[] = { { 0, 1 }, { EAUTH, 21 }, { ETIMEDOUT, 9 }, { EIO, 2 } };
 	for (unsigned i = 0; i < 4; i++) {
 		hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, outcomes[i].status);
@@ -448,10 +444,10 @@ a_cut_off_element(void)
 	struct apple80211_scan_result result;
 
 	bss.elements[0] = 1;
-	bss.elements[1] = 8;            /* eight rates, of which two are there */
+	bss.elements[1] = 8;
 	bss.elements[2] = 0x82;
 	bss.elements[3] = 0x84;
-	memset(bss.elements + 4, 0x96, 8);      /* (past the elements: not the network's) */
+	memset(bss.elements + 4, 0x96, 8);
 	bss.elements_length = 4;
 	heard[heard_n++] = bss;
 	memset(&result, FILL, sizeof(result));

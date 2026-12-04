@@ -37,8 +37,8 @@ kinds(void)
 	uint32_t n;
 
 	n = tlv(file, 1, 600);
-	file[4 + 10] = BT_QCA_NO_EITHER;                /* the download mode */
-	file[4 + 12] = 0x13;                            /* the product, the ROM build, the patch version */
+	file[4 + 10] = BT_QCA_NO_EITHER;
+	file[4 + 12] = 0x13;
 	file[4 + 13] = 0x00;
 	file[4 + 14] = 0x11;
 	file[4 + 15] = 0x02;

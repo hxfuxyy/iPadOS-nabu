@@ -474,7 +474,7 @@ glink_pump(void)
 		}
 		glink_peek(tail, 0, &m, sizeof(m));
 		if (m.command == GLINK_OPEN) {
-			m.param2 &= 0xffff; /* length occupies the low half, priority the high half */
+			m.param2 &= 0xffff;
 		}
 		if (m.command == GLINK_DATA || m.command == GLINK_DATA_MORE) {
 			if (waiting < 16) {

@@ -38,7 +38,7 @@ static struct bt_supply {
 	const char *name;
 	unsigned mv;
 	uint32_t address;
-} supplies[9];                   /* up to eight board supplies plus Nabu's documented I/O rail */
+} supplies[9];
 static unsigned supply_count, rails_added;
 static const char *rf_clock_name;
 static uint32_t uart_rate = 7372800;
@@ -73,13 +73,13 @@ bt_wait_us(uint32_t us)
 #define START (1u << 27)
 #define UART_LOOPBACK_RX_TX (1u << 0)
 #define UART_LOOPBACK_CTS_RTS (1u << 1)
-#define UART_RFR_OPEN (1u << 7)   /* UART_START_READ parameter on the vendor high-speed port */
+#define UART_RFR_OPEN (1u << 7)
 #define UART_MANUAL_RFR (1u << 31)
 #define UART_RFR_NOT_READY (1u << 1)
 #define UART_CTS_MASK (1u << 1)
 #define S_ACTIVE (1u << 12)
 #define M_DONE 1u
-#define M_ERRORS 0x3300002eu  /* command failure, overrun, illegal command, command abort */
+#define M_ERRORS 0x3300002eu
 #define M_CANCELLED (1u << 4)
 #define M_ABORTED (1u << 5)
 #define S_ERRORS 0x3300002eu
@@ -138,8 +138,7 @@ resources(void)
 		return false;
 	}
 	supply_count = 0;
-	/* The Nabu Linux tree names PM8150 L1 as vddio. Keep this vote for
-	 * Cherokee CX/MX and check fixed S4A separately. */
+
 	bool nabu = nabu_cherokee();
 	if (nabu) {
 		supplies[supply_count++] = (struct bt_supply){ "ldoa1", 752, 0 };
@@ -159,8 +158,7 @@ resources(void)
 			return false;
 		}
 	}
-	/* Qualcomm's SM8150 RF_CLK2 is the 38.4 MHz candidate for the
-	 * controller reference. Neither Nabu device tree specifies its clock. */
+
 	rf_clock_name = W->rf_clock ? W->rf_clock : nabu ? "rfclka2" : NULL;
 	rf_clock = 0;
 	if (rf_clock_name) {
@@ -181,8 +179,6 @@ clock_ready(unsigned index)
 {
 	uint32_t status = rd(gcc + W->clocks[index]);
 
-	/* SM8150 wrapper 2 S_AHB may report OFF between accesses when HWCG
-	 * is enabled. Accept that state only while our branch vote is set. */
 	return !(status & (1u << 31)) ||
 	       (index == 1 && nabu_cherokee() && (status & (1u << 1)) &&
 	       W->votes[3] < 32 && (rd(VOTE) & (1u << W->votes[3])));
@@ -226,7 +222,7 @@ engine_ready(void)
 static bool
 inspect(void)
 {
-	struct hakios_spmi arb = { 0 };         /* (all of it set by hakios_spmi_map; a compiler that cannot see so is told) */
+	struct hakios_spmi arb = { 0 };
 	bool mapped = W->enable_ppid && hakios_spmi_map(&arb);
 	static const uint8_t regs[] = { 0x05, 0x40, 0x41, 0x42, 0x44, 0x45, 0x46 };
 
@@ -284,7 +280,7 @@ inspect(void)
 			return false;
 		}
 		hakios_say("bt-uart: enable GPIO reg %#x = %#x\n", regs[i], value);
-		/* Linux pinctrl-spmi-gpio: LV/MV GPIO subtypes 0x10..0x13. */
+
 		if (i == 0 && (value < 0x10 || value > 0x13)) {
 			hakios_say("bt-uart: enable GPIO is not LV/MV; stopping\n");
 			return false;
@@ -307,7 +303,6 @@ pmic_observer(const struct hakios_spmi *arb, uint16_t ppid)
 static void
 nabu_s4a_state(const struct hakios_spmi *arb)
 {
-	/* Candidate PPID from the PM8150 secondary USID and the fourth SMPS control slot. */
 	const uint16_t ppid = 0x11d;
 	vm_offset_t observer = pmic_observer(arb, ppid);
 	uint8_t type[2] = { 0 }, status, control[8];
@@ -414,7 +409,6 @@ power_on(void)
 		uint32_t address[] = { s->address, s->address + 4, s->address + 8 };
 		uint32_t value[] = { s->mv, 1, 7 };
 
-		/* Remember even an unacknowledged request: it may have reached the resource. */
 		rails_added = i + 1;
 		if (!rpmh_write(address, value, (s->name[0] == 'L' || !strncmp(s->name, "ldo", 3)) ? 3 : 2)) {
 			hakios_say("bt-uart: supply %s enable vote failed\n", s->name);
@@ -433,7 +427,7 @@ power_on(void)
 		hakios_say("bt-uart: RF clock %s enable vote acknowledged (RPMh %#x)\n", rf_clock_name, address);
 	}
 	sleep_ms(5);
-	/* Keep BT_EN low through the controller's reset interval when a dedicated enable pin exists. */
+
 	if (W->enable_gpio < 0 && !W->enable_ppid) {
 		if (nabu_cherokee() && !cherokee_rails_ready()) {
 			return false;
@@ -555,8 +549,7 @@ clocks_on(void)
 			return false;
 		}
 	}
-	/* With DFS enabled the selected performance level supplies the clock. Use
-	 * the firmware's level zero (GENI_CLK_SEL), leaving its DFS table intact. */
+
 	if ((W->qca6390 || W->wcn3990) && (rd(RCG(0x14)) & 1)) {
 		uint32_t cfg = rd(RCG(0x1c));
 		unsigned rate = dfs_clock_rate(0);
@@ -577,7 +570,7 @@ clocks_on(void)
 		saved_rcg[i] = rd(RCG(4 * i));
 	}
 	rcg_changed = true;
-	/* 300 MHz * 384/15625 = 7,372,800 Hz, HID=1 (undivided), dual-edge MND. */
+
 	wr(RCG(8), 384);
 	wr(RCG(12), (~(15625u - 384)) & 0xffff);
 	wr(RCG(16), (~15625u) & 0xffff);
@@ -630,7 +623,7 @@ uart_flow(bool flow)
 	wr(SE(0x25c), flow ? 0 : UART_CTS_MASK);
 	if (W->wcn3990 && !flow) {
 		wr(SE(0x2ac), UART_MANUAL_RFR);
-		bt_wait_us(10);             /* GENI firmware needs time to enter manual mode */
+		bt_wait_us(10);
 		wr(SE(0x2ac), UART_MANUAL_RFR | UART_RFR_NOT_READY);
 	} else {
 		wr(SE(0x2ac), 0);
@@ -661,7 +654,7 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 		saved_clock_select = rd(SE(0x7c));
 	}
 	uart_changed = true;
-	wr(SE(0xe18), 0);                 /* GSI events off, FIFO mode */
+	wr(SE(0xe18), 0);
 	wr(SE(0x618), 0xffffffff);
 	wr(SE(0x648), 0xffffffff);
 	wr(SE(0xc44), 0xffffffff);
@@ -673,13 +666,13 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 	wr(SE(0x258), rd(SE(0x258)) & ~1u);
 	wr(SE(0x810), rx_depth - 3);
 	wr(SE(0x814), rx_depth - 2);
-	wr(SE(0x80c), 0);                 /* TX watermark */
+	wr(SE(0x80c), 0);
 	wr(SE(0xe1c), 0xf);
 	wr(SE(0x614), 0x7fc0007f);
 	wr(SE(0x644), 0x7fc0007f);
 	wr(SE(0x22c), loopback);
 	if (hold_rts) {
-		wr(SE(0x25c), 0);           /* respect CTS, leave manual RTS deasserted across the rate change */
+		wr(SE(0x25c), 0);
 	} else {
 		uart_flow(flow);
 	}
@@ -690,7 +683,7 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 	wr(SE(0x294), 160);
 	wr(SE(0x2a4), 0);
 	wr(SE(0x2a8), 0);
-	/* Four 8-bit words, LSB first: start bits 0, 8, 16, 24 and stop on the fourth vector. */
+
 	wr(SE(0x260), 0x0004380e);
 	wr(SE(0x264), 0x000c3e0e);
 	wr(SE(0x284), 0x0004380e);
@@ -720,12 +713,12 @@ uart_init(unsigned sampling, bool flow, unsigned baud, uint32_t loopback)
 static bool
 transmit_failed(void)
 {
-	wr(SE(0x604), 1u << 2);                 /* M_GENI_CMD_CTRL: cancel */
+	wr(SE(0x604), 1u << 2);
 	for (unsigned i = 0; i < 100 && !(rd(SE(0x610)) & M_CANCELLED); i++) {
 		sleep_us(10);
 	}
 	if (!(rd(SE(0x610)) & M_CANCELLED)) {
-		wr(SE(0x604), 1u << 1);         /* abort */
+		wr(SE(0x604), 1u << 1);
 		for (unsigned i = 0; i < 100 && !(rd(SE(0x610)) & M_ABORTED); i++) {
 			sleep_us(10);
 		}
@@ -737,12 +730,12 @@ transmit_failed(void)
 static bool
 transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 {
-	uint32_t depth = (rd(SE(0xe24)) >> 16) & 0x3f;  /* (at least four words: uart_init() refused fewer) */
+	uint32_t depth = (rd(SE(0xe24)) >> 16) & 0x3f;
 
 	wr(SE(0x618), 0xffffffff);
 	wr(SE(0x270), length);
 	wr(SE(0x600), START);
-	/* A word at a time, each once the FIFO has room for it: a packet of Darwin's is longer than the FIFO. */
+
 	for (unsigned i = 0; i < length; i += 4) {
 		uint32_t word = 0;
 
@@ -759,8 +752,6 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 		wr(SE(0x700), word);
 	}
 	if (tx_low != NULL) {
-		/* Sample the TLMM input while the one-byte pulse is shifting out.
-		 * The shortest bit is about 8.7 us at 115200 baud. */
 		for (unsigned i = 0; i < 100; i++) {
 			if (!gpio_get(W->uart_pins[2])) {
 				*tx_low = true;
@@ -769,7 +760,7 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 			spin_us(2);
 		}
 	}
-	/* (at 115200 baud a byte takes 87 us: the longest packet's last word leaves in about 90 ms) */
+
 	for (unsigned i = 0; i < 1000 + length; i++) {
 		uint32_t status = rd(SE(0x610));
 
@@ -798,7 +789,6 @@ cherokee_pulse(uint8_t pulse, unsigned baud)
 {
 	bool idle_high = gpio_get(W->uart_pins[2]), tx_low = false;
 
-	/* Keep TX at mark for at least 5 ms and sample it through the guard. */
 	for (unsigned i = 0; i < 5; i++) {
 		sleep_ms(1);
 		idle_high &= gpio_get(W->uart_pins[2]);
@@ -858,7 +848,6 @@ receive_byte(uint8_t *byte, uint64_t deadline)
 					unsigned valid = (status >> 28) & 7;
 
 					if (valid > 4) {
-						/* (taken out all the same: left in the FIFO, it would stop every read after it) */
 						(void)rd(SE(0x780));
 						rx_left = 0;
 						if (said++ < 4) {
@@ -924,14 +913,14 @@ uart_state(const char *when)
 static bool
 uart_stop_rx(void)
 {
-	wr(SE(0x634), 1u << 2);         /* S_CMD_CTRL: cancel */
+	wr(SE(0x634), 1u << 2);
 	if (!wait_clear(SE(0x40), S_ACTIVE, 200)) {
-		wr(SE(0x634), 1u << 1); /* abort if the receiver did not cancel */
+		wr(SE(0x634), 1u << 1);
 		if (!wait_clear(SE(0x40), S_ACTIVE, 200)) {
 			hakios_say("bt-uart: RX cancel and abort timed out\n");
 			return false;
 		}
-		wr(SE(0x20), 1);       /* GENI_FORCE_DEFAULT */
+		wr(SE(0x20), 1);
 		hakios_say("bt-uart: RX abort completed after cancel timeout\n");
 	}
 	for (unsigned i = 0; i < 64 && (rd(SE(0x804)) & 0x1ffffff); i++) {
@@ -984,7 +973,6 @@ nabu_uart_loopback(unsigned sampling)
 	uint32_t ownership = sm8150_gpio_ownership(saved_pins[2]);
 	uint32_t mask = CFG_GPIO_MASK | ownership, cfg = ownership | PULL_UP;
 
-	/* Isolate TX from the SE during loopback, including after a warm boot. */
 	pins_changed = true;
 	wr(GPIO_CFG(tx_pin), (saved_pins[2] & ~mask) | cfg);
 	if ((rd(GPIO_CFG(tx_pin)) & mask) != cfg) {
@@ -1007,7 +995,6 @@ static uint32_t controller_product, controller_soc;
 static uint16_t
 cherokee_patch_rom(void)
 {
-	/* WCN3998 GETVER uses 0x1001 for the 0x0201 rampatch build. */
 	if (controller_soc == 0x40010224 && controller_rom == 0x1001) {
 		return 0x0201;
 	}
@@ -1019,7 +1006,6 @@ version_event(const uint8_t *event, unsigned length)
 {
 	unsigned offset;
 
-	/* Hastings prepends the response subcommand and payload length. */
 	if (length >= 21 && event[1] == 0x0e && event[4] == 0 && event[5] == 0xfc &&
 	    event[6] == 0 && event[7] == 0x19 && event[8] >= 12) {
 		offset = 9;
@@ -1069,7 +1055,7 @@ receive_event(uint8_t *event, uint64_t deadline, bool said)
 			length += event[2];
 		}
 	}
-	/* Log bounded chunks so neither log's line buffer can truncate an event. */
+
 	for (unsigned i = 0; said && i < length; i += 16) {
 		char line[16 * 3 + 1];
 		unsigned at = 0;
@@ -1089,7 +1075,6 @@ wait_event(bool version)
 	uint64_t deadline = now_us() + 500000;
 	static const uint8_t reset[] = { 4, 0x0e, 4, 1, 3, 0x0c, 0 };
 
-	/* A peer flooding unrelated events cannot extend the deadline or the event budget. */
 	for (unsigned n = 0; n < 32; n++) {
 		int length = receive_event(event, deadline, true);
 
@@ -1109,7 +1094,7 @@ wait_event(bool version)
 
 /* ---- the firmware: the patch to the controller's ROM and its configuration (board/bt_qca.h) ------------------- */
 
-extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);     /* board/image.c */
+extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
 
 /* The controller's answer to segment NUMBER: true when it took it. Other events before it are passed over (at most
  * 16, within 2 s: a segment of the patch is written into the controller's RAM before it answers). */
@@ -1125,7 +1110,7 @@ wait_segment(uint32_t number)
 		if (length <= 0) {
 			break;
 		}
-		/* A Hastings Command Complete echoes the TLV opcode after status. */
+
 		if (W->qca6390 && (length < 8 || event[1] != 0x0e || event[7] != BT_QCA_TLV_REQUEST)) {
 			continue;
 		}
@@ -1149,7 +1134,7 @@ prepare_nvm_segment(uint8_t *payload, uint32_t start, unsigned length, const str
 		uint32_t at = start + i;
 
 		if (nvm->baud && at == nvm->baud) {
-			payload[i] = 0;  /* Qualcomm baud code for 115200 */
+			payload[i] = 0;
 		}
 		if (W->wcn3990 && nvm->hci && at == nvm->hci) {
 			payload[i] &= ~0x80u;
@@ -1158,7 +1143,7 @@ prepare_nvm_segment(uint8_t *payload, uint32_t start, unsigned length, const str
 			payload[i] &= ~1u;
 		}
 		if (address && nvm->address && at >= nvm->address && at - nvm->address < 6) {
-			payload[i] = address[5 - (at - nvm->address)]; /* HCI byte order */
+			payload[i] = address[5 - (at - nvm->address)];
 		}
 	}
 }
@@ -1396,8 +1381,6 @@ cherokee_operating_speed(unsigned sampling)
 	}
 	wr(SE(0x2ac), 0);
 
-	/* A baud event can be vendor-specific or a command complete. Require a
-	 * standard HCI reply at the new rate before giving the pipe to Darwin. */
 	if (!transmit(read_version, sizeof(read_version))) {
 		return false;
 	}
@@ -1435,7 +1418,7 @@ bt_cleanup(void)
 		hakios_say("bt-uart: BT_EN low at quiesce\n");
 	}
 	if (uart_changed) {
-		wr(SE(0x604), 2);            /* abort M and S commands; bounded acknowledgement wait */
+		wr(SE(0x604), 2);
 		wr(SE(0x634), 2);
 		if (!wait_clear(SE(0x40), 0x1001, 1000)) {
 			hakios_say("bt-uart: UART abort timed out at cleanup\n");
@@ -1550,7 +1533,7 @@ controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 		return 0;
 	}
 	have = 1;
-	/* (what a controller sends: ACL 2, SCO 3, an event 4, ISO 5; its header has the length) */
+
 	header = h4[0] == BT_H4_EVENT ? 3 : h4[0] == BT_H4_SCO ? 4 : h4[0] == BT_H4_ACL || h4[0] == BT_H4_ISO ? 5 : 0;
 	if (header == 0) {
 		hakios_say("bt-uart: a byte %#x from the controller where a packet was to begin: out of step\n", h4[0]);
@@ -1670,7 +1653,6 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 		}
 		hakios_say("bt-uart: Cherokee GETVER reply received\n");
 	} else {
-		/* Try each legacy sampling and flow-control configuration with loopback first. */
 		static const struct { unsigned sampling; bool flow; } ways[] = { { 16, true }, { 16, false }, { 32, true }, { 32, false } };
 		bool answered = false;
 		bool version_first = W->qca6390;

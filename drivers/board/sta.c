@@ -40,23 +40,23 @@
 static LCK_GRP_DECLARE(sta_lock_group, "hakios-sta");
 static LCK_MTX_DECLARE(sta_lock, &sta_lock_group);
 
-static const struct hakios_sta_ops *sta_ops;   /* the station side, while there is one */
+static const struct hakios_sta_ops *sta_ops;
 static bool sta_thread_made;
-static bool sta_calls;                          /* the thread is in a call of the station side's */
-static unsigned sta_reads;                      /* ... and so many others are in its state() */
-static bool sta_on;                             /* the radio's power, as last asked for */
+static bool sta_calls;
+static unsigned sta_reads;
+static bool sta_on;
 
 /* what has been asked for and not begun */
 static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave;
 static struct hakios_sta_scan asked_scan_what;
 static struct hakios_sta_join asked_join_what;
-static struct hakios_sta_join standing;        /* the network joined whenever the radio comes on (ssid_length 0: none) */
-static struct hakios_sta_join fallback;        /* ... as it was before a join that has not come through yet */
-static uint64_t rejoin_at;                      /* when the standing network is joined again after it was lost (0: not) */
-static unsigned rejoin_tries;                   /* ... and how many times that has been tried since it was last joined */
-static bool rejoining;                          /* the join under way is such a one */
+static struct hakios_sta_join standing;
+static struct hakios_sta_join fallback;
+static uint64_t rejoin_at;
+static unsigned rejoin_tries;
+static bool rejoining;
 
-static struct hakios_sta_bss *heard;           /* by the last scan that came to an end */
+static struct hakios_sta_bss *heard;
 static unsigned heard_count;
 static struct hakios_sta_channel channels[CHANNELS_MOST];
 static unsigned channel_count;
@@ -64,7 +64,6 @@ static unsigned channel_count;
 static void
 heard_one(const struct hakios_sta_bss *bss, __unused void *context)
 {
-	/* (only the thread writes the list, and it reads the count without the lock) */
 	if (heard_count < HEARD_MOST) {
 		lck_mtx_lock(&sta_lock);
 		heard[heard_count++] = *bss;
@@ -117,7 +116,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			}
 		}
 		ops = sta_ops;
-		/* one thing at a time, in the order that makes sense when several wait */
+
 		if (asked_power) {
 			power = true;
 			power_on = asked_power_on;
@@ -175,7 +174,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			if (error == 0) {
 				hakios_apple80211_event(HAKIOS_STA_LINK, 1);
 			}
-			/* a join that did not come through (a wrong passphrase) leaves things as they were: the standing network again */
+
 			lck_mtx_lock(&sta_lock);
 			if (error != 0 && fallback.ssid_length != 0 && !asked_join && !asked_leave && !asked_power) {
 				standing = asked_join_what = fallback;
@@ -247,7 +246,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	}
 	channel_count = ops->channels(channels, CHANNELS_MOST);
 	if (channel_count > CHANNELS_MOST) {
-		channel_count = CHANNELS_MOST;  /* (the radio's driver is built elsewhere: what it says is held to the list's room) */
+		channel_count = CHANNELS_MOST;
 	}
 	lck_mtx_lock(&sta_lock);
 	sta_on = true;
@@ -307,7 +306,7 @@ hakios_sta_ask_power(bool on)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
-	/* wifid reapplies its policy after POWER_CHANGED. A repeated SET must not emit another event. */
+
 	if (sta_on == on) {
 		lck_mtx_unlock(&sta_lock);
 		return 0;
@@ -363,7 +362,7 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 	if (standing.ssid_length != 0) {
 		fallback = standing;
 	}
-	bzero(&standing, sizeof(standing));     /* (whoever asks for a network now has the say) */
+	bzero(&standing, sizeof(standing));
 	rejoin_at = 0;
 	asked_join_what = *what;
 	asked_join = true;

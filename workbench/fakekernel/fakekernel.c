@@ -68,7 +68,7 @@ assert_wait(void *event, int interruptible __unused)
 	if (fake_before_wait != NULL) {
 		void (*now)(void) = fake_before_wait;
 
-		fake_before_wait = NULL;        /* (once) */
+		fake_before_wait = NULL;
 		now();
 	}
 	pthread_mutex_lock(&big);
@@ -154,7 +154,7 @@ kernel_thread_start(thread_continue_t fn, void *arg, thread_t *thread)
 
 	s->fn = fn;
 	s->arg = arg;
-	*thread = (thread_t)(uintptr_t)0x7e57;  /* (a reference the caller is given, and must let go of) */
+	*thread = (thread_t)(uintptr_t)0x7e57;
 	if (pthread_create(&t, NULL, thread_main, s) != 0) {
 		*thread = NULL;
 		return KERN_FAILURE;
@@ -539,7 +539,7 @@ struct fake_thread_call {
 	thread_call_func_t func;
 	thread_call_param_t p0;
 	uint64_t deadline;
-	unsigned generation;            /* entered again or cancelled: a waiting one runs only if it is still this */
+	unsigned generation;
 	pthread_mutex_t lock;
 };
 
@@ -643,13 +643,13 @@ thread_terminate(thread_t thread __unused)
 	if (thread_start != NULL) {
 		longjmp(*thread_start, 1);
 	}
-	pthread_exit(NULL);             /* (a thread not started by kernel_thread_start) */
+	pthread_exit(NULL);
 }
 
 void
 nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result)
 {
-	*result = nanoseconds;          /* (the fake clock counts nanoseconds) */
+	*result = nanoseconds;
 }
 
 unsigned fake_delay_divisor = 1;
@@ -688,7 +688,7 @@ clock_get_calendar_microtime(clock_sec_t *seconds, clock_usec_t *micro)
 	*seconds = (clock_sec_t)t.tv_sec;
 	*micro = (clock_usec_t)(t.tv_nsec / 1000);
 }
-bool ml_get_interrupts_enabled(void) { return false; }      /* (everything to the loader's log only) */
+bool ml_get_interrupts_enabled(void) { return false; }
 
 /* a line at once, as the kernel's loader_log_line does it under its lock */
 void
@@ -825,7 +825,7 @@ int
 sysctl_io_number(struct sysctl_req *req, long long value, size_t size, void *pointer, int *changed)
 {
 	if (req->oldptr != NULL) {
-		memcpy(req->oldptr, &value, size);      /* (little-endian host: the low bytes) */
+		memcpy(req->oldptr, &value, size);
 		req->oldidx = size;
 	}
 	if (req->newptr != NULL) {

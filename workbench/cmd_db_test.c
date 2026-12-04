@@ -29,13 +29,13 @@ as_a_boot_loader_leaves_it(void)
 	};
 	static const struct resource buses[] = {
 		{ "MC0", 0x50000, &mc0, sizeof(mc0) }, { "SH0", 0x50004, NULL, 0 }, { "ACV", 0x50008, NULL, 0 },
-		{ "cx.lvl", 0x5ffff, NULL, 0 },         /* (a name that another kind has too) */
+		{ "cx.lvl", 0x5ffff, NULL, 0 },
 	};
 
 	empty();
 	slave(0, CMD_DB_ARC, rails, 3);
 	slave(1, CMD_DB_VRM, regulators, 3);
-	slave(3, CMD_DB_BCM, buses, 4);         /* (slave 2 is unused, as real databases have gaps) */
+	slave(3, CMD_DB_BCM, buses, 4);
 }
 
 /* ---- scenarios ---------------------------------------------------------------------------------- */
@@ -144,14 +144,14 @@ lies_about_itself(void)
 	unsigned where = 0, length = 99;
 
 	as_a_boot_loader_leaves_it();
-	DB->slave[1].header_offset = 0xfff0;            /* its entries far behind the mapping */
+	DB->slave[1].header_offset = 0xfff0;
 	CHECK(hakios_cmd_db_address(DB, SIZE, "ldoc2") == 0, "entries outside the mapping are not read");
 	CHECK(hakios_cmd_db_address(DB, SIZE, "ACV") == 0x50008, "... and the slaves after it still are");
 	as_a_boot_loader_leaves_it();
 	DB->slave[0].count = 60000;
 	CHECK(hakios_cmd_db_address(DB, SIZE, "mx.lvl") == 0 && hakios_cmd_db_address(DB, SIZE, "smpb1") == 0x40000, "a count nobody believes");
 	as_a_boot_loader_leaves_it();
-	DB->slave[0].count = 400;                       /* believable, but 400 entries do not fit behind its offset */
+	DB->slave[0].count = 400;
 	DB->slave[0].header_offset = (uint16_t)(SIZE - sizeof(*DB) - 100 * sizeof(struct cmd_db_entry));
 	CHECK(hakios_cmd_db_entry(DB, SIZE, 0, 0) == NULL, "entries that would run past the end");
 	as_a_boot_loader_leaves_it();

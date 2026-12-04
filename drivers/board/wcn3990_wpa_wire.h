@@ -501,7 +501,7 @@ wcn3990_wpa_select_rsn(const struct hakios_sta_bss *bss, struct wcn3990_rsn *rsn
 				goto next;
 			}
 			if (len - pos >= 2u && (wcn3990_le16(body + pos) & 0x0040u) != 0) {
-				goto next; /* MFPR required unsupported */
+				goto next;
 			}
 			rsn->group_cipher = group;
 			rsn->pairwise_cipher = WCN3990_CIPHER_AES_CCM;
@@ -635,7 +635,7 @@ wcn3990_wpa_parse_m3(const uint8_t *frame, unsigned len, const uint8_t station[6
 	unsigned left = plain_len;
 	while (left >= 2u) {
 		if (p[0] == 0xdd && p[1] == 0x00) {
-			break; /* IEEE 802.11 key-data zero/0xdd padding */
+			break;
 		}
 		uint8_t id = p[0], ie_len = p[1];
 		if (ie_len > left - 2u) {

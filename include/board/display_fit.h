@@ -15,7 +15,6 @@ hakios_display_fit_make(uint32_t w, uint32_t h, uint32_t pw, uint32_t ph)
 	uint64_t a = (uint64_t) pw * h, b = (uint64_t) ph * w;
 	uint64_t difference = a > b ? a - b : b - a;
 
-	/* Within 1% of the panel aspect: preserve the original independent ratios exactly. */
 	if (!w || !h || !pw || !ph || difference <= b / 100) {
 		return t;
 	}

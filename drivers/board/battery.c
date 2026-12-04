@@ -82,7 +82,7 @@ barrier(void)
 #if defined(__arm64__) || defined(__aarch64__)
 	__asm__ volatile ("dmb ishld" ::: "memory");
 #else
-	__asm__ volatile ("" ::: "memory");     /* (the host tests on another processor) */
+	__asm__ volatile ("" ::: "memory");
 #endif
 }
 
@@ -104,7 +104,7 @@ battery_snapshot(struct loader_battery *out)
 }
 
 static int battery_source_dsp;
-static int battery_shown_tenths = -1;   /* what iOS is shown, tenths of a percent (-1: nothing yet) */
+static int battery_shown_tenths = -1;
 /*
  * Boot-arg battery_shown=N (a test): iOS is shown N percent whatever the cell says, the rest (voltage, current, the
  * charger, the temperature) as it is -- for iOS's own low-battery alert at 19, an alert to look at on purpose
@@ -117,7 +117,7 @@ static int battery_uefi_design_uah;
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_shown, CTLFLAG_RD | CTLFLAG_LOCKED, &battery_shown_tenths, 0,
     "the charge iOS is shown, tenths of a percent: the firmware's when the voltage agrees, else the voltage's (-1 if none)");
 
-extern void HakiosBatteryReport(const void *state, unsigned size);     /* iokit/Kernel/BoardBattery.cpp */
+extern void HakiosBatteryReport(const void *state, unsigned size);
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 
 /*
@@ -151,7 +151,7 @@ battery_tell_ios(const struct loader_battery *sample)
 	state.temperature_hundredths = sample->temperature_c * 100;
 	state.present = (sample->flags & LOADER_BATTERY_PRESENT) != 0;
 	state.external = external;
-	/* (POWER_SUPPLY_STATUS_*: charging 1, discharging 2, not charging 3, full 4) */
+
 	state.status = !external ? 2 : gaining ? 1 : battery_shown_tenths >= 1000 ? 4 : 3;
 	if (battery_uefi_design_uah > 0 && state.present) {
 		state.design_uah = battery_uefi_design_uah;
@@ -161,7 +161,6 @@ battery_tell_ios(const struct loader_battery *sample)
 	{
 		uint64_t now_ns;
 
-		/* (a line a look, beside the thermal ones: darwin/tools/frames.py shows what the battery did in each phase) */
 		absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
 		hakios_tl("tl: b at %llu shown %d mv %d ma %d c %d external %d\n", now_ns / 1000, battery_shown_tenths, mv,
 		    -sample->current_ma, sample->temperature_c, external);
@@ -219,7 +218,7 @@ hakios_battery_report(const struct hakios_battery_state *b)
 	battery_temperature_c = (b->temperature_hundredths + 50) / 100;
 	battery_present = b->present != 0;
 	battery_charger_present = b->external != 0;
-	battery_charging = b->status == 1;      /* POWER_SUPPLY_STATUS_CHARGING */
+	battery_charging = b->status == 1;
 	battery_soc_estimated = 0;
 	battery_charger_action = b->status;
 	if (b->full_uah > 0) {

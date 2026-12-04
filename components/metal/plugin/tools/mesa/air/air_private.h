@@ -21,14 +21,14 @@
  */
 enum air_ptr_class {
    AIR_PTR_NONE,
-   AIR_PTR_UBO,           /* a constant buffer: .binding is its index */
-   AIR_PTR_SSBO,          /* a device buffer */
-   AIR_PTR_SHARED,        /* threadgroup memory */
-   AIR_PTR_SCRATCH,       /* an alloca, or a program-scope variable */
-   AIR_PTR_CONSTANT_DATA, /* a constant global: nir->constant_data */
-   AIR_PTR_FUNCTION_CONSTANT, /* a function constant: .binding is its index */
-   AIR_PTR_TEXTURE,       /* a texture handle; offset unused */
-   AIR_PTR_SAMPLER,       /* a sampler handle */
+   AIR_PTR_UBO,
+   AIR_PTR_SSBO,
+   AIR_PTR_SHARED,
+   AIR_PTR_SCRATCH,
+   AIR_PTR_CONSTANT_DATA,
+   AIR_PTR_FUNCTION_CONSTANT,
+   AIR_PTR_TEXTURE,
+   AIR_PTR_SAMPLER,
 
    /* An ARGUMENT BUFFER (`air.indirect_buffer`): .binding is the set's number
     * in air_ctx.argbufs and .offset the byte offset into it. Nothing is ever
@@ -60,16 +60,16 @@ enum air_ptr_class {
 struct air_ptr {
    enum air_ptr_class class;
    unsigned binding;
-   bool is_image;                    /* a texture the shader writes: an image, not a view */
+   bool is_image;
    unsigned handles;
-   nir_def *offset;                  /* bytes, 32-bit; NULL means zero */
-   const struct air_type *pointee;   /* for sizes, and for loads without a type */
+   nir_def *offset;
+   const struct air_type *pointee;
 };
 
 enum air_val_kind {
    AIR_VAL_NONE,
-   AIR_VAL_SSA,   /* a scalar or vector */
-   AIR_VAL_AGG,   /* a struct or array, as a tree of values */
+   AIR_VAL_SSA,
+   AIR_VAL_AGG,
    AIR_VAL_PTR,
 
    /* A POINTER as a value rather than a resolution. air_ptr is *(where, byte
@@ -108,10 +108,10 @@ struct air_val {
  * offset and resolves by the same lookup (components/metal/docs/air.md section 8.2).
  */
 struct air_argbuf_member {
-   uint64_t offset;        /* bytes from the start of the set: the KEY */
+   uint64_t offset;
    enum air_resource_kind kind;
-   unsigned metal_id;      /* the member's own air.location_index: Metal's [[id(n)]] */
-   unsigned index;         /* the flat per-kind index this frontend allocated */
+   unsigned metal_id;
+   unsigned index;
 
    /* A buffer member: 1 device, 2 constant. The metadata does not say -- not
     * one of the 82 048 members of Resident Evil 4's 7 857 argument buffers
@@ -122,7 +122,7 @@ struct air_argbuf_member {
    unsigned addrspace;
    bool read, write;
    const char *name, *type_name;
-   const struct air_md *node;   /* the member's own air.indirect_argument descriptor */
+   const struct air_md *node;
 };
 
 struct air_argbuf_bytes {
@@ -132,17 +132,17 @@ struct air_argbuf_bytes {
 };
 
 struct air_argbuf {
-   unsigned metal_index;   /* the SET's own Metal [[buffer(n)]] */
+   unsigned metal_index;
    unsigned num_data;
    struct air_argbuf_bytes *data;
-   unsigned size;          /* air.buffer_size: eight bytes per member */
-   unsigned param;         /* the entry point's parameter the set arrives as */
+   unsigned size;
+   unsigned param;
    const char *name, *type_name;
    unsigned num_members;
    struct air_argbuf_member *members;
 };
 
-struct linked_fn;   /* air_to_nir.c: a linked function's module, read and planned */
+struct linked_fn;
 
 struct air_ctx {
    void *mem_ctx;
@@ -224,9 +224,9 @@ struct air_ctx {
    struct air_global_plan {
       enum air_ptr_class class;
       unsigned binding;
-      unsigned offset;      /* bytes, when has_offset */
+      unsigned offset;
       bool has_offset;
-      bool skip;            /* llvm.* lists, and anything that failed */
+      bool skip;
 
       /* A PROGRAM-SCOPE VARIABLE THAT IS A VALUE, not memory. Set by
        * plan_global_folding for a scalar integer global that the module only
@@ -253,8 +253,8 @@ struct air_ctx {
     */
    struct air_slot {
       struct air_val *val;
-      const struct air_type *type;      /* what a whole load of it yields */
-      const struct air_value *init;     /* a read-only global's initialiser, or NULL */
+      const struct air_type *type;
+      const struct air_value *init;
    } *slots;
    unsigned num_slots;
 
@@ -283,14 +283,14 @@ struct air_ctx {
    /* outputs, in the order of the returned struct's fields */
    unsigned num_outputs;
    struct {
-      unsigned location;      /* gl_varying_slot or gl_frag_result */
-      unsigned index;         /* dual-source index */
+      unsigned location;
+      unsigned index;
       nir_variable *var;
    } *outputs;
 
    unsigned scratch_size;
    unsigned shared_size;
-   unsigned tg_param_plus1;   /* the [[threadgroup(0)]] argument's parameter + 1; 0 none */
+   unsigned tg_param_plus1;
 
    /* module-scope variables, by their air_global */
    struct hash_table *globals;
@@ -348,4 +348,4 @@ nir_def *air_load_guarded_texel(struct air_ctx *c, const struct air_val *choice,
 /* a call of a function defined in this module, folded in by nir_inline_functions */
 bool air_call_in_module(struct air_ctx *c, const struct air_inst *in, const char *name);
 
-#endif /* AIR_PRIVATE_H */
+#endif

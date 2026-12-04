@@ -23,4 +23,4 @@ typedef struct {
 VOID
 XnuLoaderMain ();
 
-#endif /* _XNU_LOADER_H_ */
+#endif

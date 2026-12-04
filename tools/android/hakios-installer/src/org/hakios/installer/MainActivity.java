@@ -770,7 +770,6 @@ public final class MainActivity extends Activity {
                         if (info.entry != null) throw new IOException(getString(R.string.bad_zip));
                         info.entry = path;
                         info.gzip = gzip(ext);
-                        // Do not let the decoder close the surrounding ZIP stream.
                         InputStream payload = new FilterInputStream(zip) {
                             @Override public void close() { }
                         };
@@ -799,7 +798,6 @@ public final class MainActivity extends Activity {
             }
             if (metadata.has("size")) {
                 Object value = metadata.get("size");
-                // Reject rounding, decimal values, strings, null, and overflow.
                 if (!(value instanceof Long) && !(value instanceof Integer))
                     throw new IOException(getString(R.string.bad_metadata));
                 declared = ((Number) value).longValue();
@@ -872,7 +870,6 @@ public final class MainActivity extends Activity {
             boolean touchedDsu = false;
             boolean complete = false;
             try {
-                // Reopen the source and check that at least the minimum fits BEFORE removing the old DSU.
                 try (InputStream source = image(info)) {
                     if (source.read() == -1) throw new IOException(getString(R.string.changed));
                 }
@@ -904,7 +901,6 @@ public final class MainActivity extends Activity {
                             ? command(InstallPolicy.command(info.size, granted, true, TEMP), 7200000, true)
                             : pipe(info, installCommand, true);
                     if (result.code == 0) break;
-                    // Both output drains have reached EOF before this decision, including broken-pipe cases.
                     if (!result.sourceFailure && InstallPolicy.spaceRefusal(result.allOutput())) {
                         long next = InstallPolicy.smaller(granted);
                         if (next == 0) throw new IOException(getString(R.string.allocation_failed, granted, InstallPolicy.failureSummary(result.allOutput())));
@@ -920,7 +916,6 @@ public final class MainActivity extends Activity {
                         result.require();
                         throw new IOException(result.allOutput());
                     }
-                    // Non-allocation direct-stream failure: retry once through a freshly staged file.
                     checkCancelled();
                     command(WIPE, 120000, true).require();
                     command("rm -f " + TEMP, 15000, true).require();
@@ -1161,7 +1156,6 @@ public final class MainActivity extends Activity {
                     if (written != info.size) { sourceFailure = true; throw new IOException(getString(R.string.changed)); }
                 }
             } catch (IOException e) {
-                // A broken pipe means gsi_tool may have refused allocation. Wait and inspect ALL output.
                 writeFailure = e;
                 if (sourceFailure) process.destroyForcibly();
             } finally {
@@ -1255,7 +1249,6 @@ public final class MainActivity extends Activity {
             log((root ? "# " : "$ ") + shell + "\n");
             Process process = Runtime.getRuntime().exec(root
                     ? new String[]{"su", "-c", shell} : new String[]{"sh", "-c", shell});
-            // Runtime.exec has separate stderr; drain both without blocking stdin.
             if (cancellable) activeProcess = process;
             return process;
         }
@@ -1310,7 +1303,6 @@ public final class MainActivity extends Activity {
             if (logUpdatePending) return;
             logUpdatePending = true;
         }
-        // Batch rapidly arriving gsid progress lines; retain the full copyable session log.
         getWindow().getDecorView().postDelayed(() -> {
             synchronized (sessionLog) {
                 int start = Math.max(0, sessionLog.length() - 48000);
@@ -1330,7 +1322,6 @@ public final class MainActivity extends Activity {
             if (activeProcess != null) activeProcess.destroyForcibly();
             input = activeInput;
         }
-        // Closing a provider stream may itself block, so keep it off the UI thread.
         if (input != null) new Thread(() -> {
             try { input.close(); } catch (IOException ignored) { }
         }, "cancel-input").start();
@@ -1350,7 +1341,7 @@ public final class MainActivity extends Activity {
     @Override public void onDestroy() {
         destroyed = true;
         requestCancel();
-        worker.shutdown(); // Let the installation worker finish its wipe/cleanup.
+        worker.shutdown();
         super.onDestroy();
     }
 }

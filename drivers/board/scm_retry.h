@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include "scm.h"
 
-#define SCM_BUSY (-12) /* raw Qualcomm status, before Linux's errno remapping */
+#define SCM_BUSY (-12)
 #define SCM_WAITQ_SLEEP 2
 #define SCM_WAITQ_RESUME SCM_CALL(0x24, 2)
 #define SCM_WAITQ_GET_CTX SCM_CALL(0x24, 3)
@@ -13,7 +13,7 @@
 
 struct scm_registers { uint64_t x[8]; };
 struct scm_transport {
-	void (*invoke)(struct scm_registers *); /* one instruction, with before/after trace */
+	void (*invoke)(struct scm_registers *);
 	uint64_t (*time_us)(void);
 	void (*sleep_ms)(uint32_t);
 };
@@ -55,13 +55,11 @@ scm_call_bounded(const struct scm_transport *io, const struct scm_registers *req
 		if (status == SCM_BUSY) {
 			if (busy++ == 20) { return SCM_GAVE_UP; }
 			io->sleep_ms(30);
-			continue; /* retry this request, never x0=-12 or a stale x6 */
+			continue;
 		}
 		if (status != SCM_WAITQ_SLEEP) { return status; }
 		uint32_t queue = (uint32_t)result->x[1], context = (uint32_t)result->x[2];
-		/* No SCM IRQ consumer in bring-up: poll the same GET_WQ_CTX used by Linux's IRQ
-		 * handler. Resume only after a matching wake event, never immediately on SLEEP.
-		 * Unknown contexts/flags fail closed; the common budget also bounds event draining. */
+
 		struct scm_registers poll = { .x = { SCM_FAST | SCM_64 | SCM_SIP | SCM_WAITQ_GET_CTX } };
 		for (;;) {
 			io->sleep_ms(30);
@@ -74,7 +72,7 @@ scm_call_bounded(const struct scm_transport *io, const struct scm_registers *req
 			    (result->x[2] != 1 && result->x[2] != 2)) { return -1001; }
 			break;
 		}
-		/* WAITQ resume is always SMC64, including an original SMC32 request. */
+
 		active = (struct scm_registers){ .x = { SCM_64 | SCM_SIP | SCM_WAITQ_RESUME, 1, context } };
 		busy = 0;
 	}

@@ -19,9 +19,9 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 
-#define SMEM_GLOBAL             0xfffe          /* both "hosts" of the global partition */
+#define SMEM_GLOBAL             0xfffe
 #define SMEM_CANARY             0xa5a5
-#define SMEM_TABLE_SIZE         0x1000u         /* the table of partitions: the area's last 4K */
+#define SMEM_TABLE_SIZE         0x1000u
 #define SMEM_MOST_PARTITIONS    64
 
 struct smem_table_entry {
@@ -30,26 +30,26 @@ struct smem_table_entry {
 	uint32_t cacheline, reserved[7];
 };
 struct smem_table {
-	uint8_t magic[4];                       /* "$TOC" */
+	uint8_t magic[4];
 	uint32_t version, count, reserved[5];
 };
 struct smem_partition {
-	uint8_t magic[4];                       /* "$PRT" */
+	uint8_t magic[4];
 	uint16_t host0, host1;
 	uint32_t size, free_uncached, free_cached, reserved[3];
 };
 struct smem_entry {
 	uint16_t canary, item;
-	uint32_t size;                          /* with the padding */
+	uint32_t size;
 	uint16_t padding_data, padding_header;
 	uint32_t reserved;
 };
 struct smem_item {
-	uint32_t item, offset, size;            /* its number; where it is, from the area's start; how long */
+	uint32_t item, offset, size;
 };
 
 struct hakios_smem {
-	const volatile uint8_t *at;             /* the area, mapped */
+	const volatile uint8_t *at;
 	uint32_t size;
 };
 
@@ -57,7 +57,6 @@ struct hakios_smem {
 static inline bool
 hakios_smem_peek(const struct hakios_smem *area, uint64_t offset, void *to, uint32_t size)
 {
-	/* (not "offset + size > area->size": an offset near the end of all numbers makes that sum small) */
 	if (area->at == NULL || offset > area->size || size > area->size - offset) {
 		return false;
 	}
@@ -124,7 +123,7 @@ hakios_smem_items(const struct hakios_smem *area, uint32_t partition, uint32_t c
 	    header.free_cached > header.size || (uint64_t)partition + header.size > area->size) {
 		return 0;
 	}
-	/* from the bottom: an entry, then its item */
+
 	for (at = sizeof(header); at + sizeof(entry) <= header.free_uncached;) {
 		if (!hakios_smem_peek(area, partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY ||
 		    entry.size > header.size || entry.padding_data > entry.size ||
@@ -139,7 +138,7 @@ hakios_smem_items(const struct hakios_smem *area, uint32_t partition, uint32_t c
 		count++;
 		at += sizeof(entry) + entry.padding_header + entry.size;
 	}
-	/* from the top: an entry, with its item in front of it; entries are aligned as the table says */
+
 	if (cacheline == 0 || (cacheline & (cacheline - 1))) {
 		return count;
 	}
@@ -170,7 +169,7 @@ hakios_smem_items(const struct hakios_smem *area, uint32_t partition, uint32_t c
 static inline uint32_t
 hakios_smem_item(const struct hakios_smem *area, uint16_t us, uint16_t them, uint32_t item, uint32_t *size)
 {
-	static struct smem_item found[256];             /* (one caller at a time: a driver's own thread) */
+	static struct smem_item found[256];
 	const uint16_t hosts[2][2] = { { us, them }, { SMEM_GLOBAL, SMEM_GLOBAL } };
 
 	for (unsigned h = 0; h < 2; h++) {
@@ -188,4 +187,4 @@ hakios_smem_item(const struct hakios_smem *area, uint16_t us, uint16_t them, uin
 	return 0;
 }
 
-#endif /* HAKIOS_SMEM_H */
+#endif

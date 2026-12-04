@@ -18,12 +18,12 @@
 #ifndef HAKIOS_BATTERY_CORE_H
 #define HAKIOS_BATTERY_CORE_H
 
-#define BAT_R_MOHM              80      /* the cell's and its path's resistance: 4347 mV at +557 mA and 4410 at -397 */
-#define BAT_AGREE_TENTHS        150     /* the firmware's figure is believed within 15 points of the voltage's */
-#define BAT_GAINING_MA          (-20)   /* below this (into the battery) it takes charge */
-#define BAT_STEP_TENTHS         2       /* how far what is shown moves at a look (every 5 s: 2.4% a minute) ... */
-#define BAT_FAR_TENTHS          100     /* ... unless it is this far off ... */
-#define BAT_FAR_STEP_TENTHS     20      /* ... when it moves this far */
+#define BAT_R_MOHM              80
+#define BAT_AGREE_TENTHS        150
+#define BAT_GAINING_MA          (-20)
+#define BAT_STEP_TENTHS         2
+#define BAT_FAR_TENTHS          100
+#define BAT_FAR_STEP_TENTHS     20
 
 /* a cell of 4.4 to 4.45 V (Xiaomi's), its open-circuit voltage against its charge in tenths of a percent */
 static const struct {
@@ -106,4 +106,4 @@ bat_shown_tenths(int shown, int estimate, int gaining)
 	return shown;
 }
 
-#endif /* HAKIOS_BATTERY_CORE_H */
+#endif
