@@ -1,3 +1,35 @@
+diff --git a/iokit/Kernel/IOMemoryDescriptor.cpp b/iokit/Kernel/IOMemoryDescriptor.cpp
+--- a/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -6285,13 +6285,27 @@ IOMemoryDescriptor::makeMapping(
+ 				_mappings->iterateObjects(^(OSObject * object)
+ 				{
+ 					IOMemoryMap * lookMapping = (IOMemoryMap *) object;
+-					if ((result = lookMapping->copyCompatible(mapping))) {
++					if (lookMapping->fOffset == mapping->fOffset &&
++					    lookMapping->fLength == mapping->fLength &&
++					    (result = lookMapping->copyCompatible(mapping))) {
+ 					        addMapping(result);
+ 					        result->setMemoryDescriptor(this, offset);
+ 					        return true;
+ 					}
+ 					return false;
+ 				});
++				if (!result && !(options & kIOMapReference)) {
++					_mappings->iterateObjects(^(OSObject * object)
++					{
++						IOMemoryMap * lookMapping = (IOMemoryMap *) object;
++						if ((result = lookMapping->copyCompatible(mapping))) {
++						        addMapping(result);
++						        result->setMemoryDescriptor(this, offset);
++						        return true;
++						}
++						return false;
++					});
++				}
+ 			}
+ 			if (result || (options & kIOMapReference)) {
+ 				if (result != mapping) {
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
