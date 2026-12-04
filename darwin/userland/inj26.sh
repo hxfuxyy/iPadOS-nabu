@@ -93,6 +93,7 @@ $DYN -O2 -DHAKIOS_IOS27 "${CAMERA_PROFILE[@]}" -dynamiclib -install_name /hakios
 	-framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc -o "$O/libhakios-capture.dylib" \
 	"$RN/../components/camera/src/inject_capture.c" "$RN/../components/camera/src/camera_device.c" "$RN/../components/camera/src/camera_isp.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-brightness.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-brightness.dylib" "$RN/../components/brightness/inject_brightness.c"
+$DYN -O2 -dynamiclib -install_name /hakios/lib/libhakios-venus-vt.dylib -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -o "$O/libhakios-venus-vt.dylib" "$RN/../components/videotoolbox/HakiosVenusDecoder.c"
 for f in "$O"/*.dylib "$O/HakiosAudio"; do
 	"$PACSTRIP" macho "$f" "$f.strip" > /dev/null && mv "$f.strip" "$f"
 	"$LDID" -S "$f"

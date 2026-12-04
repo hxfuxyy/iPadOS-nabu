@@ -339,6 +339,7 @@ echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd" >> "$T/etc/inject.conf"
 if [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios
