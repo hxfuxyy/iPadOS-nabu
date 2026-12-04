@@ -52,18 +52,18 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 | Feature | Notes | Status |
 |---|---|:---:|
 | 🔊 Audio | Four speakers with stereo that follows the rotation; built-in microphones | ✅ |
-| 🔋 Battery & charging | Battery level, USB charging, sleep and wake | ✅ |
-| 🎆 GPU & display | 120 Hz panel, fast direct scanout, Metal acceleration with RGBA16Float UBWC, Liquid Glass and persistent shader cache. | ✅ |
+| 🔋 Battery & charging | Battery level, USB charging, safe QC/PD fast-charge planner, low-power sleep (2 Hz VSync, 300 MHz standby OPP, PSCI retention), clean shutdown | ✅ |
+| 🎆 GPU & display | 120 Hz panel, fast direct scanout, Metal acceleration with RGBA16Float UBWC, Liquid Glass, persistent shader cache and specialization deduplication. | ✅ |
 | 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
-| 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including passive DFS channels 52–64, 100–144) with BT coexistence | ✅ |
-| 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
-| 🔌 USB | USB Ethernet and charging; USB host (OTG) and fast charging in progress | ⚠️ |
+| 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including DFS channels 52–64, 100–144 with CSA), targeted roam scans, and BT coexistence | ✅ |
+| 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence, Qualcomm IBS wake, and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
+| 🔌 USB | USB Ethernet, charging and PM8150B QC/PD fast-charge planner; USB host (OTG) in progress | ⚠️ |
 | 🧭 Sensors | Accelerometer, gyroscope, compass, ambient light, Smart Cover, auto-rotation | ✅ |
-| 📷 Camera | Rear and front preview, autofocus, tuned front colours, photos; video recording is unreliable | ⚠️ |
-| 💾 Storage & files | Installs as Android DSU; your data persists; Files app works | ✅ |
+| 📷 Camera | Rear and front preview, autofocus, tuned front colours, photos; 1080p video recording pipeline in progress | ⚠️ |
+| 💾 Storage & files | Installs as Android DSU with non-destructive `--update`; your data persists; Files app works | ✅ |
 | 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
 | 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
-| 🎬 Hardware video decode | Not yet available | ❌ |
+| 🎬 Hardware video decode | Venus H.264/HEVC streaming driver and VideoToolbox decoder in progress | ⚠️ |
 | 🍎 Apple Account & App Store | Unsupported | ❌ |
 
 <details>
@@ -90,17 +90,17 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 | Feature | Notes | Status |
 |---|---|:---:|
 | 🌐 Wi-Fi 2.4 GHz | Open and WPA2 networks from Settings | ✅ |
-| 🌐 Wi-Fi 5 GHz | Channels 36–48, 149–165, and passive DFS channels 52–64, 100–144 | ✅ |
-| 🔵 Bluetooth | Discovery, pairing and connection with Wi-Fi coexistence; A2DP audio and HID input have limited coverage | ⚠️ |
+| 🌐 Wi-Fi 5 GHz | Channels 36–48, 149–165, and DFS channels 52–64, 100–144 with CSA and targeted roam scans | ✅ |
+| 🔵 Bluetooth | Discovery, pairing and connection with Wi-Fi coexistence and IBS wake; A2DP audio and HID input have limited coverage | ⚠️ |
 | 🔌 USB Ethernet | Shares a computer's internet connection over the USB cable | ✅ |
-| 🔌 USB host (OTG) & fast charging | Not yet supported | ❌ |
+| 🔌 USB host (OTG) & fast charging | PM8150B QC/PD fast-charge planner implemented; USB host (OTG) in progress | ⚠️ |
 
 ### 📷 Camera
 
 | Feature | Notes | Status |
 |---|---|:---:|
-| 📸 Rear camera (OV13B10) | 30 fps preview, autofocus with tap-to-focus, photos; video recording is unreliable | ⚠️ |
-| 🤳 Front camera (OV8856) | Preview at 1× | ✅ |
+| 📸 Rear camera (OV13B10) | 30 fps preview, autofocus with tap-to-focus, photos; 1080p video pipeline in progress | ⚠️ |
+| 🤳 Front camera (OV8856) | Preview at 1× with tuned colours; 1080p video pipeline in progress | ✅ |
 
 ### 🧭 Sensors & buttons
 
