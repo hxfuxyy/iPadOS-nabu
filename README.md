@@ -57,13 +57,13 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 | 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
 | 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including DFS channels 52–64, 100–144 with CSA), targeted roam scans, and BT coexistence | ✅ |
 | 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence, Qualcomm IBS wake, and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
-| 🔌 USB | USB Ethernet, charging and PM8150B QC/PD fast-charge planner; USB host (OTG) in progress | ⚠️ |
+| 🔌 USB | USB Ethernet, charging and automatic PM8150B QC 2.0/DCP/CDP fast charging with JEITA protection; USB host (OTG) in progress | ⚠️ |
 | 🧭 Sensors | Accelerometer, gyroscope, compass, ambient light, Smart Cover, auto-rotation | ✅ |
 | 📷 Camera | Rear and front preview, autofocus, tuned front colours, photos; 1080p video recording pipeline in progress | ⚠️ |
 | 💾 Storage & files | Installs as Android DSU with non-destructive `--update`; your data persists; Files app works | ✅ |
 | 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
 | 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
-| 🎬 Hardware video decode | Venus H.264/HEVC streaming driver and VideoToolbox decoder in progress | ⚠️ |
+| 🎬 Hardware video decode | Venus H.264/HEVC streaming driver and VideoToolbox dylib (`libhakios-venus-vt.dylib`) wired into userland (opt-in) | ⚠️ |
 | 🍎 Apple Account & App Store | Unsupported | ❌ |
 
 <details>
