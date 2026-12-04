@@ -98,7 +98,9 @@ wcn3990_join_bss(const struct hakios_sta_bss *bss, unsigned count, const struct 
 		    privacy != (request->security == HAKIOS_STA_WPA2_PSK)) {
 			continue;
 		}
-		if (best == NULL || candidate->rssi > best->rssi) {
+		bool dfs = wcn3990_dfs_channel(candidate->frequency);
+		if (best == NULL || (dfs == wcn3990_dfs_channel(best->frequency) ?
+		    candidate->rssi > best->rssi : !dfs)) {
 			best = candidate;
 		}
 	}

@@ -277,6 +277,44 @@ wcn3990_country_code(const char cc[3])
 	return cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' && cc[2] == '\0';
 }
 
+static inline bool
+wcn3990_bss_country(const struct hakios_sta_bss *bss, char cc[3])
+{
+	if (!wcn3990_dfs_channel(bss->frequency) || bss->elements_length > sizeof(bss->elements)) {
+		return false;
+	}
+	unsigned channel = (bss->frequency - 5000) / 5;
+	bool found = false, covered = false;
+	for (unsigned offset = 0; offset < bss->elements_length;) {
+		const uint8_t *ie = bss->elements + offset;
+		if (bss->elements_length - offset < 2 || ie[1] > bss->elements_length - offset - 2) {
+			return false;
+		}
+		if (ie[0] == 7) {
+			unsigned length = ie[1];
+			if (found || length < 6 || length % 2 != 0 ||
+			    (length % 3 != 0 && (length % 3 != 1 || ie[1 + length] != 0))) {
+				return false;
+			}
+			found = true;
+			cc[0] = (char)ie[2];
+			cc[1] = (char)ie[3];
+			cc[2] = '\0';
+			for (unsigned i = 3; i + 3 <= length; i += 3) {
+				const uint8_t *triplet = ie + 2 + i;
+				unsigned first = triplet[0];
+				if (first >= 36 && first < 201 && first <= channel &&
+				    (channel - first) % 4 == 0 && (channel - first) / 4 < triplet[1] &&
+				    (int8_t)triplet[2] >= (int)WCN3990_REG_TX_POWER_DBM) {
+					covered = true;
+				}
+			}
+		}
+		offset += 2 + ie[1];
+	}
+	return covered && wcn3990_country_code(cc);
+}
+
 enum {
 	WCN3990_WMI_SET_COUNTRY = 0x3a001, WCN3990_WMI_COUNTRY_RULES = 0x3a001,
 	WMI_TAG_SET_COUNTRY = 607, WMI_TAG_REG_RULE = 608, WMI_TAG_COUNTRY_RULES = 609,
