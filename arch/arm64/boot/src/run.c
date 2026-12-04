@@ -815,9 +815,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		}
 	}
 	write_logs(klog, klog_len);
-	if (reboot_after_return && reason == 0) {
+	if (reason == 0 && (reboot_after_return || loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2)) {
+		uint64_t end = loader_ctx[CTX_ESR];
+		int shutdown = !reboot_after_return && end == 1;
 		reboot_after_return = 0;
-		ST->rt->reset_system(0 , 0, 0, NULL);
+		ST->rt->reset_system(shutdown ? 2 : 0, 0, 0, NULL);
 	}
 	return 1;
 }
