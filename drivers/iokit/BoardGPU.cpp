@@ -886,7 +886,7 @@ HakiosGPUUserClient::start(IOService * provider)
 
 		proc_name(pid, name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
-		fPoster = strstr(name, "Poster") != NULL;
+		fPoster = strnstr(name, "Poster", sizeof(name)) != NULL;
 		IOLockLock(gGPULock);
 		fTag = GPU_TAGS - 1;
 		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
