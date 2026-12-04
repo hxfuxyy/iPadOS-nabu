@@ -12,6 +12,7 @@ static thread_call_t gFlipCall;
 static uint64_t gFlipDeadline, gFlipLatched;
 static bool gFlipFailed;
 static bool gFlipRestoring;
+static bool gFlipPrepared;
 static unsigned gFlipDecisions;
 enum { kFlipCostLatch, kFlipCostProducer, kFlipCostClean, kFlipCostProgram, kFlipCostRestore, kFlipCostCount };
 static uint64_t gFlipCost[kFlipCostCount];
@@ -108,6 +109,7 @@ static bool flipWaitForLatch(void)
  * Keep all possible scanout readers held until boot scanout is proven. */
 static bool flipRestore(void)
 {
+    gFlipPrepared = false;
     if (!gFlipFront && !gFlipPending && !gFlipPrevious) return true;
     if (!gFlipRestoring) {
         if (gFlipPending && !flipWait()) return false;
@@ -178,9 +180,12 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
         handled = !flipRestoreTimed();
         goto out;
     }
-    if (!hakios_display_flip_prepare()) {
-        flipSay(3, "firmware route or display SMMU not supported; copy fallback");
-        handled = !flipRestoreTimed(); goto out;
+    if (!gFlipPrepared) {
+        if (!hakios_display_flip_prepare()) {
+            flipSay(3, "firmware route or display SMMU not supported; copy fallback");
+            handled = !flipRestoreTimed(); goto out;
+        }
+        gFlipPrepared = true;
     }
     presentDrain();
     if (pipeline && !gFlipCall) gFlipCall = thread_call_allocate(flipPoll, NULL);
@@ -219,6 +224,7 @@ extern "C" bool HakiosFBFlipPresent(MiniIOSurface *s, const uint8_t *panel, bool
     queued = hakios_display_flip_queue(pa);
     gFlipCost[kFlipCostProgram] += mach_absolute_time() - step;
     if (!queued) {
+        gFlipPrepared = false;
         flipDrop(s);
         flipSay(5, "address/flush preflight refused; no address written");
         handled = !flipRestoreTimed(); goto out;

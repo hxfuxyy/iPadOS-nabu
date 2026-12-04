@@ -8,6 +8,8 @@ static uint32_t flip_pipes, flip_ctl, flip_mask, flip_delta[8];
 static bool flip_known, flip_tried;
 static struct { uint32_t offset, value; } flip_snapshot[256];
 static unsigned flip_snapshot_count;
+static unsigned flip_snapshot_cursor;
+static uint32_t flip_ctl_intf_active;
 static uint32_t flip_expected[8];
 static uint32_t
 flip_watch(uint32_t offset)
@@ -231,6 +233,8 @@ flip_discover(void)
     bool proven = flip_smmu_prove(smmu, layout);
     flip_known = layout && proven;
     flip_pipes = pipes; flip_ctl = ctl; flip_mask = mask;
+    flip_snapshot_cursor = 0;
+    flip_ctl_intf_active = flip_known ? rd(flip_mdss + flip_ctl + DPU_CTL_INTF_ACTIVE) : 0;
     if (!valid)
         hakios_tl("fb_flip: unsupported register checks (1=pass): DPU 5.0=%d CTL=%d mixer=%d SSPP=%d INTF=%d\n",
             version_ok, ctl_ok, mixer_ok, pipe_ok, intf_ok);
@@ -275,10 +279,17 @@ bool
 hakios_display_flip_queue(uint64_t pa)
 {
     uint32_t addresses[8];
-    if (!flip_known || !flip_accessible() || !flip_smmu_unchanged() || rd(flip_mdss+flip_ctl+DPU_CTL_FLUSH)) return false;
+    if (!flip_known || !flip_accessible() || !flip_smmu_fast() || rd(flip_mdss+flip_ctl+DPU_CTL_FLUSH)) return false;
     if (flip_route != DPU_SMMU_BYPASS && pa != DPU_BOOT_FB && !flip_pool_address(pa)) return false;
-    for (unsigned k=0;k<flip_snapshot_count;k++)
+    if (rd(flip_mdss+flip_ctl+DPU_CTL_INTF_ACTIVE) != flip_ctl_intf_active) return false;
+    if (pa == DPU_BOOT_FB) {
+        for (unsigned k=0;k<flip_snapshot_count;k++)
+            if (rd(flip_mdss+flip_snapshot[k].offset) != flip_snapshot[k].value) return false;
+    } else if (flip_snapshot_count) {
+        unsigned k = flip_snapshot_cursor;
+        flip_snapshot_cursor = k + 1 < flip_snapshot_count ? k + 1 : 0;
         if (rd(flip_mdss+flip_snapshot[k].offset) != flip_snapshot[k].value) return false;
+    }
     for (unsigned p=0;p<8;p++) if ((flip_pipes & (1u<<p)) && !dpu_address(pa,flip_delta[p],&addresses[p])) return false;
     for (unsigned p=0;p<8;p++) if ((flip_pipes & (1u<<p)) &&
         rd(flip_mdss+dpu_sspp[p]+DPU_ADDR(0)) != flip_expected[p]) return false;

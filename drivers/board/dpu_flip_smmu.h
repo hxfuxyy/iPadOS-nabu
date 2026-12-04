@@ -29,6 +29,9 @@ static struct flip_context {
     uint64_t ttbr0, ttbr1, mair;
     uint32_t sctlr, tcr, tcr2, cbar, cba2r;
 } flip_ctx;
+static uint32_t flip_smmu_scr0;
+static struct { uint32_t slot, smr, s2cr; } flip_smr_saved[4];
+static unsigned flip_smr_saved_count;
 
 static uint64_t
 flip_rd64(vm_offset_t address)
@@ -56,6 +59,42 @@ static bool
 flip_smmu_unchanged(void)
 {
     if (flip_stream() != flip_route) return false;
+    if (flip_route == DPU_SMMU_BYPASS) return true;
+    struct flip_context now = flip_read_context(flip_route & 255);
+    return now.cbar == flip_ctx.cbar && now.cba2r == flip_ctx.cba2r &&
+        now.sctlr == flip_ctx.sctlr && now.tcr == flip_ctx.tcr && now.tcr2 == flip_ctx.tcr2 &&
+        now.ttbr0 == flip_ctx.ttbr0 && now.ttbr1 == flip_ctx.ttbr1 && now.mair == flip_ctx.mair;
+}
+
+static void
+flip_smmu_save_slots(void)
+{
+    flip_smmu_scr0 = rd(flip_smmu + SMMU_SCR0);
+    flip_smr_saved_count = 0;
+    unsigned n = rd(flip_smmu + SMMU_IDR0) & 0xff;
+    if (!n || n > 128) return;
+    for (unsigned i = 0; i < n && flip_smr_saved_count < 4; i++) {
+        uint32_t smr = rd(flip_smmu + SMMU_SMR(i));
+        if (!(smr & 0x80000000u)) continue;
+        unsigned mask = (smr >> 16) & 0x7fff;
+        if (!((smr ^ 0x800u) & ~(mask | 0x420u) & 0x7fff)) {
+            flip_smr_saved[flip_smr_saved_count].slot = i;
+            flip_smr_saved[flip_smr_saved_count].smr = smr;
+            flip_smr_saved[flip_smr_saved_count].s2cr = rd(flip_smmu + SMMU_S2CR(i));
+            flip_smr_saved_count++;
+        }
+    }
+}
+
+static bool
+flip_smmu_fast(void)
+{
+    if (rd(flip_smmu + SMMU_SCR0) != flip_smmu_scr0) return false;
+    for (unsigned i = 0; i < flip_smr_saved_count; i++) {
+        unsigned s = flip_smr_saved[i].slot;
+        if (rd(flip_smmu + SMMU_SMR(s)) != flip_smr_saved[i].smr ||
+            rd(flip_smmu + SMMU_S2CR(s)) != flip_smr_saved[i].s2cr) return false;
+    }
     if (flip_route == DPU_SMMU_BYPASS) return true;
     struct flip_context now = flip_read_context(flip_route & 255);
     return now.cbar == flip_ctx.cbar && now.cba2r == flip_ctx.cba2r &&
@@ -255,6 +294,7 @@ static bool
 flip_smmu_prove(uint32_t base, bool layout)
 {
     flip_route = flip_stream();
+    flip_smmu_save_slots();
     if (flip_route == DPU_SMMU_BYPASS) return true;
     if (flip_route == DPU_SMMU_UNKNOWN || (flip_route & 255) != 2) return false;
 
