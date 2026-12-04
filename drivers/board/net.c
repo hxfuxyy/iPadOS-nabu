@@ -33,6 +33,8 @@
 #include <sys/board/sta.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
+
+extern bool hakios_display_dark(void);
 #include <sys/systm.h>
 
 extern void HakiosWLANStart(const char *interface, const uint8_t *address);
@@ -345,9 +347,11 @@ net_thread(void *parameter, __unused wait_result_t result)
 		}
 
 		if (n->link->poll_fast_us) {
-			if (quiet) delay_for_interval(quiet < 100 ? n->link->poll_fast_us : 2000, NSEC_PER_USEC);
+			if (quiet) {
+				delay_for_interval(quiet < 100 ? n->link->poll_fast_us : (hakios_display_dark() ? 100000 : 2000), NSEC_PER_USEC);
+			}
 		} else {
-			delay_for_interval(quiet == 0 ? 200 : quiet < 100 ? 2000 : 10000, NSEC_PER_USEC);
+			delay_for_interval(quiet == 0 ? 200 : quiet < 100 ? 2000 : (hakios_display_dark() ? 100000 : 10000), NSEC_PER_USEC);
 		}
 	}
 }
