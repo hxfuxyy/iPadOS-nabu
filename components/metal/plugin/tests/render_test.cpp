@@ -3128,6 +3128,12 @@ TEST(runtime_profile_a640_recording_waits_for_a_stable_class) {
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
     r.queue->noteRecording(kind, 0, 56, 27, 27);
     CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
+    for (uint32_t i = 0; i < n; ++i) r.queue->noteRecording(kind, 0, 56, 1, 1, true);
+    CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
+    for (uint32_t i = 0; i < n; ++i) r.queue->noteRecording(kind, 0, 56, 1, 1, true, true);
+    CHECK_EQ(r.queue->recordingMode(kind, 0, 56), -1);
+    for (uint32_t i = 0; i < n; ++i) r.queue->noteRecording(kind, 0, 56, 60, 60, true, true);
+    CHECK_EQ(r.queue->recordingMode(kind, 0, 56), 1);
 }
 
 TEST(runtime_profile_a640_stable_passes_record_once_and_relearn) {
