@@ -17,13 +17,16 @@ clang 19 and clang 23, all pinned by version and checksum), downloads the `iPad1
 CDN, and builds XNU, the userland, the Metal driver, `root26-dsu.apfs`, `system27-ipad.apfs` and the boot images.
 It then checks that the packaged apps and firmware are present in the images.
 
-The system image is compressed with `zstd`; if it is larger than GitHub's 2 GB asset limit it is split into
-`system27-ipad.apfs.zst.part00`, `.part01`, …. Join and decompress before installing:
+The workflow compresses the system image with `zstd` and splits large archives into
+`system27-ipad.apfs.zst.part00`, `.part01`, and subsequent parts to fit GitHub's asset limit.
+`SHA256SUMS.txt` lists the image assets in order and records their SHA-256 hashes.
+The installer downloads, verifies, and assembles the image using this manifest.
 
 ```sh
-cat system27-ipad.apfs.zst.part* > system27-ipad.apfs.zst
-zstd -d system27-ipad.apfs.zst
+bash scripts/install-dsu.sh latest
 ```
+
+Pass the release tag or a local folder containing the manifest and image assets.
 
 `hakios-fast.img` is the same boot image with experimental GPU optimisations enabled; it may show visual
 glitches. Use `hakios.img` unless you are testing those options.
