@@ -327,6 +327,8 @@ enum { IPAD_VIDEO_FORMAT = 2 };
 #define PF_420V         0x34323076      /* '420v' */
 #define NABU_PREVIEW_WIDTH 2132
 #define NABU_PREVIEW_HEIGHT 1600
+#define NABU_VIDEO_WIDTH 1920
+#define NABU_VIDEO_HEIGHT 1080
 #define NABU_STILL_WIDTH 2080
 #define NABU_STILL_HEIGHT 1560
 #define NABU_VCM_MAX    608
@@ -353,7 +355,7 @@ output_info(int width, int height, int width_alignment)
 }
 
 static CFDictionaryRef
-format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
+format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ipad_video)
 {
 	CFMutableDictionaryRef f = (CFMutableDictionaryRef)new_dict(), outputs = (CFMutableDictionaryRef)new_dict();
 	CMVideoFormatDescriptionRef fd = NULL;
@@ -379,6 +381,24 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 		still_width = spec->high_quality_width;
 		still_height = spec->high_quality_height;
 	}
+#if defined(HAKIOS_CAMERA_IPAD9)
+	if (ipad_video) {
+		if (scaler_width > NABU_VIDEO_WIDTH) {
+			scaler_width = NABU_VIDEO_WIDTH;
+		}
+		if (scaler_height > NABU_VIDEO_HEIGHT) {
+			scaler_height = NABU_VIDEO_HEIGHT;
+		}
+		if (corrected_width > NABU_VIDEO_WIDTH) {
+			corrected_width = NABU_VIDEO_WIDTH;
+		}
+		if (corrected_height > NABU_VIDEO_HEIGHT) {
+			corrected_height = NABU_VIDEO_HEIGHT;
+		}
+	}
+#else
+	(void)ipad_video;
+#endif
 
 	CMVideoFormatDescriptionCreate(NULL, PF_420F, sensor_width, sensor_height, NULL, &fd);
 	if (fd != NULL) {
@@ -2165,7 +2185,12 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	int n = 0;
 
 	for (; n < FORMATS && camera->formats[n].width != 0; n++) {
-		f[n] = format(&camera->formats[n], false, camera->fov, nabu_rear && n == 0);
+#if defined(HAKIOS_CAMERA_IPAD9)
+		bool ipad_video = n == IPAD_VIDEO_FORMAT;
+#else
+		bool ipad_video = false;
+#endif
+		f[n] = format(&camera->formats[n], false, camera->fov, nabu_rear && n == 0, ipad_video);
 	}
 	s->formats = CFArrayCreate(NULL, (const void **)f, n, &kCFTypeArrayCallBacks);
 	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));

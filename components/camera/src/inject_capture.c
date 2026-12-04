@@ -656,12 +656,14 @@ typedef OSStatus (*session_set_fn)(CFTypeRef, CFStringRef, CFTypeRef);
 static void
 transfer_on_cpu(id self)
 {
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	static session_set_fn set;
 	static CFStringRef keys[2];
 	static bool looked, said;
-	static CFTypeRef done[8];
-	static unsigned done_count;
+	static CFTypeRef done[16];
+	static unsigned done_count, done_next;
 
+	pthread_mutex_lock(&lock);
 	if (!looked) {
 		looked = true;
 		set = (session_set_fn)dlsym(RTLD_DEFAULT, "VTSessionSetProperty");
@@ -671,6 +673,7 @@ transfer_on_cpu(id self)
 		keys[1] = hw != NULL ? *hw : CFSTR("EnableHardwareAcceleratedTransfer");
 	}
 	if (set == NULL) {
+		pthread_mutex_unlock(&lock);
 		return;
 	}
 	for (Class cls = object_getClass(self); cls != Nil && cls != objc_getClass("BWNode"); cls = class_getSuperclass(cls)) {
@@ -699,14 +702,18 @@ transfer_on_cpu(id self)
 			OSStatus gpu = set(session, keys[0], kCFBooleanFalse);
 			OSStatus hw = set(session, keys[1], kCFBooleanFalse);
 
-			done[done_count % 8] = session;
-			done_count = done_count < 8 ? done_count + 1 : 8;
+			done[done_next] = session;
+			done_next = (done_next + 1) % (sizeof(done) / sizeof(done[0]));
+			if (done_count < sizeof(done) / sizeof(done[0])) {
+				done_count++;
+			}
 			say("hakios: cameracaptured: %s %s (%s): GPU transfer off %d, hardware transfer off %d\n", class_getName(cls),
 			    name ? name : "?", type, (int)gpu, (int)hw);
 		}
 		free(ivars);
 	}
 	said = true;
+	pthread_mutex_unlock(&lock);
 }
 
 static void
@@ -734,8 +741,28 @@ static int stitcher_rotation = -1;
 static void
 stitcher_set_rotation(id self, SEL sel, int degrees)
 {
-	stitcher_rotation = degrees;
+	__atomic_store_n(&stitcher_rotation, degrees, __ATOMIC_RELAXED);
 	original_stitcher_rotation(self, sel, degrees);
+}
+
+static bool
+is_preview_transfer_node(id self, char *name_buf, size_t name_buf_size)
+{
+	SEL name_sel = sel_registerName("name");
+
+	name_buf[0] = '\0';
+	if (!class_respondsToSelector(object_getClass(self), name_sel)) {
+		return true;
+	}
+	CFStringRef name = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(self, name_sel);
+
+	if (name == NULL || CFGetTypeID(name) != CFStringGetTypeID()) {
+		return true;
+	}
+	if (!CFStringGetCString(name, name_buf, (CFIndex)name_buf_size, kCFStringEncodingUTF8) || name_buf[0] == '\0') {
+		return true;
+	}
+	return strstr(name_buf, "Preview") != NULL || strstr(name_buf, "preview") != NULL;
 }
 
 static void
@@ -749,15 +776,24 @@ set_crop_mode(id self, SEL sel, int mode)
 	}
 	original_set_crop_mode(self, sel, mode == 1 ? 0 : mode);
 	if (mode == 1) {
+		char node_name[128];
+
+		if (!is_preview_transfer_node(self, node_name, sizeof(node_name))) {
+			say("hakios: cameracaptured: %s keeps its rotation (not preview)\n", node_name);
+			return;
+		}
 		SEL rotate = sel_registerName("setRotationDegrees:");
-		int degrees = stitcher_rotation >= 0 ? stitcher_rotation : 90;
+		int rot = __atomic_load_n(&stitcher_rotation, __ATOMIC_RELAXED);
+		int degrees = rot >= 0 ? rot : 90;
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
 			((void (*)(id, SEL, int))objc_msgSend)(self, rotate, degrees);
-			say("hakios: cameracaptured: the Preview Scaler turns the camera's buffer by %d degrees (the stitcher's, which is "
-			    "passed by%s)\n", degrees, stitcher_rotation >= 0 ? "" : "; none given yet: 90");
+			say("hakios: cameracaptured: %s turns the camera's buffer by %d degrees (the stitcher's, which is "
+			    "passed by%s)\n", node_name[0] ? node_name : "the Preview Scaler", degrees,
+			    rot >= 0 ? "" : "; none given yet: 90");
 		} else {
-			say("hakios: cameracaptured: the Preview Scaler has no setRotationDegrees: the preview stays unturned\n");
+			say("hakios: cameracaptured: %s has no setRotationDegrees: the preview stays unturned\n",
+			    node_name[0] ? node_name : "the Preview Scaler");
 		}
 	}
 }
