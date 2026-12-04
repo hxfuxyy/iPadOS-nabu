@@ -426,7 +426,7 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still)
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
-#define MOVING_POOL_LIMIT 5
+#define MOVING_POOL_LIMIT 10
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
@@ -1130,6 +1130,9 @@ output_buffer(struct stream *s, struct output *out, bool still)
 		out->pool = (CVPixelBufferPoolRef)value;
 	}
 	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
+	if (status == kCVReturnWouldExceedAllocationThreshold) {
+		status = CVPixelBufferPoolCreatePixelBuffer(NULL, out->pool, &pb);
+	}
 	if (status != kCVReturnSuccess) {
 		if (out->refused++ % 120 == 0) {
 			say("%s %s: pool acquisition %d (limit=%d, refused=%llu)", s->camera->name, out->name,
