@@ -4,16 +4,16 @@ Build on Linux with Python 3.11+, standard C build tools, clang 19 or newer, GNU
 
 Work from the repository root. Prepare the [UEFI inputs](../arch/arm64/boot/uefi/README.md) under `firmware/nabu/uefi/` and put your [GPU and DSP firmware](../darwin/README.md) in `firmware/nabu/fw/`.
 
-## Automatic IPSW download and unified build
+## Unified build
 
-You do not store any Apple files in this repository. Use the unified helper script to fetch the official `iPad12,1` (24B119) IPSW directly from Apple's CDN and build everything locally:
+No Apple files are stored in this repository. `scripts/build-all.sh` downloads the official `iPad12,1` (24B119) IPSW from Apple's CDN and builds everything locally:
 
 ```bash
 export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
 bash scripts/build-all.sh --all
 ```
 
-Or download only the IPSW:
+`bash scripts/build-all.sh --help` lists the individual steps (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` to include Procursus, Sileo and TrollStore, and the environment variables it reads. The outputs are `build/system27-ipad.apfs` and `build/hakios.img`. To download only the IPSW:
 
 ```bash
 bash darwin/tools/fetch-ipsw.sh ../ios27
@@ -64,4 +64,4 @@ python3 darwin/tools/mk-hakios-img.py \
   --root "$IOS/root26-dsu.apfs" -o build/hakios.img
 ```
 
-Reuse the same identity seed for that tablet on subsequent builds. Install the generated `build/system27-ipad.apfs` as DSU via `bash scripts/install-dsu.sh`, then boot `build/hakios.img` using `bash scripts/boot.sh` or the [quick start](../README.md#quick-start).
+Reuse the same identity seed for that tablet on subsequent builds. Install the generated `build/system27-ipad.apfs` as DSU via `bash scripts/install-dsu.sh`, then boot `build/hakios.img` with `bash scripts/boot.sh` (see [Booting HakiOS on Nabu](booting-nabu.md)). The `WALLPAPER` variable selects the [first-boot wallpaper](ipados27-wallpaper.md).

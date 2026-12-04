@@ -1,92 +1,95 @@
 # Booting HakiOS on Nabu
 
-Use an unlocked Xiaomi Pad 5 (`nabu`) with rooted Android and DSU support.
-Install the HakiOS system image once using HakiOS Installer. If the DSU is
-already installed, keep it and skip installation. For each session, use
-**Reboot to fastboot** in the installer and run `fastboot boot hakios.img` from
-a computer. A normal restart returns to Android. There is currently no
-tablet-only setup that meets that return requirement.
+HakiOS is installed once as an Android Dynamic System Update (DSU) and then started from a computer with
+`fastboot boot` for every session. Android stays installed; a normal restart returns to it.
 
-## Nabu boot layout
+## Requirements
 
-The saved Android partition listing and XNU device log show the following
-layout on the project tablet. Check the actual tablet before drawing conclusions
-about another firmware or ROM.
+- Xiaomi Pad 5 (`nabu`) with an unlocked bootloader and rooted Android 11 or newer (Magisk) that supports DSU.
+- A computer with `fastboot` and `adb` (Android SDK Platform-Tools).
+- A system image (`system27-ipad.apfs`) and the matching `hakios.img`, from the project's releases or a
+  [local build](building.md).
+
+## Install the system image
+
+**On the tablet, with HakiOS Installer** (`hakios-installer.apk`):
+
+1. Install the app and grant it root. It refuses devices other than `nabu`.
+2. Select `system27-ipad.apfs` (a raw image, or a ZIP described in the
+   [installer README](../tools/android/hakios-installer/README.md)). Release images are `zstd`-compressed;
+   decompress them on a computer first.
+3. Choose the size of the iPadOS data partition (16 GiB by default; at least 5 GiB stays free for Android) and
+   confirm. Replacing an existing HakiOS DSU erases its iPadOS data.
+
+**From a computer**, with the tablet in Android and root available to `adb`:
+
+```sh
+bash scripts/install-dsu.sh system27-ipad.apfs
+```
+
+The script replaces any existing DSU and creates a 2 GiB data partition; use the installer to choose another
+size. The DSU only needs to be reinstalled when a new release changes the system image.
+
+## Boot
+
+1. Put the tablet in fastboot: tap **Reboot to fastboot** in the installer, or run `adb reboot bootloader`.
+2. On the computer:
+
+   ```sh
+   fastboot boot hakios.img
+   ```
+
+   `bash scripts/boot.sh [hakios.img]` does both steps: it reboots from Android if `adb` sees the tablet, waits
+   for fastboot and boots the image.
+
+The image is loaded into RAM; no partition is flashed. Always use the `hakios.img` built together with the
+installed system image.
+
+To leave HakiOS, restart the tablet. `bash scripts/logs.sh --reboot` restarts cleanly from the computer after
+syncing the data volume, and `bash scripts/logs.sh --log` saves the kernel and loader log.
+
+## How the boot works
+
+ABL, the Qualcomm bootloader, starts the downloaded Android-format image from memory. That image carries BootShim,
+the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware and the payload. BootShim places the payload in
+RAM, Mu-Silicium starts `loader.efi`, and the [loader](../arch/arm64/boot/README.md) starts XNU. The kernel mounts
+the iPadOS system from the DSU's `system_gsi` partition and its data volume from `userdata_gsi`
+(see [DSU data volume](dsudata.md)).
+
+The partitions on a stock Nabu layout:
 
 | Partitions | Role |
 | --- | --- |
 | `abl_a`, `abl_b` | Qualcomm Android Boot Loader copies |
-| `boot_a`, `boot_b` | Android slot boot images. The saved listing maps them to `sde14` and `sde37`. |
-| `vendor_boot_a/b`, `dtbo_a/b`, `vbmeta_a/b` | Slot-specific vendor boot resources, device tree overlays, and verified boot metadata |
-| `super`, `userdata`, `misc` | Android logical partition container, shared data (including the DSU files), and boot/recovery messages |
-| `recovery`, `recovery_a/b`, `esp` | Absent from the saved layout |
+| `boot_a`, `boot_b` | Android slot boot images |
+| `vendor_boot_a/b`, `dtbo_a/b`, `vbmeta_a/b` | Slot-specific vendor boot resources, device tree overlays and verified boot metadata |
+| `super`, `userdata`, `misc` | Android's logical partition container, shared data (including the DSU files), and boot/recovery messages |
+| `recovery`, `esp` | Absent; recovery uses the Android boot chain, including `vendor_boot` on some ROMs ([AxionAOSP Nabu notes](https://github.com/AxionAOSP/official_devices/blob/main/Wiki/nabu.md)) |
 
-Nabu recovery can use the Android boot chain, including `vendor_boot` on
-AxionAOSP. [AxionAOSP Nabu installation](https://github.com/AxionAOSP/official_devices/blob/main/Wiki/nabu.md)
+**Check tablet-only boot** in the installer reports the current slot, boot and vendor-boot partitions, recovery
+names and AVB state without rebooting. An unlocked device normally reports AVB state `orange`.
 
-## Startup options
+## Why a computer is still needed
 
-**Keep the RAM boot.** ABL starts the downloaded Android-format image from
-memory. That image carries BootShim, HakiOS's Mu-Silicium firmware, and the
-payload. BootShim places the payload in RAM and Mu-Silicium starts
-`loader.efi`, which starts XNU. XNU uses the existing DSU storage. Android
-applies its own DSU mappings in first-stage init, after ABL has already selected
-and loaded the boot image. Placing an EFI file or boot image inside the DSU
-does not give ABL a way to execute it. [Android DSU boot sequence](https://source.android.com/docs/core/ota/dynamic-system-updates#multiple-partition-dsu-in-zip-file)
+There is no tablet-only boot yet, because every option found so far puts Android's ability to start at risk:
 
-**Flashing an inactive slot risks a soft brick.** `boot_b` is Android's slot
-B and can be the running slot or an OTA target. A/B slot activation persists.
-ABL can retry the selected slot before falling back, and fallback depends on
-the other slot being bootable and marked successful. A hang or rejection may
-leave the owner in fastboot or recovery. A reset from HakiOS does not restore
-Android slot selection. [Android bootloader slot rules](https://source.android.com/docs/core/architecture/bootloader/updating)
+- **The DSU cannot hold a bootable image.** Android applies its DSU mappings in first-stage init, after ABL has
+  already chosen and loaded the boot image, so an EFI file or boot image inside the DSU is never executed by ABL.
+  ([Android DSU boot sequence](https://source.android.com/docs/core/ota/dynamic-system-updates#multiple-partition-dsu-in-zip-file))
+- **Flashing the inactive slot risks a soft brick.** `boot_b` may be the running slot or an OTA target, slot
+  activation persists, and fallback depends on the other slot being bootable and marked successful. A reset from
+  HakiOS does not restore Android's slot selection.
+  ([Android bootloader slot rules](https://source.android.com/docs/core/architecture/bootloader/updating))
+- **RAM and partition boots differ.** `hakios.img` uses boot header v1, while Android's `boot_a` uses v3, and a
+  partition boot may depend on matching vendor boot, DT overlay and AVB metadata.
+  ([Android Verified Boot](https://android.googlesource.com/platform/external/avb/+/refs/heads/main/README.md#recommended-bootflow))
+- **Recovery and EFI storage give no one-shot entry.** Reusing `vendor_boot` could break Android startup and
+  recovery for that slot, and a bare EFI file still needs firmware that will load it.
 
-**Downloaded and flashed images have different boot requirements.** The local
-`hakios.img` sample uses Android boot header v1. The saved Android `boot_a`
-image uses v3. ABL's partition boot can depend on matching vendor boot
-resources, DT overlays, and AVB metadata. AVB permits some verification
-errors while unlocked, but image parsing and device-specific load requirements
-still apply. The successful RAM boot does not establish that this ABL build
-can start the same bytes from a partition. [Android Verified Boot](https://android.googlesource.com/platform/external/avb/+/refs/heads/main/README.md#recommended-bootflow)
-
-**Recovery and EFI storage do not supply a stock one-shot entry.** A recovery
-request targets Android's configured recovery chain. Reusing `vendor_boot`
-could break both Android startup and recovery for that slot. `loader.efi` is
-an application for the Mu-Silicium environment in the HakiOS image. A new EFI
-partition or a bare EFI file still needs firmware that will load it. Installing
-that firmware to an Android slot reintroduces the slot and recovery risks.
-
-## A tablet-only design to validate
-
-Prefer an in-memory handoff from a compatible Android kernel. This avoids
-persistent boot selection and gives the next ordinary reset the existing Android
-boot path even if HakiOS never starts. The previously tested
-`4.14.336_bk-Kernel_17.0-Panz` kernel has `CONFIG_KEXEC` disabled. Root or a
-different `CONFIG_KEXEC` result alone cannot establish handoff compatibility.
-The Android boot container is input to ABL. A kernel handoff would need to
-validate the DSU/image pair, supply the decompressed BootShim and matching FDT
-at the required addresses, quiesce Android storage and device state, and
-establish a working reset path. Leave boot slots, verified boot metadata, GPT,
-and recovery out of that design.
-
-Before enabling a launch action, demonstrate the handoff on the exact target
-kernel and firmware with an already recoverable test setup. Exercise a missing
-or mismatched DSU, a bad boot package, an early handoff failure, a HakiOS hang,
-and a normal HakiOS reboot. In each case verify a normal reset reaches the
-same Android slot and Android data, and that recovery still starts. The
-existing `--reset-on-return` packer option can test a cold reset after XNU
-returns via RAM boot. It cannot start HakiOS from Android or recover an early
-hang by itself.
-
-## Owner verification
-
-1. Install the updated installer APK and grant root. Reuse the existing HakiOS
-   DSU if present.
-2. Open **Check tablet-only boot** and copy the report. On the saved layout
-   expect `_a` or `_b`, both boot and vendor boot partitions visible, and
-   all three recovery names listed as `not-visible`. An unlocked device
-   normally reports AVB state `orange`. Treat `unknown` as missing evidence.
-   Verify that opening and copying the report leaves Android running.
-3. With the matching `hakios.img` on a computer, perform the usual RAM boot.
-   Confirm HakiOS opens the installed system, then restart normally and confirm
-   Android returns with the same slot and that the installer still sees the DSU.
+The preferred design is an in-memory handoff from a compatible Android kernel (kexec), leaving boot slots,
+verified boot metadata, GPT and recovery untouched, so the next ordinary reset always reaches Android. It would
+need to validate the DSU and image pair, place the decompressed BootShim and matching FDT at the required
+addresses, quiesce Android's storage and devices, and keep a working reset path. Kernels tested so far have
+`CONFIG_KEXEC` disabled. Before such a launcher is enabled it must be shown, on the exact kernel and firmware,
+that a missing or mismatched DSU, a bad boot package, an early handoff failure, a HakiOS hang and a normal HakiOS
+reboot all return to the same Android slot and data, with recovery still working.

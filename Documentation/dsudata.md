@@ -1,182 +1,79 @@
-# Confined DSU data block device (experimental)
+# DSU data volume
 
-`dsudata=1` with `ufs=2` exposes `/dev/ufs_dsudata` and `/dev/rufs_dsudata`.
-Default off. This is a block device only: no formatting, filesystem mount,
-`/private/var` migration, or installer modification is included.
+Android's DSU installation creates two dynamic partitions in `userdata`: `system_gsi`, which holds the iPadOS
+system image, and `userdata_gsi`, sized in HakiOS Installer. HakiOS keeps its `/private/var` on `userdata_gsi`
+as an HFS+ volume, so user data survives reboots. Android's own data is never written.
 
-Read-only discovery needs no write arguments. Writes require **all three**:
-`dsudata=1 ufs_write=1 dsudata_id=64_LOWERCASE_HEX_DIGITS` in the loader's
-command line, and `dsudata=1 ufs_write=1` on the kernel command line.
-The loader and kernel must both understand ABI 4. ABI 3 remains the default
-when the feature is off; the kernel can still use ABI 3 for existing devices.
-The existing darwin archive capability/claim is separate and unchanged.
+The loader owns the storage controller. The kernel reaches the data partition through the loader's mailbox
+(`ufs=2`), and the loader checks every request against the validated partition map.
 
-The identity must come from the **installer-selected active slot's**
-`/metadata/gsi/dsu/SLOT/lp_metadata`, verified against gsid's active slot and
-installation. Do not authorize an identity merely copied from a raw scan log:
-identical stale exports are not evidence of current ownership. Run
-`python3 tools/dsudata-lp-id.py ACTIVE_SLOT_LP_METADATA` on the exported file.
-This hashes exactly geometry block + header + tables (excluding file-tail
-padding), the same prefix as the loader. Check both sizes and every physical
-extent against the current installer/gsid mapping before passing the identity.
-Discard the argument after DSU wipe/reinstall/resize; obtain fresh evidence.
-The helper checks hashes/bounds for inspection; the loader independently
-performs complete validation and physical-device/overlap checks every boot.
+## Modes
 
-With the feature enabled, strict discovery accepts supported LP 10.0–10.2
-export files with authenticated geometry/header/tables, one physical device
-named userdata with exact firmware size, 4096-byte logical blocks, linear
-source 0 extents, and no physical overlap. It checks all partitions, not just
-the two named maps: names, descriptor shapes/ranges, group limits, extent
-ownership, alignment, checked sizes, duplicate names, and complete-copy
-agreement. Geometry limits: metadata <=128 KiB, slots 1–3; <=4096 total
-extents. Unsupported layouts/flags fail closed. A missing data partition can
-leave the validated system device readable. Malformed candidates are logged and
-skipped; they cannot veto a valid map. Candidate maps are private; publication
-happens after the entire scan, only if at least one valid map exists and all
-valid system/data maps agree (including every extent). Different export hashes
-with identical maps are duplicates; the first export identity is retained and
-logged, and the existing identity gate still controls writes. LP exports have
-no generation counter: neither disk offset nor scan order proves recency, so
-two valid conflicting maps are refused. Rebuilt every boot.
-The established system-only parser/discovery remains in `dsu_legacy.c` for
-feature-off boots and existing OEM system commands; it cannot grant data I/O.
+| Boot arguments | Behaviour |
+| --- | --- |
+| `dsudata=auto ufs_write=1 hfs=1` (packaged default) | The loader validates the active DSU's map, prepares an HFS+ volume on `userdata_gsi` if needed, and allows writes inside it. Init mounts it on `/private/var`. |
+| `dsudata=1` | Exposes `userdata_gsi` read-only as `/dev/ufs_dsudata` and `/dev/rufs_dsudata`. |
+| `dsudata=1 ufs_write=1 dsudata_id=HASH` | As above, writable only if `HASH` matches the SHA-256 identity of the active slot's LP metadata. |
+| `dsudata` absent or `0` | No data device; `/private/var` stays in RAM. |
 
-All data requests use the loader mailbox, including reads. Native UFS is
-disabled for the whole feature-enabled run, even if requested, and its runtime
-sysctl cannot turn it back on. No raw userdata capability is exported.
-Bounds are checked before a write begins, and every map piece is preflighted.
-Each write piece must flush and read back correctly before success. A failed
-write/flush/readback reports failure; it may already have changed earlier
-pieces, but never reports the whole request as successful. Explicit cache
-synchronization is serialized through the mailbox and propagates firmware
-flush errors. A write outside the data map is refused and logged.
+`darwin/tools/mk-hakios-img.py` adds the packaged defaults to `hakios.img`. To compute the identity for the
+explicit mode, export the active slot's metadata from rooted Android and hash it:
 
-The kernel supports 512-byte logical blocks with serialized 4096-byte RMW for
-partial writes. Raw write offset/length must be multiples of 512; raw reads
-can use arbitrary byte ranges. Full write requests crossing EOF are rejected
-before any I/O. Strategy buffers use buf_map/buf_unmap, complete once, and
-report errors/residuals. Writes currently issue one 4096-byte mailbox request
-at a time, with flush/readback; this favors validation over throughput.
+```sh
+adb shell su -c 'gsi_tool status'
+adb exec-out su -c 'cat /metadata/gsi/dsu/SLOT/lp_metadata' > lp_metadata
+python3 tools/dsudata-lp-id.py lp_metadata
+```
 
-## Offline checks
+The identity changes whenever the DSU is wiped, reinstalled or resized.
 
-From the worktree, run:
+## Partition map validation
+
+The loader rebuilds the map on every boot and fails closed:
+
+- It accepts LP metadata versions 10.0–10.2 with verified geometry, header and table checksums; one physical
+  device named `userdata` of the exact firmware size; 4096-byte logical blocks; linear extents; at most
+  128 KiB of metadata, 1–3 slots and 4096 extents.
+- Every partition is checked, not only the two it uses: names, descriptor ranges, group limits, extent
+  alignment and overlap, duplicate names, and agreement between metadata copies.
+- Malformed candidates are logged and skipped. The map is published only after the whole scan, if at least
+  one valid map exists and all valid maps agree. LP exports have no generation counter, so two valid
+  conflicting maps are refused.
+- Without the feature, the older system-only parser in `arch/arm64/boot/src/dsu_legacy.c` is used, and it
+  cannot grant data access.
+
+## I/O rules
+
+- All data requests, reads included, go through the loader mailbox. The kernel's native UFS driver is
+  disabled for the whole run and cannot be re-enabled at run time. No raw `userdata` access is exported.
+- Bounds are checked before a write starts, and writes outside the data map are refused and logged.
+- Each written piece is flushed and read back before the write is reported as successful. A failed write,
+  flush or readback is reported as a failure even if earlier pieces were already written.
+- Cache-synchronisation requests (`DKIOCSYNCHRONIZECACHE`) are serialised through the mailbox and return
+  firmware flush errors.
+- The kernel device uses 512-byte logical blocks with serialised 4096-byte read-modify-write for partial
+  writes. Raw writes must be multiples of 512 bytes; writes crossing the end are rejected before any I/O.
+  Writes go one 4096-byte request at a time, which favours verification over throughput.
+
+The HFS+ side (fsck-lite, mount policy) is described in [components/hfs](../components/hfs/README.md).
+
+## Host checks
 
 ```sh
 XNU_TREE=$XNU_SRC bash workbench/dsudata-check.sh
 ```
 
-This runs the real parser, map helpers, mailbox dispatcher and kernel driver
-under ASan/UBSan. It then
-compiles the complete loader C translation unit for AArch64 UEFI with warnings
-as errors, and checks the modified kernel driver against existing XNU headers
-for arm64 syntax/types/formats. It neither assembles nor links XNU and does not
-update the shared tree. All scratch files are inside the worktree and removed.
-LeakSanitizer is disabled for the sandbox's ptrace limitation.
+This runs the real LP parser, map helpers, mailbox dispatcher and kernel driver under ASan and UBSan, compiles
+the whole loader for AArch64 UEFI with warnings as errors, and checks the kernel driver against the XNU headers.
+It does not link XNU or touch a device.
 
-## Owner's tablet acceptance, in order
+## Checking on a tablet
 
-These are future checks, not performed by the implementation agent.
-First save Android `gsi_tool status`, identify the current gsid slot using the
-installer/gsid records, and export that slot's lp_metadata read-only. Example
-commands for the owner, with `SLOT` replaced by the evidenced active slot:
+1. Boot once with `dsudata=1` and **without** `ufs_write`. The loader log should show the `system_gsi` and
+   `userdata_gsi` sizes and `dsudata: ... writable=0`, and the kernel log `native UFS disabled`. Compare the
+   reported size with the size chosen in the installer.
+2. Check that `/dev/rufs_dsudata` reads its first and last blocks and refuses writes.
+3. Writable modes should log `writable=1` on both the loader and kernel lines. Messages containing `REFUSED`,
+   `read back DIFFERENT` or `failed ... status` indicate a problem.
 
-```sh
-adb shell su -c 'gsi_tool status'
-adb exec-out su -c 'cat /metadata/gsi/dsu/SLOT/lp_metadata' > /tmp/nabu-active-lp_metadata
-python3 tools/dsudata-lp-id.py /tmp/nabu-active-lp_metadata
-```
-
-Also compare the mapping with Android's current `userdata_gsi` device-mapper
-map/size and the installer-selected size; `gsi_tool status` alone does not
-supply extent evidence. The 16 GiB selection should report **17179869184 bytes**,
-4194304 blocks of 4096. If the installer used decimal GB, use its actual byte
-count instead; do not infer writable bounds from the UI label.
-
-Integrate the worktree's changes and rebuild both kernel and loader using the
-owner's existing build environment. An ordinary loader build is:
-
-```sh
-IDENTITY="$IOS/DeviceTree.bin" bash arch/arm64/boot/build.sh
-```
-
-Use the existing iPad loader identity override if that environment has one.
-After integrating changes in the owner's main checkout and coordinating sole
-access to the shared XNU build tree, the owner (not this worktree agent) can run:
-
-```sh
-# Owner only, in the integrated main checkout, using the staged toolchain.
-THEOS=$THEOS XNU_SRC=$XNU_SRC XNUDEPS=$XNUDEPS TOOLCHAIN=cctools bash kernel/build.sh -j12
-IDENTITY=$IDENTITY bash arch/arm64/boot/build.sh
-(cd arch/arm64/boot && python3 mkpayload.py -o $WORK/usb.payload --usb loader.efi=loader.efi && python3 mkboot.py --board nabu -p $WORK/usb.payload -o $WORK/nabu-loader-usb.img)
-```
-
-The offline check deliberately does not build/link XNU. No new kernel source
-files were added; the loader includes its new files directly. Do not update
-the shared tree from a stale parallel checkout.
-
-The usual owner
-run command (with their rebuilt loader/kernel artifacts selected) is:
-
-```sh
-NOSYS=1 RET=3600 ROOT="$IOS/root26-dsu.apfs" ~/nabu-tb/tools-local/run-ipad.sh dsudata-ro buttons=1 cpufreq=1 ufs=2 battery=1 fb_hz=120 backlight=2 thermal=1 gpu=1 metal=1 camtl=1 gpu_present=1 fb_double=0 dsudata=1 ufs_native=0
-```
-
-Do the first boot read-only, with **no ufs_write**. In live.log require:
-`dsu: system_gsi ...; userdata_gsi 17179869184 bytes, ...; dsudata_id=...`,
-`dsudata: ... writable=0`, and
-`ufs: dsudata: ... writable=0; native UFS disabled`.
-Compare the complete map/identity to the authoritative export. Verify the two
-device nodes exist, raw first/last-block reads work, and FWRITE is refused.
-Check the system still boots. With `dsudata` absent, expect no data nodes and
-the prior system/archive behavior. Each geometry-magic candidate logs its
-metadata offset, geometry/header fields, checksum results, bounded partition
-names/sizes, and selection or rejection reason. Rejections include the failed
-check, relative/absolute offsets and values. A malformed candidate prints
-`skipped WHY:` and scanning continues. Only `no valid LP map` or
-`conflicting complete LP maps` prevents publication after a readable scan.
-Missing or wrong identity must keep writable=0.
-
-Only after the comparison, repeat the run command changing the name to
-`dsudata-rw` and appending `ufs_write=1 dsudata_id=VERIFIED_HASH`.
-Require writable=1 on BOTH loader and kernel lines and native UFS still off.
-No automatic write probe runs on boot.
-
-On the tablet, unmounted data only, as root, use the **confirmed** byte count:
-
-```sh
-bytes=17179869184
-last=$((bytes / 4096 - 1))
-dd if=/dev/rufs_dsudata of=/tmp/dsudata-tail.saved bs=4096 skip="$last" count=1
-# Verify the saved file is exactly 4096 bytes before continuing.
-wc -c /tmp/dsudata-tail.saved
-dd if=/dev/urandom of=/tmp/dsudata-tail.pattern bs=4096 count=1
-dd if=/tmp/dsudata-tail.pattern of=/dev/rufs_dsudata bs=4096 seek="$last" count=1 conv=notrunc
-dd if=/dev/rufs_dsudata of=/tmp/dsudata-tail.readback bs=4096 skip="$last" count=1
-cmp /tmp/dsudata-tail.pattern /tmp/dsudata-tail.readback
-dd if=/tmp/dsudata-tail.saved of=/dev/rufs_dsudata bs=4096 seek="$last" count=1 conv=notrunc
-```
-
-Each successful loader write already flushes and verifies its physical piece.
-Repeat via the block node while unmounted, check adjacent unchanged blocks,
-then restore the saved tail and verify the restoration through the raw node.
-
-```sh
-dd if=/tmp/dsudata-tail.pattern of=/dev/ufs_dsudata bs=4096 seek="$last" count=1 conv=notrunc
-dd if=/dev/rufs_dsudata of=/tmp/dsudata-tail.readback bs=4096 skip="$last" count=1
-cmp /tmp/dsudata-tail.pattern /tmp/dsudata-tail.readback
-dd if=/tmp/dsudata-tail.saved of=/dev/rufs_dsudata bs=4096 seek="$last" count=1 conv=notrunc
-dd if=/dev/rufs_dsudata of=/tmp/dsudata-tail.restored bs=4096 skip="$last" count=1
-cmp /tmp/dsudata-tail.saved /tmp/dsudata-tail.restored
-```
-
-Exercise DKIOCSYNCHRONIZECACHE/DKIOCSYNCHRONIZE via an ioctl-capable diagnostic;
-plain sync is not evidence that the ioctl reached this driver. Over-end raw
-and block writes must fail without modifying the saved tail. Check live.log
-for `REFUSED`, `failed ... status`, `read back DIFFERENT`, or
-`failed or did not read back`; none are expected on successful in-range I/O.
-A forced firmware flush failure is host-tested; hardware fault injection is
-still unverified. Compare hashes of system and physical neighbors using the
-owner's read-only Android tooling after the test; never test writes to Android
-or system devices. No HFS or persistence claim is made by these checks.
+Never test writes against Android or system partitions.

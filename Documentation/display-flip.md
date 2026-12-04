@@ -1,12 +1,12 @@
-# Experimental Nabu DPU page flip
+# Nabu DPU page flips
 
-`fb_flip=1` enables an experimental direct scanout path for the existing
-1600×2560, BGRA, stride-6400, single full-panel swap. `fb_flip=0` is the default.
+`fb_flip=1` enables direct scanout for the 1600×2560, BGRA, stride-6400, single full-panel swap. The packaged
+Nabu image sets it (with `fb_flip_map=1`); without it the kernel keeps the copy path.
 There is no GPU copy for accepted flips. A refused flip tries the existing A640
 copy even if `gpu_present` was not set; CPU composition remains the last fallback
 for unsupported layers, scaling, recording, dimming or an unavailable GPU.
 
-The tablet discovery log shows SSPP0/1 and LM0/1 on CTL0, with INTF1/2
+The tablet's display discovery shows SSPP0/1 and LM0/1 on CTL0, with INTF1/2
 active and MDP fetches translated through apps-SMMU CB2. The CB2 walker and
 identity mapping path have been checked on the host. Panel timing is unchanged.
 
@@ -20,9 +20,8 @@ Register definitions refer to Linux v6.12:
 - [SM8150 catalogue](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_5_0_sm8150.h): DPU 5.0 block layout.
 - [arm-smmu.h](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/arm/arm-smmu/arm-smmu.h): SMR/S2CR and global control semantics.
 
-These are offline source references; no network fetch was made. Block bases and
-SID/mask were cross-checked against the existing host's saved Nabu Android tree
-(`the tablet’s local vendor device tree`, `mdss_mdp` and `apps_smmu`).
+Block bases and SID/mask were cross-checked against the Nabu Android vendor device tree (`mdss_mdp` and
+`apps_smmu`).
 The repository's [soc.dtsi](../devices/nabu/soc.dtsi) supplies INTF1, the
 display clocks, MDSS and the apps SMMU base. Nabu uses dual-DSI video scanout
 and omits the `display-scan` feature. Flip discovery checks the display clocks
@@ -143,7 +142,7 @@ copy fallback; there is no unsafe timeout release. Normal composition fallback
 and display-power callbacks restore/drain before proceeding. The framebuffer
 serializes flip/restore operations with its existing display mutex.
 
-## Host validation and remaining device checks
+## Host tests and hardware checks
 
 `python3 workbench/fb_flip_test.py` compiles the production register/discovery
 code with fake MMIO and the production lifetime code with fake GPU fences.
@@ -159,10 +158,7 @@ that timeout and the GPU-copy reader exemption cannot bypass a DPU reader.
 `workbench/run.sh` includes this test. Existing GPU-copy, framebuffer alpha,
 sleep/wake display-link and boot-argument tests remain applicable.
 
-Before treating flips as working on hardware, inspect `display_probe=1` output
-and the once-only `fb_flip:` decisions. Confirm active CTL/mixer/pipe identity,
-source format/window and physical fetch addresses, display SMMU translations, both
-counters advancing, FLUSH consumption at vblank, absence of SMMU faults/tearing,
-rotation through at least three surfaces, unsupported-swap restore, idle reuse,
-sleep/wake and shutdown/return to firmware. None of those device checks was run
-for this change.
+On hardware, `display_probe=1` and the once-only `fb_flip:` decisions show the active CTL/mixer/pipe, source
+format, window and fetch addresses, and the display SMMU translations. After a change to this path, check that
+both counters advance, FLUSH is consumed at vblank, there are no SMMU faults or tearing, at least three surfaces
+rotate, unsupported swaps restore the boot buffer, and sleep/wake and return to firmware still work.

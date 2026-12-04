@@ -1,6 +1,6 @@
 # Bluetooth on Nabu
 
-Bluetooth is off by default. Pass `bluetooth=1` to enable the Cherokee/WCN3990 UART path or `bt=-1` to inspect the wiring and command database without enabling the controller. `bluetooth=0` disables the driver. The legacy `bt=1`, `bt=2` and `bt_fw=0` modes still apply to the other Qualcomm board fixtures.
+The packaged Nabu boot image enables Bluetooth with `bluetooth=1`, which loads the WCN3990 (Cherokee) firmware over the UART and publishes the Darwin H4 transport. `bluetooth=0` disables the driver, and `bt=-1` inspects the wiring and command database without enabling the controller. The `bt=1`, `bt=2` and `bt_fw=0` modes apply to the other Qualcomm board fixtures.
 
 ## Wiring and firmware
 
@@ -16,15 +16,17 @@ The kernel publishes the `bluetooth` IORegistry service with H4BC encoding and e
 
 ## Pairing, audio and input
 
-With the programmable GCC clock, Nabu uses a 96 MHz source for 3000000 baud. The driver sends Qualcomm command `0xfc48` at 115200 baud with RTS inactive, applies the new GENI clock and divider, and arms RX. HCI Read Local Version must succeed at the new rate before handoff. `owner-test32.log` verifies this path and discovery.
+With the programmable GCC clock, Nabu uses a 96 MHz source for 3000000 baud. The driver sends Qualcomm command `0xfc48` at 115200 baud with RTS inactive, applies the new GENI clock and divider, and arms RX. HCI Read Local Version must succeed at the new rate before handoff. This path and device discovery work on the tablet.
 
-On an inherited DFS clock the driver defaults to 115200 baud. The existing `0x20` bit enables a trial at the lowest compatible firmware rate up to 96 MHz. If no level qualifies, the driver continues at 115200 baud. The driver checks the active GCC level before releasing RTS. Failure after the controller changes speed aborts Bluetooth bring-up. Enablement by default requires hardware verification of this path and recovery from a failed switch.
+On an inherited DFS clock the driver defaults to 115200 baud. The existing `0x20` bit enables a trial at the lowest compatible firmware rate up to 96 MHz. If no level qualifies, the driver continues at 115200 baud. The driver checks the active GCC level before releasing RTS. Failure after the controller changes speed aborts Bluetooth bring-up.
 
-Bit `0x40` starts a separate TX worker. RX can drain the FIFO while TX sends data, with a shared UART TX lock for Qualcomm IBS wake acknowledgements. WCN3990 packets with the Qualcomm diagnostic ACL header `0x2edc` are consumed before Skywalk. These packets appear during boot in the owner logs. The driver forwards real ACL traffic and its controller credits. [Linux Qualcomm UART driver](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/hci_qca.c)
+Bit `0x40` starts a separate TX worker. RX can drain the FIFO while TX sends data, with a shared UART TX lock for Qualcomm IBS wake acknowledgements. WCN3990 packets with the Qualcomm diagnostic ACL header `0x2edc` are consumed before Skywalk. These packets appear during boot. The driver forwards real ACL traffic and its controller credits. [Linux Qualcomm UART driver](https://github.com/torvalds/linux/blob/master/drivers/bluetooth/hci_qca.c)
 
-A2DP carries host-encoded SBC or AAC over AVDTP/L2CAP and HCI ACL. Hawking is a HAL input and CS35L41 drives the local speakers. SCO voice is a separate transport. Classic HID uses L2CAP and BLE HID uses GATT. The existing logs show discovery and controller diagnostics. Pairing, profile negotiation and audio route selection need a peripheral test. [A2DP specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/a2dp_v1-4-1_1752513648/A2DP_v1.4.1/out/en/index-en.html), [HID over GATT specification](https://www.bluetooth.com/specifications/specs/hid-over-gatt-profile/)
+A2DP carries host-encoded SBC or AAC over AVDTP/L2CAP and HCI ACL. Hawking is a HAL input and CS35L41 drives the local speakers. SCO voice is a separate transport. Classic HID uses L2CAP and BLE HID uses GATT. Discovery and controller diagnostics work. Pairing, profile negotiation and audio route selection are not yet verified with real peripherals. [A2DP specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/a2dp_v1-4-1_1752513648/A2DP_v1.4.1/out/en/index-en.html), [HID over GATT specification](https://www.bluetooth.com/specifications/specs/hid-over-gatt-profile/)
 
-1. Boot with the current Bluetooth configuration and confirm `HCI Read Local Version verified 3000000 baud`, `separate UART TX and RX workers active`, and discovery.
+## Testing with peripherals
+
+1. Boot and confirm `HCI Read Local Version verified 3000000 baud`, `separate UART TX and RX workers active`, and discovery.
 2. Pair fresh SBC headphones in Settings. Select them in Control Center and play music for 60 seconds while scanning. Repeat with AAC-capable headphones and confirm the negotiated codec in the daemon or a packet capture. Check reconnect after toggling Bluetooth and rebooting.
 3. Pair a Classic HID keyboard and a BLE HID mouse or keyboard. Type in Notes, move and click the pointer, and test controller buttons in a supported app if available. Repeat after reconnect.
 4. Record the attempt times and capture the kernel, bluetoothd and audiomxd logs. For pairing, check connection, authentication and encryption status. For profiles, look for L2CAP PSM `0x0019` (AVDTP), `0x0011` and `0x0013` (Classic HID), or BLE ATT on CID `0x0004`. For playback, look for outgoing ACL, controller completions (`04 13`), TX timeouts, RX framing errors and queue drops. If AVDTP opens but the headphones are absent from the output picker, trace route publication in audiomxd, which HakiOS launches with `AudioRoutingEngine=virtualaudio`.

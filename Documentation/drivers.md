@@ -77,8 +77,8 @@ needs its feature in the board's `features`.
 
 ## Wi-Fi, Bluetooth, network
 
-The Qualcomm Bluetooth UART driver is opt-in. On Nabu, `bluetooth=1` enables power, firmware download and the
-Darwin H4 transport. `bt=-1` inspects wiring. See [Bluetooth on Nabu](bluetooth.md) for the hardware, firmware and expected log markers.
+The Qualcomm Bluetooth UART driver is opt-in; the packaged Nabu image sets `bluetooth=1`, which enables power,
+firmware download and the Darwin H4 transport. `bt=-1` inspects wiring. See [Bluetooth on Nabu](bluetooth.md) for the hardware, firmware and expected log markers.
 
 | File | Part | Feature / boot argument | Portability |
 | --- | --- | --- | --- |
@@ -135,7 +135,7 @@ The nabu Android device tree describes the external port as a USB 2.0 high-speed
 
 The stock iPad12,1 iPadOS 27.2 (24B119) kernelcache contains `IOUSBHostFamily`, `AppleUSBXHCI` and `AppleSynopsysUSBXHCI`. The Synopsys driver matches Apple `AppleARMIODevice` providers such as `usb-drd,t8030`. The Mach-O kernel extracted from the current HakiOS boot image has an empty prelink info section and lacks these driver identifiers. Native host support therefore needs both a compatible kernel host stack and SM8150-specific platform glue for clocks, PHY, interrupts and DMA. An initial standalone xHCI test can validate the hardware by fetching an 18-byte USB device descriptor and logging the VID/PID before integrating HID or storage.
 
-For the diagnostic test, boot with the existing `usbhost=1` option and collect kernel logs over Wi-Fi or the console. Connect a PC first and confirm `source partner, tablet is sink`, charging and traffic on `en1`. Unplug the PC, connect an unpowered USB-C OTG adapter with a USB keyboard, and check for the DFP attach message and VBUS readings. Repeat with a flash drive, flip the USB-C plug, then remove the adapter and reconnect the PC. Check for detach, then repeat the charging and `en1` checks. For an active host implementation, also require measured 5 V at the adapter, a VID/PID enumeration log for both devices, keyboard input or a successful read from the drive, and VBUS removal on detach.
+To test, boot with `usbhost=1` and collect kernel logs over Wi-Fi or the console. Connect a PC first and confirm `source partner, tablet is sink`, charging and traffic on `en1`. Unplug the PC, connect an unpowered USB-C OTG adapter with a USB keyboard, and check for the DFP attach message and VBUS readings. Repeat with a flash drive, flip the USB-C plug, then remove the adapter and reconnect the PC. Check for detach, then repeat the charging and `en1` checks. For an active host implementation, also require measured 5 V at the adapter, a VID/PID enumeration log for both devices, keyboard input or a successful read from the drive, and VBUS removal on detach.
 
 ## Adding one
 

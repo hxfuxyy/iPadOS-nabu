@@ -23,7 +23,7 @@ Auto-Brightness switch ────────────┤  ("DisplayBrightn
 ```
 
 The display mode follows Darwin too. `libhakios-backlight.dylib` already completes SpringBoard's display-mode
-transitions; it now also looks up Darwin's own name for each mode, using the function behind the watchdog's
+transitions and looks up Darwin's own name for each mode, using the function behind the watchdog's
 "ActiveOn":
 - a mode with "Off" in its name makes the panel dark once the ramp is over;
 - a mode with "Dim" in its name dims it;
@@ -65,7 +65,7 @@ values, and the slider follows the light when brightness is automatic.
 
 ## Xiaomi Pad 5: firmware handover to KTZ8866
 
-The nabu board now selects `ktz8866` and includes `backlight=2` in its boot arguments.
+The nabu board selects `ktz8866` and includes `backlight=2` in its boot arguments.
 With no `backlight` argument the kernel defaults to 0 and changes **every** profile, including
 `soft`, to `none`. This is why the injected brightness library prints
 `the kernel has no backlight (none): CoreBrightness left alone`. For KTZ8866, `backlight=1`
@@ -118,17 +118,17 @@ inverse of the existing perceptual curve. An explicit `bl_level` ramps from the 
 without one there is no startup brightness write. Quiesce restores firmware brightness, subject to
 the safety clamp. NACK/busy probe leaves the backend `none`; a write failure stops further writes
 and logs that the pair might be partially updated. Two separate byte writes are not atomic.
-The GPIO helper now records a sticky clock-stretch timeout, preventing a held-low SDA from
+The GPIO helper records a sticky clock-stretch timeout, preventing a held-low SDA from
 being mistaken for an ACK; the backend treats this as a failed transfer. The transport has no
 multi-master support.
 
-Safety: all writes are clamped to 24..2047 on nabu, even slider zero, thermal zero and display Off.
-Consequently sleep leaves the LCD dimly lit, rather than truly dark. This is intentional for bring-up:
-zero brightness can leave a black screen. The floor's physical readability still needs hardware
-validation. A lower floor can be tested with `bl_min=N` (1..2046); zero and invalid ranges are rejected.
+Safety: brightness writes are clamped to 24..2047 on nabu, including slider zero and thermal zero, so a lit
+panel never goes black. Display Off with `sleep_key=1` (the packaged default) writes zero to turn the panel dark
+(see [Sleep and wake](sleepwake.md)). A different floor can be set with `bl_min=N` (1..2046); zero and invalid
+ranges are rejected.
 Firmware brightness below the floor is preserved at startup, until a request changes it.
 
-Boot arguments for a later manual hardware check (no hardware is exercised by the host tests):
+Useful boot arguments for checking the backlight:
 
 - `backlight=1`: inspect only; expect the register log, with `hw.backlight.backend=none` afterwards.
 - `backlight=2 bl_trace=1`: control, inherit brightness; nabu's generated defaults already set `backlight=2`.
@@ -155,24 +155,24 @@ of a stop) are ignored. The light brightens within about a second and darkens wi
 moves the slider while brightness is automatic, the curve keeps that offset, as on an iPhone. Turning automatic
 brightness off resets it.
 
-Light readings: until a sensor driver reports through `hakios_als_report(millilux, "name")`, the light comes from
-`hw.backlight.lux` (default 300 lux). On the phones so far the ambient light sensor sits behind the sensor DSP
-(SSC, QMI), so it needs a QMI sensor client. That driver feeds this path when it lands, and nothing else changes.
+Light readings come from a sensor driver through `hakios_als_report(millilux, "name")`. On nabu the ambient
+light sensor sits behind the sensor DSP, and the SLPI client (`drivers/board/slpi_client.h`) reports it. Without
+a sensor, `hw.backlight.lux` (default 300 lux) acts as a virtual sensor.
 
 ## Device data
 
 The driver has no table of its own. It reads the board's row (`hakios_board()`), which comes from
-`backlight { }` in the board file of the phone's device package (`devices/NAME/board.dts` once
+`backlight { }` in the board file of the device package (`devices/NAME/board.dts` once
 `tools/device.py add NAME` has brought it in) and `clocks { }` and `display { }` in the SoC's file:
 
 | Board | Panel | Backend | DSI | Range | Order | Mode |
 | --- | --- | --- | --- | --- | --- | --- |
-| a phone's package | its panel | dcs or soft | its SoC's | its panel's | its panel's | command or video |
+| a device package | its panel | dcs or soft | its SoC's | its panel's | its panel's | command or video |
 | `nabu` | ktz8866 | ktz8866 | `0x00880000` (I2C) | `0x11` | `24..2047` | — |
 | anything else | — | soft | — | — | — | — |
 
-Each phone's row is its package's, kept on the `devices` branch, whose README says which panel it has. A
-kernel has a phone's row only when it was built with the package present.
+Each device's row is its package's, kept on the `devices` branch, whose README says which panel it has. A
+kernel has a device's row only when it was built with the package present.
 
 Adding a device is a `backlight { }` section in its board file. `tools/boards.py new --dts` fills it in
 from the Android device tree:
@@ -218,17 +218,16 @@ When the kernel returns to the loader, the panel goes back to the profile's init
   - automatic brightness: dark room, sun, ignored flicker, office, user offset, back to manual
   - display power: dark, slider moved while dark, lit at the new level, dimmed, the loader gets a lit panel; the same on `soft`
 
-The driver test runs on the host so the code runs with its barriers. The kernel sources were also checked with clang against xnu-12377's headers: no errors, no new warnings.
+The driver tests run on the host with the drivers' real barriers. `kernel/syntax-check.sh` checks the kernel sources against the XNU headers.
 
-On the phone, in order:
-1. `boot26.py` as usual (`backlight=1`). The loader log should have a line like
-   `backlight: dcs: DSI controller at 0xae94000: version 2.5 ... (on, command)`.
-2. `--boot-arg backlight=2`. Move the Control Center slider: the panel should follow, and
-   `backlight: dcs: ... NOT SENT` must not appear.
-3. Press the side button: the panel should go dark, and light again on wake (`--boot-arg bl_trace=1` logs the
-   mode names).
-4. To check on the first phone boot with `bl_trace=1`: whether backboardd's own CoreBrightness calls
-   `setProperty:DisplayBrightness` by itself (for example, a stored value at start). Such a call is passed to the
-   kernel like the slider's, and with Auto-Brightness on it would move the curve. If the log shows it, drop the
-   server-side hook (`SERVER` in `inject_brightness.c`) and keep the client side.
-5. `--boot-arg bl_auto=1`, then for example `sysctl hw.backlight.lux=0` and `=30000000` over SSH, to watch the ramps.
+On the tablet:
+1. The loader log should show the backend, for example
+   `backlight: ktz8866: brightness is ours: 24 to 2047, inherited raw ...`.
+2. Move the Control Center slider: the panel should follow and `hw.backlight.raw` should change.
+3. Press the side button or close the cover: the panel should go dark and light again on wake
+   (`bl_trace=1` logs the mode names).
+4. With `bl_auto=1`, `sysctl hw.backlight.lux=0` and `=30000000` over SSH show the ramps.
+
+If backboardd's own CoreBrightness calls `setProperty:DisplayBrightness` by itself (visible with `bl_trace=1`),
+that call reaches the kernel like the slider's and moves the automatic curve; the server-side hook (`SERVER` in
+`components/brightness/inject_brightness.c`) can then be dropped while keeping the client side.
