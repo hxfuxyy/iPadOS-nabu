@@ -3189,7 +3189,7 @@ void CommandBuffer::closePass() {
     }
     const bool discards = a640 && open_->missed == 0 && discardedBytes != 0 && discardedBytes >= keptBytes;
     if (open_->kind != 0 && a640)
-        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards);
+        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards, open_->read != 0);
     if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
     if (open_->kind != 0 && (open_->gmem || a640)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     const bool a640Retile = a640 && gmemRetile_;
@@ -3232,9 +3232,10 @@ void CommandBuffer::closePass() {
             ((open_->written | open_->clears) & ~0x3u) == 0 &&
             plan.area[0] == 0 && plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 &&
             plan.tiles() >= 32 && uint64_t(open_->draws) * plan.tiles() >= 1500;
+        const bool discardTrial = !enoughDraws && discards && open_->read != 0 && plan.tiles() >= 32;
         bool sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
         bool measuredFetch = false;
-        if (fetchCandidate && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
+        if ((fetchCandidate || discardTrial) && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
             uint64_t key = open_->kind ^ 0x4136343046455443ull;
             const auto mix = [&key](uint32_t value) { key = (key ^ value) * 0x100000001b3ull; };
             mix(open_->ordinal);

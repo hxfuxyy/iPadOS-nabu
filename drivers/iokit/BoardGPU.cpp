@@ -240,6 +240,8 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  */
 static uint32_t gGPUFairMs = 32;
 static constexpr uint32_t kGPUBgBurst = 1;
+static constexpr uint32_t kGPUPosterGapMs = 66;
+static uint64_t gGPUPosterLast;
 #define GPU_UI_ACTIVE_MS        50
 #define GPU_TAGS                32
 static struct {
@@ -271,8 +273,8 @@ static struct {
 	uint64_t making;
 	uint32_t shownWaits;
 	uint32_t olderPending[3];
-	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3];
-	uint64_t bgHolding;
+	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3], posterSubmits, posterHeld;
+	uint64_t bgHolding, posterHolding;
 } gGPUStat;
 
 /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
@@ -801,6 +803,7 @@ class HakiosGPUUserClient : public IOUserClient
 	uint32_t                fSubmits;
 	uint32_t                fStrangers;
 	bool                    fYields;
+	bool                    fPoster;
 	uint32_t                fTag;
 	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
@@ -882,6 +885,7 @@ HakiosGPUUserClient::start(IOService * provider)
 
 		proc_name(pid, name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
+		fPoster = strncmp(name, "MercuryPoster", 13) == 0;
 		IOLockLock(gGPULock);
 		fTag = GPU_TAGS - 1;
 		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
@@ -1910,6 +1914,24 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		goto out;
 	}
 	IOLockLock(gGPULock);
+	if (gGPUFairMs != 0 && fPoster) {
+		uint64_t held = mach_absolute_time(), gap, active, now;
+		bool waited = false;
+
+		nanoseconds_to_absolutetime(kGPUPosterGapMs * NSEC_PER_MSEC, &gap);
+		nanoseconds_to_absolutetime(GPU_UI_ACTIVE_MS * NSEC_PER_MSEC, &active);
+		while (!gGPUReported && gGPUPosterLast != 0 && (now = mach_absolute_time()) - gGPUPosterLast < gap &&
+		    now - held < gap && gGPUUiLast != 0 && now - gGPUUiLast < active) {
+			IOLockUnlock(gGPULock);
+			delay_for_interval(GPU_ASK_AGAIN_US * 20, NSEC_PER_USEC);
+			IOLockLock(gGPULock);
+			waited = true;
+		}
+		if (waited) {
+			gGPUStat.posterHeld++;
+			gGPUStat.posterHolding += mach_absolute_time() - held;
+		}
+	}
 	if (gGPUFairMs != 0 && fYields) {
 		uint64_t held = mach_absolute_time(), budget, active, now;
 		bool waited = false;
@@ -2084,6 +2106,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUBgLast = request->fence;
 		gGPUBgSinceUi++;
 		gGPUStat.bgSubmits++;
+		if (fPoster) {
+			gGPUPosterLast = mach_absolute_time();
+			gGPUStat.posterSubmits++;
+		}
 	} else if (request->fence != 0) {
 		__atomic_store_n(&gGPUUiLast, mach_absolute_time(), __ATOMIC_RELAXED);
 		gGPUUiFence = request->fence;
@@ -2172,6 +2198,12 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			    gGPUStat.uiSubmits, gGPUStat.uiOlder[0], gGPUStat.uiOlder[1], gGPUStat.uiOlder[2], gGPUStat.uiBehindBg,
 			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, kGPUBgBurst,
 			    gGPUStat.bgHeld ? held / NSEC_PER_USEC / gGPUStat.bgHeld : 0);
+			if (gGPUStat.posterSubmits != 0 || gGPUStat.posterHeld != 0) {
+				absolutetime_to_nanoseconds(gGPUStat.posterHolding, &held);
+				hakios_tl("HakiosGPU: wallpaper: %u submissions, %u held to one per %u ms while the window server draws, "
+				    "%llu us each\n", gGPUStat.posterSubmits, gGPUStat.posterHeld, kGPUPosterGapMs,
+				    gGPUStat.posterHeld ? held / NSEC_PER_USEC / gGPUStat.posterHeld : 0);
+			}
 		}
 		{
 			char line[768];

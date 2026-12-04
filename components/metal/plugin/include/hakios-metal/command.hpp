@@ -317,7 +317,8 @@ public:
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
     static constexpr uint32_t kStablePasses = 4;
     int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar);
-    void noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards = false);
+    void noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards = false,
+                       bool fetching = false);
     static constexpr uint32_t kLikelyTimes = 16;
     uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
     void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
