@@ -3228,10 +3228,9 @@ void CommandBuffer::closePass() {
         timing->fetch = uint8_t(open_->read);
     }
     if (open_->dual) {
-        const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && open_->read == 0x3 &&
-            ((open_->written | open_->clears) & ~0x3u) == 0 &&
+        const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && (open_->read & ~1u) != 0 &&
             plan.area[0] == 0 && plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 &&
-            plan.tiles() >= 32 && uint64_t(open_->draws) * plan.tiles() >= 1500;
+            plan.tiles() >= 32 && (plan.tiles() >= 60 || uint64_t(open_->draws) * plan.tiles() >= 1500);
         const bool discardTrial = !enoughDraws && discards && open_->read != 0 && plan.tiles() >= 32;
         bool sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
         bool measuredFetch = false;
@@ -3336,7 +3335,8 @@ void CommandBuffer::closePass() {
         }
         drawSplitOk = drawSplitOk && render::gmemPlan(open_->pass, &prefix, nullptr, 1) && prefix.tiles() < plan.tiles();
         const auto worth = [&](uint32_t draws) {
-            return draws != 0 && uint64_t(draws) * (plan.tiles() - prefix.tiles()) * 4 >= uint64_t(open_->draws) * plan.tiles();
+            return draws >= 32 && open_->draws >= 48 &&
+                   uint64_t(draws) * (plan.tiles() - prefix.tiles()) * 4 >= uint64_t(open_->draws) * plan.tiles();
         };
         const bool head = drawSplitOk && open_->prefixWords != 0 && worth(open_->prefixDraws);
         const bool tail = drawSplitOk && open_->suffixWords > open_->prefixWords && open_->suffixWords < w.size() &&
