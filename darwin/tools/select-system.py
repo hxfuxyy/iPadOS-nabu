@@ -61,7 +61,8 @@ TRIMMED_FONTS = ('System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc',
 MAX_STRING_TABLE = 16 << 20
 STAGED_APPS = 'private/var/staged_system_apps/'
 ALL_PICTURES = ('System/Library/PrivateFrameworks/ProgressUI.framework/',)
-BIG_CATALOGS = ('System/Library/PrivateFrameworks/SFSymbols.framework/',)
+BIG_CATALOGS = ('System/Library/PrivateFrameworks/SFSymbols.framework/', 'System/Library/CoreServices/CoreGlyphs.bundle/',
+                'System/Library/CoreServices/CoreGlyphsPrivate.bundle/', 'System/Library/CoreServices/CoreGlyphsPriority.bundle/')
 HEALTH = 'System/Library/Health/'
 SKIP_PREFIX = ('usr/share/tokenizer/', 'usr/share/firmware/', 'usr/share/mecabra/',
                'usr/standalone/', 'Library/Audio/',
