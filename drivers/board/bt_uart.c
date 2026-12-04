@@ -45,10 +45,19 @@ static uint32_t uart_rate = 7372800;
 static uint32_t saved_clock_select;
 static unsigned uart_baud = 115200;
 static uint8_t local_address[6];
-enum { CHEROKEE_OPER_BAUD = 3000000, CHEROKEE_OPER_CLOCK = 96000000, DFS_LEVELS = 8 };
+enum {
+	CHEROKEE_OPER_BAUD = 3000000,
+	CHEROKEE_OPER_CLOCK = 96000000,
+	DFS_LEVELS = 8,
+	HCI_IBS_WAKE_ACK = 0xfc,
+	HCI_IBS_WAKE_IND = 0xfd,
+	HCI_IBS_SLEEP_IND = 0xfe,
+};
 static LCK_GRP_DECLARE(bt_uart_lck_grp, "board-bt-uart");
 static LCK_MTX_DECLARE(bt_uart_tx_lock, &bt_uart_lck_grp);
 static bool rf_added;
+static bool ibs_asleep;
+static uint32_t ibs_wake_acks;
 #define W (&hakios_board()->bluetooth)
 #define HAKIOS_TLMM tlmm
 #include "tlmm.h"
@@ -631,7 +640,8 @@ uart_flow(bool flow)
 }
 
 static bool
-uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, bool hold_rts, unsigned clock_index)
+uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, bool hold_rts, unsigned clock_index,
+    bool start_rx)
 {
 	uint32_t depth = (rd(SE(0xe24)) >> 16) & 0x3f;
 	unsigned div = uart_rate / (baud * sampling);
@@ -692,17 +702,25 @@ uart_configure(unsigned sampling, bool flow, unsigned baud, uint32_t loopback, b
 	wr(SE(0x7c), clock_index);
 	wr(SE(0x48), (div << 4) | 1);
 	wr(SE(0x4c), (div << 4) | 1);
-	wr(SE(0x630), START | (W->wcn3990 && flow ? UART_RFR_OPEN : 0));
+	if (start_rx) {
+		wr(SE(0x630), START | (W->wcn3990 && flow ? UART_RFR_OPEN : 0));
+	}
 	uart_baud = baud;
-	hakios_say("bt-uart: UART %u 8N1, %s, sampling %u divider %u, RX started\n", baud, flow ? "CTS/RTS" : "no flow control",
-	    sampling, div);
+	hakios_say("bt-uart: UART %u 8N1, %s, sampling %u divider %u%s\n", baud, flow ? "CTS/RTS" : "no flow control",
+	    sampling, div, start_rx ? ", RX started" : ", TX only");
 	return true;
 }
 
 static bool
 uart_init(unsigned sampling, bool flow, unsigned baud, uint32_t loopback)
 {
-	return uart_configure(sampling, flow, baud, loopback, false, 0);
+	return uart_configure(sampling, flow, baud, loopback, false, 0, true);
+}
+
+static bool
+uart_init_tx(unsigned sampling, bool flow, unsigned baud, uint32_t loopback)
+{
+	return uart_configure(sampling, flow, baud, loopback, false, 0, false);
 }
 
 /*
@@ -803,7 +821,6 @@ cherokee_pulse(uint8_t pulse, unsigned baud)
 		return false;
 	}
 	bool idle_after = gpio_get(W->uart_pins[2]);
-	uart_flow(true);
 	hakios_say("bt-uart: Cherokee power-%s pulse %#x at %u baud, gpio%u TX low sampled=%u idle after=%u\n",
 	    pulse == 0xc0 ? "off" : "on", pulse, baud, W->uart_pins[2], tx_low, idle_after);
 	return true;
@@ -882,12 +899,13 @@ receive_type(uint8_t *type, uint64_t deadline)
 	static bool sleep_logged;
 
 	for (unsigned i = 0; i < 32 && receive_byte(type, deadline); i++) {
-		if (!W->wcn3990 || (*type != 0xfe && *type != 0xfd && *type != 0xfc)) {
+		if (!W->wcn3990 || (*type != HCI_IBS_SLEEP_IND && *type != HCI_IBS_WAKE_IND && *type != HCI_IBS_WAKE_ACK)) {
 			return true;
 		}
-		if (*type == 0xfd) {
-			static const uint8_t wake_ack = 0xfc;
+		if (*type == HCI_IBS_WAKE_IND) {
+			static const uint8_t wake_ack = HCI_IBS_WAKE_ACK;
 
+			__atomic_store_n(&ibs_asleep, false, __ATOMIC_RELEASE);
 			bool sent = uart_handed_off ? controller_send(&wake_ack, sizeof(wake_ack)) == 0 :
 			    transmit(&wake_ack, sizeof(wake_ack));
 
@@ -895,9 +913,15 @@ receive_type(uint8_t *type, uint64_t deadline)
 				hakios_say("bt-uart: Qualcomm IBS wake acknowledgement failed\n");
 				return false;
 			}
-		} else if (*type == 0xfe && !sleep_logged) {
-			sleep_logged = true;
-			hakios_say("bt-uart: Qualcomm IBS sleep indication\n");
+		} else if (*type == HCI_IBS_WAKE_ACK) {
+			__atomic_store_n(&ibs_asleep, false, __ATOMIC_RELEASE);
+			__atomic_fetch_add(&ibs_wake_acks, 1, __ATOMIC_RELEASE);
+		} else if (*type == HCI_IBS_SLEEP_IND) {
+			__atomic_store_n(&ibs_asleep, true, __ATOMIC_RELEASE);
+			if (!sleep_logged) {
+				sleep_logged = true;
+				hakios_say("bt-uart: Qualcomm IBS sleep indication\n");
+			}
 		}
 	}
 	return false;
@@ -915,17 +939,35 @@ uart_state(const char *when)
 
 /* Stop the read command and empty the receive FIFO, so the next configuration starts clean. */
 static bool
+wait_rx_idle(unsigned tries)
+{
+	for (unsigned i = 0; i < tries; i++) {
+		for (unsigned n = 0; n < 64 && (rd(SE(0x804)) & 0x1ffffff); n++) {
+			(void)rd(SE(0x780));
+		}
+		if (!(rd(SE(0x40)) & S_ACTIVE)) {
+			return true;
+		}
+		bt_wait_us(10);
+	}
+	return !(rd(SE(0x40)) & S_ACTIVE);
+}
+
+static bool
 uart_stop_rx(void)
 {
-	wr(SE(0x634), 1u << 2);
-	if (!wait_clear(SE(0x40), S_ACTIVE, 200)) {
-		wr(SE(0x634), 1u << 1);
-		if (!wait_clear(SE(0x40), S_ACTIVE, 200)) {
-			hakios_say("bt-uart: RX cancel and abort timed out\n");
-			return false;
+	wr(SE(0x2ac), UART_MANUAL_RFR | UART_RFR_NOT_READY);
+	if (rd(SE(0x40)) & S_ACTIVE) {
+		wr(SE(0x634), 1u << 2);
+		if (!wait_rx_idle(2000)) {
+			wr(SE(0x634), 1u << 1);
+			if (!wait_rx_idle(2000)) {
+				hakios_say("bt-uart: RX cancel and abort timed out\n");
+				return false;
+			}
+			wr(SE(0x20), 1);
+			hakios_say("bt-uart: RX abort completed after cancel timeout\n");
 		}
-		wr(SE(0x20), 1);
-		hakios_say("bt-uart: RX abort completed after cancel timeout\n");
 	}
 	for (unsigned i = 0; i < 64 && (rd(SE(0x804)) & 0x1ffffff); i++) {
 		(void)rd(SE(0x780));
@@ -966,6 +1008,7 @@ uart_loopback(bool required)
 		}
 		return same;
 	}
+	wr(SE(0x2ac), 0);
 	wr(SE(0x630), START);
 	return true;
 }
@@ -1370,7 +1413,7 @@ cherokee_operating_speed(unsigned sampling)
 		}
 	}
 	uart_rate = clock;
-	if (!uart_configure(sampling, true, CHEROKEE_OPER_BAUD, 0, true, index)) {
+	if (!uart_configure(sampling, true, CHEROKEE_OPER_BAUD, 0, true, index, true)) {
 		return false;
 	}
 	if (!rcg_changed) {
@@ -1411,6 +1454,8 @@ static void
 bt_cleanup(void)
 {
 	bool restore_enable = enable_changed && W->enable_gpio >= 0;
+
+	__atomic_store_n(&ibs_asleep, false, __ATOMIC_RELEASE);
 
 	if (enable_changed) {
 		if (W->enable_gpio >= 0) {
@@ -1493,6 +1538,24 @@ controller_send(const uint8_t *h4, unsigned length)
 	if (tx_lost) {
 		lck_mtx_unlock(&bt_uart_tx_lock);
 		return EIO;
+	}
+	bool is_ibs = W->wcn3990 && length == 1 && (h4[0] == HCI_IBS_WAKE_ACK || h4[0] == HCI_IBS_WAKE_IND);
+	if (W->wcn3990 && !is_ibs && __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE)) {
+		static const uint8_t wake_ind = HCI_IBS_WAKE_IND;
+		uint32_t acks = __atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE);
+
+		if (!transmit(&wake_ind, sizeof(wake_ind))) {
+			tx_lost = true;
+			lck_mtx_unlock(&bt_uart_tx_lock);
+			hakios_say("bt-uart: Qualcomm IBS wake indication failed\n");
+			return EIO;
+		}
+		uint64_t deadline = now_us() + 50000;
+		while (__atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE) == acks &&
+		    __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE) && now_us() < deadline) {
+			sleep_us(200);
+		}
+		__atomic_store_n(&ibs_asleep, false, __ATOMIC_RELEASE);
 	}
 	if (!transmit(h4, length)) {
 		tx_lost = true;
@@ -1629,10 +1692,10 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 		sampling = rd(wrapper + 4) >= 0x20050000 ? 16 : 32;
 
 		if (nabu_cherokee()) {
-			if (!nabu_uart_loopback(sampling) || !uart_init(sampling, false, 2400, 0) || !uart_pins_on() || !power_on()) {
+			if (!nabu_uart_loopback(sampling) || !uart_init_tx(sampling, false, 2400, 0) || !uart_pins_on() || !power_on()) {
 				goto failed;
 			}
-		} else if (!power_on() || !uart_pins_on() || !uart_init(sampling, false, 2400, 0)) {
+		} else if (!power_on() || !uart_pins_on() || !uart_init_tx(sampling, false, 2400, 0)) {
 			goto failed;
 		}
 		hakios_say("bt-uart: Cherokee UART power pulses (2400 then 115200 baud)\n");
@@ -1640,7 +1703,7 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 			goto failed;
 		}
 		sleep_ms(10);
-		if (!uart_stop_rx() || !uart_init(sampling, false, 115200, 0) || !cherokee_pulse(0xfc, 115200)) {
+		if (!uart_init_tx(sampling, false, 115200, 0) || !cherokee_pulse(0xfc, 115200)) {
 			goto failed;
 		}
 		sleep_ms(100);

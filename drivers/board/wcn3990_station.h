@@ -405,6 +405,21 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 			bool dfs = wcn3990_dfs_channel(wcn3990_reg.frequency);
 			wcn3990_reg.allowed = wcn3990_country_allows_sta(p, size, wcn3990_reg.cc,
 			    wcn3990_reg.frequency, dfs, dfs && wcn3990_reg.indoor);
+			if (wcn3990_reg.allowed) {
+				wcn3990_reg.sta_channels = 0;
+				for (unsigned i = 0; i < WCN3990_SCAN_CHANNELS; i++) {
+					uint16_t freq = wcn3990_scan_frequencies[i];
+					if (freq >= 3000 && (!wcn3990_dma.has_5g ||
+					    freq < wcn3990_dma.low_5g || freq > wcn3990_dma.high_5g)) {
+						continue;
+					}
+					bool ch_dfs = wcn3990_dfs_channel(freq);
+					if (wcn3990_country_allows_sta(p, size, wcn3990_reg.cc, freq,
+					    dfs || ch_dfs, ch_dfs && wcn3990_reg.indoor)) {
+						wcn3990_reg.sta_channels |= 1ull << i;
+					}
+				}
+			}
 		}
 		if (wcn3990_reg.allowed) {
 			wcn3990_reg.domain = wcn3990_le32(p + 24);
@@ -1037,6 +1052,26 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 		return EINVAL;
 	}
 
+	uint16_t scan_frequencies[WCN3990_SCAN_CHANNELS];
+	const uint16_t *frequencies = wcn3990_reg.scan_frequencies;
+	unsigned frequency_count = wcn3990_reg.scan_count;
+	if (probe_target == NULL && request->frequency_count != 0) {
+		frequency_count = 0;
+		for (unsigned i = 0; i < wcn3990_reg.scan_count; i++) {
+			uint16_t freq = wcn3990_reg.scan_frequencies[i];
+			for (unsigned j = 0; j < request->frequency_count; j++) {
+				if (request->frequencies[j] == freq) {
+					scan_frequencies[frequency_count++] = freq;
+					break;
+				}
+			}
+		}
+		if (frequency_count == 0) {
+			return 0;
+		}
+		frequencies = scan_frequencies;
+	}
+
 	if (!wcn3990_station_poll()) {
 		return EIO;
 	}
@@ -1055,7 +1090,7 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 	}
 
 	unsigned size = probe_target != NULL ? wcn3990_start_probe(command, wcn3990_sta.id, probe_target) :
-	    wcn3990_start_scan(command, wcn3990_sta.id, wcn3990_reg.scan_frequencies, wcn3990_reg.scan_count, dwell);
+	    wcn3990_start_scan(command, wcn3990_sta.id, frequencies, frequency_count, dwell);
 	bool sent = size != 0 && wcn3990_wmi_command(WCN3990_WMI_START_SCAN, command, size);
 	int error = EIO;
 	enum hakios_sta_phase phase = HAKIOS_STA_IDLE;
@@ -1064,7 +1099,7 @@ wcn3990_scan_locked(const struct hakios_sta_scan *request, const struct hakios_s
 			tell("WCN3990: directed firmware probe on %u MHz\n", probe_target->frequency);
 		} else {
 			tell("WCN3990: WMI START_SCAN id=%#x channels=%u passive dwell=%u ms SSID filter=%u channel filters=%u\n",
-			    wcn3990_sta.id, wcn3990_reg.scan_count, dwell,
+			    wcn3990_sta.id, frequency_count, dwell,
 			    request->ssid_length != 0, (unsigned)request->frequency_count);
 		}
 		if (wcn3990_scan_wait(now_us() + 1000ull * (WCN3990_SCAN_MAX_MS + 1000))) {
@@ -1655,6 +1690,9 @@ wcn3990_join_auth_channel(const struct hakios_sta_bss *bss)
 	if (dfs && !wcn3990_reg.dfs && (!rules_ok || wcn3990_reg.domain == 0)) {
 		return EOPNOTSUPP;
 	}
+	if (!wcn3990_reg.dfs && country && rules_ok && wcn3990_reg.domain != 0) {
+		wcn3990_reg.sta_domain = wcn3990_reg.domain;
+	}
 	if (rules_ok && wcn3990_send_channels(bss->frequency, ht20)) {
 		tell("WCN3990: auth probe regulatory settings sent for %u MHz (%s)\n", bss->frequency, ht20 ? "HT20" : "legacy");
 
@@ -1717,6 +1755,9 @@ wcn3990_request_country(const char cc[3], uint16_t frequency)
 	memcpy(wcn3990_reg.cc, cc, sizeof(wcn3990_reg.cc));
 	wcn3990_reg.frequency = frequency;
 	wcn3990_reg.domain = 0;
+	if (!wcn3990_reg.dfs) {
+		wcn3990_reg.sta_channels = 0;
+	}
 	wcn3990_reg.ready = wcn3990_reg.allowed = false;
 	wcn3990_reg.waiting = true;
 	if (wcn3990_wmi_command(WCN3990_WMI_SET_COUNTRY, command, sizeof(command))) {
@@ -2113,8 +2154,12 @@ wcn3990_switch_channel(void)
 	}
 	uint16_t frequency = wcn3990_switch.frequency;
 	tell("WCN3990: AP channel switch %u -> %u MHz\n", wcn3990_link_bss.frequency, frequency);
-	if (!wcn3990_station_channel_allowed(frequency) ||
-	    (wcn3990_dfs_channel(frequency) && !wcn3990_scan_has_channel(frequency))) {
+	bool dfs = wcn3990_dfs_channel(frequency);
+	bool band_ok = frequency < 3000 ||
+	    (wcn3990_dma.has_5g && frequency >= wcn3990_dma.low_5g && frequency <= wcn3990_dma.high_5g);
+	bool allowed = band_ok && wcn3990_scan_has_channel(frequency) &&
+	    (wcn3990_reg.dfs || dfs ? wcn3990_station_channel_allowed(frequency) : wcn3990_auth_channel(frequency));
+	if (!allowed) {
 		return EOPNOTSUPP;
 	}
 
@@ -2127,7 +2172,7 @@ wcn3990_switch_channel(void)
 			break;
 		}
 		if (ie[0] == 61 && ie[1] == 22) {
-			ie[2] = (uint8_t)((frequency - 5000) / 5);
+			ie[2] = (uint8_t)(frequency < 3000 ? (frequency - 2407) / 5 : (frequency - 5000) / 5);
 		}
 		at += 2 + ie[1];
 	}

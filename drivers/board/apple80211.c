@@ -196,6 +196,13 @@ static unsigned result_next;
 static uint32_t join_result;
 static unsigned current_network_trace;
 static unsigned join_state_trace;
+static char country_code[3] = "X0";
+
+static bool
+country_char(char c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
 
 /* ---- channels ---------------------------------------------------------------------------------------- */
 
@@ -349,6 +356,23 @@ get(struct apple80211req *request)
 		struct {
 			uint32_t version, radios, state[4];
 		} answer = { .version = 1, .radios = 1, .state = { hakios_sta_powered() } };
+
+		return give(request, &answer, sizeof(answer));
+	}
+	case 51: {
+		char cc[3];
+
+		lck_mtx_lock(&apple80211_lock);
+		memcpy(cc, country_code, sizeof(cc));
+		lck_mtx_unlock(&apple80211_lock);
+		return give(request, cc, sizeof(cc));
+	}
+	case 106: {
+		struct {
+			uint32_t version;
+			int32_t min, max;
+			uint32_t unit;
+		} answer = { .version = 1, .min = -100, .max = 0, .unit = 0 };
 
 		return give(request, &answer, sizeof(answer));
 	}
@@ -638,6 +662,40 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 51: {
+		struct {
+			uint32_t version;
+			char cc[4];
+		} asked = { 0 };
+		char raw[3] = { 0 };
+		const char *src;
+		int error;
+
+		if (request->req_len >= sizeof(asked)) {
+			if ((error = copyin(request->req_data, &asked, sizeof(asked))) != 0) {
+				return error;
+			}
+			src = asked.cc;
+		} else if (request->req_len >= 2) {
+			if ((error = copyin(request->req_data, raw,
+			    request->req_len < sizeof(raw) ? request->req_len : sizeof(raw))) != 0) {
+				return error;
+			}
+			src = raw;
+		} else {
+			return EINVAL;
+		}
+		if (!country_char(src[0]) || !country_char(src[1])) {
+			return EINVAL;
+		}
+		lck_mtx_lock(&apple80211_lock);
+		country_code[0] = src[0];
+		country_code[1] = src[1];
+		country_code[2] = '\0';
+		lck_mtx_unlock(&apple80211_lock);
+		snprintf(said, said_size, " (country: %c%c)", src[0], src[1]);
+		return 0;
+	}
 	default:
 		return EOPNOTSUPP;
 	}
