@@ -66,6 +66,42 @@ country_rules(void)
 	wcn3990_wmi_put32(rule + 8, 0);
 	wcn3990_wmi_put32(rule + 4, 4u << 16 | 20);
 	assert(!wcn3990_country_allows(event, sizeof(event), "UA", 2457));
+
+	wcn3990_wmi_put32(event + 24, 0x52);
+	wcn3990_wmi_put32(event + 28, 2);
+	wcn3990_wmi_put32(event + 44, 20);
+	wcn3990_wmi_put32(event + 48, 80);
+	wcn3990_wmi_put32(event + 52, 0);
+	wcn3990_wmi_put32(event + 56, 1);
+	wcn3990_wmi_put32(rule, 5730u << 16 | 5490);
+	wcn3990_wmi_put32(rule + 4, 20u << 16 | 80);
+	wcn3990_wmi_put32(rule + 8, (1u << 1) | (1u << 3));
+	assert(wcn3990_country_allows_sta(event, sizeof(event), "UA", 5720, true, false));
+	assert(!wcn3990_country_allows(event, sizeof(event), "UA", 5720));
+	assert(!wcn3990_country_allows_sta(event, sizeof(event), "UA", 5260, true, false));
+	rule[9] = 2;
+	assert(!wcn3990_country_allows_sta(event, sizeof(event), "UA", 5720, true, false));
+	assert(wcn3990_country_allows_sta(event, sizeof(event), "UA", 5720, true, true));
+	rule[8] |= 1;
+	assert(!wcn3990_country_allows_sta(event, sizeof(event), "UA", 5720, true, true));
+
+	struct hakios_sta_bss bss = {
+		.frequency = 5720,
+		.elements_length = 12,
+		.elements = { 7, 10, 'U', 'A', ' ', 52, 4, 20, 100, 12, 20, 0 },
+	};
+	char cc[3];
+	assert(wcn3990_bss_country(&bss, cc) && strcmp(cc, "UA") == 0);
+	bss.frequency = 5320;
+	assert(wcn3990_bss_country(&bss, cc));
+	bss.frequency = 5500;
+	bss.elements[10] = 4;
+	assert(!wcn3990_bss_country(&bss, cc));
+	bss.elements[10] = 20;
+	bss.elements[11] = 1;
+	assert(!wcn3990_bss_country(&bss, cc));
+	bss.elements_length--;
+	assert(!wcn3990_bss_country(&bss, cc));
 }
 
 static void
@@ -98,6 +134,10 @@ command_layout(void)
 	assert(memcmp(probe + 176, "test", 4) == 0 && wcn3990_le32(probe + 236) == 0x00130000);
 	target.frequency = 2472;
 	assert(wcn3990_start_probe(probe, 0xa042, &target) == 0);
+	target.frequency = 5260;
+	assert(wcn3990_start_probe(probe, 0xa042, &target) == 0);
+	target.frequency = 5720;
+	assert(wcn3990_start_probe(probe, 0xa042, &target) == 0);
 
 	uint8_t channels[WCN3990_CHANNEL_LIST_SIZE];
 	wcn3990_channel_list(channels, 0, false);
@@ -110,6 +150,21 @@ command_layout(void)
 	assert(wcn3990_le32(channels + 24 + 12 * 28) == 2472);
 	assert(wcn3990_le32(channels + 24 + 13 * 28) == 5180);
 	assert(wcn3990_le32(channels + 36 + 13 * 28) == 0x80);
+
+	assert(wcn3990_make_channel_list(channels, wcn3990_scan_frequencies,
+	    WCN3990_SCAN_CHANNELS, 5260, false) == sizeof(channels));
+	assert(wcn3990_le32(channels + 4) == 38);
+	assert(wcn3990_le32(channels + 36 + 13 * 28) == 0x80);
+	assert(wcn3990_le32(channels + 24 + 22 * 28) == 5260);
+	assert(wcn3990_le32(channels + 24 + 25 * 28) == 5320);
+	assert(wcn3990_le32(channels + 24 + 26 * 28) == 5500);
+	assert(wcn3990_le32(channels + 24 + 37 * 28) == 5720);
+	for (unsigned i = WCN3990_LEGACY_CHANNELS; i < WCN3990_SCAN_CHANNELS; i++) {
+		assert(wcn3990_le32(channels + 36 + i * 28) == (WCN3990_CHAN_PASSIVE | WCN3990_CHAN_DFS));
+	}
+	assert(wcn3990_start_scan(scan, 0xa042, wcn3990_scan_frequencies,
+	    WCN3990_SCAN_CHANNELS, 130) == sizeof(scan));
+	assert(wcn3990_le32(scan + 60) == 0x21 && wcn3990_le32(scan + 68) == 38);
 
 	wcn3990_channel_list(channels, 2412, false);
 	assert(wcn3990_le32(channels + 36) == 1);
@@ -191,6 +246,11 @@ join_preparation(void)
 	};
 	struct hakios_sta_join join = { .ssid = "test", .ssid_length = 4 };
 	assert(wcn3990_join_bss(bss, 4, &join) == &bss[1]);
+	bss[1].frequency = 5260;
+	assert(wcn3990_join_bss(bss, 4, &join) == &bss[0]);
+	memcpy(join.bssid, bss[1].bssid, 6);
+	assert(wcn3990_join_bss(bss, 4, &join) == &bss[1]);
+	bss[1].frequency = 5180;
 	memcpy(join.bssid, bss[0].bssid, 6);
 	assert(wcn3990_join_bss(bss, 4, &join) == &bss[0]);
 	join.security = HAKIOS_STA_WPA2_PSK;
@@ -354,6 +414,11 @@ bss_parse(void)
 	assert(wcn3990_probe_reply(event, sizeof(event), station, bssid));
 	assert(!wcn3990_probe_reply(event, sizeof(event) - 1, station, bssid));
 	assert(!wcn3990_probe_reply(event, sizeof(event), bssid, bssid));
+	wcn3990_wmi_put32(header, 144);
+	assert(!wcn3990_scan_bss(event, sizeof(event), &bss));
+	frame[0] = 0x80;
+	assert(wcn3990_scan_bss(event, sizeof(event), &bss) && bss.frequency == 5720);
+	frame[0] = 0x50;
 	wcn3990_wmi_put32(header, 2412);
 	assert(wcn3990_scan_bss(event, sizeof(event), &bss) && bss.frequency == 2412);
 	for (unsigned channel = 12; channel <= 13; channel++) {
