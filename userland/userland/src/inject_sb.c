@@ -2,6 +2,7 @@
 #include <IOKit/IOKitLib.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach/mach_time.h>
@@ -1155,6 +1156,59 @@ caller(const void *address, char *buffer, size_t size)
 	return buffer;
 }
 
+#ifdef HAKIOS_CA_IOMFB
+typedef void (^ca_display_completion)(long, long);
+static void (*original_ca_display_transition)(id, SEL, long long, ca_display_completion);
+
+static void
+trace_ca_display_transition(id self, SEL selector, long long state, ca_display_completion completion)
+{
+	enum { MAX_CALLERS = 8, FRAME_TEXT = 96 };
+	void *frames[MAX_CALLERS + 1];
+	char stack[MAX_CALLERS * FRAME_TEXT] = "";
+	size_t used = 0;
+	int count = backtrace(frames, sizeof(frames) / sizeof(frames[0]));
+
+	for (int i = 1; i < count; i++) {
+		stack[used++] = ' ';
+		used += strlen(caller(frames[i], stack + used, FRAME_TEXT - 1));
+	}
+	say("sleep_key: SpringBoard[%d] CADisplayStateControl request state %lld callers:%s\n",
+	    getpid(), state, used ? stack : " unavailable");
+	if (completion == NULL) {
+		original_ca_display_transition(self, selector, state, NULL);
+		return;
+	}
+	uint64_t started = mach_absolute_time();
+	original_ca_display_transition(self, selector, state, ^(long current, long status) {
+		uint64_t elapsed = mach_absolute_time() - started;
+		mach_timebase_info_data_t timebase;
+
+		completion(current, status);
+		mach_timebase_info(&timebase);
+		say("sleep_key: SpringBoard[%d] CADisplayStateControl completed state %lld current %ld status %ld after %llu us\n",
+		    getpid(), state, current, status, (unsigned long long)(elapsed * timebase.numer / timebase.denom / 1000));
+	});
+}
+
+static void
+trace_ca_display_init(void)
+{
+	Class control = objc_getClass("CADisplayStateControl");
+	Method method = control ? class_getInstanceMethod(control,
+	    sel_registerName("transitionToDisplayState:withCompletion:")) : NULL;
+	const char *types = method ? method_getTypeEncoding(method) : NULL;
+
+	if (types == NULL || strcmp(types, "v32@0:8q16@?24") != 0) {
+		say("sleep_key: CADisplayStateControl request trace unavailable (%s)\n", types ? types : "?");
+		return;
+	}
+	original_ca_display_transition =
+	    (void (*)(id, SEL, long long, ca_display_completion))method_getImplementation(method);
+	method_setImplementation(method, (IMP)trace_ca_display_transition);
+}
+#endif
+
 static id
 display_link_with(id self, SEL selector, id target, SEL action)
 {
@@ -1372,6 +1426,9 @@ hakios_springboard_init(void)
 	}
 #ifndef HAKIOS_TWEAKS_EXEC_INJECT
 	load_tweaks();
+#endif
+#ifdef HAKIOS_CA_IOMFB
+	trace_ca_display_init();
 #endif
 	/* (the rates SpringBoard's display links and animations ask the window server for: dl_max, anim_max) */
 	display_link_rates();

@@ -4,9 +4,13 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 extern int hakios_display_wake_event;
 bool hakios_display_dark(void);
+bool hakios_display_scanout_suspended(void);
+uint32_t hakios_display_sleep_generation(void);
+void hakios_display_wait_scanout(void);
 
 static inline void
 hakios_display_wait_wake(void)

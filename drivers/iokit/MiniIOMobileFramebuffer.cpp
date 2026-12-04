@@ -82,7 +82,8 @@ enum {
 #define SWAP_LAYERS             4
 
 #define kFBNotifyVSync          5
-#define kFBNotifyTypes          8
+#define kFBNotifyReleaseBuffer  7
+#define kFBNotifyTypes          12
 #define kFBRefreshHz            60                      /* matches the 60 Hz hardware scanout left by DisplayDxe; overridable via fb_hz */
 
 #define FRAME_TIMES             64                      /* milliseconds told apart between two frames */
@@ -572,8 +573,11 @@ extern "C" uint64_t loader_recording[3];        /* { physical address, bytes, ke
  */
 extern "C" bool hakios_sleep_key_enabled(void);
 extern "C" bool hakios_display_dark(void);
+extern "C" bool hakios_display_scanout_suspended(void);
+extern "C" uint32_t hakios_display_sleep_generation(void);
+extern "C" void hakios_display_wait_scanout(void);
 extern "C" void hakios_display_set_power(uint32_t state);
-extern "C" void hakios_display_set_callback(void (*changed)(void));
+extern "C" void hakios_display_set_callback(bool (*changed)(void));
 extern "C" bool hakios_backlight_soft(void);
 extern "C" uint32_t hakios_backlight_dim(void);
 extern "C" void hakios_backlight_set_redraw(void (*redraw)(void));
@@ -619,6 +623,7 @@ swapWord(const uint8_t * swap, unsigned offset)
 struct RowJob;
 class IOMobileFramebuffer;
 static IOMobileFramebuffer *gPowerFramebuffer;
+static void finishDiscardedSwap(OSObject *client, uint32_t swapID);
 
 class IOMobileFramebuffer : public IOService
 {
@@ -627,7 +632,7 @@ class IOMobileFramebuffer : public IOService
 public:
 	IOLock *        fLock;
 	IOLock *        fDisplayLock;           /* serialize scanout against display-off */
-	static void displayChanged(void);
+	static bool displayChanged(void);
 	virtual IOReturn setPowerState(unsigned long ordinal, IOService *device) APPLE_KEXT_OVERRIDE;
 	uint8_t *       fBase;                  /* the boot framebuffer: the panel */
 	uint8_t *       fBackBuffer;            /* RAM backbuffer for tear-free double buffering */
@@ -650,9 +655,11 @@ public:
 	 * clock of its own, and a SwapEnd held past its next tick makes that tick late, the clock going
 	 * on from there (rc.jobs.fps: 28% of the frames over 16.7 ms with two, 33% with one).
 	 */
-	IOLock *        fSwapLock;              /* around the next five */
+	IOLock *        fSwapLock;
 	uint8_t         fSwap[SWAP_QUEUE][SWAP_SIZE];   /* the swaps on their way to the panel (fb_queue), from fSwapFirst on */
 	MiniIOSurface * fSwapSurfaces[SWAP_QUEUE][SWAP_LAYERS]; /* ... their surfaces, held from SwapEnd on: their maker may let go of them */
+	OSObject *      fSwapClients[SWAP_QUEUE];
+	uint32_t        fSwapGenerations[SWAP_QUEUE];
 	unsigned        fSwapFirst, fSwapsWaiting;
 	/*
 	 * ... and not whenever the GPU happens to be done, but on a beat of the refresh rate
@@ -710,7 +717,7 @@ public:
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	void publishModes(void);
 	MiniIOSurface * defaultSurface(void);
-	void present(const uint8_t * swap);
+	void present(const uint8_t * swap, OSObject *client);
 	void show(const uint8_t * swap, MiniIOSurface ** surfaces);
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
@@ -918,17 +925,23 @@ out:
 
 /* Quiesce scanout before the backlight worker writes zero. This includes an
  * already submitted asynchronous GPU copy. No DSI rail/clock sequencing here. */
-void
+bool
 IOMobileFramebuffer::displayChanged(void)
 {
 	IOMobileFramebuffer *fb = gPowerFramebuffer;
-	if (!fb) return;
+	if (!fb) return false;
+	IOLockLock(fb->fSwapLock);
+	IOLockWakeup(fb->fSwapLock, &fb->fSwapsWaiting, false);
+	IOLockUnlock(fb->fSwapLock);
+
 	IOLockLock(fb->fDisplayLock);
-	(void)HakiosFBFlipDrain();
+	const bool drained = HakiosFBFlipDrain();
 	HakiosGPUPresentDrain();
 	fb->fBeat = fb->fReady = fb->fScanLastTarget = fb->fLastFrame = 0;
 	IOLockUnlock(fb->fDisplayLock);
-	hakios_tl("sleep_key: scanout %s (GPU drained)\n", hakios_display_dark() ? "stopped" : "resumed");
+	hakios_tl("sleep_key: scanout %s (%s)\n", hakios_display_dark() ? "stopped" : "resumed",
+	    drained ? "GPU drained" : "flip retirement pending");
+	return drained;
 }
 
 IOReturn
@@ -955,8 +968,8 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fDisplayLock = IOLockAlloc();
-	if (!fLock || !fDisplayLock) return false;
 	fSwapLock = IOLockAlloc();
+	if (!fLock || !fDisplayLock || !fSwapLock) return false;
 	if (kernel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -1829,11 +1842,16 @@ IOMobileFramebuffer::reportFrameTimes(void)
 
 /* SwapEnd: the swap is handed to the thread that puts frames on the panel, as soon as that has no other waiting. */
 void
-IOMobileFramebuffer::present(const uint8_t * swap)
+IOMobileFramebuffer::present(const uint8_t * swap, OSObject *client)
 {
 	AbsoluteTime deadline;
 
-	if (hakios_display_dark()) return;
+	const uint32_t swapID = swapWord(swap, SWAP_ID);
+	const uint32_t generation = hakios_display_sleep_generation();
+	if (hakios_display_dark()) {
+		finishDiscardedSwap(client, swapID);
+		return;
+	}
 	uint64_t now = mach_absolute_time(), period, pause;
 
 	/* (a frame that is late on the panel was late here already, or it was not: for telling whose it is) */
@@ -1847,17 +1865,29 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	fStatSwapsLate += fSwapTime != 0 && now - fSwapTime > period && now - fSwapTime < pause;
 	fSwapTime = now;
 	fStatHeld += fSwapsWaiting >= swapQueue();
-	while (fSwapsWaiting >= swapQueue()) {
+	while (generation == hakios_display_sleep_generation() && !hakios_display_dark() &&
+	    fSwapsWaiting >= swapQueue()) {
 		if (IOLockSleepDeadline(fSwapLock, &fSwapsWaiting, deadline, THREAD_UNINT) == THREAD_TIMED_OUT &&
 		    fSwapsWaiting >= swapQueue()) {
 			fStatLost++;                    /* (the GPU has stopped answering: the frame before is waiting for it) */
 			IOLockUnlock(fSwapLock);
+			if (generation != hakios_display_sleep_generation() || hakios_display_dark()) {
+				finishDiscardedSwap(client, swapID);
+			}
 			return;
 		}
+	}
+	if (generation != hakios_display_sleep_generation() || hakios_display_dark()) {
+		IOLockUnlock(fSwapLock);
+		finishDiscardedSwap(client, swapID);
+		return;
 	}
 	unsigned slot = (fSwapFirst + fSwapsWaiting) % SWAP_QUEUE;
 
 	memcpy(fSwap[slot], swap, SWAP_SIZE);
+	client->retain();
+	fSwapClients[slot] = client;
+	fSwapGenerations[slot] = generation;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 
@@ -1888,15 +1918,23 @@ IOMobileFramebuffer::presenter(void)
 		}
 		memcpy(swap, fSwap[fSwapFirst], SWAP_SIZE);
 		memcpy(surfaces, fSwapSurfaces[fSwapFirst], sizeof(surfaces));
+		OSObject *client = fSwapClients[fSwapFirst];
+		const uint32_t generation = fSwapGenerations[fSwapFirst];
 		IOLockUnlock(fSwapLock);
 		if (!bound) {
 			bound = true;           /* (at the first frame: every core is up by then) */
 			bindDrawer(0, "the presenter");
 		}
-		IOLockLock(fDisplayLock);
-		if (!hakios_display_dark()) {
-			show(swap, surfaces);
-		} else {
+		bool discard = true;
+		if (generation == hakios_display_sleep_generation() && !hakios_display_dark()) {
+			hakios_display_wait_scanout();
+			IOLockLock(fDisplayLock);
+			discard = hakios_display_scanout_suspended() ||
+			    generation != hakios_display_sleep_generation();
+			if (!discard) show(swap, surfaces);
+			IOLockUnlock(fDisplayLock);
+		}
+		if (discard) {
 			/* Discard retained pre-sleep swaps, rather than replaying them on wake. */
 			IOLockLock(fSwapLock);
 			fSwapFirst = (fSwapFirst + 1) % SWAP_QUEUE;
@@ -1904,12 +1942,15 @@ IOMobileFramebuffer::presenter(void)
 			IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
 			IOLockUnlock(fSwapLock);
 		}
-		IOLockUnlock(fDisplayLock);
 		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 			if (surfaces[layer] != NULL) {
 				MiniIOSurfaceDrop(surfaces[layer]);
 			}
 		}
+		if (discard) {
+			finishDiscardedSwap(client, swapWord(swap, SWAP_ID));
+		}
+		client->release();
 	}
 }
 
@@ -2416,6 +2457,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	void armLinked(void);
 
 public:
+	void discardedSwap(uint32_t swapID);
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -2426,6 +2468,31 @@ public:
 };
 
 OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+
+static void
+finishDiscardedSwap(OSObject *client, uint32_t swapID)
+{
+	static_cast<IOMobileFramebufferUserClient *>(client)->discardedSwap(swapID);
+}
+
+void
+IOMobileFramebufferUserClient::discardedSwap(uint32_t swapID)
+{
+	IOLockLock(fLock);
+	const unsigned type = kFBNotifyReleaseBuffer;
+	if (!fClosed && fCallbacks[type] != 0 && fPorts[type] != NULL) {
+		const uint64_t now = mach_absolute_time();
+		io_user_reference_t args[] = { swapID, (uint32_t)now, now >> 32, (uint32_t)now, now >> 32 };
+		OSAsyncReference64 ref;
+
+		setAsyncReference64(ref, fPorts[type], fCallbacks[type], fRefcons[type], fTask);
+		IOReturn result = sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 5, kIOUserNotifyOptionCanDrop);
+		if (hakios_display_scanout_suspended() || result != kIOReturnSuccess) {
+			hakios_tl("sleep_key: IOMFB released discarded swap %u status %#x\n", swapID, result);
+		}
+	}
+	IOLockUnlock(fLock);
+}
 
 bool
 IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
@@ -2521,7 +2588,7 @@ IOMobileFramebufferUserClient::vsyncFired(thread_call_param_t self, thread_call_
 void
 IOMobileFramebufferUserClient::armLinked(void)
 {
-	if (refreshHz() == 120 && gLinkLock != NULL) {
+	if (refreshHz() == 120 && gLinkLock != NULL && !hakios_display_scanout_suspended()) {
 		IOLockLock(gLinkLock);
 		const bool linked = linkNext(mach_absolute_time(), &fVSyncTime);
 		IOLockUnlock(gLinkLock);
@@ -2552,7 +2619,7 @@ IOMobileFramebufferUserClient::armVSync(void)
 	}
 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);
 	/* one refresh after the last, not after whenever we got round to this: the rate does not drift */
-	if (gPanel.ok) {
+	if (gPanel.ok && !hakios_display_scanout_suspended()) {
 		scanObserve();
 		const uint64_t nativePeriod = gPanel.period;
 		if (gPanel.ok && nativePeriod != 0) {
@@ -2598,25 +2665,19 @@ IOMobileFramebufferUserClient::vsync(void)
 	now = fVSyncTime;
 	if (fClosed || fCallbacks[kFBNotifyVSync] == 0 || fPorts[kFBNotifyVSync] == NULL) {
 		fVSyncRunning = false;
-	} else if (hakios_display_dark()) {
-		/* No display-link notifications while dark. A slow policy check allows
-		 * existing clients to resume without registering their callback again. */
-		fVSyncPaused = true;
-		clock_interval_to_deadline(100, kMillisecondScale, &fVSyncTime);
-		thread_call_enter_delayed(fVSyncCall, fVSyncTime);
 	} else {
-		if (rate120 && fVSyncPaused) {
-			fVSyncTime = 0;
-			fVSyncPaused = false;
+		const bool suspended = hakios_display_scanout_suspended();
+		if (suspended && !fVSyncPaused) {
+			hakios_tl("sleep_key: IOMFB VSync using software timing\n");
+		}
+		if (rate120 && !suspended && fVSyncPaused) {
 			fVSyncLinked = false;
 			linkResume();
-			armLinked();
-			IOLockUnlock(fLock);
-			return;
 		}
+		fVSyncPaused = suspended;
 		uint64_t interval = rate120 ? vsyncPeriod120() : 0;
 		bool linked = false;
-		if (rate120 && gLinkLock != NULL) {
+		if (rate120 && gLinkLock != NULL && !suspended) {
 			uint64_t start;
 			uint32_t frame;
 
@@ -2661,14 +2722,14 @@ IOMobileFramebufferUserClient::vsync(void)
 		send = true;
 		armLinked();
 	}
-	IOLockUnlock(fLock);
-	if (send && (!rate120 || !hakios_display_dark())) {
+	if (send) {
 		IOReturn delivery = sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
 		if (gTouchLat && rate120) {
 			hakios_tl("tl: vsync %llu due %llu sent %llu status %#x\n",
 			    count, micros(now), micros(mach_absolute_time()), delivery);
 		}
 	}
+	IOLockUnlock(fLock);
 	if (lockDisplay) IOLockUnlock(fOwner->fDisplayLock);
 	if (send) {
 		uint64_t late;
@@ -2778,13 +2839,13 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			uint8_t old[SWAP_SIZE];
 
 			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
-			fOwner->present(old);
+			fOwner->present(old, this);
 			return kIOReturnSuccess;
 		}
-		fOwner->present((const uint8_t *) args->structureInput);
+		fOwner->present((const uint8_t *) args->structureInput, this);
 		return kIOReturnSuccess;
 
-	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
+	case kFBMethodSwapWait:
 		if (gTouchLat) {
 			hakios_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,
 			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()));
@@ -2796,10 +2857,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		return kIOReturnSuccess;
 	case kFBMethodRequestPowerChange:
 		if (!hakios_sleep_key_enabled()) return kIOReturnSuccess;
-		hakios_tl("sleep_key: IOMFB RequestPowerChange count %u value %llu\n",
-		    args->scalarInputCount, args->scalarInputCount ? in[0] : 0);
 		if (args->scalarInputCount != 1 || in[0] > 2) return kIOReturnBadArgument;
 		hakios_display_set_power((uint32_t)in[0]);
+		hakios_tl("sleep_key: IOMFB RequestPowerChange acknowledged %llu\n", in[0]);
 		return kIOReturnSuccess;
 	case kFBMethodChangeFrameInfo:
 		return kIOReturnSuccess;

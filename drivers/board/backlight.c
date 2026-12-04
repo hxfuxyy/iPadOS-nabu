@@ -79,8 +79,8 @@
 
 #define say hakios_say
 
-static void (*display_changed)(void);
-void hakios_display_set_callback(void (*changed)(void)) { display_changed = changed; }
+static bool (*display_changed)(void);
+void hakios_display_set_callback(bool (*changed)(void)) { display_changed = changed; }
 
 bool hakios_sleep_key_enabled(void);
 void hakios_display_set_power(uint32_t state);
@@ -89,6 +89,10 @@ extern void hakios_ddr_set_screen_off(bool off);
 int hakios_display_wake_event;
 static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
 static LCK_MTX_DECLARE(display_power_lock, &display_power_group);
+static bool display_scanout_suspended;
+static bool display_worker_running;
+static uint32_t display_sleep_generation;
+static int display_scanout_event;
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
@@ -219,7 +223,7 @@ static volatile uint32_t pokes;                 /* how many times it was poked: 
 static void
 bl_poke(void)
 {
-	pokes++;
+	__atomic_add_fetch(&pokes, 1, __ATOMIC_RELEASE);
 	thread_wakeup(&poke);
 }
 
@@ -636,38 +640,48 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 	uint32_t now = (profile.backend == BL_KTZ8866 ? shown_level : user_level) << 10;        /* in 1024ths of a level */
 	uint32_t reference_mlx = ambient_mlx, target = wanted_level();
 
-	bool dark = false;
+	bool dark = false, scanout_drained = false;
 	uint32_t resume_raw = shown_raw;
 
 	if (profile.backend != BL_KTZ8866) {
 		apply(user_level);
 	}
 	for (;;) {
-		uint32_t seen = pokes, want = wanted_level(), goal;
+		uint32_t seen = __atomic_load_n(&pokes, __ATOMIC_ACQUIRE), want = wanted_level(), goal;
 
 		if (power == 0) {
 			if (!dark) {
 				resume_raw = shown_raw;
-				if (hakios_sleep_key_enabled() && display_changed != NULL) display_changed();
+				scanout_drained = display_changed != NULL && hakios_sleep_key_enabled() && display_changed();
+				if (power != 0) continue;
 				apply_dark();
 				dark = true;
 			}
-			lck_mtx_lock(&display_power_lock);
-			if (display_changed != NULL && hakios_display_dark()) {
+			if (scanout_drained && hakios_display_dark()) {
 				hakios_ddr_set_screen_off(true);
 			}
-			lck_mtx_unlock(&display_power_lock);
 			assert_wait(&poke, THREAD_UNINT);
-			if (pokes != seen) {
+			if (__atomic_load_n(&pokes, __ATOMIC_ACQUIRE) != seen) {
 				clear_wait(current_thread(), THREAD_AWAKENED);  /* (as at the loop's end: poked since `power' was read) */
 				continue;
 			}
 			thread_block(THREAD_CONTINUE_NULL);
 			continue;
 		}
+		if (hakios_display_scanout_suspended()) {
+			hakios_ddr_set_screen_off(false);
+			if (display_changed != NULL) display_changed();
+			lck_mtx_lock(&display_power_lock);
+			bool lit = power != 0;
+			if (lit) {
+				__atomic_store_n(&display_scanout_suspended, false, __ATOMIC_RELEASE);
+				thread_wakeup(&display_scanout_event);
+			}
+			lck_mtx_unlock(&display_power_lock);
+			if (!lit) continue;
+		}
 		if (dark) {
 			dark = false;
-			if (hakios_sleep_key_enabled() && display_changed != NULL) display_changed();
 			if (profile.backend == BL_KTZ8866 && hakios_sleep_key_enabled() && ktz_send(resume_raw)) {
 				shown_raw = resume_raw;       /* exact inherited raw, without inverse-curve rounding */
 				shown_level = (now + 512) >> 10;
@@ -704,7 +718,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		 * declared has woken nobody: without this look the thread would sleep on what it no longer
 		 * knows to be true -- for good, where it waits without a time.
 		 */
-		if (pokes != seen) {
+		if (__atomic_load_n(&pokes, __ATOMIC_ACQUIRE) != seen) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 			continue;
 		}
@@ -727,7 +741,32 @@ hakios_sleep_key_enabled(void)
 bool
 hakios_display_dark(void)
 {
-	return hakios_sleep_key_enabled() && power == 0;
+	return power == 0 && hakios_sleep_key_enabled();
+}
+
+bool
+hakios_display_scanout_suspended(void)
+{
+	return __atomic_load_n(&display_scanout_suspended, __ATOMIC_ACQUIRE);
+}
+
+uint32_t
+hakios_display_sleep_generation(void)
+{
+	return __atomic_load_n(&display_sleep_generation, __ATOMIC_ACQUIRE);
+}
+
+void
+hakios_display_wait_scanout(void)
+{
+	while (hakios_display_scanout_suspended() && !hakios_display_dark()) {
+		assert_wait(&display_scanout_event, THREAD_UNINT);
+		if (!hakios_display_scanout_suspended() || hakios_display_dark()) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
+	}
 }
 
 void
@@ -740,12 +779,16 @@ hakios_display_set_power(uint32_t state)
 	if (power != state) {
 		bool waking = power == 0;
 
-		if (waking) {
-			hakios_ddr_set_screen_off(false);
+		if (state == 0) {
+			__atomic_store_n(&display_scanout_suspended, true, __ATOMIC_RELEASE);
+			__atomic_add_fetch(&display_sleep_generation, 1, __ATOMIC_RELEASE);
+		} else if (!display_worker_running) {
+			__atomic_store_n(&display_scanout_suspended, false, __ATOMIC_RELEASE);
 		}
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",
 		    power == 0 ? "off" : "lit", state == 0 ? "off" : "lit", user_level);
 		power = state;
+		thread_wakeup(&display_scanout_event);
 		bl_poke();
 		if (waking) {
 			thread_wakeup(&hakios_display_wake_event);
@@ -911,7 +954,11 @@ hakios_backlight_init(void)
 	if (profile.backend == BL_NONE) {
 		return;
 	}
-	if (kernel_thread_start(bl_thread, NULL, &thread) == KERN_SUCCESS) {
+	lck_mtx_lock(&display_power_lock);
+	kern_return_t kr = kernel_thread_start(bl_thread, NULL, &thread);
+	display_worker_running = kr == KERN_SUCCESS;
+	lck_mtx_unlock(&display_power_lock);
+	if (kr == KERN_SUCCESS) {
 		thread_set_thread_name(thread, "backlight");
 		thread_deallocate(thread);
 	}
