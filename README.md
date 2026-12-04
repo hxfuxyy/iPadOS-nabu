@@ -111,23 +111,30 @@ Prebuilt images are published on the [Releases page](https://github.com/hxfuxyy/
 | `system27-ipad.apfs.zst` (or `.zst.part00`, `.part01`, …) | The compressed iPadOS system image |
 | `hakios.img` | The boot image you start with `fastboot boot` |
 | `hakios-fast.img` | Optional boot image with experimental GPU optimisations; may show visual glitches |
-| `SHA256SUMS.txt` | Checksums of the files above |
+| `SHA256SUMS.txt` | System image part list and checksums for the system and boot images |
 
-1. **Prepare the system image** on the computer:
+1. **Install the system image** from a computer with root over `adb`. Use the release tag (for example, `latest`):
 
    ```sh
-   sha256sum -c --ignore-missing SHA256SUMS.txt
-   cat system27-ipad.apfs.zst.part* > system27-ipad.apfs.zst   # only if the image was split
-   zstd -d system27-ipad.apfs.zst                                # gives system27-ipad.apfs
+   bash scripts/install-dsu.sh latest
    ```
 
-2. **Install it** (once). Install `hakios-installer.apk` on the tablet, grant it root, copy
-   `system27-ipad.apfs` to the tablet and select it in the app. Choose the size of the iPadOS data partition
-   and start the installation. Replacing an existing HakiOS installation erases its iPadOS data.
-   From a computer you can instead run `bash scripts/install-dsu.sh system27-ipad.apfs` (needs root over `adb`;
-   it replaces any existing DSU and creates a 2 GiB data partition).
+   If you already downloaded the system image assets and `SHA256SUMS.txt`, pass their folder instead:
 
-3. **Boot HakiOS.** Tap **Reboot to fastboot** in the installer (or run `adb reboot bootloader`), then on the
+   ```sh
+   bash scripts/install-dsu.sh ./release-files
+   ```
+
+   Both commands verify and assemble the image automatically using `sha256sum` and `zstd`. The tag
+   command also needs `curl`. Allow temporary disk space for the decompressed image and one compressed asset.
+   The script replaces any existing DSU and creates a 2 GiB data partition.
+
+   With an existing `system27-ipad.apfs`, pass it directly to the script or copy it to the tablet and select
+   it in the rooted `hakios-installer.apk` to choose the data partition size. Replacing an existing HakiOS
+   installation erases its iPadOS data.
+
+2. **Boot HakiOS.** Download `hakios.img` from the same release. Tap **Reboot to fastboot** in the Android
+   installer or run `adb reboot bootloader`, then on the
    computer run:
 
    ```sh

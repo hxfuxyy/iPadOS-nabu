@@ -31,6 +31,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-system-${{ inputs.publish && (inputs.release_tag || 'latest') || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   system:
     runs-on: ubuntu-24.04
@@ -214,6 +218,7 @@ jobs:
       - name: Pack boot image and compress system image
         env:
           IDENTITY_SEED: ${{ inputs.identity_seed }}
+          LC_ALL: C
         run: |
           if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
             IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
@@ -238,7 +243,15 @@ jobs:
             split -b 1900M -d -a 2 "$NABU_OUTPUT/system27-ipad.apfs.zst" "$NABU_OUTPUT/system27-ipad.apfs.zst.part"
             rm -f "$NABU_OUTPUT/system27-ipad.apfs.zst"
           fi
-          (cd "$NABU_OUTPUT" && sha256sum * > SHA256SUMS.txt)
+          (
+            cd "$NABU_OUTPUT"
+            sha256sum system27-ipad.apfs.zst* > SHA256SUMS.txt
+            for asset in root26-dsu.apfs hakios.img hakios-fast.img; do
+              if [ -f "$asset" ]; then
+                sha256sum "$asset" >> SHA256SUMS.txt
+              fi
+            done
+          )
           ls -lh "$NABU_OUTPUT"
       - name: Upload build outputs to GitHub Release
         if: inputs.publish
@@ -257,7 +270,14 @@ jobs:
               new_draft=1
             fi
           fi
-          gh release upload "$TAG" "$NABU_OUTPUT"/* --clobber
+          assets=()
+          for asset in "$NABU_OUTPUT"/*; do
+            if [ "${asset##*/}" != SHA256SUMS.txt ]; then
+              assets+=("$asset")
+            fi
+          done
+          gh release upload "$TAG" "${assets[@]}" --clobber
+          gh release upload "$TAG" "$NABU_OUTPUT/SHA256SUMS.txt" --clobber
           if [ "$new_draft" = 1 ]; then
             gh release edit "$TAG" --draft=false --latest=false
           fi
