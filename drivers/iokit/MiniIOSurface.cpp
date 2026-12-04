@@ -333,11 +333,30 @@ static bool
 flipPoolSettling(void)
 {
 	for (unsigned i = 0; i < FLIP_POOL; i++) {
-		if (gFlipPool[i] != NULL && !gFlipLent[i] && (gFlipBusy[i] || gFlipPool[i]->getRetainCount() != 1)) {
+		if (gFlipPool[i] != NULL && !gFlipLent[i] && gFlipBusy[i]) {
 			return true;
 		}
 	}
 	return false;
+}
+
+extern "C" void
+hakios_display_flip_pool_settle(void)
+{
+	bool idle = false;
+
+	if (gSurfaceKeptLock == NULL || gFlipClearing == NULL) {
+		return;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < FLIP_POOL && !idle; i++) {
+		idle = gFlipPool[i] != NULL && !gFlipLent[i] && !gFlipClear[i] && !gFlipBusy[i] &&
+		    gFlipPool[i]->getRetainCount() == 1;
+	}
+	IOLockUnlock(gSurfaceKeptLock);
+	if (idle) {
+		thread_call_enter(gFlipClearing);
+	}
 }
 
 static void
@@ -404,12 +423,15 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 	poolBacked = false;
 	if (scanout && gSurfaceKeptLock != NULL) {
 		bool flipClear = false, settling = false;
-		for (unsigned waited = 0; waited <= 40; waited++) {
+		uint64_t deadline;
+
+		clock_interval_to_deadline(5, kMillisecondScale, &deadline);
+		for (;;) {
 			IOLockLock(gSurfaceKeptLock);
 			memory = flipPoolLend(bytes, flipClear);
 			settling = memory == NULL && flipPoolSettling();
 			IOLockUnlock(gSurfaceKeptLock);
-			if (!settling) {
+			if (!settling || mach_absolute_time() >= deadline) {
 				break;
 			}
 			IOSleep(1);
