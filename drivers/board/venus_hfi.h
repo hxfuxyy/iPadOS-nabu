@@ -27,6 +27,7 @@ enum {
 	VENUS_SESSION_STOP = 0x211003,
 	VENUS_SESSION_EMPTY_BUFFER = 0x211004,
 	VENUS_SESSION_FILL_BUFFER = 0x211005,
+	VENUS_SESSION_FLUSH = 0x211008,
 	VENUS_SESSION_GET_PROPERTY = 0x211009,
 	VENUS_SESSION_RELEASE_RESOURCES = 0x21100c,
 	VENUS_SESSION_CONTINUE = 0x21100d,
@@ -38,6 +39,7 @@ enum {
 	VENUS_LOAD_RESOURCES_DONE = 0x221001,
 	VENUS_START_DONE = 0x221002,
 	VENUS_STOP_DONE = 0x221003,
+	VENUS_FLUSH_DONE = 0x221006,
 	VENUS_EMPTY_BUFFER_DONE = 0x221007,
 	VENUS_FILL_BUFFER_DONE = 0x221008,
 	VENUS_SESSION_PROPERTY_INFO = 0x221009,
@@ -57,6 +59,7 @@ enum {
 	VENUS_ARCH_OX = 1,
 	VENUS_DECODER = 2,
 	VENUS_H264 = 2,
+	VENUS_HEVC = 0x10,
 	VENUS_BUFFER_INPUT = 1,
 	VENUS_BUFFER_OUTPUT = 2,
 	VENUS_BUFFER_OUTPUT2 = 3,
@@ -69,6 +72,10 @@ enum {
 	VENUS_BUFFER_EXTRADATA_OUTPUT2 = 0xb,
 	VENUS_BUFFER_EXTRADATA_INPUT = 0xc,
 	VENUS_BUFFER_DYNAMIC = 0x1000003,
+	VENUS_FLUSH_INPUT = 0x1000001,
+	VENUS_FLUSH_OUTPUT = 0x1000002,
+	VENUS_FLUSH_OUTPUT2 = 0x1000003,
+	VENUS_FLUSH_ALL = 0x1000004,
 	VENUS_EVENT_SEQUENCE_CHANGED = 0x1000003,
 	VENUS_SEQUENCE_SUFFICIENT = 0x1000001,
 	VENUS_SEQUENCE_INSUFFICIENT = 0x1000002,
@@ -76,6 +83,9 @@ enum {
 	VENUS_FLAG_DECODE_ONLY = 4,
 	VENUS_FLAG_CORRUPT = 8,
 	VENUS_FLAG_END_OF_FRAME = 16,
+	VENUS_FLAG_CODECCONFIG = 0x20,
+	VENUS_FLAG_SYNCFRAME = 0x80,
+	VENUS_FLAG_TIMESTAMP_INVALID = 0x100,
 	VENUS_FLAG_DROP_FRAME = 0x20000000,
 	VENUS_COLOR_NV12 = 2,
 	VENUS_COLOR_NV12_UBWC = 0x8002,
@@ -89,9 +99,50 @@ struct venus_h264_nv12 {
 	uint32_t primary[7], secondary[7], input_format[6];
 };
 
-static inline struct venus_h264_nv12
-venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
+struct venus_hfi_flush {
+	uint32_t words[4];
+};
+
+static inline uint32_t
+venus_nv12_stride(uint32_t width)
 {
+	return (width + 127u) & ~127u;
+}
+
+static inline uint32_t
+venus_nv12_scanlines(uint32_t height)
+{
+	return (height + 31u) & ~31u;
+}
+
+static inline uint32_t
+venus_nv12_frame_bytes(uint32_t width, uint32_t height)
+{
+	uint32_t stride = venus_nv12_stride(width);
+	uint32_t y_lines = venus_nv12_scanlines(height);
+	uint32_t uv_lines = (((height + 1u) / 2u) + 15u) & ~15u;
+	return stride * (y_lines + uv_lines);
+}
+
+static inline struct venus_hfi_flush
+venus_session_flush(uint32_t session, uint32_t flush_type)
+{
+	return (struct venus_hfi_flush) { { 16, VENUS_SESSION_FLUSH, session, flush_type } };
+}
+
+static inline struct venus_h264_nv12
+venus_nv12_config(uint32_t session, uint32_t codec, uint32_t width, uint32_t height,
+    uint32_t stride_align, uint32_t scanline_align)
+{
+	(void)codec;
+	if (!stride_align) {
+		stride_align = 128;
+	}
+	if (!scanline_align) {
+		scanline_align = 32;
+	}
+	uint32_t uv_align = scanline_align >= 2 ? scanline_align / 2 : 16;
+	uint32_t max_stride = width > 8192 ? ((width + stride_align - 1u) & ~(stride_align - 1u)) : 8192;
 	return (struct venus_h264_nv12) {
 		.input_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_FRAME_SIZE, VENUS_BUFFER_INPUT, width, height },
@@ -102,7 +153,9 @@ venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
 		.output_format = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_UNCOMPRESSED_FORMAT_SELECT, VENUS_BUFFER_OUTPUT2, VENUS_COLOR_NV12 },
 		.output_planes = { 60, VENUS_SESSION_SET_PROPERTY, session, 1,
-		    VENUS_PLANE_CONSTRAINTS, VENUS_BUFFER_OUTPUT2, 2, 128, 8192, 32, 256, 128, 8192, 16, 256 },
+		    VENUS_PLANE_CONSTRAINTS, VENUS_BUFFER_OUTPUT2, 2,
+		    stride_align, max_stride, scanline_align, 256,
+		    stride_align, max_stride, uv_align, 256 },
 		.primary = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_VDEC_MULTI_STREAM, VENUS_BUFFER_OUTPUT, 0 },
 		.secondary = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
@@ -110,6 +163,12 @@ venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
 		.input_format = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_NAL_STREAM_FORMAT_SELECT, VENUS_NAL_START_CODES },
 	};
+}
+
+static inline struct venus_h264_nv12
+venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
+{
+	return venus_nv12_config(session, VENUS_H264, width, height, 128, 32);
 }
 
 static inline bool

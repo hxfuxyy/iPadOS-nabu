@@ -7,7 +7,7 @@
 enum {
 	VENUS_PAYLOAD_OFFSET = 2 * VENUS_SMMU_BLOCK,
 	VENUS_PAYLOAD_IOVA = VENUS_IOVA + VENUS_PAYLOAD_OFFSET,
-	VENUS_PAYLOAD_LIMIT = 32 * 1024 * 1024,
+	VENUS_PAYLOAD_LIMIT = 128 * 1024 * 1024,
 	VENUS_PAYLOAD_LEAVES = VENUS_PAYLOAD_LIMIT / VENUS_SMMU_BLOCK,
 	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES + VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
 	VENUS_MAX_DECODE_BUFFERS = 80,
@@ -64,8 +64,8 @@ venus_reserve_buffer(struct venus_decode_plan *plan, uint32_t size, uint32_t ali
 }
 
 static inline bool
-venus_plan_decode(struct venus_decode_plan *plan, const uint32_t *p, unsigned words, uint32_t session,
-    uint32_t page, uint32_t input_bytes)
+venus_plan_decode_ex(struct venus_decode_plan *plan, const uint32_t *p, unsigned words, uint32_t session,
+    uint32_t page, uint32_t input_bytes, uint32_t width, uint32_t height)
 {
 	if (page < VENUS_SMMU_PAGE || page > VENUS_SMMU_BLOCK || (page & (page - 1)) ||
 	    !venus_hfi_has_decode_buffers(p, words, session)) {
@@ -91,7 +91,15 @@ venus_plan_decode(struct venus_decode_plan *plan, const uint32_t *p, unsigned wo
 	}
 	const unsigned extra_type[] = { 0, VENUS_BUFFER_EXTRADATA_INPUT,
 	    VENUS_BUFFER_EXTRADATA_OUTPUT, VENUS_BUFFER_EXTRADATA_OUTPUT2 };
-	const uint32_t output_floor[] = { 0, 0, VENUS_PROBE_UBWC_BYTES, VENUS_PROBE_NV12_BYTES };
+	uint32_t nv12_floor = (width && height) ?
+	    venus_nv12_frame_bytes(width, height) + 3 * VENUS_SMMU_PAGE : VENUS_PROBE_NV12_BYTES;
+	uint32_t ubwc_floor = (width && height) ?
+	    venus_nv12_frame_bytes(width, height) + 6 * VENUS_SMMU_PAGE : VENUS_PROBE_UBWC_BYTES;
+	if (width == HAKIOS_VENUS_PROBE_WIDTH && height == HAKIOS_VENUS_PROBE_HEIGHT) {
+		nv12_floor = VENUS_PROBE_NV12_BYTES;
+		ubwc_floor = VENUS_PROBE_UBWC_BYTES;
+	}
+	const uint32_t output_floor[] = { 0, 0, ubwc_floor, nv12_floor };
 	for (unsigned type = VENUS_BUFFER_INPUT; type <= VENUS_BUFFER_SCRATCH_2; type++) {
 		const uint32_t *r = req[type];
 		if (!r || !r[1]) {
@@ -142,6 +150,14 @@ venus_plan_decode(struct venus_decode_plan *plan, const uint32_t *p, unsigned wo
 }
 
 static inline bool
+venus_plan_decode(struct venus_decode_plan *plan, const uint32_t *p, unsigned words, uint32_t session,
+    uint32_t page, uint32_t input_bytes)
+{
+	return venus_plan_decode_ex(plan, p, words, session, page, input_bytes,
+	    HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT);
+}
+
+static inline bool
 venus_decode_plan_fits(const struct venus_decode_plan *mapped, const struct venus_decode_plan *required)
 {
 	unsigned i = 0;
@@ -170,6 +186,8 @@ struct venus_hfi_ftb { uint32_t words[11]; };
 enum {
 	VENUS_FBD_STREAM = 3,
 	VENUS_FBD_ERROR = 5,
+	VENUS_FBD_TS_HI = 6,
+	VENUS_FBD_TS_LO = 7,
 	VENUS_FBD_FLAGS = 8,
 	VENUS_FBD_ALLOC = 12,
 	VENUS_FBD_FILLED,
@@ -183,6 +201,19 @@ enum {
 	VENUS_FBD_WORDS = 25,
 };
 
+struct venus_frame_info {
+	uint32_t tag;
+	uint32_t offset;
+	uint32_t filled;
+	uint32_t width;
+	uint32_t height;
+	uint32_t crop_x;
+	uint32_t crop_y;
+	uint32_t flags;
+	uint64_t pts;
+	bool is_output2;
+};
+
 static inline struct venus_hfi_set_buffer
 venus_set_buffer(uint32_t session, const struct venus_decode_buffer *b)
 {
@@ -191,11 +222,19 @@ venus_set_buffer(uint32_t session, const struct venus_decode_buffer *b)
 }
 
 static inline struct venus_hfi_etb
-venus_empty_buffer(uint32_t session, const struct venus_decode_buffer *b, uint32_t bytes)
+venus_empty_buffer_ex(uint32_t session, const struct venus_decode_buffer *b, uint32_t bytes,
+    uint64_t pts, uint32_t flags, uint32_t tag)
 {
 	return (struct venus_hfi_etb) { { 60, VENUS_SESSION_EMPTY_BUFFER,
-	    session, 0, 1, VENUS_FLAG_END_OF_FRAME | VENUS_FLAG_EOS, 0, 0, 0,
-	    b->size, bytes, VENUS_PROBE_INPUT_TAG, b->iova, b->extra_iova, 0 } };
+	    session, (uint32_t)(pts >> 32), (uint32_t)pts, flags, 0, 0, 0,
+	    b->size, bytes, tag, b->iova, b->extra_iova, 0 } };
+}
+
+static inline struct venus_hfi_etb
+venus_empty_buffer(uint32_t session, const struct venus_decode_buffer *b, uint32_t bytes)
+{
+	return venus_empty_buffer_ex(session, b, bytes, 1,
+	    VENUS_FLAG_END_OF_FRAME | VENUS_FLAG_EOS, VENUS_PROBE_INPUT_TAG);
 }
 
 static inline struct venus_hfi_ftb
@@ -207,15 +246,22 @@ venus_fill_buffer(uint32_t session, const struct venus_decode_buffer *b, uint32_
 }
 
 static inline bool
-venus_empty_done(const uint32_t *p, unsigned words, const struct venus_decode_buffer *input)
+venus_empty_done_tag(const uint32_t *p, unsigned words, const struct venus_decode_buffer *input, uint32_t tag)
 {
 	return words >= 9 && (!p[3] || p[3] == VENUS_EMPTY_OUTPUT_PENDING) &&
-	    p[6] == VENUS_PROBE_INPUT_TAG && p[7] == input->iova &&
+	    p[6] == tag && p[7] == input->iova &&
 	    p[4] <= input->size && p[5] <= input->size - p[4];
 }
 
+static inline bool
+venus_empty_done(const uint32_t *p, unsigned words, const struct venus_decode_buffer *input)
+{
+	return venus_empty_done_tag(p, words, input, VENUS_PROBE_INPUT_TAG);
+}
+
 static inline int
-venus_fill_done(const uint32_t *p, unsigned words, const struct venus_decode_plan *plan)
+venus_fill_done_ex(const uint32_t *p, unsigned words, const struct venus_decode_plan *plan,
+    uint32_t expected_width, uint32_t expected_height, struct venus_frame_info *info)
 {
 	if (words < VENUS_FBD_WORDS || p[VENUS_FBD_TAG] >= plan->count) {
 		return -1;
@@ -228,14 +274,46 @@ venus_fill_done(const uint32_t *p, unsigned words, const struct venus_decode_pla
 	    p[VENUS_FBD_ALLOC] > b->size || offset > b->size || filled > b->size - offset) {
 		return -1;
 	}
+	uint32_t width = p[VENUS_FBD_WIDTH] ? p[VENUS_FBD_WIDTH] : expected_width;
+	uint32_t height = p[VENUS_FBD_HEIGHT] ? p[VENUS_FBD_HEIGHT] : expected_height;
+	if (info) {
+		info->tag = p[VENUS_FBD_TAG];
+		info->offset = offset;
+		info->filled = filled;
+		info->width = width;
+		info->height = height;
+		info->crop_x = p[VENUS_FBD_X];
+		info->crop_y = p[VENUS_FBD_Y];
+		info->flags = p[VENUS_FBD_FLAGS];
+		info->pts = ((uint64_t)p[VENUS_FBD_TS_HI] << 32) | p[VENUS_FBD_TS_LO];
+		info->is_output2 = b->type == VENUS_BUFFER_OUTPUT2;
+	}
 	if (b->type != VENUS_BUFFER_OUTPUT2 || !filled) {
 		return 0;
 	}
-	uint32_t width = p[VENUS_FBD_WIDTH], height = p[VENUS_FBD_HEIGHT];
-	if (filled < HAKIOS_VENUS_PROBE_BYTES || offset ||
-	    (p[VENUS_FBD_FLAGS] & (VENUS_FLAG_CORRUPT | VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_DROP_FRAME)) ||
-	    (width && width != HAKIOS_VENUS_PROBE_WIDTH) || (height && height != HAKIOS_VENUS_PROBE_HEIGHT) ||
-	    p[VENUS_FBD_X] || p[VENUS_FBD_Y]) {
+	if (p[VENUS_FBD_FLAGS] & (VENUS_FLAG_CORRUPT | VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_DROP_FRAME)) {
+		return -1;
+	}
+	if (width && height) {
+		uint64_t min_bytes = (uint64_t)width * height * 3 / 2;
+		if (filled < min_bytes) {
+			return -1;
+		}
+	}
+	return 1;
+}
+
+static inline int
+venus_fill_done(const uint32_t *p, unsigned words, const struct venus_decode_plan *plan)
+{
+	struct venus_frame_info info;
+	int r = venus_fill_done_ex(p, words, plan, HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT, &info);
+	if (r <= 0) {
+		return r;
+	}
+	if (info.filled < HAKIOS_VENUS_PROBE_BYTES || info.offset ||
+	    info.width != HAKIOS_VENUS_PROBE_WIDTH || info.height != HAKIOS_VENUS_PROBE_HEIGHT ||
+	    info.crop_x || info.crop_y) {
 		return -1;
 	}
 	return 1;

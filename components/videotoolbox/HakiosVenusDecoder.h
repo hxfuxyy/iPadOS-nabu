@@ -6,6 +6,9 @@
 
 OSStatus HakiosVTCopyH264AnnexB(CMSampleBufferRef sample, bool include_parameter_sets,
     uint8_t *destination, size_t capacity, size_t *written);
+OSStatus HakiosVTCopyHEVCAnnexB(CMSampleBufferRef sample, bool include_parameter_sets,
+    uint8_t *destination, size_t capacity, size_t *written);
 OSStatus HakiosVTCopyProbeFrame(CVPixelBufferRef *pixel_buffer);
+void HakiosVTRegisterVenusDecoder(void);
 
 #endif
