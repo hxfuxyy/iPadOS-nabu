@@ -520,6 +520,18 @@ diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
  {
  	struct vnode *dp;       /* the directory we are searching */
  	struct vnode *usedvp = ndp->ni_dvp;  /* store pointer to vp in case we must loop due to
+diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -4341,7 +4341,7 @@ retry:
+ 	if (ui.u_busy > 0) {            // Busy mounts - wait & retry
+ 		tsleep(&nummounts, PVFS, "busy mount", sec * hz);
+ 		sec *= 2;
+-		if (sec <= 32) {
++		if (sec <= 2) {
+ 			goto retry;
+ 		}
+ 		printf("Unmounting timed out\n");
 diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
