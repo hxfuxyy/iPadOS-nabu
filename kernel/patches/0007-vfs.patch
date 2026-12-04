@@ -523,7 +523,19 @@ diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
 diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
 --- a/bsd/vfs/vfs_subr.c
 +++ b/bsd/vfs/vfs_subr.c
-@@ -4341,7 +4341,7 @@ retry:
+@@ -4286,8 +4286,9 @@ unmount_callback(mount_t mp, void *arg)
+ 	mntname = zalloc_flags(ZV_NAMEI, Z_WAITOK | Z_NOFAIL);
+ 	strlcpy(mntname, mp->mnt_vfsstat.f_mntonname, MAXPATHLEN);
+ 
+-	if (uip->u_only_non_system
+-	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM))) { //MNTK_BACKS_ROOT
++	if ((uip->u_only_non_system
++	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM)))
++	    || (mp->mnt_flag & (MNT_ROOTFS | MNT_RDONLY)) == (MNT_ROOTFS | MNT_RDONLY)) { //MNTK_BACKS_ROOT
+ 		printf("unmount(%d) %s skipped\n", uip->u_only_non_system, mntname);
+ 		mount_iterdrop(mp);     // VFS_ITERATE_CB_DROPREF
+ 	} else {
+@@ -4341,7 +4342,7 @@ retry:
  	if (ui.u_busy > 0) {            // Busy mounts - wait & retry
  		tsleep(&nummounts, PVFS, "busy mount", sec * hz);
  		sec *= 2;
