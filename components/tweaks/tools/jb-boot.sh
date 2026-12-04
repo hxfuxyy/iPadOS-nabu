@@ -5,33 +5,27 @@ export HOME=/var/root
 exec >>/dev/console 2>&1
 echo 'jb-boot: configuring the Procursus prefix'
 
-repair_ellekit_list() (
+repair_dpkg_lists() (
     db=/var/jb/Library/dpkg
-    list=$db/info/ellekit.list
-    [ ! -e "$list" ] && [ ! -L "$list" ] || exit 0
     seed=/jb/Library/dpkg
     [ -d /jb ] || seed=/private/preboot/jb/Library/dpkg
-    [ -s "$seed/info/ellekit.list" ] || exit 0
-
     query=/var/jb/usr/bin/dpkg-query
-    format='${Status} ${Version}'
-    staged=$("$query" --admindir="$seed" -W -f="$format" ellekit) || exit 1
-    installed=$("$query" --admindir="$db" -W -f="$format" ellekit 2>/dev/null) || exit 0
-    case "$installed" in
-        'install ok installed '*) [ "$installed" = "$staged" ] || exit 0 ;;
-        *) exit 0 ;;
-    esac
-
-    temporary=$(mktemp "$list.XXXXXX") || exit 1
-    trap 'rm -f "$temporary"' EXIT
-    cat "$seed/info/ellekit.list" > "$temporary" && chmod 0644 "$temporary" || exit 1
-    if ln "$temporary" "$list"; then
-        echo 'jb-boot: restored ElleKit dpkg file list'
-    else
-        [ -f "$list" ]
-    fi
+    "$query" --admindir="$db" -W -f='${db:Status-Status} ${Package} ${Version}\n' | while read -r state package version; do
+        [ "$state" = installed ] || continue
+        list=$db/info/$package.list
+        [ ! -e "$list" ] && [ ! -L "$list" ] || continue
+        temporary=$(mktemp "$list.XXXXXX") || exit 1
+        how=empty
+        if [ -s "$seed/info/$package.list" ] &&
+            [ "$("$query" --admindir="$seed" -W -f='${Version}' "$package" 2>/dev/null)" = "$version" ]; then
+            cat "$seed/info/$package.list" > "$temporary" || { rm -f "$temporary"; exit 1; }
+            how=seed
+        fi
+        chmod 0644 "$temporary" && mv -f "$temporary" "$list" || { rm -f "$temporary"; exit 1; }
+        echo "jb-boot: dpkg file list for $package $version restored ($how)"
+    done
 )
-repair_ellekit_list || echo 'jb-boot: could not restore ElleKit dpkg file list'
+repair_dpkg_lists || echo 'jb-boot: could not restore dpkg file lists'
 
 if [ -x /hakios/bin/uicache ] && [ -d /var/jb/usr/bin ]; then
     if [ -L /var/jb/usr/bin ]; then

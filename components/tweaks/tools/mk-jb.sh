@@ -36,6 +36,9 @@ tar --no-same-owner -C "$OUT/root" -xf "$TMP"/data.tar.* 2>/dev/null ||
 [ -d "$OUT/root/var/jb/Applications/Sileo.app" ] || { echo "mk-jb.sh: no Sileo.app in the package" >&2; exit 1; }
 
 chmod 4755 "$OUT/root/var/jb/Applications/Sileo.app/giveMeRoot"
+{ tar -tf "$TMP"/data.tar.* 2>/dev/null || zstd -dc "$TMP/data.tar.zst" | tar -tf -; } |
+	sed -e 's|/$||' -e 's|^\.$|/.|' -e 's|^\./|/|' | LC_ALL=C sort -u \
+	> "$OUT/root/var/jb/Library/dpkg/info/org.coolstar.sileo.list"
 
 mkdir -p "$TMP/control" && tar --no-same-owner -C "$TMP/control" -xf "$TMP"/control.tar.* 2>/dev/null ||
 	zstd -dc "$TMP/control.tar.zst" | tar --no-same-owner -C "$TMP/control" -xf -
