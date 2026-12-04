@@ -232,12 +232,11 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 /*
  * boot-arg gpu_fair_ms=N: the GPU has one ring and no preemption, so a program that hands it frame after frame (the wallpaper's
  * 40-55 ms ones, widgets) has the window server's frames wait behind all of them. Every program but backboardd and
- * SpringBoard then submits only once every other such program's submission is done, the window server's last one is done
- * too while it draws, and at most one of theirs has gone since the window server's last, or N milliseconds have gone by:
- * at most one of them is ahead of the window server's next. (0: off.)
+ * SpringBoard then submits only once every other such program's submission is done, or N milliseconds have gone by: at most
+ * one of them is ahead of the window server's next. (0: off.)
  */
 static uint32_t gGPUFairMs = 32;
-static constexpr uint32_t kGPUBgBurst = 1;
+static constexpr uint32_t kGPUBgBurst = 2;
 #define GPU_UI_ACTIVE_MS        50
 #define GPU_TAGS                32
 static struct {
@@ -247,7 +246,6 @@ static struct {
 	char name[20];
 } gGPUTag[GPU_TAGS];
 static uint32_t gGPUBgLast;
-static uint32_t gGPUUiFence;
 static uint32_t gGPUBgSinceUi;
 static uint64_t gGPUUiLast;
 
@@ -265,7 +263,7 @@ static struct {
 	uint64_t since, flushing, waiting, taking;      /* times of the processor's clock */
 	uint64_t flushed;                       /* bytes sent out of the cache */
 	uint32_t submissions, commands, buffers, surfaces, waits, over;
-	uint32_t made, given_again, stocked;
+	uint32_t made, given_again;             /* buffers of their own made for programs, and of those kept ones given again */
 	uint64_t making;                        /* ... and the time it took to make the others */
 	uint32_t shownWaits;                    /* submissions that waited for the display's copy of a surface they draw into */
 	uint32_t olderPending[3];               /* 0, 1, 2+ older ring submissions pending at submit */
@@ -767,7 +765,6 @@ struct gpu_kept {
 #define GPU_KEPT_BYTES          (192ull << 20)
 #define GPU_KEPT_SECONDS        180
 #define GPU_KEEP_FROM           (4u << 10)
-#define GPU_STOCK_FROM          (64u << 10)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
 class HakiosGPUUserClient : public IOUserClient
@@ -788,11 +785,6 @@ class HakiosGPUUserClient : public IOUserClient
 	uint32_t                fLeftCount;
 	struct gpu_kept *       fKept;
 	uint64_t                fKeptBytes;
-	thread_call_t           fStockCall;
-	uint64_t                fStockSize;
-	uint32_t                fStockFlags;
-	bool                    fStockQueued;
-	bool                    fClosing;
 
 	struct gpu_buffer * buffer(uint32_t handle);
 	struct gpu_buffer * newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint64_t size, uint32_t flags, uint32_t * handle,
@@ -802,10 +794,6 @@ class HakiosGPUUserClient : public IOUserClient
 	IOReturn hostBuffer(struct hakios_host * request);
 	IOReturn userBuffer(struct hakios_user_memory * request);
 	void dropKept(struct gpu_kept * k);
-	struct gpu_kept * keptFor(uint64_t size, uint32_t flags);
-	void askStock(uint64_t size, uint32_t flags);
-	static void stockCall(thread_call_param_t client, thread_call_param_t);
-	void stock(void);
 	void reap(void);
 	IOReturn gemNew(struct msm_gem_new * request);
 	IOReturn surfaceBuffer(struct hakios_surface * request);
@@ -845,7 +833,6 @@ HakiosGPUUserClient::start(IOService * provider)
 	fBuffers = IONewZero(struct gpu_buffer, GPU_BUFFERS);
 	fLeft = IONewZero(struct gpu_left, GPU_LEFT);
 	fKept = IONewZero(struct gpu_kept, GPU_KEPT);
-	fStockCall = thread_call_allocate_with_priority(stockCall, this, THREAD_CALL_PRIORITY_LOW);
 	{
 		char name[32] = "";
 		int pid = proc_selfpid();
@@ -874,7 +861,7 @@ HakiosGPUUserClient::start(IOService * provider)
 		gGPUTag[fTag].users++;
 		IOLockUnlock(gGPULock);
 	}
-	return fBuffers != NULL && fLeft != NULL && fKept != NULL && fStockCall != NULL;
+	return fBuffers != NULL && fLeft != NULL && fKept != NULL;
 }
 
 /*
@@ -980,9 +967,6 @@ HakiosGPUUserClient::reap(void)
 IOReturn
 HakiosGPUUserClient::clientClose(void)
 {
-	IOLockLock(gGPULock);
-	fClosing = true;
-	IOLockUnlock(gGPULock);
 	if (fBuffers != NULL) {
 		IOLockLock(gGPULock);
 		/* what the client had the GPU do last may still be going on, in these buffers */
@@ -1017,10 +1001,6 @@ HakiosGPUUserClient::free(void)
 		gGPUTag[fTag].users--;
 		IOLockUnlock(gGPULock);
 		fTag = 0;
-	}
-	if (fStockCall != NULL) {
-		thread_call_free(fStockCall);
-		fStockCall = NULL;
 	}
 	if (fKept != NULL) {
 		IODelete(fKept, struct gpu_kept, GPU_KEPT);
@@ -1175,119 +1155,6 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	return true;
 }
 
-static IOBufferMemoryDescriptor *
-gpuMemory(uint64_t size)
-{
-	IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(NULL, kIODirectionInOut | kIOMemoryPageable |
-	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
-
-	if (memory != NULL && memory->prepare() != kIOReturnSuccess) {
-		memory->release();
-		memory = NULL;
-	}
-	if (memory != NULL) {
-		for (uint64_t offset = 0; offset < size;) {
-			IOByteCount length = 0;
-			addr64_t phys = memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
-
-			if (phys == 0 || length == 0) {
-				break;
-			}
-			length = MIN(length, size - offset);
-			flush_dcache64(phys, (unsigned) length, TRUE);
-			offset += length;
-		}
-		hakios_gpu_to_memory(NULL, 0);
-	}
-	return memory;
-}
-
-struct gpu_kept *
-HakiosGPUUserClient::keptFor(uint64_t size, uint32_t flags)
-{
-	struct gpu_kept * found = NULL;
-
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
-		struct gpu_kept * k = &fKept[i];
-
-		if (k->memory != NULL && k->size >= size && k->size <= size + (size >> 2) && k->flags == flags &&
-		    (found == NULL || k->size < found->size || (k->size == found->size && k->since > found->since))) {
-			found = k;
-		}
-	}
-	return found;
-}
-
-void
-HakiosGPUUserClient::askStock(uint64_t size, uint32_t flags)
-{
-	if (fYields || fClosing || fStockCall == NULL || gGPUKeep == 0 || size < GPU_STOCK_FROM || size > (36ull << 20) ||
-	    (flags & GPU_BUFFER_HOST) || keptFor(size, flags) != NULL) {
-		return;
-	}
-	fStockSize = size;
-	fStockFlags = flags;
-	if (!fStockQueued) {
-		fStockQueued = true;
-		retain();
-		if (thread_call_enter(fStockCall)) {
-			release();
-		}
-	}
-}
-
-void
-HakiosGPUUserClient::stockCall(thread_call_param_t client, thread_call_param_t)
-{
-	HakiosGPUUserClient * me = (HakiosGPUUserClient *) client;
-
-	me->stock();
-	me->release();
-}
-
-void
-HakiosGPUUserClient::stock(void)
-{
-	IOLockLock(gGPULock);
-	const uint64_t size = fStockSize;
-	const uint32_t flags = fStockFlags;
-	const bool want = !fClosing && hakios_gpu_ready() && keptFor(size, flags) == NULL;
-	fStockQueued = false;
-	IOLockUnlock(gGPULock);
-	if (!want) {
-		return;
-	}
-	IOBufferMemoryDescriptor * memory = gpuMemory(size);
-	if (memory == NULL) {
-		return;
-	}
-	IOLockLock(gGPULock);
-	uint64_t address = 0;
-	bool mapped = !fClosing && hakios_gpu_ready() && keptFor(size, flags) == NULL && (address = hakios_gpu_address(size)) != 0;
-	uint64_t offset = 0;
-
-	for (; mapped && offset < size; offset += 4096) {
-		IOByteCount got = 0;
-		addr64_t phys = memory->getPhysicalSegment(offset, &got, kIOMemoryMapperNone);
-
-		mapped = phys != 0 && hakios_gpu_map(address + offset, phys, flags & MSM_BO_GPU_READONLY);
-	}
-	if (address != 0) {
-		hakios_gpu_mapped();
-	}
-	if (mapped && keep(memory, NULL, address, size, flags)) {
-		gGPUStat.stocked++;
-		memory = NULL;
-	} else if (address != 0) {
-		hakios_gpu_unmap(address, size);
-		hakios_gpu_address_free(address, size);
-	}
-	IOLockUnlock(gGPULock);
-	if (memory != NULL) {
-		memory->release();
-	}
-}
-
 IOReturn
 HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 {
@@ -1311,8 +1178,12 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		if (k->memory != NULL && began - k->since > old) {
 			dropKept(k);
 		}
+
+		if (k->memory != NULL && k->size >= size && k->size <= size + (size >> 2) && k->flags == request->flags &&
+		    (found == NULL || k->size < found->size || (k->size == found->size && k->since > found->since))) {
+			found = k;
+		}
 	}
-	found = keptFor(size, request->flags);
 	for (uint32_t n = 0; found != NULL && n < GPU_BUFFERS; n++) {
 		uint32_t h = (fNextBuffer + n) % GPU_BUFFERS;
 
@@ -1331,7 +1202,6 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			found->memory = NULL;
 			fKeptBytes -= found->size;
 			gGPUStat.given_again++;
-			askStock(size, request->flags);
 			IOLockUnlock(gGPULock);
 			if (gGPUKeep == 2 && b->kernel != NULL) {
 				bzero(b->kernel, (size_t) b->size);
@@ -1346,7 +1216,26 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	 * every allocation of the system's, IOSurfaces' too, failed with KERN_NO_SPACE. prepare() zero-fills
 	 * the pages through the cache; those lines are pushed out by physical address.
 	 */
-	memory = gpuMemory(size);
+	memory = IOBufferMemoryDescriptor::inTaskWithOptions(NULL, kIODirectionInOut | kIOMemoryPageable |
+	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
+	if (memory != NULL && memory->prepare() != kIOReturnSuccess) {
+		memory->release();
+		memory = NULL;
+	}
+	if (memory != NULL) {
+		for (uint64_t offset = 0; offset < size;) {
+			IOByteCount length = 0;
+			addr64_t phys = memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
+
+			if (phys == 0 || length == 0) {
+				break;
+			}
+			length = MIN(length, size - offset);
+			flush_dcache64(phys, (unsigned) length, TRUE);
+			offset += length;
+		}
+		hakios_gpu_to_memory(NULL, 0);
+	}
 	if (memory == NULL) {
 		/* Why: the same size from the kernel's shared data range directly, for its error */
 		static uint32_t asked;
@@ -1370,7 +1259,6 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		b->kernel = NULL;               /* (no kernel mapping is kept: gpu_cached=1 and gpu_keep=2 have nothing to clear) */
 		gGPUStat.made++;
 		gGPUStat.making += mach_absolute_time() - began;
-		askStock(size, request->flags);
 	}
 	IOLockUnlock(gGPULock);
 	if (b == NULL) {
@@ -1774,8 +1662,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			absolutetime_to_nanoseconds(budget - (now - held), &left);
 			if (gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast)) {
 				(void)gpuWait(gGPUBgLast, left / NSEC_PER_MSEC + 1);
-			} else if (gGPUUiFence != 0 && gGPUUiLast != 0 && now - gGPUUiLast < active && !hakios_gpu_done(gGPUUiFence)) {
-				(void)gpuWait(gGPUUiFence, left / NSEC_PER_MSEC + 1);
 			} else if (gGPUBgSinceUi >= kGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
 				IOLockUnlock(gGPULock);
 				delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
@@ -1950,7 +1836,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUStat.bgSubmits++;
 	} else if (request->fence != 0) {
 		__atomic_store_n(&gGPUUiLast, mach_absolute_time(), __ATOMIC_RELAXED);
-		gGPUUiFence = request->fence;
 		gGPUBgSinceUi = 0;
 		gGPUStat.uiSubmits++;
 		gGPUStat.uiBehindBg += bgAhead;
@@ -2023,9 +1908,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		uint64_t making;
 
 		absolutetime_to_nanoseconds(gGPUStat.making, &making);
-		hakios_tl("HakiosGPU: buffers: %u made in %llu us each, %u kept ones given again, %u made ahead (%llu MB kept)\n",
-		    gGPUStat.made, gGPUStat.made ? making / NSEC_PER_USEC / gGPUStat.made : 0, gGPUStat.given_again, gGPUStat.stocked,
-		    fKeptBytes >> 20);
+		hakios_tl("HakiosGPU: buffers: %u made in %llu us each, %u kept ones given again (%llu MB kept)\n", gGPUStat.made,
+		    gGPUStat.made ? making / NSEC_PER_USEC / gGPUStat.made : 0, gGPUStat.given_again, fKeptBytes >> 20);
 		hakios_tl("HakiosGPU: %u submissions in %llu ms: %u command buffers and %u buffers named, %llu KB out of the cache "
 		    "in %llu us a submission; the GPU worked %llu us on each of %u (%u under 0.1 ms, %u under 0.25, %u under 0.5, "
 		    "%u under 1, %u under 2, %u under 4, %u longer; %llu ms in all); %u waits of %llu us, %u over before they "
