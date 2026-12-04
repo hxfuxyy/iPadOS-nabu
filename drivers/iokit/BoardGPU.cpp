@@ -352,6 +352,15 @@ presentRetire(void)
         hakios_gpu_stop();
         hakios_tl("HakiosGPU: presenter stopped; CPU fallback\n");
     }
+    if (gPresentSurface->flipPoolBacked && !gGPUReported) {
+        for (auto &m : gPresentSources) {
+            if (m.memory != gPresentSurface->memory) continue;
+            hakios_gpu_unmap(m.address, m.size);
+            hakios_gpu_address_free(m.address, m.size);
+            m.memory->release();
+            bzero(&m, sizeof(m));
+        }
+    }
     OSDecrementAtomic((volatile SInt32 *)&gPresentSurface->shownReading);
     gPresentSurface->release();
     gPresentSurface = NULL;

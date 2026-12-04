@@ -91,6 +91,7 @@ struct MiniIOSurface {
     struct Shared { uint32_t seed = 3; } sh;
     uint32_t drawn = 10, drawnSeed = 3;
     volatile uint32_t shownReading = 0;
+    bool flipPoolBacked = false;
     int refs = 1;
     void retain() { refs++; }
     void release() { assert(refs > 0); refs--; }

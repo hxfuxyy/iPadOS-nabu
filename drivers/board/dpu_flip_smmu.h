@@ -1,7 +1,7 @@
 /* Included by dpu_flip_impl.h after its stream and MMIO helpers. */
 #include "dpu_smmu_walk.h"
 
-#define FLIP_POOL_MAX 5
+#define FLIP_POOL_MAX 7
 static struct { uint64_t pa, bytes; } flip_pool[FLIP_POOL_MAX];
 static unsigned flip_pool_count;
 static bool flip_pool_invalid;

@@ -229,8 +229,9 @@ surfaceMemoryReclaim(void)
  */
 extern "C" void hakios_display_flip_pool_add(uint64_t pa, uint64_t bytes);
 
-#define FLIP_POOL       5
+#define FLIP_POOL       7
 static IOBufferMemoryDescriptor * gFlipPool[FLIP_POOL];
+static uint32_t gFlipSid[FLIP_POOL];
 static bool gFlipLent[FLIP_POOL];
 static bool gFlipClear[FLIP_POOL];
 static bool gFlipBusy[FLIP_POOL];
@@ -329,11 +330,60 @@ flipPoolLend(vm_size_t bytes, bool &wasClear)
 }
 
 static bool
+flipPoolSettling(void)
+{
+	for (unsigned i = 0; i < FLIP_POOL; i++) {
+		if (gFlipPool[i] != NULL && !gFlipLent[i] && (gFlipBusy[i] || gFlipPool[i]->getRetainCount() != 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void
+flipPoolOwner(IOBufferMemoryDescriptor * memory, uint32_t sid)
+{
+	if (gSurfaceKeptLock == NULL) {
+		return;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < FLIP_POOL; i++) {
+		if (gFlipPool[i] == memory) {
+			gFlipSid[i] = sid;
+		}
+	}
+	IOLockUnlock(gSurfaceKeptLock);
+}
+
+static void
+flipPoolSay(void)
+{
+	char line[320];
+	unsigned at = 0;
+
+	if (gSurfaceKeptLock == NULL) {
+		return;
+	}
+	IOLockLock(gSurfaceKeptLock);
+	for (unsigned i = 0; i < FLIP_POOL && at + 48 < sizeof(line); i++) {
+		if (gFlipPool[i] != NULL) {
+			at += (unsigned) snprintf(line + at, sizeof(line) - at, " %u:sid %u%s%s%s retains %d", i, gFlipSid[i],
+			    gFlipLent[i] ? " lent" : "", gFlipBusy[i] ? " clearing" : "", gFlipClear[i] ? " clear" : "",
+			    gFlipPool[i]->getRetainCount());
+		}
+	}
+	line[at] = '\0';
+	IOLockUnlock(gSurfaceKeptLock);
+	IOLog("fb_flip: reserved buffers:%s\n", line);
+}
+
+static bool
 flipPoolReturn(IOBufferMemoryDescriptor * memory)
 {
 	for (unsigned i = 0; i < FLIP_POOL; i++) {
 		if (gFlipPool[i] == memory && gFlipLent[i]) {
 			gFlipLent[i] = false;
+			gFlipSid[i] = 0;
 			gFlipClear[i] = false;
 			memory->release();
 			if (gFlipClearing != NULL) {
@@ -353,10 +403,17 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 
 	poolBacked = false;
 	if (scanout && gSurfaceKeptLock != NULL) {
-		bool flipClear = false;
-		IOLockLock(gSurfaceKeptLock);
-		memory = flipPoolLend(bytes, flipClear);
-		IOLockUnlock(gSurfaceKeptLock);
+		bool flipClear = false, settling = false;
+		for (unsigned waited = 0; waited <= 40; waited++) {
+			IOLockLock(gSurfaceKeptLock);
+			memory = flipPoolLend(bytes, flipClear);
+			settling = memory == NULL && flipPoolSettling();
+			IOLockUnlock(gSurfaceKeptLock);
+			if (!settling) {
+				break;
+			}
+			IOSleep(1);
+		}
 		if (memory != NULL) {
 			poolBacked = true;
 			if (!flipClear) {
@@ -868,10 +925,24 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		scanout = strcmp(maker, "backboardd") == 0;
 	}
 	s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), scanout, s->flipPoolBacked);
-	if (scanout && !s->flipPoolBacked) {
-		static unsigned said;
-		if (said++ < 4) {
+	if (scanout) {
+		static unsigned said, keysSaid;
+		if (!s->flipPoolBacked && said++ < 4) {
 			IOLog("fb_flip: no free reserved buffer for a backboardd full-panel surface; it is shown by GPU copy\n");
+			flipPoolSay();
+		}
+		if (keysSaid++ < 8) {
+			OSCollectionIterator * keys = OSCollectionIterator::withCollection(props);
+			char line[256];
+			unsigned at = 0;
+			const OSSymbol * key;
+
+			while (keys != NULL && (key = (const OSSymbol *) keys->getNextObject()) != NULL && at + 40 < sizeof(line)) {
+				at += (unsigned) snprintf(line + at, sizeof(line) - at, " %s", key->getCStringNoCopy());
+			}
+			OSSafeReleaseNULL(keys);
+			line[at] = '\0';
+			IOLog("fb_flip: backboardd full-panel surface, reserved %d, keys:%s\n", s->flipPoolBacked, line);
 		}
 	}
 	if (s->memory == NULL) {
@@ -972,6 +1043,9 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 	sh->displayable = 1;
 	sh->sysMemOnly = (uint8_t) dictNumber(props, "IOSurfaceSysMemOnly", 0);
 	IOLockUnlock(gSurfaceLock);
+	if (s->flipPoolBacked) {
+		flipPoolOwner(s->memory, sid);
+	}
 
 	*error = kIOReturnSuccess;
 	return s;

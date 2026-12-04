@@ -396,7 +396,7 @@ int main() {
 ''')
 
     def test_rotation(self):
-        stubs = STUBS.replace('volatile uint32_t shownReading = 0;',
+        stubs = STUBS.replace('volatile uint32_t shownReading = 0;\n    bool flipPoolBacked = false;',
                               'volatile uint32_t shownReading = 0, scanoutReading = 0; bool flipPoolBacked = true;')
         stubs = stubs.replace('*n = 4096; return 0x10000000 + off;',
                               '*n = 6400ull*2560; return 0x10000000 + off;')
