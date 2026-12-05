@@ -14,6 +14,29 @@ final class AbSlotBoot {
         throw new IllegalArgumentException("invalid active slot suffix: " + activeSuffix);
     }
 
+    static int bootLunForSuffix(String suffix) {
+        if ("_a".equals(suffix)) return 1;
+        if ("_b".equals(suffix)) return 2;
+        throw new IllegalArgumentException("invalid slot suffix: " + suffix);
+    }
+
+    static String setBootLunCommand(String helperPath, String xblDev, int bootLun) {
+        if (helperPath == null || !helperPath.matches("/[A-Za-z0-9/_.-]+")) {
+            throw new IllegalArgumentException("invalid bootlun helper path: " + helperPath);
+        }
+        if (bootLun != 1 && bootLun != 2) {
+            throw new IllegalArgumentException("invalid UFS boot LUN: " + bootLun);
+        }
+        String lunDev = resolveLun(xblDev);
+        String blkName = lunDev.substring(lunDev.lastIndexOf('/') + 1);
+        return "sg=$(ls /sys/block/" + blkName + "/device/scsi_generic 2>/dev/null | head -n 1); "
+                + "[ -n \"$sg\" ] && [ -c \"/dev/$sg\" ] || { echo 'UFS sg node not found for " + blkName + "' >&2; exit 1; }; "
+                + "\"" + helperPath + "\" \"/dev/$sg\" " + bootLun + "; "
+                + "cur=$(cat /sys/devices/platform/soc/1d84000.ufshc/attributes/boot_lun_enabled 2>/dev/null || true); "
+                + "case \"$cur\" in *0" + bootLun + "|" + bootLun + ") ;; "
+                + "*) echo \"UFS boot_lun_enabled verification failed: $cur\" >&2; exit 1 ;; esac";
+    }
+
     static boolean hasAndroidBootMagic(byte[] header) {
         if (header == null || header.length < ANDROID_MAGIC.length) return false;
         for (int i = 0; i < ANDROID_MAGIC.length; i++) {

@@ -9,8 +9,10 @@ for tool in aapt2 d8 zipalign apksigner; do
 done
 [[ -f "$JAR" ]] || { echo "Missing $JAR" >&2; exit 1; }
 mkdir -p build out
-rm -rf build/classes build/dex build/generated
-mkdir -p build/classes build/dex build/generated
+rm -rf build/classes build/dex build/generated build/lib
+mkdir -p build/classes build/dex build/generated build/lib/arm64-v8a
+clang --target=aarch64-linux-gnu -nostdlib -ffreestanding -fno-stack-protector -O2 \
+    -Wl,--build-id=none -fuse-ld=lld -o build/lib/arm64-v8a/libhakios_bootlun.so native/bootlun.c
 "$BT/aapt2" compile --dir res -o build/resources.zip
 "$BT/aapt2" link -o build/resources.apk --manifest AndroidManifest.xml -I "$JAR" --java build/generated build/resources.zip
 find src build/generated -name '*.java' -print > build/sources.txt
@@ -19,6 +21,11 @@ find build/classes -name '*.class' -print > build/classes.txt
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output build/dex @build/classes.txt
 cp build/resources.apk build/unsigned.apk
 (cd build/dex && zip -q -j ../unsigned.apk classes*.dex)
+python3 -c '
+import zipfile
+with zipfile.ZipFile("build/unsigned.apk", "a") as zf:
+    zf.write("build/lib/arm64-v8a/libhakios_bootlun.so", "lib/arm64-v8a/libhakios_bootlun.so", compress_type=zipfile.ZIP_STORED)
+'
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 if [[ ! -f build/debug.keystore ]]; then
     keytool -genkeypair -keystore build/debug.keystore -storepass android -keypass android \

@@ -254,6 +254,7 @@ ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
 		if (out != NULL) {
 			out->restored_slot = -1;
 			out->deactivated_slot = -1;
+			out->boot_lun = 0;
 			out->old_attr_a = attr_a;
 			out->old_attr_b = attr_b;
 			out->new_attr_a = attr_a;
@@ -285,12 +286,54 @@ ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
 	if (out != NULL) {
 		out->restored_slot = restored;
 		out->deactivated_slot = deactivated;
+		out->boot_lun = 0;
 		out->old_attr_a = attr_a;
 		out->old_attr_b = attr_b;
 		out->new_attr_a = new_a;
 		out->new_attr_b = new_b;
 	}
 	return AB_SLOT_RESTORED;
+}
+
+static uint32_t
+ab_slot_set_boot_lun(efi_boot_services *bs, uint32_t target_lun)
+{
+	static const efi_guid cardinfo_guid = QCOM_MEM_CARDINFO_GUID;
+	efi_handle *handles = NULL;
+	uint64_t count = 0;
+	uint32_t restored = 0;
+
+	if (bs == NULL || bs->locate_handle_buffer == NULL || bs->handle_protocol == NULL) {
+		return 0;
+	}
+	if (EFI_ERROR(bs->locate_handle_buffer(ByProtocol, &cardinfo_guid, NULL, &count, &handles)) ||
+	    handles == NULL) {
+		return 0;
+	}
+
+	for (uint64_t i = 0; i < count; i++) {
+		efi_mem_cardinfo *ci = NULL;
+		uint32_t cur_lun = 0;
+
+		if (EFI_ERROR(bs->handle_protocol(handles[i], &cardinfo_guid, (void **)&ci)) ||
+		    ci == NULL || ci->revision <= AB_MEM_CARDINFO_MIN_REV || ci->set_boot_lu == NULL) {
+			continue;
+		}
+		if (ci->get_boot_lu != NULL && !EFI_ERROR(ci->get_boot_lu(ci, &cur_lun)) &&
+		    cur_lun == target_lun) {
+			restored = target_lun;
+			break;
+		}
+		if (!EFI_ERROR(ci->set_boot_lu(ci, target_lun))) {
+			restored = target_lun;
+			break;
+		}
+	}
+
+	if (bs->free_pool != NULL) {
+		bs->free_pool(handles);
+	}
+	return restored;
 }
 
 static int
@@ -327,6 +370,7 @@ ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
 	efi_handle *handles = NULL;
 	uint64_t count = 0;
 	enum ab_slot_status res = AB_SLOT_NOT_FOUND;
+	struct ab_slot_result local_res;
 
 	if (bs == NULL || bs->locate_handle_buffer == NULL || bs->handle_protocol == NULL) {
 		return AB_SLOT_ERR_IO;
@@ -357,8 +401,16 @@ ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
 		io.write_blocks = ab_efi_write;
 		io.flush_blocks = ab_efi_flush;
 
-		st = ab_slot_restore_on_io(&io, out);
+		st = ab_slot_restore_on_io(&io, &local_res);
 		if (st == AB_SLOT_RESTORED || st == AB_SLOT_NOOP) {
+			if (st == AB_SLOT_RESTORED) {
+				uint32_t target_lun = local_res.restored_slot == 0 ? AB_BOOT_LUN_A : AB_BOOT_LUN_B;
+
+				local_res.boot_lun = ab_slot_set_boot_lun(bs, target_lun);
+			}
+			if (out != NULL) {
+				*out = local_res;
+			}
 			res = st;
 			break;
 		}

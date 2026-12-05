@@ -30,6 +30,9 @@
 #define AB_PRIORITY_MAX          3u
 #define AB_PRIORITY_FALLBACK     2u
 #define AB_TRIES_MAX             7u
+#define AB_BOOT_LUN_A            1u
+#define AB_BOOT_LUN_B            2u
+#define AB_MEM_CARDINFO_MIN_REV  0x00010002ULL
 
 enum ab_slot_status {
 	AB_SLOT_NOOP = 0,
@@ -52,6 +55,7 @@ struct ab_slot_io {
 struct ab_slot_result {
 	int restored_slot;
 	int deactivated_slot;
+	uint32_t boot_lun;
 	uint64_t old_attr_a;
 	uint64_t old_attr_b;
 	uint64_t new_attr_a;

@@ -114,6 +114,11 @@ public final class InstallerChecks {
                 .equals("dd if=\"/dev/block/sde\" bs=4096 skip=1 count=1 2>/dev/null"), "read GPT block command");
         check(AbSlotBoot.writeBlockCommand("/data/local/tmp/hakios-gpt.bin", "/dev/block/sde", 4096, 127L, 1L)
                 .equals("dd if=\"/data/local/tmp/hakios-gpt.bin\" of=\"/dev/block/sde\" bs=4096 seek=127 count=1 conv=notrunc,fsync"), "write GPT block command");
+        check(AbSlotBoot.bootLunForSuffix("_a") == 1 && AbSlotBoot.bootLunForSuffix("_b") == 2, "UFS boot LUN mapping");
+        String bootLunCmd = AbSlotBoot.setBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2", 2);
+        check(bootLunCmd.contains("/sys/block/sdc/device/scsi_generic")
+                && bootLunCmd.contains("\"/data/app/lib/arm64/libhakios_bootlun.so\" \"/dev/$sg\" 2")
+                && bootLunCmd.contains("boot_lun_enabled"), "UFS boot LUN switch command");
     }
 
     private static void writeEntry(byte[] table, int idx, int entSize, String name, long attrs) {

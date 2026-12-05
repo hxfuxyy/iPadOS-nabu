@@ -1296,15 +1296,21 @@ public final class MainActivity extends Activity {
                         + "[ -n \"$by_name\" ] || { echo 'boot_a/boot_b block devices not found' >&2; exit 1; }; "
                         + "active_dev=$(readlink -f \"$by_name/boot" + activeSuffix + "\"); "
                         + "target_dev=$(readlink -f \"$by_name/boot" + targetSuffix + "\"); "
-                        + "[ -b \"$active_dev\" ] && [ -b \"$target_dev\" ] || { echo 'resolved boot block device missing' >&2; exit 1; }; "
+                        + "target_xbl=$(readlink -f \"$by_name/xbl" + targetSuffix + "\"); "
+                        + "[ -b \"$active_dev\" ] && [ -b \"$target_dev\" ] && [ -b \"$target_xbl\" ] || { echo 'resolved boot/xbl block device missing' >&2; exit 1; }; "
                         + "part_size=$(blockdev --getsize64 \"$target_dev\"); "
-                        + "printf '%s\\n%s\\n%s\\n' \"$active_dev\" \"$target_dev\" \"$part_size\"";
+                        + "printf '%s\\n%s\\n%s\\n%s\\n' \"$active_dev\" \"$target_dev\" \"$part_size\" \"$target_xbl\"";
                 String[] resolved = command(resolveScript, 15000, true).require().trim().split("\\r?\\n");
-                if (resolved.length < 3) throw new IOException("failed to resolve boot_a/boot_b devices");
+                if (resolved.length < 4) throw new IOException("failed to resolve boot_a/boot_b/xbl devices");
                 String activeDev = resolved[0].trim();
                 String targetDev = resolved[1].trim();
                 long partSize = Long.parseLong(resolved[2].trim());
+                String targetXblDev = resolved[3].trim();
                 if (activeDev.equals(targetDev)) throw new IOException("active and target devices match: " + activeDev);
+                String bootLunHelper = new java.io.File(getApplicationInfo().nativeLibraryDir, "libhakios_bootlun.so").getAbsolutePath();
+                int targetBootLun = AbSlotBoot.bootLunForSuffix(targetSuffix);
+                String setBootLunCmd = AbSlotBoot.setBootLunCommand(bootLunHelper, targetXblDev, targetBootLun);
+                command("[ -x \"" + bootLunHelper + "\" ]", 10000, true).require();
 
                 String activeLun = AbSlotBoot.resolveLun(activeDev);
                 String targetLun = AbSlotBoot.resolveLun(targetDev);
@@ -1346,6 +1352,10 @@ public final class MainActivity extends Activity {
                 }
                 byte[] priEnt = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, blockSize, priEntLba, tableBlocks), tableIo);
                 byte[] bakEnt = readRootBytes(AbSlotBoot.readBlockCommand(targetLun, blockSize, bakEntLba, tableBlocks), tableIo);
+                byte[] origPriHdr = priHdr.clone();
+                byte[] origPriEnt = priEnt.clone();
+                byte[] origBakHdr = bakHdr.clone();
+                byte[] origBakEnt = bakEnt.clone();
 
                 AbSlotBoot.prepareOneShotGpt(priHdr, priEnt, bakHdr, bakEnt, blockSize, lastBlock, activeSuffix);
 
@@ -1354,8 +1364,18 @@ public final class MainActivity extends Activity {
                 writeRootBlocks(targetLun, blockSize, altLba, 1, bakHdr);
                 writeRootBlocks(targetLun, blockSize, priEntLba, tableBlocks, priEnt);
                 writeRootBlocks(targetLun, blockSize, 1L, 1, priHdr);
+                try {
+                    commandUncancelled(setBootLunCmd, 15000).require();
+                } catch (Exception lunErr) {
+                    writeRootBlocks(targetLun, blockSize, bakEntLba, tableBlocks, origBakEnt);
+                    writeRootBlocks(targetLun, blockSize, altLba, 1, origBakHdr);
+                    writeRootBlocks(targetLun, blockSize, priEntLba, tableBlocks, origPriEnt);
+                    writeRootBlocks(targetLun, blockSize, 1L, 1, origPriHdr);
+                    commandUncancelled("sync", 30000);
+                    throw lunErr;
+                }
                 commandUncancelled("sync", 30000).require();
-                log("one-shot A/B boot armed on boot" + targetSuffix + "; Android fallback preserved on boot" + activeSuffix + "\n");
+                log("one-shot A/B boot armed on boot" + targetSuffix + " (boot_lun=" + targetBootLun + "); Android fallback preserved on boot" + activeSuffix + "\n");
                 commandUncancelled("rm -f " + TEMP_BOOT + " " + TEMP_GPT, 15000);
                 commandUncancelled("reboot", 30000).require();
             } catch (Exception error) {

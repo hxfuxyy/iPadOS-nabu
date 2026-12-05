@@ -381,6 +381,24 @@ struct mock_bio_wrap {
 
 static struct mock_bio_wrap mock_devs[3];
 static int mock_pool_freed;
+static efi_mem_cardinfo mock_cardinfo;
+static uint32_t mock_boot_lun;
+
+static efi_status EFIAPI
+mock_get_boot_lu(efi_mem_cardinfo *self, uint32_t *boot_lu)
+{
+	(void)self;
+	*boot_lu = mock_boot_lun;
+	return 0;
+}
+
+static efi_status EFIAPI
+mock_set_boot_lu(efi_mem_cardinfo *self, uint32_t boot_lu)
+{
+	(void)self;
+	mock_boot_lun = boot_lu;
+	return 0;
+}
 
 static efi_status EFIAPI
 mock_read_blocks(efi_block_io *self, uint32_t media_id, uint64_t lba, uint64_t size, void *buf)
@@ -411,10 +429,19 @@ mock_flush_blocks(efi_block_io *self)
 static efi_status EFIAPI
 mock_locate_handles(int type, const efi_guid *guid, void *key, uint64_t *count, efi_handle **buf)
 {
+	static const efi_guid cardinfo_guid = QCOM_MEM_CARDINFO_GUID;
 	efi_handle *arr;
 	(void)type;
-	(void)guid;
 	(void)key;
+
+	if (memcmp(guid, &cardinfo_guid, sizeof(efi_guid)) == 0) {
+		arr = (efi_handle *)malloc(sizeof(efi_handle));
+		assert(arr != NULL);
+		arr[0] = &mock_cardinfo;
+		*count = 1u;
+		*buf = arr;
+		return 0;
+	}
 
 	arr = (efi_handle *)malloc(3u * sizeof(efi_handle));
 	assert(arr != NULL);
@@ -429,7 +456,12 @@ mock_locate_handles(int type, const efi_guid *guid, void *key, uint64_t *count, 
 static efi_status EFIAPI
 mock_handle_protocol(efi_handle h, const efi_guid *guid, void **iface)
 {
-	(void)guid;
+	static const efi_guid cardinfo_guid = QCOM_MEM_CARDINFO_GUID;
+
+	if (memcmp(guid, &cardinfo_guid, sizeof(efi_guid)) == 0) {
+		*iface = h;
+		return 0;
+	}
 	*iface = &((struct mock_bio_wrap *)h)->bio;
 	return 0;
 }
@@ -480,13 +512,21 @@ test_uefi_scan(void)
 	bs.free_pool = mock_free_pool;
 	mock_pool_freed = 0;
 
+	memset(&mock_cardinfo, 0, sizeof(mock_cardinfo));
+	mock_cardinfo.revision = 0x00010003ULL;
+	mock_cardinfo.get_boot_lu = mock_get_boot_lu;
+	mock_cardinfo.set_boot_lu = mock_set_boot_lu;
+	mock_boot_lun = AB_BOOT_LUN_B;
+
 	assert(ab_slot_restore_if_oneshot(&bs, &res) == AB_SLOT_RESTORED);
-	assert(mock_pool_freed == 1);
+	assert(mock_pool_freed == 2);
 	assert(d_log.writes == 0);
 	assert(d_lun0.writes == 0);
 	assert(d_lun4.writes == 4u);
 	assert(res.restored_slot == 0);
 	assert(res.deactivated_slot == 1);
+	assert(res.boot_lun == AB_BOOT_LUN_A);
+	assert(mock_boot_lun == AB_BOOT_LUN_A);
 	verify_both_gpts(&d_lun4, 64u, exp_a, exp_b);
 
 	free(d_log.data);

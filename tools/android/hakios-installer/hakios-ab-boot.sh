@@ -90,8 +90,9 @@ fi
 
 ACTIVE_DEV="$(readlink -f "$BY_NAME/boot$ACTIVE_SUFFIX")"
 TARGET_DEV="$(readlink -f "$BY_NAME/boot$TARGET_SUFFIX")"
-if [ ! -b "$ACTIVE_DEV" ] || [ ! -b "$TARGET_DEV" ]; then
-	printf 'error: resolved boot block device missing\n' >&2
+TARGET_XBL="$(readlink -f "$BY_NAME/xbl$TARGET_SUFFIX")"
+if [ ! -b "$ACTIVE_DEV" ] || [ ! -b "$TARGET_DEV" ] || [ ! -b "$TARGET_XBL" ]; then
+	printf 'error: resolved boot/xbl block device missing\n' >&2
 	exit 1
 fi
 if [ "$ACTIVE_DEV" = "$TARGET_DEV" ]; then
@@ -128,13 +129,15 @@ fi
 
 dd if="$IMAGE" of="$TARGET_DEV" bs=4096 conv=fsync
 
-python3 - "$TARGET_LUN" "$ACTIVE_SUFFIX" "$TARGET_SUFFIX" <<'PYEOF'
+python3 - "$TARGET_LUN" "$ACTIVE_SUFFIX" "$TARGET_SUFFIX" "$TARGET_XBL" <<'PYEOF'
+import fcntl
 import os
+import re
 import struct
 import sys
 import zlib
 
-lun_path, active_suffix, target_suffix = sys.argv[1], sys.argv[2], sys.argv[3]
+lun_path, active_suffix, target_suffix, target_xbl = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 active_name = "boot" + active_suffix
 target_name = "boot" + target_suffix
 if active_name == target_name or active_suffix not in ("_a", "_b") or target_suffix not in ("_a", "_b"):
@@ -248,6 +251,21 @@ try:
     write_blocks(pri_elba, pri_tbl)
     write_blocks(pri_lba, pri_blk)
     os.fsync(fd)
+
+    xbl_blk = os.path.basename(re.sub(r"[0-9]+$", "", target_xbl))
+    sg_dir = f"/sys/block/{xbl_blk}/device/scsi_generic"
+    sg_nodes = sorted(os.listdir(sg_dir))
+    if not sg_nodes:
+        raise SystemExit("UFS sg node not found for " + xbl_blk)
+    target_boot_lun = 1 if target_suffix == "_a" else 2
+    req = bytearray(40)
+    struct.pack_into("<IBBH", req, 0, 4, 0, 0, 32)
+    req[8] = target_boot_lun
+    sg_fd = os.open("/dev/" + sg_nodes[0], os.O_RDWR)
+    try:
+        fcntl.ioctl(sg_fd, 0x5388, req, True)
+    finally:
+        os.close(sg_fd)
 finally:
     os.close(fd)
 PYEOF
