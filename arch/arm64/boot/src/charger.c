@@ -44,7 +44,7 @@ charger_poll(void)
 			charger_shared.voltage_mv = (int32_t)voltage;
 		}
 	}
-	if (QCOM_CHARGER != NULL) {
+	if (QCOM_CHARGER != NULL && (running_live == NULL || plugged)) {
 		s = QCOM_CHARGER->get_charging_action(&action, &status, 0);
 		if (!EFI_ERROR(s)) {
 			charger_shared.charger_action = action;
