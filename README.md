@@ -53,7 +53,7 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 |---|---|:---:|
 | 🔊 Audio | Four speakers with stereo that follows the rotation; built-in microphones | ✅ |
 | 🔋 Battery & charging | Battery level, USB charging, safe QC/PD fast-charge planner, low-power sleep (2 Hz VSync, 300 MHz standby OPP, PSCI retention), clean shutdown | ✅ |
-| 🎆 GPU & display | 120 Hz panel, fast direct scanout, Metal acceleration with RGBA16Float UBWC, Liquid Glass, persistent shader cache and specialization deduplication. | ✅ |
+| 🎆 GPU & display | 120 Hz panel, fast direct scanout, `-O2` Metal acceleration with RGBA16Float UBWC, Liquid Glass, Prime/Gold UI core pinning, 288 MiB GPU buffer pool, and precompiled shader cache | ✅ |
 | 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
 | 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including DFS channels 52–64, 100–144 with CSA), targeted roam scans, and BT coexistence | ✅ |
 | 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence, Qualcomm IBS wake, and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
@@ -63,7 +63,7 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 | 💾 Storage & files | Installs as Android DSU with non-destructive `--update`; your data persists; Files app works | ✅ |
 | 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
 | 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
-| 🎬 Hardware video decode | Venus 4xx H.264/HEVC driver and VideoToolbox dylib (`libhakios-venus-vt.dylib`) wired for `videocodecd`/`mediaserverd`/`mediaplaybackd` (opt-in `venus=2`) | ⚠️ |
+| 🎬 Hardware video decode | Venus 4xx H.264/HEVC driver (RAM-cached firmware, 192 MiB 1080p stream pool) and iPadOS 27 VideoToolbox dylib (`libhakios-venus-vt.dylib`, opt-in `venus=2`) | ⚠️ |
 | 🍎 Apple Account & App Store | Unsupported | ❌ |
 
 <details>
@@ -99,8 +99,8 @@ Dynamic System Updates (DSU) store the iPadOS system alongside Android.
 
 | Feature | Notes | Status |
 |---|---|:---:|
-| 📸 Rear camera (OV13B10) | 30 fps preview, autofocus with tap-to-focus, photos; 1080p video pipeline in progress | ⚠️ |
-| 🤳 Front camera (OV8856) | Preview at 1× with tuned colours; 1080p video pipeline in progress | ✅ |
+| 📸 Rear camera (OV13B10) | 30 fps preview, autofocus with tap-to-focus, photos, and H.264 1080p video recording | ✅ |
+| 🤳 Front camera (OV8856) | Preview at 1× with tuned colours, photos, and H.264 1080p video recording | ✅ |
 
 ### 🧭 Sensors & buttons
 

@@ -442,10 +442,10 @@ llcc_quiesce(void)
 #define PARK_MS                 8
 #define PARK_BUSY               96
 #define PARK_BUSY_TIMES         5
-#define PARK_BUSY_UI_TIMES      25
-#define PARK_UI_MS              100
+#define PARK_BUSY_UI_TIMES      120
+#define PARK_UI_MS              500
 #define PARK_CALM               60
-#define PARK_CALM_TIMES         8
+#define PARK_CALM_TIMES         4
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #ifdef HAKIOS_MMIO_TEST

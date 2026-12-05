@@ -781,7 +781,7 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                1536
-#define GPU_KEPT_BYTES          (256ull << 20)
+#define GPU_KEPT_BYTES          (288ull << 20)
 #define GPU_KEPT_BG_BYTES       (32ull << 20)
 #define GPU_KEPT_BG_ALL_BYTES   (96ull << 20)
 #define GPU_KEPT_SECONDS        180
@@ -1224,7 +1224,7 @@ HakiosGPUUserClient::keptFor(uint64_t size, uint32_t flags)
 	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
 		struct gpu_kept * k = &fKept[i];
 
-		if (k->memory != NULL && k->size >= size && k->size <= size + (size >> 2) && k->flags == flags &&
+		if (k->memory != NULL && k->size >= size && k->size <= size + (size >> 1) && k->flags == flags &&
 		    (found == NULL || k->size < found->size || (k->size == found->size && k->since > found->since))) {
 			found = k;
 		}
