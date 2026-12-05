@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "hakios-metal/boot_args.h"
@@ -204,6 +205,95 @@ void refusedThere(hakios_metal_cb* cb, int r) {
     std::fprintf(stderr, "HakiosMetal: refused (deferred): %s\n", lastError.c_str());
     cb->cb->refuseWork(lastError);
 }
+
+struct MemCacheKey {
+    uint64_t h0, h1;
+    size_t size;
+    uint32_t chipId;
+    uint32_t iboBase;
+    bool operator==(const MemCacheKey& o) const {
+        return h0 == o.h0 && h1 == o.h1 && size == o.size && chipId == o.chipId && iboBase == o.iboBase;
+    }
+};
+
+struct MemCacheKeyHash {
+    size_t operator()(const MemCacheKey& k) const {
+        return size_t(k.h0 ^ (k.h1 * 0x9e3779b97f4a7c15ull) ^ (uint64_t(k.iboBase) << 32) ^ k.chipId);
+    }
+};
+
+template <typename T, size_t kCap>
+class MemCache {
+public:
+    std::shared_ptr<T> find(const MemCacheKey& key) {
+        std::lock_guard<std::mutex> hold(lock_);
+        auto it = entries_.find(key);
+        return it != entries_.end() ? it->second : nullptr;
+    }
+    void put(const MemCacheKey& key, const std::shared_ptr<T>& value) {
+        std::lock_guard<std::mutex> hold(lock_);
+        if (entries_.find(key) != entries_.end()) return;
+        while (entries_.size() >= kCap && !order_.empty()) {
+            entries_.erase(order_.front());
+            order_.pop_front();
+        }
+        entries_.emplace(key, value);
+        order_.push_back(key);
+    }
+
+private:
+    std::mutex lock_;
+    std::unordered_map<MemCacheKey, std::shared_ptr<T>, MemCacheKeyHash> entries_;
+    std::deque<MemCacheKey> order_;
+};
+
+MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
+                        const std::vector<LinkedFunction>* linked = nullptr, const KnownBuffer* known = nullptr) {
+    uint64_t h0 = 0xcbf29ce484222325ull, h1 = 0x84222325cbf29ce4ull;
+    auto mix = [&](const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; i++) {
+            h0 = (h0 ^ b[i]) * 0x100000001b3ull;
+            h1 = (h1 ^ b[i]) * 0x1000193ull + (h1 >> 29);
+        }
+    };
+    const uint32_t chipId = a6xx::deviceProfile().chipId;
+    if (bitcode != nullptr && size != 0) mix(bitcode, size);
+    for (const FunctionConstant& k : constants) {
+        mix(&k.index, sizeof(k.index));
+        mix(&k.bits, sizeof(k.bits));
+    }
+    if (linked != nullptr) {
+        const uint32_t count = uint32_t(linked->size());
+        mix(&count, sizeof(count));
+        for (const LinkedFunction& l : *linked) {
+            mix(l.name.data(), l.name.size() + 1);
+            if (!l.bitcode.empty()) mix(l.bitcode.data(), l.bitcode.size());
+        }
+    }
+    if (known != nullptr) {
+        const uint8_t tag = 1;
+        mix(&tag, 1);
+        mix(&known->binding, sizeof(known->binding));
+        const uint32_t len = uint32_t(known->bytes.size());
+        mix(&len, sizeof(len));
+        if (known->fold.empty()) {
+            if (!known->bytes.empty()) mix(known->bytes.data(), known->bytes.size());
+        } else {
+            const uint8_t foldTag = 2;
+            mix(&foldTag, 1);
+            mix(known->fold.data(), known->fold.size());
+            for (size_t i = 0; i < known->bytes.size(); i++) {
+                const uint8_t b = i < known->fold.size() && known->fold[i] != 0 ? known->bytes[i] : 0;
+                mix(&b, 1);
+            }
+        }
+    }
+    return MemCacheKey{h0, h1, size, chipId, iboBase};
+}
+
+MemCache<CompiledStage, 256> gStageMemCache;
+MemCache<CompiledKernel, 64> gKernelMemCache;
 }
 
 namespace hakios::metal { extern std::atomic<uint32_t> gBuffersMade, gBuffersReused; extern std::atomic<uint64_t> gBytesMade; }
@@ -311,11 +401,19 @@ hakios_metal_kernel* hakios_metal_kernel_compile_bitcode(const void* bitcode, si
 }
 
 hakios_metal_kernel* hakios_metal_kernel_compile_bitcode_constants(const void* bitcode, size_t size, const hakios_metal_constant* constants, unsigned count) {
-    std::string why;
-    std::unique_ptr<CompiledKernel> k = compileAir(bitcode, size, &why, constantsOf(constants, count));
+    const FunctionConstants fc = constantsOf(constants, count);
+    const bool cacheable = bitcode != nullptr && size != 0;
+    const MemCacheKey key = cacheable ? memCacheKey(bitcode, size, fc, 0) : MemCacheKey{};
+    std::shared_ptr<CompiledKernel> k = cacheable ? gKernelMemCache.find(key) : nullptr;
     if (k == nullptr) {
-        failed(why);
-        return nullptr;
+        std::string why;
+        std::unique_ptr<CompiledKernel> compiled = compileAir(bitcode, size, &why, fc);
+        if (compiled == nullptr) {
+            failed(why);
+            return nullptr;
+        }
+        k = std::move(compiled);
+        if (cacheable) gKernelMemCache.put(key, k);
     }
     auto* r = new hakios_metal_kernel;
     r->kernel = std::move(k);

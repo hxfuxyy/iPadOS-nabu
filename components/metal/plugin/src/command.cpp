@@ -105,25 +105,30 @@ bool CommandBuffer::piece(uint64_t bytes, Piece* out, std::string* why) {
     return true;
 }
 
+namespace {
+uint64_t programSampleHash(const Kernel& k) {
+    uint64_t h = 0xcbf29ce484222325ull ^ k.numWords;
+    for (uint32_t i = 0; i < k.numWords; i += 64) {
+        h = (h ^ k.words[i]) * 0x100000001b3ull;
+    }
+    if (k.numWords != 0) {
+        h = (h ^ k.words[k.numWords - 1]) * 0x100000001b3ull;
+    }
+    return h;
+}
+}
+
 uint64_t CommandBuffer::programAddress(const Kernel& k, std::string* why) {
-    const uint32_t n = std::max<uint32_t>(k.numWords, 1);
-    auto same = [&](const Uploaded& u) {
-        if (u.words.size() != k.numWords) return false;
-        for (uint32_t i = 0; i < k.numWords; i += 64) {
-            if (u.words[i] != k.words[i]) return false;
-        }
-        return k.numWords == 0 || u.words.back() == k.words[k.numWords - 1];
-    };
+    const uint64_t sampleHash = programSampleHash(k);
     const auto [first, last] = uploaded_.equal_range(k.words);
     for (auto it = first; it != last; ++it) {
-        if (same(it->second)) return it->second.gpuAddress;
+        if (it->second.numWords == k.numWords && it->second.sampleHash == sampleHash) return it->second.gpuAddress;
     }
-    (void)n;
     std::shared_ptr<Buffer> b = queue_.programBuffer(k, why);
     if (b == nullptr) return 0;
     use(*b, false);
     keep(b);
-    uploaded_.emplace(k.words, Uploaded{std::vector<uint32_t>(k.words, k.words + k.numWords), b->gpuAddress()});
+    uploaded_.emplace(k.words, Uploaded{k.numWords, sampleHash, b->gpuAddress()});
     return b->gpuAddress();
 }
 

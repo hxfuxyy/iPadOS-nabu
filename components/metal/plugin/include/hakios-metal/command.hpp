@@ -267,7 +267,8 @@ private:
     uint64_t slabUsed_ = 0;
     std::vector<std::shared_ptr<Buffer>> slabs_;
     struct Uploaded {
-        std::vector<uint32_t> words;
+        uint32_t numWords;
+        uint64_t sampleHash;
         uint64_t gpuAddress;
     };
     uint64_t programAddress(const Kernel& k, std::string* why);
