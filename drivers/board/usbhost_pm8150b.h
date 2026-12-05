@@ -11,6 +11,13 @@
 #define TYPEC_ROLE_SINK         (1u << 1)
 #define TYPEC_ROLE_DISABLED     (1u << 0)
 
+#define DCDC_OTG_COMMAND        0x40
+#define DCDC_OTG_ENABLE         (1u << 0)
+#define DCDC_OTG_LIMIT          0x52
+#define DCDC_OTG_CONFIG         0x53
+#define DCDC_OTG_LIMIT_MASK     0x07u
+#define DCDC_OTG_HW_ENABLE      (1u << 1)
+
 #define SMB5_CURRENT_STEP_MA    50u
 #define SMB5_APSD_DONE          (1u << 0)
 #define SMB5_APSD_SDP           (1u << 0)
@@ -67,6 +74,7 @@ struct smb5_spmi_owners {
 	uint32_t dcdc_owner;
 	uint32_t usbin_owner;
 	bool chgr_writable;
+	bool dcdc_writable;
 	bool usbin_writable;
 };
 
@@ -269,6 +277,22 @@ usbhost_vbus_state(enum typec_attachment attachment, uint8_t misc, uint8_t sm)
 	default:
 		return USBHOST_VBUS_UNEXPECTED;
 	}
+}
+
+static inline bool
+usbhost_otg_writable(const struct smb5_spmi_owners *owners)
+{
+	if (owners == NULL) {
+		return false;
+	}
+	return owners->dcdc_found && owners->dcdc_owner == owners->system_ee &&
+	    owners->dcdc_writable;
+}
+
+static inline bool
+usbhost_otg_desired(enum typec_attachment attachment, uint8_t otg_cfg)
+{
+	return attachment == TYPEC_PARTNER_SINK && !(otg_cfg & DCDC_OTG_HW_ENABLE);
 }
 
 #endif

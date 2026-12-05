@@ -89,6 +89,24 @@ test_source_vbus(void)
 	assert(usbhost_vbus_state(TYPEC_PARTNER_SOURCE, TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V) == USBHOST_VBUS_INACTIVE);
 	assert(usbhost_vbus_state(TYPEC_DETACHED, 0, TYPEC_VSAFE0V) == USBHOST_VBUS_INACTIVE);
 	assert(usbhost_vbus_state(TYPEC_FAULT, misc | TYPEC_WATER, TYPEC_VSAFE5V) == USBHOST_VBUS_INACTIVE);
+
+	struct smb5_spmi_owners otg_ok = {
+		.system_ee = 0,
+		.dcdc_found = true,
+		.dcdc_owner = 0,
+		.dcdc_writable = true,
+	};
+	assert(usbhost_otg_writable(&otg_ok));
+	otg_ok.dcdc_owner = 2;
+	assert(!usbhost_otg_writable(&otg_ok));
+	otg_ok.dcdc_owner = 0;
+	otg_ok.dcdc_writable = false;
+	assert(!usbhost_otg_writable(&otg_ok));
+	assert(!usbhost_otg_writable(NULL));
+	assert(usbhost_otg_desired(dfp, 0));
+	assert(!usbhost_otg_desired(dfp, DCDC_OTG_HW_ENABLE));
+	assert(!usbhost_otg_desired(TYPEC_PARTNER_SOURCE, 0));
+	assert(!usbhost_otg_desired(TYPEC_DETACHED, 0));
 }
 
 static void

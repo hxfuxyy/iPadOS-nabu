@@ -36,12 +36,6 @@ wr(vm_offset_t address, uint32_t value)
 #define CHGR_FV_CFG           0x70
 #define CHGR_JEITA_CFG        0x90
 #define DCDC_AICL_ICL_STATUS  0x08
-#define DCDC_OTG_COMMAND      0x40
-#define DCDC_OTG_ENABLE       (1u << 0)
-#define DCDC_OTG_LIMIT        0x52
-#define DCDC_OTG_CONFIG       0x53
-#define DCDC_OTG_LIMIT_MASK   0x07u
-#define DCDC_OTG_HW_ENABLE    (1u << 1)
 #define USBIN_APSD_STATUS     0x07
 #define USBIN_APSD_RESULT     0x08
 #define USBIN_QC_STATUS       0x09
@@ -422,6 +416,7 @@ hakios_usbhost_init(void)
 		.dcdc_owner = dcdc_ch.owner,
 		.usbin_owner = usbin_ch.owner,
 		.chgr_writable = chgr_ch.write != 0,
+		.dcdc_writable = dcdc_ch.write != 0,
 		.usbin_writable = usbin_ch.write != 0,
 	};
 	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d\n",
@@ -448,9 +443,10 @@ hakios_usbhost_init(void)
 			hakios_say("usbhost: initial PM8150B Type-C policy unavailable\n");
 		}
 		if (read_registers(dcdc_observer, DCDC_OTG_LIMIT, otg, sizeof(otg))) {
-			hakios_say("usbhost: initial PM8150B OTG enable source %s, current-limit selector %u\n",
+			hakios_say("usbhost: initial PM8150B OTG enable source %s, current-limit selector %u, writable=%u\n",
 			    otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT] & DCDC_OTG_HW_ENABLE ? "hardware" : "software",
-			    otg[0] & DCDC_OTG_LIMIT_MASK);
+			    otg[0] & DCDC_OTG_LIMIT_MASK,
+			    (unsigned)usbhost_otg_writable(&smb5_owners));
 		} else {
 			hakios_say("usbhost: initial PM8150B OTG configuration unavailable\n");
 		}
