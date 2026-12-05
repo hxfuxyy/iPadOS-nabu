@@ -179,6 +179,8 @@ venus_decode_plan_fits(const struct venus_decode_plan *mapped, const struct venu
 	return true;
 }
 
+struct venus_hfi_buf_count { uint32_t words[8]; };
+struct venus_hfi_buf_size { uint32_t words[7]; };
 struct venus_hfi_set_buffer { uint32_t words[9]; };
 struct venus_hfi_etb { uint32_t words[15]; };
 struct venus_hfi_ftb { uint32_t words[11]; };
@@ -213,6 +215,20 @@ struct venus_frame_info {
 	uint64_t pts;
 	bool is_output2;
 };
+
+static inline struct venus_hfi_buf_count
+venus_buffer_count_actual(uint32_t session, uint32_t type, uint32_t count)
+{
+	return (struct venus_hfi_buf_count) { { 32, VENUS_SESSION_SET_PROPERTY,
+	    session, 1, VENUS_BUFFER_COUNT_ACTUAL, type, count, count } };
+}
+
+static inline struct venus_hfi_buf_size
+venus_buffer_size_actual(uint32_t session, uint32_t type, uint32_t size)
+{
+	return (struct venus_hfi_buf_size) { { 28, VENUS_SESSION_SET_PROPERTY,
+	    session, 1, VENUS_BUFFER_SIZE_ACTUAL, type, size } };
+}
 
 static inline struct venus_hfi_set_buffer
 venus_set_buffer(uint32_t session, const struct venus_decode_buffer *b)

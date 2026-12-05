@@ -193,7 +193,7 @@ test_probe_pixels(void)
 static void
 test_hevc_and_flush_config(void)
 {
-	assert(VENUS_HEVC == 0x10);
+	assert(VENUS_HEVC == 0x2000);
 	assert(VENUS_SESSION_FLUSH == 0x211008);
 	assert(VENUS_FLUSH_DONE == 0x221006);
 	assert(venus_nv12_stride(1920) == 1920);
@@ -293,6 +293,56 @@ test_streaming_pts_tags_and_resize(void)
 	    VENUS_IOC_DEQUEUE != 0 && VENUS_IOC_FLUSH != 0 && VENUS_IOC_DRAIN != 0);
 }
 
+static void
+test_v4_buffer_config(void)
+{
+	uint32_t reply[] = {
+		212, 0x221009, 2, 1, 0x202001,
+		1, 32768, 0, 4, 1, 4, 0, 256,
+		2, 32768, 0, 18, 0, 0, 0, 4096,
+		3, 24576, 0, 18, 0, 0, 0, 256,
+		6, 73728, 0, 1, 1, 1, 1, 256,
+		7, 520192, 0, 1, 1, 1, 1, 256,
+		5, 147456, 0, 1, 1, 1, 1, 256,
+	};
+	const unsigned words = sizeof(reply) / sizeof(reply[0]);
+	struct venus_decode_plan plan;
+	assert(venus_plan_decode(&plan, reply, words, 2, 16384, sizeof(venus_probe_idr)));
+	assert(plan.counts[VENUS_BUFFER_INPUT] == 4);
+	assert(plan.counts[VENUS_BUFFER_OUTPUT] == 18);
+	assert(plan.counts[VENUS_BUFFER_OUTPUT2] == 18);
+	assert(plan.count == 43);
+
+	const struct venus_hfi_buf_count in_cnt = venus_buffer_count_actual(2, VENUS_BUFFER_INPUT, 4);
+	const uint32_t exp_in_cnt[] = { 32, 0x11001, 2, 1, 0x201001, 1, 4, 4 };
+	assert(memcmp(in_cnt.words, exp_in_cnt, sizeof(exp_in_cnt)) == 0);
+
+	const struct venus_hfi_buf_count out_cnt = venus_buffer_count_actual(2, VENUS_BUFFER_OUTPUT, 18);
+	const uint32_t exp_out_cnt[] = { 32, 0x11001, 2, 1, 0x201001, 2, 18, 18 };
+	assert(memcmp(out_cnt.words, exp_out_cnt, sizeof(exp_out_cnt)) == 0);
+
+	const struct venus_hfi_buf_size out_sz = venus_buffer_size_actual(2, VENUS_BUFFER_OUTPUT, plan.buffer[4].size);
+	const uint32_t exp_out_sz[] = { 28, 0x11001, 2, 1, 0x20100c, 2, VENUS_PROBE_UBWC_BYTES };
+	assert(memcmp(out_sz.words, exp_out_sz, sizeof(exp_out_sz)) == 0);
+
+	const struct venus_hfi_buf_size out2_sz = venus_buffer_size_actual(2, VENUS_BUFFER_OUTPUT2, plan.buffer[22].size);
+	const uint32_t exp_out2_sz[] = { 28, 0x11001, 2, 1, 0x20100c, 3, VENUS_PROBE_NV12_BYTES };
+	assert(memcmp(out2_sz.words, exp_out2_sz, sizeof(exp_out2_sz)) == 0);
+
+	unsigned first_internal = plan.counts[1] + plan.counts[2] + plan.counts[3];
+	assert(first_internal == 40);
+	assert(plan.buffer[40].type == VENUS_BUFFER_PERSIST_1 && plan.buffer[40].size == 147456);
+	assert(plan.buffer[41].type == VENUS_BUFFER_SCRATCH && plan.buffer[41].size == 73728);
+	assert(plan.buffer[42].type == VENUS_BUFFER_SCRATCH_1 && plan.buffer[42].size == 520192);
+	for (unsigned i = first_internal; i < plan.count; i++) {
+		const struct venus_hfi_set_buffer set = venus_set_buffer(2, &plan.buffer[i]);
+		assert(set.words[0] == 36 && set.words[1] == VENUS_SESSION_SET_BUFFERS && set.words[2] == 2);
+		assert(set.words[3] == plan.buffer[i].type && set.words[4] == plan.buffer[i].size);
+		assert(set.words[5] == 0 && set.words[6] == plan.buffer[i].size && set.words[7] == 1);
+		assert(set.words[8] == plan.buffer[i].iova);
+	}
+}
+
 int
 main(void)
 {
@@ -310,6 +360,7 @@ main(void)
 	test_probe_pixels();
 	test_hevc_and_flush_config();
 	test_streaming_pts_tags_and_resize();
+	test_v4_buffer_config();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

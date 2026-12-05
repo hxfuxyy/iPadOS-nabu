@@ -935,17 +935,14 @@ venus_decode_configure(struct venus *v, uint32_t session, const struct venus_dec
 	unsigned first = 0;
 	for (unsigned type = VENUS_BUFFER_INPUT; type <= VENUS_BUFFER_OUTPUT2; type++) {
 		uint32_t count = plan->counts[type];
-		const uint32_t counts[] = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
-		    VENUS_BUFFER_COUNT_ACTUAL, type, count, count };
-		if (!venus_send(v, counts)) {
+		const struct venus_hfi_buf_count counts = venus_buffer_count_actual(session, type, count);
+		if (!venus_send(v, counts.words)) {
 			return false;
 		}
 		if (type != VENUS_BUFFER_INPUT) {
-			const uint32_t mode[] = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
-			    VENUS_BUFFER_ALLOC_MODE, type, VENUS_BUFFER_DYNAMIC };
-			const uint32_t size[] = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
-			    VENUS_BUFFER_SIZE_ACTUAL, type, plan->buffer[first].size };
-			if (!venus_send(v, mode) || !venus_send(v, size)) {
+			const struct venus_hfi_buf_size size = venus_buffer_size_actual(session, type,
+			    plan->buffer[first].size);
+			if (!venus_send(v, size.words)) {
 				return false;
 			}
 		}
