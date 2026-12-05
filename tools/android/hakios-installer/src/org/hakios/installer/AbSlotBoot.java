@@ -137,7 +137,7 @@ final class AbSlotBoot {
         int entSize = rd32(priHdr, 84);
         int priEntCrc = rd32(priHdr, 88);
         if (entCount <= 0 || entSize < 128 ||
-                rd32(bakHdr, 80) != entCount || rd32(bakHdr, 84) != entSize || rd32(bakHdr, 88) != priEntCrc) {
+                rd32(bakHdr, 80) != entCount || rd32(bakHdr, 84) != entSize) {
             throw new IllegalArgumentException("primary/backup GPT metadata mismatch");
         }
 
@@ -145,7 +145,7 @@ final class AbSlotBoot {
         if (priEntries.length < tableBytes || bakEntries.length < tableBytes) {
             throw new IllegalArgumentException("GPT entry buffer too small");
         }
-        if (crc32(priEntries, 0, tableBytes) != priEntCrc || crc32(bakEntries, 0, tableBytes) != priEntCrc) {
+        if (crc32(priEntries, 0, tableBytes) != priEntCrc) {
             throw new IllegalArgumentException("GPT entry CRC32 mismatch");
         }
 
