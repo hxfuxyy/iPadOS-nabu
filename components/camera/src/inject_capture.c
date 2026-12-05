@@ -744,20 +744,32 @@ typedef void (*crop_mode_fn)(id, SEL, int);
 static crop_mode_fn original_set_crop_mode;
 
 static IMP original_pixel_transfer_render;
+static IMP original_pixel_transfer_prepare;
+static IMP original_pixel_transfer_end;
 
 typedef OSStatus (*session_set_fn)(CFTypeRef, CFStringRef, CFTypeRef);
+
+static pthread_mutex_t transfer_lock = PTHREAD_MUTEX_INITIALIZER;
+static CFTypeRef transfer_done[16];
+static unsigned transfer_done_count, transfer_done_next;
+
+void
+hakios_camera_transfer_reset(void)
+{
+	pthread_mutex_lock(&transfer_lock);
+	transfer_done_count = 0;
+	transfer_done_next = 0;
+	pthread_mutex_unlock(&transfer_lock);
+}
 
 static void
 transfer_on_cpu(id self)
 {
-	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	static session_set_fn set;
 	static CFStringRef keys[2];
 	static bool looked, said;
-	static CFTypeRef done[16];
-	static unsigned done_count, done_next;
 
-	pthread_mutex_lock(&lock);
+	pthread_mutex_lock(&transfer_lock);
 	if (!looked) {
 		looked = true;
 		set = (session_set_fn)dlsym(RTLD_DEFAULT, "VTSessionSetProperty");
@@ -767,7 +779,7 @@ transfer_on_cpu(id self)
 		keys[1] = hw != NULL ? *hw : CFSTR("EnableHardwareAcceleratedTransfer");
 	}
 	if (set == NULL) {
-		pthread_mutex_unlock(&lock);
+		pthread_mutex_unlock(&transfer_lock);
 		return;
 	}
 	for (Class cls = object_getClass(self); cls != Nil && cls != objc_getClass("BWNode"); cls = class_getSuperclass(cls)) {
@@ -787,8 +799,8 @@ transfer_on_cpu(id self)
 			CFTypeRef session = *(CFTypeRef *)((char *)self + ivar_getOffset(ivars[i]));
 			bool seen = session == NULL;
 
-			for (unsigned k = 0; k < done_count && !seen; k++) {
-				seen = done[k] == session;
+			for (unsigned k = 0; k < transfer_done_count && !seen; k++) {
+				seen = transfer_done[k] == session;
 			}
 			if (seen) {
 				continue;
@@ -796,10 +808,10 @@ transfer_on_cpu(id self)
 			OSStatus gpu = set(session, keys[0], kCFBooleanFalse);
 			OSStatus hw = set(session, keys[1], kCFBooleanFalse);
 
-			done[done_next] = session;
-			done_next = (done_next + 1) % (sizeof(done) / sizeof(done[0]));
-			if (done_count < sizeof(done) / sizeof(done[0])) {
-				done_count++;
+			transfer_done[transfer_done_next] = session;
+			transfer_done_next = (transfer_done_next + 1) % (sizeof(transfer_done) / sizeof(transfer_done[0]));
+			if (transfer_done_count < sizeof(transfer_done) / sizeof(transfer_done[0])) {
+				transfer_done_count++;
 			}
 			say("hakios: cameracaptured: %s %s (%s): GPU transfer off %d, hardware transfer off %d\n", class_getName(cls),
 			    name ? name : "?", type, (int)gpu, (int)hw);
@@ -807,7 +819,21 @@ transfer_on_cpu(id self)
 		free(ivars);
 	}
 	said = true;
-	pthread_mutex_unlock(&lock);
+	pthread_mutex_unlock(&transfer_lock);
+}
+
+static void
+pixel_transfer_prepare(id self, SEL sel)
+{
+	((void (*)(id, SEL))original_pixel_transfer_prepare)(self, sel);
+	transfer_on_cpu(self);
+}
+
+static void
+pixel_transfer_end(id self, SEL sel, id input)
+{
+	((void (*)(id, SEL, id))original_pixel_transfer_end)(self, sel, input);
+	hakios_camera_transfer_reset();
 }
 
 static void
@@ -818,6 +844,7 @@ pixel_transfer_render(id self, SEL sel, CMSampleBufferRef sample, id input)
 	transfer_on_cpu(self);
 
 	((void (*)(id, SEL, CMSampleBufferRef, id))original_pixel_transfer_render)(self, sel, sample, input);
+	transfer_on_cpu(self);
 	objc_autoreleasePoolPop(pool);
 }
 
@@ -876,6 +903,12 @@ preview_path(void)
 	if (replace("BWPixelTransferNode", "setCropMode:", "v@:i", (IMP)set_crop_mode, &crop)) {
 		original_set_crop_mode = (crop_mode_fn)crop;
 	}
+	if (replace("BWPixelTransferNode", "prepareForCurrentConfigurationToBecomeLive", "v@:",
+	    (IMP)pixel_transfer_prepare, &original_pixel_transfer_prepare)) {
+		say("hakios: cameracaptured: pixel transfer sessions configured for CPU before live\n");
+	}
+	replace("BWPixelTransferNode", "didReachEndOfDataForInput:", "v@:@", (IMP)pixel_transfer_end,
+	    &original_pixel_transfer_end);
 	if (replace("BWPixelTransferNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)pixel_transfer_render,
 	    &original_pixel_transfer_render)) {
 		say("hakios: cameracaptured: pixel transfer temporaries drained after each render\n");

@@ -19,6 +19,7 @@
 #include "camera_isp.h"
 
 void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+extern void hakios_camera_transfer_reset(void);
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *pool);
 
@@ -1153,6 +1154,12 @@ output_buffer(struct stream *s, struct output *out, bool still)
 		out->pool = (CVPixelBufferPoolRef)value;
 	}
 	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
+	if (status == kCVReturnWouldExceedAllocationThreshold && !still && out->held[out->held_next] != NULL) {
+		CVPixelBufferRelease(out->held[out->held_next]);
+		out->held[out->held_next] = NULL;
+		out->held_next = (out->held_next + 1) % HELD;
+		status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
+	}
 	if (status != kCVReturnSuccess) {
 		uint64_t n = out->refused++;
 		if (n % 120 == 0 || (status != -6689 && n % 15 == 0)) {
@@ -1778,6 +1785,7 @@ worker(void *context)
 
 	pthread_setname_np("hakios-camera");
 	if (device < 0) {
+		s->running = false;
 		say("no %s (%s): no frames", HAKIOS_CAMERA_DEVICE, strerror(errno));
 		return NULL;
 	}
@@ -1914,12 +1922,11 @@ worker(void *context)
 		if (recording) {
 			if (CMTIME_IS_VALID(last_rec_pts) && CMTimeGetSeconds(CMTimeSubtract(pts, last_rec_pts)) < 0.060) {
 				skip_moving = true;
-			} else {
-				last_rec_pts = pts;
 			}
 		} else {
 			last_rec_pts = kCMTimeInvalid;
 		}
+		bool delivered_moving = false;
 		for (int i = 0; s->graph_running && i < OUTPUTS; i++) {
 			struct output *out = &s->out[i];
 			bool still = strcmp(out->name, "StillImage") == 0;
@@ -1928,8 +1935,8 @@ worker(void *context)
 				continue;
 			}
 			if (!still) {
-				if (!skip_moving) {
-					deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch);
+				if (!skip_moving && deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch)) {
+					delivered_moving = true;
 				}
 				continue;
 			}
@@ -1937,6 +1944,9 @@ worker(void *context)
 				s->stills_wanted--;
 				say("the photograph is given (%llu so far)", (unsigned long long)++s->stills_given);
 			}
+		}
+		if (recording && delivered_moving) {
+			last_rec_pts = pts;
 		}
 		pthread_mutex_unlock(&s->lock);
 		if (metadata != NULL) {
@@ -1954,6 +1964,7 @@ worker(void *context)
 	free(scratch.copy);
 	isp_release_tuning(&isp);
 	close(device);
+	s->running = false;
 	say("the frames stopped (%llu)", s->frames);
 	return NULL;
 }
@@ -1981,6 +1992,10 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	}
 	if (s->running) {
 		return 0;
+	}
+	if (s->worker_started) {
+		pthread_join(s->worker, NULL);
+		s->worker_started = false;
 	}
 	/* one camera at a time: the kernel gives one sensor's frames (the other stream's worker stopped first) */
 	for (int i = 0; i < 2; i++) {
@@ -2026,8 +2041,8 @@ stream_stop(CMBaseObjectRef o)
 	pthread_mutex_lock(&s->lock);
 	s->graph_running = false;
 	__atomic_store_n(&s->recording, false, __ATOMIC_RELAXED);
+	s->stills_wanted = 0;
 	if (s->nabu_rear) {
-		s->stills_wanted = 0;
 		s->af_locked = s->af_now = false;
 		af_window(s, NULL);
 	}
@@ -2035,6 +2050,7 @@ stream_stop(CMBaseObjectRef o)
 		release_pool(&s->out[i]);
 	}
 	pthread_mutex_unlock(&s->lock);
+	hakios_camera_transfer_reset();
 	s->running = false;
 	if (s->worker_started) {
 		pthread_join(s->worker, NULL);
