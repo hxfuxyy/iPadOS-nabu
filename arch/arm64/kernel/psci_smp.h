@@ -23,6 +23,7 @@ extern void             psci_smp_cpu_off(void) __dead2;
 
 extern void             psci_smp_stop_others(void);
 extern void             psci_smp_stop_here(void);
+extern void             psci_smp_system_halt(boolean_t reboot) __dead2;
 
 /* osfmk/arm64/gic_v3_irq.c */
 extern void             gic_v3_irq_signal(uint32_t phys_id);

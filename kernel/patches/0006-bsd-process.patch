@@ -1164,21 +1164,23 @@ diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
 diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
 --- a/bsd/kern/kern_shutdown.c
 +++ b/bsd/kern/kern_shutdown.c
-@@ -637,7 +637,7 @@ sigterm_loop:
+@@ -637,8 +637,8 @@ sigterm_loop:
  			 * to digest it
  			 * as soon as these procs have exited, we'll continue on to the next step
  			 */
 -			ts.tv_sec = 3;
-+			ts.tv_sec = 1;
- 			ts.tv_nsec = 0;
+-			ts.tv_nsec = 0;
++			ts.tv_sec = 0;
++			ts.tv_nsec = 500 * NSEC_PER_MSEC;
  			error = msleep(&proc_shutdown_exitcount, &proc_list_mlock, PWAIT, "shutdownwait", &ts);
  			if (error != 0) {
+ 				for (p = allproc.lh_first; p; p = p->p_list.le_next) {
 @@ -696,7 +696,7 @@ sigterm_loop:
  			 * History:	The delay interval was changed from 100 to 200
  			 *		for NFS requests in particular.
  			 */
 -			ts.tv_sec = 10;
-+			ts.tv_sec = 2;
++			ts.tv_sec = 1;
  			ts.tv_nsec = 0;
  			error = msleep(&proc_shutdown_exitcount, &proc_list_mlock, PWAIT, "shutdownwait", &ts);
  			if (error != 0) {

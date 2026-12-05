@@ -587,6 +587,11 @@ loader_return(void)
 		}
 	}
 	loader_jump(0, loader_end_kind);
+#if defined(GENERIC_PSCI_SMP)
+	if (loader_end_kind != 0) {
+		psci_smp_system_halt(loader_end_kind == LOADER_END_RESTART);
+	}
+#endif
 }
 
 void
@@ -595,9 +600,6 @@ loader_sync_for_halt(boolean_t reboot)
 	loader_log_line(reboot ? "\n--- Darwin restart: back to the loader ---\n" :
 	    "\n--- Darwin shutdown: back to the loader ---\n");
 	loader_end_kind = reboot ? LOADER_END_RESTART : LOADER_END_SHUTDOWN;
-	if (loader_in_thread()) {
-		hakios_var_save_on_return();
-	}
 	loader_sync_hfs_if_thread(reboot ? "reboot" : "shutdown");
 }
 

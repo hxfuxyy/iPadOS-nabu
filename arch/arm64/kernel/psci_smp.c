@@ -450,6 +450,16 @@ hakios_psci_cpu_suspend(uint32_t power_state)
 	return (int)(int32_t)psci_call(PSCI_CPU_SUSPEND, power_state, 0, 0);
 }
 
+void
+psci_smp_system_halt(boolean_t reboot)
+{
+	__builtin_arm_wsr("DAIFSet", DAIFSC_ALL);
+	(void)psci_call(reboot ? PSCI_SYSTEM_RESET : PSCI_SYSTEM_OFF, 0, 0, 0);
+	for (;;) {
+		__builtin_arm_wfi();
+	}
+}
+
 #else
 
 int
