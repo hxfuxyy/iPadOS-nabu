@@ -85,6 +85,17 @@
     <string name="install_wait_image">Choose a system image to continue.</string>
     <string name="install_wait_space">Installation needs at least 2 GiB for data, space for the image and the Android reserve.</string>
     <string name="install_replace_hint">Replacing iPadOS erases its current data. You will be asked to confirm.</string>
+    <string name="update_system">Update system (keep data)</string>
+    <string name="dsu_update_confirm_action">Update system</string>
+    <string name="dsu_update_checking">Checking existing DSU and metadata…</string>
+    <string name="dsu_update_confirm">Image: %1$s (%2$.2f GiB)\n\nThe system_gsi partition (%3$.2f GiB) will be updated in place. Your userdata_gsi partition (%4$.2f GiB — apps, Sileo tweaks, TrollStore, files, and settings) will be preserved untouched.</string>
+    <string name="dsu_update_writing">Updating system_gsi in place</string>
+    <string name="dsu_update_success">iPadOS system updated. All user data (userdata_gsi) preserved.</string>
+    <string name="dsu_update_failed">System update failed</string>
+    <string name="dsu_update_cancelled">System update cancelled</string>
+    <string name="dsu_update_not_installed">No existing HakiOS DSU (system_gsi + userdata_gsi) found. Perform a full installation first.</string>
+    <string name="dsu_update_too_large">New image (%1$.2f GiB) exceeds existing system_gsi size (%2$.2f GiB). A full reinstall (Replace iPadOS) is required.</string>
+    <string name="dsu_update_no_space">Not enough free space in /data for a temporary image copy before writing system_gsi.</string>
     <string name="install_ready_hint">The image and storage size are ready.</string>
     <string name="install_success">iPadOS is installed with %1$d GiB for data.</string>
     <string name="install_failed">Installation failed</string>

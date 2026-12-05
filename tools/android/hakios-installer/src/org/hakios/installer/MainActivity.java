@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
     private volatile int currentPhase;
     private volatile long phaseStarted;
     private volatile boolean stagedInstall;
-    private Button retry, pick, install, cancel, cancelValidation, reboot, remove, logToggle;
+    private Button retry, pick, install, updateSystem, cancel, cancelValidation, reboot, remove, logToggle;
     private PhaseBar progress;
     private long chosenGb;
     private SeekBar dataBar;
@@ -99,7 +99,7 @@ public final class MainActivity extends Activity {
             "done",
             "printf '%s\\n' 'by-name=unknown'");
 
-    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, REMOVE, REBOOT, BOOT_REPORT, AB_BOOT }
+    private enum Job { IDLE, CHECK, VALIDATE, INSTALL, UPDATE_CHECK, UPDATE, REMOVE, REBOOT, BOOT_REPORT, AB_BOOT }
     private Job job = Job.IDLE;
     private boolean cleanupRequired, wide, refreshingStorage;
     private long preferredGb = InstallPolicy.DEFAULT_USERDATA_GIB;
@@ -285,6 +285,7 @@ public final class MainActivity extends Activity {
         installError = label(installCard, "", 14, RED, 6);
         installError.setTextIsSelectable(true);
         installDetails = button(installCard, R.string.show_details, false, () -> toggleLogs(true));
+        updateSystem = button(installCard, R.string.update_system, true, this::prepareSystemUpdate);
         install = button(installCard, R.string.install, true, this::confirmInstallation);
         cancel = button(installCard, R.string.cancel, false, this::cancelCurrentTask);
     }
@@ -583,6 +584,9 @@ public final class MainActivity extends Activity {
     private boolean canInstall() {
         return trusted && !busy && !cleanupRequired && selected != null && spaceReady && chosenGb >= MIN_GB && chosenGb <= maxGb;
     }
+    private boolean canUpdateSystem() {
+        return trusted && !busy && !cleanupRequired && installed && selected != null;
+    }
     private void controls() {
         retry.setEnabled(!busy);
         retry.setVisibility(!trusted && !busy ? View.VISIBLE : View.GONE);
@@ -590,28 +594,31 @@ public final class MainActivity extends Activity {
         pick.setEnabled(trusted && !busy);
         pick.setText(selected == null ? R.string.pick : R.string.change_image);
         boolean replacing = installed || existingDsu > 0;
+        boolean activeInstall = job == Job.INSTALL || job == Job.UPDATE;
+        updateSystem.setEnabled(canUpdateSystem());
+        updateSystem.setVisibility(installed && !activeInstall ? View.VISIBLE : View.GONE);
         install.setText(replacing ? R.string.replace_action : R.string.install);
         install.setEnabled(canInstall());
-        install.setVisibility(job == Job.INSTALL ? View.GONE : View.VISIBLE);
-        cancel.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
+        install.setVisibility(activeInstall ? View.GONE : View.VISIBLE);
+        cancel.setVisibility(activeInstall ? View.VISIBLE : View.GONE);
         cancelValidation.setVisibility(job == Job.VALIDATE ? View.VISIBLE : View.GONE);
         cancel.setEnabled(allowCancel && !cancelled);
         cancelValidation.setEnabled(allowCancel && !cancelled);
         refreshStorage.setVisibility(trusted && selected != null && !spaceReady ? View.VISIBLE : View.GONE);
         refreshStorage.setEnabled(!busy && !refreshingStorage);
-        workContent.setVisibility(job == Job.INSTALL ? View.VISIBLE : View.GONE);
+        workContent.setVisibility(activeInstall ? View.VISIBLE : View.GONE);
         installDetails.setVisibility(installError.getText().length() > 0 ? View.VISIBLE : View.GONE);
         bootNoPc.setEnabled(trusted && !busy && installed && !cleanupRequired);
         reboot.setEnabled(trusted && !busy && installed && !cleanupRequired);
         bootReport.setVisibility(trusted ? View.VISIBLE : View.GONE);
         bootReport.setEnabled(trusted && !busy);
         remove.setEnabled(trusted && !busy);
-        remove.setVisibility(trusted && job != Job.INSTALL ? View.VISIBLE : View.GONE);
+        remove.setVisibility(trusted && !activeInstall ? View.VISIBLE : View.GONE);
         bootContent.setVisibility(installed && !cleanupRequired ? View.VISIBLE : View.GONE);
         bootHeading.setText(job == Job.AB_BOOT ? R.string.ab_boot_running : job == Job.REBOOT ? R.string.boot_restarting : job == Job.REMOVE ? R.string.step_wipe
                 : cleanupRequired ? R.string.boot_cleanup : installed ? R.string.boot_ready : R.string.boot_waiting);
         copyCommand.setEnabled(!busy);
-        installHint.setText(job == Job.INSTALL ? R.string.install_keep_open : cleanupRequired ? R.string.boot_cleanup
+        installHint.setText(activeInstall ? R.string.install_keep_open : cleanupRequired ? R.string.boot_cleanup
                 : !trusted ? R.string.install_wait_device : selected == null ? R.string.install_wait_image
                 : !spaceReady ? (refreshingStorage ? R.string.space_unknown : R.string.storage_check_failed)
                 : maxGb < MIN_GB ? R.string.install_wait_space
@@ -621,7 +628,7 @@ public final class MainActivity extends Activity {
         job = next;
         busy = next != Job.IDLE;
         if (!busy) allowCancel = false;
-        if (next == Job.INSTALL || next == Job.AB_BOOT) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (next == Job.INSTALL || next == Job.UPDATE || next == Job.AB_BOOT) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls();
     }
@@ -629,7 +636,7 @@ public final class MainActivity extends Activity {
         if (requestCancel()) {
             cancel.setEnabled(false);
             cancelValidation.setEnabled(false);
-            if (job == Job.INSTALL) {
+            if (job == Job.INSTALL || job == Job.UPDATE) {
                 phaseLabel.setText(R.string.cancelling);
                 showText(retryNotice, "");
             } else {
@@ -1007,6 +1014,202 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private static final class UpdateTarget {
+        final String slot;
+        final DsuUpdate.Plan plan;
+        UpdateTarget(String slot, DsuUpdate.Plan plan) {
+            this.slot = slot;
+            this.plan = plan;
+        }
+    }
+
+    private UpdateTarget resolveUpdatePlan(PackageInfo info, String expectedSlot) throws IOException, InterruptedException {
+        String status = command("gsi_tool status", 15000, true).require();
+        if (!InstallPolicy.isInstalled(status)) {
+            throw new IOException(getString(R.string.dsu_update_not_installed));
+        }
+        String slot = expectedSlot;
+        if (slot == null) {
+            String active = command("cat /metadata/gsi/dsu/active 2>/dev/null || true", 15000, true).require();
+            String listing = command("ls -1 /metadata/gsi/dsu/*/lp_metadata 2>/dev/null || true", 15000, true).require();
+            slot = DsuUpdate.resolveActiveSlot(active, listing);
+        }
+        byte[] rawMeta = readRootFile(DsuUpdate.lpMetadataPath(slot), 1024 * 1024);
+        DsuUpdate.Metadata meta = DsuUpdate.parseLpMetadata(rawMeta);
+        long actualDevSize = Long.parseLong(
+                command("blockdev --getsize64 " + DsuUpdate.USERDATA_DEVICE, 15000, true).require().trim());
+        DsuUpdate.verifyDeviceSize(actualDevSize, meta.devSize);
+        if (info.size > meta.systemSize) {
+            throw new IOException(getString(R.string.dsu_update_too_large,
+                    info.size / (double) GIB, meta.systemSize / (double) GIB));
+        }
+        DsuUpdate.Plan plan = DsuUpdate.buildPlan(meta, info.size);
+        long free = new StatFs("/data").getAvailableBytes();
+        if (free < info.size + (64L << 20)) {
+            throw new IOException(getString(R.string.dsu_update_no_space));
+        }
+        return new UpdateTarget(slot, plan);
+    }
+
+    private void prepareSystemUpdate() {
+        if (!canUpdateSystem()) return;
+        PackageInfo info = selected;
+        cancelled = false;
+        setJob(Job.UPDATE_CHECK);
+        installNotice.setTextColor(DIM);
+        showText(installNotice, getString(R.string.dsu_update_checking));
+        showText(installError, "");
+        worker.execute(() -> {
+            try {
+                try (InputStream source = image(info)) {
+                    if (source.read() == -1) throw new IOException(getString(R.string.changed));
+                }
+                UpdateTarget target = resolveUpdatePlan(info, null);
+                runOnUiThread(() -> {
+                    setJob(Job.IDLE);
+                    showText(installNotice, "");
+                    if (destroyed || isFinishing() || selected != info) return;
+                    confirm(R.string.update_system,
+                            getString(R.string.dsu_update_confirm, info.name,
+                                    info.size / (double) GIB,
+                                    target.plan.existingSystemSize / (double) GIB,
+                                    target.plan.userdataSize / (double) GIB),
+                            R.string.dsu_update_confirm_action,
+                            () -> executeSystemUpdate(info, target.slot));
+                });
+            } catch (Exception error) {
+                log("DSU update check: " + error.getMessage() + "\n");
+                runOnUiThread(() -> {
+                    installNotice.setTextColor(RED);
+                    showText(installNotice, getString(R.string.dsu_update_failed));
+                    showText(installError, String.valueOf(error.getMessage()));
+                    setJob(Job.IDLE);
+                });
+            } finally {
+                synchronized (processLock) { cancellationOpen = false; }
+            }
+        });
+    }
+
+    private void executeSystemUpdate(PackageInfo info, String slot) {
+        if (!canUpdateSystem() || selected != info) return;
+        cancelled = false;
+        showText(retryNotice, "");
+        showText(installNotice, "");
+        showText(installError, "");
+        showText(phaseLabel, getString(R.string.install_preflight));
+        showText(percent, "");
+        showText(progressText, "");
+        progress.update(0, true);
+        allowCancel = true;
+        synchronized (processLock) { cancellationOpen = true; }
+        setJob(Job.UPDATE);
+        worker.execute(() -> {
+            boolean touchedSystem = false;
+            boolean complete = false;
+            try {
+                UpdateTarget target = resolveUpdatePlan(info, slot);
+                checkCancelled();
+                phase(4, getString(R.string.step_stage), false);
+                command("rm -f " + TEMP, 15000, true).require();
+                pipe(info, "umask 077; cat > " + TEMP, false).require();
+                long stagedSize = Long.parseLong(command("stat -c %s " + TEMP, 15000, true).require().trim());
+                if (stagedSize != info.size) throw new IOException(getString(R.string.changed));
+                synchronized (processLock) {
+                    checkCancelled();
+                    cancellationOpen = false;
+                }
+                runOnUiThread(() -> { allowCancel = false; controls(); });
+                phase(2, getString(R.string.dsu_update_writing), false);
+                touchedSystem = true;
+                long writtenBytes = 0;
+                long started = android.os.SystemClock.elapsedRealtime();
+                for (DsuUpdate.WriteOp op : target.plan.writes) {
+                    commandUncancelled(DsuUpdate.writeExtentCommand(TEMP, op), 7200000).require();
+                    writtenBytes += op.countBlocks * DsuUpdate.BLOCK_SIZE;
+                    transferProgress(writtenBytes, info.size, started);
+                }
+                phase(3, getString(R.string.step_finish), true);
+                commandUncancelled("rm -f " + TEMP, 15000).require();
+                commandUncancelled("gsi_tool disable", 30000);
+                String finalStatus = commandUncancelled("gsi_tool status", 15000).require();
+                if (!InstallPolicy.isInstalled(finalStatus)) {
+                    throw new IOException("gsid did not confirm an installed image: " + finalStatus);
+                }
+                complete = true;
+                log("DSU in-place update complete (slot " + target.slot + ", userdata_gsi preserved)\n" + finalStatus + "\n");
+                runOnUiThread(() -> {
+                    installed = true;
+                    installNotice.setTextColor(MINT);
+                    showText(installNotice, getString(R.string.dsu_update_success));
+                    showText(retryNotice, "");
+                    refreshSpace();
+                });
+            } catch (Exception failure) {
+                boolean stopped;
+                synchronized (processLock) {
+                    cancellationOpen = false;
+                    stopped = cancelled || failure instanceof CancellationException;
+                }
+                runOnUiThread(() -> { allowCancel = false; controls(); });
+                currentPhase = 0;
+                try { commandUncancelled("rm -f " + TEMP, 15000); }
+                catch (Exception ignored) { }
+                String reason = stopped ? "" : InstallPolicy.failureSummary(String.valueOf(failure.getMessage()));
+                String note = !touchedSystem ? getString(R.string.install_old_kept) : "";
+                log((stopped ? "System update cancelled" : "System update failed: " + failure.getMessage())
+                        + (note.isEmpty() ? "" : "\n" + note) + "\n");
+                runOnUiThread(() -> {
+                    installNotice.setTextColor(stopped ? GOLD : RED);
+                    showText(installNotice, getString(stopped ? R.string.dsu_update_cancelled : R.string.dsu_update_failed));
+                    String errText = note.isEmpty() ? reason : (reason.isEmpty() ? note : note + "\n" + reason);
+                    showText(installError, errText);
+                    showText(retryNotice, "");
+                });
+            } finally {
+                synchronized (processLock) { cancellationOpen = false; }
+                final boolean success = complete;
+                runOnUiThread(() -> {
+                    if (!success) refreshSpace();
+                    setJob(Job.IDLE);
+                });
+            }
+        });
+    }
+
+    private byte[] readRootFile(String path, int maxBytes) throws IOException, InterruptedException {
+        Process process = start("cat \"" + path + "\"", true, true);
+        ProcessOutput err = new ProcessOutput(process.getErrorStream(), this::outputLine);
+        Thread stderr = new Thread(err, "meta-read-err");
+        stderr.start();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try {
+            process.getOutputStream().close();
+            try (InputStream in = process.getInputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    checkCancelled();
+                    if (baos.size() + n > maxBytes) throw new IOException("metadata file exceeds limit: " + path);
+                    baos.write(buf, 0, n);
+                }
+            }
+            if (!process.waitFor(30000, TimeUnit.MILLISECONDS)) throw new IOException("metadata read timed out: " + path);
+            stderr.join();
+            checkCancelled();
+            if (process.exitValue() != 0) {
+                throw new IOException("could not read " + path + ": " + InstallPolicy.failureSummary(err.text()));
+            }
+            byte[] data = baos.toByteArray();
+            if (data.length == 0) throw new IOException("empty metadata file: " + path);
+            return data;
+        } finally {
+            process.destroyForcibly();
+            process.getErrorStream().close();
+            synchronized (processLock) { if (activeProcess == process) activeProcess = null; }
+        }
     }
 
     private void refreshSpace() {

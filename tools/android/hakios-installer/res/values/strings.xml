@@ -85,6 +85,17 @@
     <string name="install_wait_image">Виберіть системний образ для встановлення.</string>
     <string name="install_wait_space">Для встановлення потрібно щонайменше 2 ГіБ для даних, місце для образу та резерв Android.</string>
     <string name="install_replace_hint">Заміна видалить дані поточного iPadOS. Перед запуском потрібно підтвердити дію.</string>
+    <string name="update_system">Оновити систему (зберегти дані)</string>
+    <string name="dsu_update_confirm_action">Оновити систему</string>
+    <string name="dsu_update_checking">Перевірка наявного DSU та метаданих…</string>
+    <string name="dsu_update_confirm">Образ: %1$s (%2$.2f ГіБ)\n\nРозділ system_gsi (%3$.2f ГіБ) буде оновлено на місці. Розділ userdata_gsi (%4$.2f ГіБ — застосунки, твіки Sileo, TrollStore, файли й налаштування) залишиться незмінним.</string>
+    <string name="dsu_update_writing">Оновлення system_gsi на місці</string>
+    <string name="dsu_update_success">Систему iPadOS оновлено. Усі дані (userdata_gsi) збережено.</string>
+    <string name="dsu_update_failed">Оновлення системи не вдалося</string>
+    <string name="dsu_update_cancelled">Оновлення скасовано</string>
+    <string name="dsu_update_not_installed">Наявний DSU HakiOS (system_gsi + userdata_gsi) не знайдено. Виконайте повне встановлення.</string>
+    <string name="dsu_update_too_large">Новий образ (%1$.2f ГіБ) перевищує поточний розмір system_gsi (%2$.2f ГіБ). Потрібне повне перевстановлення («Замінити iPadOS»).</string>
+    <string name="dsu_update_no_space">У /data замало вільного місця для тимчасової копії образу перед записом у system_gsi.</string>
     <string name="install_ready_hint">Образ і обсяг сховища готові до встановлення.</string>
     <string name="install_success">iPadOS встановлено. Для даних виділено %1$d ГіБ.</string>
     <string name="install_failed">Встановлення не вдалося</string>

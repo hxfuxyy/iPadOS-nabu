@@ -57,7 +57,8 @@ public final class InstallerChecks {
         check(stderr.text().length() > 32768 && InstallPolicy.spaceRefusal(stderr.text()), "late allocation error must survive full drain");
         check(stdout.text().contains("stdout-complete"), "collect stdout too");
         checkAbSlotBoot();
-        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output, broken pipe and A/B one-shot boot");
+        checkDsuUpdate();
+        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output, broken pipe, A/B one-shot boot and DSU in-place update");
     }
 
     private static void checkAbSlotBoot() {
@@ -142,5 +143,150 @@ public final class InstallerChecks {
         AbSlotBoot.wr32(hdr, 88, entCrc);
         AbSlotBoot.wr32(hdr, 16, 0);
         AbSlotBoot.wr32(hdr, 16, AbSlotBoot.crc32(hdr, 0, 92));
+    }
+
+    private static void checkDsuUpdate() {
+        check(DsuUpdate.resolveActiveSlot("dsu\r\n", "").equals("dsu"), "active slot from file");
+        check(DsuUpdate.resolveActiveSlot("", "/metadata/gsi/dsu/dsu/lp_metadata\n").equals("dsu"), "active slot fallback");
+        check(DsuUpdate.lpMetadataPath("dsu").equals("/metadata/gsi/dsu/dsu/lp_metadata"), "lp_metadata path");
+        expectThrows(() -> DsuUpdate.resolveActiveSlot("", "/metadata/gsi/dsu/a/lp_metadata\n/metadata/gsi/dsu/b/lp_metadata\n"), "reject ambiguous slots");
+        expectThrows(() -> DsuUpdate.resolveActiveSlot("../evil", ""), "reject path traversal slot");
+        expectThrows(() -> DsuUpdate.lpMetadataPath("dsu;id"), "reject shell metacharacters in slot");
+
+        long devSize = 64L * 1024 * 1024;
+        long[][] sysExtents = new long[][]{{2048L, 256L}, {4096L, 128L}};
+        long[][] dataExtents = new long[][]{{8192L, 512L}};
+        byte[] validLp = buildLpMetadata(devSize, "userdata",
+                new String[]{"system_gsi", "userdata_gsi"},
+                new long[][][]{sysExtents, dataExtents});
+
+        DsuUpdate.Metadata meta = DsuUpdate.parseLpMetadata(validLp);
+        check(meta.devSize == devSize, "parsed userdata devSize");
+        check(meta.systemSize == (256L + 128L) * 512L, "parsed system_gsi size");
+        check(meta.userdataSize == 512L * 512L, "parsed userdata_gsi size");
+        check(meta.systemExtents.size() == 2 && meta.userdataExtents.size() == 1, "parsed extent counts");
+
+        DsuUpdate.Plan fullPlan = DsuUpdate.buildPlan(meta, meta.systemSize);
+        check(fullPlan.writes.size() == 2, "full plan spans both system extents");
+        check(fullPlan.writes.get(0).skipBlocks == 0 && fullPlan.writes.get(0).seekBlocks == 256 && fullPlan.writes.get(0).countBlocks == 32, "first write op");
+        check(fullPlan.writes.get(1).skipBlocks == 32 && fullPlan.writes.get(1).seekBlocks == 512 && fullPlan.writes.get(1).countBlocks == 16, "second write op");
+
+        DsuUpdate.Plan partialPlan = DsuUpdate.buildPlan(meta, 40L * 4096L);
+        check(partialPlan.writes.size() == 2 && partialPlan.writes.get(1).countBlocks == 8, "smaller image trims last extent");
+
+        DsuUpdate.Plan singleExtentPlan = DsuUpdate.buildPlan(meta, 20L * 4096L);
+        check(singleExtentPlan.writes.size() == 1 && singleExtentPlan.writes.get(0).countBlocks == 20, "image fits in first extent");
+
+        expectThrows(() -> DsuUpdate.buildPlan(meta, meta.systemSize + 4096L), "reject image larger than system_gsi");
+        expectThrows(() -> DsuUpdate.buildPlan(meta, 4097L), "reject unaligned image size");
+        expectThrows(() -> DsuUpdate.buildPlan(meta, 0L), "reject zero image size");
+
+        DsuUpdate.verifyDeviceSize(devSize, meta.devSize);
+        expectThrows(() -> DsuUpdate.verifyDeviceSize(devSize + 4096L, meta.devSize), "reject mismatched userdata size");
+
+        String ddCmd = DsuUpdate.writeExtentCommand("/data/local/tmp/hakios.img", fullPlan.writes.get(1));
+        check(ddCmd.equals("dd if=\"/data/local/tmp/hakios.img\" of=\"/dev/block/by-name/userdata\" bs=4096 skip=32 seek=512 count=16 conv=notrunc,fsync"), "dd extent command");
+        expectThrows(() -> DsuUpdate.writeExtentCommand("/tmp/bad path", fullPlan.writes.get(0)), "reject unsafe image path");
+
+        byte[] badGeomHash = validLp.clone();
+        badGeomHash[4] ^= 1;
+        expectThrows(() -> DsuUpdate.parseLpMetadata(badGeomHash), "reject corrupted geometry");
+
+        byte[] badHeaderHash = validLp.clone();
+        badHeaderHash[DsuUpdate.LP_HEADER_OFFSET + 4] ^= 1;
+        expectThrows(() -> DsuUpdate.parseLpMetadata(badHeaderHash), "reject corrupted header");
+
+        byte[] badTableHash = validLp.clone();
+        badTableHash[DsuUpdate.LP_HEADER_OFFSET + 128] ^= 1;
+        expectThrows(() -> DsuUpdate.parseLpMetadata(badTableHash), "reject corrupted tables");
+
+        byte[] noUserdata = buildLpMetadata(devSize, "userdata",
+                new String[]{"system_gsi"}, new long[][][]{sysExtents});
+        expectThrows(() -> DsuUpdate.parseLpMetadata(noUserdata), "reject missing userdata_gsi");
+
+        byte[] overlapping = buildLpMetadata(devSize, "userdata",
+                new String[]{"system_gsi", "userdata_gsi"},
+                new long[][][]{{{2048L, 256L}}, {{2176L, 256L}}});
+        expectThrows(() -> DsuUpdate.parseLpMetadata(overlapping), "reject overlapping extents");
+
+        byte[] unaligned = buildLpMetadata(devSize, "userdata",
+                new String[]{"system_gsi", "userdata_gsi"},
+                new long[][][]{{{2052L, 256L}}, {{8192L, 256L}}});
+        expectThrows(() -> DsuUpdate.parseLpMetadata(unaligned), "reject unaligned extent");
+    }
+
+    private static void expectThrows(Runnable action, String reason) {
+        boolean threw = false;
+        try {
+            action.run();
+        } catch (RuntimeException expected) {
+            threw = true;
+        }
+        check(threw, reason);
+    }
+
+    private static byte[] buildLpMetadata(long devSize, String devName, String[] partNames, long[][][] partExtents) {
+        int pn = partNames.length;
+        int en = 0;
+        for (long[][] extList : partExtents) en += extList.length;
+        int partTableSize = pn * DsuUpdate.LP_PARTITION_DESC_SIZE;
+        int extTableSize = en * DsuUpdate.LP_EXTENT_DESC_SIZE;
+        int devTableSize = DsuUpdate.LP_BLOCK_DEVICE_DESC_SIZE;
+        int ts = partTableSize + extTableSize + devTableSize;
+        int hs = 128;
+        byte[] raw = new byte[DsuUpdate.LP_HEADER_OFFSET + hs + ts];
+
+        AbSlotBoot.wr32(raw, 0, DsuUpdate.LP_GEOMETRY_MAGIC);
+        AbSlotBoot.wr32(raw, 4, DsuUpdate.LP_GEOMETRY_SIZE);
+        byte[] geomHash = DsuUpdate.sha256(raw, 0, DsuUpdate.LP_GEOMETRY_SIZE);
+        System.arraycopy(geomHash, 0, raw, 8, 32);
+
+        int tOff = DsuUpdate.LP_HEADER_OFFSET + hs;
+        int po = 0;
+        int eo = partTableSize;
+        int doff = partTableSize + extTableSize;
+
+        int extCursor = 0;
+        for (int i = 0; i < pn; i++) {
+            int pOff = tOff + po + i * DsuUpdate.LP_PARTITION_DESC_SIZE;
+            byte[] nb = partNames[i].getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(nb, 0, raw, pOff, nb.length);
+            AbSlotBoot.wr32(raw, pOff + 40, extCursor);
+            AbSlotBoot.wr32(raw, pOff + 44, partExtents[i].length);
+            for (long[] ext : partExtents[i]) {
+                int eOff = tOff + eo + extCursor * DsuUpdate.LP_EXTENT_DESC_SIZE;
+                AbSlotBoot.wr64(raw, eOff, ext[1]);
+                AbSlotBoot.wr32(raw, eOff + 8, 0);
+                AbSlotBoot.wr64(raw, eOff + 12, ext[0]);
+                AbSlotBoot.wr32(raw, eOff + 20, 0);
+                extCursor++;
+            }
+        }
+
+        int devOff = tOff + doff;
+        AbSlotBoot.wr64(raw, devOff, 2048L);
+        AbSlotBoot.wr64(raw, devOff + 16, devSize);
+        byte[] dn = devName.getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(dn, 0, raw, devOff + 24, dn.length);
+
+        int hOff = DsuUpdate.LP_HEADER_OFFSET;
+        AbSlotBoot.wr32(raw, hOff, DsuUpdate.LP_HEADER_MAGIC);
+        AbSlotBoot.wr32(raw, hOff + 8, hs);
+        AbSlotBoot.wr32(raw, hOff + 44, ts);
+        byte[] tableHash = DsuUpdate.sha256(raw, tOff, ts);
+        System.arraycopy(tableHash, 0, raw, hOff + 48, 32);
+        AbSlotBoot.wr32(raw, hOff + 80, po);
+        AbSlotBoot.wr32(raw, hOff + 84, pn);
+        AbSlotBoot.wr32(raw, hOff + 88, DsuUpdate.LP_PARTITION_DESC_SIZE);
+        AbSlotBoot.wr32(raw, hOff + 92, eo);
+        AbSlotBoot.wr32(raw, hOff + 96, en);
+        AbSlotBoot.wr32(raw, hOff + 100, DsuUpdate.LP_EXTENT_DESC_SIZE);
+        AbSlotBoot.wr32(raw, hOff + 116, doff);
+        AbSlotBoot.wr32(raw, hOff + 120, 1);
+        AbSlotBoot.wr32(raw, hOff + 124, DsuUpdate.LP_BLOCK_DEVICE_DESC_SIZE);
+
+        byte[] hdrHash = DsuUpdate.sha256(raw, hOff, hs);
+        System.arraycopy(hdrHash, 0, raw, hOff + 12, 32);
+        return raw;
     }
 }
