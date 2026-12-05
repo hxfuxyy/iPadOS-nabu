@@ -1,288 +1,281 @@
-<h1 align="center">iPadOS 27.2 on the Xiaomi Pad 5</h1>
+<div align="center">
 
-<p align="center"><code>nabu</code> · Snapdragon 860 · Adreno 640</p>
+<h1>iPadOS 27.2 on Xiaomi Pad 5</h1>
 
-<p align="center">
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases"><img alt="GitHub Releases" src="https://img.shields.io/badge/GitHub-Releases-24292f?style=flat-square&amp;logo=github"></a>
-  <a href="https://t.me/ipadosnabu"><img alt="Telegram community chat" src="https://img.shields.io/badge/Telegram-Community%20chat-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
+<p><strong>HakiOS</strong> · <code>nabu</code> · Snapdragon 860 (SM8150) · Adreno 640 · 120 Hz</p>
+
+<p>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/hxfuxyy/iPadOS-nabu?style=flat-square&amp;label=Release&amp;color=24292f"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=main&amp;style=flat-square&amp;label=CI"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=main&amp;style=flat-square&amp;label=APK"></a>
+  <a href="https://t.me/ipadosnabu"><img alt="Telegram Community" src="https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
+  <a href="NOTICE.md"><img alt="License" src="https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square"></a>
 </p>
 
-<p align="center">
-  <a href="#get-started">Get started</a> ·
+<p>
+  <a href="#highlights">Highlights</a> ·
   <a href="#status">Status</a> ·
-  <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="#building-from-source">Build from source</a>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#update-switch-back-or-uninstall">Update &amp; Dual-Boot</a> ·
+  <a href="#building-from-source">Build from Source</a> ·
+  <a href="#documentation">Docs</a>
 </p>
 
-<p align="center">
-  <img src="Documentation/assets/nabu-home-screen.png" width="800" alt="HakiOS Home Screen running on a Xiaomi Pad 5 in landscape">
-</p>
+<br>
 
-HakiOS is an experimental port of Apple's open-source XNU kernel. It runs iPadOS 27.2 (build `24B119`,
-from the iPad 9 `iPad12,1` IPSW) on the Xiaomi Pad 5. A UEFI loader starts XNU from RAM, and Android's
-Dynamic System Updates (DSU) store the iPadOS system alongside Android.
+<img src="Documentation/assets/nabu-home-screen.png" width="820" alt="HakiOS iPadOS 27.2 Home Screen running on a Xiaomi Pad 5 in landscape">
 
-## Get started
+</div>
 
-1. [Check your device and prerequisites](#read-before-installing).
-2. [Download the installer and images](#downloads) from the same release.
-3. [Install the system image and boot HakiOS](#install-and-boot).
-4. [Return to Android, update or remove HakiOS](#update-or-remove-hakios) when needed.
+---
 
-## Read before installing
+**HakiOS** is an experimental port of Apple's open-source XNU kernel running **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) natively on the **Xiaomi Pad 5 (`nabu`)**. A custom UEFI loader boots XNU alongside Android using Android Dynamic System Updates (DSU) — keeping Android untouched and giving you clean, reversible dual-boot right from the tablet.
 
-> [!WARNING]
-> Back up important data before unlocking the bootloader or replacing a DSU. Installing a new system image replaces
-> the existing DSU and erases its data. The HakiOS boot command loads an image into RAM. Use `fastboot boot` for it.
+## Highlights
 
-- A Xiaomi Pad 5 (`nabu`). The Pad 5 Pro (`elish`) and other devices are not supported. From Android, run
-  `adb shell getprop ro.product.device` to check the codename.
-- An unlocked bootloader and rooted Android 11 or newer with Dynamic System Updates (DSU). The installer uses
-  root through Magisk.
-- Enough internal storage for the system image and the iPadOS data partition. The app defaults to 16 GiB
-  for iPadOS data when space permits and reserves at least 5 GiB for Android.
-- A computer with [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
-  and a USB data cable for each HakiOS boot. Installing compressed release assets from a computer also needs
-  `zstd` and `sha256sum`.
+- **No-PC Dual-Boot:** Boot directly into iPadOS from Android using **HakiOS Installer** via brick-proof one-shot A/B slot handoff (`boot_b` + UFS `bBootLunEn`), with automatic early-UEFI slot restoration and unplugged boot support.
+- **Clean UI Shutdown:** Powering off from the iPadOS UI cleanly syncs storage, powers down the tablet, and returns straight to Android on the next power-on.
+- **Non-Destructive System Updates:** Update `system27-ipad.apfs` directly inside the Android installer while preserving all iPadOS apps, photos, and settings.
+- **120 Hz Metal & Liquid Glass:** Direct 120 Hz panel scanout, `-O2` Adreno 640 Metal driver with RGBA16Float UBWC, Prime/Gold UI core pinning, 288 MiB GPU buffer pool, and a precompiled shader cache.
+- **Hardware Media & Cameras:** Rear (OV13B10) and front (OV8856) cameras with 30 fps preview, autofocus, photos, and 1080p H.264 video recording; Venus 4xx H.264/HEVC hardware decode wired into VideoToolbox (`venus=2`).
+- **Full Connectivity & Power:** 2.4/5 GHz Wi-Fi (including DFS channels with CSA), Bluetooth with Qualcomm IBS sleep/wake, 4-speaker rotating stereo audio, safe PM8150B fast charging with JEITA protection, and low-power standby sleep.
+
+---
 
 ## Status
 
-✅ works · ⚠️ works with limitations · ❌ not working
+✅ Works · ⚠️ Partial / in progress · ❌ Unsupported
 
-| Feature | Notes | Status |
-|---|---|:---:|
-| 🔊 Audio | Four speakers with stereo that follows the rotation; built-in microphones | ✅ |
-| 🔋 Battery & charging | Battery level, USB charging, safe QC/PD fast-charge planner, low-power sleep (2 Hz VSync, 300 MHz standby OPP, PSCI retention), clean shutdown | ✅ |
-| 🎆 GPU & display | 120 Hz panel, fast direct scanout, `-O2` Metal acceleration with RGBA16Float UBWC, Liquid Glass, Prime/Gold UI core pinning, 288 MiB GPU buffer pool, and precompiled shader cache | ✅ |
-| 👆 Touch & buttons | 10-point multi-touch, power and volume buttons, brightness | ✅ |
-| 🛜 Wi-Fi | 2.4 GHz and 5 GHz (including DFS channels 52–64, 100–144 with CSA), targeted roam scans, and BT coexistence | ✅ |
-| 🔵 Bluetooth | Discovers and connects to compatible devices with Wi-Fi coexistence, Qualcomm IBS wake, and low-jitter 3 Mbps UART. Audio and input coverage still varies by device. | ⚠️ |
-| 🔌 USB | USB Ethernet, charging and automatic PM8150B QC 2.0/DCP/CDP fast charging with JEITA protection; USB host (OTG) in progress | ⚠️ |
-| 🧭 Sensors | Accelerometer, gyroscope, compass, ambient light, Smart Cover, auto-rotation | ✅ |
-| 📷 Camera | Rear and front preview, autofocus, tuned front colours, photos, H.264 1080p video recording | ✅ |
-| 💾 Storage & files | Installs as Android DSU with non-destructive `--update`; your data persists; Files app works | ✅ |
-| 🔒 Lock Screen | Liquid Glass clock, wallpaper gallery, media controls | ✅ |
-| 📦 Sileo & TrollStore | Sileo installs tweaks. TrollStore installs and launches apps. | ✅ |
-| 🎬 Hardware video decode | Venus 4xx H.264/HEVC driver (RAM-cached firmware, 192 MiB 1080p stream pool) and iPadOS 27 VideoToolbox dylib (`libhakios-venus-vt.dylib`, opt-in `venus=2`) | ⚠️ |
-| 🍎 Apple Account & App Store | Unsupported | ❌ |
+| Subsystem | Summary | Status |
+|---|---|:-:|
+| 🔁 **Dual-Boot & Shutdown** | Brick-proof no-PC one-shot A/B launch from Android APK, unplugged boot, clean UI shutdown back to Android, PC `fastboot boot` fallback | ✅ |
+| 🎆 **Display & Metal GPU** | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal (`-O2`, RGBA16Float UBWC, 288 MiB pool, Prime/Gold pinning, precompiled shader cache), Liquid Glass | ✅ |
+| 👆 **Touch & Buttons** | 10-point multi-touch, power & volume buttons, display brightness & auto-brightness | ✅ |
+| 🔊 **Audio & Mics** | Quad CS35L41 speakers with orientation-aware stereo, dual built-in microphones | ✅ |
+| 📷 **Cameras** | Rear (OV13B10) & front (OV8856) preview, autofocus, photos, and 1080p H.264 video recording | ✅ |
+| 🛜 **Wi-Fi** | 2.4 GHz & 5 GHz (including DFS 52–64 / 100–144 with CSA), targeted roam scans, BT coexistence | ✅ |
+| 🔋 **Battery & Sleep** | Battery telemetry, automatic PM8150B QC/DCP/CDP fast charging with JEITA protection, low-power sleep (2 Hz VSync, 300 MHz standby OPP) | ✅ |
+| 🧭 **Sensors** | Accelerometer, gyroscope, compass, ambient light, Smart Cover wake/sleep, auto-rotation | ✅ |
+| 💾 **Storage & DSU** | Persistent HFS+ data partition (`userdata_gsi`), non-destructive system updates, Files app | ✅ |
+| 📦 **Sileo & TrollStore** | Procursus + Sileo tweaks (ElleKit) and TrollStore IPA installation | ✅ |
+| 🎬 **HW Video Decode** | Qualcomm Venus 4xx H.264/HEVC driver (RAM-cached firmware, 192 MiB 1080p pool) & VideoToolbox dylib (`venus=2`) | ⚠️ |
+| 🔵 **Bluetooth** | Discovery, pairing & connections with IBS wake and 3 Mbps UART; A2DP audio & HID coverage still expanding | ⚠️ |
+| 🔌 **USB** | USB Ethernet and fast charging work; USB Host (OTG) clocks/PHY/xHCI rings implemented, device enumeration in progress | ⚠️ |
+| 🍎 **Apple Services** | Apple Account, App Store, iCloud, and push notifications | ❌ |
 
 <details>
-<summary><b>Detailed status</b></summary>
+<summary><b>Detailed hardware breakdown</b></summary>
 
-### 🔊 Audio
+### 🎆 Display & GPU
+| Component | Notes | Status |
+|---|---|:-:|
+| Panel (`1600 × 2560`) | 120 Hz refresh with direct scanout and brightness ramp | ✅ |
+| Adreno 640 (`Metal`) | Hardware acceleration, UBWC, Liquid Glass, precompiled shader cache | ✅ |
+| Brightness & Sleep | Smooth backlight control, 2 Hz VSync standby, 95 ms wake to 120 Hz | ✅ |
 
-| Feature | Notes | Status |
-|---|---|:---:|
-| 🔉 Speakers (4 × CS35L41) | All four speakers; stereo channels swap with the orientation | ✅ |
-| 🎙️ Top microphone | Default recording input | ✅ |
-| 🎙️ Main microphone | Alternative recording input | ✅ |
+### 🔊 Audio & Cameras
+| Component | Notes | Status |
+|---|---|:-:|
+| 4 × CS35L41 Speakers | Quad-speaker output; stereo follows tablet rotation | ✅ |
+| Top & Main Microphones | Recording & system audio input | ✅ |
+| Rear Camera (`OV13B10`) | 30 fps preview, tap-to-focus, photos, 1080p H.264 video | ✅ |
+| Front Camera (`OV8856`) | Tuned 1× preview, photos, 1080p H.264 video | ✅ |
 
-### 🎆 GPU & display
+### 🌐 Wireless & USB
+| Component | Notes | Status |
+|---|---|:-:|
+| Wi-Fi 2.4 GHz & 5 GHz | Open/WPA2, DFS 52–64 & 100–144 with CSA | ✅ |
+| Bluetooth (`WCN3990`) | Pairing/connect, Wi-Fi coexistence, IBS wake; A2DP/HID partial | ⚠️ |
+| USB Ethernet (`usbnet`) | Shares Linux host internet over USB cable | ✅ |
+| USB Charging & OTG | Automatic PM8150B QC/DCP/CDP + JEITA; OTG host in progress | ⚠️ |
 
-| Feature | Notes | Status |
-|---|---|:---:|
-| 🖥 Display | 1600 × 2560 at 120 Hz with direct scanout | ✅ |
-| ✨ Metal & Liquid Glass | GPU acceleration for the system and apps. Heavy effects can reduce frame rate. | ✅ |
-| 🔆 Brightness | Brightness slider and screen off/on | ✅ |
-
-### 🌐 Wireless & connectivity
-
-| Feature | Notes | Status |
-|---|---|:---:|
-| 🌐 Wi-Fi 2.4 GHz | Open and WPA2 networks from Settings | ✅ |
-| 🌐 Wi-Fi 5 GHz | Channels 36–48, 149–165, and DFS channels 52–64, 100–144 with CSA and targeted roam scans | ✅ |
-| 🔵 Bluetooth | Discovery, pairing and connection with Wi-Fi coexistence and IBS wake; A2DP audio and HID input have limited coverage | ⚠️ |
-| 🔌 USB Ethernet | Shares a computer's internet connection over the USB cable | ✅ |
-| 🔌 USB host (OTG) & fast charging | PM8150B QC/PD fast-charge planner implemented; USB host (OTG) in progress | ⚠️ |
-
-### 📷 Camera
-
-| Feature | Notes | Status |
-|---|---|:---:|
-| 📸 Rear camera (OV13B10) | 30 fps preview, autofocus with tap-to-focus, photos, and H.264 1080p video recording | ✅ |
-| 🤳 Front camera (OV8856) | Preview at 1× with tuned colours, photos, and H.264 1080p video recording | ✅ |
-
-### 🧭 Sensors & buttons
-
-| Feature | Notes | Status |
-|---|---|:---:|
-| 🧭 Accelerometer & gyroscope | Auto-rotation and motion | ✅ |
-| 🧭 Compass & ambient light | Magnetometer and ambient light sensor | ✅ |
-| 💻 Smart Cover | Closing the cover sleeps, opening it wakes | ✅ |
-| ⌨️ Side buttons | Power, volume up, volume down | ✅ |
-
-### 📦 Apps & tweaks
-
-| Feature | Notes | Status |
-|---|---|:---:|
-| Sileo | Installs tweaks from configured repositories | ✅ |
-| TrollStore | Installs and launches compatible IPA apps | ✅ |
+### 🧭 Sensors & Input
+| Component | Notes | Status |
+|---|---|:-:|
+| Motion & Light | Accelerometer, gyroscope, magnetometer, ambient light | ✅ |
+| Smart Cover & Buttons | Hall sensor sleep/wake, power & volume buttons | ✅ |
 
 </details>
 
+---
+
+## Requirements
+
+> [!WARNING]
+> Back up important data before unlocking the bootloader or replacing a DSU. Replacing an existing DSU erases its iPadOS data partition unless you use **Update system (keep data)**.
+
+- **Device:** Xiaomi Pad 5 (**`nabu`** only — Pad 5 Pro `elish` is not supported). Verify with `adb shell getprop ro.product.device`.
+- **Android:** Unlocked bootloader + rooted Android 11 or newer (**Magisk**) with DSU support.
+- **Storage:** Enough free internal storage for `system27-ipad.apfs` (~4.1 GiB) plus the iPadOS data partition (defaults to 16 GiB, reserving at least 5 GiB for Android).
+- **Optional PC tools:** [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`/`fastboot`), `zstd`, and `sha256sum` if decompressing split GitHub Release archives or booting from a computer.
+
+---
+
 ## Downloads
 
-Choose one build on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases) and keep its boot
-image and system image together. Sign in to GitHub with an account that has access to the repository.
+Download matching files from the same build on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases):
 
-| File | Use |
+| File | Purpose |
 |---|---|
-| `hakios-installer.apk` | Installs the DSU on rooted Android |
-| `system27-ipad.apfs` | Raw iPadOS system image. Release downloads ship as `.apfs.zst` or split `.zst.part00`, `.part01`, … |
-| `hakios.img` | Standard boot image. It already contains the UEFI loader |
-| `hakios-fast.img` | Experimental boot image. GPU optimisations may cause visual glitches |
-| `SHA256SUMS.txt` | Checksums and ordering for the release assets |
+| `hakios-installer.apk` | Android app: installs/updates DSU and boots HakiOS directly without a PC |
+| `system27-ipad.apfs` | iPadOS 27.2 system image (shipped on GitHub Releases as `.apfs.zst` or `.zst.part00`, `.part01`, …) |
+| `hakios.img` | All-in-one boot image (UEFI loader + XNU kernel + Metal shader cache + `venus=2`) |
+| `SHA256SUMS.txt` | Checksums and part ordering for release verification |
 
-## Install and boot
-
-### Install the system image
-
-**On the tablet:** install HakiOS Installer in Android, grant root, then select the raw `system27-ipad.apfs`
-and choose the iPadOS data size. Assemble and decompress split release downloads on your computer before
-copying a raw APFS image to the tablet. Check the downloaded assets against `SHA256SUMS.txt` first.
-From the download folder, use the command that matches your release:
+If your release splits `system27-ipad.apfs.zst`, verify checksums and decompress once on a computer before copying `system27-ipad.apfs` to the tablet:
 
 ```sh
+sha256sum -c SHA256SUMS.txt
+
 # Single archive
 zstd -dc system27-ipad.apfs.zst > system27-ipad.apfs
 
-# All split parts, in numbered order
+# Split parts in numbered order
 cat system27-ipad.apfs.zst.part* | zstd -dc > system27-ipad.apfs
 ```
 
-See the [installer guide](tools/android/hakios-installer/README.md) for supported formats.
+---
 
-**From a computer:** download the system archive or all its parts and `SHA256SUMS.txt` from the same release
-into one folder. With the tablet in Android and root available over ADB, run:
+## Quick Start
+
+### Option A — Tablet-Only (Recommended, No PC)
+
+1. Copy `hakios-installer.apk`, `system27-ipad.apfs`, and `hakios.img` to your tablet (e.g. `/sdcard/Download/`).
+2. Install **HakiOS Installer** in Android and grant root permission.
+3. Tap **Install iPadOS**, select `system27-ipad.apfs`, choose the iPadOS data size (16 GiB default), and wait for installation to finish.
+4. Select `hakios.img` and tap **Boot HakiOS** — the app writes `hakios.img` to the inactive A/B boot slot as a one-shot boot (`tries=1`), switches UFS boot LUN, and reboots straight into iPadOS.
+5. On startup, the early UEFI loader automatically restores your Android boot slot and UFS boot LUN — so a normal shutdown, reboot, or unexpected reset always returns safely to Android.
+
+See [Booting HakiOS on Nabu](Documentation/booting-nabu.md) and the [Installer Guide](tools/android/hakios-installer/README.md) for technical details.
+
+### Option B — From a Computer (`adb` / `fastboot`)
+
+Install the system image from a folder containing the release assets (or pass a raw `.apfs` directly):
 
 ```sh
 bash scripts/install-dsu.sh ./release-files
 ```
 
-The script verifies the archive or parts and decompresses them. Allow temporary disk space for the decompressed
-image. If you already have a raw APFS image, pass its path directly. The script creates a 2 GiB data partition.
-Use the Android installer to choose a different size.
+Boot `hakios.img` into RAM without flashing any partition:
 
-### Boot HakiOS
+```sh
+bash scripts/boot.sh hakios.img
+```
 
-1. In Android, tap **Reboot to fastboot** in HakiOS Installer or run `adb reboot bootloader`.
-2. On the computer, start the matching boot image:
+---
 
-   ```sh
-   fastboot boot hakios.img
-   ```
+## Update, Switch Back, or Uninstall
 
-`bash scripts/boot.sh hakios.img` can handle both steps from the computer.
-See [Booting HakiOS on nabu](Documentation/booting-nabu.md) for the boot chain and tablet-only boot status.
+- **Return to Android:** Shut down from the iPadOS UI (powers off cleanly in ~15 s; next power-on boots straight into Android), or run `bash scripts/logs.sh --reboot` over USB.
+- **Update system (keep data):** Open **HakiOS Installer** in Android and choose **Update system (keep data)** to replace `system27-ipad.apfs` in place while keeping your apps, photos, and settings intact. Use the matching `hakios.img` from the same release.
+- **Uninstall HakiOS:** Boot Android, open **HakiOS Installer**, and tap **Remove iPadOS**. This removes the DSU system and data partitions completely.
 
-## Update or remove HakiOS
-
-- **Return to Android:** from HakiOS, run `bash scripts/logs.sh --reboot` on the computer for a clean reboot.
-- **Update:** use the boot image that matches the installed system image. When a release changes the system
-  image, back up the iPadOS data before installing the replacement DSU.
-- **Uninstall:** boot Android, open HakiOS Installer and choose **Remove iPadOS**. Confirm only after you have
-  saved anything you want to keep from iPadOS. This deletes the DSU, including its apps, photos and settings.
+---
 
 ## Troubleshooting
 
-| Symptom | Check |
+| Symptom | Fix |
 |---|---|
-| Installer cannot open the image | Use a raw `.apfs` or a [supported ZIP](tools/android/hakios-installer/README.md#hakios-installer). Use the computer-side script for split `.zst` downloads. |
-| Installer reports insufficient space | Check the storage estimate in the app and lower the iPadOS data size if there is room for the system image and Android reserve. |
-| Computer cannot see the tablet | Check `adb devices` while Android is running and `fastboot devices` after rebooting to fastboot. Try a USB data cable or another port. |
-| Boot hangs or a driver misbehaves | Use the standard `hakios.img` from the matching release. If `xnuloader` is visible, collect the log with `bash scripts/logs.sh --log`. |
-| Apple Account or App Store fails to sign in | System sign-in is currently unsupported. See [Project status](#status). |
+| Installer cannot open the system image | Pass a raw `system27-ipad.apfs` or a [supported ZIP](tools/android/hakios-installer/README.md). Decompress `.zst` / `.part*` archives first. |
+| Insufficient storage error | Lower the iPadOS data size in the installer so at least 5 GiB stays free for Android. |
+| Tablet does not boot or hangs on text | Hold **Power for ~10 s** to force reboot — one-shot A/B automatically returns to Android. To capture diagnostics, boot with USB connected and run `bash scripts/logs.sh --log`. |
+| Computer does not see the tablet | Verify `adb devices` in Android or `fastboot devices` in bootloader; try a data-capable USB cable/port. |
+| Apple Account / App Store sign-in fails | Apple cloud/DRM sign-in is unsupported. Use Sileo and TrollStore for apps and tweaks. |
 
-When [reporting a bug](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include the release or commit,
-Android ROM, what you did, and the relevant log excerpt. Remove account details and device identifiers from logs.
+When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include your release tag/commit, Android ROM, reproduction steps, and a sanitized log excerpt (remove personal/device identifiers).
+
+---
 
 ## Roadmap
 
-The goal is a tablet that works as well as stock Android. The main open work:
+- **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish & enable hardware video encoding.
+- **Bluetooth:** Full A2DP audio headphone and HID keyboard/mouse/controller support.
+- **USB Host (OTG):** Complete xHCI device enumeration and IOKit USB host stack (drives, keyboards, USB-C audio).
+- **120 Hz Metal:** Reduce multi-pass Liquid Glass GPU overhead and expand game/app shader coverage.
+- **Distribution:** Single-file system image hosting + in-app OTA downloads in HakiOS Installer.
 
-- **Smoothness:** a steady 120 Hz in every part of the UI, adaptive refresh rate, better coverage of Metal for games.
-- **Media:** hardware video decoding (H.264, HEVC via Venus) and encoding; reliable camera video recording.
-- **Bluetooth:** headphones (A2DP) and keyboards, mice and controllers (HID).
-- **Connectivity:** Wi-Fi power saving, AirDrop and hotspot.
-- **USB & accessories:** USB host mode (drives, keyboards, USB-C audio), fast charging, Xiaomi Smart Pen and keyboard cover.
-- **Power:** deep sleep with low standby drain and battery life close to Android.
-- **System:** booting without a computer, image updates, and a clean shutdown from the UI.
-- **Apple services:** Apple Account, App Store, iCloud and push notifications are out of reach today.
+---
 
-## Helper scripts
+## Helper Scripts
 
-| Script | What it does |
+| Script | Description |
 |---|---|
-| `scripts/build-all.sh` | Builds everything from source (`--help` lists the steps) |
-| `scripts/install-dsu.sh` | Installs the system image as DSU from a computer |
-| `scripts/boot.sh` | Reboots the tablet to fastboot if needed and boots `hakios.img` |
-| `scripts/logs.sh` | Saves the boot log or a screenshot, or reboots back to Android cleanly |
-| `scripts/usb-internet.sh` | Shares a Linux computer's internet connection with the tablet over USB (run with `sudo`) |
+| `scripts/build-all.sh` | Full local build from source (`--help` lists individual steps) |
+| `scripts/install-dsu.sh` | Verifies, decompresses, and installs `system27-ipad.apfs` over ADB |
+| `scripts/boot.sh` | Reboots tablet to fastboot if needed and boots `hakios.img` |
+| `scripts/logs.sh` | Captures `oem log`, screenshots, or triggers a clean reboot to Android |
+| `scripts/usb-internet.sh` | Shares a Linux host's internet over USB (`sudo`) |
 
-## Building from source
+---
 
-Building needs a Linux machine, the official iPadOS IPSW (downloaded automatically from Apple) and firmware
-copied from your own tablet. In short:
+## Building from Source
+
+Requires Linux, the official `iPad12,1` (24B119) IPSW (fetched automatically from Apple), and firmware extracted from your own `nabu`:
 
 ```sh
 export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
 bash scripts/build-all.sh --all
 ```
 
-See the [build guide](Documentation/building.md) for the toolchain, the firmware and the step-by-step build,
-and [Build workflows](Documentation/build-workflows.md) to build with GitHub Actions. Run `make check` for
-the host tests that need no tablet.
+Run host-side verification tests (no tablet required):
+
+```sh
+make check
+make -C components/metal/plugin test
+```
+
+See the [Build Guide](Documentation/building.md) for local toolchains and [Build Workflows](Documentation/build-workflows.md) for GitHub Actions CI/CD.
+
+---
 
 ## Documentation
 
-All guides and technical notes are indexed in [Documentation/](Documentation/README.md). Start with
-[Writing a driver](Documentation/writing-a-driver.md) to contribute hardware support, and see the
-[boot argument reference](Documentation/boot-args.md) for driver options.
+All guides and hardware notes are indexed in [Documentation/README.md](Documentation/README.md):
 
-## Project layout
+- [Booting HakiOS on Nabu](Documentation/booting-nabu.md) — no-PC A/B boot chain, DSU layout, and PC fallback
+- [Building from Source](Documentation/building.md) & [Build Workflows](Documentation/build-workflows.md)
+- [Writing a Driver](Documentation/writing-a-driver.md), [Drivers Reference](Documentation/drivers.md), and [Boot Arguments](Documentation/boot-args.md)
+- Hardware deep dives: [Adreno 640](Documentation/adreno-a640.md), [Display Flip](Documentation/display-flip.md), [Backlight](Documentation/backlight.md), [Bluetooth](Documentation/bluetooth.md), [Sleep & Wake](Documentation/sleepwake.md), [Thermal](Documentation/thermal.md), [DSU Data](Documentation/dsudata.md)
 
-| Path | Contents |
+---
+
+## Project Layout
+
+| Directory | Contents |
 |---|---|
-| `arch/` | arm64 platform code for XNU and the UEFI loader with its UEFI build glue (`arch/arm64/boot/`) |
-| `components/` | iPadOS-side parts: Metal driver, audio, camera, HFS+, VideoToolbox, wallpaper, tweaks, and more |
-| `crypto/` | Crypto stand-ins for the kernel |
-| `darwin/` | Tools that unpack the IPSW and build the iPadOS userland, RAM disk and system image |
-| `devices/` | Device packages: the [Xiaomi Pad 5 board](devices/nabu/README.md) and a template for new boards |
-| `Documentation/` | Guides and technical notes |
-| `drivers/` | Kernel drivers for the tablet's hardware and stand-ins for Apple's closed kernel extensions |
-| `fs/` | APFS and RAM file systems for the kernel |
-| `include/` | Headers shared between the kernel drivers and user space |
-| `init/` | The first process of the iPadOS boot (mounts the data volume, then starts `launchd`) |
-| `kernel/` | How the XNU tree is assembled, patched, built and verified ([kernel/README.md](kernel/README.md)) |
-| `lib/` | The minimal C library the first process is built with |
-| `scripts/` | User-facing helper scripts to build, install, boot and collect logs |
-| `security/` | Code-signing policy for the kernel |
-| `tools/` | Developer tools: board tables, APFS images, boot-argument docs, checks, and the Android installer |
-| `userland/` | Runtime libraries and launch configuration inherited from the original HakiOS userland |
-| `workbench/` | Host tests that run the drivers against hardware models (`make check`) |
-| `.github/` | CI checks and the release build workflows |
+| `arch/` | `arm64` platform glue for XNU and the UEFI loader (`arch/arm64/boot/`) |
+| `components/` | iPadOS-side components: Metal driver, audio, camera, HFS+, VideoToolbox (Venus), wallpaper, tweaks |
+| `crypto/` | Kernel crypto stand-ins |
+| `darwin/` | IPSW unpacking, userland build scripts, ramdisk and APFS image builders |
+| `devices/` | Board packages ([Xiaomi Pad 5 `nabu`](devices/nabu/README.md) and board template) |
+| `Documentation/` | User guides, architecture notes, and hardware documentation |
+| `drivers/` | Kernel hardware drivers (Adreno, Venus, WCN3990 Wi-Fi/BT, camera, audio, PMIC, UFS, sensors) |
+| `fs/` | APFS and RAM file systems for XNU |
+| `include/` | Shared kernel/userland headers |
+| `init/` | First-stage boot (`stage0dsu`, `init`, DSU/HFS+ mounting, `launchd` handoff) |
+| `kernel/` | XNU source assembly, patches, build, and verification ([kernel/README.md](kernel/README.md)) |
+| `lib/` | Minimal freestanding C library for `init` |
+| `scripts/` | User-facing build, install, boot, logging, and USB networking scripts |
+| `security/` | Kernel code-signing policy |
+| `tools/` | Board generators, APFS tools, lint/checks, and [HakiOS Android Installer](tools/android/hakios-installer/README.md) |
+| `userland/` | Runtime hooks and launchd configuration |
+| `workbench/` | Host unit tests (`make check`) |
+| `.github/` | CI checks (`check.yml`) and release workflows (`build-apk.yml`, `build-uefi.yml`, `build-system.yml`) |
 
-Proprietary inputs stay outside Git: put your firmware in `firmware/nabu/` and expect build output in `build/`.
+> Proprietary firmware stays outside Git under `firmware/nabu/`; build outputs go to `build/`.
 
-## Community
+---
 
-Discuss builds, testing and device support in the [HakiOS Telegram chat](https://t.me/ipadosnabu).
-For reproducible problems, use [GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues).
+## Community & License
 
-## Credits and license
+- **Community Chat:** [HakiOS Telegram](https://t.me/ipadosnabu)
+- **Bug Tracker:** [GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues)
+- **Maintainer:** [hxfuxyy](https://github.com/hxfuxyy)
 
-HakiOS is an independent project. The repository contains no Apple software or device firmware.
+HakiOS is an independent project and distributes no Apple software or proprietary device firmware. It builds on Apple's open-source XNU and HFS+, the original HakiOS kernel work, [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) UEFI, `libdeflate`, `libzbitmap`, and Qualcomm Linux driver documentation.
 
-Maintainer: [hxfuxyy](https://github.com/hxfuxyy).
+- Kernel, loader, and userland code derived from XNU/HakiOS: [APSL-2.0](LICENSES/other/APSL-2.0)
+- Repository tools, tests, device packages, and documentation: [MIT](LICENSES/preferred/MIT)
+- File-by-file third-party attributions: [NOTICE.md](NOTICE.md)
 
-HakiOS builds on Apple's open-source XNU and HFS+, the original HakiOS XNU kernel work, the
-[Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) UEFI firmware, libdeflate, libzbitmap and the register
-documentation in the Linux kernel's Qualcomm drivers. The Bluetooth bridge credits the HakiOS MediaTek port and the
-OnePlus Nord 2 port.
-
-- Kernel, loader and userland code derived from XNU and HakiOS: [Apple Public Source License 2.0](LICENSES/other/APSL-2.0)
-- Tools, tests, device packages and documentation written for this repository: [MIT](LICENSES/preferred/MIT)
-- Imported third-party code keeps its own license and notices.
-
-See [NOTICE.md](NOTICE.md) for the exact file-by-file breakdown. Apple, iPad, iPadOS and Metal are trademarks of
-Apple Inc.; Xiaomi is a trademark of Xiaomi Inc.
+<sub>Apple, iPad, iPadOS, and Metal are trademarks of Apple Inc. Xiaomi is a trademark of Xiaomi Inc.</sub>

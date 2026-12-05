@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -24,8 +28,12 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      - name: Publishable tree check
+        run: tools/check-publishable.sh
       - name: make check
         run: make check
+      - name: Metal plugin host tests
+        run: make -C components/metal/plugin test -j"$(nproc)"
       - name: The kernel sources assemble and export back unchanged
         run: kernel/verify.sh
       - name: The kernel files HakiOS adds compile (syntax, types and formats only)
