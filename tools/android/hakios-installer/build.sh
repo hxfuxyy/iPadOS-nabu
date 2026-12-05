@@ -11,7 +11,7 @@ done
 mkdir -p build out
 rm -rf build/classes build/dex build/generated build/lib
 mkdir -p build/classes build/dex build/generated build/lib/arm64-v8a
-clang --target=aarch64-linux-gnu -nostdlib -ffreestanding -fno-stack-protector -O2 \
+clang --target=aarch64-linux-gnu -static -nostdlib -ffreestanding -fno-stack-protector -O2 \
     -Wl,--build-id=none -fuse-ld=lld -o build/lib/arm64-v8a/libhakios_bootlun.so native/bootlun.c
 "$BT/aapt2" compile --dir res -o build/resources.zip
 "$BT/aapt2" link -o build/resources.apk --manifest AndroidManifest.xml -I "$JAR" --java build/generated build/resources.zip
