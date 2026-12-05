@@ -88,10 +88,10 @@ efi_main(efi_handle image, efi_system_table *st)
 		enum ab_slot_status ab_st = ab_slot_restore_if_oneshot(BS, &ab_res);
 
 		if (ab_st == AB_SLOT_RESTORED) {
-			print("ab_slot: restored slot %s (deactivated %s, boot_lun=%u)\n",
+			print("ab_slot: restored slot %s (deactivated %s, boot_lun=%d)\n",
 			    ab_res.restored_slot == 0 ? "_a" : "_b",
 			    ab_res.deactivated_slot == 0 ? "_a" : "_b",
-			    ab_res.boot_lun);
+			    (uint64_t)ab_res.boot_lun);
 		}
 	}
 
