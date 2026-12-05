@@ -21,7 +21,7 @@ final class AbSlotBoot {
     }
 
     static String setBootLunCommand(String helperPath, String xblDev, int bootLun) {
-        if (helperPath == null || !helperPath.matches("/[A-Za-z0-9/_.-]+")) {
+        if (helperPath == null || !helperPath.matches("/[A-Za-z0-9/_.~=+\\-]+")) {
             throw new IllegalArgumentException("invalid bootlun helper path: " + helperPath);
         }
         if (bootLun != 1 && bootLun != 2) {
