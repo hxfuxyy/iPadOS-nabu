@@ -7,6 +7,7 @@
 #include <sys/systm.h>
 
 #include "board.h"
+#include "dwc3_sm8150.h"
 #include "kernel.h"
 #include "log.h"
 #include "pd_pm8150b.h"
@@ -63,9 +64,66 @@ static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch;
 static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static vm_offset_t chgr_observer, usbin_observer;
+static vm_offset_t gcc_base, qusb2_base, usb0_base;
 static bool monitor_host, monitor_pd, usbnet_active;
 
 void hakios_usbhost_init(void);
+
+static uint32_t
+mmio_read32(void *ctx, uint32_t offset)
+{
+	return rd(*(vm_offset_t *)ctx + offset);
+}
+
+static void
+mmio_write32(void *ctx, uint32_t offset, uint32_t value)
+{
+	wr(*(vm_offset_t *)ctx + offset, value);
+}
+
+static void
+usbhost_probe_controller(void)
+{
+	if (!monitor_host || usbnet_active || gcc_base == 0 || qusb2_base == 0 || usb0_base == 0) {
+		return;
+	}
+	struct dwc3_mmio gcc_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &gcc_base };
+	struct dwc3_mmio qusb2_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &qusb2_base };
+	struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
+	uint32_t gdscr = 0, master = 0;
+
+	if (!gcc_usb30_prim_powered(&gcc_io, &gdscr, &master)) {
+		hakios_say("usbhost: GCC USB30_PRIM not powered (gdscr=0x%08x master=0x%08x)\n",
+		    gdscr, master);
+		return;
+	}
+	bool phy_ok = qusb2_sm8150_init(&qusb2_io, usbnet_active, 200u);
+	hakios_say("usbhost: QUSB2 HS PHY init %s\n", phy_ok ? "locked" : "timeout");
+
+	uint32_t snpsid = 0;
+	if (!dwc3_set_host_mode(&usb0_io, usbnet_active, &snpsid)) {
+		hakios_say("usbhost: DWC3 host mode switch failed (GSNPSID=0x%08x)\n", snpsid);
+		return;
+	}
+	hakios_say("usbhost: DWC3 host mode active (GSNPSID=0x%08x)\n", snpsid);
+
+	struct xhci_probe_info info;
+	if (!xhci_reset_and_probe(&usb0_io, usbnet_active, 200u, &info)) {
+		hakios_say("usbhost: xHCI reset/probe failed\n");
+		return;
+	}
+	hakios_say("usbhost: xHCI v%x.%02x slots=%u ports=%u intrs=%u dboff=0x%x rtsoff=0x%x sts=0x%08x\n",
+	    (unsigned)(info.hciversion >> 8), (unsigned)(info.hciversion & 0xffu),
+	    (unsigned)info.max_slots, (unsigned)info.max_ports, (unsigned)info.max_intrs,
+	    info.dboff, info.rtsoff, info.usbsts);
+	for (uint8_t p = 0; p < info.max_ports; p++) {
+		uint32_t portsc = mmio_read32(&usb0_base, info.caplength + XHCI_OP_PORTSC(p));
+		struct xhci_port_status st = xhci_decode_portsc(portsc);
+		hakios_say("usbhost: xHCI port %u: raw=0x%08x ccs=%u ped=%u pp=%u speed=%u pls=%u\n",
+		    (unsigned)(p + 1u), portsc, (unsigned)st.connected, (unsigned)st.enabled,
+		    (unsigned)st.powered, (unsigned)st.speed, (unsigned)st.link_state);
+	}
+}
 
 static bool
 find_channel(struct pm8150b_chan *ch, uint32_t peripheral)
@@ -287,7 +345,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool typec_failed = false, pd_failed = false;
 	bool have_charge = false, charge_failed = false;
 	bool fastcharge_active = false, logged_sdp = false;
-	bool otg_boost_active = false;
+	bool otg_boost_active = false, xhci_probed = false;
 	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0;
 	int last_state = -1;
@@ -319,6 +377,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			typec_failed = true;
+			xhci_probed = false;
 			last_state = -1;
 			last_frame.length = 0;
 			have_charge = false;
@@ -354,6 +413,12 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 						(otg_res.ok ? "disabled" : "disable failed"),
 					    attachment_name(attachment));
 				}
+			}
+			if (!usbnet_active && attachment == TYPEC_PARTNER_SINK && !xhci_probed) {
+				usbhost_probe_controller();
+				xhci_probed = true;
+			} else if (attachment != TYPEC_PARTNER_SINK) {
+				xhci_probed = false;
 			}
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
 				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost command=%s; %s\n",
@@ -495,6 +560,17 @@ hakios_usbhost_init(void)
 		}
 		if (usbnet_active) {
 			hakios_say("smb5: OTG VBUS inhibited while usbnet=1 owns DWC3\n");
+		} else {
+			gcc_base = ml_io_map(SM8150_GCC_BASE, SM8150_GCC_SIZE);
+			qusb2_base = ml_io_map(SM8150_QUSB2_PHY_BASE, SM8150_QUSB2_PHY_SIZE);
+			usb0_base = ml_io_map(SM8150_USB0_BASE, SM8150_USB0_SIZE);
+			if (gcc_base != 0) {
+				struct dwc3_mmio gcc_io = { .read32 = mmio_read32, .write32 = NULL, .ctx = &gcc_base };
+				uint32_t gdscr = 0, master = 0;
+				bool powered = gcc_usb30_prim_powered(&gcc_io, &gdscr, &master);
+				hakios_say("usbhost: GCC USB30_PRIM gdscr=0x%08x master=0x%08x (%s)\n",
+				    gdscr, master, powered ? "powered" : "off");
+			}
 		}
 	}
 	if (monitor_pd) {

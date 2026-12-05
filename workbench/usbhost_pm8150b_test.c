@@ -718,6 +718,242 @@ test_dwc3_xhci(void)
 	    pst.link_state == 7u && pst.speed == XHCI_SPEED_SUPER);
 }
 
+struct gcc_mock {
+	uint32_t gdscr;
+	uint32_t master_cbcr;
+};
+
+static uint32_t
+mock_gcc_read(void *ctx, uint32_t offset)
+{
+	struct gcc_mock *m = ctx;
+	if (offset == GCC_USB30_PRIM_GDSCR) return m->gdscr;
+	if (offset == GCC_USB30_PRIM_MASTER_CBCR) return m->master_cbcr;
+	assert(0);
+	return 0;
+}
+
+struct qusb2_mock {
+	uint32_t regs[0x240u / 4u];
+	unsigned lock_polls;
+	unsigned writes;
+	bool saw_pwr_down;
+	bool saw_pwr_up;
+};
+
+static uint32_t
+mock_qusb2_read(void *ctx, uint32_t offset)
+{
+	struct qusb2_mock *m = ctx;
+	assert((offset & 3u) == 0 && offset < sizeof(m->regs));
+	if (offset == QUSB2PHY_PLL_STATUS) {
+		if (m->saw_pwr_up) {
+			if (m->lock_polls > 0) {
+				m->lock_polls--;
+			} else {
+				m->regs[offset / 4u] |= QUSB2PHY_PLL_LOCK;
+			}
+		}
+	}
+	return m->regs[offset / 4u];
+}
+
+static void
+mock_qusb2_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct qusb2_mock *m = ctx;
+	assert((offset & 3u) == 0 && offset < sizeof(m->regs));
+	m->writes++;
+	m->regs[offset / 4u] = value;
+	if (offset == QUSB2PHY_PWR_CTRL1) {
+		if ((value & QUSB2PHY_PWR_CTRL1_PWR_DOWN) != 0) {
+			m->saw_pwr_down = true;
+		} else if (m->saw_pwr_down) {
+			m->saw_pwr_up = true;
+		}
+	}
+}
+
+static void
+test_gcc_and_qusb2(void)
+{
+	struct gcc_mock gm = {
+		.gdscr = GCC_GDSCR_PWR_ON,
+		.master_cbcr = GCC_CBCR_CLK_ENABLE,
+	};
+	struct dwc3_mmio gcc_io = { .read32 = mock_gcc_read, .write32 = NULL, .ctx = &gm };
+	uint32_t gdscr = 0, master = 0;
+
+	assert(gcc_usb30_prim_powered(&gcc_io, &gdscr, &master));
+	assert(gdscr == GCC_GDSCR_PWR_ON && master == GCC_CBCR_CLK_ENABLE);
+
+	gm.gdscr = GCC_GDSCR_SW_COLLAPSE;
+	assert(!gcc_usb30_prim_powered(&gcc_io, &gdscr, &master));
+	gm.gdscr = GCC_GDSCR_PWR_ON;
+	gm.master_cbcr = GCC_CBCR_CLK_OFF;
+	assert(!gcc_usb30_prim_powered(&gcc_io, &gdscr, &master));
+	assert(!gcc_usb30_prim_powered(NULL, NULL, NULL));
+
+	struct qusb2_mock qm = {0};
+	qm.regs[QUSB2PHY_PWR_CTRL1 / 4u] = 0x22u;
+	qm.lock_polls = 3;
+	struct dwc3_mmio phy_io = { .read32 = mock_qusb2_read, .write32 = mock_qusb2_write, .ctx = &qm };
+
+	assert(!qusb2_sm8150_init(&phy_io, true, 16));
+	assert(qm.writes == 0 && !qm.saw_pwr_down && !qm.saw_pwr_up);
+	assert(!qusb2_sm8150_init(&phy_io, false, 0));
+	assert(qm.writes == 0);
+	assert(!qusb2_sm8150_init(NULL, false, 16));
+
+	assert(qusb2_sm8150_init(&phy_io, false, 16));
+	assert(qm.saw_pwr_down && qm.saw_pwr_up);
+	assert(qm.writes == 19);
+	assert(qm.regs[QUSB2PHY_PWR_CTRL1 / 4u] == 0x22u);
+	assert(qm.regs[QUSB2PHY_PORT_TUNE1 / 4u] == 0xc5u);
+	assert(qm.regs[QUSB2PHY_PORT_TUNE2 / 4u] == 0xb3u);
+	assert(qm.regs[QUSB2PHY_PORT_TUNE3 / 4u] == 0x83u);
+	assert(qm.regs[QUSB2PHY_PORT_TUNE4 / 4u] == 0xc0u);
+	assert(qm.regs[QUSB2PHY_PORT_TUNE5 / 4u] == 0x30u);
+	assert(qm.regs[QUSB2PHY_PLL_CMODE / 4u] == 0x80u);
+	assert(qm.regs[QUSB2PHY_INTR_CTRL / 4u] == 0x00u);
+	assert((qm.regs[QUSB2PHY_PLL_STATUS / 4u] & QUSB2PHY_PLL_LOCK) != 0);
+
+	memset(&qm, 0, sizeof(qm));
+	qm.lock_polls = 20;
+	assert(!qusb2_sm8150_init(&phy_io, false, 4));
+}
+
+static void
+test_xhci_trbs_and_rings(void)
+{
+	assert(sizeof(struct xhci_trb) == 16);
+	assert(sizeof(struct xhci_erst_entry) == 16);
+
+	struct xhci_trb noop = xhci_trb_noop();
+	assert(noop.param == 0 && noop.status == 0 && xhci_trb_type(&noop) == XHCI_TRB_TYPE_NOOP_CMD);
+
+	struct xhci_trb es = xhci_trb_enable_slot(3u);
+	assert(es.param == 0 && es.status == 0);
+	assert(xhci_trb_type(&es) == XHCI_TRB_TYPE_ENABLE_SLOT);
+	assert(((es.control >> 16) & 0x1fu) == 3u);
+
+	struct xhci_trb ad = xhci_trb_address_device(0x80001000ULL, 5u, true);
+	assert(ad.param == 0x80001000ULL && ad.status == 0);
+	assert(xhci_trb_type(&ad) == XHCI_TRB_TYPE_ADDRESS_DEVICE);
+	assert(xhci_trb_slot_id(&ad) == 5u && (ad.control & XHCI_TRB_BSR) != 0);
+
+	struct xhci_trb ad2 = xhci_trb_address_device(0x80002000ULL, 7u, false);
+	assert(xhci_trb_slot_id(&ad2) == 7u && (ad2.control & XHCI_TRB_BSR) == 0);
+
+	struct xhci_trb gd = xhci_trb_get_descriptor(0x01u, 0x00u, 0x0000u, 18u);
+	assert(xhci_trb_type(&gd) == XHCI_TRB_TYPE_SETUP_STAGE);
+	assert(gd.status == 8u);
+	assert((gd.control & XHCI_TRB_IDT) != 0);
+	assert(((gd.control >> XHCI_TRB_TRT_SHIFT) & 3u) == XHCI_TRB_TRT_IN_DATA);
+	assert((gd.param & 0xffu) == 0x80u);
+	assert(((gd.param >> 8) & 0xffu) == 0x06u);
+	assert(((gd.param >> 16) & 0xffffu) == 0x0100u);
+	assert(((gd.param >> 32) & 0xffffu) == 0x0000u);
+	assert(((gd.param >> 48) & 0xffffu) == 18u);
+
+	struct xhci_trb ds_in = xhci_trb_data_stage(0x90004000ULL, 18u, true);
+	assert(ds_in.param == 0x90004000ULL && ds_in.status == 18u);
+	assert(xhci_trb_type(&ds_in) == XHCI_TRB_TYPE_DATA_STAGE && (ds_in.control & XHCI_TRB_DIR_IN) != 0);
+
+	struct xhci_trb ds_out = xhci_trb_data_stage(0x90005000ULL, 64u, false);
+	assert(ds_out.param == 0x90005000ULL && ds_out.status == 64u);
+	assert(xhci_trb_type(&ds_out) == XHCI_TRB_TYPE_DATA_STAGE && (ds_out.control & XHCI_TRB_DIR_IN) == 0);
+
+	struct xhci_trb st = xhci_trb_status_stage(false, true);
+	assert(st.param == 0 && st.status == 0);
+	assert(xhci_trb_type(&st) == XHCI_TRB_TYPE_STATUS_STAGE);
+	assert((st.control & XHCI_TRB_DIR_IN) == 0 && (st.control & XHCI_TRB_IOC) != 0);
+
+	struct xhci_trb st_in = xhci_trb_status_stage(true, false);
+	assert((st_in.control & XHCI_TRB_DIR_IN) != 0 && (st_in.control & XHCI_TRB_IOC) == 0);
+
+	struct xhci_trb cmd_buf[4];
+	struct xhci_ring cmd_ring;
+	assert(!xhci_ring_init(NULL, cmd_buf, 0x81000000ULL, 4));
+	assert(!xhci_ring_init(&cmd_ring, cmd_buf, 0x81000000ULL, 1));
+	assert(xhci_ring_init(&cmd_ring, cmd_buf, 0x81000000ULL, 4));
+	assert(cmd_ring.index == 0 && cmd_ring.cycle == 1u);
+	assert(xhci_trb_type(&cmd_buf[3]) == XHCI_TRB_TYPE_LINK);
+	assert(cmd_buf[3].param == 0x81000000ULL && (cmd_buf[3].control & XHCI_TRB_LINK_TC) != 0);
+	assert((cmd_buf[3].control & XHCI_TRB_CYCLE) == 0);
+
+	assert(xhci_ring_push(&cmd_ring, noop));
+	assert(cmd_ring.index == 1 && cmd_ring.cycle == 1u);
+	assert((cmd_buf[0].control & XHCI_TRB_CYCLE) == 1u);
+
+	assert(xhci_ring_push(&cmd_ring, es));
+	assert(cmd_ring.index == 2 && cmd_ring.cycle == 1u);
+	assert((cmd_buf[1].control & XHCI_TRB_CYCLE) == 1u);
+
+	assert(xhci_ring_push(&cmd_ring, ad));
+	assert(cmd_ring.index == 0 && cmd_ring.cycle == 0u);
+	assert((cmd_buf[2].control & XHCI_TRB_CYCLE) == 1u);
+	assert(xhci_trb_type(&cmd_buf[3]) == XHCI_TRB_TYPE_LINK);
+	assert((cmd_buf[3].control & XHCI_TRB_LINK_TC) != 0);
+	assert((cmd_buf[3].control & XHCI_TRB_CYCLE) == 1u);
+
+	assert(xhci_ring_push(&cmd_ring, gd));
+	assert(cmd_ring.index == 1 && cmd_ring.cycle == 0u);
+	assert((cmd_buf[0].control & XHCI_TRB_CYCLE) == 0u);
+	assert(xhci_trb_type(&cmd_buf[0]) == XHCI_TRB_TYPE_SETUP_STAGE);
+
+	assert(xhci_ring_push(&cmd_ring, ds_in));
+	assert(xhci_ring_push(&cmd_ring, st));
+	assert(cmd_ring.index == 0 && cmd_ring.cycle == 1u);
+	assert((cmd_buf[3].control & XHCI_TRB_CYCLE) == 0u);
+
+	struct xhci_trb ev_buf[3];
+	struct xhci_event_ring ev_ring;
+	struct xhci_trb ev;
+	assert(!xhci_event_ring_init(NULL, ev_buf, 0x82000000ULL, 3));
+	assert(!xhci_event_ring_init(&ev_ring, ev_buf, 0x82000000ULL, 0));
+	assert(xhci_event_ring_init(&ev_ring, ev_buf, 0x82000000ULL, 3));
+	assert(xhci_event_ring_erdp(&ev_ring) == 0x82000000ULL);
+	assert(!xhci_event_pop(&ev_ring, &ev));
+
+	ev_buf[0] = (struct xhci_trb){
+		.param = 0x81000000ULL,
+		.status = (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+		.control = (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+		    (1u << XHCI_TRB_SLOT_SHIFT) | XHCI_TRB_CYCLE,
+	};
+	ev_buf[1] = (struct xhci_trb){
+		.param = 0x81000010ULL,
+		.status = (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+		.control = (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+		    (2u << XHCI_TRB_SLOT_SHIFT) | XHCI_TRB_CYCLE,
+	};
+	ev_buf[2] = (struct xhci_trb){
+		.param = 0x01000000ULL,
+		.status = (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+		.control = (XHCI_TRB_TYPE_PORT_STATUS_CHG << XHCI_TRB_TYPE_SHIFT) | XHCI_TRB_CYCLE,
+	};
+
+	assert(xhci_event_pop(&ev_ring, &ev));
+	assert(xhci_trb_type(&ev) == XHCI_TRB_TYPE_CMD_COMPLETION &&
+	    xhci_trb_slot_id(&ev) == 1u && xhci_trb_comp_code(&ev) == XHCI_TRB_COMP_SUCCESS);
+	assert(xhci_event_ring_erdp(&ev_ring) == 0x82000010ULL);
+
+	assert(xhci_event_pop(&ev_ring, &ev) && xhci_trb_slot_id(&ev) == 2u);
+	assert(xhci_event_ring_erdp(&ev_ring) == 0x82000020ULL);
+
+	assert(xhci_event_pop(&ev_ring, &ev) && xhci_trb_type(&ev) == XHCI_TRB_TYPE_PORT_STATUS_CHG);
+	assert(ev_ring.index == 0 && ev_ring.cycle == 0u);
+	assert(xhci_event_ring_erdp(&ev_ring) == 0x82000000ULL);
+	assert(!xhci_event_pop(&ev_ring, &ev));
+
+	ev_buf[0].control = (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+	    (3u << XHCI_TRB_SLOT_SHIFT);
+	assert(xhci_event_pop(&ev_ring, &ev));
+	assert(xhci_trb_type(&ev) == XHCI_TRB_TYPE_TRANSFER_EVENT && xhci_trb_slot_id(&ev) == 3u);
+	assert(ev_ring.index == 1 && ev_ring.cycle == 0u);
+}
+
 int
 main(void)
 {
@@ -730,6 +966,8 @@ main(void)
 	test_pd_negotiation();
 	test_otg_vbus_apply();
 	test_dwc3_xhci();
+	test_gcc_and_qusb2();
+	test_xhci_trbs_and_rings();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }
