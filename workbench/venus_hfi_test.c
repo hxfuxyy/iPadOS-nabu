@@ -341,6 +341,22 @@ test_v4_buffer_config(void)
 		assert(set.words[5] == 0 && set.words[6] == plan.buffer[i].size && set.words[7] == 1);
 		assert(set.words[8] == plan.buffer[i].iova);
 	}
+
+	uint32_t reply_1080p_v4[] = {
+		212, 0x221009, 1, 1, 0x202001,
+		1, 2097152, 0, 4, 1, 4, 0, 256,
+		2, 3670016, 0, 18, 0, 0, 0, 4096,
+		3, 3276800, 0, 18, 0, 0, 0, 256,
+		6, 2097152, 0, 1, 1, 1, 1, 256,
+		7, 8388608, 0, 1, 1, 1, 1, 256,
+		5, 147456, 0, 1, 1, 1, 1, 256,
+	};
+	struct venus_decode_plan plan_1080p_v4;
+	assert(venus_plan_decode_ex(&plan_1080p_v4, reply_1080p_v4,
+	    sizeof(reply_1080p_v4) / sizeof(reply_1080p_v4[0]), 1, 16384, 0, 1920, 1080));
+	assert(plan_1080p_v4.bytes > 128u * 1024u * 1024u);
+	assert(plan_1080p_v4.bytes <= VENUS_PAYLOAD_LIMIT);
+	assert((plan_1080p_v4.bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK <= VENUS_PAYLOAD_LEAVES);
 }
 
 int

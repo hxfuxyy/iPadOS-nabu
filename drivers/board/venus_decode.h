@@ -7,7 +7,7 @@
 enum {
 	VENUS_PAYLOAD_OFFSET = 2 * VENUS_SMMU_BLOCK,
 	VENUS_PAYLOAD_IOVA = VENUS_IOVA + VENUS_PAYLOAD_OFFSET,
-	VENUS_PAYLOAD_LIMIT = 128 * 1024 * 1024,
+	VENUS_PAYLOAD_LIMIT = 192 * 1024 * 1024,
 	VENUS_PAYLOAD_LEAVES = VENUS_PAYLOAD_LIMIT / VENUS_SMMU_BLOCK,
 	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES + VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
 	VENUS_MAX_DECODE_BUFFERS = 80,
@@ -19,6 +19,8 @@ enum {
 
 _Static_assert((VENUS_IOVA >> 30) == ((VENUS_PAYLOAD_IOVA + VENUS_PAYLOAD_LIMIT - 1) >> 30),
     "Venus payload shares the HFI middle table");
+_Static_assert(((VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1)) + VENUS_PAYLOAD_LEAVES <= VENUS_SMMU_ENTRIES,
+    "Venus payload leaves fit in the HFI middle table");
 
 struct venus_decode_buffer {
 	uint32_t type, size, iova, extra_size, extra_iova;
