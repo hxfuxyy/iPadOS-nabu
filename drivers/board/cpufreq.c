@@ -486,7 +486,7 @@ static bool park_wanted;
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
 #define GOV_HEADROOM_PCT        140
-#define GOV_UP_BUSY             65
+#define GOV_UP_BUSY             50
 #define GOV_DOWN_LOOKS          30
 #define GOV_ROWS                40
 static struct gov_group {
@@ -596,12 +596,18 @@ static void
 gov_look(const uint32_t *busy)
 {
 	static bool sleeping;
+	static uint64_t ui_window;
 	bool dark = hakios_display_dark();
+	bool ui_active;
 #ifdef HAKIOS_MMIO_TEST
 	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(NULL) : 0;
 #else
 	uint32_t step = hakios_thermal_step(NULL);
 #endif
+	if (ui_window == 0) {
+		nanoseconds_to_absolutetime(PARK_UI_MS * NSEC_PER_MSEC, &ui_window);
+	}
+	ui_active = !dark && park_ui_active(mach_absolute_time(), ui_window);
 
 	if (dark != sleeping) {
 		sleeping = dark;
@@ -648,7 +654,7 @@ gov_look(const uint32_t *busy)
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
 		for (want = 0; want < cap && g->khz[want] < need; want++) {
 		}
-		if (most >= GOV_UP_BUSY) {
+		if (most >= GOV_UP_BUSY || ui_active) {
 			want = cap;
 		}
 		if (g->row > cap || want >= g->row) {

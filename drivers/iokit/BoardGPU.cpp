@@ -781,7 +781,7 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                1536
-#define GPU_KEPT_BYTES          (192ull << 20)
+#define GPU_KEPT_BYTES          (256ull << 20)
 #define GPU_KEPT_BG_BYTES       (32ull << 20)
 #define GPU_KEPT_BG_ALL_BYTES   (96ull << 20)
 #define GPU_KEPT_SECONDS        180
@@ -1208,8 +1208,8 @@ HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old, IOMemoryDesc
 	uint32_t n = 0;
 	const uint64_t floor = fYields ? 0 : (64ull << 20);
 
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes != 0 && n < room; i++) {
-		if (fKept[i].memory != NULL && ((all && fKeptBytes > floor) || now - fKept[i].since > old)) {
+	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes > floor && n < room; i++) {
+		if (fKept[i].memory != NULL && (all || now - fKept[i].since > old)) {
 			out[n++] = takeKept(&fKept[i]);
 		}
 	}
@@ -1485,7 +1485,8 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	uint64_t old;
 
 	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT; i++) {
+	const uint64_t floor = fYields ? 0 : (64ull << 20);
+	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes > floor; i++) {
 		struct gpu_kept * k = &fKept[i];
 
 		if (k->memory != NULL && began - k->since > old) {
