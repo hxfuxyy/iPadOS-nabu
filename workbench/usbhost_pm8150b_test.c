@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../drivers/board/dwc3_sm8150.h"
 #include "../drivers/board/pd_pm8150b.h"
 #include "../drivers/board/usbhost_pm8150b.h"
 
@@ -103,10 +104,38 @@ test_source_vbus(void)
 	otg_ok.dcdc_writable = false;
 	assert(!usbhost_otg_writable(&otg_ok));
 	assert(!usbhost_otg_writable(NULL));
-	assert(usbhost_otg_desired(dfp, 0));
-	assert(!usbhost_otg_desired(dfp, DCDC_OTG_HW_ENABLE));
-	assert(!usbhost_otg_desired(TYPEC_PARTNER_SOURCE, 0));
-	assert(!usbhost_otg_desired(TYPEC_DETACHED, 0));
+
+	struct smb5_otg_context ctx = {
+		.attachment = dfp,
+		.typec_misc = misc,
+		.typec_sm = TYPEC_VSAFE0V,
+		.otg_cmd = 0,
+		.otg_cfg = 0,
+		.host_requested = true,
+		.usbnet_active = false,
+		.boost_active = false,
+	};
+	assert(usbhost_otg_desired(&ctx));
+	ctx.otg_cfg = DCDC_OTG_HW_ENABLE;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.otg_cfg = 0;
+	ctx.usbnet_active = true;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.usbnet_active = false;
+	ctx.host_requested = false;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.host_requested = true;
+	ctx.typec_misc = misc | TYPEC_VBUS_PRESENT;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.typec_misc = misc;
+	ctx.typec_sm = TYPEC_VSAFE5V;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.typec_sm = TYPEC_VSAFE0V;
+	ctx.attachment = TYPEC_PARTNER_SOURCE;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.attachment = TYPEC_DETACHED;
+	assert(!usbhost_otg_desired(&ctx));
+	assert(!usbhost_otg_desired(NULL));
 }
 
 static void
@@ -274,6 +303,7 @@ struct smb5_write_log {
 
 struct smb5_mock {
 	struct smb5_regs regs;
+	uint8_t otg_cmd;
 	struct smb5_write_log log[16];
 	unsigned count;
 };
@@ -292,6 +322,9 @@ mock_smb5_write(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t
 	} else if (target == SMB5_TARGET_CHGR) {
 		assert(reg == SMB5_REG_CHGR_FCC_CFG);
 		m->regs.fcc = value;
+	} else if (target == SMB5_TARGET_DCDC) {
+		assert(reg == DCDC_OTG_COMMAND);
+		m->otg_cmd = value;
 	} else {
 		assert(0);
 	}
@@ -468,6 +501,223 @@ test_pd_negotiation(void)
 	assert(pd_spec_rev(pd_header(&crc)) == PD_REV_3_0);
 }
 
+static void
+test_otg_vbus_apply(void)
+{
+	const uint8_t dfp_misc = TYPEC_ATTACHED | TYPEC_DEBOUNCED | TYPEC_LOCAL_SOURCE;
+	const struct smb5_spmi_owners ee0 = {
+		.system_ee = 0,
+		.dcdc_found = true,
+		.dcdc_owner = 0,
+		.dcdc_writable = true,
+	};
+	struct smb5_spmi_owners non_ee0 = ee0;
+	non_ee0.dcdc_owner = 2;
+
+	struct smb5_mock m = { .otg_cmd = 0 };
+	struct smb5_otg_context ctx = {
+		.attachment = TYPEC_PARTNER_SINK,
+		.typec_misc = dfp_misc,
+		.typec_sm = TYPEC_VSAFE0V,
+		.otg_cmd = m.otg_cmd,
+		.otg_cfg = 0,
+		.host_requested = true,
+		.usbnet_active = false,
+		.boost_active = false,
+	};
+
+	struct smb5_otg_result r = smb5_apply_otg_vbus(&non_ee0, &ctx, mock_smb5_write, &m);
+	assert(!r.writable && r.desired && !r.changed && r.writes == 0 && m.count == 0);
+
+	ctx.usbnet_active = true;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.changed && r.writes == 0 && m.count == 0);
+	ctx.usbnet_active = false;
+
+	ctx.typec_misc = dfp_misc | TYPEC_VBUS_PRESENT;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.changed && r.writes == 0 && m.count == 0);
+
+	ctx.attachment = TYPEC_PARTNER_SOURCE;
+	ctx.typec_misc = TYPEC_ATTACHED | TYPEC_DEBOUNCED | TYPEC_VBUS_PRESENT;
+	ctx.typec_sm = TYPEC_VSAFE5V;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.changed && r.writes == 0 && m.count == 0);
+
+	ctx.attachment = TYPEC_PARTNER_SINK;
+	ctx.typec_misc = dfp_misc;
+	ctx.typec_sm = TYPEC_VSAFE0V;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && r.desired && r.enabled && r.changed && r.ok && r.writes == 1 && m.count == 1);
+	assert(m.log[0].target == SMB5_TARGET_DCDC && m.log[0].reg == DCDC_OTG_COMMAND &&
+	    m.log[0].value == DCDC_OTG_ENABLE && m.otg_cmd == DCDC_OTG_ENABLE);
+
+	m.count = 0;
+	ctx.otg_cmd = m.otg_cmd;
+	ctx.boost_active = true;
+	ctx.typec_misc = dfp_misc | TYPEC_VBUS_PRESENT;
+	ctx.typec_sm = TYPEC_VSAFE5V;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && r.desired && r.enabled && !r.changed && r.writes == 0 && m.count == 0);
+
+	ctx.attachment = TYPEC_DETACHED;
+	ctx.typec_misc = 0;
+	ctx.typec_sm = TYPEC_VSAFE0V;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.count == 1);
+	assert(m.log[0].target == SMB5_TARGET_DCDC && m.log[0].reg == DCDC_OTG_COMMAND &&
+	    m.log[0].value == 0 && m.otg_cmd == 0);
+
+	m.count = 0;
+	m.otg_cmd = DCDC_OTG_ENABLE;
+	ctx.otg_cmd = m.otg_cmd;
+	ctx.boost_active = true;
+	ctx.attachment = TYPEC_FAULT;
+	ctx.typec_misc = dfp_misc | TYPEC_VBUS_ERROR;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.otg_cmd == 0);
+}
+
+struct dwc3_mock {
+	uint32_t snpsid;
+	uint32_t gctl;
+	uint32_t cap0;
+	uint32_t hcsparams1;
+	uint32_t hccparams1;
+	uint32_t dboff;
+	uint32_t rtsoff;
+	uint32_t usbcmd;
+	uint32_t usbsts;
+	uint32_t pagesize;
+	unsigned halt_polls;
+	unsigned reset_polls;
+	unsigned writes;
+};
+
+static uint32_t
+mock_dwc3_read(void *ctx, uint32_t offset)
+{
+	struct dwc3_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	if (offset == DWC3_GSNPSID) return m->snpsid;
+	if (offset == DWC3_GCTL) return m->gctl;
+	if (offset == XHCI_CAP_CAPLENGTH) return m->cap0;
+	if (offset == XHCI_CAP_HCSPARAMS1) return m->hcsparams1;
+	if (offset == XHCI_CAP_HCCPARAMS1) return m->hccparams1;
+	if (offset == XHCI_CAP_DBOFF) return m->dboff;
+	if (offset == XHCI_CAP_RTSOFF) return m->rtsoff;
+	if (offset == op + XHCI_OP_USBCMD) {
+		if ((m->usbcmd & XHCI_CMD_HCRST) != 0) {
+			if (m->reset_polls > 0) {
+				m->reset_polls--;
+			} else {
+				m->usbcmd &= ~XHCI_CMD_HCRST;
+				m->usbsts &= ~XHCI_STS_CNR;
+			}
+		}
+		return m->usbcmd;
+	}
+	if (offset == op + XHCI_OP_USBSTS) {
+		if ((m->usbcmd & XHCI_CMD_RUN) == 0 && (m->usbsts & XHCI_STS_HCH) == 0) {
+			if (m->halt_polls > 0) {
+				m->halt_polls--;
+			} else {
+				m->usbsts |= XHCI_STS_HCH;
+			}
+		}
+		return m->usbsts;
+	}
+	if (offset == op + XHCI_OP_PAGESIZE) return m->pagesize;
+	assert(0);
+	return 0;
+}
+
+static void
+mock_dwc3_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct dwc3_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	m->writes++;
+	if (offset == DWC3_GCTL) {
+		m->gctl = value;
+		return;
+	}
+	if (offset == op + XHCI_OP_USBCMD) {
+		m->usbcmd = value;
+		if ((value & XHCI_CMD_HCRST) != 0) {
+			m->usbsts |= XHCI_STS_CNR;
+		}
+		return;
+	}
+	assert(0);
+}
+
+static void
+test_dwc3_xhci(void)
+{
+	struct dwc3_mock m = {
+		.snpsid = DWC3_GSNPSID_DWC3 | 0x310au,
+		.gctl = (DWC3_GCTL_PRTCAP_DEVICE << DWC3_GCTL_PRTCAPDIR_SHIFT) | DWC3_GCTL_DSBLCLKGTNG,
+		.cap0 = (0x0110u << 16) | 0x20u,
+		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
+		.hccparams1 = 0x0220f065u,
+		.dboff = 0x00000480u,
+		.rtsoff = 0x00000440u,
+		.usbcmd = XHCI_CMD_RUN,
+		.usbsts = 0,
+		.pagesize = 1u,
+		.halt_polls = 2,
+		.reset_polls = 3,
+	};
+	struct dwc3_mmio io = {
+		.read32 = mock_dwc3_read,
+		.write32 = mock_dwc3_write,
+		.ctx = &m,
+	};
+	uint32_t snpsid = 0;
+
+	assert(!dwc3_set_host_mode(&io, true, &snpsid));
+	assert(m.writes == 0 && dwc3_gctl_prtcap(m.gctl) == DWC3_GCTL_PRTCAP_DEVICE);
+
+	assert(dwc3_set_host_mode(&io, false, &snpsid));
+	assert(snpsid == (DWC3_GSNPSID_DWC3 | 0x310au));
+	assert(dwc3_gctl_prtcap(m.gctl) == DWC3_GCTL_PRTCAP_HOST);
+	assert((m.gctl & DWC3_GCTL_DSBLCLKGTNG) != 0);
+
+	m.snpsid = 0xdeadbeefu;
+	assert(!dwc3_set_host_mode(&io, false, &snpsid));
+	m.snpsid = DWC3_GSNPSID_DWC3 | 0x310au;
+
+	struct xhci_probe_info info;
+	assert(!xhci_reset_and_probe(&io, true, 16, &info));
+	assert(xhci_reset_and_probe(&io, false, 16, &info));
+	assert(info.caplength == 0x20u && info.hciversion == 0x0110u);
+	assert(info.max_slots == 32u && info.max_intrs == 1u && info.max_ports == 2u);
+	assert(info.dboff == 0x480u && info.rtsoff == 0x440u && info.pagesize == 1u);
+	assert((info.usbcmd & (XHCI_CMD_RUN | XHCI_CMD_HCRST)) == 0);
+	assert((info.usbsts & XHCI_STS_HCH) != 0 && (info.usbsts & XHCI_STS_CNR) == 0);
+
+	m.usbcmd = XHCI_CMD_RUN;
+	m.usbsts = 0;
+	m.halt_polls = 10;
+	assert(!xhci_reset_and_probe(&io, false, 2, &info));
+
+	uint32_t portsc_hs = XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_PP |
+	    (XHCI_SPEED_HIGH << XHCI_PORTSC_SPEED_SHIFT) | XHCI_PORTSC_CSC;
+	struct xhci_port_status pst = xhci_decode_portsc(portsc_hs);
+	assert(pst.connected && pst.enabled && !pst.overcurrent && !pst.reset &&
+	    pst.powered && pst.connect_change && !pst.reset_change &&
+	    pst.link_state == 0 && pst.speed == XHCI_SPEED_HIGH);
+
+	uint32_t portsc_ss = XHCI_PORTSC_CCS | XHCI_PORTSC_PP | XHCI_PORTSC_PR |
+	    XHCI_PORTSC_OCA | (7u << XHCI_PORTSC_PLS_SHIFT) |
+	    (XHCI_SPEED_SUPER << XHCI_PORTSC_SPEED_SHIFT) | XHCI_PORTSC_PRC;
+	pst = xhci_decode_portsc(portsc_ss);
+	assert(pst.connected && !pst.enabled && pst.overcurrent && pst.reset &&
+	    pst.powered && !pst.connect_change && pst.reset_change &&
+	    pst.link_state == 7u && pst.speed == XHCI_SPEED_SUPER);
+}
+
 int
 main(void)
 {
@@ -478,6 +728,8 @@ main(void)
 	test_fastcharge_plan();
 	test_fastcharge_apply();
 	test_pd_negotiation();
+	test_otg_vbus_apply();
+	test_dwc3_xhci();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

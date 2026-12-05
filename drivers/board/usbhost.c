@@ -63,7 +63,7 @@ static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch;
 static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static vm_offset_t chgr_observer, usbin_observer;
-static bool monitor_host, monitor_pd;
+static bool monitor_host, monitor_pd, usbnet_active;
 
 void hakios_usbhost_init(void);
 
@@ -160,6 +160,8 @@ write_smb5_reg(void *context __unused, enum smb5_reg_target target, uint8_t reg,
 		return write_register(usbin_ch.write, reg, value);
 	case SMB5_TARGET_CHGR:
 		return write_register(chgr_ch.write, reg, value);
+	case SMB5_TARGET_DCDC:
+		return write_register(dcdc_ch.write, reg, value);
 	}
 	return false;
 }
@@ -285,6 +287,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool typec_failed = false, pd_failed = false;
 	bool have_charge = false, charge_failed = false;
 	bool fastcharge_active = false, logged_sdp = false;
+	bool otg_boost_active = false;
 	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0;
 	int last_state = -1;
@@ -299,6 +302,22 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				hakios_say("%s: PM8150B Type-C status read failed\n",
 				    monitor_host ? "usbhost" : monitor_pd ? "usbpd" : "smb5");
 			}
+			if (otg_boost_active) {
+				struct smb5_otg_context fault_ctx = {
+					.attachment = TYPEC_FAULT,
+					.otg_cmd = DCDC_OTG_ENABLE,
+					.host_requested = monitor_host,
+					.usbnet_active = usbnet_active,
+					.boost_active = true,
+				};
+				struct smb5_otg_result otg_res = smb5_apply_otg_vbus(&smb5_owners,
+				    &fault_ctx, write_smb5_reg, NULL);
+				if (otg_res.changed) {
+					otg_boost_active = otg_res.enabled;
+					hakios_say("smb5: OTG VBUS %s (Type-C read failed)\n",
+					    otg_res.ok ? "disabled" : "disable failed");
+				}
+			}
 			typec_failed = true;
 			last_state = -1;
 			last_frame.length = 0;
@@ -310,9 +329,32 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		uint8_t sm = status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS] & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
 		enum typec_attachment attachment = typec_attachment(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS]);
 		if (monitor_host) {
-			uint8_t command;
-			int boost = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1) ?
-			    !!(command & DCDC_OTG_ENABLE) : -1;
+			uint8_t command = 0, otg_cfg = 0;
+			bool have_cmd = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
+			bool have_cfg = read_registers(dcdc_observer, DCDC_OTG_CONFIG, &otg_cfg, 1);
+			int boost = have_cmd ? !!(command & DCDC_OTG_ENABLE) : -1;
+			if (have_cmd && have_cfg) {
+				struct smb5_otg_context otg_ctx = {
+					.attachment = attachment,
+					.typec_misc = misc,
+					.typec_sm = sm,
+					.otg_cmd = command,
+					.otg_cfg = otg_cfg,
+					.host_requested = monitor_host,
+					.usbnet_active = usbnet_active,
+					.boost_active = otg_boost_active,
+				};
+				struct smb5_otg_result otg_res = smb5_apply_otg_vbus(&smb5_owners,
+				    &otg_ctx, write_smb5_reg, NULL);
+				if (otg_res.changed) {
+					otg_boost_active = otg_res.enabled;
+					boost = otg_res.enabled ? 1 : 0;
+					hakios_say("smb5: OTG VBUS %s (%s)\n",
+					    otg_res.desired ? (otg_res.ok ? "enabled" : "enable failed") :
+						(otg_res.ok ? "disabled" : "disable failed"),
+					    attachment_name(attachment));
+				}
+			}
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
 				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost command=%s; %s\n",
 				    attachment_name(attachment), !!(misc & TYPEC_CC2), !!(misc & TYPEC_VBUS_PRESENT),
@@ -384,9 +426,10 @@ sleep:
 void
 hakios_usbhost_init(void)
 {
-	uint32_t host = 0, pd = 0;
+	uint32_t host = 0, pd = 0, net = 0;
 	monitor_host = PE_parse_boot_argn("usbhost", &host, sizeof(host)) && host == 1;
 	monitor_pd = PE_parse_boot_argn("usbpd", &pd, sizeof(pd)) && pd == 1;
+	usbnet_active = PE_parse_boot_argn("usbnet", &net, sizeof(net)) && net == 1;
 	const char *prefix = monitor_host ? "usbhost" : monitor_pd ? "usbpd" : "smb5";
 	const struct hakios_board *board = hakios_board();
 	if (board == NULL || strcmp(board->name, "nabu") != 0) {
@@ -449,6 +492,9 @@ hakios_usbhost_init(void)
 			    (unsigned)usbhost_otg_writable(&smb5_owners));
 		} else {
 			hakios_say("usbhost: initial PM8150B OTG configuration unavailable\n");
+		}
+		if (usbnet_active) {
+			hakios_say("smb5: OTG VBUS inhibited while usbnet=1 owns DWC3\n");
 		}
 	}
 	if (monitor_pd) {

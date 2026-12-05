@@ -81,6 +81,7 @@ struct smb5_spmi_owners {
 enum smb5_reg_target {
 	SMB5_TARGET_USBIN,
 	SMB5_TARGET_CHGR,
+	SMB5_TARGET_DCDC,
 };
 
 typedef bool (*smb5_write_fn)(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
@@ -279,6 +280,26 @@ usbhost_vbus_state(enum typec_attachment attachment, uint8_t misc, uint8_t sm)
 	}
 }
 
+struct smb5_otg_context {
+	enum typec_attachment attachment;
+	uint8_t typec_misc;
+	uint8_t typec_sm;
+	uint8_t otg_cmd;
+	uint8_t otg_cfg;
+	bool host_requested;
+	bool usbnet_active;
+	bool boost_active;
+};
+
+struct smb5_otg_result {
+	bool writable;
+	bool desired;
+	bool enabled;
+	bool changed;
+	bool ok;
+	unsigned writes;
+};
+
 static inline bool
 usbhost_otg_writable(const struct smb5_spmi_owners *owners)
 {
@@ -290,9 +311,65 @@ usbhost_otg_writable(const struct smb5_spmi_owners *owners)
 }
 
 static inline bool
-usbhost_otg_desired(enum typec_attachment attachment, uint8_t otg_cfg)
+usbhost_otg_desired(const struct smb5_otg_context *ctx)
 {
-	return attachment == TYPEC_PARTNER_SINK && !(otg_cfg & DCDC_OTG_HW_ENABLE);
+	if (ctx == NULL || !ctx->host_requested || ctx->usbnet_active) {
+		return false;
+	}
+	if (ctx->attachment != TYPEC_PARTNER_SINK) {
+		return false;
+	}
+	if ((ctx->otg_cfg & DCDC_OTG_HW_ENABLE) != 0) {
+		return false;
+	}
+	if (usbhost_vbus_state(ctx->attachment, ctx->typec_misc, ctx->typec_sm) ==
+	    USBHOST_VBUS_UNEXPECTED) {
+		return false;
+	}
+	bool boost_on = ctx->boost_active || (ctx->otg_cmd & DCDC_OTG_ENABLE) != 0;
+	if (!boost_on && ((ctx->typec_misc & TYPEC_VBUS_PRESENT) != 0 ||
+	    (ctx->typec_sm & TYPEC_VSAFE5V) != 0)) {
+		return false;
+	}
+	return true;
+}
+
+static inline struct smb5_otg_result
+smb5_apply_otg_vbus(const struct smb5_spmi_owners *owners, const struct smb5_otg_context *ctx,
+    smb5_write_fn write, void *write_ctx)
+{
+	bool writable = usbhost_otg_writable(owners);
+	bool desired = usbhost_otg_desired(ctx);
+	bool currently_on = ctx != NULL && (ctx->otg_cmd & DCDC_OTG_ENABLE) != 0;
+	struct smb5_otg_result res = {
+		.writable = writable,
+		.desired = desired,
+		.enabled = currently_on,
+		.changed = false,
+		.ok = true,
+		.writes = 0,
+	};
+
+	if (ctx == NULL || !writable || write == NULL) {
+		return res;
+	}
+
+	if (desired && !currently_on) {
+		uint8_t next_cmd = (uint8_t)(ctx->otg_cmd | DCDC_OTG_ENABLE);
+		res.ok = write(write_ctx, SMB5_TARGET_DCDC, DCDC_OTG_COMMAND, next_cmd);
+		res.changed = true;
+		res.writes = 1;
+		res.enabled = res.ok;
+	} else if (!desired && (ctx->boost_active ||
+	    (currently_on && ctx->host_requested && !ctx->usbnet_active &&
+	    (ctx->otg_cfg & DCDC_OTG_HW_ENABLE) == 0))) {
+		uint8_t next_cmd = (uint8_t)(ctx->otg_cmd & ~DCDC_OTG_ENABLE);
+		res.ok = write(write_ctx, SMB5_TARGET_DCDC, DCDC_OTG_COMMAND, next_cmd);
+		res.changed = true;
+		res.writes = 1;
+		res.enabled = !res.ok;
+	}
+	return res;
 }
 
 #endif
