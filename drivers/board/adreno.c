@@ -3694,6 +3694,7 @@ static uint32_t gpu_timed_by[7];
 static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle before noting submission time */
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
+static bool gpu_dcvs_touched;
 static uint64_t gpu_dcvs_deadline;
 static uint64_t gpu_dcvs_busy;
 static uint64_t gpu_dcvs_peak;
@@ -3781,6 +3782,7 @@ gpu_address_span(uint64_t size)
 
 extern void HakiosGPUStart(void);
 extern void HakiosGPUArmIdle(uint64_t deadline);
+extern void HakiosGPUWakeIdle(void);
 extern void HakiosGPUStop(void);
 static void gpu_block_stop(void);
 
@@ -4199,6 +4201,15 @@ gpu_dcvs_retune(void)
 uint64_t
 hakios_gpu_dcvs_idle(void)
 {
+	if (__atomic_exchange_n(&gpu_dcvs_touched, false, __ATOMIC_ACQ_REL) && gpu_kept && gpu_dcvs && gpu_dcvs_boost_needed) {
+		gpu_dcvs_level = gpu_dcvs_ceiling();
+		gpu_dcvs_vote(gpu_dcvs_level);
+		gpu_dcvs_window_at = 0;
+		gpu_dcvs_down_windows = 0;
+		gpu_dcvs_boost_needed = false;
+		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
+		return gpu_dcvs_deadline;
+	}
 	if (!gpu_kept || !gpu_dcvs || gpu_dcvs_boost_needed) {
 		return 0;
 	}
@@ -4213,6 +4224,16 @@ hakios_gpu_dcvs_idle(void)
 	gpu_dcvs_boost_needed = true;
 	gpu_dcvs_vote(1);
 	return 0;
+}
+
+void hakios_gpu_dcvs_wake(void);
+void
+hakios_gpu_dcvs_wake(void)
+{
+	if (gpu_dcvs && gpu_dcvs_boost_needed) {
+		__atomic_store_n(&gpu_dcvs_touched, true, __ATOMIC_RELEASE);
+		HakiosGPUWakeIdle();
+	}
 }
 
 void hakios_gpu_dcvs_park_dark(void);

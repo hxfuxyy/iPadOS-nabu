@@ -51,6 +51,7 @@ void hakios_gpu_stop(void);
 void HakiosGPUStart(void);
 void HakiosGPUStop(void);
 void HakiosGPUArmIdle(uint64_t deadline);
+void HakiosGPUWakeIdle(void);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
 }
 
@@ -215,6 +216,16 @@ HakiosGPUArmIdle(uint64_t deadline)
 	}
 }
 
+void
+HakiosGPUWakeIdle(void)
+{
+	thread_call_t call = __atomic_load_n(&gGPUIdleCall, __ATOMIC_ACQUIRE);
+
+	if (call != NULL) {
+		thread_call_enter(call);
+	}
+}
+
 static void
 gpuIdle(thread_call_param_t, thread_call_param_t)
 {
@@ -249,7 +260,7 @@ static constexpr uint32_t kGPUBgBurst = 2;
 static constexpr uint32_t kGPUAppAhead = 4;
 static constexpr uint32_t kGPUPosterGapMs = 66;
 static uint64_t gGPUPosterLast;
-#define GPU_UI_ACTIVE_MS        50
+#define GPU_UI_ACTIVE_MS        100
 #define GPU_TAGS                32
 static struct {
 	int pid;
@@ -750,7 +761,7 @@ HakiosGPUStart(void)
 	gGPUFairMs = MIN(gGPUFairMs, 500u);
 	gGPULock = IOLockAlloc();
 	const uint64_t idleDeadline = hakios_gpu_dcvs_deadline();
-	if (idleDeadline != 0) gGPUIdleCall = thread_call_allocate(gpuIdle, NULL);
+	if (idleDeadline != 0) __atomic_store_n(&gGPUIdleCall, thread_call_allocate(gpuIdle, NULL), __ATOMIC_RELEASE);
 	gGPUStockCall = thread_call_allocate_with_priority(gpuStock, NULL, THREAD_CALL_PRIORITY_USER);
 	gpu = OSTypeAlloc(HakiosGPU);
 	if (gpu == NULL || provider == NULL || !gpu->init() || !gpu->attach(provider)) {
@@ -2393,8 +2404,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		fAppNext = (fAppNext + 1) % kGPUAppAhead;
 		gGPUStat.appSubmits++;
 	} else if (request->fence != 0 && fYields) {
-		gGPUBgLast = request->fence;
-		gGPUBgSinceUi++;
+		if (!fIcon) {
+			gGPUBgLast = request->fence;
+			gGPUBgSinceUi++;
+		}
 		gGPUStat.bgSubmits++;
 		if (fPoster) {
 			gGPUPosterLast = mach_absolute_time();
