@@ -1,6 +1,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <ptrauth.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* Darwin's C++ ABI returns TNodePtr through x8. The Swift indirect-result
  * convention gives the same register and leaves ownership with the caller. */
@@ -59,13 +61,59 @@ prepare_boot_node(void *context)
 	fprintf(stderr, "hakios-files: DesktopServices boot node %s\n", have_boot_node ? "ready" : "unavailable");
 }
 
+static bool
+is_local_storage_domain(id domain)
+{
+	if (domain == nil) {
+		return false;
+	}
+	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+	SEL responds = sel_registerName("respondsToSelector:");
+	SEL provider_id_sel = sel_registerName("providerID");
+	SEL identifier_sel = sel_registerName("identifier");
+	if (supports(domain, responds, provider_id_sel)) {
+		CFStringRef pid = (CFStringRef)get(domain, provider_id_sel);
+		if (pid != NULL && CFGetTypeID(pid) == CFStringGetTypeID() &&
+		    CFEqual(pid, CFSTR("com.apple.FileProvider.LocalStorage"))) {
+			return true;
+		}
+	}
+	if (supports(domain, responds, identifier_sel)) {
+		CFStringRef ident = (CFStringRef)get(domain, identifier_sel);
+		if (ident != NULL && CFGetTypeID(ident) == CFStringGetTypeID() &&
+		    (CFEqual(ident, CFSTR("com.apple.FileProvider.LocalStorage")) ||
+		    CFStringHasPrefix(ident, CFSTR("com.apple.FileProvider.LocalStorage:")))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+first_url_accessible(id urls)
+{
+	if (urls == nil || CFGetTypeID((CFTypeRef)urls) != CFArrayGetTypeID() ||
+	    CFArrayGetCount((CFArrayRef)urls) == 0) {
+		return false;
+	}
+	CFURLRef url = (CFURLRef)CFArrayGetValueAtIndex((CFArrayRef)urls, 0);
+	if (url == NULL || CFGetTypeID(url) != CFURLGetTypeID()) {
+		return false;
+	}
+	char path[1024];
+	return CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) &&
+	    access(path, R_OK | X_OK) == 0;
+}
+
 static id
 provider_storage_urls(id self, SEL selector)
 {
 	id urls = original_storage_urls(self, selector);
-	if (use_local_storage_urls && local_storage_urls != NULL &&
-	    (urls == nil || CFArrayGetCount((CFArrayRef)urls) == 0)) {
-		return (id)local_storage_urls;
+	if (local_storage_urls != NULL && (use_local_storage_urls || is_local_storage_domain(self))) {
+		if (use_local_storage_urls || !first_url_accessible(urls)) {
+			return (id)local_storage_urls;
+		}
 	}
 	return urls;
 }
@@ -77,11 +125,20 @@ prepare_local_url(void *context)
 	static const char path[] = "/private/var/mobile/Documents";
 	struct stat st;
 	struct statfs volume;
+	if (lstat(path, &st) != 0 && errno == ENOENT) {
+		(void)mkdir(path, 0755);
+	}
 	if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 501 ||
 	    statfs(path, &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0) {
 		return;
 	}
 	Class domain_cls = objc_getClass("FPProviderDomain");
+	if (domain_cls == Nil) {
+		if (dlopen("/System/Library/Frameworks/FileProvider.framework/FileProvider",
+		    RTLD_LAZY | RTLD_LOCAL) != NULL) {
+			domain_cls = objc_getClass("FPProviderDomain");
+		}
+	}
 	Method storage_urls = domain_cls != Nil ?
 	    class_getInstanceMethod(domain_cls, sel_registerName("storageURLs")) : NULL;
 	if (storage_urls == NULL) {
@@ -153,6 +210,9 @@ files_init(void)
 		return;
 	}
 	hfs_data = strcmp(volume.f_fstypename, "hfs") == 0;
+	if (hfs_data) {
+		dispatch_once_f(&local_url_once, NULL, prepare_local_url);
+	}
 
 	Class local_storage = objc_getClass("FILocalStorageNode");
 	if (local_storage == Nil) {
