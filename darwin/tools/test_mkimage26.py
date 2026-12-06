@@ -37,6 +37,28 @@ class SelectionTests(unittest.TestCase):
                 selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
         self.assertEqual(selected, set(package_files))
 
+    def test_pruned_selection_keeps_spotlight_canned_models(self):
+        base = 'System/Library/PrivateFrameworks/SpotlightResources.framework/RequiredAssets_root.bundle/AssetData'
+        kept = {
+            f'{base}/spotlightservices/spotlight_l2.mlmodelc/_B0000.DAT': 2 << 20,
+            f'{base}/spotlightservices/spotlight_l2.mlmodelc/coremldata.bin': 4096,
+            f'{base}/spotlightservices/spotlight_l3_ios.mlmodelc/weights/weight.bin': 600_000,
+            f'{base}/333/suggestions_blending.mlmodelc/_B0000.DAT': 2 << 20,
+        }
+        skipped = {
+            'System/Library/PrivateFrameworks/SpotlightResources.framework/RequiredAssets_en.bundle/AssetData/qu/U2Head.mlmodelc/coremldata.bin': 1024,
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'rootfs'
+            for rel, size in (kept | skipped).items():
+                file = root / rel
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open('wb') as out:
+                    out.truncate(size)
+            with patch.multiple(image, ROOT=str(root), I=temp, METAL=False), patch.dict(os.environ, clear=True):
+                selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
+        self.assertEqual(selected, set(kept))
+
 
 class WallpaperTests(unittest.TestCase):
     def setUp(self):

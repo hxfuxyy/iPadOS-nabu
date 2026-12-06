@@ -47,6 +47,10 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
 BLACKPEARL_PACKAGE = ('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
                       'BlackPearlAssets/assets_BLACKPEARL_SPARROW/BlackPearlModelPackage/BlackPearl.mlpackage/')
+SPOTLIGHT_MODELS = ('System/Library/PrivateFrameworks/SpotlightResources.framework/'
+                    'RequiredAssets_root.bundle/AssetData/spotlightservices/',
+                    'System/Library/PrivateFrameworks/SpotlightResources.framework/'
+                    'RequiredAssets_root.bundle/AssetData/333/suggestions_blending.mlmodelc/')
 SMALL = 4 << 20
 SKIP_EXT = ('.weights', '.weights_nonane', '.metallib', '.mov', '.pcm', '.scnz', '.espresso.net',
             '.espresso.shape', '.caf', '.m4a', '.aiff', '.mp4', '.heic', '.wav', '.art', '.scube',
@@ -110,7 +114,7 @@ def mode_bits(text):
     return mode
 
 def wanted_file(path, size):
-    if path.startswith(BLACKPEARL_PACKAGE):
+    if path.startswith(BLACKPEARL_PACKAGE) or path.startswith(SPOTLIGHT_MODELS):
         return True
     lproj = re.search(r'/([^/]+)\.lproj/', path)
     if lproj and lproj.group(1) not in KEEP_LANG:
