@@ -1906,7 +1906,7 @@ handle_array_load(struct air_ctx *c, struct air_ptr ptr, const struct air_type *
 {
    struct air_ptr p = {
       .class = ptr.class, .binding = ptr.binding, .is_image = ptr.is_image,
-      .pointee = type->elem,
+      .pointee = type && type->kind == AIR_TYPE_POINTER ? type->elem : NULL,
    };
    if (!ptr.offset || nir_src_is_const(nir_src_for_ssa(ptr.offset))) {
       uint64_t off = ptr.offset ? nir_src_as_uint(nir_src_for_ssa(ptr.offset)) : 0;
@@ -2532,6 +2532,15 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
       air_set(c, &in->base, air_val_ptr(c, p));
       return true;
    }
+   if (in->sub == AIR_CAST_INTTOPTR && dt->kind == AIR_TYPE_POINTER) {
+      struct air_val *v = air_get(c, in->operands[0]);
+      if (v && v->kind == AIR_VAL_PTR) {
+         struct air_ptr p = v->ptr;
+         p.pointee = dt->elem;
+         air_set(c, &in->base, air_val_ptr(c, p));
+         return true;
+      }
+   }
 
    nir_def *x = air_get_ssa(c, in->operands[0]);
    if (!x)
@@ -3116,20 +3125,27 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       if (p->kind != AIR_VAL_PTR)
          return air_error(c, "instruction: a load from something that is not a pointer");
       uint64_t loff;
-      if (in->base.type && in->base.type->kind == AIR_TYPE_POINTER && scratch_const_offset(p, &loff)) {
+      if (in->base.type &&
+          (in->base.type->kind == AIR_TYPE_POINTER ||
+           (in->base.type->kind == AIR_TYPE_INT && in->base.type->bits == 64)) &&
+          scratch_const_offset(p, &loff)) {
          struct hash_entry *e = c->scratch_ptrs ? _mesa_hash_table_search(c->scratch_ptrs, (void *)(uintptr_t)(loff + 1)) : NULL;
          struct scratch_ptr *sp = e ? e->data : NULL;
-         if (!sp)
+         if (sp) {
+            if (sp->stores > 1 && sp->block != in->parent)
+               return air_error(c, "instruction: a load of a pointer from a local at byte %u, stored "
+                                   "%u times: which one it reads depends on the path", (unsigned)loff, sp->stores);
+            air_set(c, &in->base, sp->val);
+            return true;
+         }
+         if (in->base.type->kind == AIR_TYPE_POINTER)
             return air_error(c, "instruction: a load of a pointer from a local at byte %u, where "
                                 "no pointer was stored", (unsigned)loff);
-         if (sp->stores > 1 && sp->block != in->parent)
-            return air_error(c, "instruction: a load of a pointer from a local at byte %u, stored "
-                                "%u times: which one it reads depends on the path", (unsigned)loff, sp->stores);
-         air_set(c, &in->base, sp->val);
-         return true;
       }
       if ((p->ptr.class == AIR_PTR_TEXTURE || p->ptr.class == AIR_PTR_SAMPLER) &&
-          p->ptr.handles && in->base.type->kind == AIR_TYPE_POINTER) {
+          p->ptr.handles && in->base.type &&
+          (in->base.type->kind == AIR_TYPE_POINTER ||
+           (in->base.type->kind == AIR_TYPE_INT && in->base.type->bits == 64))) {
          struct air_val *res = handle_array_load(c, p->ptr, in->base.type);
          if (!res)
             return false;
