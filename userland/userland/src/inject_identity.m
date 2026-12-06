@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
+#include <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,6 +15,72 @@ static BOOL is_nabu;
 static NSString *about_serial;
 static NSString *const product_name = @"Xiaomi Pad 5";
 static NSString *const model_number = @"nabu";
+static void (*original_set_value_for_key)(id, SEL, id, NSString *);
+
+static NSString *display_device_name(void);
+
+static NSString *
+about_device_name(id self __attribute__((unused)), SEL selector __attribute__((unused)),
+    id specifier __attribute__((unused)))
+{
+	return display_device_name();
+}
+
+static NSString *
+about_model_name(id self __attribute__((unused)), SEL selector __attribute__((unused)))
+{
+	return product_name;
+}
+
+static NSString *
+about_model_number(id self __attribute__((unused)), SEL selector __attribute__((unused)))
+{
+	return model_number;
+}
+
+static void
+about_set_value_for_key(id self, SEL selector, id value, NSString *key)
+{
+	if ([key isEqualToString:@"SerialNumber"]) {
+		value = about_serial ?: @"";
+	}
+	original_set_value_for_key(self, selector, value, key);
+}
+
+static void
+replace_method(Class cls, SEL selector, IMP implementation)
+{
+	Method method = class_getInstanceMethod(cls, selector);
+	if (method != NULL) {
+		method_setImplementation(method, implementation);
+	}
+}
+
+static void
+install_about_hooks(void)
+{
+	if (dlopen("/System/Library/PrivateFrameworks/Settings/GeneralSettingsUI.framework/GeneralSettingsUI",
+	    RTLD_LAZY | RTLD_LOCAL) == NULL) {
+		return;
+	}
+	Class about_data_source = objc_getClass("PSGAboutDataSource");
+	if (about_data_source != Nil) {
+		replace_method(about_data_source, sel_registerName("deviceName:"), (IMP)about_device_name);
+		replace_method(about_data_source, sel_registerName("_modelNameString"), (IMP)about_model_name);
+		replace_method(about_data_source, sel_registerName("_modelRegionString"), (IMP)about_model_number);
+		replace_method(about_data_source, sel_registerName("_regulatoryModelNumberString"), (IMP)about_model_number);
+		Method set_value = class_getInstanceMethod(about_data_source,
+		    sel_registerName("_setValue:forSpecifierWithKey:"));
+		if (set_value != NULL) {
+			original_set_value_for_key = (void *)method_getImplementation(set_value);
+			method_setImplementation(set_value, (IMP)about_set_value_for_key);
+		}
+	}
+	Class device_name_editor = objc_getClass("PSGDeviceNameEditingController");
+	if (device_name_editor != Nil) {
+		replace_method(device_name_editor, sel_registerName("deviceName:"), (IMP)about_device_name);
+	}
+}
 
 static NSString *
 copy_tree_string(io_registry_entry_t entry, CFStringRef key)
@@ -46,6 +113,7 @@ load_identity(void)
 			if (is_nabu) {
 				about_serial = copy_tree_string(chosen, CFSTR("hakios,about-serial"));
 				hakios_storage_init();
+				install_about_hooks();
 			}
 			IOObjectRelease(chosen);
 		}
@@ -110,7 +178,8 @@ display_answer(CFStringRef key, CFDictionaryRef options)
 		return CFBridgingRetain(about_serial ?: @"");
 	}
 	CFTypeRef answer = MGCopyAnswer(key, options);
-	if (CFEqual(key, CFSTR("ArtworkTraits")) && answer && CFGetTypeID(answer) == CFDictionaryGetTypeID()) {
+	if ((CFEqual(key, CFSTR("ArtworkTraits")) || CFEqual(key, CFSTR("oPeik/9e8lQWMszEjbPzng"))) &&
+	    answer && CFGetTypeID(answer) == CFDictionaryGetTypeID()) {
 		CFMutableDictionaryRef traits = CFDictionaryCreateMutableCopy(NULL, 0, answer);
 		if (traits) {
 			CFDictionarySetValue(traits, CFSTR("ArtworkDeviceProductDescription"), (__bridge CFStringRef)product_name);
