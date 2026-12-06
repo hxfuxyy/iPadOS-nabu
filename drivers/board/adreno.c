@@ -3670,7 +3670,7 @@ static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
-#define GPU_DCVS_IDLE_MS        3000
+#define GPU_DCVS_IDLE_MS        8000
 
 static uint32_t gpu_recoveries;
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */
@@ -3752,6 +3752,7 @@ gpu_address_span(uint64_t size)
 
 extern void HakiosGPUStart(void);
 extern void HakiosGPUArmIdle(uint64_t deadline);
+extern void HakiosGPUWakeIdle(void);
 extern void HakiosGPUStop(void);
 static void gpu_block_stop(void);
 
@@ -4112,8 +4113,14 @@ gpu_dcvs_vote(uint32_t level)
 uint64_t
 hakios_gpu_dcvs_idle(void)
 {
-	if (!gpu_kept || !gpu_dcvs || gpu_dcvs_boost_needed) {
+	if (!gpu_kept || !gpu_dcvs) {
 		return 0;
+	}
+	if (gpu_dcvs_boost_needed) {
+		gpu_dcvs_vote(core_level);
+		__atomic_store_n(&gpu_dcvs_boost_needed, false, __ATOMIC_RELEASE);
+		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
+		return gpu_dcvs_deadline;
 	}
 	if (mach_absolute_time() < gpu_dcvs_deadline) {
 		return gpu_dcvs_deadline;
@@ -4123,9 +4130,19 @@ hakios_gpu_dcvs_idle(void)
 		return gpu_dcvs_deadline;
 	}
 
-	gpu_dcvs_boost_needed = true;
 	gpu_dcvs_vote(1);
+	if (gpu_dcvs) {
+		__atomic_store_n(&gpu_dcvs_boost_needed, true, __ATOMIC_RELEASE);
+	}
 	return 0;
+}
+
+void
+hakios_gpu_dcvs_wake(void)
+{
+	if (__atomic_load_n(&gpu_dcvs_boost_needed, __ATOMIC_ACQUIRE)) {
+		HakiosGPUWakeIdle();
+	}
 }
 
 uint64_t
@@ -4168,7 +4185,7 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	}
 	if (gpu_dcvs_boost_needed) {
 		gpu_dcvs_vote(core_level);
-		gpu_dcvs_boost_needed = false;
+		__atomic_store_n(&gpu_dcvs_boost_needed, false, __ATOMIC_RELEASE);
 	}
 	if (gpu_dcvs) {
 		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);

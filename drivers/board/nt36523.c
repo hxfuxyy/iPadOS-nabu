@@ -380,12 +380,28 @@ nt_release(void)
     }
 }
 
+#ifdef HAKIOS_MMIO_TEST
+void hakios_touch_activity(void) __attribute__((weak));
+#else
+void hakios_touch_activity(void);
+#endif
+
+static void
+nt_touch_activity(void)
+{
+#ifdef HAKIOS_MMIO_TEST
+    if (hakios_touch_activity == NULL) { return; }
+#endif
+    hakios_touch_activity();
+}
+
 /* A valid frame supplies the whole active set. Corrupt frames leave the previous set untouched. */
 static bool
 nt_report(const uint8_t *d)
 {
     uint8_t sum = 0;
     uint16_t active = 0;
+    bool boosted = false;
     for (unsigned i = 0; i < 65; i++) { sum += d[i]; }
     if (sum) { return false; }
     for (unsigned i = 0; i < 10; i++) {
@@ -401,13 +417,19 @@ nt_report(const uint8_t *d)
         y = y * 65535 / max_y;
         if (flip & 1) { x = 65535 - x; }
         if (flip & 2) { y = 65535 - y; }
-        if (!contact[id].down) { hakios_touch_post(HAKIOS_TOUCH_DOWN, id, x, y); }
-        else if (contact[id].x != x || contact[id].y != y) { hakios_touch_post(HAKIOS_TOUCH_MOVE, id, x, y); }
+        if (!contact[id].down) {
+            if (!boosted) { nt_touch_activity(); boosted = true; }
+            hakios_touch_post(HAKIOS_TOUCH_DOWN, id, x, y);
+        } else if (contact[id].x != x || contact[id].y != y) {
+            if (!boosted) { nt_touch_activity(); boosted = true; }
+            hakios_touch_post(HAKIOS_TOUCH_MOVE, id, x, y);
+        }
         contact[id].down = true;
         contact[id].x = x; contact[id].y = y;
     }
     for (unsigned i = 0; i < 10; i++) {
         if (contact[i].down && !(active & (1u << i))) {
+            if (!boosted) { nt_touch_activity(); boosted = true; }
             hakios_touch_post(HAKIOS_TOUCH_UP, i, contact[i].x, contact[i].y);
             contact[i].down = false;
         }

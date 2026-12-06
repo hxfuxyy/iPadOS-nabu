@@ -48,6 +48,7 @@ void hakios_gpu_stop(void);
 void HakiosGPUStart(void);
 void HakiosGPUStop(void);
 void HakiosGPUArmIdle(uint64_t deadline);
+void HakiosGPUWakeIdle(void);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
 }
 
@@ -218,6 +219,16 @@ HakiosGPUArmIdle(uint64_t deadline)
 {
 	if (gGPUIdleCall != NULL && deadline != 0) {
 		thread_call_enter_delayed(gGPUIdleCall, deadline);
+	}
+}
+
+void
+HakiosGPUWakeIdle(void)
+{
+	thread_call_t call = __atomic_load_n(&gGPUIdleCall, __ATOMIC_ACQUIRE);
+
+	if (call != NULL) {
+		thread_call_enter(call);
 	}
 }
 
@@ -698,7 +709,7 @@ HakiosGPUStart(void)
 	gGPUFairMs = MIN(gGPUFairMs, 500u);
 	gGPULock = IOLockAlloc();
 	const uint64_t idleDeadline = hakios_gpu_dcvs_deadline();
-	if (idleDeadline != 0) gGPUIdleCall = thread_call_allocate(gpuIdle, NULL);
+	if (idleDeadline != 0) __atomic_store_n(&gGPUIdleCall, thread_call_allocate(gpuIdle, NULL), __ATOMIC_RELEASE);
 	gGPUStockCall = thread_call_allocate_with_priority(gpuStock, NULL, THREAD_CALL_PRIORITY_USER);
 	gpu = OSTypeAlloc(HakiosGPU);
 	if (gpu == NULL || provider == NULL || !gpu->init() || !gpu->attach(provider)) {

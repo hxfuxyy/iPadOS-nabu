@@ -1,4 +1,5 @@
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -450,15 +451,51 @@ extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_core
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #ifdef HAKIOS_MMIO_TEST
 uint64_t hakios_gpu_ui_last(void) __attribute__((weak));
+void hakios_gpu_dcvs_wake(void) __attribute__((weak));
 #else
 uint64_t hakios_gpu_ui_last(void);
+void hakios_gpu_dcvs_wake(void);
 #endif
+
+static uint64_t touch_ui_last;
+static uint64_t park_ui_window;
+static int park_poke_event;
+static uint32_t park_pokes;
+
+static uint64_t
+cpufreq_touch_last(void)
+{
+	return __atomic_load_n(&touch_ui_last, __ATOMIC_RELAXED);
+}
+
+void
+hakios_touch_activity(void)
+{
+	uint64_t now = mach_absolute_time();
+	uint64_t prev = __atomic_exchange_n(&touch_ui_last, now, __ATOMIC_RELAXED);
+	uint64_t win = __atomic_load_n(&park_ui_window, __ATOMIC_RELAXED);
+
+	if (win != 0 && (prev == 0 || now < prev || now - prev >= win / 2)) {
+		__atomic_fetch_add(&park_pokes, 1, __ATOMIC_RELEASE);
+		thread_wakeup(&park_poke_event);
+	}
+#ifdef HAKIOS_MMIO_TEST
+	if (hakios_gpu_dcvs_wake != NULL) {
+		hakios_gpu_dcvs_wake();
+	}
+#else
+	hakios_gpu_dcvs_wake();
+#endif
+}
 
 static bool
 park_ui_active(uint64_t now, uint64_t window)
 {
-	uint64_t last;
+	uint64_t last = cpufreq_touch_last();
 
+	if (last != 0 && (now < last || now - last < window)) {
+		return true;
+	}
 #ifdef HAKIOS_MMIO_TEST
 	if (hakios_gpu_ui_last == NULL) {
 		return false;
@@ -709,14 +746,16 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 	}
 	nanoseconds_to_absolutetime(10 * NSEC_PER_SEC, &ten);
 	nanoseconds_to_absolutetime(PARK_UI_MS * NSEC_PER_MSEC, &ui_window);
+	__atomic_store_n(&park_ui_window, ui_window, __ATOMIC_RELEASE);
 	parked = parking;
 	if (parking) {
 		sched_perfcontrol_update_recommended_cores(big);
 		park_stat.parks++;
 		printf("cpufreq: small cores %#x parked while the big ones (%#x) have room (park_small=0: not)\n", all & ~big, big);
 	}
+	uint32_t seen = __atomic_load_n(&park_pokes, __ATOMIC_ACQUIRE);
 	for (;;) {
-		uint64_t now, least = 100;
+		uint64_t now, dt, least = 100;
 		uint32_t busy_of[32] = { 0 };
 
 		if (hakios_display_dark()) {
@@ -728,20 +767,28 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
 				ml_cpu_idle_time((int)i, &idle_before[i]);
 			}
+			seen = __atomic_load_n(&park_pokes, __ATOMIC_ACQUIRE);
 		}
-		delay_for_interval(PARK_MS, NSEC_PER_MSEC);
+		assert_wait_timeout(&park_poke_event, THREAD_UNINT, PARK_MS, NSEC_PER_MSEC);
+		if (__atomic_load_n(&park_pokes, __ATOMIC_ACQUIRE) != seen) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		} else {
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+		seen = __atomic_load_n(&park_pokes, __ATOMIC_ACQUIRE);
 		now = mach_absolute_time();
+		dt = now > then ? now - then : 1;
 		for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
 			uint64_t idle = 0, busy;
 
 			if (!ml_cpu_idle_time((int)i, &idle)) {
 				continue;
 			}
-			busy = (now - then) > (idle - idle_before[i]) ? (now - then) - (idle - idle_before[i]) : 0;
+			busy = dt > (idle - idle_before[i]) ? dt - (idle - idle_before[i]) : 0;
 			idle_before[i] = idle;
-			busy_of[i] = (uint32_t)MIN(100, 100 * busy / (now - then));
+			busy_of[i] = (uint32_t)MIN(100, 100 * busy / dt);
 			if ((big >> i) & 1) {
-				least = MIN(least, 100 * busy / (now - then));
+				least = MIN(least, 100 * busy / dt);
 			}
 		}
 		then = now;
