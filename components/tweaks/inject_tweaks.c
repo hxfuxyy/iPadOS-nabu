@@ -492,7 +492,8 @@ static bool
 rootless_app_url(CFURLRef url, const char *root)
 {
 	char path[PATH_MAX], resolved[PATH_MAX];
-	if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
+	if (!root || !root[0] || !url ||
+	    !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
 	    !realpath(path, resolved)) {
 		return false;
 	}
@@ -502,6 +503,30 @@ rootless_app_url(CFURLRef url, const char *root)
 	}
 	*name = '\0';
 	return strcmp(resolved, root) == 0;
+}
+
+static const struct {
+	const char *path;
+	const char *bid;
+} bundled_jb_apps[] = {
+	{ "/Applications/Sileo.app", "org.coolstar.SileoStore" },
+	{ "/Applications/TrollStore.app", "com.opa334.TrollStore" },
+};
+
+static bool
+bundled_jb_app_url(CFURLRef url)
+{
+	char path[PATH_MAX], resolved[PATH_MAX], target[PATH_MAX];
+	if (!url || !CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) ||
+	    !realpath(path, resolved)) {
+		return false;
+	}
+	for (unsigned i = 0; i < sizeof(bundled_jb_apps) / sizeof(bundled_jb_apps[0]); i++) {
+		if (realpath(bundled_jb_apps[i].path, target) && strcmp(resolved, target) == 0) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool
@@ -525,8 +550,9 @@ load_application_proxy(id info, SEL cmd, id proxy)
 	    flag(proxy, sel_registerName("isInstalled")) &&
 	    !flag(proxy, sel_registerName("isPlaceholder"))) {
 		CFURLRef url = (CFURLRef)get(proxy, sel_registerName("bundleURL"));
-		char root[PATH_MAX];
-		if (realpath("/var/jb/Applications", root) && rootless_app_url(url, root)) {
+		char root[PATH_MAX] = "";
+		(void)realpath("/var/jb/Applications", root);
+		if (rootless_app_url(url, root) || bundled_jb_app_url(url)) {
 			SEL app_tags = sel_registerName("appTags");
 			SEL app_record = sel_registerName("correspondingApplicationRecord");
 			CFArrayRef tags = NULL;
@@ -565,11 +591,25 @@ install_rootless_visibility_hook(void)
 	class_replaceMethod(info, load, (IMP)load_application_proxy, method_getTypeEncoding(method));
 }
 
+static bool
+array_has_bundle_id(CFArrayRef array, CFStringRef bid, SEL bundle_id)
+{
+	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+	for (CFIndex i = 0, count = CFArrayGetCount(array); i < count; i++) {
+		id item = (id)CFArrayGetValueAtIndex(array, i);
+		CFTypeRef item_bid = (CFTypeRef)get(item, bundle_id);
+		if (item_bid && CFEqual(item_bid, bid)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void
 refresh_rootless_apps(void *retry)
 {
-	char root[PATH_MAX];
-	if (!realpath("/var/jb/Applications", root)) return;
+	char root[PATH_MAX] = "";
+	(void)realpath("/var/jb/Applications", root);
 
 	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 	id (*lookup)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
@@ -618,6 +658,8 @@ refresh_rootless_apps(void *retry)
 	CFStringRef newterm_id = CFSTR("ws.hbang.Terminal");
 	Class proxy_class = objc_getClass("LSApplicationProxy");
 	SEL proxy_for_identifier = sel_registerName("applicationProxyForIdentifier:placeholder:");
+	SEL proxy_for_url = sel_registerName("applicationProxyForBundleURL:");
+	SEL register_app = sel_registerName("registerApplication:");
 	id newterm = supports((id)proxy_class, responds, proxy_for_identifier) ?
 	    proxy_for_id((id)proxy_class, proxy_for_identifier, (id)newterm_id, false) : nil;
 	if (!newterm && access("/var/jb/Applications/NewTerm.app", F_OK) == 0) {
@@ -666,7 +708,8 @@ refresh_rootless_apps(void *retry)
 		bool is_newterm = CFEqual((CFTypeRef)bid, newterm_id);
 		if (is_newterm && checked_newterm) continue;
 
-		if (!rootless_app_url((CFURLRef)get(app, bundle_url), root)) continue;
+		CFURLRef url = (CFURLRef)get(app, bundle_url);
+		if (!rootless_app_url(url, root) && !bundled_jb_app_url(url)) continue;
 
 		id controller_app = lookup(controller, known_app, bid);
 		bool have_icon = can_check_icon && lookup(model, app_icon, bid) != nil;
@@ -701,14 +744,71 @@ refresh_rootless_apps(void *retry)
 			if (is_newterm) say("hakios: tweaks: SpringBoard cannot read executable mode for ws.hbang.Terminal\n");
 			continue;
 		}
-		CFArrayAppendValue(ready, app);
+		if (!array_has_bundle_id(ready, (CFStringRef)bid, bundle_id)) {
+			CFArrayAppendValue(ready, app);
+		}
 	}
+
+	bool retry_needed = !can_check_icon;
+	for (unsigned k = 0; k < sizeof(bundled_jb_apps) / sizeof(bundled_jb_apps[0]); k++) {
+		if (access(bundled_jb_apps[k].path, F_OK) != 0) continue;
+		CFStringRef bid = CFStringCreateWithCString(NULL, bundled_jb_apps[k].bid, kCFStringEncodingUTF8);
+		if (!bid) continue;
+		if (array_has_bundle_id(ready, bid, bundle_id)) {
+			CFRelease(bid);
+			continue;
+		}
+		id controller_app = lookup(controller, known_app, (id)bid);
+		bool have_icon = can_check_icon && lookup(model, app_icon, (id)bid) != nil;
+		if (controller_app && (!can_check_icon || have_icon)) {
+			CFRelease(bid);
+			continue;
+		}
+		id app = supports((id)proxy_class, responds, proxy_for_identifier) ?
+		    proxy_for_id((id)proxy_class, proxy_for_identifier, (id)bid, false) : nil;
+		bool app_installed = app && flag(app, installed);
+		bool app_placeholder = app && flag(app, placeholder);
+		int registered = -1;
+		if (!app_installed || app_placeholder) {
+			CFURLRef app_url = CFURLCreateFromFileSystemRepresentation(NULL,
+			    (const UInt8 *)bundled_jb_apps[k].path, (CFIndex)strlen(bundled_jb_apps[k].path), true);
+			if (app_url) {
+				if (supports(workspace, responds, register_app)) {
+					registered = flag_for_id(workspace, register_app, (id)app_url) ? 1 : 0;
+				}
+				if (supports((id)proxy_class, responds, proxy_for_identifier)) {
+					app = proxy_for_id((id)proxy_class, proxy_for_identifier, (id)bid, false);
+				}
+				if ((!app || !flag(app, installed)) && supports((id)proxy_class, responds, proxy_for_url)) {
+					app = lookup((id)proxy_class, proxy_for_url, (id)app_url);
+				}
+				CFRelease(app_url);
+			}
+			app_installed = app && flag(app, installed);
+			app_placeholder = app && flag(app, placeholder);
+		}
+		say("hakios: tweaks: SpringBoard %s register=%d installed=%d placeholder=%d application=%d icon=%d\n",
+		    bundled_jb_apps[k].bid, registered, app_installed, app_placeholder,
+		    controller_app != nil, can_check_icon ? (int)have_icon : -1);
+		if (app_installed && !app_placeholder) {
+			CFArrayAppendValue(ready, app);
+		} else {
+			retry_needed = true;
+		}
+		CFRelease(bid);
+	}
+
 	CFIndex count = CFArrayGetCount(ready);
 	if (count) {
 		((void (*)(id, SEL, id))objc_msgSend)(library, did_install, (id)ready);
 		say("hakios: tweaks: notified SpringBoard of %ld rootless app(s)\n", (long)count);
 	}
 	CFRelease(ready);
+	if (retry_needed && !retry) {
+		static int delayed_icon;
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC),
+		    dispatch_get_main_queue(), &delayed_icon, refresh_rootless_apps);
+	}
 }
 
 static void
