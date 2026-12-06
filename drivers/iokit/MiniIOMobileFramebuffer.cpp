@@ -78,7 +78,7 @@ enum {
 #define SWAP_DEST(layer)        (0xc4 + 16 * (layer))
 #define SWAP_LAYERS_SET         0x104
 #define SWAP_LAYERS_CLEARED     0x108
-#define SWAP26_SIZE             0x588
+#define SWAP26_SIZE             0x514
 #define SWAP26_SHIFT            0x48
 #define SWAP_LAYERS             4
 
