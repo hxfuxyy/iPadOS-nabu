@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -26,6 +27,7 @@ extern void objc_release(id);
 static id (*original_shared_node)(id, SEL, id, id);
 static id (*original_storage_urls)(id, SEL);
 static bool (*original_transient_urls)(id, SEL);
+static id (*original_fpd_volume_init)(id, SEL, const struct statfs *, unsigned int, id);
 static uintptr_t desktop_base;
 static dispatch_once_t boot_once;
 static dispatch_once_t local_url_once;
@@ -241,6 +243,41 @@ desktop_services_base(IMP shared_node)
 	return base;
 }
 
+static id
+fpd_volume_init(id self, SEL selector, const struct statfs *sfs, unsigned int role, id volume_manager)
+{
+	if (sfs != NULL && strcmp(sfs->f_mntonname, "/private/var") == 0 &&
+	    (strcmp(sfs->f_fstypename, "hfs") == 0 || strcmp(sfs->f_fstypename, "ramfs") == 0)) {
+		struct statfs patched = *sfs;
+		strlcpy(patched.f_fstypename, "apfs", sizeof(patched.f_fstypename));
+		patched.f_flags |= MNT_LOCAL;
+		patched.f_flags &= ~(uint32_t)(MNT_RDONLY | MNT_QUARANTINE);
+		return original_fpd_volume_init(self, selector, &patched, role, volume_manager);
+	}
+	return original_fpd_volume_init(self, selector, sfs, role, volume_manager);
+}
+
+static void
+install_fpd_volume_hook(void)
+{
+	Class volume_cls = objc_getClass("FPDVolume");
+	if (volume_cls == Nil) {
+		if (dlopen("/System/Library/PrivateFrameworks/FileProviderDaemon.framework/FileProviderDaemon",
+		    RTLD_LAZY | RTLD_LOCAL) != NULL) {
+			volume_cls = objc_getClass("FPDVolume");
+		}
+	}
+	Method init_m = volume_cls != Nil ?
+	    class_getInstanceMethod(volume_cls, sel_registerName("initWithStatFS:knownRole:volumeManager:")) : NULL;
+	if (init_m == NULL) {
+		log_msg("hakios-files: FPDVolume initWithStatFS unavailable\n");
+		return;
+	}
+	original_fpd_volume_init = (id (*)(id, SEL, const struct statfs *, unsigned int, id))method_getImplementation(init_m);
+	method_setImplementation(init_m, (IMP)fpd_volume_init);
+	log_msg("hakios-files: enabled FPDVolume fallback for /private/var\n");
+}
+
 __attribute__((constructor))
 static void
 files_init(void)
@@ -248,6 +285,11 @@ files_init(void)
 	struct statfs volume;
 	if (statfs("/private/var", &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0 ||
 	    (strcmp(volume.f_fstypename, "ramfs") != 0 && strcmp(volume.f_fstypename, "hfs") != 0)) {
+		return;
+	}
+	const char *prog = getprogname();
+	if (prog != NULL && strcmp(prog, "fileproviderd") == 0) {
+		install_fpd_volume_hook();
 		return;
 	}
 	dispatch_once_f(&local_url_once, NULL, prepare_local_url);

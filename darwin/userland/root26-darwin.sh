@@ -129,7 +129,7 @@ if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
-	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service fileproviderd" >> "$T/etc/inject.conf"
 fi
 [ -z "${INJECT_MORE:-}" ] || echo "$INJECT_MORE" >> $T/etc/inject.conf
 [ -z "${LAYERS:-}" ] || echo "/hakios/lib/libhakios-layers.dylib $LAYERS" >> $T/etc/inject.conf
