@@ -330,6 +330,9 @@ enum { IPAD_VIDEO_FORMAT = 2 };
 #define NABU_PREVIEW_HEIGHT 1600
 #define NABU_VIDEO_WIDTH 1920
 #define NABU_VIDEO_HEIGHT 1080
+#define NABU_FRONT_SCALER_WIDTH 1920
+#define NABU_FRONT_SCALER_HEIGHT 1232
+#define NABU_FULL_PREVIEW_PIXELS (1648 * 1236)
 #define NABU_STILL_WIDTH 2080
 #define NABU_STILL_HEIGHT 1560
 #define NABU_VCM_MAX    608
@@ -356,7 +359,7 @@ output_info(int width, int height, int width_alignment)
 }
 
 static CFDictionaryRef
-format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ipad_video)
+format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ipad_video, bool nabu_front)
 {
 	CFMutableDictionaryRef f = (CFMutableDictionaryRef)new_dict(), outputs = (CFMutableDictionaryRef)new_dict();
 	CMVideoFormatDescriptionRef fd = NULL;
@@ -390,9 +393,17 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 		if (scaler_height > NABU_VIDEO_HEIGHT) {
 			scaler_height = NABU_VIDEO_HEIGHT;
 		}
+	} else if (nabu_front) {
+		if (scaler_width > NABU_FRONT_SCALER_WIDTH) {
+			scaler_width = NABU_FRONT_SCALER_WIDTH;
+		}
+		if (scaler_height > NABU_FRONT_SCALER_HEIGHT) {
+			scaler_height = NABU_FRONT_SCALER_HEIGHT;
+		}
 	}
 #else
 	(void)ipad_video;
+	(void)nabu_front;
 #endif
 
 	CMVideoFormatDescriptionCreate(NULL, PF_420F, sensor_width, sensor_height, NULL, &fd);
@@ -1320,8 +1331,8 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 #if defined(HAKIOS_CAMERA_IPAD9)
 	bool photo_preview = out == &s->out[0] && s->out[2].enabled;
 
-	job.full_bayer = pf != PF_BGRA;
 	job.preview = !still && (video_mode || photo_preview) && pf != PF_BGRA &&
+	    (uint64_t)width * height > (uint64_t)NABU_FULL_PREVIEW_PIXELS &&
 	    isp_preview_nv12_supported(width, height);
 #else
 	(void)video_mode;
@@ -2214,7 +2225,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 #else
 		bool ipad_video = false;
 #endif
-		f[n] = format(&camera->formats[n], false, camera->fov, nabu_rear && n == 0, ipad_video);
+		f[n] = format(&camera->formats[n], false, camera->fov, nabu_rear && n == 0, ipad_video, camera->front);
 	}
 	s->formats = CFArrayCreate(NULL, (const void **)f, n, &kCFTypeArrayCallBacks);
 	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));

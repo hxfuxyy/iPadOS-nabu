@@ -908,6 +908,16 @@ set_crop_mode(id self, SEL sel, int mode)
 	if (mode == 1) {
 		SEL rotate = sel_registerName("setRotationDegrees:");
 		int rot = __atomic_load_n(&stitcher_rotation, __ATOMIC_RELAXED);
+#if defined(HAKIOS_CAMERA_IPAD9)
+		if (rot < 0) {
+			SEL get_rot = sel_registerName("rotationDegrees");
+			Method m = class_getInstanceMethod(object_getClass(self), get_rot);
+			int current = types_are(m, "i@:") ? ((int (*)(id, SEL))objc_msgSend)(self, get_rot) : -1;
+
+			say("hakios: cameracaptured: the Preview Scaler keeps its rotation (%d degrees)\n", current);
+			return;
+		}
+#endif
 		int degrees = rot >= 0 ? rot : 90;
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
