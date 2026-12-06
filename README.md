@@ -6,8 +6,8 @@
 
 <p>
   <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/hxfuxyy/iPadOS-nabu?style=flat-square&amp;label=Release&amp;color=24292f"></a>
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=main&amp;style=flat-square&amp;label=CI"></a>
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=main&amp;style=flat-square&amp;label=APK"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=27.2&amp;style=flat-square&amp;label=CI"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=27.2&amp;style=flat-square&amp;label=APK"></a>
   <a href="https://t.me/ipadosnabu"><img alt="Telegram Community" src="https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
   <a href="NOTICE.md"><img alt="License" src="https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square"></a>
 </p>

@@ -8,7 +8,7 @@ on:
         required: false
         default: latest
   push:
-    branches: [main]
+    branches: [27.2, 18.6.2]
     paths:
       - tools/android/hakios-installer/**
       - .github/workflows/build-apk.yml
