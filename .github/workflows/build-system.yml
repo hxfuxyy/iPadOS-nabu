@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       wallpaper:
-        description: Wallpaper selection (yellow, green, orange, red, purple, blue, black, default, os)
+        description: Wallpaper selection (yellow, green, orange, red, purple, blue, black, default)
         required: false
-        default: os
+        default: blue
       bootstrap:
         description: Include Procursus, Sileo, ElleKit and TrollStore
         type: boolean
@@ -173,8 +173,8 @@ jobs:
           mkdir -p "$IOS/dyld-strip"
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
-            E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
-            55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
+            9061F63CF690C59C047E0C9D6CF9BE6482C0813C4C27DFF4D713A10C958925D9 \
+            DE80753B2554E8C0007F08E271CC31EF65A776052E6E2A09B63BF3AA99AF52C5
       - name: Build APFS images
         env:
           XNU_CLANG_DIR: /usr/lib/llvm-23/bin
@@ -187,7 +187,7 @@ jobs:
             printf '%s  %s\n' 144dc741d1b74d582c861e6ed504ddced3745724e216e3de79ab7d37b27d0551 "$archive" | sha256sum -c --quiet
             bash components/tweaks/tools/build-trollinstall.sh
           fi
-          BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
+          BUILD=22G100 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
           python3 - "$IOS/obj" <<'PY'
           import struct
           import sys
@@ -204,11 +204,11 @@ jobs:
           bash darwin/userland/metal.sh
           bash darwin/userland/root26-darwin.sh
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system27-ipad.apfs"
-          test -s "$NABU_OUTPUT/system27-ipad.apfs"
+            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system18-ipad.apfs"
+          test -s "$NABU_OUTPUT/system18-ipad.apfs"
           if [ "$JB" = 1 ]; then
             for path in /Applications/Sileo.app/Info.plist /Applications/TrollStore.app/TrollStore /jb/usr/lib/libellekit.dylib; do
-              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system27-ipad.apfs" "$path"
+              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system18-ipad.apfs" "$path"
             done
           fi
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
@@ -233,14 +233,14 @@ jobs:
               --boot-arg venus=2 \
               -o "$NABU_OUTPUT/hakios.img"
           fi
-          zstd -T0 -3 --rm "$NABU_OUTPUT/system27-ipad.apfs" -o "$NABU_OUTPUT/system27-ipad.apfs.zst"
-          if [ "$(stat -c %s "$NABU_OUTPUT/system27-ipad.apfs.zst")" -gt 2000000000 ]; then
-            split -b 1900M -d -a 2 "$NABU_OUTPUT/system27-ipad.apfs.zst" "$NABU_OUTPUT/system27-ipad.apfs.zst.part"
-            rm -f "$NABU_OUTPUT/system27-ipad.apfs.zst"
+          zstd -T0 -3 --rm "$NABU_OUTPUT/system18-ipad.apfs" -o "$NABU_OUTPUT/system18-ipad.apfs.zst"
+          if [ "$(stat -c %s "$NABU_OUTPUT/system18-ipad.apfs.zst")" -gt 2000000000 ]; then
+            split -b 1900M -d -a 2 "$NABU_OUTPUT/system18-ipad.apfs.zst" "$NABU_OUTPUT/system18-ipad.apfs.zst.part"
+            rm -f "$NABU_OUTPUT/system18-ipad.apfs.zst"
           fi
           (
             cd "$NABU_OUTPUT"
-            sha256sum system27-ipad.apfs.zst* > SHA256SUMS.txt
+            sha256sum system18-ipad.apfs.zst* > SHA256SUMS.txt
             for asset in root26-dsu.apfs hakios.img; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt

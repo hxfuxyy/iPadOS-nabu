@@ -14,3 +14,5 @@
 0006-bsd-process.patch          bsd/kern/ bsd/dev/arm/ bsd/sys/spawn_internal.h
 
 0007-vfs.patch                  bsd/vfs/ bsd/miscfs/ bsd/dev/memdev.c bsd/sys/disk_private.h
+
+0008-skywalk.patch              bsd/skywalk/

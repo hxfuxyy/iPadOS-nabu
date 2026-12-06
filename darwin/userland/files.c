@@ -21,18 +21,21 @@ extern int __cxa_guard_acquire(uint64_t *);
 extern void __cxa_guard_release(uint64_t *);
 extern void objc_release(id);
 
-static id (*original_shared_node)(id, SEL, id);
+static id (*original_shared_node)(id, SEL, id, id);
+static id (*original_storage_urls)(id, SEL);
 static uintptr_t desktop_base;
 static dispatch_once_t boot_once;
 static dispatch_once_t local_url_once;
+static CFArrayRef local_storage_urls;
+static _Thread_local bool use_local_storage_urls;
 static bool have_boot_node;
 static bool hfs_data;
 
 static void
 seed_boot_url(uintptr_t base)
 {
-	uint64_t *url_guard = (uint64_t *)(base + 0x609b5858);
-	CFURLRef *boot_url = (CFURLRef *)(base + 0x609b56a0);
+	uint64_t *url_guard = (uint64_t *)(base + 0x1b4ebab0);
+	CFURLRef *boot_url = (CFURLRef *)(base + 0x199ada60);
 
 	CFURLRef root = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)"/", 1, true);
 	if (root != NULL && __cxa_guard_acquire(url_guard)) {
@@ -47,7 +50,7 @@ static void
 prepare_boot_node(void *context)
 {
 	uintptr_t base = (uintptr_t)context;
-	copy_boot_node_fn *copy_boot_node = ptrauth_sign_unauthenticated((copy_boot_node_fn *)(base + 0x40b8),
+	copy_boot_node_fn *copy_boot_node = ptrauth_sign_unauthenticated((copy_boot_node_fn *)(base + 0x94f8),
 	    ptrauth_key_function_pointer, 0);
 	void *node = NULL;
 	copy_boot_node(&node);
@@ -56,24 +59,21 @@ prepare_boot_node(void *context)
 	fprintf(stderr, "hakios-files: DesktopServices boot node %s\n", have_boot_node ? "ready" : "unavailable");
 }
 
+static id
+provider_storage_urls(id self, SEL selector)
+{
+	id urls = original_storage_urls(self, selector);
+	if (use_local_storage_urls && local_storage_urls != NULL &&
+	    (urls == nil || CFArrayGetCount((CFArrayRef)urls) == 0)) {
+		return (id)local_storage_urls;
+	}
+	return urls;
+}
+
 static void
 prepare_local_url(void *context)
 {
-	uintptr_t base = (uintptr_t)context;
-	const uint32_t lock_and_load[] = {
-		0xb03047e0, 0x91198000, 0x95a635ba, 0xd03047f5, 0xf943d6a8, 0xb5000628,
-	};
-	if (memcmp((const void *)(base + 0xb7870), lock_and_load, sizeof(lock_and_load)) != 0) {
-		return;
-	}
-
-	Class cls = objc_getClass("FILocalStorageNode");
-	SEL selector = sel_registerName("localStorageFolderURL");
-	if (class_getClassMethod(cls, selector) == NULL ||
-	    ((id (*)(id, SEL))objc_msgSend)((id)cls, selector) != nil) {
-		return;
-	}
-
+	(void)context;
 	static const char path[] = "/private/var/mobile/Documents";
 	struct stat st;
 	struct statfs volume;
@@ -81,28 +81,29 @@ prepare_local_url(void *context)
 	    statfs(path, &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0) {
 		return;
 	}
+	Class domain_cls = objc_getClass("FPProviderDomain");
+	Method storage_urls = domain_cls != Nil ?
+	    class_getInstanceMethod(domain_cls, sel_registerName("storageURLs")) : NULL;
+	if (storage_urls == NULL) {
+		return;
+	}
 	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, sizeof(path) - 1, true);
 	if (url == NULL) {
 		return;
 	}
-	pthread_mutex_t *lock = (pthread_mutex_t *)(base + 0x609b4660);
-	CFURLRef *cached_url = (CFURLRef *)(base + 0x609b57a8);
-	if (pthread_mutex_lock(lock) == 0) {
-		if (*cached_url == NULL) {
-			*cached_url = url;
-			url = NULL;
-		}
-		pthread_mutex_unlock(lock);
+	const void *values[] = { url };
+	local_storage_urls = CFArrayCreate(NULL, values, 1, &kCFTypeArrayCallBacks);
+	CFRelease(url);
+	if (local_storage_urls == NULL) {
+		return;
 	}
-	if (url != NULL) {
-		CFRelease(url);
-	} else {
-		fprintf(stderr, "hakios-files: using local Documents folder\n");
-	}
+	original_storage_urls = (id (*)(id, SEL))method_getImplementation(storage_urls);
+	method_setImplementation(storage_urls, (IMP)provider_storage_urls);
+	fprintf(stderr, "hakios-files: using local Documents folder\n");
 }
 
 static id
-local_storage_node(id self, SEL selector, id domain)
+local_storage_node(id self, SEL selector, id display_name, id domain)
 {
 	if (desktop_base != 0) {
 		dispatch_once_f(&boot_once, (void *)desktop_base, prepare_boot_node);
@@ -110,32 +111,33 @@ local_storage_node(id self, SEL selector, id domain)
 	if (!have_boot_node) {
 		return nil;
 	}
-	id node = original_shared_node(self, selector, domain);
+	id node = original_shared_node(self, selector, display_name, domain);
 	if (node == nil && hfs_data) {
 		dispatch_once_f(&local_url_once, (void *)desktop_base, prepare_local_url);
-		node = original_shared_node(self, selector, domain);
+		if (local_storage_urls != NULL) {
+			use_local_storage_urls = true;
+			node = original_shared_node(self, selector, display_name, domain);
+			use_local_storage_urls = false;
+		}
 	}
 	return node;
 }
 
-/* Locate the two private routines and the BootURL cache in the inspected
- * iPadOS 24B119 DesktopServices image. The instruction checks include
- * the ADRP/LDR pairs that locate the guard and the cached CFURL. */
 static uintptr_t
 desktop_services_base(IMP shared_node)
 {
 	const void *impl = ptrauth_strip(shared_node, ptrauth_key_function_pointer);
 	Dl_info info;
-	if (!dladdr(impl, &info) || (uintptr_t)impl - (uintptr_t)info.dli_fbase != 0x35f8c) {
+	if (!dladdr(impl, &info) || (uintptr_t)impl - (uintptr_t)info.dli_fbase != 0x43e3c) {
 		return 0;
 	}
 	uintptr_t base = (uintptr_t)info.dli_fbase;
-	const uint32_t node_code[] = { 0xaa0803f3, 0xb0304d88, 0xf9432508, 0xb100051f };
+	const uint32_t node_code[] = { 0xaa0803f3, 0xd00da708, 0xf945d108, 0xb100051f };
 	const uint32_t url_code[] = {
-		0x90304d88, 0x91216108, 0x38bfc108, 0x360001e8, 0x90304d88, 0xf9435100, 0xf9000260,
+		0xf00da728, 0x912ac108, 0x38bfc108, 0x360001e8, 0xb00ccd48, 0xf9453100, 0xf9000260,
 	};
-	if (memcmp((const void *)(base + 0x40cc), node_code, sizeof(node_code)) != 0 ||
-	    memcmp((const void *)(base + 0x568c), url_code, sizeof(url_code)) != 0) {
+	if (memcmp((const void *)(base + 0x950c), node_code, sizeof(node_code)) != 0 ||
+	    memcmp((const void *)(base + 0x4dc4), url_code, sizeof(url_code)) != 0) {
 		return 0;
 	}
 	return base;
@@ -159,7 +161,8 @@ files_init(void)
 			local_storage = objc_getClass("FILocalStorageNode");
 		}
 	}
-	Method shared_node = class_getClassMethod(local_storage, sel_registerName("sharedNodeWithDomain:"));
+	Method shared_node = class_getClassMethod(local_storage,
+	    sel_registerName("sharedInstanceWithDisplayName:domain:"));
 	if (shared_node == NULL) {
 		fprintf(stderr, "hakios-files: DesktopServices local storage method unavailable\n");
 		return;
@@ -167,10 +170,10 @@ files_init(void)
 	IMP original = method_getImplementation(shared_node);
 	desktop_base = desktop_services_base(original);
 	original_shared_node = (void *)original;
-	if (desktop_base != 0) {
-		seed_boot_url(desktop_base);
-	} else {
+	if (desktop_base == 0) {
 		fprintf(stderr, "hakios-files: DesktopServices boot node layout unavailable\n");
+		return;
 	}
+	seed_boot_url(desktop_base);
 	method_setImplementation(shared_node, (IMP)local_storage_node);
 }

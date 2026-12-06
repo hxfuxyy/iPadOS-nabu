@@ -1,13 +1,13 @@
 <div align="center">
 
-<h1>iPadOS 27.2 on Xiaomi Pad 5</h1>
+<h1>iPadOS 18.6.2 on Xiaomi Pad 5</h1>
 
 <p><strong>HakiOS</strong> · <code>nabu</code> · Snapdragon 860 (SM8150) · Adreno 640 · 120 Hz</p>
 
 <p>
   <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/hxfuxyy/iPadOS-nabu?style=flat-square&amp;label=Release&amp;color=24292f"></a>
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=27.2&amp;style=flat-square&amp;label=CI"></a>
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=27.2&amp;style=flat-square&amp;label=APK"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=18.6.2&amp;style=flat-square&amp;label=CI"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=18.6.2&amp;style=flat-square&amp;label=APK"></a>
   <a href="https://t.me/ipadosnabu"><img alt="Telegram Community" src="https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
   <a href="NOTICE.md"><img alt="License" src="https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square"></a>
 </p>
@@ -23,20 +23,20 @@
 
 <br>
 
-<img src="Documentation/assets/nabu-home-screen.png" width="820" alt="HakiOS iPadOS 27.2 Home Screen running on a Xiaomi Pad 5 in landscape">
+<img src="Documentation/assets/nabu-home-screen.png" width="820" alt="HakiOS running on a Xiaomi Pad 5 in landscape">
 
 </div>
 
 ---
 
-**HakiOS** is an experimental port of Apple's open-source XNU kernel running **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) natively on the **Xiaomi Pad 5 (`nabu`)**. A custom UEFI loader boots XNU alongside Android using Android Dynamic System Updates (DSU) — keeping Android untouched and giving you clean, reversible dual-boot right from the tablet.
+**HakiOS** is an experimental port of Apple's open-source XNU kernel running **iPadOS 18.6.2** (build `22G100`, from the iPad 9 `iPad12,1` IPSW) natively on the **Xiaomi Pad 5 (`nabu`)**. A custom UEFI loader boots XNU alongside Android using Android Dynamic System Updates (DSU) — keeping Android untouched and giving you clean, reversible dual-boot right from the tablet.
 
 ## Highlights
 
 - **No-PC Dual-Boot:** Boot directly into iPadOS from Android using **HakiOS Installer** via brick-proof one-shot A/B slot handoff (`boot_b` + UFS `bBootLunEn`), with automatic early-UEFI slot restoration and unplugged boot support.
 - **Clean UI Shutdown:** Powering off from the iPadOS UI cleanly syncs storage, powers down the tablet, and returns straight to Android on the next power-on.
-- **Non-Destructive System Updates:** Update `system27-ipad.apfs` directly inside the Android installer while preserving all iPadOS apps, photos, and settings.
-- **120 Hz Metal & Liquid Glass:** Direct 120 Hz panel scanout, `-O2` Adreno 640 Metal driver with RGBA16Float UBWC, Prime/Gold UI core pinning, 288 MiB GPU buffer pool, and a precompiled shader cache.
+- **Non-Destructive System Updates:** Update `system18-ipad.apfs` directly inside the Android installer while preserving all iPadOS apps, photos, and settings.
+- **120 Hz Metal:** Direct 120 Hz panel scanout, IOMFB VSync at 120 Hz, `-O2` Adreno 640 Metal driver with RGBA16Float UBWC, Prime/Gold UI core pinning, and 288 MiB GPU buffer pool.
 - **Hardware Media & Cameras:** Rear (OV13B10) and front (OV8856) cameras with 30 fps preview, autofocus, photos, and 1080p H.264 video recording; Venus 4xx H.264/HEVC hardware decode wired into VideoToolbox (`venus=2`).
 - **Full Connectivity & Power:** 2.4/5 GHz Wi-Fi (including DFS channels with CSA), Bluetooth with Qualcomm IBS sleep/wake, 4-speaker rotating stereo audio, safe PM8150B fast charging with JEITA protection, and low-power standby sleep.
 

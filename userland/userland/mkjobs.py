@@ -49,7 +49,7 @@ DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'bluetooth', 'BTServer', 'loca
         'homed', 'routined', 'duetexpertd', 'com.apple.dmd', 'syncdefaultsd', 'photoanalysisd', 'avconferenced')
 
 _fw_base = os.path.basename((os.environ.get('DARWIN_FW') or os.environ.get('IOS') or '').rstrip('/'))
-if _fw_base.startswith(('darwin26', 'darwin27', 'ipados27', 'ios27')):
+if _fw_base.startswith(('darwin26', 'darwin27', 'ipados27', 'ios27', 'ipados18', 'ios18')):
     DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'BTServer', 'softwareupdate', 'backupd',
             'nfcd', 'biometrickitd', 'pearld', 'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil',
             'camerad', 'cameraispd', 'restore', 'jetsamproperties', 'usb', 'syncdefaultsd', 'osanalytics',

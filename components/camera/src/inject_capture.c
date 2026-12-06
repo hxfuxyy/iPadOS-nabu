@@ -358,11 +358,13 @@ quality_prioritization(id self, SEL selector)
  * whose noise reduction is BWGNRNode -- passed by below, as it was there.
  */
 static int_getter original_scheme;
+static int_getter original_pipeline_scheme;
+typedef void (*int_setter)(id, SEL, int);
+static int_setter original_set_pipeline_scheme;
 
 static int
-fusion_scheme(id self, SEL selector)
+clamp_fusion_scheme(int asked)
 {
-	int asked = original_scheme(self, selector);
 	static bool said;
 
 	if (asked > 2 && !said) {
@@ -371,6 +373,24 @@ fusion_scheme(id self, SEL selector)
 		    asked);
 	}
 	return asked > 2 ? 2 : asked;
+}
+
+static int
+fusion_scheme(id self, SEL selector)
+{
+	return clamp_fusion_scheme(original_scheme(self, selector));
+}
+
+static int
+pipeline_fusion_scheme(id self, SEL selector)
+{
+	return clamp_fusion_scheme(original_pipeline_scheme(self, selector));
+}
+
+static void
+set_pipeline_fusion_scheme(id self, SEL selector, int scheme)
+{
+	original_set_pipeline_scheme(self, selector, clamp_fusion_scheme(scheme));
 }
 
 /*
@@ -686,11 +706,20 @@ camera_init(void)
 	if (replace("FigCaptureSourceAttributes", "stillImageNoiseReductionAndFusionScheme", "i@:", (IMP)fusion_scheme, &was)) {
 		original_scheme = (int_getter)was;
 	}
+	if (replace("FigCaptureBaseStillImageSinkPipelineConfiguration", "noiseReductionAndFusionScheme", "i@:",
+	    (IMP)pipeline_fusion_scheme, &was)) {
+		original_pipeline_scheme = (int_getter)was;
+	}
+	if (replace("FigCaptureBaseStillImageSinkPipelineConfiguration", "setNoiseReductionAndFusionScheme:", "v@:i",
+	    (IMP)set_pipeline_fusion_scheme, &was)) {
+		original_set_pipeline_scheme = (int_setter)was;
+	}
 	replace("FigCaptureSourceVideoFormat", "usesPacked10BitFirmwareStillImageOutputPixelFormat", "B@:",
 	    (IMP)no_packed_stills, NULL);
 	replace("FigCaptureSourceVideoFormat", "isHDRSupported", "B@:", (IMP)no_hdr, NULL);
 #if defined(HAKIOS_CAMERA_IPAD9)
 	replace("FigCaptureSourceAttributes", "geometricDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
+	replace("BWMultiStreamCameraSourceNodeConfiguration", "geometricDistortionCorrectionSupported", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceConfiguration", "geometricDistortionCorrectionEnabled", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceConfiguration", "isCinematicFramingSupported", "B@:", (IMP)no_hdr, NULL);
 	replace("FigCaptureSourceConfiguration", "cinematicFramingEnabled", "B@:", (IMP)no_hdr, NULL);

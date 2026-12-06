@@ -68,14 +68,23 @@ display_device_name(void)
 static BOOL
 is_about_settings(const void *caller)
 {
-	static const char suffix[] = "/AboutSettings.bundle/AboutSettings";
+	static const char *const suffixes[] = {
+		"/AboutSettings.bundle/AboutSettings",
+		"/GeneralSettingsUI.framework/GeneralSettingsUI",
+	};
 	Dl_info info;
 
 	if (dladdr(caller, &info) == 0 || !info.dli_fname) {
 		return NO;
 	}
 	size_t len = strlen(info.dli_fname);
-	return len >= sizeof(suffix) - 1 && !strcmp(info.dli_fname + len - (sizeof(suffix) - 1), suffix);
+	for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+		size_t suffix_len = strlen(suffixes[i]);
+		if (len >= suffix_len && !strcmp(info.dli_fname + len - suffix_len, suffixes[i])) {
+			return YES;
+		}
+	}
+	return NO;
 }
 
 static CFTypeRef

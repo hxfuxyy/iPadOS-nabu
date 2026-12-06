@@ -581,7 +581,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	asked = kalloc_data(sizeof(*asked), Z_WAITOK | Z_ZERO);
 	what = kalloc_data(sizeof(*what), Z_WAITOK | Z_ZERO);
-	bool ios27 = request->req_len == APPLE80211_ASSOC27_SIZE;
+	bool ios27 = request->req_len >= APPLE80211_ASSOC27_SIZE;
 	size_t prefix_size = ios27 ? sizeof(asked->recent) : offsetof(struct apple80211_assoc, rest);
 	if (asked == NULL || what == NULL || (error = copyin(request->req_data, asked, prefix_size)) != 0) {
 		error = asked == NULL || what == NULL ? ENOMEM : error;

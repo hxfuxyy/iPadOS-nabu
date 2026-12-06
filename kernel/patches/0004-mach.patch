@@ -155,7 +155,58 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -2031,6 +2032,28 @@ ipc_sec_policy_configs_validate(void)
+@@ -611,7 +612,8 @@ ipc_validate_local_port(
+ 		}
+ 	}
+ 
+-	if (policy_violation != IPC_SEC_POLICY_NONE) {
++	if (policy_violation != IPC_SEC_POLICY_NONE &&
++	    ipc_sec_is_policy_enforced(policy_violation)) {
+ 		ipc_triage_policy_violation_and_expect_deny(
+ 			policy_violation,
+ 			current_space(),
+@@ -1855,19 +1857,19 @@ ipc_sec_policy_should_apply_ool_port_array(void)
+ __security_const_late
+ ipc_sec_policy_config_t ipc_sec_policy_array[IPC_SEC_POLICY_COUNT] = {
+ 	[IPC_SEC_POLICY_REQUIRE_REPLY_PORT_SEMANTICS_KOBJECT] = {
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
++		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+ 		.associated_guard_exc_code = kGUARD_EXC_KOBJECT_REPLY_PORT_SEMANTICS,
+ 	},
+ 	[IPC_SEC_POLICY_REQUIRE_REPLY_PORT_SEMANTICS_BOOTSTRAP_PORT] = {
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
++		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+ 		.associated_guard_exc_code = kGUARD_EXC_REQUIRE_REPLY_PORT_SEMANTICS,
+ 	},
+ 	[IPC_SEC_POLICY_REQUIRE_REPLY_PORT_SEMANTICS_SERVICE_PORT] = {
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
++		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+ 		.associated_guard_exc_code = kGUARD_EXC_REQUIRE_REPLY_PORT_SEMANTICS,
+ 	},
+ 	[IPC_SEC_POLICY_DISALLOW_CONSTRUCT_WEAK_REPLY_PORT_WITHOUT_ENTITLEMENT] = {
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
++		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+ 		.associated_guard_exc_code = kGUARD_EXC_INVALID_MPO_ENTITLEMENT,
+ 		.maybe_should_apply_cb = ipc_sec_policy_should_apply_weak_reply_port,
+ 	},
+@@ -1878,15 +1880,11 @@ ipc_sec_policy_config_t ipc_sec_policy_array[IPC_SEC_POLICY_COUNT] = {
+ 		.associated_guard_exc_code = kGUARD_EXC_MOVE_WEAK_REPLY_PORT,
+ 	},
+ 	[IPC_SEC_POLICY_RESTRICT_MOVE_SERVICE_PORT] = {
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
++		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+ 		.associated_guard_exc_code = kGUARD_EXC_SERVICE_PORT_VIOLATION_FATAL,
+ 	},
+ 	[IPC_SEC_POLICY_RESTRICT_OOL_PORT_ARRAYS] = {
+-#if XNU_TARGET_OS_XR
+ 		.enforcement_mode = IPC_SEC_POLICY_MODE_DISABLED,
+-#else
+-		.enforcement_mode = IPC_SEC_POLICY_MODE_ENFORCEMENT,
+-#endif /* XNU_TARGET_OS_XR */
+ 		.maybe_should_apply_cb = ipc_sec_policy_should_apply_ool_port_array,
+ 		.telemetry_reporting_style = IPC_TELEMETRY_MECHANISM_SIMULATED_CRASH_REPORT,
+ 		.telemetry_rate_limit_mode = IPC_SEC_POLICY_TELEMETRY_RATE_LIMIT_NONE,
+@@ -2031,6 +2029,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  

@@ -2940,12 +2940,13 @@ static void *
 new_prereqs(void)
 {
 	static int told;
+	void *empty = dlsym(RTLD_DEFAULT, "_swiftEmptyArrayStorage");
 
 	if (told < 2) {
 		told++;
 		say("hakios: store: bootstrap prerequisites replaced with the empty array\n");
 	}
-	return (void *)(0x1ef0d1df0UL + slide);
+	return empty != NULL ? empty : (old_prereqs != NULL ? old_prereqs() : NULL);
 }
 
 /*
@@ -3098,14 +3099,17 @@ force_resolve_prereqs(void)
 {
 	static bool done;
 	const char *on = knob("HAKIOS_FORCE_RESOLVE");
-	void *resolve = (void *)(0x1a6e99624UL + slide);
+	void *resolve = dlsym(RTLD_DEFAULT, "$s9JetEngine7PromiseC7resolveyyxF");
 	void *p;
 
-	if (done || on == NULL || *on == '0' || slide == 0 || tracked_promise_n == 0) {
+	if (done || on == NULL || *on == '0' || resolve == NULL || tracked_promise_n == 0) {
+		return;
+	}
+	empty_array_value = dlsym(RTLD_DEFAULT, "_swiftEmptyArrayStorage");
+	if (empty_array_value == NULL) {
 		return;
 	}
 	done = true;
-	empty_array_value = (void *)(0x1ef0d1df0UL + slide);
 	p = tracked_promises[0].p;
 	if (p != NULL && !tracked_promises[0].resolved) {
 		say("hakios: store: FORCING promise #0 %p to SUCCEED with an empty array (main queue)\n", p);
@@ -3214,31 +3218,6 @@ new_get_type_by_name(const char *name, unsigned long len, const void *ctx, const
 static void
 dump_prereq_types(void)
 {
-	static bool done;
-	const char *on = knob("HAKIOS_TYPE_SPY");
-	unsigned long addrs[] = { 0x2763ecbf0UL, 0x2763ec610UL, 0x2763ec500UL };
-
-	if (done || on == NULL || *on == '0' || slide == 0 || swift_type_name_fn == NULL) {
-		return;
-	}
-	done = true;
-	for (unsigned i = 0; i < sizeof(addrs) / sizeof(addrs[0]); i++) {
-		void **cache = (void **)(addrs[i] + slide);
-		void *md = *cache;
-		void *clean = (void *)((unsigned long)md & ~3UL);
-
-		if (clean != NULL) {
-			hakios_type_name tn = swift_type_name_fn(clean, 1);
-
-			if (tn.data != NULL && tn.length > 0 && tn.length < 400) {
-				say("hakios: store: PREREQ TYPE [%#lx] = %.*s\n", addrs[i], (int)tn.length, tn.data);
-			} else {
-				say("hakios: store: PREREQ TYPE [%#lx] = (no name, md %p)\n", addrs[i], clean);
-			}
-		} else {
-			say("hakios: store: PREREQ TYPE [%#lx] = (cache empty)\n", addrs[i]);
-		}
-	}
 }
 
 /*
@@ -3386,36 +3365,54 @@ hook_bootstrap(void)
 		return;
 	}
 	done = true;
-	hook((void *)(0x20b5d6b80UL + slide), (void *)new_did_complete, (void **)&old_did_complete);
-	hook((void *)(0x20b45c080UL + slide), (void *)new_askboot_start, (void **)&old_askboot_start);
-	if (track != NULL && *track != '0') {
-		hook((void *)(0x1a6e999a8UL + slide), (void *)hakios_tramp_init, &old_promise_init_g);
-		hook((void *)(0x1a6e99624UL + slide), (void *)hakios_tramp_resolve, &old_promise_resolve_g);
-		say("hakios: store: JetEngine.Promise init+resolve tracked (recording starts at start())\n");
-	}
-	if (tspy != NULL && *tspy != '0') {
-		void *gt = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
+	{
+		void *did_complete = dlsym(RTLD_DEFAULT,
+		    "$s11AppStoreKit31BootstrapPendingClosuresHandlerC11didComplete14bootstrapPhaseyAA0dK0O_tF");
+		void *askboot_start = dlsym(RTLD_DEFAULT,
+		    "$s11AppStoreKit14ASKBootstrapV2V5start9JetEngine7PromiseCyAE15BaseObjectGraphCGyF");
 
-		swift_type_name_fn = (hakios_type_name (*)(const void *, int))dlsym(RTLD_DEFAULT, "swift_getTypeName");
-		if (gt != NULL && swift_type_name_fn != NULL) {
-			hook(gt, (void *)new_get_type_by_name, (void **)&old_get_type_by_name);
-			say("hakios: store: Swift type instantiation is spied (names printed during bootstrap)\n");
-		} else {
-			say("hakios: store: TYPE_SPY: getTypeByMangledNameInContext %s, getTypeName %s\n",
-			    gt ? "found" : "MISSING", swift_type_name_fn ? "found" : "MISSING");
+		if (did_complete != NULL) {
+			hook(did_complete, (void *)new_did_complete, (void **)&old_did_complete);
 		}
+		if (askboot_start != NULL) {
+			hook(askboot_start, (void *)new_askboot_start, (void **)&old_askboot_start);
+		}
+		if (track != NULL && *track != '0') {
+			void *p_init = dlsym(RTLD_DEFAULT, "$s9JetEngine7PromiseCACyxGycfC");
+			void *p_resolve = dlsym(RTLD_DEFAULT, "$s9JetEngine7PromiseC7resolveyyxF");
+
+			if (p_init != NULL) {
+				hook(p_init, (void *)hakios_tramp_init, &old_promise_init_g);
+			}
+			if (p_resolve != NULL) {
+				hook(p_resolve, (void *)hakios_tramp_resolve, &old_promise_resolve_g);
+			}
+			say("hakios: store: JetEngine.Promise init+resolve tracked (recording starts at start())\n");
+		}
+		if (tspy != NULL && *tspy != '0') {
+			void *gt = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");
+
+			swift_type_name_fn = (hakios_type_name (*)(const void *, int))dlsym(RTLD_DEFAULT, "swift_getTypeName");
+			if (gt != NULL && swift_type_name_fn != NULL) {
+				hook(gt, (void *)new_get_type_by_name, (void **)&old_get_type_by_name);
+				say("hakios: store: Swift type instantiation is spied (names printed during bootstrap)\n");
+			} else {
+				say("hakios: store: TYPE_SPY: getTypeByMangledNameInContext %s, getTypeName %s\n",
+				    gt ? "found" : "MISSING", swift_type_name_fn ? "found" : "MISSING");
+			}
+		}
+		if (knob("HAKIOS_EMPTY_PREREQS") != NULL && *knob("HAKIOS_EMPTY_PREREQS") != '0') {
+			void *prereqs = dlsym(RTLD_DEFAULT,
+			    "$s11AppStoreKit14ASKBootstrapV2V13prerequisitesySay9JetEngine7JSStackC12PrerequisiteOGAE15BaseObjectGraphCYaKcvg");
+
+			if (prereqs != NULL) {
+				hook(prereqs, (void *)new_prereqs, (void **)&old_prereqs);
+				say("hakios: store: ASKBootstrapV2.prerequisites will return empty\n");
+			}
+		}
+		say("hakios: store(%s): bootstrap is traced (didComplete @%p, start @%p)\n", me,
+		    did_complete, askboot_start);
 	}
-	if (knob("HAKIOS_EMPTY_PREREQS") != NULL && *knob("HAKIOS_EMPTY_PREREQS") != '0') {
-		hook((void *)(0x20b9555c0UL + slide), (void *)new_prereqs, (void **)&old_prereqs);
-		say("hakios: store: ASKBootstrapV2.prerequisites will return empty\n");
-	}
-	if (knob("HAKIOS_TRACE_THUNKS") != NULL && *knob("HAKIOS_TRACE_THUNKS") != '0') {
-		hook((void *)(0x20b45c018UL + slide), (void *)new_prereq_a, (void **)&old_prereq_a);
-		hook((void *)(0x20b45de50UL + slide), (void *)new_prereq_b, (void **)&old_prereq_b);
-		hook((void *)(0x20b960ce4UL + slide), (void *)new_prereq_c, (void **)&old_prereq_c);
-	}
-	say("hakios: store(%s): bootstrap is traced (didComplete @%p, start @%p)\n", me,
-	    (void *)(0x20b5d6b80UL + slide), (void *)(0x20b45c080UL + slide));
 }
 
 static void
@@ -3426,7 +3423,11 @@ hook_fairplay(void)
 	void *target = dlsym(RTLD_DEFAULT, "AMSFairPlayGetDeviceType");
 
 	if (target == NULL && slide != 0 && objc_getClass("AMSUserAgent") != Nil) {
-		target = (void *)(0x18c912aa4UL + slide);
+		const unsigned int *cand = (const unsigned int *)(0x18d8ef460UL + slide);
+
+		if (cand[0] == 0xd503237fu && cand[1] == 0xd10183ffu && cand[2] == 0xa90357f6u) {
+			target = (void *)cand;
+		}
 	}
 
 	static bool said, done;
@@ -3659,12 +3660,12 @@ fabricated_account(id store)
 	}
 	say("hakios: store: INJECTED a local iTunes account (%p), which this phone has none of\n", (void *)made);
 	{
-		id key = *(id *)(uintptr_t)(0x1e0951b58UL + slide);
-		id ident = *(id *)(uintptr_t)(0x1e2eb6610UL + slide);
-		char one[80] = "?", two[80] = "?";
+		id *identp = (id *)dlsym(RTLD_DEFAULT, "AMSLocalAccountIdentifier");
+		id ident = identp != NULL ? *identp : NULL;
+		char two[80] = "?";
 
-		say("hakios: store: a local account is one with the property \"%s\" or the identifier \"%s\"\n",
-		    text_of(key, one, sizeof(one)), text_of(ident, two, sizeof(two)));
+		say("hakios: store: a local account identifier is \"%s\"\n",
+		    text_of(ident, two, sizeof(two)));
 	}
 	return made;
 #undef made

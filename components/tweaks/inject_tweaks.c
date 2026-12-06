@@ -518,6 +518,8 @@ load_application_proxy(id info, SEL cmd, id proxy)
 {
 	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 	bool (*flag)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
+	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	SEL responds = sel_registerName("respondsToSelector:");
 	CFStringRef type = (CFStringRef)get(proxy, sel_registerName("applicationType"));
 	if (type && CFEqual(type, CFSTR("Hidden")) &&
 	    flag(proxy, sel_registerName("isInstalled")) &&
@@ -525,7 +527,17 @@ load_application_proxy(id info, SEL cmd, id proxy)
 		CFURLRef url = (CFURLRef)get(proxy, sel_registerName("bundleURL"));
 		char root[PATH_MAX];
 		if (realpath("/var/jb/Applications", root) && rootless_app_url(url, root)) {
-			CFArrayRef tags = (CFArrayRef)get(proxy, sel_registerName("appTags"));
+			SEL app_tags = sel_registerName("appTags");
+			SEL app_record = sel_registerName("correspondingApplicationRecord");
+			CFArrayRef tags = NULL;
+			if (supports(proxy, responds, app_tags)) {
+				tags = (CFArrayRef)get(proxy, app_tags);
+			} else if (supports(proxy, responds, app_record)) {
+				id record = get(proxy, app_record);
+				if (record && supports(record, responds, app_tags)) {
+					tags = (CFArrayRef)get(record, app_tags);
+				}
+			}
 			CFDictionaryRef plist = CFBundleCopyInfoDictionaryForURL(url);
 			if (plist && (!tags || CFGetTypeID(tags) == CFArrayGetTypeID()) &&
 			    !hidden_tag_in_array(CFDictionaryGetValue(plist, CFSTR("SBAppTags"))) &&
@@ -616,7 +628,18 @@ refresh_rootless_apps(void *retry)
 	id icon_controller = supports((id)icon_controller_class, responds, shared) ?
 	    get((id)icon_controller_class, shared) : nil;
 	SEL icon_model = sel_registerName("iconModel");
+	SEL model_sel = sel_registerName("model");
+	SEL icon_manager = sel_registerName("iconManager");
 	id model = supports(icon_controller, responds, icon_model) ? get(icon_controller, icon_model) : nil;
+	if (!model && supports(icon_controller, responds, model_sel)) {
+		model = get(icon_controller, model_sel);
+	}
+	if (!model && supports(icon_controller, responds, icon_manager)) {
+		id manager = get(icon_controller, icon_manager);
+		if (manager && supports(manager, responds, icon_model)) {
+			model = get(manager, icon_model);
+		}
+	}
 	SEL app_icon = sel_registerName("applicationIconForBundleIdentifier:");
 	bool can_check_icon = supports(model, responds, app_icon);
 

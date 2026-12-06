@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 typedef void (*transition_fn)(id, SEL, long long, double, id);
+typedef void (*transition2_fn)(id, SEL, long long, double);
 typedef void (*complete_fn)(id, SEL, long long, id);
 
 typedef double (*timeout_fn)(id, SEL, double);
@@ -23,6 +24,7 @@ extern id objc_retain(id value);
 extern void objc_release(id value);
 
 static transition_fn original_transition;
+static transition2_fn original_transition2;
 static mode_name_fn mode_name;
 static bool trace;
 static int trace_fd = -1;
@@ -99,16 +101,8 @@ power_for(long long mode)
 }
 
 static void
-transition(id self, SEL selector, long long mode, double duration, id curve_changed)
+complete_transition(id display, long long mode, double duration, int power, uint64_t started)
 {
-	uint64_t started = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
-	int power = power_for(mode);
-
-	if (power > 0) {
-		set_power(power);
-	}
-	id display = objc_retain(self);
-	original_transition(self, selector, mode, duration, curve_changed);
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * 1e9)),
 	    completion_queue, ^{
 		if (power == 0) {
@@ -126,6 +120,34 @@ transition(id self, SEL selector, long long mode, double duration, id curve_chan
 			say(line);
 		}
 	});
+}
+
+static void
+transition(id self, SEL selector, long long mode, double duration, id curve_changed)
+{
+	uint64_t started = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+	int power = power_for(mode);
+
+	if (power > 0) {
+		set_power(power);
+	}
+	id display = objc_retain(self);
+	original_transition(self, selector, mode, duration, curve_changed);
+	complete_transition(display, mode, duration, power, started);
+}
+
+static void
+transition2(id self, SEL selector, long long mode, double duration)
+{
+	uint64_t started = trace ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+	int power = power_for(mode);
+
+	if (power > 0) {
+		set_power(power);
+	}
+	id display = objc_retain(self);
+	original_transition2(self, selector, mode, duration);
+	complete_transition(display, mode, duration, power, started);
 }
 
 /* Darwin's function that names a display mode, by the names it has had */
@@ -187,20 +209,27 @@ backlight_init(void)
 {
 	Class interface = objc_getClass("BLSHOSDisplayInterface");
 	SEL transition_sel = sel_registerName("transitionToDisplayMode:withDuration:didChangeAlwaysOnBrightnessCurve:");
+	bool has_curve_arg = true;
 	Method m = interface ? class_getInstanceMethod(interface, transition_sel) : NULL;
 	Method done;
 	char types[32] = "?", done_types[32] = "?", line[256];
 
 	mode_name_init();
 	idle_timer_init();
+	if (m == NULL) {
+		interface = objc_getClass("BLSHBacklightOSInterfaceProvider");
+		transition_sel = sel_registerName("transitionToDisplayMode:withDuration:");
+		has_curve_arg = false;
+		m = interface ? class_getInstanceMethod(interface, transition_sel) : NULL;
+	}
 	complete_sel = sel_registerName("didCompleteTransitionToDisplayMode:withError:");
 	done = interface ? class_getInstanceMethod(interface, complete_sel) : NULL;
 	if (m == NULL || done == NULL) {
-		say("hakios: SpringBoard: no BLSHOSDisplayInterface display mode methods; backlight left alone\n");
+		say("hakios: SpringBoard: no BLSH display mode methods; backlight left alone\n");
 		return;
 	}
 	if (!types_of(m, types, sizeof(types)) || !types_of(done, done_types, sizeof(done_types)) ||
-	    strcmp(types + 4, "d@?") != 0 || strncmp(types, "v@:", 3) != 0 || !is_integer(types[3]) ||
+	    strcmp(types + 4, has_curve_arg ? "d@?" : "d") != 0 || strncmp(types, "v@:", 3) != 0 || !is_integer(types[3]) ||
 	    strlen(done_types) != 5 || strncmp(done_types, "v@:", 3) != 0 || !is_integer(done_types[3]) || done_types[4] != '@') {
 		snprintf(line, sizeof(line), "hakios: SpringBoard: display mode methods are %s / %s; backlight left alone\n",
 		    types, done_types);
@@ -215,7 +244,11 @@ backlight_init(void)
 		completion_queue = panel_queue;
 	}
 #endif
-	original_transition = (transition_fn)method_setImplementation(m, (IMP)transition);
+	if (has_curve_arg) {
+		original_transition = (transition_fn)method_setImplementation(m, (IMP)transition);
+	} else {
+		original_transition2 = (transition2_fn)method_setImplementation(m, (IMP)transition2);
+	}
 	snprintf(line, sizeof(line), "hakios: SpringBoard: display mode changes complete after their ramp (%s)\n", types);
 	say(line);
 }

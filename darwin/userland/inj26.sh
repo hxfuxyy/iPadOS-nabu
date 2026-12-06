@@ -21,6 +21,10 @@ case $BUILD/$PRODUCT in
 	sed -i \
 	    -e 's/0x1d5b44520UL/0x1ef8cd7d8UL/; s/CA::WindowServer::AppleCLCDDisplay/CA::WindowServer::IOMFBDisplay/' \
 	    -e 's/0x1d5b45c58UL/0x1ef8cc9e8UL/; s/CA::WindowServer::EAGLServer/CA::WindowServer::AccelServer/' \
+	    -e 's/state + 0x4b0/state + 0x320/; s/state\[0x61f\]/state[0x3f6]/g' \
+	    -e 's/0x1e22584b8UL/0x1ef8ccc58UL/; s/0x1e2258720UL/0x1ef8cc9e8UL/' \
+	    -e 's/VSLOT(tables\[i\], 0xd0)/VSLOT(tables[i], 0xc0)/; s/0x184367e00UL/0x1847a6b24UL/' \
+	    -e 's/VSLOT(tables\[i\], 0x1e0)/VSLOT(tables[i], 0x190)/; s/0x184676ba8UL/0x1849dc498UL/' \
 	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x1882f0908UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0xd8), 0x184769974UL/' \
 	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x1882e0c90UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x160), 0x184767f78UL/' \
 	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x170), 0x1882ddda4UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x1b0), 0x184767fd0UL/' \
@@ -31,6 +35,7 @@ case $BUILD/$PRODUCT in
 	    -e 's/0x1e1efe9a0UL/0x1ed701998UL/' \
 	    -e 's/0x1c3ea6298UL/0x1d75a47c4UL/' "$O/src/inject.c"
 	sed -i \
+	    -e 's/0x1f0144c30UL/0x220f1a80cUL/' \
 	    -e 's/0x1c4af7860UL/0x1d86d92c0UL/' \
 	    -e 's/0x1897021b0UL/0x186277c08UL/' \
 	    -e 's/0x189209794UL/0x1859cc570UL/' \

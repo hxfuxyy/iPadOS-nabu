@@ -547,8 +547,10 @@ stretch_in(Class cls, bool meta)
  * arguments are stretched too.
  */
 typedef id (*request_init_fn)(id, SEL, id, id, long, id, unsigned long, double);
+typedef id (*request_init18_fn)(id, SEL, id, id, id, unsigned long, long, id, id, id, double);
 typedef id (*copy_with_time_fn)(id, SEL, double);
 static request_init_fn original_request_init;
+static request_init18_fn original_request_init18;
 static copy_with_time_fn original_copy_with_time;
 
 static id
@@ -557,6 +559,14 @@ request_init_longer(id self, SEL selector, id path, id applicator, long priority
 {
 	return original_request_init(self, selector, path, applicator, priority, descriptor, retries,
 	    timeout * SNAPSHOT_STRETCH);
+}
+
+static id
+request_init18_longer(id self, SEL selector, id path, id cache_id, id settings, unsigned long output,
+    long priority, id level_sets, id legibility, id attachments, double timeout)
+{
+	return original_request_init18(self, selector, path, cache_id, settings, output, priority,
+	    level_sets, legibility, attachments, timeout * SNAPSHOT_STRETCH);
 }
 
 static id
@@ -571,12 +581,20 @@ stretch_arguments(void)
 	Method m;
 	char types[48];
 
-	if (original_request_init == NULL) {
-		m = class_getInstanceMethod(objc_getClass("PUIPosterSnapshotRequest"),
+	if (original_request_init == NULL && original_request_init18 == NULL) {
+		Class req = objc_getClass("PUIPosterSnapshotRequest");
+		m = class_getInstanceMethod(req,
 		    sel_registerName("initWithPath:sceneSettingsApplicator:priority:snapshotDescriptor:retryCount:timeout:"));
 		if (m != NULL && types_of(m, types, sizeof(types)) && strcmp(types, "@@:@@?q@Qd") == 0) {
 			original_request_init = (request_init_fn)method_setImplementation(m, (IMP)request_init_longer);
 			say("hakios: PosterBoard: a snapshot request's timeout argument is stretched (rwa_software=1)\n");
+		} else {
+			m = class_getInstanceMethod(req,
+			    sel_registerName("initWithPath:snapshotCacheIdentifier:settings:output:priority:snapshotLevelSets:snapshotLegibilityProcessingRequest:attachments:timeout:"));
+			if (m != NULL && types_of(m, types, sizeof(types)) && strcmp(types, "@@:@@@Qq@@@d") == 0) {
+				original_request_init18 = (request_init18_fn)method_setImplementation(m, (IMP)request_init18_longer);
+				say("hakios: PosterBoard: a snapshot request's timeout argument is stretched (rwa_software=1)\n");
+			}
 		}
 	}
 	if (original_copy_with_time == NULL) {

@@ -1,0 +1,49 @@
+diff --git a/bsd/skywalk/channel/channel.c b/bsd/skywalk/channel/channel.c
+--- a/bsd/skywalk/channel/channel.c
++++ b/bsd/skywalk/channel/channel.c
+@@ -2522,9 +2522,8 @@ ch_dtor(struct kern_channel *ch)
+ void
+ ch_update_upp_buf_stats(struct kern_channel *ch, struct kern_pbufpool *pp)
+ {
+-	uint64_t buf_inuse = pp->pp_u_bufinuse;
+-	struct __user_channel_schema *csm = ch->ch_schema;
+-	os_atomic_store(&csm->csm_upp_buf_inuse, buf_inuse, relaxed);
++	(void)ch;
++	(void)pp;
+ }
+ 
+ #if SK_LOG
+diff --git a/bsd/skywalk/channel/os_channel_private.h b/bsd/skywalk/channel/os_channel_private.h
+--- a/bsd/skywalk/channel/os_channel_private.h
++++ b/bsd/skywalk/channel/os_channel_private.h
+@@ -161,10 +161,6 @@ struct __user_channel_schema {
+ 	char      csm_kern_name[CHANNEL_SCHEMA_KERN_NAME];
+ 	uuid_t    csm_kern_uuid;
+ 
+-	/* Number of UPP buffers in use and max */
+-	volatile uint64_t csm_upp_buf_inuse;
+-	volatile uint64_t csm_upp_buf_total;
+-
+ 	/*
+ 	 * The rest of the fields may be rearranged as needed, with
+ 	 * the expectation that CSM_CURRENT_VERSION be bumped up on
+@@ -258,7 +254,7 @@ struct __user_channel_schema {
+  * to ensure that both kernel and libsystem_kernel are in sync,
+  * as otherwise we'd assert due to version mismatch.
+  */
+-#define CSM_CURRENT_VERSION     19
++#define CSM_CURRENT_VERSION     18
+ 
+ /* valid values for csm_flags */
+ #define CSM_PRIV_MEM    0x1             /* private memory region */
+diff --git a/bsd/skywalk/nexus/nexus_adapter.c b/bsd/skywalk/nexus/nexus_adapter.c
+--- a/bsd/skywalk/nexus/nexus_adapter.c
++++ b/bsd/skywalk/nexus/nexus_adapter.c
+@@ -549,7 +549,6 @@ na_bind_channel(struct nexus_adapter *na, struct kern_channel *ch,
+ 			goto err_free_schema;
+ 		}
+ 		ch->ch_pp = rx_pp;
+-		ch->ch_schema->csm_upp_buf_total = rx_pp->pp_kmd_region->skr_c_obj_cnt;
+ 	}
+ 
+ 	if (!NA_IS_ACTIVE(na)) {
