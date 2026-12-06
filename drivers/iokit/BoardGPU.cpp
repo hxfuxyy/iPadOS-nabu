@@ -251,9 +251,9 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  */
 static uint32_t gGPUFairMs = 32;
 static constexpr uint32_t kGPUBgBurst = 1;
-static constexpr uint32_t kGPUPosterGapMs = 66;
+static constexpr uint32_t kGPUPosterGapMs = 100;
 static uint64_t gGPUPosterLast;
-#define GPU_UI_ACTIVE_MS        50
+#define GPU_UI_ACTIVE_MS        100
 #define GPU_TAGS                32
 static struct {
 	int pid;

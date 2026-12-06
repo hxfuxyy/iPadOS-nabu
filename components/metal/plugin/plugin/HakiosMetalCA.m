@@ -2405,7 +2405,7 @@ hm_m2v_missing(const char *class, const char *selector)
 	hm_print("metal2vulkan: no -[%s %s]\n", class, selector);
 }
 
-#define HM_SHOWN        "iconservicesagent"
+#define HM_SHOWN        ""
 
 /* whether this process is the window server, the client the CoreAnimation-only parts of this plug-in were made for */
 static bool
@@ -2429,7 +2429,7 @@ hm_shown(const char *name)
 	char list[512];
 	const char *at;
 
-	if (name == NULL) {
+	if (name == NULL || strcmp(name, "InputUI") == 0) {
 		return false;
 	}
 	if (strcmp(name, "backboardd") == 0 ||
@@ -2485,21 +2485,22 @@ hm_boot_arg_set(const char *what)
 }
 
 static void (*hm_original_poster_frame_rate)(id, SEL, CAFrameRateRange);
+static float hm_poster_max_fps = 30.0f;
 
 static void
 hm_poster_frame_rate(id link, SEL selector, CAFrameRateRange range)
 {
-	if (range.maximum > 30.0f) {
-		range.maximum = 30.0f;
+	if (range.maximum > hm_poster_max_fps) {
+		range.maximum = hm_poster_max_fps;
 		range.minimum = MIN(range.minimum, range.maximum);
 		range.preferred = MIN(range.preferred, range.maximum);
-		HM_ONCE("Mercury: display link capped at 30 fps\n");
+		HM_ONCE("Mercury: display link capped at %.0f fps\n", hm_poster_max_fps);
 	}
 	hm_original_poster_frame_rate(link, selector, range);
 }
 
 static void
-hm_limit_poster_frame_rate(void)
+hm_limit_poster_frame_rate(float max_fps)
 {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -2513,6 +2514,7 @@ hm_limit_poster_frame_rate(void)
 		if (strcmp(argument, @encode(CAFrameRateRange)) != 0) {
 			return;
 		}
+		hm_poster_max_fps = max_fps;
 		hm_original_poster_frame_rate = (void (*)(id, SEL, CAFrameRateRange))method_getImplementation(method);
 		method_setImplementation(method, (IMP)hm_poster_frame_rate);
 	});
@@ -2522,6 +2524,7 @@ struct hm_cgsize {
 	double width, height;
 };
 static bool hm_poster_half;
+static unsigned hm_poster_divisor = 2;
 static bool hm_poster_half_kept;
 static int hm_poster_half_refusals = -1;
 static struct hm_cgsize hm_poster_full;
@@ -2539,10 +2542,11 @@ static void
 hm_poster_set_drawable_size(id layer, SEL selector, struct hm_cgsize size)
 {
 	if (hm_poster_half_wanted(size)) {
+		const double d = (double)hm_poster_divisor;
 		hm_poster_full = size;
-		size.width = floor((size.width + 1.0) / 2.0);
-		size.height = floor((size.height + 1.0) / 2.0);
-		HM_ONCE("Mercury: drawables at half each side (%.0fx%.0f)\n", size.width, size.height);
+		size.width = floor((size.width + d - 1.0) / d);
+		size.height = floor((size.height + d - 1.0) / d);
+		HM_ONCE("Mercury: drawables at 1/%u each side (%.0fx%.0f)\n", hm_poster_divisor, size.width, size.height);
 	}
 	hm_original_set_drawable_size(layer, selector, size);
 }
@@ -2552,7 +2556,7 @@ hm_poster_next_drawable(id layer, SEL selector)
 {
 	if (hm_poster_half && !hm_poster_half_kept && hm_poster_half_refusals >= 0 && hm_refusals != hm_poster_half_refusals) {
 		hm_poster_half = false;
-		hm_print("Mercury: a refusal after its drawables were halved: full-size drawables again\n");
+		hm_print("Mercury: a refusal after its drawables were scaled: full-size drawables again\n");
 		if (hm_poster_full.width > 0.0) {
 			hm_original_set_drawable_size(layer, sel_registerName("setDrawableSize:"), hm_poster_full);
 		}
@@ -2570,7 +2574,7 @@ hm_poster_next_drawable(id layer, SEL selector)
 }
 
 static void
-hm_halve_poster_drawables(void)
+hm_halve_poster_drawables(unsigned divisor)
 {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -2587,6 +2591,7 @@ hm_halve_poster_drawables(void)
 		if (strcmp(argument, "{CGSize=dd}") != 0 || strcmp(result, "{CGSize=dd}") != 0) {
 			return;
 		}
+		hm_poster_divisor = divisor > 1 ? divisor : 2;
 		hm_original_drawable_size = (struct hm_cgsize (*)(id, SEL))method_getImplementation(get);
 		hm_original_set_drawable_size = (void (*)(id, SEL, struct hm_cgsize))method_getImplementation(set);
 		hm_original_next_drawable = (id (*)(id, SEL))method_getImplementation(next);
@@ -2603,14 +2608,15 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 		return false;
 	}
 	const double W = hakios_metal_texture_width(target), H = hakios_metal_texture_height(target);
+	const double d = (double)hm_poster_divisor;
 	if (sides[0] + sides[2] <= W + 0.5 && sides[1] + sides[3] <= H + 0.5) {
 		return false;
 	}
-	if (sides[0] < 0.0 || sides[1] < 0.0 || sides[0] + sides[2] > 2.0 * W + 2.0 || sides[1] + sides[3] > 2.0 * H + 2.0) {
+	if (sides[0] < 0.0 || sides[1] < 0.0 || sides[0] + sides[2] > d * W + d || sides[1] + sides[3] > d * H + d) {
 		return false;
 	}
 	for (int i = 0; i < 4; i++) {
-		sides[i] *= 0.5;
+		sides[i] /= d;
 	}
 	if (clamp) {
 		sides[2] = MIN(sides[2], W - sides[0]);
@@ -2634,8 +2640,9 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 			return nil;
 		}
 		if (name != NULL && strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested()) {
-			hm_limit_poster_frame_rate();
-			hm_halve_poster_drawables();
+			const bool celosia = access("/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex/Celosia.metallib", F_OK) == 0;
+			hm_limit_poster_frame_rate(celosia ? 30.0f : 20.0f);
+			hm_halve_poster_drawables(celosia ? 2u : 4u);
 		}
 	}
 	/* (hakios) metal_m2v=1: the device is UniXNU's Metal on Vulkan instead (AdrenoMetal's frontend over metal2vulkan
@@ -4414,10 +4421,10 @@ hm_memoryless_give(hakios_metal_texture *t, unsigned type, unsigned format, unsi
 	if ([descriptor textureType] == MTLTextureType2DMultisample) {
 		unsigned width = (unsigned)[descriptor width], height = (unsigned)[descriptor height];
 		if (hm_poster_half && width >= 1024 && height >= 1024) {
-			width = (width + 1) / 2;
-			height = (height + 1) / 2;
+			width = (width + hm_poster_divisor - 1) / hm_poster_divisor;
+			height = (height + hm_poster_divisor - 1) / hm_poster_divisor;
 			hm_poster_half_kept = true;
-			HM_ONCE("Mercury: multisample targets at half each side (%ux%u)\n", width, height);
+			HM_ONCE("Mercury: multisample targets at 1/%u each side (%ux%u)\n", hm_poster_divisor, width, height);
 		}
 		texture = hakios_metal_texture_new_multisample(_gpu, (unsigned)[descriptor pixelFormat], width, height,
 							       (unsigned)[descriptor sampleCount],
