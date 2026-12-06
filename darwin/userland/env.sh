@@ -6,7 +6,7 @@ source "$IOS_REPO/kernel/env.sh"
 US=$IOS_REPO/userland/userland
 HAKIOS=${HAKIOS:-$IOS_REPO}
 # shellcheck disable=SC1090
-source "$IOS_REPO/${DARWIN_BUILD_CONFIG:-build.config.darwin27}"
+source "$IOS_REPO/${DARWIN_BUILD_CONFIG:-build.config.darwin18}"
 OBJ=${OBJ:-$IOS/obj}
 LDID=${LDID:-$(command -v ldid || echo "$THEOS/toolchain/linux/iphone/bin/ldid")}
 if [ -z "${BOARD+set}" ]; then

@@ -1,0 +1,7 @@
+# shellcheck shell=bash
+# shellcheck source=build.config.common
+. "$HAKIOS/build.config.common"
+
+export IOS=${IOS:-$(cd "$HAKIOS/.." && pwd)/ios18}
+export WALLPAPER=${WALLPAPER:-blue}
+export METAL=${METAL:-}

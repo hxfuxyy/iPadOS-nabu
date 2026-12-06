@@ -5,11 +5,11 @@ usage() {
 	cat <<'EOF'
 Usage: darwin/tools/fetch-ipsw.sh [OUT_DIR]
 
-Downloads the official iPadOS 27.2 (24B119) IPSW for iPad12,1 directly from Apple's CDN.
+Downloads the official iPadOS 18.6.2 (22G100) IPSW for iPad12,1 directly from Apple's CDN.
 Environment overrides:
   IPSW_DEVICE  Apple device identifier (default: iPad12,1)
-  IPSW_BUILD   iPadOS build version (default: 24B119)
-  IPSW_OUT     Destination directory (default: OUT_DIR or $IOS or ../ios27)
+  IPSW_BUILD   iPadOS build version (default: 22G100)
+  IPSW_OUT     Destination directory (default: OUT_DIR or $IOS or ../ios18)
 EOF
 }
 
@@ -21,8 +21,8 @@ fi
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 DEVICE=${IPSW_DEVICE:-iPad12,1}
-BUILD=${IPSW_BUILD:-24B119}
-OUT_DIR=${1:-${IPSW_OUT:-${IOS:-$REPO/../ios27}}}
+BUILD=${IPSW_BUILD:-22G100}
+OUT_DIR=${1:-${IPSW_OUT:-${IOS:-$REPO/../ios18}}}
 
 for tool in curl python3 sha1sum; do
 	command -v "$tool" > /dev/null || { echo "fetch-ipsw.sh: missing required tool: $tool" >&2; exit 1; }

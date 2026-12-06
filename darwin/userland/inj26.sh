@@ -9,12 +9,38 @@ cp "$US"/src/*.c "$US"/src/*.h "$O/src/"
 cp -r "$US/src/board" "$O/src/"
 PRODUCT=${PRODUCT:-$(python3 -c "import plistlib, sys; print(plistlib.load(open(sys.argv[1], 'rb'))['SupportedProductTypes'][0])" "$IOS/BuildManifest.plist")}
 case $BUILD in
+22G100)	SB_ACTIVATION=0x1d87cca2c SB_SETUP=0x1d89226f4 SB_SNAPSHOT_FORMAT=0x222cc4e90 SB_LONG_PRESS=0x1d8c6467c SB_POSTER=0x1d8de0840 ;;
 23G90)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
 24B119)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 ;;
 *)	echo "inj26.sh: no SpringBoard addresses for $BUILD: those hooks will be left alone" >&2
 	SB_ACTIVATION='' SB_SETUP='' SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
 esac
 case $BUILD/$PRODUCT in
+22G100/iPad*)
+	DYN="$DYN -DHAKIOS_CA_IOMFB"
+	sed -i \
+	    -e 's/0x1d5b44520UL/0x1ef8cd7d8UL/; s/CA::WindowServer::AppleCLCDDisplay/CA::WindowServer::IOMFBDisplay/' \
+	    -e 's/0x1d5b45c58UL/0x1ef8cc9e8UL/; s/CA::WindowServer::EAGLServer/CA::WindowServer::AccelServer/' \
+	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0xb0), 0x1882f0908UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0xd8), 0x184769974UL/' \
+	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x138), 0x1882e0c90UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x160), 0x184767f78UL/' \
+	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x170), 0x1882ddda4UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x1b0), 0x184767fd0UL/' \
+	    -e 's/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x178), 0x1882c8568UL/VSLOT(VT_APPLE_CLCD_DISPLAY, 0x1b8), 0x18479c274UL/' \
+	    -e 's/VSLOT(VT_EAGL_SERVER, 0x1a0), 0x1882e2548UL/VSLOT(VT_EAGL_SERVER, 0x188), 0x1847677c4UL/' \
+	    -e 's/VSLOT(VT_EAGL_SERVER, 0x178), 0x18835770cUL/VSLOT(VT_EAGL_SERVER, 0x1a8), 0x1847679a0UL/' \
+	    -e 's/0x1884da264UL/0x1849b757cUL/' \
+	    -e 's/0x1e1efe9a0UL/0x1ed701998UL/' \
+	    -e 's/0x1c3ea6298UL/0x1d75a47c4UL/' "$O/src/inject.c"
+	sed -i \
+	    -e 's/0x1c4af7860UL/0x1d86d92c0UL/' \
+	    -e 's/0x1897021b0UL/0x186277c08UL/' \
+	    -e 's/0x189209794UL/0x1859cc570UL/' \
+	    -e 's/0x189a9370cUL/0x1857ea768UL/' \
+	    -e 's/0x18926e150UL/0x1859502c8UL/' \
+	    -e 's/0x189203e28UL/0x1857ea66cUL/' \
+	    -e 's/0x189a935d8UL/0x1857ea7a8UL/' \
+	    -e 's/0x18928d310UL/0x185545324UL/' \
+	    -e 's/0x1c48c2cf4UL/0x1d82d1f38UL/' "$O/src/inject_sb.c"
+	;;
 24B119/iPad*)
 	SB_SNAPSHOT_FORMAT=0x2b38bbd38
 	DYN="$DYN -DHAKIOS_CA_IOMFB"
@@ -46,7 +72,13 @@ esac
 [ -z "$SB_ACTIVATION" ] || sed -i -e "s/0x1c4bc8dfcUL/${SB_ACTIVATION}UL/" -e "s/0x1c4cdd3a4UL/${SB_SETUP}UL/" "$O/src/inject_sb.c"
 [ -z "$SB_SNAPSHOT_FORMAT" ] || sed -i -e "s/0x1f1c91480UL/${SB_SNAPSHOT_FORMAT}UL/" "$O/src/inject_sb.c"
 [ -z "$SB_LONG_PRESS" ] || sed -i -e "s/0x1c4f6ab44UL/${SB_LONG_PRESS}UL/" "$O/src/inject_sb.c"
-[ -z "$SB_POSTER" ] || sed -i -e "s/0x1c507e0fcUL/${SB_POSTER}UL/" -e 's/"SBMainDisplayPolicyAggregator"/"SBPolicyAggregator"/' "$O/src/inject_sb.c"
+if [ -n "$SB_POSTER" ]; then
+	if [ "$BUILD" = "22G100" ]; then
+		sed -i -e "s/0x1c507e0fcUL/${SB_POSTER}UL/" "$O/src/inject_sb.c"
+	else
+		sed -i -e "s/0x1c507e0fcUL/${SB_POSTER}UL/" -e 's/"SBMainDisplayPolicyAggregator"/"SBPolicyAggregator"/' "$O/src/inject_sb.c"
+	fi
+fi
 $DYN -dynamiclib -install_name /hakios/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios.dylib" "$O/src/inject.c"
 "$RN/../tools/boards.py" gen --out "$O/boards" > /dev/null
 $DYN -DHAKIOS_TWEAKS_EXEC_INJECT -DHAKIOS_POSTER_SWITCHER=1 -dynamiclib -install_name /hakios/lib/libhakios-sb.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios-sb.dylib" "$O/src/inject_sb.c" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c"

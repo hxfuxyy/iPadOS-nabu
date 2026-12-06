@@ -140,8 +140,11 @@ if rest:
         label = name[:-len('.plist')]
         if not name.endswith('.plist') or label in labels or any(word in label for word in DENY):
             continue
-        with open(f'{directory}/{name}', 'rb') as f:
-            job = plistlib.load(f)
+        try:
+            with open(f'{directory}/{name}', 'rb') as f:
+                job = plistlib.load(f)
+        except (OSError, plistlib.InvalidFileException):
+            continue
         program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
         if not job.get('MachServices') or not present(program):
             continue
