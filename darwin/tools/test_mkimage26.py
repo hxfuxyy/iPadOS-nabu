@@ -107,6 +107,13 @@ class WallpaperTests(unittest.TestCase):
                                          'collectionIdentifier': image.STRIPE_COLLECTION})
         self.assertEqual(data['other'], 'preserve')
 
+    def test_os_selects_fluidity_dynamic_on_ipados18(self):
+        (self.work / image.MERCURY_EXTENSION / 'Celosia.metallib').unlink()
+        (self.work / image.MERCURY_EXTENSION / 'default.fluidity').touch()
+        self.select('os')
+        self.assertEqual(self.marker.read_text(), 'com.apple.MercuryPoster\nfluidity.dynamic\n')
+        self.assertEqual(self.defaults.read_bytes(), self.original)
+
     def test_os_rejects_missing_celosia_shader(self):
         (self.work / image.MERCURY_EXTENSION / 'Celosia.metallib').unlink()
         with self.assertRaisesRegex(SystemExit, 'Celosia.metallib'):

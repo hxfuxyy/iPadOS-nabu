@@ -271,7 +271,21 @@ def place(item):
 STRIPE_COLLECTION = '2939274C-F444-4AA8-806E-6E3FAFBA79B1'
 OS_POSTER_MARKER = 'Library/Wallpaper/.hakios-os-poster'
 MERCURY_EXTENSION = 'System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex'
+MERCURY_HEROES = (
+    ('Celosia.metallib', 'celosia.timeOfDay'),
+    ('default.fluidity', 'fluidity.dynamic'),
+)
 STRIPE = {'green': 7365, 'yellow': 7370, 'orange': 7375, 'red': 7380, 'purple': 7385, 'blue': 7390, 'black': 7395}
+
+def os_poster_descriptor(extension):
+    for name in ('Info.plist', 'MercuryPosterExtension', 'default.metallib'):
+        if not os.path.isfile(os.path.join(extension, name)):
+            raise SystemExit(f'mkimage26: WALLPAPER=os needs {MERCURY_EXTENSION}/{name}')
+    for asset, descriptor in MERCURY_HEROES:
+        if os.path.isfile(os.path.join(extension, asset)):
+            return descriptor
+    assets = ' or '.join(asset for asset, _ in MERCURY_HEROES)
+    raise SystemExit(f'mkimage26: WALLPAPER=os needs {MERCURY_EXTENSION}/{assets}')
 
 def wallpaper_identifier(name):
     """the Stripe wallpaper named NAME (a colour of STRIPE, or its number)"""
@@ -294,25 +308,22 @@ def default_wallpaper():
     (27.2: Mercury / celosia.timeOfDay), requiring Metal and the rebuilt libhakios-poster. (The file in WORK
     is a hard link to the extracted rootfs: replaced, not written through.)
     """
-    mode = os.environ.get('WALLPAPER', 'yellow').strip().lower()
+    mode = os.environ.get('WALLPAPER', 'os').strip().lower()
     marker = os.path.join(WORK, OS_POSTER_MARKER)
     if mode == 'os':
-        extension = os.path.join(WORK, MERCURY_EXTENSION)
-        for name in ('Info.plist', 'MercuryPosterExtension', 'default.metallib', 'Celosia.metallib'):
-            if not os.path.isfile(os.path.join(extension, name)):
-                raise SystemExit(f'mkimage26: WALLPAPER=os needs {MERCURY_EXTENSION}/{name}')
+        descriptor = os_poster_descriptor(os.path.join(WORK, MERCURY_EXTENSION))
         if os.path.lexists(marker):
             os.remove(marker)
         with open(marker, 'w') as f:
-            f.write('com.apple.MercuryPoster\ncelosia.timeOfDay\n')
-        print('mkimage26: the OS hero poster is Mercury / celosia.timeOfDay (needs metal=1)')
+            f.write(f'com.apple.MercuryPoster\n{descriptor}\n')
+        print(f'mkimage26: the OS hero poster is Mercury / {descriptor} (needs metal=1)')
         return
     if os.path.lexists(marker):
         os.remove(marker)
     if mode == 'default':
         print('mkimage26: the default wallpaper is the system\'s own')
         return
-    identifier = wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
+    identifier = wallpaper_identifier(mode)
     path = os.path.join(WORK, 'Library/Wallpaper/DefaultWallpapers~iphone.plist')
     if not os.path.isfile(path):
         path = os.path.join(WORK, 'Library/Wallpaper/DefaultWallpapers~ipad.plist')
@@ -529,8 +540,8 @@ def main():
     out = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(out) != 1:
         sys.exit(__doc__)
-    if os.environ.get('WALLPAPER', '').strip().lower() not in ('default', 'os'):
-        wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
+    if os.environ.get('WALLPAPER', 'os').strip().lower() not in ('default', 'os'):
+        wallpaper_identifier(os.environ.get('WALLPAPER', 'os'))
     if os.path.exists(WORK):
         shutil.rmtree(WORK)
     os.makedirs(WORK)

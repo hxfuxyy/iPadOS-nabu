@@ -62,10 +62,39 @@ static create_descriptor_fn original_create_descriptor;
 static BOOL (*original_set_purgable)(id, SEL, BOOL, id *);
 
 static bool os_poster;
+static char os_descriptor_name[128] = "fluidity.dynamic";
+static CFStringRef os_descriptor;
 static bool setting_up;
 static bool replacing;
 static id original_descriptor;
 static id chosen_descriptor;
+
+static void
+load_os_descriptor(void)
+{
+	char buf[sizeof(os_descriptor_name)];
+	FILE *f = fopen("/Library/Wallpaper/.hakios-os-poster", "r");
+
+	if (f != NULL) {
+		if (fgets(buf, sizeof(buf), f) != NULL && fgets(buf, sizeof(buf), f) != NULL) {
+			buf[strcspn(buf, "\r\n")] = '\0';
+			if (buf[0] != '\0') {
+				strlcpy(os_descriptor_name, buf, sizeof(os_descriptor_name));
+				fclose(f);
+				os_descriptor = CFStringCreateWithCString(NULL, os_descriptor_name, kCFStringEncodingUTF8);
+				return;
+			}
+		}
+		fclose(f);
+	}
+	if (access("/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex/Celosia.metallib", F_OK) == 0) {
+		strlcpy(os_descriptor_name, "celosia.timeOfDay", sizeof(os_descriptor_name));
+		os_descriptor = CFSTR("celosia.timeOfDay");
+	} else {
+		strlcpy(os_descriptor_name, "fluidity.dynamic", sizeof(os_descriptor_name));
+		os_descriptor = CFSTR("fluidity.dynamic");
+	}
+}
 
 static void
 say(const char *text)
@@ -109,10 +138,13 @@ static id
 coordinator_for(id self, SEL selector, id extension, id *error)
 {
 	if (setting_up && os_poster && (same(extension, MERCURY) || same(extension, COLLECTIONS))) {
-		chosen_descriptor = (id)CFSTR("celosia.timeOfDay");
+		char line[200];
+
+		chosen_descriptor = (id)os_descriptor;
 		replacing = true;
 		extension = (id)MERCURY;
-		say("hakios: PosterBoard: OS hero com.apple.MercuryPoster / celosia.timeOfDay\n");
+		snprintf(line, sizeof(line), "hakios: PosterBoard: OS hero com.apple.MercuryPoster / %s\n", os_descriptor_name);
+		say(line);
 	} else if (setting_up && same(extension, MERCURY)) {
 		id bridge = send((id)objc_getClass("PBFWallpaperKitBridge"), "defaultBridge");
 		id wallpaper = bridge ? send(bridge, "defaultWallpaperIdentifier") : nil;
@@ -685,6 +717,9 @@ poster_init(void)
 	}
 
 	os_poster = os_poster_requested();
+	if (os_poster) {
+		load_os_descriptor();
+	}
 
 	Method purgable = method_of("NSURL", false, "pbf_setPurgable:error:", "B@:B^@");
 	if (purgable != NULL) {
@@ -707,6 +742,12 @@ poster_init(void)
 	original_static_descriptor = (descriptor_fn)method_setImplementation(static_d, (IMP)static_descriptor);
 	original_dynamic_descriptor = (descriptor_fn)method_setImplementation(dynamic_d, (IMP)dynamic_descriptor);
 	original_create_descriptor = (create_descriptor_fn)method_setImplementation(create_d, (IMP)create_descriptor);
-	say(os_poster ? "hakios: PosterBoard: OS hero selection enabled (Mercury / celosia.timeOfDay)\n" :
-	    "hakios: PosterBoard: a hero poster asked of Mercury becomes the collections poster\n");
+	if (os_poster) {
+		char line[200];
+
+		snprintf(line, sizeof(line), "hakios: PosterBoard: OS hero selection enabled (Mercury / %s)\n", os_descriptor_name);
+		say(line);
+	} else {
+		say("hakios: PosterBoard: a hero poster asked of Mercury becomes the collections poster\n");
+	}
 }

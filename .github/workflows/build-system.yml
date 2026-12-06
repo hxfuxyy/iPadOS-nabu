@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       wallpaper:
-        description: Wallpaper selection (yellow, green, orange, red, purple, blue, black, default)
+        description: Wallpaper selection (os, yellow, green, orange, red, purple, blue, black, default)
         required: false
-        default: blue
+        default: os
       bootstrap:
         description: Include Procursus, Sileo, ElleKit and TrollStore
         type: boolean
