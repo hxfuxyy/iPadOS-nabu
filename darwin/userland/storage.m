@@ -62,6 +62,7 @@ static NSDictionary *(*original_resource_values)(NSURL *, SEL, NSArray *, NSErro
 - (void)setAppData:(NSDictionary *)appData;
 - (void)updateBundleIDs:(NSSet *)bundleIDs withAppSize:(id)size;
 - (void)updateAppSet:(NSSet *)bundleIDs withAppSize:(id)size;
+- (void)populateAppsData;
 - (void)updateTimestamp;
 @end
 
@@ -89,6 +90,7 @@ static Class url_sizes_class;
 static NSString *system_category;
 static bool use_new_app_size;
 static bool use_update_app_set;
+static bool use_populate_apps_data;
 static dispatch_queue_t sizing_queue;
 static char sizing_request;
 
@@ -198,7 +200,11 @@ measure_app_sizes(id sizer, id request)
 			[result updateBundleIDs:[NSSet setWithObject:identifier] withAppSize:sizes[identifier]];
 		}
 	}
-	[result setAppData:sizes];
+	if (use_populate_apps_data) {
+		[result populateAppsData];
+	} else {
+		[result setAppData:sizes];
+	}
 	[result setDiskCapacity:space.system + space.data];
 	[result setDiskUsed:space.system + space.data - space.free];
 	[result updateTimestamp];
@@ -336,6 +342,7 @@ install_space_attribution(void)
 	bool has_update_ids = [app_sizes_class instancesRespondToSelector:@selector(updateBundleIDs:withAppSize:)];
 	use_update_app_set = !has_update_ids &&
 	    [app_sizes_class instancesRespondToSelector:@selector(updateAppSet:withAppSize:)];
+	use_populate_apps_data = [app_sizes_class instancesRespondToSelector:@selector(populateAppsData)];
 	if (start == NULL || stop == NULL ||
 	    ![application_record respondsToSelector:@selector(enumeratorWithOptions:)] ||
 	    (!has_size_ctor && !use_new_app_size) ||
