@@ -633,10 +633,14 @@ refresh_rootless_apps(void *retry)
 	SEL known_app = sel_registerName("applicationWithBundleIdentifier:");
 	SEL installed_apps = sel_registerName("allInstalledApplications");
 	if (!controller) {
-		static int delayed;
-		if (!retry) {
+		static int attempts;
+		if (!retry) attempts = 0;
+		if (attempts < 3) {
+			attempts++;
 			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
-			    dispatch_get_main_queue(), &delayed, refresh_rootless_apps);
+			    dispatch_get_main_queue(), &attempts, refresh_rootless_apps);
+		} else {
+			say("hakios: tweaks: SBApplicationController still unavailable\n");
 		}
 		return;
 	}
@@ -695,9 +699,11 @@ refresh_rootless_apps(void *retry)
 	SEL restricted = sel_registerName("isRestricted");
 	SEL library_info = sel_registerName("applicationInfoForBundleIdentifier:");
 	SEL hidden_tag = sel_registerName("hasHiddenTag");
+	SEL info_sel = sel_registerName("info");
 	SEL icon_visible = sel_registerName("isIconVisibleForBundleIdentifier:");
 	SEL application_type = sel_registerName("applicationType");
 	bool (*flag_for_id)(id, SEL, id) = (bool (*)(id, SEL, id))objc_msgSend;
+	bool can_check_visible = supports(icon_controller, responds, icon_visible);
 	CFMutableArrayRef ready = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
 	if (!ready) return;
 	bool checked_newterm = false;
@@ -713,6 +719,12 @@ refresh_rootless_apps(void *retry)
 
 		id controller_app = lookup(controller, known_app, bid);
 		bool have_icon = can_check_icon && lookup(model, app_icon, bid) != nil;
+		bool app_hidden = supports(controller_app, responds, hidden_tag) && flag(controller_app, hidden_tag);
+		if (!app_hidden && supports(controller_app, responds, info_sel)) {
+			id app_info = get(controller_app, info_sel);
+			app_hidden = supports(app_info, responds, hidden_tag) && flag(app_info, hidden_tag);
+		}
+		bool is_visible = !can_check_visible || flag_for_id(icon_controller, icon_visible, bid);
 		bool app_installed = flag(app, installed);
 		bool app_placeholder = flag(app, placeholder);
 		if (is_newterm) {
@@ -728,13 +740,12 @@ refresh_rootless_apps(void *retry)
 			    launch_prohibited, app_restricted, info != nil, controller_app != nil,
 			    can_check_icon ? (int)have_icon : -1,
 			    supports(controller_app, responds, hidden_tag) ? flag(controller_app, hidden_tag) : -1,
-			    supports(icon_controller, responds, icon_visible) ?
-			    flag_for_id(icon_controller, icon_visible, bid) : -1,
+			    can_check_visible ? (int)is_visible : -1,
 			    type ? (int)CFEqual(type, CFSTR("Hidden")) : -1);
 			if (launch_prohibited != 0 || app_restricted != 0) continue;
 		}
 		if (!app_installed || app_placeholder) continue;
-		if (controller_app && (!can_check_icon || have_icon)) continue;
+		if (controller_app && (!can_check_icon || have_icon) && !app_hidden && is_visible) continue;
 
 		CFStringRef executable = (CFStringRef)get(app, executable_path);
 		char path[PATH_MAX];
@@ -754,16 +765,18 @@ refresh_rootless_apps(void *retry)
 		if (access(bundled_jb_apps[k].path, F_OK) != 0) continue;
 		CFStringRef bid = CFStringCreateWithCString(NULL, bundled_jb_apps[k].bid, kCFStringEncodingUTF8);
 		if (!bid) continue;
-		if (array_has_bundle_id(ready, bid, bundle_id)) {
-			CFRelease(bid);
-			continue;
-		}
 		id controller_app = lookup(controller, known_app, (id)bid);
 		bool have_icon = can_check_icon && lookup(model, app_icon, (id)bid) != nil;
-		if (controller_app && (!can_check_icon || have_icon)) {
-			CFRelease(bid);
-			continue;
+		int app_hidden = -1;
+		if (supports(controller_app, responds, hidden_tag)) {
+			app_hidden = flag(controller_app, hidden_tag) ? 1 : 0;
+		} else if (supports(controller_app, responds, info_sel)) {
+			id app_info = get(controller_app, info_sel);
+			if (supports(app_info, responds, hidden_tag)) {
+				app_hidden = flag(app_info, hidden_tag) ? 1 : 0;
+			}
 		}
+		bool is_visible = !can_check_visible || flag_for_id(icon_controller, icon_visible, (id)bid);
 		id app = supports((id)proxy_class, responds, proxy_for_identifier) ?
 		    proxy_for_id((id)proxy_class, proxy_for_identifier, (id)bid, false) : nil;
 		bool app_installed = app && flag(app, installed);
@@ -787,11 +800,21 @@ refresh_rootless_apps(void *retry)
 			app_installed = app && flag(app, installed);
 			app_placeholder = app && flag(app, placeholder);
 		}
-		say("hakios: tweaks: SpringBoard %s register=%d installed=%d placeholder=%d application=%d icon=%d\n",
+		CFStringRef type = supports(app, responds, application_type) ?
+		    (CFStringRef)get(app, application_type) : NULL;
+		say("hakios: tweaks: SpringBoard %s register=%d installed=%d placeholder=%d application=%d icon=%d hiddenTag=%d visible=%d lsHiddenType=%d\n",
 		    bundled_jb_apps[k].bid, registered, app_installed, app_placeholder,
-		    controller_app != nil, can_check_icon ? (int)have_icon : -1);
+		    controller_app != nil, can_check_icon ? (int)have_icon : -1, app_hidden,
+		    can_check_visible ? (int)is_visible : -1,
+		    type ? (int)CFEqual(type, CFSTR("Hidden")) : -1);
+		if (controller_app && (!can_check_icon || have_icon) && app_hidden != 1 && is_visible) {
+			CFRelease(bid);
+			continue;
+		}
 		if (app_installed && !app_placeholder) {
-			CFArrayAppendValue(ready, app);
+			if (!array_has_bundle_id(ready, bid, bundle_id)) {
+				CFArrayAppendValue(ready, app);
+			}
 		} else {
 			retry_needed = true;
 		}

@@ -147,15 +147,21 @@ primary_personas(void)
 
 	NSError *err = nil;
 	NSString *p = nil;
-	SEL priSel = sel_registerName("primaryPersonaUniqueStringWithError:");
-	if ([um respondsToSelector:priSel]) {
-		p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, priSel, &err);
+	SEL priErrSel = sel_registerName("primaryPersonaUniqueStringWithError:");
+	SEL priSel = sel_registerName("primaryPersonaUniqueString");
+	if ([um respondsToSelector:priErrSel]) {
+		p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, priErrSel, &err);
+	} else if ([um respondsToSelector:priSel]) {
+		p = ((id (*)(id, SEL))objc_msgSend)(um, priSel);
 	}
 	if (!p) {
 		err = nil;
-		SEL sysSel = sel_registerName("systemPersonaUniqueStringWithError:");
-		if ([um respondsToSelector:sysSel]) {
-			p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, sysSel, &err);
+		SEL sysErrSel = sel_registerName("systemPersonaUniqueStringWithError:");
+		SEL sysSel = sel_registerName("systemPersonaUniqueString");
+		if ([um respondsToSelector:sysErrSel]) {
+			p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, sysErrSel, &err);
+		} else if ([um respondsToSelector:sysSel]) {
+			p = ((id (*)(id, SEL))objc_msgSend)(um, sysSel);
 		}
 	}
 	if (p && [p isKindOfClass:[NSString class]] && p.length > 0) {
@@ -379,11 +385,15 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 		log_err("uicache: MILaunchServicesDatabaseGatherer class not found\n");
 		return nil;
 	}
-	SEL fetchSel = sel_registerName("fetchInfoForBundle:forPersonas:inContainer:withError:");
+	SEL fetchPluralSel = sel_registerName("fetchInfoForBundle:forPersonas:inContainer:withError:");
+	SEL fetchSingleSel = sel_registerName("fetchInfoForBundle:forPersona:inContainer:withError:");
+	BOOL usePlural = [gathererCls respondsToSelector:fetchPluralSel];
+	SEL fetchSel = usePlural ? fetchPluralSel : fetchSingleSel;
 	if (![gathererCls respondsToSelector:fetchSel]) {
-		log_err("uicache: MILaunchServicesDatabaseGatherer missing fetchInfoForBundle:forPersonas:inContainer:withError:\n");
+		log_err("uicache: MILaunchServicesDatabaseGatherer missing fetchInfoForBundle selector\n");
 		return nil;
 	}
+	id personaArg = usePlural ? (id)personas : (id)[personas anyObject];
 
 	NSString *bid = bundle_id_at(path);
 	id bundle = nil;
@@ -420,14 +430,14 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 	if (containerized) {
 		err = nil;
 		raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-		    gathererCls, fetchSel, bundle, personas, container, &err);
+		    gathererCls, fetchSel, bundle, personaArg, container, &err);
 	} else {
 		static const unsigned char types[3] = { 3, 8, 2 };
 		for (int ti = 0; ti < 3 && !raw; ti++) {
 			err = nil;
 			gForceBundleType = types[ti];
 			raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-			    gathererCls, fetchSel, bundle, personas, container, &err);
+			    gathererCls, fetchSel, bundle, personaArg, container, &err);
 			gForceBundleType = 0;
 		}
 	}
@@ -713,7 +723,7 @@ register_path(NSString *path)
 	if (!containerized) {
 		if (!registered_app_proxy(bid, resolved, YES) || !modesOK) return NO;
 		invalidate_app_icon(ws, bid);
-		if (jbApp) notify_springboard();
+		notify_springboard();
 	}
 	log_con("uicache: registered %s\n", path.UTF8String);
 	return YES;
