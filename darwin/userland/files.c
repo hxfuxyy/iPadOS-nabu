@@ -2,10 +2,12 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <ptrauth.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,8 +16,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Darwin's C++ ABI returns TNodePtr through x8. The Swift indirect-result
- * convention gives the same register and leaves ownership with the caller. */
 typedef void __attribute__((swiftcall)) copy_boot_node_fn(
     void **node __attribute__((swift_indirect_result)));
 
@@ -25,13 +25,32 @@ extern void objc_release(id);
 
 static id (*original_shared_node)(id, SEL, id, id);
 static id (*original_storage_urls)(id, SEL);
+static bool (*original_transient_urls)(id, SEL);
 static uintptr_t desktop_base;
 static dispatch_once_t boot_once;
 static dispatch_once_t local_url_once;
 static CFArrayRef local_storage_urls;
 static _Thread_local bool use_local_storage_urls;
 static bool have_boot_node;
-static bool hfs_data;
+
+static void
+log_msg(const char *fmt, ...)
+{
+	char line[256];
+	va_list args;
+	va_start(args, fmt);
+	int n = vsnprintf(line, sizeof(line), fmt, args);
+	va_end(args);
+	if (n <= 0) {
+		return;
+	}
+	size_t len = (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+	int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	(void)write(fd >= 0 ? fd : STDERR_FILENO, line, len);
+	if (fd >= 0) {
+		close(fd);
+	}
+}
 
 static void
 seed_boot_url(uintptr_t base)
@@ -58,7 +77,7 @@ prepare_boot_node(void *context)
 	copy_boot_node(&node);
 	have_boot_node = node != NULL;
 	objc_release(node);
-	fprintf(stderr, "hakios-files: DesktopServices boot node %s\n", have_boot_node ? "ready" : "unavailable");
+	log_msg("hakios-files: DesktopServices boot node %s\n", have_boot_node ? "ready" : "unavailable");
 }
 
 static bool
@@ -68,10 +87,15 @@ is_local_storage_domain(id domain)
 		return false;
 	}
 	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	bool (*get_bool)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
 	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 	SEL responds = sel_registerName("respondsToSelector:");
+	SEL is_local_sel = sel_registerName("isLocalStorageDomain");
 	SEL provider_id_sel = sel_registerName("providerID");
 	SEL identifier_sel = sel_registerName("identifier");
+	if (supports(domain, responds, is_local_sel) && get_bool(domain, is_local_sel)) {
+		return true;
+	}
 	if (supports(domain, responds, provider_id_sel)) {
 		CFStringRef pid = (CFStringRef)get(domain, provider_id_sel);
 		if (pid != NULL && CFGetTypeID(pid) == CFStringGetTypeID() &&
@@ -118,6 +142,15 @@ provider_storage_urls(id self, SEL selector)
 	return urls;
 }
 
+static bool
+provider_transient_urls(id self, SEL selector)
+{
+	if (local_storage_urls != NULL && is_local_storage_domain(self)) {
+		return false;
+	}
+	return original_transient_urls(self, selector);
+}
+
 static void
 prepare_local_url(void *context)
 {
@@ -130,6 +163,7 @@ prepare_local_url(void *context)
 	}
 	if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 501 ||
 	    statfs(path, &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0) {
+		log_msg("hakios-files: local Documents folder unavailable (errno %d)\n", errno);
 		return;
 	}
 	Class domain_cls = objc_getClass("FPProviderDomain");
@@ -142,6 +176,7 @@ prepare_local_url(void *context)
 	Method storage_urls = domain_cls != Nil ?
 	    class_getInstanceMethod(domain_cls, sel_registerName("storageURLs")) : NULL;
 	if (storage_urls == NULL) {
+		log_msg("hakios-files: FPProviderDomain storageURLs unavailable\n");
 		return;
 	}
 	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, sizeof(path) - 1, true);
@@ -156,7 +191,13 @@ prepare_local_url(void *context)
 	}
 	original_storage_urls = (id (*)(id, SEL))method_getImplementation(storage_urls);
 	method_setImplementation(storage_urls, (IMP)provider_storage_urls);
-	fprintf(stderr, "hakios-files: using local Documents folder\n");
+	Method transient_urls = class_getInstanceMethod(domain_cls,
+	    sel_registerName("storageURLsAreInTransientState"));
+	if (transient_urls != NULL) {
+		original_transient_urls = (bool (*)(id, SEL))method_getImplementation(transient_urls);
+		method_setImplementation(transient_urls, (IMP)provider_transient_urls);
+	}
+	log_msg("hakios-files: using local Documents folder\n");
 }
 
 static id
@@ -169,7 +210,7 @@ local_storage_node(id self, SEL selector, id display_name, id domain)
 		return nil;
 	}
 	id node = original_shared_node(self, selector, display_name, domain);
-	if (node == nil && hfs_data) {
+	if (node == nil) {
 		dispatch_once_f(&local_url_once, (void *)desktop_base, prepare_local_url);
 		if (local_storage_urls != NULL) {
 			use_local_storage_urls = true;
@@ -209,10 +250,7 @@ files_init(void)
 	    (strcmp(volume.f_fstypename, "ramfs") != 0 && strcmp(volume.f_fstypename, "hfs") != 0)) {
 		return;
 	}
-	hfs_data = strcmp(volume.f_fstypename, "hfs") == 0;
-	if (hfs_data) {
-		dispatch_once_f(&local_url_once, NULL, prepare_local_url);
-	}
+	dispatch_once_f(&local_url_once, NULL, prepare_local_url);
 
 	Class local_storage = objc_getClass("FILocalStorageNode");
 	if (local_storage == Nil) {
@@ -224,14 +262,14 @@ files_init(void)
 	Method shared_node = class_getClassMethod(local_storage,
 	    sel_registerName("sharedInstanceWithDisplayName:domain:"));
 	if (shared_node == NULL) {
-		fprintf(stderr, "hakios-files: DesktopServices local storage method unavailable\n");
+		log_msg("hakios-files: DesktopServices local storage method unavailable\n");
 		return;
 	}
 	IMP original = method_getImplementation(shared_node);
 	desktop_base = desktop_services_base(original);
 	original_shared_node = (void *)original;
 	if (desktop_base == 0) {
-		fprintf(stderr, "hakios-files: DesktopServices boot node layout unavailable\n");
+		log_msg("hakios-files: DesktopServices boot node layout unavailable\n");
 		return;
 	}
 	seed_boot_url(desktop_base);

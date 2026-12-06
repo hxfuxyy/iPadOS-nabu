@@ -106,6 +106,7 @@ printf 'd\t755\t0\t0\t/private/var/root/Library/Preferences/ByHost\nd\t755\t501\
 	printf 'f\t644\t%s\t%s\t/private/var/%s\t/var/%s\n' $owner $owner "$f" "$f"
 done >> "$T/etc/var.skel"
 printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
+printf 'd\t755\t501\t501\t/private/var/mobile/Documents\n' >> "$T/etc/var.skel"
 for d in 'IdentityServices' 'IdentityServices/PDS' 'Stickers' 'Application Support/CloudKitMailConversationsFlags'; do
 	printf 'd\t755\t501\t501\t/private/var/mobile/Library/%s\n' "$d"
 done >> "$T/etc/var.skel"
