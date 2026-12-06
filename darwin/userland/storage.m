@@ -52,6 +52,7 @@ static NSDictionary *(*original_resource_values)(NSURL *, SEL, NSArray *, NSErro
 
 @protocol HakiosAppSize <NSObject>
 + (id)sizeWithFixedSize:(uint64_t)fixed dataSize:(uint64_t)data;
++ (id)newWithFixedSize:(uint64_t)fixed andDataSize:(uint64_t)data;
 - (void)setPhysicalSize:(uint64_t)size;
 @end
 
@@ -60,6 +61,7 @@ static NSDictionary *(*original_resource_values)(NSURL *, SEL, NSArray *, NSErro
 - (void)setDiskUsed:(uint64_t)used;
 - (void)setAppData:(NSDictionary *)appData;
 - (void)updateBundleIDs:(NSSet *)bundleIDs withAppSize:(id)size;
+- (void)updateAppSet:(NSSet *)bundleIDs withAppSize:(id)size;
 - (void)updateTimestamp;
 @end
 
@@ -85,6 +87,8 @@ static Class app_sizes_class;
 static Class url_size_class;
 static Class url_sizes_class;
 static NSString *system_category;
+static bool use_new_app_size;
+static bool use_update_app_set;
 static dispatch_queue_t sizing_queue;
 static char sizing_request;
 
@@ -143,7 +147,9 @@ allocated_size(const char *path)
 static id<HakiosAppSize>
 app_size(uint64_t fixed, uint64_t data)
 {
-	id<HakiosAppSize> size = [app_size_class sizeWithFixedSize:fixed dataSize:data];
+	id<HakiosAppSize> size = use_new_app_size ?
+	    [app_size_class newWithFixedSize:fixed andDataSize:data] :
+	    [app_size_class sizeWithFixedSize:fixed dataSize:data];
 	[size setPhysicalSize:fixed + data];
 	return size;
 }
@@ -186,7 +192,11 @@ measure_app_sizes(id sizer, id request)
 	}
 	sizes[system_category] = app_size(system, 0);
 	for (NSString *identifier in sizes) {
-		[result updateBundleIDs:[NSSet setWithObject:identifier] withAppSize:sizes[identifier]];
+		if (use_update_app_set) {
+			[result updateAppSet:[NSSet setWithObject:identifier] withAppSize:sizes[identifier]];
+		} else {
+			[result updateBundleIDs:[NSSet setWithObject:identifier] withAppSize:sizes[identifier]];
+		}
 	}
 	[result setAppData:sizes];
 	[result setDiskCapacity:space.system + space.data];
@@ -320,14 +330,20 @@ install_space_attribution(void)
 	app_size_class = objc_getClass("SAAppSize");
 	app_sizes_class = objc_getClass("SAAppSizerResults");
 	NSString *const *category = (NSString *const *)dlsym(framework, "SACategoryIdentifierSystem");
-	if (start == NULL || stop == NULL || category == NULL || *category == nil ||
+	bool has_size_ctor = [app_size_class respondsToSelector:@selector(sizeWithFixedSize:dataSize:)];
+	use_new_app_size = !has_size_ctor &&
+	    [app_size_class respondsToSelector:@selector(newWithFixedSize:andDataSize:)];
+	bool has_update_ids = [app_sizes_class instancesRespondToSelector:@selector(updateBundleIDs:withAppSize:)];
+	use_update_app_set = !has_update_ids &&
+	    [app_sizes_class instancesRespondToSelector:@selector(updateAppSet:withAppSize:)];
+	if (start == NULL || stop == NULL ||
 	    ![application_record respondsToSelector:@selector(enumeratorWithOptions:)] ||
-	    ![app_size_class respondsToSelector:@selector(sizeWithFixedSize:dataSize:)] ||
-	    ![app_sizes_class instancesRespondToSelector:@selector(updateBundleIDs:withAppSize:)]) {
+	    (!has_size_ctor && !use_new_app_size) ||
+	    (!has_update_ids && !use_update_app_set)) {
 		fprintf(stderr, "hakios-storage: SpaceAttribution app sizing interfaces unavailable\n");
 		return;
 	}
-	system_category = *category;
+	system_category = (category != NULL && *category != nil) ? *category : @"com.apple.fakeapp.System";
 	original_app_sizes = (void *)method_getImplementation(start);
 	original_stop_app_sizes = (void *)method_getImplementation(stop);
 	method_setImplementation(stop, (IMP)data_stop_app_sizes);
@@ -356,8 +372,11 @@ static NSDictionary *
 data_resource_values(NSURL *url, SEL selector, NSArray *keys, NSError **error)
 {
 	struct storage_space space;
-	if (![keys containsObject:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
-	    !url.isFileURL || ![url.path isEqualToString:@"/"] || !read_storage(&space)) {
+	bool wants_capacity = [keys containsObject:NSURLVolumeTotalCapacityKey] ||
+	    [keys containsObject:NSURLVolumeAvailableCapacityKey] ||
+	    [keys containsObject:NSURLVolumeAvailableCapacityForImportantUsageKey] ||
+	    [keys containsObject:NSURLVolumeAvailableCapacityForOpportunisticUsageKey];
+	if (!wants_capacity || !url.isFileURL || ![url.path isEqualToString:@"/"] || !read_storage(&space)) {
 		return original_resource_values(url, selector, keys, error);
 	}
 	NSDictionary *sizes = @{
@@ -384,23 +403,34 @@ data_resource_values(NSURL *url, SEL selector, NSArray *keys, NSError **error)
 	return values;
 }
 
-/* In the 24B119 iPad cache the Swift placeholder calls this function
- * directly. Its dispatch_once block calls MobileGestalt through an optimized
- * shared-cache stub, so populate the same NSNumber cache before it runs. */
+static uintptr_t
+adrp_target(const uint32_t *pc, uint32_t insn)
+{
+	uint64_t imm = (((uint64_t)(insn >> 5) & 0x7ffffU) << 2) | ((insn >> 29) & 0x3U);
+	int64_t delta = ((int64_t)(imm << 43)) >> 31;
+	return (uintptr_t)(((int64_t)((uintptr_t)pc & ~(uintptr_t)0xfff)) + delta);
+}
+
 static void
 seed_storage_ui_capacity(int64_t total)
 {
 	void *ui = dlopen("/System/Library/PrivateFrameworks/StorageUI.framework/StorageUI", RTLD_LAZY | RTLD_LOCAL);
 	const uint32_t *function = ui ? ptrauth_strip(dlsym(ui, "STMGestaltTotalDiskCapacity"),
 	    ptrauth_key_function_pointer) : NULL;
-	const uint32_t expected[] = { 0xd0131c48, 0xf9453508, 0xb100051f, 0x540000e1, 0xd0131c48, 0xf9453100 };
-	if (function == NULL || memcmp(function, expected, sizeof(expected)) != 0) {
+	if (function == NULL ||
+	    (function[0] & 0x9f00001fU) != 0x90000008U ||
+	    (function[1] & 0xffc003ffU) != 0xf9400108U ||
+	    function[2] != 0xb100051fU ||
+	    function[3] != 0x540000e1U ||
+	    (function[4] & 0x9f00001fU) != 0x90000008U ||
+	    (function[5] & 0xffc003ffU) != 0xf9400100U) {
 		fprintf(stderr, "hakios-storage: StorageUI capacity cache layout unavailable\n");
 		return;
 	}
-	uintptr_t page = ((uintptr_t)function & ~(uintptr_t)0xfff) + 0x2638a000;
-	dispatch_once_t *once = (dispatch_once_t *)(page + 0xa68);
-	CFNumberRef *capacity = (CFNumberRef *)(page + 0xa60);
+	uintptr_t once_addr = adrp_target(&function[0], function[0]) + (((function[1] >> 10) & 0xfffU) * 8U);
+	uintptr_t cap_addr = adrp_target(&function[4], function[4]) + (((function[5] >> 10) & 0xfffU) * 8U);
+	dispatch_once_t *once = (dispatch_once_t *)once_addr;
+	CFNumberRef *capacity = (CFNumberRef *)cap_addr;
 	dispatch_once(once, ^{
 		*capacity = CFNumberCreate(NULL, kCFNumberSInt64Type, &total);
 	});
