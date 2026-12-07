@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       wallpaper:
-        description: Wallpaper selection (yellow, green, orange, red, purple, blue, black, default, os)
+        description: Wallpaper selection (os, yellow, green, orange, red, purple, blue, black, default)
         required: false
         default: os
       bootstrap:
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: true
       identity_seed:
-        description: Optional 16-hex-digit device identity seed for hakios.img
+        description: Optional 16-hex-digit device identity seed for boot.img
         required: false
         default: ''
       release_tag:
@@ -38,7 +38,7 @@ concurrency:
 jobs:
   system:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       BOARD: nabu
       TOOLCHAIN: cctools
@@ -204,11 +204,11 @@ jobs:
           bash darwin/userland/metal.sh
           bash darwin/userland/root26-darwin.sh
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system27-ipad.apfs"
-          test -s "$NABU_OUTPUT/system27-ipad.apfs"
+            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system.img"
+          test -s "$NABU_OUTPUT/system.img"
           if [ "$JB" = 1 ]; then
             for path in /Applications/Sileo.app/Info.plist /Applications/TrollStore.app/TrollStore /jb/usr/lib/libellekit.dylib; do
-              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system27-ipad.apfs" "$path"
+              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system.img" "$path"
             done
           fi
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
@@ -231,17 +231,47 @@ jobs:
               --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
               --root "$IOS/root26-dsu.apfs" \
               --boot-arg venus=2 \
-              -o "$NABU_OUTPUT/hakios.img"
+              -o "$NABU_OUTPUT/boot.img"
+            ZSTD_ARM64_ARGS=()
+            if sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross 2>/dev/null; then
+              if curl -fsSL --retry 3 "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" -o "$RUNNER_TEMP/zstd.tar.gz"; then
+                mkdir -p "$RUNNER_TEMP/zstd-src"
+                tar -xzf "$RUNNER_TEMP/zstd.tar.gz" -C "$RUNNER_TEMP/zstd-src" --strip-components=1
+                if make -C "$RUNNER_TEMP/zstd-src/programs" -j"$(nproc)" \
+                    CC=aarch64-linux-gnu-gcc CFLAGS="-O2" LDFLAGS="-static" \
+                    ZSTD_LEGACY_SUPPORT=0 HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 zstd; then
+                  aarch64-linux-gnu-strip "$RUNNER_TEMP/zstd-src/programs/zstd" || true
+                  cp "$RUNNER_TEMP/zstd-src/programs/zstd" "$RUNNER_TEMP/zstd-arm64"
+                  ZSTD_ARM64_ARGS=(--zstd "$RUNNER_TEMP/zstd-arm64")
+                fi
+                rm -rf "$RUNNER_TEMP/zstd-src" "$RUNNER_TEMP/zstd.tar.gz"
+              fi
+            fi
+            if [ "${#ZSTD_ARM64_ARGS[@]}" -eq 0 ]; then
+              echo "::warning::Could not build static aarch64 zstd; hakios-nabu-twrp.zip will use recovery's built-in zstd"
+            fi
+            bash tools/mk-twrp-zip.sh "${ZSTD_ARM64_ARGS[@]}" "$NABU_OUTPUT/boot.img" "$NABU_OUTPUT/hakios-nabu-twrp.zip"
+            rm -f "$RUNNER_TEMP/zstd-arm64"
+            bash tools/mk-twrp-zip.sh --restore "$NABU_OUTPUT/hakios-restore-android-twrp.zip"
+          else
+            echo "::warning::firmware/nabu/uefi/SILICIUM_UEFI.fd not found in build-inputs; skipping boot.img"
           fi
-          zstd -T0 -3 --rm "$NABU_OUTPUT/system27-ipad.apfs" -o "$NABU_OUTPUT/system27-ipad.apfs.zst"
-          if [ "$(stat -c %s "$NABU_OUTPUT/system27-ipad.apfs.zst")" -gt 2000000000 ]; then
-            split -b 1900M -d -a 2 "$NABU_OUTPUT/system27-ipad.apfs.zst" "$NABU_OUTPUT/system27-ipad.apfs.zst.part"
-            rm -f "$NABU_OUTPUT/system27-ipad.apfs.zst"
+          zstd --ultra -22 --long=27 -T0 --rm "$NABU_OUTPUT/system.img" -o "$NABU_OUTPUT/system.img.zst"
+          zst_size=$(stat -c %s "$NABU_OUTPUT/system.img.zst")
+          printf 'system.img.zst size: %s bytes (%s GiB)\n' "$zst_size" "$(awk -v s="$zst_size" 'BEGIN { printf "%.2f", s / 1073741824 }')"
+          if [ "$zst_size" -ge 2147483648 ]; then
+            echo "system.img.zst exceeds GitHub Releases 2 GiB single-asset limit; splitting into 1950 MiB parts"
+            split -b 1950M -d "$NABU_OUTPUT/system.img.zst" "$NABU_OUTPUT/system.img.zst.part"
+            rm -f "$NABU_OUTPUT/system.img.zst"
           fi
           (
             cd "$NABU_OUTPUT"
-            sha256sum system27-ipad.apfs.zst* > SHA256SUMS.txt
-            for asset in root26-dsu.apfs hakios.img; do
+            if [ -f system.img.zst ]; then
+              sha256sum system.img.zst > SHA256SUMS.txt
+            else
+              sha256sum system.img.zst.part* > SHA256SUMS.txt
+            fi
+            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
               fi
@@ -254,16 +284,50 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'latest' }}
         run: |
+          title="HakiOS — iPadOS 27.2 (24B119) for Xiaomi Pad 5"
+          notes=$(cat <<'EOF'
+          ## HakiOS — iPadOS 27.2 (`24B119`) for Xiaomi Pad 5 (`nabu`)
+
+          > **Device:** Xiaomi Pad 5 (`nabu`, SM8150) only. Pad 5 Pro (`elish`) is unsupported.
+
+          ### Included Files
+          | File | Description |
+          |---|---|
+          | `system.img.zst` (or `system.img.zst.part00` + `part01`...) | iPadOS 27.2 APFS system image (`zstd --ultra -22 --long=27`, split into 1950 MiB parts when > 2 GiB) |
+          | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache + `venus=2`) |
+          | `hakios-nabu-twrp.zip` | 2-in-1 TWRP / OrangeFox flasher — flashes **both `system.img.zst.part*` (or `system.img.zst` / `system.img`) AND `boot.img` together** (`Vol+` Dual-Boot DSU / `Vol-` Standalone) |
+          | `hakios-restore-android-twrp.zip` | 1-tap TWRP / OrangeFox ZIP to restore your backed-up Android `boot` slot |
+          | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img`) |
+          | `SHA256SUMS.txt` | SHA-256 verification checksums |
+
+          ### Install
+          - **TWRP / OrangeFox — No PC Needed (All-in-One Flash):**
+            1. Download `hakios-nabu-twrp.zip` + `system.img.zst.part*` (or `system.img.zst`) into your tablet's `Download` folder.
+            2. Reboot to TWRP or OrangeFox and flash `hakios-nabu-twrp.zip` — it auto-discovers and streams the system image + flashes `boot.img` together!
+            3. Press **`Vol+`** for **Dual-Boot (DSU, keeps Android)** or **`Vol-`** for **Standalone iPadOS** (`super` + full-size HFS+ `userdata`). Revert Dual-Boot anytime with `hakios-restore-android-twrp.zip`.
+          - **Dual-boot via DSU (Android / PC):** Install `system.img` via **HakiOS Installer APK** (or `bash scripts/install-dsu.sh`), then boot `boot.img` via the app or `fastboot boot boot.img`.
+          - **Permanent boot slot flash (PC):** After installing `system.img` to DSU, flash `fastboot flash boot_a boot.img` (or `boot_b`).
+
+          ### Verify & Decompress (Optional, for PC install)
+          ```sh
+          sha256sum -c SHA256SUMS.txt
+          # Single archive:
+          zstd -d system.img.zst -o system.img
+          # Or split parts:
+          cat system.img.zst.part* | zstd -dc > system.img
+          ```
+          EOF
+          )
           new_draft=0
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             if [ "$TAG" = latest ]; then
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
             else
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "Nabu iPadOS system build" \
-                --notes "Automated test build from GitHub Actions. Use the matching Android installer from the project releases." \
-                --draft --prerelease --latest=false
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --draft --prerelease --latest=false
               new_draft=1
             fi
+          else
+            gh release edit "$TAG" --title "$title" --notes "$notes"
           fi
           assets=()
           for asset in "$NABU_OUTPUT"/*; do
