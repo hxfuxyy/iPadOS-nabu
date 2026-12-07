@@ -13,15 +13,17 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
 |---|:-:|:-:|:-:|---|
 | [🔁 Boot & Storage](#1-boot--storage) | 7 | 0 | 2 | UEFI, Dual-Boot DSU & Standalone, persistent HFS+, clean shutdown; no SEP/APFS or Apple OTA |
-| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS, QC/DCP/CDP fast charge, 95 ms wake; S3 deep suspend WIP |
-| [🎆 Display & GPU](#3-display--gpu) | 5 | 2 | 2 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal & rotation; auto-brightness & True Tone WIP; no DP Alt Mode / AirPlay |
-| [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID WIP; no stylus/pogo keyboard |
-| [🔊 Audio & Video](#5-audio--video) | 3 | 3 | 2 | Quad rotating stereo speakers, dual mics; Venus HW decode/encode & BT A2DP WIP; no USB-C audio |
-| [📷 Cameras](#6-cameras) | 3 | 1 | 2 | Rear 13 MP & front 8 MP photos + 1080p H.264 video; torch partial; no 4K/Slow-Mo or Face/Touch ID |
-| [🌐 Networking & Connectivity](#7-networking--connectivity) | 4 | 2 | 3 | 2.4/5 GHz Wi-Fi (incl. DFS/CSA), USB Ethernet; BT & USB OTG WIP; no WPA3/AirDrop/Cellular/GPS |
-| [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, ambient light, Smart Cover Hall sensor |
+| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 0 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP fast charge, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP |
+| [🎆 Display & GPU](#3-display--gpu) | 6 | 1 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness & rotation; no AirPlay / Sidecar |
+| [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID wired/WIP; no stylus/pogo keyboard |
+| [🔊 Audio & Video](#5-audio--video) | 3 | 3 | 2 | Quad rotating stereo speakers, dual mics; Venus HW decode/encode & BT A2DP wired/WIP; no USB-C audio |
+| [📷 Cameras](#6-cameras) | 3 | 1 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video; PM8150L torch wired; no 4K/Slow-Mo/ProRAW |
+| [🌐 Networking & Connectivity](#7-networking--connectivity) | 4 | 2 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet; BT & USB OTG WIP; no WPA3/AirDrop/AWDL |
+| [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (73 features)** | **45** | **11** | **17** | |
+| **Total (69 features)** | **46** | **10** | **13** | |
+
+<sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 ---
 
@@ -47,12 +49,11 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 |---|:-:|---|
 | **8-Core Snapdragon 860 (Kryo 485)** | ✅ | Full 8-core SMP bring-up across Silver, Gold, and Prime CPU clusters |
 | **Dynamic `cpufreq` & Prime/Gold UI Core Pinning** | ✅ | Dynamic frequency scaling with UI and compositor threads pinned to Prime & Gold cores |
-| **Thermal Monitoring & TSENS Throttling** | ✅ | Active on-die TSENS thermal monitoring with automatic throttling protection |
+| **Thermal Management** | ✅ | TSENS monitoring & 75/68/86°C throttling |
 | **Battery Telemetry (`PM8150B`)** | ✅ | Accurate battery percentage, voltage, current draw, and charging status |
 | **USB-C QC / DCP / CDP Fast Charging + JEITA** | ✅ | Automatic Qualcomm Quick Charge, DCP, and CDP fast charging with JEITA thermal protection |
-| **Low-Power Screen-Off Sleep** | ✅ | 2 Hz VSync standby, 300 MHz standby OPP, and ~95 ms wake back to 120 Hz |
+| **Low-Power Screen-Off Sleep** | ✅ | 2 Hz VSync, 300 MHz standby OPP, -64% idle poller wakeups, 95 ms wake |
 | **Deep S3 Suspend-to-RAM** | ⚠️ | Low-power standby works reliably, but consumes more overnight battery than Android |
-| **Wireless / Reverse Charging** | ❌ | Unsupported — Xiaomi Pad 5 (`nabu`) has no wireless charging hardware |
 
 ---
 
@@ -62,12 +63,11 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 |---|:-:|---|
 | **11" 1600×2560 @ 120 Hz Direct Scanout** | ✅ | Native panel resolution and 120 Hz refresh via direct DPU scanout and IOMFB VSync |
 | **Brightness Slider & Smooth Ramp** | ✅ | Manual brightness control in Control Center and Settings with smooth backlight ramping |
-| **Auto-Brightness** | ⚠️ | Fix in progress, pending on-device verification |
+| **Auto-Brightness** | ✅ | SLPI `tcs3701` ALS wired to `hw.backlight.auto` |
 | **Adreno 640 Metal GPU (`HakiosMetal`)** | ✅ | `-O2` Metal driver with RGBA16Float UBWC, 352 MiB buffer pool, and precompiled shader cache |
 | **Native Screenshots (Power + Vol Up)** | ✅ | GPU-synced native screen capture saved directly to Photos |
 | **Auto-Rotation (0° / 90° / 180° / 270°)** | ✅ | Full 4-way orientation switching with hardware-accelerated rotation |
 | **True Tone / Night Shift** | ⚠️ | No True Tone hardware calibration; color-temperature adjustment is limited |
-| **External Display (USB-C DP Alt Mode)** | ❌ | Unsupported — Xiaomi Pad 5's USB-C port is USB 2.0 without DisplayPort Alt Mode hardware |
 | **AirPlay / Sidecar** | ❌ | Unsupported — requires Apple AWDL, FairPlay, and Continuity services |
 
 ---
@@ -80,7 +80,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Power & Volume Buttons** | ✅ | Wake/sleep, shutdown, volume up/down, and screenshot chord |
 | **Magnetic Smart Cover (Hall Sensor)** | ✅ | Automatic wake on cover open and sleep on cover close |
 | **On-Screen iPadOS Keyboard** | ✅ | Full portrait and landscape touch keyboard (including floating/split layouts) |
-| **External BT / USB Keyboards & Mice** | ⚠️ | Bluetooth HID coverage is expanding; USB OTG host support is in progress |
+| **External BT / USB Keyboards & Mice** | ⚠️ | Virtual BT HID bridge wired (pending live verification); USB xHCI HID keyboard/mouse Interrupt IN implemented |
 | **Xiaomi Smart Pen / Apple Pencil** | ❌ | Unsupported — proprietary stylus protocols are not implemented |
 | **Pogo-Pin Xiaomi Keyboard Cover** | ❌ | Unsupported — proprietary pogo-pin accessory interface is not implemented |
 
@@ -95,7 +95,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Media Playback & Volume Control** | ✅ | System audio, in-app media playback, and hardware/UI volume controls |
 | **Venus 4xx HW Video Decode (H.264 / HEVC)** | ⚠️ | Wired into VideoToolbox (`venus=2`) with RAM-cached firmware and 192 MiB 1080p pool; streaming polish WIP |
 | **Venus 4xx HW Video Encode** | ⚠️ | Work in progress |
-| **Bluetooth Audio (A2DP)** | ⚠️ | Device discovery and pairing work; A2DP audio streaming support is expanding |
+| **Bluetooth A2DP Audio & HID** | ⚠️ | `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
 | **USB-C Audio DAC / Headphones** | ❌ | Not working — requires USB Host / OTG stack |
 | **Dolby Atmos / Spatial Audio** | ❌ | Unsupported |
 
@@ -108,9 +108,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Rear Camera (`OV13B10`, 13 MP)** | ✅ | 30 fps live preview, tap-to-focus, and still photo capture |
 | **Front Camera (`OV8856`, 8 MP)** | ✅ | Tuned 1× live preview and still photo capture |
 | **1080p H.264 Video Recording (Rear & Front)** | ✅ | Full HD video recording on both rear and front cameras |
-| **LED Flash / Torch** | ⚠️ | Partial support |
+| **Rear LED Flash / Torch** | ⚠️ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle wired, pending live verification |
 | **4K / Slow-Mo / ProRAW** | ❌ | Unsupported |
-| **Face ID / Touch ID** | ❌ | Unsupported — Xiaomi Pad 5 (`nabu`) has no biometric hardware |
 
 ---
 
@@ -119,14 +118,13 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | Feature | Status | Details |
 |---|:-:|---|
 | **Wi-Fi 2.4 GHz (`WCN3990`)** | ✅ | HT20 2×2, Open and WPA2 networks |
-| **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | VHT80 2×2 MIMO, Open and WPA2 networks, targeted roam scans |
+| **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | **Wi-Fi 5 GHz DFS Channels & CSA** | ✅ | DFS channels 52–64 and 100–144 with Channel Switch Announcement (CSA) |
 | **USB Ethernet (`usbnet`)** | ✅ | Share a Linux PC's internet connection over USB via `scripts/usb-internet.sh` |
-| **Bluetooth (`WCN3990`, Discovery / Pairing / Coex)** | ⚠️ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, and Wi-Fi coexistence work; A2DP & HID expanding |
-| **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | Clocks, PHY, and xHCI rings implemented; device enumeration in progress |
+| **Bluetooth (`WCN3990`, Discovery / Pairing / Coex)** | ⚠️ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, and Wi-Fi coexistence work; `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
+| **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
 | **Wi-Fi WPA3 / 802.1X Enterprise** | ❌ | Unsupported |
 | **Personal Hotspot / AirDrop / AWDL** | ❌ | Unsupported — requires Apple AWDL and Continuity stack |
-| **Cellular / SIM / GPS** | ❌ | No hardware — Xiaomi Pad 5 (`nabu`) is Wi-Fi only with no GPS receiver |
 
 ---
 
@@ -164,8 +162,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 ## Roadmap
 
 - **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish and complete hardware video encoding.
-- **Bluetooth:** Complete A2DP audio headphone and HID keyboard/mouse/controller support.
-- **USB Host (OTG):** Complete xHCI device enumeration and IOKit USB host stack (drives, keyboards, USB-C audio).
+- **Bluetooth:** Live-verify wired A2DP (`BTAudioHALPlugin` / `BTAvrcp` / `BTLEServer`) and virtual BT HID bridge.
+- **USB Host (OTG):** Expand beyond xHCI enumeration and HID keyboard/mouse Interrupt IN to mass storage drives, hubs, and USB-C audio.
 - **Power Management:** Improve idle battery life toward deeper suspend states.
 - **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
 - **Distribution:** Single-file `system.img.zst` hosting and in-app OTA downloads in HakiOS Installer.
