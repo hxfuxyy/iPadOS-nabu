@@ -1,4 +1,4 @@
-name: Build iPadOS system image
+name: Release — iPadOS System & Boot Images
 
 on:
   workflow_dispatch:

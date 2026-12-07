@@ -1,4 +1,4 @@
-name: Build Android installer
+name: Release — HakiOS Installer (Android APK)
 
 on:
   workflow_dispatch:
