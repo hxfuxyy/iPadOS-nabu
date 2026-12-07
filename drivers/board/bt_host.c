@@ -40,6 +40,7 @@
 
 #include "bt_hci.h"
 #include "bt_queue.h"
+#include "display_power.h"
 #include "log.h"
 
 HAKIOS_DEFINE_SAY(ml_get_interrupts_enabled())
@@ -1014,7 +1015,7 @@ tx_worker(__unused void *parameter, __unused wait_result_t result)
 static void
 carry(__unused void *parameter, __unused wait_result_t result)
 {
-	bool scan_logged = false, split = false;
+	bool scan_logged = false, split = false, idle = false;
 	thread_t thread;
 
 	if (quirks & BT_Q_SPLIT_IO) {
@@ -1029,11 +1030,18 @@ carry(__unused void *parameter, __unused wait_result_t result)
 
 	for (;;) {
 		int length;
+		unsigned received = 0;
 
 		if (!split) {
 			carry_tx(false);
 		}
-		for (unsigned k = 0; k < 8 && (length = controller->receive(from_controller, sizeof(from_controller), 1)) > 0; k++) {
+		for (unsigned k = 0; k < 8; k++) {
+			unsigned timeout_ms = (k == 0 && idle && hakios_display_dark()) ? 50 : 1;
+
+			if ((length = controller->receive(from_controller, sizeof(from_controller), timeout_ms)) <= 0) {
+				break;
+			}
+			received++;
 			unsigned rewritten = bt_rewrite(from_controller, (unsigned)length, quirks);
 			bool queued = rewritten != 0 && deliver(from_controller, rewritten);
 
@@ -1045,6 +1053,7 @@ carry(__unused void *parameter, __unused wait_result_t result)
 				say("bt-darwin: scan result from controller queued for bluetoothd\n");
 			}
 		}
+		idle = received == 0;
 	}
 }
 

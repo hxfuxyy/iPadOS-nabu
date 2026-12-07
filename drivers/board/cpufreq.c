@@ -708,6 +708,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 	}
 	const bool parking = park_wanted && big != all && big != 0;
+	const uint32_t small = all & ~big;
 
 	if (!parking && !gov_on) {
 		return;
@@ -728,7 +729,13 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			if (gov_on) {
 				gov_look(busy_of);
 			}
+			if (small != 0) {
+				sched_perfcontrol_update_recommended_cores(small);
+			}
 			hakios_display_wait_wake();
+			if (small != 0) {
+				sched_perfcontrol_update_recommended_cores(parked ? big : all);
+			}
 			then = mach_absolute_time();
 			for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
 				ml_cpu_idle_time((int)i, &idle_before[i]);
