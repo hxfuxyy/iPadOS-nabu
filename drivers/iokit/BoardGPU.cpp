@@ -1968,6 +1968,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
 	uint64_t began, nanos, again;
 	IOReturn ret = kIOReturnBadArgument;
+	bool scanoutBusy = false;
 
 	if (request->nr_cmds == 0 || request->nr_cmds > GPU_SUBMIT_CMDS || request->nr_bos == 0 || request->nr_bos > GPU_SUBMIT_BOS) {
 		IOLog("HakiosGPU: a submission of %u command buffers in %u buffers: not taken\n", request->nr_cmds, request->nr_bos);
@@ -2033,7 +2034,6 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 
-	bool scanoutBusy = false;
 	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
 		presentRetire();
 		flipAdvance();
