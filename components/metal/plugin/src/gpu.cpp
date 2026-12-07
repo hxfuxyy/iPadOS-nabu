@@ -2,7 +2,7 @@
 
 #include <cerrno>
 #include <cstring>
-#include <unordered_map>
+#include <vector>
 
 namespace hakios::metal {
 
@@ -141,23 +141,46 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
     if (words == 0 || offsetBytes % 4 != 0 || offsetBytes + 4ull * words > commands.size()) {
         return EINVAL;
     }
-    std::vector<MsmSubmitBo> bos;
-    bos.reserve(uses.size() + 1);
+    thread_local std::vector<MsmSubmitBo> bos;
+    thread_local std::vector<uint32_t> keys;
+    thread_local std::vector<uint32_t> vals;
+    bos.clear();
     bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.gpuAddress()});
-    std::unordered_map<uint32_t, size_t> at;
-    at.reserve(uses.size() + 1);
-    at.emplace(commands.handle(), 0);
+    size_t cap = 64;
+    while (cap < (uses.size() + 2) * 2) cap <<= 1;
+    if (keys.size() < cap) {
+        keys.resize(cap);
+        vals.resize(cap);
+    }
+    const size_t mask = cap - 1;
+    std::memset(keys.data(), 0xff, cap * sizeof(uint32_t));
+    auto insertBo = [&](uint32_t handle, uint64_t address, uint32_t flag) {
+        size_t slot = (handle * 2654435761u) & mask;
+        for (;;) {
+            if (keys[slot] == handle) {
+                bos[vals[slot]].flags |= flag;
+                return;
+            }
+            if (keys[slot] == ~0u) {
+                keys[slot] = handle;
+                vals[slot] = uint32_t(bos.size());
+                bos.push_back(MsmSubmitBo{flag, handle, address});
+                return;
+            }
+            slot = (slot + 1) & mask;
+        }
+    };
+    {
+        const uint32_t cmdHandle = commands.handle();
+        size_t slot = (cmdHandle * 2654435761u) & mask;
+        keys[slot] = cmdHandle;
+        vals[slot] = 0;
+    }
     for (const BoUse& u : uses) {
         if (u.bo == &commands) {
             continue;
         }
-        const uint32_t flag = u.write ? kSubmitBoWrite : kSubmitBoRead;
-        const auto [it, added] = at.emplace(u.bo->handle(), bos.size());
-        if (added) {
-            bos.push_back(MsmSubmitBo{flag, u.bo->handle(), u.bo->gpuAddress()});
-        } else {
-            bos[it->second].flags |= flag;
-        }
+        insertBo(u.bo->handle(), u.bo->gpuAddress(), u.write ? kSubmitBoWrite : kSubmitBoRead);
     }
     MsmSubmitCmd cmd{};
     cmd.type = kSubmitCmdBuf;

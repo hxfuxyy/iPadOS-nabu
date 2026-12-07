@@ -2755,7 +2755,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             const bool measureFetch = a6xx::a640FetchAuto.load() && !gmemOff_ && options.gmemBinningStage == 0;
             if ((a6xx::a640FetchSysmem.load() || measureFetch) &&
                 uint64_t(width) * height >= 1920u * 1080u &&
-                pass.color0 != nullptr && pass.color0->info().bytesPerPixel == 4 && pass.more[0].texture != nullptr) {
+                pass.color0 != nullptr && (pass.color0->info().bytesPerPixel == 4 || pass.color0->info().bytesPerPixel == 8) &&
+                pass.more[0].texture != nullptr) {
                 const auto format = pass.more[0].texture->format();
                 canSwitchFetchToSysmem = format == PixelFormat::kRGBA16Float || format == PixelFormat::kR32Float;
             }

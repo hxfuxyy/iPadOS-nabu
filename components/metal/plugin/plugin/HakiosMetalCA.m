@@ -4218,8 +4218,8 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
  * command buffer still drawing into the old one is no hazard: the GPU takes passes one after the other off one ring, as
  * it does two passes into the same texture.
  */
-#define HM_MEMORYLESS_KEEP      (192u << 20)
-#define HM_MEMORYLESS_SLOTS     16
+#define HM_MEMORYLESS_KEEP      (256u << 20)
+#define HM_MEMORYLESS_SLOTS     32
 
 struct hm_memoryless {
 	hakios_metal_texture *texture;
@@ -6032,7 +6032,7 @@ HM_REFUSES_OUT_LOUD
  */
 #define HM_ARENA_BYTES (64 * 1024)
 #define HM_ARENA_ALIGN 256
-#define HM_ARENA_POOL 32
+#define HM_ARENA_POOL 64
 static pthread_mutex_t hm_arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableArray *hm_arena_pool;
 
@@ -9045,20 +9045,23 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	}
 	uint8_t chosen[256];
 	for (unsigned i = 0; i < _specLength; i++) chosen[i] = _specFold[i] != 0 ? bytes[at + i] : 0;
-	NSData *key = [NSData dataWithBytes:chosen length:_specLength];
+	NSData *lookupKey = [[NSData alloc] initWithBytesNoCopy:chosen length:_specLength freeWhenDone:NO];
+	NSData *key = nil;
 	hakios_metal_program *found = _program;
 	BOOL start = NO;
 
 	@synchronized(self) {
-		id have = [_specialised objectForKey:key];
+		id have = [_specialised objectForKey:lookupKey];
 
 		if ([have isKindOfClass:[NSValue class]]) {
 			found = (hakios_metal_program *)[have pointerValue];
 		} else if (have == nil && [_specialised count] < HM_SPEC_MOST) {
+			key = [[NSData alloc] initWithBytes:chosen length:_specLength];
 			[_specialised setObject:[NSNull null] forKey:key];
 			start = YES;
 		}
 	}
+	[lookupKey release];
 	if (start) {
 		[self retain];
 		dispatch_async(hm_spec_queue(), ^{
@@ -9116,6 +9119,7 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 			if (p != NULL) [self hakiosSaveSpecialisations];
 			[self release];
 		});
+		[key release];
 	}
 	return found;
 }

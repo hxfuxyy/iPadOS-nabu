@@ -767,7 +767,7 @@ struct gpu_left {
 	uint64_t                        address, size;
 	uint32_t                        fence, flags;
 };
-#define GPU_LEFT                256
+#define GPU_LEFT                512
 
 /*
  * A buffer of the program's own given back, and done with: kept, memory and place in the GPU's
@@ -787,13 +787,15 @@ struct gpu_kept {
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
-#define GPU_KEPT                1536
-#define GPU_KEPT_BYTES          (352ull << 20)
-#define GPU_KEPT_BG_BYTES       (32ull << 20)
-#define GPU_KEPT_BG_ALL_BYTES   (96ull << 20)
-#define GPU_KEPT_SECONDS        180
+#define GPU_KEPT                2048
+#define GPU_KEPT_BYTES          (448ull << 20)
+#define GPU_KEPT_BG_BYTES       (64ull << 20)
+#define GPU_KEPT_BG_ALL_BYTES   (128ull << 20)
+#define GPU_KEPT_SECONDS        300
 #define GPU_KEEP_FROM           (4u << 10)
+#define GPU_KEEP_MAX            (64ull << 20)
 #define GPU_STOCK_FROM          (64u << 10)
+#define GPU_STOCK_SLOTS         4
 #define GPU_CLIENTS             96
 #define GPU_TRIM_BATCH          32
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
@@ -865,8 +867,11 @@ static HakiosGPUUserClient * gGPUClients[GPU_CLIENTS];
 static uint64_t gGPUKeptBg;
 static uint32_t gGPUSerial;
 static struct {
-	uint32_t serial, flags;
-	uint64_t size;
+	struct {
+		uint32_t serial, flags;
+		uint64_t size;
+	} slots[GPU_STOCK_SLOTS];
+	uint32_t count;
 	bool queued;
 } gGPUStock;
 
@@ -1262,7 +1267,7 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 	struct gpu_kept * place = NULL;
 	const uint64_t cap = fYields ? GPU_KEPT_BG_BYTES : GPU_KEPT_BYTES;
 
-	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > MIN(cap, 36ull << 20) || memory == NULL ||
+	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > MIN(cap, GPU_KEEP_MAX) || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
 		return false;
 	}
@@ -1331,7 +1336,7 @@ gpuMemory(uint64_t size)
 bool
 HakiosGPUUserClient::wantsStock(uint64_t size, uint32_t flags)
 {
-	return !fYields && gGPUKeep != 0 && fKept != NULL && size >= GPU_STOCK_FROM && size <= (36ull << 20) &&
+	return !fYields && gGPUKeep != 0 && fKept != NULL && size >= GPU_STOCK_FROM && size <= GPU_KEEP_MAX &&
 	       !(flags & GPU_BUFFER_HOST) && fKeptBytes + size <= GPU_KEPT_BYTES && keptFor(size, flags) == NULL;
 }
 
@@ -1341,9 +1346,22 @@ HakiosGPUUserClient::askStock(uint64_t size, uint32_t flags)
 	if (gGPUStockCall == NULL || fSerial == 0 || !wantsStock(size, flags) || hakios_memory_tight()) {
 		return;
 	}
-	gGPUStock.serial = fSerial;
-	gGPUStock.size = size;
-	gGPUStock.flags = flags;
+	for (uint32_t i = 0; i < gGPUStock.count; i++) {
+		if (gGPUStock.slots[i].serial == fSerial && gGPUStock.slots[i].flags == flags &&
+		    gGPUStock.slots[i].size >= size && gGPUStock.slots[i].size <= size + (size >> 1)) {
+			return;
+		}
+	}
+	if (gGPUStock.count < GPU_STOCK_SLOTS) {
+		gGPUStock.slots[gGPUStock.count].serial = fSerial;
+		gGPUStock.slots[gGPUStock.count].flags = flags;
+		gGPUStock.slots[gGPUStock.count].size = size;
+		gGPUStock.count++;
+	} else {
+		gGPUStock.slots[GPU_STOCK_SLOTS - 1].serial = fSerial;
+		gGPUStock.slots[GPU_STOCK_SLOTS - 1].flags = flags;
+		gGPUStock.slots[GPU_STOCK_SLOTS - 1].size = size;
+	}
 	if (!gGPUStock.queued) {
 		gGPUStock.queued = true;
 		thread_call_enter(gGPUStockCall);
@@ -1400,28 +1418,37 @@ gpuClient(uint32_t serial)
 static void
 gpuStock(thread_call_param_t, thread_call_param_t)
 {
-	IOLockLock(gGPULock);
-	const uint32_t serial = gGPUStock.serial, flags = gGPUStock.flags;
-	const uint64_t size = gGPUStock.size;
-	HakiosGPUUserClient * client = gpuClient(serial);
-	const bool want = client != NULL && client->wantsStock(size, flags) && hakios_gpu_ready() && !gGPUReported;
+	for (;;) {
+		IOLockLock(gGPULock);
+		if (gGPUStock.count == 0) {
+			gGPUStock.queued = false;
+			IOLockUnlock(gGPULock);
+			return;
+		}
+		const uint32_t serial = gGPUStock.slots[0].serial, flags = gGPUStock.slots[0].flags;
+		const uint64_t size = gGPUStock.slots[0].size;
+		for (uint32_t i = 1; i < gGPUStock.count; i++) {
+			gGPUStock.slots[i - 1] = gGPUStock.slots[i];
+		}
+		gGPUStock.count--;
+		HakiosGPUUserClient * client = gpuClient(serial);
+		const bool want = client != NULL && client->wantsStock(size, flags) && hakios_gpu_ready() && !gGPUReported;
+		IOLockUnlock(gGPULock);
+		if (!want || hakios_memory_tight()) {
+			continue;
+		}
+		IOBufferMemoryDescriptor * memory = gpuMemory(size);
 
-	gGPUStock.queued = false;
-	IOLockUnlock(gGPULock);
-	if (!want || hakios_memory_tight()) {
-		return;
-	}
-	IOBufferMemoryDescriptor * memory = gpuMemory(size);
-
-	if (memory == NULL) {
-		return;
-	}
-	IOLockLock(gGPULock);
-	client = gpuClient(serial);
-	const bool kept = client != NULL && client->stockKeep(memory, size, flags);
-	IOLockUnlock(gGPULock);
-	if (!kept) {
-		memory->release();
+		if (memory == NULL) {
+			continue;
+		}
+		IOLockLock(gGPULock);
+		client = gpuClient(serial);
+		const bool kept = client != NULL && client->stockKeep(memory, size, flags);
+		IOLockUnlock(gGPULock);
+		if (!kept) {
+			memory->release();
+		}
 	}
 }
 
@@ -1510,6 +1537,8 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	IOLockLock(gGPULock);
 	reap();
 	struct gpu_kept * found = NULL;
+	IOMemoryDescriptor * expired[GPU_TRIM_BATCH];
+	uint32_t expiredCount = 0;
 	uint64_t old, expireInterval;
 
 	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &expireInterval);
@@ -1517,11 +1546,11 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		fLastExpire = began;
 		nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
 		const uint64_t floor = fYields ? 0 : (64ull << 20);
-		for (uint32_t i = 0; i < GPU_KEPT && fKeptBytes > floor; i++) {
+		for (uint32_t i = 0; i < GPU_KEPT && fKeptBytes > floor && expiredCount < GPU_TRIM_BATCH; i++) {
 			struct gpu_kept * k = &fKept[i];
 
 			if (k->memory != NULL && began - k->since > old) {
-				dropKept(k);
+				expired[expiredCount++] = takeKept(k);
 			}
 		}
 	}
@@ -1549,6 +1578,9 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			gGPUStat.given_again++;
 			askStock(size, request->flags);
 			IOLockUnlock(gGPULock);
+			for (uint32_t i = 0; i < expiredCount; i++) {
+				expired[i]->release();
+			}
 			if (gGPUKeep == 2 && b->kernel != NULL) {
 				bzero(b->kernel, (size_t) b->size);
 			}
@@ -1556,6 +1588,9 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 		}
 	}
 	IOLockUnlock(gGPULock);
+	for (uint32_t i = 0; i < expiredCount; i++) {
+		expired[i]->release();
+	}
 
 	memory = gpuMemory(size);
 	if (memory == NULL) {
@@ -1998,6 +2033,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 
+	bool scanoutBusy = false;
 	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
 		presentRetire();
 		flipAdvance();
@@ -2011,8 +2047,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			    ((flags & MSM_SUBMIT_BO_WRITE) != 0 || (flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)) == 0);
 		}
 		if (!reading) {
+			scanoutBusy = false;
 			break;
 		}
+		scanoutBusy = true;
 		if (waited == 0) {
 			gGPUStat.shownWaits++;
 		}
@@ -2107,14 +2145,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLockUnlock(gGPULock);
 		goto out;
 	}
-	for (uint32_t i = 0; i < request->nr_bos; i++) {
-		struct gpu_buffer *b = buffer(bos[i].handle);
-		uint32_t flags = bos[i].flags;
-		if (b && b->surface && b->surface->scanoutReading &&
-			((flags & MSM_SUBMIT_BO_WRITE) || !(flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)))) {
-			IOLockUnlock(gGPULock);
-			ret = kIOReturnBusy;
-			goto out;
+	if (scanoutBusy) {
+		for (uint32_t i = 0; i < request->nr_bos; i++) {
+			struct gpu_buffer *b = buffer(bos[i].handle);
+			uint32_t flags = bos[i].flags;
+			if (b && b->surface && b->surface->scanoutReading &&
+				((flags & MSM_SUBMIT_BO_WRITE) || !(flags & (MSM_SUBMIT_BO_READ | MSM_SUBMIT_BO_WRITE)))) {
+				IOLockUnlock(gGPULock);
+				ret = kIOReturnBusy;
+				goto out;
+			}
 		}
 	}
 	uint32_t last, pending;
