@@ -359,6 +359,72 @@ test_v4_buffer_config(void)
 	assert((plan_1080p_v4.bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK <= VENUS_PAYLOAD_LEAVES);
 }
 
+static void
+test_seq_change_and_flags(void)
+{
+	assert(venus_dims_valid(1920, 1080));
+	assert(venus_dims_valid(3840, 2160));
+	assert(venus_dims_valid(2160, 3840));
+	assert(venus_dims_valid(4096, 2304));
+	assert(!venus_dims_valid(15, 1080));
+	assert(!venus_dims_valid(4096, 4096));
+	assert(!venus_dims_valid(8192, 1080));
+
+	uint32_t seq_pkt[] = {
+		92, VENUS_EVENT_NOTIFY, 7, VENUS_EVENT_SEQUENCE_CHANGED, VENUS_SEQUENCE_INSUFFICIENT, 6,
+		VENUS_PROFILE_LEVEL_CURRENT, 1, 120,
+		VENUS_VDEC_PIC_STRUCT, 1,
+		VENUS_VDEC_PIXEL_BITDEPTH, VENUS_BUFFER_OUTPUT, VENUS_BITDEPTH_8,
+		VENUS_VDEC_COLOUR_SPACE, 1,
+		VENUS_VDEC_ENTROPY, 1,
+		VENUS_FRAME_SIZE, VENUS_BUFFER_OUTPUT, 1920, 1080,
+	};
+	struct venus_seq_change seq;
+	venus_parse_seq_changed(seq_pkt, sizeof(seq_pkt) / sizeof(seq_pkt[0]), &seq);
+	assert(seq.has_size && seq.width == 1920 && seq.height == 1080);
+	assert(seq.has_bit_depth && seq.bit_depth == VENUS_BITDEPTH_8);
+
+	seq_pkt[13] = 2;
+	venus_parse_seq_changed(seq_pkt, sizeof(seq_pkt) / sizeof(seq_pkt[0]), &seq);
+	assert(seq.has_bit_depth && seq.bit_depth == 2);
+
+	venus_parse_seq_changed(seq_pkt, 20, &seq);
+	assert(!seq.has_size && seq.has_bit_depth);
+
+	uint32_t reply[] = {
+		148, 0x221009, 7, 1, 0x202001,
+		7, 65536, 0, 0, 0, 1, 1, 256,
+		2, 1600000, 0, 4, 4, 4, 1, 4096,
+		1, 524288, 0, 2, 2, 2, 1, 256,
+		3, 1500000, 0, 4, 4, 4, 1, 4096,
+	};
+	struct venus_decode_plan plan;
+	assert(venus_plan_decode_ex(&plan, reply, sizeof(reply) / sizeof(reply[0]), 7, 16384, 0, 1280, 720));
+	unsigned out2_idx = plan.counts[VENUS_BUFFER_INPUT] + plan.counts[VENUS_BUFFER_OUTPUT];
+	uint32_t frame_bytes = venus_nv12_frame_bytes(1280, 720);
+	uint32_t fbd[] = {
+		100, 0x221008, 7, 1, 0, 0, 0, 42, VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_EOS, 0, 0, 0,
+		plan.buffer[out2_idx].size, frame_bytes, 0, 1280, 720, 0, 0,
+		42, 0, out2_idx, 8, plan.buffer[out2_idx].iova, 0
+	};
+	struct venus_frame_info info;
+	assert(venus_fill_done_ex(fbd, 25, &plan, 1280, 720, &info) == 0);
+	assert((info.flags & VENUS_FLAG_EOS) != 0 && info.is_output2);
+
+	fbd[VENUS_FBD_FLAGS] = VENUS_FLAG_DROP_FRAME | VENUS_FLAG_EOS;
+	assert(venus_fill_done_ex(fbd, 25, &plan, 1280, 720, &info) == 0);
+	assert((info.flags & VENUS_FLAG_EOS) != 0);
+
+	fbd[VENUS_FBD_FLAGS] = VENUS_FLAG_CORRUPT;
+	assert(venus_fill_done_ex(fbd, 25, &plan, 1280, 720, &info) == 1);
+	assert((info.flags & VENUS_FLAG_CORRUPT) != 0);
+
+	fbd[VENUS_FBD_FLAGS] = VENUS_FLAG_CORRUPT | VENUS_FLAG_EOS;
+	fbd[VENUS_FBD_FILLED] = 100;
+	assert(venus_fill_done_ex(fbd, 25, &plan, 1280, 720, &info) == 0);
+	assert((info.flags & VENUS_FLAG_EOS) != 0);
+}
+
 int
 main(void)
 {
@@ -377,6 +443,7 @@ main(void)
 	test_hevc_and_flush_config();
 	test_streaming_pts_tags_and_resize();
 	test_v4_buffer_config();
+	test_seq_change_and_flags();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

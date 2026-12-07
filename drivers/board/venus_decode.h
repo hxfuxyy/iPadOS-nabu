@@ -218,6 +218,73 @@ struct venus_frame_info {
 	bool is_output2;
 };
 
+struct venus_seq_change {
+	uint32_t width;
+	uint32_t height;
+	uint32_t bit_depth;
+	bool has_size;
+	bool has_bit_depth;
+};
+
+static inline bool
+venus_dims_valid(uint32_t width, uint32_t height)
+{
+	return width >= 16 && width <= 4096 && height >= 16 && height <= 4096 &&
+	    (uint64_t)width * height <= 4096ULL * 2304ULL;
+}
+
+static inline void
+venus_parse_seq_changed(const uint32_t *p, unsigned words, struct venus_seq_change *out)
+{
+	*out = (struct venus_seq_change){ 0 };
+	if (words < 6 || p[1] != VENUS_EVENT_NOTIFY || p[3] != VENUS_EVENT_SEQUENCE_CHANGED) {
+		return;
+	}
+	unsigned props = p[5];
+	unsigned at = 6;
+	for (; at < words && props; props--) {
+		uint32_t prop = p[at++];
+		unsigned left = words - at;
+		switch (prop) {
+		case VENUS_FRAME_SIZE:
+			if (left < 3) {
+				return;
+			}
+			if (p[at + 1] && p[at + 2]) {
+				out->width = p[at + 1];
+				out->height = p[at + 2];
+				out->has_size = true;
+			}
+			at += 3;
+			break;
+		case VENUS_PROFILE_LEVEL_CURRENT:
+			if (left < 2) {
+				return;
+			}
+			at += 2;
+			break;
+		case VENUS_VDEC_PIXEL_BITDEPTH:
+			if (left < 2) {
+				return;
+			}
+			out->bit_depth = p[at + 1];
+			out->has_bit_depth = true;
+			at += 2;
+			break;
+		case VENUS_VDEC_PIC_STRUCT:
+		case VENUS_VDEC_COLOUR_SPACE:
+		case VENUS_VDEC_ENTROPY:
+			if (left < 1) {
+				return;
+			}
+			at += 1;
+			break;
+		default:
+			return;
+		}
+	}
+}
+
 static inline struct venus_hfi_buf_count
 venus_buffer_count_actual(uint32_t session, uint32_t type, uint32_t count)
 {
@@ -309,13 +376,13 @@ venus_fill_done_ex(const uint32_t *p, unsigned words, const struct venus_decode_
 	if (b->type != VENUS_BUFFER_OUTPUT2 || !filled) {
 		return 0;
 	}
-	if (p[VENUS_FBD_FLAGS] & (VENUS_FLAG_CORRUPT | VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_DROP_FRAME)) {
-		return -1;
+	if (p[VENUS_FBD_FLAGS] & (VENUS_FLAG_DECODE_ONLY | VENUS_FLAG_DROP_FRAME)) {
+		return 0;
 	}
 	if (width && height) {
 		uint64_t min_bytes = (uint64_t)width * height * 3 / 2;
 		if (filled < min_bytes) {
-			return -1;
+			return (p[VENUS_FBD_FLAGS] & VENUS_FLAG_CORRUPT) ? 0 : -1;
 		}
 	}
 	return 1;
@@ -329,7 +396,7 @@ venus_fill_done(const uint32_t *p, unsigned words, const struct venus_decode_pla
 	if (r <= 0) {
 		return r;
 	}
-	if (info.filled < HAKIOS_VENUS_PROBE_BYTES || info.offset ||
+	if ((info.flags & VENUS_FLAG_CORRUPT) || info.filled < HAKIOS_VENUS_PROBE_BYTES || info.offset ||
 	    info.width != HAKIOS_VENUS_PROBE_WIDTH || info.height != HAKIOS_VENUS_PROBE_HEIGHT ||
 	    info.crop_x || info.crop_y) {
 		return -1;
