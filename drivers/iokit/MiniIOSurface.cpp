@@ -2633,6 +2633,7 @@ IOReturn
 IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t seedOut, bool unlocking)
 {
 	struct minisurf_client_ref * ref;
+	MiniIOSurface * sync = NULL;
 	uint32_t seed = 0;
 
 	IOLockLock(gSurfaceLock);
@@ -2640,6 +2641,10 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 	if (ref != NULL) {
 		struct minisurf_shared * sh = ref->surface->shared();
 
+		if (!unlocking && ref->surface->drawn != 0) {
+			sync = ref->surface;
+			sync->refs++;
+		}
 		if (!(options & kSurfaceLockReadOnly)) {
 			uint32_t format = ref->surface->info.pixelFormat;
 			bool capture = false;
@@ -2656,6 +2661,13 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 		seed = sh->seed;
 	}
 	IOLockUnlock(gSurfaceLock);
+	if (sync != NULL) {
+		(void)MiniIOSurfaceDrawn(sync, 500);
+		if (sync->kpixels != NULL && sync->info.allocSize != 0) {
+			surfaceMemoryWriteBack(sync->kpixels, sync->info.allocSize);
+		}
+		MiniIOSurfaceDrop(sync);
+	}
 	if (ref == NULL) {
 		return kIOReturnNotFound;
 	}
