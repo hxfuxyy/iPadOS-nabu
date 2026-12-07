@@ -57,6 +57,7 @@
 
 #include "kernel.h"
 #include "board.h"
+#include "display_power.h"
 #include "log.h"
 
 /*
@@ -76,6 +77,7 @@ static vm_offset_t hall_tlmm;
 
 #define HALL_GPIO 9
 #define HALL_POLL_MS 20
+#define HALL_POLL_DARK_MS 50
 
 static void
 hall_poll(void)
@@ -104,7 +106,11 @@ hall_thread(__unused void *arg, __unused wait_result_t result)
 {
 	for (;;) {
 		hall_poll();
-		delay_for_interval(HALL_POLL_MS, NSEC_PER_MSEC);
+		if (hakios_display_dark()) {
+			hakios_display_sleep_ms(HALL_POLL_DARK_MS);
+		} else {
+			delay_for_interval(HALL_POLL_MS, NSEC_PER_MSEC);
+		}
 	}
 }
 
@@ -276,6 +282,7 @@ static uint8_t pon_kpdpwr, pon_resin;
 #define GPIO_REG_ENABLE         0x46
 
 #define POLL_MS                 16
+#define POLL_DARK_MS            50
 #define MINUTE_TICKS            (60 * 1000 / POLL_MS)
 #define ROTATE_HOLD_MS          500
 
@@ -516,6 +523,19 @@ pin_input(void)
 	volume_up.last = !(status & GPIO_LEVEL);
 }
 
+static bool
+button_busy(const struct button *b)
+{
+	return b->live && (b->down || b->last != b->down);
+}
+
+static bool
+buttons_dark_idle(void)
+{
+	return hakios_display_dark() &&
+	    !button_busy(&power) && !button_busy(&volume_down) && !button_busy(&volume_up);
+}
+
 static void
 say_summary(void)
 {
@@ -602,7 +622,11 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 			printf("buttons: more than half of %llu reads have failed: giving up\n", bus.reads);
 			break;
 		}
-		delay_for_interval(POLL_MS, NSEC_PER_MSEC);
+		if (buttons_dark_idle()) {
+			hakios_display_sleep_ms(POLL_DARK_MS);
+		} else {
+			delay_for_interval(POLL_MS, NSEC_PER_MSEC);
+		}
 	}
 out:
 	if (steps < 5) {

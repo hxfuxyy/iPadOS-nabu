@@ -14,6 +14,7 @@
 #include "fakekernel.h"
 
 extern char log_text[];
+extern bool fake_display_dark;
 
 /* ---- the hardware's model: the arbiter (spmi_model.h) and the two peripherals the keys are on ---- */
 
@@ -609,6 +610,43 @@ rotate_volume_chord(void)
 }
 
 static void
+nabu_dark_sleep(void)
+{
+	unsigned lit_before, lit_reads, dark_before, dark_reads, wake_before, wake_reads;
+
+	phone("nabu");
+	pon_model.reg[0x05] = 0x04;
+	set_pon(0);
+	boot_args = "buttons=1";
+	hakios_buttons_init();
+	WAIT_FOR(logged("step 5: watching power volume-up volume-down"), 3000);
+
+	lit_before = spmi.transfers;
+	usleep(250 * 1000);
+	lit_reads = spmi.transfers - lit_before;
+
+	fake_display_dark = true;
+	usleep(60 * 1000);
+	dark_before = spmi.transfers;
+	usleep(250 * 1000);
+	dark_reads = spmi.transfers - dark_before;
+	CHECK(dark_reads > 0 && dark_reads * 2 < lit_reads,
+	    "dark polling relaxes SPMI reads: lit=%u dark=%u", lit_reads, dark_reads);
+
+	press_and_release(gen2_power_down, pon_up, HAKIOS_BUTTON_LOCK, "dark power");
+
+	fake_display_dark = false;
+	thread_wakeup(&hakios_display_wake_event);
+	usleep(40 * 1000);
+	wake_before = spmi.transfers;
+	usleep(250 * 1000);
+	wake_reads = spmi.transfers - wake_before;
+	CHECK(wake_reads > dark_reads * 2,
+	    "wake restores active polling: dark=%u wake=%u", dark_reads, wake_reads);
+	no_write();
+}
+
+static void
 hall_edges(void)
 {
 	phone("nabu");
@@ -669,6 +707,7 @@ main(int argc, char **argv)
 		{ "board_without_keys", board_without_keys },
 		{ "unknown_board", unknown_board },
 		{ "rotate_volume_chord", rotate_volume_chord },
+		{ "nabu_dark_sleep", nabu_dark_sleep },
 		{ "hall_edges", hall_edges }, { "hall_gate", hall_gate },
 	};
 
