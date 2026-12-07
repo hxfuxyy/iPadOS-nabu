@@ -16,6 +16,7 @@ int main(int argc, char** argv) {
         int before = test::failures();
         c.run();
         std::printf("%s %s\n", test::failures() == before ? "ok  " : "FAIL", c.name);
+        std::fflush(stdout);
         ran++;
     }
     std::printf("%d tests, %d failed checks\n", ran, test::failures());

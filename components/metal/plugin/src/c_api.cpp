@@ -943,10 +943,7 @@ hakios_metal_cb* hakios_metal_cb_new(hakios_metal_queue* q) {
 
 void hakios_metal_cb_free(hakios_metal_cb* cb) {
     syncOne(cb);
-    CommandBuffer::Status s = cb->cb->status();
-    if (s == CommandBuffer::kCommitted || s == CommandBuffer::kScheduled) {
-        cb->cb->waitUntilCompleted();
-    }
+    cb->cb->waitUntilCompleted();
     delete cb;
 }
 

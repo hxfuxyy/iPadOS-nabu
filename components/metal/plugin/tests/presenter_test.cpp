@@ -115,7 +115,9 @@ TEST(runtime_profile_compute_spills_and_sysmem) {
     CHECK_EQ(regs.count(REG_A6XX_SP_CS_CNTL_0), a640 ? 0u : 1u);
     Sampler sampler;
     SamplerDesc desc; desc.minFilter = 2;
-    CHECK_EQ(makeSampler(desc, &sampler, &why), !a640);
+    CHECK(makeSampler(desc, &sampler, &why));
+    CHECK_EQ((sampler.words[0] & A6XX_TEX_SAMP_0_XY_MIN__MASK) >> A6XX_TEX_SAMP_0_XY_MIN__SHIFT,
+             uint32_t(a640 ? A6XX_TEX_LINEAR : A6XX_TEX_CUBIC));
     if (a640) {
         render::GmemPlan plan;
         CHECK(!render::gmemPlan(RenderPass{}, &plan, &why));
