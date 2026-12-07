@@ -1,4 +1,4 @@
-name: Build iPadOS system image
+name: Release — iPadOS System & Boot Images
 
 on:
   workflow_dispatch:
@@ -12,13 +12,13 @@ on:
         type: boolean
         default: true
       identity_seed:
-        description: Optional 16-hex-digit device identity seed for hakios.img
+        description: Optional 16-hex-digit device identity seed for boot.img
         required: false
         default: ''
       release_tag:
         description: GitHub Release tag to upload outputs to (created if missing)
         required: false
-        default: latest
+        default: ipados-18.6.2
       publish:
         description: Upload the completed build to a GitHub Release
         type: boolean
@@ -38,7 +38,7 @@ concurrency:
 jobs:
   system:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       BOARD: nabu
       TOOLCHAIN: cctools
@@ -204,11 +204,11 @@ jobs:
           bash darwin/userland/metal.sh
           bash darwin/userland/root26-darwin.sh
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system18-ipad.apfs"
-          test -s "$NABU_OUTPUT/system18-ipad.apfs"
+            python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system.img"
+          test -s "$NABU_OUTPUT/system.img"
           if [ "$JB" = 1 ]; then
             for path in /Applications/Sileo.app/Info.plist /Applications/TrollStore.app/TrollStore /jb/usr/lib/libellekit.dylib; do
-              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system18-ipad.apfs" "$path"
+              python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/system.img" "$path"
             done
           fi
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
@@ -231,17 +231,20 @@ jobs:
               --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
               --root "$IOS/root26-dsu.apfs" \
               --boot-arg venus=2 \
-              -o "$NABU_OUTPUT/hakios.img"
+              -o "$NABU_OUTPUT/boot.img"
+          else
+            echo "::warning::firmware/nabu/uefi/SILICIUM_UEFI.fd not found in build-inputs; skipping boot.img"
           fi
-          zstd -T0 -3 --rm "$NABU_OUTPUT/system18-ipad.apfs" -o "$NABU_OUTPUT/system18-ipad.apfs.zst"
-          if [ "$(stat -c %s "$NABU_OUTPUT/system18-ipad.apfs.zst")" -gt 2000000000 ]; then
-            split -b 1900M -d -a 2 "$NABU_OUTPUT/system18-ipad.apfs.zst" "$NABU_OUTPUT/system18-ipad.apfs.zst.part"
-            rm -f "$NABU_OUTPUT/system18-ipad.apfs.zst"
+          zstd --ultra -22 --long=27 -T0 --rm "$NABU_OUTPUT/system.img" -o "$NABU_OUTPUT/system.img.zst"
+          zst_size=$(stat -c %s "$NABU_OUTPUT/system.img.zst")
+          printf 'system.img.zst size: %s bytes (%s GiB)\n' "$zst_size" "$(awk -v s="$zst_size" 'BEGIN { printf "%.2f", s / 1073741824 }')"
+          if [ "$zst_size" -ge 2147483648 ]; then
+            echo "::warning::system.img.zst ($zst_size bytes) exceeds GitHub Releases 2 GiB single-asset limit; upload may fail"
           fi
           (
             cd "$NABU_OUTPUT"
-            sha256sum system18-ipad.apfs.zst* > SHA256SUMS.txt
-            for asset in root26-dsu.apfs hakios.img; do
+            sha256sum system.img.zst > SHA256SUMS.txt
+            for asset in boot.img root26-dsu.apfs; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
               fi
@@ -252,18 +255,39 @@ jobs:
         if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag || 'latest' }}
+          TAG: ${{ inputs.release_tag || 'ipados-18.6.2' }}
         run: |
+          title="HakiOS — iPadOS 18.6.2 (22G100) for Xiaomi Pad 5"
+          notes=$(cat <<'EOF'
+          ## HakiOS — iPadOS 18.6.2 (`22G100`) for Xiaomi Pad 5 (`nabu`)
+
+          > **Device:** Xiaomi Pad 5 (`nabu`, SM8150) only. Pad 5 Pro (`elish`) is unsupported.
+
+          ### Included Files
+          | File | Description |
+          |---|---|
+          | `system.img.zst` | Single-file iPadOS 18.6.2 APFS system image (`zstd --ultra -22 --long=27`) |
+          | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache + `venus=2`) |
+          | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img`) |
+          | `SHA256SUMS.txt` | SHA-256 verification checksums |
+
+          ### Verify & Decompress
+          ```sh
+          sha256sum -c SHA256SUMS.txt
+          zstd -d system.img.zst -o system.img
+          ```
+
+          ### Install
+          - **Dual-boot via DSU (Recommended):** Install `system.img` via **HakiOS Installer APK** (or `bash scripts/install-dsu.sh`), then boot `boot.img` via the app or `fastboot boot boot.img`.
+          - **Permanent boot slot flash:** After installing `system.img` to DSU, flash `fastboot flash boot_a boot.img` (or `boot_b`) to boot directly into HakiOS without a PC.
+          EOF
+          )
           new_draft=0
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            if [ "$TAG" = latest ]; then
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
-            else
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "Nabu iPadOS system build" \
-                --notes "Automated test build from GitHub Actions. Use the matching Android installer from the project releases." \
-                --draft --prerelease --latest=false
-              new_draft=1
-            fi
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --draft --prerelease --latest=false
+            new_draft=1
+          else
+            gh release edit "$TAG" --title "$title" --notes "$notes"
           fi
           assets=()
           for asset in "$NABU_OUTPUT"/*; do
