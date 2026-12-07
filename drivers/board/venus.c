@@ -1656,7 +1656,7 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 static int
 venus_stream_find_input(struct venus_stream_session *s)
 {
-	for (unsigned wait = 0; wait < 1000; wait++) {
+	for (unsigned wait = 0; wait < 10; wait++) {
 		if (venus_stream_pump(s) < 0) {
 			return -1;
 		}
@@ -1672,7 +1672,9 @@ venus_stream_find_input(struct venus_stream_session *s)
 				return (int)i;
 			}
 		}
-		sleep_us(1000);
+		if (wait + 1 < 10) {
+			sleep_us(1000);
+		}
 	}
 	return -2;
 }
@@ -1691,6 +1693,9 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 		if (ferr) {
 			return ferr;
 		}
+	}
+	if (venus_stream_pump(s) < 0) {
+		return EIO;
 	}
 	int idx = venus_stream_find_input(s);
 	if (idx == -1) {
@@ -1931,6 +1936,12 @@ venus_device_ioctl(__unused dev_t dev, u_long cmd, caddr_t arg, __unused int fla
 		break;
 	case VENUS_IOC_DRAIN:
 		err = venus_stream_drain(&venus_stream_state);
+		break;
+	case VENUS_IOC_DESTROY_SESSION:
+		if (venus_stream_state.active) {
+			venus_stream_teardown(&venus_stream_state);
+		}
+		err = 0;
 		break;
 	default:
 		break;
