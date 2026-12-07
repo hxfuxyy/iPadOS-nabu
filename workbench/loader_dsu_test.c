@@ -44,12 +44,15 @@ print(const char *format, ...)
 
 /* what the parts before these two give them in the loader: a buffer to read into, the partitions by name */
 static uint8_t ufs_buffer[1024 * 1024];
-static efi_block_io *metadata_partition, *userdata_partition;
+static efi_block_io *metadata_partition, *userdata_partition, *super_partition;
 
 static efi_block_io *
 partition_named(const char *want)
 {
-	return strcmp(want, "metadata") == 0 ? metadata_partition : strcmp(want, "userdata") == 0 ? userdata_partition : NULL;
+	if (strcmp(want, "metadata") == 0) return metadata_partition;
+	if (strcmp(want, "userdata") == 0) return userdata_partition;
+	if (strcmp(want, "super") == 0) return super_partition;
+	return NULL;
 }
 
 #include "src/dsu_extents.c"
@@ -396,6 +399,7 @@ phone(void)
 {
 	metadata_partition = &metadata_io;
 	userdata_partition = &userdata_io;
+	super_partition = NULL;
 	memset(metadata_bytes, 0, sizeof(metadata_bytes));
 	said[0] = 0;
 }
@@ -1080,11 +1084,70 @@ hfs_active_test(const char *file, const char *expect)
 	return failures ? 1 : 0;
 }
 
+static uint8_t super_bytes[64 * 1024];
+static efi_block_media super_media = { .media_id = 11, .block_size = 4096, .last_block = sizeof(super_bytes) / 4096 - 1 };
+
+static efi_status EFIAPI
+super_read(struct efi_block_io *self, uint32_t media_id, uint64_t lba, uint64_t size, void *buffer)
+{
+	(void)self;
+	if (media_id != 11 || size % 4096 || lba > super_media.last_block ||
+	    size / 4096 > super_media.last_block + 1 - lba)
+		return EFI_ERROR_BIT | 2;
+	memcpy(buffer, super_bytes + lba * 4096, size);
+	return 0;
+}
+
+static efi_block_io super_io = { .media = &super_media, .read_blocks = super_read };
+
+static void
+standalone_detection(void)
+{
+	efi_block_io *sys = NULL, *data = NULL;
+	uint8_t block[4096];
+
+	phone();
+	CHECK(dsu_find_standalone(&sys, &data) == 0, "no super partition falls through");
+
+	super_partition = &super_io;
+	memset(super_bytes, 0, sizeof(super_bytes));
+	CHECK(dsu_find_standalone(&sys, &data) == 0, "zeroed super falls through to DSU");
+	CHECK(said[0] == 0, "no standalone log on non-APFS super");
+
+	memcpy(super_bytes + 32, "NXSB", 4);
+	super_bytes[4096] = 0xab;
+	userdata_media.last_block = (8ULL << 20) / 4096 - 1;
+	CHECK(dsu_find_standalone(&sys, &data) == 1, "APFS NXSB super detected");
+	CHECK(sys == &super_io && data == &userdata_io, "system is super and data is userdata");
+	CHECK(dsu_maps.system.n == 1 && dsu_maps.system.extent[0].sector == 0 &&
+	      dsu_maps.system.bytes == sizeof(super_bytes), "system map covers super");
+	CHECK(dsu_maps.data.n == 1 && dsu_maps.data.extent[0].sector == 0 &&
+	      dsu_maps.data.bytes == (8ULL << 20), "data map covers userdata");
+	CHECK(strstr(said, "standalone: APFS NXSB found on super (65536 bytes); userdata (8388608 bytes)") != NULL,
+	      "standalone log: %s", said);
+	CHECK(!EFI_ERROR(dsu_read(sys, 4096, 4096, block)) && block[0] == 0xab, "dsu_read reads from super");
+
+	memset(stored, 0, sizeof(stored));
+	write_count = 0;
+	trace_map = &dsu_maps.data;
+	CHECK(dsu_hfs_prepare(data) == 1 && write_count > 0, "wiped standalone userdata formatted as HFS+");
+	unsigned before = write_count;
+	CHECK(dsu_hfs_prepare(data) == 1 && write_count == before, "existing standalone HFS+ preserved");
+	trace_map = NULL;
+
+	userdata_partition = NULL;
+	said[0] = 0;
+	CHECK(dsu_find_standalone(&sys, &data) == 1 && sys == &super_io && data == NULL && dsu_maps.data.n == 0,
+	      "standalone without userdata still exposes super");
+	userdata_media.last_block = USERDATA_SECTORS / 8 - 1;
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void);
 	} scenarios[] = {
+	    {"standalone_detection", standalone_detection},
 	    {"damaged_candidates", damaged_candidates},
 #ifdef DSU_HEAD_REFERENCE
 	    {"head_compatibility", head_compatibility},

@@ -96,23 +96,29 @@ block_start(void)
 	}
 
 	{
-		efi_block_io *data;
+		efi_block_io *sys = NULL, *data = NULL;
 
 		block_dsu_part = -1;
 		block_data_writable = 0;
-		int found = 0, offer_data = block_data_requested;
+		int standalone = 0, found = 0, offer_data = block_data_requested;
 		if (block_shared.parts < BLOCK_MAX_PARTS) {
-			if (block_data_auto) {
+			standalone = dsu_find_standalone(&sys, &data);
+			if (standalone) {
+				found = 1;
+				offer_data = block_data_requested && data != NULL;
+			} else if (block_data_auto) {
 				found = offer_data = dsu_find_active(&data);
 				if (!found) {
 					print("dsudata: live gsid installation could not be validated; writes disabled\n");
 					found = dsu_find(&data);
 				}
+				sys = data;
 			} else {
 				found = offer_data ? dsu_find(&data) : dsu_find_legacy(&data);
+				sys = data;
 			}
 		}
-		if (found && data->media->block_size == 4096) {
+		if (found && sys && sys->media->block_size == 4096) {
 			struct loader_block_part *bp = &block_shared.part[block_shared.parts];
 
 			memset(bp, 0, sizeof(*bp));
@@ -123,10 +129,11 @@ block_start(void)
 			bp->lun = 0xff;
 			bp->flags = BLOCK_PART_DSU;
 			block_dsu_part = (int)block_shared.parts;
-			block_bios[block_shared.parts++] = data;
+			block_bios[block_shared.parts++] = sys;
 			print("ufs: dsu: the DSU image as partition %d, %d blocks of 4096 in %d extents\n",
 			    (uint64_t)block_dsu_part, bp->blocks, (uint64_t)dsu_extents);
-			if (offer_data && dsu_maps.data.n && block_shared.parts < BLOCK_MAX_PARTS) {
+			if (offer_data && data && data->media->block_size == 4096 &&
+			    dsu_maps.data.n && block_shared.parts < BLOCK_MAX_PARTS) {
 				bp = &block_shared.part[block_shared.parts];
 				memset(bp, 0, sizeof(*bp));
 				memcpy(bp->name, "dsudata", 8);
@@ -139,8 +146,8 @@ block_start(void)
 				block_bios[block_shared.parts++] = data;
 				block_shared.data_part_plus_one = (uint32_t)block_data_part + 1;
 				block_data_writable = block_write_requested && !data->media->read_only &&
-				    (block_data_auto || dsu_identity_matches(block_data_identity));
-				if (block_data_writable && block_data_auto && block_hfs_requested &&
+				    (standalone || block_data_auto || dsu_identity_matches(block_data_identity));
+				if (block_data_writable && (standalone || block_data_auto) && block_hfs_requested &&
 				    !dsu_hfs_prepare(data)) {
 					print("dsudata: HFS+ preparation failed; writes disabled\n");
 					block_data_writable = 0;
@@ -148,7 +155,7 @@ block_start(void)
 				block_shared.data_writable = block_data_writable;
 				print("dsudata: %d bytes, writable=%d (mode %s)\n",
 				      dsu_maps.data.bytes, (uint64_t)block_shared.data_writable,
-				      block_data_auto ? "auto" : "explicit identity");
+				      standalone ? "standalone" : block_data_auto ? "auto" : "explicit identity");
 			}
 
 		}
