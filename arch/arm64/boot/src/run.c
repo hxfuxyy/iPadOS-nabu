@@ -556,7 +556,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (torch_requested || camera_requested) {
 		dt_begin(&w, "camera");
 		if (torch_requested) {
-			dt_identity_one(&w, identity_camera, sizeof(identity_camera) / sizeof(identity_camera[0]), identity_camera_data, "flash");
+			dt_prop_u32(&w, "flash", 1);
 		}
 		dt_end(&w);
 	}
