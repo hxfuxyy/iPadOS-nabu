@@ -52,7 +52,7 @@ static LCK_MTX_DECLARE(bt_host_lock, &bt_host_lck_grp);
 
 /* what bluetoothd wrote, not sent yet (a line: whole packets, perhaps the start of one more), and the whole packets for
  * bluetoothd not in the channel yet (a ring): board/bt_queue.h, under bt_host_lock */
-static uint8_t tx_bytes[16384], rx_bytes[32768];
+static uint8_t tx_bytes[65536], rx_bytes[65536];
 static struct bt_line tx_line = { tx_bytes, sizeof(tx_bytes), 0 };
 static struct bt_ring rx_ring_queue = { rx_bytes, sizeof(rx_bytes), 0, 0 };
 static uint32_t tx_dropped, rx_dropped;
@@ -333,8 +333,8 @@ static bool pipe_ready;
 static uintptr_t pipe_context;
 static kern_channel_ring_t tx_ring, rx_ring;
 static kern_pbufpool_t tx_pool, rx_pool;
-static bool channel_open;                       /* bluetoothd has the channel: what the controller says is queued for it */
-static bool tx_waiting;                         /* a packet of bluetoothd's is left in the TX ring for want of room */
+static bool channel_open;
+static unsigned tx_waiting_bytes;
 
 static errno_t pipe_domain_init(__unused kern_nexus_domain_provider_t d) { return 0; }
 static void pipe_domain_fini(__unused kern_nexus_domain_provider_t d) { }
@@ -361,8 +361,9 @@ pipe_connected(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __unus
 	lck_mtx_lock(&bt_host_lock);
 	rx_ring_queue.head = rx_ring_queue.count = 0;
 	tx_line.count = 0;
-	tx_waiting = false;
+	tx_waiting_bytes = 0;
 	channel_open = true;
+	thread_wakeup(&rx_ring_queue);
 	lck_mtx_unlock(&bt_host_lock);
 	BT_TRACE("Skywalk channel connected\n");
 	return 0;
@@ -374,6 +375,7 @@ pipe_disconnected(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, __u
 {
 	lck_mtx_lock(&bt_host_lock);
 	channel_open = false;
+	thread_wakeup(&rx_ring_queue);
 	lck_mtx_unlock(&bt_host_lock);
 	BT_TRACE("Skywalk channel disconnected\n");
 }
@@ -463,7 +465,7 @@ pipe_sync_tx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 				lck_mtx_lock(&bt_host_lock);
 				if (length <= tx_line.size && length > tx_line.size - tx_line.count) {
 					room = false;
-					tx_waiting = true;
+					tx_waiting_bytes = length;
 				} else {
 					if (tx_put_locked(base + kern_buflet_get_data_offset(buflet), length)) {
 						bytes += length;
@@ -545,6 +547,9 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 		last = slot;
 		slot = kern_channel_get_next_slot(ring, slot, NULL);
 	}
+	if (packets > 0 || oversized != 0) {
+		thread_wakeup(&rx_ring_queue);
+	}
 	lck_mtx_unlock(&bt_host_lock);
 	if (last != NULL) {
 		kern_channel_advance_slot(ring, last);
@@ -559,16 +564,25 @@ pipe_sync_rx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_cha
 	return 0;
 }
 
-/*
- * A whole packet for bluetoothd: queued while it has the channel (else dropped: a session that has not begun is not to
- * get it), and the channel told. Told under the lock: pipe_ring_fini takes it before the ring goes away, so the ring is
- * not one a closing channel has freed; and telling only wakes whoever waits on the channel (na_notify), never coming
- * back into pipe_sync_rx.
- */
 static bool
 deliver(const uint8_t *packet, unsigned length)
 {
+	uint64_t deadline = 0;
+
 	lck_mtx_lock(&bt_host_lock);
+	while (channel_open && length > 0 && length <= rx_ring_queue.size &&
+	    length > rx_ring_queue.size - rx_ring_queue.count) {
+		if (rx_ring != NULL) {
+			(void)kern_channel_notify(rx_ring, 0);
+		}
+		if (deadline == 0) {
+			clock_interval_to_deadline(50, NSEC_PER_MSEC, &deadline);
+		}
+		if (mach_absolute_time() >= deadline) {
+			break;
+		}
+		lck_mtx_sleep_deadline(&bt_host_lock, LCK_SLEEP_DEFAULT, &rx_ring_queue, THREAD_UNINT, deadline);
+	}
 	bool queued = channel_open && bt_ring_put(&rx_ring_queue, packet, length);
 
 	if (!queued) {
@@ -953,8 +967,9 @@ carry_tx(bool wait)
 		uint8_t first = tx_bytes[0];
 		int n = bt_line_take(&tx_line, to_controller, sizeof(to_controller), &tx_dropped);
 
-		if (n != 0 && tx_waiting && tx_ring != NULL) {
-			tx_waiting = false;
+		if (n != 0 && tx_waiting_bytes != 0 && tx_ring != NULL &&
+		    (tx_line.count == 0 || tx_line.size - tx_line.count >= tx_waiting_bytes)) {
+			tx_waiting_bytes = 0;
 			(void)kern_channel_notify(tx_ring, 0);
 		}
 		if (n == 0 && wait) {

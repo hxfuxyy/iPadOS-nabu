@@ -754,20 +754,22 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 	wr(SE(0x270), length);
 	wr(SE(0x600), START);
 
+	const unsigned step = uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100;
 	for (unsigned i = 0; i < length; i += 4) {
 		uint32_t word = 0;
 
 		for (unsigned j = 0; j < 4 && i + j < length; j++) {
 			word |= (uint32_t)bytes[i + j] << (8 * j);
 		}
-		const unsigned step = uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100;
-		const unsigned limit = uart_baud == CHEROKEE_OPER_BAUD ? 10000 : 1000;
-		for (unsigned tries = 0; (rd(SE(0x800)) & 0xfffffff) >= depth; tries++) {
-			if (tries >= limit) {
-				hakios_say("bt-uart: TX FIFO stays full\n");
-				return transmit_failed();
+		if ((rd(SE(0x800)) & 0xfffffff) >= depth) {
+			uint64_t fifo_deadline = now_us() + 500000;
+			for (unsigned tries = 0; (rd(SE(0x800)) & 0xfffffff) >= depth; tries++) {
+				if (tries >= 100000 || now_us() >= fifo_deadline) {
+					hakios_say("bt-uart: TX FIFO stays full\n");
+					return transmit_failed();
+				}
+				sleep_us(step);
 			}
-			sleep_us(step);
 		}
 		wr(SE(0x700), word);
 	}
@@ -781,9 +783,8 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 		}
 	}
 
-	const unsigned done_step = uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100;
-	const unsigned done_limit = (1000 + length) * (100 / done_step);
-	for (unsigned i = 0; i < done_limit; i++) {
+	uint64_t done_deadline = now_us() + 500000 + (uint64_t)length * (uart_baud == CHEROKEE_OPER_BAUD ? 50 : 200);
+	for (unsigned i = 0; i < 200000; i++) {
 		uint32_t status = rd(SE(0x610));
 
 		if (status & M_ERRORS) {
@@ -794,7 +795,10 @@ transmit_observed(const uint8_t *bytes, unsigned length, bool *tx_low)
 			wr(SE(0x618), status);
 			return true;
 		}
-		sleep_us(done_step);
+		if (now_us() >= done_deadline) {
+			break;
+		}
+		sleep_us(step);
 	}
 	hakios_say("bt-uart: TX timed out\n");
 	return transmit_failed();
@@ -839,7 +843,7 @@ static int controller_send(const uint8_t *h4, unsigned length);
  * deadline said. The tries left are a backstop for a clock that does not move.)
  */
 static bool
-receive_byte(uint8_t *byte, uint64_t deadline)
+receive_byte_poll(uint8_t *byte, uint64_t deadline, unsigned poll_us)
 {
 	static unsigned said;
 
@@ -887,19 +891,23 @@ receive_byte(uint8_t *byte, uint64_t deadline)
 		if (now_us() >= deadline) {
 			return false;
 		}
-		sleep_us(uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100);
+		sleep_us(poll_us);
 	}
 	return false;
 }
 
-/* Qualcomm IBS bytes are standalone only between H4 packets. Leave host TX
- * awake and acknowledge a controller wake without passing it to Darwin. */
 static bool
-receive_type(uint8_t *type, uint64_t deadline)
+receive_byte(uint8_t *byte, uint64_t deadline)
+{
+	return receive_byte_poll(byte, deadline, uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100);
+}
+
+static bool
+receive_type_poll(uint8_t *type, uint64_t deadline, unsigned poll_us)
 {
 	static bool sleep_logged;
 
-	for (unsigned i = 0; i < 32 && receive_byte(type, deadline); i++) {
+	for (unsigned i = 0; i < 32 && receive_byte_poll(type, deadline, poll_us); i++) {
 		if (!W->wcn3990 || (*type != HCI_IBS_SLEEP_IND && *type != HCI_IBS_WAKE_IND && *type != HCI_IBS_WAKE_ACK)) {
 			return true;
 		}
@@ -926,6 +934,12 @@ receive_type(uint8_t *type, uint64_t deadline)
 		}
 	}
 	return false;
+}
+
+static bool
+receive_type(uint8_t *type, uint64_t deadline)
+{
+	return receive_type_poll(type, deadline, uart_baud == CHEROKEE_OPER_BAUD ? 10 : 100);
 }
 
 /* What the engine and its lines say, for a log read afterwards. */
@@ -1542,18 +1556,34 @@ controller_send(const uint8_t *h4, unsigned length)
 	bool is_ibs = W->wcn3990 && length == 1 && (h4[0] == HCI_IBS_WAKE_ACK || h4[0] == HCI_IBS_WAKE_IND);
 	if (W->wcn3990 && !is_ibs && __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE)) {
 		static const uint8_t wake_ind = HCI_IBS_WAKE_IND;
-		uint32_t acks = __atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE);
-
-		if (!transmit(&wake_ind, sizeof(wake_ind))) {
-			tx_lost = true;
-			lck_mtx_unlock(&bt_uart_tx_lock);
-			hakios_say("bt-uart: Qualcomm IBS wake indication failed\n");
-			return EIO;
-		}
 		uint64_t deadline = now_us() + 50000;
-		while (__atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE) == acks &&
-		    __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE) && now_us() < deadline) {
-			sleep_us(200);
+
+		for (unsigned attempt = 0; attempt < 3 && __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE); attempt++) {
+			uint32_t acks = __atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE);
+
+			if (!transmit(&wake_ind, sizeof(wake_ind))) {
+				tx_lost = true;
+				lck_mtx_unlock(&bt_uart_tx_lock);
+				hakios_say("bt-uart: Qualcomm IBS wake indication failed\n");
+				return EIO;
+			}
+			lck_mtx_unlock(&bt_uart_tx_lock);
+			uint64_t retry_at = now_us() + 15000;
+			if (retry_at > deadline) {
+				retry_at = deadline;
+			}
+			while (__atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE) == acks &&
+			    __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE) && now_us() < retry_at) {
+				sleep_us(50);
+			}
+			lck_mtx_lock(&bt_uart_tx_lock);
+			if (tx_lost) {
+				lck_mtx_unlock(&bt_uart_tx_lock);
+				return EIO;
+			}
+			if (__atomic_load_n(&ibs_wake_acks, __ATOMIC_ACQUIRE) != acks || now_us() >= deadline) {
+				break;
+			}
 		}
 		__atomic_store_n(&ibs_asleep, false, __ATOMIC_RELEASE);
 	}
@@ -1596,7 +1626,7 @@ controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 	uint64_t deadline = now_us() + wait_ms * 1000ull;
 	unsigned have = 0, length = 0, header;
 
-	if (room < 5 || !receive_type(&h4[0], deadline)) {
+	if (room < 5 || !receive_type_poll(&h4[0], deadline, uart_baud == CHEROKEE_OPER_BAUD ? 200 : 100)) {
 		return 0;
 	}
 	have = 1;

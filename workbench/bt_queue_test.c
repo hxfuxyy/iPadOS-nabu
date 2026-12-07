@@ -193,12 +193,67 @@ against_a_list(void)
 	CHECK(received > 1000 && sent > 1000 && sent == written && dropped == 0 && offered == written, "enough of each (%u, %u)", received, sent);
 }
 
+static void
+a2dp_hid_burst(void)
+{
+	static uint8_t tx_storage[65536], rx_storage[65536], a2dp[1040], hid[80], credit[16], out[1040];
+	struct bt_line tx = { tx_storage, sizeof(tx_storage), 0 };
+	struct bt_ring rx = { rx_storage, sizeof(rx_storage), 0, 0 };
+	uint32_t dropped = 0;
+	unsigned a2dp_len = packet(a2dp, BT_H4_ACL, 1024, 0x31);
+	unsigned hid_len = packet(hid, BT_H4_ACL, 48, 0x7a);
+	unsigned credit_len = packet(credit, BT_H4_EVENT, 5, 0x13);
+
+	CHECK(a2dp_len == 1029 && hid_len == 53 && credit_len == 8, "expected H4 lengths");
+	for (unsigned i = 0; i < 63; i++) {
+		CHECK(bt_line_put(&tx, a2dp, 1024) && bt_line_put(&tx, a2dp + 1024, 5), "split A2DP slot %u", i);
+	}
+	CHECK(!bt_line_put(&tx, a2dp, a2dp_len), "64th 1029-byte A2DP packet triggers TX backpressure");
+	for (unsigned i = 0; i < 63; i++) {
+		CHECK(bt_line_take(&tx, out, sizeof(out), &dropped) == (int)a2dp_len && memcmp(out, a2dp, a2dp_len) == 0,
+		    "A2DP packet %u reassembled intact", i);
+	}
+	CHECK(tx.count == 0 && dropped == 0, "TX line drained cleanly");
+
+	rx.head = sizeof(rx_storage) - 3;
+	for (unsigned round = 0; round < 200; round++) {
+		unsigned count = 0;
+
+		while (bt_ring_put(&rx, a2dp, a2dp_len)) {
+			count++;
+			if (bt_ring_put(&rx, hid, hid_len)) {
+				count++;
+			}
+			if (bt_ring_put(&rx, credit, credit_len)) {
+				count++;
+			}
+		}
+		CHECK(count > 60, "round %u queued burst (%u)", round, count);
+		for (unsigned k = 0; k < count; k++) {
+			unsigned peeked = bt_ring_peek(&rx, out);
+			unsigned taken = bt_ring_take(&rx, NULL);
+
+			CHECK(peeked == taken && (taken == a2dp_len || taken == hid_len || taken == credit_len),
+			    "round %u packet %u intact (%u/%u)", round, k, peeked, taken);
+			if (taken == a2dp_len) {
+				CHECK(memcmp(out, a2dp, a2dp_len) == 0, "round %u A2DP bytes", round);
+			} else if (taken == hid_len) {
+				CHECK(memcmp(out, hid, hid_len) == 0, "round %u HID bytes", round);
+			} else {
+				CHECK(memcmp(out, credit, credit_len) == 0, "round %u credit bytes", round);
+			}
+		}
+		CHECK(rx.count == 0, "round %u RX ring drained", round);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "line_in_pieces", line_in_pieces }, { "line_refuses", line_refuses }, { "ring_wraps", ring_wraps },
 		{ "ring_drops_and_headers", ring_drops_and_headers }, { "against_a_list", against_a_list },
+		{ "a2dp_hid_burst", a2dp_hid_burst },
 	};
 
 	if (argc < 2) {
