@@ -230,7 +230,6 @@ jobs:
               --identity "$seed" \
               --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
               --root "$IOS/root26-dsu.apfs" \
-              --boot-arg venus=2 \
               -o "$NABU_OUTPUT/boot.img"
             ZSTD_ARM64_ARGS=()
             if sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross 2>/dev/null; then
@@ -294,7 +293,7 @@ jobs:
           | File | Description |
           |---|---|
           | `system.img.zst` (or `system.img.zst.part00` + `part01`...) | iPadOS 18.6.2 APFS system image (`zstd --ultra -22 --long=27`, split into 1950 MiB parts when > 2 GiB) |
-          | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache + `venus=2`) |
+          | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache) |
           | `hakios-nabu-twrp.zip` | 2-in-1 TWRP / OrangeFox flasher — flashes **both `system.img.zst.part*` (or `system.img.zst` / `system.img`) AND `boot.img` together** (`Vol+` Dual-Boot DSU / `Vol-` Standalone) |
           | `hakios-restore-android-twrp.zip` | 1-tap TWRP / OrangeFox ZIP to restore your backed-up Android `boot` slot |
           | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img`) |
