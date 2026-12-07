@@ -845,6 +845,40 @@ refresh_rootless_apps(void *retry)
 	}
 }
 
+struct kb_size {
+	double width;
+	double height;
+};
+
+static void (*orig_set_keyboard_size)(id, SEL, struct kb_size);
+
+static void
+hakios_set_keyboard_size(id self, SEL cmd, struct kb_size size)
+{
+	if (size.height == 0.0) {
+		size.height = -1.0;
+	}
+	orig_set_keyboard_size(self, cmd, size);
+}
+
+static void
+install_keyboard_size_hook(void)
+{
+	if (orig_set_keyboard_size != NULL) {
+		return;
+	}
+	Class cls = objc_getClass("UIKBDerivedKeyboard");
+	if (cls == Nil) {
+		return;
+	}
+	Method m = class_getInstanceMethod(cls, sel_registerName("setKeyboardSize:"));
+	if (m == NULL) {
+		return;
+	}
+	orig_set_keyboard_size = (void (*)(id, SEL, struct kb_size))method_setImplementation(m,
+	    (IMP)hakios_set_keyboard_size);
+}
+
 static void
 load_after_startup(void *unused)
 {
@@ -853,6 +887,7 @@ load_after_startup(void *unused)
 	uint32_t size = sizeof(path);
 	struct stat st;
 
+	install_keyboard_size_hook();
 	if (_NSGetExecutablePath(path, &size) != 0 || !eligible_path(path) ||
 	    stat(path, &st) != 0 || (st.st_mode & (S_ISUID | S_ISGID)) != 0) {
 		return;
@@ -878,6 +913,7 @@ hakios_tweaks_init(void)
 {
 	char path[PATH_MAX];
 	uint32_t size = sizeof(path);
+	install_keyboard_size_hook();
 	if (_NSGetExecutablePath(path, &size) == 0 && strcmp(path, springboard_path) == 0) {
 		install_rootless_visibility_hook();
 	}

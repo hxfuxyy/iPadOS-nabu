@@ -120,7 +120,7 @@ cat > "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios-statusbar.dylib @apps
 CONF
 if [ "${TWEAK_INJECT:-1}" = 1 ]; then
-	echo "/hakios/lib/libhakios-tweaks.dylib @springboard @stockapps @stock:Sileo @stock:TrollStore @installedapp" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-tweaks.dylib @springboard Spotlight @stockapps @stock:Sileo @stock:TrollStore @installedapp" >> "$T/etc/inject.conf"
 fi
 cat >> "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios-app.dylib Sileo
