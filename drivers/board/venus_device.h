@@ -63,6 +63,7 @@ struct venus_dequeue_req {
 #define VENUS_IOC_DECODE         _IOW('V', 2, struct venus_decode_req)
 #define VENUS_IOC_DEQUEUE        _IOWR('V', 3, struct venus_dequeue_req)
 #define VENUS_IOC_FLUSH          _IO('V', 4)
-#define VENUS_IOC_DRAIN          _IO('V', 5)
+#define VENUS_IOC_DRAIN           _IO('V', 5)
+#define VENUS_IOC_DESTROY_SESSION _IO('V', 6)
 
 #endif

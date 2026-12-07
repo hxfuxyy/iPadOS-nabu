@@ -178,8 +178,9 @@ read_probe_frame(uint8_t *frame)
 }
 
 static OSStatus
-copy_nv12_to_pixel_buffer(const uint8_t *nv12, size_t nv12_bytes, uint32_t width, uint32_t height,
-    uint32_t stride, uint32_t scanlines, uint32_t crop_x, uint32_t crop_y, CVPixelBufferRef *pixel_buffer)
+copy_nv12_to_pixel_buffer(CVPixelBufferPoolRef pool, const uint8_t *nv12, size_t nv12_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, uint32_t scanlines,
+    uint32_t crop_x, uint32_t crop_y, CVPixelBufferRef *pixel_buffer)
 {
 	if (!nv12 || !nv12_bytes || !width || !height || !pixel_buffer) {
 		return kVTParameterErr;
@@ -199,23 +200,29 @@ copy_nv12_to_pixel_buffer(const uint8_t *nv12, size_t nv12_bytes, uint32_t width
 		return kVTVideoDecoderBadDataErr;
 	}
 	CVPixelBufferRef image = NULL;
-	CFDictionaryRef empty = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
-	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	CFDictionaryRef attrs = NULL;
-	if (empty) {
-		const void *attr_keys[] = { kCVPixelBufferIOSurfacePropertiesKey };
-		const void *attr_vals[] = { empty };
-		attrs = CFDictionaryCreate(kCFAllocatorDefault, attr_keys, attr_vals, 1,
+	CVReturn cv_status = kCVReturnError;
+	if (pool) {
+		cv_status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &image);
+	}
+	if (cv_status != kCVReturnSuccess || !image) {
+		CFDictionaryRef empty = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
 		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-		CFRelease(empty);
-	}
-	CVReturn cv_status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
-	    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs, &image);
-	if (attrs) {
-		CFRelease(attrs);
-	}
-	if (cv_status != kCVReturnSuccess) {
-		return cv_status;
+		CFDictionaryRef attrs = NULL;
+		if (empty) {
+			const void *attr_keys[] = { kCVPixelBufferIOSurfacePropertiesKey };
+			const void *attr_vals[] = { empty };
+			attrs = CFDictionaryCreate(kCFAllocatorDefault, attr_keys, attr_vals, 1,
+			    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+			CFRelease(empty);
+		}
+		cv_status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+		    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs, &image);
+		if (attrs) {
+			CFRelease(attrs);
+		}
+		if (cv_status != kCVReturnSuccess) {
+			return cv_status;
+		}
 	}
 	cv_status = CVPixelBufferLockBaseAddress(image, 0);
 	if (cv_status != kCVReturnSuccess) {
@@ -277,7 +284,7 @@ HakiosVTCopyProbeFrame(CVPixelBufferRef *pixel_buffer)
 	if (status) {
 		return status;
 	}
-	return copy_nv12_to_pixel_buffer(frame, sizeof(frame), HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT,
+	return copy_nv12_to_pixel_buffer(NULL, frame, sizeof(frame), HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT,
 	    HAKIOS_VENUS_PROBE_WIDTH, HAKIOS_VENUS_PROBE_HEIGHT, 0, 0, pixel_buffer);
 }
 
@@ -304,6 +311,9 @@ struct HakiosVenusDecoder {
 	size_t in_cap;
 	uint8_t *out_buf;
 	size_t out_cap;
+	CVPixelBufferPoolRef pool;
+	uint32_t pool_width;
+	uint32_t pool_height;
 	struct HakiosVenusPendingFrame pending[VENUS_MAX_PENDING_FRAMES];
 	size_t pending_count;
 };
@@ -431,6 +441,64 @@ venus_vt_pending_drain(struct HakiosVenusDecoder *dec, OSStatus status, VTDecode
 	dec->pending_count = 0;
 }
 
+static CVPixelBufferPoolRef
+venus_vt_get_pixel_buffer_pool(struct HakiosVenusDecoder *dec, uint32_t width, uint32_t height)
+{
+	if (!dec || !width || !height) {
+		return NULL;
+	}
+	if (dec->pool && dec->pool_width == width && dec->pool_height == height) {
+		return dec->pool;
+	}
+	if (dec->pool) {
+		CVPixelBufferPoolRelease(dec->pool);
+		dec->pool = NULL;
+		dec->pool_width = 0;
+		dec->pool_height = 0;
+	}
+	int32_t fmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	int32_t w = (int32_t)width;
+	int32_t h = (int32_t)height;
+	CFNumberRef cf_fmt = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fmt);
+	CFNumberRef cf_w = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &w);
+	CFNumberRef cf_h = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &h);
+	CFDictionaryRef empty = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
+	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (cf_fmt && cf_w && cf_h && empty) {
+		const void *keys[] = {
+			kCVPixelBufferPixelFormatTypeKey,
+			kCVPixelBufferWidthKey,
+			kCVPixelBufferHeightKey,
+			kCVPixelBufferIOSurfacePropertiesKey,
+		};
+		const void *vals[] = { cf_fmt, cf_w, cf_h, empty };
+		CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 4,
+		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		if (attrs) {
+			CVPixelBufferPoolRef pool = NULL;
+			if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, attrs, &pool) == kCVReturnSuccess && pool) {
+				dec->pool = pool;
+				dec->pool_width = width;
+				dec->pool_height = height;
+			}
+			CFRelease(attrs);
+		}
+	}
+	if (cf_fmt) {
+		CFRelease(cf_fmt);
+	}
+	if (cf_w) {
+		CFRelease(cf_w);
+	}
+	if (cf_h) {
+		CFRelease(cf_h);
+	}
+	if (empty) {
+		CFRelease(empty);
+	}
+	return dec->pool;
+}
+
 static void
 venus_vt_close_session(struct HakiosVenusDecoder *dec)
 {
@@ -438,9 +506,16 @@ venus_vt_close_session(struct HakiosVenusDecoder *dec)
 		return;
 	}
 	if (dec->fd >= 0) {
+		(void)venus_ioctl(dec->fd, VENUS_IOC_DESTROY_SESSION, NULL);
 		close(dec->fd);
 		dec->fd = -1;
 	}
+	if (dec->pool) {
+		CVPixelBufferPoolRelease(dec->pool);
+		dec->pool = NULL;
+	}
+	dec->pool_width = 0;
+	dec->pool_height = 0;
 	free(dec->in_buf);
 	free(dec->out_buf);
 	dec->in_buf = NULL;
@@ -528,10 +603,12 @@ venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms,
 		}
 		return noErr;
 	}
+	uint32_t out_w = dq.crop_w ? dq.crop_w : dq.width;
+	uint32_t out_h = dq.crop_h ? dq.crop_h : dq.height;
+	CVPixelBufferPoolRef pool = venus_vt_get_pixel_buffer_pool(dec, out_w, out_h);
 	CVPixelBufferRef image = NULL;
-	OSStatus status = copy_nv12_to_pixel_buffer(dec->out_buf, dq.output_bytes,
-	    dq.crop_w ? dq.crop_w : dq.width, dq.crop_h ? dq.crop_h : dq.height,
-	    dq.stride, dq.scanlines, dq.crop_x, dq.crop_y, &image);
+	OSStatus status = copy_nv12_to_pixel_buffer(pool, dec->out_buf, dq.output_bytes,
+	    out_w, out_h, dq.stride, dq.scanlines, dq.crop_x, dq.crop_y, &image);
 	if (dec->session && vt_decoder_session_emit_decoded_frame) {
 		vt_decoder_session_emit_decoded_frame(dec->session, pf.frame_ref, status, 0,
 		    status == noErr ? image : NULL);
@@ -702,6 +779,7 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 	if (!in_buf || !out_buf) {
 		free(in_buf);
 		free(out_buf);
+		(void)venus_ioctl(fd, VENUS_IOC_DESTROY_SESSION, NULL);
 		close(fd);
 		pthread_mutex_unlock(&dec->lock);
 		return kVTAllocationFailedErr;
@@ -809,7 +887,7 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 
 	bool submitted = false;
 	OSStatus submit_err = kVTVideoDecoderMalfunctionErr;
-	for (unsigned tries = 0; tries < 4; tries++) {
+	for (unsigned tries = 0; tries < 8; tries++) {
 		if (venus_ioctl(dec->fd, VENUS_IOC_DECODE, &req) == 0) {
 			dec->sent_config = true;
 			submitted = true;
@@ -824,9 +902,20 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 			submit_err = kVTVideoDecoderMalfunctionErr;
 			break;
 		}
-		status = venus_vt_dequeue_one(dec, 100, NULL, NULL);
-		if (status != noErr) {
-			submit_err = status;
+		bool drain_failed = false;
+		for (unsigned j = 0; j < 32; j++) {
+			bool timed_out = false;
+			status = venus_vt_dequeue_one(dec, j == 0 ? 20 : 0, NULL, &timed_out);
+			if (status != noErr) {
+				submit_err = status;
+				drain_failed = true;
+				break;
+			}
+			if (timed_out) {
+				break;
+			}
+		}
+		if (drain_failed) {
 			break;
 		}
 	}
@@ -842,7 +931,7 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 		pthread_mutex_unlock(&dec->lock);
 		return noErr;
 	}
-	uint32_t poll_ms = dec->pending_count >= 8 ? 5 : 0;
+	uint32_t poll_ms = dec->pending_count >= 4 ? 5 : 2;
 	for (unsigned i = 0; i < 16 && dec->pending_count > 0; i++) {
 		bool timed_out = false;
 		OSStatus dq_status = venus_vt_dequeue_one(dec, i == 0 ? poll_ms : 0, NULL, &timed_out);
