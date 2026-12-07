@@ -411,7 +411,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 	}
 	ifnet_set_capabilities_enabled(ifp, 0, -1);
 	ifnet_set_addrlen(ifp, ETHER_ADDR_LEN);
-	ifnet_set_baudrate(ifp, 100 * 1000 * 1000);
+	ifnet_set_baudrate(ifp, link->wireless ? 866 * 1000 * 1000 : 100 * 1000 * 1000);
 	ifnet_set_mtu(ifp, ETHERMTU);
 	ifnet_set_flags(ifp, IFF_BROADCAST | IFF_MULTICAST | IFF_SIMPLEX, 0xffff);
 	ifnet_set_hdrlen(ifp, ETHER_HDR_LEN);

@@ -74,8 +74,10 @@ _Static_assert(WCN3990_CHANNEL_LIST_SIZE + WCN3990_HTC_HEADER + 4 <= WCN3990_TX_
 _Static_assert(WCN3990_HTT_FRAG_BANK + WCN3990_WMI_MSDUS * WCN3990_HTT_FRAG_DESC_SIZE <= WCN3990_MGMT_DMA,
     "HTT bank must not overlap WMI management frame");
 
-_Static_assert(WCN3990_MGMT_DMA + WCN3990_ASSOC_MAX_LENGTH <= WCN3990_DATA_DMA &&
-    WCN3990_DATA_DMA + WCN3990_HTT_ETHER_MAX <= WCN3990_ARENA_SIZE &&
+_Static_assert(WCN3990_MGMT_DMA + WCN3990_ASSOC_MAX_LENGTH <= WCN3990_ARENA_SIZE &&
+    WCN3990_DATA_TX_SLOTS == WCN3990_HTT_TX_SLOTS &&
+    WCN3990_DATA_TX_SLOTS <= WCN3990_WMI_MSDUS &&
+    WCN3990_HTT_ETHER_MAX <= WCN3990_DATA_TX_STRIDE &&
     WCN3990_HTT_DATA_CMD_SIZE + WCN3990_HTC_HEADER <= WCN3990_HTT_TX_STRIDE &&
     HAKIOS_NET_FRAME_MAX == WCN3990_HTT_ETHER_MAX, "WLAN Ethernet TX buffers");
 
@@ -100,7 +102,7 @@ static struct hakios_net_link wcn3990_net = {
 	.name = "WCN3990",
 	.unit = 0,
 	.wireless = true,
-	.poll_fast_us = 100,
+	.poll_fast_us = 50,
 };
 
 static struct {
@@ -321,7 +323,12 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 	vm_offset_t buffers = wcn3990_dma.memory + WCN3990_HTT_BUFFERS;
 	for (unsigned i = 0; i < count; ++i) {
 		vm_offset_t address = buffers + slots[i] * WCN3990_RX_SIZE;
-		FlushPoC_DcacheRegion(address, WCN3990_RX_SIZE);
+		unsigned length = wcn3990_le16(event + WCN3990_HTT_RX_HEADER + i * WCN3990_HTT_RX_ENTRY + 8);
+		unsigned flush_len = WCN3990_HTT_RX_PAYLOAD + length;
+		if (flush_len > WCN3990_RX_SIZE) {
+			flush_len = WCN3990_RX_SIZE;
+		}
+		FlushPoC_DcacheRegion(address, flush_len);
 		if (!offload && !(wcn3990_le32((const uint8_t *)address + WCN3990_HTT_RX_ATTENTION) & WCN3990_HTT_RX_DONE)) {
 			wcn3990_dma.htt_rx_fault = true;
 			tell("WCN3990: unfinished HTT RX DMA; retaining the ring until shutdown\n");
@@ -338,24 +345,26 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 	    (open || wpa_data || wpa_eapol) && (phase == HAKIOS_STA_JOINED || wpa_eapol) &&
 	    peer < WCN3990_PEER_WORDS * 32 && (wcn3990_auth.peer_map[peer / 32] & (1u << (peer % 32)));
 	uint64_t *ring = (void *)(wcn3990_dma.memory + WCN3990_HTT_RING);
-	unsigned next = wcn3990_dma.htt_rx_index;
+	unsigned start = wcn3990_dma.htt_rx_index;
+	unsigned next = start;
 	for (unsigned i = 0; i < count; ++i) {
 		vm_offset_t address = buffers + slots[i] * WCN3990_RX_SIZE;
 		uint8_t *buffer = (void *)address;
 		if (deliver) {
 			uint8_t ethernet[WCN3990_HTT_ETHER_MAX];
+			const uint8_t *frame_ptr = NULL;
 			unsigned length = wcn3990_le16(event + WCN3990_HTT_RX_HEADER + i * WCN3990_HTT_RX_ENTRY + 8);
-			unsigned frame_size = wcn3990_htt_rx_ethernet(buffer, length, wcn3990_net.address,
-			    wcn3990_auth.bss->bssid, ethernet);
+			unsigned frame_size = wcn3990_htt_rx_ethernet_ref(buffer, length, wcn3990_net.address,
+			    wcn3990_auth.bss->bssid, ethernet, &frame_ptr);
 			if (frame_size != 0) {
-				if (frame_size >= 18u && ethernet[12] == 0x88u && ethernet[13] == 0x8eu) {
+				if (frame_size >= 18u && frame_ptr[12] == 0x88u && frame_ptr[13] == 0x8eu) {
 					if (wpa_eapol && wcn3990_auth.eapol_rx_len == 0 &&
 					    frame_size <= sizeof(wcn3990_auth.eapol_rx)) {
-						memcpy(wcn3990_auth.eapol_rx, ethernet, frame_size);
+						memcpy(wcn3990_auth.eapol_rx, frame_ptr, frame_size);
 						wcn3990_auth.eapol_rx_len = frame_size;
 					}
 				} else if ((open || wpa_data) && phase == HAKIOS_STA_JOINED) {
-					hakios_net_input(ethernet, frame_size);
+					hakios_net_input(frame_ptr, frame_size);
 					wcn3990_sta.received_frames++;
 				}
 			}
@@ -363,8 +372,14 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 		wcn3990_wmi_put32(buffer + WCN3990_HTT_RX_ATTENTION, 0);
 		FlushPoC_DcacheRegion(address + WCN3990_HTT_RX_ATTENTION, sizeof(uint32_t));
 		ring[next] = base + slots[i] * WCN3990_RX_SIZE;
-		FlushPoC_DcacheRegion((vm_offset_t)&ring[next], sizeof(ring[next]));
 		next = (next + 1) % WCN3990_HTT_ENTRIES;
+	}
+	if (start + count <= WCN3990_HTT_ENTRIES) {
+		FlushPoC_DcacheRegion((vm_offset_t)&ring[start], count * sizeof(ring[0]));
+	} else {
+		unsigned tail = WCN3990_HTT_ENTRIES - start;
+		FlushPoC_DcacheRegion((vm_offset_t)&ring[start], tail * sizeof(ring[0]));
+		FlushPoC_DcacheRegion((vm_offset_t)&ring[0], (count - tail) * sizeof(ring[0]));
 	}
 	settle();
 	wcn3990_dma.htt_rx_index = next;
@@ -393,10 +408,10 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 			wcn3990_sta.htt_major = p[2];
 			wcn3990_sta.htt_version = true;
 		} else if (p[0] == 7) {
-			unsigned status;
-			if (wcn3990_dma.data_tx_pending &&
-			    wcn3990_htt_data_completed(p, size, wcn3990_dma.data_tx_id, &status)) {
-				wcn3990_dma.data_tx_pending = false;
+			if (wcn3990_dma.data_tx_busy != 0) {
+				unsigned status = 0;
+				wcn3990_dma.data_tx_completed += wcn3990_htt_tx_complete_mask(p, size,
+				    &wcn3990_dma.data_tx_busy, &status);
 			}
 		} else if (p[0] == WCN3990_HTT_RX_IN_ORDER) {
 			wcn3990_station_data_rx(p, size);
@@ -1814,7 +1829,7 @@ wcn3990_request_country(const char cc[3], uint16_t frequency)
 static bool
 wcn3990_wpa_tx_done(void)
 {
-	return !wcn3990_dma.data_tx_pending;
+	return wcn3990_dma.data_tx_busy == 0;
 }
 
 static bool
@@ -1829,14 +1844,19 @@ wcn3990_station_tx_raw(const void *frame, unsigned length, bool no_encrypt)
 	if (length < WCN3990_HTT_ETHER_MIN || length > HAKIOS_NET_FRAME_MAX) {
 		return EINVAL;
 	}
-	if (wcn3990_dma.data_tx_pending) {
+	if (wcn3990_dma.data_tx_busy != 0) {
 		int wait_err = wcn3990_auth_wait(wcn3990_wpa_tx_done, 2000);
 		if (wait_err != 0) {
 			return wait_err;
 		}
 	}
-	vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
-	uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
+	int slot = wcn3990_htt_tx_alloc(&wcn3990_dma.data_tx_busy);
+	if (slot < 0) {
+		return EBUSY;
+	}
+	unsigned data_offset = WCN3990_DATA_DMA + (unsigned)slot * WCN3990_DATA_TX_STRIDE;
+	vm_offset_t payload = wcn3990_dma.memory + data_offset;
+	uint16_t id = (uint16_t)slot;
 	unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
 	vm_offset_t fragment = wcn3990_dma.memory + offset;
 	uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
@@ -1844,20 +1864,20 @@ wcn3990_station_tx_raw(const void *frame, unsigned length, bool no_encrypt)
 	unsigned size = wcn3990_htt_data_command(command, id, WCN3990_SCAN_VDEV,
 	    WCN3990_IOVA + offset, (const void *)payload, length);
 	if (size == 0) {
+		wcn3990_htt_tx_free(&wcn3990_dma.data_tx_busy, (unsigned)slot);
 		return EINVAL;
 	}
 	if (no_encrypt) {
 		command[1] |= 0x04u;
 	}
-	wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
+	wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + data_offset, (uint16_t)length);
 	FlushPoC_DcacheRegion(payload, length);
 	FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
 	settle();
 	if (!wcn3990_htt_send(command, size)) {
+		wcn3990_htt_tx_free(&wcn3990_dma.data_tx_busy, (unsigned)slot);
 		return EIO;
 	}
-	wcn3990_dma.data_tx_id = id;
-	wcn3990_dma.data_tx_pending = true;
 	return wcn3990_auth_wait(wcn3990_wpa_tx_done, 2000);
 }
 
@@ -2028,9 +2048,9 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
 		if (auth && (!wcn3990_dma.mgmt_by_ref || wcn3990_auth.pending ||
-		    !wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault || wcn3990_dma.data_tx_pending)) {
-			tell("WCN3990: join unavailable (WMI DMA busy=%u, HTT RX ready=%u fault=%u, HTT TX busy=%u)\n",
-			    wcn3990_auth.pending, wcn3990_dma.htt_rx_ready, wcn3990_dma.htt_rx_fault, wcn3990_dma.data_tx_pending);
+		    !wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault || wcn3990_dma.data_tx_busy != 0)) {
+			tell("WCN3990: join unavailable (WMI DMA busy=%u, HTT RX ready=%u fault=%u, HTT TX busy=%#x)\n",
+			    wcn3990_auth.pending, wcn3990_dma.htt_rx_ready, wcn3990_dma.htt_rx_fault, wcn3990_dma.data_tx_busy);
 			lck_mtx_unlock(&dsp_lock);
 			return EOPNOTSUPP;
 		}
@@ -2264,25 +2284,29 @@ static bool
 wcn3990_station_tx(mbuf_t packet, size_t length)
 {
 	if (length < WCN3990_HTT_ETHER_MIN || length > HAKIOS_NET_FRAME_MAX ||
-	    !lck_mtx_try_lock(&dsp_lock)) {
+	    os_atomic_load(&wcn3990_sta.phase, acquire) != HAKIOS_STA_JOINED) {
 		return false;
 	}
+	lck_mtx_lock(&dsp_lock);
 	bool sent = false;
 	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED &&
-	    wcn3990_station_poll() && !wcn3990_switch.quiet &&
+	    wcn3990_ce_dma_ok() && !wcn3990_switch.quiet &&
 	    (wcn3990_switch.frequency == 0 || now_us() < wcn3990_switch.deadline)) {
-		if (wcn3990_dma.data_tx_pending) {
+		int slot = wcn3990_htt_tx_alloc(&wcn3990_dma.data_tx_busy);
+		if (slot < 0) {
 			uint64_t wait_until = now_us() + 2000;
-			while (wcn3990_dma.data_tx_pending && now_us() < wait_until && wcn3990_station_poll()) {
-				if (wcn3990_dma.data_tx_pending) {
+			while (slot < 0 && now_us() < wait_until && wcn3990_station_poll()) {
+				slot = wcn3990_htt_tx_alloc(&wcn3990_dma.data_tx_busy);
+				if (slot < 0) {
 					sleep_us(25);
 				}
 			}
 		}
-		if (!wcn3990_dma.data_tx_pending) {
-			vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
-			uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
+		if (slot >= 0) {
+			unsigned data_offset = WCN3990_DATA_DMA + (unsigned)slot * WCN3990_DATA_TX_STRIDE;
+			vm_offset_t payload = wcn3990_dma.memory + data_offset;
+			uint16_t id = (uint16_t)slot;
 			unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
 			vm_offset_t fragment = wcn3990_dma.memory + offset;
 			uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
@@ -2292,16 +2316,15 @@ wcn3990_station_tx(mbuf_t packet, size_t length)
 				unsigned size = wcn3990_htt_data_command_tid(command, id, WCN3990_SCAN_VDEV,
 				    WCN3990_IOVA + offset, (const void *)payload, (unsigned)length, tid);
 				if (size != 0) {
-					wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
+					wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + data_offset, (uint16_t)length);
 					FlushPoC_DcacheRegion(payload, length);
 					FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
 					settle();
 					sent = wcn3990_htt_send(command, size);
-					if (sent) {
-						wcn3990_dma.data_tx_id = id;
-						wcn3990_dma.data_tx_pending = true;
-					}
 				}
+			}
+			if (!sent) {
+				wcn3990_htt_tx_free(&wcn3990_dma.data_tx_busy, (unsigned)slot);
 			}
 		}
 	}
@@ -2336,10 +2359,13 @@ wcn3990_station_update_power_save(void)
 static unsigned
 wcn3990_station_idle_poll(void)
 {
-	if (!lck_mtx_try_lock(&dsp_lock)) {
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
+		lck_mtx_lock(&dsp_lock);
+	} else if (!lck_mtx_try_lock(&dsp_lock)) {
 		return 0;
 	}
 	unsigned before = wcn3990_sta.received_frames;
+	unsigned before_tx = wcn3990_dma.data_tx_completed;
 	bool joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
 	int lost = 0;
 	if (wcn3990_sta.published && !wcn3990_sta.scan_blocked) {
@@ -2373,12 +2399,13 @@ wcn3990_station_idle_poll(void)
 		wcn3990_link_error = lost;
 		lck_spin_unlock(&wcn3990_link_lock);
 	}
-	unsigned received = wcn3990_sta.received_frames - before;
+	unsigned activity = (wcn3990_sta.received_frames - before) +
+	    (wcn3990_dma.data_tx_completed - before_tx);
 	lck_mtx_unlock(&dsp_lock);
 	if (lost != 0) {
 		hakios_sta_lost(lost);
 	}
-	return received;
+	return activity;
 }
 
 static struct hakios_sta_ops wcn3990_station_ops = {

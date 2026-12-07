@@ -54,6 +54,47 @@ wcn3990_htt_ring_command(uint8_t out[WCN3990_HTT_RING_CMD_SIZE], uint32_t index,
 #define WCN3990_HTT_ETHER_MAX 1514u
 #define WCN3990_HTT_TX_TID_QOS_BE 0u
 #define WCN3990_HTT_TX_TID_NON_QOS 16u
+#define WCN3990_HTT_TX_SLOTS 32u
+
+static inline int
+wcn3990_htt_tx_alloc(uint32_t *busy)
+{
+	uint32_t free_mask = ~(*busy);
+	if (free_mask == 0) {
+		return -1;
+	}
+	unsigned slot = (unsigned)__builtin_ctz(free_mask);
+	*busy |= 1u << slot;
+	return (int)slot;
+}
+
+static inline void
+wcn3990_htt_tx_free(uint32_t *busy, unsigned slot)
+{
+	if (slot < WCN3990_HTT_TX_SLOTS) {
+		*busy &= ~(1u << slot);
+	}
+}
+
+static inline unsigned
+wcn3990_htt_tx_complete_mask(const uint8_t *data, unsigned length, uint32_t *busy, unsigned *status)
+{
+	if (length < 4 || data[0] != 7 || data[2] == 0 || data[2] > (length - 4) / 2) {
+		return 0;
+	}
+	unsigned completed = 0;
+	for (unsigned i = 0; i < data[2]; ++i) {
+		uint16_t id = wcn3990_le16(data + 4 + i * 2);
+		if (id < WCN3990_HTT_TX_SLOTS && (*busy & (1u << id)) != 0) {
+			*busy &= ~(1u << id);
+			completed++;
+		}
+	}
+	if (completed != 0 && status != NULL) {
+		*status = data[1] & 7;
+	}
+	return completed;
+}
 
 static inline void
 wcn3990_htt_tx_fragment(uint8_t out[WCN3990_HTT_FRAG_DESC_SIZE], uint64_t address, uint16_t length)
@@ -146,8 +187,9 @@ wcn3990_htt_rx_slots(const uint8_t *data, unsigned length, uint32_t base,
 /* Convert a completed, unfragmented open-STA MSDU into an Ethernet frame.
  * WCN3990 v2 descriptors do not use extra L3 padding (ath10k). */
 static inline unsigned
-wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned length,
-    const uint8_t station[6], const uint8_t bssid[6], uint8_t out[WCN3990_HTT_ETHER_MAX])
+wcn3990_htt_rx_ethernet_ref(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned length,
+    const uint8_t station[6], const uint8_t bssid[6], uint8_t scratch[WCN3990_HTT_ETHER_MAX],
+    const uint8_t **frame_out)
 {
 	const uint32_t bad = (3u << 8) | (1u << 13) | (3u << 16) | (1u << 24) | (0x1fu << 26);
 	uint32_t attention = wcn3990_le32(buffer + WCN3990_HTT_RX_ATTENTION);
@@ -191,10 +233,27 @@ wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned le
 	    (sa[0] & 1) || type[0] < 6) {
 		return 0;
 	}
-	memcpy(out, da, 6);
-	memcpy(out + 6, sa, 6);
-	memcpy(out + 12, type, 2);
-	memcpy(out + WCN3990_HTT_ETHER_MIN, frame + header, length - header);
+	if (format == 2) {
+		*frame_out = frame;
+		return size;
+	}
+	memcpy(scratch, da, 6);
+	memcpy(scratch + 6, sa, 6);
+	memcpy(scratch + 12, type, 2);
+	memcpy(scratch + WCN3990_HTT_ETHER_MIN, frame + header, length - header);
+	*frame_out = scratch;
+	return size;
+}
+
+static inline unsigned
+wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned length,
+    const uint8_t station[6], const uint8_t bssid[6], uint8_t out[WCN3990_HTT_ETHER_MAX])
+{
+	const uint8_t *ref = NULL;
+	unsigned size = wcn3990_htt_rx_ethernet_ref(buffer, length, station, bssid, out, &ref);
+	if (size != 0 && ref != out) {
+		memcpy(out, ref, size);
+	}
 	return size;
 }
 
