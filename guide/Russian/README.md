@@ -1,10 +1,10 @@
-<img align="right" src="../../Documentation/assets/nabu-home-screen.png" width="440" alt="HakiOS iPadOS 18.6.2 на Xiaomi Pad 5">
-
 # Запуск iPadOS 18.6.2 на Xiaomi Pad 5
 
+<img align="right" src="../../Documentation/assets/nabu-home-screen.png" width="440" alt="HakiOS iPadOS 18.6.2 на Xiaomi Pad 5">
+
 [![Release 18.6.2](https://img.shields.io/badge/Release-iPadOS%2018.6.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2)
-[![CI Check](https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=18.6.2&style=flat-square&label=CI)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
-[![Android Installer](https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=18.6.2&style=flat-square&label=APK)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
+[![CI Check](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml/badge.svg?branch=18.6.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
+[![Android Installer](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml/badge.svg?branch=18.6.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
 [![Telegram Community](https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ipadosnabu)
 [![License](https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square)](../../NOTICE.md)
 
