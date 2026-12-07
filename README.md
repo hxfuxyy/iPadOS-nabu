@@ -5,11 +5,15 @@
 <p><strong>HakiOS</strong> · <code>nabu</code> · Snapdragon 860 (SM8150) · Adreno 640 · 120 Hz</p>
 
 <p>
-  <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/hxfuxyy/iPadOS-nabu?style=flat-square&amp;label=Release&amp;color=24292f"></a>
+  <a href="https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2"><img alt="Release 18.6.2" src="https://img.shields.io/badge/Release-iPadOS%2018.6.2-24292f?style=flat-square"></a>
   <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml"><img alt="CI Check" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=18.6.2&amp;style=flat-square&amp;label=CI"></a>
   <a href="https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml"><img alt="Android Installer" src="https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=18.6.2&amp;style=flat-square&amp;label=APK"></a>
   <a href="https://t.me/ipadosnabu"><img alt="Telegram Community" src="https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&amp;logo=telegram&amp;logoColor=white"></a>
   <a href="NOTICE.md"><img alt="License" src="https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square"></a>
+</p>
+
+<p>
+  <strong>Branches:</strong> <code>18.6.2</code> <em>(current — iPadOS 18.6.2)</em> · <a href="https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2"><code>27.2</code></a> <em>(iPadOS 27.2)</em>
 </p>
 
 <p>
@@ -35,8 +39,8 @@
 
 - **No-PC Dual-Boot:** Boot directly into iPadOS from Android using **HakiOS Installer** via brick-proof one-shot A/B slot handoff (`boot_b` + UFS `bBootLunEn`), with automatic early-UEFI slot restoration and unplugged boot support.
 - **Clean UI Shutdown:** Powering off from the iPadOS UI cleanly syncs storage, powers down the tablet, and returns straight to Android on the next power-on.
-- **Non-Destructive System Updates:** Update `system18-ipad.apfs` directly inside the Android installer while preserving all iPadOS apps, photos, and settings.
-- **120 Hz Metal:** Direct 120 Hz panel scanout, IOMFB VSync at 120 Hz, `-O2` Adreno 640 Metal driver with RGBA16Float UBWC, Prime/Gold UI core pinning, and 288 MiB GPU buffer pool.
+- **Non-Destructive System Updates:** Update `system.img` directly inside the Android installer while preserving all iPadOS apps, photos, and settings.
+- **120 Hz Metal:** Direct 120 Hz panel scanout, IOMFB VSync at 120 Hz, `-O2` Adreno 640 Metal driver with RGBA16Float UBWC, Prime/Gold UI core pinning, and 352 MiB GPU buffer pool.
 - **Hardware Media & Cameras:** Rear (OV13B10) and front (OV8856) cameras with 30 fps preview, autofocus, photos, and 1080p H.264 video recording; Venus 4xx H.264/HEVC hardware decode wired into VideoToolbox (`venus=2`).
 - **Full Connectivity & Power:** 2.4/5 GHz Wi-Fi (including DFS channels with CSA), Bluetooth with Qualcomm IBS sleep/wake, 4-speaker rotating stereo audio, safe PM8150B fast charging with JEITA protection, and low-power standby sleep.
 
@@ -49,7 +53,7 @@
 | Subsystem | Summary | Status |
 |---|---|:-:|
 | 🔁 **Dual-Boot & Shutdown** | Brick-proof no-PC one-shot A/B launch from Android APK, unplugged boot, clean UI shutdown back to Android, PC `fastboot boot` fallback | ✅ |
-| 🎆 **Display & Metal GPU** | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal (`-O2`, RGBA16Float UBWC, 288 MiB pool, Prime/Gold pinning, precompiled shader cache), Liquid Glass | ✅ |
+| 🎆 **Display & Metal GPU** | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal (`-O2`, RGBA16Float UBWC, 352 MiB pool, Prime/Gold pinning, precompiled shader cache) | ✅ |
 | 👆 **Touch & Buttons** | 10-point multi-touch, power & volume buttons, display brightness & auto-brightness | ✅ |
 | 🔊 **Audio & Mics** | Quad CS35L41 speakers with orientation-aware stereo, dual built-in microphones | ✅ |
 | 📷 **Cameras** | Rear (OV13B10) & front (OV8856) preview, autofocus, photos, and 1080p H.264 video recording | ✅ |
@@ -70,7 +74,7 @@
 | Component | Notes | Status |
 |---|---|:-:|
 | Panel (`1600 × 2560`) | 120 Hz refresh with direct scanout and brightness ramp | ✅ |
-| Adreno 640 (`Metal`) | Hardware acceleration, UBWC, Liquid Glass, precompiled shader cache | ✅ |
+| Adreno 640 (`Metal`) | Hardware acceleration, UBWC, precompiled shader cache | ✅ |
 | Brightness & Sleep | Smooth backlight control, 2 Hz VSync standby, 95 ms wake to 120 Hz | ✅ |
 
 ### 🔊 Audio & Cameras
@@ -106,60 +110,65 @@
 
 - **Device:** Xiaomi Pad 5 (**`nabu`** only — Pad 5 Pro `elish` is not supported). Verify with `adb shell getprop ro.product.device`.
 - **Android:** Unlocked bootloader + rooted Android 11 or newer (**Magisk**) with DSU support.
-- **Storage:** Enough free internal storage for `system27-ipad.apfs` (~4.1 GiB) plus the iPadOS data partition (defaults to 16 GiB, reserving at least 5 GiB for Android).
-- **Optional PC tools:** [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`/`fastboot`), `zstd`, and `sha256sum` if decompressing split GitHub Release archives or booting from a computer.
+- **Storage:** Enough free internal storage for `system.img` (~3.2 GiB) plus the iPadOS data partition (defaults to 16 GiB, reserving at least 5 GiB for Android).
+- **Optional PC tools:** [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`/`fastboot`), `zstd`, and `sha256sum` for decompressing `system.img.zst` or flashing/booting from a computer.
 
 ---
 
 ## Downloads
 
-Download matching files from the same build on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases):
+Download matching files from the [`ipados-18.6.2` release](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2):
 
 | File | Purpose |
 |---|---|
 | `hakios-installer.apk` | Android app: installs/updates DSU and boots HakiOS directly without a PC |
-| `system27-ipad.apfs` | iPadOS 27.2 system image (shipped on GitHub Releases as `.apfs.zst` or `.zst.part00`, `.part01`, …) |
-| `hakios.img` | All-in-one boot image (UEFI loader + XNU kernel + Metal shader cache + `venus=2`) |
-| `SHA256SUMS.txt` | Checksums and part ordering for release verification |
+| `system.img.zst` | Single-file compressed iPadOS 18.6.2 APFS system image (`zstd --ultra -22`) |
+| `boot.img` | Flashable Android boot image (UEFI loader + XNU kernel + Metal shader cache + `venus=2`) |
+| `SHA256SUMS.txt` | SHA-256 checksums for release verification |
 
-If your release splits `system27-ipad.apfs.zst`, verify checksums and decompress once on a computer before copying `system27-ipad.apfs` to the tablet:
+Verify checksums and decompress `system.img.zst` before installing:
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-
-# Single archive
-zstd -dc system27-ipad.apfs.zst > system27-ipad.apfs
-
-# Split parts in numbered order
-cat system27-ipad.apfs.zst.part* | zstd -dc > system27-ipad.apfs
+zstd -d system.img.zst -o system.img
 ```
 
 ---
 
 ## Quick Start
 
+| Method | Best for | Touches Android? |
+|---|---|:-:|
+| **Option A — HakiOS Installer APK (DSU)** | Everyday dual-boot, no PC required | No (one-shot A/B) |
+| **Option B — PC `adb` / `fastboot boot`** | Quick testing from a computer | No (RAM boot) |
+| **Option C — Permanent `fastboot flash boot`** | Booting directly into iPadOS on every power-on | Replaces chosen `boot_a`/`boot_b` slot |
+
 ### Option A — Tablet-Only (Recommended, No PC)
 
-1. Copy `hakios-installer.apk`, `system27-ipad.apfs`, and `hakios.img` to your tablet (e.g. `/sdcard/Download/`).
+1. Copy `hakios-installer.apk`, `system.img`, and `boot.img` to your tablet (e.g. `/sdcard/Download/`).
 2. Install **HakiOS Installer** in Android and grant root permission.
-3. Tap **Install iPadOS**, select `system27-ipad.apfs`, choose the iPadOS data size (16 GiB default), and wait for installation to finish.
-4. Select `hakios.img` and tap **Boot HakiOS** — the app writes `hakios.img` to the inactive A/B boot slot as a one-shot boot (`tries=1`), switches UFS boot LUN, and reboots straight into iPadOS.
+3. Tap **Install iPadOS**, select `system.img`, choose the iPadOS data size (16 GiB default), and wait for installation to finish.
+4. Select `boot.img` and tap **Boot HakiOS** — the app writes `boot.img` to the inactive A/B boot slot as a one-shot boot (`tries=1`), switches UFS boot LUN, and reboots straight into iPadOS.
 5. On startup, the early UEFI loader automatically restores your Android boot slot and UFS boot LUN — so a normal shutdown, reboot, or unexpected reset always returns safely to Android.
 
 See [Booting HakiOS on Nabu](Documentation/booting-nabu.md) and the [Installer Guide](tools/android/hakios-installer/README.md) for technical details.
 
 ### Option B — From a Computer (`adb` / `fastboot`)
 
-Install the system image from a folder containing the release assets (or pass a raw `.apfs` directly):
+Install `system.img` over ADB and boot `boot.img` into RAM without flashing any partition:
 
 ```sh
 bash scripts/install-dsu.sh ./release-files
+bash scripts/boot.sh boot.img
 ```
 
-Boot `hakios.img` into RAM without flashing any partition:
+### Option C — Permanent Boot Slot Flash
+
+After installing `system.img` to DSU (via Option A or B), you can flash `boot.img` permanently to your active boot slot so the tablet boots directly into iPadOS without a PC:
 
 ```sh
-bash scripts/boot.sh hakios.img
+fastboot flash boot_a boot.img
+fastboot reboot
 ```
 
 ---
@@ -167,7 +176,7 @@ bash scripts/boot.sh hakios.img
 ## Update, Switch Back, or Uninstall
 
 - **Return to Android:** Shut down from the iPadOS UI (powers off cleanly in ~15 s; next power-on boots straight into Android), or run `bash scripts/logs.sh --reboot` over USB.
-- **Update system (keep data):** Open **HakiOS Installer** in Android and choose **Update system (keep data)** to replace `system27-ipad.apfs` in place while keeping your apps, photos, and settings intact. Use the matching `hakios.img` from the same release.
+- **Update system (keep data):** Open **HakiOS Installer** in Android and choose **Update system (keep data)** to replace `system.img` in place while keeping your apps, photos, and settings intact. Use the matching `boot.img` from the same release.
 - **Uninstall HakiOS:** Boot Android, open **HakiOS Installer**, and tap **Remove iPadOS**. This removes the DSU system and data partitions completely.
 
 ---
@@ -176,7 +185,7 @@ bash scripts/boot.sh hakios.img
 
 | Symptom | Fix |
 |---|---|
-| Installer cannot open the system image | Pass a raw `system27-ipad.apfs` or a [supported ZIP](tools/android/hakios-installer/README.md). Decompress `.zst` / `.part*` archives first. |
+| Installer cannot open the system image | Pass a raw `system.img` (decompressed from `system.img.zst`) or a [supported ZIP](tools/android/hakios-installer/README.md). |
 | Insufficient storage error | Lower the iPadOS data size in the installer so at least 5 GiB stays free for Android. |
 | Tablet does not boot or hangs on text | Hold **Power for ~10 s** to force reboot — one-shot A/B automatically returns to Android. To capture diagnostics, boot with USB connected and run `bash scripts/logs.sh --log`. |
 | Computer does not see the tablet | Verify `adb devices` in Android or `fastboot devices` in bootloader; try a data-capable USB cable/port. |
@@ -191,8 +200,8 @@ When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose
 - **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish & enable hardware video encoding.
 - **Bluetooth:** Full A2DP audio headphone and HID keyboard/mouse/controller support.
 - **USB Host (OTG):** Complete xHCI device enumeration and IOKit USB host stack (drives, keyboards, USB-C audio).
-- **120 Hz Metal:** Reduce multi-pass Liquid Glass GPU overhead and expand game/app shader coverage.
-- **Distribution:** Single-file system image hosting + in-app OTA downloads in HakiOS Installer.
+- **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
+- **Distribution:** Single-file `system.img.zst` hosting + in-app OTA downloads in HakiOS Installer.
 
 ---
 
@@ -201,8 +210,8 @@ When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose
 | Script | Description |
 |---|---|
 | `scripts/build-all.sh` | Full local build from source (`--help` lists individual steps) |
-| `scripts/install-dsu.sh` | Verifies, decompresses, and installs `system27-ipad.apfs` over ADB |
-| `scripts/boot.sh` | Reboots tablet to fastboot if needed and boots `hakios.img` |
+| `scripts/install-dsu.sh` | Verifies, decompresses, and installs `system.img` over ADB |
+| `scripts/boot.sh` | Reboots tablet to fastboot if needed and boots `boot.img` |
 | `scripts/logs.sh` | Captures `oem log`, screenshots, or triggers a clean reboot to Android |
 | `scripts/usb-internet.sh` | Shares a Linux host's internet over USB (`sudo`) |
 
@@ -210,7 +219,7 @@ When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose
 
 ## Building from Source
 
-Requires Linux, the official `iPad12,1` (24B119) IPSW (fetched automatically from Apple), and firmware extracted from your own `nabu`:
+Requires Linux, the official `iPad12,1` (22G100) IPSW (fetched automatically from Apple), and firmware extracted from your own `nabu`:
 
 ```sh
 export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
