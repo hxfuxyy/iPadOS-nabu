@@ -980,11 +980,30 @@ struct xhci_full_mock {
 	uint32_t ev_idx;
 	uint8_t ev_cycle;
 	uint32_t ep0_idx;
+	uint32_t intr_idx;
 	bool saw_erstsz;
 	bool saw_erdp_before_erstba;
 	bool saw_ped_written;
 	bool fail_enable_slot;
 	bool bad_descriptor;
+	bool saw_set_config;
+	bool saw_set_protocol;
+	bool saw_set_idle;
+	bool saw_configure_ep;
+	uint8_t configured_value;
+	uint8_t hid_protocol;
+	uint8_t hid_idle;
+	uint8_t configured_dci;
+	const uint8_t *config_desc;
+	size_t config_desc_len;
+	bool intr_auto_complete;
+	bool intr_trb_armed;
+	uint64_t last_intr_buf_pa;
+	uint32_t last_intr_req_len;
+	uint32_t last_intr_trb_idx;
+	uint8_t intr_report[8];
+	uint16_t intr_report_len;
+	uint8_t intr_comp_code;
 	unsigned writes;
 	unsigned cache_clean_calls;
 	unsigned cache_inv_calls;
@@ -1012,6 +1031,23 @@ mock_push_event(struct xhci_full_mock *m, uint64_t param, uint32_t status, uint3
 		m->ev_idx = 0;
 		m->ev_cycle ^= 1u;
 	}
+}
+
+static void
+mock_deliver_intr_report(struct xhci_full_mock *m, const uint8_t *report, uint16_t len, uint8_t comp)
+{
+	assert(m->intr_trb_armed);
+	assert(len <= m->last_intr_req_len);
+	uint8_t *buf = mock_pa_to_va(m, m->last_intr_buf_pa);
+	memcpy(buf, report, len);
+	uint32_t residual = m->last_intr_req_len - len;
+	mock_push_event(m,
+	    m->dma_pa + XHCI_DMA_INTR_RING_OFF + (uint64_t)m->last_intr_trb_idx * 16u,
+	    ((uint32_t)comp << XHCI_TRB_COMP_CODE_SHIFT) | (residual & XHCI_TRB_XFER_LEN_MASK),
+	    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+	    ((uint32_t)m->configured_dci << XHCI_TRB_EP_ID_SHIFT) |
+	    (1u << XHCI_TRB_SLOT_SHIFT));
+	m->intr_trb_armed = false;
 }
 
 static uint32_t
@@ -1135,7 +1171,38 @@ mock_full_write(void *ctx, uint32_t offset, uint32_t value)
 			assert(((ep0[1] >> 3) & 7u) == XHCI_EP_TYPE_CONTROL);
 			assert(((uint64_t)ep0[3] << 32 | (ep0[2] & ~0xfu)) == m->dma_pa + XHCI_DMA_EP0_RING_OFF);
 			assert((ep0[2] & 1u) == 1u);
+			uint8_t *dctx = mock_pa_to_va(m, dcbaa->entries[slot]);
+			memcpy(dctx, sctx, csz);
 			m->ep0_idx = 0;
+			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		if (type == XHCI_TRB_TYPE_CONFIGURE_EP) {
+			uint8_t slot = xhci_trb_slot_id(&trb);
+			assert(slot == 1u);
+			uint32_t csz = xhci_context_size(m->hccparams1);
+			uint8_t *ictx = mock_pa_to_va(m, trb.param);
+			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
+			uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * csz);
+			assert(icc[0] == 0u && (icc[1] & 1u) != 0);
+			uint32_t ep_mask = icc[1] & ~1u;
+			assert(ep_mask != 0 && (ep_mask & (ep_mask - 1u)) == 0);
+			uint8_t dci = 0;
+			while (((ep_mask >> dci) & 1u) == 0) {
+				dci++;
+			}
+			assert(dci >= 3u && dci <= 31u);
+			assert(((sctx[0] >> 27) & 0x1fu) >= dci);
+			uint32_t *ep = (uint32_t *)(void *)(ictx + (1u + dci) * csz);
+			assert(((ep[1] >> 3) & 7u) == XHCI_EP_TYPE_INTR_IN);
+			assert(((uint64_t)ep[3] << 32 | (ep[2] & ~0xfu)) == m->dma_pa + XHCI_DMA_INTR_RING_OFF);
+			assert((ep[2] & 1u) == 1u);
+			m->saw_configure_ep = true;
+			m->configured_dci = dci;
+			m->intr_idx = 0;
 			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
 			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
 			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
@@ -1146,30 +1213,90 @@ mock_full_write(void *ctx, uint32_t offset, uint32_t value)
 	}
 
 	if (offset == XHCI_DB_OFFSET(dboff, 1u)) {
-		assert(value == XHCI_EP0_DCI);
-		struct xhci_trb *ep0_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
-		struct xhci_trb setup = ep0_trbs[m->ep0_idx++];
-		struct xhci_trb data = ep0_trbs[m->ep0_idx++];
-		struct xhci_trb status = ep0_trbs[m->ep0_idx++];
-		assert(xhci_trb_type(&setup) == XHCI_TRB_TYPE_SETUP_STAGE);
-		assert(xhci_trb_type(&data) == XHCI_TRB_TYPE_DATA_STAGE && (data.control & XHCI_TRB_DIR_IN) != 0);
-		assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE && (status.control & XHCI_TRB_IOC) != 0);
-		uint8_t *buf = mock_pa_to_va(m, data.param);
-		if (m->bad_descriptor) {
-			buf[0] = 4u;
-			buf[1] = 0xffu;
-		} else {
-			static const uint8_t dev_desc[18] = {
-				18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64,
-				0x6d, 0x04, 0x2b, 0xc5, 0x01, 0x12, 1, 2, 0, 1,
-			};
-			memcpy(buf, dev_desc, sizeof(dev_desc));
+		if (value == XHCI_EP0_DCI) {
+			struct xhci_trb *ep0_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
+			struct xhci_trb setup = ep0_trbs[m->ep0_idx++];
+			assert(xhci_trb_type(&setup) == XHCI_TRB_TYPE_SETUP_STAGE);
+			uint32_t trt = (setup.control >> XHCI_TRB_TRT_SHIFT) & 3u;
+			if (trt == XHCI_TRB_TRT_NO_DATA) {
+				struct xhci_trb status = ep0_trbs[m->ep0_idx++];
+				assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE);
+				assert((status.control & XHCI_TRB_DIR_IN) != 0);
+				assert((status.control & XHCI_TRB_IOC) != 0);
+				uint8_t bm = (uint8_t)(setup.param & 0xffu);
+				uint8_t req = (uint8_t)((setup.param >> 8) & 0xffu);
+				uint16_t wval = (uint16_t)((setup.param >> 16) & 0xffffu);
+				if (bm == 0x00u && req == USB_REQ_SET_CONFIGURATION) {
+					m->saw_set_config = true;
+					m->configured_value = (uint8_t)wval;
+				} else if (bm == 0x21u && req == USB_HID_REQ_SET_PROTOCOL) {
+					m->saw_set_protocol = true;
+					m->hid_protocol = (uint8_t)wval;
+				} else if (bm == 0x21u && req == USB_HID_REQ_SET_IDLE) {
+					m->saw_set_idle = true;
+					m->hid_idle = (uint8_t)(wval >> 8);
+				} else {
+					assert(0);
+				}
+				mock_push_event(m,
+				    m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
+				    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+				    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+				    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
+				    (1u << XHCI_TRB_SLOT_SHIFT));
+				return;
+			}
+			struct xhci_trb data = ep0_trbs[m->ep0_idx++];
+			struct xhci_trb status = ep0_trbs[m->ep0_idx++];
+			assert(xhci_trb_type(&data) == XHCI_TRB_TYPE_DATA_STAGE &&
+			    (data.control & XHCI_TRB_DIR_IN) != 0);
+			assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE &&
+			    (status.control & XHCI_TRB_IOC) != 0);
+			uint8_t *buf = mock_pa_to_va(m, data.param);
+			uint8_t desc_type = (uint8_t)((setup.param >> 24) & 0xffu);
+			uint16_t wlen = (uint16_t)((setup.param >> 48) & 0xffffu);
+			if (desc_type == USB_DESC_TYPE_DEVICE) {
+				if (m->bad_descriptor) {
+					buf[0] = 4u;
+					buf[1] = 0xffu;
+				} else {
+					static const uint8_t dev_desc[18] = {
+						18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64,
+						0x6d, 0x04, 0x2b, 0xc5, 0x01, 0x12, 1, 2, 0, 1,
+					};
+					memcpy(buf, dev_desc, sizeof(dev_desc));
+				}
+			} else if (desc_type == USB_DESC_TYPE_CONFIGURATION) {
+				assert(m->config_desc != NULL && m->config_desc_len >= USB_CONFIG_DESC_LEN);
+				size_t n = wlen < m->config_desc_len ? wlen : m->config_desc_len;
+				memcpy(buf, m->config_desc, n);
+			} else {
+				assert(0);
+			}
+			mock_push_event(m,
+			    m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
+			    (1u << XHCI_TRB_SLOT_SHIFT));
+			return;
 		}
-		mock_push_event(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
-		    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-		    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-		    (1u << XHCI_TRB_SLOT_SHIFT));
-		return;
+		if (m->saw_configure_ep && value == m->configured_dci) {
+			struct xhci_trb *intr_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_INTR_RING_OFF);
+			struct xhci_trb trb = intr_trbs[m->intr_idx++];
+			assert(xhci_trb_type(&trb) == XHCI_TRB_TYPE_NORMAL);
+			assert((trb.control & XHCI_TRB_IOC) != 0);
+			m->last_intr_buf_pa = trb.param;
+			m->last_intr_req_len = trb.status & 0x1ffffu;
+			m->last_intr_trb_idx = m->intr_idx - 1u;
+			m->intr_trb_armed = true;
+			if (m->intr_auto_complete) {
+				mock_deliver_intr_report(m, m->intr_report, m->intr_report_len,
+				    m->intr_comp_code != 0 ? m->intr_comp_code : XHCI_TRB_COMP_SUCCESS);
+			}
+			return;
+		}
+		assert(0);
 	}
 	assert(0);
 }
@@ -1281,6 +1408,174 @@ test_xhci_enumeration(void)
 	assert(!ctrl.running && (m.usbsts & XHCI_STS_HCH) != 0);
 }
 
+static void
+test_xhci_config_and_hid(void)
+{
+	assert(xhci_ep_dci(0x00u) == 1u);
+	assert(xhci_ep_dci(0x81u) == 3u);
+	assert(xhci_ep_dci(0x01u) == 2u);
+	assert(xhci_ep_dci(0x82u) == 5u);
+	assert(xhci_ep_dci(0x8fu) == 31u);
+
+	assert(xhci_intr_interval(XHCI_SPEED_LOW, 1u) == 3u);
+	assert(xhci_intr_interval(XHCI_SPEED_LOW, 8u) == 6u);
+	assert(xhci_intr_interval(XHCI_SPEED_FULL, 10u) == 6u);
+	assert(xhci_intr_interval(XHCI_SPEED_FULL, 255u) == 10u);
+	assert(xhci_intr_interval(XHCI_SPEED_HIGH, 4u) == 3u);
+	assert(xhci_intr_interval(XHCI_SPEED_SUPER, 1u) == 0u);
+
+	struct xhci_trb sc = xhci_trb_set_configuration(1u);
+	assert(xhci_trb_type(&sc) == XHCI_TRB_TYPE_SETUP_STAGE);
+	assert(((sc.control >> XHCI_TRB_TRT_SHIFT) & 3u) == XHCI_TRB_TRT_NO_DATA);
+	assert((sc.param & 0xffu) == 0x00u && ((sc.param >> 8) & 0xffu) == USB_REQ_SET_CONFIGURATION);
+	assert(((sc.param >> 16) & 0xffffu) == 1u);
+
+	struct xhci_trb sp = xhci_trb_hid_set_protocol(0u, 0u);
+	assert((sp.param & 0xffu) == 0x21u && ((sp.param >> 8) & 0xffu) == USB_HID_REQ_SET_PROTOCOL);
+	assert(((sp.param >> 16) & 0xffffu) == 0u && ((sp.param >> 32) & 0xffffu) == 0u);
+
+	struct xhci_trb si = xhci_trb_hid_set_idle(1u, 0u, 0u);
+	assert((si.param & 0xffu) == 0x21u && ((si.param >> 8) & 0xffu) == USB_HID_REQ_SET_IDLE);
+	assert(((si.param >> 32) & 0xffffu) == 1u);
+
+	struct xhci_trb ce = xhci_trb_configure_endpoint(0x90001400ULL, 1u, false);
+	assert(xhci_trb_type(&ce) == XHCI_TRB_TYPE_CONFIGURE_EP && xhci_trb_slot_id(&ce) == 1u);
+	assert((ce.control & XHCI_TRB_DC) == 0);
+
+	struct xhci_trb norm = xhci_trb_normal(0x90003400ULL, 8u, true, true);
+	assert(xhci_trb_type(&norm) == XHCI_TRB_TYPE_NORMAL && norm.param == 0x90003400ULL);
+	assert(norm.status == 8u && (norm.control & (XHCI_TRB_IOC | XHCI_TRB_ISP)) == (XHCI_TRB_IOC | XHCI_TRB_ISP));
+
+	static const uint8_t composite_cfg[] = {
+		9, USB_DESC_TYPE_CONFIGURATION, 82, 0, 4, 1, 0, 0xa0, 50,
+		9, USB_DESC_TYPE_INTERFACE, 0, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_KEYBOARD, 0,
+		9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 63, 0,
+		7, USB_DESC_TYPE_ENDPOINT, 0x81, USB_EP_XFER_INTR, 8, 0, 10,
+		9, USB_DESC_TYPE_INTERFACE, 1, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_MOUSE, 0,
+		7, USB_DESC_TYPE_ENDPOINT, 0x82, USB_EP_XFER_INTR, 8, 0, 4,
+		9, USB_DESC_TYPE_INTERFACE, 2, 0, 2, USB_CLASS_MASS_STORAGE, 0x06, 0x50, 0,
+		7, USB_DESC_TYPE_ENDPOINT, 0x83, USB_EP_XFER_BULK, 0x00, 0x02, 0,
+		7, USB_DESC_TYPE_ENDPOINT, 0x04, USB_EP_XFER_BULK, 0x00, 0x02, 0,
+		9, USB_DESC_TYPE_INTERFACE, 3, 0, 0, USB_CLASS_AUDIO, 0x01, 0x00, 0,
+	};
+	assert(sizeof(composite_cfg) == 82u);
+
+	struct usb_config_summary cfg;
+	assert(!usb_parse_config_descriptor(composite_cfg, 4u, &cfg));
+	assert(usb_parse_config_descriptor(composite_cfg, sizeof(composite_cfg), &cfg));
+	assert(cfg.config_value == 1u && cfg.total_length == 82u && cfg.num_interfaces == 4u);
+	assert(cfg.iface_count == 4u);
+	assert(cfg.hid_kbd_index == 0 && cfg.hid_mouse_index == 1);
+	assert(cfg.has_mass_storage && cfg.has_audio);
+
+	assert(cfg.ifaces[0].kind == USB_IFACE_HID_KEYBOARD && cfg.ifaces[0].has_intr_in);
+	assert(cfg.ifaces[0].intr_in.ep_addr == 0x81u && cfg.ifaces[0].intr_in.max_packet == 8u &&
+	    cfg.ifaces[0].intr_in.interval == 10u);
+	assert(cfg.ifaces[1].kind == USB_IFACE_HID_MOUSE && cfg.ifaces[1].has_intr_in);
+	assert(cfg.ifaces[1].intr_in.ep_addr == 0x82u && cfg.ifaces[1].intr_in.max_packet == 8u &&
+	    cfg.ifaces[1].intr_in.interval == 4u);
+	assert(cfg.ifaces[2].kind == USB_IFACE_MASS_STORAGE &&
+	    cfg.ifaces[2].has_bulk_in && cfg.ifaces[2].has_bulk_out);
+	assert(cfg.ifaces[2].bulk_in.ep_addr == 0x83u && cfg.ifaces[2].bulk_in.max_packet == 512u);
+	assert(cfg.ifaces[2].bulk_out.ep_addr == 0x04u && cfg.ifaces[2].bulk_out.max_packet == 512u);
+	assert(cfg.ifaces[3].kind == USB_IFACE_AUDIO);
+
+	uint8_t ictx_buf[33 * 64];
+	uint8_t dci = 0;
+	struct usb_endpoint_info bad_ep = { .ep_addr = 0x01u, .max_packet = 8u, .interval = 10u };
+	assert(!xhci_build_configure_intr_in_input_ctx(ictx_buf, NULL, 64u, 1u, XHCI_SPEED_FULL,
+	    &bad_ep, 0x90003000ULL, &dci));
+	assert(xhci_build_configure_intr_in_input_ctx(ictx_buf, NULL, 64u, 1u, XHCI_SPEED_FULL,
+	    &cfg.ifaces[0].intr_in, 0x90003000ULL, &dci));
+	assert(dci == 3u);
+	uint32_t *icc = (uint32_t *)(void *)(ictx_buf + 0u * 64u);
+	uint32_t *sctx = (uint32_t *)(void *)(ictx_buf + 1u * 64u);
+	uint32_t *epctx = (uint32_t *)(void *)(ictx_buf + 4u * 64u);
+	assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 3)));
+	assert(((sctx[0] >> 27) & 0x1fu) == 3u && ((sctx[0] >> 20) & 0xfu) == XHCI_SPEED_FULL);
+	assert(((epctx[0] >> 16) & 0xffu) == 6u);
+	assert(((epctx[1] >> 3) & 7u) == XHCI_EP_TYPE_INTR_IN && ((epctx[1] >> 16) & 0xffffu) == 8u);
+	assert(epctx[2] == 0x90003001u && epctx[3] == 0u);
+
+	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
+	struct xhci_full_mock m = {
+		.cap0 = (0x0110u << 16) | 0x20u,
+		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
+		.hccparams1 = 0x0220f065u,
+		.dboff = 0x00000480u,
+		.rtsoff = 0x00000440u,
+		.usbcmd = 0,
+		.usbsts = XHCI_STS_HCH,
+		.pagesize = 1u,
+		.portsc = { XHCI_PORTSC_CCS | XHCI_PORTSC_PP, XHCI_PORTSC_PP },
+		.port_reset_speed = { XHCI_SPEED_FULL, 0 },
+		.port_reset_polls = { 1, 0 },
+		.dma_va = dma_pool,
+		.dma_pa = 0x90000000ULL,
+		.ev_cycle = 1u,
+		.config_desc = composite_cfg,
+		.config_desc_len = sizeof(composite_cfg),
+	};
+	struct dwc3_mmio io = { .read32 = mock_full_read, .write32 = mock_full_write, .ctx = &m };
+
+	struct xhci_probe_info info;
+	struct xhci_ctrl ctrl;
+	struct xhci_enum_result res;
+	assert(xhci_reset_and_probe(&io, false, 16u, &info));
+	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE,
+	    mock_cache_sync, &m));
+	assert(xhci_ctrl_start(&ctrl, false, 16u));
+	assert(xhci_enumerate_port(&ctrl, 0u, 16u, &res));
+	assert(res.stage == XHCI_ENUM_OK && res.slot_id == 1u && res.speed == XHCI_SPEED_FULL);
+
+	struct usb_config_summary parsed;
+	uint8_t comp = 0;
+	assert(xhci_get_config_descriptor(&ctrl, res.slot_id, 0u, 16u, &parsed, &comp));
+	assert(comp == XHCI_TRB_COMP_SUCCESS);
+	assert(parsed.config_value == 1u && parsed.iface_count == 4u);
+	assert(parsed.hid_kbd_index == 0 && parsed.hid_mouse_index == 1);
+	assert(parsed.has_mass_storage && parsed.has_audio);
+
+	assert(xhci_control_no_data(&ctrl, res.slot_id,
+	    xhci_trb_set_configuration(parsed.config_value), 16u, &comp));
+	assert(m.saw_set_config && m.configured_value == 1u && comp == XHCI_TRB_COMP_SUCCESS);
+
+	const struct usb_interface_info *kbd = &parsed.ifaces[parsed.hid_kbd_index];
+	assert(xhci_control_no_data(&ctrl, res.slot_id,
+	    xhci_trb_hid_set_protocol(kbd->iface_num, 0u), 16u, &comp));
+	assert(m.saw_set_protocol && m.hid_protocol == 0u);
+	assert(xhci_control_no_data(&ctrl, res.slot_id,
+	    xhci_trb_hid_set_idle(kbd->iface_num, 0u, 0u), 16u, &comp));
+	assert(m.saw_set_idle && m.hid_idle == 0u);
+
+	assert(xhci_configure_intr_in_ep(&ctrl, res.slot_id, res.port, res.speed,
+	    &kbd->intr_in, 16u, &comp));
+	assert(m.saw_configure_ep && m.configured_dci == 3u && ctrl.intr_configured && ctrl.intr_dci == 3u);
+
+	uint8_t report[8] = {0};
+	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 0);
+	assert(ctrl.intr_pending && m.intr_trb_armed);
+
+	static const uint8_t kbd_report[8] = { 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	mock_deliver_intr_report(&m, kbd_report, sizeof(kbd_report), XHCI_TRB_COMP_SUCCESS);
+	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 8);
+	assert(!ctrl.intr_pending && comp == XHCI_TRB_COMP_SUCCESS);
+	assert(memcmp(report, kbd_report, sizeof(kbd_report)) == 0);
+
+	static const uint8_t mouse_report[4] = { 0x01, 0x05, 0xfb, 0x00 };
+	m.intr_auto_complete = true;
+	memcpy(m.intr_report, mouse_report, sizeof(mouse_report));
+	m.intr_report_len = sizeof(mouse_report);
+	m.intr_comp_code = XHCI_TRB_COMP_SHORT_PACKET;
+	memset(report, 0, sizeof(report));
+	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 4);
+	assert(!ctrl.intr_pending && comp == XHCI_TRB_COMP_SHORT_PACKET);
+	assert(memcmp(report, mouse_report, sizeof(mouse_report)) == 0);
+
+	assert(xhci_ctrl_stop(&ctrl, 16u));
+	assert(!ctrl.running && !ctrl.intr_configured && !ctrl.intr_pending);
+}
+
 int
 main(void)
 {
@@ -1296,6 +1591,7 @@ main(void)
 	test_gcc_and_qusb2();
 	test_xhci_trbs_and_rings();
 	test_xhci_enumeration();
+	test_xhci_config_and_hid();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }
