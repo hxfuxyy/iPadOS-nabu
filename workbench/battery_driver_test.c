@@ -12,6 +12,7 @@
 #include "fakekernel.h"
 
 extern char log_text[];
+extern bool fake_display_dark;
 
 /* ---- the loader's page -------------------------------------------------------------------------- */
 
@@ -493,6 +494,39 @@ design_capacity(void)
 }
 
 static void
+dark_sleep_policy(void)
+{
+	phone("nabu");
+	fake_display_dark = true;
+	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3880, 0, 30);
+	hakios_battery_init();
+	WAIT_FOR(s("battery_soc") == 50, 1000);
+	CHECK(battery_poll_interval_ms() == BATTERY_POLL_DARK_IDLE_MS, "dark idle: %u", battery_poll_interval_ms());
+
+	battery_charger_present = 1;
+	CHECK(battery_poll_interval_ms() == BATTERY_POLL_DARK_ACTIVE_MS, "dark charger: %u", battery_poll_interval_ms());
+	battery_charger_present = 0;
+
+	battery_soc_percent = 15;
+	CHECK(battery_poll_interval_ms() == BATTERY_POLL_DARK_ACTIVE_MS, "dark low soc: %u", battery_poll_interval_ms());
+	battery_soc_percent = 50;
+
+	battery_temperature_c = 45;
+	CHECK(battery_poll_interval_ms() == BATTERY_POLL_DARK_ACTIVE_MS, "dark warm: %u", battery_poll_interval_ms());
+	battery_temperature_c = 30;
+
+	publish(VALID | PRESENT | VOLTAGE_VALID, 48, 3860, 0, 30);
+	usleep(150 * 1000);
+	CHECK(s("battery_soc") == 50, "remains asleep in dark window: %d", s("battery_soc"));
+
+	fake_display_dark = false;
+	thread_wakeup(&hakios_display_wake_event);
+	WAIT_FOR(s("battery_soc") == 48, 1000);
+	CHECK(s("battery_soc") == 48, "display wake polls immediately: %d", s("battery_soc"));
+	CHECK(battery_poll_interval_ms() == BATTERY_POLL_LIT_MS, "lit restores 5s: %u", battery_poll_interval_ms());
+}
+
+static void
 no_design_capacity(void)
 {
 	phone("phone-cmd");
@@ -534,6 +568,7 @@ main(int argc, char **argv)
 		{ "on_a_port_that_gives_too_little", on_a_port_that_gives_too_little },
 		{ "shown_a_little_at_a_time", shown_a_little_at_a_time }, { "the_dsp_knows_better", the_dsp_knows_better },
 		{ "address_zero", address_zero }, { "design_capacity", design_capacity }, { "no_design_capacity", no_design_capacity },
+		{ "dark_sleep_policy", dark_sleep_policy },
 	};
 
 	if (argc < 2) {

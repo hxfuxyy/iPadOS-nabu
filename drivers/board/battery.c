@@ -235,6 +235,24 @@ hakios_battery_report(const struct hakios_battery_state *b)
 	HakiosBatteryReport(b, sizeof(*b));
 }
 
+#define BATTERY_POLL_LIT_MS             5000
+#define BATTERY_POLL_DARK_ACTIVE_MS     15000
+#define BATTERY_POLL_DARK_IDLE_MS       30000
+
+static uint32_t
+battery_poll_interval_ms(void)
+{
+	if (!hakios_display_dark()) {
+		return BATTERY_POLL_LIT_MS;
+	}
+	if (battery_charger_present || battery_charging ||
+	    (battery_soc_percent >= 0 && battery_soc_percent <= 15) ||
+	    battery_temperature_c >= 45) {
+		return BATTERY_POLL_DARK_ACTIVE_MS;
+	}
+	return BATTERY_POLL_DARK_IDLE_MS;
+}
+
 static void
 battery_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -247,14 +265,7 @@ battery_thread(__unused void *parameter, __unused wait_result_t result)
 			    battery_current_ma, battery_temperature_c, battery_present, battery_charger_present,
 			    battery_charging, battery_charger_action, battery_updates, battery_failures);
 		}
-		bool dark = hakios_display_dark();
-
-		assert_wait_timeout(&hakios_display_wake_event, THREAD_UNINT, dark ? 15000 : 5000, NSEC_PER_MSEC);
-		if (dark && !hakios_display_dark()) {
-			clear_wait(current_thread(), THREAD_AWAKENED);
-			continue;
-		}
-		thread_block(THREAD_CONTINUE_NULL);
+		hakios_display_sleep_ms(battery_poll_interval_ms());
 	}
 }
 
@@ -285,6 +296,6 @@ hakios_battery_init(void)
 	if (strcmp(hakios_board()->name, "nabu") == 0) {
 		battery_uefi_design_uah = battery_design_uah = 8720000;
 	}
-	printf("battery: Qualcomm UEFI cache at pa %#llx; polling every 5 seconds lit, 15 dark\n", shared_pa);
+	printf("battery: Qualcomm UEFI cache at pa %#llx; polling every 5 seconds lit, 15/30 dark\n", shared_pa);
 	if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

@@ -25,4 +25,17 @@ hakios_display_wait_wake(void)
 	}
 }
 
+static inline void
+hakios_display_sleep_ms(uint32_t ms)
+{
+	bool dark = hakios_display_dark();
+
+	assert_wait_timeout(&hakios_display_wake_event, THREAD_UNINT, ms, NSEC_PER_MSEC);
+	if (dark && !hakios_display_dark()) {
+		clear_wait(current_thread(), THREAD_AWAKENED);
+		return;
+	}
+	thread_block(THREAD_CONTINUE_NULL);
+}
+
 #endif

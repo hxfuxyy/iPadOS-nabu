@@ -254,9 +254,26 @@ apply(uint32_t s)
 }
 
 #define PERIOD_MS       1000
+#define DARK_PERIOD_MS  5000
+#define DARK_COOL_TENTHS 650
 static uint32_t period_ms = PERIOD_MS;
 
-static int poke;
+static uint32_t
+thermal_poll_interval_ms(int32_t t)
+{
+	int32_t cool = policy.clear < DARK_COOL_TENTHS ? policy.clear : DARK_COOL_TENTHS;
+
+	if (period_ms != PERIOD_MS || t <= 0 || hakios_thermal_step(NULL) != 0 || !hakios_display_dark()) {
+		return period_ms;
+	}
+	if (t < cool) {
+		return DARK_PERIOD_MS;
+	}
+	if (t < policy.clear) {
+		return PERIOD_MS * 2;
+	}
+	return PERIOD_MS;
+}
 
 static void
 th_thread(__unused void *argument, __unused wait_result_t result)
@@ -290,13 +307,7 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 			say("thermal: hottest sensor %d.%d C%s\n", t / 10, t % 10 < 0 ? -(t % 10) : t % 10,
 			    mode >= 2 ? "" : " (thermal=1: looking only)");
 		}
-		uint32_t interval = period_ms;
-		if (interval == PERIOD_MS && t > 0 && t < policy.clear && hakios_thermal_step(NULL) == 0 &&
-		    hakios_display_dark()) {
-			interval *= 2;
-		}
-		assert_wait_timeout(&poke, THREAD_UNINT, interval, NSEC_PER_MSEC);
-		thread_block(THREAD_CONTINUE_NULL);
+		hakios_display_sleep_ms(thermal_poll_interval_ms(t));
 	}
 }
 

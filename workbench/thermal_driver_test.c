@@ -11,6 +11,7 @@
 #include "fakekernel.h"
 
 extern char log_text[];
+extern bool fake_display_dark;
 
 /* ---- the hardware's model ----------------------------------------------------------------------- */
 
@@ -325,6 +326,34 @@ osm_never_raises(void)
 }
 
 static void
+osm_dark_sleep(void)
+{
+	osm_phone(500);
+	fake_display_dark = true;
+	boot_args = "thermal=2";
+	hakios_thermal_init();
+	WAIT_FOR(get("hottest") == 500, 1000);
+
+	CHECK(thermal_poll_interval_ms(500) == DARK_PERIOD_MS, "cool dark: %u", thermal_poll_interval_ms(500));
+	CHECK(thermal_poll_interval_ms(660) == PERIOD_MS * 2, "warm dark: %u", thermal_poll_interval_ms(660));
+	CHECK(thermal_poll_interval_ms(700) == PERIOD_MS, "hot dark: %u", thermal_poll_interval_ms(700));
+
+	temperature(0, 14, 920);
+	usleep(150 * 1000);
+	CHECK(get("hottest") == 500, "stays asleep in 5s dark window: %d", (int32_t)get("hottest"));
+
+	fake_display_dark = false;
+	thread_wakeup(&hakios_display_wake_event);
+	WAIT_FOR(get("hottest") == 920 && get("step") >= 1, 1000);
+	CHECK(get("hottest") == 920 && get("step") >= 1, "display wake polls immediately: hottest=%d step=%u",
+	    (int32_t)get("hottest"), get("step"));
+	CHECK(thermal_poll_interval_ms(500) == PERIOD_MS, "lit restores 1s: %u", thermal_poll_interval_ms(500));
+
+	fake_display_dark = true;
+	CHECK(thermal_poll_interval_ms(500) == PERIOD_MS, "throttled dark stays 1s: %u", thermal_poll_interval_ms(500));
+}
+
+static void
 osm_disabled_domain(void)
 {
 	osm_phone(960);
@@ -502,6 +531,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "osm_heat_and_cool", osm_heat_and_cool }, { "osm_look_only", osm_look_only },
 		{ "osm_never_raises", osm_never_raises }, { "osm_disabled_domain", osm_disabled_domain },
+		{ "osm_dark_sleep", osm_dark_sleep },
 		{ "looks_by_default", looks_by_default }, { "off_when_asked", off_when_asked },
 		{ "throttled_by_the_hardware", throttled_by_the_hardware }, { "look_only", look_only }, { "heat_and_cool", heat_and_cool },
 		{ "critical", critical }, { "never_raises", never_raises }, { "sensor_between_readings", sensor_between_readings }, { "silent_sensors", silent_sensors },
