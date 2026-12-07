@@ -52,6 +52,8 @@ wcn3990_htt_ring_command(uint8_t out[WCN3990_HTT_RING_CMD_SIZE], uint32_t index,
 #define WCN3990_HTT_DATA_CMD_SIZE (WCN3990_HTT_DATA_HEADER + WCN3990_HTT_DATA_PREFETCH)
 #define WCN3990_HTT_ETHER_MIN 14u
 #define WCN3990_HTT_ETHER_MAX 1514u
+#define WCN3990_HTT_TX_TID_QOS_BE 0u
+#define WCN3990_HTT_TX_TID_NON_QOS 16u
 
 static inline void
 wcn3990_htt_tx_fragment(uint8_t out[WCN3990_HTT_FRAG_DESC_SIZE], uint64_t address, uint16_t length)
@@ -62,11 +64,11 @@ wcn3990_htt_tx_fragment(uint8_t out[WCN3990_HTT_FRAG_DESC_SIZE], uint64_t addres
 }
 
 static inline unsigned
-wcn3990_htt_data_command(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, uint8_t vdev,
-    uint64_t fragment, const uint8_t *ethernet, unsigned length)
+wcn3990_htt_data_command_tid(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, uint8_t vdev,
+    uint64_t fragment, const uint8_t *ethernet, unsigned length, uint8_t tid)
 {
 	if (length < WCN3990_HTT_ETHER_MIN || length > WCN3990_HTT_ETHER_MAX ||
-	    vdev >= 64 || id >= WCN3990_WMI_MSDUS || fragment == 0 || (fragment & 7) != 0 ||
+	    vdev >= 64 || tid > 31 || id >= WCN3990_WMI_MSDUS || fragment == 0 || (fragment & 7) != 0 ||
 	    fragment > (UINT64_C(1) << 37) - WCN3990_HTT_FRAG_DESC_SIZE) {
 		return 0;
 	}
@@ -75,7 +77,7 @@ wcn3990_htt_data_command(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, ui
 	memset(out, 0, WCN3990_HTT_DATA_HEADER + prefix);
 	out[0] = 1;
 	out[1] = 2u << 5;
-	uint16_t flags = vdev | (16u << 6) | (1u << 11);
+	uint16_t flags = vdev | ((uint16_t)tid << 6) | (1u << 11);
 	out[2] = (uint8_t)flags;
 	out[3] = (uint8_t)(flags >> 8);
 	wcn3990_wmi_put32(out + 4, length | (uint32_t)id << 16);
@@ -84,6 +86,14 @@ wcn3990_htt_data_command(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, ui
 	wcn3990_wmi_put32(out + 16, 0xffff);
 	memcpy(out + WCN3990_HTT_DATA_HEADER, ethernet, copied);
 	return WCN3990_HTT_DATA_HEADER + prefix;
+}
+
+static inline unsigned
+wcn3990_htt_data_command(uint8_t out[WCN3990_HTT_DATA_CMD_SIZE], uint16_t id, uint8_t vdev,
+    uint64_t fragment, const uint8_t *ethernet, unsigned length)
+{
+	return wcn3990_htt_data_command_tid(out, id, vdev, fragment, ethernet, length,
+	    WCN3990_HTT_TX_TID_NON_QOS);
 }
 
 static inline bool
@@ -143,7 +153,6 @@ wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned le
 	uint32_t attention = wcn3990_le32(buffer + WCN3990_HTT_RX_ATTENTION);
 	uint32_t msdu_end = wcn3990_le32(buffer + WCN3990_HTT_RX_MSDU_END + 16);
 	if ((attention & (bad | WCN3990_HTT_RX_DONE)) != WCN3990_HTT_RX_DONE ||
-	    (msdu_end & (3u << 14)) != (3u << 14) ||
 	    length > WCN3990_HTT_RX_STRIDE - WCN3990_HTT_RX_PAYLOAD) {
 		return 0;
 	}
@@ -154,6 +163,9 @@ wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned le
 	unsigned header;
 	if (format == 1) {
 		static const uint8_t snap[] = { 0xaa, 0xaa, 3, 0, 0 };
+		if ((msdu_end & (3u << 14)) != (3u << 14)) {
+			return 0;
+		}
 		unsigned qos = frame[0] == 0x88 ? 2 : 0;
 		header = 32 + qos;
 		if (length < header || (frame[0] != 0x08 && frame[0] != 0x88) || (frame[1] & 0xc7) != 2 ||
