@@ -140,6 +140,8 @@ def wanted_file(path, size):
             return size <= MAX_STRING_TABLE
         if path.startswith(DATA_FRAMEWORKS) and path.lower().endswith(('.dat', '.bin')):
             return size <= SMALL
+        if re.search(r'\.appex/[^/]+$', path) and not path.lower().endswith(SKIP_EXT):
+            return size <= 32 << 20
         return size <= SMALL and not path.lower().endswith(SKIP_EXT) and '.mlmodelc/' not in path
     return path.startswith(WHOLE)
 

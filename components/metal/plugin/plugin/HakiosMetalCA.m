@@ -2437,6 +2437,8 @@ hm_shown(const char *name)
 	    strcmp(name, "MediaRemoteUI") == 0 ||
 	    strcmp(name, "AegirPoster") == 0 ||
 	    strcmp(name, "KaleidoscopePoster") == 0 ||
+	    strcmp(name, "com.apple.DocumentManager.Service") == 0 ||
+	    strcmp(name, "SaveToFiles") == 0 ||
 	    (strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested())) {
 		return true;
 	}
