@@ -799,10 +799,10 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                2048
-#define GPU_KEPT_BYTES          (448ull << 20)
-#define GPU_KEPT_BG_BYTES       (64ull << 20)
-#define GPU_KEPT_BG_ALL_BYTES   (128ull << 20)
-#define GPU_KEPT_SECONDS        300
+#define GPU_KEPT_BYTES          (320ull << 20)
+#define GPU_KEPT_BG_BYTES       (32ull << 20)
+#define GPU_KEPT_BG_ALL_BYTES   (64ull << 20)
+#define GPU_KEPT_SECONDS        90
 #define GPU_KEEP_FROM           (4u << 10)
 #define GPU_KEEP_MAX            (64ull << 20)
 #define GPU_STOCK_FROM          (64u << 10)
