@@ -2405,7 +2405,7 @@ hm_m2v_missing(const char *class, const char *selector)
 	hm_print("metal2vulkan: no -[%s %s]\n", class, selector);
 }
 
-#define HM_SHOWN        ""
+#define HM_SHOWN        "iconservicesagent"
 
 /* whether this process is the window server, the client the CoreAnimation-only parts of this plug-in were made for */
 static bool

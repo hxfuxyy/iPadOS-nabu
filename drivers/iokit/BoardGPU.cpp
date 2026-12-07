@@ -426,10 +426,17 @@ presentMap(PresentMapping *m, IOMemoryDescriptor *memory, uint64_t offset, uint6
     m->address = hakios_gpu_address(size);
     if (!m->address) return false;
     bool ok = true;
-    for (uint64_t i = 0; i < size && ok; i += 4096) {
+    for (uint64_t i = 0; i < size && ok;) {
         IOByteCount length = 0;
         addr64_t phys = memory->getPhysicalSegment(offset + i, &length, kIOMemoryMapperNone);
-        ok = phys && !(phys & 4095) && length >= 4096 && hakios_gpu_map(m->address + i, phys, false);
+        if (!phys || (phys & 4095) || length < 4096) {
+            ok = false;
+            break;
+        }
+        uint64_t run = MIN((uint64_t)length & ~4095ull, size - i);
+        for (uint64_t p = 0; p < run && ok; p += 4096)
+            ok = hakios_gpu_map(m->address + i + p, phys + p, false);
+        i += run;
     }
     if (!ok) {
         hakios_gpu_unmap(m->address, size);
@@ -792,7 +799,7 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                1536
-#define GPU_KEPT_BYTES          (288ull << 20)
+#define GPU_KEPT_BYTES          (352ull << 20)
 #define GPU_KEPT_BG_BYTES       (32ull << 20)
 #define GPU_KEPT_BG_ALL_BYTES   (96ull << 20)
 #define GPU_KEPT_SECONDS        180
@@ -816,11 +823,13 @@ class HakiosGPUUserClient : public IOUserClient
 	uint32_t                fStrangers;
 	bool                    fYields;
 	bool                    fPoster;
+	bool                    fIcon;
 	uint32_t                fTag;
 	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
 	struct gpu_kept *       fKept;
 	uint64_t                fKeptBytes;
+	uint64_t                fLastExpire;
 	uint32_t                fSerial;
 
 	struct gpu_buffer * buffer(uint32_t handle);
@@ -898,6 +907,7 @@ HakiosGPUUserClient::start(IOService * provider)
 		proc_name(pid, name, sizeof(name));
 		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
 		fPoster = strnstr(name, "Poster", sizeof(name)) != NULL;
+		fIcon = strcmp(name, "iconservicesagent") == 0;
 		IOLockLock(gGPULock);
 		fTag = GPU_TAGS - 1;
 		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
@@ -1144,22 +1154,32 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
 		IOLog("HakiosGPU: no %s left for a buffer of %llu bytes\n", b ? "addresses" : "handles", size);
 		return NULL;
 	}
-	for (uint64_t offset = 0; offset < size && mapped; offset += 4096) {
-		IOByteCount got = 0;
-		addr64_t phys;
-
-		if (shift != 0 || length != 0) {
+	if (shift != 0 || length != 0) {
+		for (uint64_t offset = 0; offset < size && mapped; offset += 4096) {
+			IOByteCount got = 0;
 			uint64_t at = offset > shift ? offset - shift : 0;
 
 			if (length != 0 && at >= length) {
 				at = length - 1;
 			}
-			phys = memory->getPhysicalSegment(from + at, &got, kIOMemoryMapperNone) & ~(addr64_t) 4095;
-		} else {
-			phys = memory->getPhysicalSegment(from + offset, &got, kIOMemoryMapperNone);
+			addr64_t phys = memory->getPhysicalSegment(from + at, &got, kIOMemoryMapperNone) & ~(addr64_t) 4095;
+			mapped = phys != 0 && hakios_gpu_map(b->address + offset, phys, flags & MSM_BO_GPU_READONLY);
 		}
+	} else {
+		for (uint64_t offset = 0; offset < size && mapped;) {
+			IOByteCount got = 0;
+			addr64_t phys = memory->getPhysicalSegment(from + offset, &got, kIOMemoryMapperNone);
 
-		mapped = phys != 0 && hakios_gpu_map(b->address + offset, phys, flags & MSM_BO_GPU_READONLY);
+			if (phys == 0 || got < 4096) {
+				mapped = false;
+				break;
+			}
+			uint64_t run = MIN((uint64_t) got & ~4095ull, size - offset);
+			for (uint64_t p = 0; p < run && mapped; p += 4096) {
+				mapped = hakios_gpu_map(b->address + offset + p, phys + p, flags & MSM_BO_GPU_READONLY);
+			}
+			offset += run;
+		}
 	}
 	hakios_gpu_mapped();
 	if (!mapped) {
@@ -1350,11 +1370,19 @@ HakiosGPUUserClient::stockKeep(IOMemoryDescriptor * memory, uint64_t size, uint3
 	uint64_t address = hakios_gpu_address(size);
 	bool mapped = address != 0;
 
-	for (uint64_t offset = 0; mapped && offset < size; offset += 4096) {
+	for (uint64_t offset = 0; mapped && offset < size;) {
 		IOByteCount got = 0;
 		addr64_t phys = memory->getPhysicalSegment(offset, &got, kIOMemoryMapperNone);
 
-		mapped = phys != 0 && hakios_gpu_map(address + offset, phys, flags & MSM_BO_GPU_READONLY);
+		if (phys == 0 || got < 4096) {
+			mapped = false;
+			break;
+		}
+		uint64_t run = MIN((uint64_t) got & ~4095ull, size - offset);
+		for (uint64_t p = 0; p < run && mapped; p += 4096) {
+			mapped = hakios_gpu_map(address + offset + p, phys + p, flags & MSM_BO_GPU_READONLY);
+		}
+		offset += run;
 	}
 	if (address == 0) {
 		return false;
@@ -1493,15 +1521,19 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	IOLockLock(gGPULock);
 	reap();
 	struct gpu_kept * found = NULL;
-	uint64_t old;
+	uint64_t old, expireInterval;
 
-	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
-	const uint64_t floor = fYields ? 0 : (64ull << 20);
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes > floor; i++) {
-		struct gpu_kept * k = &fKept[i];
+	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &expireInterval);
+	if (fKept != NULL && began - fLastExpire >= expireInterval) {
+		fLastExpire = began;
+		nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
+		const uint64_t floor = fYields ? 0 : (64ull << 20);
+		for (uint32_t i = 0; i < GPU_KEPT && fKeptBytes > floor; i++) {
+			struct gpu_kept * k = &fKept[i];
 
-		if (k->memory != NULL && began - k->since > old) {
-			dropKept(k);
+			if (k->memory != NULL && began - k->since > old) {
+				dropKept(k);
+			}
 		}
 	}
 	found = keptFor(size, request->flags);
@@ -1947,7 +1979,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			gGPUStat.posterHolding += mach_absolute_time() - held;
 		}
 	}
-	if (gGPUFairMs != 0 && fYields) {
+	if (gGPUFairMs != 0 && fYields && !fIcon) {
 		uint64_t held = mach_absolute_time(), budget, active, now;
 		bool waited = false;
 
@@ -1964,7 +1996,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 				(void)gpuWait(gGPUUiFence, left / NSEC_PER_MSEC + 1);
 			} else if (gGPUBgSinceUi >= kGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
 				IOLockUnlock(gGPULock);
-				delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
+				delay_for_interval(GPU_ASK_AGAIN_US * 10, NSEC_PER_USEC);
 				IOLockLock(gGPULock);
 			} else {
 				break;
@@ -2118,8 +2150,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 	if (request->fence != 0 && fYields) {
-		gGPUBgLast = request->fence;
-		gGPUBgSinceUi++;
+		if (!fIcon) {
+			gGPUBgLast = request->fence;
+			gGPUBgSinceUi++;
+		}
 		gGPUStat.bgSubmits++;
 		if (fPoster) {
 			gGPUPosterLast = mach_absolute_time();
