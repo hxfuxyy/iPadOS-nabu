@@ -73,7 +73,7 @@ patch_segment_pointers(const struct segment_command_64 *seg, intptr_t slide, uin
 {
 	uintptr_t start = ((seg->vmaddr + (uintptr_t)slide) + sizeof(uintptr_t) - 1) & ~(sizeof(uintptr_t) - 1);
 	uintptr_t end = (seg->vmaddr + (uintptr_t)slide + seg->vmsize) & ~(sizeof(uintptr_t) - 1);
-	bool make_readonly = (seg->initprot & VM_PROT_WRITE) == 0;
+	bool restore_ro = (seg->initprot & VM_PROT_WRITE) == 0 || strcmp(seg->segname, "__DATA_CONST") == 0;
 	unsigned patched = 0;
 
 	for (uintptr_t addr = start; addr + sizeof(uintptr_t) <= end; addr += sizeof(uintptr_t)) {
@@ -82,17 +82,15 @@ patch_segment_pointers(const struct segment_command_64 *seg, intptr_t slide, uin
 		if (*slot != target) {
 			continue;
 		}
-		if (make_readonly) {
-			vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(vm_page_size - 1);
+		vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(vm_page_size - 1);
 
-			if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-			        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
-				continue;
-			}
-			*slot = replacement;
+		if (vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+		        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+			continue;
+		}
+		*slot = replacement;
+		if (restore_ro) {
 			vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
-		} else {
-			*slot = replacement;
 		}
 		patched++;
 	}
