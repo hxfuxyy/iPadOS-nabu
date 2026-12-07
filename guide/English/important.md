@@ -49,11 +49,11 @@ If it prints `elish`, `enuma`, or anything else, **stop here**. Both HakiOS Inst
 
 | | **`18.6.2`** *(this branch)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(default branch)* |
 |---|---|---|
-| **iPadOS Build** | iPadOS 27.2 (`24B119`) | iPadOS 27.2 (`24B119`) |
+| **iPadOS Build** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
 | **UI & Visuals** | Classic iPadOS 18 UI (lighter GPU load) | Latest UI with Liquid Glass |
 | **120 Hz Performance** | Lower compositor overhead, cooler sustained 120 Hz | Smooth 120 Hz Metal |
 | **Apps & Tweaks** | Broadest iOS 18 TrollStore & ElleKit compatibility | Newer SDK ecosystem |
-| **Release** | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Release** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
 
 Both branches share the same Xiaomi Pad 5 (`nabu`) XNU kernel drivers, Adreno 640 Metal stack, 120 Hz direct DPU scanout, and HakiOS Installer APK.
 

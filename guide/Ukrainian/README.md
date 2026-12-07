@@ -66,11 +66,11 @@
 
 | Параметр | **`18.6.2`** *(поточна гілка)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(основна гілка)* |
 |---|---|---|
-| **Збірка iPadOS** | iPadOS 27.2 (`24B119`) | iPadOS 27.2 (`24B119`) |
+| **Збірка iPadOS** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
 | **Інтерфейс і візуал** | Класичний інтерфейс iPadOS 18 (менше навантаження на GPU) | Найновіший інтерфейс із Liquid Glass |
 | **Продуктивність 120 Гц** | Нижче навантаження композитора, прохолодніші стабільні 120 Гц | Плавні 120 Гц із прискоренням Metal |
 | **Програми та твіки** | Найширша сумісність із iOS 18, TrollStore та ElleKit | Новіша екосистема SDK |
-| **Реліз для завантаження** | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Реліз для завантаження** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
 
 > [!TIP]
 > Обидві гілки використовують однакові драйвери ядра XNU для Xiaomi Pad 5 (`nabu`), стек Adreno 640 Metal, пряме виведення 120 Гц та застосунок **HakiOS Installer**.

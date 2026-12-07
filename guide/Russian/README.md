@@ -41,11 +41,11 @@
 
 | Параметр | **`18.6.2`** *(текущая ветка)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(основная ветка)* |
 |---|---|---|
-| **Сборка iPadOS** | iPadOS 27.2 (`24B119`) | iPadOS 27.2 (`24B119`) |
+| **Сборка iPadOS** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
 | **Интерфейс и графика** | Классический интерфейс iPadOS 18 (ниже нагрузка на GPU) | Новейший интерфейс с эффектами Liquid Glass |
 | **Плавность 120 Гц** | Меньше нагрузка на композитор, меньше нагрев при 120 Гц | Плавные 120 Гц с ускорением Metal |
 | **Приложения и твики** | Максимальная совместимость с iOS 18, TrollStore и ElleKit | Более новая экосистема SDK и твиков |
-| **Скачать релиз** | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Скачать релиз** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
 
 ---
 

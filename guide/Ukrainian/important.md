@@ -42,11 +42,11 @@
 
 | Критерій | **`18.6.2`** *(поточна гілка)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(основна гілка)* |
 |---|---|---|
-| **Збірка iPadOS** | iPadOS 27.2 (`24B119`) | iPadOS 27.2 (`24B119`) |
+| **Збірка iPadOS** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
 | **Дизайн інтерфейсу** | Класичний iPadOS 18 (легший для GPU) | Новий інтерфейс із Liquid Glass |
 | **Плавність 120 Гц** | Менше навантаження на композитор, нижчий нагрів при тривалій роботі на 120 Гц | Плавні 120 Гц Metal |
 | **Сумісність програм і твіків** | Найкраща підтримка програм iOS 18, TrollStore та твіків ElleKit | Новіші API та сучасна екосистема |
-| **Тег релізу** | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Тег релізу** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
 
 Обидві гілки отримують одні й ті самі оновлення драйверів ядра XNU для `nabu`, Metal для Adreno 640, 120 Гц та інсталятора.
 
