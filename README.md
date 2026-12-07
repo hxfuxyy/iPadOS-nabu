@@ -47,6 +47,144 @@ Start here and follow the steps in order:
 
 ---
 
+## Status Overview
+
+At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pad 5 (`nabu`)** — see [**`guide/English/status.md`**](guide/English/status.md) for full technical details and roadmap.
+
+✅ Works · ⚠️ Partial / WIP · ❌ Not Working / Unsupported
+
+| Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working |
+|---|:-:|:-:|:-:|
+| **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
+| **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | Wireless / Reverse Charging |
+| **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Adreno 640 Metal, Screenshots, Auto-Rotation | True Tone / Night Shift | USB-C DP Alt Mode, AirPlay / Sidecar |
+| **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
+| **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume | Venus HW Decode/Encode, BT Audio (A2DP) | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
+| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video | LED Flash / Torch | 4K / Slow-Mo / ProRAW, Face ID / Touch ID |
+| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`), 5 GHz DFS & CSA, USB Ethernet (`usbnet`) | Bluetooth (Discovery/Pairing/Coex), USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL, Cellular / SIM / GPS |
+| **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
+| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
+
+<details>
+<summary>📋 Full Feature-by-Feature Matrix (73 features: 46 ✅ · 10 ⚠️ · 17 ❌)</summary>
+
+<br>
+
+#### 1. Boot & Storage
+| Feature | Status | Notes |
+|---|:-:|---|
+| UEFI loader | ✅ | Custom Project Silicium UEFI chainloader |
+| Brick-proof Dual-Boot DSU (APK / TWRP) | ✅ | One-shot A/B launch alongside Android |
+| Standalone iPadOS (`super` + full `userdata`) | ✅ | 2-in-1 TWRP / OrangeFox ZIP |
+| Unplugged boot | ✅ | Boots on battery without USB |
+| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata` |
+| Clean UI shutdown back to Android | ✅ | Restores Android cleanly in Dual-Boot |
+| Non-destructive system updates | ✅ | Keeps apps and user files |
+| APFS encryption / Data Protection (SEP) | ❌ | No Apple SEP; uses unencrypted HFS+ |
+| Apple OTA updates | ❌ | Updates delivered via HakiOS releases |
+
+#### 2. CPU, Thermal & Power
+| Feature | Status | Notes |
+|---|:-:|---|
+| 8-core Snapdragon 860 (Kryo 485) | ✅ | Full SMP across all clusters |
+| Dynamic `cpufreq` & Prime/Gold UI core pinning | ✅ | UI/compositor pinned to Prime/Gold |
+| Thermal monitoring & TSENS throttling | ✅ | On-die TSENS thermal protection |
+| Battery telemetry (`PM8150B`) | ✅ | Percentage, voltage, current, status |
+| USB-C QC/DCP/CDP fast charging + JEITA | ✅ | Automatic fast charge with thermal limits |
+| Low-power screen-off sleep | ✅ | 2 Hz VSync, 300 MHz standby, ~95 ms wake |
+| Deep S3 suspend-to-RAM | ⚠️ | Uses more overnight battery than Android |
+| Wireless / reverse charging | ❌ | No hardware on `nabu` |
+
+#### 3. Display & GPU
+| Feature | Status | Notes |
+|---|:-:|---|
+| 11" 1600×2560 @ 120 Hz direct scanout | ✅ | Native 120 Hz DPU scanout & IOMFB VSync |
+| Brightness slider & smooth ramp | ✅ | Control Center / Settings backlight control |
+| Auto-brightness | ✅ | Ambient light sensor driven |
+| Adreno 640 Metal GPU (`HakiosMetal`) | ✅ | RGBA16Float UBWC, 352 MiB pool, shader cache |
+| Native screenshots (Power + Vol Up) | ✅ | GPU-synced, saved to Photos |
+| Auto-rotation (0° / 90° / 180° / 270°) | ✅ | Full 4-way orientation switching |
+| True Tone / Night Shift | ⚠️ | No True Tone hardware calibration |
+| External display (USB-C DP Alt Mode) | ❌ | USB 2.0 port without DP Alt Mode hardware |
+| AirPlay / Sidecar | ❌ | Requires Apple AWDL / Continuity |
+
+#### 4. Touch, Stylus & Controls
+| Feature | Status | Notes |
+|---|:-:|---|
+| 10-point multi-touch (`NT36523`) | ✅ | Full 10-finger capacitive touch |
+| Power & Volume buttons | ✅ | Sleep/wake, volume, screenshots |
+| Magnetic Smart Cover (Hall sensor) | ✅ | Automatic cover wake/sleep |
+| On-screen iPadOS keyboard | ✅ | Portrait & landscape layouts |
+| External BT / USB keyboards & mice | ⚠️ | BT HID expanding; USB OTG WIP |
+| Xiaomi Smart Pen / Apple Pencil | ❌ | Unsupported |
+| Pogo-pin Xiaomi Keyboard Cover | ❌ | Unsupported |
+
+#### 5. Audio & Video
+| Feature | Status | Notes |
+|---|:-:|---|
+| Quad speakers (`4× CS35L41`, rotation-aware stereo) | ✅ | Stereo follows tablet orientation |
+| Built-in top & main microphones | ✅ | Voice recording & system input |
+| Media playback & volume control | ✅ | System & in-app playback |
+| Venus 4xx HW video decode (H.264 / HEVC) | ⚠️ | VideoToolbox `venus=2`; streaming polish WIP |
+| Venus 4xx HW video encode | ⚠️ | Work in progress |
+| Bluetooth audio (A2DP) | ⚠️ | Pairing works; A2DP expanding |
+| USB-C audio DAC / headphones | ❌ | Needs USB Host / OTG stack |
+| Dolby Atmos / Spatial Audio | ❌ | Unsupported |
+
+#### 6. Cameras
+| Feature | Status | Notes |
+|---|:-:|---|
+| Rear camera (`OV13B10`, 13 MP) | ✅ | 30 fps preview, tap-to-focus, photos |
+| Front camera (`OV8856`, 8 MP) | ✅ | 1× preview, photos |
+| 1080p H.264 video recording (rear & front) | ✅ | Full HD capture on both cameras |
+| LED flash / torch | ⚠️ | Partial support |
+| 4K / Slow-Mo / ProRAW | ❌ | Unsupported |
+| Face ID / Touch ID | ❌ | No biometric hardware on `nabu` |
+
+#### 7. Networking & Connectivity
+| Feature | Status | Notes |
+|---|:-:|---|
+| Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | HT20 2×2, Open / WPA2 |
+| Wi-Fi 5 GHz (`WCN3990`) | ✅ | VHT80 2×2 MIMO, Open / WPA2 |
+| Wi-Fi 5 GHz DFS channels & CSA | ✅ | Channels 52–64 & 100–144 with CSA |
+| USB Ethernet (`usbnet`) | ✅ | PC internet sharing over USB |
+| Bluetooth (`WCN3990`, discovery / pairing / coex) | ⚠️ | A2DP & HID coverage expanding |
+| USB Host / OTG (drives, hubs, peripherals) | ⚠️ | PHY/xHCI rings done, enumeration WIP |
+| Wi-Fi WPA3 / 802.1X Enterprise | ❌ | Unsupported |
+| Personal Hotspot / AirDrop / AWDL | ❌ | Unsupported |
+| Cellular / SIM / GPS | ❌ | `nabu` is Wi-Fi only, no GPS |
+
+#### 8. Sensors
+| Feature | Status | Notes |
+|---|:-:|---|
+| Accelerometer | ✅ | Orientation & motion |
+| Gyroscope | ✅ | Angular velocity |
+| Magnetometer (Compass) | ✅ | Heading & compass |
+| Ambient Light Sensor | ✅ | Auto-brightness |
+| Hall Sensor (Smart Cover) | ✅ | Magnetic cover wake/sleep |
+
+#### 9. iPadOS System, Apps & Services
+| Feature | Status | Notes |
+|---|:-:|---|
+| SpringBoard, Dock, Control Center, Spotlight | ✅ | Full iPadOS 18.6.2 shell |
+| Multitasking (Split View, Slide Over, App Switcher) | ✅ | Native window multitasking |
+| Safari (WebGL / Metal, local Downloads) | ✅ | Hardware-accelerated, saves to Files |
+| Files.app | ✅ | Local storage, folders, file picker, Save to Files |
+| Photos.app | ✅ | Viewing, camera roll, screenshots |
+| Stock apps | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, Reminders |
+| Sileo + Procursus + ElleKit tweaks | ✅ | Preinstalled package manager & tweaks |
+| TrollStore IPA installation + file picker | ✅ | Preinstalled permanent IPA sideloading |
+| 3rd-party `.ipa` apps & games (via TrollStore) | ⚠️ | Most UIKit/Metal apps work; FairPlay DRM / App Store receipts / niche Metal features may fail |
+| Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff | ❌ | Requires Apple SEP / FairPlay |
+| APNs Push Notifications | ❌ | Requires Apple SEP / FairPlay |
+| Siri / Dictation / Screen Time | ❌ | Unsupported |
+
+For full hardware notes and roadmap, see [**`guide/English/status.md`**](guide/English/status.md).
+
+</details>
+
+---
+
 ## `18.6.2` vs `27.2`
 
 | | **`18.6.2`** *(current branch)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(default branch)* |
