@@ -443,7 +443,7 @@ llcc_quiesce(void)
 #define PARK_BUSY               96
 #define PARK_BUSY_TIMES         5
 #define PARK_BUSY_UI_TIMES      120
-#define PARK_UI_MS              1000
+#define PARK_UI_MS              250
 #define PARK_CALM               60
 #define PARK_CALM_TIMES         4
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
@@ -485,9 +485,9 @@ static bool park_wanted;
  * its top row under the governor. At the run's end every group is put back
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
-#define GOV_HEADROOM_PCT        140
-#define GOV_UP_BUSY             35
-#define GOV_DOWN_LOOKS          30
+#define GOV_HEADROOM_PCT        130
+#define GOV_UP_BUSY             75
+#define GOV_DOWN_LOOKS          12
 #define GOV_ROWS                40
 static struct gov_group {
 	vm_offset_t base;
@@ -654,8 +654,13 @@ gov_look(const uint32_t *busy)
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
 		for (want = 0; want < cap && g->khz[want] < need; want++) {
 		}
-		if (most >= GOV_UP_BUSY || ui_active) {
+		if (most >= GOV_UP_BUSY) {
 			want = cap;
+		} else if (ui_active && most >= 10) {
+			uint32_t ui_floor = MIN(cap, (g->top * 3) / 5);
+			if (want < ui_floor) {
+				want = ui_floor;
+			}
 		}
 		if (g->row > cap || want >= g->row) {
 			gov_set(g, g->row > cap ? cap : want);
