@@ -168,7 +168,9 @@ private:
     std::string lastSkipped_;
     bool dispatchAny(const Kernel& kernel, const uint32_t* groups, const Buffer* args, uint64_t offset, const uint32_t* local, const Bindings& bindings,
                      const uint32_t* immediates, const compute::Options& options);
-    void finish(Status s);
+    void finish(Status s, bool notify = true);
+    void notifyDone();
+    void detachQueue() { queueDetached_ = true; }
     void use(const Buffer& b, bool write) { uses_.push_back(BoUse{&b.bo(), write}); }
 public:
     class RegShadow {
@@ -287,6 +289,7 @@ private:
     std::mutex lock_;
     std::condition_variable done_;
     bool finished_ = false;
+    bool queueDetached_ = false;
     uint32_t fence_ = 0;
     uint64_t faultsAtCommit_ = 0;
     std::unique_ptr<Bo> commands_;

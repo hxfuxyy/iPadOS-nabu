@@ -517,12 +517,23 @@ void CommandBuffer::commit() {
     queue_.submit(shared_from_this());
 }
 
+namespace {
+thread_local const CommandBuffer* gFinishingCommandBuffer = nullptr;
+struct FinishingGuard {
+    const CommandBuffer* prev;
+    explicit FinishingGuard(const CommandBuffer* cb) : prev(gFinishingCommandBuffer) { gFinishingCommandBuffer = cb; }
+    ~FinishingGuard() { gFinishingCommandBuffer = prev; }
+};
+}
+
 void CommandBuffer::waitUntilCompleted() {
+    if (gFinishingCommandBuffer == this) return;
     std::unique_lock<std::mutex> g(lock_);
     done_.wait(g, [this] { return finished_ || status_ <= kEnqueued; });
 }
 
 CommandBuffer::~CommandBuffer() {
+    if (queueDetached_) return;
     retirePass();
     if (sparePass_) {
         std::lock_guard<std::mutex> g(queue_.poolLock_);
@@ -534,7 +545,15 @@ CommandBuffer::~CommandBuffer() {
     }
 }
 
-void CommandBuffer::finish(Status s) {
+void CommandBuffer::notifyDone() {
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        finished_ = true;
+    }
+    done_.notify_all();
+}
+
+void CommandBuffer::finish(Status s, bool notify) {
     status_ = s;
     if (s == kCompleted && counts_.binnedPasses != 0) queue_.checkVsc();
     if (s == kCompleted && (tuning_ || fetchTuning_)) {
@@ -550,13 +569,12 @@ void CommandBuffer::finish(Status s) {
     queue_.giveSlabs(&slabs_);
     keptAny_.clear();
     {
-        std::lock_guard<std::mutex> g(lock_);
-        finished_ = true;
+        FinishingGuard guard(this);
+        for (auto& h : handlers) {
+            h(*this);
+        }
     }
-    done_.notify_all();
-    for (auto& h : handlers) {
-        h(*this);
-    }
+    if (notify) notifyDone();
 }
 
 bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& to, uint64_t toOffset, uint64_t length) {
@@ -790,17 +808,32 @@ void CommandQueue::waiter() {
         } else if (e != 0) {
             cb->error_ = std::string("waiting for it failed: ") + strerror(e);
         }
-        cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError);
+        cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError, false);
         g.lock();
         inFlight_.pop_front();
         if (cb->commands_ != nullptr) {
             idle_.push_back(std::move(cb->commands_));
         }
-        cb.reset();
         if (keepAlive && keepAlive.use_count() == 1 && inFlight_.empty()) {
             g.unlock();
+            cb->notifyDone();
+            cb.reset();
             return;
         }
+        g.unlock();
+        if (keepAlive) {
+            std::weak_ptr<CommandQueue> weak = keepAlive;
+            keepAlive.reset();
+            if (weak.expired()) {
+                cb->detachQueue();
+                cb->notifyDone();
+                cb.reset();
+                return;
+            }
+        }
+        cb->notifyDone();
+        cb.reset();
+        g.lock();
     }
 }
 
