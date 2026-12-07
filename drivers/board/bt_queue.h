@@ -67,8 +67,15 @@ bt_ring_put(struct bt_ring *r, const uint8_t *packet, unsigned length)
 	if (length == 0 || length > r->size - r->count) {
 		return false;
 	}
-	for (unsigned i = 0; i < length; i++) {
-		r->bytes[(r->head + r->count + i) % r->size] = packet[i];
+	unsigned tail = (r->head + r->count) % r->size;
+	unsigned first = r->size - tail;
+
+	if (first > length) {
+		first = length;
+	}
+	memcpy(r->bytes + tail, packet, first);
+	if (length > first) {
+		memcpy(r->bytes, packet + first, length - first);
 	}
 	r->count += length;
 	return true;
@@ -95,8 +102,16 @@ bt_ring_peek(const struct bt_ring *r, uint8_t *out)
 	if (length > r->count) {
 		return 0;
 	}
-	for (unsigned i = 0; out != NULL && i < length; i++) {
-		out[i] = r->bytes[(r->head + i) % r->size];
+	if (out != NULL && length > 0) {
+		unsigned first = r->size - r->head;
+
+		if (first > length) {
+			first = length;
+		}
+		memcpy(out, r->bytes + r->head, first);
+		if (length > first) {
+			memcpy(out + first, r->bytes, length - first);
+		}
 	}
 	return length;
 }
