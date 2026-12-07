@@ -1463,7 +1463,7 @@ venus_stream_pump(struct venus_stream_session *s)
 			break;
 		}
 		case VENUS_EVENT_NOTIFY:
-			if (s->packet[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
+			if (n >= 5 && s->packet[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
 				struct venus_seq_change seq;
 				venus_parse_seq_changed(s->packet, (unsigned)n, &seq);
 				if (seq.has_bit_depth && seq.bit_depth != VENUS_BITDEPTH_8) {
