@@ -72,6 +72,9 @@ static vm_offset_t gcc_base, qusb2_base, usb0_base;
 static vm_offset_t xhci_dma_va;
 static uint64_t xhci_dma_pa;
 static struct xhci_ctrl xhci_ctrl;
+static enum usb_iface_kind xhci_hid_kind;
+static uint8_t xhci_hid_last_report[8];
+static bool xhci_hid_have_report;
 static bool monitor_host, monitor_pd, usbnet_active;
 
 void hakios_usbhost_init(void);
@@ -119,12 +122,115 @@ usbhost_alloc_dma(void)
 	return true;
 }
 
+static const char *
+usb_iface_kind_name(enum usb_iface_kind kind)
+{
+	switch (kind) {
+	case USB_IFACE_HID_KEYBOARD: return "HID keyboard";
+	case USB_IFACE_HID_MOUSE:    return "HID mouse";
+	case USB_IFACE_MASS_STORAGE: return "Mass Storage";
+	case USB_IFACE_AUDIO:        return "Audio";
+	default:                     return "other";
+	}
+}
+
+static void
+usbhost_configure_device(const struct xhci_enum_result *res)
+{
+	struct usb_config_summary cfg;
+	uint8_t comp = 0;
+
+	if (!xhci_get_config_descriptor(&xhci_ctrl, res->slot_id, 0u, 2000u, &cfg, &comp)) {
+		hakios_say("usbhost: slot %u config descriptor failed (comp=%u)\n",
+		    (unsigned)res->slot_id, (unsigned)comp);
+		return;
+	}
+	hakios_say("usbhost: slot %u cfg=%u total=%u ifaces=%u\n",
+	    (unsigned)res->slot_id, (unsigned)cfg.config_value,
+	    (unsigned)cfg.total_length, (unsigned)cfg.iface_count);
+	for (uint8_t i = 0; i < cfg.iface_count; i++) {
+		const struct usb_interface_info *ifc = &cfg.ifaces[i];
+		hakios_say("usbhost: slot %u iface %u: %s (%02x/%02x/%02x) intr_in=0x%02x(%u,%u) bulk_in=0x%02x bulk_out=0x%02x\n",
+		    (unsigned)res->slot_id, (unsigned)ifc->iface_num,
+		    usb_iface_kind_name(ifc->kind),
+		    (unsigned)ifc->iface_class, (unsigned)ifc->iface_subclass,
+		    (unsigned)ifc->iface_protocol,
+		    (unsigned)(ifc->has_intr_in ? ifc->intr_in.ep_addr : 0u),
+		    (unsigned)(ifc->has_intr_in ? ifc->intr_in.max_packet : 0u),
+		    (unsigned)(ifc->has_intr_in ? ifc->intr_in.interval : 0u),
+		    (unsigned)(ifc->has_bulk_in ? ifc->bulk_in.ep_addr : 0u),
+		    (unsigned)(ifc->has_bulk_out ? ifc->bulk_out.ep_addr : 0u));
+	}
+
+	if (!xhci_control_no_data(&xhci_ctrl, res->slot_id,
+	    xhci_trb_set_configuration(cfg.config_value), 2000u, &comp)) {
+		hakios_say("usbhost: slot %u SET_CONFIGURATION(%u) failed (comp=%u)\n",
+		    (unsigned)res->slot_id, (unsigned)cfg.config_value, (unsigned)comp);
+		return;
+	}
+	hakios_say("usbhost: slot %u configured (cfg=%u)\n",
+	    (unsigned)res->slot_id, (unsigned)cfg.config_value);
+
+	int hid_idx = cfg.hid_kbd_index >= 0 ? cfg.hid_kbd_index : cfg.hid_mouse_index;
+	if (hid_idx >= 0 && !xhci_ctrl.intr_configured) {
+		const struct usb_interface_info *hid = &cfg.ifaces[hid_idx];
+		if (hid->has_intr_in) {
+			(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
+			    xhci_trb_hid_set_protocol(hid->iface_num, 0u), 2000u, &comp);
+			(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
+			    xhci_trb_hid_set_idle(hid->iface_num, 0u, 0u), 2000u, &comp);
+			if (xhci_configure_intr_in_ep(&xhci_ctrl, res->slot_id, res->port,
+			    res->speed, &hid->intr_in, 2000u, &comp)) {
+				xhci_hid_kind = hid->kind;
+				xhci_hid_have_report = false;
+				hakios_say("usbhost: slot %u %s intr_in ep=0x%02x dci=%u mps=%u interval=%u ready\n",
+				    (unsigned)res->slot_id, usb_iface_kind_name(hid->kind),
+				    (unsigned)hid->intr_in.ep_addr, (unsigned)xhci_ctrl.intr_dci,
+				    (unsigned)hid->intr_in.max_packet, (unsigned)hid->intr_in.interval);
+			} else {
+				hakios_say("usbhost: slot %u %s intr_in configure failed (comp=%u)\n",
+				    (unsigned)res->slot_id, usb_iface_kind_name(hid->kind),
+				    (unsigned)comp);
+			}
+		}
+	}
+}
+
+static void
+usbhost_poll_hid(void)
+{
+	if (!monitor_host || usbnet_active || !xhci_ctrl.running || !xhci_ctrl.intr_configured) {
+		return;
+	}
+	uint8_t report[8] = {0};
+	uint8_t comp = 0;
+	int n = xhci_poll_intr_in(&xhci_ctrl, report, sizeof(report), &comp);
+	if (n > 0) {
+		if (!xhci_hid_have_report || memcmp(report, xhci_hid_last_report, sizeof(report)) != 0) {
+			memcpy(xhci_hid_last_report, report, sizeof(report));
+			xhci_hid_have_report = true;
+			hakios_say("usbhost: %s report (%dB): %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			    usb_iface_kind_name(xhci_hid_kind), n,
+			    (unsigned)report[0], (unsigned)report[1], (unsigned)report[2],
+			    (unsigned)report[3], (unsigned)report[4], (unsigned)report[5],
+			    (unsigned)report[6], (unsigned)report[7]);
+		}
+	} else if (n < 0) {
+		hakios_say("usbhost: %s intr_in poll error (comp=%u)\n",
+		    usb_iface_kind_name(xhci_hid_kind), (unsigned)comp);
+		xhci_ctrl.intr_configured = false;
+		xhci_ctrl.intr_pending = false;
+	}
+}
+
 static void
 usbhost_probe_controller(void)
 {
 	if (!monitor_host || usbnet_active || gcc_base == 0 || qusb2_base == 0 || usb0_base == 0) {
 		return;
 	}
+	xhci_hid_kind = USB_IFACE_OTHER;
+	xhci_hid_have_report = false;
 	struct dwc3_mmio gcc_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &gcc_base };
 	struct dwc3_mmio qusb2_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &qusb2_base };
 	struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
@@ -185,6 +291,7 @@ usbhost_probe_controller(void)
 			    (unsigned)res.desc.idVendor, (unsigned)res.desc.idProduct,
 			    (unsigned)res.desc.bDeviceClass, (unsigned)res.desc.bDeviceSubClass,
 			    (unsigned)res.desc.bDeviceProtocol, (unsigned)res.desc.bMaxPacketSize0);
+			usbhost_configure_device(&res);
 		} else {
 			hakios_say("usbhost: port %u enumeration failed stage=%u slot=%u speed=%u comp=%u\n",
 			    (unsigned)res.port, (unsigned)res.stage, (unsigned)res.slot_id,
@@ -448,6 +555,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			if (xhci_ctrl.running) {
 				xhci_ctrl_stop(&xhci_ctrl, 200u);
 			}
+			xhci_hid_kind = USB_IFACE_OTHER;
+			xhci_hid_have_report = false;
 			xhci_probed = false;
 			last_state = -1;
 			last_frame.length = 0;
@@ -487,13 +596,19 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 			bool vbus_ready = usbhost_vbus_state(attachment, misc, sm) == USBHOST_VBUS_SAFE5 ||
 			    (have_cfg && (otg_cfg & DCDC_OTG_HW_ENABLE) != 0 && (misc & TYPEC_VBUS_PRESENT) != 0);
-			if (!usbnet_active && attachment == TYPEC_PARTNER_SINK && vbus_ready && !xhci_probed) {
-				usbhost_probe_controller();
-				xhci_probed = true;
+			if (!usbnet_active && attachment == TYPEC_PARTNER_SINK && vbus_ready) {
+				if (!xhci_probed) {
+					usbhost_probe_controller();
+					xhci_probed = true;
+				} else if (xhci_ctrl.running && xhci_ctrl.intr_configured) {
+					usbhost_poll_hid();
+				}
 			} else if (attachment != TYPEC_PARTNER_SINK) {
 				if (xhci_ctrl.running) {
 					xhci_ctrl_stop(&xhci_ctrl, 200u);
 				}
+				xhci_hid_kind = USB_IFACE_OTHER;
+				xhci_hid_have_report = false;
 				xhci_probed = false;
 			}
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
