@@ -14,7 +14,7 @@ HakiOS distributes no Apple software or proprietary device firmware. Everything 
   - Touch firmware: `novatek_nt36523_k82_fw01.bin` (passed via `TOUCH_FW`)
   - UEFI inputs under `firmware/nabu/uefi/` (see [UEFI Inputs](../../arch/arm64/boot/uefi/README.md))
   - GPU & DSP firmware under `firmware/nabu/fw/` (see [Darwin README](../../darwin/README.md))
-- **IPSW:** Automatically downloaded from Apple's CDN (`iPad12,1`, build `22G100` on branch `18.6.2`).
+- **IPSW:** Automatically downloaded from Apple's CDN (`iPad12,1`, build `24B119` on branch `27.2`).
 
 ---
 

@@ -49,7 +49,7 @@ Start here and follow the steps in order:
 
 ## Status Overview
 
-At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pad 5 (`nabu`)** — see [**`guide/English/status.md`**](guide/English/status.md) for full technical details and roadmap.
+At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 5 (`nabu`)** — see [**`guide/English/status.md`**](guide/English/status.md) for full technical details and roadmap.
 
 ✅ Works · ⚠️ Partial / WIP · ❌ Not Working / Unsupported
 
@@ -57,7 +57,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 |---|:-:|:-:|:-:|
 | **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
 | **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | Wireless / Reverse Charging |
-| **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Adreno 640 Metal, Screenshots, Auto-Rotation | True Tone / Night Shift | USB-C DP Alt Mode, AirPlay / Sidecar |
+| **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness Slider, Adreno 640 Metal, Screenshots, Auto-Rotation | Auto-Brightness, True Tone / Night Shift | USB-C DP Alt Mode, AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
 | **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume | Venus HW Decode/Encode, BT Audio (A2DP) | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
 | **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video | LED Flash / Torch | 4K / Slow-Mo / ProRAW, Face ID / Touch ID |
@@ -66,7 +66,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (73 features: 46 ✅ · 10 ⚠️ · 17 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (73 features: 45 ✅ · 11 ⚠️ · 17 ❌)</summary>
 
 <br>
 
@@ -100,7 +100,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 |---|:-:|---|
 | 11" 1600×2560 @ 120 Hz direct scanout | ✅ | Native 120 Hz DPU scanout & IOMFB VSync |
 | Brightness slider & smooth ramp | ✅ | Control Center / Settings backlight control |
-| Auto-brightness | ✅ | Ambient light sensor driven |
+| Auto-brightness | ⚠️ | Fix in progress, pending on-device verification |
 | Adreno 640 Metal GPU (`HakiosMetal`) | ✅ | RGBA16Float UBWC, 352 MiB pool, shader cache |
 | Native screenshots (Power + Vol Up) | ✅ | GPU-synced, saved to Photos |
 | Auto-rotation (0° / 90° / 180° / 270°) | ✅ | Full 4-way orientation switching |
@@ -166,7 +166,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 #### 9. iPadOS System, Apps & Services
 | Feature | Status | Notes |
 |---|:-:|---|
-| SpringBoard, Dock, Control Center, Spotlight | ✅ | Full iPadOS 18.6.2 shell |
+| SpringBoard, Dock, Control Center, Spotlight | ✅ | Full iPadOS 27.2 shell |
 | Multitasking (Split View, Slide Over, App Switcher) | ✅ | Native window multitasking |
 | Safari (WebGL / Metal, local Downloads) | ✅ | Hardware-accelerated, saves to Files |
 | Files.app | ✅ | Local storage, folders, file picker, Save to Files |
@@ -187,7 +187,7 @@ For full hardware notes and roadmap, see [**`guide/English/status.md`**](guide/E
 
 ## `18.6.2` vs `27.2`
 
-| | **`18.6.2`** *(current branch)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(default branch)* |
+| | **[`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2)** *(recommended)* | **`27.2`** *(current / default branch)* |
 |---|---|---|
 | **iPadOS Build** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
 | **UI & Visuals** | Classic iPadOS 18 UI (lighter GPU load) | Latest UI with Liquid Glass |

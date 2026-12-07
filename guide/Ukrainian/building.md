@@ -2,7 +2,7 @@
 
 [← Вирішення проблем](troubleshooting.md) · [Головна](README.md) · [Технічна документація →](../../Documentation/README.md)
 
-У цьому розділі описано, як зібрати **HakiOS (iPadOS 18.6.2)** локально на Linux, запакувати 2-в-1 TWRP ZIP та запустити тести перевірки на хості.
+У цьому розділі описано, як зібрати **HakiOS (iPadOS 27.2)** локально на Linux, запакувати 2-в-1 TWRP ZIP та запустити тести перевірки на хості.
 
 ---
 
@@ -15,7 +15,7 @@
    - **Theos** із Linux `cctools` та **iPhoneOS 16.5 SDK**
    - `ldid`, заголовки OpenSSL (`libssl-dev`), `meson`, `ninja`, `7z` (7-Zip 23+), `ipsw`, `zstd`
 3. **Пропрієтарні файли (не входять до Git):**
-   - **IPSW Apple:** офіційний `iPad12,1` (збірка `22G100`) завантажується автоматично з CDN Apple під час збірки.
+   - **IPSW Apple:** офіційний `iPad12,1` (збірка `24B119`) завантажується автоматично з CDN Apple під час збірки.
    - **Прошивка тачскріну** з вашого власного `nabu`: `novatek_nt36523_k82_fw01.bin` (шлях передається через змінну `TOUCH_FW`).
    - **UEFI-файли** у `firmware/nabu/uefi/` (див. [arch/arm64/boot/uefi/README.md](../../arch/arm64/boot/uefi/README.md)).
    - **Прошивки GPU та DSP** у `firmware/nabu/fw/` (див. [darwin/README.md](../../darwin/README.md)).

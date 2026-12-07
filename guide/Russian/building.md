@@ -25,7 +25,7 @@
 
 ## Единая сборка (`scripts/build-all.sh`)
 
-Скрипт `scripts/build-all.sh` автоматически скачивает официальный IPSW `iPad12,1` (`22G100` для ветки `18.6.2`) и собирает ядро XNU, системный образ APFS и загрузочный `boot.img`:
+Скрипт `scripts/build-all.sh` автоматически скачивает официальный IPSW `iPad12,1` (`24B119` для ветки `27.2`) и собирает ядро XNU, системный образ APFS и загрузочный `boot.img`:
 
 ```sh
 export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin

@@ -1,6 +1,6 @@
 [`⬅️ На главную`](README.md) &nbsp; [`📋 Требования`](important.md) &nbsp; [`🔄 Обновление`](update.md) &nbsp; [`🗑️ Удаление`](uninstall.md)
 
-# Установка iPadOS 18.6.2 на Xiaomi Pad 5
+# Установка iPadOS 27.2 на Xiaomi Pad 5
 
 Выберите один из трёх способов установки в зависимости от того, хотите ли вы сохранить Android, есть ли под рукой компьютер и установлено ли кастомное рекавери.
 
@@ -19,7 +19,7 @@
 | Файл | Назначение |
 |---|---|
 | `hakios-installer.apk` | Android-приложение для установки/обновления DSU и запуска HakiOS без ПК |
-| `system.img.zst` *(или `.part00` / `.part01`)* | Сжатый образ системы iPadOS 18.6.2 APFS (`zstd --ultra -22`) |
+| `system.img.zst` *(или `.part00` / `.part01`)* | Сжатый образ системы iPadOS 27.2 APFS (`zstd --ultra -22`) |
 | `boot.img` | Загрузочный образ (UEFI + ядро XNU + кэш шейдеров Metal + `venus=2`) |
 | `hakios-nabu-twrp.zip` | 2-в-1 архив для прошивки через TWRP / OrangeFox *(для Варианта B)* |
 | `hakios-restore-android-twrp.zip` | Архив возврата Android `boot` в один тап *(для Варианта B, Dual-Boot)* |

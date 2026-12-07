@@ -1,4 +1,4 @@
-# Покрокове встановлення iPadOS 18.6.2
+# Покрокове встановлення iPadOS 27.2
 
 [← Статус заліза](status.md) · [Головна](README.md) · [Оновлення →](update.md)
 
@@ -19,7 +19,7 @@
 | Файл | Призначення |
 |---|---|
 | `hakios-installer.apk` | Застосунок для Android: встановлює/оновлює DSU та запускає HakiOS без ПК |
-| `system.img.zst` *(або `.part00`, `.part01`, ...)* | Стиснутий образ системи iPadOS 18.6.2 APFS (`zstd --ultra -22`) |
+| `system.img.zst` *(або `.part00`, `.part01`, ...)* | Стиснутий образ системи iPadOS 27.2 APFS (`zstd --ultra -22`) |
 | `boot.img` | Завантажувальний образ (UEFI + ядро XNU + кеш шейдерів Metal + `venus=2`) |
 | `hakios-nabu-twrp.zip` | 2-в-1 інсталятор для TWRP / OrangeFox (`Vol+` Dual-Boot / `Vol-` Standalone) |
 | `hakios-restore-android-twrp.zip` | ZIP для відновлення Android `boot` в 1 дотик у TWRP (для Dual-Boot) |

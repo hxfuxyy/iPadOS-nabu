@@ -23,7 +23,7 @@ Download matching files from the [`latest` GitHub Release](https://github.com/hx
 
 | File | Needed For |
 |---|---|
-| `system.img.zst` *(or `.part00` / `.part01`)* | All methods — compressed iPadOS 18.6.2 APFS system image |
+| `system.img.zst` *(or `.part00` / `.part01`)* | All methods — compressed iPadOS 27.2 APFS system image |
 | `boot.img` | Option A & Option C — UEFI loader + XNU kernel + Metal shader cache + `venus=2` |
 | `hakios-installer.apk` | Option A (and preparing DSU for Option B Dual-Boot) |
 | `hakios-nabu-twrp.zip` | Option B — 2-in-1 TWRP / OrangeFox flasher |

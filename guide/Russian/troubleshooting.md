@@ -70,7 +70,7 @@ bash scripts/logs.sh --reboot
 
 Перед созданием тикета на **[GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose)** или отправкой сообщения в **[Telegram-чат](https://t.me/ipadosnabu)** приложите:
 
-1. Ветку и тег релиза (например, `18.6.2` / `latest`).
+1. Ветку и тег релиза (например, `27.2` / `latest`).
 2. Режим установки (Dual-Boot APK, TWRP `Vol+`, TWRP Standalone `Vol-`, или `fastboot boot`) и вашу прошивку Android.
 3. Пошаговое описание того, как воспроизвести проблему.
 4. Выдержку из лога `bash scripts/logs.sh --log` *(удалите личные данные и идентификаторы устройства; не прикладывайте проприетарные файлы)*.

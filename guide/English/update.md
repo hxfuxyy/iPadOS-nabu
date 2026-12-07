@@ -2,7 +2,7 @@
 
 [⬅️ Back to README](../../README.md) · [📥 Installation](install.md) · [🗑️ Uninstalling](uninstall.md)
 
-You can upgrade to a newer HakiOS `18.6.2` release **without losing your iPadOS apps, photos, tweaks, or settings**.
+You can upgrade to a newer HakiOS `27.2` release **without losing your iPadOS apps, photos, tweaks, or settings**.
 
 > [!IMPORTANT]
 > Always download and pair **`system.img`** and **`boot.img`** (or **`hakios-nabu-twrp.zip`**) from the **same** [GitHub Release](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest). Mismatched kernel and system images can fail to boot.

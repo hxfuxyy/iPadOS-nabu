@@ -14,14 +14,14 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 |---|:-:|:-:|:-:|---|
 | [🔁 Boot & Storage](#1-boot--storage) | 7 | 0 | 2 | UEFI, Dual-Boot DSU & Standalone, persistent HFS+, clean shutdown; no SEP/APFS or Apple OTA |
 | [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS, QC/DCP/CDP fast charge, 95 ms wake; S3 deep suspend WIP |
-| [🎆 Display & GPU](#3-display--gpu) | 6 | 1 | 2 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, auto-brightness & rotation; no DP Alt Mode / AirPlay |
+| [🎆 Display & GPU](#3-display--gpu) | 5 | 2 | 2 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal & rotation; auto-brightness & True Tone WIP; no DP Alt Mode / AirPlay |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID WIP; no stylus/pogo keyboard |
 | [🔊 Audio & Video](#5-audio--video) | 3 | 3 | 2 | Quad rotating stereo speakers, dual mics; Venus HW decode/encode & BT A2DP WIP; no USB-C audio |
 | [📷 Cameras](#6-cameras) | 3 | 1 | 2 | Rear 13 MP & front 8 MP photos + 1080p H.264 video; torch partial; no 4K/Slow-Mo or Face/Touch ID |
 | [🌐 Networking & Connectivity](#7-networking--connectivity) | 4 | 2 | 3 | 2.4/5 GHz Wi-Fi (incl. DFS/CSA), USB Ethernet; BT & USB OTG WIP; no WPA3/AirDrop/Cellular/GPS |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (73 features)** | **46** | **10** | **17** | |
+| **Total (73 features)** | **45** | **11** | **17** | |
 
 ---
 
@@ -62,7 +62,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 |---|:-:|---|
 | **11" 1600×2560 @ 120 Hz Direct Scanout** | ✅ | Native panel resolution and 120 Hz refresh via direct DPU scanout and IOMFB VSync |
 | **Brightness Slider & Smooth Ramp** | ✅ | Manual brightness control in Control Center and Settings with smooth backlight ramping |
-| **Auto-Brightness** | ✅ | Automatic display brightness driven by the ambient light sensor |
+| **Auto-Brightness** | ⚠️ | Fix in progress, pending on-device verification |
 | **Adreno 640 Metal GPU (`HakiosMetal`)** | ✅ | `-O2` Metal driver with RGBA16Float UBWC, 352 MiB buffer pool, and precompiled shader cache |
 | **Native Screenshots (Power + Vol Up)** | ✅ | GPU-synced native screen capture saved directly to Photos |
 | **Auto-Rotation (0° / 90° / 180° / 270°)** | ✅ | Full 4-way orientation switching with hardware-accelerated rotation |
@@ -146,7 +146,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 | Feature | Status | Details |
 |---|:-:|---|
-| **SpringBoard, Dock, Control Center & Spotlight** | ✅ | Full iPadOS 18.6.2 home screen, widgets, gestures, and system search |
+| **SpringBoard, Dock, Control Center & Spotlight** | ✅ | Full iPadOS 27.2 home screen, widgets, gestures, and system search |
 | **Multitasking (Split View, Slide Over, App Switcher)** | ✅ | Native side-by-side multitasking and app switching |
 | **Safari (WebGL / Metal, Local Downloads)** | ✅ | Hardware-accelerated web browsing, WebGL/Metal rendering, and Downloads saved to Files |
 | **Files.app** | ✅ | Local storage browsing, folder creation, document/file picker, and Save to Files |
