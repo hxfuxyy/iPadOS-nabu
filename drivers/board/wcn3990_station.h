@@ -61,7 +61,7 @@ static struct {
 	struct wcn3990_tx_counters stats;
 	uint16_t reply_status, aid, assoc_capability, tpc_frequency;
 	uint32_t descriptor, tx_status, assoc_status;
-	bool wpa_ready, eapol_wait;
+	bool wpa_ready, eapol_wait, peer_qos;
 	uint8_t rsn_ie[22];
 	unsigned rsn_ie_length, eapol_rx_len;
 	uint8_t eapol_rx[512];
@@ -100,6 +100,7 @@ static struct hakios_net_link wcn3990_net = {
 	.name = "WCN3990",
 	.unit = 0,
 	.wireless = true,
+	.poll_fast_us = 100,
 };
 
 static struct {
@@ -1506,6 +1507,7 @@ wcn3990_join_vdev_up(const struct hakios_sta_bss *bss)
 		return EINVAL;
 	}
 
+	wcn3990_auth.peer_qos = phy.qos;
 	wcn3990_auth.assoc_confirmed = false;
 	wcn3990_auth.assoc_wait = wcn3990_dma.peer_assoc_conf;
 	bool sent = wcn3990_wmi_command(WCN3990_WMI_PEER_ASSOC, command, length);
@@ -1533,6 +1535,7 @@ wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vde
 {
 	wcn3990_auth.wpa_ready = false;
 	wcn3990_auth.eapol_wait = false;
+	wcn3990_auth.peer_qos = false;
 	wcn3990_auth.eapol_rx_len = 0;
 	if (vdev_up) {
 		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
@@ -2267,25 +2270,37 @@ wcn3990_station_tx(mbuf_t packet, size_t length)
 	bool sent = false;
 	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED &&
-	    wcn3990_station_poll() && !wcn3990_dma.data_tx_pending && !wcn3990_switch.quiet &&
+	    wcn3990_station_poll() && !wcn3990_switch.quiet &&
 	    (wcn3990_switch.frequency == 0 || now_us() < wcn3990_switch.deadline)) {
-		vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
-		uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
-		unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
-		vm_offset_t fragment = wcn3990_dma.memory + offset;
-		uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
-		if (mbuf_copydata(packet, 0, length, (void *)payload) == 0) {
-			unsigned size = wcn3990_htt_data_command(command, id, WCN3990_SCAN_VDEV,
-			    WCN3990_IOVA + offset, (const void *)payload, (unsigned)length);
-			if (size != 0) {
-				wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
-				FlushPoC_DcacheRegion(payload, length);
-				FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
-				settle();
-				sent = wcn3990_htt_send(command, size);
-				if (sent) {
-					wcn3990_dma.data_tx_id = id;
-					wcn3990_dma.data_tx_pending = true;
+		if (wcn3990_dma.data_tx_pending) {
+			uint64_t wait_until = now_us() + 2000;
+			while (wcn3990_dma.data_tx_pending && now_us() < wait_until && wcn3990_station_poll()) {
+				if (wcn3990_dma.data_tx_pending) {
+					sleep_us(25);
+				}
+			}
+		}
+		if (!wcn3990_dma.data_tx_pending) {
+			vm_offset_t payload = wcn3990_dma.memory + WCN3990_DATA_DMA;
+			uint16_t id = (wcn3990_dma.data_tx_id + 1) % WCN3990_WMI_MSDUS;
+			unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
+			vm_offset_t fragment = wcn3990_dma.memory + offset;
+			uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
+			if (mbuf_copydata(packet, 0, length, (void *)payload) == 0) {
+				uint8_t tid = wcn3990_auth.peer_qos && !(((const uint8_t *)payload)[0] & 1u) ?
+				    WCN3990_HTT_TX_TID_QOS_BE : WCN3990_HTT_TX_TID_NON_QOS;
+				unsigned size = wcn3990_htt_data_command_tid(command, id, WCN3990_SCAN_VDEV,
+				    WCN3990_IOVA + offset, (const void *)payload, (unsigned)length, tid);
+				if (size != 0) {
+					wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + WCN3990_DATA_DMA, (uint16_t)length);
+					FlushPoC_DcacheRegion(payload, length);
+					FlushPoC_DcacheRegion(fragment, WCN3990_HTT_FRAG_DESC_SIZE);
+					settle();
+					sent = wcn3990_htt_send(command, size);
+					if (sent) {
+						wcn3990_dma.data_tx_id = id;
+						wcn3990_dma.data_tx_pending = true;
+					}
 				}
 			}
 		}
