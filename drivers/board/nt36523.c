@@ -477,6 +477,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
         if (hakios_display_dark()) {
             nt_release();
             hakios_display_wait_wake();
+            gpio_latch_falling(WIRED->interrupt);
         }
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
             nt36523_sleep_us(nt_poll_interval_us());
