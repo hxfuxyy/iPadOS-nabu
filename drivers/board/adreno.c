@@ -3670,7 +3670,7 @@ static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
-#define GPU_DCVS_IDLE_MS        3000
+#define GPU_DCVS_IDLE_MS        15000
 
 static uint32_t gpu_recoveries;
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */
@@ -4166,7 +4166,8 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	if (room < wanted) {
 		return 0;
 	}
-	if (gpu_dcvs_boost_needed) {
+	bool rearm = gpu_dcvs_boost_needed;
+	if (rearm) {
 		gpu_dcvs_vote(core_level);
 		gpu_dcvs_boost_needed = false;
 	}
@@ -4205,7 +4206,7 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 		gpu_doorbell[slot].ticks = A640 ? rd(gpu.base + GPU_WORD(CP_ALWAYS_ON_COUNTER)) : 0;
 	}
 	ring_send();
-	if (gpu_dcvs) {
+	if (gpu_dcvs && rearm) {
 		HakiosGPUArmIdle(gpu_dcvs_deadline);
 	}
 	return gpu_fence;

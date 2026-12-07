@@ -443,7 +443,7 @@ llcc_quiesce(void)
 #define PARK_BUSY               96
 #define PARK_BUSY_TIMES         5
 #define PARK_BUSY_UI_TIMES      120
-#define PARK_UI_MS              500
+#define PARK_UI_MS              1000
 #define PARK_CALM               60
 #define PARK_CALM_TIMES         4
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
@@ -486,7 +486,7 @@ static bool park_wanted;
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
 #define GOV_HEADROOM_PCT        140
-#define GOV_UP_BUSY             50
+#define GOV_UP_BUSY             35
 #define GOV_DOWN_LOOKS          30
 #define GOV_ROWS                40
 static struct gov_group {
