@@ -340,7 +340,14 @@ test_v4_buffer_config(void)
 		assert(set.words[3] == plan.buffer[i].type && set.words[4] == plan.buffer[i].size);
 		assert(set.words[5] == 0 && set.words[6] == plan.buffer[i].size && set.words[7] == 1);
 		assert(set.words[8] == plan.buffer[i].iova);
+
+		const struct venus_hfi_release_buffer rel = venus_release_buffer(2, &plan.buffer[i]);
+		assert(rel.words[0] == 36 && rel.words[1] == VENUS_SESSION_RELEASE_BUFFERS && rel.words[2] == 2);
+		assert(rel.words[3] == plan.buffer[i].type && rel.words[4] == plan.buffer[i].size);
+		assert(rel.words[5] == 0 && rel.words[6] == 1 && rel.words[7] == 1);
+		assert(rel.words[8] == plan.buffer[i].iova);
 	}
+	assert(VENUS_SESSION_RELEASE_BUFFERS == 0x21100b && VENUS_RELEASE_BUFFERS_DONE == 0x22100b);
 
 	uint32_t reply_1080p_v4[] = {
 		212, 0x221009, 1, 1, 0x202001,

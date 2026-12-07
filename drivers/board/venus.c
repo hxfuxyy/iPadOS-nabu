@@ -83,9 +83,9 @@ struct venus_gate {
 };
 
 static const struct venus_gate venus_gates[] = {
-	{ 0xb004, 0, 1, 0, 0, true },
-	{ 0xb040, 0, 1, 0, 0, true },
-	{ 0x984, 0, 1, 0, 0, false },
+	{ 0xb004, 0, 1, 1u << 31, 0, true },
+	{ 0xb040, 0, 1, 1u << 31, 0, true },
+	{ 0x984, 0, 1, 1u << 31, 0, false },
 	{ 0x814, 1, 0, 1u << 31, 1u << 31, false },
 	{ 0x874, 3, 0, 1u << 31, 1u << 31, false },
 	{ 0x8f4, 0, 1, 1u << 31, 0, false },
@@ -372,21 +372,20 @@ static bool
 venus_boot(struct venus *v, const struct venus_firmware *fw)
 {
 	vm_offset_t md = 0;
-	if (kmem_alloc(kernel_map, &md, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
-	    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+	if (kmem_alloc_contig(kernel_map, &md, PAGE_SIZE, PAGE_MASK, UINT32_MAX >> PAGE_SHIFT, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		hakios_say("venus: PAS metadata allocation failed\n");
 		return false;
 	}
 	v->metadata = md;
 	uint64_t metadata_pa = kvtophys(md);
-	if (!metadata_pa) {
-		hakios_say("venus: no physical address for PAS metadata\n");
+	if (!metadata_pa || metadata_pa > (1ull << 32) - PAGE_SIZE) {
+		hakios_say("venus: no valid below-4-GiB physical address for PAS metadata\n");
 		return false;
 	}
 	memcpy((void *)md, fw->header, fw->header_size);
 	hakios_cache_flush(md, md + PAGE_SIZE);
 
-	v->pas_attempted = true;
 	bool ok = venus_scm("INIT_IMAGE", SCM_PAS_INIT_IMAGE, SCM_VALUE_AND_BUFFER, PAS_VENUS, metadata_pa, 0) &&
 	    venus_scm("MEM_SETUP", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, FW_BASE, FW_SIZE);
 	if (ok) {
@@ -407,6 +406,7 @@ venus_boot(struct venus *v, const struct venus_firmware *fw)
 			}
 			hakios_barrier();
 			ml_io_unmap(image, FW_SIZE);
+			v->pas_attempted = true;
 			ok = venus_scm("AUTH_AND_RESET", SCM_PAS_AUTH_AND_RESET, SCM_ONE_VALUE, PAS_VENUS, 0, 0);
 		}
 	}
@@ -659,6 +659,7 @@ venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
 		const struct venus_decode_buffer *b = &plan->buffer[i];
 		if (!venus_map_buffer(v, leaf, b->iova, b->size) ||
 		    (b->extra_size && !venus_map_buffer(v, leaf, b->extra_iova, b->extra_size))) {
+			venus_unmap_payload(v);
 			return false;
 		}
 	}
@@ -667,6 +668,7 @@ venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
 		uint64_t pa = kvtophys(leaf_va + i * VENUS_SMMU_PAGE);
 		if (!pa || (pa & (VENUS_SMMU_PAGE - 1)) || pa >= (1ull << 36)) {
 			hakios_say("venus: bad payload page table PA %#llx\n", (unsigned long long)pa);
+			venus_unmap_payload(v);
 			return false;
 		}
 		middle[first + i] = pa | 3;
@@ -678,6 +680,7 @@ venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
 	lck_mtx_unlock(&hakios_smmu_lock);
 	if (!ok) {
 		hakios_say("venus: payload DMA TLB sync timed out\n");
+		venus_unmap_payload(v);
 	}
 	return ok;
 }
@@ -1222,6 +1225,9 @@ venus_restore_gates(struct venus *v, unsigned keep)
 		vm_offset_t reg = (gate->gcc ? v->gcc : v->cc) + gate->offset;
 		uint32_t mask = gate->set | gate->clear;
 		venus_write(reg, (rd(reg) & ~mask) | (v->power_old[i] & mask));
+		if ((gate->clear & 1) && (v->power_old[i] & 1) && gate->status_mask) {
+			(void)venus_poll(reg, gate->status_mask, 0);
+		}
 	}
 }
 
@@ -1379,6 +1385,16 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 		kfree_data(required, sizeof(*required));
 		return false;
 	}
+	unsigned first_internal = s->plan.counts[VENUS_BUFFER_INPUT] + s->plan.counts[VENUS_BUFFER_OUTPUT] +
+	    s->plan.counts[VENUS_BUFFER_OUTPUT2];
+	for (unsigned i = first_internal; i < s->plan.count; i++) {
+		const struct venus_hfi_release_buffer rel = venus_release_buffer(s->session_id, &s->plan.buffer[i]);
+		if (!venus_send(&s->hw, rel.words) ||
+		    venus_receive(&s->hw, VENUS_RELEASE_BUFFERS_DONE, s->session_id, s->packet) < 4 || s->packet[3]) {
+			kfree_data(required, sizeof(*required));
+			return false;
+		}
+	}
 	venus_unmap_payload(&s->hw);
 	if (!venus_map_payload(&s->hw, required)) {
 		kfree_data(required, sizeof(*required));
@@ -1401,7 +1417,7 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 static int
 venus_stream_pump(struct venus_stream_session *s)
 {
-	for (;;) {
+	for (unsigned iter = 0; iter < 256; iter++) {
 		int n = venus_read_message(&s->hw, s->packet);
 		if (n < 0) {
 			s->faulted = true;
@@ -1488,6 +1504,8 @@ venus_stream_pump(struct venus_stream_session *s)
 			break;
 		}
 	}
+	(void)venus_queue_output_buffers(s);
+	return 0;
 }
 
 static void
