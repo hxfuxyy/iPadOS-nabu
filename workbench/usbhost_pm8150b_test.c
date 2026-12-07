@@ -954,6 +954,333 @@ test_xhci_trbs_and_rings(void)
 	assert(ev_ring.index == 1 && ev_ring.cycle == 0u);
 }
 
+struct xhci_full_mock {
+	uint32_t cap0;
+	uint32_t hcsparams1;
+	uint32_t hccparams1;
+	uint32_t dboff;
+	uint32_t rtsoff;
+	uint32_t usbcmd;
+	uint32_t usbsts;
+	uint32_t pagesize;
+	uint32_t config;
+	uint64_t dcbaap;
+	uint64_t crcr;
+	uint32_t erstsz;
+	uint64_t erstba;
+	uint64_t erdp;
+	uint32_t iman;
+	uint32_t portsc[2];
+	uint8_t port_reset_speed[2];
+	unsigned port_reset_polls[2];
+	bool port_reset_fail[2];
+	uint8_t *dma_va;
+	uint64_t dma_pa;
+	uint32_t cmd_idx;
+	uint32_t ev_idx;
+	uint8_t ev_cycle;
+	uint32_t ep0_idx;
+	bool saw_erstsz;
+	bool saw_erdp_before_erstba;
+	bool saw_ped_written;
+	bool fail_enable_slot;
+	bool bad_descriptor;
+	unsigned writes;
+	unsigned cache_clean_calls;
+	unsigned cache_inv_calls;
+};
+
+static void *
+mock_pa_to_va(struct xhci_full_mock *m, uint64_t pa)
+{
+	assert(pa >= m->dma_pa && pa < m->dma_pa + XHCI_DMA_POOL_SIZE);
+	return m->dma_va + (pa - m->dma_pa);
+}
+
+static void
+mock_push_event(struct xhci_full_mock *m, uint64_t param, uint32_t status, uint32_t control)
+{
+	struct xhci_erst_entry *erst = mock_pa_to_va(m, m->erstba);
+	struct xhci_trb *ev_trbs = mock_pa_to_va(m, erst[0].base);
+	ev_trbs[m->ev_idx] = (struct xhci_trb){
+		.param = param,
+		.status = status,
+		.control = (control & ~XHCI_TRB_CYCLE) | (m->ev_cycle & 1u),
+	};
+	m->ev_idx++;
+	if (m->ev_idx == erst[0].size) {
+		m->ev_idx = 0;
+		m->ev_cycle ^= 1u;
+	}
+}
+
+static uint32_t
+mock_full_read(void *ctx, uint32_t offset)
+{
+	struct xhci_full_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	if (offset == XHCI_CAP_CAPLENGTH) return m->cap0;
+	if (offset == XHCI_CAP_HCSPARAMS1) return m->hcsparams1;
+	if (offset == XHCI_CAP_HCCPARAMS1) return m->hccparams1;
+	if (offset == XHCI_CAP_DBOFF) return m->dboff;
+	if (offset == XHCI_CAP_RTSOFF) return m->rtsoff;
+	if (offset == op + XHCI_OP_USBCMD) return m->usbcmd;
+	if (offset == op + XHCI_OP_USBSTS) return m->usbsts;
+	if (offset == op + XHCI_OP_PAGESIZE) return m->pagesize;
+	for (uint8_t p = 0; p < 2u; p++) {
+		if (offset == op + XHCI_OP_PORTSC(p)) {
+			if ((m->portsc[p] & XHCI_PORTSC_PR) != 0 && !m->port_reset_fail[p]) {
+				if (m->port_reset_polls[p] > 0) {
+					m->port_reset_polls[p]--;
+				} else {
+					m->portsc[p] &= ~XHCI_PORTSC_PR;
+					m->portsc[p] |= XHCI_PORTSC_PED | XHCI_PORTSC_PRC |
+					    ((uint32_t)m->port_reset_speed[p] << XHCI_PORTSC_SPEED_SHIFT);
+				}
+			}
+			return m->portsc[p];
+		}
+	}
+	assert(0);
+	return 0;
+}
+
+static void
+mock_full_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct xhci_full_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	uint32_t ir0 = (m->rtsoff & XHCI_RTSOFF_MASK) + XHCI_IR_BASE(0u);
+	uint32_t dboff = m->dboff & XHCI_DBOFF_MASK;
+	m->writes++;
+
+	if (offset == op + XHCI_OP_USBCMD) {
+		m->usbcmd = value;
+		if ((value & XHCI_CMD_RUN) != 0) {
+			m->usbsts &= ~XHCI_STS_HCH;
+		} else {
+			m->usbsts |= XHCI_STS_HCH;
+		}
+		if ((value & XHCI_CMD_HCRST) != 0) {
+			m->usbcmd &= ~XHCI_CMD_HCRST;
+			m->usbsts = XHCI_STS_HCH;
+		}
+		return;
+	}
+	if (offset == op + XHCI_OP_CONFIG) { m->config = value; return; }
+	if (offset == op + XHCI_OP_DCBAAP_LO) { m->dcbaap = (m->dcbaap & ~0xffffffffULL) | value; return; }
+	if (offset == op + XHCI_OP_DCBAAP_HI) { m->dcbaap = (m->dcbaap & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == op + XHCI_OP_CRCR_LO) { m->crcr = (m->crcr & ~0xffffffffULL) | value; return; }
+	if (offset == op + XHCI_OP_CRCR_HI) { m->crcr = (m->crcr & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_ERSTSZ) { m->erstsz = value; m->saw_erstsz = true; return; }
+	if (offset == ir0 + XHCI_IR_ERDP_LO) { m->erdp = (m->erdp & ~0xffffffffULL) | (value & ~0xfu); return; }
+	if (offset == ir0 + XHCI_IR_ERDP_HI) { m->erdp = (m->erdp & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_ERSTBA_LO) {
+		if (m->saw_erstsz && m->erdp != 0) {
+			m->saw_erdp_before_erstba = true;
+		}
+		m->erstba = (m->erstba & ~0xffffffffULL) | value;
+		return;
+	}
+	if (offset == ir0 + XHCI_IR_ERSTBA_HI) { m->erstba = (m->erstba & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_IMAN) { m->iman = value; return; }
+
+	for (uint8_t p = 0; p < 2u; p++) {
+		if (offset == op + XHCI_OP_PORTSC(p)) {
+			if ((value & XHCI_PORTSC_PED) != 0) {
+				m->saw_ped_written = true;
+			}
+			m->portsc[p] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
+			if ((value & XHCI_PORTSC_PP) != 0) {
+				m->portsc[p] |= XHCI_PORTSC_PP;
+			}
+			if ((value & XHCI_PORTSC_PR) != 0) {
+				m->portsc[p] |= XHCI_PORTSC_PR;
+				m->portsc[p] &= ~XHCI_PORTSC_PED;
+			}
+			return;
+		}
+	}
+
+	if (offset == XHCI_DB_OFFSET(dboff, 0u)) {
+		assert(value == 0u);
+		struct xhci_trb *cmd_trbs = mock_pa_to_va(m, m->crcr & ~0x3fULL);
+		struct xhci_trb trb = cmd_trbs[m->cmd_idx++];
+		uint32_t type = xhci_trb_type(&trb);
+		if (type == XHCI_TRB_TYPE_ENABLE_SLOT) {
+			mock_push_event(m, 0x01000000ULL,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_PORT_STATUS_CHG << XHCI_TRB_TYPE_SHIFT));
+			uint8_t comp = m->fail_enable_slot ? 9u : XHCI_TRB_COMP_SUCCESS;
+			uint8_t slot = m->fail_enable_slot ? 0u : 1u;
+			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
+			    ((uint32_t)comp << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		if (type == XHCI_TRB_TYPE_ADDRESS_DEVICE) {
+			uint8_t slot = xhci_trb_slot_id(&trb);
+			assert(slot == 1u);
+			struct xhci_dcbaa *dcbaa = mock_pa_to_va(m, m->dcbaap);
+			assert(dcbaa->entries[slot] == m->dma_pa + XHCI_DMA_DEV_CTX_OFF);
+			uint32_t csz = xhci_context_size(m->hccparams1);
+			uint8_t *ictx = mock_pa_to_va(m, trb.param);
+			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
+			uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * csz);
+			uint32_t *ep0 = (uint32_t *)(void *)(ictx + 2u * csz);
+			assert(icc[0] == 0u && icc[1] == 3u);
+			assert(((sctx[0] >> 27) & 0x1fu) == 1u);
+			assert(((sctx[1] >> 16) & 0xffu) == 1u);
+			assert(((ep0[1] >> 3) & 7u) == XHCI_EP_TYPE_CONTROL);
+			assert(((uint64_t)ep0[3] << 32 | (ep0[2] & ~0xfu)) == m->dma_pa + XHCI_DMA_EP0_RING_OFF);
+			assert((ep0[2] & 1u) == 1u);
+			m->ep0_idx = 0;
+			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		assert(0);
+	}
+
+	if (offset == XHCI_DB_OFFSET(dboff, 1u)) {
+		assert(value == XHCI_EP0_DCI);
+		struct xhci_trb *ep0_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
+		struct xhci_trb setup = ep0_trbs[m->ep0_idx++];
+		struct xhci_trb data = ep0_trbs[m->ep0_idx++];
+		struct xhci_trb status = ep0_trbs[m->ep0_idx++];
+		assert(xhci_trb_type(&setup) == XHCI_TRB_TYPE_SETUP_STAGE);
+		assert(xhci_trb_type(&data) == XHCI_TRB_TYPE_DATA_STAGE && (data.control & XHCI_TRB_DIR_IN) != 0);
+		assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE && (status.control & XHCI_TRB_IOC) != 0);
+		uint8_t *buf = mock_pa_to_va(m, data.param);
+		if (m->bad_descriptor) {
+			buf[0] = 4u;
+			buf[1] = 0xffu;
+		} else {
+			static const uint8_t dev_desc[18] = {
+				18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64,
+				0x6d, 0x04, 0x2b, 0xc5, 0x01, 0x12, 1, 2, 0, 1,
+			};
+			memcpy(buf, dev_desc, sizeof(dev_desc));
+		}
+		mock_push_event(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
+		    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+		    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+		    (1u << XHCI_TRB_SLOT_SHIFT));
+		return;
+	}
+	assert(0);
+}
+
+static void
+mock_cache_sync(void *ctx, uintptr_t va, size_t len, bool to_device)
+{
+	struct xhci_full_mock *m = ctx;
+	assert(va >= (uintptr_t)m->dma_va && va + len <= (uintptr_t)m->dma_va + XHCI_DMA_POOL_SIZE);
+	if (to_device) {
+		m->cache_clean_calls++;
+	} else {
+		m->cache_inv_calls++;
+	}
+}
+
+static void
+test_xhci_enumeration(void)
+{
+	assert(xhci_context_size(0u) == 32u);
+	assert(xhci_context_size(XHCI_HCC_CSZ) == 64u);
+	assert(xhci_ep0_max_packet_size(XHCI_SPEED_LOW) == 8u);
+	assert(xhci_ep0_max_packet_size(XHCI_SPEED_FULL) == 8u);
+	assert(xhci_ep0_max_packet_size(XHCI_SPEED_HIGH) == 64u);
+	assert(xhci_ep0_max_packet_size(XHCI_SPEED_SUPER) == 512u);
+	assert(xhci_ep0_max_packet_size(0u) == 0u);
+
+	uint8_t ctx_buf[33 * 64];
+	assert(!xhci_build_address_device_input_ctx(ctx_buf, 16u, 1u, XHCI_SPEED_HIGH, 0x80001000ULL));
+	assert(!xhci_build_address_device_input_ctx(ctx_buf, 32u, 0u, XHCI_SPEED_HIGH, 0x80001000ULL));
+	assert(!xhci_build_address_device_input_ctx(ctx_buf, 32u, 1u, 0u, 0x80001000ULL));
+	assert(xhci_build_address_device_input_ctx(ctx_buf, 32u, 2u, XHCI_SPEED_SUPER, 0x100001000ULL));
+	uint32_t *s32 = (uint32_t *)(void *)(ctx_buf + 32u);
+	uint32_t *e32 = (uint32_t *)(void *)(ctx_buf + 64u);
+	assert(((s32[0] >> 20) & 0xfu) == XHCI_SPEED_SUPER && ((s32[1] >> 16) & 0xffu) == 2u);
+	assert(((e32[1] >> 16) & 0xffffu) == 512u && e32[2] == 0x00001001u && e32[3] == 1u && e32[4] == 8u);
+
+	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
+	struct xhci_full_mock m = {
+		.cap0 = (0x0110u << 16) | 0x20u,
+		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
+		.hccparams1 = 0x0220f065u,
+		.dboff = 0x00000483u,
+		.rtsoff = 0x0000045fu,
+		.usbcmd = 0,
+		.usbsts = XHCI_STS_HCH,
+		.pagesize = 1u,
+		.portsc = { XHCI_PORTSC_CCS | XHCI_PORTSC_PP | XHCI_PORTSC_CSC, XHCI_PORTSC_PP },
+		.port_reset_speed = { XHCI_SPEED_HIGH, 0 },
+		.port_reset_polls = { 2, 0 },
+		.dma_va = dma_pool,
+		.dma_pa = 0x90000000ULL,
+		.ev_cycle = 1u,
+	};
+	struct dwc3_mmio io = { .read32 = mock_full_read, .write32 = mock_full_write, .ctx = &m };
+
+	struct xhci_probe_info info;
+	assert(xhci_reset_and_probe(&io, false, 16u, &info));
+	assert(info.dboff == 0x480u && info.rtsoff == 0x440u);
+
+	struct xhci_ctrl ctrl;
+	assert(!xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa + 4u, XHCI_DMA_POOL_SIZE, NULL, NULL));
+	assert(!xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, 1024u, NULL, NULL));
+	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE,
+	    mock_cache_sync, &m));
+	assert(ctrl.ctx_size == 64u && ctrl.max_slots_en == 32u);
+
+	unsigned before_writes = m.writes;
+	assert(!xhci_ctrl_start(&ctrl, true, 16u));
+	assert(m.writes == before_writes && !ctrl.running);
+
+	assert(xhci_ctrl_start(&ctrl, false, 16u));
+	assert(ctrl.running && m.config == 32u && m.erstsz == 1u);
+	assert(m.dcbaap == m.dma_pa + XHCI_DMA_DCBAA_OFF);
+	assert(m.crcr == ((m.dma_pa + XHCI_DMA_CMD_RING_OFF) | XHCI_CRCR_RCS));
+	assert(m.erstba == m.dma_pa + XHCI_DMA_ERST_OFF);
+	assert(m.saw_erdp_before_erstba);
+
+	struct xhci_enum_result res;
+	assert(!xhci_enumerate_port(&ctrl, 1u, 16u, &res));
+	assert(res.stage == XHCI_ENUM_NO_DEVICE && res.port == 2u);
+
+	assert(xhci_enumerate_port(&ctrl, 0u, 16u, &res));
+	assert(!m.saw_ped_written);
+	assert(res.stage == XHCI_ENUM_OK && res.port == 1u && res.slot_id == 1u);
+	assert(res.speed == XHCI_SPEED_HIGH && res.comp_code == XHCI_TRB_COMP_SUCCESS);
+	assert(res.desc.bLength == 18u && res.desc.bDescriptorType == USB_DESC_TYPE_DEVICE);
+	assert(res.desc.bcdUSB == 0x0200u && res.desc.idVendor == 0x046du && res.desc.idProduct == 0xc52bu);
+	assert(res.desc.bMaxPacketSize0 == 64u && res.desc.bNumConfigurations == 1u);
+	assert(m.cache_clean_calls > 0 && m.cache_inv_calls > 0);
+	assert((m.portsc[0] & (XHCI_PORTSC_PRC | XHCI_PORTSC_CSC)) == 0);
+
+	m.bad_descriptor = true;
+	assert(!xhci_enumerate_port(&ctrl, 0u, 16u, &res));
+	assert(res.stage == XHCI_ENUM_BAD_DESCRIPTOR);
+	m.bad_descriptor = false;
+
+	m.fail_enable_slot = true;
+	assert(!xhci_enumerate_port(&ctrl, 0u, 16u, &res));
+	assert(res.stage == XHCI_ENUM_ENABLE_SLOT_FAILED && res.comp_code == 9u);
+	m.fail_enable_slot = false;
+
+	m.port_reset_fail[0] = true;
+	assert(!xhci_enumerate_port(&ctrl, 0u, 4u, &res));
+	assert(res.stage == XHCI_ENUM_RESET_FAILED);
+	m.port_reset_fail[0] = false;
+
+	assert(xhci_ctrl_stop(&ctrl, 16u));
+	assert(!ctrl.running && (m.usbsts & XHCI_STS_HCH) != 0);
+}
+
 int
 main(void)
 {
@@ -968,6 +1295,7 @@ main(void)
 	test_dwc3_xhci();
 	test_gcc_and_qusb2();
 	test_xhci_trbs_and_rings();
+	test_xhci_enumeration();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

@@ -2,11 +2,15 @@
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
 #include <sys/systm.h>
+#include <vm/vm_kern.h>
+#include <vm/vm_kern_xnu.h>
 
 #include "board.h"
+#include "cache.h"
 #include "dwc3_sm8150.h"
 #include "kernel.h"
 #include "log.h"
@@ -65,6 +69,9 @@ static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static vm_offset_t chgr_observer, usbin_observer;
 static vm_offset_t gcc_base, qusb2_base, usb0_base;
+static vm_offset_t xhci_dma_va;
+static uint64_t xhci_dma_pa;
+static struct xhci_ctrl xhci_ctrl;
 static bool monitor_host, monitor_pd, usbnet_active;
 
 void hakios_usbhost_init(void);
@@ -79,6 +86,37 @@ static void
 mmio_write32(void *ctx, uint32_t offset, uint32_t value)
 {
 	wr(*(vm_offset_t *)ctx + offset, value);
+}
+
+static void
+usbhost_cache_sync(void *ctx __unused, uintptr_t va, size_t len, bool to_device)
+{
+	if (to_device) {
+		hakios_cache_clean(va, va + len);
+	} else {
+		hakios_cache_invalidate(va, va + len);
+	}
+}
+
+static bool
+usbhost_alloc_dma(void)
+{
+	if (xhci_dma_va != 0 && xhci_dma_pa != 0) {
+		return true;
+	}
+	vm_size_t size = round_page(XHCI_DMA_POOL_SIZE);
+	vm_offset_t mem = 0;
+	if (kmem_alloc_contig(kernel_map, &mem, size, PAGE_MASK, 0, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		return false;
+	}
+	uint64_t pa = kvtophys(mem);
+	if (pa == 0 || (pa & 0x3fu) != 0) {
+		return false;
+	}
+	xhci_dma_va = mem;
+	xhci_dma_pa = pa;
+	return true;
 }
 
 static void
@@ -112,16 +150,46 @@ usbhost_probe_controller(void)
 		hakios_say("usbhost: xHCI reset/probe failed\n");
 		return;
 	}
-	hakios_say("usbhost: xHCI v%x.%02x slots=%u ports=%u intrs=%u dboff=0x%x rtsoff=0x%x sts=0x%08x\n",
+	hakios_say("usbhost: xHCI v%x.%02x slots=%u ports=%u intrs=%u csz=%u dboff=0x%x rtsoff=0x%x sts=0x%08x\n",
 	    (unsigned)(info.hciversion >> 8), (unsigned)(info.hciversion & 0xffu),
 	    (unsigned)info.max_slots, (unsigned)info.max_ports, (unsigned)info.max_intrs,
+	    (unsigned)xhci_context_size(info.hccparams1),
 	    info.dboff, info.rtsoff, info.usbsts);
+
+	if (!usbhost_alloc_dma()) {
+		hakios_say("usbhost: xHCI DMA pool allocation failed\n");
+		return;
+	}
+	if (!xhci_ctrl_init(&xhci_ctrl, &usb0_io, &info, (void *)xhci_dma_va, xhci_dma_pa,
+	    XHCI_DMA_POOL_SIZE, usbhost_cache_sync, NULL) ||
+	    !xhci_ctrl_start(&xhci_ctrl, usbnet_active, 200u)) {
+		hakios_say("usbhost: xHCI controller start failed\n");
+		return;
+	}
+	hakios_say("usbhost: xHCI running (dma_pa=0x%llx max_slots=%u)\n",
+	    (unsigned long long)xhci_dma_pa, (unsigned)xhci_ctrl.max_slots_en);
+
 	for (uint8_t p = 0; p < info.max_ports; p++) {
 		uint32_t portsc = mmio_read32(&usb0_base, info.caplength + XHCI_OP_PORTSC(p));
 		struct xhci_port_status st = xhci_decode_portsc(portsc);
 		hakios_say("usbhost: xHCI port %u: raw=0x%08x ccs=%u ped=%u pp=%u speed=%u pls=%u\n",
 		    (unsigned)(p + 1u), portsc, (unsigned)st.connected, (unsigned)st.enabled,
 		    (unsigned)st.powered, (unsigned)st.speed, (unsigned)st.link_state);
+		if (!st.connected) {
+			continue;
+		}
+		struct xhci_enum_result res;
+		if (xhci_enumerate_port(&xhci_ctrl, p, 2000u, &res)) {
+			hakios_say("usbhost: port %u enumerated: slot=%u speed=%u vid=0x%04x pid=0x%04x class=%02x/%02x/%02x mps0=%u\n",
+			    (unsigned)res.port, (unsigned)res.slot_id, (unsigned)res.speed,
+			    (unsigned)res.desc.idVendor, (unsigned)res.desc.idProduct,
+			    (unsigned)res.desc.bDeviceClass, (unsigned)res.desc.bDeviceSubClass,
+			    (unsigned)res.desc.bDeviceProtocol, (unsigned)res.desc.bMaxPacketSize0);
+		} else {
+			hakios_say("usbhost: port %u enumeration failed stage=%u slot=%u speed=%u comp=%u\n",
+			    (unsigned)res.port, (unsigned)res.stage, (unsigned)res.slot_id,
+			    (unsigned)res.speed, (unsigned)res.comp_code);
+		}
 	}
 }
 
@@ -377,6 +445,9 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			typec_failed = true;
+			if (xhci_ctrl.running) {
+				xhci_ctrl_stop(&xhci_ctrl, 200u);
+			}
 			xhci_probed = false;
 			last_state = -1;
 			last_frame.length = 0;
@@ -414,10 +485,15 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					    attachment_name(attachment));
 				}
 			}
-			if (!usbnet_active && attachment == TYPEC_PARTNER_SINK && !xhci_probed) {
+			bool vbus_ready = usbhost_vbus_state(attachment, misc, sm) == USBHOST_VBUS_SAFE5 ||
+			    (have_cfg && (otg_cfg & DCDC_OTG_HW_ENABLE) != 0 && (misc & TYPEC_VBUS_PRESENT) != 0);
+			if (!usbnet_active && attachment == TYPEC_PARTNER_SINK && vbus_ready && !xhci_probed) {
 				usbhost_probe_controller();
 				xhci_probed = true;
 			} else if (attachment != TYPEC_PARTNER_SINK) {
+				if (xhci_ctrl.running) {
+					xhci_ctrl_stop(&xhci_ctrl, 200u);
+				}
 				xhci_probed = false;
 			}
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
