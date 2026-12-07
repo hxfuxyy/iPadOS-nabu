@@ -2,73 +2,171 @@
 
 [⬅️ Back to README](../../README.md) · [📖 Read First](important.md) · [📥 Installation](install.md)
 
-Current hardware and software support for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pad 5 (`nabu`)**.
+Complete feature-by-feature hardware and software compatibility matrix for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 5 (`nabu`)**.
 
-✅ Works · ⚠️ Partial / in progress · ❌ Unsupported
-
----
-
-## Overview
-
-| Subsystem | Summary | Status |
-|---|---|:-:|
-| 🔁 **Dual-Boot & Shutdown** | Brick-proof no-PC one-shot A/B launch from Android APK, unplugged boot, clean UI shutdown back to Android, 2-in-1 TWRP flasher (Dual-Boot & Standalone), PC `fastboot boot` fallback | ✅ |
-| 🎆 **Display & Metal GPU** | 1600×2560 @ 120 Hz direct scanout, IOMFB VSync at 120 Hz, Adreno 640 Metal (`-O2`, RGBA16Float UBWC, 352 MiB buffer pool, Prime/Gold UI core pinning, precompiled shader cache) | ✅ |
-| 👆 **Touch & Buttons** | 10-point multi-touch (Novatek NT36523), power & volume buttons, display brightness & auto-brightness | ✅ |
-| 🔊 **Quad Speakers & Mics** | Quad CS35L41 speakers with orientation-aware rotating stereo, dual built-in microphones (top & main) | ✅ |
-| 📷 **Cameras** | Rear (`OV13B10`) & front (`OV8856`) cameras with 30 fps preview, tap-to-focus, photos, and 1080p H.264 video recording | ✅ |
-| 🛜 **Wi-Fi (incl. DFS)** | 2.4 GHz & 5 GHz (`WCN3990`), Open/WPA2, DFS channels 52–64 & 100–144 with CSA, targeted roam scans, BT coexistence | ✅ |
-| 🔋 **Battery & Fast Charge** | Battery telemetry, automatic PM8150B QC/DCP/CDP fast charging with JEITA thermal protection, low-power sleep (2 Hz VSync, 300 MHz standby OPP, 95 ms wake to 120 Hz) | ✅ |
-| 🧭 **Sensors** | Accelerometer, gyroscope, compass (magnetometer), ambient light, Smart Cover Hall sensor wake/sleep, auto-rotation | ✅ |
-| 📁 **Files, Photos & Keyboard** | Persistent HFS+ data partition (`userdata_gsi` or full `userdata`), Files app, Photos, on-screen keyboard, non-destructive system updates | ✅ |
-| 📦 **Sileo & TrollStore** | Procursus + Sileo tweaks (ElleKit) and TrollStore IPA installation preinstalled | ✅ |
-| 🎬 **Venus HW Video Decode** | Qualcomm Venus 4xx H.264/HEVC driver (RAM-cached firmware, 192 MiB 1080p pool) wired into VideoToolbox (`venus=2`); streaming polish & HW encode in progress | ⚠️ |
-| 🔵 **Bluetooth** | Discovery, pairing & connections (`WCN3990`, Qualcomm IBS sleep/wake, 3 Mbps UART); A2DP audio & HID coverage still expanding | ⚠️ |
-| 🔌 **USB & USB OTG** | USB Ethernet (`usbnet`) and fast charging work; USB Host (OTG) clocks/PHY/xHCI rings implemented, device enumeration in progress | ⚠️ |
-| 🍎 **Apple Services** | Apple Account, App Store, iCloud, and Apple push notifications (requires Apple Silicon FairPlay/SEP hardware attestation) | ❌ |
+**Legend:** ✅ Works · ⚠️ Partial / WIP · ❌ Not Working / Unsupported
 
 ---
 
-## Detailed Hardware Breakdown
+## Summary by Category
 
-### 🎆 Display & GPU
-| Component | Notes | Status |
-|---|---|:-:|
-| Panel (`1600 × 2560`) | 120 Hz refresh with direct DPU scanout and smooth brightness ramp | ✅ |
-| Adreno 640 (`Metal`) | `-O2` Metal driver, RGBA16Float UBWC, 352 MiB GPU buffer pool, precompiled shader cache | ✅ |
-| Sleep & Wake | 2 Hz VSync standby, 300 MHz standby OPP, 95 ms wake back to 120 Hz | ✅ |
+| Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
+|---|:-:|:-:|:-:|---|
+| [🔁 Boot & Storage](#1-boot--storage) | 7 | 0 | 2 | UEFI, Dual-Boot DSU & Standalone, persistent HFS+, clean shutdown; no SEP/APFS or Apple OTA |
+| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS, QC/DCP/CDP fast charge, 95 ms wake; S3 deep suspend WIP |
+| [🎆 Display & GPU](#3-display--gpu) | 6 | 1 | 2 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, auto-brightness & rotation; no DP Alt Mode / AirPlay |
+| [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID WIP; no stylus/pogo keyboard |
+| [🔊 Audio & Video](#5-audio--video) | 3 | 3 | 2 | Quad rotating stereo speakers, dual mics; Venus HW decode/encode & BT A2DP WIP; no USB-C audio |
+| [📷 Cameras](#6-cameras) | 3 | 1 | 2 | Rear 13 MP & front 8 MP photos + 1080p H.264 video; torch partial; no 4K/Slow-Mo or Face/Touch ID |
+| [🌐 Networking & Connectivity](#7-networking--connectivity) | 4 | 2 | 3 | 2.4/5 GHz Wi-Fi (incl. DFS/CSA), USB Ethernet; BT & USB OTG WIP; no WPA3/AirDrop/Cellular/GPS |
+| [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, ambient light, Smart Cover Hall sensor |
+| [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
+| **Total (73 features)** | **46** | **10** | **17** | |
 
-### 🔊 Audio & Cameras
-| Component | Notes | Status |
-|---|---|:-:|
-| 4 × CS35L41 Speakers | Quad-speaker output; stereo channels follow tablet rotation | ✅ |
-| Top & Main Microphones | Voice recording & system audio input | ✅ |
-| Rear Camera (`OV13B10`) | 30 fps preview, tap-to-focus, still photos, 1080p H.264 video recording | ✅ |
-| Front Camera (`OV8856`) | Tuned 1× preview, still photos, 1080p H.264 video recording | ✅ |
+---
 
-### 🌐 Wireless & USB
-| Component | Notes | Status |
-|---|---|:-:|
-| Wi-Fi 2.4 GHz & 5 GHz | Open/WPA2, DFS 52–64 & 100–144 with Channel Switch Announcement (CSA) | ✅ |
-| Bluetooth (`WCN3990`) | Discovery, pairing, Wi-Fi coexistence, IBS wake; A2DP audio & HID expanding | ⚠️ |
-| USB Ethernet (`usbnet`) | Share a Linux host's internet over USB via `scripts/usb-internet.sh` | ✅ |
-| USB Charging & OTG | Automatic PM8150B QC/DCP/CDP fast charge + JEITA; OTG host enumeration in progress | ⚠️ |
+## 1. Boot & Storage
 
-### 🧭 Sensors, Input & Apps
-| Component | Notes | Status |
-|---|---|:-:|
-| Touch (`NT36523`) | 10-point multi-touch | ✅ |
-| Motion & Light | Accelerometer, gyroscope, magnetometer, ambient light sensor | ✅ |
-| Smart Cover & Buttons | Hall sensor sleep/wake, power & volume buttons | ✅ |
-| Apps & Tweaks | Files, Photos, on-screen keyboard, Sileo (Procursus + ElleKit), TrollStore | ✅ |
+| Feature | Status | Details |
+|---|:-:|---|
+| **UEFI Loader** | ✅ | Custom Project Silicium (`Mu-Silicium`) UEFI chainloader tailored for `nabu` |
+| **Brick-proof Dual-Boot DSU (APK / TWRP)** | ✅ | No-PC one-shot A/B launch from the Android HakiOS Installer APK or TWRP / OrangeFox |
+| **Standalone iPadOS (`super` + full `userdata`)** | ✅ | Dedicated install using full internal storage via the 2-in-1 TWRP / OrangeFox ZIP |
+| **Unplugged Boot** | ✅ | Boots cleanly on battery without a USB cable attached (`fastboot boot` PC fallback also supported) |
+| **Persistent HFS+ `/private/var`** | ✅ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone) |
+| **Clean UI Shutdown Back to Android** | ✅ | Shutting down from the iPadOS UI cleanly restores Android on the next boot in Dual-Boot mode |
+| **Non-Destructive System Updates** | ✅ | Upgrade `system.img` and `boot.img` without wiping installed apps or personal files |
+| **APFS Encryption / Data Protection (SEP)** | ❌ | Requires Apple Secure Enclave Processor (SEP); HakiOS uses unencrypted HFS+ |
+| **Apple OTA Updates** | ❌ | Requires Apple-signed firmware and SEP attestation; updates are distributed through HakiOS releases |
+
+---
+
+## 2. CPU, Thermal & Power
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **8-Core Snapdragon 860 (Kryo 485)** | ✅ | Full 8-core SMP bring-up across Silver, Gold, and Prime CPU clusters |
+| **Dynamic `cpufreq` & Prime/Gold UI Core Pinning** | ✅ | Dynamic frequency scaling with UI and compositor threads pinned to Prime & Gold cores |
+| **Thermal Monitoring & TSENS Throttling** | ✅ | Active on-die TSENS thermal monitoring with automatic throttling protection |
+| **Battery Telemetry (`PM8150B`)** | ✅ | Accurate battery percentage, voltage, current draw, and charging status |
+| **USB-C QC / DCP / CDP Fast Charging + JEITA** | ✅ | Automatic Qualcomm Quick Charge, DCP, and CDP fast charging with JEITA thermal protection |
+| **Low-Power Screen-Off Sleep** | ✅ | 2 Hz VSync standby, 300 MHz standby OPP, and ~95 ms wake back to 120 Hz |
+| **Deep S3 Suspend-to-RAM** | ⚠️ | Low-power standby works reliably, but consumes more overnight battery than Android |
+| **Wireless / Reverse Charging** | ❌ | Unsupported — Xiaomi Pad 5 (`nabu`) has no wireless charging hardware |
+
+---
+
+## 3. Display & GPU
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **11" 1600×2560 @ 120 Hz Direct Scanout** | ✅ | Native panel resolution and 120 Hz refresh via direct DPU scanout and IOMFB VSync |
+| **Brightness Slider & Smooth Ramp** | ✅ | Manual brightness control in Control Center and Settings with smooth backlight ramping |
+| **Auto-Brightness** | ✅ | Automatic display brightness driven by the ambient light sensor |
+| **Adreno 640 Metal GPU (`HakiosMetal`)** | ✅ | `-O2` Metal driver with RGBA16Float UBWC, 352 MiB buffer pool, and precompiled shader cache |
+| **Native Screenshots (Power + Vol Up)** | ✅ | GPU-synced native screen capture saved directly to Photos |
+| **Auto-Rotation (0° / 90° / 180° / 270°)** | ✅ | Full 4-way orientation switching with hardware-accelerated rotation |
+| **True Tone / Night Shift** | ⚠️ | No True Tone hardware calibration; color-temperature adjustment is limited |
+| **External Display (USB-C DP Alt Mode)** | ❌ | Unsupported — Xiaomi Pad 5's USB-C port is USB 2.0 without DisplayPort Alt Mode hardware |
+| **AirPlay / Sidecar** | ❌ | Unsupported — requires Apple AWDL, FairPlay, and Continuity services |
+
+---
+
+## 4. Touch, Stylus & Controls
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **10-Point Multi-Touch (`NT36523`)** | ✅ | Full 10-finger capacitive multi-touch via Novatek NT36523 driver |
+| **Power & Volume Buttons** | ✅ | Wake/sleep, shutdown, volume up/down, and screenshot chord |
+| **Magnetic Smart Cover (Hall Sensor)** | ✅ | Automatic wake on cover open and sleep on cover close |
+| **On-Screen iPadOS Keyboard** | ✅ | Full portrait and landscape touch keyboard (including floating/split layouts) |
+| **External BT / USB Keyboards & Mice** | ⚠️ | Bluetooth HID coverage is expanding; USB OTG host support is in progress |
+| **Xiaomi Smart Pen / Apple Pencil** | ❌ | Unsupported — proprietary stylus protocols are not implemented |
+| **Pogo-Pin Xiaomi Keyboard Cover** | ❌ | Unsupported — proprietary pogo-pin accessory interface is not implemented |
+
+---
+
+## 5. Audio & Video
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **Quad Speakers (`4× CS35L41`, Rotation-Aware Stereo)** | ✅ | All four speakers active with stereo channels dynamically rotating to match tablet orientation |
+| **Built-In Top & Main Microphones** | ✅ | Voice recording and system audio input |
+| **Media Playback & Volume Control** | ✅ | System audio, in-app media playback, and hardware/UI volume controls |
+| **Venus 4xx HW Video Decode (H.264 / HEVC)** | ⚠️ | Wired into VideoToolbox (`venus=2`) with RAM-cached firmware and 192 MiB 1080p pool; streaming polish WIP |
+| **Venus 4xx HW Video Encode** | ⚠️ | Work in progress |
+| **Bluetooth Audio (A2DP)** | ⚠️ | Device discovery and pairing work; A2DP audio streaming support is expanding |
+| **USB-C Audio DAC / Headphones** | ❌ | Not working — requires USB Host / OTG stack |
+| **Dolby Atmos / Spatial Audio** | ❌ | Unsupported |
+
+---
+
+## 6. Cameras
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **Rear Camera (`OV13B10`, 13 MP)** | ✅ | 30 fps live preview, tap-to-focus, and still photo capture |
+| **Front Camera (`OV8856`, 8 MP)** | ✅ | Tuned 1× live preview and still photo capture |
+| **1080p H.264 Video Recording (Rear & Front)** | ✅ | Full HD video recording on both rear and front cameras |
+| **LED Flash / Torch** | ⚠️ | Partial support |
+| **4K / Slow-Mo / ProRAW** | ❌ | Unsupported |
+| **Face ID / Touch ID** | ❌ | Unsupported — Xiaomi Pad 5 (`nabu`) has no biometric hardware |
+
+---
+
+## 7. Networking & Connectivity
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **Wi-Fi 2.4 GHz (`WCN3990`)** | ✅ | HT20 2×2, Open and WPA2 networks |
+| **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | VHT80 2×2 MIMO, Open and WPA2 networks, targeted roam scans |
+| **Wi-Fi 5 GHz DFS Channels & CSA** | ✅ | DFS channels 52–64 and 100–144 with Channel Switch Announcement (CSA) |
+| **USB Ethernet (`usbnet`)** | ✅ | Share a Linux PC's internet connection over USB via `scripts/usb-internet.sh` |
+| **Bluetooth (`WCN3990`, Discovery / Pairing / Coex)** | ⚠️ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, and Wi-Fi coexistence work; A2DP & HID expanding |
+| **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | Clocks, PHY, and xHCI rings implemented; device enumeration in progress |
+| **Wi-Fi WPA3 / 802.1X Enterprise** | ❌ | Unsupported |
+| **Personal Hotspot / AirDrop / AWDL** | ❌ | Unsupported — requires Apple AWDL and Continuity stack |
+| **Cellular / SIM / GPS** | ❌ | No hardware — Xiaomi Pad 5 (`nabu`) is Wi-Fi only with no GPS receiver |
+
+---
+
+## 8. Sensors
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **Accelerometer** | ✅ | Orientation sensing, motion apps, and games |
+| **Gyroscope** | ✅ | Angular velocity and motion controls |
+| **Magnetometer (Compass)** | ✅ | Heading and compass orientation |
+| **Ambient Light Sensor** | ✅ | Drives automatic display brightness |
+| **Hall Sensor (Smart Cover)** | ✅ | Detects magnetic Smart Cover open/close for wake and sleep |
+
+---
+
+## 9. iPadOS System, Apps & Services
+
+| Feature | Status | Details |
+|---|:-:|---|
+| **SpringBoard, Dock, Control Center & Spotlight** | ✅ | Full iPadOS 18.6.2 home screen, widgets, gestures, and system search |
+| **Multitasking (Split View, Slide Over, App Switcher)** | ✅ | Native side-by-side multitasking and app switching |
+| **Safari (WebGL / Metal, Local Downloads)** | ✅ | Hardware-accelerated web browsing, WebGL/Metal rendering, and Downloads saved to Files |
+| **Files.app** | ✅ | Local storage browsing, folder creation, document/file picker, and Save to Files |
+| **Photos.app** | ✅ | Photo and video viewing, camera roll, and native screenshots |
+| **Stock Apps** | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, and Reminders |
+| **Sileo + Procursus + ElleKit Tweaks** | ✅ | Preinstalled jailbreak package manager, bootstrap, and tweak injection |
+| **TrollStore IPA Installation & File Picker** | ✅ | Preinstalled permanent `.ipa` sideloading with working system file picker |
+| **3rd-Party `.ipa` Apps & Games (via TrollStore)** | ⚠️ | Most UIKit/Metal apps work; apps requiring FairPlay DRM, App Store receipts, or niche Metal features may fail |
+| **Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff** | ❌ | Requires Apple Silicon SEP & FairPlay hardware attestation |
+| **APNs Push Notifications** | ❌ | Requires Apple device activation and FairPlay/SEP certificates |
+| **Siri / Dictation / Screen Time** | ❌ | Requires Apple cloud attestation / unsupported subsystems |
 
 ---
 
 ## Roadmap
 
-- **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish and enable hardware video encoding.
+- **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish and complete hardware video encoding.
 - **Bluetooth:** Complete A2DP audio headphone and HID keyboard/mouse/controller support.
 - **USB Host (OTG):** Complete xHCI device enumeration and IOKit USB host stack (drives, keyboards, USB-C audio).
+- **Power Management:** Improve idle battery life toward deeper suspend states.
 - **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
 - **Distribution:** Single-file `system.img.zst` hosting and in-app OTA downloads in HakiOS Installer.
 
