@@ -544,9 +544,13 @@ load_application_proxy(id info, SEL cmd, id proxy)
 	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 	bool (*flag)(id, SEL) = (bool (*)(id, SEL))objc_msgSend;
 	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	void (*override_tags)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
 	SEL responds = sel_registerName("respondsToSelector:");
+	SEL override_sel = sel_registerName("_overrideTags:");
 	CFStringRef type = (CFStringRef)get(proxy, sel_registerName("applicationType"));
-	if (type && CFEqual(type, CFSTR("Hidden")) &&
+	bool restore_tags = false;
+	CFArrayRef clean_tags = NULL;
+	if (type && (CFEqual(type, CFSTR("Hidden")) || CFEqual(type, CFSTR("System"))) &&
 	    flag(proxy, sel_registerName("isInstalled")) &&
 	    !flag(proxy, sel_registerName("isPlaceholder"))) {
 		CFURLRef url = (CFURLRef)get(proxy, sel_registerName("bundleURL"));
@@ -568,13 +572,20 @@ load_application_proxy(id info, SEL cmd, id proxy)
 			if (plist && (!tags || CFGetTypeID(tags) == CFArrayGetTypeID()) &&
 			    !hidden_tag_in_array(CFDictionaryGetValue(plist, CFSTR("SBAppTags"))) &&
 			    !hidden_tag_in_array(tags)) {
-				((void (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("_overrideTags:"),
-				    tags && CFArrayGetCount(tags) ? (id)tags : nil);
+				restore_tags = true;
+				if (tags && CFArrayGetCount(tags)) {
+					clean_tags = (CFArrayRef)CFRetain(tags);
+				}
+				override_tags(info, override_sel, (id)clean_tags);
 			}
 			if (plist) CFRelease(plist);
 		}
 	}
 	original_load_application_proxy(info, cmd, proxy);
+	if (restore_tags) {
+		override_tags(info, override_sel, (id)clean_tags);
+		if (clean_tags) CFRelease(clean_tags);
+	}
 }
 
 static void
