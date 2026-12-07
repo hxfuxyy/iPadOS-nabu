@@ -504,6 +504,10 @@ main(void)
 	assert(venus_hfi_read(hfi, VENUS_MSG, packet, 4) == -1);
 	assert(msg->read == 2);
 
+	assert(venus_next_session_id(0) == 1);
+	assert(venus_next_session_id(2) == 3);
+	assert(venus_next_session_id(UINT32_MAX) == 1);
+
 	free(hfi);
 	puts("Venus HFI queues, DMA bounds, H.264 packets and NV12 validation passed");
 	return 0;

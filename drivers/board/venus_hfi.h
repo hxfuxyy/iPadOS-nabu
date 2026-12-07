@@ -226,6 +226,13 @@ struct venus_hfi {
 _Static_assert(sizeof(struct venus_queue) == 56, "HFI queue header size");
 _Static_assert(__builtin_offsetof(struct venus_hfi, ring) == 456, "HFI table size");
 
+static inline uint32_t
+venus_next_session_id(uint32_t current)
+{
+	uint32_t next = current + 1u;
+	return next ? next : 1u;
+}
+
 static inline void
 venus_hfi_init(volatile struct venus_hfi *hfi)
 {
