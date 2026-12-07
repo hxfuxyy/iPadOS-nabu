@@ -16,12 +16,12 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 0 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP fast charge, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP |
 | [🎆 Display & GPU](#3-display--gpu) | 6 | 1 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness & rotation; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID wired/WIP; no stylus/pogo keyboard |
-| [🔊 Audio & Video](#5-audio--video) | 3 | 3 | 2 | Quad rotating stereo speakers, dual mics; Venus HW decode/encode & BT A2DP wired/WIP; no USB-C audio |
-| [📷 Cameras](#6-cameras) | 3 | 1 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video; PM8150L torch wired; no 4K/Slow-Mo/ProRAW |
-| [🌐 Networking & Connectivity](#7-networking--connectivity) | 4 | 2 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet; BT & USB OTG WIP; no WPA3/AirDrop/AWDL |
+| [🔊 Audio & Video](#5-audio--video) | 5 | 1 | 2 | Quad rotating stereo speakers, dual mics, Venus HW decode, BT A2DP headphones; Venus HW encode WIP; no USB-C audio |
+| [📷 Cameras](#6-cameras) | 4 | 0 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video + PM8150L LED flash/torch; no 4K/Slow-Mo/ProRAW |
+| [🌐 Networking & Connectivity](#7-networking--connectivity) | 5 | 1 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, Bluetooth (pairing & A2DP); USB OTG WIP; no WPA3/AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (69 features)** | **46** | **10** | **13** | |
+| **Total (69 features)** | **50** | **6** | **13** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -93,9 +93,9 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Quad Speakers (`4× CS35L41`, Rotation-Aware Stereo)** | ✅ | All four speakers active with stereo channels dynamically rotating to match tablet orientation |
 | **Built-In Top & Main Microphones** | ✅ | Voice recording and system audio input |
 | **Media Playback & Volume Control** | ✅ | System audio, in-app media playback, and hardware/UI volume controls |
-| **Venus 4xx HW Video Decode (H.264 / HEVC)** | ⚠️ | Wired into VideoToolbox (`venus=2`) with RAM-cached firmware and 192 MiB 1080p pool; streaming polish WIP |
+| **Venus 4xx HW Video Decode (H.264 / HEVC)** | ✅ | Wired into VideoToolbox (`venus=2`) with stay-booted PAS, RAM-cached firmware, and 192 MiB 1080p pool; H.264 streaming decode live-verified |
 | **Venus 4xx HW Video Encode** | ⚠️ | Work in progress |
-| **Bluetooth A2DP Audio & HID** | ⚠️ | `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
+| **Bluetooth A2DP Audio** | ✅ | Live-verified Bluetooth headphones audio routing via `BTAudioHALPlugin` (`BTAvrcp` / `BTLEServer`) |
 | **USB-C Audio DAC / Headphones** | ❌ | Not working — requires USB Host / OTG stack |
 | **Dolby Atmos / Spatial Audio** | ❌ | Unsupported |
 
@@ -108,7 +108,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Rear Camera (`OV13B10`, 13 MP)** | ✅ | 30 fps live preview, tap-to-focus, and still photo capture |
 | **Front Camera (`OV8856`, 8 MP)** | ✅ | Tuned 1× live preview and still photo capture |
 | **1080p H.264 Video Recording (Rear & Front)** | ✅ | Full HD video recording on both rear and front cameras |
-| **Rear LED Flash / Torch** | ⚠️ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle wired, pending live verification |
+| **Rear LED Flash / Torch** | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
 | **4K / Slow-Mo / ProRAW** | ❌ | Unsupported |
 
 ---
@@ -121,7 +121,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | **Wi-Fi 5 GHz DFS Channels & CSA** | ✅ | DFS channels 52–64 and 100–144 with Channel Switch Announcement (CSA) |
 | **USB Ethernet (`usbnet`)** | ✅ | Share a Linux PC's internet connection over USB via `scripts/usb-internet.sh` |
-| **Bluetooth (`WCN3990`, Discovery / Pairing / Coex)** | ⚠️ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, and Wi-Fi coexistence work; `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
+| **Bluetooth (`WCN3990`, Discovery / Pairing / A2DP)** | ✅ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, Wi-Fi coexistence, and A2DP audio live-verified; virtual BT HID bridge wired |
 | **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
 | **Wi-Fi WPA3 / 802.1X Enterprise** | ❌ | Unsupported |
 | **Personal Hotspot / AirDrop / AWDL** | ❌ | Unsupported — requires Apple AWDL and Continuity stack |
@@ -161,8 +161,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 ## Roadmap
 
-- **Hardware Video:** Finalize Venus 4xx H.264/HEVC streaming polish and complete hardware video encoding.
-- **Bluetooth:** Live-verify wired A2DP (`BTAudioHALPlugin` / `BTAvrcp` / `BTLEServer`) and virtual BT HID bridge.
+- **Hardware Video:** Complete Venus 4xx hardware video encoding and expand HEVC/high-bitrate decode coverage.
+- **Bluetooth:** Live-verify virtual BT HID bridge for external Bluetooth keyboards and mice.
 - **USB Host (OTG):** Expand beyond xHCI enumeration and HID keyboard/mouse Interrupt IN to mass storage drives, hubs, and USB-C audio.
 - **Power Management:** Improve idle battery life toward deeper suspend states.
 - **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
