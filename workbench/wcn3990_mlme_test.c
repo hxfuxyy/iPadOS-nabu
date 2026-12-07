@@ -91,6 +91,29 @@ association_frames(void)
 	bss.elements[2] = 2;
 	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 44);
 	assert(wcn3990_le16(out + 24) == 1);
+	struct wcn3990_bss_phy phy = {
+		.phymode = WCN3990_MODE_11AC_VHT80, .center_freq1 = 5210,
+		.ht_caps = 0x016f, .vht_caps = 0x038001b2,
+		.ht_mcs = { 0xff, 0xff }, .vht_rx_mcs_map = 0xfffa, .vht_tx_mcs_map = 0xfffa,
+		.width = 80, .nss = 2, .ht = true, .vht = true, .qos = true,
+	};
+	uint8_t out_phy[WCN3990_ASSOC_MAX_LENGTH];
+	unsigned phy_len = wcn3990_mlme_assoc_with_phy(out_phy, station, &bss, 7, 3, NULL, 0, &phy, 2);
+	assert(phy_len == 44 + WCN3990_ASSOC_HT_LENGTH + WCN3990_ASSOC_VHT_LENGTH + WCN3990_ASSOC_WMM_LENGTH);
+	assert(out_phy[44] == 45 && out_phy[45] == 26 && out_phy[49] == 0xff && out_phy[50] == 0xff);
+	assert(out_phy[44 + 28] == 191 && out_phy[44 + 29] == 12);
+	assert(out_phy[44 + 28 + 14] == 221 && out_phy[44 + 28 + 15] == 7);
+
+	uint8_t peer_cmd[WCN3990_PEER_ASSOC_SIZE];
+	uint8_t leg_rates[] = { 12, 18, 24, 36, 48, 72, 96, 108 };
+	unsigned peer_len = wcn3990_peer_assoc_with_phy(peer_cmd, ap, 20, 0x0011, leg_rates, 8,
+	    WCN3990_PEER_FLAG_NEED_PTK, WCN3990_MODE_11A, &phy);
+	assert(peer_len == 204 + 8 + 16);
+	assert(wcn3990_le32(peer_cmd + 24) & (WCN3990_PEER_FLAG_QOS | WCN3990_PEER_FLAG_HT |
+	    WCN3990_PEER_FLAG_40MHZ | WCN3990_PEER_FLAG_VHT | WCN3990_PEER_FLAG_80MHZ | WCN3990_PEER_FLAG_SPATIAL_MUX));
+	assert(wcn3990_le32(peer_cmd + 52) == 2);
+	assert(wcn3990_le32(peer_cmd + 60) == WCN3990_MODE_11AC_VHT80);
+	assert(wcn3990_le32(peer_cmd + 76) == 16);
 	bss.capability |= 0x10;
 	assert(wcn3990_mlme_assoc(out, station, &bss, 7, 3) == 0);
 

@@ -275,6 +275,9 @@ join_preparation(void)
 	assert(wcn3990_le32(create + 48) == 0 && wcn3990_le32(create + 64) == 1);
 	assert(wcn3990_le32(create + 52) == 1 && wcn3990_le32(create + 56) == 1);
 	assert(wcn3990_le32(create + 68) == 1 && wcn3990_le32(create + 72) == 1);
+	assert(wcn3990_vdev_create_streams(create, address, true, 2) == 76);
+	assert(wcn3990_le32(create + 52) == 2 && wcn3990_le32(create + 56) == 2);
+	assert(wcn3990_le32(create + 68) == 2 && wcn3990_le32(create + 72) == 2);
 
 	uint8_t start[WCN3990_VDEV_START_SIZE], stop[WCN3990_VDEV_STOP_SIZE];
 	wcn3990_vdev_start(start, &bss[2], false, 0x52);
@@ -331,6 +334,56 @@ join_preparation(void)
 	assert(wcn3990_bss_ht20(&ht5));
 	wcn3990_vdev_start(start, &ht5, true, 0x52);
 	assert(wcn3990_le32(start + 112) == 5745 && wcn3990_le32(start + 124) == 0x804);
+
+	struct hakios_sta_bss vht80 = bss[1];
+	vht80.frequency = 5220;
+	memset(vht80.elements, 0, sizeof(vht80.elements));
+	vht80.elements[0] = 45;
+	vht80.elements[1] = 26;
+	vht80.elements[2] = 0x6f;
+	vht80.elements[3] = 0x01;
+	vht80.elements[4] = 0x17;
+	vht80.elements[5] = 0xff;
+	vht80.elements[6] = 0xff;
+	vht80.elements[28] = 61;
+	vht80.elements[29] = 22;
+	vht80.elements[30] = 44;
+	vht80.elements[31] = 0x05;
+	vht80.elements[52] = 191;
+	vht80.elements[53] = 12;
+	vht80.elements[54] = 0x32;
+	vht80.elements[55] = 0x01;
+	vht80.elements[58] = 0xfa;
+	vht80.elements[59] = 0xff;
+	vht80.elements[62] = 0xfa;
+	vht80.elements[63] = 0xff;
+	vht80.elements[66] = 192;
+	vht80.elements[67] = 5;
+	vht80.elements[68] = 1;
+	vht80.elements[69] = 42;
+	vht80.elements[73] = 221;
+	vht80.elements[74] = 7;
+	vht80.elements[75] = 0x00;
+	vht80.elements[76] = 0x50;
+	vht80.elements[77] = 0xf2;
+	vht80.elements[78] = 0x02;
+	vht80.elements_length = 82;
+	struct wcn3990_bss_phy phy;
+	wcn3990_bss_phy_parse(&vht80, 2, &phy);
+	assert(phy.ht && phy.vht && phy.qos && phy.width == 80 && phy.nss == 2);
+	assert(phy.center_freq1 == 5210 && phy.phymode == WCN3990_MODE_11AC_VHT80);
+	wcn3990_vdev_start_sta_phy(start, &vht80, true, 0x52, false, &phy, 2);
+	assert(wcn3990_le32(start + 76) == 2 && wcn3990_le32(start + 80) == 2);
+	assert(wcn3990_le32(start + 112) == 5220 && wcn3990_le32(start + 116) == 5210);
+	assert(wcn3990_le32(start + 124) == (WCN3990_MODE_11AC_VHT80 | WCN3990_CHAN_ALLOW_HT | WCN3990_CHAN_ALLOW_VHT));
+
+	vht80.elements[68] = 0;
+	wcn3990_bss_phy_parse(&vht80, 2, &phy);
+	assert(phy.width == 40 && phy.center_freq1 == 5230 && phy.phymode == WCN3990_MODE_11AC_VHT40);
+
+	vht80.elements_length = 52;
+	wcn3990_bss_phy_parse(&vht80, 2, &phy);
+	assert(phy.ht && !phy.vht && phy.width == 40 && phy.center_freq1 == 5230 && phy.phymode == WCN3990_MODE_11NA_HT40);
 	struct hakios_sta_bss dfs = bss[1];
 	dfs.frequency = 5260;
 	wcn3990_vdev_start(start, &dfs, true, 0x52);
