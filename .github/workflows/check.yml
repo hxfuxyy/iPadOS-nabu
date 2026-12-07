@@ -1,4 +1,4 @@
-name: check
+name: CI — Lint, Kernel & Host Tests
 
 on:
   push:
