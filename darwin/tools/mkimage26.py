@@ -558,6 +558,10 @@ def main():
     if not os.path.lexists(hal):
         os.makedirs(os.path.dirname(hal), exist_ok=True)
         os.symlink('/hakios/lib/HakiosAudio.driver', hal)
+    bt_hal = os.path.join(WORK, 'System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver')
+    if not os.path.lexists(bt_hal):
+        os.makedirs(os.path.dirname(bt_hal), exist_ok=True)
+        os.symlink('/hakios/lib/HAL/BTAudioHALPlugin.driver', bt_hal)
     plugin = os.path.join(WORK, 'System/Library/Extensions/HakiosMetal.bundle')
     if not os.path.lexists(plugin):
         os.makedirs(os.path.dirname(plugin), exist_ok=True)
