@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -141,15 +142,26 @@ struct server_device {
 };
 
 static struct server_device server_devices[MAX_SERVER_DEVICES];
+static pthread_mutex_t vsvc_prop_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static CFTypeRef
 vsvc_copy_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key)
 {
 	struct server_vsvc *v = (struct server_vsvc *)refcon;
-	CFTypeRef val = v != NULL && v->properties != NULL && key != NULL ?
-	    CFDictionaryGetValue(v->properties, key) : NULL;
+	CFTypeRef val = NULL;
 
-	return val != NULL ? CFRetain(val) : NULL;
+	if (v == NULL || key == NULL) {
+		return NULL;
+	}
+	pthread_mutex_lock(&vsvc_prop_lock);
+	if (v->properties != NULL) {
+		val = CFDictionaryGetValue(v->properties, key);
+		if (val != NULL) {
+			CFRetain(val);
+		}
+	}
+	pthread_mutex_unlock(&vsvc_prop_lock);
+	return val;
 }
 
 static Boolean
@@ -264,11 +276,15 @@ server_create_vsvc(IOHIDEventSystemClientRef client, struct server_vsvc *v, cons
 		dict_set_int(props, CFSTR("CountryCode"), (int)msg->country_code);
 	}
 
+	pthread_mutex_lock(&vsvc_prop_lock);
 	v->properties = props;
+	pthread_mutex_unlock(&vsvc_prop_lock);
 	v->service = IOHIDVirtualServiceClientCreateWithCallbacks(client, props, &vsvc_callbacks, NULL, v);
 	if (v->service == NULL) {
-		CFRelease(props);
+		pthread_mutex_lock(&vsvc_prop_lock);
 		v->properties = NULL;
+		pthread_mutex_unlock(&vsvc_prop_lock);
+		CFRelease(props);
 		return false;
 	}
 	return true;
@@ -282,9 +298,12 @@ server_destroy_vsvc(struct server_vsvc *v)
 		CFRelease(v->service);
 		v->service = NULL;
 	}
-	if (v->properties != NULL) {
-		CFRelease(v->properties);
-		v->properties = NULL;
+	pthread_mutex_lock(&vsvc_prop_lock);
+	CFMutableDictionaryRef old = v->properties;
+	v->properties = NULL;
+	pthread_mutex_unlock(&vsvc_prop_lock);
+	if (old != NULL) {
+		CFRelease(old);
 	}
 }
 
@@ -454,7 +473,9 @@ bthid_server_thread(__unused void *arg)
 		if ((pfds[0].revents & POLLIN) != 0) {
 			int fd = accept(listen_fd, NULL, NULL);
 			if (fd >= 0) {
+				struct timeval rcvtv = { .tv_sec = 0, .tv_usec = 500000 };
 				setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+				setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcvtv, sizeof(rcvtv));
 				bool placed = false;
 				for (size_t i = 0; i < MAX_SERVER_CLIENTS; i++) {
 					if (clients[i] < 0) {
@@ -469,7 +490,7 @@ bthid_server_thread(__unused void *arg)
 			}
 		}
 		for (nfds_t i = 1; i < nfds; i++) {
-			if ((pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
+			if ((pfds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) {
 				continue;
 			}
 			int cfd = pfds[i].fd;
@@ -488,6 +509,8 @@ bthid_server_thread(__unused void *arg)
 				}
 				continue;
 			}
+			msg.product[sizeof(msg.product) - 1] = '\0';
+			msg.transport[sizeof(msg.transport) - 1] = '\0';
 			server_handle_msg(client, cfd, &msg);
 		}
 	}
@@ -505,10 +528,27 @@ struct client_device {
 	char product[64];
 	char transport[32];
 	CFMutableDictionaryRef properties;
+	dispatch_queue_t queue;
 	struct bt_hid_parsed parsed;
 	struct bt_hid_state state;
 	bool registered;
 };
+
+static const uint8_t bt_hid_token_magic[8] = { 'H', 'K', 'B', 'T', 'H', 'I', 'D', '1' };
+
+static bool
+is_virtual_token(IOHIDUserDeviceRef device)
+{
+	if (device == NULL || CFGetTypeID(device) != CFDataGetTypeID()) {
+		return false;
+	}
+	CFDataRef data = (CFDataRef)device;
+	if (CFDataGetLength(data) < (CFIndex)sizeof(bt_hid_token_magic)) {
+		return false;
+	}
+	const uint8_t *bytes = CFDataGetBytePtr(data);
+	return bytes != NULL && memcmp(bytes, bt_hid_token_magic, sizeof(bt_hid_token_magic)) == 0;
+}
 
 static pthread_mutex_t client_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct client_device client_devices[MAX_CLIENT_DEVICES];
@@ -540,7 +580,9 @@ client_ensure_connected_locked(void)
 		return false;
 	}
 	int nosigpipe = 1;
+	struct timeval sndtv = { .tv_sec = 0, .tv_usec = 200000 };
 	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sndtv, sizeof(sndtv));
 
 	struct sockaddr_un addr;
 	memset(&addr, 0, sizeof(addr));
@@ -660,10 +702,11 @@ client_create_virtual(CFAllocatorRef allocator, CFDictionaryRef properties)
 		}
 	}
 
-	CFMutableDataRef token = CFDataCreateMutable(allocator, 0);
+	CFMutableDataRef token = CFDataCreateMutable(allocator, (CFIndex)sizeof(bt_hid_token_magic));
 	if (token == NULL) {
 		return NULL;
 	}
+	CFDataAppendBytes(token, bt_hid_token_magic, (CFIndex)sizeof(bt_hid_token_magic));
 
 	pthread_mutex_lock(&client_lock);
 	struct client_device *slot = NULL;
@@ -706,6 +749,8 @@ client_create_virtual(CFAllocatorRef allocator, CFDictionaryRef properties)
 static void
 client_remove_device(IOHIDUserDeviceRef device)
 {
+	dispatch_queue_t old_queue = NULL;
+
 	pthread_mutex_lock(&client_lock);
 	struct client_device *d = client_find_locked(device);
 	if (d != NULL) {
@@ -720,10 +765,91 @@ client_remove_device(IOHIDUserDeviceRef device)
 			CFRelease(d->properties);
 			d->properties = NULL;
 		}
+		old_queue = d->queue;
+		d->queue = NULL;
 		d->active = false;
 		d->handle = NULL;
 	}
 	pthread_mutex_unlock(&client_lock);
+	if (old_queue != NULL) {
+		dispatch_release(old_queue);
+	}
+}
+
+static void
+client_set_queue(IOHIDUserDeviceRef device, dispatch_queue_t queue)
+{
+	dispatch_queue_t old = NULL;
+
+	pthread_mutex_lock(&client_lock);
+	struct client_device *d = client_find_locked(device);
+	if (d != NULL) {
+		old = d->queue;
+		if (queue != NULL) {
+			dispatch_retain(queue);
+		}
+		d->queue = queue;
+	}
+	pthread_mutex_unlock(&client_lock);
+	if (old != NULL) {
+		dispatch_release(old);
+	}
+}
+
+struct async_report_ctx {
+	IOHIDUserDeviceHandleReportAsyncCallback callback;
+	void *refcon;
+	IOReturn result;
+};
+
+static void
+async_report_invoke(void *arg)
+{
+	struct async_report_ctx *ctx = (struct async_report_ctx *)arg;
+	IOHIDUserDeviceHandleReportAsyncCallback cb = ctx->callback;
+	void *refcon = ctx->refcon;
+	IOReturn r = ctx->result;
+
+	free(ctx);
+	cb(refcon, r);
+}
+
+static dispatch_queue_t
+client_copy_queue(IOHIDUserDeviceRef device)
+{
+	dispatch_queue_t q = NULL;
+
+	pthread_mutex_lock(&client_lock);
+	struct client_device *d = client_find_locked(device);
+	if (d != NULL && d->queue != NULL) {
+		q = d->queue;
+		dispatch_retain(q);
+	}
+	pthread_mutex_unlock(&client_lock);
+	return q;
+}
+
+static void
+client_dispatch_async_cb(IOHIDUserDeviceRef device, IOHIDUserDeviceHandleReportAsyncCallback callback,
+    void *refcon, IOReturn result)
+{
+	if (callback == NULL) {
+		return;
+	}
+	dispatch_queue_t saved = client_copy_queue(device);
+	dispatch_queue_t q = saved != NULL ? saved : dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+	struct async_report_ctx *ctx = malloc(sizeof(*ctx));
+	if (ctx != NULL) {
+		ctx->callback = callback;
+		ctx->refcon = refcon;
+		ctx->result = result;
+		dispatch_async_f(q, ctx, async_report_invoke);
+	} else {
+		callback(refcon, result);
+	}
+	if (saved != NULL) {
+		dispatch_release(saved);
+	}
 }
 
 static IOReturn
@@ -736,7 +862,7 @@ client_process_report(IOHIDUserDeviceRef device, uint64_t timestamp, const uint8
 	struct client_device *d = client_find_locked(device);
 	if (d == NULL) {
 		pthread_mutex_unlock(&client_lock);
-		return kIOReturnBadArgument;
+		return kIOReturnNotOpen;
 	}
 	if (!d->registered) {
 		client_register_locked(d);
@@ -751,7 +877,9 @@ client_process_report(IOHIDUserDeviceRef device, uint64_t timestamp, const uint8
 			msg.device_id = d->device_id;
 			msg.timestamp = timestamp;
 			msg.event = events[i];
-			client_send_locked(&msg);
+			if (!client_send_locked(&msg)) {
+				break;
+			}
 		}
 	}
 	pthread_mutex_unlock(&client_lock);
@@ -782,27 +910,20 @@ hook_create_with_properties(CFAllocatorRef allocator, CFDictionaryRef properties
 	return dev != NULL ? dev : client_create_virtual(allocator, properties);
 }
 
-static bool
-is_virtual_device(IOHIDUserDeviceRef device)
-{
-	pthread_mutex_lock(&client_lock);
-	bool found = client_find_locked(device) != NULL;
-	pthread_mutex_unlock(&client_lock);
-	return found;
-}
-
 static void
 hook_schedule_queue(IOHIDUserDeviceRef device, dispatch_queue_t queue)
 {
-	if (!is_virtual_device(device)) {
-		IOHIDUserDeviceScheduleWithDispatchQueue(device, queue);
+	if (is_virtual_token(device)) {
+		client_set_queue(device, queue);
+		return;
 	}
+	IOHIDUserDeviceScheduleWithDispatchQueue(device, queue);
 }
 
 static void
 hook_unschedule_queue(IOHIDUserDeviceRef device, dispatch_queue_t queue)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		client_remove_device(device);
 		return;
 	}
@@ -812,23 +933,26 @@ hook_unschedule_queue(IOHIDUserDeviceRef device, dispatch_queue_t queue)
 static void
 hook_set_queue(IOHIDUserDeviceRef device, dispatch_queue_t queue)
 {
-	if (!is_virtual_device(device)) {
-		IOHIDUserDeviceSetDispatchQueue(device, queue);
+	if (is_virtual_token(device)) {
+		client_set_queue(device, queue);
+		return;
 	}
+	IOHIDUserDeviceSetDispatchQueue(device, queue);
 }
 
 static void
 hook_activate(IOHIDUserDeviceRef device)
 {
-	if (!is_virtual_device(device)) {
-		IOHIDUserDeviceActivate(device);
+	if (is_virtual_token(device)) {
+		return;
 	}
+	IOHIDUserDeviceActivate(device);
 }
 
 static void
 hook_cancel(IOHIDUserDeviceRef device)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		client_remove_device(device);
 		return;
 	}
@@ -838,23 +962,25 @@ hook_cancel(IOHIDUserDeviceRef device)
 static void
 hook_reg_get_report(IOHIDUserDeviceRef device, IOHIDUserDeviceReportWithReturnLengthCallback callback, void *refcon)
 {
-	if (!is_virtual_device(device)) {
-		IOHIDUserDeviceRegisterGetReportWithReturnLengthCallback(device, callback, refcon);
+	if (is_virtual_token(device)) {
+		return;
 	}
+	IOHIDUserDeviceRegisterGetReportWithReturnLengthCallback(device, callback, refcon);
 }
 
 static void
 hook_reg_set_report(IOHIDUserDeviceRef device, IOHIDUserDeviceReportCallback callback, void *refcon)
 {
-	if (!is_virtual_device(device)) {
-		IOHIDUserDeviceRegisterSetReportCallback(device, callback, refcon);
+	if (is_virtual_token(device)) {
+		return;
 	}
+	IOHIDUserDeviceRegisterSetReportCallback(device, callback, refcon);
 }
 
 static IOReturn
 hook_handle_report(IOHIDUserDeviceRef device, const uint8_t *report, CFIndex reportLength)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		return client_process_report(device, mach_absolute_time(), report, reportLength);
 	}
 	return IOHIDUserDeviceHandleReport(device, report, reportLength);
@@ -863,7 +989,7 @@ hook_handle_report(IOHIDUserDeviceRef device, const uint8_t *report, CFIndex rep
 static IOReturn
 hook_handle_report_ts(IOHIDUserDeviceRef device, uint64_t timestamp, const uint8_t *report, CFIndex reportLength)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		return client_process_report(device, timestamp, report, reportLength);
 	}
 	return IOHIDUserDeviceHandleReportWithTimeStamp(device, timestamp, report, reportLength);
@@ -873,11 +999,9 @@ static IOReturn
 hook_handle_report_async(IOHIDUserDeviceRef device, const uint8_t *report, CFIndex reportLength,
     IOHIDUserDeviceHandleReportAsyncCallback callback, void *refcon)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		IOReturn r = client_process_report(device, mach_absolute_time(), report, reportLength);
-		if (callback != NULL) {
-			callback(refcon, r);
-		}
+		client_dispatch_async_cb(device, callback, refcon, r);
 		return r;
 	}
 	return IOHIDUserDeviceHandleReportAsync(device, report, reportLength, callback, refcon);
@@ -887,11 +1011,9 @@ static IOReturn
 hook_handle_report_async_ts(IOHIDUserDeviceRef device, uint64_t timestamp, const uint8_t *report, CFIndex reportLength,
     IOHIDUserDeviceHandleReportAsyncCallback callback, void *refcon)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		IOReturn r = client_process_report(device, timestamp, report, reportLength);
-		if (callback != NULL) {
-			callback(refcon, r);
-		}
+		client_dispatch_async_cb(device, callback, refcon, r);
 		return r;
 	}
 	return IOHIDUserDeviceHandleReportAsyncWithTimeStamp(device, timestamp, report, reportLength, callback, refcon);
@@ -900,7 +1022,7 @@ hook_handle_report_async_ts(IOHIDUserDeviceRef device, uint64_t timestamp, const
 static io_service_t
 hook_copy_service(IOHIDUserDeviceRef device)
 {
-	if (is_virtual_device(device)) {
+	if (is_virtual_token(device)) {
 		return IO_OBJECT_NULL;
 	}
 	return IOHIDUserDeviceCopyService(device);
@@ -909,33 +1031,38 @@ hook_copy_service(IOHIDUserDeviceRef device)
 static CFTypeRef
 hook_copy_property(IOHIDUserDeviceRef device, CFStringRef key)
 {
-	pthread_mutex_lock(&client_lock);
-	struct client_device *d = client_find_locked(device);
-	if (d != NULL) {
-		CFTypeRef val = d->properties != NULL && key != NULL ? CFDictionaryGetValue(d->properties, key) : NULL;
-		if (val != NULL) {
-			CFRetain(val);
+	if (is_virtual_token(device)) {
+		CFTypeRef val = NULL;
+		pthread_mutex_lock(&client_lock);
+		struct client_device *d = client_find_locked(device);
+		if (d != NULL && d->properties != NULL && key != NULL) {
+			val = CFDictionaryGetValue(d->properties, key);
+			if (val != NULL) {
+				CFRetain(val);
+			}
 		}
 		pthread_mutex_unlock(&client_lock);
 		return val;
 	}
-	pthread_mutex_unlock(&client_lock);
 	return IOHIDUserDeviceCopyProperty(device, key);
 }
 
 static Boolean
 hook_set_property(IOHIDUserDeviceRef device, CFStringRef key, CFTypeRef property)
 {
-	pthread_mutex_lock(&client_lock);
-	struct client_device *d = client_find_locked(device);
-	if (d != NULL) {
-		if (d->properties != NULL && key != NULL && property != NULL) {
-			CFDictionarySetValue(d->properties, key, property);
+	if (is_virtual_token(device)) {
+		Boolean ok = false;
+		pthread_mutex_lock(&client_lock);
+		struct client_device *d = client_find_locked(device);
+		if (d != NULL) {
+			if (d->properties != NULL && key != NULL && property != NULL) {
+				CFDictionarySetValue(d->properties, key, property);
+			}
+			ok = true;
 		}
 		pthread_mutex_unlock(&client_lock);
-		return true;
+		return ok;
 	}
-	pthread_mutex_unlock(&client_lock);
 	return IOHIDUserDeviceSetProperty(device, key, property);
 }
 

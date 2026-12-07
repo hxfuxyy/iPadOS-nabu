@@ -440,8 +440,13 @@ bt_hid_decode_report(const struct bt_hid_parsed *parsed, struct bt_hid_state *st
 					uint32_t v = extract_bits_u32(payload, payload_len,
 					    (uint32_t)f->bit_offset + (uint32_t)k * f->bit_size, f->bit_size);
 					if (v != 0) {
-						uint32_t usage = f->usage_min > 0 ?
-						    f->usage_min + (v - (uint32_t)f->logical_min) : v;
+						uint32_t usage = v;
+						if (f->usage_min > 0) {
+							if ((int64_t)v < f->logical_min) {
+								continue;
+							}
+							usage = f->usage_min + (v - (uint32_t)f->logical_min);
+						}
 						key_list_add(cur_keys, &cur_key_count, report_id,
 						    BT_HID_PAGE_KEYBOARD, usage);
 					}
@@ -475,8 +480,18 @@ bt_hid_decode_report(const struct bt_hid_parsed *parsed, struct bt_hid_state *st
 					uint32_t v = extract_bits_u32(payload, payload_len,
 					    (uint32_t)f->bit_offset + (uint32_t)k * f->bit_size, f->bit_size);
 					if (v != 0) {
-						uint32_t usage = f->usage_count > 0 && v <= f->usage_count ?
-						    f->usages[v - 1] : v;
+						uint32_t usage = v;
+						if (f->usage_count > 0) {
+							if (v > f->usage_count) {
+								continue;
+							}
+							usage = f->usages[v - 1];
+						} else if (f->usage_min > 0) {
+							if ((int64_t)v < f->logical_min) {
+								continue;
+							}
+							usage = f->usage_min + (v - (uint32_t)f->logical_min);
+						}
 						key_list_add(cur_keys, &cur_key_count, report_id,
 						    BT_HID_PAGE_CONSUMER, usage);
 					}
