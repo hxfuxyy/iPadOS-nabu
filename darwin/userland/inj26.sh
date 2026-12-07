@@ -97,7 +97,7 @@ $DYN -DHAKIOS_TWEAKS_EXEC_INJECT -dynamiclib -install_name /hakios/lib/libhakios
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-statusbar.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios-statusbar.dylib" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" "$RN/userland/uncaught.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-bt-address.dylib -framework CoreFoundation -framework IOKit \
 	-o "$O/libhakios-bt-address.dylib" "$RN/userland/bt_address.c"
-$DYN -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework CoreFoundation -lobjc -lc++abi \
+$DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework CoreFoundation -lobjc -lc++abi \
 	-o "$O/libhakios-files.dylib" "$RN/userland/files.c"
 AUDIO_PROFILE=()
 BACKLIGHT_PROFILE=()

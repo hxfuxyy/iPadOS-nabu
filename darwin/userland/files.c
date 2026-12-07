@@ -827,6 +827,324 @@ install_fpd_volume_hook(void)
 	log_msg("hakios-files: enabled FPDVolume fallback for /private/var\n");
 }
 
+static bool
+ensure_local_downloads_dirs(const char *dir)
+{
+	struct stat st;
+	if (lstat("/private/var/mobile/Documents", &st) != 0 && errno == ENOENT) {
+		(void)mkdir("/private/var/mobile/Documents", 0755);
+	}
+	if (lstat(dir, &st) != 0 && errno == ENOENT) {
+		(void)mkdir(dir, 0755);
+	}
+	return lstat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static id
+make_downloads_error(id dl_obj, int64_t code, CFStringRef desc)
+{
+	if (dl_obj != nil && desc != NULL &&
+	    ((bool (*)(id, SEL, SEL))objc_msgSend)(dl_obj, sel_registerName("respondsToSelector:"),
+	    sel_registerName("createErrorForCode:description:"))) {
+		id err = ((id (*)(id, SEL, int64_t, id))objc_msgSend)(
+		    dl_obj, sel_registerName("createErrorForCode:description:"), code, (id)desc);
+		if (err != nil) {
+			return err;
+		}
+	}
+	Class err_cls = objc_getClass("NSError");
+	if (err_cls == Nil) {
+		return nil;
+	}
+	return ((id (*)(id, SEL, id, int64_t, id))objc_msgSend)(
+	    (id)err_cls, sel_registerName("errorWithDomain:code:userInfo:"),
+	    (id)CFSTR("NSCocoaErrorDomain"), 256, nil);
+}
+
+static bool
+choose_dest_path(const char *dir, const char *filename, const char *allow_existing,
+    char *out, size_t out_size)
+{
+	if (dir == NULL || filename == NULL || filename[0] == '\0' || strchr(filename, '/') != NULL) {
+		return false;
+	}
+	int n = snprintf(out, out_size, "%s/%s", dir, filename);
+	if (n <= 0 || (size_t)n >= out_size) {
+		return false;
+	}
+	struct stat st;
+	if (lstat(out, &st) != 0 || (allow_existing != NULL && strcmp(out, allow_existing) == 0)) {
+		return true;
+	}
+	size_t flen = strlen(filename);
+	const char *ext = NULL;
+	static const char dl_suffix[] = ".download";
+	size_t dl_len = sizeof(dl_suffix) - 1;
+	if (flen > dl_len && strcmp(filename + flen - dl_len, dl_suffix) == 0) {
+		const char *base_end = filename + flen - dl_len;
+		const char *dot = NULL;
+		for (const char *p = base_end; p > filename; p--) {
+			if (p[-1] == '.') {
+				dot = p - 1;
+				break;
+			}
+		}
+		ext = (dot != NULL && dot > filename) ? dot : base_end;
+	} else {
+		const char *dot = strrchr(filename, '.');
+		ext = (dot != NULL && dot > filename) ? dot : (filename + flen);
+	}
+	size_t stem_len = (size_t)(ext - filename);
+	for (unsigned int i = 2; i < 1000; i++) {
+		n = snprintf(out, out_size, "%s/%.*s %u%s", dir, (int)stem_len, filename, i, ext);
+		if (n <= 0 || (size_t)n >= out_size) {
+			return false;
+		}
+		if (lstat(out, &st) != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static id
+dl_wrap_url(id self, id url, id *err_out)
+{
+	id err = nil;
+	id wrapper = ((id (*)(id, SEL, id, bool, id *))objc_msgSend)(
+	    self, sel_registerName("sandboxingURLWrapperForURL:readonly:error:"), url, false, &err);
+	if (wrapper == nil) {
+		Class wrap_cls = objc_getClass("FPSandboxingURLWrapper");
+		if (wrap_cls != Nil) {
+			err = nil;
+			wrapper = ((id (*)(id, SEL, id, bool, id *))objc_msgSend)(
+			    (id)wrap_cls, sel_registerName("wrapperWithURL:readonly:error:"), url, false, &err);
+		}
+	}
+	if (err_out != NULL) {
+		*err_out = err;
+	}
+	return wrapper;
+}
+
+static void
+dl_import_to_directory(id self, id src_wrapper, const char *dest_dir, void (^completion)(id, id))
+{
+	if (completion == NULL) {
+		return;
+	}
+	id src_url = src_wrapper != nil ?
+	    ((id (*)(id, SEL))objc_msgSend)(src_wrapper, sel_registerName("url")) : nil;
+	if (src_url == nil) {
+		completion(nil, make_downloads_error(self, -1000, CFSTR("Invalid URL wrapper")));
+		return;
+	}
+	bool scoped = ((bool (*)(id, SEL))objc_msgSend)(src_url, sel_registerName("startAccessingSecurityScopedResource"));
+	char src_path[1024];
+	char dest_path[1024];
+	id wrapper = nil;
+	id err = nil;
+
+	if (!ensure_local_downloads_dirs(dest_dir) || !url_to_path(src_url, src_path, sizeof(src_path))) {
+		err = make_downloads_error(self, -1000, CFSTR("Downloads directory unavailable"));
+		goto done;
+	}
+	const char *slash = strrchr(src_path, '/');
+	const char *filename = (slash != NULL && slash[1] != '\0') ? slash + 1 : src_path;
+	if (!choose_dest_path(dest_dir, filename, NULL, dest_path, sizeof(dest_path))) {
+		err = make_downloads_error(self, -1000, CFSTR("Could not choose download destination"));
+		goto done;
+	}
+	struct stat st;
+	bool is_dir = lstat(src_path, &st) == 0 && S_ISDIR(st.st_mode);
+	CFURLRef dest_url = CFURLCreateFromFileSystemRepresentation(
+	    NULL, (const UInt8 *)dest_path, (CFIndex)strlen(dest_path), is_dir);
+	if (dest_url == NULL) {
+		err = make_downloads_error(self, -1000, CFSTR("Could not create destination URL"));
+		goto done;
+	}
+	Class fm_cls = objc_getClass("NSFileManager");
+	id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
+	bool moved = fm != nil && ((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
+	    fm, sel_registerName("moveItemAtURL:toURL:error:"), src_url, (id)dest_url, &err);
+	if (!moved) {
+		log_msg("hakios-files: downloads import move failed (%s -> %s)\n", src_path, dest_path);
+		CFRelease(dest_url);
+		goto done;
+	}
+	wrapper = dl_wrap_url(self, (id)dest_url, &err);
+	CFRelease(dest_url);
+
+done:
+	if (scoped) {
+		((void (*)(id, SEL))objc_msgSend)(src_url, sel_registerName("stopAccessingSecurityScopedResource"));
+	}
+	if (wrapper == nil && err == nil) {
+		err = make_downloads_error(self, -1000, CFSTR("Download import failed"));
+	}
+	completion(wrapper, wrapper != nil ? nil : err);
+}
+
+static void
+dl_import_placeholder(id self, SEL selector, id placeholder_wrapper, void (^completion)(id, id))
+{
+	(void)selector;
+	dl_import_to_directory(self, placeholder_wrapper, "/private/var/mobile/Documents/Downloads", completion);
+}
+
+static void
+dl_import_to_downloads(id self, SEL selector, id src_wrapper, void (^completion)(id, id))
+{
+	(void)selector;
+	dl_import_to_directory(self, src_wrapper, "/private/var/mobile/Documents/Downloads", completion);
+}
+
+static void
+dl_import_to_documents(id self, SEL selector, id src_wrapper, void (^completion)(id, id))
+{
+	(void)selector;
+	dl_import_to_directory(self, src_wrapper, "/private/var/mobile/Documents", completion);
+}
+
+static void
+dl_replace_placeholder(id self, SEL selector, id placeholder_wrapper, id final_wrapper,
+    void (^completion)(id, id))
+{
+	(void)selector;
+	if (completion == NULL) {
+		return;
+	}
+	id placeholder_url = placeholder_wrapper != nil ?
+	    ((id (*)(id, SEL))objc_msgSend)(placeholder_wrapper, sel_registerName("url")) : nil;
+	id final_url = final_wrapper != nil ?
+	    ((id (*)(id, SEL))objc_msgSend)(final_wrapper, sel_registerName("url")) : nil;
+	if (placeholder_url == nil || final_url == nil) {
+		completion(nil, make_downloads_error(self, -1000, CFSTR("Invalid URL wrapper")));
+		return;
+	}
+	bool p_scoped = ((bool (*)(id, SEL))objc_msgSend)(
+	    placeholder_url, sel_registerName("startAccessingSecurityScopedResource"));
+	bool f_scoped = ((bool (*)(id, SEL))objc_msgSend)(
+	    final_url, sel_registerName("startAccessingSecurityScopedResource"));
+	char placeholder_path[1024];
+	char final_path[1024];
+	char dest_dir[1024];
+	char dest_path[1024];
+	id wrapper = nil;
+	id err = nil;
+
+	if (!url_to_path(placeholder_url, placeholder_path, sizeof(placeholder_path)) ||
+	    !url_to_path(final_url, final_path, sizeof(final_path))) {
+		err = make_downloads_error(self, -1000, CFSTR("Could not resolve download paths"));
+		goto done;
+	}
+	if (strcmp(placeholder_path, final_path) == 0) {
+		wrapper = dl_wrap_url(self, final_url, &err);
+		goto done;
+	}
+	const char *p_slash = strrchr(placeholder_path, '/');
+	if (p_slash != NULL && p_slash > placeholder_path) {
+		size_t dlen = (size_t)(p_slash - placeholder_path);
+		if (dlen >= sizeof(dest_dir)) {
+			dlen = sizeof(dest_dir) - 1;
+		}
+		memcpy(dest_dir, placeholder_path, dlen);
+		dest_dir[dlen] = '\0';
+	} else {
+		strlcpy(dest_dir, "/private/var/mobile/Documents/Downloads", sizeof(dest_dir));
+	}
+	if (!ensure_local_downloads_dirs(dest_dir)) {
+		err = make_downloads_error(self, -1000, CFSTR("Downloads directory unavailable"));
+		goto done;
+	}
+	const char *f_slash = strrchr(final_path, '/');
+	const char *filename = (f_slash != NULL && f_slash[1] != '\0') ? f_slash + 1 : final_path;
+	if (!choose_dest_path(dest_dir, filename, placeholder_path, dest_path, sizeof(dest_path))) {
+		err = make_downloads_error(self, -1000, CFSTR("Could not choose final destination"));
+		goto done;
+	}
+	struct stat st;
+	bool is_dir = lstat(final_path, &st) == 0 && S_ISDIR(st.st_mode);
+	CFURLRef dest_url = CFURLCreateFromFileSystemRepresentation(
+	    NULL, (const UInt8 *)dest_path, (CFIndex)strlen(dest_path), is_dir);
+	if (dest_url == NULL) {
+		err = make_downloads_error(self, -1000, CFSTR("Could not create destination URL"));
+		goto done;
+	}
+	Class fm_cls = objc_getClass("NSFileManager");
+	id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
+	id target_url = (id)dest_url;
+	bool ok = false;
+	if (fm != nil) {
+		if (strcmp(dest_path, placeholder_path) == 0) {
+			id resulting = nil;
+			ok = ((bool (*)(id, SEL, id, id, id, uint64_t, id *, id *))objc_msgSend)(
+			    fm, sel_registerName("replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:"),
+			    placeholder_url, final_url, nil, 0, &resulting, &err);
+			if (ok && resulting != nil) {
+				target_url = resulting;
+			}
+		} else {
+			ok = ((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
+			    fm, sel_registerName("moveItemAtURL:toURL:error:"), final_url, (id)dest_url, &err);
+			if (ok) {
+				(void)((bool (*)(id, SEL, id, id *))objc_msgSend)(
+				    fm, sel_registerName("removeItemAtURL:error:"), placeholder_url, NULL);
+			}
+		}
+	}
+	if (!ok) {
+		log_msg("hakios-files: downloads replace failed (%s -> %s)\n", final_path, dest_path);
+		CFRelease(dest_url);
+		goto done;
+	}
+	wrapper = dl_wrap_url(self, target_url, &err);
+	CFRelease(dest_url);
+
+done:
+	if (f_scoped) {
+		((void (*)(id, SEL))objc_msgSend)(final_url, sel_registerName("stopAccessingSecurityScopedResource"));
+	}
+	if (p_scoped) {
+		((void (*)(id, SEL))objc_msgSend)(placeholder_url, sel_registerName("stopAccessingSecurityScopedResource"));
+	}
+	if (wrapper == nil && err == nil) {
+		err = make_downloads_error(self, -1000, CFSTR("Download replace failed"));
+	}
+	completion(wrapper, wrapper != nil ? nil : err);
+}
+
+static void
+install_downloads_hooks(void)
+{
+	Class dl_cls = objc_getClass("DLDocumentDownloads");
+	if (dl_cls == Nil) {
+		log_msg("hakios-files: DLDocumentDownloads unavailable\n");
+		return;
+	}
+	Method m_placeholder = class_getInstanceMethod(
+	    dl_cls, sel_registerName("importPlaceholderAtURLToDownloadsDirectory:completionHandler:"));
+	if (m_placeholder != NULL) {
+		method_setImplementation(m_placeholder, (IMP)dl_import_placeholder);
+	}
+	Method m_replace = class_getInstanceMethod(
+	    dl_cls, sel_registerName("replacePlaceholder:withFinalFileURL:completionHandler:"));
+	if (m_replace != NULL) {
+		method_setImplementation(m_replace, (IMP)dl_replace_placeholder);
+	}
+	Method m_downloads = class_getInstanceMethod(
+	    dl_cls, sel_registerName("importItemAtURLToDownloads:completionHandler:"));
+	if (m_downloads != NULL) {
+		method_setImplementation(m_downloads, (IMP)dl_import_to_downloads);
+	}
+	Method m_documents = class_getInstanceMethod(
+	    dl_cls, sel_registerName("importItemAtURLToDocuments:completionHandler:"));
+	if (m_documents != NULL) {
+		method_setImplementation(m_documents, (IMP)dl_import_to_documents);
+	}
+	log_msg("hakios-files: enabled local Downloads hooks\n");
+}
+
 __attribute__((constructor))
 static void
 files_init(void)
@@ -844,6 +1162,7 @@ files_init(void)
 	}
 	dispatch_once_f(&local_url_once, NULL, prepare_local_url);
 	if (prog != NULL && strcmp(prog, "com.apple.DocumentManagerCore.Downloads") == 0) {
+		install_downloads_hooks();
 		return;
 	}
 
