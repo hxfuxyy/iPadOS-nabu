@@ -633,7 +633,8 @@ ramfs_store(struct ramfs_node *node, uint64_t off, const void *src, size_t len, 
 		return error;
 	}
 	if (node->rn_pages[index] == NULL) {
-		if (*spare == NULL || rm->rm_pages >= rm->rm_max_pages) {
+		if (*spare == NULL || rm->rm_pages >= rm->rm_max_pages ||
+		    os_atomic_load(&ramfs_pages_in_use, relaxed) >= rm->rm_max_pages) {
 			uint64_t failures = ++rm->rm_alloc_failures;
 			if ((failures & (failures - 1)) == 0) {
 				printf("ramfs: page allocation failed (%llu total): inode %llu, offset %llu, spare %p, pages %llu/%llu\n",
@@ -2019,7 +2020,11 @@ ramfs_mount(mount_t mp, __unused vnode_t devvp, __unused user_addr_t data, __unu
 	rm->rm_mp = mp;
 	rm->rm_next_ino = RAMFS_ROOT_INO + 1;
 
-	rm->rm_max_pages = (max_mem / 2) / PAGE_SIZE;
+	uint64_t ramfs_cap_bytes = max_mem / 4;
+	if (ramfs_cap_bytes > (1024ULL << 20)) {
+		ramfs_cap_bytes = 1024ULL << 20;
+	}
+	rm->rm_max_pages = ramfs_cap_bytes / PAGE_SIZE;
 
 	rm->rm_hash = kalloc_type(struct ramfs_node *, RAMFS_HASH_SIZE, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 	rm->rm_root = ramfs_node_alloc(rm, VDIR, NULL);
