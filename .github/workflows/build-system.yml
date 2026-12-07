@@ -239,11 +239,17 @@ jobs:
           zst_size=$(stat -c %s "$NABU_OUTPUT/system.img.zst")
           printf 'system.img.zst size: %s bytes (%s GiB)\n' "$zst_size" "$(awk -v s="$zst_size" 'BEGIN { printf "%.2f", s / 1073741824 }')"
           if [ "$zst_size" -ge 2147483648 ]; then
-            echo "::warning::system.img.zst ($zst_size bytes) exceeds GitHub Releases 2 GiB single-asset limit; upload may fail"
+            echo "system.img.zst exceeds GitHub Releases 2 GiB single-asset limit; splitting into 1950 MiB parts"
+            split -b 1950M -d "$NABU_OUTPUT/system.img.zst" "$NABU_OUTPUT/system.img.zst.part"
+            rm -f "$NABU_OUTPUT/system.img.zst"
           fi
           (
             cd "$NABU_OUTPUT"
-            sha256sum system.img.zst > SHA256SUMS.txt
+            if [ -f system.img.zst ]; then
+              sha256sum system.img.zst > SHA256SUMS.txt
+            else
+              sha256sum system.img.zst.part* > SHA256SUMS.txt
+            fi
             for asset in boot.img root26-dsu.apfs; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
