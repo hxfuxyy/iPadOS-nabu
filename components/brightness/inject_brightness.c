@@ -140,8 +140,7 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 
 		write_value("hw.backlight.level", level < 0 ? 0 : level > 1000 ? 1000 : level);
 	} else if (key_is(key, CFSTR("DisplayBrightnessAuto"))) {
-		(void)number;
-		write_value("hw.backlight.auto", 0);
+		write_value("hw.backlight.auto", number != 0.0 ? 1 : 0);
 	}
 }
 
@@ -180,13 +179,16 @@ from_kernel(CFTypeRef key)
 static signed char
 set_property(int which, id self, SEL selector, id value, id key)
 {
-	/* the first brightness CoreBrightness sets is its own default (0.5 without a saved one), before anybody touched
-	 * the slider: the panel starts at the board's level instead (0.7, as bl_level=700), and CoreBrightness is told so */
 	static bool first_done;
 	if (!first_done && key_is((CFTypeRef)key, CFSTR("DisplayBrightness")) && value != NULL &&
 	    CFGetTypeID((CFTypeRef)value) == CFNumberGetTypeID()) {
-		static const float full = 0.8f;
+		int automatic = 0;
 		first_done = true;
+		if (read_value("hw.backlight.auto", &automatic) && automatic) {
+			trace_key("set", which, (CFTypeRef)key, (CFTypeRef)value);
+			return original_set[which](self, selector, value, key);
+		}
+		static const float full = 0.8f;
 		value = (id)CFAutorelease(CFNumberCreate(kCFAllocatorDefault, kCFNumberFloatType, &full));
 	} else if (key_is((CFTypeRef)key, CFSTR("DisplayBrightness"))) {
 		first_done = true;
