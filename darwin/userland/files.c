@@ -27,13 +27,26 @@ extern void objc_release(id);
 static id (*original_shared_node)(id, SEL, id, id);
 static id (*original_storage_urls)(id, SEL);
 static bool (*original_transient_urls)(id, SEL);
+static bool (*original_domain_read_only)(id, SEL);
+static bool (*original_domain_needs_auth)(id, SEL);
+static id (*original_local_fp_item)(id, SEL);
+static id (*original_ds_fp_item)(id, SEL);
+static unsigned int (*original_node_perms)(id, SEL, unsigned int, id *);
+static void (*original_create_folder_main)(id, SEL);
+static void (*original_create_folder_finish)(id, SEL, id, id);
 static id (*original_fpd_volume_init)(id, SEL, const struct statfs *, unsigned int, id);
+static unsigned int (*original_fpd_volume_role)(id, SEL, const struct statfs *);
+static bool (*original_fpd_low_disk_space)(id, SEL);
 static uintptr_t desktop_base;
 static dispatch_once_t boot_once;
 static dispatch_once_t local_url_once;
 static CFArrayRef local_storage_urls;
+static CFStringRef local_provider_domain_id;
 static _Thread_local bool use_local_storage_urls;
+static _Thread_local bool in_fp_item;
+static _Thread_local bool in_node_perms;
 static bool have_boot_node;
+static bool var_on_ramfs;
 
 static void
 log_msg(const char *fmt, ...)
@@ -132,11 +145,135 @@ first_url_accessible(id urls)
 	    access(path, R_OK | X_OK) == 0;
 }
 
+static void
+record_local_domain_id(id domain)
+{
+	if (local_provider_domain_id != NULL || domain == nil) {
+		return;
+	}
+	bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+	id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+	SEL identifier_sel = sel_registerName("identifier");
+	if (!supports(domain, sel_registerName("respondsToSelector:"), identifier_sel)) {
+		return;
+	}
+	CFStringRef ident = (CFStringRef)get(domain, identifier_sel);
+	if (ident != NULL && CFGetTypeID(ident) == CFStringGetTypeID() && CFStringGetLength(ident) > 0) {
+		local_provider_domain_id = CFStringCreateCopy(NULL, ident);
+	}
+}
+
+static bool
+is_local_docs_path(const char *path)
+{
+	if (path == NULL) {
+		return false;
+	}
+	return strcmp(path, "/private/var/mobile/Documents") == 0 ||
+	    strncmp(path, "/private/var/mobile/Documents/", 30) == 0 ||
+	    strcmp(path, "/var/mobile/Documents") == 0 ||
+	    strncmp(path, "/var/mobile/Documents/", 22) == 0;
+}
+
+static bool
+is_local_mobile_path(const char *path)
+{
+	if (path == NULL) {
+		return false;
+	}
+	return strncmp(path, "/private/var/mobile/", 20) == 0 ||
+	    strncmp(path, "/var/mobile/", 12) == 0;
+}
+
+static bool
+url_to_path(id url_obj, char *buf, size_t size)
+{
+	if (url_obj == nil || CFGetTypeID((CFTypeRef)url_obj) != CFURLGetTypeID()) {
+		return false;
+	}
+	return CFURLGetFileSystemRepresentation((CFURLRef)url_obj, true, (UInt8 *)buf, (CFIndex)size);
+}
+
+static id
+make_local_fp_item(const char *path)
+{
+	Class item_cls = objc_getClass("FPItem");
+	if (item_cls == Nil) {
+		if (dlopen("/System/Library/Frameworks/FileProvider.framework/FileProvider",
+		    RTLD_LAZY | RTLD_LOCAL) != NULL) {
+			item_cls = objc_getClass("FPItem");
+		}
+	}
+	if (item_cls == Nil) {
+		return nil;
+	}
+	size_t len = strlen(path);
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)len, true);
+	if (url == NULL) {
+		return nil;
+	}
+	bool is_root = strcmp(path, "/private/var/mobile/Documents") == 0 ||
+	    strcmp(path, "/var/mobile/Documents") == 0;
+	CFStringRef domain_id = local_provider_domain_id != NULL ?
+	    local_provider_domain_id : CFSTR("com.apple.FileProvider.LocalStorage");
+	CFStringRef item_id = is_root ?
+	    CFRetain(CFSTR("NSFileProviderRootContainerItemIdentifier")) :
+	    CFStringCreateWithCString(NULL, path, kCFStringEncodingUTF8);
+	CFStringRef parent_id = NULL;
+	const char *slash = strrchr(path, '/');
+	const char *base = (slash != NULL && slash[1] != '\0') ? slash + 1 : "Documents";
+	if (is_root || slash == NULL || slash == path) {
+		parent_id = CFRetain(CFSTR("NSFileProviderRootContainerItemIdentifier"));
+	} else {
+		char parent_buf[1024];
+		size_t plen = (size_t)(slash - path);
+		if (plen >= sizeof(parent_buf)) {
+			plen = sizeof(parent_buf) - 1;
+		}
+		memcpy(parent_buf, path, plen);
+		parent_buf[plen] = '\0';
+		if (strcmp(parent_buf, "/private/var/mobile/Documents") == 0 ||
+		    strcmp(parent_buf, "/var/mobile/Documents") == 0) {
+			parent_id = CFRetain(CFSTR("NSFileProviderRootContainerItemIdentifier"));
+		} else {
+			parent_id = CFStringCreateWithCString(NULL, parent_buf, kCFStringEncodingUTF8);
+		}
+	}
+	CFStringRef filename = CFStringCreateWithCString(NULL, base, kCFStringEncodingUTF8);
+	id item = nil;
+	if (item_id != NULL && parent_id != NULL && filename != NULL) {
+		id alloc = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
+		item = ((id (*)(id, SEL, id, id, id, id, bool))objc_msgSend)(
+		    alloc,
+		    sel_registerName("initWithProviderDomainID:itemIdentifier:parentItemIdentifier:filename:isDirectory:"),
+		    (id)domain_id, (id)item_id, (id)parent_id, (id)filename, true);
+		if (item != nil) {
+			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), (id)url);
+			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), 0x3fULL);
+		}
+	}
+	if (filename != NULL) {
+		CFRelease(filename);
+	}
+	if (parent_id != NULL) {
+		CFRelease(parent_id);
+	}
+	if (item_id != NULL) {
+		CFRelease(item_id);
+	}
+	CFRelease(url);
+	return item;
+}
+
 static id
 provider_storage_urls(id self, SEL selector)
 {
 	id urls = original_storage_urls(self, selector);
-	if (local_storage_urls != NULL && (use_local_storage_urls || is_local_storage_domain(self))) {
+	bool is_local = is_local_storage_domain(self);
+	if (is_local) {
+		record_local_domain_id(self);
+	}
+	if (local_storage_urls != NULL && (use_local_storage_urls || is_local)) {
 		if (use_local_storage_urls || !first_url_accessible(urls)) {
 			return (id)local_storage_urls;
 		}
@@ -151,6 +288,187 @@ provider_transient_urls(id self, SEL selector)
 		return false;
 	}
 	return original_transient_urls(self, selector);
+}
+
+static bool
+provider_read_only(id self, SEL selector)
+{
+	if (local_storage_urls != NULL && is_local_storage_domain(self)) {
+		return false;
+	}
+	return original_domain_read_only(self, selector);
+}
+
+static bool
+provider_needs_auth(id self, SEL selector)
+{
+	if (local_storage_urls != NULL && is_local_storage_domain(self)) {
+		return false;
+	}
+	return original_domain_needs_auth(self, selector);
+}
+
+static id
+fallback_fp_item_for_node(id self)
+{
+	if (in_fp_item || self == nil) {
+		return nil;
+	}
+	in_fp_item = true;
+	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
+	in_fp_item = false;
+	char path[1024];
+	if (!url_to_path(url, path, sizeof(path)) || !is_local_docs_path(path)) {
+		return nil;
+	}
+	struct stat st;
+	if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+		return nil;
+	}
+	id item = make_local_fp_item(path);
+	if (item == nil) {
+		return nil;
+	}
+	return ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("autorelease"));
+}
+
+static id
+local_node_fp_item(id self, SEL selector)
+{
+	id item = original_local_fp_item(self, selector);
+	if (item != nil) {
+		return item;
+	}
+	return fallback_fp_item_for_node(self);
+}
+
+static id
+ds_node_fp_item(id self, SEL selector)
+{
+	id item = original_ds_fp_item(self, selector);
+	if (item != nil) {
+		return item;
+	}
+	return fallback_fp_item_for_node(self);
+}
+
+static unsigned int
+ds_node_permissions(id self, SEL selector, unsigned int requested, id *error)
+{
+	unsigned int perms = original_node_perms(self, selector, requested, error);
+	if (in_node_perms || (perms & requested) == requested) {
+		return perms;
+	}
+	in_node_perms = true;
+	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
+	in_node_perms = false;
+	char path[1024];
+	if (url_to_path(url, path, sizeof(path)) && is_local_docs_path(path) &&
+	    access(path, W_OK | X_OK) == 0) {
+		if (error != NULL) {
+			*error = nil;
+		}
+		return requested;
+	}
+	return perms;
+}
+
+static id
+create_local_folder_for_op(id op, bool require_docs_root)
+{
+	Class op_cls = objc_getClass("FPCreateFolderOperation");
+	if (op == nil || op_cls == Nil) {
+		return nil;
+	}
+	Ivar parent_ivar = class_getInstanceVariable(op_cls, "_parentItem");
+	Ivar name_ivar = class_getInstanceVariable(op_cls, "_folderFilename");
+	Ivar bounce_ivar = class_getInstanceVariable(op_cls, "_shouldBounceOnCollision");
+	if (parent_ivar == NULL || name_ivar == NULL) {
+		return nil;
+	}
+	id parent_item = object_getIvar(op, parent_ivar);
+	id folder_name_obj = object_getIvar(op, name_ivar);
+	bool bounce = bounce_ivar != NULL ?
+	    (*(const uint8_t *)((const char *)op + ivar_getOffset(bounce_ivar)) != 0) : true;
+	if (parent_item == nil || folder_name_obj == nil ||
+	    CFGetTypeID((CFTypeRef)folder_name_obj) != CFStringGetTypeID()) {
+		return nil;
+	}
+	id parent_url = ((id (*)(id, SEL))objc_msgSend)(parent_item, sel_registerName("fileURL"));
+	char parent_path[1024];
+	if (!url_to_path(parent_url, parent_path, sizeof(parent_path))) {
+		return nil;
+	}
+	if (require_docs_root ? !is_local_docs_path(parent_path) : !is_local_mobile_path(parent_path)) {
+		return nil;
+	}
+	if (access(parent_path, W_OK | X_OK) != 0) {
+		return nil;
+	}
+	char name_buf[256];
+	if (!CFStringGetCString((CFStringRef)folder_name_obj, name_buf, sizeof(name_buf), kCFStringEncodingUTF8) ||
+	    name_buf[0] == '\0' || strchr(name_buf, '/') != NULL) {
+		return nil;
+	}
+	char child_path[1024];
+	int n = snprintf(child_path, sizeof(child_path), "%s/%s", parent_path, name_buf);
+	if (n <= 0 || (size_t)n >= sizeof(child_path)) {
+		return nil;
+	}
+	if (mkdir(child_path, 0755) != 0) {
+		if (errno != EEXIST || !bounce) {
+			log_msg("hakios-files: mkdir %s failed (errno %d)\n", child_path, errno);
+			return nil;
+		}
+		bool created = false;
+		for (unsigned int i = 2; i < 1000; i++) {
+			n = snprintf(child_path, sizeof(child_path), "%s/%s %u", parent_path, name_buf, i);
+			if (n <= 0 || (size_t)n >= sizeof(child_path)) {
+				return nil;
+			}
+			if (mkdir(child_path, 0755) == 0) {
+				created = true;
+				break;
+			}
+			if (errno != EEXIST) {
+				log_msg("hakios-files: mkdir %s failed (errno %d)\n", child_path, errno);
+				return nil;
+			}
+		}
+		if (!created) {
+			return nil;
+		}
+	}
+	return make_local_fp_item(child_path);
+}
+
+static void
+create_folder_action_main(id self, SEL selector)
+{
+	id created = create_local_folder_for_op(self, true);
+	if (created != nil) {
+		log_msg("hakios-files: created local folder\n");
+		((void (*)(id, SEL, id, id))objc_msgSend)(self, sel_registerName("finishWithResult:error:"),
+		    created, nil);
+		objc_release(created);
+		return;
+	}
+	original_create_folder_main(self, selector);
+}
+
+static void
+create_folder_finish(id self, SEL selector, id result, id error)
+{
+	if (result == nil && error != nil) {
+		id created = create_local_folder_for_op(self, false);
+		if (created != nil) {
+			log_msg("hakios-files: created local folder via fallback\n");
+			original_create_folder_finish(self, selector, created, nil);
+			objc_release(created);
+			return;
+		}
+	}
+	original_create_folder_finish(self, selector, result, error);
 }
 
 static void
@@ -199,12 +517,38 @@ prepare_local_url(void *context)
 		original_transient_urls = (bool (*)(id, SEL))method_getImplementation(transient_urls);
 		method_setImplementation(transient_urls, (IMP)provider_transient_urls);
 	}
+	Method read_only = class_getInstanceMethod(domain_cls, sel_registerName("isReadOnly"));
+	if (read_only != NULL) {
+		original_domain_read_only = (bool (*)(id, SEL))method_getImplementation(read_only);
+		method_setImplementation(read_only, (IMP)provider_read_only);
+	}
+	Method needs_auth = class_getInstanceMethod(domain_cls, sel_registerName("needsAuthentication"));
+	if (needs_auth != NULL) {
+		original_domain_needs_auth = (bool (*)(id, SEL))method_getImplementation(needs_auth);
+		method_setImplementation(needs_auth, (IMP)provider_needs_auth);
+	}
+	Class create_cls = objc_getClass("FPCreateFolderOperation");
+	if (create_cls != Nil) {
+		Method action_main = class_getInstanceMethod(create_cls, sel_registerName("actionMain"));
+		if (action_main != NULL) {
+			original_create_folder_main = (void (*)(id, SEL))method_getImplementation(action_main);
+			method_setImplementation(action_main, (IMP)create_folder_action_main);
+		}
+		Method finish_m = class_getInstanceMethod(create_cls, sel_registerName("finishWithResult:error:"));
+		if (finish_m != NULL) {
+			original_create_folder_finish = (void (*)(id, SEL, id, id))method_getImplementation(finish_m);
+			method_setImplementation(finish_m, (IMP)create_folder_finish);
+		}
+	}
 	log_msg("hakios-files: using local Documents folder\n");
 }
 
 static id
 local_storage_node(id self, SEL selector, id display_name, id domain)
 {
+	if (is_local_storage_domain(domain)) {
+		record_local_domain_id(domain);
+	}
 	if (desktop_base != 0) {
 		dispatch_once_f(&boot_once, (void *)desktop_base, prepare_boot_node);
 	}
@@ -246,15 +590,58 @@ desktop_services_base(IMP shared_node)
 static id
 fpd_volume_init(id self, SEL selector, const struct statfs *sfs, unsigned int role, id volume_manager)
 {
-	if (sfs != NULL && strcmp(sfs->f_mntonname, "/private/var") == 0 &&
-	    (strcmp(sfs->f_fstypename, "hfs") == 0 || strcmp(sfs->f_fstypename, "ramfs") == 0)) {
+	id vol = nil;
+	bool patched_var = sfs != NULL && strcmp(sfs->f_mntonname, "/private/var") == 0 &&
+	    (strcmp(sfs->f_fstypename, "hfs") == 0 || strcmp(sfs->f_fstypename, "ramfs") == 0);
+	if (patched_var) {
 		struct statfs patched = *sfs;
 		strlcpy(patched.f_fstypename, "apfs", sizeof(patched.f_fstypename));
 		patched.f_flags |= MNT_LOCAL;
 		patched.f_flags &= ~(uint32_t)(MNT_RDONLY | MNT_QUARANTINE);
-		return original_fpd_volume_init(self, selector, &patched, role, volume_manager);
+		vol = original_fpd_volume_init(self, selector, &patched, role, volume_manager);
+	} else {
+		vol = original_fpd_volume_init(self, selector, sfs, role, volume_manager);
 	}
-	return original_fpd_volume_init(self, selector, sfs, role, volume_manager);
+	if (patched_var && vol != nil) {
+		id uuid = ((id (*)(id, SEL))objc_msgSend)(vol, sel_registerName("uuid"));
+		if (uuid == nil) {
+			Class uuid_cls = objc_getClass("NSUUID");
+			Ivar uuid_ivar = class_getInstanceVariable(object_getClass(vol), "_uuid");
+			if (uuid_cls != Nil && uuid_ivar != NULL) {
+				id alloc = ((id (*)(id, SEL))objc_msgSend)((id)uuid_cls, sel_registerName("alloc"));
+				id fallback = ((id (*)(id, SEL, id))objc_msgSend)(
+				    alloc, sel_registerName("initWithUUIDString:"),
+				    (id)CFSTR("00000000-0000-0000-0000-000000000001"));
+				if (fallback != nil) {
+					object_setIvar(vol, uuid_ivar, fallback);
+				}
+			}
+		}
+	}
+	return vol;
+}
+
+static unsigned int
+fpd_volume_role(id self, SEL selector, const struct statfs *sfs)
+{
+	if (sfs != NULL && strcmp(sfs->f_mntonname, "/private/var") == 0 &&
+	    (strcmp(sfs->f_fstypename, "hfs") == 0 || strcmp(sfs->f_fstypename, "ramfs") == 0)) {
+		return 1;
+	}
+	return original_fpd_volume_role(self, selector, sfs);
+}
+
+static bool
+fpd_volume_low_disk_space(id self, SEL selector)
+{
+	if (var_on_ramfs && self != nil) {
+		CFStringRef root = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("root"));
+		if (root != NULL && CFGetTypeID(root) == CFStringGetTypeID() &&
+		    CFEqual(root, CFSTR("/private/var"))) {
+			return false;
+		}
+	}
+	return original_fpd_low_disk_space(self, selector);
 }
 
 static void
@@ -275,6 +662,16 @@ install_fpd_volume_hook(void)
 	}
 	original_fpd_volume_init = (id (*)(id, SEL, const struct statfs *, unsigned int, id))method_getImplementation(init_m);
 	method_setImplementation(init_m, (IMP)fpd_volume_init);
+	Method role_m = class_getClassMethod(volume_cls, sel_registerName("volumeRoleForStatFS:"));
+	if (role_m != NULL) {
+		original_fpd_volume_role = (unsigned int (*)(id, SEL, const struct statfs *))method_getImplementation(role_m);
+		method_setImplementation(role_m, (IMP)fpd_volume_role);
+	}
+	Method low_m = class_getInstanceMethod(volume_cls, sel_registerName("isInLowDiskSpaceState"));
+	if (low_m != NULL) {
+		original_fpd_low_disk_space = (bool (*)(id, SEL))method_getImplementation(low_m);
+		method_setImplementation(low_m, (IMP)fpd_volume_low_disk_space);
+	}
 	log_msg("hakios-files: enabled FPDVolume fallback for /private/var\n");
 }
 
@@ -287,6 +684,7 @@ files_init(void)
 	    (strcmp(volume.f_fstypename, "ramfs") != 0 && strcmp(volume.f_fstypename, "hfs") != 0)) {
 		return;
 	}
+	var_on_ramfs = strcmp(volume.f_fstypename, "ramfs") == 0;
 	const char *prog = getprogname();
 	if (prog != NULL && strcmp(prog, "fileproviderd") == 0) {
 		install_fpd_volume_hook();
@@ -316,4 +714,22 @@ files_init(void)
 	}
 	seed_boot_url(desktop_base);
 	method_setImplementation(shared_node, (IMP)local_storage_node);
+	Method local_fp_item = class_getInstanceMethod(local_storage, sel_registerName("fpItem"));
+	if (local_fp_item != NULL) {
+		original_local_fp_item = (id (*)(id, SEL))method_getImplementation(local_fp_item);
+		method_setImplementation(local_fp_item, (IMP)local_node_fp_item);
+	}
+	Class ds_node = objc_getClass("FIDSNode");
+	if (ds_node != Nil) {
+		Method ds_fp_item = class_getInstanceMethod(ds_node, sel_registerName("fpItem"));
+		if (ds_fp_item != NULL) {
+			original_ds_fp_item = (id (*)(id, SEL))method_getImplementation(ds_fp_item);
+			method_setImplementation(ds_fp_item, (IMP)ds_node_fp_item);
+		}
+		Method perms_m = class_getInstanceMethod(ds_node, sel_registerName("nodePermissions:error:"));
+		if (perms_m != NULL) {
+			original_node_perms = (unsigned int (*)(id, SEL, unsigned int, id *))method_getImplementation(perms_m);
+			method_setImplementation(perms_m, (IMP)ds_node_permissions);
+		}
+	}
 }
