@@ -480,7 +480,7 @@ nt_ready(void)
 static void
 nt_thread(__unused void *parameter, __unused wait_result_t result)
 {
-    unsigned failures = 0, watchdog = 0, recoveries = 0, good_frames = 0;
+    unsigned failures = 0, watchdog = 0, recoveries = 0, good_frames = 0, bad_frames = 0, idle_polls = 0;
     tlmm = ml_io_map(hakios_board()->pins.tlmm, TLMM_SIZE);
     gcc = ml_io_map(hakios_board()->clocks.gcc, GCC_SIZE);
     se = ml_io_map(WIRED->serial_engine, 0x4000);
@@ -499,30 +499,54 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
         if (hakios_display_dark()) {
             nt_release();
             hakios_display_wait_wake();
+            gpio_latch_falling(WIRED->interrupt);
+            idle_polls = 0;
+            uint8_t st = 0;
+            if (!nt_read(NT_EVENT + 0x60, &st, 1) || st < 0xa3 || st > 0xaf) {
+                printf("nt36523: wake state %#x: starting the controller again\n", st);
+                if (!nt_ready()) { break; }
+                gpio_latch_falling(WIRED->interrupt);
+                watchdog = failures = good_frames = bad_frames = 0;
+            }
         }
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
+            if (++idle_polls >= 500) {
+                idle_polls = 0;
+                uint8_t st = 0;
+                if (!nt_read(NT_EVENT + 0x60, &st, 1) || st < 0xa3 || st > 0xaf) {
+                    printf("nt36523: idle state %#x: starting the controller again\n", st);
+                    nt_release();
+                    if (recoveries++ >= 3 || !nt_ready()) { break; }
+                    gpio_latch_falling(WIRED->interrupt);
+                    watchdog = failures = good_frames = bad_frames = 0;
+                }
+            }
             nt36523_sleep_us(nt_poll_interval_us());
             continue;
         }
+        idle_polls = 0;
         bool ok = nt_read(NT_EVENT, d, sizeof(d));
         unsigned recovery = ok ? nt_recovery(d) : 0;
         watchdog = recovery == 2 ? watchdog + 1 : 0;
-        if (recovery == 1 || watchdog > 10 || (!ok && ++failures >= 125)) {
+        bool reported = (!recovery && ok) ? nt_report(d) : false;
+        if (!recovery && ok) {
+            bad_frames = reported ? 0 : bad_frames + 1;
+        }
+        if (recovery == 1 || watchdog > 10 || bad_frames >= 25 || (!ok && ++failures >= 125)) {
             if (recoveries < 4) {
                 printf("nt36523: %s: starting the controller again\n", recovery == 1 ? "its recovery frame" :
-                    watchdog > 10 ? "its watchdog frames" : "the bus fails");
+                    watchdog > 10 ? "its watchdog frames" : bad_frames >= 25 ? "bad checksums" : "the bus fails");
             }
             nt_release();
             if (recoveries++ >= 3 || !nt_ready()) { break; }
             gpio_latch_falling(WIRED->interrupt);
-            watchdog = failures = good_frames = 0;
-        } else if (!recovery && ok) {
+            watchdog = failures = good_frames = bad_frames = 0;
+        } else if (!recovery && ok && reported) {
             failures = 0;
             if (recoveries > 0 && ++good_frames >= 50) {
                 recoveries = 0;
                 good_frames = 0;
             }
-            (void)nt_report(d);
         }
         nt36523_sleep_us(nt_poll_interval_us());
     }
