@@ -2045,6 +2045,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 
+	bool scanoutBusy = false;
 	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
 		presentRetire();
 		flipAdvance();
