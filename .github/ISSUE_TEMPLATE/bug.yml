@@ -21,12 +21,22 @@ body:
       placeholder: "nabu, sm8150"
     validations:
       required: true
+  - type: dropdown
+    id: branch
+    attributes:
+      label: iPadOS version / branch
+      options:
+        - "iPadOS 18.6.2 (22G100) — branch 18.6.2"
+        - "iPadOS 27.2 (24B119) — branch 27.2"
+        - "Host tools / CI only"
+    validations:
+      required: true
   - type: input
     id: versions
     attributes:
-      label: iPadOS build and kernel commit
-      description: "The iPadOS version with its build number, and the commit of this repository the kernel was built from."
-      placeholder: "iPadOS 27.2 (24B119), commit 0123abc"
+      label: Release tag or git commit
+      description: "The release tag or commit SHA the image was built from."
+      placeholder: "ipados-18.6.2, commit 26b893b"
   - type: textarea
     id: boot-args
     attributes:
