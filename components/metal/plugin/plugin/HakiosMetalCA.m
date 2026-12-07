@@ -2429,7 +2429,7 @@ hm_shown(const char *name)
 	char list[512];
 	const char *at;
 
-	if (name == NULL || strcmp(name, "InputUI") == 0) {
+	if (name == NULL) {
 		return false;
 	}
 	if (strcmp(name, "backboardd") == 0 ||
