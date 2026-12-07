@@ -2643,7 +2643,7 @@ IOSurfaceRootUserClient::lockCommon(uint32_t sid, uint32_t options, user_addr_t 
 
 		if (!unlocking && ref->surface->drawn != 0) {
 			sync = ref->surface;
-			sync->refs++;
+			surfaceHold(sync);
 		}
 		if (!(options & kSurfaceLockReadOnly)) {
 			uint32_t format = ref->surface->info.pixelFormat;
