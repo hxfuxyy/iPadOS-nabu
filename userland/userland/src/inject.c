@@ -1274,7 +1274,10 @@ input_start(void)
 	input_services_made = dispatch_semaphore_create(0);
 	hid_system_started = dispatch_semaphore_create(0);
 	if (cls != Nil) {
-		Method m = class_getInstanceMethod(cls, sel_registerName("startHIDSystem"));
+		Method m = class_getInstanceMethod(cls, sel_registerName("startEventRouting"));
+		if (m == NULL) {
+			m = class_getInstanceMethod(cls, sel_registerName("startHIDSystem"));
+		}
 		if (m != NULL) {
 			orig_start_hid_system = (void (*)(id, SEL))method_setImplementation(m, (IMP)hook_start_hid_system);
 		}
