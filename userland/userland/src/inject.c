@@ -739,6 +739,32 @@ window_server_fixes(void)
  * the five seconds were waited here, ours was always in time by accident.)
  */
 static dispatch_semaphore_t input_services_made;
+static dispatch_semaphore_t hid_system_started;
+static void (*orig_start_hid_system)(id, SEL);
+static void (*orig_start_event_processing)(id, SEL);
+
+static void
+hook_start_hid_system(id self, SEL sel)
+{
+	if (orig_start_hid_system != NULL) {
+		orig_start_hid_system(self, sel);
+	}
+	if (hid_system_started != NULL) {
+		dispatch_semaphore_signal(hid_system_started);
+	}
+}
+
+static void
+hook_start_event_processing(id self, SEL sel)
+{
+	if (input_services_made != NULL &&
+	    dispatch_semaphore_wait(input_services_made, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
+		say("hakios: input: no touch screen service after ten seconds; going on without\n");
+	}
+	if (orig_start_event_processing != NULL) {
+		orig_start_event_processing(self, sel);
+	}
+}
 
 static void
 wait_for_als_arrival(__unused id self, __unused SEL selector)
@@ -1147,6 +1173,7 @@ input_thread(__unused void *arg)
 	int device;
 
 	pthread_setname_np("hakios input");
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	{
 		char arguments[1024] = "";
 		size_t size = sizeof(arguments) - 1;
@@ -1167,16 +1194,23 @@ input_thread(__unused void *arg)
 	device = open(HAKIOS_TOUCH_DEVICE, O_RDONLY);
 	if (device < 0) {
 		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
+		dispatch_semaphore_signal(input_services_made);
 		return NULL;
 	}
-	sleep(3);
+	if (hid_system_started != NULL && orig_start_hid_system != NULL) {
+		(void)dispatch_semaphore_wait(hid_system_started, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		usleep(100000);
+	} else {
+		sleep(1);
+	}
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
 		client = IOHIDEventSystemClientCreateWithType(NULL, types[i], NULL);
 		if (client == NULL) {
 			say("hakios: input: no HID client of type %d\n", types[i]);
 			continue;
 		}
-		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input", NULL));
+		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input",
+		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)));
 		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
 		if (screen == NULL) {
 			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
@@ -1235,8 +1269,24 @@ static void
 input_start(void)
 {
 	pthread_t thread;
+	Class cls = objc_getClass("BKHIDSystemInterface");
 
 	input_services_made = dispatch_semaphore_create(0);
+	hid_system_started = dispatch_semaphore_create(0);
+	if (cls != Nil) {
+		Method m = class_getInstanceMethod(cls, sel_registerName("startEventRouting"));
+		if (m == NULL) {
+			m = class_getInstanceMethod(cls, sel_registerName("startHIDSystem"));
+		}
+		if (m != NULL) {
+			orig_start_hid_system = (void (*)(id, SEL))method_setImplementation(m, (IMP)hook_start_hid_system);
+		}
+		m = class_getInstanceMethod(cls, sel_registerName("startEventProcessing"));
+		if (m != NULL) {
+			orig_start_event_processing =
+			    (void (*)(id, SEL))method_setImplementation(m, (IMP)hook_start_event_processing);
+		}
+	}
 	if (pthread_create(&thread, NULL, input_thread, NULL) == 0) {
 		pthread_detach(thread);
 	}
