@@ -25,6 +25,7 @@
 #include "scm.h"
 #include "cache.h"
 #include "board.h"
+#include "display_power.h"
 #include "time.h"
 
 /* What the Wi-Fi's DSP and this one both use (board/wifi.c). */
@@ -2632,8 +2633,13 @@ battmgr_thread(__unused void *parameter, __unused wait_result_t result)
 				tell("adsp: battmgr: full charge %u uAh, as designed %u uAh, %u cycles\n", full, design, cycles);
 			}
 		}
-		for (unsigned ms = 0; ms < BATTMGR_SECONDS * 1000 && battmgr.wanted && glink.up; ms += 50) {
+		for (unsigned ms = 0; ms < BATTMGR_SECONDS * 1000 && battmgr.wanted && glink.up; ) {
+			if (hakios_display_dark()) {
+				hakios_display_sleep_ms(BATTMGR_SECONDS * 1000 - ms);
+				break;
+			}
 			sleep_ms(50);
+			ms += 50;
 		}
 	}
 	battmgr.runs = false;
@@ -2679,14 +2685,20 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	struct smp2p words, last;
 	struct glink_packet *packet;
-	bool gave_up = false;
+	bool gave_up = false, active = true;
 
 	bzero(&last, sizeof(last));
 	dsp_words(&last);
 	while (link_wanted) {
-		sleep_us(1000);
+		if (!active && hakios_display_dark()) {
+			hakios_display_sleep_ms(50);
+		} else {
+			sleep_us(1000);
+		}
+		active = false;
 		doorbells();
 		if (dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {
+			active = true;
 			last = words;
 			dsp_listen(&words);
 			if ((dsp_state(&words) & DSP_FATAL) && !gave_up) {
@@ -2697,9 +2709,14 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		for (;;) {
 			unsigned from = CHANNELS;
+			uint32_t heard;
 
 			lck_mtx_lock(&glink_lock);
+			heard = glink.heard;
 			glink_pump();
+			if (glink.heard != heard) {
+				active = true;
+			}
 			packet = NULL;
 			for (unsigned c = 0; c < CHANNELS && packet == NULL; c++) {
 				struct glink_channel *channel = &glink.channel[c];
@@ -2714,6 +2731,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 			if (packet == NULL) {
 				break;
 			}
+			active = true;
 			if (from == CHANNEL_QRTR) {
 				qrtr_input(packet->data, packet->length);
 			} else if (from == CHANNEL_PMIC) {

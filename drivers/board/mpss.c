@@ -72,6 +72,7 @@
 #include <sys/board/fwpart.h>
 #include <sys/board/input.h>
 #include "board.h"
+#include "display_power.h"
 #include <sys/board/net.h>
 #include <sys/board/sta.h>
 #define HAKIOS_QMI_NO_KERNEL_CONNECT
@@ -2956,14 +2957,20 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	struct smp2p words, last;
 	struct glink_packet *packet;
-	bool gave_up = false;
+	bool gave_up = false, active = true;
 
 	bzero(&last, sizeof(last));
 	dsp_words(&last);
 	while (link_wanted) {
-		sleep_us(1000);
+		if (!active && hakios_display_dark()) {
+			hakios_display_sleep_ms(50);
+		} else {
+			sleep_us(1000);
+		}
+		active = false;
 		doorbells();
 		if (dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {
+			active = true;
 			last = words;
 			dsp_listen(&words);
 			if ((dsp_state(&words) & DSP_FATAL) && !gave_up) {
@@ -2974,9 +2981,14 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		while (link_wanted) {
 			struct glink_channel *channel = &glink.channel[CHANNEL_QRTR];
+			uint32_t heard;
 
 			lck_mtx_lock(&glink_lock);
+			heard = glink.heard;
 			glink_pump();
+			if (glink.heard != heard) {
+				active = true;
+			}
 			packet = channel->first;
 			if (packet != NULL) {
 				channel->first = packet->next;
@@ -2986,6 +2998,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 			if (packet == NULL) {
 				break;
 			}
+			active = true;
 			lck_mtx_lock(&qrtr_calling);
 			qrtr_input(packet->data, packet->length);
 			lck_mtx_unlock(&qrtr_calling);
