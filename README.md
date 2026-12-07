@@ -175,9 +175,12 @@ bash scripts/install-dsu.sh ./release-files
 bash scripts/boot.sh boot.img
 ```
 
-### Option C — Permanent Boot Slot Flash
+### Option C — Permanent Boot Slot Flash (TWRP / OrangeFox or `fastboot`)
 
-After installing `system.img` to DSU (via Option A or B), you can flash `boot.img` permanently to your active boot slot so the tablet boots directly into iPadOS without a PC:
+After installing `system.img` to DSU (via Option A or B), you can flash HakiOS permanently to your active boot slot so the tablet boots directly into iPadOS without a PC:
+
+- **TWRP / OrangeFox (Recommended):** Flash `hakios-nabu-twrp.zip` in recovery (auto-checks `nabu`, backs up Android `boot`, and verifies SHA-256). See the [TWRP / OrangeFox Flashing Guide](Documentation/twrp-flashing.md).
+- **`fastboot`:**
 
 ```sh
 fastboot flash boot_a boot.img
@@ -272,6 +275,7 @@ See the [Build Guide](Documentation/building.md) for local toolchains and [Build
 All guides and hardware notes are indexed in [Documentation/README.md](Documentation/README.md):
 
 - [Booting HakiOS on Nabu](Documentation/booting-nabu.md) — no-PC A/B boot chain, DSU layout, and PC fallback
+- [Flashing via TWRP / OrangeFox](Documentation/twrp-flashing.md) — brick-safe flashable ZIP, automatic Android boot backup, and 1-tap restore
 - [Building from Source](Documentation/building.md) & [Build Workflows](Documentation/build-workflows.md)
 - [Writing a Driver](Documentation/writing-a-driver.md), [Drivers Reference](Documentation/drivers.md), and [Boot Arguments](Documentation/boot-args.md)
 - Hardware deep dives: [Adreno 640](Documentation/adreno-a640.md), [Display Flip](Documentation/display-flip.md), [Backlight](Documentation/backlight.md), [Bluetooth](Documentation/bluetooth.md), [Sleep & Wake](Documentation/sleepwake.md), [Thermal](Documentation/thermal.md), [DSU Data](Documentation/dsudata.md)
