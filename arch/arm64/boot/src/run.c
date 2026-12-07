@@ -170,7 +170,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		more_cores |= (starts_with(c, "cpus=") || starts_with(c, "cpumask=")) && (c == pi.cmdline || c[-1] == ' ');
 		battery_requested |= starts_with(c, "battery=1") && (c == pi.cmdline || c[-1] == ' ') &&
 		    (c[9] == 0 || c[9] == ' ');
-		torch_requested |= starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9';
+		torch_requested |= (starts_with(c, "torch=") && (c == pi.cmdline || c[-1] == ' ') && c[6] >= '1' && c[6] <= '9') ||
+		    (starts_with(c, "camera=3") && (c == pi.cmdline || c[-1] == ' ') && (c[8] == 0 || c[8] == ' '));
 		camera_requested |= starts_with(c, "cam=5") && (c == pi.cmdline || c[-1] == ' ') && (c[5] == 0 || c[5] == ' ');
 		if ((c == pi.cmdline || c[-1] == ' ') && starts_with(c, "bluetooth=")) {
 			bluetooth_requested = c[10] == '1' && (!c[11] || c[11] == ' ');
