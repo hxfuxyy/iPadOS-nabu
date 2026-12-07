@@ -1,16 +1,22 @@
 ## What changes
 
+- 
+
+## Target branch
+
+- [ ] `27.2` (iPadOS 27.2 / `24B119`)
+- [ ] `18.6.2` (iPadOS 18.6.2 / `22G100`)
+
 ## How it was verified
 
+- [ ] `tools/check-publishable.sh` passes
 - [ ] `make check` passes
-- [ ] `kernel/verify.sh` passes (if `kernel/` changed)
-- [ ] Kernel built with `kernel/build.sh`
-- [ ] Booted on a phone: which board, which boot arguments, what the log showed
+- [ ] `make -C components/metal/plugin test` passes
+- [ ] `kernel/verify.sh` and `kernel/syntax-check.sh` pass (if `kernel/` or `drivers/` changed)
+- [ ] Booted and tested on Xiaomi Pad 5 (`nabu`)
 
 ## Checklist
 
-- [ ] No Apple files, vendor firmware, device trees or built output
-- [ ] Device-specific values are in a device package, not in driver code
-- [ ] A phone's package goes to the `devices` branch, not here
-- [ ] Generated files are current (`make docs`, `kernel/export.sh`)
-- [ ] A new driver is off by default, checks its feature, and has a read-only first level
+- [ ] One logical fix per commit
+- [ ] No Apple files, vendor firmware, device trees, or build outputs committed
+- [ ] Generated docs are up to date (`tools/bootargs.py --check`)

@@ -1,1 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
+contact_links:
+  - name: Telegram Community
+    url: https://t.me/ipadosnabu
+    about: Ask questions, share screenshots, and get installation help from the community.
+  - name: FAQ & Troubleshooting
+    url: https://github.com/hxfuxyy/iPadOS-nabu/blob/18.6.2/Documentation/faq.md
+    about: Check common install, dual-boot, and driver answers before opening an issue.
