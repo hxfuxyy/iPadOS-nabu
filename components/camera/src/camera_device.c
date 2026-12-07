@@ -574,6 +574,7 @@ struct stream {
 	volatile bool   graph_running;  /* the capture graph has started this stream: frames may be given out */
 	bool            worker_started;
 	int             torch;
+	float           torch_level;
 	uint64_t        frames, stills_given;
 };
 
@@ -634,7 +635,9 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = number_f(s->max_fps);
 	} else if (key_is(key, "Clock")) {
 		value = CFRetain(CMClockGetHostTimeClock());
-	} else if (key_is(key, "TorchLevel") || key_is(key, "ExposureBias")) {
+	} else if (key_is(key, "TorchLevel")) {
+		value = number_f(s->torch_level);
+	} else if (key_is(key, "ExposureBias")) {
 		value = number_f(0);
 	} else if (key_is(key, "VideoOutputConfigurations") || key_is(key, "VideoOutputsEnabled")) {
 		/*
@@ -995,8 +998,10 @@ torch_set(struct stream *s, CFTypeRef value)
 		s->torch = open("/dev/hakios-torch", O_WRONLY);
 	}
 	if (s->torch < 0 || write(s->torch, &thousandths, sizeof(thousandths)) != (ssize_t)sizeof(thousandths)) {
+		s->torch_level = 0;
 		say("the flashlight at %u of 1000 NOT TAKEN (no /dev/hakios-torch)", thousandths);
 	} else {
+		s->torch_level = level;
 		say("the flashlight at %u of 1000", thousandths);
 	}
 }
@@ -2171,6 +2176,11 @@ stream_finalize(CMBaseObjectRef o)
 		CFRelease(s->metadata);
 	}
 	if (s->torch >= 0) {
+		if (s->torch_level > 0) {
+			uint32_t off = 0;
+			(void)write(s->torch, &off, sizeof(off));
+			s->torch_level = 0;
+		}
 		close(s->torch);
 	}
 }

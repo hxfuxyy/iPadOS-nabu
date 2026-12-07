@@ -1565,6 +1565,7 @@ hakios_camera_quiesce(void)
 {
 	if (nabu_camera) {
 		leaving = true;
+		nabu_torch_quiesce();
 		(void)nabu_camera_down();
 	}
 }

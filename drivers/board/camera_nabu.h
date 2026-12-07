@@ -1,4 +1,369 @@
-/* SM8150/Xiaomi Pad 5 sensor bring-up, included by camera.c. */
+/* SM8150/Xiaomi Pad 5 sensor and rear torch bring-up, included by camera.c. */
+
+/*
+ * PM8150L flash LED v2 (qcom,qpnp-flash-led-v2, SID 5 0xd300) and PM8150L temp-alarm
+ * (qcom,spmi-temp-alarm, SID 4 0x2400). Stock nabu.dts wires camera-flash@0 to
+ * qcom,torch_0 (id 0, 12.5 mA/step) and qcom,led_switch_0 (mask 0x01).
+ */
+#define NABU_FLASH_SPMI_ID              0x5d3u
+#define NABU_ALARM_SPMI_ID              0x424u
+
+#define NABU_FLASH_REVISION1            0x00u
+#define NABU_FLASH_PERPH_TYPE           0x04u
+#define NABU_FLASH_PERPH_TYPE_EXPECTED  0x18u
+#define NABU_FLASH_PERPH_SUBTYPE        0x05u
+#define NABU_FLASH_STATUS1              0x08u
+#define NABU_FLASH_STATUS2              0x09u
+#define NABU_FLASH_STATUS2_VPH_DROOP    0x10u
+#define NABU_FLASH_INT_RT_STS           0x10u
+#define NABU_FLASH_RT_FAULT             0x01u
+#define NABU_FLASH_RT_RAMP_UP           0x10u
+
+#define NABU_FLASH_SAFETY_TMR0          0x40u
+#define NABU_FLASH_SAFETY_TMR_DISABLED  0x13u
+#define NABU_FLASH_TGR_CURRENT0         0x43u
+#define NABU_FLASH_CURRENT_MASK         0x7fu
+#define NABU_FLASH_MOD_CTRL             0x46u
+#define NABU_FLASH_MOD_ENABLE           0x80u
+#define NABU_FLASH_IRES                 0x47u
+#define NABU_FLASH_IRES_LED0_MASK       0x03u
+#define NABU_FLASH_IRES_12P5_MA         0x00u
+#define NABU_FLASH_IRES_5P0_MA          0x03u
+#define NABU_FLASH_STROBE_CTRL0         0x49u
+#define NABU_FLASH_HW_SW_STROBE_SEL     0x04u
+#define NABU_FLASH_EN_LED_CTRL          0x4cu
+#define NABU_FLASH_LED0_ENABLE          0x01u
+
+#define NABU_ALARM_SUBTYPE              0x05u
+#define NABU_ALARM_SUBTYPE_GEN1         0x08u
+#define NABU_ALARM_STATUS               0x08u
+
+#define NABU_TORCH_MAX_MA               150u
+#define NABU_TORCH_MIN_MA               5u
+#define NABU_TORCH_IRES_WA_MA           20u
+#define NABU_TORCH_MAX_CODE_12P5        11u     /* (11 + 1) * 12.5 mA = 150 mA */
+#define NABU_TORCH_MAX_CODE_5P0         3u      /* (3 + 1) * 5.0 mA = 20 mA */
+#define NABU_TORCH_MAX_MS               30000u
+#define NABU_TORCH_POLL_MS              100u
+#define NABU_TORCH_HOT_BATTERY_C        45
+
+struct nabu_torch_plan {
+	uint32_t current_ma;
+	uint8_t ires_idx;
+	uint8_t target_code;
+};
+
+struct nabu_torch_ops {
+	bool (*flash_read)(void *ctx, uint8_t reg, uint8_t *value);
+	bool (*flash_write)(void *ctx, uint8_t reg, uint8_t value);
+	bool (*alarm_read)(void *ctx, uint8_t reg, uint8_t *value);
+	int (*battery_temp_c)(void *ctx);
+};
+
+struct nabu_torch_core {
+	const struct nabu_torch_ops *ops;
+	void *ctx;
+	uint8_t perph_type;
+	uint8_t perph_subtype;
+	uint8_t revision;
+	uint8_t alarm_subtype;
+	bool alarm_present;
+	bool probed;
+	bool lit;
+	bool broken;
+	bool waiting_for_off;
+	uint32_t applied_permille;
+	uint64_t lit_since_ms;
+	uint64_t last_poll_ms;
+	uint32_t max_on_ms;
+	uint32_t times_lit;
+	uint32_t times_cut;
+	const char *fault_reason;
+};
+
+static inline bool
+nabu_torch_reg_allowed(uint8_t reg)
+{
+	return reg == NABU_FLASH_SAFETY_TMR0 || reg == NABU_FLASH_TGR_CURRENT0 ||
+	       reg == NABU_FLASH_MOD_CTRL || reg == NABU_FLASH_IRES ||
+	       reg == NABU_FLASH_STROBE_CTRL0 || reg == NABU_FLASH_EN_LED_CTRL;
+}
+
+static inline struct nabu_torch_plan
+nabu_torch_compute_plan(uint32_t permille)
+{
+	struct nabu_torch_plan plan = { 0, NABU_FLASH_IRES_12P5_MA, 0 };
+	uint32_t ma, code;
+
+	if (permille == 0) {
+		return plan;
+	}
+	if (permille > 1000u) {
+		permille = 1000u;
+	}
+	ma = (NABU_TORCH_MAX_MA * permille + 500u) / 1000u;
+	if (ma < NABU_TORCH_MIN_MA) {
+		ma = NABU_TORCH_MIN_MA;
+	}
+	if (ma > NABU_TORCH_MAX_MA) {
+		ma = NABU_TORCH_MAX_MA;
+	}
+	if (ma <= NABU_TORCH_IRES_WA_MA) {
+		code = (ma * 1000u + 2500u) / 5000u - 1u;
+		if (code > NABU_TORCH_MAX_CODE_5P0) {
+			code = NABU_TORCH_MAX_CODE_5P0;
+		}
+		plan.ires_idx = NABU_FLASH_IRES_5P0_MA;
+		plan.target_code = (uint8_t)code;
+		plan.current_ma = (code + 1u) * 5u;
+	} else {
+		code = (ma * 1000u + 6250u) / 12500u - 1u;
+		if (code > NABU_TORCH_MAX_CODE_12P5) {
+			code = NABU_TORCH_MAX_CODE_12P5;
+		}
+		plan.ires_idx = NABU_FLASH_IRES_12P5_MA;
+		plan.target_code = (uint8_t)code;
+		plan.current_ma = ((code + 1u) * 125u + 5u) / 10u;
+	}
+	return plan;
+}
+
+static inline void
+nabu_torch_core_init(struct nabu_torch_core *core, const struct nabu_torch_ops *ops, void *ctx, bool alarm_present)
+{
+	*core = (struct nabu_torch_core){
+		.ops = ops,
+		.ctx = ctx,
+		.alarm_present = alarm_present,
+		.max_on_ms = NABU_TORCH_MAX_MS,
+	};
+}
+
+static inline bool
+nabu_torch_put(struct nabu_torch_core *core, uint8_t reg, uint8_t value, bool force)
+{
+	uint8_t back = 0xffu;
+
+	if (!nabu_torch_reg_allowed(reg)) {
+		core->broken = true;
+		core->fault_reason = "disallowed flash register";
+		return false;
+	}
+	if ((core->broken && !force) || core->ops == NULL || core->ops->flash_write == NULL || core->ops->flash_read == NULL) {
+		core->broken = true;
+		core->fault_reason = "write not permitted";
+		return false;
+	}
+	if (!core->ops->flash_write(core->ctx, reg, value) || !core->ops->flash_read(core->ctx, reg, &back)) {
+		core->broken = true;
+		core->fault_reason = "SPMI write/read failed";
+		return false;
+	}
+	if (back != value) {
+		core->broken = true;
+		core->fault_reason = "register readback mismatch";
+		return false;
+	}
+	return true;
+}
+
+static inline bool
+nabu_torch_put_bits(struct nabu_torch_core *core, uint8_t reg, uint8_t mask, uint8_t value, bool force)
+{
+	uint8_t now = 0;
+
+	if (!nabu_torch_reg_allowed(reg)) {
+		core->broken = true;
+		core->fault_reason = "disallowed flash register";
+		return false;
+	}
+	if ((core->broken && !force) || core->ops == NULL || core->ops->flash_read == NULL) {
+		core->broken = true;
+		core->fault_reason = "read not permitted";
+		return false;
+	}
+	if (!core->ops->flash_read(core->ctx, reg, &now)) {
+		core->broken = true;
+		core->fault_reason = "SPMI read failed";
+		return false;
+	}
+	if ((now & mask) == (value & mask)) {
+		return true;
+	}
+	return nabu_torch_put(core, reg, (uint8_t)((now & ~mask) | (value & mask)), force);
+}
+
+static inline uint8_t
+nabu_torch_alarm_stage(uint8_t subtype, uint8_t status)
+{
+	return subtype == NABU_ALARM_SUBTYPE_GEN1 ? (uint8_t)(status & 0x03u) : (uint8_t)((status >> 4) & 0x07u);
+}
+
+static inline bool
+nabu_torch_probe(struct nabu_torch_core *core)
+{
+	uint8_t alarm_status = 0;
+
+	if (core->ops == NULL || core->ops->flash_read == NULL) {
+		return false;
+	}
+	if (!core->ops->flash_read(core->ctx, NABU_FLASH_PERPH_TYPE, &core->perph_type) ||
+	    !core->ops->flash_read(core->ctx, NABU_FLASH_PERPH_SUBTYPE, &core->perph_subtype) ||
+	    !core->ops->flash_read(core->ctx, NABU_FLASH_REVISION1, &core->revision)) {
+		core->fault_reason = "flash identification read failed";
+		return false;
+	}
+	if (core->perph_type != NABU_FLASH_PERPH_TYPE_EXPECTED) {
+		core->fault_reason = "unexpected PMIC peripheral type";
+		return false;
+	}
+	if (core->alarm_present && core->ops->alarm_read != NULL) {
+		if (!core->ops->alarm_read(core->ctx, NABU_ALARM_SUBTYPE, &core->alarm_subtype) ||
+		    !core->ops->alarm_read(core->ctx, NABU_ALARM_STATUS, &alarm_status)) {
+			core->alarm_present = false;
+		}
+	} else {
+		core->alarm_present = false;
+	}
+	core->probed = true;
+	return true;
+}
+
+static inline const char *
+nabu_torch_check_fault(struct nabu_torch_core *core)
+{
+	uint8_t rt = 0, s1 = 0, s2 = 0, alarm_status = 0;
+
+	if (!core->ops->flash_read(core->ctx, NABU_FLASH_INT_RT_STS, &rt) ||
+	    !core->ops->flash_read(core->ctx, NABU_FLASH_STATUS1, &s1) ||
+	    !core->ops->flash_read(core->ctx, NABU_FLASH_STATUS2, &s2)) {
+		return "flash status read failed";
+	}
+	if (core->alarm_present && core->ops->alarm_read != NULL) {
+		if (!core->ops->alarm_read(core->ctx, NABU_ALARM_STATUS, &alarm_status)) {
+			return "temp-alarm status read failed";
+		}
+		if (nabu_torch_alarm_stage(core->alarm_subtype, alarm_status) != 0) {
+			return "PM8150L over-temperature alarm active";
+		}
+	}
+	if ((rt & NABU_FLASH_RT_FAULT) != 0) {
+		return "flash fault interrupt active";
+	}
+	if (s1 != 0) {
+		return "LED open/short fault";
+	}
+	if ((s2 & NABU_FLASH_STATUS2_VPH_DROOP) != 0) {
+		return "VPH droop fault";
+	}
+	if (core->ops->battery_temp_c != NULL && core->ops->battery_temp_c(core->ctx) >= NABU_TORCH_HOT_BATTERY_C) {
+		return "battery temperature limit exceeded";
+	}
+	return NULL;
+}
+
+static inline bool
+nabu_torch_dark(struct nabu_torch_core *core, bool force)
+{
+	bool ok = nabu_torch_put_bits(core, NABU_FLASH_EN_LED_CTRL, NABU_FLASH_LED0_ENABLE, 0x00u, force) &&
+	          nabu_torch_put_bits(core, NABU_FLASH_MOD_CTRL, NABU_FLASH_MOD_ENABLE, 0x00u, force) &&
+	          nabu_torch_put_bits(core, NABU_FLASH_TGR_CURRENT0, NABU_FLASH_CURRENT_MASK, 0x00u, force) &&
+	          nabu_torch_put(core, NABU_FLASH_SAFETY_TMR0, NABU_FLASH_SAFETY_TMR_DISABLED, force);
+
+	if (ok) {
+		core->lit = false;
+		core->applied_permille = 0;
+	}
+	return ok;
+}
+
+static inline bool
+nabu_torch_light(struct nabu_torch_core *core, uint32_t permille)
+{
+	struct nabu_torch_plan plan;
+	const char *why;
+
+	if (!core->probed || core->broken || permille == 0) {
+		return false;
+	}
+	if (permille > 1000u) {
+		permille = 1000u;
+	}
+	if (!core->lit && (why = nabu_torch_check_fault(core)) != NULL) {
+		core->broken = true;
+		core->fault_reason = why;
+		return false;
+	}
+	plan = nabu_torch_compute_plan(permille);
+	if (!nabu_torch_put_bits(core, NABU_FLASH_IRES, NABU_FLASH_IRES_LED0_MASK, plan.ires_idx, false) ||
+	    !nabu_torch_put_bits(core, NABU_FLASH_STROBE_CTRL0, NABU_FLASH_HW_SW_STROBE_SEL, 0x00u, false) ||
+	    !nabu_torch_put_bits(core, NABU_FLASH_TGR_CURRENT0, NABU_FLASH_CURRENT_MASK, plan.target_code, false) ||
+	    !nabu_torch_put(core, NABU_FLASH_SAFETY_TMR0, NABU_FLASH_SAFETY_TMR_DISABLED, false)) {
+		return false;
+	}
+	if (!core->lit) {
+		if (!nabu_torch_put_bits(core, NABU_FLASH_MOD_CTRL, NABU_FLASH_MOD_ENABLE, NABU_FLASH_MOD_ENABLE, false) ||
+		    !nabu_torch_put_bits(core, NABU_FLASH_EN_LED_CTRL, NABU_FLASH_LED0_ENABLE, NABU_FLASH_LED0_ENABLE, false)) {
+			return false;
+		}
+	}
+	core->lit = true;
+	core->applied_permille = permille;
+	return true;
+}
+
+static inline bool
+nabu_torch_step(struct nabu_torch_core *core, uint32_t wanted_permille, uint64_t now_ms)
+{
+	uint32_t want = wanted_permille > 1000u ? 1000u : wanted_permille;
+	const char *why;
+
+	if (core->broken || !core->probed) {
+		return false;
+	}
+	if (want == 0) {
+		core->waiting_for_off = false;
+	}
+	if (core->waiting_for_off) {
+		want = 0;
+	}
+	if (want != core->applied_permille) {
+		bool was_lit = core->lit;
+
+		if (want == 0) {
+			if (!nabu_torch_dark(core, false)) {
+				return false;
+			}
+		} else {
+			if (!nabu_torch_light(core, want)) {
+				return false;
+			}
+			if (!was_lit) {
+				core->lit_since_ms = now_ms;
+				core->last_poll_ms = now_ms;
+				core->times_lit++;
+			}
+		}
+	}
+	if (core->lit && core->max_on_ms > 0 && now_ms - core->lit_since_ms >= core->max_on_ms) {
+		core->times_cut++;
+		core->waiting_for_off = true;
+		return nabu_torch_dark(core, false);
+	}
+	if (core->lit && now_ms - core->last_poll_ms >= NABU_TORCH_POLL_MS) {
+		core->last_poll_ms = now_ms;
+		if ((why = nabu_torch_check_fault(core)) != NULL) {
+			core->fault_reason = why;
+			(void)nabu_torch_dark(core, true);
+			core->broken = true;
+			return false;
+		}
+	}
+	return true;
+}
+
+#ifndef NABU_TORCH_HOST_TEST
+
 #define NABU_CAMCC_PHYS         0x0ad00000
 #define NABU_CAMCC_SIZE         0x10000
 #define NABU_GCC_CAMERA_AHB     0xb008
@@ -412,6 +777,242 @@ nabu_camera_thread(__unused void *parameter, __unused wait_result_t result)
 	thread_terminate(current_thread());
 }
 
+extern int hakios_battery_temperature(void);
+
+static struct hakios_spmi nabu_torch_arb;
+static struct nabu_torch_core nabu_torch;
+static uint16_t nabu_torch_flash_ch, nabu_torch_alarm_ch;
+static vm_offset_t nabu_torch_flash_write;
+static bool nabu_torch_flash_found, nabu_torch_flash_writable, nabu_torch_alarm_found;
+static bool nabu_torch_dev_made;
+static volatile uint32_t nabu_torch_wanted;
+static volatile uint32_t nabu_torch_shown;
+
+static bool
+nabu_torch_spmi_read_ch(uint16_t channel, uint8_t reg, uint8_t *value)
+{
+	const char *problem = "no channel";
+
+	for (int tries = 0; tries < 3; tries++) {
+		lock();
+		problem = hakios_spmi_read(hakios_spmi_observer(&nabu_torch_arb, channel), reg, value, 1);
+		unlock();
+		if (problem == NULL || strcmp(problem, SPMI_SAYS_DROPPED) != 0) {
+			break;
+		}
+	}
+	return problem == NULL;
+}
+
+static bool
+nabu_torch_op_flash_read(__unused void *ctx, uint8_t reg, uint8_t *value)
+{
+	return nabu_torch_flash_found && nabu_torch_spmi_read_ch(nabu_torch_flash_ch, reg, value);
+}
+
+static bool
+nabu_torch_op_flash_write(__unused void *ctx, uint8_t reg, uint8_t value)
+{
+	const char *problem = "not writable";
+
+	if (!nabu_torch_flash_found || !nabu_torch_flash_writable || nabu_torch_flash_write == 0) {
+		return false;
+	}
+	if (SPMI_ID_OF(hakios_spmi_channel_map(&nabu_torch_arb, nabu_torch_flash_ch)) != NABU_FLASH_SPMI_ID) {
+		return false;
+	}
+	for (int tries = 0; tries < 3; tries++) {
+		lock();
+		problem = hakios_spmi_write(nabu_torch_flash_write, reg, value);
+		unlock();
+		if (problem == NULL || strcmp(problem, SPMI_SAYS_DROPPED) != 0) {
+			break;
+		}
+	}
+	return problem == NULL;
+}
+
+static bool
+nabu_torch_op_alarm_read(__unused void *ctx, uint8_t reg, uint8_t *value)
+{
+	return nabu_torch_alarm_found && nabu_torch_spmi_read_ch(nabu_torch_alarm_ch, reg, value);
+}
+
+static int
+nabu_torch_op_battery_temp(__unused void *ctx)
+{
+	return hakios_battery_temperature();
+}
+
+static const struct nabu_torch_ops nabu_torch_spmi_ops = {
+	.flash_read = nabu_torch_op_flash_read,
+	.flash_write = nabu_torch_op_flash_write,
+	.alarm_read = nabu_torch_op_alarm_read,
+	.battery_temp_c = nabu_torch_op_battery_temp,
+};
+
+static uint64_t
+nabu_torch_now_ms(void)
+{
+	uint64_t ns;
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / NSEC_PER_MSEC;
+}
+
+static int
+nabu_torch_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+nabu_torch_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t value = nabu_torch_shown;
+
+	return uiomove((caddr_t)&value, (int)MIN(sizeof(value), (size_t)uio_resid(uio)), uio);
+}
+
+static int
+nabu_torch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t value;
+	int error;
+
+	while (uio_resid(uio) >= (user_ssize_t)sizeof(value)) {
+		if ((error = uiomove((caddr_t)&value, sizeof(value), uio)) != 0) {
+			return error;
+		}
+		nabu_torch_wanted = value > 1000u ? 1000u : value;
+	}
+	return 0;
+}
+
+static const struct cdevsw nabu_torch_cdevsw = {
+	.d_open = nabu_torch_open, .d_close = nabu_torch_open,
+	.d_read = nabu_torch_read, .d_write = nabu_torch_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset,
+	.d_select = eno_select, .d_mmap = eno_mmap, .d_strategy = eno_strat,
+	.d_type = 0,
+};
+
+static void
+nabu_torch_find_channels(void)
+{
+	for (uint32_t n = 0; n < nabu_torch_arb.channels; n++) {
+		uint32_t map = hakios_spmi_channel_map(&nabu_torch_arb, n);
+		uint32_t id = SPMI_ID_OF(map);
+		uint32_t owner;
+
+		if (map == 0) {
+			continue;
+		}
+		owner = hakios_spmi_channel_owner(&nabu_torch_arb, n);
+		if (id == NABU_FLASH_SPMI_ID && (!nabu_torch_flash_found || owner == nabu_torch_arb.system)) {
+			nabu_torch_flash_found = true;
+			nabu_torch_flash_ch = (uint16_t)n;
+			nabu_torch_flash_writable = owner == nabu_torch_arb.system;
+		} else if (id == NABU_ALARM_SPMI_ID && (!nabu_torch_alarm_found || owner == nabu_torch_arb.system)) {
+			nabu_torch_alarm_found = true;
+			nabu_torch_alarm_ch = (uint16_t)n;
+		}
+	}
+}
+
+static void
+nabu_torch_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	if (!hakios_spmi_map(&nabu_torch_arb)) {
+		say("torch: SPMI arbiter unavailable (version %#x)\n", nabu_torch_arb.version);
+		goto out;
+	}
+	nabu_torch_find_channels();
+	if (!nabu_torch_flash_found) {
+		say("torch: PM8150L flash peripheral 0x%03x not found in SPMI table\n", NABU_FLASH_SPMI_ID);
+		goto out;
+	}
+	if (!nabu_torch_flash_writable) {
+		say("torch: PM8150L flash channel %u is not writable by APSS\n", nabu_torch_flash_ch);
+		goto out;
+	}
+	nabu_torch_flash_write = hakios_spmi_map_write(nabu_torch_flash_ch);
+	if (nabu_torch_flash_write == 0) {
+		say("torch: could not map SPMI write channel %u\n", nabu_torch_flash_ch);
+		goto out;
+	}
+	nabu_torch_core_init(&nabu_torch, &nabu_torch_spmi_ops, NULL, nabu_torch_alarm_found);
+	if (!nabu_torch_probe(&nabu_torch)) {
+		say("torch: PM8150L flash probe failed (%s, type %#x subtype %#x rev %#x)\n",
+		    nabu_torch.fault_reason ? nabu_torch.fault_reason : "unknown",
+		    nabu_torch.perph_type, nabu_torch.perph_subtype, nabu_torch.revision);
+		goto out;
+	}
+	say("torch: PM8150L flash v2 ready on channel %u (type %#x subtype %#x rev %#x, max %u mA, timeout %u s)\n",
+	    nabu_torch_flash_ch, nabu_torch.perph_type, nabu_torch.perph_subtype, nabu_torch.revision,
+	    NABU_TORCH_MAX_MA, NABU_TORCH_MAX_MS / 1000u);
+	while (!leaving && !nabu_torch.broken) {
+		uint32_t prev = nabu_torch.applied_permille;
+
+		if (!nabu_torch_step(&nabu_torch, nabu_torch_wanted, nabu_torch_now_ms())) {
+			say("torch: stopped due to %s\n", nabu_torch.fault_reason ? nabu_torch.fault_reason : "hardware fault");
+			break;
+		}
+		nabu_torch_shown = nabu_torch.applied_permille;
+		if (nabu_torch.applied_permille != prev) {
+			say("torch: level %u/1000%s\n", nabu_torch.applied_permille,
+			    nabu_torch.waiting_for_off ? " (safety timeout)" : "");
+		}
+		wait_ms(20);
+	}
+	if (nabu_torch.lit) {
+		(void)nabu_torch_dark(&nabu_torch, true);
+	}
+	nabu_torch_shown = 0;
+out:
+	thread_terminate(current_thread());
+}
+
+static void
+nabu_torch_init(void)
+{
+	thread_t thread;
+	int major;
+
+	if (hakios_board()->spmi.core == 0 || hakios_board()->spmi.channels == 0) {
+		return;
+	}
+	major = cdevsw_add(-1, &nabu_torch_cdevsw);
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-torch") == NULL) {
+		say("torch: /dev/hakios-torch cannot be created\n");
+		return;
+	}
+	nabu_torch_dev_made = true;
+	if (kernel_thread_start(nabu_torch_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		say("torch: could not start PM8150L torch thread\n");
+	}
+}
+
+static void
+nabu_torch_quiesce(void)
+{
+	uint8_t mod = 0xffu, en = 0xffu, cur = 0xffu;
+
+	if (!nabu_torch_dev_made || nabu_torch_flash_write == 0) {
+		return;
+	}
+	if (nabu_torch.lit) {
+		(void)nabu_torch_dark(&nabu_torch, true);
+	}
+	nabu_torch_shown = 0;
+	(void)nabu_torch_op_flash_read(NULL, NABU_FLASH_MOD_CTRL, &mod);
+	(void)nabu_torch_op_flash_read(NULL, NABU_FLASH_EN_LED_CTRL, &en);
+	(void)nabu_torch_op_flash_read(NULL, NABU_FLASH_TGR_CURRENT0, &cur);
+	say("torch: quiesced (mod %#x en %#x cur %#x)\n", mod, en, cur);
+}
+
 /* camera=1 probes both slots, camera=2 captures a front sample, camera=3 serves both cameras, camera=4 captures a rear sample. */
 static void
 nabu_camera_init(void)
@@ -444,6 +1045,7 @@ nabu_camera_init(void)
 		}
 		say("camera: reserved %llu bytes of IFE0 DMA memory for both sensors\n",
 		    (unsigned long long)frames_bytes);
+		nabu_torch_init();
 	}
 	/* cam_save_raw=1 retains a completed RAW10 probe frame in RAM until loader handoff. */
 	if ((enabled == 2 || enabled == 4) && PE_parse_boot_argn("cam_save_raw", &save_raw, sizeof(save_raw)) && save_raw == 1) {
@@ -472,3 +1074,4 @@ nabu_camera_init(void)
 		say("camera: could not start nabu camera thread\n");
 	}
 }
+#endif /* !NABU_TORCH_HOST_TEST */
