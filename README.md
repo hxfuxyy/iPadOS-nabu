@@ -13,11 +13,16 @@
 </p>
 
 <p>
+  <strong>Branches:</strong> <code>27.2</code> <em>(default — iPadOS 27.2)</em> · <a href="https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2"><code>18.6.2</code></a> <em>(iPadOS 18.6.2)</em>
+</p>
+
+<p>
   <a href="#highlights">Highlights</a> ·
+  <a href="#which-version-should-i-choose">27.2 vs 18.6.2</a> ·
   <a href="#status">Status</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#update-switch-back-or-uninstall">Update &amp; Dual-Boot</a> ·
-  <a href="#building-from-source">Build from Source</a> ·
+  <a href="#faq--troubleshooting">FAQ</a> ·
+  <a href="#building-from-source">Build</a> ·
   <a href="#documentation">Docs</a>
 </p>
 
@@ -30,6 +35,18 @@
 ---
 
 **HakiOS** is an experimental port of Apple's open-source XNU kernel running **iPadOS 27.2** (build `24B119`, from the iPad 9 `iPad12,1` IPSW) natively on the **Xiaomi Pad 5 (`nabu`)**. A custom UEFI loader boots XNU alongside Android using Android Dynamic System Updates (DSU) — keeping Android untouched and giving you clean, reversible dual-boot right from the tablet.
+
+## Which Version Should I Choose?
+
+| | **`27.2`** *(default branch)* | **[`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2)** *(alternative branch)* |
+|---|---|---|
+| **iPadOS Build** | iPadOS 27.2 (`24B119`) | iPadOS 18.6.2 (`22G100`) |
+| **UI & Visuals** | Latest UI with Liquid Glass | Classic iPadOS 18 UI (lighter GPU load) |
+| **120 Hz Performance** | Smooth 120 Hz Metal | Lower compositor overhead, cooler sustained 120 Hz |
+| **Apps & Tweaks** | Newer SDK ecosystem | Broadest iOS 18 TrollStore & ElleKit compatibility |
+| **Download** | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) |
+
+---
 
 ## Highlights
 
@@ -172,7 +189,19 @@ bash scripts/boot.sh hakios.img
 
 ---
 
-## Troubleshooting
+## FAQ & Troubleshooting
+
+<details>
+<summary><b>Does HakiOS erase my Android data?</b></summary>
+<p>No. HakiOS installs inside Android's DSU container and uses a one-shot A/B handoff. Early UEFI automatically restores your Android boot slot on every boot, so shutting down or rebooting always returns safely to Android.</p>
+</details>
+
+<details>
+<summary><b>Should I install 27.2 or 18.6.2?</b></summary>
+<p>Choose <code>27.2</code> for the latest iPadOS UI with Liquid Glass, or switch to the <a href="https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2"><code>18.6.2</code></a> branch for lighter GPU load and broader iOS 18 tweak compatibility.</p>
+</details>
+
+See the full [FAQ & Troubleshooting Guide](Documentation/faq.md) for more answers.
 
 | Symptom | Fix |
 |---|---|
@@ -182,7 +211,7 @@ bash scripts/boot.sh hakios.img
 | Computer does not see the tablet | Verify `adb devices` in Android or `fastboot devices` in bootloader; try a data-capable USB cable/port. |
 | Apple Account / App Store sign-in fails | Apple cloud/DRM sign-in is unsupported. Use Sileo and TrollStore for apps and tweaks. |
 
-When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include your release tag/commit, Android ROM, reproduction steps, and a sanitized log excerpt (remove personal/device identifiers).
+When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include your branch/release tag, Android ROM, reproduction steps, and a sanitized log excerpt (remove personal/device identifiers).
 
 ---
 
