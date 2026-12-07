@@ -1972,8 +1972,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    s->drawnSeed == s->shared()->seed) {
 			uint64_t waited = 0, staleFrom = mach_absolute_time();
 
-			while (s->drawn == fShown[slot].drawn && waited < SWAP_NEW_MS * 5) {
-				delay_for_interval(200, NSEC_PER_USEC);
+			while (s->drawn == fShown[slot].drawn && waited < SWAP_NEW_MS * 20) {
+				delay_for_interval(50, NSEC_PER_USEC);
 				waited++;
 			}
 			fStatStaleWait += mach_absolute_time() - staleFrom;
