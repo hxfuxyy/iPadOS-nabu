@@ -617,6 +617,10 @@ prepare_local_url(void *context)
 		log_msg("hakios-files: local Documents folder unavailable (errno %d)\n", errno);
 		return;
 	}
+	static const char downloads_path[] = "/private/var/mobile/Documents/Downloads";
+	if (lstat(downloads_path, &st) != 0 && errno == ENOENT) {
+		(void)mkdir(downloads_path, 0755);
+	}
 	Class domain_cls = objc_getClass("FPProviderDomain");
 	if (domain_cls == Nil) {
 		if (dlopen("/System/Library/Frameworks/FileProvider.framework/FileProvider",
@@ -839,6 +843,9 @@ files_init(void)
 		return;
 	}
 	dispatch_once_f(&local_url_once, NULL, prepare_local_url);
+	if (prog != NULL && strcmp(prog, "com.apple.DocumentManagerCore.Downloads") == 0) {
+		return;
+	}
 
 	Class local_storage = objc_getClass("FILocalStorageNode");
 	if (local_storage == Nil) {

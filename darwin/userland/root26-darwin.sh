@@ -107,6 +107,7 @@ printf 'd\t755\t0\t0\t/private/var/root/Library/Preferences/ByHost\nd\t755\t501\
 done >> "$T/etc/var.skel"
 printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> "$T/etc/var.skel"
 printf 'd\t755\t501\t501\t/private/var/mobile/Documents\n' >> "$T/etc/var.skel"
+printf 'd\t755\t501\t501\t/private/var/mobile/Documents/Downloads\n' >> "$T/etc/var.skel"
 for d in 'IdentityServices' 'IdentityServices/PDS' 'Stickers' 'Application Support/CloudKitMailConversationsFlags'; do
 	printf 'd\t755\t501\t501\t/private/var/mobile/Library/%s\n' "$d"
 done >> "$T/etc/var.skel"
@@ -129,7 +130,7 @@ if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
-	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service fileproviderd" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service SaveToFiles com.apple.DocumentManagerCore.Downloads fileproviderd" >> "$T/etc/inject.conf"
 fi
 [ -z "${INJECT_MORE:-}" ] || echo "$INJECT_MORE" >> $T/etc/inject.conf
 [ -z "${LAYERS:-}" ] || echo "/hakios/lib/libhakios-layers.dylib $LAYERS" >> $T/etc/inject.conf
