@@ -2436,6 +2436,7 @@ hm_shown(const char *name)
 	    strcmp(name, "PosterBoard") == 0 ||
 	    strcmp(name, "MediaRemoteUI") == 0 ||
 	    strcmp(name, "AegirPoster") == 0 ||
+	    strcmp(name, "com.apple.WebKit.GPU") == 0 ||
 	    (strcmp(name, "MercuryPosterExtension") == 0 && os_poster_requested())) {
 		return true;
 	}
