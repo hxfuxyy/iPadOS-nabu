@@ -32,12 +32,14 @@
 #define WCN3990_HTT_FILL        (WCN3990_HTT_ENTRIES / 2 - 1)
 #define WCN3990_RX_BATCH        8u
 #define WCN3990_WMI_MEMORY      0xd8000u
-#define WCN3990_TXLOG_RING      0x1c0000u
-#define WCN3990_TXLOG_DATA      0x1c1000u
+#define WCN3990_TXLOG_RING      0x1b8000u
+#define WCN3990_TXLOG_DATA      0x1b9000u
 #define WCN3990_TXLOG_PIPE      11u
-#define WCN3990_HTT_FRAG_BANK  0x1ec000u
+#define WCN3990_DATA_TX_SLOTS   32u
+#define WCN3990_DATA_TX_STRIDE  2048u
+#define WCN3990_DATA_DMA        0x1dc000u
+#define WCN3990_HTT_FRAG_BANK   0x1ec000u
 #define WCN3990_MGMT_DMA        (WCN3990_ARENA_SIZE - WCN3990_GRANULE)
-#define WCN3990_DATA_DMA        (WCN3990_MGMT_DMA + WCN3990_GRANULE / 2)
 #define WCN3990_PTE_RW          (3ull | 1ull << 6 | 3ull << 8 | 1ull << 10 | 1ull << 11 | 3ull << 53)
 #define WCN3990_PA_MASK         0x0000000ffffff000ull
 
@@ -80,7 +82,8 @@ _Static_assert(WCN3990_RX_DATA + 2 * WCN3990_RX_ENTRIES * WCN3990_RX_SIZE <= WCN
     WCN3990_HTT_BUFFERS + WCN3990_HTT_FILL * WCN3990_RX_SIZE <= WCN3990_WMI_MEMORY &&
     WCN3990_WMI_MEMORY < WCN3990_TXLOG_RING &&
     WCN3990_TXLOG_RING + WCN3990_RX_ENTRIES * sizeof(struct wcn3990_ce_desc) <= WCN3990_TXLOG_DATA &&
-    WCN3990_TXLOG_DATA + WCN3990_RX_ENTRIES * WCN3990_RX_SIZE <= WCN3990_HTT_FRAG_BANK &&
+    WCN3990_TXLOG_DATA + WCN3990_RX_ENTRIES * WCN3990_RX_SIZE <= WCN3990_DATA_DMA &&
+    WCN3990_DATA_DMA + WCN3990_DATA_TX_SLOTS * WCN3990_DATA_TX_STRIDE <= WCN3990_HTT_FRAG_BANK &&
     WCN3990_WMI_INIT_MAX <= WCN3990_TX_STRIDE && WCN3990_ARENA_SIZE <= 512 * WCN3990_GRANULE,
     "WCN3990 CE buffer layout");
 
@@ -92,12 +95,12 @@ static struct {
 	vm_offset_t memory, tables, ce, shadow, gr1, cb;
 	uint32_t match, context, old_smr, old_s2cr, old_cbar, old_cba2r;
 	uint32_t old_context[sizeof(wcn3990_context_regs) / sizeof(wcn3990_context_regs[0])];
-	unsigned first[2], posted[2], tx_index[3], htt_rx_index, htt_rx_events;
+	unsigned first[2], posted[2], tx_index[3], htt_rx_index, htt_rx_events, data_tx_completed;
 	uint8_t wmi_endpoint, htt_endpoint, txlog_endpoint, max_endpoints, wmi_credits, wmi_seq, htt_seq;
 	uint8_t ready_mac[6];
-	uint16_t credit_size, wmi_max_message, data_tx_id, low_5g, high_5g;
-	uint32_t eeprom_rd, rf_chains;
-	bool bound, mgmt_by_ref, peer_assoc_conf, sync_delete, data_tx_pending, has_5g;
+	uint16_t credit_size, wmi_max_message, low_5g, high_5g;
+	uint32_t eeprom_rd, rf_chains, data_tx_busy;
+	bool bound, mgmt_by_ref, peer_assoc_conf, sync_delete, has_5g;
 	bool htt_rx_ready, htt_rx_fault, txlog_requested, txlog_ready, txlog_used;
 	unsigned txlog_first, txlog_posted, txlog_frames, txlog_records;
 } wcn3990_dma;
@@ -657,7 +660,7 @@ wcn3990_ce_wmi(void)
 	wcn3990_dma.has_5g = service.reg_capabilities && service.low_5g >= 4800 &&
 	    service.high_5g >= service.low_5g && service.high_5g <= 6500;
 	wcn3990_dma.txlog_requested &= wcn3990_dma.mgmt_by_ref;
-	unsigned arena_limit = wcn3990_dma.txlog_requested ? WCN3990_TXLOG_RING : WCN3990_HTT_FRAG_BANK;
+	unsigned arena_limit = wcn3990_dma.txlog_requested ? WCN3990_TXLOG_RING : WCN3990_DATA_DMA;
 	unsigned length = wcn3990_wmi_init_frame(init, endpoint, &service, WCN3990_IOVA + WCN3990_WMI_MEMORY,
 	    arena_limit - WCN3990_WMI_MEMORY, &used);
 	if (length == 0 || length > wcn3990_dma.credit_size ||

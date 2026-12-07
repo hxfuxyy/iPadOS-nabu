@@ -149,6 +149,55 @@ main(void)
 	assert(((wcn3990_le16(tx_cmd + 2) >> 6) & 0x1fu) == WCN3990_HTT_TX_TID_NON_QOS);
 	assert(wcn3990_htt_data_command_tid(tx_cmd, 1, 0, 0xa01ec000ull, tx_eth, sizeof(tx_eth), 32) == 0);
 
+	uint32_t busy = 0;
+	for (unsigned i = 0; i < WCN3990_HTT_TX_SLOTS; ++i) {
+		assert(wcn3990_htt_tx_alloc(&busy) == (int)i);
+	}
+	assert(busy == UINT32_MAX);
+	assert(wcn3990_htt_tx_alloc(&busy) == -1);
+
+	wcn3990_htt_tx_free(&busy, 31);
+	wcn3990_htt_tx_free(&busy, WCN3990_HTT_TX_SLOTS);
+	assert(busy == (UINT32_MAX & ~(1u << 31)));
+	assert(wcn3990_htt_tx_alloc(&busy) == 31);
+	assert(busy == UINT32_MAX);
+
+	uint8_t single_compl[6] = { 7, 0x12, 1, 0, 17, 0 };
+	unsigned tx_status = 99;
+	assert(wcn3990_htt_tx_complete_mask(single_compl, sizeof(single_compl), &busy, &tx_status) == 1);
+	assert(tx_status == 2 && (busy & (1u << 17)) == 0);
+	assert(wcn3990_htt_tx_complete_mask(single_compl, sizeof(single_compl), &busy, &tx_status) == 0);
+	assert(wcn3990_htt_tx_alloc(&busy) == 17 && busy == UINT32_MAX);
+
+	uint8_t batch_compl[4 + 6 * 2] = { 7, 0x05, 6, 0 };
+	const uint16_t batch_ids[6] = { 29, 3, 14, 0, 14, 99 };
+	for (unsigned i = 0; i < 6; ++i) {
+		batch_compl[4 + i * 2] = (uint8_t)batch_ids[i];
+		batch_compl[5 + i * 2] = (uint8_t)(batch_ids[i] >> 8);
+	}
+	tx_status = 99;
+	assert(wcn3990_htt_tx_complete_mask(batch_compl, sizeof(batch_compl), &busy, &tx_status) == 4);
+	assert(tx_status == 5);
+	assert((busy & ((1u << 0) | (1u << 3) | (1u << 14) | (1u << 29))) == 0);
+	assert(wcn3990_htt_tx_alloc(&busy) == 0);
+	assert(wcn3990_htt_tx_alloc(&busy) == 3);
+	assert(wcn3990_htt_tx_alloc(&busy) == 14);
+	assert(wcn3990_htt_tx_alloc(&busy) == 29);
+	assert(busy == UINT32_MAX);
+
+	assert(wcn3990_htt_tx_complete_mask(batch_compl, sizeof(batch_compl) - 1, &busy, &tx_status) == 0);
+	batch_compl[0] = 8;
+	assert(wcn3990_htt_tx_complete_mask(batch_compl, sizeof(batch_compl), &busy, &tx_status) == 0);
+	assert(busy == UINT32_MAX);
+
+	const uint8_t *ref = NULL;
+	assert(wcn3990_htt_rx_ethernet_ref(native_buf, 35, wcn3990_net.address, bssid, eth_out, &ref) == 15);
+	assert(ref == eth_out);
+	complete_open_frame(3);
+	const uint8_t *eth_buf = arena + WCN3990_HTT_BUFFERS + 3 * WCN3990_RX_SIZE;
+	assert(wcn3990_htt_rx_ethernet_ref(eth_buf, 15, wcn3990_net.address, bssid, eth_out, &ref) == 15);
+	assert(ref == eth_buf + WCN3990_HTT_RX_PAYLOAD);
+
 	complete_open_frame(0);
 	wcn3990_station_data_rx(event, sizeof(event));
 	assert(wcn3990_dma.htt_rx_fault && delivered == 5 && wcn3990_dma.htt_rx_index == 4);
