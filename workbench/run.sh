@@ -21,7 +21,7 @@ done <<< "$scenarios"
 "$scratch/slpi"
 "$cc_bin" "${flags[@]}" workbench/ab_slot_test.c arch/arm64/boot/src/ab_slot.c -o "$scratch/ab_slot"
 "$scratch/ab_slot"
-for test in usbhost_pm8150b_test venus_hfi_test; do
+for test in usbhost_pm8150b_test venus_hfi_test nabu_torch_test; do
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"
 done
