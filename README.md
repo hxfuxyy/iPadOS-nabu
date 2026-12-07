@@ -18,10 +18,11 @@
 
 <p>
   <a href="#highlights">Highlights</a> ·
+  <a href="#which-version-should-i-choose">18.6.2 vs 27.2</a> ·
   <a href="#status">Status</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#update-switch-back-or-uninstall">Update &amp; Dual-Boot</a> ·
-  <a href="#building-from-source">Build from Source</a> ·
+  <a href="#faq--troubleshooting">FAQ</a> ·
+  <a href="#building-from-source">Build</a> ·
   <a href="#documentation">Docs</a>
 </p>
 
@@ -34,6 +35,18 @@
 ---
 
 **HakiOS** is an experimental port of Apple's open-source XNU kernel running **iPadOS 18.6.2** (build `22G100`, from the iPad 9 `iPad12,1` IPSW) natively on the **Xiaomi Pad 5 (`nabu`)**. A custom UEFI loader boots XNU alongside Android using Android Dynamic System Updates (DSU) — keeping Android untouched and giving you clean, reversible dual-boot right from the tablet.
+
+## Which Version Should I Choose?
+
+| | **`18.6.2`** *(this branch)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(default branch)* |
+|---|---|---|
+| **iPadOS Build** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
+| **UI & Visuals** | Classic iPadOS 18 UI (lighter GPU load) | Latest UI with Liquid Glass |
+| **120 Hz Performance** | Lower compositor overhead, cooler sustained 120 Hz | Smooth 120 Hz Metal |
+| **Apps & Tweaks** | Broadest iOS 18 TrollStore & ElleKit compatibility | Newer SDK ecosystem |
+| **Download** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+
+---
 
 ## Highlights
 
@@ -181,7 +194,24 @@ fastboot reboot
 
 ---
 
-## Troubleshooting
+## FAQ & Troubleshooting
+
+<details>
+<summary><b>Does HakiOS erase my Android data?</b></summary>
+<p>No. HakiOS installs inside Android's DSU container and uses a one-shot A/B handoff. Early UEFI automatically restores your Android boot slot on every boot, so shutting down or rebooting always returns safely to Android.</p>
+</details>
+
+<details>
+<summary><b>Can I boot straight into iPadOS without Android or a PC?</b></summary>
+<p>Yes — after installing <code>system.img</code> into DSU, flash <code>fastboot flash boot_a boot.img</code> (see Option C above). Flash your stock/Magisk Android <code>boot.img</code> back anytime to return to Android.</p>
+</details>
+
+<details>
+<summary><b>Why is <code>system.img.zst</code> sometimes split into <code>.part00</code> / <code>.part01</code>?</b></summary>
+<p>GitHub Releases limits single assets to 2.00 GiB. CI compresses with <code>zstd --ultra -22 --long=27</code> and only splits into 1950 MiB parts if the file exceeds 2 GiB. Reassemble with <code>cat system.img.zst.part* | zstd -d -o system.img</code>.</p>
+</details>
+
+See the full [FAQ & Troubleshooting Guide](Documentation/faq.md) for more answers.
 
 | Symptom | Fix |
 |---|---|
@@ -191,7 +221,7 @@ fastboot reboot
 | Computer does not see the tablet | Verify `adb devices` in Android or `fastboot devices` in bootloader; try a data-capable USB cable/port. |
 | Apple Account / App Store sign-in fails | Apple cloud/DRM sign-in is unsupported. Use Sileo and TrollStore for apps and tweaks. |
 
-When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include your release tag/commit, Android ROM, reproduction steps, and a sanitized log excerpt (remove personal/device identifiers).
+When [opening an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), include your branch/release tag, Android ROM, reproduction steps, and a sanitized log excerpt (remove personal/device identifiers).
 
 ---
 
