@@ -83,7 +83,7 @@ struct venus_gate {
 };
 
 static const struct venus_gate venus_gates[] = {
-	{ 0xb004, 0, 1, 1u << 31, 0, true },
+	{ 0xb004, 2, 1, 1u << 31, 0, true },
 	{ 0xb040, 0, 1, 1u << 31, 0, true },
 	{ 0x984, 0, 1, 1u << 31, 0, false },
 	{ 0x814, 1, 0, 1u << 31, 1u << 31, false },
