@@ -1,12 +1,12 @@
-<img align="right" src="../../Documentation/assets/nabu-home-screen.png" width="440" alt="HakiOS iPadOS 18.6.2 на Xiaomi Pad 5">
-
 # Запуск iPadOS 27.2 на Xiaomi Pad 5
+
+<img align="right" src="../../Documentation/assets/nabu-home-screen.png" width="440" alt="HakiOS iPadOS 27.2 на Xiaomi Pad 5">
 
 **HakiOS** · `nabu` · Snapdragon 860 (SM8150) · Adreno 640 · 120 Гц
 
-[![Release 18.6.2](https://img.shields.io/badge/Release-iPadOS%2018.6.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest)
-[![CI Check](https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/check.yml?branch=27.2&style=flat-square&label=CI)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
-[![Android Installer](https://img.shields.io/github/actions/workflow/status/hxfuxyy/iPadOS-nabu/build-apk.yml?branch=27.2&style=flat-square&label=APK)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
+[![Release 27.2](https://img.shields.io/badge/Release-iPadOS%2027.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest)
+[![CI Check](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml/badge.svg?branch=27.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
+[![Android Installer](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml/badge.svg?branch=27.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
 [![Telegram Community](https://img.shields.io/badge/Telegram-Спільнота-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ipadosnabu)
 [![License](https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square)](../../NOTICE.md)
 
@@ -14,7 +14,7 @@
 
 **Гілка:** **`18.6.2`** *(поточна — iPadOS 18.6.2 `22G100`)* | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) *(основна — iPadOS 27.2 `24B119`)*
 
-**HakiOS** — це експериментальний порт відкритого ядра Apple XNU, який запускає **iPadOS 18.6.2** (збірка `22G100` на базі IPSW для iPad 9 `iPad12,1`) нативно на **Xiaomi Pad 5 (`nabu`)** із плавними 120 Гц Metal, звуком із 4 динаміків, камерами, Wi-Fi та чистим Dual-Boot поруч із Android через DSU — або в режимі Standalone на всю пам’ять планшета.
+**HakiOS** — це експериментальний порт відкритого ядра Apple XNU, який запускає **iPadOS 27.2** (збірка `24B119` на базі IPSW для iPad 9 `iPad12,1`) нативно на **Xiaomi Pad 5 (`nabu`)** із плавними 120 Гц Metal, звуком із 4 динаміків, камерами, Wi-Fi та чистим Dual-Boot поруч із Android через DSU — або в режимі Standalone на всю пам’ять планшета.
 
 <br clear="right">
 
