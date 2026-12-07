@@ -1285,7 +1285,7 @@ venus_stop(struct venus *v)
 	return true;
 }
 
-#define VENUS_READY_FRAMES 16
+#define VENUS_READY_FRAMES 32
 
 struct venus_stream_session {
 	bool active;
@@ -1305,6 +1305,7 @@ struct venus_stream_session {
 	uint32_t *packet;
 	bool input_busy[VENUS_MAX_DECODE_BUFFERS];
 	bool output_queued[VENUS_MAX_DECODE_BUFFERS];
+	bool output_held[VENUS_MAX_DECODE_BUFFERS];
 	struct venus_frame_info ready[VENUS_READY_FRAMES];
 	unsigned ready_head;
 	unsigned ready_tail;
@@ -1319,6 +1320,8 @@ static bool venus_cached_fw_valid;
 static bool venus_streaming_ready;
 static struct venus_stream_session venus_stream_state;
 
+static int venus_stream_flush(struct venus_stream_session *s);
+
 static bool
 venus_queue_output_buffers(struct venus_stream_session *s)
 {
@@ -1328,7 +1331,7 @@ venus_queue_output_buffers(struct venus_stream_session *s)
 		return false;
 	}
 	for (unsigned i = first; i < end; i++) {
-		if (s->output_queued[i]) {
+		if (s->output_queued[i] || s->output_held[i]) {
 			continue;
 		}
 		const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[i], i);
@@ -1347,12 +1350,14 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	if (mode == VENUS_SEQUENCE_SUFFICIENT) {
 		return venus_send(&s->hw, resume);
 	}
-	if (mode != VENUS_SEQUENCE_INSUFFICIENT) {
+	if (mode != VENUS_SEQUENCE_INSUFFICIENT || !venus_dims_valid(s->width, s->height)) {
 		return false;
 	}
+	const struct venus_h264_nv12 config = venus_nv12_config(s->session_id, s->codec, s->width, s->height, 128, 32);
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, s->session_id, 1, VENUS_BUFFER_REQUIREMENTS };
-	int n = venus_send(&s->hw, requirements) ?
-	    venus_receive(&s->hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, s->packet) : -1;
+	bool sent = venus_send(&s->hw, config.output_size) && venus_send(&s->hw, config.output_planes) &&
+	    venus_send(&s->hw, requirements);
+	int n = sent ? venus_receive(&s->hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, s->packet) : -1;
 	if (n <= 0) {
 		return false;
 	}
@@ -1384,6 +1389,7 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	kfree_data(required, sizeof(*required));
 	memset(s->input_busy, 0, sizeof(s->input_busy));
 	memset(s->output_queued, 0, sizeof(s->output_queued));
+	memset(s->output_held, 0, sizeof(s->output_held));
 	s->ready_head = s->ready_tail = s->ready_count = 0;
 	if (!venus_decode_configure(&s->hw, s->session_id, &s->plan) ||
 	    !venus_queue_output_buffers(s)) {
@@ -1402,6 +1408,7 @@ venus_stream_pump(struct venus_stream_session *s)
 			return -1;
 		}
 		if (n == 0) {
+			(void)venus_queue_output_buffers(s);
 			return 0;
 		}
 		if (n < 3 || s->packet[2] != s->session_id) {
@@ -1442,6 +1449,7 @@ venus_stream_pump(struct venus_stream_session *s)
 					s->eos_seen = true;
 				}
 				if (r > 0 && s->ready_count < VENUS_READY_FRAMES) {
+					s->output_held[info.tag] = true;
 					s->ready[s->ready_tail] = info;
 					s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
 					s->ready_count++;
@@ -1456,10 +1464,19 @@ venus_stream_pump(struct venus_stream_session *s)
 		}
 		case VENUS_EVENT_NOTIFY:
 			if (s->packet[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
-				if (n >= 10 && s->packet[5] && s->packet[6] == VENUS_FRAME_SIZE &&
-				    s->packet[8] && s->packet[9]) {
-					s->width = s->packet[8];
-					s->height = s->packet[9];
+				struct venus_seq_change seq;
+				venus_parse_seq_changed(s->packet, (unsigned)n, &seq);
+				if (seq.has_bit_depth && seq.bit_depth != VENUS_BITDEPTH_8) {
+					s->faulted = true;
+					return -1;
+				}
+				if (seq.has_size) {
+					if (!venus_dims_valid(seq.width, seq.height)) {
+						s->faulted = true;
+						return -1;
+					}
+					s->width = seq.width;
+					s->height = seq.height;
 				}
 				if (!venus_stream_reconfigure(s, s->packet[4])) {
 					s->faulted = true;
@@ -1521,7 +1538,7 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	} else {
 		return EINVAL;
 	}
-	if (params->width < 16 || params->width > 4096 || params->height < 16 || params->height > 2304) {
+	if (!venus_dims_valid(params->width, params->height)) {
 		return EINVAL;
 	}
 
@@ -1654,6 +1671,12 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 	if (s->faulted || !s->hw.payload) {
 		return EIO;
 	}
+	if (!(req->flags & VENUS_FRAME_FLAG_EOS) && (s->draining || s->eos_seen)) {
+		int ferr = venus_stream_flush(s);
+		if (ferr) {
+			return ferr;
+		}
+	}
 	int idx = venus_stream_find_input(s);
 	if (idx == -1) {
 		return EIO;
@@ -1719,10 +1742,7 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	if (s->faulted || !s->hw.payload) {
 		return EIO;
 	}
-	unsigned timeout_ms = req->timeout_ms ? req->timeout_ms : 500;
-	if (timeout_ms > 5000) {
-		timeout_ms = 5000;
-	}
+	unsigned timeout_ms = req->timeout_ms > 5000 ? 5000 : req->timeout_ms;
 	for (unsigned elapsed = 0; elapsed <= timeout_ms; elapsed++) {
 		if (venus_stream_pump(s) < 0) {
 			return EIO;
@@ -1748,12 +1768,16 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 		return EIO;
 	}
 	const struct venus_decode_buffer *b = &s->plan.buffer[info->tag];
+	uint32_t buf_w = s->width > info->width ? s->width : info->width;
+	uint32_t buf_h = s->height > info->height ? s->height : info->height;
+	uint32_t stride = venus_nv12_stride(buf_w);
+	uint32_t scanlines = venus_nv12_scanlines(buf_h);
 	if (info->filled > req->output_capacity) {
 		req->output_bytes = info->filled;
 		req->width = info->width;
 		req->height = info->height;
-		req->stride = venus_nv12_stride(info->width);
-		req->scanlines = venus_nv12_scanlines(info->height);
+		req->stride = stride;
+		req->scanlines = scanlines;
 		return ENOSPC;
 	}
 	if (!req->output_addr) {
@@ -1778,8 +1802,8 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	req->pts = (int64_t)info->pts;
 	req->width = info->width;
 	req->height = info->height;
-	req->stride = venus_nv12_stride(info->width);
-	req->scanlines = venus_nv12_scanlines(info->height);
+	req->stride = stride;
+	req->scanlines = scanlines;
 	req->crop_x = info->crop_x;
 	req->crop_y = info->crop_y;
 	req->crop_w = info->width;
@@ -1795,6 +1819,7 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	uint32_t tag = info->tag;
 	s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
 	s->ready_count--;
+	s->output_held[tag] = false;
 	const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, b, tag);
 	if (venus_send(&s->hw, fill.words)) {
 		s->output_queued[tag] = true;
@@ -1819,6 +1844,7 @@ venus_stream_flush(struct venus_stream_session *s)
 	}
 	memset(s->input_busy, 0, sizeof(s->input_busy));
 	memset(s->output_queued, 0, sizeof(s->output_queued));
+	memset(s->output_held, 0, sizeof(s->output_held));
 	s->ready_head = s->ready_tail = s->ready_count = 0;
 	s->draining = false;
 	s->eos_seen = false;
