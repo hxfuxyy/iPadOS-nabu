@@ -232,7 +232,26 @@ jobs:
               --root "$IOS/root26-dsu.apfs" \
               --boot-arg venus=2 \
               -o "$NABU_OUTPUT/boot.img"
-            bash tools/mk-twrp-zip.sh "$NABU_OUTPUT/boot.img" "$NABU_OUTPUT/hakios-nabu-twrp.zip"
+            ZSTD_ARM64_ARGS=()
+            if sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross 2>/dev/null; then
+              if curl -fsSL --retry 3 "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" -o "$RUNNER_TEMP/zstd.tar.gz"; then
+                mkdir -p "$RUNNER_TEMP/zstd-src"
+                tar -xzf "$RUNNER_TEMP/zstd.tar.gz" -C "$RUNNER_TEMP/zstd-src" --strip-components=1
+                if make -C "$RUNNER_TEMP/zstd-src/programs" -j"$(nproc)" \
+                    CC=aarch64-linux-gnu-gcc CFLAGS="-O2" LDFLAGS="-static" \
+                    ZSTD_LEGACY_SUPPORT=0 HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 zstd; then
+                  aarch64-linux-gnu-strip "$RUNNER_TEMP/zstd-src/programs/zstd" || true
+                  cp "$RUNNER_TEMP/zstd-src/programs/zstd" "$RUNNER_TEMP/zstd-arm64"
+                  ZSTD_ARM64_ARGS=(--zstd "$RUNNER_TEMP/zstd-arm64")
+                fi
+                rm -rf "$RUNNER_TEMP/zstd-src" "$RUNNER_TEMP/zstd.tar.gz"
+              fi
+            fi
+            if [ "${#ZSTD_ARM64_ARGS[@]}" -eq 0 ]; then
+              echo "::warning::Could not build static aarch64 zstd; hakios-nabu-twrp.zip will use recovery's built-in zstd"
+            fi
+            bash tools/mk-twrp-zip.sh "${ZSTD_ARM64_ARGS[@]}" "$NABU_OUTPUT/boot.img" "$NABU_OUTPUT/hakios-nabu-twrp.zip"
+            rm -f "$RUNNER_TEMP/zstd-arm64"
             bash tools/mk-twrp-zip.sh --restore "$NABU_OUTPUT/hakios-restore-android-twrp.zip"
           else
             echo "::warning::firmware/nabu/uefi/SILICIUM_UEFI.fd not found in build-inputs; skipping boot.img"
@@ -274,23 +293,29 @@ jobs:
           ### Included Files
           | File | Description |
           |---|---|
-          | `system.img.zst` | Single-file iPadOS 18.6.2 APFS system image (`zstd --ultra -22 --long=27`) |
+          | `system.img.zst` (or `system.img.zst.part00` + `part01`...) | iPadOS 18.6.2 APFS system image (`zstd --ultra -22 --long=27`, split into 1950 MiB parts when > 2 GiB) |
           | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache + `venus=2`) |
-          | `hakios-nabu-twrp.zip` | Brick-safe TWRP / OrangeFox flashable ZIP (auto-backs up Android `boot` and verifies SHA-256) |
+          | `hakios-nabu-twrp.zip` | 2-in-1 TWRP / OrangeFox flasher — flashes **both `system.img.zst.part*` (or `system.img.zst` / `system.img`) AND `boot.img` together** (`Vol+` Dual-Boot DSU / `Vol-` Standalone) |
           | `hakios-restore-android-twrp.zip` | 1-tap TWRP / OrangeFox ZIP to restore your backed-up Android `boot` slot |
           | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img`) |
           | `SHA256SUMS.txt` | SHA-256 verification checksums |
 
-          ### Verify & Decompress
+          ### Install
+          - **TWRP / OrangeFox — No PC Needed (All-in-One Flash):**
+            1. Download `hakios-nabu-twrp.zip` + `system.img.zst.part*` (or `system.img.zst`) into your tablet's `Download` folder.
+            2. Reboot to TWRP or OrangeFox and flash `hakios-nabu-twrp.zip` — it auto-discovers and streams the system image + flashes `boot.img` together!
+            3. Press **`Vol+`** for **Dual-Boot (DSU, keeps Android)** or **`Vol-`** for **Standalone iPadOS** (`super` + full-size HFS+ `userdata`). Revert Dual-Boot anytime with `hakios-restore-android-twrp.zip`.
+          - **Dual-boot via DSU (Android / PC):** Install `system.img` via **HakiOS Installer APK** (or `bash scripts/install-dsu.sh`), then boot `boot.img` via the app or `fastboot boot boot.img`.
+          - **Permanent boot slot flash (PC):** After installing `system.img` to DSU, flash `fastboot flash boot_a boot.img` (or `boot_b`).
+
+          ### Verify & Decompress (Optional, for PC install)
           ```sh
           sha256sum -c SHA256SUMS.txt
+          # Single archive:
           zstd -d system.img.zst -o system.img
+          # Or split parts:
+          cat system.img.zst.part* | zstd -dc > system.img
           ```
-
-          ### Install
-          - **Dual-boot via DSU (Recommended):** Install `system.img` via **HakiOS Installer APK** (or `bash scripts/install-dsu.sh`), then boot `boot.img` via the app or `fastboot boot boot.img`.
-          - **TWRP / OrangeFox flash:** After installing `system.img` to DSU, flash `hakios-nabu-twrp.zip` in TWRP/OrangeFox (reverts anytime with `hakios-restore-android-twrp.zip`).
-          - **Permanent boot slot flash:** After installing `system.img` to DSU, flash `fastboot flash boot_a boot.img` (or `boot_b`) to boot directly into HakiOS without a PC.
           EOF
           )
           new_draft=0
