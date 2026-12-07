@@ -154,15 +154,17 @@ wcn3990_htt_rx_ethernet(const uint8_t buffer[WCN3990_HTT_RX_STRIDE], unsigned le
 	unsigned header;
 	if (format == 1) {
 		static const uint8_t snap[] = { 0xaa, 0xaa, 3, 0, 0 };
-		header = 32;
-		if (length < header || frame[0] != 0x08 || (frame[1] & 0xc7) != 2 || (frame[22] & 15) != 0 ||
-		    memcmp(frame + 10, bssid, 6) != 0 || memcmp(frame + 24, snap, sizeof(snap)) != 0 ||
-		    (frame[29] != 0 && frame[29] != 0xf8)) {
+		unsigned qos = frame[0] == 0x88 ? 2 : 0;
+		header = 32 + qos;
+		if (length < header || (frame[0] != 0x08 && frame[0] != 0x88) || (frame[1] & 0xc7) != 2 ||
+		    (frame[22] & 15) != 0 || memcmp(frame + 10, bssid, 6) != 0 ||
+		    memcmp(frame + 24 + qos, snap, sizeof(snap)) != 0 ||
+		    (frame[29 + qos] != 0 && frame[29 + qos] != 0xf8)) {
 			return 0;
 		}
 		da = frame + 4;
 		sa = frame + 16;
-		type = frame + 30;
+		type = frame + 30 + qos;
 	} else if (format == 2 && length >= WCN3990_HTT_ETHER_MIN) {
 		header = WCN3990_HTT_ETHER_MIN;
 		da = frame;

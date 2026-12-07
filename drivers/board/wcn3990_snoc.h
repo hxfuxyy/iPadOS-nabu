@@ -96,7 +96,7 @@ static struct {
 	uint8_t wmi_endpoint, htt_endpoint, txlog_endpoint, max_endpoints, wmi_credits, wmi_seq, htt_seq;
 	uint8_t ready_mac[6];
 	uint16_t credit_size, wmi_max_message, data_tx_id, low_5g, high_5g;
-	uint32_t eeprom_rd;
+	uint32_t eeprom_rd, rf_chains;
 	bool bound, mgmt_by_ref, peer_assoc_conf, sync_delete, data_tx_pending, has_5g;
 	bool htt_rx_ready, htt_rx_fault, txlog_requested, txlog_ready, txlog_used;
 	unsigned txlog_first, txlog_posted, txlog_frames, txlog_records;
@@ -651,6 +651,7 @@ wcn3990_ce_wmi(void)
 	wcn3990_dma.peer_assoc_conf = service.peer_assoc_conf;
 	wcn3990_dma.sync_delete = service.sync_delete;
 	wcn3990_dma.eeprom_rd = service.eeprom_rd;
+	wcn3990_dma.rf_chains = service.rf_chains;
 	wcn3990_dma.low_5g = (uint16_t)service.low_5g;
 	wcn3990_dma.high_5g = (uint16_t)service.high_5g;
 	wcn3990_dma.has_5g = service.reg_capabilities && service.low_5g >= 4800 &&

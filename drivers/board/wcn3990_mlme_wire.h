@@ -12,8 +12,13 @@ enum {
 	WCN3990_MGMT_TX_FIXED = 36,
 	WCN3990_MGMT_TX_SIZE = 8 + WCN3990_MGMT_TX_FIXED + WCN3990_MGMT_TX_INLINE,
 	WCN3990_ASSOC_RSN_MAX = 22,
+	WCN3990_ASSOC_HT_LENGTH = 28,
+	WCN3990_ASSOC_VHT_LENGTH = 14,
+	WCN3990_ASSOC_WMM_LENGTH = 9,
 	WCN3990_ASSOC_LENGTH = WCN3990_MGMT_HDR + 4 + 2 + 32 + 4 + 12,
 	WCN3990_ASSOC_RSN_LENGTH = WCN3990_ASSOC_LENGTH + WCN3990_ASSOC_RSN_MAX,
+	WCN3990_ASSOC_MAX_LENGTH = WCN3990_ASSOC_RSN_LENGTH + WCN3990_ASSOC_HT_LENGTH +
+	    WCN3990_ASSOC_VHT_LENGTH + WCN3990_ASSOC_WMM_LENGTH,
 };
 
 static inline void
@@ -106,9 +111,9 @@ wcn3990_mlme_rates(const struct hakios_sta_bss *bss, uint8_t out[12])
 }
 
 static inline unsigned
-wcn3990_mlme_assoc_with_rsn(uint8_t out[WCN3990_ASSOC_RSN_LENGTH], const uint8_t station[6],
+wcn3990_mlme_assoc_with_phy(uint8_t out[WCN3990_ASSOC_MAX_LENGTH], const uint8_t station[6],
     const struct hakios_sta_bss *bss, uint16_t sequence, uint16_t listen_interval,
-    const uint8_t *rsn, unsigned rsn_length)
+    const uint8_t *rsn, unsigned rsn_length, const struct wcn3990_bss_phy *phy, unsigned streams)
 {
 	uint16_t expect_cap = rsn_length != 0 ? 0x11u : 1u;
 	if (sequence > 4095 || listen_interval == 0 || !wcn3990_mlme_addresses(station, bss->bssid) ||
@@ -156,7 +161,59 @@ wcn3990_mlme_assoc_with_rsn(uint8_t out[WCN3990_ASSOC_RSN_LENGTH], const uint8_t
 		memcpy(p, rsn, rsn_length);
 		p += rsn_length;
 	}
+	if (phy != NULL && phy->ht) {
+		uint8_t nss = streams >= 2 ? 2 : 1;
+		memset(p, 0, WCN3990_ASSOC_HT_LENGTH);
+		p[0] = 45;
+		p[1] = 26;
+		uint16_t ht_cap = 0x000cu | 0x0100u | (phy->ht_caps & (0x0001u | 0x0020u));
+		if (phy->width >= 40) {
+			ht_cap |= 0x0002u | (phy->ht_caps & 0x0040u);
+		}
+		if (nss >= 2) {
+			ht_cap |= 0x0080u;
+		}
+		wcn3990_mlme_put16(p + 2, ht_cap);
+		p[4] = 0x17;
+		p[5] = 0xff;
+		if (nss >= 2) {
+			p[6] = 0xff;
+		}
+		p += WCN3990_ASSOC_HT_LENGTH;
+		if (phy->vht) {
+			memset(p, 0, WCN3990_ASSOC_VHT_LENGTH);
+			p[0] = 191;
+			p[1] = 12;
+			uint32_t vht_cap = 0x00000100u | (7u << 23) | (phy->vht_caps & 0x00000010u);
+			if (phy->width >= 80) {
+				vht_cap |= phy->vht_caps & 0x00000020u;
+			}
+			if (nss >= 2) {
+				vht_cap |= 0x00000080u;
+			}
+			wcn3990_wmi_put32(p + 2, vht_cap);
+			uint16_t mcs_map = nss >= 2 ? 0xfffau : 0xfffeu;
+			wcn3990_mlme_put16(p + 6, mcs_map);
+			wcn3990_mlme_put16(p + 10, mcs_map);
+			p += WCN3990_ASSOC_VHT_LENGTH;
+		}
+	}
+	if (phy != NULL && phy->qos) {
+		static const uint8_t wmm_info[WCN3990_ASSOC_WMM_LENGTH] = {
+			221, 7, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00,
+		};
+		memcpy(p, wmm_info, sizeof(wmm_info));
+		p += sizeof(wmm_info);
+	}
 	return (unsigned)(p - out);
+}
+
+static inline unsigned
+wcn3990_mlme_assoc_with_rsn(uint8_t out[WCN3990_ASSOC_RSN_LENGTH], const uint8_t station[6],
+    const struct hakios_sta_bss *bss, uint16_t sequence, uint16_t listen_interval,
+    const uint8_t *rsn, unsigned rsn_length)
+{
+	return wcn3990_mlme_assoc_with_phy(out, station, bss, sequence, listen_interval, rsn, rsn_length, NULL, 1);
 }
 
 static inline unsigned

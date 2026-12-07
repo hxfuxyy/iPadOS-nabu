@@ -17,7 +17,10 @@ enum {
 	WMI_TAG_TX_PAUSE = 230, WCN3990_PDEV_REGDOMAIN_SIZE = 68,
 	WCN3990_MODE_11A = 0, WCN3990_MODE_11G = 1,
 	WCN3990_MODE_11NA_HT20 = 4, WCN3990_MODE_11NG_HT20 = 5,
+	WCN3990_MODE_11NA_HT40 = 6, WCN3990_MODE_11NG_HT40 = 7,
+	WCN3990_MODE_11AC_VHT20 = 8, WCN3990_MODE_11AC_VHT40 = 9, WCN3990_MODE_11AC_VHT80 = 10,
 	WCN3990_CHAN_PASSIVE = 1u << 7, WCN3990_CHAN_DFS = 1u << 10, WCN3990_CHAN_ALLOW_HT = 1u << 11,
+	WCN3990_CHAN_ALLOW_VHT = 1u << 12,
 };
 
 static const uint16_t wcn3990_scan_frequencies[] = {
@@ -81,38 +84,177 @@ wcn3990_auth_channel(uint16_t frequency)
 	    (frequency >= 5745 && frequency <= 5825 && (frequency - 5745) % 20 == 0);
 }
 
-/* The association path uses only the primary 20 MHz channel. Enable HT
- * when the BSS advertises both HT capabilities and a matching HT operation. */
-static inline bool
-wcn3990_bss_ht20(const struct hakios_sta_bss *bss)
+struct wcn3990_bss_phy {
+	uint32_t phymode;
+	uint32_t vht_caps;
+	uint16_t center_freq1;
+	uint16_t ht_caps;
+	uint16_t vht_rx_mcs_map;
+	uint16_t vht_rx_highest;
+	uint16_t vht_tx_mcs_map;
+	uint16_t vht_tx_highest;
+	uint8_t ampdu_factor;
+	uint8_t mpdu_density;
+	uint8_t ht_mcs[2];
+	uint8_t width;
+	uint8_t nss;
+	bool ht;
+	bool vht;
+	bool qos;
+};
+
+static inline const char *
+wcn3990_phymode_name(uint32_t phymode)
 {
-	if (!(wcn3990_auth_channel(bss->frequency) || wcn3990_dfs_channel(bss->frequency)) ||
-	    bss->elements_length > sizeof(bss->elements)) {
-		return false;
+	switch (phymode) {
+	case WCN3990_MODE_11NA_HT20:
+	case WCN3990_MODE_11NG_HT20:
+		return "HT20";
+	case WCN3990_MODE_11NA_HT40:
+	case WCN3990_MODE_11NG_HT40:
+		return "HT40";
+	case WCN3990_MODE_11AC_VHT20:
+		return "VHT20";
+	case WCN3990_MODE_11AC_VHT40:
+		return "VHT40";
+	case WCN3990_MODE_11AC_VHT80:
+		return "VHT80";
+	default:
+		return "legacy";
 	}
-	bool capabilities = false, operation = false;
+}
+
+static inline bool
+wcn3990_channel_same_class(uint16_t freq, bool dfs)
+{
+	return dfs ? wcn3990_dfs_channel(freq) : wcn3990_auth_channel(freq);
+}
+
+static inline void
+wcn3990_bss_phy_parse(const struct hakios_sta_bss *bss, unsigned max_nss, struct wcn3990_bss_phy *phy)
+{
+	memset(phy, 0, sizeof(*phy));
+	phy->phymode = bss->frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A;
+	phy->center_freq1 = bss->frequency;
+	phy->width = 20;
+	phy->nss = 1;
+	if (max_nss < 1) {
+		max_nss = 1;
+	} else if (max_nss > 2) {
+		max_nss = 2;
+	}
+	bool dfs = wcn3990_dfs_channel(bss->frequency);
+	if (!(wcn3990_auth_channel(bss->frequency) || dfs) || bss->elements_length > sizeof(bss->elements)) {
+		return;
+	}
+	bool has_ht_cap = false, has_ht_op = false, has_vht_cap = false, has_vht_op = false, has_wmm = false;
+	uint16_t ht_cap_info = 0, vht_rx_mcs = 0, vht_rx_hi = 0, vht_tx_mcs = 0, vht_tx_hi = 0;
+	uint32_t vht_cap_info = 0;
+	uint8_t ampdu_params = 0, ht_mcs[2] = { 0 }, ht_sec = 0, ht_sta_w = 0, vht_op_w = 0, vht_op_c0 = 0;
 	unsigned base = bss->frequency < 3000 ? 2407u : 5000u;
 	for (unsigned offset = 0; offset < bss->elements_length;) {
 		const uint8_t *ie = bss->elements + offset;
 		if (bss->elements_length - offset < 2 || ie[1] > bss->elements_length - offset - 2) {
-			return false;
+			return;
 		}
-		capabilities |= ie[0] == 45 && ie[1] == 26;
-		operation |= ie[0] == 61 && ie[1] == 22 && base + 5u * ie[2] == bss->frequency;
+		if (ie[0] == 45 && ie[1] == 26) {
+			has_ht_cap = true;
+			ht_cap_info = wcn3990_le16(ie + 2);
+			ampdu_params = ie[4];
+			ht_mcs[0] = ie[5];
+			ht_mcs[1] = ie[6];
+		} else if (ie[0] == 61 && ie[1] == 22 && base + 5u * ie[2] == bss->frequency) {
+			has_ht_op = true;
+			ht_sec = ie[3] & 3u;
+			ht_sta_w = (ie[3] >> 2) & 1u;
+		} else if (bss->frequency >= 3000 && ie[0] == 191 && ie[1] == 12) {
+			has_vht_cap = true;
+			vht_cap_info = wcn3990_le32(ie + 2);
+			vht_rx_mcs = wcn3990_le16(ie + 6);
+			vht_rx_hi = wcn3990_le16(ie + 8) & 0x1fffu;
+			vht_tx_mcs = wcn3990_le16(ie + 10);
+			vht_tx_hi = wcn3990_le16(ie + 12) & 0x1fffu;
+		} else if (bss->frequency >= 3000 && ie[0] == 192 && ie[1] == 5) {
+			has_vht_op = true;
+			vht_op_w = ie[2];
+			vht_op_c0 = ie[3];
+		} else if (ie[0] == 221 && ie[1] >= 7 && ie[2] == 0x00 && ie[3] == 0x50 &&
+		    ie[4] == 0xf2 && ie[5] == 0x02) {
+			has_wmm = true;
+		}
 		offset += 2 + ie[1];
 	}
-	return capabilities && operation;
+	phy->qos = has_wmm;
+	if (!has_ht_cap || !has_ht_op) {
+		return;
+	}
+	phy->ht = true;
+	phy->ht_caps = ht_cap_info;
+	phy->ampdu_factor = ampdu_params & 3u;
+	phy->mpdu_density = (ampdu_params >> 2) & 7u;
+	phy->ht_mcs[0] = ht_mcs[0];
+	phy->ht_mcs[1] = max_nss >= 2 ? ht_mcs[1] : 0;
+	phy->nss = (max_nss >= 2 && phy->ht_mcs[1] != 0) ? 2 : 1;
+	if (bss->frequency < 3000) {
+		phy->phymode = WCN3990_MODE_11NG_HT20;
+		return;
+	}
+	phy->phymode = WCN3990_MODE_11NA_HT20;
+	if ((ht_cap_info & 0x0002u) && ht_sta_w && (ht_sec == 1 || ht_sec == 3)) {
+		uint16_t sec = ht_sec == 1 ? (uint16_t)(bss->frequency + 20) : (uint16_t)(bss->frequency - 20);
+		if (wcn3990_channel_same_class(sec, dfs)) {
+			phy->width = 40;
+			phy->center_freq1 = ht_sec == 1 ? (uint16_t)(bss->frequency + 10) : (uint16_t)(bss->frequency - 10);
+			phy->phymode = WCN3990_MODE_11NA_HT40;
+		}
+	}
+	if (!has_vht_cap || !has_vht_op) {
+		return;
+	}
+	phy->vht = true;
+	phy->vht_caps = vht_cap_info;
+	phy->vht_rx_mcs_map = vht_rx_mcs;
+	phy->vht_rx_highest = vht_rx_hi;
+	phy->vht_tx_mcs_map = vht_tx_mcs;
+	phy->vht_tx_highest = vht_tx_hi;
+	phy->nss = (max_nss >= 2 && ((vht_rx_mcs >> 2) & 3u) != 3u) ? 2 : 1;
+	phy->phymode = phy->width == 40 ? WCN3990_MODE_11AC_VHT40 : WCN3990_MODE_11AC_VHT20;
+	if (vht_op_w == 1 && vht_op_c0 >= 42) {
+		unsigned center = 5000u + 5u * vht_op_c0;
+		unsigned diff = center > bss->frequency ? center - bss->frequency : bss->frequency - center;
+		if ((diff == 10 || diff == 30) &&
+		    wcn3990_channel_same_class((uint16_t)(center - 30), dfs) &&
+		    wcn3990_channel_same_class((uint16_t)(center - 10), dfs) &&
+		    wcn3990_channel_same_class((uint16_t)(center + 10), dfs) &&
+		    wcn3990_channel_same_class((uint16_t)(center + 30), dfs)) {
+			phy->width = 80;
+			phy->center_freq1 = (uint16_t)center;
+			phy->phymode = WCN3990_MODE_11AC_VHT80;
+		}
+	}
+}
+
+static inline bool
+wcn3990_bss_ht20(const struct hakios_sta_bss *bss)
+{
+	struct wcn3990_bss_phy phy;
+	wcn3990_bss_phy_parse(bss, 1, &phy);
+	return phy.ht;
 }
 
 static inline uint8_t *
-wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20, bool passive, bool radar)
+wcn3990_channel_phy(uint8_t *out, uint16_t frequency, uint16_t center_freq1, uint32_t phymode,
+    bool auth, bool passive, bool radar)
 {
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_CHANNEL, 24);
 	wcn3990_wmi_put32(p, frequency);
-	wcn3990_wmi_put32(p + 4, frequency);
+	wcn3990_wmi_put32(p + 4, auth && center_freq1 != 0 ? center_freq1 : frequency);
 	uint32_t mode = frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A;
-	if (auth && ht20) {
-		mode = (frequency < 3000 ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11NA_HT20) | WCN3990_CHAN_ALLOW_HT;
+	if (auth && phymode >= WCN3990_MODE_11NA_HT20) {
+		mode = phymode | WCN3990_CHAN_ALLOW_HT;
+		if (phymode >= WCN3990_MODE_11AC_VHT20) {
+			mode |= WCN3990_CHAN_ALLOW_VHT;
+		}
 	}
 	if (radar) {
 		mode |= WCN3990_CHAN_DFS;
@@ -122,6 +264,14 @@ wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20, bool pas
 		p[17] = p[18] = p[21] = WCN3990_REG_TX_POWER_DBM;
 	}
 	return p + 24;
+}
+
+static inline uint8_t *
+wcn3990_channel(uint8_t *out, uint16_t frequency, bool auth, bool ht20, bool passive, bool radar)
+{
+	uint32_t phymode = frequency < 3000 ? (ht20 ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11G) :
+	    (ht20 ? WCN3990_MODE_11NA_HT20 : WCN3990_MODE_11A);
+	return wcn3990_channel_phy(out, frequency, frequency, phymode, auth, passive, radar);
 }
 
 /* ath maps the observed country-coded EEPROM value to APL1_WORLD. */
@@ -144,8 +294,8 @@ wcn3990_auth_regdomain(uint8_t out[WCN3990_PDEV_REGDOMAIN_SIZE], uint32_t eeprom
 }
 
 static inline unsigned
-wcn3990_make_channel_list(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], const uint16_t *frequencies,
-    unsigned count, uint16_t auth_frequency, bool ht20)
+wcn3990_make_channel_list_phy(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], const uint16_t *frequencies,
+    unsigned count, uint16_t auth_frequency, uint16_t center_freq1, uint32_t phymode)
 {
 	if (count == 0 || count > WCN3990_SCAN_CHANNELS) {
 		return 0;
@@ -159,9 +309,20 @@ wcn3990_make_channel_list(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], const uint16_t
 		uint16_t frequency = frequencies[i];
 		bool dfs = wcn3990_dfs_channel(frequency);
 		bool selected = frequency == auth_frequency && (dfs || wcn3990_auth_channel(frequency));
-		p = wcn3990_channel(p, frequency, selected, ht20, dfs || !selected, dfs);
+		uint32_t mode = selected ? phymode : (frequency < 3000 ? WCN3990_MODE_11G : WCN3990_MODE_11A);
+		uint16_t center = selected ? center_freq1 : frequency;
+		p = wcn3990_channel_phy(p, frequency, center, mode, selected, dfs || !selected, dfs);
 	}
 	return size;
+}
+
+static inline unsigned
+wcn3990_make_channel_list(uint8_t out[WCN3990_CHANNEL_LIST_SIZE], const uint16_t *frequencies,
+    unsigned count, uint16_t auth_frequency, bool ht20)
+{
+	uint32_t phymode = auth_frequency < 3000 ? (ht20 ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11G) :
+	    (ht20 ? WCN3990_MODE_11NA_HT20 : WCN3990_MODE_11A);
+	return wcn3990_make_channel_list_phy(out, frequencies, count, auth_frequency, auth_frequency, phymode);
 }
 
 static inline void

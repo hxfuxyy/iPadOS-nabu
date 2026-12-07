@@ -21,6 +21,7 @@
 typedef uintptr_t vm_offset_t;
 static struct {
 	vm_offset_t memory;
+	uint32_t rf_chains;
 	bool sync_delete, peer_assoc_conf;
 } wcn3990_dma;
 static struct {
