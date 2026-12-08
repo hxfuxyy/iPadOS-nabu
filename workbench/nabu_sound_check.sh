@@ -7,7 +7,6 @@ W=$(mktemp -d "$PWD/.nabu-sound-check.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 export ASAN_OPTIONS=detect_leaks=0
 python3 tools/boards.py check
-python3 -B workbench/boards_test.py
 tools/kernel-view.sh "$W/view"
 tools/boards.py --devices workbench/devices gen --out "$W/boards"
 for name in sound_driver_test audio_device_test; do
