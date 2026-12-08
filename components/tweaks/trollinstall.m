@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -8,6 +9,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <errno.h>
 #include <mach-o/loader.h>
@@ -51,7 +53,7 @@ static void say(const char *fmt, ...)
     int fd = open("/dev/console", O_WRONLY|O_NOCTTY|O_NONBLOCK);
     if (fd >= 0) { write(fd, line, strlen(line)); close(fd); }
 }
-static int run(NSArray<NSString *> *args, NSString *output)
+static int run(NSArray<NSString *> *args, NSString *output, int timeoutSec)
 {
     char *argv[args.count + 1];
     for (NSUInteger i = 0; i < args.count; i++) argv[i] = (char *)args[i].UTF8String;
@@ -62,17 +64,45 @@ static int run(NSArray<NSString *> *args, NSString *output)
                    "ACTIVITY_LOG_STDERR=1", "CFLOG_FORCE_STDERR=1", NULL};
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     if (output) {
         posix_spawn_file_actions_addopen(&actions, 1, output.fileSystemRepresentation,
                                         O_WRONLY|O_CREAT|O_TRUNC, 0600);
         if (isUICache)
             posix_spawn_file_actions_adddup2(&actions, 1, 2);
     }
-    pid_t pid; int status;
+    pid_t pid; int status = 0;
     int err = posix_spawn(&pid, argv[0], &actions, NULL, argv, env);
     posix_spawn_file_actions_destroy(&actions);
     if (err) { NSLog(@"trollinstall: spawn %@: %d", args[0], err); return 127; }
-    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return 127;
+    if (timeoutSec > 0) {
+        struct timespec start, now;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        for (;;) {
+            pid_t wp = waitpid(pid, &status, WNOHANG);
+            if (wp == pid) break;
+            if (wp < 0) { if (errno == EINTR) continue; return 127; }
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec - start.tv_sec >= timeoutSec) {
+                say("trollinstall: %s timed out after %ds (pid %d)\n", argv[0], timeoutSec, (int)pid);
+                kill(pid, SIGTERM);
+                BOOL reaped = NO;
+                for (int waited = 0; waited < 20; waited++) {
+                    wp = waitpid(pid, &status, WNOHANG);
+                    if (wp == pid || (wp < 0 && errno != EINTR)) { reaped = YES; break; }
+                    usleep(100000);
+                }
+                if (!reaped) {
+                    kill(pid, SIGKILL);
+                    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                }
+                return 124;
+            }
+            usleep(100000);
+        }
+    } else {
+        while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return 127;
+    }
     if (WIFSIGNALED(status)) say("trollinstall: %s ended by signal %d\n", argv[0], WTERMSIG(status));
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
@@ -80,8 +110,10 @@ static int cache(NSString *path, BOOL remove)
 {
     NSString *uicache = access("/hakios/bin/uicache", X_OK) == 0 ?
         @"/hakios/bin/uicache" : @"/var/jb/usr/bin/uicache";
-    NSString *output = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    int status = run(remove ? @[uicache, @"-u", path] : @[uicache, @"-p", path], output);
+    NSString *output = [@"/var/tmp" stringByAppendingPathComponent:
+        [@"trollinstall-uicache-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    say("trollinstall: uicache %s %s\n", remove ? "-u" : "-p", path.UTF8String);
+    int status = run(remove ? @[uicache, @"-u", path] : @[uicache, @"-p", path], output, remove ? 15 : 45);
     NSString *log = [NSString stringWithContentsOfFile:output encoding:NSUTF8StringEncoding error:nil];
     if (log.length || status != 0)
         NSLog(@"trollinstall: uicache %@ (exit %d): %@", remove ? @"unregister" : @"register", status, log ?: @"");
@@ -301,7 +333,7 @@ static int signApp(NSString *app, NSString *exe)
                 hasEncryptedCode = YES;
                 continue;
             }
-            int signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil);
+            int signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil, 60);
             if (signedStatus) {
                 say("trollinstall: ldid signing failed for %s (exit %d)\n", rel.UTF8String, signedStatus);
                 return 175;
@@ -446,23 +478,48 @@ static const char *installPath(int argc, char **argv)
     return index == argc - 1 && argv[index][0] != '\0' ? argv[index] : NULL;
 }
 
+static int installLdid(NSString *src, NSString *version)
+{
+    NSString *appDir = @"/Applications/TrollStore.app";
+    NSString *dst = [appDir stringByAppendingPathComponent:@"ldid"];
+    NSString *verPath = [appDir stringByAppendingPathComponent:@"ldid.version"];
+    if (access("/var/jb/usr/bin/ldid", X_OK) == 0) {
+        unlink(dst.fileSystemRepresentation);
+        symlink("/var/jb/usr/bin/ldid", dst.fileSystemRepresentation);
+    } else if (src.length && [fm fileExistsAtPath:src]) {
+        unlink(dst.fileSystemRepresentation);
+        if ([fm copyItemAtPath:src toPath:dst error:nil])
+            chmod(dst.fileSystemRepresentation, 0755);
+    }
+    if (version.length) {
+        if ([version writeToFile:verPath atomically:YES encoding:NSUTF8StringEncoding error:nil])
+            chmod(verPath.fileSystemRepresentation, 0644);
+    }
+    if (src.length && ![src isEqualToString:@"/var/jb/usr/bin/ldid"] && ![src isEqualToString:dst])
+        unlink(src.fileSystemRepresentation);
+    say("trollinstall: install-ldid handled\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (setgid(0) || setuid(0) || getuid()) return 1;
         umask(022); fm = NSFileManager.defaultManager;
-        dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
-        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
-        int lock = open("/var/run/trollinstall.lock", O_CREAT|O_RDWR|O_NOFOLLOW, 0600);
-        if (lock < 0 || flock(lock, LOCK_EX)) return 1;
         if (argc < 2) return 1;
         NSString *cmd = @(argv[1]), *arg = argc > 2 ? @(argv[2]) : nil;
+        if ([cmd isEqual:@"check-dev-mode"] || [cmd isEqual:@"arm-dev-mode"]) return 0;
+        if ([cmd isEqual:@"install-ldid"])
+            return installLdid(arg, argc > 3 ? @(argv[3]) : nil);
+        dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
+        dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
+        int lock = open("/var/run/trollinstall.lock", O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC, 0600);
+        if (lock < 0 || flock(lock, LOCK_EX)) return 1;
         if ([cmd isEqual:@"install"]) {
             const char *path = installPath(argc, argv);
             if (!path) { NSLog(@"trollinstall: invalid install arguments"); return 1; }
             return install(@(path));
         }
-        if ([cmd isEqual:@"check-dev-mode"]) return 0;
         if ([cmd isEqual:@"refresh"] || [cmd isEqual:@"refresh-all"]) {
             int ret = 0; for (NSString *path in installed()) ret |= cache(path, NO); return ret;
         }
