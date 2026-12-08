@@ -290,7 +290,7 @@ if job.get('MachServices', {}).pop('com.apple.libEDR.Notification', None) is not
         plistlib.dump(job, f)
     print('  backboardd: no com.apple.libEDR.Notification')
 PY
-for job in com.apple.ScreenTimeAgent com.apple.airplayd com.apple.PerfPowerServices; do
+for job in com.apple.ScreenTimeAgent com.apple.PerfPowerServices; do
 	rm -f "$J/$job.plist" && echo "  no job $job"
 done
 python3 - "$T/var/mobile/Library/Preferences/com.apple.migration.plist" "$IOS/rootfs/System/Library/CoreServices/SystemVersion.plist" "${MIGRATION_FROM:-}" <<'PY'
