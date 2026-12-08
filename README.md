@@ -57,7 +57,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 |---|:-:|:-:|:-:|
 | **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
 | **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | — |
-| **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Adreno 640 Metal, Screenshots, Auto-Rotation | True Tone / Night Shift | AirPlay / Sidecar |
+| **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
 | **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, BT Audio (A2DP) | Venus HW Encode | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
 | **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
@@ -68,7 +68,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (69 features: 50 ✅ · 6 ⚠️ · 13 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (69 features: 51 ✅ · 5 ⚠️ · 13 ❌)</summary>
 
 <br>
 
@@ -93,7 +93,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Thermal management | ✅ | TSENS monitoring & 75/68/86°C throttling |
 | Battery telemetry (`PM8150B`) | ✅ | Percentage, voltage, current, status |
 | USB-C QC/DCP/CDP fast charging + JEITA | ✅ | Automatic fast charge with thermal limits |
-| Low-power screen-off sleep | ✅ | 2 Hz VSync, 300 MHz standby OPP, -64% idle poller wakeups, 95 ms wake |
+| Low-power screen-off sleep | ✅ | 2 Hz VSync, 300 MHz standby OPP, KTZ8866/NT36523 sleep (-43..-70 mA), 95 ms wake |
 | Deep S3 suspend-to-RAM | ⚠️ | Uses more overnight battery than Android |
 
 #### 3. Display & GPU
@@ -105,7 +105,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Adreno 640 Metal GPU (`HakiosMetal`) | ✅ | RGBA16Float UBWC, 352 MiB pool, shader cache |
 | Native screenshots (Power + Vol Up) | ✅ | GPU-synced, saved to Photos |
 | Auto-rotation (0° / 90° / 180° / 270°) | ✅ | Full 4-way orientation switching |
-| True Tone / Night Shift | ⚠️ | No True Tone hardware calibration |
+| Night Shift (Hardware DPU PCC) | ✅ | SM8150 DSPP0/DSPP1 PCC v4 color warmth in Control Center & Settings (no True Tone sensor) |
 | AirPlay / Sidecar | ❌ | Requires Apple AWDL / Continuity |
 
 #### 4. Touch, Stylus & Controls
