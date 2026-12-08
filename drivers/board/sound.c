@@ -89,6 +89,7 @@
 #include "smmu.h"
 #include "cache.h"
 #include "board.h"
+#include "display_power.h"
 #include "log.h"
 #include "time.h"
 
@@ -1399,6 +1400,7 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 	}
 	while (!stopping) {
 		uint32_t back = returned;
+		uint64_t now = now_us(), sounded = last_sound_us;
 		static bool was_on;
 
 		if (guard_on && !was_on) {
@@ -1411,6 +1413,11 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			guard_periods = 0;
 		}
 		was_on = guard_on;
+		if (hakios_display_dark() && !cs35_on && !guard_on && ring_head == ring_tail &&
+		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
+			hakios_display_sleep_ms(50);
+			continue;
+		}
 		if (back != 0) {
 			OSBitAndAtomic(~back, &returned);
 			for (unsigned p = 0; p < PERIODS; p++) {
@@ -1533,7 +1540,12 @@ watch(void)
 				given_up = true;
 			}
 		}
-		sleep_ms(5);
+		if (!on && hakios_display_dark() &&
+		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
+			hakios_display_sleep_ms(100);
+		} else {
+			sleep_ms(5);
+		}
 	}
 	guard_off(true);
 	say("sound: the watcher stops; the amplifiers were started %u times, Darwin set the volume %u times%s\n", starts, changes,
