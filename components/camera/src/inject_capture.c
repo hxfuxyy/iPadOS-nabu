@@ -217,6 +217,21 @@ zero_thermal_level(__unused id self, __unused SEL selector)
 	return 0;
 }
 
+static unsigned int
+zero_unsigned_level(__unused id self, __unused SEL selector)
+{
+	return 0;
+}
+
+typedef void (*float_setter)(id, SEL, float);
+static float_setter original_set_max_torch_level;
+
+static void
+force_max_torch_level(id self, SEL selector, __unused float level)
+{
+	original_set_max_torch_level(self, selector, 1.0f);
+}
+
 static bool
 replace(const char *class_name, const char *selector, const char *types, IMP with, IMP *original)
 {
@@ -620,6 +635,61 @@ ext_attrs_init(id self, SEL selector, id dict)
 	return original_ext_attrs_init(self, selector, dict);
 }
 
+typedef void (*add_source_info_fn)(id, SEL, id);
+static add_source_info_fn original_add_source_info;
+
+static void
+add_source_info_dicts(id self, SEL selector, id dicts)
+{
+	if (torch < 0 || dicts == nil || CFGetTypeID((CFTypeRef)dicts) != CFArrayGetTypeID()) {
+		original_add_source_info(self, selector, dicts);
+		return;
+	}
+	CFArrayRef arr = (CFArrayRef)dicts;
+	CFIndex n = CFArrayGetCount(arr);
+	CFMutableArrayRef out = CFArrayCreateMutable(NULL, n, &kCFTypeArrayCallBacks);
+	bool patched = false;
+
+	if (out == NULL) {
+		original_add_source_info(self, selector, dicts);
+		return;
+	}
+	for (CFIndex i = 0; i < n; i++) {
+		CFTypeRef item = CFArrayGetValueAtIndex(arr, i);
+		CFTypeRef attrs = NULL;
+
+		if (item != NULL && CFGetTypeID(item) == CFDictionaryGetTypeID()) {
+			attrs = CFDictionaryGetValue((CFDictionaryRef)item, CFSTR("Attributes"));
+		}
+		if (attrs != NULL && CFGetTypeID(attrs) == CFDictionaryGetTypeID() &&
+		    dict_is_rear_camera((CFDictionaryRef)attrs)) {
+			CFMutableDictionaryRef fixed_attrs = CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)attrs);
+			CFMutableDictionaryRef fixed_item = fixed_attrs != NULL ?
+			    CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)item) : NULL;
+
+			if (fixed_attrs != NULL && fixed_item != NULL) {
+				CFDictionarySetValue(fixed_attrs, CFSTR("Flash"), kCFBooleanTrue);
+				CFDictionarySetValue(fixed_attrs, CFSTR("Torch"), kCFBooleanTrue);
+				CFDictionarySetValue(fixed_item, CFSTR("Attributes"), fixed_attrs);
+				CFArrayAppendValue(out, fixed_item);
+				CFRelease(fixed_item);
+				CFRelease(fixed_attrs);
+				patched = true;
+				continue;
+			}
+			if (fixed_item != NULL) {
+				CFRelease(fixed_item);
+			}
+			if (fixed_attrs != NULL) {
+				CFRelease(fixed_attrs);
+			}
+		}
+		CFArrayAppendValue(out, item);
+	}
+	original_add_source_info(self, selector, patched ? (id)out : dicts);
+	CFRelease(out);
+}
+
 static unsigned
 rear_flash_on(void)
 {
@@ -649,6 +719,11 @@ rear_flash_on(void)
 		original_ext_attrs_init = (attrs_init_fn)was;
 		replaced++;
 	}
+	if (replace("FigCaptureSourceBackings", "addSourceInfoDictionaries:", "v@:@",
+	    (IMP)add_source_info_dicts, &was)) {
+		original_add_source_info = (add_source_info_fn)was;
+		replaced++;
+	}
 	if (replace("FigCaptureThermalMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
 		replaced++;
 	}
@@ -659,6 +734,16 @@ rear_flash_on(void)
 		replaced++;
 	}
 	if (replace("FigCapturePowerMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
+		replaced++;
+	}
+	if (replace("FigCapturePowerMonitor", "powerPressureLevel", "I@:", (IMP)zero_unsigned_level, NULL)) {
+		replaced++;
+	}
+	if (replace("BWDeviceThermalMonitor", "thermalLevel", "i@:", (IMP)zero_thermal_level, NULL)) {
+		replaced++;
+	}
+	if (replace("BWFigVideoCaptureDevice", "setMaxTorchLevel:", "v@:f", (IMP)force_max_torch_level, &was)) {
+		original_set_max_torch_level = (float_setter)was;
 		replaced++;
 	}
 	return replaced;
