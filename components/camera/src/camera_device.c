@@ -577,7 +577,10 @@ struct stream {
 	int             torch;
 	float           torch_level;
 	int             flash_mode;
+	bool            flash_mode_set;
+	bool            flash_mode_named;
 	int             still_flash_mode;
+	bool            still_preflash_af;
 	uint64_t        frames, stills_given;
 };
 
@@ -721,7 +724,13 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = CFArrayCreate(NULL, (const void **)&srgb, 1, &kCFTypeArrayCallBacks);
 		CFRelease(srgb);
 	} else if (key_is(key, "FlashMode")) {
-		value = number_i(__atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED));
+		int mode = __atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED);
+
+		if (__atomic_load_n(&s->flash_mode_named, __ATOMIC_RELAXED)) {
+			value = CFRetain(mode == 1 ? CFSTR("ForceFlashOn") : mode == 2 ? CFSTR("Auto") : CFSTR("ForceFlashOff"));
+		} else {
+			value = number_i(mode);
+		}
 	} else if (key_is(key, "ColorSpace") || key_is(key, "DeviceOrientation")) {
 		value = number_i(0);
 	} else if (key_is(key, "HasAutoFocusPositionSensor") || key_is(key, "HighCurrentTorchEnabled") ||
@@ -752,30 +761,72 @@ static void torch_set(struct stream *s, CFTypeRef value);
 static bool torch_write_raw(struct stream *s, uint32_t thousandths);
 
 static int
-still_flash_from_dict(CFTypeRef value, int fallback)
+flash_mode_of(CFTypeRef v, int otherwise)
 {
+	int64_t mode = otherwise;
+
+	if (v == NULL) {
+		return otherwise;
+	}
+	if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+		return CFNumberGetValue(v, kCFNumberSInt64Type, &mode) && mode >= 0 && mode <= 2 ? (int)mode : otherwise;
+	}
+	if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+		return CFBooleanGetValue(v) ? 1 : 0;
+	}
+	if (CFGetTypeID(v) == CFStringGetTypeID()) {
+		if (key_is((CFStringRef)v, "ForceFlashOn") || key_is((CFStringRef)v, "On")) {
+			return 1;
+		}
+		if (key_is((CFStringRef)v, "ForceFlashOff") || key_is((CFStringRef)v, "Off")) {
+			return 0;
+		}
+		if (key_is((CFStringRef)v, "Auto")) {
+			return 2;
+		}
+	}
+	return otherwise;
+}
+
+static bool
+dict_true(CFDictionaryRef d, CFStringRef key)
+{
+	CFTypeRef v = CFDictionaryGetValue(d, key);
+	int64_t n = 0;
+
+	if (v == NULL) {
+		return false;
+	}
+	if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+		return CFBooleanGetValue(v);
+	}
+	return CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, kCFNumberSInt64Type, &n) && n != 0;
+}
+
+static int
+still_flash_from_dict(CFTypeRef value, int fallback, const char **from)
+{
+	*from = "the stream's FlashMode";
 	if (value == NULL || CFGetTypeID(value) != CFDictionaryGetTypeID()) {
 		return fallback;
 	}
 	CFDictionaryRef d = (CFDictionaryRef)value;
-	static const CFStringRef mode_keys[] = {
-		CFSTR("FlashMode"),
-		CFSTR("StillImageFlashMode"),
-		CFSTR("CaptureRequestFlashMode"),
+	static const char *const mode_keys[] = {
+		"FlashMode",
+		"StillImageFlashMode",
+		"CaptureRequestFlashMode",
+		"CMIOFlashMode",
+		"UseFlash",
 	};
 	for (unsigned i = 0; i < sizeof(mode_keys) / sizeof(mode_keys[0]); i++) {
-		CFTypeRef v = CFDictionaryGetValue(d, mode_keys[i]);
-		if (v != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
-			int64_t mode = fallback;
+		CFStringRef k = CFStringCreateWithCString(NULL, mode_keys[i], kCFStringEncodingUTF8);
+		int mode = flash_mode_of(CFDictionaryGetValue(d, k), -1);
 
-			if (CFNumberGetValue(v, kCFNumberSInt64Type, &mode) && mode >= 0 && mode <= 2) {
-				return (int)mode;
-			}
+		CFRelease(k);
+		if (mode >= 0) {
+			*from = mode_keys[i];
+			return mode;
 		}
-	}
-	CFTypeRef v = CFDictionaryGetValue(d, CFSTR("UseFlash"));
-	if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID()) {
-		return CFBooleanGetValue(v) ? 1 : 0;
 	}
 	return fallback;
 }
@@ -949,16 +1000,14 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		return 0;
 	}
 	if (key_is(key, "FlashMode")) {
-		int64_t mode = 0;
+		int mode = flash_mode_of(value, 0);
+		bool named = value != NULL && CFGetTypeID(value) == CFStringGetTypeID();
+		bool first = !__atomic_exchange_n(&s->flash_mode_set, true, __ATOMIC_RELAXED);
 
-		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
-			CFNumberGetValue(value, kCFNumberSInt64Type, &mode);
-		}
-		if (mode < 0 || mode > 2) {
-			mode = 0;
-		}
-		if (__atomic_exchange_n(&s->flash_mode, (int)mode, __ATOMIC_RELAXED) != (int)mode) {
-			say("stream: %s flash mode %lld", s->camera->name, (long long)mode);
+		__atomic_store_n(&s->flash_mode_named, named, __ATOMIC_RELAXED);
+		if (__atomic_exchange_n(&s->flash_mode, mode, __ATOMIC_RELAXED) != mode || first) {
+			say("stream: %s flash mode %d (%s)", s->camera->name, mode, mode == 1 ? "on" : mode == 2 ? "auto" : "off");
+			say_value("stream: flash:", key, value);
 		}
 		return 0;
 	}
@@ -969,13 +1018,24 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		 * it will know the frames again). One frame of the sensor goes to the StillImage output for
 		 * each ask.
 		 */
-		int mode = still_flash_from_dict(value, __atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED));
+		const char *from;
+		bool preflash_af = value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() &&
+		    dict_true(value, CFSTR("AutoFocusDuringPreFlash"));
+		int mode = still_flash_from_dict(value, __atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED), &from);
 
+		if (strcmp(from, "the stream's FlashMode") == 0 && !__atomic_load_n(&s->flash_mode_set, __ATOMIC_RELAXED) &&
+		    preflash_af) {
+			mode = 2;
+			from = "AutoFocusDuringPreFlash, no FlashMode set";
+		}
 		pthread_mutex_lock(&s->lock);
 		s->still_flash_mode = mode;
+		s->still_preflash_af = preflash_af;
 		s->stills_wanted++;
 		pthread_mutex_unlock(&s->lock);
-		say_once("stream: a photograph asked for", key, value);
+		say_value("stream: a photograph asked for", key, value);
+		say("stream: %s photograph: flash mode %d (%s, from %s), AutoFocusDuringPreFlash %d, torch %.2f",
+		    s->camera->name, mode, mode == 1 ? "on" : mode == 2 ? "auto" : "off", from, preflash_af, s->torch_level);
 		return 0;
 	}
 	if (key_is(key, "VideoRecordingInProgress")) {
@@ -1865,8 +1925,9 @@ worker(void *context)
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
 	bool flash_active = false;
-	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0;
+	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0, preflash_frames = 0;
 	float lux = -1, cct = -1, flash_restore_level = 0;
+	uint64_t flash_said_for = ~0ull;
 	struct af af = { .limit = s->nabu_rear ? NABU_VCM_MAX : AF_FAR };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
 
@@ -2049,8 +2110,14 @@ worker(void *context)
 				continue;
 			}
 			if (flash_active && flash_skip > 0) {
-				flash_skip--;
-				continue;
+				preflash_frames++;
+				if (preflash_frames < 60 && (preflash_frames < 4 || ae_quiet < 2 || af_searching(&af))) {
+					continue;
+				}
+				flash_skip = 0;
+				say("%s: pre-flash done after %u frames (AE %s, focus %s, lux %.0f): the still with the flash",
+				    s->camera->name, preflash_frames, ae_quiet >= 2 ? "settled" : "NOT settled",
+				    af_searching(&af) ? "still searching" : "done", lux);
 			}
 			if (!flash_active && !still_requested && !still_fallback) {
 				int fmode = s->still_flash_mode;
@@ -2060,10 +2127,22 @@ worker(void *context)
 					flash_restore_level = s->torch_level;
 					if (torch_write_raw(s, 1000u)) {
 						flash_active = true;
-						flash_skip = 3;
-						say("%s: photo flash on (mode %d, lux %.0f)", s->camera->name, fmode, lux);
+						flash_skip = 1;
+						preflash_frames = 0;
+						ae_quiet = 0;
+						if (s->still_preflash_af && !s->af_locked) {
+							s->af_now = true;
+						}
+						say("%s: photo flash on: pre-flash at 1000 of 1000 (mode %d, lux %.0f, focus during pre-flash %d)",
+						    s->camera->name, fmode, lux, s->still_preflash_af);
 						continue;
 					}
+				}
+				if (flash_said_for != s->stills_given) {
+					flash_said_for = s->stills_given;
+					say("%s: photo without the flash (mode %d, lux %.0f%s)", s->camera->name, fmode, lux,
+					    s->camera->front ? ", front camera" : want_flash ? ", no /dev/hakios-torch" :
+					    fmode == 2 ? ", bright enough" : "");
 				}
 			}
 			if (still_requested) {
@@ -2106,6 +2185,8 @@ worker(void *context)
 					(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
 					flash_active = false;
 					flash_skip = 0;
+					say("%s: photo flash off (back to %u of 1000)", s->camera->name,
+					    (uint32_t)(flash_restore_level * 1000 + 0.5f));
 				}
 			}
 		}
