@@ -696,11 +696,72 @@ prewarm_orb_view_shaders(id self, SEL selector)
  * notifier runs once per image already loaded and once per image afterwards, and the first time the
  * class is there the replacement goes in.
  */
+static BOOL
+flashlight_supported(__unused id self, __unused SEL selector)
+{
+	return YES;
+}
+
+static id (*original_required_capabilities)(id, SEL);
+
+static id
+ccs_required_capabilities(id self, SEL selector)
+{
+	id caps = original_required_capabilities(self, selector);
+
+	if (caps != nil && SEND1(BOOL, caps, "containsObject:", id, (id)CFSTR("camera-flash"))) {
+		id copy = SEND(id, caps, "mutableCopy");
+		if (copy != nil) {
+			SEND1(void, copy, "removeObject:", id, (id)CFSTR("camera-flash"));
+			return SEND(id, copy, "autorelease");
+		}
+	}
+	return caps;
+}
+
+static void
+hook_flashlight(void)
+{
+	static bool av_done, sbui_done, ccs_done;
+
+	if (access("/dev/hakios-torch", F_OK) != 0) {
+		return;
+	}
+	if (!av_done) {
+		Class cls = objc_getClass("AVFlashlight");
+		Method m = cls != Nil ? class_getClassMethod(cls, sel_registerName("hasFlashlight")) : NULL;
+		if (m != NULL) {
+			method_setImplementation(m, (IMP)flashlight_supported);
+			av_done = true;
+			say("hakios: SpringBoard: AVFlashlight +hasFlashlight enabled\n");
+		}
+	}
+	if (!sbui_done) {
+		Class cls = objc_getClass("SBUIFlashlightController");
+		Method m = cls != Nil ? class_getClassMethod(cls, sel_registerName("deviceSupportsFlashlight")) : NULL;
+		if (m != NULL) {
+			method_setImplementation(m, (IMP)flashlight_supported);
+			sbui_done = true;
+			say("hakios: SpringBoard: SBUIFlashlightController +deviceSupportsFlashlight enabled\n");
+		}
+	}
+	if (!ccs_done) {
+		Class cls = objc_getClass("CCSModuleMetadata");
+		Method m = cls != Nil ? class_getInstanceMethod(cls, sel_registerName("requiredDeviceCapabilities")) : NULL;
+		if (m != NULL) {
+			original_required_capabilities = (id (*)(id, SEL))method_setImplementation(m, (IMP)ccs_required_capabilities);
+			ccs_done = true;
+			say("hakios: SpringBoard: CCSModuleMetadata camera-flash capability bypassed\n");
+		}
+	}
+}
+
 static void
 image_added(__unused const struct mach_header *header, __unused intptr_t image_slide)
 {
 	static bool told;
 
+	hook_flashlight();
 	if (original_prewarm_orb_view_shaders != NULL || objc_getClass("SiriPresentationViewController") == NULL) {
 		return;
 	}
@@ -1417,6 +1478,7 @@ hakios_springboard_init(void)
 	setvbuf(stdout, NULL, _IONBF, 0);
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
 	activation = replace_method("SBLockdownManager", "_setupActivationState", 0x1c4bc8dfcUL, (IMP)setup_activation_state);
+	hook_flashlight();
 	_dyld_register_func_for_add_image(image_added);
 	original_set_setup_required_reason = (void (*)(id, SEL, long))replace_method("SBSetupManager",
 	    "_setSetupRequiredReason:", 0x1c4cdd3a4UL, (IMP)set_setup_required_reason);

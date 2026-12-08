@@ -686,6 +686,13 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 		}
 		CFArrayAppendValue(out, item);
 	}
+	if (patched) {
+		static bool logged;
+		if (!logged) {
+			logged = true;
+			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings\n");
+		}
+	}
 	original_add_source_info(self, selector, patched ? (id)out : dicts);
 	CFRelease(out);
 }
@@ -740,6 +747,9 @@ rear_flash_on(void)
 		replaced++;
 	}
 	if (replace("BWDeviceThermalMonitor", "thermalLevel", "i@:", (IMP)zero_thermal_level, NULL)) {
+		replaced++;
+	}
+	if (replace("BWFigVideoCaptureDevice", "hasFlash", "B@:", (IMP)is_available, NULL)) {
 		replaced++;
 	}
 	if (replace("BWFigVideoCaptureDevice", "setMaxTorchLevel:", "v@:f", (IMP)force_max_torch_level, &was)) {
