@@ -238,8 +238,8 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  * too while it draws, and at most one of theirs has gone since the window server's last, or N milliseconds have gone by:
  * at most one of them is ahead of the window server's next. (0: off.)
  */
-static uint32_t gGPUFairMs = 32;
-static constexpr uint32_t kGPUBgBurst = 1;
+static uint32_t gGPUFairMs = 16;
+static constexpr uint32_t kGPUBgBurst = 2;
 static constexpr uint32_t kGPUPosterGapMs = 66;
 static uint64_t gGPUPosterLast;
 #define GPU_UI_ACTIVE_MS        50
@@ -2021,7 +2021,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 				(void)gpuWait(gGPUUiFence, left / NSEC_PER_MSEC + 1);
 			} else if (gGPUBgSinceUi >= kGPUBgBurst && gGPUUiLast != 0 && now - gGPUUiLast < active) {
 				IOLockUnlock(gGPULock);
-				delay_for_interval(GPU_ASK_AGAIN_US * 10, NSEC_PER_USEC);
+				delay_for_interval(GPU_ASK_AGAIN_US * 2, NSEC_PER_USEC);
 				IOLockLock(gGPULock);
 			} else {
 				break;
