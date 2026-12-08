@@ -97,12 +97,16 @@ void hakios_tl(const char *format, ...) __printflike(1, 2);
 void
 hakios_tl(const char *format, ...)
 {
-	char line[192];
+	char line[640];
 	va_list list;
+	int n;
 
 	va_start(list, format);
-	vsnprintf(line, sizeof(line), format, list);
+	n = vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
+	if (n >= (int)sizeof(line)) {
+		line[sizeof(line) - 2] = '\n';
+	}
 	loader_log_line(line);
 }
 
