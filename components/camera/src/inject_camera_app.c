@@ -272,6 +272,39 @@ cap_yes(id self, SEL sel)
 	return 1;
 }
 
+typedef signed char (*cap_pos_fn)(id, SEL, long);
+typedef signed char (*cap_mode_pos_fn)(id, SEL, long, long);
+static cap_pos_fn orig_flash_for_pos;
+static cap_pos_fn orig_torch_for_pos;
+static cap_mode_pos_fn orig_flash_mode_pos;
+
+static signed char
+cap_flash_for_pos(id self, SEL sel, long pos)
+{
+	if (pos == 0) {
+		return 1;
+	}
+	return orig_flash_for_pos ? orig_flash_for_pos(self, sel, pos) : 0;
+}
+
+static signed char
+cap_torch_for_pos(id self, SEL sel, long pos)
+{
+	if (pos == 0) {
+		return 1;
+	}
+	return orig_torch_for_pos ? orig_torch_for_pos(self, sel, pos) : 0;
+}
+
+static signed char
+cap_flash_mode_pos(id self, SEL sel, long mode, long pos)
+{
+	if (pos == 0) {
+		return 1;
+	}
+	return orig_flash_mode_pos ? orig_flash_mode_pos(self, sel, mode, pos) : 0;
+}
+
 typedef id (*caps_init_fn)(id, SEL, long);
 static caps_init_fn original_caps_init;
 
@@ -317,6 +350,21 @@ hook_rear_flash(void)
 	m = class_getInstanceMethod(caps, sel_registerName("isBackTorchSupported"));
 	if (m != NULL) {
 		method_setImplementation(m, (IMP)cap_yes);
+		hooked++;
+	}
+	m = class_getInstanceMethod(caps, sel_registerName("isFlashSupportedForDevicePosition:"));
+	if (m != NULL) {
+		orig_flash_for_pos = (cap_pos_fn)method_setImplementation(m, (IMP)cap_flash_for_pos);
+		hooked++;
+	}
+	m = class_getInstanceMethod(caps, sel_registerName("isTorchSupportedForDevicePosition:"));
+	if (m != NULL) {
+		orig_torch_for_pos = (cap_pos_fn)method_setImplementation(m, (IMP)cap_torch_for_pos);
+		hooked++;
+	}
+	m = class_getInstanceMethod(caps, sel_registerName("isFlashOrTorchSupportedForMode:devicePosition:"));
+	if (m != NULL) {
+		orig_flash_mode_pos = (cap_mode_pos_fn)method_setImplementation(m, (IMP)cap_flash_mode_pos);
 		hooked++;
 	}
 	m = class_getInstanceMethod(caps, sel_registerName("initWithHostProcess:"));
