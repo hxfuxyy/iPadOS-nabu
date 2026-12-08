@@ -20,7 +20,8 @@ if [ "$BOARD" = nabu ] && [ -z "${SETTINGS_NUDE:-}" ] &&
 	echo "root26-darwin.sh: rebuild the Nabu Settings libraries with darwin/userland/inj26.sh" >&2
 	exit 1
 fi
-if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f "$OBJ/libhakios-files.dylib" ]; }; then
+if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f "$OBJ/libhakios-bt-hid.dylib" ] ||
+    [ ! -f "$OBJ/libhakios-audio-bt.dylib" ] || [ ! -f "$OBJ/libhakios-files.dylib" ]; }; then
 	echo "root26-darwin.sh: rebuild the Nabu Bluetooth and Files libraries with darwin/userland/inj26.sh" >&2
 	exit 1
 fi
@@ -130,6 +131,8 @@ if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-bt-hid.dylib backboardd bluetoothd BTLEServer" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-audio-bt.dylib audiomxd" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-files.dylib Files DockFolderViewService com.apple.DocumentManager.Service SaveToFiles com.apple.DocumentManagerCore.Downloads fileproviderd" >> "$T/etc/inject.conf"
 fi
 [ -z "${INJECT_MORE:-}" ] || echo "$INJECT_MORE" >> $T/etc/inject.conf
@@ -180,6 +183,16 @@ fi
 mkdir -p "$T/lib/HakiosAudio.driver"
 cp "$OBJ/HakiosAudio" "$T/lib/HakiosAudio.driver/HakiosAudio"
 cp "$RN/../components/audio/audio_plugin.plist" "$T/lib/HakiosAudio.driver/Info.plist"
+BT_HAL_SRC="$IOS/rootfs/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver"
+if [ "$BOARD" = nabu ] && [ -f "$BT_HAL_SRC/BTAudioHALPlugin" ]; then
+	mkdir -p "$T/lib/HAL/BTAudioHALPlugin.driver/en.lproj"
+	"$PACSTRIP" macho "$BT_HAL_SRC/BTAudioHALPlugin" "$T/lib/HAL/BTAudioHALPlugin.driver/BTAudioHALPlugin" > /dev/null
+	chmod 755 "$T/lib/HAL/BTAudioHALPlugin.driver/BTAudioHALPlugin"
+	cp "$BT_HAL_SRC/Info.plist" "$T/lib/HAL/BTAudioHALPlugin.driver/Info.plist"
+	if [ -f "$BT_HAL_SRC/SpatialAudio.loctable" ]; then
+		cp "$BT_HAL_SRC/SpatialAudio.loctable" "$T/lib/HAL/BTAudioHALPlugin.driver/SpatialAudio.loctable"
+	fi
+fi
 if [ -f "$OBJ/HakiosMetal" ]; then
 	mkdir -p "$T/lib/HakiosMetal.bundle"
 	cp "$OBJ/HakiosMetal" "$T/lib/HakiosMetal.bundle/HakiosMetal"
@@ -256,7 +269,7 @@ rm -f "$ENT"
 if [ -x "$OBJ/trollinstall" ]; then
     install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
 fi
-(cd "$US" && ALLOW="audio bluetooth duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
+(cd "$US" && ALLOW="audio bluetooth BTServer duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then
 	python3 - "$J/com.apple.audiomxd.plist" <<'PY'
 import plistlib, sys
@@ -267,7 +280,7 @@ with open(sys.argv[1], 'wb') as f:
     plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
 PY
 fi
-for job in "$J"/*audiomxd* "$J"/*bluetoothd*; do
+for job in "$J"/*audiomxd* "$J"/*bluetooth* "$J"/*BTServer*; do
 	if [ -e "$job" ]; then echo "  job $(basename "$job")"; fi
 done
 python3 - "$J/com.apple.backboardd.plist" <<'PY'
