@@ -442,6 +442,8 @@ static vm_offset_t bl_tlmm;
 #define KTZ_DIMMING    0x14
 
 static struct i2c_gpio bl_bus;
+static uint8_t ktz_bl_en_saved;
+static bool ktz_bl_disabled;
 
 /* One register, with a repeated start for reads. Always restore the firmware's mux
  * and output latches, including on NACK. SE0 must have no other active owner.
@@ -472,6 +474,26 @@ ktz_register(uint8_t reg, uint8_t *value, bool write)
 }
 
 static bool
+ktz_set_enabled(bool on)
+{
+	uint8_t value = on ? ktz_bl_en_saved : 0;
+
+	if (broken || mode < 2 || ktz_bl_en_saved == 0) {
+		return false;
+	}
+	if (on != ktz_bl_disabled) {
+		return true;
+	}
+	if (!ktz_register(KTZ_BL_EN, &value, true)) {
+		broken = true;
+		say("backlight: ktz8866: I2C failed setting BL_EN %#x; writes stopped\n", value);
+		return false;
+	}
+	ktz_bl_disabled = !on;
+	return true;
+}
+
+static bool
 ktz_send(uint32_t raw)
 {
 	uint8_t lsb, msb;
@@ -482,6 +504,9 @@ ktz_send(uint32_t raw)
 	/* Only sleep_key=1 permits zero; slider zero keeps the usual floor. */
 	raw = raw == 0 && hakios_sleep_key_enabled() ? 0 :
 	    raw < profile.raw_min ? profile.raw_min : raw > profile.raw_max ? profile.raw_max : raw;
+	if (raw > 0 && ktz_bl_disabled && !ktz_set_enabled(true)) {
+		return false;
+	}
 	lsb = raw & 7;
 	msb = raw >> 3;
 	if (!ktz_register(KTZ_BRT_LSB, &lsb, true) || !ktz_register(KTZ_BRT_MSB, &msb, true)) {
@@ -522,6 +547,7 @@ ktz_start(void)
 		say("backlight: ktz8866: no enabled firmware backlight; nothing written\n");
 		return false;
 	}
+	ktz_bl_en_saved = en;
 	profile.raw_restore = shown_raw;
 
 	uint32_t best = 0, distance = UINT32_MAX;
@@ -600,7 +626,10 @@ apply_dark(void)
 
 		if (shown_raw != off && ktz_send(off)) {
 			shown_raw = off;
-			if (hakios_sleep_key_enabled()) say("sleep_key: ktz8866 off raw %u (bias/sinks retained)\n", off);
+			if (hakios_sleep_key_enabled()) say("sleep_key: ktz8866 off raw %u (bias retained)\n", off);
+		}
+		if (off == 0) {
+			(void)ktz_set_enabled(false);
 		}
 		break;
 	}
@@ -676,7 +705,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		}
 		if (dark) {
 			dark = false;
-			if (profile.backend == BL_KTZ8866 && hakios_sleep_key_enabled() && ktz_send(resume_raw)) {
+			if (profile.backend == BL_KTZ8866 && hakios_sleep_key_enabled() && resume_raw != 0 && ktz_send(resume_raw)) {
 				shown_raw = resume_raw;
 				shown_level = (now + 512) >> 10;
 			} else {

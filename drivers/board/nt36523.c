@@ -476,8 +476,16 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
         uint8_t d[65];
         if (hakios_display_dark()) {
             nt_release();
+            if (se != 0) {
+                (void)nt_byte(NT_EVENT + 0x50, 0x11);
+            }
             hakios_display_wait_wake();
+            if (!nt_ready()) {
+                printf("nt36523: wake re-init failed\n");
+                break;
+            }
             gpio_latch_falling(WIRED->interrupt);
+            watchdog = failures = good_frames = 0;
         }
         if (!gpio_latched(WIRED->interrupt) && gpio_get(WIRED->interrupt)) {
             nt36523_sleep_us(nt_poll_interval_us());
