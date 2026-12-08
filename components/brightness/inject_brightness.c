@@ -24,6 +24,7 @@
  * (to find the keys of a newer Darwin).
  */
 #include <CoreFoundation/CoreFoundation.h>
+#include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdbool.h>
@@ -31,6 +32,26 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+typedef struct {
+	int hour;
+	int minute;
+} cb_time_t;
+
+typedef struct {
+	cb_time_t from_time;
+	cb_time_t to_time;
+} cb_schedule_t;
+
+typedef struct {
+	signed char active;
+	signed char enabled;
+	signed char sun_schedule_permitted;
+	int mode;
+	cb_schedule_t schedule;
+	unsigned long long disable_flags;
+	signed char available;
+} cb_status_t;
 
 typedef signed char (*set_fn)(id, SEL, id, id);
 typedef id (*copy_fn)(id, SEL, id);
@@ -40,6 +61,7 @@ typedef signed char (*bl_set_bool_opt_fn)(id, SEL, signed char, int);
 typedef signed char (*bl_set_strength_fn)(id, SEL, float, signed char);
 typedef signed char (*bl_set_strength_period_fn)(id, SEL, float, float, signed char);
 typedef signed char (*bl_get_strength_fn)(id, SEL, float *);
+typedef signed char (*bl_get_status_fn)(id, SEL, cb_status_t *);
 
 /* the two classes: client (any process) and server (backboardd) */
 enum { CLIENT, SERVER, CLASSES };
@@ -55,6 +77,7 @@ static bl_set_strength_period_fn orig_bl_set_strength_period;
 static bl_set_strength_fn orig_bl_set_cct;
 static bl_set_strength_period_fn orig_bl_set_cct_period;
 static bl_get_strength_fn orig_bl_get_strength;
+static bl_get_status_fn orig_bl_get_status;
 static bool trace;
 static char process[64] = "?";
 
@@ -62,6 +85,19 @@ static void
 say(const char *text)
 {
 	write(2, text, strlen(text));
+}
+
+static void
+say_console(const char *text)
+{
+	size_t len = strlen(text);
+	int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+
+	write(2, text, len);
+	if (fd >= 0) {
+		write(fd, text, len);
+		close(fd);
+	}
 }
 
 static bool
@@ -164,9 +200,10 @@ write_nightshift(const char *src, int enabled)
 {
 	int v = enabled ? 1 : 0;
 	bool ok = write_value("hw.display.nightshift", v);
+	char line[256];
 
-	fprintf(stderr, "hakios-brightness: nightshift %s %s en=%d (%s)\n", process, src, v, ok ? "ok" : "fail");
-	fflush(stderr);
+	snprintf(line, sizeof(line), "hakios-brightness: nightshift %s %s en=%d (%s)\n", process, src, v, ok ? "ok" : "fail");
+	say_console(line);
 }
 
 static void
@@ -175,9 +212,10 @@ write_warmth(const char *src, double number)
 	int warmth = (int)(number * 1000.0 + 0.5);
 	int clamped = warmth < 0 ? 0 : warmth > 1000 ? 1000 : warmth;
 	bool ok = write_value("hw.display.warmth", clamped);
+	char line[256];
 
-	fprintf(stderr, "hakios-brightness: nightshift %s %s warmth=%d (%s)\n", process, src, clamped, ok ? "ok" : "fail");
-	fflush(stderr);
+	snprintf(line, sizeof(line), "hakios-brightness: nightshift %s %s warmth=%d (%s)\n", process, src, clamped, ok ? "ok" : "fail");
+	say_console(line);
 }
 
 static void
@@ -338,6 +376,16 @@ set_property(int which, id self, SEL selector, id value, id key)
 		first_done = true;
 	}
 	trace_key("set", which, (CFTypeRef)key, (CFTypeRef)value);
+	if (key != NULL && CFGetTypeID((CFTypeRef)key) == CFStringGetTypeID()) {
+		char k[96];
+		if (CFStringGetCString((CFStringRef)key, k, sizeof(k), kCFStringEncodingUTF8) &&
+		    (strstr(k, "Blue") != NULL || strstr(k, "Night") != NULL || strstr(k, "CCT") != NULL ||
+		     strstr(k, "Shift") != NULL || strstr(k, "Warm") != NULL)) {
+			char line[256];
+			snprintf(line, sizeof(line), "hakios-brightness: %s %s set %s\n", process, class_names[which], k);
+			say_console(line);
+		}
+	}
 	to_kernel((CFTypeRef)key, (CFTypeRef)value);
 	return original_set[which](self, selector, value, key);
 }
@@ -468,6 +516,24 @@ bl_set_cct_period(id self, SEL sel, float cct, float period, signed char commit)
 }
 
 static signed char
+bl_get_status(id self, SEL sel, cb_status_t *status)
+{
+	int value = 0;
+	signed char ok = orig_bl_get_status ? orig_bl_get_status(self, sel, status) : 0;
+
+	if (status != NULL && read_value("hw.display.nightshift", &value)) {
+		if (!ok) {
+			memset(status, 0, sizeof(*status));
+		}
+		status->available = 1;
+		status->enabled = value ? 1 : 0;
+		status->active = value ? 1 : 0;
+		return 1;
+	}
+	return ok;
+}
+
+static signed char
 bl_get_strength(id self, SEL sel, float *strength)
 {
 	int value;
@@ -535,10 +601,15 @@ hook_bluelight(void)
 	    (strcmp(types, "B@:^f") == 0 || strcmp(types, "c@:^f") == 0)) {
 		orig_bl_get_strength = (bl_get_strength_fn)method_setImplementation(m, (IMP)bl_get_strength);
 	}
-	snprintf(line, sizeof(line), "hakios-brightness: %s: CBBlueLightClient: en=%d enOpt=%d act=%d str=%d strP=%d cct=%d cctP=%d\n",
+	m = class_getInstanceMethod(cls, sel_registerName("getBlueLightStatus:"));
+	if (m != NULL) {
+		orig_bl_get_status = (bl_get_status_fn)method_setImplementation(m, (IMP)bl_get_status);
+	}
+	snprintf(line, sizeof(line), "hakios-brightness: %s: CBBlueLightClient: en=%d enOpt=%d act=%d str=%d strP=%d cct=%d cctP=%d st=%d\n",
 	    process, !!orig_bl_set_enabled, !!orig_bl_set_enabled_opt, !!orig_bl_set_active,
-	    !!orig_bl_set_strength, !!orig_bl_set_strength_period, !!orig_bl_set_cct, !!orig_bl_set_cct_period);
-	say(line);
+	    !!orig_bl_set_strength, !!orig_bl_set_strength_period, !!orig_bl_set_cct, !!orig_bl_set_cct_period,
+	    !!orig_bl_get_status);
+	say_console(line);
 }
 
 static void
