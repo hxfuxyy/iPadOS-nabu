@@ -675,7 +675,8 @@ static int ufs_data_io_error;
  * Native controller ownership is disabled for the entire dsudata run. */
 static int ufs_data_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
 {
-	uint8_t *block;
+	uint64_t per = ufs_buffer_size / 4096;
+	uint8_t *block = NULL;
 	int error = 0;
 	if (!ufs_ready || (int)part != ufs_data_part || !ufs_data_writable)
 		return EROFS;
@@ -687,32 +688,45 @@ static int ufs_data_write(uint32_t part, uint64_t offset, const uint8_t *src, ui
 	}
 	if (!len)
 		return 0;
-	block = kalloc_data(4096, Z_WAITOK);
-	if (!block)
-		return ENOMEM;
-	lck_mtx_lock(&ufs_lock);
-	if (ufshc_list_in())
-		error = EIO;
+	if (!per)
+		return EIO;
+	if (offset % 4096 || len % 4096) {
+		block = kalloc_data(4096, Z_WAITOK);
+		if (!block)
+			return ENOMEM;
+	}
 	while (len && !error) {
-		uint64_t lba = offset / 4096, skip = offset % 4096, n = 4096 - skip;
-		if (n > len)
-			n = len;
-		if (skip || n < 4096)
+		uint64_t lba = offset / 4096, skip = offset % 4096, n;
+		lck_mtx_lock(&ufs_lock);
+		if (ufshc_list_in()) {
+			error = EIO;
+		} else if (!skip && len >= 4096) {
+			uint64_t count = len / 4096;
+			if (count > per)
+				count = per;
+			n = count * 4096;
+			error = ufs_request(BLOCK_OP_WRITE, part, lba, count, NULL, src);
+		} else {
+			n = 4096 - skip;
+			if (n > len)
+				n = len;
 			error = ufs_request(BLOCK_OP_READ, part, lba, 1, block, NULL);
-		if (!error) {
-			memcpy(block + skip, src, (size_t)n);
-			error = ufs_request(BLOCK_OP_WRITE, part, lba, 1, NULL, block);
+			if (!error) {
+				memcpy(block + skip, src, (size_t)n);
+				error = ufs_request(BLOCK_OP_WRITE, part, lba, 1, NULL, block);
+			}
 		}
+		if (error)
+			ufs_data_io_error = error;
+		lck_mtx_unlock(&ufs_lock);
 		if (!error) {
 			offset += n;
 			src += n;
 			len -= n;
 		}
 	}
-	if (error)
-		ufs_data_io_error = error;
-	lck_mtx_unlock(&ufs_lock);
-	kfree_data(block, 4096);
+	if (block)
+		kfree_data(block, 4096);
 	return error;
 }
 static int ufs_data_flush(uint32_t part)
