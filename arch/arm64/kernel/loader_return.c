@@ -867,6 +867,8 @@ extern unsigned int memorystatus_available_pages;
  * names are only this port's stand-ins for the closed KernelSupport library and stay 0. */
 extern uint32_t memorystatus_get_idle_exit_page_shortage_threshold(void);
 extern uint32_t memorystatus_get_critical_page_shortage_threshold(void);
+extern uint32_t memorystatus_get_reaper_page_shortage_threshold(void);
+extern boolean_t memstat_reaper_enabled;
 extern uint32_t c_segment_pages_compressed;
 extern _Atomic uint64_t ramfs_pages_in_use;
 extern void MiniIOSurfaceUsage(uint32_t *count, uint64_t *bytes);
@@ -877,9 +879,9 @@ extern void hakios_gpu_trim_kept(bool all);
 
 /*
  * Where the memory is, in megabytes: for reading a session's log afterwards. "available" is what
- * the kernel's own count says (free and file-backed): below the first threshold it kills idle
- * daemons, and once none is left and it is below the second, whatever is next in line -- the
- * window server included.
+ * the kernel's own count says (free and file-backed): below the first threshold it kills every
+ * daemon and app idle for minutes in one sweep, below the second idle daemons, and once none is
+ * left and it is below the third, whatever is next in line -- the window server included.
  */
 void hakios_memory_line(char *buf, size_t len);
 
@@ -895,7 +897,7 @@ hakios_memory_line(char *buf, size_t len)
 	MiniIOSurfaceUsage(&surfaces, &surface_bytes);
 	hakios_gpu_kept_line(gpu, sizeof(gpu));
 	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u, "
-	    "ramfs %u), compressor %u (holding %u) MB; available %u, kills below %u (the idle) and %u (anybody); %s\n",
+	    "ramfs %u), compressor %u (holding %u) MB; available %u, kills below %u (the long idle), %u (the idle) and %u (anybody); %s\n",
 	    MB(vm_page_free_count), MB(vm_page_active_count), MB(vm_page_inactive_count),
 	    MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
 	    MB(vm_page_wire_count), surfaces, (unsigned int)(surface_bytes >> 20),
@@ -903,6 +905,7 @@ hakios_memory_line(char *buf, size_t len)
 	    MB(os_atomic_load(&ramfs_pages_in_use, relaxed)),
 	    MB(VM_PAGE_COMPRESSOR_COUNT), MB(c_segment_pages_compressed),
 	    MB(memorystatus_available_pages),
+	    memstat_reaper_enabled ? MB(memorystatus_get_reaper_page_shortage_threshold()) : 0,
 	    MB(memorystatus_get_idle_exit_page_shortage_threshold()),
 	    MB(memorystatus_get_critical_page_shortage_threshold()), gpu);
 #undef MB
