@@ -36,7 +36,9 @@ typedef signed char (*set_fn)(id, SEL, id, id);
 typedef id (*copy_fn)(id, SEL, id);
 typedef signed char (*bl_supports_fn)(id, SEL);
 typedef signed char (*bl_set_bool_fn)(id, SEL, signed char);
+typedef signed char (*bl_set_bool_opt_fn)(id, SEL, signed char, int);
 typedef signed char (*bl_set_strength_fn)(id, SEL, float, signed char);
+typedef signed char (*bl_set_strength_period_fn)(id, SEL, float, float, signed char);
 typedef signed char (*bl_get_strength_fn)(id, SEL, float *);
 
 /* the two classes: client (any process) and server (backboardd) */
@@ -46,8 +48,12 @@ static set_fn original_set[CLASSES];
 static copy_fn original_copy[CLASSES];
 static bl_supports_fn orig_bl_supports;
 static bl_set_bool_fn orig_bl_set_enabled;
+static bl_set_bool_opt_fn orig_bl_set_enabled_opt;
 static bl_set_bool_fn orig_bl_set_active;
 static bl_set_strength_fn orig_bl_set_strength;
+static bl_set_strength_period_fn orig_bl_set_strength_period;
+static bl_set_strength_fn orig_bl_set_cct;
+static bl_set_strength_period_fn orig_bl_set_cct_period;
 static bl_get_strength_fn orig_bl_get_strength;
 static bool trace;
 static char process[64] = "?";
@@ -72,9 +78,8 @@ write_value(const char *name, int value)
 	return sysctlbyname(name, NULL, NULL, &value, sizeof(value)) == 0;
 }
 
-/* a number or a boolean, as a double; false if it is neither */
 static bool
-number_of(CFTypeRef value, double *out)
+scalar_of(CFTypeRef value, double *out)
 {
 	if (value == NULL) {
 		return false;
@@ -86,16 +91,35 @@ number_of(CFTypeRef value, double *out)
 	if (CFGetTypeID(value) == CFNumberGetTypeID()) {
 		return CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, out);
 	}
-	if (CFGetTypeID(value) == CFDictionaryGetTypeID()) {
-		static const char *const names[] = { "DisplayBrightness", "Brightness", "brightness", "Value", "value", "Level", "level" };
-		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-			CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, names[i], kCFStringEncodingUTF8);
-			CFTypeRef entry = CFDictionaryGetValue((CFDictionaryRef)value, name);
+	return false;
+}
+
+static bool
+dict_number_of(CFDictionaryRef dict, const char *const *names, unsigned count, double *out)
+{
+	for (unsigned i = 0; i < count; i++) {
+		CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, names[i], kCFStringEncodingUTF8);
+		CFTypeRef entry = name != NULL ? CFDictionaryGetValue(dict, name) : NULL;
+		if (name != NULL) {
 			CFRelease(name);
-			if (entry != NULL && CFGetTypeID(entry) == CFNumberGetTypeID()) {
-				return CFNumberGetValue((CFNumberRef)entry, kCFNumberDoubleType, out);
-			}
 		}
+		if (scalar_of(entry, out)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* a number or a boolean, as a double; false if it is neither */
+static bool
+number_of(CFTypeRef value, double *out)
+{
+	if (scalar_of(value, out)) {
+		return true;
+	}
+	if (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
+		static const char *const names[] = { "DisplayBrightness", "Brightness", "brightness", "Value", "value", "Level", "level" };
+		return dict_number_of((CFDictionaryRef)value, names, sizeof(names) / sizeof(names[0]), out);
 	}
 	return false;
 }
@@ -136,11 +160,37 @@ trace_key(const char *what, int which, CFTypeRef key, CFTypeRef value)
 }
 
 static void
-write_warmth(double number)
+write_nightshift(const char *src, int enabled)
+{
+	int v = enabled ? 1 : 0;
+	bool ok = write_value("hw.display.nightshift", v);
+
+	fprintf(stderr, "hakios-brightness: nightshift %s %s en=%d (%s)\n", process, src, v, ok ? "ok" : "fail");
+	fflush(stderr);
+}
+
+static void
+write_warmth(const char *src, double number)
 {
 	int warmth = (int)(number * 1000.0 + 0.5);
+	int clamped = warmth < 0 ? 0 : warmth > 1000 ? 1000 : warmth;
+	bool ok = write_value("hw.display.warmth", clamped);
 
-	write_value("hw.display.warmth", warmth < 0 ? 0 : warmth > 1000 ? 1000 : warmth);
+	fprintf(stderr, "hakios-brightness: nightshift %s %s warmth=%d (%s)\n", process, src, clamped, ok ? "ok" : "fail");
+	fflush(stderr);
+}
+
+static void
+write_cct(const char *src, double cct)
+{
+	double strength = (6500.0 - cct) / (6500.0 - 2700.0);
+
+	if (strength < 0.0) {
+		strength = 0.0;
+	} else if (strength > 1.0) {
+		strength = 1.0;
+	}
+	write_warmth(src, strength);
 }
 
 /* What the kernel is told, for a property of ours (any other is not looked at). */
@@ -151,16 +201,54 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 
 	if ((key_is(key, CFSTR("BlueReductionStatus")) || key_is(key, CFSTR("CBBlueReductionStatus"))) &&
 	    value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
-		CFTypeRef entry = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("BlueReductionEnabled"));
-		if (number_of(entry, &number)) {
-			write_value("hw.display.nightshift", number != 0.0 ? 1 : 0);
+		static const char *const en_keys[] = { "BlueReductionEnabled", "BlueReductionActive", "Enabled", "Active" };
+		static const char *const str_keys[] = { "BlueLightReductionFactor", "BlueReductionFactor", "BlueReductionStrength", "ColorShiftStrength" };
+		static const char *const cct_keys[] = { "BlueLightReductionCCT", "BlueReductionCCT", "CCT" };
+
+		if (dict_number_of((CFDictionaryRef)value, en_keys, sizeof(en_keys) / sizeof(en_keys[0]), &number)) {
+			write_nightshift("prop:status", number != 0.0 ? 1 : 0);
 		}
-		entry = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("BlueLightReductionFactor"));
-		if (entry == NULL) {
-			entry = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("BlueReductionFactor"));
+		if (dict_number_of((CFDictionaryRef)value, str_keys, sizeof(str_keys) / sizeof(str_keys[0]), &number)) {
+			write_warmth("prop:status", number);
+		} else if (dict_number_of((CFDictionaryRef)value, cct_keys, sizeof(cct_keys) / sizeof(cct_keys[0]), &number)) {
+			write_cct("prop:status-cct", number);
 		}
-		if (number_of(entry, &number)) {
-			write_warmth(number);
+		return;
+	}
+	if (key_is(key, CFSTR("BlueReductionEnabled")) || key_is(key, CFSTR("BlueLightReductionEnabled")) ||
+	    key_is(key, CFSTR("BlueReductionActive"))) {
+		static const char *const en_keys[] = {
+			"BlueReductionEnabledValue", "BlueReductionEnabled", "BlueReductionActive", "Enabled", "Active", "Value", "value"
+		};
+
+		if (scalar_of(value, &number) ||
+		    (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() &&
+		    dict_number_of((CFDictionaryRef)value, en_keys, sizeof(en_keys) / sizeof(en_keys[0]), &number))) {
+			write_nightshift("prop:enabled", number != 0.0 ? 1 : 0);
+		}
+		return;
+	}
+	if (key_is(key, CFSTR("BlueLightReductionFactor")) || key_is(key, CFSTR("BlueReductionFactor")) ||
+	    key_is(key, CFSTR("BlueReductionStrength")) || key_is(key, CFSTR("ColorShiftStrength"))) {
+		static const char *const str_keys[] = {
+			"BlueLightReductionFactorValue", "BlueLightReductionFactor", "BlueReductionFactor",
+			"BlueReductionStrength", "Strength", "Factor", "Value", "value"
+		};
+
+		if (scalar_of(value, &number) ||
+		    (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() &&
+		    dict_number_of((CFDictionaryRef)value, str_keys, sizeof(str_keys) / sizeof(str_keys[0]), &number))) {
+			write_warmth("prop:factor", number);
+		}
+		return;
+	}
+	if (key_is(key, CFSTR("BlueLightReductionCCT")) || key_is(key, CFSTR("BlueReductionCCT"))) {
+		static const char *const cct_keys[] = { "BlueLightReductionCCTValue", "BlueLightReductionCCT", "CCT", "Value", "value" };
+
+		if (scalar_of(value, &number) ||
+		    (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() &&
+		    dict_number_of((CFDictionaryRef)value, cct_keys, sizeof(cct_keys) / sizeof(cct_keys[0]), &number))) {
+			write_cct("prop:cct", number);
 		}
 		return;
 	}
@@ -173,11 +261,6 @@ to_kernel(CFTypeRef key, CFTypeRef value)
 		write_value("hw.backlight.level", level < 0 ? 0 : level > 1000 ? 1000 : level);
 	} else if (key_is(key, CFSTR("DisplayBrightnessAuto"))) {
 		write_value("hw.backlight.auto", number != 0.0 ? 1 : 0);
-	} else if (key_is(key, CFSTR("BlueReductionEnabled")) || key_is(key, CFSTR("BlueLightReductionEnabled"))) {
-		write_value("hw.display.nightshift", number != 0.0 ? 1 : 0);
-	} else if (key_is(key, CFSTR("BlueLightReductionFactor")) || key_is(key, CFSTR("BlueReductionFactor")) ||
-	    key_is(key, CFSTR("BlueReductionStrength")) || key_is(key, CFSTR("ColorShiftStrength"))) {
-		write_warmth(number);
 	}
 }
 
@@ -210,13 +293,15 @@ from_kernel(CFTypeRef key)
 		}
 		return CFRetain(kCFBooleanTrue);
 	}
-	if (key_is(key, CFSTR("BlueReductionAvailable"))) {
+	if (key_is(key, CFSTR("BlueReductionAvailable")) || key_is(key, CFSTR("BlueLightReductionSupported")) ||
+	    key_is(key, CFSTR("BlueReductionSupported"))) {
 		if (!read_value("hw.display.nightshift", &value)) {
 			return NULL;
 		}
 		return CFRetain(kCFBooleanTrue);
 	}
-	if (key_is(key, CFSTR("BlueReductionEnabled")) || key_is(key, CFSTR("BlueLightReductionEnabled"))) {
+	if (key_is(key, CFSTR("BlueReductionEnabled")) || key_is(key, CFSTR("BlueLightReductionEnabled")) ||
+	    key_is(key, CFSTR("BlueReductionActive"))) {
 		if (!read_value("hw.display.nightshift", &value)) {
 			return NULL;
 		}
@@ -315,7 +400,7 @@ bl_supports(id self, SEL sel)
 static signed char
 bl_set_enabled(id self, SEL sel, signed char enabled)
 {
-	write_value("hw.display.nightshift", enabled ? 1 : 0);
+	write_nightshift("CBBlueLightClient:setEnabled:", enabled ? 1 : 0);
 	if (orig_bl_set_enabled) {
 		(void)orig_bl_set_enabled(self, sel, enabled);
 	}
@@ -323,9 +408,19 @@ bl_set_enabled(id self, SEL sel, signed char enabled)
 }
 
 static signed char
+bl_set_enabled_opt(id self, SEL sel, signed char enabled, int option)
+{
+	write_nightshift("CBBlueLightClient:setEnabled:withOption:", enabled ? 1 : 0);
+	if (orig_bl_set_enabled_opt) {
+		(void)orig_bl_set_enabled_opt(self, sel, enabled, option);
+	}
+	return 1;
+}
+
+static signed char
 bl_set_active(id self, SEL sel, signed char active)
 {
-	write_value("hw.display.nightshift", active ? 1 : 0);
+	write_nightshift("CBBlueLightClient:setActive:", active ? 1 : 0);
 	if (orig_bl_set_active) {
 		(void)orig_bl_set_active(self, sel, active);
 	}
@@ -335,9 +430,39 @@ bl_set_active(id self, SEL sel, signed char active)
 static signed char
 bl_set_strength(id self, SEL sel, float strength, signed char commit)
 {
-	write_warmth((double)strength);
+	write_warmth("CBBlueLightClient:setStrength:commit:", (double)strength);
 	if (orig_bl_set_strength) {
 		(void)orig_bl_set_strength(self, sel, strength, commit);
+	}
+	return 1;
+}
+
+static signed char
+bl_set_strength_period(id self, SEL sel, float strength, float period, signed char commit)
+{
+	write_warmth("CBBlueLightClient:setStrength:withPeriod:commit:", (double)strength);
+	if (orig_bl_set_strength_period) {
+		(void)orig_bl_set_strength_period(self, sel, strength, period, commit);
+	}
+	return 1;
+}
+
+static signed char
+bl_set_cct(id self, SEL sel, float cct, signed char commit)
+{
+	write_cct("CBBlueLightClient:setCCT:commit:", (double)cct);
+	if (orig_bl_set_cct) {
+		(void)orig_bl_set_cct(self, sel, cct, commit);
+	}
+	return 1;
+}
+
+static signed char
+bl_set_cct_period(id self, SEL sel, float cct, float period, signed char commit)
+{
+	write_cct("CBBlueLightClient:setCCT:withPeriod:commit:", (double)cct);
+	if (orig_bl_set_cct_period) {
+		(void)orig_bl_set_cct_period(self, sel, cct, period, commit);
 	}
 	return 1;
 }
@@ -358,7 +483,7 @@ static void
 hook_bluelight(void)
 {
 	Class cls = bluelight_looked ? NULL : objc_getClass("CBBlueLightClient");
-	char types[32];
+	char types[32], line[256];
 
 	if (cls == NULL) {
 		return;
@@ -374,6 +499,12 @@ hook_bluelight(void)
 	    (strcmp(types, "B@:B") == 0 || strcmp(types, "c@:c") == 0 || strcmp(types, "B@:c") == 0 || strcmp(types, "c@:B") == 0)) {
 		orig_bl_set_enabled = (bl_set_bool_fn)method_setImplementation(m, (IMP)bl_set_enabled);
 	}
+	m = class_getInstanceMethod(cls, sel_registerName("setEnabled:withOption:"));
+	if (m != NULL && types_of(m, types, sizeof(types)) &&
+	    (strcmp(types, "B@:Bi") == 0 || strcmp(types, "c@:ci") == 0 || strcmp(types, "B@:ci") == 0 || strcmp(types, "c@:Bi") == 0 ||
+	     strcmp(types, "B@:BI") == 0 || strcmp(types, "c@:cI") == 0 || strcmp(types, "B@:cI") == 0 || strcmp(types, "c@:BI") == 0)) {
+		orig_bl_set_enabled_opt = (bl_set_bool_opt_fn)method_setImplementation(m, (IMP)bl_set_enabled_opt);
+	}
 	m = class_getInstanceMethod(cls, sel_registerName("setActive:"));
 	if (m != NULL && types_of(m, types, sizeof(types)) &&
 	    (strcmp(types, "B@:B") == 0 || strcmp(types, "c@:c") == 0 || strcmp(types, "B@:c") == 0 || strcmp(types, "c@:B") == 0)) {
@@ -384,11 +515,30 @@ hook_bluelight(void)
 	    (strcmp(types, "B@:fB") == 0 || strcmp(types, "c@:fc") == 0 || strcmp(types, "B@:fc") == 0 || strcmp(types, "c@:fB") == 0)) {
 		orig_bl_set_strength = (bl_set_strength_fn)method_setImplementation(m, (IMP)bl_set_strength);
 	}
+	m = class_getInstanceMethod(cls, sel_registerName("setStrength:withPeriod:commit:"));
+	if (m != NULL && types_of(m, types, sizeof(types)) &&
+	    (strcmp(types, "B@:ffB") == 0 || strcmp(types, "c@:ffc") == 0 || strcmp(types, "B@:ffc") == 0 || strcmp(types, "c@:ffB") == 0)) {
+		orig_bl_set_strength_period = (bl_set_strength_period_fn)method_setImplementation(m, (IMP)bl_set_strength_period);
+	}
+	m = class_getInstanceMethod(cls, sel_registerName("setCCT:commit:"));
+	if (m != NULL && types_of(m, types, sizeof(types)) &&
+	    (strcmp(types, "B@:fB") == 0 || strcmp(types, "c@:fc") == 0 || strcmp(types, "B@:fc") == 0 || strcmp(types, "c@:fB") == 0)) {
+		orig_bl_set_cct = (bl_set_strength_fn)method_setImplementation(m, (IMP)bl_set_cct);
+	}
+	m = class_getInstanceMethod(cls, sel_registerName("setCCT:withPeriod:commit:"));
+	if (m != NULL && types_of(m, types, sizeof(types)) &&
+	    (strcmp(types, "B@:ffB") == 0 || strcmp(types, "c@:ffc") == 0 || strcmp(types, "B@:ffc") == 0 || strcmp(types, "c@:ffB") == 0)) {
+		orig_bl_set_cct_period = (bl_set_strength_period_fn)method_setImplementation(m, (IMP)bl_set_cct_period);
+	}
 	m = class_getInstanceMethod(cls, sel_registerName("getStrength:"));
 	if (m != NULL && types_of(m, types, sizeof(types)) &&
 	    (strcmp(types, "B@:^f") == 0 || strcmp(types, "c@:^f") == 0)) {
 		orig_bl_get_strength = (bl_get_strength_fn)method_setImplementation(m, (IMP)bl_get_strength);
 	}
+	snprintf(line, sizeof(line), "hakios-brightness: %s: CBBlueLightClient: en=%d enOpt=%d act=%d str=%d strP=%d cct=%d cctP=%d\n",
+	    process, !!orig_bl_set_enabled, !!orig_bl_set_enabled_opt, !!orig_bl_set_active,
+	    !!orig_bl_set_strength, !!orig_bl_set_strength_period, !!orig_bl_set_cct, !!orig_bl_set_cct_period);
+	say(line);
 }
 
 static void
