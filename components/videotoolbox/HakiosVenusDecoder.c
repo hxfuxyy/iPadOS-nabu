@@ -237,7 +237,8 @@ copy_nv12_to_pixel_buffer(CVPixelBufferPoolRef pool, const uint8_t *nv12, size_t
 		uint8_t *row = CVPixelBufferGetBaseAddressOfPlane(image, plane);
 		size_t dst_stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
 		size_t dst_height = CVPixelBufferGetHeightOfPlane(image, plane);
-		size_t copy_bytes = width < dst_stride ? width : dst_stride;
+		size_t row_bytes = plane == 0 ? (size_t)width : (((size_t)width + 1u) & ~(size_t)1u);
+		size_t copy_bytes = row_bytes < dst_stride ? row_bytes : dst_stride;
 		if (copy_bytes > stride) {
 			copy_bytes = stride;
 		}
