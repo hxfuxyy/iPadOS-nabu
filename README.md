@@ -59,16 +59,16 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | — |
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Adreno 640 Metal, Screenshots, Auto-Rotation | True Tone / Night Shift | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
-| **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume | Venus HW Decode/Encode, BT Audio (A2DP) | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
-| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video | Rear LED Flash / Torch | 4K / Slow-Mo / ProRAW |
-| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`) | Bluetooth (A2DP/HID wired), USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
+| **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, BT Audio (A2DP) | Venus HW Encode | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
+| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
+| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
 | **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
 | **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (69 features: 46 ✅ · 10 ⚠️ · 13 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (69 features: 50 ✅ · 6 ⚠️ · 13 ❌)</summary>
 
 <br>
 
@@ -125,9 +125,9 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Quad speakers (`4× CS35L41`, rotation-aware stereo) | ✅ | Stereo follows tablet orientation |
 | Built-in top & main microphones | ✅ | Voice recording & system input |
 | Media playback & volume control | ✅ | System & in-app playback |
-| Venus 4xx HW video decode (H.264 / HEVC) | ⚠️ | VideoToolbox `venus=2`; streaming polish WIP |
+| Venus 4xx HW video decode (H.264 / HEVC) | ✅ | VideoToolbox `venus=2`, stay-booted PAS; H.264 streaming decode live-verified |
 | Venus 4xx HW video encode | ⚠️ | Work in progress |
-| Bluetooth A2DP Audio & HID | ⚠️ | `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
+| Bluetooth A2DP Audio | ✅ | Live-verified Bluetooth headphones via `BTAudioHALPlugin` (`BTAvrcp` / `BTLEServer`) |
 | USB-C audio DAC / headphones | ❌ | Needs USB Host / OTG stack |
 | Dolby Atmos / Spatial Audio | ❌ | Unsupported |
 
@@ -137,7 +137,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Rear camera (`OV13B10`, 13 MP) | ✅ | 30 fps preview, tap-to-focus, photos |
 | Front camera (`OV8856`, 8 MP) | ✅ | 1× preview, photos |
 | 1080p H.264 video recording (rear & front) | ✅ | Full HD capture on both cameras |
-| Rear LED Flash / Torch | ⚠️ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle wired, pending live verification |
+| Rear LED Flash / Torch | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
 | 4K / Slow-Mo / ProRAW | ❌ | Unsupported |
 
 #### 7. Networking & Connectivity
@@ -147,7 +147,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Wi-Fi 5 GHz (`WCN3990`) | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | Wi-Fi 5 GHz DFS channels & CSA | ✅ | Channels 52–64 & 100–144 with CSA |
 | USB Ethernet (`usbnet`) | ✅ | PC internet sharing over USB |
-| Bluetooth (`WCN3990`, discovery / pairing / coex) | ⚠️ | `BTAudioHALPlugin`, `BTAvrcp`, `BTLEServer` & virtual BT HID bridge wired, pending live verification |
+| Bluetooth (`WCN3990`, discovery / pairing / A2DP) | ✅ | Discovery, pairing & A2DP audio live-verified; virtual BT HID bridge wired |
 | USB Host / OTG (drives, hubs, peripherals) | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
 | Wi-Fi WPA3 / 802.1X Enterprise | ❌ | Unsupported |
 | Personal Hotspot / AirDrop / AWDL | ❌ | Unsupported |
