@@ -260,7 +260,7 @@ resolve_fp_item_path(id item, char *buf, size_t size)
 }
 
 static id
-make_local_fp_item(const char *path)
+make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 {
 	Class item_cls = objc_getClass("FPItem");
 	if (item_cls == Nil) {
@@ -273,13 +273,13 @@ make_local_fp_item(const char *path)
 		return nil;
 	}
 	size_t len = strlen(path);
-	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)len, true);
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)len, is_dir);
 	if (url == NULL) {
 		return nil;
 	}
-	bool is_root = strcmp(path, "/private/var/mobile/Documents") == 0 ||
+	bool is_root = is_dir && (strcmp(path, "/private/var/mobile/Documents") == 0 ||
 	    strcmp(path, "/var/mobile/Documents") == 0 ||
-	    strcmp(path, active_local_root) == 0;
+	    strcmp(path, active_local_root) == 0);
 	CFStringRef domain_id = local_provider_domain_id != NULL ?
 	    local_provider_domain_id : CFSTR("com.apple.FileProvider.LocalStorage");
 	CFStringRef item_id = is_root ?
@@ -313,10 +313,19 @@ make_local_fp_item(const char *path)
 		item = ((id (*)(id, SEL, id, id, id, id, bool))objc_msgSend)(
 		    alloc,
 		    sel_registerName("initWithProviderDomainID:itemIdentifier:parentItemIdentifier:filename:isDirectory:"),
-		    (id)domain_id, (id)item_id, (id)parent_id, (id)filename, true);
+		    (id)domain_id, (id)item_id, (id)parent_id, (id)filename, is_dir);
 		if (item != nil) {
 			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), (id)url);
 			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), 0x3fULL);
+			if (!is_dir && file_size >= 0) {
+				int64_t sz = (int64_t)file_size;
+				CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sz);
+				if (num != NULL) {
+					((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setDocumentSize:"), (id)num);
+					CFRelease(num);
+				}
+				((void (*)(id, SEL, bool))objc_msgSend)(item, sel_registerName("setDownloaded:"), true);
+			}
 		}
 	}
 	if (filename != NULL) {
@@ -406,10 +415,10 @@ fallback_fp_item_for_node(id self)
 		return nil;
 	}
 	struct stat st;
-	if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+	if (stat(path, &st) != 0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
 		return nil;
 	}
-	id item = make_local_fp_item(path);
+	id item = make_local_fp_item(path, S_ISDIR(st.st_mode), st.st_size);
 	if (item == nil) {
 		return nil;
 	}
@@ -572,7 +581,7 @@ create_local_folder_for_op(id op, bool require_local_root)
 		}
 	}
 	log_msg("hakios-files: created folder %s\n", child_path);
-	return make_local_fp_item(child_path);
+	return make_local_fp_item(child_path, true, 0);
 }
 
 static void
