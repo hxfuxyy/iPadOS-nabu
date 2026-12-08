@@ -328,6 +328,18 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/ipc_tt.c b/osfmk/kern/ipc_tt.c
+--- a/osfmk/kern/ipc_tt.c
++++ b/osfmk/kern/ipc_tt.c
+@@ -125,7 +125,7 @@ extern boolean_t proc_is_simulated(const proc_t);
+ extern struct proc* current_proc(void);
+ 
+ /* bootarg to create lightweight corpse for thread identity lockdown */
+-TUNABLE(bool, thid_should_crash, "thid_should_crash", true);
++TUNABLE(bool, thid_should_crash, "thid_should_crash", false);
+ 
+ /*
+  * Entitlement to disallow setting the exception port of task/thread unless you
 diff --git a/osfmk/kern/sched.h b/osfmk/kern/sched.h
 --- a/osfmk/kern/sched.h
 +++ b/osfmk/kern/sched.h
