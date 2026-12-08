@@ -1,11 +1,19 @@
 /* nabu Type-C and PD diagnostics while firmware owns the USB port. */
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/vm_param.h>
+#include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/buf.h>
+#include <sys/conf.h>
+#include <sys/disk.h>
+#include <sys/errno.h>
 #include <sys/systm.h>
+#include <sys/uio.h>
+#include <vm/memory_types.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>
 
@@ -15,6 +23,7 @@
 #include "kernel.h"
 #include "log.h"
 #include "pd_pm8150b.h"
+#include "usb_msc.h"
 #include "usbhost_pm8150b.h"
 
 static uint32_t
@@ -76,6 +85,13 @@ static enum usb_iface_kind xhci_hid_kind;
 static uint8_t xhci_hid_last_report[8];
 static bool xhci_hid_have_report;
 static bool monitor_host, monitor_pd, usbnet_active;
+static LCK_GRP_DECLARE(usbhost_lck_grp, "hakios-usbhost");
+static LCK_MTX_DECLARE(xhci_lock, &usbhost_lck_grp);
+static struct usb_msc_dev usb_msc;
+static uint32_t usb_disk_bsize;
+static bool usb_disk_attached;
+static int usb_disk_bmajor = -1, usb_disk_cmajor = -1;
+static void *usb_disk_bnode, *usb_disk_cnode;
 
 void hakios_usbhost_init(void);
 
@@ -109,7 +125,7 @@ usbhost_alloc_dma(void)
 	}
 	vm_size_t size = round_page(XHCI_DMA_POOL_SIZE);
 	vm_offset_t mem = 0;
-	if (kmem_alloc_contig(kernel_map, &mem, size, PAGE_MASK, 0, 0,
+	if (kmem_alloc_contig(kernel_map, &mem, size, PAGE_MASK | 0xffffu, 0, 0,
 	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 		return false;
 	}
@@ -120,6 +136,508 @@ usbhost_alloc_dma(void)
 	xhci_dma_va = mem;
 	xhci_dma_pa = pa;
 	return true;
+}
+
+static uint64_t
+usb_disk_total_bytes(void)
+{
+	return usb_msc.block_count * usb_msc.block_size;
+}
+
+static int
+usb_disk_read_bytes(uint64_t offset, uint8_t *dst, uint64_t len)
+{
+	uint8_t *bounce = NULL;
+	int error = 0;
+
+	lck_mtx_lock(&xhci_lock);
+	if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+		lck_mtx_unlock(&xhci_lock);
+		return ENXIO;
+	}
+	uint32_t nbs = usb_msc.block_size;
+	uint64_t per = XHCI_BULK_BUF_SIZE / nbs;
+	if (nbs == 0 || per == 0) {
+		lck_mtx_unlock(&xhci_lock);
+		return EIO;
+	}
+	lck_mtx_unlock(&xhci_lock);
+
+	if ((offset % nbs) != 0 || (len % nbs) != 0) {
+		bounce = kalloc_data(XHCI_BULK_BUF_SIZE, Z_WAITOK);
+		if (bounce == NULL) {
+			return ENOMEM;
+		}
+	}
+
+	while (len > 0 && error == 0) {
+		uint64_t first = offset / nbs;
+		uint64_t skip = offset % nbs;
+		uint64_t count = (skip + len + nbs - 1u) / nbs;
+		if (count > per) {
+			count = per;
+		}
+		if (count > 0xffffu) {
+			count = 0xffffu;
+		}
+		if (first > UINT32_MAX) {
+			error = EINVAL;
+			break;
+		}
+		uint64_t take = count * nbs - skip;
+		if (take > len) {
+			take = len;
+		}
+		lck_mtx_lock(&xhci_lock);
+		if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+			error = ENXIO;
+		} else if (skip == 0 && take == count * nbs) {
+			if (!usb_msc_read_10(&usb_msc, (uint32_t)first, (uint16_t)count, dst, 20000u)) {
+				error = EIO;
+			}
+		} else {
+			if (!usb_msc_read_10(&usb_msc, (uint32_t)first, (uint16_t)count, bounce, 20000u)) {
+				error = EIO;
+			} else {
+				memcpy(dst, bounce + skip, (size_t)take);
+			}
+		}
+		lck_mtx_unlock(&xhci_lock);
+		offset += take;
+		dst += take;
+		len -= take;
+	}
+	if (bounce != NULL) {
+		kfree_data(bounce, XHCI_BULK_BUF_SIZE);
+	}
+	return error;
+}
+
+static int
+usb_disk_write_bytes(uint64_t offset, const uint8_t *src, uint64_t len)
+{
+	int error = 0;
+
+	lck_mtx_lock(&xhci_lock);
+	if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+		lck_mtx_unlock(&xhci_lock);
+		return ENXIO;
+	}
+	if (usb_msc.read_only) {
+		lck_mtx_unlock(&xhci_lock);
+		return EROFS;
+	}
+	uint32_t nbs = usb_msc.block_size;
+	uint64_t per = XHCI_BULK_BUF_SIZE / nbs;
+	uint64_t size = usb_disk_total_bytes();
+	lck_mtx_unlock(&xhci_lock);
+
+	if (nbs == 0 || per == 0) {
+		return EIO;
+	}
+	if (len == 0) {
+		return 0;
+	}
+	if ((offset % nbs) != 0 || (len % nbs) != 0 || offset > size || len > size - offset) {
+		return EINVAL;
+	}
+
+	while (len > 0 && error == 0) {
+		uint64_t first = offset / nbs;
+		uint64_t count = len / nbs;
+		if (count > per) {
+			count = per;
+		}
+		if (count > 0xffffu) {
+			count = 0xffffu;
+		}
+		if (first > UINT32_MAX) {
+			error = EINVAL;
+			break;
+		}
+		lck_mtx_lock(&xhci_lock);
+		if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+			error = ENXIO;
+		} else if (usb_msc.read_only) {
+			error = EROFS;
+		} else if (!usb_msc_write_10(&usb_msc, (uint32_t)first, (uint16_t)count, src, 20000u)) {
+			error = usb_msc.read_only ? EROFS : EIO;
+		}
+		lck_mtx_unlock(&xhci_lock);
+		uint64_t done = count * nbs;
+		offset += done;
+		src += done;
+		len -= done;
+	}
+	return error;
+}
+
+static int
+usb_disk_open(dev_t dev, int flags, __unused int devtype, __unused proc_t p)
+{
+	if (minor(dev) != 0) {
+		return ENXIO;
+	}
+	lck_mtx_lock(&xhci_lock);
+	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ro = usb_msc.read_only;
+	lck_mtx_unlock(&xhci_lock);
+	if (!ready) {
+		return ENXIO;
+	}
+	if ((flags & FWRITE) != 0 && ro) {
+		return EROFS;
+	}
+	return 0;
+}
+
+static int
+usb_disk_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
+{
+	return 0;
+}
+
+static void
+usb_disk_strategy(buf_t bp)
+{
+	uint64_t len = buf_count(bp);
+	int error = 0, mapped = 0;
+	bool writing = (buf_flags(bp) & B_READ) == 0;
+	caddr_t addr = NULL;
+
+	buf_setresid(bp, buf_count(bp));
+	if (minor(buf_device(bp)) != 0) {
+		error = ENXIO;
+		goto done;
+	}
+	lck_mtx_lock(&xhci_lock);
+	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ro = usb_msc.read_only;
+	uint32_t bsize = usb_disk_bsize;
+	uint32_t nbs = usb_msc.block_size;
+	uint64_t size = usb_disk_total_bytes();
+	lck_mtx_unlock(&xhci_lock);
+
+	if (!ready || bsize == 0 || nbs == 0) {
+		error = ENXIO;
+		goto done;
+	}
+	if (writing && ro) {
+		error = EROFS;
+		goto done;
+	}
+	if (buf_blkno(bp) < 0 || (uint64_t)buf_blkno(bp) > UINT64_MAX / bsize) {
+		error = EINVAL;
+		goto done;
+	}
+	uint64_t offset = (uint64_t)buf_blkno(bp) * bsize;
+	if (offset > size || (writing && len > size - offset)) {
+		error = EINVAL;
+		goto done;
+	}
+	if (len > size - offset) {
+		len = size - offset;
+	}
+	if (len == 0) {
+		goto done;
+	}
+	if (writing && ((offset % nbs) != 0 || (len % nbs) != 0)) {
+		error = EINVAL;
+		goto done;
+	}
+	error = buf_map(bp, &addr);
+	if (error != 0) {
+		goto done;
+	}
+	mapped = 1;
+	error = writing ? usb_disk_write_bytes(offset, (const uint8_t *)addr, len) :
+	    usb_disk_read_bytes(offset, (uint8_t *)addr, len);
+	if (error == 0) {
+		buf_setresid(bp, (uint32_t)(buf_count(bp) - len));
+	}
+done:
+	if (mapped) {
+		(void)buf_unmap(bp);
+	}
+	if (error != 0) {
+		buf_seterror(bp, error);
+	}
+	buf_biodone(bp);
+}
+
+static int
+usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused proc_t p)
+{
+	if (minor(dev) != 0) {
+		return ENXIO;
+	}
+	lck_mtx_lock(&xhci_lock);
+	if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+		lck_mtx_unlock(&xhci_lock);
+		return ENXIO;
+	}
+	uint32_t native = usb_msc.block_size;
+	uint64_t total = usb_disk_total_bytes();
+	bool ro = usb_msc.read_only;
+	int error = 0;
+
+	switch (cmd) {
+	case DKIOCGETBLOCKSIZE:
+		*(uint32_t *)data = usb_disk_bsize;
+		break;
+	case DKIOCSETBLOCKSIZE: {
+		uint32_t req = *(uint32_t *)data;
+		if (req < 512u || req > XHCI_BULK_BUF_SIZE || (req & (req - 1u)) != 0 ||
+		    (req < native && (native % req) != 0)) {
+			error = EINVAL;
+		} else {
+			usb_disk_bsize = req;
+		}
+		break;
+	}
+	case DKIOCGETPHYSICALBLOCKSIZE:
+		*(uint32_t *)data = native;
+		break;
+	case DKIOCGETBLOCKCOUNT:
+		*(uint64_t *)data = usb_disk_bsize != 0 ? total / usb_disk_bsize : 0;
+		break;
+	case DKIOCISWRITABLE:
+		*(uint32_t *)data = ro ? 0u : 1u;
+		break;
+	case DKIOCSYNCHRONIZECACHE:
+	case DKIOCSYNCHRONIZE:
+		if (ro) {
+			error = EROFS;
+		} else if (!usb_msc_sync_cache_10(&usb_msc, 20000u)) {
+			error = EIO;
+		}
+		break;
+	case DKIOCGETMAXBLOCKCOUNTWRITE:
+		*(uint64_t *)data = ro || usb_disk_bsize == 0 ? 0u : XHCI_BULK_BUF_SIZE / usb_disk_bsize;
+		break;
+	case DKIOCGETMAXBYTECOUNTWRITE:
+		*(uint64_t *)data = ro ? 0u : XHCI_BULK_BUF_SIZE;
+		break;
+	case DKIOCGETMAXBLOCKCOUNTREAD:
+		*(uint64_t *)data = usb_disk_bsize == 0 ? 0u : XHCI_BULK_BUF_SIZE / usb_disk_bsize;
+		break;
+	default:
+		error = ENOTTY;
+		break;
+	}
+	lck_mtx_unlock(&xhci_lock);
+	return error;
+}
+
+static int
+usb_disk_psize(dev_t dev)
+{
+	if (minor(dev) != 0) {
+		return -1;
+	}
+	lck_mtx_lock(&xhci_lock);
+	int bsize = (usb_disk_attached && usb_msc.ready && xhci_ctrl.running) ?
+	    (int)usb_disk_bsize : -1;
+	lck_mtx_unlock(&xhci_lock);
+	return bsize;
+}
+
+static int
+usb_disk_cread(dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	if (minor(dev) != 0) {
+		return ENXIO;
+	}
+	lck_mtx_lock(&xhci_lock);
+	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	uint64_t size = usb_disk_total_bytes();
+	lck_mtx_unlock(&xhci_lock);
+	if (!ready) {
+		return ENXIO;
+	}
+	if (uio_offset(uio) < 0) {
+		return EINVAL;
+	}
+	uint8_t *bounce = kalloc_data(XHCI_BULK_BUF_SIZE, Z_WAITOK);
+	if (bounce == NULL) {
+		return ENOMEM;
+	}
+	int error = 0;
+	while (error == 0 && uio_resid(uio) > 0 && (uint64_t)uio_offset(uio) < size) {
+		uint64_t at = (uint64_t)uio_offset(uio);
+		uint64_t want = (uint64_t)uio_resid(uio);
+		if (want > XHCI_BULK_BUF_SIZE) {
+			want = XHCI_BULK_BUF_SIZE;
+		}
+		if (want > size - at) {
+			want = size - at;
+		}
+		error = usb_disk_read_bytes(at, bounce, want);
+		if (error == 0) {
+			error = uiomove((caddr_t)bounce, (int)want, uio);
+		}
+	}
+	kfree_data(bounce, XHCI_BULK_BUF_SIZE);
+	return error;
+}
+
+static int
+usb_disk_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	if (minor(dev) != 0) {
+		return ENXIO;
+	}
+	lck_mtx_lock(&xhci_lock);
+	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ro = usb_msc.read_only;
+	uint32_t nbs = usb_msc.block_size;
+	uint64_t size = usb_disk_total_bytes();
+	lck_mtx_unlock(&xhci_lock);
+	if (!ready || nbs == 0) {
+		return ENXIO;
+	}
+	if (ro) {
+		return EROFS;
+	}
+	if (uio_offset(uio) < 0 || uio_resid(uio) < 0 ||
+	    ((uint64_t)uio_offset(uio) % nbs) != 0 || ((uint64_t)uio_resid(uio) % nbs) != 0 ||
+	    (uint64_t)uio_offset(uio) > size ||
+	    (uint64_t)uio_resid(uio) > size - (uint64_t)uio_offset(uio)) {
+		return EINVAL;
+	}
+	uint8_t *bounce = kalloc_data(XHCI_BULK_BUF_SIZE, Z_WAITOK);
+	if (bounce == NULL) {
+		return ENOMEM;
+	}
+	int error = 0;
+	while (error == 0 && uio_resid(uio) > 0) {
+		off_t at = uio_offset(uio);
+		user_ssize_t before = uio_resid(uio);
+		user_ssize_t want = before > (user_ssize_t)XHCI_BULK_BUF_SIZE ?
+		    (user_ssize_t)XHCI_BULK_BUF_SIZE : before;
+		error = uiomove((caddr_t)bounce, (int)want, uio);
+		if (error == 0) {
+			error = usb_disk_write_bytes((uint64_t)at, bounce, (uint64_t)want);
+		}
+		if (error != 0) {
+			uio_setoffset(uio, at);
+			uio_setresid(uio, before);
+		}
+	}
+	kfree_data(bounce, XHCI_BULK_BUF_SIZE);
+	return error;
+}
+
+static const struct bdevsw usb_disk_bdevsw = {
+	.d_open     = usb_disk_open,
+	.d_close    = usb_disk_close,
+	.d_strategy = usb_disk_strategy,
+	.d_ioctl    = usb_disk_ioctl,
+	.d_dump     = eno_dump,
+	.d_psize    = usb_disk_psize,
+	.d_type     = D_DISK,
+};
+
+static const struct cdevsw usb_disk_cdevsw = {
+	.d_open       = usb_disk_open,
+	.d_close      = usb_disk_close,
+	.d_read       = usb_disk_cread,
+	.d_write      = usb_disk_cwrite,
+	.d_ioctl      = usb_disk_ioctl,
+	.d_stop       = eno_stop,
+	.d_reset      = eno_reset,
+	.d_ttys       = NULL,
+	.d_select     = eno_select,
+	.d_mmap       = eno_mmap,
+	.d_strategy   = eno_strat,
+	.d_reserved_1 = eno_getc,
+	.d_reserved_2 = eno_putc,
+	.d_type       = D_DISK,
+};
+
+static void
+usbhost_detach_msc(void)
+{
+	lck_mtx_lock(&xhci_lock);
+	bool was_attached = usb_disk_attached;
+	usb_disk_attached = false;
+	usb_msc.ready = false;
+	usb_disk_bsize = 0;
+	lck_mtx_unlock(&xhci_lock);
+
+	if (usb_disk_bnode != NULL) {
+		devfs_remove(usb_disk_bnode);
+		usb_disk_bnode = NULL;
+	}
+	if (usb_disk_cnode != NULL) {
+		devfs_remove(usb_disk_cnode);
+		usb_disk_cnode = NULL;
+	}
+	if (was_attached) {
+		hakios_say("usbhost: /dev/usb_disk0 detached\n");
+	}
+}
+
+static void
+usbhost_attach_msc(const struct xhci_enum_result *res, const struct usb_interface_info *msc)
+{
+	if (!msc->has_bulk_in || !msc->has_bulk_out) {
+		return;
+	}
+	uint8_t comp = 0;
+	bool attached = false;
+	struct usb_msc_inquiry inq = {0};
+	uint64_t blocks = 0;
+	uint32_t bsize = 0;
+
+	lck_mtx_lock(&xhci_lock);
+	if (!xhci_ctrl.bulk_configured &&
+	    xhci_configure_bulk_eps(&xhci_ctrl, res->slot_id, res->port, res->speed,
+	    &msc->bulk_out, &msc->bulk_in, 2000u, &comp)) {
+		if (usb_msc_attach(&usb_msc, &xhci_ctrl, msc->iface_num, 5000u)) {
+			usb_disk_bsize = usb_msc.block_size;
+			usb_disk_attached = true;
+			attached = true;
+			inq = usb_msc.inquiry;
+			blocks = usb_msc.block_count;
+			bsize = usb_msc.block_size;
+		} else {
+			hakios_say("usbhost: slot %u MSC attach failed (sense=%02x/%02x/%02x)\n",
+			    (unsigned)res->slot_id, (unsigned)usb_msc.last_sense.sense_key,
+			    (unsigned)usb_msc.last_sense.asc, (unsigned)usb_msc.last_sense.ascq);
+		}
+	} else if (!xhci_ctrl.bulk_configured) {
+		hakios_say("usbhost: slot %u MSC bulk EP configure failed (comp=%u)\n",
+		    (unsigned)res->slot_id, (unsigned)comp);
+	}
+	lck_mtx_unlock(&xhci_lock);
+
+	if (!attached) {
+		return;
+	}
+	if (usb_disk_bmajor < 0) {
+		usb_disk_bmajor = bdevsw_add(-1, &usb_disk_bdevsw);
+		usb_disk_cmajor = usb_disk_bmajor < 0 ? -1 :
+		    cdevsw_add_with_bdev(-1, &usb_disk_cdevsw, usb_disk_bmajor);
+	}
+	if (usb_disk_bmajor < 0 || usb_disk_cmajor < 0) {
+		hakios_say("usbhost: MSC device numbers unavailable\n");
+		usbhost_detach_msc();
+		return;
+	}
+	usb_disk_bnode = devfs_make_node(makedev(usb_disk_bmajor, 0), DEVFS_BLOCK,
+	    UID_ROOT, GID_OPERATOR, 0640, "usb_disk0");
+	usb_disk_cnode = devfs_make_node(makedev(usb_disk_cmajor, 0), DEVFS_CHAR,
+	    UID_ROOT, GID_OPERATOR, 0640, "rusb_disk0");
+	if (usb_disk_bnode == NULL || usb_disk_cnode == NULL) {
+		hakios_say("usbhost: MSC devfs node creation failed\n");
+		usbhost_detach_msc();
+		return;
+	}
+	hakios_say("usbhost: /dev/usb_disk0 ready (%s %s: %llu x %uB = %llu MiB)\n",
+	    inq.vendor[0] ? inq.vendor : "USB", inq.product[0] ? inq.product : "Disk",
+	    (unsigned long long)blocks, (unsigned)bsize,
+	    (unsigned long long)((blocks * bsize) >> 20));
 }
 
 static const char *
@@ -140,7 +658,10 @@ usbhost_configure_device(const struct xhci_enum_result *res)
 	struct usb_config_summary cfg;
 	uint8_t comp = 0;
 
-	if (!xhci_get_config_descriptor(&xhci_ctrl, res->slot_id, 0u, 2000u, &cfg, &comp)) {
+	lck_mtx_lock(&xhci_lock);
+	bool got_cfg = xhci_get_config_descriptor(&xhci_ctrl, res->slot_id, 0u, 2000u, &cfg, &comp);
+	lck_mtx_unlock(&xhci_lock);
+	if (!got_cfg) {
 		hakios_say("usbhost: slot %u config descriptor failed (comp=%u)\n",
 		    (unsigned)res->slot_id, (unsigned)comp);
 		return;
@@ -162,8 +683,11 @@ usbhost_configure_device(const struct xhci_enum_result *res)
 		    (unsigned)(ifc->has_bulk_out ? ifc->bulk_out.ep_addr : 0u));
 	}
 
-	if (!xhci_control_no_data(&xhci_ctrl, res->slot_id,
-	    xhci_trb_set_configuration(cfg.config_value), 2000u, &comp)) {
+	lck_mtx_lock(&xhci_lock);
+	bool set_cfg = xhci_control_no_data(&xhci_ctrl, res->slot_id,
+	    xhci_trb_set_configuration(cfg.config_value), 2000u, &comp);
+	lck_mtx_unlock(&xhci_lock);
+	if (!set_cfg) {
 		hakios_say("usbhost: slot %u SET_CONFIGURATION(%u) failed (comp=%u)\n",
 		    (unsigned)res->slot_id, (unsigned)cfg.config_value, (unsigned)comp);
 		return;
@@ -172,54 +696,81 @@ usbhost_configure_device(const struct xhci_enum_result *res)
 	    (unsigned)res->slot_id, (unsigned)cfg.config_value);
 
 	int hid_idx = cfg.hid_kbd_index >= 0 ? cfg.hid_kbd_index : cfg.hid_mouse_index;
-	if (hid_idx >= 0 && !xhci_ctrl.intr_configured) {
+	if (hid_idx >= 0) {
 		const struct usb_interface_info *hid = &cfg.ifaces[hid_idx];
 		if (hid->has_intr_in) {
-			(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
-			    xhci_trb_hid_set_protocol(hid->iface_num, 0u), 2000u, &comp);
-			(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
-			    xhci_trb_hid_set_idle(hid->iface_num, 0u, 0u), 2000u, &comp);
-			if (xhci_configure_intr_in_ep(&xhci_ctrl, res->slot_id, res->port,
-			    res->speed, &hid->intr_in, 2000u, &comp)) {
-				xhci_hid_kind = hid->kind;
-				xhci_hid_have_report = false;
+			lck_mtx_lock(&xhci_lock);
+			bool hid_ready = false;
+			bool hid_tried = false;
+			uint8_t hid_dci = 0;
+			if (!xhci_ctrl.intr_configured) {
+				hid_tried = true;
+				(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
+				    xhci_trb_hid_set_protocol(hid->iface_num, 0u), 2000u, &comp);
+				(void)xhci_control_no_data(&xhci_ctrl, res->slot_id,
+				    xhci_trb_hid_set_idle(hid->iface_num, 0u, 0u), 2000u, &comp);
+				if (xhci_configure_intr_in_ep(&xhci_ctrl, res->slot_id, res->port,
+				    res->speed, &hid->intr_in, 2000u, &comp)) {
+					xhci_hid_kind = hid->kind;
+					xhci_hid_have_report = false;
+					hid_ready = true;
+					hid_dci = xhci_ctrl.intr_dci;
+				}
+			}
+			lck_mtx_unlock(&xhci_lock);
+			if (hid_ready) {
 				hakios_say("usbhost: slot %u %s intr_in ep=0x%02x dci=%u mps=%u interval=%u ready\n",
 				    (unsigned)res->slot_id, usb_iface_kind_name(hid->kind),
-				    (unsigned)hid->intr_in.ep_addr, (unsigned)xhci_ctrl.intr_dci,
+				    (unsigned)hid->intr_in.ep_addr, (unsigned)hid_dci,
 				    (unsigned)hid->intr_in.max_packet, (unsigned)hid->intr_in.interval);
-			} else {
+			} else if (hid_tried) {
 				hakios_say("usbhost: slot %u %s intr_in configure failed (comp=%u)\n",
 				    (unsigned)res->slot_id, usb_iface_kind_name(hid->kind),
 				    (unsigned)comp);
 			}
 		}
 	}
+
+	if (cfg.msc_index >= 0) {
+		usbhost_attach_msc(res, &cfg.ifaces[cfg.msc_index]);
+	}
 }
 
 static void
 usbhost_poll_hid(void)
 {
-	if (!monitor_host || usbnet_active || !xhci_ctrl.running || !xhci_ctrl.intr_configured) {
+	if (!monitor_host || usbnet_active) {
 		return;
 	}
 	uint8_t report[8] = {0};
 	uint8_t comp = 0;
-	int n = xhci_poll_intr_in(&xhci_ctrl, report, sizeof(report), &comp);
+	enum usb_iface_kind kind = USB_IFACE_OTHER;
+	int n = 0;
+
+	lck_mtx_lock(&xhci_lock);
+	if (xhci_ctrl.running && xhci_ctrl.intr_configured) {
+		kind = xhci_hid_kind;
+		n = xhci_poll_intr_in(&xhci_ctrl, report, sizeof(report), &comp);
+		if (n < 0) {
+			xhci_ctrl.intr_configured = false;
+			xhci_ctrl.intr_pending = false;
+		}
+	}
+	lck_mtx_unlock(&xhci_lock);
+
 	if (n > 0) {
 		if (!xhci_hid_have_report || memcmp(report, xhci_hid_last_report, sizeof(report)) != 0) {
 			memcpy(xhci_hid_last_report, report, sizeof(report));
 			xhci_hid_have_report = true;
 			hakios_say("usbhost: %s report (%dB): %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			    usb_iface_kind_name(xhci_hid_kind), n,
+			    usb_iface_kind_name(kind), n,
 			    (unsigned)report[0], (unsigned)report[1], (unsigned)report[2],
 			    (unsigned)report[3], (unsigned)report[4], (unsigned)report[5],
 			    (unsigned)report[6], (unsigned)report[7]);
 		}
 	} else if (n < 0) {
 		hakios_say("usbhost: %s intr_in poll error (comp=%u)\n",
-		    usb_iface_kind_name(xhci_hid_kind), (unsigned)comp);
-		xhci_ctrl.intr_configured = false;
-		xhci_ctrl.intr_pending = false;
+		    usb_iface_kind_name(kind), (unsigned)comp);
 	}
 }
 
@@ -229,6 +780,7 @@ usbhost_probe_controller(void)
 	if (!monitor_host || usbnet_active || gcc_base == 0 || qusb2_base == 0 || usb0_base == 0) {
 		return;
 	}
+	usbhost_detach_msc();
 	xhci_hid_kind = USB_IFACE_OTHER;
 	xhci_hid_have_report = false;
 	struct dwc3_mmio gcc_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &gcc_base };
@@ -266,14 +818,18 @@ usbhost_probe_controller(void)
 		hakios_say("usbhost: xHCI DMA pool allocation failed\n");
 		return;
 	}
-	if (!xhci_ctrl_init(&xhci_ctrl, &usb0_io, &info, (void *)xhci_dma_va, xhci_dma_pa,
-	    XHCI_DMA_POOL_SIZE, usbhost_cache_sync, NULL) ||
-	    !xhci_ctrl_start(&xhci_ctrl, usbnet_active, 200u)) {
+	lck_mtx_lock(&xhci_lock);
+	bool started = xhci_ctrl_init(&xhci_ctrl, &usb0_io, &info, (void *)xhci_dma_va, xhci_dma_pa,
+	    XHCI_DMA_POOL_SIZE, usbhost_cache_sync, NULL) &&
+	    xhci_ctrl_start(&xhci_ctrl, usbnet_active, 200u);
+	uint8_t max_slots_en = xhci_ctrl.max_slots_en;
+	lck_mtx_unlock(&xhci_lock);
+	if (!started) {
 		hakios_say("usbhost: xHCI controller start failed\n");
 		return;
 	}
 	hakios_say("usbhost: xHCI running (dma_pa=0x%llx max_slots=%u)\n",
-	    (unsigned long long)xhci_dma_pa, (unsigned)xhci_ctrl.max_slots_en);
+	    (unsigned long long)xhci_dma_pa, (unsigned)max_slots_en);
 
 	for (uint8_t p = 0; p < info.max_ports; p++) {
 		uint32_t portsc = mmio_read32(&usb0_base, info.caplength + XHCI_OP_PORTSC(p));
@@ -285,7 +841,10 @@ usbhost_probe_controller(void)
 			continue;
 		}
 		struct xhci_enum_result res;
-		if (xhci_enumerate_port(&xhci_ctrl, p, 2000u, &res)) {
+		lck_mtx_lock(&xhci_lock);
+		bool enum_ok = xhci_enumerate_port(&xhci_ctrl, p, 2000u, &res);
+		lck_mtx_unlock(&xhci_lock);
+		if (enum_ok) {
 			hakios_say("usbhost: port %u enumerated: slot=%u speed=%u vid=0x%04x pid=0x%04x class=%02x/%02x/%02x mps0=%u\n",
 			    (unsigned)res.port, (unsigned)res.slot_id, (unsigned)res.speed,
 			    (unsigned)res.desc.idVendor, (unsigned)res.desc.idProduct,
@@ -552,11 +1111,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			typec_failed = true;
+			usbhost_detach_msc();
+			lck_mtx_lock(&xhci_lock);
 			if (xhci_ctrl.running) {
 				xhci_ctrl_stop(&xhci_ctrl, 200u);
 			}
 			xhci_hid_kind = USB_IFACE_OTHER;
 			xhci_hid_have_report = false;
+			lck_mtx_unlock(&xhci_lock);
 			xhci_probed = false;
 			last_state = -1;
 			last_frame.length = 0;
@@ -604,11 +1166,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					usbhost_poll_hid();
 				}
 			} else if (attachment != TYPEC_PARTNER_SINK) {
+				usbhost_detach_msc();
+				lck_mtx_lock(&xhci_lock);
 				if (xhci_ctrl.running) {
 					xhci_ctrl_stop(&xhci_ctrl, 200u);
 				}
 				xhci_hid_kind = USB_IFACE_OTHER;
 				xhci_hid_have_report = false;
+				lck_mtx_unlock(&xhci_lock);
 				xhci_probed = false;
 			}
 			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
