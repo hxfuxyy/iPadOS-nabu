@@ -90,13 +90,16 @@ static bool
 dpu_pcc_apply_locked(bool enable, uint32_t warmth)
 {
 	vm_offset_t mdss;
-	uint32_t g_coeff, b_coeff, pending;
+	uint32_t ctl_flush, g_coeff, b_coeff, pending, frame0, cur_flush, cur_frame;
+	bool latched = false;
 
 	if (hakios_display_dark()) {
+		hakios_tl("dpu_pcc: deferred en=%d warmth=%u (display dark)\n", enable ? 1 : 0, warmth);
 		return false;
 	}
 	mdss = dpu_pcc_map();
 	if (mdss == 0) {
+		hakios_tl("dpu_pcc: failed en=%d warmth=%u (mdss unmapped)\n", enable ? 1 : 0, warmth);
 		return false;
 	}
 	if (warmth > DPU_PCC_WARMTH_MAX) {
@@ -104,11 +107,13 @@ dpu_pcc_apply_locked(bool enable, uint32_t warmth)
 	}
 	g_coeff = enable ? DPU_PCC_Q15_ONE - ((DPU_PCC_Q15_ONE * 22u * warmth + 50000u) / 100000u) : DPU_PCC_Q15_ONE;
 	b_coeff = enable ? DPU_PCC_Q15_ONE - ((DPU_PCC_Q15_ONE * 52u * warmth + 50000u) / 100000u) : DPU_PCC_Q15_ONE;
+	ctl_flush = (flip_known && flip_ctl != 0) ? (flip_ctl + DPU_CTL_FLUSH) : DPU_CTL0_FLUSH;
 
-	for (unsigned i = 0; i < 100 && rd(mdss + DPU_CTL0_FLUSH) != 0; i++) {
+	for (unsigned i = 0; i < 100 && rd(mdss + ctl_flush) != 0; i++) {
 		sleep_us(200);
 	}
 	if (!flip_accessible()) {
+		hakios_tl("dpu_pcc: failed en=%d warmth=%u (mdss inaccessible)\n", enable ? 1 : 0, warmth);
 		return false;
 	}
 
@@ -116,13 +121,30 @@ dpu_pcc_apply_locked(bool enable, uint32_t warmth)
 	dpu_pcc_write_block(mdss + DPU_DSPP1_PCC, enable, g_coeff, b_coeff);
 	__asm__ volatile ("dsb sy" ::: "memory");
 
-	pending = rd(mdss + DPU_CTL0_FLUSH);
-	wr(mdss + DPU_CTL0_FLUSH, pending | DPU_CTL_FLUSH_DSPP);
+	frame0 = rd(mdss + DPU_INTF(0) + DPU_FRAME_COUNT);
+	pending = rd(mdss + ctl_flush);
+	wr(mdss + ctl_flush, pending | DPU_CTL_FLUSH_DSPP);
 	__asm__ volatile ("dsb sy" ::: "memory");
 
-	for (unsigned i = 0; i < 100 && (rd(mdss + DPU_CTL0_FLUSH) & DPU_CTL_FLUSH_DSPP) != 0; i++) {
+	cur_flush = rd(mdss + ctl_flush);
+	cur_frame = frame0;
+	for (unsigned i = 0; i < 150; i++) {
+		cur_flush = rd(mdss + ctl_flush);
+		cur_frame = rd(mdss + DPU_INTF(0) + DPU_FRAME_COUNT);
+		if ((cur_flush & DPU_CTL_FLUSH_DSPP) == 0) {
+			if (cur_frame != frame0) {
+				latched = true;
+				break;
+			}
+			wr(mdss + ctl_flush, cur_flush | DPU_CTL_FLUSH_DSPP);
+			__asm__ volatile ("dsb sy" ::: "memory");
+		}
 		sleep_us(200);
 	}
+	hakios_tl("dpu_pcc: applied en=%d warmth=%u g=%#x b=%#x flush=%#x->%#x pcc0=%#x pcc1=%#x frames=%u->%u latched=%d\n",
+	    enable ? 1 : 0, warmth, g_coeff, b_coeff, pending | DPU_CTL_FLUSH_DSPP, cur_flush,
+	    rd(mdss + DPU_DSPP0_PCC + DPU_PCC_EN), rd(mdss + DPU_DSPP1_PCC + DPU_PCC_EN),
+	    frame0, cur_frame, latched ? 1 : 0);
 	return true;
 }
 
