@@ -64,7 +64,7 @@ static bool var_on_ramfs;
 static void
 log_msg(const char *fmt, ...)
 {
-	char line[256];
+	char line[512];
 	va_list args;
 	va_start(args, fmt);
 	int n = vsnprintf(line, sizeof(line), fmt, args);
@@ -72,7 +72,13 @@ log_msg(const char *fmt, ...)
 	if (n <= 0) {
 		return;
 	}
-	size_t len = (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1);
+	size_t len;
+	if (n < (int)sizeof(line)) {
+		len = (size_t)n;
+	} else {
+		len = sizeof(line) - 1;
+		line[len - 1] = '\n';
+	}
 	int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
 	(void)write(fd >= 0 ? fd : STDERR_FILENO, line, len);
 	if (fd >= 0) {
@@ -207,6 +213,24 @@ url_to_path(id url_obj, char *buf, size_t size)
 	return CFURLGetFileSystemRepresentation((CFURLRef)url_obj, true, (UInt8 *)buf, (CFIndex)size);
 }
 
+static const char *
+strip_private_prefix(const char *path)
+{
+	if (path != NULL && strncmp(path, "/private/var/", 13) == 0) {
+		return path + 8;
+	}
+	return path;
+}
+
+static bool
+paths_equal_local(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL) {
+		return false;
+	}
+	return strcmp(strip_private_prefix(a), strip_private_prefix(b)) == 0;
+}
+
 static bool
 is_local_storage_path(const char *path)
 {
@@ -216,9 +240,11 @@ is_local_storage_path(const char *path)
 	if (is_local_docs_path(path)) {
 		return true;
 	}
-	size_t rlen = strlen(active_local_root);
-	if (rlen > 0 && strncmp(path, active_local_root, rlen) == 0 &&
-	    (path[rlen] == '\0' || path[rlen] == '/')) {
+	const char *np = strip_private_prefix(path);
+	const char *nr = strip_private_prefix(active_local_root);
+	size_t rlen = strlen(nr);
+	if (rlen > 0 && strncmp(np, nr, rlen) == 0 &&
+	    (np[rlen] == '\0' || np[rlen] == '/')) {
 		return true;
 	}
 	return false;
@@ -291,9 +317,8 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 	if (url == NULL) {
 		return nil;
 	}
-	bool is_root = is_dir && (strcmp(path, "/private/var/mobile/Documents") == 0 ||
-	    strcmp(path, "/var/mobile/Documents") == 0 ||
-	    strcmp(path, active_local_root) == 0);
+	bool is_root = is_dir && (paths_equal_local(path, "/private/var/mobile/Documents") ||
+	    paths_equal_local(path, active_local_root));
 	CFStringRef domain_id = local_provider_domain_id != NULL ?
 	    local_provider_domain_id : CFSTR("com.apple.FileProvider.LocalStorage");
 	CFStringRef item_id = is_root ?
@@ -312,9 +337,8 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 		}
 		memcpy(parent_buf, path, plen);
 		parent_buf[plen] = '\0';
-		if (strcmp(parent_buf, "/private/var/mobile/Documents") == 0 ||
-		    strcmp(parent_buf, "/var/mobile/Documents") == 0 ||
-		    strcmp(parent_buf, active_local_root) == 0) {
+		if (paths_equal_local(parent_buf, "/private/var/mobile/Documents") ||
+		    paths_equal_local(parent_buf, active_local_root)) {
 			parent_id = CFRetain(CFSTR("NSFileProviderRootContainerItemIdentifier"));
 		} else {
 			parent_id = CFStringCreateWithCString(NULL, parent_buf, kCFStringEncodingUTF8);
@@ -354,7 +378,37 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 						uti = CFSTR("public.plain-text");
 					}
 				}
-				((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTypeIdentifier:"), (id)uti);
+				bool (*supports)(id, SEL, SEL) = (bool (*)(id, SEL, SEL))objc_msgSend;
+				SEL responds = sel_registerName("respondsToSelector:");
+				SEL set_ct = sel_registerName("setContentType:");
+				if (supports(item, responds, set_ct)) {
+					Class ut_cls = objc_getClass("UTType");
+					id ut = nil;
+					if (ut_cls != Nil) {
+						if (ext != NULL && ext[1] != '\0') {
+							CFStringRef ext_cf = CFStringCreateWithCString(
+							    NULL, ext + 1, kCFStringEncodingUTF8);
+							if (ext_cf != NULL) {
+								ut = ((id (*)(id, SEL, id))objc_msgSend)(
+								    (id)ut_cls, sel_registerName("typeWithFilenameExtension:"),
+								    (id)ext_cf);
+								CFRelease(ext_cf);
+							}
+						}
+						if (ut == nil) {
+							ut = ((id (*)(id, SEL, id))objc_msgSend)(
+							    (id)ut_cls, sel_registerName("typeWithIdentifier:"),
+							    (id)uti);
+						}
+					}
+					if (ut != nil) {
+						((void (*)(id, SEL, id))objc_msgSend)(item, set_ct, ut);
+					}
+				}
+				SEL set_ti = sel_registerName("setTypeIdentifier:");
+				if (supports(item, responds, set_ti)) {
+					((void (*)(id, SEL, id))objc_msgSend)(item, set_ti, (id)uti);
+				}
 				if (file_size >= 0) {
 					int64_t sz = (int64_t)file_size;
 					CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sz);
@@ -1139,6 +1193,119 @@ dl_wrap_url(id self, id url, id *err_out)
 }
 
 static void
+log_dl_error(const char *op, const char *src_path, const char *dst_path, id err)
+{
+	char dom[64] = "(none)";
+	int64_t code = 0;
+	if (err != nil) {
+		CFStringRef d = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(err, sel_registerName("domain"));
+		if (d != NULL && CFGetTypeID(d) == CFStringGetTypeID()) {
+			CFStringGetCString(d, dom, sizeof(dom), kCFStringEncodingUTF8);
+		}
+		code = ((int64_t (*)(id, SEL))objc_msgSend)(err, sel_registerName("code"));
+	}
+	log_msg("hakios-files: downloads %s failed (%s -> %s) err=%s:%lld errno=%d\n",
+	    op, src_path, dst_path, dom, (long long)code, errno);
+}
+
+static bool
+dl_copy_file_posix(const char *src_path, const char *dst_path)
+{
+	struct stat st;
+	if (lstat(src_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+		return false;
+	}
+	int in_fd = open(src_path, O_RDONLY);
+	if (in_fd < 0) {
+		return false;
+	}
+	int out_fd = open(dst_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	if (out_fd < 0) {
+		close(in_fd);
+		return false;
+	}
+	uint8_t buf[65536];
+	bool ok = true;
+	for (;;) {
+		ssize_t rd = read(in_fd, buf, sizeof(buf));
+		if (rd == 0) {
+			break;
+		}
+		if (rd < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			ok = false;
+			break;
+		}
+		ssize_t off = 0;
+		while (off < rd) {
+			ssize_t wr = write(out_fd, buf + off, (size_t)(rd - off));
+			if (wr < 0) {
+				if (errno == EINTR) {
+					continue;
+				}
+				ok = false;
+				break;
+			}
+			off += wr;
+		}
+		if (!ok) {
+			break;
+		}
+	}
+	int saved = errno;
+	close(in_fd);
+	if (close(out_fd) != 0) {
+		ok = false;
+	}
+	if (!ok) {
+		unlink(dst_path);
+		errno = saved;
+	}
+	return ok;
+}
+
+static bool
+dl_transfer_item(id fm, id src_url, const char *src_path, id dst_url, const char *dst_path, id *err_out)
+{
+	id err = nil;
+	if (fm != nil) {
+		if (((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
+		    fm, sel_registerName("moveItemAtURL:toURL:error:"), src_url, dst_url, &err)) {
+			if (err_out != NULL) {
+				*err_out = nil;
+			}
+			return true;
+		}
+		err = nil;
+		if (((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
+		    fm, sel_registerName("copyItemAtURL:toURL:error:"), src_url, dst_url, &err)) {
+			(void)((bool (*)(id, SEL, id, id *))objc_msgSend)(
+			    fm, sel_registerName("removeItemAtURL:error:"), src_url, NULL);
+			if (err_out != NULL) {
+				*err_out = nil;
+			}
+			return true;
+		}
+	}
+	if (strcmp(src_path, dst_path) != 0) {
+		(void)unlink(dst_path);
+		if (dl_copy_file_posix(src_path, dst_path)) {
+			(void)unlink(src_path);
+			if (err_out != NULL) {
+				*err_out = nil;
+			}
+			return true;
+		}
+	}
+	if (err_out != NULL) {
+		*err_out = err;
+	}
+	return false;
+}
+
+static void
 dl_import_to_directory(id self, id src_wrapper, const char *dest_dir, void (^completion)(id, id))
 {
 	if (completion == NULL) {
@@ -1176,10 +1343,9 @@ dl_import_to_directory(id self, id src_wrapper, const char *dest_dir, void (^com
 	}
 	Class fm_cls = objc_getClass("NSFileManager");
 	id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
-	bool moved = fm != nil && ((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
-	    fm, sel_registerName("moveItemAtURL:toURL:error:"), src_url, (id)dest_url, &err);
+	bool moved = dl_transfer_item(fm, src_url, src_path, (id)dest_url, dest_path, &err);
 	if (!moved) {
-		log_msg("hakios-files: downloads import move failed (%s -> %s)\n", src_path, dest_path);
+		log_dl_error("import", src_path, dest_path, err);
 		CFRelease(dest_url);
 		goto done;
 	}
@@ -1197,13 +1363,90 @@ done:
 	completion(wrapper, wrapper != nil ? nil : err);
 }
 
+static bool
+appgroup_matches_id(const char *group_dir, CFStringRef expected_id)
+{
+	char plist_path[1024];
+	int n = snprintf(plist_path, sizeof(plist_path),
+	    "%s/.com.apple.mobile_container_manager.metadata.plist", group_dir);
+	if (n <= 0 || (size_t)n >= sizeof(plist_path)) {
+		return false;
+	}
+	int fd = open(plist_path, O_RDONLY);
+	if (fd < 0) {
+		return false;
+	}
+	struct stat st;
+	if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 65536) {
+		close(fd);
+		return false;
+	}
+	UInt8 *buf = (UInt8 *)malloc((size_t)st.st_size);
+	if (buf == NULL) {
+		close(fd);
+		return false;
+	}
+	ssize_t rd = read(fd, buf, (size_t)st.st_size);
+	close(fd);
+	if (rd != (ssize_t)st.st_size) {
+		free(buf);
+		return false;
+	}
+	bool matched = false;
+	CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, buf, rd, kCFAllocatorNull);
+	if (data != NULL) {
+		CFPropertyListRef plist = CFPropertyListCreateWithData(
+		    NULL, data, kCFPropertyListImmutable, NULL, NULL);
+		if (plist != NULL) {
+			if (CFGetTypeID(plist) == CFDictionaryGetTypeID()) {
+				CFTypeRef ident = CFDictionaryGetValue(
+				    (CFDictionaryRef)plist, CFSTR("MCMMetadataIdentifier"));
+				if (ident != NULL && CFGetTypeID(ident) == CFStringGetTypeID() &&
+				    CFEqual(ident, expected_id)) {
+					matched = true;
+				}
+			}
+			CFRelease(plist);
+		}
+		CFRelease(data);
+	}
+	free(buf);
+	return matched;
+}
+
 static void
 resolve_downloads_dir(char *out, size_t out_size, bool sub_downloads)
 {
 	const char *base = "/private/var/mobile/Documents";
 	char found[1024];
 
-	{
+	Class domain_cls = objc_getClass("FPProviderDomain");
+	if (domain_cls != Nil &&
+	    ((bool (*)(id, SEL, SEL))objc_msgSend)((id)domain_cls, sel_registerName("respondsToSelector:"),
+	    sel_registerName("providerDomainWithID:error:"))) {
+		id dom_err = nil;
+		id domain = ((id (*)(id, SEL, id, id *))objc_msgSend)(
+		    (id)domain_cls, sel_registerName("providerDomainWithID:error:"),
+		    (id)CFSTR("com.apple.FileProvider.LocalStorage"), &dom_err);
+		if (domain != nil) {
+			id urls = original_storage_urls != NULL ?
+			    original_storage_urls(domain, sel_registerName("storageURLs")) :
+			    ((id (*)(id, SEL))objc_msgSend)(domain, sel_registerName("storageURLs"));
+			if (urls != nil && CFGetTypeID((CFTypeRef)urls) == CFArrayGetTypeID() &&
+			    CFArrayGetCount((CFArrayRef)urls) > 0) {
+				id u0 = (id)CFArrayGetValueAtIndex((CFArrayRef)urls, 0);
+				char fp[1024];
+				struct stat st;
+				if (url_to_path(u0, fp, sizeof(fp)) &&
+				    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode) &&
+				    access(fp, W_OK | X_OK) == 0) {
+					strlcpy(found, fp, sizeof(found));
+					base = found;
+				}
+			}
+		}
+	}
+	if (base != found) {
 		Class fm_cls = objc_getClass("NSFileManager");
 		id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
 		if (fm != nil) {
@@ -1214,31 +1457,49 @@ resolve_downloads_dir(char *out, size_t out_size, bool sub_downloads)
 				char fp[1024];
 				struct stat st;
 				if (snprintf(fp, sizeof(fp), "%s/File Provider Storage", found) < (int)sizeof(fp) &&
-				    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode)) {
+				    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode) &&
+				    access(fp, W_OK | X_OK) == 0) {
 					strlcpy(found, fp, sizeof(found));
 					base = found;
 				}
 			}
 		}
-		if (base != found) {
-			DIR *d = opendir("/private/var/mobile/Containers/Shared/AppGroup");
-			if (d != NULL) {
-				struct dirent *ent;
-				while ((ent = readdir(d)) != NULL) {
-					if (ent->d_name[0] == '.') {
-						continue;
-					}
-					char fp[1024];
-					struct stat st;
-					if (snprintf(fp, sizeof(fp), "/private/var/mobile/Containers/Shared/AppGroup/%s/File Provider Storage",
-					    ent->d_name) < (int)sizeof(fp) &&
-					    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode)) {
-						strlcpy(found, fp, sizeof(found));
-						base = found;
-						break;
-					}
+	}
+	if (base != found) {
+		DIR *d = opendir("/private/var/mobile/Containers/Shared/AppGroup");
+		if (d != NULL) {
+			struct dirent *ent;
+			time_t best_mtime = 0;
+			bool have_best = false;
+			while ((ent = readdir(d)) != NULL) {
+				if (ent->d_name[0] == '.') {
+					continue;
 				}
-				closedir(d);
+				char group_dir[1024];
+				char fp[1024];
+				struct stat st;
+				if (snprintf(group_dir, sizeof(group_dir),
+				    "/private/var/mobile/Containers/Shared/AppGroup/%s",
+				    ent->d_name) >= (int)sizeof(group_dir)) {
+					continue;
+				}
+				if (snprintf(fp, sizeof(fp), "%s/File Provider Storage", group_dir) >= (int)sizeof(fp) ||
+				    lstat(fp, &st) != 0 || !S_ISDIR(st.st_mode) ||
+				    access(fp, W_OK | X_OK) != 0) {
+					continue;
+				}
+				if (!appgroup_matches_id(group_dir, CFSTR("group.com.apple.FileProvider.LocalStorage"))) {
+					continue;
+				}
+				if (!have_best || st.st_mtime > best_mtime) {
+					strlcpy(found, fp, sizeof(found));
+					best_mtime = st.st_mtime;
+					have_best = true;
+				}
+			}
+			closedir(d);
+			if (have_best) {
+				base = found;
 			}
 		}
 	}
@@ -1345,8 +1606,8 @@ dl_replace_placeholder(id self, SEL selector, id placeholder_wrapper, id final_w
 	id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
 	id target_url = (id)dest_url;
 	bool ok = false;
-	if (fm != nil) {
-		if (strcmp(dest_path, placeholder_path) == 0) {
+	if (strcmp(dest_path, placeholder_path) == 0) {
+		if (fm != nil) {
 			id resulting = nil;
 			ok = ((bool (*)(id, SEL, id, id, id, uint64_t, id *, id *))objc_msgSend)(
 			    fm, sel_registerName("replaceItemAtURL:withItemAtURL:backupItemName:options:resultingItemURL:error:"),
@@ -1354,20 +1615,27 @@ dl_replace_placeholder(id self, SEL selector, id placeholder_wrapper, id final_w
 			if (ok && resulting != nil) {
 				target_url = resulting;
 			}
-		} else {
-			ok = ((bool (*)(id, SEL, id, id, id *))objc_msgSend)(
-			    fm, sel_registerName("moveItemAtURL:toURL:error:"), final_url, (id)dest_url, &err);
-			if (ok) {
+		}
+		if (!ok) {
+			if (fm != nil) {
 				(void)((bool (*)(id, SEL, id, id *))objc_msgSend)(
 				    fm, sel_registerName("removeItemAtURL:error:"), placeholder_url, NULL);
 			}
+			ok = dl_transfer_item(fm, final_url, final_path, (id)dest_url, dest_path, &err);
+		}
+	} else {
+		ok = dl_transfer_item(fm, final_url, final_path, (id)dest_url, dest_path, &err);
+		if (ok && fm != nil) {
+			(void)((bool (*)(id, SEL, id, id *))objc_msgSend)(
+			    fm, sel_registerName("removeItemAtURL:error:"), placeholder_url, NULL);
 		}
 	}
 	if (!ok) {
-		log_msg("hakios-files: downloads replace failed (%s -> %s)\n", final_path, dest_path);
+		log_dl_error("replace", final_path, dest_path, err);
 		CFRelease(dest_url);
 		goto done;
 	}
+	log_msg("hakios-files: downloads replaced %s -> %s\n", final_path, dest_path);
 	wrapper = dl_wrap_url(self, target_url, &err);
 	CFRelease(dest_url);
 
