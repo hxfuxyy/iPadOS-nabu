@@ -6,6 +6,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <vm/memory_types.h>
 #include <vm/vm_kern.h>
@@ -21,6 +22,7 @@ extern vm_offset_t io_map(vm_map_offset_t, vm_size_t, unsigned int, vm_prot_t, b
 #include "adreno_a640.h"
 
 #include "board.h"
+#include "display_power.h"
 #include "log.h"
 #include "time.h"
 
@@ -4664,6 +4666,7 @@ hakios_display_scan(uint32_t *frame, uint32_t *line)
 }
 
 #include "dpu_flip_impl.h"
+#include "dpu_pcc.h"
 
 /*
  * Boot-arg gpu=1: is this the phone, and is its GPU's firmware in the small image? Then the
@@ -4767,6 +4770,7 @@ hakios_adreno_init(void)
 	printf("adreno: %s: %s (chip %#x), %u speeds up to %u MHz, default %u MHz\n", gpu_profile->board, gpu_profile->model,
 	    gpu_profile->chip_id, gpu_profile->speed_count - 1, gpu_profile->speeds[gpu_profile->speed_count - 1].khz / 1000,
 	    gpu_profile->speeds[gpu_profile->default_speed].khz / 1000);
+	dpu_pcc_init();
 
 	/* display_clocks=1: an opt-in, read-only look at the display clocks' state. MDP itself is deliberately not touched. */
 	uint32_t display_clock_probe = 0;
