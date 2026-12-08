@@ -556,7 +556,8 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 				    gathererCls, fetchSel, bundle, personaArg, container, e);
 			});
 		}
-		if (!raw && hasEntry) {
+		BOOL fetchTimedOut = err && [err.domain isEqualToString:@"uicache"] && err.code == ETIMEDOUT;
+		if (!raw && hasEntry && !fetchTimedOut) {
 			log_con("uicache: step gather-app %s (%s)\n",
 			    bid ? bid.UTF8String : path.UTF8String,
 			    err ? err.localizedDescription.UTF8String : "fallback");
@@ -582,23 +583,21 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 					return r;
 				});
 			}
-			if (!raw && (!hasFetch || (err && [err.domain isEqualToString:@"uicache"] && err.code == ETIMEDOUT))) {
-				if (hasEntry) {
-					log_con("uicache: step gather-app %s (%s)\n",
-					    bid ? bid.UTF8String : path.UTF8String,
-					    hasFetch ? "timeout" : "entry");
-					NSError *err2 = nil;
-					raw = run_with_timeout(10, "entryForBundle", &err2, ^id(NSError **e) {
-						gForceBundleType = forceType;
-						id r = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-						    gathererCls, entrySel, bundle, container, personas, e);
-						gForceBundleType = 0;
-						return r;
-					});
-					if (raw) err = nil;
-					else if (err2) err = err2;
-				}
-				if (hasFetch) break;
+			if (!raw && err && [err.domain isEqualToString:@"uicache"] && err.code == ETIMEDOUT) {
+				break;
+			}
+			if (!raw && !hasFetch) {
+				log_con("uicache: step gather-app %s (entry)\n", bid ? bid.UTF8String : path.UTF8String);
+				NSError *err2 = nil;
+				raw = run_with_timeout(10, "entryForBundle", &err2, ^id(NSError **e) {
+					gForceBundleType = forceType;
+					id r = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+					    gathererCls, entrySel, bundle, container, personas, e);
+					gForceBundleType = 0;
+					return r;
+				});
+				if (raw) err = nil;
+				else if (err2) err = err2;
 			}
 		}
 	}
