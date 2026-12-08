@@ -51,11 +51,20 @@ enum {
 	VENUS_PROFILE_LEVEL_CURRENT = 0x1005,
 	VENUS_NAL_STREAM_FORMAT_SELECT = 0x100b,
 	VENUS_WORK_MODE = 0x1015,
+	VENUS_FRAME_RATE = 0x2001,
 	VENUS_VDEC_MULTI_STREAM = 0x1003001,
 	VENUS_VDEC_PIXEL_BITDEPTH = 0x1003007,
 	VENUS_VDEC_PIC_STRUCT = 0x1003009,
 	VENUS_VDEC_COLOUR_SPACE = 0x100300a,
 	VENUS_VDEC_ENTROPY = 0x1004004,
+	VENUS_VENC_H264_ENTROPY_CONTROL = 0x2005002,
+	VENUS_VENC_RATE_CONTROL = 0x2005004,
+	VENUS_VENC_TARGET_BITRATE = 0x2006001,
+	VENUS_VENC_IDR_PERIOD = 0x2006002,
+	VENUS_VENC_INTRA_PERIOD = 0x2006003,
+	VENUS_VENC_REQUEST_SYNC_FRAME = 0x2006004,
+	VENUS_VENC_MAX_BITRATE = 0x2006007,
+	VENUS_VENC_SYNC_FRAME_SEQUENCE_HEADER = 0x2006008,
 	VENUS_BITDEPTH_8 = 0,
 	VENUS_BUFFER_COUNT_ACTUAL = 0x201001,
 	VENUS_PLANE_CONSTRAINTS = 0x201002,
@@ -64,9 +73,34 @@ enum {
 	VENUS_CODEC_POWER_CONTROL = 5,
 	VENUS_IMAGE_VERSION = 6,
 	VENUS_ARCH_OX = 1,
+	VENUS_ENCODER = 1,
+	HFI_SESSION_TYPE_ENC = VENUS_ENCODER,
 	VENUS_DECODER = 2,
 	VENUS_H264 = 2,
 	VENUS_HEVC = 0x2000,
+	VENUS_RC_OFF = 0x1000001,
+	VENUS_RC_VBR_VFR = 0x1000002,
+	VENUS_RC_VBR_CFR = 0x1000003,
+	VENUS_RC_CBR_VFR = 0x1000004,
+	VENUS_RC_CBR_CFR = 0x1000005,
+	VENUS_H264_PROFILE_BASELINE = 1,
+	VENUS_H264_PROFILE_MAIN = 2,
+	VENUS_H264_PROFILE_HIGH = 4,
+	VENUS_H264_PROFILE_CONSTRAINED_BASE = 0x20,
+	VENUS_H264_LEVEL_31 = 0x100,
+	VENUS_H264_LEVEL_4 = 0x800,
+	VENUS_H264_LEVEL_41 = 0x1000,
+	VENUS_H264_LEVEL_42 = 0x2000,
+	VENUS_H264_LEVEL_5 = 0x4000,
+	VENUS_H264_LEVEL_51 = 0x8000,
+	VENUS_H264_LEVEL_52 = 0x10000,
+	VENUS_H264_ENTROPY_CAVLC = 1,
+	VENUS_H264_ENTROPY_CABAC = 2,
+	VENUS_H264_CABAC_MODEL_0 = 1,
+	VENUS_PICTURE_I = 1,
+	VENUS_PICTURE_P = 2,
+	VENUS_PICTURE_B = 4,
+	VENUS_PICTURE_IDR = 8,
 	VENUS_BUFFER_INPUT = 1,
 	VENUS_BUFFER_OUTPUT = 2,
 	VENUS_BUFFER_OUTPUT2 = 3,
@@ -107,6 +141,19 @@ struct venus_h264_nv12 {
 
 struct venus_hfi_flush {
 	uint32_t words[4];
+};
+
+struct venus_h264_enc_config {
+	uint32_t input_size[8], output_size[8];
+	uint32_t input_format[7], input_planes[15];
+	uint32_t framerate[7], profile_level[7];
+	uint32_t rate_control[6], bitrate[7];
+	uint32_t intra_period[7], idr_period[6];
+	uint32_t seq_hdr[6], entropy[7];
+};
+
+struct venus_hfi_request_sync {
+	uint32_t words[5];
 };
 
 static inline uint32_t
@@ -177,6 +224,95 @@ venus_h264_nv12_config(uint32_t session, uint32_t width, uint32_t height)
 	return venus_nv12_config(session, VENUS_H264, width, height, 128, 32);
 }
 
+static inline uint32_t
+venus_h264_level_for_dims(uint32_t width, uint32_t height, uint32_t fps)
+{
+	uint64_t mbs = (uint64_t)((width + 15u) / 16u) * (uint64_t)((height + 15u) / 16u);
+	uint64_t mbps = mbs * (fps ? fps : 30u);
+
+	if (mbs <= 3600 && mbps <= 108000) {
+		return VENUS_H264_LEVEL_31;
+	}
+	if (mbs <= 8192 && mbps <= 245760) {
+		return VENUS_H264_LEVEL_4;
+	}
+	if (mbs <= 8704 && mbps <= 522240) {
+		return VENUS_H264_LEVEL_42;
+	}
+	if (mbs <= 22080 && mbps <= 589824) {
+		return VENUS_H264_LEVEL_5;
+	}
+	if (mbs <= 36864 && mbps <= 983040) {
+		return VENUS_H264_LEVEL_51;
+	}
+	return VENUS_H264_LEVEL_52;
+}
+
+static inline struct venus_h264_enc_config
+venus_h264_enc_config(uint32_t session, uint32_t width, uint32_t height, uint32_t fps,
+    uint32_t bitrate, uint32_t profile, uint32_t keyframe_interval, uint32_t rc_mode)
+{
+	if (!fps) {
+		fps = 30;
+	}
+	if (!bitrate) {
+		bitrate = 4000000;
+	}
+	if (!profile) {
+		profile = VENUS_H264_PROFILE_HIGH;
+	}
+	if (!keyframe_interval) {
+		keyframe_interval = fps;
+	}
+	if (!rc_mode) {
+		rc_mode = VENUS_RC_VBR_CFR;
+	}
+	uint32_t max_stride = width > 8192 ? ((width + 127u) & ~127u) : 8192;
+	uint32_t level = venus_h264_level_for_dims(width, height, fps);
+	uint32_t pframes = keyframe_interval > 1 ? keyframe_interval - 1u : 0u;
+	bool baseline = profile == VENUS_H264_PROFILE_BASELINE ||
+	    profile == VENUS_H264_PROFILE_CONSTRAINED_BASE;
+	uint32_t entropy_mode = baseline ? VENUS_H264_ENTROPY_CAVLC : VENUS_H264_ENTROPY_CABAC;
+	uint32_t cabac_model = baseline ? 0u : VENUS_H264_CABAC_MODEL_0;
+
+	return (struct venus_h264_enc_config) {
+		.input_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_FRAME_SIZE, VENUS_BUFFER_INPUT, width, height },
+		.output_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_FRAME_SIZE, VENUS_BUFFER_OUTPUT, width, height },
+		.input_format = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_UNCOMPRESSED_FORMAT_SELECT, VENUS_BUFFER_INPUT, VENUS_COLOR_NV12 },
+		.input_planes = { 60, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_PLANE_CONSTRAINTS, VENUS_BUFFER_INPUT, 2,
+		    128, max_stride, 32, 256,
+		    128, max_stride, 16, 256 },
+		.framerate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_FRAME_RATE, VENUS_BUFFER_OUTPUT, fps << 16 },
+		.profile_level = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_PROFILE_LEVEL_CURRENT, profile, level },
+		.rate_control = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_RATE_CONTROL, rc_mode },
+		.bitrate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_TARGET_BITRATE, bitrate, 0 },
+		.intra_period = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_INTRA_PERIOD, pframes, 0 },
+		.idr_period = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_IDR_PERIOD, 1 },
+		.seq_hdr = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_SYNC_FRAME_SEQUENCE_HEADER, 1 },
+		.entropy = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_H264_ENTROPY_CONTROL, entropy_mode, cabac_model },
+	};
+}
+
+static inline struct venus_hfi_request_sync
+venus_enc_request_sync(uint32_t session)
+{
+	return (struct venus_hfi_request_sync) {
+		{ 20, VENUS_SESSION_SET_PROPERTY, session, 1, VENUS_VENC_REQUEST_SYNC_FRAME }
+	};
+}
+
 static inline bool
 venus_hfi_is_bufreq(const uint32_t *packet, unsigned words, uint32_t session)
 {
@@ -207,6 +343,29 @@ venus_hfi_has_decode_buffers(const uint32_t *packet, unsigned words, uint32_t se
 		}
 	}
 	return found == ((1u << VENUS_BUFFER_INPUT) | (1u << VENUS_BUFFER_OUTPUT) | (1u << VENUS_BUFFER_OUTPUT2));
+}
+
+static inline bool
+venus_hfi_has_encode_buffers(const uint32_t *packet, unsigned words, uint32_t session)
+{
+	unsigned found = 0;
+
+	if (!venus_hfi_is_bufreq(packet, words, session)) {
+		return false;
+	}
+	for (unsigned i = VENUS_BUFREQ_HEADER_WORDS; i < words; i += VENUS_BUFREQ_WORDS) {
+		uint32_t type = packet[i];
+
+		if (type == VENUS_BUFFER_INPUT || type == VENUS_BUFFER_OUTPUT) {
+			unsigned mask = 1u << type;
+
+			if ((found & mask) || !packet[i + 1]) {
+				return false;
+			}
+			found |= mask;
+		}
+	}
+	return found == ((1u << VENUS_BUFFER_INPUT) | (1u << VENUS_BUFFER_OUTPUT));
 }
 
 struct venus_queue {

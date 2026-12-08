@@ -1155,3 +1155,365 @@ hakios_venus_vt_constructor(void)
 {
 	HakiosVTRegisterVenusDecoder();
 }
+
+struct HakiosVenusEncoder {
+	pthread_mutex_t lock;
+	int fd;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint32_t scanlines;
+	uint32_t input_bytes;
+	uint64_t next_cookie;
+	uint8_t *in_buf;
+	size_t in_cap;
+	uint8_t *out_buf;
+	size_t out_cap;
+	uint8_t *avcc_buf;
+	size_t avcc_cap;
+	CMVideoFormatDescriptionRef format;
+};
+
+static size_t
+find_annexb_start_code(const uint8_t *buf, size_t len, size_t from, size_t *sc_len)
+{
+	for (size_t i = from; i + 2 < len; i++) {
+		if (buf[i] == 0 && buf[i + 1] == 0) {
+			if (buf[i + 2] == 1) {
+				*sc_len = 3;
+				return i;
+			}
+			if (i + 3 < len && buf[i + 2] == 0 && buf[i + 3] == 1) {
+				*sc_len = 4;
+				return i;
+			}
+		}
+	}
+	*sc_len = 0;
+	return len;
+}
+
+static OSStatus
+copy_pixel_buffer_to_nv12(CVPixelBufferRef pixel_buffer, uint32_t width, uint32_t height,
+    uint32_t stride, uint32_t scanlines, uint8_t *dst, size_t dst_cap)
+{
+	OSType fmt = CVPixelBufferGetPixelFormatType(pixel_buffer);
+	if (fmt != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+	    fmt != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
+		return kVTPixelTransferNotSupportedErr;
+	}
+	if (CVPixelBufferGetWidth(pixel_buffer) != width ||
+	    CVPixelBufferGetHeight(pixel_buffer) != height) {
+		return kVTParameterErr;
+	}
+	size_t y_plane = (size_t)stride * (size_t)scanlines;
+	size_t uv_rows = ((size_t)height + 1u) / 2u;
+	if (y_plane / stride != scanlines || y_plane > dst_cap ||
+	    uv_rows * (size_t)stride > dst_cap - y_plane) {
+		return kVTAllocationFailedErr;
+	}
+	CVReturn cv_status = CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+	if (cv_status != kCVReturnSuccess) {
+		return cv_status;
+	}
+	const uint8_t *src_y = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0);
+	const uint8_t *src_uv = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1);
+	size_t src_y_stride = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0);
+	size_t src_uv_stride = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1);
+	if (!src_y || !src_uv || src_y_stride < width || src_uv_stride < ((width + 1u) & ~1u)) {
+		CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+		return kVTParameterErr;
+	}
+	memset(dst, 0, dst_cap);
+	for (uint32_t y = 0; y < height; y++) {
+		memcpy(dst + (size_t)y * stride, src_y + (size_t)y * src_y_stride, width);
+	}
+	size_t uv_row_bytes = (width + 1u) & ~1u;
+	uint8_t *dst_uv = dst + y_plane;
+	for (size_t y = 0; y < uv_rows; y++) {
+		memcpy(dst_uv + y * stride, src_uv + y * src_uv_stride, uv_row_bytes);
+	}
+	CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+	return noErr;
+}
+
+static OSStatus
+venus_enc_annexb_to_sample(struct HakiosVenusEncoder *enc, const uint8_t *annexb, size_t len,
+    CMTime pts, CMTime duration, bool keyframe, CMSampleBufferRef *sample_out)
+{
+	const uint8_t *sps = NULL, *pps = NULL;
+	size_t sps_len = 0, pps_len = 0;
+	size_t avcc_need = 0;
+	size_t sc_len = 0;
+	size_t pos = find_annexb_start_code(annexb, len, 0, &sc_len);
+
+	while (pos < len) {
+		size_t nal_start = pos + sc_len;
+		size_t next_sc = 0;
+		size_t next_pos = find_annexb_start_code(annexb, len, nal_start, &next_sc);
+		size_t nal_len = next_pos - nal_start;
+		if (nal_len > 0) {
+			uint8_t nal_type = annexb[nal_start] & 0x1fu;
+			if (nal_type == 7) {
+				sps = annexb + nal_start;
+				sps_len = nal_len;
+			} else if (nal_type == 8) {
+				pps = annexb + nal_start;
+				pps_len = nal_len;
+			} else {
+				avcc_need += 4 + nal_len;
+			}
+		}
+		pos = next_pos;
+		sc_len = next_sc;
+	}
+	if (sps && pps) {
+		const uint8_t *ps_ptrs[2] = { sps, pps };
+		const size_t ps_sizes[2] = { sps_len, pps_len };
+		CMVideoFormatDescriptionRef fmt = NULL;
+		OSStatus st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+		    kCFAllocatorDefault, 2, ps_ptrs, ps_sizes, 4, &fmt);
+		if (st == noErr && fmt) {
+			if (enc->format) {
+				CFRelease(enc->format);
+			}
+			enc->format = fmt;
+		}
+	}
+	if (!enc->format || !avcc_need) {
+		return noErr;
+	}
+	if (avcc_need > enc->avcc_cap) {
+		uint8_t *grown = realloc(enc->avcc_buf, avcc_need);
+		if (!grown) {
+			return kVTAllocationFailedErr;
+		}
+		enc->avcc_buf = grown;
+		enc->avcc_cap = avcc_need;
+	}
+	size_t out_off = 0;
+	pos = find_annexb_start_code(annexb, len, 0, &sc_len);
+	while (pos < len) {
+		size_t nal_start = pos + sc_len;
+		size_t next_sc = 0;
+		size_t next_pos = find_annexb_start_code(annexb, len, nal_start, &next_sc);
+		size_t nal_len = next_pos - nal_start;
+		if (nal_len > 0) {
+			uint8_t nal_type = annexb[nal_start] & 0x1fu;
+			if (nal_type != 7 && nal_type != 8) {
+				uint32_t n = (uint32_t)nal_len;
+				enc->avcc_buf[out_off + 0] = (uint8_t)(n >> 24);
+				enc->avcc_buf[out_off + 1] = (uint8_t)(n >> 16);
+				enc->avcc_buf[out_off + 2] = (uint8_t)(n >> 8);
+				enc->avcc_buf[out_off + 3] = (uint8_t)n;
+				memcpy(enc->avcc_buf + out_off + 4, annexb + nal_start, nal_len);
+				out_off += 4 + nal_len;
+			}
+		}
+		pos = next_pos;
+		sc_len = next_sc;
+	}
+	CMBlockBufferRef block = NULL;
+	OSStatus status = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL,
+	    out_off, kCFAllocatorDefault, NULL, 0, out_off, 0, &block);
+	if (status != noErr || !block) {
+		return status != noErr ? status : kVTAllocationFailedErr;
+	}
+	status = CMBlockBufferReplaceDataBytes(enc->avcc_buf, block, 0, out_off);
+	if (status != noErr) {
+		CFRelease(block);
+		return status;
+	}
+	CMSampleTimingInfo timing = {
+		.duration = duration,
+		.presentationTimeStamp = pts,
+		.decodeTimeStamp = kCMTimeInvalid,
+	};
+	size_t sample_size = out_off;
+	CMSampleBufferRef sample = NULL;
+	status = CMSampleBufferCreateReady(kCFAllocatorDefault, block, enc->format,
+	    1, 1, &timing, 1, &sample_size, &sample);
+	CFRelease(block);
+	if (status != noErr || !sample) {
+		return status != noErr ? status : kVTAllocationFailedErr;
+	}
+	if (!keyframe) {
+		CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
+		if (attachments && CFArrayGetCount(attachments) > 0) {
+			CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+			if (dict) {
+				CFDictionarySetValue(dict, kCMSampleAttachmentKey_NotSync, kCFBooleanTrue);
+			}
+		}
+	}
+	*sample_out = sample;
+	return noErr;
+}
+
+OSStatus
+HakiosVenusEncoderCreate(uint32_t width, uint32_t height, uint32_t fps,
+    uint32_t bitrate, uint32_t profile, uint32_t keyframe_interval,
+    struct HakiosVenusEncoder **encoder_out)
+{
+	if (!encoder_out || !width || !height) {
+		return kVTParameterErr;
+	}
+	*encoder_out = NULL;
+	int fd = open(HAKIOS_VENUS_DEVICE, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		return kVTVideoEncoderNotAvailableNowErr;
+	}
+	struct venus_enc_params params;
+	memset(&params, 0, sizeof(params));
+	params.codec = VENUS_CODEC_H264;
+	params.width = width;
+	params.height = height;
+	params.fps = fps;
+	params.bitrate = bitrate;
+	params.profile = profile;
+	params.keyframe_interval = keyframe_interval;
+	if (venus_ioctl(fd, VENUS_IOC_ENC_CREATE, &params) < 0) {
+		int err = errno;
+		close(fd);
+		return err == EBUSY ? kVTVideoEncoderNotAvailableNowErr : kVTVideoEncoderMalfunctionErr;
+	}
+	struct HakiosVenusEncoder *enc = calloc(1, sizeof(*enc));
+	if (!enc) {
+		(void)venus_ioctl(fd, VENUS_IOC_ENC_DESTROY, NULL);
+		close(fd);
+		return kVTAllocationFailedErr;
+	}
+	size_t in_cap = params.min_input_bytes ? params.min_input_bytes :
+	    ((size_t)params.input_stride * (size_t)params.input_scanlines * 3 / 2);
+	size_t out_cap = params.min_output_bytes ? params.min_output_bytes : (512u * 1024u);
+	enc->in_buf = malloc(in_cap);
+	enc->out_buf = malloc(out_cap);
+	if (!enc->in_buf || !enc->out_buf || pthread_mutex_init(&enc->lock, NULL) != 0) {
+		free(enc->in_buf);
+		free(enc->out_buf);
+		free(enc);
+		(void)venus_ioctl(fd, VENUS_IOC_ENC_DESTROY, NULL);
+		close(fd);
+		return kVTAllocationFailedErr;
+	}
+	enc->fd = fd;
+	enc->width = width;
+	enc->height = height;
+	enc->stride = params.input_stride ? params.input_stride : ((width + 127u) & ~127u);
+	enc->scanlines = params.input_scanlines ? params.input_scanlines : ((height + 31u) & ~31u);
+	enc->input_bytes = (uint32_t)((size_t)enc->stride *
+	    ((size_t)enc->scanlines + ((((size_t)height + 1u) / 2u + 15u) & ~(size_t)15u)));
+	if (enc->input_bytes > in_cap) {
+		enc->input_bytes = (uint32_t)in_cap;
+	}
+	enc->in_cap = in_cap;
+	enc->out_cap = out_cap;
+	*encoder_out = enc;
+	return noErr;
+}
+
+OSStatus
+HakiosVenusEncoderEncodePixelBuffer(struct HakiosVenusEncoder *enc,
+    CVPixelBufferRef pixel_buffer, CMTime pts, CMTime duration, bool force_keyframe,
+    CMSampleBufferRef *sample_out)
+{
+	if (!enc || !pixel_buffer || !sample_out) {
+		return kVTParameterErr;
+	}
+	*sample_out = NULL;
+	pthread_mutex_lock(&enc->lock);
+	if (enc->fd < 0) {
+		pthread_mutex_unlock(&enc->lock);
+		return kVTInvalidSessionErr;
+	}
+	OSStatus status = copy_pixel_buffer_to_nv12(pixel_buffer, enc->width, enc->height,
+	    enc->stride, enc->scanlines, enc->in_buf, enc->in_cap);
+	if (status != noErr) {
+		pthread_mutex_unlock(&enc->lock);
+		return status;
+	}
+	struct venus_enc_req req;
+	memset(&req, 0, sizeof(req));
+	req.input_addr = (uint64_t)(uintptr_t)enc->in_buf;
+	req.input_bytes = enc->input_bytes;
+	req.pts = (int64_t)(++enc->next_cookie);
+	if (force_keyframe) {
+		req.flags |= VENUS_FRAME_FLAG_KEYFRAME;
+	}
+	if (venus_ioctl(enc->fd, VENUS_IOC_ENC_ENCODE, &req) < 0) {
+		pthread_mutex_unlock(&enc->lock);
+		return errno == EAGAIN ? kVTVideoEncoderNotAvailableNowErr : kVTVideoEncoderMalfunctionErr;
+	}
+	struct venus_enc_dequeue_req dq;
+	memset(&dq, 0, sizeof(dq));
+	dq.output_addr = (uint64_t)(uintptr_t)enc->out_buf;
+	dq.output_capacity = (uint32_t)enc->out_cap;
+	dq.timeout_ms = 200;
+	for (unsigned attempt = 0;; attempt++) {
+		if (venus_ioctl(enc->fd, VENUS_IOC_ENC_DEQUEUE, &dq) < 0) {
+			pthread_mutex_unlock(&enc->lock);
+			return errno == EAGAIN ? noErr : kVTVideoEncoderMalfunctionErr;
+		}
+		if (!(dq.flags & VENUS_FRAME_FLAG_RESIZE)) {
+			break;
+		}
+		if (attempt || dq.output_bytes <= enc->out_cap || dq.output_bytes > VENUS_MAX_FRAME_BYTES) {
+			pthread_mutex_unlock(&enc->lock);
+			return kVTVideoEncoderMalfunctionErr;
+		}
+		uint8_t *grown = realloc(enc->out_buf, dq.output_bytes);
+		if (!grown) {
+			pthread_mutex_unlock(&enc->lock);
+			return kVTAllocationFailedErr;
+		}
+		enc->out_buf = grown;
+		enc->out_cap = dq.output_bytes;
+		dq.output_addr = (uint64_t)(uintptr_t)enc->out_buf;
+		dq.output_capacity = (uint32_t)enc->out_cap;
+		dq.timeout_ms = 0;
+	}
+	if (dq.output_bytes > 0) {
+		status = venus_enc_annexb_to_sample(enc, enc->out_buf, dq.output_bytes,
+		    pts, duration, (dq.flags & VENUS_FRAME_FLAG_KEYFRAME) != 0, sample_out);
+	}
+	pthread_mutex_unlock(&enc->lock);
+	return status;
+}
+
+OSStatus
+HakiosVenusEncoderFlush(struct HakiosVenusEncoder *enc)
+{
+	if (!enc) {
+		return kVTParameterErr;
+	}
+	pthread_mutex_lock(&enc->lock);
+	OSStatus status = noErr;
+	if (enc->fd >= 0 && venus_ioctl(enc->fd, VENUS_IOC_ENC_FLUSH, NULL) < 0) {
+		status = kVTVideoEncoderMalfunctionErr;
+	}
+	pthread_mutex_unlock(&enc->lock);
+	return status;
+}
+
+void
+HakiosVenusEncoderDestroy(struct HakiosVenusEncoder *enc)
+{
+	if (!enc) {
+		return;
+	}
+	pthread_mutex_lock(&enc->lock);
+	if (enc->fd >= 0) {
+		(void)venus_ioctl(enc->fd, VENUS_IOC_ENC_DESTROY, NULL);
+		close(enc->fd);
+		enc->fd = -1;
+	}
+	free(enc->in_buf);
+	free(enc->out_buf);
+	free(enc->avcc_buf);
+	if (enc->format) {
+		CFRelease(enc->format);
+	}
+	pthread_mutex_unlock(&enc->lock);
+	pthread_mutex_destroy(&enc->lock);
+	free(enc);
+}
