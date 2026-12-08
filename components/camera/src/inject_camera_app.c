@@ -296,11 +296,16 @@ caps_init_host(id self, SEL sel, long host)
 static void
 hook_rear_flash(void)
 {
-	if (access("/dev/hakios-torch", F_OK) != 0) {
+	char model[32];
+	size_t size = sizeof(model);
+
+	if (sysctlbyname("hw.machine", model, &size, NULL, 0) != 0 ||
+	    (strcmp(model, "iPad12,1") != 0 && strcmp(model, "iPad12,2") != 0)) {
 		return;
 	}
 	Class caps = objc_getClass("CAMCaptureCapabilities");
 	if (caps == Nil) {
+		say("hakios: Camera: CAMCaptureCapabilities class not found\n");
 		return;
 	}
 	int hooked = 0;
@@ -319,9 +324,7 @@ hook_rear_flash(void)
 		original_caps_init = (caps_init_fn)method_setImplementation(m, (IMP)caps_init_host);
 		hooked++;
 	}
-	if (hooked > 0) {
-		say("hakios: Camera: rear flash enabled in CAMCaptureCapabilities (%d hooks)\n", hooked);
-	}
+	say("hakios: Camera: rear flash in CAMCaptureCapabilities (%d hooks)\n", hooked);
 }
 
 __attribute__((constructor))
