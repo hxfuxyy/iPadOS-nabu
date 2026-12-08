@@ -5,11 +5,14 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <libkern/OSByteOrder.h>
+#include <mach/mach.h>
+#include <mach/thread_status.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -135,13 +138,58 @@ make_request_context(void)
 	return ctx;
 }
 
+static void
+log_symbol(const char *label, unsigned index, uint64_t pc)
+{
+	Dl_info info = { 0 };
+	if (!dladdr((const void *)(uintptr_t)pc, &info)) {
+		log_con("uicache: %s #%u 0x%llx\n", label, index, (unsigned long long)pc);
+	} else if (info.dli_sname) {
+		log_con("uicache: %s #%u %s+0x%llx\n", label, index, info.dli_sname,
+		    (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_saddr));
+	} else {
+		const char *image = info.dli_fname ? (strrchr(info.dli_fname, '/') ?: info.dli_fname) : "?";
+		log_con("uicache: %s #%u %s+0x%llx\n", label, index, image,
+		    (unsigned long long)(pc - (uint64_t)(uintptr_t)info.dli_fbase));
+	}
+}
+
+static void
+log_stuck_thread(const char *label, thread_t thread)
+{
+	if (thread == MACH_PORT_NULL || thread_suspend(thread) != KERN_SUCCESS) return;
+	const uint64_t mask = 0x0000000fffffffffULL;
+	uint64_t pcs[40];
+	unsigned depth = 0;
+	arm_thread_state64_t state;
+	mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count) == KERN_SUCCESS) {
+		pcs[depth++] = arm_thread_state64_get_pc(state) & mask;
+		pcs[depth++] = arm_thread_state64_get_lr(state) & mask;
+		uint64_t fp = arm_thread_state64_get_fp(state);
+		while (depth < sizeof(pcs) / sizeof(pcs[0]) && fp && !(fp & 7)) {
+			uint64_t frame[2];
+			vm_size_t got = 0;
+			if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(frame),
+			    (vm_address_t)frame, &got) != KERN_SUCCESS || got != sizeof(frame) || !frame[1]) break;
+			pcs[depth++] = frame[1] & mask;
+			if (frame[0] <= fp) break;
+			fp = frame[0];
+		}
+	}
+	thread_resume(thread);
+	for (unsigned i = 0; i < depth; i++) log_symbol(label, i, pcs[i]);
+}
+
 static id
 run_with_timeout(int64_t timeoutSec, const char *label, NSError **outErr, id (^work)(NSError **err))
 {
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
 	__block id res = nil;
 	__block NSError *localErr = nil;
+	__block thread_t worker = MACH_PORT_NULL;
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		worker = pthread_mach_thread_np(pthread_self());
 		NSError *e = nil;
 		@try {
 			res = work(&e);
@@ -155,6 +203,7 @@ run_with_timeout(int64_t timeoutSec, const char *label, NSError **outErr, id (^w
 	});
 	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, timeoutSec * NSEC_PER_SEC)) != 0) {
 		log_con("uicache: %s timed out after %llds\n", label, (long long)timeoutSec);
+		log_stuck_thread(label, worker);
 		if (outErr) {
 			*outErr = [NSError errorWithDomain:@"uicache" code:ETIMEDOUT userInfo:@{
 				NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%s timed out", label]
