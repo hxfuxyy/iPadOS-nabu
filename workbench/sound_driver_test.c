@@ -10,6 +10,147 @@ static vm_offset_t tlmm_at;
 static unsigned toggling[2] = { ~0u, ~0u }, reads[2];
 static unsigned written_cfg[256], written_io[256];
 
+/* ---- the four amplifiers on the board's I2C pins: CS35L41s that answer as up and well, or, glitched, all ones ---- */
+
+#define AMP_SDA         60u
+#define AMP_SCL         61u
+static bool amps_on_bus;
+static volatile bool amps_glitch;
+static struct {
+	bool active, reading, ours, sda_low, was_sda, was_scl;
+	unsigned bit, byte;
+	uint8_t shift, address;
+	uint32_t reg, word, out;
+	unsigned regs[4];
+	struct { uint32_t reg, value; } store[4][256];
+} amps;
+
+static uint32_t *
+amp_register(unsigned amp, uint32_t reg)
+{
+	for (unsigned i = 0; i < amps.regs[amp]; i++) {
+		if (amps.store[amp][i].reg == reg) {
+			return &amps.store[amp][i].value;
+		}
+	}
+	if (amps.regs[amp] == 256) {
+		return NULL;
+	}
+	amps.store[amp][amps.regs[amp]].reg = reg;
+	amps.store[amp][amps.regs[amp]].value = 0;
+	return &amps.store[amp][amps.regs[amp]++].value;
+}
+
+static uint32_t
+amp_read(unsigned amp, uint32_t reg)
+{
+	uint32_t *value;
+
+	if (amps_glitch) {
+		return UINT32_MAX;
+	}
+	switch (reg) {
+	case 0x0000: return 0x35a40;
+	case 0x0004: return 0xb2;
+	case 0x0010: return 1;
+	case 0x2850: return 0x35a40;
+	case 0x10010: return 1u << 24 | 1u << 23;
+	case 0x10018: return 0;
+	case 0x1001c: return 2;
+	case 0x10098: return 2;
+	}
+	value = amp_register(amp, reg);
+	return value ? *value : 0;
+}
+
+static bool
+amp_line(unsigned pin)
+{
+	uint32_t cfg = pin_regs[0x1000 * pin / 4], io = pin_regs[0x1000 * pin / 4 + 1];
+	bool soc_low = (cfg & 1u << 9) && !(io & 2);
+
+	return !(soc_low || (pin == AMP_SDA && amps.sda_low));
+}
+
+static void
+amp_drive(void)
+{
+	if (!amps.active || !amps.ours) {
+		amps.sda_low = false;
+	} else if (amps.reading) {
+		amps.sda_low = amps.bit < 8 && !(amps.out >> (7 - amps.bit) & 1);
+	} else {
+		amps.sda_low = amps.bit == 8;
+	}
+}
+
+static void
+amp_byte(void)
+{
+	uint8_t byte = amps.shift;
+
+	if (amps.reading) {
+		amps.out = amps.word >> (24 - 8 * (amps.byte % 4)) & 0xff;
+		return;
+	}
+	if (amps.byte == 0) {
+		amps.address = byte >> 1;
+		amps.ours = amps.address >= 0x40 && amps.address <= 0x43;
+		if (amps.ours && (byte & 1)) {
+			amps.word = amp_read(amps.address - 0x40u, amps.reg);
+		}
+	} else if (amps.byte <= 4) {
+		amps.reg = amps.reg << 8 | byte;
+	} else if (amps.byte <= 8) {
+		uint32_t *value;
+
+		amps.word = amps.word << 8 | byte;
+		if (amps.byte == 8 && amps.ours && (value = amp_register(amps.address - 0x40u, amps.reg)) != NULL) {
+			*value = amps.word;
+		}
+	}
+}
+
+static void
+amp_lines_changed(void)
+{
+	bool sda = amp_line(AMP_SDA), scl = amp_line(AMP_SCL);
+
+	if (scl && amps.was_scl && sda != amps.was_sda) {
+		amps.active = !sda;
+		amps.reading = amps.ours = false;
+		amps.bit = amps.byte = 0;
+		amps.shift = 0;
+		amp_drive();
+	} else if (scl && !amps.was_scl && amps.active) {
+		if (amps.bit < 8) {
+			amps.shift = (uint8_t)(amps.shift << 1 | sda);
+		} else if (amps.reading && sda) {
+			amps.ours = false;
+		}
+		amps.bit++;
+	} else if (!scl && amps.was_scl && amps.active) {
+		if (amps.bit == 8 && !amps.reading) {
+			amp_byte();
+		} else if (amps.bit == 9) {
+			if (!amps.reading && amps.byte == 0 && amps.ours && (amps.shift & 1)) {
+				amps.reading = true;
+				amps.byte = 0;
+			} else {
+				amps.byte++;
+			}
+			amps.bit = 0;
+			amps.shift = 0;
+			if (amps.reading) {
+				amp_byte();
+			}
+		}
+		amp_drive();
+	}
+	amps.was_sda = amp_line(AMP_SDA);
+	amps.was_scl = scl;
+}
+
 /* ---- the apps SMMU (the made-up SoC's smmu { } apps): a megabyte of registers, 128 pages of 4K each half ---- */
 
 #define SMMU_AT         0x16000000u
@@ -37,6 +178,9 @@ hakios_test_rd(vm_offset_t address)
 			return tlb_stuck;
 		}
 		return *smmu((uint32_t)address);
+	}
+	if (amps_on_bus && (offset == 0x1000u * AMP_SDA + 4 || offset == 0x1000u * AMP_SCL + 4)) {
+		return amp_line(offset / 0x1000u);
 	}
 	for (unsigned i = 0; i < 2; i++) {
 		if (toggling[i] != ~0u && offset == 0x1000u * toggling[i] + 4) {
@@ -67,6 +211,9 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 			written_cfg[offset / 0x1000]++;
 		} else if (offset % 0x1000 == 4) {
 			written_io[offset / 0x1000]++;
+		}
+		if (amps_on_bus && (offset / 0x1000 == AMP_SDA || offset / 0x1000 == AMP_SCL)) {
+			amp_lines_changed();
 		}
 	}
 }
@@ -176,7 +323,7 @@ static const struct hakios_board test_board = {
 	.features = HAKIOS_HAS_SPEAKER_CS35L41,
 	.pins = { .tlmm = 0x01100000, .size = TEST_TLMM_SIZE },
 	.smmu = { .apps = SMMU_AT, .audio_stream = { 0x1801, 0 } },
-	.cs35l41 = { .sda = 60, .scl = 61, .reset = 9, .sound_pin = { 120, 121, 122 }, .sound_function = { 3, 4, 5 } },
+	.cs35l41 = { .sda = AMP_SDA, .scl = AMP_SCL, .reset = 9, .sound_pin = { 120, 121, 122 }, .sound_function = { 3, 4, 5 } },
 };
 
 static void
@@ -597,6 +744,72 @@ nabu_tiled_pins(void)
 	    "pin teardown keeps shared reset low after quiesce");
 }
 
+/* ---- the amplifiers on their bus ---------------------------------------------------------------------------- */
+
+static unsigned
+said_times(const char *text)
+{
+	unsigned times = 0;
+
+	for (const char *at = log_text; (at = strstr(at, text)) != NULL; at += strlen(text)) {
+		times++;
+	}
+	return times;
+}
+
+/* a status of all ones is the bus failing, not the amplifiers: no fault kept of theirs, and they start again */
+static void
+amps_all_ones(void)
+{
+	start();
+	amps_on_bus = true;
+	pins_on();
+	CHECK(cs35l41_prepare() && cs35l41_power(true) && cs35l41_healthy(), "up and well: %s", log_text);
+	amps_glitch = true;
+	CHECK(!cs35l41_healthy() && !cs35_hw_fault && !cs35_ready, "all ones: unwell, held in reset, no fault of theirs");
+	CHECK(logged("bus failure (IRQ1 0xffffffff, RAW3 0xffffffff, rd 0/0)"), "said as unread: %s", log_text);
+	amps_glitch = false;
+	CHECK(speaker_start() && cs35_on, "started again: %s", log_text);
+}
+
+static void *
+watcher(void *unused __unused)
+{
+	watch();
+	return NULL;
+}
+
+static void
+play_until(const char *text, unsigned times)
+{
+	for (uint64_t began = now_us(); said_times(text) < times && now_us() - began < 10000000; sleep_ms(10)) {
+		last_sound_us = now_us();
+	}
+}
+
+/* ... and the watcher that finds them so while they play starts them again, rather than giving them up */
+static void
+amps_all_ones_watched(void)
+{
+	pthread_t thread;
+
+	start();
+	amps_on_bus = true;
+	pins_on();
+	below = CS35_DEFAULT_BELOW;
+	CHECK(pthread_create(&thread, NULL, watcher, NULL) == 0, "a watcher");
+	play_until("the amplifiers are up", 1);
+	CHECK(said_times("the amplifiers are up") == 1, "up: %s", log_text);
+	amps_glitch = true;
+	play_until("amplifiers failed while playing (1/5); will restart", 1);
+	amps_glitch = false;
+	play_until("the amplifiers are up", 2);
+	stopping = true;
+	pthread_join(thread, NULL);
+	CHECK(logged("amplifiers failed while playing (1/5); will restart") && !cs35_hw_fault, "a retry, no fault: %s", log_text);
+	CHECK(logged("the amplifiers were started 2 times") && !logged("given up on"), "up again, not given up: %s", log_text);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -609,6 +822,7 @@ main(int argc, char **argv)
 		{ "darwins_frames_through_the_ring", darwins_frames_through_the_ring, 1 }, { "said_off", said_off, 2 },
 		{ "no_amplifiers", no_amplifiers, 1 },
 		{ "nabu_tdm_route", nabu_tdm_route, 2 }, { "nabu_quad_pcm", nabu_quad_pcm, 1 }, { "nabu_tiled_pins", nabu_tiled_pins, 1 },
+		{ "amps_all_ones", amps_all_ones, 1 }, { "amps_all_ones_watched", amps_all_ones_watched, 1 },
 	};
 	char name[64];
 	const char *colon;
