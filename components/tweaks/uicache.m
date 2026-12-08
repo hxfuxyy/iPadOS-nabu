@@ -527,8 +527,10 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 		}
 		NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
 		err = nil;
-		bundle = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
-		    [bndCls alloc], sel_registerName("initWithBundleURL:error:"), url, &err);
+		typedef id (*alloc_fn)(Class, SEL) __attribute__((ns_returns_retained));
+		typedef id (*init_url_fn)(__attribute__((ns_consumed)) id, SEL, id, NSError * __autoreleasing *) __attribute__((ns_returns_retained));
+		id rawAlloc = ((alloc_fn)objc_msgSend)(bndCls, sel_registerName("alloc"));
+		bundle = ((init_url_fn)objc_msgSend)(rawAlloc, sel_registerName("initWithBundleURL:error:"), url, &err);
 	}
 	if (!bundle) {
 		if (outErr) *outErr = err;
