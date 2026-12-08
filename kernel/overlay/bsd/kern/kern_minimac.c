@@ -160,7 +160,7 @@ miniamfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
  * this port: launchd is told EPERM and gives up, or tries again later at its own pace.
  */
 static char exec_deny[256];
-extern void IOLog(const char *format, ...) __printflike(1, 2);
+extern void loader_log_line(const char *line);
 
 static bool
 miniamfi_deny_crash_loop(struct vnode *vp, const char *name)
@@ -187,21 +187,22 @@ miniamfi_vnode_check_exec(__unused kauth_cred_t cred, struct vnode *vp, __unused
     __unused struct componentname *cnp, __unused u_int *csflags, __unused void *macpolicyattr,
     __unused size_t macpolicyattrlen)
 {
-	const char *name, *at;
+	const char *name, *at, *check = NULL;
 	size_t length;
-	bool denied;
 
 	if (vp == NULL || (name = vnode_getname(vp)) == NULL) {
 		return 0;
 	}
-	denied = miniamfi_deny_crash_loop(vp, name);
+	if (miniamfi_deny_crash_loop(vp, name)) {
+		check = "crash-loop list";
+	}
 	length = strlen(name);
-	for (at = exec_deny; !denied && *at != '\0';) {
+	for (at = exec_deny; check == NULL && *at != '\0';) {
 		const char *end = strchr(at, ',');
 		size_t n = end != NULL ? (size_t)(end - at) : strlen(at);
 
 		if (n == length && strncmp(at, name, n) == 0) {
-			denied = true;
+			check = "boot-arg exec_deny";
 			break;
 		}
 		at += n;
@@ -209,14 +210,16 @@ miniamfi_vnode_check_exec(__unused kauth_cred_t cred, struct vnode *vp, __unused
 			at++;
 		}
 	}
-	if (denied) {
+	if (check != NULL) {
 		static unsigned told;
-		if (told++ < 16) {
-			IOLog("minimac: exec_deny: %s not started\n", name);
+		if (told++ < 64) {
+			char line[160];
+			snprintf(line, sizeof(line), "minimac: AMFI vnode_check_exec refused %s (%s)\n", name, check);
+			loader_log_line(line);
 		}
 	}
 	vnode_putname(name);
-	return denied ? EPERM : 0;
+	return check != NULL ? EPERM : 0;
 }
 
 static const struct mac_policy_ops miniamfi_ops = {
