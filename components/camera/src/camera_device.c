@@ -108,7 +108,8 @@ static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera
  */
 enum {
 	MD_PORT, MD_PTS, MD_EXPOSURE, MD_AGC, MD_ISP_DGAIN, MD_SENSOR_DGAIN, MD_ISO_BASE, MD_FRAME_RATE, MD_LUX, MD_SNR,
-	MD_AF_STATUS, MD_FOCUSING, MD_AE_STABLE, MD_AE_LOCKED, MD_AWB_STABLE, MD_AWB_LOCKED, MD_AF_LOCKED, MD_ZOOM, MD_KEYS
+	MD_AF_STATUS, MD_FOCUSING, MD_AE_STABLE, MD_AE_LOCKED, MD_AWB_STABLE, MD_AWB_LOCKED, MD_AF_LOCKED, MD_ZOOM,
+	MD_FLASH_FIRED, MD_KEYS
 };
 static const char *const md_names[MD_KEYS] = {
 	"kFigCaptureStreamMetadata_PortType", "kFigCaptureSampleBufferAttachmentKey_OriginalPresentationTimeStamp",
@@ -117,7 +118,7 @@ static const char *const md_names[MD_KEYS] = {
 	"kFigCaptureStreamMetadata_LuxLevel", "kFigCaptureStreamMetadata_NormalizedSNR", "kFigCaptureStreamMetadata_AFStatus",
 	"kFigCaptureStreamMetadata_FocusingMethod", "kFigCaptureStreamMetadata_AEStable", "kFigCaptureStreamMetadata_AELocked",
 	"kFigCaptureStreamMetadata_AWBStable", "kFigCaptureStreamMetadata_AWBLocked", "kFigCaptureStreamMetadata_AFLocked",
-	"kFigCaptureStreamMetadata_ZoomFactor",
+	"kFigCaptureStreamMetadata_ZoomFactor", "kFigCaptureStreamMetadata_FlashFired",
 };
 static CFStringRef md_key[MD_KEYS];
 static CFStringRef md_attachment;       /* kFigCaptureSampleBufferAttachmentKey_MetadataDictionary */
@@ -330,8 +331,8 @@ enum { IPAD_VIDEO_FORMAT = 2 };
 #define NABU_PREVIEW_HEIGHT 1600
 #define NABU_VIDEO_WIDTH 1920
 #define NABU_VIDEO_HEIGHT 1080
-#define NABU_STILL_WIDTH 2080
-#define NABU_STILL_HEIGHT 1560
+#define NABU_STILL_WIDTH 4208
+#define NABU_STILL_HEIGHT 3120
 #define NABU_VCM_MAX    608
 #define PF_BGRA         0x42475241      /* 'BGRA' */
 
@@ -564,6 +565,8 @@ struct stream {
 	bool            worker_started;
 	int             torch;
 	float           torch_level;
+	int             flash_mode;
+	int             still_flash_mode;
 	uint64_t        frames, stills_given;
 };
 
@@ -706,7 +709,9 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 
 		value = CFArrayCreate(NULL, (const void **)&srgb, 1, &kCFTypeArrayCallBacks);
 		CFRelease(srgb);
-	} else if (key_is(key, "ColorSpace") || key_is(key, "DeviceOrientation") || key_is(key, "FlashMode")) {
+	} else if (key_is(key, "FlashMode")) {
+		value = number_i(__atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED));
+	} else if (key_is(key, "ColorSpace") || key_is(key, "DeviceOrientation")) {
 		value = number_i(0);
 	} else if (key_is(key, "HasAutoFocusPositionSensor") || key_is(key, "HighCurrentTorchEnabled") ||
 	    key_is(key, "DeferAdditionOfAttachments")) {
@@ -733,6 +738,29 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 }
 
 static void torch_set(struct stream *s, CFTypeRef value);
+static bool torch_write_raw(struct stream *s, uint32_t thousandths);
+
+static int
+still_flash_from_dict(CFTypeRef value, int fallback)
+{
+	if (value == NULL || CFGetTypeID(value) != CFDictionaryGetTypeID()) {
+		return fallback;
+	}
+	CFDictionaryRef d = (CFDictionaryRef)value;
+	CFTypeRef v = CFDictionaryGetValue(d, CFSTR("FlashMode"));
+	if (v != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
+		int64_t mode = fallback;
+
+		if (CFNumberGetValue(v, kCFNumberSInt64Type, &mode) && mode >= 0 && mode <= 2) {
+			return (int)mode;
+		}
+	}
+	v = CFDictionaryGetValue(d, CFSTR("UseFlash"));
+	if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID()) {
+		return CFBooleanGetValue(v) ? 1 : 0;
+	}
+	return fallback;
+}
 
 static double
 dict_number(CFDictionaryRef d, const char *name, double otherwise)
@@ -902,6 +930,20 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		pthread_mutex_unlock(&s->lock);
 		return 0;
 	}
+	if (key_is(key, "FlashMode")) {
+		int64_t mode = 0;
+
+		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
+			CFNumberGetValue(value, kCFNumberSInt64Type, &mode);
+		}
+		if (mode < 0 || mode > 2) {
+			mode = 0;
+		}
+		if (__atomic_exchange_n(&s->flash_mode, (int)mode, __ATOMIC_RELAXED) != (int)mode) {
+			say("stream: %s flash mode %lld", s->camera->name, (long long)mode);
+		}
+		return 0;
+	}
 	if (key_is(key, "StillImageCaptureNow")) {
 		/*
 		 * The shutter: the capture graph's still image coordinator asks for a photograph by writing
@@ -909,7 +951,10 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		 * it will know the frames again). One frame of the sensor goes to the StillImage output for
 		 * each ask.
 		 */
+		int mode = still_flash_from_dict(value, __atomic_load_n(&s->flash_mode, __ATOMIC_RELAXED));
+
 		pthread_mutex_lock(&s->lock);
+		s->still_flash_mode = mode;
 		s->stills_wanted++;
 		pthread_mutex_unlock(&s->lock);
 		say_once("stream: a photograph asked for", key, value);
@@ -971,26 +1016,38 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	return 0;
 }
 
+static bool
+torch_write_raw(struct stream *s, uint32_t thousandths)
+{
+	if (thousandths > 1000u) {
+		thousandths = 1000u;
+	}
+	if (s->torch < 0) {
+		s->torch = open("/dev/hakios-torch", O_WRONLY);
+	}
+	return s->torch >= 0 && write(s->torch, &thousandths, sizeof(thousandths)) == (ssize_t)sizeof(thousandths);
+}
+
 /* the flashlight: TorchLevel (0 to 1) as thousandths to the kernel's /dev/hakios-torch (torch=3) */
 static void
 torch_set(struct stream *s, CFTypeRef value)
 {
 	float level = 0;
 	uint32_t thousandths;
+	bool ok;
 
 	if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
 		CFNumberGetValue(value, kCFNumberFloatType, &level);
 	}
 	level = level < 0 ? 0 : level > 1 ? 1 : level;
 	thousandths = (uint32_t)(level * 1000 + 0.5f);
-	if (s->torch < 0) {
-		s->torch = open("/dev/hakios-torch", O_WRONLY);
-	}
-	if (s->torch < 0 || write(s->torch, &thousandths, sizeof(thousandths)) != (ssize_t)sizeof(thousandths)) {
-		s->torch_level = 0;
+	pthread_mutex_lock(&s->lock);
+	ok = torch_write_raw(s, thousandths);
+	s->torch_level = ok ? level : 0;
+	pthread_mutex_unlock(&s->lock);
+	if (!ok) {
 		say("the flashlight at %u of 1000 NOT TAKEN (no /dev/hakios-torch)", thousandths);
 	} else {
-		s->torch_level = level;
 		say("the flashlight at %u of 1000", thousandths);
 	}
 }
@@ -1248,7 +1305,8 @@ md_put(CFMutableDictionaryRef m, int key, CFTypeRef value)
 
 /* the frame's metadata, as H10ISP's stream gives them (see md_names) */
 static CFDictionaryRef
-frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port, bool focusing)
+frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port, bool focusing,
+    bool flash_fired)
 {
 	CFMutableDictionaryRef m;
 	double exposure = f->exposure_lines * (double)f->line_ns / 1e9, analog = f->gain_unity ? (double)f->gain / f->gain_unity : 1;
@@ -1286,6 +1344,10 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	 * and would make up the rest of what was asked for itself; without it, a zoomed preview stood still.
 	 */
 	md_put(m, MD_ZOOM, number_f(isp->zoom));
+	if (flash_fired) {
+		CFStringRef flash_key = md_key[MD_FLASH_FIRED] != NULL ? md_key[MD_FLASH_FIRED] : CFSTR("FlashFired");
+		CFDictionarySetValue(m, flash_key, kCFBooleanTrue);
+	}
 	return m;
 }
 
@@ -1777,14 +1839,16 @@ worker(void *context)
 	struct isp isp;
 	struct isp_stats st;
 	struct finish_scratch scratch = { 0 };
-	uint8_t *buffer = NULL;
-	size_t bytes = 0;
+	uint8_t *buffer = NULL, *full_buffer = NULL;
+	size_t bytes = 0, full_bytes = 0;
 	uint32_t tuned_for = ~0u;
 	uint64_t last_timestamp = 0;
 	CMTime last_rec_pts = kCMTimeInvalid;
 	bool switched = false, af_started = false;
-	unsigned ae_quiet = 0, af_frames = 0;
-	float lux = -1, cct = -1;
+	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
+	bool flash_active = false;
+	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0;
+	float lux = -1, cct = -1, flash_restore_level = 0;
 	struct af af = { .limit = s->nabu_rear ? NABU_VCM_MAX : AF_FAR };
 	int device = open(HAKIOS_CAMERA_DEVICE, O_RDWR), failures = 0;
 
@@ -1820,6 +1884,9 @@ worker(void *context)
 				continue;
 			}
 			bytes = sizeof(head) + (size_t)head.stride * head.height;
+			if (s->nabu_rear) {
+				full_bytes = sizeof(head) + (size_t)((NABU_STILL_WIDTH * 10 / 8 + 15) & ~15u) * NABU_STILL_HEIGHT;
+			}
 			buffer = malloc(bytes);
 			if (buffer == NULL) {
 				say("no memory for the %s RAW frame", s->camera->name);
@@ -1828,7 +1895,9 @@ worker(void *context)
 			say("%s: RAW10 %ux%u stride=%u buffers=1 bytes=%zu", s->camera->name, head.width, head.height, head.stride, bytes);
 			continue;
 		}
-		n = read(device, buffer, bytes);
+		uint8_t *read_buf = still_requested && full_buffer != NULL ? full_buffer : buffer;
+		size_t read_bytes = still_requested && full_buffer != NULL ? full_bytes : bytes;
+		n = read(device, read_buf, read_bytes);
 		if (n < (ssize_t)sizeof(head)) {
 			if (n < 0 && errno == EIO) {
 				say("the kernel's camera has had a fault: no more frames");
@@ -1838,7 +1907,7 @@ worker(void *context)
 			continue;
 		}
 
-		const struct hakios_camera_frame *f = (const void *)buffer;
+		const struct hakios_camera_frame *f = (const void *)read_buf;
 		if (f->header_bytes != sizeof(head) || (uint64_t)f->stride * f->height != (size_t)n - sizeof(head) ||
 		    f->sensor != sensor_of(s->camera, f)) {
 			failures++;
@@ -1850,7 +1919,8 @@ worker(void *context)
 		}
 		last_timestamp = f->time;
 		CMTime pts = CMClockMakeHostTimeFromSystemUnits(f->time);
-		const uint8_t *raw = buffer + f->header_bytes;
+		const uint8_t *raw = read_buf + f->header_bytes;
+		const bool full = s->nabu_rear && f->width == NABU_STILL_WIDTH && f->height == NABU_STILL_HEIGHT;
 		struct hakios_camera_command c;
 
 		if (f->sensor != tuned_for) {
@@ -1868,39 +1938,42 @@ worker(void *context)
 		isp_tune(&isp, lux, cct);
 		isp.zoom = s->zoom;
 		isp.turned = f->upside_down;
-		if (af_searching(&af)) {
-			ae_quiet = 0;
-		} else if (isp_ae(&isp, f, &st, &c)) {
-			ae_quiet = 0;
-			(void)write(device, &c, sizeof(c));
-		} else if (isp.asked && (f->exposure_lines != isp.asked_lines || f->gain != isp.asked_gain)) {
-			ae_quiet = 0;
-		} else {
-			ae_quiet++;
-		}
-		float window[4];
+		if (!full) {
+			if (af_searching(&af)) {
+				ae_quiet = 0;
+			} else if (isp_ae(&isp, f, &st, &c)) {
+				ae_quiet = 0;
+				(void)write(device, &c, sizeof(c));
+			} else if (isp.asked && (f->exposure_lines != isp.asked_lines || f->gain != isp.asked_gain)) {
+				ae_quiet = 0;
+			} else {
+				ae_quiet++;
+			}
+			float window[4];
 
-		pthread_mutex_lock(&s->lock);
-		bool locked = s->af_locked;
-		bool asked = s->af_now;
-		if (f->focus != HAKIOS_CAMERA_NO_FOCUS) {
-			s->af_now = false;
+			pthread_mutex_lock(&s->lock);
+			bool locked = s->af_locked;
+			bool asked = s->af_now;
+			if (f->focus != HAKIOS_CAMERA_NO_FOCUS) {
+				s->af_now = false;
+			}
+			memcpy(window, s->af_window, sizeof(window));
+			pthread_mutex_unlock(&s->lock);
+			af_frames++;
+			if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked &&
+			    (asked || (s->nabu_rear && !af_started && (ae_quiet >= 4 || af_frames >= 60)))) {
+				af = (struct af){ .limit = af.limit, .at = f->focus, .target = f->focus,
+				    .state = AF_STEADY, .now = true, .sweep = true };
+				af_started = true;
+			}
+			af_frame(device, &af, f, raw, window, locked, s->nabu_rear);
 		}
-		memcpy(window, s->af_window, sizeof(window));
-		pthread_mutex_unlock(&s->lock);
-		af_frames++;
-		if (f->focus != HAKIOS_CAMERA_NO_FOCUS && !locked &&
-		    (asked || (s->nabu_rear && !af_started && (ae_quiet >= 4 || af_frames >= 60)))) {
-			af = (struct af){ .limit = af.limit, .at = f->focus, .target = f->focus,
-			    .state = AF_STEADY, .now = true, .sweep = true };
-			af_started = true;
-		}
-		af_frame(device, &af, f, raw, window, locked, s->nabu_rear);
 		s->frames++;
 
-		bool focusing = s->nabu_rear && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
+		bool focusing = s->nabu_rear && !full && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
+		bool flash_fired = flash_active && flash_skip == 0 && (full || !still_requested);
 		void *pool = objc_autoreleasePoolPush();
-		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing);
+		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing, flash_fired);
 
 		/*
 		 * Only once the graph has started the stream. Its PixelBufferHandler blocks hand the buffer
@@ -1918,6 +1991,15 @@ worker(void *context)
 			pthread_mutex_unlock(&s->metadata_lock);
 		}
 		pthread_mutex_lock(&s->lock);
+		if (!s->graph_running || s->stills_wanted == 0) {
+			if (flash_active) {
+				(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
+				flash_active = false;
+				flash_skip = 0;
+			}
+			shutter_wait = 0;
+			still_requested = still_fallback = false;
+		}
 		bool recording = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
 		bool video_mode = recording;
 #if defined(HAKIOS_CAMERA_IPAD9)
@@ -1940,20 +2022,83 @@ worker(void *context)
 				continue;
 			}
 			if (!still) {
-				if (!skip_moving && deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch)) {
+				if (!full && !skip_moving && deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch)) {
 					delivered_moving = true;
 				}
 				continue;
 			}
-			if (s->stills_wanted != 0 && deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
+			if (s->stills_wanted == 0) {
+				continue;
+			}
+			if (flash_active && flash_skip > 0) {
+				flash_skip--;
+				continue;
+			}
+			if (!flash_active && !still_requested && !still_fallback) {
+				int fmode = s->still_flash_mode;
+				bool want_flash = !s->camera->front && (fmode == 1 || (fmode == 2 && lux >= 290.0f));
+
+				if (want_flash) {
+					flash_restore_level = s->torch_level;
+					if (torch_write_raw(s, 1000u)) {
+						flash_active = true;
+						flash_skip = 3;
+						say("%s: photo flash on (mode %d, lux %.0f)", s->camera->name, fmode, lux);
+						continue;
+					}
+				}
+			}
+			if (still_requested) {
+				still_requested = false;
+				still_fallback = true;
+				if (!full) {
+					say("full-resolution still unavailable, using binned RAW");
+				}
+			} else if (!full && full_available && !still_fallback && !video_mode) {
+				if (f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH && ++shutter_wait < 90) {
+					continue;
+				}
+				if (full_buffer == NULL && full_bytes > 0) {
+					full_buffer = malloc(full_bytes);
+				}
+				if (full_buffer != NULL) {
+					c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = f->sensor, .b = 1 };
+					if (write(device, &c, sizeof(c)) == sizeof(c)) {
+						still_requested = true;
+						continue;
+					}
+					if (errno == EAGAIN || errno == EBUSY) {
+						continue;
+					}
+					int err = errno;
+					full_available = false;
+					say("full-resolution still unavailable (%s), using binned RAW", strerror(err));
+				} else {
+					full_available = false;
+					say("full-resolution still unavailable (no memory), using binned RAW");
+				}
+			}
+			if (deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
+				shutter_wait = 0;
+				still_fallback = false;
 				s->stills_wanted--;
-				say("the photograph is given (%llu so far)", (unsigned long long)++s->stills_given);
+				say("the photograph is given (%llu so far%s)", (unsigned long long)++s->stills_given,
+				    flash_active ? ", flash fired" : "");
+				if (flash_active) {
+					(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
+					flash_active = false;
+					flash_skip = 0;
+				}
 			}
 		}
 		if (recording && delivered_moving) {
 			last_rec_pts = pts;
 		}
 		pthread_mutex_unlock(&s->lock);
+		if (!still_requested && full_buffer != NULL) {
+			free(full_buffer);
+			full_buffer = NULL;
+		}
 		if (metadata != NULL) {
 			CFRelease(metadata);
 		}
@@ -1965,6 +2110,12 @@ worker(void *context)
 			    isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct, st.mean[0], st.mean[1], st.mean[2]);
 		}
 	}
+	if (flash_active) {
+		pthread_mutex_lock(&s->lock);
+		(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
+		pthread_mutex_unlock(&s->lock);
+	}
+	free(full_buffer);
 	free(buffer);
 	free(scratch.copy);
 	isp_release_tuning(&isp);
