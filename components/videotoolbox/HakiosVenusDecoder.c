@@ -548,39 +548,37 @@ venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms,
 	dq.output_addr = (uint64_t)(uintptr_t)dec->out_buf;
 	dq.output_capacity = (uint32_t)dec->out_cap;
 	dq.timeout_ms = timeout_ms;
-	if (venus_ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
-		if (errno == ENOSPC && dq.output_bytes > dec->out_cap && dq.output_bytes <= VENUS_MAX_FRAME_BYTES) {
-			uint8_t *grown = realloc(dec->out_buf, dq.output_bytes);
-			if (!grown) {
-				venus_vt_close_session(dec);
-				venus_vt_pending_drain(dec, kVTAllocationFailedErr, 0);
-				return kVTAllocationFailedErr;
-			}
-			dec->out_buf = grown;
-			dec->out_cap = dq.output_bytes;
-			dq.output_addr = (uint64_t)(uintptr_t)dec->out_buf;
-			dq.output_capacity = (uint32_t)dec->out_cap;
-			if (venus_ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
-				if (errno == EAGAIN) {
-					if (timed_out) {
-						*timed_out = true;
-					}
-					return noErr;
+	for (unsigned attempt = 0;; attempt++) {
+		if (venus_ioctl(dec->fd, VENUS_IOC_DEQUEUE, &dq) < 0) {
+			if (errno == EAGAIN) {
+				if (timed_out) {
+					*timed_out = true;
 				}
-				venus_vt_close_session(dec);
-				venus_vt_pending_drain(dec, kVTVideoDecoderMalfunctionErr, 0);
-				return kVTVideoDecoderMalfunctionErr;
+				return noErr;
 			}
-		} else if (errno == EAGAIN) {
-			if (timed_out) {
-				*timed_out = true;
-			}
-			return noErr;
-		} else {
 			venus_vt_close_session(dec);
 			venus_vt_pending_drain(dec, kVTVideoDecoderMalfunctionErr, 0);
 			return kVTVideoDecoderMalfunctionErr;
 		}
+		if (!(dq.flags & VENUS_FRAME_FLAG_RESIZE)) {
+			break;
+		}
+		if (attempt || dq.output_bytes <= dec->out_cap || dq.output_bytes > VENUS_MAX_FRAME_BYTES) {
+			venus_vt_close_session(dec);
+			venus_vt_pending_drain(dec, kVTVideoDecoderMalfunctionErr, 0);
+			return kVTVideoDecoderMalfunctionErr;
+		}
+		uint8_t *grown = realloc(dec->out_buf, dq.output_bytes);
+		if (!grown) {
+			venus_vt_close_session(dec);
+			venus_vt_pending_drain(dec, kVTAllocationFailedErr, 0);
+			return kVTAllocationFailedErr;
+		}
+		dec->out_buf = grown;
+		dec->out_cap = dq.output_bytes;
+		dq.output_addr = (uint64_t)(uintptr_t)dec->out_buf;
+		dq.output_capacity = (uint32_t)dec->out_cap;
+		dq.timeout_ms = 0;
 	}
 	if ((dq.flags & VENUS_FRAME_FLAG_EOS) && got_eos) {
 		*got_eos = true;

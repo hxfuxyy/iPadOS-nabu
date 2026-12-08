@@ -24,6 +24,7 @@ enum {
 	VENUS_FRAME_FLAG_KEYFRAME = 1u << 2,
 	VENUS_FRAME_FLAG_CORRUPT = 1u << 3,
 	VENUS_FRAME_FLAG_DROP = 1u << 4,
+	VENUS_FRAME_FLAG_RESIZE = 1u << 5,
 };
 
 struct venus_session_params {

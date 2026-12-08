@@ -260,6 +260,10 @@ test_streaming_pts_tags_and_resize(void)
 
 	unsigned out2_idx = plan_720p.counts[VENUS_BUFFER_INPUT] + plan_720p.counts[VENUS_BUFFER_OUTPUT];
 	uint32_t frame_bytes = venus_nv12_frame_bytes(1280, 720);
+	assert(frame_bytes < plan_720p.buffer[out2_idx].size);
+	unsigned out2_1080p = plan_1080p.counts[VENUS_BUFFER_INPUT] + plan_1080p.counts[VENUS_BUFFER_OUTPUT];
+	assert(plan_1080p.buffer[out2_1080p].type == VENUS_BUFFER_OUTPUT2);
+	assert(venus_nv12_frame_bytes(1920, 1080) < plan_1080p.buffer[out2_1080p].size);
 	uint32_t fbd[] = {
 		100, 0x221008, 7, 1, 0, 0, 5, 0x12345678u, 0, 0, 0, 0,
 		plan_720p.buffer[out2_idx].size, frame_bytes, 0, 1280, 720, 0, 0,
@@ -289,6 +293,8 @@ test_streaming_pts_tags_and_resize(void)
 	assert(venus_fill_done_ex(dpb_fbd, 25, &plan_720p, 1280, 720, &info) == 0);
 	assert(!info.is_output2);
 
+	assert((VENUS_FRAME_FLAG_RESIZE & (VENUS_FRAME_FLAG_EOS | VENUS_FRAME_FLAG_CONFIG |
+	    VENUS_FRAME_FLAG_KEYFRAME | VENUS_FRAME_FLAG_CORRUPT | VENUS_FRAME_FLAG_DROP)) == 0);
 	assert(VENUS_IOC_CREATE_SESSION != 0 && VENUS_IOC_DECODE != 0 &&
 	    VENUS_IOC_DEQUEUE != 0 && VENUS_IOC_FLUSH != 0 && VENUS_IOC_DRAIN != 0);
 }

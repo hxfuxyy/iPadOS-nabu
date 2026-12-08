@@ -2010,13 +2010,18 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	uint32_t buf_h = s->height > info->height ? s->height : info->height;
 	uint32_t stride = venus_nv12_stride(buf_w);
 	uint32_t scanlines = venus_nv12_scanlines(buf_h);
-	if (info->filled > req->output_capacity) {
-		req->output_bytes = info->filled;
+	uint32_t bytes = venus_nv12_frame_bytes(buf_w, buf_h);
+	if (bytes > info->filled) {
+		bytes = info->filled;
+	}
+	if (bytes > req->output_capacity) {
+		req->output_bytes = bytes;
 		req->width = info->width;
 		req->height = info->height;
 		req->stride = stride;
 		req->scanlines = scanlines;
-		return ENOSPC;
+		req->flags = VENUS_FRAME_FLAG_RESIZE;
+		return 0;
 	}
 	if (!req->output_addr) {
 		return EINVAL;
@@ -2026,17 +2031,17 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 		return EIO;
 	}
 	uint64_t off = (uint64_t)(b->iova - VENUS_PAYLOAD_IOVA) + info->offset;
-	if (off > venus_hw.payload_bytes || info->filled > venus_hw.payload_bytes - off) {
+	if (off > venus_hw.payload_bytes || bytes > venus_hw.payload_bytes - off) {
 		s->faulted = true;
 		return EIO;
 	}
 	vm_offset_t src = venus_hw.payload + (vm_offset_t)off;
-	hakios_cache_invalidate(src, src + info->filled);
-	int err = copyout((const void *)src, (user_addr_t)req->output_addr, info->filled);
+	hakios_cache_invalidate(src, src + bytes);
+	int err = copyout((const void *)src, (user_addr_t)req->output_addr, bytes);
 	if (err) {
 		return err;
 	}
-	req->output_bytes = info->filled;
+	req->output_bytes = bytes;
 	req->pts = (int64_t)info->pts;
 	req->width = info->width;
 	req->height = info->height;
