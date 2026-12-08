@@ -747,15 +747,22 @@ still_flash_from_dict(CFTypeRef value, int fallback)
 		return fallback;
 	}
 	CFDictionaryRef d = (CFDictionaryRef)value;
-	CFTypeRef v = CFDictionaryGetValue(d, CFSTR("FlashMode"));
-	if (v != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
-		int64_t mode = fallback;
+	static const CFStringRef mode_keys[] = {
+		CFSTR("FlashMode"),
+		CFSTR("StillImageFlashMode"),
+		CFSTR("CaptureRequestFlashMode"),
+	};
+	for (unsigned i = 0; i < sizeof(mode_keys) / sizeof(mode_keys[0]); i++) {
+		CFTypeRef v = CFDictionaryGetValue(d, mode_keys[i]);
+		if (v != NULL && CFGetTypeID(v) == CFNumberGetTypeID()) {
+			int64_t mode = fallback;
 
-		if (CFNumberGetValue(v, kCFNumberSInt64Type, &mode) && mode >= 0 && mode <= 2) {
-			return (int)mode;
+			if (CFNumberGetValue(v, kCFNumberSInt64Type, &mode) && mode >= 0 && mode <= 2) {
+				return (int)mode;
+			}
 		}
 	}
-	v = CFDictionaryGetValue(d, CFSTR("UseFlash"));
+	CFTypeRef v = CFDictionaryGetValue(d, CFSTR("UseFlash"));
 	if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID()) {
 		return CFBooleanGetValue(v) ? 1 : 0;
 	}
