@@ -397,8 +397,12 @@ static void openUp(NSString *dir, NSString *app, NSString *exe)
 }
 static int install(NSString *ipa)
 {
-    char temp[] = "/var/tmp/trollinstall.XXXXXX";
-    if (!mkdtemp(temp)) return 1;
+    char temp[] = "/var/containers/Bundle/trollinstall.XXXXXX";
+    [fm createDirectoryAtPath:@"/var/containers/Bundle" withIntermediateDirectories:YES attributes:nil error:nil];
+    if (!mkdtemp(temp)) {
+        say("trollinstall: mkdtemp %s failed (errno %d)\n", temp, errno);
+        return 1;
+    }
     NSString *stage = @(temp); int result = 1;
     @try {
         if (!unpack(ipa, stage)) { NSLog(@"trollinstall: invalid or unsafe IPA"); return 1; }
