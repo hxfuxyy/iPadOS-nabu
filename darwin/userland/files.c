@@ -1,4 +1,5 @@
 #include <CoreFoundation/CoreFoundation.h>
+#include <dirent.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -972,6 +973,7 @@ dl_import_to_directory(id self, id src_wrapper, const char *dest_dir, void (^com
 		CFRelease(dest_url);
 		goto done;
 	}
+	log_msg("hakios-files: downloads imported %s -> %s\n", src_path, dest_path);
 	wrapper = dl_wrap_url(self, (id)dest_url, &err);
 	CFRelease(dest_url);
 
@@ -986,24 +988,82 @@ done:
 }
 
 static void
+resolve_downloads_dir(char *out, size_t out_size, bool sub_downloads)
+{
+	const char *base = "/private/var/mobile/Documents";
+	char found[1024];
+
+	if (!var_on_ramfs) {
+		Class fm_cls = objc_getClass("NSFileManager");
+		id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
+		if (fm != nil) {
+			id grp_url = ((id (*)(id, SEL, id))objc_msgSend)(
+			    fm, sel_registerName("containerURLForSecurityApplicationGroupIdentifier:"),
+			    (id)CFSTR("group.com.apple.FileProvider.LocalStorage"));
+			if (grp_url != nil && url_to_path(grp_url, found, sizeof(found))) {
+				char fp[1024];
+				struct stat st;
+				if (snprintf(fp, sizeof(fp), "%s/File Provider Storage", found) < (int)sizeof(fp) &&
+				    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode)) {
+					strlcpy(found, fp, sizeof(found));
+					base = found;
+				}
+			}
+		}
+		if (base != found) {
+			DIR *d = opendir("/private/var/mobile/Containers/Shared/AppGroup");
+			if (d != NULL) {
+				struct dirent *ent;
+				while ((ent = readdir(d)) != NULL) {
+					if (ent->d_name[0] == '.') {
+						continue;
+					}
+					char fp[1024];
+					struct stat st;
+					if (snprintf(fp, sizeof(fp), "/private/var/mobile/Containers/Shared/AppGroup/%s/File Provider Storage",
+					    ent->d_name) < (int)sizeof(fp) &&
+					    lstat(fp, &st) == 0 && S_ISDIR(st.st_mode)) {
+						strlcpy(found, fp, sizeof(found));
+						base = found;
+						break;
+					}
+				}
+				closedir(d);
+			}
+		}
+	}
+	if (sub_downloads) {
+		snprintf(out, out_size, "%s/Downloads", base);
+	} else {
+		strlcpy(out, base, out_size);
+	}
+}
+
+static void
 dl_import_placeholder(id self, SEL selector, id placeholder_wrapper, void (^completion)(id, id))
 {
+	char dir[1024];
 	(void)selector;
-	dl_import_to_directory(self, placeholder_wrapper, "/private/var/mobile/Documents/Downloads", completion);
+	resolve_downloads_dir(dir, sizeof(dir), true);
+	dl_import_to_directory(self, placeholder_wrapper, dir, completion);
 }
 
 static void
 dl_import_to_downloads(id self, SEL selector, id src_wrapper, void (^completion)(id, id))
 {
+	char dir[1024];
 	(void)selector;
-	dl_import_to_directory(self, src_wrapper, "/private/var/mobile/Documents/Downloads", completion);
+	resolve_downloads_dir(dir, sizeof(dir), true);
+	dl_import_to_directory(self, src_wrapper, dir, completion);
 }
 
 static void
 dl_import_to_documents(id self, SEL selector, id src_wrapper, void (^completion)(id, id))
 {
+	char dir[1024];
 	(void)selector;
-	dl_import_to_directory(self, src_wrapper, "/private/var/mobile/Documents", completion);
+	resolve_downloads_dir(dir, sizeof(dir), false);
+	dl_import_to_directory(self, src_wrapper, dir, completion);
 }
 
 static void
@@ -1051,7 +1111,7 @@ dl_replace_placeholder(id self, SEL selector, id placeholder_wrapper, id final_w
 		memcpy(dest_dir, placeholder_path, dlen);
 		dest_dir[dlen] = '\0';
 	} else {
-		strlcpy(dest_dir, "/private/var/mobile/Documents/Downloads", sizeof(dest_dir));
+		resolve_downloads_dir(dest_dir, sizeof(dest_dir), true);
 	}
 	if (!ensure_local_downloads_dirs(dest_dir)) {
 		err = make_downloads_error(self, -1000, CFSTR("Downloads directory unavailable"));
