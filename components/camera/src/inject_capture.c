@@ -621,6 +621,12 @@ rear_flash_on(void)
 		original_ext_attrs_init = (attrs_init_fn)was;
 		replaced++;
 	}
+	if (replace("FigCaptureThermalMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
+		replaced++;
+	}
+	if (replace("FigCapturePowerMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
+		replaced++;
+	}
 	return replaced;
 }
 
