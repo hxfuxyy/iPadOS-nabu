@@ -787,6 +787,7 @@ static bool nabu_torch_flash_found, nabu_torch_flash_writable, nabu_torch_alarm_
 static bool nabu_torch_dev_made;
 static volatile uint32_t nabu_torch_wanted;
 static volatile uint32_t nabu_torch_shown;
+static LCK_MTX_DECLARE(nabu_torch_lock, &darwin_lck_grp);
 
 static bool
 nabu_torch_spmi_read_ch(uint16_t channel, uint8_t reg, uint8_t *value)
@@ -884,7 +885,10 @@ nabu_torch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if ((error = uiomove((caddr_t)&value, sizeof(value), uio)) != 0) {
 			return error;
 		}
+		lck_mtx_lock(&nabu_torch_lock);
 		nabu_torch_wanted = value > 1000u ? 1000u : value;
+		lck_mtx_unlock(&nabu_torch_lock);
+		wakeup((void *)(uintptr_t)&nabu_torch_wanted);
 	}
 	return 0;
 }
@@ -953,8 +957,12 @@ nabu_torch_thread(__unused void *parameter, __unused wait_result_t result)
 	    NABU_TORCH_MAX_MA, NABU_TORCH_MAX_MS / 1000u);
 	while (!leaving && !nabu_torch.broken) {
 		uint32_t prev = nabu_torch.applied_permille;
+		uint32_t want;
 
-		if (!nabu_torch_step(&nabu_torch, nabu_torch_wanted, nabu_torch_now_ms())) {
+		lck_mtx_lock(&nabu_torch_lock);
+		want = nabu_torch_wanted;
+		lck_mtx_unlock(&nabu_torch_lock);
+		if (!nabu_torch_step(&nabu_torch, want, nabu_torch_now_ms())) {
 			say("torch: stopped due to %s\n", nabu_torch.fault_reason ? nabu_torch.fault_reason : "hardware fault");
 			break;
 		}
@@ -963,7 +971,12 @@ nabu_torch_thread(__unused void *parameter, __unused wait_result_t result)
 			say("torch: level %u/1000%s\n", nabu_torch.applied_permille,
 			    nabu_torch.waiting_for_off ? " (safety timeout)" : "");
 		}
-		wait_ms(20);
+		lck_mtx_lock(&nabu_torch_lock);
+		if (!leaving && nabu_torch_wanted == want) {
+			struct timespec ts = { 0, 20 * NSEC_PER_MSEC };
+			(void)msleep((void *)(uintptr_t)&nabu_torch_wanted, &nabu_torch_lock, PZERO, "nabu-torch", &ts);
+		}
+		lck_mtx_unlock(&nabu_torch_lock);
 	}
 	if (nabu_torch.lit) {
 		(void)nabu_torch_dark(&nabu_torch, true);
@@ -1031,7 +1044,8 @@ nabu_camera_init(void)
 	nabu_camera = true;
 	nabu_camera_mode = enabled;
 	if (enabled == 3) {
-		if (!nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
+		if (!nabu_dma_alloc(NABU_FULL_FRAME_BYTES) &&
+		    !nabu_dma_alloc(2u * (uint32_t)round_page(NABU_REAR_FRAME_BYTES)) &&
 		    !nabu_dma_alloc(NABU_REAR_FRAME_BYTES)) {
 			nabu_camera = false;
 			return;

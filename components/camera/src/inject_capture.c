@@ -547,6 +547,63 @@ features_off(void)
 	return replaced;
 }
 
+static bool
+source_is_rear(id self)
+{
+	Class cls = object_getClass(self);
+	SEL pos_sel = sel_registerName("position");
+	Method pos_m = cls != NULL ? class_getInstanceMethod(cls, pos_sel) : NULL;
+
+	if (types_are(pos_m, "i@:")) {
+		return ((int (*)(id, SEL))objc_msgSend)(self, pos_sel) == 1;
+	}
+	if (types_are(pos_m, "q@:")) {
+		return ((long (*)(id, SEL))objc_msgSend)(self, pos_sel) == 1;
+	}
+	SEL port_sel = sel_registerName("portType");
+	Method port_m = cls != NULL ? class_getInstanceMethod(cls, port_sel) : NULL;
+
+	if (types_are(port_m, "@@:")) {
+		id port = ((id (*)(id, SEL))objc_msgSend)(self, port_sel);
+		if (port != nil && CFGetTypeID((CFTypeRef)port) == CFStringGetTypeID()) {
+			return CFStringFind((CFStringRef)port, CFSTR("Back"), 0).location != kCFNotFound;
+		}
+	}
+	return false;
+}
+
+static BOOL
+rear_flash_available(id self, __unused SEL selector)
+{
+	return source_is_rear(self) ? YES : NO;
+}
+
+static unsigned
+rear_flash_on(void)
+{
+	static const char *const selectors[] = {
+		"hasFlash", "hasTorch", "flashSupported", "torchSupported",
+		"isFlashSupported", "isTorchSupported", "isFlashAvailable", "isTorchAvailable",
+	};
+	Class cls = objc_getClass("FigCaptureSourceAttributes");
+	unsigned count = 0, replaced = 0;
+	Method *methods = cls != NULL ? class_copyMethodList(cls, &count) : NULL;
+
+	for (unsigned i = 0; i < count; i++) {
+		const char *name = sel_getName(method_getName(methods[i]));
+
+		for (size_t k = 0; k < sizeof(selectors) / sizeof(selectors[0]); k++) {
+			if (strcmp(name, selectors[k]) == 0 && types_are(methods[i], "B@:")) {
+				method_setImplementation(methods[i], (IMP)rear_flash_available);
+				replaced++;
+				break;
+			}
+		}
+	}
+	free(methods);
+	return replaced;
+}
+
 /* The portrait filters' prewarming: nobody takes a portrait here */
 static void
 no_prewarm(__unused id self, __unused SEL selector, __unused unsigned version, __unused BOOL styles)
@@ -731,6 +788,9 @@ camera_init(void)
 #endif
 	replace("BWGNRNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
 	say("hakios: cameracaptured: %u preview effects turned off\n", features_off());
+	if (torch >= 0) {
+		say("hakios: cameracaptured: %u rear flash attributes enabled\n", rear_flash_on());
+	}
 	passed_by("BWVideoDefringingNode");
 	/*
 	 * The preview stitcher joins the wide camera's preview with the ultra wide's (the frame's outside); there is
