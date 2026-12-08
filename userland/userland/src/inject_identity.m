@@ -5,9 +5,11 @@
 #include <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 extern NSString *DeviceName(void);
 extern CFTypeRef MGCopyAnswer(CFStringRef key, CFDictionaryRef options);
+extern Boolean MGGetBoolAnswer(CFStringRef key);
 extern void hakios_storage_init(void);
 extern CFTypeRef hakios_copy_storage_answer(CFStringRef key) CF_RETURNS_RETAINED;
 
@@ -155,9 +157,26 @@ is_about_settings(const void *caller)
 	return NO;
 }
 
+static BOOL
+is_rear_flash_key(CFStringRef key)
+{
+	return CFEqual(key, CFSTR("RearFacingCameraFlashCapability")) ||
+	    CFEqual(key, CFSTR("camera-flash")) ||
+	    CFEqual(key, CFSTR("rear-facing-camera-flash"));
+}
+
+static BOOL
+has_hakios_torch(void)
+{
+	return access("/dev/hakios-torch", F_OK) == 0;
+}
+
 static CFTypeRef
 display_answer(CFStringRef key, CFDictionaryRef options)
 {
+	if (key && is_rear_flash_key(key) && has_hakios_torch()) {
+		return CFRetain(kCFBooleanTrue);
+	}
 	if (!is_nabu || !key) {
 		return MGCopyAnswer(key, options);
 	}
@@ -190,10 +209,20 @@ display_answer(CFStringRef key, CFDictionaryRef options)
 	return answer;
 }
 
+static Boolean
+display_bool_answer(CFStringRef key)
+{
+	if (key && is_rear_flash_key(key) && has_hakios_torch()) {
+		return true;
+	}
+	return MGGetBoolAnswer(key);
+}
+
 __attribute__((used, section("__DATA,__interpose")))
 static const struct {
 	const void *replacement, *original;
 } interposed[] = {
 	{ (const void *)display_device_name, (const void *)DeviceName },
 	{ (const void *)display_answer, (const void *)MGCopyAnswer },
+	{ (const void *)display_bool_answer, (const void *)MGGetBoolAnswer },
 };

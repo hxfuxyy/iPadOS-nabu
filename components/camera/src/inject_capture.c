@@ -578,6 +578,40 @@ rear_flash_available(id self, __unused SEL selector)
 	return source_is_rear(self) ? YES : NO;
 }
 
+typedef id (*attrs_init_fn)(id, SEL, id);
+static attrs_init_fn original_ext_attrs_init;
+
+static bool
+dict_is_rear_camera(CFDictionaryRef dict)
+{
+	CFTypeRef pos = CFDictionaryGetValue(dict, CFSTR("Position"));
+	int value = 0;
+
+	if (pos != NULL && CFGetTypeID(pos) == CFNumberGetTypeID() &&
+	    CFNumberGetValue((CFNumberRef)pos, kCFNumberIntType, &value)) {
+		return value == 1;
+	}
+	return false;
+}
+
+static id
+ext_attrs_init(id self, SEL selector, id dict)
+{
+	if (torch >= 0 && dict != nil && CFGetTypeID((CFTypeRef)dict) == CFDictionaryGetTypeID() &&
+	    dict_is_rear_camera((CFDictionaryRef)dict)) {
+		CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)dict);
+
+		if (fixed != NULL) {
+			CFDictionarySetValue(fixed, CFSTR("Flash"), kCFBooleanTrue);
+			CFDictionarySetValue(fixed, CFSTR("Torch"), kCFBooleanTrue);
+			id result = original_ext_attrs_init(self, selector, (id)fixed);
+			CFRelease(fixed);
+			return result;
+		}
+	}
+	return original_ext_attrs_init(self, selector, dict);
+}
+
 static unsigned
 rear_flash_on(void)
 {
@@ -588,6 +622,7 @@ rear_flash_on(void)
 	Class cls = objc_getClass("FigCaptureSourceAttributes");
 	unsigned count = 0, replaced = 0;
 	Method *methods = cls != NULL ? class_copyMethodList(cls, &count) : NULL;
+	IMP was;
 
 	for (unsigned i = 0; i < count; i++) {
 		const char *name = sel_getName(method_getName(methods[i]));
@@ -601,6 +636,11 @@ rear_flash_on(void)
 		}
 	}
 	free(methods);
+	if (replace("FigCaptureSourceExtendedAttributes", "initWithAttributesDictionary:", "@@:@",
+	    (IMP)ext_attrs_init, &was)) {
+		original_ext_attrs_init = (attrs_init_fn)was;
+		replaced++;
+	}
 	return replaced;
 }
 
