@@ -211,6 +211,12 @@ max_torch_level(__unused id self, __unused SEL selector)
 	return 1.0f;
 }
 
+static int
+zero_thermal_level(__unused id self, __unused SEL selector)
+{
+	return 0;
+}
+
 static bool
 replace(const char *class_name, const char *selector, const char *types, IMP with, IMP *original)
 {
@@ -249,6 +255,8 @@ flashlight_init(void)
 	replace("FigFlashlightLocal", "isAvailable", "B@:", (IMP)is_available, NULL);
 	replace("FigFlashlightLocal", "isOverheated", "B@:", (IMP)is_overheated, NULL);
 	replace("FigCaptureThermalMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL);
+	replace("FigCaptureThermalMonitor", "thermalLevel", "i@:", (IMP)zero_thermal_level, NULL);
+	replace("FigCaptureThermalMonitor", "systemThermalLevel", "i@:", (IMP)zero_thermal_level, NULL);
 	say("hakios: cameracaptured: the flashlight is the kernel's (/dev/hakios-torch)\n");
 }
 
@@ -642,6 +650,12 @@ rear_flash_on(void)
 		replaced++;
 	}
 	if (replace("FigCaptureThermalMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
+		replaced++;
+	}
+	if (replace("FigCaptureThermalMonitor", "thermalLevel", "i@:", (IMP)zero_thermal_level, NULL)) {
+		replaced++;
+	}
+	if (replace("FigCaptureThermalMonitor", "systemThermalLevel", "i@:", (IMP)zero_thermal_level, NULL)) {
 		replaced++;
 	}
 	if (replace("FigCapturePowerMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL)) {
