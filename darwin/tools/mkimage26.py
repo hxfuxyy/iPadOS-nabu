@@ -456,6 +456,12 @@ def trollstore_app():
         os.chmod(path, 0o755)
     os.chmod(app + '/trollstorehelper', 0o4755)
     os.chmod(app + '/persona.dylib', 0o755)
+    ldid_link = app + '/ldid'
+    if os.path.lexists(ldid_link):
+        os.unlink(ldid_link)
+    os.symlink('/var/jb/usr/bin/ldid', ldid_link)
+    with open(app + '/ldid.version', 'w') as f:
+        f.write('2.1.5-procursus7\n')
     print('mkimage26: TrollStore UI + set-ID HakiOS IPA installer in /Applications/TrollStore.app')
 
 def modem_firmware():
