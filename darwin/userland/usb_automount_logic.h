@@ -88,4 +88,49 @@ usb_mount_plan_fs_order(enum usb_fs_kind detected, enum usb_fs_kind out_order[4]
 	return 4u;
 }
 
+enum usb_mount_action {
+	USB_MOUNT_ACTION_NONE = 0,
+	USB_MOUNT_ACTION_ATTACH,
+	USB_MOUNT_ACTION_DETACH,
+	USB_MOUNT_ACTION_REATTACH,
+};
+
+struct usb_mount_state {
+	bool attached;
+	uint64_t dev_ino;
+	uint64_t dev_rdev;
+	unsigned int active_mounts;
+	unsigned int retry_ticks;
+};
+
+static inline enum usb_mount_action
+usb_mount_poll_action(struct usb_mount_state *st, bool present, uint64_t ino,
+    uint64_t rdev, bool all_mounted_devs_present, bool root_changed)
+{
+	if (st == NULL) {
+		return USB_MOUNT_ACTION_NONE;
+	}
+	if (!present) {
+		if (st->attached) {
+			return USB_MOUNT_ACTION_DETACH;
+		}
+		st->retry_ticks = 0u;
+		return USB_MOUNT_ACTION_NONE;
+	}
+	if (!st->attached) {
+		return USB_MOUNT_ACTION_ATTACH;
+	}
+	if (st->dev_ino != ino || st->dev_rdev != rdev || !all_mounted_devs_present) {
+		return USB_MOUNT_ACTION_REATTACH;
+	}
+	if (st->active_mounts == 0u) {
+		if (root_changed || st->retry_ticks >= 4u) {
+			st->retry_ticks = 0u;
+			return USB_MOUNT_ACTION_ATTACH;
+		}
+		st->retry_ticks++;
+	}
+	return USB_MOUNT_ACTION_NONE;
+}
+
 #endif

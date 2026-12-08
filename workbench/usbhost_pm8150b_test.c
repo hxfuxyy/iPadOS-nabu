@@ -2024,6 +2024,191 @@ test_xhci_bulk_and_msc(void)
 	assert(!ctrl.running && !ctrl.bulk_configured);
 }
 
+struct hotplug_xhci_mock {
+	uint32_t portsc[2];
+	uint32_t usbcmd;
+	uint32_t usbsts;
+	struct xhci_ctrl *ctrl;
+	bool saw_disable_slot;
+	uint8_t disabled_slot_id;
+	bool halt_never;
+};
+
+static uint32_t
+mock_hotplug_read(void *ctx, uint32_t offset)
+{
+	struct hotplug_xhci_mock *m = ctx;
+	if (offset == 0x20u + XHCI_OP_USBCMD) {
+		return m->usbcmd;
+	}
+	if (offset == 0x20u + XHCI_OP_USBSTS) {
+		return m->usbsts;
+	}
+	if (offset == 0x20u + XHCI_OP_PORTSC(0)) {
+		return m->portsc[0];
+	}
+	if (offset == 0x20u + XHCI_OP_PORTSC(1)) {
+		return m->portsc[1];
+	}
+	return 0;
+}
+
+static void
+mock_hotplug_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct hotplug_xhci_mock *m = ctx;
+	if (offset == 0x20u + XHCI_OP_USBCMD) {
+		m->usbcmd = value;
+		if ((value & XHCI_CMD_RUN) == 0 && !m->halt_never) {
+			m->usbsts |= XHCI_STS_HCH;
+		}
+		return;
+	}
+	if (offset == 0x20u + XHCI_OP_PORTSC(0)) {
+		m->portsc[0] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
+		return;
+	}
+	if (offset == 0x20u + XHCI_OP_PORTSC(1)) {
+		m->portsc[1] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
+		return;
+	}
+	if (offset == XHCI_DB_OFFSET(0x480u, 0u)) {
+		struct xhci_ctrl *ctrl = m->ctrl;
+		uint32_t last = ctrl->cmd_ring.index == 0 ?
+		    ctrl->cmd_ring.count - 2u : ctrl->cmd_ring.index - 1u;
+		struct xhci_trb trb = ctrl->cmd_ring.trbs[last];
+		if (xhci_trb_type(&trb) == XHCI_TRB_TYPE_DISABLE_SLOT) {
+			m->saw_disable_slot = true;
+			m->disabled_slot_id = xhci_trb_slot_id(&trb);
+			ctrl->ev_ring.trbs[ctrl->ev_ring.index] = (struct xhci_trb){
+				.param = ctrl->cmd_ring.phys_base + (uint64_t)last * sizeof(struct xhci_trb),
+				.status = (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+				.control = (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+				    ((uint32_t)m->disabled_slot_id << XHCI_TRB_SLOT_SHIFT) |
+				    (ctrl->ev_ring.cycle & 1u),
+			};
+		}
+	}
+}
+
+static void
+test_hotplug_and_role_switch(void)
+{
+	struct dwc3_mock dm = {
+		.snpsid = DWC3_GSNPSID_DWC3 | 0x310au,
+		.gctl = (DWC3_GCTL_PRTCAP_HOST << DWC3_GCTL_PRTCAPDIR_SHIFT) | DWC3_GCTL_DSBLCLKGTNG,
+	};
+	struct dwc3_mmio dio = {
+		.read32 = mock_dwc3_read,
+		.write32 = mock_dwc3_write,
+		.ctx = &dm,
+	};
+	uint32_t snpsid = 0;
+
+	assert(!dwc3_set_device_mode(&dio, true, &snpsid));
+	assert(dwc3_gctl_prtcap(dm.gctl) == DWC3_GCTL_PRTCAP_HOST);
+	assert(dwc3_set_device_mode(&dio, false, &snpsid));
+	assert(dwc3_gctl_prtcap(dm.gctl) == DWC3_GCTL_PRTCAP_DEVICE);
+	assert((dm.gctl & DWC3_GCTL_DSBLCLKGTNG) != 0);
+	dm.snpsid = 0x12345678u;
+	assert(!dwc3_set_device_mode(&dio, false, &snpsid));
+
+	assert(usbhost_default_monitor(false, 0u, false));
+	assert(!usbhost_default_monitor(false, 0u, true));
+	assert(usbhost_default_monitor(true, 1u, true));
+	assert(!usbhost_default_monitor(true, 0u, false));
+
+	uint8_t sink_misc = TYPEC_ATTACHED | TYPEC_DEBOUNCED | TYPEC_LOCAL_SOURCE;
+	assert(usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc | TYPEC_VBUS_PRESENT,
+	    TYPEC_VSAFE5V, true, 0u));
+	assert(!usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc, TYPEC_VSAFE0V, true, 0u));
+	assert(usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc | TYPEC_VBUS_PRESENT,
+	    0u, true, DCDC_OTG_HW_ENABLE));
+	assert(!usbhost_vbus_ready(TYPEC_PARTNER_SOURCE, sink_misc | TYPEC_VBUS_PRESENT,
+	    TYPEC_VSAFE5V, true, 0u));
+	assert(usbhost_should_run_host(true, false, TYPEC_PARTNER_SINK,
+	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
+	assert(!usbhost_should_run_host(true, true, TYPEC_PARTNER_SINK,
+	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
+	assert(!usbhost_should_run_host(false, false, TYPEC_PARTNER_SINK,
+	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
+
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP, false, false) == XHCI_PORT_ACTION_NONE);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_CSC,
+	    false, false) == XHCI_PORT_ACTION_ATTACH);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS,
+	    false, true) == XHCI_PORT_ACTION_NONE);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_OCA,
+	    false, false) == XHCI_PORT_ACTION_NONE);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CSC,
+	    false, false) == XHCI_PORT_ACTION_CLEAR_CHANGES);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED,
+	    true, true) == XHCI_PORT_ACTION_NONE);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CSC,
+	    true, true) == XHCI_PORT_ACTION_DETACH);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_OCA,
+	    true, true) == XHCI_PORT_ACTION_DETACH);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_CSC,
+	    true, true) == XHCI_PORT_ACTION_REATTACH);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS,
+	    true, true) == XHCI_PORT_ACTION_REATTACH);
+	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_PRC,
+	    true, true) == XHCI_PORT_ACTION_CLEAR_CHANGES);
+
+	static uint8_t dma[XHCI_DMA_POOL_SIZE] __attribute__((aligned(64)));
+	struct hotplug_xhci_mock hm = {
+		.portsc = {
+			XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_CSC | XHCI_PORTSC_PRC,
+			XHCI_PORTSC_PP,
+		},
+		.usbcmd = XHCI_CMD_RUN,
+		.usbsts = 0,
+	};
+	struct xhci_probe_info info = {
+		.caplength = 0x20u,
+		.hciversion = 0x0110u,
+		.max_slots = 8u,
+		.max_intrs = 1u,
+		.max_ports = 2u,
+		.hccparams1 = XHCI_HCC_CSZ,
+		.dboff = 0x480u,
+		.rtsoff = 0x440u,
+	};
+	struct dwc3_mmio hio = {
+		.read32 = mock_hotplug_read,
+		.write32 = mock_hotplug_write,
+		.ctx = &hm,
+	};
+	struct xhci_ctrl ctrl;
+	assert(xhci_ctrl_init(&ctrl, &hio, &info, dma, 0x80000000ULL, sizeof(dma), NULL, NULL));
+	hm.ctrl = &ctrl;
+	ctrl.running = true;
+	ctrl.dcbaa->entries[1] = ctrl.dev_ctx_pa;
+	ctrl.intr_slot_id = 1u;
+	ctrl.intr_configured = true;
+	ctrl.intr_pending = true;
+	ctrl.bulk_slot_id = 1u;
+	ctrl.bulk_configured = true;
+
+	uint8_t comp = 0;
+	assert(xhci_disable_slot(&ctrl, 1u, 16u, &comp));
+	assert(hm.saw_disable_slot && hm.disabled_slot_id == 1u && comp == XHCI_TRB_COMP_SUCCESS);
+	assert(ctrl.dcbaa->entries[1] == 0);
+	assert(!ctrl.intr_configured && !ctrl.intr_pending && ctrl.intr_slot_id == 0);
+	assert(!ctrl.bulk_configured && ctrl.bulk_slot_id == 0);
+
+	xhci_port_clear_changes(&ctrl, 0u);
+	assert((hm.portsc[0] & XHCI_PORTSC_CHANGE_MASK) == 0);
+	assert((hm.portsc[0] & (XHCI_PORTSC_PP | XHCI_PORTSC_CCS)) == (XHCI_PORTSC_PP | XHCI_PORTSC_CCS));
+
+	hm.halt_never = true;
+	ctrl.running = true;
+	ctrl.intr_configured = true;
+	ctrl.bulk_configured = true;
+	assert(!xhci_ctrl_stop(&ctrl, 4u));
+	assert(!ctrl.running && !ctrl.intr_configured && !ctrl.bulk_configured);
+}
+
 int
 main(void)
 {
@@ -2041,6 +2226,7 @@ main(void)
 	test_xhci_enumeration();
 	test_xhci_config_and_hid();
 	test_xhci_bulk_and_msc();
+	test_hotplug_and_role_switch();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

@@ -372,4 +372,33 @@ smb5_apply_otg_vbus(const struct smb5_spmi_owners *owners, const struct smb5_otg
 	return res;
 }
 
+static inline bool
+usbhost_vbus_ready(enum typec_attachment attachment, uint8_t typec_misc,
+    uint8_t typec_sm, bool have_otg_cfg, uint8_t otg_cfg)
+{
+	if (attachment != TYPEC_PARTNER_SINK) {
+		return false;
+	}
+	if (usbhost_vbus_state(attachment, typec_misc, typec_sm) == USBHOST_VBUS_SAFE5) {
+		return true;
+	}
+	return have_otg_cfg && (otg_cfg & DCDC_OTG_HW_ENABLE) != 0 &&
+	    (typec_misc & TYPEC_VBUS_PRESENT) != 0;
+}
+
+static inline bool
+usbhost_should_run_host(bool host_enabled, bool usbnet_active,
+    enum typec_attachment attachment, uint8_t typec_misc, uint8_t typec_sm,
+    bool have_otg_cfg, uint8_t otg_cfg)
+{
+	return host_enabled && !usbnet_active &&
+	    usbhost_vbus_ready(attachment, typec_misc, typec_sm, have_otg_cfg, otg_cfg);
+}
+
+static inline bool
+usbhost_default_monitor(bool has_host_arg, uint32_t host_arg, bool usbnet_active)
+{
+	return has_host_arg ? (host_arg == 1u) : !usbnet_active;
+}
+
 #endif

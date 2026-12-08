@@ -277,6 +277,26 @@ dwc3_set_host_mode(const struct dwc3_mmio *io, bool usbnet_active, uint32_t *snp
 }
 
 static inline bool
+dwc3_set_device_mode(const struct dwc3_mmio *io, bool usbnet_active, uint32_t *snpsid_out)
+{
+	if (io == NULL || io->read32 == NULL || io->write32 == NULL || usbnet_active) {
+		return false;
+	}
+	uint32_t snpsid = io->read32(io->ctx, DWC3_GSNPSID);
+	if (snpsid_out != NULL) {
+		*snpsid_out = snpsid;
+	}
+	if ((snpsid & DWC3_GSNPSID_MASK) != DWC3_GSNPSID_DWC3) {
+		return false;
+	}
+	uint32_t gctl = io->read32(io->ctx, DWC3_GCTL);
+	uint32_t next = dwc3_gctl_with_prtcap(gctl, DWC3_GCTL_PRTCAP_DEVICE);
+	io->write32(io->ctx, DWC3_GCTL, next);
+	uint32_t check = io->read32(io->ctx, DWC3_GCTL);
+	return dwc3_gctl_prtcap(check) == DWC3_GCTL_PRTCAP_DEVICE;
+}
+
+static inline bool
 xhci_reset_and_probe(const struct dwc3_mmio *io, bool usbnet_active, unsigned max_polls,
     struct xhci_probe_info *out)
 {
@@ -588,6 +608,17 @@ xhci_trb_enable_slot(uint8_t slot_type)
 		.status = 0,
 		.control = (XHCI_TRB_TYPE_ENABLE_SLOT << XHCI_TRB_TYPE_SHIFT) |
 		    (((uint32_t)(slot_type & 0x1fu)) << 16),
+	};
+}
+
+static inline struct xhci_trb
+xhci_trb_disable_slot(uint8_t slot_id)
+{
+	return (struct xhci_trb){
+		.param = 0,
+		.status = 0,
+		.control = (XHCI_TRB_TYPE_DISABLE_SLOT << XHCI_TRB_TYPE_SHIFT) |
+		    ((uint32_t)slot_id << XHCI_TRB_SLOT_SHIFT),
 	};
 }
 
@@ -1116,16 +1147,20 @@ xhci_ctrl_stop(struct xhci_ctrl *ctrl, unsigned max_polls)
 	uint32_t op = ctrl->info.caplength;
 	uint32_t cmd = ctrl->io.read32(ctrl->io.ctx, op + XHCI_OP_USBCMD);
 	ctrl->io.write32(ctrl->io.ctx, op + XHCI_OP_USBCMD, cmd & ~XHCI_CMD_RUN);
+	bool halted = false;
 	for (unsigned i = 0; i < max_polls; i++) {
 		if ((ctrl->io.read32(ctrl->io.ctx, op + XHCI_OP_USBSTS) & XHCI_STS_HCH) != 0) {
-			ctrl->running = false;
-			ctrl->intr_configured = false;
-			ctrl->intr_pending = false;
-			ctrl->bulk_configured = false;
-			return true;
+			halted = true;
+			break;
 		}
 	}
-	return false;
+	ctrl->running = false;
+	ctrl->intr_configured = false;
+	ctrl->intr_pending = false;
+	ctrl->intr_slot_id = 0;
+	ctrl->bulk_configured = false;
+	ctrl->bulk_slot_id = 0;
+	return halted;
 }
 
 static inline void
@@ -1273,6 +1308,88 @@ xhci_enable_slot(struct xhci_ctrl *ctrl, unsigned max_polls, uint8_t *slot_id_ou
 	}
 	*slot_id_out = slot_id;
 	return true;
+}
+
+static inline bool
+xhci_disable_slot(struct xhci_ctrl *ctrl, uint8_t slot_id, unsigned max_polls,
+    uint8_t *comp_code_out)
+{
+	if (ctrl == NULL || !ctrl->running || slot_id == 0 || slot_id > ctrl->max_slots_en ||
+	    max_polls == 0) {
+		return false;
+	}
+	if (ctrl->intr_slot_id == slot_id) {
+		ctrl->intr_configured = false;
+		ctrl->intr_pending = false;
+		ctrl->intr_slot_id = 0;
+	}
+	if (ctrl->bulk_slot_id == slot_id) {
+		ctrl->bulk_configured = false;
+		ctrl->bulk_slot_id = 0;
+	}
+	if (!xhci_ring_push(&ctrl->cmd_ring, xhci_trb_disable_slot(slot_id))) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->cmd_ring.trbs,
+	    (size_t)ctrl->cmd_ring.count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, 0u, 0u);
+
+	struct xhci_trb ev;
+	bool got_ev = xhci_poll_event(ctrl, XHCI_TRB_TYPE_CMD_COMPLETION, slot_id, max_polls, &ev);
+	ctrl->dcbaa->entries[slot_id] = 0;
+	xhci_sync_dma(ctrl, ctrl->dcbaa, sizeof(*ctrl->dcbaa), true);
+	if (!got_ev) {
+		return false;
+	}
+	uint8_t comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	return comp == XHCI_TRB_COMP_SUCCESS;
+}
+
+enum xhci_port_action {
+	XHCI_PORT_ACTION_NONE = 0,
+	XHCI_PORT_ACTION_ATTACH,
+	XHCI_PORT_ACTION_DETACH,
+	XHCI_PORT_ACTION_REATTACH,
+	XHCI_PORT_ACTION_CLEAR_CHANGES,
+};
+
+static inline enum xhci_port_action
+xhci_port_hotplug_action(uint32_t portsc, bool port_was_active, bool controller_has_active)
+{
+	struct xhci_port_status st = xhci_decode_portsc(portsc);
+	bool has_changes = (portsc & XHCI_PORTSC_CHANGE_MASK) != 0;
+
+	if (port_was_active) {
+		if (st.overcurrent || !st.connected) {
+			return XHCI_PORT_ACTION_DETACH;
+		}
+		if (st.connect_change || !st.enabled) {
+			return XHCI_PORT_ACTION_REATTACH;
+		}
+		return has_changes ? XHCI_PORT_ACTION_CLEAR_CHANGES : XHCI_PORT_ACTION_NONE;
+	}
+	if (!controller_has_active && st.connected && !st.overcurrent) {
+		return XHCI_PORT_ACTION_ATTACH;
+	}
+	return has_changes ? XHCI_PORT_ACTION_CLEAR_CHANGES : XHCI_PORT_ACTION_NONE;
+}
+
+static inline void
+xhci_port_clear_changes(struct xhci_ctrl *ctrl, uint8_t port_index)
+{
+	if (ctrl == NULL || ctrl->io.read32 == NULL || ctrl->io.write32 == NULL ||
+	    port_index >= ctrl->info.max_ports) {
+		return;
+	}
+	uint32_t reg = ctrl->info.caplength + XHCI_OP_PORTSC(port_index);
+	uint32_t portsc = ctrl->io.read32(ctrl->io.ctx, reg);
+	if ((portsc & XHCI_PORTSC_CHANGE_MASK) != 0) {
+		ctrl->io.write32(ctrl->io.ctx, reg,
+		    (portsc & XHCI_PORTSC_PRESERVE_MASK) | (portsc & XHCI_PORTSC_CHANGE_MASK));
+	}
 }
 
 static inline bool

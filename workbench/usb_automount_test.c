@@ -247,6 +247,37 @@ test_mount_path_logic(void)
 	assert(order[3] == USB_FS_EXFAT);
 }
 
+static void
+test_hotplug_state_machine(void)
+{
+	struct usb_mount_state st = {0};
+
+	assert(usb_mount_poll_action(&st, false, 0u, 0u, true, false) == USB_MOUNT_ACTION_NONE);
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_ATTACH);
+
+	st.attached = true;
+	st.dev_ino = 100u;
+	st.dev_rdev = 0x0e00u;
+	st.active_mounts = 1u;
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+
+	assert(usb_mount_poll_action(&st, true, 101u, 0x0e00u, true, false) == USB_MOUNT_ACTION_REATTACH);
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e01u, true, false) == USB_MOUNT_ACTION_REATTACH);
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, false, false) == USB_MOUNT_ACTION_REATTACH);
+	assert(usb_mount_poll_action(&st, false, 0u, 0u, false, false) == USB_MOUNT_ACTION_DETACH);
+
+	st.active_mounts = 0u;
+	st.retry_ticks = 0u;
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, true) == USB_MOUNT_ACTION_ATTACH);
+	st.retry_ticks = 0u;
+	for (int i = 0; i < 4; i++) {
+		assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+	}
+	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_ATTACH);
+}
+
 int
 main(void)
 {
@@ -256,6 +287,7 @@ main(void)
 	test_gpt_scan_block_size(4096u);
 	test_fs_detection();
 	test_mount_path_logic();
+	test_hotplug_state_machine();
 	puts("usb_automount_test: ok");
 	return 0;
 }

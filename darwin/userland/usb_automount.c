@@ -282,6 +282,10 @@ mount_candidate(unsigned int slice_num, const char *local_root)
 	for (size_t i = 0; i < n_order; i++) {
 		bool ro = false;
 		last_err = try_mount_one(order[i], dev, dir, &ro);
+		if (last_err == EBUSY) {
+			(void)unmount(dir, MNT_FORCE);
+			last_err = try_mount_one(order[i], dev, dir, &ro);
+		}
 		if (last_err == 0) {
 			struct active_mount *m = &active_mounts[active_mount_count++];
 			snprintf(m->dev, sizeof(m->dev), "%s", dev);
@@ -308,18 +312,33 @@ mount_candidate(unsigned int slice_num, const char *local_root)
 	return false;
 }
 
-static void
-handle_attach(void)
+static bool
+all_mounted_devs_present(void)
+{
+	struct stat st;
+	for (unsigned int i = 0; i < active_mount_count; i++) {
+		if (!active_mounts[i].mounted) {
+			continue;
+		}
+		if (stat(active_mounts[i].dev, &st) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool
+resolve_current_root(char *out, size_t out_size)
 {
 	char appgroup_fp[1024];
-	char local_root[1024];
 	bool ramfs = is_var_ramfs();
 	bool have_fp = !ramfs && find_appgroup_fp_storage(appgroup_fp, sizeof(appgroup_fp));
+	return usb_mount_choose_root(ramfs, have_fp ? appgroup_fp : NULL, out, out_size);
+}
 
-	if (!usb_mount_choose_root(ramfs, have_fp ? appgroup_fp : NULL,
-	    local_root, sizeof(local_root))) {
-		return;
-	}
+static void
+handle_attach(const char *local_root)
+{
 	if (!ensure_dir(local_root, 0755, USB_MOUNT_MOBILE_UID, USB_MOUNT_MOBILE_GID)) {
 		log_msg("usbmount: root %s unavailable: %s\n", local_root, strerror(errno));
 		return;
@@ -347,16 +366,37 @@ main(void)
 	signal(SIGINT, on_signal);
 	signal(SIGPIPE, SIG_IGN);
 
-	bool attached = false;
+	struct usb_mount_state state = {0};
+	char last_root[1024] = {0};
 	while (!stop_requested) {
 		struct stat st;
 		bool present = stat("/dev/usb_disk0", &st) == 0;
-		if (present && !attached) {
-			attached = true;
-			handle_attach();
-		} else if (!present && attached) {
+		char cur_root[1024] = {0};
+		bool have_root = present && resolve_current_root(cur_root, sizeof(cur_root));
+		bool root_changed = have_root && strcmp(cur_root, last_root) != 0;
+		state.active_mounts = active_mount_count;
+
+		enum usb_mount_action act = usb_mount_poll_action(&state, present,
+		    present ? (uint64_t)st.st_ino : 0u,
+		    present ? (uint64_t)st.st_rdev : 0u,
+		    all_mounted_devs_present(), root_changed);
+
+		if (act == USB_MOUNT_ACTION_DETACH || act == USB_MOUNT_ACTION_REATTACH) {
 			unmount_all();
-			attached = false;
+			state.attached = false;
+			state.dev_ino = 0u;
+			state.dev_rdev = 0u;
+			state.active_mounts = 0u;
+			state.retry_ticks = 0u;
+			last_root[0] = '\0';
+		}
+		if ((act == USB_MOUNT_ACTION_ATTACH || act == USB_MOUNT_ACTION_REATTACH) && have_root) {
+			state.attached = true;
+			state.dev_ino = (uint64_t)st.st_ino;
+			state.dev_rdev = (uint64_t)st.st_rdev;
+			snprintf(last_root, sizeof(last_root), "%s", cur_root);
+			handle_attach(cur_root);
+			state.active_mounts = active_mount_count;
 		}
 		usleep(USB_POLL_USEC);
 	}
