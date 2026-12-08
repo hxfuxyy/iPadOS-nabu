@@ -36,6 +36,8 @@ static bool (*original_fp_item_can_perform)(id, SEL, id);
 static unsigned int (*original_node_perms)(id, SEL, unsigned int, id *);
 static void (*original_create_folder_main)(id, SEL);
 static void (*original_create_folder_finish)(id, SEL, id, id);
+static void (*original_rename_main)(id, SEL);
+static void (*original_rename_finish)(id, SEL, id, id);
 static id (*original_fpd_volume_init)(id, SEL, const struct statfs *, unsigned int, id);
 static unsigned int (*original_fpd_volume_role)(id, SEL, const struct statfs *);
 static bool (*original_fpd_low_disk_space)(id, SEL);
@@ -612,6 +614,88 @@ create_folder_finish(id self, SEL selector, id result, id error)
 	original_create_folder_finish(self, selector, result, error);
 }
 
+static id
+rename_local_item_for_op(id op, bool require_local_root)
+{
+	Class op_cls = objc_getClass("FPRenameOperation");
+	if (op == nil || op_cls == Nil) {
+		return nil;
+	}
+	Ivar item_ivar = class_getInstanceVariable(op_cls, "_item");
+	Ivar name_ivar = class_getInstanceVariable(op_cls, "_newName");
+	if (name_ivar == NULL) {
+		name_ivar = class_getInstanceVariable(op_cls, "_newFileName");
+	}
+	if (item_ivar == NULL || name_ivar == NULL) {
+		return nil;
+	}
+	id src_item = object_getIvar(op, item_ivar);
+	id new_name_obj = object_getIvar(op, name_ivar);
+	if (src_item == nil || new_name_obj == nil ||
+	    CFGetTypeID((CFTypeRef)new_name_obj) != CFStringGetTypeID()) {
+		return nil;
+	}
+	char old_path[1024];
+	if (!resolve_fp_item_path(src_item, old_path, sizeof(old_path))) {
+		return nil;
+	}
+	if (require_local_root ? !is_local_storage_path(old_path) : !is_local_mobile_path(old_path)) {
+		return nil;
+	}
+	char new_name[256];
+	if (!CFStringGetCString((CFStringRef)new_name_obj, new_name, sizeof(new_name), kCFStringEncodingUTF8) ||
+	    new_name[0] == '\0' || strchr(new_name, '/') != NULL) {
+		return nil;
+	}
+	const char *slash = strrchr(old_path, '/');
+	if (slash == NULL || slash == old_path) {
+		return nil;
+	}
+	char new_path[1024];
+	int n = snprintf(new_path, sizeof(new_path), "%.*s/%s", (int)(slash - old_path), old_path, new_name);
+	if (n <= 0 || (size_t)n >= sizeof(new_path)) {
+		return nil;
+	}
+	if (strcmp(old_path, new_path) != 0 && rename(old_path, new_path) != 0) {
+		log_msg("hakios-files: rename %s -> %s failed (errno %d)\n", old_path, new_path, errno);
+		return nil;
+	}
+	struct stat st;
+	if (stat(new_path, &st) != 0) {
+		return nil;
+	}
+	log_msg("hakios-files: renamed %s -> %s\n", old_path, new_path);
+	return make_local_fp_item(new_path, S_ISDIR(st.st_mode), st.st_size);
+}
+
+static void
+rename_action_main(id self, SEL selector)
+{
+	id renamed = rename_local_item_for_op(self, true);
+	if (renamed != nil) {
+		((void (*)(id, SEL, id, id))objc_msgSend)(self, sel_registerName("finishWithResult:error:"),
+		    renamed, nil);
+		objc_release(renamed);
+		return;
+	}
+	original_rename_main(self, selector);
+}
+
+static void
+rename_finish(id self, SEL selector, id result, id error)
+{
+	if (result == nil && error != nil) {
+		id renamed = rename_local_item_for_op(self, false);
+		if (renamed != nil) {
+			original_rename_finish(self, selector, renamed, nil);
+			objc_release(renamed);
+			return;
+		}
+		log_msg("hakios-files: rename failed\n");
+	}
+	original_rename_finish(self, selector, result, error);
+}
+
 static void
 prepare_local_url(void *context)
 {
@@ -683,6 +767,19 @@ prepare_local_url(void *context)
 		if (finish_m != NULL) {
 			original_create_folder_finish = (void (*)(id, SEL, id, id))method_getImplementation(finish_m);
 			method_setImplementation(finish_m, (IMP)create_folder_finish);
+		}
+	}
+	Class rename_cls = objc_getClass("FPRenameOperation");
+	if (rename_cls != Nil) {
+		Method action_main = class_getInstanceMethod(rename_cls, sel_registerName("actionMain"));
+		if (action_main != NULL) {
+			original_rename_main = (void (*)(id, SEL))method_getImplementation(action_main);
+			method_setImplementation(action_main, (IMP)rename_action_main);
+		}
+		Method finish_m = class_getInstanceMethod(rename_cls, sel_registerName("finishWithResult:error:"));
+		if (finish_m != NULL) {
+			original_rename_finish = (void (*)(id, SEL, id, id))method_getImplementation(finish_m);
+			method_setImplementation(finish_m, (IMP)rename_finish);
 		}
 	}
 	CFStringRef *import_sym = (CFStringRef *)dlsym(RTLD_DEFAULT, "FPActionImportHere");
