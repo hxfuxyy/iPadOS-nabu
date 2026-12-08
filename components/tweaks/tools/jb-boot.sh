@@ -46,6 +46,9 @@ done
 mkdir -p /var/jb/etc/sudoers.d
 printf 'mobile ALL=(ALL) NOPASSWD: ALL\n' > /var/jb/etc/sudoers.d/mobile
 chown 0:0 /var/jb/etc/sudoers.d/mobile && chmod 0440 /var/jb/etc/sudoers.d/mobile
+if [ -f /var/jb/usr/lib/libellekit.dylib ]; then
+    chmod 0755 /var/jb/usr/lib/libellekit.dylib
+fi
 if [ -x /hakios/bin/uicache ] && [ -d /var/jb/Applications ]; then
     /hakios/bin/uicache --repair-registered || echo 'jb-boot: uicache execute-bit scan failed'
 fi
