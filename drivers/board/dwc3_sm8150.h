@@ -410,10 +410,12 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_CYCLE              (1u << 0)
 #define XHCI_TRB_LINK_TC            (1u << 1)
 #define XHCI_TRB_ISP                (1u << 2)
+#define XHCI_TRB_CHAIN              (1u << 4)
 #define XHCI_TRB_IOC                (1u << 5)
 #define XHCI_TRB_IDT                (1u << 6)
 #define XHCI_TRB_BSR                (1u << 9)
 #define XHCI_TRB_DC                 (1u << 9)
+#define XHCI_TRB_TSP                (1u << 9)
 #define XHCI_TRB_TYPE_SHIFT         10u
 #define XHCI_TRB_TYPE_MASK          (0x3fu << 10)
 #define XHCI_TRB_DIR_IN             (1u << 16)
@@ -438,15 +440,20 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_TYPE_DISABLE_SLOT  10u
 #define XHCI_TRB_TYPE_ADDRESS_DEVICE 11u
 #define XHCI_TRB_TYPE_CONFIGURE_EP  12u
+#define XHCI_TRB_TYPE_RESET_EP      14u
+#define XHCI_TRB_TYPE_SET_TR_DEQUEUE 16u
 #define XHCI_TRB_TYPE_NOOP_CMD      23u
 #define XHCI_TRB_TYPE_TRANSFER_EVENT 32u
 #define XHCI_TRB_TYPE_CMD_COMPLETION 33u
 #define XHCI_TRB_TYPE_PORT_STATUS_CHG 34u
 
 #define XHCI_TRB_COMP_SUCCESS       1u
+#define XHCI_TRB_COMP_STALL         6u
 #define XHCI_TRB_COMP_SHORT_PACKET  13u
 
+#define XHCI_EP_TYPE_BULK_OUT       2u
 #define XHCI_EP_TYPE_CONTROL        4u
+#define XHCI_EP_TYPE_BULK_IN        6u
 #define XHCI_EP_TYPE_INTR_IN        7u
 #define XHCI_EP0_DCI                1u
 
@@ -458,12 +465,16 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_DMA_EP0_RING_OFF       0x1000u
 #define XHCI_DMA_INPUT_CTX_OFF      0x1400u
 #define XHCI_DMA_DEV_CTX_OFF        0x2400u
-#define XHCI_DMA_XFER_BUF_OFF       0x2c00u
-#define XHCI_XFER_BUF_SIZE          512u
 #define XHCI_DMA_INTR_RING_OFF      0x3000u
 #define XHCI_DMA_INTR_BUF_OFF       0x3400u
 #define XHCI_INTR_BUF_SIZE          64u
-#define XHCI_DMA_POOL_SIZE          0x4000u
+#define XHCI_DMA_BULK_OUT_RING_OFF  0x3800u
+#define XHCI_DMA_BULK_IN_RING_OFF   0x3c00u
+#define XHCI_DMA_XFER_BUF_OFF       0x4000u
+#define XHCI_XFER_BUF_SIZE          4096u
+#define XHCI_DMA_BULK_BUF_OFF       0x10000u
+#define XHCI_BULK_BUF_SIZE          0x10000u
+#define XHCI_DMA_POOL_SIZE          0x20000u
 
 #define USB_DESC_TYPE_DEVICE        0x01u
 #define USB_DESC_TYPE_CONFIGURATION 0x02u
@@ -474,10 +485,12 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define USB_INTERFACE_DESC_LEN      9u
 #define USB_ENDPOINT_DESC_LEN       7u
 
+#define USB_REQ_CLEAR_FEATURE       0x01u
 #define USB_REQ_GET_DESCRIPTOR      0x06u
 #define USB_REQ_SET_CONFIGURATION   0x09u
 #define USB_HID_REQ_SET_IDLE        0x0au
 #define USB_HID_REQ_SET_PROTOCOL    0x0bu
+#define USB_FEATURE_ENDPOINT_HALT   0x00u
 
 #define USB_CLASS_AUDIO             0x01u
 #define USB_CLASS_HID               0x03u
@@ -485,13 +498,15 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define USB_HID_SUBCLASS_BOOT       0x01u
 #define USB_HID_PROTO_KEYBOARD      0x01u
 #define USB_HID_PROTO_MOUSE         0x02u
+#define USB_MSC_SUBCLASS_SCSI       0x06u
+#define USB_MSC_PROTO_BOT           0x50u
 
 #define USB_EP_DIR_IN               0x80u
 #define USB_EP_NUM_MASK             0x0fu
 #define USB_EP_XFER_MASK            0x03u
 #define USB_EP_XFER_BULK            0x02u
 #define USB_EP_XFER_INTR            0x03u
-#define USB_MAX_INTERFACES          8u
+#define USB_MAX_INTERFACES          16u
 
 struct xhci_trb {
 	uint64_t param;
@@ -601,6 +616,31 @@ xhci_trb_configure_endpoint(uint64_t input_ctx_phys, uint8_t slot_id, bool decon
 }
 
 static inline struct xhci_trb
+xhci_trb_reset_endpoint(uint8_t slot_id, uint8_t dci, bool tsp)
+{
+	return (struct xhci_trb){
+		.param = 0,
+		.status = 0,
+		.control = (XHCI_TRB_TYPE_RESET_EP << XHCI_TRB_TYPE_SHIFT) |
+		    ((uint32_t)(dci & 0x1fu) << XHCI_TRB_EP_ID_SHIFT) |
+		    ((uint32_t)slot_id << XHCI_TRB_SLOT_SHIFT) |
+		    (tsp ? XHCI_TRB_TSP : 0u),
+	};
+}
+
+static inline struct xhci_trb
+xhci_trb_set_tr_dequeue(uint64_t dequeue_ptr, uint8_t dcs, uint8_t slot_id, uint8_t dci)
+{
+	return (struct xhci_trb){
+		.param = (dequeue_ptr & ~0xfULL) | (uint64_t)(dcs & 1u),
+		.status = 0,
+		.control = (XHCI_TRB_TYPE_SET_TR_DEQUEUE << XHCI_TRB_TYPE_SHIFT) |
+		    ((uint32_t)(dci & 0x1fu) << XHCI_TRB_EP_ID_SHIFT) |
+		    ((uint32_t)slot_id << XHCI_TRB_SLOT_SHIFT),
+	};
+}
+
+static inline struct xhci_trb
 xhci_trb_normal(uint64_t buf_phys, uint32_t length, bool ioc, bool isp)
 {
 	return (struct xhci_trb){
@@ -658,6 +698,13 @@ xhci_trb_hid_set_idle(uint8_t iface_num, uint8_t duration, uint8_t report_id)
 	return xhci_trb_setup_stage(0x21u, USB_HID_REQ_SET_IDLE,
 	    (uint16_t)(((uint16_t)duration << 8) | report_id),
 	    iface_num, 0u, XHCI_TRB_TRT_NO_DATA);
+}
+
+static inline struct xhci_trb
+xhci_trb_clear_feature_ep_halt(uint8_t ep_addr)
+{
+	return xhci_trb_setup_stage(0x02u, USB_REQ_CLEAR_FEATURE,
+	    USB_FEATURE_ENDPOINT_HALT, ep_addr, 0u, XHCI_TRB_TRT_NO_DATA);
 }
 
 static inline struct xhci_trb
@@ -816,6 +863,8 @@ struct xhci_ctrl {
 	struct xhci_event_ring ev_ring;
 	struct xhci_ring ep0_ring;
 	struct xhci_ring intr_ring;
+	struct xhci_ring bulk_out_ring;
+	struct xhci_ring bulk_in_ring;
 	uint8_t *input_ctx;
 	uint64_t input_ctx_pa;
 	uint8_t *dev_ctx;
@@ -824,12 +873,22 @@ struct xhci_ctrl {
 	uint64_t xfer_buf_pa;
 	uint8_t *intr_buf;
 	uint64_t intr_buf_pa;
+	uint8_t *bulk_buf;
+	uint64_t bulk_buf_pa;
 	uint8_t intr_slot_id;
 	uint8_t intr_dci;
 	uint16_t intr_max_packet;
 	uint16_t intr_req_len;
 	bool intr_configured;
 	bool intr_pending;
+	uint8_t bulk_slot_id;
+	uint8_t bulk_out_dci;
+	uint8_t bulk_in_dci;
+	uint8_t bulk_out_ep_addr;
+	uint8_t bulk_in_ep_addr;
+	uint16_t bulk_out_max_packet;
+	uint16_t bulk_in_max_packet;
+	bool bulk_configured;
 	xhci_cache_sync_fn cache_sync;
 	void *cache_ctx;
 };
@@ -889,6 +948,7 @@ struct usb_config_summary {
 	struct usb_interface_info ifaces[USB_MAX_INTERFACES];
 	int hid_kbd_index;
 	int hid_mouse_index;
+	int msc_index;
 	bool has_mass_storage;
 	bool has_audio;
 };
@@ -978,6 +1038,16 @@ xhci_ctrl_init(struct xhci_ctrl *ctrl, const struct dwc3_mmio *io,
 	    dma_pa + XHCI_DMA_INTR_RING_OFF, XHCI_RING_TRBS)) {
 		return false;
 	}
+	if (!xhci_ring_init(&ctrl->bulk_out_ring,
+	    (struct xhci_trb *)(void *)(base + XHCI_DMA_BULK_OUT_RING_OFF),
+	    dma_pa + XHCI_DMA_BULK_OUT_RING_OFF, XHCI_RING_TRBS)) {
+		return false;
+	}
+	if (!xhci_ring_init(&ctrl->bulk_in_ring,
+	    (struct xhci_trb *)(void *)(base + XHCI_DMA_BULK_IN_RING_OFF),
+	    dma_pa + XHCI_DMA_BULK_IN_RING_OFF, XHCI_RING_TRBS)) {
+		return false;
+	}
 
 	ctrl->input_ctx = base + XHCI_DMA_INPUT_CTX_OFF;
 	ctrl->input_ctx_pa = dma_pa + XHCI_DMA_INPUT_CTX_OFF;
@@ -987,6 +1057,8 @@ xhci_ctrl_init(struct xhci_ctrl *ctrl, const struct dwc3_mmio *io,
 	ctrl->xfer_buf_pa = dma_pa + XHCI_DMA_XFER_BUF_OFF;
 	ctrl->intr_buf = base + XHCI_DMA_INTR_BUF_OFF;
 	ctrl->intr_buf_pa = dma_pa + XHCI_DMA_INTR_BUF_OFF;
+	ctrl->bulk_buf = base + XHCI_DMA_BULK_BUF_OFF;
+	ctrl->bulk_buf_pa = dma_pa + XHCI_DMA_BULK_BUF_OFF;
 
 	ctrl->erst[0] = (struct xhci_erst_entry){
 		.base = ctrl->ev_ring.phys_base,
@@ -1049,6 +1121,7 @@ xhci_ctrl_stop(struct xhci_ctrl *ctrl, unsigned max_polls)
 			ctrl->running = false;
 			ctrl->intr_configured = false;
 			ctrl->intr_pending = false;
+			ctrl->bulk_configured = false;
 			return true;
 		}
 	}
@@ -1384,6 +1457,45 @@ xhci_control_no_data(struct xhci_ctrl *ctrl, uint8_t slot_id, struct xhci_trb se
 }
 
 static inline bool
+xhci_control_out(struct xhci_ctrl *ctrl, uint8_t slot_id, struct xhci_trb setup,
+    const uint8_t *data, uint16_t length, unsigned max_polls, uint8_t *comp_code_out)
+{
+	if (ctrl == NULL || !ctrl->running || slot_id == 0 || slot_id > ctrl->max_slots_en ||
+	    max_polls == 0 || length > XHCI_XFER_BUF_SIZE) {
+		return false;
+	}
+	if (length == 0) {
+		return xhci_control_no_data(ctrl, slot_id, setup, max_polls, comp_code_out);
+	}
+	if (data == NULL) {
+		return false;
+	}
+	for (uint16_t i = 0; i < length; i++) {
+		ctrl->xfer_buf[i] = data[i];
+	}
+	xhci_sync_dma(ctrl, ctrl->xfer_buf, length, true);
+
+	if (!xhci_ring_push(&ctrl->ep0_ring, setup) ||
+	    !xhci_ring_push(&ctrl->ep0_ring, xhci_trb_data_stage(ctrl->xfer_buf_pa, length, false)) ||
+	    !xhci_ring_push(&ctrl->ep0_ring, xhci_trb_status_stage(true, true))) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->ep0_ring.trbs,
+	    (size_t)ctrl->ep0_ring.count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, slot_id, XHCI_EP0_DCI);
+
+	struct xhci_trb ev;
+	if (!xhci_poll_event(ctrl, XHCI_TRB_TYPE_TRANSFER_EVENT, slot_id, max_polls, &ev)) {
+		return false;
+	}
+	uint8_t comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	return comp == XHCI_TRB_COMP_SUCCESS;
+}
+
+static inline bool
 usb_parse_config_descriptor(const uint8_t *buf, size_t len, struct usb_config_summary *out)
 {
 	if (buf == NULL || out == NULL || len < USB_CONFIG_DESC_LEN) {
@@ -1403,6 +1515,7 @@ usb_parse_config_descriptor(const uint8_t *buf, size_t len, struct usb_config_su
 		.iface_count = 0,
 		.hid_kbd_index = -1,
 		.hid_mouse_index = -1,
+		.msc_index = -1,
 		.has_mass_storage = false,
 		.has_audio = false,
 	};
@@ -1445,6 +1558,11 @@ usb_parse_config_descriptor(const uint8_t *buf, size_t len, struct usb_config_su
 				} else if (cur->iface_class == USB_CLASS_MASS_STORAGE) {
 					cur->kind = USB_IFACE_MASS_STORAGE;
 					out->has_mass_storage = true;
+					if (cur->iface_subclass == USB_MSC_SUBCLASS_SCSI &&
+					    cur->iface_protocol == USB_MSC_PROTO_BOT &&
+					    out->msc_index < 0) {
+						out->msc_index = (int)out->iface_count;
+					}
 				} else if (cur->iface_class == USB_CLASS_AUDIO) {
 					cur->kind = USB_IFACE_AUDIO;
 					out->has_audio = true;
@@ -1714,6 +1832,293 @@ xhci_poll_intr_in(struct xhci_ctrl *ctrl, uint8_t *out_buf, uint16_t buf_len,
 		}
 	}
 	return 0;
+}
+
+static inline bool
+xhci_poll_xfer_event(struct xhci_ctrl *ctrl, uint8_t want_slot, uint8_t want_dci,
+    unsigned max_polls, struct xhci_trb *out)
+{
+	if (ctrl == NULL || out == NULL || want_slot == 0 || want_dci == 0 || max_polls == 0) {
+		return false;
+	}
+	uint32_t ir0 = ctrl->info.rtsoff + XHCI_IR_BASE(0u);
+	size_t ev_bytes = (size_t)ctrl->ev_ring.count * sizeof(struct xhci_trb);
+	for (unsigned i = 0; i < max_polls; i++) {
+		xhci_sync_dma(ctrl, ctrl->ev_ring.trbs, ev_bytes, false);
+		struct xhci_trb ev;
+		if (xhci_event_pop(&ctrl->ev_ring, &ev)) {
+			uint64_t erdp = xhci_event_ring_erdp(&ctrl->ev_ring);
+			ctrl->io.write32(ctrl->io.ctx, ir0 + XHCI_IR_ERDP_LO,
+			    (uint32_t)erdp | XHCI_ERDP_EHB);
+			ctrl->io.write32(ctrl->io.ctx, ir0 + XHCI_IR_ERDP_HI,
+			    (uint32_t)(erdp >> 32));
+			if (xhci_trb_type(&ev) == XHCI_TRB_TYPE_TRANSFER_EVENT) {
+				uint8_t slot = xhci_trb_slot_id(&ev);
+				uint8_t dci = xhci_trb_ep_id(&ev);
+				if (slot == want_slot && dci == want_dci) {
+					*out = ev;
+					return true;
+				}
+				if (ctrl->intr_pending && slot == ctrl->intr_slot_id &&
+				    dci == ctrl->intr_dci) {
+					ctrl->intr_pending = false;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+static inline bool
+xhci_build_configure_bulk_input_ctx(void *input_ctx, const void *dev_ctx, uint32_t ctx_size,
+    uint8_t root_port_1based, uint8_t speed, const struct usb_endpoint_info *bulk_out,
+    const struct usb_endpoint_info *bulk_in, uint64_t out_ring_pa, uint64_t in_ring_pa,
+    uint8_t *out_dci_out, uint8_t *in_dci_out)
+{
+	if (input_ctx == NULL || (ctx_size != 32u && ctx_size != 64u) ||
+	    root_port_1based == 0 || speed == 0 || bulk_out == NULL || bulk_in == NULL ||
+	    (bulk_out->ep_addr & USB_EP_DIR_IN) != 0 ||
+	    (bulk_out->ep_addr & USB_EP_NUM_MASK) == 0 || bulk_out->max_packet == 0 ||
+	    (bulk_in->ep_addr & USB_EP_DIR_IN) == 0 ||
+	    (bulk_in->ep_addr & USB_EP_NUM_MASK) == 0 || bulk_in->max_packet == 0 ||
+	    (out_ring_pa & 0xfu) != 0 || (in_ring_pa & 0xfu) != 0) {
+		return false;
+	}
+	uint8_t out_dci = xhci_ep_dci(bulk_out->ep_addr);
+	uint8_t in_dci = xhci_ep_dci(bulk_in->ep_addr);
+	if (out_dci < 2u || out_dci > 30u || in_dci < 3u || in_dci > 31u || out_dci == in_dci) {
+		return false;
+	}
+	xhci_zero_mem(input_ctx, 33u * (size_t)ctx_size);
+
+	uint8_t *base = (uint8_t *)input_ctx;
+	uint32_t *icc = (uint32_t *)(void *)(base + 0u * (size_t)ctx_size);
+	uint32_t *slot = (uint32_t *)(void *)(base + 1u * (size_t)ctx_size);
+	uint32_t *ep_out = (uint32_t *)(void *)(base + (1u + (size_t)out_dci) * (size_t)ctx_size);
+	uint32_t *ep_in = (uint32_t *)(void *)(base + (1u + (size_t)in_dci) * (size_t)ctx_size);
+
+	icc[0] = 0u;
+	icc[1] = (1u << 0) | (1u << out_dci) | (1u << in_dci);
+
+	if (dev_ctx != NULL) {
+		const uint8_t *src = (const uint8_t *)dev_ctx;
+		uint8_t *dst = (uint8_t *)slot;
+		for (size_t i = 0; i < (size_t)ctx_size; i++) {
+			dst[i] = src[i];
+		}
+	}
+	if (((slot[0] >> 20) & 0xfu) == 0) {
+		slot[0] = (slot[0] & ~(0xfu << 20)) | ((uint32_t)(speed & 0xfu) << 20);
+		slot[1] = (slot[1] & ~(0xffu << 16)) | ((uint32_t)root_port_1based << 16);
+	}
+	uint8_t max_dci = out_dci > in_dci ? out_dci : in_dci;
+	uint32_t entries = (slot[0] >> 27) & 0x1fu;
+	if (max_dci > entries) {
+		slot[0] = (slot[0] & ~(0x1fu << 27)) | ((uint32_t)max_dci << 27);
+	}
+
+	ep_out[0] = 0u;
+	ep_out[1] = (3u << 1) | (XHCI_EP_TYPE_BULK_OUT << 3) | ((uint32_t)bulk_out->max_packet << 16);
+	ep_out[2] = (uint32_t)(out_ring_pa | 1u);
+	ep_out[3] = (uint32_t)(out_ring_pa >> 32);
+	ep_out[4] = 3072u;
+
+	ep_in[0] = 0u;
+	ep_in[1] = (3u << 1) | (XHCI_EP_TYPE_BULK_IN << 3) | ((uint32_t)bulk_in->max_packet << 16);
+	ep_in[2] = (uint32_t)(in_ring_pa | 1u);
+	ep_in[3] = (uint32_t)(in_ring_pa >> 32);
+	ep_in[4] = 3072u;
+
+	if (out_dci_out != NULL) {
+		*out_dci_out = out_dci;
+	}
+	if (in_dci_out != NULL) {
+		*in_dci_out = in_dci;
+	}
+	return true;
+}
+
+static inline bool
+xhci_configure_bulk_eps(struct xhci_ctrl *ctrl, uint8_t slot_id, uint8_t root_port_1based,
+    uint8_t speed, const struct usb_endpoint_info *bulk_out,
+    const struct usb_endpoint_info *bulk_in, unsigned max_polls, uint8_t *comp_code_out)
+{
+	if (ctrl == NULL || !ctrl->running || slot_id == 0 || slot_id > ctrl->max_slots_en ||
+	    bulk_out == NULL || bulk_in == NULL || max_polls == 0) {
+		return false;
+	}
+	if (!xhci_ring_init(&ctrl->bulk_out_ring,
+	    (struct xhci_trb *)(void *)(ctrl->dma_va + XHCI_DMA_BULK_OUT_RING_OFF),
+	    ctrl->dma_pa + XHCI_DMA_BULK_OUT_RING_OFF, XHCI_RING_TRBS) ||
+	    !xhci_ring_init(&ctrl->bulk_in_ring,
+	    (struct xhci_trb *)(void *)(ctrl->dma_va + XHCI_DMA_BULK_IN_RING_OFF),
+	    ctrl->dma_pa + XHCI_DMA_BULK_IN_RING_OFF, XHCI_RING_TRBS)) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->dev_ctx, (size_t)ctrl->ctx_size, false);
+
+	uint8_t out_dci = 0, in_dci = 0;
+	if (!xhci_build_configure_bulk_input_ctx(ctrl->input_ctx, ctrl->dev_ctx, ctrl->ctx_size,
+	    root_port_1based, speed, bulk_out, bulk_in,
+	    ctrl->bulk_out_ring.phys_base, ctrl->bulk_in_ring.phys_base,
+	    &out_dci, &in_dci)) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->input_ctx, 33u * (size_t)ctrl->ctx_size, true);
+	xhci_sync_dma(ctrl, ctrl->bulk_out_ring.trbs,
+	    (size_t)ctrl->bulk_out_ring.count * sizeof(struct xhci_trb), true);
+	xhci_sync_dma(ctrl, ctrl->bulk_in_ring.trbs,
+	    (size_t)ctrl->bulk_in_ring.count * sizeof(struct xhci_trb), true);
+
+	if (!xhci_ring_push(&ctrl->cmd_ring,
+	    xhci_trb_configure_endpoint(ctrl->input_ctx_pa, slot_id, false))) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->cmd_ring.trbs,
+	    (size_t)ctrl->cmd_ring.count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, 0u, 0u);
+
+	struct xhci_trb ev;
+	if (!xhci_poll_event(ctrl, XHCI_TRB_TYPE_CMD_COMPLETION, slot_id, max_polls, &ev)) {
+		return false;
+	}
+	uint8_t comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	if (comp != XHCI_TRB_COMP_SUCCESS) {
+		return false;
+	}
+	ctrl->bulk_slot_id = slot_id;
+	ctrl->bulk_out_dci = out_dci;
+	ctrl->bulk_in_dci = in_dci;
+	ctrl->bulk_out_ep_addr = bulk_out->ep_addr;
+	ctrl->bulk_in_ep_addr = bulk_in->ep_addr;
+	ctrl->bulk_out_max_packet = bulk_out->max_packet;
+	ctrl->bulk_in_max_packet = bulk_in->max_packet;
+	ctrl->bulk_configured = true;
+	return true;
+}
+
+static inline bool
+xhci_bulk_transfer(struct xhci_ctrl *ctrl, bool dir_in, void *buf, uint32_t len,
+    unsigned max_polls, uint32_t *actual_out, uint8_t *comp_code_out)
+{
+	if (actual_out != NULL) {
+		*actual_out = 0;
+	}
+	if (comp_code_out != NULL) {
+		*comp_code_out = 0;
+	}
+	if (ctrl == NULL || !ctrl->running || !ctrl->bulk_configured ||
+	    buf == NULL || len == 0 || len > XHCI_BULK_BUF_SIZE || max_polls == 0) {
+		return false;
+	}
+	struct xhci_ring *ring = dir_in ? &ctrl->bulk_in_ring : &ctrl->bulk_out_ring;
+	uint8_t dci = dir_in ? ctrl->bulk_in_dci : ctrl->bulk_out_dci;
+
+	if (!dir_in) {
+		const uint8_t *src = (const uint8_t *)buf;
+		for (uint32_t i = 0; i < len; i++) {
+			ctrl->bulk_buf[i] = src[i];
+		}
+	}
+	xhci_sync_dma(ctrl, ctrl->bulk_buf, len, true);
+
+	uint32_t offset_64k = (uint32_t)(ctrl->bulk_buf_pa & 0xffffu);
+	if (offset_64k + len <= 0x10000u) {
+		if (!xhci_ring_push(ring, xhci_trb_normal(ctrl->bulk_buf_pa, len, true, dir_in))) {
+			return false;
+		}
+	} else {
+		uint32_t first_len = 0x10000u - offset_64k;
+		uint32_t second_len = len - first_len;
+		struct xhci_trb first = xhci_trb_normal(ctrl->bulk_buf_pa, first_len, false, false);
+		first.control |= XHCI_TRB_CHAIN;
+		struct xhci_trb second = xhci_trb_normal(ctrl->bulk_buf_pa + first_len,
+		    second_len, true, dir_in);
+		if (!xhci_ring_push(ring, first) || !xhci_ring_push(ring, second)) {
+			return false;
+		}
+	}
+	xhci_sync_dma(ctrl, ring->trbs, (size_t)ring->count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, ctrl->bulk_slot_id, dci);
+
+	struct xhci_trb ev;
+	if (!xhci_poll_xfer_event(ctrl, ctrl->bulk_slot_id, dci, max_polls, &ev)) {
+		return false;
+	}
+	uint8_t comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	uint32_t residual = xhci_trb_xfer_len(&ev);
+	uint32_t actual = residual >= len ? 0u : (len - residual);
+	if (actual_out != NULL) {
+		*actual_out = actual;
+	}
+	if (comp != XHCI_TRB_COMP_SUCCESS && comp != XHCI_TRB_COMP_SHORT_PACKET) {
+		return false;
+	}
+	if (dir_in) {
+		xhci_sync_dma(ctrl, ctrl->bulk_buf, len, false);
+		uint8_t *dst = (uint8_t *)buf;
+		for (uint32_t i = 0; i < actual; i++) {
+			dst[i] = ctrl->bulk_buf[i];
+		}
+	}
+	return true;
+}
+
+static inline bool
+xhci_reset_endpoint_halt(struct xhci_ctrl *ctrl, uint8_t slot_id, uint8_t dci,
+    uint8_t ep_addr, struct xhci_ring *ring, unsigned max_polls, uint8_t *comp_code_out)
+{
+	if (ctrl == NULL || !ctrl->running || slot_id == 0 || slot_id > ctrl->max_slots_en ||
+	    dci < 2u || dci > 31u || ring == NULL || max_polls == 0) {
+		return false;
+	}
+	if (!xhci_ring_push(&ctrl->cmd_ring, xhci_trb_reset_endpoint(slot_id, dci, false))) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->cmd_ring.trbs,
+	    (size_t)ctrl->cmd_ring.count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, 0u, 0u);
+
+	struct xhci_trb ev;
+	if (!xhci_poll_event(ctrl, XHCI_TRB_TYPE_CMD_COMPLETION, slot_id, max_polls, &ev)) {
+		return false;
+	}
+	uint8_t comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	if (comp != XHCI_TRB_COMP_SUCCESS) {
+		return false;
+	}
+
+	if (!xhci_control_no_data(ctrl, slot_id, xhci_trb_clear_feature_ep_halt(ep_addr),
+	    max_polls, comp_code_out)) {
+		return false;
+	}
+
+	uint64_t deq = ring->phys_base + (uint64_t)ring->index * sizeof(struct xhci_trb);
+	if (!xhci_ring_push(&ctrl->cmd_ring,
+	    xhci_trb_set_tr_dequeue(deq, ring->cycle, slot_id, dci))) {
+		return false;
+	}
+	xhci_sync_dma(ctrl, ctrl->cmd_ring.trbs,
+	    (size_t)ctrl->cmd_ring.count * sizeof(struct xhci_trb), true);
+	xhci_ring_doorbell(ctrl, 0u, 0u);
+
+	if (!xhci_poll_event(ctrl, XHCI_TRB_TYPE_CMD_COMPLETION, slot_id, max_polls, &ev)) {
+		return false;
+	}
+	comp = xhci_trb_comp_code(&ev);
+	if (comp_code_out != NULL) {
+		*comp_code_out = comp;
+	}
+	return comp == XHCI_TRB_COMP_SUCCESS;
 }
 
 #endif

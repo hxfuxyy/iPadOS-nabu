@@ -5,6 +5,7 @@
 
 #include "../drivers/board/dwc3_sm8150.h"
 #include "../drivers/board/pd_pm8150b.h"
+#include "../drivers/board/usb_msc.h"
 #include "../drivers/board/usbhost_pm8150b.h"
 
 struct pd_model {
@@ -1576,6 +1577,453 @@ test_xhci_config_and_hid(void)
 	assert(!ctrl.running && !ctrl.intr_configured && !ctrl.intr_pending);
 }
 
+struct msc_xhci_mock {
+	uint32_t cap0;
+	uint32_t hcsparams1;
+	uint32_t hccparams1;
+	uint32_t dboff;
+	uint32_t rtsoff;
+	uint32_t usbcmd;
+	uint32_t usbsts;
+	uint32_t pagesize;
+	uint32_t config;
+	uint64_t dcbaap;
+	uint64_t crcr;
+	uint32_t erstsz;
+	uint64_t erstba;
+	uint64_t erdp;
+	uint32_t iman;
+	uint8_t *dma_va;
+	uint64_t dma_pa;
+	uint32_t cmd_idx;
+	uint32_t ev_idx;
+	uint8_t ev_cycle;
+	uint32_t ep0_idx;
+	uint32_t bulk_out_idx;
+	uint32_t bulk_in_idx;
+	uint8_t bulk_out_dci;
+	uint8_t bulk_in_dci;
+	bool saw_bulk_cfg;
+	bool saw_control_out;
+	uint8_t last_control_out[16];
+	uint32_t last_control_out_len;
+	unsigned reset_ep_count;
+	unsigned set_deq_count;
+	unsigned clear_halt_count;
+	unsigned bomsr_count;
+	bool inject_stall_next_in;
+	bool tur_unit_attention;
+	uint8_t disk[8 * 512];
+	uint8_t pending_op;
+	uint32_t pending_tag;
+	uint32_t pending_lba;
+	uint16_t pending_blocks;
+	uint8_t pending_status;
+	bool csw_ready;
+	uint8_t sense_key;
+	uint8_t sense_asc;
+	uint8_t sense_ascq;
+};
+
+static void *
+msc_pa_to_va(struct msc_xhci_mock *m, uint64_t pa)
+{
+	assert(pa >= m->dma_pa && pa < m->dma_pa + XHCI_DMA_POOL_SIZE);
+	return m->dma_va + (pa - m->dma_pa);
+}
+
+static void
+msc_push_event(struct msc_xhci_mock *m, uint64_t param, uint32_t status, uint32_t control)
+{
+	struct xhci_erst_entry *erst = msc_pa_to_va(m, m->erstba);
+	struct xhci_trb *ev_trbs = msc_pa_to_va(m, erst[0].base);
+	ev_trbs[m->ev_idx] = (struct xhci_trb){
+		.param = param,
+		.status = status,
+		.control = (control & ~XHCI_TRB_CYCLE) | (m->ev_cycle & 1u),
+	};
+	m->ev_idx++;
+	if (m->ev_idx == erst[0].size) {
+		m->ev_idx = 0;
+		m->ev_cycle ^= 1u;
+	}
+}
+
+static uint32_t
+msc_mock_read(void *ctx, uint32_t offset)
+{
+	struct msc_xhci_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	if (offset == XHCI_CAP_CAPLENGTH) return m->cap0;
+	if (offset == XHCI_CAP_HCSPARAMS1) return m->hcsparams1;
+	if (offset == XHCI_CAP_HCCPARAMS1) return m->hccparams1;
+	if (offset == XHCI_CAP_DBOFF) return m->dboff;
+	if (offset == XHCI_CAP_RTSOFF) return m->rtsoff;
+	if (offset == op + XHCI_OP_USBCMD) return m->usbcmd;
+	if (offset == op + XHCI_OP_USBSTS) return m->usbsts;
+	if (offset == op + XHCI_OP_PAGESIZE) return m->pagesize;
+	assert(0);
+	return 0;
+}
+
+static void
+msc_mock_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct msc_xhci_mock *m = ctx;
+	uint32_t op = xhci_caplength(m->cap0);
+	uint32_t ir0 = (m->rtsoff & XHCI_RTSOFF_MASK) + XHCI_IR_BASE(0u);
+	uint32_t dboff = m->dboff & XHCI_DBOFF_MASK;
+
+	if (offset == op + XHCI_OP_USBCMD) {
+		m->usbcmd = value;
+		if ((value & XHCI_CMD_RUN) != 0) m->usbsts &= ~XHCI_STS_HCH;
+		else m->usbsts |= XHCI_STS_HCH;
+		if ((value & XHCI_CMD_HCRST) != 0) {
+			m->usbcmd &= ~XHCI_CMD_HCRST;
+			m->usbsts = XHCI_STS_HCH;
+		}
+		return;
+	}
+	if (offset == op + XHCI_OP_CONFIG) { m->config = value; return; }
+	if (offset == op + XHCI_OP_DCBAAP_LO) { m->dcbaap = (m->dcbaap & ~0xffffffffULL) | value; return; }
+	if (offset == op + XHCI_OP_DCBAAP_HI) { m->dcbaap = (m->dcbaap & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == op + XHCI_OP_CRCR_LO) { m->crcr = (m->crcr & ~0xffffffffULL) | value; return; }
+	if (offset == op + XHCI_OP_CRCR_HI) { m->crcr = (m->crcr & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_ERSTSZ) { m->erstsz = value; return; }
+	if (offset == ir0 + XHCI_IR_ERDP_LO) { m->erdp = (m->erdp & ~0xffffffffULL) | (value & ~0xfu); return; }
+	if (offset == ir0 + XHCI_IR_ERDP_HI) { m->erdp = (m->erdp & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_ERSTBA_LO) { m->erstba = (m->erstba & ~0xffffffffULL) | value; return; }
+	if (offset == ir0 + XHCI_IR_ERSTBA_HI) { m->erstba = (m->erstba & 0xffffffffULL) | ((uint64_t)value << 32); return; }
+	if (offset == ir0 + XHCI_IR_IMAN) { m->iman = value; return; }
+
+	if (offset == XHCI_DB_OFFSET(dboff, 0u)) {
+		struct xhci_trb *cmd_trbs = msc_pa_to_va(m, m->crcr & ~0x3fULL);
+		struct xhci_trb trb = cmd_trbs[m->cmd_idx++];
+		if (m->cmd_idx == XHCI_RING_TRBS - 1u) m->cmd_idx = 0;
+		uint32_t type = xhci_trb_type(&trb);
+		uint8_t slot = xhci_trb_slot_id(&trb);
+		if (type == XHCI_TRB_TYPE_CONFIGURE_EP) {
+			uint32_t csz = xhci_context_size(m->hccparams1);
+			uint8_t *ictx = msc_pa_to_va(m, trb.param);
+			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
+			uint32_t *ep_out = (uint32_t *)(void *)(ictx + (1u + 4u) * csz);
+			uint32_t *ep_in = (uint32_t *)(void *)(ictx + (1u + 5u) * csz);
+			assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 4) | (1u << 5)));
+			assert(((ep_out[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_OUT);
+			assert(((ep_in[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_IN);
+			m->saw_bulk_cfg = true;
+			m->bulk_out_dci = 4u;
+			m->bulk_in_dci = 5u;
+			m->bulk_out_idx = 0;
+			m->bulk_in_idx = 0;
+		} else if (type == XHCI_TRB_TYPE_RESET_EP) {
+			m->reset_ep_count++;
+		} else if (type == XHCI_TRB_TYPE_SET_TR_DEQUEUE) {
+			m->set_deq_count++;
+		} else {
+			assert(0);
+		}
+		msc_push_event(m, 0u,
+		    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+		    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
+		    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
+		return;
+	}
+
+	if (offset == XHCI_DB_OFFSET(dboff, 1u)) {
+		if (value == XHCI_EP0_DCI) {
+			struct xhci_trb *ep0 = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
+			struct xhci_trb setup = ep0[m->ep0_idx++];
+			if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+			uint32_t trt = (setup.control >> XHCI_TRB_TRT_SHIFT) & 3u;
+			uint8_t bm = (uint8_t)(setup.param & 0xffu);
+			uint8_t req = (uint8_t)((setup.param >> 8) & 0xffu);
+			if (trt == XHCI_TRB_TRT_NO_DATA) {
+				m->ep0_idx++;
+				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+				if (bm == 0x02u && req == USB_REQ_CLEAR_FEATURE) m->clear_halt_count++;
+				else if (bm == 0x21u && req == USB_MSC_REQ_BOMSR) m->bomsr_count++;
+				else assert(0);
+			} else if (trt == XHCI_TRB_TRT_IN_DATA) {
+				struct xhci_trb data = ep0[m->ep0_idx++];
+				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+				m->ep0_idx++;
+				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+				assert(bm == 0xa1u && req == USB_MSC_REQ_GET_MAX_LUN);
+				uint8_t *buf = msc_pa_to_va(m, data.param);
+				buf[0] = 0u;
+			} else if (trt == XHCI_TRB_TRT_OUT_DATA) {
+				struct xhci_trb data = ep0[m->ep0_idx++];
+				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+				m->ep0_idx++;
+				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
+				uint8_t *buf = msc_pa_to_va(m, data.param);
+				uint32_t len = data.status & 0x1ffffu;
+				assert(len <= sizeof(m->last_control_out));
+				memcpy(m->last_control_out, buf, len);
+				m->last_control_out_len = len;
+				m->saw_control_out = true;
+			} else {
+				assert(0);
+			}
+			msc_push_event(m, 0u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
+			    (1u << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		if (value == m->bulk_out_dci) {
+			struct xhci_trb *ring = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_BULK_OUT_RING_OFF);
+			struct xhci_trb trb = ring[m->bulk_out_idx++];
+			if (m->bulk_out_idx == XHCI_RING_TRBS - 1u) m->bulk_out_idx = 0;
+			uint8_t *buf = msc_pa_to_va(m, trb.param);
+			uint32_t len = trb.status & 0x1ffffu;
+			if (!m->csw_ready && len == USB_MSC_CBW_LEN &&
+			    usb_msc_get_le32(buf) == USB_MSC_CBW_SIGNATURE) {
+				m->pending_tag = usb_msc_get_le32(buf + 4u);
+				m->pending_op = buf[15];
+				m->pending_status = USB_MSC_CSW_STATUS_PASSED;
+				m->pending_lba = usb_msc_get_be32(buf + 17u);
+				m->pending_blocks = (uint16_t)(((uint16_t)buf[22] << 8) | buf[23]);
+				if (m->pending_op == SCSI_OP_TEST_UNIT_READY) {
+					if (m->tur_unit_attention) {
+						m->tur_unit_attention = false;
+						m->pending_status = USB_MSC_CSW_STATUS_FAILED;
+						m->sense_key = SCSI_SENSE_UNIT_ATTENTION;
+						m->sense_asc = 0x28u;
+						m->sense_ascq = 0x00u;
+					}
+					m->csw_ready = true;
+				} else if (m->pending_op == SCSI_OP_SYNCHRONIZE_CACHE_10) {
+					m->csw_ready = true;
+				}
+			} else if (m->pending_op == SCSI_OP_WRITE_10) {
+				assert(len == (uint32_t)m->pending_blocks * 512u);
+				memcpy(m->disk + (size_t)m->pending_lba * 512u, buf, len);
+				m->csw_ready = true;
+			} else {
+				assert(0);
+			}
+			msc_push_event(m, 0u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)m->bulk_out_dci << XHCI_TRB_EP_ID_SHIFT) |
+			    (1u << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		if (value == m->bulk_in_dci) {
+			struct xhci_trb *ring = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_BULK_IN_RING_OFF);
+			struct xhci_trb trb = ring[m->bulk_in_idx++];
+			if (m->bulk_in_idx == XHCI_RING_TRBS - 1u) m->bulk_in_idx = 0;
+			uint8_t *buf = msc_pa_to_va(m, trb.param);
+			uint32_t len = trb.status & 0x1ffffu;
+			if (m->inject_stall_next_in) {
+				m->inject_stall_next_in = false;
+				m->pending_status = USB_MSC_CSW_STATUS_FAILED;
+				m->sense_key = 0x03u;
+				m->sense_asc = 0x11u;
+				m->sense_ascq = 0x00u;
+				m->csw_ready = true;
+				msc_push_event(m, 0u,
+				    (XHCI_TRB_COMP_STALL << XHCI_TRB_COMP_CODE_SHIFT) | len,
+				    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+				    ((uint32_t)m->bulk_in_dci << XHCI_TRB_EP_ID_SHIFT) |
+				    (1u << XHCI_TRB_SLOT_SHIFT));
+				return;
+			}
+			if (m->csw_ready && len == USB_MSC_CSW_LEN) {
+				usb_msc_put_le32(buf + 0u, USB_MSC_CSW_SIGNATURE);
+				usb_msc_put_le32(buf + 4u, m->pending_tag);
+				usb_msc_put_le32(buf + 8u, 0u);
+				buf[12] = m->pending_status;
+				m->csw_ready = false;
+			} else if (m->pending_op == SCSI_OP_INQUIRY) {
+				memset(buf, 0, len);
+				buf[0] = 0x00u;
+				buf[1] = 0x80u;
+				memcpy(buf + 8u, "HAKIOS  ", 8u);
+				memcpy(buf + 16u, "USB FLASH DISK  ", 16u);
+				memcpy(buf + 32u, "1.00", 4u);
+				m->csw_ready = true;
+			} else if (m->pending_op == SCSI_OP_REQUEST_SENSE) {
+				memset(buf, 0, len);
+				buf[0] = 0x70u;
+				buf[2] = m->sense_key;
+				buf[12] = m->sense_asc;
+				buf[13] = m->sense_ascq;
+				m->sense_key = 0u;
+				m->sense_asc = 0u;
+				m->sense_ascq = 0u;
+				m->csw_ready = true;
+			} else if (m->pending_op == SCSI_OP_READ_CAPACITY_10) {
+				usb_msc_put_be32(buf + 0u, 7u);
+				usb_msc_put_be32(buf + 4u, 512u);
+				m->csw_ready = true;
+			} else if (m->pending_op == SCSI_OP_READ_10) {
+				assert(len == (uint32_t)m->pending_blocks * 512u);
+				memcpy(buf, m->disk + (size_t)m->pending_lba * 512u, len);
+				m->csw_ready = true;
+			} else {
+				assert(0);
+			}
+			msc_push_event(m, 0u,
+			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
+			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
+			    ((uint32_t)m->bulk_in_dci << XHCI_TRB_EP_ID_SHIFT) |
+			    (1u << XHCI_TRB_SLOT_SHIFT));
+			return;
+		}
+		assert(0);
+	}
+	assert(0);
+}
+
+static void
+test_xhci_bulk_and_msc(void)
+{
+	assert(XHCI_XFER_BUF_SIZE == 4096u);
+	assert(USB_MAX_INTERFACES == 16u);
+	assert(XHCI_DMA_POOL_SIZE == 0x20000u);
+
+	struct xhci_trb re = xhci_trb_reset_endpoint(2u, 5u, false);
+	assert(xhci_trb_type(&re) == XHCI_TRB_TYPE_RESET_EP);
+	assert(xhci_trb_slot_id(&re) == 2u && xhci_trb_ep_id(&re) == 5u);
+	assert((re.control & XHCI_TRB_TSP) == 0);
+
+	struct xhci_trb dq = xhci_trb_set_tr_dequeue(0x90003c30ULL, 1u, 2u, 5u);
+	assert(xhci_trb_type(&dq) == XHCI_TRB_TYPE_SET_TR_DEQUEUE);
+	assert(dq.param == 0x90003c31ULL);
+	assert(xhci_trb_slot_id(&dq) == 2u && xhci_trb_ep_id(&dq) == 5u);
+
+	struct usb_endpoint_info bulk_out = { .ep_addr = 0x02u, .attributes = USB_EP_XFER_BULK, .max_packet = 512u };
+	struct usb_endpoint_info bulk_in = { .ep_addr = 0x82u, .attributes = USB_EP_XFER_BULK, .max_packet = 512u };
+	uint8_t ictx[33 * 64];
+	uint8_t out_dci = 0, in_dci = 0;
+	assert(!xhci_build_configure_bulk_input_ctx(ictx, NULL, 64u, 1u, XHCI_SPEED_HIGH,
+	    &bulk_in, &bulk_in, 0x90003800ULL, 0x90003c00ULL, &out_dci, &in_dci));
+	assert(xhci_build_configure_bulk_input_ctx(ictx, NULL, 64u, 1u, XHCI_SPEED_HIGH,
+	    &bulk_out, &bulk_in, 0x90003800ULL, 0x90003c00ULL, &out_dci, &in_dci));
+	assert(out_dci == 4u && in_dci == 5u);
+
+	uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * 64u);
+	uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * 64u);
+	uint32_t *ep_o = (uint32_t *)(void *)(ictx + 5u * 64u);
+	uint32_t *ep_i = (uint32_t *)(void *)(ictx + 6u * 64u);
+	assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 4) | (1u << 5)));
+	assert(((sctx[0] >> 27) & 0x1fu) == 5u && ((sctx[0] >> 20) & 0xfu) == XHCI_SPEED_HIGH);
+	assert(ep_o[0] == 0u && ((ep_o[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_OUT &&
+	    ((ep_o[1] >> 16) & 0xffffu) == 512u && ep_o[2] == 0x90003801u && ep_o[4] == 3072u);
+	assert(ep_i[0] == 0u && ((ep_i[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_IN &&
+	    ((ep_i[1] >> 16) & 0xffffu) == 512u && ep_i[2] == 0x90003c01u && ep_i[4] == 3072u);
+
+	uint8_t cdb[16];
+	assert(usb_msc_cdb_read_capacity_10(cdb) == 10u && cdb[0] == SCSI_OP_READ_CAPACITY_10);
+	assert(usb_msc_cdb_read_10(cdb, 0x12345678u, 0x0040u) == 10u);
+	assert(cdb[0] == SCSI_OP_READ_10 && cdb[2] == 0x12u && cdb[3] == 0x34u &&
+	    cdb[4] == 0x56u && cdb[5] == 0x78u && cdb[7] == 0x00u && cdb[8] == 0x40u);
+	assert(usb_msc_cdb_write_10(cdb, 0x00000010u, 0x0102u) == 10u);
+	assert(cdb[0] == SCSI_OP_WRITE_10 && cdb[5] == 0x10u && cdb[7] == 0x01u && cdb[8] == 0x02u);
+
+	struct usb_msc_cbw cbw = {
+		.tag = 0x11223344u,
+		.data_len = 512u,
+		.flags = USB_MSC_CBW_FLAG_IN,
+		.lun = 0u,
+		.cdb_len = 10u,
+	};
+	memcpy(cbw.cdb, cdb, 10u);
+	uint8_t cbw_raw[USB_MSC_CBW_LEN];
+	assert(usb_msc_encode_cbw(&cbw, cbw_raw));
+	assert(usb_msc_get_le32(cbw_raw + 0u) == USB_MSC_CBW_SIGNATURE);
+	assert(usb_msc_get_le32(cbw_raw + 4u) == 0x11223344u);
+	assert(usb_msc_get_le32(cbw_raw + 8u) == 512u);
+	assert(cbw_raw[12] == USB_MSC_CBW_FLAG_IN && cbw_raw[13] == 0u && cbw_raw[14] == 10u);
+	assert(cbw_raw[15] == SCSI_OP_WRITE_10);
+
+	uint8_t csw_raw[USB_MSC_CSW_LEN] = {
+		0x55, 0x53, 0x42, 0x53,
+		0x44, 0x33, 0x22, 0x11,
+		0x00, 0x02, 0x00, 0x00,
+		USB_MSC_CSW_STATUS_PASSED,
+	};
+	struct usb_msc_csw csw;
+	assert(usb_msc_decode_csw(csw_raw, &csw));
+	assert(csw.signature == USB_MSC_CSW_SIGNATURE && csw.tag == 0x11223344u &&
+	    csw.data_residue == 512u && csw.status == USB_MSC_CSW_STATUS_PASSED);
+	csw_raw[0] = 0x00u;
+	assert(!usb_msc_decode_csw(csw_raw, &csw));
+
+	uint8_t cap_raw[8] = { 0x00, 0x00, 0x0f, 0xff, 0x00, 0x00, 0x02, 0x00 };
+	uint64_t cap_blocks = 0;
+	uint32_t cap_bsize = 0;
+	assert(usb_msc_parse_read_capacity_10(cap_raw, sizeof(cap_raw), &cap_blocks, &cap_bsize));
+	assert(cap_blocks == 4096u && cap_bsize == 512u);
+
+	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
+	struct msc_xhci_mock m = {
+		.cap0 = (0x0110u << 16) | 0x20u,
+		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
+		.hccparams1 = 0x0220f065u,
+		.dboff = 0x00000480u,
+		.rtsoff = 0x00000440u,
+		.usbcmd = 0,
+		.usbsts = XHCI_STS_HCH,
+		.pagesize = 1u,
+		.dma_va = dma_pool,
+		.dma_pa = 0x90000000ULL,
+		.ev_cycle = 1u,
+		.tur_unit_attention = true,
+	};
+	for (size_t i = 0; i < sizeof(m.disk); i++) {
+		m.disk[i] = (uint8_t)(i ^ 0x5au);
+	}
+	struct dwc3_mmio io = { .read32 = msc_mock_read, .write32 = msc_mock_write, .ctx = &m };
+	struct xhci_probe_info info;
+	struct xhci_ctrl ctrl;
+	assert(xhci_reset_and_probe(&io, false, 16u, &info));
+	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE, NULL, NULL));
+	assert(xhci_ctrl_start(&ctrl, false, 16u));
+
+	uint8_t comp = 0;
+	static const uint8_t ctrl_payload[4] = { 0xde, 0xad, 0xbe, 0xef };
+	assert(xhci_control_out(&ctrl, 1u,
+	    xhci_trb_setup_stage(0x21u, 0x09u, 0x0200u, 0u, 4u, XHCI_TRB_TRT_OUT_DATA),
+	    ctrl_payload, sizeof(ctrl_payload), 16u, &comp));
+	assert(m.saw_control_out && m.last_control_out_len == 4u &&
+	    memcmp(m.last_control_out, ctrl_payload, 4u) == 0);
+
+	assert(xhci_configure_bulk_eps(&ctrl, 1u, 1u, XHCI_SPEED_HIGH, &bulk_out, &bulk_in, 16u, &comp));
+	assert(m.saw_bulk_cfg && ctrl.bulk_configured && ctrl.bulk_out_dci == 4u && ctrl.bulk_in_dci == 5u);
+
+	struct usb_msc_dev msc;
+	assert(usb_msc_attach(&msc, &ctrl, 0u, 32u));
+	assert(msc.ready && msc.block_count == 8u && msc.block_size == 512u);
+	assert(strcmp(msc.inquiry.vendor, "HAKIOS") == 0);
+	assert(strcmp(msc.inquiry.product, "USB FLASH DISK") == 0);
+
+	uint8_t sector[1024] = {0};
+	assert(usb_msc_read_10(&msc, 2u, 2u, sector, 32u));
+	assert(memcmp(sector, m.disk + 2u * 512u, sizeof(sector)) == 0);
+
+	for (size_t i = 0; i < 512u; i++) {
+		sector[i] = (uint8_t)(0xa5u ^ i);
+	}
+	assert(usb_msc_write_10(&msc, 3u, 1u, sector, 32u));
+	assert(memcmp(m.disk + 3u * 512u, sector, 512u) == 0);
+	assert(usb_msc_sync_cache_10(&msc, 32u));
+
+	m.inject_stall_next_in = true;
+	assert(!usb_msc_read_10(&msc, 0u, 1u, sector, 32u));
+	assert(m.reset_ep_count == 1u && m.clear_halt_count == 1u && m.set_deq_count == 1u);
+
+	assert(usb_msc_read_10(&msc, 3u, 1u, sector, 32u));
+	assert(memcmp(sector, m.disk + 3u * 512u, 512u) == 0);
+
+	assert(xhci_ctrl_stop(&ctrl, 16u));
+	assert(!ctrl.running && !ctrl.bulk_configured);
+}
+
 int
 main(void)
 {
@@ -1592,6 +2040,7 @@ main(void)
 	test_xhci_trbs_and_rings();
 	test_xhci_enumeration();
 	test_xhci_config_and_hid();
+	test_xhci_bulk_and_msc();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }
