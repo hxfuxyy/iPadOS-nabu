@@ -1021,7 +1021,6 @@ usb_msc_strategy(buf_t bp)
 		goto done;
 	}
 	mapped = 1;
-
 	lck_mtx_lock(&usb_xhci_lock);
 	if (!disk->online) {
 		error = ENXIO;
@@ -1030,7 +1029,6 @@ usb_msc_strategy(buf_t bp)
 		    (uint8_t *)addr, len);
 	}
 	lck_mtx_unlock(&usb_xhci_lock);
-
 	if (error == 0) {
 		buf_setresid(bp, (uint32_t)(buf_count(bp) - len));
 	}
@@ -1131,7 +1129,6 @@ usb_msc_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 	uint32_t slice = 0;
 	uint64_t start_lba = 0, num_blocks = 0;
 	uint32_t pbsize = 0;
-
 	if (uio_offset(uio) < 0) {
 		return EINVAL;
 	}
@@ -1176,7 +1173,6 @@ usb_msc_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 			    start_lba + (aligned_off / pbsize), bounce, read_bytes);
 		}
 		lck_mtx_unlock(&usb_xhci_lock);
-
 		if (error == 0) {
 			error = uiomove((caddr_t)(bounce + lead), (int)copy_bytes, uio);
 		}

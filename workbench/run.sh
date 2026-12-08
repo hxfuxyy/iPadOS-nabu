@@ -23,7 +23,7 @@ done <<< "$scenarios"
 "$scratch/ab_slot"
 "$cc_bin" "${flags[@]}" workbench/bt_hid_test.c darwin/userland/bt_hid_parser.c -o "$scratch/bt_hid"
 "$scratch/bt_hid"
-for test in usbhost_pm8150b_test xiaomi_kb_test usb_uac_test venus_hfi_test nabu_torch_test; do
+for test in usbhost_pm8150b_test xiaomi_kb_test usb_uac_test usb_automount_test venus_hfi_test nabu_torch_test; do
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"
 done
