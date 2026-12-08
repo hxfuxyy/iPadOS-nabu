@@ -374,6 +374,12 @@ cs35l41_healthy(void)
 			uint32_t status = 0, clock = 0;
 			bool r1 = cs35l41_read(&bus, address, CS35_IRQ1, &status);
 			bool r2 = r1 && cs35l41_read(&bus, address, CS35_IRQ_RAW3, &clock);
+			if (r1 && status == UINT32_MAX) {
+				r1 = false;
+			}
+			if (r2 && clock == UINT32_MAX) {
+				r2 = false;
+			}
 			if (r1 && (status & CS35_FAULTS)) {
 				hw_fault = true;
 			}
@@ -1585,7 +1591,7 @@ watch(void)
 			darwin_peak = 0;
 			if (!speaker_start() || !speaker_volume(below + extra, 1)) {
 				guard_off(true);
-				if (cs35_hw_fault || ++amp_failures >= 5) {
+				if (++amp_failures >= 5) {
 					say("sound: THE AMPLIFIERS DID NOT START; Darwin's sound goes on to the DSP, unheard\n");
 					given_up = true;
 				} else {
@@ -1615,10 +1621,11 @@ watch(void)
 			if (!speaker_healthy()) {
 				guard_off(true);
 				on = false;
-				if (cs35_hw_fault || ++amp_failures >= 5) {
+				if (++amp_failures >= 5) {
 					given_up = true;
 				} else {
 					retry_after = now + 2000000;
+					say("sound: amplifiers failed while playing (%u/5); will restart\n", amp_failures);
 				}
 			}
 		}
