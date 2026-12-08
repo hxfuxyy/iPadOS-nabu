@@ -622,6 +622,8 @@ static void hm_fps_waited(double seconds);
 static void hm_fps_drew(double seconds, unsigned cpu);
 static void hm_fps_core(double seconds);
 static BOOL hm_fps_on(void);
+static BOOL hm_frame_sample_take(void);
+static void hm_frame_sample_report(hakios_metal_cb *cb);
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"
 #define HM_CACHE_SEED "/hakios/share/hakios-metal-cache"
 static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled rendering where a pass allows it */
@@ -1369,6 +1371,7 @@ HM_REFUSES_OUT_LOUD
 	BOOL _owesSlot;
 	double _committedAt;
 	double _createdAt;
+	BOOL _sampled;
 	NSUInteger _protectionOptions;
 	NSMutableArray *_signals, *_waits;
 	dispatch_semaphore_t _sent;
@@ -1381,6 +1384,7 @@ HM_REFUSES_OUT_LOUD
 - (void)hakiosTurnAtCommit:(id)texture;
 - (hakios_metal_cb *)hakiosCommandBuffer;
 - (double)hakiosCreatedAt;
+- (BOOL)hakiosSampled;
 @end
 
 /* A parallel render encoder: one pass whose draws come from several sub-encoders, filled on any thread in any order and
@@ -6109,7 +6113,8 @@ HM_REFUSES_OUT_LOUD
 	_createdAt = hm_now();
 	if (_cb != NULL) {
 		hakios_metal_cb_skip_refused(_cb, !hm_strict());
-		hakios_metal_cb_set_profile(_cb, hm_fps_on());
+		_sampled = !hm_fps_on() && hm_frame_sample_take();
+		hakios_metal_cb_set_profile(_cb, hm_fps_on() || _sampled);
 		hakios_metal_cb_set_gmem(_cb, hm_gmem_on() || hm_gmem_draws() != 0);
 		hakios_metal_cb_set_gmem_min_draws(_cb, hm_gmem_draws());
 		hakios_metal_cb_set_gmem_binning(_cb, hm_binning_on());
@@ -6214,6 +6219,7 @@ HM_REFUSES_OUT_LOUD
  * there is no separate kernel scheduler clock to read on this port. */
 - (CFTimeInterval)GPUStartTime    { return _committedAt; }
 - (double)hakiosCreatedAt         { return _createdAt; }
+- (BOOL)hakiosSampled             { return _sampled; }
 - (CFTimeInterval)GPUEndTime      { return _committedAt + (double)hakios_metal_cb_gpu_nanoseconds(_cb) / 1e9; }
 - (CFTimeInterval)kernelStartTime { return [self GPUStartTime]; }
 - (CFTimeInterval)kernelEndTime   { return [self GPUEndTime]; }
@@ -7383,6 +7389,76 @@ hm_timeline(double created, double committed, double completed, double gpu)
 	hm_print("timeline: made %.1f committed %.1f done %.1f gpu %.2f\n", created * 1e3, committed * 1e3, completed * 1e3, gpu * 1e3);
 }
 
+static pthread_mutex_t hm_frame_sample_lock = PTHREAD_MUTEX_INITIALIZER;
+static double hm_frame_sample_next;
+
+static BOOL
+hm_frame_sample_take(void)
+{
+	const double now = hm_now();
+	BOOL due = NO;
+
+	pthread_mutex_lock(&hm_frame_sample_lock);
+	if (now >= hm_frame_sample_next) {
+		hm_frame_sample_next = now + 5.0;
+		due = YES;
+	}
+	pthread_mutex_unlock(&hm_frame_sample_lock);
+	return due;
+}
+
+static void
+hm_frame_sample_report(hakios_metal_cb *cb)
+{
+	static const char *const kinds[] = {"draw", "copy", "clear", "dispatch"};
+	struct { unsigned kind, width, height, draws; int tiles; double us; } top[6];
+	const int n = hakios_metal_cb_pass_time(cb, 0, NULL, NULL, NULL, NULL, NULL);
+	unsigned passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, large = 0;
+	double total = 0, largeUs = 0;
+	char line[768];
+	size_t at;
+
+	memset(top, 0, sizeof(top));
+	for (int i = 0; i < n; i++) {
+		unsigned kind, width, height, count;
+		double us;
+
+		hakios_metal_cb_pass_time(cb, (unsigned)i, &kind, &width, &height, &count, &us);
+		total += us;
+		if ((uint64_t)width * height >= 2000000) {
+			large++;
+			largeUs += us;
+		}
+		for (int k = 0; k < 6; k++) {
+			if (us > top[k].us) {
+				memmove(&top[k + 1], &top[k], (size_t)(5 - k) * sizeof(top[0]));
+				top[k].kind = kind;
+				top[k].width = width;
+				top[k].height = height;
+				top[k].draws = count;
+				top[k].tiles = hakios_metal_cb_pass_tiles(cb, (unsigned)i);
+				top[k].us = us;
+				break;
+			}
+		}
+	}
+	if (total < 8000) {
+		pthread_mutex_lock(&hm_frame_sample_lock);
+		hm_frame_sample_next = 0;
+		pthread_mutex_unlock(&hm_frame_sample_lock);
+		return;
+	}
+	hakios_metal_cb_counts(cb, &passes, &draws, &dispatches, &copies, &clears);
+	at = (size_t)snprintf(line, sizeof(line), "frame sampled: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
+			      "%u clears, %u dispatches; %u passes of 2 MP or more, %.1f ms; slowest:", n, total / 1e3,
+			      (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6, draws, copies, clears, dispatches, large, largeUs / 1e3);
+	for (int k = 0; k < 6 && top[k].us > 0 && at < sizeof(line) - 1; k++) {
+		at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %ux%u d%u%s %.2f ms", k ? ";" : "", kinds[top[k].kind & 3],
+				       top[k].width, top[k].height, top[k].draws, top[k].tiles > 0 ? " gmem" : "", top[k].us / 1e3);
+	}
+	hm_print("%s\n", line);
+}
+
 static void
 hm_completed(hakios_metal_cb *cb, void *context)
 {
@@ -7405,6 +7481,9 @@ hm_completed(hakios_metal_cb *cb, void *context)
 		}
 	}
 	hm_fps_note(NO, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9, hm_now() - [self GPUStartTime], cb);
+	if ([self hakiosSampled]) {
+		hm_frame_sample_report(cb);
+	}
 	@autoreleasepool {
 		[self hakiosCompletedNow];
 	}
