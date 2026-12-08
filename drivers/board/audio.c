@@ -64,7 +64,18 @@ extern uint64_t loader_sound[3];
 static LCK_GRP_DECLARE(audio_lck_grp, "hakios-audio");
 static LCK_MTX_DECLARE(audio_lock, &audio_lck_grp);
 
+#define AUDIO_SINK_STACK_MAX 4
+
+struct audio_sink_entry {
+	const char *name;
+	hakios_audio_sink_t sink;
+	bool clocked;
+};
+
 static hakios_audio_sink_t audio_sink;
+static struct audio_sink_entry audio_base_sink = { .name = "nothing" };
+static struct audio_sink_entry audio_sink_stack[AUDIO_SINK_STACK_MAX];
+static uint32_t audio_sink_depth;
 static struct hakios_audio_clock audio_clock;
 static uint32_t clock_pending;
 
@@ -207,16 +218,33 @@ audio_play(const int16_t *frames, uint32_t count)
 }
 
 static void
-audio_set_sink(const char *name, hakios_audio_sink_t sink, bool clocked)
+audio_apply_sink_locked(const struct audio_sink_entry *entry)
 {
-	lck_mtx_lock(&audio_lock);
-	audio_sink = sink;
+	audio_sink = entry->sink;
 	audio_clock.frames = audio_clock.host_time = 0;
 	audio_clock.generation++;
-	audio_clock.attached = clocked && sink != NULL;
+	audio_clock.attached = entry->clocked && entry->sink != NULL;
 	clock_pending = 0;
+}
+
+static void
+audio_set_sink(const char *name, hakios_audio_sink_t sink, bool clocked)
+{
+	const char *label = name != NULL ? name : "nothing";
+	bool active = false;
+
+	lck_mtx_lock(&audio_lock);
+	audio_base_sink.name = label;
+	audio_base_sink.sink = sink;
+	audio_base_sink.clocked = clocked;
+	if (audio_sink_depth == 0) {
+		audio_apply_sink_locked(&audio_base_sink);
+		active = true;
+	}
 	lck_mtx_unlock(&audio_lock);
-	printf("hakios-audio: sound goes to %s\n", name);
+	if (active) {
+		printf("hakios-audio: sound goes to %s\n", label);
+	}
 }
 
 void
@@ -232,6 +260,70 @@ hakios_audio_set_clocked_sink(const char *name, hakios_audio_sink_t sink)
 }
 
 void
+hakios_audio_push_clocked_sink(const char *name, hakios_audio_sink_fn sink)
+{
+	const char *label = name != NULL ? name : "nothing";
+
+	if (sink == NULL) {
+		return;
+	}
+	lck_mtx_lock(&audio_lock);
+	for (uint32_t i = 0; i < audio_sink_depth; i++) {
+		if (audio_sink_stack[i].sink == sink) {
+			for (uint32_t j = i; j + 1 < audio_sink_depth; j++) {
+				audio_sink_stack[j] = audio_sink_stack[j + 1];
+			}
+			audio_sink_depth--;
+			break;
+		}
+	}
+	if (audio_sink_depth < AUDIO_SINK_STACK_MAX) {
+		audio_sink_depth++;
+	}
+	audio_sink_stack[audio_sink_depth - 1] = (struct audio_sink_entry){
+		.name = label,
+		.sink = sink,
+		.clocked = true,
+	};
+	audio_apply_sink_locked(&audio_sink_stack[audio_sink_depth - 1]);
+	lck_mtx_unlock(&audio_lock);
+	printf("hakios-audio: sound goes to %s\n", label);
+}
+
+void
+hakios_audio_pop_sink(hakios_audio_sink_fn sink)
+{
+	const char *next_name = NULL;
+
+	if (sink == NULL) {
+		return;
+	}
+	lck_mtx_lock(&audio_lock);
+	for (uint32_t i = audio_sink_depth; i > 0; i--) {
+		uint32_t idx = i - 1;
+		if (audio_sink_stack[idx].sink == sink) {
+			bool was_top = (idx == audio_sink_depth - 1);
+			for (uint32_t j = idx; j + 1 < audio_sink_depth; j++) {
+				audio_sink_stack[j] = audio_sink_stack[j + 1];
+			}
+			audio_sink_depth--;
+			if (was_top) {
+				const struct audio_sink_entry *next = audio_sink_depth > 0
+				    ? &audio_sink_stack[audio_sink_depth - 1]
+				    : &audio_base_sink;
+				audio_apply_sink_locked(next);
+				next_name = next->name != NULL ? next->name : "nothing";
+			}
+			break;
+		}
+	}
+	lck_mtx_unlock(&audio_lock);
+	if (next_name != NULL) {
+		printf("hakios-audio: sound goes to %s\n", next_name);
+	}
+}
+
+void
 hakios_audio_period_complete(uint32_t frames)
 {
 	uint64_t completed_at = mach_absolute_time();
@@ -239,7 +331,7 @@ hakios_audio_period_complete(uint32_t frames)
 	lck_mtx_lock(&audio_lock);
 	if (audio_clock.attached) {
 		clock_pending += frames;
-		if (clock_pending == HAKIOS_AUDIO_CLOCK_FRAMES) {
+		if (clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
 			audio_clock.frames += clock_pending;
 			audio_clock.host_time = completed_at;
 			clock_pending = 0;

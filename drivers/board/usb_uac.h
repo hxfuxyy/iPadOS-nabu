@@ -1,0 +1,573 @@
+#ifndef HAKIOS_USB_UAC_H
+#define HAKIOS_USB_UAC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define USB_UAC_DESC_CONFIG             0x02u
+#define USB_UAC_DESC_INTERFACE          0x04u
+#define USB_UAC_DESC_ENDPOINT           0x05u
+#define USB_UAC_DESC_CS_INTERFACE       0x24u
+#define USB_UAC_DESC_CS_ENDPOINT        0x25u
+
+#define USB_UAC_CLASS_AUDIO             0x01u
+#define USB_UAC_SUBCLASS_AUDIOCONTROL   0x01u
+#define USB_UAC_SUBCLASS_AUDIOSTREAMING 0x02u
+
+#define USB_UAC_PROTO_UAC1              0x00u
+#define USB_UAC_PROTO_UAC2              0x20u
+
+#define USB_UAC_AC_HEADER               0x01u
+#define USB_UAC_AC_INPUT_TERMINAL       0x02u
+#define USB_UAC_AC_OUTPUT_TERMINAL      0x03u
+#define USB_UAC_AC_FEATURE_UNIT         0x06u
+#define USB_UAC_AC_CLOCK_SOURCE         0x0au
+#define USB_UAC_AC_CLOCK_SELECTOR       0x0bu
+
+#define USB_UAC_AS_GENERAL              0x01u
+#define USB_UAC_AS_FORMAT_TYPE          0x02u
+#define USB_UAC_EP_GENERAL              0x01u
+
+#define USB_UAC_FORMAT_TYPE_I           0x01u
+#define USB_UAC1_FORMAT_PCM             0x0001u
+#define USB_UAC2_FORMAT_PCM             0x00000001u
+#define USB_UAC_TERMINAL_USB_STREAMING  0x0101u
+
+#define USB_UAC_EP_XFER_ISO             0x01u
+#define USB_UAC_EP_USAGE_FEEDBACK       0x01u
+
+#define USB_UAC_SYNC_NONE               0x00u
+#define USB_UAC_SYNC_ASYNC              0x01u
+#define USB_UAC_SYNC_ADAPTIVE           0x02u
+#define USB_UAC_SYNC_SYNC               0x03u
+
+#define USB_UAC1_REQ_SET_CUR            0x01u
+#define USB_UAC2_REQ_CUR                0x01u
+#define USB_UAC_CS_SAM_FREQ_CONTROL     0x01u
+
+#define USB_UAC_DEFAULT_RATE            48000u
+#define USB_UAC_Q15_UNITY               32768u
+#define USB_UAC_MAX_ENTITIES            8u
+
+struct usb_uac_stream {
+	uint8_t uac_ver;
+	uint8_t ac_iface;
+	uint8_t as_iface;
+	uint8_t alt_setting;
+	uint8_t clock_id;
+	uint8_t fu_id;
+	uint8_t ep_addr;
+	uint16_t max_packet;
+	uint8_t interval;
+	uint8_t channels;
+	uint8_t subslot_bytes;
+	uint8_t bit_res;
+	uint32_t rate;
+	uint8_t sync_type;
+	bool ep_sample_rate_ctrl;
+};
+
+struct usb_uac_setup_req {
+	uint8_t bm_request_type;
+	uint8_t b_request;
+	uint16_t w_value;
+	uint16_t w_index;
+	uint16_t w_length;
+	uint8_t data[4];
+};
+
+static inline uint16_t
+usb_uac_le16(const uint8_t *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static inline uint32_t
+usb_uac_le24(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+}
+
+static inline uint32_t
+usb_uac_le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	    ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+struct usb_uac_ac_state {
+	bool found;
+	uint8_t iface;
+	uint8_t ver;
+	uint8_t it_count;
+	uint8_t it_id[USB_UAC_MAX_ENTITIES];
+	uint16_t it_type[USB_UAC_MAX_ENTITIES];
+	uint8_t it_csource[USB_UAC_MAX_ENTITIES];
+	uint8_t fu_count;
+	uint8_t fu_id[USB_UAC_MAX_ENTITIES];
+	uint8_t fu_src[USB_UAC_MAX_ENTITIES];
+	uint8_t cs_count;
+	uint8_t cs_id[USB_UAC_MAX_ENTITIES];
+	uint8_t csel_count;
+	uint8_t csel_id[USB_UAC_MAX_ENTITIES];
+	uint8_t csel_pin0[USB_UAC_MAX_ENTITIES];
+};
+
+struct usb_uac_as_cand {
+	bool active;
+	uint8_t ver;
+	uint8_t iface;
+	uint8_t alt;
+	uint8_t terminal_link;
+	bool has_general;
+	bool is_pcm;
+	bool has_format;
+	bool has_rate;
+	uint8_t channels;
+	uint8_t subslot_bytes;
+	uint8_t bit_res;
+	uint32_t rate;
+	bool has_ep;
+	bool last_ep_was_data;
+	uint8_t ep_addr;
+	uint16_t max_packet;
+	uint8_t interval;
+	uint8_t sync_type;
+	bool ep_sample_rate_ctrl;
+};
+
+static inline uint8_t
+usb_uac_resolve_clock(const struct usb_uac_ac_state *ac, uint8_t terminal_link)
+{
+	uint8_t cid = 0;
+
+	for (uint8_t i = 0; i < ac->it_count; i++) {
+		if (ac->it_id[i] == terminal_link) {
+			cid = ac->it_csource[i];
+			break;
+		}
+	}
+	if (cid == 0) {
+		for (uint8_t i = 0; i < ac->it_count; i++) {
+			if (ac->it_type[i] == USB_UAC_TERMINAL_USB_STREAMING &&
+			    ac->it_csource[i] != 0) {
+				cid = ac->it_csource[i];
+				break;
+			}
+		}
+	}
+	for (uint8_t i = 0; i < ac->csel_count; i++) {
+		if (ac->csel_id[i] == cid && ac->csel_pin0[i] != 0) {
+			cid = ac->csel_pin0[i];
+			break;
+		}
+	}
+	if (cid == 0 && ac->cs_count > 0) {
+		cid = ac->cs_id[0];
+	}
+	return cid;
+}
+
+static inline uint8_t
+usb_uac_resolve_fu(const struct usb_uac_ac_state *ac, uint8_t terminal_link)
+{
+	for (uint8_t i = 0; i < ac->fu_count; i++) {
+		if (ac->fu_src[i] == terminal_link) {
+			return ac->fu_id[i];
+		}
+	}
+	for (uint8_t i = 0; i < ac->fu_count; i++) {
+		for (uint8_t j = 0; j < ac->it_count; j++) {
+			if (ac->it_type[j] == USB_UAC_TERMINAL_USB_STREAMING &&
+			    ac->fu_src[i] == ac->it_id[j]) {
+				return ac->fu_id[i];
+			}
+		}
+	}
+	return ac->fu_count > 0 ? ac->fu_id[0] : 0;
+}
+
+static inline unsigned
+usb_uac_score_candidate(const struct usb_uac_as_cand *c, uint8_t clock_id, uint32_t target_rate)
+{
+	unsigned score = 0;
+
+	if (!c->active || !c->has_general || !c->is_pcm || !c->has_format ||
+	    !c->has_rate || !c->has_ep) {
+		return 0;
+	}
+	if (c->channels != 2u || c->rate != target_rate) {
+		return 0;
+	}
+	if (c->subslot_bytes < 2u || c->subslot_bytes > 4u) {
+		return 0;
+	}
+	if ((c->bit_res != 16u && c->bit_res != 24u && c->bit_res != 32u) ||
+	    c->bit_res > (uint8_t)(c->subslot_bytes * 8u)) {
+		return 0;
+	}
+	if (c->ep_addr == 0u || (c->ep_addr & 0x80u) != 0u) {
+		return 0;
+	}
+	if (c->max_packet < (uint16_t)((uint16_t)c->channels * c->subslot_bytes)) {
+		return 0;
+	}
+	if (c->ver == 2u && clock_id == 0u) {
+		return 0;
+	}
+
+	if (c->subslot_bytes == 2u && c->bit_res == 16u) {
+		score += 30u;
+	} else if (c->subslot_bytes == 4u) {
+		score += 20u;
+	} else {
+		score += 15u;
+	}
+	if (c->ver == 2u) {
+		score += 5u;
+	}
+	if (c->sync_type == USB_UAC_SYNC_ADAPTIVE || c->sync_type == USB_UAC_SYNC_ASYNC) {
+		score += 2u;
+	}
+	return score;
+}
+
+static inline void
+usb_uac_commit_candidate(const struct usb_uac_ac_state *ac, const struct usb_uac_as_cand *c,
+    uint32_t target_rate, struct usb_uac_stream *best, unsigned *best_score)
+{
+	uint8_t clock_id = c->ver == 2u ? usb_uac_resolve_clock(ac, c->terminal_link) : 0u;
+	unsigned score = usb_uac_score_candidate(c, clock_id, target_rate);
+
+	if (score <= *best_score) {
+		return;
+	}
+	*best_score = score;
+	*best = (struct usb_uac_stream){
+		.uac_ver = c->ver,
+		.ac_iface = ac->found ? ac->iface : 0u,
+		.as_iface = c->iface,
+		.alt_setting = c->alt,
+		.clock_id = clock_id,
+		.fu_id = usb_uac_resolve_fu(ac, c->terminal_link),
+		.ep_addr = c->ep_addr,
+		.max_packet = c->max_packet,
+		.interval = c->interval,
+		.channels = c->channels,
+		.subslot_bytes = c->subslot_bytes,
+		.bit_res = c->bit_res,
+		.rate = c->rate,
+		.sync_type = c->sync_type,
+		.ep_sample_rate_ctrl = c->ep_sample_rate_ctrl,
+	};
+}
+
+static inline bool
+usb_uac_parse_config_rate(const uint8_t *buf, size_t len, uint32_t target_rate,
+    struct usb_uac_stream *out)
+{
+	if (buf == NULL || out == NULL || len < 9u || target_rate == 0u) {
+		return false;
+	}
+
+	size_t limit = len;
+	if (buf[1] == USB_UAC_DESC_CONFIG) {
+		uint16_t total = usb_uac_le16(buf + 2);
+		if (total >= 9u && total < limit) {
+			limit = total;
+		}
+	}
+
+	struct usb_uac_ac_state ac;
+	struct usb_uac_as_cand cand;
+	struct usb_uac_stream best;
+	unsigned best_score = 0;
+	bool in_ac = false;
+
+	memset(&ac, 0, sizeof(ac));
+	memset(&cand, 0, sizeof(cand));
+	memset(&best, 0, sizeof(best));
+
+	size_t off = 0;
+	while (off + 2u <= limit) {
+		uint8_t dlen = buf[off];
+		uint8_t dtype = buf[off + 1u];
+		if (dlen < 2u || off + dlen > limit) {
+			break;
+		}
+
+		if (dtype == USB_UAC_DESC_INTERFACE && dlen >= 9u) {
+			usb_uac_commit_candidate(&ac, &cand, target_rate, &best, &best_score);
+			memset(&cand, 0, sizeof(cand));
+			in_ac = false;
+
+			uint8_t iface_num = buf[off + 2u];
+			uint8_t alt = buf[off + 3u];
+			uint8_t num_eps = buf[off + 4u];
+			uint8_t cls = buf[off + 5u];
+			uint8_t sub = buf[off + 6u];
+			uint8_t proto = buf[off + 7u];
+
+			if (cls == USB_UAC_CLASS_AUDIO &&
+			    (proto == USB_UAC_PROTO_UAC1 || proto == USB_UAC_PROTO_UAC2)) {
+				uint8_t ver = proto == USB_UAC_PROTO_UAC2 ? 2u : 1u;
+				if (sub == USB_UAC_SUBCLASS_AUDIOCONTROL) {
+					in_ac = true;
+					ac.found = true;
+					ac.iface = iface_num;
+					ac.ver = ver;
+				} else if (sub == USB_UAC_SUBCLASS_AUDIOSTREAMING && num_eps > 0u) {
+					cand.active = true;
+					cand.ver = ver;
+					cand.iface = iface_num;
+					cand.alt = alt;
+				}
+			}
+		} else if (dtype == USB_UAC_DESC_CS_INTERFACE && dlen >= 3u) {
+			uint8_t subtype = buf[off + 2u];
+			if (in_ac) {
+				if (subtype == USB_UAC_AC_INPUT_TERMINAL) {
+					if (ac.ver == 1u && dlen >= 12u &&
+					    ac.it_count < USB_UAC_MAX_ENTITIES) {
+						ac.it_id[ac.it_count] = buf[off + 3u];
+						ac.it_type[ac.it_count] = usb_uac_le16(buf + off + 4u);
+						ac.it_csource[ac.it_count] = 0u;
+						ac.it_count++;
+					} else if (ac.ver == 2u && dlen >= 17u &&
+					    ac.it_count < USB_UAC_MAX_ENTITIES) {
+						ac.it_id[ac.it_count] = buf[off + 3u];
+						ac.it_type[ac.it_count] = usb_uac_le16(buf + off + 4u);
+						ac.it_csource[ac.it_count] = buf[off + 7u];
+						ac.it_count++;
+					}
+				} else if (subtype == USB_UAC_AC_FEATURE_UNIT && dlen >= 6u &&
+				    ac.fu_count < USB_UAC_MAX_ENTITIES) {
+					ac.fu_id[ac.fu_count] = buf[off + 3u];
+					ac.fu_src[ac.fu_count] = buf[off + 4u];
+					ac.fu_count++;
+				} else if (ac.ver == 2u && subtype == USB_UAC_AC_CLOCK_SOURCE &&
+				    dlen >= 8u && ac.cs_count < USB_UAC_MAX_ENTITIES) {
+					ac.cs_id[ac.cs_count++] = buf[off + 3u];
+				} else if (ac.ver == 2u && subtype == USB_UAC_AC_CLOCK_SELECTOR &&
+				    dlen >= 7u && buf[off + 4u] >= 1u &&
+				    ac.csel_count < USB_UAC_MAX_ENTITIES) {
+					ac.csel_id[ac.csel_count] = buf[off + 3u];
+					ac.csel_pin0[ac.csel_count] = buf[off + 5u];
+					ac.csel_count++;
+				}
+			} else if (cand.active) {
+				if (subtype == USB_UAC_AS_GENERAL) {
+					if (cand.ver == 1u && dlen >= 7u) {
+						cand.has_general = true;
+						cand.terminal_link = buf[off + 3u];
+						cand.is_pcm =
+						    usb_uac_le16(buf + off + 5u) == USB_UAC1_FORMAT_PCM;
+					} else if (cand.ver == 2u && dlen >= 16u) {
+						cand.has_general = true;
+						cand.terminal_link = buf[off + 3u];
+						cand.is_pcm =
+						    buf[off + 5u] == USB_UAC_FORMAT_TYPE_I &&
+						    (usb_uac_le32(buf + off + 6u) & USB_UAC2_FORMAT_PCM) != 0u;
+						cand.channels = buf[off + 10u];
+					}
+				} else if (subtype == USB_UAC_AS_FORMAT_TYPE) {
+					if (cand.ver == 1u && dlen >= 8u &&
+					    buf[off + 3u] == USB_UAC_FORMAT_TYPE_I) {
+						cand.has_format = true;
+						cand.channels = buf[off + 4u];
+						cand.subslot_bytes = buf[off + 5u];
+						cand.bit_res = buf[off + 6u];
+						uint8_t freq_type = buf[off + 7u];
+						if (freq_type == 0u && dlen >= 14u) {
+							uint32_t lo = usb_uac_le24(buf + off + 8u);
+							uint32_t hi = usb_uac_le24(buf + off + 11u);
+							if (target_rate >= lo && target_rate <= hi) {
+								cand.has_rate = true;
+								cand.rate = target_rate;
+							}
+						} else if (freq_type > 0u) {
+							size_t max_n = (size_t)(dlen - 8u) / 3u;
+							size_t n = freq_type < max_n ? freq_type : max_n;
+							for (size_t i = 0; i < n; i++) {
+								uint32_t f = usb_uac_le24(buf + off + 8u + i * 3u);
+								if (f == target_rate) {
+									cand.has_rate = true;
+									cand.rate = target_rate;
+									break;
+								}
+							}
+						}
+					} else if (cand.ver == 2u && dlen >= 6u &&
+					    buf[off + 3u] == USB_UAC_FORMAT_TYPE_I) {
+						cand.has_format = true;
+						cand.subslot_bytes = buf[off + 4u];
+						cand.bit_res = buf[off + 5u];
+						cand.has_rate = true;
+						cand.rate = target_rate;
+					}
+				}
+			}
+		} else if (dtype == USB_UAC_DESC_ENDPOINT && dlen >= 7u && cand.active) {
+			uint8_t ep_addr = buf[off + 2u];
+			uint8_t attr = buf[off + 3u];
+			uint8_t xfer = attr & 0x03u;
+			uint8_t usage = (attr >> 4) & 0x03u;
+			cand.last_ep_was_data = false;
+			if ((ep_addr & 0x80u) == 0u && xfer == USB_UAC_EP_XFER_ISO &&
+			    usage != USB_UAC_EP_USAGE_FEEDBACK && !cand.has_ep) {
+				cand.has_ep = true;
+				cand.last_ep_was_data = true;
+				cand.ep_addr = ep_addr;
+				cand.max_packet = usb_uac_le16(buf + off + 4u) & 0x07ffu;
+				cand.interval = buf[off + 6u];
+				cand.sync_type = (attr >> 2) & 0x03u;
+			}
+		} else if (dtype == USB_UAC_DESC_CS_ENDPOINT && dlen >= 7u &&
+		    cand.active && cand.last_ep_was_data) {
+			if (buf[off + 2u] == USB_UAC_EP_GENERAL && cand.ver == 1u) {
+				cand.ep_sample_rate_ctrl = (buf[off + 3u] & 0x01u) != 0u;
+			}
+		}
+
+		off += dlen;
+	}
+
+	usb_uac_commit_candidate(&ac, &cand, target_rate, &best, &best_score);
+	if (best_score == 0u) {
+		return false;
+	}
+	*out = best;
+	return true;
+}
+
+static inline bool
+usb_uac_parse_config(const uint8_t *buf, size_t len, struct usb_uac_stream *out)
+{
+	return usb_uac_parse_config_rate(buf, len, USB_UAC_DEFAULT_RATE, out);
+}
+
+static inline bool
+usb_uac_build_set_rate(const struct usb_uac_stream *stream, uint32_t rate,
+    struct usb_uac_setup_req *out)
+{
+	if (stream == NULL || out == NULL || rate == 0u) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	if (stream->uac_ver == 1u) {
+		if (stream->ep_addr == 0u || rate > 0xffffffu) {
+			return false;
+		}
+		out->bm_request_type = 0x22u;
+		out->b_request = USB_UAC1_REQ_SET_CUR;
+		out->w_value = (uint16_t)((uint16_t)USB_UAC_CS_SAM_FREQ_CONTROL << 8);
+		out->w_index = stream->ep_addr;
+		out->w_length = 3u;
+		out->data[0] = (uint8_t)(rate & 0xffu);
+		out->data[1] = (uint8_t)((rate >> 8) & 0xffu);
+		out->data[2] = (uint8_t)((rate >> 16) & 0xffu);
+		return true;
+	}
+	if (stream->uac_ver == 2u) {
+		if (stream->clock_id == 0u) {
+			return false;
+		}
+		out->bm_request_type = 0x21u;
+		out->b_request = USB_UAC2_REQ_CUR;
+		out->w_value = (uint16_t)((uint16_t)USB_UAC_CS_SAM_FREQ_CONTROL << 8);
+		out->w_index = (uint16_t)(((uint16_t)stream->clock_id << 8) | stream->ac_iface);
+		out->w_length = 4u;
+		out->data[0] = (uint8_t)(rate & 0xffu);
+		out->data[1] = (uint8_t)((rate >> 8) & 0xffu);
+		out->data[2] = (uint8_t)((rate >> 16) & 0xffu);
+		out->data[3] = (uint8_t)((rate >> 24) & 0xffu);
+		return true;
+	}
+	return false;
+}
+
+static inline uint16_t
+usb_uac_db_eighth_to_q15(uint32_t below_eighth_db, bool muted)
+{
+	static const uint16_t fine_q15[48] = {
+		32768u, 32300u, 31838u, 31383u, 30935u, 30493u, 30057u, 29628u,
+		29205u, 28787u, 28376u, 27970u, 27571u, 27177u, 26789u, 26406u,
+		26029u, 25657u, 25290u, 24929u, 24573u, 24222u, 23876u, 23535u,
+		23198u, 22867u, 22540u, 22218u, 21901u, 21588u, 21279u, 20975u,
+		20675u, 20380u, 20089u, 19802u, 19519u, 19240u, 18965u, 18694u,
+		18427u, 18164u, 17904u, 17648u, 17396u, 17148u, 16903u, 16661u,
+	};
+
+	if (muted || below_eighth_db >= 720u) {
+		return 0u;
+	}
+	uint32_t shifts = below_eighth_db / 48u;
+	uint32_t rem = below_eighth_db % 48u;
+	return (uint16_t)(fine_q15[rem] >> shifts);
+}
+
+static inline size_t
+usb_uac_convert_pcm(const int16_t *src, size_t frames, uint8_t channels,
+    uint8_t subslot_bytes, uint16_t gain_q15, uint8_t *dst, size_t dst_cap)
+{
+	if (src == NULL || dst == NULL || channels == 0u ||
+	    (subslot_bytes != 2u && subslot_bytes != 3u && subslot_bytes != 4u)) {
+		return 0u;
+	}
+	if (frames == 0u) {
+		return 0u;
+	}
+	size_t samples = frames * (size_t)channels;
+	size_t out_bytes = samples * (size_t)subslot_bytes;
+	if (out_bytes > dst_cap) {
+		return 0u;
+	}
+	if (gain_q15 > USB_UAC_Q15_UNITY) {
+		gain_q15 = USB_UAC_Q15_UNITY;
+	}
+	if (gain_q15 == 0u) {
+		memset(dst, 0, out_bytes);
+		return out_bytes;
+	}
+
+	uint8_t *p = dst;
+	if (subslot_bytes == 2u) {
+		for (size_t i = 0; i < samples; i++) {
+			int32_t v = src[i];
+			if (gain_q15 < USB_UAC_Q15_UNITY) {
+				int32_t prod = v * (int32_t)gain_q15;
+				v = prod >= 0 ? (prod + 16384) / 32768 : (prod - 16384) / 32768;
+			}
+			uint16_t u = (uint16_t)(int16_t)v;
+			p[0] = (uint8_t)(u & 0xffu);
+			p[1] = (uint8_t)((u >> 8) & 0xffu);
+			p += 2;
+		}
+	} else if (subslot_bytes == 3u) {
+		for (size_t i = 0; i < samples; i++) {
+			int64_t v = (int64_t)src[i] * (int64_t)gain_q15;
+			int32_t s24 = (int32_t)(v / 128);
+			uint32_t u = (uint32_t)s24;
+			p[0] = (uint8_t)(u & 0xffu);
+			p[1] = (uint8_t)((u >> 8) & 0xffu);
+			p[2] = (uint8_t)((u >> 16) & 0xffu);
+			p += 3;
+		}
+	} else {
+		for (size_t i = 0; i < samples; i++) {
+			int64_t v = (int64_t)src[i] * (int64_t)gain_q15 * 2;
+			uint32_t u = (uint32_t)(int32_t)v;
+			p[0] = (uint8_t)(u & 0xffu);
+			p[1] = (uint8_t)((u >> 8) & 0xffu);
+			p[2] = (uint8_t)((u >> 16) & 0xffu);
+			p[3] = (uint8_t)((u >> 24) & 0xffu);
+			p += 4;
+		}
+	}
+
+	return out_bytes;
+}
+
+#endif /* HAKIOS_USB_UAC_H */

@@ -45,10 +45,13 @@ _Static_assert(sizeof(struct hakios_audio_clock) == 24, "audio clock ioctl layou
  * rest are lost); it is called from the writer's thread and must not wait.
  */
 typedef uint32_t (*hakios_audio_sink_t)(const int16_t *frames, uint32_t count);
+typedef hakios_audio_sink_t hakios_audio_sink_fn;
 
 void hakios_audio_set_sink(const char *name, hakios_audio_sink_t sink);
 /* A clocked sink reports only successful playback completions. */
 void hakios_audio_set_clocked_sink(const char *name, hakios_audio_sink_t sink);
+void hakios_audio_push_clocked_sink(const char *name, hakios_audio_sink_fn sink);
+void hakios_audio_pop_sink(hakios_audio_sink_fn sink);
 void hakios_audio_period_complete(uint32_t frames);
 /* The volume Darwin has set last (HAKIOS_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
