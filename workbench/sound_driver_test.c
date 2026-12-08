@@ -170,6 +170,15 @@ static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
 
+/* a board wired unlike nabu, on a made-up chip: its sound's pins, reset, pin controller and SMMU elsewhere */
+static const struct hakios_board test_board = {
+	.name = "phone-keys",
+	.features = HAKIOS_HAS_SPEAKER_CS35L41,
+	.pins = { .tlmm = 0x01100000, .size = TEST_TLMM_SIZE },
+	.smmu = { .apps = SMMU_AT, .audio_stream = { 0x1801, 0 } },
+	.cs35l41 = { .sda = 60, .scl = 61, .reset = 9, .sound_pin = { 120, 121, 122 }, .sound_function = { 3, 4, 5 } },
+};
+
 static void
 start(void)
 {
@@ -179,24 +188,28 @@ start(void)
 
 /* ---- scenarios ---------------------------------------------------------------------------------------- */
 
-/* the four pins set up are the board's, each with the board's function, and no other pin is touched */
+/* the three pins set up are the board's, each with the board's function, the amplifiers' reset held low, and no
+ * other pin is touched */
 static void
 the_boards_pins(void)
 {
-	const unsigned *wanted = (const unsigned[]){ 120, 121, 122, 123 };
+	const unsigned *wanted = (const unsigned[]){ 120, 121, 122 };
 
 	start();
 	pins_on();
 	for (unsigned pin = 0; pin < 256; pin++) {
-		bool ours = pin >= wanted[0] && pin <= wanted[3];
+		bool ours = (pin >= wanted[0] && pin <= wanted[2]) || pin == test_board.cs35l41.reset;
 
 		CHECK(written_cfg[pin] == (ours ? 1u : 0u) && written_io[pin] == (ours ? 1u : 0u), "pin %u: %u, %u", pin,
 		    written_cfg[pin], written_io[pin]);
 	}
-	for (unsigned i = 0; i < 4; i++) {
-		CHECK((pin_regs[0x1000 * wanted[i] / 4] >> 2 & 0xf) == 3, "pin %u's function: %#x", wanted[i], pin_regs[0x1000 * wanted[i] / 4]);
+	for (unsigned i = 0; i < 3; i++) {
+		CHECK((pin_regs[0x1000 * wanted[i] / 4] >> 2 & 0xf) == 3 + i, "pin %u's function: %#x", wanted[i],
+		    pin_regs[0x1000 * wanted[i] / 4]);
 	}
-	CHECK(logged("gpio120 (bit clock)") && logged("gpio121 (frame sync)"), "named by the board's numbers: %s", log_text);
+	CHECK(reset_held && pin_regs[0x1000 * test_board.cs35l41.reset / 4 + 1] == 0, "the reset low");
+	CHECK(logged("gpio120 (bit clock)") && logged("gpio121 (frame sync)") && logged("gpio122 (TDM data out)"),
+	    "named by the board's numbers: %s", log_text);
 }
 
 /* the clock the driver watches is at the board's bit clock and frame sync pins: seen to run there ... */
@@ -430,6 +443,8 @@ static void
 no_amplifiers(void)
 {
 	board = "phone-cmd";
+	found = NULL;
+	looked = false;
 	boot_args = "sound=1";
 	hakios_sound_dsp_up();
 	CHECK(logged("sound: disabled: this board's board.dts lists no \"speaker-cs35l41\"") && level == 0, "said: %s", log_text);
@@ -616,6 +631,8 @@ main(int argc, char **argv)
 		setenv("SOUND_CASE", colon + 1, 1);
 	}
 	board = "phone-keys";
+	found = &test_board;
+	looked = true;
 	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(name, scenarios[i].name) == 0) {
 			if (freopen("/dev/null", "w", stdout) == NULL) {
