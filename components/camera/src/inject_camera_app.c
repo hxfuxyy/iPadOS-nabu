@@ -264,6 +264,66 @@ hook_default_zoom(void)
 	original_default_zoom = (default_zoom_fn)method_setImplementation(method, (IMP)default_zoom);
 }
 
+static signed char
+cap_yes(id self, SEL sel)
+{
+	(void)self;
+	(void)sel;
+	return 1;
+}
+
+typedef id (*caps_init_fn)(id, SEL, long);
+static caps_init_fn original_caps_init;
+
+static id
+caps_init_host(id self, SEL sel, long host)
+{
+	id obj = original_caps_init(self, sel, host);
+	if (obj != nil) {
+		Class c = object_getClass(obj);
+		Ivar iv = class_getInstanceVariable(c, "_backFlashSupported");
+		if (iv != NULL) {
+			*(unsigned char *)((char *)obj + ivar_getOffset(iv)) = 1;
+		}
+		iv = class_getInstanceVariable(c, "_backTorchSupported");
+		if (iv != NULL) {
+			*(unsigned char *)((char *)obj + ivar_getOffset(iv)) = 1;
+		}
+	}
+	return obj;
+}
+
+static void
+hook_rear_flash(void)
+{
+	if (access("/dev/hakios-torch", F_OK) != 0) {
+		return;
+	}
+	Class caps = objc_getClass("CAMCaptureCapabilities");
+	if (caps == Nil) {
+		return;
+	}
+	int hooked = 0;
+	Method m = class_getInstanceMethod(caps, sel_registerName("isBackFlashSupported"));
+	if (m != NULL) {
+		method_setImplementation(m, (IMP)cap_yes);
+		hooked++;
+	}
+	m = class_getInstanceMethod(caps, sel_registerName("isBackTorchSupported"));
+	if (m != NULL) {
+		method_setImplementation(m, (IMP)cap_yes);
+		hooked++;
+	}
+	m = class_getInstanceMethod(caps, sel_registerName("initWithHostProcess:"));
+	if (m != NULL) {
+		original_caps_init = (caps_init_fn)method_setImplementation(m, (IMP)caps_init_host);
+		hooked++;
+	}
+	if (hooked > 0) {
+		say("hakios: Camera: rear flash enabled in CAMCaptureCapabilities (%d hooks)\n", hooked);
+	}
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -276,6 +336,7 @@ camera_app_init(void)
 		return;
 	}
 	hook_default_zoom();
+	hook_rear_flash();
 	if (layer == Nil) {
 		return;
 	}
