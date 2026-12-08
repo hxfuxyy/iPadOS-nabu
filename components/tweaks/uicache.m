@@ -450,8 +450,32 @@ static BOOL
 fulfill_registration(id promise, NSError **err)
 {
 	SEL fulfill = sel_registerName("fulfillReturningError:");
-	return [promise respondsToSelector:fulfill] &&
-	    ((id (*)(id, SEL, NSError **))objc_msgSend)(promise, fulfill, err) != nil;
+	if (![promise respondsToSelector:fulfill]) return NO;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block id res = nil;
+	__block NSError *localErr = nil;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSError *e = nil;
+		@try {
+			res = ((id (*)(id, SEL, NSError **))objc_msgSend)(promise, fulfill, &e);
+		} @catch (NSException *ex) {
+			e = [NSError errorWithDomain:@"uicache" code:1 userInfo:@{
+				NSLocalizedDescriptionKey: ex.reason ?: ex.name ?: @"exception"
+			}];
+		}
+		localErr = e;
+		dispatch_semaphore_signal(done);
+	});
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC)) != 0) {
+		if (err) {
+			*err = [NSError errorWithDomain:@"uicache" code:ETIMEDOUT userInfo:@{
+				NSLocalizedDescriptionKey: @"lsd registration timed out"
+			}];
+		}
+		return NO;
+	}
+	if (err) *err = localErr;
+	return res != nil;
 }
 
 static NSNumber *
@@ -656,6 +680,8 @@ register_path(NSString *path)
 	BOOL ok = NO;
 	err = nil;
 	if (containerized && [ws respondsToSelector:ctrRegSel]) {
+		log_con("uicache: registering %s (%lu extensions)\n",
+		    bid.UTF8String, (unsigned long)extRecords.count);
 		@try {
 			id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
 			    ws, ctrRegSel, appRecord, extRecords, persArray, opUUID, ctx, nil, &err);
@@ -664,6 +690,23 @@ register_path(NSString *path)
 			log_err("uicache: ctrReg threw %s: %s\n",
 			    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
 			ok = NO;
+		}
+		if (!ok && extRecords.count > 0) {
+			log_con("uicache: %s failed with %lu extensions (%s), retrying app-only\n",
+			    bid.UTF8String, (unsigned long)extRecords.count,
+			    err ? err.description.UTF8String : "timeout");
+			NSError *err2 = nil;
+			@try {
+				id promise = ((id (*)(id, SEL, id, id, id, id, id, id, NSError **))objc_msgSend)(
+				    ws, ctrRegSel, appRecord, @[], persArray, [NSUUID UUID], ctx, nil, &err2);
+				ok = fulfill_registration(promise, &err2);
+			} @catch (NSException *ex) {
+				log_err("uicache: ctrReg app-only threw %s: %s\n",
+				    ex.name.UTF8String, ex.reason ? ex.reason.UTF8String : "");
+				ok = NO;
+			}
+			if (ok) err = nil;
+			else if (err2) err = err2;
 		}
 	} else if ([ws respondsToSelector:biRegSel]) {
 		SEL setAppType = sel_registerName("setApplicationType:");
@@ -722,6 +765,9 @@ register_path(NSString *path)
 	}
 	if (!containerized) {
 		if (!registered_app_proxy(bid, resolved, YES) || !modesOK) return NO;
+		invalidate_app_icon(ws, bid);
+		notify_springboard();
+	} else {
 		invalidate_app_icon(ws, bid);
 		notify_springboard();
 	}
