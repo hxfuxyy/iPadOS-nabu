@@ -38,6 +38,11 @@ static void (*original_create_folder_main)(id, SEL);
 static void (*original_create_folder_finish)(id, SEL, id, id);
 static void (*original_rename_main)(id, SEL);
 static void (*original_rename_finish)(id, SEL, id, id);
+static id (*original_rename_init_name)(id, SEL, id, id);
+static id (*original_rename_init_display)(id, SEL, id, id);
+static id (*original_rename_init_file)(id, SEL, id, id);
+static char rename_item_assoc_key;
+static char rename_name_assoc_key;
 static id (*original_fpd_volume_init)(id, SEL, const struct statfs *, unsigned int, id);
 static unsigned int (*original_fpd_volume_role)(id, SEL, const struct statfs *);
 static bool (*original_fpd_low_disk_space)(id, SEL);
@@ -319,12 +324,36 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 		if (item != nil) {
 			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), (id)url);
 			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), 0x3fULL);
-			if (!is_dir && file_size >= 0) {
-				int64_t sz = (int64_t)file_size;
-				CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sz);
-				if (num != NULL) {
-					((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setDocumentSize:"), (id)num);
-					CFRelease(num);
+			if (!is_dir) {
+				const char *ext = strrchr(base, '.');
+				CFStringRef uti = CFSTR("public.data");
+				if (ext != NULL) {
+					if (strcasecmp(ext, ".ipa") == 0) {
+						uti = CFSTR("com.apple.itunes.ipa");
+					} else if (strcasecmp(ext, ".zip") == 0) {
+						uti = CFSTR("public.zip-archive");
+					} else if (strcasecmp(ext, ".deb") == 0) {
+						uti = CFSTR("org.debian.deb-archive");
+					} else if (strcasecmp(ext, ".png") == 0) {
+						uti = CFSTR("public.png");
+					} else if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0) {
+						uti = CFSTR("public.jpeg");
+					} else if (strcasecmp(ext, ".pdf") == 0) {
+						uti = CFSTR("com.adobe.pdf");
+					} else if (strcasecmp(ext, ".mp4") == 0) {
+						uti = CFSTR("public.mpeg-4");
+					} else if (strcasecmp(ext, ".txt") == 0) {
+						uti = CFSTR("public.plain-text");
+					}
+				}
+				((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTypeIdentifier:"), (id)uti);
+				if (file_size >= 0) {
+					int64_t sz = (int64_t)file_size;
+					CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sz);
+					if (num != NULL) {
+						((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setDocumentSize:"), (id)num);
+						CFRelease(num);
+					}
 				}
 				((void (*)(id, SEL, bool))objc_msgSend)(item, sel_registerName("setDownloaded:"), true);
 			}
@@ -615,22 +644,65 @@ create_folder_finish(id self, SEL selector, id result, id error)
 }
 
 static id
+rename_init_common(id (*orig)(id, SEL, id, id), id self, SEL selector, id item, id name)
+{
+	id op = orig(self, selector, item, name);
+	if (op != nil) {
+		if (item != nil) {
+			objc_setAssociatedObject(op, &rename_item_assoc_key, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		}
+		if (name != nil) {
+			objc_setAssociatedObject(op, &rename_name_assoc_key, name, OBJC_ASSOCIATION_COPY_NONATOMIC);
+		}
+	}
+	return op;
+}
+
+static id
+rename_init_name(id self, SEL selector, id item, id name)
+{
+	return rename_init_common(original_rename_init_name, self, selector, item, name);
+}
+
+static id
+rename_init_display(id self, SEL selector, id item, id name)
+{
+	return rename_init_common(original_rename_init_display, self, selector, item, name);
+}
+
+static id
+rename_init_file(id self, SEL selector, id item, id name)
+{
+	return rename_init_common(original_rename_init_file, self, selector, item, name);
+}
+
+static id
 rename_local_item_for_op(id op, bool require_local_root)
 {
 	Class op_cls = objc_getClass("FPRenameOperation");
 	if (op == nil || op_cls == Nil) {
 		return nil;
 	}
-	Ivar item_ivar = class_getInstanceVariable(op_cls, "_item");
-	Ivar name_ivar = class_getInstanceVariable(op_cls, "_newName");
-	if (name_ivar == NULL) {
-		name_ivar = class_getInstanceVariable(op_cls, "_newFileName");
+	id src_item = objc_getAssociatedObject(op, &rename_item_assoc_key);
+	id new_name_obj = objc_getAssociatedObject(op, &rename_name_assoc_key);
+	if (src_item == nil) {
+		Ivar item_ivar = class_getInstanceVariable(op_cls, "_item");
+		if (item_ivar != NULL) {
+			src_item = object_getIvar(op, item_ivar);
+		}
 	}
-	if (item_ivar == NULL || name_ivar == NULL) {
-		return nil;
+	if (new_name_obj == nil) {
+		Ivar name_ivar = class_getInstanceVariable(op_cls, "_newName");
+		if (name_ivar == NULL) {
+			name_ivar = class_getInstanceVariable(op_cls, "_newFileName");
+		}
+		if (name_ivar == NULL) {
+			name_ivar = class_getInstanceVariable(op_cls, "_newDisplayName");
+		}
+		if (name_ivar != NULL) {
+			new_name_obj = object_getIvar(op, name_ivar);
+		}
 	}
-	id src_item = object_getIvar(op, item_ivar);
-	id new_name_obj = object_getIvar(op, name_ivar);
 	if (src_item == nil || new_name_obj == nil ||
 	    CFGetTypeID((CFTypeRef)new_name_obj) != CFStringGetTypeID()) {
 		return nil;
@@ -771,6 +843,21 @@ prepare_local_url(void *context)
 	}
 	Class rename_cls = objc_getClass("FPRenameOperation");
 	if (rename_cls != Nil) {
+		Method m = class_getInstanceMethod(rename_cls, sel_registerName("initWithItem:newName:"));
+		if (m != NULL) {
+			original_rename_init_name = (id (*)(id, SEL, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)rename_init_name);
+		}
+		m = class_getInstanceMethod(rename_cls, sel_registerName("initWithItem:newDisplayName:"));
+		if (m != NULL) {
+			original_rename_init_display = (id (*)(id, SEL, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)rename_init_display);
+		}
+		m = class_getInstanceMethod(rename_cls, sel_registerName("initWithItem:newFileName:"));
+		if (m != NULL) {
+			original_rename_init_file = (id (*)(id, SEL, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)rename_init_file);
+		}
 		Method action_main = class_getInstanceMethod(rename_cls, sel_registerName("actionMain"));
 		if (action_main != NULL) {
 			original_rename_main = (void (*)(id, SEL))method_getImplementation(action_main);
