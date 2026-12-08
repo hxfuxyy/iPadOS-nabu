@@ -168,7 +168,7 @@ flip_discover(void)
         if (used) {
             controllers++; ctl = dpu_ctl(c);
 
-            if ((rd(cb+DPU_CTL_TOP) & (1u<<17)) || rd(cb+DPU_CTL_FLUSH) ||
+            if ((rd(cb+DPU_CTL_TOP) & (1u<<17)) || (rd(cb+DPU_CTL_FLUSH) & mask) ||
                 rd(cb+DPU_CTL_INTF_ACTIVE) != 0x6) ctl_ok = false;
         }
     }
@@ -259,7 +259,8 @@ hakios_display_flip_prepare(void)
     static bool said_smmu;
     flip_probe();
 
-    if (!flip_known || !flip_accessible()) return false;
+    if (!flip_known) return false;
+    if (!flip_accessible() && (!display_registers_start(false) || !flip_accessible())) return false;
     if (!flip_smmu_unchanged()) {
         if (!said_smmu) {
             said_smmu = true;
@@ -268,7 +269,19 @@ hakios_display_flip_prepare(void)
         }
         return false;
     }
+    flip_smmu_save_slots();
     return true;
+}
+
+static void
+flip_queue_refuse(unsigned bit, const char *why, uint64_t a, uint64_t b, uint64_t c)
+{
+    static uint32_t logged;
+    if (!(logged & (1u << bit))) {
+        logged |= 1u << bit;
+        hakios_tl("fb_flip: queue refused (%s: %#llx %#llx %#llx)\n",
+            why, (unsigned long long)a, (unsigned long long)b, (unsigned long long)c);
+    }
 }
 
 /* Return false BEFORE any write. Called serially by the framebuffer presenter.
@@ -279,27 +292,72 @@ bool
 hakios_display_flip_queue(uint64_t pa)
 {
     uint32_t addresses[8];
-    if (!flip_known || !flip_accessible() || !flip_smmu_fast() || rd(flip_mdss+flip_ctl+DPU_CTL_FLUSH)) return false;
-    if (flip_route != DPU_SMMU_BYPASS && pa != DPU_BOOT_FB && !flip_pool_address(pa)) return false;
-    if (rd(flip_mdss+flip_ctl+DPU_CTL_INTF_ACTIVE) != flip_ctl_intf_active) return false;
+    if (!flip_known || !flip_accessible()) {
+        flip_queue_refuse(0, "inaccessible", flip_known, 0, 0);
+        return false;
+    }
+    if (!flip_smmu_fast()) {
+        if (!flip_smmu_unchanged()) {
+            flip_queue_refuse(1, "smmu", flip_route, rd(flip_smmu + SMMU_SCR0), flip_smmu_scr0);
+            return false;
+        }
+        flip_smmu_save_slots();
+    }
+    uint32_t flush = rd(flip_mdss + flip_ctl + DPU_CTL_FLUSH);
+    if (flush & flip_mask) {
+        flip_queue_refuse(2, "flush", flush, flip_mask, pa);
+        return false;
+    }
+    if (flip_route != DPU_SMMU_BYPASS && pa != DPU_BOOT_FB && !flip_pool_address(pa)) {
+        flip_queue_refuse(3, "pool", pa, flip_route, 0);
+        return false;
+    }
+    uint32_t active = rd(flip_mdss + flip_ctl + DPU_CTL_INTF_ACTIVE);
+    if (active != flip_ctl_intf_active) {
+        flip_queue_refuse(4, "intf_active", active, flip_ctl_intf_active, pa);
+        return false;
+    }
     if (pa == DPU_BOOT_FB) {
-        for (unsigned k=0;k<flip_snapshot_count;k++)
-            if (rd(flip_mdss+flip_snapshot[k].offset) != flip_snapshot[k].value) return false;
+        for (unsigned k = 0; k < flip_snapshot_count; k++) {
+            uint32_t v = rd(flip_mdss + flip_snapshot[k].offset);
+            if (v != flip_snapshot[k].value) {
+                flip_queue_refuse(5, "snapshot", flip_snapshot[k].offset, flip_snapshot[k].value, v);
+                return false;
+            }
+        }
     } else if (flip_snapshot_count) {
         unsigned k = flip_snapshot_cursor;
         flip_snapshot_cursor = k + 1 < flip_snapshot_count ? k + 1 : 0;
-        if (rd(flip_mdss+flip_snapshot[k].offset) != flip_snapshot[k].value) return false;
+        uint32_t v = rd(flip_mdss + flip_snapshot[k].offset);
+        if (v != flip_snapshot[k].value) {
+            flip_queue_refuse(5, "snapshot", flip_snapshot[k].offset, flip_snapshot[k].value, v);
+            return false;
+        }
     }
-    for (unsigned p=0;p<8;p++) if ((flip_pipes & (1u<<p)) && !dpu_address(pa,flip_delta[p],&addresses[p])) return false;
-    for (unsigned p=0;p<8;p++) if ((flip_pipes & (1u<<p)) &&
-        rd(flip_mdss+dpu_sspp[p]+DPU_ADDR(0)) != flip_expected[p]) return false;
-    for (unsigned i=0;i<2;i++) if (rd(flip_mdss+DPU_INTF(i)) != 1) return false;
-    for (unsigned p=0;p<8;p++) if (flip_pipes & (1u<<p)) {
-        wr(flip_mdss+dpu_sspp[p]+DPU_ADDR(0),addresses[p]);
+    for (unsigned p = 0; p < 8; p++) if ((flip_pipes & (1u << p)) && !dpu_address(pa, flip_delta[p], &addresses[p])) {
+        flip_queue_refuse(6, "address", p, pa, flip_delta[p]);
+        return false;
+    }
+    for (unsigned p = 0; p < 8; p++) if (flip_pipes & (1u << p)) {
+        uint32_t cur = rd(flip_mdss + dpu_sspp[p] + DPU_ADDR(0));
+        if (cur != flip_expected[p]) {
+            flip_queue_refuse(7, "expected", p, flip_expected[p], cur);
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t en = rd(flip_mdss + DPU_INTF(i));
+        if (en != 1) {
+            flip_queue_refuse(8, "intf", i, en, pa);
+            return false;
+        }
+    }
+    for (unsigned p = 0; p < 8; p++) if (flip_pipes & (1u << p)) {
+        wr(flip_mdss + dpu_sspp[p] + DPU_ADDR(0), addresses[p]);
         flip_expected[p] = addresses[p];
     }
     __asm__ volatile ("dsb sy" ::: "memory");
-    wr(flip_mdss+flip_ctl+DPU_CTL_FLUSH,flip_mask);
+    wr(flip_mdss + flip_ctl + DPU_CTL_FLUSH, flip_mask);
     __asm__ volatile ("dsb sy" ::: "memory");
     flip_consumed = false;
     return true;
