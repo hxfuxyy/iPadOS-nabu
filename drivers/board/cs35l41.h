@@ -38,28 +38,46 @@ struct cs35l41_reg {
 static bool
 cs35l41_xfer(struct i2c_gpio *bus, uint8_t address, uint32_t reg, uint32_t *value, bool read)
 {
-	i2c_gpio_start(bus);
-	bool ok = i2c_gpio_write(bus, address << 1);
-	for (int shift = 24; ok && shift >= 0; shift -= 8) {
-		ok = i2c_gpio_write(bus, (uint8_t)(reg >> shift));
-	}
-	if (ok && read) {
+	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		if (attempt > 0) {
+			spin_us(50);
+		}
+		bus->clock_timeout = false;
 		i2c_gpio_start(bus);
-		ok = i2c_gpio_write(bus, (address << 1) | 1);
-	}
-	uint32_t data = read ? 0 : *value;
-	for (int shift = 24; ok && shift >= 0; shift -= 8) {
-		if (read) {
-			data = (data << 8) | i2c_gpio_read(bus, shift != 0);
-		} else {
-			ok = i2c_gpio_write(bus, (uint8_t)(data >> shift));
+		bool ok = i2c_gpio_write(bus, address << 1);
+		for (int shift = 24; ok && shift >= 0; shift -= 8) {
+			ok = i2c_gpio_write(bus, (uint8_t)(reg >> shift));
+		}
+		if (ok && read) {
+			i2c_gpio_start(bus);
+			ok = i2c_gpio_write(bus, (address << 1) | 1);
+		}
+		uint32_t data = read ? 0 : *value;
+		for (int shift = 24; ok && shift >= 0; shift -= 8) {
+			if (read) {
+				data = (data << 8) | i2c_gpio_read(bus, shift != 0);
+			} else {
+				ok = i2c_gpio_write(bus, (uint8_t)(data >> shift));
+			}
+		}
+		i2c_gpio_stop(bus);
+		if (ok && !bus->clock_timeout) {
+			if (read) {
+				*value = data;
+			}
+			return true;
+		}
+		if (!i2c_gpio_level(bus->sda) && i2c_gpio_level(bus->scl)) {
+			for (unsigned clk = 0; clk < 9 && !i2c_gpio_level(bus->sda); clk++) {
+				i2c_gpio_line(bus, I2C_GPIO_SCL, false);
+				i2c_gpio_half_bit();
+				i2c_gpio_line(bus, I2C_GPIO_SCL, true);
+				i2c_gpio_half_bit();
+			}
+			i2c_gpio_stop(bus);
 		}
 	}
-	i2c_gpio_stop(bus);
-	if (read && ok && !bus->clock_timeout) {
-		*value = data;
-	}
-	return ok && !bus->clock_timeout;
+	return false;
 }
 
 static bool
@@ -110,10 +128,16 @@ static bool
 cs35l41_wait(struct i2c_gpio *bus, uint8_t address, uint32_t reg, uint32_t mask)
 {
 	uint32_t status;
-	for (unsigned ms = 0; ms < 100; ms++) {
+	unsigned read_errors = 0;
+	for (unsigned ms = 0; ms < 200; ms++) {
 		if (!cs35l41_read(bus, address, reg, &status)) {
-			return false;
+			if (++read_errors >= 5) {
+				return false;
+			}
+			sleep_ms(1);
+			continue;
 		}
+		read_errors = 0;
 		if (status & mask) {
 			return true;
 		}
