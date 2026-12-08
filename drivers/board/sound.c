@@ -176,7 +176,7 @@ static unsigned pins_count;
 static uint32_t reset_cfg, reset_io;
 static bool reset_held;
 
-static bool cs35_ready, cs35_on;
+static bool cs35_ready, cs35_on, cs35_hw_fault;
 static uint32_t cs35_attenuation = UINT32_MAX;
 static volatile bool cs35_quiesced;
 
@@ -185,6 +185,25 @@ cs35l41_bus(void)
 {
 	const struct hakios_board *board = hakios_board();
 	return (struct i2c_gpio){ .sda = board->cs35l41.sda, .scl = board->cs35l41.scl };
+}
+
+static bool
+cs35l41_take_bus(struct i2c_gpio *bus)
+{
+	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		if (attempt > 0) {
+			sleep_ms(2);
+		}
+		if (i2c_gpio_take(bus)) {
+			return true;
+		}
+		unsigned clocks = 0;
+		if (i2c_gpio_unwedge(bus, &clocks)) {
+			say("sound: CS35L41 I2C bus unwedged after %u clocks\n", clocks);
+			return true;
+		}
+	}
+	return false;
 }
 
 static void
@@ -213,13 +232,16 @@ cs35l41_prepare(void)
 	if (!reset_held || cs35_quiesced) {
 		return false;
 	}
+	cs35_hw_fault = false;
+	cs35l41_reset_low();
+	sleep_ms(2);
 	gpio_output(hakios_board()->cs35l41.reset, true, PULL_NONE, 2);
 	sleep_ms(2);
 	if (cs35_quiesced) {
 		cs35l41_reset_low();
 		return false;
 	}
-	if (!i2c_gpio_take(&bus)) {
+	if (!cs35l41_take_bus(&bus)) {
 		say("sound: CS35L41 I2C bus unavailable, holding the amplifiers in reset\n");
 		cs35l41_reset_low();
 		return false;
@@ -251,7 +273,7 @@ cs35l41_apply(uint32_t attenuation)
 			sleep_ms(2);
 		}
 		struct i2c_gpio bus = cs35l41_bus();
-		ok = i2c_gpio_take(&bus);
+		ok = cs35l41_take_bus(&bus);
 		if (ok) {
 			for (unsigned i = 0; ok && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
 				ok = cs35l41_update(&bus, cs35l41_amps[i].address, CS35_VOLUME, 0x7ffu << 3, vol);
@@ -268,35 +290,52 @@ cs35l41_apply(uint32_t attenuation)
 }
 
 static bool
+cs35l41_power_amp(struct i2c_gpio *bus, uint8_t address, bool on)
+{
+	if (on) {
+		return cs35l41_power_patch(bus, address, true) &&
+		    cs35l41_update(bus, address, CS35_PWR3, 0x10, 0x10) &&
+		    cs35l41_update(bus, address, CS35_PWR2, 1, 1) &&
+		    cs35l41_write(bus, address, CS35_IRQ1, CS35_PUP_DONE) &&
+		    cs35l41_update(bus, address, CS35_PWR1, 1, 1) &&
+		    cs35l41_wait(bus, address, CS35_IRQ_RAW3, CS35_PLL_LOCK) &&
+		    cs35l41_wait(bus, address, CS35_IRQ1, CS35_PUP_DONE);
+	}
+	return cs35l41_update(bus, address, CS35_VOLUME, 0x7ffu << 3, CS35_MUTE) &&
+	    cs35l41_write(bus, address, CS35_IRQ1, CS35_PDN_DONE) &&
+	    cs35l41_update(bus, address, CS35_PWR1, 1, 0) &&
+	    cs35l41_wait(bus, address, CS35_IRQ1, CS35_PDN_DONE) &&
+	    cs35l41_power_patch(bus, address, false) &&
+	    cs35l41_update(bus, address, CS35_PWR2, 1, 0) &&
+	    cs35l41_update(bus, address, CS35_PWR3, 0x10, 0);
+}
+
+static bool
 cs35l41_power(bool on)
 {
 	if (!cs35_ready || cs35_quiesced || cs35_on == on) {
 		return cs35_ready && !cs35_quiesced;
 	}
 	struct i2c_gpio bus = cs35l41_bus();
-	bool ok = i2c_gpio_take(&bus);
+	bool ok = cs35l41_take_bus(&bus);
 	if (ok) {
 		for (unsigned i = 0; ok && i < sizeof(cs35l41_amps) / sizeof(cs35l41_amps[0]); i++) {
 			uint8_t address = cs35l41_amps[i].address;
-			if (on) {
-				ok = cs35l41_power_patch(&bus, address, true) &&
-				    cs35l41_update(&bus, address, CS35_PWR3, 0x10, 0x10) &&
-				    cs35l41_update(&bus, address, CS35_PWR2, 1, 1) &&
-				    cs35l41_write(&bus, address, CS35_IRQ1, CS35_PUP_DONE) &&
-				    cs35l41_update(&bus, address, CS35_PWR1, 1, 1) &&
-				    cs35l41_wait(&bus, address, CS35_IRQ_RAW3, CS35_PLL_LOCK) &&
-				    cs35l41_wait(&bus, address, CS35_IRQ1, CS35_PUP_DONE);
-			} else {
-				ok = cs35l41_update(&bus, address, CS35_VOLUME, 0x7ffu << 3, CS35_MUTE) &&
-				    cs35l41_write(&bus, address, CS35_IRQ1, CS35_PDN_DONE) &&
-				    cs35l41_update(&bus, address, CS35_PWR1, 1, 0) &&
-				    cs35l41_wait(&bus, address, CS35_IRQ1, CS35_PDN_DONE) &&
-				    cs35l41_power_patch(&bus, address, false) &&
-				    cs35l41_update(&bus, address, CS35_PWR2, 1, 0) &&
-				    cs35l41_update(&bus, address, CS35_PWR3, 0x10, 0);
+			bool amp_ok = false;
+			for (unsigned attempt = 0; attempt < 2 && !amp_ok; attempt++) {
+				if (attempt > 0) {
+					sleep_ms(2);
+				}
+				amp_ok = cs35l41_power_amp(&bus, address, on);
 			}
+			ok = amp_ok;
 			if (!ok) {
-				say("sound: CS35L41 %s power %s failed\n", cs35l41_amps[i].name, on ? "up" : "down");
+				uint32_t irq1 = 0, raw3 = 0;
+				bool r1 = cs35l41_read(&bus, address, CS35_IRQ1, &irq1);
+				bool r2 = cs35l41_read(&bus, address, CS35_IRQ_RAW3, &raw3);
+				say("sound: CS35L41 %s power %s failed (IRQ1 %#x, RAW3 %#x, rd %u/%u, timeout %u)\n",
+				    cs35l41_amps[i].name, on ? "up" : "down", irq1, raw3, (unsigned)r1, (unsigned)r2,
+				    (unsigned)bus.clock_timeout);
 			}
 		}
 		i2c_gpio_give_back(&bus);
@@ -323,7 +362,7 @@ cs35l41_healthy(void)
 			sleep_ms(2);
 		}
 		struct i2c_gpio bus = cs35l41_bus();
-		if (!i2c_gpio_take(&bus)) {
+		if (!cs35l41_take_bus(&bus)) {
 			continue;
 		}
 		bool ok = true, hw_fault = false;
@@ -352,6 +391,9 @@ cs35l41_healthy(void)
 			return true;
 		}
 		if (hw_fault || attempt == 2) {
+			if (hw_fault) {
+				cs35_hw_fault = true;
+			}
 			say("sound: CS35L41 %s fault, clock loss or bus failure (IRQ1 %#x, RAW3 %#x, rd %u/%u)\n",
 			    bad_name, bad_irq, bad_clk, (unsigned)bad_r1, (unsigned)bad_r2);
 			cs35l41_reset_low();
@@ -365,7 +407,17 @@ cs35l41_healthy(void)
 static bool
 speaker_start(void)
 {
-	return cs35l41_power(true) && cs35l41_healthy();
+	if (!cs35_ready && !cs35l41_prepare()) {
+		return false;
+	}
+	if (cs35l41_power(true) && cs35l41_healthy()) {
+		return true;
+	}
+	if (cs35_hw_fault || cs35_quiesced) {
+		return false;
+	}
+	say("sound: re-initializing CS35L41 amplifiers after transient start failure\n");
+	return cs35l41_prepare() && cs35l41_power(true) && cs35l41_healthy();
 }
 
 static bool
@@ -1475,8 +1527,8 @@ static void
 watch(void)
 {
 	bool on = false, given_up = false, muted = false;
-	uint64_t last_look = 0;
-	uint32_t starts = 0, changes = 0, generation = 0, extra = 0;
+	uint64_t last_look = 0, retry_after = 0;
+	uint32_t starts = 0, changes = 0, generation = 0, extra = 0, amp_failures = 0;
 
 	guard_level(below);
 
@@ -1503,20 +1555,31 @@ watch(void)
 			} else if (on && !speaker_volume(below + extra, 1)) {
 				guard_off(true);
 				on = false;
-				given_up = true;
+				if (++amp_failures >= 5) {
+					given_up = true;
+				} else {
+					retry_after = now + 2000000;
+				}
 			} else if (!given_up) {
 				guard_level(below + extra);
 			}
 		}
-		if (!on && !given_up && !muted && sounded != 0 && now - sounded < 100000) {
+		if (!on && !given_up && !muted && sounded != 0 && now - sounded < 100000 && now >= retry_after) {
 			say_when("Darwin plays: the amplifiers are started");
 			starts++;
 			darwin_peak = 0;
 			if (!speaker_start() || !speaker_volume(below + extra, 1)) {
-				say("sound: THE AMPLIFIERS DID NOT START; Darwin's sound goes on to the DSP, unheard\n");
 				guard_off(true);
-				given_up = true;
+				if (cs35_hw_fault || ++amp_failures >= 5) {
+					say("sound: THE AMPLIFIERS DID NOT START; Darwin's sound goes on to the DSP, unheard\n");
+					given_up = true;
+				} else {
+					retry_after = now + 2000000;
+					say("sound: amplifiers failed to start (%u/5); will retry\n", amp_failures);
+				}
 			} else {
+				amp_failures = 0;
+				retry_after = 0;
 				on = true;
 				guard_on = true;
 				last_look = now_us();
@@ -1537,7 +1600,11 @@ watch(void)
 			if (!speaker_healthy()) {
 				guard_off(true);
 				on = false;
-				given_up = true;
+				if (cs35_hw_fault || ++amp_failures >= 5) {
+					given_up = true;
+				} else {
+					retry_after = now + 2000000;
+				}
 			}
 		}
 		if (!on && hakios_display_dark() &&
