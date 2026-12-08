@@ -901,9 +901,9 @@ extern void hakios_gpu_trim_kept(bool all);
 
 /*
  * Where the memory is, in megabytes: for reading a session's log afterwards. "available" is what
- * the kernel's own count says (free and file-backed): below the first threshold it kills idle
- * daemons, and once none is left and it is below the second, whatever is next in line -- the
- * window server included.
+ * the kernel's own count says (free and file-backed): below the first threshold it kills every
+ * daemon and app idle for minutes in one sweep, below the second idle daemons, and once none is
+ * left and it is below the third, whatever is next in line -- the window server included.
  */
 void hakios_memory_line(char *buf, size_t len);
 
@@ -919,13 +919,14 @@ hakios_memory_line(char *buf, size_t len)
 	MiniIOSurfaceUsage(&surfaces, &surface_bytes);
 	hakios_gpu_kept_line(gpu, sizeof(gpu));
 	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u), "
-	    "compressor %u (holding %u) MB; available %u, kills below %u (the idle) and %u (anybody); %s\n",
+	    "compressor %u (holding %u) MB; available %u, kills below %u (the long idle), %u (the idle) and %u (anybody); %s\n",
 	    MB(vm_page_free_count), MB(vm_page_active_count), MB(vm_page_inactive_count),
 	    MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
 	    MB(vm_page_wire_count), surfaces, (unsigned int)(surface_bytes >> 20),
 	    (unsigned int)(MiniIOSurfaceKeptBytes() >> 20),
 	    MB(VM_PAGE_COMPRESSOR_COUNT), MB(c_segment_pages_compressed),
 	    MB(memorystatus_available_pages),
+	    memstat_reaper_enabled ? MB(memorystatus_get_reaper_page_shortage_threshold()) : 0,
 	    MB(memorystatus_get_idle_exit_page_shortage_threshold()),
 	    MB(memorystatus_get_critical_page_shortage_threshold()), gpu);
 #undef MB
