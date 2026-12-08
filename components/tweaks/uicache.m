@@ -108,6 +108,35 @@ install_secured_system_content_hook(void)
 	method_setImplementation(m, (IMP)hook_isSecuredSystemContent);
 }
 
+static id (*gOrigValidateSignature)(id, SEL, id, id, NSError **) = NULL;
+static CFStringRef gValidateSignatureOnlyKey = NULL;
+
+static id
+hook_validateSignature(id self, SEL _cmd, id url, id options, NSError **err)
+{
+	NSMutableDictionary *opts = [options isKindOfClass:[NSDictionary class]] ?
+	    [(NSDictionary *)options mutableCopy] : [NSMutableDictionary dictionary];
+	opts[(__bridge NSString *)gValidateSignatureOnlyKey] = @YES;
+	return gOrigValidateSignature(self, _cmd, url, opts, err);
+}
+
+static void
+install_signature_only_hook(void)
+{
+	void *mis = dlopen("/usr/lib/libmis.dylib", RTLD_NOW);
+	CFStringRef *key = mis ? (CFStringRef *)dlsym(mis, "kMISValidationOptionValidateSignatureOnly") : NULL;
+	Class cls = NSClassFromString(@"MICodeSigningVerifier");
+	Method m = cls ? class_getClassMethod(cls,
+	    sel_registerName("_validateSignatureAndCopyInfoForURL:withOptions:error:")) : NULL;
+	if (!key || !*key || !m) {
+		log_con("uicache: full code signature validation (no MICodeSigningVerifier hook)\n");
+		return;
+	}
+	gValidateSignatureOnlyKey = *key;
+	gOrigValidateSignature = (id (*)(id, SEL, id, id, NSError **))method_getImplementation(m);
+	method_setImplementation(m, (IMP)hook_validateSignature);
+}
+
 static void
 load_frameworks(void)
 {
@@ -115,6 +144,7 @@ load_frameworks(void)
 	dlopen("/System/Library/PrivateFrameworks/InstalledContentLibrary.framework/InstalledContentLibrary", RTLD_NOW);
 	install_bundle_type_hook();
 	install_secured_system_content_hook();
+	install_signature_only_hook();
 }
 
 static id
