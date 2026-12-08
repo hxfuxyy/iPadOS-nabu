@@ -135,6 +135,37 @@ make_request_context(void)
 	return ctx;
 }
 
+static id
+run_with_timeout(int64_t timeoutSec, const char *label, NSError **outErr, id (^work)(NSError **err))
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	__block id res = nil;
+	__block NSError *localErr = nil;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSError *e = nil;
+		@try {
+			res = work(&e);
+		} @catch (NSException *ex) {
+			e = [NSError errorWithDomain:@"uicache" code:1 userInfo:@{
+				NSLocalizedDescriptionKey: ex.reason ?: ex.name ?: @"exception"
+			}];
+		}
+		localErr = e;
+		dispatch_semaphore_signal(done);
+	});
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, timeoutSec * NSEC_PER_SEC)) != 0) {
+		log_con("uicache: %s timed out after %llds\n", label, (long long)timeoutSec);
+		if (outErr) {
+			*outErr = [NSError errorWithDomain:@"uicache" code:ETIMEDOUT userInfo:@{
+				NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%s timed out", label]
+			}];
+		}
+		return nil;
+	}
+	if (outErr) *outErr = localErr;
+	return res;
+}
+
 static NSSet<NSString *> *
 primary_personas(void)
 {
@@ -142,32 +173,34 @@ primary_personas(void)
 	if (!umCls) return nil;
 	SEL sharedSel = sel_registerName("sharedInstance");
 	if (![umCls respondsToSelector:sharedSel]) return nil;
-	id um = ((id (*)(Class, SEL))objc_msgSend)(umCls, sharedSel);
-	if (!um) return nil;
 
-	NSError *err = nil;
-	NSString *p = nil;
-	SEL priErrSel = sel_registerName("primaryPersonaUniqueStringWithError:");
-	SEL priSel = sel_registerName("primaryPersonaUniqueString");
-	if ([um respondsToSelector:priErrSel]) {
-		p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, priErrSel, &err);
-	} else if ([um respondsToSelector:priSel]) {
-		p = ((id (*)(id, SEL))objc_msgSend)(um, priSel);
-	}
-	if (!p) {
-		err = nil;
-		SEL sysErrSel = sel_registerName("systemPersonaUniqueStringWithError:");
-		SEL sysSel = sel_registerName("systemPersonaUniqueString");
-		if ([um respondsToSelector:sysErrSel]) {
-			p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, sysErrSel, &err);
-		} else if ([um respondsToSelector:sysSel]) {
-			p = ((id (*)(id, SEL))objc_msgSend)(um, sysSel);
+	return run_with_timeout(5, "primary_personas", NULL, ^id(NSError **err) {
+		id um = ((id (*)(Class, SEL))objc_msgSend)(umCls, sharedSel);
+		if (!um) return nil;
+
+		NSString *p = nil;
+		SEL priErrSel = sel_registerName("primaryPersonaUniqueStringWithError:");
+		SEL priSel = sel_registerName("primaryPersonaUniqueString");
+		if ([um respondsToSelector:priErrSel]) {
+			p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, priErrSel, err);
+		} else if ([um respondsToSelector:priSel]) {
+			p = ((id (*)(id, SEL))objc_msgSend)(um, priSel);
 		}
-	}
-	if (p && [p isKindOfClass:[NSString class]] && p.length > 0) {
-		return [NSSet setWithObject:p];
-	}
-	return nil;
+		if (!p) {
+			if (err) *err = nil;
+			SEL sysErrSel = sel_registerName("systemPersonaUniqueStringWithError:");
+			SEL sysSel = sel_registerName("systemPersonaUniqueString");
+			if ([um respondsToSelector:sysErrSel]) {
+				p = ((id (*)(id, SEL, NSError **))objc_msgSend)(um, sysErrSel, err);
+			} else if ([um respondsToSelector:sysSel]) {
+				p = ((id (*)(id, SEL))objc_msgSend)(um, sysSel);
+			}
+		}
+		if (p && [p isKindOfClass:[NSString class]] && p.length > 0) {
+			return [NSSet setWithObject:p];
+		}
+		return nil;
+	});
 }
 
 static NSString *
@@ -389,8 +422,11 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 	SEL fetchSingleSel = sel_registerName("fetchInfoForBundle:forPersona:inContainer:withError:");
 	BOOL usePlural = [gathererCls respondsToSelector:fetchPluralSel];
 	SEL fetchSel = usePlural ? fetchPluralSel : fetchSingleSel;
-	if (![gathererCls respondsToSelector:fetchSel]) {
-		log_err("uicache: MILaunchServicesDatabaseGatherer missing fetchInfoForBundle selector\n");
+	SEL entrySel = sel_registerName("entryForBundle:inContainer:forPersonas:withError:");
+	BOOL hasFetch = [gathererCls respondsToSelector:fetchSel];
+	BOOL hasEntry = [gathererCls respondsToSelector:entrySel];
+	if (!hasFetch && !hasEntry) {
+		log_err("uicache: MILaunchServicesDatabaseGatherer missing gather selectors\n");
 		return nil;
 	}
 	id personaArg = usePlural ? (id)personas : (id)[personas anyObject];
@@ -404,8 +440,11 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 		Class ctrCls = NSClassFromString(@"MIBundleContainer");
 		SEL ctrSel = sel_registerName("appBundleContainerForIdentifier:inDomain:withError:");
 		if (bid && ctrCls && [ctrCls respondsToSelector:ctrSel]) {
-			container = ((id (*)(Class, SEL, id, NSUInteger, NSError **))objc_msgSend)(
-			    ctrCls, ctrSel, bid, 2, &err);
+			log_con("uicache: step container %s\n", bid.UTF8String);
+			container = run_with_timeout(5, "container lookup", &err, ^id(NSError **e) {
+				return ((id (*)(Class, SEL, id, NSUInteger, NSError **))objc_msgSend)(
+				    ctrCls, ctrSel, bid, 2, e);
+			});
 			if (container) {
 				bundle = ((id (*)(id, SEL))objc_msgSend)(container, sel_registerName("bundle"));
 			}
@@ -428,17 +467,58 @@ gather_records(NSString *path, BOOL containerized, NSSet<NSString *> *personas, 
 	}
 	id raw = nil;
 	if (containerized) {
-		err = nil;
-		raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-		    gathererCls, fetchSel, bundle, personaArg, container, &err);
+		if (hasFetch) {
+			log_con("uicache: step gather-full %s\n", bid ? bid.UTF8String : path.UTF8String);
+			err = nil;
+			raw = run_with_timeout(10, "fetchInfoForBundle", &err, ^id(NSError **e) {
+				return ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+				    gathererCls, fetchSel, bundle, personaArg, container, e);
+			});
+		}
+		if (!raw && hasEntry) {
+			log_con("uicache: step gather-app %s (%s)\n",
+			    bid ? bid.UTF8String : path.UTF8String,
+			    err ? err.localizedDescription.UTF8String : "fallback");
+			NSError *err2 = nil;
+			raw = run_with_timeout(10, "entryForBundle", &err2, ^id(NSError **e) {
+				return ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+				    gathererCls, entrySel, bundle, container, personas, e);
+			});
+			if (raw) err = nil;
+			else if (err2) err = err2;
+		}
 	} else {
 		static const unsigned char types[3] = { 3, 8, 2 };
 		for (int ti = 0; ti < 3 && !raw; ti++) {
 			err = nil;
-			gForceBundleType = types[ti];
-			raw = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
-			    gathererCls, fetchSel, bundle, personaArg, container, &err);
-			gForceBundleType = 0;
+			unsigned char forceType = types[ti];
+			if (hasFetch) {
+				raw = run_with_timeout(10, "fetchInfoForBundle", &err, ^id(NSError **e) {
+					gForceBundleType = forceType;
+					id r = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+					    gathererCls, fetchSel, bundle, personaArg, container, e);
+					gForceBundleType = 0;
+					return r;
+				});
+			}
+			if (!raw && (!hasFetch || (err && [err.domain isEqualToString:@"uicache"] && err.code == ETIMEDOUT))) {
+				if (hasEntry) {
+					log_con("uicache: step gather-app %s (%s)\n",
+					    bid ? bid.UTF8String : path.UTF8String,
+					    hasFetch ? "timeout" : "entry");
+					NSError *err2 = nil;
+					raw = run_with_timeout(10, "entryForBundle", &err2, ^id(NSError **e) {
+						gForceBundleType = forceType;
+						id r = ((id (*)(Class, SEL, id, id, id, NSError **))objc_msgSend)(
+						    gathererCls, entrySel, bundle, container, personas, e);
+						gForceBundleType = 0;
+						return r;
+					});
+					if (raw) err = nil;
+					else if (err2) err = err2;
+				}
+				if (hasFetch) break;
+			}
 		}
 	}
 	if (!raw && outErr) *outErr = err;
@@ -653,8 +733,11 @@ register_path(NSString *path)
 	BOOL jbApp = is_jb_app(resolved);
 	NSString *mainExecutable = jbApp ? main_executable_at(resolved) : nil;
 	int beforeMode = executable_mode(mainExecutable);
+	log_con("uicache: step personas %s\n", bid.UTF8String);
 	NSSet<NSString *> *personas = primary_personas();
 	NSArray<NSString *> *persArray = personas ? [personas allObjects] : @[];
+	log_con("uicache: step gather %s (personas=%lu containerized=%d)\n",
+	    bid.UTF8String, (unsigned long)persArray.count, containerized);
 	NSError *err = nil;
 	NSArray *records = gather_records(resolved, containerized, personas, &err);
 	if (!records || records.count == 0) {
@@ -663,6 +746,8 @@ register_path(NSString *path)
 		return NO;
 	}
 
+	log_con("uicache: step register %s (%lu records)\n",
+	    bid.UTF8String, (unsigned long)records.count);
 	id ws = default_workspace();
 	id ctx = make_request_context();
 	NSUUID *opUUID = [NSUUID UUID];
