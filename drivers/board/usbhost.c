@@ -24,6 +24,7 @@
 #include "log.h"
 #include "pd_pm8150b.h"
 #include "usb_msc.h"
+#include "usb_part.h"
 #include "usbhost_pm8150b.h"
 
 static uint32_t
@@ -88,10 +89,13 @@ static bool monitor_host, monitor_pd, usbnet_active;
 static LCK_GRP_DECLARE(usbhost_lck_grp, "hakios-usbhost");
 static LCK_MTX_DECLARE(xhci_lock, &usbhost_lck_grp);
 static struct usb_msc_dev usb_msc;
-static uint32_t usb_disk_bsize;
+static struct usb_part_table usb_disk_parts;
+static uint32_t usb_disk_slice_bsize[USB_PART_MAX + 1u];
 static bool usb_disk_attached;
 static int usb_disk_bmajor = -1, usb_disk_cmajor = -1;
 static void *usb_disk_bnode, *usb_disk_cnode;
+static void *usb_disk_part_bnodes[USB_PART_MAX];
+static void *usb_disk_part_cnodes[USB_PART_MAX];
 
 void hakios_usbhost_init(void);
 
@@ -272,14 +276,54 @@ usb_disk_write_bytes(uint64_t offset, const uint8_t *src, uint64_t len)
 	return error;
 }
 
+static bool
+usb_disk_slice_info_locked(dev_t dev, uint64_t *off_out, uint64_t *len_out, uint32_t **bsize_out)
+{
+	int m = minor(dev);
+	if (m < 0 || !usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+		return false;
+	}
+	uint32_t nbs = usb_msc.block_size;
+	if (nbs == 0u) {
+		return false;
+	}
+	if (m == 0) {
+		if (off_out != NULL) {
+			*off_out = 0u;
+		}
+		if (len_out != NULL) {
+			*len_out = usb_disk_total_bytes();
+		}
+		if (bsize_out != NULL) {
+			*bsize_out = &usb_disk_slice_bsize[0];
+		}
+		return true;
+	}
+	uint32_t idx = (uint32_t)(m - 1);
+	if (idx >= usb_disk_parts.count || idx >= USB_PART_MAX) {
+		return false;
+	}
+	const struct usb_part_entry *p = &usb_disk_parts.entries[idx];
+	if (p->start_lba > UINT64_MAX / nbs || p->block_count > UINT64_MAX / nbs) {
+		return false;
+	}
+	if (off_out != NULL) {
+		*off_out = p->start_lba * nbs;
+	}
+	if (len_out != NULL) {
+		*len_out = p->block_count * nbs;
+	}
+	if (bsize_out != NULL) {
+		*bsize_out = &usb_disk_slice_bsize[m];
+	}
+	return true;
+}
+
 static int
 usb_disk_open(dev_t dev, int flags, __unused int devtype, __unused proc_t p)
 {
-	if (minor(dev) != 0) {
-		return ENXIO;
-	}
 	lck_mtx_lock(&xhci_lock);
-	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ready = usb_disk_slice_info_locked(dev, NULL, NULL, NULL);
 	bool ro = usb_msc.read_only;
 	lck_mtx_unlock(&xhci_lock);
 	if (!ready) {
@@ -304,18 +348,15 @@ usb_disk_strategy(buf_t bp)
 	int error = 0, mapped = 0;
 	bool writing = (buf_flags(bp) & B_READ) == 0;
 	caddr_t addr = NULL;
+	uint64_t slice_off = 0, size = 0;
+	uint32_t *bsize_ptr = NULL;
 
 	buf_setresid(bp, buf_count(bp));
-	if (minor(buf_device(bp)) != 0) {
-		error = ENXIO;
-		goto done;
-	}
 	lck_mtx_lock(&xhci_lock);
-	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ready = usb_disk_slice_info_locked(buf_device(bp), &slice_off, &size, &bsize_ptr);
 	bool ro = usb_msc.read_only;
-	uint32_t bsize = usb_disk_bsize;
+	uint32_t bsize = ready && bsize_ptr != NULL ? *bsize_ptr : 0u;
 	uint32_t nbs = usb_msc.block_size;
-	uint64_t size = usb_disk_total_bytes();
 	lck_mtx_unlock(&xhci_lock);
 
 	if (!ready || bsize == 0 || nbs == 0) {
@@ -350,8 +391,8 @@ usb_disk_strategy(buf_t bp)
 		goto done;
 	}
 	mapped = 1;
-	error = writing ? usb_disk_write_bytes(offset, (const uint8_t *)addr, len) :
-	    usb_disk_read_bytes(offset, (uint8_t *)addr, len);
+	error = writing ? usb_disk_write_bytes(slice_off + offset, (const uint8_t *)addr, len) :
+	    usb_disk_read_bytes(slice_off + offset, (uint8_t *)addr, len);
 	if (error == 0) {
 		buf_setresid(bp, (uint32_t)(buf_count(bp) - len));
 	}
@@ -368,22 +409,21 @@ done:
 static int
 usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused proc_t p)
 {
-	if (minor(dev) != 0) {
-		return ENXIO;
-	}
+	uint64_t total = 0;
+	uint32_t *bsize_ptr = NULL;
+
 	lck_mtx_lock(&xhci_lock);
-	if (!usb_disk_attached || !usb_msc.ready || !xhci_ctrl.running) {
+	if (!usb_disk_slice_info_locked(dev, NULL, &total, &bsize_ptr) || bsize_ptr == NULL) {
 		lck_mtx_unlock(&xhci_lock);
 		return ENXIO;
 	}
 	uint32_t native = usb_msc.block_size;
-	uint64_t total = usb_disk_total_bytes();
 	bool ro = usb_msc.read_only;
 	int error = 0;
 
 	switch (cmd) {
 	case DKIOCGETBLOCKSIZE:
-		*(uint32_t *)data = usb_disk_bsize;
+		*(uint32_t *)data = *bsize_ptr;
 		break;
 	case DKIOCSETBLOCKSIZE: {
 		uint32_t req = *(uint32_t *)data;
@@ -391,7 +431,7 @@ usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused
 		    (req < native && (native % req) != 0)) {
 			error = EINVAL;
 		} else {
-			usb_disk_bsize = req;
+			*bsize_ptr = req;
 		}
 		break;
 	}
@@ -399,7 +439,7 @@ usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused
 		*(uint32_t *)data = native;
 		break;
 	case DKIOCGETBLOCKCOUNT:
-		*(uint64_t *)data = usb_disk_bsize != 0 ? total / usb_disk_bsize : 0;
+		*(uint64_t *)data = *bsize_ptr != 0 ? total / *bsize_ptr : 0;
 		break;
 	case DKIOCISWRITABLE:
 		*(uint32_t *)data = ro ? 0u : 1u;
@@ -413,13 +453,13 @@ usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused
 		}
 		break;
 	case DKIOCGETMAXBLOCKCOUNTWRITE:
-		*(uint64_t *)data = ro || usb_disk_bsize == 0 ? 0u : XHCI_BULK_BUF_SIZE / usb_disk_bsize;
+		*(uint64_t *)data = ro || *bsize_ptr == 0 ? 0u : XHCI_BULK_BUF_SIZE / *bsize_ptr;
 		break;
 	case DKIOCGETMAXBYTECOUNTWRITE:
 		*(uint64_t *)data = ro ? 0u : XHCI_BULK_BUF_SIZE;
 		break;
 	case DKIOCGETMAXBLOCKCOUNTREAD:
-		*(uint64_t *)data = usb_disk_bsize == 0 ? 0u : XHCI_BULK_BUF_SIZE / usb_disk_bsize;
+		*(uint64_t *)data = *bsize_ptr == 0 ? 0u : XHCI_BULK_BUF_SIZE / *bsize_ptr;
 		break;
 	default:
 		error = ENOTTY;
@@ -432,12 +472,10 @@ usb_disk_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused
 static int
 usb_disk_psize(dev_t dev)
 {
-	if (minor(dev) != 0) {
-		return -1;
-	}
+	uint32_t *bsize_ptr = NULL;
 	lck_mtx_lock(&xhci_lock);
-	int bsize = (usb_disk_attached && usb_msc.ready && xhci_ctrl.running) ?
-	    (int)usb_disk_bsize : -1;
+	int bsize = (usb_disk_slice_info_locked(dev, NULL, NULL, &bsize_ptr) && bsize_ptr != NULL) ?
+	    (int)*bsize_ptr : -1;
 	lck_mtx_unlock(&xhci_lock);
 	return bsize;
 }
@@ -445,12 +483,9 @@ usb_disk_psize(dev_t dev)
 static int
 usb_disk_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 {
-	if (minor(dev) != 0) {
-		return ENXIO;
-	}
+	uint64_t slice_off = 0, size = 0;
 	lck_mtx_lock(&xhci_lock);
-	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
-	uint64_t size = usb_disk_total_bytes();
+	bool ready = usb_disk_slice_info_locked(dev, &slice_off, &size, NULL);
 	lck_mtx_unlock(&xhci_lock);
 	if (!ready) {
 		return ENXIO;
@@ -472,7 +507,7 @@ usb_disk_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 		if (want > size - at) {
 			want = size - at;
 		}
-		error = usb_disk_read_bytes(at, bounce, want);
+		error = usb_disk_read_bytes(slice_off + at, bounce, want);
 		if (error == 0) {
 			error = uiomove((caddr_t)bounce, (int)want, uio);
 		}
@@ -484,14 +519,11 @@ usb_disk_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 static int
 usb_disk_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 {
-	if (minor(dev) != 0) {
-		return ENXIO;
-	}
+	uint64_t slice_off = 0, size = 0;
 	lck_mtx_lock(&xhci_lock);
-	bool ready = usb_disk_attached && usb_msc.ready && xhci_ctrl.running;
+	bool ready = usb_disk_slice_info_locked(dev, &slice_off, &size, NULL);
 	bool ro = usb_msc.read_only;
 	uint32_t nbs = usb_msc.block_size;
-	uint64_t size = usb_disk_total_bytes();
 	lck_mtx_unlock(&xhci_lock);
 	if (!ready || nbs == 0) {
 		return ENXIO;
@@ -517,7 +549,7 @@ usb_disk_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 		    (user_ssize_t)XHCI_BULK_BUF_SIZE : before;
 		error = uiomove((caddr_t)bounce, (int)want, uio);
 		if (error == 0) {
-			error = usb_disk_write_bytes((uint64_t)at, bounce, (uint64_t)want);
+			error = usb_disk_write_bytes(slice_off + (uint64_t)at, bounce, (uint64_t)want);
 		}
 		if (error != 0) {
 			uio_setoffset(uio, at);
@@ -555,6 +587,12 @@ static const struct cdevsw usb_disk_cdevsw = {
 	.d_type       = D_DISK,
 };
 
+static bool
+usb_disk_part_read(__unused void *ctx, uint64_t byte_offset, uint8_t *buf, size_t len)
+{
+	return usb_disk_read_bytes(byte_offset, buf, (uint64_t)len) == 0;
+}
+
 static void
 usbhost_detach_msc(void)
 {
@@ -562,7 +600,11 @@ usbhost_detach_msc(void)
 	bool was_attached = usb_disk_attached;
 	usb_disk_attached = false;
 	usb_msc.ready = false;
-	usb_disk_bsize = 0;
+	usb_disk_parts.scheme = USB_PART_NONE;
+	usb_disk_parts.count = 0u;
+	for (uint32_t i = 0; i <= USB_PART_MAX; i++) {
+		usb_disk_slice_bsize[i] = 0u;
+	}
 	lck_mtx_unlock(&xhci_lock);
 
 	if (usb_disk_bnode != NULL) {
@@ -572,6 +614,16 @@ usbhost_detach_msc(void)
 	if (usb_disk_cnode != NULL) {
 		devfs_remove(usb_disk_cnode);
 		usb_disk_cnode = NULL;
+	}
+	for (uint32_t i = 0; i < USB_PART_MAX; i++) {
+		if (usb_disk_part_bnodes[i] != NULL) {
+			devfs_remove(usb_disk_part_bnodes[i]);
+			usb_disk_part_bnodes[i] = NULL;
+		}
+		if (usb_disk_part_cnodes[i] != NULL) {
+			devfs_remove(usb_disk_part_cnodes[i]);
+			usb_disk_part_cnodes[i] = NULL;
+		}
 	}
 	if (was_attached) {
 		hakios_say("usbhost: /dev/usb_disk0 detached\n");
@@ -595,7 +647,9 @@ usbhost_attach_msc(const struct xhci_enum_result *res, const struct usb_interfac
 	    xhci_configure_bulk_eps(&xhci_ctrl, res->slot_id, res->port, res->speed,
 	    &msc->bulk_out, &msc->bulk_in, 2000u, &comp)) {
 		if (usb_msc_attach(&usb_msc, &xhci_ctrl, msc->iface_num, 5000u)) {
-			usb_disk_bsize = usb_msc.block_size;
+			usb_disk_slice_bsize[0] = usb_msc.block_size;
+			usb_disk_parts.scheme = USB_PART_NONE;
+			usb_disk_parts.count = 0u;
 			usb_disk_attached = true;
 			attached = true;
 			inq = usb_msc.inquiry;
@@ -625,6 +679,25 @@ usbhost_attach_msc(const struct xhci_enum_result *res, const struct usb_interfac
 		usbhost_detach_msc();
 		return;
 	}
+
+	struct usb_part_table scanned = {0};
+	(void)usb_part_scan(usb_disk_part_read, NULL, bsize, blocks, &scanned);
+
+	lck_mtx_lock(&xhci_lock);
+	usb_disk_parts = scanned;
+	for (uint32_t i = 0; i < scanned.count && i < USB_PART_MAX; i++) {
+		usb_disk_slice_bsize[i + 1u] = bsize;
+	}
+	lck_mtx_unlock(&xhci_lock);
+
+	for (uint32_t i = 0; i < scanned.count && i < USB_PART_MAX; i++) {
+		int m = (int)(i + 1u);
+		usb_disk_part_bnodes[i] = devfs_make_node(makedev(usb_disk_bmajor, m), DEVFS_BLOCK,
+		    UID_ROOT, GID_OPERATOR, 0640, "usb_disk0s%u", (unsigned)m);
+		usb_disk_part_cnodes[i] = devfs_make_node(makedev(usb_disk_cmajor, m), DEVFS_CHAR,
+		    UID_ROOT, GID_OPERATOR, 0640, "rusb_disk0s%u", (unsigned)m);
+	}
+
 	usb_disk_bnode = devfs_make_node(makedev(usb_disk_bmajor, 0), DEVFS_BLOCK,
 	    UID_ROOT, GID_OPERATOR, 0640, "usb_disk0");
 	usb_disk_cnode = devfs_make_node(makedev(usb_disk_cmajor, 0), DEVFS_CHAR,
@@ -634,10 +707,13 @@ usbhost_attach_msc(const struct xhci_enum_result *res, const struct usb_interfac
 		usbhost_detach_msc();
 		return;
 	}
-	hakios_say("usbhost: /dev/usb_disk0 ready (%s %s: %llu x %uB = %llu MiB)\n",
+	hakios_say("usbhost: /dev/usb_disk0 ready (%s %s: %llu x %uB = %llu MiB, %u %s)\n",
 	    inq.vendor[0] ? inq.vendor : "USB", inq.product[0] ? inq.product : "Disk",
 	    (unsigned long long)blocks, (unsigned)bsize,
-	    (unsigned long long)((blocks * bsize) >> 20));
+	    (unsigned long long)((blocks * bsize) >> 20),
+	    (unsigned)scanned.count,
+	    scanned.scheme == USB_PART_GPT ? "GPT" :
+	    (scanned.scheme == USB_PART_MBR ? "MBR" : "raw"));
 }
 
 static const char *

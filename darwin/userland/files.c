@@ -266,6 +266,13 @@ resolve_fp_item_path(id item, char *buf, size_t size)
 	return false;
 }
 
+static bool
+path_is_readonly_mount(const char *path)
+{
+	struct statfs sfs;
+	return path != NULL && statfs(path, &sfs) == 0 && (sfs.f_flags & MNT_RDONLY) != 0;
+}
+
 static id
 make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 {
@@ -323,7 +330,8 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 		    (id)domain_id, (id)item_id, (id)parent_id, (id)filename, is_dir);
 		if (item != nil) {
 			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), (id)url);
-			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), 0x3fULL);
+			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"),
+			    path_is_readonly_mount(path) ? 0x1ULL : 0x3fULL);
 			if (!is_dir) {
 				const char *ext = strrchr(base, '.');
 				CFStringRef uti = CFSTR("public.data");
@@ -469,7 +477,12 @@ ensure_local_item_writable(id node, id item)
 		in_fp_item = false;
 		if (node_url != nil) {
 			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), node_url);
+			url = node_url;
 		}
+	}
+	char path[1024];
+	if (url_to_path(url, path, sizeof(path)) && path_is_readonly_mount(path)) {
+		return;
 	}
 	uint64_t caps = ((uint64_t (*)(id, SEL))objc_msgSend)(item, sel_registerName("capabilities"));
 	if ((caps & 0x2ULL) == 0) {
@@ -517,6 +530,10 @@ fp_item_can_perform(id self, SEL selector, id action)
 		    self, sel_registerName("providerDomainID"));
 		bool is_folder = ((bool (*)(id, SEL))objc_msgSend)(self, sel_registerName("isFolder"));
 		if (is_folder && is_local_provider_id_str(domain_id)) {
+			char path[1024];
+			if (resolve_fp_item_path(self, path, sizeof(path)) && path_is_readonly_mount(path)) {
+				return false;
+			}
 			return true;
 		}
 	}
@@ -1186,7 +1203,7 @@ resolve_downloads_dir(char *out, size_t out_size, bool sub_downloads)
 	const char *base = "/private/var/mobile/Documents";
 	char found[1024];
 
-	if (!var_on_ramfs) {
+	{
 		Class fm_cls = objc_getClass("NSFileManager");
 		id fm = fm_cls != Nil ? ((id (*)(id, SEL))objc_msgSend)((id)fm_cls, sel_registerName("defaultManager")) : nil;
 		if (fm != nil) {

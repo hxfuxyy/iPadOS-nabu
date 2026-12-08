@@ -45,10 +45,15 @@ $DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
 "$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
 "$LDID" -Cadhoc -S "$OBJ/hakios-pull"
 
+$DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
+"$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
+"$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
+
 rm -rf "$T"
 mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
 cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
+cp "$OBJ/hakios-usbmount" "$T/bin/hakios-usbmount"
 cp "$OBJ/child" "$T/bin/child"
 cp "$OBJ/var_store" "$T/bin/var_store"
 cp "$OBJ/net_test" "$T/bin/net_test"
@@ -234,6 +239,19 @@ cat > "$J/com.hakios.pull.plist" <<'EOF'
 <key>ProgramArguments</key><array><string>/hakios/bin/hakios-pull</string><string>--daemon</string></array>
 <key>UserName</key><string>root</string>
 <key>RunAtLoad</key><true/>
+</dict></plist>
+EOF
+cat > "$J/com.hakios.usbmount.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.usbmount</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-usbmount</string></array>
+<key>UserName</key><string>root</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>/dev/console</string>
+<key>StandardErrorPath</key><string>/dev/console</string>
 </dict></plist>
 EOF
 cat > "$J/com.hakios.usbnet.plist" <<'EOF'
