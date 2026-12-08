@@ -287,6 +287,234 @@ static enum BinaryState inspectBinary(NSString *path, uint32_t magic)
     return encrypted ? BinaryEncrypted : BinaryClear;
 }
 
+static NSString *resolveDylibPath(NSString *oldPath, NSString *app, NSString *binDir)
+{
+    NSString *ellekit = @"/var/jb/usr/lib/libellekit.dylib";
+    BOOL haveEllekit = access(ellekit.fileSystemRepresentation, F_OK) == 0;
+    if (haveEllekit &&
+        ([oldPath isEqualToString:@"/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"] ||
+         [oldPath isEqualToString:@"/usr/lib/libsubstrate.dylib"] ||
+         [oldPath isEqualToString:@"/usr/lib/libhooker.dylib"] ||
+         [oldPath isEqualToString:@"/usr/lib/libellekit.dylib"] ||
+         [oldPath isEqualToString:@"/usr/lib/libblackjack.dylib"])) {
+        return ellekit;
+    }
+    if ([oldPath hasPrefix:@"/Library/Frameworks/"] ||
+        [oldPath hasPrefix:@"/usr/lib/TweakInject/"] ||
+        [oldPath hasPrefix:@"/Library/MobileSubstrate/DynamicLibraries/"]) {
+        NSString *rootless = [@"/var/jb" stringByAppendingString:oldPath];
+        if (access(rootless.fileSystemRepresentation, F_OK) == 0) return rootless;
+    }
+    if (haveEllekit &&
+        ([oldPath hasPrefix:@"@rpath/"] || [oldPath hasPrefix:@"@executable_path/"] || [oldPath hasPrefix:@"@loader_path/"])) {
+        NSRange slash = [oldPath rangeOfString:@"/"];
+        NSString *sub = slash.location != NSNotFound ? [oldPath substringFromIndex:slash.location + 1] : @"";
+        BOOL isSubstrate = [sub hasSuffix:@"CydiaSubstrate.framework/CydiaSubstrate"] ||
+                           [sub isEqualToString:@"libsubstrate.dylib"] || [sub hasSuffix:@"/libsubstrate.dylib"] ||
+                           [sub isEqualToString:@"libhooker.dylib"] || [sub hasSuffix:@"/libhooker.dylib"] ||
+                           [sub isEqualToString:@"libellekit.dylib"] || [sub hasSuffix:@"/libellekit.dylib"] ||
+                           [sub isEqualToString:@"libblackjack.dylib"] || [sub hasSuffix:@"/libblackjack.dylib"];
+        if (isSubstrate) {
+            BOOL found = NO;
+            if ([oldPath hasPrefix:@"@rpath/"]) {
+                found = [fm fileExistsAtPath:[[app stringByAppendingPathComponent:@"Frameworks"] stringByAppendingPathComponent:sub]] ||
+                        [fm fileExistsAtPath:[app stringByAppendingPathComponent:sub]] ||
+                        [fm fileExistsAtPath:[binDir stringByAppendingPathComponent:sub]];
+            } else if ([oldPath hasPrefix:@"@executable_path/"]) {
+                found = [fm fileExistsAtPath:[app stringByAppendingPathComponent:sub]];
+            } else {
+                found = [fm fileExistsAtPath:[binDir stringByAppendingPathComponent:sub]];
+            }
+            if (!found) return ellekit;
+        }
+    }
+    return nil;
+}
+
+static BOOL isZeroRange(const uint8_t *buf, uint64_t start, uint64_t len)
+{
+    for (uint64_t i = 0; i < len; i++) {
+        if (buf[start + i] != 0) return NO;
+    }
+    return YES;
+}
+
+static BOOL patchSlice(NSMutableData *data, uint64_t offset, uint64_t size,
+                       NSString *app, NSString *binDir, BOOL needFrameworksRpath)
+{
+    uint8_t *base = (uint8_t *)data.mutableBytes + offset;
+    struct mach_header h;
+    if (offset > data.length || size > data.length - offset || size < sizeof(h)) return NO;
+    memcpy(&h, base, sizeof(h));
+    BOOL is64 = (h.magic == MH_MAGIC_64);
+    if (!is64 && h.magic != MH_MAGIC) return NO;
+    uint32_t headerSize = is64 ? sizeof(struct mach_header_64) : sizeof(struct mach_header);
+    uint32_t align = is64 ? 8 : 4;
+    if (size < headerSize || h.sizeofcmds > size - headerSize) return NO;
+
+    uint64_t minOffset = size;
+    uint32_t at = headerSize, end = headerSize + h.sizeofcmds;
+    BOOL hasFrameworksRpath = NO;
+    for (uint32_t i = 0; i < h.ncmds; i++) {
+        if (end - at < sizeof(struct load_command)) return NO;
+        struct load_command c;
+        memcpy(&c, base + at, sizeof(c));
+        if (c.cmdsize < sizeof(c) || c.cmdsize > end - at) return NO;
+        if (c.cmd == LC_SEGMENT_64 && c.cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64 seg;
+            memcpy(&seg, base + at, sizeof(seg));
+            if (seg.filesize > 0 && seg.fileoff > 0 && seg.fileoff < minOffset) minOffset = seg.fileoff;
+            uint32_t secAt = at + sizeof(struct segment_command_64);
+            for (uint32_t s = 0; s < seg.nsects && secAt + sizeof(struct section_64) <= at + c.cmdsize; s++, secAt += sizeof(struct section_64)) {
+                struct section_64 sec;
+                memcpy(&sec, base + secAt, sizeof(sec));
+                uint32_t stype = sec.flags & SECTION_TYPE;
+                if (sec.size > 0 && sec.offset > 0 &&
+                    stype != S_ZEROFILL && stype != S_GB_ZEROFILL && stype != S_THREAD_LOCAL_ZEROFILL &&
+                    sec.offset < minOffset) {
+                    minOffset = sec.offset;
+                }
+            }
+        } else if (c.cmd == LC_SEGMENT && c.cmdsize >= sizeof(struct segment_command)) {
+            struct segment_command seg;
+            memcpy(&seg, base + at, sizeof(seg));
+            if (seg.filesize > 0 && seg.fileoff > 0 && seg.fileoff < minOffset) minOffset = seg.fileoff;
+            uint32_t secAt = at + sizeof(struct segment_command);
+            for (uint32_t s = 0; s < seg.nsects && secAt + sizeof(struct section) <= at + c.cmdsize; s++, secAt += sizeof(struct section)) {
+                struct section sec;
+                memcpy(&sec, base + secAt, sizeof(sec));
+                uint32_t stype = sec.flags & SECTION_TYPE;
+                if (sec.size > 0 && sec.offset > 0 &&
+                    stype != S_ZEROFILL && stype != S_GB_ZEROFILL && stype != S_THREAD_LOCAL_ZEROFILL &&
+                    sec.offset < minOffset) {
+                    minOffset = sec.offset;
+                }
+            }
+        } else if (c.cmd == LC_RPATH && c.cmdsize >= sizeof(struct rpath_command)) {
+            struct rpath_command rc;
+            memcpy(&rc, base + at, sizeof(rc));
+            if (rc.path.offset >= sizeof(rc) && rc.path.offset < c.cmdsize) {
+                const char *rp = (const char *)(base + at + rc.path.offset);
+                size_t maxlen = c.cmdsize - rc.path.offset;
+                if (strnlen(rp, maxlen) == strlen("@executable_path/Frameworks") &&
+                    strncmp(rp, "@executable_path/Frameworks", maxlen) == 0) {
+                    hasFrameworksRpath = YES;
+                }
+            }
+        }
+        at += c.cmdsize;
+    }
+    if (at != end || minOffset < headerSize) return NO;
+    uint64_t maxCmdsSize = minOffset - headerSize;
+
+    BOOL modified = NO;
+    at = headerSize;
+    for (uint32_t i = 0; i < h.ncmds; i++) {
+        struct load_command c;
+        memcpy(&c, base + at, sizeof(c));
+        if ((c.cmd == LC_LOAD_DYLIB || c.cmd == LC_LOAD_WEAK_DYLIB ||
+             c.cmd == LC_REEXPORT_DYLIB || c.cmd == LC_LAZY_LOAD_DYLIB) &&
+            c.cmdsize >= sizeof(struct dylib_command)) {
+            struct dylib_command dc;
+            memcpy(&dc, base + at, sizeof(dc));
+            if (dc.dylib.name.offset >= sizeof(dc) && dc.dylib.name.offset < c.cmdsize) {
+                const char *raw = (const char *)(base + at + dc.dylib.name.offset);
+                size_t maxLen = c.cmdsize - dc.dylib.name.offset;
+                size_t curLen = strnlen(raw, maxLen);
+                NSString *oldPath = [[NSString alloc] initWithBytes:raw length:curLen encoding:NSUTF8StringEncoding];
+                NSString *newPath = oldPath ? resolveDylibPath(oldPath, app, binDir) : nil;
+                if (newPath) {
+                    const char *rep = newPath.UTF8String;
+                    size_t repLen = strlen(rep) + 1;
+                    uint32_t needed = (uint32_t)((dc.dylib.name.offset + repLen + align - 1) & ~(align - 1));
+                    if (needed <= c.cmdsize) {
+                        memset(base + at + dc.dylib.name.offset, 0, c.cmdsize - dc.dylib.name.offset);
+                        memcpy(base + at + dc.dylib.name.offset, rep, repLen);
+                        modified = YES;
+                    } else {
+                        uint32_t delta = needed - c.cmdsize;
+                        if (h.sizeofcmds + delta <= maxCmdsSize &&
+                            isZeroRange(base, headerSize + h.sizeofcmds, delta)) {
+                            uint32_t tailStart = at + c.cmdsize;
+                            uint32_t tailLen = (headerSize + h.sizeofcmds) - tailStart;
+                            memmove(base + tailStart + delta, base + tailStart, tailLen);
+                            c.cmdsize = needed;
+                            dc.cmdsize = needed;
+                            memcpy(base + at, &dc, sizeof(dc));
+                            memset(base + at + dc.dylib.name.offset, 0, needed - dc.dylib.name.offset);
+                            memcpy(base + at + dc.dylib.name.offset, rep, repLen);
+                            h.sizeofcmds += delta;
+                            modified = YES;
+                        }
+                    }
+                }
+            }
+        }
+        at += c.cmdsize;
+    }
+
+    if (needFrameworksRpath && !hasFrameworksRpath) {
+        static const char rpathStr[] = "@executable_path/Frameworks";
+        uint32_t cmdSize = (uint32_t)((sizeof(struct rpath_command) + sizeof(rpathStr) + align - 1) & ~(align - 1));
+        if (h.sizeofcmds + cmdSize <= maxCmdsSize &&
+            isZeroRange(base, headerSize + h.sizeofcmds, cmdSize)) {
+            struct rpath_command rc = {
+                .cmd = LC_RPATH,
+                .cmdsize = cmdSize,
+                .path = { .offset = sizeof(struct rpath_command) },
+            };
+            uint32_t pos = headerSize + h.sizeofcmds;
+            memset(base + pos, 0, cmdSize);
+            memcpy(base + pos, &rc, sizeof(rc));
+            memcpy(base + pos + sizeof(rc), rpathStr, sizeof(rpathStr));
+            h.ncmds += 1;
+            h.sizeofcmds += cmdSize;
+            modified = YES;
+        }
+    }
+
+    if (modified) memcpy(base, &h, sizeof(h));
+    return modified;
+}
+
+static BOOL patchBinary(NSString *path, uint32_t magic, NSString *app, BOOL mainExecutable)
+{
+    NSMutableData *data = [NSMutableData dataWithContentsOfFile:path];
+    if (!data) return NO;
+    NSString *binDir = path.stringByDeletingLastPathComponent;
+    BOOL needFrameworksRpath = mainExecutable &&
+        [fm fileExistsAtPath:[app stringByAppendingPathComponent:@"Frameworks"]];
+    BOOL modified = NO;
+    if (magic == MH_MAGIC || magic == MH_MAGIC_64) {
+        modified = patchSlice(data, 0, data.length, app, binDir, needFrameworksRpath);
+    } else {
+        struct fat_header header;
+        if (data.length < sizeof(header)) return NO;
+        [data getBytes:&header length:sizeof(header)];
+        uint32_t count = __builtin_bswap32(header.nfat_arch);
+        size_t stride = magic == FAT_CIGAM_64 ? sizeof(struct fat_arch_64) : sizeof(struct fat_arch);
+        if (!count || count > (data.length - sizeof(header)) / stride) return NO;
+        for (uint32_t i = 0; i < count; i++) {
+            NSUInteger at = sizeof(header) + i * stride;
+            uint64_t offset, size;
+            if (magic == FAT_CIGAM_64) {
+                struct fat_arch_64 arch;
+                [data getBytes:&arch range:NSMakeRange(at, sizeof(arch))];
+                offset = __builtin_bswap64(arch.offset);
+                size = __builtin_bswap64(arch.size);
+            } else {
+                struct fat_arch arch;
+                [data getBytes:&arch range:NSMakeRange(at, sizeof(arch))];
+                offset = __builtin_bswap32(arch.offset);
+                size = __builtin_bswap32(arch.size);
+            }
+            if (patchSlice(data, offset, size, app, binDir, needFrameworksRpath)) modified = YES;
+        }
+    }
+    if (modified && ![data writeToFile:path atomically:YES]) return NO;
+    return modified;
+}
+
 static int signApp(NSString *app, NSString *exe)
 {
     NSString *ldid = @"/var/jb/usr/bin/ldid";
@@ -295,6 +523,7 @@ static int signApp(NSString *app, NSString *exe)
         return 173;
     }
     BOOL hasEncryptedCode = NO;
+    unsigned signedCount = 0, patchedCount = 0;
     for (NSString *rel in [fm enumeratorAtPath:app]) {
         @autoreleasepool {
             NSString *path = [app stringByAppendingPathComponent:rel];
@@ -333,17 +562,22 @@ static int signApp(NSString *app, NSString *exe)
                 hasEncryptedCode = YES;
                 continue;
             }
+            if (patchBinary(path, magic, app, mainExecutable)) patchedCount++;
             int signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil, 60);
+            if (signedStatus)
+                signedStatus = run(@[ldid, @"-Cadhoc", @"-S", path], nil, 60);
             if (signedStatus) {
                 say("trollinstall: ldid signing failed for %s (exit %d)\n", rel.UTF8String, signedStatus);
                 return 175;
             }
+            signedCount++;
             if (chmod(path.fileSystemRepresentation, 0755)) {
                 say("trollinstall: chmod %s failed (errno %d)\n", rel.UTF8String, errno);
                 return 1;
             }
         }
     }
+    say("trollinstall: signed %u Mach-O files (patched %u)\n", signedCount, patchedCount);
     return hasEncryptedCode ? 184 : 0;
 }
 static NSArray<NSString *> *installed(void)
