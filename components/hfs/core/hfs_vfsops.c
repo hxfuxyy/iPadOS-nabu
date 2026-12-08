@@ -1073,7 +1073,7 @@ hfs_syncer(void *arg, __unused wait_result_t wr)
 			    "hfs checkpoint idle", NULL);
 			continue;
 		}
-		struct timeval now, deadline, interval = { .tv_sec = 2 };
+		struct timeval now, deadline, interval = { .tv_sec = 10 };
 		microuptime(&now);
 		timeradd(&hfsmp->hfs_last_metadata_change, &interval, &deadline);
 		if (timercmp(&now, &deadline, <)) {
@@ -2597,11 +2597,24 @@ hfs_sync_metadata(void *arg)
 struct hfs_sync_cargs {
 	kauth_cred_t  cred;
 	struct proc	 *p;
+	struct hfsmount *hfsmp;
 	int			  waitfor;
 	int			  error;
 	int			  atime_only_syncs;
 	time_t		  sync_start_time;
+	bool		  idle_checkpoint;
 };
+
+static bool
+hfs_idle_checkpoint_preempted(struct hfsmount *hfsmp)
+{
+	hfs_lock_mount(hfsmp);
+	bool preempted = !(hfsmp->hfs_flags & HFS_RUN_SYNCER) ||
+	    hfsmp->hfs_stopping_writes || hfsmp->hfs_active_writes != 0 ||
+	    timerisset(&hfsmp->hfs_last_metadata_change);
+	hfs_unlock_mount(hfsmp);
+	return preempted;
+}
 
 static int
 hfs_sync_callback(struct vnode *vp, void *cargs)
@@ -2611,6 +2624,12 @@ hfs_sync_callback(struct vnode *vp, void *cargs)
 	int error;
 
 	args = (struct hfs_sync_cargs *)cargs;
+
+	if (args->idle_checkpoint && hfs_idle_checkpoint_preempted(args->hfsmp)) {
+		if (!args->error)
+			args->error = EBUSY;
+		return (VNODE_RETURNED_DONE);
+	}
 
 	if (args->waitfor == MNT_WAIT && vnode_isreg(vp) && !vnode_issystem(vp) &&
 	    ubc_is_mapped_writable(vp)) {
@@ -2699,14 +2718,18 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 		return (EROFS);
 	}
 
+	bool idle_checkpoint = !exit_owner && current_thread() == hfsmp->hfs_syncer_thread;
+
 	++hfsmp->hfs_syncers;
 	hfs_unlock_mount(hfsmp);
 
 	args.cred = kauth_cred_get();
 	args.waitfor = waitfor;
 	args.p = p;
+	args.hfsmp = hfsmp;
 	args.error = 0;
 	args.atime_only_syncs = 0;
+	args.idle_checkpoint = idle_checkpoint;
 
 	struct timeval tv;
 	microtime(&tv);
@@ -2723,6 +2746,12 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 	if (args.error)
 	        allerror = args.error;
 
+	if (idle_checkpoint && (allerror == EBUSY || hfs_idle_checkpoint_preempted(hfsmp))) {
+		if (!allerror)
+			allerror = EBUSY;
+		goto out_sync;
+	}
+
 	hfs_hotfilesync(hfsmp, vfs_context_kernel());
 
 	vcb = HFSTOVCB(hfsmp);
@@ -2734,6 +2763,11 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 	meta_vp[4] = hfsmp->hfs_startup_vp;
 
 	for (i = 0; i < 5; ++i) {
+		if (idle_checkpoint && hfs_idle_checkpoint_preempted(hfsmp)) {
+			if (!allerror)
+				allerror = EBUSY;
+			goto out_sync;
+		}
 		struct vnode *meta = meta_vp[i];
 		if (!meta || vnode_mount(meta) != mp)
 			continue;
@@ -2773,6 +2807,7 @@ hfs_sync(struct mount *mp, int waitfor, vfs_context_t context)
 	    hfs_flush(hfsmp, HFS_FLUSH_JOURNAL);
 	}
 
+out_sync:
 	hfs_lock_mount(hfsmp);
 	if (!--hfsmp->hfs_syncers) {
 		if (hfsmp->hfs_freeze_state == HFS_WANT_TO_FREEZE)
