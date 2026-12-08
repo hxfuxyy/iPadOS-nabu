@@ -52,6 +52,7 @@ static dispatch_once_t local_url_once;
 static CFArrayRef local_storage_urls;
 static CFStringRef local_provider_domain_id;
 static CFStringRef fp_action_import_here;
+static CFStringRef fp_action_rename;
 static char active_local_root[1024] = "/private/var/mobile/Documents";
 static bool logged_local_root;
 static bool logged_fp_item;
@@ -539,7 +540,7 @@ ensure_local_item_writable(id node, id item)
 		return;
 	}
 	uint64_t caps = ((uint64_t (*)(id, SEL))objc_msgSend)(item, sel_registerName("capabilities"));
-	if ((caps & 0x2ULL) == 0) {
+	if ((caps & 0x3fULL) != 0x3fULL) {
 		((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), caps | 0x3fULL);
 	}
 }
@@ -575,20 +576,59 @@ static bool
 fp_item_can_perform(id self, SEL selector, id action)
 {
 	bool ok = original_fp_item_can_perform(self, selector, action);
-	if (ok || self == nil || action == nil) {
+	if (ok || self == nil || action == nil ||
+	    CFGetTypeID((CFTypeRef)action) != CFStringGetTypeID()) {
 		return ok;
 	}
-	if (fp_action_import_here != NULL && CFGetTypeID((CFTypeRef)action) == CFStringGetTypeID() &&
-	    CFEqual((CFStringRef)action, fp_action_import_here)) {
-		CFStringRef domain_id = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(
-		    self, sel_registerName("providerDomainID"));
-		bool is_folder = ((bool (*)(id, SEL))objc_msgSend)(self, sel_registerName("isFolder"));
-		if (is_folder && is_local_provider_id_str(domain_id)) {
-			char path[1024];
-			if (resolve_fp_item_path(self, path, sizeof(path)) && path_is_readonly_mount(path)) {
-				return false;
-			}
-			return true;
+	bool is_import = fp_action_import_here != NULL &&
+	    CFEqual((CFStringRef)action, fp_action_import_here);
+	bool is_rename = fp_action_rename != NULL &&
+	    CFEqual((CFStringRef)action, fp_action_rename);
+	if (!is_import && !is_rename) {
+		return false;
+	}
+	CFStringRef domain_id = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(
+	    self, sel_registerName("providerDomainID"));
+	if (!is_local_provider_id_str(domain_id)) {
+		return false;
+	}
+	if (is_import && !((bool (*)(id, SEL))objc_msgSend)(self, sel_registerName("isFolder"))) {
+		return false;
+	}
+	char path[1024];
+	if (resolve_fp_item_path(self, path, sizeof(path))) {
+		if (path_is_readonly_mount(path)) {
+			return false;
+		}
+		if (is_rename && (paths_equal_local(path, active_local_root) ||
+		    paths_equal_local(path, "/private/var/mobile/Documents"))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool
+local_path_writable(const char *path)
+{
+	struct stat st;
+	if (path == NULL || lstat(path, &st) != 0) {
+		return false;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		return access(path, W_OK | X_OK) == 0;
+	}
+	if (access(path, W_OK) == 0) {
+		return true;
+	}
+	const char *slash = strrchr(path, '/');
+	if (slash != NULL && slash > path) {
+		char parent[1024];
+		size_t plen = (size_t)(slash - path);
+		if (plen < sizeof(parent)) {
+			memcpy(parent, path, plen);
+			parent[plen] = '\0';
+			return access(parent, W_OK | X_OK) == 0;
 		}
 	}
 	return false;
@@ -606,11 +646,21 @@ ds_node_permissions(id self, SEL selector, unsigned int requested, id *error)
 	in_node_perms = false;
 	char path[1024];
 	if (url_to_path(url, path, sizeof(path)) && is_local_storage_path(path) &&
-	    access(path, W_OK | X_OK) == 0) {
-		if (error != NULL) {
-			*error = nil;
+	    local_path_writable(path)) {
+		unsigned int grant = requested;
+		if (strstr(path, "/.Trash/") == NULL) {
+			grant &= ~0x800000U;
 		}
-		return requested;
+		if (paths_equal_local(path, active_local_root) ||
+		    paths_equal_local(path, "/private/var/mobile/Documents")) {
+			grant &= ~(0x1U | 0x2U | 0x200000U | 0x400000U);
+		}
+		if (grant != 0) {
+			if (error != NULL) {
+				*error = nil;
+			}
+			return perms | grant;
+		}
 	}
 	return perms;
 }
@@ -754,25 +804,27 @@ rename_local_item_for_op(id op, bool require_local_root)
 	if (op == nil || op_cls == Nil) {
 		return nil;
 	}
-	id src_item = objc_getAssociatedObject(op, &rename_item_assoc_key);
-	id new_name_obj = objc_getAssociatedObject(op, &rename_name_assoc_key);
+	id src_item = nil;
+	id new_name_obj = nil;
+	Ivar item_ivar = class_getInstanceVariable(op_cls, "_item");
+	if (item_ivar != NULL) {
+		src_item = object_getIvar(op, item_ivar);
+	}
+	Ivar name_ivar = class_getInstanceVariable(op_cls, "_newName");
+	if (name_ivar == NULL) {
+		name_ivar = class_getInstanceVariable(op_cls, "_newFileName");
+	}
+	if (name_ivar == NULL) {
+		name_ivar = class_getInstanceVariable(op_cls, "_newDisplayName");
+	}
+	if (name_ivar != NULL) {
+		new_name_obj = object_getIvar(op, name_ivar);
+	}
 	if (src_item == nil) {
-		Ivar item_ivar = class_getInstanceVariable(op_cls, "_item");
-		if (item_ivar != NULL) {
-			src_item = object_getIvar(op, item_ivar);
-		}
+		src_item = objc_getAssociatedObject(op, &rename_item_assoc_key);
 	}
 	if (new_name_obj == nil) {
-		Ivar name_ivar = class_getInstanceVariable(op_cls, "_newName");
-		if (name_ivar == NULL) {
-			name_ivar = class_getInstanceVariable(op_cls, "_newFileName");
-		}
-		if (name_ivar == NULL) {
-			name_ivar = class_getInstanceVariable(op_cls, "_newDisplayName");
-		}
-		if (name_ivar != NULL) {
-			new_name_obj = object_getIvar(op, name_ivar);
-		}
+		new_name_obj = objc_getAssociatedObject(op, &rename_name_assoc_key);
 	}
 	if (src_item == nil || new_name_obj == nil ||
 	    CFGetTypeID((CFTypeRef)new_name_obj) != CFStringGetTypeID()) {
@@ -799,9 +851,20 @@ rename_local_item_for_op(id op, bool require_local_root)
 	if (n <= 0 || (size_t)n >= sizeof(new_path)) {
 		return nil;
 	}
-	if (strcmp(old_path, new_path) != 0 && rename(old_path, new_path) != 0) {
-		log_msg("hakios-files: rename %s -> %s failed (errno %d)\n", old_path, new_path, errno);
-		return nil;
+	if (strcmp(old_path, new_path) != 0) {
+		struct stat old_st;
+		struct stat new_st;
+		if (lstat(old_path, &old_st) != 0) {
+			return nil;
+		}
+		if (lstat(new_path, &new_st) == 0 &&
+		    (old_st.st_ino != new_st.st_ino || old_st.st_dev != new_st.st_dev)) {
+			return nil;
+		}
+		if (rename(old_path, new_path) != 0) {
+			log_msg("hakios-files: rename %s -> %s failed (errno %d)\n", old_path, new_path, errno);
+			return nil;
+		}
 	}
 	struct stat st;
 	if (stat(new_path, &st) != 0) {
@@ -943,6 +1006,10 @@ prepare_local_url(void *context)
 	CFStringRef *import_sym = (CFStringRef *)dlsym(RTLD_DEFAULT, "FPActionImportHere");
 	if (import_sym != NULL && *import_sym != NULL) {
 		fp_action_import_here = *import_sym;
+	}
+	CFStringRef *rename_sym = (CFStringRef *)dlsym(RTLD_DEFAULT, "FPActionRename");
+	if (rename_sym != NULL && *rename_sym != NULL) {
+		fp_action_rename = *rename_sym;
 	}
 	Class item_cls = objc_getClass("FPItem");
 	if (item_cls != Nil) {
@@ -1590,11 +1657,25 @@ dl_replace_placeholder(id self, SEL selector, id placeholder_wrapper, id final_w
 	}
 	const char *f_slash = strrchr(final_path, '/');
 	const char *filename = (f_slash != NULL && f_slash[1] != '\0') ? f_slash + 1 : final_path;
+	struct stat st;
+	if (lstat(final_path, &st) != 0 && errno == ENOENT) {
+		char existing_path[1024];
+		struct stat est;
+		int en = snprintf(existing_path, sizeof(existing_path), "%s/%s", dest_dir, filename);
+		if (en > 0 && (size_t)en < sizeof(existing_path) && lstat(existing_path, &est) == 0) {
+			CFURLRef existing_url = CFURLCreateFromFileSystemRepresentation(
+			    NULL, (const UInt8 *)existing_path, (CFIndex)en, S_ISDIR(est.st_mode));
+			if (existing_url != NULL) {
+				wrapper = dl_wrap_url(self, (id)existing_url, &err);
+				CFRelease(existing_url);
+				goto done;
+			}
+		}
+	}
 	if (!choose_dest_path(dest_dir, filename, placeholder_path, dest_path, sizeof(dest_path))) {
 		err = make_downloads_error(self, -1000, CFSTR("Could not choose final destination"));
 		goto done;
 	}
-	struct stat st;
 	bool is_dir = lstat(final_path, &st) == 0 && S_ISDIR(st.st_mode);
 	CFURLRef dest_url = CFURLCreateFromFileSystemRepresentation(
 	    NULL, (const UInt8 *)dest_path, (CFIndex)strlen(dest_path), is_dir);
