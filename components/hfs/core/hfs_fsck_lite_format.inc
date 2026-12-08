@@ -207,7 +207,7 @@ hfs_fsck_lite_prepare(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_
 {
 	uint32_t damaged;
 	int error = hfs_fsck_lite(io, vh, disksize, &damaged);
-	if (!damaged && (!wipe || error != EFTYPE)) {
+	if (!damaged && (!wipe || (error != EFTYPE && error != EINVAL))) {
 		if (error)
 			hfs_say("hfs: fsck-lite refused writable mount (%d)\n", error);
 		return error;

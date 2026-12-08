@@ -1520,18 +1520,20 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
     uint32_t mount_attr = SWAP_BE32(mount_vh->attributes);
     uint16_t signature = SWAP_BE16(mount_vh->signature);
     uint16_t version = SWAP_BE16(mount_vh->version);
-    if (!((signature == kHFSPlusSigWord && version == kHFSPlusVersion) ||
+    int wipe_arg = 0;
+    bool wipe_enabled = !ronly &&
+        PE_parse_boot_argn("hfs_wipe_damaged", &wipe_arg, sizeof(wipe_arg)) && wipe_arg == 1;
+    bool bad_header = !((signature == kHFSPlusSigWord && version == kHFSPlusVersion) ||
           (signature == kHFSXSigWord && version == kHFSXVersion)) ||
-        (mount_attr & (kHFSVolumeJournaledMask | kHFSContentProtectionMask))) {
+        (mount_attr & (kHFSVolumeJournaledMask | kHFSContentProtectionMask));
+    if (bad_header && !wipe_enabled) {
         hfs_say("hfs: expected unprotected, non-journaled HFS+ or HFSX\n");
         retval = EINVAL;
         goto error_exit;
     }
 
-	int wipe_arg = 0;
-	bool dirty = !(mount_attr & kHFSVolumeUnmountedMask);
-	bool wipe = !ronly && dirty &&
-	    PE_parse_boot_argn("hfs_wipe_damaged", &wipe_arg, sizeof(wipe_arg)) && wipe_arg == 1;
+	bool dirty = bad_header || !(mount_attr & kHFSVolumeUnmountedMask);
+	bool wipe = wipe_enabled && dirty;
 	if ((mount_attr & kHFSVolumeInconsistentMask) && !wipe) {
 		int repair = 0;
 		if (!ronly || !PE_parse_boot_argn("hfs_repair", &repair, sizeof(repair)) || repair != 1) {
@@ -1773,9 +1775,11 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			vhp = (HFSPlusVolumeHeader*) mdbp;
 		}
 
-		retval = hfs_ValidateHFSPlusVolumeHeader(hfsmp, vhp);
-		if (retval)
-			goto error_exit;
+		if (!bad_header) {
+			retval = hfs_ValidateHFSPlusVolumeHeader(hfsmp, vhp);
+			if (retval)
+				goto error_exit;
+		}
 
 		/*
 		 * If allocation block size is less than the physical block size,
@@ -1797,7 +1801,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		 * hfs_mountfs, hfs_MountHFSPlusVolume and later are doing the I/Os
 		 * using same block size.
 		 */
-		if (SWAP_BE32(vhp->blockSize) < hfsmp->hfs_physical_block_size) {
+		if (!bad_header && SWAP_BE32(vhp->blockSize) < hfsmp->hfs_physical_block_size) {
 			phys_blksize = hfsmp->hfs_logical_block_size;
 			hfsmp->hfs_physical_block_size = hfsmp->hfs_logical_block_size;
 			hfsmp->hfs_log_per_phys = 1;
@@ -1808,7 +1812,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 
 		/* Run before opening metadata vnodes or starting the allocator.
 		 * A failed scan leaves init free to mount ramfs over /private/var. */
-		if (!ronly && !(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask)) {
+		if (!ronly && (bad_header || !(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask))) {
 			if (embeddedOffset) {
 				retval = EROFS;
 				goto error_exit;
@@ -1816,6 +1820,11 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 			retval = hfs_check_dirty_volume(hfsmp, vhp, disksize, cred, wipe);
 			if (retval)
 				goto error_exit;
+			if (bad_header) {
+				retval = hfs_ValidateHFSPlusVolumeHeader(hfsmp, vhp);
+				if (retval)
+					goto error_exit;
+			}
 			mount_attr = SWAP_BE32(vhp->attributes);
 		}
 
