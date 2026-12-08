@@ -929,8 +929,17 @@ bool
 hakios_memory_tight(void)
 {
 	uint32_t idle = memorystatus_get_idle_exit_page_shortage_threshold();
+	uint32_t spare = (uint32_t)((MEMORY_SPARE_MB << 20) / PAGE_SIZE);
+	uint32_t below = idle + spare;
 
-	return idle != 0 && memorystatus_available_pages < idle + (uint32_t)((MEMORY_SPARE_MB << 20) / PAGE_SIZE);
+	if (memstat_reaper_enabled) {
+		uint32_t reaper = memorystatus_get_reaper_page_shortage_threshold() + spare / 2;
+
+		if (reaper > below) {
+			below = reaper;
+		}
+	}
+	return idle != 0 && memorystatus_available_pages < below;
 }
 
 static thread_call_t memory_trim_call;
