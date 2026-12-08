@@ -41,6 +41,14 @@ static void (*original_rename_finish)(id, SEL, id, id);
 static id (*original_rename_init_name)(id, SEL, id, id);
 static id (*original_rename_init_display)(id, SEL, id, id);
 static id (*original_rename_init_file)(id, SEL, id, id);
+static void (*original_rename_op_main)(id, SEL);
+static bool (*original_node_can_perform)(id, SEL, id);
+static id (*original_eligible_policy)(id, SEL, id, uint64_t);
+static id (*original_eligible_domain)(id, SEL, id, id);
+static void (*original_schedule_action)(id, SEL, id);
+static void (*original_spi_rename_async)(id, SEL, id, id, id);
+static id (*original_spi_rename_sync)(id, SEL, id, id, id *);
+static uint64_t diag_seen[256];
 static char rename_item_assoc_key;
 static char rename_name_assoc_key;
 static id (*original_fpd_volume_init)(id, SEL, const struct statfs *, unsigned int, id);
@@ -85,6 +93,38 @@ log_msg(const char *fmt, ...)
 	if (fd >= 0) {
 		close(fd);
 	}
+}
+
+static bool
+diag_first(const char *tag, const char *path, uint64_t value)
+{
+	uint64_t h = 1469598103934665603ULL;
+	for (const char *p = tag; p != NULL && *p != '\0'; p++) {
+		h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+	}
+	for (const char *p = path; p != NULL && *p != '\0'; p++) {
+		h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+	}
+	h = (h ^ value) * 1099511628211ULL;
+	if (h == 0) {
+		h = 1;
+	}
+	uint64_t *slot = &diag_seen[h % (sizeof(diag_seen) / sizeof(diag_seen[0]))];
+	if (__atomic_load_n(slot, __ATOMIC_RELAXED) == h) {
+		return false;
+	}
+	__atomic_store_n(slot, h, __ATOMIC_RELAXED);
+	return true;
+}
+
+static const char *
+cf_cstr(id obj, char *buf, size_t size)
+{
+	if (obj == nil || CFGetTypeID((CFTypeRef)obj) != CFStringGetTypeID() ||
+	    !CFStringGetCString((CFStringRef)obj, buf, (CFIndex)size, kCFStringEncodingUTF8)) {
+		strlcpy(buf, "(nil)", size);
+	}
+	return buf;
 }
 
 static void
@@ -290,7 +330,40 @@ resolve_fp_item_path(id item, char *buf, size_t size)
 		strlcpy(buf, id_buf, size);
 		return true;
 	}
-	return false;
+	CFStringRef parent_id = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(
+	    item, sel_registerName("parentItemIdentifier"));
+	CFStringRef name = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("filename"));
+	if (parent_id == NULL || CFGetTypeID(parent_id) != CFStringGetTypeID() ||
+	    name == NULL || CFGetTypeID(name) != CFStringGetTypeID()) {
+		return false;
+	}
+	char parent_buf[1024];
+	if (CFEqual(parent_id, CFSTR("NSFileProviderRootContainerItemIdentifier"))) {
+		strlcpy(parent_buf, active_local_root, sizeof(parent_buf));
+	} else if (!CFStringGetCString(parent_id, parent_buf, sizeof(parent_buf), kCFStringEncodingUTF8) ||
+	    parent_buf[0] != '/') {
+		return false;
+	}
+	char name_buf[256];
+	if (!CFStringGetCString(name, name_buf, sizeof(name_buf), kCFStringEncodingUTF8) ||
+	    name_buf[0] == '\0' || strchr(name_buf, '/') != NULL) {
+		return false;
+	}
+	char joined[1024];
+	struct stat st;
+	int n = snprintf(joined, sizeof(joined), "%s/%s", parent_buf, name_buf);
+	if (n <= 0 || (size_t)n >= sizeof(joined) || lstat(joined, &st) != 0) {
+		return false;
+	}
+	strlcpy(buf, joined, size);
+	return true;
+}
+
+static bool
+is_local_root_path(const char *path)
+{
+	return paths_equal_local(path, active_local_root) ||
+	    paths_equal_local(path, "/private/var/mobile/Documents");
 }
 
 static bool
@@ -576,7 +649,7 @@ static bool
 fp_item_can_perform(id self, SEL selector, id action)
 {
 	bool ok = original_fp_item_can_perform(self, selector, action);
-	if (ok || self == nil || action == nil ||
+	if (self == nil || action == nil ||
 	    CFGetTypeID((CFTypeRef)action) != CFStringGetTypeID()) {
 		return ok;
 	}
@@ -585,27 +658,31 @@ fp_item_can_perform(id self, SEL selector, id action)
 	bool is_rename = fp_action_rename != NULL &&
 	    CFEqual((CFStringRef)action, fp_action_rename);
 	if (!is_import && !is_rename) {
-		return false;
+		return ok;
 	}
 	CFStringRef domain_id = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(
 	    self, sel_registerName("providerDomainID"));
 	if (!is_local_provider_id_str(domain_id)) {
-		return false;
-	}
-	if (is_import && !((bool (*)(id, SEL))objc_msgSend)(self, sel_registerName("isFolder"))) {
-		return false;
+		return ok;
 	}
 	char path[1024];
-	if (resolve_fp_item_path(self, path, sizeof(path))) {
-		if (path_is_readonly_mount(path)) {
-			return false;
-		}
-		if (is_rename && (paths_equal_local(path, active_local_root) ||
-		    paths_equal_local(path, "/private/var/mobile/Documents"))) {
-			return false;
+	bool have_path = resolve_fp_item_path(self, path, sizeof(path));
+	bool ret = ok;
+	if (!ok) {
+		ret = true;
+		if (is_import && !((bool (*)(id, SEL))objc_msgSend)(self, sel_registerName("isFolder"))) {
+			ret = false;
+		} else if (have_path && path_is_readonly_mount(path)) {
+			ret = false;
+		} else if (is_rename && have_path && is_local_root_path(path)) {
+			ret = false;
 		}
 	}
-	return true;
+	if (is_rename && diag_first("fpcan", have_path ? path : "(unresolved)", (ok ? 1U : 0U) | (ret ? 2U : 0U))) {
+		log_msg("hakios-files: FPItem canPerform Rename %s orig=%d ret=%d\n",
+		    have_path ? path : "(unresolved)", ok ? 1 : 0, ret ? 1 : 0);
+	}
+	return ret;
 }
 
 static bool
@@ -638,31 +715,124 @@ static unsigned int
 ds_node_permissions(id self, SEL selector, unsigned int requested, id *error)
 {
 	unsigned int perms = original_node_perms(self, selector, requested, error);
-	if (in_node_perms || (perms & requested) == requested) {
+	if (in_node_perms) {
 		return perms;
 	}
 	in_node_perms = true;
 	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
 	in_node_perms = false;
 	char path[1024];
-	if (url_to_path(url, path, sizeof(path)) && is_local_storage_path(path) &&
-	    local_path_writable(path)) {
+	if (!url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
+		return perms;
+	}
+	unsigned int result = perms;
+	if ((perms & requested) != requested && local_path_writable(path)) {
 		unsigned int grant = requested;
 		if (strstr(path, "/.Trash/") == NULL) {
 			grant &= ~0x800000U;
 		}
-		if (paths_equal_local(path, active_local_root) ||
-		    paths_equal_local(path, "/private/var/mobile/Documents")) {
+		if (is_local_root_path(path)) {
 			grant &= ~(0x1U | 0x2U | 0x200000U | 0x400000U);
 		}
 		if (grant != 0) {
 			if (error != NULL) {
 				*error = nil;
 			}
-			return perms | grant;
+			result = perms | grant;
 		}
 	}
-	return perms;
+	if (diag_first("perms", path, ((uint64_t)requested << 32) | result)) {
+		log_msg("hakios-files: nodePermissions %s req=0x%x orig=0x%x ret=0x%x rename=%d\n",
+		    path, requested, perms, result, (requested & 0x1U) != 0 ? (int)(result & 0x1U) : -1);
+	}
+	return result;
+}
+
+static bool
+node_can_perform(id self, SEL selector, id action)
+{
+	bool ok = original_node_can_perform(self, selector, action);
+	if (self == nil || action == nil || fp_action_rename == NULL ||
+	    CFGetTypeID((CFTypeRef)action) != CFStringGetTypeID() ||
+	    !CFEqual((CFStringRef)action, fp_action_rename)) {
+		return ok;
+	}
+	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
+	char path[1024];
+	if (!url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
+		return ok;
+	}
+	bool ret = ok;
+	if (!ok && !path_is_readonly_mount(path) && !is_local_root_path(path) && local_path_writable(path)) {
+		ret = true;
+	}
+	if (diag_first("nodecan", path, (ok ? 1U : 0U) | (ret ? 2U : 0U))) {
+		log_msg("hakios-files: FINode canPerform Rename %s orig=%d ret=%d\n", path, ok ? 1 : 0, ret ? 1 : 0);
+	}
+	return ret;
+}
+
+static bool
+local_item_renamable(id item, char *path, size_t size)
+{
+	if (item == nil || !((bool (*)(id, SEL, SEL))objc_msgSend)(item, sel_registerName("respondsToSelector:"),
+	    sel_registerName("providerDomainID"))) {
+		return false;
+	}
+	CFStringRef domain_id = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(
+	    item, sel_registerName("providerDomainID"));
+	return is_local_provider_id_str(domain_id) && resolve_fp_item_path(item, path, size) &&
+	    is_local_storage_path(path) && !path_is_readonly_mount(path) && !is_local_root_path(path) &&
+	    local_path_writable(path);
+}
+
+static id
+eligible_add_rename(id actions, id items)
+{
+	if (fp_action_rename == NULL || items == nil || CFGetTypeID((CFTypeRef)items) != CFArrayGetTypeID() ||
+	    CFArrayGetCount((CFArrayRef)items) != 1) {
+		return actions;
+	}
+	id item = (id)CFArrayGetValueAtIndex((CFArrayRef)items, 0);
+	char path[1024];
+	if (!local_item_renamable(item, path, sizeof(path))) {
+		return actions;
+	}
+	bool had = actions != nil && ((bool (*)(id, SEL, id))objc_msgSend)(
+	    actions, sel_registerName("containsObject:"), (id)fp_action_rename);
+	if (diag_first("eligible", path, had ? 1U : 0U)) {
+		log_msg("hakios-files: eligibleActions %s rename=%d added=%d\n", path, had ? 1 : 0, had ? 0 : 1);
+	}
+	if (had) {
+		return actions;
+	}
+	id set = nil;
+	if (actions != nil) {
+		set = ((id (*)(id, SEL))objc_msgSend)(actions, sel_registerName("mutableCopy"));
+	} else {
+		Class set_cls = objc_getClass("NSMutableSet");
+		if (set_cls != Nil) {
+			set = ((id (*)(id, SEL))objc_msgSend)(
+			    ((id (*)(id, SEL))objc_msgSend)((id)set_cls, sel_registerName("alloc")), sel_registerName("init"));
+		}
+	}
+	if (set == nil) {
+		return actions;
+	}
+	((void (*)(id, SEL, id))objc_msgSend)(set, sel_registerName("addObject:"), (id)fp_action_rename);
+	return ((id (*)(id, SEL))objc_msgSend)(set, sel_registerName("autorelease"));
+}
+
+static id
+eligible_actions_policy(id self, SEL selector, id items, uint64_t policy)
+{
+	return eligible_add_rename(original_eligible_policy(self, selector, items, policy), items);
+}
+
+static id
+eligible_actions_domain(id self, SEL selector, id items, id domain)
+{
+	return eligible_add_rename(original_eligible_domain(self, selector, items, domain), items);
 }
 
 static id
@@ -768,6 +938,13 @@ static id
 rename_init_common(id (*orig)(id, SEL, id, id), id self, SEL selector, id item, id name)
 {
 	id op = orig(self, selector, item, name);
+	char path[1024];
+	char name_buf[256];
+	if (!resolve_fp_item_path(item, path, sizeof(path))) {
+		strlcpy(path, "(unresolved)", sizeof(path));
+	}
+	log_msg("hakios-files: rename op %s %s item=%s name=%s\n", op != nil ? object_getClassName(op) : "(nil)",
+	    sel_getName(selector), path, cf_cstr(name, name_buf, sizeof(name_buf)));
 	if (op != nil) {
 		if (item != nil) {
 			objc_setAssociatedObject(op, &rename_item_assoc_key, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -828,18 +1005,23 @@ rename_local_item_for_op(id op, bool require_local_root)
 	}
 	if (src_item == nil || new_name_obj == nil ||
 	    CFGetTypeID((CFTypeRef)new_name_obj) != CFStringGetTypeID()) {
+		log_msg("hakios-files: local rename skipped (item %d, name %d)\n", src_item != nil ? 1 : 0,
+		    new_name_obj != nil ? 1 : 0);
 		return nil;
 	}
 	char old_path[1024];
 	if (!resolve_fp_item_path(src_item, old_path, sizeof(old_path))) {
+		log_msg("hakios-files: local rename skipped (item path unresolved)\n");
 		return nil;
 	}
 	if (require_local_root ? !is_local_storage_path(old_path) : !is_local_mobile_path(old_path)) {
+		log_msg("hakios-files: local rename skipped (%s not local)\n", old_path);
 		return nil;
 	}
 	char new_name[256];
 	if (!CFStringGetCString((CFStringRef)new_name_obj, new_name, sizeof(new_name), kCFStringEncodingUTF8) ||
 	    new_name[0] == '\0' || strchr(new_name, '/') != NULL) {
+		log_msg("hakios-files: local rename skipped (bad name for %s)\n", old_path);
 		return nil;
 	}
 	const char *slash = strrchr(old_path, '/');
@@ -855,10 +1037,12 @@ rename_local_item_for_op(id op, bool require_local_root)
 		struct stat old_st;
 		struct stat new_st;
 		if (lstat(old_path, &old_st) != 0) {
+			log_msg("hakios-files: local rename %s missing (errno %d)\n", old_path, errno);
 			return nil;
 		}
 		if (lstat(new_path, &new_st) == 0 &&
 		    (old_st.st_ino != new_st.st_ino || old_st.st_dev != new_st.st_dev)) {
+			log_msg("hakios-files: local rename %s -> %s target exists\n", old_path, new_path);
 			return nil;
 		}
 		if (rename(old_path, new_path) != 0) {
@@ -870,13 +1054,28 @@ rename_local_item_for_op(id op, bool require_local_root)
 	if (stat(new_path, &st) != 0) {
 		return nil;
 	}
-	log_msg("hakios-files: renamed %s -> %s\n", old_path, new_path);
+	log_msg("hakios-files: local rename %s -> %s\n", old_path, new_path);
 	return make_local_fp_item(new_path, S_ISDIR(st.st_mode), st.st_size);
+}
+
+static void
+rename_op_main(id self, SEL selector)
+{
+	log_msg("hakios-files: rename op main %s\n", object_getClassName(self));
+	id renamed = rename_local_item_for_op(self, true);
+	if (renamed != nil) {
+		((void (*)(id, SEL, id, id))objc_msgSend)(self, sel_registerName("finishWithResult:error:"),
+		    renamed, nil);
+		objc_release(renamed);
+		return;
+	}
+	original_rename_op_main(self, selector);
 }
 
 static void
 rename_action_main(id self, SEL selector)
 {
+	log_msg("hakios-files: rename op actionMain %s\n", object_getClassName(self));
 	id renamed = rename_local_item_for_op(self, true);
 	if (renamed != nil) {
 		((void (*)(id, SEL, id, id))objc_msgSend)(self, sel_registerName("finishWithResult:error:"),
@@ -890,6 +1089,13 @@ rename_action_main(id self, SEL selector)
 static void
 rename_finish(id self, SEL selector, id result, id error)
 {
+	char dom[64] = "(none)";
+	long long code = 0;
+	if (error != nil) {
+		cf_cstr(((id (*)(id, SEL))objc_msgSend)(error, sel_registerName("domain")), dom, sizeof(dom));
+		code = (long long)((int64_t (*)(id, SEL))objc_msgSend)(error, sel_registerName("code"));
+	}
+	log_msg("hakios-files: rename op finish result=%d err=%s:%lld\n", result != nil ? 1 : 0, dom, code);
 	if (result == nil && error != nil) {
 		id renamed = rename_local_item_for_op(self, false);
 		if (renamed != nil) {
@@ -900,6 +1106,107 @@ rename_finish(id self, SEL selector, id result, id error)
 		log_msg("hakios-files: rename failed\n");
 	}
 	original_rename_finish(self, selector, result, error);
+}
+
+static void
+schedule_action(id self, SEL selector, id action)
+{
+	Class rename_cls = objc_getClass("FPRenameOperation");
+	if (action != nil && rename_cls != Nil &&
+	    ((bool (*)(id, SEL, Class))objc_msgSend)(action, sel_registerName("isKindOfClass:"), rename_cls)) {
+		log_msg("hakios-files: scheduleAction %s\n", object_getClassName(action));
+	}
+	original_schedule_action(self, selector, action);
+}
+
+static void
+log_spi_rename(const char *kind, id url, id name)
+{
+	char path[1024];
+	char name_buf[256];
+	if (!url_to_path(url, path, sizeof(path))) {
+		strlcpy(path, "(nil)", sizeof(path));
+	}
+	log_msg("hakios-files: DOCRenameSupport %s %s name=%s\n", kind, path, cf_cstr(name, name_buf, sizeof(name_buf)));
+}
+
+static void
+spi_rename_async(id self, SEL selector, id url, id name, id completion)
+{
+	log_spi_rename("async", url, name);
+	original_spi_rename_async(self, selector, url, name, completion);
+}
+
+static id
+spi_rename_sync(id self, SEL selector, id url, id name, id *error)
+{
+	log_spi_rename("sync", url, name);
+	return original_spi_rename_sync(self, selector, url, name, error);
+}
+
+static void
+install_rename_diag_hooks(void)
+{
+	Class action_cls = objc_getClass("FPActionOperation");
+	Class rename_cls = objc_getClass("FPRenameOperation");
+	SEL main_sel = sel_registerName("main");
+	Method super_main = action_cls != Nil ? class_getInstanceMethod(action_cls, main_sel) : NULL;
+	if (rename_cls != Nil && super_main != NULL) {
+		IMP super_imp = method_getImplementation(super_main);
+		IMP prev = class_replaceMethod(rename_cls, main_sel, (IMP)rename_op_main,
+		    method_getTypeEncoding(super_main));
+		original_rename_op_main = (void (*)(id, SEL))(prev != NULL ? prev : super_imp);
+	}
+	Class manager_cls = objc_getClass("FPItemManager");
+	if (manager_cls != Nil) {
+		Method m = class_getInstanceMethod(manager_cls, sel_registerName("scheduleAction:"));
+		if (m != NULL) {
+			original_schedule_action = (void (*)(id, SEL, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)schedule_action);
+		}
+		m = class_getInstanceMethod(manager_cls, sel_registerName("eligibleActionsForItems:domainCachePolicy:"));
+		if (m != NULL) {
+			original_eligible_policy = (id (*)(id, SEL, id, uint64_t))method_getImplementation(m);
+			method_setImplementation(m, (IMP)eligible_actions_policy);
+		}
+		m = class_getInstanceMethod(manager_cls, sel_registerName("eligibleActionsForItems:providerDomain:"));
+		if (m != NULL) {
+			original_eligible_domain = (id (*)(id, SEL, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)eligible_actions_domain);
+		}
+	}
+	Class node_cls = objc_getClass("FINode");
+	if (node_cls == Nil &&
+	    dlopen("/System/Library/PrivateFrameworks/DesktopServicesPriv.framework/DesktopServicesPriv",
+	    RTLD_LAZY | RTLD_LOCAL) != NULL) {
+		node_cls = objc_getClass("FINode");
+	}
+	if (node_cls != Nil) {
+		Method m = class_getInstanceMethod(node_cls, sel_registerName("canPerform:"));
+		if (m != NULL) {
+			original_node_can_perform = (bool (*)(id, SEL, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)node_can_perform);
+		}
+	}
+	Class support_cls = objc_getClass("DOCRenameSupport");
+	if (support_cls != Nil) {
+		Method m = class_getClassMethod(support_cls,
+		    sel_registerName("_spi_renameDocumentAtURL:proposedName:completionHandler:"));
+		if (m != NULL) {
+			original_spi_rename_async = (void (*)(id, SEL, id, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)spi_rename_async);
+		}
+		m = class_getClassMethod(support_cls, sel_registerName("_spi_renameDocumentAtURL:proposedName:error:"));
+		if (m != NULL) {
+			original_spi_rename_sync = (id (*)(id, SEL, id, id, id *))method_getImplementation(m);
+			method_setImplementation(m, (IMP)spi_rename_sync);
+		}
+	}
+	log_msg("hakios-files: rename hooks main=%d schedule=%d eligible=%d/%d nodeCan=%d spi=%d/%d action=%d\n",
+	    original_rename_op_main != NULL ? 1 : 0, original_schedule_action != NULL ? 1 : 0,
+	    original_eligible_policy != NULL ? 1 : 0, original_eligible_domain != NULL ? 1 : 0,
+	    original_node_can_perform != NULL ? 1 : 0, original_spi_rename_async != NULL ? 1 : 0,
+	    original_spi_rename_sync != NULL ? 1 : 0, fp_action_rename != NULL ? 1 : 0);
 }
 
 static void
@@ -1024,6 +1331,7 @@ prepare_local_url(void *context)
 			method_setImplementation(can_perform, (IMP)fp_item_can_perform);
 		}
 	}
+	install_rename_diag_hooks();
 	log_msg("hakios-files: using local Documents folder\n");
 }
 
