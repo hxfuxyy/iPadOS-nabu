@@ -67,4 +67,53 @@ struct venus_dequeue_req {
 #define VENUS_IOC_DRAIN           _IO('V', 5)
 #define VENUS_IOC_DESTROY_SESSION _IO('V', 6)
 
+enum {
+	VENUS_ENC_PROFILE_BASELINE = 1,
+	VENUS_ENC_PROFILE_MAIN = 2,
+	VENUS_ENC_PROFILE_HIGH = 3,
+};
+
+enum {
+	VENUS_ENC_RC_VBR = 0,
+	VENUS_ENC_RC_CBR = 1,
+};
+
+struct venus_enc_params {
+	uint32_t codec;
+	uint32_t width;
+	uint32_t height;
+	uint32_t fps;
+	uint32_t bitrate;
+	uint32_t profile;
+	uint32_t keyframe_interval;
+	uint32_t rc_mode;
+	uint32_t flags;
+	uint32_t min_input_bytes;
+	uint32_t min_output_bytes;
+	uint32_t input_stride;
+	uint32_t input_scanlines;
+};
+
+struct venus_enc_req {
+	uint64_t input_addr;
+	uint32_t input_bytes;
+	uint32_t flags;
+	int64_t pts;
+};
+
+struct venus_enc_dequeue_req {
+	uint64_t output_addr;
+	uint32_t output_capacity;
+	uint32_t output_bytes;
+	int64_t pts;
+	uint32_t flags;
+	uint32_t timeout_ms;
+};
+
+#define VENUS_IOC_ENC_CREATE  _IOWR('V', 7, struct venus_enc_params)
+#define VENUS_IOC_ENC_ENCODE  _IOW('V', 8, struct venus_enc_req)
+#define VENUS_IOC_ENC_DEQUEUE _IOWR('V', 9, struct venus_enc_dequeue_req)
+#define VENUS_IOC_ENC_FLUSH   _IO('V', 10)
+#define VENUS_IOC_ENC_DESTROY _IO('V', 11)
+
 #endif

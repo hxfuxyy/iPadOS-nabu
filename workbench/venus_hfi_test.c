@@ -440,6 +440,131 @@ test_seq_change_and_flags(void)
 	assert((info.flags & VENUS_FLAG_EOS) != 0);
 }
 
+static void
+test_h264_encode_hfi_and_buffers(void)
+{
+	assert(HFI_SESSION_TYPE_ENC == 1 && VENUS_ENCODER == 1);
+	assert(venus_h264_level_for_dims(1280, 720, 30) == VENUS_H264_LEVEL_31);
+	assert(venus_h264_level_for_dims(1920, 1080, 30) == VENUS_H264_LEVEL_4);
+	assert(venus_h264_level_for_dims(1920, 1080, 60) == VENUS_H264_LEVEL_42);
+	assert(venus_h264_level_for_dims(3840, 2160, 30) == VENUS_H264_LEVEL_51);
+	assert(venus_h264_level_for_dims(3840, 2160, 60) == VENUS_H264_LEVEL_52);
+
+	const struct venus_h264_enc_config cfg = venus_h264_enc_config(11, 1920, 1080, 30,
+	    8000000, VENUS_H264_PROFILE_HIGH, 60, VENUS_RC_CBR_CFR);
+	const uint32_t exp_in_sz[] = { 32, 0x11001, 11, 1, 0x1001, 1, 1920, 1080 };
+	const uint32_t exp_out_sz[] = { 32, 0x11001, 11, 1, 0x1001, 2, 1920, 1080 };
+	const uint32_t exp_in_fmt[] = { 28, 0x11001, 11, 1, 0x1003, 1, 2 };
+	const uint32_t exp_planes[] = { 60, 0x11001, 11, 1, 0x201002, 1, 2, 128, 8192, 32, 256, 128, 8192, 16, 256 };
+	const uint32_t exp_fps[] = { 28, 0x11001, 11, 1, 0x2001, 2, 30u << 16 };
+	const uint32_t exp_pl[] = { 28, 0x11001, 11, 1, 0x1005, 4, 0x800 };
+	const uint32_t exp_rc[] = { 24, 0x11001, 11, 1, 0x2005004, 0x1000005 };
+	const uint32_t exp_br[] = { 28, 0x11001, 11, 1, 0x2006001, 8000000, 0 };
+	const uint32_t exp_intra[] = { 28, 0x11001, 11, 1, 0x2006003, 59, 0 };
+	const uint32_t exp_idr[] = { 24, 0x11001, 11, 1, 0x2006002, 1 };
+	const uint32_t exp_seq[] = { 24, 0x11001, 11, 1, 0x2006008, 1 };
+	const uint32_t exp_cabac[] = { 28, 0x11001, 11, 1, 0x2005002, 2, 1 };
+	assert(memcmp(cfg.input_size, exp_in_sz, sizeof(exp_in_sz)) == 0);
+	assert(memcmp(cfg.output_size, exp_out_sz, sizeof(exp_out_sz)) == 0);
+	assert(memcmp(cfg.input_format, exp_in_fmt, sizeof(exp_in_fmt)) == 0);
+	assert(memcmp(cfg.input_planes, exp_planes, sizeof(exp_planes)) == 0);
+	assert(memcmp(cfg.framerate, exp_fps, sizeof(exp_fps)) == 0);
+	assert(memcmp(cfg.profile_level, exp_pl, sizeof(exp_pl)) == 0);
+	assert(memcmp(cfg.rate_control, exp_rc, sizeof(exp_rc)) == 0);
+	assert(memcmp(cfg.bitrate, exp_br, sizeof(exp_br)) == 0);
+	assert(memcmp(cfg.intra_period, exp_intra, sizeof(exp_intra)) == 0);
+	assert(memcmp(cfg.idr_period, exp_idr, sizeof(exp_idr)) == 0);
+	assert(memcmp(cfg.seq_hdr, exp_seq, sizeof(exp_seq)) == 0);
+	assert(memcmp(cfg.entropy, exp_cabac, sizeof(exp_cabac)) == 0);
+
+	const struct venus_h264_enc_config base_cfg = venus_h264_enc_config(11, 1280, 720, 0,
+	    0, VENUS_H264_PROFILE_BASELINE, 0, 0);
+	const uint32_t exp_cavlc[] = { 28, 0x11001, 11, 1, 0x2005002, 1, 0 };
+	assert(memcmp(base_cfg.entropy, exp_cavlc, sizeof(exp_cavlc)) == 0);
+	assert(base_cfg.framerate[6] == (30u << 16));
+	assert(base_cfg.bitrate[5] == 4000000u);
+	assert(base_cfg.rate_control[5] == VENUS_RC_VBR_CFR);
+
+	const struct venus_hfi_request_sync sync = venus_enc_request_sync(11);
+	const uint32_t exp_sync[] = { 20, 0x11001, 11, 1, 0x2006004 };
+	assert(memcmp(sync.words, exp_sync, sizeof(exp_sync)) == 0);
+
+	uint32_t enc_bufreq[] = {
+		180, 0x221009, 11, 1, 0x202001,
+		1, 3133440, 0, 4, 4, 4, 1, 4096,
+		2, 1048576, 0, 4, 4, 4, 1, 256,
+		6, 1048576, 0, 1, 1, 1, 1, 256,
+		7, 4194304, 0, 1, 1, 1, 1, 256,
+		5, 147456, 0, 1, 1, 1, 1, 256,
+	};
+	const unsigned words = sizeof(enc_bufreq) / sizeof(enc_bufreq[0]);
+	assert(venus_hfi_has_encode_buffers(enc_bufreq, words, 11));
+	assert(!venus_hfi_has_encode_buffers(enc_bufreq, words, 12));
+	assert(!venus_hfi_has_decode_buffers(enc_bufreq, words, 11));
+
+	enc_bufreq[14] = 0;
+	assert(!venus_hfi_has_encode_buffers(enc_bufreq, words, 11));
+	enc_bufreq[14] = 1048576;
+
+	struct venus_decode_plan plan;
+	assert(venus_plan_encode(&plan, enc_bufreq, words, 11, 16384, 1920, 1080));
+	assert(plan.counts[VENUS_BUFFER_INPUT] == 4);
+	assert(plan.counts[VENUS_BUFFER_OUTPUT] == 4);
+	assert(plan.counts[VENUS_BUFFER_OUTPUT2] == 0);
+	assert(plan.count == 11);
+	assert(plan.buffer[0].type == VENUS_BUFFER_INPUT);
+	assert(plan.buffer[0].size >= venus_nv12_frame_bytes(1920, 1080));
+	assert(plan.buffer[4].type == VENUS_BUFFER_OUTPUT);
+	assert(plan.buffer[4].size >= venus_nv12_frame_bytes(1920, 1080) / 2u);
+	assert(plan.bytes <= VENUS_PAYLOAD_LIMIT);
+
+	assert(!venus_plan_encode(&plan, enc_bufreq, words, 11, 16384, 8, 8));
+	assert(!venus_plan_encode(&plan, enc_bufreq, words, 11, 2048, 1920, 1080));
+
+	const uint64_t pts = 0x0000000387654321ULL;
+	const struct venus_hfi_enc_etb etb = venus_enc_empty_buffer(11, &plan.buffer[0],
+	    venus_nv12_frame_bytes(1920, 1080), pts, VENUS_FLAG_EOS, 99);
+	const uint32_t exp_etb[] = {
+		64, 0x211004, 11, 0, 3, 0x87654321u, VENUS_FLAG_EOS, 0, 0, 0,
+		plan.buffer[0].size, venus_nv12_frame_bytes(1920, 1080), 99,
+		plan.buffer[0].iova, 0, 0
+	};
+	assert(memcmp(etb.words, exp_etb, sizeof(exp_etb)) == 0);
+
+	uint32_t fbd[] = {
+		72, 0x221008, 11, 3, 0x87654321u, 0, VENUS_FLAG_SYNCFRAME,
+		0, 0, 0, 0, plan.buffer[4].size, 18432, 99, 4, VENUS_PICTURE_IDR,
+		plan.buffer[4].iova, 0
+	};
+	struct venus_enc_frame_info einfo;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == 1);
+	assert(einfo.tag == 4 && einfo.filled == 18432 && einfo.offset == 0);
+	assert(einfo.pts == pts && einfo.picture_type == VENUS_PICTURE_IDR);
+	assert((einfo.flags & VENUS_FLAG_SYNCFRAME) != 0);
+
+	fbd[VENUS_ENC_FBD_FILLED] = 0;
+	fbd[VENUS_ENC_FBD_FLAGS] = VENUS_FLAG_EOS;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == 0);
+	assert((einfo.flags & VENUS_FLAG_EOS) != 0);
+
+	assert(venus_enc_fill_done(fbd, 17, &plan, &einfo) == -1);
+	fbd[VENUS_ENC_FBD_TAG] = 0;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == -1);
+	fbd[VENUS_ENC_FBD_TAG] = 4;
+	fbd[VENUS_ENC_FBD_ERROR] = 1;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == -1);
+	fbd[VENUS_ENC_FBD_ERROR] = 0;
+	fbd[VENUS_ENC_FBD_ADDRESS] += 4;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == -1);
+	fbd[VENUS_ENC_FBD_ADDRESS] = plan.buffer[4].iova;
+	fbd[VENUS_ENC_FBD_OFFSET] = plan.buffer[4].size;
+	fbd[VENUS_ENC_FBD_FILLED] = 1;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == -1);
+
+	assert(VENUS_IOC_ENC_CREATE != 0 && VENUS_IOC_ENC_ENCODE != 0 &&
+	    VENUS_IOC_ENC_DEQUEUE != 0 && VENUS_IOC_ENC_FLUSH != 0 && VENUS_IOC_ENC_DESTROY != 0);
+}
+
 int
 main(void)
 {
@@ -459,6 +584,7 @@ main(void)
 	test_streaming_pts_tags_and_resize();
 	test_v4_buffer_config();
 	test_seq_change_and_flags();
+	test_h264_encode_hfi_and_buffers();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);
