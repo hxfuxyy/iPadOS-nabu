@@ -39,7 +39,7 @@ type_name(int32_t type)
 		{ 30, "COUNTERMEASURES" }, { 32, "RATE_SET" }, { 42, "STATION_LIST" }, { 43, "DRIVER_VERSION" },
 		{ 44, "HARDWARE_VERSION" }, { 46, "RSN_IE" }, { 47, "BACKGROUND_SCAN" }, { 48, "AP_IE_LIST" }, { 49, "STATS" },
 		{ 50, "ASSOCIATION_STATUS" }, { 51, "COUNTRY_CODE" }, { 54, "RADIO_INFO" }, { 57, "MCS" }, { 66, "MCS_INDEX_SET" },
-		{ 79, "STA_STATS" }, { 80, "ROAM_THRESH" }, { 85, "IE" }, { 86, "SCAN_REQ_MULTIPLE" }, { 87, "BTCOEX_MODE" },
+		{ 79, "STA_STATS" }, { 80, "ROAM_THRESH" }, { 83, "PMK_CACHE" }, { 85, "IE" }, { 86, "SCAN_REQ_MULTIPLE" }, { 87, "BTCOEX_MODE" },
 		{ 90, "SCANCACHE_CLEAR" }, { 94, "VIRTUAL_IF_CREATE" }, { 95, "VIRTUAL_IF_DELETE" }, { 103, "CURRENT_NETWORK" },
 		{ 106, "RSSI_BOUNDS" }, { 107, "ROAM" }, { 207, "CHANNELS_INFO" }, { 254, "HW_SUPPORTED_CHANNELS" },
 	};
@@ -146,7 +146,28 @@ _Static_assert(offsetof(struct apple80211_assoc27, ssid) == 0x14 &&
     offsetof(struct apple80211_assoc27, key) == 0x4c, "iPadOS 27 association offsets");
 
 #define CIPHER_PMK              6
+#define CIPHER_PMKSA            7
+#define CIPHER_MSK              9
 #define CIPHER_PASSPHRASE       10
+
+#define AUTH_UPPER_WPA          0x1u
+#define AUTH_UPPER_WPA2         0x4u
+#define AUTH_UPPER_WPA2_PSK     0x8u
+#define AUTH_UPPER_SHA256_8021X 0x80u
+#define AUTH_UPPER_ENTERPRISE   (AUTH_UPPER_WPA | AUTH_UPPER_WPA2 | AUTH_UPPER_SHA256_8021X | 0x800u | 0x4000u | 0x8000u)
+
+/* CIPHER_KEY (3): 148 bytes from eapolclient; the master session key of EAP, or nothing to forget it */
+struct apple80211_key {
+	uint32_t version, length, cipher;
+	uint16_t flags, index;
+	uint8_t key[64];
+	uint32_t rsc_length;
+	uint8_t rsc[8];
+	uint8_t bssid[6];
+};
+
+_Static_assert(offsetof(struct apple80211_key, key) == 16 && offsetof(struct apple80211_key, bssid) == 92,
+    "the key as eap8021x-365 builds it");
 
 /* IO80211 in 24B119 reads the completed result at 0x214 when the word at 0x218 is set.
  * Per-BSS history is reserved here because the station exposes only the final outcome. */
@@ -494,7 +515,8 @@ get(struct apple80211req *request)
 		struct {
 			uint32_t version, lower, upper, extended;
 		} answer = { .version = 1, .lower = 1,
-			     .upper = state->security == HAKIOS_STA_WPA2_PSK ? 8 : 0 };
+			     .upper = state->security == HAKIOS_STA_WPA2_PSK ? AUTH_UPPER_WPA2_PSK :
+			     state->security == HAKIOS_STA_WPA2_8021X ? (state->akm == 5 ? AUTH_UPPER_SHA256_8021X : AUTH_UPPER_WPA2) : 0 };
 
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
 		break;
@@ -606,7 +628,11 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	what->ssid_length = (uint8_t)ssid_length;
 	memcpy(what->ssid, ssid, ssid_length);
 	memcpy(what->bssid, bssid, sizeof(what->bssid));
-	if (key_length == 0) {
+	if (key_length == 0 && (auth_upper & AUTH_UPPER_ENTERPRISE) != 0) {
+		what->security = HAKIOS_STA_WPA2_8021X;
+		hakios_wifi_tell("apple80211: 802.1X join asked (authentication %#x/%#x): EAP is eapolclient's, the PMK comes later\n",
+		    auth_lower, auth_upper);
+	} else if (key_length == 0) {
 		what->security = HAKIOS_STA_OPEN;
 	} else if (key_cipher == CIPHER_PASSPHRASE && key_length >= 8 && key_length <= 63) {
 		what->security = HAKIOS_STA_WPA2_PSK;
@@ -636,11 +662,48 @@ out:
 }
 
 static int
+set_key(const struct apple80211req *request, char *said, size_t said_size)
+{
+	struct apple80211_key asked;
+	uint8_t pmk[32];
+	char who[32] = "?";
+	int error;
+
+	if (request->req_len < sizeof(asked)) {
+		return EINVAL;
+	}
+	if ((error = copyin(request->req_data, &asked, sizeof(asked))) != 0) {
+		return error;
+	}
+	bool for_bss = asked.bssid[0] | asked.bssid[1] | asked.bssid[2] | asked.bssid[3] | asked.bssid[4] | asked.bssid[5];
+	snprintf(said, said_size, " (a key: kind %u, %u bytes, %s access point)", asked.cipher, asked.length,
+	    for_bss ? "a given" : "any");
+	if (asked.cipher != CIPHER_PMK && asked.cipher != CIPHER_PMKSA && asked.cipher != CIPHER_MSK) {
+		error = EOPNOTSUPP;
+	} else if (asked.length == 0) {
+		error = 0;
+	} else if (asked.length != 32 && asked.length != 64) {
+		error = EINVAL;
+	} else {
+		memcpy(pmk, asked.key, sizeof(pmk));
+		error = hakios_sta_ask_pmk(pmk);
+		memset_s(pmk, sizeof(pmk), 0, sizeof(pmk));
+		proc_selfname(who, sizeof(who));
+		hakios_wifi_tell("apple80211: 802.1X master key from %s (kind %u, %u bytes): PMK handed to the station (%d)\n",
+		    who, asked.cipher, asked.length, error);
+	}
+	memset_s(&asked, sizeof(asked), 0, sizeof(asked));
+	return error;
+}
+
+static int
 set(const struct apple80211req *request, char *said, size_t said_size)
 {
 	switch (request->req_type) {
 	case 20:
 		return set_join(request, said, said_size);
+	case 3:
+		return set_key(request, said, said_size);
 	case 22:
 		return hakios_sta_ask_leave();
 	case 19: {

@@ -51,6 +51,18 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 	return 0;
 }
 
+static uint8_t asked_pmk[32];
+static unsigned pmks;
+static int pmk_answer;
+
+int
+hakios_sta_ask_pmk(const uint8_t pmk[32])
+{
+	memcpy(asked_pmk, pmk, sizeof(asked_pmk));
+	pmks++;
+	return pmk_answer;
+}
+
 int
 hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 {
@@ -540,6 +552,78 @@ port_events(void)
 	CHECK(printed_has("802.1X port stays closed"), "said: %s", printed);
 }
 
+/* an 802.1X network: joined without a key, the MSK eapolclient derives handed on as the PMK, its bytes never in the log */
+static void
+enterprise(void)
+{
+	struct apple80211_assoc assoc;
+	struct apple80211_key key;
+	struct apple80211req answered;
+	uint8_t raw[148];
+	uint32_t auth[4];
+
+	memset(&assoc, 0, sizeof(assoc));
+	assoc.ssid_length = 4;
+	memcpy(assoc.ssid, "corp", 4);
+	assoc.auth_lower = 1;
+	assoc.auth_upper = AUTH_UPPER_WPA2;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_WPA2_8021X,
+	    "WPA2-Enterprise: %d", asked_join.security);
+	CHECK(printed_has("802.1X join asked (authentication 0x1/0x4)"), "said: %s", printed);
+	assoc.auth_upper = AUTH_UPPER_SHA256_8021X;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_WPA2_8021X, "SHA256 802.1X");
+	assoc.auth_upper = 0;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_OPEN, "open stays open");
+
+	union {
+		struct apple80211_assoc27 prefix;
+		uint8_t bytes[APPLE80211_ASSOC27_SIZE];
+	} ios27 = { .prefix = { .auth_lower = 1, .auth_upper = 0x800, .ssid_length = 4, .ssid = "corp" } };
+	CHECK(request(true, 20, &ios27, sizeof(ios27), NULL) == 0 && asked_join.security == HAKIOS_STA_WPA2_8021X,
+	    "iPadOS 27 WPA3-Enterprise layout");
+
+	memset(raw, 0, sizeof(raw));
+	memset(&key, 0, sizeof(key));
+	key.version = 1;
+	key.cipher = CIPHER_MSK;
+	key.length = 64;
+	for (unsigned i = 0; i < 64; i++) {
+		key.key[i] = (uint8_t)(0xc0 + i);
+	}
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(raw), NULL) == 0 && pmks == 1, "the MSK taken: %u", pmks);
+	CHECK(asked_pmk[0] == 0xc0 && asked_pmk[31] == 0xdf, "the PMK is the MSK's first 32 bytes");
+	CHECK(printed_has("master key from") && printed_has("kind 9, 64 bytes") && !printed_has("c0c1"), "said: %s", printed);
+
+	key.cipher = CIPHER_PMKSA;
+	memcpy(key.bssid, "\x02\x04\x06\x08\x0a\x0c", 6);
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(raw), NULL) == 0 && pmks == 2, "for a given access point");
+	key.length = 0;
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(raw), NULL) == 0 && pmks == 2, "nothing: forgotten, the station not asked");
+	key.length = 31;
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(raw), NULL) == EINVAL && pmks == 2, "31 bytes");
+	key.length = 13;
+	key.cipher = 2;
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(raw), NULL) == EOPNOTSUPP && pmks == 2, "WEP is not built");
+	key.cipher = CIPHER_MSK;
+	key.length = 64;
+	memcpy(raw, &key, sizeof(key));
+	CHECK(request(true, 3, raw, sizeof(key) - 1, NULL) == EINVAL && pmks == 2, "a key cut short");
+	pmk_answer = ENETDOWN;
+	CHECK(request(true, 3, raw, sizeof(raw), &answered) == ENETDOWN && pmks == 3, "the station's refusal passed on");
+
+	state.phase = HAKIOS_STA_JOINED;
+	state.security = HAKIOS_STA_WPA2_8021X;
+	state.akm = 1;
+	CHECK(request(false, 2, auth, sizeof(auth), NULL) == 0 && auth[2] == AUTH_UPPER_WPA2, "WPA2-Enterprise: %#x", auth[2]);
+	state.akm = 5;
+	CHECK(request(false, 2, auth, sizeof(auth), NULL) == 0 && auth[2] == AUTH_UPPER_SHA256_8021X, "SHA256: %#x", auth[2]);
+}
+
 static void
 no_station(void)
 {
@@ -559,7 +643,7 @@ main(int argc, char **argv)
 		{ "short_buffer", short_buffer }, { "join", join }, { "scan_request", scan_request }, { "channels_by_number", channels_by_number },
 		{ "ipados27_scan_buffers", ipados27_scan_buffers }, { "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "no_station", no_station }, { "channels_marked", channels_marked },
-		{ "port_events", port_events },
+		{ "port_events", port_events }, { "enterprise", enterprise },
 	};
 
 	if (argc < 2) {
