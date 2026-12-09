@@ -5321,7 +5321,53 @@ HM_REFUSES_OUT_LOUD
 	[self hakiosShadow:surface];
 }
 
-static uint8_t hm_clamp8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + 0.5f); }
+static inline uint8_t hm_fixed8(int32_t v) { v >>= 16; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+static void
+hm_ycbcr_row(uint8_t *restrict out, const uint8_t *restrict yl, const uint8_t *restrict cl, size_t pairs, int32_t yo, int32_t ym, int32_t rv,
+	     int32_t gv, int32_t gu, int32_t bu)
+{
+	for (size_t p = 0; p < pairs; p++) {
+		const int32_t u = cl[2 * p] - 128, v = cl[2 * p + 1] - 128;
+		const int32_t dr = rv * v, dg = -gv * v - gu * u, db = bu * u;
+		const int32_t y0 = (yl[2 * p] - yo) * ym + 32768, y1 = (yl[2 * p + 1] - yo) * ym + 32768;
+
+		out[8 * p] = hm_fixed8(y0 + dr);
+		out[8 * p + 1] = hm_fixed8(y0 + dg);
+		out[8 * p + 2] = hm_fixed8(y0 + db);
+		out[8 * p + 3] = 255;
+		out[8 * p + 4] = hm_fixed8(y1 + dr);
+		out[8 * p + 5] = hm_fixed8(y1 + dg);
+		out[8 * p + 6] = hm_fixed8(y1 + db);
+		out[8 * p + 7] = 255;
+	}
+}
+
+static void
+hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	static double since, total, most;
+	static unsigned count, inPlaceCount;
+	const double now = hm_now();
+
+	pthread_mutex_lock(&lock);
+	if (since == 0) {
+		since = now;
+	}
+	count++;
+	inPlaceCount += inPlace;
+	total += seconds;
+	most = MAX(most, seconds);
+	if (now - since >= 5.0) {
+		hm_print("YCbCr: %u surfaces turned into RGBA8 in %.1f s (the last %zux%zu), %.2f ms each on the CPU, %.2f at most; %u into the "
+			 "texture's own rows\n", count, now - since, w, h, total * 1e3 / count, most * 1e3, inPlaceCount);
+		since = now;
+		total = most = 0;
+		count = inPlaceCount = 0;
+	}
+	pthread_mutex_unlock(&lock);
+}
 
 - (void)hakiosConvertYCbCr
 {
@@ -5330,39 +5376,60 @@ static uint8_t hm_clamp8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_
 	const size_t lumaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 0), chromaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 1);
 	const size_t cw = IOSurfaceGetWidthOfPlane(_iosurface, 1), ch = IOSurfaceGetHeightOfPlane(_iosurface, 1);
 	const float kr = _ycbcr == 2 ? 0.2126f : 0.299f, kb = _ycbcr == 2 ? 0.0722f : 0.114f, kg = 1.0f - kr - kb;
-	const float ys = _ycbcrFull ? 1.0f : 255.0f / 219.0f, yo = _ycbcrFull ? 0.0f : 16.0f, cs = _ycbcrFull ? 1.0f : 255.0f / 224.0f;
-	uint8_t *rows = malloc(w * h * 4);
+	const float ys = _ycbcrFull ? 1.0f : 255.0f / 219.0f, cs = _ycbcrFull ? 1.0f : 255.0f / 224.0f;
+	const int32_t yo = _ycbcrFull ? 0 : 16, ym = (int32_t)(ys * 65536.0f + 0.5f);
+	const int32_t rv = (int32_t)(2.0f * (1.0f - kr) * cs * 65536.0f + 0.5f), bu = (int32_t)(2.0f * (1.0f - kb) * cs * 65536.0f + 0.5f);
+	const int32_t gv = (int32_t)(2.0f * kr * (1.0f - kr) / kg * cs * 65536.0f + 0.5f);
+	const int32_t gu = (int32_t)(2.0f * kb * (1.0f - kb) / kg * cs * 65536.0f + 0.5f);
+	const size_t paired = MIN(w / 2, cw);
+	const double began = hm_now();
+	uint64_t pitch = 0;
+	uint8_t *rows, *scratch = NULL;
 
-	if (rows == NULL || luma == NULL || chroma == NULL || cw == 0 || ch == 0) {
-		free(rows);
+	if (luma == NULL || chroma == NULL || cw == 0 || ch == 0) {
 		return;
+	}
+	rows = hakios_metal_texture_rows(_texture, &pitch);
+	if (rows == NULL || pitch < w * 4) {
+		pitch = w * 4;
+		rows = scratch = malloc(w * h * 4);
+		if (rows == NULL) {
+			return;
+		}
 	}
 	for (size_t j = 0; j < h; j++) {
 		const uint8_t *yl = luma + j * lumaRow, *cl = chroma + MIN(j / 2, ch - 1) * chromaRow;
-		uint8_t *out = rows + j * w * 4;
+		uint8_t *out = rows + j * pitch;
 
-		for (size_t i = 0; i < w; i++) {
-			const size_t c = MIN(i / 2, cw - 1) * 2;
+		if (_ycbcrFormat == (MTLPixelFormat)540) {
+			for (size_t i = 0; i < w; i++) {
+				const size_t c = MIN(i / 2, cw - 1) * 2;
 
-			if (_ycbcrFormat == (MTLPixelFormat)540) {
 				out[4 * i] = cl[c + 1];
 				out[4 * i + 1] = yl[i];
 				out[4 * i + 2] = cl[c];
 				out[4 * i + 3] = 255;
-				continue;
 			}
-			const float y = (yl[i] - yo) * ys, cb = (cl[c] - 128.0f) * cs, cr = (cl[c + 1] - 128.0f) * cs;
-			const float r = y + 2.0f * (1.0f - kr) * cr, b = y + 2.0f * (1.0f - kb) * cb;
-			const float g = (y - kr * r - kb * b) / kg;
+			continue;
+		}
+		hm_ycbcr_row(out, yl, cl, paired, yo, ym, rv, gv, gu, bu);
+		for (size_t i = 2 * paired; i < w; i++) {
+			const size_t c = MIN(i / 2, cw - 1) * 2;
+			const int32_t u = cl[c] - 128, v = cl[c + 1] - 128, y = (yl[i] - yo) * ym + 32768;
 
-			out[4 * i] = hm_clamp8(r);
-			out[4 * i + 1] = hm_clamp8(g);
-			out[4 * i + 2] = hm_clamp8(b);
+			out[4 * i] = hm_fixed8(y + rv * v);
+			out[4 * i + 1] = hm_fixed8(y - gv * v - gu * u);
+			out[4 * i + 2] = hm_fixed8(y + bu * u);
 			out[4 * i + 3] = 255;
 		}
 	}
-	(void)hakios_metal_texture_replace(_texture, 0, 0, (unsigned)w, (unsigned)h, rows, (uint64_t)w * 4);
-	free(rows);
+	if (scratch != NULL) {
+		(void)hakios_metal_texture_replace(_texture, 0, 0, (unsigned)w, (unsigned)h, scratch, (uint64_t)w * 4);
+		free(scratch);
+	} else {
+		hakios_metal_texture_rows_written(_texture);
+	}
+	hm_ycbcr_note(w, h, scratch == NULL, hm_now() - began);
 }
 
 - (void)hakiosRefreshShadow

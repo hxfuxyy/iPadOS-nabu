@@ -836,6 +836,10 @@ int hakios_metal_format_block(unsigned pixelFormat, unsigned* blockW, unsigned* 
     return 1;
 }
 
+void* hakios_metal_texture_rows(hakios_metal_texture* t, uint64_t* bytesPerRow) { return t->texture->rows(bytesPerRow); }
+
+void hakios_metal_texture_rows_written(hakios_metal_texture* t) { t->texture->rowsWritten(); }
+
 int hakios_metal_texture_replace(hakios_metal_texture* t, unsigned x, unsigned y, unsigned w, unsigned h, const void* bytes, uint64_t bytesPerRow) {
     return hakios_metal_texture_replace_level(t, 0, x, y, w, h, bytes, bytesPerRow);
 }

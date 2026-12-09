@@ -626,6 +626,17 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
     return true;
 }
 
+void* Texture::rows(uint64_t* bytesPerRow) const {
+    if (staging_ != nullptr) return staging_->rows(bytesPerRow);
+    if (ubwc_ || info_->pvrtcBpp != 0 || desc_.samples != 1 || info_->depth || info_->twoPlane || info_->blockW != 1 || info_->blockH != 1 ||
+        contents() == nullptr) {
+        return nullptr;
+    }
+    const TextureLevel L = level(0);
+    *bytesPerRow = L.pitch;
+    return static_cast<uint8_t*>(contents()) + L.offset;
+}
+
 bool Texture::read(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, void* bytes, uint64_t bytesPerRow, std::string* why) const {
     if (staging_ != nullptr) return staging_->read(level, x, y, w, h, bytes, bytesPerRow, why);
     if (ubwc_) return refuse(why, "a compressed render target: its pixels are the GPU's alone, in a layout this processor does not read");
