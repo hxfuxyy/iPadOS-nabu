@@ -41,7 +41,7 @@ struct hakios_sta_scan {
 	uint16_t dwell_ms;
 };
 
-enum { HAKIOS_STA_OPEN, HAKIOS_STA_WPA2_PSK };
+enum { HAKIOS_STA_OPEN, HAKIOS_STA_WPA2_PSK, HAKIOS_STA_WPA2_8021X };
 
 struct hakios_sta_join {
 	uint8_t ssid[32], ssid_length;
@@ -57,6 +57,7 @@ struct hakios_sta_state {
 	enum hakios_sta_phase phase;
 	struct hakios_sta_bss bss;
 	int security;
+	uint8_t akm;
 	int last_error;
 };
 
@@ -81,6 +82,8 @@ struct hakios_sta_ops {
 	int (*leave)(void);
 	void (*state)(struct hakios_sta_state *state);
 	unsigned (*channels)(struct hakios_sta_channel *channels, unsigned most);
+	/* 802.1X: the PMK of the network joined, once EAP is over; returns when the port is open or it is known why not */
+	int (*pmk)(const uint8_t pmk[32]);
 	uint8_t address[6];
 };
 
@@ -90,7 +93,7 @@ enum hakios_sta_event {
 	HAKIOS_STA_SCAN_DONE,
 	HAKIOS_STA_JOIN_DONE,
 	HAKIOS_STA_LINK,
-
+	HAKIOS_STA_PORT,
 };
 
 #ifdef KERNEL
@@ -106,6 +109,7 @@ int      hakios_sta_ask_join(const struct hakios_sta_join *what);
 /* ... and joined again whenever the radio is turned on, until some other network is asked for */
 int      hakios_sta_ask_join_standing(const struct hakios_sta_join *what);
 int      hakios_sta_ask_leave(void);
+int      hakios_sta_ask_pmk(const uint8_t pmk[32]);
 bool     hakios_sta_busy(void);
 bool     hakios_sta_powered(void);
 /* the `index`th access point the last scan heard: true, or false when there are not that many */

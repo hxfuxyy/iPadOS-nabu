@@ -186,7 +186,7 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
 
 /* Apple80211's events (APPLE80211_M_...) */
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10 };
+       EVENT_SCAN_DONE = 10, EVENT_RSN_HANDSHAKE_DONE = 20 };
 
 static const char interface_name[16] = "en0";
 
@@ -719,7 +719,7 @@ post(uint32_t code, const void *data, uint32_t length)
 	}
 	int error = kev_post_msg(&message);
 
-	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED) {
+	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_RSN_HANDSHAKE_DONE) {
 		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
 	}
 }
@@ -733,8 +733,8 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 	if (said < 2000) {
 		said++;
 		hakios_wifi_tell("apple80211: the station says: %s, %d\n", event == HAKIOS_STA_POWER ? "power" :
-		    event == HAKIOS_STA_SCAN_DONE ? "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" : "the link",
-		    status);
+		    event == HAKIOS_STA_SCAN_DONE ? "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" :
+		    event == HAKIOS_STA_PORT ? "the 802.1X port" : "the link", status);
 	}
 	switch (event) {
 	case HAKIOS_STA_POWER:
@@ -775,6 +775,12 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
 		break;
 	}
+	case HAKIOS_STA_PORT:
+		hakios_wifi_tell("apple80211: 802.1X port %s (%d)\n", status == 0 ? "authorized" : "stays closed", status);
+		if (status == 0) {
+			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
+		}
+		break;
 	}
 }
 
