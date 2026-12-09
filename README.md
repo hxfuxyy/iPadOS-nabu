@@ -56,19 +56,19 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working |
 |---|:-:|:-:|:-:|
 | **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
-| **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | — |
+| **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep (Deep Sleep Tier-1/Tier-2) | Deep S3 Suspend | — |
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
-| **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, BT Audio (A2DP) | Venus HW Encode | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
-| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
-| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
+| **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, Venus HW Encode (H.264), BT Audio (A2DP), USB-C Audio DAC (UAC1/UAC2) | — | Dolby Atmos / Spatial Audio |
+| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Flashlight (Control Center) | Rear LED Flash for Photos | — |
+| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, WPA3-SAE, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP), USB Host / OTG Mass Storage | WPA2/WPA3-Enterprise (802.1X) | Hotspot / AirDrop / AWDL |
 | **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
-| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
+| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | Files Rename, Location Services, 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
-<sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
+<sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, USB-C DisplayPort, and 4K / Slow-Mo / ProRAW camera modes — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (69 features: 51 ✅ · 5 ⚠️ · 13 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (72 features: 55 ✅ · 7 ⚠️ · 10 ❌)</summary>
 
 <br>
 
@@ -93,7 +93,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Thermal management | ✅ | TSENS monitoring & 75/68/86°C throttling |
 | Battery telemetry (`PM8150B`) | ✅ | Percentage, voltage, current, status |
 | USB-C QC/DCP/CDP fast charging + JEITA | ✅ | Automatic fast charge with thermal limits |
-| Low-power screen-off sleep | ✅ | 2 Hz VSync, 300 MHz standby OPP, KTZ8866/NT36523 sleep (-43..-70 mA), 95 ms wake |
+| Low-power screen-off sleep (Deep Sleep Tier-1 / Tier-2) | ✅ | Silver-core sleep, 2 Hz VSync, 300 MHz standby OPP, KTZ8866/NT36523 sleep (-43..-70 mA), 95 ms wake |
 | Deep S3 suspend-to-RAM | ⚠️ | Uses more overnight battery than Android |
 
 #### 3. Display & GPU
@@ -126,9 +126,9 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Built-in top & main microphones | ✅ | Voice recording & system input |
 | Media playback & volume control | ✅ | System & in-app playback |
 | Venus 4xx HW video decode (H.264 / HEVC) | ✅ | VideoToolbox `venus=2`, stay-booted PAS; H.264 streaming decode live-verified |
-| Venus 4xx HW video encode | ⚠️ | Work in progress |
+| Venus 4xx HW video encode (H.264) | ✅ | H.264 HFI encoder session & VideoToolbox adapter |
 | Bluetooth A2DP Audio | ✅ | Live-verified Bluetooth headphones via `BTAudioHALPlugin` (`BTAvrcp` / `BTLEServer`) |
-| USB-C audio DAC / headphones | ❌ | Needs USB Host / OTG stack |
+| USB-C audio DAC / headphones (UAC1 / UAC2) | ✅ | UAC1/UAC2 parser, PCM converter, hot-swap output |
 | Dolby Atmos / Spatial Audio | ❌ | Unsupported |
 
 #### 6. Cameras
@@ -137,8 +137,8 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Rear camera (`OV13B10`, 13 MP) | ✅ | 30 fps preview, tap-to-focus, photos |
 | Front camera (`OV8856`, 8 MP) | ✅ | 1× preview, photos |
 | 1080p H.264 video recording (rear & front) | ✅ | Full HD capture on both cameras |
-| Rear LED Flash / Torch | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
-| 4K / Slow-Mo / ProRAW | ❌ | Unsupported |
+| Flashlight (Control Center) | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
+| Rear LED flash for photos | ⚠️ | Work in progress |
 
 #### 7. Networking & Connectivity
 | Feature | Status | Notes |
@@ -148,8 +148,9 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Wi-Fi 5 GHz DFS channels & CSA | ✅ | Channels 52–64 & 100–144 with CSA |
 | USB Ethernet (`usbnet`) | ✅ | PC internet sharing over USB |
 | Bluetooth (`WCN3990`, discovery / pairing / A2DP) | ✅ | Discovery, pairing & A2DP audio live-verified; virtual BT HID bridge wired |
-| USB Host / OTG (drives, hubs, peripherals) | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
-| Wi-Fi WPA3 / 802.1X Enterprise | ❌ | Unsupported |
+| USB Host / OTG mass storage (hot-plug automount) | ✅ | BOT/SCSI drives, MBR/GPT slices, Type-C hot-plug & Files.app automount |
+| Wi-Fi WPA3-SAE | ✅ | SAE P-256 Commit/Confirm, BIP-CMAC-128 |
+| Wi-Fi WPA2 / WPA3-Enterprise (802.1X) | ⚠️ | Implemented, awaiting live test; no PMF-required WPA3-Enterprise, Suite-B, or 802.11r |
 | Personal Hotspot / AirDrop / AWDL | ❌ | Unsupported |
 
 #### 8. Sensors
@@ -164,14 +165,16 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 #### 9. iPadOS System, Apps & Services
 | Feature | Status | Notes |
 |---|:-:|---|
-| SpringBoard, Dock, Control Center, Spotlight | ✅ | Full iPadOS 18.6.2 shell |
+| SpringBoard, Dock, Control Center, Spotlight | ✅ | Full iPadOS 18.6.2 shell, widgets (including Stocks) |
 | Multitasking (Split View, Slide Over, App Switcher) | ✅ | Native window multitasking |
 | Safari (WebGL / Metal, local Downloads) | ✅ | Hardware-accelerated, saves to Files |
 | Files.app | ✅ | Local storage, folders, file picker, Save to Files |
+| Files.app rename | ⚠️ | Work in progress |
 | Photos.app | ✅ | Viewing, camera roll, screenshots |
 | Stock apps | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, Reminders |
 | Sileo + Procursus + ElleKit tweaks | ✅ | Preinstalled package manager & tweaks |
 | TrollStore IPA installation + file picker | ✅ | Preinstalled permanent IPA sideloading |
+| Location Services | ⚠️ | `locationd` fixed; requires a new system image |
 | 3rd-party `.ipa` apps & games (via TrollStore) | ⚠️ | Most UIKit/Metal apps work; FairPlay DRM / App Store receipts / niche Metal features may fail |
 | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff | ❌ | Requires Apple SEP / FairPlay |
 | APNs Push Notifications | ❌ | Requires Apple SEP / FairPlay |
