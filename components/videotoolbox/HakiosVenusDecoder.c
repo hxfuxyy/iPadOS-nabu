@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -16,6 +18,33 @@
 #define VENUS_MAX_PENDING_FRAMES 64u
 
 static const uint8_t start_code[] = { 0, 0, 0, 1 };
+
+__attribute__((format(printf, 1, 2)))
+static void
+venus_vt_say(const char *format, ...)
+{
+	char line[256];
+	int n = snprintf(line, sizeof(line), "venus-vt[%s %d]: ", getprogname(), getpid());
+	if (n < 0 || n >= (int)sizeof(line)) {
+		return;
+	}
+	va_list args;
+	va_start(args, format);
+	int m = vsnprintf(line + n, sizeof(line) - (size_t)n, format, args);
+	va_end(args);
+	if (m <= 0) {
+		return;
+	}
+	size_t length = (size_t)n + (size_t)m;
+	if (length >= sizeof(line)) {
+		length = sizeof(line) - 1;
+	}
+	int fd = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+	(void)write(fd >= 0 ? fd : STDERR_FILENO, line, length);
+	if (fd >= 0) {
+		close(fd);
+	}
+}
 
 static int
 venus_ioctl(int fd, unsigned long req, void *arg)
@@ -317,6 +346,7 @@ struct HakiosVenusDecoder {
 	uint32_t pool_height;
 	struct HakiosVenusPendingFrame pending[VENUS_MAX_PENDING_FRAMES];
 	size_t pending_count;
+	uint32_t submitted, decoded, emit_errors, reported_errors;
 };
 
 struct HakiosCMBaseClass {
@@ -507,6 +537,9 @@ venus_vt_close_session(struct HakiosVenusDecoder *dec)
 		return;
 	}
 	if (dec->fd >= 0) {
+		venus_vt_say("%ux%u: session closed after %u frames in, %u out, %u errors\n", dec->width, dec->height,
+		    dec->submitted, dec->decoded, dec->emit_errors);
+		dec->submitted = dec->decoded = dec->emit_errors = dec->reported_errors = 0;
 		(void)venus_ioctl(dec->fd, VENUS_IOC_DESTROY_SESSION, NULL);
 		close(dec->fd);
 		dec->fd = -1;
@@ -556,6 +589,7 @@ venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms,
 				}
 				return noErr;
 			}
+			venus_vt_say("dequeue failed (errno %d)\n", errno);
 			venus_vt_close_session(dec);
 			venus_vt_pending_drain(dec, kVTVideoDecoderMalfunctionErr, 0);
 			return kVTVideoDecoderMalfunctionErr;
@@ -608,6 +642,15 @@ venus_vt_dequeue_one(struct HakiosVenusDecoder *dec, uint32_t timeout_ms,
 	CVPixelBufferRef image = NULL;
 	OSStatus status = copy_nv12_to_pixel_buffer(pool, dec->out_buf, dq.output_bytes,
 	    out_w, out_h, dq.stride, dq.scanlines, dq.crop_x, dq.crop_y, &image);
+	if (status == noErr) {
+		if (dec->decoded++ == 0) {
+			venus_vt_say("first frame out: %ux%u stride %u scanlines %u crop %u,%u %ux%u, %u bytes\n",
+			    dq.width, dq.height, dq.stride, dq.scanlines, dq.crop_x, dq.crop_y, out_w, out_h, dq.output_bytes);
+		}
+	} else if (dec->emit_errors++ < 4) {
+		venus_vt_say("frame %ux%u stride %u not copied to a pixel buffer (%d)\n", out_w, out_h, dq.stride,
+		    (int)status);
+	}
 	if (dec->session && vt_decoder_session_emit_decoded_frame) {
 		vt_decoder_session_emit_decoded_frame(dec->session, pf.frame_ref, status, 0,
 		    status == noErr ? image : NULL);
@@ -744,11 +787,13 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 		pthread_mutex_unlock(&dec->lock);
 		return kVTVideoDecoderUnsupportedDataFormatErr;
 	}
+	CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format);
 	if (!venus_vt_format_is_supported(format, codec)) {
+		venus_vt_say("%s %dx%d: format not supported\n", codec == VENUS_CODEC_H264 ? "H.264" : "HEVC",
+		    dims.width, dims.height);
 		pthread_mutex_unlock(&dec->lock);
 		return kVTVideoDecoderUnsupportedDataFormatErr;
 	}
-	CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(format);
 	if (dims.width <= 0 || dims.height <= 0) {
 		pthread_mutex_unlock(&dec->lock);
 		return kVTParameterErr;
@@ -756,6 +801,7 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 
 	int fd = open(HAKIOS_VENUS_DEVICE, O_RDWR | O_CLOEXEC);
 	if (fd < 0) {
+		venus_vt_say("opening %s failed (errno %d)\n", HAKIOS_VENUS_DEVICE, errno);
 		pthread_mutex_unlock(&dec->lock);
 		return kVTVideoDecoderNotAvailableNowErr;
 	}
@@ -766,6 +812,8 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 	params.height = (uint32_t)dims.height;
 	if (venus_ioctl(fd, VENUS_IOC_CREATE_SESSION, &params) < 0) {
 		int err = errno;
+		venus_vt_say("%s %dx%d: session not created (errno %d)\n",
+		    codec == VENUS_CODEC_H264 ? "H.264" : "HEVC", dims.width, dims.height, err);
 		close(fd);
 		pthread_mutex_unlock(&dec->lock);
 		return err == EBUSY ? kVTVideoDecoderNotAvailableNowErr : kVTVideoDecoderMalfunctionErr;
@@ -795,6 +843,8 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 	dec->out_cap = out_cap;
 	dec->format = (CMVideoFormatDescriptionRef)CFRetain(format);
 	venus_vt_set_session_pixel_buffer_attrs(session, dec->width, dec->height);
+	venus_vt_say("%s %ux%u: session started\n", codec == VENUS_CODEC_H264 ? "H.264" : "HEVC",
+	    dec->width, dec->height);
 	pthread_mutex_unlock(&dec->lock);
 	return noErr;
 }
@@ -861,6 +911,9 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 	}
 	if (status != noErr || !written) {
 		OSStatus err = status != noErr ? status : kVTVideoDecoderBadDataErr;
+		if (dec->reported_errors++ < 4) {
+			venus_vt_say("sample not converted to Annex B (%d, %zu bytes)\n", (int)status, written);
+		}
 		if (dec->session && vt_decoder_session_emit_decoded_frame && frameRef) {
 			vt_decoder_session_emit_decoded_frame(dec->session, frameRef, err, 0, NULL);
 			pthread_mutex_unlock(&dec->lock);
@@ -890,7 +943,36 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 		if (venus_ioctl(dec->fd, VENUS_IOC_DECODE, &req) == 0) {
 			dec->sent_config = true;
 			submitted = true;
+			if (dec->submitted++ == 0) {
+				char nals[96];
+				size_t used = 0;
+				unsigned profile = 0, level = 0;
+				nals[0] = 0;
+				for (size_t i = 0; i + 4 < written && used + 8 < sizeof(nals); i++) {
+					if (dec->in_buf[i] || dec->in_buf[i + 1] || dec->in_buf[i + 2] != 1) {
+						continue;
+					}
+					unsigned type = dec->codec == VENUS_CODEC_HEVC ? (dec->in_buf[i + 3] >> 1) & 0x3f :
+					    dec->in_buf[i + 3] & 0x1f;
+					if (dec->codec != VENUS_CODEC_HEVC && type == 7 && i + 6 < written && !profile) {
+						profile = dec->in_buf[i + 4];
+						level = dec->in_buf[i + 6];
+					}
+					int n = snprintf(nals + used, sizeof(nals) - used, "%s%u", used ? "," : "", type);
+					if (n < 0) {
+						break;
+					}
+					used += (size_t)n;
+					i += 3;
+				}
+				venus_vt_say("first frame in: %zu bytes, %s, NAL types %s, profile %u level %u, head %02x%02x%02x%02x%02x%02x%02x%02x\n",
+				    written, sync ? "sync" : "not sync", nals, profile, level, dec->in_buf[0], dec->in_buf[1],
+				    dec->in_buf[2], dec->in_buf[3], dec->in_buf[4], dec->in_buf[5], dec->in_buf[6], dec->in_buf[7]);
+			}
 			break;
+		}
+		if (errno != EAGAIN && dec->reported_errors++ < 4) {
+			venus_vt_say("decode submit failed (errno %d, %zu bytes)\n", errno, written);
 		}
 		if (errno == EMSGSIZE) {
 			submit_err = kVTVideoDecoderBadDataErr;
@@ -1107,6 +1189,7 @@ void
 HakiosVTRegisterVenusDecoder(void)
 {
 	if (access(HAKIOS_VENUS_DEVICE, R_OK | W_OK) != 0) {
+		venus_vt_say("%s not accessible (errno %d); decoder not registered\n", HAKIOS_VENUS_DEVICE, errno);
 		return;
 	}
 	void *vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_NOW | RTLD_GLOBAL);
@@ -1125,6 +1208,7 @@ HakiosVTRegisterVenusDecoder(void)
 	if (!register_decoder || !cm_derived_object_create || !cm_base_object_get_derived_storage ||
 	    !vt_video_decoder_get_class_id || !vt_video_decoder_get_cm_base_object ||
 	    !vt_decoder_session_emit_decoded_frame) {
+		venus_vt_say("VideoToolbox or CoreMedia symbols missing; decoder not registered\n");
 		return;
 	}
 	const void *keys[] = {
@@ -1143,9 +1227,12 @@ HakiosVTRegisterVenusDecoder(void)
 		return;
 	}
 	const uint32_t codecs[] = { 'avc1', 'hvc1', 'hev1' };
+	OSStatus results[sizeof(codecs) / sizeof(codecs[0])];
 	for (size_t i = 0; i < sizeof(codecs) / sizeof(codecs[0]); i++) {
-		(void)register_decoder(codecs[i], info, (void *)(uintptr_t)HakiosVenusDecoder_CreateInstance);
+		results[i] = register_decoder(codecs[i], info, (void *)(uintptr_t)HakiosVenusDecoder_CreateInstance);
 	}
+	venus_vt_say("registered for avc1 (%d), hvc1 (%d), hev1 (%d)\n", (int)results[0], (int)results[1],
+	    (int)results[2]);
 	CFRelease(info);
 }
 

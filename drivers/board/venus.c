@@ -1318,6 +1318,7 @@ struct venus_saved_input {
 };
 
 struct venus_stream_session {
+	uint32_t empty_done, fill_done, fill_bad, frames_ready;
 	bool active;
 	bool session_open;
 	bool resources_loaded;
@@ -1617,6 +1618,9 @@ venus_stream_pump(struct venus_stream_session *s)
 		}
 		switch (venus_hw_packet[1]) {
 		case VENUS_EMPTY_BUFFER_DONE:
+			if (s->empty_done++ == 0) {
+				hakios_say("venus: stream first EMPTY_BUFFER_DONE (status %#x)\n", n >= 4 ? venus_hw_packet[3] : 0);
+			}
 			if (n >= 9) {
 				unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
 				for (unsigned i = 0; i < inputs; i++) {
@@ -1630,7 +1634,14 @@ venus_stream_pump(struct venus_stream_session *s)
 		case VENUS_FILL_BUFFER_DONE: {
 			struct venus_frame_info info;
 			int r = venus_fill_done_ex(venus_hw_packet, (unsigned)n, &s->plan, s->width, s->height, &info);
+			if (s->fill_done++ == 0) {
+				hakios_say("venus: stream first FILL_BUFFER_DONE (result %d, output2 %d, flags %#x, %ux%u)\n", r,
+				    r < 0 ? -1 : (int)info.is_output2, r < 0 ? 0 : info.flags, s->width, s->height);
+			}
 			if (r < 0) {
+				if (s->fill_bad++ < 4) {
+					hakios_say("venus: stream FILL_BUFFER_DONE not usable (%d, %d words)\n", r, n);
+				}
 				if (n >= VENUS_FBD_WORDS && venus_hw_packet[VENUS_FBD_TAG] < s->plan.count) {
 					uint32_t tag = venus_hw_packet[VENUS_FBD_TAG];
 					const struct venus_decode_buffer *b = &s->plan.buffer[tag];
@@ -1662,6 +1673,9 @@ venus_stream_pump(struct venus_stream_session *s)
 					if (s->saved_idr && !s->saved_idr_decoded && s->saved_idr_pts == info.pts) {
 						venus_clear_saved_idr(s);
 					}
+					if (s->frames_ready++ == 0) {
+						hakios_say("venus: stream first decoded frame ready (pts %lld)\n", (long long)info.pts);
+					}
 					s->output_held[info.tag] = true;
 					s->ready[s->ready_tail] = info;
 					s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
@@ -1679,6 +1693,8 @@ venus_stream_pump(struct venus_stream_session *s)
 			if (n >= 5 && venus_hw_packet[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
 				struct venus_seq_change seq;
 				venus_parse_seq_changed(venus_hw_packet, (unsigned)n, &seq);
+				hakios_say("venus: stream sequence changed (mode %u, size %d %ux%u, depth %d %u)\n",
+				    venus_hw_packet[4], seq.has_size, seq.width, seq.height, seq.has_bit_depth, seq.bit_depth);
 				if (seq.has_bit_depth && seq.bit_depth != VENUS_BITDEPTH_8) {
 					s->faulted = true;
 					return -1;
@@ -1708,6 +1724,8 @@ venus_stream_pump(struct venus_stream_session *s)
 static void
 venus_stream_teardown(struct venus_stream_session *s)
 {
+	hakios_say("venus: stream teardown: %u inputs done, %u outputs filled (%u unusable), %u frames ready%s\n",
+	    s->empty_done, s->fill_done, s->fill_bad, s->frames_ready, s->faulted ? ", faulted" : "");
 	bool clean = !s->faulted;
 	if (clean && s->started) {
 		clean = venus_session_command(&venus_hw, s->session_id, venus_hw_packet,
@@ -1771,6 +1789,7 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	}
 
 	hakios_say("venus: stream create codec %u %ux%u\n", params->codec, params->width, params->height);
+	s->empty_done = s->fill_done = s->fill_bad = s->frames_ready = 0;
 	memset(s, 0, sizeof(*s));
 	venus_last_session_id = venus_next_session_id(venus_last_session_id);
 	s->session_id = venus_last_session_id;
