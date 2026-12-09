@@ -527,6 +527,26 @@ dark_sleep_policy(void)
 }
 
 static void
+dark_sleep_summary(void)
+{
+	phone("nabu");
+	fake_display_dark = true;
+	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3870, 60, 30);
+	hakios_battery_init();
+	WAIT_FOR(s("battery_soc") == 50, 1000);
+	CHECK(battery_current_ma == 60, "a dark reading: %d", battery_current_ma);
+	usleep(100 * 1000);
+	CHECK(!logged("sleep_key: battery: dark"), "nothing said while dark");
+
+	publish(VALID | PRESENT | VOLTAGE_VALID, 50, 3880, 900, 30);
+
+	fake_display_dark = false;
+	thread_wakeup(&hakios_display_wake_event);
+	WAIT_FOR(logged("sleep_key: battery: dark"), 1000);
+	CHECK(logged("readings, ma avg -60 range -60..-60, mv 3870 -> 3870, external 0"), "the dark summary: %s", log_text);
+}
+
+static void
 no_design_capacity(void)
 {
 	phone("phone-cmd");
@@ -568,7 +588,7 @@ main(int argc, char **argv)
 		{ "on_a_port_that_gives_too_little", on_a_port_that_gives_too_little },
 		{ "shown_a_little_at_a_time", shown_a_little_at_a_time }, { "the_dsp_knows_better", the_dsp_knows_better },
 		{ "address_zero", address_zero }, { "design_capacity", design_capacity }, { "no_design_capacity", no_design_capacity },
-		{ "dark_sleep_policy", dark_sleep_policy },
+		{ "dark_sleep_policy", dark_sleep_policy }, { "dark_sleep_summary", dark_sleep_summary },
 	};
 
 	if (argc < 2) {

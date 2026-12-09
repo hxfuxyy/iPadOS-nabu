@@ -254,10 +254,50 @@ battery_poll_interval_ms(void)
 }
 
 static void
+battery_dark_note(bool dark, bool fresh)
+{
+	static bool was_dark;
+	static uint64_t since;
+	static int64_t sum;
+	static uint32_t samples;
+	static int least, most, mv_first, mv_last;
+	uint64_t now = mach_absolute_time(), ns;
+
+	if (dark && !was_dark) {
+		since = now;
+		sum = 0;
+		samples = 0;
+		mv_first = mv_last = battery_voltage_mv;
+	}
+	if (dark && fresh) {
+		int ma = -battery_current_ma;
+
+		least = samples == 0 || ma < least ? ma : least;
+		most = samples == 0 || ma > most ? ma : most;
+		sum += ma;
+		samples++;
+		mv_last = battery_voltage_mv;
+	}
+	if (!dark && was_dark) {
+		absolutetime_to_nanoseconds(now - since, &ns);
+		if (samples == 0) {
+			printf("sleep_key: battery: dark %llu s, no reading\n", ns / NSEC_PER_SEC);
+		} else {
+			printf("sleep_key: battery: dark %llu s, %u readings, ma avg %lld range %d..%d, mv %d -> %d, external %d\n",
+			    ns / NSEC_PER_SEC, samples, (long long)(sum / samples), least, most, mv_first, mv_last, battery_charger_present);
+		}
+	}
+	was_dark = dark;
+}
+
+static void
 battery_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	for (unsigned tick = 0;; tick++) {
+		uint64_t updates = battery_updates;
+
 		battery_poll();
+		battery_dark_note(hakios_display_dark(), battery_updates != updates);
 		if (tick % 12 == 0) {
 			printf("battery: SOC=%d%%%s, V=%d mV, I=%d mA, T=%d C, battery=%d charger=%d charging=%d "
 			    "action=%d (%llu reads, %llu failed)\n", battery_soc_percent,
