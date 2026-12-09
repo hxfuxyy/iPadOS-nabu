@@ -245,6 +245,8 @@ test_streaming_pts_tags_and_resize(void)
 
 	const uint64_t pts = 0x0000000512345678ULL;
 	const uint32_t flags = VENUS_FLAG_END_OF_FRAME | VENUS_FLAG_SYNCFRAME;
+	assert(flags == 0x30);
+	assert(VENUS_FLAG_CODECCONFIG == 0x80);
 	const struct venus_hfi_etb etb = venus_empty_buffer_ex(7, &plan_720p.buffer[1], 4096, pts, flags, 77);
 	assert(etb.words[2] == 7);
 	assert(etb.words[3] == 5);
