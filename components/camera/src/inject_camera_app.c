@@ -28,7 +28,7 @@ typedef struct { double x, y, w, h; } rect;
 static void
 say(const char *format, ...)
 {
-	char line[300];
+	char line[600];
 	va_list ap;
 	int fd;
 
@@ -377,6 +377,14 @@ hook_rear_flash(void)
 
 #define PHOTO_WATCHED 8
 
+static const char *
+text_of(id string)
+{
+	const char *text = string != nil ? ((const char *(*)(id, SEL))objc_msgSend)(string, sel_registerName("UTF8String")) : NULL;
+
+	return text != NULL ? text : "-";
+}
+
 typedef void (*photo_event_fn)(id, SEL, id, id, id);
 static struct {
 	Class cls;
@@ -399,11 +407,19 @@ photo_event(id self, SEL sel, id output, id what, id error)
 		}
 	}
 	if (error != nil) {
-		id domain = ((id (*)(id, SEL))objc_msgSend)(error, sel_registerName("domain"));
-		const char *text = domain != nil ? ((const char *(*)(id, SEL))objc_msgSend)(domain, sel_registerName("UTF8String")) : NULL;
-		long code = ((long (*)(id, SEL))objc_msgSend)(error, sel_registerName("code"));
+		id key = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
+		    sel_registerName("stringWithUTF8String:"), "NSUnderlyingError");
+		int depth = 0;
 
-		say("hakios: Camera: -[%s %s] error %s %ld\n", object_getClassName(self), sel_getName(sel), text ? text : "?", code);
+		for (id e = error; e != nil && depth < 3; depth++) {
+			id info = ((id (*)(id, SEL))objc_msgSend)(e, sel_registerName("userInfo"));
+
+			say("hakios: Camera: -[%s %s] error%s %s %ld, %s\n", object_getClassName(self), sel_getName(sel),
+			    depth ? " (underlying)" : "", text_of(((id (*)(id, SEL))objc_msgSend)(e, sel_registerName("domain"))),
+			    ((long (*)(id, SEL))objc_msgSend)(e, sel_registerName("code")),
+			    text_of(info != nil ? ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description")) : nil));
+			e = info != nil && key != nil ? ((id (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("objectForKey:"), key) : nil;
+		}
 	} else {
 		say("hakios: Camera: -[%s %s] (%s)\n", object_getClassName(self), sel_getName(sel),
 		    what != nil ? object_getClassName(what) : "nil");

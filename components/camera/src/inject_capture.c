@@ -761,32 +761,54 @@ rear_flash_on(void)
 
 #define FLASH_WATCHED 4
 
-typedef void (*will_begin_fn)(id, SEL, void *);
-typedef void (*reference_fn)(id, SEL, void *, CMTime, long);
+enum { W_WILL_BEGIN, W_REFERENCE, W_WILL_CAPTURE, W_DID_CAPTURE, W_RESOLVED, W_NEW_REFERENCE, W_EVENTS };
+
 static struct {
 	Class cls;
 	IMP imp;
-} will_begin_was[FLASH_WATCHED], reference_was[FLASH_WATCHED];
+} watched_was[W_EVENTS][FLASH_WATCHED];
 
 static IMP
-watched_original(id self, const void *table)
+watched_original(id self, int event)
 {
-	const struct { Class cls; IMP imp; } *t = table;
-
 	for (Class c = object_getClass(self); c != Nil; c = class_getSuperclass(c)) {
 		for (int i = 0; i < FLASH_WATCHED; i++) {
-			if (t[i].cls == c) {
-				return t[i].imp;
+			if (watched_was[event][i].cls == c) {
+				return watched_was[event][i].imp;
 			}
 		}
 	}
 	return NULL;
 }
 
-static void
-will_begin_still(id self, SEL selector, void *stream)
+static long long
+settings_id(id settings)
 {
-	will_begin_fn was = (will_begin_fn)watched_original(self, will_begin_was);
+	SEL sel = sel_registerName("settingsID");
+
+	if (settings == nil || !class_respondsToSelector(object_getClass(settings), sel)) {
+		return -1;
+	}
+	return ((long long (*)(id, SEL))objc_msgSend)(settings, sel);
+}
+
+static void
+describe(id object, char *text, size_t size)
+{
+	CFStringRef d;
+
+	snprintf(text, size, "nil");
+	if (object == nil || (d = CFCopyDescription((CFTypeRef)object)) == NULL) {
+		return;
+	}
+	CFStringGetCString(d, text, (CFIndex)size, kCFStringEncodingUTF8);
+	CFRelease(d);
+}
+
+static void
+will_begin_still(id self, SEL selector, id stream)
+{
+	void (*was)(id, SEL, id) = (void (*)(id, SEL, id))watched_original(self, W_WILL_BEGIN);
 
 	say("hakios: cameracaptured: -[%s captureStreamWillBeginStillImageCapture:]\n", object_getClassName(self));
 	if (was != NULL) {
@@ -795,40 +817,88 @@ will_begin_still(id self, SEL selector, void *stream)
 }
 
 static void
-reference_frame(id self, SEL selector, void *stream, CMTime pts, long sequence)
+reference_frame(id self, SEL selector, id stream, CMTime pts, id sequence)
 {
-	reference_fn was = (reference_fn)watched_original(self, reference_was);
+	void (*was)(id, SEL, id, CMTime, id) = (void (*)(id, SEL, id, CMTime, id))watched_original(self, W_REFERENCE);
+	char text[64];
 
-	say("hakios: cameracaptured: -[%s captureStream:didCaptureReferenceFrameWithPTS: %.3f sequence %ld]\n",
-	    object_getClassName(self), CMTimeGetSeconds(pts), sequence);
+	describe(sequence, text, sizeof(text));
+	say("hakios: cameracaptured: -[%s captureStream:didCaptureReferenceFrameWithPTS: %.3f sequence %s]\n",
+	    object_getClassName(self), CMTimeGetSeconds(pts), text);
 	if (was != NULL) {
 		was(self, selector, stream, pts, sequence);
 	}
 }
 
-static unsigned
-watch_one(const char *selector, unsigned arguments, IMP with, void *table)
+static void
+will_capture_photo(id self, SEL selector, id coordinator, id settings, int error)
 {
-	struct { Class cls; IMP imp; } *t = table;
+	void (*was)(id, SEL, id, id, int) = (void (*)(id, SEL, id, id, int))watched_original(self, W_WILL_CAPTURE);
+
+	say("hakios: cameracaptured: -[%s stillImageCoordinator:willCapturePhotoForSettings: %lld error: %d]\n",
+	    object_getClassName(self), settings_id(settings), error);
+	if (was != NULL) {
+		was(self, selector, coordinator, settings, error);
+	}
+}
+
+static void
+did_capture_photo(id self, SEL selector, id coordinator, id settings)
+{
+	void (*was)(id, SEL, id, id) = (void (*)(id, SEL, id, id))watched_original(self, W_DID_CAPTURE);
+
+	say("hakios: cameracaptured: -[%s stillImageCoordinator:didCapturePhotoForSettings: %lld]\n", object_getClassName(self),
+	    settings_id(settings));
+	if (was != NULL) {
+		was(self, selector, coordinator, settings);
+	}
+}
+
+static void
+resolved_still(id self, SEL selector, id coordinator, CMTime pts, id settings, BOOL ev0)
+{
+	void (*was)(id, SEL, id, CMTime, id, BOOL) = (void (*)(id, SEL, id, CMTime, id, BOOL))watched_original(self, W_RESOLVED);
+
+	say("hakios: cameracaptured: -[%s stillImageCoordinator:didResolveStillImagePTS: %.3f forSettings: %lld]\n",
+	    object_getClassName(self), CMTimeGetSeconds(pts), settings_id(settings));
+	if (was != NULL) {
+		was(self, selector, coordinator, pts, settings, ev0);
+	}
+}
+
+static void
+new_reference(id self, SEL selector, id coordinator, CMTime pts, id transform, id settings)
+{
+	void (*was)(id, SEL, id, CMTime, id, id) = (void (*)(id, SEL, id, CMTime, id, id))watched_original(self, W_NEW_REFERENCE);
+
+	say("hakios: cameracaptured: -[%s stillImageCoordinator:didSelectNewReferenceFrameWithPTS: %.3f forSettings: %lld]\n",
+	    object_getClassName(self), CMTimeGetSeconds(pts), settings_id(settings));
+	if (was != NULL) {
+		was(self, selector, coordinator, pts, transform, settings);
+	}
+}
+
+static unsigned
+watch_one(const char *selector, const char *types, IMP with, int event)
+{
 	SEL sel = sel_registerName(selector);
 	unsigned classes = 0, watched = 0;
 	Class *all = objc_copyClassList(&classes);
 
 	for (unsigned i = 0; i < classes && watched < FLASH_WATCHED; i++) {
-		const char *name = class_getName(all[i]);
+		const char *name = class_getName(all[i]), *image = class_getImageName(all[i]);
 		unsigned count = 0;
 		Method *methods;
-
 		bool related = false;
 
-		if (strncmp(name, "BW", 2) != 0 && strncmp(name, "Fig", 3) != 0) {
+		if (image == NULL || strstr(image, "/CMCapture") == NULL) {
 			continue;
 		}
 		for (unsigned w = 0; w < watched && !related; w++) {
 			for (Class c = all[i]; c != Nil && !related; c = class_getSuperclass(c)) {
-				related = c == t[w].cls;
+				related = c == watched_was[event][w].cls;
 			}
-			for (Class c = t[w].cls; c != Nil && !related; c = class_getSuperclass(c)) {
+			for (Class c = watched_was[event][w].cls; c != Nil && !related; c = class_getSuperclass(c)) {
 				related = c == all[i];
 			}
 		}
@@ -840,14 +910,14 @@ watch_one(const char *selector, unsigned arguments, IMP with, void *table)
 			if (method_getName(methods[k]) != sel) {
 				continue;
 			}
-			if (method_getNumberOfArguments(methods[k]) != arguments) {
+			if (!types_are(methods[k], types)) {
 				say("hakios: cameracaptured: -[%s %s] is %s: not watched\n", name, selector,
 				    method_getTypeEncoding(methods[k]));
 				break;
 			}
-			t[watched].cls = all[i];
-			t[watched].imp = method_setImplementation(methods[k], with);
-			say("hakios: cameracaptured: -[%s %s] (%s) watched\n", name, selector, method_getTypeEncoding(methods[k]));
+			watched_was[event][watched].cls = all[i];
+			watched_was[event][watched].imp = method_setImplementation(methods[k], with);
+			say("hakios: cameracaptured: -[%s %s] watched\n", name, selector);
 			watched++;
 			break;
 		}
@@ -860,10 +930,17 @@ watch_one(const char *selector, unsigned arguments, IMP with, void *table)
 static void
 watch_flash_capture(void)
 {
-	unsigned n = watch_one("captureStreamWillBeginStillImageCapture:", 3, (IMP)will_begin_still, will_begin_was);
+	unsigned n = watch_one("captureStreamWillBeginStillImageCapture:", "v@:@", (IMP)will_begin_still, W_WILL_BEGIN);
 
-	n += watch_one("captureStream:didCaptureReferenceFrameWithPTS:referenceFrameBracketedCaptureSequenceNumber:", 5,
-	    (IMP)reference_frame, reference_was);
+	n += watch_one("captureStream:didCaptureReferenceFrameWithPTS:referenceFrameBracketedCaptureSequenceNumber:", "v@:@{}@",
+	    (IMP)reference_frame, W_REFERENCE);
+	n += watch_one("stillImageCoordinator:willCapturePhotoForSettings:error:", "v@:@@i", (IMP)will_capture_photo,
+	    W_WILL_CAPTURE);
+	n += watch_one("stillImageCoordinator:didCapturePhotoForSettings:", "v@:@@", (IMP)did_capture_photo, W_DID_CAPTURE);
+	n += watch_one("stillImageCoordinator:didResolveStillImagePTS:forSettings:isPreBracketedEV0:", "v@:@{}@B",
+	    (IMP)resolved_still, W_RESOLVED);
+	n += watch_one("stillImageCoordinator:didSelectNewReferenceFrameWithPTS:transform:forSettings:", "v@:@{}@@",
+	    (IMP)new_reference, W_NEW_REFERENCE);
 	say("hakios: cameracaptured: %u still capture events watched\n", n);
 }
 

@@ -89,7 +89,6 @@ static CMBaseClassID (*stream_class_id)(void);
 static CFTypeRef (*notification_center)(void);
 static OSStatus (*notification_post)(CFTypeRef, CFStringRef, CFTypeRef, CFTypeRef, uint32_t);
 static CFStringRef note_preflash_complete;      /* kFigCaptureStreamNotification_PreFlashComplete */
-static CFStringRef note_flash_fired;            /* kFigCaptureStreamNotification_FlashFired */
 static CFStringRef port_back;           /* kFigCapturePortType_BackFacingCamera */
 static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera */
 
@@ -140,8 +139,6 @@ find_functions(void)
 	notification_post = dlsym(RTLD_DEFAULT, "CMNotificationCenterPostNotification");
 	port = dlsym(RTLD_DEFAULT, "kFigCaptureStreamNotification_PreFlashComplete");
 	note_preflash_complete = port != NULL ? *port : CFSTR("PreFlashComplete");
-	port = dlsym(RTLD_DEFAULT, "kFigCaptureStreamNotification_FlashFired");
-	note_flash_fired = port != NULL ? *port : CFSTR("FlashFired");
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingCamera");
 	port_back = port != NULL ? *port : NULL;
 #ifdef HAKIOS_CAMERA_IPAD9
@@ -1977,7 +1974,7 @@ worker(void *context)
 	CMTime last_rec_pts = kCMTimeInvalid;
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
-	bool flash_active = false, flash_fired_said = false;
+	bool flash_active = false, preflash_af = false;
 	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0, preflash_frames = 0;
 	float lux = -1, cct = -1, flash_restore_level = 0;
 	uint64_t flash_said_for = ~0ull;
@@ -2165,13 +2162,20 @@ worker(void *context)
 			}
 			if (flash_active && flash_skip > 0) {
 				preflash_frames++;
+				if (preflash_af && (ae_quiet >= 2 || preflash_frames >= 15)) {
+					preflash_af = false;
+					s->af_now = true;
+					say("%s: pre-flash frame %u: exposure %s, focus asked for", s->camera->name, preflash_frames,
+					    ae_quiet >= 2 ? "settled" : "NOT settled");
+				}
 				if (preflash_frames % 8 == 0) {
 					say("%s: pre-flash frame %u: exposure %.1f ms, gain %.2fx, digital %.2fx, green %.0f, AE quiet %u%s",
 					    s->camera->name, preflash_frames, f->exposure_lines * (double)f->line_ns / 1e6,
 					    (double)f->gain / f->gain_unity, isp.digital, st.mean[1], ae_quiet,
 					    af_searching(&af) ? ", focusing" : "");
 				}
-				if (preflash_frames < 30 && (preflash_frames < 4 || ae_quiet < 2 || af_searching(&af))) {
+				if (preflash_frames < 45 &&
+				    (preflash_frames < 4 || ae_quiet < 2 || preflash_af || s->af_now || af_searching(&af))) {
 					continue;
 				}
 				flash_skip = 0;
@@ -2191,12 +2195,9 @@ worker(void *context)
 						flash_active = true;
 						flash_skip = 1;
 						preflash_frames = 0;
-						flash_fired_said = false;
 						ae_quiet = 0;
 						isp.ae_fast = true;
-						if (s->still_preflash_af && !s->af_locked) {
-							s->af_now = true;
-						}
+						preflash_af = s->still_preflash_af && !s->af_locked;
 						say("%s: photo flash on: pre-flash at 1000 of 1000 (mode %d, lux %.0f, focus during pre-flash %d)",
 						    s->camera->name, fmode, lux, s->still_preflash_af);
 						continue;
@@ -2226,10 +2227,6 @@ worker(void *context)
 					c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = f->sensor, .b = 1 };
 					if (write(device, &c, sizeof(c)) == sizeof(c)) {
 						still_requested = true;
-						if (flash_active && !flash_fired_said) {
-							flash_fired_said = true;
-							stream_notify(s, note_flash_fired, "FlashFired");
-						}
 						continue;
 					}
 					if (errno == EAGAIN || errno == EBUSY) {
@@ -2242,10 +2239,6 @@ worker(void *context)
 					full_available = false;
 					say("full-resolution still unavailable (no memory), using binned RAW");
 				}
-			}
-			if (flash_active && !flash_fired_said) {
-				flash_fired_said = true;
-				stream_notify(s, note_flash_fired, "FlashFired");
 			}
 			if (deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
 				shutter_wait = 0;
