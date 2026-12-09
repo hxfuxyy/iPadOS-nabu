@@ -1974,7 +1974,7 @@ worker(void *context)
 	CMTime last_rec_pts = kCMTimeInvalid;
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
-	bool flash_active = false, preflash_af = false;
+	bool flash_active = false;
 	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0, preflash_frames = 0;
 	float lux = -1, cct = -1, flash_restore_level = 0;
 	uint64_t flash_said_for = ~0ull;
@@ -2162,20 +2162,13 @@ worker(void *context)
 			}
 			if (flash_active && flash_skip > 0) {
 				preflash_frames++;
-				if (preflash_af && (ae_quiet >= 2 || preflash_frames >= 15)) {
-					preflash_af = false;
-					s->af_now = true;
-					say("%s: pre-flash frame %u: exposure %s, focus asked for", s->camera->name, preflash_frames,
-					    ae_quiet >= 2 ? "settled" : "NOT settled");
-				}
 				if (preflash_frames % 8 == 0) {
 					say("%s: pre-flash frame %u: exposure %.1f ms, gain %.2fx, digital %.2fx, green %.0f, AE quiet %u%s",
 					    s->camera->name, preflash_frames, f->exposure_lines * (double)f->line_ns / 1e6,
 					    (double)f->gain / f->gain_unity, isp.digital, st.mean[1], ae_quiet,
 					    af_searching(&af) ? ", focusing" : "");
 				}
-				if (preflash_frames < 45 &&
-				    (preflash_frames < 4 || ae_quiet < 2 || preflash_af || s->af_now || af_searching(&af))) {
+				if (preflash_frames < 24 && (preflash_frames < 4 || ae_quiet < 2 || af_searching(&af))) {
 					continue;
 				}
 				flash_skip = 0;
@@ -2197,7 +2190,6 @@ worker(void *context)
 						preflash_frames = 0;
 						ae_quiet = 0;
 						isp.ae_fast = true;
-						preflash_af = s->still_preflash_af && !s->af_locked;
 						say("%s: photo flash on: pre-flash at 1000 of 1000 (mode %d, lux %.0f, focus during pre-flash %d)",
 						    s->camera->name, fmode, lux, s->still_preflash_af);
 						continue;
@@ -2269,10 +2261,13 @@ worker(void *context)
 		}
 		objc_autoreleasePoolPop(pool);
 		if (s->frames == 1 || s->frames % 300 == 0) {
+			double total = (double)f->gain / f->gain_unity * isp.digital;
+
 			say("frame %llu: exposure %.1f ms, gain %.1fx, digital %.2fx, green %.0f above black; white balance R %.2f "
-			    "B %.2f, lux index %.0f, about %.0f K; sensor means R %.0f G %.0f B %.0f",
+			    "B %.2f, lux index %.0f, about %.0f K, SNR %.1f; sensor means R %.0f G %.0f B %.0f",
 			    f->sequence, f->exposure_lines * (double)f->line_ns / 1e6, (double)f->gain / f->gain_unity,
-			    isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct, st.mean[0], st.mean[1], st.mean[2]);
+			    isp.digital, st.mean[1], isp.wb[0], isp.wb[2], lux, cct, 40 - 10 * log10(total < 1 ? 1 : total),
+			    st.mean[0], st.mean[1], st.mean[2]);
 		}
 	}
 	if (flash_active) {

@@ -668,8 +668,15 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 			    CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)item) : NULL;
 
 			if (fixed_attrs != NULL && fixed_item != NULL) {
+				float snr = 32;
+				CFNumberRef threshold = CFNumberCreate(NULL, kCFNumberFloat32Type, &snr);
+
 				CFDictionarySetValue(fixed_attrs, CFSTR("Flash"), kCFBooleanTrue);
 				CFDictionarySetValue(fixed_attrs, CFSTR("Torch"), kCFBooleanTrue);
+				if (threshold != NULL) {
+					CFDictionarySetValue(fixed_attrs, CFSTR("AutoFlashNormalizedSNRThreshold"), threshold);
+					CFRelease(threshold);
+				}
 				CFDictionarySetValue(fixed_item, CFSTR("Attributes"), fixed_attrs);
 				CFArrayAppendValue(out, fixed_item);
 				CFRelease(fixed_item);
@@ -690,7 +697,8 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 		static bool logged;
 		if (!logged) {
 			logged = true;
-			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings\n");
+			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings, auto flash below "
+			    "NormalizedSNR 32\n");
 		}
 	}
 	original_add_source_info(self, selector, patched ? (id)out : dicts);
@@ -757,191 +765,6 @@ rear_flash_on(void)
 		replaced++;
 	}
 	return replaced;
-}
-
-#define FLASH_WATCHED 4
-
-enum { W_WILL_BEGIN, W_REFERENCE, W_WILL_CAPTURE, W_DID_CAPTURE, W_RESOLVED, W_NEW_REFERENCE, W_EVENTS };
-
-static struct {
-	Class cls;
-	IMP imp;
-} watched_was[W_EVENTS][FLASH_WATCHED];
-
-static IMP
-watched_original(id self, int event)
-{
-	for (Class c = object_getClass(self); c != Nil; c = class_getSuperclass(c)) {
-		for (int i = 0; i < FLASH_WATCHED; i++) {
-			if (watched_was[event][i].cls == c) {
-				return watched_was[event][i].imp;
-			}
-		}
-	}
-	return NULL;
-}
-
-static long long
-settings_id(id settings)
-{
-	SEL sel = sel_registerName("settingsID");
-
-	if (settings == nil || !class_respondsToSelector(object_getClass(settings), sel)) {
-		return -1;
-	}
-	return ((long long (*)(id, SEL))objc_msgSend)(settings, sel);
-}
-
-static void
-describe(id object, char *text, size_t size)
-{
-	CFStringRef d;
-
-	snprintf(text, size, "nil");
-	if (object == nil || (d = CFCopyDescription((CFTypeRef)object)) == NULL) {
-		return;
-	}
-	CFStringGetCString(d, text, (CFIndex)size, kCFStringEncodingUTF8);
-	CFRelease(d);
-}
-
-static void
-will_begin_still(id self, SEL selector, id stream)
-{
-	void (*was)(id, SEL, id) = (void (*)(id, SEL, id))watched_original(self, W_WILL_BEGIN);
-
-	say("hakios: cameracaptured: -[%s captureStreamWillBeginStillImageCapture:]\n", object_getClassName(self));
-	if (was != NULL) {
-		was(self, selector, stream);
-	}
-}
-
-static void
-reference_frame(id self, SEL selector, id stream, CMTime pts, id sequence)
-{
-	void (*was)(id, SEL, id, CMTime, id) = (void (*)(id, SEL, id, CMTime, id))watched_original(self, W_REFERENCE);
-	char text[64];
-
-	describe(sequence, text, sizeof(text));
-	say("hakios: cameracaptured: -[%s captureStream:didCaptureReferenceFrameWithPTS: %.3f sequence %s]\n",
-	    object_getClassName(self), CMTimeGetSeconds(pts), text);
-	if (was != NULL) {
-		was(self, selector, stream, pts, sequence);
-	}
-}
-
-static void
-will_capture_photo(id self, SEL selector, id coordinator, id settings, int error)
-{
-	void (*was)(id, SEL, id, id, int) = (void (*)(id, SEL, id, id, int))watched_original(self, W_WILL_CAPTURE);
-
-	say("hakios: cameracaptured: -[%s stillImageCoordinator:willCapturePhotoForSettings: %lld error: %d]\n",
-	    object_getClassName(self), settings_id(settings), error);
-	if (was != NULL) {
-		was(self, selector, coordinator, settings, error);
-	}
-}
-
-static void
-did_capture_photo(id self, SEL selector, id coordinator, id settings)
-{
-	void (*was)(id, SEL, id, id) = (void (*)(id, SEL, id, id))watched_original(self, W_DID_CAPTURE);
-
-	say("hakios: cameracaptured: -[%s stillImageCoordinator:didCapturePhotoForSettings: %lld]\n", object_getClassName(self),
-	    settings_id(settings));
-	if (was != NULL) {
-		was(self, selector, coordinator, settings);
-	}
-}
-
-static void
-resolved_still(id self, SEL selector, id coordinator, CMTime pts, id settings, BOOL ev0)
-{
-	void (*was)(id, SEL, id, CMTime, id, BOOL) = (void (*)(id, SEL, id, CMTime, id, BOOL))watched_original(self, W_RESOLVED);
-
-	say("hakios: cameracaptured: -[%s stillImageCoordinator:didResolveStillImagePTS: %.3f forSettings: %lld]\n",
-	    object_getClassName(self), CMTimeGetSeconds(pts), settings_id(settings));
-	if (was != NULL) {
-		was(self, selector, coordinator, pts, settings, ev0);
-	}
-}
-
-static void
-new_reference(id self, SEL selector, id coordinator, CMTime pts, id transform, id settings)
-{
-	void (*was)(id, SEL, id, CMTime, id, id) = (void (*)(id, SEL, id, CMTime, id, id))watched_original(self, W_NEW_REFERENCE);
-
-	say("hakios: cameracaptured: -[%s stillImageCoordinator:didSelectNewReferenceFrameWithPTS: %.3f forSettings: %lld]\n",
-	    object_getClassName(self), CMTimeGetSeconds(pts), settings_id(settings));
-	if (was != NULL) {
-		was(self, selector, coordinator, pts, transform, settings);
-	}
-}
-
-static unsigned
-watch_one(const char *selector, const char *types, IMP with, int event)
-{
-	SEL sel = sel_registerName(selector);
-	unsigned classes = 0, watched = 0;
-	Class *all = objc_copyClassList(&classes);
-
-	for (unsigned i = 0; i < classes && watched < FLASH_WATCHED; i++) {
-		const char *name = class_getName(all[i]), *image = class_getImageName(all[i]);
-		unsigned count = 0;
-		Method *methods;
-		bool related = false;
-
-		if (image == NULL || strstr(image, "/CMCapture") == NULL) {
-			continue;
-		}
-		for (unsigned w = 0; w < watched && !related; w++) {
-			for (Class c = all[i]; c != Nil && !related; c = class_getSuperclass(c)) {
-				related = c == watched_was[event][w].cls;
-			}
-			for (Class c = watched_was[event][w].cls; c != Nil && !related; c = class_getSuperclass(c)) {
-				related = c == all[i];
-			}
-		}
-		if (related) {
-			continue;
-		}
-		methods = class_copyMethodList(all[i], &count);
-		for (unsigned k = 0; k < count; k++) {
-			if (method_getName(methods[k]) != sel) {
-				continue;
-			}
-			if (!types_are(methods[k], types)) {
-				say("hakios: cameracaptured: -[%s %s] is %s: not watched\n", name, selector,
-				    method_getTypeEncoding(methods[k]));
-				break;
-			}
-			watched_was[event][watched].cls = all[i];
-			watched_was[event][watched].imp = method_setImplementation(methods[k], with);
-			say("hakios: cameracaptured: -[%s %s] watched\n", name, selector);
-			watched++;
-			break;
-		}
-		free(methods);
-	}
-	free(all);
-	return watched;
-}
-
-static void
-watch_flash_capture(void)
-{
-	unsigned n = watch_one("captureStreamWillBeginStillImageCapture:", "v@:@", (IMP)will_begin_still, W_WILL_BEGIN);
-
-	n += watch_one("captureStream:didCaptureReferenceFrameWithPTS:referenceFrameBracketedCaptureSequenceNumber:", "v@:@{}@",
-	    (IMP)reference_frame, W_REFERENCE);
-	n += watch_one("stillImageCoordinator:willCapturePhotoForSettings:error:", "v@:@@i", (IMP)will_capture_photo,
-	    W_WILL_CAPTURE);
-	n += watch_one("stillImageCoordinator:didCapturePhotoForSettings:", "v@:@@", (IMP)did_capture_photo, W_DID_CAPTURE);
-	n += watch_one("stillImageCoordinator:didResolveStillImagePTS:forSettings:isPreBracketedEV0:", "v@:@{}@B",
-	    (IMP)resolved_still, W_RESOLVED);
-	n += watch_one("stillImageCoordinator:didSelectNewReferenceFrameWithPTS:transform:forSettings:", "v@:@{}@@",
-	    (IMP)new_reference, W_NEW_REFERENCE);
-	say("hakios: cameracaptured: %u still capture events watched\n", n);
 }
 
 /* The portrait filters' prewarming: nobody takes a portrait here */
@@ -1130,7 +953,6 @@ camera_init(void)
 	say("hakios: cameracaptured: %u preview effects turned off\n", features_off());
 	if (torch >= 0) {
 		say("hakios: cameracaptured: %u rear flash attributes enabled\n", rear_flash_on());
-		watch_flash_capture();
 	}
 	passed_by("BWVideoDefringingNode");
 	/*
