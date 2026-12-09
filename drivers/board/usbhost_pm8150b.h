@@ -82,6 +82,7 @@ enum smb5_reg_target {
 	SMB5_TARGET_USBIN,
 	SMB5_TARGET_CHGR,
 	SMB5_TARGET_DCDC,
+	SMB5_TARGET_TYPEC,
 };
 
 typedef bool (*smb5_write_fn)(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
@@ -370,6 +371,43 @@ smb5_apply_otg_vbus(const struct smb5_spmi_owners *owners, const struct smb5_otg
 		res.enabled = !res.ok;
 	}
 	return res;
+}
+
+static inline unsigned
+usbhost_otg_limit_ma(uint8_t otg_limit_reg)
+{
+	/* PM8150B DCDC_OTG_LIMIT [2:0]: 250 mA steps (0 -> 250 mA .. 7 -> 2000 mA). */
+	return ((unsigned)(otg_limit_reg & DCDC_OTG_LIMIT_MASK) + 1u) * 250u;
+}
+
+static inline bool
+usbhost_typec_needs_drp(uint8_t mode_cfg)
+{
+	/* Non-zero role bits (source-only / sink-only / disabled) prevent dual-role OTG detection. */
+	return (mode_cfg & TYPEC_ROLE_MASK) != 0;
+}
+
+static inline bool
+smb5_ensure_typec_drp(uint8_t mode_cfg, bool typec_writable, smb5_write_fn write, void *write_ctx,
+    uint8_t *new_cfg_out)
+{
+	uint8_t next = (uint8_t)(mode_cfg & ~TYPEC_ROLE_MASK);
+	if (new_cfg_out != NULL) {
+		*new_cfg_out = mode_cfg;
+	}
+	if (!usbhost_typec_needs_drp(mode_cfg)) {
+		return true;
+	}
+	if (!typec_writable || write == NULL) {
+		return false;
+	}
+	if (!write(write_ctx, SMB5_TARGET_TYPEC, TYPEC_MODE_CFG, next)) {
+		return false;
+	}
+	if (new_cfg_out != NULL) {
+		*new_cfg_out = next;
+	}
+	return true;
 }
 
 #endif

@@ -1,0 +1,361 @@
+/*
+ * Host unit tests for Xiaomi Pad 5 (nabu) keyboard driver primitives:
+ *   - SM8150 GCC_USB30_SEC clock/GDSC bringup
+ *   - SNPS Femto V2 HS USB2 PHY init
+ *   - xHCI Input Context (Address Device & Configure Interrupt IN EP)
+ *   - USB HID Configuration Descriptor parser
+ *   - USB HID Boot Keyboard report diffing & disconnect release
+ */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../drivers/board/dwc3_sm8150.h"
+#include "../drivers/board/xhci_hid.h"
+#include "../include/board/input.h"
+
+struct mock_gcc {
+	uint32_t gdscr;
+	uint32_t cbcr[8];
+	unsigned gdsc_polls;
+	bool fail_gdsc;
+};
+
+static uint32_t
+mock_gcc_slot(uint32_t off)
+{
+	switch (off) {
+	case GCC_CFG_NOC_USB3_SEC_AXI_CBCR: return 0;
+	case GCC_AGGRE_USB3_SEC_AXI_CBCR:   return 1;
+	case GCC_USB30_SEC_MASTER_CBCR:     return 2;
+	case GCC_USB30_SEC_SLEEP_CBCR:      return 3;
+	case GCC_USB30_SEC_MOCK_UTMI_CBCR:  return 4;
+	case GCC_USB3_SEC_PHY_AUX_CBCR:     return 5;
+	case GCC_USB3_SEC_PHY_COM_AUX_CBCR: return 6;
+	default:                            return 7;
+	}
+}
+
+static uint32_t
+mock_gcc_read32(void *ctx, uint32_t off)
+{
+	struct mock_gcc *g = (struct mock_gcc *)ctx;
+	if (off == GCC_USB30_SEC_GDSCR) {
+		if (!g->fail_gdsc && (g->gdscr & GCC_GDSCR_SW_COLLAPSE) == 0) {
+			if (++g->gdsc_polls >= 2u) {
+				g->gdscr |= GCC_GDSCR_PWR_ON;
+			}
+		}
+		return g->gdscr;
+	}
+	return g->cbcr[mock_gcc_slot(off)];
+}
+
+static void
+mock_gcc_write32(void *ctx, uint32_t off, uint32_t val)
+{
+	struct mock_gcc *g = (struct mock_gcc *)ctx;
+	if (off == GCC_USB30_SEC_GDSCR) {
+		g->gdscr = val;
+		return;
+	}
+	uint32_t idx = mock_gcc_slot(off);
+	if ((val & GCC_CBCR_CLK_ENABLE) != 0) {
+		val &= ~GCC_CBCR_CLK_OFF;
+	}
+	g->cbcr[idx] = val;
+}
+
+static void
+test_gcc_usb30_sec(void)
+{
+	struct mock_gcc g = { .gdscr = GCC_GDSCR_SW_COLLAPSE };
+	for (unsigned i = 0; i < 8; i++) {
+		g.cbcr[i] = GCC_CBCR_CLK_OFF;
+	}
+	struct dwc3_mmio io = { .read32 = mock_gcc_read32, .write32 = mock_gcc_write32, .ctx = &g };
+
+	assert(!gcc_usb30_sec_powered(&io, NULL, NULL));
+	assert(gcc_usb30_sec_enable(&io, 16u));
+
+	uint32_t gdscr = 0, master = 0;
+	assert(gcc_usb30_sec_powered(&io, &gdscr, &master));
+	assert((gdscr & GCC_GDSCR_PWR_ON) != 0);
+	assert((master & GCC_CBCR_CLK_OFF) == 0);
+	for (unsigned i = 0; i < 7; i++) {
+		assert((g.cbcr[i] & GCC_CBCR_CLK_ENABLE) != 0);
+		assert((g.cbcr[i] & GCC_CBCR_CLK_OFF) == 0);
+	}
+
+	/* Verify timeout failure when GDSC refuses to power on. */
+	struct mock_gcc bad = { .gdscr = GCC_GDSCR_SW_COLLAPSE, .fail_gdsc = true };
+	struct dwc3_mmio bad_io = { .read32 = mock_gcc_read32, .write32 = mock_gcc_write32, .ctx = &bad };
+	assert(!gcc_usb30_sec_enable(&bad_io, 4u));
+}
+
+struct mock_phy {
+	uint32_t regs[0x100 / 4];
+	bool saw_por_high;
+	bool saw_por_low_after_high;
+};
+
+static uint32_t
+mock_phy_read32(void *ctx, uint32_t off)
+{
+	struct mock_phy *p = (struct mock_phy *)ctx;
+	assert(off < 0x100u && (off & 3u) == 0);
+	return p->regs[off / 4u];
+}
+
+static void
+mock_phy_write32(void *ctx, uint32_t off, uint32_t val)
+{
+	struct mock_phy *p = (struct mock_phy *)ctx;
+	assert(off < 0x100u && (off & 3u) == 0);
+	if (off == SNPS_HSPHY_UTMI_CTRL5) {
+		if ((val & SNPS_HSPHY_POR) != 0) {
+			p->saw_por_high = true;
+		} else if (p->saw_por_high) {
+			p->saw_por_low_after_high = true;
+		}
+	}
+	p->regs[off / 4u] = val;
+}
+
+static void
+test_snps_hsphy(void)
+{
+	struct mock_phy p = {0};
+	p.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] = SNPS_HSPHY_SIDDQ;
+	struct dwc3_mmio io = { .read32 = mock_phy_read32, .write32 = mock_phy_write32, .ctx = &p };
+
+	assert(snps_femto_hsphy_init(&io));
+	assert(p.saw_por_high);
+	assert(p.saw_por_low_after_high);
+	assert((p.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_SIDDQ) == 0);
+	assert((p.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_FSEL_MASK) == SNPS_HSPHY_FSEL_19P2MHZ);
+	assert((p.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_RETENABLEN) != 0);
+	assert((p.regs[SNPS_HSPHY_REFCLK_CTRL / 4u] & SNPS_HSPHY_REFCLK_MASK) == SNPS_HSPHY_CLKCORE);
+	assert(p.regs[SNPS_HSPHY_CFG0 / 4u] == 0);
+}
+
+static void
+test_xhci_contexts(void)
+{
+	assert(xhci_ep_dci(0x81u) == 3u);
+	assert(xhci_ep_dci(0x01u) == 2u);
+	assert(xhci_ep_dci(0x82u) == 5u);
+	assert(xhci_int_ep_interval(XHCI_SPEED_FULL, 8u) == 6u);
+	assert(xhci_int_ep_interval(XHCI_SPEED_HIGH, 4u) == 3u);
+
+	uint8_t ctx64[33u * 64u];
+	xhci_build_address_input_ctx(ctx64, true, 1u, XHCI_SPEED_FULL, 8u, 0x80104000ull);
+	const uint32_t *icc = (const uint32_t *)(const void *)(ctx64 + 0);
+	const uint32_t *slot = (const uint32_t *)(const void *)(ctx64 + 64u);
+	const uint32_t *ep0 = (const uint32_t *)(const void *)(ctx64 + 128u);
+	assert(icc[1] == 0x3u);
+	assert(((slot[0] >> 20) & 0xfu) == XHCI_SPEED_FULL);
+	assert(((slot[1] >> 16) & 0xffu) == 1u);
+	assert(((ep0[1] >> 3) & 0x7u) == XHCI_EP_TYPE_CONTROL);
+	assert((ep0[1] >> 16) == 8u);
+	assert(ep0[2] == (0x80104000u | 1u));
+
+	assert(xhci_build_configure_int_in_ctx(ctx64, true, 1u, XHCI_SPEED_FULL,
+	    0x81u, 8u, 10u, 0x80104400ull));
+	const uint32_t *ep1_in = (const uint32_t *)(const void *)(ctx64 + 4u * 64u);
+	assert(icc[1] == ((1u << 0) | (1u << 3)));
+	assert(((slot[0] >> 27) & 0x1fu) == 3u);
+	assert(((ep1_in[1] >> 3) & 0x7u) == XHCI_EP_TYPE_INT_IN);
+	assert((ep1_in[1] >> 16) == 8u);
+	assert(ep1_in[2] == (0x80104400u | 1u));
+
+	/* Verify EVALUATE_CONTEXT EP0 MPS update. */
+	xhci_build_eval_ep0_mps_ctx(ctx64, true, 8u);
+	assert(icc[1] == (1u << 1));
+	assert((ep0[1] >> 16) == 8u);
+	struct xhci_trb eval_trb = xhci_trb_evaluate_ctx(0x80102000ull, 1u);
+	assert(xhci_trb_type(&eval_trb) == XHCI_TRB_TYPE_EVALUATE_CTX);
+	assert(xhci_trb_slot_id(&eval_trb) == 1u);
+
+	/* Regression: PORTSC neutral mask must strip PED (RW1CS), PR, W1C bits while preserving PP. */
+	uint32_t post_reset_portsc = XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_PP |
+	    XHCI_PORTSC_CSC | XHCI_PORTSC_PRC | (XHCI_SPEED_FULL << XHCI_PORTSC_SPEED_SHIFT);
+	uint32_t clear_write = xhci_portsc_neutral(post_reset_portsc) | XHCI_PORTSC_CSC | XHCI_PORTSC_PRC;
+	assert((clear_write & XHCI_PORTSC_PED) == 0);
+	assert((clear_write & XHCI_PORTSC_PR) == 0);
+	assert((clear_write & XHCI_PORTSC_PP) != 0);
+	assert((clear_write & XHCI_PORTSC_CSC) != 0);
+	assert((clear_write & XHCI_PORTSC_PRC) != 0);
+}
+
+static void
+test_usb_hid_config_parser(void)
+{
+	/* Composite device: Interface 0 = generic HID (vendor), Interface 1 = Boot Keyboard. */
+	static const uint8_t cfg[] = {
+		/* Configuration Descriptor (9 bytes, wTotalLength = 59) */
+		9, USB_DESC_CONFIGURATION, 59, 0, 2, 1, 0, 0xa0, 50,
+		/* Interface 0: Generic HID (SubClass=0, Proto=0) */
+		9, USB_DESC_INTERFACE, 0, 0, 1, USB_CLASS_HID, 0, 0, 0,
+		/* HID Descriptor */
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 32, 0,
+		/* Endpoint 0x82 Interrupt IN, MPS=64, interval=10 */
+		7, USB_DESC_ENDPOINT, 0x82, 0x03, 64, 0, 10,
+		/* Interface 1: Boot Keyboard (SubClass=1, Proto=1) */
+		9, USB_DESC_INTERFACE, 1, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_KEYBOARD, 0,
+		/* HID Descriptor */
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 63, 0,
+		/* Endpoint 0x81 Interrupt IN, MPS=8, interval=8 */
+		7, USB_DESC_ENDPOINT, 0x81, 0x03, 8, 0, 8,
+	};
+	struct usb_hid_kbd_endpoint ep = usb_parse_hid_keyboard_config(cfg, sizeof(cfg));
+	assert(ep.found);
+	assert(ep.is_boot_kbd);
+	assert(ep.config_value == 1u);
+	assert(ep.interface_num == 1u);
+	assert(ep.ep_addr == 0x81u);
+	assert(ep.max_packet_size == 8u);
+	assert(ep.interval == 8u);
+
+	/* Exact 116-byte Configuration Descriptor from Xiaomi Pad 5 (nabu) 3206:3ffc MCU. */
+	static const uint8_t nabu_cfg[] = {
+		0x09, 0x02, 0x74, 0x00, 0x04, 0x01, 0x00, 0xa0, 0x08,
+		0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x01, 0x00,
+		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x75, 0x00,
+		0x07, 0x05, 0x82, 0x03, 0x10, 0x00, 0x02,
+		0x09, 0x04, 0x01, 0x00, 0x01, 0x03, 0x01, 0x02, 0x00,
+		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x04, 0x01,
+		0x07, 0x05, 0x83, 0x03, 0x20, 0x00, 0x03,
+		0x09, 0x04, 0x02, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x4c, 0x00,
+		0x07, 0x05, 0x84, 0x03, 0x40, 0x00, 0x01,
+		0x07, 0x05, 0x04, 0x03, 0x40, 0x00, 0x01,
+		0x09, 0x04, 0x03, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00,
+		0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x19, 0x00,
+		0x07, 0x05, 0x85, 0x03, 0x40, 0x00, 0x02,
+	};
+	struct usb_hid_kbd_endpoint nep = usb_parse_hid_keyboard_config(nabu_cfg, sizeof(nabu_cfg));
+	assert(nep.found && nep.is_boot_kbd && nep.interface_num == 0u &&
+	    nep.ep_addr == 0x82u && nep.max_packet_size == 16u && nep.interval == 2u);
+
+	struct usb_hid_iface ifaces[8];
+	size_t n = usb_parse_hid_interfaces(nabu_cfg, sizeof(nabu_cfg), ifaces, 8u);
+	assert(n == 4u);
+	assert(ifaces[0].interface_num == 0u && ifaces[0].report_desc_len == 117u);
+	assert(ifaces[1].interface_num == 1u && ifaces[1].report_desc_len == 260u);
+	assert(ifaces[2].interface_num == 2u && ifaces[2].report_desc_len == 76u);
+	assert(ifaces[3].interface_num == 3u && ifaces[3].report_desc_len == 25u);
+
+	/* Verify GET_DESCRIPTOR(HID_REPORT) Setup TRB uses bmRequestType=0x81 (Interface). */
+	struct xhci_trb rtrb = xhci_trb_hid_get_report_desc(1u, 260u);
+	assert((rtrb.param & 0xffu) == 0x81u);
+	assert(((rtrb.param >> 8) & 0xffu) == 0x06u);
+	assert(((rtrb.param >> 16) & 0xffffu) == 0x2200u);
+	assert(((rtrb.param >> 32) & 0xffffu) == 1u);
+	assert(((rtrb.param >> 48) & 0xffffu) == 260u);
+
+	/* Exact 117-byte Interface 0 HID Report Descriptor from 3206:3ffc (Kbd ID=0x05, Mouse ID=0x02). */
+	static const uint8_t nabu_rdesc0[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x05, 0x05, 0x07, 0x19, 0xe0,
+		0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+		0x81, 0x03, 0x95, 0x05, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02,
+		0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00,
+		0x26, 0xa4, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2a, 0xa4, 0x00, 0x81, 0x00,
+		0xc0, 0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1,
+		0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95,
+		0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03, 0x81, 0x01, 0x05,
+		0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x16, 0x00, 0x80, 0x26, 0xff,
+		0x7f, 0x75, 0x10, 0x95, 0x03, 0x81, 0x06, 0xc0, 0xc0,
+	};
+	assert(usb_hid_find_kbd_report_id(nabu_rdesc0, sizeof(nabu_rdesc0)) == 0x05u);
+	static const uint8_t std_kbd_rdesc[] = { 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0xc0 };
+	assert(usb_hid_find_kbd_report_id(std_kbd_rdesc, sizeof(std_kbd_rdesc)) == 0u);
+}
+
+struct key_event {
+	uint16_t page;
+	uint16_t usage;
+	bool down;
+};
+
+struct key_log {
+	struct key_event events[32];
+	size_t count;
+};
+
+static void
+record_key(void *ctx, uint16_t page, uint16_t usage, bool down)
+{
+	struct key_log *log = (struct key_log *)ctx;
+	assert(log->count < 32u);
+	log->events[log->count++] = (struct key_event){ .page = page, .usage = usage, .down = down };
+}
+
+static void
+test_hid_report_diffing(void)
+{
+	struct usb_hid_kbd_state st = {0};
+	struct key_log log = {0};
+
+	/* 1. Press Left Shift (bit 1 -> 0xE1) + 'a' (0x04). */
+	const uint8_t r1[8] = { 0x02, 0x00, 0x04, 0, 0, 0, 0, 0 };
+	usb_hid_kbd_process_report(&st, r1, sizeof(r1), record_key, &log);
+	assert(log.count == 2u);
+	assert(log.events[0].page == 0x07 && log.events[0].usage == 0xe1 && log.events[0].down);
+	assert(log.events[1].page == 0x07 && log.events[1].usage == 0x04 && log.events[1].down);
+
+	/* 2. Phantom rollover error (all 0x01) must be ignored without releasing keys. */
+	const uint8_t rollover[8] = { 0x02, 0x00, 1, 1, 1, 1, 1, 1 };
+	usb_hid_kbd_process_report(&st, rollover, sizeof(rollover), record_key, &log);
+	assert(log.count == 2u);
+
+	/* 3. Release 'a', keep Left Shift, press 'b' (0x05). */
+	const uint8_t r2[8] = { 0x02, 0x00, 0x05, 0, 0, 0, 0, 0 };
+	usb_hid_kbd_process_report(&st, r2, sizeof(r2), record_key, &log);
+	assert(log.count == 4u);
+	assert(log.events[2].usage == 0x04 && !log.events[2].down);
+	assert(log.events[3].usage == 0x05 && log.events[3].down);
+
+	/* 4. 9-byte Report-ID-prefixed report releasing 'b' and pressing 'c' (0x06). */
+	const uint8_t r3[9] = { 0x01, 0x02, 0x00, 0x06, 0, 0, 0, 0, 0 };
+	usb_hid_kbd_process_report(&st, r3, sizeof(r3), record_key, &log);
+	assert(log.count == 6u);
+	assert(log.events[4].usage == 0x05 && !log.events[4].down);
+	assert(log.events[5].usage == 0x06 && log.events[5].down);
+
+	/* 5. Disconnect releases all held keys ('c' and Left Shift). */
+	usb_hid_kbd_release_all(&st, record_key, &log);
+	assert(log.count == 8u);
+	assert(log.events[6].usage == 0x06 && !log.events[6].down);
+	assert(log.events[7].usage == 0xe1 && !log.events[7].down);
+	assert(st.modifiers == 0 && st.keys[0] == 0);
+
+	/* 6. Xiaomi Pad 5 (3206:3ffc) Report ID 0x05 keyboard vs Report ID 0x02 mouse filtering. */
+	const uint8_t mouse_pkt[8] = { 0x02, 0x01, 0x10, 0x00, 0x20, 0x00, 0x00, 0x00 };
+	usb_hid_kbd_process_report_id(&st, mouse_pkt, sizeof(mouse_pkt), 0x05u, record_key, &log);
+	assert(log.count == 8u); /* Mouse report must be ignored! */
+
+	const uint8_t nabu_key[9] = { 0x05, 0x01, 0x00, 0x07, 0, 0, 0, 0, 0 }; /* Left Ctrl + 'd' */
+	usb_hid_kbd_process_report_id(&st, nabu_key, sizeof(nabu_key), 0x05u, record_key, &log);
+	assert(log.count == 10u);
+	assert(log.events[8].usage == 0xe0 && log.events[8].down);
+	assert(log.events[9].usage == 0x07 && log.events[9].down);
+}
+
+int
+main(void)
+{
+	assert(sizeof(struct hakios_touch) == 24u);
+	assert(HAKIOS_KEY_DOWN == 7u && HAKIOS_KEY_UP == 8u);
+
+	test_gcc_usb30_sec();
+	test_snps_hsphy();
+	test_xhci_contexts();
+	test_usb_hid_config_parser();
+	test_hid_report_diffing();
+
+	printf("xiaomi_kb_test: all tests passed\n");
+	return 0;
+}

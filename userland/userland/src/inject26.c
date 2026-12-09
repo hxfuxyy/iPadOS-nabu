@@ -109,6 +109,9 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 
 #define HID_CLIENT_SIMPLE               4
 #define HID_CLIENT_RATE_CONTROLLED      3
+#define HID_PAGE_GENERIC_DESKTOP        0x01
+#define HID_USAGE_MOUSE                 0x02
+#define HID_USAGE_KEYBOARD              0x06
 #define HID_PAGE_DIGITIZER              0x0d
 #define HID_USAGE_TOUCH_SCREEN          0x04
 #define HID_PAGE_CONSUMER               0x0c
@@ -296,12 +299,35 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 		CFRelease(phone);
 		say("sleep_key: built-in buttons Consumer 0x30, Telephony/Phone collection\n");
 	}
-	CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
-	CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+	if (page == HID_PAGE_GENERIC_DESKTOP && usage == HID_USAGE_KEYBOARD) {
+		CFNumberRef vid = number(0x3206), pid = number(0x3ffc);
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("CountryCode"), zero);
+		CFDictionarySetValue(properties, CFSTR("StandardType"), zero);
+		CFDictionarySetValue(properties, CFSTR("VendorID"), vid);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), pid);
+		CFRelease(vid);
+		CFRelease(pid);
+	} else if (page == HID_PAGE_GENERIC_DESKTOP && usage == HID_USAGE_MOUSE) {
+		CFNumberRef vid = number(0x046d), pid = number(0xc077);
+		CFNumberRef ptr_res = number(400 << 16);
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), vid);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), pid);
+		CFDictionarySetValue(properties, CFSTR("PointerResolution"), ptr_res);
+		CFRelease(vid);
+		CFRelease(pid);
+		CFRelease(ptr_res);
+	} else {
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
+	}
 	CFDictionarySetValue(properties, CFSTR("Manufacturer"), CFSTR("HakiOS"));
 	CFDictionarySetValue(properties, CFSTR("Product"), name);
-	CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
-	CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
 	if (display) {
 		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
 	}
@@ -440,6 +466,75 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 	CFRelease(event);
 }
 
+static void
+send_key(IOHIDServiceClientRef keyboard, const struct hakios_touch *t)
+{
+	static unsigned logged_keys;
+	if (keyboard == NULL || t->finger == 0 || t->x == 0) {
+		return;
+	}
+	IOHIDEventRef event = IOHIDEventCreateKeyboardEvent(NULL, t->time,
+	    t->finger, t->x, t->type == HAKIOS_KEY_DOWN, 0);
+	if (event != NULL) {
+		Boolean sent = IOHIDVirtualServiceClientDispatchEvent(keyboard, event);
+		if (logged_keys < 16u) {
+			logged_keys++;
+			say("hakios: input: key %s page=0x%x usage=0x%x sent=%d\n",
+			    t->type == HAKIOS_KEY_DOWN ? "down" : "up", t->finger, t->x, (int)sent);
+		}
+		CFRelease(event);
+	}
+}
+
+typedef IOHIDEventRef (*hid_rel_ptr_fn)(CFAllocatorRef, uint64_t, double, double, double, uint32_t, uint32_t);
+typedef IOHIDEventRef (*hid_scroll_fn)(CFAllocatorRef, uint64_t, double, double, double, uint32_t);
+
+static void
+send_mouse(IOHIDServiceClientRef mouse, const struct hakios_touch *t)
+{
+	static bool resolved;
+	static hid_rel_ptr_fn create_rel_ptr;
+	static hid_scroll_fn create_scroll;
+	static uint32_t last_buttons;
+	static unsigned logged_mouse;
+
+	if (mouse == NULL) {
+		return;
+	}
+	if (!resolved) {
+		resolved = true;
+		create_rel_ptr = (hid_rel_ptr_fn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateRelativePointerEvent");
+		create_scroll = (hid_scroll_fn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateScrollEvent");
+		say("hakios: input: mouse HID symbols rel=%p scroll=%p\n",
+		    (void *)create_rel_ptr, (void *)create_scroll);
+	}
+	double dx = (double)((int32_t)t->x - (int32_t)HAKIOS_MOUSE_DELTA_BIAS);
+	double dy = (double)((int32_t)t->y - (int32_t)HAKIOS_MOUSE_DELTA_BIAS);
+	IOHIDEventRef event = NULL;
+
+	if (t->type == HAKIOS_MOUSE_MOVE && create_rel_ptr != NULL) {
+		if (dx == 0.0 && dy == 0.0 && t->finger == last_buttons) {
+			return;
+		}
+		last_buttons = t->finger;
+		event = create_rel_ptr(NULL, t->time, dx, dy, 0.0, t->finger, 0u);
+	} else if (t->type == HAKIOS_MOUSE_SCROLL && create_scroll != NULL) {
+		if (dx == 0.0 && dy == 0.0) {
+			return;
+		}
+		event = create_scroll(NULL, t->time, dx, dy, 0.0, 0u);
+	}
+	if (event != NULL) {
+		Boolean sent = IOHIDVirtualServiceClientDispatchEvent(mouse, event);
+		if (logged_mouse < 12u) {
+			logged_mouse++;
+			say("hakios: input: mouse type=%u btn=0x%x dx=%.0f dy=%.0f sent=%d\n",
+			    t->type, t->finger, dx, dy, (int)sent);
+		}
+		CFRelease(event);
+	}
+}
+
 #include "board/input_controls.h"
 
 /*
@@ -464,7 +559,7 @@ input_thread(__unused void *arg)
 {
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
-	IOHIDServiceClientRef screen = NULL, buttons = NULL;
+	IOHIDServiceClientRef screen = NULL, buttons = NULL, keyboard = NULL, mouse = NULL;
 	struct hakios_touch t;
 	unsigned count = 0, waking = 0;
 	bool lock_held = false;
@@ -510,6 +605,22 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		unsigned int kb_ready = 0, usb_kbd = 0, usb_mouse = 0;
+		size_t kb_sz = sizeof(kb_ready);
+		bool want_kbd = (sysctlbyname("kern.hakios.xiaomi_kb", &kb_ready, &kb_sz, NULL, 0) == 0 && kb_ready != 0);
+		kb_sz = sizeof(usb_kbd);
+		want_kbd |= (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &kb_sz, NULL, 0) == 0 && usb_kbd != 0);
+		if (want_kbd) {
+			keyboard = make_service(client, "HakiOS USB Keyboard",
+			    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
+			say("hakios: input: keyboard service %p (pre-connected)\n", (void *)keyboard);
+		}
+		kb_sz = sizeof(usb_mouse);
+		if (sysctlbyname("kern.hakios.usbhost_mouse", &usb_mouse, &kb_sz, NULL, 0) == 0 && usb_mouse != 0) {
+			mouse = make_service(client, "HakiOS USB Mouse",
+			    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false);
+			say("hakios: input: mouse service %p (pre-connected)\n", (void *)mouse);
+		}
 		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
@@ -525,6 +636,20 @@ input_thread(__unused void *arg)
 
 		if (t.type == HAKIOS_COVER_STATE) {
 			cover_state(buttons, t.finger, lock_held);
+		} else if (t.type == HAKIOS_KEY_DOWN || t.type == HAKIOS_KEY_UP) {
+			if (keyboard == NULL && client != NULL) {
+				keyboard = make_service(client, "HakiOS USB Keyboard",
+				    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
+				say("hakios: input: keyboard service %p\n", (void *)keyboard);
+			}
+			send_key(keyboard, &t);
+		} else if (t.type == HAKIOS_MOUSE_MOVE || t.type == HAKIOS_MOUSE_SCROLL) {
+			if (mouse == NULL && client != NULL) {
+				mouse = make_service(client, "HakiOS USB Mouse",
+				    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false);
+				say("hakios: input: mouse service %p\n", (void *)mouse);
+			}
+			send_mouse(mouse, &t);
 		} else if (t.type > HAKIOS_TOUCH_UP) {
 			if (buttons != NULL) {
 				if (t.finger == HAKIOS_BUTTON_LOCK) {
@@ -550,7 +675,8 @@ input_thread(__unused void *arg)
 				    micros(mach_absolute_time()));
 			}
 		}
-		if (t.type == HAKIOS_TOUCH_DOWN || t.type == HAKIOS_TOUCH_UP || count++ < 4) {
+		if (t.type >= HAKIOS_TOUCH_DOWN && t.type <= HAKIOS_TOUCH_UP &&
+		    (t.type == HAKIOS_TOUCH_DOWN || t.type == HAKIOS_TOUCH_UP || count++ < 4)) {
 			say("hakios: input: %s finger %u at %u %u (%.0f%% %.0f%%)\n",
 			    t.type == HAKIOS_TOUCH_DOWN ? "DOWN" : t.type == HAKIOS_TOUCH_UP ? "UP  " : "move",
 			    t.finger, t.x, t.y, t.x * 100.0 / 65535, t.y * 100.0 / 65535);

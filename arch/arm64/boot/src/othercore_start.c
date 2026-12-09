@@ -166,7 +166,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		if (block_enabled) {
 			block_poll();
 		}
-		if (usb_poll_command()) continue;
+		if (!usbhost_handoff_poll() && usb_poll_command()) continue;
 		if (block_enabled) {
 			for (int k = 0; k < 64; k++) {
 				block_poll();
@@ -179,6 +179,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		}
 	}
 	usbnet_cancel();
+	usbhost_handoff_reclaim();
 	running_live = NULL;
 
 	if (watching_only) {

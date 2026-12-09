@@ -49,6 +49,7 @@ hakios_drivers_init(void)
 	hakios_net_init();
 	hakios_usbnet_init();
 	hakios_usbhost_init();
+	hakios_xiaomi_kb_init();
 	hakios_adreno_init();
 	hakios_backlight_init();
 	hakios_hall_init();

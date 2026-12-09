@@ -58,7 +58,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
 | **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | — |
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
-| **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
+| **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard, Pogo Keyboard (`xiaomi_kb`) | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil |
 | **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, BT Audio (A2DP) | Venus HW Encode | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
 | **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
 | **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
@@ -68,7 +68,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (69 features: 51 ✅ · 5 ⚠️ · 13 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (69 features: 52 ✅ · 5 ⚠️ · 12 ❌)</summary>
 
 <br>
 
@@ -115,9 +115,9 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Power & Volume buttons | ✅ | Sleep/wake, volume, screenshots |
 | Magnetic Smart Cover (Hall sensor) | ✅ | Automatic cover wake/sleep |
 | On-screen iPadOS keyboard | ✅ | Portrait & landscape layouts |
-| External BT / USB keyboards & mice | ⚠️ | Virtual BT HID bridge wired (pending live verification); USB HID Interrupt IN implemented |
+| External BT / USB keyboards & mice | ⚠️ | Virtual BT HID bridge wired; USB Host HID keyboard & mouse dispatch wired to `backboardd` (pending live OTG test) |
 | Xiaomi Smart Pen / Apple Pencil | ❌ | Unsupported |
-| Pogo-pin Xiaomi Keyboard Cover | ❌ | Unsupported |
+| Pogo-pin Xiaomi Keyboard Cover | ✅ | Live-verified over dedicated `USB30_SEC` xHCI (`xiaomi_kb`, Caps Lock LED not yet wired) |
 
 #### 5. Audio & Video
 | Feature | Status | Notes |
@@ -148,7 +148,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Wi-Fi 5 GHz DFS channels & CSA | ✅ | Channels 52–64 & 100–144 with CSA |
 | USB Ethernet (`usbnet`) | ✅ | PC internet sharing over USB |
 | Bluetooth (`WCN3990`, discovery / pairing / A2DP) | ✅ | Discovery, pairing & A2DP audio live-verified; virtual BT HID bridge wired |
-| USB Host / OTG (drives, hubs, peripherals) | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
+| USB Host / OTG (drives, hubs, peripherals) | ⚠️ | Full xHCI stack on `USB30_PRIM` with Core 0 handoff, SNPS PHY0, USB 2.0 hubs, HID keyboard/mouse & Mass Storage (`/dev/usbN`) implemented (pending live OTG test) |
 | Wi-Fi WPA3 / 802.1X Enterprise | ❌ | Unsupported |
 | Personal Hotspot / AirDrop / AWDL | ❌ | Unsupported |
 

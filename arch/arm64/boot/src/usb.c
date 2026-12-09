@@ -10,11 +10,14 @@
 /*   fastboot oem hang             stop petting the watchdog (test)         */
 /*   fastboot reboot               cold reset                               */
 
+#include "../../../../include/board/usbhost_handoff.h"
+
 #define USB_EP_OUT   0x01
 #define USB_EP_IN    0x81
 #define USB_CHUNK    (1024 * 1024)
 
 static usb_device_protocol *USB;
+static usb_device_descriptor_set usb_desc_set;
 static int download_to_ramdisk;
 static int download_ramdisk_append;
 static uint8_t *usb_rx_buf, *usb_tx_buf;
@@ -59,7 +62,6 @@ usb_start(void)
 	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
 	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
 	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
-	static usb_device_descriptor_set set;
 	void *event;
 
 	if (!EFI_ERROR(BS->create_event_ex(0x200 , 8 , usb_dummy_notify, NULL,
@@ -71,15 +73,15 @@ usb_start(void)
 		print("usb: device protocol not found\n");
 		return 0;
 	}
-	set.device_descriptor = usb_dev_desc;
-	set.descriptors = &cfg;
-	set.ss_device_descriptor = usb_ss_dev_desc;
-	set.ss_descriptors = &ss_cfg;
-	set.device_qualifier = usb_qualifier;
-	set.bos = usb_bos;
-	set.string_count = 5;
-	set.strings = strings;
-	efi_status s = USB->start_ex(&set);
+	usb_desc_set.device_descriptor = usb_dev_desc;
+	usb_desc_set.descriptors = &cfg;
+	usb_desc_set.ss_device_descriptor = usb_ss_dev_desc;
+	usb_desc_set.ss_descriptors = &ss_cfg;
+	usb_desc_set.device_qualifier = usb_qualifier;
+	usb_desc_set.bos = usb_bos;
+	usb_desc_set.string_count = 5;
+	usb_desc_set.strings = strings;
+	efi_status s = USB->start_ex(&usb_desc_set);
 	if (EFI_ERROR(s)) {
 		print("usb: start failed %x\n", s);
 		USB = NULL;
@@ -187,6 +189,88 @@ starts_with(const char *s, const char *prefix)
 		}
 	}
 	return 1;
+}
+
+/*
+ * Dynamic USB0 (0x0a600000) handoff between Core 0 UEFI UsbDeviceDxe and XNU USB Host (OTG).
+ * When XNU requests ownership (kernel_req = HK_USB0_OWNER_KERNEL) upon Type-C Rd sink attach,
+ * Core 0 cancels usbnet/fastboot transfers, calls USB->stop(), and acknowledges via loader_ack
+ * so Core 0 never touches USB0 MMIO while XNU runs xHCI. On detach (or when the kernel exits),
+ * Core 0 reclaims USB0 and restarts UsbDeviceDxe via USB->start_ex() so PC fastboot/usbnet
+ * resumes seamlessly.
+ */
+static uint8_t usbhost_storage[HK_USBHOST_MAP_SIZE + HK_USBHOST_PAGE - 1];
+static struct hk_usbhost_handoff *usbhost_handoff;
+static int usbhost_kernel_owns;
+
+static void
+usbhost_handoff_prepare(int enabled)
+{
+	usbhost_kernel_owns = 0;
+	if (!enabled) {
+		usbhost_handoff = NULL;
+		return;
+	}
+	uintptr_t pa = ((uintptr_t)usbhost_storage + HK_USBHOST_PAGE - 1) & ~(uintptr_t)(HK_USBHOST_PAGE - 1);
+	usbhost_handoff = (struct hk_usbhost_handoff *)pa;
+	memset(usbhost_handoff, 0, sizeof(*usbhost_handoff));
+	usbhost_handoff->magic = HK_USBHOST_MAGIC;
+	usbhost_handoff->version = HK_USBHOST_VERSION;
+	usbhost_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
+	usbhost_handoff->loader_ack.value = HK_USB0_OWNER_LOADER;
+	usbhost_handoff->loader_usb.value = (USB != NULL) ? 1u : 0u;
+	flush_dcache((uint64_t)(uintptr_t)usbhost_handoff,
+	    (uint64_t)(uintptr_t)usbhost_handoff + sizeof(*usbhost_handoff));
+}
+
+static void
+usbhost_handoff_reclaim(void)
+{
+	if (!usbhost_kernel_owns) {
+		return;
+	}
+	if (USB != NULL && usb_desc_set.device_descriptor != NULL) {
+		(void)USB->start_ex(&usb_desc_set);
+	}
+	usb_rx_queued = 0;
+	usb_connected = 0;
+	usbhost_kernel_owns = 0;
+	if (usbhost_handoff != NULL) {
+		usbhost_handoff->loader_ack.value = HK_USB0_OWNER_LOADER;
+		clean_dcache((uint64_t)(uintptr_t)&usbhost_handoff->loader_ack,
+		    (uint64_t)(uintptr_t)&usbhost_handoff->loader_ack + sizeof(usbhost_handoff->loader_ack));
+	}
+}
+
+static int
+usbhost_handoff_poll(void)
+{
+	if (usbhost_handoff == NULL) {
+		return 0;
+	}
+	flush_dcache((uint64_t)(uintptr_t)&usbhost_handoff->kernel_req,
+	    (uint64_t)(uintptr_t)&usbhost_handoff->kernel_req + sizeof(usbhost_handoff->kernel_req));
+	uint32_t req = usbhost_handoff->kernel_req.value;
+	if (req == HK_USB0_OWNER_KERNEL && !usbhost_kernel_owns) {
+		usbnet_cancel();
+		if (USB != NULL) {
+			if (usb_rx_queued) {
+				USB->abort_xfer(USB_EP_OUT);
+				usb_rx_queued = 0;
+			}
+			if (USB->stop != NULL) {
+				(void)USB->stop();
+			}
+		}
+		usb_connected = 0;
+		usbhost_kernel_owns = 1;
+		usbhost_handoff->loader_ack.value = HK_USB0_OWNER_KERNEL;
+		clean_dcache((uint64_t)(uintptr_t)&usbhost_handoff->loader_ack,
+		    (uint64_t)(uintptr_t)&usbhost_handoff->loader_ack + sizeof(usbhost_handoff->loader_ack));
+	} else if (req == HK_USB0_OWNER_LOADER && usbhost_kernel_owns) {
+		usbhost_handoff_reclaim();
+	}
+	return usbhost_kernel_owns;
 }
 
 /*

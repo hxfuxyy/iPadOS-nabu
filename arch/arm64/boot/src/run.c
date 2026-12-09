@@ -241,10 +241,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	int want_usbnet = usbnet_boot_enabled(pi.cmdline);
 	usbnet_prepare(want_usbnet && USB != NULL &&
 	    kernel_mpidr != this_mpidr && kernel_live != NULL);
+	usbhost_handoff_prepare(kernel_mpidr != this_mpidr && kernel_live != NULL);
 	if (usbnet_enabled) {
 		print("usbnet: shared rings at %x\n", (uint64_t)(uintptr_t)net_shared);
 	} else if (want_usbnet) {
 		print("usbnet: requires resident USB and bootcpu on another core\n");
+	}
+	if (usbhost_handoff != NULL) {
+		print("usbhost: handoff page at %x (loader_usb=%d)\n",
+		    (uint64_t)(uintptr_t)usbhost_handoff, (uint64_t)usbhost_handoff->loader_usb.value);
 	}
 
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
@@ -443,6 +448,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
+	if (usbhost_handoff != NULL) dt_prop_u64(&w, "usbhost-handoff-pa", (uint64_t)(uintptr_t)usbhost_handoff);
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);

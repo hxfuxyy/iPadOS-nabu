@@ -58,6 +58,7 @@ extern void hakios_thermal_quiesce(void);
 extern void hakios_camera_quiesce(void);
 extern void hakios_mic_quiesce(void);
 extern void hakios_bt_uart_quiesce(void);
+extern void hakios_usbhost_quiesce(void);
 extern void hakios_ufs_quiesce(void);
 extern void hakios_ufs_close(void);
 extern void hakios_hfs_sync_for_exit(const char *reason);
@@ -559,6 +560,7 @@ loader_return(void)
 	psci_smp_stop_others();
 #endif
 	hakios_bt_uart_quiesce();
+	hakios_usbhost_quiesce();
 	hakios_ufs_quiesce();
 	hakios_adreno_quiesce();
 	hakios_adsp_quiesce();

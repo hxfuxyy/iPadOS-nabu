@@ -340,6 +340,8 @@ static int reboot_after_return;
 static uint64_t running_slide;
 static int usb_poll_command(void);
 static void usbnet_cancel(void);
+static int usbhost_handoff_poll(void);
+static void usbhost_handoff_reclaim(void);
 
 static uint64_t
 seconds_since(uint64_t then)
