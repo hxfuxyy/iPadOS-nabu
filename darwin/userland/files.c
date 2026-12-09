@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void __attribute__((swiftcall)) copy_boot_node_fn(
@@ -26,6 +27,12 @@ typedef void __attribute__((swiftcall)) copy_boot_node_fn(
 extern int __cxa_guard_acquire(uint64_t *);
 extern void __cxa_guard_release(uint64_t *);
 extern void objc_release(id);
+extern id objc_retain(id);
+
+struct text_range {
+	uint64_t location;
+	uint64_t length;
+};
 
 static id (*original_shared_node)(id, SEL, id, id);
 static id (*original_storage_urls)(id, SEL);
@@ -57,6 +64,16 @@ static void (*original_rename_text_end)(id, SEL);
 static void (*original_rename_overlay_tap)(id, SEL);
 static bool (*original_validate_file_name)(id, SEL, id, id *);
 static bool mirror_os_log;
+static void (*original_rename_text_moved)(id, SEL);
+static bool (*original_rename_text_should_change)(id, SEL, id, struct text_range, id);
+static char rename_candidate[1024];
+static time_t rename_candidate_time;
+static id rename_text_view;
+static char rename_old_text[256];
+static char inline_old_path[1024];
+static char inline_new_path[1024];
+static bool inline_op_seen;
+static unsigned int inline_generation;
 static uint64_t diag_seen[256];
 static char rename_item_assoc_key;
 static char rename_name_assoc_key;
@@ -134,6 +151,13 @@ cf_cstr(id obj, char *buf, size_t size)
 		strlcpy(buf, "(nil)", size);
 	}
 	return buf;
+}
+
+static void
+note_rename_candidate(const char *path)
+{
+	strlcpy(rename_candidate, path, sizeof(rename_candidate));
+	rename_candidate_time = time(NULL);
 }
 
 static void
@@ -687,6 +711,9 @@ fp_item_can_perform(id self, SEL selector, id action)
 			ret = false;
 		}
 	}
+	if (is_rename && ret && have_path) {
+		note_rename_candidate(path);
+	}
 	if (is_rename && diag_first("fpcan", have_path ? path : "(unresolved)", (ok ? 1U : 0U) | (ret ? 2U : 0U))) {
 		log_msg("hakios-files: FPItem canPerform Rename %s orig=%d ret=%d\n",
 		    have_path ? path : "(unresolved)", ok ? 1 : 0, ret ? 1 : 0);
@@ -774,6 +801,9 @@ node_can_perform(id self, SEL selector, id action)
 	bool ret = ok;
 	if (!ok && !path_is_readonly_mount(path) && !is_local_root_path(path) && local_path_writable(path)) {
 		ret = true;
+	}
+	if (ret) {
+		note_rename_candidate(path);
 	}
 	if (diag_first("nodecan", path, (ok ? 1U : 0U) | (ret ? 2U : 0U))) {
 		log_msg("hakios-files: FINode canPerform Rename %s orig=%d ret=%d\n", path, ok ? 1 : 0, ret ? 1 : 0);
@@ -954,6 +984,9 @@ rename_init_common(id (*orig)(id, SEL, id, id), id self, SEL selector, id item, 
 	}
 	log_msg("hakios-files: rename op %s %s item=%s name=%s\n", op != nil ? object_getClassName(op) : "(nil)",
 	    sel_getName(selector), path, cf_cstr(name, name_buf, sizeof(name_buf)));
+	if (inline_old_path[0] != '\0' && paths_equal_local(path, inline_old_path)) {
+		inline_op_seen = true;
+	}
 	if (op != nil) {
 		if (item != nil) {
 			objc_setAssociatedObject(op, &rename_item_assoc_key, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1246,6 +1279,126 @@ item_for_url(id self, SEL selector, id url, id *error)
 }
 
 static void
+inline_fallback_check(void *context)
+{
+	if ((unsigned int)(uintptr_t)context != inline_generation || inline_old_path[0] == '\0') {
+		return;
+	}
+	struct stat old_st;
+	struct stat new_st;
+	if (inline_op_seen) {
+		log_msg("hakios-files: inline rename handled by Files for %s\n", inline_old_path);
+	} else if (lstat(inline_old_path, &old_st) != 0) {
+		log_msg("hakios-files: inline rename %s already gone\n", inline_old_path);
+	} else if (lstat(inline_new_path, &new_st) == 0) {
+		log_msg("hakios-files: inline rename fallback %s target exists\n", inline_new_path);
+	} else if (rename(inline_old_path, inline_new_path) != 0) {
+		log_msg("hakios-files: inline rename fallback %s -> %s failed (errno %d)\n", inline_old_path,
+		    inline_new_path, errno);
+	} else {
+		log_msg("hakios-files: inline rename fallback %s -> %s\n", inline_old_path, inline_new_path);
+	}
+	inline_old_path[0] = '\0';
+	inline_new_path[0] = '\0';
+}
+
+static void
+inline_rename_commit(id text_view, const char *how)
+{
+	if (text_view == nil) {
+		log_msg("hakios-files: inline rename %s without text view\n", how);
+		return;
+	}
+	char new_text[256];
+	cf_cstr(((id (*)(id, SEL))objc_msgSend)(text_view, sel_registerName("text")), new_text, sizeof(new_text));
+	if (rename_candidate[0] == '\0' || time(NULL) - rename_candidate_time > 600) {
+		log_msg("hakios-files: inline rename %s text=%s: no recent Rename candidate\n", how, new_text);
+		return;
+	}
+	const char *slash = strrchr(rename_candidate, '/');
+	if (slash == NULL || slash == rename_candidate) {
+		return;
+	}
+	const char *base = slash + 1;
+	const char *dot = strrchr(base, '.');
+	size_t stem_len = dot != NULL && dot > base ? (size_t)(dot - base) : strlen(base);
+	bool full = strcmp(rename_old_text, base) == 0;
+	bool stem = !full && strlen(rename_old_text) == stem_len && strncmp(rename_old_text, base, stem_len) == 0;
+	if (!full && !stem) {
+		log_msg("hakios-files: inline rename %s old=%s does not match candidate %s\n", how, rename_old_text,
+		    rename_candidate);
+		return;
+	}
+	if (new_text[0] == '\0' || new_text[0] == '.' || strchr(new_text, '/') != NULL ||
+	    strcmp(new_text, rename_old_text) == 0) {
+		log_msg("hakios-files: inline rename %s unchanged or invalid name %s\n", how, new_text);
+		return;
+	}
+	const char *new_dot = strrchr(new_text, '.');
+	if (full && strcmp(new_dot != NULL && new_dot > new_text ? new_dot : "",
+	    dot != NULL && dot > base ? dot : "") != 0) {
+		log_msg("hakios-files: inline rename %s extension change %s -> %s left to Files\n", how, base, new_text);
+		return;
+	}
+	char new_path[1024];
+	int n = snprintf(new_path, sizeof(new_path), "%.*s/%s%s", (int)(slash - rename_candidate), rename_candidate,
+	    new_text, stem && dot != NULL && dot > base ? dot : "");
+	if (n <= 0 || (size_t)n >= sizeof(new_path)) {
+		return;
+	}
+	strlcpy(inline_old_path, rename_candidate, sizeof(inline_old_path));
+	strlcpy(inline_new_path, new_path, sizeof(inline_new_path));
+	inline_op_seen = false;
+	inline_generation++;
+	log_msg("hakios-files: inline rename %s %s -> %s\n", how, inline_old_path, inline_new_path);
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(),
+	    (void *)(uintptr_t)inline_generation, inline_fallback_check);
+}
+
+static void
+capture_old_text(void *context)
+{
+	id text_view = (id)context;
+	if (text_view == rename_text_view) {
+		cf_cstr(((id (*)(id, SEL))objc_msgSend)(text_view, sel_registerName("text")), rename_old_text,
+		    sizeof(rename_old_text));
+		log_msg("hakios-files: inline rename began old=%s candidate=%s\n", rename_old_text,
+		    rename_candidate[0] != '\0' ? rename_candidate : "(none)");
+	}
+	objc_release(text_view);
+}
+
+static void
+rename_text_moved(id self, SEL selector)
+{
+	original_rename_text_moved(self, selector);
+	id superview = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("superview"));
+	if (superview != nil) {
+		if (rename_text_view != self) {
+			if (rename_text_view != nil) {
+				objc_release(rename_text_view);
+			}
+			rename_text_view = objc_retain(self);
+			rename_old_text[0] = '\0';
+			dispatch_async_f(dispatch_get_main_queue(), objc_retain(self), capture_old_text);
+		}
+	} else if (rename_text_view == self) {
+		objc_release(rename_text_view);
+		rename_text_view = nil;
+	}
+}
+
+static bool
+rename_text_should_change(id self, SEL selector, id text_view, struct text_range range, id text)
+{
+	if (text != nil && CFGetTypeID((CFTypeRef)text) == CFStringGetTypeID() &&
+	    CFEqual((CFStringRef)text, CFSTR("\n"))) {
+		inline_rename_commit(self, "return");
+	}
+	return original_rename_text_should_change(self, selector, text_view, range, text);
+}
+
+static void
 rename_text_end(id self, SEL selector)
 {
 	log_msg("hakios-files: rename text view endEditing\n");
@@ -1269,6 +1422,7 @@ static void
 rename_overlay_tap(id self, SEL selector)
 {
 	log_msg("hakios-files: rename overlay tapped\n");
+	inline_rename_commit(rename_text_view, "overlay");
 	original_rename_overlay_tap(self, selector);
 }
 
@@ -1504,6 +1658,18 @@ install_files_ui_hooks(void *context)
 		original_rename_text_end = (void (*)(id, SEL))method_getImplementation(text_end);
 		method_setImplementation(text_end, (IMP)rename_text_end);
 	}
+	Method text_moved = text_cls != Nil ? class_getInstanceMethod(text_cls, sel_registerName("didMoveToSuperview")) : NULL;
+	if (text_moved != NULL) {
+		original_rename_text_moved = (void (*)(id, SEL))method_getImplementation(text_moved);
+		method_setImplementation(text_moved, (IMP)rename_text_moved);
+	}
+	Method should_change = text_cls != Nil ? class_getInstanceMethod(text_cls,
+	    sel_registerName("textView:shouldChangeTextInRange:replacementText:")) : NULL;
+	if (should_change != NULL) {
+		original_rename_text_should_change =
+		    (bool (*)(id, SEL, id, struct text_range, id))method_getImplementation(should_change);
+		method_setImplementation(should_change, (IMP)rename_text_should_change);
+	}
 	Class inline_cls = objc_getClass("_TtC5Files25DOCInlineRenameController");
 	Method overlay_tap = inline_cls != Nil ? class_getInstanceMethod(inline_cls, sel_registerName("didTapOverlay")) : NULL;
 	if (overlay_tap != NULL) {
@@ -1517,8 +1683,9 @@ install_files_ui_hooks(void *context)
 		original_validate_file_name = (bool (*)(id, SEL, id, id *))method_getImplementation(validate);
 		method_setImplementation(validate, (IMP)validate_file_name);
 	}
-	log_msg("hakios-files: Files rename UI hooks textEnd=%d overlay=%d validate=%d\n",
-	    original_rename_text_end != NULL ? 1 : 0, original_rename_overlay_tap != NULL ? 1 : 0,
+	log_msg("hakios-files: Files rename UI hooks textEnd=%d moved=%d return=%d overlay=%d validate=%d\n",
+	    original_rename_text_end != NULL ? 1 : 0, original_rename_text_moved != NULL ? 1 : 0,
+	    original_rename_text_should_change != NULL ? 1 : 0, original_rename_overlay_tap != NULL ? 1 : 0,
 	    original_validate_file_name != NULL ? 1 : 0);
 }
 
