@@ -9,6 +9,7 @@
 #include "../drivers/board/wcn3990_htt.h"
 #include "../drivers/board/wcn3990_scan_wire.h"
 #include "../drivers/board/wcn3990_join_wire.h"
+#include "../drivers/board/wcn3990_wpa_wire.h"
 
 #define WCN3990_HTT_ENTRIES 512u
 #define WCN3990_HTT_FILL WCN3990_HTT_RX_SLOT_COUNT
@@ -35,7 +36,7 @@ static const struct {
 } wcn3990_net = { { 2, 3, 4, 5, 6, 7 } };
 static _Alignas(4096) uint8_t arena[WCN3990_HTT_BUFFERS + WCN3990_HTT_FILL * WCN3990_RX_SIZE];
 static bool published;
-static unsigned delivered;
+static unsigned delivered, delivered_eapol;
 
 #include "auth_state.inc"
 
@@ -57,7 +58,12 @@ FlushPoC_DcacheRegion(vm_offset_t address, unsigned size)
 static void
 hakios_net_input(const uint8_t *frame, size_t size)
 {
-	assert(size == 15 && memcmp(frame, wcn3990_net.address, 6) == 0 && frame[14] == 0x42);
+	assert(memcmp(frame, wcn3990_net.address, 6) == 0);
+	if (size == 22 && frame[12] == 0x88 && frame[13] == 0x8e && frame[15] == 0) {
+		delivered_eapol++;
+		return;
+	}
+	assert(size == 15 && frame[14] == 0x42);
 	delivered++;
 }
 
@@ -75,6 +81,79 @@ complete_open_frame_flags(unsigned slot, uint32_t msdu_end_flags)
 	payload[6] = 2;
 	payload[12] = 8;
 	payload[14] = 0x42;
+}
+
+static void complete_open_frame(unsigned slot);
+
+static void
+complete_eapol_frame(unsigned slot, uint8_t type)
+{
+	complete_open_frame(slot);
+	uint8_t *payload = arena + WCN3990_HTT_BUFFERS + slot * WCN3990_RX_SIZE + WCN3990_HTT_RX_PAYLOAD;
+	payload[12] = 0x88;
+	payload[13] = 0x8e;
+	payload[14] = 1;
+	payload[15] = type;
+	payload[16] = 0;
+	payload[17] = 4;
+	payload[18] = 1;
+	payload[19] = 7;
+	payload[20] = 0;
+	payload[21] = 4;
+}
+
+static void
+enterprise_port(void)
+{
+	const struct hakios_sta_bss corp = { .capability = 0x11 };
+	uint32_t base = WCN3990_IOVA + WCN3990_HTT_BUFFERS;
+	uint8_t event[44] = { WCN3990_HTT_RX_IN_ORDER, 16, 7, 0, 0, 0, 3 };
+	wcn3990_wmi_put32(event + 8, base);
+	wcn3990_wmi_put32(event + 20, base + WCN3990_RX_SIZE);
+	wcn3990_wmi_put32(event + 32, base + 2 * WCN3990_RX_SIZE);
+	event[16] = 22;
+	event[28] = 22;
+	event[40] = 15;
+
+	wcn3990_auth.bss = &corp;
+	wcn3990_auth.enterprise = true;
+	wcn3990_auth.eapol_wait = true;
+	wcn3990_auth.pmk_wait = true;
+	wcn3990_auth.wpa_ready = false;
+	wcn3990_auth.eapol_rx_len = 0;
+	unsigned before = delivered;
+	complete_eapol_frame(0, 0);
+	complete_eapol_frame(1, 3);
+	complete_open_frame(2);
+	wcn3990_station_data_rx(event, sizeof(event));
+	assert(!wcn3990_dma.htt_rx_fault && delivered_eapol == 1 && delivered == before);
+	assert(wcn3990_auth.eapol_rx_len == 22 && wcn3990_auth.eapol_rx[15] == 3);
+
+	complete_eapol_frame(0, 0);
+	complete_eapol_frame(1, 3);
+	complete_open_frame(2);
+	wcn3990_auth.eapol_rx[15] = 9;
+	wcn3990_station_data_rx(event, sizeof(event));
+	assert(delivered_eapol == 2 && wcn3990_auth.eapol_rx[15] == 3 && delivered == before);
+
+	wcn3990_auth.pmk_wait = false;
+	wcn3990_auth.eapol_wait = false;
+	wcn3990_auth.wpa_ready = true;
+	complete_eapol_frame(0, 0);
+	complete_eapol_frame(1, 3);
+	complete_open_frame(2);
+	wcn3990_auth.eapol_rx_len = 0;
+	wcn3990_station_data_rx(event, sizeof(event));
+	assert(delivered_eapol == 3 && wcn3990_auth.eapol_rx_len == 0 && delivered == before + 1);
+
+	wcn3990_auth.enterprise = false;
+	wcn3990_auth.wpa_ready = false;
+	complete_eapol_frame(0, 0);
+	complete_eapol_frame(1, 3);
+	complete_open_frame(2);
+	wcn3990_station_data_rx(event, sizeof(event));
+	assert(delivered_eapol == 3 && delivered == before + 1);
+	assert(!wcn3990_dma.htt_rx_fault);
 }
 
 static void
@@ -198,9 +277,13 @@ main(void)
 	assert(wcn3990_htt_rx_ethernet_ref(eth_buf, 15, wcn3990_net.address, bssid, eth_out, &ref) == 15);
 	assert(ref == eth_buf + WCN3990_HTT_RX_PAYLOAD);
 
+	enterprise_port();
+	wcn3990_auth.bss = &open;
+	unsigned index_before = wcn3990_dma.htt_rx_index, delivered_before = delivered;
+
 	complete_open_frame(0);
 	wcn3990_station_data_rx(event, sizeof(event));
-	assert(wcn3990_dma.htt_rx_fault && delivered == 5 && wcn3990_dma.htt_rx_index == 4);
+	assert(wcn3990_dma.htt_rx_fault && delivered == delivered_before && wcn3990_dma.htt_rx_index == index_before);
 	assert(wcn3990_le32(arena + WCN3990_HTT_BUFFERS + WCN3990_HTT_RX_ATTENTION) == WCN3990_HTT_RX_DONE);
 
 	puts("WCN3990 HTT RX ring publication and DMA-retention tests passed");
