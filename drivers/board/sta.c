@@ -47,7 +47,8 @@ static unsigned sta_reads;
 static bool sta_on;
 
 /* what has been asked for and not begun */
-static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave;
+static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave, asked_pmk;
+static uint8_t asked_pmk_what[32];
 static struct hakios_sta_scan asked_scan_what;
 static struct hakios_sta_join asked_join_what;
 static struct hakios_sta_join standing;
@@ -93,14 +94,16 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	static struct hakios_sta_scan scan;
 	static struct hakios_sta_join join;
+	static uint8_t pmk[32];
 
 	for (;;) {
 		const struct hakios_sta_ops *ops;
 		bool power = false, power_on = false, leave = false, do_join = false, do_rejoin = false, do_scan = false;
+		bool do_pmk = false;
 		int error = 0;
 
 		lck_mtx_lock(&sta_lock);
-		while (sta_ops == NULL || !(asked_power || asked_leave || asked_join || asked_scan)) {
+		while (sta_ops == NULL || !(asked_power || asked_leave || asked_pmk || asked_join || asked_scan)) {
 			if (rejoin_at != 0 && sta_ops != NULL && mach_absolute_time() >= rejoin_at) {
 				rejoin_at = 0;
 				if (standing.ssid_length != 0 && sta_on) {
@@ -124,6 +127,11 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 		} else if (asked_leave) {
 			leave = true;
 			asked_leave = false;
+		} else if (asked_pmk) {
+			do_pmk = true;
+			memcpy(pmk, asked_pmk_what, sizeof(pmk));
+			bzero(asked_pmk_what, sizeof(asked_pmk_what));
+			asked_pmk = false;
 		} else if (asked_join) {
 			do_join = true;
 			do_rejoin = rejoining;
@@ -165,6 +173,15 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 		} else if (leave) {
 			ops->leave();
 			hakios_apple80211_event(HAKIOS_STA_LINK, 0);
+		} else if (do_pmk) {
+			hakios_wifi_tell("sta: 802.1X PMK handshake start\n");
+			error = ops->pmk != NULL ? ops->pmk(pmk) : EOPNOTSUPP;
+			bzero(pmk, sizeof(pmk));
+			hakios_wifi_tell("sta: 802.1X PMK handshake finished (error=%d)\n", error);
+			hakios_apple80211_event(HAKIOS_STA_PORT, error);
+			if (error != 0) {
+				hakios_apple80211_event(HAKIOS_STA_LINK, error);
+			}
 		} else if (do_join) {
 			hakios_wifi_tell("sta: join start (sec=%d, ssid_len=%u)\n", (int)join.security, join.ssid_length);
 			error = ops->join(&join);
@@ -219,7 +236,8 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	if (ops == NULL) {
 		lck_mtx_lock(&sta_lock);
 		__atomic_store_n(&sta_ops, NULL, __ATOMIC_RELEASE);
-		asked_power = asked_scan = asked_join = asked_leave = false;
+		asked_power = asked_scan = asked_join = asked_leave = asked_pmk = false;
+		bzero(asked_pmk_what, sizeof(asked_pmk_what));
 		rejoin_at = 0;
 		while (sta_calls || sta_reads != 0) {
 			lck_mtx_sleep(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_calls, THREAD_UNINT);
@@ -293,7 +311,7 @@ hakios_sta_busy(void)
 	bool busy;
 
 	lck_mtx_lock(&sta_lock);
-	busy = sta_ops != NULL && (sta_calls || asked_power || asked_leave || asked_join || asked_scan);
+	busy = sta_ops != NULL && (sta_calls || asked_power || asked_leave || asked_pmk || asked_join || asked_scan);
 	lck_mtx_unlock(&sta_lock);
 	return busy;
 }
@@ -315,7 +333,8 @@ hakios_sta_ask_power(bool on)
 	asked_power = true;
 	asked_power_on = on;
 	if (!on) {
-		asked_scan = asked_join = asked_leave = false;
+		asked_scan = asked_join = asked_leave = asked_pmk = false;
+		bzero(asked_pmk_what, sizeof(asked_pmk_what));
 		rejoin_at = 0;
 	}
 	lck_mtx_unlock(&sta_lock);
@@ -366,7 +385,8 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 	rejoin_at = 0;
 	asked_join_what = *what;
 	asked_join = true;
-	asked_leave = false;
+	asked_leave = asked_pmk = false;
+	bzero(asked_pmk_what, sizeof(asked_pmk_what));
 	lck_mtx_unlock(&sta_lock);
 	hakios_wifi_tell("sta: join queued (sec=%d, ssid_len=%u)\n", (int)what->security, what->ssid_length);
 	thread_wakeup((event_t)&sta_ops);
@@ -382,12 +402,29 @@ hakios_sta_ask_leave(void)
 		return ENXIO;
 	}
 	asked_leave = true;
-	asked_join = false;
+	asked_join = asked_pmk = false;
 	rejoin_at = 0;
 	bzero(&asked_join_what, sizeof(asked_join_what));
+	bzero(asked_pmk_what, sizeof(asked_pmk_what));
 	bzero(&fallback, sizeof(fallback));
 	lck_mtx_unlock(&sta_lock);
 	hakios_wifi_tell("sta: leave queued\n");
+	thread_wakeup((event_t)&sta_ops);
+	return 0;
+}
+
+int
+hakios_sta_ask_pmk(const uint8_t pmk[32])
+{
+	lck_mtx_lock(&sta_lock);
+	if (sta_ops == NULL || !sta_on || sta_ops->pmk == NULL) {
+		lck_mtx_unlock(&sta_lock);
+		return sta_ops == NULL ? ENXIO : !sta_on ? ENETDOWN : EOPNOTSUPP;
+	}
+	memcpy(asked_pmk_what, pmk, sizeof(asked_pmk_what));
+	asked_pmk = true;
+	lck_mtx_unlock(&sta_lock);
+	hakios_wifi_tell("sta: 802.1X PMK queued\n");
 	thread_wakeup((event_t)&sta_ops);
 	return 0;
 }

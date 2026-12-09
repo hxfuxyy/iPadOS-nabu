@@ -525,6 +525,21 @@ refusals(void)
 	CHECK(printed_has(line), "said at the end: %s", printed);
 }
 
+/* the 802.1X port opened: Apple80211's RSN_HANDSHAKE_DONE (20); kept closed: no event of its own */
+static void
+port_events(void)
+{
+	unsigned before = fake_events;
+
+	hakios_apple80211_event(HAKIOS_STA_PORT, 0);
+	CHECK(fake_events == before + 1 && fake_last_event.event_code == EVENT_RSN_HANDSHAKE_DONE &&
+	    fake_last_event.kev_class == KEV_IEEE80211_CLASS, "event 20: %u", fake_last_event.event_code);
+	CHECK(printed_has("802.1X port authorized"), "said: %s", printed);
+	hakios_apple80211_event(HAKIOS_STA_PORT, EAUTH);
+	CHECK(fake_events == before + 1, "no event for a port that stays closed: %u", fake_events - before);
+	CHECK(printed_has("802.1X port stays closed"), "said: %s", printed);
+}
+
 static void
 no_station(void)
 {
@@ -544,6 +559,7 @@ main(int argc, char **argv)
 		{ "short_buffer", short_buffer }, { "join", join }, { "scan_request", scan_request }, { "channels_by_number", channels_by_number },
 		{ "ipados27_scan_buffers", ipados27_scan_buffers }, { "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "no_station", no_station }, { "channels_marked", channels_marked },
+		{ "port_events", port_events },
 	};
 
 	if (argc < 2) {

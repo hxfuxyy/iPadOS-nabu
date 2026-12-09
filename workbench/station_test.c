@@ -134,7 +134,24 @@ radio_channels_of(struct hakios_sta_channel *out, unsigned most)
 	return radio_channels;
 }
 
+static volatile int pmk_error;
+
+static int
+radio_pmk(const uint8_t pmk[32])
+{
+	char line[16];
+
+	snprintf(line, sizeof(line), "pmk:%02x%02x ", pmk[0], pmk[31]);
+	call(line);
+	return pmk_error;
+}
+
 static const struct hakios_sta_ops radio = {
+	.power = radio_power, .scan = radio_scan, .heard = radio_heard, .join = radio_join, .leave = radio_leave,
+	.state = radio_state, .channels = radio_channels_of, .pmk = radio_pmk, .address = { 2, 0, 0, 0, 0, 1 },
+};
+
+static const struct hakios_sta_ops radio_without_pmk = {
 	.power = radio_power, .scan = radio_scan, .heard = radio_heard, .join = radio_join, .leave = radio_leave,
 	.state = radio_state, .channels = radio_channels_of, .address = { 2, 0, 0, 0, 0, 1 },
 };
@@ -405,6 +422,36 @@ address(void)
 	CHECK(hakios_sta_address(mac) && mac[0] == 2 && mac[5] == 1, "the radio's: %02x..%02x", mac[0], mac[5]);
 }
 
+/* the PMK of an 802.1X network: handed to the radio on the layer's thread, the port's fate said; a failure is also the link's */
+static void
+enterprise_pmk(void)
+{
+	struct hakios_sta_join corp = network("corp");
+	uint8_t pmk[32];
+
+	memset(pmk, 0xa5, sizeof(pmk));
+	pmk[31] = 0x5a;
+	CHECK(hakios_sta_ask_pmk(pmk) == ENXIO, "no radio yet");
+	hakios_sta_attach(&radio_without_pmk);
+	CHECK(hakios_sta_ask_pmk(pmk) == EOPNOTSUPP, "a radio that cannot take one");
+	hakios_sta_attach(NULL);
+	hakios_sta_attach(&radio);
+	corp.security = HAKIOS_STA_WPA2_8021X;
+	corp.passphrase_length = 0;
+	CHECK(hakios_sta_ask_join(&corp) == 0, "an 802.1X network asked for");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(joined_with.security == HAKIOS_STA_WPA2_8021X, "the radio is told it is 802.1X: %d", joined_with.security);
+	CHECK(hakios_sta_ask_pmk(pmk) == 0, "the PMK given");
+	WAIT_FOR(had(HAKIOS_STA_PORT, 0), 3000);
+	CHECK(called("join:corp pmk:a55a ") && had(HAKIOS_STA_PORT, 0) && !had(HAKIOS_STA_LINK, EAUTH), "the port open: %s", calls);
+	pmk_error = EAUTH;
+	CHECK(hakios_sta_ask_pmk(pmk) == 0, "a PMK the access point does not share");
+	WAIT_FOR(had(HAKIOS_STA_LINK, EAUTH), 3000);
+	CHECK(had(HAKIOS_STA_PORT, EAUTH) && had(HAKIOS_STA_LINK, EAUTH), "the port stays closed and the link is gone");
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	CHECK(hakios_sta_ask_pmk(pmk) == ENETDOWN, "no PMK for a radio that is off");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -413,6 +460,7 @@ main(int argc, char **argv)
 		{ "join_and_leave", join_and_leave }, { "standing_network", standing_network }, { "wrong_passphrase", wrong_passphrase },
 		{ "lost", lost }, { "radio_goes", radio_goes }, { "off_while_joined", off_while_joined }, { "power_refused", power_refused },
 		{ "another_standing_network", another_standing_network }, { "goes_during_a_call", goes_during_a_call }, { "address", address },
+		{ "enterprise_pmk", enterprise_pmk },
 	};
 
 	if (argc < 2) {
