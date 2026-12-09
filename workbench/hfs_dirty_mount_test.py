@@ -225,6 +225,9 @@ def install_overflow_fixture(path):
     claimed |= {new + i for i in range(64, 80, 2)} | {new + 80, new + 81}
     return claimed
 
+def new_start(path):
+    return (fork_at(path, 3) // B) + 64
+
 def expected_bitmap(claimed, total):
     data = bytearray((total + 7) // 8)
     for block in claimed:
@@ -267,6 +270,29 @@ def cases(temp, binary):
     write(image, VH + 64, hfs.pack("I", 100))
     _, stats = mount(binary, image)
     assert u32(image, VH + 64) == 100 and stats["writes"] == 0
+
+    for allocated, expect_blocks in ((10, 9), (11, 9)):
+        grown = temp / f"grown-{allocated}.hfs"
+        shutil.copyfile(base, grown)
+        dirty(grown)
+        install_overflow_fixture(grown)
+        cat_at = fork_at(grown, 2)
+        records = records_at(grown, cat_at + 2 * B, 2 * B)
+        for i, record in enumerate(records):
+            key_size = 2 + struct.unpack_from(">H", record)[0]
+            value = record[key_size:]
+            if value[:2] == hfs.pack("H", 2) and value[8:12] == hfs.pack("I", 16):
+                records[i] = record[:key_size] + value[:88] + fork(new_start(grown), [1] * 8, allocated) + value[168:]
+                at = i
+        write(grown, cat_at + 2 * B, hfs.node(-1, 1, records, 2 * B))
+        log, stats = mount(binary, grown)
+        assert "repaired 1 forks" in log
+        record = records_at(grown, cat_at + 2 * B, 2 * B)[at]
+        key_size = 2 + struct.unpack_from(">H", record)[0]
+        size, total = struct.unpack_from(">Q", record, key_size + 88)[0], struct.unpack_from(">I", record, key_size + 100)[0]
+        assert (size, total) == (expect_blocks * B, expect_blocks)
+        log, stats = mount(binary, grown)
+        assert stats["writes"] == 0 or "repaired" not in log
 
     equal = temp / "equal.hfs"
     shutil.copyfile(base, equal)

@@ -53,11 +53,20 @@ struct fsck_cache {
 	uint8_t data[FSCK_IO_SIZE];
 };
 
+#define FSCK_FORK_FIXES 32
+
+struct fsck_fork_fix {
+	uint64_t position, size;
+	uint32_t id, total;
+};
+
 struct fsck_state {
 	const struct fsck_io *io;
 	uint32_t block_size, total, damaged, files, folders, max_id;
 	uint64_t allocated;
 	bool overlap, unresolved;
+	unsigned unresolved_reports, fork_fix_count;
+	struct fsck_fork_fix fork_fixes[FSCK_FORK_FIXES];
 	struct fsck_catalog_entry **catalog;
 	unsigned catalog_slots;
 	struct fsck_fork forks[FSCK_FILES];
@@ -422,9 +431,36 @@ fsck_inline_fork(struct fsck_state *fs, const HFSPlusForkData *fork, uint32_t *b
 	return error;
 }
 
+static void
+fsck_unresolved(struct fsck_state *fs, const char *what, uint32_t id)
+{
+	fs->unresolved = true;
+	if (fs->unresolved_reports++ < 16)
+		hfs_say("hfs: fsck-lite unresolved: %s (id %u)\n", what, id);
+}
+
+static void
+fsck_fix_fork(struct fsck_state *fs, uint32_t id, uint64_t position,
+    const HFSPlusForkData *fork, uint32_t mapped, const char *what)
+{
+	if (fs->fork_fix_count == FSCK_FORK_FIXES) {
+		fsck_unresolved(fs, what, id);
+		return;
+	}
+	uint64_t size = fsck_u64(&fork->logicalSize);
+	uint64_t limit = (uint64_t)mapped * fs->block_size;
+	struct fsck_fork_fix *fix = &fs->fork_fixes[fs->fork_fix_count++];
+	fix->position = position;
+	fix->id = id;
+	fix->total = mapped;
+	fix->size = size > limit ? limit : size;
+	hfs_say("hfs: fsck-lite fork of id %u: %s; blocks %u -> %u, size %llu -> %llu\n", id, what,
+	    fsck_u32(&fork->totalBlocks), mapped, (unsigned long long)size, (unsigned long long)fix->size);
+}
+
 static int
 fsck_catalog_fork(struct fsck_state *fs, uint32_t id, uint8_t type,
-    const HFSPlusForkData *fork)
+    const HFSPlusForkData *fork, uint64_t position)
 {
 	uint32_t blocks;
 	bool full;
@@ -434,11 +470,13 @@ fsck_catalog_fork(struct fsck_state *fs, uint32_t id, uint8_t type,
 	uint32_t total = fsck_u32(&fork->totalBlocks);
 	struct fsck_overflow *overflow = fsck_find_overflow(fs, id, type);
 	if (overflow) {
-		if (overflow->used || overflow->first != blocks || overflow->end != total)
-			fs->unresolved = true;
+		if (overflow->used || overflow->first != blocks)
+			fsck_unresolved(fs, "fork overflow extents disagree with the fork", id);
+		else if (overflow->end != total)
+			fsck_fix_fork(fs, id, position, fork, overflow->end, "overflow extents end elsewhere");
 		overflow->used = true;
 	} else if (blocks != total) {
-		fs->unresolved = true;
+		fsck_fix_fork(fs, id, position, fork, blocks, "no overflow extents for the rest");
 	}
 	return 0;
 }
@@ -482,7 +520,7 @@ fsck_catalog_identity(struct fsck_state *fs, struct fsck_catalog_entry *entry,
 		hash = (hash ^ name[i]) * 1099511628211ULL;
 	if ((entry->object || entry->thread) &&
 	    (entry->parent != parent || entry->type != type || entry->name_hash != hash))
-		fs->unresolved = true;
+		fsck_unresolved(fs, "catalog record and thread disagree", entry->id);
 	entry->parent = parent;
 	entry->type = type;
 	entry->name_hash = hash;
@@ -502,7 +540,7 @@ fsck_attr_record(struct fsck_tree *tree, const uint8_t *key, const uint8_t *reco
 	if (fs->catalog) {
 		struct fsck_catalog_entry *entry = fsck_catalog_slot(fs, fsck_u32(key + 4), false);
 		if (!entry || !entry->object)
-			fs->unresolved = true;
+			fsck_unresolved(fs, "attribute without a catalog object", fsck_u32(key + 4));
 	}
 	if (type == kHFSPlusAttrExtents) {
 		uint32_t blocks;
@@ -609,9 +647,11 @@ fsck_catalog_record(struct fsck_state *fs, const uint8_t *key, const uint8_t *re
 		return EFTYPE;
 	if (mode == S_IFLNK && fsck_u64(&entry->dataFork.logicalSize) > MAXPATHLEN)
 		return EFTYPE;
-	int error = fsck_catalog_fork(fs, id, 0, &entry->dataFork);
+	int error = fsck_catalog_fork(fs, id, 0, &entry->dataFork,
+	    position + offsetof(HFSPlusCatalogFile, dataFork));
 	if (!error)
-		error = fsck_catalog_fork(fs, id, 0xff, &entry->resourceFork);
+		error = fsck_catalog_fork(fs, id, 0xff, &entry->resourceFork,
+		    position + offsetof(HFSPlusCatalogFile, resourceFork));
 	fs->files++;
 	return error;
 }
@@ -905,8 +945,10 @@ static bool
 fsck_catalog_connected(struct fsck_state *fs)
 {
 	struct fsck_catalog_entry *root = fsck_catalog_slot(fs, kHFSRootFolderID, false);
-	if (!root || !root->object || !root->thread)
+	if (!root || !root->object || !root->thread) {
+		fsck_unresolved(fs, "root folder record or thread missing", kHFSRootFolderID);
 		return false;
+	}
 	root->connected = true;
 	for (unsigned i = 0; i < fs->catalog_slots / FSCK_CATALOG_PAGE; i++) {
 		struct fsck_catalog_entry *page = fs->catalog[i];
@@ -918,12 +960,18 @@ fsck_catalog_connected(struct fsck_state *fs)
 				continue;
 			struct fsck_catalog_entry *current = entry;
 			while (!current->connected) {
-				if (!current->object || !current->thread || current->walking)
+				if (!current->object || !current->thread || current->walking) {
+					fsck_unresolved(fs, !current->object ? "catalog thread without a record" :
+					    !current->thread ? "catalog record without a thread" : "catalog parent loop", current->id);
 					return false;
+				}
 				current->walking = true;
+				uint32_t child = current->id;
 				current = fsck_catalog_slot(fs, current->parent, false);
-				if (!current || current->type != kHFSPlusFolderRecord)
+				if (!current || current->type != kHFSPlusFolderRecord) {
+					fsck_unresolved(fs, "catalog entry whose parent folder is missing", child);
 					return false;
+				}
 			}
 			current = entry;
 			while (!current->connected) {
@@ -936,9 +984,59 @@ fsck_catalog_connected(struct fsck_state *fs)
 }
 
 static int
-fsck_repair_valences(struct fsck_state *fs)
+fsck_catalog_write(struct fsck_state *fs, uint64_t position, const uint8_t *value, unsigned length)
 {
 	struct fsck_fork *fork = &fs->forks[FSCK_CAT];
+	for (unsigned done = 0; done < length;) {
+		uint64_t remaining;
+		uint64_t phys = fsck_map(fs, fork, position + done, &remaining);
+		if (!remaining)
+			return EFTYPE;
+		unsigned within = phys % fs->block_size;
+		unsigned take = fs->block_size - within;
+		if (take > length - done)
+			take = length - done;
+		uint64_t block = phys - within;
+		int error = fsck_budget(fs->io);
+		if (!error)
+			error = fs->io->read(fs->io->arg, block, fs->leaf_cache->data, fs->block_size);
+		if (error)
+			return error;
+		memcpy(fs->leaf_cache->data + within, value + done, take);
+		error = fs->io->write(fs->io->arg, block, fs->leaf_cache->data, fs->block_size);
+		if (error)
+			return error;
+		done += take;
+	}
+	return 0;
+}
+
+static int
+fsck_repair_forks(struct fsck_state *fs)
+{
+	for (unsigned i = 0; i < fs->fork_fix_count; i++) {
+		const struct fsck_fork_fix *fix = &fs->fork_fixes[i];
+		uint8_t value[offsetof(HFSPlusForkData, extents)];
+		fsck_put32(value, (uint32_t)(fix->size >> 32));
+		fsck_put32(value + 4, (uint32_t)fix->size);
+		int error = fsck_catalog_write(fs, fix->position + offsetof(HFSPlusForkData, logicalSize),
+		    value, 8);
+		if (!error) {
+			fsck_put32(value, fix->total);
+			error = fsck_catalog_write(fs, fix->position + offsetof(HFSPlusForkData, totalBlocks),
+			    value, 4);
+		}
+		if (error)
+			return error;
+	}
+	if (fs->fork_fix_count)
+		hfs_say("hfs: fsck-lite repaired %u forks\n", fs->fork_fix_count);
+	return fs->fork_fix_count ? fs->io->flush(fs->io->arg) : 0;
+}
+
+static int
+fsck_repair_valences(struct fsck_state *fs)
+{
 	uint32_t repaired = 0;
 	for (unsigned i = 0; i < fs->catalog_slots / FSCK_CATALOG_PAGE; i++) {
 		struct fsck_catalog_entry *page = fs->catalog[i];
@@ -950,27 +1048,9 @@ fsck_repair_valences(struct fsck_state *fs)
 				continue;
 			uint8_t value[4];
 			fsck_put32(value, entry->children);
-			for (unsigned done = 0; done < sizeof(value);) {
-				uint64_t remaining;
-				uint64_t phys = fsck_map(fs, fork, entry->position + done, &remaining);
-				if (!remaining)
-					return EFTYPE;
-				unsigned within = phys % fs->block_size;
-				unsigned take = fs->block_size - within;
-				if (take > sizeof(value) - done)
-					take = sizeof(value) - done;
-				uint64_t block = phys - within;
-				int error = fsck_budget(fs->io);
-				if (!error)
-					error = fs->io->read(fs->io->arg, block, fs->leaf_cache->data, fs->block_size);
-				if (error)
-					return error;
-				memcpy(fs->leaf_cache->data + within, value + done, take);
-				error = fs->io->write(fs->io->arg, block, fs->leaf_cache->data, fs->block_size);
-				if (error)
-					return error;
-				done += take;
-			}
+			int error = fsck_catalog_write(fs, entry->position, value, sizeof(value));
+			if (error)
+				return error;
 			repaired++;
 		}
 	}
@@ -1107,7 +1187,7 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		goto out;
 	for (unsigned i = 0; i < FSCK_FILES; i++) {
 		if (fs->forks[i].mapped != fs->forks[i].blocks) {
-			fs->unresolved = true;
+			fsck_unresolved(fs, "system file not fully mapped", i);
 		}
 	}
 	/* A damaged overflow tree need not prevent inspecting trees whose
@@ -1124,7 +1204,8 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		goto out;
 	}
 	for (unsigned i = 0; i < fs->overflow_count; i++)
-		fs->unresolved |= !fs->overflow[i].used;
+		if (!fs->overflow[i].used)
+			fsck_unresolved(fs, "overflow extents without a fork", fs->overflow[i].id);
 	if (!fs->catalog || !fsck_catalog_connected(fs))
 		fs->unresolved = true;
 	if (fs->overlap || fs->unresolved) {
@@ -1140,6 +1221,8 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		goto out;
 	}
 	error = fsck_budget(io);
+	if (!error)
+		error = fsck_repair_forks(fs);
 	if (!error)
 		error = fsck_repair_valences(fs);
 	if (!error)
