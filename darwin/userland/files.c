@@ -1165,17 +1165,17 @@ error_parts(id error, char *dom, size_t size, long long *code)
 }
 
 static id
-local_item_for_path(const char *path)
+local_file_item_for_path(const char *path)
 {
 	struct stat st;
-	if (path == NULL || !is_local_storage_path(path) || stat(path, &st) != 0 ||
-	    (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
+	if (path == NULL || !is_local_storage_path(path) || stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
 		return nil;
 	}
-	return make_local_fp_item(path, S_ISDIR(st.st_mode), st.st_size);
+	return make_local_fp_item(path, false, st.st_size);
 }
 
-static void (^wrap_item_completion(const char *tag, const char *path, void (^completion)(id, id)))(id, id)
+static void (^wrap_item_completion(const char *tag, const char *path, bool substitute,
+    void (^completion)(id, id)))(id, id)
 {
 	char *saved = strdup(path);
 	if (saved == NULL) {
@@ -1183,8 +1183,8 @@ static void (^wrap_item_completion(const char *tag, const char *path, void (^com
 	}
 	return Block_copy(^(id item, id error) {
 		id made = nil;
-		if (item == nil) {
-			made = local_item_for_path(saved);
+		if (item == nil && substitute) {
+			made = local_file_item_for_path(saved);
 		}
 		char dom[64];
 		long long code;
@@ -1210,7 +1210,7 @@ node_fetch_fp_item(id self, SEL selector, void (^completion)(id, id))
 		original_node_fetch_fp_item(self, selector, completion);
 		return;
 	}
-	void (^wrapped)(id, id) = wrap_item_completion("FINode fetchFPItem", path, completion);
+	void (^wrapped)(id, id) = wrap_item_completion("FINode fetchFPItem", path, true, completion);
 	original_node_fetch_fp_item(self, selector, wrapped);
 	Block_release(wrapped);
 }
@@ -1223,7 +1223,7 @@ fetch_item_for_url(id self, SEL selector, id url, void (^completion)(id, id))
 		original_fetch_item_for_url(self, selector, url, completion);
 		return;
 	}
-	void (^wrapped)(id, id) = wrap_item_completion("fetchItemForURL", path, completion);
+	void (^wrapped)(id, id) = wrap_item_completion("fetchItemForURL", path, false, completion);
 	original_fetch_item_for_url(self, selector, url, wrapped);
 	Block_release(wrapped);
 }
@@ -1236,17 +1236,13 @@ item_for_url(id self, SEL selector, id url, id *error)
 	if (item != nil || !url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
 		return item;
 	}
-	id made = local_item_for_path(path);
-	if (diag_first("itemForURL", path, made != nil ? 1U : 0U)) {
-		log_msg("hakios-files: itemForURL %s item=0 local=%d\n", path, made != nil ? 1 : 0);
+	char dom[64];
+	long long code;
+	error_parts(error != NULL ? *error : nil, dom, sizeof(dom), &code);
+	if (diag_first("itemForURL", path, (uint64_t)code)) {
+		log_msg("hakios-files: itemForURL %s item=0 err=%s:%lld\n", path, dom, code);
 	}
-	if (made == nil) {
-		return nil;
-	}
-	if (error != NULL) {
-		*error = nil;
-	}
-	return ((id (*)(id, SEL))objc_msgSend)(made, sel_registerName("autorelease"));
+	return nil;
 }
 
 static void
@@ -1395,7 +1391,7 @@ hook_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format
 		_os_log_impl(dso, log, type, format, buf, size);
 		return;
 	}
-	if (format != NULL && (strstr(format, "ename") != NULL || strstr(format, "FPItem") != NULL)) {
+	if (format != NULL && strstr(format, "ename") != NULL) {
 		char line[400];
 		format_os_log(format, buf, size, line, sizeof(line));
 		log_msg("hakios-files: oslog[%d] %s\n", (int)type, line);
