@@ -15,6 +15,7 @@ static int wcn3990_ps_mode = -1;
 static uint64_t wcn3990_ps_retry_at;
 static int wcn3990_link_security;
 static int wcn3990_link_error;
+static struct wcn3990_rsn wcn3990_link_rsn;
 
 static struct {
 	struct hakios_sta_bss bss[WCN3990_BSS_MAX];
@@ -61,7 +62,8 @@ static struct {
 	struct wcn3990_tx_counters stats;
 	uint16_t reply_status, aid, assoc_capability, tpc_frequency;
 	uint32_t descriptor, tx_status, assoc_status;
-	bool wpa_ready, eapol_wait, peer_qos;
+	bool wpa_ready, eapol_wait, peer_qos, enterprise, pmk_wait;
+	unsigned eapol_rx_said, eapol_tx_said;
 	uint8_t rsn_ie[22];
 	unsigned rsn_ie_length, eapol_rx_len;
 	uint8_t eapol_rx[512];
@@ -340,7 +342,9 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 	enum hakios_sta_phase phase = os_atomic_load(&wcn3990_sta.phase, acquire);
 	bool open = wcn3990_auth.bss != NULL && (wcn3990_auth.bss->capability & 0x10u) == 0;
 	bool wpa_data = wcn3990_auth.bss != NULL && wcn3990_auth.wpa_ready;
-	bool wpa_eapol = wcn3990_auth.bss != NULL && wcn3990_auth.eapol_wait && phase == HAKIOS_STA_JOINING;
+	bool wpa_eapol = wcn3990_auth.bss != NULL && wcn3990_auth.eapol_wait &&
+	    (phase == HAKIOS_STA_JOINING || phase == HAKIOS_STA_JOINED);
+	bool enterprise = wcn3990_auth.enterprise && phase == HAKIOS_STA_JOINED;
 	bool deliver = !(event[1] & 0x60u) && event[4] == WCN3990_SCAN_VDEV &&
 	    (open || wpa_data || wpa_eapol) && (phase == HAKIOS_STA_JOINED || wpa_eapol) &&
 	    peer < WCN3990_PEER_WORDS * 32 && (wcn3990_auth.peer_map[peer / 32] & (1u << (peer % 32)));
@@ -356,14 +360,24 @@ wcn3990_station_data_rx(const uint8_t *event, unsigned size)
 			unsigned length = wcn3990_le16(event + WCN3990_HTT_RX_HEADER + i * WCN3990_HTT_RX_ENTRY + 8);
 			unsigned frame_size = wcn3990_htt_rx_ethernet_ref(buffer, length, wcn3990_net.address,
 			    wcn3990_auth.bss->bssid, ethernet, &frame_ptr);
-			if (frame_size != 0) {
-				if (frame_size >= 18u && frame_ptr[12] == 0x88u && frame_ptr[13] == 0x8eu) {
-					if (wpa_eapol && wcn3990_auth.eapol_rx_len == 0 &&
-					    frame_size <= sizeof(wcn3990_auth.eapol_rx)) {
-						memcpy(wcn3990_auth.eapol_rx, frame_ptr, frame_size);
-						wcn3990_auth.eapol_rx_len = frame_size;
-					}
-				} else if ((open || wpa_data) && phase == HAKIOS_STA_JOINED) {
+			enum wcn3990_eapol_way way = frame_size != 0 ?
+			    wcn3990_eapol_rx_way(frame_ptr, frame_size, enterprise) : WCN3990_EAPOL_DROP;
+			if (enterprise && frame_size >= 18u && way != WCN3990_EAPOL_DATA && wcn3990_auth.eapol_rx_said < 64) {
+				wcn3990_auth.eapol_rx_said++;
+				tell("WCN3990: 802.1X EAPOL in: %u bytes, type %u, %s\n", frame_size, frame_ptr[15],
+				    way == WCN3990_EAPOL_STACK ? "to eapolclient" : way == WCN3990_EAPOL_KEY ? "EAPOL-Key" : "dropped");
+			}
+			if (way == WCN3990_EAPOL_KEY) {
+				if (wpa_eapol && (wcn3990_auth.eapol_rx_len == 0 || wcn3990_auth.pmk_wait) &&
+				    frame_size <= sizeof(wcn3990_auth.eapol_rx)) {
+					memcpy(wcn3990_auth.eapol_rx, frame_ptr, frame_size);
+					wcn3990_auth.eapol_rx_len = frame_size;
+				}
+			} else if (way == WCN3990_EAPOL_STACK) {
+				hakios_net_input(frame_ptr, frame_size);
+				wcn3990_sta.received_frames++;
+			} else if (way == WCN3990_EAPOL_DATA) {
+				if ((open || wpa_data) && phase == HAKIOS_STA_JOINED) {
 					hakios_net_input(frame_ptr, frame_size);
 					wcn3990_sta.received_frames++;
 				}
@@ -1551,6 +1565,8 @@ wcn3990_join_cleanup(const struct hakios_sta_bss *bss, bool needs_stop, bool vde
 	wcn3990_auth.wpa_ready = false;
 	wcn3990_auth.eapol_wait = false;
 	wcn3990_auth.peer_qos = false;
+	wcn3990_auth.enterprise = false;
+	wcn3990_auth.pmk_wait = false;
 	wcn3990_auth.eapol_rx_len = 0;
 	if (vdev_up) {
 		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
@@ -1886,7 +1902,8 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 {
 	uint8_t rx[WCN3990_EAPOL_MAX], anonce[32], replay1[8], replay3[8];
 	uint8_t snonce[32], ptk[48], gtk[32], rsc[8];
-	uint8_t m2[WCN3990_EAPOL_M2_LENGTH], m4[WCN3990_EAPOL_M4_LENGTH];
+	uint8_t m2[WCN3990_EAPOL_M2_MAX], m4[WCN3990_EAPOL_M4_LENGTH];
+	unsigned m2_len;
 	uint8_t key_cmd[WCN3990_INSTALL_KEY_MAX], auth_cmd[WCN3990_PEER_PARAM_SIZE];
 	unsigned gtk_len = 0;
 	uint8_t gtk_id = 0;
@@ -1907,7 +1924,7 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 		}
 		memcpy(rx, wcn3990_auth.eapol_rx, len);
 		wcn3990_auth.eapol_rx_len = 0;
-		got_m1 = wcn3990_wpa_parse_m1(rx, len, wcn3990_net.address, bss->bssid, anonce, replay1);
+		got_m1 = wcn3990_wpa_parse_m1_akm(rx, len, wcn3990_net.address, bss->bssid, rsn->akm, anonce, replay1);
 	}
 	if (!got_m1) {
 		error = ETIMEDOUT;
@@ -1916,9 +1933,9 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 	tell("WCN3990: EAPOL M1 received\n");
 
 	read_random(snonce, sizeof(snonce));
-	wcn3990_wpa_derive_ptk(pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
-	wcn3990_wpa_build_m2(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
-	error = wcn3990_station_tx_raw(m2, sizeof(m2), true);
+	wcn3990_wpa_derive_ptk_rsn(rsn, pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
+	m2_len = wcn3990_wpa_build_m2_rsn(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
+	error = wcn3990_station_tx_raw(m2, m2_len, true);
 	if (error != 0) {
 		tell("WCN3990: EAPOL M2 TX failed (%d)\n", error);
 		goto out;
@@ -1941,8 +1958,8 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 		}
 		memcpy(rx, wcn3990_auth.eapol_rx, len);
 		wcn3990_auth.eapol_rx_len = 0;
-		enum wcn3990_m3_status st = wcn3990_wpa_parse_m3(rx, len, wcn3990_net.address, bss->bssid,
-		    replay1, anonce, ptk, rsn, replay3, gtk, &gtk_len, &gtk_id, rsc);
+		enum wcn3990_m3_status st = wcn3990_wpa_parse_m3_rsn(rx, len, wcn3990_net.address, bss->bssid,
+		    replay1, anonce, ptk, rsn, replay3, gtk, &gtk_len, &gtk_id, rsc, NULL);
 		if (st == WCN3990_M3_BAD_MIC) {
 			tell("WCN3990: EAPOL M3 authentication/unwrap failed\n");
 			error = EAUTH;
@@ -1952,15 +1969,15 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 			got_m3 = true;
 			break;
 		}
-		if (wcn3990_wpa_parse_m1(rx, len, wcn3990_net.address, bss->bssid, anonce, replay1)) {
+		if (wcn3990_wpa_parse_m1_akm(rx, len, wcn3990_net.address, bss->bssid, rsn->akm, anonce, replay1)) {
 			if (m1_retries++ >= 2) {
 				tell("WCN3990: AP repeated EAPOL M1 after M2 (wrong passphrase)\n");
 				error = EAUTH;
 				goto out;
 			}
-			wcn3990_wpa_derive_ptk(pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
-			wcn3990_wpa_build_m2(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
-			error = wcn3990_station_tx_raw(m2, sizeof(m2), true);
+			wcn3990_wpa_derive_ptk_rsn(rsn, pmk, bss->bssid, wcn3990_net.address, anonce, snonce, ptk);
+			m2_len = wcn3990_wpa_build_m2_rsn(m2, wcn3990_net.address, bss->bssid, replay1, snonce, rsn, ptk);
+			error = wcn3990_station_tx_raw(m2, m2_len, true);
 			if (error != 0) {
 				goto out;
 			}
@@ -1972,7 +1989,7 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 	}
 	tell("WCN3990: EAPOL M3 verified (gtk_id=%u gtk_len=%u cipher=%u)\n", gtk_id, gtk_len, rsn->group_cipher);
 
-	wcn3990_wpa_build_m4(m4, wcn3990_net.address, bss->bssid, replay3, ptk);
+	wcn3990_wpa_build_m4_rsn(m4, wcn3990_net.address, bss->bssid, replay3, rsn, ptk);
 
 	unsigned key_len = wcn3990_wmi_install_key(key_cmd, WCN3990_SCAN_VDEV, bss->bssid,
 	    0, WCN3990_KEY_PAIRWISE, WCN3990_CIPHER_AES_CCM, NULL, ptk + 32, 16u);
@@ -2015,7 +2032,8 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 	wcn3990_auth.eapol_wait = false;
 	wcn3990_auth.wpa_ready = true;
 	error = 0;
-	tell("WCN3990: WPA2-PSK keys installed and peer authorized\n");
+	tell("WCN3990: %s keys installed and peer authorized (AKM 00-0F-AC:%u)\n",
+	    wcn3990_auth.enterprise ? "802.1X" : "WPA2-PSK", rsn->akm);
 out:
 	memset(rx, 0, sizeof(rx));
 	memset(ptk, 0, sizeof(ptk));
@@ -2030,7 +2048,8 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 	uint32_t probe = 0;
 	bool auth = wcn3990_auth_enabled();
 	bool wpa2 = request->security == HAKIOS_STA_WPA2_PSK;
-	if ((!auth && (wpa2 || !PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1))) {
+	bool enterprise = request->security == HAKIOS_STA_WPA2_8021X;
+	if ((!auth && (wpa2 || enterprise || !PE_parse_boot_argn("wifi_join_probe", &probe, sizeof(probe)) || probe != 1))) {
 		return EOPNOTSUPP;
 	}
 	if (!wcn3990_join_valid(request)) {
@@ -2082,8 +2101,18 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 			} else if (wpa2 && !wcn3990_wpa_select_rsn(bss, &rsn)) {
 				tell("WCN3990: BSS lacks supported WPA2-PSK CCMP RSN IE\n");
 				error = EOPNOTSUPP;
+			} else if (enterprise && !wcn3990_wpa_select_rsn_akm(bss, &rsn, WCN3990_AKM_8021X)) {
+				tell("WCN3990: BSS lacks a supported 802.1X CCMP RSN IE (AKM 1 or 5 without required PMF)\n");
+				error = EOPNOTSUPP;
 			} else {
-				if (wpa2) {
+				if (enterprise) {
+					memcpy(wcn3990_auth.rsn_ie, rsn.ie, sizeof(rsn.ie));
+					wcn3990_auth.rsn_ie_length = sizeof(rsn.ie);
+					wcn3990_auth.eapol_rx_len = 0;
+					wcn3990_auth.eapol_wait = true;
+					wcn3990_link_rsn = rsn;
+					tell("WCN3990: 802.1X join with AKM 00-0F-AC:%u, group cipher %u\n", rsn.akm, rsn.group_cipher);
+				} else if (wpa2) {
 					if (request->passphrase_length != 0) {
 						wcn3990_wpa_pbkdf2_sha1(request->passphrase, request->passphrase_length,
 						    bss->ssid, bss->ssid_length, pmk);
@@ -2112,6 +2141,12 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 				}
 				wcn3990_auth.rsn_ie_length = 0;
 				memset(pmk, 0, sizeof(pmk));
+				if (error == 0 && enterprise) {
+					wcn3990_auth.enterprise = true;
+					wcn3990_auth.pmk_wait = true;
+					wcn3990_auth.eapol_rx_said = wcn3990_auth.eapol_tx_said = 0;
+					tell("WCN3990: 802.1X associated, port closed to all but EAPOL until the PMK\n");
+				}
 				if (error == 0) {
 					wcn3990_ps_mode = -1;
 					wcn3990_ps_retry_at = 0;
@@ -2173,6 +2208,7 @@ wcn3990_station_state(struct hakios_sta_state *state)
 	if (state->phase == HAKIOS_STA_JOINED) {
 		state->bss = wcn3990_link_bss;
 		state->security = wcn3990_link_security;
+		state->akm = wcn3990_link_security == HAKIOS_STA_WPA2_8021X ? wcn3990_link_rsn.akm : 0;
 	}
 	state->last_error = wcn3990_link_error;
 	lck_spin_unlock(&wcn3990_link_lock);
@@ -2310,11 +2346,23 @@ wcn3990_station_tx(mbuf_t packet, size_t length)
 			unsigned offset = WCN3990_HTT_FRAG_BANK + id * WCN3990_HTT_FRAG_DESC_SIZE;
 			vm_offset_t fragment = wcn3990_dma.memory + offset;
 			uint8_t command[WCN3990_HTT_DATA_CMD_SIZE];
-			if (mbuf_copydata(packet, 0, length, (void *)payload) == 0) {
-				uint8_t tid = wcn3990_auth.peer_qos && !(((const uint8_t *)payload)[0] & 1u) ?
+			bool plain = false;
+			if (mbuf_copydata(packet, 0, length, (void *)payload) == 0 &&
+			    wcn3990_port_tx((const uint8_t *)payload, (unsigned)length,
+			    wcn3990_auth.enterprise && !wcn3990_auth.wpa_ready, &plain)) {
+				bool eapol = ((const uint8_t *)payload)[12] == 0x88u && ((const uint8_t *)payload)[13] == 0x8eu;
+				uint8_t tid = wcn3990_auth.peer_qos && !eapol && !(((const uint8_t *)payload)[0] & 1u) ?
 				    WCN3990_HTT_TX_TID_QOS_BE : WCN3990_HTT_TX_TID_NON_QOS;
 				unsigned size = wcn3990_htt_data_command_tid(command, id, WCN3990_SCAN_VDEV,
 				    WCN3990_IOVA + offset, (const void *)payload, (unsigned)length, tid);
+				if (size != 0 && plain) {
+					command[1] |= 0x04u;
+				}
+				if (wcn3990_auth.enterprise && eapol && wcn3990_auth.eapol_tx_said < 64) {
+					wcn3990_auth.eapol_tx_said++;
+					tell("WCN3990: 802.1X EAPOL out: %u bytes, type %u%s\n", (unsigned)length,
+					    ((const uint8_t *)payload)[15], plain ? ", unencrypted" : "");
+				}
 				if (size != 0) {
 					wcn3990_htt_tx_fragment((void *)fragment, WCN3990_IOVA + data_offset, (uint16_t)length);
 					FlushPoC_DcacheRegion(payload, length);
@@ -2408,7 +2456,38 @@ wcn3990_station_idle_poll(void)
 	return activity;
 }
 
+static int
+wcn3990_station_pmk(const uint8_t pmk[32])
+{
+	lck_mtx_lock(&dsp_lock);
+	int error;
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) != HAKIOS_STA_JOINED || !wcn3990_auth.enterprise ||
+	    wcn3990_auth.bss == NULL) {
+		tell("WCN3990: 802.1X PMK without an 802.1X link\n");
+		error = ENOTCONN;
+	} else if (wcn3990_auth.wpa_ready) {
+		tell("WCN3990: 802.1X PMK again; the port is open already\n");
+		error = 0;
+	} else {
+		tell("WCN3990: 802.1X PMK received, 4-way handshake with AKM 00-0F-AC:%u\n", wcn3990_link_rsn.akm);
+		wcn3990_auth.pmk_wait = false;
+		error = wcn3990_join_wpa2(&wcn3990_link_bss, &wcn3990_link_rsn, pmk);
+		if (error != 0) {
+			tell("WCN3990: 802.1X 4-way handshake failed (%d), leaving\n", error);
+			if (wcn3990_leave_locked() != 0) {
+				error = EIO;
+			}
+			lck_spin_lock(&wcn3990_link_lock);
+			wcn3990_link_error = error;
+			lck_spin_unlock(&wcn3990_link_lock);
+		}
+	}
+	lck_mtx_unlock(&dsp_lock);
+	return error;
+}
+
 static struct hakios_sta_ops wcn3990_station_ops = {
+	.pmk = wcn3990_station_pmk,
 	.power = wcn3990_station_power,
 	.scan = wcn3990_station_scan,
 	.heard = wcn3990_station_heard,
