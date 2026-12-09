@@ -1,4 +1,4 @@
-/* WCN3990 WPA2-PSK/WPA3-SAE crypto, RSN IE, EAPOL-Key, and WMI key/authorization encoders.
+/* WCN3990 WPA2-PSK/WPA3-SAE/802.1X crypto, RSN IE, EAPOL-Key, and WMI key/authorization encoders.
  * Self-contained for both kernel compilation and host ASan/UBSan testing. */
 #include "wcn3990_sae_wire.h"
 
@@ -15,7 +15,9 @@ enum {
 	WCN3990_CIPHER_TKIP = 2u,
 	WCN3990_CIPHER_AES_CCM = 4u,
 	WCN3990_CIPHER_AES_CMAC = 6u,
+	WCN3990_AKM_8021X = 1u,
 	WCN3990_AKM_PSK = 2u,
+	WCN3990_AKM_8021X_SHA256 = 5u,
 	WCN3990_AKM_SAE = 8u,
 	WCN3990_RSN_CAP_MFPR = 0x0040u,
 	WCN3990_RSN_CAP_MFPC = 0x0080u,
@@ -283,6 +285,18 @@ wcn3990_wpa_pbkdf2_sha1(const uint8_t *pass, unsigned pass_len, const uint8_t *s
 	memset(opad, 0, sizeof(opad));
 }
 
+static inline bool
+wcn3990_akm_sha256(uint8_t akm)
+{
+	return akm == WCN3990_AKM_SAE || akm == WCN3990_AKM_8021X_SHA256;
+}
+
+static inline uint16_t
+wcn3990_akm_key_version(uint8_t akm)
+{
+	return akm == WCN3990_AKM_SAE ? 0u : akm == WCN3990_AKM_8021X_SHA256 ? 3u : 2u;
+}
+
 static inline void
 wcn3990_wpa_derive_ptk(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6],
     const uint8_t anonce[32], const uint8_t snonce[32], uint8_t ptk[48])
@@ -326,7 +340,7 @@ static inline void
 wcn3990_wpa_derive_ptk_rsn(const struct wcn3990_rsn *rsn, const uint8_t pmk[32], const uint8_t aa[6],
     const uint8_t spa[6], const uint8_t anonce[32], const uint8_t snonce[32], uint8_t ptk[48])
 {
-	if (rsn->akm == WCN3990_AKM_SAE) {
+	if (wcn3990_akm_sha256(rsn->akm)) {
 		wcn3990_wpa_derive_ptk_sae(pmk, aa, spa, anonce, snonce, ptk);
 	} else {
 		wcn3990_wpa_derive_ptk(pmk, aa, spa, anonce, snonce, ptk);
@@ -491,7 +505,7 @@ wcn3990_aes128_unwrap(const uint8_t kek[16], const uint8_t *cipher, unsigned cip
 	return true;
 }
 
-/* ---- RSN IE parsing & building (WPA2-PSK and WPA3-SAE) ---- */
+/* ---- RSN IE parsing & building (WPA2-PSK, WPA3-SAE and WPA2-Enterprise) ---- */
 
 static inline bool
 wcn3990_wpa_select_rsn_akm(const struct hakios_sta_bss *bss, struct wcn3990_rsn *rsn, uint8_t preferred_akm)
@@ -540,7 +554,7 @@ wcn3990_wpa_select_rsn_akm(const struct hakios_sta_bss *bss, struct wcn3990_rsn 
 			if (akm_count == 0 || (unsigned)akm_count * 4u > len - pos) {
 				goto next;
 			}
-			bool has_psk = false, has_sae = false;
+			bool has_psk = false, has_sae = false, has_8021x = false, has_8021x_sha256 = false;
 			for (unsigned i = 0; i < akm_count; i++) {
 				if (memcmp(body + pos + i * 4u, oui, 3) == 0) {
 					uint8_t suite = body[pos + i * 4u + 3];
@@ -548,6 +562,10 @@ wcn3990_wpa_select_rsn_akm(const struct hakios_sta_bss *bss, struct wcn3990_rsn 
 						has_psk = true;
 					} else if (suite == WCN3990_AKM_SAE) {
 						has_sae = true;
+					} else if (suite == WCN3990_AKM_8021X) {
+						has_8021x = true;
+					} else if (suite == WCN3990_AKM_8021X_SHA256) {
+						has_8021x_sha256 = true;
 					}
 				}
 			}
@@ -578,7 +596,13 @@ wcn3990_wpa_select_rsn_akm(const struct hakios_sta_bss *bss, struct wcn3990_rsn 
 			bool can_sae = has_sae && mfpc && mgmt == WCN3990_CIPHER_AES_CMAC;
 			bool can_psk = has_psk && !mfpr;
 			uint8_t chosen = 0;
-			if (preferred_akm == WCN3990_AKM_SAE) {
+			if (preferred_akm == WCN3990_AKM_8021X) {
+				if (has_8021x && !mfpr) {
+					chosen = WCN3990_AKM_8021X;
+				} else if (has_8021x_sha256 && !mfpr) {
+					chosen = WCN3990_AKM_8021X_SHA256;
+				}
+			} else if (preferred_akm == WCN3990_AKM_SAE) {
 				if (can_sae) {
 					chosen = WCN3990_AKM_SAE;
 				}
@@ -624,6 +648,7 @@ wcn3990_wpa_select_rsn_akm(const struct hakios_sta_bss *bss, struct wcn3990_rsn 
 				};
 				memcpy(rsn->ie, psk_tmpl, sizeof(psk_tmpl));
 				rsn->ie[7] = group;
+				rsn->ie[19] = chosen;
 				memcpy(rsn->rsn_ie, rsn->ie, sizeof(psk_tmpl));
 				rsn->ie_length = sizeof(psk_tmpl);
 				rsn->mgmt_cipher = 0;
@@ -674,7 +699,7 @@ wcn3990_wpa_eapol_check(const uint8_t *frame, unsigned len, const uint8_t statio
 static inline void
 wcn3990_wpa_eapol_mic(uint8_t akm, const uint8_t kck[16], const uint8_t *data, unsigned len, uint8_t out[16])
 {
-	if (akm == WCN3990_AKM_SAE) {
+	if (wcn3990_akm_sha256(akm)) {
 		wcn3990_aes128_cmac(kck, data, len, out);
 	} else {
 		uint8_t mic[20];
@@ -693,7 +718,7 @@ wcn3990_wpa_parse_m1_akm(const uint8_t *frame, unsigned len, const uint8_t stati
 		return false;
 	}
 	uint16_t info = wcn3990_be16(body + 1);
-	uint16_t expect = akm == WCN3990_AKM_SAE ? 0x0088u : 0x008au;
+	uint16_t expect = 0x0088u | wcn3990_akm_key_version(akm);
 	if ((info & 0x17cfu) != expect) {
 		return false;
 	}
@@ -728,7 +753,7 @@ wcn3990_wpa_build_m2_rsn(uint8_t out[WCN3990_EAPOL_M2_MAX], const uint8_t statio
 	wcn3990_put_be16(out + 16, (uint16_t)(95u + ie_len));
 	uint8_t *body = out + 18u;
 	body[0] = 2u;
-	wcn3990_put_be16(body + 1, is_sae ? 0x0108u : 0x010au);
+	wcn3990_put_be16(body + 1, 0x0108u | wcn3990_akm_key_version(rsn->akm));
 	memcpy(body + 5, replay, 8);
 	memcpy(body + 13, snonce, 32);
 	wcn3990_put_be16(body + 93, (uint16_t)ie_len);
@@ -811,9 +836,8 @@ wcn3990_wpa_parse_m3_rsn(const uint8_t *frame, unsigned len, const uint8_t stati
 	if (!wcn3990_wpa_eapol_check(frame, len, station, bssid, &body, &eapol_len)) {
 		return WCN3990_M3_IGNORE;
 	}
-	bool is_sae = rsn->akm == WCN3990_AKM_SAE;
 	uint16_t info = wcn3990_be16(body + 1);
-	if ((info & 0x17cfu) != (is_sae ? 0x13c8u : 0x13cau)) {
+	if ((info & 0x17cfu) != (0x13c8u | wcn3990_akm_key_version(rsn->akm))) {
 		return WCN3990_M3_IGNORE;
 	}
 	if (wcn3990_be64(body + 5) <= wcn3990_be64(min_replay) ||
@@ -911,7 +935,7 @@ wcn3990_wpa_build_m4_rsn(uint8_t out[WCN3990_EAPOL_M4_LENGTH], const uint8_t sta
 	wcn3990_put_be16(out + 16, 95u);
 	uint8_t *body = out + 18u;
 	body[0] = 2u;
-	wcn3990_put_be16(body + 1, is_sae ? 0x0308u : 0x030au);
+	wcn3990_put_be16(body + 1, 0x0308u | wcn3990_akm_key_version(rsn->akm));
 	memcpy(body + 5, replay3, 8);
 	wcn3990_wpa_eapol_mic(rsn->akm, kck, out + 14u, WCN3990_EAPOL_M4_LENGTH - 14u, body + 77);
 }
@@ -980,4 +1004,36 @@ wcn3990_wmi_peer_authorize(uint8_t out[WCN3990_PEER_PARAM_SIZE], uint32_t vdev_i
 	memcpy(p + 4, peer_mac, 6);
 	wcn3990_wmi_put32(p + 12, WCN3990_PEER_PARAM_AUTHORIZE);
 	wcn3990_wmi_put32(p + 16, authorized);
+}
+
+/* ---- 802.1X controlled port ---- */
+
+enum wcn3990_eapol_way {
+	WCN3990_EAPOL_DATA = 0,
+	WCN3990_EAPOL_KEY,
+	WCN3990_EAPOL_STACK,
+	WCN3990_EAPOL_DROP,
+};
+
+static inline enum wcn3990_eapol_way
+wcn3990_eapol_rx_way(const uint8_t *frame, unsigned len, bool enterprise)
+{
+	if (len < 14u || frame[12] != 0x88u || frame[13] != 0x8eu) {
+		return WCN3990_EAPOL_DATA;
+	}
+	if (len < 18u || 18u + wcn3990_be16(frame + 16) > len) {
+		return WCN3990_EAPOL_DROP;
+	}
+	if (frame[15] == 3u) {
+		return WCN3990_EAPOL_KEY;
+	}
+	return enterprise ? WCN3990_EAPOL_STACK : WCN3990_EAPOL_DROP;
+}
+
+static inline bool
+wcn3990_port_tx(const uint8_t *frame, unsigned len, bool closed, bool *plain)
+{
+	bool eapol = len >= 18u && frame[12] == 0x88u && frame[13] == 0x8eu;
+	*plain = closed && eapol;
+	return !closed || eapol;
 }
