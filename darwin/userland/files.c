@@ -1,3 +1,4 @@
+#include <Block.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
 #include <dispatch/dispatch.h>
@@ -6,6 +7,7 @@
 #include <fcntl.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <os/log.h>
 #include <ptrauth.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -48,6 +50,13 @@ static id (*original_eligible_domain)(id, SEL, id, id);
 static void (*original_schedule_action)(id, SEL, id);
 static void (*original_spi_rename_async)(id, SEL, id, id, id);
 static id (*original_spi_rename_sync)(id, SEL, id, id, id *);
+static void (*original_node_fetch_fp_item)(id, SEL, void (^)(id, id));
+static void (*original_fetch_item_for_url)(id, SEL, id, void (^)(id, id));
+static id (*original_item_for_url)(id, SEL, id, id *);
+static void (*original_rename_text_end)(id, SEL);
+static void (*original_rename_overlay_tap)(id, SEL);
+static bool (*original_validate_file_name)(id, SEL, id, id *);
+static bool mirror_os_log;
 static uint64_t diag_seen[256];
 static char rename_item_assoc_key;
 static char rename_name_assoc_key;
@@ -1145,6 +1154,267 @@ spi_rename_sync(id self, SEL selector, id url, id name, id *error)
 }
 
 static void
+error_parts(id error, char *dom, size_t size, long long *code)
+{
+	strlcpy(dom, "(none)", size);
+	*code = 0;
+	if (error != nil) {
+		cf_cstr(((id (*)(id, SEL))objc_msgSend)(error, sel_registerName("domain")), dom, size);
+		*code = (long long)((int64_t (*)(id, SEL))objc_msgSend)(error, sel_registerName("code"));
+	}
+}
+
+static id
+local_item_for_path(const char *path)
+{
+	struct stat st;
+	if (path == NULL || !is_local_storage_path(path) || stat(path, &st) != 0 ||
+	    (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
+		return nil;
+	}
+	return make_local_fp_item(path, S_ISDIR(st.st_mode), st.st_size);
+}
+
+static void (^wrap_item_completion(const char *tag, const char *path, void (^completion)(id, id)))(id, id)
+{
+	char *saved = strdup(path);
+	if (saved == NULL) {
+		return Block_copy(completion);
+	}
+	return Block_copy(^(id item, id error) {
+		id made = nil;
+		if (item == nil) {
+			made = local_item_for_path(saved);
+		}
+		char dom[64];
+		long long code;
+		error_parts(error, dom, sizeof(dom), &code);
+		if (diag_first(tag, saved, (item != nil ? 1U : 0U) | (made != nil ? 2U : 0U) | ((uint64_t)code << 2))) {
+			log_msg("hakios-files: %s %s item=%d err=%s:%lld local=%d\n", tag, saved, item != nil ? 1 : 0,
+			    dom, code, made != nil ? 1 : 0);
+		}
+		completion(made != nil ? made : item, made != nil ? nil : error);
+		if (made != nil) {
+			objc_release(made);
+		}
+		free(saved);
+	});
+}
+
+static void
+node_fetch_fp_item(id self, SEL selector, void (^completion)(id, id))
+{
+	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
+	char path[1024];
+	if (completion == NULL || !url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
+		original_node_fetch_fp_item(self, selector, completion);
+		return;
+	}
+	void (^wrapped)(id, id) = wrap_item_completion("FINode fetchFPItem", path, completion);
+	original_node_fetch_fp_item(self, selector, wrapped);
+	Block_release(wrapped);
+}
+
+static void
+fetch_item_for_url(id self, SEL selector, id url, void (^completion)(id, id))
+{
+	char path[1024];
+	if (completion == NULL || !url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
+		original_fetch_item_for_url(self, selector, url, completion);
+		return;
+	}
+	void (^wrapped)(id, id) = wrap_item_completion("fetchItemForURL", path, completion);
+	original_fetch_item_for_url(self, selector, url, wrapped);
+	Block_release(wrapped);
+}
+
+static id
+item_for_url(id self, SEL selector, id url, id *error)
+{
+	id item = original_item_for_url(self, selector, url, error);
+	char path[1024];
+	if (item != nil || !url_to_path(url, path, sizeof(path)) || !is_local_storage_path(path)) {
+		return item;
+	}
+	id made = local_item_for_path(path);
+	if (diag_first("itemForURL", path, made != nil ? 1U : 0U)) {
+		log_msg("hakios-files: itemForURL %s item=0 local=%d\n", path, made != nil ? 1 : 0);
+	}
+	if (made == nil) {
+		return nil;
+	}
+	if (error != NULL) {
+		*error = nil;
+	}
+	return ((id (*)(id, SEL))objc_msgSend)(made, sel_registerName("autorelease"));
+}
+
+static void
+rename_text_end(id self, SEL selector)
+{
+	log_msg("hakios-files: rename text view endEditing\n");
+	original_rename_text_end(self, selector);
+}
+
+static bool
+validate_file_name(id self, SEL selector, id name, id *error)
+{
+	bool ok = original_validate_file_name(self, selector, name, error);
+	char name_buf[256];
+	char dom[64];
+	long long code;
+	error_parts(ok || error == NULL ? nil : *error, dom, sizeof(dom), &code);
+	log_msg("hakios-files: validateFileName %s ok=%d err=%s:%lld\n", cf_cstr(name, name_buf, sizeof(name_buf)),
+	    ok ? 1 : 0, dom, code);
+	return ok;
+}
+
+static void
+rename_overlay_tap(id self, SEL selector)
+{
+	log_msg("hakios-files: rename overlay tapped\n");
+	original_rename_overlay_tap(self, selector);
+}
+
+static size_t
+put_text(char *out, size_t size, size_t at, const char *text)
+{
+	while (text != NULL && *text != '\0' && at + 1 < size) {
+		out[at++] = *text++;
+	}
+	out[at] = '\0';
+	return at;
+}
+
+static void
+format_os_log(const char *fmt, const uint8_t *buf, uint32_t size, char *out, size_t out_size)
+{
+	size_t at = 0;
+	uint32_t pos = 2;
+	unsigned count = buf != NULL && size >= 2 ? buf[1] : 0;
+	unsigned used = 0;
+	out[0] = '\0';
+	for (const char *p = fmt; *p != '\0' && at + 1 < out_size; p++) {
+		if (*p != '%') {
+			out[at++] = *p;
+			out[at] = '\0';
+			continue;
+		}
+		p++;
+		if (*p == '%') {
+			at = put_text(out, out_size, at, "%");
+			continue;
+		}
+		if (*p == '{') {
+			while (*p != '\0' && *p != '}') {
+				p++;
+			}
+			if (*p == '\0') {
+				break;
+			}
+			p++;
+		}
+		while (*p != '\0' && strchr("-+ #0123456789.*lhqzjtL", *p) != NULL) {
+			if (*p == '*' && used < count && pos + 2 <= size) {
+				pos += 2 + buf[pos + 1];
+				used++;
+			}
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+		const uint8_t *data = NULL;
+		uint8_t len = 0;
+		if (used < count && pos + 2 <= size) {
+			len = buf[pos + 1];
+			if (pos + 2 + len <= size) {
+				data = buf + pos + 2;
+			}
+			pos += 2 + len;
+			used++;
+		}
+		char tmp[256];
+		tmp[0] = '\0';
+		if (data == NULL) {
+			strlcpy(tmp, "<?>", sizeof(tmp));
+		} else if (*p == 's' && len == 8) {
+			const char *s;
+			memcpy(&s, data, sizeof(s));
+			strlcpy(tmp, s != NULL ? s : "(null)", sizeof(tmp));
+		} else if (*p == '@' && len == 8) {
+			CFTypeRef obj;
+			memcpy(&obj, data, sizeof(obj));
+			CFStringRef desc = obj != NULL ? CFCopyDescription(obj) : NULL;
+			if (desc == NULL || !CFStringGetCString(desc, tmp, sizeof(tmp), kCFStringEncodingUTF8)) {
+				strlcpy(tmp, obj != NULL ? "<obj>" : "(null)", sizeof(tmp));
+			}
+			if (desc != NULL) {
+				CFRelease(desc);
+			}
+		} else if (strchr("eEfgG", *p) != NULL && len == 8) {
+			double d;
+			memcpy(&d, data, sizeof(d));
+			snprintf(tmp, sizeof(tmp), "%g", d);
+		} else if (len == 1 || len == 2 || len == 4 || len == 8) {
+			int64_t v = 0;
+			if (len == 1) {
+				v = (int8_t)data[0];
+			} else if (len == 2) {
+				int16_t x;
+				memcpy(&x, data, sizeof(x));
+				v = x;
+			} else if (len == 4) {
+				int32_t x;
+				memcpy(&x, data, sizeof(x));
+				v = x;
+			} else {
+				memcpy(&v, data, sizeof(v));
+			}
+			snprintf(tmp, sizeof(tmp), strchr("xXp", *p) != NULL ? "0x%llx" : "%lld", (long long)v);
+		} else {
+			snprintf(tmp, sizeof(tmp), "<%c:%u>", *p, len);
+		}
+		at = put_text(out, out_size, at, tmp);
+	}
+}
+
+static bool
+hook_os_log_type_enabled(os_log_t log, os_log_type_t type)
+{
+	if (mirror_os_log) {
+		return true;
+	}
+	return os_log_type_enabled(log, type);
+}
+
+static void
+hook_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size)
+{
+	if (!mirror_os_log) {
+		_os_log_impl(dso, log, type, format, buf, size);
+		return;
+	}
+	if (format != NULL && (strstr(format, "ename") != NULL || strstr(format, "FPItem") != NULL)) {
+		char line[400];
+		format_os_log(format, buf, size, line, sizeof(line));
+		log_msg("hakios-files: oslog[%d] %s\n", (int)type, line);
+	}
+	if (os_log_type_enabled(log, type)) {
+		_os_log_impl(dso, log, type, format, buf, size);
+	}
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct {
+	const void *replacement;
+	const void *original;
+} files_interposers[] = {
+	{ (const void *)hook_os_log_type_enabled, (const void *)os_log_type_enabled },
+	{ (const void *)hook_os_log_impl, (const void *)_os_log_impl },
+};
+
+static void
 install_rename_diag_hooks(void)
 {
 	Class action_cls = objc_getClass("FPActionOperation");
@@ -1174,6 +1444,16 @@ install_rename_diag_hooks(void)
 			original_eligible_domain = (id (*)(id, SEL, id, id))method_getImplementation(m);
 			method_setImplementation(m, (IMP)eligible_actions_domain);
 		}
+		m = class_getInstanceMethod(manager_cls, sel_registerName("fetchItemForURL:completionHandler:"));
+		if (m != NULL) {
+			original_fetch_item_for_url = (void (*)(id, SEL, id, void (^)(id, id)))method_getImplementation(m);
+			method_setImplementation(m, (IMP)fetch_item_for_url);
+		}
+		m = class_getInstanceMethod(manager_cls, sel_registerName("itemForURL:error:"));
+		if (m != NULL) {
+			original_item_for_url = (id (*)(id, SEL, id, id *))method_getImplementation(m);
+			method_setImplementation(m, (IMP)item_for_url);
+		}
 	}
 	Class node_cls = objc_getClass("FINode");
 	if (node_cls == Nil &&
@@ -1187,7 +1467,13 @@ install_rename_diag_hooks(void)
 			original_node_can_perform = (bool (*)(id, SEL, id))method_getImplementation(m);
 			method_setImplementation(m, (IMP)node_can_perform);
 		}
+		m = class_getInstanceMethod(node_cls, sel_registerName("fetchFPItem:"));
+		if (m != NULL) {
+			original_node_fetch_fp_item = (void (*)(id, SEL, void (^)(id, id)))method_getImplementation(m);
+			method_setImplementation(m, (IMP)node_fetch_fp_item);
+		}
 	}
+
 	Class support_cls = objc_getClass("DOCRenameSupport");
 	if (support_cls != Nil) {
 		Method m = class_getClassMethod(support_cls,
@@ -1202,11 +1488,42 @@ install_rename_diag_hooks(void)
 			method_setImplementation(m, (IMP)spi_rename_sync);
 		}
 	}
-	log_msg("hakios-files: rename hooks main=%d schedule=%d eligible=%d/%d nodeCan=%d spi=%d/%d action=%d\n",
+	log_msg("hakios-files: rename hooks main=%d schedule=%d eligible=%d/%d nodeCan=%d spi=%d/%d action=%d "
+	    "nodeFetch=%d urlFetch=%d/%d oslog=%d\n",
 	    original_rename_op_main != NULL ? 1 : 0, original_schedule_action != NULL ? 1 : 0,
 	    original_eligible_policy != NULL ? 1 : 0, original_eligible_domain != NULL ? 1 : 0,
 	    original_node_can_perform != NULL ? 1 : 0, original_spi_rename_async != NULL ? 1 : 0,
-	    original_spi_rename_sync != NULL ? 1 : 0, fp_action_rename != NULL ? 1 : 0);
+	    original_spi_rename_sync != NULL ? 1 : 0, fp_action_rename != NULL ? 1 : 0,
+	    original_node_fetch_fp_item != NULL ? 1 : 0, original_fetch_item_for_url != NULL ? 1 : 0,
+	    original_item_for_url != NULL ? 1 : 0, mirror_os_log ? 1 : 0);
+}
+
+static void
+install_files_ui_hooks(void *context)
+{
+	(void)context;
+	Class text_cls = objc_getClass("_TtC5Files21DOCItemRenameTextView");
+	Method text_end = text_cls != Nil ? class_getInstanceMethod(text_cls, sel_registerName("endEdtingCell")) : NULL;
+	if (text_end != NULL) {
+		original_rename_text_end = (void (*)(id, SEL))method_getImplementation(text_end);
+		method_setImplementation(text_end, (IMP)rename_text_end);
+	}
+	Class inline_cls = objc_getClass("_TtC5Files25DOCInlineRenameController");
+	Method overlay_tap = inline_cls != Nil ? class_getInstanceMethod(inline_cls, sel_registerName("didTapOverlay")) : NULL;
+	if (overlay_tap != NULL) {
+		original_rename_overlay_tap = (void (*)(id, SEL))method_getImplementation(overlay_tap);
+		method_setImplementation(overlay_tap, (IMP)rename_overlay_tap);
+	}
+	Class renaming_cls = objc_getClass("DOCFileRenamingSupport");
+	Method validate = renaming_cls != Nil ?
+	    class_getClassMethod(renaming_cls, sel_registerName("_validateFileName:error:")) : NULL;
+	if (validate != NULL) {
+		original_validate_file_name = (bool (*)(id, SEL, id, id *))method_getImplementation(validate);
+		method_setImplementation(validate, (IMP)validate_file_name);
+	}
+	log_msg("hakios-files: Files rename UI hooks textEnd=%d overlay=%d validate=%d\n",
+	    original_rename_text_end != NULL ? 1 : 0, original_rename_overlay_tap != NULL ? 1 : 0,
+	    original_validate_file_name != NULL ? 1 : 0);
 }
 
 static void
@@ -2083,6 +2400,10 @@ files_init(void)
 	}
 	var_on_ramfs = strcmp(volume.f_fstypename, "ramfs") == 0;
 	const char *prog = getprogname();
+	mirror_os_log = prog != NULL && strcmp(prog, "Files") == 0;
+	if (mirror_os_log) {
+		dispatch_async_f(dispatch_get_main_queue(), NULL, install_files_ui_hooks);
+	}
 	if (prog != NULL && strcmp(prog, "fileproviderd") == 0) {
 		install_fpd_volume_hook();
 		return;
