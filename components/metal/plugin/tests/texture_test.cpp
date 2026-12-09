@@ -193,6 +193,15 @@ TEST(texture_replace_and_read_convert_the_callers_stride) {
     CHECK(t->read(0, 0, 100, 7, tight.data(), 400, &why));
     CHECK(memcmp(tight.data(), out.data(), 400) == 0);
     CHECK(t->replace(0, 0, 100, 7, tight.data(), 400, &why));
+    uint64_t pitch = 0;
+    CHECK(t->rows(&pitch) == t->contents() && pitch == 512);
+    TextureDesc dd;
+    dd.format = PixelFormat::kDepth32Float;
+    dd.width = 16;
+    dd.height = 16;
+    dd.usage = kTextureUsageRenderTarget;
+    auto depth = Texture::make(r.gpu, dd, &why);
+    CHECK(depth != nullptr && depth->rows(&pitch) == nullptr);
 }
 
 TEST(texture_replace_of_a_sub_region_leaves_everything_else_alone) {

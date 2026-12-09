@@ -231,6 +231,11 @@ int hakios_metal_texture_read_3d(hakios_metal_texture *texture, unsigned level, 
  * the texture, a stride shorter than W pixels. */
 int hakios_metal_texture_replace(hakios_metal_texture *texture, unsigned x, unsigned y, unsigned w, unsigned h,
     const void *bytes, uint64_t bytes_per_row);
+/* level 0's rows for the caller to fill in place, BYTES_PER_ROW apart (a compressed texture's own rows), and then
+ * hakios_metal_texture_rows_written for the GPU to copy them in before the texture is next sampled. NULL for a texture
+ * whose pixels are not rows of single pixels this processor can write. */
+void *hakios_metal_texture_rows(hakios_metal_texture *texture, uint64_t *bytes_per_row);
+void hakios_metal_texture_rows_written(hakios_metal_texture *texture);
 /* -getBytes:bytesPerRow:fromRegion:mipmapLevel:, the other way */
 int hakios_metal_texture_read(hakios_metal_texture *texture, unsigned x, unsigned y, unsigned w, unsigned h,
     void *bytes, uint64_t bytes_per_row);

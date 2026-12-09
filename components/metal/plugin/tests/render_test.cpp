@@ -3280,6 +3280,16 @@ TEST(a_compressed_texture_is_copied_in_before_a_draw_samples_it_after_its_rows_c
     CHECK_EQ(copiesFor(1), 0u);
     CHECK(ct->replace(0, 0, 16, 16, rows.data(), 256 * 4, &why));
     CHECK_EQ(copiesFor(1), 1u);
+    uint64_t pitch = 0;
+    auto* in = static_cast<uint8_t*>(ct->rows(&pitch));
+    CHECK(in != nullptr && pitch >= 256 * 4);
+    if (in != nullptr) {
+        for (uint32_t y = 0; y < 64; y++) std::memset(in + y * pitch, int(y * 3), 256 * 4);
+        CHECK_EQ(copiesFor(1), 0u);
+        ct->rowsWritten();
+        CHECK_EQ(copiesFor(1), 1u);
+        CHECK(ct->read(0, 0, 256, 64, back.data(), 256 * 4, &why) && back[0] == 0 && back[63 * 256 * 4] == uint8_t(63 * 3));
+    }
     CHECK_EQ(r.fake->stats().faults, 0u);
     if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
 }

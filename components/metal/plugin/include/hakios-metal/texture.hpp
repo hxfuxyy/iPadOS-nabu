@@ -229,6 +229,8 @@ public:
         return replace(0, x, y, w, h, bytes, bytesPerRow, why);
     }
     bool replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* bytes, uint64_t bytesPerRow, std::string* why);
+    void* rows(uint64_t* bytesPerRow) const;
+    void rowsWritten() const { if (staging_ != nullptr) stale_ = true; }
     bool read(uint32_t x, uint32_t y, uint32_t w, uint32_t h, void* bytes, uint64_t bytesPerRow, std::string* why) const {
         return read(0, x, y, w, h, bytes, bytesPerRow, why);
     }
