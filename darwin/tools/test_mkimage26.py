@@ -59,6 +59,22 @@ class SelectionTests(unittest.TestCase):
                 selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
         self.assertEqual(selected, set(kept))
 
+    def test_links_into_the_unpacked_tree_point_at_the_phone_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'rootfs'
+            bundles = root / 'System/Library/LocationBundles'
+            bundles.mkdir(parents=True)
+            (bundles / 'Weather.framework').symlink_to(root / 'System/Library/PrivateFrameworks/Weather.framework')
+            (bundles / 'FMF.framework').symlink_to('../PrivateFrameworks/FMF.framework')
+            (bundles / 'Other.bundle').symlink_to('/private/var/Other.bundle')
+            with patch.multiple(image, ROOT=str(root)):
+                found = dict(image.links(minimal=False))
+        self.assertEqual(found, {
+            'System/Library/LocationBundles/Weather.framework': '/System/Library/PrivateFrameworks/Weather.framework',
+            'System/Library/LocationBundles/FMF.framework': '../PrivateFrameworks/FMF.framework',
+            'System/Library/LocationBundles/Other.bundle': '/private/var/Other.bundle',
+        })
+
 
 class WallpaperTests(unittest.TestCase):
     def setUp(self):

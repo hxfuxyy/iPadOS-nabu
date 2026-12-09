@@ -235,6 +235,13 @@ def english_lprojs():
                 made += 1
     return made
 
+def device_target(target):
+    """an absolute link target as the unpacked tree on this machine spells it, back as the phone's path"""
+    for base in dict.fromkeys((ROOT, os.path.realpath(ROOT))):
+        if target.startswith(base + '/'):
+            return target[len(base):]
+    return target
+
 def links(minimal):
     """the symbolic links of the root filesystem (all of them: they cost nothing)"""
     out = []
@@ -245,7 +252,7 @@ def links(minimal):
                 rel = full[len(ROOT) + 1:]
                 if minimal and '/' in rel and not rel.startswith(('usr/lib/', 'System/Library/Frameworks/')):
                     continue
-                out.append((rel, os.readlink(full)))
+                out.append((rel, device_target(os.readlink(full))))
     return out
 
 def place(item):
