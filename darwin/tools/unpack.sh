@@ -76,6 +76,17 @@ for line in open(sys.argv[2], errors='replace'):
     made += 1
 if made:
     print(f'unpack.sh: {made} links made in {root}')
+base, mended = os.path.abspath(root) + '/', 0
+for dp, dn, fns in os.walk(root):
+    for name in dn + fns:
+        place = os.path.join(dp, name)
+        if os.path.islink(place) and os.readlink(place).startswith(base):
+            target = os.readlink(place)[len(base) - 1:]
+            os.unlink(place)
+            os.symlink(target, place)
+            mended += 1
+if mended:
+    print(f'unpack.sh: {mended} absolute links in {root} given back their own targets')
 PY
 }
 
