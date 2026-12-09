@@ -341,7 +341,8 @@ bool CommandQueue::preferGmem(uint64_t key, bool fetchTrial) {
         if (t.runs[0] < samples && t.runs[1] < samples) return (t.passes & 1) != 0;
         if (t.runs[1] < samples) return true;
         if (t.runs[0] < samples) return false;
-        return t.us[0] >= 0.95 * t.us[1];
+        const bool gmem = t.us[0] >= 0.95 * t.us[1];
+        return t.passes % kRetrialPasses == 0 ? !gmem : gmem;
     }
     if (t.runs[0] == 0) return false;
     if (t.runs[1] == 0) return true;
@@ -424,7 +425,7 @@ void CommandQueue::tuned(uint64_t key, bool gmem, double us) {
     std::lock_guard<std::mutex> g(lock_);
     Tune& t = tune_[key];
     double& avg = t.us[gmem ? 1 : 0];
-    avg = t.runs[gmem ? 1 : 0]++ == 0 ? us : 0.75 * avg + 0.25 * us;
+    avg = t.runs[gmem ? 1 : 0]++ == 0 ? us : us < avg ? 0.5 * avg + 0.5 * us : 0.75 * avg + 0.25 * us;
 }
 
 void CommandBuffer::stampStart(PassKind kind, uint32_t width, uint32_t height, bool fetchTrial) {

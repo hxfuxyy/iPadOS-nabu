@@ -5759,6 +5759,19 @@ TEST(a_fetch_in_a_corner_reads_bins_of_the_width_its_descriptor_has) {
     CHECK_EQ((gw[2] & a6xx::A6XX_TEX_CONST_2_PITCH__MASK) >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT, whole.binW * 4);
 }
 
+TEST(a_fullscreen_fetch_choice_is_tried_again_and_a_slow_outlier_wears_off) {
+    Rig r;
+    r.queue->tuned(7, true, 44000);
+    r.queue->tuned(7, false, 7000);
+    uint32_t gmem = 0;
+    for (int i = 0; i < 64; i++) gmem += r.queue->preferGmem(7, true);
+    CHECK_EQ(gmem, 2u);
+    for (int i = 0; i < 6; i++) r.queue->tuned(7, true, 3400);
+    gmem = 0;
+    for (int i = 0; i < 64; i++) gmem += r.queue->preferGmem(7, true);
+    CHECK_EQ(gmem, 62u);
+}
+
 TEST(the_queue_picks_gmem_or_sysmem_by_what_each_cost_a_target) {
     Rig r;
     CHECK(!r.queue->preferGmem(1));
