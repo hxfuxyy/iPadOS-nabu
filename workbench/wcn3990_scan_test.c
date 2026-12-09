@@ -257,6 +257,11 @@ join_preparation(void)
 	assert(wcn3990_join_bss(bss, 4, &join) == NULL);
 	memset(join.bssid, 0, 6);
 	assert(wcn3990_join_bss(bss, 4, &join) == &bss[2]);
+	join.security = HAKIOS_STA_WPA2_8021X;
+	assert(wcn3990_join_valid(&join) && wcn3990_join_bss(bss, 4, &join) == &bss[2]);
+	join.security = HAKIOS_STA_WPA2_8021X + 1;
+	assert(!wcn3990_join_valid(&join) && wcn3990_join_bss(bss, 4, &join) == NULL);
+	join.security = HAKIOS_STA_WPA2_PSK;
 	join.bssid[0] = 1;
 	assert(wcn3990_join_bss(bss, 4, &join) == NULL);
 	memset(join.bssid, 0, 6);

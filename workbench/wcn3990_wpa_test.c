@@ -1,4 +1,4 @@
-/* Host ASan/UBSan tests for WCN3990 WPA2-PSK crypto, RSN IE, EAPOL 4-way, and WMI key commands. */
+/* Host ASan/UBSan tests for WCN3990 WPA2-PSK/802.1X crypto, RSN IE, EAPOL 4-way, and WMI key commands. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -665,6 +665,200 @@ sae_and_wpa3_handshake(void)
 	assert(WCN3990_PEER_FLAG_PMF == 0x00000100u);
 }
 
+static void
+enterprise_round(uint8_t akm, const uint8_t msk[64])
+{
+	static const uint8_t station[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static const uint8_t bssid[6] = { 0x04, 0xaa, 0xbb, 0xcc, 0xdd, 0xee };
+	struct hakios_sta_bss bss = {
+		.ssid = "Corp", .ssid_length = 4, .capability = 0x431, .frequency = 5180,
+		.elements_length = 36,
+		.elements = {
+			1, 8, 0x8c, 18, 0x98, 36, 0xb0, 72, 96, 108,
+			48, 24, 1, 0,
+			0x00, 0x0f, 0xac, 4,
+			1, 0, 0x00, 0x0f, 0xac, 4,
+			2, 0, 0x00, 0x0f, 0xac, 1, 0x00, 0x0f, 0xac, 5,
+			0x80, 0x00,
+		},
+	};
+	memcpy(bss.bssid, bssid, 6);
+	if (akm == WCN3990_AKM_8021X_SHA256) {
+		bss.elements[10 + 19] = 5;
+	}
+
+	struct wcn3990_rsn rsn;
+	assert(!wcn3990_wpa_select_rsn(&bss, &rsn));
+	assert(!wcn3990_wpa_select_rsn_akm(&bss, &rsn, WCN3990_AKM_SAE));
+	assert(!wcn3990_wpa_select_rsn_akm(&bss, &rsn, 0));
+	assert(wcn3990_wpa_select_rsn_akm(&bss, &rsn, WCN3990_AKM_8021X));
+	assert(rsn.akm == akm && !rsn.pmf && rsn.mgmt_cipher == 0);
+	assert(rsn.ie_length == WCN3990_RSN_IE_LENGTH && rsn.ie[19] == akm && rsn.ie[20] == 0 && rsn.ie[21] == 0);
+	assert(memcmp(rsn.ie, rsn.rsn_ie, WCN3990_RSN_IE_LENGTH) == 0);
+	bss.elements[10 + 24] |= 0x40u;
+	assert(!wcn3990_wpa_select_rsn_akm(&bss, &rsn, WCN3990_AKM_8021X));
+	bss.elements[10 + 24] &= (uint8_t)~0x40u;
+	assert(wcn3990_wpa_select_rsn_akm(&bss, &rsn, WCN3990_AKM_8021X) && rsn.akm == akm);
+
+	uint8_t assoc[WCN3990_ASSOC_RSN_LENGTH];
+	unsigned assoc_len = wcn3990_mlme_assoc_with_rsn(assoc, station, &bss, 9, 10, rsn.ie, sizeof(rsn.ie));
+	assert(memcmp(assoc + assoc_len - WCN3990_RSN_IE_LENGTH, rsn.ie, WCN3990_RSN_IE_LENGTH) == 0);
+
+	uint16_t version = akm == WCN3990_AKM_8021X_SHA256 ? 3u : 2u;
+	uint8_t anonce[32], snonce[32], gtk[16];
+	for (unsigned i = 0; i < 32; i++) {
+		anonce[i] = (uint8_t)(0x40 + i);
+		snonce[i] = (uint8_t)(0xa0 + i);
+	}
+	for (unsigned i = 0; i < 16; i++) {
+		gtk[i] = (uint8_t)(0xd0 + i);
+	}
+
+	uint8_t m1[14 + 4 + 95] = { 0 };
+	memcpy(m1, station, 6);
+	memcpy(m1 + 6, bssid, 6);
+	m1[12] = 0x88;
+	m1[13] = 0x8e;
+	m1[14] = 2;
+	m1[15] = 3;
+	wcn3990_put_be16(m1 + 16, 95);
+	m1[18] = 2;
+	wcn3990_put_be16(m1 + 19, 0x0088u | version);
+	wcn3990_put_be16(m1 + 21, 16);
+	m1[30] = 1;
+	memcpy(m1 + 31, anonce, 32);
+
+	uint8_t rx_anonce[32], replay1[8], ptk[48], expect[48];
+	assert(wcn3990_wpa_parse_m1_akm(m1, sizeof(m1), station, bssid, akm, rx_anonce, replay1));
+	assert(!wcn3990_wpa_parse_m1_akm(m1, sizeof(m1), station, bssid,
+	    akm == WCN3990_AKM_8021X ? WCN3990_AKM_8021X_SHA256 : WCN3990_AKM_8021X, rx_anonce, replay1));
+	assert(wcn3990_wpa_parse_m1_akm(m1, sizeof(m1), station, bssid, akm, rx_anonce, replay1));
+	wcn3990_wpa_derive_ptk_rsn(&rsn, msk, bssid, station, rx_anonce, snonce, ptk);
+	if (akm == WCN3990_AKM_8021X_SHA256) {
+		wcn3990_wpa_derive_ptk_sae(msk, bssid, station, anonce, snonce, expect);
+	} else {
+		wcn3990_wpa_derive_ptk(msk, bssid, station, anonce, snonce, expect);
+	}
+	assert(memcmp(ptk, expect, sizeof(ptk)) == 0);
+
+	uint8_t m2[WCN3990_EAPOL_M2_MAX], copy[WCN3990_EAPOL_M2_MAX], mic[20];
+	unsigned m2_len = wcn3990_wpa_build_m2_rsn(m2, station, bssid, replay1, snonce, &rsn, ptk);
+	assert(m2_len == WCN3990_EAPOL_M2_LENGTH && m2[14] == 1 && wcn3990_be16(m2 + 19) == (0x0108u | version));
+	assert(memcmp(m2 + 18 + 95, rsn.ie, WCN3990_RSN_IE_LENGTH) == 0);
+	memcpy(copy, m2, m2_len);
+	memset(copy + 18 + 77, 0, 16);
+	if (akm == WCN3990_AKM_8021X_SHA256) {
+		wcn3990_aes128_cmac(ptk, copy + 14, m2_len - 14, mic);
+	} else {
+		wcn3990_hmac_sha1(ptk, 16, copy + 14, m2_len - 14, mic);
+	}
+	assert(memcmp(mic, m2 + 18 + 77, 16) == 0);
+
+	uint8_t kd_plain[56] = { 0 };
+	memcpy(kd_plain, rsn.ap_ie, rsn.ap_ie_length);
+	unsigned kde_off = rsn.ap_ie_length;
+	kd_plain[kde_off++] = 0xdd;
+	kd_plain[kde_off++] = 22;
+	kd_plain[kde_off++] = 0x00;
+	kd_plain[kde_off++] = 0x0f;
+	kd_plain[kde_off++] = 0xac;
+	kd_plain[kde_off++] = 0x01;
+	kd_plain[kde_off++] = 0x01;
+	kd_plain[kde_off++] = 0x00;
+	memcpy(kd_plain + kde_off, gtk, 16);
+	kde_off += 16;
+	kd_plain[kde_off] = 0xdd;
+	uint8_t kd_wrapped[64];
+	test_aes128_wrap(ptk + 16, kd_plain, 56 / 8, kd_wrapped);
+
+	uint8_t m3[14 + 4 + 95 + sizeof(kd_wrapped)] = { 0 };
+	memcpy(m3, station, 6);
+	memcpy(m3 + 6, bssid, 6);
+	m3[12] = 0x88;
+	m3[13] = 0x8e;
+	m3[14] = 2;
+	m3[15] = 3;
+	wcn3990_put_be16(m3 + 16, 95 + sizeof(kd_wrapped));
+	m3[18] = 2;
+	wcn3990_put_be16(m3 + 19, 0x13c8u | version);
+	wcn3990_put_be16(m3 + 21, 16);
+	m3[30] = 2;
+	memcpy(m3 + 31, anonce, 32);
+	m3[79] = 0x66;
+	wcn3990_put_be16(m3 + 18 + 93, sizeof(kd_wrapped));
+	memcpy(m3 + 18 + 95, kd_wrapped, sizeof(kd_wrapped));
+	if (akm == WCN3990_AKM_8021X_SHA256) {
+		wcn3990_aes128_cmac(ptk, m3 + 14, sizeof(m3) - 14, mic);
+	} else {
+		wcn3990_hmac_sha1(ptk, 16, m3 + 14, sizeof(m3) - 14, mic);
+	}
+	memcpy(m3 + 18 + 77, mic, 16);
+
+	uint8_t replay3[8], rx_gtk[32], rsc[8];
+	unsigned rx_gtk_len = 0;
+	uint8_t gtk_id = 0;
+	assert(wcn3990_wpa_parse_m3_rsn(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &rsn,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc, NULL) == WCN3990_M3_OK);
+	assert(rx_gtk_len == 16 && gtk_id == 1 && rsc[0] == 0x66 && memcmp(rx_gtk, gtk, 16) == 0);
+	m3[sizeof(m3) - 2] ^= 1;
+	assert(wcn3990_wpa_parse_m3_rsn(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &rsn,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc, NULL) == WCN3990_M3_BAD_MIC);
+
+	uint8_t m4[WCN3990_EAPOL_M4_LENGTH];
+	wcn3990_wpa_build_m4_rsn(m4, station, bssid, replay3, &rsn, ptk);
+	assert(m4[14] == 1 && wcn3990_be16(m4 + 19) == (0x0308u | version) && m4[30] == 2);
+	memcpy(copy, m4, sizeof(m4));
+	memset(copy + 18 + 77, 0, 16);
+	if (akm == WCN3990_AKM_8021X_SHA256) {
+		wcn3990_aes128_cmac(ptk, copy + 14, sizeof(m4) - 14, mic);
+	} else {
+		wcn3990_hmac_sha1(ptk, 16, copy + 14, sizeof(m4) - 14, mic);
+	}
+	assert(memcmp(mic, m4 + 18 + 77, 16) == 0);
+}
+
+static void
+enterprise_8021x(void)
+{
+	uint8_t msk[64];
+	for (unsigned i = 0; i < 64; i++) {
+		msk[i] = (uint8_t)(0x11 * i + 3);
+	}
+	enterprise_round(WCN3990_AKM_8021X, msk);
+	enterprise_round(WCN3990_AKM_8021X_SHA256, msk);
+	assert(wcn3990_akm_key_version(WCN3990_AKM_PSK) == 2 && wcn3990_akm_key_version(WCN3990_AKM_8021X) == 2 &&
+	    wcn3990_akm_key_version(WCN3990_AKM_8021X_SHA256) == 3 && wcn3990_akm_key_version(WCN3990_AKM_SAE) == 0);
+
+	uint8_t frame[64] = { 0 };
+	frame[12] = 0x08;
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), true) == WCN3990_EAPOL_DATA);
+	assert(wcn3990_eapol_rx_way(frame, 13, true) == WCN3990_EAPOL_DATA);
+	frame[12] = 0x88;
+	frame[13] = 0x8e;
+	frame[14] = 1;
+	frame[15] = 0;
+	wcn3990_put_be16(frame + 16, 5);
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), true) == WCN3990_EAPOL_STACK);
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), false) == WCN3990_EAPOL_DROP);
+	assert(wcn3990_eapol_rx_way(frame, 17, true) == WCN3990_EAPOL_DROP);
+	wcn3990_put_be16(frame + 16, 47);
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), true) == WCN3990_EAPOL_DROP);
+	wcn3990_put_be16(frame + 16, 46);
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), true) == WCN3990_EAPOL_STACK);
+	frame[15] = 3;
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), true) == WCN3990_EAPOL_KEY);
+	assert(wcn3990_eapol_rx_way(frame, sizeof(frame), false) == WCN3990_EAPOL_KEY);
+
+	bool plain = true;
+	assert(wcn3990_port_tx(frame, sizeof(frame), true, &plain) && plain);
+	assert(wcn3990_port_tx(frame, sizeof(frame), false, &plain) && !plain);
+	assert(!wcn3990_port_tx(frame, 17, true, &plain) && !plain);
+	frame[12] = 0x08;
+	frame[13] = 0x00;
+	assert(!wcn3990_port_tx(frame, sizeof(frame), true, &plain) && !plain);
+	assert(wcn3990_port_tx(frame, sizeof(frame), false, &plain) && !plain);
+}
+
 int
 main(void)
 {
@@ -672,6 +866,7 @@ main(void)
 	handshake_and_wmi();
 	sae_crypto_vectors();
 	sae_and_wpa3_handshake();
-	puts("WCN3990 WPA2-PSK and WPA3-SAE crypto, EAPOL, and WMI key tests passed");
+	enterprise_8021x();
+	puts("WCN3990 WPA2-PSK, WPA3-SAE and 802.1X crypto, EAPOL, and WMI key tests passed");
 	return 0;
 }

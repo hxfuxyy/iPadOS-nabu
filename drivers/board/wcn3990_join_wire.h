@@ -85,7 +85,8 @@ wcn3990_join_valid(const struct hakios_sta_join *request)
 	const uint8_t any_bssid[6] = { 0 };
 	return request->ssid_length != 0 && request->ssid_length <= sizeof(request->ssid) &&
 	       (memcmp(request->bssid, any_bssid, sizeof(any_bssid)) == 0 || wcn3990_unicast(request->bssid)) &&
-	       (request->security == HAKIOS_STA_OPEN || request->security == HAKIOS_STA_WPA2_PSK);
+	       (request->security == HAKIOS_STA_OPEN || request->security == HAKIOS_STA_WPA2_PSK ||
+	        request->security == HAKIOS_STA_WPA2_8021X);
 }
 
 /* Select the requested BSSID, or the strongest matching BSS when unspecified.
@@ -106,7 +107,7 @@ wcn3990_join_bss(const struct hakios_sta_bss *bss, unsigned count, const struct 
 		if (candidate->ssid_length != request->ssid_length ||
 		    memcmp(candidate->ssid, request->ssid, request->ssid_length) != 0 ||
 		    (!any && memcmp(candidate->bssid, request->bssid, sizeof(candidate->bssid)) != 0) ||
-		    privacy != (request->security == HAKIOS_STA_WPA2_PSK)) {
+		    privacy != (request->security != HAKIOS_STA_OPEN)) {
 			continue;
 		}
 		bool dfs = wcn3990_dfs_channel(candidate->frequency);
