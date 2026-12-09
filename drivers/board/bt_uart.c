@@ -52,7 +52,10 @@ enum {
 	HCI_IBS_WAKE_ACK = 0xfc,
 	HCI_IBS_WAKE_IND = 0xfd,
 	HCI_IBS_SLEEP_IND = 0xfe,
+	BT_DARK_POLL_US = 1000,
 };
+
+extern bool hakios_display_dark(void);
 static LCK_GRP_DECLARE(bt_uart_lck_grp, "board-bt-uart");
 static LCK_MTX_DECLARE(bt_uart_tx_lock, &bt_uart_lck_grp);
 static bool rf_added;
@@ -1623,10 +1626,18 @@ out_of_step(void)
 static int
 controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 {
+	static bool dark_said;
 	uint64_t deadline = now_us() + wait_ms * 1000ull;
-	unsigned have = 0, length = 0, header;
+	unsigned have = 0, length = 0, header, poll_us = uart_baud == CHEROKEE_OPER_BAUD ? 200 : 100;
 
-	if (room < 5 || !receive_type_poll(&h4[0], deadline, uart_baud == CHEROKEE_OPER_BAUD ? 200 : 100)) {
+	if (poll_us == 200 && wait_ms > 1 && hakios_display_dark()) {
+		poll_us = BT_DARK_POLL_US;
+		if (!dark_said) {
+			dark_said = true;
+			hakios_say("sleep_key: bt-uart idle RX poll %u us while dark (lit: 200 us)\n", poll_us);
+		}
+	}
+	if (room < 5 || !receive_type_poll(&h4[0], deadline, poll_us)) {
 		return 0;
 	}
 	have = 1;
