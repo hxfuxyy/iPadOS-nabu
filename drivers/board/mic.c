@@ -19,6 +19,7 @@
 #include "kernel.h"
 #include "cache.h"
 #include "board.h"
+#include "display_power.h"
 #include "time.h"
 
 static LCK_GRP_DECLARE(mic_lock_group, "hakios-mic");
@@ -1115,6 +1116,7 @@ mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused
 		ring_primed = false;
 		ring_skipped = ring_dry = 0;
 		__atomic_store_n(&mic_session, session + 1, __ATOMIC_RELEASE);
+		thread_wakeup(&mic_session);
 	}
 	lck_mtx_unlock(&ring_lock);
 	return 0;
@@ -1259,6 +1261,26 @@ listen(bool for_darwin)
 	}
 }
 
+#define MIC_IDLE_DARK_MS 1000
+
+static void
+mic_wait_open(void)
+{
+	static bool dark_said;
+	bool dark = hakios_display_dark();
+
+	if (dark && !dark_said) {
+		dark_said = true;
+		say("sleep_key: mic idle wait %u ms while dark (an open wakes it)\n", MIC_IDLE_DARK_MS);
+	}
+	assert_wait_timeout(&mic_session, THREAD_UNINT, dark ? MIC_IDLE_DARK_MS : 20, NSEC_PER_MSEC);
+	if ((mic_current_session() & 1) || stopping) {
+		clear_wait(current_thread(), THREAD_AWAKENED);
+		return;
+	}
+	thread_block(THREAD_CONTINUE_NULL);
+}
+
 /*
  * mic=9: the path up whenever Darwin opens /dev/hakios-mic, down when it closes it; after three
  * recordings that broke off, no more until the run ends.
@@ -1282,7 +1304,7 @@ for_darwin(void)
 
 		capture_session = mic_current_session();
 		if (!(capture_session & 1)) {
-			sleep_ms(20);
+			mic_wait_open();
 			continue;
 		}
 		lck_mtx_lock(&mic_lock);
