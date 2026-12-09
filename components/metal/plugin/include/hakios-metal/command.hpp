@@ -320,6 +320,7 @@ public:
     uint32_t peakDraws(uint64_t kind, uint32_t ordinal);
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
     static constexpr uint32_t kStablePasses = 4;
+    static constexpr uint32_t kRetrialPasses = 32;
     int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar);
     void noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards = false,
                        bool fetching = false);
