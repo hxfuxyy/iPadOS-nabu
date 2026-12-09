@@ -375,6 +375,96 @@ hook_rear_flash(void)
 	say("hakios: Camera: rear flash in CAMCaptureCapabilities (%d hooks)\n", hooked);
 }
 
+#define PHOTO_WATCHED 8
+
+typedef void (*photo_event_fn)(id, SEL, id, id, id);
+static struct {
+	Class cls;
+	SEL sel;
+	IMP imp;
+} photo_was[PHOTO_WATCHED];
+static unsigned photo_watched;
+
+static void
+photo_event(id self, SEL sel, id output, id what, id error)
+{
+	photo_event_fn was = NULL;
+
+	for (Class c = object_getClass(self); c != Nil && was == NULL; c = class_getSuperclass(c)) {
+		for (unsigned i = 0; i < photo_watched; i++) {
+			if (photo_was[i].cls == c && photo_was[i].sel == sel) {
+				was = (photo_event_fn)photo_was[i].imp;
+				break;
+			}
+		}
+	}
+	if (error != nil) {
+		id domain = ((id (*)(id, SEL))objc_msgSend)(error, sel_registerName("domain"));
+		const char *text = domain != nil ? ((const char *(*)(id, SEL))objc_msgSend)(domain, sel_registerName("UTF8String")) : NULL;
+		long code = ((long (*)(id, SEL))objc_msgSend)(error, sel_registerName("code"));
+
+		say("hakios: Camera: -[%s %s] error %s %ld\n", object_getClassName(self), sel_getName(sel), text ? text : "?", code);
+	} else {
+		say("hakios: Camera: -[%s %s] (%s)\n", object_getClassName(self), sel_getName(sel),
+		    what != nil ? object_getClassName(what) : "nil");
+	}
+	if (was != NULL) {
+		was(self, sel, output, what, error);
+	}
+}
+
+static void
+hook_photo_events(void)
+{
+	static const char *const selectors[] = {
+		"captureOutput:didFinishProcessingPhoto:error:",
+		"captureOutput:didFinishCaptureForResolvedSettings:error:",
+	};
+	unsigned classes = 0;
+	Class *all = objc_copyClassList(&classes);
+
+	for (unsigned i = 0; i < classes && photo_watched < PHOTO_WATCHED; i++) {
+		const char *name = class_getName(all[i]);
+		bool related = false;
+
+		if (strncmp(name, "CAM", 3) != 0) {
+			continue;
+		}
+		for (unsigned w = 0; w < photo_watched && !related; w++) {
+			for (Class c = all[i]; c != Nil && !related; c = class_getSuperclass(c)) {
+				related = c == photo_was[w].cls;
+			}
+			for (Class c = photo_was[w].cls; c != Nil && !related; c = class_getSuperclass(c)) {
+				related = c == all[i];
+			}
+		}
+		if (related) {
+			continue;
+		}
+		unsigned count = 0;
+		Method *methods = class_copyMethodList(all[i], &count);
+
+		for (unsigned k = 0; k < count && photo_watched < PHOTO_WATCHED; k++) {
+			const char *sel = sel_getName(method_getName(methods[k]));
+
+			for (size_t j = 0; j < sizeof(selectors) / sizeof(selectors[0]); j++) {
+				if (strcmp(sel, selectors[j]) == 0 && method_getNumberOfArguments(methods[k]) == 5) {
+					photo_was[photo_watched].cls = all[i];
+					photo_was[photo_watched].sel = method_getName(methods[k]);
+					photo_was[photo_watched].imp = method_setImplementation(methods[k], (IMP)photo_event);
+					photo_watched++;
+					say("hakios: Camera: -[%s %s] watched\n", name, sel);
+				}
+			}
+		}
+		free(methods);
+	}
+	free(all);
+	if (photo_watched == 0) {
+		say("hakios: Camera: no photo capture delegate found: its events are not logged\n");
+	}
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -388,6 +478,7 @@ camera_app_init(void)
 	}
 	hook_default_zoom();
 	hook_rear_flash();
+	hook_photo_events();
 	if (layer == Nil) {
 		return;
 	}

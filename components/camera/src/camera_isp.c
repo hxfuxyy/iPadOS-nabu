@@ -305,11 +305,15 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	if (bright * ratio > 0.9 * WHITE && bright > 0) {
 		ratio = 0.9 * WHITE / bright > target / mean * 0.5 ? 0.9 * WHITE / bright : target / mean * 0.5;
 	}
-	ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
+	if (isp->ae_fast) {
+		ratio = ratio < 0.0625 ? 0.0625 : ratio > 16 ? 16 : ratio;
+	} else {
+		ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
+	}
 	if (ratio > 0.94 && ratio < 1.06) {
 		return false;
 	}
-	want = now * pow(ratio, 0.7);
+	want = now * pow(ratio, isp->ae_fast ? 0.9 : 0.7);
 	if (want <= fast) {
 		lines = want < minimum ? minimum : (uint32_t)want;
 		gain = f->gain_unity;

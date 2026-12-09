@@ -86,6 +86,10 @@ static OSStatus (*derived_create)(CFAllocatorRef, const struct vtable *, CMBaseC
 static void *(*derived_storage)(CMBaseObjectRef);
 static CMBaseClassID (*device_class_id)(void);
 static CMBaseClassID (*stream_class_id)(void);
+static CFTypeRef (*notification_center)(void);
+static OSStatus (*notification_post)(CFTypeRef, CFStringRef, CFTypeRef, CFTypeRef, uint32_t);
+static CFStringRef note_preflash_complete;      /* kFigCaptureStreamNotification_PreFlashComplete */
+static CFStringRef note_flash_fired;            /* kFigCaptureStreamNotification_FlashFired */
 static CFStringRef port_back;           /* kFigCapturePortType_BackFacingCamera */
 static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera */
 
@@ -132,6 +136,12 @@ find_functions(void)
 	derived_storage = dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
 	device_class_id = dlsym(RTLD_DEFAULT, "FigCaptureDeviceGetClassID");
 	stream_class_id = dlsym(RTLD_DEFAULT, "FigCaptureStreamGetClassID");
+	notification_center = dlsym(RTLD_DEFAULT, "CMNotificationCenterGetDefaultLocalCenter");
+	notification_post = dlsym(RTLD_DEFAULT, "CMNotificationCenterPostNotification");
+	port = dlsym(RTLD_DEFAULT, "kFigCaptureStreamNotification_PreFlashComplete");
+	note_preflash_complete = port != NULL ? *port : CFSTR("PreFlashComplete");
+	port = dlsym(RTLD_DEFAULT, "kFigCaptureStreamNotification_FlashFired");
+	note_flash_fired = port != NULL ? *port : CFSTR("FlashFired");
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingCamera");
 	port_back = port != NULL ? *port : NULL;
 #ifdef HAKIOS_CAMERA_IPAD9
@@ -552,6 +562,7 @@ sensor_of(const struct camera *camera, const struct hakios_camera_frame *head)
 }
 
 struct stream {
+	CMBaseObjectRef object;
 	CFArrayRef      formats;
 	CFDictionaryRef supported;
 	CFDictionaryRef colour_info;    /* from VideoOutputsColorInfo */
@@ -1092,6 +1103,48 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	}
 	say_once("stream: set (not used)", key, value);
 	return 0;
+}
+
+struct stream_note {
+	CMBaseObjectRef object;
+	CFStringRef     name;
+	const char     *camera, *what;
+};
+
+static void
+stream_note_post(void *context)
+{
+	struct stream_note *n = context;
+	OSStatus err = notification_post(notification_center(), n->name, n->object, NULL, 0);
+
+	say("%s: %s posted (%d)", n->camera, n->what, (int)err);
+	CFRelease(n->object);
+	free(n);
+}
+
+static dispatch_queue_t note_queue;
+
+static void
+note_queue_make(void *context)
+{
+	(void)context;
+	note_queue = dispatch_queue_create("hakios-camera-notes", DISPATCH_QUEUE_SERIAL);
+}
+
+static void
+stream_notify(struct stream *s, CFStringRef name, const char *what)
+{
+	static dispatch_once_t once;
+	struct stream_note *n;
+
+	if (notification_center == NULL || notification_post == NULL || s->object == NULL ||
+	    (n = malloc(sizeof(*n))) == NULL) {
+		say("%s: %s NOT posted (no CMNotificationCenter)", s->camera->name, what);
+		return;
+	}
+	*n = (struct stream_note){ .object = CFRetain(s->object), .name = name, .camera = s->camera->name, .what = what };
+	dispatch_once_f(&once, NULL, note_queue_make);
+	dispatch_async_f(note_queue, n, stream_note_post);
 }
 
 static bool
@@ -1924,7 +1977,7 @@ worker(void *context)
 	CMTime last_rec_pts = kCMTimeInvalid;
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
-	bool flash_active = false;
+	bool flash_active = false, flash_fired_said = false;
 	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0, preflash_frames = 0;
 	float lux = -1, cct = -1, flash_restore_level = 0;
 	uint64_t flash_said_for = ~0ull;
@@ -2075,6 +2128,7 @@ worker(void *context)
 				(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
 				flash_active = false;
 				flash_skip = 0;
+				isp.ae_fast = false;
 			}
 			shutter_wait = 0;
 			still_requested = still_fallback = false;
@@ -2111,13 +2165,21 @@ worker(void *context)
 			}
 			if (flash_active && flash_skip > 0) {
 				preflash_frames++;
-				if (preflash_frames < 60 && (preflash_frames < 4 || ae_quiet < 2 || af_searching(&af))) {
+				if (preflash_frames % 8 == 0) {
+					say("%s: pre-flash frame %u: exposure %.1f ms, gain %.2fx, digital %.2fx, green %.0f, AE quiet %u%s",
+					    s->camera->name, preflash_frames, f->exposure_lines * (double)f->line_ns / 1e6,
+					    (double)f->gain / f->gain_unity, isp.digital, st.mean[1], ae_quiet,
+					    af_searching(&af) ? ", focusing" : "");
+				}
+				if (preflash_frames < 30 && (preflash_frames < 4 || ae_quiet < 2 || af_searching(&af))) {
 					continue;
 				}
 				flash_skip = 0;
-				say("%s: pre-flash done after %u frames (AE %s, focus %s, lux %.0f): the still with the flash",
-				    s->camera->name, preflash_frames, ae_quiet >= 2 ? "settled" : "NOT settled",
-				    af_searching(&af) ? "still searching" : "done", lux);
+				say("%s: pre-flash done after %u frames (AE %s, focus %s, lux %.0f, exposure %.1f ms, gain %.2fx): the still "
+				    "with the flash", s->camera->name, preflash_frames, ae_quiet >= 2 ? "settled" : "NOT settled",
+				    af_searching(&af) ? "still searching" : "done", lux, f->exposure_lines * (double)f->line_ns / 1e6,
+				    (double)f->gain / f->gain_unity);
+				stream_notify(s, note_preflash_complete, "PreFlashComplete");
 			}
 			if (!flash_active && !still_requested && !still_fallback) {
 				int fmode = s->still_flash_mode;
@@ -2129,7 +2191,9 @@ worker(void *context)
 						flash_active = true;
 						flash_skip = 1;
 						preflash_frames = 0;
+						flash_fired_said = false;
 						ae_quiet = 0;
+						isp.ae_fast = true;
 						if (s->still_preflash_af && !s->af_locked) {
 							s->af_now = true;
 						}
@@ -2162,6 +2226,10 @@ worker(void *context)
 					c = (struct hakios_camera_command){ .command = HAKIOS_CAMERA_SENSOR, .a = f->sensor, .b = 1 };
 					if (write(device, &c, sizeof(c)) == sizeof(c)) {
 						still_requested = true;
+						if (flash_active && !flash_fired_said) {
+							flash_fired_said = true;
+							stream_notify(s, note_flash_fired, "FlashFired");
+						}
 						continue;
 					}
 					if (errno == EAGAIN || errno == EBUSY) {
@@ -2175,6 +2243,10 @@ worker(void *context)
 					say("full-resolution still unavailable (no memory), using binned RAW");
 				}
 			}
+			if (flash_active && !flash_fired_said) {
+				flash_fired_said = true;
+				stream_notify(s, note_flash_fired, "FlashFired");
+			}
 			if (deliver(s, out, &isp, f, raw, metadata, pts, false, &scratch)) {
 				shutter_wait = 0;
 				still_fallback = false;
@@ -2185,6 +2257,7 @@ worker(void *context)
 					(void)torch_write_raw(s, (uint32_t)(flash_restore_level * 1000 + 0.5f));
 					flash_active = false;
 					flash_skip = 0;
+					isp.ae_fast = false;
 					say("%s: photo flash off (back to %u of 1000)", s->camera->name,
 					    (uint32_t)(flash_restore_level * 1000 + 0.5f));
 				}
@@ -2450,6 +2523,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	}
 	s = stream_of(o);
 	memset(s, 0, sizeof(*s));
+	s->object = o;
 	pthread_mutex_init(&s->lock, NULL);
 	pthread_mutex_init(&s->metadata_lock, NULL);
 	s->torch = -1;

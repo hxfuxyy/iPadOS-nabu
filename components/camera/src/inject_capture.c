@@ -759,6 +759,114 @@ rear_flash_on(void)
 	return replaced;
 }
 
+#define FLASH_WATCHED 4
+
+typedef void (*will_begin_fn)(id, SEL, void *);
+typedef void (*reference_fn)(id, SEL, void *, CMTime, long);
+static struct {
+	Class cls;
+	IMP imp;
+} will_begin_was[FLASH_WATCHED], reference_was[FLASH_WATCHED];
+
+static IMP
+watched_original(id self, const void *table)
+{
+	const struct { Class cls; IMP imp; } *t = table;
+
+	for (Class c = object_getClass(self); c != Nil; c = class_getSuperclass(c)) {
+		for (int i = 0; i < FLASH_WATCHED; i++) {
+			if (t[i].cls == c) {
+				return t[i].imp;
+			}
+		}
+	}
+	return NULL;
+}
+
+static void
+will_begin_still(id self, SEL selector, void *stream)
+{
+	will_begin_fn was = (will_begin_fn)watched_original(self, will_begin_was);
+
+	say("hakios: cameracaptured: -[%s captureStreamWillBeginStillImageCapture:]\n", object_getClassName(self));
+	if (was != NULL) {
+		was(self, selector, stream);
+	}
+}
+
+static void
+reference_frame(id self, SEL selector, void *stream, CMTime pts, long sequence)
+{
+	reference_fn was = (reference_fn)watched_original(self, reference_was);
+
+	say("hakios: cameracaptured: -[%s captureStream:didCaptureReferenceFrameWithPTS: %.3f sequence %ld]\n",
+	    object_getClassName(self), CMTimeGetSeconds(pts), sequence);
+	if (was != NULL) {
+		was(self, selector, stream, pts, sequence);
+	}
+}
+
+static unsigned
+watch_one(const char *selector, unsigned arguments, IMP with, void *table)
+{
+	struct { Class cls; IMP imp; } *t = table;
+	SEL sel = sel_registerName(selector);
+	unsigned classes = 0, watched = 0;
+	Class *all = objc_copyClassList(&classes);
+
+	for (unsigned i = 0; i < classes && watched < FLASH_WATCHED; i++) {
+		const char *name = class_getName(all[i]);
+		unsigned count = 0;
+		Method *methods;
+
+		bool related = false;
+
+		if (strncmp(name, "BW", 2) != 0 && strncmp(name, "Fig", 3) != 0) {
+			continue;
+		}
+		for (unsigned w = 0; w < watched && !related; w++) {
+			for (Class c = all[i]; c != Nil && !related; c = class_getSuperclass(c)) {
+				related = c == t[w].cls;
+			}
+			for (Class c = t[w].cls; c != Nil && !related; c = class_getSuperclass(c)) {
+				related = c == all[i];
+			}
+		}
+		if (related) {
+			continue;
+		}
+		methods = class_copyMethodList(all[i], &count);
+		for (unsigned k = 0; k < count; k++) {
+			if (method_getName(methods[k]) != sel) {
+				continue;
+			}
+			if (method_getNumberOfArguments(methods[k]) != arguments) {
+				say("hakios: cameracaptured: -[%s %s] is %s: not watched\n", name, selector,
+				    method_getTypeEncoding(methods[k]));
+				break;
+			}
+			t[watched].cls = all[i];
+			t[watched].imp = method_setImplementation(methods[k], with);
+			say("hakios: cameracaptured: -[%s %s] (%s) watched\n", name, selector, method_getTypeEncoding(methods[k]));
+			watched++;
+			break;
+		}
+		free(methods);
+	}
+	free(all);
+	return watched;
+}
+
+static void
+watch_flash_capture(void)
+{
+	unsigned n = watch_one("captureStreamWillBeginStillImageCapture:", 3, (IMP)will_begin_still, will_begin_was);
+
+	n += watch_one("captureStream:didCaptureReferenceFrameWithPTS:referenceFrameBracketedCaptureSequenceNumber:", 5,
+	    (IMP)reference_frame, reference_was);
+	say("hakios: cameracaptured: %u still capture events watched\n", n);
+}
+
 /* The portrait filters' prewarming: nobody takes a portrait here */
 static void
 no_prewarm(__unused id self, __unused SEL selector, __unused unsigned version, __unused BOOL styles)
@@ -945,6 +1053,7 @@ camera_init(void)
 	say("hakios: cameracaptured: %u preview effects turned off\n", features_off());
 	if (torch >= 0) {
 		say("hakios: cameracaptured: %u rear flash attributes enabled\n", rear_flash_on());
+		watch_flash_capture();
 	}
 	passed_by("BWVideoDefringingNode");
 	/*
