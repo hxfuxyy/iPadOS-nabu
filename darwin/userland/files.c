@@ -65,6 +65,17 @@ static void (*original_rename_overlay_tap)(id, SEL);
 static bool (*original_validate_file_name)(id, SEL, id, id *);
 static bool mirror_os_log;
 static void (*original_rename_text_moved)(id, SEL);
+static void (*original_ui_action_perform)(id, SEL, id, id);
+static void (*original_ui_action_perform_target)(id, SEL, id);
+static int ui_action_depth;
+static bool rename_handler_fired;
+static id (*original_browser_action_unresolved)(id, SEL, id, id, id);
+static id (*original_browser_action_resolved)(id, SEL, id, id, id);
+static id (*original_browser_action_availability)(id, SEL, id, id, int64_t, id);
+static CFStringRef browser_rename_identifier;
+static char prompt_path[1024];
+static unsigned int prompt_generation;
+static bool inline_began;
 static bool (*original_rename_text_should_change)(id, SEL, id, struct text_range, id);
 static char rename_candidate[1024];
 static time_t rename_candidate_time;
@@ -839,6 +850,7 @@ eligible_add_rename(id actions, id items)
 	}
 	bool had = actions != nil && ((bool (*)(id, SEL, id))objc_msgSend)(
 	    actions, sel_registerName("containsObject:"), (id)fp_action_rename);
+	note_rename_candidate(path);
 	if (diag_first("eligible", path, had ? 1U : 0U)) {
 		log_msg("hakios-files: eligibleActions %s rename=%d added=%d\n", path, had ? 1 : 0, had ? 0 : 1);
 	}
@@ -1379,6 +1391,7 @@ rename_text_moved(id self, SEL selector)
 				objc_release(rename_text_view);
 			}
 			rename_text_view = objc_retain(self);
+			inline_began = true;
 			rename_old_text[0] = '\0';
 			dispatch_async_f(dispatch_get_main_queue(), objc_retain(self), capture_old_text);
 		}
@@ -1648,10 +1661,361 @@ install_rename_diag_hooks(void)
 	    original_item_for_url != NULL ? 1 : 0, mirror_os_log ? 1 : 0);
 }
 
+static id
+top_view_controller(void)
+{
+	Class app_cls = objc_getClass("UIApplication");
+	id app = app_cls != Nil ?
+	    ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication")) : nil;
+	id windows = app != nil ? ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows")) : nil;
+	id key = nil;
+	if (windows != nil && CFGetTypeID((CFTypeRef)windows) == CFArrayGetTypeID()) {
+		for (CFIndex i = 0; i < CFArrayGetCount((CFArrayRef)windows); i++) {
+			id w = (id)CFArrayGetValueAtIndex((CFArrayRef)windows, i);
+			if (((bool (*)(id, SEL))objc_msgSend)(w, sel_registerName("isKeyWindow"))) {
+				key = w;
+				break;
+			}
+		}
+		if (key == nil && CFArrayGetCount((CFArrayRef)windows) > 0) {
+			key = (id)CFArrayGetValueAtIndex((CFArrayRef)windows, 0);
+		}
+	}
+	id vc = key != nil ? ((id (*)(id, SEL))objc_msgSend)(key, sel_registerName("rootViewController")) : nil;
+	for (int i = 0; vc != nil && i < 16; i++) {
+		id next = ((id (*)(id, SEL))objc_msgSend)(vc, sel_registerName("presentedViewController"));
+		if (next == nil || ((bool (*)(id, SEL))objc_msgSend)(next, sel_registerName("isBeingDismissed"))) {
+			break;
+		}
+		vc = next;
+	}
+	return vc;
+}
+
+static void
+refresh_parent_node(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	Class node_cls = objc_getClass("FINode");
+	if (slash == NULL || slash == path || node_cls == Nil) {
+		return;
+	}
+	CFURLRef dir = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
+	    (CFIndex)(slash - path), true);
+	if (dir == NULL) {
+		return;
+	}
+	id node = ((id (*)(id, SEL, id))objc_msgSend)((id)node_cls, sel_registerName("fiNodeFromURL:"), (id)dir);
+	SEL sync = sel_registerName("synchronizeWithOptions:async:");
+	bool can = node != nil &&
+	    ((bool (*)(id, SEL, SEL))objc_msgSend)(node, sel_registerName("respondsToSelector:"), sync);
+	if (can) {
+		((void (*)(id, SEL, unsigned int, bool))objc_msgSend)(node, sync, 0, true);
+	}
+	log_msg("hakios-files: rename prompt refreshed parent node=%d sync=%d\n", node != nil ? 1 : 0, can ? 1 : 0);
+	CFRelease(dir);
+}
+
+static void
+prompt_rename_apply(const char *old_path, id text)
+{
+	char new_name[256];
+	cf_cstr(text, new_name, sizeof(new_name));
+	const char *slash = strrchr(old_path, '/');
+	if (slash == NULL || strcmp(new_name, slash + 1) == 0) {
+		log_msg("hakios-files: rename prompt unchanged %s\n", old_path);
+		return;
+	}
+	if (new_name[0] == '\0' || new_name[0] == '.' || strchr(new_name, '/') != NULL) {
+		log_msg("hakios-files: rename prompt invalid name %s\n", new_name);
+		return;
+	}
+	char new_path[1024];
+	int n = snprintf(new_path, sizeof(new_path), "%.*s/%s", (int)(slash - old_path), old_path, new_name);
+	struct stat st;
+	if (n <= 0 || (size_t)n >= sizeof(new_path)) {
+		return;
+	}
+	if (lstat(new_path, &st) == 0) {
+		log_msg("hakios-files: rename prompt %s target exists\n", new_path);
+		return;
+	}
+	if (rename(old_path, new_path) != 0) {
+		log_msg("hakios-files: rename prompt %s -> %s failed (errno %d)\n", old_path, new_path, errno);
+		return;
+	}
+	log_msg("hakios-files: rename prompt %s -> %s\n", old_path, new_path);
+	refresh_parent_node(new_path);
+}
+
+static void
+present_rename_prompt(void *context)
+{
+	if ((unsigned int)(uintptr_t)context != prompt_generation || prompt_path[0] == '\0') {
+		return;
+	}
+	if (inline_began) {
+		log_msg("hakios-files: rename prompt skipped, inline rename started for %s\n", prompt_path);
+		return;
+	}
+	struct stat st;
+	if (lstat(prompt_path, &st) != 0 || !is_local_storage_path(prompt_path) || is_local_root_path(prompt_path)) {
+		log_msg("hakios-files: rename prompt %s unavailable (errno %d)\n", prompt_path, errno);
+		return;
+	}
+	Class alert_cls = objc_getClass("UIAlertController");
+	Class action_cls = objc_getClass("UIAlertAction");
+	id vc = top_view_controller();
+	if (alert_cls == Nil || action_cls == Nil || vc == nil) {
+		log_msg("hakios-files: rename prompt has no view controller\n");
+		return;
+	}
+	const char *base = strrchr(prompt_path, '/') + 1;
+	CFStringRef name = CFStringCreateWithCString(NULL, base, kCFStringEncodingUTF8);
+	char *saved = strdup(prompt_path);
+	if (name == NULL || saved == NULL) {
+		if (name != NULL) {
+			CFRelease(name);
+		}
+		free(saved);
+		return;
+	}
+	id alert = ((id (*)(id, SEL, id, id, int64_t))objc_msgSend)((id)alert_cls,
+	    sel_registerName("alertControllerWithTitle:message:preferredStyle:"), (id)CFSTR("Rename"), nil, 1);
+	((void (*)(id, SEL, void (^)(id)))objc_msgSend)(alert,
+	    sel_registerName("addTextFieldWithConfigurationHandler:"), ^(id field) {
+		((void (*)(id, SEL, id))objc_msgSend)(field, sel_registerName("setText:"), (id)name);
+		((void (*)(id, SEL, int64_t))objc_msgSend)(field, sel_registerName("setClearButtonMode:"), 3);
+		CFRelease(name);
+	});
+	id cancel = ((id (*)(id, SEL, id, int64_t, void (^)(id)))objc_msgSend)((id)action_cls,
+	    sel_registerName("actionWithTitle:style:handler:"), (id)CFSTR("Cancel"), 1, ^(id action) {
+		(void)action;
+		log_msg("hakios-files: rename prompt cancelled for %s\n", saved);
+	});
+	id ok = ((id (*)(id, SEL, id, int64_t, void (^)(id)))objc_msgSend)((id)action_cls,
+	    sel_registerName("actionWithTitle:style:handler:"), (id)CFSTR("Rename"), 0, ^(id action) {
+		(void)action;
+		id fields = ((id (*)(id, SEL))objc_msgSend)(alert, sel_registerName("textFields"));
+		id field = fields != nil ?
+		    ((id (*)(id, SEL))objc_msgSend)(fields, sel_registerName("firstObject")) : nil;
+		id text = field != nil ? ((id (*)(id, SEL))objc_msgSend)(field, sel_registerName("text")) : nil;
+		prompt_rename_apply(saved, text);
+	});
+	((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("addAction:"), cancel);
+	((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("addAction:"), ok);
+	((void (*)(id, SEL, id))objc_msgSend)(alert, sel_registerName("setPreferredAction:"), ok);
+	((void (*)(id, SEL, id, bool, id))objc_msgSend)(vc,
+	    sel_registerName("presentViewController:animated:completion:"), alert, true, nil);
+	log_msg("hakios-files: rename prompt shown for %s from %s\n", prompt_path, object_getClassName(vc));
+}
+
+static bool
+item_local_path(id item, char *path, size_t size)
+{
+	if (item == nil) {
+		return false;
+	}
+	if (CFGetTypeID((CFTypeRef)item) == CFURLGetTypeID()) {
+		return url_to_path(item, path, size);
+	}
+	SEL url_sel = sel_registerName("fileURL");
+	if (((bool (*)(id, SEL, SEL))objc_msgSend)(item, sel_registerName("respondsToSelector:"), url_sel) &&
+	    url_to_path(((id (*)(id, SEL))objc_msgSend)(item, url_sel), path, size)) {
+		return true;
+	}
+	if (((bool (*)(id, SEL, SEL))objc_msgSend)(item, sel_registerName("respondsToSelector:"),
+	    sel_registerName("itemIdentifier"))) {
+		return resolve_fp_item_path(item, path, size);
+	}
+	return false;
+}
+
+static void
+rename_triggered(const char *how, id items)
+{
+	char path[1024] = "";
+	if (items != nil && CFGetTypeID((CFTypeRef)items) == CFArrayGetTypeID() &&
+	    CFArrayGetCount((CFArrayRef)items) > 0) {
+		id item = (id)CFArrayGetValueAtIndex((CFArrayRef)items, 0);
+		if (!item_local_path(item, path, sizeof(path))) {
+			path[0] = '\0';
+			log_msg("hakios-files: rename %s item %s has no local path\n", how, object_getClassName(item));
+		}
+	}
+	if (path[0] == '\0' && rename_candidate[0] != '\0' && time(NULL) - rename_candidate_time < 600) {
+		strlcpy(path, rename_candidate, sizeof(path));
+	}
+	log_msg("hakios-files: rename %s triggered path=%s\n", how, path[0] != '\0' ? path : "(none)");
+	if (path[0] == '\0' || !is_local_storage_path(path)) {
+		return;
+	}
+	strlcpy(prompt_path, path, sizeof(prompt_path));
+	inline_began = false;
+	prompt_generation++;
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+	    (void *)(uintptr_t)prompt_generation, present_rename_prompt);
+}
+
+static bool
+is_rename_action_id(id ident)
+{
+	if (ident == nil || CFGetTypeID((CFTypeRef)ident) != CFStringGetTypeID()) {
+		return false;
+	}
+	if (browser_rename_identifier != NULL && CFEqual((CFStringRef)ident, browser_rename_identifier)) {
+		return true;
+	}
+	return CFStringFind((CFStringRef)ident, CFSTR("Rename"), kCFCompareCaseInsensitive).location != kCFNotFound;
+}
+
+static bool
+ui_action_enter(id self)
+{
+	if (ui_action_depth++ != 0) {
+		return false;
+	}
+	id ident = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("identifier"));
+	char ident_buf[128];
+	char title_buf[128];
+	cf_cstr(ident, ident_buf, sizeof(ident_buf));
+	cf_cstr(((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("title")), title_buf, sizeof(title_buf));
+	log_msg("hakios-files: UIAction perform id=%s title=%s\n", ident_buf, title_buf);
+	rename_handler_fired = false;
+	return is_rename_action_id(ident);
+}
+
+static void
+ui_action_leave(bool is_rename)
+{
+	if (--ui_action_depth == 0 && is_rename && !rename_handler_fired) {
+		rename_triggered("UIAction", nil);
+	}
+}
+
+static void
+ui_action_perform(id self, SEL selector, id sender, id target)
+{
+	bool is_rename = ui_action_enter(self);
+	original_ui_action_perform(self, selector, sender, target);
+	ui_action_leave(is_rename);
+}
+
+static void
+ui_action_perform_target(id self, SEL selector, id target)
+{
+	bool is_rename = ui_action_enter(self);
+	original_ui_action_perform_target(self, selector, target);
+	ui_action_leave(is_rename);
+}
+
+static id
+wrap_browser_handler(id ident, id handler)
+{
+	if (handler == nil || !is_rename_action_id(ident)) {
+		return handler;
+	}
+	const char *(*block_sig)(void *) = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "_Block_signature");
+	const char *sig = block_sig != NULL ? block_sig((void *)handler) : NULL;
+	log_msg("hakios-files: rename browser action created signature=%s\n", sig != NULL ? sig : "(none)");
+	if (sig == NULL || strncmp(sig, "v16@?0@", 7) != 0) {
+		return handler;
+	}
+	void (^orig)(id) = (void (^)(id))handler;
+	void (^wrapped)(id) = ^(id items) {
+		log_msg("hakios-files: rename browser action handler items=%ld\n",
+		    items != nil && CFGetTypeID((CFTypeRef)items) == CFArrayGetTypeID() ?
+		    (long)CFArrayGetCount((CFArrayRef)items) : -1L);
+		rename_handler_fired = true;
+		rename_triggered("action", items);
+		orig(items);
+	};
+	return (id)Block_copy(wrapped);
+}
+
+static void
+release_wrapped_handler(id wrapped, id handler)
+{
+	if (wrapped != handler) {
+		Block_release((const void *)wrapped);
+	}
+}
+
+static id
+browser_action_unresolved(id self, SEL selector, id ident, id title, id handler)
+{
+	id wrapped = wrap_browser_handler(ident, handler);
+	id ret = original_browser_action_unresolved(self, selector, ident, title, wrapped);
+	release_wrapped_handler(wrapped, handler);
+	return ret;
+}
+
+static id
+browser_action_resolved(id self, SEL selector, id ident, id title, id handler)
+{
+	id wrapped = wrap_browser_handler(ident, handler);
+	id ret = original_browser_action_resolved(self, selector, ident, title, wrapped);
+	release_wrapped_handler(wrapped, handler);
+	return ret;
+}
+
+static id
+browser_action_availability(id self, SEL selector, id ident, id title, int64_t availability, id handler)
+{
+	id wrapped = wrap_browser_handler(ident, handler);
+	id ret = original_browser_action_availability(self, selector, ident, title, availability, wrapped);
+	release_wrapped_handler(wrapped, handler);
+	return ret;
+}
+
 static void
 install_files_ui_hooks(void *context)
 {
 	(void)context;
+	CFStringRef *rename_ident = (CFStringRef *)dlsym(RTLD_DEFAULT, "UIDocumentBrowserActionIdentifierRename");
+	if (rename_ident != NULL && *rename_ident != NULL) {
+		browser_rename_identifier = *rename_ident;
+	}
+	Class ui_action_cls = objc_getClass("UIAction");
+	Method perform = ui_action_cls != Nil ?
+	    class_getInstanceMethod(ui_action_cls, sel_registerName("performWithSender:target:")) : NULL;
+	if (perform != NULL) {
+		original_ui_action_perform = (void (*)(id, SEL, id, id))method_getImplementation(perform);
+		method_setImplementation(perform, (IMP)ui_action_perform);
+	}
+	Method perform_target = ui_action_cls != Nil ?
+	    class_getInstanceMethod(ui_action_cls, sel_registerName("_performWithTarget:")) : NULL;
+	if (perform_target != NULL) {
+		original_ui_action_perform_target = (void (*)(id, SEL, id))method_getImplementation(perform_target);
+		method_setImplementation(perform_target, (IMP)ui_action_perform_target);
+	}
+	Class browser_cls = objc_getClass("UIDocumentBrowserAction");
+	if (browser_cls != Nil) {
+		Method m = class_getInstanceMethod(browser_cls,
+		    sel_registerName("initWithIdentifier:localizedTitle:unresolvedHandler:"));
+		if (m != NULL) {
+			original_browser_action_unresolved = (id (*)(id, SEL, id, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)browser_action_unresolved);
+		}
+		m = class_getInstanceMethod(browser_cls,
+		    sel_registerName("initWithIdentifier:localizedTitle:resolvedHandler:"));
+		if (m != NULL) {
+			original_browser_action_resolved = (id (*)(id, SEL, id, id, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)browser_action_resolved);
+		}
+		m = class_getInstanceMethod(browser_cls,
+		    sel_registerName("initWithIdentifier:localizedTitle:availability:handler:"));
+		if (m != NULL) {
+			original_browser_action_availability =
+			    (id (*)(id, SEL, id, id, int64_t, id))method_getImplementation(m);
+			method_setImplementation(m, (IMP)browser_action_availability);
+		}
+	}
+	log_msg("hakios-files: rename action hooks uiaction=%d/%d browser=%d/%d/%d ident=%d\n",
+	    original_ui_action_perform != NULL ? 1 : 0, original_ui_action_perform_target != NULL ? 1 : 0,
+	    original_browser_action_unresolved != NULL ? 1 : 0,
+	    original_browser_action_resolved != NULL ? 1 : 0, original_browser_action_availability != NULL ? 1 : 0,
+	    browser_rename_identifier != NULL ? 1 : 0);
 	Class text_cls = objc_getClass("_TtC5Files21DOCItemRenameTextView");
 	Method text_end = text_cls != Nil ? class_getInstanceMethod(text_cls, sel_registerName("endEdtingCell")) : NULL;
 	if (text_end != NULL) {
