@@ -100,6 +100,39 @@ usb_start(void)
  * Returns the byte count, or -1 if the transfer was cancelled or the cable
  * state changed. Keeps the watchdog fed while idle.
  */
+static int usb_rx_queued;
+static uint32_t usb_aborts, usb_dropped;
+
+static void
+usb_abort(uint8_t endpoint)
+{
+	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
+
+	USB->abort_xfer(endpoint);
+	usb_aborts++;
+	while (READ_SYSREG(CNTVCT_EL0) - began < freq / 20) {
+		uint32_t msg = UsbDeviceEventNoEvent;
+		uint64_t size = 0;
+		usb_device_event_data data;
+
+		USB->handle_event(&msg, &size, &data);
+		if (msg == UsbDeviceEventDeviceStateChange) {
+			usb_connected = (data.device_state == UsbDeviceStateConnected);
+			usb_rx_queued = 0;
+		} else if (msg == UsbDeviceEventTransferNotification && data.transfer.status != UsbDeviceTransferStatusActive) {
+			if (data.transfer.endpoint_index == endpoint) {
+				break;
+			}
+			if (data.transfer.endpoint_index == USB_EP_OUT && usb_rx_queued) {
+				usb_rx_queued = 0;
+				usb_dropped++;
+			}
+		}
+	}
+	print("usb: endpoint %x aborted (%d aborts, %d commands dropped)\n", (uint64_t)endpoint, (uint64_t)usb_aborts,
+	    (uint64_t)usb_dropped);
+}
+
 static int64_t
 usb_wait(uint8_t endpoint)
 {
@@ -114,14 +147,27 @@ usb_wait(uint8_t endpoint)
 		USB->handle_event(&msg, &size, &data);
 		if (msg == UsbDeviceEventDeviceStateChange) {
 			usb_connected = (data.device_state == UsbDeviceStateConnected);
+			usb_rx_queued = 0;
+			if (endpoint != 0xff) {
+				usb_abort(endpoint);
+			}
 			return -1;
 		}
 
 		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
+			if (endpoint != 0xff) {
+				usb_abort(endpoint);
+			}
 			return -1;
 		}
-		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint) {
-			return data.transfer.status == UsbDeviceTransferStatusCompleteOK ? (int64_t)data.transfer.bytes_completed : -1;
+		if (msg == UsbDeviceEventTransferNotification && data.transfer.status != UsbDeviceTransferStatusActive) {
+			if (data.transfer.endpoint_index == endpoint) {
+				return data.transfer.status == UsbDeviceTransferStatusCompleteOK ? (int64_t)data.transfer.bytes_completed : -1;
+			}
+			if (data.transfer.endpoint_index == USB_EP_OUT && usb_rx_queued) {
+				usb_rx_queued = 0;
+				usb_dropped++;
+			}
 		}
 		if (READ_SYSREG(CNTVCT_EL0) - last_pet > freq) {
 			last_pet = READ_SYSREG(CNTVCT_EL0);
@@ -129,8 +175,6 @@ usb_wait(uint8_t endpoint)
 		}
 	}
 }
-
-static int usb_rx_queued;
 
 static int64_t
 usb_rx(uint8_t *buf, uint64_t len)
