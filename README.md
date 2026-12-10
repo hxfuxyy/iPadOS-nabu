@@ -55,20 +55,20 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working |
 |---|:-:|:-:|:-:|
-| **Boot & Storage** | UEFI, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | — | APFS/SEP Encryption, Apple OTA |
-| **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Fast Charge + JEITA, Low-Power Sleep | Deep S3 Suspend | — |
+| **Boot & Storage** | UEFI, Boot Menu, Offline Charging, Dual-Boot DSU, Standalone, Unplugged Boot, Clean Shutdown, Non-Destructive Updates | Persistent HFS+ (after an unclean reset), Persistent Boot Logs | APFS/SEP Encryption, Apple OTA |
+| **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Charging at 5 V / 3 A + JEITA, Low-Power Sleep | Deep S3 Suspend | 33 W Fast Charge |
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
 | **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, BT Audio (A2DP) | Venus HW Encode | USB-C Audio DAC, Dolby Atmos / Spatial Audio |
 | **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
-| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
+| **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), MTP File Transfer, Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
 | **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
 | **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (69 features: 51 ✅ · 5 ⚠️ · 13 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (74 features: 53 ✅ · 7 ⚠️ · 14 ❌)</summary>
 
 <br>
 
@@ -76,10 +76,13 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Feature | Status | Notes |
 |---|:-:|---|
 | UEFI loader | ✅ | Custom Project Silicium UEFI chainloader |
+| Boot menu | ✅ | HakiOS, HakiOS with `/var` in RAM, data reset (confirmed), charging, fastboot, power off, and Android when it is still installed; Vol- moves, Vol+ chooses |
+| Offline charging screen | ✅ | Shown when the charger powers the tablet on or the battery is under 15 %: level, fast/normal indicator, charger type, input and battery current, mAh; Vol+ starts HakiOS, unplugging powers off |
 | Brick-proof Dual-Boot DSU (APK / TWRP) | ✅ | One-shot A/B launch alongside Android |
 | Standalone iPadOS (`super` + full `userdata`) | ✅ | 2-in-1 TWRP / OrangeFox ZIP |
 | Unplugged boot | ✅ | Boots on battery without USB |
-| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata` |
+| Persistent HFS+ `/private/var` | ⚠️ | `userdata_gsi` or full `userdata`; after an unclean reset it can still fall back to `/var` in RAM (being fixed) |
+| Persistent boot logs | ⚠️ | Saved to `logdump` every 10–30 s while running; previous run via `fastboot oem lastlog` and over MTP in `HakiOS Logs` (awaiting on-device verification) |
 | Clean UI shutdown back to Android | ✅ | Restores Android cleanly in Dual-Boot |
 | Non-destructive system updates | ✅ | Keeps apps and user files |
 | APFS encryption / Data Protection (SEP) | ❌ | No Apple SEP; uses unencrypted HFS+ |
@@ -92,7 +95,8 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Dynamic `cpufreq` & Prime/Gold UI core pinning | ✅ | UI/compositor pinned to Prime/Gold |
 | Thermal management | ✅ | TSENS monitoring & 75/68/86°C throttling |
 | Battery telemetry (`PM8150B`) | ✅ | Percentage, voltage, current, status |
-| USB-C QC/DCP/CDP fast charging + JEITA | ✅ | Automatic fast charge with thermal limits |
+| USB-C QC/DCP/CDP charging + JEITA | ✅ | 5 V up to 3 A (~15 W, about 2.5 A into the battery), in the system and on the charging screen; 9 V is not requested |
+| 33 W fast charge (QC3 / PD 9 V, `BQ25970` charge pumps) | ❌ | Needs a charge-pump driver; 9 V input collapsed to 50 mA on the main charger |
 | Low-power screen-off sleep | ✅ | 2 Hz VSync, 300 MHz standby OPP, KTZ8866/NT36523 sleep (-43..-70 mA), 95 ms wake |
 | Deep S3 suspend-to-RAM | ⚠️ | Uses more overnight battery than Android |
 
@@ -147,6 +151,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Wi-Fi 5 GHz (`WCN3990`) | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | Wi-Fi 5 GHz DFS channels & CSA | ✅ | Channels 52–64 & 100–144 with CSA |
 | USB Ethernet (`usbnet`) | ✅ | PC internet sharing over USB |
+| MTP file transfer | ✅ | Internal storage (`/private/var/mobile/Media`) on the PC next to fastboot, after the boot sound; ~12 MB/s from the tablet, ~1.8 MB/s to it |
 | Bluetooth (`WCN3990`, discovery / pairing / A2DP) | ✅ | Discovery, pairing & A2DP audio live-verified; virtual BT HID bridge wired |
 | USB Host / OTG (drives, hubs, peripherals) | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
 | Wi-Fi WPA3 / 802.1X Enterprise | ❌ | Unsupported |

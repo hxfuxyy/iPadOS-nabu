@@ -12,16 +12,16 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
 |---|:-:|:-:|:-:|---|
-| [🔁 Boot & Storage](#1-boot--storage) | 7 | 0 | 2 | UEFI, Dual-Boot DSU & Standalone, persistent HFS+, clean shutdown; no SEP/APFS or Apple OTA |
-| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 0 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP fast charge, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP |
+| [🔁 Boot & Storage](#1-boot--storage) | 8 | 2 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, clean shutdown; persistent HFS+ after an unclean reset and persistent boot logs WIP; no SEP/APFS or Apple OTA |
+| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 0 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID wired/WIP; no stylus/pogo keyboard |
 | [🔊 Audio & Video](#5-audio--video) | 5 | 1 | 2 | Quad rotating stereo speakers, dual mics, Venus HW decode, BT A2DP headphones; Venus HW encode WIP; no USB-C audio |
 | [📷 Cameras](#6-cameras) | 4 | 0 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video + PM8150L LED flash/torch; no 4K/Slow-Mo/ProRAW |
-| [🌐 Networking & Connectivity](#7-networking--connectivity) | 5 | 1 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, Bluetooth (pairing & A2DP); USB OTG WIP; no WPA3/AirDrop/AWDL |
+| [🌐 Networking & Connectivity](#7-networking--connectivity) | 6 | 1 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, MTP file transfer, Bluetooth (pairing & A2DP); USB OTG WIP; no WPA3/AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (69 features)** | **51** | **5** | **13** | |
+| **Total (74 features)** | **53** | **7** | **14** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -32,10 +32,13 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | Feature | Status | Details |
 |---|:-:|---|
 | **UEFI Loader** | ✅ | Custom Project Silicium (`Mu-Silicium`) UEFI chainloader tailored for `nabu` |
+| **Boot Menu** | ✅ | 3 s menu with the HakiOS mark: HakiOS, HakiOS with `/var` in RAM, data reset (after a confirmation), charging, fastboot, power off, and Android when the other slot still holds it. Vol- moves, Vol+ chooses |
+| **Offline Charging Screen** | ✅ | When the charger powers the tablet on, or the battery is under 15 %: level, fast/normal indicator, charger type, voltage, input and battery current, estimated mAh. Vol+ starts HakiOS, Power does not; unplugging powers off |
 | **Brick-proof Dual-Boot DSU (APK / TWRP)** | ✅ | No-PC one-shot A/B launch from the Android HakiOS Installer APK or TWRP / OrangeFox |
 | **Standalone iPadOS (`super` + full `userdata`)** | ✅ | Dedicated install using full internal storage via the 2-in-1 TWRP / OrangeFox ZIP |
 | **Unplugged Boot** | ✅ | Boots cleanly on battery without a USB cable attached (`fastboot boot` PC fallback also supported) |
-| **Persistent HFS+ `/private/var`** | ✅ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone) |
+| **Persistent HFS+ `/private/var`** | ⚠️ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone); after an unclean reset the volume can still be refused and `/var` falls back to RAM (being fixed) |
+| **Persistent Boot Logs** | ⚠️ | The loader writes the running log to `logdump` every 10 s (first 2 min) then every 30 s; the previous run is staged by `fastboot oem lastlog` and written to `HakiOS Logs/previous-boot.log` over MTP, the current one to `current-boot.log` every minute (awaiting on-device verification) |
 | **Clean UI Shutdown Back to Android** | ✅ | Shutting down from the iPadOS UI cleanly restores Android on the next boot in Dual-Boot mode |
 | **Non-Destructive System Updates** | ✅ | Upgrade `system.img` and `boot.img` without wiping installed apps or personal files |
 | **APFS Encryption / Data Protection (SEP)** | ❌ | Requires Apple Secure Enclave Processor (SEP); HakiOS uses unencrypted HFS+ |
@@ -51,7 +54,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Dynamic `cpufreq` & Prime/Gold UI Core Pinning** | ✅ | Dynamic frequency scaling with UI and compositor threads pinned to Prime & Gold cores |
 | **Thermal Management** | ✅ | TSENS monitoring & 75/68/86°C throttling |
 | **Battery Telemetry (`PM8150B`)** | ✅ | Accurate battery percentage, voltage, current draw, and charging status |
-| **USB-C QC / DCP / CDP Fast Charging + JEITA** | ✅ | Automatic Qualcomm Quick Charge, DCP, and CDP fast charging with JEITA thermal protection |
+| **USB-C QC / DCP / CDP Charging + JEITA** | ✅ | 5 V up to 3 A (~15 W; measured 3000 mA in, about 2.5 A into the battery) in the system and on the charging screen, with JEITA thermal protection; 9 V is never requested |
+| **33 W Fast Charge** | ❌ | Needs QC3 / PD 9 V and a driver for the two `BQ25970` charge pumps; 9 V straight into the PM8150B collapsed the input to 50 mA |
 | **Low-Power Screen-Off Sleep** | ✅ | 2 Hz VSync, 300 MHz standby OPP, KTZ8866 boost gate & NT36523 sleep (-43..-70 mA), 95 ms wake |
 | **Deep S3 Suspend-to-RAM** | ⚠️ | Low-power standby works reliably, but consumes more overnight battery than Android |
 
@@ -121,6 +125,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | **Wi-Fi 5 GHz DFS Channels & CSA** | ✅ | DFS channels 52–64 and 100–144 with Channel Switch Announcement (CSA) |
 | **USB Ethernet (`usbnet`)** | ✅ | Share a Linux PC's internet connection over USB via `scripts/usb-internet.sh` |
+| **MTP File Transfer** | ✅ | Internal storage (`/private/var/mobile/Media`) on the PC, on the same USB device as fastboot; the MTP interface appears after the boot sound. ~12 MB/s from the tablet, ~1.8 MB/s to it |
 | **Bluetooth (`WCN3990`, Discovery / Pairing / A2DP)** | ✅ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, Wi-Fi coexistence, and A2DP audio live-verified; virtual BT HID bridge wired |
 | **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
 | **Wi-Fi WPA3 / 802.1X Enterprise** | ❌ | Unsupported |
@@ -165,6 +170,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 - **Bluetooth:** Live-verify virtual BT HID bridge for external Bluetooth keyboards and mice.
 - **USB Host (OTG):** Expand beyond xHCI enumeration and HID keyboard/mouse Interrupt IN to mass storage drives, hubs, and USB-C audio.
 - **Power Management:** Improve idle battery life toward deeper suspend states.
+- **33 W Charging:** `BQ25970` charge-pump driver and QC3 / PD 9 V negotiation.
+- **Storage:** Mount the HFS+ data volume after any unclean reset instead of falling back to `/var` in RAM.
 - **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
 - **Distribution:** Single-file `system.img.zst` hosting and in-app OTA downloads in HakiOS Installer.
 
