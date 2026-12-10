@@ -1596,6 +1596,22 @@ hook_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format
 	}
 }
 
+extern char *sandbox_extension_issue_file(const char *, const char *, uint32_t);
+
+static char *
+hook_sandbox_extension_issue_file(const char *ext_class, const char *path, uint32_t flags)
+{
+	char *token = sandbox_extension_issue_file(ext_class, path, flags);
+	int err = errno;
+	if (!is_files_app && diag_first("sbx", path, token != NULL)) {
+		log_msg("hakios-files: picker sandbox_extension_issue_file %s %s flags=0x%x -> %s errno=%d\n",
+		    ext_class != NULL ? ext_class : "(null)", path != NULL ? path : "(null)", flags,
+		    token != NULL ? "ok" : "fail", token != NULL ? 0 : err);
+	}
+	errno = err;
+	return token;
+}
+
 __attribute__((used, section("__DATA,__interpose")))
 static const struct {
 	const void *replacement;
@@ -1603,6 +1619,7 @@ static const struct {
 } files_interposers[] = {
 	{ (const void *)hook_os_log_type_enabled, (const void *)os_log_type_enabled },
 	{ (const void *)hook_os_log_impl, (const void *)_os_log_impl },
+	{ (const void *)hook_sandbox_extension_issue_file, (const void *)sandbox_extension_issue_file },
 };
 
 static void
