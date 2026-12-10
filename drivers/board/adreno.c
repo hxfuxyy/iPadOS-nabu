@@ -3674,11 +3674,13 @@ static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that h
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
 static uint64_t gpu_dcvs_busy;
+static uint64_t gpu_dcvs_peak;
 static uint64_t gpu_dcvs_window_at;
 static uint32_t gpu_dcvs_level;
 #define GPU_DCVS_IDLE_MS        3000
 #define GPU_DCVS_WINDOW_MS      100
 #define GPU_DCVS_TARGET_PERCENT 75
+#define GPU_DCVS_FRAME_US       6000
 
 static uint32_t gpu_recoveries;
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */
@@ -4083,6 +4085,9 @@ gpu_times(void)
 			gpu_timed_by[by]++;
 			gpu_ticks += ticks;
 			gpu_dcvs_busy += ticks;
+			if (ticks > gpu_dcvs_peak) {
+				gpu_dcvs_peak = ticks;
+			}
 			gpu_timed_count++;
 		}
 	}
@@ -4142,6 +4147,7 @@ gpu_dcvs_retune(void)
 		gpu_times();
 		gpu_dcvs_window_at = now;
 		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
 		return;
 	}
 	absolutetime_to_nanoseconds(now - gpu_dcvs_window_at, &elapsed_ns);
@@ -4150,12 +4156,15 @@ gpu_dcvs_retune(void)
 	}
 	gpu_times();
 	const uint64_t work = gpu_dcvs_busy * 625 / 12 * gpu_profile->speeds[gpu_dcvs_level].khz;
+	const uint64_t frame = gpu_dcvs_peak * 625 / 12 * gpu_profile->speeds[gpu_dcvs_level].khz;
 	const uint32_t ceiling = gpu_dcvs_ceiling();
 	uint32_t level = 1;
 
 	gpu_dcvs_window_at = now;
 	gpu_dcvs_busy = 0;
-	while (level < ceiling && work * 100 > GPU_DCVS_TARGET_PERCENT * elapsed_ns * gpu_profile->speeds[level].khz) {
+	gpu_dcvs_peak = 0;
+	while (level < ceiling && (work * 100 > GPU_DCVS_TARGET_PERCENT * elapsed_ns * gpu_profile->speeds[level].khz ||
+	    frame > (uint64_t)GPU_DCVS_FRAME_US * NSEC_PER_USEC * gpu_profile->speeds[level].khz)) {
 		level++;
 	}
 	if (level + 1 < gpu_dcvs_level) {
@@ -4228,6 +4237,7 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	bool rearm = gpu_dcvs_boost_needed;
 	if (rearm) {
 		if (gpu_dcvs) {
+			gpu_dcvs_level = gpu_dcvs_ceiling();
 			gpu_dcvs_vote(gpu_dcvs_level);
 			gpu_dcvs_window_at = 0;
 		}
