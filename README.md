@@ -55,7 +55,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working |
 |---|:-:|:-:|:-:|
-| **Boot & Storage** | UEFI, Boot Menu, Offline Charging, Dual-Boot DSU, Standalone, Unplugged Boot, Clean Shutdown, Non-Destructive Updates | Persistent HFS+ (after an unclean reset), Persistent Boot Logs | APFS/SEP Encryption, Apple OTA |
+| **Boot & Storage** | UEFI, Boot Menu, Offline Charging, Dual-Boot DSU, Standalone, Unplugged Boot, Persistent HFS+, Clean Shutdown, Non-Destructive Updates | Persistent Boot Logs | APFS/SEP Encryption, Apple OTA |
 | **CPU, Thermal & Power** | 8-Core SD860, `cpufreq` & Core Pinning, TSENS, Battery Telemetry, QC/DCP/CDP Charging at 5 V / 3 A + JEITA, Low-Power Sleep | Deep S3 Suspend | 33 W Fast Charge |
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
@@ -68,7 +68,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (74 features: 53 ✅ · 7 ⚠️ · 14 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (74 features: 54 ✅ · 6 ⚠️ · 14 ❌)</summary>
 
 <br>
 
@@ -81,7 +81,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Brick-proof Dual-Boot DSU (APK / TWRP) | ✅ | One-shot A/B launch alongside Android |
 | Standalone iPadOS (`super` + full `userdata`) | ✅ | 2-in-1 TWRP / OrangeFox ZIP |
 | Unplugged boot | ✅ | Boots on battery without USB |
-| Persistent HFS+ `/private/var` | ⚠️ | `userdata_gsi` or full `userdata`; after an unclean reset it can still fall back to `/var` in RAM (being fixed) |
+| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; after an unclean reset fsck-lite repairs the volume (cross-linked blocks copied, inconsistency mark cleared when sound, primary header rebuilt from the alternate) instead of falling back to `/var` in RAM |
 | Persistent boot logs | ⚠️ | Saved to `logdump` every 10–30 s while running; previous run via `fastboot oem lastlog` and over MTP in `HakiOS Logs` (awaiting on-device verification) |
 | Clean UI shutdown back to Android | ✅ | Restores Android cleanly in Dual-Boot |
 | Non-destructive system updates | ✅ | Keeps apps and user files |

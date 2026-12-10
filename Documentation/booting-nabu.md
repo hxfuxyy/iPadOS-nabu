@@ -48,6 +48,37 @@ The script replaces any existing DSU and creates a 2 GiB data partition; use the
 
    `bash scripts/boot.sh [hakios.img]` automates both steps.
 
+## Boot menu
+
+On every start the loader shows the HakiOS mark and a menu for 3 seconds. **Vol-** moves, **Vol+** chooses; without a key HakiOS starts.
+
+| Item | What it does |
+| --- | --- |
+| HAKIOS | The normal start, with `/private/var` on the HFS+ data volume. |
+| HAKIOS RAMFS | Starts with `/private/var` in RAM; the data volume is left alone. |
+| RESET DATA | After a confirmation (**Vol+** erases, **Vol-** goes back), formats the data volume empty, then starts. |
+| CHARGING | The charging screen. |
+| FASTBOOT | Stays in the loader's fastboot (`xnuloader`). |
+| POWER OFF | Switches the tablet off. |
+| ANDROID | Shown only when the other boot slot holds an Android boot image and `super` holds Android's partition table: switches to that slot and restarts. |
+
+## Charging screen
+
+When the charger switches the tablet on, or the battery is under 15 %, the loader stays on a charging screen instead of starting the system. It shows the battery level, a speed indicator (green and fast while fast charging, amber otherwise), the charger type, voltage, input and battery currents, and the estimated charge in mAh. The loader switches charging on and detects the charger itself, at 5 V up to 3 A. **Vol+** starts HakiOS (Power does not); unplugging the charger switches the tablet off.
+
+## Logs and files over USB
+
+The loader is a fastboot device (`xnuloader`) from the start. After the boot sound, once the system's MTP daemon runs, the same USB device also offers MTP: the PC sees the tablet's internal storage (`/private/var/mobile/Media`).
+
+While the system runs, the loader writes its log and the kernel's to the `logdump` partition every 10 s for two minutes and every 30 s after, so a hang or a reset leaves the log behind. At the next start:
+
+```sh
+fastboot oem lastlog
+fastboot get_staged previous-boot.log
+```
+
+The same log is written to `HakiOS Logs/previous-boot.log` in the internal storage, and the running system's log to `HakiOS Logs/current-boot.log` every minute.
+
 ## Returning to Android
 
 - **From iPadOS UI:** Use the standard iPadOS power-off slider/button. HakiOS unmounts cleanly, powers off in ~15 seconds, and the next power-on boots directly into Android.

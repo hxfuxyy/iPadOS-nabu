@@ -12,7 +12,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
 |---|:-:|:-:|:-:|---|
-| [🔁 Boot & Storage](#1-boot--storage) | 8 | 2 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, clean shutdown; persistent HFS+ after an unclean reset and persistent boot logs WIP; no SEP/APFS or Apple OTA |
+| [🔁 Boot & Storage](#1-boot--storage) | 9 | 1 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, persistent HFS+ repaired after an unclean reset, clean shutdown; persistent boot logs WIP; no SEP/APFS or Apple OTA |
 | [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 0 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID wired/WIP; no stylus/pogo keyboard |
@@ -21,7 +21,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [🌐 Networking & Connectivity](#7-networking--connectivity) | 6 | 1 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, MTP file transfer, Bluetooth (pairing & A2DP); USB OTG WIP; no WPA3/AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (74 features)** | **53** | **7** | **14** | |
+| **Total (74 features)** | **54** | **6** | **14** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -37,7 +37,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Brick-proof Dual-Boot DSU (APK / TWRP)** | ✅ | No-PC one-shot A/B launch from the Android HakiOS Installer APK or TWRP / OrangeFox |
 | **Standalone iPadOS (`super` + full `userdata`)** | ✅ | Dedicated install using full internal storage via the 2-in-1 TWRP / OrangeFox ZIP |
 | **Unplugged Boot** | ✅ | Boots cleanly on battery without a USB cable attached (`fastboot boot` PC fallback also supported) |
-| **Persistent HFS+ `/private/var`** | ⚠️ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone); after an unclean reset the volume can still be refused and `/var` falls back to RAM (being fixed) |
+| **Persistent HFS+ `/private/var`** | ✅ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone). After an unclean reset fsck-lite repairs the volume before the mount: blocks shared by two files are copied, a sound volume's inconsistency mark is cleared, and the loader rebuilds a lost primary header from the alternate |
 | **Persistent Boot Logs** | ⚠️ | The loader writes the running log to `logdump` every 10 s (first 2 min) then every 30 s; the previous run is staged by `fastboot oem lastlog` and written to `HakiOS Logs/previous-boot.log` over MTP, the current one to `current-boot.log` every minute (awaiting on-device verification) |
 | **Clean UI Shutdown Back to Android** | ✅ | Shutting down from the iPadOS UI cleanly restores Android on the next boot in Dual-Boot mode |
 | **Non-Destructive System Updates** | ✅ | Upgrade `system.img` and `boot.img` without wiping installed apps or personal files |
@@ -171,7 +171,6 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 - **USB Host (OTG):** Expand beyond xHCI enumeration and HID keyboard/mouse Interrupt IN to mass storage drives, hubs, and USB-C audio.
 - **Power Management:** Improve idle battery life toward deeper suspend states.
 - **33 W Charging:** `BQ25970` charge-pump driver and QC3 / PD 9 V negotiation.
-- **Storage:** Mount the HFS+ data volume after any unclean reset instead of falling back to `/var` in RAM.
 - **120 Hz Metal:** Expand game/app shader coverage and keep frame pacing locked at 120 Hz.
 - **Distribution:** Single-file `system.img.zst` hosting and in-app OTA downloads in HakiOS Installer.
 
