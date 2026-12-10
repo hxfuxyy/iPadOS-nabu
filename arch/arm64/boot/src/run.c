@@ -461,6 +461,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
 	if (mtp_shared != NULL) dt_prop_u64(&w, "mtp-shared-pa", (uint64_t)(uintptr_t)mtp_shared);
+	if (lastlog_len != 0) {
+		dt_prop_u64(&w, "lastlog-pa", (uint64_t)(uintptr_t)lastlog_buf);
+		dt_prop_u64(&w, "lastlog-size", lastlog_len);
+	}
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);

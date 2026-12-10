@@ -87,6 +87,10 @@ fb_command(char *cmd)
 			staged_data = out_buf;
 			staged_len = len;
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem lastlog")) {
+			staged_data = lastlog_buf;
+			staged_len = lastlog_len;
+			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem dsu") && !busy) {
 			dsu_command(cmd);
 		} else if (starts_with(cmd, "oem ramdisk crc") && !busy) {

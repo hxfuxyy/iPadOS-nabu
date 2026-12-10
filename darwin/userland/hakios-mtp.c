@@ -134,9 +134,12 @@ get32(const uint8_t *p)
 	return get16(p) | get16(p + 2) << 16;
 }
 
+static void save_logs(int force);
+
 static void
 idle_wait(unsigned *idle)
 {
+	save_logs(0);
 	usleep(*idle < 50 ? 1000 : *idle < 500 ? 5000 : 20000);
 	if (*idle < 1000) (*idle)++;
 }
@@ -1140,6 +1143,55 @@ reset_session(void)
 	link_lost = 0;
 }
 
+#define LOG_DIR MEDIA_ROOT "/HakiOS Logs"
+#define LOG_EVERY_S 60
+
+#ifdef __APPLE__
+static void
+save_sysctl_file(const char *name, const char *file)
+{
+	char path[256], pending[272];
+	size_t len = 0;
+
+	if (sysctlbyname(name, NULL, &len, NULL, 0) || !len) return;
+	char *buf = malloc(len);
+	if (!buf) return;
+	if (!sysctlbyname(name, buf, &len, NULL, 0) && len) {
+		if (!mkdir(LOG_DIR, 0755)) give_to_mobile(LOG_DIR);
+		snprintf(path, sizeof(path), LOG_DIR "/%s", file);
+		snprintf(pending, sizeof(pending), "%s.pending", path);
+		int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) {
+			size_t done = 0;
+			while (done < len) {
+				ssize_t n = write(fd, buf + done, len - done);
+				if (n <= 0) break;
+				done += (size_t)n;
+			}
+			close(fd);
+			if (done == len && !rename(pending, path)) give_to_mobile(path);
+			else unlink(pending);
+		}
+	}
+	free(buf);
+}
+#endif
+
+static void
+save_logs(int force)
+{
+#ifdef __APPLE__
+	static time_t saved;
+	time_t now = time(NULL);
+
+	if (stdio_mode || (!force && now - saved < LOG_EVERY_S)) return;
+	saved = now;
+	save_sysctl_file("kern.hakios.log", "current-boot.log");
+#else
+	(void)force;
+#endif
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1152,13 +1204,22 @@ main(int argc, char **argv)
 		fprintf(stderr, "usage: hakios-mtp --daemon | --stdio ROOT\n");
 		return 2;
 	}
+#ifdef __APPLE__
+	save_sysctl_file("kern.hakios.lastlog", "previous-boot.log");
+#endif
+	save_logs(1);
 	for (;;) {
 		if (transport_attach()) {
-			if (errno == ENXIO || errno == ENOENT || errno == EPERM) return 0;
+			if (errno == ENXIO || errno == ENOENT || errno == EPERM) {
+				save_logs(0);
+				sleep(10);
+				continue;
+			}
 			sleep(1);
 			continue;
 		}
 		if (!(link_id & 1u)) {
+			save_logs(0);
 			usleep(200000);
 			continue;
 		}

@@ -146,3 +146,39 @@ flush_log(void)
 {
 	write_logs(NULL, 0);
 }
+
+#define LASTLOG_SIZE (2u << 20)
+
+static char lastlog_buf[LASTLOG_SIZE] __attribute__((aligned(4096)));
+static uint64_t lastlog_len;
+
+static efi_block_io *
+log_partition(void)
+{
+	static efi_block_io *bio;
+	static int looked;
+
+	if (!looked) {
+		looked = 1;
+		bio = find_log_partition();
+	}
+	return bio;
+}
+
+static void
+lastlog_load(void)
+{
+	efi_block_io *bio = log_partition();
+
+	lastlog_len = 0;
+	if (bio == NULL || bio->media->block_size == 0) return;
+	uint64_t size = (bio->media->last_block + 1) * bio->media->block_size;
+	if (size > LASTLOG_SIZE) size = LASTLOG_SIZE;
+	size -= size % bio->media->block_size;
+	if (size == 0 || EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, 0, size, lastlog_buf))) return;
+	while (lastlog_len < size && lastlog_buf[lastlog_len] != 0) lastlog_len++;
+	if (lastlog_len == size) lastlog_len--;
+	lastlog_buf[lastlog_len] = 0;
+	clean_dcache((uint64_t)(uintptr_t)lastlog_buf, (uint64_t)(uintptr_t)lastlog_buf + lastlog_len + 1);
+	print("log: the last run's log, %d bytes, kept\n", lastlog_len);
+}

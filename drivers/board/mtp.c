@@ -185,6 +185,61 @@ out:
 SYSCTL_PROC(_kern_hakios, OID_AUTO, mtp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, mtp_sysctl, "S,hk_mtp_status", "root: the loader's MTP bulk streams");
 
+extern size_t hakios_log_copy(char *dst, size_t max);
+
+#define HK_LOG_MAX (2u << 20)
+
+static int
+lastlog_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int size;
+	uint64_t pa, len;
+
+	if (suser(kauth_cred_get(), NULL)) return EPERM;
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "lastlog-pa", &value, &size) != kSuccess || size != sizeof(pa))
+		return ENOENT;
+	memcpy(&pa, value, sizeof(pa));
+	if (SecureDTGetProperty(chosen, "lastlog-size", &value, &size) != kSuccess || size != sizeof(len))
+		return ENOENT;
+	memcpy(&len, value, sizeof(len));
+	if (!pa || !len || len > HK_LOG_MAX || pa % PAGE_SIZE) return ENOENT;
+	if (!req->oldptr) return SYSCTL_OUT(req, NULL, len);
+	vm_size_t map = round_page(len);
+	const volatile uint8_t *src = (const volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)pa, map, VM_WIMG_WCOMB);
+	if (!src) return ENOMEM;
+	uint8_t *buffer = kalloc_data(len, Z_WAITOK);
+	int error = ENOMEM;
+	if (buffer) {
+		mtp_copy_out(buffer, src, (uint32_t)len);
+		error = SYSCTL_OUT(req, buffer, len);
+		kfree_data(buffer, len);
+	}
+	ml_io_unmap((vm_offset_t)src, map);
+	return error;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, lastlog, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, lastlog_sysctl, "S", "root: the log of the run before this one");
+
+static int
+log_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	if (suser(kauth_cred_get(), NULL)) return EPERM;
+	if (!req->oldptr) return SYSCTL_OUT(req, NULL, HK_LOG_MAX);
+	char *buffer = kalloc_data(HK_LOG_MAX, Z_WAITOK);
+	if (!buffer) return ENOMEM;
+	size_t n = hakios_log_copy(buffer, HK_LOG_MAX);
+	int error = SYSCTL_OUT(req, buffer, n);
+	kfree_data(buffer, HK_LOG_MAX);
+	return error;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, log_sysctl, "S", "root: this run's log");
+
 bool hakios_mtp_host_present(void);
 
 bool

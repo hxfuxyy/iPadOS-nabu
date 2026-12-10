@@ -16,6 +16,7 @@ static void flush_log(void) { note('F'); }
 static void usb_command_loop(void) { note('L'); }
 static int offmode_wanted(void) { return offmode; }
 static void offmode_prepare_charging(void) { }
+static void lastlog_load(void) { }
 static void offmode_power_off(void) { note('O'); }
 static int usb_connected;
 static void smb5_apsd_kick(int host) { (void)host; }
