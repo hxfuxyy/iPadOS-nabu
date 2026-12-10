@@ -82,7 +82,8 @@ iPadOS 18.6.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel
 | Feature | | Notes |
 |---|:-:|---|
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
-| Brightness & auto-brightness | ✅ | `tcs3701` ALS |
+| Brightness slider | ✅ | |
+| Auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |

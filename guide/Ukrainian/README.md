@@ -1,228 +1,190 @@
-# Запуск iPadOS 18.6.2 на Xiaomi Pad 5
+<div align="center">
 
-<img align="right" src="../../Documentation/assets/nabu-home-screen.png" width="440" alt="HakiOS iPadOS 18.6.2 на Xiaomi Pad 5">
+# HakiOS — iPadOS 18.6.2 на Xiaomi Pad 5
 
-**HakiOS** · `nabu` · Snapdragon 860 (SM8150) · Adreno 640 · 120 Гц
+<img src="../../Documentation/assets/nabu-home-screen.png" width="420" alt="HakiOS iPadOS 18.6.2 на Xiaomi Pad 5">
+
+**Нативна iPadOS на `nabu`** · Snapdragon 860 · Adreno 640 · 120 Гц
 
 [![Release 18.6.2](https://img.shields.io/badge/Release-iPadOS%2018.6.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2)
 [![CI Check](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml/badge.svg?branch=18.6.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
 [![Android Installer](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml/badge.svg?branch=18.6.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
-[![Telegram Community](https://img.shields.io/badge/Telegram-Спільнота-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ipadosnabu)
+[![Telegram](https://img.shields.io/badge/Telegram-Спільнота-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ipadosnabu)
 [![License](https://img.shields.io/badge/License-APSL--2.0%20%2F%20MIT-4c1?style=flat-square)](../../NOTICE.md)
 
-**Мова:** [`English`](../../README.md) | **`Українська`** | [`Русский`](../Russian/README.md)
+[English](../../README.md) · **Українська** · [Русский](../Russian/README.md)
 
-**Гілка:** **`18.6.2`** *(поточна — iPadOS 18.6.2 `22G100`)* | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) *(основна — iPadOS 27.2 `24B119`)*
+**`18.6.2`** *(ця гілка, `22G100`)* · [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) *(основна, `24B119`)*
 
-**HakiOS** — це експериментальний порт відкритого ядра Apple XNU, який запускає **iPadOS 18.6.2** (збірка `22G100` на базі IPSW для iPad 9 `iPad12,1`) нативно на **Xiaomi Pad 5 (`nabu`)** із плавними 120 Гц Metal, звуком із 4 динаміків, камерами, Wi-Fi та чистим Dual-Boot поруч із Android через DSU — або в режимі Standalone на всю пам’ять планшета.
+</div>
 
-<br clear="right">
+iPadOS 18.6.2 (IPSW iPad 9 `iPad12,1`) на відкритому ядрі Apple XNU через власний UEFI-завантажувач. Встановлюється як **Dual-Boot** поруч з Android (DSU, без ПК) або як **Standalone** iPadOS на всю внутрішню пам’ять.
 
 > [!WARNING]
-> **Тільки Xiaomi Pad 5 (`nabu`)!** Xiaomi Pad 5 Pro (`elish`) та будь-які інші пристрої **не підтримуються**. Перед початком обов’язково зробіть резервну копію важливих даних — розблокування завантажувача, перезапис DSU або встановлення в режимі Standalone стирає дані.
-
-> [!IMPORTANT]
-> **Не користуйтеся сторонніми чи застарілими відеогайдами.** Проєкт активно оновлюється, а старі інструкції можуть містити неактуальні команди або неправильні файли. Дотримуйтеся лише цього офіційного посібника та завантажуйте файли з [релізу `ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2).
+> **Тільки Xiaomi Pad 5 (`nabu`).** На Pad 5 Pro (`elish`) та інших планшетах встановлення не спрацює або зламає пристрій. Спершу зробіть резервну копію даних і дотримуйтеся цього гайду, а не відеоінструкцій — вони зазвичай застарілі.
 
 ---
 
-## З чого почати
+## 🚀 З чого почати
 
-Ознайомтеся з вимогами та статусом заліза, після чого переходьте до встановлення:
+| | Гайд | Що всередині |
+|:-:|---|---|
+| 1 | [**Важливе та вимоги**](important.md) | Перевірка пристрою, вимоги, Dual-Boot чи Standalone |
+| 2 | [**Встановлення**](install.md) | APK без ПК, TWRP / OrangeFox ZIP або ПК `adb` / `fastboot` |
+| 3 | [**Оновлення**](update.md) | Новий `system.img` / `boot.img` без втрати даних |
+| 4 | [**Видалення**](uninstall.md) | Повернення на Android з будь-якого режиму |
 
-<p>
-  <a href="important.md"><img alt="Важливе та вимоги" src="https://img.shields.io/badge/1.%20Важливе%20та%20вимоги-D97706?style=for-the-badge"></a>
-  <a href="status.md"><img alt="Статус заліза та софту" src="https://img.shields.io/badge/2.%20Статус%20заліза%20та%20софту-2563EB?style=for-the-badge"></a>
-  <a href="install.md"><img alt="Встановлення" src="https://img.shields.io/badge/3.%20Встановлення-16A34A?style=for-the-badge"></a>
-  <a href="update.md"><img alt="Оновлення" src="https://img.shields.io/badge/4.%20Оновлення-0891B2?style=for-the-badge"></a>
-  <a href="uninstall.md"><img alt="Видалення" src="https://img.shields.io/badge/5.%20Видалення%20та%20відкат-DC2626?style=for-the-badge"></a>
-</p>
-
-- **[Важливе та вимоги](important.md)** — сумісність (`nabu`), вимоги до Android/TWRP/пам’яті, порівняння `18.6.2` vs `27.2` та Dual-Boot DSU vs Standalone.
-- **[Статус заліза та софту](status.md)** — що працює на 100%, що в розробці, а що не підтримується.
-- **[Покрокове встановлення](install.md)** — усі 3 способи: HakiOS Installer APK (без ПК), 2-в-1 TWRP / OrangeFox ZIP (`Vol+` / `Vol-`) та через ПК (`adb` / `fastboot`).
-- **[Оновлення iPadOS](update.md)** — як оновити систему без втрати програм, фото та налаштувань (для Dual-Boot і Standalone).
-- **[Видалення та повернення на Android](uninstall.md)** — чистий відкат із Dual-Boot, відновлення в 1 дотик через TWRP і повернення зі Standalone.
+[TWRP / OrangeFox (EN)](../../Documentation/twrp-flashing.md) · [Вирішення проблем і FAQ](troubleshooting.md) · [Збірка з вихідного коду](building.md) · [Технічна документація](../../Documentation/README.md) · [Статус і плани](status.md)
 
 ---
 
-## Гайди та довідка
+## 📋 Матриця функцій
 
-<p>
-  <a href="../../Documentation/twrp-flashing.md"><img alt="TWRP / OrangeFox (EN)" src="https://img.shields.io/badge/TWRP%20%2F%20OrangeFox%20Guide-4F46E5?style=for-the-badge"></a>
-  <a href="troubleshooting.md"><img alt="Вирішення проблем і FAQ" src="https://img.shields.io/badge/Вирішення%20проблем%20і%20FAQ-7C3AED?style=for-the-badge"></a>
-  <a href="building.md"><img alt="Збірка з вихідного коду" src="https://img.shields.io/badge/Збірка%20з%20вихідного%20коду-334155?style=for-the-badge"></a>
-  <a href="../../Documentation/README.md"><img alt="Технічна документація" src="https://img.shields.io/badge/Технічна%20документація-0F172A?style=for-the-badge"></a>
-</p>
+**72 функції: 54 ✅ працює · 8 ⚠️ частково · 10 ❌ не підтримується**
 
-- **[Прошивка через TWRP / OrangeFox (EN)](../../Documentation/twrp-flashing.md)** — детальна технічна довідка щодо 2-в-1 ZIP та механізмів захисту.
-- **[Вирішення проблем та FAQ](troubleshooting.md)** — часті запитання, типові помилки та зняття логів через `scripts/logs.sh --log`.
-- **[Збірка з вихідного коду](building.md)** — локальна збірка XNU, образу системи, TWRP ZIP (`tools/mk-twrp-zip.sh`) і запуск тестів.
-- **[Технічна документація](../../Documentation/README.md)** — повний індекс документації щодо драйверів, Adreno 640, завантажувача та параметрів ядра.
+| Категорія | ✅ | ⚠️ | ❌ |
+|---|:-:|:-:|:-:|
+| [Завантаження та сховище](#-завантаження-та-сховище) | 7 | 0 | 2 |
+| [Процесор, нагрів і живлення](#-процесор-нагрів-і-живлення) | 6 | 1 | 0 |
+| [Дисплей і графіка](#-дисплей-і-графіка) | 7 | 0 | 1 |
+| [Сенсор і кнопки](#-сенсор-і-кнопки) | 4 | 1 | 2 |
+| [Аудіо та відео](#-аудіо-та-відео) | 7 | 0 | 1 |
+| [Камери](#-камери) | 3 | 2 | 0 |
+| [Мережа](#-мережа) | 7 | 1 | 1 |
+| [Датчики](#-датчики) | 5 | 0 | 0 |
+| [Система та додатки](#-система-та-додатки) | 8 | 3 | 3 |
 
----
+### 💾 Завантаження та сховище
+| Функція | | Примітки |
+|---|:-:|---|
+| UEFI-завантажувач | ✅ | Ланцюжок Project Silicium |
+| Dual-Boot DSU (APK / TWRP) | ✅ | Одноразовий запуск поруч з Android |
+| Standalone (`super` + уся `userdata`) | ✅ | TWRP / OrangeFox ZIP |
+| Запуск без USB | ✅ | Завантажується від батареї |
+| Постійний HFS+ `/private/var` | ✅ | `userdata_gsi` або вся `userdata` |
+| Чисте вимкнення назад в Android | ✅ | |
+| Оновлення без втрати даних | ✅ | Програми й файли зберігаються |
+| Шифрування APFS / SEP | ❌ | Немає Apple SEP |
+| Оновлення Apple OTA | ❌ | Оновлення виходять як релізи HakiOS |
 
-## Огляд статусу функцій
+### ⚡ Процесор, нагрів і живлення
+| Функція | | Примітки |
+|---|:-:|---|
+| 8-ядерний Snapdragon 860 | ✅ | Повний SMP |
+| `cpufreq` і прив’язка UI до ядер | ✅ | Композитор на Prime/Gold |
+| Термоконтроль | ✅ | TSENS, ліміти 75/68/86 °C |
+| Телеметрія батареї (`PM8150B`) | ✅ | |
+| Швидка зарядка QC / DCP / CDP + JEITA | ✅ | |
+| Сон із вимкненим екраном (Tier-1 / Tier-2) | ✅ | Silver-ядра, −43…−70 mA, вихід 95 мс |
+| Глибокий сон S3 | ⚠️ | Вночі розряджає більше, ніж Android |
 
-Чесний огляд підтримки заліза та системи **HakiOS (iPadOS 18.6.2 `22G100`)** на **Xiaomi Pad 5 (`nabu`)** — **72 функції у 9 категоріях** (**55 ✅ працює** · **7 ⚠️ частково / у розробці** · **10 ❌ не підтримується**). Повна сторінка з поясненнями та примітками: **[Статус заліза та софту](status.md)**.
+### 🖥️ Дисплей і графіка
+| Функція | | Примітки |
+|---|:-:|---|
+| 1600×2560 @ 120 Гц | ✅ | Пряме виведення DPU |
+| Яскравість | ✅ | Пункт керування й Параметри |
+| Автояскравість | ✅ | ALS `tcs3701` |
+| Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, кеш шейдерів |
+| Скріншоти | ✅ | Зберігаються у Фото |
+| Автоповорот | ✅ | Усі 4 орієнтації |
+| Night Shift | ✅ | Апаратний DSPP PCC |
+| AirPlay / Sidecar | ❌ | Потрібні AWDL / Continuity |
 
-> *Примітка: функції, апаратно відсутні в Xiaomi Pad 5 (Face ID / Touch ID, GPS, SIM, бездротова зарядка, USB-C DisplayPort, режими камери 4K / Slow-Mo / ProRAW), не включені до таблиці.*
+### ✋ Сенсор і кнопки
+| Функція | | Примітки |
+|---|:-:|---|
+| 10-точковий сенсор (`NT36523`) | ✅ | |
+| Кнопки живлення й гучності | ✅ | |
+| Smart Cover (датчик Холла) | ✅ | |
+| Екранна клавіатура | ✅ | |
+| Зовнішні BT / USB клавіатури та миші | ⚠️ | Реалізовано, не перевірено наживо |
+| Smart Pen / Apple Pencil | ❌ | |
+| Клавіатура-чохол Pogo-pin | ❌ | |
 
-| Категорія | ✅ | ⚠️ | ❌ | Короткий підсумок |
-|---|---:|---:|---:|---|
-| **1. Завантаження, пам’ять і розділи** | 7 | 0 | 2 | UEFI, Dual-Boot DSU, Standalone, автономний бут, HFS+, оновлення без втрати даних |
-| **2. Процесор, живлення й охолодження** | 6 | 1 | 0 | Snapdragon 860, `cpufreq`, TSENS 75/68/86°C, PM8150B, швидка зарядка, Deep Sleep Tier-1/Tier-2 (95 мс); глибокий сон S3 у розробці |
-| **3. Дисплей і графіка** | 7 | 0 | 1 | 11" 1600×2560 @ 120 Гц, автояскравість ALS, апаратний Night Shift (DPU PCC), Adreno 640 Metal, UBWC, скріншоти, автоповорот |
-| **4. Сенсор, стилус і кнопки** | 4 | 1 | 2 | 10-точковий мультитач NT36523, кнопки, Smart Cover, екранна клавіатура |
-| **5. Аудіо та відео** | 7 | 0 | 1 | 4 динаміки CS35L41, 2 мікрофони, медіа, Venus декодування H.264/HEVC і кодування H.264, BT A2DP навушники, USB-C ЦАП (UAC1/UAC2) |
-| **6. Камери** | 4 | 1 | 0 | Основна 13 МП і фронтальна 8 МП, фото, відео 1080p H.264, ліхтарик у Пункті керування; спалах для фото в розробці |
-| **7. Мережа та зв’язок** | 7 | 1 | 1 | Wi-Fi 2,4/5 ГГц (~400 Мбіт/с) + DFS/CSA, WPA3-SAE, USB Ethernet, Bluetooth (парування та A2DP), USB OTG накопичувачі; 802.1X Enterprise у розробці |
-| **8. Датчики** | 5 | 0 | 0 | Акселерометр, гіроскоп, компас, датчик освітлення, датчик Холла |
-| **9. Система iPadOS, додатки та сервіси** | 8 | 3 | 3 | SpringBoard, багатозадачність, Safari, Файли, Фото, Sileo + ElleKit, TrollStore; служби геолокації та перейменування у «Файлах» у розробці |
+### 🔊 Аудіо та відео
+| Функція | | Примітки |
+|---|:-:|---|
+| 4 динаміки (`4× CS35L41`) | ✅ | Стерео за орієнтацією, автовідновлення |
+| Мікрофони | ✅ | |
+| Відтворення медіа й гучність | ✅ | |
+| Апаратне декодування Venus (H.264 / HEVC) | ✅ | |
+| Апаратне кодування Venus (H.264) | ✅ | |
+| Bluetooth A2DP | ✅ | |
+| USB-C аудіо (UAC1 / UAC2) | ✅ | Гаряча заміна |
+| Dolby Atmos / Spatial Audio | ❌ | |
 
-<details>
-<summary><strong>Повна матриця статусу функцій (72 пункти)</strong> — натисніть, щоб розгорнути</summary>
+### 📷 Камери
+| Функція | | Примітки |
+|---|:-:|---|
+| Основна 13 МП (`OV13B10`) | ⚠️ | Прев’ю працює, збереження фото досліджується |
+| Фронтальна 8 МП (`OV8856`) | ✅ | |
+| Відео 1080p H.264 | ✅ | Обидві камери |
+| Ліхтарик (Пункт керування) | ✅ | |
+| LED-спалах для фото | ⚠️ | У розробці |
 
-### 1. Завантаження, пам’ять і розділи
+### 📶 Мережа
+| Функція | | Примітки |
+|---|:-:|---|
+| Wi-Fi 2,4 ГГц (`WCN3990`) | ✅ | |
+| Wi-Fi 5 ГГц | ✅ | VHT80 2×2, ~400 Мбіт/с |
+| 5 ГГц DFS і CSA | ✅ | |
+| WPA3-SAE | ✅ | |
+| USB Ethernet (`usbnet`) | ✅ | |
+| Bluetooth | ✅ | Парування, A2DP |
+| USB OTG накопичувачі | ✅ | Автомонтування у «Файлах» при підключенні |
+| WPA2 / WPA3-Enterprise (802.1X) | ⚠️ | Не перевірено наживо |
+| Точка доступу / AirDrop / AWDL | ❌ | |
 
-| Функція | Статус |
-|---|:---:|
-| Завантаження через UEFI | ✅ |
-| Dual-Boot DSU (APK без ПК / TWRP ZIP / `fastboot boot`) | ✅ |
-| Standalone (`super` + `userdata` на всю пам’ять) | ✅ |
-| Автономний бут без USB | ✅ |
-| Постійний HFS+ `/private/var` | ✅ |
-| Чисте вимкнення в Android | ✅ |
-| Оновлення без втрати даних | ✅ |
-| Шифрування APFS / SEP | ❌ |
-| Apple OTA | ❌ |
+### 🧭 Датчики
+| Функція | | Примітки |
+|---|:-:|---|
+| Акселерометр | ✅ | |
+| Гіроскоп | ✅ | |
+| Магнітометр | ✅ | |
+| Датчик освітлення | ✅ | |
+| Датчик Холла | ✅ | |
 
-### 2. Процесор, живлення й охолодження
+### 📱 Система та додатки
+| Функція | | Примітки |
+|---|:-:|---|
+| SpringBoard, Dock, Пункт керування, віджети | ✅ | |
+| Багатозадачність | ✅ | Split View, Slide Over |
+| Safari | ✅ | Metal, локальні завантаження |
+| Файли | ✅ | Папки, «Зберегти у Файли» |
+| Перейменування у «Файлах» | ✅ | |
+| Фото | ✅ | |
+| Стандартні додатки | ✅ | |
+| Sileo + ElleKit | ✅ | |
+| TrollStore | ⚠️ | Файлпікер досліджується |
+| Служби геолокації | ⚠️ | Потрібен новий системний образ |
+| Сторонні `.ipa` додатки й ігри | ⚠️ | Більшість працює; DRM може не працювати |
+| Apple Account / iCloud / App Store / iMessage / FaceTime | ❌ | Потрібні SEP / FairPlay |
+| Push-сповіщення (APNs) | ❌ | Потрібні SEP / FairPlay |
+| Siri / Диктування / Екранний час | ❌ | |
 
-| Функція | Статус |
-|---|:---:|
-| 8-ядерний Snapdragon 860 (SM8150) | ✅ |
-| Динамічний `cpufreq` + Prime/Gold UI | ✅ |
-| Термоконтроль (TSENS моніторинг і тротлінг 75/68/86°C) | ✅ |
-| Телеметрія батареї PM8150B | ✅ |
-| Швидка зарядка QC/DCP/CDP + JEITA | ✅ |
-| Енергоощадний сон Deep Sleep Tier-1 / Tier-2 (Silver-ядра, 2 Гц VSync, 300 МГц standby, -43..-70 mA, 95 мс вихід) | ✅ |
-| Глибокий сон S3 | ⚠️ |
-
-### 3. Дисплей і графіка
-
-| Функція | Статус |
-|---|:---:|
-| Дисплей 11" 1600×2560 @ 120 Гц | ✅ |
-| Керування яскравістю | ✅ |
-| Автояскравість (`SLPI tcs3701 ALS → hw.backlight.auto`, перевірено!) | ✅ |
-| Adreno 640 Metal / UBWC / 352 MiB пул / кеш шейдерів | ✅ |
-| Нативні скріншоти | ✅ |
-| Автоповорот 0 / 90 / 180 / 270° | ✅ |
-| Night Shift (апаратний DPU PCC, без True Tone) | ✅ |
-| AirPlay / Sidecar | ❌ |
-
-### 4. Сенсор, стилус і кнопки
-
-| Функція | Статус |
-|---|:---:|
-| 10-точковий мультитач NT36523 | ✅ |
-| Кнопки живлення й гучності | ✅ |
-| Магнітна обкладинка Smart Cover / Hall | ✅ |
-| Екранна клавіатура iPadOS | ✅ |
-| Зовнішні BT / USB клавіатури та миші (віртуальний BT HID-міст і USB HID Interrupt IN) | ⚠️ |
-| Xiaomi Smart Pen / Apple Pencil | ❌ |
-| Клавіатура Pogo-pin | ❌ |
-
-### 5. Аудіо та відео
-
-| Функція | Статус |
-|---|:---:|
-| 4 динаміки CS35L41 з поворотним стерео | ✅ |
-| Верхній та основний мікрофони | ✅ |
-| Відтворення медіа | ✅ |
-| Апаратне декодування відео Venus 4xx H.264/HEVC (`venus=2`, перевірено!) | ✅ |
-| Апаратне кодування відео Venus 4xx (H.264) | ✅ |
-| Bluetooth A2DP аудіо (`BTAudioHALPlugin`, перевірено в навушниках!) | ✅ |
-| USB-C аудіо ЦАП (UAC1 / UAC2) | ✅ |
-| Dolby Atmos / Spatial Audio | ❌ |
-
-### 6. Камери
-
-| Функція | Статус |
-|---|:---:|
-| Основна OV13B10 13 МП: 30 fps, фокус, фото | ✅ |
-| Фронтальна OV8856 8 МП: 1×, фото | ✅ |
-| Запис відео 1080p H.264 | ✅ |
-| Ліхтарик у Пункті керування (PM8150L flash LED v2 @ 0x5d3, ліміт 150 мА, перевірено!) | ✅ |
-| LED-спалах для фото | ⚠️ |
-
-### 7. Мережа та зв’язок
-
-| Функція | Статус |
-|---|:---:|
-| Wi-Fi 2,4 ГГц HT20 2×2 Open/WPA2 | ✅ |
-| Wi-Fi 5 ГГц (WCN3990 VHT80 2×2 MIMO, 32-слотовий TX, ~400 Мбіт/с, Open/WPA2) | ✅ |
-| Wi-Fi 5 ГГц DFS 52–64 та 100–144 + CSA | ✅ |
-| USB Ethernet (`usbnet`) | ✅ |
-| Bluetooth: пошук, парування, A2DP аудіо та співіснування з Wi-Fi | ✅ |
-| USB Host / OTG накопичувачі (BOT/SCSI, MBR/GPT, гаряче підключення й автомонтування) | ✅ |
-| Wi-Fi WPA3-SAE | ✅ |
-| Wi-Fi WPA2 / WPA3-Enterprise (802.1X, очікує тесту; без обов’язкового PMF, Suite-B та 802.11r) | ⚠️ |
-| Точка доступу / AirDrop / AWDL | ❌ |
-
-### 8. Датчики
-
-| Функція | Статус |
-|---|:---:|
-| Акселерометр | ✅ |
-| Гіроскоп | ✅ |
-| Магнітометр / Компас | ✅ |
-| Датчик освітлення | ✅ |
-| Датчик Холла (Smart Cover) | ✅ |
-
-### 9. Система iPadOS, додатки та сервіси
-
-| Функція | Статус |
-|---|:---:|
-| SpringBoard, Dock, Пункт керування, Spotlight, віджети (зокрема «Акції») | ✅ |
-| Багатозадачність Split View / Slide Over | ✅ |
-| Safari з WebGL/Metal і локальними завантаженнями у Файли | ✅ |
-| Додаток «Файли» (локальне сховище, папки, файлпікер, Зберегти у Файли) | ✅ |
-| Перейменування у «Файлах» | ⚠️ |
-| Додаток «Фото» | ✅ |
-| Стандартні додатки iPadOS | ✅ |
-| Sileo + Procursus + ElleKit | ✅ |
-| TrollStore + файлпікер IPA | ✅ |
-| Служби геолокації (потрібен новий системний образ) | ⚠️ |
-| Сторонні `.ipa` додатки й ігри | ⚠️ |
-| Apple Account / iCloud / App Store / iMessage / FaceTime / Локатор / Handoff | ❌ |
-| Push-сповіщення APNs | ❌ |
-| Siri / Диктування / Екранний час | ❌ |
-
-Детальний опис кожного пункту дивіться на сторінці **[Статус заліза та софту](status.md)**.
-
-</details>
+<sub>Залізо, якого в планшета немає (Face ID, Touch ID, GPS, стільниковий зв’язок, бездротова зарядка, DisplayPort, 4K / Slow-Mo), не наведено.</sub>
 
 ---
 
-## Яку версію обрати: `18.6.2` чи `27.2`?
+## 🔀 `18.6.2` чи `27.2`
 
-| Параметр | **`18.6.2`** *(поточна гілка)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(основна гілка)* |
+| | **[`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2)** | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** |
 |---|---|---|
-| **Збірка iPadOS** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
-| **Інтерфейс і візуал** | Класичний інтерфейс iPadOS 18 (менше навантаження на GPU) | Найновіший інтерфейс із Liquid Glass |
-| **Продуктивність 120 Гц** | Нижче навантаження композитора, прохолодніші стабільні 120 Гц | Плавні 120 Гц із прискоренням Metal |
-| **Програми та твіки** | Найширша сумісність із iOS 18, TrollStore та ElleKit | Новіша екосистема SDK |
-| **Реліз для завантаження** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
-
-> [!TIP]
-> Обидві гілки використовують однакові драйвери ядра XNU для Xiaomi Pad 5 (`nabu`), стек Adreno 640 Metal, пряме виведення 120 Гц та застосунок **HakiOS Installer**.
+| **Збірка** | iPadOS 18.6.2 `22G100` | iPadOS 27.2 `24B119` |
+| **Інтерфейс** | Класична iPadOS 18 | Liquid Glass |
+| **Плавність** | Плавніше, менше навантаження на GPU | Важчі візуальні ефекти |
+| **Батарея** | Тримає довше | Сідає швидше |
+| **Нагрів** | Холодніший | Тепліший під навантаженням |
+| **Програми й твіки** | Найширша підтримка TrollStore / ElleKit | Програми на новішому SDK |
+| **Для кого** | Щоденне використання й автономність | Найновіший вигляд |
+| **Реліз** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
 
 ---
 
-## Спільнота та ліцензія
+## ❤️ Подяки
 
-- **Чат спільноти:** [Telegram — HakiOS Nabu](https://t.me/ipadosnabu)
-- **Повідомити про помилку:** [GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose)
-- **Ліцензія та атрибуція:** [APSL-2.0](../../LICENSES/other/APSL-2.0) / [MIT](../../LICENSES/preferred/MIT) · [NOTICE.md](../../NOTICE.md)
+Побудовано на відкритих **XNU** та **HFS+** від Apple, UEFI [**Project Silicium**](https://github.com/Project-Silicium/Mu-Silicium), `libdeflate`, `libzbitmap` і документації драйверів Qualcomm для Linux. Усі, хто працював над HakiOS, є на сторінці [**Contributors**](https://github.com/hxfuxyy/iPadOS-nabu/graphs/contributors).
+
+💬 [Telegram](https://t.me/ipadosnabu) · 🐞 [Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues) · 📜 Ядро, завантажувач і userland: [APSL-2.0](../../LICENSES/other/APSL-2.0) · інструменти, тести й документація: [MIT](../../LICENSES/preferred/MIT) · [NOTICE.md](../../NOTICE.md)
+
+<sub>HakiOS — незалежний проєкт і не поширює програмне забезпечення Apple чи пропрієтарні прошивки. Apple, iPad, iPadOS і Metal — торгові марки Apple Inc. Xiaomi — торгова марка Xiaomi Inc.</sub>

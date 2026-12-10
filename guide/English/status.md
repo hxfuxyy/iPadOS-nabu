@@ -17,11 +17,11 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 0 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 4 | 1 | 2 | 10-point touch, buttons, Smart Cover, on-screen keyboard; BT/USB HID wired/WIP; no stylus/pogo keyboard |
 | [🔊 Audio & Video](#5-audio--video) | 7 | 0 | 1 | Quad rotating stereo speakers, dual mics, Venus HW decode & H.264 encode, BT A2DP headphones, USB-C audio DAC (UAC1/UAC2); no Dolby Atmos |
-| [📷 Cameras](#6-cameras) | 4 | 1 | 0 | Rear 13 MP & front 8 MP photos + 1080p H.264 video + Control Center Flashlight; LED flash for photos WIP |
+| [📷 Cameras](#6-cameras) | 3 | 2 | 0 | Front 8 MP photos + 1080p H.264 video + Control Center Flashlight; rear 13 MP photo saving under investigation; LED flash for photos WIP |
 | [🌐 Networking & Connectivity](#7-networking--connectivity) | 7 | 1 | 1 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), WPA3-SAE, USB Ethernet, Bluetooth (pairing & A2DP), USB OTG mass storage; 802.1X Enterprise WIP; no AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
-| [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 3 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; Location Services & Files rename WIP; no Apple ID/iCloud/App Store/APNs |
-| **Total (72 features)** | **55** | **7** | **10** | |
+| [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 3 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo; TrollStore file picker & Location Services WIP; no Apple ID/iCloud/App Store/APNs |
+| **Total (72 features)** | **54** | **8** | **10** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, USB-C DisplayPort, and 4K / Slow-Mo / ProRAW camera modes — are omitted.*</sub>
 
@@ -105,7 +105,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 | Feature | Status | Details |
 |---|:-:|---|
-| **Rear Camera (`OV13B10`, 13 MP)** | ✅ | 30 fps live preview, tap-to-focus, and still photo capture |
+| **Rear Camera (`OV13B10`, 13 MP)** | ⚠️ | 30 fps live preview and tap-to-focus work; photo saving under investigation |
 | **Front Camera (`OV8856`, 8 MP)** | ✅ | Tuned 1× live preview and still photo capture |
 | **1080p H.264 Video Recording (Rear & Front)** | ✅ | Full HD video recording on both rear and front cameras |
 | **Flashlight (Control Center)** | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
@@ -149,11 +149,11 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Multitasking (Split View, Slide Over, App Switcher)** | ✅ | Native side-by-side multitasking and app switching |
 | **Safari (WebGL / Metal, Local Downloads)** | ✅ | Hardware-accelerated web browsing, WebGL/Metal rendering, and Downloads saved to Files |
 | **Files.app** | ✅ | Local storage browsing, folder creation, document/file picker, and Save to Files |
-| **Files.app Rename** | ⚠️ | Local `FPRenameOperation` handling for On My iPad items in progress |
+| **Files.app Rename** | ✅ | Rename of On My iPad items on HFS+ storage |
 | **Photos.app** | ✅ | Photo and video viewing, camera roll, and native screenshots |
 | **Stock Apps** | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, and Reminders |
 | **Sileo + Procursus + ElleKit Tweaks** | ✅ | Preinstalled jailbreak package manager, bootstrap, and tweak injection |
-| **TrollStore IPA Installation & File Picker** | ✅ | Preinstalled permanent `.ipa` sideloading with working system file picker |
+| **TrollStore IPA Installation & File Picker** | ⚠️ | Preinstalled permanent `.ipa` sideloading; file picker under investigation |
 | **Location Services** | ⚠️ | `locationd` starts and finds its LocationBundles; requires a new system image |
 | **3rd-Party `.ipa` Apps & Games (via TrollStore)** | ⚠️ | Most UIKit/Metal apps work; apps requiring FairPlay DRM, App Store receipts, or niche Metal features may fail |
 | **Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff** | ❌ | Requires Apple Silicon SEP & FairPlay hardware attestation |
