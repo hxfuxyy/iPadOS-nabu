@@ -107,9 +107,12 @@ int main(int argc, char **argv)
     HFSPlusVolumeHeader vh;
     assert(!fstat(fileno(image.file), &st));
     assert(!fseeko(image.file, 1024, SEEK_SET) && fread(&vh, 1, sizeof(vh), image.file) == sizeof(vh));
+    uint32_t stale[4];
+    unsigned stale_count = 0;
     const struct fsck_io io = {
         .arg = &image, .read = read_image, .write = write_image,
         .flush = flush_image, .expired = expired, .fold_compare = fold_compare,
+        .stale_attrs = stale, .stale_attr_count = &stale_count, .stale_attr_slots = 4,
     };
     int error = hfs_fsck_lite_prepare(&io, &vh, st.st_size, atoi(argv[2]) == 1);
     /* Emulate the successful mount's later volume-header publication. */
@@ -118,8 +121,9 @@ int main(int argc, char **argv)
         assert(fwrite(&vh, 1, sizeof(vh), image.file) == sizeof(vh));
     }
     assert(!fclose(image.file));
-    printf("result=%d reads=%u read_bytes=%llu writes=%u flushes=%u\n", error, image.reads,
-        (unsigned long long)image.read_bytes, image.writes, image.flushes);
+    printf("result=%d reads=%u read_bytes=%llu writes=%u flushes=%u stale=%u stale_id=%u\n", error,
+        image.reads, (unsigned long long)image.read_bytes, image.writes, image.flushes, stale_count,
+        stale_count ? stale[0] : 0);
 }
 """
 
@@ -189,7 +193,7 @@ def attr_key(file_id, start, name):
     raw = hfs.pack("HII", 0, file_id, start) + hfs.unistr(name)
     return hfs.pack("H", len(raw)) + raw
 
-def install_overflow_fixture(path):
+def install_overflow_fixture(path, attr_id=16):
     cat_at, attr_at, ext_at = (fork_at(path, i) for i in (2, 3, 1))
     data_start = (attr_at // B) + 32
     new = data_start + 32
@@ -206,8 +210,8 @@ def install_overflow_fixture(path):
     attr_blocks = 10
     extents = b"".join(hfs.pack("II", new + 64 + 2 * n, 1) for n in range(8))
     write(path, VH + FORK_FIELDS[3], hfs.pack("QII", attr_blocks * B, 0, attr_blocks) + extents)
-    attr = [attr_key(16, 0, "big") + hfs.pack("II", 0x20, 0) + fork(new + 24, [1] * 8, 9),
-            attr_key(16, 8, "big") + hfs.pack("II", 0x30, 0) +
+    attr = [attr_key(attr_id, 0, "big") + hfs.pack("II", 0x20, 0) + fork(new + 24, [1] * 8, 9),
+            attr_key(attr_id, 8, "big") + hfs.pack("II", 0x30, 0) +
             hfs.pack("II", new + 40, 1) + bytes(56)]
     attr_tree = hfs.btree(2 * B, 5, 266, 32, attr, 0xbc, 6)
     attr_tree = bytearray(attr_tree)
@@ -270,6 +274,19 @@ def cases(temp, binary):
     write(image, VH + 64, hfs.pack("I", 100))
     _, stats = mount(binary, image)
     assert u32(image, VH + 64) == 100 and stats["writes"] == 0
+
+    for next_id, expected in ((60, 0), (16, 79)):
+        gone = temp / f"gone-{next_id}.hfs"
+        shutil.copyfile(base, gone)
+        dirty(gone)
+        install_overflow_fixture(gone, attr_id=40)
+        write(gone, VH + 64, hfs.pack("I", next_id))
+        log, stats = mount(binary, gone, expected)
+        if expected:
+            assert "may be handed out again (id 40)" in log
+        else:
+            assert "1 files gone with their attributes left" in log
+            assert stats["stale"] == 1 and stats["stale_id"] == 40
 
     for allocated, expect_blocks in ((10, 9), (11, 9)):
         grown = temp / f"grown-{allocated}.hfs"

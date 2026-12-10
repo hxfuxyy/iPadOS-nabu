@@ -1318,10 +1318,16 @@ hfs_check_dirty_volume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vh,
 		.arg = &disk, .read = hfs_fsck_read, .write = hfs_fsck_write,
 		.flush = hfs_fsck_flush, .expired = hfs_fsck_expired,
 		.fold_compare = hfs_fsck_fold_compare,
+		.stale_attrs = hfsmp->hfs_stale_attrs,
+		.stale_attr_count = &hfsmp->hfs_stale_attr_count,
+		.stale_attr_slots = sizeof(hfsmp->hfs_stale_attrs) / sizeof(hfsmp->hfs_stale_attrs[0]),
 	};
 	int error = hfs_fsck_lite_prepare(&io, vh, disksize,
 	    wipe && FSCK_FORMAT_BLOCK % disk.block_size == 0);
+	if (error)
+		hfsmp->hfs_stale_attr_count = 0;
 	if (!error && (fsck_u32(&vh->attributes) & kHFSVolumeUnmountedMask)) {
+		hfsmp->hfs_stale_attr_count = 0;
 		/* A reformat installed a new primary and alternate header. */
 		error = buf_invalidateblks(disk.vnode, 0, 0, 0);
 	}

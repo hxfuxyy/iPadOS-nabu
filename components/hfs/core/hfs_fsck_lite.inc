@@ -22,6 +22,8 @@ struct fsck_io {
 	int (*flush)(void *);
 	bool (*expired)(void *);
 	int (*fold_compare)(const uint8_t *, unsigned, const uint8_t *, unsigned);
+	uint32_t *stale_attrs;
+	unsigned *stale_attr_count, stale_attr_slots;
 };
 
 struct fsck_extent {
@@ -440,6 +442,25 @@ fsck_unresolved(struct fsck_state *fs, const char *what, uint32_t id)
 }
 
 static void
+fsck_stale_attr(struct fsck_state *fs, uint32_t id)
+{
+	const struct fsck_io *io = fs->io;
+	if (!io->stale_attrs || !io->stale_attr_count) {
+		fsck_unresolved(fs, "attribute without a catalog object", id);
+		return;
+	}
+	unsigned count = *io->stale_attr_count;
+	if (count && io->stale_attrs[count - 1] == id)
+		return;
+	if (count == io->stale_attr_slots) {
+		fsck_unresolved(fs, "attribute without a catalog object", id);
+		return;
+	}
+	io->stale_attrs[count] = id;
+	*io->stale_attr_count = count + 1;
+}
+
+static void
 fsck_fix_fork(struct fsck_state *fs, uint32_t id, uint64_t position,
     const HFSPlusForkData *fork, uint32_t mapped, const char *what)
 {
@@ -540,7 +561,7 @@ fsck_attr_record(struct fsck_tree *tree, const uint8_t *key, const uint8_t *reco
 	if (fs->catalog) {
 		struct fsck_catalog_entry *entry = fsck_catalog_slot(fs, fsck_u32(key + 4), false);
 		if (!entry || !entry->object)
-			fsck_unresolved(fs, "attribute without a catalog object", fsck_u32(key + 4));
+			fsck_stale_attr(fs, fsck_u32(key + 4));
 	}
 	if (type == kHFSPlusAttrExtents) {
 		uint32_t blocks;
@@ -1121,6 +1142,8 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
     uint32_t *damaged)
 {
 	*damaged = 0;
+	if (io->stale_attr_count)
+		*io->stale_attr_count = 0;
 	uint32_t attrs = fsck_u32(&vh->attributes);
 	if (attrs & kHFSVolumeUnmountedMask)
 		return 0;
@@ -1208,6 +1231,20 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 			fsck_unresolved(fs, "overflow extents without a fork", fs->overflow[i].id);
 	if (!fs->catalog || !fsck_catalog_connected(fs))
 		fs->unresolved = true;
+	if (io->stale_attr_count && *io->stale_attr_count) {
+		uint32_t next = fsck_u32(&vh->nextCatalogID);
+		if (fs->max_id < UINT32_MAX && next <= fs->max_id)
+			next = fs->max_id + 1;
+		bool reused = (attrs & kHFSCatalogNodeIDsReusedMask) || fs->max_id == UINT32_MAX;
+		for (unsigned i = 0; i < *io->stale_attr_count; i++) {
+			uint32_t id = io->stale_attrs[i];
+			if (reused || id < kHFSFirstUserCatalogNodeID || id >= next)
+				fsck_unresolved(fs, "attribute of a catalog ID that may be handed out again", id);
+		}
+		if (!fs->unresolved)
+			hfs_say("hfs: fsck-lite %u files gone with their attributes left; removing them after the mount\n",
+			    *io->stale_attr_count);
+	}
 	if (fs->overlap || fs->unresolved) {
 		hfs_say("hfs: fsck-lite %s; refusing writable mount\n",
 		    fs->overlap ? "found cross-linked allocation blocks" : "found unresolved catalog or fork references");
