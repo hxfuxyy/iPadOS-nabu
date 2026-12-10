@@ -1160,6 +1160,11 @@ def platforms_text(socs, boards):
         for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs', 'usb', 'timer_ppi'):
             if key in platform:
                 fields.append(f'.{key} = {platform[key]:#010x}')
+        spmi = socs[name].get('spmi')
+        if spmi and 'channel_map' not in spmi and 'channels' in spmi:
+            fields.append(f'.spmi = {{ .core = {spmi["core"]:#010x}, .cnfg = {spmi["cnfg"]:#010x}, '
+                          f'.observer = {spmi["observer"]:#010x}, .channels = {spmi["channels"]:#010x}, '
+                          f'.ee = {spmi.get("ee", 0)} }}')
         fields += [f'.psci_hvc = {int(platform["psci"] == "hvc")}',
                    f'.log_other_cpu = {int(loader.get("log_other_cpu", False))}',
                    f'.uefi_charger = {int(loader.get("uefi_charger", False))}',

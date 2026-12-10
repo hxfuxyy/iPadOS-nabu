@@ -67,6 +67,8 @@
 #include "src/download.c"
 #include "src/pull_command.c"
 #include "src/commands.c"
+#include "src/smb5.c"             /* the charger's currents while the system is off */
+#include "src/offmode.c"          /* the charger switched the tablet on: charge with the system off */
 #include "src/start.c"
 
 efi_status EFIAPI

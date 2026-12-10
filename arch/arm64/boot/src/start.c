@@ -6,6 +6,13 @@ start_payload(const struct payload_info *pi)
 
 	logs_ram_only = pi->autoboot;
 	usb_ready = pi->usb_mode && usb_start();
+	offmode_prepare_charging();
+	if (pi->autoboot && offmode_wanted()) {
+		offmode_charge(usb_ready);
+	}
+	if (pi->autoboot) {
+		smb5_apsd_kick(usb_ready && usb_connected);
+	}
 
 	if (!usb_ready || pi->autoboot) {
 		if (usb_ready) {
