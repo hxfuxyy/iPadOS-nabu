@@ -71,7 +71,8 @@ SKIP_PREFIX = ('usr/share/tokenizer/', 'usr/share/firmware/', 'usr/share/mecabra
     tuple(f'System/Library/{name}/' for name in SKIP_SYSTEM_LIBRARY)
 BIG_PROGRAM = 10 << 20
 AUDIO = ('Library/Audio/Plug-Ins/', 'Library/Audio/Tunings/',
-         'System/Library/Audio/UISounds/', 'Library/Ringtones/')
+         'System/Library/Audio/UISounds/', 'Library/Ringtones/',
+         'System/Library/Audio/Plug-Ins/HAL/AirPlayHalogen.driver/')
 SKIP_AUDIO = ('System/Library/Audio/UISounds/nano/',)
 KEEP_LANG = ('en', 'Base', 'English', 'en_US', 'en_GB')
 
