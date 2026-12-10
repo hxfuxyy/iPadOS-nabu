@@ -5,7 +5,9 @@
 #include <fcntl.h>
 #include <math.h>
 #include <sys/ioctl.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <os/lock.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -280,6 +282,118 @@ static bool trace_io;
 #define FOURCC(x) (int)((x) >> 24 & 0xff), (int)((x) >> 16 & 0xff), \
 	(int)((x) >> 8 & 0xff), (int)((x) & 0xff)
 
+#define SAY_RING                (64 * 1024)
+
+static char say_ring[SAY_RING];
+static size_t say_head, say_tail;
+static unsigned long say_dropped, say_dropped_bytes;
+static os_unfair_lock say_lock = OS_UNFAIR_LOCK_INIT;
+static semaphore_t say_wake;
+static bool say_threaded;
+static pthread_once_t say_once = PTHREAD_ONCE_INIT;
+
+static void
+write_all(const char *text, size_t n)
+{
+	while (n > 0) {
+		ssize_t done = write(2, text, n);
+
+		if (done < 0 && errno == EINTR) {
+			continue;
+		}
+		if (done <= 0) {
+			return;
+		}
+		text += done;
+		n -= (size_t)done;
+	}
+}
+
+static void *
+say_thread(__unused void *arg)
+{
+	static char chunk[4096];
+
+	pthread_setname_np("hakios.audio.console");
+	for (;;) {
+		semaphore_wait(say_wake);
+		for (;;) {
+			unsigned long dropped = 0, dropped_bytes = 0;
+			size_t n, at, first;
+
+			os_unfair_lock_lock(&say_lock);
+			n = say_head - say_tail;
+			n = n < sizeof(chunk) ? n : sizeof(chunk);
+			at = say_tail % SAY_RING;
+			first = n < SAY_RING - at ? n : SAY_RING - at;
+			memcpy(chunk, say_ring + at, first);
+			memcpy(chunk + first, say_ring, n - first);
+			say_tail += n;
+			if (n == 0) {
+				dropped = say_dropped;
+				dropped_bytes = say_dropped_bytes;
+				say_dropped = say_dropped_bytes = 0;
+			}
+			os_unfair_lock_unlock(&say_lock);
+			if (n == 0) {
+				if (dropped != 0) {
+					char line[128];
+					int l = snprintf(line, sizeof(line), "hakios: audio: %lu console lines (%lu bytes) dropped: "
+					    "the console was behind\n", dropped, dropped_bytes);
+
+					write_all(line, (size_t)l);
+				}
+				break;
+			}
+			write_all(chunk, n);
+		}
+	}
+	return NULL;
+}
+
+static void
+say_start(void)
+{
+	pthread_attr_t attr;
+	pthread_t thread;
+
+	if (semaphore_create(mach_task_self(), &say_wake, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {
+		return;
+	}
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	say_threaded = pthread_create(&thread, &attr, say_thread, NULL) == 0;
+	pthread_attr_destroy(&attr);
+}
+
+static void
+say_put(const char *text, size_t n)
+{
+	bool queued = false;
+
+	pthread_once(&say_once, say_start);
+	if (!say_threaded) {
+		write_all(text, n);
+		return;
+	}
+	os_unfair_lock_lock(&say_lock);
+	if (SAY_RING - (say_head - say_tail) >= n) {
+		size_t at = say_head % SAY_RING, first = n < SAY_RING - at ? n : SAY_RING - at;
+
+		memcpy(say_ring + at, text, first);
+		memcpy(say_ring, text + first, n - first);
+		say_head += n;
+		queued = true;
+	} else {
+		say_dropped++;
+		say_dropped_bytes += n;
+	}
+	os_unfair_lock_unlock(&say_lock);
+	if (queued) {
+		semaphore_signal(say_wake);
+	}
+}
+
 static void
 say(const char *format, ...)
 {
@@ -296,7 +410,7 @@ say(const char *format, ...)
 	if (n > (int)sizeof(line) - 1) {
 		n = sizeof(line) - 1;
 	}
-	write(2, line, (size_t)n);
+	say_put(line, (size_t)n);
 }
 
 /* audiomxd's (VirtualAudio's) os_log on the console as well */
