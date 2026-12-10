@@ -216,6 +216,8 @@ dsu_hfs_write_metadata(efi_block_io *data, uint32_t total,
 
 /* Run only for the userdata Block I/O returned by this run's successful dsu_find().
  * Return success for an existing HFS volume or a fully initialized new one. */
+static int dsu_hfs_wipe;
+
 static int
 dsu_hfs_prepare(efi_block_io *data)
 {
@@ -254,7 +256,10 @@ dsu_hfs_prepare(efi_block_io *data)
 		return 0;
 
 	const uint8_t *primary = buf + DSU_HFS_HEADER;
-	if (dsu_hfs_signature(primary)) {
+	if (dsu_hfs_wipe) {
+		print("dsudata: erasing the data volume (boot menu)\n");
+	}
+	if (!dsu_hfs_wipe && dsu_hfs_signature(primary)) {
 		uint32_t format = dsu_hfs_be32(primary);
 		uint32_t allocation = dsu_hfs_be32(primary + 40);
 		uint32_t blocks = dsu_hfs_be32(primary + 44);
@@ -272,7 +277,7 @@ dsu_hfs_prepare(efi_block_io *data)
 	int pending = !memcmp(buf, buf + block, block);
 	if (EFI_ERROR(dsu_map_read(data, map, size - block, block, buf)))
 		return 0;
-	if (dsu_hfs_signature(buf + DSU_HFS_ALT) &&
+	if (!dsu_hfs_wipe && dsu_hfs_signature(buf + DSU_HFS_ALT) &&
 	    (!pending || memcmp(buf + DSU_HFS_ALT, vh, sizeof(vh)))) {
 		print("dsudata: existing HFS alternate header preserved; primary needs repair\n");
 		return 0;

@@ -16,8 +16,12 @@ static void flush_log(void) { note('F'); }
 static void usb_command_loop(void) { note('L'); }
 static int offmode_wanted(void) { return offmode; }
 static void offmode_prepare_charging(void) { }
+static void offmode_power_off(void) { note('O'); }
 static int usb_connected;
 static void smb5_apsd_kick(int host) { (void)host; }
+enum boot_menu_choice { BOOT_MENU_HAKIOS, BOOT_MENU_RAMFS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF };
+static int menu_choice;
+static enum boot_menu_choice boot_menu(int with_usb) { (void)with_usb; note('M'); return (enum boot_menu_choice)menu_choice; }
 static void offmode_charge(int with_usb) { assert(with_usb == usb_ok); note('W'); }
 #include "../arch/arm64/boot/src/start.c"
 static void check(int usb, int auto_boot, int ready, int kernel, const char *expected)
@@ -26,7 +30,7 @@ static void check(int usb, int auto_boot, int ready, int kernel, const char *exp
     calls[0] = 0; screen_quiet = 0; usb_ok = ready; kernel_ok = kernel;
     start_payload(&pi);
     assert(strcmp(calls, expected) == 0);
-    assert(screen_quiet == (usb && auto_boot && ready));
+    assert(screen_quiet == (usb && auto_boot && ready && (offmode || menu_choice != BOOT_MENU_FASTBOOT)));
     assert(logs_ram_only == auto_boot);
 }
 int main(int argc, char **argv)
@@ -35,13 +39,19 @@ int main(int argc, char **argv)
     assert(strcmp(argv[1], "startup") == 0);
     check(0, 0, 0, 1, "K");
     check(1, 0, 1, 1, "UFL");
-    check(1, 1, 1, 1, "URKFL");
-    check(1, 1, 0, 1, "UK");
-    check(1, 1, 1, 0, "URKNCFL");
+    check(1, 1, 1, 1, "UMRKFL");
+    check(1, 1, 0, 1, "UMK");
+    check(1, 1, 1, 0, "UMRKNCFL");
     offmode = 1;
     check(1, 1, 1, 1, "UWRKFL");
     check(1, 0, 1, 1, "UFL");
     offmode = 0;
+    menu_choice = BOOT_MENU_FASTBOOT;
+    check(1, 1, 1, 1, "UMFL");
+    menu_choice = BOOT_MENU_CHARGE;
+    check(1, 1, 1, 1, "UMWRKFL");
+    menu_choice = BOOT_MENU_OFF;
+    check(1, 1, 1, 1, "UMORKFL");
     puts("loader_start_test: ok");
     return 0;
 }

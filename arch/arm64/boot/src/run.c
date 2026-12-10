@@ -32,6 +32,8 @@ entropy(uint8_t *out, unsigned length)
  */
 static int starts_with(const char *s, const char *prefix);
 
+static int boot_var_in_ram;
+
 static int
 run_kernel(int have_checkpoint, uint64_t checkpoint)
 {
@@ -46,6 +48,14 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (!have_checkpoint) {
 		checkpoint = pi.checkpoint;
+	}
+	if (boot_var_in_ram) {
+		for (char *c = (char *)(uintptr_t)pi.cmdline; *c; c++) {
+			if ((c == pi.cmdline || c[-1] == ' ') && starts_with(c, "hfs=1") && (c[5] == 0 || c[5] == ' ')) {
+				c[4] = '0';
+				print("bootmenu: /var in RAM, the data volume left alone\n");
+			}
+		}
 	}
 	const uint8_t *kernel = pi.kernel;
 	const struct mach_header_64 *mh = (const struct mach_header_64 *)kernel;

@@ -534,6 +534,33 @@ test_uefi_scan(void)
 	free(d_lun4.data);
 }
 
+static void
+test_switch_to_other_slot(void)
+{
+	struct fake_disk d;
+	struct ab_slot_io io;
+	struct ab_slot_result res;
+	uint64_t attr_a = ab_attr_pack(0x1000ULL, 3u, 1u, 7u, 1u, 0u);
+	uint64_t attr_b = ab_attr_pack(0x2000ULL, 2u, 0u, 7u, 1u, 0u);
+
+	build_gpt_disk(&d, 4096u, 128u, 64u, 1, attr_a, attr_b);
+	io = disk_io(&d);
+	assert(ab_slot_switch_on_io(&io, 0, &res) == AB_SLOT_NOOP);
+	assert(d.writes == 0);
+	assert(ab_slot_switch_on_io(&io, 2, &res) == AB_SLOT_ERR_IO);
+	assert(ab_slot_switch_on_io(&io, 1, &res) == AB_SLOT_RESTORED);
+	assert(res.restored_slot == 1 && res.deactivated_slot == 0);
+	verify_both_gpts(&d, 64u, ab_attr_pack(0x1000ULL, 2u, 0u, 7u, 1u, 0u), ab_attr_pack(0x2000ULL, 3u, 1u, 7u, 1u, 0u));
+	free(d.data);
+
+	attr_b = ab_attr_pack(0x2000ULL, 2u, 0u, 7u, 1u, 1u);
+	build_gpt_disk(&d, 4096u, 128u, 64u, 1, attr_a, attr_b);
+	io = disk_io(&d);
+	assert(ab_slot_switch_on_io(&io, 1, &res) == AB_SLOT_NOOP);
+	assert(d.writes == 0);
+	free(d.data);
+}
+
 int
 main(void)
 {
@@ -546,6 +573,7 @@ main(void)
 	test_oneshot_restore_slot_a_to_b();
 	test_guards_and_errors();
 	test_uefi_scan();
+	test_switch_to_other_slot();
 	printf("ab_slot_test: ok\n");
 	return 0;
 }
