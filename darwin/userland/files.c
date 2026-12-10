@@ -65,6 +65,7 @@ static void (*original_rename_text_end)(id, SEL);
 static void (*original_rename_overlay_tap)(id, SEL);
 static bool (*original_validate_file_name)(id, SEL, id, id *);
 static bool mirror_os_log;
+static bool is_files_app;
 static void (*original_rename_text_moved)(id, SEL);
 static void (*original_ui_action_perform)(id, SEL, id, id);
 static void (*original_ui_action_perform_target)(id, SEL, id);
@@ -475,7 +476,7 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 			((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setFileURL:"), (id)url);
 			((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"),
 			    path_is_readonly_mount(path) ? 0x1ULL : 0x3fULL);
-			if (!is_dir) {
+			if (!is_dir && is_files_app) {
 				const char *ext = strrchr(base, '.');
 				CFStringRef uti = CFSTR("public.data");
 				if (ext != NULL) {
@@ -528,6 +529,8 @@ make_local_fp_item(const char *path, bool is_dir, off_t file_size)
 				if (supports(item, responds, set_ti)) {
 					((void (*)(id, SEL, id))objc_msgSend)(item, set_ti, (id)uti);
 				}
+			}
+			if (!is_dir) {
 				if (file_size >= 0) {
 					int64_t sz = (int64_t)file_size;
 					CFNumberRef num = CFNumberCreate(NULL, kCFNumberSInt64Type, &sz);
@@ -658,7 +661,7 @@ ensure_local_item_writable(id node, id item)
 		return;
 	}
 	uint64_t caps = ((uint64_t (*)(id, SEL))objc_msgSend)(item, sel_registerName("capabilities"));
-	if ((caps & 0x3fULL) != 0x3fULL) {
+	if (is_files_app ? (caps & 0x3fULL) != 0x3fULL : (caps & 0x2ULL) == 0) {
 		((void (*)(id, SEL, uint64_t))objc_msgSend)(item, sel_registerName("setCapabilities:"), caps | 0x3fULL);
 	}
 }
@@ -700,7 +703,7 @@ fp_item_can_perform(id self, SEL selector, id action)
 	}
 	bool is_import = fp_action_import_here != NULL &&
 	    CFEqual((CFStringRef)action, fp_action_import_here);
-	bool is_rename = fp_action_rename != NULL &&
+	bool is_rename = is_files_app && fp_action_rename != NULL &&
 	    CFEqual((CFStringRef)action, fp_action_rename);
 	if (!is_import && !is_rename) {
 		return ok;
@@ -764,6 +767,23 @@ ds_node_permissions(id self, SEL selector, unsigned int requested, id *error)
 {
 	unsigned int perms = original_node_perms(self, selector, requested, error);
 	if (in_node_perms) {
+		return perms;
+	}
+	if (!is_files_app) {
+		if ((perms & requested) == requested) {
+			return perms;
+		}
+		in_node_perms = true;
+		id node_url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("fileURL"));
+		in_node_perms = false;
+		char node_path[1024];
+		if (url_to_path(node_url, node_path, sizeof(node_path)) && is_local_storage_path(node_path) &&
+		    access(node_path, W_OK | X_OK) == 0) {
+			if (error != NULL) {
+				*error = nil;
+			}
+			return requested;
+		}
 		return perms;
 	}
 	in_node_perms = true;
@@ -2134,7 +2154,7 @@ prepare_local_url(void *context)
 			method_setImplementation(finish_m, (IMP)create_folder_finish);
 		}
 	}
-	Class rename_cls = objc_getClass("FPRenameOperation");
+	Class rename_cls = is_files_app ? objc_getClass("FPRenameOperation") : Nil;
 	if (rename_cls != Nil) {
 		Method m = class_getInstanceMethod(rename_cls, sel_registerName("initWithItem:newName:"));
 		if (m != NULL) {
@@ -2183,7 +2203,9 @@ prepare_local_url(void *context)
 			method_setImplementation(can_perform, (IMP)fp_item_can_perform);
 		}
 	}
-	install_rename_diag_hooks();
+	if (is_files_app) {
+		install_rename_diag_hooks();
+	}
 	log_msg("hakios-files: using local Documents folder\n");
 }
 
@@ -2935,7 +2957,8 @@ files_init(void)
 	}
 	var_on_ramfs = strcmp(volume.f_fstypename, "ramfs") == 0;
 	const char *prog = getprogname();
-	mirror_os_log = prog != NULL && strcmp(prog, "Files") == 0;
+	is_files_app = prog != NULL && strcmp(prog, "Files") == 0;
+	mirror_os_log = is_files_app;
 	if (mirror_os_log) {
 		dispatch_async_f(dispatch_get_main_queue(), NULL, install_files_ui_hooks);
 	}
