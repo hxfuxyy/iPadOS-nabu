@@ -184,3 +184,19 @@ out:
 }
 SYSCTL_PROC(_kern_hakios, OID_AUTO, mtp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, mtp_sysctl, "S,hk_mtp_status", "root: the loader's MTP bulk streams");
+
+bool hakios_mtp_host_present(void);
+
+bool
+hakios_mtp_host_present(void)
+{
+	bool present = true;
+
+	if (__sync_lock_test_and_set(&mtp_lock, 1)) return true;
+	if (!mtp_map()) {
+		mtp_barrier();
+		present = (mtp->link.value & 1u) != 0;
+	}
+	__sync_lock_release(&mtp_lock);
+	return present;
+}
