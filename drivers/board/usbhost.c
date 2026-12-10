@@ -1188,7 +1188,16 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_sm = sm;
 			last_boost = boost;
 		}
-		const bool sink_vbus = attachment == TYPEC_PARTNER_SOURCE && (misc & TYPEC_VBUS_PRESENT);
+		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
+		if (!monitor_host && (last_state != (int)attachment || last_misc != misc || last_sm != sm)) {
+			hakios_say("smb5: port %s; sink=0x%02x source=0x%02x misc=0x%02x sm=0x%02x\n",
+			    attachment_name(attachment), (unsigned)status[0],
+			    (unsigned)status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS], (unsigned)misc,
+			    (unsigned)status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS]);
+			last_state = attachment;
+			last_misc = misc;
+			last_sm = sm;
+		}
 		if (monitor_pd && sink_vbus) {
 			struct pd_frame frame;
 			enum pd_capture capture = pd_peek(read_pd, &pd_observer, &frame);

@@ -76,6 +76,12 @@ test_typec(void)
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_3P0) == 3000u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_SHORT) == 0u);
 	assert(typec_sink_rp_ma(0) == 0u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_DAM_500) == 500u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_DAM_1500) == 1500u);
+	assert(typec_sink_vbus(typec_attachment(0x28, 0), 0x28, TYPEC_SNK_DAM_500));
+	assert(!typec_sink_vbus(typec_attachment(0x08, 0), 0x08, TYPEC_SNK_DAM_500));
+	assert(!typec_sink_vbus(typec_attachment(0x28, 0), 0x28, 0));
+	assert(typec_sink_vbus(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0), connected | TYPEC_VBUS_PRESENT, TYPEC_SNK_RP_STD));
 }
 
 static void
