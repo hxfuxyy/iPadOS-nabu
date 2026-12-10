@@ -27,6 +27,7 @@ typedef void __attribute__((swiftcall)) copy_boot_node_fn(
 extern int __cxa_guard_acquire(uint64_t *);
 extern void __cxa_guard_release(uint64_t *);
 extern void objc_release(id);
+extern id objc_autorelease(id);
 extern id objc_retain(id);
 
 struct text_range {
@@ -1268,7 +1269,7 @@ fetch_item_for_url(id self, SEL selector, id url, void (^completion)(id, id))
 		original_fetch_item_for_url(self, selector, url, completion);
 		return;
 	}
-	void (^wrapped)(id, id) = wrap_item_completion("fetchItemForURL", path, false, completion);
+	void (^wrapped)(id, id) = wrap_item_completion("fetchItemForURL", path, true, completion);
 	original_fetch_item_for_url(self, selector, url, wrapped);
 	Block_release(wrapped);
 }
@@ -1284,10 +1285,17 @@ item_for_url(id self, SEL selector, id url, id *error)
 	char dom[64];
 	long long code;
 	error_parts(error != NULL ? *error : nil, dom, sizeof(dom), &code);
-	if (diag_first("itemForURL", path, (uint64_t)code)) {
-		log_msg("hakios-files: itemForURL %s item=0 err=%s:%lld\n", path, dom, code);
+	id made = local_file_item_for_path(path);
+	if (diag_first("itemForURL", path, (uint64_t)code | (made != nil ? 1ULL << 62 : 0))) {
+		log_msg("hakios-files: itemForURL %s item=0 err=%s:%lld local=%d\n", path, dom, code, made != nil ? 1 : 0);
 	}
-	return nil;
+	if (made == nil) {
+		return nil;
+	}
+	if (error != NULL) {
+		*error = nil;
+	}
+	return objc_autorelease(made);
 }
 
 static void
