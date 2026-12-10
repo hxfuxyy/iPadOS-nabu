@@ -28,7 +28,7 @@ typedef struct { double x, y, w, h; } rect;
 static void
 say(const char *format, ...)
 {
-	char line[300];
+	char line[600];
 	va_list ap;
 	int fd;
 
@@ -375,6 +375,77 @@ hook_rear_flash(void)
 	say("hakios: Camera: rear flash in CAMCaptureCapabilities (%d hooks)\n", hooked);
 }
 
+static const char *
+text_of(id string)
+{
+	const char *text = string != nil ? ((const char *(*)(id, SEL))objc_msgSend)(string, sel_registerName("UTF8String")) : NULL;
+
+	return text != NULL ? text : "-";
+}
+
+typedef void (*photo_event_fn)(id, SEL, id, id, id);
+static photo_event_fn original_processed, original_finished;
+
+static void
+photo_error(id self, SEL sel, id error)
+{
+	id key = ((id (*)(id, SEL, const char *))objc_msgSend)((id)objc_getClass("NSString"),
+	    sel_registerName("stringWithUTF8String:"), "NSUnderlyingError");
+	int depth = 0;
+
+	for (id e = error; e != nil && depth < 4; depth++) {
+		id info = ((id (*)(id, SEL))objc_msgSend)(e, sel_registerName("userInfo"));
+
+		say("hakios: Camera: -[%s %s] error%s %s %ld, %s\n", object_getClassName(self), sel_getName(sel),
+		    depth ? " (underlying)" : "", text_of(((id (*)(id, SEL))objc_msgSend)(e, sel_registerName("domain"))),
+		    ((long (*)(id, SEL))objc_msgSend)(e, sel_registerName("code")),
+		    text_of(info != nil ? ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description")) : nil));
+		e = info != nil && key != nil ? ((id (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("objectForKey:"), key) : nil;
+	}
+}
+
+static void
+photo_processed(id self, SEL sel, id output, id photo, id error)
+{
+	if (error != nil) {
+		photo_error(self, sel, error);
+	}
+	original_processed(self, sel, output, photo, error);
+}
+
+static void
+photo_finished(id self, SEL sel, id output, id settings, id error)
+{
+	if (error != nil) {
+		photo_error(self, sel, error);
+	}
+	original_finished(self, sel, output, settings, error);
+}
+
+static void
+hook_photo_errors(void)
+{
+	Class engine = objc_getClass("CAMCaptureEngine");
+	Method m;
+	int hooked = 0;
+
+	if (engine == Nil) {
+		say("hakios: Camera: no CAMCaptureEngine: photo errors are not logged\n");
+		return;
+	}
+	m = class_getInstanceMethod(engine, sel_registerName("captureOutput:didFinishProcessingPhoto:error:"));
+	if (m != NULL) {
+		original_processed = (photo_event_fn)method_setImplementation(m, (IMP)photo_processed);
+		hooked++;
+	}
+	m = class_getInstanceMethod(engine, sel_registerName("captureOutput:didFinishCaptureForResolvedSettings:error:"));
+	if (m != NULL) {
+		original_finished = (photo_event_fn)method_setImplementation(m, (IMP)photo_finished);
+		hooked++;
+	}
+	say("hakios: Camera: photo errors logged from CAMCaptureEngine (%d hooks)\n", hooked);
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -388,6 +459,7 @@ camera_app_init(void)
 	}
 	hook_default_zoom();
 	hook_rear_flash();
+	hook_photo_errors();
 	if (layer == Nil) {
 		return;
 	}
