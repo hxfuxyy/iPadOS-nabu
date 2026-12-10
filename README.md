@@ -60,15 +60,15 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | **Display & GPU** | 1600×2560 @ 120 Hz Scanout, Brightness & Auto-Brightness, Night Shift (DPU PCC), Adreno 640 Metal, Screenshots, Auto-Rotation | — | AirPlay / Sidecar |
 | **Touch, Stylus & Controls** | 10-Point Touch (`NT36523`), Power/Volume Buttons, Smart Cover Hall Sensor, On-Screen Keyboard | External BT/USB Keyboards & Mice | Xiaomi Smart Pen / Apple Pencil, Pogo Keyboard |
 | **Audio & Video** | Quad Speakers (Rotating Stereo), Top & Main Mics, Media Playback & Volume, Venus HW Decode, Venus HW Encode (H.264), BT Audio (A2DP), USB-C Audio DAC (UAC1/UAC2) | — | Dolby Atmos / Spatial Audio |
-| **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Flashlight (Control Center) | Rear LED Flash for Photos | — |
+| **Cameras** | Front 8 MP (`OV8856`), 1080p H.264 Video, Flashlight (Control Center) | Rear 13 MP (`OV13B10`) Photo Saving, Rear LED Flash for Photos | — |
 | **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, WPA3-SAE, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP), USB Host / OTG Mass Storage | WPA2/WPA3-Enterprise (802.1X) | Hotspot / AirDrop / AWDL |
 | **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
-| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | Files Rename, Location Services, 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
+| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files (incl. Rename), Photos, Stock Apps, Sileo + ElleKit | TrollStore File Picker, Location Services, 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, USB-C DisplayPort, and 4K / Slow-Mo / ProRAW camera modes — are omitted.*</sub>
 
 <details>
-<summary>📋 Full Feature-by-Feature Matrix (72 features: 55 ✅ · 7 ⚠️ · 10 ❌)</summary>
+<summary>📋 Full Feature-by-Feature Matrix (72 features: 54 ✅ · 8 ⚠️ · 10 ❌)</summary>
 
 <br>
 
@@ -134,7 +134,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 #### 6. Cameras
 | Feature | Status | Notes |
 |---|:-:|---|
-| Rear camera (`OV13B10`, 13 MP) | ✅ | 30 fps preview, tap-to-focus, photos |
+| Rear camera (`OV13B10`, 13 MP) | ⚠️ | 30 fps preview and tap-to-focus work; photos are captured but currently not saved (regression under investigation) |
 | Front camera (`OV8856`, 8 MP) | ✅ | 1× preview, photos |
 | 1080p H.264 video recording (rear & front) | ✅ | Full HD capture on both cameras |
 | Flashlight (Control Center) | ✅ | PM8150L flash LED v2 @ `0x5d3`, 150 mA cap & Control Center toggle, live-verified |
@@ -169,11 +169,11 @@ At-a-glance compatibility for **HakiOS (iPadOS 18.6.2 `22G100`)** on **Xiaomi Pa
 | Multitasking (Split View, Slide Over, App Switcher) | ✅ | Native window multitasking |
 | Safari (WebGL / Metal, local Downloads) | ✅ | Hardware-accelerated, saves to Files |
 | Files.app | ✅ | Local storage, folders, file picker, Save to Files |
-| Files.app rename | ⚠️ | Work in progress |
+| Files.app rename | ✅ | Context-menu Rename with an in-place prompt, renamed on HFS+ |
 | Photos.app | ✅ | Viewing, camera roll, screenshots |
 | Stock apps | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, Reminders |
 | Sileo + Procursus + ElleKit tweaks | ✅ | Preinstalled package manager & tweaks |
-| TrollStore IPA installation + file picker | ✅ | Preinstalled permanent IPA sideloading |
+| TrollStore IPA installation + file picker | ⚠️ | Preinstalled; the document picker currently does not hand the chosen `.ipa` to TrollStore (regression under investigation) |
 | Location Services | ⚠️ | `locationd` fixed; requires a new system image |
 | 3rd-party `.ipa` apps & games (via TrollStore) | ⚠️ | Most UIKit/Metal apps work; FairPlay DRM / App Store receipts / niche Metal features may fail |
 | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff | ❌ | Requires Apple SEP / FairPlay |
