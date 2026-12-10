@@ -19,6 +19,8 @@ static int download_to_ramdisk;
 static int download_ramdisk_append;
 static uint8_t *usb_rx_buf, *usb_tx_buf;
 static int usb_connected;
+static int usb_rx_queued;
+static usb_device_descriptor_set usb_set;
 
 static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
 static const uint8_t usb_ss_dev_desc[18] = { 18, 1, 0x00, 0x03, 0, 0, 0, 9, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
@@ -59,7 +61,6 @@ usb_start(void)
 	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
 	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
 	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
-	static usb_device_descriptor_set set;
 	void *event;
 
 	if (!EFI_ERROR(BS->create_event_ex(0x200 , 8 , usb_dummy_notify, NULL,
@@ -71,15 +72,15 @@ usb_start(void)
 		print("usb: device protocol not found\n");
 		return 0;
 	}
-	set.device_descriptor = usb_dev_desc;
-	set.descriptors = &cfg;
-	set.ss_device_descriptor = usb_ss_dev_desc;
-	set.ss_descriptors = &ss_cfg;
-	set.device_qualifier = usb_qualifier;
-	set.bos = usb_bos;
-	set.string_count = 5;
-	set.strings = strings;
-	efi_status s = USB->start_ex(&set);
+	usb_set.device_descriptor = usb_dev_desc;
+	usb_set.descriptors = &cfg;
+	usb_set.ss_device_descriptor = usb_ss_dev_desc;
+	usb_set.ss_descriptors = &ss_cfg;
+	usb_set.device_qualifier = usb_qualifier;
+	usb_set.bos = usb_bos;
+	usb_set.string_count = 5;
+	usb_set.strings = strings;
+	efi_status s = USB->start_ex(&usb_set);
 	if (EFI_ERROR(s)) {
 		print("usb: start failed %x\n", s);
 		USB = NULL;
@@ -95,16 +96,36 @@ usb_start(void)
 	return 1;
 }
 
+static int
+usb_restart(void)
+{
+	efi_status s;
+
+	usb_rx_queued = 0;
+	USB->abort_xfer(USB_EP_OUT);
+	usb_connected = 0;
+	s = USB->stop();
+	if (EFI_ERROR(s)) {
+		print("usb: stop before restart failed %x\n", s);
+	}
+	s = USB->start_ex(&usb_set);
+	if (EFI_ERROR(s)) {
+		print("usb: restart failed %x\n", s);
+		return 0;
+	}
+	print("usb: controller restarted\n");
+	return 1;
+}
+
 /*
  * Pump controller events until a transfer on `endpoint` finishes.
  * Returns the byte count, or -1 if the transfer was cancelled or the cable
  * state changed. Keeps the watchdog fed while idle.
  */
-static int usb_rx_queued;
 static uint32_t usb_aborts, usb_dropped;
 
 static void
-usb_abort(uint8_t endpoint)
+usb_abort(uint8_t endpoint, int say)
 {
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
 
@@ -129,8 +150,10 @@ usb_abort(uint8_t endpoint)
 			}
 		}
 	}
-	print("usb: endpoint %x aborted (%d aborts, %d commands dropped)\n", (uint64_t)endpoint, (uint64_t)usb_aborts,
-	    (uint64_t)usb_dropped);
+	if (say) {
+		print("usb: endpoint %x aborted (%d aborts, %d commands dropped)\n", (uint64_t)endpoint, (uint64_t)usb_aborts,
+		    (uint64_t)usb_dropped);
+	}
 }
 
 static int64_t
@@ -147,16 +170,20 @@ usb_wait(uint8_t endpoint)
 		USB->handle_event(&msg, &size, &data);
 		if (msg == UsbDeviceEventDeviceStateChange) {
 			usb_connected = (data.device_state == UsbDeviceStateConnected);
+			if (usb_rx_queued && endpoint != USB_EP_OUT) {
+				usb_rx_queued = 0;
+				USB->abort_xfer(USB_EP_OUT);
+			}
 			usb_rx_queued = 0;
 			if (endpoint != 0xff) {
-				usb_abort(endpoint);
+				usb_abort(endpoint, 1);
 			}
 			return -1;
 		}
 
 		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
 			if (endpoint != 0xff) {
-				usb_abort(endpoint);
+				usb_abort(endpoint, 1);
 			}
 			return -1;
 		}

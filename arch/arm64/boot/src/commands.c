@@ -318,9 +318,56 @@ fb_command(char *cmd)
  * the screen and the log be had while it lasts.
  * Return true while USB Ethernet owns the bulk endpoints so the watcher polls without its usual pause.
  */
+#define USB_ARM_GRACE_SECONDS   3
+#define USB_REARM_SECONDS       30
+
+static void
+usb_drop_rx(void)
+{
+	if (usb_rx_queued) {
+		usb_rx_queued = 0;
+		usb_abort(USB_EP_OUT, 0);
+	}
+}
+
+static void
+usb_watch_cable(void)
+{
+	static int cable = -1;
+	static uint64_t cable_in_at;
+	uint32_t flags = charger_shared.flags;
+	int present;
+
+	if (!charger_enabled || !(flags & LOADER_BATTERY_VALID)) {
+		return;
+	}
+	present = (flags & LOADER_BATTERY_CHARGER_PRESENT) != 0;
+	if (cable >= 0 && present != cable) {
+		usbnet_cancel();
+		if (!present) {
+			usb_drop_rx();
+			usb_connected = 0;
+			print("usb: cable out\n");
+		} else if (usb_restart()) {
+			cable_in_at = READ_SYSREG(CNTVCT_EL0);
+			print("usb: cable in, re-armed\n");
+		} else {
+			print("usb: cable in, controller restart FAILED\n");
+		}
+	}
+	cable = present;
+	if (present && !usb_connected && cable_in_at != 0 && seconds_since(cable_in_at) >= USB_ARM_GRACE_SECONDS) {
+		cable_in_at = 0;
+		usb_connected = 1;
+		print("usb: no connect event %d s after cable in; arming anyway\n", (uint64_t)USB_ARM_GRACE_SECONDS);
+	}
+}
+
 static int
 usb_poll_command(void)
 {
+	static uint64_t armed_at, retry_at;
+	static uint32_t rearms;
 	uint32_t msg = UsbDeviceEventNoEvent;
 	uint64_t size = 0, n;
 	usb_device_event_data data;
@@ -329,20 +376,43 @@ usb_poll_command(void)
 	if (USB == NULL) {
 		return 0;
 	}
+	usb_watch_cable();
 	if (net_phase != NET_IDLE) {
 		usbnet_poll_session();
 		return net_phase != NET_IDLE;
 	}
-	if (!usb_rx_queued && usb_connected && !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) {
-		usb_rx_queued = 1;
+	if (usb_rx_queued && seconds_since(armed_at) >= USB_REARM_SECONDS) {
+		usb_drop_rx();
+		if (++rearms <= 4 || rearms % 64 == 0) {
+			print("usb: command endpoint idle %d s, re-armed (%d)\n", (uint64_t)USB_REARM_SECONDS, (uint64_t)rearms);
+		}
+	}
+	if (!usb_rx_queued && usb_connected && READ_SYSREG(CNTVCT_EL0) >= retry_at) {
+		efi_status s = USB->send(USB_EP_OUT, 511, usb_rx_buf);
+
+		if (!EFI_ERROR(s)) {
+			usb_rx_queued = 1;
+			armed_at = READ_SYSREG(CNTVCT_EL0);
+		} else {
+			static efi_status said;
+
+			if (s != said) {
+				said = s;
+				print("usb: arming the command endpoint failed %x; aborting it\n", s);
+			}
+			usb_abort(USB_EP_OUT, 0);
+			retry_at = READ_SYSREG(CNTVCT_EL0) + READ_SYSREG(CNTFRQ_EL0);
+		}
 	}
 	USB->handle_event(&msg, &size, &data);
 	if (msg == UsbDeviceEventDeviceStateChange) {
+		usb_drop_rx();
 		usb_connected = (data.device_state == UsbDeviceStateConnected);
-		usb_rx_queued = 0;
+		print("usb: %s (event)\n", usb_connected ? "connected" : "disconnected");
 		return 0;
 	}
-	if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
+	if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT ||
+	    data.transfer.status == UsbDeviceTransferStatusActive) {
 		return 0;
 	}
 	usb_rx_queued = 0;
