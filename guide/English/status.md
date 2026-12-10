@@ -20,8 +20,8 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [📷 Cameras](#6-cameras) | 4 | 0 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video + PM8150L LED flash/torch; no 4K/Slow-Mo/ProRAW |
 | [🌐 Networking & Connectivity](#7-networking--connectivity) | 5 | 1 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, Bluetooth (pairing & A2DP); USB OTG WIP; no WPA3/AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
-| [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore; no Apple ID/iCloud/App Store/APNs |
-| **Total (69 features)** | **51** | **5** | **13** | |
+| [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 9 | 0 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore, 3rd-party `.ipa` apps; no Apple ID/iCloud/App Store/APNs |
+| **Total (69 features)** | **52** | **4** | **13** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -152,7 +152,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Stock Apps** | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, and Reminders |
 | **Sileo + Procursus + ElleKit Tweaks** | ✅ | Preinstalled jailbreak package manager, bootstrap, and tweak injection |
 | **TrollStore IPA Installation & File Picker** | ✅ | Preinstalled permanent `.ipa` sideloading with working system file picker |
-| **3rd-Party `.ipa` Apps & Games (via TrollStore)** | ⚠️ | Most UIKit/Metal apps work; apps requiring FairPlay DRM, App Store receipts, or niche Metal features may fail |
+| **3rd-Party `.ipa` Apps & Games (via TrollStore)** | ✅ | UIKit/Metal apps and games install and run; apps that need FairPlay DRM or App Store receipts do not |
 | **Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff** | ❌ | Requires Apple Silicon SEP & FairPlay hardware attestation |
 | **APNs Push Notifications** | ❌ | Requires Apple device activation and FairPlay/SEP certificates |
 | **Siri / Dictation / Screen Time** | ❌ | Requires Apple cloud attestation / unsupported subsystems |

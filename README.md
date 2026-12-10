@@ -63,7 +63,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | **Cameras** | Rear 13 MP (`OV13B10`), Front 8 MP (`OV8856`), 1080p H.264 Video, Rear LED Flash / Torch | — | 4K / Slow-Mo / ProRAW |
 | **Networking & Connectivity** | Wi-Fi 2.4/5 GHz (`WCN3990`, ~400 Mbps), 5 GHz DFS & CSA, USB Ethernet (`usbnet`), Bluetooth (Pairing & A2DP) | USB Host / OTG | WPA3 / 802.1X, Hotspot / AirDrop / AWDL |
 | **Sensors** | Accelerometer, Gyroscope, Magnetometer, Ambient Light, Hall Sensor | — | — |
-| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore | 3rd-Party `.ipa` Apps & Games | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
+| **iPadOS System & Apps** | SpringBoard, Multitasking, Safari, Files, Photos, Stock Apps, Sileo + ElleKit, TrollStore, 3rd-Party `.ipa` Apps & Games | — | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff, APNs, Siri / Dictation / Screen Time |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -172,7 +172,7 @@ At-a-glance compatibility for **HakiOS (iPadOS 27.2 `24B119`)** on **Xiaomi Pad 
 | Stock apps | ✅ | Settings, Notes, Calendar, Clock, Calculator, Camera, Reminders |
 | Sileo + Procursus + ElleKit tweaks | ✅ | Preinstalled package manager & tweaks |
 | TrollStore IPA installation + file picker | ✅ | Preinstalled permanent IPA sideloading |
-| 3rd-party `.ipa` apps & games (via TrollStore) | ⚠️ | Most UIKit/Metal apps work; FairPlay DRM / App Store receipts / niche Metal features may fail |
+| 3rd-party `.ipa` apps & games (via TrollStore) | ✅ | UIKit/Metal apps and games install and run; apps that need FairPlay DRM or App Store receipts do not |
 | Apple Account / iCloud / App Store / iMessage / FaceTime / Find My / Handoff | ❌ | Requires Apple SEP / FairPlay |
 | APNs Push Notifications | ❌ | Requires Apple SEP / FairPlay |
 | Siri / Dictation / Screen Time | ❌ | Unsupported |
