@@ -416,6 +416,132 @@ say(const char *format, ...)
 /* audiomxd's (VirtualAudio's) os_log on the console as well */
 #include "audio_oslog.c"
 
+#define WATCH_SLOTS             16
+#define WATCH_PERIOD_MS         250
+#define WATCH_CALL_MS           1000
+#define WATCH_CALL_AGAIN_MS     4000
+#define WATCH_LOCK_MS           20
+#define WATCH_MIX_MS            300
+#define WATCH_CLOCK_MS          200
+#define WATCH_LATE_MS           500
+
+struct watch_slot {
+	uint64_t since;
+	uint64_t said_at;
+	uint64_t thread;
+	const char *what;
+	AudioObjectID object;
+	UInt32 selector;
+};
+
+static struct watch_slot watch_slots[WATCH_SLOTS];
+static mach_timebase_info_data_t watch_timebase;
+static const char *lock_holder;
+static uint64_t lock_since;
+static uint64_t speaker_last_mix, speaker_last_stamp, speaker_last_dma;
+static unsigned zero_stamp_backwards;
+
+static uint64_t
+ticks_to_ms(uint64_t ticks)
+{
+	if (watch_timebase.denom == 0) {
+		mach_timebase_info(&watch_timebase);
+	}
+	return ticks * watch_timebase.numer / watch_timebase.denom / 1000000;
+}
+
+static uint64_t
+ms_to_ticks(uint64_t ms)
+{
+	if (watch_timebase.denom == 0) {
+		mach_timebase_info(&watch_timebase);
+	}
+	return ms * 1000000 * watch_timebase.denom / watch_timebase.numer;
+}
+
+static uint64_t
+ms_since(uint64_t then)
+{
+	uint64_t now = mach_absolute_time();
+
+	return then != 0 && now > then ? ticks_to_ms(now - then) : 0;
+}
+
+static struct watch_slot *
+watch_enter(const char *what, AudioObjectID object, UInt32 selector)
+{
+	uint64_t now = mach_absolute_time();
+
+	for (unsigned i = 0; i < WATCH_SLOTS; i++) {
+		struct watch_slot *s = &watch_slots[i];
+		uint64_t expected = 0;
+
+		if (__atomic_compare_exchange_n(&s->since, &expected, UINT64_MAX, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+			s->what = what;
+			s->object = object;
+			s->selector = selector;
+			pthread_threadid_np(NULL, &s->thread);
+			__atomic_store_n(&s->said_at, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&s->since, now, __ATOMIC_RELEASE);
+			return s;
+		}
+	}
+	return NULL;
+}
+
+static void
+watch_leave(struct watch_slot **slot)
+{
+	struct watch_slot *s = *slot;
+	uint64_t since;
+
+	if (s == NULL) {
+		return;
+	}
+	since = __atomic_load_n(&s->since, __ATOMIC_ACQUIRE);
+	if (__atomic_load_n(&s->said_at, __ATOMIC_ACQUIRE) != 0) {
+		say("hakios: audio: %s object %u " FOURCC_FORMAT " on thread %llu returned after %llu ms\n", s->what,
+		    (unsigned)s->object, FOURCC(s->selector), (unsigned long long)s->thread,
+		    (unsigned long long)ms_since(since));
+	}
+	__atomic_store_n(&s->since, 0, __ATOMIC_RELEASE);
+}
+
+#define WATCH(what, object, selector) \
+	struct watch_slot *watch_slot __attribute__((cleanup(watch_leave))) = watch_enter(what, object, selector)
+
+static void
+lock_take(const char *who)
+{
+	const char *holder = __atomic_load_n(&lock_holder, __ATOMIC_RELAXED);
+	uint64_t held = __atomic_load_n(&lock_since, __ATOMIC_RELAXED);
+	uint64_t asked = mach_absolute_time(), got;
+
+	pthread_mutex_lock(&lock);
+	got = mach_absolute_time();
+	if (ticks_to_ms(got - asked) >= WATCH_LOCK_MS) {
+		say("hakios: audio: %s waited %llu ms for the plug-in lock (%s had it for %llu ms when asked)\n", who,
+		    (unsigned long long)ticks_to_ms(got - asked), holder != NULL ? holder : "nobody",
+		    (unsigned long long)(held != 0 && asked > held ? ticks_to_ms(asked - held) : 0));
+	}
+	__atomic_store_n(&lock_holder, who, __ATOMIC_RELAXED);
+	__atomic_store_n(&lock_since, got, __ATOMIC_RELAXED);
+}
+
+static void
+lock_give(void)
+{
+	const char *who = lock_holder;
+	uint64_t held = ms_since(lock_since);
+
+	__atomic_store_n(&lock_holder, NULL, __ATOMIC_RELAXED);
+	__atomic_store_n(&lock_since, 0, __ATOMIC_RELAXED);
+	pthread_mutex_unlock(&lock);
+	if (held >= WATCH_LOCK_MS) {
+		say("hakios: audio: %s held the plug-in lock %llu ms\n", who, (unsigned long long)held);
+	}
+}
+
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */
 static Float32
 scalar_to_db(Float32 scalar)
@@ -510,6 +636,8 @@ release(__unused void *driver)
 	return 1;
 }
 
+static void watch_start(void);
+
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
 {
@@ -524,6 +652,7 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 #endif
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / HAKIOS_AUDIO_RATE;
+	watch_start();
 	sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY | O_NONBLOCK);
 	say("hakios: audio: published Speaker (bltn, 48000 Hz, %u output channels, volume control, %s: %s)\n",
 	    SPEAKER_CHANNELS, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
@@ -1018,9 +1147,9 @@ query_property(const char *operation, AudioObjectID object, pid_t client,
 		say("hakios: audio: %s object %u pid %d missing address\n", operation, (unsigned)object, (int)client);
 		return v;
 	}
-	pthread_mutex_lock(&lock);
+	lock_take(__func__);
 	v = property(object, address, qualifier_size, qualifier);
-	pthread_mutex_unlock(&lock);
+	lock_give();
 	say("hakios: audio: %s object %u (%s) pid %d " FOURCC_FORMAT " (%#x) " FOURCC_FORMAT
 	    " element %u %s (%u bytes)\n", operation, (unsigned)object, name == NULL ? "-" : name, (int)client,
 	    FOURCC(address->mSelector), (unsigned)address->mSelector, FOURCC(address->mScope),
@@ -1032,6 +1161,7 @@ static Boolean
 has_property(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
     const AudioObjectPropertyAddress *address)
 {
+	WATCH("HasProperty", object, address != NULL ? address->mSelector : 0);
 	struct value v = query_property("HasProperty", object, client, address, 0, NULL);
 
 	return property_exists(&v);
@@ -1072,6 +1202,7 @@ static OSStatus
 is_property_settable(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
     const AudioObjectPropertyAddress *address, Boolean *settable)
 {
+	WATCH("IsPropertySettable", object, address != NULL ? address->mSelector : 0);
 	struct value v = query_property("IsPropertySettable", object, client, address, 0, NULL);
 
 	if (settable == NULL || !property_exists(&v)) {
@@ -1085,6 +1216,7 @@ static OSStatus
 get_property_data_size(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t client,
     const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, UInt32 *size)
 {
+	WATCH("GetPropertyDataSize", object, address != NULL ? address->mSelector : 0);
 	struct value v = query_property("GetPropertyDataSize", object, client, address, qualifier_size, qualifier);
 
 	if (size == NULL || !property_exists(&v)) {
@@ -1099,6 +1231,7 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
     const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, UInt32 room, UInt32 *size,
     void *data)
 {
+	WATCH("GetPropertyData", object, address != NULL ? address->mSelector : 0);
 	struct value v = query_property("GetPropertyData", object, client, address, qualifier_size, qualifier);
 
 	if (size == NULL || !property_exists(&v)) {
@@ -1165,6 +1298,7 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
     const AudioObjectPropertyAddress *address, __unused UInt32 qualifier_size, __unused const void *qualifier, UInt32 size,
     const void *data)
 {
+	WATCH("SetPropertyData", object, address != NULL ? address->mSelector : 0);
 	struct value v = query_property("SetPropertyData", object, client, address, 0, NULL);
 
 	if (data == NULL || !property_exists(&v)) {
@@ -1189,11 +1323,11 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		}
 		wanted = address->mSelector == kAudioLevelControlPropertyDecibelValue ? db_to_scalar(wanted) :
 		    wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
-		pthread_mutex_lock(&lock);
+		lock_take(__func__);
 		volume = wanted;
 		say("hakios: audio: Speaker volume request pid %d scalar %.3f\n", (int)client, volume);
 		volume_to_kernel();
-		pthread_mutex_unlock(&lock);
+		lock_give();
 		if (host != NULL) {
 			host->PropertiesChanged(host, OBJECT_SPEAKER_VOLUME, 2, changed);
 		}
@@ -1206,10 +1340,10 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		if (size != sizeof(UInt32)) {
 			return kAudioHardwareBadPropertySizeError;
 		}
-		pthread_mutex_lock(&lock);
+		lock_take(__func__);
 		muted = *(const UInt32 *)data != 0;
 		volume_to_kernel();
-		pthread_mutex_unlock(&lock);
+		lock_give();
 		if (host != NULL) {
 			host->PropertiesChanged(host, OBJECT_SPEAKER_MUTE, 1, &changed);
 		}
@@ -1254,10 +1388,10 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 				return kAudioHardwareIllegalOperationError;
 			}
 		}
-		pthread_mutex_lock(&lock);
+		lock_take(__func__);
 		memcpy(mic_selected, items, size);
 		mic_selected_count = count;
-		pthread_mutex_unlock(&lock);
+		lock_give();
 		if (host != NULL) {
 			host->PropertiesChanged(host, OBJECT_CODEC_SOURCE, 1, &changed);
 		}
@@ -1267,9 +1401,9 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		if (size != sizeof(UInt32)) {
 			return kAudioHardwareBadPropertySizeError;
 		}
-		pthread_mutex_lock(&lock);
+		lock_take(__func__);
 		inactive[object] = *(const UInt32 *)data == 0;
-		pthread_mutex_unlock(&lock);
+		lock_give();
 		return 0;
 	}
 	if (address->mSelector == kAudioDevicePropertyNominalSampleRate) {
@@ -1394,6 +1528,7 @@ running_changed(AudioObjectID object, bool reopened)
 static OSStatus
 start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32 client)
 {
+	WATCH("StartIO", object, 0);
 	struct device *d = device_of(object);
 	bool first, reopened = false;
 
@@ -1401,13 +1536,13 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 	if (d == NULL || object != d->object) {
 		return kAudioHardwareBadObjectError;
 	}
-	pthread_mutex_lock(&lock);
+	lock_take(__func__);
 	if (object == OBJECT_SPEAKER && d->running == 0 && sink < 0) {
 		sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY | O_NONBLOCK);
 #ifdef HAKIOS_IOS27
 		if (sink < 0) {
 			say("hakios: audio: Speaker StartIO failed (%s: %s)\n", HAKIOS_AUDIO_DEVICE, strerror(errno));
-			pthread_mutex_unlock(&lock);
+			lock_give();
 			return kAudioHardwareNotRunningError;
 		}
 #endif
@@ -1420,7 +1555,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 		bool opened = codec_open();
 #ifdef HAKIOS_AUDIO_NABU
 		if (!opened) {
-			pthread_mutex_unlock(&lock);
+			lock_give();
 			return kAudioHardwareNotRunningError;
 		}
 #else
@@ -1437,11 +1572,13 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 		if (object == OBJECT_SPEAKER) {
 			__atomic_store_n(&d->written, 0, __ATOMIC_RELAXED);
 			__atomic_store_n(&d->refused, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&speaker_last_mix, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&speaker_last_dma, 0, __ATOMIC_RELAXED);
 			say("hakios: audio: Speaker StartIO client %u (%s: %s)\n",
 			    (unsigned)client, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
 		}
 	}
-	pthread_mutex_unlock(&lock);
+	lock_give();
 	if (first) {
 		running_changed(object, reopened);
 	}
@@ -1451,6 +1588,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 static OSStatus
 stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32 client)
 {
+	WATCH("StopIO", object, 0);
 	struct device *d = device_of(object);
 	bool last;
 
@@ -1458,7 +1596,7 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32
 	if (d == NULL || object != d->object) {
 		return kAudioHardwareBadObjectError;
 	}
-	pthread_mutex_lock(&lock);
+	lock_take(__func__);
 	last = d->running != 0 && --d->running == 0;
 	if (last) {
 		if (object == OBJECT_CODEC) {
@@ -1468,7 +1606,7 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32
 			    __atomic_load_n(&d->written, __ATOMIC_RELAXED), __atomic_load_n(&d->refused, __ATOMIC_RELAXED));
 		}
 	}
-	pthread_mutex_unlock(&lock);
+	lock_give();
 	if (last) {
 		running_changed(object, false);
 	}
@@ -1506,6 +1644,7 @@ speaker_dma_time(struct device *d)
 		}
 		d->dma_frames = clock.frames;
 		d->timestamp = clock.host_time;
+		__atomic_store_n(&speaker_last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
 		return true;
 	}
 	if (d->dma_active) {
@@ -1521,6 +1660,7 @@ static OSStatus
 get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unused UInt32 client,
     Float64 *sample_time, UInt64 *host_time, UInt64 *seed)
 {
+	WATCH("GetZeroTimeStamp", object, 0);
 	struct device *d = device_of(object);
 	UInt32 period = object == OBJECT_SPEAKER ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD;
 	Float64 period_ticks = ticks_per_frame * period;
@@ -1528,7 +1668,7 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 	if (d == NULL || object != d->object) {
 		return kAudioHardwareBadObjectError;
 	}
-	pthread_mutex_lock(&lock);
+	lock_take(__func__);
 	if (d->anchor == 0) {
 		d->timestamp = d->anchor = mach_absolute_time();
 		d->seed = 1;
@@ -1542,10 +1682,25 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 			d->timestamp = d->anchor + (UInt64)(elapsed * period_ticks);
 		}
 	}
+	if (object == OBJECT_SPEAKER && d->running != 0) {
+		static Float64 last_sample;
+		static UInt64 last_host, last_seed;
+		Float64 sample = (Float64)d->periods * period;
+
+		if (d->seed == last_seed && (sample < last_sample || d->timestamp < last_host) && zero_stamp_backwards++ < 8) {
+			say("hakios: audio: Speaker zero time stamp went back: sample %.0f -> %.0f, host %llu -> %llu (seed %llu)\n",
+			    last_sample, sample, (unsigned long long)last_host, (unsigned long long)d->timestamp,
+			    (unsigned long long)d->seed);
+		}
+		last_sample = sample;
+		last_host = d->timestamp;
+		last_seed = d->seed;
+		__atomic_store_n(&speaker_last_stamp, mach_absolute_time(), __ATOMIC_RELAXED);
+	}
 	*sample_time = (Float64)d->periods * period;
 	*host_time = d->timestamp;
 	*seed = d->seed;
-	pthread_mutex_unlock(&lock);
+	lock_give();
 	return 0;
 }
 
@@ -1670,6 +1825,7 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
     UInt32 client, UInt32 operation, UInt32 frames, __unused const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
     __unused void *secondary)
 {
+	WATCH("DoIOOperation", object, operation);
 	struct device *d = device_of(stream);
 
 	if (trace_io) {
@@ -1688,6 +1844,8 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_SPEAKER_OUTPUT) {
 		UInt32 sent = speaker_write(buffer, frames);
 
+		__atomic_store_n(&speaker_last_mix, mach_absolute_time(), __ATOMIC_RELAXED);
+
 		if (sent != 0 && __atomic_fetch_add(&d->written, sent, __ATOMIC_RELAXED) == 0) {
 			say("hakios: audio: Speaker WriteMix submitted %u frames (%u HAL channels to 48 kHz stereo S16)\n",
 			    (unsigned)sent, SPEAKER_CHANNELS);
@@ -1695,6 +1853,120 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 		__atomic_fetch_add(&d->refused, frames - sent, __ATOMIC_RELAXED);
 	}
 	return 0;
+}
+
+static void
+watch_calls(uint64_t now)
+{
+	for (unsigned i = 0; i < WATCH_SLOTS; i++) {
+		struct watch_slot *s = &watch_slots[i];
+		uint64_t since = __atomic_load_n(&s->since, __ATOMIC_ACQUIRE);
+		uint64_t said = __atomic_load_n(&s->said_at, __ATOMIC_RELAXED);
+		const char *holder = __atomic_load_n(&lock_holder, __ATOMIC_RELAXED);
+		const char *what = s->what;
+		AudioObjectID object = s->object;
+		UInt32 selector = s->selector;
+		uint64_t thread = s->thread;
+
+		if (since == 0 || since == UINT64_MAX || now <= since || ticks_to_ms(now - since) < WATCH_CALL_MS) {
+			continue;
+		}
+		if ((said != 0 && ticks_to_ms(now - said) < WATCH_CALL_AGAIN_MS) ||
+		    __atomic_load_n(&s->since, __ATOMIC_ACQUIRE) != since) {
+			continue;
+		}
+		say("hakios: audio: %s object %u " FOURCC_FORMAT " on thread %llu has not returned for %llu ms "
+		    "(the plug-in lock: %s, %llu ms)\n", what, (unsigned)object, FOURCC(selector), (unsigned long long)thread,
+		    (unsigned long long)ticks_to_ms(now - since), holder != NULL ? holder : "free",
+		    (unsigned long long)(holder != NULL ? ms_since(__atomic_load_n(&lock_since, __ATOMIC_RELAXED)) : 0));
+		__atomic_store_n(&s->said_at, now, __ATOMIC_RELEASE);
+	}
+}
+
+static void
+watch_io(uint64_t now)
+{
+	static bool mix_stalled, clock_stalled;
+	static uint64_t mix_stall_from, clock_stall_from;
+	const struct device *d = device_of(OBJECT_SPEAKER);
+	uint64_t mix = __atomic_load_n(&speaker_last_mix, __ATOMIC_RELAXED);
+	uint64_t stamp = __atomic_load_n(&speaker_last_stamp, __ATOMIC_RELAXED);
+	uint64_t dma = __atomic_load_n(&speaker_last_dma, __ATOMIC_RELAXED);
+	bool running = d != NULL && __atomic_load_n(&d->running, __ATOMIC_RELAXED) != 0;
+	bool dma_active = d != NULL && __atomic_load_n(&d->dma_active, __ATOMIC_RELAXED);
+	uint64_t frames = d != NULL ? __atomic_load_n(&d->dma_frames, __ATOMIC_RELAXED) : 0;
+
+	if (mix_stalled && (!running || mix != mix_stall_from)) {
+		say("hakios: audio: Speaker IO %s after %llu ms without a WriteMix\n", running ? "resumed" : "stopped",
+		    (unsigned long long)ticks_to_ms((running && mix > mix_stall_from ? mix : now) - mix_stall_from));
+		mix_stalled = false;
+	}
+	if (running && mix != 0 && !mix_stalled && now > mix && ticks_to_ms(now - mix) >= WATCH_MIX_MS) {
+		say("hakios: audio: Speaker IO stalled: no WriteMix for %llu ms; zero time stamp asked %llu ms ago, DMA clock %s, "
+		    "last advanced %llu ms ago at %llu completed frames\n", (unsigned long long)ticks_to_ms(now - mix),
+		    (unsigned long long)ms_since(stamp), dma_active ? "tracked" : "not tracked", (unsigned long long)ms_since(dma),
+		    (unsigned long long)frames);
+		mix_stalled = true;
+		mix_stall_from = mix;
+	}
+	if (clock_stalled && (!running || !dma_active || dma != clock_stall_from)) {
+		say("hakios: audio: Speaker DMA clock %s after %llu ms without a completion (%llu completed frames)\n",
+		    running && dma_active ? "resumed" : "let go",
+		    (unsigned long long)ticks_to_ms((dma > clock_stall_from ? dma : now) - clock_stall_from),
+		    (unsigned long long)frames);
+		clock_stalled = false;
+	}
+	if (running && dma_active && dma != 0 && !clock_stalled && now > dma && ticks_to_ms(now - dma) >= WATCH_CLOCK_MS) {
+		say("hakios: audio: Speaker DMA clock stalled: no completion for %llu ms (%llu completed frames); zero time "
+		    "stamps held, last WriteMix %llu ms ago\n", (unsigned long long)ticks_to_ms(now - dma),
+		    (unsigned long long)frames, (unsigned long long)ms_since(mix));
+		clock_stalled = true;
+		clock_stall_from = dma;
+	}
+}
+
+static void *
+watch_thread(__unused void *arg)
+{
+	uint64_t period = ms_to_ticks(WATCH_PERIOD_MS), next = mach_absolute_time() + period;
+
+	pthread_setname_np("hakios.audio.watch");
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+	for (;;) {
+		uint64_t now;
+
+		mach_wait_until(next);
+		now = mach_absolute_time();
+		if (now > next && ticks_to_ms(now - next) >= WATCH_LATE_MS) {
+			say("hakios: audio: the plug-in's watcher woke %llu ms late: audiomxd was not run\n",
+			    (unsigned long long)ticks_to_ms(now - next));
+		}
+		watch_calls(now);
+		watch_io(now);
+		next = now + period;
+	}
+	return NULL;
+}
+
+static void
+watch_start(void)
+{
+	static bool started;
+	pthread_attr_t attr;
+	pthread_t thread;
+	int error;
+
+	if (started) {
+		return;
+	}
+	started = true;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	error = pthread_create(&thread, &attr, watch_thread, NULL);
+	pthread_attr_destroy(&attr);
+	say("hakios: audio: the plug-in's watcher %s (calls over %u ms, lock waits over %u ms, IO gaps over %u ms, DMA clock "
+	    "gaps over %u ms)\n", error == 0 ? "runs" : strerror(error), WATCH_CALL_MS, WATCH_LOCK_MS, WATCH_MIX_MS,
+	    WATCH_CLOCK_MS);
 }
 
 static AudioServerPlugInDriverInterface interface = {
