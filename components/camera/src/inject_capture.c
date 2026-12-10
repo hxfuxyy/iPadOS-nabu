@@ -668,15 +668,8 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 			    CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)item) : NULL;
 
 			if (fixed_attrs != NULL && fixed_item != NULL) {
-				float snr = 32;
-				CFNumberRef threshold = CFNumberCreate(NULL, kCFNumberFloat32Type, &snr);
-
 				CFDictionarySetValue(fixed_attrs, CFSTR("Flash"), kCFBooleanTrue);
 				CFDictionarySetValue(fixed_attrs, CFSTR("Torch"), kCFBooleanTrue);
-				if (threshold != NULL) {
-					CFDictionarySetValue(fixed_attrs, CFSTR("AutoFlashNormalizedSNRThreshold"), threshold);
-					CFRelease(threshold);
-				}
 				CFDictionarySetValue(fixed_item, CFSTR("Attributes"), fixed_attrs);
 				CFArrayAppendValue(out, fixed_item);
 				CFRelease(fixed_item);
@@ -697,8 +690,7 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 		static bool logged;
 		if (!logged) {
 			logged = true;
-			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings, auto flash below "
-			    "NormalizedSNR 32\n");
+			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings\n");
 		}
 	}
 	original_add_source_info(self, selector, patched ? (id)out : dicts);
