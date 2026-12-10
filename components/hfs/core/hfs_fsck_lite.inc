@@ -56,6 +56,13 @@ struct fsck_cache {
 };
 
 #define FSCK_FORK_FIXES 32
+#define FSCK_CLONES 32
+
+struct fsck_clone {
+	const struct fsck_fork *tree;
+	uint64_t position;
+	uint32_t id, start, count;
+};
 
 struct fsck_fork_fix {
 	uint64_t position, size;
@@ -65,10 +72,14 @@ struct fsck_fork_fix {
 struct fsck_state {
 	const struct fsck_io *io;
 	uint32_t block_size, total, damaged, files, folders, max_id;
-	uint64_t allocated;
 	bool overlap, unresolved;
 	unsigned unresolved_reports, fork_fix_count;
 	struct fsck_fork_fix fork_fixes[FSCK_FORK_FIXES];
+	unsigned clone_count;
+	struct fsck_clone clones[FSCK_CLONES];
+	const struct fsck_fork *claim_tree;
+	uint64_t claim_position;
+	uint32_t claim_id;
 	struct fsck_catalog_entry **catalog;
 	unsigned catalog_slots;
 	struct fsck_fork forks[FSCK_FILES];
@@ -155,10 +166,10 @@ fsck_budget(const struct fsck_io *io)
 
 /* Claim whole bytes at a time for large extents. A true cross-link cannot
  * be made safe by setting a bit in the allocation file. */
-static void
-fsck_claim(struct fsck_state *fs, uint32_t start, uint32_t count)
+static bool
+fsck_claim_shared(struct fsck_state *fs, uint32_t start, uint32_t count)
 {
-	fs->allocated += count;
+	bool shared = false;
 	while (count) {
 		unsigned take = 8 - start % 8;
 		if (take > count)
@@ -166,11 +177,45 @@ fsck_claim(struct fsck_state *fs, uint32_t start, uint32_t count)
 		uint8_t mask = (0xff >> (start % 8)) & (0xff << (8 - start % 8 - take));
 		uint8_t *byte = &fs->bitmap[start / 8];
 		if (*byte & mask)
-			fs->overlap = true;
+			shared = true;
 		*byte |= mask;
 		start += take;
 		count -= take;
 	}
+	return shared;
+}
+
+static void
+fsck_claim(struct fsck_state *fs, uint32_t start, uint32_t count)
+{
+	if (fsck_claim_shared(fs, start, count))
+		fs->overlap = true;
+}
+
+static void
+fsck_claim_extent(struct fsck_state *fs, unsigned slot, uint32_t start, uint32_t count)
+{
+	if (!fsck_claim_shared(fs, start, count))
+		return;
+	if (!fs->claim_tree || fs->clone_count == FSCK_CLONES) {
+		fs->overlap = true;
+		return;
+	}
+	fs->clones[fs->clone_count++] = (struct fsck_clone){
+		.tree = fs->claim_tree,
+		.position = fs->claim_position + slot * sizeof(HFSPlusExtentDescriptor),
+		.id = fs->claim_id, .start = start, .count = count,
+	};
+	hfs_say("hfs: fsck-lite blocks %u+%u of id %u are shared with another file; they will be copied\n",
+	    start, count, fs->claim_id);
+}
+
+static void
+fsck_claim_context(struct fsck_state *fs, const struct fsck_fork *tree, uint64_t position, uint32_t id)
+{
+	fs->claim_tree = tree;
+	fs->claim_position = position;
+	fs->claim_id = id;
 }
 
 static int
@@ -200,7 +245,7 @@ fsck_extents(struct fsck_state *fs, const HFSPlusExtentDescriptor *extents,
 			    (struct fsck_extent){start, count, system_fork->mapped};
 			system_fork->mapped += count;
 		}
-		fsck_claim(fs, start, count);
+		fsck_claim_extent(fs, i, start, count);
 		*blocks += count;
 	}
 	*full = !ended;
@@ -382,7 +427,7 @@ fsck_find_overflow(struct fsck_state *fs, uint32_t id, uint8_t fork)
 }
 
 static int
-fsck_overflow_record(struct fsck_state *fs, const uint8_t *key, const uint8_t *record)
+fsck_overflow_record(struct fsck_state *fs, const uint8_t *key, const uint8_t *record, uint64_t position)
 {
 	uint32_t id = fsck_u32(key + 4), start = fsck_u32(key + 8), blocks;
 	uint8_t fork = key[2];
@@ -397,7 +442,10 @@ fsck_overflow_record(struct fsck_state *fs, const uint8_t *key, const uint8_t *r
 	if (!system && id != kHFSBadBlockFileID && (id < kHFSFirstUserCatalogNodeID || !start))
 		return EFTYPE;
 
+	if (!system && id != kHFSBadBlockFileID)
+		fsck_claim_context(fs, &fs->forks[FSCK_EXT], position, id);
 	int error = fsck_extents(fs, (const void *)record, system, &blocks, &full);
+	fsck_claim_context(fs, NULL, 0, 0);
 	if (error)
 		return error;
 	if (!blocks || start >= fs->total || blocks > fs->total - start)
@@ -485,7 +533,9 @@ fsck_catalog_fork(struct fsck_state *fs, uint32_t id, uint8_t type,
 {
 	uint32_t blocks;
 	bool full;
+	fsck_claim_context(fs, &fs->forks[FSCK_CAT], position + offsetof(HFSPlusForkData, extents), id);
 	int error = fsck_inline_fork(fs, fork, &blocks, &full);
+	fsck_claim_context(fs, NULL, 0, 0);
 	if (error)
 		return error;
 	uint32_t total = fsck_u32(&fork->totalBlocks);
@@ -551,7 +601,7 @@ fsck_catalog_identity(struct fsck_state *fs, struct fsck_catalog_entry *entry,
  * immediately follow its fork record and agree with its logical block count. */
 static int
 fsck_attr_record(struct fsck_tree *tree, const uint8_t *key, const uint8_t *record,
-    unsigned size)
+    unsigned size, uint64_t position)
 {
 	if (size < 4)
 		return EFTYPE;
@@ -572,7 +622,9 @@ fsck_attr_record(struct fsck_tree *tree, const uint8_t *key, const uint8_t *reco
 		    fsck_u16(tree->attr_key) != fsck_u16(key) ||
 		    memcmp(tree->attr_key + 12, key + 12, fsck_u16(key) - 10))
 			return EFTYPE;
+		fsck_claim_context(fs, &fs->forks[FSCK_ATTR], position + 8, fsck_u32(key + 4));
 		int error = fsck_extents(fs, (const void *)(record + 8), NULL, &blocks, &full);
+		fsck_claim_context(fs, NULL, 0, 0);
 		if (error)
 			return error;
 		if (!blocks || blocks > tree->attr_blocks - tree->attr_end)
@@ -595,7 +647,10 @@ fsck_attr_record(struct fsck_tree *tree, const uint8_t *key, const uint8_t *reco
 		return EFTYPE;
 	const HFSPlusForkData *fork = (const void *)(record + 8);
 	bool full;
+	fsck_claim_context(fs, &fs->forks[FSCK_ATTR], position + 8 + offsetof(HFSPlusForkData, extents),
+	    fsck_u32(key + 4));
 	int error = fsck_inline_fork(fs, fork, &tree->attr_end, &full);
+	fsck_claim_context(fs, NULL, 0, 0);
 	if (!error) {
 		tree->attr_blocks = fsck_u32(&fork->totalBlocks);
 		memcpy(tree->attr_key, key, fsck_u16(key) + 2);
@@ -744,12 +799,14 @@ fsck_walk(struct fsck_tree *tree, uint32_t id, unsigned height, const uint8_t *s
 			}
 		} else if (tree->kind == FSCK_EXTENTS) {
 			error = size == sizeof(HFSPlusExtentRecord)
-			    ? fsck_overflow_record(fs, key, record) : EFTYPE;
+			    ? fsck_overflow_record(fs, key, record,
+			    (uint64_t)id * tree->size + start + key_size) : EFTYPE;
 		} else if (tree->kind == FSCK_CATALOG) {
 			error = fsck_catalog_record(fs, key, record, size,
 			    (uint64_t)id * tree->size + start + key_size);
 		} else {
-			error = fsck_attr_record(tree, key, record, size);
+			error = fsck_attr_record(tree, key, record, size,
+			    (uint64_t)id * tree->size + start + key_size);
 		}
 		if (error == EFTYPE)
 			bad = true;
@@ -1005,9 +1062,9 @@ fsck_catalog_connected(struct fsck_state *fs)
 }
 
 static int
-fsck_catalog_write(struct fsck_state *fs, uint64_t position, const uint8_t *value, unsigned length)
+fsck_tree_write(struct fsck_state *fs, const struct fsck_fork *fork, uint64_t position,
+    const uint8_t *value, unsigned length)
 {
-	struct fsck_fork *fork = &fs->forks[FSCK_CAT];
 	for (unsigned done = 0; done < length;) {
 		uint64_t remaining;
 		uint64_t phys = fsck_map(fs, fork, position + done, &remaining);
@@ -1030,6 +1087,74 @@ fsck_catalog_write(struct fsck_state *fs, uint64_t position, const uint8_t *valu
 		done += take;
 	}
 	return 0;
+}
+
+static int
+fsck_catalog_write(struct fsck_state *fs, uint64_t position, const uint8_t *value, unsigned length)
+{
+	return fsck_tree_write(fs, &fs->forks[FSCK_CAT], position, value, length);
+}
+
+static uint32_t
+fsck_free_run(const struct fsck_state *fs, uint32_t count)
+{
+	uint32_t run = 0;
+	for (uint32_t bit = 1; bit < fs->total - 1; bit++) {
+		if (!(bit % 8) && fs->bitmap[bit / 8] == 0xff && bit + 8 <= fs->total - 1) {
+			run = 0;
+			bit += 7;
+			continue;
+		}
+		if (fsck_bit(fs->bitmap, bit)) {
+			run = 0;
+			continue;
+		}
+		if (++run == count)
+			return bit + 1 - count;
+	}
+	return 0;
+}
+
+static int
+fsck_repair_clones(struct fsck_state *fs)
+{
+	uint8_t *buffer = fs->leaf_cache->data;
+	unsigned per_io = FSCK_IO_SIZE / fs->block_size;
+	for (unsigned i = 0; i < fs->clone_count; i++) {
+		const struct fsck_clone *clone = &fs->clones[i];
+		uint32_t to = fsck_free_run(fs, clone->count);
+		if (!to) {
+			hfs_say("hfs: fsck-lite no free run of %u blocks for the copy of id %u\n", clone->count, clone->id);
+			return ENOSPC;
+		}
+		fsck_claim_shared(fs, to, clone->count);
+		for (uint32_t done = 0; done < clone->count;) {
+			uint32_t take = clone->count - done < per_io ? clone->count - done : per_io;
+			int error = fsck_budget(fs->io);
+			if (!error)
+				error = fs->io->read(fs->io->arg, (uint64_t)(clone->start + done) * fs->block_size,
+				    buffer, take * fs->block_size);
+			if (!error)
+				error = fs->io->write(fs->io->arg, (uint64_t)(to + done) * fs->block_size,
+				    buffer, take * fs->block_size);
+			if (error)
+				return error;
+			done += take;
+		}
+		int error = fs->io->flush(fs->io->arg);
+		if (error)
+			return error;
+		uint8_t value[4];
+		fsck_put32(value, to);
+		error = fsck_tree_write(fs, clone->tree, clone->position + offsetof(HFSPlusExtentDescriptor, startBlock),
+		    value, sizeof(value));
+		if (error)
+			return error;
+		hfs_say("hfs: fsck-lite id %u: blocks %u+%u copied to %u, the file no longer shares them\n",
+		    clone->id, clone->start, clone->count, to);
+	}
+	fs->leaf_cache->size = 0;
+	return fs->clone_count ? fs->io->flush(fs->io->arg) : 0;
 }
 
 static int
@@ -1121,7 +1246,10 @@ fsck_bitmap_repair(struct fsck_state *fs, HFSPlusVolumeHeader *vh)
 	if (error)
 		return error;
 
-	uint32_t free = fs->total - fs->allocated;
+	uint64_t used = 0;
+	for (unsigned i = 0; i < bytes; i++)
+		used += __builtin_popcount(fs->bitmap[i]);
+	uint32_t free = fs->total - (uint32_t)used;
 	fsck_put32(&vh->freeBlocks, free);
 	fsck_put32(&vh->fileCount, fs->files);
 	fsck_put32(&vh->folderCount, fs->folders);
@@ -1256,6 +1384,8 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		goto out;
 	}
 	error = fsck_budget(io);
+	if (!error)
+		error = fsck_repair_clones(fs);
 	if (!error)
 		error = fsck_repair_forks(fs);
 	if (!error)

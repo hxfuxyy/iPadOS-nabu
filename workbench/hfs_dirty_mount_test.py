@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import re
 import struct
 import subprocess
 import tempfile
@@ -332,9 +333,22 @@ def cases(temp, binary):
         if record[key_bytes:key_bytes + 2] == hfs.pack("H", 2):
             records[i] = record[:key_bytes + 104] + hfs.pack("I", data_start) + record[key_bytes + 108:]
     write(cross, cat_at + 2 * B, hfs.node(-1, 1, records, 2 * B))
-    before = digest(cross)
-    log, stats = mount(binary, cross, 79, wipe=True)
-    assert "cross-linked" in log and stats["writes"] == 0 and digest(cross) == before
+    shared = read(cross, data_start * B, B)
+    log, stats = mount(binary, cross, wipe=True)
+    assert "cross-linked" not in log and "reformat" not in log and "shared with another file" in log
+    copy = int(re.search(r"copied to (\d+)", log).group(1))
+    assert copy != data_start and read(cross, copy * B, B) == shared
+    assert read(cross, data_start * B, B) == shared
+    bitmap = read(cross, fork_at(cross, 0), SIZE // B // 8)
+    assert bitmap[copy // 8] & (0x80 >> (copy % 8)) and bitmap[data_start // 8] & (0x80 >> (data_start % 8))
+    starts = []
+    for record in records_at(cross, cat_at + 2 * B, 2 * B):
+        key_bytes = 2 + struct.unpack_from(">H", record)[0]
+        if record[key_bytes:key_bytes + 2] == hfs.pack("H", 2):
+            starts.append(struct.unpack_from(">I", record, key_bytes + 104)[0])
+    assert copy in starts
+    log, stats = mount(binary, cross)
+    assert "shared with another file" not in log and "cross-linked" not in log
 
     for index in (1, 2, 3):
         torn = temp / f"torn-{index}.hfs"
