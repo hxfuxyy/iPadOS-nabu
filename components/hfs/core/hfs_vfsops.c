@@ -1538,9 +1538,9 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 	bool dirty = !(mount_attr & kHFSVolumeUnmountedMask);
 	bool wipe = !ronly && dirty &&
 	    PE_parse_boot_argn("hfs_wipe_damaged", &wipe_arg, sizeof(wipe_arg)) && wipe_arg == 1;
-	if ((mount_attr & kHFSVolumeInconsistentMask) && !wipe) {
+	if ((mount_attr & kHFSVolumeInconsistentMask) && !wipe && ronly) {
 		int repair = 0;
-		if (!ronly || !PE_parse_boot_argn("hfs_repair", &repair, sizeof(repair)) || repair != 1) {
+		if (!PE_parse_boot_argn("hfs_repair", &repair, sizeof(repair)) || repair != 1) {
 			hfs_say("hfs: refusing inconsistent volume (hfs_repair=1 allows read-only diagnostics)\n");
 			retval = EINVAL;
 			goto error_exit;
@@ -1814,7 +1814,8 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 
 		/* Run before opening metadata vnodes or starting the allocator.
 		 * A failed scan leaves init free to mount ramfs over /private/var. */
-		if (!ronly && !(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask)) {
+		if (!ronly && (!(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask) ||
+		    (SWAP_BE32(vhp->attributes) & kHFSVolumeInconsistentMask))) {
 			if (embeddedOffset) {
 				retval = EROFS;
 				goto error_exit;

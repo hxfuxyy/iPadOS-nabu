@@ -1145,7 +1145,7 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 	if (io->stale_attr_count)
 		*io->stale_attr_count = 0;
 	uint32_t attrs = fsck_u32(&vh->attributes);
-	if (attrs & kHFSVolumeUnmountedMask)
+	if ((attrs & kHFSVolumeUnmountedMask) && !(attrs & kHFSVolumeInconsistentMask))
 		return 0;
 	if (attrs & (kHFSVolumeHardwareLockMask | kHFSVolumeSoftwareLockMask))
 		return EROFS;
@@ -1251,9 +1251,7 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		error = EFTYPE;
 		goto out;
 	}
-	/* An old runtime inconsistency mark still requires a known reason
-	 * for any write. Explicit wipe may only act on damaged tree nodes. */
-	if (attrs & kHFSVolumeInconsistentMask) {
+	if ((attrs & kHFSVolumeInconsistentMask) && fs->damaged) {
 		error = EROFS;
 		goto out;
 	}
@@ -1264,6 +1262,10 @@ hfs_fsck_lite(const struct fsck_io *io, HFSPlusVolumeHeader *vh, uint64_t disksi
 		error = fsck_repair_valences(fs);
 	if (!error)
 		error = fsck_bitmap_repair(fs, vh);
+	if (!error && (attrs & kHFSVolumeInconsistentMask)) {
+		fsck_put32(&vh->attributes, fsck_u32(&vh->attributes) & ~(uint32_t)kHFSVolumeInconsistentMask);
+		hfs_say("hfs: fsck-lite found the trees and forks sound; inconsistency mark cleared\n");
+	}
 out:
 	*damaged = fs->damaged;
 	if (fs->catalog) {

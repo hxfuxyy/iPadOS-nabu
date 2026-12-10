@@ -361,10 +361,14 @@ def cases(temp, binary):
     shutil.copyfile(base, flagged)
     write(flagged, VH + 4, hfs.pack("I", 0x4000))
     bitmap_bit(flagged, data_start, False)
-    before = digest(flagged)
-    log, stats = mount(binary, flagged, 30, wipe=True)
-    assert "reformat" not in log and stats["writes"] == 0 and digest(flagged) == before
+    log, stats = mount(binary, flagged, wipe=True)
+    assert "reformat" not in log and "inconsistency mark cleared" in log and "1 marked allocated" in log
+    assert not u32(flagged, VH + 4) & 0x4000
+    write(flagged, VH + 4, hfs.pack("I", 0x4000))
     write(flagged, fork_at(flagged, 2) + 2 * B, bytes(2 * B))
+    before = digest(flagged)
+    log, stats = mount(binary, flagged, 30)
+    assert "inconsistency mark cleared" not in log and stats["writes"] == 0 and digest(flagged) == before
     log, _ = mount(binary, flagged, wipe=True)
     assert "reformatted empty HFSX volume" in log
 
