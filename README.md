@@ -162,6 +162,13 @@ iPadOS 18.6.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel
 | Push notifications (APNs) | ❌ | Needs SEP / FairPlay |
 | Siri / Dictation / Screen Time | ❌ | |
 
+### ⚠️ Known issues
+- **Camera photos are not saved** — preview and video work; the still is captured but Camera.app drops it (`-11800` / `-16808`)
+- **TrollStore file picker** — tapping an `.ipa` does nothing
+- **Weather / Location Services** — `locationd` crashes until the next system image (`system18-ipad.apfs`) is installed
+- **Fastboot over USB** stops answering after the cable is re-plugged while iPadOS runs; reboot to recover
+- **LED flash for photos** — waits for the photo-saving fix
+
 <sub>Hardware the tablet doesn't have (Face ID, Touch ID, GPS, cellular, wireless charging, DisplayPort, 4K / Slow-Mo) is not listed.</sub>
 
 ---
