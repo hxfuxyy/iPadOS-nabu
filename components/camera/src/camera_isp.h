@@ -73,9 +73,9 @@ struct isp {
 	float           chroma_smooth;
 	uint32_t        asked_lines, asked_gain, asked_frame_lines;     /* what AE asked for last */
 	bool            asked;
-	bool            ae_fast;        /* under the photo flash: bigger AE steps */
 	uint32_t        max_frame_lines;        /* the longest frame AE may ask for (0: twice the shortest) */
 	struct isp_tuning *tuning;              /* isp_load_tuning()'s, or none */
+	bool            ae_fast;        /* under the photo flash: bigger AE steps */
 };
 
 void isp_init(struct isp *isp);

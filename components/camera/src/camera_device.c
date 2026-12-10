@@ -559,7 +559,6 @@ sensor_of(const struct camera *camera, const struct hakios_camera_frame *head)
 }
 
 struct stream {
-	CMBaseObjectRef object;
 	CFArrayRef      formats;
 	CFDictionaryRef supported;
 	CFDictionaryRef colour_info;    /* from VideoOutputsColorInfo */
@@ -590,6 +589,7 @@ struct stream {
 	int             still_flash_mode;
 	bool            still_preflash_af;
 	uint64_t        frames, stills_given;
+	CMBaseObjectRef object;
 };
 
 static struct stream *
