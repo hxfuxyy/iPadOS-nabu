@@ -2,6 +2,7 @@
 #include <CoreMedia/CoreMedia.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
@@ -15,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
 
 static int torch = -1;                  /* /dev/hakios-torch */
 static Class device_class, stream_class;
@@ -1197,6 +1200,43 @@ log_footprint(void *context __unused)
 	}
 }
 
+static void
+log_storage(void)
+{
+	static const char *const dirs[] = { "/var/mobile/Media", "/var/mobile/Media/DCIM", "/var/mobile/Media/PhotoData",
+	    "/var/mobile/tmp", "/private/var/tmp", NULL };
+	char tmp[1024];
+	struct statfs fs;
+
+	for (int i = 0; i <= 5; i++) {
+		const char *path = dirs[i];
+		struct stat st;
+
+		if (path == NULL) {
+			size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp));
+
+			if (n == 0 || n > sizeof(tmp)) {
+				say("hakios: cameracaptured: storage: no temporary directory\n");
+				continue;
+			}
+			path = tmp;
+		}
+		if (stat(path, &st) != 0) {
+			say("hakios: cameracaptured: storage: %s missing (errno %d)\n", path, errno);
+		} else {
+			say("hakios: cameracaptured: storage: %s uid %u gid %u mode %o%s\n", path, st.st_uid, st.st_gid,
+			    st.st_mode & 07777, access(path, W_OK) == 0 ? " writable" : " not writable");
+		}
+	}
+	if (statfs("/private/var", &fs) == 0) {
+		say("hakios: cameracaptured: storage: /private/var %s on %s, %llu of %llu MB free, flags 0x%x\n", fs.f_fstypename,
+		    fs.f_mntfromname, (unsigned long long)fs.f_bavail * fs.f_bsize >> 20,
+		    (unsigned long long)fs.f_blocks * fs.f_bsize >> 20, fs.f_flags);
+	} else {
+		say("hakios: cameracaptured: storage: statfs /private/var failed (errno %d)\n", errno);
+	}
+}
+
 __attribute__((constructor)) static void
 capture_init(void)
 {
@@ -1210,6 +1250,7 @@ capture_init(void)
 		dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
 		    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
 
+		log_storage();
 		if (timer != NULL) {
 			dispatch_source_set_event_handler_f(timer, log_footprint);
 			dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
