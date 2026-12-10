@@ -31,6 +31,7 @@ ADAPTER = r"""
 
 typedef char uuid_string_t[37];
 #include "hfs_format.h"
+#undef EFTYPE
 #define EFTYPE 79
 #define MAXPATHLEN 1024
 #define hfs_malloc_data(size) malloc(size)
