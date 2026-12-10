@@ -519,7 +519,7 @@ tap_say(void *dso, os_log_t log, os_log_type_t type, const char *format, const u
 		put(&l, "...", 3);
 	}
 	put(&l, "\n", 1);
-	write(2, l.text, l.used);
+	say_put(l.text, l.used);
 	oslog_busy = 0;
 }
 
