@@ -1,0 +1,186 @@
+/* Root-only sysctl that lets the MTP daemon move the loader's MTP bulk streams. */
+#include <kern/kalloc.h>
+#include <libkern/libkern.h>
+#include <pexpert/device_tree.h>
+#include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
+#include <sys/systm.h>
+#include <sys/errno.h>
+#include <sys/kauth.h>
+#include <sys/board/mtp.h>
+#include <mach/vm_param.h>
+#include <vm/memory_types.h>
+#include "kernel.h"
+
+static struct hk_mtp_shared *mtp;
+static unsigned mtp_lock;
+SYSCTL_DECL(_kern_hakios);
+
+static void
+mtp_barrier(void)
+{
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+
+static int
+mtp_map(void)
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int size;
+	uint64_t pa;
+
+	if (mtp) return 0;
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "mtp-shared-pa", &value, &size) != kSuccess || size != sizeof(pa))
+		return ENXIO;
+	memcpy(&pa, value, sizeof(pa));
+	if (!pa || pa % HK_MTP_PAGE || pa > UINT64_MAX - HK_MTP_MAP_SIZE) return ENXIO;
+	struct hk_mtp_shared *s = (void *)ml_io_map_unmappable((vm_offset_t)pa, HK_MTP_MAP_SIZE, VM_WIMG_WCOMB);
+	if (!s) return ENOMEM;
+	if (s->magic != HK_MTP_MAGIC || s->version != HK_MTP_VERSION) {
+		ml_io_unmap((vm_offset_t)s, HK_MTP_MAP_SIZE);
+		return ENXIO;
+	}
+	mtp = s;
+	return 0;
+}
+
+static void
+mtp_copy_in(volatile uint8_t *dst, const uint8_t *src, uint32_t length)
+{
+	uint32_t i = 0;
+	while (i < length && (((uintptr_t)(dst + i) | (uintptr_t)(src + i)) & 7u) != 0) {
+		dst[i] = src[i];
+		i++;
+	}
+	for (; i + 8 <= length; i += 8)
+		*(volatile uint64_t *)(dst + i) = *(const uint64_t *)(src + i);
+	for (; i < length; i++)
+		dst[i] = src[i];
+}
+
+static void
+mtp_copy_out(uint8_t *dst, const volatile uint8_t *src, uint32_t length)
+{
+	uint32_t i = 0;
+	while (i < length && (((uintptr_t)(dst + i) | (uintptr_t)(src + i)) & 7u) != 0) {
+		dst[i] = src[i];
+		i++;
+	}
+	for (; i + 8 <= length; i += 8)
+		*(uint64_t *)(dst + i) = *(const volatile uint64_t *)(src + i);
+	for (; i < length; i++)
+		dst[i] = src[i];
+}
+
+static void
+mtp_fill_status(struct hk_mtp_status *status)
+{
+	status->link = mtp->link.value;
+	status->served = mtp->daemon.value;
+	status->out_avail = mtp->out_head.value - mtp->out_tail.value;
+	status->in_free = HK_MTP_IN_SLOTS - (mtp->in_head.value - mtp->in_tail.value);
+}
+
+static int
+mtp_read(struct sysctl_req *req, struct hk_mtp_status *status, uint32_t want)
+{
+	uint8_t *buffer = NULL;
+	uint32_t n = 0;
+	if (req->oldlen < sizeof(*status)) return EINVAL;
+	if (hk_mtp_live(status->link, status->served)) {
+		n = status->out_avail;
+		if (n > HK_MTP_OUT_RING) return EIO;
+		if (n > want) n = want;
+		if (n > req->oldlen - sizeof(*status)) n = (uint32_t)(req->oldlen - sizeof(*status));
+		if (n > HK_MTP_XFER) n = HK_MTP_XFER;
+	}
+	if (n) {
+		buffer = kalloc_data(n, Z_WAITOK);
+		if (!buffer) return ENOMEM;
+		uint32_t tail = mtp->out_tail.value;
+		uint32_t at = tail % HK_MTP_OUT_RING, first = HK_MTP_OUT_RING - at;
+		if (first > n) first = n;
+		mtp_copy_out(buffer, mtp->out_ring + at, first);
+		if (first < n) mtp_copy_out(buffer + first, mtp->out_ring, n - first);
+		mtp_barrier();
+		mtp->out_tail.value = tail + n;
+		mtp_barrier();
+		status->out_avail -= n;
+	}
+	status->length = n;
+	int error = SYSCTL_OUT(req, status, sizeof(*status));
+	if (!error && n) error = SYSCTL_OUT(req, buffer, n);
+	if (buffer) kfree_data(buffer, n);
+	return error;
+}
+
+static int
+mtp_write(struct sysctl_req *req, struct hk_mtp_status *status, const struct hk_mtp_packet *p)
+{
+	if (!hk_mtp_live(status->link, status->served) || p->link != status->link) return ESTALE;
+	if (p->length > HK_MTP_XFER || req->newlen != sizeof(*p) + p->length) return EINVAL;
+	if (!status->in_free) return EAGAIN;
+	uint32_t head = mtp->in_head.value;
+	uint32_t slot = head % HK_MTP_IN_SLOTS;
+	if (p->length) {
+		uint8_t *buffer = kalloc_data(p->length, Z_WAITOK);
+		if (!buffer) return ENOMEM;
+		int error = SYSCTL_IN(req, buffer, p->length);
+		if (!error) mtp_copy_in(mtp->in_data[slot], buffer, p->length);
+		kfree_data(buffer, p->length);
+		if (error) return error;
+	}
+	mtp->in_heads[slot].length = p->length;
+	mtp->in_heads[slot].flags = p->flags & HK_MTP_END;
+	mtp->in_heads[slot].link = p->link;
+	mtp_barrier();
+	mtp->in_head.value = head + 1;
+	mtp_barrier();
+	status->in_free--;
+	status->length = p->length;
+	return req->oldptr ? SYSCTL_OUT(req, status, sizeof(*status)) : 0;
+}
+
+static int
+mtp_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	struct hk_mtp_packet p;
+	struct hk_mtp_status status = { 0 };
+	int error;
+
+	if (suser(kauth_cred_get(), NULL)) return EPERM;
+	if (!req->newptr || req->newlen < sizeof(p)) return EINVAL;
+	if (__sync_lock_test_and_set(&mtp_lock, 1)) return EBUSY;
+	if ((error = mtp_map())) goto out;
+	if ((error = SYSCTL_IN(req, &p, sizeof(p)))) goto out;
+	mtp_barrier();
+	mtp_fill_status(&status);
+	switch (p.op) {
+	case HK_MTP_ATTACH:
+		if (req->newlen != sizeof(p)) { error = EINVAL; break; }
+		mtp->daemon.value = 0;
+		mtp_barrier();
+		mtp->out_tail.value = mtp->out_head.value;
+		mtp_barrier();
+		mtp->daemon.value = status.link;
+		mtp_barrier();
+		mtp_fill_status(&status);
+		error = req->oldptr ? SYSCTL_OUT(req, &status, sizeof(status)) : 0;
+		break;
+	case HK_MTP_READ:
+		error = req->newlen != sizeof(p) ? EINVAL : mtp_read(req, &status, p.length);
+		break;
+	case HK_MTP_WRITE:
+		error = mtp_write(req, &status, &p);
+		break;
+	default:
+		error = EINVAL;
+	}
+out:
+	__sync_lock_release(&mtp_lock);
+	return error;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, mtp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, mtp_sysctl, "S,hk_mtp_status", "root: the loader's MTP bulk streams");

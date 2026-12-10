@@ -246,6 +246,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	} else if (want_usbnet) {
 		print("usbnet: requires resident USB and bootcpu on another core\n");
 	}
+	mtp_shared = NULL;
+	if (USB != NULL && kernel_mpidr != this_mpidr && kernel_live != NULL) {
+		mtp_prepare();
+	}
+	if (mtp_shared != NULL) {
+		print("mtp: shared streams at %x\n", (uint64_t)(uintptr_t)mtp_shared);
+	}
 
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
 		if (*q == 0x545352444C554E58ULL ) {
@@ -443,6 +450,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
+	if (mtp_shared != NULL) dt_prop_u64(&w, "mtp-shared-pa", (uint64_t)(uintptr_t)mtp_shared);
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);

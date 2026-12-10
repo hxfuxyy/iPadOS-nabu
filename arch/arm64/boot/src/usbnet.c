@@ -187,10 +187,11 @@ usbnet_poll_session(void)
 	usb_device_event_data data;
 	USB->handle_event(&msg, &size, &data);
 	if (msg == UsbDeviceEventDeviceStateChange) {
-		usb_connected = data.device_state == UsbDeviceStateConnected;
+		usb_state_changed(&data);
 		net_phase = NET_IDLE;
 		return;
 	}
+	if (mtp_event(msg, &data)) return;
 	uint8_t endpoint = net_phase == NET_OUT ? USB_EP_OUT : USB_EP_IN;
 	if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint &&
 	    data.transfer.status != UsbDeviceTransferStatusActive) {

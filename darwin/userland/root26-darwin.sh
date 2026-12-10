@@ -44,11 +44,15 @@ $DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc 
 $DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
 "$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
 "$LDID" -Cadhoc -S "$OBJ/hakios-pull"
+$DYN -Wall -Wextra -o "$OBJ/hakios-mtp" "$RN/userland/hakios-mtp.c"
+"$PACSTRIP" macho "$OBJ/hakios-mtp" "$OBJ/hakios-mtp.strip" > /dev/null && mv "$OBJ/hakios-mtp.strip" "$OBJ/hakios-mtp"
+"$LDID" -Cadhoc -S "$OBJ/hakios-mtp"
 
 rm -rf "$T"
 mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
 cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
+cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
 cp "$OBJ/child" "$T/bin/child"
 cp "$OBJ/var_store" "$T/bin/var_store"
 cp "$OBJ/net_test" "$T/bin/net_test"
@@ -232,6 +236,18 @@ cat > "$J/com.hakios.pull.plist" <<'EOF'
 <key>ProgramArguments</key><array><string>/hakios/bin/hakios-pull</string><string>--daemon</string></array>
 <key>UserName</key><string>root</string>
 <key>RunAtLoad</key><true/>
+</dict></plist>
+EOF
+cat > "$J/com.hakios.mtp.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.mtp</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-mtp</string><string>--daemon</string></array>
+<key>UserName</key><string>root</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>5</integer>
 </dict></plist>
 EOF
 cat > "$J/com.hakios.usbnet.plist" <<'EOF'

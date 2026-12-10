@@ -59,6 +59,7 @@
 #include "src/pac.c"
 #include "src/pull.c"             /* pull=1: resident USB export mailbox and buffer */
 #include "src/usb.c"
+#include "src/mtp.c"              /* the MTP interface's bulk streams, served by XNU's MTP daemon */
 #include "src/usbnet.c"           /* usbnet=1: resident Ethernet rings and USB commands */
 #include "src/run.c"
 
