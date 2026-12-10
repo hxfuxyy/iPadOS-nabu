@@ -188,7 +188,8 @@ usbnet_poll_session(void)
 	USB->handle_event(&msg, &size, &data);
 	if (msg == UsbDeviceEventDeviceStateChange) {
 		usb_connected = data.device_state == UsbDeviceStateConnected;
-		net_phase = NET_IDLE;
+		usb_rx_queued = 0;
+		usbnet_cancel();
 		return;
 	}
 	uint8_t endpoint = net_phase == NET_OUT ? USB_EP_OUT : USB_EP_IN;
