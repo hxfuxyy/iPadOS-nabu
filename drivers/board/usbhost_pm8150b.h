@@ -54,6 +54,7 @@
 #define SMB5_FLOAT_MA           1000u
 #define SMB5_FAST_FCC_MAX_MA    3000u
 #define SMB5_SOFT_LIMIT_MA      1000u
+#define SMB5_UNTYPED_MA         1500u
 #define SMB5_SAFE_ICL_MA        500u
 #define SMB5_SAFE_FCC_MA        500u
 #define SMB5_TEMP_UNKNOWN       (-273)
@@ -165,6 +166,11 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
 	unsigned base_fcc = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_FCC_MAX_MA :
 	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
+
+	if (!apsd_done) {
+		base_icl = base_icl < SMB5_UNTYPED_MA ? base_icl : SMB5_UNTYPED_MA;
+		base_fcc = base_fcc < SMB5_UNTYPED_MA ? base_fcc : SMB5_UNTYPED_MA;
+	}
 
 	if ((temp_status & SMB5_TEMP_SOFT_MASK) != 0) {
 		plan.icl_ma = base_icl < SMB5_SOFT_LIMIT_MA ? base_icl : SMB5_SOFT_LIMIT_MA;

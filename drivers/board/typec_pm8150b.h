@@ -84,6 +84,7 @@ typec_sink_vbus(enum typec_attachment attachment, uint8_t misc, uint8_t sink)
 		return false;
 	}
 	return attachment == TYPEC_PARTNER_SOURCE ||
+	    (attachment == TYPEC_FAULT && !(misc & TYPEC_WATER)) ||
 	    (attachment == TYPEC_DETACHED && (sink & TYPEC_SNK_DAM_MASK) != 0);
 }
 
