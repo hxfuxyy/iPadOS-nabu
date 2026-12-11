@@ -68,6 +68,7 @@
 #include "src/pull_command.c"
 #include "src/commands.c"
 #include "src/smb5.c"             /* the charger's currents while the system is off */
+#include "src/panel_light.c"      /* the LCD's light while the system is off */
 #include "src/offmode.c"          /* the charger switched the tablet on: charge with the system off */
 #include "src/bootmenu.c"          /* the menu when HakiOS starts */
 #include "src/start.c"

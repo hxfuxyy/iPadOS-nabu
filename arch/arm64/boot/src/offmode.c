@@ -13,7 +13,7 @@ typedef struct efi_simple_input {
 #define OFFMODE_SCAN_UP     0x01
 #define OFFMODE_LOW_PERCENT 15
 #define OFFMODE_CAPACITY_MAH 8720u
-#define OFFMODE_AWAKE_S     15
+#define OFFMODE_AWAKE_S     5
 #define OFFMODE_UNPLUGGED_S 3
 #define EFI_RESET_SHUTDOWN  2
 
@@ -300,6 +300,7 @@ offmode_charge(int with_usb)
 		efi_input_key key;
 		if (keys != NULL && !EFI_ERROR(keys->read_key_stroke(keys, &key))) {
 			print("offmode: key scan %x char %x\n", (uint64_t)key.scan_code, (uint64_t)key.unicode);
+			panel_light(1);
 			if (key.scan_code == OFFMODE_SCAN_UP) {
 				print("offmode: starting the system\n");
 				memset((void *)(uintptr_t)SCREEN.base, 0, (size_t)SCREEN.stride * SCREEN.height);
@@ -344,6 +345,7 @@ offmode_charge(int with_usb)
 			}
 			if (CHARGER_EX != NULL && !EFI_ERROR(CHARGER_EX->get_charger_presence(&present)) && !present) {
 				if (++unplugged >= OFFMODE_UNPLUGGED_S) {
+					panel_light(1);
 					print("offmode: charger removed, powering off\n");
 					flush_log();
 					ST->rt->reset_system(EFI_RESET_SHUTDOWN, 0, 0, NULL);
@@ -375,7 +377,7 @@ offmode_charge(int with_usb)
 		}
 		if (awake && now - woke >= OFFMODE_AWAKE_S * freq) {
 			awake = 0;
-			memset((void *)(uintptr_t)SCREEN.base, 0, (size_t)SCREEN.stride * SCREEN.height);
+			panel_light(0);
 		}
 		BS->stall(50000);
 	}
