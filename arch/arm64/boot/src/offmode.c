@@ -1,4 +1,23 @@
 /* Part of the loader (included by loader.c, not compiled alone): off-mode charging, when the charger, not the power key, switched the tablet on. */
+#include "../../../../drivers/board/battery_core.h"
+
+static int offmode_shown_tenths = -1;
+
+static int
+offmode_percent(void)
+{
+	const int flags = (int)charger_shared.flags;
+	if (!(flags & LOADER_BATTERY_VALID)) {
+		return offmode_shown_tenths < 0 ? charger_shared.soc_percent : (offmode_shown_tenths + 5) / 10;
+	}
+	const int mv = (flags & LOADER_BATTERY_VOLTAGE_VALID) ? charger_shared.voltage_mv : -1;
+	const int gaining = (flags & LOADER_BATTERY_CHARGER_PRESENT) && charger_shared.current_ma < BAT_GAINING_MA;
+	offmode_shown_tenths = bat_shown_tenths(offmode_shown_tenths,
+	    bat_estimate_tenths(charger_shared.soc_percent, (flags & LOADER_BATTERY_SOC_ESTIMATED) != 0, mv, charger_shared.current_ma),
+	    gaining);
+	return (offmode_shown_tenths + 5) / 10;
+}
+
 typedef struct {
 	uint16_t scan_code;
 	char16 unicode;
@@ -216,7 +235,7 @@ offmode_info(void)
 	offmode_rect(0, y, SCREEN.width, 7 * s, 0);
 	offmode_text(line, SCREEN.width / 2 - w / 2, y, s, 0x00808080);
 
-	int soc = charger_shared.soc_percent < 0 ? 0 : charger_shared.soc_percent > 100 ? 100 : charger_shared.soc_percent;
+	int soc = offmode_shown_tenths < 0 ? 0 : offmode_shown_tenths > 1000 ? 100 : offmode_shown_tenths / 10;
 	o = line;
 	o = offmode_put_num(o, OFFMODE_CAPACITY_MAH * (uint32_t)soc / 100);
 	*o++ = '/';
@@ -358,10 +377,11 @@ offmode_charge(int with_usb)
 				unplugged = 0;
 			}
 			int charging = (charger_shared.flags & LOADER_BATTERY_CHARGING) != 0;
-			if (awake && (charger_shared.soc_percent != last_percent || charging != last_charging)) {
-				offmode_draw(charger_shared.soc_percent, charging);
+			int percent = offmode_percent();
+			if (awake && (percent != last_percent || charging != last_charging)) {
+				offmode_draw(percent, charging);
 				speed_at = 0;
-				last_percent = charger_shared.soc_percent;
+				last_percent = percent;
 				last_charging = charging;
 			}
 			if (awake) offmode_info();
