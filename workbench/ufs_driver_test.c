@@ -366,7 +366,6 @@ read_only_by_default(void)
 
 	loader("");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EROFS && done == 0, "darwin, where a write would go: refused");
 	CHECK(fake_dev_pwrite("rufs_boot", data, 512, 0, &done) == EROFS, "boot: refused");
 	CHECK(fake_dev_open("rufs_darwin", FREAD | FWRITE) == EROFS && fake_disk_open("ufs_darwin", FREAD | FWRITE) == EROFS, "not opened for writing");
@@ -388,7 +387,6 @@ writes_only_past_the_build(void)
 	for (unsigned i = 0; i < sizeof(data); i++) {
 		data[i] = (uint8_t)(i * 13 + 5);
 	}
-	CHECK(try_as_root("var_busy", 1) == 0, "the writer says it is the one");
 	CHECK(fake_dev_open("rufs_darwin", FREAD | FWRITE) == 0, "darwin's character device opens for writing");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, sizeof(data), AT(WRITE_FIRST), &done) == 0 && done == sizeof(data), "three blocks from the first one allowed");
 	CHECK(writes_asked == 1 && asked[0].op == BLOCK_OP_WRITE && asked[0].part == DARWIN && asked[0].lba == WRITE_FIRST && asked[0].count == 3,
@@ -430,7 +428,6 @@ long_write(void)
 	for (unsigned i = 0; i < sizeof(data); i++) {
 		data[i] = (uint8_t)(i ^ (i >> 11));
 	}
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, sizeof(data), AT(WRITE_FIRST + 1000), &done) == 0 && done == sizeof(data), "34 blocks: %zu bytes went", done);
 	CHECK(writes_asked == 3 && asked[0].count == 16 && asked[1].lba == WRITE_FIRST + 1016 && asked[1].count == 16 && asked[2].lba == WRITE_FIRST + 1032 &&
 	    asked[2].count == 2, "in three requests, none longer than the buffer: %u", writes_asked);
@@ -442,32 +439,6 @@ long_write(void)
 }
 
 /* one writer at a time, and it says so first; a claim left by a process that is gone can be taken */
-static void
-writer_claims_first(void)
-{
-	static uint8_t data[4096];
-	size_t done = 0;
-
-	loader("ufs_write=1");
-	hakios_ufs_init();
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 0, "without the claim: refused");
-	CHECK(try_as_root("var_busy", 7) == EINVAL, "the claim is 1 or 0");
-	fake_pid = 200;
-	fake_other_pid = 200;
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 200, "another process takes it: held by %u", get("var_busy"));
-	fake_pid = 100;
-	CHECK(try_as_root("var_busy", 1) == EBUSY, "then it is not to be had");
-	CHECK(try_as_root("var_busy", 0) == EPERM, "nor given back by one that does not hold it");
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 0, "and a write without it is refused");
-	fake_other_pid = 0;
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 100, "left by a process that is gone, it is taken");
-	CHECK(logged("var_store: the claim on the store was left by process 200, which is gone"), "and that is said: %s", log_text);
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == 0 && writes_asked == 1, "and its holder writes");
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 100, "taken again by its holder: still its own");
-	CHECK(try_as_root("var_busy", 0) == 0 && get("var_busy") == 0, "given back");
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 1, "after which a write is refused again");
-}
-
 /*
  * ufs_write=1 is not enough: the loader has to offer the same partition from the same block, and that partition has to be the
  * port's own in everything the table says of it. Otherwise nothing takes a write.
@@ -508,7 +479,6 @@ partition_must_be_the_ports(void)
 	hakios_ufs_init();
 	CHECK(logged(cases[i]), "case %u: said why: %s", i, log_text);
 	CHECK(!logged("takes writes, whole blocks"), "case %u: and not that anything takes writes: %s", i, log_text);
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite(i == 7 ? "rufs_darwin2" : "rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EROFS && done == 0, "case %u: a write is refused", i);
 	CHECK(fake_dev_pwrite("rufs_super", data, 4096, 0, &done) == EROFS, "case %u: on the partition the loader named too", i);
 	CHECK(asked_n == 0, "case %u: the loader was asked nothing: %u", i, asked_n);
@@ -524,7 +494,6 @@ loader_fails(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	answer_status = (int64_t)0x8000000000000007ull;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == EIO && done == 0, "a read the loader fails: an error, no bytes");
 	CHECK(logged("ufs: super: blocks 0..0: the loader's read failed (status 8000000000000007)"), "said: %s", log_text);
@@ -551,7 +520,6 @@ loader_goes_silent(void)
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(1), &done) == EIO && done == 0, "no answer: an error in the end");
 	CHECK(logged("ufs: no answer from the loader to request 42 in 20 s: the storage is off from now on"), "said: %s", log_text);
 	before = page->ask.request;
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(2), &done) == EIO && fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EIO,
 	    "after that every request is an error at once");
 	CHECK(page->ask.request == before, "and nothing more is put into the page: %u, %u", page->ask.request, before);
@@ -566,7 +534,6 @@ not_while_the_list_is_in(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	list_in = true;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == EIO && done == 0, "a read: an error");
 	CHECK(logged("ufs: super: not asked of the loader while this kernel's own transfer list is in"), "said: %s", log_text);
@@ -654,45 +621,11 @@ closing(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0, "(a read before)");
 	hakios_ufs_close();
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(1), &done) == EIO && fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EIO,
 	    "after the close: errors");
 	CHECK(asked_n == 1, "and the loader saw the one request from before: %u", asked_n);
-}
-
-/* the data volume's saver is asked on the way out, and waited for no longer than said */
-static void *
-saver(void *unused __unused)
-{
-	while (get("var_save") != VAR_SAVE_WANTED) {
-		usleep(200);
-	}
-	(void)try_as_root("var_save", VAR_SAVE_DONE);
-	return NULL;
-}
-
-static void
-saver_is_asked(void)
-{
-	pthread_t thread;
-
-	loader("ufs_write=1 var_save_ms=400");
-	hakios_ufs_init();
-	fake_delay_divisor = 1;
-	hakios_var_save_on_return();
-	CHECK(!logged("var_store:"), "no saver registered: nothing is asked, nothing waited for: %s", log_text);
-	CHECK(try_as_root("var_save", VAR_SAVE_DONE) == EINVAL, "done is an answer, not a thing to say unasked");
-	CHECK(try_as_root("var_save", VAR_SAVE_IDLE) == 0 && get("var_save") == VAR_SAVE_IDLE, "a saver registers");
-	pthread_create(&thread, NULL, saver, NULL);
-	hakios_var_save_on_return();
-	pthread_join(thread, NULL);
-	CHECK(logged("var_store: the run is ending: the data volume is asked for") && logged("var_store: the saver has finished after"),
-	    "asked, and its answer taken: %s", log_text);
-	CHECK(try_as_root("var_save", VAR_SAVE_NONE) == 0 && try_as_root("var_save", VAR_SAVE_IDLE) == 0, "(registered again)");
-	hakios_var_save_on_return();
-	CHECK(logged("var_store: the saver did not answer in 400 ms: the store keeps what it had"), "not waited for longer than said: %s", log_text);
 }
 
 /* a loader that was not asked for the storage: nothing */
@@ -704,7 +637,6 @@ off_without_the_loader(void)
 	hakios_ufs_init();
 	CHECK(log_text[0] == 0 && fake_dev_open("rufs_darwin", FREAD) == -1, "no devices, nothing said: %s", log_text);
 	hakios_ufs_close();
-	hakios_var_save_on_return();
 	CHECK(log_text[0] == 0 && asked_n == 0, "nor on the way out: %s", log_text);
 }
 
@@ -804,7 +736,6 @@ main(int argc, char **argv)
 	    {"read_only_by_default", read_only_by_default, 1},
 	    {"writes_only_past_the_build", writes_only_past_the_build, 1},
 	    {"long_write", long_write, 1},
-	    {"writer_claims_first", writer_claims_first, 1},
 	    {"partition_must_be_the_ports", partition_must_be_the_ports, 10},
 	    {"loader_fails", loader_fails, 1},
 	    {"loader_goes_silent", loader_goes_silent, 1},
@@ -813,7 +744,6 @@ main(int argc, char **argv)
 	    {"closing", closing, 1},
 	    {"a_buffer_of_one_block", a_buffer_of_one_block, 1},
 	    {"the_largest_partition", the_largest_partition, 1},
-	    {"saver_is_asked", saver_is_asked, 1},
 	    {"off_without_the_loader", off_without_the_loader, 1},
 	    {"one_past_the_last", one_past_the_last, 1},
 	};

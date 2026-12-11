@@ -1813,7 +1813,7 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		}
 
 		/* Run before opening metadata vnodes or starting the allocator.
-		 * A failed scan leaves init free to mount ramfs over /private/var. */
+		 * A failed scan leaves /private/var unmounted and init halts. */
 		if (!ronly && (!(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask) ||
 		    (SWAP_BE32(vhp->attributes) & kHFSVolumeInconsistentMask))) {
 			if (embeddedOffset) {

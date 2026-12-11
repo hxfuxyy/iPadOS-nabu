@@ -28,7 +28,7 @@ kernel's tree, and `assemble.sh`, `export.sh`, `verify.sh` and `syntax-check.sh`
 | `drivers/board/` | `bsd/dev/board/` | Device drivers: display and GPU, touch, buttons, battery, audio, camera, Wi-Fi, modem, storage, CPU frequency, backlight, thermal, and the headers they share. Which of them runs is the board's to say. |
 | `drivers/iokit/` | `iokit/Kernel/` | Stand-ins for Apple's closed kernel extensions: IOMobileFramebuffer, IOSurface, AppleKeyStore, the GPU service, the battery, the platform expert. |
 | `include/board/`, `include/external/` | `bsd/sys/board/`, `EXTERNAL_HEADERS/` | The drivers' headers user space shares; the headers of Apple's closed parts the open tree lacks (TrustCache, CoreEntitlements). |
-| `fs/apfs/`, `fs/ramfs/` | `bsd/miscfs/apfs/`, `ramfs/` | A read/write APFS implementation and the RAM file system `/private/var` lives in. |
+| `fs/apfs/` | `bsd/miscfs/apfs/` | A read/write APFS implementation. |
 | `arch/arm64/kernel/`, `arch/arm64/include/pexpert/`, `arch/arm64/configs/xnu/` | `osfmk/arm64/`, `pexpert/pexpert/arm64/`, `config/` | Platform support: PSCI and CPU bring-up, GICv3, return to the loader, profiling; the machine's header; the build configuration. |
 | `security/amfi/`, `crypto/` | `libkern/amfi/`, `osfmk/minicrypto/` | Code-signing policy and crypto stand-ins. |
 | `kernel/overlay/` | the same paths | What belongs to none of those: the MAC policy (`bsd/kern/kern_minimac.c`) and the pthread kext's static part. |

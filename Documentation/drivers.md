@@ -90,7 +90,6 @@ firmware download and the Darwin H4 transport. `bt=-1` inspects wiring. See [Blu
 | File | What | Portability |
 | --- | --- | --- |
 | `bsd/miscfs/apfs/` | APFS: reads the Darwin images in RAM and DSU. | any |
-| `bsd/miscfs/ramfs/` | The RAM file system for `/private/var`. | any |
 | `components/hfs/` | HFS+ persistent `/private/var` volume. | any |
 | `bsd/dev/board/image.c` | A file of one of the RAM disks by path, for drivers that need firmware before there is a root. | any |
 | `bsd/dev/board/ufs.c`, `board/ufshc.c` | The tablet's UFS: through the resident UEFI's driver, or the host controller directly. | Through UEFI: any board; directly: SM8150 UFS |

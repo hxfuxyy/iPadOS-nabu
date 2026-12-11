@@ -62,7 +62,6 @@ extern void hakios_usbhost_quiesce(void);
 extern void hakios_ufs_quiesce(void);
 extern void hakios_ufs_close(void);
 extern void hakios_hfs_sync_for_exit(const char *reason);
-extern void hakios_var_save_on_return(void);
 void loader_checkpoint(uint64_t n);
 
 /* Also referenced from the early exception vector in start.s. */
@@ -565,7 +564,6 @@ void
 hakios_end_run(const char *reason)
 {
 	hakios_hfs_sync_for_exit(reason);
-	hakios_var_save_on_return();
 	hakios_adreno_stop();
 	loader_stop_dsps_once();
 	loader_return();
@@ -795,7 +793,6 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 	}
 	if (!as_panic) {
 		hakios_hfs_sync_for_exit("loader_return_after");
-		hakios_var_save_on_return();
 		hakios_adreno_stop();
 		loader_stop_dsps_once();
 	}
@@ -894,7 +891,6 @@ extern unsigned int memorystatus_available_pages;
 extern uint32_t memorystatus_get_idle_exit_page_shortage_threshold(void);
 extern uint32_t memorystatus_get_critical_page_shortage_threshold(void);
 extern uint32_t c_segment_pages_compressed;
-extern _Atomic uint64_t ramfs_pages_in_use;
 extern void MiniIOSurfaceUsage(uint32_t *count, uint64_t *bytes);
 extern uint64_t MiniIOSurfaceKeptBytes(void);
 extern void MiniIOSurfaceTrim(void);
@@ -920,13 +916,12 @@ hakios_memory_line(char *buf, size_t len)
 
 	MiniIOSurfaceUsage(&surfaces, &surface_bytes);
 	hakios_gpu_kept_line(gpu, sizeof(gpu));
-	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u, "
-	    "ramfs %u), compressor %u (holding %u) MB; available %u, kills below %u (the idle) and %u (anybody); %s\n",
+	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u), "
+	    "compressor %u (holding %u) MB; available %u, kills below %u (the idle) and %u (anybody); %s\n",
 	    MB(vm_page_free_count), MB(vm_page_active_count), MB(vm_page_inactive_count),
 	    MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
 	    MB(vm_page_wire_count), surfaces, (unsigned int)(surface_bytes >> 20),
 	    (unsigned int)(MiniIOSurfaceKeptBytes() >> 20),
-	    MB(os_atomic_load(&ramfs_pages_in_use, relaxed)),
 	    MB(VM_PAGE_COMPRESSOR_COUNT), MB(c_segment_pages_compressed),
 	    MB(memorystatus_available_pages),
 	    MB(memorystatus_get_idle_exit_page_shortage_threshold()),
