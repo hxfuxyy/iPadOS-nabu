@@ -4131,10 +4131,11 @@ gpu_dcvs_ceiling(void)
 #else
 	uint32_t step = hakios_thermal_step(&most);
 #endif
-	if (step == 0 || most == 0) {
+	const uint32_t spared = most / 2;
+	if (step <= spared || most == 0) {
 		return top;
 	}
-	uint32_t down = (step * (top - 1) + most - 1) / most;
+	uint32_t down = ((step - spared) * (top - 1) + (most - spared) - 1) / (most - spared);
 	return down >= top - 1 ? 1 : top - down;
 }
 
