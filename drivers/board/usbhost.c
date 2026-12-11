@@ -80,6 +80,17 @@ wr(vm_offset_t address, uint32_t value)
 #define USBIN_ICL_CFG         0x70
 #define USB_POLL_MS           100u
 #define SMB5_POLL_MS          5000u
+#define CHGR_STATUS_1         0x06
+#define CHGR_ENABLE_CMD       0x42
+#define CHGR_CFG2             0x51
+#define CHGR_EN_SRC_PIN       (1u << 7)
+#define USBIN_CMD_HVDCP_2     0x43
+#define USBIN_FORCE_5V        (1u << 3)
+#define USBIN_QC_ABOVE_5V     0x06u
+#define USBIN_AICL_CMD        0x50
+#define USBIN_RERUN_AICL      (1u << 0)
+#define SMB5_AICL_STUCK_MA    500u
+#define SMB5_AICL_RERUNS      5
 
 /* nabu DTBO fragment@104 (usb2_phy0): qcom,param-override-seq = <0x04 0x70 0x2c 0x74>. */
 #define NABU_PHY0_OVRD1       0x04u
@@ -131,6 +142,9 @@ wr(vm_offset_t address, uint32_t value)
 extern int hakios_battery_temperature(void);
 void hakios_usbhost_init(void);
 void hakios_usbhost_quiesce(void);
+extern bool hakios_mtp_host_present(void);
+
+#define SMB5_NO_HOST_POLLS    3
 
 struct pm8150b_chan {
 	uint32_t index;
@@ -2661,6 +2675,18 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 	if (!smb5_fastcharge_writable(&smb5_owners)) {
 		return;
 	}
+	static int no_host_polls;
+	if (!(regs.apsd_status & SMB5_APSD_DONE) && !hakios_mtp_host_present()) {
+		if (no_host_polls < SMB5_NO_HOST_POLLS && ++no_host_polls == SMB5_NO_HOST_POLLS) {
+			hakios_say("smb5: no charger type and no USB host: taking it for a wall charger (%u mA)\n", 1500u);
+		}
+	} else {
+		no_host_polls = 0;
+	}
+	if (no_host_polls >= SMB5_NO_HOST_POLLS) {
+		regs.apsd_status |= SMB5_APSD_DONE;
+		regs.apsd_result = SMB5_APSD_OCP;
+	}
 
 	int temp_c = hakios_battery_temperature();
 	struct smb5_apply_result res = smb5_apply_fastcharge(&smb5_owners, &regs, temp_c,
@@ -2673,6 +2699,43 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 		    res.ok ? "applied" : "write failed", res.plan.voltage_mv,
 		    (unsigned)res.plan.hvdcp_enable, res.plan.icl_ma, res.plan.fcc_ma,
 		    temp_c, (unsigned)status->temp);
+	}
+}
+
+static int aicl_reruns, aicl_low_polls;
+static bool forced_5v;
+
+static void
+keep_charging(const struct smb5_status *status)
+{
+	uint8_t cfg2 = 0, cmd = 0, state = 0;
+
+	if (chgr_ch.write != 0 && read_registers(chgr_observer, CHGR_CFG2, &cfg2, 1) &&
+	    !(cfg2 & CHGR_EN_SRC_PIN) && read_registers(chgr_observer, CHGR_ENABLE_CMD, &cmd, 1) && !(cmd & 1u)) {
+		bool ok = write_register(chgr_ch.write, CHGR_ENABLE_CMD, (uint8_t)(cmd | 1u));
+		read_registers(chgr_observer, CHGR_STATUS_1, &state, 1);
+		hakios_say("smb5: charging was off, enabling it: %s, state now %u\n", ok ? "ok" : "failed",
+		    (unsigned)(state & 7u));
+	}
+	if (usbin_ch.write == 0) {
+		return;
+	}
+	if (!forced_5v && (status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS] & USBIN_QC_ABOVE_5V)) {
+		forced_5v = true;
+		hakios_say("smb5: charger above 5 V, back to 5 V: %s\n",
+		    write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V) ? "ok" : "failed");
+	}
+	if (status->icl * SMB5_CURRENT_STEP_MA >= 2 * SMB5_AICL_STUCK_MA &&
+	    status->aicl * SMB5_CURRENT_STEP_MA < SMB5_AICL_STUCK_MA) {
+		if (++aicl_low_polls >= 2 && aicl_reruns < SMB5_AICL_RERUNS) {
+			aicl_low_polls = 0;
+			aicl_reruns++;
+			hakios_say("smb5: input stuck at %u mA of %u, running AICL again (%d): %s\n",
+			    status->aicl * SMB5_CURRENT_STEP_MA, status->icl * SMB5_CURRENT_STEP_MA, aicl_reruns,
+			    write_register(usbin_ch.write, USBIN_AICL_CMD, USBIN_RERUN_AICL) ? "ok" : "failed");
+		}
+	} else {
+		aicl_low_polls = 0;
 	}
 }
 
@@ -2873,7 +2936,16 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_boost = boost;
 		}
 
-		const bool sink_vbus = attachment == TYPEC_PARTNER_SOURCE && (misc & TYPEC_VBUS_PRESENT);
+		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
+		if (!monitor_host && (last_state != (int)attachment || last_misc != misc || last_sm != sm)) {
+			hakios_say("smb5: port %s; sink=0x%02x source=0x%02x misc=0x%02x sm=0x%02x\n",
+			    attachment_name(attachment), (unsigned)status[0],
+			    (unsigned)status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS], (unsigned)misc,
+			    (unsigned)status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS]);
+			last_state = attachment;
+			last_misc = misc;
+			last_sm = sm;
+		}
 		if (monitor_pd && sink_vbus) {
 			struct pd_frame frame;
 			enum pd_capture capture = pd_peek(read_pd, &pd_observer, &frame);
@@ -2901,6 +2973,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				hakios_say("smb5: sink VBUS unavailable\n");
 			}
 			have_charge = charge_failed = logged_sdp = false;
+			aicl_reruns = aicl_low_polls = 0;
+			forced_5v = false;
 			charge_wait_ms = 0;
 		} else if (usbin_observer && charge_wait_ms == 0) {
 			struct smb5_status charge;
@@ -2910,6 +2984,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					last_charge = charge;
 				}
 				apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
+				keep_charging(&charge);
 				have_charge = true;
 				charge_failed = false;
 			} else {

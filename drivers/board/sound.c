@@ -1146,13 +1146,28 @@ static const int16_t tone[48] = {
 };
 static uint32_t tone_at;
 
+extern const uint8_t *hakios_adsp_fw_file(const char *name, uint64_t *size);
+extern void hakios_adsp_fw_free(const uint8_t *data, uint64_t size);
+
+/* /fw/bootsound.pcm: 48 kHz, two channels of 16 bits, played once at the start in place of the test tone */
+static const int16_t *boot_sound;
+static uint64_t boot_sound_frames, boot_sound_at;
+
 static void
 period_fill(unsigned period, bool silent)
 {
 	int16_t *samples = (int16_t *)(buffer + 4096 * period);
 
 	for (unsigned frame = 0; frame < PERIOD_FRAMES; frame++) {
-		int16_t sample = silent ? 0 : tone[tone_at++ % 48];
+		int16_t sample;
+
+		if (boot_sound != NULL) {
+			sample = boot_sound_at < boot_sound_frames ?
+			    (int16_t)((boot_sound[2 * boot_sound_at] + boot_sound[2 * boot_sound_at + 1]) / 2) : 0;
+			boot_sound_at++;
+		} else {
+			sample = silent ? 0 : tone[tone_at++ % 48];
+		}
 
 		for (unsigned channel = 0; channel < PLAYBACK_CHANNELS; channel++) {
 			samples[PLAYBACK_CHANNELS * frame + channel] = sample;
@@ -1618,6 +1633,22 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	thread_t feeder;
 
 	bool ready = cs35l41_prepare();
+	uint64_t boot_sound_size = 0;
+	const uint8_t *boot_sound_file = seconds ? NULL : hakios_adsp_fw_file("bootsound.pcm", &boot_sound_size);
+	if (boot_sound_file != NULL && boot_sound_size >= 4 && !stopping) {
+		boot_sound = (const int16_t *)(const void *)boot_sound_file;
+		boot_sound_frames = boot_sound_size / 4;
+		boot_sound_at = 0;
+		bool audible = ready && speaker_start() && speaker_volume(below, 0);
+		say("sound: the boot sound, %llu ms (%s)\n", boot_sound_frames * 1000 / 48000,
+		    audible ? "on the speakers" : "amplifiers in reset");
+		play((uint32_t)(boot_sound_frames * 1000 / 48000), audible);
+		speaker_stop();
+		boot_sound = NULL;
+	}
+	if (boot_sound_file != NULL) {
+		hakios_adsp_fw_free(boot_sound_file, boot_sound_size);
+	}
 	if (seconds && !stopping) {
 		uint32_t errors_before = write_errors;
 		bool audible = ready && speaker_start() && speaker_volume(below, 0);

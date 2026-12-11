@@ -40,17 +40,17 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ## 📋 Feature Matrix
 
-**68 features: 53 ✅ works · 4 ⚠️ partial · 11 ❌ not supported**
+**73 features: 56 ✅ works · 5 ⚠️ partial · 12 ❌ not supported**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
-| [Boot & Storage](#-boot--storage) | 7 | 0 | 2 |
-| [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 0 |
+| [Boot & Storage](#-boot--storage) | 9 | 1 | 2 |
+| [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 7 | 0 | 1 |
 | [Touch & Controls](#-touch--controls) | 5 | 1 | 1 |
 | [Audio & Video](#-audio--video) | 5 | 1 | 2 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
-| [Networking](#-networking) | 5 | 1 | 2 |
+| [Networking](#-networking) | 6 | 1 | 2 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
 | [System & Apps](#-system--apps) | 9 | 0 | 3 |
 
@@ -58,10 +58,13 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Feature | | Notes |
 |---|:-:|---|
 | UEFI loader | ✅ | Project Silicium chainloader |
+| Boot menu | ✅ | HakiOS, `/var` in RAM, data reset, charging, fastboot, power off, Android |
+| Offline charging screen | ✅ | Level, charger type, currents; light off after 5 s, any key wakes it |
 | Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
 | Unplugged boot | ✅ | Boots on battery |
-| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata` |
+| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset |
+| Persistent boot logs | ⚠️ | `fastboot oem lastlog` and `HakiOS Logs` over MTP |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |
 | APFS encryption / SEP | ❌ | No Apple SEP |
@@ -74,7 +77,8 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | `cpufreq` & UI core pinning | ✅ | Compositor on Prime/Gold |
 | Thermal management | ✅ | TSENS, 75/68/86 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
-| QC / DCP / CDP fast charging + JEITA | ✅ | |
+| QC / DCP / CDP charging + JEITA | ✅ | 5 V up to 3 A |
+| 33 W fast charge (`BQ25970`) | ❌ | Needs a charge-pump driver |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
 | Deep S3 suspend | ⚠️ | Higher overnight drain than Android |
 
@@ -127,6 +131,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
 | USB Ethernet (`usbnet`) | ✅ | |
+| MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
 | USB host / OTG | ⚠️ | Drives, hubs, HID; in testing |
 | WPA3 / 802.1X Enterprise | ❌ | |

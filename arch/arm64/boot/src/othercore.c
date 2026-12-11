@@ -396,6 +396,10 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 {
 	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
 	const char *log = (const char *)(live->log + slide);
+	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
+	flush_dcache(live->log_ring_at + slide, live->log_ring_at + slide + 4);
+	flush_dcache(live->log_wrapped + slide, live->log_wrapped + slide + 1);
+	flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
 	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
@@ -432,4 +436,20 @@ compose_live_log(const struct kernel_live *live, uint64_t slide)
 	}
 #undef PUT
 	staged_len = n;
+}
+
+static void
+log_snapshot(const struct kernel_live *live, uint64_t slide)
+{
+	efi_block_io *bio = log_partition();
+
+	if (bio == NULL || !hc_list_is_uefis()) return;
+	compose_live_log(live, slide);
+	uint64_t bs = bio->media->block_size;
+	out_buf[staged_len] = 0;
+	uint64_t len = (staged_len + 1 + bs - 1) / bs * bs;
+	if (len > sizeof(out_buf)) return;
+	if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf)) && bio->flush_blocks != NULL) {
+		bio->flush_blocks(bio);
+	}
 }

@@ -216,6 +216,39 @@ dsu_hfs_write_metadata(efi_block_io *data, uint32_t total,
 
 /* Run only for the userdata Block I/O returned by this run's successful dsu_find().
  * Return success for an existing HFS volume or a fully initialized new one. */
+static int dsu_hfs_wipe;
+
+static int
+dsu_hfs_sane(const uint8_t *h, uint64_t size)
+{
+	uint32_t format = dsu_hfs_be32(h);
+	uint32_t allocation = dsu_hfs_be32(h + 40);
+	uint32_t blocks = dsu_hfs_be32(h + 44);
+
+	return dsu_hfs_signature(h) && (format == 0x48580005 || format == 0x482b0004) &&
+	    allocation >= 512 && !(allocation & (allocation - 1)) &&
+	    blocks && (uint64_t)allocation * blocks <= size &&
+	    dsu_hfs_be32(h + 48) <= blocks;
+}
+
+static int
+dsu_hfs_restore_primary(efi_block_io *data, const uint8_t *alt)
+{
+	const struct dsu_map *map = &dsu_maps.data;
+	uint8_t header[512];
+	uint8_t *buf = dsu_hfs_buffer;
+
+	memcpy(header, alt, sizeof(header));
+	dsu_hfs_put32(header + 4, dsu_hfs_be32(header + 4) & ~0x100u);
+	if (EFI_ERROR(dsu_map_read(data, map, 0, DSU_HFS_BLOCK, buf)))
+		return 0;
+	memcpy(buf + DSU_HFS_HEADER, header, sizeof(header));
+	if (!dsu_map_write(data, map, 0, buf, DSU_HFS_BLOCK))
+		return 0;
+	print("dsudata: primary HFS header rebuilt from the alternate; the volume is marked dirty for fsck-lite\n");
+	return 1;
+}
+
 static int
 dsu_hfs_prepare(efi_block_io *data)
 {
@@ -254,16 +287,16 @@ dsu_hfs_prepare(efi_block_io *data)
 		return 0;
 
 	const uint8_t *primary = buf + DSU_HFS_HEADER;
-	if (dsu_hfs_signature(primary)) {
-		uint32_t format = dsu_hfs_be32(primary);
-		uint32_t allocation = dsu_hfs_be32(primary + 40);
-		uint32_t blocks = dsu_hfs_be32(primary + 44);
-
-		if ((format == 0x48580005 || format == 0x482b0004) &&
-		    allocation >= 512 && !(allocation & (allocation - 1)) &&
-		    blocks && (uint64_t)allocation * blocks <= size &&
-		    dsu_hfs_be32(primary + 48) <= blocks)
+	if (dsu_hfs_wipe) {
+		print("dsudata: erasing the data volume (boot menu)\n");
+	}
+	if (!dsu_hfs_wipe && dsu_hfs_signature(primary)) {
+		if (dsu_hfs_sane(primary, size))
 			return 1;
+		if (EFI_ERROR(dsu_map_read(data, map, size - block, block, buf)))
+			return 0;
+		if (dsu_hfs_sane(buf + DSU_HFS_ALT, size))
+			return dsu_hfs_restore_primary(data, buf + DSU_HFS_ALT);
 		print("dsudata: recognizable HFS primary needs repair; preserved\n");
 		return 0;
 	}
@@ -272,8 +305,10 @@ dsu_hfs_prepare(efi_block_io *data)
 	int pending = !memcmp(buf, buf + block, block);
 	if (EFI_ERROR(dsu_map_read(data, map, size - block, block, buf)))
 		return 0;
-	if (dsu_hfs_signature(buf + DSU_HFS_ALT) &&
+	if (!dsu_hfs_wipe && dsu_hfs_signature(buf + DSU_HFS_ALT) &&
 	    (!pending || memcmp(buf + DSU_HFS_ALT, vh, sizeof(vh)))) {
+		if (!pending && dsu_hfs_sane(buf + DSU_HFS_ALT, size))
+			return dsu_hfs_restore_primary(data, buf + DSU_HFS_ALT);
 		print("dsudata: existing HFS alternate header preserved; primary needs repair\n");
 		return 0;
 	}

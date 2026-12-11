@@ -29,10 +29,17 @@
 #define TYPEC_SNK_RP_1P5       (1u << 2)
 #define TYPEC_SNK_RP_STD       (1u << 3)
 #define TYPEC_SNK_RP_MASK      (TYPEC_SNK_RP_SHORT | TYPEC_SNK_RP_3P0 | TYPEC_SNK_RP_1P5 | TYPEC_SNK_RP_STD)
+#define TYPEC_SNK_DAM_3000     (1u << 4)
+#define TYPEC_SNK_DAM_1500     (1u << 5)
+#define TYPEC_SNK_DAM_500      (1u << 6)
+#define TYPEC_SNK_DAM_MASK     (TYPEC_SNK_DAM_3000 | TYPEC_SNK_DAM_1500 | TYPEC_SNK_DAM_500)
 
 static inline unsigned
 typec_sink_rp_ma(uint8_t sink)
 {
+	if (sink & TYPEC_SNK_DAM_MASK) {
+		return sink & TYPEC_SNK_DAM_3000 ? 3000u : sink & TYPEC_SNK_DAM_1500 ? 1500u : 500u;
+	}
 	switch (sink & TYPEC_SNK_RP_MASK) {
 	case TYPEC_SNK_RP_3P0: return 3000u;
 	case TYPEC_SNK_RP_1P5: return 1500u;
@@ -68,6 +75,16 @@ typec_attachment(uint8_t misc, uint8_t source)
 	source &= TYPEC_SRC_MASK;
 	return source == TYPEC_SRC_RD_OPEN || source == TYPEC_SRC_RD_RA ?
 	       TYPEC_PARTNER_SINK : TYPEC_ACCESSORY;
+}
+
+static inline bool
+typec_sink_vbus(enum typec_attachment attachment, uint8_t misc, uint8_t sink)
+{
+	if (!(misc & TYPEC_VBUS_PRESENT) || (misc & TYPEC_LOCAL_SOURCE)) {
+		return false;
+	}
+	return attachment == TYPEC_PARTNER_SOURCE ||
+	    (attachment == TYPEC_DETACHED && (sink & TYPEC_SNK_DAM_MASK) != 0);
 }
 
 #endif

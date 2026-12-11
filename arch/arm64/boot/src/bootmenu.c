@@ -1,0 +1,238 @@
+/* Part of the loader (included by loader.c, not compiled alone): the menu shown when HakiOS starts. Volume down moves, volume up chooses. */
+/* ------------------------------------------------------------------------ */
+
+#define BOOT_MENU_WAIT_S    3
+#define BOOT_MENU_SCAN_DOWN 0x02
+#define BOOT_MENU_RED       0x00e8170f
+
+enum boot_menu_choice {
+	BOOT_MENU_HAKIOS, BOOT_MENU_RAMFS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF,
+	BOOT_MENU_ANDROID, BOOT_MENU_COUNT
+};
+
+static const char *const boot_menu_items[BOOT_MENU_COUNT] = {
+	"HAKIOS", "HAKIOS RAMFS", "RESET DATA", "CHARGING", "FASTBOOT", "POWER OFF", "ANDROID"
+};
+
+#define BOOT_ANDROID_REBOOT 2
+#define BOOT_LP_GEOMETRY_MAGIC 0x616c4467u
+#define BOOT_ANDROID_MIN_RAMDISK (64u * 1024u)
+
+static int boot_ab_restored;
+static int boot_android = -1;
+static int boot_menu_count = BOOT_MENU_COUNT - 1;
+static uint8_t boot_android_buf[4096] __attribute__((aligned(4096)));
+
+static uint32_t
+boot_le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static int
+boot_android_read(efi_block_io *bio, uint64_t offset)
+{
+	uint32_t bs = bio->media->block_size;
+
+	if (bs == 0 || bs > sizeof(boot_android_buf) || offset % bs) return 0;
+	return !EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, offset / bs, bs, boot_android_buf));
+}
+
+static int
+boot_android_find(void)
+{
+	if (boot_ab_restored) return BOOT_ANDROID_REBOOT;
+	int active = ab_slot_active(BS);
+	if (active < 0) return -1;
+	int other = 1 - active;
+	efi_block_io *boot = partition_named(other ? "boot_b" : "boot_a"), *super = partition_named("super");
+	if (boot == NULL || super == NULL || !boot_android_read(boot, 0) || memcmp(boot_android_buf, "ANDROID!", 8)) return -1;
+	uint32_t version = boot_le32(boot_android_buf + 40);
+	uint32_t ramdisk = boot_le32(boot_android_buf + (version >= 3 ? 12 : 16));
+	if (ramdisk < BOOT_ANDROID_MIN_RAMDISK) return -1;
+	if (!boot_android_read(super, 4096) || boot_le32(boot_android_buf) != BOOT_LP_GEOMETRY_MAGIC) return -1;
+	return other;
+}
+
+static void
+boot_android_start(void)
+{
+	struct ab_slot_result res;
+
+	if (boot_android != BOOT_ANDROID_REBOOT) {
+		enum ab_slot_status st = ab_slot_switch(BS, boot_android, &res);
+		print("bootmenu: Android in slot %s: %d (boot LUN %d)\n", boot_android ? "_b" : "_a", (uint64_t)(int64_t)st,
+		    (uint64_t)res.boot_lun);
+		if (st != AB_SLOT_RESTORED) return;
+	}
+	flush_log();
+	ST->rt->reset_system(0, 0, 0, NULL);
+}
+
+static uint32_t
+boot_menu_text_width(const char *t, uint32_t scale)
+{
+	uint32_t n = 0;
+
+	while (t[n] != 0) n++;
+	return n * 6 * scale;
+}
+
+static void
+boot_menu_center(const char *t, uint32_t y, uint32_t scale, uint32_t color)
+{
+	offmode_text(t, SCREEN.width / 2 - boot_menu_text_width(t, scale) / 2, y, scale, color);
+}
+
+static void
+boot_menu_disc(int32_t cx, int32_t cy, int32_t r, uint32_t color)
+{
+	for (int32_t dy = -r; dy <= r; dy++) {
+		int32_t dx = 0;
+		while ((dx + 1) * (dx + 1) + dy * dy <= r * r) dx++;
+		if (cy + dy >= 0 && cx - dx >= 0) offmode_rect((uint32_t)(cx - dx), (uint32_t)(cy + dy), (uint32_t)(2 * dx + 1), 1, color);
+	}
+}
+
+static void
+boot_menu_mark(uint32_t cx, uint32_t top, uint32_t size)
+{
+	static const int16_t arch[2][4][2] = {
+		{ { 44, 66 }, { 44, 54 }, { 53, 47 }, { 63, 47 } },
+		{ { 63, 47 }, { 73, 47 }, { 82, 54 }, { 82, 66 } },
+	};
+	const uint32_t white = 0x00ffffff;
+	int32_t ox = (int32_t)cx - (int32_t)size / 2, oy = (int32_t)top, s = (int32_t)size;
+	int32_t pen = s * 7 / 128;
+#define PX(h) (ox + (h) * s / 128)
+#define PY(h) (oy + (h) * s / 128)
+	for (int32_t h = 28; h <= 100; h++) boot_menu_disc(PX(44), PY(h), pen, white);
+	for (int c = 0; c < 2; c++) {
+		for (int32_t i = 0; i <= 48; i++) {
+			int32_t t = i, u = 48 - i;
+			int32_t x = (u * u * u * arch[c][0][0] + 3 * u * u * t * arch[c][1][0] + 3 * u * t * t * arch[c][2][0] +
+			    t * t * t * arch[c][3][0]) / (48 * 48 * 48);
+			int32_t y = (u * u * u * arch[c][0][1] + 3 * u * u * t * arch[c][1][1] + 3 * u * t * t * arch[c][2][1] +
+			    t * t * t * arch[c][3][1]) / (48 * 48 * 48);
+			boot_menu_disc(PX(x), PY(y), pen, white);
+		}
+	}
+	for (int32_t h = 66; h <= 100; h++) boot_menu_disc(PX(82), PY(h), pen, white);
+	boot_menu_disc(PX(91), PY(33), s * 9 / 128, BOOT_MENU_RED);
+#undef PX
+#undef PY
+}
+
+static uint32_t
+boot_menu_scale(void)
+{
+	return SCREEN.width / 480 ? SCREEN.width / 480 : 1;
+}
+
+static uint32_t
+boot_menu_header(void)
+{
+	uint32_t scale = boot_menu_scale(), logo = SCREEN.width / 5;
+	uint32_t y = SCREEN.height / 2 - logo - 12 * scale * 4;
+
+	memset((void *)(uintptr_t)SCREEN.base, 0, (size_t)SCREEN.stride * SCREEN.height);
+	boot_menu_mark(SCREEN.width / 2, y, logo);
+	y += logo + 4 * scale;
+	boot_menu_center("HAKIOS", y, scale * 2, 0x00ffffff);
+	return y + 12 * scale * 2;
+}
+
+static void
+boot_menu_draw(int selected, int seconds)
+{
+	const uint32_t white = 0x00ffffff, grey = 0x00808080, green = 0x0034c759;
+	uint32_t scale = boot_menu_scale(), line = 12 * scale, cx = SCREEN.width / 2;
+	uint32_t y = boot_menu_header();
+	char count[2] = { 0, 0 };
+
+	for (int i = 0; i < boot_menu_count; i++, y += line) {
+		uint32_t w = boot_menu_text_width(boot_menu_items[i], scale);
+		uint32_t color = i == selected ? (i == BOOT_MENU_RESET ? BOOT_MENU_RED : green) : white;
+		if (i == selected) offmode_text(">", cx - w / 2 - 12 * scale, y, scale, color);
+		offmode_text(boot_menu_items[i], cx - w / 2, y, scale, color);
+	}
+	y += line;
+	boot_menu_center("VOL- MOVE   VOL+ SELECT", y, scale, grey);
+	if (seconds > 0) {
+		count[0] = (char)('0' + seconds % 10);
+		boot_menu_center(count, y + line, scale, grey);
+	}
+}
+
+static int
+boot_menu_key(efi_simple_input *keys, int with_usb)
+{
+	efi_input_key key;
+
+	for (;;) {
+		if (!EFI_ERROR(keys->read_key_stroke(keys, &key))) {
+			if (key.scan_code == OFFMODE_SCAN_UP || key.scan_code == BOOT_MENU_SCAN_DOWN) return key.scan_code;
+		}
+		if (with_usb) usb_poll_command();
+		if (wdt_armed) wdt_pet();
+		BS->stall(20000);
+	}
+}
+
+static int
+boot_menu_confirm_reset(efi_simple_input *keys, int with_usb)
+{
+	uint32_t scale = boot_menu_scale(), line = 12 * scale;
+	uint32_t y = boot_menu_header();
+
+	boot_menu_center("ERASE ALL DATA?", y, scale, BOOT_MENU_RED);
+	boot_menu_center("APPS, SETTINGS AND FILES WILL BE GONE", y + line, scale, 0x00ffffff);
+	boot_menu_center("VOL+ ERASE   VOL- BACK", y + 3 * line, scale, 0x00808080);
+	return boot_menu_key(keys, with_usb) == OFFMODE_SCAN_UP;
+}
+
+static enum boot_menu_choice
+boot_menu(int with_usb)
+{
+	efi_simple_input *keys = ST->con_in;
+	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), start = READ_SYSREG(CNTVCT_EL0);
+	int selected = BOOT_MENU_HAKIOS, waiting = 1, shown = -1;
+
+	if (SCREEN.base == 0 || keys == NULL) return BOOT_MENU_HAKIOS;
+	boot_android = boot_android_find();
+	boot_menu_count = boot_android >= 0 ? BOOT_MENU_COUNT : BOOT_MENU_COUNT - 1;
+	print("bootmenu: Android %s\n", boot_android == BOOT_ANDROID_REBOOT ? "after a reboot (dual boot)" :
+	    boot_android == 0 ? "in slot _a" : boot_android == 1 ? "in slot _b" : "not found");
+	screen_quiet = 1;
+	for (;;) {
+		efi_input_key key;
+		uint64_t now = READ_SYSREG(CNTVCT_EL0);
+		int left = waiting ? BOOT_MENU_WAIT_S - (int)((now - start) / freq) : 0;
+
+		if (waiting && left <= 0) break;
+		if (!EFI_ERROR(keys->read_key_stroke(keys, &key))) {
+			waiting = 0;
+			if (key.scan_code == OFFMODE_SCAN_UP) {
+				if (selected != BOOT_MENU_RESET || boot_menu_confirm_reset(keys, with_usb)) break;
+			} else if (key.scan_code == BOOT_MENU_SCAN_DOWN) {
+				selected = (selected + 1) % boot_menu_count;
+			}
+			shown = -1;
+		}
+		if (shown != selected * 10 + left) {
+			boot_menu_draw(selected, left);
+			shown = selected * 10 + left;
+		}
+		if (with_usb) usb_poll_command();
+		if (wdt_armed) wdt_pet();
+		BS->stall(20000);
+	}
+	memset((void *)(uintptr_t)SCREEN.base, 0, (size_t)SCREEN.stride * SCREEN.height);
+	screen_quiet = 0;
+	print("bootmenu: %s\n", boot_menu_items[selected]);
+	if (selected == BOOT_MENU_RAMFS) boot_var_in_ram = 1;
+	if (selected == BOOT_MENU_RESET) dsu_hfs_wipe = 1;
+	if (selected == BOOT_MENU_ANDROID) boot_android_start();
+	return selected == BOOT_MENU_RAMFS || selected == BOOT_MENU_RESET || selected == BOOT_MENU_ANDROID ? BOOT_MENU_HAKIOS :
+	    (enum boot_menu_choice)selected;
+}

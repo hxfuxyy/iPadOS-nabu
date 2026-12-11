@@ -25,7 +25,12 @@ Writable mounts require the loader-authorized DSU block device and an
 unprotected, non-journaled HFS+ v4 or HFSX v5 volume. Dirty writable volumes
 run fsck-lite before HFS opens its metadata vnodes. It validates the
 extents overflow, catalog and attributes B-trees, then rebuilds the bitmap
-from the system and file forks and refreshes catalog counters. Update mounts,
+from the system and file forks and refreshes catalog counters. An extent of a
+user file, attribute fork or overflow record that lands on blocks another file
+already holds gets its own copy in free space, and the extent is pointed at it
+(up to 32 per mount); cross-links in system files still refuse the mount. A
+volume carrying the runtime Inconsistent mark is checked the same way, clean or
+not, and the mark is cleared when no tree node is damaged. Update mounts,
 content protection, journal replay and legacy HFS ioctl/fsctl controls are disabled.
 
 ## KPI/configuration changes and stubs
@@ -159,8 +164,12 @@ init falls back to ramfs. The log reports `hfs: fsck-lite found N damaged nodes;
 volume kept read-only (data preserved)`. With `hfs=1 dsudata=1 ufs_write=1`,
 `hfs_wipe_damaged=1` explicitly allows fsck-lite to replace the DSU filesystem
 with an empty HFSX volume after it confirms B-tree damage. This discards access
-to the old filesystem's files. An existing Inconsistent flag alone still
-causes fallback.
+to the old filesystem's files. An Inconsistent mark on a volume whose trees
+are sound no longer causes fallback; with damaged nodes it still does.
+
+When the primary volume header is lost or damaged and the alternate is sane,
+the loader copies the alternate over it with the unmounted bit cleared, so the
+mount runs fsck-lite. With both headers damaged nothing is written.
 
 With `hfs=1 dsudata=1 hfs_repair=1`, init requests a read-only HFS+ mount at
 /private/var for diagnostics. Successful diagnostics skip seeding. If the

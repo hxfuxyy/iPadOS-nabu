@@ -153,8 +153,8 @@ ab_is_valid_fallback(uint64_t attr)
 	    ab_attr_unbootable(attr) == 0u;
 }
 
-enum ab_slot_status
-ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
+static enum ab_slot_status
+ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result *out)
 {
 	struct ab_gpt_hdr pri, bak;
 	uint64_t table_bytes, table_blocks, table_io_bytes;
@@ -240,7 +240,28 @@ ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
 	new_a = attr_a;
 	new_b = attr_b;
 
-	if (ab_is_oneshot(attr_a) && ab_is_valid_fallback(attr_b)) {
+	if (switch_to == 0 && ab_attr_active(attr_b) == 1u && ab_attr_active(attr_a) == 0u &&
+	    ab_attr_unbootable(attr_a) == 0u) {
+		new_a = ab_attr_pack(attr_a, AB_PRIORITY_MAX, 1u, AB_TRIES_MAX, 1u, 0u);
+		new_b = ab_attr_pack(attr_b, AB_PRIORITY_FALLBACK, 0u, ab_attr_tries(attr_b), ab_attr_successful(attr_b), 0u);
+		restored = 0;
+		deactivated = 1;
+	} else if (switch_to == 1 && ab_attr_active(attr_a) == 1u && ab_attr_active(attr_b) == 0u &&
+	    ab_attr_unbootable(attr_b) == 0u) {
+		new_b = ab_attr_pack(attr_b, AB_PRIORITY_MAX, 1u, AB_TRIES_MAX, 1u, 0u);
+		new_a = ab_attr_pack(attr_a, AB_PRIORITY_FALLBACK, 0u, ab_attr_tries(attr_a), ab_attr_successful(attr_a), 0u);
+		restored = 1;
+		deactivated = 0;
+	} else if (switch_to >= 0) {
+		if (out != NULL) {
+			out->restored_slot = -1;
+			out->deactivated_slot = -1;
+			out->boot_lun = 0;
+			out->old_attr_a = out->new_attr_a = attr_a;
+			out->old_attr_b = out->new_attr_b = attr_b;
+		}
+		return AB_SLOT_NOOP;
+	} else if (ab_is_oneshot(attr_a) && ab_is_valid_fallback(attr_b)) {
 		new_b = ab_attr_pack(attr_b, AB_PRIORITY_MAX, 1u, AB_TRIES_MAX, 1u, 0u);
 		new_a = ab_attr_pack(attr_a, 0u, 0u, 0u, 0u, 0u);
 		restored = 1;
@@ -293,6 +314,18 @@ ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
 		out->new_attr_b = new_b;
 	}
 	return AB_SLOT_RESTORED;
+}
+
+enum ab_slot_status
+ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out)
+{
+	return ab_slot_apply(io, -1, out);
+}
+
+enum ab_slot_status
+ab_slot_switch_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out)
+{
+	return slot == 0 || slot == 1 ? ab_slot_apply(io, slot, out) : AB_SLOT_ERR_IO;
 }
 
 static uint32_t
@@ -363,8 +396,8 @@ ab_efi_flush(void *ctx)
 	return EFI_ERROR(bio->flush_blocks(bio)) ? -1 : 0;
 }
 
-enum ab_slot_status
-ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
+static enum ab_slot_status
+ab_slot_on_storage(efi_boot_services *bs, int mode, struct ab_slot_result *out)
 {
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
 	efi_handle *handles = NULL;
@@ -401,7 +434,7 @@ ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
 		io.write_blocks = ab_efi_write;
 		io.flush_blocks = ab_efi_flush;
 
-		st = ab_slot_restore_on_io(&io, &local_res);
+		st = ab_slot_apply(&io, mode, &local_res);
 		if (st == AB_SLOT_RESTORED || st == AB_SLOT_NOOP) {
 			if (st == AB_SLOT_RESTORED) {
 				uint32_t target_lun = local_res.restored_slot == 0 ? AB_BOOT_LUN_A : AB_BOOT_LUN_B;
@@ -420,4 +453,27 @@ ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
 		bs->free_pool(handles);
 	}
 	return res;
+}
+
+enum ab_slot_status
+ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out)
+{
+	return ab_slot_on_storage(bs, -1, out);
+}
+
+enum ab_slot_status
+ab_slot_switch(efi_boot_services *bs, int slot, struct ab_slot_result *out)
+{
+	return slot == 0 || slot == 1 ? ab_slot_on_storage(bs, slot, out) : AB_SLOT_ERR_IO;
+}
+
+int
+ab_slot_active(efi_boot_services *bs)
+{
+	struct ab_slot_result res;
+
+	if (ab_slot_on_storage(bs, 2, &res) != AB_SLOT_NOOP) return -1;
+	if (ab_attr_active(res.old_attr_a) && !ab_attr_active(res.old_attr_b)) return 0;
+	if (ab_attr_active(res.old_attr_b) && !ab_attr_active(res.old_attr_a)) return 1;
+	return -1;
 }

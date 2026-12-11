@@ -49,7 +49,9 @@
 #define SMB5_REG_USBIN_ICL_CFG       0x70u
 #define SMB5_USBIN_HVDCP_ENABLE      (1u << 2)
 
-#define SMB5_FAST_ICL_MAX_MA    2000u
+#define SMB5_FAST_ICL_MAX_MA    3000u
+#define SMB5_TYPEC_3A_ICL_MA    3000u
+#define SMB5_FLOAT_MA           1000u
 #define SMB5_FAST_FCC_MAX_MA    3000u
 #define SMB5_SOFT_LIMIT_MA      1000u
 #define SMB5_SAFE_ICL_MA        500u
@@ -142,9 +144,11 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 	bool apsd_done = (apsd_status & SMB5_APSD_DONE) != 0;
 	bool is_dcp_hvdcp = apsd_done && (apsd_result & SMB5_APSD_FAST_MASK) != 0;
 	bool is_cdp = apsd_done && (apsd_result & SMB5_APSD_CDP) != 0;
+	bool is_ocp = apsd_done && (apsd_result & SMB5_APSD_OCP) != 0;
+	bool is_float = apsd_done && (apsd_result & SMB5_APSD_FLOAT) != 0;
 	unsigned rp_ma = typec_sink_rp_ma(typec_sink);
 	bool is_typec_high = rp_ma >= 1500u;
-	if (!is_dcp_hvdcp && !is_cdp && !is_typec_high) {
+	if (!is_dcp_hvdcp && !is_cdp && !is_typec_high && !is_ocp && !is_float) {
 		return plan;
 	}
 	if (battery_temp_c <= -100) {
@@ -156,8 +160,11 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 		return plan;
 	}
 
-	unsigned base_icl = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_ICL_MAX_MA : 1500u;
-	unsigned base_fcc = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_FCC_MAX_MA : 1500u;
+	unsigned base_icl = is_dcp_hvdcp ? SMB5_FAST_ICL_MAX_MA :
+	    rp_ma >= 3000u ? SMB5_TYPEC_3A_ICL_MA :
+	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
+	unsigned base_fcc = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_FCC_MAX_MA :
+	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
 
 	if ((temp_status & SMB5_TEMP_SOFT_MASK) != 0) {
 		plan.icl_ma = base_icl < SMB5_SOFT_LIMIT_MA ? base_icl : SMB5_SOFT_LIMIT_MA;
@@ -179,11 +186,6 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 		plan.fcc_ma = base_fcc;
 	}
 
-	if (is_dcp_hvdcp) {
-		plan.hvdcp_enable = true;
-		plan.adapter_allow = SMB5_ADAPTER_ALLOW_5V_9V;
-		plan.voltage_mv = 9000u;
-	}
 	return plan;
 }
 

@@ -25,6 +25,7 @@ extern vm_offset_t io_map(vm_map_offset_t, vm_size_t, unsigned int, vm_prot_t, b
 #include "display_power.h"
 #include "log.h"
 #include "time.h"
+#include "thermal_core.h"
 
 static const struct adreno_board_profile *gpu_profile;
 #define A640 (gpu_profile != NULL && gpu_profile->a640)
@@ -3672,7 +3673,14 @@ static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
 static uint64_t gpu_dcvs_deadline;
+static uint64_t gpu_dcvs_busy;
+static uint64_t gpu_dcvs_peak;
+static uint64_t gpu_dcvs_window_at;
+static uint32_t gpu_dcvs_level;
 #define GPU_DCVS_IDLE_MS        3000
+#define GPU_DCVS_WINDOW_MS      100
+#define GPU_DCVS_TARGET_PERCENT 75
+#define GPU_DCVS_FRAME_US       6000
 
 static uint32_t gpu_recoveries;
 uint32_t gpu_log;                       /* boot-arg gpu_log=1: a line for every submission and the time the core spent on it */
@@ -4076,6 +4084,10 @@ gpu_times(void)
 			}
 			gpu_timed_by[by]++;
 			gpu_ticks += ticks;
+			gpu_dcvs_busy += ticks;
+			if (ticks > gpu_dcvs_peak) {
+				gpu_dcvs_peak = ticks;
+			}
 			gpu_timed_count++;
 		}
 	}
@@ -4107,6 +4119,61 @@ gpu_dcvs_vote(uint32_t level)
 	if (!hfi_send_message("DCVS", HFI_GX_BW_PERF_VOTE, vote, 4, true)) {
 		printf("adreno: runtime DCVS vote for level %u failed; idle voting disabled\n", level);
 		gpu_dcvs = 0;
+	}
+}
+
+static uint32_t
+gpu_dcvs_ceiling(void)
+{
+	uint32_t top = gpu_profile->speed_count - 1, most = 0;
+#ifdef HAKIOS_MMIO_TEST
+	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(&most) : 0;
+#else
+	uint32_t step = hakios_thermal_step(&most);
+#endif
+	const uint32_t spared = most / 2;
+	if (step <= spared || most == 0) {
+		return top;
+	}
+	uint32_t down = ((step - spared) * (top - 1) + (most - spared) - 1) / (most - spared);
+	return down >= top - 1 ? 1 : top - down;
+}
+
+static void
+gpu_dcvs_retune(void)
+{
+	uint64_t now = mach_absolute_time(), elapsed_ns;
+
+	if (gpu_dcvs_window_at == 0) {
+		gpu_times();
+		gpu_dcvs_window_at = now;
+		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
+		return;
+	}
+	absolutetime_to_nanoseconds(now - gpu_dcvs_window_at, &elapsed_ns);
+	if (elapsed_ns < GPU_DCVS_WINDOW_MS * NSEC_PER_MSEC) {
+		return;
+	}
+	gpu_times();
+	const uint64_t work = gpu_dcvs_busy * 625 / 12 * gpu_profile->speeds[gpu_dcvs_level].khz;
+	const uint64_t frame = gpu_dcvs_peak * 625 / 12 * gpu_profile->speeds[gpu_dcvs_level].khz;
+	const uint32_t ceiling = gpu_dcvs_ceiling();
+	uint32_t level = 1;
+
+	gpu_dcvs_window_at = now;
+	gpu_dcvs_busy = 0;
+	gpu_dcvs_peak = 0;
+	while (level < ceiling && (work * 100 > GPU_DCVS_TARGET_PERCENT * elapsed_ns * gpu_profile->speeds[level].khz ||
+	    frame > (uint64_t)GPU_DCVS_FRAME_US * NSEC_PER_USEC * gpu_profile->speeds[level].khz)) {
+		level++;
+	}
+	if (level + 1 < gpu_dcvs_level) {
+		level = MIN(gpu_dcvs_level - 1, ceiling);
+	}
+	if (level != gpu_dcvs_level) {
+		gpu_dcvs_level = level;
+		gpu_dcvs_vote(level);
 	}
 }
 
@@ -4171,12 +4238,17 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	bool rearm = gpu_dcvs_boost_needed;
 	if (rearm) {
 		if (gpu_dcvs) {
-			gpu_dcvs_vote(core_level);
+			gpu_dcvs_level = gpu_dcvs_ceiling();
+			gpu_dcvs_vote(gpu_dcvs_level);
+			gpu_dcvs_window_at = 0;
 		}
 		gpu_dcvs_boost_needed = false;
 	}
 	if (gpu_dcvs) {
 		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
+		if (!rearm) {
+			gpu_dcvs_retune();
+		}
 	}
 	gpu_times();
 	if (++gpu_fence == 0) {
@@ -4861,6 +4933,7 @@ hakios_adreno_init(void)
 			if (A640) {
 				PE_parse_boot_argn("adreno_clock_sample", &gpu_clock_sample, sizeof(gpu_clock_sample));
 				if (core_level <= 1) gpu_dcvs = 0;
+				gpu_dcvs_level = core_level;
 				clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
 			}
 			lck_mtx_lock(&measure_lock);

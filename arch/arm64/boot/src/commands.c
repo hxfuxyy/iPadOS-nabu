@@ -87,6 +87,10 @@ fb_command(char *cmd)
 			staged_data = out_buf;
 			staged_len = len;
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem lastlog")) {
+			staged_data = lastlog_buf;
+			staged_len = lastlog_len;
+			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem dsu") && !busy) {
 			dsu_command(cmd);
 		} else if (starts_with(cmd, "oem ramdisk crc") && !busy) {
@@ -329,31 +333,34 @@ usb_poll_command(void)
 	if (USB == NULL) {
 		return 0;
 	}
+	mtp_poll();
 	if (net_phase != NET_IDLE) {
 		usbnet_poll_session();
-		return net_phase != NET_IDLE;
+		return net_phase != NET_IDLE || mtp_busy();
 	}
 	if (!usb_rx_queued && usb_connected && !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) {
 		usb_rx_queued = 1;
 	}
 	USB->handle_event(&msg, &size, &data);
 	if (msg == UsbDeviceEventDeviceStateChange) {
-		usb_connected = (data.device_state == UsbDeviceStateConnected);
-		usb_rx_queued = 0;
+		usb_state_changed(&data);
 		return 0;
 	}
+	if (mtp_event(msg, &data)) {
+		return 1;
+	}
 	if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
-		return 0;
+		return mtp_busy();
 	}
 	usb_rx_queued = 0;
 	if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0) {
-		return 0;
+		return mtp_busy();
 	}
 	n = data.transfer.bytes_completed < sizeof(cmd) - 1 ? data.transfer.bytes_completed : sizeof(cmd) - 1;
 	memcpy(cmd, usb_rx_buf, (size_t)n);
 	cmd[n] = 0;
 	fb_command(cmd);
-	return net_phase != NET_IDLE;
+	return net_phase != NET_IDLE || mtp_busy();
 }
 
 static void

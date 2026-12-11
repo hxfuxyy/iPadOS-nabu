@@ -11,31 +11,53 @@
 /*   fastboot reboot               cold reset                               */
 
 #include "../../../../include/board/usbhost_handoff.h"
+#include "../../../../include/board/mtp.h"
 
 #define USB_EP_OUT   0x01
 #define USB_EP_IN    0x81
 #define USB_CHUNK    (1024 * 1024)
 
 static usb_device_protocol *USB;
-static usb_device_descriptor_set usb_desc_set;
 static int download_to_ramdisk;
 static int download_ramdisk_append;
 static uint8_t *usb_rx_buf, *usb_tx_buf;
 static int usb_connected;
+static int usb_rx_queued;
+static uint8_t *mtp_rx_buf, *mtp_tx_buf;
+static void mtp_link_changed(void);
+static int mtp_event(uint32_t msg, const usb_device_event_data *data);
+
+static void
+usb_state_changed(const usb_device_event_data *data)
+{
+	usb_connected = data->device_state == UsbDeviceStateConnected;
+	usb_rx_queued = 0;
+	USB->abort_xfer(USB_EP_OUT);
+	USB->abort_xfer(USB_EP_IN);
+	mtp_link_changed();
+}
 
 static const uint8_t usb_dev_desc[18] = { 18, 1, 0x10, 0x02, 0, 0, 0, 64, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
 static const uint8_t usb_ss_dev_desc[18] = { 18, 1, 0x00, 0x03, 0, 0, 0, 9, 0xd1, 0x18, 0x0d, 0xd0, 0x00, 0x01, 1, 2, 3, 1 };
-static const uint8_t usb_cfg_desc[32] = {
-	9, 2, 32, 0, 1, 1, 0, 0x80, 0x50,
+static const uint8_t usb_cfg_desc[62] = {
+	9, 2, 62, 0, 2, 1, 0, 0x80, 0x50,
 	9, 4, 0, 0, 2, 0xff, 0x42, 0x03, 4,
 	7, 5, USB_EP_IN, 2, 0x00, 0x02, 0,
 	7, 5, USB_EP_OUT, 2, 0x00, 0x02, 0,
+	9, 4, 1, 0, 3, 0x06, 0x01, 0x01, 5,
+	7, 5, 0x82, 2, 0x00, 0x02, 0,
+	7, 5, 0x02, 2, 0x00, 0x02, 0,
+	7, 5, 0x83, 3, 28, 0, 6,
 };
-static const uint8_t usb_ss_cfg_desc[44] = {
-	9, 2, 44, 0, 1, 1, 0, 0x80, 0x10,
+static const uint8_t usb_ss_cfg_desc[92] = {
+	9, 2, 92, 0, 2, 1, 0, 0x80, 0x10,
 	9, 4, 0, 0, 2, 0xff, 0x42, 0x03, 4,
 	7, 5, USB_EP_IN, 2, 0x00, 0x04, 0,   6, 0x30, 4, 0, 0, 0,
 	7, 5, USB_EP_OUT, 2, 0x00, 0x04, 0,  6, 0x30, 4, 0, 0, 0,
+	9, 4, 1, 0, 3, 0x06, 0x01, 0x01, 5,
+	7, 5, 0x82, 2, 0x00, 0x04, 0,        6, 0x30, 15, 0, 0, 0,
+	7, 5, 0x02, 2, 0x00, 0x04, 0,        6, 0x30, 15, 0, 0, 0,
+	7, 5, 0x83, 3, 28, 0, 6,             6, 0x30, 0, 0, 28, 0,
 };
 static const uint8_t usb_qualifier[10] = { 10, 6, 0x00, 0x02, 0xff, 0xff, 0xff, 64, 1, 0 };
 static const uint8_t usb_bos[42] = {
@@ -49,10 +71,54 @@ static const uint8_t usb_str_mfr[8] = { 8, 3, 'X', 0, 'N', 0, 'U', 0 };
 static const uint8_t usb_str_prod[20] = { 20, 3, 'x', 0, 'n', 0, 'u', 0, 'l', 0, 'o', 0, 'a', 0, 'd', 0, 'e', 0, 'r', 0 };
 static const uint8_t usb_str_serial[20] = { 20, 3, 'x', 0, 'n', 0, 'u', 0, 'l', 0, 'o', 0, 'a', 0, 'd', 0, 'e', 0, 'r', 0 };
 static const uint8_t usb_str_iface[18] = { 18, 3, 'f', 0, 'a', 0, 's', 0, 't', 0, 'b', 0, 'o', 0, 'o', 0, 't', 0 };
+static const uint8_t usb_str_mtp[8] = { 8, 3, 'M', 0, 'T', 0, 'P', 0 };
 
 static void EFIAPI
 usb_dummy_notify(void *event, void *ctx)
 {
+}
+
+#define USB_CFG_FASTBOOT_ONLY    32
+#define USB_SS_CFG_FASTBOOT_ONLY 44
+
+static uint8_t usb_cfg_live[sizeof(usb_cfg_desc)], usb_ss_cfg_live[sizeof(usb_ss_cfg_desc)];
+static const void *usb_cfg_ptr = usb_cfg_live, *usb_ss_cfg_ptr = usb_ss_cfg_live;
+static const void *usb_strings[6] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface, usb_str_mtp };
+static usb_device_descriptor_set usb_set;
+static int usb_mtp_exposed;
+
+static void
+usb_descriptors(int with_mtp)
+{
+	memcpy(usb_cfg_live, usb_cfg_desc, sizeof(usb_cfg_desc));
+	memcpy(usb_ss_cfg_live, usb_ss_cfg_desc, sizeof(usb_ss_cfg_desc));
+	if (!with_mtp) {
+		usb_cfg_live[2] = USB_CFG_FASTBOOT_ONLY;
+		usb_cfg_live[4] = 1;
+		usb_ss_cfg_live[2] = USB_SS_CFG_FASTBOOT_ONLY;
+		usb_ss_cfg_live[4] = 1;
+	}
+	usb_mtp_exposed = with_mtp;
+}
+
+static int
+usb_expose_mtp(void)
+{
+	if (USB == NULL || usb_mtp_exposed) return 0;
+	USB->stop();
+	usb_descriptors(1);
+	efi_status s = USB->start_ex(&usb_set);
+	print("usb: MTP interface added for the system's MTP daemon: %x\n", (uint64_t)s);
+	if (EFI_ERROR(s)) {
+		usb_descriptors(0);
+		s = USB->start_ex(&usb_set);
+		print("usb: back to fastboot alone: %x\n", (uint64_t)s);
+		if (EFI_ERROR(s)) USB = NULL;
+		return 0;
+	}
+	usb_connected = 0;
+	usb_rx_queued = 0;
+	return 1;
 }
 
 static int
@@ -60,8 +126,7 @@ usb_start(void)
 {
 	static const efi_guid usb_guid = QCOM_USB_DEVICE_GUID;
 	static const efi_guid init_guid = QCOM_USB_INIT_EVENT_GUID;
-	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
-	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
+	usb_device_descriptor_set *set = &usb_set;
 	void *event;
 
 	if (!EFI_ERROR(BS->create_event_ex(0x200 , 8 , usb_dummy_notify, NULL,
@@ -73,15 +138,16 @@ usb_start(void)
 		print("usb: device protocol not found\n");
 		return 0;
 	}
-	usb_desc_set.device_descriptor = usb_dev_desc;
-	usb_desc_set.descriptors = &cfg;
-	usb_desc_set.ss_device_descriptor = usb_ss_dev_desc;
-	usb_desc_set.ss_descriptors = &ss_cfg;
-	usb_desc_set.device_qualifier = usb_qualifier;
-	usb_desc_set.bos = usb_bos;
-	usb_desc_set.string_count = 5;
-	usb_desc_set.strings = strings;
-	efi_status s = USB->start_ex(&usb_desc_set);
+	usb_descriptors(0);
+	set->device_descriptor = usb_dev_desc;
+	set->descriptors = &usb_cfg_ptr;
+	set->ss_device_descriptor = usb_ss_dev_desc;
+	set->ss_descriptors = &usb_ss_cfg_ptr;
+	set->device_qualifier = usb_qualifier;
+	set->bos = usb_bos;
+	set->string_count = 6;
+	set->strings = usb_strings;
+	efi_status s = USB->start_ex(set);
 	if (EFI_ERROR(s)) {
 		print("usb: start failed %x\n", s);
 		USB = NULL;
@@ -92,6 +158,11 @@ usb_start(void)
 		print("usb: no transfer buffers\n");
 		USB = NULL;
 		return 0;
+	}
+	if (EFI_ERROR(USB->allocate_transfer_buffer(HK_MTP_XFER, (void **)&mtp_rx_buf)) ||
+	    EFI_ERROR(USB->allocate_transfer_buffer(HK_MTP_XFER, (void **)&mtp_tx_buf))) {
+		print("usb: no MTP transfer buffers\n");
+		mtp_rx_buf = mtp_tx_buf = NULL;
 	}
 	print("usb: started\n");
 	return 1;
@@ -115,8 +186,11 @@ usb_wait(uint8_t endpoint)
 
 		USB->handle_event(&msg, &size, &data);
 		if (msg == UsbDeviceEventDeviceStateChange) {
-			usb_connected = (data.device_state == UsbDeviceStateConnected);
+			usb_state_changed(&data);
 			return -1;
+		}
+		if (mtp_event(msg, &data)) {
+			continue;
 		}
 
 		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
@@ -131,8 +205,6 @@ usb_wait(uint8_t endpoint)
 		}
 	}
 }
-
-static int usb_rx_queued;
 
 static int64_t
 usb_rx(uint8_t *buf, uint64_t len)
@@ -229,8 +301,8 @@ usbhost_handoff_reclaim(void)
 	if (!usbhost_kernel_owns) {
 		return;
 	}
-	if (USB != NULL && usb_desc_set.device_descriptor != NULL) {
-		(void)USB->start_ex(&usb_desc_set);
+	if (USB != NULL && usb_set.device_descriptor != NULL) {
+		(void)USB->start_ex(&usb_set);
 	}
 	usb_rx_queued = 0;
 	usb_connected = 0;

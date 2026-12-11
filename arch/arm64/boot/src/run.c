@@ -32,6 +32,8 @@ entropy(uint8_t *out, unsigned length)
  */
 static int starts_with(const char *s, const char *prefix);
 
+static int boot_var_in_ram;
+
 static int
 run_kernel(int have_checkpoint, uint64_t checkpoint)
 {
@@ -46,6 +48,14 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (!have_checkpoint) {
 		checkpoint = pi.checkpoint;
+	}
+	if (boot_var_in_ram) {
+		for (char *c = (char *)(uintptr_t)pi.cmdline; *c; c++) {
+			if ((c == pi.cmdline || c[-1] == ' ') && starts_with(c, "hfs=1") && (c[5] == 0 || c[5] == ' ')) {
+				c[4] = '0';
+				print("bootmenu: /var in RAM, the data volume left alone\n");
+			}
+		}
 	}
 	const uint8_t *kernel = pi.kernel;
 	const struct mach_header_64 *mh = (const struct mach_header_64 *)kernel;
@@ -251,6 +261,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("usbhost: handoff page at %x (loader_usb=%d)\n",
 		    (uint64_t)(uintptr_t)usbhost_handoff, (uint64_t)usbhost_handoff->loader_usb.value);
 	}
+	mtp_shared = NULL;
+	if (USB != NULL && kernel_mpidr != this_mpidr && kernel_live != NULL) {
+		mtp_prepare();
+	}
+	if (mtp_shared != NULL) {
+		print("mtp: shared streams at %x\n", (uint64_t)(uintptr_t)mtp_shared);
+	}
 
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
 		if (*q == 0x545352444C554E58ULL ) {
@@ -449,6 +466,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
 	if (usbhost_handoff != NULL) dt_prop_u64(&w, "usbhost-handoff-pa", (uint64_t)(uintptr_t)usbhost_handoff);
+	if (mtp_shared != NULL) dt_prop_u64(&w, "mtp-shared-pa", (uint64_t)(uintptr_t)mtp_shared);
+	if (lastlog_len != 0) {
+		dt_prop_u64(&w, "lastlog-pa", (uint64_t)(uintptr_t)lastlog_buf);
+		dt_prop_u64(&w, "lastlog-size", lastlog_len);
+	}
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);

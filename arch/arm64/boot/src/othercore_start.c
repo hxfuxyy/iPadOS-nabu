@@ -64,7 +64,7 @@ static int64_t
 run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const struct kernel_live *live, uint64_t slide,
     uint64_t budget, int stop_at_budget)
 {
-	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0;
+	uint64_t daif = 0, group1 = 0, started, last_pet, last_battery, last_beat_at, last_beat = 0, noted = 0, last_snapshot;
 	int64_t status;
 	int arrived = 0, watching_only = 0;
 
@@ -99,7 +99,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 
 	status = psci_call(PSCI_CPU_ON, mpidr, (uint64_t)(uintptr_t)&other_cpu_entry, (uint64_t)(uintptr_t)&other_cpu_start);
 
-	started = last_pet = last_battery = last_beat_at = READ_SYSREG(CNTVCT_EL0);
+	started = last_pet = last_battery = last_beat_at = last_snapshot = READ_SYSREG(CNTVCT_EL0);
 	print("core %x: the firmware answers %d to the request to start it\n", mpidr, (uint64_t)status);
 	if (PLAT->log_other_cpu) {
 		flush_log();
@@ -162,6 +162,11 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 				log_of_hung_kernel(live, slide);
 				status = OTHER_CPU_HUNG;
 			}
+		}
+		if (arrived && live != NULL &&
+		    seconds_since(last_snapshot) >= (seconds_since(started) < 120 ? 10u : 30u)) {
+			log_snapshot(live, slide);
+			last_snapshot = READ_SYSREG(CNTVCT_EL0);
 		}
 		if (block_enabled) {
 			block_poll();

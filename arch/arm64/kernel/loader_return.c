@@ -301,6 +301,30 @@ loader_log_put_locked(char c)
 	}
 }
 
+size_t hakios_log_copy(char *dst, size_t max);
+
+size_t
+hakios_log_copy(char *dst, size_t max)
+{
+	uint32_t len = os_atomic_load(&loader_log_len, relaxed), at = os_atomic_load(&loader_log_ring_at, relaxed);
+	size_t n = 0;
+
+	if (loader_log_linear || !loader_log_wrapped || at >= LOADER_LOG_RING) {
+		n = len < max ? len : max;
+		__builtin_memcpy(dst, loader_log, n);
+		return n;
+	}
+	size_t take = LOADER_LOG_HEAD < max ? LOADER_LOG_HEAD : max;
+	__builtin_memcpy(dst, loader_log, take);
+	n = take;
+	take = LOADER_LOG_RING - at < max - n ? LOADER_LOG_RING - at : max - n;
+	__builtin_memcpy(dst + n, loader_log + LOADER_LOG_HEAD + at, take);
+	n += take;
+	take = at < max - n ? at : max - n;
+	__builtin_memcpy(dst + n, loader_log + LOADER_LOG_HEAD, take);
+	return n + take;
+}
+
 /* Oldest first: the head, a note about what was dropped, then the ring from its oldest character. */
 static void
 loader_log_linearize(void)

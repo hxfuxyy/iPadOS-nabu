@@ -892,6 +892,34 @@ property_exists(const struct value *v)
 	return v->size != 0 || v->empty;
 }
 
+#define QUERY_SEEN_SLOTS 1024
+
+static bool
+query_first_seen(const char *operation, AudioObjectID object, const AudioObjectPropertyAddress *address, uint64_t value)
+{
+	static uint64_t seen[QUERY_SEEN_SLOTS];
+	const uint64_t fields[] = { object, address->mSelector, address->mScope, address->mElement, value };
+	uint64_t key = 14695981039346656037ULL;
+	for (const char *c = operation; *c; c++) {
+		key = (key ^ (uint8_t)*c) * 1099511628211ULL;
+	}
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		key = (key ^ fields[i]) * 1099511628211ULL;
+	}
+	key = key ? key : 1;
+	unsigned slot = (unsigned)((key * 0x9e3779b97f4a7c15ULL) >> 54) % QUERY_SEEN_SLOTS;
+	for (unsigned probe = 0; probe < QUERY_SEEN_SLOTS; probe++, slot = (slot + 1) % QUERY_SEEN_SLOTS) {
+		if (seen[slot] == key) {
+			return false;
+		}
+		if (seen[slot] == 0) {
+			seen[slot] = key;
+			return true;
+		}
+	}
+	return false;
+}
+
 static struct value
 query_property(const char *operation, AudioObjectID object, pid_t client,
     const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier)
@@ -906,7 +934,11 @@ query_property(const char *operation, AudioObjectID object, pid_t client,
 	}
 	pthread_mutex_lock(&lock);
 	v = property(object, address, qualifier_size, qualifier);
+	bool first = query_first_seen(operation, object, address, property_exists(&v));
 	pthread_mutex_unlock(&lock);
+	if (!first) {
+		return v;
+	}
 	say("hakios: audio: %s object %u (%s) pid %d " FOURCC_FORMAT " (%#x) " FOURCC_FORMAT
 	    " element %u %s (%u bytes)\n", operation, (unsigned)object, name == NULL ? "-" : name, (int)client,
 	    FOURCC(address->mSelector), (unsigned)address->mSelector, FOURCC(address->mScope),
@@ -1036,7 +1068,10 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	case kAudioStreamPropertyTerminalType:
 	case STREAM_IS_TAP:
 	case kAudioSelectorControlPropertyCurrentItem:
-		if (v.size == sizeof(UInt32)) {
+		pthread_mutex_lock(&lock);
+		bool first = v.size == sizeof(UInt32) && query_first_seen("local", object, address, v.u.words[0]);
+		pthread_mutex_unlock(&lock);
+		if (first) {
 			say("hakios: audio: local object %u " FOURCC_FORMAT " " FOURCC_FORMAT " returned %u (0x%08x)\n",
 			    (unsigned)object, FOURCC(address->mSelector), FOURCC(address->mScope),
 			    (unsigned)v.u.words[0], (unsigned)v.u.words[0]);

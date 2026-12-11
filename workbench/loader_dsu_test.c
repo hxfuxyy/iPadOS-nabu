@@ -1045,14 +1045,31 @@ hfs_format_test(const char *file, uint64_t size, bool ext4, const char *package_
 	CHECK(dsu_map_write(data, trace_map, 0, sector, sizeof(sector)), "simulate dirty volume");
 	before = write_count;
 	CHECK(dsu_hfs_prepare(data) && write_count == before, "dirty volume never reformatted");
+	uint8_t alt[4096];
+	CHECK(!dsu_map_read(data, trace_map, size - sizeof(alt), sizeof(alt), alt), "read alternate for repair");
 	sector[DSU_HFS_HEADER + 3] ^= 1;
 	CHECK(dsu_map_write(data, trace_map, 0, sector, sizeof(sector)), "damage version field");
 	before = write_count;
-	CHECK(!dsu_hfs_prepare(data) && write_count == before, "recognizable damaged HFS preserved");
+	CHECK(dsu_hfs_prepare(data) && write_count == before + 1, "damaged primary rebuilt from the alternate");
+	CHECK(!dsu_map_read(data, trace_map, 0, sizeof(sector), sector), "read rebuilt primary");
+	CHECK(!memcmp(sector + DSU_HFS_HEADER, alt + DSU_HFS_ALT, 6) && !(sector[DSU_HFS_HEADER + 6] & 1) &&
+	      !memcmp(sector + DSU_HFS_HEADER + 8, alt + DSU_HFS_ALT + 8, 504), "rebuilt primary is the alternate, marked dirty");
 	memset(sector, 0, sizeof(sector));
 	CHECK(dsu_map_write(data, trace_map, 0, sector, sizeof(sector)), "simulate loss of primary");
 	before = write_count;
-	CHECK(!dsu_hfs_prepare(data) && write_count == before, "alternate alone prevents reformat");
+	CHECK(dsu_hfs_prepare(data) && write_count == before + 1, "lost primary rebuilt from the alternate");
+	CHECK(!dsu_map_read(data, trace_map, 0, sizeof(sector), sector) && dsu_hfs_signature(sector + DSU_HFS_HEADER),
+	      "lost primary readable again");
+	sector[DSU_HFS_HEADER + 3] ^= 1;
+	CHECK(dsu_map_write(data, trace_map, 0, sector, sizeof(sector)), "damage primary again");
+	alt[DSU_HFS_ALT + 3] ^= 1;
+	CHECK(dsu_map_write(data, trace_map, size - sizeof(alt), alt, sizeof(alt)), "damage alternate");
+	before = write_count;
+	CHECK(!dsu_hfs_prepare(data) && write_count == before, "both headers damaged: preserved");
+	memset(sector, 0, sizeof(sector));
+	CHECK(dsu_map_write(data, trace_map, 0, sector, sizeof(sector)), "lose primary with damaged alternate");
+	before = write_count;
+	CHECK(!dsu_hfs_prepare(data) && write_count == before, "damaged alternate alone prevents reformat");
 	return failures ? 1 : 0;
 }
 

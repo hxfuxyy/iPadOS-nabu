@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import re
 import struct
 import subprocess
 import tempfile
@@ -31,6 +32,7 @@ ADAPTER = r"""
 
 typedef char uuid_string_t[37];
 #include "hfs_format.h"
+#undef EFTYPE
 #define EFTYPE 79
 #define MAXPATHLEN 1024
 #define hfs_malloc_data(size) malloc(size)
@@ -107,9 +109,12 @@ int main(int argc, char **argv)
     HFSPlusVolumeHeader vh;
     assert(!fstat(fileno(image.file), &st));
     assert(!fseeko(image.file, 1024, SEEK_SET) && fread(&vh, 1, sizeof(vh), image.file) == sizeof(vh));
+    uint32_t stale[4];
+    unsigned stale_count = 0;
     const struct fsck_io io = {
         .arg = &image, .read = read_image, .write = write_image,
         .flush = flush_image, .expired = expired, .fold_compare = fold_compare,
+        .stale_attrs = stale, .stale_attr_count = &stale_count, .stale_attr_slots = 4,
     };
     int error = hfs_fsck_lite_prepare(&io, &vh, st.st_size, atoi(argv[2]) == 1);
     /* Emulate the successful mount's later volume-header publication. */
@@ -118,8 +123,9 @@ int main(int argc, char **argv)
         assert(fwrite(&vh, 1, sizeof(vh), image.file) == sizeof(vh));
     }
     assert(!fclose(image.file));
-    printf("result=%d reads=%u read_bytes=%llu writes=%u flushes=%u\n", error, image.reads,
-        (unsigned long long)image.read_bytes, image.writes, image.flushes);
+    printf("result=%d reads=%u read_bytes=%llu writes=%u flushes=%u stale=%u stale_id=%u\n", error,
+        image.reads, (unsigned long long)image.read_bytes, image.writes, image.flushes, stale_count,
+        stale_count ? stale[0] : 0);
 }
 """
 
@@ -189,7 +195,7 @@ def attr_key(file_id, start, name):
     raw = hfs.pack("HII", 0, file_id, start) + hfs.unistr(name)
     return hfs.pack("H", len(raw)) + raw
 
-def install_overflow_fixture(path):
+def install_overflow_fixture(path, attr_id=16):
     cat_at, attr_at, ext_at = (fork_at(path, i) for i in (2, 3, 1))
     data_start = (attr_at // B) + 32
     new = data_start + 32
@@ -206,8 +212,8 @@ def install_overflow_fixture(path):
     attr_blocks = 10
     extents = b"".join(hfs.pack("II", new + 64 + 2 * n, 1) for n in range(8))
     write(path, VH + FORK_FIELDS[3], hfs.pack("QII", attr_blocks * B, 0, attr_blocks) + extents)
-    attr = [attr_key(16, 0, "big") + hfs.pack("II", 0x20, 0) + fork(new + 24, [1] * 8, 9),
-            attr_key(16, 8, "big") + hfs.pack("II", 0x30, 0) +
+    attr = [attr_key(attr_id, 0, "big") + hfs.pack("II", 0x20, 0) + fork(new + 24, [1] * 8, 9),
+            attr_key(attr_id, 8, "big") + hfs.pack("II", 0x30, 0) +
             hfs.pack("II", new + 40, 1) + bytes(56)]
     attr_tree = hfs.btree(2 * B, 5, 266, 32, attr, 0xbc, 6)
     attr_tree = bytearray(attr_tree)
@@ -224,6 +230,9 @@ def install_overflow_fixture(path):
     claimed |= {new + i for i in range(24, 41, 2)}
     claimed |= {new + i for i in range(64, 80, 2)} | {new + 80, new + 81}
     return claimed
+
+def new_start(path):
+    return (fork_at(path, 3) // B) + 64
 
 def expected_bitmap(claimed, total):
     data = bytearray((total + 7) // 8)
@@ -268,6 +277,42 @@ def cases(temp, binary):
     _, stats = mount(binary, image)
     assert u32(image, VH + 64) == 100 and stats["writes"] == 0
 
+    for next_id, expected in ((60, 0), (16, 79)):
+        gone = temp / f"gone-{next_id}.hfs"
+        shutil.copyfile(base, gone)
+        dirty(gone)
+        install_overflow_fixture(gone, attr_id=40)
+        write(gone, VH + 64, hfs.pack("I", next_id))
+        log, stats = mount(binary, gone, expected)
+        if expected:
+            assert "may be handed out again (id 40)" in log
+        else:
+            assert "1 files gone with their attributes left" in log
+            assert stats["stale"] == 1 and stats["stale_id"] == 40
+
+    for allocated, expect_blocks in ((10, 9), (11, 9)):
+        grown = temp / f"grown-{allocated}.hfs"
+        shutil.copyfile(base, grown)
+        dirty(grown)
+        install_overflow_fixture(grown)
+        cat_at = fork_at(grown, 2)
+        records = records_at(grown, cat_at + 2 * B, 2 * B)
+        for i, record in enumerate(records):
+            key_size = 2 + struct.unpack_from(">H", record)[0]
+            value = record[key_size:]
+            if value[:2] == hfs.pack("H", 2) and value[8:12] == hfs.pack("I", 16):
+                records[i] = record[:key_size] + value[:88] + fork(new_start(grown), [1] * 8, allocated) + value[168:]
+                at = i
+        write(grown, cat_at + 2 * B, hfs.node(-1, 1, records, 2 * B))
+        log, stats = mount(binary, grown)
+        assert "repaired 1 forks" in log
+        record = records_at(grown, cat_at + 2 * B, 2 * B)[at]
+        key_size = 2 + struct.unpack_from(">H", record)[0]
+        size, total = struct.unpack_from(">Q", record, key_size + 88)[0], struct.unpack_from(">I", record, key_size + 100)[0]
+        assert (size, total) == (expect_blocks * B, expect_blocks)
+        log, stats = mount(binary, grown)
+        assert stats["writes"] == 0 or "repaired" not in log
+
     equal = temp / "equal.hfs"
     shutil.copyfile(base, equal)
     dirty(equal)
@@ -288,9 +333,22 @@ def cases(temp, binary):
         if record[key_bytes:key_bytes + 2] == hfs.pack("H", 2):
             records[i] = record[:key_bytes + 104] + hfs.pack("I", data_start) + record[key_bytes + 108:]
     write(cross, cat_at + 2 * B, hfs.node(-1, 1, records, 2 * B))
-    before = digest(cross)
-    log, stats = mount(binary, cross, 79, wipe=True)
-    assert "cross-linked" in log and stats["writes"] == 0 and digest(cross) == before
+    shared = read(cross, data_start * B, B)
+    log, stats = mount(binary, cross, wipe=True)
+    assert "cross-linked" not in log and "reformat" not in log and "shared with another file" in log
+    copy = int(re.search(r"copied to (\d+)", log).group(1))
+    assert copy != data_start and read(cross, copy * B, B) == shared
+    assert read(cross, data_start * B, B) == shared
+    bitmap = read(cross, fork_at(cross, 0), SIZE // B // 8)
+    assert bitmap[copy // 8] & (0x80 >> (copy % 8)) and bitmap[data_start // 8] & (0x80 >> (data_start % 8))
+    starts = []
+    for record in records_at(cross, cat_at + 2 * B, 2 * B):
+        key_bytes = 2 + struct.unpack_from(">H", record)[0]
+        if record[key_bytes:key_bytes + 2] == hfs.pack("H", 2):
+            starts.append(struct.unpack_from(">I", record, key_bytes + 104)[0])
+    assert copy in starts
+    log, stats = mount(binary, cross)
+    assert "shared with another file" not in log and "cross-linked" not in log
 
     for index in (1, 2, 3):
         torn = temp / f"torn-{index}.hfs"
@@ -318,10 +376,14 @@ def cases(temp, binary):
     shutil.copyfile(base, flagged)
     write(flagged, VH + 4, hfs.pack("I", 0x4000))
     bitmap_bit(flagged, data_start, False)
-    before = digest(flagged)
-    log, stats = mount(binary, flagged, 30, wipe=True)
-    assert "reformat" not in log and stats["writes"] == 0 and digest(flagged) == before
+    log, stats = mount(binary, flagged, wipe=True)
+    assert "reformat" not in log and "inconsistency mark cleared" in log and "1 marked allocated" in log
+    assert not u32(flagged, VH + 4) & 0x4000
+    write(flagged, VH + 4, hfs.pack("I", 0x4000))
     write(flagged, fork_at(flagged, 2) + 2 * B, bytes(2 * B))
+    before = digest(flagged)
+    log, stats = mount(binary, flagged, 30)
+    assert "inconsistency mark cleared" not in log and stats["writes"] == 0 and digest(flagged) == before
     log, _ = mount(binary, flagged, wipe=True)
     assert "reformatted empty HFSX volume" in log
 

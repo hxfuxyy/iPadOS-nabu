@@ -109,5 +109,8 @@ ab_attr_pack(uint64_t base, uint32_t priority, uint32_t active, uint32_t tries,
 uint32_t ab_slot_crc32(const uint8_t *buf, size_t len);
 enum ab_slot_status ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out);
 enum ab_slot_status ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_switch_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_switch(efi_boot_services *bs, int slot, struct ab_slot_result *out);
+int ab_slot_active(efi_boot_services *bs);
 
 #endif

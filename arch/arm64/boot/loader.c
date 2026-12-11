@@ -59,6 +59,7 @@
 #include "src/pac.c"
 #include "src/pull.c"             /* pull=1: resident USB export mailbox and buffer */
 #include "src/usb.c"
+#include "src/mtp.c"              /* the MTP interface's bulk streams, served by XNU's MTP daemon */
 #include "src/usbnet.c"           /* usbnet=1: resident Ethernet rings and USB commands */
 #include "src/run.c"
 
@@ -66,6 +67,10 @@
 #include "src/download.c"
 #include "src/pull_command.c"
 #include "src/commands.c"
+#include "src/smb5.c"             /* the charger's currents while the system is off */
+#include "src/panel_light.c"      /* the LCD's light while the system is off */
+#include "src/offmode.c"          /* the charger switched the tablet on: charge with the system off */
+#include "src/bootmenu.c"          /* the menu when HakiOS starts */
 #include "src/start.c"
 
 efi_status EFIAPI
@@ -87,6 +92,7 @@ efi_main(efi_handle image, efi_system_table *st)
 		struct ab_slot_result ab_res;
 		enum ab_slot_status ab_st = ab_slot_restore_if_oneshot(BS, &ab_res);
 
+		boot_ab_restored = ab_st == AB_SLOT_RESTORED;
 		if (ab_st == AB_SLOT_RESTORED) {
 			print("ab_slot: restored slot %s (deactivated %s, boot_lun=%d)\n",
 			    ab_res.restored_slot == 0 ? "_a" : "_b",
