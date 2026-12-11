@@ -1177,6 +1177,50 @@ save_sysctl_file(const char *name, const char *file)
 }
 #endif
 
+#ifdef __APPLE__
+#define METAL_ARGS_MAX 4096
+#define METAL_ARGS_SHARED LOG_DIR "/metal.args"
+#define METAL_ARGS_PRIVATE "/private/var/hakios/metal.args"
+
+static ssize_t
+read_small(const char *path, char *buf, size_t cap)
+{
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) return -1;
+	ssize_t n = read(fd, buf, cap);
+	close(fd);
+	return n;
+}
+
+static void
+sync_metal_args(void)
+{
+	char shared[METAL_ARGS_MAX + 1], current[METAL_ARGS_MAX + 1], pending[64];
+	ssize_t n = read_small(METAL_ARGS_SHARED, shared, sizeof(shared));
+	ssize_t m = read_small(METAL_ARGS_PRIVATE, current, sizeof(current));
+
+	if (n < 0 || n > METAL_ARGS_MAX) return;
+	if (n == 0) {
+		if (m >= 0 && !unlink(METAL_ARGS_PRIVATE))
+			fprintf(stderr, "hakios-mtp: metal.args removed\n");
+		return;
+	}
+	if (m == n && !memcmp(shared, current, (size_t)n)) return;
+	mkdir("/private/var/hakios", 0755);
+	snprintf(pending, sizeof(pending), "%s.pending", METAL_ARGS_PRIVATE);
+	int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) return;
+	ssize_t done = write(fd, shared, (size_t)n);
+	close(fd);
+	if (done != n || rename(pending, METAL_ARGS_PRIVATE)) {
+		unlink(pending);
+		return;
+	}
+	fprintf(stderr, "hakios-mtp: metal.args from HakiOS Logs installed (%zd bytes), used from the next start of each "
+	    "process\n", n);
+}
+#endif
+
 static void
 save_logs(int force)
 {
@@ -1186,6 +1230,7 @@ save_logs(int force)
 
 	if (stdio_mode || (!force && now - saved < LOG_EVERY_S)) return;
 	saved = now;
+	sync_metal_args();
 	save_sysctl_file("kern.hakios.log", "current-boot.log");
 #else
 	(void)force;
