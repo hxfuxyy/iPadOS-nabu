@@ -1313,12 +1313,9 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
-		unsigned int kb_ready = 0, usb_kbd = 0, usb_mouse = 0;
-		size_t kb_sz = sizeof(kb_ready);
-		bool want_kbd = (sysctlbyname("kern.hakios.xiaomi_kb", &kb_ready, &kb_sz, NULL, 0) == 0 && kb_ready != 0);
-		kb_sz = sizeof(usb_kbd);
-		want_kbd |= (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &kb_sz, NULL, 0) == 0 && usb_kbd != 0);
-		if (want_kbd) {
+		unsigned int usb_kbd = 0, usb_mouse = 0;
+		size_t kb_sz = sizeof(usb_kbd);
+		if (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &kb_sz, NULL, 0) == 0 && usb_kbd != 0) {
 			keyboard = make_service(client, "HakiOS USB Keyboard",
 			    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
 			say("hakios: input: keyboard service %p (pre-connected)\n", (void *)keyboard);
@@ -1347,7 +1344,7 @@ input_thread(__unused void *arg)
 		if (t.type == HAKIOS_COVER_STATE) {
 			cover_state(buttons, t.finger, lock_held);
 		} else if (t.type == HAKIOS_KEY_DOWN || t.type == HAKIOS_KEY_UP) {
-			if (keyboard == NULL && client != NULL) {
+			if (keyboard == NULL && client != NULL && t.type == HAKIOS_KEY_DOWN && t.finger != 0 && t.x != 0) {
 				keyboard = make_service(client, "HakiOS USB Keyboard",
 				    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
 				say("hakios: input: keyboard service %p\n", (void *)keyboard);
