@@ -7,6 +7,8 @@
 #define PANEL_LIGHT_TLMM     0x03000000ul
 #define PANEL_LIGHT_ADDRESS  0x11u
 #define PANEL_LIGHT_ID       0x01u
+#define PANEL_LIGHT_BRT_LSB  0x04u
+#define PANEL_LIGHT_BRT_MSB  0x05u
 #define PANEL_LIGHT_EN       0x08u
 
 static const uint32_t panel_light_pin[2] = { 0xd00000u, 0xd01000u };
@@ -44,7 +46,7 @@ wr(uint64_t a, uint32_t v)
 #include "../../../../drivers/board/i2c_gpio.h"
 
 static struct i2c_gpio panel_light_bus = { .sda = 0, .scl = 1 };
-static uint8_t panel_light_saved;
+static uint8_t panel_light_saved[2];
 static int panel_light_dark;
 
 static bool
@@ -72,24 +74,26 @@ panel_light(int on)
 {
 	if (on ? !panel_light_dark : panel_light_dark) return;
 	if (!on) {
-		uint8_t id = 0xff, en = 0, off = 0;
+		uint8_t id = 0xff, en = 0, lsb = 0, msb = 0, zero = 0;
 		if (!panel_light_register(PANEL_LIGHT_ID, &id, false) || id == 0xff ||
-		    !panel_light_register(PANEL_LIGHT_EN, &en, false) || !(en & 0x40) || !(en & 0x3f)) {
-			print("panel light: no KTZ8866 lit at %x (id %x, BL_EN %x); left on\n", (uint64_t)PANEL_LIGHT_ADDRESS,
-			    (uint64_t)id, (uint64_t)en);
+		    !panel_light_register(PANEL_LIGHT_EN, &en, false) || !(en & 0x40) || !(en & 0x3f) ||
+		    !panel_light_register(PANEL_LIGHT_BRT_LSB, &lsb, false) || !panel_light_register(PANEL_LIGHT_BRT_MSB, &msb, false) ||
+		    (msb == 0 && lsb == 0)) {
+			print("panel light: no KTZ8866 lit at %x (id %x, BL_EN %x, brightness %x/%x); left on\n",
+			    (uint64_t)PANEL_LIGHT_ADDRESS, (uint64_t)id, (uint64_t)en, (uint64_t)msb, (uint64_t)lsb);
 			return;
 		}
-		if (!panel_light_register(PANEL_LIGHT_EN, &off, true)) {
-			print("panel light: writing BL_EN failed; left on\n");
-			return;
+		panel_light_saved[0] = lsb;
+		panel_light_saved[1] = msb;
+		if (!panel_light_register(PANEL_LIGHT_BRT_LSB, &zero, true) || !panel_light_register(PANEL_LIGHT_BRT_MSB, &zero, true)) {
+			print("panel light: writing the brightness failed\n");
 		}
-		panel_light_saved = en;
 		panel_light_dark = 1;
 		return;
 	}
-	uint8_t en = panel_light_saved;
-	if (!panel_light_register(PANEL_LIGHT_EN, &en, true)) {
-		print("panel light: restoring BL_EN %x failed\n", (uint64_t)en);
+	uint8_t lsb = panel_light_saved[0], msb = panel_light_saved[1];
+	if (!panel_light_register(PANEL_LIGHT_BRT_LSB, &lsb, true) || !panel_light_register(PANEL_LIGHT_BRT_MSB, &msb, true)) {
+		print("panel light: restoring the brightness %x/%x failed\n", (uint64_t)msb, (uint64_t)lsb);
 		return;
 	}
 	panel_light_dark = 0;
