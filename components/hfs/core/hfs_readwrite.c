@@ -1623,7 +1623,7 @@ authorize_bsd_flags(vnode_t vp, vfs_context_t ctx, uint32_t flags)
 	return 0;
 }
 
-/* Same advisory operation that ramfs accepts for the wallpaper store. */
+/* An advisory operation the wallpaper store asks for. */
 #define HAKIOS_APFSIOC_MARK_PURGEABLE _IOWR('J', 68, uint64_t)
 
 /*

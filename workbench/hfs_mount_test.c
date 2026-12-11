@@ -7,6 +7,8 @@
 #define chmod mock_chmod
 #define chown mock_chown
 #define mini_syscall mock_syscall
+#define open mock_open
+#define getdirentries mock_getdirentries
 #define sysctlbyname mock_sysctl
 #include "../init/init.c"
 #undef main
@@ -15,9 +17,9 @@ int errno;
 static const char *cmdline;
 static int mount_error, marker, seed_error, marker_error, unmount_error;
 static int hfs_mount_flags, stat_calls;
-static int hfs_calls, ramfs_calls, hfs_seeds, ramfs_seeds, mark_calls, unmount_calls, invalid;
+static int hfs_calls, other_mounts, hfs_seeds, mark_calls, unmount_calls, invalid;
 static const char tmp_path[] = VAR_MOUNT "/tmp";
-static int testing_tmp, tmp_stat_error, tmp_type, tmp_permissions_error, chmod_calls, chown_calls;
+static int testing_tmp, tmp_stat_error, tmp_type, tmp_open_error, tmp_permissions_error, chmod_calls, chown_calls, open_calls;
 static const char documents_path[] = VAR_MOUNT "/mobile/Documents";
 static int testing_documents, documents_mkdir_error, documents_chown_error, mkdir_calls, rmdir_calls;
 
@@ -33,14 +35,7 @@ mock_sysctl(const char *name, void *out, size_t *len, const void *in, size_t inl
 int
 mock_mount(const char *type, const char *path, int flags, void *args)
 {
-	if (testing_tmp) {
-		invalid |= strcmp(type, "ramfs") != 0 || strcmp(path, tmp_path) != 0 ||
-		    flags != 0 || args != NULL;
-		ramfs_calls++;
-		errno = 5;
-		return mount_error ? -1 : 0;
-	}
-	invalid |= strcmp(path, VAR_MOUNT) != 0;
+	invalid |= testing_tmp || strcmp(path, VAR_MOUNT) != 0;
 	if (strcmp(type, "hfs") == 0) {
 		const char *device;
 		memcpy(&device, args, sizeof(device));
@@ -50,8 +45,25 @@ mock_mount(const char *type, const char *path, int flags, void *args)
 		errno = 30;
 		return mount_error ? -1 : 0;
 	}
-	invalid |= strcmp(type, "ramfs") != 0 || flags != 0 || args != NULL;
-	ramfs_calls++;
+	other_mounts++;
+	return -1;
+}
+
+int
+mock_open(const char *path, int flags, int mode)
+{
+	(void)flags; (void)mode;
+	invalid |= !testing_tmp || strcmp(path, tmp_path) != 0;
+	open_calls++;
+	errno = 13;
+	return tmp_open_error ? -1 : 1000;
+}
+
+ssize_t
+mock_getdirentries(int fd, void *buf, size_t count, off_t *position)
+{
+	(void)buf; (void)count; (void)position;
+	invalid |= fd != 1000;
 	return 0;
 }
 
@@ -132,12 +144,9 @@ mock_syscall(long number, long path, long flags, long c, long d, long e, long f)
 static int
 mock_seed(int persistent)
 {
-	if (persistent) {
-		hfs_seeds++;
-		return !seed_error;
-	}
-	ramfs_seeds++;
-	return 1;
+	invalid |= !persistent;
+	hfs_seeds++;
+	return !seed_error;
 }
 
 int
@@ -147,19 +156,19 @@ main(void)
 	const struct {
 		const char *args;
 		int mount_error, marker, seed_error, marker_error, unmount_error;
-		int hfs, hfs_seed, mark, unmount, ramfs, success, persistent;
+		int hfs, hfs_seed, mark, unmount, success, persistent;
 	} cases[] = {
-		{"hfs=1 dsudata=1",             0, 0, 0, 0, 0,  0, 0, 0, 0, 1, 1, 0},
-		{"hfs=10 dsudata=1 ufs_write=1", 0, 0, 0, 0, 0,  0, 0, 0, 0, 1, 1, 0},
-		{"hfs=1 dsudata=0 ufs_write=1",  0, 0, 0, 0, 0,  0, 0, 0, 0, 1, 1, 0},
-		{full,                          1, 0, 0, 0, 0,  1, 0, 0, 0, 1, 1, 0},
-		{full,                          0, 0, 0, 0, 0,  1, 1, 1, 0, 0, 1, 1},
-		{full,                          0, 1, 0, 0, 0,  1, 0, 0, 0, 0, 1, 1},
-		{full,                          0, 2, 0, 0, 0,  1, 0, 0, 1, 1, 1, 0},
-		{full,                          0,-1, 0, 0, 0,  1, 0, 0, 1, 1, 1, 0},
-		{full,                          0, 0, 1, 0, 0,  1, 1, 0, 1, 1, 1, 0},
-		{full,                          0, 0, 0, 1, 1,  1, 1, 1, 2, 1, 1, 0},
-		{full,                          0, 0, 0, 1, 2,  1, 1, 1, 2, 0, -1, 0},
+		{"hfs=1 dsudata=1",             0, 0, 0, 0, 0,  0, 0, 0, 0, -1, 0},
+		{"hfs=10 dsudata=1 ufs_write=1", 0, 0, 0, 0, 0,  0, 0, 0, 0, -1, 0},
+		{"hfs=1 dsudata=0 ufs_write=1",  0, 0, 0, 0, 0,  0, 0, 0, 0, -1, 0},
+		{full,                          1, 0, 0, 0, 0,  1, 0, 0, 0, -1, 0},
+		{full,                          0, 0, 0, 0, 0,  1, 1, 1, 0, 1, 1},
+		{full,                          0, 1, 0, 0, 0,  1, 0, 0, 0, 1, 1},
+		{full,                          0, 2, 0, 0, 0,  1, 0, 0, 1, -1, 0},
+		{full,                          0,-1, 0, 0, 0,  1, 0, 0, 1, -1, 0},
+		{full,                          0, 0, 1, 0, 0,  1, 1, 0, 1, -1, 0},
+		{full,                          0, 0, 0, 1, 1,  1, 1, 1, 2, -1, 0},
+		{full,                          0, 0, 0, 1, 2,  1, 1, 1, 2, -1, 0},
 	};
 	for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		cmdline = cases[i].args;
@@ -168,59 +177,56 @@ main(void)
 		seed_error = cases[i].seed_error;
 		marker_error = cases[i].marker_error;
 		unmount_error = cases[i].unmount_error;
-		hfs_calls = ramfs_calls = hfs_seeds = ramfs_seeds = mark_calls = unmount_calls = var_on_hfs = 0;
+		hfs_calls = other_mounts = hfs_seeds = mark_calls = unmount_calls = var_on_hfs = 0;
 		if (mount_var(mock_seed) != cases[i].success || invalid ||
 		    hfs_calls != cases[i].hfs || hfs_seeds != cases[i].hfs_seed ||
-		    mark_calls != cases[i].mark || unmount_calls != cases[i].unmount ||
-		    ramfs_calls != cases[i].ramfs || ramfs_seeds != cases[i].ramfs ||
+		    mark_calls != cases[i].mark || unmount_calls != cases[i].unmount || other_mounts ||
 		    var_on_hfs != cases[i].persistent || hfs_mount_flags != 0 ||
 		    var_hfs_diagnostics) {
 			printf("FAIL mount decision case %u\n", i);
 			return 1;
 		}
 	}
-	printf("PASS HFS+ mount decision, first seed, reuse and ramfs fallback\n");
+	printf("PASS HFS+ mount decision, first seed, reuse, and no data volume without HFS+\n");
 	cmdline = "hfs=1 dsudata=1 hfs_repair=1";
 	for (int rejected = 0; rejected <= 1; ++rejected) {
 		mount_error = rejected;
-		hfs_calls = ramfs_calls = hfs_seeds = ramfs_seeds = mark_calls = unmount_calls = 0;
+		hfs_calls = other_mounts = hfs_seeds = mark_calls = unmount_calls = 0;
 		stat_calls = var_on_hfs = var_hfs_diagnostics = 0;
-		if (mount_var(mock_seed) != 1 || invalid || hfs_calls != 1 ||
+		if (mount_var(mock_seed) != (rejected ? -1 : 1) || invalid || hfs_calls != 1 ||
 		    hfs_mount_flags != MNT_RDONLY || hfs_seeds || stat_calls ||
 		    mark_calls || unmount_calls || var_on_hfs != !rejected ||
-		    var_hfs_diagnostics != !rejected || ramfs_calls != rejected ||
-		    ramfs_seeds != rejected) {
+		    var_hfs_diagnostics != !rejected || other_mounts) {
 			printf("FAIL HFS+ diagnostic mount case %d\n", rejected);
 			return 1;
 		}
 	}
 	printf("PASS HFS+ read-only diagnostics without write opt-in, seeding or marker check\n");
 	static const struct {
-		int stat_error, type, mount_error, permissions_error;
-		int mounts, permissions, unmounts;
+		int stat_error, type, open_error, permissions_error;
+		int opens, permissions;
 	} tmp_cases[] = {
-		{0, S_IFDIR, 0, 0, 1, 1, 0},
-		{1, S_IFDIR, 0, 0, 0, 0, 0},
-		{0, S_IFLNK, 0, 0, 0, 0, 0},
-		{0, S_IFDIR, 1, 0, 1, 0, 0},
-		{0, S_IFDIR, 0, 1, 1, 1, 1},
+		{0, S_IFDIR, 0, 0, 1, 1},
+		{1, S_IFDIR, 0, 0, 0, 0},
+		{0, S_IFLNK, 0, 0, 0, 0},
+		{0, S_IFDIR, 1, 0, 1, 1},
+		{0, S_IFDIR, 0, 1, 1, 1},
 	};
 	testing_tmp = 1;
-	unmount_error = 0;
 	for (unsigned i = 0; i < sizeof(tmp_cases) / sizeof(tmp_cases[0]); i++) {
 		tmp_stat_error = tmp_cases[i].stat_error;
 		tmp_type = tmp_cases[i].type;
-		mount_error = tmp_cases[i].mount_error;
+		tmp_open_error = tmp_cases[i].open_error;
 		tmp_permissions_error = tmp_cases[i].permissions_error;
-		ramfs_calls = chmod_calls = chown_calls = unmount_calls = 0;
-		mount_hfs_tmp();
-		if (invalid || ramfs_calls != tmp_cases[i].mounts || chmod_calls != tmp_cases[i].permissions ||
-		    chown_calls != tmp_cases[i].permissions || unmount_calls != tmp_cases[i].unmounts) {
-			printf("FAIL HFS+ temporary mount case %u\n", i);
+		other_mounts = open_calls = chmod_calls = chown_calls = unmount_calls = 0;
+		clear_hfs_tmp();
+		if (invalid || other_mounts || unmount_calls || open_calls != tmp_cases[i].opens ||
+		    chmod_calls != tmp_cases[i].permissions || chown_calls != tmp_cases[i].permissions) {
+			printf("FAIL HFS+ temporary directory case %u\n", i);
 			return 1;
 		}
 	}
-	printf("PASS HFS+ temporary mount setup and fallback\n");
+	printf("PASS HFS+ temporary directory emptied at start\n");
 	testing_tmp = 0;
 	testing_documents = 1;
 	static const struct {

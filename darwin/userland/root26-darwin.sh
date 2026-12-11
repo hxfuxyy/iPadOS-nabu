@@ -30,7 +30,7 @@ CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protec
 LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
 $CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
 $CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
-for prog in init stage0 stage0dsu child var_store; do
+for prog in init stage0 stage0dsu child; do
 	$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
 done
 $DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
@@ -54,7 +54,6 @@ cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
 cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
 cp "$OBJ/child" "$T/bin/child"
-cp "$OBJ/var_store" "$T/bin/var_store"
 cp "$OBJ/net_test" "$T/bin/net_test"
 for f in ${EXTRA_BIN:-}; do
 	"$PACSTRIP" macho "$f" "$T/bin/$(basename "$f")" > /dev/null && chmod 755 "$T/bin/$(basename "$f")"
@@ -351,8 +350,8 @@ flags = {'MobileTimerFlags': {'core_data': {'Enabled': major >= 27}}}
 for domain, features in flags.items():
     with (tree / f'var/preferences/FeatureFlags/Domain/{domain}.plist').open('wb') as f:
         plistlib.dump(features, f)
-# Darwin 27's optional local indexer exits with ENODEV on nabu's ramfs data volume.
-# Init installs the override before launchd when the data volume is ramfs.
+# Darwin 27's optional local indexer exits with ENODEV on nabu's data volume.
+# Init installs the override before launchd.
 if major >= 27 and sys.argv[3] == 'nabu':
     with (tree / 'etc/FileIndexer.plist').open('wb') as f:
         plistlib.dump({'IndexerDaemon': {'Enabled': False}}, f)
@@ -466,7 +465,6 @@ cat > $T/etc/rc.jobs <<'EOF'
 /hakios/bin/net_test usbnet
 EOF
 fi
-{ echo "/hakios/bin/var_store watch &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 python3 "$IOS_REPO/tools/apfs/mkapfs.py" -z "${PLAIN[@]}" -o "$IOS/root26-darwin.apfs" hakios="$T" | tail -1
 ls -la "$IOS/root26-darwin.apfs"
 

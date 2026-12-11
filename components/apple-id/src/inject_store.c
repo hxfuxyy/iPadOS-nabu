@@ -1901,7 +1901,7 @@ static IMP old_restricted_region;
  * line (exec_env=NAME:VAR=1), which means a new image and a new boot for each one: eight minutes a question,
  * nearly all of it waiting. /var/hakios-store.conf is read instead, once per process, as lines NAME=VALUE
  * (# starts a comment); a switch that is not in the file falls back to the environment, so the boot line
- * still works. /var is kept across runs (var_store=1) and is writable over SSH, so a question now costs
+ * still works. /var is kept across runs (HFS+) and is writable over SSH, so a question now costs
  * writing a line, killing the application and opening it again -- seconds, inside one boot.
  */
 static const char *

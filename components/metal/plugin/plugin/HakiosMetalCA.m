@@ -2788,7 +2788,7 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 	ca_prof_start();
 	/* (hakios) the window server's compiled stages kept on disk (hakios-metal: compileStage's cache), so that a
 	 * CoreAnimation shader compiled once is not compiled again by the next window server; and no listings.
-	 * In /var/db, not /var/tmp: var_store (var_store=1 ufs_write=1) keeps /private/var across boots but leaves tmp
+	 * In /var/db, not /var/tmp: /private/var is kept across boots but init empties tmp
 	 * out by design, so a cache in /var/tmp started empty at every boot and the first minute of every boot paid the
 	 * 66 to 103 compiles again. A cache in the image (HM_CACHE_SEED, read-only, put there by
 	 * darwin/tools/metal-cache-pull.sh from an earlier boot's) is looked in after it and never written. */

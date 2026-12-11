@@ -147,7 +147,7 @@ files_init(void)
 {
 	struct statfs volume;
 	if (statfs("/private/var", &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0 ||
-	    (strcmp(volume.f_fstypename, "ramfs") != 0 && strcmp(volume.f_fstypename, "hfs") != 0)) {
+	    strcmp(volume.f_fstypename, "hfs") != 0) {
 		return;
 	}
 	hfs_data = strcmp(volume.f_fstypename, "hfs") == 0;

@@ -14,7 +14,7 @@ The loader owns the storage controller. The kernel reaches the data partition th
 | `dsudata=auto ufs_write=1 hfs=1` (packaged default) | The loader validates the active DSU's map, prepares an HFS+ volume on `userdata_gsi` if needed, and allows writes inside it. Init mounts it on `/private/var`. |
 | `dsudata=1` | Exposes `userdata_gsi` read-only as `/dev/ufs_dsudata` and `/dev/rufs_dsudata`. |
 | `dsudata=1 ufs_write=1 dsudata_id=HASH` | As above, writable only if `HASH` matches the SHA-256 identity of the active slot's LP metadata. |
-| `dsudata` absent or `0` | No data device; `/private/var` stays in RAM. |
+| `dsudata` absent or `0` | No data device; init has no `/private/var` and halts. |
 
 `darwin/tools/mk-hakios-img.py` adds the packaged defaults to `hakios.img`. To compute the identity for the
 explicit mode, export the active slot's metadata from rooted Android and hash it:

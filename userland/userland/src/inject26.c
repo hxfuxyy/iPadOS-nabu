@@ -1599,7 +1599,7 @@ pb_error_with_domain(id self, SEL sel, id domain, long code, id info)
  * THE WALLPAPER'S LAST STEP. Every store PosterBoard makes for a poster or a descriptor has its internal directories
  * marked purgeable first (-[PBFPosterModelStoreCoordinator _accessQueue_correctPermissionsForInternalDirectories:],
  * -[PBFPosterExtensionStoreCoordinator _correctPermissionsForInternalDirectories]) by -[NSURL pbf_setPurgable:error:]:
- * open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE). That is APFS's, and /var here is the kernel's ramfs, whose ioctl
+ * open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE). That is APFS's, and /var here is not APFS: its ioctl
  * answers ENOTTY to everything; the failure comes back as an error with "errno" -1 (the return value), the store is
  * not made, and so neither the hero poster (com.apple.MercuryPoster) nor the legacy one could be set up: no lock screen
  * poster, a black wallpaper (runs glass12-14: "failed to correct file purgable", "errno=-1"). Purgeable is a hint

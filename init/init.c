@@ -1043,7 +1043,7 @@ configure_file_indexer(void)
 		}
 	}
 	if (copy_file(source, pending, 0644, 0, 0) && rename(pending, path) == 0) {
-		printf("init: FileIndexer/IndexerDaemon disabled on %s\n", var_on_hfs ? "HFS+" : "ramfs");
+		printf("init: FileIndexer/IndexerDaemon disabled\n");
 	} else {
 		printf("init: FileIndexer override failed: %s\n", strerror(errno));
 		unlink(pending);
@@ -1112,40 +1112,72 @@ mount_var(int (*seed)(int))
 		} else {
 			printf("init: HFS+ /private/var mount failed: %s\n", strerror(errno));
 		}
-		printf("init: falling back to ramfs on /private/var\n");
+	} else {
+		printf("init: /private/var is HFS+ only and the boot arguments do not ask for it (hfs=1 dsudata=1 ufs_write=1)\n");
 	}
-	int ok = mount("ramfs", VAR_MOUNT, 0, NULL) == 0;
-	if (!ok)
-		printf("  mount: %s\n", strerror(errno));
-	check(ok, "mount a memory filesystem on /private/var");
-	return ok && seed(0);
+	printf("init: no data volume: halting\n");
+	return -1;
+}
+
+static int
+remove_tree(const char *path, int keep)
+{
+	char buf[4096], child[1024];
+	struct stat st;
+	int ok = 1, fd, removed;
+
+	if (lstat(path, &st) != 0) {
+		return errno == 2;
+	}
+	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+		return unlink(path) == 0;
+	}
+	if ((fd = open(path, O_RDONLY | O_DIRECTORY, 0)) < 0) {
+		return 0;
+	}
+	do {
+		off_t position = 0;
+		ssize_t n;
+
+		removed = 0;
+		while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+			for (ssize_t at = 0; at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+				const char *name = ((struct dirent *)(buf + at))->d_name;
+
+				if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strlen(path) + strlen(name) + 2 > sizeof(child)) {
+					continue;
+				}
+				strcpy(child, path);
+				strcpy(child + strlen(child), "/");
+				strcpy(child + strlen(child), name);
+				if (remove_tree(child, 0)) {
+					removed++;
+				} else {
+					ok = 0;
+				}
+			}
+		}
+		lseek(fd, 0, SEEK_SET);
+	} while (removed > 0 && ok);
+	close(fd);
+	return ok && (keep || rmdir(path) == 0);
 }
 
 static void
-mount_hfs_tmp(void)
+clear_hfs_tmp(void)
 {
 	static const char path[] = VAR_MOUNT "/tmp";
 	struct stat st;
 
-	if (lstat(path, &st) != 0) {
-		printf("init: HFS+ %s: %s\n", path, strerror(errno));
-		return;
-	}
-	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+	if (lstat(path, &st) != 0 || (st.st_mode & S_IFMT) != S_IFDIR) {
 		printf("init: HFS+ %s is not a directory\n", path);
 		return;
 	}
-	if (mount("ramfs", path, 0, NULL) != 0) {
-		printf("init: ramfs on %s: %s\n", path, strerror(errno));
-		return;
+	if (!remove_tree(path, 1)) {
+		printf("init: HFS+ %s: not everything removed: %s\n", path, strerror(errno));
 	}
-	if (chown(path, 0, 0) == 0 && chmod(path, 01777) == 0) {
-		printf("init: fresh ramfs on %s over HFS+\n", path);
-		return;
-	}
-	printf("init: permissions for ramfs on %s: %s\n", path, strerror(errno));
-	if (mini_syscall(SYS_unmount, (long)path, 0, 0, 0, 0, 0) != 0) {
-		printf("init: unmount ramfs on %s: %s\n", path, strerror(errno));
+	if (chown(path, 0, 0) != 0 || chmod(path, 01777) != 0) {
+		printf("init: permissions for %s: %s\n", path, strerror(errno));
 	}
 }
 
@@ -1164,8 +1196,7 @@ mount_writable(void)
 	reset_var_paths();
 	if (var_hfs_diagnostics)
 		return;
-	if (var_on_hfs)
-		mount_hfs_tmp();
+	clear_hfs_tmp();
 
 	/*
 	 * dark=1: the system in dark appearance (UIKit's UserInterfaceStyleMode 2), written before
@@ -1254,14 +1285,6 @@ mount_writable(void)
 		const char *to = "/private/var/jb";
 		int dirs = 0, entries = 0, grafted;
 
-		if (!var_on_hfs && stat("/private/preboot/jb-rw", &st) == 0) {
-			if (mount("ramfs", "/private/preboot/jb-rw", 0, NULL) == 0 &&
-			    symlink("/private/preboot/jb-rw/procursus", "/private/var/jb") == 0) {
-				to = "/private/preboot/jb-rw/procursus";
-			} else {
-				printf("  the prefix on /private/preboot/jb-rw: %s\n", strerror(errno));
-			}
-		}
 		grafted = graft_tree(jb, to, 1, &dirs, &entries);
 
 		static const char *const mobiles[] = { "/private/var/jb/var/mobile", "/private/var/jb/var/mobile/Library",
@@ -1309,50 +1332,6 @@ prepare_jb(void)
 	}
 	int ready = pid > 0 && wait4(pid, &status, 0, NULL) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	check(ready, "prepare Procursus accounts and APT directories");
-}
-
-/*
- * What the last boot left in /private/var, back out of the phone's flash (var_store=1): the
- * memory filesystem is empty at every boot, so everything Darwin writes -- the home screen's layout,
- * the applications' own data, the snapshots and the baked wallpaper -- would otherwise be new
- * again every time. init/var_store.c keeps a copy in the partition darwin, past the Darwin
- * volume and the cryptexes, and puts it back here, over the skeleton: a name the skeleton has and
- * the store has too comes out as the store has it. A store that is not there or does not check
- * out leaves what the skeleton made, and the boot goes on either way -- so a bad store cannot
- * keep the phone from starting.
- */
-static void
-restore_var(void)
-{
-	if (hfs_var_requested())
-		return;
-	const char *wanted = boot_arg("var_store");
-	char *argv[3];
-	int status = 0;
-	pid_t pid;
-
-	if (wanted != NULL && strcmp(wanted, "new") == 0) {
-		/* var_store=new: begun anew, the store not read -- what another system left in it (iOS 16.5's data
-		 * volume under iOS 27 has its data migrator run instead of SpringBoard) -- and saved at the end as with 1 */
-		printf("\n-- the data volume: a new one (var_store=new), the store not read --\n");
-		return;
-	}
-	if (wanted == NULL || strcmp(wanted, "1") != 0) {
-		return;
-	}
-	printf("\n-- the data volume of the last boot --\n");
-	argv[0] = (char *)in_image("/bin/var_store");
-	argv[1] = (char *)"load";
-	argv[2] = NULL;
-	pid = fork();
-	if (pid == 0) {
-		execve(argv[0], argv, environ);
-		printf("  %s: %s\n", argv[0], strerror(errno));
-		_exit(127);
-	}
-	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid || !WIFEXITED(status)) {
-		printf("  var_store did not run\n");
-	}
 }
 
 static int
@@ -1774,7 +1753,6 @@ main(int argc, char **argv, char **envp)
 
 	show_system();
 	mount_writable();
-	restore_var();
 	prepare_jb();
 	prepare_local_documents();
 	configure_file_indexer();
