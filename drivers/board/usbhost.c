@@ -35,6 +35,7 @@
 #include <vm/vm_kern_xnu.h>
 
 #include "board.h"
+#include "display_power.h"
 #include "dwc3_sm8150.h"
 #include "kernel.h"
 #include "log.h"
@@ -79,6 +80,7 @@ wr(vm_offset_t address, uint32_t value)
 #define USBIN_HVDCP_ENABLE    (1u << 2)
 #define USBIN_ICL_CFG         0x70
 #define USB_POLL_MS           100u
+#define USB_POLL_DARK_MS      500u
 #define SMB5_POLL_MS          5000u
 #define CHGR_STATUS_1         0x06
 #define CHGR_ENABLE_CMD       0x42
@@ -2865,6 +2867,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	int last_state = -1;
 	uint8_t last_misc = 0, last_sm = 0;
 	int last_boost = -2;
+	bool dark_said = false;
 
 	thread_set_thread_name(current_thread(), "nabu USB port monitor");
 	for (;;) {
@@ -3052,10 +3055,19 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			charge_wait_ms = SMB5_POLL_MS;
 		}
 sleep:
-		delay_for_interval(poll_ms, NSEC_PER_MSEC);
-		if (charge_wait_ms != 0) {
-			charge_wait_ms -= poll_ms;
+		if (monitor_host && !monitor_pd && !usb_xhci_running && !host_engaged && hakios_display_dark()) {
+			if (!dark_said) {
+				dark_said = true;
+				hakios_say("sleep_key: usb port monitor every %u ms while dark and idle (lit: %u ms)\n",
+				    USB_POLL_DARK_MS, USB_POLL_MS);
+			}
+			hakios_display_sleep_ms(USB_POLL_DARK_MS);
+			charge_wait_ms = charge_wait_ms > USB_POLL_DARK_MS ? charge_wait_ms - USB_POLL_DARK_MS : 0;
+			continue;
 		}
+		dark_said = false;
+		delay_for_interval(poll_ms, NSEC_PER_MSEC);
+		charge_wait_ms = charge_wait_ms > poll_ms ? charge_wait_ms - poll_ms : 0;
 	}
 }
 
