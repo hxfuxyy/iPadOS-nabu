@@ -290,6 +290,7 @@ offmode_charge(int with_usb)
 	int speed_pos = 0, speed_dir = 1;
 	unsigned polls = 0;
 	int usb_released = 0;
+	uint64_t released_at = 0;
 	uint64_t entered = READ_SYSREG(CNTVCT_EL0);
 	uint64_t speed_at = 0;
 
@@ -316,16 +317,19 @@ offmode_charge(int with_usb)
 			woke = READ_SYSREG(CNTVCT_EL0);
 		}
 		if (with_usb) usb_poll_command();
-		if (with_usb && !usb_connected && USB != NULL && READ_SYSREG(CNTVCT_EL0) - entered >= 3 * freq) {
+		if (with_usb && usb_released == 0 && !usb_connected && USB != NULL && READ_SYSREG(CNTVCT_EL0) - entered >= 3 * freq) {
 			efi_status st = USB->stop();
 			print("offmode: no USB host, releasing USB for charger detection: %x\n", (uint64_t)st);
 			with_usb = 0;
 			usb_released = 1;
+			released_at = READ_SYSREG(CNTVCT_EL0);
 		}
-		if (usb_released == 1 && USB != NULL && (smb5_shown_apsd & 0x100u) &&
-		    (smb5_shown_apsd & (SMB5_APSD_SDP | SMB5_APSD_CDP))) {
+		int pc_port = (smb5_shown_apsd & 0x100u) && (smb5_shown_apsd & (SMB5_APSD_SDP | SMB5_APSD_CDP));
+		int untyped = !(smb5_shown_apsd & 0x100u) && READ_SYSREG(CNTVCT_EL0) - released_at >= 10 * freq;
+		if (usb_released == 1 && USB != NULL && (pc_port || untyped)) {
 			efi_status st = USB->start_ex(&usb_set);
-			print("offmode: the charger is a computer's port, USB back for fastboot: %x\n", (uint64_t)st);
+			print("offmode: %s, USB back for fastboot: %x\n",
+			    pc_port ? "the charger is a computer's port" : "no charger type 10 s after release", (uint64_t)st);
 			with_usb = !EFI_ERROR(st);
 			usb_connected = 0;
 			usb_rx_queued = 0;
