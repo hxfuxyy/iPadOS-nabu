@@ -58,7 +58,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Feature | | Notes |
 |---|:-:|---|
 | UEFI loader | ✅ | Project Silicium chainloader |
-| Boot menu | ✅ | HakiOS, `/var` in RAM, data reset, charging, fastboot, power off, Android |
+| Boot menu | ✅ | HakiOS, data reset, charging, fastboot, power off, Android |
 | Offline charging screen | ✅ | Level, charger type, currents; light off after 5 s, any key wakes it |
 | Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |

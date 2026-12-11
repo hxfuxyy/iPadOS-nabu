@@ -55,7 +55,6 @@ On every start the loader shows the HakiOS mark and a menu for 3 seconds. **Vol-
 | Item | What it does |
 | --- | --- |
 | HAKIOS | The normal start, with `/private/var` on the HFS+ data volume. |
-| HAKIOS RAMFS | Starts with `/private/var` in RAM; the data volume is left alone. |
 | RESET DATA | After a confirmation (**Vol+** erases, **Vol-** goes back), formats the data volume empty, then starts. |
 | CHARGING | The charging screen. |
 | FASTBOOT | Stays in the loader's fastboot (`xnuloader`). |

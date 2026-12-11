@@ -62,7 +62,7 @@ as when it was one file.
 | `src/commands.c` | The commands taken over USB. |
 | `src/smb5.c` | The PM8150B charger over SPMI, without the firmware: charging switched on, charger type detection (APSD), 5 V input up to 3 A, AICL reruns. |
 | `src/offmode.c` | The charging screen while the system is off: battery level, speed indicator, charger type and currents, estimated mAh. |
-| `src/bootmenu.c` | The boot menu: HakiOS, HakiOS with `/var` in RAM, data reset, charging, fastboot, power off, and Android when the other slot holds it. |
+| `src/bootmenu.c` | The boot menu: HakiOS, data reset, charging, fastboot, power off, and Android when the other slot holds it. |
 
 `workbench/loader_test.c` runs the parts that are plain C (`base.c`, `devicetree.c`, `nvram.c`,
 `payload.c`, `unit.c`) on the host, and `workbench/loader_window_test.c`, `loader_download_test.c`, `loader_dsu_test.c` and

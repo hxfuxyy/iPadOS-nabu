@@ -6,12 +6,12 @@
 #define BOOT_MENU_RED       0x00e8170f
 
 enum boot_menu_choice {
-	BOOT_MENU_HAKIOS, BOOT_MENU_RAMFS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF,
+	BOOT_MENU_HAKIOS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF,
 	BOOT_MENU_ANDROID, BOOT_MENU_COUNT
 };
 
 static const char *const boot_menu_items[BOOT_MENU_COUNT] = {
-	"HAKIOS", "HAKIOS RAMFS", "RESET DATA", "CHARGING", "FASTBOOT", "POWER OFF", "ANDROID"
+	"HAKIOS", "RESET DATA", "CHARGING", "FASTBOOT", "POWER OFF", "ANDROID"
 };
 
 #define BOOT_ANDROID_REBOOT 2
@@ -230,9 +230,8 @@ boot_menu(int with_usb)
 	memset((void *)(uintptr_t)SCREEN.base, 0, (size_t)SCREEN.stride * SCREEN.height);
 	screen_quiet = 0;
 	print("bootmenu: %s\n", boot_menu_items[selected]);
-	if (selected == BOOT_MENU_RAMFS) boot_var_in_ram = 1;
 	if (selected == BOOT_MENU_RESET) dsu_hfs_wipe = 1;
 	if (selected == BOOT_MENU_ANDROID) boot_android_start();
-	return selected == BOOT_MENU_RAMFS || selected == BOOT_MENU_RESET || selected == BOOT_MENU_ANDROID ? BOOT_MENU_HAKIOS :
+	return selected == BOOT_MENU_RESET || selected == BOOT_MENU_ANDROID ? BOOT_MENU_HAKIOS :
 	    (enum boot_menu_choice)selected;
 }

@@ -20,7 +20,7 @@ static void lastlog_load(void) { }
 static void offmode_power_off(void) { note('O'); }
 static int usb_connected;
 static void smb5_apsd_kick(int host) { (void)host; }
-enum boot_menu_choice { BOOT_MENU_HAKIOS, BOOT_MENU_RAMFS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF };
+enum boot_menu_choice { BOOT_MENU_HAKIOS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF };
 static int menu_choice;
 static enum boot_menu_choice boot_menu(int with_usb) { (void)with_usb; note('M'); return (enum boot_menu_choice)menu_choice; }
 static void offmode_charge(int with_usb) { assert(with_usb == usb_ok); note('W'); }

@@ -32,7 +32,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | Feature | Status | Details |
 |---|:-:|---|
 | **UEFI Loader** | ✅ | Custom Project Silicium (`Mu-Silicium`) UEFI chainloader tailored for `nabu` |
-| **Boot Menu** | ✅ | 3 s menu with the HakiOS mark: HakiOS, HakiOS with `/var` in RAM, data reset (after a confirmation), charging, fastboot, power off, and Android when the other slot still holds it. Vol- moves, Vol+ chooses |
+| **Boot Menu** | ✅ | 3 s menu with the HakiOS mark: HakiOS, data reset (after a confirmation), charging, fastboot, power off, and Android when the other slot still holds it. Vol- moves, Vol+ chooses |
 | **Offline Charging Screen** | ✅ | When the charger powers the tablet on, or the battery is under 15 %: level, fast/normal indicator, charger type, voltage, input and battery current, estimated mAh. Vol+ starts HakiOS, Power does not; unplugging powers off |
 | **Brick-proof Dual-Boot DSU (APK / TWRP)** | ✅ | No-PC one-shot A/B launch from the Android HakiOS Installer APK or TWRP / OrangeFox |
 | **Standalone iPadOS (`super` + full `userdata`)** | ✅ | Dedicated install using full internal storage via the 2-in-1 TWRP / OrangeFox ZIP |
