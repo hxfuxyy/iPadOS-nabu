@@ -890,6 +890,8 @@ extern unsigned int memorystatus_available_pages;
  * names are only this port's stand-ins for the closed KernelSupport library and stay 0. */
 extern uint32_t memorystatus_get_idle_exit_page_shortage_threshold(void);
 extern uint32_t memorystatus_get_critical_page_shortage_threshold(void);
+extern uint32_t memorystatus_get_reaper_page_shortage_threshold(void);
+extern boolean_t memstat_reaper_enabled;
 extern uint32_t c_segment_pages_compressed;
 extern void MiniIOSurfaceUsage(uint32_t *count, uint64_t *bytes);
 extern uint64_t MiniIOSurfaceKeptBytes(void);
