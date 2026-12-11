@@ -87,6 +87,11 @@ wr(vm_offset_t address, uint32_t value)
 #define USBIN_CMD_HVDCP_2     0x43
 #define USBIN_FORCE_5V        (1u << 3)
 #define USBIN_QC_ABOVE_5V     0x06u
+#define USBIN_QC_AT_5V        0x01u
+#define USBIN_CMD_APSD        0x41
+#define USBIN_APSD_RERUN      (1u << 0)
+#define USBIN_HVDCP_AUTH_ALG  (1u << 6)
+#define USBIN_HVDCP_AUTONOMOUS (1u << 5)
 #define USBIN_AICL_CMD        0x50
 #define USBIN_RERUN_AICL      (1u << 0)
 #define SMB5_AICL_STUCK_MA    500u
@@ -2703,7 +2708,52 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 }
 
 static int aicl_reruns, aicl_low_polls;
-static bool forced_5v;
+static bool forced_5v, qc_tried;
+static int qc_untyped_polls;
+
+static bool
+qc_authenticate(const struct smb5_status *status)
+{
+	const uint8_t result = status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS];
+	uint8_t apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS + 1] = { 0 };
+	int polls;
+
+	if (qc_tried || usbin_ch.write == 0 || !smb5_fastcharge_writable(&smb5_owners) ||
+	    (result & (SMB5_APSD_SDP | SMB5_APSD_CDP | SMB5_APSD_QC2 | SMB5_APSD_QC3))) {
+		return false;
+	}
+	if (!(status->apsd[0] & SMB5_APSD_DONE) || !(result & SMB5_APSD_DCP)) {
+		if (hakios_mtp_host_present()) {
+			qc_untyped_polls = 0;
+			return false;
+		}
+		if (++qc_untyped_polls < 2 * SMB5_NO_HOST_POLLS) {
+			return false;
+		}
+		hakios_say("smb5: no charger type and no USB host for %d polls: detecting again, with QC\n", qc_untyped_polls);
+	}
+	qc_tried = true;
+	write_register(usbin_ch.write, USBIN_OPTIONS_1,
+	    (uint8_t)((status->options & ~USBIN_HVDCP_AUTONOMOUS) | USBIN_HVDCP_AUTH_ALG | USBIN_HVDCP_ENABLE));
+	write_register(usbin_ch.write, USBIN_CMD_APSD, USBIN_APSD_RERUN);
+	for (polls = 0; polls < 60; polls++) {
+		delay_for_interval(100u, NSEC_PER_MSEC);
+		if (read_registers(usbin_observer, USBIN_APSD_STATUS, apsd, sizeof(apsd)) && (apsd[0] & USBIN_QC_AUTH_DONE)) {
+			break;
+		}
+	}
+	for (int i = 0; i < 30; i++) {
+		write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V);
+		delay_for_interval(100u, NSEC_PER_MSEC);
+		read_registers(usbin_observer, USBIN_APSD_STATUS, apsd, sizeof(apsd));
+		if ((apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS] & (USBIN_QC_AT_5V | USBIN_QC_ABOVE_5V)) == USBIN_QC_AT_5V) {
+			break;
+		}
+	}
+	hakios_say("smb5: wall charger asked for QC after %d ms: result 0x%02x QC 0x%02x, kept at 5 V\n", polls * 100,
+	    (unsigned)apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS], (unsigned)apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS]);
+	return true;
+}
 
 static void
 keep_charging(const struct smb5_status *status)
@@ -2974,7 +3024,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 			have_charge = charge_failed = logged_sdp = false;
 			aicl_reruns = aicl_low_polls = 0;
-			forced_5v = false;
+			forced_5v = qc_tried = false;
+			qc_untyped_polls = 0;
 			charge_wait_ms = 0;
 		} else if (usbin_observer && charge_wait_ms == 0) {
 			struct smb5_status charge;
@@ -2982,6 +3033,10 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				if (!have_charge || memcmp(&charge, &last_charge, sizeof(charge)) != 0) {
 					report_smb5(&charge);
 					last_charge = charge;
+				}
+				if (qc_authenticate(&charge) && !read_smb5_status(&charge)) {
+					charge_wait_ms = SMB5_POLL_MS;
+					goto sleep;
 				}
 				apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
 				keep_charging(&charge);
