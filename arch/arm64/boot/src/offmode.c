@@ -321,6 +321,15 @@ offmode_charge(int with_usb)
 			with_usb = 0;
 			usb_released = 1;
 		}
+		if (usb_released == 1 && USB != NULL && (smb5_shown_apsd & 0x100u) &&
+		    (smb5_shown_apsd & (SMB5_APSD_SDP | SMB5_APSD_CDP))) {
+			efi_status st = USB->start_ex(&usb_set);
+			print("offmode: the charger is a computer's port, USB back for fastboot: %x\n", (uint64_t)st);
+			with_usb = !EFI_ERROR(st);
+			usb_connected = 0;
+			usb_rx_queued = 0;
+			usb_released = 2;
+		}
 		uint64_t now = READ_SYSREG(CNTVCT_EL0);
 		if (now - last_poll >= freq) {
 			uint8_t present = 1;
