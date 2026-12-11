@@ -8757,7 +8757,7 @@ hm_spec_off(void)
  * of tens of microseconds) all that time; every thread has its own compiler (hakios-metal's compiler.cpp), so they
  * compile at once on the cores the window server leaves. 256 contents at most a pipeline; past them the pipeline's own. */
 #define HM_SPEC_QUEUES 3
-#define HM_SPEC_MOST 256
+#define HM_SPEC_MOST 1024
 static dispatch_queue_t
 hm_spec_queue(void)
 {
@@ -8865,15 +8865,22 @@ hm_spec_fold_key_equal(const struct hm_spec_fold_key *a, const struct hm_spec_fo
 }
 
 static BOOL
-hm_spec_fold_lookup(const struct hm_spec_fold_key *key, uint8_t *foldOut, int *keptOut)
+hm_spec_fold_lookup(const struct hm_spec_fold_key *key, uint8_t *foldOut, int *keptOut, uint8_t **keysOut)
 {
 	BOOL hit = NO;
+
+	if (keysOut != NULL) *keysOut = NULL;
 
 	pthread_mutex_lock(&hm_spec_fold_lock);
 	for (unsigned i = 0; i < HM_SPEC_FOLD_CACHE_MAX; i++) {
 		if (hm_spec_fold_cache[i].valid && hm_spec_fold_key_equal(&hm_spec_fold_cache[i].key, key)) {
 			memcpy(foldOut, hm_spec_fold_cache[i].fold, key->length);
 			if (keptOut != NULL) *keptOut = hm_spec_fold_cache[i].kept;
+			if (keysOut != NULL && hm_spec_fold_cache[i].kept > 0 && hm_spec_fold_cache[i].keys != NULL) {
+				const size_t bytes = (size_t)hm_spec_fold_cache[i].kept * key->length;
+				*keysOut = malloc(bytes);
+				if (*keysOut != NULL) memcpy(*keysOut, hm_spec_fold_cache[i].keys, bytes);
+			}
 			hit = YES;
 			break;
 		}
@@ -8909,6 +8916,37 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	pthread_mutex_unlock(&hm_spec_fold_lock);
 }
 
+- (unsigned)hakiosLoadKept:(const uint8_t *)keys count:(int)kept fold:(const uint8_t *)fold
+{
+	unsigned loaded = 0;
+	for (int i = 0; i < kept; i++) {
+		const uint8_t *key = keys + (size_t)i * _specLength;
+		NSData *k = [[NSData alloc] initWithBytes:key length:_specLength];
+		BOOL want = NO;
+
+		@synchronized(self) {
+			if ([_specialised objectForKey:k] == nil && [_specialised count] < HM_SPEC_MOST) {
+				[_specialised setObject:[NSNull null] forKey:k];
+				want = YES;
+			}
+		}
+		if (want) {
+			hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
+											 _fsConstantCount, (unsigned)_specBinding, key, fold, _specLength);
+			@synchronized(self) {
+				if (p != NULL) {
+					[_specialised setObject:[NSValue valueWithPointer:p] forKey:k];
+				} else {
+					[_specialised removeObjectForKey:k];
+				}
+			}
+			loaded += p != NULL;
+		}
+		[k release];
+	}
+	return loaded;
+}
+
 - (void)hakiosAskFold
 {
 	BOOL ask = NO;
@@ -8921,20 +8959,43 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	const struct hm_spec_fold_key cacheKey =
 		hm_spec_fold_make_key(_program, _fsAir, _fsConstants, _fsConstantCount, (unsigned)_specBinding, _specLength);
 	uint8_t cachedFold[256];
-	if (hm_spec_fold_lookup(&cacheKey, cachedFold, NULL)) {
+	uint8_t *cachedKeys = NULL;
+	int cachedKept = 0;
+	if (hm_spec_fold_lookup(&cacheKey, cachedFold, &cachedKept, &cachedKeys)) {
 		@synchronized(self) {
 			memcpy(_specFold, cachedFold, _specLength);
 			_specFoldKnown = YES;
 		}
+		if (cachedKeys == NULL) return;
+		[self retain];
+		dispatch_async(hm_spec_load_queue(), ^{
+			uint8_t fold[256];
+			@synchronized(self) {
+				memcpy(fold, _specFold, _specLength);
+			}
+			@autoreleasepool {
+				[self hakiosLoadKept:cachedKeys count:cachedKept fold:fold];
+			}
+			free(cachedKeys);
+			[self release];
+		});
 		return;
 	}
 	[self retain];
 	dispatch_async(hm_spec_load_queue(), ^{
 		uint8_t fold[256];
-		if (hm_spec_fold_lookup(&cacheKey, fold, NULL)) {
+		uint8_t *hitKeys = NULL;
+		int hitKept = 0;
+		if (hm_spec_fold_lookup(&cacheKey, fold, &hitKept, &hitKeys)) {
 			@synchronized(self) {
 				memcpy(_specFold, fold, _specLength);
 				_specFoldKnown = YES;
+			}
+			if (hitKeys != NULL) {
+				@autoreleasepool {
+					[self hakiosLoadKept:hitKeys count:hitKept fold:fold];
+				}
+				free(hitKeys);
 			}
 			[self release];
 			return;
@@ -8971,33 +9032,7 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 				memcpy(_specFold, fold, _specLength);
 				_specFoldKnown = YES;
 			}
-			unsigned loaded = 0;
-			for (int i = 0; i < kept; i++) {
-				const uint8_t *key = keys + (size_t)i * _specLength;
-				NSData *k = [[NSData alloc] initWithBytes:key length:_specLength];
-				BOOL want = NO;
-
-				@synchronized(self) {
-					if ([_specialised objectForKey:k] == nil && [_specialised count] < HM_SPEC_MOST) {
-						[_specialised setObject:[NSNull null] forKey:k];
-						want = YES;
-					}
-				}
-				if (want) {
-					hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
-													 _fsConstantCount, (unsigned)_specBinding, key, fold,
-													 _specLength);
-					@synchronized(self) {
-						if (p != NULL) {
-							[_specialised setObject:[NSValue valueWithPointer:p] forKey:k];
-						} else {
-							[_specialised removeObjectForKey:k];
-						}
-					}
-					loaded += p != NULL;
-				}
-				[k release];
-			}
+			const unsigned loaded = [self hakiosLoadKept:keys count:kept fold:fold];
 			clock_gettime(CLOCK_MONOTONIC, &t1);
 			if (kept >= 0 && hm_fps_on()) {
 				hm_print("specialise: %s: %u of %d specialisations kept on disk ready in %.0f ms\n", hakios_metal_program_name(_program), loaded,
