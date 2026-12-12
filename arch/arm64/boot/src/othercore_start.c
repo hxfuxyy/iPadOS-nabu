@@ -150,7 +150,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			last_pet = READ_SYSREG(CNTVCT_EL0);
 		}
 
-		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
+		if (charger_enabled && charger_live_poll && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
 			charger_poll();
 			last_battery = READ_SYSREG(CNTVCT_EL0);
 		}

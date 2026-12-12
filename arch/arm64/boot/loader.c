@@ -78,6 +78,8 @@ efi_main(efi_handle image, efi_system_table *st)
 {
 	static const efi_guid gop_guid = EFI_GOP_GUID;
 	struct payload_info pi;
+	int preloaded = (payload_at != PAYLOAD_BASE);
+	charger_live_poll = !preloaded;
 
 	ST = st;
 	BS = st->bs;
@@ -88,7 +90,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	print("CurrentEL=%x MIDR=%x MMFR0=%x CNTFRQ=%d image=%x\n", READ_SYSREG(CurrentEL) >> 2, READ_SYSREG(MIDR_EL1),
 	    READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(CNTFRQ_EL0), (uint64_t)(uintptr_t)&__ImageBase);
 
-	{
+	if (!preloaded) {
 		struct ab_slot_result ab_res;
 		enum ab_slot_status ab_st = ab_slot_restore_if_oneshot(BS, &ab_res);
 
@@ -127,7 +129,9 @@ efi_main(efi_handle image, efi_system_table *st)
 		nabu_read_serial();
 	}
 
-	if (PLAT->payload_area != 0 && PLAT->payload_area != PAYLOAD_BASE) {
+	if (preloaded) {
+		print("payload preloaded at %x\n", payload_at);
+	} else if (PLAT->payload_area != 0 && PLAT->payload_area != PAYLOAD_BASE) {
 		uint64_t at = PLAT->payload_area;
 		efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, PAYLOAD_MAX_SIZE >> 12, &at);
 
