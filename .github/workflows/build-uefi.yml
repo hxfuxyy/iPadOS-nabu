@@ -1,4 +1,4 @@
-name: Internal — Build Nabu UEFI Firmware
+name: Internal — Build Nabu UEFI Firmware and hakios.xnup
 
 on:
   workflow_dispatch:
@@ -11,12 +11,33 @@ on:
         description: GitHub Release tag holding nabu-uefi-inputs.tar.gz
         required: false
         default: build-inputs
+      firmware:
+        description: Build the UEFI firmware
+        type: boolean
+        default: true
+      xnup:
+        description: Build hakios.xnup (kernel, loader and root image for rEFInd)
+        type: boolean
+        default: true
+      system_tag:
+        description: GitHub Release tag of the 27.2 system build (root26-dsu.apfs is read from it, hakios.xnup goes to it)
+        required: false
+        default: latest
+      identity_seed:
+        description: Optional 16-hex-digit device identity seed for hakios.xnup
+        required: false
+        default: ''
+      publish_xnup:
+        description: Upload hakios.xnup to the system release
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 jobs:
   uefi:
+    if: inputs.firmware
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -78,3 +99,121 @@ jobs:
             "$UEFI_OUT/BootShim.bin" \
             "$UEFI_OUT/device-tree.dtb" \
             --clobber
+
+  xnup:
+    if: inputs.xnup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BOARD: nabu
+      TOOLCHAIN: cctools
+      GIT_AUTHOR_NAME: hxfuxyy
+      GIT_AUTHOR_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+      GIT_COMMITTER_NAME: hxfuxyy
+      GIT_COMMITTER_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install kernel and loader build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 flex bison m4 gawk \
+            autoconf automake texinfo libssl-dev zlib1g-dev uuid-dev cmake unzip \
+            python3 curl git xz-utils device-tree-compiler
+          for tool in clang clang++ lld ld.lld ld64.lld lld-link llvm-ar llvm-as llvm-ranlib llvm-strip llvm-nm llvm-objdump; do
+            if [ -x "/usr/bin/${tool}-19" ]; then
+              sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
+            fi
+          done
+          echo "Installing ipsw"
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
+          rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
+          echo "Installing Theos cctools and iPhoneOS16.5 SDK"
+          THEOS="$RUNNER_TEMP/theos"
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fsSL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          test -x "$THEOS/toolchain/linux/iphone/bin/ld"
+          rm -f "$RUNNER_TEMP/toolchain.tar.xz"
+          curl -fsSL "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz" -o "$RUNNER_TEMP/sdks.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdks.tar.gz" -C "$THEOS/sdks" --strip-components=1 "sdks-master/iPhoneOS16.5.sdk"
+          rm -f "$RUNNER_TEMP/sdks.tar.gz"
+          {
+            printf 'THEOS=%s\n' "$THEOS"
+            printf 'XNU_CLANG_DIR=/usr/local/bin\n'
+          } >> "$GITHUB_ENV"
+      - name: Fetch board inputs, root image and device tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
+          SYSTEM_TAG: ${{ inputs.system_tag || 'latest' }}
+        run: |
+          inputs="$RUNNER_TEMP/inputs"
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/output"
+          mkdir -p "$inputs" "$work/dt" "$out"
+          gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
+          tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
+          rm -f "$inputs/nabu-system-inputs.tar.gz"
+          test -s "$inputs/novatek_nt36523_k82_fw01.bin"
+          gh release download "$SYSTEM_TAG" -p "root26-dsu.apfs" -D "$work"
+          test -s "$work/root26-dsu.apfs"
+          ipsw_url=$(curl -fsSL --retry 3 https://api.ipsw.me/v4/ipsw/iPad12,1/24B119 |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
+          ipsw extract --remote --dtree "$ipsw_url" -o "$work/dt"
+          im4p=$(find "$work/dt" -type f -name 'DeviceTree*.im4p' | head -n 1)
+          test -n "$im4p"
+          ipsw img4 im4p extract "$im4p" -o "$work/DeviceTree.bin"
+          test -s "$work/DeviceTree.bin"
+          {
+            printf 'NABU_INPUTS=%s\n' "$inputs"
+            printf 'NABU_WORK=%s\n' "$work"
+            printf 'NABU_OUTPUT=%s\n' "$out"
+            printf 'XNU_SRC=%s\n' "$work/xnu"
+          } >> "$GITHUB_ENV"
+      - name: Build the kernel
+        run: |
+          kernel/assemble.sh "$XNU_SRC"
+          python3 tools/mk-nt36523-fw.py "$NABU_INPUTS/novatek_nt36523_k82_fw01.bin" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
+          if ! kernel/build.sh; then
+            for log in exporthdrs.log build.log stage1/mig-build.log stage1/tcsh-build.log; do
+              path="$XNU_SRC-deps/$log"
+              if [ -f "$path" ]; then
+                printf '::group::%s\n' "$log"
+                tail -100 "$path"
+                echo '::endgroup::'
+              fi
+            done
+            exit 1
+          fi
+      - name: Build loader.efi and pack hakios.xnup
+        env:
+          IDENTITY_SEED: ${{ inputs.identity_seed }}
+          LC_ALL: C
+        run: |
+          IDENTITY="$NABU_WORK/DeviceTree.bin" arch/arm64/boot/build.sh
+          python3 darwin/tools/mk-hakios-img.py \
+            --identity "${IDENTITY_SEED:-$(openssl rand -hex 8)}" \
+            --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
+            --root "$NABU_WORK/root26-dsu.apfs" \
+            --boot-arg venus=2 \
+            --xnup "$NABU_OUTPUT/hakios.xnup"
+          (cd "$NABU_OUTPUT" && sha256sum hakios.xnup > hakios.xnup.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-xnup
+          path: ${{ env.NABU_OUTPUT }}
+          if-no-files-found: error
+      - name: Upload hakios.xnup to the system release
+        if: inputs.publish_xnup
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYSTEM_TAG: ${{ inputs.system_tag || 'latest' }}
+        run: gh release upload "$SYSTEM_TAG" "$NABU_OUTPUT/hakios.xnup" "$NABU_OUTPUT/hakios.xnup.sha256" --clobber

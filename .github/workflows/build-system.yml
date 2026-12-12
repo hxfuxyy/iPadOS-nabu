@@ -231,6 +231,7 @@ jobs:
               --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
               --root "$IOS/root26-dsu.apfs" \
               --boot-arg venus=2 \
+              --xnup "$NABU_OUTPUT/hakios.xnup" \
               -o "$NABU_OUTPUT/boot.img"
             ZSTD_ARM64_ARGS=()
             if sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross 2>/dev/null; then
@@ -271,7 +272,7 @@ jobs:
             else
               sha256sum system.img.zst.part* > SHA256SUMS.txt
             fi
-            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs; do
+            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
               fi

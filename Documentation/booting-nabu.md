@@ -87,6 +87,10 @@ The same log is written to `HakiOS Logs/previous-boot.log` in the internal stora
 
 Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot or from RAM via `fastboot boot`). The image carries BootShim, the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware, and the `XNUPLOAD` payload (`loader.efi`, XNU kernel, `root26-dsu.apfs`, and boot arguments). BootShim places the payload in RAM, Mu-Silicium starts `loader.efi`, `ab_slot` restores the Android boot slot if one-shot, and the [loader](../arch/arm64/boot/README.md) starts XNU on core 7 while keeping UEFI storage/USB services on core 0. XNU mounts the iPadOS system from `system_gsi` and persistent user data from `userdata_gsi` (see [DSU data volume](dsudata.md)).
 
+### Starting from rEFInd
+
+`scripts/build-all.sh --boot-img` also writes `build/hakios.xnup`: the same `XNUP` payload without BootShim and the UEFI firmware. `mk-hakios-img.py --xnup FILE` makes it alone, without the firmware files, and the `build-uefi.yml` workflow builds it as the `hakios-xnup` artifact. The program that rEFInd starts must place the file in RAM, write its address over the loader's `payload_at` (the only 64-bit `0xF0000000` in `loader.efi`, an entry of the payload) and start that `loader.efi`. The loader then uses the payload where it is and leaves the Android boot slots alone.
+
 ### Stock Nabu partition layout
 
 | Partitions | Role |
