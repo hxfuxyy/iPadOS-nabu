@@ -62,9 +62,11 @@ static vm_offset_t kb_tlmm;
 #define KB_DMA_DEV_CTX_OFF      0x3000u
 #define KB_DMA_EP0_RING_OFF     0x4000u
 #define KB_DMA_INT_RING_OFF     0x4400u
+#define KB_DMA_INT_OUT_RING_OFF 0x4800u
 #define KB_DMA_CTRL_BUF_OFF     0x5000u
 #define KB_DMA_CTRL_BUF_SIZE    1024u
 #define KB_DMA_HID_BUF_OFF      0x5400u
+#define KB_DMA_LED_BUF_OFF      0x5500u
 #define KB_DMA_SIZE             0x6000u
 
 #define KB_RING_TRBS            64u
@@ -90,6 +92,7 @@ static struct xhci_ring kb_cmd_ring;
 static struct xhci_event_ring kb_evt_ring;
 static struct xhci_ring kb_ep0_ring;
 static struct xhci_ring kb_int_ring;
+static struct xhci_ring kb_int_out_ring;
 
 static unsigned int kb_connected;
 SYSCTL_DECL(_kern_hakios);
@@ -182,8 +185,37 @@ kb_send_command(struct xhci_trb cmd, struct xhci_trb *comp_out)
 }
 
 static bool
-kb_control_transfer(uint8_t slot_id, struct xhci_trb setup, void *data_buf,
-    uint16_t data_len, bool dir_in)
+kb_wait_transfer(uint8_t want_slot, uint8_t want_dci, uint8_t int_dci, unsigned timeout_ms,
+    struct xhci_trb *out, bool *saved_int_valid, struct xhci_trb *saved_int_ev)
+{
+	for (unsigned elapsed = 0; elapsed < timeout_ms; elapsed += 2u) {
+		struct xhci_trb ev;
+		while (kb_pop_event(&ev)) {
+			uint32_t type = (ev.control & XHCI_TRB_TYPE_MASK) >> XHCI_TRB_TYPE_SHIFT;
+			if (type != XHCI_TRB_TYPE_TRANSFER_EVENT) {
+				continue;
+			}
+			uint8_t ev_slot = (uint8_t)((ev.control & XHCI_TRB_SLOT_MASK) >> XHCI_TRB_SLOT_SHIFT);
+			uint8_t ev_dci = (uint8_t)((ev.control >> 16) & 0x1fu);
+			if (ev_slot == want_slot && ev_dci == want_dci) {
+				*out = ev;
+				return true;
+			}
+			if (int_dci != 0 && ev_slot == want_slot && ev_dci == int_dci &&
+			    saved_int_valid != NULL && saved_int_ev != NULL && !*saved_int_valid) {
+				*saved_int_ev = ev;
+				*saved_int_valid = true;
+			}
+		}
+		delay_for_interval(2u, NSEC_PER_MSEC);
+	}
+	return false;
+}
+
+static bool
+kb_control_transfer_ex(uint8_t slot_id, struct xhci_trb setup, void *data_buf,
+    uint16_t data_len, bool dir_in, uint8_t int_dci,
+    bool *saved_int_valid, struct xhci_trb *saved_int_ev)
 {
 	if (!xhci_ring_push(&kb_ep0_ring, setup)) {
 		return false;
@@ -216,7 +248,8 @@ kb_control_transfer(uint8_t slot_id, struct xhci_trb setup, void *data_buf,
 	kb_ring_doorbell(slot_id, 1u);
 
 	struct xhci_trb ev;
-	if (!kb_wait_event(XHCI_TRB_TYPE_TRANSFER_EVENT, KB_XFER_TIMEOUT_MS, &ev)) {
+	if (!kb_wait_transfer(slot_id, 1u, int_dci, KB_XFER_TIMEOUT_MS, &ev,
+	    saved_int_valid, saved_int_ev)) {
 		hakios_say("xiaomi_kb: ctrl xfer timeout (slot=%u)\n", slot_id);
 		return false;
 	}
@@ -230,6 +263,38 @@ kb_control_transfer(uint8_t slot_id, struct xhci_trb setup, void *data_buf,
 		memcpy(data_buf, (const void *)(kb_dma_va + KB_DMA_CTRL_BUF_OFF), data_len);
 	}
 	return true;
+}
+
+static bool
+kb_control_transfer(uint8_t slot_id, struct xhci_trb setup, void *data_buf,
+    uint16_t data_len, bool dir_in)
+{
+	return kb_control_transfer_ex(slot_id, setup, data_buf, data_len, dir_in, 0u, NULL, NULL);
+}
+
+static bool
+kb_int_out_transfer(uint8_t slot_id, uint8_t out_dci, uint8_t int_dci,
+    const uint8_t *data, size_t len, bool *saved_int_valid, struct xhci_trb *saved_int_ev)
+{
+	if (out_dci == 0 || data == NULL || len == 0 || len > 64u) {
+		return false;
+	}
+	memcpy((void *)(kb_dma_va + KB_DMA_LED_BUF_OFF), data, len);
+	kb_dma_sync(KB_DMA_LED_BUF_OFF, len);
+	if (!xhci_ring_push(&kb_int_out_ring,
+	    xhci_trb_normal(kb_dma_pa + KB_DMA_LED_BUF_OFF, (uint32_t)len, true))) {
+		return false;
+	}
+	kb_dma_sync(KB_DMA_INT_OUT_RING_OFF, KB_RING_TRBS * sizeof(struct xhci_trb));
+	kb_ring_doorbell(slot_id, out_dci);
+
+	struct xhci_trb ev;
+	if (!kb_wait_transfer(slot_id, out_dci, int_dci, KB_XFER_TIMEOUT_MS, &ev,
+	    saved_int_valid, saved_int_ev)) {
+		return false;
+	}
+	uint32_t cc = (ev.status & XHCI_TRB_COMP_CODE_MASK) >> XHCI_TRB_COMP_CODE_SHIFT;
+	return cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET;
 }
 
 static void
@@ -518,8 +583,74 @@ kb_reset_port(uint8_t port_idx, uint8_t *speed_out)
 static void
 kb_post_key_cb(void *ctx __unused, uint16_t usage_page, uint16_t usage, bool down)
 {
+	if (down && usage_page == USB_HID_PAGE_KEYBOARD && usage == USB_HID_KEY_CAPS_LOCK) {
+		(void)hakios_kbd_leds_toggle_caps();
+	}
 	hakios_touch_post(down ? HAKIOS_KEY_DOWN : HAKIOS_KEY_UP,
 	    (uint32_t)usage_page, (uint32_t)usage, 0u);
+}
+
+enum kb_led_transport {
+	KB_LED_XPORT_AUTO = 0,
+	KB_LED_XPORT_INT_OUT = 1,
+	KB_LED_XPORT_EP0_ID = 2,
+	KB_LED_XPORT_EP0_NOID = 3,
+};
+
+static bool
+kb_send_led_report(uint8_t slot_id, uint8_t led_iface, const struct usb_hid_led_desc *led_desc,
+    uint8_t out_dci, uint8_t int_dci, uint8_t led_mask, enum kb_led_transport *xport,
+    bool *saved_int_valid, struct xhci_trb *saved_int_ev, unsigned *log_budget)
+{
+	uint8_t payload[9];
+	size_t plen = usb_hid_build_led_report(led_desc, led_mask, payload);
+	if (plen == 0) {
+		return false;
+	}
+	bool ok = false;
+	const char *via = "none";
+
+	if (*xport == KB_LED_XPORT_INT_OUT || (*xport == KB_LED_XPORT_AUTO && out_dci != 0)) {
+		ok = kb_int_out_transfer(slot_id, out_dci, int_dci, payload, plen,
+		    saved_int_valid, saved_int_ev);
+		if (ok) {
+			*xport = KB_LED_XPORT_INT_OUT;
+			via = "int-out";
+		}
+	}
+	if (!ok && (*xport == KB_LED_XPORT_EP0_ID || *xport == KB_LED_XPORT_AUTO)) {
+		ok = kb_control_transfer_ex(slot_id,
+		    xhci_trb_hid_set_report(led_iface, USB_HID_REPORT_TYPE_OUTPUT,
+		        led_desc->report_id, (uint16_t)plen),
+		    payload, (uint16_t)plen, false, int_dci, saved_int_valid, saved_int_ev);
+		if (ok) {
+			*xport = KB_LED_XPORT_EP0_ID;
+			via = "ep0";
+		}
+	}
+	if (!ok && led_desc->report_id != 0 && plen > 1u &&
+	    (*xport == KB_LED_XPORT_EP0_NOID || *xport == KB_LED_XPORT_AUTO)) {
+		ok = kb_control_transfer_ex(slot_id,
+		    xhci_trb_hid_set_report(led_iface, USB_HID_REPORT_TYPE_OUTPUT,
+		        0u, (uint16_t)(plen - 1u)),
+		    payload + 1, (uint16_t)(plen - 1u), false, int_dci, saved_int_valid, saved_int_ev);
+		if (ok) {
+			*xport = KB_LED_XPORT_EP0_NOID;
+			via = "ep0-noid";
+		}
+	}
+	if (!ok && *xport != KB_LED_XPORT_AUTO) {
+		/* Reset transport choice so a future retry can probe alternatives. */
+		*xport = KB_LED_XPORT_AUTO;
+	}
+	if (log_budget != NULL && *log_budget > 0) {
+		(*log_budget)--;
+		hakios_say("xiaomi_kb: LED mask=0x%02x (caps=%u) via=%s %s (bytes=%u: %02x %02x)\n",
+		    (unsigned)led_mask, (unsigned)!!(led_mask & USB_HID_LED_MASK_CAPS),
+		    via, ok ? "ok" : "FAIL", (unsigned)plen,
+		    (unsigned)payload[0], plen > 1u ? (unsigned)payload[1] : 0u);
+	}
+	return ok;
 }
 
 static void
@@ -716,6 +847,11 @@ kb_run_connected_session(uint8_t port_idx)
 	size_t hid_iface_count = usb_parse_hid_interfaces(kb_cfg_buf, total_len, hid_ifaces, 8u);
 	unsigned rdesc_ok = 0;
 	uint8_t kbd_report_id = 0;
+	struct usb_hid_led_desc led_desc = {0};
+	uint8_t led_iface = ep.interface_num;
+	uint8_t led_out_ep = ep.out_ep_addr;
+	uint16_t led_out_mps = ep.out_max_packet_size;
+	uint8_t led_out_iv = ep.out_interval;
 	for (size_t i = 0; i < hid_iface_count; i++) {
 		uint8_t ifn = hid_ifaces[i].interface_num;
 		uint16_t rlen = hid_ifaces[i].report_desc_len;
@@ -732,29 +868,76 @@ kb_run_connected_session(uint8_t port_idx)
 		memset(kb_rdesc_buf, 0, rlen);
 		if (kb_control_transfer(slot_id, xhci_trb_hid_get_report_desc(ifn, rlen), kb_rdesc_buf, rlen, true)) {
 			rdesc_ok++;
+			struct usb_hid_led_desc parsed_led = usb_hid_parse_led_output(kb_rdesc_buf, rlen);
 			if (ifn == ep.interface_num) {
 				kbd_report_id = usb_hid_find_kbd_report_id(kb_rdesc_buf, rlen);
+				if (parsed_led.found) {
+					led_desc = parsed_led;
+					led_iface = ifn;
+					led_out_ep = hid_ifaces[i].out_ep_addr;
+					led_out_mps = hid_ifaces[i].out_max_packet_size;
+					led_out_iv = hid_ifaces[i].out_interval;
+				} else {
+					hakios_say("xiaomi_kb: kbd rdesc iface=%u (%uB): %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+					    ifn, rlen,
+					    rlen > 0 ? kb_rdesc_buf[0] : 0u, rlen > 1 ? kb_rdesc_buf[1] : 0u,
+					    rlen > 2 ? kb_rdesc_buf[2] : 0u, rlen > 3 ? kb_rdesc_buf[3] : 0u,
+					    rlen > 4 ? kb_rdesc_buf[4] : 0u, rlen > 5 ? kb_rdesc_buf[5] : 0u,
+					    rlen > 6 ? kb_rdesc_buf[6] : 0u, rlen > 7 ? kb_rdesc_buf[7] : 0u,
+					    rlen > 8 ? kb_rdesc_buf[8] : 0u, rlen > 9 ? kb_rdesc_buf[9] : 0u,
+					    rlen > 10 ? kb_rdesc_buf[10] : 0u, rlen > 11 ? kb_rdesc_buf[11] : 0u,
+					    rlen > 12 ? kb_rdesc_buf[12] : 0u, rlen > 13 ? kb_rdesc_buf[13] : 0u,
+					    rlen > 14 ? kb_rdesc_buf[14] : 0u, rlen > 15 ? kb_rdesc_buf[15] : 0u);
+				}
+			} else if (parsed_led.found && !led_desc.found) {
+				led_desc = parsed_led;
+				led_iface = ifn;
+				led_out_ep = hid_ifaces[i].out_ep_addr;
+				led_out_mps = hid_ifaces[i].out_max_packet_size;
+				led_out_iv = hid_ifaces[i].out_interval;
 			}
 		} else {
 			hakios_say("xiaomi_kb: GET_DESCRIPTOR(HID Report iface=%u len=%u) failed\n", ifn, rlen);
 		}
 	}
+	if (!led_desc.found) {
+		led_desc.report_id = kbd_report_id;
+		led_desc.num_bit = 0u;
+		led_desc.caps_bit = 1u;
+		led_desc.scroll_bit = 2u;
+		led_desc.report_bytes = 1u;
+	}
 
-	/* Configure Interrupt IN endpoint. */
+	/* Configure Interrupt IN endpoint (and Interrupt OUT if present for LED output reports). */
 	xhci_ring_init(&kb_int_ring, (struct xhci_trb *)(kb_dma_va + KB_DMA_INT_RING_OFF),
 	    kb_dma_pa + KB_DMA_INT_RING_OFF, KB_RING_TRBS);
 	uint16_t report_len = ep.max_packet_size > 64u ? 64u : ep.max_packet_size;
-	if (!xhci_build_configure_int_in_ctx((void *)(kb_dma_va + KB_DMA_INPUT_CTX_OFF), csz,
-	    (uint8_t)(port_idx + 1u), speed, ep.ep_addr, report_len, ep.interval,
-	    kb_dma_pa + KB_DMA_INT_RING_OFF)) {
+	uint16_t out_mps = led_out_mps > 64u ? 64u : led_out_mps;
+	uint8_t out_dci = 0;
+	if (led_out_ep != 0 && out_mps > 0) {
+		xhci_ring_init(&kb_int_out_ring, (struct xhci_trb *)(kb_dma_va + KB_DMA_INT_OUT_RING_OFF),
+		    kb_dma_pa + KB_DMA_INT_OUT_RING_OFF, KB_RING_TRBS);
+		out_dci = xhci_ep_dci(led_out_ep);
+		if (out_dci < 2u || out_dci == xhci_ep_dci(ep.ep_addr)) {
+			out_dci = 0;
+			led_out_ep = 0;
+		}
+	}
+	if (!xhci_build_configure_int_in_out_ctx((void *)(kb_dma_va + KB_DMA_INPUT_CTX_OFF), csz,
+	    (uint8_t)(port_idx + 1u), speed,
+	    ep.ep_addr, report_len, ep.interval, kb_dma_pa + KB_DMA_INT_RING_OFF,
+	    led_out_ep, out_mps, led_out_iv, out_dci ? (kb_dma_pa + KB_DMA_INT_OUT_RING_OFF) : 0ull)) {
 		kb_disable_slot(slot_id);
 		return false;
 	}
 	kb_dma_sync(KB_DMA_INPUT_CTX_OFF, 4096u);
 	kb_dma_sync(KB_DMA_INT_RING_OFF, KB_RING_TRBS * sizeof(struct xhci_trb));
+	if (out_dci != 0) {
+		kb_dma_sync(KB_DMA_INT_OUT_RING_OFF, KB_RING_TRBS * sizeof(struct xhci_trb));
+	}
 
 	if (!kb_send_command(xhci_trb_configure_ep(kb_dma_pa + KB_DMA_INPUT_CTX_OFF, slot_id), &comp)) {
-		hakios_say("xiaomi_kb: CONFIGURE_ENDPOINT(0x%02x) failed\n", ep.ep_addr);
+		hakios_say("xiaomi_kb: CONFIGURE_ENDPOINT(0x%02x/0x%02x) failed\n", ep.ep_addr, led_out_ep);
 		kb_disable_slot(slot_id);
 		return false;
 	}
@@ -763,6 +946,9 @@ kb_run_connected_session(uint8_t port_idx)
 	hakios_say("xiaomi_kb: connected %04x:%04x (slot=%u iface=%u ep=0x%02x mps=%u boot=%u rdesc=%u/%u rptid=0x%02x)\n",
 	    vid, pid, slot_id, ep.interface_num, ep.ep_addr, report_len, (unsigned)ep.is_boot_kbd,
 	    rdesc_ok, (unsigned)hid_iface_count, kbd_report_id);
+	hakios_say("xiaomi_kb: LED desc found=%u iface=%u rptid=0x%02x caps_bit=%u bytes=%u out_ep=0x%02x\n",
+	    (unsigned)led_desc.found, led_iface, led_desc.report_id, led_desc.caps_bit,
+	    led_desc.report_bytes, led_out_ep);
 	kb_connected = 1u;
 	/* Notify backboardd to pre-create the virtual HID Keyboard service before the first keystroke. */
 	hakios_touch_post(HAKIOS_KEY_UP, 0u, 0u, 0u);
@@ -771,8 +957,21 @@ kb_run_connected_session(uint8_t port_idx)
 	uint32_t op = kb_xhci.caplength;
 	bool pending_trb = false;
 	unsigned logged_reports = 0;
+	unsigned led_log_budget = 12u;
+	enum kb_led_transport led_xport = KB_LED_XPORT_AUTO;
+	uint32_t applied_leds = 0xffffffffu;
+	bool saved_int_valid = false;
+	struct xhci_trb saved_int_ev = {0};
 	const char *disc_reason = "port detached";
 	uint32_t disc_info = 0;
+
+	/* Sync initial LED state before arming Interrupt IN. */
+	{
+		uint32_t init_leds = hakios_kbd_leds_get();
+		(void)kb_send_led_report(slot_id, led_iface, &led_desc, out_dci, dci,
+		    (uint8_t)init_leds, &led_xport, NULL, NULL, &led_log_budget);
+		applied_leds = init_leds;
+	}
 
 	for (;;) {
 		/* Check if keyboard is still physically attached to root port. */
@@ -797,12 +996,19 @@ kb_run_connected_session(uint8_t port_idx)
 		}
 
 		struct xhci_trb ev;
-		while (kb_pop_event(&ev)) {
+		for (;;) {
+			if (saved_int_valid) {
+				ev = saved_int_ev;
+				saved_int_valid = false;
+			} else if (!kb_pop_event(&ev)) {
+				break;
+			}
 			uint32_t type = (ev.control & XHCI_TRB_TYPE_MASK) >> XHCI_TRB_TYPE_SHIFT;
 			if (type == XHCI_TRB_TYPE_TRANSFER_EVENT) {
 				uint8_t ev_slot = (uint8_t)((ev.control & XHCI_TRB_SLOT_MASK) >> XHCI_TRB_SLOT_SHIFT);
+				uint8_t ev_dci = (uint8_t)((ev.control >> 16) & 0x1fu);
 				uint32_t cc = (ev.status & XHCI_TRB_COMP_CODE_MASK) >> XHCI_TRB_COMP_CODE_SHIFT;
-				if (ev_slot == slot_id) {
+				if (ev_slot == slot_id && ev_dci == dci) {
 					pending_trb = false;
 					if (cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET) {
 						uint32_t resid = ev.status & 0xffffffu;
@@ -831,6 +1037,16 @@ kb_run_connected_session(uint8_t port_idx)
 					}
 				}
 			}
+		}
+
+		uint32_t want_leds = hakios_kbd_leds_get();
+		if (want_leds != applied_leds) {
+			(void)kb_send_led_report(slot_id, led_iface, &led_desc, out_dci, dci,
+			    (uint8_t)want_leds, &led_xport,
+			    pending_trb ? &saved_int_valid : NULL,
+			    pending_trb ? &saved_int_ev : NULL,
+			    &led_log_budget);
+			applied_leds = want_leds;
 		}
 
 		delay_for_interval(KB_POLL_ACTIVE_MS, NSEC_PER_MSEC);

@@ -181,6 +181,9 @@ struct usb_slot_dev {
 	uint8_t kbd_dci;
 	uint16_t kbd_mps;
 	uint8_t kbd_report_id;
+	uint8_t kbd_led_iface;
+	struct usb_hid_led_desc kbd_led_desc;
+	uint32_t kbd_applied_leds;
 	bool kbd_pending;
 	bool kbd_ready;
 	size_t kbd_got;
@@ -1514,6 +1517,9 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 static void
 usb_post_key_cb(void *ctx __unused, uint16_t usage_page, uint16_t usage, bool down)
 {
+	if (down && usage_page == USB_HID_PAGE_KEYBOARD && usage == USB_HID_KEY_CAPS_LOCK) {
+		(void)hakios_kbd_leds_toggle_caps();
+	}
 	hakios_touch_post(down ? HAKIOS_KEY_DOWN : HAKIOS_KEY_UP,
 	    (uint32_t)usage_page, (uint32_t)usage, 0u);
 }
@@ -1822,6 +1828,8 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 		size_t hid_cnt = usb_parse_hid_interfaces(cfg_buf, total_len, hid_ifaces, 8u);
 		static uint8_t rdesc_buf[1024];
 		uint8_t kbd_rptid = 0;
+		struct usb_hid_led_desc kbd_led = {0};
+		uint8_t kbd_led_iface = parsed.kbd.interface_num;
 		struct usb_hid_mouse_layout mouse_layout = {0};
 
 		for (size_t i = 0; i < hid_cnt; i++) {
@@ -1834,13 +1842,28 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 			memset(rdesc_buf, 0, rlen);
 			if (usb_ctrl_xfer_locked(slot_id, &dev->ep0_ring,
 			    xhci_trb_hid_get_report_desc(ifn, rlen), rdesc_buf, rlen, true, NULL)) {
+				struct usb_hid_led_desc parsed_led = usb_hid_parse_led_output(rdesc_buf, rlen);
 				if (parsed.kbd.found && ifn == parsed.kbd.interface_num) {
 					kbd_rptid = usb_hid_find_kbd_report_id(rdesc_buf, rlen);
+					if (parsed_led.found) {
+						kbd_led = parsed_led;
+						kbd_led_iface = ifn;
+					}
+				} else if (parsed.kbd.found && parsed_led.found && !kbd_led.found) {
+					kbd_led = parsed_led;
+					kbd_led_iface = ifn;
 				}
 				if (parsed.mouse.found && ifn == parsed.mouse.interface_num) {
 					mouse_layout = usb_hid_find_mouse_layout(rdesc_buf, rlen);
 				}
 			}
+		}
+		if (!kbd_led.found) {
+			kbd_led.report_id = kbd_rptid;
+			kbd_led.num_bit = 0u;
+			kbd_led.caps_bit = 1u;
+			kbd_led.scroll_bit = 2u;
+			kbd_led.report_bytes = 1u;
 		}
 
 		/* For dedicated Boot Mouse interfaces, prefer Boot Protocol when supported for universal 3/4B reports. */
@@ -1870,6 +1893,9 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 			dev->kbd_dci = xhci_ep_dci(parsed.kbd.ep_addr);
 			dev->kbd_mps = kmps;
 			dev->kbd_report_id = kbd_rptid;
+			dev->kbd_led_iface = kbd_led_iface;
+			dev->kbd_led_desc = kbd_led;
+			dev->kbd_applied_leds = 0xffffffffu;
 		}
 		if (parsed.mouse.found && !dev->has_msc) {
 			uint32_t m_off = USB_SLOT_RING_OFF(sidx, 2u);
@@ -2115,6 +2141,26 @@ usb_arm_and_dispatch_hid_locked(void)
 			lck_mtx_lock(&usb_xhci_lock);
 			if (d->active && d->has_kbd) {
 				d->kbd_state = st;
+			}
+		}
+		if (d->active && d->has_kbd) {
+			uint32_t want_leds = hakios_kbd_leds_get();
+			if (want_leds != d->kbd_applied_leds) {
+				uint8_t led_buf[9];
+				size_t plen = usb_hid_build_led_report(&d->kbd_led_desc, (uint8_t)want_leds, led_buf);
+				if (plen > 0) {
+					bool ok = usb_ctrl_xfer_locked(d->slot_id, &d->ep0_ring,
+					    xhci_trb_hid_set_report(d->kbd_led_iface, USB_HID_REPORT_TYPE_OUTPUT,
+					        d->kbd_led_desc.report_id, (uint16_t)plen),
+					    led_buf, (uint16_t)plen, false, NULL);
+					if (!ok && d->kbd_led_desc.report_id != 0 && plen > 1u) {
+						(void)usb_ctrl_xfer_locked(d->slot_id, &d->ep0_ring,
+						    xhci_trb_hid_set_report(d->kbd_led_iface, USB_HID_REPORT_TYPE_OUTPUT,
+						        0u, (uint16_t)(plen - 1u)),
+						    led_buf + 1, (uint16_t)(plen - 1u), false, NULL);
+					}
+				}
+				d->kbd_applied_leds = want_leds;
 			}
 		}
 		if (d->has_mouse && d->mouse_ready) {

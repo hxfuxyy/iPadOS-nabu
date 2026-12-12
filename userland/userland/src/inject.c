@@ -910,18 +910,46 @@ service_copy_property(__unused void *target, void *refcon, __unused IOHIDService
 #define TOUCH_MODE_OFF          0xff
 static volatile int touch_mode;
 
+static void
+publish_kbd_leds(uint32_t mask)
+{
+	uint32_t val = 0x80000000u | (mask & 0x07u);
+	(void)sysctlbyname("kern.hakios.kbd_leds", NULL, NULL, &val, sizeof(val));
+}
+
 /* What the event server tells a service of ours: said once per name, to learn what there is. */
 static Boolean
 service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key,
     CFTypeRef value)
 {
 	static CFMutableSetRef told;
+	static unsigned logged_caps;
 	char name[96] = "?", text[160] = "?";
 	CFStringRef description;
 
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)) {
 		((struct service *)refcon)->opened = true;
+	}
+	if (key != NULL && value != NULL &&
+	    (CFEqual(key, CFSTR("HIDCapsLockState")) || CFEqual(key, CFSTR("CapsLockState")) ||
+	     CFEqual(key, CFSTR("CapsLockLED")))) {
+		int on = -1;
+		if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+			on = CFBooleanGetValue(value) ? 1 : 0;
+		} else if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+			int n = 0;
+			if (CFNumberGetValue(value, kCFNumberIntType, &n)) {
+				on = n != 0 ? 1 : 0;
+			}
+		}
+		if (on >= 0) {
+			publish_kbd_leds(on ? 0x02u : 0x00u);
+			if (logged_caps < 12u) {
+				logged_caps++;
+				say("hakios: input: CapsLock LED -> %d\n", on);
+			}
+		}
 	}
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("TouchDetectionMode")) && CFGetTypeID(value) == CFNumberGetTypeID()) {
 		int mode = 0;
@@ -954,6 +982,40 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	return true;
 }
 
+static int
+service_set_output_event(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
+    IOHIDEventRef event)
+{
+	typedef uint32_t (*hid_get_type_fn)(IOHIDEventRef);
+	typedef CFIndex (*hid_get_int_fn)(IOHIDEventRef, uint32_t);
+	static bool resolved;
+	static hid_get_type_fn get_type;
+	static hid_get_int_fn get_int;
+	static unsigned logged_out;
+
+	if (event == NULL) {
+		return 0;
+	}
+	if (!resolved) {
+		resolved = true;
+		get_type = (hid_get_type_fn)dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
+		get_int = (hid_get_int_fn)dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+	}
+	if (get_type != NULL && get_int != NULL) {
+		uint32_t etype = get_type(event);
+		/* kIOHIDEventTypeLED is 25/26 across Darwin SDKs; field 0 of its base is LED mask. */
+		if (etype == 25u || etype == 26u) {
+			CFIndex mask = get_int(event, (etype << 16) | 0u);
+			publish_kbd_leds((uint32_t)mask);
+			if (logged_out < 12u) {
+				logged_out++;
+				say("hakios: input: output LED event type=%u mask=0x%lx\n", etype, (long)mask);
+			}
+		}
+	}
+	return 0;
+}
+
 static void
 service_notification(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
     __unused uint32_t type, __unused CFDictionaryRef property)
@@ -962,7 +1024,7 @@ service_notification(__unused void *target, __unused void *refcon, __unused IOHI
 
 static const struct virtual_service_callbacks service_callbacks = {
 	.version = 2, .notification = service_notification, .setProperty = service_set_property,
-	.copyProperty = service_copy_property,
+	.copyProperty = service_copy_property, .setOutputEvent = service_set_output_event,
 };
 
 /*

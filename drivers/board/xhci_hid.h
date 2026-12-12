@@ -18,8 +18,13 @@
 
 /* USB standard / HID class requests. */
 #define USB_REQ_SET_CONFIGURATION 0x09u
+#define USB_HID_REQ_SET_REPORT    0x09u
 #define USB_HID_REQ_SET_IDLE      0x0au
 #define USB_HID_REQ_SET_PROTOCOL  0x0bu
+
+#define USB_HID_REPORT_TYPE_INPUT   0x01u
+#define USB_HID_REPORT_TYPE_OUTPUT  0x02u
+#define USB_HID_REPORT_TYPE_FEATURE 0x03u
 
 #define USB_CLASS_HID           0x03u
 #define USB_HID_SUBCLASS_BOOT   0x01u
@@ -27,7 +32,19 @@
 
 /* HID Usage Pages. */
 #define USB_HID_PAGE_KEYBOARD   0x07u
+#define USB_HID_PAGE_LEDS       0x08u
 #define USB_HID_PAGE_CONSUMER   0x0cu
+
+/* HID LED Usage IDs (Usage Page 0x08) and standard bitmask positions. */
+#define USB_HID_LED_NUM_LOCK    0x01u
+#define USB_HID_LED_CAPS_LOCK   0x02u
+#define USB_HID_LED_SCROLL_LOCK 0x03u
+#define USB_HID_LED_MASK_NUM    0x01u
+#define USB_HID_LED_MASK_CAPS   0x02u
+#define USB_HID_LED_MASK_SCROLL 0x04u
+
+/* HID Keyboard Usage IDs (Usage Page 0x07). */
+#define USB_HID_KEY_CAPS_LOCK   0x39u
 
 /* Standard USB Boot Keyboard modifier base usage (bits 0..7 -> 0xE0..0xE7). */
 #define USB_HID_MOD_BASE_USAGE  0xe0u
@@ -42,11 +59,26 @@ struct usb_hid_kbd_endpoint {
 	uint8_t ep_addr;
 	uint16_t max_packet_size;
 	uint8_t interval;
+	uint8_t out_ep_addr;
+	uint16_t out_max_packet_size;
+	uint8_t out_interval;
 };
 
 struct usb_hid_iface {
 	uint8_t interface_num;
 	uint16_t report_desc_len;
+	uint8_t out_ep_addr;
+	uint16_t out_max_packet_size;
+	uint8_t out_interval;
+};
+
+struct usb_hid_led_desc {
+	bool found;
+	uint8_t report_id;
+	uint8_t num_bit;
+	uint8_t caps_bit;
+	uint8_t scroll_bit;
+	uint8_t report_bytes;
 };
 
 struct usb_hid_kbd_state {
@@ -169,6 +201,15 @@ xhci_trb_hid_set_idle(uint8_t iface, uint8_t duration, uint8_t report_id)
 	    wValue, iface, 0u, XHCI_TRB_TRT_NO_DATA);
 }
 
+static inline struct xhci_trb
+xhci_trb_hid_set_report(uint8_t iface, uint8_t report_type, uint8_t report_id, uint16_t length)
+{
+	/* USB HID 1.11 §7.2.2: bmRequestType=0x21 (Host-to-Device, Class, Interface), bRequest=0x09 (SET_REPORT). */
+	uint16_t wValue = (uint16_t)(((uint16_t)report_type << 8) | report_id);
+	return xhci_trb_setup_stage(0x21u, USB_HID_REQ_SET_REPORT,
+	    wValue, iface, length, XHCI_TRB_TRT_OUT_DATA);
+}
+
 /*
  * Build an Input Context for ADDRESS_DEVICE (Slot + EP0).
  * buf must be at least 33 * (csz ? 64 : 32) bytes and 64-byte aligned.
@@ -262,6 +303,59 @@ xhci_build_configure_int_in_ctx(void *buf, bool csz, uint8_t root_port_1based,
 }
 
 /*
+ * Build an Input Context for CONFIGURE_ENDPOINT adding an Interrupt IN endpoint and an optional
+ * Interrupt OUT endpoint (when out_ep_addr != 0 and out_max_packet_size != 0).
+ */
+static inline bool
+xhci_build_configure_int_in_out_ctx(void *buf, bool csz, uint8_t root_port_1based,
+    uint8_t speed, uint8_t in_ep_addr, uint16_t in_mps, uint8_t in_interval, uint64_t in_ring_phys,
+    uint8_t out_ep_addr, uint16_t out_mps, uint8_t out_interval, uint64_t out_ring_phys)
+{
+	uint8_t in_dci = xhci_ep_dci(in_ep_addr);
+	if (in_dci < 2u || in_dci > 31u || in_mps == 0) {
+		return false;
+	}
+	uint8_t out_dci = 0;
+	if (out_ep_addr != 0 && (out_ep_addr & 0x80u) == 0 && out_mps > 0 && out_ring_phys != 0) {
+		out_dci = xhci_ep_dci(out_ep_addr);
+		if (out_dci < 2u || out_dci > 31u || out_dci == in_dci) {
+			out_dci = 0;
+		}
+	}
+
+	size_t stride = csz ? 64u : 32u;
+	uint8_t *base = (uint8_t *)buf;
+	memset(base, 0, 33u * stride);
+
+	uint32_t *icc = (uint32_t *)(void *)(base + 0u * stride);
+	uint32_t *slot = (uint32_t *)(void *)(base + 1u * stride);
+	uint32_t *in_ep = (uint32_t *)(void *)(base + (size_t)(1u + in_dci) * stride);
+
+	uint8_t max_dci = out_dci > in_dci ? out_dci : in_dci;
+	icc[1] = (1u << 0) | (1u << in_dci) | (out_dci ? (1u << out_dci) : 0u);
+	slot[0] = ((uint32_t)(speed & 0xfu) << 20) | ((uint32_t)max_dci << 27);
+	slot[1] = ((uint32_t)root_port_1based << 16);
+
+	uint8_t in_iv = xhci_int_ep_interval(speed, in_interval);
+	in_ep[0] = ((uint32_t)in_iv << 16);
+	in_ep[1] = (3u << 1) | (XHCI_EP_TYPE_INT_IN << 3) | ((uint32_t)in_mps << 16);
+	in_ep[2] = (uint32_t)(in_ring_phys & 0xfffffff0ull) | 1u;
+	in_ep[3] = (uint32_t)(in_ring_phys >> 32);
+	in_ep[4] = (uint32_t)in_mps | ((uint32_t)in_mps << 16);
+
+	if (out_dci != 0) {
+		uint32_t *out_ep = (uint32_t *)(void *)(base + (size_t)(1u + out_dci) * stride);
+		uint8_t out_iv = xhci_int_ep_interval(speed, out_interval);
+		out_ep[0] = ((uint32_t)out_iv << 16);
+		out_ep[1] = (3u << 1) | (XHCI_EP_TYPE_INT_OUT << 3) | ((uint32_t)out_mps << 16);
+		out_ep[2] = (uint32_t)(out_ring_phys & 0xfffffff0ull) | 1u;
+		out_ep[3] = (uint32_t)(out_ring_phys >> 32);
+		out_ep[4] = (uint32_t)out_mps | ((uint32_t)out_mps << 16);
+	}
+	return true;
+}
+
+/*
  * Parse a USB Configuration Descriptor blob and locate the HID Keyboard Interrupt IN endpoint.
  * Prefers Boot Protocol Keyboard (Class=3, SubClass=1, Protocol=1); falls back to the first
  * HID interface with an Interrupt IN endpoint.
@@ -281,6 +375,9 @@ usb_parse_hid_keyboard_config(const uint8_t *desc, size_t len)
 	bool in_hid_iface = false;
 	bool cur_is_boot_kbd = false;
 	uint8_t cur_iface = 0;
+	uint8_t cur_out_ep = 0;
+	uint16_t cur_out_mps = 0;
+	uint8_t cur_out_interval = 0;
 
 	size_t off = 0;
 	while (off + 2u <= len) {
@@ -299,12 +396,26 @@ usb_parse_hid_keyboard_config(const uint8_t *desc, size_t len)
 			    sub == USB_HID_SUBCLASS_BOOT &&
 			    proto == USB_HID_PROTO_KEYBOARD;
 			cur_iface = iface_num;
+			cur_out_ep = 0;
+			cur_out_mps = 0;
+			cur_out_interval = 0;
 		} else if (dtype == USB_DESC_ENDPOINT && dlen >= 7u && in_hid_iface) {
 			uint8_t ep_addr = desc[off + 2u];
 			uint8_t attrs = desc[off + 3u];
 			uint16_t mps = (uint16_t)desc[off + 4u] | ((uint16_t)desc[off + 5u] << 8);
 			uint8_t interval = desc[off + 6u];
 			bool is_int_in = ((ep_addr & 0x80u) != 0) && ((attrs & 0x03u) == 0x03u);
+			bool is_int_out = ((ep_addr & 0x80u) == 0) && ((attrs & 0x03u) == 0x03u);
+			if (is_int_out && mps > 0 && cur_out_ep == 0) {
+				cur_out_ep = ep_addr;
+				cur_out_mps = mps;
+				cur_out_interval = interval;
+				if (best.found && best.interface_num == cur_iface && best.out_ep_addr == 0) {
+					best.out_ep_addr = ep_addr;
+					best.out_max_packet_size = mps;
+					best.out_interval = interval;
+				}
+			}
 			if (is_int_in && mps >= 8u) {
 				if (!best.found || (cur_is_boot_kbd && !best.is_boot_kbd)) {
 					best.found = true;
@@ -314,6 +425,9 @@ usb_parse_hid_keyboard_config(const uint8_t *desc, size_t len)
 					best.ep_addr = ep_addr;
 					best.max_packet_size = mps;
 					best.interval = interval;
+					best.out_ep_addr = cur_out_ep;
+					best.out_max_packet_size = cur_out_mps;
+					best.out_interval = cur_out_interval;
 				}
 			}
 		}
@@ -354,6 +468,7 @@ usb_parse_hid_interfaces(const uint8_t *desc, size_t len, struct usb_hid_iface *
 			uint8_t cls = desc[off + 5u];
 			in_hid_iface = (cls == USB_CLASS_HID && alt_setting == 0);
 			if (in_hid_iface && count < max_out) {
+				memset(&out[count], 0, sizeof(out[count]));
 				out[count].interface_num = iface_num;
 				out[count].report_desc_len = 64u;
 				count++;
@@ -367,6 +482,17 @@ usb_parse_hid_interfaces(const uint8_t *desc, size_t len, struct usb_hid_iface *
 				if (rlen > 0) {
 					out[count - 1u].report_desc_len = rlen;
 				}
+			}
+		} else if (dtype == USB_DESC_ENDPOINT && dlen >= 7u && in_hid_iface && count > 0) {
+			uint8_t ep_addr = desc[off + 2u];
+			uint8_t attrs = desc[off + 3u];
+			uint16_t mps = (uint16_t)desc[off + 4u] | ((uint16_t)desc[off + 5u] << 8);
+			uint8_t interval = desc[off + 6u];
+			if (((ep_addr & 0x80u) == 0) && ((attrs & 0x03u) == 0x03u) &&
+			    mps > 0 && out[count - 1u].out_ep_addr == 0) {
+				out[count - 1u].out_ep_addr = ep_addr;
+				out[count - 1u].out_max_packet_size = mps;
+				out[count - 1u].out_interval = interval;
 			}
 		}
 		off += dlen;
@@ -448,6 +574,230 @@ usb_hid_find_kbd_report_id(const uint8_t *rdesc, size_t len)
 		}
 	}
 	return 0;
+}
+
+/*
+ * Parse a HID Report Descriptor for a Keyboard LED Output Report (Usage Page 0x08).
+ * Tracks bit offsets per Report ID so devices with or without Report IDs, and devices that
+ * expose only Caps Lock (bit 0) or standard Num/Caps/Scroll (bits 0..2), are handled accurately.
+ */
+static inline struct usb_hid_led_desc
+usb_hid_parse_led_output(const uint8_t *rdesc, size_t len)
+{
+	struct usb_hid_led_desc res = {
+		.found = false,
+		.report_id = 0,
+		.num_bit = 0xffu,
+		.caps_bit = 0xffu,
+		.scroll_bit = 0xffu,
+		.report_bytes = 1u,
+	};
+	if (rdesc == NULL || len == 0) {
+		return res;
+	}
+
+	struct {
+		uint32_t usage_page;
+		uint32_t report_size;
+		uint32_t report_count;
+		uint8_t report_id;
+	} g = {0}, gstack[4];
+	unsigned gsp = 0;
+
+	uint32_t usage_min = 0, usage_max = 0;
+	bool have_range = false;
+	uint32_t usages[16];
+	size_t usage_cnt = 0;
+
+	struct {
+		uint8_t id;
+		uint16_t bits;
+	} out_bits[16];
+	size_t out_cnt = 0;
+
+	size_t off = 0;
+	while (off < len) {
+		uint8_t hdr = rdesc[off++];
+		if (hdr == 0xfeu) {
+			if (off + 2u > len) {
+				break;
+			}
+			uint8_t lsize = rdesc[off];
+			off += 2u + lsize;
+			continue;
+		}
+		uint8_t sz_code = hdr & 0x03u;
+		size_t dsize = (sz_code == 3u) ? 4u : sz_code;
+		if (off + dsize > len) {
+			break;
+		}
+		uint32_t val = 0;
+		for (size_t i = 0; i < dsize; i++) {
+			val |= ((uint32_t)rdesc[off + i]) << (8u * i);
+		}
+		off += dsize;
+
+		uint8_t itype = (hdr >> 2) & 0x03u;
+		uint8_t itag = (hdr >> 4) & 0x0fu;
+		if (itype == 1u) {
+			/* Global items. */
+			switch (itag) {
+			case 0u: g.usage_page = val; break;
+			case 7u: g.report_size = val; break;
+			case 8u: g.report_id = (uint8_t)(val & 0xffu); break;
+			case 9u: g.report_count = val; break;
+			case 10u:
+				if (gsp < 4u) {
+					gstack[gsp++] = g;
+				}
+				break;
+			case 11u:
+				if (gsp > 0) {
+					g = gstack[--gsp];
+				}
+				break;
+			default:
+				break;
+			}
+		} else if (itype == 2u) {
+			/* Local items. */
+			switch (itag) {
+			case 0u:
+				if (usage_cnt < 16u) {
+					usages[usage_cnt++] = val;
+				}
+				break;
+			case 1u:
+				usage_min = val;
+				have_range = true;
+				break;
+			case 2u:
+				usage_max = val;
+				have_range = true;
+				break;
+			default:
+				break;
+			}
+		} else if (itype == 0u) {
+			/* Main items. */
+			if (itag == 9u) {
+				/* Output item (0x91). */
+				size_t idx = out_cnt;
+				for (size_t i = 0; i < out_cnt; i++) {
+					if (out_bits[i].id == g.report_id) {
+						idx = i;
+						break;
+					}
+				}
+				if (idx == out_cnt && out_cnt < 16u) {
+					out_bits[out_cnt].id = g.report_id;
+					out_bits[out_cnt].bits = 0;
+					out_cnt++;
+				}
+				if (idx < out_cnt) {
+					uint32_t bit_start = out_bits[idx].bits;
+					uint32_t field_bits = g.report_size * g.report_count;
+					if (g.usage_page == USB_HID_PAGE_LEDS && (val & 0x01u) == 0u &&
+					    g.report_size == 1u && g.report_count > 0u) {
+						for (uint32_t i = 0; i < g.report_count && bit_start + i < 64u; i++) {
+							uint32_t u = 0;
+							if (have_range) {
+								u = (usage_min + i <= usage_max) ? (usage_min + i) : usage_max;
+							} else if (usage_cnt > 0) {
+								u = usages[i < usage_cnt ? i : (usage_cnt - 1u)];
+							}
+							uint8_t bit = (uint8_t)(bit_start + i);
+							if (u == USB_HID_LED_NUM_LOCK) {
+								if (!res.found) {
+									res.report_id = g.report_id;
+								}
+								if (res.report_id == g.report_id) {
+									res.num_bit = bit;
+								}
+							} else if (u == USB_HID_LED_CAPS_LOCK) {
+								if (!res.found) {
+									res.found = true;
+									res.report_id = g.report_id;
+								}
+								if (res.report_id == g.report_id) {
+									res.caps_bit = bit;
+								}
+							} else if (u == USB_HID_LED_SCROLL_LOCK) {
+								if (!res.found) {
+									res.report_id = g.report_id;
+								}
+								if (res.report_id == g.report_id) {
+									res.scroll_bit = bit;
+								}
+							}
+						}
+					}
+					if (out_bits[idx].bits + field_bits <= 0xffffu) {
+						out_bits[idx].bits = (uint16_t)(out_bits[idx].bits + field_bits);
+					}
+				}
+			}
+			/* Local items reset after every Main item. */
+			usage_min = 0;
+			usage_max = 0;
+			have_range = false;
+			usage_cnt = 0;
+		}
+	}
+
+	if (res.found) {
+		for (size_t i = 0; i < out_cnt; i++) {
+			if (out_bits[i].id == res.report_id) {
+				uint32_t bytes = ((uint32_t)out_bits[i].bits + 7u) / 8u;
+				if (bytes < 1u) {
+					bytes = 1u;
+				}
+				if (bytes > 8u) {
+					bytes = 8u;
+				}
+				res.report_bytes = (uint8_t)bytes;
+				break;
+			}
+		}
+	}
+	return res;
+}
+
+/*
+ * Build a USB HID LED Output Report payload from a parsed descriptor and standard LED bitmask
+ * (bit 0 = Num Lock, bit 1 = Caps Lock, bit 2 = Scroll Lock). Returns total byte length (1..9).
+ */
+static inline size_t
+usb_hid_build_led_report(const struct usb_hid_led_desc *desc, uint8_t led_mask, uint8_t out[9])
+{
+	if (out == NULL) {
+		return 0;
+	}
+	memset(out, 0, 9u);
+	uint8_t rptid = (desc != NULL) ? desc->report_id : 0u;
+	uint8_t rbytes = (desc != NULL && desc->report_bytes >= 1u && desc->report_bytes <= 8u) ?
+	    desc->report_bytes : 1u;
+	uint8_t *payload = out;
+	size_t total = rbytes;
+	if (rptid != 0) {
+		out[0] = rptid;
+		payload = &out[1];
+		total = 1u + rbytes;
+	}
+	uint8_t num_bit = (desc != NULL && desc->found) ? desc->num_bit : 0u;
+	uint8_t caps_bit = (desc != NULL && desc->found) ? desc->caps_bit : 1u;
+	uint8_t scroll_bit = (desc != NULL && desc->found) ? desc->scroll_bit : 2u;
+
+	if ((led_mask & USB_HID_LED_MASK_NUM) != 0 && num_bit < rbytes * 8u) {
+		payload[num_bit / 8u] |= (uint8_t)(1u << (num_bit % 8u));
+	}
+	if ((led_mask & USB_HID_LED_MASK_CAPS) != 0 && caps_bit < rbytes * 8u) {
+		payload[caps_bit / 8u] |= (uint8_t)(1u << (caps_bit % 8u));
+	}
+	if ((led_mask & USB_HID_LED_MASK_SCROLL) != 0 && scroll_bit < rbytes * 8u) {
+		payload[scroll_bit / 8u] |= (uint8_t)(1u << (scroll_bit % 8u));
+	}
+	return total;
 }
 
 static inline bool

@@ -55,6 +55,8 @@ void hakios_buttons_init(void);        /* boot-arg buttons=1: the phone's power 
 int hakios_orientation_advance(void);
 void hakios_hall_init(void);           /* hall=1 sleep_key=1: nabu's magnetic cover */
 void hakios_xiaomi_kb_init(void);      /* nabu magnetic pogo-pin keyboard over USB30_SEC (xiaomi_kb=0 to disable) */
+uint32_t hakios_kbd_leds_get(void);    /* current hardware keyboard LED bitmask (bit 0=Num, 1=Caps, 2=Scroll) */
+uint32_t hakios_kbd_leds_toggle_caps(void); /* local Caps Lock toggle when backboardd has not claimed LED control */
 void hakios_usbhost_quiesce(void);     /* halt xHCI, drop OTG VBUS, hand USB0 back to loader on exit */
 void hakios_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
 void hakios_ufs_report(const char *when);

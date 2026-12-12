@@ -344,6 +344,90 @@ test_hid_report_diffing(void)
 	assert(log.events[9].usage == 0x07 && log.events[9].down);
 }
 
+static void
+test_hid_led_output_reports(void)
+{
+	/* 1. Standard USB Boot Keyboard descriptor (no Report ID, 5 LEDs + 3-bit padding). */
+	const uint8_t std_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x05, 0x08, 0x19, 0x01, 0x29, 0x05,
+		0x95, 0x05, 0x75, 0x01, 0x91, 0x02,
+		0x95, 0x01, 0x75, 0x03, 0x91, 0x03,
+		0xc0,
+	};
+	struct usb_hid_led_desc d1 = usb_hid_parse_led_output(std_rdesc, sizeof(std_rdesc));
+	assert(d1.found && d1.report_id == 0u);
+	assert(d1.num_bit == 0u && d1.caps_bit == 1u && d1.scroll_bit == 2u && d1.report_bytes == 1u);
+	uint8_t out[9];
+	assert(usb_hid_build_led_report(&d1, USB_HID_LED_MASK_CAPS, out) == 1u);
+	assert(out[0] == 0x02u);
+	assert(usb_hid_build_led_report(&d1, 0u, out) == 1u);
+	assert(out[0] == 0x00u);
+
+	/* 2. Report ID 0x05 (Xiaomi Pad 5 / Nanosic WN8030 style) with standard Num/Caps/Scroll. */
+	const uint8_t nabu_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x85, 0x05,
+		0x05, 0x08, 0x19, 0x01, 0x29, 0x05,
+		0x95, 0x05, 0x75, 0x01, 0x91, 0x02,
+		0x95, 0x01, 0x75, 0x03, 0x91, 0x03,
+		0xc0,
+	};
+	struct usb_hid_led_desc d2 = usb_hid_parse_led_output(nabu_rdesc, sizeof(nabu_rdesc));
+	assert(d2.found && d2.report_id == 0x05u && d2.caps_bit == 1u && d2.report_bytes == 1u);
+	assert(usb_hid_build_led_report(&d2, USB_HID_LED_MASK_CAPS, out) == 2u);
+	assert(out[0] == 0x05u && out[1] == 0x02u);
+	assert(usb_hid_build_led_report(&d2, 0u, out) == 2u);
+	assert(out[0] == 0x05u && out[1] == 0x00u);
+
+	/* 3. Caps-Lock-only descriptor (bit 0 = Caps Lock) with Report ID 0x05. */
+	const uint8_t caps_only_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x85, 0x05,
+		0x05, 0x08, 0x09, 0x02,
+		0x95, 0x01, 0x75, 0x01, 0x91, 0x02,
+		0x95, 0x01, 0x75, 0x07, 0x91, 0x03,
+		0xc0,
+	};
+	struct usb_hid_led_desc d3 = usb_hid_parse_led_output(caps_only_rdesc, sizeof(caps_only_rdesc));
+	assert(d3.found && d3.report_id == 0x05u && d3.caps_bit == 0u && d3.num_bit == 0xffu && d3.report_bytes == 1u);
+	assert(usb_hid_build_led_report(&d3, USB_HID_LED_MASK_CAPS, out) == 2u);
+	assert(out[0] == 0x05u && out[1] == 0x01u);
+
+	/* 4. SET_REPORT Setup TRB encoding. */
+	struct xhci_trb sr = xhci_trb_hid_set_report(0u, USB_HID_REPORT_TYPE_OUTPUT, 0x05u, 2u);
+	assert((sr.param & 0xffu) == 0x21u);
+	assert(((sr.param >> 8) & 0xffu) == USB_HID_REQ_SET_REPORT);
+	assert(((sr.param >> 16) & 0xffffu) == 0x0205u);
+	assert(((sr.param >> 32) & 0xffffu) == 0u);
+	assert(((sr.param >> 48) & 0xffffu) == 2u);
+
+	/* 5. Config descriptor with Interrupt IN (0x82) + Interrupt OUT (0x02) on Boot Keyboard interface. */
+	const uint8_t cfg_inout[] = {
+		9, 2, 41, 0, 1, 1, 0, 0xa0, 50,
+		9, 4, 0, 0, 2, 3, 1, 1, 0,
+		9, 0x21, 0x11, 0x01, 0, 1, 0x22, 65, 0,
+		7, 5, 0x82, 0x03, 16, 0, 10,
+		7, 5, 0x02, 0x03, 16, 0, 10,
+	};
+	struct usb_hid_kbd_endpoint ep = usb_parse_hid_keyboard_config(cfg_inout, sizeof(cfg_inout));
+	assert(ep.found && ep.is_boot_kbd && ep.ep_addr == 0x82u && ep.out_ep_addr == 0x02u);
+	assert(ep.out_max_packet_size == 16u && ep.out_interval == 10u);
+
+	uint8_t ctx[33 * 64];
+	assert(xhci_build_configure_int_in_out_ctx(ctx, true, 1u, XHCI_SPEED_FULL,
+	    ep.ep_addr, 16u, 10u, 0x80004400ull,
+	    ep.out_ep_addr, 16u, 10u, 0x80004800ull));
+	uint32_t *icc = (uint32_t *)(void *)ctx;
+	uint32_t *slot = (uint32_t *)(void *)(ctx + 64u);
+	uint8_t in_dci = xhci_ep_dci(0x82u);   /* 5 */
+	uint8_t out_dci = xhci_ep_dci(0x02u);  /* 4 */
+	assert(icc[1] == ((1u << 0) | (1u << in_dci) | (1u << out_dci)));
+	assert((slot[0] >> 27) == in_dci);
+	uint32_t *out_ep = (uint32_t *)(void *)(ctx + (size_t)(1u + out_dci) * 64u);
+	assert(((out_ep[1] >> 3) & 0x7u) == XHCI_EP_TYPE_INT_OUT);
+}
+
 int
 main(void)
 {
@@ -355,6 +439,7 @@ main(void)
 	test_xhci_contexts();
 	test_usb_hid_config_parser();
 	test_hid_report_diffing();
+	test_hid_led_output_reports();
 
 	printf("xiaomi_kb_test: all tests passed\n");
 	return 0;

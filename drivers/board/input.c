@@ -75,6 +75,56 @@ sysctl_orientation SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern_hakios, OID_AUTO, orientation, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     NULL, 0, sysctl_orientation, "I", "Device orientation: -1 unknown, 0 portrait, 1 landscape left, 2 upside-down, 3 landscape right");
 
+/*
+ * Shared hardware keyboard LED bitmask (bit 0 = Num Lock, bit 1 = Caps Lock, bit 2 = Scroll Lock).
+ * Bit 31 (HAKIOS_KBD_LEDS_HOST) is set once backboardd pushes authoritative CapsLock/LED state so
+ * local key-down toggling yields to iPadOS (preserving Caps Lock language-switch behavior).
+ */
+#define HAKIOS_KBD_LEDS_MASK    0x07u
+#define HAKIOS_KBD_LEDS_CAPS    0x02u
+#define HAKIOS_KBD_LEDS_HOST    0x80000000u
+static uint32_t kbd_leds_state;
+
+uint32_t
+hakios_kbd_leds_get(void)
+{
+	return __atomic_load_n(&kbd_leds_state, __ATOMIC_ACQUIRE) & HAKIOS_KBD_LEDS_MASK;
+}
+
+uint32_t
+hakios_kbd_leds_toggle_caps(void)
+{
+	uint32_t cur = __atomic_load_n(&kbd_leds_state, __ATOMIC_ACQUIRE);
+	for (;;) {
+		if ((cur & HAKIOS_KBD_LEDS_HOST) != 0) {
+			return cur & HAKIOS_KBD_LEDS_MASK;
+		}
+		uint32_t next = cur ^ HAKIOS_KBD_LEDS_CAPS;
+		if (__atomic_compare_exchange_n(&kbd_leds_state, &cur, next, false,
+		    __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+			return next & HAKIOS_KBD_LEDS_MASK;
+		}
+	}
+}
+
+static int
+sysctl_kbd_leds SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	uint32_t value = __atomic_load_n(&kbd_leds_state, __ATOMIC_ACQUIRE) & HAKIOS_KBD_LEDS_MASK;
+	int changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	uint32_t stored = (value & HAKIOS_KBD_LEDS_MASK) | (value & HAKIOS_KBD_LEDS_HOST);
+	__atomic_store_n(&kbd_leds_state, stored, __ATOMIC_RELEASE);
+	return 0;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, kbd_leds, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_kbd_leds, "IU", "Hardware keyboard LED mask (bit 0=Num, 1=Caps, 2=Scroll; bit 31=host sync)");
+
 #define TOUCH_QUEUE     512
 
 /*
