@@ -116,7 +116,6 @@ if [ -d "$XNU_SRC" ]; then
 else
   kernel/assemble.sh "$XNU_SRC"
 fi
-kernel/assemble.sh "$XNU_SRC"
 python3 tools/mk-nt36523-fw.py "$NABU_INPUTS/novatek_nt36523_k82_fw01.bin" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
 if ! kernel/build.sh; then
   for log in exporthdrs.log build.log stage1/mig-build.log stage1/tcsh-build.log; do
