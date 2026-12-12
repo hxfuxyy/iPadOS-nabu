@@ -49,6 +49,9 @@ No. Only **Xiaomi Pad 5 (`nabu`, SM8150 / Snapdragon 860)** is supported. Check 
 ### Why don't Apple Account, App Store, or iCloud sign-in work?
 Apple cloud/DRM authentication requires hardware-bound Apple Silicon FairPlay/SEP attestation. Use **Sileo** (Procursus + ElleKit) and **TrollStore** (preinstalled) to install apps and tweaks.
 
+### Why do iPhone-only and old iPad apps fill the screen?
+SpringBoard would run them in its classic mode: a smaller canvas, scaled, with black bars. `libhakios-fullscreen.dylib` turns that mode off, so an app is laid out for the whole screen. Two keys of `/var/mobile/Library/Preferences/com.hakios.fullscreen.plist` change this: `Excluded`, an array of bundle identifiers that keep the classic mode, and `Enabled`, `false` to keep it for every app. Respring afterwards.
+
 ### How do I capture logs for a bug report?
 While iPadOS is running with USB connected to your PC:
 ```sh
