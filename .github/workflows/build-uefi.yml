@@ -168,7 +168,7 @@ jobs:
           ipsw_url=$(curl -fsSL --retry 3 https://api.ipsw.me/v4/ipsw/iPad12,1/24B119 |
             python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
           ipsw extract --remote --dtree "$ipsw_url" -o "$work/dt"
-          im4p=$(find "$work/dt" -type f -name 'DeviceTree*.im4p' | head -n 1)
+          im4p=$(find "$work/dt" -type f -name 'DeviceTree.j181ap.im4p' | head -n 1)
           test -n "$im4p"
           ipsw img4 im4p extract "$im4p" -o "$work/DeviceTree.bin"
           test -s "$work/DeviceTree.bin"
