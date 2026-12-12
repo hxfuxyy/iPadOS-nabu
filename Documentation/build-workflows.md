@@ -6,7 +6,7 @@ The GitHub Actions workflows in `.github/workflows/` run on `ubuntu-24.04` runne
 | --- | --- | --- |
 | **check** (`check.yml`) | Every push and pull request | `tools/check-publishable.sh`, `make check` (lint, board tables, boot-args, host tests), 336 Metal plugin host tests, `kernel/verify.sh`, and `kernel/syntax-check.sh` |
 | **Build Android installer** (`build-apk.yml`) | Manual, or push to `main` touching the installer | `hakios-installer.apk` (Android SDK 35, build-tools 36.0.0) uploaded to the target release |
-| **Build Nabu UEFI** (`build-uefi.yml`) | Manual | `SILICIUM_UEFI.fd`, `BootShim.bin`, `device-tree.dtb` |
+| **Build Nabu UEFI** (`build-uefi.yml`) | Manual | `SILICIUM_UEFI.fd`, `BootShim.bin`, `device-tree.dtb`; `loader.efi`; `hakios.xnup` (each of the three can be turned off) |
 | **Build iPadOS system image** (`build-system.yml`) | Manual | `hakios.img` (with `venus=2`), `root26-dsu.apfs`, `system27-ipad.apfs.zst` (or split `.part00`/`.part01`), `SHA256SUMS.txt` |
 
 ## System image workflow

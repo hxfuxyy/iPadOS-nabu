@@ -91,6 +91,8 @@ Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot o
 
 `scripts/build-all.sh --boot-img` also writes `build/hakios.xnup`: the same `XNUP` payload without BootShim and the UEFI firmware. `mk-hakios-img.py --xnup FILE` makes it alone, without the firmware files, and the `build-uefi.yml` workflow builds it as the `hakios-xnup` artifact. The program that rEFInd starts must place the file in RAM, write its address over the loader's `payload_at` (the only 64-bit `0xF0000000` in `loader.efi`, an entry of the payload) and start that `loader.efi`. The loader then uses the payload where it is and leaves the Android boot slots alone.
 
+The same workflow also builds `loader.efi` by itself, as the `loader-efi` artifact. It holds no kernel and no system: started directly, without a payload in RAM, it reboots the tablet.
+
 ### Stock Nabu partition layout
 
 | Partitions | Role |

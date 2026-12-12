@@ -1,4 +1,4 @@
-name: Internal — Build Nabu UEFI Firmware and hakios.xnup
+name: Internal — Build Nabu UEFI Firmware, loader.efi and hakios.xnup
 
 on:
   workflow_dispatch:
@@ -13,6 +13,10 @@ on:
         default: build-inputs
       firmware:
         description: Build the UEFI firmware
+        type: boolean
+        default: true
+      loader:
+        description: Build loader.efi (the EFI program that starts XNU)
         type: boolean
         default: true
       xnup:
@@ -92,13 +96,70 @@ jobs:
           TAG: ${{ inputs.release_tag || 'uefi-artifacts' }}
         run: |
           if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --title "[CI Internal] Nabu UEFI Firmware" --notes "Internal UEFI build artifacts (not needed by end users)." --prerelease
+            gh release create "$TAG" --title "[CI Internal] Nabu UEFI Firmware" --notes "Internal UEFI build artifacts (not needed by end users)." --prerelease ||
+              gh release view "$TAG" > /dev/null
           fi
           gh release upload "$TAG" \
             "$UEFI_OUT/SILICIUM_UEFI.fd" \
             "$UEFI_OUT/BootShim.bin" \
             "$UEFI_OUT/device-tree.dtb" \
             --clobber
+
+  loader:
+    if: inputs.loader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install loader build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-19 lld-19 python3 curl
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/lld-link-19 /usr/local/bin/lld-link
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
+      - name: Fetch the iPad device tree
+        run: |
+          work="$RUNNER_TEMP/dt"
+          mkdir -p "$work"
+          ipsw_url=$(curl -fsSL --retry 3 https://api.ipsw.me/v4/ipsw/iPad12,1/24B119 |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
+          ipsw extract --remote --dtree "$ipsw_url" -o "$work"
+          im4p=$(find "$work" -type f -name 'DeviceTree.j181ap.im4p' | head -n 1)
+          test -n "$im4p"
+          ipsw img4 im4p extract "$im4p" -o "$RUNNER_TEMP/DeviceTree.bin"
+          test -s "$RUNNER_TEMP/DeviceTree.bin"
+      - name: Build loader.efi
+        run: |
+          out="$RUNNER_TEMP/loader-out"
+          mkdir -p "$out"
+          IDENTITY="$RUNNER_TEMP/DeviceTree.bin" arch/arm64/boot/build.sh
+          cp arch/arm64/boot/loader.efi "$out/"
+          (cd "$out" && sha256sum loader.efi | tee loader.efi.sha256)
+          printf 'LOADER_OUT=%s\n' "$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loader-efi
+          path: ${{ env.LOADER_OUT }}
+          if-no-files-found: error
+      - name: Upload loader.efi to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'uefi-artifacts' }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --title "[CI Internal] Nabu UEFI Firmware" --notes "Internal UEFI build artifacts (not needed by end users)." --prerelease ||
+              gh release view "$TAG" > /dev/null
+          fi
+          gh release upload "$TAG" "$LOADER_OUT/loader.efi" "$LOADER_OUT/loader.efi.sha256" --clobber
 
   xnup:
     if: inputs.xnup
