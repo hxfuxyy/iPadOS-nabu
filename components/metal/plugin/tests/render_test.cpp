@@ -6951,3 +6951,147 @@ TEST(runtime_profile_a640_linear_attachments_can_exceed_the_window) {
         CHECK(why.find("cuts an event-blit granule") != std::string::npos);
     }
 }
+
+namespace {
+struct Cover {
+    explicit Cover(Rig& r, float right = 1.0f, uint16_t turned = 2) {
+        std::string why;
+        vertices = newBuffer(*r.gpu, 4 * 48, &why);
+        indices = newBuffer(*r.gpu, 12, &why);
+        matrix = newBuffer(*r.gpu, 64, &why);
+        const float at[4][4] = {{-1, 1, 0, 1}, {right, 1, 0, 1}, {-1, -1, 0, 1}, {right, -1, 0, 1}};
+        for (uint32_t i = 0; i < 4; i++) std::memcpy(static_cast<uint8_t*>(vertices->contents()) + 48 * i, at[i], 16);
+        const uint16_t order[6] = {0, 1, 2, 1, turned, 3};
+        std::memcpy(indices->contents(), order, sizeof order);
+        const float one[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        std::memcpy(matrix->contents(), one, sizeof one);
+        bindings.buffers = {Binding{}, Binding{vertices.get(), 0}, Binding{matrix.get(), 0}};
+        program = flatProgram();
+        program.name = "VfxTest+flat";
+        program.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat4, 0, 1};
+        program.vertexDescriptor.layouts[1] = VertexLayout{48, VertexStep::kPerVertex, 1};
+    }
+    Draw draw(uint32_t w, uint32_t h) const {
+        Draw d = wholeDraw(6, w, h);
+        d.indexBuffer = indices.get();
+        return d;
+    }
+    std::shared_ptr<Buffer> vertices, indices, matrix;
+    Bindings bindings;
+    Program program;
+};
+struct DropCovered {
+    DropCovered() { a6xx::dropCovered.store(true); }
+    ~DropCovered() { a6xx::dropCovered.store(false); }
+};
+}
+
+TEST(a_quad_replaces_a_target_only_when_it_covers_all_of_it) {
+    Rig r;
+    auto t = target(r, 128, 64);
+    RenderPass pass;
+    pass.color0 = t.get();
+    render::Quad q;
+    const Cover whole(r), narrow(r, 0.9f), bent(r, 1.0f, 0);
+    CHECK(render::replacesTarget(whole.program, pass, whole.draw(128, 64), whole.bindings, &q));
+    CHECK(!render::replacesTarget(narrow.program, pass, narrow.draw(128, 64), narrow.bindings, &q));
+    CHECK(!render::replacesTarget(bent.program, pass, bent.draw(128, 64), bent.bindings, &q));
+    Program p = whole.program;
+    p.blend.enabled = true;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.blend.writeMask = 7;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.fs.hasKill = 1;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.name = "another";
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    Draw d = whole.draw(128, 64);
+    d.scissor = Scissor{0, 0, 127, 64};
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(64, 64);
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(128, 64);
+    d.indexOffset = 2;
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(128, 64);
+    d.baseVertex = 1;
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    static_cast<float*>(whole.matrix->contents())[0] = 0.5f;
+    CHECK(!render::replacesTarget(whole.program, pass, whole.draw(128, 64), whole.bindings, &q));
+}
+
+TEST(runtime_profile_draws_under_an_opaque_quad_are_left_out) {
+    for (const bool on : {false, true}) {
+        for (const uint32_t after : {0u, 4u}) {
+            Rig r;
+            auto t = target(r, 1600, 2560);
+            RenderPass pass;
+            pass.color0 = t.get();
+            pass.load = LoadAction::kDontCare;
+            const Cover whole(r);
+            auto cb = r.queue->commandBuffer();
+            {
+                DropCovered dropping;
+                a6xx::dropCovered.store(on);
+                for (int i = 0; i < 3; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+                for (int i = 0; i < 2; i++) CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+                for (uint32_t i = 0; i < after; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+                cb->commit();
+                CHECK_EQ(a6xx::dropCovered.load(), on);
+            }
+            cb->waitUntilCompleted();
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
+            CHECK_EQ(cb->counts().drawsDropped, on ? 4u : 0u);
+            const uint32_t tiles = std::max(1u, cb->counts().tiles);
+            CHECK_EQ(r.fake->stats().draws % (on ? 1 + after : 5 + after), 0u);
+            CHECK(r.fake->stats().draws >= (on ? 1 + after : 5 + after));
+            CHECK(r.fake->stats().draws <= (on ? 1 + after : 5 + after) * (tiles + 64));
+        }
+    }
+}
+
+TEST(a_quad_changed_before_the_commit_stops_the_leaving_out) {
+    Rig r;
+    auto t = target(r, 128, 64);
+    RenderPass pass;
+    pass.color0 = t.get();
+    const Cover whole(r);
+    DropCovered dropping;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 128, 64), Bindings{}, Bindings{}));
+    CHECK(cb->draw(whole.program, pass, whole.draw(128, 64), whole.bindings, Bindings{}));
+    CHECK_EQ(cb->counts().drawsDropped, 1u);
+    static_cast<float*>(whole.vertices->contents())[0] = 0.0f;
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(!a6xx::dropCovered.load());
+}
+
+TEST(runtime_profile_draws_are_left_out_in_every_recording_mode) {
+    for (const uint32_t after : {1u, 30u}) {
+        Rig r;
+        auto t = target(r, 1600, 2560);
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = LoadAction::kDontCare;
+        const Cover whole(r);
+        DropCovered dropping;
+        for (uint32_t frame = 0; frame < 8; frame++) {
+            auto cb = r.queue->commandBuffer();
+            cb->setGmemMinDraws(20);
+            for (int i = 0; i < 3; i++) CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+            for (uint32_t i = 0; i < after; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+            cb->commit();
+            cb->waitUntilCompleted();
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(cb->counts().drawsDropped, 2u);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            CHECK_EQ(r.fake->stats().draws % (1 + after), 0u);
+        }
+    }
+}

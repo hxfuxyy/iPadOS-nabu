@@ -3,7 +3,9 @@
 #include "hakios-metal/render.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <tuple>
@@ -2131,6 +2133,111 @@ bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
     return true;
 }
 
+bool quadCovers(const Quad& quad) {
+    constexpr uint32_t kCorners = 6;
+    constexpr double kSlack = 1.0 / 16.0;
+    float m[16];
+    double x[kCorners], y[kCorners];
+    std::memcpy(m, quad.matrix, sizeof m);
+    for (uint32_t i = 0; i < kCorners; i++) {
+        int64_t index = i;
+        if (quad.indexSize == 2) {
+            uint16_t v;
+            std::memcpy(&v, quad.indices + 2 * i, sizeof v);
+            index = v;
+        } else if (quad.indexSize == 4) {
+            uint32_t v;
+            std::memcpy(&v, quad.indices + 4 * i, sizeof v);
+            index = v;
+        }
+        index += quad.firstVertex;
+        if (index < 0 || uint64_t(index) * quad.stride + 16 > quad.vertexBytes) return false;
+        float v[4];
+        double p[4];
+        std::memcpy(v, quad.vertices + uint64_t(index) * quad.stride, sizeof v);
+        for (uint32_t r = 0; r < 4; r++) p[r] = double(m[r]) * v[0] + double(m[4 + r]) * v[1] + double(m[8 + r]) * v[2] + double(m[12 + r]) * v[3];
+        if (!finite(p[0]) || !finite(p[1]) || !finite(p[2]) || !finite(p[3]) || !(p[3] > 1e-6) || p[2] < 0.0 || p[2] > p[3]) return false;
+        x[i] = quad.viewport.x + (p[0] / p[3] + 1.0) * 0.5 * quad.viewport.width;
+        y[i] = quad.viewport.y + (1.0 - p[1] / p[3]) * 0.5 * quad.viewport.height;
+    }
+    const auto [x0, x1] = std::minmax_element(x, x + kCorners);
+    const auto [y0, y1] = std::minmax_element(y, y + kCorners);
+    if (*x0 > kSlack || *y0 > kSlack || *x1 < double(quad.width) - kSlack || *y1 < double(quad.height) - kSlack) return false;
+    uint32_t missing[2] = {0, 0};
+    for (uint32_t t = 0; t < 2; t++) {
+        uint32_t seen = 0;
+        for (uint32_t i = 3 * t; i < 3 * t + 3; i++) {
+            const bool right = *x1 - x[i] <= kSlack, low = *y1 - y[i] <= kSlack;
+            if ((!right && x[i] - *x0 > kSlack) || (!low && y[i] - *y0 > kSlack)) return false;
+            seen |= 1u << ((right ? 1 : 0) | (low ? 2 : 0));
+        }
+        if (__builtin_popcount(seen) != 3) return false;
+        missing[t] = uint32_t(__builtin_ctz(~seen));
+    }
+    return (missing[0] ^ missing[1]) == 3;
+}
+
+bool onlyColours(const Program& program, const Draw& draw) {
+    if (draw.visibilityMode != 0 || draw.visibilityReset) return false;
+    if ((program.vs.k.numSsbos != 0 && (program.ssboWrites & 1)) || (program.fs.k.numSsbos != 0 && (program.ssboWrites & 2))) return false;
+    for (const Stage* s : {&program.vs, &program.fs}) {
+        for (uint32_t i = 0; i < kMaxTextureSlots && i < s->k.numTextureSlots; i++) {
+            if (s->k.textures[i].kind == kTexImage) return false;
+        }
+    }
+    return true;
+}
+
+bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad) {
+    constexpr uint32_t kMatrixBuffer = 2;
+    if (program.name == nullptr || std::strncmp(program.name, "Vfx", 3) != 0) return false;
+    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || program.samples != 1) return false;
+    if (program.blend.enabled || (program.blend.writeMask & 0xf) != 0xf || program.fs.fbRead || program.fs.dualSrcBlend || program.fs.hasKill ||
+        program.fs.writesPos || program.fs.writesSmask || program.fs.writesStencilref || program.vs.clipMask || program.vs.cullMask ||
+        program.vs.writesLayer || program.vs.writesViewport || !onlyColours(program, draw)) {
+        return false;
+    }
+    if (draw.primitive != Primitive::kTriangle || draw.vertexCount != 6 || draw.instanceCount != 1 || draw.cullMode != 0 || draw.indirect != nullptr ||
+        draw.indexType > 1) {
+        return false;
+    }
+    uint32_t area[4];
+    const auto [W, H] = windowOf(pass);
+    if (!drawArea(pass, draw, area) || area[0] != 0 || area[1] != 0 || area[2] != W - 1 || area[3] != H - 1) return false;
+    const VertexAttribute& a = program.vertexDescriptor.attributes[0];
+    if (a.format != VertexFormat::kFloat4 || a.bufferIndex >= vsBindings.buffers.size() || a.bufferIndex >= kMaxVertexBuffers ||
+        kMatrixBuffer >= vsBindings.buffers.size()) {
+        return false;
+    }
+    const VertexLayout& l = program.vertexDescriptor.layouts[a.bufferIndex];
+    const Binding &v = vsBindings.buffers[a.bufferIndex], &m = vsBindings.buffers[kMatrixBuffer];
+    if (l.step != VertexStep::kPerVertex || l.stride < 16 || v.buffer == nullptr || m.buffer == nullptr || v.buffer->contents() == nullptr ||
+        m.buffer->contents() == nullptr || v.offset + a.offset > v.buffer->length() || m.offset > m.buffer->length() || m.buffer->length() - m.offset < 64) {
+        return false;
+    }
+    Quad q;
+    q.matrix = static_cast<const uint8_t*>(m.buffer->contents()) + m.offset;
+    q.vertices = static_cast<const uint8_t*>(v.buffer->contents()) + v.offset + a.offset;
+    q.vertexBytes = v.buffer->length() - v.offset - a.offset;
+    q.stride = l.stride;
+    q.width = W;
+    q.height = H;
+    q.viewport = draw.viewport;
+    q.firstVertex = draw.vertexStart;
+    if (draw.indexBuffer != nullptr) {
+        q.indexSize = draw.indexType == 0 ? 2 : 4;
+        if (draw.indexBuffer->contents() == nullptr || draw.indexOffset > draw.indexBuffer->length() ||
+            draw.indexBuffer->length() - draw.indexOffset < 6 * q.indexSize) {
+            return false;
+        }
+        q.indices = static_cast<const uint8_t*>(draw.indexBuffer->contents()) + draw.indexOffset;
+        q.firstVertex = draw.baseVertex;
+    }
+    if (!quadCovers(q)) return false;
+    *quad = q;
+    return true;
+}
+
 static uint32_t gmemReads(const Program& program) {
     uint32_t mask = 0;
     for (const Stage* stage : {&program.vs, &program.fs}) {
@@ -2715,6 +2822,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         const size_t base = stream_.size();
         appendStream(stream_, open_->sysStream);
         moveClearBlits(1, base);
+        open_->drawsAt = base + 1 + open_->sysDrawsAt;
         open_->sysStream.clear();
         open_->bodies.clear();
         open_->dual = open_->gmem = false;
@@ -2829,6 +2937,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     const bool suffixBoundary = joins && trackSplit && !(needs & ~1u) &&
                                 ((open_->read | open_->written) & ~1u) && open_->suffixWords == 0;
     const bool boundary = prefixBoundary || suffixBoundary;
+    render::Quad quad;
+    const bool replaces = a6xx::dropCovered.load() && joins && !boundary && !profileDraws_ && needs == 1u && open_->draws != 0 && !open_->sideEffects &&
+                          open_->read == 0 && (open_->written & ~1u) == 0 && open_->prefixWords == 0 && open_->suffixWords == 0 &&
+                          render::replacesTarget(program, pass, d, *vsb, &quad);
     render::Options encodeOptions = options;
     std::vector<uint8_t>& staticKey = drawStaticKey_;
     staticKey.clear();
@@ -2844,11 +2956,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         add(&program.blend, sizeof program.blend);
         add(program.moreBlend, sizeof program.moreBlend);
         add(&encodeOptions, sizeof encodeOptions);
-        if (joins && !boundary && !open_->staticKey.empty() && open_->staticKey == staticKey) {
+        if (joins && !boundary && !replaces && !open_->staticKey.empty() && open_->staticKey == staticKey) {
             encodeOptions.zsNone = encodeOptions.mrt = encodeOptions.msaaOff = encodeOptions.renderCntl = encodeOptions.lrzOff = false;
             encodeOptions.vpc = encodeOptions.fsInputs = encodeOptions.fsOutputs = false;
         }
-        if (joins && !boundary && open_->preloaded[0] != 0 && !a6xx::programPreloadEvery.load()) {
+        if (joins && !boundary && !replaces && open_->preloaded[0] != 0 && !a6xx::programPreloadEvery.load()) {
             const uint8_t changed = uint8_t((open_->preloaded[0] != vsProgram ? 1u : 0u) | (open_->preloaded[1] != fsProgram ? 2u : 0u));
             if (changed == 0 || a6xx::programPreloadChanged.load()) {
                 encodeOptions.programPreload = false;
@@ -2921,6 +3033,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             }
             noteClearBlits(pass, stream_, from, headSkips, 0);
         }
+        open_->drawsAt = stream_.size();
+        open_->sysDrawsAt = open_->sysStream.size();
         open_->dual = dual;
         open_->canSwitchFetchToSysmem = canSwitchFetchToSysmem;
         open_->gmem = gmem;
@@ -2960,6 +3074,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             }
         }
     }
+    if (replaces) {
+        dropDraws();
+        quads_.push_back(quad);
+    }
+    if (!render::onlyColours(program, d)) open_->sideEffects = true;
     open_->written |= writes;
     open_->read |= reads;
     if (trackSplit && !open_->colorBufferRead) {
@@ -3219,8 +3338,49 @@ bool CommandBuffer::append(CommandBuffer& other) {
     counts_.binnedPasses += other.counts_.binnedPasses;
     counts_.tiles += other.counts_.tiles;
     counts_.clearsDropped += other.counts_.clearsDropped;
+    counts_.drawsDropped += other.counts_.drawsDropped;
+    quads_.insert(quads_.end(), other.quads_.begin(), other.quads_.end());
+    other.quads_.clear();
     other.counts_ = Counts{};
     return true;
+}
+
+void CommandBuffer::dropDraws() {
+    if (open_->gmem) {
+        open_->bodies.clear();
+        open_->bodyRegs.clear();
+    } else {
+        stream_.trim(open_->drawsAt);
+        open_->regs.clear();
+    }
+    if (open_->dual) {
+        open_->sysStream.trim(open_->sysDrawsAt);
+        open_->regs.clear();
+    }
+    open_->staticKey.clear();
+    open_->preloaded[0] = open_->preloaded[1] = 0;
+    open_->fetchDescriptors.clear();
+    open_->lastFetched = false;
+    counts_.drawsDropped += open_->draws;
+    open_->draws = open_->fetches = 0;
+}
+
+void CommandBuffer::checkQuads() {
+    static std::atomic<uint64_t> dropped{0}, told{0};
+    for (const render::Quad& quad : quads_) {
+        if (render::quadCovers(quad)) continue;
+        if (a6xx::dropCovered.exchange(false)) {
+            fprintf(stderr, "hakios-metal: a quad's vertices changed between its draw and the commit: covered draws are kept from here on\n");
+        }
+        break;
+    }
+    quads_.clear();
+    if (counts_.drawsDropped == 0) return;
+    const uint64_t total = dropped += counts_.drawsDropped;
+    uint64_t next = told.load();
+    if ((next == 0 || total >= next) && told.compare_exchange_strong(next, total + 10000)) {
+        fprintf(stderr, "hakios-metal: %llu draws left out under an opaque one that covers the target\n", static_cast<unsigned long long>(total));
+    }
 }
 
 void CommandBuffer::closePass() {

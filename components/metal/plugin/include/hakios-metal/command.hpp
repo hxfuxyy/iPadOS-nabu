@@ -81,7 +81,7 @@ public:
     uint32_t skipped() const { return skipped_; }
     const std::string& lastSkipped() const { return lastSkipped_; }
     bool refuseWork(const std::string& why);
-    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0; };
+    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0, drawsDropped = 0; };
     const Counts& counts() const { return counts_; }
     enum PassKind : uint32_t { kPassDraw = 0, kPassCopy = 1, kPassClear = 2, kPassDispatch = 3 };
     struct PassTime {
@@ -228,6 +228,8 @@ private:
         size_t prefixWords = 0, prefixFetchDescriptors = 0;
         uint32_t suffixDraws = 0;
         size_t suffixWords = 0, suffixFetchDescriptors = 0;
+        size_t drawsAt = 0, sysDrawsAt = 0;
+        bool sideEffects = false;
         bool colorBufferRead = false;
         uint32_t attachmentArea[kMaxColorOutputs][4] = {};
         uint32_t area[4] = {~0u, ~0u, 0, 0};
@@ -257,6 +259,9 @@ private:
     void retirePass();
     std::unique_ptr<OpenPass> sparePass_;
     void useAttachments(const RenderPass& pass);
+    void dropDraws();
+    void checkQuads();
+    std::vector<render::Quad> quads_;
     std::unique_ptr<OpenPass> open_;
     struct Piece {
         std::shared_ptr<Buffer> buffer;

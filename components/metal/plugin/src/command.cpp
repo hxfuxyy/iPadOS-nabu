@@ -515,6 +515,7 @@ void CommandBuffer::commit() {
     if (status_ > kEnqueued) {
         return;
     }
+    checkQuads();
     queue_.submit(shared_from_this());
 }
 

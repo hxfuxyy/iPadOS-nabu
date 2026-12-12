@@ -343,6 +343,7 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::programPreloadEvery.store(strstr(args, "metal_preload_every=1") != nullptr);
         a6xx::programPreloadChanged.store(strstr(args, "metal_preload_changed=1") != nullptr);
         a6xx::drawStateGroups.store(strstr(args, "metal_draw_state=1") != nullptr);
+        a6xx::dropCovered.store(true);
     }
     std::string metalArgs;
     for (const char* at = strstr(hakios_metal_boot_args(), "metal_"); at != nullptr; at = strstr(at + 1, "metal_")) {
