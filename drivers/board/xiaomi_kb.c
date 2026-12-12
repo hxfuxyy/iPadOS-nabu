@@ -67,7 +67,10 @@ static vm_offset_t kb_tlmm;
 #define KB_DMA_CTRL_BUF_SIZE    1024u
 #define KB_DMA_HID_BUF_OFF      0x5400u
 #define KB_DMA_LED_BUF_OFF      0x5500u
-#define KB_DMA_SIZE             0x6000u
+#define KB_MAX_AUX_EPS          3u
+#define KB_DMA_AUX_RING_OFF(i)  (0x6000u + (uint32_t)(i) * 0x400u)
+#define KB_DMA_AUX_BUF_OFF(i)   (0x7000u + (uint32_t)(i) * 0x80u)
+#define KB_DMA_SIZE             0x8000u
 
 #define KB_RING_TRBS            64u
 #define KB_POLL_IDLE_MS         250u
@@ -93,6 +96,7 @@ static struct xhci_event_ring kb_evt_ring;
 static struct xhci_ring kb_ep0_ring;
 static struct xhci_ring kb_int_ring;
 static struct xhci_ring kb_int_out_ring;
+static struct xhci_ring kb_aux_rings[KB_MAX_AUX_EPS];
 
 static unsigned int kb_connected;
 SYSCTL_DECL(_kern_hakios);
@@ -580,6 +584,48 @@ kb_reset_port(uint8_t port_idx, uint8_t *speed_out)
 	return false;
 }
 
+static bool
+kb_report_has_active_key(const uint8_t *rep, size_t got, uint8_t report_id)
+{
+	size_t off = 0;
+	if (report_id != 0) {
+		if (got < 9u || rep[0] != report_id) {
+			return false;
+		}
+		off = 1u;
+	} else if (got < 8u) {
+		return false;
+	}
+	if (rep[off] != 0) {
+		return true;
+	}
+	for (size_t i = 2u; i < 8u; i++) {
+		if (rep[off + i] != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+kb_parse_nanosic_pogo_status(const uint8_t *rep, size_t got, bool *attached_out)
+{
+	/*
+	 * Nanosic WN8030 (3206:3ffc) reports physical 3-pin pogo keyboard attach/detach on
+	 * HID interface 3 (ep 0x85, Usage Page 0xFF02, Report ID 0x26):
+	 *   26 31 38 80 a2 0d 01 00 00 <status> ...
+	 * where <status> == 0x00 when detached and 0x23 (bit 0 set) when attached.
+	 */
+	if (rep == NULL || attached_out == NULL || got < 10u) {
+		return false;
+	}
+	if (rep[0] != 0x26u || rep[1] != 0x31u || rep[2] != 0x38u || rep[4] != 0xa2u) {
+		return false;
+	}
+	*attached_out = ((rep[9] & 0x01u) != 0);
+	return true;
+}
+
 static void
 kb_post_key_cb(void *ctx __unused, uint16_t usage_page, uint16_t usage, bool down)
 {
@@ -930,6 +976,39 @@ kb_run_connected_session(uint8_t port_idx)
 		kb_disable_slot(slot_id);
 		return false;
 	}
+	struct {
+		uint8_t iface;
+		uint8_t ep_addr;
+		uint8_t dci;
+		uint16_t mps;
+		bool pending;
+		bool dead;
+	} aux_eps[KB_MAX_AUX_EPS];
+	size_t aux_count = 0;
+	for (size_t i = 0; i < hid_iface_count && aux_count < KB_MAX_AUX_EPS; i++) {
+		uint8_t aep = hid_ifaces[i].in_ep_addr;
+		uint16_t amps = hid_ifaces[i].in_max_packet_size;
+		if (aep == 0 || aep == ep.ep_addr || amps == 0) {
+			continue;
+		}
+		if (amps > 64u) {
+			amps = 64u;
+		}
+		xhci_ring_init(&kb_aux_rings[aux_count],
+		    (struct xhci_trb *)(kb_dma_va + KB_DMA_AUX_RING_OFF(aux_count)),
+		    kb_dma_pa + KB_DMA_AUX_RING_OFF(aux_count), KB_RING_TRBS);
+		if (xhci_add_int_in_ep_to_ctx((void *)(kb_dma_va + KB_DMA_INPUT_CTX_OFF), csz, speed,
+		    aep, amps, hid_ifaces[i].in_interval, kb_dma_pa + KB_DMA_AUX_RING_OFF(aux_count))) {
+			aux_eps[aux_count].iface = hid_ifaces[i].interface_num;
+			aux_eps[aux_count].ep_addr = aep;
+			aux_eps[aux_count].dci = xhci_ep_dci(aep);
+			aux_eps[aux_count].mps = amps;
+			aux_eps[aux_count].pending = false;
+			aux_eps[aux_count].dead = false;
+			kb_dma_sync(KB_DMA_AUX_RING_OFF(aux_count), KB_RING_TRBS * sizeof(struct xhci_trb));
+			aux_count++;
+		}
+	}
 	kb_dma_sync(KB_DMA_INPUT_CTX_OFF, 4096u);
 	kb_dma_sync(KB_DMA_INT_RING_OFF, KB_RING_TRBS * sizeof(struct xhci_trb));
 	if (out_dci != 0) {
@@ -937,21 +1016,29 @@ kb_run_connected_session(uint8_t port_idx)
 	}
 
 	if (!kb_send_command(xhci_trb_configure_ep(kb_dma_pa + KB_DMA_INPUT_CTX_OFF, slot_id), &comp)) {
-		hakios_say("xiaomi_kb: CONFIGURE_ENDPOINT(0x%02x/0x%02x) failed\n", ep.ep_addr, led_out_ep);
+		hakios_say("xiaomi_kb: CONFIGURE_ENDPOINT(0x%02x/0x%02x aux=%u) failed\n",
+		    ep.ep_addr, led_out_ep, (unsigned)aux_count);
 		kb_disable_slot(slot_id);
 		return false;
 	}
 
 	uint8_t dci = xhci_ep_dci(ep.ep_addr);
-	hakios_say("xiaomi_kb: connected %04x:%04x (slot=%u iface=%u ep=0x%02x mps=%u boot=%u rdesc=%u/%u rptid=0x%02x)\n",
+	hakios_say("xiaomi_kb: connected %04x:%04x (slot=%u iface=%u ep=0x%02x mps=%u boot=%u rdesc=%u/%u rptid=0x%02x aux=%u)\n",
 	    vid, pid, slot_id, ep.interface_num, ep.ep_addr, report_len, (unsigned)ep.is_boot_kbd,
-	    rdesc_ok, (unsigned)hid_iface_count, kbd_report_id);
+	    rdesc_ok, (unsigned)hid_iface_count, kbd_report_id, (unsigned)aux_count);
 	hakios_say("xiaomi_kb: LED desc found=%u iface=%u rptid=0x%02x caps_bit=%u bytes=%u out_ep=0x%02x\n",
 	    (unsigned)led_desc.found, led_iface, led_desc.report_id, led_desc.caps_bit,
 	    led_desc.report_bytes, led_out_ep);
-	kb_connected = 1u;
-	/* Notify backboardd to pre-create the virtual HID Keyboard service before the first keystroke. */
-	hakios_touch_post(HAKIOS_KEY_UP, 0u, 0u, 0u);
+
+	/*
+	 * Nanosic WN8030 (3206:3ffc) stays enumerated on USB30_SEC even when the magnetic
+	 * keyboard cover is detached; it reports physical pogo attach/detach via Report ID 0x26
+	 * (cmd 0xa2) on aux interface 3 (ep 0x85).  Start detached until WN8030 reports attached
+	 * (or an active key press arrives), unless no aux status endpoint is present.
+	 */
+	bool pogo_attached = (aux_count == 0);
+	kb_connected = pogo_attached ? 1u : 0u;
+	hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, kb_connected, 0u);
 
 	struct usb_hid_kbd_state kbd_state = {0};
 	uint32_t op = kb_xhci.caplength;
@@ -965,8 +1052,8 @@ kb_run_connected_session(uint8_t port_idx)
 	const char *disc_reason = "port detached";
 	uint32_t disc_info = 0;
 
-	/* Sync initial LED state before arming Interrupt IN. */
-	{
+	/* Sync initial LED state before arming Interrupt IN when already attached. */
+	if (pogo_attached) {
 		uint32_t init_leds = hakios_kbd_leds_get();
 		(void)kb_send_led_report(slot_id, led_iface, &led_desc, out_dci, dci,
 		    (uint8_t)init_leds, &led_xport, NULL, NULL, &led_log_budget);
@@ -974,7 +1061,7 @@ kb_run_connected_session(uint8_t port_idx)
 	}
 
 	for (;;) {
-		/* Check if keyboard is still physically attached to root port. */
+		/* Check if USB30_SEC bridge is still enumerated on root port. */
 		uint32_t portsc = rd(kb_usb1 + op + XHCI_OP_PORTSC(port_idx));
 		if ((portsc & XHCI_PORTSC_CCS) == 0) {
 			disc_reason = "CCS=0";
@@ -993,6 +1080,19 @@ kb_run_connected_session(uint8_t port_idx)
 			kb_dma_sync(KB_DMA_INT_RING_OFF, KB_RING_TRBS * sizeof(struct xhci_trb));
 			kb_ring_doorbell(slot_id, dci);
 			pending_trb = true;
+		}
+		for (size_t ai = 0; ai < aux_count; ai++) {
+			if (!aux_eps[ai].pending && !aux_eps[ai].dead) {
+				uint32_t boff = KB_DMA_AUX_BUF_OFF(ai);
+				memset((void *)(kb_dma_va + boff), 0, aux_eps[ai].mps);
+				kb_dma_sync(boff, aux_eps[ai].mps);
+				if (xhci_ring_push(&kb_aux_rings[ai],
+				    xhci_trb_normal(kb_dma_pa + boff, aux_eps[ai].mps, true))) {
+					kb_dma_sync(KB_DMA_AUX_RING_OFF(ai), KB_RING_TRBS * sizeof(struct xhci_trb));
+					kb_ring_doorbell(slot_id, aux_eps[ai].dci);
+					aux_eps[ai].pending = true;
+				}
+			}
 		}
 
 		struct xhci_trb ev;
@@ -1026,6 +1126,13 @@ kb_run_connected_session(uint8_t port_idx)
 							    got > 8 ? rep[8] : 0u);
 						}
 						if (got >= 8u) {
+							if (!pogo_attached && kb_report_has_active_key(rep, got, kbd_report_id)) {
+								pogo_attached = true;
+								applied_leds = 0xffffffffu;
+								kb_connected = 1u;
+								hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, 1u, 0u);
+								hakios_say("xiaomi_kb: pogo attached (active key)\n");
+							}
 							usb_hid_kbd_process_report_id(&kbd_state,
 							    rep, got, kbd_report_id, kb_post_key_cb, NULL);
 						}
@@ -1035,12 +1142,44 @@ kb_run_connected_session(uint8_t port_idx)
 						disc_info = cc;
 						goto disconnected;
 					}
+				} else if (ev_slot == slot_id) {
+					for (size_t ai = 0; ai < aux_count; ai++) {
+						if (ev_dci == aux_eps[ai].dci) {
+							aux_eps[ai].pending = false;
+							if (cc != XHCI_TRB_COMP_SUCCESS && cc != XHCI_TRB_COMP_SHORT_PACKET) {
+								aux_eps[ai].dead = true;
+								hakios_say("xiaomi_kb: aux iface=%u ep=0x%02x stopped (cc=%u)\n",
+								    aux_eps[ai].iface, aux_eps[ai].ep_addr, cc);
+							} else {
+								uint32_t resid = ev.status & 0xffffffu;
+								size_t got = resid <= aux_eps[ai].mps ? (size_t)(aux_eps[ai].mps - resid) : 0u;
+								uint32_t boff = KB_DMA_AUX_BUF_OFF(ai);
+								kb_dma_sync(boff, aux_eps[ai].mps);
+								const uint8_t *rep = (const uint8_t *)(kb_dma_va + boff);
+								bool now_attached = false;
+								if (kb_parse_nanosic_pogo_status(rep, got, &now_attached) &&
+								    now_attached != pogo_attached) {
+									pogo_attached = now_attached;
+									if (!pogo_attached) {
+										usb_hid_kbd_release_all(&kbd_state, kb_post_key_cb, NULL);
+									} else {
+										applied_leds = 0xffffffffu;
+									}
+									kb_connected = pogo_attached ? 1u : 0u;
+									hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, kb_connected, 0u);
+									hakios_say("xiaomi_kb: pogo %s (status=0x%02x)\n",
+									    pogo_attached ? "attached" : "detached", rep[9]);
+								}
+							}
+							break;
+						}
+					}
 				}
 			}
 		}
 
 		uint32_t want_leds = hakios_kbd_leds_get();
-		if (want_leds != applied_leds) {
+		if (pogo_attached && want_leds != applied_leds) {
 			(void)kb_send_led_report(slot_id, led_iface, &led_desc, out_dci, dci,
 			    (uint8_t)want_leds, &led_xport,
 			    pending_trb ? &saved_int_valid : NULL,
@@ -1055,6 +1194,7 @@ kb_run_connected_session(uint8_t port_idx)
 disconnected:
 	usb_hid_kbd_release_all(&kbd_state, kb_post_key_cb, NULL);
 	kb_connected = 0u;
+	hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, 0u, 0u);
 	hakios_say("xiaomi_kb: disconnected (slot=%u reason=%s info=0x%x)\n",
 	    slot_id, disc_reason, disc_info);
 	kb_disable_slot(slot_id);

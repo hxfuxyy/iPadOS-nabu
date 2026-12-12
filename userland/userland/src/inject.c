@@ -932,8 +932,8 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 		((struct service *)refcon)->opened = true;
 	}
 	if (key != NULL && value != NULL &&
-	    (CFEqual(key, CFSTR("HIDCapsLockState")) || CFEqual(key, CFSTR("CapsLockState")) ||
-	     CFEqual(key, CFSTR("CapsLockLED")))) {
+	    (CFEqual(key, CFSTR("HIDCapsLockState")) || CFEqual(key, CFSTR("HIDCapsLockStateCache")) ||
+	     CFEqual(key, CFSTR("CapsLockState")) || CFEqual(key, CFSTR("CapsLockLED")))) {
 		int on = -1;
 		if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
 			on = CFBooleanGetValue(value) ? 1 : 0;
@@ -1318,12 +1318,90 @@ micros(uint64_t absolute)
 	return absolute * timebase.numer / timebase.denom / 1000;
 }
 
+static void
+free_service_async(void *ctx)
+{
+	struct service *svc = (struct service *)ctx;
+	if (svc == NULL) {
+		return;
+	}
+	if (svc->properties != NULL) {
+		CFRelease(svc->properties);
+	}
+	free(svc);
+}
+
+static void
+sync_hid_keyboard(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
+    IOHIDServiceClientRef *keyboard, struct service **keyboard_svc, bool hint_attached)
+{
+	if (client == NULL) {
+		return;
+	}
+	unsigned int kb_ready = 0, usb_kbd = 0;
+	size_t sz = sizeof(kb_ready);
+	bool have_xiaomi = (sysctlbyname("kern.hakios.xiaomi_kb", &kb_ready, &sz, NULL, 0) == 0 && kb_ready != 0);
+	sz = sizeof(usb_kbd);
+	bool have_usb = (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &sz, NULL, 0) == 0 && usb_kbd != 0);
+	bool present = have_xiaomi || have_usb || hint_attached;
+
+	if (present && *keyboard == NULL) {
+		const char *label = have_xiaomi ? "Xiaomi Pad Keyboard" : "HakiOS USB Keyboard";
+		*keyboard = make_service_kept(client, label,
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false, keyboard_svc);
+		say("hakios: input: keyboard attached (\"%s\") -> service %p\n", label, (void *)*keyboard);
+	} else if (!present && *keyboard != NULL) {
+		IOHIDServiceClientRef old = *keyboard;
+		struct service *old_svc = *keyboard_svc;
+		*keyboard = NULL;
+		*keyboard_svc = NULL;
+		IOHIDVirtualServiceClientRemove(old);
+		CFRelease(old);
+		if (old_svc != NULL && queue != NULL) {
+			dispatch_async_f(queue, old_svc, free_service_async);
+		}
+		say("hakios: input: keyboard detached -> service removed\n");
+	}
+}
+
+static void
+sync_hid_mouse(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
+    IOHIDServiceClientRef *mouse, struct service **mouse_svc, bool hint_attached)
+{
+	if (client == NULL) {
+		return;
+	}
+	unsigned int usb_mouse = 0;
+	size_t sz = sizeof(usb_mouse);
+	bool present = (sysctlbyname("kern.hakios.usbhost_mouse", &usb_mouse, &sz, NULL, 0) == 0 && usb_mouse != 0) ||
+	    hint_attached;
+
+	if (present && *mouse == NULL) {
+		*mouse = make_service_kept(client, "HakiOS USB Mouse",
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false, mouse_svc);
+		say("hakios: input: mouse attached -> service %p\n", (void *)*mouse);
+	} else if (!present && *mouse != NULL) {
+		IOHIDServiceClientRef old = *mouse;
+		struct service *old_svc = *mouse_svc;
+		*mouse = NULL;
+		*mouse_svc = NULL;
+		IOHIDVirtualServiceClientRemove(old);
+		CFRelease(old);
+		if (old_svc != NULL && queue != NULL) {
+			dispatch_async_f(queue, old_svc, free_service_async);
+		}
+		say("hakios: input: mouse detached -> service removed\n");
+	}
+}
+
 static void *
 input_thread(__unused void *arg)
 {
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
+	dispatch_queue_t hid_queue = NULL;
 	IOHIDServiceClientRef screen = NULL, buttons = NULL, keyboard = NULL, mouse = NULL;
+	struct service *keyboard_svc = NULL, *mouse_svc = NULL;
 	struct hakios_touch t;
 	unsigned count = 0, waking = 0;
 	bool lock_held = false;
@@ -1366,8 +1444,9 @@ input_thread(__unused void *arg)
 			say("hakios: input: no HID client of type %d\n", types[i]);
 			continue;
 		}
-		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input",
-		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)));
+		hid_queue = dispatch_queue_create("hakios.input",
+		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+		IOHIDEventSystemClientScheduleWithDispatchQueue(client, hid_queue);
 		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
 		if (screen == NULL) {
 			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
@@ -1375,19 +1454,8 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
-		unsigned int usb_kbd = 0, usb_mouse = 0;
-		size_t kb_sz = sizeof(usb_kbd);
-		if (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &kb_sz, NULL, 0) == 0 && usb_kbd != 0) {
-			keyboard = make_service(client, "HakiOS USB Keyboard",
-			    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
-			say("hakios: input: keyboard service %p (pre-connected)\n", (void *)keyboard);
-		}
-		kb_sz = sizeof(usb_mouse);
-		if (sysctlbyname("kern.hakios.usbhost_mouse", &usb_mouse, &kb_sz, NULL, 0) == 0 && usb_mouse != 0) {
-			mouse = make_service(client, "HakiOS USB Mouse",
-			    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false);
-			say("hakios: input: mouse service %p (pre-connected)\n", (void *)mouse);
-		}
+		sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, false);
+		sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, false);
 		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
@@ -1405,18 +1473,20 @@ input_thread(__unused void *arg)
 		}
 		if (t.type == HAKIOS_COVER_STATE) {
 			cover_state(buttons, t.finger, lock_held);
+		} else if (t.type == HAKIOS_DEVICE_STATE) {
+			if (t.finger == HAKIOS_DEV_KEYBOARD) {
+				sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, t.x != 0);
+			} else if (t.finger == HAKIOS_DEV_MOUSE) {
+				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, t.x != 0);
+			}
 		} else if (t.type == HAKIOS_KEY_DOWN || t.type == HAKIOS_KEY_UP) {
-			if (keyboard == NULL && client != NULL && t.type == HAKIOS_KEY_DOWN && t.finger != 0 && t.x != 0) {
-				keyboard = make_service(client, "HakiOS USB Keyboard",
-				    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
-				say("hakios: input: keyboard service %p\n", (void *)keyboard);
+			if (keyboard == NULL) {
+				sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, true);
 			}
 			send_key(keyboard, &t);
 		} else if (t.type == HAKIOS_MOUSE_MOVE || t.type == HAKIOS_MOUSE_SCROLL) {
-			if (mouse == NULL && client != NULL) {
-				mouse = make_service(client, "HakiOS USB Mouse",
-				    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false);
-				say("hakios: input: mouse service %p\n", (void *)mouse);
+			if (mouse == NULL) {
+				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, true);
 			}
 			send_mouse(mouse, &t);
 		} else if (t.type > HAKIOS_TOUCH_UP) {

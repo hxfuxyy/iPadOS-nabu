@@ -1562,6 +1562,7 @@ usb_detach_slot_locked(uint8_t slot_id)
 	}
 	struct usb_hid_kbd_state kbd_release = d->kbd_state;
 	bool need_kbd_release = d->has_kbd;
+	bool was_mouse = d->has_mouse;
 	bool need_mouse_release = d->has_mouse && d->mouse_buttons != 0;
 
 	uint16_t vid = d->vid, pid = d->pid;
@@ -1578,15 +1579,19 @@ usb_detach_slot_locked(uint8_t slot_id)
 	hakios_say("usbhost: detached slot=%u %04x:%04x \"%s\"\n",
 	    slot_id, vid, pid, prod[0] ? prod : "USB Device");
 
-	/* Release held keys/mouse buttons outside usb_xhci_lock. */
-	if (need_kbd_release || need_mouse_release) {
+	/* Release held keys/mouse buttons and notify backboardd outside usb_xhci_lock. */
+	if (need_kbd_release || was_mouse) {
 		lck_mtx_unlock(&usb_xhci_lock);
 		if (need_kbd_release) {
 			usb_hid_kbd_release_all(&kbd_release, usb_post_key_cb, NULL);
+			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, 0u, 0u);
 		}
 		if (need_mouse_release) {
 			hakios_touch_post(HAKIOS_MOUSE_MOVE, 0u,
 			    HAKIOS_MOUSE_DELTA_BIAS, HAKIOS_MOUSE_DELTA_BIAS);
+		}
+		if (was_mouse) {
+			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_MOUSE, 0u, 0u);
 		}
 		lck_mtx_lock(&usb_xhci_lock);
 	}
@@ -1945,11 +1950,10 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 	if (notify_kbd || notify_mouse) {
 		lck_mtx_unlock(&usb_xhci_lock);
 		if (notify_kbd) {
-			hakios_touch_post(HAKIOS_KEY_UP, 0u, 0u, 0u);
+			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, 1u, 0u);
 		}
 		if (notify_mouse) {
-			hakios_touch_post(HAKIOS_MOUSE_MOVE, 0u,
-			    HAKIOS_MOUSE_DELTA_BIAS, HAKIOS_MOUSE_DELTA_BIAS);
+			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_MOUSE, 1u, 0u);
 		}
 		lck_mtx_lock(&usb_xhci_lock);
 	}

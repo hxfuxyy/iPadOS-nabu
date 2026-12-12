@@ -432,7 +432,8 @@ int
 main(void)
 {
 	assert(sizeof(struct hakios_touch) == 24u);
-	assert(HAKIOS_KEY_DOWN == 7u && HAKIOS_KEY_UP == 8u);
+	assert(HAKIOS_KEY_DOWN == 7u && HAKIOS_KEY_UP == 8u && HAKIOS_DEVICE_STATE == 11u);
+	assert(HAKIOS_DEV_KEYBOARD > HAKIOS_BUTTON_HOME && HAKIOS_DEV_MOUSE > HAKIOS_BUTTON_HOME);
 
 	test_gcc_usb30_sec();
 	test_snps_hsphy();

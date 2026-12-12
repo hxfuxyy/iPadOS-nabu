@@ -66,7 +66,12 @@ struct usb_hid_kbd_endpoint {
 
 struct usb_hid_iface {
 	uint8_t interface_num;
+	uint8_t subclass;
+	uint8_t protocol;
 	uint16_t report_desc_len;
+	uint8_t in_ep_addr;
+	uint16_t in_max_packet_size;
+	uint8_t in_interval;
 	uint8_t out_ep_addr;
 	uint16_t out_max_packet_size;
 	uint8_t out_interval;
@@ -356,6 +361,43 @@ xhci_build_configure_int_in_out_ctx(void *buf, bool csz, uint8_t root_port_1base
 }
 
 /*
+ * Add an additional Interrupt IN endpoint to an Input Context already initialized by
+ * xhci_build_configure_int_in_out_ctx().  Updates Add Context Flags and Slot Context Entries.
+ */
+static inline bool
+xhci_add_int_in_ep_to_ctx(void *buf, bool csz, uint8_t speed, uint8_t ep_addr,
+    uint16_t mps, uint8_t interval, uint64_t ring_phys)
+{
+	if (buf == NULL || ep_addr == 0 || (ep_addr & 0x80u) == 0 || mps == 0 || ring_phys == 0) {
+		return false;
+	}
+	uint8_t dci = xhci_ep_dci(ep_addr);
+	if (dci < 2u || dci > 31u) {
+		return false;
+	}
+	size_t stride = csz ? 64u : 32u;
+	uint8_t *base = (uint8_t *)buf;
+	uint32_t *icc = (uint32_t *)(void *)(base + 0u * stride);
+	uint32_t *slot = (uint32_t *)(void *)(base + 1u * stride);
+	if ((icc[1] & (1u << dci)) != 0) {
+		return false;
+	}
+	icc[1] |= (1u << dci);
+	uint8_t cur_max = (uint8_t)((slot[0] >> 27) & 0x1fu);
+	if (dci > cur_max) {
+		slot[0] = (slot[0] & ~(0x1fu << 27)) | ((uint32_t)dci << 27);
+	}
+	uint32_t *ep = (uint32_t *)(void *)(base + (size_t)(1u + dci) * stride);
+	uint8_t iv = xhci_int_ep_interval(speed, interval);
+	ep[0] = ((uint32_t)iv << 16);
+	ep[1] = (3u << 1) | (XHCI_EP_TYPE_INT_IN << 3) | ((uint32_t)mps << 16);
+	ep[2] = (uint32_t)(ring_phys & 0xfffffff0ull) | 1u;
+	ep[3] = (uint32_t)(ring_phys >> 32);
+	ep[4] = (uint32_t)mps | ((uint32_t)mps << 16);
+	return true;
+}
+
+/*
  * Parse a USB Configuration Descriptor blob and locate the HID Keyboard Interrupt IN endpoint.
  * Prefers Boot Protocol Keyboard (Class=3, SubClass=1, Protocol=1); falls back to the first
  * HID interface with an Interrupt IN endpoint.
@@ -466,10 +508,14 @@ usb_parse_hid_interfaces(const uint8_t *desc, size_t len, struct usb_hid_iface *
 			uint8_t iface_num = desc[off + 2u];
 			uint8_t alt_setting = desc[off + 3u];
 			uint8_t cls = desc[off + 5u];
+			uint8_t sub = desc[off + 6u];
+			uint8_t proto = desc[off + 7u];
 			in_hid_iface = (cls == USB_CLASS_HID && alt_setting == 0);
 			if (in_hid_iface && count < max_out) {
 				memset(&out[count], 0, sizeof(out[count]));
 				out[count].interface_num = iface_num;
+				out[count].subclass = sub;
+				out[count].protocol = proto;
 				out[count].report_desc_len = 64u;
 				count++;
 			} else if (in_hid_iface) {
@@ -488,7 +534,12 @@ usb_parse_hid_interfaces(const uint8_t *desc, size_t len, struct usb_hid_iface *
 			uint8_t attrs = desc[off + 3u];
 			uint16_t mps = (uint16_t)desc[off + 4u] | ((uint16_t)desc[off + 5u] << 8);
 			uint8_t interval = desc[off + 6u];
-			if (((ep_addr & 0x80u) == 0) && ((attrs & 0x03u) == 0x03u) &&
+			if (((ep_addr & 0x80u) != 0) && ((attrs & 0x03u) == 0x03u) &&
+			    mps > 0 && out[count - 1u].in_ep_addr == 0) {
+				out[count - 1u].in_ep_addr = ep_addr;
+				out[count - 1u].in_max_packet_size = mps;
+				out[count - 1u].in_interval = interval;
+			} else if (((ep_addr & 0x80u) == 0) && ((attrs & 0x03u) == 0x03u) &&
 			    mps > 0 && out[count - 1u].out_ep_addr == 0) {
 				out[count - 1u].out_ep_addr = ep_addr;
 				out[count - 1u].out_max_packet_size = mps;
