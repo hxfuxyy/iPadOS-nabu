@@ -468,6 +468,20 @@ park_ui_active(uint64_t now, uint64_t window)
 	return last != 0 && now >= last && now - last < window;
 }
 
+static bool
+screen_still(uint64_t now, uint64_t window)
+{
+	uint64_t last;
+
+#ifdef HAKIOS_MMIO_TEST
+	if (hakios_gpu_ui_last == NULL) {
+		return false;
+	}
+#endif
+	last = hakios_gpu_ui_last();
+	return last != 0 && now >= last && now - last >= window;
+}
+
 static struct {
 	uint32_t looks, unparked, parks;
 } park_stat;
@@ -482,13 +496,16 @@ static bool park_wanted;
  * at the speed it had, with GOV_HEADROOM_PCT to spare: up at once, to the top at once from GOV_UP_BUSY, and down
  * only after GOV_DOWN_LOOKS looks wanted it, to the most any of them wanted. A group with a core the kernel has
  * not got -- the small one, whose core 0 is the loader's, serving the flash while the kernel runs -- stays at
- * its top row under the governor. At the run's end every group is put back
+ * its top row under the governor. With no frame of the interface's for GOV_STILL_MS the most a group gets is
+ * GOV_STILL_TOP_PCT of its rows: what runs then is work in the background. At the run's end every group is put back
  * at its top row (hakios_ddr_quiesce, on every way back).
  */
 #define GOV_HEADROOM_PCT        130
 #define GOV_UP_BUSY             75
 #define GOV_DOWN_LOOKS          12
 #define GOV_ROWS                40
+#define GOV_STILL_MS            2000
+#define GOV_STILL_TOP_PCT       75
 static struct gov_group {
 	vm_offset_t base;
 	uint32_t rows, khz[GOV_ROWS], index[GOV_ROWS], top, floor, row, down_looks, down_most;
@@ -596,9 +613,9 @@ static void
 gov_look(const uint32_t *busy)
 {
 	static bool sleeping;
-	static uint64_t ui_window;
+	static uint64_t ui_window, still_window;
 	bool dark = hakios_display_dark();
-	bool ui_active;
+	bool ui_active, still;
 #ifdef HAKIOS_MMIO_TEST
 	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(NULL) : 0;
 #else
@@ -606,8 +623,10 @@ gov_look(const uint32_t *busy)
 #endif
 	if (ui_window == 0) {
 		nanoseconds_to_absolutetime(PARK_UI_MS * NSEC_PER_MSEC, &ui_window);
+		nanoseconds_to_absolutetime((uint64_t)GOV_STILL_MS * NSEC_PER_MSEC, &still_window);
 	}
 	ui_active = !dark && park_ui_active(mach_absolute_time(), ui_window);
+	still = !dark && screen_still(mach_absolute_time(), still_window);
 
 	if (dark != sleeping) {
 		sleeping = dark;
@@ -651,6 +670,9 @@ gov_look(const uint32_t *busy)
 		}
 
 		cap = th_row(g->top, g->floor, step);
+		if (still) {
+			cap = MIN(cap, MAX(g->floor, g->top * GOV_STILL_TOP_PCT / 100));
+		}
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
 		for (want = 0; want < cap && g->khz[want] < need; want++) {
 		}

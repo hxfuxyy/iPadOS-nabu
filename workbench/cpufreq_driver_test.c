@@ -115,6 +115,14 @@ void hakios_tl(const char *format __unused, ...) {}
 #include "board/board.c"
 #include "board/cpufreq.c"
 
+static uint64_t ui_last;
+
+uint64_t
+hakios_gpu_ui_last(void)
+{
+	return ui_last;
+}
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -321,6 +329,16 @@ osm_tables(void)
 	fake_display_dark = false;
 	gov_look(busy);
 	CHECK(epss.wanted[0] == 4 && epss.wanted[2] == 4, "wake restores governor under load");
+	uint64_t still;
+	nanoseconds_to_absolutetime((uint64_t)GOV_STILL_MS * NSEC_PER_MSEC, &still);
+	ui_last = mach_absolute_time() - still - 1;
+	gov_look(busy);
+	CHECK(gov[0].row == MAX(gov[0].floor, gov[0].top * GOV_STILL_TOP_PCT / 100) &&
+	    gov[2].row == MAX(gov[2].floor, gov[2].top * GOV_STILL_TOP_PCT / 100), "a still screen holds background load below the top");
+	ui_last = mach_absolute_time();
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 4 && epss.wanted[2] == 4, "a new frame gives the maxima back");
+	ui_last = 0;
 	gov_set(&gov[0], 2);
 	CHECK(epss.wanted[0] == 3, "governor uses hardware index after skipped row");
 	gov_quiesce();
