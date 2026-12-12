@@ -79,7 +79,7 @@ wr(vm_offset_t address, uint32_t value)
 #define USBIN_OPTIONS_1       0x62
 #define USBIN_HVDCP_ENABLE    (1u << 2)
 #define USBIN_ICL_CFG         0x70
-#define USB_POLL_MS           100u
+#define USB_POLL_MS           250u
 #define USB_POLL_DARK_MS      500u
 #define SMB5_POLL_MS          5000u
 #define CHGR_STATUS_1         0x06
@@ -2912,12 +2912,13 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool have_charge = false, charge_failed = false;
 	bool fastcharge_active = false, logged_sdp = false;
 	bool otg_boost_active = false, host_engaged = false;
+	bool handoff_failed = false, otg_fail_logged = false;
 	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
-	unsigned charge_wait_ms = 0;
+	unsigned charge_wait_ms = 0, fault_ticks = 0;
 	int last_state = -1;
 	uint8_t last_misc = 0, last_sm = 0;
-	int last_boost = -2;
-	bool dark_said = false;
+	bool dark_said = false, have_last_sig = false;
+	uint32_t last_sig = 0;
 
 	thread_set_thread_name(current_thread(), "nabu USB port monitor");
 	for (;;) {
@@ -2950,6 +2951,10 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			typec_failed = true;
+			handoff_failed = false;
+			otg_fail_logged = false;
+			fault_ticks = 0;
+			have_last_sig = false;
 			last_state = -1;
 			last_frame.length = 0;
 			have_charge = false;
@@ -2969,9 +2974,15 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			bool otg_inhibited = !usbhost_can_claim_usb0();
 
 			/* Tear down xHCI cleanly BEFORE dropping OTG VBUS on detach/fault. */
-			if (host_engaged && attachment != TYPEC_PARTNER_SINK) {
-				usbhost_stop_session();
-				host_engaged = false;
+			if (attachment != TYPEC_PARTNER_SINK) {
+				handoff_failed = false;
+				if (!otg_boost_active) {
+					otg_fail_logged = false;
+				}
+				if (host_engaged) {
+					usbhost_stop_session();
+					host_engaged = false;
+				}
 			}
 
 			uint8_t command = 0, otg_cfg = 0;
@@ -2995,10 +3006,13 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					otg_boost_active = otg_res.enabled;
 					usb_otg_boost_live = otg_boost_active;
 					boost = otg_res.enabled ? 1 : 0;
-					hakios_say("smb5: OTG VBUS %s (%s)\n",
-					    otg_res.desired ? (otg_res.ok ? "enabled" : "enable failed") :
-						(otg_res.ok ? "disabled" : "disable failed"),
-					    attachment_name(attachment));
+					if (otg_res.ok || !otg_fail_logged) {
+						hakios_say("smb5: OTG VBUS %s (%s)\n",
+						    otg_res.desired ? (otg_res.ok ? "enabled" : "enable failed") :
+							(otg_res.ok ? "disabled" : "disable failed"),
+						    attachment_name(attachment));
+					}
+					otg_fail_logged = !otg_res.ok;
 				}
 			}
 
@@ -3006,16 +3020,30 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				usbhost_release_usb0();
 			}
 
-			if (!otg_inhibited && attachment == TYPEC_PARTNER_SINK && !host_engaged) {
+			if (!otg_inhibited && attachment == TYPEC_PARTNER_SINK && !host_engaged && !handoff_failed) {
 				/* Wait briefly for VBUS 5 V stabilization before starting xHCI. */
-				for (unsigned w = 0; w < 200u; w += 20u) {
+				bool vbus_up = false;
+				for (unsigned w = 0; w < 220u; w += 20u) {
 					uint8_t cur_sm = 0, cur_misc = 0;
 					if (read_registers(typec_observer, TYPEC_SM_STATUS, &cur_sm, 1) &&
 					    read_registers(typec_observer, TYPEC_MISC_STATUS, &cur_misc, 1)) {
 						sm = cur_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
 						misc = cur_misc;
 						if ((sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0) {
+							vbus_up = true;
 							break;
+						}
+					}
+					/* Fallback: if hardware OTG source failed to raise 5 V after 100 ms, assert CMD_OTG. */
+					if (w == 100u && !vbus_up && have_cmd && usbhost_otg_writable(&smb5_owners) &&
+					    (command & DCDC_OTG_ENABLE) == 0) {
+						if (write_register(dcdc_ch.write, DCDC_OTG_COMMAND,
+						    (uint8_t)(command | DCDC_OTG_ENABLE))) {
+							command |= DCDC_OTG_ENABLE;
+							otg_boost_active = true;
+							usb_otg_boost_live = true;
+							boost = 1;
+							hakios_say("smb5: OTG VBUS software fallback enabled\n");
 						}
 					}
 					delay_for_interval(20u, NSEC_PER_MSEC);
@@ -3023,20 +3051,35 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				if (usbhost_acquire_usb0()) {
 					host_engaged = true;
 					usbhost_start_session();
+				} else {
+					handoff_failed = true;
 				}
 			}
 
-			if (last_state != (int)attachment || last_misc != misc || last_sm != sm || last_boost != boost) {
-				hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost=%s; %s\n",
-				    attachment_name(attachment), !!(misc & TYPEC_CC2), !!(misc & TYPEC_VBUS_PRESENT),
-				    !!(sm & TYPEC_VSAFE0V), !!(sm & TYPEC_VSAFE5V),
-				    boost < 0 ? "unavailable" : boost ? "on" : "off",
-				    vbus_name(usbhost_vbus_state(attachment, misc, sm)));
+			if (attachment == TYPEC_FAULT) {
+				fault_ticks++;
+			} else {
+				fault_ticks = 0;
 			}
-			last_state = attachment;
-			last_misc = misc;
-			last_sm = sm;
-			last_boost = boost;
+			if (attachment != TYPEC_UNSTABLE &&
+			    (attachment != TYPEC_FAULT || fault_ticks >= 2u)) {
+				uint32_t sig = usbhost_log_signature(attachment, misc, sm, boost);
+				if (!have_last_sig && attachment == TYPEC_DETACHED && boost <= 0) {
+					last_sig = sig;
+					have_last_sig = true;
+				} else if (!have_last_sig || sig != last_sig) {
+					hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost=%s; %s\n",
+					    attachment_name(attachment),
+					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(misc & TYPEC_CC2),
+					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(misc & TYPEC_VBUS_PRESENT),
+					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(sm & TYPEC_VSAFE0V),
+					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(sm & TYPEC_VSAFE5V),
+					    boost < 0 ? "unavailable" : boost ? "on" : "off",
+					    vbus_name(usbhost_vbus_state(attachment, misc, sm)));
+					last_sig = sig;
+					have_last_sig = true;
+				}
+			}
 		}
 
 		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);

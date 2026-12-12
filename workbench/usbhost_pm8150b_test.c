@@ -1314,12 +1314,18 @@ test_usb_msc_and_partitions(void)
 	    parts, USB_MSC_MAX_PARTS) == 1u);
 	assert(parts[0].start_lba == 2048u && parts[0].num_blocks == 2048u);
 
-	/* Handoff & input struct invariants. */
+	/* Handoff & input struct invariants + DRP detached log spam suppression. */
 	assert(sizeof(struct hakios_touch) == 24u);
 	assert(HAKIOS_MOUSE_MOVE == 9u && HAKIOS_MOUSE_SCROLL == 10u);
 	assert((HK_USBHOST_MAP_SIZE % HK_USBHOST_PAGE) == 0);
 	assert(offsetof(struct hk_usbhost_handoff, loader_ack) -
 	    offsetof(struct hk_usbhost_handoff, kernel_req) >= 128u);
+	assert(usbhost_log_signature(TYPEC_DETACHED, 0x00u, TYPEC_VSAFE0V, 0) ==
+	    usbhost_log_signature(TYPEC_DETACHED, TYPEC_LOCAL_SOURCE | TYPEC_CC2 | 0x04u, 0x00u, 0));
+	assert(usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_CC2, TYPEC_VSAFE5V, 1) !=
+	    usbhost_log_signature(TYPEC_DETACHED, TYPEC_CC2, TYPEC_VSAFE0V, 0));
+	assert(usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_LOCAL_SOURCE | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1) ==
+	    usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_DEBOUNCED | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1));
 }
 
 int

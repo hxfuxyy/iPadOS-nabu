@@ -418,4 +418,21 @@ smb5_ensure_typec_drp(uint8_t mode_cfg, bool typec_writable, smb5_write_fn write
 	return true;
 }
 
+/*
+ * Normalized Type-C status signature for rate-limited console logging.
+ * In hardware DRP mode while TYPEC_DETACHED, PM8150B toggles TYPEC_LOCAL_SOURCE, TYPEC_CC2,
+ * and TYPEC_VSAFE0V every ~70 ms; masking those bits while detached prevents 10 Hz log floods.
+ */
+static inline uint32_t
+usbhost_log_signature(enum typec_attachment attachment, uint8_t misc, uint8_t sm, int boost)
+{
+	uint32_t b = (uint32_t)(boost + 2) & 0xfu;
+	if (attachment == TYPEC_DETACHED) {
+		return ((uint32_t)attachment << 16) | b;
+	}
+	uint32_t m = (uint32_t)(misc & (TYPEC_CC2 | TYPEC_VBUS_PRESENT));
+	uint32_t s = (uint32_t)(sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V));
+	return ((uint32_t)attachment << 16) | (m << 8) | (s << 2) | b;
+}
+
 #endif
