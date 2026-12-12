@@ -85,6 +85,7 @@ $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-wifi-settings.dyli
 	-o "$O/libhakios-wifi-settings.dylib" "$RN/userland/wifi_settings.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-tweaks.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-tweaks.dylib" "$RN/../components/tweaks/inject_tweaks.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-fullscreen.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-fullscreen.dylib" "$RN/../components/tweaks/inject_fullscreen.c"
+$DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-animations.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-animations.dylib" "$RN/../components/tweaks/inject_animations.c"
 $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/hakios-tweaktest.dylib -lobjc -o "$O/hakios-tweaktest.dylib" "$RN/../components/tweaks/tweak_test.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-console.dylib -o "$O/libhakios-console.dylib" "$RN/userland/console_log.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-poster.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-poster.dylib" "$RN/../components/wallpaper/inject_poster.c"
