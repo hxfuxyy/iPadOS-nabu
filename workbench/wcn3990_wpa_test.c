@@ -287,6 +287,25 @@ handshake_and_wmi(void)
 	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_OK);
 	assert(rx_gtk_len == 16 && gtk_id == 2 && rsc[0] == 0x44 && memcmp(rx_gtk, gtk, 16) == 0);
 
+	assert(rsn.m3_ie_length == rsn.ap_ie_length && wcn3990_rsn_ie_equal(&rsn));
+
+	struct wcn3990_rsn other = rsn;
+	unsigned caps = other.ap_ie_length - 2;
+	other.ap_ie[caps] ^= 0x0c;
+	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &other,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_OK && !wcn3990_rsn_ie_equal(&other));
+	other.ap_ie[caps] ^= WCN3990_RSN_CAP_MFPC;
+	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &other,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_BAD_RSN);
+	other = rsn;
+	other.ap_ie[caps - 1] = WCN3990_AKM_PSK;
+	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &other,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_BAD_RSN);
+	other = rsn;
+	other.ap_ie[7] = WCN3990_CIPHER_TKIP;
+	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &other,
+	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_BAD_RSN);
+
 	m3[sizeof(m3) - 1] ^= 1;
 	assert(wcn3990_wpa_parse_m3(m3, sizeof(m3), station, bssid, replay1, anonce, ptk, &rsn,
 	    replay3, rx_gtk, &rx_gtk_len, &gtk_id, rsc) == WCN3990_M3_BAD_MIC);

@@ -1881,8 +1881,18 @@ wcn3990_station_tx_raw(const void *frame, unsigned length, bool no_encrypt)
 	return wcn3990_auth_wait(wcn3990_wpa_tx_done, 2000);
 }
 
+static void
+wcn3990_tell_ie(const char *whose, const uint8_t *ie, unsigned length)
+{
+	char hex[2 * 64 + 1] = "";
+	for (unsigned i = 0; i < length && i < 64; i++) {
+		snprintf(hex + 2 * i, sizeof(hex) - 2 * i, "%02x", ie[i]);
+	}
+	tell("WCN3990: RSN element of the %s, %u bytes: %s\n", whose, length, hex);
+}
+
 static int
-wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rsn, const uint8_t pmk[32])
+wcn3990_join_wpa2(const struct hakios_sta_bss *bss, struct wcn3990_rsn *rsn, const uint8_t pmk[32])
 {
 	uint8_t rx[WCN3990_EAPOL_MAX], anonce[32], replay1[8], replay3[8];
 	uint8_t snonce[32], ptk[48], gtk[32], rsc[8];
@@ -1943,9 +1953,17 @@ wcn3990_join_wpa2(const struct hakios_sta_bss *bss, const struct wcn3990_rsn *rs
 		wcn3990_auth.eapol_rx_len = 0;
 		enum wcn3990_m3_status st = wcn3990_wpa_parse_m3(rx, len, wcn3990_net.address, bss->bssid,
 		    replay1, anonce, ptk, rsn, replay3, gtk, &gtk_len, &gtk_id, rsc);
-		if (st == WCN3990_M3_BAD_MIC) {
-			tell("WCN3990: EAPOL M3 authentication/unwrap failed\n");
-			error = EAUTH;
+		if (st == WCN3990_M3_BAD_RSN || (st == WCN3990_M3_OK && rsn->m3_ie_length != 0 && !wcn3990_rsn_ie_equal(rsn))) {
+			tell("WCN3990: EAPOL M3 RSN element differs from the beacon's, security policy %s\n",
+			    st == WCN3990_M3_OK ? "the same" : "changed");
+			wcn3990_tell_ie("beacon", rsn->ap_ie, rsn->ap_ie_length);
+			wcn3990_tell_ie("M3", rsn->m3_ie, rsn->m3_ie_length);
+		}
+		if (st < 0) {
+			tell("WCN3990: EAPOL M3 refused: %s (frame %u bytes, key info %#x, key data %u bytes)\n",
+			    st == WCN3990_M3_BAD_MIC ? "MIC" : st == WCN3990_M3_BAD_RSN ? "RSN element" : "key data unwrap",
+			    len, wcn3990_be16(rx + 19), wcn3990_be16(rx + 111));
+			error = EPROTO;
 			goto out;
 		}
 		if (st == WCN3990_M3_OK) {
