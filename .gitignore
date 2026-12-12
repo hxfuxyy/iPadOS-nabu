@@ -42,3 +42,5 @@ darwin/userland/obj27/
 *.part
 /arch/arm64/boot/Mu-Silicium/
 /build-work
+/build-out
+/components/metal/plugin/tests/fixtures
