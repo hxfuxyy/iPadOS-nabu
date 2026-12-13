@@ -55,9 +55,11 @@ static int dsu_map_write(efi_block_io *data, const struct dsu_map *map, uint64_t
 			if (piece > sizeof(dsu_check)) {
 				piece = sizeof(dsu_check);
 			}
+			clean_dcache((uint64_t)(uintptr_t)src, (uint64_t)(uintptr_t)src + piece);
 			if (at % bs ||
 			    EFI_ERROR(data->write_blocks(data, data->media->media_id, at / bs, piece, (void *)src)) ||
-			    EFI_ERROR(data->flush_blocks(data)) || !dsu_verify(data, at / bs, piece, src)) {
+			    (data->flush_blocks != NULL && EFI_ERROR(data->flush_blocks(data))) ||
+			    !dsu_verify(data, at / bs, piece, src)) {
 				print("dsu: patch: writing %d bytes at sector %x failed or did not read back\n", piece,
 				      at / 512);
 				return 0;
@@ -91,7 +93,7 @@ static efi_status dsu_data_request(efi_block_io *bio, uint32_t op, uint64_t lba,
 {
 	const struct dsu_map *m = &dsu_maps.data;
 	if (op == 2 && !lba && !count && writable)
-		return bio->flush_blocks(bio);
+		return bio->flush_blocks != NULL ? bio->flush_blocks(bio) : 0;
 	if (!count || count > capacity / 4096 || lba >= m->bytes / 4096 || count > m->bytes / 4096 - lba) {
 		print("dsudata: request outside userdata_gsi REFUSED\n");
 		return 0x8000000000000002ULL;

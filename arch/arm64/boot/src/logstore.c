@@ -43,7 +43,7 @@ find_log_partition(void)
  * last run. It is what gets written to the log partition and what the host
  * fetches over USB (fastboot get_staged).
  */
-static char out_buf[2 * 1024 * 1024];
+static char out_buf[2 * 1024 * 1024] __attribute__((aligned(4096)));
 /* the storage's reads for the kernel land here (block_poll); also where the log is read back */
 #define BLOCK_BUFFER_SIZE  (4u << 20)
 static uint8_t block_buffer[BLOCK_BUFFER_SIZE] __attribute__((aligned(0x2000)));
@@ -114,7 +114,20 @@ write_logs(const char *klog, uint64_t klog_len)
 		return;
 	}
 	uint64_t bs = bio->media->block_size;
+	if (bs == 0) {
+		return;
+	}
+	uint64_t part_bytes = (bio->media->last_block + 1) * bs;
 	uint64_t len = (staged_len + 1 + bs - 1) / bs * bs;
+	if (len > sizeof(out_buf)) {
+		len = sizeof(out_buf) - (sizeof(out_buf) % bs);
+	}
+	if (len > part_bytes) {
+		len = part_bytes;
+	}
+	if (len == 0) {
+		return;
+	}
 	efi_status ws, rs = 0;
 	int same = 0;
 
@@ -126,13 +139,18 @@ write_logs(const char *klog, uint64_t klog_len)
 		compose_logs(klog, klog_len);
 		return;
 	}
+	clean_dcache((uint64_t)(uintptr_t)out_buf, (uint64_t)(uintptr_t)out_buf + len);
 	ws = bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf);
 
 	if (!EFI_ERROR(ws)) {
-		bio->flush_blocks(bio);
+		if (bio->flush_blocks != NULL) {
+			bio->flush_blocks(bio);
+		}
 
 		if (len <= sizeof(block_buffer)) {
+			flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + len);
 			rs = bio->read_blocks(bio, bio->media->media_id, 0, len, block_buffer);
+			flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + len);
 			same = !EFI_ERROR(rs) && memcmp(block_buffer, out_buf, len) == 0;
 		}
 	}
