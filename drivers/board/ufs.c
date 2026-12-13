@@ -151,12 +151,12 @@ _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
 
 static volatile struct loader_block *ufs_page;
 static uint8_t *ufs_buffer;
-static uint32_t ufs_buffer_size, ufs_parts, ufs_seq;
+static uint32_t ufs_buffer_size, ufs_parts, ufs_seq, ufs_pending_seq;
 static volatile bool ufs_closing;
 static uint32_t ufs_bsize[BLOCK_MAX_PARTS];
 static int ufs_bmajor = -1, ufs_cmajor = -1;
 static bool ufs_ready, ufs_dead;
-static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us;
+static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us, ufs_timeouts;
 static uint64_t ufs_copy_us;
 static uint64_t ufs_small, ufs_medium, ufs_large;
 static uint64_t ufs_sequential;
@@ -258,12 +258,33 @@ static int
 ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *dst, const uint8_t *src)
 {
 	uint64_t bytes = count * ufs_page->part[part].block_size, started, waited_ms = 0;
-	uint32_t seq = ++ufs_seq;
+	uint32_t seq;
 	int64_t status;
 
 	if (ufs_dead || ufs_closing) {
 		return EIO;
 	}
+	if (ufs_pending_seq != 0) {
+		ufs_barrier();
+		if (ufs_page->answer.answered == ufs_pending_seq) {
+			printf("ufs: loader caught up on request %u: storage recovered\n", ufs_pending_seq);
+			ufs_pending_seq = 0;
+		} else {
+			uint64_t drain_ms = 0;
+
+			while (ufs_page->answer.answered != ufs_pending_seq) {
+				IOSleep(1);
+				if (++drain_ms > 2000) {
+					ufs_errors++;
+					return EIO;
+				}
+			}
+			printf("ufs: loader caught up on request %u after %llu ms: storage recovered\n",
+			    ufs_pending_seq, drain_ms);
+			ufs_pending_seq = 0;
+		}
+	}
+	seq = ++ufs_seq;
 	if (op == BLOCK_OP_READ) {
 		if (part == ufs_last_part && lba == ufs_last_end) {
 			ufs_sequential++;
@@ -295,9 +316,15 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		}
 		IOSleep(1);
 		if (++waited_ms > UFS_TIMEOUT_MS) {
-			printf("ufs: no answer from the loader to request %u in %u s: the storage is off from now on\n",
-			    seq, UFS_TIMEOUT_MS / 1000);
-			ufs_dead = true;
+			ufs_barrier();
+			if (ufs_page->answer.answered == seq) {
+				break;
+			}
+			if (ufs_timeouts++ < 8) {
+				printf("ufs: no answer from the loader to request %u in %u s (will retry when loader catches up)\n",
+				    seq, UFS_TIMEOUT_MS / 1000);
+			}
+			ufs_pending_seq = seq;
 			ufs_errors++;
 			return EIO;
 		}
@@ -598,11 +625,25 @@ static int ufs_data_write(uint32_t part, uint64_t offset, const uint8_t *src, ui
 	if (ufshc_list_in())
 		error = EIO;
 	while (len && !error) {
-		uint64_t lba = offset / 4096, skip = offset % 4096, n = 4096 - skip;
+		uint64_t lba = offset / 4096, skip = offset % 4096;
+		if (skip == 0 && len >= 4096) {
+			uint64_t blocks = len / 4096;
+			uint64_t max_blocks = ufs_buffer_size / 4096;
+			if (blocks > max_blocks)
+				blocks = max_blocks;
+			error = ufs_request(BLOCK_OP_WRITE, part, lba, blocks, NULL, src);
+			if (!error) {
+				uint64_t n = blocks * 4096;
+				offset += n;
+				src += n;
+				len -= n;
+			}
+			continue;
+		}
+		uint64_t n = 4096 - skip;
 		if (n > len)
 			n = len;
-		if (skip || n < 4096)
-			error = ufs_request(BLOCK_OP_READ, part, lba, 1, block, NULL);
+		error = ufs_request(BLOCK_OP_READ, part, lba, 1, block, NULL);
 		if (!error) {
 			memcpy(block + skip, src, (size_t)n);
 			error = ufs_request(BLOCK_OP_WRITE, part, lba, 1, NULL, block);

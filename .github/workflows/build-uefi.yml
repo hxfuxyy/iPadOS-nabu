@@ -1,8 +1,14 @@
-name: Internal — Build Nabu UEFI Firmware, loader.efi and hakios.xnup
+<<<<<<< Updated upstream
+name: Build kernel and hakios.xnup (fast)
+=======
+name: Internal — Build Nabu UEFI Firmware, loader.efi, hakios.efi and hakios.xnup
+>>>>>>> Stashed changes
 
 on:
   workflow_dispatch:
     inputs:
+<<<<<<< Updated upstream
+=======
       release_tag:
         description: GitHub Release tag to upload outputs to (created if missing)
         required: false
@@ -16,30 +22,45 @@ on:
         type: boolean
         default: true
       loader:
-        description: Build loader.efi (the EFI program that starts XNU)
+        description: Build loader.efi and hakios.efi (rEFInd chainloader)
         type: boolean
         default: true
       xnup:
-        description: Build hakios.xnup (kernel, loader and root image for rEFInd)
+        description: Build hakios.xnup and hakios.efi (kernel, loader, rEFInd launcher and root image)
         type: boolean
         default: true
       system_tag:
         description: GitHub Release tag of the 27.2 system build (root26-dsu.apfs is read from it, hakios.xnup goes to it)
         required: false
         default: latest
+>>>>>>> Stashed changes
       identity_seed:
-        description: Optional 16-hex-digit device identity seed for hakios.xnup
+        description: Optional 16-hex-digit device identity seed
         required: false
         default: ''
-      publish_xnup:
-        description: Upload hakios.xnup to the system release
+      release_tag:
+        description: GitHub Release tag to pull root26-dsu.apfs from and upload hakios.xnup to
+        required: false
+        default: latest
+      inputs_tag:
+        description: GitHub Release tag holding nabu-system-inputs.tar.gz
+        required: false
+        default: build-inputs
+      publish:
+        description: Upload hakios.xnup (and hakios.img) to the GitHub Release
         type: boolean
         default: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-xnup-${{ inputs.release_tag || 'latest' }}
+  cancel-in-progress: false
+
 jobs:
+<<<<<<< Updated upstream
+=======
   uefi:
     if: inputs.firmware
     runs-on: ubuntu-24.04
@@ -137,20 +158,21 @@ jobs:
           test -n "$im4p"
           ipsw img4 im4p extract "$im4p" -o "$RUNNER_TEMP/DeviceTree.bin"
           test -s "$RUNNER_TEMP/DeviceTree.bin"
-      - name: Build loader.efi
+      - name: Build loader.efi and hakios.efi
         run: |
           out="$RUNNER_TEMP/loader-out"
           mkdir -p "$out"
           IDENTITY="$RUNNER_TEMP/DeviceTree.bin" arch/arm64/boot/build.sh
           cp arch/arm64/boot/loader.efi "$out/"
-          (cd "$out" && sha256sum loader.efi | tee loader.efi.sha256)
+          bash arch/arm64/boot/refind/build.sh "$out/hakios.efi"
+          (cd "$out" && sha256sum loader.efi | tee loader.efi.sha256 && sha256sum hakios.efi | tee hakios.efi.sha256)
           printf 'LOADER_OUT=%s\n' "$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: loader-efi
           path: ${{ env.LOADER_OUT }}
           if-no-files-found: error
-      - name: Upload loader.efi to GitHub Release
+      - name: Upload loader.efi and hakios.efi to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'uefi-artifacts' }}
@@ -159,12 +181,17 @@ jobs:
             gh release create "$TAG" --title "[CI Internal] Nabu UEFI Firmware" --notes "Internal UEFI build artifacts (not needed by end users)." --prerelease ||
               gh release view "$TAG" > /dev/null
           fi
-          gh release upload "$TAG" "$LOADER_OUT/loader.efi" "$LOADER_OUT/loader.efi.sha256" --clobber
+          gh release upload "$TAG" \
+            "$LOADER_OUT/loader.efi" \
+            "$LOADER_OUT/loader.efi.sha256" \
+            "$LOADER_OUT/hakios.efi" \
+            "$LOADER_OUT/hakios.efi.sha256" \
+            --clobber
 
+>>>>>>> Stashed changes
   xnup:
-    if: inputs.xnup
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       BOARD: nabu
       TOOLCHAIN: cctools
@@ -179,7 +206,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install kernel and loader build dependencies
+
+      - name: Install kernel & loader build dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 flex bison m4 gawk \
@@ -210,36 +238,55 @@ jobs:
             printf 'THEOS=%s\n' "$THEOS"
             printf 'XNU_CLANG_DIR=/usr/local/bin\n'
           } >> "$GITHUB_ENV"
-      - name: Fetch board inputs, root image and device tree
+
+      - name: Fetch board inputs, root26-dsu.apfs and DeviceTree.bin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
-          SYSTEM_TAG: ${{ inputs.system_tag || 'latest' }}
+          TAG: ${{ inputs.release_tag || 'latest' }}
         run: |
           inputs="$RUNNER_TEMP/inputs"
           work="$RUNNER_TEMP/work"
           out="$RUNNER_TEMP/output"
-          mkdir -p "$inputs" "$work/dt" "$out"
+          mkdir -p "$inputs" "$work" "$out" firmware/nabu
+
           gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
           tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
           rm -f "$inputs/nabu-system-inputs.tar.gz"
           test -s "$inputs/novatek_nt36523_k82_fw01.bin"
-          gh release download "$SYSTEM_TAG" -p "root26-dsu.apfs" -D "$work"
+          if [ -d "$inputs/uefi" ]; then
+            ln -sfn "$inputs/uefi" firmware/nabu/uefi
+          fi
+
+          gh release download "$TAG" -p "root26-dsu.apfs" -D "$work"
           test -s "$work/root26-dsu.apfs"
-          ipsw_url=$(curl -fsSL --retry 3 https://api.ipsw.me/v4/ipsw/iPad12,1/24B119 |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
-          ipsw extract --remote --dtree "$ipsw_url" -o "$work/dt"
-          im4p=$(find "$work/dt" -type f -name 'DeviceTree.j181ap.im4p' | head -n 1)
-          test -n "$im4p"
-          ipsw img4 im4p extract "$im4p" -o "$work/DeviceTree.bin"
+
+          if ! gh release download "$TAG" -p "DeviceTree.bin" -D "$work" 2>/dev/null; then
+            echo "DeviceTree.bin not in release; extracting remotely from Apple IPSW (HTTP Range, ~150 KB)"
+            ipsw_url=$(python3 - <<'PY'
+          import json, urllib.request
+          url = "https://api.ipsw.me/v4/ipsw/iPad12,1/24B119"
+          req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "iPadOS-nabu-fetch/1.0"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              print(json.load(resp)["url"])
+          PY
+            )
+            mkdir -p "$work/dt"
+            ipsw extract --remote --dtree "$ipsw_url" -o "$work/dt"
+            im4p=$(find "$work/dt" -type f -name 'DeviceTree*.im4p' | head -n 1)
+            test -n "$im4p"
+            ipsw img4 im4p extract "$im4p" -o "$work/DeviceTree.bin"
+          fi
           test -s "$work/DeviceTree.bin"
+
           {
             printf 'NABU_INPUTS=%s\n' "$inputs"
             printf 'NABU_WORK=%s\n' "$work"
             printf 'NABU_OUTPUT=%s\n' "$out"
             printf 'XNU_SRC=%s\n' "$work/xnu"
           } >> "$GITHUB_ENV"
-      - name: Build the kernel
+
+      - name: Build XNU kernel
         run: |
           kernel/assemble.sh "$XNU_SRC"
           python3 tools/mk-nt36523-fw.py "$NABU_INPUTS/novatek_nt36523_k82_fw01.bin" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
@@ -254,27 +301,95 @@ jobs:
             done
             exit 1
           fi
+<<<<<<< Updated upstream
+
       - name: Build loader.efi and pack hakios.xnup
+=======
+      - name: Build loader.efi, hakios.efi and pack hakios.xnup
+>>>>>>> Stashed changes
         env:
           IDENTITY_SEED: ${{ inputs.identity_seed }}
           LC_ALL: C
         run: |
           IDENTITY="$NABU_WORK/DeviceTree.bin" arch/arm64/boot/build.sh
+<<<<<<< Updated upstream
+          seed="$IDENTITY_SEED"
+          if [ -z "$seed" ]; then
+            seed=$(openssl rand -hex 8)
+          fi
+          cmdline=$(python3 - "$seed" <<'PY'
+          import importlib.util, sys
+          from pathlib import Path
+          sys.path[:0] = ['arch/arm64/boot', 'tools', 'darwin/tools']
+          import boardfile, boards
+          spec = importlib.util.spec_from_file_location('mk_hakios_img', 'darwin/tools/mk-hakios-img.py')
+          m = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          board = boardfile.parse(Path('devices/nabu/board.dts').read_text(), boards.BOARD_SCHEMA)
+          print(m.boot_arguments(board, sys.argv[1], 2592000, ('venus=2',)))
+          PY
+          )
+          python3 arch/arm64/boot/mkpayload.py -o "$NABU_OUTPUT/hakios.xnup" \
+            "loader.efi=arch/arm64/boot/loader.efi" \
+            "kernel=$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
+            "ramdisk=$NABU_WORK/root26-dsu.apfs" \
+            --usb-autoboot --cmdline "$cmdline"
+          test -s "$NABU_OUTPUT/hakios.xnup"
+
+          if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
+            python3 darwin/tools/mk-hakios-img.py \
+              --identity "$seed" \
+              --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
+              --root "$NABU_WORK/root26-dsu.apfs" \
+              --boot-arg venus=2 \
+              -o "$NABU_OUTPUT/hakios.img"
+          fi
+          cp "$NABU_WORK/DeviceTree.bin" "$NABU_OUTPUT/DeviceTree.bin"
+          ls -lh "$NABU_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakios-xnup
+          path: |
+            ${{ env.NABU_OUTPUT }}/hakios.xnup
+            ${{ env.NABU_OUTPUT }}/hakios.img
+          if-no-files-found: ignore
+
+      - name: Update GitHub Release with hakios.xnup
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'latest' }}
+        run: |
+          assets=("$NABU_OUTPUT/hakios.xnup" "$NABU_OUTPUT/DeviceTree.bin")
+          if [ -f "$NABU_OUTPUT/hakios.img" ]; then
+            assets+=("$NABU_OUTPUT/hakios.img")
+          fi
+          gh release upload "$TAG" "${assets[@]}" --clobber
+=======
+          bash arch/arm64/boot/refind/build.sh "$NABU_OUTPUT/hakios.efi"
           python3 darwin/tools/mk-hakios-img.py \
             --identity "${IDENTITY_SEED:-$(openssl rand -hex 8)}" \
             --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
             --root "$NABU_WORK/root26-dsu.apfs" \
             --boot-arg venus=2 \
             --xnup "$NABU_OUTPUT/hakios.xnup"
-          (cd "$NABU_OUTPUT" && sha256sum hakios.xnup > hakios.xnup.sha256)
+          (cd "$NABU_OUTPUT" && sha256sum hakios.xnup > hakios.xnup.sha256 && sha256sum hakios.efi > hakios.efi.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: hakios-xnup
           path: ${{ env.NABU_OUTPUT }}
           if-no-files-found: error
-      - name: Upload hakios.xnup to the system release
+      - name: Upload hakios.xnup and hakios.efi to the system release
         if: inputs.publish_xnup
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SYSTEM_TAG: ${{ inputs.system_tag || 'latest' }}
-        run: gh release upload "$SYSTEM_TAG" "$NABU_OUTPUT/hakios.xnup" "$NABU_OUTPUT/hakios.xnup.sha256" --clobber
+        run: gh release upload "$SYSTEM_TAG" \
+          "$NABU_OUTPUT/hakios.xnup" \
+          "$NABU_OUTPUT/hakios.xnup.sha256" \
+          "$NABU_OUTPUT/hakios.efi" \
+          "$NABU_OUTPUT/hakios.efi.sha256" \
+          --clobber
+>>>>>>> Stashed changes
