@@ -183,6 +183,13 @@ jobs:
           cp "$NABU_WORK/DeviceTree.bin" "$NABU_OUTPUT/DeviceTree.bin"
           ls -lh "$NABU_OUTPUT"
 
+      - name: Upload hakios.efi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakios-efi
+          path: ${{ env.NABU_OUTPUT }}/hakios.efi
+          if-no-files-found: error
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
