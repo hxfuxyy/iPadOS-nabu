@@ -638,7 +638,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 		what->security = HAKIOS_STA_WPA2_PSK;
 		what->passphrase_length = (uint8_t)key_length;
 		memcpy(what->passphrase, key, key_length);
-	} else if (key_cipher == CIPHER_PMK && key_length == sizeof(what->pmk)) {
+	} else if ((key_cipher == CIPHER_PMK || key_cipher == CIPHER_PMKSA) && key_length == sizeof(what->pmk)) {
 		what->security = HAKIOS_STA_WPA2_PSK;
 		memcpy(what->pmk, key, sizeof(what->pmk));
 	} else {
@@ -648,7 +648,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	lck_mtx_lock(&apple80211_lock);
 	join_result = 0;
 	lck_mtx_unlock(&apple80211_lock);
-	error = hakios_sta_ask_join(what);
+	error = what->security == HAKIOS_STA_WPA2_8021X ? hakios_sta_ask_join(what) : hakios_sta_ask_join_standing(what);
 out:
 	if (asked != NULL) {
 		memset_s(asked, sizeof(*asked), 0, sizeof(*asked));

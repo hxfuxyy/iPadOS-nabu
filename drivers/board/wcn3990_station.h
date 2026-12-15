@@ -2556,7 +2556,7 @@ wcn3990_station_publish(void)
 		if (length != 0 && length <= sizeof(request.ssid)) {
 			request.ssid_length = (uint8_t)length;
 			memcpy(request.ssid, ssid, length);
-			int error = hakios_sta_ask_join(&request);
+			int error = hakios_sta_ask_join_standing(&request);
 			tell("WCN3990: configured %s network join queued (%d)\n",
 			    request.security == HAKIOS_STA_WPA2_PSK ? "WPA2-PSK" : "open", error);
 			memset(pass, 0, sizeof(pass));

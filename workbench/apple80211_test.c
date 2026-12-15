@@ -9,7 +9,7 @@ static unsigned heard_n;
 static struct hakios_sta_state state = { .phase = HAKIOS_STA_IDLE };
 static struct hakios_sta_join asked_join;
 static struct hakios_sta_scan asked_scan;
-static unsigned joins, scans;
+static unsigned joins, standing_joins, scans;
 
 static bool station_present = true;
 bool hakios_board_has(uint32_t feature __unused) { return false; }
@@ -48,6 +48,15 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 {
 	asked_join = *what;
 	joins++;
+	return 0;
+}
+
+int
+hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
+{
+	asked_join = *what;
+	joins++;
+	standing_joins++;
 	return 0;
 }
 
@@ -321,7 +330,11 @@ join(void)
 	assoc.key_length = 32;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.passphrase_length == 0 &&
 	    asked_join.security == HAKIOS_STA_WPA2_PSK, "the key itself");
-	CHECK(joins == 5, "nothing refused reached the station (five taken): %u", joins);
+	assoc.key_cipher = CIPHER_PMKSA;
+	assoc.key_length = 32;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.passphrase_length == 0 &&
+	    asked_join.security == HAKIOS_STA_WPA2_PSK, "the cached PMKSA key");
+	CHECK(joins == 6 && standing_joins == 6, "nothing refused reached the station (six standing): %u/%u", joins, standing_joins);
 
 	static const struct { int status; int32_t result; } outcomes[] = { { 0, 1 }, { EAUTH, 21 }, { ETIMEDOUT, 9 }, { EIO, 2 } };
 	for (unsigned i = 0; i < 4; i++) {
@@ -572,8 +585,10 @@ enterprise(void)
 	CHECK(printed_has("802.1X join asked (authentication 0x1/0x4)"), "said: %s", printed);
 	assoc.auth_upper = AUTH_UPPER_SHA256_8021X;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_WPA2_8021X, "SHA256 802.1X");
+	CHECK(standing_joins == 0, "802.1X joins are not standing: %u", standing_joins);
 	assoc.auth_upper = 0;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_OPEN, "open stays open");
+	CHECK(standing_joins == 1, "open join is standing: %u", standing_joins);
 
 	union {
 		struct apple80211_assoc27 prefix;

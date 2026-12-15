@@ -452,6 +452,97 @@ enterprise_pmk(void)
 	CHECK(hakios_sta_ask_pmk(pmk) == ENETDOWN, "no PMK for a radio that is off");
 }
 
+static void
+standing_reattach(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	hakios_sta_attach(NULL);
+	events_n = 0;
+	hakios_sta_attach(&radio);
+	WAIT_FOR(called("join:home join:home "), 3000);
+	CHECK(strstr(calls, "join:home join:home ") != NULL, "rejoined after radio reattach: %s", calls);
+	CHECK(had(HAKIOS_STA_POWER, 1) && had(HAKIOS_STA_JOIN_DONE, 0) && had(HAKIOS_STA_LINK, 1),
+	    "events sent on reattach rejoin");
+}
+
+static void
+standing_lost_scan_rejoin(void)
+{
+	struct hakios_sta_join net = network("net1");
+	struct hakios_sta_scan what = { 0 };
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&net) == 0, "net1, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	events_n = 0;
+	hakios_sta_lost(ECONNRESET);
+	CHECK(had(HAKIOS_STA_LINK, ECONNRESET), "lost event sent");
+	CHECK(hakios_sta_ask_scan(&what) == 0, "scan asked");
+	WAIT_FOR(called("join:net1 scan join:net1 "), 3000);
+	CHECK(strstr(calls, "join:net1 scan join:net1 ") != NULL, "rejoined after scan heard net1: %s", calls);
+	CHECK(had(HAKIOS_STA_SCAN_DONE, 0) && had(HAKIOS_STA_JOIN_DONE, 0) && had(HAKIOS_STA_LINK, 1),
+	    "scan and rejoin events sent");
+}
+
+static void
+failed_first_standing(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	join_error = EACCES;
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "first standing join fails");
+	WAIT_FOR(had(HAKIOS_STA_JOIN_DONE, EACCES), 3000);
+	join_error = 0;
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("off on "), 3000);
+	usleep(100 * 1000);
+	CHECK(strcmp(calls, "join:home off on ") == 0, "failed first join not saved as standing: %s", calls);
+}
+
+static void
+leave_keeps_standing(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_leave() == 0, "leave");
+	WAIT_FOR(called("leave "), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("on join:home "), 3000);
+	CHECK(strstr(calls, "leave off on join:home ") != NULL, "standing rejoined after leave and power cycle: %s", calls);
+}
+
+static void
+enterprise_clears_standing(void)
+{
+	struct hakios_sta_join home = network("home"), corp = network("corp");
+
+	corp.security = HAKIOS_STA_WPA2_8021X;
+	corp.passphrase_length = 0;
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_join(&corp) == 0, "802.1X join");
+	WAIT_FOR(called("join:corp "), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("off on "), 3000);
+	usleep(100 * 1000);
+	CHECK(strcmp(calls, "join:home join:corp off on ") == 0, "standing cleared after 802.1X join: %s", calls);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -460,7 +551,9 @@ main(int argc, char **argv)
 		{ "join_and_leave", join_and_leave }, { "standing_network", standing_network }, { "wrong_passphrase", wrong_passphrase },
 		{ "lost", lost }, { "radio_goes", radio_goes }, { "off_while_joined", off_while_joined }, { "power_refused", power_refused },
 		{ "another_standing_network", another_standing_network }, { "goes_during_a_call", goes_during_a_call }, { "address", address },
-		{ "enterprise_pmk", enterprise_pmk },
+		{ "enterprise_pmk", enterprise_pmk }, { "standing_reattach", standing_reattach },
+		{ "standing_lost_scan_rejoin", standing_lost_scan_rejoin }, { "failed_first_standing", failed_first_standing },
+		{ "leave_keeps_standing", leave_keeps_standing }, { "enterprise_clears_standing", enterprise_clears_standing },
 	};
 
 	if (argc < 2) {

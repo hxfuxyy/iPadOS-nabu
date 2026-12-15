@@ -52,7 +52,7 @@ static uint8_t asked_pmk_what[32];
 static struct hakios_sta_scan asked_scan_what;
 static struct hakios_sta_join asked_join_what;
 static struct hakios_sta_join standing;
-static struct hakios_sta_join fallback;
+static bool save_join, restore_join;
 static uint64_t rejoin_at;
 static unsigned rejoin_tries;
 static bool rejoining;
@@ -89,6 +89,22 @@ rejoin_later(void)
 	rejoin_at = deadline;
 }
 
+static bool
+heard_standing(void)
+{
+	bool any_bssid = (standing.bssid[0] | standing.bssid[1] | standing.bssid[2] |
+	    standing.bssid[3] | standing.bssid[4] | standing.bssid[5]) == 0;
+
+	for (unsigned i = 0; i < heard_count; i++) {
+		if (heard[i].ssid_length == standing.ssid_length &&
+		    memcmp(heard[i].ssid, standing.ssid, standing.ssid_length) == 0 &&
+		    (any_bssid || memcmp(heard[i].bssid, standing.bssid, sizeof(standing.bssid)) == 0)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void
 sta_runs(__unused void *parameter, __unused wait_result_t result)
 {
@@ -99,7 +115,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 	for (;;) {
 		const struct hakios_sta_ops *ops;
 		bool power = false, power_on = false, leave = false, do_join = false, do_rejoin = false, do_scan = false;
-		bool do_pmk = false;
+		bool do_pmk = false, save = false, restore = false;
 		int error = 0;
 
 		lck_mtx_lock(&sta_lock);
@@ -107,6 +123,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			if (rejoin_at != 0 && sta_ops != NULL && mach_absolute_time() >= rejoin_at) {
 				rejoin_at = 0;
 				if (standing.ssid_length != 0 && sta_on) {
+					save_join = restore_join = false;
 					asked_join_what = standing;
 					asked_join = rejoining = true;
 				}
@@ -136,6 +153,8 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			do_join = true;
 			do_rejoin = rejoining;
 			rejoining = false;
+			save = save_join;
+			restore = restore_join;
 			join = asked_join_what;
 			bzero(&asked_join_what, sizeof(asked_join_what));
 			asked_join = false;
@@ -164,9 +183,10 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			if (!asked_power && error != 0) {
 				sta_on = !power_on;
 			}
-			if (!asked_power && error == 0 && power_on && standing.ssid_length != 0 && !asked_join) {
+			if (!asked_power && error == 0 && power_on && standing.ssid_length != 0 && !asked_join && !asked_leave) {
+				save_join = restore_join = false;
 				asked_join_what = standing;
-				asked_join = true;
+				asked_join = rejoining = true;
 			}
 			lck_mtx_unlock(&sta_lock);
 			hakios_apple80211_event(HAKIOS_STA_POWER, error == 0 ? power_on : !power_on);
@@ -186,23 +206,27 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			hakios_wifi_tell("sta: join start (sec=%d, ssid_len=%u)\n", (int)join.security, join.ssid_length);
 			error = ops->join(&join);
 			hakios_wifi_tell("sta: join finished (error=%d)\n", error);
-			bzero(&join, sizeof(join));
 			hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, error);
 			if (error == 0) {
 				hakios_apple80211_event(HAKIOS_STA_LINK, 1);
 			}
 
 			lck_mtx_lock(&sta_lock);
-			if (error != 0 && fallback.ssid_length != 0 && !asked_join && !asked_leave && !asked_power) {
-				standing = asked_join_what = fallback;
-				asked_join = true;
-			}
-			bzero(&fallback, sizeof(fallback));
 			if (error == 0) {
+				if (save) {
+					standing = join;
+				} else if (restore) {
+					bzero(&standing, sizeof(standing));
+				}
 				rejoin_tries = 0;
+			} else if (restore && standing.ssid_length != 0 && sta_on && !asked_join && !asked_leave && !asked_power) {
+				save_join = restore_join = false;
+				asked_join_what = standing;
+				asked_join = true;
 			} else if (do_rejoin) {
 				rejoin_later();
 			}
+			bzero(&join, sizeof(join));
 			lck_mtx_unlock(&sta_lock);
 			if (do_rejoin && error == 0) {
 				hakios_wifi_tell("wifi: THE NETWORK OF THE FILE IS JOINED AGAIN after it was lost\n");
@@ -217,6 +241,18 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			lck_mtx_unlock(&sta_lock);
 			ops->heard(heard_one, NULL);
 			hakios_apple80211_event(HAKIOS_STA_SCAN_DONE, error);
+			if (error == 0) {
+				lck_mtx_lock(&sta_lock);
+				if (rejoin_at != 0 && standing.ssid_length != 0 && sta_on &&
+				    !asked_join && !asked_leave && !asked_power && heard_standing()) {
+					rejoin_at = 0;
+					rejoin_tries = 0;
+					save_join = restore_join = false;
+					asked_join_what = standing;
+					asked_join = rejoining = true;
+				}
+				lck_mtx_unlock(&sta_lock);
+			}
 		}
 
 		lck_mtx_lock(&sta_lock);
@@ -237,8 +273,11 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 		lck_mtx_lock(&sta_lock);
 		__atomic_store_n(&sta_ops, NULL, __ATOMIC_RELEASE);
 		asked_power = asked_scan = asked_join = asked_leave = asked_pmk = false;
+		bzero(&asked_join_what, sizeof(asked_join_what));
 		bzero(asked_pmk_what, sizeof(asked_pmk_what));
 		rejoin_at = 0;
+		rejoin_tries = 0;
+		rejoining = false;
 		while (sta_calls || sta_reads != 0) {
 			lck_mtx_sleep(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_calls, THREAD_UNINT);
 		}
@@ -269,6 +308,11 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	lck_mtx_lock(&sta_lock);
 	sta_on = true;
 	__atomic_store_n(&sta_ops, ops, __ATOMIC_RELEASE);
+	if (standing.ssid_length != 0 && !asked_join && !asked_leave && !asked_power) {
+		save_join = restore_join = false;
+		asked_join_what = standing;
+		asked_join = rejoining = true;
+	}
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
 	hakios_apple80211_event(HAKIOS_STA_POWER, 1);
@@ -334,8 +378,11 @@ hakios_sta_ask_power(bool on)
 	asked_power_on = on;
 	if (!on) {
 		asked_scan = asked_join = asked_leave = asked_pmk = false;
+		bzero(&asked_join_what, sizeof(asked_join_what));
 		bzero(asked_pmk_what, sizeof(asked_pmk_what));
 		rejoin_at = 0;
+		rejoin_tries = 0;
+		rejoining = false;
 	}
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
@@ -357,32 +404,19 @@ hakios_sta_ask_scan(const struct hakios_sta_scan *what)
 	return 0;
 }
 
-int
-hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
-{
-	int error = hakios_sta_ask_join(what);
-
-	lck_mtx_lock(&sta_lock);
-	if (error == 0) {
-		standing = *what;
-	}
-	lck_mtx_unlock(&sta_lock);
-	return error;
-}
-
-int
-hakios_sta_ask_join(const struct hakios_sta_join *what)
+static int
+queue_join(const struct hakios_sta_join *what, bool save)
 {
 	lck_mtx_lock(&sta_lock);
 	if (sta_ops == NULL || !sta_on) {
 		lck_mtx_unlock(&sta_lock);
 		return sta_ops == NULL ? ENXIO : ENETDOWN;
 	}
-	if (standing.ssid_length != 0) {
-		fallback = standing;
-	}
-	bzero(&standing, sizeof(standing));
 	rejoin_at = 0;
+	rejoin_tries = 0;
+	rejoining = false;
+	save_join = save;
+	restore_join = true;
 	asked_join_what = *what;
 	asked_join = true;
 	asked_leave = asked_pmk = false;
@@ -391,6 +425,18 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 	hakios_wifi_tell("sta: join queued (sec=%d, ssid_len=%u)\n", (int)what->security, what->ssid_length);
 	thread_wakeup((event_t)&sta_ops);
 	return 0;
+}
+
+int
+hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
+{
+	return queue_join(what, true);
+}
+
+int
+hakios_sta_ask_join(const struct hakios_sta_join *what)
+{
+	return queue_join(what, false);
 }
 
 int
@@ -404,9 +450,10 @@ hakios_sta_ask_leave(void)
 	asked_leave = true;
 	asked_join = asked_pmk = false;
 	rejoin_at = 0;
+	rejoin_tries = 0;
+	rejoining = false;
 	bzero(&asked_join_what, sizeof(asked_join_what));
 	bzero(asked_pmk_what, sizeof(asked_pmk_what));
-	bzero(&fallback, sizeof(fallback));
 	lck_mtx_unlock(&sta_lock);
 	hakios_wifi_tell("sta: leave queued\n");
 	thread_wakeup((event_t)&sta_ops);
