@@ -1,16 +1,27 @@
 #import <Foundation/Foundation.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach/mach.h>
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <ptrauth.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 
 #include "../../include/board/ap.h"
 #include "hotspot_dhcp.h"
+#include "hotspot_settings_logic.h"
 
 #define HOTSPOT_CONF_PATH "/private/var/mobile/Library/Preferences/com.hakios.hotspot.conf"
 #define HOTSPOT_NOTIFY_NAME "com.hakios.hotspot.changed"
@@ -108,6 +119,27 @@ wifi_settings_init(void)
 	}
 }
 
+static void
+hotspot_log(const char *fmt, ...)
+{
+	char buf[256];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	if (n <= 0) {
+		return;
+	}
+	size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+	int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (fd >= 0) {
+		(void)write(fd, buf, len);
+		close(fd);
+	} else {
+		(void)fwrite(buf, 1, len, stderr);
+	}
+}
+
 static bool
 hotspot_sysctl_available(struct hakios_ap_status *st)
 {
@@ -135,6 +167,8 @@ hotspot_ui_save_conf(const struct hotspot_conf *cfg)
 {
 	FILE *f = fopen(HOTSPOT_CONF_PATH, "w");
 	if (f == NULL) {
+		hotspot_log("hakios-wifi-settings: failed to write %s (errno=%d)\n",
+		    HOTSPOT_CONF_PATH, errno);
 		return;
 	}
 	fprintf(f, "enabled=%u\nssid=%s\npassword=%s\nchannel=%u\n",
@@ -142,10 +176,17 @@ hotspot_ui_save_conf(const struct hotspot_conf *cfg)
 	fclose(f);
 	chmod(HOTSPOT_CONF_PATH, 0666);
 	notify_post(HOTSPOT_NOTIFY_NAME);
+	hotspot_log("hakios-wifi-settings: saved enabled=%u ssid=\"%s\" ch=%u\n",
+	    cfg->enabled ? 1u : 0u, cfg->ssid, cfg->channel);
 }
 
 static Class hotspot_ctrl_class;
 static id (*orig_root_specifiers)(id, SEL);
+static id (*super_modem_init)(id, SEL);
+static void (*super_modem_view_did_load)(id, SEL);
+static void (*super_modem_view_did_appear)(id, SEL, BOOL);
+static void (*super_modem_view_did_disappear)(id, SEL, BOOL);
+static void (*super_modem_will_move)(id, SEL, id);
 
 static id
 hotspot_get_enabled(id self, SEL _cmd, id spec)
@@ -169,6 +210,14 @@ hotspot_set_enabled(id self, SEL _cmd, id value, id spec)
 	hotspot_ui_save_conf(&cfg);
 	if ([self respondsToSelector:sel_registerName("reloadSpecifiers")]) {
 		((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("reloadSpecifiers"));
+		id retained = [self retain];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+		    dispatch_get_main_queue(), ^{
+			if ([retained respondsToSelector:sel_registerName("reloadSpecifiers")]) {
+				((void (*)(id, SEL))objc_msgSend)(retained, sel_registerName("reloadSpecifiers"));
+			}
+			[retained release];
+		});
 	}
 }
 
@@ -249,20 +298,34 @@ static id
 hotspot_ctrl_specifiers(id self, SEL _cmd)
 {
 	(void)_cmd;
+	Ivar ivar = class_getInstanceVariable([self class], "_specifiers");
+	if (ivar != NULL) {
+		id existing = object_getIvar(self, ivar);
+		if (existing != nil) {
+			return existing;
+		}
+	}
 	Class spec_cls = objc_getClass("PSSpecifier");
 	if (spec_cls == Nil) {
 		return [NSMutableArray array];
 	}
 	NSMutableArray *list = [NSMutableArray array];
+	struct hotspot_conf cfg;
+	hotspot_ui_load_conf(&cfg);
 	struct hakios_ap_status st;
 	bool active = hotspot_sysctl_available(&st) && st.active;
 
 	id group = ((id (*)(id, SEL, id))objc_msgSend)(spec_cls, sel_registerName("groupSpecifierWithName:"),
 	    @"Personal Hotspot");
 	if (group) {
-		NSString *footer = active
-		    ? [NSString stringWithFormat:@"Broadcasting on channel %u (172.20.10.1). WPA2-PSK.", st.channel]
-		    : @"Allow other devices to join this iPad's Wi-Fi hotspot using WPA2-PSK.";
+		NSString *footer;
+		if (active) {
+			footer = [NSString stringWithFormat:@"Broadcasting on channel %u (172.20.10.1). WPA2-PSK.", st.channel];
+		} else if (cfg.enabled) {
+			footer = @"Starting Personal Hotspot (WPA2-PSK)...";
+		} else {
+			footer = @"Allow other devices to join this iPad's Wi-Fi hotspot using WPA2-PSK.";
+		}
 		((void (*)(id, SEL, id, id))objc_msgSend)(group, sel_registerName("setProperty:forKey:"),
 		    footer, @"footerText");
 		[list addObject:group];
@@ -300,11 +363,321 @@ hotspot_ctrl_specifiers(id self, SEL _cmd)
 		[list addObject:clients];
 	}
 
-	Ivar ivar = class_getInstanceVariable([self class], "_specifiers");
 	if (ivar != NULL) {
 		object_setIvar(self, ivar, [list retain]);
 	}
 	return list;
+}
+
+static id
+modem_hook_init(id self, SEL _cmd)
+{
+	return super_modem_init ? super_modem_init(self, _cmd) : self;
+}
+
+static void
+modem_hook_view_did_load(id self, SEL _cmd)
+{
+	if (super_modem_view_did_load) {
+		super_modem_view_did_load(self, _cmd);
+	}
+	if ([self respondsToSelector:sel_registerName("setTitle:")]) {
+		((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setTitle:"), @"Personal Hotspot");
+	}
+}
+
+static void
+modem_hook_view_did_appear(id self, SEL _cmd, BOOL animated)
+{
+	if (super_modem_view_did_appear) {
+		super_modem_view_did_appear(self, _cmd, animated);
+	}
+	if ([self respondsToSelector:sel_registerName("reloadSpecifiers")]) {
+		((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("reloadSpecifiers"));
+	}
+}
+
+static void
+modem_hook_view_did_disappear(id self, SEL _cmd, BOOL animated)
+{
+	if (super_modem_view_did_disappear) {
+		super_modem_view_did_disappear(self, _cmd, animated);
+	}
+}
+
+static void
+modem_hook_will_move(id self, SEL _cmd, id parent)
+{
+	if (super_modem_will_move) {
+		super_modem_will_move(self, _cmd, parent);
+	}
+}
+
+static void
+modem_noop_void(id self, SEL _cmd)
+{
+	(void)self;
+	(void)_cmd;
+}
+
+static void
+modem_noop_arg(id self, SEL _cmd, id arg)
+{
+	(void)self;
+	(void)_cmd;
+	(void)arg;
+}
+
+static void
+install_hotspot_methods(Class cls)
+{
+	class_replaceMethod(cls, sel_registerName("specifiers"), (IMP)hotspot_ctrl_specifiers, "@@:");
+	class_replaceMethod(cls, sel_registerName("hotspotEnabled:"), (IMP)hotspot_get_enabled, "@@:@");
+	class_replaceMethod(cls, sel_registerName("setHotspotEnabled:specifier:"), (IMP)hotspot_set_enabled, "v@:@@");
+	class_replaceMethod(cls, sel_registerName("hotspotSSID:"), (IMP)hotspot_get_ssid, "@@:@");
+	class_replaceMethod(cls, sel_registerName("setHotspotSSID:specifier:"), (IMP)hotspot_set_ssid, "v@:@@");
+	class_replaceMethod(cls, sel_registerName("hotspotPass:"), (IMP)hotspot_get_pass, "@@:@");
+	class_replaceMethod(cls, sel_registerName("setHotspotPass:specifier:"), (IMP)hotspot_set_pass, "v@:@@");
+	class_replaceMethod(cls, sel_registerName("hotspotClients:"), (IMP)hotspot_get_clients, "@@:@");
+}
+
+static void
+hook_wireless_modem_controller(Class list_cls)
+{
+	dlopen("/System/Library/PreferenceBundles/WirelessModemSettings.bundle/WirelessModemSettings",
+	    RTLD_LAZY | RTLD_LOCAL);
+	Class modem_cls = objc_getClass("WirelessModemController");
+	if (modem_cls == Nil) {
+		hotspot_log("hakios-wifi-settings: WirelessModemController unavailable\n");
+		return;
+	}
+	Class super_cls = class_getSuperclass(modem_cls);
+	if (super_cls == Nil) {
+		super_cls = list_cls;
+	}
+	Method m_init = class_getInstanceMethod(super_cls, sel_registerName("init"));
+	Method m_vdl = class_getInstanceMethod(super_cls, sel_registerName("viewDidLoad"));
+	Method m_vda = class_getInstanceMethod(super_cls, sel_registerName("viewDidAppear:"));
+	Method m_vdd = class_getInstanceMethod(super_cls, sel_registerName("viewDidDisappear:"));
+	Method m_wm = class_getInstanceMethod(super_cls, sel_registerName("willMoveToParentViewController:"));
+	if (m_init) {
+		super_modem_init = (id (*)(id, SEL))method_getImplementation(m_init);
+		class_replaceMethod(modem_cls, sel_registerName("init"), (IMP)modem_hook_init, "@@:");
+	}
+	if (m_vdl) {
+		super_modem_view_did_load = (void (*)(id, SEL))method_getImplementation(m_vdl);
+		class_replaceMethod(modem_cls, sel_registerName("viewDidLoad"), (IMP)modem_hook_view_did_load, "v@:");
+	}
+	if (m_vda) {
+		super_modem_view_did_appear = (void (*)(id, SEL, BOOL))method_getImplementation(m_vda);
+		class_replaceMethod(modem_cls, sel_registerName("viewDidAppear:"), (IMP)modem_hook_view_did_appear, "v@:B");
+	}
+	if (m_vdd) {
+		super_modem_view_did_disappear = (void (*)(id, SEL, BOOL))method_getImplementation(m_vdd);
+		class_replaceMethod(modem_cls, sel_registerName("viewDidDisappear:"), (IMP)modem_hook_view_did_disappear, "v@:B");
+	}
+	if (m_wm) {
+		super_modem_will_move = (void (*)(id, SEL, id))method_getImplementation(m_wm);
+		class_replaceMethod(modem_cls, sel_registerName("willMoveToParentViewController:"),
+		    (IMP)modem_hook_will_move, "v@:@");
+	}
+	static const char *const noop_void_sels[] = {
+		"_registerAllNotificationObservers",
+		"_unregisterAllNotificationObservers",
+		"_fetchAndDisplayDataUsage",
+		"updateDataUsageSection",
+		"_updateConnectedDevicesSection",
+		"_updatePersonalHotspotModificationDisableState",
+	};
+	for (size_t i = 0; i < sizeof(noop_void_sels) / sizeof(noop_void_sels[0]); i++) {
+		SEL s = sel_registerName(noop_void_sels[i]);
+		if (class_getInstanceMethod(modem_cls, s) != NULL) {
+			class_replaceMethod(modem_cls, s, (IMP)modem_noop_void, "v@:");
+		}
+	}
+	static const char *const noop_arg_sels[] = {
+		"_misStateChangedHandler:",
+		"_managedConfigurationChangedHandler:",
+		"applicationWillResign:",
+		"applicationDidBecomeActive:",
+		"terminateSearching:",
+	};
+	for (size_t i = 0; i < sizeof(noop_arg_sels) / sizeof(noop_arg_sels[0]); i++) {
+		SEL s = sel_registerName(noop_arg_sels[i]);
+		if (class_getInstanceMethod(modem_cls, s) != NULL) {
+			class_replaceMethod(modem_cls, s, (IMP)modem_noop_arg, "v@:@");
+		}
+	}
+	install_hotspot_methods(modem_cls);
+	hotspot_log("hakios-wifi-settings: hooked WirelessModemController\n");
+}
+
+static id (*orig_mg_current_device)(void);
+static bool (*orig_mg_is_simulator)(id);
+static bool (*orig_mg_cellular_data)(id);
+static bool (*orig_mg_personal_hotspot)(id);
+static __thread struct hotspot_mg_gate mg_gate;
+
+static bool
+caller_in_swift_keypath(void)
+{
+	void *frames[6];
+	int n = backtrace(frames, 6);
+	for (int i = 1; i < n && i < 5; i++) {
+		Dl_info info;
+		if (dladdr(frames[i], &info) && info.dli_fname != NULL &&
+		    strstr(info.dli_fname, "libswiftCore") != NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static id
+hook_mg_current_device(void)
+{
+	hotspot_mg_on_current_device(&mg_gate);
+	return orig_mg_current_device ? orig_mg_current_device() : nil;
+}
+
+static bool
+hook_mg_is_simulator(id dev)
+{
+	hotspot_mg_on_is_simulator(&mg_gate);
+	return orig_mg_is_simulator ? orig_mg_is_simulator(dev) : false;
+}
+
+static bool
+hook_mg_personal_hotspot(id dev)
+{
+	struct hakios_ap_status st;
+	if (hotspot_sysctl_available(&st)) {
+		return true;
+	}
+	return orig_mg_personal_hotspot ? orig_mg_personal_hotspot(dev) : false;
+}
+
+static bool
+hook_mg_cellular_data(id dev)
+{
+	struct hakios_ap_status st;
+	bool avail = hotspot_sysctl_available(&st);
+	if (hotspot_mg_allow_cellular_for_hotspot(&mg_gate, caller_in_swift_keypath(), avail)) {
+		return true;
+	}
+	return orig_mg_cellular_data ? orig_mg_cellular_data(dev) : false;
+}
+
+struct got_hook {
+	const char *name;
+	void **orig;
+	void *replacement;
+	uintptr_t addr;
+	unsigned patched;
+};
+
+static bool
+got_writable(uintptr_t at)
+{
+	vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
+	return vm_protect(mach_task_self(), page, vm_page_size, FALSE,
+	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS;
+}
+
+static void
+got_readonly(uintptr_t at)
+{
+	vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
+	(void)vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+}
+
+static void
+patch_preferences_gestalt_got(void)
+{
+	struct got_hook hooks[] = {
+		{ "MobileGestalt_get_current_device", (void **)&orig_mg_current_device,
+		  (void *)hook_mg_current_device, 0, 0 },
+		{ "MobileGestalt_get_isSimulator", (void **)&orig_mg_is_simulator,
+		  (void *)hook_mg_is_simulator, 0, 0 },
+		{ "MobileGestalt_get_cellularDataCapability", (void **)&orig_mg_cellular_data,
+		  (void *)hook_mg_cellular_data, 0, 0 },
+		{ "MobileGestalt_get_personalHotspotCapability", (void **)&orig_mg_personal_hotspot,
+		  (void *)hook_mg_personal_hotspot, 0, 0 },
+	};
+	size_t nhooks = sizeof(hooks) / sizeof(hooks[0]);
+	unsigned resolved = 0;
+	for (size_t i = 0; i < nhooks; i++) {
+		void *sym = dlsym(RTLD_DEFAULT, hooks[i].name);
+		if (sym != NULL) {
+			*hooks[i].orig = sym;
+			hooks[i].addr = (uintptr_t)ptrauth_strip(sym, ptrauth_key_function_pointer);
+			resolved++;
+		}
+	}
+	if (resolved == 0) {
+		return;
+	}
+
+	const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
+	if (mh == NULL || mh->magic != MH_MAGIC_64) {
+		return;
+	}
+	intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+	const struct load_command *lc = (const struct load_command *)(mh + 1);
+	unsigned total = 0;
+	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize)) {
+		if (lc->cmd != LC_SEGMENT_64) {
+			continue;
+		}
+		const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+		bool is_const = strcmp(seg->segname, "__DATA_CONST") == 0 || strcmp(seg->segname, "__AUTH_CONST") == 0;
+		if (!is_const && strcmp(seg->segname, "__DATA") != 0 && strcmp(seg->segname, "__AUTH") != 0) {
+			continue;
+		}
+		const struct section_64 *s = (const struct section_64 *)(seg + 1);
+		for (uint32_t j = 0; j < seg->nsects; j++, s++) {
+			uint32_t type = s->flags & SECTION_TYPE;
+			if (type != S_NON_LAZY_SYMBOL_POINTERS && type != S_LAZY_SYMBOL_POINTERS &&
+			    strcmp(s->sectname, "__auth_got") != 0 && strcmp(s->sectname, "__got") != 0 &&
+			    strcmp(s->sectname, "__auth_ptr") != 0) {
+				continue;
+			}
+			uintptr_t *slot = (uintptr_t *)(s->addr + (uintptr_t)slide);
+			size_t count = s->size / sizeof(uintptr_t);
+			for (size_t k = 0; k < count; k++) {
+				uintptr_t raw = slot[k];
+				uintptr_t plain = (uintptr_t)ptrauth_strip((void *)raw, ptrauth_key_asia);
+				for (size_t h = 0; h < nhooks; h++) {
+					if (hooks[h].addr == 0 || plain != hooks[h].addr) {
+						continue;
+					}
+					uintptr_t repl = (uintptr_t)ptrauth_strip(hooks[h].replacement,
+					    ptrauth_key_function_pointer);
+					if (raw != plain) {
+						uintptr_t exp = (uintptr_t)ptrauth_sign_unauthenticated(
+						    (void *)plain, ptrauth_key_asia, &slot[k]);
+						if (exp != raw) {
+							break;
+						}
+						repl = (uintptr_t)ptrauth_sign_unauthenticated(
+						    (void *)repl, ptrauth_key_asia, &slot[k]);
+					}
+					if (is_const && !got_writable((uintptr_t)&slot[k])) {
+						break;
+					}
+					slot[k] = repl;
+					if (is_const) {
+						got_readonly((uintptr_t)&slot[k]);
+					}
+					hooks[h].patched++;
+					total++;
+					break;
+				}
+			}
+		}
+	}
+	hotspot_log("hakios-wifi-settings: patched %u Preferences MobileGestalt GOT slots (ph=%u cell=%u sim=%u dev=%u)\n",
+	    total, hooks[3].patched, hooks[2].patched, hooks[1].patched, hooks[0].patched);
 }
 
 static id
@@ -368,24 +741,27 @@ __attribute__((constructor))
 static void
 hotspot_settings_init(void)
 {
+	if (strcmp(getprogname(), "Preferences") != 0) {
+		return;
+	}
 	dlopen("/System/Library/PrivateFrameworks/Preferences.framework/Preferences", RTLD_LAZY | RTLD_LOCAL);
 	Class list_cls = objc_getClass("PSListController");
+	if (list_cls == Nil) {
+		hotspot_log("hakios-wifi-settings: PSListController unavailable\n");
+		return;
+	}
+	patch_preferences_gestalt_got();
+	hook_wireless_modem_controller(list_cls);
+
 	Class root_cls = objc_getClass("PSUIPrefsListController");
-	if (list_cls == Nil || root_cls == Nil) {
+	if (root_cls == Nil) {
 		return;
 	}
 	hotspot_ctrl_class = objc_allocateClassPair(list_cls, "HakiosHotspotController", 0);
 	if (hotspot_ctrl_class == Nil) {
 		return;
 	}
-	class_addMethod(hotspot_ctrl_class, sel_registerName("specifiers"), (IMP)hotspot_ctrl_specifiers, "@@:");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("hotspotEnabled:"), (IMP)hotspot_get_enabled, "@@:@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("setHotspotEnabled:specifier:"), (IMP)hotspot_set_enabled, "v@:@@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("hotspotSSID:"), (IMP)hotspot_get_ssid, "@@:@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("setHotspotSSID:specifier:"), (IMP)hotspot_set_ssid, "v@:@@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("hotspotPass:"), (IMP)hotspot_get_pass, "@@:@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("setHotspotPass:specifier:"), (IMP)hotspot_set_pass, "v@:@@");
-	class_addMethod(hotspot_ctrl_class, sel_registerName("hotspotClients:"), (IMP)hotspot_get_clients, "@@:@");
+	install_hotspot_methods(hotspot_ctrl_class);
 	objc_registerClassPair(hotspot_ctrl_class);
 
 	class_addMethod(root_cls, sel_registerName("hakios_hotspotStatus:"), (IMP)root_hotspot_status, "@@:@");

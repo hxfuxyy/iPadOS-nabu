@@ -4,6 +4,7 @@
 
 #include "../drivers/board/hotspot_nat.h"
 #include "../darwin/userland/hotspot_dhcp.h"
+#include "../darwin/userland/hotspot_settings_logic.h"
 
 static void
 build_udp_frame(uint8_t *frame, const uint8_t dst_mac[6], const uint8_t src_mac[6],
@@ -139,11 +140,41 @@ test_dhcp_flow_and_conf(void)
 	    strcmp(cfg.password, "secret1234") == 0 && cfg.channel == 6u);
 }
 
+static void
+test_settings_mg_gate_and_conf_stamp(void)
+{
+	struct hotspot_mg_gate g;
+	memset(&g, 0, sizeof(g));
+
+	hotspot_mg_on_current_device(&g);
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, false, true));
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, true, false));
+	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
+
+	hotspot_mg_on_current_device(&g);
+	hotspot_mg_on_is_simulator(&g);
+	hotspot_mg_on_current_device(&g);
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
+
+	hotspot_mg_on_current_device(&g);
+	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, false, true));
+
+	struct hotspot_conf_stamp st;
+	memset(&st, 0, sizeof(st));
+	assert(hotspot_conf_stamp_changed(&st, 100, 1000, 40, false));
+	assert(!hotspot_conf_stamp_changed(&st, 100, 1000, 40, false));
+	assert(hotspot_conf_stamp_changed(&st, 100, 2000, 40, false));
+	assert(hotspot_conf_stamp_changed(&st, 100, 2000, 41, false));
+	assert(hotspot_conf_stamp_changed(&st, 100, 2000, 41, true));
+}
+
 int
 main(void)
 {
 	test_nat_udp_and_icmp();
 	test_dhcp_flow_and_conf();
+	test_settings_mg_gate_and_conf_stamp();
 	printf("hotspot_nat_dhcp_test: ok\n");
 	return 0;
 }

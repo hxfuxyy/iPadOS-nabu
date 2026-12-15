@@ -23,6 +23,7 @@
 #include "../../include/board/ap.h"
 #include "hakios_net_private.h"
 #include "hotspot_dhcp.h"
+#include "hotspot_settings_logic.h"
 
 #define HOTSPOT_CONF_PATH "/private/var/mobile/Library/Preferences/com.hakios.hotspot.conf"
 #define HOTSPOT_NOTIFY_NAME "com.hakios.hotspot.changed"
@@ -383,6 +384,16 @@ print_status(void)
 	    st.client_count, st.last_error);
 }
 
+static void
+attach_console(void)
+{
+	int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (fd >= 0 && fd != 2) {
+		dup2(fd, 2);
+		close(fd);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -413,6 +424,7 @@ main(int argc, char **argv)
 		return 0;
 	}
 
+	attach_console();
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	signal(SIGPIPE, SIG_IGN);
@@ -442,9 +454,11 @@ main(int argc, char **argv)
 	}
 
 	time_t last_check = 0;
-	time_t last_mtime = 0;
+	struct hotspot_conf_stamp conf_stamp;
+	memset(&conf_stamp, 0, sizeof(conf_stamp));
 
 	fprintf(stderr, "hakios-hotspotd: started\n");
+	fflush(stderr);
 
 	while (keep_running) {
 		time_t now = time(NULL);
@@ -455,8 +469,10 @@ main(int argc, char **argv)
 		if (changed || now - last_check >= 2) {
 			last_check = now;
 			struct stat sb;
-			if (stat(HOTSPOT_CONF_PATH, &sb) == 0 && (sb.st_mtime != last_mtime || changed)) {
-				last_mtime = sb.st_mtime;
+			if (stat(HOTSPOT_CONF_PATH, &sb) == 0 &&
+			    hotspot_conf_stamp_changed(&conf_stamp,
+			    (int64_t)sb.st_mtimespec.tv_sec, (int64_t)sb.st_mtimespec.tv_nsec,
+			    (int64_t)sb.st_size, changed != 0)) {
 				load_conf(&conf);
 			}
 			bool need_restart = conf.enabled && (!running ||
@@ -485,11 +501,12 @@ main(int argc, char **argv)
 				(void)set_ap_config(NULL, false);
 				running = false;
 				fprintf(stderr, "hakios-hotspotd: hotspot stopped\n");
+				fflush(stderr);
 			} else if (need_restart) {
 				int err = set_ap_config(&conf, true);
 				if (err == 0) {
 					uint8_t ap_mac[6];
-					configure_ap_if(ap_mac);
+					bool if_ok = configure_ap_if(ap_mac);
 					hotspot_dhcp_init(&dhcp, ap_mac, HOTSPOT_AP_IP, HOTSPOT_AP_MASK);
 					if (bpf_fd >= 0) {
 						close(bpf_fd);
@@ -506,10 +523,12 @@ main(int argc, char **argv)
 					active_conf = conf;
 					running = true;
 					memset(&active_nat, 0, sizeof(active_nat));
-					fprintf(stderr, "hakios-hotspotd: hotspot active SSID=\"%s\" (en2=172.20.10.1/28)\n",
-					    conf.ssid);
+					fprintf(stderr, "hakios-hotspotd: hotspot active SSID=\"%s\" (en2=172.20.10.1/28 if=%d bpf=%d dns=%d)\n",
+					    conf.ssid, if_ok ? 1 : 0, bpf_fd >= 0 ? 1 : 0, dns_fd >= 0 ? 1 : 0);
+					fflush(stderr);
 				} else {
 					fprintf(stderr, "hakios-hotspotd: SoftAP start failed (%d)\n", err);
+					fflush(stderr);
 				}
 			}
 
@@ -523,6 +542,7 @@ main(int argc, char **argv)
 							probe_gateway_arp(want_nat.gateway_ip);
 							fprintf(stderr, "hakios-hotspotd: NAT enabled via en%u\n",
 							    want_nat.upstream_unit);
+							fflush(stderr);
 						}
 					}
 				} else if (active_nat.enable) {
