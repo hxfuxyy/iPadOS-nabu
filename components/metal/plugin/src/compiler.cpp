@@ -744,8 +744,9 @@ bool usesSubgroup(nir_shader* nir) {
 
 bool usesGlassPrecision(const Translation& t) {
     if (t.nir->info.stage != MESA_SHADER_FRAGMENT || a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return false;
-    for (const char* name : {"glass_background_all_lph", "glass_background_sdf_all_lph",
-                             "glass_background_sdf_cr_lph", "glass_foreground_sdf_lph"}) {
+    for (const char* name : {"glass_background_all_lph", "glass_background_cr_lph",
+                             "glass_background_sdf_all_lph", "glass_background_sdf_cr_lph",
+                             "glass_foreground_sdf_lph"}) {
         if (strcmp(t.name(), name) == 0) return true;
     }
     return false;

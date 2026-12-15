@@ -7285,3 +7285,114 @@ TEST(runtime_profile_a640_splits_moderate_draw_pass_with_aux_access) {
     CHECK_EQ(coordsWrong(*screen), 0u);
     a640SplitAux.store(false);
 }
+
+TEST(runtime_profile_a640_trials_padded_high_bin_pass_without_fetch) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 2560, 3328, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 2560, 3328, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const Program writeBoth{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "writeBoth"};
+    Draw draw = wholeDraw(3, 2560, 3328);
+    draw.scissor.width = 2499;
+    draw.scissor.height = 3328;
+
+    a640FetchAuto.store(true);
+    uint64_t key = 0;
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 10; i++) CHECK(cb->draw(writeBoth, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        if (run == 0) key = times.front().tuneKey;
+        CHECK_EQ(times.front().tuneKey, key);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_trials_three_attachment_bgra_first_aux_pass) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux0 = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux1 = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux0.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    pass.more[1].texture = aux1.get();
+    pass.more[1].store = StoreAction::kDontCare;
+    const Program writeBoth{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "writeBoth"};
+    Program fetch2{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch2"};
+    fetch2.fs.k.textures[0].fbTarget = 3;
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 30; i++) CHECK(cb->draw(i == 0 ? fetch2 : writeBoth, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_trials_50_bin_moderate_draw_fetch_pass) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 17; i++) CHECK(cb->draw(i == 0 ? fetch0 : fetch1, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}

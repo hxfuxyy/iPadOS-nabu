@@ -2864,12 +2864,18 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             ordinal = ordinals_[kind]++;
             const auto [width, height] = render::windowOf(pass);
             const bool measureFetch = a6xx::a640FetchAuto.load() && !gmemOff_ && options.gmemBinningStage == 0;
+            bool hasExtraColor = false;
+            for (uint32_t i = 0; i < kMaxColorOutputs - 1; i++) {
+                if (pass.more[i].texture != nullptr) hasExtraColor = true;
+            }
             if ((a6xx::a640FetchSysmem.load() || measureFetch) &&
                 uint64_t(width) * height >= 1920u * 1080u &&
                 pass.color0 != nullptr && (pass.color0->info().bytesPerPixel == 4 || pass.color0->info().bytesPerPixel == 8) &&
-                pass.more[0].texture != nullptr) {
-                const auto format = pass.more[0].texture->format();
-                canSwitchFetchToSysmem = format == PixelFormat::kRGBA16Float || format == PixelFormat::kR32Float;
+                hasExtraColor) {
+                const bool wideAux = pass.more[0].texture != nullptr &&
+                                     (pass.more[0].texture->format() == PixelFormat::kRGBA16Float ||
+                                      pass.more[0].texture->format() == PixelFormat::kR32Float);
+                canSwitchFetchToSysmem = wideAux || (measureFetch && plan.tiles() >= 32);
             }
             const int mode = (canSwitchFetchToSysmem || (gmemOff_ & kGmemAlwaysDual)) ? -1 :
                 queue_.recordingMode(kind, ordinal, gmemMinDraws_);
@@ -3500,14 +3506,20 @@ void CommandBuffer::closePass() {
         timing->touched = uint8_t(open_->written | open_->read);
         timing->fetch = uint8_t(open_->read);
     }
+    const uint64_t areaPixels = uint64_t(plan.area[2] + 1 - plan.area[0]) * (plan.area[3] + 1 - plan.area[1]);
+    const bool fullArea = areaPixels * 4 >= uint64_t(W) * H * 3 && areaPixels >= 1920u * 1080u;
     if (open_->dual) {
         const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && (open_->read & ~1u) != 0 &&
-            plan.area[0] == 0 && plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 &&
+            fullArea &&
             plan.tiles() >= 32 && (plan.tiles() >= 60 || uint64_t(open_->draws) * plan.tiles() >= 1500);
-        const bool discardTrial = !enoughDraws && discards && open_->read != 0 && plan.tiles() >= 32;
+        const bool discardTrial = !enoughDraws && discards && plan.tiles() >= 32 &&
+            (open_->read != 0 || plan.tiles() >= 48);
+        const bool manyBinsTrial = open_->canSwitchFetchToSysmem && fullArea &&
+            ((plan.tiles() >= 60 && (enoughDraws || discards)) ||
+             (enoughDraws && (open_->read & ~1u) != 0 && plan.tiles() >= 48));
         bool sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
         bool measuredFetch = false;
-        if ((fetchCandidate || discardTrial) && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
+        if ((fetchCandidate || discardTrial || manyBinsTrial) && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
             uint64_t key = open_->kind ^ 0x4136343046455443ull;
             const auto mix = [&key](uint32_t value) { key = (key ^ value) * 0x100000001b3ull; };
             mix(open_->ordinal);
@@ -3517,6 +3529,7 @@ void CommandBuffer::closePass() {
             mix(plan.binH);
             mix((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk());
             mix(open_->written);
+            mix(open_->read);
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 const auto attachment = render::attachmentOf(open_->pass, i);
                 if (attachment.texture != nullptr)
@@ -3598,16 +3611,18 @@ void CommandBuffer::closePass() {
                            piece(render::kTableBytes, &secondTable, &why);
         render::GmemPlan prefix;
         const uint32_t touchedAll = open_->written | open_->read | open_->clears;
+        const bool insideW = render::alignUp(plan.area[2] + 1, a6xx::deviceProfile().gmemAlignW) <= W;
         bool drawSplitOk = areas != nullptr && a6xx::a640SplitAux.load() && !gmemOff_ && !split &&
                            open_->options.gmemBinningStage == 0 && open_->options.viewportScissor &&
                            !open_->colorBufferRead && vsc != 0 && open_->options.gmemLoad && !color->compressed() &&
                            (touchedAll & ~1u) != 0 && plan.x0 == 0 && plan.y0 == 0 && plan.area[0] == 0 &&
-                           plan.area[1] == 0 && plan.area[2] == W - 1 && plan.area[3] == H - 1 && inside;
+                           plan.area[1] == 0 && fullArea && insideW && inside;
         for (uint32_t i = 1; drawSplitOk && i < kMaxColorOutputs; i++) {
             const Texture* t = open_->pass.more[i - 1].texture;
             if (t != nullptr && ((touchedAll >> i) & 1)) drawSplitOk = !t->compressed() && t->buffer() != color->buffer();
         }
-        drawSplitOk = drawSplitOk && render::gmemPlan(open_->pass, &prefix, nullptr, 1) && prefix.tiles() < plan.tiles();
+        drawSplitOk = drawSplitOk && render::gmemPlan(open_->pass, &prefix, nullptr, 1) &&
+                      render::gmemTiles(&prefix, plan.area) && prefix.tiles() < plan.tiles();
         const auto worth = [&](uint32_t draws) {
             return draws >= 16 && open_->draws >= 24 &&
                    uint64_t(draws) * (plan.tiles() - prefix.tiles()) * 4 >= uint64_t(open_->draws) * plan.tiles();
