@@ -8,6 +8,10 @@
 #include <map>
 #include <mutex>
 #include <cstring>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
 
 namespace hakios::metal {
 
@@ -768,24 +772,38 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     memcpy(cb->commands_->cpu(), w.data(), 4 * w.size());
     const uint32_t words = uint32_t(w.size());
-    std::unique_lock<std::mutex> g(lock_);
-    if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(cb->stream_.release());
+    std::vector<uint32_t> released = cb->stream_.release();
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(std::move(released));
+    }
+    std::unique_lock<std::mutex> sg(submitLock_);
     cb->status_ = CommandBuffer::kCommitted;
     cb->faultsAtCommit_ = gpu_.faults();
     int e = gpu_.submit(id_, *cb->commands_, 0, words, cb->uses_, &cb->fence_);
     if (e != 0) {
         cb->error_ = std::string("the driver refused the submission: ") + strerror(e);
-        idle_.push_back(std::move(cb->commands_));
-        g.unlock();
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            idle_.push_back(std::move(cb->commands_));
+        }
+        sg.unlock();
         cb->finish(CommandBuffer::kError);
         return;
     }
     cb->status_ = CommandBuffer::kScheduled;
-    inFlight_.push_back(std::move(cb));
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        inFlight_.push_back(std::move(cb));
+    }
     changed_.notify_all();
 }
 
 void CommandQueue::waiter() {
+#ifdef __APPLE__
+    pthread_setname_np("hakios metal waiter");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });

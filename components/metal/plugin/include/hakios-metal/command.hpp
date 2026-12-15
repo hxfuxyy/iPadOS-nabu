@@ -356,6 +356,7 @@ private:
     std::vector<std::shared_ptr<Buffer>> private_[2];
     uint32_t privatePerFiber_[2] = {0, 0};
     uint32_t id_;
+    std::mutex submitLock_;
     std::mutex lock_;
     struct Tune { double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0; };
     std::unordered_map<uint64_t, Tune> tune_;

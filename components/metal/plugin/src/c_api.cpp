@@ -8,6 +8,8 @@
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#include <pthread.h>
+#include <sys/qos.h>
 #endif
 
 #include <cstdio>
@@ -82,6 +84,10 @@ private:
     Deferrer() = default;
     struct Job { std::atomic<int>* pending; std::function<void()> f; };
     void run() {
+#ifdef __APPLE__
+        pthread_setname_np("hakios metal deferrer");
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
         worker_ = true;
         std::unique_lock<std::mutex> g(m_);
         for (;;) {

@@ -1363,12 +1363,14 @@ HM_REFUSES_OUT_LOUD
 	hakios_metal_queue *_queue;
 	NSUInteger _gpuPriority, _backgroundGPUPriority;
 	dispatch_queue_t _completionQueue;
+	dispatch_queue_t _defaultCompletionQueue;
 	dispatch_queue_t _deferred;
 	long _deferring;
 }
 - (instancetype)initWithHakiosDevice:(HakiosMetalDevice *)device descriptor:(id)descriptor;
 - (hakios_metal_queue *)hakiosQueue;
 - (dispatch_queue_t)hakiosCompletionQueue;
+- (dispatch_queue_t)hakiosDeliveryQueue;
 - (BOOL)hakiosDeferring;
 - (void)hakiosDefer:(dispatch_block_t)commit;
 @end
@@ -6166,6 +6168,9 @@ HM_REFUSES_OUT_LOUD
 	}
 	[_device release];
 	[_completionQueue release];
+	if (_defaultCompletionQueue != NULL) {
+		dispatch_release(_defaultCompletionQueue);
+	}
 	if (_deferred != NULL) {
 		dispatch_release(_deferred);
 	}
@@ -6266,6 +6271,23 @@ HM_REFUSES_OUT_LOUD
 	return ivar != NULL ? (dispatch_queue_t)object_getIvar(self, ivar) : _completionQueue;
 }
 
+- (dispatch_queue_t)hakiosDeliveryQueue
+{
+	dispatch_queue_t queue = [self hakiosCompletionQueue];
+
+	if (queue != nil) {
+		return queue;
+	}
+	@synchronized (self) {
+		if (_defaultCompletionQueue == NULL) {
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+			    QOS_CLASS_USER_INTERACTIVE, 0);
+			_defaultCompletionQueue = dispatch_queue_create("hakios.metal.completions", attr);
+		}
+		return _defaultCompletionQueue;
+	}
+}
+
 /* A command buffer that waits for an event is committed to the GPU on _deferred once the value has come; every buffer
  * committed after it, while one is held, goes the same way, so that the queue's order is the order they reach the GPU
  * in (Metal's: a queue's buffers run in commit order). */
@@ -6278,7 +6300,9 @@ HM_REFUSES_OUT_LOUD
 {
 	@synchronized (self) {
 		if (_deferred == NULL) {
-			_deferred = dispatch_queue_create("hakios.metal.deferred-commits", DISPATCH_QUEUE_SERIAL);
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+			    QOS_CLASS_USER_INTERACTIVE, 0);
+			_deferred = dispatch_queue_create("hakios.metal.deferred-commits", attr);
 		}
 	}
 	__atomic_add_fetch(&_deferring, 1, __ATOMIC_ACQ_REL);
@@ -7893,10 +7917,10 @@ hm_completed(hakios_metal_cb *cb, void *context)
 
 /* --- handlers --- */
 
-/* where a handler runs: on the completion queue the daemon named, if it named one, else right here */
+/* where a handler runs: on the completion queue the daemon named, else the queue's serial completion queue */
 - (void)hakiosDeliver:(MTLCommandBufferHandler)handler
 {
-	dispatch_queue_t queue = [_queue hakiosCompletionQueue];
+	dispatch_queue_t queue = [_queue hakiosDeliveryQueue];
 
 	if (queue != nil) {
 		dispatch_async(queue, ^{ handler((id<MTLCommandBuffer>)self); });
@@ -7936,11 +7960,11 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	if (arenas != nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_COMPLETED) hm_arenas_give(arenas);
 	[arenas release];
+	[self hakiosPaySlot];
 	for (id handler in completed) {
 		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
 	}
 	[completed release];
-	[self hakiosPaySlot];
 }
 
 /*
