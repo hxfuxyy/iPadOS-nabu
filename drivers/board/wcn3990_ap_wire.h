@@ -17,7 +17,8 @@ enum {
 	WCN3990_VDEV_SET_PARAM_SIZE = 16u,
 	WCN3990_AP_MAX_CLIENTS = 8u,
 	WCN3990_AP_BEACON_MAX = 320u,
-	WCN3990_AP_TMPL_CMD_MAX = 4u + 12u + 4u + 8u + 4u + WCN3990_AP_BEACON_MAX,
+	WCN3990_AP_BCN_TMPL_FIXED = 24u,
+	WCN3990_AP_TMPL_CMD_MAX = 4u + WCN3990_AP_BCN_TMPL_FIXED + 4u + 8u + 4u + WCN3990_AP_BEACON_MAX,
 	WCN3990_AP_ASSOC_RESP_MAX = 160u,
 	WCN3990_AP_DEAUTH_LENGTH = 26u,
 	WCN3990_AP_EAPOL_M1_LENGTH = 14u + 4u + 95u,
@@ -251,13 +252,13 @@ wcn3990_ap_bcn_tmpl(uint8_t out[WCN3990_AP_TMPL_CMD_MAX], const uint8_t *beacon,
 		return 0u;
 	}
 	unsigned aligned = (beacon_len + 3u) & ~3u;
-	unsigned total = 4u + 12u + 4u + 8u + 4u + aligned;
+	unsigned total = 4u + WCN3990_AP_BCN_TMPL_FIXED + 4u + 8u + 4u + aligned;
 	memset(out, 0, total);
-	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_BCN_TMPL, 12u);
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_BCN_TMPL, WCN3990_AP_BCN_TMPL_FIXED);
 	wcn3990_wmi_put32(p, WCN3990_AP_VDEV);
 	wcn3990_wmi_put32(p + 4, tim_ie_offset);
 	wcn3990_wmi_put32(p + 8, beacon_len);
-	p = wcn3990_put_tlv(p + 12u, WMI_TAG_BCN_PRB_INFO, 8u);
+	p = wcn3990_put_tlv(p + WCN3990_AP_BCN_TMPL_FIXED, WMI_TAG_BCN_PRB_INFO, 8u);
 	wcn3990_wmi_put32(p, 0u);
 	wcn3990_wmi_put32(p + 4, 0u);
 	p = wcn3990_put_tlv(p + 8u, WMI_ARRAY_BYTE, aligned);

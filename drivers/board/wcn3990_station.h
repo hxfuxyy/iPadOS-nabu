@@ -2445,6 +2445,92 @@ wcn3990_station_update_power_save(void)
 	}
 }
 
+static struct hakios_sta_ops wcn3990_station_ops;
+static bool wcn3990_recovering;
+static unsigned wcn3990_recover_attempts;
+
+static void
+wcn3990_station_reset_locked(void)
+{
+	wcn3990_ap_stop_locked();
+	bzero(&wcn3990_auth, sizeof(wcn3990_auth));
+	bzero(&wcn3990_reg, sizeof(wcn3990_reg));
+	bzero(&wcn3990_switch, sizeof(wcn3990_switch));
+	lck_spin_lock(&wcn3990_link_lock);
+	bzero(&wcn3990_link_bss, sizeof(wcn3990_link_bss));
+	bzero(&wcn3990_link_rsn, sizeof(wcn3990_link_rsn));
+	wcn3990_link_security = 0;
+	wcn3990_link_error = 0;
+	lck_spin_unlock(&wcn3990_link_lock);
+	wcn3990_ps_mode = -1;
+	wcn3990_ps_retry_at = 0;
+	wcn3990_sta.count = 0;
+	wcn3990_sta.cache_count = 0;
+	wcn3990_sta.vdev_wait = 0;
+	wcn3990_sta.vdev_status = 0;
+	wcn3990_sta.htt_version = false;
+	wcn3990_sta.last_scan_us = 0;
+}
+
+static void
+wcn3990_pdr_recover_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	bool (*const recover_steps[])(void) = {
+		wcn3990_msa, wcn3990_start_firmware, wcn3990_wait_ready, wcn3990_radio_on,
+		wcn3990_ce_receive, wcn3990_ce_htc, wcn3990_ce_wmi, wcn3990_htt_init,
+		wcn3990_station_setup,
+	};
+	unsigned failed_step = 0;
+	bool ok = false;
+
+	tell("WCN3990: starting WLAN PD recovery (attempt %u)\n", wcn3990_recover_attempts);
+	hakios_sta_attach(NULL);
+
+	lck_mtx_lock(&dsp_lock);
+	if (dsp_started && link_runs && wcn3990_sta.published) {
+		wcn3990_station_reset_locked();
+		if (wcn3990_ce_cleanup()) {
+			wcn3990_wlfw_reset();
+			os_atomic_store(&wcn3990_wlan_pd_restarted, false, release);
+			os_atomic_store(&wcn3990_wlan_pd_lost, false, release);
+			ok = wcn3990_discover(true);
+			if (!ok) {
+				failed_step = 11;
+			}
+			for (unsigned i = 0; ok && i < sizeof(recover_steps) / sizeof(recover_steps[0]); i++) {
+				ok = dsp_started && link_runs &&
+				    !os_atomic_load(&wcn3990_wlan_pd_lost, acquire) && recover_steps[i]();
+				if (!ok) {
+					failed_step = 12 + i;
+				}
+			}
+		} else {
+			failed_step = 10;
+		}
+		if (ok) {
+			wcn3990_sta.scan_blocked = false;
+			os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
+			wcn3990_recover_attempts = 0;
+		} else {
+			wcn3990_sta.scan_blocked = true;
+			os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
+		}
+	}
+	lck_mtx_unlock(&dsp_lock);
+
+	if (ok) {
+		memcpy(wcn3990_station_ops.address, wcn3990_net.address, 6);
+		hakios_sta_attach(&wcn3990_station_ops);
+		tell("WCN3990: WLAN PD recovery complete, en0 station restored\n");
+		const struct hakios_sta_scan all = { 0 };
+		(void)hakios_sta_ask_scan(&all);
+	} else {
+		tell("WCN3990: WLAN PD recovery failed at step %u\n", failed_step);
+	}
+	os_atomic_store(&wcn3990_recovering, false, release);
+	thread_terminate(current_thread());
+}
+
 static unsigned
 wcn3990_station_idle_poll(void)
 {
@@ -2457,6 +2543,7 @@ wcn3990_station_idle_poll(void)
 	unsigned before_tx = wcn3990_dma.data_tx_completed;
 	uint32_t before_ap = wcn3990_ap_rx_count();
 	bool joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
+	bool start_recovery = false;
 	int lost = 0;
 	if (wcn3990_sta.published && !wcn3990_sta.scan_blocked) {
 		if (!wcn3990_transport_live() || !wcn3990_station_poll()) {
@@ -2487,6 +2574,13 @@ wcn3990_station_idle_poll(void)
 				}
 			}
 		}
+	} else if (wcn3990_sta.published && wcn3990_sta.scan_blocked && dsp_started && link_runs &&
+	           os_atomic_load(&wcn3990_wlan_pd_restarted, acquire) &&
+	           !os_atomic_load(&wcn3990_recovering, acquire) &&
+	           wcn3990_recover_attempts < 5) {
+		os_atomic_store(&wcn3990_recovering, true, release);
+		wcn3990_recover_attempts++;
+		start_recovery = true;
 	}
 	if (lost != 0) {
 		lck_spin_lock(&wcn3990_link_lock);
@@ -2497,6 +2591,15 @@ wcn3990_station_idle_poll(void)
 	unsigned activity = received + (wcn3990_dma.data_tx_completed - before_tx) +
 	    (wcn3990_ap_rx_count() - before_ap);
 	lck_mtx_unlock(&dsp_lock);
+	if (start_recovery) {
+		thread_t thread;
+		if (kernel_thread_start(wcn3990_pdr_recover_thread, NULL, &thread) == KERN_SUCCESS) {
+			thread_set_thread_name(thread, "wcn3990-pdr");
+			thread_deallocate(thread);
+		} else {
+			os_atomic_store(&wcn3990_recovering, false, release);
+		}
+	}
 	if (received != 0 && hakios_display_dark()) {
 		hakios_sleep_note_wake(HAKIOS_WAKE_WIFI);
 	}

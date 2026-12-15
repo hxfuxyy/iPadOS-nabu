@@ -11,10 +11,7 @@ enum {
 	WCN3990_AP_STA_AUTHORIZED,
 	WCN3990_AP_MGMT_DMA_OFF = 2048u,
 	WCN3990_VDEV_PARAM_BCN_INTVAL = 3u,
-	WCN3990_VDEV_PARAM_DTIM_PERIOD = 4u,
-	WCN3990_VDEV_PARAM_TX_ENCAP_TYPE = 15u,
-	WCN3990_VDEV_PARAM_RX_DECAP_TYPE = 16u,
-	WCN3990_VDEV_PARAM_DROP_UNENCRY = 23u,
+	WCN3990_VDEV_PARAM_DTIM_PERIOD = 13u,
 	WCN3990_AP_EAPOL_RETRY_US = 1000000u,
 	WCN3990_AP_EAPOL_MAX_RETRIES = 4u,
 	WCN3990_AP_IDLE_TIMEOUT_US = 300000000ull,
@@ -44,9 +41,14 @@ static LCK_SPIN_DECLARE(wcn3990_ap_lock, &mpss_lock_group);
 static struct {
 	bool active;
 	bool vdev_created;
+	bool self_peer_created;
+	bool self_peer_mapped;
+	bool self_peer_deleting;
+	bool self_peer_deleted;
 	bool vdev_started;
 	bool vdev_up;
 	bool net_attached;
+	uint16_t self_peer_id;
 	uint32_t vdev_wait;
 	uint32_t vdev_status;
 	uint32_t channel;
@@ -207,12 +209,17 @@ wcn3990_ap_send_m3(struct wcn3990_ap_client *c)
 static void
 wcn3990_ap_htt_event(const uint8_t *p, unsigned size)
 {
-	if (!wcn3990_ap.active) {
+	if (!wcn3990_ap.active && !wcn3990_ap.self_peer_created) {
 		return;
 	}
 	uint8_t mac[6];
 	uint16_t peer_id = 0;
 	if (wcn3990_ap_peer_map(p, size, mac, &peer_id)) {
+		if (wcn3990_ap.self_peer_created && memcmp(mac, wcn3990_ap.ap_mac, 6) == 0) {
+			wcn3990_ap.self_peer_mapped = true;
+			wcn3990_ap.self_peer_id = peer_id;
+			return;
+		}
 		struct wcn3990_ap_client *c = wcn3990_ap_find_client(mac);
 		if (c != NULL) {
 			c->peer_mapped = true;
@@ -221,6 +228,10 @@ wcn3990_ap_htt_event(const uint8_t *p, unsigned size)
 		return;
 	}
 	if (wcn3990_ap_peer_unmap(p, size, &peer_id)) {
+		if (wcn3990_ap.self_peer_mapped && wcn3990_ap.self_peer_id == peer_id) {
+			wcn3990_ap.self_peer_mapped = false;
+			return;
+		}
 		for (unsigned i = 0; i < WCN3990_AP_MAX_CLIENTS; i++) {
 			if (wcn3990_ap.clients[i].used && wcn3990_ap.clients[i].peer_mapped &&
 			    wcn3990_ap.clients[i].peer_id == peer_id) {
@@ -234,6 +245,11 @@ wcn3990_ap_htt_event(const uint8_t *p, unsigned size)
 static bool
 wcn3990_ap_wmi_event(uint32_t id, const uint8_t *p, unsigned size)
 {
+	if (wcn3990_ap.self_peer_deleting && id == WCN3990_WMI_PEER_DELETE_RESPONSE &&
+	    wcn3990_ap_peer_delete_response(p, size, wcn3990_ap.ap_mac)) {
+		wcn3990_ap.self_peer_deleted = true;
+		return true;
+	}
 	if (wcn3990_ap.vdev_wait != 0u && id == wcn3990_ap.vdev_wait) {
 		uint32_t status = 0;
 		if (wcn3990_ap_vdev_event(id, p, size, &status)) {
@@ -475,10 +491,33 @@ wcn3990_ap_vdev_wait_locked(uint32_t event_id)
 	return ok;
 }
 
+static bool
+wcn3990_ap_wait_self_peer_locked(bool want_mapped)
+{
+	uint64_t deadline = now_us() + 2000000u;
+	while (now_us() < deadline) {
+		if (want_mapped) {
+			if (wcn3990_ap.self_peer_mapped) {
+				return true;
+			}
+		} else {
+			bool del_done = !wcn3990_dma.sync_delete || wcn3990_ap.self_peer_deleted;
+			if (!wcn3990_ap.self_peer_mapped && del_done) {
+				return true;
+			}
+		}
+		if (!wcn3990_station_poll()) {
+			break;
+		}
+		sleep_ms(2);
+	}
+	return want_mapped ? wcn3990_ap.self_peer_mapped : !wcn3990_ap.self_peer_mapped;
+}
+
 static int
 wcn3990_ap_stop_locked(void)
 {
-	if (!wcn3990_ap.active && !wcn3990_ap.vdev_created) {
+	if (!wcn3990_ap.active && !wcn3990_ap.vdev_created && !wcn3990_ap.self_peer_created) {
 		return 0;
 	}
 	for (unsigned i = 0; i < WCN3990_AP_MAX_CLIENTS; i++) {
@@ -506,6 +545,16 @@ wcn3990_ap_stop_locked(void)
 				(void)wcn3990_ap_vdev_wait_locked(WCN3990_WMI_VDEV_STOPPED);
 			}
 		}
+		if (wcn3990_ap.self_peer_created) {
+			uint8_t del[WCN3990_PEER_DELETE_SIZE];
+			wcn3990_ap_peer_delete(del, wcn3990_ap.ap_mac);
+			wcn3990_ap.self_peer_deleting = true;
+			wcn3990_ap.self_peer_deleted = false;
+			if (wcn3990_wmi_command(WCN3990_WMI_PEER_DELETE, del, sizeof(del))) {
+				(void)wcn3990_ap_wait_self_peer_locked(false);
+			}
+			wcn3990_ap.self_peer_deleting = false;
+		}
 		if (wcn3990_ap.vdev_created) {
 			uint8_t del[WCN3990_VDEV_DELETE_SIZE];
 			wcn3990_ap_vdev_delete(del);
@@ -515,6 +564,11 @@ wcn3990_ap_stop_locked(void)
 	lck_spin_lock(&wcn3990_ap_lock);
 	wcn3990_ap.active = false;
 	wcn3990_ap.vdev_created = false;
+	wcn3990_ap.self_peer_created = false;
+	wcn3990_ap.self_peer_mapped = false;
+	wcn3990_ap.self_peer_deleting = false;
+	wcn3990_ap.self_peer_deleted = false;
+	wcn3990_ap.self_peer_id = 0u;
 	wcn3990_ap.vdev_started = false;
 	wcn3990_ap.vdev_up = false;
 	memset(wcn3990_ap.pmk, 0, sizeof(wcn3990_ap.pmk));
@@ -523,6 +577,17 @@ wcn3990_ap_stop_locked(void)
 	hakios_net_link_state_unit(2u, false);
 	tell("WCN3990: SoftAP stopped\n");
 	return 0;
+}
+
+static bool
+wcn3990_ap_has_authorized_client(void)
+{
+	for (unsigned i = 0; i < WCN3990_AP_MAX_CLIENTS; i++) {
+		if (wcn3990_ap.clients[i].used && wcn3990_ap.clients[i].authorized) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool
@@ -546,6 +611,9 @@ wcn3990_ap_tx(mbuf_t packet, size_t length)
 				return false;
 			}
 			qos = c->qos;
+		} else if (!wcn3990_ap.self_peer_mapped || !wcn3990_ap_has_authorized_client()) {
+			lck_mtx_unlock(&dsp_lock);
+			return false;
 		}
 		sent = wcn3990_ap_tx_raw(frame, (unsigned)length, false, qos);
 	}
@@ -589,12 +657,31 @@ wcn3990_ap_start(const struct hakios_ap_config *cfg)
 
 	int err = EIO;
 	unsigned streams = wcn3990_dma.rf_chains >= 2 ? 2u : 1u;
+	bool sta_joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
+	if (!sta_joined && wcn3990_reg.scan_count != 0u) {
+		(void)wcn3990_send_channels(freq, true);
+	}
+
+	lck_spin_lock(&wcn3990_ap_lock);
+	memcpy(wcn3990_ap.ap_mac, ap_mac, 6);
+	lck_spin_unlock(&wcn3990_ap_lock);
+
 	uint8_t vc[WCN3990_VDEV_CREATE_SIZE];
 	unsigned vc_len = wcn3990_ap_vdev_create(vc, ap_mac, wcn3990_auth_enabled(), streams);
 	if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_CREATE, vc, vc_len)) {
 		goto fail;
 	}
 	wcn3990_ap.vdev_created = true;
+
+	uint8_t sp[WCN3990_PEER_CREATE_SIZE];
+	wcn3990_ap_peer_create(sp, ap_mac);
+	wcn3990_ap.self_peer_created = true;
+	wcn3990_ap.self_peer_mapped = false;
+	wcn3990_ap.self_peer_id = 0u;
+	if (!wcn3990_wmi_command(WCN3990_WMI_PEER_CREATE, sp, sizeof(sp)) ||
+	    !wcn3990_ap_wait_self_peer_locked(true)) {
+		goto fail;
+	}
 
 	uint32_t domain = wcn3990_reg.domain != 0u ? wcn3990_reg.domain : 0x3au;
 	uint8_t vs[WCN3990_VDEV_START_SIZE];
@@ -609,12 +696,6 @@ wcn3990_ap_start(const struct hakios_ap_config *cfg)
 	wcn3990_ap_vdev_set_param(param, WCN3990_VDEV_PARAM_BCN_INTVAL, 100u);
 	(void)wcn3990_wmi_command(WCN3990_WMI_VDEV_SET_PARAM, param, sizeof(param));
 	wcn3990_ap_vdev_set_param(param, WCN3990_VDEV_PARAM_DTIM_PERIOD, 2u);
-	(void)wcn3990_wmi_command(WCN3990_WMI_VDEV_SET_PARAM, param, sizeof(param));
-	wcn3990_ap_vdev_set_param(param, WCN3990_VDEV_PARAM_TX_ENCAP_TYPE, 2u);
-	(void)wcn3990_wmi_command(WCN3990_WMI_VDEV_SET_PARAM, param, sizeof(param));
-	wcn3990_ap_vdev_set_param(param, WCN3990_VDEV_PARAM_RX_DECAP_TYPE, 2u);
-	(void)wcn3990_wmi_command(WCN3990_WMI_VDEV_SET_PARAM, param, sizeof(param));
-	wcn3990_ap_vdev_set_param(param, WCN3990_VDEV_PARAM_DROP_UNENCRY, 0u);
 	(void)wcn3990_wmi_command(WCN3990_WMI_VDEV_SET_PARAM, param, sizeof(param));
 
 	uint8_t bcn[WCN3990_AP_BEACON_MAX];

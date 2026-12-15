@@ -346,13 +346,16 @@ test_pdmap(void)
 	crash_size = sizeof(crash_item);
 	ind[13] = 0x0f;
 	wcn3990_pdr_receive(NULL, 0, 2, ind, sizeof(ind));
-	assert(wcn3990_wlan_pd_lost && last_packet()[3] == 0x23);
+	assert(wcn3990_wlan_pd_lost && !wcn3990_wlan_pd_restarted && last_packet()[3] == 0x23);
 	assert(last_words_reads == 3 && strstr(last_words, "msm/modem/wlan_pd") != NULL);
 	char *text = strchr(last_words, '"');
 	assert(text != NULL && strncmp(text + 1, "wlan assert at ", sizeof("wlan assert at ") - 1) == 0);
 	assert(text[257] == '"');
 	wcn3990_pdr_receive(NULL, 0, 2, ind, sizeof(ind));
 	assert(last_words_reads == 3 && last_packet()[3] == 0x23);
+	ind[13] = 0x1f;
+	wcn3990_pdr_receive(NULL, 0, 2, ind, sizeof(ind));
+	assert(wcn3990_wlan_pd_restarted && wcn3990_domains[1].state == 0x1fffffff && last_packet()[3] == 0x23);
 	wcn3990_pdr_server(NULL, false, 66, 1, 180, 0, 2);
 	assert(!wcn3990_domains[1].state_valid);
 }

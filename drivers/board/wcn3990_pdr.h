@@ -21,6 +21,7 @@ static struct hakios_qrtr_port *wcn3990_pdr_port;
 static uint32_t wcn3990_pdr_node, wcn3990_pdr_peer;
 static uint16_t wcn3990_pdr_transaction;
 static bool wcn3990_wlan_pd_lost;
+static bool wcn3990_wlan_pd_restarted;
 
 static unsigned
 wcn3990_pdr_tlv(uint8_t *out, uint8_t type, const void *data, uint16_t size)
@@ -64,8 +65,13 @@ wcn3990_pdr_send(uint8_t message, const char *path, const uint8_t *indication)
 static void
 wcn3990_pdr_state(struct wcn3990_pd *pd, uint32_t state)
 {
-	if (pd == &wcn3990_domains[1] && pd->state_valid && pd->state == WCN3990_PD_UP && state == WCN3990_PD_DOWN) {
-		os_atomic_store(&wcn3990_wlan_pd_lost, true, release);
+	if (pd == &wcn3990_domains[1] && pd->state_valid) {
+		if (pd->state == WCN3990_PD_UP && state == WCN3990_PD_DOWN) {
+			os_atomic_store(&wcn3990_wlan_pd_restarted, false, release);
+			os_atomic_store(&wcn3990_wlan_pd_lost, true, release);
+		} else if (pd->state == WCN3990_PD_DOWN && state == WCN3990_PD_UP) {
+			os_atomic_store(&wcn3990_wlan_pd_restarted, true, release);
+		}
 	}
 	pd->state = state;
 	pd->state_valid = true;

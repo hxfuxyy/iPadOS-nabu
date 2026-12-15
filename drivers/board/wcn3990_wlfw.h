@@ -296,8 +296,41 @@ static bool wcn3990_connected, wcn3990_gone, wcn3990_ready, wcn3990_msa_ready_se
 static bool wcn3990_pin_seen;
 static uint32_t wcn3990_node, wcn3990_port;
 static unsigned wcn3990_cal_pending;
-static struct wcn3990_msa_resp wcn3990_msa_layout;
-static bool wcn3990_mode_attempted;
+static struct wcn3990_msa_resp wcn3990_msa_layout, wcn3990_msa_assigned_layout;
+static bool wcn3990_mode_attempted, wcn3990_msa_assigned, wcn3990_powered;
+
+static void
+wcn3990_wlfw_reset(void)
+{
+	qmi_handle_release(&wcn3990_daemon_qmi);
+	qmi_handle_release(&wcn3990_qmi);
+	os_atomic_store(&wcn3990_connected, false, release);
+	os_atomic_store(&wcn3990_gone, false, release);
+	os_atomic_store(&wcn3990_ready, false, release);
+	os_atomic_store(&wcn3990_msa_ready_seen, false, release);
+	os_atomic_store(&wcn3990_pin_seen, false, release);
+	os_atomic_store(&wcn3990_cal_pending, 0u, release);
+	wcn3990_node = 0;
+	wcn3990_port = 0;
+	wcn3990_mode_attempted = false;
+	bzero(&wcn3990_msa_layout, sizeof(wcn3990_msa_layout));
+}
+
+static bool
+wcn3990_msa_layout_matches(const struct wcn3990_msa_resp *a, const struct wcn3990_msa_resp *b)
+{
+	if (a->count == 0 || a->count != b->count) {
+		return false;
+	}
+	for (unsigned i = 0; i < a->count; i++) {
+		if (a->regions[i].address != b->regions[i].address ||
+		    a->regions[i].size != b->regions[i].size ||
+		    a->regions[i].secure != b->regions[i].secure) {
+			return false;
+		}
+	}
+	return true;
+}
 
 static hakios_qrtr_receive_t wcn3990_qmi_receive;
 
@@ -544,8 +577,11 @@ wcn3990_discover(bool power)
 		    (unsigned long long)((now_us() - began) / 1000), link_runs ? "running" : "down");
 		return false;
 	}
-	if (power && !wcn3990_power()) {
-		return false;
+	if (power && !wcn3990_powered) {
+		if (!wcn3990_power()) {
+			return false;
+		}
+		wcn3990_powered = true;
 	}
 	if (!wcn3990_register_client(&wcn3990_qmi, false)) {
 		return false;
@@ -627,11 +663,17 @@ wcn3990_start_firmware(void)
 	if (os_atomic_load(&wcn3990_ready, acquire)) {
 		return wcn3990_msa_layout.count == 0 || wcn3990_capabilities(&wcn3990_qmi);
 	}
-	for (unsigned i = 0; i < wcn3990_msa_layout.count; i++) {
-		wcn3990_msa_attempted = true;
-		if (!wcn3990_assign(&wcn3990_msa_layout.regions[i])) {
-			return false;
+	if (wcn3990_msa_assigned && wcn3990_msa_layout_matches(&wcn3990_msa_layout, &wcn3990_msa_assigned_layout)) {
+		tell("WCN3990: reusing existing MSA permissions after PD restart\n");
+	} else {
+		for (unsigned i = 0; i < wcn3990_msa_layout.count; i++) {
+			wcn3990_msa_attempted = true;
+			if (!wcn3990_assign(&wcn3990_msa_layout.regions[i])) {
+				return false;
+			}
 		}
+		wcn3990_msa_assigned = true;
+		wcn3990_msa_assigned_layout = wcn3990_msa_layout;
 	}
 	if (!wcn3990_request(&wcn3990_qmi, "MSA_READY", WCN3990_MSA_READY_REQ, 0, wcn3990_empty_ei, NULL,
 	    wcn3990_response_ei, &reply.response) || !wcn3990_capabilities(&wcn3990_qmi)) {

@@ -136,9 +136,37 @@ wcn3990_ce_detach(void)
 	return true;
 }
 
+static void
+wcn3990_ce_quiesce_pipes(void)
+{
+	if (wcn3990_dma.ce == 0 || !dsp_started) {
+		return;
+	}
+	static const unsigned rx_pipes[] = { 1, 2, WCN3990_TXLOG_PIPE };
+	static const unsigned tx_pipes[] = { 0, 3, 4 };
+	for (unsigned i = 0; i < sizeof(rx_pipes) / sizeof(rx_pipes[0]); i++) {
+		vm_offset_t reg = wcn3990_dma.ce + rx_pipes[i] * WCN3990_CE_STRIDE;
+		wr(reg + CE_HOST_IE, 0);
+		wr(reg + CE_MISC_IE, 0);
+		wr(reg + CE_DST_SIZE, 0);
+		wr(reg + CE_DST_WR, rd(reg + CE_DST_RD));
+		wr(reg + CE_MISC_IS, CE_ERROR_MASK);
+	}
+	for (unsigned i = 0; i < sizeof(tx_pipes) / sizeof(tx_pipes[0]); i++) {
+		vm_offset_t reg = wcn3990_dma.ce + tx_pipes[i] * WCN3990_CE_STRIDE;
+		wr(reg + CE_HOST_IE, 0);
+		wr(reg + CE_MISC_IE, 0);
+		wr(reg + CE_SRC_SIZE, 0);
+		wr(reg + CE_SRC_WR, rd(reg + CE_SRC_RD));
+		wr(reg + CE_MISC_IS, CE_ERROR_MASK);
+	}
+	settle();
+}
+
 static bool
 wcn3990_ce_cleanup(void)
 {
+	wcn3990_ce_quiesce_pipes();
 	lck_mtx_lock(&hakios_smmu_lock);
 	bool detached = wcn3990_ce_detach();
 	lck_mtx_unlock(&hakios_smmu_lock);

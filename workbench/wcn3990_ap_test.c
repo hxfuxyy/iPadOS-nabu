@@ -48,9 +48,37 @@ test_ap_mac_and_wmi(void)
 	uint8_t tmpl[WCN3990_AP_TMPL_CMD_MAX];
 	unsigned tlen = wcn3990_ap_bcn_tmpl(tmpl, bcn, blen, tim_off);
 	assert(tlen > blen);
+	assert(wcn3990_le16(tmpl) == WCN3990_AP_BCN_TMPL_FIXED);
+	assert(wcn3990_le16(tmpl + 2) == WMI_TAG_BCN_TMPL);
 	assert(wcn3990_le32(tmpl + 4) == WCN3990_AP_VDEV);
 	assert(wcn3990_le32(tmpl + 8) == tim_off);
 	assert(wcn3990_le32(tmpl + 12) == blen);
+	assert(wcn3990_le16(tmpl + 4u + WCN3990_AP_BCN_TMPL_FIXED + 2u) == WMI_TAG_BCN_PRB_INFO);
+
+	uint8_t sp[WCN3990_PEER_CREATE_SIZE];
+	wcn3990_ap_peer_create(sp, ap_mac);
+	assert(wcn3990_le16(sp + 2) == WMI_TAG_PEER_CREATE);
+	assert(wcn3990_le32(sp + 4) == WCN3990_AP_VDEV);
+	assert(memcmp(sp + 8, ap_mac, 6) == 0);
+
+	uint8_t map_ev[12] = { WCN3990_HTT_PEER_MAP, WCN3990_AP_VDEV, 0x07u, 0x00u };
+	memcpy(map_ev + 4, ap_mac, 6);
+	uint8_t mapped_mac[6] = { 0 };
+	uint16_t mapped_id = 0;
+	assert(wcn3990_ap_peer_map(map_ev, sizeof(map_ev), mapped_mac, &mapped_id));
+	assert(mapped_id == 7u && memcmp(mapped_mac, ap_mac, 6) == 0);
+
+	uint8_t dp[WCN3990_PEER_DELETE_SIZE];
+	wcn3990_ap_peer_delete(dp, ap_mac);
+	assert(wcn3990_le16(dp + 2) == WMI_TAG_PEER_DELETE);
+	assert(wcn3990_le32(dp + 4) == WCN3990_AP_VDEV);
+	assert(memcmp(dp + 8, ap_mac, 6) == 0);
+
+	uint8_t param[WCN3990_VDEV_SET_PARAM_SIZE];
+	wcn3990_ap_vdev_set_param(param, 13u, 2u);
+	assert(wcn3990_le16(param + 2) == WMI_TAG_VDEV_SET_PARAM);
+	assert(wcn3990_le32(param + 4) == WCN3990_AP_VDEV);
+	assert(wcn3990_le32(param + 8) == 13u && wcn3990_le32(param + 12) == 2u);
 }
 
 static void
