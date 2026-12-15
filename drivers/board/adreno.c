@@ -1084,8 +1084,11 @@ struct gpu_space {
 		uint64_t *table;
 		bool changed;
 	} tables[SPACE_TABLES];
+	uint64_t *last_l2_entry, *last_l2_table;
 	uint64_t *last_entry, *last_table;
 	uint32_t last_changed;
+	bool any_changed;
+	uint32_t dirty_first, dirty_last;
 };
 
 static uint64_t *
@@ -1114,15 +1117,34 @@ space_new_table(struct gpu_space *space)
 /* The table an entry of a higher table leads to; made if the entry is empty. */
 /* An entry of one of the tables has been written: that table is to go out to memory. */
 static void
+space_mark_dirty(struct gpu_space *space, uint32_t idx)
+{
+	space->tables[idx].changed = true;
+	if (!space->any_changed) {
+		space->any_changed = true;
+		space->dirty_first = idx;
+		space->dirty_last = idx;
+	} else {
+		if (idx < space->dirty_first) {
+			space->dirty_first = idx;
+		}
+		if (idx > space->dirty_last) {
+			space->dirty_last = idx;
+		}
+	}
+}
+
+static void
 space_changed(struct gpu_space *space, const uint64_t *entry)
 {
-	if ((uintptr_t)entry - (uintptr_t)space->tables[space->last_changed].table < 4096) {
-		space->tables[space->last_changed].changed = true;
+	if (space->last_changed < space->table_count &&
+	    (uintptr_t)entry - (uintptr_t)space->tables[space->last_changed].table < 4096) {
+		space_mark_dirty(space, space->last_changed);
 		return;
 	}
 	for (uint32_t i = space->table_count; i-- > 0;) {
 		if ((uintptr_t)entry - (uintptr_t)space->tables[i].table < 4096) {
-			space->tables[i].changed = true;
+			space_mark_dirty(space, i);
 			space->last_changed = i;
 			return;
 		}
@@ -1133,12 +1155,16 @@ space_changed(struct gpu_space *space, const uint64_t *entry)
 static void
 space_commit(struct gpu_space *space)
 {
-	for (uint32_t i = 0; i < space->table_count; i++) {
+	if (!space->any_changed) {
+		return;
+	}
+	for (uint32_t i = space->dirty_first; i <= space->dirty_last && i < space->table_count; i++) {
 		if (space->tables[i].changed) {
 			to_memory((vm_offset_t)space->tables[i].table, 4096);
 			space->tables[i].changed = false;
 		}
 	}
+	space->any_changed = false;
 }
 
 static uint64_t *
@@ -1171,8 +1197,16 @@ space_map(struct gpu_space *space, uint64_t address, uint64_t phys, uint64_t att
 	if (address >> 39 || (space->root == NULL && (space->root = space_new_table(space)) == NULL)) {
 		return false;
 	}
-	level2 = space_next(space, &space->root[address >> 30 & 0x1ff]);
+	uint64_t *l1_entry = &space->root[address >> 30 & 0x1ff];
+	if (space->last_l2_entry == l1_entry) {
+		level2 = space->last_l2_table;
+	} else {
+		level2 = space_next(space, l1_entry);
+		space->last_l2_entry = l1_entry;
+		space->last_l2_table = level2;
+	}
 	if (level2 == NULL) {
+		space->last_l2_entry = NULL;
 		return false;
 	}
 	if (space->last_entry == &level2[address >> 21 & 0x1ff]) {

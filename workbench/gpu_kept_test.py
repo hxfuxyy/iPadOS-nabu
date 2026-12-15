@@ -235,6 +235,146 @@ class KeptTest(unittest.TestCase):
         surface = (ROOT / 'drivers/iokit/MiniIOSurface.cpp').read_text()
         self.assertNotIn('hakios_memory_trim_soon', surface)
         self.assertNotIn('hakios_gpu', surface)
+        snap = board[board.index('HakiosGPUUserClient::clientSurfaceBuffer('):]
+        snap = snap[:snap.index('\n}\n')]
+        self.assertLess(snap.index('IOLockUnlock(gGPULock);'), snap.index('IOBufferMemoryDescriptor::inTaskWithOptions'))
+
+    def test_gpu_wait_lock_free_and_adaptive(self):
+        board = (ROOT / 'drivers/iokit/BoardGPU.cpp').read_text()
+        wstart = board.index('static bool\ngpuWait(uint32_t fence, uint64_t milliseconds)\n{')
+        wend = board.index('\n}\n', wstart) + 3
+        code = board[wstart:wend]
+        harness = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+using IOLock = int;
+constexpr uint64_t NSEC_PER_USEC = 1000;
+constexpr uint64_t NSEC_PER_MSEC = 1000000;
+#define GPU_ASK_AGAIN_US 50
+#define GPU_ASK_AGAIN_SLOW_US 150
+#define GPU_WAIT_FAST_US 500
+static int lockDepth, lockOps;
+static IOLock lockWord;
+static IOLock *gGPULock = &lockWord;
+static void IOLockLock(IOLock *) { assert(lockDepth++ == 0); lockOps++; }
+static void IOLockUnlock(IOLock *) { assert(--lockDepth == 0); lockOps++; }
+static uint64_t nowNs;
+static uint64_t mach_absolute_time() { return nowNs; }
+static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+static bool gGPUReported;
+static uint32_t doneFence;
+static struct { uint32_t waits; uint64_t waiting; } gGPUStat;
+static std::vector<uint32_t> sleepsUs;
+static uint32_t reports, recovers;
+static void hakios_gpu_report(const char *) { assert(lockDepth == 1); reports++; }
+static bool hakios_gpu_recover() { assert(lockDepth == 1); recovers++; return false; }
+static bool hakios_gpu_done(uint32_t fence) {
+    if (doneFence >= fence) return true;
+    return false;
+}
+static void delay_for_interval(uint32_t interval, uint32_t scale) {
+    assert(lockDepth == 0);
+    assert(scale == NSEC_PER_USEC);
+    sleepsUs.push_back(interval);
+    nowNs += (uint64_t)interval * scale;
+    if (nowNs >= 1200000 && doneFence < 2) doneFence = 2;
+}
+''' + code + r'''
+int main() {
+    IOLockLock(gGPULock);
+    doneFence = 1;
+    lockOps = 0;
+    assert(gpuWait(1, 500));
+    assert(lockDepth == 1 && lockOps == 0 && sleepsUs.empty() && gGPUStat.waits == 0);
+
+    nowNs = 0;
+    lockOps = 0;
+    assert(gpuWait(2, 500));
+    assert(lockDepth == 1 && lockOps == 2 && gGPUStat.waits == 1 && gGPUStat.waiting == nowNs);
+    assert(sleepsUs.size() >= 12);
+    assert(sleepsUs.front() == GPU_ASK_AGAIN_US);
+    assert(sleepsUs.back() == GPU_ASK_AGAIN_SLOW_US);
+
+    sleepsUs.clear();
+    nowNs = 0;
+    lockOps = 0;
+    assert(!gpuWait(99, 1000));
+    assert(lockDepth == 1 && lockOps == 2 && reports == 1 && recovers == 1 && gGPUReported);
+    IOLockUnlock(gGPULock);
+    puts("gpu wait: lock-free poll, adaptive backoff, timeout recovery PASS");
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            src, binary = Path(tmp) / 'wait.cpp', Path(tmp) / 'wait-test'
+            src.write_text(harness)
+            subprocess.run(['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_adreno_space_l2_cache_and_dirty_range(self):
+        adreno = (ROOT / 'drivers/board/adreno.c').read_text()
+        sstart = adreno.index('#define SPACE_TABLES')
+        send = adreno.index('/* Memory of ours that the GPU block sees')
+        code = adreno[sstart:send]
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uintptr_t vm_offset_t;
+typedef size_t vm_size_t;
+#define PAGE_SIZE 16384u
+#define KERN_SUCCESS 0
+#define KMA_KOBJECT 0
+#define KMA_ZERO 0
+#define KMA_DATA 0
+#define VM_KERN_MEMORY_IOKIT 0
+#define PTE_TABLE 3ull
+#define PTE_PAGE 3ull
+#define PTE_ADDRESS 0x0000fffffffff000ull
+static int kernel_map;
+static unsigned flushes;
+static uint64_t kvtophys(vm_offset_t v) { return (uint64_t)v; }
+static void to_memory(vm_offset_t start, vm_size_t size) { (void)start; assert(size == 4096); flushes++; }
+static int kmem_alloc(int map, vm_offset_t *out, vm_size_t size, int flags, int tag) {
+    (void)map; (void)flags; (void)tag;
+    void *p = NULL;
+    if (posix_memalign(&p, PAGE_SIZE, size) != 0) return 1;
+    memset(p, 0, size);
+    *out = (vm_offset_t)p;
+    return KERN_SUCCESS;
+}
+''' + code + r'''
+int main(void) {
+    static struct gpu_space sp;
+    for (uint64_t i = 0; i < 600; i++) {
+        assert(space_map(&sp, (1ull << 21) * i, 0x80000000ull + i * 4096, 0x400));
+    }
+    assert(sp.any_changed && sp.dirty_first == 0 && sp.dirty_last == sp.table_count - 1);
+    space_commit(&sp);
+    assert(!sp.any_changed && flushes == sp.table_count);
+
+    flushes = 0;
+    assert(space_map(&sp, (1ull << 21) * 5 + 4096, 0x90000000ull, 0x400));
+    assert(sp.any_changed && sp.dirty_first == sp.dirty_last);
+    space_commit(&sp);
+    assert(!sp.any_changed && flushes == 1);
+
+    flushes = 0;
+    space_commit(&sp);
+    assert(flushes == 0);
+    puts("adreno space: L2 cache and dirty-range commit PASS");
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            src, binary = Path(tmp) / 'space.c', Path(tmp) / 'space-test'
+            src.write_text(harness)
+            subprocess.run(['cc', '-std=c11', '-D_POSIX_C_SOURCE=200112L', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
 
 
 if __name__ == '__main__':

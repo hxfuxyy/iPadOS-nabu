@@ -205,6 +205,8 @@ struct hakios_worked {
 
 #define GPU_PATIENCE_MS         5000
 #define GPU_ASK_AGAIN_US        50
+#define GPU_ASK_AGAIN_SLOW_US   150
+#define GPU_WAIT_FAST_US        500
 #define GPU_PUSH_AGAIN_MS       16
 
 static IOLock * gGPULock;
@@ -281,23 +283,34 @@ static struct {
 static bool
 gpuWait(uint32_t fence, uint64_t milliseconds)
 {
-	uint64_t began = mach_absolute_time(), patience;
+	if (hakios_gpu_done(fence)) {
+		return true;
+	}
+	uint64_t began = mach_absolute_time(), patience, fastWindow;
 
 	nanoseconds_to_absolutetime(milliseconds * NSEC_PER_MSEC, &patience);
-	for (bool waited = false;; waited = true) {
-		if (hakios_gpu_done(fence)) {
-			if (waited) {
+	nanoseconds_to_absolutetime(GPU_WAIT_FAST_US * NSEC_PER_USEC, &fastWindow);
+	if (patience != 0 && !gGPUReported) {
+		IOLockUnlock(gGPULock);
+		for (;;) {
+			uint64_t elapsed = mach_absolute_time() - began;
+			delay_for_interval(elapsed < fastWindow ? GPU_ASK_AGAIN_US : GPU_ASK_AGAIN_SLOW_US, NSEC_PER_USEC);
+			if (hakios_gpu_done(fence)) {
+				IOLockLock(gGPULock);
 				gGPUStat.waits++;
 				gGPUStat.waiting += mach_absolute_time() - began;
+				return true;
 			}
+			if (mach_absolute_time() - began >= patience || __atomic_load_n(&gGPUReported, __ATOMIC_RELAXED)) {
+				break;
+			}
+		}
+		IOLockLock(gGPULock);
+		if (hakios_gpu_done(fence)) {
+			gGPUStat.waits++;
+			gGPUStat.waiting += mach_absolute_time() - began;
 			return true;
 		}
-		if (mach_absolute_time() - began >= patience || gGPUReported) {
-			break;
-		}
-		IOLockUnlock(gGPULock);
-		delay_for_interval(GPU_ASK_AGAIN_US, NSEC_PER_USEC);
-		IOLockLock(gGPULock);
 	}
 	/*
 	 * A wait of a second or more that came to nothing: the core has stopped answering. What it
@@ -1189,8 +1202,21 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
 		return NULL;
 	}
 	if (shift != 0 || length != 0) {
-		for (uint64_t offset = 0; offset < size && mapped; offset += 4096) {
+		for (uint64_t offset = 0; offset < size && mapped;) {
 			IOByteCount got = 0;
+			if (shift == 0 && offset < length) {
+				addr64_t phys = memory->getPhysicalSegment(from + offset, &got, kIOMemoryMapperNone);
+				uint64_t avail = MIN(size - offset, length - offset) & ~4095ull;
+				uint64_t run = MIN((uint64_t) got & ~4095ull, avail);
+
+				if (phys != 0 && (phys & 4095) == 0 && run >= 4096) {
+					for (uint64_t p = 0; p < run && mapped; p += 4096) {
+						mapped = hakios_gpu_map(b->address + offset + p, phys + p, flags & MSM_BO_GPU_READONLY);
+					}
+					offset += run;
+					continue;
+				}
+			}
 			uint64_t at = offset > shift ? offset - shift : 0;
 
 			if (length != 0 && at >= length) {
@@ -1198,6 +1224,7 @@ HakiosGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uint6
 			}
 			addr64_t phys = memory->getPhysicalSegment(from + at, &got, kIOMemoryMapperNone) & ~(addr64_t) 4095;
 			mapped = phys != 0 && hakios_gpu_map(b->address + offset, phys, flags & MSM_BO_GPU_READONLY);
+			offset += 4096;
 		}
 	} else {
 		for (uint64_t offset = 0; offset < size && mapped;) {
@@ -1866,6 +1893,7 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 		return kIOReturnSuccess;
 	}
 
+	IOBufferMemoryDescriptor * unusedCopy = NULL;
 	IOLockLock(gGPULock);
 	for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
 		if (fBuffers[i].memory != NULL && fBuffers[i].surface == s) {
@@ -1903,14 +1931,28 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 		 * icons on the home screen had the labels of other icons in their lower part. The
 		 * window server takes such a surface when it has been drawn; what it is to show is what was there then.
 		 */
+		IOLockUnlock(gGPULock);
 		IOBufferMemoryDescriptor * copy = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 		    kIODirectionInOut | kIOMemoryKernelUserShared | (gGPUCached ? 0 : kIOMapWriteCombineCache),
 		    (vm_size_t) round_page_64(length + 4 * (uint64_t) s->info.bytesPerRow) + PAGE_SIZE, PAGE_SIZE);
 
 		if (copy != NULL) {
+			memcpy(copy->getBytesNoCopy(), s->kpixels, (size_t) length);
+		}
+		IOLockLock(gGPULock);
+		for (uint32_t i = 0; i < GPU_BUFFERS; i++) {
+			if (fBuffers[i].memory != NULL && fBuffers[i].surface == s) {
+				b = &fBuffers[i];
+				request->handle = i + 1;
+				break;
+			}
+		}
+		if (b != NULL) {
+			unusedCopy = copy;
+			MiniIOSurfaceDrop(s);
+		} else if (copy != NULL) {
 			uint64_t mapped = copy->getLength();
 
-			memcpy(copy->getBytesNoCopy(), s->kpixels, (size_t) length);
 			request->size = mapped;
 			request->offset = (uint32_t) s->info.offset;
 			if ((b = newBuffer(copy, 0, mapped, 0, &request->handle)) != NULL) {
@@ -1919,7 +1961,7 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 				b->surface = s;
 				gGPUStat.surfaces++;
 			} else {
-				copy->release();
+				unusedCopy = copy;
 			}
 		}
 	} else if ((b = newBuffer(s->client, 0, size, 0, &request->handle, shift, length)) != NULL) {
@@ -1932,6 +1974,9 @@ HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surfac
 	}
 	gGPUStat.taking += mach_absolute_time() - began;
 	IOLockUnlock(gGPULock);
+	if (unusedCopy != NULL) {
+		unusedCopy->release();
+	}
 	if (b == NULL) {
 		MiniIOSurfaceDrop(s);
 		return kIOReturnNoMemory;
@@ -2048,6 +2093,8 @@ HakiosGPUUserClient::gemInfo(struct msm_gem_info * request)
 IOReturn
 HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 {
+	struct msm_gem_submit_bo stackBos[160];
+	struct msm_gem_submit_cmd stackCmds[8];
 	struct msm_gem_submit_bo * bos = NULL;
 	struct msm_gem_submit_cmd * cmds = NULL;
 	uint64_t addresses[GPU_SUBMIT_CMDS];
@@ -2060,8 +2107,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		IOLog("HakiosGPU: a submission of %u command buffers in %u buffers: not taken\n", request->nr_cmds, request->nr_bos);
 		return kIOReturnBadArgument;
 	}
-	bos = IONew(struct msm_gem_submit_bo, request->nr_bos);
-	cmds = IONew(struct msm_gem_submit_cmd, request->nr_cmds);
+	bos = request->nr_bos <= 160 ? stackBos : IONew(struct msm_gem_submit_bo, request->nr_bos);
+	cmds = request->nr_cmds <= 8 ? stackCmds : IONew(struct msm_gem_submit_cmd, request->nr_cmds);
 	if (bos == NULL || cmds == NULL) {
 		ret = kIOReturnNoMemory;
 		goto out;
@@ -2117,6 +2164,16 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		if (waited) {
 			gGPUStat.bgHeld++;
 			gGPUStat.bgHolding += mach_absolute_time() - held;
+		}
+	} else if (gGPUFairMs != 0 && fIcon) {
+		uint64_t active, now = mach_absolute_time();
+
+		nanoseconds_to_absolutetime(GPU_UI_ACTIVE_MS * NSEC_PER_MSEC, &active);
+		if (!gGPUReported && gGPUUiFence != 0 && gGPUUiLast != 0 && now - gGPUUiLast < active &&
+		    (int32_t)(gGPUUiFence - hakios_gpu_last()) <= 0 && !hakios_gpu_done(gGPUUiFence)) {
+			(void)gpuWait(gGPUUiFence, gGPUFairMs);
+			gGPUStat.bgHeld++;
+			gGPUStat.bgHolding += mach_absolute_time() - now;
 		}
 	}
 
@@ -2402,10 +2459,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	IOLockUnlock(gGPULock);
 	ret = request->fence != 0 ? kIOReturnSuccess : kIOReturnTimeout;
 out:
-	if (bos != NULL) {
+	if (bos != NULL && bos != stackBos) {
 		IODelete(bos, struct msm_gem_submit_bo, request->nr_bos);
 	}
-	if (cmds != NULL) {
+	if (cmds != NULL && cmds != stackCmds) {
 		IODelete(cmds, struct msm_gem_submit_cmd, request->nr_cmds);
 	}
 	return ret;
