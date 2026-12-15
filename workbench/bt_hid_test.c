@@ -159,12 +159,95 @@ test_boot_fallbacks(void)
 	assert(ev[0].type == BT_HID_EVT_POINTER && ev[0].x == -5 && ev[0].y == 12 && ev[0].buttons == 0x01);
 }
 
+static void
+test_consumer_array_and_16bit_mouse(void)
+{
+	static const uint8_t desc[] = {
+		/* Report ID 1: 16-bit Consumer Control Array */
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x85, 0x01,
+		0x15, 0x00, 0x26, 0xff, 0x03,
+		0x19, 0x00, 0x2a, 0xff, 0x03,
+		0x75, 0x10, 0x95, 0x01,
+		0x81, 0x00,
+		0xc0,
+		/* Report ID 2: 16-bit buttons + 16-bit signed X/Y + 8-bit wheel */
+		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+		0x85, 0x02,
+		0x09, 0x01, 0xa1, 0x00,
+		0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x10, 0x81, 0x02,
+		0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
+		0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+		0xc0, 0xc0,
+	};
+	struct bt_hid_parsed parsed;
+	struct bt_hid_state state;
+	struct bt_hid_event ev[16];
+
+	assert(bt_hid_parse_descriptor(&parsed, desc, sizeof(desc)));
+	assert(parsed.uses_report_ids);
+	assert((parsed.caps & (BT_HID_CAP_CONSUMER | BT_HID_CAP_MOUSE)) == (BT_HID_CAP_CONSUMER | BT_HID_CAP_MOUSE));
+	bt_hid_state_init(&state);
+
+	/* Press Play/Pause (0x00CD) */
+	uint8_t c1[3] = { 0x01, 0xcd, 0x00 };
+	assert(bt_hid_decode_report(&parsed, &state, c1, sizeof(c1), ev, 16) == 1);
+	assert(ev[0].type == BT_HID_EVT_KEY && ev[0].usage_page == BT_HID_PAGE_CONSUMER &&
+	    ev[0].usage == 0x00cd && ev[0].down == 1);
+
+	/* Switch directly to Volume Up (0x00E9): emits up for 0x00CD then down for 0x00E9 */
+	uint8_t c2[3] = { 0x01, 0xe9, 0x00 };
+	assert(bt_hid_decode_report(&parsed, &state, c2, sizeof(c2), ev, 16) == 2);
+	assert(ev[0].usage == 0x00cd && ev[0].down == 0);
+	assert(ev[1].usage == 0x00e9 && ev[1].down == 1);
+
+	/* Release */
+	uint8_t c3[3] = { 0x01, 0x00, 0x00 };
+	assert(bt_hid_decode_report(&parsed, &state, c3, sizeof(c3), ev, 16) == 1);
+	assert(ev[0].usage == 0x00e9 && ev[0].down == 0);
+
+	/* 16-bit buttons (bit 0 + bit 4 = 0x0011), dx = -500 (0xFE0C), dy = +1000 (0x03E8), wheel = -3 */
+	uint8_t m1[8] = { 0x02, 0x11, 0x00, 0x0c, 0xfe, 0xe8, 0x03, (uint8_t)(-3) };
+	assert(bt_hid_decode_report(&parsed, &state, m1, sizeof(m1), ev, 16) == 2);
+	assert(ev[0].type == BT_HID_EVT_POINTER && ev[0].buttons == 0x11u && ev[0].x == -500 && ev[0].y == 1000);
+	assert(ev[1].type == BT_HID_EVT_SCROLL && ev[1].x == 0 && ev[1].y == -3);
+}
+
+static void
+test_boot_keyboard_6kro_and_modifiers(void)
+{
+	struct bt_hid_parsed parsed;
+	struct bt_hid_state state;
+	struct bt_hid_event ev[16];
+
+	bt_hid_init_boot_keyboard(&parsed);
+	bt_hid_state_init(&state);
+
+	/* Press Left Ctrl (bit 0 = 0xE0) + Right GUI (bit 7 = 0xE7) + 6 keys (0x04..0x09) */
+	uint8_t r1[8] = { 0x81, 0x00, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09 };
+	size_t n = bt_hid_decode_report(&parsed, &state, r1, sizeof(r1), ev, 16);
+	assert(n == 8);
+	assert(ev[0].usage == 0xe0 && ev[0].down == 1);
+	assert(ev[1].usage == 0xe7 && ev[1].down == 1);
+	assert(ev[7].usage == 0x09 && ev[7].down == 1);
+
+	/* Release 0x05 and 0x08, press 0x0a: ups emitted before downs */
+	uint8_t r2[8] = { 0x81, 0x00, 0x04, 0x06, 0x07, 0x09, 0x0a, 0x00 };
+	n = bt_hid_decode_report(&parsed, &state, r2, sizeof(r2), ev, 16);
+	assert(n == 3);
+	assert(ev[0].usage == 0x05 && ev[0].down == 0);
+	assert(ev[1].usage == 0x08 && ev[1].down == 0);
+	assert(ev[2].usage == 0x0a && ev[2].down == 1);
+}
+
 int
 main(void)
 {
 	test_boot_keyboard_descriptor();
 	test_combo_report_ids_and_12bit_mouse();
 	test_boot_fallbacks();
+	test_consumer_array_and_16bit_mouse();
+	test_boot_keyboard_6kro_and_modifiers();
 	puts("bt_hid_test: ok");
 	return 0;
 }

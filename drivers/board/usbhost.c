@@ -189,14 +189,19 @@ struct usb_slot_dev {
 
 	/* HID Keyboard */
 	bool has_kbd;
+	uint8_t kbd_ep_addr;
 	uint8_t kbd_dci;
 	uint16_t kbd_mps;
 	uint8_t kbd_report_id;
+	struct usb_hid_kbd_layout kbd_layout;
 	uint8_t kbd_led_iface;
 	struct usb_hid_led_desc kbd_led_desc;
 	uint32_t kbd_applied_leds;
 	bool kbd_pending;
 	bool kbd_ready;
+	bool kbd_halted;
+	bool kbd_stall;
+	uint8_t kbd_err_count;
 	size_t kbd_got;
 	uint8_t kbd_last_pkt[64];
 	struct xhci_ring kbd_ring;
@@ -204,16 +209,39 @@ struct usb_slot_dev {
 
 	/* HID Mouse / Pointer */
 	bool has_mouse;
+	bool mouse_shared_ep;
+	uint8_t mouse_ep_addr;
 	uint8_t mouse_dci;
 	uint16_t mouse_mps;
 	uint8_t mouse_report_id;
 	bool mouse_xy_16bit;
+	struct usb_hid_mouse_layout mouse_layout;
 	bool mouse_pending;
 	bool mouse_ready;
+	bool mouse_halted;
+	bool mouse_stall;
+	uint8_t mouse_err_count;
 	size_t mouse_got;
 	uint8_t mouse_last_pkt[64];
 	uint8_t mouse_buttons;
 	struct xhci_ring mouse_ring;
+
+	/* HID Consumer Control */
+	bool has_consumer;
+	bool consumer_shared_ep;
+	uint8_t consumer_ep_addr;
+	uint8_t consumer_dci;
+	uint16_t consumer_mps;
+	struct usb_hid_consumer_layout consumer_layout;
+	struct usb_hid_consumer_state consumer_state;
+	bool consumer_pending;
+	bool consumer_ready;
+	bool consumer_halted;
+	bool consumer_stall;
+	uint8_t consumer_err_count;
+	size_t consumer_got;
+	uint8_t consumer_last_pkt[64];
+	struct xhci_ring consumer_ring;
 
 	/* USB 2.0 Hub */
 	bool is_hub;
@@ -564,6 +592,7 @@ usb_pump_events_locked(void)
 					if (d->has_kbd && dci == d->kbd_dci) {
 						d->kbd_pending = false;
 						if (cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET) {
+							d->kbd_err_count = 0;
 							uint32_t resid = xhci_trb_xfer_len(&ev);
 							size_t got = resid <= d->kbd_mps ? (size_t)(d->kbd_mps - resid) : 0u;
 							if (got > sizeof(d->kbd_last_pkt)) {
@@ -577,10 +606,17 @@ usb_pump_events_locked(void)
 								d->kbd_got = got;
 								d->kbd_ready = true;
 							}
+						} else {
+							d->kbd_halted = true;
+							d->kbd_stall = (cc == XHCI_TRB_COMP_STALL_ERR);
+							if (d->kbd_err_count < 255u) {
+								d->kbd_err_count++;
+							}
 						}
-					} else if (d->has_mouse && dci == d->mouse_dci) {
+					} else if (d->has_mouse && !d->mouse_shared_ep && dci == d->mouse_dci) {
 						d->mouse_pending = false;
 						if (cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET) {
+							d->mouse_err_count = 0;
 							uint32_t resid = xhci_trb_xfer_len(&ev);
 							size_t got = resid <= d->mouse_mps ? (size_t)(d->mouse_mps - resid) : 0u;
 							if (got > sizeof(d->mouse_last_pkt)) {
@@ -593,6 +629,37 @@ usb_pump_events_locked(void)
 								    got);
 								d->mouse_got = got;
 								d->mouse_ready = true;
+							}
+						} else {
+							d->mouse_halted = true;
+							d->mouse_stall = (cc == XHCI_TRB_COMP_STALL_ERR);
+							if (d->mouse_err_count < 255u) {
+								d->mouse_err_count++;
+							}
+						}
+					} else if (d->has_consumer && !d->consumer_shared_ep && dci == d->consumer_dci) {
+						d->consumer_pending = false;
+						if (cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET) {
+							d->consumer_err_count = 0;
+							uint32_t resid = xhci_trb_xfer_len(&ev);
+							size_t got = resid <= d->consumer_mps ? (size_t)(d->consumer_mps - resid) : 0u;
+							if (got > sizeof(d->consumer_last_pkt)) {
+								got = sizeof(d->consumer_last_pkt);
+							}
+							uint32_t coff = USB_SLOT_HID_BUF_OFF(idx, 0u) + 256u;
+							usb_dma_sync(coff, d->consumer_mps);
+							if (got > 0) {
+								memcpy(d->consumer_last_pkt,
+								    (const void *)(usb_dma_va + coff),
+								    got);
+								d->consumer_got = got;
+								d->consumer_ready = true;
+							}
+						} else {
+							d->consumer_halted = true;
+							d->consumer_stall = (cc == XHCI_TRB_COMP_STALL_ERR);
+							if (d->consumer_err_count < 255u) {
+								d->consumer_err_count++;
 							}
 						}
 					} else if (d->has_uac && dci == d->uac_dci &&
@@ -1729,6 +1796,9 @@ usb_uac_attach_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *str
 	if (dev->mouse_dci > min_dci) {
 		min_dci = dev->mouse_dci;
 	}
+	if (dev->consumer_dci > min_dci) {
+		min_dci = dev->consumer_dci;
+	}
 
 	bool csz = (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) != 0;
 	if (!xhci_build_configure_eps_ctx_dci((void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF), csz,
@@ -1814,7 +1884,9 @@ usb_detach_slot_locked(uint8_t slot_id)
 		}
 	}
 	struct usb_hid_kbd_state kbd_release = d->kbd_state;
+	struct usb_hid_consumer_state cons_release = d->consumer_state;
 	bool need_kbd_release = d->has_kbd;
+	bool need_cons_release = d->has_consumer;
 	bool was_mouse = d->has_mouse;
 	bool need_mouse_release = d->has_mouse && d->mouse_buttons != 0;
 
@@ -1828,25 +1900,32 @@ usb_detach_slot_locked(uint8_t slot_id)
 	}
 	memset(d, 0, sizeof(*d));
 	usb_refresh_sysctl_counts_locked();
+	bool notify_kbd_gone = need_kbd_release && sysctl_usbhost_kbd == 0;
+	bool notify_mouse_gone = was_mouse && sysctl_usbhost_mouse == 0;
 
 	hakios_say("usbhost: detached slot=%u %04x:%04x \"%s\"\n",
 	    slot_id, vid, pid, prod[0] ? prod : "USB Device");
 
 	/* Release held keys/mouse buttons and notify backboardd outside usb_xhci_lock. */
-	if (need_kbd_release || was_mouse || need_uac_pop) {
+	if (need_kbd_release || need_cons_release || was_mouse || need_uac_pop) {
 		lck_mtx_unlock(&usb_xhci_lock);
 		if (need_uac_pop) {
 			hakios_audio_pop_sink(usb_uac_audio_sink);
 		}
 		if (need_kbd_release) {
 			usb_hid_kbd_release_all(&kbd_release, usb_post_key_cb, NULL);
+		}
+		if (need_cons_release) {
+			usb_hid_consumer_release_all(&cons_release, usb_post_key_cb, NULL);
+		}
+		if (notify_kbd_gone) {
 			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_KEYBOARD, 0u, 0u);
 		}
 		if (need_mouse_release) {
 			hakios_touch_post(HAKIOS_MOUSE_MOVE, 0u,
 			    HAKIOS_MOUSE_DELTA_BIAS, HAKIOS_MOUSE_DELTA_BIAS);
 		}
-		if (was_mouse) {
+		if (notify_mouse_gone) {
 			hakios_touch_post(HAKIOS_DEVICE_STATE, HAKIOS_DEV_MOUSE, 0u, 0u);
 		}
 		lck_mtx_lock(&usb_xhci_lock);
@@ -2084,14 +2163,19 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 	}
 
 	/* ---- Class 3: USB HID (Keyboard and/or Mouse — including composite dongles!) ---- */
-	if (parsed.kbd.found || parsed.mouse.found) {
+	if (parsed.has_hid || parsed.kbd.found || parsed.mouse.found) {
 		struct usb_hid_iface hid_ifaces[8];
 		size_t hid_cnt = usb_parse_hid_interfaces(cfg_buf, total_len, hid_ifaces, 8u);
 		static uint8_t rdesc_buf[1024];
 		uint8_t kbd_rptid = 0;
+		struct usb_hid_kbd_layout kbd_layout = {0};
 		struct usb_hid_led_desc kbd_led = {0};
 		uint8_t kbd_led_iface = parsed.kbd.interface_num;
 		struct usb_hid_mouse_layout mouse_layout = {0};
+		struct usb_hid_consumer_layout cons_layout = {0};
+		uint8_t cons_ep = 0;
+		uint16_t cons_mps = 0;
+		uint8_t cons_interval = 0;
 
 		for (size_t i = 0; i < hid_cnt; i++) {
 			uint8_t ifn = hid_ifaces[i].interface_num;
@@ -2103,9 +2187,24 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 			memset(rdesc_buf, 0, rlen);
 			if (usb_ctrl_xfer_locked(slot_id, &dev->ep0_ring,
 			    xhci_trb_hid_get_report_desc(ifn, rlen), rdesc_buf, rlen, true, NULL)) {
+				struct usb_hid_kbd_layout parsed_kbd = usb_hid_parse_kbd_layout(rdesc_buf, rlen);
 				struct usb_hid_led_desc parsed_led = usb_hid_parse_led_output(rdesc_buf, rlen);
+				struct usb_hid_mouse_layout parsed_mouse = usb_hid_find_mouse_layout(rdesc_buf, rlen);
+				struct usb_hid_consumer_layout parsed_cons = usb_hid_parse_consumer_layout(rdesc_buf, rlen);
+
+				if (!parsed.kbd.found && parsed_kbd.found &&
+				    hid_ifaces[i].in_ep_addr != 0 && hid_ifaces[i].in_max_packet_size >= 7u) {
+					parsed.kbd.found = true;
+					parsed.kbd.is_boot_kbd = false;
+					parsed.kbd.config_value = cfg_val;
+					parsed.kbd.interface_num = ifn;
+					parsed.kbd.ep_addr = hid_ifaces[i].in_ep_addr;
+					parsed.kbd.max_packet_size = hid_ifaces[i].in_max_packet_size;
+					parsed.kbd.interval = hid_ifaces[i].in_interval;
+				}
 				if (parsed.kbd.found && ifn == parsed.kbd.interface_num) {
-					kbd_rptid = usb_hid_find_kbd_report_id(rdesc_buf, rlen);
+					kbd_layout = parsed_kbd;
+					kbd_rptid = parsed_kbd.found ? parsed_kbd.report_id : 0u;
 					if (parsed_led.found) {
 						kbd_led = parsed_led;
 						kbd_led_iface = ifn;
@@ -2114,8 +2213,26 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 					kbd_led = parsed_led;
 					kbd_led_iface = ifn;
 				}
+
+				if (!parsed.mouse.found && parsed_mouse.found &&
+				    hid_ifaces[i].in_ep_addr != 0 && hid_ifaces[i].in_max_packet_size >= 3u) {
+					parsed.mouse.found = true;
+					parsed.mouse.is_boot_mouse = false;
+					parsed.mouse.interface_num = ifn;
+					parsed.mouse.ep_addr = hid_ifaces[i].in_ep_addr;
+					parsed.mouse.max_packet_size = hid_ifaces[i].in_max_packet_size;
+					parsed.mouse.interval = hid_ifaces[i].in_interval;
+				}
 				if (parsed.mouse.found && ifn == parsed.mouse.interface_num) {
-					mouse_layout = usb_hid_find_mouse_layout(rdesc_buf, rlen);
+					mouse_layout = parsed_mouse;
+				}
+
+				if (!cons_layout.found && parsed_cons.found &&
+				    hid_ifaces[i].in_ep_addr != 0 && hid_ifaces[i].in_max_packet_size >= 1u) {
+					cons_layout = parsed_cons;
+					cons_ep = hid_ifaces[i].in_ep_addr;
+					cons_mps = hid_ifaces[i].in_max_packet_size;
+					cons_interval = hid_ifaces[i].in_interval;
 				}
 			}
 		}
@@ -2127,15 +2244,15 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 			kbd_led.report_bytes = 1u;
 		}
 
-		/* For dedicated Boot Mouse interfaces, prefer Boot Protocol when supported for universal 3/4B reports. */
+		/* Stay in Report Protocol when a mouse report descriptor was parsed so wheel and side buttons work. */
 		bool mouse_boot_ok = false;
-		if (parsed.mouse.found && parsed.mouse.is_boot_mouse &&
+		if (parsed.mouse.found && parsed.mouse.is_boot_mouse && !mouse_layout.found &&
 		    (!parsed.kbd.found || parsed.mouse.interface_num != parsed.kbd.interface_num)) {
 			mouse_boot_ok = usb_ctrl_xfer_locked(slot_id, &dev->ep0_ring,
 			    xhci_trb_hid_set_protocol(parsed.mouse.interface_num, 0u), NULL, 0u, false, NULL);
 		}
 
-		struct xhci_ep_cfg hid_eps[2];
+		struct xhci_ep_cfg hid_eps[3];
 		size_t hid_ep_cnt = 0;
 
 		if (parsed.kbd.found && !dev->has_msc) {
@@ -2151,30 +2268,59 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 				.bInterval = parsed.kbd.interval,
 				.ring_phys = usb_dma_pa + k_off,
 			};
+			dev->kbd_ep_addr = parsed.kbd.ep_addr;
 			dev->kbd_dci = xhci_ep_dci(parsed.kbd.ep_addr);
 			dev->kbd_mps = kmps;
 			dev->kbd_report_id = kbd_rptid;
+			dev->kbd_layout = kbd_layout;
 			dev->kbd_led_iface = kbd_led_iface;
 			dev->kbd_led_desc = kbd_led;
 			dev->kbd_applied_leds = 0xffffffffu;
 		}
 		if (parsed.mouse.found && !dev->has_msc) {
-			uint32_t m_off = USB_SLOT_RING_OFF(sidx, 2u);
-			uint16_t mmps = parsed.mouse.max_packet_size > 64u ? 64u : parsed.mouse.max_packet_size;
-			xhci_ring_init(&dev->mouse_ring, (struct xhci_trb *)(usb_dma_va + m_off),
-			    usb_dma_pa + m_off, USB_RING_TRBS);
-			usb_dma_sync(m_off, USB_RING_TRBS * sizeof(struct xhci_trb));
-			hid_eps[hid_ep_cnt++] = (struct xhci_ep_cfg){
-				.ep_addr = parsed.mouse.ep_addr,
-				.ep_type = XHCI_EP_TYPE_INT_IN,
-				.max_packet_size = mmps,
-				.bInterval = parsed.mouse.interval,
-				.ring_phys = usb_dma_pa + m_off,
-			};
+			bool shared = (dev->kbd_dci != 0 && parsed.mouse.ep_addr == dev->kbd_ep_addr);
+			dev->mouse_shared_ep = shared;
+			dev->mouse_ep_addr = parsed.mouse.ep_addr;
 			dev->mouse_dci = xhci_ep_dci(parsed.mouse.ep_addr);
-			dev->mouse_mps = mmps;
+			dev->mouse_mps = parsed.mouse.max_packet_size > 64u ? 64u : parsed.mouse.max_packet_size;
+			dev->mouse_layout = mouse_boot_ok ? (struct usb_hid_mouse_layout){0} : mouse_layout;
 			dev->mouse_report_id = mouse_boot_ok ? 0u : mouse_layout.report_id;
 			dev->mouse_xy_16bit = mouse_boot_ok ? false : mouse_layout.xy_16bit;
+			if (!shared) {
+				uint32_t m_off = USB_SLOT_RING_OFF(sidx, 2u);
+				xhci_ring_init(&dev->mouse_ring, (struct xhci_trb *)(usb_dma_va + m_off),
+				    usb_dma_pa + m_off, USB_RING_TRBS);
+				usb_dma_sync(m_off, USB_RING_TRBS * sizeof(struct xhci_trb));
+				hid_eps[hid_ep_cnt++] = (struct xhci_ep_cfg){
+					.ep_addr = parsed.mouse.ep_addr,
+					.ep_type = XHCI_EP_TYPE_INT_IN,
+					.max_packet_size = dev->mouse_mps,
+					.bInterval = parsed.mouse.interval,
+					.ring_phys = usb_dma_pa + m_off,
+				};
+			}
+		}
+		if (cons_layout.found && !dev->has_msc && cons_ep != 0) {
+			bool shared = (dev->kbd_dci != 0 && cons_ep == dev->kbd_ep_addr) ||
+			    (dev->mouse_dci != 0 && cons_ep == dev->mouse_ep_addr);
+			dev->consumer_shared_ep = shared;
+			dev->consumer_ep_addr = cons_ep;
+			dev->consumer_dci = xhci_ep_dci(cons_ep);
+			dev->consumer_mps = cons_mps > 64u ? 64u : cons_mps;
+			dev->consumer_layout = cons_layout;
+			if (!shared) {
+				uint32_t c_off = USB_SLOT_RING_OFF(sidx, 3u);
+				xhci_ring_init(&dev->consumer_ring, (struct xhci_trb *)(usb_dma_va + c_off),
+				    usb_dma_pa + c_off, USB_RING_TRBS);
+				usb_dma_sync(c_off, USB_RING_TRBS * sizeof(struct xhci_trb));
+				hid_eps[hid_ep_cnt++] = (struct xhci_ep_cfg){
+					.ep_addr = cons_ep,
+					.ep_type = XHCI_EP_TYPE_INT_IN,
+					.max_packet_size = dev->consumer_mps,
+					.bInterval = cons_interval,
+					.ring_phys = usb_dma_pa + c_off,
+				};
+			}
 		}
 
 		if (hid_ep_cnt > 0 &&
@@ -2190,9 +2336,14 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 				}
 				if (dev->mouse_dci != 0) {
 					dev->has_mouse = true;
-					hakios_say("usbhost: HID mouse slot=%u ep=0x%02x mps=%u boot=%u rptid=0x%02x xy16=%u\n",
+					hakios_say("usbhost: HID mouse slot=%u ep=0x%02x mps=%u boot=%u rptid=0x%02x xy16=%u wheel=%u pan=%u\n",
 					    slot_id, parsed.mouse.ep_addr, dev->mouse_mps,
-					    (unsigned)mouse_boot_ok, dev->mouse_report_id, (unsigned)dev->mouse_xy_16bit);
+					    (unsigned)mouse_boot_ok, dev->mouse_report_id,
+					    (unsigned)dev->mouse_xy_16bit, (unsigned)dev->mouse_layout.has_wheel,
+					    (unsigned)dev->mouse_layout.has_pan);
+				}
+				if (dev->consumer_dci != 0) {
+					dev->has_consumer = true;
 				}
 			}
 		}
@@ -2283,6 +2434,7 @@ usb_poll_hub_ports_locked(struct usb_slot_dev *hub)
 		}
 
 		bool connected = (pstat & USB_HUB_STAT_CONNECTION) != 0;
+		bool enabled = (pstat & USB_HUB_STAT_ENABLE) != 0;
 		if (!connected) {
 			hub->hub_port_fail[p - 1u] = 0;
 			if (child_slot != 0) {
@@ -2292,7 +2444,12 @@ usb_poll_hub_ports_locked(struct usb_slot_dev *hub)
 			continue;
 		}
 		if (child_slot != 0) {
-			continue;
+			if (!enabled || (pchg & USB_HUB_CHG_CONNECTION) != 0) {
+				hub->hub_child_slot[p - 1u] = 0;
+				usb_detach_slot_locked(child_slot);
+			} else {
+				continue;
+			}
 		}
 		if (hub->hub_port_fail[p - 1u] >= 3u) {
 			continue;
@@ -2355,6 +2512,61 @@ usb_poll_hub_ports_locked(struct usb_slot_dev *hub)
 }
 
 static void
+usb_dispatch_mouse_pkt_locked(struct usb_slot_dev *d, const uint8_t *pkt, size_t got)
+{
+	struct usb_hid_mouse_layout mlayout = d->mouse_layout;
+	uint8_t prev_btn = d->mouse_buttons;
+	struct usb_hid_mouse_event mev = mlayout.found ?
+	    usb_hid_mouse_parse_report_layout(&mlayout, pkt, got) :
+	    usb_hid_mouse_parse_report(pkt, got, d->mouse_report_id, d->mouse_xy_16bit);
+	if (mev.valid) {
+		d->mouse_buttons = mev.buttons;
+		bool moved = (mev.dx != 0 || mev.dy != 0 || mev.buttons != prev_btn);
+		bool scrolled = (mev.wheel != 0 || mev.pan != 0);
+		if (moved || scrolled) {
+			lck_mtx_unlock(&usb_xhci_lock);
+			if (moved) {
+				hakios_touch_post(HAKIOS_MOUSE_MOVE, mev.buttons,
+				    usb_mouse_encode_delta(mev.dx),
+				    usb_mouse_encode_delta(mev.dy));
+			}
+			if (scrolled) {
+				hakios_touch_post(HAKIOS_MOUSE_SCROLL, mev.buttons,
+				    usb_mouse_encode_delta(mev.pan),
+				    usb_mouse_encode_delta(mev.wheel));
+			}
+			lck_mtx_lock(&usb_xhci_lock);
+		}
+	}
+}
+
+static void
+usb_detach_slot_from_parent_locked(uint8_t slot_id)
+{
+	struct usb_slot_dev *d = usb_find_slot_locked(slot_id);
+	if (d == NULL) {
+		return;
+	}
+	if (d->parent_slot == 0) {
+		for (uint8_t p = 0; p < 8u; p++) {
+			if (usb_root_port_slot[p] == slot_id) {
+				usb_root_port_slot[p] = 0;
+			}
+		}
+	} else {
+		struct usb_slot_dev *hub = usb_find_slot_locked(d->parent_slot);
+		if (hub != NULL && hub->is_hub) {
+			for (unsigned p = 0; p < USB_HUB_MAX_PORTS; p++) {
+				if (hub->hub_child_slot[p] == slot_id) {
+					hub->hub_child_slot[p] = 0;
+				}
+			}
+		}
+	}
+	usb_detach_slot_locked(slot_id);
+}
+
+static void
 usb_arm_and_dispatch_hid_locked(void)
 {
 	/* Collect ready HID reports under lock, then dispatch to /dev/hakios-touch outside lock. */
@@ -2362,6 +2574,33 @@ usb_arm_and_dispatch_hid_locked(void)
 		struct usb_slot_dev *d = &usb_devs[i];
 		if (!d->active) {
 			continue;
+		}
+		if (d->has_kbd && d->kbd_halted) {
+			d->kbd_halted = false;
+			if (d->kbd_err_count >= 5u ||
+			    !usb_reset_halted_ep_locked(d->slot_id, d->kbd_dci, &d->kbd_ring,
+			    d->kbd_ep_addr, d->kbd_stall)) {
+				usb_detach_slot_from_parent_locked(d->slot_id);
+				continue;
+			}
+		}
+		if (d->has_mouse && !d->mouse_shared_ep && d->mouse_halted) {
+			d->mouse_halted = false;
+			if (d->mouse_err_count >= 5u ||
+			    !usb_reset_halted_ep_locked(d->slot_id, d->mouse_dci, &d->mouse_ring,
+			    d->mouse_ep_addr, d->mouse_stall)) {
+				usb_detach_slot_from_parent_locked(d->slot_id);
+				continue;
+			}
+		}
+		if (d->has_consumer && !d->consumer_shared_ep && d->consumer_halted) {
+			d->consumer_halted = false;
+			if (d->consumer_err_count >= 5u ||
+			    !usb_reset_halted_ep_locked(d->slot_id, d->consumer_dci, &d->consumer_ring,
+			    d->consumer_ep_addr, d->consumer_stall)) {
+				usb_detach_slot_from_parent_locked(d->slot_id);
+				continue;
+			}
 		}
 		if (d->has_kbd && !d->kbd_pending) {
 			uint32_t buf_off = USB_SLOT_HID_BUF_OFF(i, 0u);
@@ -2375,7 +2614,7 @@ usb_arm_and_dispatch_hid_locked(void)
 				d->kbd_pending = true;
 			}
 		}
-		if (d->has_mouse && !d->mouse_pending) {
+		if (d->has_mouse && !d->mouse_shared_ep && !d->mouse_pending) {
 			uint32_t buf_off = USB_SLOT_HID_BUF_OFF(i, 1u);
 			uint32_t ring_off = USB_SLOT_RING_OFF(i, 2u);
 			memset((void *)(usb_dma_va + buf_off), 0, d->mouse_mps);
@@ -2385,6 +2624,18 @@ usb_arm_and_dispatch_hid_locked(void)
 				usb_dma_sync(ring_off, USB_RING_TRBS * sizeof(struct xhci_trb));
 				usb_ring_doorbell(d->slot_id, d->mouse_dci);
 				d->mouse_pending = true;
+			}
+		}
+		if (d->has_consumer && !d->consumer_shared_ep && !d->consumer_pending) {
+			uint32_t buf_off = USB_SLOT_HID_BUF_OFF(i, 0u) + 256u;
+			uint32_t ring_off = USB_SLOT_RING_OFF(i, 3u);
+			memset((void *)(usb_dma_va + buf_off), 0, d->consumer_mps);
+			usb_dma_sync(buf_off, d->consumer_mps);
+			if (xhci_ring_push(&d->consumer_ring,
+			    xhci_trb_normal(usb_dma_pa + buf_off, d->consumer_mps, true))) {
+				usb_dma_sync(ring_off, USB_RING_TRBS * sizeof(struct xhci_trb));
+				usb_ring_doorbell(d->slot_id, d->consumer_dci);
+				d->consumer_pending = true;
 			}
 		}
 	}
@@ -2399,18 +2650,34 @@ usb_arm_and_dispatch_hid_locked(void)
 		if (d->has_kbd && d->kbd_ready) {
 			uint8_t pkt[64];
 			size_t got = d->kbd_got;
-			uint8_t rptid = d->kbd_report_id;
+			struct usb_hid_kbd_layout klayout = d->kbd_layout;
 			struct usb_hid_kbd_state st = d->kbd_state;
+			bool shared_mouse = d->has_mouse && d->mouse_shared_ep;
+			bool shared_cons = d->has_consumer && d->consumer_shared_ep &&
+			    d->consumer_ep_addr == d->kbd_ep_addr;
+			struct usb_hid_consumer_layout clayout = d->consumer_layout;
+			struct usb_hid_consumer_state cst = d->consumer_state;
 			memcpy(pkt, d->kbd_last_pkt, got);
 			d->kbd_ready = false;
 
 			lck_mtx_unlock(&usb_xhci_lock);
-			if (got >= 8u) {
-				usb_hid_kbd_process_report_id(&st, pkt, got, rptid, usb_post_key_cb, NULL);
+			if (klayout.found) {
+				usb_hid_kbd_process_report_layout(&st, &klayout, pkt, got, usb_post_key_cb, NULL);
+			} else if (got >= 8u) {
+				usb_hid_kbd_process_report_id(&st, pkt, got, d->kbd_report_id, usb_post_key_cb, NULL);
+			}
+			if (shared_cons) {
+				usb_hid_consumer_process_report(&cst, &clayout, pkt, got, usb_post_key_cb, NULL);
 			}
 			lck_mtx_lock(&usb_xhci_lock);
 			if (d->active && d->has_kbd) {
 				d->kbd_state = st;
+			}
+			if (d->active && shared_cons) {
+				d->consumer_state = cst;
+			}
+			if (d->active && shared_mouse) {
+				usb_dispatch_mouse_pkt_locked(d, pkt, got);
 			}
 		}
 		if (d->active && d->has_kbd) {
@@ -2433,35 +2700,39 @@ usb_arm_and_dispatch_hid_locked(void)
 				d->kbd_applied_leds = want_leds;
 			}
 		}
-		if (d->has_mouse && d->mouse_ready) {
+		if (d->active && d->has_mouse && !d->mouse_shared_ep && d->mouse_ready) {
 			uint8_t pkt[64];
 			size_t got = d->mouse_got;
-			uint8_t rptid = d->mouse_report_id;
-			bool xy16 = d->mouse_xy_16bit;
-			uint8_t prev_btn = d->mouse_buttons;
+			bool shared_cons = d->has_consumer && d->consumer_shared_ep &&
+			    d->consumer_ep_addr == d->mouse_ep_addr;
+			struct usb_hid_consumer_layout clayout = d->consumer_layout;
+			struct usb_hid_consumer_state cst = d->consumer_state;
 			memcpy(pkt, d->mouse_last_pkt, got);
 			d->mouse_ready = false;
 
-			struct usb_hid_mouse_event mev =
-			    usb_hid_mouse_parse_report(pkt, got, rptid, xy16);
-			if (mev.valid) {
-				d->mouse_buttons = mev.buttons;
-				bool moved = (mev.dx != 0 || mev.dy != 0 || mev.buttons != prev_btn);
-				bool scrolled = (mev.wheel != 0);
-				if (moved || scrolled) {
-					lck_mtx_unlock(&usb_xhci_lock);
-					if (moved) {
-						hakios_touch_post(HAKIOS_MOUSE_MOVE, mev.buttons,
-						    usb_mouse_encode_delta(mev.dx),
-						    usb_mouse_encode_delta(mev.dy));
-					}
-					if (scrolled) {
-						hakios_touch_post(HAKIOS_MOUSE_SCROLL, mev.buttons,
-						    HAKIOS_MOUSE_DELTA_BIAS,
-						    usb_mouse_encode_delta(mev.wheel));
-					}
-					lck_mtx_lock(&usb_xhci_lock);
+			usb_dispatch_mouse_pkt_locked(d, pkt, got);
+			if (d->active && shared_cons) {
+				lck_mtx_unlock(&usb_xhci_lock);
+				usb_hid_consumer_process_report(&cst, &clayout, pkt, got, usb_post_key_cb, NULL);
+				lck_mtx_lock(&usb_xhci_lock);
+				if (d->active && d->has_consumer) {
+					d->consumer_state = cst;
 				}
+			}
+		}
+		if (d->active && d->has_consumer && !d->consumer_shared_ep && d->consumer_ready) {
+			uint8_t pkt[64];
+			size_t got = d->consumer_got;
+			struct usb_hid_consumer_layout clayout = d->consumer_layout;
+			struct usb_hid_consumer_state cst = d->consumer_state;
+			memcpy(pkt, d->consumer_last_pkt, got);
+			d->consumer_ready = false;
+
+			lck_mtx_unlock(&usb_xhci_lock);
+			usb_hid_consumer_process_report(&cst, &clayout, pkt, got, usb_post_key_cb, NULL);
+			lck_mtx_lock(&usb_xhci_lock);
+			if (d->active && d->has_consumer) {
+				d->consumer_state = cst;
 			}
 		}
 	}
@@ -2779,6 +3050,8 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 					for (uint8_t p = 0; p < usb_xhci.max_ports && p < 8u; p++) {
 						uint32_t portsc = rd(usb0_base + op + XHCI_OP_PORTSC(p));
 						bool ccs = (portsc & XHCI_PORTSC_CCS) != 0;
+						bool ped = (portsc & XHCI_PORTSC_PED) != 0;
+						bool csc = (portsc & XHCI_PORTSC_CSC) != 0;
 						uint8_t cur_slot = usb_root_port_slot[p];
 						if (!ccs) {
 							usb_root_port_fail[p] = 0;
@@ -2786,24 +3059,35 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 								usb_root_port_slot[p] = 0;
 								usb_detach_slot_locked(cur_slot);
 							}
-						} else if (cur_slot == 0 && usb_root_port_fail[p] < 4u) {
-							uint8_t speed = 0;
-							if (usb_reset_root_port_locked(p, &speed)) {
-								delay_for_interval(25u, NSEC_PER_MSEC);
-								struct xhci_dev_route route = {
-									.root_port = (uint8_t)(p + 1u),
-									.speed = speed,
-								};
-								uint8_t new_slot = usb_enumerate_device_locked(
-								    &route, 0u, (uint8_t)(p + 1u), 0u);
-								if (new_slot != 0) {
-									usb_root_port_slot[p] = new_slot;
-									usb_root_port_fail[p] = 0;
+						} else {
+							if (cur_slot != 0 && (!ped || csc)) {
+								if (csc) {
+									wr(usb0_base + op + XHCI_OP_PORTSC(p),
+									    xhci_portsc_neutral(portsc) | XHCI_PORTSC_CSC);
+								}
+								usb_root_port_slot[p] = 0;
+								usb_detach_slot_locked(cur_slot);
+								cur_slot = 0;
+							}
+							if (cur_slot == 0 && usb_root_port_fail[p] < 4u) {
+								uint8_t speed = 0;
+								if (usb_reset_root_port_locked(p, &speed)) {
+									delay_for_interval(25u, NSEC_PER_MSEC);
+									struct xhci_dev_route route = {
+										.root_port = (uint8_t)(p + 1u),
+										.speed = speed,
+									};
+									uint8_t new_slot = usb_enumerate_device_locked(
+									    &route, 0u, (uint8_t)(p + 1u), 0u);
+									if (new_slot != 0) {
+										usb_root_port_slot[p] = new_slot;
+										usb_root_port_fail[p] = 0;
+									} else {
+										usb_root_port_fail[p]++;
+									}
 								} else {
 									usb_root_port_fail[p]++;
 								}
-							} else {
-								usb_root_port_fail[p]++;
 							}
 						}
 					}

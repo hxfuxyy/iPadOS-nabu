@@ -352,6 +352,7 @@ struct usb_hub_endpoint {
 struct usb_parsed_config {
 	uint8_t config_value;
 	uint8_t primary_class;
+	bool has_hid;
 	struct usb_hid_kbd_endpoint kbd;
 	struct usb_hid_mouse_endpoint mouse;
 	struct usb_msc_endpoint msc;
@@ -412,6 +413,7 @@ usb_parse_config(const uint8_t *desc, size_t len)
 			bool dir_in = (ep_addr & 0x80u) != 0;
 
 			if (cur_cls == USB_CLASS_HID && dir_in && xfer == 0x03u && mps >= 3u) {
+				out.has_hid = true;
 				bool is_boot_kbd = (cur_sub == USB_HID_SUBCLASS_BOOT &&
 				    cur_proto == USB_HID_PROTO_KEYBOARD);
 				bool is_boot_mouse = (cur_sub == USB_HID_SUBCLASS_BOOT &&
@@ -425,9 +427,9 @@ usb_parse_config(const uint8_t *desc, size_t len)
 						out.mouse.max_packet_size = mps;
 						out.mouse.interval = interval;
 					}
-				} else if (mps >= 8u && (!out.kbd.found || (is_boot_kbd && !out.kbd.is_boot_kbd))) {
+				} else if (is_boot_kbd && mps >= 8u && !out.kbd.found) {
 					out.kbd.found = true;
-					out.kbd.is_boot_kbd = is_boot_kbd;
+					out.kbd.is_boot_kbd = true;
 					out.kbd.config_value = out.config_value;
 					out.kbd.interface_num = cur_iface;
 					out.kbd.ep_addr = ep_addr;
@@ -475,6 +477,21 @@ struct usb_hid_mouse_layout {
 	uint8_t report_id;  /* 0 if no Report ID prefix */
 	bool xy_16bit;      /* true if X/Y are 16-bit signed LE instead of 8-bit signed */
 	bool has_wheel;
+	bool has_pan;
+	uint16_t btn_bit_off;
+	uint8_t btn_count;
+	uint16_t x_bit_off;
+	uint8_t x_bit_size;
+	bool x_signed;
+	uint16_t y_bit_off;
+	uint8_t y_bit_size;
+	bool y_signed;
+	uint16_t wheel_bit_off;
+	uint8_t wheel_bit_size;
+	bool wheel_signed;
+	uint16_t pan_bit_off;
+	uint8_t pan_bit_size;
+	bool pan_signed;
 };
 
 struct usb_hid_mouse_event {
@@ -482,12 +499,13 @@ struct usb_hid_mouse_event {
 	uint8_t buttons;    /* Bit 0=Left, 1=Right, 2=Middle, 3=Back, 4=Forward */
 	int16_t dx;
 	int16_t dy;
-	int8_t wheel;
+	int16_t wheel;
+	int16_t pan;
 };
 
 /*
  * Scan a HID Report Descriptor for a Generic Desktop (0x01) / Mouse (0x02) Application
- * Collection and extract its Report ID and whether X/Y axes are 16-bit.
+ * Collection and extract its Report ID and exact bit offsets/sizes for buttons, X, Y, wheel, and pan.
  */
 static inline struct usb_hid_mouse_layout
 usb_hid_find_mouse_layout(const uint8_t *rdesc, size_t len)
@@ -496,13 +514,29 @@ usb_hid_find_mouse_layout(const uint8_t *rdesc, size_t len)
 	if (rdesc == NULL || len == 0) {
 		return layout;
 	}
-	uint32_t usage_page = 0;
-	uint32_t usage = 0;
-	uint32_t report_size = 0;
-	bool saw_xy = false;
-	bool saw_wheel = false;
+
+	struct {
+		uint32_t usage_page;
+		int32_t logical_min;
+		uint32_t report_size;
+		uint32_t report_count;
+		uint8_t report_id;
+	} g = {0}, gstack[4];
+	unsigned gsp = 0;
+
+	uint32_t usages[16];
+	size_t usage_cnt = 0;
+	uint32_t usage_min = 0, usage_max = 0;
+	bool have_range = false;
 	unsigned depth = 0;
 	bool in_mouse_app = false;
+	bool have_id = false;
+
+	struct {
+		uint8_t id;
+		uint16_t bits;
+	} in_bits[16];
+	size_t in_cnt = 0;
 
 	size_t off = 0;
 	while (off < len) {
@@ -528,37 +562,122 @@ usb_hid_find_mouse_layout(const uint8_t *rdesc, size_t len)
 		uint8_t itype = (hdr >> 2) & 0x03u;
 		uint8_t itag = (hdr >> 4) & 0x0fu;
 		if (itype == 1u) {
-			if (itag == 0u) {
-				usage_page = val;
-			} else if (itag == 7u) {
-				report_size = val;
-			} else if (itag == 8u && in_mouse_app && val > 0 && val <= 0xffu && layout.report_id == 0) {
-				layout.report_id = (uint8_t)val;
+			switch (itag) {
+			case 0u: g.usage_page = val; break;
+			case 1u: g.logical_min = usb_hid_sign_extend(val, dsize); break;
+			case 7u: g.report_size = val; break;
+			case 8u: g.report_id = (uint8_t)(val & 0xffu); break;
+			case 9u: g.report_count = val; break;
+			case 10u:
+				if (gsp < 4u) {
+					gstack[gsp++] = g;
+				}
+				break;
+			case 11u:
+				if (gsp > 0) {
+					g = gstack[--gsp];
+				}
+				break;
+			default:
+				break;
 			}
 		} else if (itype == 2u) {
-			if (itag == 0u) {
-				usage = val;
-				if (in_mouse_app && usage_page == 0x01u) {
-					if (val == 0x30u || val == 0x31u) {
-						saw_xy = true;
-					} else if (val == 0x38u) {
-						saw_wheel = true;
-					}
+			uint32_t u = dsize == 4u ? (val & 0xffffu) : val;
+			switch (itag) {
+			case 0u:
+				if (usage_cnt < 16u) {
+					usages[usage_cnt++] = u;
 				}
+				break;
+			case 1u:
+				usage_min = u;
+				have_range = true;
+				break;
+			case 2u:
+				usage_max = u;
+				have_range = true;
+				break;
+			default:
+				break;
 			}
 		} else if (itype == 0u) {
-			if (itag == 0x8u && in_mouse_app) {
-				/* Input item */
-				if (saw_xy && report_size == 16u) {
-					layout.xy_16bit = true;
+			if (itag == 0x8u) {
+				size_t idx = in_cnt;
+				for (size_t i = 0; i < in_cnt; i++) {
+					if (in_bits[i].id == g.report_id) {
+						idx = i;
+						break;
+					}
 				}
-				if (saw_wheel) {
-					layout.has_wheel = true;
+				if (idx == in_cnt && in_cnt < 16u) {
+					in_bits[in_cnt].id = g.report_id;
+					in_bits[in_cnt].bits = 0;
+					in_cnt++;
+				}
+				uint16_t bit_start = idx < in_cnt ? in_bits[idx].bits : 0u;
+				uint32_t field_bits = g.report_size * g.report_count;
+				bool is_const = (val & 0x01u) != 0u;
+				bool is_var = (val & 0x02u) != 0u;
+				bool is_signed = g.logical_min < 0;
+
+				if (in_mouse_app && !is_const && is_var && field_bits > 0u) {
+					if (!have_id && (g.usage_page == 0x09u || g.usage_page == 0x01u || g.usage_page == USB_HID_PAGE_CONSUMER)) {
+						layout.report_id = g.report_id;
+						have_id = true;
+					}
+					if (have_id && layout.report_id == g.report_id) {
+						if (g.usage_page == 0x09u && g.report_size == 1u && layout.btn_count == 0) {
+							layout.btn_bit_off = bit_start;
+							layout.btn_count = g.report_count > 8u ? 8u : (uint8_t)g.report_count;
+							layout.found = true;
+						} else if (g.usage_page == 0x01u || g.usage_page == USB_HID_PAGE_CONSUMER) {
+							for (uint32_t k = 0; k < g.report_count; k++) {
+								uint32_t u = 0;
+								if (usage_cnt > 0) {
+									u = usages[k < usage_cnt ? k : (usage_cnt - 1u)];
+								} else if (have_range) {
+									u = (usage_min + k <= usage_max) ? (usage_min + k) : usage_max;
+								}
+								uint16_t boff = (uint16_t)(bit_start + k * g.report_size);
+								if (g.usage_page == 0x01u && u == 0x30u && layout.x_bit_size == 0 && g.report_size <= 16u) {
+									layout.x_bit_off = boff;
+									layout.x_bit_size = (uint8_t)g.report_size;
+									layout.x_signed = is_signed;
+									if (g.report_size == 16u) {
+										layout.xy_16bit = true;
+									}
+									layout.found = true;
+								} else if (g.usage_page == 0x01u && u == 0x31u && layout.y_bit_size == 0 && g.report_size <= 16u) {
+									layout.y_bit_off = boff;
+									layout.y_bit_size = (uint8_t)g.report_size;
+									layout.y_signed = is_signed;
+									if (g.report_size == 16u) {
+										layout.xy_16bit = true;
+									}
+									layout.found = true;
+								} else if (g.usage_page == 0x01u && u == 0x38u && !layout.has_wheel && g.report_size <= 16u) {
+									layout.has_wheel = true;
+									layout.wheel_bit_off = boff;
+									layout.wheel_bit_size = (uint8_t)g.report_size;
+									layout.wheel_signed = is_signed;
+								} else if (g.usage_page == USB_HID_PAGE_CONSUMER && u == USB_HID_USAGE_AC_PAN &&
+								    !layout.has_pan && g.report_size <= 16u) {
+									layout.has_pan = true;
+									layout.pan_bit_off = boff;
+									layout.pan_bit_size = (uint8_t)g.report_size;
+									layout.pan_signed = is_signed;
+								}
+							}
+						}
+					}
+				}
+				if (idx < in_cnt && in_bits[idx].bits + field_bits <= 0xffffu) {
+					in_bits[idx].bits = (uint16_t)(in_bits[idx].bits + field_bits);
 				}
 			} else if (itag == 0xau) {
-				if (depth == 0 && val == 1u && usage_page == 0x01u && usage == 0x02u) {
+				if (depth == 0 && val == 1u && g.usage_page == 0x01u &&
+				    usage_cnt > 0 && (usages[0] == 0x02u || usages[0] == 0x01u)) {
 					in_mouse_app = true;
-					layout.found = true;
 				}
 				depth++;
 			} else if (itag == 0xcu) {
@@ -569,9 +688,10 @@ usb_hid_find_mouse_layout(const uint8_t *rdesc, size_t len)
 					in_mouse_app = false;
 				}
 			}
-			usage = 0;
-			saw_xy = false;
-			saw_wheel = false;
+			usage_cnt = 0;
+			usage_min = 0;
+			usage_max = 0;
+			have_range = false;
 		}
 	}
 	return layout;
@@ -614,6 +734,74 @@ usb_hid_mouse_parse_report(const uint8_t *report, size_t len, uint8_t expected_r
 	ev.dy = (int8_t)report[2];
 	if (len >= 4u) {
 		ev.wheel = (int8_t)report[3];
+	}
+	ev.valid = true;
+	return ev;
+}
+
+static inline struct usb_hid_mouse_event
+usb_hid_mouse_parse_report_layout(const struct usb_hid_mouse_layout *layout,
+    const uint8_t *report, size_t len)
+{
+	struct usb_hid_mouse_event ev = {0};
+	if (report == NULL || len == 0) {
+		return ev;
+	}
+	if (layout == NULL || !layout->found) {
+		return usb_hid_mouse_parse_report(report, len,
+		    layout != NULL ? layout->report_id : 0u,
+		    layout != NULL ? layout->xy_16bit : false);
+	}
+	if (layout->report_id != 0) {
+		if (report[0] != layout->report_id) {
+			return ev;
+		}
+		report += 1;
+		len -= 1;
+	}
+	uint32_t need_bits = 0;
+	if (layout->btn_count > 0) {
+		uint32_t end = (uint32_t)layout->btn_bit_off + layout->btn_count;
+		if (end > need_bits) need_bits = end;
+	}
+	if (layout->x_bit_size > 0) {
+		uint32_t end = (uint32_t)layout->x_bit_off + layout->x_bit_size;
+		if (end > need_bits) need_bits = end;
+	}
+	if (layout->y_bit_size > 0) {
+		uint32_t end = (uint32_t)layout->y_bit_off + layout->y_bit_size;
+		if (end > need_bits) need_bits = end;
+	}
+	if (need_bits == 0 || (uint64_t)len * 8u < need_bits) {
+		return ev;
+	}
+	if (layout->btn_count > 0) {
+		ev.buttons = (uint8_t)usb_hid_extract_bits_u32(report, len,
+		    layout->btn_bit_off, layout->btn_count);
+	}
+	if (layout->x_bit_size > 0) {
+		int32_t v = layout->x_signed ?
+		    usb_hid_extract_bits_s32(report, len, layout->x_bit_off, layout->x_bit_size) :
+		    (int32_t)usb_hid_extract_bits_u32(report, len, layout->x_bit_off, layout->x_bit_size);
+		ev.dx = (int16_t)v;
+	}
+	if (layout->y_bit_size > 0) {
+		int32_t v = layout->y_signed ?
+		    usb_hid_extract_bits_s32(report, len, layout->y_bit_off, layout->y_bit_size) :
+		    (int32_t)usb_hid_extract_bits_u32(report, len, layout->y_bit_off, layout->y_bit_size);
+		ev.dy = (int16_t)v;
+	}
+	if (layout->has_wheel && (uint64_t)layout->wheel_bit_off + layout->wheel_bit_size <= (uint64_t)len * 8u) {
+		int32_t v = layout->wheel_signed ?
+		    usb_hid_extract_bits_s32(report, len, layout->wheel_bit_off, layout->wheel_bit_size) :
+		    (int32_t)usb_hid_extract_bits_u32(report, len, layout->wheel_bit_off, layout->wheel_bit_size);
+		ev.wheel = (int16_t)v;
+	}
+	if (layout->has_pan && (uint64_t)layout->pan_bit_off + layout->pan_bit_size <= (uint64_t)len * 8u) {
+		int32_t v = layout->pan_signed ?
+		    usb_hid_extract_bits_s32(report, len, layout->pan_bit_off, layout->pan_bit_size) :
+		    (int32_t)usb_hid_extract_bits_u32(report, len, layout->pan_bit_off, layout->pan_bit_size);
+		ev.pan = (int16_t)v;
 	}
 	ev.valid = true;
 	return ev;

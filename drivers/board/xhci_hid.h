@@ -86,12 +86,88 @@ struct usb_hid_led_desc {
 	uint8_t report_bytes;
 };
 
+struct usb_hid_kbd_layout {
+	bool found;
+	uint8_t report_id;
+	uint16_t mod_bit_off;
+	uint8_t mod_count;
+	uint16_t key_bit_off;
+	uint8_t key_bit_size;
+	uint8_t key_count;
+	bool key_is_bitmap;
+	uint16_t key_usage_min;
+};
+
+#define USB_HID_CONSUMER_MAX_USAGES 32u
+#define USB_HID_CONSUMER_MAX_KEYS   4u
+#define USB_HID_USAGE_AC_PAN        0x0238u
+
+struct usb_hid_consumer_layout {
+	bool found;
+	uint8_t report_id;
+	uint16_t bit_off;
+	uint16_t bit_size;
+	uint16_t report_count;
+	bool is_variable;
+	uint16_t usage_min;
+	uint16_t usage_max;
+	int32_t logical_min;
+	uint16_t usage_count;
+	uint16_t usages[USB_HID_CONSUMER_MAX_USAGES];
+};
+
+struct usb_hid_consumer_state {
+	uint16_t keys[USB_HID_CONSUMER_MAX_KEYS];
+};
+
 struct usb_hid_kbd_state {
 	uint8_t modifiers;
 	uint8_t keys[USB_HID_MAX_KEYS];
 };
 
 typedef void (*usb_hid_key_cb)(void *ctx, uint16_t usage_page, uint16_t usage, bool down);
+
+static inline uint32_t
+usb_hid_extract_bits_u32(const uint8_t *buf, size_t len, uint32_t bit_off, uint16_t bit_size)
+{
+	if (buf == NULL || bit_size == 0u || bit_size > 32u) {
+		return 0u;
+	}
+	if ((uint64_t)bit_off + (uint64_t)bit_size > (uint64_t)len * 8u) {
+		return 0u;
+	}
+	uint32_t val = 0u;
+	for (uint16_t i = 0; i < bit_size; i++) {
+		uint32_t pos = bit_off + i;
+		uint8_t bit = (uint8_t)((buf[pos >> 3] >> (pos & 7u)) & 1u);
+		val |= (uint32_t)bit << i;
+	}
+	return val;
+}
+
+static inline int32_t
+usb_hid_extract_bits_s32(const uint8_t *buf, size_t len, uint32_t bit_off, uint16_t bit_size)
+{
+	uint32_t val = usb_hid_extract_bits_u32(buf, len, bit_off, bit_size);
+	if (bit_size > 0u && bit_size < 32u) {
+		uint32_t sign = 1u << (bit_size - 1u);
+		if ((val & sign) != 0u) {
+			val |= ~((1u << bit_size) - 1u);
+		}
+	}
+	return (int32_t)val;
+}
+
+static inline int32_t
+usb_hid_sign_extend(uint32_t val, size_t dsize)
+{
+	if (dsize == 1u && (val & 0x80u) != 0u) {
+		val |= 0xffffff00u;
+	} else if (dsize == 2u && (val & 0x8000u) != 0u) {
+		val |= 0xffff0000u;
+	}
+	return (int32_t)val;
+}
 
 static inline uint8_t
 xhci_ep_dci(uint8_t ep_addr)
@@ -551,26 +627,40 @@ usb_parse_hid_interfaces(const uint8_t *desc, size_t len, struct usb_hid_iface *
 	return count;
 }
 
-/*
- * Scan a HID Report Descriptor for a Generic Desktop (0x01) / Keyboard (0x06) Application
- * Collection and return its Report ID (item 0x85), or 0 if no Report ID is used.
- */
-static inline uint8_t
-usb_hid_find_kbd_report_id(const uint8_t *rdesc, size_t len)
+static inline struct usb_hid_kbd_layout
+usb_hid_parse_kbd_layout(const uint8_t *rdesc, size_t len)
 {
+	struct usb_hid_kbd_layout layout = {0};
 	if (rdesc == NULL || len == 0) {
-		return 0;
+		return layout;
 	}
-	uint32_t usage_page = 0;
+
+	struct {
+		uint32_t usage_page;
+		uint32_t report_size;
+		uint32_t report_count;
+		uint8_t report_id;
+	} g = {0}, gstack[4];
+	unsigned gsp = 0;
+
 	uint32_t usage = 0;
+	uint32_t usage_min = 0, usage_max = 0;
+	bool have_range = false;
 	unsigned depth = 0;
 	bool in_kbd_app = false;
+	bool have_mod = false;
+	bool have_keys = false;
+
+	struct {
+		uint8_t id;
+		uint16_t bits;
+	} in_bits[16];
+	size_t in_cnt = 0;
 
 	size_t off = 0;
 	while (off < len) {
 		uint8_t hdr = rdesc[off++];
 		if (hdr == 0xfeu) {
-			/* Long item: skip bDataSize + bLongItemTag + payload. */
 			if (off + 2u > len) {
 				break;
 			}
@@ -592,27 +682,87 @@ usb_hid_find_kbd_report_id(const uint8_t *rdesc, size_t len)
 		uint8_t itype = (hdr >> 2) & 0x03u;
 		uint8_t itag = (hdr >> 4) & 0x0fu;
 		if (itype == 1u) {
-			/* Global item */
-			if (itag == 0u) {
-				usage_page = val;
-			} else if (itag == 8u && in_kbd_app && val > 0 && val <= 0xffu) {
-				return (uint8_t)val;
+			switch (itag) {
+			case 0u: g.usage_page = val; break;
+			case 7u: g.report_size = val; break;
+			case 8u: g.report_id = (uint8_t)(val & 0xffu); break;
+			case 9u: g.report_count = val; break;
+			case 10u:
+				if (gsp < 4u) {
+					gstack[gsp++] = g;
+				}
+				break;
+			case 11u:
+				if (gsp > 0) {
+					g = gstack[--gsp];
+				}
+				break;
+			default:
+				break;
 			}
 		} else if (itype == 2u) {
-			/* Local item */
-			if (itag == 0u) {
-				usage = val;
+			switch (itag) {
+			case 0u: usage = dsize == 4u ? (val & 0xffffu) : val; break;
+			case 1u: usage_min = dsize == 4u ? (val & 0xffffu) : val; have_range = true; break;
+			case 2u: usage_max = dsize == 4u ? (val & 0xffffu) : val; have_range = true; break;
+			default: break;
 			}
 		} else if (itype == 0u) {
-			/* Main item */
-			if (itag == 0xau) {
-				/* Collection */
+			if (itag == 0x8u) {
+				size_t idx = in_cnt;
+				for (size_t i = 0; i < in_cnt; i++) {
+					if (in_bits[i].id == g.report_id) {
+						idx = i;
+						break;
+					}
+				}
+				if (idx == in_cnt && in_cnt < 16u) {
+					in_bits[in_cnt].id = g.report_id;
+					in_bits[in_cnt].bits = 0;
+					in_cnt++;
+				}
+				uint16_t bit_start = idx < in_cnt ? in_bits[idx].bits : 0u;
+				uint32_t field_bits = g.report_size * g.report_count;
+				bool is_const = (val & 0x01u) != 0u;
+				bool is_var = (val & 0x02u) != 0u;
+
+				if (in_kbd_app && !is_const && g.usage_page == USB_HID_PAGE_KEYBOARD && field_bits > 0u) {
+					if (!layout.found) {
+						layout.found = true;
+						layout.report_id = g.report_id;
+					}
+					if (layout.report_id == g.report_id) {
+						if (is_var && g.report_size == 1u && g.report_count == 8u &&
+						    have_range && usage_min == USB_HID_MOD_BASE_USAGE && !have_mod) {
+							layout.mod_bit_off = bit_start;
+							layout.mod_count = 8u;
+							have_mod = true;
+						} else if (!is_var && g.report_size == 8u && g.report_count >= 1u && !have_keys) {
+							layout.key_bit_off = bit_start;
+							layout.key_bit_size = 8u;
+							layout.key_count = g.report_count > 16u ? 16u : (uint8_t)g.report_count;
+							layout.key_is_bitmap = false;
+							have_keys = true;
+						} else if (is_var && g.report_size == 1u && g.report_count > 8u &&
+						    have_range && usage_min < USB_HID_MOD_BASE_USAGE && !have_keys) {
+							layout.key_bit_off = bit_start;
+							layout.key_bit_size = 1u;
+							layout.key_count = g.report_count > 240u ? 240u : (uint8_t)g.report_count;
+							layout.key_is_bitmap = true;
+							layout.key_usage_min = (uint16_t)usage_min;
+							have_keys = true;
+						}
+					}
+				}
+				if (idx < in_cnt && in_bits[idx].bits + field_bits <= 0xffffu) {
+					in_bits[idx].bits = (uint16_t)(in_bits[idx].bits + field_bits);
+				}
+			} else if (itag == 0xau) {
 				if (depth == 0 && val == 1u) {
-					in_kbd_app = (usage_page == 0x01u && usage == 0x06u);
+					in_kbd_app = (g.usage_page == 0x01u && (usage == 0x06u || usage == 0x07u));
 				}
 				depth++;
 			} else if (itag == 0xcu) {
-				/* End Collection */
 				if (depth > 0) {
 					depth--;
 				}
@@ -620,11 +770,184 @@ usb_hid_find_kbd_report_id(const uint8_t *rdesc, size_t len)
 					in_kbd_app = false;
 				}
 			}
-			/* Local items reset after every Main item. */
 			usage = 0;
+			usage_min = 0;
+			usage_max = 0;
+			have_range = false;
+			(void)usage_max;
 		}
 	}
-	return 0;
+	return layout;
+}
+
+static inline struct usb_hid_consumer_layout
+usb_hid_parse_consumer_layout(const uint8_t *rdesc, size_t len)
+{
+	struct usb_hid_consumer_layout layout = {0};
+	if (rdesc == NULL || len == 0) {
+		return layout;
+	}
+
+	struct {
+		uint32_t usage_page;
+		int32_t logical_min;
+		uint32_t report_size;
+		uint32_t report_count;
+		uint8_t report_id;
+	} g = {0}, gstack[4];
+	unsigned gsp = 0;
+
+	uint32_t usage_min = 0, usage_max = 0;
+	bool have_range = false;
+	uint16_t usages[USB_HID_CONSUMER_MAX_USAGES];
+	uint16_t usage_cnt = 0;
+	unsigned depth = 0;
+	bool in_consumer_app = false;
+
+	struct {
+		uint8_t id;
+		uint16_t bits;
+	} in_bits[16];
+	size_t in_cnt = 0;
+
+	size_t off = 0;
+	while (off < len) {
+		uint8_t hdr = rdesc[off++];
+		if (hdr == 0xfeu) {
+			if (off + 2u > len) {
+				break;
+			}
+			uint8_t lsize = rdesc[off];
+			off += 2u + lsize;
+			continue;
+		}
+		uint8_t sz_code = hdr & 0x03u;
+		size_t dsize = (sz_code == 3u) ? 4u : sz_code;
+		if (off + dsize > len) {
+			break;
+		}
+		uint32_t val = 0;
+		for (size_t i = 0; i < dsize; i++) {
+			val |= ((uint32_t)rdesc[off + i]) << (8u * i);
+		}
+		off += dsize;
+
+		uint8_t itype = (hdr >> 2) & 0x03u;
+		uint8_t itag = (hdr >> 4) & 0x0fu;
+		if (itype == 1u) {
+			switch (itag) {
+			case 0u: g.usage_page = val; break;
+			case 1u: g.logical_min = usb_hid_sign_extend(val, dsize); break;
+			case 7u: g.report_size = val; break;
+			case 8u: g.report_id = (uint8_t)(val & 0xffu); break;
+			case 9u: g.report_count = val; break;
+			case 10u:
+				if (gsp < 4u) {
+					gstack[gsp++] = g;
+				}
+				break;
+			case 11u:
+				if (gsp > 0) {
+					g = gstack[--gsp];
+				}
+				break;
+			default:
+				break;
+			}
+		} else if (itype == 2u) {
+			uint32_t u = dsize == 4u ? (val & 0xffffu) : val;
+			switch (itag) {
+			case 0u:
+				if (usage_cnt < USB_HID_CONSUMER_MAX_USAGES) {
+					usages[usage_cnt++] = (uint16_t)u;
+				}
+				break;
+			case 1u:
+				usage_min = u;
+				have_range = true;
+				break;
+			case 2u:
+				usage_max = u;
+				have_range = true;
+				break;
+			default:
+				break;
+			}
+		} else if (itype == 0u) {
+			if (itag == 0x8u) {
+				size_t idx = in_cnt;
+				for (size_t i = 0; i < in_cnt; i++) {
+					if (in_bits[i].id == g.report_id) {
+						idx = i;
+						break;
+					}
+				}
+				if (idx == in_cnt && in_cnt < 16u) {
+					in_bits[in_cnt].id = g.report_id;
+					in_bits[in_cnt].bits = 0;
+					in_cnt++;
+				}
+				uint16_t bit_start = idx < in_cnt ? in_bits[idx].bits : 0u;
+				uint32_t field_bits = g.report_size * g.report_count;
+				bool is_const = (val & 0x01u) != 0u;
+				bool is_var = (val & 0x02u) != 0u;
+
+				if (in_consumer_app && !layout.found && !is_const &&
+				    g.usage_page == USB_HID_PAGE_CONSUMER && field_bits > 0u &&
+				    g.report_size <= 16u && g.report_count > 0u) {
+					bool is_pan_only = (usage_cnt == 1u && usages[0] == USB_HID_USAGE_AC_PAN);
+					if (!is_pan_only) {
+						layout.found = true;
+						layout.report_id = g.report_id;
+						layout.bit_off = bit_start;
+						layout.bit_size = (uint16_t)g.report_size;
+						layout.report_count = (uint16_t)(g.report_count > 32u ? 32u : g.report_count);
+						layout.is_variable = is_var;
+						layout.logical_min = g.logical_min;
+						if (have_range) {
+							layout.usage_min = (uint16_t)usage_min;
+							layout.usage_max = (uint16_t)usage_max;
+						} else if (usage_cnt > 0) {
+							layout.usage_count = usage_cnt;
+							memcpy(layout.usages, usages, sizeof(uint16_t) * usage_cnt);
+						}
+					}
+				}
+				if (idx < in_cnt && in_bits[idx].bits + field_bits <= 0xffffu) {
+					in_bits[idx].bits = (uint16_t)(in_bits[idx].bits + field_bits);
+				}
+			} else if (itag == 0xau) {
+				if (depth == 0 && val == 1u) {
+					in_consumer_app = (g.usage_page == USB_HID_PAGE_CONSUMER &&
+					    usage_cnt > 0 && usages[0] == 0x01u);
+				}
+				depth++;
+			} else if (itag == 0xcu) {
+				if (depth > 0) {
+					depth--;
+				}
+				if (depth == 0) {
+					in_consumer_app = false;
+				}
+			}
+			usage_min = 0;
+			usage_max = 0;
+			have_range = false;
+			usage_cnt = 0;
+		}
+	}
+	return layout;
+}
+
+/*
+ * Scan a HID Report Descriptor for a Generic Desktop (0x01) / Keyboard (0x06) Application
+ * Collection and return its Report ID (item 0x85), or 0 if no Report ID is used.
+ */
+static inline uint8_t
+usb_hid_find_kbd_report_id(const uint8_t *rdesc, size_t len)
+{
+	struct usb_hid_kbd_layout layout = usb_hid_parse_kbd_layout(rdesc, len);
+	return layout.found ? layout.report_id : 0u;
 }
 
 /*
@@ -883,23 +1206,18 @@ usb_hid_kbd_process_report_id(struct usb_hid_kbd_state *state, const uint8_t *re
 			return;
 		}
 		report += 1;
-	} else if (len >= 9u && (report[0] == 0x01u || report[0] == 0x05u) && report[2] == 0x00u) {
+	} else if (len == 9u && (report[0] == 0x01u || report[0] == 0x05u) && report[2] == 0x00u) {
 		/* Auto-strip common Keyboard Report IDs (0x01 / 0x05) when no report desc ID was parsed. */
 		report += 1;
 	}
 	uint8_t mods = report[0];
 	const uint8_t *keys = &report[2];
 
-	/* Check for phantom / rollover error (0x01 in all 6 slots): ignore report. */
-	bool rollover = true;
+	/* Check for phantom / rollover error (0x01 in key array): ignore report. */
 	for (unsigned i = 0; i < USB_HID_MAX_KEYS; i++) {
-		if (keys[i] != USB_HID_KEY_ROLLOVER) {
-			rollover = false;
-			break;
+		if (keys[i] == USB_HID_KEY_ROLLOVER) {
+			return;
 		}
-	}
-	if (rollover) {
-		return;
 	}
 
 	/* 1. Released modifiers. */
@@ -934,6 +1252,224 @@ usb_hid_kbd_process_report_id(struct usb_hid_kbd_state *state, const uint8_t *re
 
 	state->modifiers = mods;
 	memcpy(state->keys, keys, USB_HID_MAX_KEYS);
+}
+
+static inline void
+usb_hid_kbd_apply_state(struct usb_hid_kbd_state *state, uint8_t mods,
+    const uint8_t keys[USB_HID_MAX_KEYS], usb_hid_key_cb cb, void *ctx)
+{
+	uint8_t mod_diff = state->modifiers ^ mods;
+	for (unsigned bit = 0; bit < 8u; bit++) {
+		uint8_t mask = (uint8_t)(1u << bit);
+		if ((mod_diff & mask) != 0 && (mods & mask) == 0) {
+			cb(ctx, USB_HID_PAGE_KEYBOARD, (uint16_t)(USB_HID_MOD_BASE_USAGE + bit), false);
+		}
+	}
+	for (unsigned i = 0; i < USB_HID_MAX_KEYS; i++) {
+		uint8_t old_k = state->keys[i];
+		if (old_k >= 0x04u && !usb_hid_key_in_list(keys, old_k)) {
+			cb(ctx, USB_HID_PAGE_KEYBOARD, old_k, false);
+		}
+	}
+	for (unsigned bit = 0; bit < 8u; bit++) {
+		uint8_t mask = (uint8_t)(1u << bit);
+		if ((mod_diff & mask) != 0 && (mods & mask) != 0) {
+			cb(ctx, USB_HID_PAGE_KEYBOARD, (uint16_t)(USB_HID_MOD_BASE_USAGE + bit), true);
+		}
+	}
+	for (unsigned i = 0; i < USB_HID_MAX_KEYS; i++) {
+		uint8_t new_k = keys[i];
+		if (new_k >= 0x04u && !usb_hid_key_in_list(state->keys, new_k)) {
+			cb(ctx, USB_HID_PAGE_KEYBOARD, new_k, true);
+		}
+	}
+	state->modifiers = mods;
+	memcpy(state->keys, keys, USB_HID_MAX_KEYS);
+}
+
+static inline void
+usb_hid_kbd_process_report_layout(struct usb_hid_kbd_state *state,
+    const struct usb_hid_kbd_layout *layout, const uint8_t *report, size_t len,
+    usb_hid_key_cb cb, void *ctx)
+{
+	if (state == NULL || report == NULL || cb == NULL || len == 0) {
+		return;
+	}
+	if (layout == NULL || !layout->found || (layout->mod_count == 0 && layout->key_count == 0)) {
+		usb_hid_kbd_process_report_id(state, report, len,
+		    layout != NULL ? layout->report_id : 0u, cb, ctx);
+		return;
+	}
+	if (layout->report_id != 0) {
+		if (report[0] != layout->report_id) {
+			return;
+		}
+		report += 1;
+		len -= 1;
+	}
+	uint32_t need_bits = 0;
+	if (layout->mod_count > 0) {
+		uint32_t end = (uint32_t)layout->mod_bit_off + layout->mod_count;
+		if (end > need_bits) {
+			need_bits = end;
+		}
+	}
+	if (layout->key_count > 0) {
+		uint32_t end = (uint32_t)layout->key_bit_off +
+		    (uint32_t)layout->key_count * (uint32_t)layout->key_bit_size;
+		if (end > need_bits) {
+			need_bits = end;
+		}
+	}
+	if (need_bits == 0 || (uint64_t)len * 8u < need_bits) {
+		return;
+	}
+
+	uint8_t mods = state->modifiers;
+	if (layout->mod_count > 0) {
+		mods = (uint8_t)usb_hid_extract_bits_u32(report, len, layout->mod_bit_off, layout->mod_count);
+	}
+	uint8_t keys[USB_HID_MAX_KEYS] = {0};
+	if (layout->key_count > 0) {
+		if (!layout->key_is_bitmap) {
+			unsigned out_i = 0;
+			for (unsigned i = 0; i < layout->key_count; i++) {
+				uint8_t k = (uint8_t)usb_hid_extract_bits_u32(report, len,
+				    (uint32_t)layout->key_bit_off + i * layout->key_bit_size,
+				    layout->key_bit_size);
+				if (k == USB_HID_KEY_ROLLOVER) {
+					return;
+				}
+				if (k >= 0x04u && out_i < USB_HID_MAX_KEYS && !usb_hid_key_in_list(keys, k)) {
+					keys[out_i++] = k;
+				}
+			}
+		} else {
+			unsigned out_i = 0;
+			for (unsigned i = 0; i < layout->key_count && out_i < USB_HID_MAX_KEYS; i++) {
+				if (usb_hid_extract_bits_u32(report, len,
+				    (uint32_t)layout->key_bit_off + i, 1u) != 0u) {
+					uint32_t u = (uint32_t)layout->key_usage_min + i;
+					if (u >= 0x04u && u <= 0xffu) {
+						keys[out_i++] = (uint8_t)u;
+					}
+				}
+			}
+		}
+	}
+	usb_hid_kbd_apply_state(state, mods, keys, cb, ctx);
+}
+
+static inline bool
+usb_hid_consumer_in_list(const uint16_t list[USB_HID_CONSUMER_MAX_KEYS], uint16_t usage)
+{
+	if (usage == 0) {
+		return false;
+	}
+	for (unsigned i = 0; i < USB_HID_CONSUMER_MAX_KEYS; i++) {
+		if (list[i] == usage) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static inline void
+usb_hid_consumer_process_report(struct usb_hid_consumer_state *state,
+    const struct usb_hid_consumer_layout *layout, const uint8_t *report, size_t len,
+    usb_hid_key_cb cb, void *ctx)
+{
+	if (state == NULL || layout == NULL || !layout->found || report == NULL || cb == NULL || len == 0) {
+		return;
+	}
+	if (layout->report_id != 0) {
+		if (report[0] != layout->report_id) {
+			return;
+		}
+		report += 1;
+		len -= 1;
+	}
+	uint32_t need_bits = (uint32_t)layout->bit_off +
+	    (uint32_t)layout->report_count * (uint32_t)layout->bit_size;
+	if (need_bits == 0 || (uint64_t)len * 8u < need_bits) {
+		return;
+	}
+
+	uint16_t cur[USB_HID_CONSUMER_MAX_KEYS] = {0};
+	unsigned cur_cnt = 0;
+	if (layout->is_variable) {
+		for (uint16_t k = 0; k < layout->report_count && cur_cnt < USB_HID_CONSUMER_MAX_KEYS; k++) {
+			uint32_t v = usb_hid_extract_bits_u32(report, len,
+			    (uint32_t)layout->bit_off + (uint32_t)k * layout->bit_size, layout->bit_size);
+			if (v == 0) {
+				continue;
+			}
+			uint16_t u = 0;
+			if (layout->usage_count > 0) {
+				u = layout->usages[k < layout->usage_count ? k : (layout->usage_count - 1u)];
+			} else {
+				uint32_t calc = (uint32_t)layout->usage_min + k;
+				if (layout->usage_max >= layout->usage_min && calc > layout->usage_max) {
+					calc = layout->usage_max;
+				}
+				u = (uint16_t)calc;
+			}
+			if (u != 0 && u != USB_HID_USAGE_AC_PAN && !usb_hid_consumer_in_list(cur, u)) {
+				cur[cur_cnt++] = u;
+			}
+		}
+	} else {
+		for (uint16_t k = 0; k < layout->report_count && cur_cnt < USB_HID_CONSUMER_MAX_KEYS; k++) {
+			uint32_t v = usb_hid_extract_bits_u32(report, len,
+			    (uint32_t)layout->bit_off + (uint32_t)k * layout->bit_size, layout->bit_size);
+			if (v == 0) {
+				continue;
+			}
+			uint16_t u = (uint16_t)v;
+			if (layout->usage_count > 0) {
+				if (v > layout->usage_count) {
+					continue;
+				}
+				u = layout->usages[v - 1u];
+			} else if (layout->usage_min > 0) {
+				if ((int64_t)v < layout->logical_min) {
+					continue;
+				}
+				u = (uint16_t)(layout->usage_min + (v - (uint32_t)layout->logical_min));
+			}
+			if (u != 0 && u != USB_HID_USAGE_AC_PAN && !usb_hid_consumer_in_list(cur, u)) {
+				cur[cur_cnt++] = u;
+			}
+		}
+	}
+
+	for (unsigned i = 0; i < USB_HID_CONSUMER_MAX_KEYS; i++) {
+		uint16_t old_u = state->keys[i];
+		if (old_u != 0 && !usb_hid_consumer_in_list(cur, old_u)) {
+			cb(ctx, USB_HID_PAGE_CONSUMER, old_u, false);
+		}
+	}
+	for (unsigned i = 0; i < USB_HID_CONSUMER_MAX_KEYS; i++) {
+		uint16_t new_u = cur[i];
+		if (new_u != 0 && !usb_hid_consumer_in_list(state->keys, new_u)) {
+			cb(ctx, USB_HID_PAGE_CONSUMER, new_u, true);
+		}
+	}
+	memcpy(state->keys, cur, sizeof(state->keys));
+}
+
+static inline void
+usb_hid_consumer_release_all(struct usb_hid_consumer_state *state, usb_hid_key_cb cb, void *ctx)
+{
+	if (state == NULL || cb == NULL) {
+		return;
+	}
+	for (unsigned i = 0; i < USB_HID_CONSUMER_MAX_KEYS; i++) {
+		if (state->keys[i] != 0) {
+			cb(ctx, USB_HID_PAGE_CONSUMER, state->keys[i], false);
+			state->keys[i] = 0;
+		}
+	}
 }
 
 static inline void

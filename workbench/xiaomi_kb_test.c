@@ -342,6 +342,114 @@ test_hid_report_diffing(void)
 	assert(log.count == 10u);
 	assert(log.events[8].usage == 0xe0 && log.events[8].down);
 	assert(log.events[9].usage == 0x07 && log.events[9].down);
+
+	/* 7. Partial rollover (0x01 in first slot only) must not release held keys. */
+	const uint8_t partial_rollover[9] = { 0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0 };
+	usb_hid_kbd_process_report_id(&st, partial_rollover, sizeof(partial_rollover), 0x05u, record_key, &log);
+	assert(log.count == 10u);
+
+	/* 8. 16-byte padded no-Report-ID packet with Left Ctrl (0x01) alone must NOT strip byte 0. */
+	struct usb_hid_kbd_state st2 = {0};
+	struct key_log log2 = {0};
+	const uint8_t padded_lctrl[16] = { 0x01, 0x00, 0x00, 0x00, 0, 0, 0, 0 };
+	usb_hid_kbd_process_report(&st2, padded_lctrl, sizeof(padded_lctrl), record_key, &log2);
+	assert(log2.count == 1u);
+	assert(log2.events[0].usage == 0xe0 && log2.events[0].down);
+}
+
+static void
+test_hid_kbd_layout_and_consumer(void)
+{
+	/* 1. Report-ID keyboard WITHOUT reserved byte (1B ID + 1B mods + 6B keys = 8 bytes). */
+	static const uint8_t no_rsvd_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x85, 0x01,
+		0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+		0x75, 0x08, 0x95, 0x06, 0x15, 0x00, 0x25, 0x65, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+		0xc0,
+	};
+	struct usb_hid_kbd_layout kl = usb_hid_parse_kbd_layout(no_rsvd_rdesc, sizeof(no_rsvd_rdesc));
+	assert(kl.found && kl.report_id == 1u && kl.mod_bit_off == 0u && kl.key_bit_off == 8u && kl.key_count == 6u);
+
+	struct usb_hid_kbd_state st = {0};
+	struct key_log log = {0};
+	const uint8_t pkt8[8] = { 0x01, 0x02, 0x04, 0, 0, 0, 0, 0 }; /* ID=1, LShift, 'a' */
+	usb_hid_kbd_process_report_layout(&st, &kl, pkt8, sizeof(pkt8), record_key, &log);
+	assert(log.count == 2u);
+	assert(log.events[0].usage == 0xe1 && log.events[0].down);
+	assert(log.events[1].usage == 0x04 && log.events[1].down);
+
+	/* 2. Feature Report ID (0x0A) before Keyboard Input Report ID (0x01). */
+	static const uint8_t feat_first_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x85, 0x0a, 0x06, 0x00, 0xff, 0x09, 0x01, 0x75, 0x08, 0x95, 0x04, 0xb1, 0x02,
+		0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+		0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+		0x75, 0x08, 0x95, 0x06, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+		0xc0,
+	};
+	assert(usb_hid_find_kbd_report_id(feat_first_rdesc, sizeof(feat_first_rdesc)) == 0x01u);
+
+	/* 3. NKRO bitmap keyboard (1B mods + 120-bit key bitmap starting at usage 0x00). */
+	static const uint8_t nkro_rdesc[] = {
+		0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+		0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+		0x19, 0x00, 0x29, 0x77, 0x75, 0x01, 0x95, 0x78, 0x81, 0x02,
+		0xc0,
+	};
+	struct usb_hid_kbd_layout nk = usb_hid_parse_kbd_layout(nkro_rdesc, sizeof(nkro_rdesc));
+	assert(nk.found && nk.key_is_bitmap && nk.key_bit_off == 8u && nk.key_count == 120u);
+	struct usb_hid_kbd_state nkst = {0};
+	struct key_log nklog = {0};
+	uint8_t nkpkt[16] = {0};
+	nkpkt[0] = 0x04;        /* Left Alt (0xE2) */
+	nkpkt[1] = (1u << 4);   /* Usage 0x04 ('a') */
+	usb_hid_kbd_process_report_layout(&nkst, &nk, nkpkt, sizeof(nkpkt), record_key, &nklog);
+	assert(nklog.count == 2u);
+	assert(nklog.events[0].usage == 0xe2 && nklog.events[0].down);
+	assert(nklog.events[1].usage == 0x04 && nklog.events[1].down);
+
+	/* 4. Consumer Control (Variable bitfield + Report ID 3). */
+	static const uint8_t cons_var_rdesc[] = {
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x85, 0x03,
+		0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
+		0x09, 0xe9, 0x09, 0xea, 0x09, 0xcd, 0x81, 0x02,
+		0x75, 0x05, 0x95, 0x01, 0x81, 0x01,
+		0xc0,
+	};
+	struct usb_hid_consumer_layout cl = usb_hid_parse_consumer_layout(cons_var_rdesc, sizeof(cons_var_rdesc));
+	assert(cl.found && cl.report_id == 3u && cl.is_variable && cl.usage_count == 3u);
+	struct usb_hid_consumer_state cst = {0};
+	struct key_log clog = {0};
+	const uint8_t c_down[2] = { 0x03, 0x05 }; /* VolUp (0xE9) + Play/Pause (0xCD) */
+	usb_hid_consumer_process_report(&cst, &cl, c_down, sizeof(c_down), record_key, &clog);
+	assert(clog.count == 2u);
+	assert(clog.events[0].page == USB_HID_PAGE_CONSUMER && clog.events[0].usage == 0xe9 && clog.events[0].down);
+	assert(clog.events[1].page == USB_HID_PAGE_CONSUMER && clog.events[1].usage == 0xcd && clog.events[1].down);
+	usb_hid_consumer_release_all(&cst, record_key, &clog);
+	assert(clog.count == 4u && !clog.events[2].down && !clog.events[3].down);
+
+	/* 5. Consumer Control (16-bit Array + Report ID 4). */
+	static const uint8_t cons_arr_rdesc[] = {
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x85, 0x04,
+		0x15, 0x00, 0x26, 0xff, 0x03,
+		0x19, 0x00, 0x2a, 0xff, 0x03,
+		0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+		0xc0,
+	};
+	struct usb_hid_consumer_layout cla = usb_hid_parse_consumer_layout(cons_arr_rdesc, sizeof(cons_arr_rdesc));
+	assert(cla.found && cla.report_id == 4u && !cla.is_variable && cla.bit_size == 16u);
+	struct usb_hid_consumer_state csta = {0};
+	struct key_log cloga = {0};
+	const uint8_t ca_down[3] = { 0x04, 0xe2, 0x00 }; /* Mute (0x00E2) */
+	usb_hid_consumer_process_report(&csta, &cla, ca_down, sizeof(ca_down), record_key, &cloga);
+	assert(cloga.count == 1u && cloga.events[0].page == USB_HID_PAGE_CONSUMER &&
+	    cloga.events[0].usage == 0xe2 && cloga.events[0].down);
+	const uint8_t ca_up[3] = { 0x04, 0x00, 0x00 };
+	usb_hid_consumer_process_report(&csta, &cla, ca_up, sizeof(ca_up), record_key, &cloga);
+	assert(cloga.count == 2u && cloga.events[1].usage == 0xe2 && !cloga.events[1].down);
 }
 
 static void
@@ -440,6 +548,7 @@ main(void)
 	test_xhci_contexts();
 	test_usb_hid_config_parser();
 	test_hid_report_diffing();
+	test_hid_kbd_layout_and_consumer();
 	test_hid_led_output_reports();
 
 	printf("xiaomi_kb_test: all tests passed\n");
