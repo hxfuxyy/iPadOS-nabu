@@ -20,6 +20,8 @@
 #include <sys/vnode_internal.h>
 #include <sys/xattr.h>
 #include <vfs/vfs_support.h>
+#include <vm/vm_pageout.h>
+#include <sys/mman.h>
 
 #define FAT_HASH_BUCKETS    128u
 #define FAT_IO_CHUNK_MAX    (64u * 1024u)
@@ -44,6 +46,7 @@ struct fat_node {
 	uint64_t fn_parent_ino;
 	struct fat_node *fn_next;
 	bool fn_attached;
+	lck_mtx_t fn_write;
 };
 
 struct fat_mount {
@@ -51,6 +54,7 @@ struct fat_mount {
 	vnode_t fm_devvp;
 	uint32_t fm_devblock;
 	lck_mtx_t fm_lock;
+	lck_mtx_t fm_namespace;
 	struct fat_vol fm_vol;
 	uid_t fm_uid;
 	gid_t fm_gid;
@@ -119,6 +123,7 @@ fat_dev_rw(struct fat_mount *fm, bool is_write, uint64_t off, void *buf, size_t 
 		buf_setblkno(bp, (daddr64_t)(off / bsz));
 		buf_setlblkno(bp, (daddr64_t)(off / bsz));
 		buf_setcount(bp, (uint32_t)chunk);
+		buf_setsize(bp, (uint32_t)chunk);
 		buf_setdataptr(bp, (uintptr_t)ptr);
 		int error = VNOP_STRATEGY(bp);
 		if (error == 0) {
@@ -183,6 +188,7 @@ retry:
 	if (fn == NULL) {
 		return ENOMEM;
 	}
+	lck_mtx_init(&fn->fn_write, &fat_lck_grp, LCK_ATTR_NULL);
 	fn->fn_mount = fm;
 	fn->fn_info = *info;
 	fn->fn_parent_ino = parent_ino;
@@ -204,6 +210,7 @@ retry:
 
 	int error = vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &vfsp, &fn->fn_vp);
 	if (error != 0) {
+		lck_mtx_destroy(&fn->fn_write, &fat_lck_grp);
 		kfree_type(struct fat_node, fn);
 		return error;
 	}
@@ -234,11 +241,10 @@ retry:
 }
 
 static void
-fat_detach_node(struct fat_node *fn)
+fat_detach_locked(struct fat_node *fn)
 {
 	struct fat_mount *fm = fn->fn_mount;
 	uint32_t b = fat_hash_idx(fn->fn_info.ino);
-	lck_mtx_lock(&fm->fm_lock);
 	for (struct fat_node **pp = &fm->fm_hash[b]; *pp != NULL; pp = &(*pp)->fn_next) {
 		if (*pp == fn) {
 			*pp = fn->fn_next;
@@ -246,7 +252,6 @@ fat_detach_node(struct fat_node *fn)
 		}
 	}
 	fn->fn_attached = false;
-	lck_mtx_unlock(&fm->fm_lock);
 }
 
 static int
@@ -254,7 +259,7 @@ fat_mount_common(mount_t mp, vnode_t devvp, user_addr_t data,
     vfs_context_t ctx, enum fat_kind expected_kind)
 {
 	if (vfs_flags(mp) & MNT_UPDATE) {
-		return 0;
+		return ENOTSUP;
 	}
 	if (devvp == NULLVP) {
 		return EINVAL;
@@ -272,11 +277,18 @@ fat_mount_common(mount_t mp, vnode_t devvp, user_addr_t data,
 		}
 	}
 
-	uint32_t devblock = 512u;
-	(void)VNOP_IOCTL(devvp, DKIOCGETBLOCKSIZE, (caddr_t)&devblock, 0, ctx);
-	if (devblock < 512u || devblock > 4096u || (devblock & (devblock - 1u)) != 0u) {
-		devblock = 512u;
-	}
+	uint32_t devblock = 0, physical = 0;
+	uint64_t blocks = 0;
+	int err = VNOP_IOCTL(devvp, DKIOCGETBLOCKSIZE, (caddr_t)&devblock, 0, ctx);
+	if (err) return err;
+	err = VNOP_IOCTL(devvp, DKIOCGETBLOCKCOUNT, (caddr_t)&blocks, 0, ctx);
+	if (err) return err;
+	if (devblock < 512 || devblock > 4096 || (devblock & (devblock - 1)) ||
+	    !blocks || blocks > UINT64_MAX / devblock) return EINVAL;
+	if (VNOP_IOCTL(devvp, DKIOCGETPHYSICALBLOCKSIZE, (caddr_t)&physical, 0, ctx) ||
+	    physical < devblock) physical = devblock;
+	err = buf_invalidateblks(devvp, BUF_WRITE_DATA, 0, 0);
+	if (err) return err;
 
 	struct fat_mount *fm = kalloc_type(struct fat_mount, Z_WAITOK | Z_ZERO);
 	if (fm == NULL) {
@@ -288,6 +300,7 @@ fat_mount_common(mount_t mp, vnode_t devvp, user_addr_t data,
 	fm->fm_uid = args.uid;
 	fm->fm_gid = args.gid;
 	fm->fm_mask = args.mask ? (args.mask & 0777) : 0755;
+	lck_mtx_init(&fm->fm_namespace, &fat_lck_grp, LCK_ATTR_NULL);
 	lck_mtx_init(&fm->fm_lock, &fat_lck_grp, LCK_ATTR_NULL);
 
 	struct fat_io io = {
@@ -297,10 +310,17 @@ fat_mount_common(mount_t mp, vnode_t devvp, user_addr_t data,
 		.sync = fat_io_sync,
 		.alloc = fat_kern_alloc,
 		.free = fat_kern_free,
+		.block_size = physical,
+		.device_bytes = blocks * devblock,
 	};
 	bool rdonly = vfs_isrdonly(mp) != 0;
 	int error = fat_mount(&fm->fm_vol, &io, expected_kind, rdonly);
+	if (!error && !rdonly) {
+		error = fat_sync(&fm->fm_vol);
+		if (error) fat_unmount(&fm->fm_vol);
+	}
 	if (error != 0) {
+		lck_mtx_destroy(&fm->fm_namespace, &fat_lck_grp);
 		lck_mtx_destroy(&fm->fm_lock, &fat_lck_grp);
 		kfree_type(struct fat_mount, fm);
 		return error;
@@ -334,19 +354,51 @@ exfat_vfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 }
 
 static int
+fat_push(vnode_t vp, void *ctx)
+{
+	int *error = ctx;
+	if (vnode_isreg(vp)) {
+		off_t size = ubc_getsize(vp);
+		if (size > 0) *error = ubc_msync(vp, 0, size, NULL, UBC_PUSHDIRTY | UBC_SYNC);
+	}
+	return *error ? VNODE_RETURNED_DONE : VNODE_RETURNED;
+}
+
+static int
+fat_flush(mount_t mp)
+{
+	struct fat_mount *fm = fat_mp(mp);
+	if (!fm || fm->fm_vol.read_only) return 0;
+	int error = 0;
+	int err = vnode_iterate(mp, VNODE_WAIT, fat_push, &error);
+	if (err || error) return err ? err : error;
+	lck_mtx_lock(&fm->fm_lock);
+	error = fat_sync(&fm->fm_vol);
+	lck_mtx_unlock(&fm->fm_lock);
+	return error;
+}
+
+static int
 fat_vfs_unmount(mount_t mp, int mntflags, __unused vfs_context_t ctx)
 {
 	struct fat_mount *fm = fat_mp(mp);
-	int error = vflush(mp, NULLVP, (mntflags & MNT_FORCE) ? FORCECLOSE : 0);
+	int error = fat_flush(mp);
+	if (error && !(mntflags & MNT_FORCE)) return error;
+	error = vflush(mp, NULLVP, (mntflags & MNT_FORCE) ? FORCECLOSE : 0);
 	if (error != 0) {
 		return error;
 	}
 	if (fm != NULL) {
 		lck_mtx_lock(&fm->fm_lock);
-		(void)fat_sync(&fm->fm_vol);
+		if (!fm->fm_vol.read_only) error = fat_sync(&fm->fm_vol);
+		if (error && !(mntflags & MNT_FORCE)) {
+			lck_mtx_unlock(&fm->fm_lock);
+			return error;
+		}
 		fat_unmount(&fm->fm_vol);
 		lck_mtx_unlock(&fm->fm_lock);
 		vfs_setfsprivate(mp, NULL);
+		lck_mtx_destroy(&fm->fm_namespace, &fat_lck_grp);
 		lck_mtx_destroy(&fm->fm_lock, &fat_lck_grp);
 		kfree_type(struct fat_mount, fm);
 	}
@@ -407,14 +459,7 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 static int
 fat_vfs_sync(mount_t mp, __unused int waitfor, __unused vfs_context_t ctx)
 {
-	struct fat_mount *fm = fat_mp(mp);
-	if (fm == NULL || fm->fm_vol.read_only) {
-		return 0;
-	}
-	lck_mtx_lock(&fm->fm_lock);
-	(void)fat_sync(&fm->fm_vol);
-	lck_mtx_unlock(&fm->fm_lock);
-	return 0;
+	return fat_flush(mp);
 }
 
 static int
@@ -441,7 +486,7 @@ fat_vnop_lookup(struct vnop_lookup_args *ap)
 		return err;
 	}
 	if (cnp->cn_flags & ISDOTDOT) {
-		if (dn->fn_info.is_root) {
+		if (vnode_isvroot(dvp)) {
 			int err = vnode_get(dvp);
 			if (err == 0) *ap->a_vpp = dvp;
 			return err;
@@ -451,15 +496,18 @@ fat_vnop_lookup(struct vnop_lookup_args *ap)
 			*ap->a_vpp = parent;
 			return 0;
 		}
-		return fat_vfs_root(fm->fm_mp, ap->a_vpp, ap->a_context);
+		return ESTALE;
 	}
 
 	struct fat_node_info found;
+	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
-	int error = fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
+	int error = !dn->fn_attached ? ESTALE : fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
 	    (size_t)cnp->cn_namelen, &found);
 	lck_mtx_unlock(&fm->fm_lock);
 
+	if (!error) error = fat_get_vnode(fm, &found, dn->fn_info.ino, dvp, cnp, ap->a_vpp);
+	lck_mtx_unlock(&fm->fm_namespace);
 	if (error == ENOENT) {
 		if ((cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
 		    (cnp->cn_flags & ISLASTCN)) {
@@ -470,20 +518,22 @@ fat_vnop_lookup(struct vnop_lookup_args *ap)
 		}
 		return ENOENT;
 	}
-	if (error != 0) {
-		return error;
-	}
-	return fat_get_vnode(fm, &found, dn->fn_info.ino, dvp, cnp, ap->a_vpp);
+	return error;
 }
 
 static int
 fat_vnop_open(struct vnop_open_args *ap)
 {
-	struct fat_mount *fm = fat_vn(ap->a_vp)->fn_mount;
-	if (fm->fm_vol.read_only && (ap->a_mode & (FWRITE | O_TRUNC | O_CREAT))) {
-		return EROFS;
+	struct fat_node *fn = fat_vn(ap->a_vp);
+	struct fat_mount *fm = fn->fn_mount;
+	lck_mtx_lock(&fm->fm_lock);
+	int error = fn->fn_attached ? fm->fm_vol.io_error : ESTALE;
+	if (!error && (ap->a_mode & (FWRITE | O_TRUNC))) {
+		if (fm->fm_vol.read_only) error = EROFS;
+		else if (fn->fn_info.attr & FAT_ATTR_READ_ONLY) error = EACCES;
 	}
-	return 0;
+	lck_mtx_unlock(&fm->fm_lock);
+	return error;
 }
 
 static int
@@ -561,21 +611,21 @@ fat_vnop_setattr(struct vnop_setattr_args *ap)
 		if (vnode_isdir(vp)) {
 			return EISDIR;
 		}
+		lck_mtx_lock(&fn->fn_write);
 		lck_mtx_lock(&fm->fm_lock);
-		error = fat_truncate(&fm->fm_vol, &fn->fn_info, vap->va_data_size, fat_now_sec());
+		error = !fn->fn_attached ? ESTALE : fat_truncate(&fm->fm_vol, &fn->fn_info, vap->va_data_size, fat_now_sec());
 		uint64_t new_sz = fn->fn_info.size;
 		lck_mtx_unlock(&fm->fm_lock);
-		if (error != 0) {
-			return error;
-		}
-		ubc_setsize(vp, (off_t)new_sz);
+		if (!error) error = ubc_setsize_ex(vp, (off_t)new_sz, 0);
+		lck_mtx_unlock(&fn->fn_write);
+		if (error) return error;
 		VATTR_SET_SUPPORTED(vap, va_data_size);
 	}
 	if (VATTR_IS_ACTIVE(vap, va_modify_time) || VATTR_IS_ACTIVE(vap, va_access_time)) {
 		int64_t mt = VATTR_IS_ACTIVE(vap, va_modify_time) ? (int64_t)vap->va_modify_time.tv_sec : 0;
 		int64_t at = VATTR_IS_ACTIVE(vap, va_access_time) ? (int64_t)vap->va_access_time.tv_sec : 0;
 		lck_mtx_lock(&fm->fm_lock);
-		error = fat_set_times(&fm->fm_vol, &fn->fn_info, mt, at);
+		error = !fn->fn_attached ? ESTALE : fat_set_times(&fm->fm_vol, &fn->fn_info, mt, at);
 		lck_mtx_unlock(&fm->fm_lock);
 		if (error != 0) {
 			return error;
@@ -613,7 +663,7 @@ fat_vnop_read(struct vnop_read_args *ap)
 		if (want > FAT_IO_CHUNK_MAX) want = FAT_IO_CHUNK_MAX;
 		size_t got = 0u;
 		lck_mtx_lock(&fm->fm_lock);
-		error = fat_read_file(&fm->fm_vol, &fn->fn_info, (uint64_t)uio_offset(uio),
+		error = !fn->fn_attached ? ESTALE : fat_read_file(&fm->fm_vol, &fn->fn_info, (uint64_t)uio_offset(uio),
 		    kbuf, want, &got);
 		lck_mtx_unlock(&fm->fm_lock);
 		if (error != 0 || got == 0u) {
@@ -641,41 +691,50 @@ fat_vnop_write(struct vnop_write_args *ap)
 	if (!vnode_isreg(vp)) return EINVAL;
 	if (uio_resid(uio) == 0) return 0;
 
+	if (uio_offset(uio) < 0 && !(ap->a_ioflag & IO_APPEND)) return EINVAL;
+	uint8_t *kbuf = kalloc_data(FAT_IO_CHUNK_MAX, Z_WAITOK);
+	if (!kbuf) return ENOMEM;
+	lck_mtx_lock(&fn->fn_write);
 	if (ap->a_ioflag & IO_APPEND) {
 		lck_mtx_lock(&fm->fm_lock);
 		uio_setoffset(uio, (off_t)fn->fn_info.size);
 		lck_mtx_unlock(&fm->fm_lock);
 	}
-	if (uio_offset(uio) < 0) return EINVAL;
-
-	uint8_t *kbuf = kalloc_data(FAT_IO_CHUNK_MAX, Z_WAITOK);
-	if (kbuf == NULL) return ENOMEM;
-
 	int error = 0;
-	uint64_t final_size = 0u;
-	while (uio_resid(uio) > 0) {
-		size_t want = (size_t)uio_resid(uio);
+	uio_t copy = uio_duplicate(uio);
+	if (!copy) error = ENOMEM;
+	while (!error && uio_resid(uio) > 0) {
+		uio_update(uio, 0);
+		size_t want = uio_curriovlen(uio);
 		if (want > FAT_IO_CHUNK_MAX) want = FAT_IO_CHUNK_MAX;
 		off_t pos = uio_offset(uio);
-		error = uiomove((caddr_t)kbuf, (int)want, uio);
-		if (error != 0) {
+		if (!want || want > (uint64_t)INT64_MAX - pos) {
+			error = EFBIG;
 			break;
 		}
-		size_t written = 0u;
+		error = uiomove((caddr_t)kbuf, (int)want, copy);
+		if (!error) error = ubc_msync(vp, pos, pos + want, NULL, UBC_PUSHDIRTY | UBC_SYNC);
+		if (error) break;
+		size_t written = 0;
 		lck_mtx_lock(&fm->fm_lock);
-		error = fat_write_file(&fm->fm_vol, &fn->fn_info, (uint64_t)pos,
-		    kbuf, want, &written, fat_now_sec());
-		final_size = fn->fn_info.size;
+		error = !fn->fn_attached ? ESTALE : fat_write_file(&fm->fm_vol, &fn->fn_info,
+		    (uint64_t)pos, kbuf, want, &written, fat_now_sec());
+		off_t size = (off_t)fn->fn_info.size;
 		lck_mtx_unlock(&fm->fm_lock);
-		if (error != 0) {
-			break;
-		}
+		if (error) break;
+		uio_update(uio, written);
+		error = ubc_setsize_ex(vp, size, 0);
+		if (!error) error = ubc_msync(vp, pos, pos + written, NULL,
+		    UBC_PUSHDIRTY | UBC_SYNC | UBC_INVALIDATE);
 	}
+	if (!error && (ap->a_ioflag & IO_SYNC)) {
+		lck_mtx_lock(&fm->fm_lock);
+		error = fat_sync(&fm->fm_vol);
+		lck_mtx_unlock(&fm->fm_lock);
+	}
+	if (copy) uio_free(copy);
+	lck_mtx_unlock(&fn->fn_write);
 	kfree_data(kbuf, FAT_IO_CHUNK_MAX);
-	if (error == 0) {
-		ubc_setsize(vp, (off_t)final_size);
-		(void)ubc_msync(vp, 0, (off_t)final_size, NULL, UBC_INVALIDATE);
-	}
 	return error;
 }
 
@@ -691,7 +750,8 @@ fat_vnop_pagein(struct vnop_pagein_args *ap)
 	vm_offset_t address = 0;
 	int error = 0;
 
-	if (upl == NULL) return EINVAL;
+	if (!upl || !ap->a_size || upl_offset > upl_get_size(upl) ||
+	    ap->a_size > upl_get_size(upl) - upl_offset) return EINVAL;
 	if (offset < 0 || (offset & PAGE_MASK_64) || (ap->a_size & PAGE_MASK) ||
 	    (upl_offset & PAGE_MASK)) {
 		error = EINVAL;
@@ -709,7 +769,8 @@ fat_vnop_pagein(struct vnop_pagein_args *ap)
 	uint8_t *dst = (uint8_t *)address + upl_offset;
 	size_t got = 0u;
 	lck_mtx_lock(&fm->fm_lock);
-	error = fat_read_file(&fm->fm_vol, &fn->fn_info, (uint64_t)offset, dst,
+	error = !fn->fn_attached ? ESTALE : (uint64_t)offset >= fn->fn_info.size ? EFAULT :
+	    fat_read_file(&fm->fm_vol, &fn->fn_info, (uint64_t)offset, dst,
 	    (size_t)ap->a_size, &got);
 	lck_mtx_unlock(&fm->fm_lock);
 	if (error == 0 && got < (size_t)ap->a_size) {
@@ -741,8 +802,12 @@ fat_vnop_pageout(struct vnop_pageout_args *ap)
 	vm_offset_t address = 0;
 	int error = 0;
 
-	if (upl == NULL) return EINVAL;
-	if (fm->fm_vol.read_only) {
+	if (!upl || !ap->a_size || upl_offset > upl_get_size(upl) ||
+	    ap->a_size > upl_get_size(upl) - upl_offset) return EINVAL;
+	if (offset < 0 || (offset & PAGE_MASK_64) || (ap->a_size & PAGE_MASK) ||
+	    (upl_offset & PAGE_MASK)) {
+		error = EINVAL;
+	} else if (fm->fm_vol.read_only) {
 		error = EROFS;
 	} else if (ubc_upl_map(upl, &address) != KERN_SUCCESS) {
 		error = ENOMEM;
@@ -757,7 +822,9 @@ fat_vnop_pageout(struct vnop_pageout_args *ap)
 
 	lck_mtx_lock(&fm->fm_lock);
 	uint64_t fsize = fn->fn_info.size;
-	if ((uint64_t)offset < fsize) {
+	if (!fn->fn_attached) {
+		error = ESTALE;
+	} else if ((uint64_t)offset < fsize) {
 		size_t want = (size_t)ap->a_size;
 		if ((uint64_t)want > fsize - (uint64_t)offset) {
 			want = (size_t)(fsize - (uint64_t)offset);
@@ -788,15 +855,17 @@ fat_vnop_create_common(vnode_t dvp, struct componentname *cnp, bool is_dir, vnod
 	if (fm->fm_vol.read_only) return EROFS;
 
 	struct fat_node_info created;
+	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
-	int error = fat_create(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
+	int error = !dn->fn_attached ? ESTALE : fat_create(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
 	    (size_t)cnp->cn_namelen, is_dir, fat_now_sec(), &created);
 	lck_mtx_unlock(&fm->fm_lock);
-	if (error != 0) {
-		return error;
+	if (!error) {
+		cache_purge_negatives(dvp);
+		error = fat_get_vnode(fm, &created, dn->fn_info.ino, dvp, cnp, vpp);
 	}
-	cache_purge_negatives(dvp);
-	return fat_get_vnode(fm, &created, dn->fn_info.ino, dvp, cnp, vpp);
+	lck_mtx_unlock(&fm->fm_namespace);
+	return error;
 }
 
 static int
@@ -818,15 +887,24 @@ fat_vnop_remove_common(vnode_t dvp, vnode_t vp, struct componentname *cnp, bool 
 	struct fat_mount *fm = dn->fn_mount;
 	if (fm->fm_vol.read_only) return EROFS;
 
+	struct fat_node *fn = fat_vn(vp);
+	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
-	int error = fat_unlink(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
+	struct fat_node_info current;
+	int error = !dn->fn_attached || !fn->fn_attached ? ESTALE :
+	    fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr, cnp->cn_namelen, &current);
+	if (!error && current.ino != fn->fn_info.ino) error = ESTALE;
+	if (!error && vnode_isinuse(vp, 0)) error = EBUSY;
+	if (!error) error = fat_unlink(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
 	    (size_t)cnp->cn_namelen, is_dir);
+	if (!error) fat_detach_locked(fn);
 	lck_mtx_unlock(&fm->fm_lock);
-	if (error == 0) {
+	if (!error) {
 		cache_purge(vp);
 		cache_purge(dvp);
 		vnode_recycle(vp);
 	}
+	lck_mtx_unlock(&fm->fm_namespace);
 	return error;
 }
 
@@ -851,32 +929,67 @@ fat_vnop_rename(struct vnop_rename_args *ap)
 	if (fm->fm_vol.read_only) return EROFS;
 	if (tdn->fn_mount != fm) return EXDEV;
 
+	struct fat_node *fn = fat_vn(ap->a_fvp);
+	struct fat_node *tn = ap->a_tvp ? fat_vn(ap->a_tvp) : NULL;
+	struct componentname *from = ap->a_fcnp, *to = ap->a_tcnp;
+	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
-	int error = fat_rename(&fm->fm_vol, &fdn->fn_info,
-	    ap->a_fcnp->cn_nameptr, (size_t)ap->a_fcnp->cn_namelen,
-	    &tdn->fn_info, ap->a_tcnp->cn_nameptr, (size_t)ap->a_tcnp->cn_namelen,
-	    fat_now_sec());
+	struct fat_node_info current;
+	int error = !fdn->fn_attached || !tdn->fn_attached || !fn->fn_attached ? ESTALE :
+	    fat_lookup(&fm->fm_vol, &fdn->fn_info, from->cn_nameptr, from->cn_namelen, &current);
+	if (!error && current.ino != fn->fn_info.ino) error = ESTALE;
+	if (!error) {
+		error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to->cn_nameptr, to->cn_namelen, &current);
+		if (!error && (!tn || !tn->fn_attached || tn->fn_info.ino != current.ino)) error = ESTALE;
+		if (error == ENOENT && !tn) error = 0;
+	}
+	if (!error && tn && tn != fn && vnode_isinuse(ap->a_tvp, 0)) error = EBUSY;
+	if (!error && tn != fn) {
+		error = fat_rename(&fm->fm_vol, &fdn->fn_info, from->cn_nameptr, from->cn_namelen,
+		    &tdn->fn_info, to->cn_nameptr, to->cn_namelen, fat_now_sec());
+		if (!error) {
+			if (tn) fat_detach_locked(tn);
+			fat_detach_locked(fn);
+			error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to->cn_nameptr, to->cn_namelen, &current);
+			if (!error) {
+				fn->fn_info = current;
+				fn->fn_parent_ino = tdn->fn_info.ino;
+				uint32_t b = fat_hash_idx(current.ino);
+				fn->fn_next = fm->fm_hash[b];
+				fm->fm_hash[b] = fn;
+				fn->fn_attached = true;
+				if (current.is_dir) {
+					for (unsigned i = 0; i < FAT_HASH_BUCKETS; i++)
+						for (struct fat_node *child = fm->fm_hash[i]; child; child = child->fn_next)
+							if (child->fn_info.parent_cluster == current.first_cluster)
+								child->fn_parent_ino = current.ino;
+				}
+			}
+		}
+	}
 	lck_mtx_unlock(&fm->fm_lock);
-	if (error == 0) {
+	if (!error && tn != fn) {
 		cache_purge(ap->a_fvp);
-		if (ap->a_tvp != NULLVP) {
+		if (tn) {
 			cache_purge(ap->a_tvp);
 			vnode_recycle(ap->a_tvp);
 		}
-		cache_purge(ap->a_fdvp);
-		cache_purge(ap->a_tdvp);
-		vnode_recycle(ap->a_fvp);
+		cache_purge_negatives(ap->a_tdvp);
+		vnode_update_identity(ap->a_fvp, ap->a_tdvp, to->cn_nameptr, to->cn_namelen,
+		    to->cn_hash, VNODE_UPDATE_PARENT | VNODE_UPDATE_NAME);
 	}
+	lck_mtx_unlock(&fm->fm_namespace);
 	return error;
 }
 
 struct fat_rd_ctx {
-	struct uio *rd_uio;
+	uint8_t *data;
+	size_t capacity;
+	size_t used;
 	off_t rd_start;
 	off_t rd_pos;
 	int rd_count;
 	bool rd_full;
-	int rd_error;
 };
 
 static int
@@ -894,15 +1007,13 @@ fat_readdir_emit(struct fat_rd_ctx *rc, const char *name, size_t name_len,
 	de.d_reclen = (uint16_t)FAT_DIRSIZ(name_len);
 
 	if (rc->rd_pos >= rc->rd_start) {
-		if (uio_resid(rc->rd_uio) < (user_ssize_t)de.d_reclen) {
+		if (de.d_reclen > rc->capacity - rc->used) {
 			rc->rd_full = true;
 			return EEXIST;
 		}
 		memcpy(de.d_name, name, name_len);
-		rc->rd_error = uiomove((caddr_t)&de, de.d_reclen, rc->rd_uio);
-		if (rc->rd_error != 0) {
-			return EEXIST;
-		}
+		memcpy(rc->data + rc->used, &de, de.d_reclen);
+		rc->used += de.d_reclen;
 		rc->rd_count++;
 	}
 	rc->rd_pos += de.d_reclen;
@@ -933,20 +1044,25 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 
 	struct fat_rd_ctx rc;
 	bzero(&rc, sizeof(rc));
-	rc.rd_uio = ap->a_uio;
 	rc.rd_start = uio_offset(ap->a_uio);
+	if (rc.rd_start < 0 || uio_resid(ap->a_uio) <= 0) return EINVAL;
+	rc.capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
+	rc.data = kalloc_data(rc.capacity, Z_WAITOK);
+	if (!rc.data) return ENOMEM;
+	lck_mtx_lock(&fm->fm_lock);
 
 	int error = fat_readdir_emit(&rc, ".", 1u, fn->fn_info.ino, DT_DIR);
 	if (error == 0) {
 		error = fat_readdir_emit(&rc, "..", 2u, fn->fn_parent_ino, DT_DIR);
 	}
 	if (error == 0) {
-		lck_mtx_lock(&fm->fm_lock);
-		error = fat_readdir(&fm->fm_vol, &fn->fn_info, fat_readdir_cb_impl, &rc);
-		lck_mtx_unlock(&fm->fm_lock);
+		error = !fn->fn_attached ? ESTALE :
+		    fat_readdir(&fm->fm_vol, &fn->fn_info, fat_readdir_cb_impl, &rc);
 	}
-	if (error == EEXIST) error = 0;
-	if (rc.rd_error != 0) return rc.rd_error;
+	lck_mtx_unlock(&fm->fm_lock);
+	if (error == EEXIST) error = rc.used ? 0 : EINVAL;
+	if (!error && rc.used) error = uiomove((caddr_t)rc.data, (int)rc.used, ap->a_uio);
+	kfree_data(rc.data, rc.capacity);
 	if (error != 0) return error;
 
 	uio_setoffset(ap->a_uio, rc.rd_pos);
@@ -960,10 +1076,13 @@ fat_vnop_fsync(struct vnop_fsync_args *ap)
 {
 	struct fat_mount *fm = fat_vn(ap->a_vp)->fn_mount;
 	if (fm->fm_vol.read_only) return 0;
+	int error = 0;
+	fat_push(ap->a_vp, &error);
+	if (error) return error;
 	lck_mtx_lock(&fm->fm_lock);
-	(void)fat_sync(&fm->fm_vol);
+	error = fat_sync(&fm->fm_vol);
 	lck_mtx_unlock(&fm->fm_lock);
-	return 0;
+	return error;
 }
 
 static int
@@ -979,6 +1098,12 @@ fat_vnop_listxattr(struct vnop_listxattr_args *ap)
 		*ap->a_size = 0;
 	}
 	return 0;
+}
+
+static int
+fat_vnop_mmap_check(struct vnop_mmap_check_args *ap)
+{
+	return (ap->a_flags & PROT_WRITE) ? EACCES : 0;
 }
 
 static int
@@ -1026,8 +1151,12 @@ fat_vnop_reclaim(struct vnop_reclaim_args *ap)
 	vnode_t vp = ap->a_vp;
 	struct fat_node *fn = fat_vn(vp);
 	if (fn != NULL) {
-		fat_detach_node(fn);
+		struct fat_mount *fm = fn->fn_mount;
+		lck_mtx_lock(&fm->fm_lock);
+		if (fn->fn_attached) fat_detach_locked(fn);
+		lck_mtx_unlock(&fm->fm_lock);
 		vnode_clearfsnode(vp);
+		lck_mtx_destroy(&fn->fn_write, &fat_lck_grp);
 		kfree_type(struct fat_node, fn);
 	}
 	return 0;
@@ -1053,6 +1182,7 @@ static const struct vnodeopv_entry_desc fat_vnodeop_entries[] = {
 	{ .opve_op = &vnop_fsync_desc,     .opve_impl = (VOPFUNC)fat_vnop_fsync },
 	{ .opve_op = &vnop_getxattr_desc,  .opve_impl = (VOPFUNC)fat_vnop_getxattr },
 	{ .opve_op = &vnop_listxattr_desc, .opve_impl = (VOPFUNC)fat_vnop_listxattr },
+	{ .opve_op = &vnop_mmap_check_desc, .opve_impl = (VOPFUNC)fat_vnop_mmap_check },
 	{ .opve_op = &vnop_mmap_desc,      .opve_impl = (VOPFUNC)fat_vnop_mmap },
 	{ .opve_op = &vnop_mnomap_desc,    .opve_impl = (VOPFUNC)fat_vnop_mnomap },
 	{ .opve_op = &vnop_pagein_desc,    .opve_impl = (VOPFUNC)fat_vnop_pagein },

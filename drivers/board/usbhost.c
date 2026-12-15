@@ -286,6 +286,7 @@ struct usb_uac_dev {
 };
 
 struct usb_msc_disk {
+	uint32_t generation;
 	bool online;
 	uint8_t slot_id;
 	uint8_t iface_num;
@@ -946,6 +947,7 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 			continue;
 		}
 
+		uint32_t actual = 0;
 		if (data_len > 0 && data_buf != NULL) {
 			if (!dir_in) {
 				memcpy((void *)(usb_dma_va + USB_DMA_MSC_DATA_OFF), data_buf, data_len);
@@ -954,11 +956,11 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 			if (dir_in) {
 				ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_in_dci,
 				    &disk->bulk_in_ring, in_ring_off, USB_DMA_MSC_DATA_OFF,
-				    data_len, true, &cc, NULL);
+				    data_len, true, &cc, &actual);
 			} else {
 				ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_out_dci,
 				    &disk->bulk_out_ring, out_ring_off, USB_DMA_MSC_DATA_OFF,
-				    data_len, false, &cc, NULL);
+				    data_len, false, &cc, &actual);
 			}
 			if (!ok) {
 				if (cc == XHCI_TRB_COMP_STALL_ERR) {
@@ -976,7 +978,8 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 					continue;
 				}
 			} else if (dir_in) {
-				memcpy(data_buf, (const void *)(usb_dma_va + USB_DMA_MSC_DATA_OFF), data_len);
+				memcpy(data_buf, (const void *)(usb_dma_va + USB_DMA_MSC_DATA_OFF), actual);
+				if (actual < data_len) memset((uint8_t *)data_buf + actual, 0, data_len - actual);
 			}
 		}
 
@@ -1004,6 +1007,8 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 		if (csw_status_out != NULL) {
 			*csw_status_out = csw.status;
 		}
+		if ((actual != data_len || csw.data_residue) && cdb[0] != SCSI_OP_INQUIRY &&
+		    cdb[0] != SCSI_OP_REQUEST_SENSE) return EIO;
 		return csw.status == USB_MSC_CSW_OK ? 0 : EIO;
 	}
 	return EIO;
@@ -1013,13 +1018,13 @@ static bool
 usb_msc_slice_bounds(uint32_t minor_num, struct usb_msc_disk **disk_out,
     uint32_t *slice_out, uint64_t *start_lba_out, uint64_t *num_blocks_out)
 {
-	uint32_t didx = minor_num / USB_MSC_MINORS_PER_DISK;
-	uint32_t slice = minor_num % USB_MSC_MINORS_PER_DISK;
+	uint32_t didx = (minor_num & 0xffu) / USB_MSC_MINORS_PER_DISK;
+	uint32_t slice = (minor_num & 0xffu) % USB_MSC_MINORS_PER_DISK;
 	if (didx >= USB_MSC_MAX_DISKS) {
 		return false;
 	}
 	struct usb_msc_disk *disk = &usb_disks[didx];
-	if (!disk->online) {
+	if (!disk->online || disk->generation != (minor_num >> 8)) {
 		return false;
 	}
 	if (slice == 0) {
@@ -1154,7 +1159,7 @@ usb_msc_strategy(buf_t bp)
 	}
 	mapped = 1;
 	lck_mtx_lock(&usb_xhci_lock);
-	if (!disk->online) {
+	if (!disk->online || disk->generation != (m >> 8)) {
 		error = ENXIO;
 	} else {
 		error = usb_msc_rw_blocks_locked(disk, writing, start_lba + (offset / pbsize),
@@ -1218,9 +1223,7 @@ usb_msc_ioctl(dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused 
 	case DKIOCSYNCHRONIZE: {
 		uint8_t cdb[16];
 		uint8_t cdb_len = scsi_cdb_sync_cache10(cdb);
-		/* Ignore unsupported SYNCHRONIZE CACHE on simple flash controllers. */
-		(void)usb_msc_scsi_cmd_locked(disk, 0u, cdb, cdb_len, NULL, 0u, false, NULL);
-		error = 0;
+		error = usb_msc_scsi_cmd_locked(disk, 0u, cdb, cdb_len, NULL, 0u, false, NULL);
 		break;
 	}
 	case DKIOCGETMAXBLOCKCOUNTREAD:
@@ -1298,7 +1301,7 @@ usb_msc_cread(dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 
 		lck_mtx_lock(&usb_xhci_lock);
-		if (!disk->online) {
+		if (!disk->online || disk->generation != (m >> 8)) {
 			error = ENXIO;
 		} else {
 			error = usb_msc_rw_blocks_locked(disk, false,
@@ -1353,7 +1356,7 @@ usb_msc_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 		error = uiomove((caddr_t)bounce, (int)n, uio);
 		if (error == 0) {
 			lck_mtx_lock(&usb_xhci_lock);
-			if (!disk->online) {
+			if (!disk->online || disk->generation != (m >> 8)) {
 				error = ENXIO;
 			} else {
 				error = usb_msc_rw_blocks_locked(disk, true,
@@ -1432,7 +1435,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	}
 	int disk_idx = -1;
 	for (unsigned i = 0; i < USB_MSC_MAX_DISKS; i++) {
-		if (!usb_disks[i].online) {
+		if (!usb_disks[i].online && usb_disks[i].generation < 0xffffu) {
 			disk_idx = (int)i;
 			break;
 		}
@@ -1443,7 +1446,9 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	}
 
 	struct usb_msc_disk *disk = &usb_disks[disk_idx];
+	uint32_t generation = disk->generation + 1u;
 	memset(disk, 0, sizeof(*disk));
+	disk->generation = generation;
 	disk->online = true;
 	disk->slot_id = dev->slot_id;
 	disk->iface_num = ep->interface_num;
@@ -1558,6 +1563,10 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 		}
 		disk->use_rw16 = true;
 	}
+	if (!disk->block_size || disk->num_blocks > UINT64_MAX / disk->block_size) {
+		disk->online = false;
+		return -1;
+	}
 	for (unsigned s = 0; s < USB_MSC_MINORS_PER_DISK; s++) {
 		disk->logical_bsize[s] = disk->block_size;
 	}
@@ -1599,6 +1608,18 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 		}
 	}
 
+	for (size_t i = 0; i < disk->part_count; i++) {
+		const struct usb_msc_partition *a = &disk->parts[i];
+		for (size_t j = 0; j < i; j++) {
+			const struct usb_msc_partition *b = &disk->parts[j];
+			if (a->start_lba < b->start_lba + b->num_blocks &&
+			    b->start_lba < a->start_lba + a->num_blocks) {
+				disk->online = false;
+				return -1;
+			}
+		}
+	}
+
 	/* Create /dev/usbN, /dev/rusbN and partition slices /dev/usbNsP, /dev/rusbNsP outside usb_xhci_lock. */
 	uint64_t total_mb = (disk->num_blocks * disk->block_size) >> 20;
 	size_t pcnt = disk->part_count;
@@ -1606,7 +1627,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	void *cn[USB_MSC_MINORS_PER_DISK] = {0};
 	lck_mtx_unlock(&usb_xhci_lock);
 	for (unsigned s = 0; s <= pcnt; s++) {
-		uint32_t m = (uint32_t)disk_idx * USB_MSC_MINORS_PER_DISK + s;
+		uint32_t m = (generation << 8) | ((uint32_t)disk_idx * USB_MSC_MINORS_PER_DISK + s);
 		char bname[24], cname[24];
 		if (s == 0) {
 			snprintf(bname, sizeof(bname), "usb%d", disk_idx);
@@ -1621,7 +1642,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 		    DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0660, "%s", cname);
 	}
 	lck_mtx_lock(&usb_xhci_lock);
-	if (!disk->online) {
+	if (!disk->online || disk->generation != generation) {
 		lck_mtx_unlock(&usb_xhci_lock);
 		for (unsigned s = 0; s <= pcnt; s++) {
 			if (bn[s] != NULL) devfs_remove(bn[s]);

@@ -13,6 +13,7 @@ struct mem_vol {
 	size_t size;
 	uint32_t sector_size;
 	bool unplugged;
+	uint64_t fail_at;
 };
 
 static int
@@ -35,6 +36,7 @@ mem_write(void *ctx, uint64_t off, const void *buf, size_t len)
 	assert((off % m->sector_size) == 0u);
 	assert((len % m->sector_size) == 0u);
 	if (off > m->size || len > m->size - (size_t)off) return EIO;
+	if (m->fail_at && off == m->fail_at) return EIO;
 	memcpy(m->data + off, buf, len);
 	return 0;
 }
@@ -195,11 +197,26 @@ make_exfat_image(size_t *out_size)
 	put32(fat + 12u, 0xffffffffu);
 
 	uint8_t *bm = img + heap_off * bps;
-	bm[0] = 0x03u;
+	bm[0] = 0x07u;
+	put32(fat + 16, 0xffffffffu);
+	uint8_t *table = bm + 2 * csize;
+	for (unsigned i = 0; i < 128; i++)
+		put16(table + 2 * i, i >= 'a' && i <= 'z' ? i - 32 : i);
+	put16(table + 256, 0xffff);
+	put16(table + 258, 65536 - 128);
+	uint32_t sum = 0;
+	for (unsigned i = 0; i < 260; i++) sum = ((sum >> 1) | (sum << 31)) + table[i];
 
 	uint8_t *root = img + heap_off * bps + csize;
 	root[0] = 0x81u;
-	root[1] = EXFAT_FLAG_ALLOC_POSS | EXFAT_FLAG_NO_FAT_CHAIN;
+	root[64] = 0x82;
+	put32(root + 68, sum);
+	put32(root + 84, 4);
+	put64(root + 88, 260);
+	sum = 0;
+	for (unsigned i = 0; i < 11 * bps; i++)
+		if (i != 106 && i != 107 && i != 112) sum = ((sum >> 1) | (sum << 31)) + img[i];
+	for (unsigned i = 11 * bps; i < 12 * bps; i += 4) put32(img + i, sum);
 	put32(root + 20u, 2u);
 	put64(root + 24u, (clusters + 7u) / 8u);
 
@@ -373,10 +390,276 @@ test_invalid_images(void)
 	assert(fat_mount(&vol, &io, FAT_KIND_ANY, false) == EINVAL);
 }
 
+static struct fat_io
+mem_io(struct mem_vol *mv)
+{
+	return (struct fat_io){ .ctx = mv, .read = mem_read, .write = mem_write,
+	    .sync = mem_sync, .alloc = host_alloc, .free = host_free,
+	    .block_size = mv->sector_size, .device_bytes = mv->size };
+}
+
+static uint32_t
+get32(const uint8_t *p)
+{
+	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void
+test_corruption(void)
+{
+	struct mem_vol m = { .sector_size = 512 };
+	m.data = make_fat32_image(&m.size);
+	struct fat_io io = mem_io(&m);
+	struct fat_vol v;
+	struct fat_node_info root, x, y;
+	uint8_t *fat = m.data + 32 * 512;
+	uint32_t fatlen = get32(m.data + 36);
+	put32(m.data + 36, 1);
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	put32(m.data + 36, fatlen);
+	put32(fat + 8, 2);
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	put16(m.data + 40, 0x81);
+	put32(m.data + 512 + 488, 1);
+	assert(fat_mount(&v, &io, 0, false) == 0);
+	assert(v.free_clusters == 65599);
+	fat_root_info(&v, &root);
+	assert(fat_create(&v, &root, "a", 1, false, 0, &x) == 0);
+	assert(fat_write_file(&v, &x, 0, "A", 1, NULL, 0) == 0);
+	assert(get32(fat + 12) == 0 && get32(m.data + 512 + 488) == 65598);
+	assert(fat_create(&v, &root, "b", 1, false, 0, &y) == 0);
+	uint8_t *entry = m.data + v.data_offset;
+	memcpy(entry + 32 + 26, entry + 26, 6);
+	fat_unmount(&v);
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	free(m.data);
+
+	m.data = make_exfat_image(&m.size);
+	io = mem_io(&m);
+	m.data[120] ^= 1;
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	m.data[120] ^= 1;
+	uint8_t *bitmap = m.data + 32 * 512;
+	bitmap[0] &= ~2u;
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	bitmap[0] |= 2;
+	assert(!fat_mount(&v, &io, 0, false));
+	fat_root_info(&v, &root);
+	assert(!fat_create(&v, &root, "dir", 3, true, 0, &x));
+	assert(!fat_create(&v, &root, "file", 4, false, 0, &y));
+	assert(!fat_write_file(&v, &y, 0, "guard", 5, NULL, 0));
+	assert(fat_truncate(&v, &y, UINT64_MAX, 0) == EFBIG);
+	assert(fat_write_file(&v, &y, UINT64_MAX, "a", 1, NULL, 0) == EFBIG);
+	assert(fat_rename(&v, &root, "dir", 3, &x, "loop", 4, 0) == EINVAL);
+	for (int i = 0; i < 50; i++) {
+		char name[16];
+		int len = snprintf(name, sizeof(name), "item%d", i);
+		assert(!fat_create(&v, &x, name, len, false, 0, NULL));
+	}
+	assert(x.size == 8192 && !(x.exfat_flags & EXFAT_FLAG_NO_FAT_CHAIN));
+	uint8_t *primary = bitmap + 4096 + y.dir_entry_index * 32;
+	fat_unmount(&v);
+	assert(!fat_mount(&v, &io, 0, false));
+	char guard[5];
+	assert(!fat_read_file(&v, &y, 0, guard, 5, NULL) && !memcmp(guard, "guard", 5));
+	m.unplugged = true;
+	assert(fat_write_file(&v, &y, 5, "X", 1, NULL, 0) == ENXIO);
+	m.unplugged = false;
+	assert(fat_sync(&v) == ENXIO && fat_truncate(&v, &y, 0, 0) == ENXIO);
+	fat_unmount(&v);
+	put64(primary + 40, 1);
+	uint16_t checksum = 0;
+	for (size_t i = 0; i < 96; i++)
+		if (i != 2 && i != 3) checksum = (uint16_t)((checksum >> 1) + ((checksum & 1) << 15) + primary[i]);
+	put16(primary + 2, checksum);
+	assert(!fat_mount(&v, &io, 0, false));
+	assert(!fat_lookup(&v, &root, "file", 4, &y) && y.valid_size == 1);
+	assert(!fat_write_file(&v, &y, 4, "X", 1, NULL, 0));
+	assert(!fat_read_file(&v, &y, 0, guard, 5, NULL) && !memcmp(guard, "g\0\0\0X", 5));
+	assert(!fat_unmount(&v));
+	primary[2] ^= 1;
+	assert(fat_mount(&v, &io, 0, false) != 0);
+	free(m.data);
+}
+
+static void
+test_random(bool exfat)
+{
+	struct mem_vol m = { .sector_size = 512 };
+	m.data = exfat ? make_exfat_image(&m.size) : make_fat32_image(&m.size);
+	struct fat_io io = mem_io(&m);
+	struct fat_vol v;
+	struct fat_node_info root, x;
+	assert(!fat_mount(&v, &io, 0, false));
+	fat_root_info(&v, &root);
+	enum { N = 8, CAP = 12288 };
+	struct model { bool present; size_t len; uint8_t bytes[CAP]; } files[N] = {0};
+	uint32_t seed = 171;
+	uint32_t initial = v.free_clusters;
+	for (unsigned step = 0; step < 800; step++) {
+		seed = seed * 1664525u + 1013904223u;
+		unsigned i = (seed >> 9) % N;
+		char name = 'a' + i;
+		struct model *f = files + i;
+		size_t pos = (seed >> 12) % CAP;
+		if (!f->present) {
+			assert(!fat_create(&v, &root, &name, 1, false, 0, &x));
+			f->present = true;
+		} else {
+			assert(!fat_lookup(&v, &root, &name, 1, &x));
+			switch (seed >> 29) {
+			case 0:
+				assert(!fat_unlink(&v, &root, &name, 1, false));
+				memset(f, 0, sizeof(*f));
+				break;
+			case 1: {
+				unsigned j = (i + 1) % N;
+				char dest = 'a' + j;
+				assert(!fat_rename(&v, &root, &name, 1, &root, &dest, 1, 0));
+				files[j] = *f;
+				memset(f, 0, sizeof(*f));
+				break;
+			}
+			case 2: case 3: case 4:
+				assert(!fat_truncate(&v, &x, pos, 0));
+				if (pos < f->len) memset(f->bytes + pos, 0, f->len - pos);
+				f->len = pos;
+				break;
+			default:
+				f->bytes[pos] = (uint8_t)seed;
+				assert(!fat_write_file(&v, &x, pos, f->bytes + pos, 1, NULL, 0));
+				if (f->len <= pos) f->len = pos + 1;
+			}
+		}
+		if (step % 20 != 19) continue;
+		assert(!fat_sync(&v));
+		fat_unmount(&v);
+		assert(!fat_mount(&v, &io, 0, false));
+		fat_root_info(&v, &root);
+		uint32_t used = 0;
+		for (unsigned j = 0; j < N; j++) {
+			char key = 'a' + j;
+			int err = fat_lookup(&v, &root, &key, 1, &x);
+			assert(err == (files[j].present ? 0 : ENOENT));
+			if (err) continue;
+			uint8_t data[CAP];
+			size_t got;
+			assert(x.size == files[j].len);
+			assert(!fat_read_file(&v, &x, 0, data, CAP, &got));
+			assert(got == x.size && !memcmp(data, files[j].bytes, got));
+			used += (got + v.cluster_size - 1) / v.cluster_size;
+		}
+		assert(initial == v.free_clusters + used);
+		if (!exfat) {
+			assert(!memcmp(m.data + v.fat_offset, m.data + v.fat_offset + v.fat_size, v.fat_size));
+			assert(get32(m.data + 512 + 488) == v.free_clusters);
+		}
+	}
+	fat_unmount(&v);
+	free(m.data);
+}
+
+static void
+test_fixed_root(bool fat12)
+{
+	uint32_t clusters = fat12 ? 500 : 5000;
+	uint32_t sectors = fat12 ? 2 : 20;
+	struct mem_vol m = { .sector_size = 512, .size = (clusters + 2 * sectors + 2) * 512 };
+	m.data = calloc(1, m.size);
+	assert(m.data);
+	uint8_t *bs = m.data;
+	bs[0] = 0xeb;
+	put16(bs + 11, 512);
+	bs[13] = 1;
+	put16(bs + 14, 1);
+	bs[16] = 2;
+	put16(bs + 17, 16);
+	put16(bs + 19, m.size / 512);
+	bs[21] = 0xf8;
+	put16(bs + 22, sectors);
+	put16(bs + 510, 0xaa55);
+	uint8_t *fat = bs + 512;
+	put32(fat, fat12 ? 0xfffff8 : 0xfffffff8);
+	memcpy(fat + sectors * 512, fat, sectors * 512);
+	struct fat_io io = mem_io(&m);
+	struct fat_vol v;
+	struct fat_node_info root, x;
+	assert(!fat_mount(&v, &io, fat12 ? FAT_KIND_FAT12 : FAT_KIND_FAT16, false));
+	fat_root_info(&v, &root);
+	v.next_free = 340;
+	assert(!fat_create(&v, &root, "one", 3, false, 0, &x));
+	assert(!fat_write_file(&v, &x, 1024, "x", 1, NULL, 0));
+	assert(x.first_cluster == 340 && v.free_clusters == clusters - 3);
+	if (fat12) {
+		assert(fat[510] == 0x55 && fat[511] == 0x61 && fat[512] == 0x15);
+	}
+	assert(!memcmp(fat, fat + sectors * 512, sectors * 512));
+	assert(fat_truncate(&v, &x, clusters * 512u + 1u, 0) == EFBIG);
+	assert(!fat_create(&v, &root, "two", 3, false, 0, NULL));
+	assert(!fat_lookup(&v, &root, "two", 3, &x));
+	assert(fat_truncate(&v, &x, clusters * 512u, 0) == ENOSPC);
+	assert(!x.first_cluster && v.free_clusters == clusters - 3);
+	for (char c = 'a'; c < 'o'; c++)
+		assert(!fat_create(&v, &root, &c, 1, false, 0, NULL));
+	assert(fat_create(&v, &root, "full", 4, true, 0, NULL) == ENOSPC);
+	assert(v.free_clusters == clusters - 3);
+	assert(!fat_rename(&v, &root, "one", 3, &root, "two", 3, 0));
+	assert(!fat_sync(&v));
+	fat_unmount(&v);
+	assert(!fat_mount(&v, &io, 0, false));
+	fat_root_info(&v, &root);
+	assert(!fat_lookup(&v, &root, "two", 3, &x));
+	assert(x.size == 1025);
+	assert(!fat_unlink(&v, &root, "two", 3, false));
+	assert(v.free_clusters == clusters);
+	fat_unmount(&v);
+	fat[20] ^= 1;
+	assert(fat_mount(&v, &io, 0, false) == EIO);
+	free(m.data);
+}
+
+static void
+test_write_fault(void)
+{
+	struct mem_vol m = { .sector_size = 512 };
+	m.data = make_fat32_image(&m.size);
+	struct fat_io io = mem_io(&m);
+	struct fat_vol v;
+	struct fat_node_info root, x;
+	assert(!fat_mount(&v, &io, 0, false));
+	fat_root_info(&v, &root);
+	assert(!fat_create(&v, &root, "Long file name", 14, false, 0, &x));
+	assert(!fat_write_file(&v, &x, 0, "data", 4, NULL, 0));
+	assert(!(m.data[v.fat_offset + 7] & 8));
+	assert(!fat_sync(&v));
+	assert(m.data[v.fat_offset + 7] & 8);
+	uint8_t *lfn = m.data + v.data_offset;
+	lfn[13] ^= 1;
+	assert(fat_lookup(&v, &root, "Long file name", 14, NULL) == ENOENT);
+	lfn[13] ^= 1;
+	m.fail_at = v.data_offset;
+	assert(fat_truncate(&v, &x, 0, 0) == EIO);
+	assert(x.size == 4 && get32(m.data + v.fat_offset + x.first_cluster * 4) == 0x0fffffff);
+	assert(fat_sync(&v) == EIO);
+	assert(fat_unmount(&v) == EIO);
+	assert(fat_mount(&v, &io, 0, false) == EIO);
+	assert(!fat_mount(&v, &io, 0, true));
+	fat_root_info(&v, &root);
+	assert(!fat_lookup(&v, &root, "Long file name", 14, &x) && x.size == 4);
+	fat_unmount(&v);
+	free(m.data);
+}
+
 int
 main(void)
 {
 	test_invalid_images();
+	test_fixed_root(true);
+	test_fixed_root(false);
+	test_write_fault();
+	test_corruption();
+	test_random(false);
+	test_random(true);
 	test_fat32_roundtrip();
 	test_exfat_roundtrip();
 	puts("fat_fs_test: ok");

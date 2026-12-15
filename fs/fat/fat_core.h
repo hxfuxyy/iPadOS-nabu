@@ -35,6 +35,8 @@ struct fat_io {
 	int (*sync)(void *ctx);
 	void *(*alloc)(size_t len);
 	void (*free)(void *ptr, size_t len);
+	uint32_t block_size;
+	uint64_t device_bytes;
 };
 
 struct fat_vol {
@@ -58,7 +60,18 @@ struct fat_vol {
 	uint32_t next_free;
 	uint32_t bitmap_cluster;
 	uint64_t bitmap_len;
-	uint8_t bitmap_flags;
+	uint32_t upcase_cluster;
+	uint32_t upcase_len;
+	uint32_t upcase_sum;
+	uint16_t *upcase;
+	int io_error;
+	bool scanning;
+	bool dirty;
+	uint64_t cache_off;
+	uint8_t sector[4096];
+	uint32_t cursor_first;
+	uint32_t cursor_index;
+	uint32_t cursor_cluster;
 	uint8_t *bitmap;
 	size_t bitmap_alloc_len;
 	uint32_t volume_serial;
@@ -76,6 +89,7 @@ struct fat_node_info {
 	bool is_root;
 	uint32_t parent_cluster;
 	uint8_t parent_exfat_flags;
+	uint64_t parent_size;
 	uint32_t dir_entry_index;
 	uint32_t lfn_start_index;
 	uint32_t entry_count;
@@ -89,7 +103,7 @@ typedef int (*fat_readdir_cb)(void *ctx, const char *name, size_t name_len,
 
 int fat_mount(struct fat_vol *vol, const struct fat_io *io,
     enum fat_kind expected_kind, bool read_only);
-void fat_unmount(struct fat_vol *vol);
+int fat_unmount(struct fat_vol *vol);
 void fat_root_info(const struct fat_vol *vol, struct fat_node_info *out);
 int fat_lookup(struct fat_vol *vol, const struct fat_node_info *dir,
     const char *name, size_t name_len, struct fat_node_info *out);
