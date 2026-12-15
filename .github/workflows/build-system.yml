@@ -135,8 +135,13 @@ jobs:
       - name: Install Clang 23, Mesa & Theos toolchains
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 libssl-dev zlib1g-dev \
-            meson ninja-build python3 python3-venv python3-pip curl git xz-utils
+          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 flex bison m4 gawk \
+            cmake libssl-dev zlib1g-dev meson ninja-build python3 python3-venv python3-pip curl git xz-utils
+          for tool in clang clang++ lld ld.lld ld64.lld lld-link llvm-ar llvm-as llvm-ranlib llvm-strip llvm-nm llvm-objdump; do
+            if [ -x "/usr/bin/${tool}-19" ]; then
+              sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
+            fi
+          done
           key="$RUNNER_TEMP/llvm-archive.asc"
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
           fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
@@ -181,7 +186,20 @@ jobs:
       - name: Build HakiosMetal and verify arm64e ABI v0
         run: |
           mkdir -p "$OBJ"
-          bash darwin/userland/metal.sh
+          if ! bash darwin/userland/metal.sh; then
+            for log in \
+              "$OBJ/mk-mesa.log" \
+              "$XNUDEPS"/build/mesa/meson-setup-*.log \
+              "$XNUDEPS"/build/mesa/ninja-*.log \
+              "$XNUDEPS"/build/mesa/build-*/meson-logs/meson-log.txt; do
+              if [ -s "$log" ]; then
+                printf '::group::%s\n' "$log"
+                tail -100 "$log"
+                echo '::endgroup::'
+              fi
+            done
+            exit 1
+          fi
           test -s "$OBJ/HakiosMetal"
           python3 - "$OBJ/HakiosMetal" <<'PY'
           import struct, sys
@@ -333,6 +351,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 libssl-dev zlib1g-dev \
             uuid-dev python3 zstd curl git xz-utils unzip
+          for tool in clang clang++ lld ld.lld ld64.lld lld-link llvm-ar llvm-as llvm-ranlib llvm-strip llvm-nm llvm-objdump; do
+            if [ -x "/usr/bin/${tool}-19" ]; then
+              sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
+            fi
+          done
           key="$RUNNER_TEMP/llvm-archive.asc"
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
           fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
