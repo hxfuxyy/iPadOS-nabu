@@ -34,8 +34,10 @@
 #define SMB5_APSD_QC3           (1u << 6)
 #define SMB5_APSD_FAST_MASK     (SMB5_APSD_DCP | SMB5_APSD_QC2 | SMB5_APSD_QC3)
 
-#define SMB5_ADAPTER_ALLOW_5V    0x00u
-#define SMB5_ADAPTER_ALLOW_5V_9V 0x03u
+#define SMB5_ADAPTER_ALLOW_5V        0x00u
+#define SMB5_ADAPTER_ALLOW_5V_9V     0x03u
+#define SMB5_ADAPTER_ALLOW_5V_TO_9V  0x08u
+#define SMB5_ADAPTER_ALLOW_5V_TO_12V 0x0cu
 #define SMB5_JEITA_HARDLIMIT     (1u << 4)
 #define SMB5_JEITA_HOT_SL_CCC    (1u << 1)
 #define SMB5_JEITA_COLD_SL_CCC   (1u << 0)
@@ -49,10 +51,19 @@
 #define SMB5_TEMP_HARD_MASK     (SMB5_TEMP_HARD_HOT | SMB5_TEMP_HARD_COLD)
 
 #define SMB5_REG_CHGR_FCC_CFG        0x61u
+#define SMB5_REG_USBIN_CMD_HVDCP_2   0x43u
 #define SMB5_REG_USBIN_ADAPTER_ALLOW 0x60u
 #define SMB5_REG_USBIN_OPTIONS_1     0x62u
 #define SMB5_REG_USBIN_ICL_CFG       0x70u
 #define SMB5_USBIN_HVDCP_ENABLE      (1u << 2)
+#define SMB5_USBIN_HVDCP_AUTONOMOUS  (1u << 5)
+#define SMB5_USBIN_HVDCP_AUTH_ALG    (1u << 6)
+#define SMB5_HVDCP_SINGLE_INC        (1u << 0)
+#define SMB5_HVDCP_SINGLE_DEC        (1u << 1)
+#define SMB5_HVDCP_IDLE              (1u << 2)
+#define SMB5_HVDCP_FORCE_5V          (1u << 3)
+#define SMB5_HVDCP_FORCE_9V          (1u << 4)
+#define SMB5_QC2_9V_ICL_MA           2000u
 
 #define SMB5_FAST_ICL_MAX_MA    3000u
 #define SMB5_TYPEC_3A_ICL_MA    3000u
@@ -282,6 +293,72 @@ smb5_prepare_charge_pump(const struct smb5_spmi_owners *owners, uint8_t last_opt
 	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) && ok;
 	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V) && ok;
 	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, icl_reg) && ok;
+	return ok;
+}
+
+static inline bool
+smb5_prepare_qc3_charge_pump(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    unsigned cp_icl_ma, smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL || cp_icl_ma < SMB5_CURRENT_STEP_MA) {
+		return false;
+	}
+	uint8_t qc3_options = (uint8_t)((last_options & ~SMB5_USBIN_HVDCP_AUTONOMOUS) |
+	    SMB5_USBIN_HVDCP_ENABLE | SMB5_USBIN_HVDCP_AUTH_ALG);
+	uint8_t icl_reg = (uint8_t)(cp_icl_ma / SMB5_CURRENT_STEP_MA);
+	bool ok = true;
+
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_TO_12V) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, qc3_options) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, icl_reg) && ok;
+	return ok;
+}
+
+static inline bool
+smb5_qc3_pulse(const struct smb5_spmi_owners *owners, bool increment,
+    smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL) {
+		return false;
+	}
+	return write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_CMD_HVDCP_2,
+	    increment ? SMB5_HVDCP_SINGLE_INC : SMB5_HVDCP_SINGLE_DEC);
+}
+
+static inline bool
+smb5_force_5v_and_reset(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL) {
+		return false;
+	}
+	bool ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_5V);
+	return smb5_reset_fastcharge(owners, last_options, write, context) && ok;
+}
+
+static inline bool
+smb5_apply_qc2_9v_fallback(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    int battery_temp_c, uint8_t temp_status, uint8_t jeita_cfg,
+    smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL) {
+		return false;
+	}
+	if ((jeita_cfg & SMB5_JEITA_REQUIRED) != SMB5_JEITA_REQUIRED ||
+	    temp_status != 0 || battery_temp_c < 15 || battery_temp_c > 40) {
+		return false;
+	}
+	uint8_t qc2_options = (uint8_t)((last_options & ~SMB5_USBIN_HVDCP_AUTONOMOUS) |
+	    SMB5_USBIN_HVDCP_ENABLE | SMB5_USBIN_HVDCP_AUTH_ALG);
+	uint8_t icl_reg = (uint8_t)(SMB5_QC2_9V_ICL_MA / SMB5_CURRENT_STEP_MA);
+	uint8_t fcc_reg = (uint8_t)(SMB5_FAST_FCC_MAX_MA / SMB5_CURRENT_STEP_MA);
+	bool ok = true;
+
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, qc2_options) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, icl_reg) && ok;
+	ok = write(context, SMB5_TARGET_CHGR, SMB5_REG_CHGR_FCC_CFG, fcc_reg) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_9V) && ok;
 	return ok;
 }
 

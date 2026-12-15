@@ -173,6 +173,8 @@ extern bool hakios_mtp_host_present(void);
 
 #define SMB5_NO_HOST_POLLS    3
 #define BQ_ACTIVE_POLL_MS     1000u
+#define BQ_QC3_RAMP_POLL_MS   250u
+#define BQ_QC3_PULSE_WAIT_MS  60u
 #define PD_PPS_KEEPALIVE_US   4500000ULL
 
 struct pm8150b_chan {
@@ -3275,6 +3277,10 @@ static struct bq25970_dev bq_master;
 static struct bq25970_dev bq_slave;
 static bool bq_dual;
 static enum bq25970_phase bq_phase = BQ_PHASE_IDLE;
+static enum bq25970_source bq_active_source = BQ_SRC_NONE;
+static struct bq25970_qc3_tracker bq_qc3_tracker;
+static unsigned bq_qc3_ceiling_vbat_mv;
+static bool qc2_9v_active;
 static uint64_t bq_cooldown_until_us;
 static uint64_t bq_last_log_us;
 
@@ -3551,22 +3557,47 @@ struct smb5_status {
 	uint8_t allow, allow_override, options, icl, aicl, fcc, fv, temp, jeita;
 };
 
+static bool
+bq_cp_in_flight(void)
+{
+	return bq_phase == BQ_PHASE_PPS_REQUESTED ||
+	    bq_phase == BQ_PHASE_QC3_RAMPING ||
+	    bq_phase == BQ_PHASE_ACTIVE;
+}
+
 static bool write_smb5_reg(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
 
 static void
-bq_abort_to_normal(struct pd_source_state *ps, uint8_t last_options, bool enter_cooldown,
-    const char *reason)
+bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
+    bool enter_cooldown, bool allow_qc2_fallback, const char *reason)
 {
+	uint8_t last_options = charge != NULL ? charge->options : 0u;
+	uint8_t apsd_res = charge != NULL ? charge->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS] : 0u;
+
 	bq_disable_all();
 	pd_fallback_5v(ps);
-	(void)smb5_reset_fastcharge(&smb5_owners, last_options, write_smb5_reg, NULL);
+	bool fell_back_9v = false;
+	if (allow_qc2_fallback && charge != NULL &&
+	    (apsd_res & (SMB5_APSD_QC2 | SMB5_APSD_QC3)) != 0) {
+		fell_back_9v = smb5_apply_qc2_9v_fallback(&smb5_owners, last_options,
+		    hakios_battery_temperature(), charge->temp, charge->jeita,
+		    write_smb5_reg, NULL);
+	}
+	if (fell_back_9v) {
+		qc2_9v_active = true;
+	} else {
+		qc2_9v_active = false;
+		(void)smb5_force_5v_and_reset(&smb5_owners, last_options, write_smb5_reg, NULL);
+	}
+	bq_active_source = BQ_SRC_NONE;
 	if (enter_cooldown) {
 		bq_phase = BQ_PHASE_COOLDOWN;
 		bq_cooldown_until_us = now_us() + (uint64_t)BQ25970_FAULT_COOLDOWN_MS * 1000ULL;
 	} else {
 		bq_phase = BQ_PHASE_IDLE;
 	}
-	hakios_say("bq25970: stopped (%s); fallback to PM8150B 5 V charging\n", reason);
+	hakios_say("bq25970: stopped (%s); fallback to %s\n", reason,
+	    fell_back_9v ? "QC2 9 V normal charging" : "PM8150B 5 V charging");
 }
 
 static bool
@@ -3599,17 +3630,76 @@ bq_read_combined_telemetry(struct bq25970_telemetry *out)
 	return true;
 }
 
+static bool
+bq_qc3_step_verified(int dir, unsigned max_pulses, unsigned target_vbus_mv, unsigned vbat_mv,
+    bool active_cp, struct bq25970_telemetry *tel, bool *fatal_out, const char **reason_out)
+{
+	*fatal_out = false;
+	*reason_out = "qc3 step failed";
+
+	for (unsigned p = 0; p < max_pulses; p++) {
+		unsigned before_mv = tel->vbus_mv;
+		if (!smb5_qc3_pulse(&smb5_owners, dir > 0, write_smb5_reg, NULL)) {
+			*fatal_out = true;
+			*reason_out = "qc3 pulse write failed";
+			return false;
+		}
+		delay_for_interval(BQ_QC3_PULSE_WAIT_MS, NSEC_PER_MSEC);
+		if (!bq_read_combined_telemetry(tel)) {
+			*fatal_out = true;
+			*reason_out = "i2c error after qc3 pulse";
+			return false;
+		}
+		if (tel->vbus_mv >= BQ25970_VBUS_ABORT_MV ||
+		    (tel->flt_stat & BQ25970_FLT_CRITICAL_MASK) != 0 ||
+		    (tel->flt_flag & BQ25970_FLT_CRITICAL_MASK) != 0 ||
+		    (tel->temp_flt & BQ25970_TEMP_CRITICAL_MASK) != 0 ||
+		    (tel->conv_state & BQ25970_CONV_TSHUT_FLT) != 0) {
+			*fatal_out = true;
+			*reason_out = "fault during qc3 step";
+			return false;
+		}
+		if (!bq25970_qc3_record_pulse(&bq_qc3_tracker, dir, before_mv, tel->vbus_mv, active_cp)) {
+			*reason_out = active_cp ? "qc3 step-down ignored" : "qc3 pulses ignored";
+			return false;
+		}
+		if (active_cp && bq_qc3_tracker.at_ceiling) {
+			bq_qc3_ceiling_vbat_mv = vbat_mv;
+			hakios_say("bq25970: QC3 ceiling reached at VBUS=%u mV IBUS=%u mA\n",
+			    tel->vbus_mv, tel->ibus_ma);
+			break;
+		}
+		if (!active_cp) {
+			unsigned ready_lo = vbat_mv * 2u + 200u;
+			unsigned ready_hi = vbat_mv * 2u + 1000u;
+			if (ready_hi > BQ25970_VBUS_MAX_MV) {
+				ready_hi = BQ25970_VBUS_MAX_MV;
+			}
+			if (dir > 0 && ((tel->vbus_mv >= ready_lo && tel->vbus_mv <= ready_hi &&
+			    bq25970_vbus_in_window(tel->vbus_mv, vbat_mv)) ||
+			    tel->vbus_mv >= target_vbus_mv)) {
+				break;
+			}
+			if (dir < 0 && tel->vbus_mv <= ready_hi) {
+				break;
+			}
+		}
+	}
+	return true;
+}
+
 static void
 bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge, bool sink_vbus)
 {
-	if (!bq_master.present || !bq_master.initialized || !pd_active_capable()) {
+	if (!bq_master.present || !bq_master.initialized ||
+	    (!pd_active_capable() && !smb5_fastcharge_writable(&smb5_owners))) {
 		return;
 	}
 	uint64_t now = now_us();
 	if (bq_phase == BQ_PHASE_COOLDOWN && now >= bq_cooldown_until_us) {
 		bq_phase = BQ_PHASE_IDLE;
 	}
-	if (!ps->have_caps && !ps->caps_queried) {
+	if (pd_active_capable() && !ps->have_caps && !ps->caps_queried) {
 		(void)pd_request_caps(ps);
 	}
 	struct bq25970_telemetry tel = { 0 };
@@ -3624,6 +3714,15 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		pps_max_mv = apdo.max_mv;
 		pps_max_ma = apdo.max_ma;
 	}
+	uint8_t apsd_sts = charge->apsd[0];
+	uint8_t apsd_res = charge->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS];
+	bool qc3_available = smb5_fastcharge_writable(&smb5_owners) &&
+	    !bq_qc3_tracker.unresponsive &&
+	    (apsd_sts & SMB5_APSD_DONE) != 0 &&
+	    (apsd_res & SMB5_APSD_QC3) != 0;
+	if (bq_qc3_tracker.at_ceiling && vbat_mv >= bq_qc3_ceiling_vbat_mv + 50u) {
+		bq_qc3_tracker.at_ceiling = false;
+	}
 
 	struct bq25970_inputs in = {
 		.battery_present = hakios_battery_present(),
@@ -3631,7 +3730,10 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		.jeita_ok = ((charge->jeita & SMB5_JEITA_REQUIRED) == SMB5_JEITA_REQUIRED) &&
 		    ((charge->temp & SMB5_TEMP_HARD_MASK) == 0),
 		.pps_available = pps_max_ma >= BQ25970_MIN_IBUS_MA,
+		.qc3_available = qc3_available,
+		.qc3_at_ceiling = bq_qc3_tracker.at_ceiling,
 		.i2c_ok = i2c_ok,
+		.active_source = bq_active_source,
 		.soc_percent = hakios_battery_soc(),
 		.temp_c = hakios_battery_temperature(),
 		.vbat_mv = vbat_mv,
@@ -3643,6 +3745,7 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		.tel = tel,
 	};
 	struct bq25970_decision dec = bq25970_policy_step(bq_phase, &in);
+	const char *src_name = dec.source == BQ_SRC_QC3 || bq_active_source == BQ_SRC_QC3 ? "QC3" : "PPS";
 
 	switch (dec.action) {
 	case BQ_ACT_IDLE:
@@ -3651,64 +3754,105 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		}
 		break;
 	case BQ_ACT_STOP_TAPER:
-		bq_abort_to_normal(ps, charge->options, false, dec.reason);
+		bq_abort_to_normal(ps, charge, false, bq_active_source == BQ_SRC_QC3, dec.reason);
 		break;
 	case BQ_ACT_ABORT_FAULT:
-		bq_abort_to_normal(ps, charge->options, true, dec.reason);
+		bq_abort_to_normal(ps, charge, true, false, dec.reason);
 		break;
 	case BQ_ACT_NEGOTIATE_PPS:
 		if (!smb5_prepare_charge_pump(&smb5_owners, charge->options, dec.smb5_icl_ma,
 		    write_smb5_reg, NULL)) {
-			bq_abort_to_normal(ps, charge->options, true, "smb5 prepare failed");
+			bq_abort_to_normal(ps, charge, true, false, "smb5 prepare failed");
 			break;
 		}
 		if (!pd_negotiate_pps(ps, dec.target_vbus_mv, dec.target_ibus_ma)) {
-			bq_abort_to_normal(ps, charge->options, true, "pps request rejected");
+			bq_abort_to_normal(ps, charge, true, false, "pps request rejected");
 			break;
 		}
 		if (bq_phase == BQ_PHASE_IDLE) {
+			qc2_9v_active = false;
+			bq_active_source = BQ_SRC_PPS;
 			bq_phase = BQ_PHASE_PPS_REQUESTED;
 			hakios_say("bq25970: PPS negotiated %u mV / %u mA (VBAT=%u mV)\n",
 			    ps->negotiated_mv, ps->negotiated_ma, vbat_mv);
 		} else if (bq_phase == BQ_PHASE_ACTIVE) {
 			if (!bq25970_pet_watchdog(&bq_master) ||
 			    (bq_dual && !bq25970_pet_watchdog(&bq_slave))) {
-				bq_abort_to_normal(ps, charge->options, true, "watchdog pet failed");
+				bq_abort_to_normal(ps, charge, true, false, "watchdog pet failed");
 				break;
 			}
 			hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
 		}
 		break;
+	case BQ_ACT_STEP_QC3: {
+		bool fatal = false;
+		const char *err = NULL;
+		if (bq_phase == BQ_PHASE_IDLE) {
+			if (!smb5_prepare_qc3_charge_pump(&smb5_owners, charge->options, dec.smb5_icl_ma,
+			    write_smb5_reg, NULL)) {
+				bq_abort_to_normal(ps, charge, true, false, "smb5 qc3 prepare failed");
+				break;
+			}
+			memset(&bq_qc3_tracker, 0, sizeof(bq_qc3_tracker));
+			bq_qc3_ceiling_vbat_mv = 0u;
+			qc2_9v_active = false;
+			bq_active_source = BQ_SRC_QC3;
+			bq_phase = BQ_PHASE_QC3_RAMPING;
+			hakios_say("bq25970: QC3 detected, ramping VBUS to %u mV (VBAT=%u mV)\n",
+			    dec.target_vbus_mv, vbat_mv);
+		}
+		if (bq_phase == BQ_PHASE_ACTIVE) {
+			if (!bq25970_pet_watchdog(&bq_master) ||
+			    (bq_dual && !bq25970_pet_watchdog(&bq_slave))) {
+				bq_abort_to_normal(ps, charge, true, false, "watchdog pet failed");
+				break;
+			}
+			if (!bq_qc3_step_verified(dec.qc3_step_dir, 1u, dec.target_vbus_mv, vbat_mv,
+			    true, &tel, &fatal, &err)) {
+				bq_abort_to_normal(ps, charge, true, !fatal, err);
+				break;
+			}
+			hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
+		} else {
+			if (!bq_qc3_step_verified(dec.qc3_step_dir, BQ25970_QC3_RAMP_BATCH,
+			    dec.target_vbus_mv, vbat_mv, false, &tel, &fatal, &err)) {
+				bq_abort_to_normal(ps, charge, true, !fatal, err);
+				break;
+			}
+		}
+		break;
+	}
 	case BQ_ACT_ENABLE_CP:
 		if (!bq25970_pet_watchdog(&bq_master) ||
 		    !bq25970_set_charge_enable(&bq_master, true) ||
 		    (bq_dual && (!bq25970_pet_watchdog(&bq_slave) ||
 		    !bq25970_set_charge_enable(&bq_slave, true)))) {
-			bq_abort_to_normal(ps, charge->options, true, "charge pump enable failed");
+			bq_abort_to_normal(ps, charge, true, false, "charge pump enable failed");
 			break;
 		}
 		bq_phase = BQ_PHASE_ACTIVE;
 		bq_last_log_us = now;
 		hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
-		hakios_say("bq25970: active VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
-		    tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
+		hakios_say("bq25970: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
+		    src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
 		break;
 	case BQ_ACT_RUN_CP:
 		if (!bq25970_pet_watchdog(&bq_master) ||
 		    (bq_dual && !bq25970_pet_watchdog(&bq_slave))) {
-			bq_abort_to_normal(ps, charge->options, true, "watchdog pet failed");
+			bq_abort_to_normal(ps, charge, true, false, "watchdog pet failed");
 			break;
 		}
-		if (now - ps->last_pps_req_us >= PD_PPS_KEEPALIVE_US &&
+		if (bq_active_source == BQ_SRC_PPS &&
+		    now - ps->last_pps_req_us >= PD_PPS_KEEPALIVE_US &&
 		    !pd_negotiate_pps(ps, dec.target_vbus_mv, dec.target_ibus_ma)) {
-			bq_abort_to_normal(ps, charge->options, true, "pps keepalive failed");
+			bq_abort_to_normal(ps, charge, true, false, "pps keepalive failed");
 			break;
 		}
 		hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
 		if (now - bq_last_log_us >= 15000000ULL) {
 			bq_last_log_us = now;
-			hakios_say("bq25970: active VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
-			    tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
+			hakios_say("bq25970: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
+			    src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
 		}
 		break;
 	}
@@ -3887,7 +4031,8 @@ keep_charging(const struct smb5_status *status)
 	if (usbin_ch.write == 0) {
 		return;
 	}
-	if (!forced_5v && (status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS] & USBIN_QC_ABOVE_5V)) {
+	if (!qc2_9v_active && !forced_5v &&
+	    (status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS] & USBIN_QC_ABOVE_5V)) {
 		forced_5v = true;
 		hakios_say("smb5: charger above 5 V, back to 5 V: %s\n",
 		    write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V) ? "ok" : "failed");
@@ -4000,9 +4145,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				usbhost_release_usb0();
 				host_engaged = false;
 			}
-			if (bq_phase == BQ_PHASE_ACTIVE || bq_phase == BQ_PHASE_PPS_REQUESTED ||
-			    bq_master.enabled || pd_state.pps_contract) {
-				bq_abort_to_normal(&pd_state, last_charge.options, true, "typec read failed");
+			if (bq_cp_in_flight() || bq_master.enabled || pd_state.pps_contract || qc2_9v_active) {
+				bq_abort_to_normal(&pd_state, &last_charge, true, false, "typec read failed");
 			}
 			if (otg_boost_active) {
 				struct smb5_otg_context fault_ctx = {
@@ -4233,13 +4377,16 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_frame.length = 0;
 		}
 		if (!sink_vbus) {
-			if (bq_phase == BQ_PHASE_ACTIVE || bq_phase == BQ_PHASE_PPS_REQUESTED ||
-			    bq_master.enabled || pd_state.pps_contract) {
-				bq_abort_to_normal(&pd_state, last_charge.options, false, "sink vbus detached");
+			if (bq_cp_in_flight() || bq_master.enabled || pd_state.pps_contract || qc2_9v_active) {
+				bq_abort_to_normal(&pd_state, &last_charge, false, false, "sink vbus detached");
 			}
 			memset(&pd_state, 0, sizeof(pd_state));
+			memset(&bq_qc3_tracker, 0, sizeof(bq_qc3_tracker));
+			bq_qc3_ceiling_vbat_mv = 0u;
+			bq_active_source = BQ_SRC_NONE;
+			qc2_9v_active = false;
 			if (fastcharge_active) {
-				bool ok = smb5_reset_fastcharge(&smb5_owners, last_charge.options,
+				bool ok = smb5_force_5v_and_reset(&smb5_owners, last_charge.options,
 				    write_smb5_reg, NULL);
 				hakios_say("smb5: sink VBUS unavailable; fastcharge reset %s (5000 mV ICL=%u mA)\n",
 				    ok ? "ok" : "failed", SMB5_SAFE_ICL_MA);
@@ -4259,22 +4406,43 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					report_smb5(&charge);
 					last_charge = charge;
 				}
-				bq_charge_pump_step(&pd_state, &charge, sink_vbus);
-				bool cp_owning = bq_phase == BQ_PHASE_PPS_REQUESTED || bq_phase == BQ_PHASE_ACTIVE;
-				if (!cp_owning) {
-					if (qc_authenticate(&charge) && !read_smb5_status(&charge)) {
+				if (!bq_cp_in_flight()) {
+					if (pd_active_capable() && !pd_state.have_caps && !pd_state.caps_queried) {
+						(void)pd_request_caps(&pd_state);
+					}
+					if (!pd_state.have_caps && qc_authenticate(&charge) &&
+					    !read_smb5_status(&charge)) {
 						charge_wait_ms = SMB5_POLL_MS;
 						goto sleep;
 					}
-					apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
+				}
+				bq_charge_pump_step(&pd_state, &charge, sink_vbus);
+				bool cp_owning = bq_cp_in_flight();
+				if (!cp_owning) {
+					if (qc2_9v_active) {
+						int temp_c = hakios_battery_temperature();
+						uint8_t res = charge.apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS];
+						bool qc2_safe = ((charge.jeita & SMB5_JEITA_REQUIRED) == SMB5_JEITA_REQUIRED) &&
+						    charge.temp == 0 && temp_c >= 15 && temp_c <= 40 &&
+						    (res & (SMB5_APSD_QC2 | SMB5_APSD_QC3)) != 0;
+						if (!qc2_safe) {
+							(void)smb5_force_5v_and_reset(&smb5_owners, charge.options,
+							    write_smb5_reg, NULL);
+							qc2_9v_active = false;
+							hakios_say("smb5: QC2 9 V fallback unsafe (T=%d C temp_status=0x%02x); back to 5 V\n",
+							    temp_c, (unsigned)charge.temp);
+						}
+					}
+					if (!qc2_9v_active) {
+						apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
+					}
 					keep_charging(&charge);
 				}
 				have_charge = true;
 				charge_failed = false;
 			} else {
-				if (bq_phase == BQ_PHASE_ACTIVE || bq_phase == BQ_PHASE_PPS_REQUESTED ||
-				    bq_master.enabled || pd_state.pps_contract) {
-					bq_abort_to_normal(&pd_state, last_charge.options, true, "smb5 read failed");
+				if (bq_cp_in_flight() || bq_master.enabled || pd_state.pps_contract || qc2_9v_active) {
+					bq_abort_to_normal(&pd_state, &last_charge, true, false, "smb5 read failed");
 				}
 				if (!charge_failed) {
 					hakios_say("smb5: charger status read failed\n");
@@ -4282,13 +4450,15 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				have_charge = false;
 				charge_failed = true;
 			}
-			charge_wait_ms = (bq_phase == BQ_PHASE_ACTIVE || bq_phase == BQ_PHASE_PPS_REQUESTED) ?
-			    BQ_ACTIVE_POLL_MS : SMB5_POLL_MS;
+			charge_wait_ms = bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
+			    bq_cp_in_flight() ? BQ_ACTIVE_POLL_MS : SMB5_POLL_MS;
 		}
 sleep:
 		{
-			bool cp_active = bq_phase == BQ_PHASE_ACTIVE || bq_phase == BQ_PHASE_PPS_REQUESTED;
-			unsigned step_ms = cp_active && poll_ms > BQ_ACTIVE_POLL_MS ? BQ_ACTIVE_POLL_MS : poll_ms;
+			bool cp_active = bq_cp_in_flight();
+			unsigned target_step = bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
+			    cp_active ? BQ_ACTIVE_POLL_MS : poll_ms;
+			unsigned step_ms = target_step < poll_ms ? target_step : poll_ms;
 			if (monitor_host && !monitor_pd && !usb_xhci_running && !host_engaged &&
 			    !cp_active && hakios_display_dark()) {
 				if (!dark_said) {
@@ -4316,6 +4486,10 @@ void
 hakios_usbhost_quiesce(void)
 {
 	bq_disable_all();
+	if ((bq_active_source == BQ_SRC_QC3 || qc2_9v_active) && usbin_ch.write != 0) {
+		(void)hakios_spmi_write(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V);
+		qc2_9v_active = false;
+	}
 	if (usb_xhci_running && usb0_base != 0) {
 		uint32_t op = usb_xhci.caplength;
 		wr(usb0_base + op + XHCI_OP_USBCMD, 0u);

@@ -115,6 +115,17 @@
 #define BQ25970_MIN_IBUS_MA             1000u
 #define BQ25970_SMB5_CP_ICL_MA          100u
 #define BQ25970_FAULT_COOLDOWN_MS       30000u
+#define BQ25970_QC3_STEP_MV             200u
+#define BQ25970_QC3_MAX_IBUS_MA         2000u
+#define BQ25970_QC3_DERATE_IBUS_MA      1500u
+#define BQ25970_QC3_MAX_IBAT_MA         4400u
+#define BQ25970_QC3_DERATE_IBAT_MA      3200u
+#define BQ25970_QC3_IBUS_HYST_MA        150u
+#define BQ25970_QC3_IBAT_HYST_MA        300u
+#define BQ25970_QC3_PULSE_MIN_DELTA_MV  80u
+#define BQ25970_QC3_MAX_STALL_TRIES     3u
+#define BQ25970_QC3_MAX_RAMP_PULSES     28u
+#define BQ25970_QC3_RAMP_BATCH          4u
 
 typedef bool (*bq25970_read_fn)(void *ctx, uint8_t addr, uint8_t reg, uint8_t *val);
 typedef bool (*bq25970_write_fn)(void *ctx, uint8_t addr, uint8_t reg, uint8_t val);
@@ -147,9 +158,16 @@ struct bq25970_telemetry {
 	bool switching;
 };
 
+enum bq25970_source {
+	BQ_SRC_NONE = 0,
+	BQ_SRC_PPS,
+	BQ_SRC_QC3,
+};
+
 enum bq25970_phase {
 	BQ_PHASE_IDLE = 0,
 	BQ_PHASE_PPS_REQUESTED,
+	BQ_PHASE_QC3_RAMPING,
 	BQ_PHASE_ACTIVE,
 	BQ_PHASE_COOLDOWN,
 };
@@ -157,10 +175,18 @@ enum bq25970_phase {
 enum bq25970_action {
 	BQ_ACT_IDLE = 0,
 	BQ_ACT_NEGOTIATE_PPS,
+	BQ_ACT_STEP_QC3,
 	BQ_ACT_ENABLE_CP,
 	BQ_ACT_RUN_CP,
 	BQ_ACT_STOP_TAPER,
 	BQ_ACT_ABORT_FAULT,
+};
+
+struct bq25970_qc3_tracker {
+	unsigned stall_count;
+	unsigned ramp_pulses;
+	bool at_ceiling;
+	bool unresponsive;
 };
 
 struct bq25970_inputs {
@@ -168,7 +194,10 @@ struct bq25970_inputs {
 	bool vbus_present;
 	bool jeita_ok;
 	bool pps_available;
+	bool qc3_available;
+	bool qc3_at_ceiling;
 	bool i2c_ok;
+	enum bq25970_source active_source;
 	int soc_percent;
 	int temp_c;
 	unsigned vbat_mv;
@@ -182,8 +211,10 @@ struct bq25970_inputs {
 
 struct bq25970_decision {
 	enum bq25970_action action;
+	enum bq25970_source source;
 	unsigned target_vbus_mv;
 	unsigned target_ibus_ma;
+	int qc3_step_dir;
 	bool enable_cp;
 	bool smb5_allow_9v;
 	unsigned smb5_icl_ma;
@@ -463,22 +494,88 @@ bq25970_vbus_in_window(unsigned vbus_mv, unsigned vbat_mv)
 	return vbus_mv >= lo && vbus_mv <= hi && vbus_mv <= BQ25970_SAFE_BUS_OVP_ALM_MV;
 }
 
+static inline unsigned
+bq25970_qc3_target_ibus_ma(int temp_c)
+{
+	return temp_c > BQ25970_DERATE_TEMP_C ? BQ25970_QC3_DERATE_IBUS_MA : BQ25970_QC3_MAX_IBUS_MA;
+}
+
+static inline unsigned
+bq25970_qc3_target_ibat_ma(int temp_c)
+{
+	return temp_c > BQ25970_DERATE_TEMP_C ? BQ25970_QC3_DERATE_IBAT_MA : BQ25970_QC3_MAX_IBAT_MA;
+}
+
+static inline bool
+bq25970_qc3_verify_pulse(int dir, unsigned vbus_before_mv, unsigned vbus_after_mv)
+{
+	if (dir > 0) {
+		return vbus_after_mv >= vbus_before_mv + BQ25970_QC3_PULSE_MIN_DELTA_MV;
+	}
+	if (dir < 0) {
+		return vbus_before_mv >= vbus_after_mv + BQ25970_QC3_PULSE_MIN_DELTA_MV;
+	}
+	return false;
+}
+
+static inline bool
+bq25970_qc3_record_pulse(struct bq25970_qc3_tracker *tr, int dir, unsigned before_mv,
+    unsigned after_mv, bool active_cp)
+{
+	if (tr == NULL || dir == 0) {
+		return false;
+	}
+	if (!active_cp) {
+		tr->ramp_pulses++;
+	}
+	if (bq25970_qc3_verify_pulse(dir, before_mv, after_mv)) {
+		tr->stall_count = 0u;
+		if (dir < 0) {
+			tr->at_ceiling = false;
+		}
+		if (!active_cp && tr->ramp_pulses > BQ25970_QC3_MAX_RAMP_PULSES) {
+			tr->unresponsive = true;
+			return false;
+		}
+		return true;
+	}
+	tr->stall_count++;
+	if (tr->stall_count >= BQ25970_QC3_MAX_STALL_TRIES) {
+		if (active_cp && dir > 0) {
+			tr->at_ceiling = true;
+			tr->stall_count = 0u;
+			return true;
+		}
+		tr->unresponsive = true;
+		return false;
+	}
+	if (!active_cp && tr->ramp_pulses >= BQ25970_QC3_MAX_RAMP_PULSES) {
+		tr->unresponsive = true;
+		return false;
+	}
+	return true;
+}
+
 static inline struct bq25970_decision
 bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 {
 	struct bq25970_decision d = {
 		.action = BQ_ACT_IDLE,
+		.source = BQ_SRC_NONE,
 		.target_vbus_mv = 5000u,
 		.target_ibus_ma = 0u,
+		.qc3_step_dir = 0,
 		.enable_cp = false,
 		.smb5_allow_9v = false,
 		.smb5_icl_ma = 0u,
 		.reason = "idle",
 	};
 
+	bool in_flight = phase == BQ_PHASE_ACTIVE || phase == BQ_PHASE_PPS_REQUESTED ||
+	    phase == BQ_PHASE_QC3_RAMPING;
+
 	if (in == NULL || !in->vbus_present || !in->battery_present) {
-		d.action = phase == BQ_PHASE_ACTIVE || phase == BQ_PHASE_PPS_REQUESTED ?
-		    BQ_ACT_ABORT_FAULT : BQ_ACT_IDLE;
+		d.action = in_flight ? BQ_ACT_ABORT_FAULT : BQ_ACT_IDLE;
 		d.reason = "no vbus or battery";
 		return d;
 	}
@@ -530,11 +627,25 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 		d.reason = "battery temperature out of safe range";
 		return d;
 	}
-	if (!in->pps_available || in->pps_max_ma < BQ25970_MIN_IBUS_MA) {
+
+	bool pps_ok = in->pps_available && in->pps_max_ma >= BQ25970_MIN_IBUS_MA;
+	bool qc3_ok = in->qc3_available;
+	enum bq25970_source src = BQ_SRC_NONE;
+	if (phase == BQ_PHASE_PPS_REQUESTED || (phase == BQ_PHASE_ACTIVE && in->active_source == BQ_SRC_PPS)) {
+		src = pps_ok ? BQ_SRC_PPS : BQ_SRC_NONE;
+	} else if (phase == BQ_PHASE_QC3_RAMPING || (phase == BQ_PHASE_ACTIVE && in->active_source == BQ_SRC_QC3)) {
+		src = qc3_ok ? BQ_SRC_QC3 : BQ_SRC_NONE;
+	} else if (pps_ok) {
+		src = BQ_SRC_PPS;
+	} else if (qc3_ok) {
+		src = BQ_SRC_QC3;
+	}
+	if (src == BQ_SRC_NONE) {
 		d.action = phase == BQ_PHASE_IDLE ? BQ_ACT_IDLE : BQ_ACT_ABORT_FAULT;
-		d.reason = "no pps source";
+		d.reason = "no pps or qc3 source";
 		return d;
 	}
+	d.source = src;
 
 	if (phase == BQ_PHASE_IDLE) {
 		if (vbat < BQ25970_ENTRY_VBAT_MIN_MV || vbat > BQ25970_ENTRY_VBAT_MAX_MV) {
@@ -557,6 +668,95 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 		}
 	}
 
+	unsigned measured_vbus = in->tel.vbus_mv;
+
+	if (src == BQ_SRC_QC3) {
+		unsigned want_mv = bq25970_target_vbus_mv(vbat, 0u, 0u);
+		unsigned want_ma = bq25970_qc3_target_ibus_ma(in->temp_c);
+		unsigned want_ibat_ma = bq25970_qc3_target_ibat_ma(in->temp_c);
+
+		d.target_vbus_mv = want_mv;
+		d.target_ibus_ma = want_ma;
+		d.smb5_allow_9v = true;
+		d.smb5_icl_ma = BQ25970_SMB5_CP_ICL_MA;
+
+		if (phase == BQ_PHASE_IDLE) {
+			d.action = BQ_ACT_STEP_QC3;
+			d.qc3_step_dir = measured_vbus > want_mv + BQ25970_QC3_STEP_MV ? -1 : 1;
+			d.enable_cp = false;
+			d.reason = "start qc3 vbus ramp";
+			return d;
+		}
+
+		if (phase == BQ_PHASE_QC3_RAMPING) {
+			unsigned ready_lo = vbat * 2u + 200u;
+			unsigned ready_hi = vbat * 2u + 1000u;
+			if (ready_hi > BQ25970_VBUS_MAX_MV) {
+				ready_hi = BQ25970_VBUS_MAX_MV;
+			}
+			if (measured_vbus >= ready_lo && measured_vbus <= ready_hi &&
+			    bq25970_vbus_in_window(measured_vbus, vbat)) {
+				d.action = BQ_ACT_ENABLE_CP;
+				d.enable_cp = true;
+				d.reason = "qc3 vbus ready, enable charge pump";
+			} else if (measured_vbus > ready_hi) {
+				d.action = BQ_ACT_STEP_QC3;
+				d.qc3_step_dir = -1;
+				d.enable_cp = false;
+				d.reason = "step qc3 vbus down";
+			} else {
+				d.action = BQ_ACT_STEP_QC3;
+				d.qc3_step_dir = 1;
+				d.enable_cp = false;
+				d.reason = "step qc3 vbus up";
+			}
+			return d;
+		}
+
+		if (!bq25970_vbus_in_window(measured_vbus, vbat)) {
+			d.action = BQ_ACT_ABORT_FAULT;
+			d.enable_cp = false;
+			d.smb5_allow_9v = false;
+			d.smb5_icl_ma = 0u;
+			d.reason = "vbus drifted outside 2:1 window";
+			return d;
+		}
+
+		bool over_ibus = in->tel.ibus_ma > want_ma + BQ25970_QC3_IBUS_HYST_MA;
+		bool over_ibat = in->tel.ibat_ma > want_ibat_ma + BQ25970_QC3_IBAT_HYST_MA;
+		bool over_vbus = measured_vbus > BQ25970_VBUS_MAX_MV ||
+		    (in->tel.conv_state & BQ25970_CONV_VBUS_ERR_HI) != 0;
+		if ((over_ibus || over_ibat || over_vbus) && measured_vbus > vbat * 2u + 150u) {
+			d.action = BQ_ACT_STEP_QC3;
+			d.qc3_step_dir = -1;
+			d.enable_cp = true;
+			d.reason = "regulate qc3 vbus down";
+			return d;
+		}
+
+		bool under_ibus = in->tel.ibus_ma + BQ25970_QC3_IBUS_HYST_MA < want_ma;
+		bool under_ibat = in->tel.ibat_ma + BQ25970_QC3_IBAT_HYST_MA < want_ibat_ma;
+		unsigned max_step_vbus = vbat * 2u + 1000u;
+		if (max_step_vbus > BQ25970_VBUS_MAX_MV) {
+			max_step_vbus = BQ25970_VBUS_MAX_MV;
+		}
+		if (!in->qc3_at_ceiling && under_ibus && under_ibat &&
+		    in->tel.tdie_c < BQ25970_TDIE_MAX_C - 10 &&
+		    (in->tel.conv_state & BQ25970_CONV_VBUS_ERR_HI) == 0 &&
+		    measured_vbus + BQ25970_QC3_STEP_MV <= max_step_vbus) {
+			d.action = BQ_ACT_STEP_QC3;
+			d.qc3_step_dir = 1;
+			d.enable_cp = true;
+			d.reason = "regulate qc3 vbus up";
+			return d;
+		}
+
+		d.action = BQ_ACT_RUN_CP;
+		d.enable_cp = true;
+		d.reason = "charge pump active";
+		return d;
+	}
+
 	unsigned want_mv = bq25970_target_vbus_mv(vbat, in->pps_min_mv, in->pps_max_mv);
 	unsigned want_ma = bq25970_target_ibus_ma(in->temp_c, in->pps_max_ma);
 	if (want_mv < in->pps_min_mv || want_mv > in->pps_max_mv || want_ma < BQ25970_MIN_IBUS_MA) {
@@ -577,7 +777,6 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 		return d;
 	}
 
-	unsigned measured_vbus = in->tel.vbus_mv;
 	if (phase == BQ_PHASE_PPS_REQUESTED) {
 		if (bq25970_vbus_in_window(measured_vbus, vbat)) {
 			d.action = BQ_ACT_ENABLE_CP;
