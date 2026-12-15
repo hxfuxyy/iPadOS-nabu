@@ -35,19 +35,23 @@ concurrency:
   group: build-system-${{ inputs.publish && (inputs.release_tag || 'latest') || github.run_id }}
   cancel-in-progress: false
 
+env:
+  BOARD: nabu
+  TOOLCHAIN: cctools
+  WALLPAPER: ${{ inputs.wallpaper || 'os' }}
+  JB: ${{ inputs.bootstrap && '1' || '0' }}
+  GIT_AUTHOR_NAME: hxfuxyy
+  GIT_AUTHOR_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+  GIT_COMMITTER_NAME: hxfuxyy
+  GIT_COMMITTER_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+
 jobs:
-  system:
+  # ==================== WAVE 1 (parallel) ====================
+
+  build-kernel:
+    name: Build XNU Kernel
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    env:
-      BOARD: nabu
-      TOOLCHAIN: cctools
-      WALLPAPER: ${{ inputs.wallpaper || 'os' }}
-      JB: ${{ inputs.bootstrap && '1' || '0' }}
-      GIT_AUTHOR_NAME: hxfuxyy
-      GIT_AUTHOR_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
-      GIT_COMMITTER_NAME: hxfuxyy
-      GIT_COMMITTER_EMAIL: 190541853+hxfuxyy@users.noreply.github.com
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -55,36 +59,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Install build dependencies and Darwin toolchains
+      - name: Install kernel build dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 flex bison m4 gawk \
-            autoconf automake texinfo libssl-dev zlib1g-dev uuid-dev meson ninja-build cmake unzip \
-            python3 python3-venv python3-pip zstd curl git xz-utils device-tree-compiler
+            autoconf automake texinfo libssl-dev zlib1g-dev uuid-dev cmake unzip \
+            python3 curl git xz-utils device-tree-compiler
           for tool in clang clang++ lld ld.lld ld64.lld lld-link llvm-ar llvm-as llvm-ranlib llvm-strip llvm-nm llvm-objdump; do
             if [ -x "/usr/bin/${tool}-19" ]; then
               sudo ln -sf "/usr/bin/${tool}-19" "/usr/local/bin/${tool}"
             fi
           done
-          echo "Installing 7-Zip"
-          curl -fsSL "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz" -o "$RUNNER_TEMP/7z.tar.xz"
-          mkdir -p "$RUNNER_TEMP/7z"
-          tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7z"
-          sudo install -m 755 "$RUNNER_TEMP/7z/7zz" /usr/local/bin/7zz
-          sudo ln -sf /usr/local/bin/7zz /usr/local/bin/7z
-          rm -rf "$RUNNER_TEMP/7z" "$RUNNER_TEMP/7z.tar.xz"
-          echo "Installing ipsw"
-          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
-          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
-          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
-          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
-          rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
-          echo "Installing ldid"
-          curl -fsSL --retry 3 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o "$RUNNER_TEMP/ldid"
-          printf '%s  %s\n' d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9 "$RUNNER_TEMP/ldid" | sha256sum -c --quiet
-          sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
-          rm -f "$RUNNER_TEMP/ldid"
-          echo "Installing Theos cctools and iPhoneOS16.5 SDK"
           THEOS="$RUNNER_TEMP/theos"
           mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
           curl -fsSL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
@@ -98,32 +83,20 @@ jobs:
             printf 'THEOS=%s\n' "$THEOS"
             printf 'XNU_CLANG_DIR=/usr/local/bin\n'
           } >> "$GITHUB_ENV"
-      - name: Prepare build paths and private board inputs
+      - name: Fetch board firmware input
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
         run: |
           inputs="$RUNNER_TEMP/inputs"
           work="$RUNNER_TEMP/work"
-          out="$RUNNER_TEMP/output"
-          mkdir -p "$inputs" "$work" "$out" firmware/nabu
+          mkdir -p "$inputs" "$work"
           gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
           tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
           rm -f "$inputs/nabu-system-inputs.tar.gz"
           test -s "$inputs/novatek_nt36523_k82_fw01.bin"
-          test -d "$inputs/fw"
-          rm -f "$inputs/fw/network"
-          ln -sfn "$inputs/fw" firmware/nabu/fw
-          if [ -d "$inputs/sensors" ]; then
-            ln -sfn "$inputs/sensors" firmware/nabu/sensors
-          fi
-          if [ -d "$inputs/uefi" ]; then
-            ln -sfn "$inputs/uefi" firmware/nabu/uefi
-          fi
           {
             printf 'NABU_INPUTS=%s\n' "$inputs"
-            printf 'NABU_OUTPUT=%s\n' "$out"
-            printf 'IOS=%s\n' "$work/ios"
             printf 'XNU_SRC=%s\n' "$work/xnu"
           } >> "$GITHUB_ENV"
       - name: Build XNU
@@ -141,15 +114,196 @@ jobs:
             done
             exit 1
           fi
+          test -s "$XNU_SRC/BUILD/obj/mach.development.bcm2837"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xnu-kernel
+          path: ${{ env.XNU_SRC }}/BUILD/obj/mach.development.bcm2837
+          if-no-files-found: error
+
+  build-metal:
+    name: Build HakiosMetal (Mesa ir3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Clang 23, Mesa & Theos toolchains
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 libssl-dev zlib1g-dev \
+            meson ninja-build python3 python3-venv python3-pip curl git xz-utils
+          key="$RUNNER_TEMP/llvm-archive.asc"
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
+          test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo install -m 644 "$key" /etc/apt/keyrings/hakios-llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/hakios-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' |
+            sudo tee /etc/apt/sources.list.d/hakios-llvm.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-23
+          /usr/lib/llvm-23/bin/clang --version
+
+          curl -fsSL --retry 3 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o "$RUNNER_TEMP/ldid"
+          printf '%s  %s\n' d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9 "$RUNNER_TEMP/ldid" | sha256sum -c --quiet
+          sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
+          rm -f "$RUNNER_TEMP/ldid"
+
+          THEOS="$RUNNER_TEMP/theos"
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fsSL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          rm -f "$RUNNER_TEMP/toolchain.tar.xz"
+          curl -fsSL "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz" -o "$RUNNER_TEMP/sdks.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdks.tar.gz" -C "$THEOS/sdks" --strip-components=1 "sdks-master/iPhoneOS16.5.sdk"
+          rm -f "$RUNNER_TEMP/sdks.tar.gz"
+
+          XNUDEPS="$RUNNER_TEMP/xnudeps"
+          mkdir -p "$XNUDEPS/host/bin"
+          chmod +x "$PWD/kernel/host/xnu-clang"
+          ln -sfn "$PWD/kernel/host/xnu-clang" "$XNUDEPS/host/bin/xnu-clang"
+          ln -sfn xnu-clang "$XNUDEPS/host/bin/xnu-clang++"
+          ln -sfn "$PWD/kernel/deps/hostinc" "$XNUDEPS/hostinc"
+          for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+            [ -x "$THEOS/toolchain/linux/iphone/bin/$t" ] && ln -sfn "$THEOS/toolchain/linux/iphone/bin/$t" "$XNUDEPS/host/bin/$t"
+          done
+          ln -sfn "$THEOS/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
+          {
+            printf 'THEOS=%s\n' "$THEOS"
+            printf 'XNUDEPS=%s\n' "$XNUDEPS"
+            printf 'XNU_CLANG_DIR=/usr/lib/llvm-23/bin\n'
+            printf 'OBJ=%s\n' "$RUNNER_TEMP/metal-obj"
+          } >> "$GITHUB_ENV"
+      - name: Build HakiosMetal and verify arm64e ABI v0
+        run: |
+          mkdir -p "$OBJ"
+          bash darwin/userland/metal.sh
+          test -s "$OBJ/HakiosMetal"
+          python3 - "$OBJ/HakiosMetal" <<'PY'
+          import struct, sys
+          with open(sys.argv[1], 'rb') as f:
+              magic, cpu, subtype = struct.unpack('<III', f.read(12))
+          if (magic, cpu, subtype) != (0xFEEDFACF, 0x0100000C, 0x80000002):
+              raise SystemExit(f"{sys.argv[1]}: expected versioned arm64e ABI v0 (0x80000002), got {subtype:#010x}")
+          print(f"HakiosMetal: verified versioned arm64e ABI v0 ({subtype:#010x})")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-metal
+          path: ${{ env.OBJ }}/HakiosMetal
+          if-no-files-found: error
+
+  build-loader:
+    name: Build loader.efi & DeviceTree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install loader build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-19 lld-19 python3 curl
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/lld-link-19 /usr/local/bin/lld-link
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
+      - name: Extract DeviceTree.bin and build loader.efi
+        run: |
+          out="$RUNNER_TEMP/loader-out"
+          mkdir -p "$out" "$RUNNER_TEMP/dt"
+          ipsw_url=$(curl -fsSL --retry 3 https://api.ipsw.me/v4/ipsw/iPad12,1/24B119 |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
+          ipsw extract --remote --dtree "$ipsw_url" -o "$RUNNER_TEMP/dt"
+          im4p=$(find "$RUNNER_TEMP/dt" -type f -name 'DeviceTree.j181ap.im4p' | head -n 1)
+          test -n "$im4p"
+          ipsw img4 im4p extract "$im4p" -o "$out/DeviceTree.bin"
+          test -s "$out/DeviceTree.bin"
+          IDENTITY="$out/DeviceTree.bin" arch/arm64/boot/build.sh
+          cp arch/arm64/boot/loader.efi "$out/"
+          if [ -x arch/arm64/boot/refind/build.sh ] || [ -f arch/arm64/boot/refind/build.sh ]; then
+            bash arch/arm64/boot/refind/build.sh "$out/hakios.efi"
+          fi
+          printf 'LOADER_OUT=%s\n' "$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loader-efi
+          path: ${{ env.LOADER_OUT }}
+          if-no-files-found: error
+
+  build-twrp-tools:
+    name: Build TWRP zstd & Restore ZIP
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Build static aarch64 zstd and restore ZIP
+        run: |
+          out="$RUNNER_TEMP/twrp-tools"
+          mkdir -p "$out"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross make curl zip
+          curl -fsSL --retry 3 "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" -o "$RUNNER_TEMP/zstd.tar.gz"
+          mkdir -p "$RUNNER_TEMP/zstd-src"
+          tar -xzf "$RUNNER_TEMP/zstd.tar.gz" -C "$RUNNER_TEMP/zstd-src" --strip-components=1
+          make -C "$RUNNER_TEMP/zstd-src/programs" -j"$(nproc)" \
+            CC=aarch64-linux-gnu-gcc CFLAGS="-O2" LDFLAGS="-static" \
+            ZSTD_LEGACY_SUPPORT=0 HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 zstd
+          aarch64-linux-gnu-strip "$RUNNER_TEMP/zstd-src/programs/zstd" || true
+          cp "$RUNNER_TEMP/zstd-src/programs/zstd" "$out/zstd-arm64"
+          bash tools/mk-twrp-zip.sh --restore "$out/hakios-restore-android-twrp.zip"
+          test -s "$out/zstd-arm64"
+          test -s "$out/hakios-restore-android-twrp.zip"
+          printf 'TWRP_TOOLS=%s\n' "$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twrp-tools
+          path: ${{ env.TWRP_TOOLS }}
+          if-no-files-found: error
+
+  # ==================== WAVE 2 (starts as soon as Metal is ready) ====================
+
+  build-system:
+    name: Build iPadOS System & Ramdisk
+    needs: [build-metal]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      system_sha256: ${{ steps.compress.outputs.system_sha256 }}
+      draft_created: ${{ steps.upload_sys.outputs.draft_created }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost \
             /usr/local/graalvm /opt/hostedtoolcache /usr/share/miniconda /usr/share/swift
-          sudo apt-get clean
           docker system prune -af || true
           df -h /
-      - name: Install Clang 23 for iPadOS libraries
+      - name: Install dependencies, Clang 23 and Theos SDK
         run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang-19 lld-19 llvm-19 libssl-dev zlib1g-dev \
+            uuid-dev python3 zstd curl git xz-utils unzip
           key="$RUNNER_TEMP/llvm-archive.asc"
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$key"
           fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
@@ -160,25 +314,89 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends clang-23
           sudo apt-get clean
-          /usr/lib/llvm-23/bin/clang --version
-      - name: Download iPadOS IPSW
+
+          curl -fsSL "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz" -o "$RUNNER_TEMP/7z.tar.xz"
+          mkdir -p "$RUNNER_TEMP/7z"
+          tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7z"
+          sudo install -m 755 "$RUNNER_TEMP/7z/7zz" /usr/local/bin/7zz
+          sudo ln -sf /usr/local/bin/7zz /usr/local/bin/7z
+          rm -rf "$RUNNER_TEMP/7z" "$RUNNER_TEMP/7z.tar.xz"
+
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de "$RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/ipsw" /usr/local/bin/ipsw
+          rm -f "$RUNNER_TEMP/ipsw" "$RUNNER_TEMP/ipsw.tar.gz"
+
+          curl -fsSL --retry 3 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o "$RUNNER_TEMP/ldid"
+          printf '%s  %s\n' d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9 "$RUNNER_TEMP/ldid" | sha256sum -c --quiet
+          sudo install -m 755 "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
+          rm -f "$RUNNER_TEMP/ldid"
+
+          THEOS="$RUNNER_TEMP/theos"
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fsSL --retry 3 "https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz" -o "$RUNNER_TEMP/toolchain.tar.xz"
+          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C "$THEOS/toolchain"
+          rm -f "$RUNNER_TEMP/toolchain.tar.xz"
+          curl -fsSL "https://github.com/theos/sdks/archive/refs/heads/master.tar.gz" -o "$RUNNER_TEMP/sdks.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdks.tar.gz" -C "$THEOS/sdks" --strip-components=1 "sdks-master/iPhoneOS16.5.sdk"
+          rm -f "$RUNNER_TEMP/sdks.tar.gz"
+
+          XNUDEPS="$RUNNER_TEMP/xnudeps"
+          mkdir -p "$XNUDEPS/host/bin"
+          chmod +x "$PWD/kernel/host/xnu-clang"
+          ln -sfn "$PWD/kernel/host/xnu-clang" "$XNUDEPS/host/bin/xnu-clang"
+          ln -sfn xnu-clang "$XNUDEPS/host/bin/xnu-clang++"
+          ln -sfn "$PWD/kernel/deps/hostinc" "$XNUDEPS/hostinc"
+          for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+            [ -x "$THEOS/toolchain/linux/iphone/bin/$t" ] && ln -sfn "$THEOS/toolchain/linux/iphone/bin/$t" "$XNUDEPS/host/bin/$t"
+          done
+          ln -sfn "$THEOS/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
+          {
+            printf 'THEOS=%s\n' "$THEOS"
+            printf 'XNUDEPS=%s\n' "$XNUDEPS"
+            printf 'XNU_CLANG_DIR=/usr/lib/llvm-23/bin\n'
+          } >> "$GITHUB_ENV"
+      - name: Fetch private board inputs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
+        run: |
+          inputs="$RUNNER_TEMP/inputs"
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/output"
+          mkdir -p "$inputs" "$work" "$out" firmware/nabu
+          gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
+          tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
+          rm -f "$inputs/nabu-system-inputs.tar.gz"
+          test -d "$inputs/fw"
+          rm -f "$inputs/fw/network"
+          ln -sfn "$inputs/fw" firmware/nabu/fw
+          if [ -d "$inputs/sensors" ]; then
+            ln -sfn "$inputs/sensors" firmware/nabu/sensors
+          fi
+          {
+            printf 'NABU_OUTPUT=%s\n' "$out"
+            printf 'IOS=%s\n' "$work/ios"
+          } >> "$GITHUB_ENV"
+      - name: Download prebuilt HakiosMetal
+        uses: actions/download-artifact@v4
+        with:
+          name: hakios-metal
+          path: ${{ env.IOS }}/obj
+      - name: Download & unpack iPadOS IPSW and prepare dyld cache
         run: |
           ipsw=$(bash darwin/tools/fetch-ipsw.sh "$(dirname "$IOS")" | tail -n 1)
-          printf 'NABU_IPSW=%s\n' "$ipsw" >> "$GITHUB_ENV"
-      - name: Unpack iPadOS IPSW
-        run: darwin/tools/unpack.sh --consume "$NABU_IPSW" "$IOS"
-      - name: Prepare iPadOS dyld cache
-        run: |
+          darwin/tools/unpack.sh --consume "$ipsw" "$IOS"
           cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
           mkdir -p "$IOS/dyld-strip"
           arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
           python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
             E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
             55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
-      - name: Build APFS images
-        env:
-          XNU_CLANG_DIR: /usr/lib/llvm-23/bin
+      - name: Build userland, root26-dsu.apfs and system.img
         run: |
+          chmod 755 "$IOS/obj/HakiosMetal"
           if [ "$JB" = 1 ]; then
             bash components/tweaks/tools/mk-jb.sh
             archive=components/tweaks/jb/trollstore/TrollStore.tar
@@ -189,11 +407,9 @@ jobs:
           fi
           BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
           python3 - "$IOS/obj" <<'PY'
-          import struct
-          import sys
+          import struct, sys
           from pathlib import Path
-
-          for name in ("libhakios-backlight.dylib", "libhakios-sb.dylib"):
+          for name in ("libhakios-backlight.dylib", "libhakios-sb.dylib", "HakiosMetal"):
               path = Path(sys.argv[1]) / name
               with path.open("rb") as stream:
                   magic, cpu, subtype = struct.unpack("<III", stream.read(12))
@@ -201,7 +417,6 @@ jobs:
                   raise SystemExit(f"{path}: expected versioned arm64e ABI v0, got subtype {subtype:#010x}")
               print(f"{name}: verified versioned arm64e ABI v0")
           PY
-          bash darwin/userland/metal.sh
           bash darwin/userland/root26-darwin.sh
           LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
             python3 darwin/tools/mkimage26.py --prune --metal "$NABU_OUTPUT/system.img"
@@ -212,51 +427,17 @@ jobs:
             done
           fi
           install -m 644 "$IOS/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
-          for path in /fw/a640_gmu.bin /fw/camera-ov13b10.isp /fw/camera-ov8856.isp /fw/sensors; do
+          for path in /fw/a640_gmu.bin /fw/camera-ov13b10.isp /fw/camera-ov8856.isp /fw/sensors /lib/HakiosMetal.bundle/HakiosMetal; do
             python3 tools/apfs/apfs.py stat "$NABU_OUTPUT/root26-dsu.apfs" "$path"
           done
-      - name: Pack boot image and compress system image
-        env:
-          IDENTITY_SEED: ${{ inputs.identity_seed }}
-          LC_ALL: C
+      - uses: actions/upload-artifact@v4
+        with:
+          name: root26-dsu
+          path: ${{ env.NABU_OUTPUT }}/root26-dsu.apfs
+          if-no-files-found: error
+      - name: Compress system.img
+        id: compress
         run: |
-          if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
-            IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
-            seed="$IDENTITY_SEED"
-            if [ -z "$seed" ]; then
-              seed=$(openssl rand -hex 8)
-            fi
-            python3 darwin/tools/mk-hakios-img.py \
-              --identity "$seed" \
-              --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
-              --root "$IOS/root26-dsu.apfs" \
-              --boot-arg venus=2 \
-              --xnup "$NABU_OUTPUT/hakios.xnup" \
-              -o "$NABU_OUTPUT/boot.img"
-            ZSTD_ARM64_ARGS=()
-            if sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross 2>/dev/null; then
-              if curl -fsSL --retry 3 "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz" -o "$RUNNER_TEMP/zstd.tar.gz"; then
-                mkdir -p "$RUNNER_TEMP/zstd-src"
-                tar -xzf "$RUNNER_TEMP/zstd.tar.gz" -C "$RUNNER_TEMP/zstd-src" --strip-components=1
-                if make -C "$RUNNER_TEMP/zstd-src/programs" -j"$(nproc)" \
-                    CC=aarch64-linux-gnu-gcc CFLAGS="-O2" LDFLAGS="-static" \
-                    ZSTD_LEGACY_SUPPORT=0 HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 zstd; then
-                  aarch64-linux-gnu-strip "$RUNNER_TEMP/zstd-src/programs/zstd" || true
-                  cp "$RUNNER_TEMP/zstd-src/programs/zstd" "$RUNNER_TEMP/zstd-arm64"
-                  ZSTD_ARM64_ARGS=(--zstd "$RUNNER_TEMP/zstd-arm64")
-                fi
-                rm -rf "$RUNNER_TEMP/zstd-src" "$RUNNER_TEMP/zstd.tar.gz"
-              fi
-            fi
-            if [ "${#ZSTD_ARM64_ARGS[@]}" -eq 0 ]; then
-              echo "::warning::Could not build static aarch64 zstd; hakios-nabu-twrp.zip will use recovery's built-in zstd"
-            fi
-            bash tools/mk-twrp-zip.sh "${ZSTD_ARM64_ARGS[@]}" "$NABU_OUTPUT/boot.img" "$NABU_OUTPUT/hakios-nabu-twrp.zip"
-            rm -f "$RUNNER_TEMP/zstd-arm64"
-            bash tools/mk-twrp-zip.sh --restore "$NABU_OUTPUT/hakios-restore-android-twrp.zip"
-          else
-            echo "::warning::firmware/nabu/uefi/SILICIUM_UEFI.fd not found in build-inputs; skipping boot.img"
-          fi
           zstd --ultra -22 --long=27 -T0 --rm "$NABU_OUTPUT/system.img" -o "$NABU_OUTPUT/system.img.zst"
           zst_size=$(stat -c %s "$NABU_OUTPUT/system.img.zst")
           printf 'system.img.zst size: %s bytes (%s GiB)\n' "$zst_size" "$(awk -v s="$zst_size" 'BEGIN { printf "%.2f", s / 1073741824 }')"
@@ -265,25 +446,146 @@ jobs:
             split -b 1950M -d "$NABU_OUTPUT/system.img.zst" "$NABU_OUTPUT/system.img.zst.part"
             rm -f "$NABU_OUTPUT/system.img.zst"
           fi
-          (
-            cd "$NABU_OUTPUT"
-            if [ -f system.img.zst ]; then
-              sha256sum system.img.zst > SHA256SUMS.txt
+          {
+            echo 'system_sha256<<EOF'
+            (cd "$NABU_OUTPUT" && sha256sum system.img.zst*)
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload system.img.zst* to GitHub Release
+        id: upload_sys
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || 'latest' }}
+        run: |
+          title="HakiOS — iPadOS 27.2 (24B119) for Xiaomi Pad 5"
+          draft_created=0
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            if [ "$TAG" = latest ]; then
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "Uploading release assets..." --latest
             else
-              sha256sum system.img.zst.part* > SHA256SUMS.txt
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "Uploading release assets..." --draft --prerelease --latest=false
+              draft_created=1
             fi
-            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup; do
+          fi
+          gh release upload "$TAG" "$NABU_OUTPUT"/system.img.zst* --clobber
+          printf 'draft_created=%s\n' "$draft_created" >> "$GITHUB_OUTPUT"
+
+  # ==================== WAVE 3 (final packaging, artifacts & release) ====================
+
+  pack-and-release:
+    name: Pack Boot/TWRP & Publish Release
+    needs: [build-kernel, build-loader, build-twrp-tools, build-system]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download parallel build artifacts
+        run: mkdir -p "$RUNNER_TEMP/stage/kernel" "$RUNNER_TEMP/stage/loader" "$RUNNER_TEMP/stage/twrp" "$RUNNER_TEMP/stage/ramdisk" "$RUNNER_TEMP/output"
+      - uses: actions/download-artifact@v4
+        with:
+          name: xnu-kernel
+          path: ${{ runner.temp }}/stage/kernel
+      - uses: actions/download-artifact@v4
+        with:
+          name: loader-efi
+          path: ${{ runner.temp }}/stage/loader
+      - uses: actions/download-artifact@v4
+        with:
+          name: twrp-tools
+          path: ${{ runner.temp }}/stage/twrp
+      - uses: actions/download-artifact@v4
+        with:
+          name: root26-dsu
+          path: ${{ runner.temp }}/stage/ramdisk
+      - name: Fetch UEFI firmware inputs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUTS_TAG: ${{ inputs.inputs_tag || 'build-inputs' }}
+        run: |
+          inputs="$RUNNER_TEMP/inputs"
+          mkdir -p "$inputs" firmware/nabu
+          gh release download "$INPUTS_TAG" -p "nabu-system-inputs.tar.gz" -D "$inputs"
+          tar -xzf "$inputs/nabu-system-inputs.tar.gz" -C "$inputs"
+          rm -f "$inputs/nabu-system-inputs.tar.gz"
+          if [ -d "$inputs/uefi" ]; then
+            ln -sfn "$inputs/uefi" firmware/nabu/uefi
+          fi
+      - name: Pack boot.img, hakios.xnup, TWRP ZIPs and SHA256SUMS.txt
+        env:
+          IDENTITY_SEED: ${{ inputs.identity_seed }}
+          SYSTEM_SHA256: ${{ needs.build-system.outputs.system_sha256 }}
+          LC_ALL: C
+        run: |
+          out="$RUNNER_TEMP/output"
+          cp "$RUNNER_TEMP/stage/loader/loader.efi" arch/arm64/boot/loader.efi
+          cp "$RUNNER_TEMP/stage/ramdisk/root26-dsu.apfs" "$out/root26-dsu.apfs"
+          cp "$RUNNER_TEMP/stage/twrp/hakios-restore-android-twrp.zip" "$out/hakios-restore-android-twrp.zip"
+          if [ -f "$RUNNER_TEMP/stage/loader/hakios.efi" ]; then
+            cp "$RUNNER_TEMP/stage/loader/hakios.efi" "$out/hakios.efi"
+          fi
+
+          seed="$IDENTITY_SEED"
+          if [ -z "$seed" ]; then
+            seed=$(openssl rand -hex 8)
+          fi
+
+          if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
+            python3 darwin/tools/mk-hakios-img.py \
+              --identity "$seed" \
+              --kernel "$RUNNER_TEMP/stage/kernel/mach.development.bcm2837" \
+              --root "$out/root26-dsu.apfs" \
+              --boot-arg venus=2 \
+              --xnup "$out/hakios.xnup" \
+              -o "$out/boot.img"
+            chmod +x "$RUNNER_TEMP/stage/twrp/zstd-arm64"
+            bash tools/mk-twrp-zip.sh --zstd "$RUNNER_TEMP/stage/twrp/zstd-arm64" "$out/boot.img" "$out/hakios-nabu-twrp.zip"
+          else
+            echo "::warning::firmware/nabu/uefi/SILICIUM_UEFI.fd not found; packing hakios.xnup only"
+            python3 darwin/tools/mk-hakios-img.py \
+              --identity "$seed" \
+              --kernel "$RUNNER_TEMP/stage/kernel/mach.development.bcm2837" \
+              --root "$out/root26-dsu.apfs" \
+              --boot-arg venus=2 \
+              --xnup "$out/hakios.xnup"
+          fi
+
+          (
+            cd "$out"
+            printf '%s\n' "$SYSTEM_SHA256" > SHA256SUMS.txt
+            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup hakios.efi; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
               fi
             done
           )
-          ls -lh "$NABU_OUTPUT"
-      - name: Upload build outputs to GitHub Release
+          ls -lh "$out"
+          cat "$out/SHA256SUMS.txt"
+          printf 'NABU_OUTPUT=%s\n' "$out" >> "$GITHUB_ENV"
+      - name: Upload release files as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakios-release-files
+          path: |
+            ${{ env.NABU_OUTPUT }}/hakios.xnup
+            ${{ env.NABU_OUTPUT }}/boot.img
+            ${{ env.NABU_OUTPUT }}/hakios-nabu-twrp.zip
+            ${{ env.NABU_OUTPUT }}/hakios-restore-android-twrp.zip
+            ${{ env.NABU_OUTPUT }}/root26-dsu.apfs
+            ${{ env.NABU_OUTPUT }}/SHA256SUMS.txt
+            ${{ env.NABU_OUTPUT }}/hakios.efi
+          if-no-files-found: ignore
+      - name: Publish to GitHub Release
         if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'latest' }}
+          DRAFT_CREATED: ${{ needs.build-system.outputs.draft_created }}
         run: |
           title="HakiOS — iPadOS 27.2 (24B119) for Xiaomi Pad 5"
           notes=$(cat <<'EOF'
@@ -296,9 +598,10 @@ jobs:
           |---|---|
           | `system.img.zst` (or `system.img.zst.part00` + `part01`...) | iPadOS 27.2 APFS system image (`zstd --ultra -22 --long=27`, split into 1950 MiB parts when > 2 GiB) |
           | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache) |
+          | `hakios.xnup` | Standalone XNUP payload for rEFInd (`\EFI\HakiOS\hakios.xnup`) |
           | `hakios-nabu-twrp.zip` | 2-in-1 TWRP / OrangeFox flasher — flashes **both `system.img.zst.part*` (or `system.img.zst` / `system.img`) AND `boot.img` together** (`Vol+` Dual-Boot DSU / `Vol-` Standalone) |
           | `hakios-restore-android-twrp.zip` | 1-tap TWRP / OrangeFox ZIP to restore your backed-up Android `boot` slot |
-          | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img`) |
+          | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img` and `hakios.xnup`) |
           | `SHA256SUMS.txt` | SHA-256 verification checksums |
 
           ### Install
@@ -319,17 +622,7 @@ jobs:
           ```
           EOF
           )
-          new_draft=0
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
-            if [ "$TAG" = latest ]; then
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
-            else
-              gh release create "$TAG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --draft --prerelease --latest=false
-              new_draft=1
-            fi
-          else
-            gh release edit "$TAG" --title "$title" --notes "$notes"
-          fi
+          gh release edit "$TAG" --title "$title" --notes "$notes"
           assets=()
           for asset in "$NABU_OUTPUT"/*; do
             if [ "${asset##*/}" != SHA256SUMS.txt ]; then
@@ -338,6 +631,21 @@ jobs:
           done
           gh release upload "$TAG" "${assets[@]}" --clobber
           gh release upload "$TAG" "$NABU_OUTPUT/SHA256SUMS.txt" --clobber
-          if [ "$new_draft" = 1 ]; then
+          if [ "$DRAFT_CREATED" = 1 ]; then
             gh release edit "$TAG" --draft=false --latest=false
           fi
+      - name: Write build summary
+        run: |
+          {
+            echo "## HakiOS Parallel Build Summary"
+            echo ""
+            echo "| File | Size |"
+            echo "|---|---|"
+            for f in "$NABU_OUTPUT"/*; do
+              [ -f "$f" ] && printf '| `%s` | %s |\n' "${f##*/}" "$(du -h "$f" | cut -f1)"
+            done
+            echo ""
+            echo '```'
+            cat "$NABU_OUTPUT/SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
