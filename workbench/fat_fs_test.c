@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../fs/fat/fat_core.h"
+#include "../fs/fat/fat_nfc.h"
 
 struct mem_vol {
 	uint8_t *data;
@@ -650,6 +651,39 @@ test_write_fault(void)
 	free(m.data);
 }
 
+static void
+test_nfc_compose(void)
+{
+	char out[64];
+	size_t n = 0u;
+	const char *nfd_yi = "\xd0\xb8\xcc\x86" "a\xd1\x96\xcc\x88";
+	assert(fat_nfc_compose(nfd_yi, strlen(nfd_yi), out, sizeof(out), &n));
+	assert(n == 5u && strcmp(out, "\xd0\xb9" "a\xd1\x97") == 0);
+	const char *nfd_e = "Cafe\xcc\x81.txt";
+	assert(fat_nfc_compose(nfd_e, strlen(nfd_e), out, sizeof(out), &n));
+	assert(strcmp(out, "Caf\xc3\xa9.txt") == 0);
+	const char *nfd_viet = "e\xcc\xa3\xcc\x82";
+	assert(fat_nfc_compose(nfd_viet, strlen(nfd_viet), out, sizeof(out), &n));
+	assert(strcmp(out, "\xe1\xbb\x87") == 0);
+	const char *nfd_yo = "\xd0\x95\xcc\x88";
+	assert(fat_nfc_compose(nfd_yo, strlen(nfd_yo), out, sizeof(out), &n));
+	assert(strcmp(out, "\xd0\x81") == 0);
+	assert(!fat_nfc_compose("plain.txt", 9u, out, sizeof(out), &n));
+	assert(!fat_nfc_compose("\xd0\xb9", 2u, out, sizeof(out), &n));
+	assert(!fat_nfc_compose("\xcc\x81x", 3u, out, sizeof(out), &n));
+	assert(!fat_nfc_compose("q\xcc\x81", 3u, out, sizeof(out), &n));
+	assert(!fat_nfc_compose("e\xcc", 2u, out, sizeof(out), &n));
+	assert(!fat_nfc_compose(nfd_e, strlen(nfd_e), out, 4u, &n));
+	const char *mixed = "\xd0\xb8\xcc\x86\xcc\x81";
+	assert(fat_nfc_compose(mixed, strlen(mixed), out, sizeof(out), &n));
+	assert(strcmp(out, "\xd0\xb9\xcc\x81") == 0);
+	for (size_t i = 1u; i < sizeof(fat_nfc_pairs) / sizeof(fat_nfc_pairs[0]); i++) {
+		uint32_t a = ((uint32_t)fat_nfc_pairs[i - 1u].base << 16) | fat_nfc_pairs[i - 1u].mark;
+		uint32_t b = ((uint32_t)fat_nfc_pairs[i].base << 16) | fat_nfc_pairs[i].mark;
+		assert(a < b);
+	}
+}
+
 int
 main(void)
 {
@@ -662,6 +696,7 @@ main(void)
 	test_random(true);
 	test_fat32_roundtrip();
 	test_exfat_roundtrip();
+	test_nfc_compose();
 	puts("fat_fs_test: ok");
 	return 0;
 }

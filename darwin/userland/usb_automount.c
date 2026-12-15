@@ -11,6 +11,7 @@
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "usb_automount_logic.h"
@@ -46,6 +47,7 @@ struct active_mount {
 	unsigned int disk_idx;
 	char dev[64];
 	char dir[1024];
+	char root[1024];
 	char fs[16];
 	bool mounted;
 };
@@ -164,6 +166,25 @@ ensure_dir(const char *path, mode_t mode, uid_t uid, gid_t gid)
 	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static size_t
+read_root_dir_label(int fd, const uint8_t *head, size_t len, char *out, size_t out_size)
+{
+	struct usb_mount_root_dir span;
+	if (!usb_mount_root_dir_span(head, len, &span)) {
+		return 0u;
+	}
+	uint8_t *dir = malloc(span.read_len);
+	if (dir == NULL) {
+		return 0u;
+	}
+	size_t n = 0u;
+	if (pread(fd, dir, span.read_len, (off_t)span.offset) == (ssize_t)span.read_len) {
+		n = usb_mount_extract_dir_label(dir, span.scan_len, span.exfat, out, out_size);
+	}
+	free(dir);
+	return n;
+}
+
 static enum usb_fs_kind
 probe_dev_fs(const char *raw_dev, char *label_out, size_t label_size)
 {
@@ -176,14 +197,25 @@ probe_dev_fs(const char *raw_dev, char *label_out, size_t label_size)
 	}
 	uint8_t buf[USB_PROBE_BYTES];
 	ssize_t got = read(fd, buf, sizeof(buf));
-	close(fd);
 	if (got <= 0) {
+		close(fd);
 		return USB_FS_UNKNOWN;
 	}
-	if (label_out != NULL && label_size > 0u) {
+	enum usb_fs_kind kind = usb_part_detect_fs(buf, (size_t)got);
+	if (label_out != NULL && label_size > 0u &&
+	    (kind == USB_FS_MSDOS || kind == USB_FS_EXFAT) &&
+	    read_root_dir_label(fd, buf, (size_t)got, label_out, label_size) == 0u) {
 		(void)usb_mount_extract_bpb_label(buf, (size_t)got, label_out, label_size);
 	}
-	return usb_part_detect_fs(buf, (size_t)got);
+	close(fd);
+	return kind;
+}
+
+
+static void
+notify_folder_changed(const char *folder)
+{
+	(void)utimes(folder, NULL);
 }
 
 static int
@@ -291,7 +323,10 @@ unmount_disk(unsigned int disk_idx, bool detached)
 			complete = false;
 			continue;
 		}
-		(void)rmdir(active_mounts[i].dir);
+		if (rc == 0) {
+			(void)rmdir(active_mounts[i].dir);
+		}
+		notify_folder_changed(active_mounts[i].root);
 		active_mounts[i].mounted = false;
 	}
 	unsigned int kept = 0;
@@ -349,6 +384,7 @@ mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local
 			m->disk_idx = disk_idx;
 			snprintf(m->dev, sizeof(m->dev), "%s", dev);
 			snprintf(m->dir, sizeof(m->dir), "%s", dir);
+			snprintf(m->root, sizeof(m->root), "%s", local_root);
 			snprintf(m->fs, sizeof(m->fs), "%s", usb_fs_kind_name(order[i]));
 			m->mounted = true;
 			if (!link_created && ensure_dir(USB_MOUNT_LINK_DIR, 0755, 0, 0)) {
@@ -356,6 +392,7 @@ mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local
 					link_created = true;
 				}
 			}
+			notify_folder_changed(local_root);
 			log_msg("usbmount: mounted %s (%s%s) on %s\n",
 			    dev, m->fs, ro ? ", ro" : "", dir);
 			return true;

@@ -2,6 +2,7 @@
 #include <kern/locks.h>
 #include <libkern/libkern.h>
 #include <miscfs/fat/fat_core.h>
+#include <miscfs/fat/fat_nfc.h>
 #include <sys/attr.h>
 #include <sys/buf.h>
 #include <sys/dirent.h>
@@ -25,6 +26,7 @@
 
 #define FAT_HASH_BUCKETS    128u
 #define FAT_IO_CHUNK_MAX    (64u * 1024u)
+#define FAT_NFC_NAME_MAX    (MAXNAMLEN + 1)
 #define FAT_DIRSIZ(namlen) \
 	((sizeof(struct dirent) - (MAXNAMLEN + 1)) + (((namlen) + 1 + 3) & ~3))
 
@@ -160,6 +162,27 @@ fat_io_sync(void *ctx)
 {
 	struct fat_mount *fm = (struct fat_mount *)ctx;
 	return VNOP_IOCTL(fm->fm_devvp, DKIOCSYNCHRONIZECACHE, NULL, FWRITE, vfs_context_kernel());
+}
+
+static bool
+fat_nfc_name(const struct componentname *cnp, char *buf, size_t bufsz, size_t *len)
+{
+	return cnp->cn_namelen > 0 &&
+	    fat_nfc_compose(cnp->cn_nameptr, (size_t)cnp->cn_namelen, buf, bufsz, len);
+}
+
+static const char *
+fat_disk_name(struct fat_vol *vol, const struct fat_node_info *dir,
+    const struct componentname *cnp, char *buf, size_t bufsz, size_t *len)
+{
+	struct fat_node_info probe;
+	*len = (size_t)cnp->cn_namelen;
+	if (fat_lookup(vol, dir, cnp->cn_nameptr, *len, &probe) == ENOENT &&
+	    fat_nfc_name(cnp, buf, bufsz, len)) {
+		return buf;
+	}
+	*len = (size_t)cnp->cn_namelen;
+	return cnp->cn_nameptr;
 }
 
 static int
@@ -424,6 +447,7 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 	uint64_t bfree = fm->fm_vol.free_clusters;
 	char label[128];
 	strlcpy(label, fm->fm_vol.volume_label[0] ? fm->fm_vol.volume_label : "USB", sizeof(label));
+	uint32_t serial = fm->fm_vol.volume_serial;
 	lck_mtx_unlock(&fm->fm_lock);
 
 	VFSATTR_RETURN(fsap, f_bsize, bsize);
@@ -441,13 +465,49 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		cap->capabilities[VOL_CAPABILITIES_FORMAT] =
 		    VOL_CAP_FMT_CASE_PRESERVING |
 		    VOL_CAP_FMT_FAST_STATFS |
+		    VOL_CAP_FMT_NO_ROOT_TIMES |
+		    VOL_CAP_FMT_HIDDEN_FILES |
 		    (fm->fm_vol.kind == FAT_KIND_EXFAT ? VOL_CAP_FMT_2TB_FILESIZE : 0);
 		cap->valid[VOL_CAPABILITIES_FORMAT] =
+		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
+		    VOL_CAP_FMT_SYMBOLICLINKS |
+		    VOL_CAP_FMT_HARDLINKS |
+		    VOL_CAP_FMT_JOURNAL |
+		    VOL_CAP_FMT_JOURNAL_ACTIVE |
+		    VOL_CAP_FMT_NO_ROOT_TIMES |
+		    VOL_CAP_FMT_SPARSE_FILES |
+		    VOL_CAP_FMT_ZERO_RUNS |
 		    VOL_CAP_FMT_CASE_SENSITIVE |
 		    VOL_CAP_FMT_CASE_PRESERVING |
 		    VOL_CAP_FMT_FAST_STATFS |
-		    VOL_CAP_FMT_2TB_FILESIZE;
+		    VOL_CAP_FMT_2TB_FILESIZE |
+		    VOL_CAP_FMT_HIDDEN_FILES |
+		    VOL_CAP_FMT_PATH_FROM_ID;
+		cap->capabilities[VOL_CAPABILITIES_INTERFACES] =
+		    VOL_CAP_INT_ADVLOCK |
+		    VOL_CAP_INT_FLOCK;
+		cap->valid[VOL_CAPABILITIES_INTERFACES] =
+		    VOL_CAP_INT_SEARCHFS |
+		    VOL_CAP_INT_NFSEXPORT |
+		    VOL_CAP_INT_READDIRATTR |
+		    VOL_CAP_INT_EXCHANGEDATA |
+		    VOL_CAP_INT_COPYFILE |
+		    VOL_CAP_INT_ALLOCATE |
+		    VOL_CAP_INT_VOL_RENAME |
+		    VOL_CAP_INT_ADVLOCK |
+		    VOL_CAP_INT_FLOCK |
+		    VOL_CAP_INT_EXTENDED_ATTR;
 		VFSATTR_SET_SUPPORTED(fsap, f_capabilities);
+	}
+	if (VFSATTR_IS_ACTIVE(fsap, f_uuid)) {
+		uint8_t *u = fsap->f_uuid;
+		memcpy(u, "HKFT", 4u);
+		memcpy(u + 4u, &serial, sizeof(serial));
+		memcpy(u + 8u, &blocks, sizeof(uint32_t));
+		memcpy(u + 12u, &bsize, sizeof(bsize));
+		u[6] = (uint8_t)((u[6] & 0x0fu) | 0x30u);
+		u[8] = (uint8_t)((u[8] & 0x3fu) | 0x80u);
+		VFSATTR_SET_SUPPORTED(fsap, f_uuid);
 	}
 	if (VFSATTR_IS_ACTIVE(fsap, f_vol_name)) {
 		strlcpy(fsap->f_vol_name, label, MAXPATHLEN);
@@ -500,10 +560,15 @@ fat_vnop_lookup(struct vnop_lookup_args *ap)
 	}
 
 	struct fat_node_info found;
+	char nfc[FAT_NFC_NAME_MAX];
+	size_t nfc_len = 0u;
 	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
 	int error = !dn->fn_attached ? ESTALE : fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
 	    (size_t)cnp->cn_namelen, &found);
+	if (error == ENOENT && fat_nfc_name(cnp, nfc, sizeof(nfc), &nfc_len)) {
+		error = fat_lookup(&fm->fm_vol, &dn->fn_info, nfc, nfc_len, &found);
+	}
 	lck_mtx_unlock(&fm->fm_lock);
 
 	if (!error) error = fat_get_vnode(fm, &found, dn->fn_info.ino, dvp, cnp, ap->a_vpp);
@@ -855,10 +920,18 @@ fat_vnop_create_common(vnode_t dvp, struct componentname *cnp, bool is_dir, vnod
 	if (fm->fm_vol.read_only) return EROFS;
 
 	struct fat_node_info created;
+	char nfc[FAT_NFC_NAME_MAX];
+	size_t nfc_len = 0u;
+	const char *name = cnp->cn_nameptr;
+	size_t name_len = (size_t)cnp->cn_namelen;
+	if (fat_nfc_name(cnp, nfc, sizeof(nfc), &nfc_len)) {
+		name = nfc;
+		name_len = nfc_len;
+	}
 	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
-	int error = !dn->fn_attached ? ESTALE : fat_create(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
-	    (size_t)cnp->cn_namelen, is_dir, fat_now_sec(), &created);
+	int error = !dn->fn_attached ? ESTALE : fat_create(&fm->fm_vol, &dn->fn_info, name, name_len,
+	    is_dir, fat_now_sec(), &created);
 	lck_mtx_unlock(&fm->fm_lock);
 	if (!error) {
 		cache_purge_negatives(dvp);
@@ -888,15 +961,17 @@ fat_vnop_remove_common(vnode_t dvp, vnode_t vp, struct componentname *cnp, bool 
 	if (fm->fm_vol.read_only) return EROFS;
 
 	struct fat_node *fn = fat_vn(vp);
+	char nfc[FAT_NFC_NAME_MAX];
 	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
+	size_t name_len = (size_t)cnp->cn_namelen;
+	const char *name = fat_disk_name(&fm->fm_vol, &dn->fn_info, cnp, nfc, sizeof(nfc), &name_len);
 	struct fat_node_info current;
 	int error = !dn->fn_attached || !fn->fn_attached ? ESTALE :
-	    fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr, cnp->cn_namelen, &current);
+	    fat_lookup(&fm->fm_vol, &dn->fn_info, name, name_len, &current);
 	if (!error && current.ino != fn->fn_info.ino) error = ESTALE;
 	if (!error && vnode_isinuse(vp, 0)) error = EBUSY;
-	if (!error) error = fat_unlink(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
-	    (size_t)cnp->cn_namelen, is_dir);
+	if (!error) error = fat_unlink(&fm->fm_vol, &dn->fn_info, name, name_len, is_dir);
 	if (!error) fat_detach_locked(fn);
 	lck_mtx_unlock(&fm->fm_lock);
 	if (!error) {
@@ -932,25 +1007,35 @@ fat_vnop_rename(struct vnop_rename_args *ap)
 	struct fat_node *fn = fat_vn(ap->a_fvp);
 	struct fat_node *tn = ap->a_tvp ? fat_vn(ap->a_tvp) : NULL;
 	struct componentname *from = ap->a_fcnp, *to = ap->a_tcnp;
+	char from_nfc[FAT_NFC_NAME_MAX];
+	char to_nfc[FAT_NFC_NAME_MAX];
+	size_t to_len = 0u;
+	const char *to_name = to_nfc;
+	if (!fat_nfc_name(to, to_nfc, sizeof(to_nfc), &to_len)) {
+		to_name = to->cn_nameptr;
+		to_len = (size_t)to->cn_namelen;
+	}
 	lck_mtx_lock(&fm->fm_namespace);
 	lck_mtx_lock(&fm->fm_lock);
+	size_t from_len = (size_t)from->cn_namelen;
+	const char *from_name = fat_disk_name(&fm->fm_vol, &fdn->fn_info, from, from_nfc, sizeof(from_nfc), &from_len);
 	struct fat_node_info current;
 	int error = !fdn->fn_attached || !tdn->fn_attached || !fn->fn_attached ? ESTALE :
-	    fat_lookup(&fm->fm_vol, &fdn->fn_info, from->cn_nameptr, from->cn_namelen, &current);
+	    fat_lookup(&fm->fm_vol, &fdn->fn_info, from_name, from_len, &current);
 	if (!error && current.ino != fn->fn_info.ino) error = ESTALE;
 	if (!error) {
-		error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to->cn_nameptr, to->cn_namelen, &current);
+		error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to_name, to_len, &current);
 		if (!error && (!tn || !tn->fn_attached || tn->fn_info.ino != current.ino)) error = ESTALE;
 		if (error == ENOENT && !tn) error = 0;
 	}
 	if (!error && tn && tn != fn && vnode_isinuse(ap->a_tvp, 0)) error = EBUSY;
 	if (!error && tn != fn) {
-		error = fat_rename(&fm->fm_vol, &fdn->fn_info, from->cn_nameptr, from->cn_namelen,
-		    &tdn->fn_info, to->cn_nameptr, to->cn_namelen, fat_now_sec());
+		error = fat_rename(&fm->fm_vol, &fdn->fn_info, from_name, from_len,
+		    &tdn->fn_info, to_name, to_len, fat_now_sec());
 		if (!error) {
 			if (tn) fat_detach_locked(tn);
 			fat_detach_locked(fn);
-			error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to->cn_nameptr, to->cn_namelen, &current);
+			error = fat_lookup(&fm->fm_vol, &tdn->fn_info, to_name, to_len, &current);
 			if (!error) {
 				fn->fn_info = current;
 				fn->fn_parent_ino = tdn->fn_info.ino;
