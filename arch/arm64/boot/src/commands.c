@@ -175,7 +175,9 @@ fb_command(char *cmd)
 				fb_reply("FAIL", "bad size");
 				return;
 			}
-			fb_reply_data(total);
+			if (fb_reply_data(total) < 0) {
+				return;
+			}
 			while (got < total) {
 				uint64_t want = total - got > USB_CHUNK ? USB_CHUNK : total - got;
 				int64_t r = usb_rx(usb_rx_buf, want);
@@ -217,11 +219,13 @@ fb_command(char *cmd)
 			}
 		} else if (starts_with(cmd, "upload")) {
 			uint64_t sent = 0;
-			fb_reply_data(staged_len);
+			if (fb_reply_data(staged_len) < 0) {
+				return;
+			}
 			while (sent < staged_len) {
 				uint64_t chunk = staged_len - sent > USB_CHUNK ? USB_CHUNK : staged_len - sent;
 				if (usb_tx((const uint8_t *)staged_data + sent, chunk) < 0) {
-					break;
+					return;
 				}
 				sent += chunk;
 			}
@@ -325,9 +329,7 @@ fb_command(char *cmd)
 static int
 usb_poll_command(void)
 {
-	uint32_t msg = UsbDeviceEventNoEvent;
-	uint64_t size = 0, n;
-	usb_device_event_data data;
+	uint64_t n;
 	char cmd[128];
 
 	if (USB == NULL) {
@@ -338,28 +340,66 @@ usb_poll_command(void)
 		usbnet_poll_session();
 		return net_phase != NET_IDLE || mtp_busy();
 	}
-	if (!usb_rx_queued && usb_connected && !EFI_ERROR(USB->send(USB_EP_OUT, 511, usb_rx_buf))) {
-		usb_rx_queued = 1;
+	usb_hw_check();
+	for (unsigned i = 0; i < 32; i++) {
+		uint32_t msg = UsbDeviceEventNoEvent;
+		uint64_t size = 0;
+		usb_device_event_data data;
+
+		USB->handle_event(&msg, &size, &data);
+		if (msg == UsbDeviceEventNoEvent) {
+			break;
+		}
+		if (msg == UsbDeviceEventDeviceStateChange) {
+			usb_state_changed(&data);
+			continue;
+		}
+		if (msg == UsbDeviceEventOemEvent) {
+			print("usb: oem event raw0=%x\n", data.raw[0]);
+			continue;
+		}
+		if (mtp_event(msg, &data)) {
+			continue;
+		}
+		if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
+			continue;
+		}
+		if (data.transfer.status == UsbDeviceTransferStatusActive) {
+			continue;
+		}
+		usb_rx_queued = 0;
+		if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0) {
+			if (data.transfer.status != UsbDeviceTransferStatusCancelled) {
+				print("usb: ep_out xfer status=%d bytes=%d\n",
+				    (uint64_t)data.transfer.status, data.transfer.bytes_completed);
+			}
+			continue;
+		}
+		n = data.transfer.bytes_completed < sizeof(cmd) - 1 ? data.transfer.bytes_completed : sizeof(cmd) - 1;
+		memcpy(cmd, usb_rx_buf, (size_t)n);
+		cmd[n] = 0;
+		fb_command(cmd);
+		if (net_phase != NET_IDLE) {
+			return 1;
+		}
 	}
-	USB->handle_event(&msg, &size, &data);
-	if (msg == UsbDeviceEventDeviceStateChange) {
-		usb_state_changed(&data);
-		return 0;
+	if (!usb_rx_queued && usb_connected && net_phase == NET_IDLE) {
+		efi_status s = USB->send(USB_EP_OUT, USB_CMD_RX_LEN, usb_rx_buf);
+		if (!EFI_ERROR(s)) {
+			usb_rx_queued = 1;
+			usb_rx_err_at = 0;
+		} else {
+			uint64_t now = READ_SYSREG(CNTVCT_EL0), freq = READ_SYSREG(CNTFRQ_EL0);
+			if (usb_rx_err_at == 0 || now - usb_rx_err_at >= freq) {
+				uint32_t dcfg = 0, dsts = 0, dalepena = 0;
+				usb_hw_read(&dcfg, &dsts, &dalepena);
+				print("usb: ep_out arm failed %x (dcfg=%x dsts=%x dalepena=%x)\n",
+				    (uint64_t)s, (uint64_t)dcfg, (uint64_t)dsts, (uint64_t)dalepena);
+				usb_rx_err_at = now;
+				USB->abort_xfer(USB_EP_OUT);
+			}
+		}
 	}
-	if (mtp_event(msg, &data)) {
-		return 1;
-	}
-	if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
-		return mtp_busy();
-	}
-	usb_rx_queued = 0;
-	if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0) {
-		return mtp_busy();
-	}
-	n = data.transfer.bytes_completed < sizeof(cmd) - 1 ? data.transfer.bytes_completed : sizeof(cmd) - 1;
-	memcpy(cmd, usb_rx_buf, (size_t)n);
-	cmd[n] = 0;
-	fb_command(cmd);
 	return net_phase != NET_IDLE || mtp_busy();
 }
 
@@ -375,7 +415,7 @@ usb_command_loop(void)
 			usb_wait(0xff);
 			continue;
 		}
-		n = usb_rx(usb_rx_buf, 511);
+		n = usb_rx(usb_rx_buf, USB_CMD_RX_LEN);
 		if (n <= 0) {
 			continue;
 		}

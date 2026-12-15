@@ -10,8 +10,6 @@ static uint64_t mtp_last_data;
 	op(at, at + sizeof(object));                                    \
 } while (0)
 
-#define DWC3_DSTS 0xc70cu
-
 static void
 mtp_prepare(void)
 {
@@ -40,8 +38,8 @@ static void
 mtp_link_changed(void)
 {
 	if (mtp_shared == NULL) return;
-	USB->abort_xfer(HK_MTP_EP_OUT);
-	USB->abort_xfer(HK_MTP_EP_IN);
+	if (!usb_connected || mtp_rx_busy) USB->abort_xfer(HK_MTP_EP_OUT);
+	if (!usb_connected || mtp_tx_busy) USB->abort_xfer(HK_MTP_EP_IN);
 	mtp_rx_busy = mtp_tx_busy = mtp_tx_zlp = 0;
 	uint32_t link = mtp_shared->link.value + 1;
 	if ((link & 1u) != (usb_connected ? 1u : 0u)) link++;
@@ -58,6 +56,7 @@ mtp_event(uint32_t msg, const usb_device_event_data *data)
 	if (mtp_shared == NULL || msg != UsbDeviceEventTransferNotification) return 0;
 	uint8_t endpoint = data->transfer.endpoint_index;
 	if (endpoint == HK_MTP_EP_OUT) {
+		if (data->transfer.status == UsbDeviceTransferStatusActive) return 1;
 		mtp_rx_busy = 0;
 		mtp_last_data = READ_SYSREG(CNTVCT_EL0);
 		uint64_t bytes = data->transfer.bytes_completed;
@@ -80,6 +79,7 @@ mtp_event(uint32_t msg, const usb_device_event_data *data)
 		return 1;
 	}
 	if (endpoint == HK_MTP_EP_IN) {
+		if (data->transfer.status == UsbDeviceTransferStatusActive) return 1;
 		mtp_tx_busy = 0;
 		mtp_last_data = READ_SYSREG(CNTVCT_EL0);
 		if (mtp_tx_zlp && data->transfer.status == UsbDeviceTransferStatusCompleteOK &&
