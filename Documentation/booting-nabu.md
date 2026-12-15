@@ -89,9 +89,22 @@ Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot o
 
 ### Starting from rEFInd
 
-`scripts/build-all.sh --boot-img` also writes `build/hakios.xnup`: the same `XNUP` payload without BootShim and the UEFI firmware. `mk-hakios-img.py --xnup FILE` makes it alone, without the firmware files, and the `build-uefi.yml` workflow builds it as the `hakios-xnup` artifact. The program that rEFInd starts must place the file in RAM, write its address over the loader's `payload_at` (the only 64-bit `0xF0000000` in `loader.efi`, an entry of the payload) and start that `loader.efi`. The loader then uses the payload where it is and leaves the Android boot slots alone.
+`scripts/build-all.sh --boot-img`, `build.sh`, and the `build-uefi.yml` / `build-system.yml` workflows build both `hakios.efi` (the standalone ARM64 UEFI launcher in [`arch/arm64/boot/refind/`](../arch/arm64/boot/refind/hakios.c)) and `hakios.xnup` (the `XNUP` payload without BootShim and UEFI firmware, containing `loader.efi`, the XNU kernel, `root26-dsu.apfs`, and the full `nabu` boot arguments including `dsudata=auto`, `ufs_write=1`, `hfs=1`). `mk-hakios-img.py --xnup FILE` builds `hakios.xnup` alone without firmware files, and `arch/arm64/boot/refind/build.sh` builds `hakios.efi`.
 
-The same workflow also builds `loader.efi` by itself, as the `loader-efi` artifact. It holds no kernel and no system: started directly, without a payload in RAM, it reboots the tablet.
+To boot HakiOS from rEFInd on Mu-Silicium UEFI:
+
+1. Copy `hakios.efi` and `hakios.xnup` to `\EFI\HakiOS\` on the ESP (or any FAT volume visible to UEFI).
+2. Add the menu entry from [`arch/arm64/boot/refind/refind.conf.example`](../arch/arm64/boot/refind/refind.conf.example) to `\EFI\refind\refind.conf`:
+
+   ```text
+   menuentry "HakiOS (iPadOS 27.2)" {
+       loader \EFI\HakiOS\hakios.efi
+   }
+   ```
+
+3. Optional: place `\EFI\HakiOS\cmdline.txt` beside `hakios.xnup` to override the embedded boot arguments.
+
+When chosen in rEFInd, `hakios.efi` resets rEFInd's GOP rotation to native 0°, locates `hakios.xnup` in its own directory (falling back to `\EFI\HakiOS\hakios.xnup` and `\hakios.xnup` across all UEFI SimpleFileSystem volumes), reads it into a 64 MiB RAM window (preferring `0xA4000000`), applies `cmdline.txt` if present, extracts the embedded `loader.efi`, patches its unique `payload_at` slot (`0xF0000000`) to the allocated RAM address with a refreshed PE checksum, and starts `loader.efi` via `LoadImage`/`StartImage`. `loader.efi` detects the preloaded payload, leaves Android A/B boot slots untouched, and boots XNU with the same kernel, DSU root, Apple device tree, and `dsudata` path as `fastboot boot`. If `loader.efi` itself is started directly from rEFInd without `hakios.efi`, it falls back to loading `hakios.xnup` from its own volume or ESP.
 
 ### Stock Nabu partition layout
 

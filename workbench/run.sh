@@ -29,3 +29,6 @@ for test in usbhost_pm8150b_test xiaomi_kb_test usb_uac_test usb_automount_test 
 done
 
 arch/arm64/boot/build.sh
+bash arch/arm64/boot/refind/build.sh "$scratch/hakios.efi"
+"$cc_bin" "${flags[@]}" workbench/refind_test.c -o "$scratch/refind_test"
+"$scratch/refind_test" arch/arm64/boot/loader.efi

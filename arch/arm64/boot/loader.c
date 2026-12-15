@@ -53,6 +53,7 @@
 #include "src/watchdog.c"
 #include "src/exception.c"
 #include "src/payload.c"
+#include "src/esp_payload.c"
 #include "src/nvram.c"
 #include "src/unit.c"
 #include "src/android_identity.c"
@@ -127,7 +128,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	print("platform %s\n", PLAT->name);
 	if (str_eq(PLAT->name, "nabu")) {
-		nabu_read_serial();
+		nabu_read_serial(preloaded);
 	}
 
 	if (preloaded) {
@@ -160,6 +161,9 @@ efi_main(efi_handle image, efi_system_table *st)
 	wdt_arm();
 
 	int have_payload = parse_payload(&pi, 0);
+	if (!have_payload && !preloaded && esp_load_payload()) {
+		have_payload = parse_payload(&pi, 0);
+	}
 	if (have_payload) {
 		start_payload(&pi);
 	}

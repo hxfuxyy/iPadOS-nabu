@@ -15,6 +15,7 @@ the loader takes commands over USB (the fastboot protocol) for the next run.
 | `mkpayload.py` | Packs the "XNUP" payload: kernel + images + boot arguments. |
 | `mkboot.py` | Packs a phone's UEFI and a payload into the Android boot image `fastboot boot` takes. The board's `[uefi]` section says where the UEFI runs; its build (`SILICIUM_UEFI.fd`, `BootShim.bin`, `device-tree.dtb`) is in `firmware/NAME/uefi/`, which is never published. |
 | `build.sh` | Makes `platforms.h`, then builds `loader.efi` with clang and lld. No EDK2. The build is reproducible. |
+| `refind/` | Standalone rEFInd UEFI chainloader (`hakios.c`, `hakios_core.h`, `build.sh`, `refind.conf.example`): finds `hakios.xnup` on the ESP, stages it in RAM, patches and starts the embedded `loader.efi`. |
 
 ## The parts
 
@@ -50,6 +51,7 @@ as when it was one file.
 | `src/watchdog.c` | The hypervisor's watchdog. |
 | `src/exception.c` | A fault of the loader into the log instead of onto the screen. |
 | `src/payload.c` | The payload: kernel, images and boot arguments, found and taken apart. |
+| `src/esp_payload.c` | Fallback when `loader.efi` is started directly without a payload in RAM: locates and loads `hakios.xnup` (and optional `cmdline.txt`) from its own volume or ESP. |
 | `src/nvram.c` | The NVRAM image the kernel is given. |
 | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
 | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |

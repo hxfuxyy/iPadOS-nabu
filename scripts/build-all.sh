@@ -17,7 +17,7 @@ Targets:
   --fetch-ipsw     Download iPad12,1 24B119 IPSW from Apple CDN if missing
   --kernel         Assemble XNU, embed TOUCH_FW if set, and build kernel
   --apfs           Unpack IPSW, apply pacstrip/fips26, build userland/Metal, root26-dsu.apfs and system27-ipad.apfs
-  --boot-img       Build loader.efi and pack build/hakios.img and build/hakios.xnup (for rEFInd)
+  --boot-img       Build loader.efi, hakios.efi and pack build/hakios.img and build/hakios.xnup (for rEFInd)
   --apk            Build tools/android/hakios-installer/out/hakios-installer.apk
   --uefi           Build Mu-Silicium UEFI and BootShim (requires UEFI_INPUTS=/path/to/uefi-overlay)
 
@@ -159,6 +159,7 @@ PY_TOUCH
 	fi
 	[ -f "$IOS/root26-dsu.apfs" ] || { echo "build-all.sh: missing $IOS/root26-dsu.apfs (run --apfs first)" >&2; exit 1; }
 	IDENTITY="$IOS/DeviceTree.bin" "$REPO/arch/arm64/boot/build.sh"
+	bash "$REPO/arch/arm64/boot/refind/build.sh" "$REPO/build/hakios.efi"
 	if [ -n "${IDENTITY_SEED:-}" ]; then
 		printf '%s\n' "$IDENTITY_SEED" > "$REPO/build/nabu-identity"
 	elif [ ! -s "$REPO/build/nabu-identity" ]; then

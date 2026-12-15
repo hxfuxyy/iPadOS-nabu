@@ -1,0 +1,7 @@
+# Copy hakios.efi and hakios.xnup to \EFI\HakiOS\ on your ESP,
+# then include this stanza in \EFI\refind\refind.conf.
+# Optional: place \EFI\HakiOS\cmdline.txt beside hakios.xnup to override boot-args.
+
+menuentry "HakiOS (iPadOS 27.2)" {
+    loader \EFI\HakiOS\hakios.efi
+}

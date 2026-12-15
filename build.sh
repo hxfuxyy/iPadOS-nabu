@@ -223,6 +223,7 @@ export LC_ALL=C
 
 if [ -f firmware/nabu/uefi/SILICIUM_UEFI.fd ]; then
   IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
+  bash arch/arm64/boot/refind/build.sh "$NABU_OUTPUT/hakios.efi"
   seed="$IDENTITY_SEED"
   if [ -z "$seed" ]; then
     seed=$(openssl rand -hex 8)
@@ -279,7 +280,7 @@ fi
   else
     sha256sum system.img.zst.part* > SHA256SUMS.txt
   fi
-  for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup; do
+  for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup hakios.efi; do
     [ -f "$asset" ] && sha256sum "$asset" >> SHA256SUMS.txt
   done
 )
