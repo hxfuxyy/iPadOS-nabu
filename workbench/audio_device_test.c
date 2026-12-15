@@ -318,6 +318,61 @@ playback_clock(void)
 	    clock.frames == 0 && clock.host_time == 0 && clock.generation != generation, "detach resets and late completions ignored");
 }
 
+static uint32_t usb_sink_frames;
+
+static uint32_t
+usb_sink(const int16_t *frames __unused, uint32_t count)
+{
+	usb_sink_frames += count;
+	return count;
+}
+
+static void
+sink_hot_swap(void)
+{
+	struct hakios_audio_clock clock;
+	uint32_t gen0, gen1, gen2;
+	int16_t pcm[4] = { 100, -100, 200, -200 };
+
+	hakios_audio_init();
+	hakios_audio_set_clocked_sink("speakers", sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached, "base sink attached");
+	gen0 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 2 && usb_sink_frames == 0, "base sink receives audio");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960, "base clock advances");
+
+	hakios_audio_push_clocked_sink("usb-c audio", usb_sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached &&
+	    clock.frames == 0 && clock.generation != gen0, "pushed sink bumps generation");
+	gen1 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 2 && usb_sink_frames == 2, "pushed sink receives audio");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 0,
+	    "base completions ignored while pushed sink active");
+	hakios_audio_sink_period_complete(usb_sink, 960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960 &&
+	    clock.generation == gen1, "pushed sink completions advance clock");
+
+	hakios_audio_pop_sink(usb_sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached &&
+	    clock.frames == 0 && clock.generation != gen1, "pop restores base sink");
+	gen2 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 4 && usb_sink_frames == 2, "base sink resumes receiving audio");
+	hakios_audio_sink_period_complete(usb_sink, 960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 0,
+	    "stale pushed sink completions ignored after pop");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960 &&
+	    clock.generation == gen2, "base clock resumes after pop");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -325,7 +380,7 @@ main(int argc, char **argv)
 		{ "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
 		{ "recording", recording }, { "many_small_writes", many_small_writes }, { "volume", volume }, { "rate_said", rate_said }, { "silence_ends_at_8", silence_ends_at_8 },
 		{ "rec_sound_zero", rec_sound_zero }, { "full_takes_no_more", full_takes_no_more },
-		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording }, { "playback_clock", playback_clock },
+		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording }, { "playback_clock", playback_clock }, { "sink_hot_swap", sink_hot_swap },
 	};
 
 	if (argc < 2) {

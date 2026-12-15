@@ -46,6 +46,7 @@
 #define USB_UAC1_REQ_SET_CUR            0x01u
 #define USB_UAC2_REQ_CUR                0x01u
 #define USB_UAC_CS_SAM_FREQ_CONTROL     0x01u
+#define USB_UAC_FU_MUTE_CONTROL         0x01u
 
 #define USB_UAC_DEFAULT_RATE            48000u
 #define USB_UAC_Q15_UNITY               32768u
@@ -486,6 +487,70 @@ usb_uac_build_set_rate(const struct usb_uac_stream *stream, uint32_t rate,
 		return true;
 	}
 	return false;
+}
+
+static inline bool
+usb_uac_build_set_mute(const struct usb_uac_stream *stream, bool muted,
+    struct usb_uac_setup_req *out)
+{
+	if (stream == NULL || out == NULL || stream->fu_id == 0u ||
+	    (stream->uac_ver != 1u && stream->uac_ver != 2u)) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	out->bm_request_type = 0x21u;
+	out->b_request = stream->uac_ver == 1u ? USB_UAC1_REQ_SET_CUR : USB_UAC2_REQ_CUR;
+	out->w_value = (uint16_t)((uint16_t)USB_UAC_FU_MUTE_CONTROL << 8);
+	out->w_index = (uint16_t)(((uint16_t)stream->fu_id << 8) | stream->ac_iface);
+	out->w_length = 1u;
+	out->data[0] = muted ? 1u : 0u;
+	return true;
+}
+
+static inline uint32_t
+usb_uac_packet_frames(const struct usb_uac_stream *stream, uint8_t xhci_interval)
+{
+	if (stream == NULL || stream->rate == 0u || stream->channels == 0u ||
+	    stream->subslot_bytes == 0u || stream->max_packet == 0u) {
+		return 0u;
+	}
+	uint32_t frame_bytes = (uint32_t)stream->channels * (uint32_t)stream->subslot_bytes;
+	uint32_t max_frames = (uint32_t)stream->max_packet / frame_bytes;
+	if (max_frames == 0u) {
+		return 0u;
+	}
+	if (xhci_interval > 10u) {
+		xhci_interval = 10u;
+	}
+	uint32_t uframes = 1u << xhci_interval;
+	uint32_t frames = (stream->rate * uframes) / 8000u;
+	if (frames == 0u) {
+		frames = 1u;
+	}
+	if (frames > max_frames) {
+		frames = max_frames;
+	}
+	return frames;
+}
+
+static inline uint32_t
+usb_uac_target_inflight(uint8_t xhci_interval, uint32_t max_slots)
+{
+	if (max_slots == 0u) {
+		return 0u;
+	}
+	if (xhci_interval > 10u) {
+		xhci_interval = 10u;
+	}
+	uint32_t uframes = 1u << xhci_interval;
+	uint32_t pkts = 128u / uframes;
+	if (pkts < 4u) {
+		pkts = 4u;
+	}
+	if (pkts > max_slots) {
+		pkts = max_slots;
+	}
+	return pkts;
 }
 
 static inline uint16_t

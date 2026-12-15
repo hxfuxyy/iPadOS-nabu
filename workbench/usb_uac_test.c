@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "../drivers/board/usb_uac.h"
+#include "../drivers/board/xhci_usb.h"
 
 static void
 test_uac1_parse(void)
@@ -257,6 +258,109 @@ test_pcm_conversion(void)
 	assert(usb_uac_db_eighth_to_q15(720u, false) == 0u);
 }
 
+static void
+test_mute_and_packet_sizing(void)
+{
+	struct usb_uac_stream uac1 = {
+		.uac_ver = 1u,
+		.ac_iface = 0u,
+		.fu_id = 2u,
+		.ep_addr = 0x01u,
+		.max_packet = 200u,
+		.interval = 1u,
+		.channels = 2u,
+		.subslot_bytes = 2u,
+		.rate = 48000u,
+	};
+	struct usb_uac_stream uac2 = {
+		.uac_ver = 2u,
+		.ac_iface = 0u,
+		.fu_id = 10u,
+		.ep_addr = 0x02u,
+		.max_packet = 64u,
+		.interval = 1u,
+		.channels = 2u,
+		.subslot_bytes = 4u,
+		.rate = 48000u,
+	};
+	struct usb_uac_setup_req req;
+
+	assert(usb_uac_build_set_mute(&uac1, false, &req));
+	assert(req.bm_request_type == 0x21u);
+	assert(req.b_request == 0x01u);
+	assert(req.w_value == 0x0100u);
+	assert(req.w_index == ((2u << 8) | 0u));
+	assert(req.w_length == 1u && req.data[0] == 0u);
+
+	assert(usb_uac_build_set_mute(&uac2, true, &req));
+	assert(req.w_index == ((10u << 8) | 0u));
+	assert(req.w_length == 1u && req.data[0] == 1u);
+
+	uac1.fu_id = 0u;
+	assert(!usb_uac_build_set_mute(&uac1, false, &req));
+
+	uint8_t fs_iv = xhci_iso_ep_interval(XHCI_SPEED_FULL, uac1.interval);
+	assert(fs_iv == 3u);
+	assert(usb_uac_packet_frames(&uac1, fs_iv) == 48u);
+	assert(usb_uac_target_inflight(fs_iv, 64u) == 16u);
+
+	uint8_t hs_iv = xhci_iso_ep_interval(XHCI_SPEED_HIGH, uac2.interval);
+	assert(hs_iv == 0u);
+	assert(usb_uac_packet_frames(&uac2, hs_iv) == 6u);
+	assert(usb_uac_target_inflight(hs_iv, 64u) == 64u);
+
+	uac2.max_packet = 32u;
+	assert(usb_uac_packet_frames(&uac2, hs_iv) == 4u);
+}
+
+static void
+test_xhci_isoch_primitives(void)
+{
+	assert(xhci_iso_ep_interval(XHCI_SPEED_FULL, 1u) == 3u);
+	assert(xhci_iso_ep_interval(XHCI_SPEED_FULL, 2u) == 4u);
+	assert(xhci_iso_ep_interval(XHCI_SPEED_HIGH, 1u) == 0u);
+	assert(xhci_iso_ep_interval(XHCI_SPEED_HIGH, 4u) == 3u);
+
+	struct xhci_trb set_if = xhci_trb_set_interface(1u, 2u);
+	assert(xhci_trb_type(&set_if) == XHCI_TRB_TYPE_SETUP_STAGE);
+	assert((set_if.param & 0xffu) == 0x01u);
+	assert(((set_if.param >> 8) & 0xffu) == USB_REQ_SET_INTERFACE);
+	assert(((set_if.param >> 16) & 0xffffu) == 2u);
+	assert(((set_if.param >> 32) & 0xffffu) == 1u);
+
+	struct xhci_trb iso = xhci_trb_isoch(0x80029000ull, 192u, true);
+	assert(iso.param == 0x80029000ull);
+	assert((iso.status & 0x1ffffu) == 192u);
+	assert(xhci_trb_type(&iso) == XHCI_TRB_TYPE_ISOCH);
+	assert((iso.control & XHCI_TRB_SIA) != 0u);
+	assert((iso.control & XHCI_TRB_IOC) != 0u);
+
+	uint8_t ctx[33 * 64];
+	struct xhci_dev_route route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_HIGH,
+	};
+	struct xhci_ep_cfg iso_ep = {
+		.ep_addr = 0x01u,
+		.ep_type = XHCI_EP_TYPE_ISOCH_OUT,
+		.max_packet_size = 200u,
+		.bInterval = 4u,
+		.ring_phys = 0x80028000ull,
+	};
+	assert(xhci_build_configure_eps_ctx_dci(ctx, true, &route, &iso_ep, 1u, 5u));
+	uint32_t *icc = (uint32_t *)(void *)(ctx + 0u * 64u);
+	uint32_t *slot = (uint32_t *)(void *)(ctx + 1u * 64u);
+	uint32_t *ep2 = (uint32_t *)(void *)(ctx + 3u * 64u);
+	assert(icc[1] == ((1u << 0) | (1u << 2)));
+	assert((slot[0] >> 27) == 5u);
+	assert(((ep2[0] >> 16) & 0xffu) == 3u);
+	assert(((ep2[1] >> 1) & 0x3u) == 0u);
+	assert(((ep2[1] >> 3) & 0x7u) == XHCI_EP_TYPE_ISOCH_OUT);
+	assert((ep2[1] >> 16) == 200u);
+	assert((ep2[4] & 0xffffu) == 200u);
+	assert((ep2[4] >> 16) == 200u);
+}
+
 int
 main(void)
 {
@@ -266,6 +370,8 @@ main(void)
 	test_malformed_configs();
 	test_set_rate_requests();
 	test_pcm_conversion();
+	test_mute_and_packet_sizing();
+	test_xhci_isoch_primitives();
 	printf("usb_uac_test: all tests passed\n");
 	return 0;
 }

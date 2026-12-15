@@ -20,6 +20,7 @@
 
 #define USB_REQ_CLEAR_FEATURE   0x01u
 #define USB_REQ_SET_FEATURE     0x03u
+#define USB_REQ_SET_INTERFACE   0x0bu
 
 #define USB_CLASS_MASS_STORAGE  0x08u
 #define USB_CLASS_HUB           0x09u
@@ -131,9 +132,27 @@ xhci_build_address_input_ctx_route(void *buf, bool csz, const struct xhci_dev_ro
  * Build an Input Context for CONFIGURE_ENDPOINT configuring 1..N endpoints (Bulk / Interrupt)
  * and updating Slot Context (Context Entries, Hub flag, NumPorts, TTT, MTT, TT routing).
  */
+static inline uint8_t
+xhci_iso_ep_interval(uint8_t speed, uint8_t bInterval)
+{
+	if (bInterval == 0u) {
+		bInterval = 1u;
+	}
+	if (speed == XHCI_SPEED_HIGH || speed == XHCI_SPEED_SUPER) {
+		if (bInterval > 16u) {
+			bInterval = 16u;
+		}
+		return (uint8_t)(bInterval - 1u);
+	}
+	if (bInterval > 13u) {
+		bInterval = 13u;
+	}
+	return (uint8_t)(bInterval + 2u);
+}
+
 static inline bool
-xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *route,
-    const struct xhci_ep_cfg *eps, size_t ep_count)
+xhci_build_configure_eps_ctx_dci(void *buf, bool csz, const struct xhci_dev_route *route,
+    const struct xhci_ep_cfg *eps, size_t ep_count, uint8_t min_dci)
 {
 	if (buf == NULL || route == NULL || (ep_count > 0 && eps == NULL)) {
 		return false;
@@ -146,7 +165,10 @@ xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *r
 	uint32_t *slot = (uint32_t *)(void *)(base + 1u * stride);
 
 	uint32_t add_flags = (1u << 0);
-	uint8_t max_dci = 1u;
+	uint8_t max_dci = min_dci > 1u ? min_dci : 1u;
+	if (max_dci > 31u) {
+		max_dci = 31u;
+	}
 
 	for (size_t i = 0; i < ep_count; i++) {
 		uint8_t dci = xhci_ep_dci(eps[i].ep_addr);
@@ -161,12 +183,16 @@ xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *r
 		uint32_t *ep = (uint32_t *)(void *)(base + (size_t)(1u + dci) * stride);
 		bool is_int = (eps[i].ep_type == XHCI_EP_TYPE_INT_IN ||
 		    eps[i].ep_type == XHCI_EP_TYPE_INT_OUT);
-		uint8_t interval = is_int ? xhci_int_ep_interval(route->speed, eps[i].bInterval) : 0u;
-		uint32_t avg_trb = is_int ? (uint32_t)eps[i].max_packet_size : 3072u;
-		uint32_t esit = is_int ? (uint32_t)eps[i].max_packet_size : 0u;
+		bool is_iso = (eps[i].ep_type == XHCI_EP_TYPE_ISOCH_IN ||
+		    eps[i].ep_type == XHCI_EP_TYPE_ISOCH_OUT);
+		uint8_t interval = is_iso ? xhci_iso_ep_interval(route->speed, eps[i].bInterval) :
+		    (is_int ? xhci_int_ep_interval(route->speed, eps[i].bInterval) : 0u);
+		uint32_t cerr = is_iso ? 0u : 3u;
+		uint32_t avg_trb = (is_int || is_iso) ? (uint32_t)eps[i].max_packet_size : 3072u;
+		uint32_t esit = (is_int || is_iso) ? (uint32_t)eps[i].max_packet_size : 0u;
 
 		ep[0] = ((uint32_t)interval << 16);
-		ep[1] = (3u << 1) | ((uint32_t)(eps[i].ep_type & 0x7u) << 3) |
+		ep[1] = (cerr << 1) | ((uint32_t)(eps[i].ep_type & 0x7u) << 3) |
 		    ((uint32_t)eps[i].max_packet_size << 16);
 		ep[2] = (uint32_t)(eps[i].ring_phys & 0xfffffff0ull) | 1u;
 		ep[3] = (uint32_t)(eps[i].ring_phys >> 32);
@@ -201,12 +227,38 @@ xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *r
 	return true;
 }
 
+static inline bool
+xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *route,
+    const struct xhci_ep_cfg *eps, size_t ep_count)
+{
+	return xhci_build_configure_eps_ctx_dci(buf, csz, route, eps, ep_count, 1u);
+}
+
 /* Standard / Hub control Setup Stage TRBs. */
 static inline struct xhci_trb
 xhci_trb_clear_ep_halt(uint8_t ep_addr)
 {
 	return xhci_trb_setup_stage(0x02u, USB_REQ_CLEAR_FEATURE, 0u, ep_addr, 0u,
 	    XHCI_TRB_TRT_NO_DATA);
+}
+
+static inline struct xhci_trb
+xhci_trb_set_interface(uint8_t iface, uint8_t alt)
+{
+	return xhci_trb_setup_stage(0x01u, USB_REQ_SET_INTERFACE, alt, iface, 0u,
+	    XHCI_TRB_TRT_NO_DATA);
+}
+
+static inline struct xhci_trb
+xhci_trb_isoch(uint64_t data_phys, uint32_t length, bool ioc)
+{
+	return (struct xhci_trb){
+		.param = data_phys,
+		.status = length & 0x1ffffu,
+		.control = (XHCI_TRB_TYPE_ISOCH << XHCI_TRB_TYPE_SHIFT) |
+		    XHCI_TRB_SIA |
+		    (ioc ? XHCI_TRB_IOC : 0u),
+	};
 }
 
 static inline struct xhci_trb

@@ -324,12 +324,29 @@ hakios_audio_pop_sink(hakios_audio_sink_fn sink)
 }
 
 void
+hakios_audio_sink_period_complete(hakios_audio_sink_fn sink, uint32_t frames)
+{
+	uint64_t completed_at = mach_absolute_time();
+
+	lck_mtx_lock(&audio_lock);
+	if (audio_clock.attached && audio_sink == sink) {
+		clock_pending += frames;
+		if (clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
+			audio_clock.frames += clock_pending;
+			audio_clock.host_time = completed_at;
+			clock_pending = 0;
+		}
+	}
+	lck_mtx_unlock(&audio_lock);
+}
+
+void
 hakios_audio_period_complete(uint32_t frames)
 {
 	uint64_t completed_at = mach_absolute_time();
 
 	lck_mtx_lock(&audio_lock);
-	if (audio_clock.attached) {
+	if (audio_clock.attached && audio_sink_depth == 0) {
 		clock_pending += frames;
 		if (clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
 			audio_clock.frames += clock_pending;

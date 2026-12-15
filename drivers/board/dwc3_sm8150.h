@@ -727,6 +727,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_TRT_IN_DATA        3u
 #define XHCI_TRB_SLOT_SHIFT         24u
 #define XHCI_TRB_SLOT_MASK          (0xffu << 24)
+#define XHCI_TRB_SIA                (1u << 31)
 #define XHCI_TRB_COMP_CODE_SHIFT    24u
 #define XHCI_TRB_COMP_CODE_MASK     (0xffu << 24)
 
@@ -734,6 +735,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_TYPE_SETUP_STAGE   2u
 #define XHCI_TRB_TYPE_DATA_STAGE    3u
 #define XHCI_TRB_TYPE_STATUS_STAGE  4u
+#define XHCI_TRB_TYPE_ISOCH         5u
 #define XHCI_TRB_TYPE_LINK          6u
 #define XHCI_TRB_TYPE_ENABLE_SLOT   9u
 #define XHCI_TRB_TYPE_DISABLE_SLOT  10u
@@ -755,6 +757,9 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_COMP_TRB_ERR       5u
 #define XHCI_TRB_COMP_STALL_ERR     6u
 #define XHCI_TRB_COMP_SHORT_PACKET  13u
+#define XHCI_TRB_COMP_RING_UNDERRUN 14u
+#define XHCI_TRB_COMP_RING_OVERRUN  15u
+#define XHCI_TRB_COMP_MISSED_SERVICE 23u
 
 #define XHCI_HCCPARAMS1_CSZ         (1u << 2)
 #define XHCI_PORTSC_W1C_MASK        (0x00fe0000u)
