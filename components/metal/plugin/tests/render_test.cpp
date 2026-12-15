@@ -7095,3 +7095,120 @@ TEST(runtime_profile_draws_are_left_out_in_every_recording_mode) {
         }
     }
 }
+
+TEST(runtime_profile_a640_fullscreen_pass_that_fits_uses_gmem_while_oversized_stays_sysmem) {
+    if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto big = target(r, 2498, 3266, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    Program blended = flatProgram();
+    blended.blend.enabled = true;
+    for (const auto& [tex, w, h, draws, blend, want] : {
+             std::tuple<Texture*, uint32_t, uint32_t, int, bool, uint32_t>{screen.get(), 1600, 2560, 4, false, 1},
+             {screen.get(), 1600, 2560, 2, true, 1},
+             {screen.get(), 1600, 2560, 1, false, 0},
+             {big.get(), 2498, 3266, 4, false, 0}}) {
+        RenderPass pass;
+        pass.color0 = tex;
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(56);
+        cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);
+        for (int i = 0; i < draws; i++) CHECK(cb->draw(blend ? blended : flatProgram(), pass, wholeDraw(3, w, h), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, want);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+}
+
+TEST(runtime_profile_a640_unused_discarded_gmem_clear_is_skipped) {
+    if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].load = LoadAction::kClear;
+    pass.more[0].store = StoreAction::kDontCare;
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    cb->setGmemMinDraws(3);
+    for (int i = 0; i < 3; i++) {
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        pass.more[0].load = LoadAction::kLoad;
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    const auto after = r.fake->stats();
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(cb->counts().clearsDropped, 1u);
+    CHECK_EQ(after.tileClears - before.tileClears, 0u);
+    CHECK_EQ(after.tileStores - before.tileStores, cb->counts().tiles);
+    CHECK_EQ(after.faults, before.faults);
+}
+
+TEST(a_discarded_depth_clear_leaves_no_gpu_pass) {
+    Rig r;
+    auto depth = target(r, 64, 64, kTextureUsageRenderTarget, PixelFormat::kDepth32Float);
+    RenderPass pass;
+    pass.depth = depth.get();
+    pass.depthLoad = LoadAction::kClear;
+    pass.depthStore = StoreAction::kDontCare;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->clear(pass));
+    CHECK_EQ(cb->counts().clears, 0u);
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_opaque_quad_skips_overwritten_clear_and_gmem_load) {
+    Rig r;
+    auto t = target(r, 1600, 2560);
+    const Cover whole(r);
+    DropCovered dropping;
+    for (const LoadAction load : {LoadAction::kClear, LoadAction::kLoad}) {
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = load;
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(0);
+        CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+        pass.load = LoadAction::kLoad;
+        for (int i = 0; i < 2; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        const auto after = r.fake->stats();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().clearsDropped, load == LoadAction::kClear ? 1u : 0u);
+        CHECK_EQ(after.tileClears - before.tileClears, 0u);
+        CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
+        CHECK_EQ(after.faults, before.faults);
+    }
+    {
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = LoadAction::kClear;
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(0);
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        pass.load = LoadAction::kLoad;
+        CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        const auto after = r.fake->stats();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().drawsDropped, 1u);
+        CHECK_EQ(cb->counts().clearsDropped, 1u);
+        CHECK_EQ(after.tileClears - before.tileClears, 0u);
+        CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
+        CHECK_EQ(after.faults, before.faults);
+    }
+}

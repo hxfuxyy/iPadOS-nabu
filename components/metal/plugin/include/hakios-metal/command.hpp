@@ -243,11 +243,13 @@ private:
         uint64_t kind = 0;
         uint32_t ordinal = 0, draws = 0;
         uint32_t fetches = 0;
+        uint32_t blends = 0;
         uint32_t missed = 0;
         bool lastFetched = false;
         uint64_t preloaded[2] = {};
         bool drawStates = false;
         bool continued = false;
+        bool replacedColor0 = false;
         struct ClearBlit { uint8_t where; uint8_t attachment; size_t at; };
         std::vector<ClearBlit> clearBlits;
     };

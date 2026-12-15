@@ -454,3 +454,22 @@ TEST(a_compressed_target_refuses_what_its_layout_cannot_serve) {
     }
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
+
+TEST(compressed_xr_targets_and_srgb_views_are_supported) {
+    for (const auto& [base, srgb] : {
+             std::pair{PixelFormat::kBGRA10_XR, PixelFormat::kBGRA10_XR_sRGB},
+             std::pair{PixelFormat::kBGR10_XR, PixelFormat::kBGR10_XR_sRGB}}) {
+        Rig r;
+        std::string why;
+        auto c = compressed(r, 128, 64, base, &why);
+        if (c == nullptr && noMesa(why)) {
+            std::printf("       (no Mesa in this build: %s; not run)\n", why.c_str());
+            return;
+        }
+        CHECK(c != nullptr);
+        if (c == nullptr) return;
+        CHECK(c->compressed());
+        auto v = Texture::view(c, srgb, TextureType::k2D, 0, 1, 0, 1, &why);
+        CHECK(v != nullptr && v->compressed() && v->info().srgb);
+    }
+}

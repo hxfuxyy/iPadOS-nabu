@@ -2506,12 +2506,15 @@ bool encodeClear(pm4::Stream& stream, const RenderPass& pass, uint64_t table, ui
         if (a.store == StoreAction::kDontCare) discard |= 1u << i;
         else storeColor = true;
     }
-    if (!depthClear && !storeColor) return true;
+    const bool keepDepth = pass.depth != nullptr && pass.depthLoad == LoadAction::kClear && pass.depthStore != StoreAction::kDontCare;
+    const bool keepStencil = pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear && pass.stencilStore != StoreAction::kDontCare;
+    if (!keepDepth && !keepStencil && !storeColor) return true;
     tableStart(tableCpu);
     passStart(stream, windowOf(pass).first, windowOf(pass).second, table, o);
     clearAll(stream, pass, clears, table, discard);
-    zsClears(stream, pass, table);
-    passTail(stream, table, o, pass.depth != nullptr);
+    if (keepDepth) depthClearStream(stream, *pass.depth, pass.clearDepth, table, pass.depthLevel, pass.depthSlice);
+    if (keepStencil) stencilClearStream(stream, *pass.stencil, pass.clearStencil, table);
+    passTail(stream, table, o, keepDepth || keepStencil);
     return true;
 }
 
@@ -2906,26 +2909,45 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
         }
     }
+    auto aliasesColor0 = [&]() {
+        if (pass.color0 == nullptr) return true;
+        const Buffer* buf = pass.color0->buffer().get();
+        for (const Bindings* b : {vsb, fsb}) {
+            for (const Texture* t : b->textures) {
+                if (t != nullptr && t->buffer().get() == buf) return true;
+            }
+        }
+        for (uint32_t j = 1; j < kMaxColorOutputs; j++) {
+            if (pass.more[j - 1].texture == pass.color0) return true;
+        }
+        return false;
+    };
+    render::Quad quad;
+    const bool replacesFirst = a6xx::dropCovered.load() && !joins && !profileDraws_ && needs == 1u &&
+                               (pass.load == LoadAction::kClear || pass.load == LoadAction::kLoad) &&
+                               render::replacesTarget(program, pass, d, *vsb, &quad) && !aliasesColor0();
     Piece passTable;
     pm4::Stream head, headSys;
     pm4::Stream& body = drawBody_;
     pm4::Stream& bodySys = drawBodySys_;
     body.clear();
     bodySys.clear();
+    const uint32_t skipFirst = replacesFirst ? 1u : 0u;
     if (!joins) {
         if (!piece(render::kTableBytes, &passTable, &why)) {
             return fail(std::string("no memory for the pass's table: ") + why);
         }
         if (gmem) {
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                if ((skipFirst >> i) & 1) continue;
                 const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
                 const LoadAction la = i == 0 ? pass.load : pass.more[i - 1].load;
                 const double* cc = i == 0 ? pass.clearColor : pass.more[i - 1].clearColor;
                 if (t != nullptr && la == LoadAction::kClear && render::gmemClearWords(t->info(), cc, gmemClearWords_[i])) gmemClears_ |= 1u << i;
             }
         }
-        if (!render::encodeBegin(head, pass, passTable.gpuAddress(), passTable.contents(), &why, options, gmemClears_) ||
-            (dual && !render::encodeBegin(headSys, pass, passTable.gpuAddress(), passTable.contents(), &why, options))) {
+        if (!render::encodeBegin(head, pass, passTable.gpuAddress(), passTable.contents(), &why, options, gmemClears_ | skipFirst) ||
+            (dual && !render::encodeBegin(headSys, pass, passTable.gpuAddress(), passTable.contents(), &why, options, skipFirst))) {
             gmemClears_ = 0;
             return refuseWork(why);
         }
@@ -2937,10 +2959,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     const bool suffixBoundary = joins && trackSplit && !(needs & ~1u) &&
                                 ((open_->read | open_->written) & ~1u) && open_->suffixWords == 0;
     const bool boundary = prefixBoundary || suffixBoundary;
-    render::Quad quad;
     const bool replaces = a6xx::dropCovered.load() && joins && !boundary && !profileDraws_ && needs == 1u && open_->draws != 0 && !open_->sideEffects &&
                           open_->read == 0 && (open_->written & ~1u) == 0 && open_->prefixWords == 0 && open_->suffixWords == 0 &&
-                          render::replacesTarget(program, pass, d, *vsb, &quad);
+                          render::replacesTarget(program, pass, d, *vsb, &quad) && !aliasesColor0();
     render::Options encodeOptions = options;
     std::vector<uint8_t>& staticKey = drawStaticKey_;
     staticKey.clear();
@@ -3018,10 +3039,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         open_->pass = pass;
         open_->options = options;
         open_->table = passTable.gpuAddress();
-        const uint32_t headSkips = gmem ? gmemClears_ : 0;
+        const uint32_t headSkips = (gmem ? gmemClears_ : 0u) | skipFirst;
         if (dual) {
             appendDeduped(open_->sysStream, headSys, open_->regs);
-            noteClearBlits(pass, open_->sysStream, 0, 0, 1);
+            noteClearBlits(pass, open_->sysStream, 0, skipFirst, 1);
             open_->headGmem = std::move(head);
             noteClearBlits(pass, open_->headGmem, 0, headSkips, 2);
         } else {
@@ -3045,6 +3066,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         gmemClears_ = 0;
         open_->kind = kind;
         open_->ordinal = ordinal;
+        open_->replacedColor0 = replacesFirst;
+        if (replacesFirst) {
+            quads_.push_back(quad);
+            if (pass.load == LoadAction::kClear) counts_.clearsDropped++;
+        }
         useAttachments(pass);
         counts_.passes++;
     }
@@ -3076,6 +3102,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     }
     if (replaces) {
         dropDraws();
+        open_->replacedColor0 = true;
         quads_.push_back(quad);
     }
     if (!render::onlyColours(program, d)) open_->sideEffects = true;
@@ -3115,6 +3142,13 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
     open_->lastFetched = program.fs.fbRead != 0;
     open_->drawStates = open_->drawStates || encodeOptions.drawStateGroups;
     open_->fetches += program.fs.fbRead != 0 ? 1 : 0;
+    {
+        bool blended = (writes & 1u) != 0 && program.blend.enabled;
+        for (uint32_t i = 1; !blended && i < kMaxColorOutputs; i++) {
+            if (((writes >> i) & 1u) != 0 && program.moreBlend[i - 1].enabled) blended = true;
+        }
+        if (blended) open_->blends++;
+    }
     open_->draws++;
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool listed = profileDraws_ && drawsProfiled_.size() < kMaxProfiledDraws;
@@ -3362,7 +3396,7 @@ void CommandBuffer::dropDraws() {
     open_->fetchDescriptors.clear();
     open_->lastFetched = false;
     counts_.drawsDropped += open_->draws;
-    open_->draws = open_->fetches = 0;
+    open_->draws = open_->fetches = open_->blends = 0;
 }
 
 void CommandBuffer::checkQuads() {
@@ -3397,17 +3431,38 @@ void CommandBuffer::closePass() {
         (sa == StoreAction::kDontCare && !open_->goesOn && !open_->continued ? discardedBytes : keptBytes) += a.texture->info().bytesPerPixel;
     }
     const bool discards = a640 && open_->missed == 0 && discardedBytes != 0 && discardedBytes >= keptBytes;
-    if (open_->kind != 0 && a640)
-        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards, open_->read != 0);
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
-    if (open_->kind != 0 && (open_->gmem || a640)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
+    uint32_t gmemClearsDropped = 0;
+    if (open_->gmem && open_->clears != 0 && !(gmemOff_ & kGmemEveryAttachment)) {
+        if (open_->replacedColor0 && (open_->clears & 1u) != 0) {
+            open_->clears &= ~1u;
+            gmemClearsDropped++;
+        }
+        if (!open_->goesOn && !open_->continued) {
+            const uint32_t active = open_->written | open_->read | open_->missed;
+            for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                if (!((open_->clears >> i) & 1) || ((active >> i) & 1)) continue;
+                const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
+                if (sa != StoreAction::kDontCare) continue;
+                const Texture* t = render::attachmentOf(open_->pass, i).texture;
+                bool shared = open_->pass.depth == t || open_->pass.stencil == t;
+                for (uint32_t j = 0; j < kMaxColorOutputs && !shared; j++) {
+                    if (j == i) continue;
+                    const render::Attachment o = render::attachmentOf(open_->pass, j);
+                    const StoreAction osa = j == 0 ? open_->pass.store : open_->pass.more[j - 1].store;
+                    if (o.texture == t && (((active >> j) & 1) || osa != StoreAction::kDontCare)) shared = true;
+                }
+                if (!shared) {
+                    open_->clears &= ~(1u << i);
+                    gmemClearsDropped++;
+                }
+            }
+        }
+    }
     const bool a640Retile = a640 && gmemRetile_;
-    const bool enoughDraws = weight >= gmemMinDraws_ && (!a640 || open_->draws > 2);
-    const bool gmemWorth = enoughDraws || discards;
     render::GmemPlan plan = open_->plan;
     const auto [W, H] = render::windowOf(open_->pass);
     bool retiled = false;
-    if (open_->gmem && (!open_->dual || gmemWorth)) {
+    if (open_->gmem) {
         const uint32_t touched = (gmemOff_ & kGmemEveryAttachment) ? ~0u : (open_->written | open_->read | open_->clears);
         const bool shared = !(gmemOff_ & kGmemNoShare) && render::gmemShare(&plan, touched);
         if (open_->area[0] <= open_->area[2] && open_->area[1] <= open_->area[3] && !(gmemOff_ & kGmemWholeArea) && open_->clears == 0) {
@@ -3428,6 +3483,15 @@ void CommandBuffer::closePass() {
             retiled = plan.tiles() < before;
         }
     }
+    const bool fullscreenFits = a640 && open_->missed == 0 && open_->gmem &&
+                                uint64_t(W) * H >= 1920u * 1080u && plan.tiles() <= 24 &&
+                                (open_->draws > 2 || open_->blends >= 2);
+    if (open_->kind != 0 && a640)
+        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards || fullscreenFits, open_->read != 0);
+    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0 && (open_->gmem || a640)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
+    const bool enoughDraws = weight >= gmemMinDraws_ && (!a640 || open_->draws > 2);
+    const bool gmemWorth = enoughDraws || discards || fullscreenFits;
     PassTime* timing = activePassTime();
     if (timing != nullptr) {
         for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
@@ -3487,6 +3551,7 @@ void CommandBuffer::closePass() {
         open_->dual = false;
     }
     if (open_->gmem && open_->bodies.size() != 0) {
+        counts_.clearsDropped += gmemClearsDropped;
         std::string why;
         const std::vector<uint32_t>& w = open_->bodies.words();
         const bool inside = render::alignUp(plan.area[3] + 1, a6xx::deviceProfile().gmemAlignH) <= H;
@@ -3496,7 +3561,7 @@ void CommandBuffer::closePass() {
             const bool every = (gmemOff_ & kGmemEveryAttachment) != 0;
             const bool cleared = (open_->clears >> i) & 1;
             if (t == nullptr || (!every && !cleared && (((open_->written | open_->read) >> i) & 1) == 0)) continue;
-            const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
+            const LoadAction la = i == 0 ? (open_->replacedColor0 ? LoadAction::kDontCare : open_->pass.load) : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             const bool discarded = a6xx::deviceProfile().chipId == a6xx::kA640Profile.chipId &&
                                    sa == StoreAction::kDontCare && !open_->goesOn;
@@ -3697,13 +3762,16 @@ void CommandBuffer::moveClearBlits(uint8_t from, size_t base) {
 }
 
 void CommandBuffer::dropDiscardedClears() {
-    if (open_->clearBlits.empty() || open_->goesOn || open_->continued) return;
+    if (open_->clearBlits.empty()) return;
     const uint32_t touched = open_->written | open_->read | open_->missed;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const render::Attachment a = render::attachmentOf(open_->pass, i);
         const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
-        if (a.texture != nullptr && (((touched >> i) & 1) || sa != StoreAction::kDontCare)) kept |= 1u << i;
+        const bool replaced = i == 0 && open_->replacedColor0;
+        if (a.texture != nullptr && !replaced &&
+            (open_->goesOn || open_->continued || ((touched >> i) & 1) || sa != StoreAction::kDontCare))
+            kept |= 1u << i;
     }
     for (const auto& b : open_->clearBlits) {
         if (b.where != 0 || ((kept >> b.attachment) & 1)) continue;

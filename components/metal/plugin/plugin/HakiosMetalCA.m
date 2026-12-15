@@ -4176,7 +4176,7 @@ hm_compress_view_ok(void)
 	static int on = -1;
 
 	if (on < 0) {
-		on = hm_boot_arg_set("metal_ubwc_view=1");
+		on = !hm_boot_arg_set("metal_ubwc_view=0");
 	}
 	return on;
 }
@@ -4200,7 +4200,9 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 	const NSUInteger minPixels = is16f ? 32768 : 65536;
 	if (!hm_compress_ok() || [descriptor textureType] != MTLTextureType2D || [descriptor mipmapLevelCount] != 1 || [descriptor sampleCount] != 1 ||
 	    (pf != MTLPixelFormatRGBA8Unorm && pf != MTLPixelFormatBGRA8Unorm &&
-	     pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatBGRA8Unorm_sRGB && !is16f) ||
+	     pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatBGRA8Unorm_sRGB &&
+	     pf != MTLPixelFormatBGRA10_XR && pf != MTLPixelFormatBGRA10_XR_sRGB &&
+	     pf != MTLPixelFormatBGR10_XR && pf != MTLPixelFormatBGR10_XR_sRGB && !is16f) ||
 	    [descriptor width] * [descriptor height] < minPixels) {
 		return NO;
 	}
@@ -6526,6 +6528,9 @@ hm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass 
 		pass->depth_slice = (unsigned)[da slice];
 		pass->depth_load_action = (unsigned)[da loadAction];
 		pass->depth_store_action = [da storeAction] == MTLStoreActionUnknown ? (unsigned)MTLStoreActionStore : (unsigned)[da storeAction];
+		if ([(HakiosMetalTexture *)depth hakiosMemoryless] && (hm_gmem_off() & 4096) == 0) {
+			pass->depth_store_action = 0;
+		}
 		pass->clear_depth = [da clearDepth];
 	}
 	if (stencil != nil) {
@@ -6534,6 +6539,9 @@ hm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass 
 		pass->stencil = [(HakiosMetalTexture *)stencil hakiosTexture];
 		pass->stencil_load_action = (unsigned)[sa loadAction];
 		pass->stencil_store_action = [sa storeAction] == MTLStoreActionUnknown ? (unsigned)MTLStoreActionStore : (unsigned)[sa storeAction];
+		if ([(HakiosMetalTexture *)stencil hakiosMemoryless] && (hm_gmem_off() & 4096) == 0) {
+			pass->stencil_store_action = 0;
+		}
 		pass->clear_stencil = [sa clearStencil] & 0xff;
 	}
 	*texture = t0;
