@@ -13,7 +13,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
 |---|:-:|:-:|:-:|---|
 | [🔁 Boot & Storage](#1-boot--storage) | 9 | 2 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, persistent HFS+ repaired after an unclean reset, clean shutdown; persistent boot logs and rEFInd start WIP; no SEP/APFS or Apple OTA |
-| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
+| [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (83/76/92°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 1 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; Liquid Glass smoother, still short of 120 Hz; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 5 | 1 | 1 | 10-point touch, buttons, Smart Cover, on-screen and pogo-pin keyboards; BT/USB HID wired/WIP; no stylus |
 | [🔊 Audio & Video](#5-audio--video) | 4 | 3 | 1 | Quad rotating stereo speakers, dual mics, BT A2DP headphones; Venus HW decode (SW fallback regression), Venus HW encode (audio distorted/silent) & USB-C audio (awaiting live test) partial; no Dolby Atmos |
@@ -53,7 +53,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 |---|:-:|---|
 | **8-Core Snapdragon 860 (Kryo 485)** | ✅ | Full 8-core SMP bring-up across Silver, Gold, and Prime CPU clusters |
 | **Dynamic `cpufreq` & Prime/Gold UI Core Pinning** | ✅ | Dynamic frequency scaling with UI and compositor threads pinned to Prime & Gold cores; background work is kept below the top frequencies while the picture is still |
-| **Thermal Management** | ✅ | TSENS monitoring & 75/68/86°C throttling |
+| **Thermal Management** | ✅ | TSENS monitoring & 83/76/92°C throttling |
 | **Battery Telemetry (`PM8150B`)** | ✅ | Accurate battery percentage, voltage, current draw, and charging status |
 | **USB-C QC / DCP / CDP Charging + JEITA** | ✅ | 5 V up to 3 A (~15 W; measured 3000 mA in, about 2.5 A into the battery) in the system and on the charging screen, with JEITA thermal protection; 9 V is never requested |
 | **33 W Fast Charge** | ❌ | Needs QC3 / PD 9 V and a driver for the two `BQ25970` charge pumps; 9 V straight into the PM8150B collapsed the input to 50 mA |
