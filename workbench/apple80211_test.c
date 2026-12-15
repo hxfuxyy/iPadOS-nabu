@@ -668,9 +668,27 @@ link_status_and_metrics(void)
 	struct { uint32_t version, radios; uint32_t rate[4]; } rate;
 	struct { uint32_t version, phy_mode, active_phy_mode; } phy;
 	struct { uint32_t version, status; } assoc_status;
+	struct { uint32_t version, unit; int32_t power; } txpower;
+	struct { uint32_t version, index; } mcs;
+	struct { uint32_t version; uint8_t map[16]; } mcs_set;
+	struct { uint32_t version; uint16_t count, unused; struct { uint32_t version, rate, flags; } rates[15]; } rate_set;
+	struct apple80211_capabilities caps;
 	struct apple80211_scan_result current;
 	struct apple80211_link_changed link;
 	struct apple80211req answered;
+
+	memset(&caps, FILL, sizeof(caps));
+	CHECK(request(false, 12, &caps, sizeof(caps), NULL) == 0 && caps.version == 1 &&
+	    (caps.bits[0] & ((1u << 2) | (1u << 3) | (1u << 6))) == ((1u << 2) | (1u << 3) | (1u << 6)) &&
+	    (caps.bits[1] & ((1u << 6) | (1u << 7))) == ((1u << 6) | (1u << 7)) &&
+	    (caps.bits[2] & ((1u << 1) | (1u << 2) | (1u << 3))) == ((1u << 1) | (1u << 2) | (1u << 3)) &&
+	    caps.bits[18] == 0, "card capabilities");
+	CHECK(request(false, 5, NULL, 0, &answered) == 0 && answered.req_val == 0, "powersave");
+	CHECK(request(false, 6, NULL, 0, &answered) == 0 && answered.req_val == 0, "protmode");
+	CHECK(request(false, 7, &txpower, sizeof(txpower), NULL) == 0 &&
+	    txpower.version == 1 && txpower.unit == 0 && txpower.power == 20, "txpower");
+	CHECK(request(false, 28, NULL, 0, &answered) == 0 && answered.req_val == 0, "locale");
+	CHECK(request(false, 96, NULL, 0, &answered) == 0 && answered.req_val == 0, "wow enabled");
 
 	state.phase = HAKIOS_STA_IDLE;
 	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 0, "idle state");
@@ -681,6 +699,9 @@ link_status_and_metrics(void)
 	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle rssi");
 	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle noise");
 	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == ENXIO, "idle rate");
+	CHECK(request(false, 32, &rate_set, sizeof(rate_set), NULL) == ENXIO, "idle rate set");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == ENXIO, "idle mcs");
+	CHECK(request(false, 66, &mcs_set, sizeof(mcs_set), NULL) == ENXIO, "idle mcs index set");
 
 	state.phase = HAKIOS_STA_JOINED;
 	state.security = HAKIOS_STA_WPA2_PSK;
@@ -693,12 +714,13 @@ link_status_and_metrics(void)
 	link_payload_len = 0;
 	hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, 0);
 	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
-	CHECK(event_code_count == 5 &&
+	CHECK(event_code_count == 6 &&
 	    event_codes[0] == EVENT_ASSOC_DONE &&
 	    event_codes[1] == EVENT_SSID_CHANGED &&
 	    event_codes[2] == EVENT_BSSID_CHANGED &&
 	    event_codes[3] == EVENT_RSN_HANDSHAKE_DONE &&
-	    event_codes[4] == EVENT_LINK_CHANGED,
+	    event_codes[4] == EVENT_LINK_CHANGED &&
+	    event_codes[5] == EVENT_LINK_QUALITY,
 	    "WPA2-PSK join events: count=%u", event_code_count);
 	CHECK(link_payload_len == sizeof(link), "link payload size: %u", link_payload_len);
 	memcpy(&link, link_payload, sizeof(link));
@@ -714,6 +736,14 @@ link_status_and_metrics(void)
 	    rssi_noise.all == DEFAULT_NOISE_DBM && rssi_noise.unit == 0, "joined noise");
 	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 &&
 	    rate.radios == 1 && rate.rate[0] == 433, "VHT rate: %u", rate.rate[0]);
+	CHECK(request(false, 32, &rate_set, sizeof(rate_set), NULL) == 0 &&
+	    rate_set.version == 1 && rate_set.count == 3 &&
+	    rate_set.rates[0].rate == 6 && rate_set.rates[0].flags == 1 &&
+	    rate_set.rates[1].rate == 12 && rate_set.rates[1].flags == 0 &&
+	    rate_set.rates[2].rate == 24 && rate_set.rates[2].flags == 1, "rate set: %u", rate_set.count);
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.version == 1 && mcs.index == 9, "VHT mcs: %u", mcs.index);
+	CHECK(request(false, 66, &mcs_set, sizeof(mcs_set), NULL) == 0 &&
+	    mcs_set.version == 1 && mcs_set.map[0] == 0xff && mcs_set.map[1] == 0xff, "mcs index set");
 	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
 	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == PHY_MODE_11AC,
 	    "VHT phy mode: %#x", phy.active_phy_mode);
@@ -729,24 +759,28 @@ link_status_and_metrics(void)
 	state.bss.elements_length = 34;
 	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 144, "HT rate: %u", rate.rate[0]);
 	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11N, "HT phy mode");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.index == 7, "HT mcs: %u", mcs.index);
 
 	state.bss.elements_length = 6;
 	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 24, "legacy rate: %u", rate.rate[0]);
 	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11A, "5G legacy phy mode");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.index == 0, "legacy mcs: %u", mcs.index);
 
 	state.security = HAKIOS_STA_WPA2_8021X;
 	event_code_count = 0;
 	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
-	CHECK(event_code_count == 3 &&
+	CHECK(event_code_count == 4 &&
 	    event_codes[0] == EVENT_SSID_CHANGED &&
 	    event_codes[1] == EVENT_BSSID_CHANGED &&
-	    event_codes[2] == EVENT_LINK_CHANGED,
+	    event_codes[2] == EVENT_LINK_CHANGED &&
+	    event_codes[3] == EVENT_LINK_QUALITY,
 	    "802.1X link defers RSN_HANDSHAKE_DONE until port event: %u", event_code_count);
 
 	state.security = HAKIOS_STA_OPEN;
 	event_code_count = 0;
 	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
-	CHECK(event_code_count == 3 && event_codes[2] == EVENT_LINK_CHANGED, "open link omits RSN_HANDSHAKE_DONE");
+	CHECK(event_code_count == 4 && event_codes[2] == EVENT_LINK_CHANGED &&
+	    event_codes[3] == EVENT_LINK_QUALITY, "open link omits RSN_HANDSHAKE_DONE");
 
 	state.phase = HAKIOS_STA_IDLE;
 	event_code_count = 0;

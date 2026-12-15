@@ -40,8 +40,9 @@ type_name(int32_t type)
 		{ 44, "HARDWARE_VERSION" }, { 46, "RSN_IE" }, { 47, "BACKGROUND_SCAN" }, { 48, "AP_IE_LIST" }, { 49, "STATS" },
 		{ 50, "ASSOCIATION_STATUS" }, { 51, "COUNTRY_CODE" }, { 54, "RADIO_INFO" }, { 57, "MCS" }, { 66, "MCS_INDEX_SET" },
 		{ 79, "STA_STATS" }, { 80, "ROAM_THRESH" }, { 83, "PMK_CACHE" }, { 85, "IE" }, { 86, "SCAN_REQ_MULTIPLE" }, { 87, "BTCOEX_MODE" },
-		{ 90, "SCANCACHE_CLEAR" }, { 94, "VIRTUAL_IF_CREATE" }, { 95, "VIRTUAL_IF_DELETE" }, { 103, "CURRENT_NETWORK" },
-		{ 106, "RSSI_BOUNDS" }, { 107, "ROAM" }, { 207, "CHANNELS_INFO" }, { 254, "HW_SUPPORTED_CHANNELS" },
+		{ 90, "SCANCACHE_CLEAR" }, { 94, "VIRTUAL_IF_CREATE" }, { 95, "VIRTUAL_IF_DELETE" }, { 96, "WOW_ENABLED" },
+		{ 103, "CURRENT_NETWORK" }, { 106, "RSSI_BOUNDS" }, { 107, "ROAM" }, { 207, "CHANNELS_INFO" },
+		{ 254, "HW_SUPPORTED_CHANNELS" },
 	};
 
 	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -189,6 +190,11 @@ _Static_assert(sizeof(struct apple80211_assoc_done) == 0x21c &&
 #define PHY_MODE_SUPPORTED      (PHY_MODE_11A | PHY_MODE_11B | PHY_MODE_11G | PHY_MODE_11N | PHY_MODE_11AC)
 #define DEFAULT_NOISE_DBM       (-95)
 
+struct apple80211_capabilities {
+	uint32_t version;
+	uint8_t bits[19];
+} __attribute__((packed));
+
 struct apple80211_link_changed {
 	uint8_t down, unused_0[3];
 	int32_t rssi;
@@ -200,6 +206,8 @@ struct apple80211_link_changed {
 	uint8_t unused_3[4];
 };
 
+_Static_assert(sizeof(struct apple80211_capabilities) == 23 && offsetof(struct apple80211_capabilities, bits) == 4,
+    "card capabilities layout");
 _Static_assert(sizeof(struct apple80211_assoc) == 592 && offsetof(struct apple80211_assoc, key) == 0x48,
     "the association request as Darwin 16.5 has it");
 _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct apple80211_link_changed, reason) == 0x14,
@@ -216,7 +224,7 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
 
 /* Apple80211's events (APPLE80211_M_...) */
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10, EVENT_RSN_HANDSHAKE_DONE = 20 };
+       EVENT_SCAN_DONE = 10, EVENT_LINK_QUALITY = 17, EVENT_RSN_HANDSHAKE_DONE = 20 };
 
 static const char interface_name[16] = "en0";
 
@@ -320,6 +328,14 @@ bss_phy_mode(const struct hakios_sta_bss *bss)
 		return PHY_MODE_11N;
 	}
 	return bss->frequency >= 5000 ? PHY_MODE_11A : PHY_MODE_11G;
+}
+
+static uint32_t
+bss_mcs_index(const struct hakios_sta_bss *bss)
+{
+	uint32_t phy = bss_phy_mode(bss);
+
+	return phy == PHY_MODE_11AC ? 9u : phy == PHY_MODE_11N ? 7u : 0u;
 }
 
 static uint32_t
@@ -438,13 +454,27 @@ get(struct apple80211req *request)
 		return give(request, name, sizeof(name));
 	}
 	case 12: {
-		uint8_t bits[13] = { 0 };
-		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
+		struct apple80211_capabilities answer = { .version = 1 };
+		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 15, 17, 18, 19 };
 
 		for (unsigned i = 0; i < sizeof(has); i++) {
-			bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
+			answer.bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
 		}
-		return give(request, bits, sizeof(bits));
+		return give(request, &answer, sizeof(answer));
+	}
+	case 5:
+	case 6:
+	case 28:
+	case 96:
+		request->req_val = 0;
+		return 0;
+	case 7: {
+		struct {
+			uint32_t version, unit;
+			int32_t power;
+		} answer = { .version = 1, .unit = 0, .power = 20 };
+
+		return give(request, &answer, sizeof(answer));
 	}
 	case 19: {
 		struct {
@@ -597,6 +627,56 @@ get(struct apple80211req *request)
 			uint32_t rate[4];
 		} answer = { .version = 1, .radios = 1,
 			     .rate = { state->phase == HAKIOS_STA_JOINED ? bss_rate_mbps(&state->bss) : 0 } };
+
+		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 32: {
+		struct {
+			uint32_t version;
+			uint16_t count, unused;
+			struct {
+				uint32_t version, rate, flags;
+			} rates[15];
+		} answer = { .version = 1 };
+
+		if (state->phase != HAKIOS_STA_JOINED) {
+			error = ENXIO;
+		} else {
+			unsigned elements = bss_elements_length(&state->bss);
+
+			for (unsigned at = 0; at + 2 <= elements && at + 2 + state->bss.elements[at + 1] <= elements;
+			    at += 2 + state->bss.elements[at + 1]) {
+				for (unsigned i = 0; (state->bss.elements[at] == 1 || state->bss.elements[at] == 50) &&
+				    i < state->bss.elements[at + 1]; i++) {
+					uint8_t raw = state->bss.elements[at + 2 + i];
+					uint32_t rate = (raw & 0x7fu) / 2u;
+
+					if (rate != 0 && rate <= 54u && answer.count < 15) {
+						answer.rates[answer.count].version = 1;
+						answer.rates[answer.count].rate = rate;
+						answer.rates[answer.count].flags = (raw & 0x80u) != 0 ? 1u : 0u;
+						answer.count++;
+					}
+				}
+			}
+			error = give(request, &answer, sizeof(answer));
+		}
+		break;
+	}
+	case 57: {
+		struct {
+			uint32_t version, index;
+		} answer = { .version = 1, .index = state->phase == HAKIOS_STA_JOINED ? bss_mcs_index(&state->bss) : 0 };
+
+		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 66: {
+		struct {
+			uint32_t version;
+			uint8_t map[16];
+		} answer = { .version = 1, .map = { 0xff, 0xff } };
 
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
 		break;
@@ -892,7 +972,8 @@ post(uint32_t code, const void *data, uint32_t length)
 	}
 	int error = kev_post_msg(&message);
 
-	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_RSN_HANDSHAKE_DONE) {
+	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_LINK_QUALITY ||
+	    code == EVENT_RSN_HANDSHAKE_DONE) {
 		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
 	}
 }
@@ -955,6 +1036,9 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
 		}
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
+		if (status == 1 && !link.down) {
+			post(EVENT_LINK_QUALITY, NULL, 0);
+		}
 		break;
 	}
 	case HAKIOS_STA_PORT:
@@ -1054,7 +1138,12 @@ hakios_apple80211_ioctl(u_long command, void *data)
 		}
 	}
 
-	if (said < 400 && (trace || is_set || request->req_type == 21 || (error != 0 && error != EOPNOTSUPP) || said < 200)) {
+	static unsigned idle_current_said;
+	bool skip_idle_current = !is_set && request->req_type == 103 && error == ENXIO &&
+	    __atomic_fetch_add(&idle_current_said, 1, __ATOMIC_RELAXED) >= 4;
+
+	if (!skip_idle_current && said < 400 && (trace || is_set || request->req_type == 21 ||
+	    (error != 0 && error != EOPNOTSUPP) || said < 200)) {
 		said++;
 		if (error == 0 || error == EOPNOTSUPP) {
 			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s\n", who,

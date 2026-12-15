@@ -315,6 +315,7 @@ hakios_net_link_state_unit(unsigned unit, bool up)
 	}
 	n->up = up;
 	printf("net: en%u's link (%s) is %s\n", n->unit, n->link->name, up ? "up" : "down");
+	ifnet_set_link_quality(n->ifp, up ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
 	net_link_event(n->ifp, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
 }
 
@@ -427,6 +428,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 	bpfattach(ifp, DLT_EN10MB, ETHER_HDR_LEN);
 	n->ifp = ifp;
 	if (n->up) {
+		ifnet_set_link_quality(ifp, IFNET_LQM_THRESH_GOOD);
 		net_link_event(ifp, KEV_DL_LINK_ON);
 	}
 	if (link->wireless) {
