@@ -69,6 +69,7 @@ struct xhci_ep_cfg {
 	uint8_t ep_addr;
 	uint8_t ep_type;      /* XHCI_EP_TYPE_* */
 	uint16_t max_packet_size;
+	uint8_t max_burst;
 	uint8_t bInterval;
 	uint64_t ring_phys;
 };
@@ -120,6 +121,9 @@ xhci_build_address_input_ctx_route(void *buf, bool csz, const struct xhci_dev_ro
 	slot[1] = ((uint32_t)route->root_port << 16);
 	if (route->tt_hub_slot != 0 && route->tt_port != 0) {
 		slot[2] = (uint32_t)route->tt_hub_slot | ((uint32_t)route->tt_port << 8);
+		if (route->mtt) {
+			slot[0] |= (1u << 25);
+		}
 	}
 
 	ep0[1] = (3u << 1) | (XHCI_EP_TYPE_CONTROL << 3) | ((ep0_mps & 0xffffu) << 16);
@@ -188,11 +192,14 @@ xhci_build_configure_eps_ctx_dci(void *buf, bool csz, const struct xhci_dev_rout
 		uint8_t interval = is_iso ? xhci_iso_ep_interval(route->speed, eps[i].bInterval) :
 		    (is_int ? xhci_int_ep_interval(route->speed, eps[i].bInterval) : 0u);
 		uint32_t cerr = is_iso ? 0u : 3u;
+		uint32_t max_burst = eps[i].max_burst;
 		uint32_t avg_trb = (is_int || is_iso) ? (uint32_t)eps[i].max_packet_size : 3072u;
-		uint32_t esit = (is_int || is_iso) ? (uint32_t)eps[i].max_packet_size : 0u;
+		uint32_t esit = (is_int || is_iso) ?
+		    (uint32_t)eps[i].max_packet_size * (max_burst + 1u) : 0u;
 
 		ep[0] = ((uint32_t)interval << 16);
 		ep[1] = (cerr << 1) | ((uint32_t)(eps[i].ep_type & 0x7u) << 3) |
+		    ((max_burst & 0xffu) << 8) |
 		    ((uint32_t)eps[i].max_packet_size << 16);
 		ep[2] = (uint32_t)(eps[i].ring_phys & 0xfffffff0ull) | 1u;
 		ep[3] = (uint32_t)(eps[i].ring_phys >> 32);
@@ -209,6 +216,9 @@ xhci_build_configure_eps_ctx_dci(void *buf, bool csz, const struct xhci_dev_rout
 
 	if (route->tt_hub_slot != 0 && route->tt_port != 0) {
 		dw2 |= (uint32_t)route->tt_hub_slot | ((uint32_t)route->tt_port << 8);
+		if (!route->is_hub && route->mtt) {
+			dw0 |= (1u << 25);
+		}
 	}
 	if (route->is_hub) {
 		dw0 |= (1u << 26); /* Hub bit */
@@ -412,7 +422,7 @@ usb_parse_config(const uint8_t *desc, size_t len)
 			uint8_t xfer = attrs & 0x03u;
 			bool dir_in = (ep_addr & 0x80u) != 0;
 
-			if (cur_cls == USB_CLASS_HID && dir_in && xfer == 0x03u && mps >= 3u) {
+			if (cur_cls == USB_CLASS_HID && dir_in && xfer == 0x03u && mps >= 1u) {
 				out.has_hid = true;
 				bool is_boot_kbd = (cur_sub == USB_HID_SUBCLASS_BOOT &&
 				    cur_proto == USB_HID_PROTO_KEYBOARD);

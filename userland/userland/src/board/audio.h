@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-#define HAKIOS_AUDIO_DEVICE    "/dev/hakios-audio"
+#define HAKIOS_AUDIO_DEVICE     "/dev/hakios-audio"
+#define HAKIOS_USB_AUDIO_DEVICE "/dev/hakios-usb-audio"
 
 /* The one format: 16-bit signed little-endian samples, left then right. */
 #define HAKIOS_AUDIO_RATE      48000
@@ -36,6 +37,20 @@ struct hakios_audio_clock {
 };
 _Static_assert(sizeof(struct hakios_audio_clock) == 24, "audio clock ioctl layout");
 #define HAKIOS_AUDIO_GET_CLOCK _IOR('r', 2, struct hakios_audio_clock)
+
+struct hakios_usb_audio_info {
+	uint32_t connected;
+	uint32_t generation;
+	uint32_t has_output;
+	uint32_t has_input;
+	uint32_t rate;
+	uint32_t out_channels;
+	uint32_t in_channels;
+	uint32_t vid_pid;
+	char name[64];
+};
+_Static_assert(sizeof(struct hakios_usb_audio_info) == 96, "usb audio info ioctl layout");
+#define HAKIOS_AUDIO_GET_USB_INFO _IOR('r', 3, struct hakios_usb_audio_info)
 
 #ifdef KERNEL
 #include <stdbool.h>

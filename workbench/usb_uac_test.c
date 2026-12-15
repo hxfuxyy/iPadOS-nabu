@@ -361,6 +361,244 @@ test_xhci_isoch_primitives(void)
 	assert((ep2[4] >> 16) == 200u);
 }
 
+static void
+test_composite_cmedia_uac1_hid(void)
+{
+	static const uint8_t cfg[] = {
+		9, 0x02, 238, 0, 4, 1, 0, 0x80, 50,
+
+		9, 0x04, 0, 0, 1, 0x03, 0x00, 0x00, 0,
+		9, 0x21, 0x11, 0x01, 0x00, 1, 0x22, 42, 0,
+		7, 0x05, 0x83, 0x03, 2, 0, 10,
+
+		8, 0x0b, 1, 3, 0x01, 0x00, 0x00, 0,
+
+		9, 0x04, 1, 0, 0, 0x01, 0x01, 0x00, 0,
+		10, 0x24, 0x01, 0x00, 0x01, 71, 0, 2, 2, 3,
+		12, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0,
+		10, 0x24, 0x06, 9, 1, 1, 0x01, 0x02, 0x02, 0,
+		9, 0x24, 0x03, 6, 0x02, 0x03, 0, 9, 0,
+		12, 0x24, 0x02, 2, 0x01, 0x02, 0, 1, 0x00, 0x00, 0, 0,
+		9, 0x24, 0x06, 10, 2, 1, 0x03, 0x00, 0,
+		9, 0x24, 0x03, 7, 0x01, 0x01, 0, 10, 0,
+
+		9, 0x04, 2, 0, 0, 0x01, 0x02, 0x00, 0,
+		9, 0x04, 2, 1, 2, 0x01, 0x02, 0x00, 0,
+		7, 0x24, 0x01, 1, 1, 0x01, 0x00,
+		14, 0x24, 0x02, 0x01, 2, 2, 16, 2, 0x44, 0xac, 0x00, 0x80, 0xbb, 0x00,
+		9, 0x05, 0x01, 0x05, 0xc8, 0x00, 1, 0, 0x81,
+		7, 0x25, 0x01, 0x01, 0, 0, 0,
+		9, 0x05, 0x81, 0x11, 0x03, 0x00, 1, 2, 0,
+
+		9, 0x04, 3, 0, 0, 0x01, 0x02, 0x00, 0,
+		9, 0x04, 3, 1, 1, 0x01, 0x02, 0x00, 0,
+		7, 0x24, 0x01, 7, 1, 0x01, 0x00,
+		11, 0x24, 0x02, 0x01, 1, 2, 16, 1, 0x80, 0xbb, 0x00,
+		9, 0x05, 0x82, 0x05, 0x64, 0x00, 1, 0, 0,
+		7, 0x25, 0x01, 0x01, 0, 0, 0,
+	};
+	assert(sizeof(cfg) == 238u);
+
+	struct usb_parsed_config parsed = usb_parse_config(cfg, sizeof(cfg));
+	assert(parsed.primary_class == USB_CLASS_HID);
+	assert(parsed.has_hid);
+
+	struct usb_uac_device_streams ds;
+	assert(usb_uac_parse_config_full(cfg, sizeof(cfg), USB_UAC_DEFAULT_RATE, &ds));
+	assert(ds.has_out);
+	assert(ds.out.uac_ver == 1u);
+	assert(ds.out.ac_iface == 1u);
+	assert(ds.out.as_iface == 2u);
+	assert(ds.out.alt_setting == 1u);
+	assert(ds.out.ep_addr == 0x01u);
+	assert(ds.out.fb_ep_addr == 0x81u);
+	assert(ds.out.fb_max_packet == 3u);
+	assert(ds.out.fu_id == 9u);
+	assert(ds.out.fu_has_mute && ds.out.fu_mute_ch == 0u);
+	assert(ds.out.fu_has_volume && ds.out.fu_vol_ch_mask == 0x06u);
+	assert(ds.out.channels == 2u && ds.out.rate == 48000u);
+	assert(ds.out.ep_sample_rate_ctrl);
+
+	assert(ds.has_in);
+	assert(ds.in.is_input);
+	assert(ds.in.uac_ver == 1u);
+	assert(ds.in.ac_iface == 1u);
+	assert(ds.in.as_iface == 3u);
+	assert(ds.in.alt_setting == 1u);
+	assert(ds.in.ep_addr == 0x82u);
+	assert(ds.in.fu_id == 10u);
+	assert(ds.in.fu_has_mute && ds.in.fu_has_volume);
+	assert(ds.in.channels == 1u && ds.in.rate == 48000u);
+	assert(ds.in.ep_sample_rate_ctrl);
+
+	struct usb_uac_setup_req req;
+	int16_t vol_db = usb_uac_below_eighth_to_uac_db(48u, false);
+	assert(vol_db == -1536);
+	assert(usb_uac_build_set_volume(&ds.out, 1u, vol_db, &req));
+	assert(req.bm_request_type == 0x21u);
+	assert(req.b_request == USB_UAC1_REQ_SET_CUR);
+	assert(req.w_value == ((USB_UAC_FU_VOLUME_CONTROL << 8) | 1u));
+	assert(req.w_index == ((9u << 8) | 1u));
+	assert(req.w_length == 2u);
+	assert(req.data[0] == 0x00u && req.data[1] == 0xfau);
+
+	const uint8_t in_s16[4] = { 0x34, 0x12, 0x00, 0x80 };
+	int16_t mono[2] = { 0, 0 };
+	assert(usb_uac_convert_pcm_in(in_s16, sizeof(in_s16), 1u, 2u, mono, 2u) == 2u);
+	assert(mono[0] == 0x1234 && mono[1] == -32768);
+}
+
+static void
+test_hub_tt_isoch_contexts(void)
+{
+	uint8_t ctx[33 * 64];
+	struct xhci_dev_route stt_route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_FULL,
+		.route_str = 0x11u,
+		.tt_hub_slot = 2u,
+		.tt_port = 1u,
+		.mtt = false,
+	};
+	xhci_build_address_input_ctx_route(ctx, true, &stt_route, 64u, 0x8000d000ull);
+	uint32_t *slot = (uint32_t *)(void *)(ctx + 1u * 64u);
+	assert((slot[0] & 0xfffffu) == 0x11u);
+	assert(((slot[0] >> 20) & 0xfu) == XHCI_SPEED_FULL);
+	assert((slot[0] & (1u << 25)) == 0u);
+	assert(slot[2] == (2u | (1u << 8)));
+
+	struct xhci_dev_route mtt_route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_FULL,
+		.route_str = 0x31u,
+		.tt_hub_slot = 2u,
+		.tt_port = 3u,
+		.mtt = true,
+	};
+	xhci_build_address_input_ctx_route(ctx, true, &mtt_route, 64u, 0x8000d000ull);
+	assert((slot[0] & (1u << 25)) != 0u);
+	assert(slot[2] == (2u | (3u << 8)));
+
+	struct xhci_ep_cfg eps[3] = {
+		{
+			.ep_addr = 0x01u,
+			.ep_type = XHCI_EP_TYPE_ISOCH_OUT,
+			.max_packet_size = 200u,
+			.bInterval = 1u,
+			.ring_phys = 0x80028000ull,
+		},
+		{
+			.ep_addr = 0x81u,
+			.ep_type = XHCI_EP_TYPE_ISOCH_IN,
+			.max_packet_size = 3u,
+			.bInterval = 1u,
+			.ring_phys = 0x80039400ull,
+		},
+		{
+			.ep_addr = 0x82u,
+			.ep_type = XHCI_EP_TYPE_ISOCH_IN,
+			.max_packet_size = 100u,
+			.bInterval = 1u,
+			.ring_phys = 0x80039000ull,
+		},
+	};
+	assert(xhci_build_configure_eps_ctx_dci(ctx, true, &mtt_route, eps, 3u, 7u));
+	uint32_t *icc = (uint32_t *)(void *)(ctx + 0u * 64u);
+	uint32_t *ep_out = (uint32_t *)(void *)(ctx + (1u + 2u) * 64u);
+	uint32_t *ep_fb = (uint32_t *)(void *)(ctx + (1u + 3u) * 64u);
+	uint32_t *ep_in = (uint32_t *)(void *)(ctx + (1u + 5u) * 64u);
+	assert(icc[1] == ((1u << 0) | (1u << 2) | (1u << 3) | (1u << 5)));
+	assert((slot[0] >> 27) == 7u);
+	assert((slot[0] & (1u << 25)) != 0u);
+	assert(slot[2] == (2u | (3u << 8)));
+	assert(((ep_out[0] >> 16) & 0xffu) == 3u);
+	assert(((ep_fb[0] >> 16) & 0xffu) == 3u);
+	assert(((ep_in[0] >> 16) & 0xffu) == 3u);
+	assert(((ep_in[1] >> 3) & 0x7u) == XHCI_EP_TYPE_ISOCH_IN);
+	assert((ep_in[4] >> 16) == 100u);
+
+	struct xhci_dev_route hs_route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_HIGH,
+	};
+	struct xhci_ep_cfg hs_iso = {
+		.ep_addr = 0x02u,
+		.ep_type = XHCI_EP_TYPE_ISOCH_OUT,
+		.max_packet_size = 512u,
+		.max_burst = 1u,
+		.bInterval = 1u,
+		.ring_phys = 0x80028000ull,
+	};
+	assert(xhci_build_configure_eps_ctx_dci(ctx, true, &hs_route, &hs_iso, 1u, 1u));
+	uint32_t *ep4 = (uint32_t *)(void *)(ctx + (1u + 4u) * 64u);
+	assert(((ep4[1] >> 8) & 0xffu) == 1u);
+	assert((ep4[4] >> 16) == 1024u);
+}
+
+static void
+test_feedback_and_24bit(void)
+{
+	uint32_t q16 = 0u;
+	const uint8_t fs_48k[3] = { 0x00u, 0x00u, 0x0cu };
+	assert(usb_uac_parse_feedback_q16(fs_48k, sizeof(fs_48k), false, 48000u, 3u, &q16));
+	assert(q16 == (48u << 16));
+
+	const uint8_t fs_fast[3] = { 0x00u, 0x04u, 0x0cu };
+	assert(usb_uac_parse_feedback_q16(fs_fast, sizeof(fs_fast), false, 48000u, 3u, &q16));
+	assert(q16 == ((48u << 16) + 0x1000u));
+
+	uint32_t accum = 0u;
+	uint32_t total = 0u;
+	uint32_t seen49 = 0u;
+	for (unsigned i = 0; i < 16u; i++) {
+		uint32_t n = usb_uac_next_packet_frames(q16, &accum, 50u);
+		assert(n == 48u || n == 49u);
+		if (n == 49u) {
+			seen49++;
+		}
+		total += n;
+	}
+	assert(seen49 == 1u);
+	assert(total == 48u * 16u + 1u);
+
+	const uint8_t fs_slow[3] = { 0x00u, 0xfcu, 0x0bu };
+	assert(usb_uac_parse_feedback_q16(fs_slow, sizeof(fs_slow), false, 48000u, 3u, &q16));
+	accum = 0u;
+	total = 0u;
+	uint32_t seen47 = 0u;
+	for (unsigned i = 0; i < 16u; i++) {
+		uint32_t n = usb_uac_next_packet_frames(q16, &accum, 50u);
+		assert(n == 47u || n == 48u);
+		if (n == 47u) {
+			seen47++;
+		}
+		total += n;
+	}
+	assert(seen47 == 1u);
+	assert(total == 48u * 16u - 1u);
+
+	const uint8_t hs_48k[4] = { 0x00u, 0x00u, 0x06u, 0x00u };
+	assert(usb_uac_parse_feedback_q16(hs_48k, sizeof(hs_48k), true, 48000u, 0u, &q16));
+	assert(q16 == (6u << 16));
+	assert(usb_uac_parse_feedback_q16(hs_48k, sizeof(hs_48k), true, 48000u, 3u, &q16));
+	assert(q16 == (48u << 16));
+
+	const uint8_t bogus[4] = { 0u, 0u, 0u, 0u };
+	assert(!usb_uac_parse_feedback_q16(bogus, sizeof(bogus), false, 48000u, 3u, &q16));
+	assert(!usb_uac_parse_feedback_q16(bogus, sizeof(bogus), true, 48000u, 0u, &q16));
+
+	const int16_t edge_pcm[4] = { -1, 1, -32768, 32767 };
+	uint8_t out24[12];
+	assert(usb_uac_convert_pcm(edge_pcm, 2u, 2u, 3u, USB_UAC_Q15_UNITY, out24, sizeof(out24)) == 12u);
+	const uint8_t exp_edge[12] = {
+		0x00u, 0xffu, 0xffu,
+		0x00u, 0x01u, 0x00u,
+		0x00u, 0x00u, 0x80u,
+		0x00u, 0xffu, 0x7fu,
+	};
+	assert(memcmp(out24, exp_edge, sizeof(exp_edge)) == 0);
+}
+
 int
 main(void)
 {
@@ -372,6 +610,9 @@ main(void)
 	test_pcm_conversion();
 	test_mute_and_packet_sizing();
 	test_xhci_isoch_primitives();
+	test_composite_cmedia_uac1_hid();
+	test_hub_tt_isoch_contexts();
+	test_feedback_and_24bit();
 	printf("usb_uac_test: all tests passed\n");
 	return 0;
 }
