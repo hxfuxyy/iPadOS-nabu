@@ -2379,6 +2379,25 @@ venus_vt_enc_set_property(void *cm_obj, CFStringRef key, CFTypeRef value)
 		if (CFGetTypeID(value) != CFBooleanGetTypeID()) {
 			status = kVTParameterErr;
 		}
+	} else if (CFEqual(key, CFSTR("MaxKeyFrameIntervalDuration"))) {
+		if (CFGetTypeID(value) != CFNumberGetTypeID()) {
+			status = kVTParameterErr;
+		} else {
+			double dur = 0.0;
+			if (!CFNumberGetValue((CFNumberRef)value, kCFNumberFloat64Type, &dur) || dur < 0.0) {
+				status = kVTParameterErr;
+			} else if (dur > 0.0) {
+				uint32_t ki = (uint32_t)(dur * (double)(enc->fps ? enc->fps : 30u) + 0.5);
+				if (ki < 1u) {
+					ki = 1u;
+				}
+				enc->keyframe_interval = ki;
+			}
+		}
+	} else if (CFEqual(key, CFSTR("PrioritizeEncodingSpeedOverQuality"))) {
+		if (CFGetTypeID(value) != CFBooleanGetTypeID()) {
+			status = kVTParameterErr;
+		}
 	} else {
 		status = kVTPropertyNotSupportedErr;
 	}
@@ -2560,6 +2579,14 @@ venus_vt_enc_start_session(void *encoder, void *session, int32_t width, int32_t 
 	enc->session = session;
 	enc->width = (uint32_t)width;
 	enc->height = (uint32_t)height;
+	if (enc->bitrate == 4000000u) {
+		uint64_t pixels = (uint64_t)enc->width * (uint64_t)enc->height;
+		if (pixels >= 1920ull * 1080ull) {
+			enc->bitrate = 12000000u;
+		} else if (pixels >= 1280ull * 720ull) {
+			enc->bitrate = 8000000u;
+		}
+	}
 	enc->submitted = 0;
 	enc->encoded = 0;
 	enc->reported_errors = 0;

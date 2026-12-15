@@ -2653,7 +2653,10 @@ venus_enc_create(struct venus_slot *slot, struct venus_enc_params *params)
 	if (fps > 120u) {
 		fps = 120u;
 	}
-	uint32_t bitrate = params->bitrate ? params->bitrate : 4000000u;
+	uint64_t pixels = (uint64_t)params->width * (uint64_t)params->height;
+	uint32_t default_bitrate = pixels >= 1920ull * 1080ull ? 12000000u :
+	    (pixels >= 1280ull * 720ull ? 8000000u : 4000000u);
+	uint32_t bitrate = params->bitrate ? params->bitrate : default_bitrate;
 	if (bitrate < 64000u) {
 		bitrate = 64000u;
 	} else if (bitrate > 100000000u) {

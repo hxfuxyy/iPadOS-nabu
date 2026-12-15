@@ -5,6 +5,7 @@
 #include <sys/board/audio.h>
 #include <sys/board/qmi.h>
 #include "board/board.h"
+#include "../components/audio/mic_beam_delay.h"
 
 extern char log_text[];
 void loader_log_putc(char c);
@@ -302,7 +303,7 @@ tavil_gain(void)
 	memset(tavil_regs, 0, sizeof(tavil_regs));
 	tavil_page = 0;
 	CHECK(nabu_tavil_adc(0x1000, 0xcf), "top-mic ADC setup succeeds");
-	CHECK(tavil_regs[nabu_routes[1].dec_vol] == 0x00, "top-mic dec_vol is 0 dB (got %#x)",
+	CHECK(tavil_regs[nabu_routes[1].dec_vol] == 0x09, "top-mic dec_vol is +9 dB (got %#x)",
 	    tavil_regs[nabu_routes[1].dec_vol]);
 	CHECK((tavil_regs[nabu_routes[1].adc_reg] & 0x9fu) == 0x88u, "top-mic adc_reg is +12 dB enabled (got %#x)",
 	    tavil_regs[nabu_routes[1].adc_reg]);
@@ -354,6 +355,30 @@ listen_read_retry(void)
 	CHECK(ring_written >= 16 * MIC_PERIOD_FRAMES, "all periods written to ring (%llu)", (unsigned long long)ring_written);
 }
 
+static void
+beam_delay_expand(void)
+{
+	struct hakios_mic_beam_delay state;
+	const int16_t a[5] = { 10, 20, 30, 40, 50 };
+	const int16_t b[4] = { 60, 70, 80, 90 };
+	int16_t out[18];
+
+	hakios_mic_beam_delay_reset(&state);
+	hakios_mic_beam_delay_expand(&state, a, out, 5, 2);
+	hakios_mic_beam_delay_expand(&state, b, out + 10, 4, 2);
+
+	const int16_t want_ch0[9] = { 10, 20, 30, 40, 50, 60, 70, 80, 90 };
+	const int16_t want_ch1[9] = { 0, 0, 0, 10, 20, 30, 40, 50, 60 };
+	for (unsigned i = 0; i < 9; i++) {
+		CHECK(out[2 * i] == want_ch0[i], "ch0[%u] = %d (want %d)", i, out[2 * i], want_ch0[i]);
+		CHECK(out[2 * i + 1] == want_ch1[i], "ch1[%u] = %d (want %d)", i, out[2 * i + 1], want_ch1[i]);
+	}
+
+	hakios_mic_beam_delay_reset(&state);
+	hakios_mic_beam_delay_expand(&state, a, out, 4, 2);
+	CHECK(out[1] == 0 && out[3] == 0 && out[5] == 0 && out[7] == 10, "reset clears delay history");
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -361,6 +386,7 @@ static const struct {
 	{ "ring_and_clock", ring_and_clock },
 	{ "tavil_gain", tavil_gain },
 	{ "listen_read_retry", listen_read_retry },
+	{ "beam_delay_expand", beam_delay_expand },
 };
 
 int

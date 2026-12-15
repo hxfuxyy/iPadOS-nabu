@@ -664,7 +664,7 @@ nabu_tavil_adc(vm_offset_t ngd, uint8_t pgd)
 		{ r->dec_cfg0, 0x86, 0 },
 		{ r->dec_cfg1, 0x01, 0 },
 		{ r->dec_ctl, 0x3f, 0x34 },
-		{ r->dec_vol, 0xff, 0x00 },
+		{ r->dec_vol, 0xff, 0x09 },
 		{ r->hold_reg, 0x40, 0x40 },
 		{ r->adc_reg, 0x9f, 0x88 },
 		{ r->dec_cfg0, 0x60, 0x40 },

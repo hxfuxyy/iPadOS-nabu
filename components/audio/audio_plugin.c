@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "../../userland/userland/src/board/audio.h"
+#include "mic_beam_delay.h"
 
 /* ---- the AudioServerPlugIn interface (macOS: CoreAudio/AudioServerPlugIn.h, AudioHardwareBase.h) ---- */
 
@@ -1489,6 +1490,9 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 static int mic = -1;
 static UInt64 mic_frames, mic_heard, mic_short;
 static int mic_peak;
+#if CODEC_CHANNELS > 1
+static struct hakios_mic_beam_delay mic_beam_delay;
+#endif
 
 static bool
 codec_open(void)
@@ -1496,6 +1500,9 @@ codec_open(void)
 	mic = open("/dev/hakios-mic", O_RDONLY | O_NONBLOCK);
 	mic_frames = mic_heard = mic_short = 0;
 	mic_peak = 0;
+#if CODEC_CHANNELS > 1
+	hakios_mic_beam_delay_reset(&mic_beam_delay);
+#endif
 	say("hakios: audio: the microphone is listened to (/dev/hakios-mic: %s)\n", mic < 0 ? strerror(errno) : "open");
 	return mic >= 0;
 }
@@ -1546,11 +1553,7 @@ codec_read(int16_t *samples, UInt32 frames)
 		UInt32 n = frames - done < 1024 ? frames - done : 1024;
 
 		codec_read_mono(mono, n);
-		for (UInt32 i = 0; i < n; i++) {
-			for (UInt32 c = 0; c < CODEC_CHANNELS; c++) {
-				samples[(done + i) * CODEC_CHANNELS + c] = mono[i];
-			}
-		}
+		hakios_mic_beam_delay_expand(&mic_beam_delay, mono, samples + done * CODEC_CHANNELS, n, CODEC_CHANNELS);
 		done += n;
 	}
 #else

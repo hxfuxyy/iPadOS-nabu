@@ -444,22 +444,38 @@ static void
 emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 {
 	static bool audio_seen, movie_seen;
+	static uint64_t audio_samples, video_frames;
+	static uint64_t next_audio_log = 240000;
 
 	if (sample_buffer != NULL) {
-		if (!__atomic_load_n(&audio_seen, __ATOMIC_RELAXED) || !__atomic_load_n(&movie_seen, __ATOMIC_RELAXED)) {
-			CMSampleBufferRef sample = sample_buffer;
-			CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+		CMSampleBufferRef sample = sample_buffer;
+		CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
 
-			if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
-				FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
-				CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+		if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
+			FourCharCode media = CMFormatDescriptionGetMediaType(format);
+			FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
+			CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
 
-				if (CMFormatDescriptionGetMediaType(format) == kCMMediaType_Audio &&
-				    !__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
+			if (media == kCMMediaType_Audio) {
+				long n = (long)CMSampleBufferGetNumSamples(sample);
+				uint64_t total = __atomic_add_fetch(&audio_samples, (uint64_t)n, __ATOMIC_RELAXED);
+				if (!__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
 					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s\n",
-					    (long)CMSampleBufferGetNumSamples(sample), CMTimeGetSeconds(pts));
-				} else if ((codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) &&
-				    !__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
+					    n, CMTimeGetSeconds(pts));
+				} else if (total >= __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED)) {
+					uint64_t expected = __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED);
+					if (total >= expected &&
+					    __atomic_compare_exchange_n(&next_audio_log, &expected, expected + 240000,
+					        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+						say("hakios: cameracaptured: capture stream progress: %llu audio samples, %llu video frames at %.3f s\n",
+						    (unsigned long long)total,
+						    (unsigned long long)__atomic_load_n(&video_frames, __ATOMIC_RELAXED),
+						    CMTimeGetSeconds(pts));
+					}
+				}
+			} else if (codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) {
+				__atomic_add_fetch(&video_frames, 1, __ATOMIC_RELAXED);
+				if (!__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
 					CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
 
 					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s) at %.3f s\n",
@@ -660,6 +676,27 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef props_val = CFDictionaryGetValue(dict, CFSTR("AVVideoCompressionPropertiesKey"));
 	CFDictionaryRef props = (props_val != NULL && CFGetTypeID(props_val) == CFDictionaryGetTypeID()) ?
 	    (CFDictionaryRef)props_val : NULL;
+	int64_t width = 0, height = 0, cur_bitrate = 0, cur_keyint = 0;
+	CFTypeRef w_val = CFDictionaryGetValue(dict, CFSTR("AVVideoWidthKey"));
+	CFTypeRef h_val = CFDictionaryGetValue(dict, CFSTR("AVVideoHeightKey"));
+	if (w_val != NULL && CFGetTypeID(w_val) == CFNumberGetTypeID()) {
+		CFNumberGetValue((CFNumberRef)w_val, kCFNumberSInt64Type, &width);
+	}
+	if (h_val != NULL && CFGetTypeID(h_val) == CFNumberGetTypeID()) {
+		CFNumberGetValue((CFNumberRef)h_val, kCFNumberSInt64Type, &height);
+	}
+	int64_t min_bitrate = (width * height >= 1920 * 1080) ? 12000000 :
+	    (width * height >= 1280 * 720) ? 8000000 : 4000000;
+	if (props != NULL) {
+		CFTypeRef br_val = CFDictionaryGetValue(props, CFSTR("AverageBitRate"));
+		CFTypeRef ki_val = CFDictionaryGetValue(props, CFSTR("MaxKeyFrameInterval"));
+		if (br_val != NULL && CFGetTypeID(br_val) == CFNumberGetTypeID()) {
+			CFNumberGetValue((CFNumberRef)br_val, kCFNumberSInt64Type, &cur_bitrate);
+		}
+		if (ki_val != NULL && CFGetTypeID(ki_val) == CFNumberGetTypeID()) {
+			CFNumberGetValue((CFNumberRef)ki_val, kCFNumberSInt64Type, &cur_keyint);
+		}
+	}
 	bool codec_ok = codec != NULL && CFGetTypeID(codec) == CFStringGetTypeID() &&
 	    CFEqual(codec, CFSTR("avc1"));
 	bool reorder_ok = props != NULL &&
@@ -667,8 +704,11 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef profile = props != NULL ? CFDictionaryGetValue(props, CFSTR("ProfileLevel")) : NULL;
 	bool profile_ok = profile != NULL && CFGetTypeID(profile) == CFStringGetTypeID() &&
 	    CFEqual(profile, CFSTR("H264_Baseline_AutoLevel"));
+	bool bitrate_ok = cur_bitrate >= min_bitrate &&
+	    (props == NULL || CFDictionaryGetValue(props, CFSTR("DataRateLimits")) == NULL);
+	bool keyint_ok = cur_keyint > 0 && cur_keyint <= 30;
 
-	if (codec_ok && reorder_ok && profile_ok) {
+	if (codec_ok && reorder_ok && profile_ok && bitrate_ok && keyint_ok) {
 		return raw;
 	}
 	CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, dict);
@@ -678,9 +718,28 @@ movie_video_settings(id self, SEL selector)
 	CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
 	CFMutableDictionaryRef new_props = props != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, props) :
 	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	int64_t final_bitrate = cur_bitrate >= min_bitrate ? cur_bitrate : min_bitrate;
 	if (new_props != NULL) {
 		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Baseline_AutoLevel"));
 		CFDictionarySetValue(new_props, CFSTR("AllowFrameReordering"), kCFBooleanFalse);
+		CFNumberRef br_num = CFNumberCreate(NULL, kCFNumberSInt64Type, &final_bitrate);
+		int32_t keyint = 30;
+		CFNumberRef ki_num = CFNumberCreate(NULL, kCFNumberSInt32Type, &keyint);
+		double keydur = 1.0;
+		CFNumberRef kd_num = CFNumberCreate(NULL, kCFNumberFloat64Type, &keydur);
+		if (br_num != NULL) {
+			CFDictionarySetValue(new_props, CFSTR("AverageBitRate"), br_num);
+			CFRelease(br_num);
+		}
+		if (ki_num != NULL) {
+			CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameInterval"), ki_num);
+			CFRelease(ki_num);
+		}
+		if (kd_num != NULL) {
+			CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameIntervalDuration"), kd_num);
+			CFRelease(kd_num);
+		}
+		CFDictionaryRemoveValue(new_props, CFSTR("DataRateLimits"));
 		CFDictionaryRemoveValue(new_props, CFSTR("H264EntropyMode"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerFrameRate"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerBitRateFraction"));
@@ -691,7 +750,8 @@ movie_video_settings(id self, SEL selector)
 	CFRelease(fixed);
 	static bool said;
 	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
-		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames)\n");
+		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames, %lld bps, keyint 30)\n",
+		    (long long)final_bitrate);
 	}
 	return original_movie_video_settings(self, selector);
 }
