@@ -2,6 +2,7 @@
 #include "hakios-metal/compiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -32,6 +33,13 @@ namespace hakios::metal {
 
 namespace {
 thread_local std::vector<LinkedFunction> tLinked;
+std::atomic<uint64_t> stageHits{0}, stageMisses{0}, stageMissUs{0};
+}
+
+void stageStats(uint64_t* hits, uint64_t* misses, uint64_t* missUs) {
+    *hits = stageHits.load(std::memory_order_relaxed);
+    *misses = stageMisses.load(std::memory_order_relaxed);
+    *missUs = stageMissUs.load(std::memory_order_relaxed);
 }
 
 LinkedScope::LinkedScope(std::vector<LinkedFunction> functions) : saved_(std::move(tLinked)) { tLinked = std::move(functions); }
@@ -1733,7 +1741,11 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         return nullptr;
     }
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
-    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) return s;
+    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) {
+        stageHits.fetch_add(1, std::memory_order_relaxed);
+        return s;
+    }
+    const auto start = std::chrono::steady_clock::now();
     bool glassOccupancy = false;
     std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, &glassOccupancy);
     std::unique_ptr<CompiledStage> chosen;
@@ -1747,6 +1759,9 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
     }
     if (chosen != nullptr && !name.empty()) stageCacheSave(name, *chosen);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    stageMissUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), std::memory_order_relaxed);
+    stageMisses.fetch_add(1, std::memory_order_relaxed);
     return chosen;
 }
 

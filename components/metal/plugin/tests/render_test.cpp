@@ -5759,6 +5759,31 @@ TEST(a_fetch_in_a_corner_reads_bins_of_the_width_its_descriptor_has) {
     CHECK_EQ((gw[2] & a6xx::A6XX_TEX_CONST_2_PITCH__MASK) >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT, whole.binW * 4);
 }
 
+TEST(stable_fetch_recording_keeps_the_second_stream_for_retrials_and_changes) {
+    Rig r;
+    auto mode = [&] { return r.queue->recordingMode(8, 0, 20, true); };
+    for (uint32_t i = 0; i < CommandQueue::kStablePasses; ++i) {
+        CHECK_EQ(mode(), -1);
+        r.queue->noteRecording(8, 0, 20, 121, 140, false, true, 7);
+    }
+    r.queue->tuned(7, true, 8000);
+    CHECK_EQ(mode(), -1);
+    r.queue->tuned(7, false, 17000);
+    for (uint32_t i = 1; i <= 128; ++i) {
+        const bool probe = i == 32 || i == 128;
+        CHECK_EQ(mode(), probe ? -1 : 1);
+        CHECK_EQ(r.queue->preferGmem(7, true), !probe);
+        if (probe) r.queue->tuned(7, false, 17000);
+    }
+    CHECK_EQ(mode(), 1);
+    r.queue->tuned(7, true, 60000);
+    CHECK_EQ(mode(), -1);
+    r.queue->noteRecording(8, 0, 20, 121, 140, false, true, 9);
+    r.queue->tuned(9, true, 5000);
+    r.queue->tuned(9, false, 8000);
+    CHECK_EQ(mode(), -1);
+}
+
 TEST(a_fullscreen_fetch_choice_is_tried_again_and_a_slow_outlier_wears_off) {
     Rig r;
     r.queue->tuned(7, true, 44000);
@@ -6635,7 +6660,7 @@ TEST(runtime_profile_a640_heavy_fullscreen_fetch_can_use_sysmem) {
     a640FetchSysmem.store(false);
 }
 
-TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
+static void fullscreenFetchRoutes(bool retile) {
     using namespace a6xx;
     if (deviceProfile().chipId != kA640Profile.chipId) return;
     Rig r;
@@ -6655,8 +6680,9 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
     for (uint32_t run = 0; run < 8; run++) {
         if (run == 7 && key != 0) r.queue->tuned(key, true, 1000.0);
         auto cb = r.queue->commandBuffer();
-        cb->setGmemCost(false, true);
-        cb->setGmemBinning(true);
+        cb->setGmemCost(!retile, retile);
+        cb->setGmemMinDraws(retile ? 20 : 56);
+        cb->setGmemBinning(retile);
         for (uint32_t i = 0; i < 97; i++) {
             CHECK(cb->draw(i == 0 ? fetch0 : fetch1, pass, draw, {}, {}));
         }
@@ -6673,10 +6699,19 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
         CHECK(timing.tuneKey != 0);
         if (run == 0) key = timing.tuneKey;
         CHECK_EQ(timing.tuneKey, key);
+        if (run == 5) CHECK_EQ(r.queue->recordingMode(render::tuneKeyOf(pass), 0, retile ? 20 : 56, true), 1);
         CHECK_EQ(timing.tiles, run == 7 || run == 1 ? 0u : 50u);
     }
     a640FetchAuto.store(false);
     CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
+    fullscreenFetchRoutes(true);
+}
+
+TEST(runtime_profile_a640_predicts_fullscreen_fetch_without_retile) {
+    fullscreenFetchRoutes(false);
 }
 
 TEST(runtime_profile_a640_fullscreen_fetch_trials_shared_across_nearby_draw_counts) {

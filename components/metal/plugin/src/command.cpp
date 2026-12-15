@@ -336,18 +336,22 @@ void CommandQueue::checkVsc() {
     if (word != 0) vscOverflowed_ = true;
 }
 
+bool CommandQueue::Tune::nextFetchGmem() const {
+    const uint32_t next = passes + 1;
+    if (!runs[0] && !runs[1]) return (next & 1) != 0;
+    if (!runs[1]) return true;
+    if (!runs[0]) return false;
+    const bool gmem = us[0] >= 0.95 * us[1];
+    const bool expensive = runs[0] >= 2 && us[0] > 1e6 / 120 && us[0] > 1.25 * us[1];
+    return next % (expensive ? 4 * kRetrialPasses : kRetrialPasses) == 0 ? !gmem : gmem;
+}
+
 bool CommandQueue::preferGmem(uint64_t key, bool fetchTrial) {
     std::lock_guard<std::mutex> g(lock_);
     Tune& t = tune_[key];
+    const bool fetchGmem = fetchTrial && t.nextFetchGmem();
     t.passes++;
-    if (fetchTrial) {
-        constexpr uint32_t samples = 1;
-        if (t.runs[0] < samples && t.runs[1] < samples) return (t.passes & 1) != 0;
-        if (t.runs[1] < samples) return true;
-        if (t.runs[0] < samples) return false;
-        const bool gmem = t.us[0] >= 0.95 * t.us[1];
-        return t.passes % kRetrialPasses == 0 ? !gmem : gmem;
-    }
+    if (fetchTrial) return fetchGmem;
     if (t.runs[0] == 0) return false;
     if (t.runs[1] == 0) return true;
     const bool better = t.us[1] < t.us[0];
@@ -372,23 +376,28 @@ void CommandQueue::noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws) {
     if (draws >= p.draws || ++p.below >= 16) p.draws = draws, p.below = 0;
 }
 
-int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar) {
+int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar, bool fetchTrial) {
     std::lock_guard<std::mutex> g(lock_);
     auto it = recordings_.find(kindKey(kind, ordinal));
     if (it == recordings_.end() || it->second.bar != bar || it->second.streak < kStablePasses) return -1;
+    if (fetchTrial) {
+        const auto t = tune_.find(it->second.fetchKey);
+        if (t == tune_.end() || !t->second.runs[0] || !t->second.runs[1] || !t->second.nextFetchGmem()) return -1;
+        return 1;
+    }
     return it->second.mode;
 }
 
 void CommandQueue::noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards,
-                                 bool fetching) {
+                                 bool fetching, uint64_t fetchKey) {
     std::lock_guard<std::mutex> g(lock_);
     Recording& r = recordings_[kindKey(kind, ordinal)];
     const uint32_t cls = draws <= 2 ? draws : weight < 16 ? 3 : weight < 64 ? 4 : weight < 128 ? 5 : 6;
     const int mode = draws > 2 && weight >= bar ? 1 : discards ? (fetching ? -1 : 1) : 0;
-    if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode) {
+    if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode && r.fetchKey == fetchKey) {
         r.streak = std::min(r.streak + 1, kStablePasses);
     } else {
-        r = Recording{bar, cls, 1, mode};
+        r = Recording{bar, cls, 1, mode, fetchKey};
     }
 }
 
@@ -562,7 +571,7 @@ void CommandBuffer::notifyDone() {
 void CommandBuffer::finish(Status s, bool notify) {
     status_ = s;
     if (s == kCompleted && counts_.binnedPasses != 0) queue_.checkVsc();
-    if (s == kCompleted && (tuning_ || fetchTuning_)) {
+    if (s == kCompleted && timedDraws_ == 0 && (tuning_ || fetchTuning_)) {
         for (size_t i = 0; i < profiled_.size(); i++) {
             const auto& timing = profiled_[i];
             if (timing.tuneKey != 0) queue_.tuned(timing.tuneKey, timing.tiles != 0, passMicroseconds(i));

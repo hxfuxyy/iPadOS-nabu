@@ -328,9 +328,9 @@ public:
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
     static constexpr uint32_t kStablePasses = 4;
     static constexpr uint32_t kRetrialPasses = 32;
-    int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar);
+    int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar, bool fetchTrial = false);
     void noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards = false,
-                       bool fetching = false);
+                       bool fetching = false, uint64_t fetchKey = 0);
     static constexpr uint32_t kLikelyTimes = 16;
     uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
     void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
@@ -358,11 +358,14 @@ private:
     uint32_t id_;
     std::mutex submitLock_;
     std::mutex lock_;
-    struct Tune { double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0; };
+    struct Tune {
+        double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0;
+        bool nextFetchGmem() const;
+    };
     std::unordered_map<uint64_t, Tune> tune_;
     std::unordered_map<uint64_t, uint32_t> lastDraws_;
     struct Peak { uint32_t draws = 0, below = 0; };
-    struct Recording { uint32_t bar = 0, cls = 0, streak = 0; int mode = -1; };
+    struct Recording { uint32_t bar = 0, cls = 0, streak = 0; int mode = -1; uint64_t fetchKey = 0; };
     std::unordered_map<uint64_t, Recording> recordings_;
     std::unordered_map<uint64_t, Peak> peakDraws_;
     struct Touched { uint32_t times = 0; uint32_t at[kMaxColorOutputs] = {}; };

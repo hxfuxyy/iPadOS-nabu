@@ -2877,8 +2877,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
                                       pass.more[0].texture->format() == PixelFormat::kR32Float);
                 canSwitchFetchToSysmem = wideAux || (measureFetch && plan.tiles() >= 32);
             }
-            const int mode = (canSwitchFetchToSysmem || (gmemOff_ & kGmemAlwaysDual)) ? -1 :
-                queue_.recordingMode(kind, ordinal, gmemMinDraws_);
+            const bool forceDual = (gmemOff_ & kGmemAlwaysDual) ||
+                (canSwitchFetchToSysmem && (!measureFetch || a6xx::a640FetchSysmem.load()));
+            const int mode = forceDual ? -1 : queue_.recordingMode(kind, ordinal, gmemMinDraws_, canSwitchFetchToSysmem);
             dual = mode < 0;
             gmem = mode != 0;
             if (!gmem) gmemWhy_ = "its like has a stable sysmem draw-count class";
@@ -2913,6 +2914,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             render::GmemPlan narrow;
             std::string unused;
             if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
+            if (canSwitchFetchToSysmem && plan.unplanned) dual = true;
         }
     }
     auto aliasesColor0 = [&]() {
@@ -3492,8 +3494,6 @@ void CommandBuffer::closePass() {
     const bool fullscreenFits = a640 && open_->missed == 0 && open_->gmem &&
                                 uint64_t(W) * H >= 1920u * 1080u && plan.tiles() <= 24 &&
                                 (open_->draws > 2 || (open_->draws >= 2 && open_->blends >= 1));
-    if (open_->kind != 0 && a640)
-        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards || fullscreenFits, open_->read != 0);
     if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
     if (open_->kind != 0 && (open_->gmem || a640)) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     const bool enoughDraws = weight >= gmemMinDraws_ && (!a640 || open_->draws > 2);
@@ -3508,7 +3508,8 @@ void CommandBuffer::closePass() {
     }
     const uint64_t areaPixels = uint64_t(plan.area[2] + 1 - plan.area[0]) * (plan.area[3] + 1 - plan.area[1]);
     const bool fullArea = areaPixels * 4 >= uint64_t(W) * H * 3 && areaPixels >= 1920u * 1080u;
-    if (open_->dual) {
+    bool sysmemFetch = false, measuredFetch = false;
+    if (open_->dual || (open_->gmem && open_->canSwitchFetchToSysmem)) {
         const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && (open_->read & ~1u) != 0 &&
             fullArea &&
             plan.tiles() >= 32 && (plan.tiles() >= 60 || uint64_t(open_->draws) * plan.tiles() >= 1500);
@@ -3517,8 +3518,7 @@ void CommandBuffer::closePass() {
         const bool manyBinsTrial = open_->canSwitchFetchToSysmem && fullArea &&
             ((plan.tiles() >= 60 && (enoughDraws || discards)) ||
              (enoughDraws && (open_->read & ~1u) != 0 && plan.tiles() >= 48));
-        bool sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
-        bool measuredFetch = false;
+        sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
         if ((fetchCandidate || discardTrial || manyBinsTrial) && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
             uint64_t key = open_->kind ^ 0x4136343046455443ull;
             const auto mix = [&key](uint32_t value) { key = (key ^ value) * 0x100000001b3ull; };
@@ -3540,6 +3540,11 @@ void CommandBuffer::closePass() {
             measuredFetch = true;
             sysmemFetch = !queue_.preferGmem(timing->tuneKey, true);
         }
+    }
+    if (open_->kind != 0 && a640)
+        queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards || fullscreenFits,
+                             open_->read != 0, measuredFetch && gmemWorth && !open_->goesOn ? timing->tuneKey : 0);
+    if (open_->dual) {
         const size_t base = stream_.size();
         if (gmemWorth && !sysmemFetch) {
             appendStream(stream_, open_->headGmem);

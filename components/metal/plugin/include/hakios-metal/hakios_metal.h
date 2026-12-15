@@ -74,6 +74,7 @@ void hakios_metal_close(hakios_metal_device *device);
 uint64_t hakios_metal_gpu_id(hakios_metal_device *device);
 /* whether kernels can be compiled in this build (MESA=1); without it hakios_metal_kernel_compile* refuse by name */
 int hakios_metal_has_compiler(void);
+void hakios_metal_stage_stats(uint64_t *hits, uint64_t *misses, uint64_t *miss_us);
 
 hakios_metal_buffer *hakios_metal_buffer_new(hakios_metal_device *device, uint64_t length);
 void hakios_metal_buffer_free(hakios_metal_buffer *buffer);

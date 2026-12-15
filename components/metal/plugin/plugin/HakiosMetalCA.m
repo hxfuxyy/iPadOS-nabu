@@ -631,7 +631,7 @@ static void hm_fps_drew(double seconds, unsigned cpu);
 static void hm_fps_core(double seconds);
 static BOOL hm_fps_on(void);
 static BOOL hm_frame_sample_take(BOOL *draws);
-static void hm_frame_sample_report(hakios_metal_cb *cb);
+static void hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback);
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"
 #define HM_CACHE_SEED "/hakios/share/hakios-metal-cache"
 static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled rendering where a pass allows it */
@@ -7710,7 +7710,7 @@ hm_frame_sample_take(BOOL *draws)
 }
 
 static void
-hm_frame_sample_report(hakios_metal_cb *cb)
+hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback)
 {
 	static const char *const kinds[] = {"draw", "copy", "clear", "dispatch"};
 	struct { unsigned kind, width, height, draws, index; int tiles; double us; } top[6];
@@ -7745,6 +7745,11 @@ hm_frame_sample_report(hakios_metal_cb *cb)
 			}
 		}
 	}
+	uint64_t hits, misses, missUs;
+	hakios_metal_stage_stats(&hits, &misses, &missUs);
+	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total\n",
+		 beforeCommit * 1e3, toCallback * 1e3, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6,
+		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3);
 	if (total < 8000) {
 		return;
 	}
@@ -7798,7 +7803,8 @@ hm_completed(hakios_metal_cb *cb, void *context)
 {
 	HakiosMetalCommandBuffer *self = (HakiosMetalCommandBuffer *)context;
 
-	hm_timeline([self hakiosCreatedAt], [self GPUStartTime], hm_now(), (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9);
+	const double callbackAt = hm_now();
+	hm_timeline([self hakiosCreatedAt], [self GPUStartTime], callbackAt, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9);
 	{
 		/* (hakios) boot-arg touch_lat=1: "tl: M made US committed US done US gpu US" of every command buffer, in
 		 * the microseconds of mach_absolute_time the other "tl:" lines use (the display's tl: v and tl: y beside it) */
@@ -7816,7 +7822,7 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	hm_fps_note(NO, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9, hm_now() - [self GPUStartTime], cb);
 	if ([self hakiosSampled]) {
-		hm_frame_sample_report(cb);
+		hm_frame_sample_report(cb, [self GPUStartTime] - [self hakiosCreatedAt], callbackAt - [self GPUStartTime]);
 	}
 	@autoreleasepool {
 		[self hakiosCompletedNow];
