@@ -450,7 +450,7 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
-#define MOVING_POOL_LIMIT 12
+#define MOVING_POOL_LIMIT 16
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
@@ -1249,6 +1249,21 @@ output_buffer(struct stream *s, struct output *out, bool still)
 
 	if (new_surface) {
 		out->surfaces[out->surface_count++] = id;
+		OSType init_pf = CVPixelBufferGetPixelFormatType(pb);
+		if ((init_pf == PF_420F || init_pf == PF_420V) &&
+		    CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+			uint8_t *y_base = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+			uint8_t *uv_base = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+			size_t y_bytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) * CVPixelBufferGetHeightOfPlane(pb, 0);
+			size_t uv_bytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 1) * CVPixelBufferGetHeightOfPlane(pb, 1);
+			if (y_base != NULL && y_bytes > 0) {
+				memset(y_base, init_pf == PF_420V ? 16 : 0, y_bytes);
+			}
+			if (uv_base != NULL && uv_bytes > 0) {
+				memset(uv_base, 128, uv_bytes);
+			}
+			CVPixelBufferUnlockBaseAddress(pb, 0);
+		}
 	} else if (surface != NULL && i < out->surface_count) {
 		out->surface_reuses++;
 	}

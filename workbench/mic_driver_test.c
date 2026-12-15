@@ -361,22 +361,25 @@ beam_delay_expand(void)
 	struct hakios_mic_beam_delay state;
 	const int16_t a[5] = { 10, 20, 30, 40, 50 };
 	const int16_t b[4] = { 60, 70, 80, 90 };
-	int16_t out[18];
+	int16_t out[36];
 
 	hakios_mic_beam_delay_reset(&state);
 	hakios_mic_beam_delay_expand(&state, a, out, 5, 2);
 	hakios_mic_beam_delay_expand(&state, b, out + 10, 4, 2);
 
 	const int16_t want_ch0[9] = { 10, 20, 30, 40, 50, 60, 70, 80, 90 };
-	const int16_t want_ch1[9] = { 0, 0, 0, 10, 20, 30, 40, 50, 60 };
 	for (unsigned i = 0; i < 9; i++) {
 		CHECK(out[2 * i] == want_ch0[i], "ch0[%u] = %d (want %d)", i, out[2 * i], want_ch0[i]);
-		CHECK(out[2 * i + 1] == want_ch1[i], "ch1[%u] = %d (want %d)", i, out[2 * i + 1], want_ch1[i]);
+		CHECK(out[2 * i + 1] == 0, "ch1[%u] = %d (want 0)", i, out[2 * i + 1]);
 	}
 
 	hakios_mic_beam_delay_reset(&state);
-	hakios_mic_beam_delay_expand(&state, a, out, 4, 2);
-	CHECK(out[1] == 0 && out[3] == 0 && out[5] == 0 && out[7] == 10, "reset clears delay history");
+	hakios_mic_beam_delay_expand(&state, a, out, 4, 4);
+	for (unsigned i = 0; i < 4; i++) {
+		CHECK(out[4 * i] == a[i], "4ch ch0[%u] = %d (want %d)", i, out[4 * i], a[i]);
+		CHECK(out[4 * i + 1] == 0 && out[4 * i + 2] == 0 && out[4 * i + 3] == 0,
+		    "4ch aux channels zero at %u", i);
+	}
 }
 
 static const struct {

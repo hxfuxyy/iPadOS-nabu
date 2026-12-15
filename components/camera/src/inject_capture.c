@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -441,11 +443,89 @@ typedef void (*emit_fn)(id, SEL, void *);
 static emit_fn original_emit;
 
 static void
+sample_audio_level(CMSampleBufferRef sample, CMFormatDescriptionRef format, int *peak_out, int *rms_out,
+    double *rate_out, uint32_t *ch_out)
+{
+	const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format);
+	if (asbd == NULL) {
+		return;
+	}
+	if (rate_out != NULL) {
+		*rate_out = asbd->mSampleRate;
+	}
+	if (ch_out != NULL) {
+		*ch_out = asbd->mChannelsPerFrame;
+	}
+	if (asbd->mFormatID != kAudioFormatLinearPCM) {
+		return;
+	}
+	CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
+	char *data = NULL;
+	size_t len = 0;
+	if (block == NULL || CMBlockBufferGetDataPointer(block, 0, NULL, &len, &data) != kCMBlockBufferNoErr ||
+	    data == NULL || len == 0) {
+		return;
+	}
+	int peak = 0;
+	double sum_sq = 0.0;
+	size_t count = 0;
+	if ((asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0 && asbd->mBitsPerChannel == 32) {
+		const float *p = (const float *)data;
+		count = len / sizeof(float);
+		for (size_t i = 0; i < count; i++) {
+			float v = p[i];
+			int scaled = (int)(fabsf(v) * 32767.0f);
+			if (scaled > 32768) {
+				scaled = 32768;
+			}
+			if (scaled > peak) {
+				peak = scaled;
+			}
+			sum_sq += (double)scaled * (double)scaled;
+		}
+	} else if ((asbd->mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0 && asbd->mBitsPerChannel == 16) {
+		const int16_t *p = (const int16_t *)data;
+		count = len / sizeof(int16_t);
+		for (size_t i = 0; i < count; i++) {
+			int scaled = p[i] < 0 ? -(int)p[i] : (int)p[i];
+			if (scaled > peak) {
+				peak = scaled;
+			}
+			sum_sq += (double)scaled * (double)scaled;
+		}
+	}
+	if (count > 0) {
+		if (peak_out != NULL) {
+			*peak_out = peak;
+		}
+		if (rms_out != NULL) {
+			*rms_out = (int)sqrt(sum_sq / (double)count);
+		}
+	}
+}
+
+static bool
+sample_is_sync(CMSampleBufferRef sample)
+{
+	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+	if (attachments == NULL || CFArrayGetCount(attachments) == 0) {
+		return true;
+	}
+	CFDictionaryRef dict = CFArrayGetValueAtIndex(attachments, 0);
+	if (dict == NULL || CFGetTypeID(dict) != CFDictionaryGetTypeID()) {
+		return true;
+	}
+	return CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync) != kCFBooleanTrue;
+}
+
+static void
 emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 {
 	static bool audio_seen, movie_seen;
-	static uint64_t audio_samples, video_frames;
+	static uint64_t audio_samples, video_frames, video_syncs, video_bytes;
 	static uint64_t next_audio_log = 240000;
+	static int audio_win_peak, audio_win_rms;
+	static int64_t last_video_pts_ms;
 
 	if (sample_buffer != NULL) {
 		CMSampleBufferRef sample = sample_buffer;
@@ -458,29 +538,64 @@ emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 
 			if (media == kCMMediaType_Audio) {
 				long n = (long)CMSampleBufferGetNumSamples(sample);
+				int peak = -1, rms = -1;
+				double rate = 0.0;
+				uint32_t ch = 0;
+
+				sample_audio_level(sample, format, &peak, &rms, &rate, &ch);
+				if (peak >= 0) {
+					int prev = __atomic_load_n(&audio_win_peak, __ATOMIC_RELAXED);
+					while (peak > prev &&
+					    !__atomic_compare_exchange_n(&audio_win_peak, &prev, peak, false,
+					        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+					}
+					__atomic_store_n(&audio_win_rms, rms, __ATOMIC_RELAXED);
+				}
 				uint64_t total = __atomic_add_fetch(&audio_samples, (uint64_t)n, __ATOMIC_RELAXED);
 				if (!__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
-					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s\n",
-					    n, CMTimeGetSeconds(pts));
+					mach_timebase_info_data_t tb = { 0, 0 };
+					mach_timebase_info(&tb);
+					double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s (val=%lld/%d host=%.3f s tb=%u/%u %c%c%c%c %.0fHz %uch peak=%d)\n",
+					    n, CMTimeGetSeconds(pts), (long long)pts.value, (int)pts.timescale, host_s,
+					    tb.numer, tb.denom, (int)((codec >> 24) & 255), (int)((codec >> 16) & 255),
+					    (int)((codec >> 8) & 255), (int)(codec & 255), rate, ch, peak);
 				} else if (total >= __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED)) {
 					uint64_t expected = __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED);
 					if (total >= expected &&
 					    __atomic_compare_exchange_n(&next_audio_log, &expected, expected + 240000,
 					        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-						say("hakios: cameracaptured: capture stream progress: %llu audio samples, %llu video frames at %.3f s\n",
-						    (unsigned long long)total,
-						    (unsigned long long)__atomic_load_n(&video_frames, __ATOMIC_RELAXED),
-						    CMTimeGetSeconds(pts));
+						int win_peak = __atomic_exchange_n(&audio_win_peak, 0, __ATOMIC_RELAXED);
+						int win_rms = __atomic_load_n(&audio_win_rms, __ATOMIC_RELAXED);
+						uint64_t vf = __atomic_load_n(&video_frames, __ATOMIC_RELAXED);
+						uint64_t vs = __atomic_load_n(&video_syncs, __ATOMIC_RELAXED);
+						uint64_t vb = __atomic_exchange_n(&video_bytes, 0, __ATOMIC_RELAXED);
+						int64_t vpts_ms = __atomic_load_n(&last_video_pts_ms, __ATOMIC_RELAXED);
+						double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
+						say("hakios: cameracaptured: capture stream progress: %llu audio samples (peak=%d rms=%d pts=%.3f s), %llu video frames (%llu sync, %llu B, vpts=%.3f s, host=%.3f s)\n",
+						    (unsigned long long)total, win_peak, win_rms, CMTimeGetSeconds(pts),
+						    (unsigned long long)vf, (unsigned long long)vs,
+						    (unsigned long long)vb, (double)vpts_ms / 1000.0, host_s);
 					}
 				}
 			} else if (codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) {
+				size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
+				bool sync = sample_is_sync(sample);
+				double vpts_s = CMTimeGetSeconds(pts);
+
 				__atomic_add_fetch(&video_frames, 1, __ATOMIC_RELAXED);
+				if (sync) {
+					__atomic_add_fetch(&video_syncs, 1, __ATOMIC_RELAXED);
+				}
+				__atomic_add_fetch(&video_bytes, (uint64_t)bytes, __ATOMIC_RELAXED);
+				__atomic_store_n(&last_video_pts_ms, (int64_t)(vpts_s * 1000.0), __ATOMIC_RELAXED);
 				if (!__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
 					CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
+					double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
 
-					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s) at %.3f s\n",
+					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s %zu B %s) at %.3f s (host=%.3f s)\n",
 					    size.width, size.height, codec == kCMVideoCodecType_H264 ? "avc1" : "hvc1",
-					    CMTimeGetSeconds(pts));
+					    bytes, sync ? "sync" : "delta", vpts_s, host_s);
 				}
 			}
 		}
@@ -703,12 +818,14 @@ movie_video_settings(id self, SEL selector)
 	    CFDictionaryGetValue(props, CFSTR("AllowFrameReordering")) == kCFBooleanFalse;
 	CFTypeRef profile = props != NULL ? CFDictionaryGetValue(props, CFSTR("ProfileLevel")) : NULL;
 	bool profile_ok = profile != NULL && CFGetTypeID(profile) == CFStringGetTypeID() &&
-	    CFEqual(profile, CFSTR("H264_Baseline_AutoLevel"));
+	    CFEqual(profile, CFSTR("H264_Main_AutoLevel"));
+	bool speed_ok = props != NULL &&
+	    CFDictionaryGetValue(props, CFSTR("PrioritizeEncodingSpeedOverQuality")) == kCFBooleanFalse;
 	bool bitrate_ok = cur_bitrate >= min_bitrate &&
 	    (props == NULL || CFDictionaryGetValue(props, CFSTR("DataRateLimits")) == NULL);
-	bool keyint_ok = cur_keyint > 0 && cur_keyint <= 30;
+	bool keyint_ok = cur_keyint > 0 && cur_keyint <= 10;
 
-	if (codec_ok && reorder_ok && profile_ok && bitrate_ok && keyint_ok) {
+	if (codec_ok && reorder_ok && profile_ok && speed_ok && bitrate_ok && keyint_ok) {
 		return raw;
 	}
 	CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, dict);
@@ -720,10 +837,11 @@ movie_video_settings(id self, SEL selector)
 	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	int64_t final_bitrate = cur_bitrate >= min_bitrate ? cur_bitrate : min_bitrate;
 	if (new_props != NULL) {
-		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Baseline_AutoLevel"));
+		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Main_AutoLevel"));
 		CFDictionarySetValue(new_props, CFSTR("AllowFrameReordering"), kCFBooleanFalse);
+		CFDictionarySetValue(new_props, CFSTR("PrioritizeEncodingSpeedOverQuality"), kCFBooleanFalse);
 		CFNumberRef br_num = CFNumberCreate(NULL, kCFNumberSInt64Type, &final_bitrate);
-		int32_t keyint = 30;
+		int32_t keyint = 10;
 		CFNumberRef ki_num = CFNumberCreate(NULL, kCFNumberSInt32Type, &keyint);
 		double keydur = 1.0;
 		CFNumberRef kd_num = CFNumberCreate(NULL, kCFNumberFloat64Type, &keydur);
@@ -750,16 +868,16 @@ movie_video_settings(id self, SEL selector)
 	CFRelease(fixed);
 	static bool said;
 	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
-		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames, %lld bps, keyint 30)\n",
+		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (main, no B-frames, quality, %lld bps, keyint 10)\n",
 		    (long long)final_bitrate);
 	}
 	return original_movie_video_settings(self, selector);
 }
 
 static void
-force_speed_over_quality(id self, SEL selector, __unused BOOL value)
+force_quality_over_speed(id self, SEL selector, __unused BOOL value)
 {
-	original_set_speed(self, selector, YES);
+	original_set_speed(self, selector, NO);
 }
 
 /*
@@ -889,9 +1007,9 @@ camera_init(void)
 	if (replace("FigCaptureMovieFileRecordingSettings", "videoSettings", "@@:", (IMP)movie_video_settings, &was)) {
 		original_movie_video_settings = (id_getter)was;
 	}
-	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)is_available, NULL);
+	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)no_feature, NULL);
 	if (replace("BWVideoCompressorNode", "setPrioritizeEncodingSpeedOverQuality:", "v@:B",
-	    (IMP)force_speed_over_quality, &was)) {
+	    (IMP)force_quality_over_speed, &was)) {
 		original_set_speed = (bool_setter)was;
 	}
 	preview_path();
