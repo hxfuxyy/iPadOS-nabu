@@ -181,10 +181,19 @@ _Static_assert(sizeof(struct apple80211_assoc_done) == 0x21c &&
     offsetof(struct apple80211_assoc_done, result_available) == 0x218, "iPadOS 27 association completion offsets");
 
 /* the link event's data (at least 32 bytes, or the framework drops the event) */
+#define PHY_MODE_11A            0x2u
+#define PHY_MODE_11B            0x4u
+#define PHY_MODE_11G            0x8u
+#define PHY_MODE_11N            0x10u
+#define PHY_MODE_11AC           0x20u
+#define PHY_MODE_SUPPORTED      (PHY_MODE_11A | PHY_MODE_11B | PHY_MODE_11G | PHY_MODE_11N | PHY_MODE_11AC)
+#define DEFAULT_NOISE_DBM       (-95)
+
 struct apple80211_link_changed {
 	uint8_t down, unused_0[3];
 	int32_t rssi;
-	uint16_t snr, noise;
+	uint16_t snr;
+	int16_t noise;
 	uint8_t unused_1[4];
 	uint8_t involuntary, unused_2[3];
 	uint32_t reason, subreason;
@@ -284,6 +293,67 @@ bss_elements_length(const struct hakios_sta_bss *bss)
 	return bss->elements_length <= sizeof(bss->elements) ? bss->elements_length : sizeof(bss->elements);
 }
 
+static int16_t
+bss_snr(int16_t rssi)
+{
+	return rssi > DEFAULT_NOISE_DBM ? (int16_t)(rssi - DEFAULT_NOISE_DBM) : 0;
+}
+
+static uint32_t
+bss_phy_mode(const struct hakios_sta_bss *bss)
+{
+	unsigned elements = bss_elements_length(bss);
+	bool has_ht = false, has_vht = false;
+
+	for (unsigned at = 0; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements;
+	    at += 2 + bss->elements[at + 1]) {
+		if (bss->elements[at] == 191) {
+			has_vht = true;
+		} else if (bss->elements[at] == 45) {
+			has_ht = true;
+		}
+	}
+	if (has_vht) {
+		return PHY_MODE_11AC;
+	}
+	if (has_ht) {
+		return PHY_MODE_11N;
+	}
+	return bss->frequency >= 5000 ? PHY_MODE_11A : PHY_MODE_11G;
+}
+
+static uint32_t
+bss_rate_mbps(const struct hakios_sta_bss *bss)
+{
+	unsigned elements = bss_elements_length(bss);
+	uint32_t best = 0;
+	bool has_ht = false, has_vht = false;
+
+	for (unsigned at = 0; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements;
+	    at += 2 + bss->elements[at + 1]) {
+		if (bss->elements[at] == 191) {
+			has_vht = true;
+		} else if (bss->elements[at] == 45) {
+			has_ht = true;
+		} else if (bss->elements[at] == 1 || bss->elements[at] == 50) {
+			for (unsigned i = 0; i < bss->elements[at + 1]; i++) {
+				uint32_t rate = (bss->elements[at + 2 + i] & 0x7fu) / 2u;
+
+				if (rate <= 54u && rate > best) {
+					best = rate;
+				}
+			}
+		}
+	}
+	if (has_vht) {
+		return 433u;
+	}
+	if (has_ht) {
+		return 144u;
+	}
+	return best != 0 ? best : 54u;
+}
+
 /* At most as many bytes as it has room for. */
 static int
 give(const struct apple80211req *request, const void *data, size_t length)
@@ -310,6 +380,9 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 	bzero(result, sizeof(*result));
 	result->version = 1;
 	channel_fill(&result->channel, bss->frequency, bss_channel_flags(bss->frequency));
+	result->noise_known = 1;
+	result->noise = DEFAULT_NOISE_DBM;
+	result->snr = bss_snr(bss->rssi);
 	result->rssi = bss->rssi;
 	result->beacon_interval = bss->beacon_interval;
 	result->capability = bss->capability;
@@ -506,6 +579,43 @@ get(struct apple80211req *request)
 			     .each_ext = { state->bss.rssi }, .all_ext = state->bss.rssi };
 
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 17: {
+		struct {
+			uint32_t version, radios, unit;
+			int32_t each[4], all, each_ext[4], all_ext;
+		} answer = { .version = 1, .radios = 1, .each = { DEFAULT_NOISE_DBM }, .all = DEFAULT_NOISE_DBM,
+			     .each_ext = { DEFAULT_NOISE_DBM }, .all_ext = DEFAULT_NOISE_DBM };
+
+		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 8: {
+		struct {
+			uint32_t version, radios;
+			uint32_t rate[4];
+		} answer = { .version = 1, .radios = 1,
+			     .rate = { state->phase == HAKIOS_STA_JOINED ? bss_rate_mbps(&state->bss) : 0 } };
+
+		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 14: {
+		struct {
+			uint32_t version, phy_mode, active_phy_mode;
+		} answer = { .version = 1, .phy_mode = PHY_MODE_SUPPORTED,
+			     .active_phy_mode = state->phase == HAKIOS_STA_JOINED ? bss_phy_mode(&state->bss) : 0 };
+
+		error = give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 50: {
+		struct {
+			uint32_t version, status;
+		} answer = { .version = 1, .status = state->phase == HAKIOS_STA_JOINED ? 0 : 1 };
+
+		error = give(request, &answer, sizeof(answer));
 		break;
 	}
 	case 103:
@@ -827,14 +937,23 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
 			                                .reason = status != 1 && status != 0 ? 4 : 0 };
 		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
+		bool psk_done = false;
 
 		if (state != NULL) {
 			hakios_sta_state(state);
-			link.rssi = status == 1 ? state->bss.rssi : 0;
+			if (status == 1 && state->phase == HAKIOS_STA_JOINED) {
+				link.rssi = state->bss.rssi;
+				link.noise = DEFAULT_NOISE_DBM;
+				link.snr = (uint16_t)bss_snr(state->bss.rssi);
+				psk_done = state->security == HAKIOS_STA_WPA2_PSK;
+			}
 			kfree_data(state, sizeof(*state));
 		}
 		post(EVENT_SSID_CHANGED, NULL, 0);
 		post(EVENT_BSSID_CHANGED, NULL, 0);
+		if (psk_done) {
+			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
+		}
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
 		break;
 	}

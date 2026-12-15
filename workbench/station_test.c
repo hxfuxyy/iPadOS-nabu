@@ -95,6 +95,14 @@ radio_state(struct hakios_sta_state *state)
 {
 	usleep(state_takes_ms * 1000);
 	state->phase = phase;
+	if (phase == HAKIOS_STA_JOINED) {
+		state->security = joined_with.security;
+		state->bss.ssid_length = joined_with.ssid_length;
+		memcpy(state->bss.ssid, joined_with.ssid, joined_with.ssid_length);
+		memcpy(state->bss.bssid, "\x02\x11\x22\x33\x44\x55", 6);
+		state->bss.frequency = 5180;
+		state->bss.rssi = -42;
+	}
 	state_returned = true;
 }
 
@@ -543,6 +551,35 @@ enterprise_clears_standing(void)
 	CHECK(strcmp(calls, "join:home join:corp off on ") == 0, "standing cleared after 802.1X join: %s", calls);
 }
 
+static void
+standing_rejoin_state_and_events(void)
+{
+	struct hakios_sta_join home = network("home");
+	struct hakios_sta_state st;
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	pthread_mutex_lock(&events_lock);
+	events_n = 0;
+	pthread_mutex_unlock(&events_lock);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	pthread_mutex_lock(&events_lock);
+	CHECK(events_n == 3 &&
+	    events[0].event == HAKIOS_STA_POWER && events[0].status == 1 &&
+	    events[1].event == HAKIOS_STA_JOIN_DONE && events[1].status == 0 &&
+	    events[2].event == HAKIOS_STA_LINK && events[2].status == 1,
+	    "power-on standing rejoin events: n=%u", events_n);
+	pthread_mutex_unlock(&events_lock);
+	hakios_sta_state(&st);
+	CHECK(st.phase == HAKIOS_STA_JOINED && st.security == HAKIOS_STA_WPA2_PSK &&
+	    st.bss.ssid_length == 4 && memcmp(st.bss.ssid, "home", 4) == 0 && st.bss.rssi == -42,
+	    "standing rejoin state: phase=%d sec=%d rssi=%d", st.phase, st.security, st.bss.rssi);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -554,6 +591,7 @@ main(int argc, char **argv)
 		{ "enterprise_pmk", enterprise_pmk }, { "standing_reattach", standing_reattach },
 		{ "standing_lost_scan_rejoin", standing_lost_scan_rejoin }, { "failed_first_standing", failed_first_standing },
 		{ "leave_keeps_standing", leave_keeps_standing }, { "enterprise_clears_standing", enterprise_clears_standing },
+		{ "standing_rejoin_state_and_events", standing_rejoin_state_and_events },
 	};
 
 	if (argc < 2) {

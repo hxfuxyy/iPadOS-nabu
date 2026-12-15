@@ -2076,7 +2076,8 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 	lck_mtx_lock(&dsp_lock);
 	int error = ENETDOWN;
 	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
-		if (wcn3990_join_bss(&wcn3990_link_bss, 1, request) != NULL) {
+		if (wcn3990_link_security == request->security &&
+		    wcn3990_join_bss(&wcn3990_link_bss, 1, request) != NULL) {
 			lck_mtx_unlock(&dsp_lock);
 			return 0;
 		}

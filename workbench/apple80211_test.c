@@ -105,12 +105,23 @@ printed_has(const char *text)
 #include <sys/board/input.h>
 #include <sys/board/net.h>
 static uint8_t event_payload[0x21c];
+static uint32_t event_codes[32];
+static unsigned event_code_count;
+static uint8_t link_payload[32];
+static unsigned link_payload_len;
 
 static int
 test_post(struct kev_msg *message)
 {
+	if (event_code_count < sizeof(event_codes) / sizeof(event_codes[0])) {
+		event_codes[event_code_count++] = message->event_code;
+	}
 	if (message->dv[1].data_length == sizeof(event_payload)) {
 		memcpy(event_payload, message->dv[1].data_ptr, sizeof(event_payload));
+	}
+	if (message->event_code == 4 && message->dv[1].data_length <= sizeof(link_payload)) {
+		link_payload_len = (unsigned)message->dv[1].data_length;
+		memcpy(link_payload, message->dv[1].data_ptr, link_payload_len);
 	}
 	return kev_post_msg(message);
 }
@@ -650,6 +661,101 @@ no_station(void)
 	    "power query reports that there is no station");
 }
 
+static void
+link_status_and_metrics(void)
+{
+	struct { uint32_t version, radios, unit; int32_t each[4], all, each_ext[4], all_ext; } rssi_noise;
+	struct { uint32_t version, radios; uint32_t rate[4]; } rate;
+	struct { uint32_t version, phy_mode, active_phy_mode; } phy;
+	struct { uint32_t version, status; } assoc_status;
+	struct apple80211_scan_result current;
+	struct apple80211_link_changed link;
+	struct apple80211req answered;
+
+	state.phase = HAKIOS_STA_IDLE;
+	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 0, "idle state");
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
+	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == 0, "idle phy mode");
+	CHECK(request(false, 50, &assoc_status, sizeof(assoc_status), NULL) == 0 &&
+	    assoc_status.status == 1, "idle assoc status");
+	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle rssi");
+	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle noise");
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == ENXIO, "idle rate");
+
+	state.phase = HAKIOS_STA_JOINED;
+	state.security = HAKIOS_STA_WPA2_PSK;
+	state.bss = network("home", false);
+	state.bss.elements[6] = 191;
+	state.bss.elements[7] = 12;
+	state.bss.elements_length = 20;
+
+	event_code_count = 0;
+	link_payload_len = 0;
+	hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, 0);
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 5 &&
+	    event_codes[0] == EVENT_ASSOC_DONE &&
+	    event_codes[1] == EVENT_SSID_CHANGED &&
+	    event_codes[2] == EVENT_BSSID_CHANGED &&
+	    event_codes[3] == EVENT_RSN_HANDSHAKE_DONE &&
+	    event_codes[4] == EVENT_LINK_CHANGED,
+	    "WPA2-PSK join events: count=%u", event_code_count);
+	CHECK(link_payload_len == sizeof(link), "link payload size: %u", link_payload_len);
+	memcpy(&link, link_payload, sizeof(link));
+	CHECK(link.down == 0 && link.rssi == -55 && link.noise == DEFAULT_NOISE_DBM && link.snr == 40,
+	    "link metrics: down=%u rssi=%d noise=%d snr=%u", link.down, link.rssi, link.noise, link.snr);
+
+	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 4, "joined state RUN");
+	CHECK(request(false, 50, &assoc_status, sizeof(assoc_status), NULL) == 0 &&
+	    assoc_status.version == 1 && assoc_status.status == 0, "joined assoc status");
+	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
+	    rssi_noise.all == -55 && rssi_noise.unit == 0, "joined rssi");
+	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
+	    rssi_noise.all == DEFAULT_NOISE_DBM && rssi_noise.unit == 0, "joined noise");
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 &&
+	    rate.radios == 1 && rate.rate[0] == 433, "VHT rate: %u", rate.rate[0]);
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
+	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == PHY_MODE_11AC,
+	    "VHT phy mode: %#x", phy.active_phy_mode);
+
+	memset(&current, FILL, sizeof(current));
+	current.elements_length = sizeof(current.elements);
+	CHECK(request(false, 103, &current, sizeof(current), NULL) == 0 &&
+	    current.noise_known == 1 && current.noise == DEFAULT_NOISE_DBM &&
+	    current.snr == 40 && current.rssi == -55, "CURRENT_NETWORK noise and snr");
+
+	state.bss.elements[6] = 45;
+	state.bss.elements[7] = 26;
+	state.bss.elements_length = 34;
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 144, "HT rate: %u", rate.rate[0]);
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11N, "HT phy mode");
+
+	state.bss.elements_length = 6;
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 24, "legacy rate: %u", rate.rate[0]);
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11A, "5G legacy phy mode");
+
+	state.security = HAKIOS_STA_WPA2_8021X;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 3 &&
+	    event_codes[0] == EVENT_SSID_CHANGED &&
+	    event_codes[1] == EVENT_BSSID_CHANGED &&
+	    event_codes[2] == EVENT_LINK_CHANGED,
+	    "802.1X link defers RSN_HANDSHAKE_DONE until port event: %u", event_code_count);
+
+	state.security = HAKIOS_STA_OPEN;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 3 && event_codes[2] == EVENT_LINK_CHANGED, "open link omits RSN_HANDSHAKE_DONE");
+
+	state.phase = HAKIOS_STA_IDLE;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 0);
+	memcpy(&link, link_payload, sizeof(link));
+	CHECK(event_code_count == 3 && link.down == 1 && link.rssi == 0 && link.noise == 0 && link.snr == 0,
+	    "link down clears metrics");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -659,6 +765,7 @@ main(int argc, char **argv)
 		{ "ipados27_scan_buffers", ipados27_scan_buffers }, { "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "no_station", no_station }, { "channels_marked", channels_marked },
 		{ "port_events", port_events }, { "enterprise", enterprise },
+		{ "link_status_and_metrics", link_status_and_metrics },
 	};
 
 	if (argc < 2) {
