@@ -13,6 +13,7 @@
  * packet links, each with its link, its state and its thread.
  */
 #include <kern/clock.h>
+#include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
@@ -29,10 +30,12 @@
 #include <sys/kern_event.h>
 #include <sys/kpi_mbuf.h>
 #include <sys/proc.h>
+#include <sys/board/ap.h>
 #include <sys/board/net.h>
 #include <sys/board/sta.h>
 #include <sys/sockio.h>
 #include <sys/sysctl.h>
+#include "hotspot_nat.h"
 
 #include "display_power.h"
 #include <sys/systm.h>
@@ -52,20 +55,152 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, wifi_present, CTLTYPE_INT | CTLFLAG_RD | CTL
     NULL, 0, wifi_present_sysctl, "I", "A Wi-Fi station is attached");
 
 static LCK_GRP_DECLARE(net_lck_grp, "hakios-net");
+static LCK_MTX_DECLARE(ap_ops_lock, &net_lck_grp);
+static LCK_MTX_DECLARE(nat_lock, &net_lck_grp);
+static const struct hakios_ap_ops *ap_ops;
+static struct hotspot_nat net_nat;
+static uint8_t net_nat_scratch[HAKIOS_NET_FRAME_MAX];
 
-/* One interface: enN on its link. */
+#define NAT_QUEUE_LEN 32u
+
+struct net_nat_slot {
+	uint16_t len;
+	uint8_t data[HAKIOS_NET_FRAME_MAX];
+};
+
 struct net_if {
 	unsigned        unit;
 	const struct hakios_net_link *link;
 	bool            up;
 	ifnet_t         ifp;
 	lck_mtx_t       tx_lock;
-	/* What has gone through: said once a minute while anything moves. */
+	lck_spin_t      nat_q_lock;
+	unsigned        nat_q_head;
+	unsigned        nat_q_tail;
+	struct net_nat_slot *nat_q;
 	struct {
 		uint64_t sent, received, sent_bytes, received_bytes, dropped_out, dropped_in;
 	} count;
 };
 static struct net_if net_ifs[HAKIOS_NET_UNITS];
+
+static uint64_t
+net_now_sec(void)
+{
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / NSEC_PER_SEC;
+}
+
+void
+hakios_ap_attach(const struct hakios_ap_ops *ops)
+{
+	lck_mtx_lock(&ap_ops_lock);
+	ap_ops = ops;
+	lck_mtx_unlock(&ap_ops_lock);
+}
+
+int
+hakios_ap_configure(const struct hakios_ap_config *cfg)
+{
+	if (cfg == NULL) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&ap_ops_lock);
+	const struct hakios_ap_ops *ops = ap_ops;
+	lck_mtx_unlock(&ap_ops_lock);
+	if (ops == NULL) {
+		return ENXIO;
+	}
+	if (cfg->enable) {
+		return ops->start(cfg);
+	}
+	return ops->stop();
+}
+
+void
+hakios_ap_get_status(struct hakios_ap_status *st)
+{
+	bzero(st, sizeof(*st));
+	lck_mtx_lock(&ap_ops_lock);
+	const struct hakios_ap_ops *ops = ap_ops;
+	lck_mtx_unlock(&ap_ops_lock);
+	if (ops != NULL) {
+		ops->status(st);
+	}
+}
+
+static int
+hotspot_cfg_sysctl SYSCTL_HANDLER_ARGS
+{
+	struct hakios_ap_config cfg;
+	if (!req->newptr) {
+		return EINVAL;
+	}
+	if (req->newlen != sizeof(cfg)) {
+		return EINVAL;
+	}
+	int err = SYSCTL_IN(req, &cfg, sizeof(cfg));
+	if (err != 0) {
+		return err;
+	}
+	err = hakios_ap_configure(&cfg);
+	bzero(&cfg, sizeof(cfg));
+	return err;
+}
+
+static int
+hotspot_state_sysctl SYSCTL_HANDLER_ARGS
+{
+	struct hakios_ap_status st;
+	hakios_ap_get_status(&st);
+	return SYSCTL_OUT(req, &st, sizeof(st));
+}
+
+static int
+hotspot_nat_sysctl SYSCTL_HANDLER_ARGS
+{
+	struct hakios_hotspot_nat_cfg cfg;
+	if (!req->newptr) {
+		lck_mtx_lock(&nat_lock);
+		cfg.enable = net_nat.enabled ? 1u : 0u;
+		cfg.upstream_unit = net_nat.upstream_unit;
+		cfg.upstream_ip = net_nat.upstream_ip;
+		cfg.upstream_mask = net_nat.upstream_mask;
+		cfg.gateway_ip = net_nat.gateway_ip;
+		cfg.ap_ip = net_nat.ap_ip;
+		cfg.ap_mask = net_nat.ap_mask;
+		lck_mtx_unlock(&nat_lock);
+		return SYSCTL_OUT(req, &cfg, sizeof(cfg));
+	}
+	if (req->newlen != sizeof(cfg)) {
+		return EINVAL;
+	}
+	int err = SYSCTL_IN(req, &cfg, sizeof(cfg));
+	if (err != 0) {
+		return err;
+	}
+	if (cfg.upstream_unit >= 2u) {
+		return EINVAL;
+	}
+	const uint8_t *up_mac = net_ifs[cfg.upstream_unit].link != NULL ?
+	    net_ifs[cfg.upstream_unit].link->address : NULL;
+	const uint8_t *ap_mac = net_ifs[2].link != NULL ? net_ifs[2].link->address : NULL;
+	lck_mtx_lock(&nat_lock);
+	hotspot_nat_configure(&net_nat, cfg.enable != 0u, cfg.upstream_unit,
+	    cfg.upstream_ip, cfg.upstream_mask, cfg.gateway_ip,
+	    cfg.ap_ip, cfg.ap_mask, up_mac, ap_mac);
+	lck_mtx_unlock(&nat_lock);
+	printf("net: hotspot NAT %s (upstream=en%u)\n", cfg.enable ? "enabled" : "disabled", cfg.upstream_unit);
+	return 0;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, hotspot_cfg, CTLTYPE_STRUCT | CTLFLAG_WR | CTLFLAG_LOCKED,
+    NULL, 0, hotspot_cfg_sysctl, "S,hakios_ap_config", "Configure Wi-Fi Personal Hotspot");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, hotspot_state, CTLTYPE_STRUCT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, hotspot_state_sysctl, "S,hakios_ap_status", "Wi-Fi Personal Hotspot status");
+SYSCTL_PROC(_kern_hakios, OID_AUTO, hotspot_nat, CTLTYPE_STRUCT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, hotspot_nat_sysctl, "S,hakios_hotspot_nat_cfg", "Personal Hotspot IPv4 NAT");
 
 static inline struct net_if *
 net_if_of(ifnet_t ifp)
@@ -163,6 +298,16 @@ net_output(ifnet_t ifp, mbuf_t packet)
 	if (length <= HAKIOS_NET_FRAME_MAX && n->up) {
 		bpf_tap_out(ifp, DLT_EN10MB, packet, NULL, 0);
 		trace_packet(packet, length);
+		if (n->unit < 2u && net_nat.enabled && length >= 34u) {
+			uint8_t hdr[34];
+			if (mbuf_copydata(packet, 0, sizeof(hdr), hdr) == 0) {
+				lck_mtx_lock(&nat_lock);
+				if (net_nat.enabled && n->unit == net_nat.upstream_unit) {
+					hotspot_nat_snoop_tx(&net_nat, hdr, sizeof(hdr));
+				}
+				lck_mtx_unlock(&nat_lock);
+			}
+		}
 		lck_mtx_lock(&n->tx_lock);
 		sent = n->link->transmit(packet, length);
 		lck_mtx_unlock(&n->tx_lock);
@@ -179,6 +324,64 @@ net_output(ifnet_t ifp, mbuf_t packet)
 	return 0;
 }
 
+static void
+net_nat_enqueue(unsigned unit, const uint8_t *frame, size_t length)
+{
+	struct net_if *n = net_if_unit(unit);
+	if (n == NULL || n->nat_q == NULL || !n->up || length > HAKIOS_NET_FRAME_MAX) {
+		return;
+	}
+	lck_spin_lock(&n->nat_q_lock);
+	unsigned next = (n->nat_q_head + 1u) % NAT_QUEUE_LEN;
+	if (next != n->nat_q_tail) {
+		n->nat_q[n->nat_q_head].len = (uint16_t)length;
+		memcpy(n->nat_q[n->nat_q_head].data, frame, length);
+		n->nat_q_head = next;
+	}
+	lck_spin_unlock(&n->nat_q_lock);
+}
+
+static unsigned
+net_nat_drain(struct net_if *n)
+{
+	if (n->nat_q == NULL || !n->up) {
+		return 0u;
+	}
+	unsigned drained = 0u;
+	for (;;) {
+		uint16_t len = 0u;
+		uint8_t frame[HAKIOS_NET_FRAME_MAX];
+		lck_spin_lock(&n->nat_q_lock);
+		if (n->nat_q_tail != n->nat_q_head) {
+			len = n->nat_q[n->nat_q_tail].len;
+			memcpy(frame, n->nat_q[n->nat_q_tail].data, len);
+			n->nat_q_tail = (n->nat_q_tail + 1u) % NAT_QUEUE_LEN;
+		}
+		lck_spin_unlock(&n->nat_q_lock);
+		if (len == 0u) {
+			break;
+		}
+		unsigned int chunks = 1;
+		mbuf_t packet = NULL;
+		if (mbuf_allocpacket(MBUF_DONTWAIT, len, &chunks, &packet) == 0) {
+			if (mbuf_copyback(packet, 0, len, frame, MBUF_DONTWAIT) == 0) {
+				lck_mtx_lock(&n->tx_lock);
+				bool sent = n->link->transmit(packet, len);
+				lck_mtx_unlock(&n->tx_lock);
+				if (sent) {
+					n->count.sent++;
+					n->count.sent_bytes += len;
+				} else {
+					n->count.dropped_out++;
+				}
+			}
+			mbuf_freem(packet);
+		}
+		drained++;
+	}
+	return drained;
+}
+
 /* A frame has arrived on unit `unit`. */
 void
 hakios_net_input_unit(unsigned unit, const uint8_t *frame, size_t length)
@@ -191,6 +394,47 @@ hakios_net_input_unit(unsigned unit, const uint8_t *frame, size_t length)
 
 	if (n == NULL) {
 		return;
+	}
+	if (net_nat.enabled && length >= ETHER_HDR_LEN && length <= HAKIOS_NET_FRAME_MAX) {
+		if (unit == 2u) {
+			bool forwarded = false;
+			unsigned dst_unit = 0u;
+			lck_mtx_lock(&nat_lock);
+			if (net_nat.enabled) {
+				memcpy(net_nat_scratch, frame, length);
+				forwarded = hotspot_nat_outbound(&net_nat, net_nat_scratch, (unsigned)length, net_now_sec());
+				dst_unit = net_nat.upstream_unit;
+				if (forwarded) {
+					net_nat_enqueue(dst_unit, net_nat_scratch, length);
+				}
+			}
+			lck_mtx_unlock(&nat_lock);
+			if (forwarded) {
+				n->count.received++;
+				n->count.received_bytes += length;
+				return;
+			}
+		} else if (unit < 2u) {
+			bool forwarded = false;
+			lck_mtx_lock(&nat_lock);
+			if (net_nat.enabled && unit == net_nat.upstream_unit) {
+				hotspot_nat_snoop_arp(&net_nat, frame, (unsigned)length);
+				if (length >= 34u && frame[12] == 0x08u && frame[13] == 0x00u &&
+				    hotspot_nat_be32(frame + 30u) == net_nat.upstream_ip) {
+					memcpy(net_nat_scratch, frame, length);
+					forwarded = hotspot_nat_inbound(&net_nat, net_nat_scratch, (unsigned)length, net_now_sec());
+					if (forwarded) {
+						net_nat_enqueue(2u, net_nat_scratch, length);
+					}
+				}
+			}
+			lck_mtx_unlock(&nat_lock);
+			if (forwarded) {
+				n->count.received++;
+				n->count.received_bytes += length;
+				return;
+			}
+		}
 	}
 	trace_frame("in ", frame, length, length);
 	if (length < ETHER_HDR_LEN || length > HAKIOS_NET_FRAME_MAX || mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &packet) != 0) {
@@ -336,7 +580,11 @@ net_thread(void *parameter, __unused wait_result_t result)
 	clock_interval_to_absolutetime_interval(60, NSEC_PER_SEC, &report_interval);
 
 	for (unsigned tick = 1;; tick++) {
-		quiet = n->link->poll != NULL && n->link->poll() ? 0 : quiet + (quiet < 100);
+		unsigned work = net_nat_drain(n);
+		if (n->link->poll != NULL) {
+			work += n->link->poll();
+		}
+		quiet = work != 0 ? 0 : quiet + (quiet < 100);
 
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;
 		if (total != said && (n->link->poll_fast_us ? mach_absolute_time() >= next_report : tick % 8192 == 0)) {
@@ -410,6 +658,8 @@ hakios_net_attach(const struct hakios_net_link *link)
 	n->link = link;
 	n->up = link->up;
 	lck_mtx_init(&n->tx_lock, &net_lck_grp, LCK_ATTR_NULL);
+	lck_spin_init(&n->nat_q_lock, &net_lck_grp, LCK_ATTR_NULL);
+	n->nat_q = kalloc_data(NAT_QUEUE_LEN * sizeof(*n->nat_q), Z_WAITOK | Z_ZERO);
 	error = ifnet_allocate_extended(&init, &ifp);
 	if (error != 0) {
 		printf("net: the interface en%u cannot be made: error %d\n", unit, error);

@@ -52,12 +52,17 @@ $DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
 "$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
 "$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
 
+$DYN -Wall -Wextra -o "$OBJ/hakios-hotspotd" "$RN/userland/hakios-hotspotd.c"
+"$PACSTRIP" macho "$OBJ/hakios-hotspotd" "$OBJ/hakios-hotspotd.strip" > /dev/null && mv "$OBJ/hakios-hotspotd.strip" "$OBJ/hakios-hotspotd"
+"$LDID" -Cadhoc -S "$OBJ/hakios-hotspotd"
+
 rm -rf "$T"
 mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
 cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
 cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
 cp "$OBJ/hakios-usbmount" "$T/bin/hakios-usbmount"
+cp "$OBJ/hakios-hotspotd" "$T/bin/hakios-hotspotd"
 cp "$OBJ/child" "$T/bin/child"
 cp "$OBJ/net_test" "$T/bin/net_test"
 for f in ${EXTRA_BIN:-}; do
@@ -260,6 +265,19 @@ cat > "$J/com.hakios.usbmount.plist" <<'EOF'
 <plist version="1.0"><dict>
 <key>Label</key><string>com.hakios.usbmount</string>
 <key>ProgramArguments</key><array><string>/hakios/bin/hakios-usbmount</string></array>
+<key>UserName</key><string>root</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>/dev/console</string>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+EOF
+cat > "$J/com.hakios.hotspot.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.hotspot</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-hotspotd</string></array>
 <key>UserName</key><string>root</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>

@@ -25,7 +25,7 @@
 #include <sys/kpi_mbuf.h>
 
 #define HAKIOS_NET_FRAME_MAX   1514
-#define HAKIOS_NET_UNITS       2
+#define HAKIOS_NET_UNITS       3
 
 struct hakios_net_link {
 	const char *    name;
