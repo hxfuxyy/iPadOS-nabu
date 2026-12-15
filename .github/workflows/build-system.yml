@@ -231,9 +231,9 @@ jobs:
           test -s "$out/DeviceTree.bin"
           IDENTITY="$out/DeviceTree.bin" arch/arm64/boot/build.sh
           cp arch/arm64/boot/loader.efi "$out/"
-          if [ -x arch/arm64/boot/refind/build.sh ] || [ -f arch/arm64/boot/refind/build.sh ]; then
-            bash arch/arm64/boot/refind/build.sh "$out/hakios.efi"
-          fi
+          bash arch/arm64/boot/refind/build.sh "$out/hakios.efi"
+          test -s "$out/loader.efi"
+          test -s "$out/hakios.efi"
           printf 'LOADER_OUT=%s\n' "$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
@@ -274,6 +274,35 @@ jobs:
         with:
           name: twrp-tools
           path: ${{ env.TWRP_TOOLS }}
+          if-no-files-found: error
+
+  build-apk:
+    name: Build HakiOS Installer APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --sdk_root="$SDK" --licenses > /dev/null || true
+          sdkmanager --sdk_root="$SDK" "platforms;android-35" "build-tools;36.0.0"
+      - name: Build and verify APK
+        run: bash tools/android/hakios-installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakios-installer
+          path: tools/android/hakios-installer/out/hakios-installer.apk
           if-no-files-found: error
 
   # ==================== WAVE 2 (starts as soon as Metal is ready) ====================
@@ -475,7 +504,7 @@ jobs:
 
   pack-and-release:
     name: Pack Boot/TWRP & Publish Release
-    needs: [build-kernel, build-loader, build-twrp-tools, build-system]
+    needs: [build-kernel, build-loader, build-twrp-tools, build-apk, build-system]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -486,7 +515,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download parallel build artifacts
-        run: mkdir -p "$RUNNER_TEMP/stage/kernel" "$RUNNER_TEMP/stage/loader" "$RUNNER_TEMP/stage/twrp" "$RUNNER_TEMP/stage/ramdisk" "$RUNNER_TEMP/output"
+        run: mkdir -p "$RUNNER_TEMP/stage/kernel" "$RUNNER_TEMP/stage/loader" "$RUNNER_TEMP/stage/twrp" "$RUNNER_TEMP/stage/apk" "$RUNNER_TEMP/stage/ramdisk" "$RUNNER_TEMP/output"
       - uses: actions/download-artifact@v4
         with:
           name: xnu-kernel
@@ -499,6 +528,10 @@ jobs:
         with:
           name: twrp-tools
           path: ${{ runner.temp }}/stage/twrp
+      - uses: actions/download-artifact@v4
+        with:
+          name: hakios-installer
+          path: ${{ runner.temp }}/stage/apk
       - uses: actions/download-artifact@v4
         with:
           name: root26-dsu
@@ -526,9 +559,9 @@ jobs:
           cp "$RUNNER_TEMP/stage/loader/loader.efi" arch/arm64/boot/loader.efi
           cp "$RUNNER_TEMP/stage/ramdisk/root26-dsu.apfs" "$out/root26-dsu.apfs"
           cp "$RUNNER_TEMP/stage/twrp/hakios-restore-android-twrp.zip" "$out/hakios-restore-android-twrp.zip"
-          if [ -f "$RUNNER_TEMP/stage/loader/hakios.efi" ]; then
-            cp "$RUNNER_TEMP/stage/loader/hakios.efi" "$out/hakios.efi"
-          fi
+          cp "$RUNNER_TEMP/stage/apk/hakios-installer.apk" "$out/hakios-installer.apk"
+          cp "$RUNNER_TEMP/stage/loader/hakios.efi" "$out/hakios.efi"
+          test -s "$out/hakios.efi"
 
           seed="$IDENTITY_SEED"
           if [ -z "$seed" ]; then
@@ -558,7 +591,7 @@ jobs:
           (
             cd "$out"
             printf '%s\n' "$SYSTEM_SHA256" > SHA256SUMS.txt
-            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup hakios.efi; do
+            for asset in boot.img hakios-nabu-twrp.zip hakios-restore-android-twrp.zip root26-dsu.apfs hakios.xnup hakios.efi hakios-installer.apk; do
               if [ -f "$asset" ]; then
                 sha256sum "$asset" >> SHA256SUMS.txt
               fi
@@ -577,6 +610,7 @@ jobs:
             ${{ env.NABU_OUTPUT }}/hakios-nabu-twrp.zip
             ${{ env.NABU_OUTPUT }}/hakios-restore-android-twrp.zip
             ${{ env.NABU_OUTPUT }}/root26-dsu.apfs
+            ${{ env.NABU_OUTPUT }}/hakios-installer.apk
             ${{ env.NABU_OUTPUT }}/SHA256SUMS.txt
             ${{ env.NABU_OUTPUT }}/hakios.efi
           if-no-files-found: ignore
@@ -598,10 +632,12 @@ jobs:
           |---|---|
           | `system.img.zst` (or `system.img.zst.part00` + `part01`...) | iPadOS 27.2 APFS system image (`zstd --ultra -22 --long=27`, split into 1950 MiB parts when > 2 GiB) |
           | `boot.img` | Flashable Android boot image (UEFI + XNU + Metal cache) |
+          | `hakios.efi` | Standalone ARM64 rEFInd chainloader (`\EFI\HakiOS\hakios.efi`) — loads `hakios.xnup` |
           | `hakios.xnup` | Standalone XNUP payload for rEFInd (`\EFI\HakiOS\hakios.xnup`) |
           | `hakios-nabu-twrp.zip` | 2-in-1 TWRP / OrangeFox flasher — flashes **both `system.img.zst.part*` (or `system.img.zst` / `system.img`) AND `boot.img` together** (`Vol+` Dual-Boot DSU / `Vol-` Standalone) |
           | `hakios-restore-android-twrp.zip` | 1-tap TWRP / OrangeFox ZIP to restore your backed-up Android `boot` slot |
           | `root26-dsu.apfs` | Standalone DSU ramdisk (already embedded inside `boot.img` and `hakios.xnup`) |
+          | `hakios-installer.apk` | Android companion app for DSU install & booting |
           | `SHA256SUMS.txt` | SHA-256 verification checksums |
 
           ### Install

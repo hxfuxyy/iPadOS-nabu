@@ -141,20 +141,21 @@ jobs:
           test -n "$im4p"
           ipsw img4 im4p extract "$im4p" -o "$RUNNER_TEMP/DeviceTree.bin"
           test -s "$RUNNER_TEMP/DeviceTree.bin"
-      - name: Build loader.efi
+      - name: Build loader.efi and hakios.efi
         run: |
           out="$RUNNER_TEMP/loader-out"
           mkdir -p "$out"
           IDENTITY="$RUNNER_TEMP/DeviceTree.bin" arch/arm64/boot/build.sh
           cp arch/arm64/boot/loader.efi "$out/"
-          (cd "$out" && sha256sum loader.efi | tee loader.efi.sha256)
+          bash arch/arm64/boot/refind/build.sh "$out/hakios.efi"
+          (cd "$out" && sha256sum loader.efi | tee loader.efi.sha256 && sha256sum hakios.efi | tee hakios.efi.sha256)
           printf 'LOADER_OUT=%s\n' "$out" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: loader-efi
           path: ${{ env.LOADER_OUT }}
           if-no-files-found: error
-      - name: Upload loader.efi to GitHub Release
+      - name: Upload loader.efi and hakios.efi to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag || 'uefi-artifacts' }}
@@ -163,7 +164,12 @@ jobs:
             gh release create "$TAG" --title "[CI Internal] Nabu UEFI Firmware" --notes "Internal UEFI build artifacts (not needed by end users)." --prerelease ||
               gh release view "$TAG" > /dev/null
           fi
-          gh release upload "$TAG" "$LOADER_OUT/loader.efi" "$LOADER_OUT/loader.efi.sha256" --clobber
+          gh release upload "$TAG" \
+            "$LOADER_OUT/loader.efi" \
+            "$LOADER_OUT/loader.efi.sha256" \
+            "$LOADER_OUT/hakios.efi" \
+            "$LOADER_OUT/hakios.efi.sha256" \
+            --clobber
 
   xnup:
     if: inputs.xnup
@@ -324,31 +330,32 @@ jobs:
           python3 tools/apfs/mkapfs.py -z --plain fw -o "$NABU_WORK/root26-dsu.apfs" hakios="$tree" | tail -1
           python3 tools/apfs/apfs.py stat "$NABU_WORK/root26-dsu.apfs" /lib/HakiosMetal.bundle/HakiosMetal
           cp "$NABU_WORK/root26-dsu.apfs" "$NABU_OUTPUT/root26-dsu.apfs"
-      - name: Build loader.efi and pack hakios.xnup
+      - name: Build loader.efi, hakios.efi and pack hakios.xnup
         env:
           IDENTITY_SEED: ${{ inputs.identity_seed }}
           LC_ALL: C
         run: |
           IDENTITY="$NABU_WORK/DeviceTree.bin" arch/arm64/boot/build.sh
+          bash arch/arm64/boot/refind/build.sh "$NABU_OUTPUT/hakios.efi"
           python3 darwin/tools/mk-hakios-img.py \
             --identity "${IDENTITY_SEED:-$(openssl rand -hex 8)}" \
             --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" \
             --root "$NABU_WORK/root26-dsu.apfs" \
             --boot-arg venus=2 \
             --xnup "$NABU_OUTPUT/hakios.xnup"
-          (cd "$NABU_OUTPUT" && sha256sum hakios.xnup > hakios.xnup.sha256)
+          (cd "$NABU_OUTPUT" && sha256sum hakios.xnup > hakios.xnup.sha256 && sha256sum hakios.efi > hakios.efi.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: hakios-xnup
           path: ${{ env.NABU_OUTPUT }}
           if-no-files-found: error
-      - name: Upload hakios.xnup to the system release
+      - name: Upload hakios.xnup and hakios.efi to the system release
         if: inputs.publish_xnup
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SYSTEM_TAG: ${{ inputs.system_tag || 'latest' }}
         run: |
-          assets=("$NABU_OUTPUT/hakios.xnup" "$NABU_OUTPUT/hakios.xnup.sha256")
+          assets=("$NABU_OUTPUT/hakios.xnup" "$NABU_OUTPUT/hakios.xnup.sha256" "$NABU_OUTPUT/hakios.efi" "$NABU_OUTPUT/hakios.efi.sha256")
           if [ -f "$NABU_OUTPUT/root26-dsu.apfs" ]; then
             assets+=("$NABU_OUTPUT/root26-dsu.apfs")
           fi
