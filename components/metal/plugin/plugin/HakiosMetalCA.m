@@ -7602,7 +7602,7 @@ hm_timeline(double created, double committed, double completed, double gpu)
 
 static pthread_mutex_t hm_frame_sample_lock = PTHREAD_MUTEX_INITIALIZER;
 static double hm_frame_sample_next;
-static unsigned hm_frame_sample_heavy;
+static BOOL hm_frame_sample_want_draws;
 
 static BOOL
 hm_frame_sample_take(BOOL *draws)
@@ -7614,7 +7614,8 @@ hm_frame_sample_take(BOOL *draws)
 	if (now >= hm_frame_sample_next) {
 		hm_frame_sample_next = now + 5.0;
 		due = YES;
-		*draws = (hm_frame_sample_heavy & 1) != 0;
+		*draws = hm_frame_sample_want_draws;
+		hm_frame_sample_want_draws = NO;
 	}
 	pthread_mutex_unlock(&hm_frame_sample_lock);
 	return due;
@@ -7657,15 +7658,14 @@ hm_frame_sample_report(hakios_metal_cb *cb)
 		}
 	}
 	if (total < 8000) {
-		pthread_mutex_lock(&hm_frame_sample_lock);
-		hm_frame_sample_next = 0;
-		pthread_mutex_unlock(&hm_frame_sample_lock);
 		return;
 	}
-	pthread_mutex_lock(&hm_frame_sample_lock);
-	hm_frame_sample_heavy++;
-	pthread_mutex_unlock(&hm_frame_sample_lock);
 	const BOOL drawsTimed = hakios_metal_cb_draw_time(cb, 0, NULL, NULL) > 0;
+	if (!drawsTimed) {
+		pthread_mutex_lock(&hm_frame_sample_lock);
+		hm_frame_sample_want_draws = YES;
+		pthread_mutex_unlock(&hm_frame_sample_lock);
+	}
 
 	hakios_metal_cb_counts(cb, &passes, &draws, &dispatches, &copies, &clears);
 	at = (size_t)snprintf(line, sizeof(line), "frame sampled%s: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
