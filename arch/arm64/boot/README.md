@@ -28,7 +28,8 @@ as when it was one file.
 | `src/xnu.h` | The kernel's own structures the loader fills in or reads. |
 | `src/base.c` | The loader's globals, memory and strings. |
 | `src/console.c` | What the loader says, on the screen and into its log; the caches. |
-| `src/logstore.c` | The log kept across runs: a raw write to a partition (phone only), and the previous run's log read back at start (`fastboot oem lastlog`, `/chosen/lastlog-pa`). |
+| `src/ramlog.h` | Persistent RAM boot/panic log layout and serialization shared with XNU. |
+| `src/logstore.c` | The log kept across runs: persistent RAM ring and `/pram` recovery with `logdump` fallback (`fastboot oem lastlog`, `fastboot oem lastpanic`, `/chosen/lastlog-pa`, `/chosen/lastpanic-pa`). |
 | `src/devicetree.c` | The writer of the Apple-format device tree. |
 | `src/platform.h` | `struct platform`: what the loader needs to know of a machine; includes the generated `platforms.h`. |
 | `src/return.c` | The reset, the way back from the kernel, the jump into it. |

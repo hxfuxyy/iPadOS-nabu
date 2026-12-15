@@ -24,6 +24,7 @@
 #include <arm64/psci_smp.h>
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
 #include <vm/vm_compressor_xnu.h>
@@ -85,6 +86,71 @@ static char     loader_log_scratch[LOADER_LOG_RING];
  * inside this very function) goes ahead without it.
  */
 static uint32_t loader_log_lock;
+
+#define HK_RAMLOG_MAGIC         0x474f4c524b48414bULL
+#define HK_RAMLOG_MAGIC_END     0x444e454c4b48414bULL
+#define HK_RAMLOG_VERSION       1u
+#define HK_RAMLOG_SIZE          0x200000u
+#define HK_RAMLOG_HEADER_SIZE   0x1000u
+#define HK_RAMLOG_HEAD_SIZE     (256u * 1024u)
+#define HK_RAMLOG_PANIC_SIZE    (64u * 1024u)
+#define HK_RAMLOG_RING_SIZE     (HK_RAMLOG_SIZE - HK_RAMLOG_HEADER_SIZE - HK_RAMLOG_HEAD_SIZE - HK_RAMLOG_PANIC_SIZE)
+
+#define HK_RAMLOG_FLAG_WRAPPED  (1u << 0)
+#define HK_RAMLOG_FLAG_PANIC    (1u << 1)
+#define HK_RAMLOG_FLAG_CLEAN    (1u << 2)
+#define HK_RAMLOG_FLAG_ACTIVE   (1u << 3)
+
+struct hakios_ramlog_header {
+	uint64_t magic;
+	uint32_t version;
+	uint32_t flags;
+	uint32_t boot_seq;
+	uint32_t head_len;
+	uint32_t ring_pos;
+	uint32_t ring_len;
+	uint32_t panic_len;
+	uint32_t header_crc;
+	uint64_t boot_epoch;
+	uint64_t magic_end;
+};
+
+static volatile uint8_t *hk_ramlog_va;
+static volatile struct hakios_ramlog_header *hk_ramlog_hdr;
+
+static void
+hk_ramlog_put_locked(char c)
+{
+	volatile struct hakios_ramlog_header *h = hk_ramlog_hdr;
+	volatile uint8_t *base = hk_ramlog_va;
+
+	if (h == NULL || base == NULL || c == '\r') {
+		return;
+	}
+	uint32_t head_len = h->head_len;
+	if (head_len < HK_RAMLOG_HEAD_SIZE) {
+		base[HK_RAMLOG_HEADER_SIZE + head_len] = (uint8_t)c;
+		h->head_len = head_len + 1;
+	} else {
+		uint32_t pos = h->ring_pos;
+		if (pos >= HK_RAMLOG_RING_SIZE) {
+			pos = 0;
+		}
+		base[HK_RAMLOG_HEADER_SIZE + HK_RAMLOG_HEAD_SIZE + pos] = (uint8_t)c;
+		pos++;
+		if (pos >= HK_RAMLOG_RING_SIZE) {
+			pos = 0;
+			h->flags = h->flags | HK_RAMLOG_FLAG_WRAPPED;
+		}
+		h->ring_pos = pos;
+		h->ring_len = (h->flags & HK_RAMLOG_FLAG_WRAPPED) ? HK_RAMLOG_RING_SIZE : pos;
+	}
+	if (c == '\n') {
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+}
+
+void hakios_ramlog_record_panic(void);
 
 static void loader_log_put_locked(char c);
 
@@ -281,6 +347,7 @@ loader_log_line(const char *line)
 static void
 loader_log_put_locked(char c)
 {
+	hk_ramlog_put_locked(c);
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
@@ -572,6 +639,9 @@ hakios_end_run(const char *reason)
 void
 loader_return(void)
 {
+	if (!loader_return_entered && debug_buf_base != NULL && debug_buf_ptr > debug_buf_base) {
+		hakios_ramlog_record_panic();
+	}
 	if (loader_end_kind != 0 && loader_in_thread()) {
 		loader_stop_dsps_once();
 	}
@@ -605,10 +675,14 @@ loader_return(void)
 	}
 	if (!loader_return_entered && debug_buf_base != NULL && debug_buf_ptr > debug_buf_base &&
 	    (size_t)(debug_buf_ptr - debug_buf_base) < 256 * 1024) {
+		hakios_ramlog_record_panic();
 		loader_log_puts("\n--- panic buffer ---\n");
 		for (const char *c = debug_buf_base; c < debug_buf_ptr; c++) {
 			loader_log_putc(*c);
 		}
+	}
+	if (hk_ramlog_hdr != NULL) {
+		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	loader_jump(0, loader_end_kind);
 #if defined(GENERIC_PSCI_SMP)
@@ -619,8 +693,104 @@ loader_return(void)
 }
 
 void
+hakios_ramlog_record_panic(void)
+{
+	volatile struct hakios_ramlog_header *h = hk_ramlog_hdr;
+	volatile uint8_t *base = hk_ramlog_va;
+
+	if (h == NULL || base == NULL || debug_buf_base == NULL || debug_buf_ptr <= debug_buf_base) {
+		return;
+	}
+	size_t len = (size_t)(debug_buf_ptr - debug_buf_base);
+	if (len > HK_RAMLOG_PANIC_SIZE) {
+		len = HK_RAMLOG_PANIC_SIZE;
+	}
+	volatile uint8_t *dst = base + HK_RAMLOG_HEADER_SIZE + HK_RAMLOG_HEAD_SIZE + HK_RAMLOG_RING_SIZE;
+	for (size_t i = 0; i < len; i++) {
+		dst[i] = (uint8_t)debug_buf_base[i];
+	}
+	h->panic_len = (uint32_t)len;
+	h->flags = h->flags | HK_RAMLOG_FLAG_PANIC;
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+__startup_func
+static void
+hakios_ramlog_init(void)
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int prop_size;
+	uint64_t pa = 0, size = 0;
+
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "ramlog-pa", &value, &prop_size) != kSuccess || prop_size != sizeof(pa)) {
+		return;
+	}
+	__builtin_memcpy(&pa, value, sizeof(pa));
+	if (SecureDTGetProperty(chosen, "ramlog-size", &value, &prop_size) != kSuccess || prop_size != sizeof(size)) {
+		return;
+	}
+	__builtin_memcpy(&size, value, sizeof(size));
+	if (pa == 0 || (pa % PAGE_SIZE) != 0 || size != HK_RAMLOG_SIZE) {
+		return;
+	}
+	vm_offset_t va = ml_io_map_wcomb((vm_offset_t)pa, (vm_size_t)size);
+	if (va == 0) {
+		return;
+	}
+	volatile struct hakios_ramlog_header *h = (volatile struct hakios_ramlog_header *)va;
+	if (h->magic != HK_RAMLOG_MAGIC || h->magic_end != HK_RAMLOG_MAGIC_END || h->version != HK_RAMLOG_VERSION ||
+	    h->head_len > HK_RAMLOG_HEAD_SIZE || h->ring_pos >= HK_RAMLOG_RING_SIZE || h->ring_len > HK_RAMLOG_RING_SIZE) {
+		return;
+	}
+	uint64_t daif = __builtin_arm_rsr64("DAIF");
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	bool locked = false;
+	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
+		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
+	}
+	hk_ramlog_va = (volatile uint8_t *)va;
+	hk_ramlog_hdr = h;
+	static const char sep[] = "\n== KERNEL LOG ==\n";
+	for (size_t i = 0; i < sizeof(sep) - 1; i++) {
+		hk_ramlog_put_locked(sep[i]);
+	}
+	if (loader_log_linear || !loader_log_wrapped || loader_log_ring_at >= LOADER_LOG_RING) {
+		uint32_t n = loader_log_len < LOADER_LOG_SIZE ? loader_log_len : LOADER_LOG_SIZE;
+		for (uint32_t i = 0; i < n; i++) {
+			hk_ramlog_put_locked(loader_log[i]);
+		}
+	} else {
+		for (uint32_t i = 0; i < LOADER_LOG_HEAD; i++) {
+			hk_ramlog_put_locked(loader_log[i]);
+		}
+		for (uint32_t i = loader_log_ring_at; i < LOADER_LOG_RING; i++) {
+			hk_ramlog_put_locked(loader_log[LOADER_LOG_HEAD + i]);
+		}
+		for (uint32_t i = 0; i < loader_log_ring_at; i++) {
+			hk_ramlog_put_locked(loader_log[LOADER_LOG_HEAD + i]);
+		}
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	if (locked) {
+		os_atomic_store(&loader_log_lock, 0, release);
+	}
+	__builtin_arm_wsr64("DAIF", daif);
+	char line[96];
+	snprintf(line, sizeof(line), "hakios: ramlog active at 0x%llx (%u KB, seq=%u)\n",
+	    (unsigned long long)pa, (unsigned)(size >> 10), (unsigned)h->boot_seq);
+	loader_log_line(line);
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hakios_ramlog_init);
+
+void
 loader_sync_for_halt(boolean_t reboot)
 {
+	if (hk_ramlog_hdr != NULL) {
+		hk_ramlog_hdr->flags = hk_ramlog_hdr->flags | HK_RAMLOG_FLAG_CLEAN;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
 	loader_log_line(reboot ? "\n--- Darwin restart: back to the loader ---\n" :
 	    "\n--- Darwin shutdown: back to the loader ---\n");
 	loader_end_kind = reboot ? LOADER_END_RESTART : LOADER_END_SHUTDOWN;

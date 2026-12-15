@@ -30,6 +30,12 @@ fb_command(char *cmd)
 				fb_reply("OKAY", download_to_ramdisk ? "0xffffffff" : "0x03f00000");
 			} else if (str_eq(var, "result")) {
 				fb_reply("OKAY", last_result);
+			} else if (str_eq(var, "lastlog-size") || str_eq(var, "lastpanic-size")) {
+				char buf[24];
+				uint64_t v = str_eq(var, "lastlog-size") ? lastlog_len : lastpanic_len;
+				uint64_t n = hk_ramlog_put_u64(buf, 0, sizeof(buf), v);
+				buf[n] = 0;
+				fb_reply("OKAY", buf);
 			} else if (str_eq(var, "screen") && SCREEN.base != 0) {
 				char geom[40], *o = geom;
 				uint64_t v[3] = { SCREEN.width, SCREEN.height, SCREEN.stride };
@@ -90,6 +96,14 @@ fb_command(char *cmd)
 		} else if (starts_with(cmd, "oem lastlog")) {
 			staged_data = lastlog_buf;
 			staged_len = lastlog_len;
+			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem lastpanic")) {
+			if (lastpanic_len == 0) {
+				fb_reply("FAIL", "no previous panic log");
+				return;
+			}
+			staged_data = lastpanic_buf;
+			staged_len = lastpanic_len;
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "oem dsu") && !busy) {
 			dsu_command(cmd);

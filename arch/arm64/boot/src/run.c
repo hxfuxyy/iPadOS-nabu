@@ -274,8 +274,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->version = 2;
 	ba->virtBase = KERNEL_VIRT_BASE;
 	ba->physBase = phys_base;
-	ba->memSize = win_size - PANIC_LOG_RESERVE;
-	ba->memSizeActual = win_size - PANIC_LOG_RESERVE;
+	ba->memSize = win_size - TAIL_RESERVE;
+	ba->memSizeActual = win_size - TAIL_RESERVE;
 	ba->topOfKernelData = top;
 
 	if (SCREEN.base != 0) {
@@ -459,6 +459,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop_u64(&w, "lastlog-pa", (uint64_t)(uintptr_t)lastlog_buf);
 		dt_prop_u64(&w, "lastlog-size", lastlog_len);
 	}
+	if (lastpanic_len != 0) {
+		dt_prop_u64(&w, "lastpanic-pa", (uint64_t)(uintptr_t)lastpanic_buf);
+		dt_prop_u64(&w, "lastpanic-size", lastpanic_len);
+	}
+	dt_prop_u64(&w, "ramlog-pa", RAMLOG_BASE);
+	dt_prop_u64(&w, "ramlog-size", HK_RAMLOG_SIZE);
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
@@ -711,6 +717,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
+	ramlog_prepare_boot(RAMLOG_BASE, epoch);
 
 	wdt_set_ms(60000);
 
@@ -745,6 +752,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 				print("THE KERNEL HUNG on core %x: no sign of life for %d seconds; its log follows\n", kernel_mpidr,
 				    (uint64_t)SILENCE_SECONDS);
 				set_result("hung", loader_ctx[CTX_LOG_LEN], 0);
+				ramlog_finish_from_loader((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN], 1);
 				write_logs((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN]);
 				return 1;
 			} else if (status != 0) {
@@ -832,6 +840,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			set_result("returned", klog_len, 0);
 		}
 	}
+	ramlog_finish_from_loader(klog, klog_len, reason == 1);
 	write_logs(klog, klog_len);
 	if (reason == 0 && (reboot_after_return || loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2)) {
 		uint64_t end = loader_ctx[CTX_ESR];

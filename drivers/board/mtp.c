@@ -188,9 +188,10 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, mtp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_L
 extern size_t hakios_log_copy(char *dst, size_t max);
 
 #define HK_LOG_MAX (2u << 20)
+#define HK_PANIC_MAX (512u << 10)
 
 static int
-lastlog_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+dt_phys_sysctl(struct sysctl_req *req, const char *pa_prop, const char *size_prop, uint64_t max_len)
 {
 	DTEntry chosen;
 	const void *value;
@@ -199,21 +200,22 @@ lastlog_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused i
 
 	if (suser(kauth_cred_get(), NULL)) return EPERM;
 	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
-	    SecureDTGetProperty(chosen, "lastlog-pa", &value, &size) != kSuccess || size != sizeof(pa))
+	    SecureDTGetProperty(chosen, pa_prop, &value, &size) != kSuccess || size != sizeof(pa))
 		return ENOENT;
 	memcpy(&pa, value, sizeof(pa));
-	if (SecureDTGetProperty(chosen, "lastlog-size", &value, &size) != kSuccess || size != sizeof(len))
+	if (SecureDTGetProperty(chosen, size_prop, &value, &size) != kSuccess || size != sizeof(len))
 		return ENOENT;
 	memcpy(&len, value, sizeof(len));
-	if (!pa || !len || len > HK_LOG_MAX || pa % PAGE_SIZE) return ENOENT;
+	if (!pa || !len || len > max_len || (pa & 0xfffu)) return ENOENT;
 	if (!req->oldptr) return SYSCTL_OUT(req, NULL, len);
-	vm_size_t map = round_page(len);
-	const volatile uint8_t *src = (const volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)pa, map, VM_WIMG_WCOMB);
+	uint64_t off = pa & (PAGE_SIZE - 1);
+	vm_size_t map = round_page(off + len);
+	const volatile uint8_t *src = (const volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)(pa - off), map, VM_WIMG_WCOMB);
 	if (!src) return ENOMEM;
 	uint8_t *buffer = kalloc_data(len, Z_WAITOK);
 	int error = ENOMEM;
 	if (buffer) {
-		mtp_copy_out(buffer, src, (uint32_t)len);
+		mtp_copy_out(buffer, src + off, (uint32_t)len);
 		error = SYSCTL_OUT(req, buffer, len);
 		kfree_data(buffer, len);
 	}
@@ -221,8 +223,23 @@ lastlog_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused i
 	return error;
 }
 
+static int
+lastlog_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	return dt_phys_sysctl(req, "lastlog-pa", "lastlog-size", HK_LOG_MAX);
+}
+
 SYSCTL_PROC(_kern_hakios, OID_AUTO, lastlog, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, lastlog_sysctl, "S", "root: the log of the run before this one");
+
+static int
+lastpanic_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	return dt_phys_sysctl(req, "lastpanic-pa", "lastpanic-size", HK_PANIC_MAX);
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, lastpanic, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, lastpanic_sysctl, "S", "root: the panic log of the run before this one");
 
 static int
 log_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)

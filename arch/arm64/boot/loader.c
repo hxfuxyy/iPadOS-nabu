@@ -27,6 +27,7 @@
 #include "src/xnu.h"
 #include "src/base.c"
 #include "src/console.c"
+#include "src/ramlog.h"
 #include "src/logstore.c"
 #include "src/devicetree.c"
 #include "src/platform.h"

@@ -65,7 +65,7 @@ print_memory_map(void)
 static uint64_t low_dma;
 
 static int
-choose_window(const struct payload_info *pi)
+find_window_range(uint64_t *base_out, uint64_t *size_out)
 {
 	static uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
@@ -73,12 +73,9 @@ choose_window(const struct payload_info *pi)
 	uint64_t best_base = 0, best_size = 0;
 	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
 
-	if (win_size != 0) {
-		return 1;
-	}
 	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
 		print("GetMemoryMap failed\n");
-		return 0;
+		return -1;
 	}
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
 		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
@@ -100,6 +97,26 @@ choose_window(const struct payload_info *pi)
 			best_base = lo;
 			best_size = hi - lo;
 		}
+	}
+	if (best_size > MAX_MEM_SIZE) {
+		best_size = MAX_MEM_SIZE;
+	}
+	*base_out = best_base;
+	*size_out = best_size;
+	return best_size != 0 ? 1 : 0;
+}
+
+static int
+choose_window(const struct payload_info *pi)
+{
+	uint64_t best_base = 0, best_size = 0;
+
+	if (win_size != 0) {
+		return 1;
+	}
+	int found = find_window_range(&best_base, &best_size);
+	if (found < 0) {
+		return 0;
 	}
 	print("largest free block %x size %x\n", best_base, best_size);
 	if (pi->forced_base != 0) {

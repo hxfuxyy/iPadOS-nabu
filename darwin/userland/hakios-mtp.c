@@ -1143,37 +1143,71 @@ reset_session(void)
 	link_lost = 0;
 }
 
+#include "bootlog_persist.h"
+
 #define LOG_DIR MEDIA_ROOT "/HakiOS Logs"
 #define LOG_EVERY_S 60
 
 #ifdef __APPLE__
-static void
-save_sysctl_file(const char *name, const char *file)
+static char *
+read_sysctl_alloc(const char *name, size_t *len_out)
 {
-	char path[256], pending[272];
 	size_t len = 0;
 
-	if (sysctlbyname(name, NULL, &len, NULL, 0) || !len) return;
-	char *buf = malloc(len);
-	if (!buf) return;
-	if (!sysctlbyname(name, buf, &len, NULL, 0) && len) {
-		if (!mkdir(LOG_DIR, 0755)) give_to_mobile(LOG_DIR);
-		snprintf(path, sizeof(path), LOG_DIR "/%s", file);
-		snprintf(pending, sizeof(pending), "%s.pending", path);
-		int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (fd >= 0) {
-			size_t done = 0;
-			while (done < len) {
-				ssize_t n = write(fd, buf + done, len - done);
-				if (n <= 0) break;
-				done += (size_t)n;
-			}
-			close(fd);
-			if (done == len && !rename(pending, path)) give_to_mobile(path);
-			else unlink(pending);
-		}
+	*len_out = 0;
+	if (sysctlbyname(name, NULL, &len, NULL, 0) || !len) {
+		return NULL;
 	}
-	free(buf);
+	char *buf = malloc(len);
+	if (!buf) {
+		return NULL;
+	}
+	if (sysctlbyname(name, buf, &len, NULL, 0) || !len) {
+		free(buf);
+		return NULL;
+	}
+	*len_out = len;
+	return buf;
+}
+
+static void
+save_mtp_log_buf(const char *file, const void *buf, size_t len)
+{
+	char path[256];
+
+	if (!buf || !len) {
+		return;
+	}
+	if (!mkdir(LOG_DIR, 0755)) {
+		give_to_mobile(LOG_DIR);
+	}
+	snprintf(path, sizeof(path), LOG_DIR "/%s", file);
+	if (hk_write_atomic(path, buf, len) == 0) {
+		give_to_mobile(path);
+	}
+}
+
+static void
+persist_previous_logs(void)
+{
+	size_t len = 0;
+	char *buf = read_sysctl_alloc("kern.hakios.lastlog", &len);
+
+	if (buf) {
+		save_mtp_log_buf("previous-boot.log", buf, len);
+		if (hk_rotate_and_save(HK_VAR_LOG_DIR, "boot", ".last-boot-hash", buf, len, HK_LOG_ROTATE_KEEP) > 0) {
+			fprintf(stderr, "hakios-mtp: persisted previous boot log (%zu bytes) to %s/boot-1.log\n", len, HK_VAR_LOG_DIR);
+		}
+		free(buf);
+	}
+	buf = read_sysctl_alloc("kern.hakios.lastpanic", &len);
+	if (buf) {
+		save_mtp_log_buf("previous-panic.log", buf, len);
+		if (hk_rotate_and_save(HK_VAR_LOG_DIR, "panic", ".last-panic-hash", buf, len, HK_LOG_ROTATE_KEEP) > 0) {
+			fprintf(stderr, "hakios-mtp: persisted previous panic log (%zu bytes) to %s/panic-1.log\n", len, HK_VAR_LOG_DIR);
+		}
+		free(buf);
+	}
 }
 #endif
 
@@ -1231,7 +1265,15 @@ save_logs(int force)
 	if (stdio_mode || (!force && now - saved < LOG_EVERY_S)) return;
 	saved = now;
 	sync_metal_args();
-	save_sysctl_file("kern.hakios.log", "current-boot.log");
+	{
+		size_t len = 0;
+		char *buf = read_sysctl_alloc("kern.hakios.log", &len);
+		if (buf) {
+			save_mtp_log_buf("current-boot.log", buf, len);
+			hk_save_current_log(HK_VAR_LOG_DIR, "current-boot.log", buf, len);
+			free(buf);
+		}
+	}
 #else
 	(void)force;
 #endif
@@ -1250,7 +1292,7 @@ main(int argc, char **argv)
 		return 2;
 	}
 #ifdef __APPLE__
-	save_sysctl_file("kern.hakios.lastlog", "previous-boot.log");
+	persist_previous_logs();
 #endif
 	save_logs(1);
 	for (;;) {
