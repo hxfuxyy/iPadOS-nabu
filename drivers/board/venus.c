@@ -2176,6 +2176,9 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	if (info->flags & VENUS_FLAG_CORRUPT) {
 		req->flags |= VENUS_FRAME_FLAG_CORRUPT;
 	}
+	if (info->flags & VENUS_FLAG_DROP_FRAME) {
+		req->flags |= VENUS_FRAME_FLAG_DROP;
+	}
 
 	uint32_t tag = info->tag;
 	s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
@@ -2290,6 +2293,9 @@ venus_enc_pump(struct venus_enc_session *s)
 		case VENUS_EMPTY_BUFFER_DONE:
 			if (n >= 9) {
 				unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
+				if (inputs > s->plan.count) {
+					inputs = s->plan.count;
+				}
 				if (inputs > VENUS_MAX_DECODE_BUFFERS) {
 					inputs = VENUS_MAX_DECODE_BUFFERS;
 				}
@@ -2328,6 +2334,13 @@ venus_enc_pump(struct venus_enc_session *s)
 				s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
 				s->ready_count++;
 				break;
+			}
+			if (r == 0 && (info.flags & VENUS_FLAG_DROP_FRAME) &&
+			    info.pts != 0 && s->ready_count < VENUS_READY_FRAMES) {
+				info.filled = 0;
+				s->ready[s->ready_tail] = info;
+				s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
+				s->ready_count++;
 			}
 			const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[info.tag], info.tag);
 			if (venus_send(&venus_hw, fill.words)) {
@@ -2472,7 +2485,8 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	    venus_send(&venus_hw, cfg.output_size) && venus_send(&venus_hw, cfg.input_format) &&
 	    venus_send(&venus_hw, cfg.input_planes) && venus_send(&venus_hw, cfg.framerate) &&
 	    venus_send(&venus_hw, cfg.profile_level) && venus_send(&venus_hw, cfg.rate_control) &&
-	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.intra_period) &&
+	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.max_bitrate) &&
+	    venus_send(&venus_hw, cfg.intra_period) &&
 	    venus_send(&venus_hw, cfg.idr_period) && venus_send(&venus_hw, cfg.seq_hdr) &&
 	    venus_send(&venus_hw, cfg.entropy) && venus_send(&venus_hw, requirements);
 	n = ok ? venus_receive(&venus_hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, venus_hw_packet) : -1;
@@ -2615,6 +2629,9 @@ venus_enc_encode(struct venus_enc_session *s, const struct venus_enc_req *req)
 	uint32_t flags = 0;
 	if (req->flags & VENUS_FRAME_FLAG_EOS) {
 		flags |= VENUS_FLAG_EOS;
+		if (!req->input_bytes && !req->pts) {
+			flags |= VENUS_FLAG_TIMESTAMP_INVALID;
+		}
 		s->draining = true;
 	}
 	const struct venus_hfi_enc_etb empty = venus_enc_empty_buffer(s->session_id, b,
@@ -2660,6 +2677,17 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 		return EAGAIN;
 	}
 	const struct venus_enc_frame_info *info = &s->ready[s->ready_head];
+	if (!info->filled && (info->flags & VENUS_FLAG_DROP_FRAME)) {
+		req->output_bytes = 0;
+		req->pts = (int64_t)info->pts;
+		req->flags = VENUS_FRAME_FLAG_DROP;
+		if (info->flags & VENUS_FLAG_EOS) {
+			req->flags |= VENUS_FRAME_FLAG_EOS;
+		}
+		s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
+		s->ready_count--;
+		return 0;
+	}
 	if (info->tag >= s->plan.count) {
 		s->faulted = true;
 		return EIO;
@@ -2703,6 +2731,9 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 	}
 	if (info->flags & VENUS_FLAG_CORRUPT) {
 		req->flags |= VENUS_FRAME_FLAG_CORRUPT;
+	}
+	if (info->flags & VENUS_FLAG_DROP_FRAME) {
+		req->flags |= VENUS_FRAME_FLAG_DROP;
 	}
 
 	uint32_t tag = info->tag;

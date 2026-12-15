@@ -19,6 +19,7 @@ OSStatus HakiosVenusEncoderCreate(uint32_t width, uint32_t height, uint32_t fps,
 OSStatus HakiosVenusEncoderEncodePixelBuffer(struct HakiosVenusEncoder *encoder,
     CVPixelBufferRef pixel_buffer, CMTime pts, CMTime duration, bool force_keyframe,
     CMSampleBufferRef *sample_out);
+OSStatus HakiosVenusEncoderDrain(struct HakiosVenusEncoder *encoder, CMSampleBufferRef *sample_out);
 OSStatus HakiosVenusEncoderFlush(struct HakiosVenusEncoder *encoder);
 void HakiosVenusEncoderDestroy(struct HakiosVenusEncoder *encoder);
 

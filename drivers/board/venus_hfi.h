@@ -87,7 +87,9 @@ enum {
 	VENUS_H264_PROFILE_MAIN = 2,
 	VENUS_H264_PROFILE_HIGH = 4,
 	VENUS_H264_PROFILE_CONSTRAINED_BASE = 0x20,
-	VENUS_H264_LEVEL_31 = 0x100,
+	VENUS_H264_LEVEL_3 = 0x100,
+	VENUS_H264_LEVEL_31 = 0x200,
+	VENUS_H264_LEVEL_32 = 0x400,
 	VENUS_H264_LEVEL_4 = 0x800,
 	VENUS_H264_LEVEL_41 = 0x1000,
 	VENUS_H264_LEVEL_42 = 0x2000,
@@ -147,7 +149,7 @@ struct venus_h264_enc_config {
 	uint32_t input_size[8], output_size[8];
 	uint32_t input_format[7], input_planes[15];
 	uint32_t framerate[7], profile_level[7];
-	uint32_t rate_control[6], bitrate[7];
+	uint32_t rate_control[6], bitrate[7], max_bitrate[7];
 	uint32_t intra_period[7], idr_period[6];
 	uint32_t seq_hdr[6], entropy[7];
 };
@@ -274,6 +276,9 @@ venus_h264_enc_config(uint32_t session, uint32_t width, uint32_t height, uint32_
 	    profile == VENUS_H264_PROFILE_CONSTRAINED_BASE;
 	uint32_t entropy_mode = baseline ? VENUS_H264_ENTROPY_CAVLC : VENUS_H264_ENTROPY_CABAC;
 	uint32_t cabac_model = baseline ? 0u : VENUS_H264_CABAC_MODEL_0;
+	bool cbr = rc_mode == VENUS_RC_CBR_CFR || rc_mode == VENUS_RC_CBR_VFR;
+	uint32_t max_bitrate = cbr ? bitrate :
+	    (bitrate <= 66666666u ? bitrate + bitrate / 2u : 100000000u);
 
 	return (struct venus_h264_enc_config) {
 		.input_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
@@ -294,6 +299,8 @@ venus_h264_enc_config(uint32_t session, uint32_t width, uint32_t height, uint32_
 		    VENUS_VENC_RATE_CONTROL, rc_mode },
 		.bitrate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_VENC_TARGET_BITRATE, bitrate, 0 },
+		.max_bitrate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
+		    VENUS_VENC_MAX_BITRATE, max_bitrate, 0 },
 		.intra_period = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_VENC_INTRA_PERIOD, pframes, 0 },
 		.idr_period = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
