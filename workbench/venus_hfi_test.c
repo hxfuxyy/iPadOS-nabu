@@ -638,6 +638,16 @@ test_encode_annexb_and_nv12_pack(void)
 	assert(!venus_pack_nv12(src_y, 24, src_uv, 24, w, h, 0, scanlines, dst, frame_bytes));
 	assert(!venus_pack_nv12(src_y, 16, src_uv, 24, w, h, stride, scanlines, dst, frame_bytes));
 	free(dst);
+
+	assert(venus_h264_profile_from_level_name("H264_Baseline_AutoLevel") == 1);
+	assert(venus_h264_profile_from_level_name("H264_ConstrainedBaseline_AutoLevel") == 1);
+	assert(venus_h264_profile_from_level_name("H264_Main_4_1") == 2);
+	assert(venus_h264_profile_from_level_name("H264_Extended_5_0") == 2);
+	assert(venus_h264_profile_from_level_name("H264_High_AutoLevel") == 3);
+	assert(venus_h264_profile_from_level_name("H264_ConstrainedHigh_AutoLevel") == 3);
+	assert(venus_h264_profile_from_level_name("HEVC_Main_AutoLevel") == 0);
+	assert(venus_h264_profile_from_level_name("") == 0);
+	assert(venus_h264_profile_from_level_name(NULL) == 0);
 }
 
 int

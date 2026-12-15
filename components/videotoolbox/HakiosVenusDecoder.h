@@ -10,6 +10,7 @@ OSStatus HakiosVTCopyHEVCAnnexB(CMSampleBufferRef sample, bool include_parameter
     uint8_t *destination, size_t capacity, size_t *written);
 OSStatus HakiosVTCopyProbeFrame(CVPixelBufferRef *pixel_buffer);
 void HakiosVTRegisterVenusDecoder(void);
+void HakiosVTRegisterVenusEncoder(void);
 
 struct HakiosVenusEncoder;
 

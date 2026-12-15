@@ -157,4 +157,23 @@ venus_pack_nv12(const uint8_t *src_y, size_t src_y_stride, const uint8_t *src_uv
 	return true;
 }
 
+static inline uint32_t
+venus_h264_profile_from_level_name(const char *name)
+{
+	if (!name || strncmp(name, "H264_", 5) != 0) {
+		return 0;
+	}
+	const char *p = name + 5;
+	if (strncmp(p, "Baseline_", 9) == 0 || strncmp(p, "ConstrainedBaseline_", 20) == 0) {
+		return 1;
+	}
+	if (strncmp(p, "Main_", 5) == 0 || strncmp(p, "Extended_", 9) == 0) {
+		return 2;
+	}
+	if (strncmp(p, "High_", 5) == 0 || strncmp(p, "ConstrainedHigh_", 16) == 0) {
+		return 3;
+	}
+	return 0;
+}
+
 #endif
