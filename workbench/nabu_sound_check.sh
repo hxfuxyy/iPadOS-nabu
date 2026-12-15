@@ -9,7 +9,7 @@ export ASAN_OPTIONS=detect_leaks=0
 python3 tools/boards.py check
 tools/kernel-view.sh "$W/view"
 tools/boards.py --devices workbench/devices gen --out "$W/boards"
-for name in sound_driver_test audio_device_test; do
+for name in sound_driver_test audio_device_test mic_driver_test; do
  "${CC:-clang}" -std=gnu11 -Wall -Wextra -Wno-unknown-pragmas -Wno-unused-parameter -O1 -pthread \
   -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined \
   -Iworkbench -Iworkbench/fakekernel -I"$W/view/bsd/dev" -I"$W/view/bsd" -I"$W/boards" \
@@ -26,7 +26,7 @@ for header in debug.h mach_assert.h mach_ldebug.h mach/clock.h mach/clock_priv.h
 done
 ln -s "$DRIVERKIT" "$W/gen/DriverKit"
 flags=(--target=arm64-apple-darwin -fsyntax-only -ferror-limit=5 -nostdinc -isystem "$(clang -print-resource-dir)/include" -include "$PWD/kernel/deps/hostinc/xnu_clang_compat.h" -mkernel -DKERNEL -DKERNEL_PRIVATE -DXNU_KERNEL_PRIVATE -DBSD_KERNEL_PRIVATE -DPRIVATE -D__arm64__ -DARM64_BOARD_CONFIG_BCM2837 -DAPPLE -DNeXT -DCONFIG_DTRACE=0 -I"$W/gen" -I"$W/boards" -I"$W/view/bsd" -I"$X/bsd" -I"$X/osfmk" -I"$X/osfmk/libsa" -I"$X/libkern" -I"$X/iokit" -I"$X/pexpert" -I"$X/EXTERNAL_HEADERS" -I"$X/security" -I"$X/san/memory")
-for file in bsd/dev/board/adsp.c bsd/dev/board/sound.c bsd/dev/board/board.c; do
+for file in bsd/dev/board/adsp.c bsd/dev/board/sound.c bsd/dev/board/mic.c bsd/dev/board/board.c; do
  echo "Checking $file"
  clang "${flags[@]}" -Wno-everything -Wformat -Werror=format -std=gnu11 "$W/view/$file"
 done

@@ -9,6 +9,7 @@
 #include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <sys/conf.h>
+#include <sys/errno.h>
 #include <sys/board/audio.h>
 #include <sys/board/input.h>
 #include <sys/board/qmi.h>
@@ -194,6 +195,7 @@ static bool memory_taken, mic_mapped, mic_copp_open, mic_stream_open, mic_port_o
 static uint32_t mic_map_handle, mic_copp;
 static volatile uint32_t read_ready, read_errors, reads_done;
 static volatile uint32_t read_sizes[MIC_PERIODS];
+static volatile uint64_t read_times[MIC_PERIODS];
 
 static bool
 mic_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t token, const uint32_t *payload, uint32_t length)
@@ -206,6 +208,7 @@ mic_events(uint8_t service, __unused uint16_t port, uint32_t opcode, uint32_t to
 			OSIncrementAtomic((volatile SInt32 *)&read_errors);
 		}
 		read_sizes[token & 0x3fffffff] = length >= 24 ? payload[4] : 0;
+		read_times[token & 0x3fffffff] = mach_absolute_time();
 		OSIncrementAtomic((volatile SInt32 *)&reads_done);
 		OSBitOrAtomic(1u << (token & 31), &read_ready);
 		return true;
@@ -661,7 +664,7 @@ nabu_tavil_adc(vm_offset_t ngd, uint8_t pgd)
 		{ r->dec_cfg0, 0x86, 0 },
 		{ r->dec_cfg1, 0x01, 0 },
 		{ r->dec_ctl, 0x3f, 0x34 },
-		{ r->dec_vol, 0xff, 0x12 },
+		{ r->dec_vol, 0xff, 0x00 },
 		{ r->hold_reg, 0x40, 0x40 },
 		{ r->adc_reg, 0x9f, 0x88 },
 		{ r->dec_cfg0, 0x60, 0x40 },
@@ -1015,15 +1018,17 @@ dsp_off(uint16_t port)
  * reader about 40 ms behind the DSP (it comes in 20 ms periods), and nothing until that much is
  * there; the audio server makes up the rest with silence.
  */
-#define RING_FRAMES             32768
+#define RING_FRAMES             65536
 #define RING_KEEP               2880
-#define RING_MOST               14400
+#define RING_MOST               48000
 
 static LCK_MTX_DECLARE(ring_lock, &mic_lock_group);
 static int16_t *ring;
 static uint64_t ring_written, ring_read;
 static bool ring_primed;
 static uint64_t ring_skipped, ring_dry;
+static struct hakios_audio_clock mic_clock;
+static uint32_t mic_clock_pending;
 /* Odd while the device is open. Every close/reopen invalidates the previous capture. */
 static uint32_t mic_session;
 static uint32_t capture_session;
@@ -1041,7 +1046,17 @@ mic_capture_requested(void)
 }
 
 static void
-ring_put(const int16_t *samples, uint32_t count)
+mic_clock_detach_locked(void)
+{
+	mic_clock.frames = 0;
+	mic_clock.host_time = 0;
+	mic_clock.attached = 0;
+	mic_clock.generation++;
+	mic_clock_pending = 0;
+}
+
+static void
+ring_put(const int16_t *samples, uint32_t count, uint64_t host_time)
 {
 	lck_mtx_lock(&ring_lock);
 	if (mic_capture_requested()) {
@@ -1049,6 +1064,17 @@ ring_put(const int16_t *samples, uint32_t count)
 			ring[(ring_written + i) % RING_FRAMES] = samples[i];
 		}
 		ring_written += count;
+		if (count > 0) {
+			mic_clock.attached = 1;
+			mic_clock_pending += count;
+			if (mic_clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
+				uint32_t complete = mic_clock_pending - mic_clock_pending % HAKIOS_AUDIO_CLOCK_FRAMES;
+
+				mic_clock.frames += complete;
+				mic_clock.host_time = host_time != 0 ? host_time : mach_absolute_time();
+				mic_clock_pending -= complete;
+			}
+		}
 	}
 	lck_mtx_unlock(&ring_lock);
 }
@@ -1106,6 +1132,18 @@ mic_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 }
 
 static int
+mic_dev_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int fflag, __unused struct proc *p)
+{
+	if (cmd == HAKIOS_AUDIO_GET_CLOCK) {
+		lck_mtx_lock(&ring_lock);
+		*(struct hakios_audio_clock *)data = mic_clock;
+		lck_mtx_unlock(&ring_lock);
+		return 0;
+	}
+	return ENOTTY;
+}
+
+static int
 mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
 {
 	lck_mtx_lock(&ring_lock);
@@ -1115,6 +1153,7 @@ mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused
 		ring_read = ring_written;
 		ring_primed = false;
 		ring_skipped = ring_dry = 0;
+		mic_clock_detach_locked();
 		__atomic_store_n(&mic_session, session + 1, __ATOMIC_RELEASE);
 		thread_wakeup(&mic_session);
 	}
@@ -1130,6 +1169,7 @@ mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unuse
 	uint32_t session = mic_current_session();
 
 	if (session & 1) {
+		mic_clock_detach_locked();
 		__atomic_store_n(&mic_session, session + 1, __ATOMIC_RELEASE);
 	}
 	lck_mtx_unlock(&ring_lock);
@@ -1138,7 +1178,7 @@ mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unuse
 
 static const struct cdevsw mic_cdevsw = {
 	.d_open = mic_dev_open, .d_close = mic_dev_close, .d_read = mic_dev_read, .d_write = eno_rdwrt,
-	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_ioctl = mic_dev_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
 
@@ -1163,6 +1203,8 @@ listen(bool for_darwin)
 
 	struct hakios_apr_answer answer = { 0 };
 
+	uint32_t queued = 0;
+
 	read_ready = 0;
 	reads_done = read_errors = 0;
 	if (!hakios_adsp_apr(APR_SVC_ASM, MIC_STREAM_PORT, 0, ASM_SESSION_CMD_RUN_V2, run, sizeof(run), APR_WAIT_MS, &answer) ||
@@ -1176,6 +1218,7 @@ listen(bool for_darwin)
 			say("mic: a read could not be sent\n");
 			return;
 		}
+		queued |= 1u << p;
 	}
 	if (for_darwin) {
 		say("mic: LISTENING for Darwin: %u reads of 20 ms given to the DSP\n", MIC_PERIODS);
@@ -1188,6 +1231,13 @@ listen(bool for_darwin)
 		if (stopping || (for_darwin ? !mic_capture_requested() : elapsed_ms >= mic_secs * 1000ull) || broken) {
 			break;
 		}
+		if (queued != (1u << MIC_PERIODS) - 1) {
+			for (unsigned p = 0; p < MIC_PERIODS; p++) {
+				if (!(queued & (1u << p)) && mic_read(p)) {
+					queued |= 1u << p;
+				}
+			}
+		}
 		if (!(read_ready & (1u << next))) {
 			if (elapsed_ms > 1500 && reads_done == 0) {
 				say("mic: NO READ HAS COME BACK in 1.5 s\n");
@@ -1197,9 +1247,11 @@ listen(bool for_darwin)
 			continue;
 		}
 		OSBitAndAtomic(~(1u << next), &read_ready);
+		queued &= ~(1u << next);
 		{
 			int16_t *samples = (int16_t *)(mic_memory + 4096 * next);
 			uint32_t got = read_sizes[next] / 2;
+			uint64_t done_time = read_times[next];
 
 			hakios_cache_invalidate((uintptr_t)samples, (uintptr_t)samples + MIC_PERIOD_BYTES);
 			got = got > MIC_PERIOD_FRAMES ? MIC_PERIOD_FRAMES : got;
@@ -1216,11 +1268,13 @@ listen(bool for_darwin)
 			}
 			frames += got;
 			if (for_darwin) {
-				ring_put(samples, got);
+				ring_put(samples, got, done_time);
 			}
 		}
 		periods++;
-		(void)mic_read(next);
+		if (mic_read(next)) {
+			queued |= 1u << next;
+		}
 		next = (next + 1) % MIC_PERIODS;
 		if (frames >= MIC_RATE) {
 			uint64_t mean_square = squares / frames;
@@ -1241,7 +1295,7 @@ listen(bool for_darwin)
 				db10 = tenths - (int)((32768 - r) * 60 / 16384);
 			}
 			seconds++;
-			if (!for_darwin || seconds <= 3 || seconds % 30 == 0) {
+			if (!for_darwin || seconds <= 3 || seconds % 10 == 0) {
 				uint64_t sum_magnitude = sum < 0 ? (uint64_t)-sum : (uint64_t)sum;
 				uint64_t variance = (squares * frames - sum_magnitude * sum_magnitude) / ((uint64_t)frames * frames);
 				uint32_t ac_rms = 0;
@@ -1258,6 +1312,11 @@ listen(bool for_darwin)
 			highest = -32768;
 			squares = 0;
 		}
+	}
+	if (for_darwin) {
+		lck_mtx_lock(&ring_lock);
+		mic_clock_detach_locked();
+		lck_mtx_unlock(&ring_lock);
 	}
 }
 

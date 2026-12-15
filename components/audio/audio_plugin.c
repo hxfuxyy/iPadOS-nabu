@@ -1081,7 +1081,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			break;
 		case kAudioDevicePropertyZeroTimeStampPeriod:
-			WORD(object == OBJECT_SPEAKER ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD);
+			WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD);
 			break;
 		case kAudioDevicePropertyClockAlgorithm:
 			WORD(kAudioDeviceClockAlgorithmSimpleIIR);
@@ -1540,10 +1540,10 @@ static void
 codec_read(int16_t *samples, UInt32 frames)
 {
 #if CODEC_CHANNELS > 1
-	static int16_t mono[4096];
+	int16_t mono[1024];
 
 	for (UInt32 done = 0; done < frames;) {
-		UInt32 n = frames - done < 4096 ? frames - done : 4096;
+		UInt32 n = frames - done < 1024 ? frames - done : 1024;
 
 		codec_read_mono(mono, n);
 		for (UInt32 i = 0; i < n; i++) {
@@ -1662,11 +1662,11 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32
 
 /* With lock held. A stale DMA snapshot freezes the clock until completions resume. */
 static bool
-speaker_dma_time(struct device *d)
+device_dma_time(struct device *d, int fd, const char *name, uint64_t *last_dma)
 {
 	struct hakios_audio_clock clock;
 
-	if (sink < 0 || ioctl(sink, HAKIOS_AUDIO_GET_CLOCK, &clock) != 0) {
+	if (fd < 0 || ioctl(fd, HAKIOS_AUDIO_GET_CLOCK, &clock) != 0) {
 		return d->dma_active;
 	}
 	if (clock.attached) {
@@ -1678,27 +1678,29 @@ speaker_dma_time(struct device *d)
 			d->dma_generation = clock.generation;
 			d->periods++;
 			d->seed++;
-			say("hakios: audio: Speaker clock tracking ADSP DMA (generation %u, %llu completed frames, host %llu)\n",
-			    (unsigned)clock.generation, (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
-		} else {
+			say("hakios: audio: %s clock tracking ADSP DMA (generation %u, %llu completed frames, host %llu)\n",
+			    name, (unsigned)clock.generation, (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
+		} else if (clock.frames > d->dma_frames) {
 			d->periods += (clock.frames - d->dma_frames) / HAKIOS_AUDIO_CLOCK_FRAMES;
 			if (!d->dma_progress_logged && d->periods >= HAKIOS_AUDIO_RATE / HAKIOS_AUDIO_CLOCK_FRAMES) {
 				d->dma_progress_logged = true;
-				say("hakios: audio: Speaker DMA clock advanced (sample %.0f, %llu completed frames, host %llu)\n",
-				    (Float64)d->periods * HAKIOS_AUDIO_CLOCK_FRAMES,
+				say("hakios: audio: %s DMA clock advanced (sample %.0f, %llu completed frames, host %llu)\n",
+				    name, (Float64)d->periods * HAKIOS_AUDIO_CLOCK_FRAMES,
 				    (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
 			}
 		}
 		d->dma_frames = clock.frames;
 		d->timestamp = clock.host_time;
-		__atomic_store_n(&speaker_last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
+		if (last_dma != NULL) {
+			__atomic_store_n(last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
+		}
 		return true;
 	}
 	if (d->dma_active) {
 		d->dma_active = false;
 		d->seed++;
 		d->anchor = d->timestamp - (UInt64)(d->periods * ticks_per_frame * HAKIOS_AUDIO_CLOCK_FRAMES);
-		say("hakios: audio: Speaker DMA clock detached, using host clock\n");
+		say("hakios: audio: %s DMA clock detached, using host clock\n", name);
 	}
 	return false;
 }
@@ -1709,7 +1711,8 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 {
 	WATCH("GetZeroTimeStamp", object, 0);
 	struct device *d = device_of(object);
-	UInt32 period = object == OBJECT_SPEAKER ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD;
+	bool clocked = object == OBJECT_SPEAKER || object == OBJECT_CODEC;
+	UInt32 period = clocked ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD;
 	Float64 period_ticks = ticks_per_frame * period;
 
 	if (d == NULL || object != d->object) {
@@ -1720,13 +1723,22 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 		d->timestamp = d->anchor = mach_absolute_time();
 		d->seed = 1;
 	}
-	if (d->running != 0 && (object != OBJECT_SPEAKER || !speaker_dma_time(d))) {
-		UInt64 now = mach_absolute_time();
-		UInt64 elapsed = now >= d->anchor ? (UInt64)((now - d->anchor) / period_ticks) : 0;
+	if (d->running != 0) {
+		bool tracked = false;
 
-		if (elapsed > d->periods) {
-			d->periods = elapsed;
-			d->timestamp = d->anchor + (UInt64)(elapsed * period_ticks);
+		if (object == OBJECT_SPEAKER) {
+			tracked = device_dma_time(d, sink, "Speaker", &speaker_last_dma);
+		} else if (object == OBJECT_CODEC) {
+			tracked = device_dma_time(d, mic, "Mic", NULL);
+		}
+		if (!tracked) {
+			UInt64 now = mach_absolute_time();
+			UInt64 elapsed = now >= d->anchor ? (UInt64)((now - d->anchor) / period_ticks) : 0;
+
+			if (elapsed > d->periods) {
+				d->periods = elapsed;
+				d->timestamp = d->anchor + (UInt64)(elapsed * period_ticks);
+			}
 		}
 	}
 	if (object == OBJECT_SPEAKER && d->running != 0) {
