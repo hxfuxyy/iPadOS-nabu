@@ -40,7 +40,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ## 📋 Feature Matrix
 
-**76 features: 55 ✅ works · 8 ⚠️ partial · 13 ❌ not working**
+**77 features: 55 ✅ works · 11 ⚠️ partial · 11 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
@@ -48,9 +48,9 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
 | [Touch & Controls](#-touch--controls) | 5 | 1 | 1 |
-| [Audio & Video](#-audio--video) | 5 | 1 | 2 |
+| [Audio & Video](#-audio--video) | 5 | 2 | 1 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
-| [Networking](#-networking) | 6 | 1 | 3 |
+| [Networking](#-networking) | 6 | 3 | 2 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
 | [System & Apps](#-system--apps) | 9 | 1 | 3 |
 
@@ -89,7 +89,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | Heavy frames miss 120 Hz; the first opening of a screen stutters |
+| Smooth Liquid Glass | ⚠️ | Heavy frames miss 120 Hz; GMEM full-screen passes, UBWC intermediates (awaiting live test) |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -103,7 +103,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Smart Cover (Hall sensor) | ✅ | |
 | On-screen keyboard | ✅ | |
 | Pogo-pin keyboard cover | ✅ | `xiaomi_kb`; Caps Lock LED awaiting verification |
-| External BT / USB keyboards & mice | ⚠️ | Implemented, not live-verified |
+| External BT / USB keyboards & mice | ⚠️ | HID report parsing, consumer keys, re-plug recovery; awaiting live test |
 | Smart Pen / Apple Pencil | ❌ | |
 
 ### 🔊 Audio & Video
@@ -114,8 +114,8 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Media playback & volume | ✅ | |
 | Venus HW decode (H.264 / HEVC) | ✅ | |
 | Bluetooth A2DP | ✅ | |
-| Venus HW encode | ⚠️ | In progress |
-| USB-C audio | ❌ | Needs the USB host stack |
+| Venus HW encode | ⚠️ | H.264 encoder registered with VideoToolbox, awaiting live test |
+| USB-C audio (UAC1/UAC2) | ⚠️ | Isochronous OUT over xHCI, hot-swap; awaiting live test |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -132,12 +132,13 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ❌ | Known networks have to be picked in Settings |
+| Wi-Fi auto-join | ⚠️ | `wifid` PMKSA keys accepted, last join kept and rejoined; awaiting live test |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | Drives, hubs, HID; in testing |
-| WPA3 / 802.1X Enterprise | ❌ | |
+| USB host / OTG | ⚠️ | Drives, mass storage automount in Files, hubs, HID; awaiting live test |
+| WPA3-SAE | ❌ | |
+| WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
 | Hotspot / AirDrop / AWDL | ❌ | |
 
 ### 🧭 Sensors

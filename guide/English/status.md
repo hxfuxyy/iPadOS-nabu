@@ -16,12 +16,12 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (75/68/86°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 1 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; Liquid Glass not yet smooth; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 5 | 1 | 1 | 10-point touch, buttons, Smart Cover, on-screen and pogo-pin keyboards; BT/USB HID wired/WIP; no stylus |
-| [🔊 Audio & Video](#5-audio--video) | 5 | 1 | 2 | Quad rotating stereo speakers, dual mics, Venus HW decode, BT A2DP headphones; Venus HW encode WIP; no USB-C audio |
+| [🔊 Audio & Video](#5-audio--video) | 5 | 2 | 1 | Quad rotating stereo speakers, dual mics, Venus HW decode, BT A2DP headphones; Venus HW encode & USB-C audio awaiting live test; no Dolby Atmos |
 | [📷 Cameras](#6-cameras) | 4 | 0 | 1 | Rear 13 MP & front 8 MP photos + 1080p H.264 video + PM8150L LED flash/torch; no 4K/Slow-Mo/ProRAW |
-| [🌐 Networking & Connectivity](#7-networking--connectivity) | 6 | 1 | 3 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, MTP file transfer, Bluetooth (pairing & A2DP); USB OTG WIP; no Wi-Fi auto-join, WPA3/AirDrop/AWDL |
+| [🌐 Networking & Connectivity](#7-networking--connectivity) | 6 | 3 | 2 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA), USB Ethernet, MTP file transfer, Bluetooth (pairing & A2DP); Wi-Fi auto-join, 802.1X Enterprise & USB OTG awaiting live test; no WPA3-SAE/AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 9 | 1 | 3 | SpringBoard, Multitasking, Safari, Files, Photos, Sileo, TrollStore, 3rd-party `.ipa` apps; full-screen iPhone apps WIP; no Apple ID/iCloud/App Store/APNs |
-| **Total (78 features)** | **56** | **8** | **14** | |
+| **Total (79 features)** | **56** | **11** | **12** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, and USB-C DisplayPort — are omitted.*</sub>
 
@@ -70,7 +70,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Brightness Slider & Smooth Ramp** | ✅ | Manual brightness control in Control Center and Settings with smooth backlight ramping |
 | **Auto-Brightness** | ✅ | SLPI `tcs3701` ALS wired to `hw.backlight.auto` |
 | **Adreno 640 Metal GPU (`HakiosMetal`)** | ✅ | `-O2` Metal driver with RGBA16Float UBWC, 352 MiB buffer pool, and precompiled shader cache |
-| **Smooth Liquid Glass** | ⚠️ | Window server frames with glass take 8–18 ms of GPU time, and 120 Hz needs 8.3 ms; a screen opened for the first time stutters until its shaders are compiled. Layers under an opaque one are no longer drawn (gain not measured yet) |
+| **Smooth Liquid Glass** | ⚠️ | GMEM full-screen passes and UBWC intermediates implemented (awaiting live test). Window server frames with glass previously took 8–18 ms of GPU time vs. 8.3 ms for 120 Hz; a screen opened for the first time stutters until its shaders are compiled |
 | **Native Screenshots (Power + Vol Up)** | ✅ | GPU-synced native screen capture saved directly to Photos |
 | **Auto-Rotation (0° / 90° / 180° / 270°)** | ✅ | Full 4-way orientation switching with hardware-accelerated rotation |
 | **Night Shift (Hardware DPU PCC)** | ✅ | SM8150 DSPP0/DSPP1 PCC v4 hardware color warmth in Control Center & Settings (no True Tone calibration) |
@@ -86,7 +86,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Power & Volume Buttons** | ✅ | Wake/sleep, shutdown, volume up/down, and screenshot chord |
 | **Magnetic Smart Cover (Hall Sensor)** | ✅ | Automatic wake on cover open and sleep on cover close |
 | **On-Screen iPadOS Keyboard** | ✅ | Full portrait and landscape touch keyboard (including floating/split layouts) |
-| **External BT / USB Keyboards & Mice** | ⚠️ | Virtual BT HID bridge wired (pending live verification); USB xHCI HID keyboard/mouse Interrupt IN implemented |
+| **External BT / USB Keyboards & Mice** | ⚠️ | Virtual BT HID bridge and USB xHCI HID implemented with HID report parsing, consumer keys, and re-plug recovery (awaiting live test) |
 | **Xiaomi Smart Pen / Apple Pencil** | ❌ | Unsupported — proprietary stylus protocols are not implemented |
 | **Pogo-Pin Xiaomi Keyboard Cover** | ✅ | `xiaomi_kb` driver on the second USB controller; the keyboard appears when docked. Caps Lock LED and undocking await on-device verification |
 
@@ -100,9 +100,9 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Built-In Top & Main Microphones** | ✅ | Voice recording and system audio input |
 | **Media Playback & Volume Control** | ✅ | System audio, in-app media playback, and hardware/UI volume controls |
 | **Venus 4xx HW Video Decode (H.264 / HEVC)** | ✅ | Wired into VideoToolbox (`venus=2`) with stay-booted PAS, RAM-cached firmware, and 192 MiB 1080p pool; H.264 streaming decode live-verified |
-| **Venus 4xx HW Video Encode** | ⚠️ | Work in progress |
+| **Venus 4xx HW Video Encode** | ⚠️ | H.264 encoder registered with VideoToolbox, awaiting live test |
 | **Bluetooth A2DP Audio** | ✅ | Live-verified Bluetooth headphones audio routing via `BTAudioHALPlugin` (`BTAvrcp` / `BTLEServer`) |
-| **USB-C Audio DAC / Headphones** | ❌ | Not working — requires USB Host / OTG stack |
+| **USB-C Audio (UAC1/UAC2)** | ⚠️ | Isochronous OUT over xHCI with hot-swap implemented, awaiting live test |
 | **Dolby Atmos / Spatial Audio** | ❌ | Unsupported |
 
 ---
@@ -126,12 +126,13 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Wi-Fi 2.4 GHz (`WCN3990`)** | ✅ | HT20 2×2, Open and WPA2 networks |
 | **Wi-Fi 5 GHz (`WCN3990`)** | ✅ | WCN3990 VHT80 2×2 MIMO, 32-slot pipelined TX, ~400 Mbps measured, Open/WPA2 |
 | **Wi-Fi 5 GHz DFS Channels & CSA** | ✅ | DFS channels 52–64 and 100–144 with Channel Switch Announcement (CSA) |
-| **Wi-Fi Auto-Join** | ❌ | The tablet does not join a known network by itself: pick it in Settings. Cause not found yet |
+| **Wi-Fi Auto-Join** | ⚠️ | `wifid` PMKSA keys accepted, last join kept and rejoined; implemented, awaiting live test |
 | **USB Ethernet (`usbnet`)** | ✅ | Share a Linux PC's internet connection over USB via `scripts/usb-internet.sh` |
 | **MTP File Transfer** | ✅ | Internal storage (`/private/var/mobile/Media`) on the PC, on the same USB device as fastboot; the MTP interface appears after the boot sound. ~12 MB/s from the tablet, ~1.8 MB/s to it |
 | **Bluetooth (`WCN3990`, Discovery / Pairing / A2DP)** | ✅ | Discovery, pairing, Qualcomm IBS sleep/wake, 3 Mbps UART, Wi-Fi coexistence, and A2DP audio live-verified; virtual BT HID bridge wired |
-| **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | xHCI enumeration, config parsing & HID keyboard/mouse Interrupt IN implemented |
-| **Wi-Fi WPA3 / 802.1X Enterprise** | ❌ | Unsupported |
+| **USB Host / OTG (Drives, Hubs, Peripherals)** | ⚠️ | xHCI enumeration, config parsing, HID keyboard/mouse Interrupt IN, and mass storage automount in Files implemented, awaiting live test |
+| **Wi-Fi WPA3-SAE** | ❌ | Unsupported |
+| **WPA2/WPA3-Enterprise 802.1X** | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, or 802.11r) |
 | **Personal Hotspot / AirDrop / AWDL** | ❌ | Unsupported — requires Apple AWDL and Continuity stack |
 
 ---
