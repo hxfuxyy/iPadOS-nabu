@@ -190,11 +190,6 @@ _Static_assert(sizeof(struct apple80211_assoc_done) == 0x21c &&
 #define PHY_MODE_SUPPORTED      (PHY_MODE_11A | PHY_MODE_11B | PHY_MODE_11G | PHY_MODE_11N | PHY_MODE_11AC)
 #define DEFAULT_NOISE_DBM       (-95)
 
-struct apple80211_capabilities {
-	uint32_t version;
-	uint8_t bits[19];
-} __attribute__((packed));
-
 struct apple80211_link_changed {
 	uint8_t down, unused_0[3];
 	int32_t rssi;
@@ -206,8 +201,6 @@ struct apple80211_link_changed {
 	uint8_t unused_3[4];
 };
 
-_Static_assert(sizeof(struct apple80211_capabilities) == 23 && offsetof(struct apple80211_capabilities, bits) == 4,
-    "card capabilities layout");
 _Static_assert(sizeof(struct apple80211_assoc) == 592 && offsetof(struct apple80211_assoc, key) == 0x48,
     "the association request as Darwin 16.5 has it");
 _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct apple80211_link_changed, reason) == 0x14,
@@ -454,13 +447,13 @@ get(struct apple80211req *request)
 		return give(request, name, sizeof(name));
 	}
 	case 12: {
-		struct apple80211_capabilities answer = { .version = 1 };
-		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 15, 17, 18, 19 };
+		uint8_t bits[13] = { 0 };
+		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
 
 		for (unsigned i = 0; i < sizeof(has); i++) {
-			answer.bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
+			bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
 		}
-		return give(request, &answer, sizeof(answer));
+		return give(request, bits, sizeof(bits));
 	}
 	case 5:
 	case 6:

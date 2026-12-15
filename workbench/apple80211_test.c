@@ -672,17 +672,15 @@ link_status_and_metrics(void)
 	struct { uint32_t version, index; } mcs;
 	struct { uint32_t version; uint8_t map[16]; } mcs_set;
 	struct { uint32_t version; uint16_t count, unused; struct { uint32_t version, rate, flags; } rates[15]; } rate_set;
-	struct apple80211_capabilities caps;
+	uint8_t caps[13];
 	struct apple80211_scan_result current;
 	struct apple80211_link_changed link;
 	struct apple80211req answered;
 
-	memset(&caps, FILL, sizeof(caps));
-	CHECK(request(false, 12, &caps, sizeof(caps), NULL) == 0 && caps.version == 1 &&
-	    (caps.bits[0] & ((1u << 2) | (1u << 3) | (1u << 6))) == ((1u << 2) | (1u << 3) | (1u << 6)) &&
-	    (caps.bits[1] & ((1u << 6) | (1u << 7))) == ((1u << 6) | (1u << 7)) &&
-	    (caps.bits[2] & ((1u << 1) | (1u << 2) | (1u << 3))) == ((1u << 1) | (1u << 2) | (1u << 3)) &&
-	    caps.bits[18] == 0, "card capabilities");
+	memset(caps, FILL, sizeof(caps));
+	CHECK(request(false, 12, caps, sizeof(caps), NULL) == 0 &&
+	    caps[0] == ((1u << 2) | (1u << 3) | (1u << 6)) && caps[1] == ((1u << 1) | (1u << 2) | (1u << 6)) &&
+	    caps[2] == ((1u << 1) | (1u << 3)) && caps[12] == 0, "card capabilities");
 	CHECK(request(false, 5, NULL, 0, &answered) == 0 && answered.req_val == 0, "powersave");
 	CHECK(request(false, 6, NULL, 0, &answered) == 0 && answered.req_val == 0, "protmode");
 	CHECK(request(false, 7, &txpower, sizeof(txpower), NULL) == 0 &&
