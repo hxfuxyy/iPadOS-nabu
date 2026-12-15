@@ -18,6 +18,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "capture_timing.h"
+
 static int torch = -1;                  /* /dev/hakios-torch */
 static Class device_class, stream_class;
 static Ivar device_ivar, stream_ivar;
@@ -33,7 +35,7 @@ static void preview_path(void);
 static void
 say(const char *format, ...)
 {
-	char line[256];
+	char line[384];
 	va_list ap;
 	int n;
 
@@ -518,6 +520,180 @@ sample_is_sync(CMSampleBufferRef sample)
 	return CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync) != kCFBooleanTrue;
 }
 
+static pthread_mutex_t timing_lock = PTHREAD_MUTEX_INITIALIZER;
+static mach_timebase_info_data_t timing_base;
+static struct hakios_audio_timeline audio_line;
+static struct hakios_video_timeline video_line;
+static enum hakios_pts_domain video_domain = HAKIOS_PTS_HOST;
+static bool video_domain_known;
+static uint64_t video_bumps;
+static Class audio_source_class, video_compressor_class;
+
+static int64_t
+cmtime_ns(CMTime t)
+{
+	return CMTimeConvertScale(t, 1000000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;
+}
+
+static int64_t
+host_clock_ns(void)
+{
+	return cmtime_ns(CMClockGetTime(CMClockGetHostTimeClock()));
+}
+
+static bool
+output_of(id output, Class cls)
+{
+	if (cls == Nil || output == nil) {
+		return false;
+	}
+	id node = ((id (*)(id, SEL))objc_msgSend)(output, sel_registerName("node"));
+
+	return node != nil && ((BOOL (*)(id, SEL, Class))objc_msgSend)(node, sel_registerName("isKindOfClass:"), cls);
+}
+
+static CMSampleBufferRef
+copy_with_timing(CMSampleBufferRef sample, const CMSampleTimingInfo *timing)
+{
+	CMSampleBufferRef out = NULL;
+
+	if (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, sample, 1, timing, &out) != noErr) {
+		return NULL;
+	}
+	return out;
+}
+
+static CMSampleBufferRef
+audio_on_host_clock(CMSampleBufferRef sample, CMFormatDescriptionRef format, CMTime raw, int64_t *placed_ns)
+{
+	const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format);
+	uint32_t rate = asbd != NULL && asbd->mSampleRate > 0 ? (uint32_t)llround(asbd->mSampleRate) : 0;
+	uint32_t frames = (uint32_t)CMSampleBufferGetNumSamples(sample);
+	static bool said;
+	bool moved = false;
+	int64_t now, pts;
+
+	if (rate == 0 || frames == 0 || asbd->mFormatID != kAudioFormatLinearPCM) {
+		return NULL;
+	}
+	now = host_clock_ns();
+	pthread_mutex_lock(&timing_lock);
+	pts = hakios_audio_timeline_place(&audio_line, frames, rate, now, &moved);
+	uint64_t reanchors = audio_line.reanchors;
+	pthread_mutex_unlock(&timing_lock);
+	*placed_ns = pts;
+	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+		say("hakios: cameracaptured: audio on the host clock: %u frames at %u Hz, source pts %.3f s -> %.3f s (host %.3f s, timebase %u/%u = %llu Hz, CoreAudio assumes 24000000 Hz)\n",
+		    frames, rate, CMTimeGetSeconds(raw), (double)pts / 1e9, (double)now / 1e9, timing_base.numer,
+		    timing_base.denom, (unsigned long long)hakios_tick_hz(timing_base.numer, timing_base.denom));
+	} else if (moved && reanchors <= 8) {
+		say("hakios: cameracaptured: audio gap: timeline moved to %.3f s (host %.3f s, source pts %.3f s, %llu moves)\n",
+		    (double)pts / 1e9, (double)now / 1e9, CMTimeGetSeconds(raw), (unsigned long long)reanchors);
+	}
+	CMSampleTimingInfo timing = {
+		.duration = CMTimeMake(1, (int32_t)rate),
+		.presentationTimeStamp = CMTimeMake(pts, 1000000000),
+		.decodeTimeStamp = kCMTimeInvalid,
+	};
+	return copy_with_timing(sample, &timing);
+}
+
+static CMSampleBufferRef
+video_on_host_clock(CMSampleBufferRef sample, CMTime raw, int64_t *placed_ns)
+{
+	CMSampleTimingInfo timing;
+	int64_t now = host_clock_ns(), raw_ns = cmtime_ns(raw), host_ns;
+	enum hakios_pts_domain was, domain;
+	bool bumped = false, changed = false;
+
+	if (CMSampleBufferGetSampleTimingInfo(sample, 0, &timing) != noErr || !CMTIME_IS_NUMERIC(raw)) {
+		*placed_ns = raw_ns;
+		return NULL;
+	}
+	pthread_mutex_lock(&timing_lock);
+	was = video_domain;
+	if (!video_domain_known ||
+	    !hakios_pts_plausible(hakios_pts_to_host_ns(raw_ns, video_domain, timing_base.numer, timing_base.denom), now)) {
+		domain = hakios_pts_domain_of(raw_ns, now, timing_base.numer, timing_base.denom);
+		if (domain != HAKIOS_PTS_UNKNOWN) {
+			changed = !video_domain_known || domain != video_domain;
+			video_domain = domain;
+			video_domain_known = true;
+		}
+	}
+	domain = video_domain;
+	host_ns = hakios_pts_to_host_ns(raw_ns, domain, timing_base.numer, timing_base.denom);
+	host_ns = hakios_video_timeline_place(&video_line, host_ns, &bumped);
+	if (bumped) {
+		video_bumps++;
+	}
+	uint64_t bumps = video_bumps;
+	pthread_mutex_unlock(&timing_lock);
+	*placed_ns = host_ns;
+	if (changed) {
+		say("hakios: cameracaptured: encoded video pts %.3f s are %s (was %s): %.3f s on the host clock (host %.3f s)\n",
+		    (double)raw_ns / 1e9, domain == HAKIOS_PTS_APPLE_BASE ? "24 MHz host seconds" : "host clock seconds",
+		    was == HAKIOS_PTS_APPLE_BASE ? "24 MHz" : "host", (double)host_ns / 1e9, (double)now / 1e9);
+	}
+	if (bumped && bumps <= 8) {
+		say("hakios: cameracaptured: encoded video pts %.3f s not after the last: moved to %.6f s (%llu moved)\n",
+		    (double)raw_ns / 1e9, (double)host_ns / 1e9, (unsigned long long)bumps);
+	}
+	if (host_ns == raw_ns) {
+		return NULL;
+	}
+	if (domain == HAKIOS_PTS_APPLE_BASE && CMTIME_IS_NUMERIC(timing.duration)) {
+		timing.duration = CMTimeMake(hakios_apple_base_to_host_ns(cmtime_ns(timing.duration), timing_base.numer,
+		    timing_base.denom), 1000000000);
+	}
+	if (CMTIME_IS_NUMERIC(timing.decodeTimeStamp)) {
+		int64_t lead = raw_ns - cmtime_ns(timing.decodeTimeStamp);
+
+		if (domain == HAKIOS_PTS_APPLE_BASE) {
+			lead = hakios_apple_base_to_host_ns(lead, timing_base.numer, timing_base.denom);
+		}
+		timing.decodeTimeStamp = CMTimeMake(host_ns - lead, 1000000000);
+	}
+	timing.presentationTimeStamp = CMTimeMake(host_ns, 1000000000);
+	return copy_with_timing(sample, &timing);
+}
+
+typedef void (*set_clock_fn)(id, SEL, CMClockRef);
+static set_clock_fn original_staging_clock, original_orientation_clock, original_synchronizer_clock;
+
+static void
+master_clock_is_host(id self, SEL selector, CMClockRef clock, set_clock_fn original)
+{
+	static unsigned said;
+	CMClockRef host = CMClockGetHostTimeClock();
+
+	if (clock != NULL && clock != host && __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 6) {
+		int64_t theirs = cmtime_ns(CMClockGetTime(clock)), ours = host_clock_ns();
+
+		say("hakios: cameracaptured: %s master clock at %.3f s, host clock at %.3f s (%.4fx): the host clock is used\n",
+		    object_getClassName(self), (double)theirs / 1e9, (double)ours / 1e9, ours != 0 ? (double)theirs / (double)ours : 0.0);
+	}
+	original(self, selector, clock != NULL ? host : NULL);
+}
+
+static void
+staging_master_clock(id self, SEL selector, CMClockRef clock)
+{
+	master_clock_is_host(self, selector, clock, original_staging_clock);
+}
+
+static void
+orientation_master_clock(id self, SEL selector, CMClockRef clock)
+{
+	master_clock_is_host(self, selector, clock, original_orientation_clock);
+}
+
+static void
+synchronizer_master_clock(id self, SEL selector, CMClockRef clock)
+{
+	master_clock_is_host(self, selector, clock, original_synchronizer_clock);
+}
+
 static void
 emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 {
@@ -525,23 +701,28 @@ emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 	static uint64_t audio_samples, video_frames, video_syncs, video_bytes;
 	static uint64_t next_audio_log = 240000;
 	static int audio_win_peak, audio_win_rms;
-	static int64_t last_video_pts_ms;
+	static int64_t last_video_pts_ns, last_video_raw_ns;
 
 	if (sample_buffer != NULL) {
-		CMSampleBufferRef sample = sample_buffer;
+		CMSampleBufferRef sample = sample_buffer, retimed = NULL;
 		CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
 
 		if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
 			FourCharCode media = CMFormatDescriptionGetMediaType(format);
 			FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
-			CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+			CMTime raw = CMSampleBufferGetPresentationTimeStamp(sample);
 
-			if (media == kCMMediaType_Audio) {
+			if (media == kCMMediaType_Audio && output_of(self, audio_source_class)) {
 				long n = (long)CMSampleBufferGetNumSamples(sample);
 				int peak = -1, rms = -1;
 				double rate = 0.0;
 				uint32_t ch = 0;
+				int64_t pts_ns = cmtime_ns(raw);
 
+				retimed = audio_on_host_clock(sample, format, raw, &pts_ns);
+				if (retimed != NULL) {
+					sample = retimed;
+				}
 				sample_audio_level(sample, format, &peak, &rms, &rate, &ch);
 				if (peak >= 0) {
 					int prev = __atomic_load_n(&audio_win_peak, __ATOMIC_RELAXED);
@@ -553,13 +734,10 @@ emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 				}
 				uint64_t total = __atomic_add_fetch(&audio_samples, (uint64_t)n, __ATOMIC_RELAXED);
 				if (!__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
-					mach_timebase_info_data_t tb = { 0, 0 };
-					mach_timebase_info(&tb);
-					double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
-					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s (val=%lld/%d host=%.3f s tb=%u/%u %c%c%c%c %.0fHz %uch peak=%d)\n",
-					    n, CMTimeGetSeconds(pts), (long long)pts.value, (int)pts.timescale, host_s,
-					    tb.numer, tb.denom, (int)((codec >> 24) & 255), (int)((codec >> 16) & 255),
-					    (int)((codec >> 8) & 255), (int)(codec & 255), rate, ch, peak);
+					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s (source %.3f s, host %.3f s, %c%c%c%c %.0f Hz %u ch, peak %d)\n",
+					    n, (double)pts_ns / 1e9, CMTimeGetSeconds(raw), (double)host_clock_ns() / 1e9,
+					    (int)((codec >> 24) & 255), (int)((codec >> 16) & 255), (int)((codec >> 8) & 255),
+					    (int)(codec & 255), rate, ch, peak);
 				} else if (total >= __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED)) {
 					uint64_t expected = __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED);
 					if (total >= expected &&
@@ -570,36 +748,49 @@ emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 						uint64_t vf = __atomic_load_n(&video_frames, __ATOMIC_RELAXED);
 						uint64_t vs = __atomic_load_n(&video_syncs, __ATOMIC_RELAXED);
 						uint64_t vb = __atomic_exchange_n(&video_bytes, 0, __ATOMIC_RELAXED);
-						int64_t vpts_ms = __atomic_load_n(&last_video_pts_ms, __ATOMIC_RELAXED);
-						double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
-						say("hakios: cameracaptured: capture stream progress: %llu audio samples (peak=%d rms=%d pts=%.3f s), %llu video frames (%llu sync, %llu B, vpts=%.3f s, host=%.3f s)\n",
-						    (unsigned long long)total, win_peak, win_rms, CMTimeGetSeconds(pts),
-						    (unsigned long long)vf, (unsigned long long)vs,
-						    (unsigned long long)vb, (double)vpts_ms / 1000.0, host_s);
+						int64_t vpts = __atomic_load_n(&last_video_pts_ns, __ATOMIC_RELAXED);
+						int64_t vraw = __atomic_load_n(&last_video_raw_ns, __ATOMIC_RELAXED);
+						int64_t host = host_clock_ns();
+						int64_t aend = pts_ns + hakios_frames_to_ns((uint64_t)n, (uint32_t)llround(rate));
+
+						say("hakios: cameracaptured: capture stream progress: %llu audio samples (peak %d rms %d, pts %.3f s, source %.3f s), %llu video frames (%llu sync, %llu B, pts %.3f s, source %.3f s), host %.3f s, audio-video %+lld ms, audio lag %lld ms\n",
+						    (unsigned long long)total, win_peak, win_rms, (double)pts_ns / 1e9, CMTimeGetSeconds(raw),
+						    (unsigned long long)vf, (unsigned long long)vs, (unsigned long long)vb,
+						    (double)vpts / 1e9, (double)vraw / 1e9, (double)host / 1e9,
+						    vf > 0 ? (long long)((aend - vpts) / 1000000) : 0LL, (long long)((host - aend) / 1000000));
 					}
 				}
-			} else if (codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) {
+			} else if ((codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) &&
+			    output_of(self, video_compressor_class)) {
 				size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
 				bool sync = sample_is_sync(sample);
-				double vpts_s = CMTimeGetSeconds(pts);
+				int64_t pts_ns = cmtime_ns(raw);
 
+				retimed = video_on_host_clock(sample, raw, &pts_ns);
+				if (retimed != NULL) {
+					sample = retimed;
+				}
 				__atomic_add_fetch(&video_frames, 1, __ATOMIC_RELAXED);
 				if (sync) {
 					__atomic_add_fetch(&video_syncs, 1, __ATOMIC_RELAXED);
 				}
 				__atomic_add_fetch(&video_bytes, (uint64_t)bytes, __ATOMIC_RELAXED);
-				__atomic_store_n(&last_video_pts_ms, (int64_t)(vpts_s * 1000.0), __ATOMIC_RELAXED);
+				__atomic_store_n(&last_video_pts_ns, pts_ns, __ATOMIC_RELAXED);
+				__atomic_store_n(&last_video_raw_ns, cmtime_ns(raw), __ATOMIC_RELAXED);
 				if (!__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
 					CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
-					double host_s = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()));
 
-					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s %zu B %s) at %.3f s (host=%.3f s)\n",
+					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s %zu B %s) at %.3f s (source %.3f s, host %.3f s)\n",
 					    size.width, size.height, codec == kCMVideoCodecType_H264 ? "avc1" : "hvc1",
-					    bytes, sync ? "sync" : "delta", vpts_s, host_s);
+					    bytes, sync ? "sync" : "delta", (double)pts_ns / 1e9, CMTimeGetSeconds(raw),
+					    (double)host_clock_ns() / 1e9);
 				}
 			}
 		}
-		original_emit(self, selector, sample_buffer);
+		original_emit(self, selector, sample);
+		if (retimed != NULL) {
+			CFRelease(retimed);
+		}
 	}
 }
 
@@ -995,6 +1186,18 @@ camera_init(void)
 	 * camera's buffer is passed on as it is; the Preview Scaler after it makes it the preview's size.
 	 */
 	replace("BWPreviewStitcherNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
+	mach_timebase_info(&timing_base);
+	audio_source_class = objc_getClass("BWAudioSourceNode");
+	video_compressor_class = objc_getClass("BWVideoCompressorNode");
+	if (replace("BWIrisStagingNode", "setMasterClock:", "v@:^{OpaqueCMClock=}", (IMP)staging_master_clock, &was)) {
+		original_staging_clock = (set_clock_fn)was;
+	}
+	if (replace("BWVideoOrientationMetadataNode", "setMasterClock:", "v@:^{OpaqueCMClock=}", (IMP)orientation_master_clock, &was)) {
+		original_orientation_clock = (set_clock_fn)was;
+	}
+	if (replace("BWSynchronizerNode", "setMasterClock:", "v@:^{OpaqueCMClock=}", (IMP)synchronizer_master_clock, &was)) {
+		original_synchronizer_clock = (set_clock_fn)was;
+	}
 	if (replace("BWNodeOutput", "emitSampleBuffer:", "v@:^{}", (IMP)emit_sample_buffer, &was)) {
 		original_emit = (emit_fn)was;
 	}

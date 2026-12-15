@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "../../userland/userland/src/board/audio.h"
+#include "audio_zero_stamp.h"
 #include "mic_beam_delay.h"
 
 /* ---- the AudioServerPlugIn interface (macOS: CoreAudio/AudioServerPlugIn.h, AudioHardwareBase.h) ---- */
@@ -194,6 +195,9 @@ struct device {
 	UInt32 dma_generation;
 	Boolean dma_active;
 	Boolean dma_progress_logged;
+	struct hakios_zero_stamp dma_stamp;
+	UInt64 dma_first_host, dma_first_sample, dma_next_check;
+	unsigned dma_checks;
 	UInt64 written, refused;
 };
 
@@ -1807,6 +1811,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 		d->seed++;
 		d->dma_active = false;
 		d->dma_progress_logged = false;
+		d->dma_checks = 0;
 		if (object == OBJECT_SPEAKER) {
 			__atomic_store_n(&d->written, 0, __ATOMIC_RELAXED);
 			__atomic_store_n(&d->refused, 0, __ATOMIC_RELAXED);
@@ -1879,24 +1884,39 @@ device_dma_time(struct device *d, int fd, const char *name, uint64_t *last_dma)
 			d->dma_generation = clock.generation;
 			d->periods++;
 			d->seed++;
-			d->dma_frames = clock.frames;
-			d->timestamp = clock.host_time;
+			d->dma_stamp.periods = d->periods;
+			d->dma_stamp.residue = 0;
+			d->dma_stamp.host = clock.host_time;
+			d->dma_first_host = clock.host_time;
+			d->dma_first_sample = d->periods * HAKIOS_AUDIO_CLOCK_FRAMES;
+			d->dma_next_check = d->dma_first_sample + 10 * HAKIOS_AUDIO_RATE;
 			say("hakios: audio: %s clock tracking %s (generation %u, %llu completed frames, host %llu)\n",
-			    name, clock_src, (unsigned)clock.generation, (unsigned long long)clock.frames,
-			    (unsigned long long)clock.host_time);
-		} else if (clock.frames >= d->dma_frames + HAKIOS_AUDIO_CLOCK_FRAMES) {
-			UInt64 delta_periods = (clock.frames - d->dma_frames) / HAKIOS_AUDIO_CLOCK_FRAMES;
-
-			d->periods += delta_periods;
-			d->dma_frames += delta_periods * HAKIOS_AUDIO_CLOCK_FRAMES;
-			d->timestamp = clock.host_time;
+			    name, clock_src, (unsigned)clock.generation, (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
+		} else if (clock.frames > d->dma_frames) {
+			d->dma_stamp.periods = d->periods;
+			hakios_zero_stamp_advance(&d->dma_stamp, clock.frames - d->dma_frames, clock.host_time,
+			    HAKIOS_AUDIO_CLOCK_FRAMES, ticks_per_frame);
+			d->periods = d->dma_stamp.periods;
 			if (!d->dma_progress_logged && d->periods >= HAKIOS_AUDIO_RATE / HAKIOS_AUDIO_CLOCK_FRAMES) {
 				d->dma_progress_logged = true;
 				say("hakios: audio: %s %s clock advanced (sample %.0f, %llu completed frames, host %llu)\n",
 				    name, clock_src, (Float64)d->periods * HAKIOS_AUDIO_CLOCK_FRAMES,
 				    (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
 			}
+			UInt64 sample = d->periods * HAKIOS_AUDIO_CLOCK_FRAMES;
+			if (sample >= d->dma_next_check && d->dma_checks < 6) {
+				double measured = hakios_zero_stamp_ticks_per_frame(d->dma_first_host, d->dma_stamp.host,
+				    d->dma_first_sample, sample);
+
+				d->dma_checks++;
+				d->dma_next_check = sample + 10 * HAKIOS_AUDIO_RATE;
+				say("hakios: audio: %s zero time stamps: %.1f s of samples, %.3f host ticks a frame (timebase %.3f, %.5fx), residue %llu\n",
+				    name, (double)(sample - d->dma_first_sample) / HAKIOS_AUDIO_RATE, measured, ticks_per_frame,
+				    ticks_per_frame > 0 ? measured / ticks_per_frame : 0, (unsigned long long)d->dma_stamp.residue);
+			}
 		}
+		d->dma_frames = clock.frames;
+		d->timestamp = d->dma_stamp.host;
 		if (last_dma != NULL) {
 			__atomic_store_n(last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
 		}
