@@ -48,6 +48,52 @@ static int battery_temperature_c = -273, battery_present, battery_charger_presen
 static int battery_charging, battery_soc_estimated, battery_charger_action = -1;
 static int fastcharge_cp_active, fastcharge_vbus_mv, fastcharge_ibus_ma, fastcharge_ibat_ma;
 static uint64_t battery_updates, battery_failures;
+static uint64_t uefi_charge_sample, dsp_charge_sample, fastcharge_bus;
+
+static uint64_t
+battery_seconds(void)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / NSEC_PER_SEC;
+}
+
+static void
+battery_publish_charge(uint64_t *slot, bool valid, int mv, int soc, int temp)
+{
+	uint64_t sample = 1;
+	if (valid && mv > 0 && mv <= 5000 && soc >= 0 && soc <= 100 && temp >= 0 && temp <= 100) {
+		sample = (battery_seconds() << 32) | ((uint64_t)mv << 16) | ((unsigned)soc << 8) | (unsigned)temp;
+	}
+	__atomic_store_n(slot, sample, __ATOMIC_RELEASE);
+}
+
+bool
+hakios_battery_charge_sample(int *mv, int *soc, int *temp)
+{
+	uint64_t sample = __atomic_load_n(&dsp_charge_sample, __ATOMIC_ACQUIRE);
+	if (!sample) {
+		sample = __atomic_load_n(&uefi_charge_sample, __ATOMIC_ACQUIRE);
+	}
+	if (sample <= 1 || battery_seconds() - (sample >> 32) >= 20) {
+		return false;
+	}
+	*mv = (sample >> 16) & 0xffffu;
+	*soc = (sample >> 8) & 0xffu;
+	*temp = sample & 0xffu;
+	return true;
+}
+
+static void
+battery_apply_fastcharge(struct hakios_battery_state *state)
+{
+	uint64_t bus = __atomic_load_n(&fastcharge_bus, __ATOMIC_ACQUIRE);
+	if (state->external && bus) {
+		state->usb_type = 8;
+		state->usb_voltage_uv = (int)(bus >> 32) * 1000;
+		state->usb_current_ua = (int)(uint32_t)bus * 1000;
+	}
+}
 
 /* for others in the kernel (the flashlight's thermal guard): -273 while it is not known */
 int
@@ -77,6 +123,7 @@ hakios_battery_present(void)
 void
 hakios_battery_set_fastcharge(bool active, unsigned vbus_mv, unsigned ibus_ma, unsigned ibat_ma)
 {
+	__atomic_store_n(&fastcharge_bus, active ? ((uint64_t)vbus_mv << 32) | ibus_ma : 0, __ATOMIC_RELEASE);
 	fastcharge_cp_active = active ? 1 : 0;
 	fastcharge_vbus_mv = active ? (int)vbus_mv : 0;
 	fastcharge_ibus_ma = active ? (int)ibus_ma : 0;
@@ -189,15 +236,7 @@ battery_tell_ios(const struct loader_battery *sample)
 	state.external = external;
 
 	state.status = !external ? 2 : gaining ? 1 : battery_shown_tenths >= 1000 ? 4 : 3;
-	if (external && fastcharge_cp_active) {
-		state.usb_type = 8;
-		state.usb_voltage_uv = fastcharge_vbus_mv * 1000;
-		state.usb_current_ua = fastcharge_ibus_ma * 1000;
-		if (fastcharge_ibat_ma > 0 && state.current_ua <= 0) {
-			state.current_ua = fastcharge_ibat_ma * 1000;
-			state.status = 1;
-		}
-	}
+	battery_apply_fastcharge(&state);
 	if (battery_uefi_design_uah > 0 && state.present) {
 		state.design_uah = battery_uefi_design_uah;
 		state.charge_uah = (int32_t)((int64_t)state.design_uah * battery_shown_tenths / 1000);
@@ -229,7 +268,20 @@ battery_poll(void)
 	if (!battery_snapshot(&sample) || sample.magic != LOADER_BATTERY_MAGIC ||
 	    sample.version != LOADER_BATTERY_VERSION || sample.size < sizeof(sample) ||
 	    !(sample.flags & LOADER_BATTERY_VALID) || sample.soc_percent < 0 || sample.soc_percent > 100) {
+		battery_publish_charge(&uefi_charge_sample, false, 0, 0, 0);
 		battery_failures++;
+		return;
+	}
+	static uint32_t last_sequence;
+	static bool seen;
+	if (seen && last_sequence != sample.sequence) {
+		unsigned required = LOADER_BATTERY_PRESENT | LOADER_BATTERY_VOLTAGE_VALID | LOADER_BATTERY_CHARGER_PRESENT;
+		battery_publish_charge(&uefi_charge_sample, (sample.flags & required) == required,
+		    sample.voltage_mv, sample.soc_percent, sample.temperature_c);
+	}
+	last_sequence = sample.sequence;
+	seen = true;
+	if (__atomic_load_n(&dsp_charge_sample, __ATOMIC_ACQUIRE)) {
 		return;
 	}
 	battery_soc_percent = sample.soc_percent;
@@ -267,15 +319,11 @@ hakios_battery_report(const struct hakios_battery_state *b)
 	struct hakios_battery_state state = *b;
 	int percent = (state.percent_hundredths + 50) / 100;
 
-	if (state.external && fastcharge_cp_active) {
-		state.usb_type = 8;
-		state.usb_voltage_uv = fastcharge_vbus_mv * 1000;
-		state.usb_current_ua = fastcharge_ibus_ma * 1000;
-		if (fastcharge_ibat_ma > 0 && state.current_ua < fastcharge_ibat_ma * 1000) {
-			state.current_ua = fastcharge_ibat_ma * 1000;
-			state.status = 1;
-		}
-	}
+	battery_publish_charge(&dsp_charge_sample, state.present && state.external &&
+	    state.percent_hundredths >= 0 && state.percent_hundredths <= 10000 &&
+	    state.temperature_hundredths >= 0 && state.temperature_hundredths <= 4500,
+	    state.voltage_uv / 1000, percent, (state.temperature_hundredths + 50) / 100);
+	battery_apply_fastcharge(&state);
 	battery_soc_percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
 	battery_voltage_mv = state.voltage_uv / 1000;
 	battery_current_ma = state.current_ua / 1000;

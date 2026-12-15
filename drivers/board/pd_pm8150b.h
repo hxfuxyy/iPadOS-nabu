@@ -8,6 +8,7 @@
 #define PDPHY_INT_RT_STS     0x10
 #define PDPHY_INT_LATCHED_CLR 0x14
 #define PDPHY_INT_LATCHED_STS 0x18
+#define PDPHY_INT_SIG_RX     (1u << 1)
 #define PDPHY_INT_MSG_TX     (1u << 2)
 #define PDPHY_INT_MSG_RX     (1u << 3)
 #define PDPHY_INT_MSG_TX_FAIL (1u << 4)
@@ -26,7 +27,8 @@
 #define PDPHY_RX_BUFFER      0x80
 
 #define PDPHY_TX_CTRL_SEND    (1u << 0)
-#define PDPHY_TX_CTRL_RETRY_3 (3u << 1)
+#define PDPHY_TX_CTRL_RETRY_3 (3u << 5)
+#define PDPHY_TX_CTRL_RETRY_2 (2u << 5)
 
 #define PD_MAX_OBJECTS       7
 #define PD_MAX_FRAME         (2 + 4 * PD_MAX_OBJECTS)
@@ -220,7 +222,7 @@ pd_pps_apdo(const struct pd_frame *frame, unsigned index, struct pd_pps_apdo *ou
 	}
 	const uint8_t *p = frame->bytes + 2 + index * 4;
 	uint32_t pdo = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-	if ((pdo >> 30) != 3u || ((pdo >> 28) & 3u) != 0u) {
+	if (pd_spec_rev(header) != PD_REV_3_0 || (pdo >> 30) != 3u || ((pdo >> 28) & 3u) != 0u) {
 		return false;
 	}
 	unsigned max_mv = ((pdo >> 17) & 0xffu) * 100u;
@@ -338,7 +340,8 @@ pd_phy_enable_rx(pd_write_fn write, void *context)
 		return false;
 	}
 	return write(context, PDPHY_MSG_CONFIG, PD_REV_3_0) &&
-	    write(context, PDPHY_FRAME_FILTER, 0x01u) &&
+	    write(context, PDPHY_FRAME_FILTER, 0x21u) &&
+	    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_SIG_RX) &&
 	    write(context, PDPHY_ENABLE, 0x01u);
 }
 
@@ -360,7 +363,9 @@ pd_phy_send_frame(pd_write_fn write, void *context, const struct pd_frame *frame
 	if (!write(context, PDPHY_TX_SIZE, (uint8_t)(frame->length - 1u))) {
 		return false;
 	}
-	return write(context, PDPHY_TX_CONTROL, PDPHY_TX_CTRL_SEND | PDPHY_TX_CTRL_RETRY_3);
+	uint8_t retry = pd_spec_rev(pd_header(frame)) == PD_REV_3_0 ? PDPHY_TX_CTRL_RETRY_2 : PDPHY_TX_CTRL_RETRY_3;
+	return write(context, PDPHY_TX_CONTROL, 0) &&
+	    write(context, PDPHY_TX_CONTROL, PDPHY_TX_CTRL_SEND | retry);
 }
 
 static inline bool
@@ -370,6 +375,16 @@ pd_phy_tx_status(pd_read_fn read, void *context, uint8_t *latched_out)
 		return false;
 	}
 	return read(context, PDPHY_INT_LATCHED_STS, latched_out, 1);
+}
+
+static inline bool
+pd_phy_contract_quiet(pd_read_fn read, void *context)
+{
+	uint8_t token, status, enabled;
+	return read && read(context, PDPHY_ENABLE, &enabled, 1) && (enabled & 1u) &&
+	    read(context, PDPHY_RX_ACK, &token, 1) && token == 0 &&
+	    pd_phy_tx_status(read, context, &status) &&
+	    !(status & (PDPHY_INT_SIG_RX | PDPHY_INT_MSG_TX_FAIL | PDPHY_INT_MSG_TX_DISCARD));
 }
 
 static inline enum pd_capture
@@ -396,9 +411,9 @@ pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame
 			return PD_READ_ERROR;
 		}
 	}
-	if (write != NULL) {
-		(void)write(context, PDPHY_RX_ACK, 0x01u);
-		(void)write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX);
+	if (write != NULL && (!write(context, PDPHY_RX_ACK, 0) ||
+	    !write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX))) {
+		return PD_READ_ERROR;
 	}
 	if (length != 2u + 4u * pd_object_count(pd_header(frame))) {
 		return PD_NO_FRAME;

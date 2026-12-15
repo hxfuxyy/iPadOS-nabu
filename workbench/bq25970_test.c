@@ -13,6 +13,8 @@ struct fake_bq {
 	bool fail_read;
 	bool fail_write;
 	bool force_chg_clear;
+	bool stuck_switching;
+	uint8_t fail_reg;
 	unsigned writes;
 };
 
@@ -21,7 +23,7 @@ fake_bq_read(void *ctx, uint8_t addr, uint8_t reg, uint8_t *val)
 {
 	struct fake_bq *f = (struct fake_bq *)ctx;
 	(void)addr;
-	if (f->fail_read || reg >= sizeof(f->regs)) {
+	if (f->fail_read || (f->fail_reg && reg == f->fail_reg) || reg >= sizeof(f->regs)) {
 		return false;
 	}
 	*val = f->regs[reg];
@@ -42,6 +44,10 @@ fake_bq_write(void *ctx, uint8_t addr, uint8_t reg, uint8_t val)
 	if (reg == LN8000_REG_SYS_CTRL && f->force_chg_clear) {
 		val = (uint8_t)(val | LN8000_SYS_STANDBY_EN);
 	}
+	if (reg == LN8000_REG_SYS_CTRL) {
+		f->regs[LN8000_REG_SYS_STS] = (val & LN8000_SYS_STANDBY_EN) && !f->stuck_switching ?
+		    LN8000_SYS_STS_STANDBY : LN8000_SYS_STS_SWITCHING;
+	}
 	f->regs[reg] = val;
 	f->writes++;
 	return true;
@@ -58,15 +64,15 @@ static void
 test_encodings(void)
 {
 	assert(bq25970_encode_bat_ovp(3000u) == 0u);
-	assert(bq25970_encode_bat_ovp(4450u) == 95u);
-	assert(bq25970_encode_bat_ovp(5000u) == 127u);
+	assert(bq25970_encode_bat_ovp(4450u) == 39u);
+	assert(bq25970_encode_bat_ovp(5000u) == 61u);
 
 	assert(bq25970_encode_bat_ocp(1000u) == 0u);
 	assert(bq25970_encode_bat_ocp(6500u) == 45u);
 	assert(bq25970_encode_bat_ocp(20000u) == 127u);
 
 	assert(bq25970_encode_bus_ovp(5000u) == 0u);
-	assert(bq25970_encode_bus_ovp(10500u) == 90u);
+	assert(bq25970_encode_bus_ovp(10500u) == 91u);
 	assert(bq25970_encode_bus_ovp(15000u) == 127u);
 
 	assert(bq25970_encode_bus_ocp(500u) == 0u);
@@ -101,14 +107,18 @@ test_probe_init_and_telemetry(void)
 	assert(!bq25970_set_charge_enable(&dev, true));
 
 	f.regs[BQ25970_REG_PART_INFO] = BQ25970_PART_NUM_BQ25970;
-	f.regs[BQ25970_REG_CHG_CTRL] = 0x06u;
+	assert(!bq25970_probe(&dev));
+	f.regs[BQ25970_REG_CTRL_1] = 0x42u;
+	f.regs[BQ25970_REG_CHG_CTRL] = 0x46u;
 	assert(bq25970_probe(&dev));
 	assert(bq25970_init_safe(&dev, false));
 	assert(dev.initialized && !dev.enabled);
 	assert((f.regs[BQ25970_REG_CHG_CTRL] & BQ25970_CHG_EN) == 0);
-	assert((f.regs[BQ25970_REG_CHG_CTRL] & BQ25970_VOUT_OVP_DIS) == 0);
-	assert((f.regs[BQ25970_REG_CHG_CTRL] & 0x06u) == 0x06u);
-	assert((f.regs[BQ25970_REG_CTRL_1] & BQ25970_CTRL1_WD_DIS) == 0);
+	assert((f.regs[BQ25970_REG_CHG_CTRL] & BQ25970_TDIE_DIS) == 0);
+	assert((f.regs[0x0c] & 0x46u) == 0x46u);
+	assert(f.regs[0] == 39 && f.regs[1] == 35 && f.regs[6] == 91 && f.regs[7] == 80);
+	assert(f.regs[9] == 65);
+	assert((f.regs[BQ25970_REG_CTRL_1] & BQ25970_CTRL1_WD_DIS) != 0);
 	assert((f.regs[BQ25970_REG_CTRL_1] & 0x03u) == BQ25970_CTRL1_WD_5S);
 	assert(f.regs[BQ25970_REG_BAT_OVP] == bq25970_encode_bat_ovp(BQ25970_SAFE_BAT_OVP_MV));
 	assert(f.regs[BQ25970_REG_BUS_OVP] == bq25970_encode_bus_ovp(BQ25970_SAFE_BUS_OVP_MV));
@@ -152,6 +162,7 @@ make_safe_inputs(void)
 {
 	return (struct bq25970_inputs){
 		.battery_present = true,
+		.active_source = BQ_SRC_PPS,
 		.vbus_present = true,
 		.jeita_ok = true,
 		.pps_available = true,
@@ -162,10 +173,10 @@ make_safe_inputs(void)
 		.pps_min_mv = 3300u,
 		.pps_max_mv = 11000u,
 		.pps_max_ma = 3000u,
-		.negotiated_mv = 8080u,
+		.negotiated_mv = 8200u,
 		.negotiated_ma = 3000u,
 		.tel = {
-			.vbus_mv = 8080u,
+			.vbus_mv = 8200u,
 			.ibus_ma = 2900u,
 			.vbat_mv = 3900u,
 			.ibat_ma = 5600u,
@@ -179,12 +190,13 @@ static void
 test_policy_lifecycle_and_safety(void)
 {
 	struct bq25970_inputs in = make_safe_inputs();
+	in.tel.switching = false;
 	in.tel.vbus_mv = 5000u;
 	in.negotiated_mv = 5000u;
 
 	struct bq25970_decision d = bq25970_policy_step(BQ_PHASE_IDLE, &in);
 	assert(d.action == BQ_ACT_NEGOTIATE_PPS);
-	assert(d.target_vbus_mv == 8080u);
+	assert(d.target_vbus_mv == 8200u);
 	assert(d.target_ibus_ma == 3000u);
 	assert(!d.enable_cp);
 	assert(d.smb5_allow_9v);
@@ -194,11 +206,12 @@ test_policy_lifecycle_and_safety(void)
 	assert(d.action == BQ_ACT_NEGOTIATE_PPS);
 	assert(!d.enable_cp);
 
-	in.tel.vbus_mv = 8080u;
-	in.negotiated_mv = 8080u;
+	in.tel.vbus_mv = 8200u;
+	in.negotiated_mv = 8200u;
 	d = bq25970_policy_step(BQ_PHASE_PPS_REQUESTED, &in);
 	assert(d.action == BQ_ACT_ENABLE_CP);
 	assert(d.enable_cp);
+	in.tel.switching = true;
 
 	d = bq25970_policy_step(BQ_PHASE_ACTIVE, &in);
 	assert(d.action == BQ_ACT_RUN_CP);
@@ -267,6 +280,7 @@ test_policy_lifecycle_and_safety(void)
 	assert(d.action == BQ_ACT_ABORT_FAULT);
 
 	in = make_safe_inputs();
+	in.tel.switching = false;
 	d = bq25970_policy_step(BQ_PHASE_COOLDOWN, &in);
 	assert(d.action == BQ_ACT_IDLE);
 }
@@ -350,18 +364,32 @@ test_pd_pps_and_phy(void)
 	struct fake_pd_phy phy = { 0 };
 	assert(pd_phy_enable_rx(fake_pd_write, &phy));
 	assert(phy.regs[PDPHY_ENABLE] == 0x01u);
+	assert(phy.regs[0x4c] == 0x21);
+	assert(pd_phy_contract_quiet(fake_pd_read, &phy));
+	phy.regs[0x18] = 2;
+	assert(!pd_phy_contract_quiet(fake_pd_read, &phy));
+	phy.regs[0x18] = 0;
 	assert(pd_phy_send_frame(fake_pd_write, &phy, &req));
 	assert(phy.regs[PDPHY_TX_SIZE] == 5u);
+	assert(phy.regs[0x44] == 0x41u);
 	assert(memcmp(phy.regs + PDPHY_TX_BUFFER, req.bytes, 6u) == 0);
 
 	phy.regs[PDPHY_RX_SIZE] = (uint8_t)(ctrl.length - 1u);
 	phy.regs[PDPHY_RX_STATUS] = 0x00u;
 	phy.regs[PDPHY_RX_ACK] = 0x01u;
+	assert(!pd_phy_contract_quiet(fake_pd_read, &phy));
 	phy.regs[PDPHY_FRAME_FILTER] = 0x01u;
 	memcpy(phy.regs + PDPHY_RX_BUFFER, ctrl.bytes, ctrl.length);
 	struct pd_frame popped;
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_FRAME);
 	assert(pd_is_ctrl_msg(pd_header(&popped), PD_CTRL_ACCEPT));
+	assert(phy.regs[0x4b] == 0);
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
+	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
+	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
+	assert(phy.regs[0x44] == 0x61u);
+	caps.bytes[0] = (uint8_t)((PD_REV_2_0 << 6) | 1u);
+	assert(pd_parse_pps_apdos(&caps, apdos, PD_MAX_OBJECTS) == 0);
 }
 
 struct fake_smb5 {
@@ -403,6 +431,7 @@ test_qc3_policy_and_regulation(void)
 {
 	struct bq25970_inputs in = make_safe_inputs();
 	in.qc3_available = true;
+	in.tel.switching = false;
 	in.tel.vbus_mv = 5000u;
 
 	struct bq25970_decision d = bq25970_policy_step(BQ_PHASE_IDLE, &in);
@@ -416,7 +445,7 @@ test_qc3_policy_and_regulation(void)
 	assert(d.qc3_step_dir == 1);
 	assert(!d.enable_cp);
 	assert(d.smb5_icl_ma == BQ25970_SMB5_CP_ICL_MA);
-	assert(d.target_vbus_mv == 8080u);
+	assert(d.target_vbus_mv == 8200u);
 	assert(d.target_ibus_ma == BQ25970_QC3_MAX_IBUS_MA);
 
 	in.active_source = BQ_SRC_QC3;
@@ -433,6 +462,7 @@ test_qc3_policy_and_regulation(void)
 	assert(d.action == BQ_ACT_ENABLE_CP && d.enable_cp && d.source == BQ_SRC_QC3);
 
 	in.tel.vbus_mv = 8100u;
+	in.tel.switching = true;
 	in.tel.ibus_ma = 1400u;
 	in.tel.ibat_ma = 2700u;
 	d = bq25970_policy_step(BQ_PHASE_ACTIVE, &in);
@@ -443,19 +473,19 @@ test_qc3_policy_and_regulation(void)
 	assert(d.action == BQ_ACT_RUN_CP && d.enable_cp);
 	in.qc3_at_ceiling = false;
 
-	in.tel.ibus_ma = 1950u;
-	in.tel.ibat_ma = 3800u;
+	in.tel.ibus_ma = 1750u;
+	in.tel.ibat_ma = 3500u;
 	d = bq25970_policy_step(BQ_PHASE_ACTIVE, &in);
 	assert(d.action == BQ_ACT_RUN_CP && d.enable_cp);
 
 	in.tel.ibus_ma = 2300u;
 	d = bq25970_policy_step(BQ_PHASE_ACTIVE, &in);
-	assert(d.action == BQ_ACT_STEP_QC3 && d.qc3_step_dir == -1 && d.enable_cp);
+	assert(d.action == BQ_ACT_ABORT_FAULT && !d.enable_cp);
 
 	in.tel.ibus_ma = 1800u;
 	in.tel.ibat_ma = 4800u;
 	d = bq25970_policy_step(BQ_PHASE_ACTIVE, &in);
-	assert(d.action == BQ_ACT_STEP_QC3 && d.qc3_step_dir == -1 && d.enable_cp);
+	assert(d.action == BQ_ACT_ABORT_FAULT && !d.enable_cp);
 
 	in.tel.ibus_ma = 1800u;
 	in.tel.ibat_ma = 3500u;
@@ -539,7 +569,7 @@ test_smb5_cp_handoff(void)
 	assert(smb5_prepare_charge_pump(&owners, SMB5_USBIN_HVDCP_ENABLE | 0x40u,
 	    BQ25970_SMB5_CP_ICL_MA, fake_smb5_write, &s));
 	assert((s.options & SMB5_USBIN_HVDCP_ENABLE) == 0);
-	assert(s.allow == SMB5_ADAPTER_ALLOW_5V_9V);
+	assert(s.allow == SMB5_ADAPTER_ALLOW_5V_TO_9V);
 	assert(s.icl == BQ25970_SMB5_CP_ICL_MA / SMB5_CURRENT_STEP_MA);
 	assert(!smb5_prepare_charge_pump(&owners, 0u, 0u, fake_smb5_write, &s));
 
@@ -549,7 +579,7 @@ test_smb5_cp_handoff(void)
 	assert((s.options & SMB5_USBIN_HVDCP_ENABLE) != 0);
 	assert((s.options & SMB5_USBIN_HVDCP_AUTH_ALG) != 0);
 	assert((s.options & SMB5_USBIN_HVDCP_AUTONOMOUS) == 0);
-	assert(s.allow == SMB5_ADAPTER_ALLOW_5V_TO_12V);
+	assert(s.allow == SMB5_ADAPTER_ALLOW_5V_TO_9V);
 	assert(s.icl == BQ25970_SMB5_CP_ICL_MA / SMB5_CURRENT_STEP_MA);
 
 	assert(smb5_qc3_pulse(&owners, true, fake_smb5_write, &s));
@@ -650,15 +680,33 @@ test_ln8000_driver_and_policy(void)
 	assert((f.regs[LN8000_REG_FAULT_CTRL] & (LN8000_FAULT_DISABLE_IIN_OCP | LN8000_FAULT_DISABLE_VBAT_OV |
 	    LN8000_FAULT_DISABLE_VAC_OV | LN8000_FAULT_DISABLE_VIN_OV)) == 0);
 	assert((f.regs[LN8000_REG_REGULATION_CTRL] & LN8000_REG_TEMP_MAX_EN) != 0);
-	assert(f.regs[LN8000_REG_TIMER_CTRL] == (LN8000_TIMER_WDT_EN | LN8000_TIMER_WDT_5S));
+	assert(f.regs[LN8000_REG_TIMER_CTRL] == 0);
 	assert(f.regs[LN8000_REG_ADC_CFG] == LN8000_ADC_CFG_ALL);
 	assert((f.regs[LN8000_REG_ADC_CTRL] & 0xe0u) == LN8000_ADC_MODE_NORMAL);
 	assert((f.regs[LN8000_REG_CHARGE_CTRL] & LN8000_CHG_CTRL_SW_INIT) != 0);
 
-	assert(bq25970_pet_watchdog(&dev));
-	assert(f.regs[LN8000_REG_TIMER_CTRL] == (LN8000_TIMER_WDT_EN | LN8000_TIMER_WDT_5S));
-
+	assert(!bq25970_pet_watchdog(&dev));
+	assert(ln8000_limit_input(&dev, 1800u) && f.regs[0x1b] == 36);
+	assert(ln8000_limit_input(&dev, 3000u) && f.regs[0x1b] == 56);
+	assert((f.regs[0x1c] & 0x36u) == 0x06u);
+	assert((f.regs[0x21] & 0x7cu) == 0);
+	f.regs[0x28]++;
+	assert(!bq25970_set_charge_enable(&dev, true));
+	f.regs[0x28]--;
 	assert(bq25970_set_charge_enable(&dev, true));
+	assert(f.regs[0x26] == 0x80u);
+	assert(!bq25970_pet_watchdog(&dev));
+	struct bq25970_telemetry start = { .switching = true, .vbus_mv = 8100, .vbat_mv = 3900, .ibus_ma = 300 };
+	assert(!ln8000_arm_reverse_protection(&dev, &start));
+	start.vbus_mv = 8120;
+	start.ibus_ma = 200;
+	assert(!ln8000_arm_reverse_protection(&dev, &start));
+	start.ibus_ma++;
+	assert(ln8000_arm_reverse_protection(&dev, &start));
+	assert((f.regs[0x1e] & 0x0d) == 4);
+	assert(bq25970_pet_watchdog(&dev));
+	assert(ln8000_limit_input(&dev, 1500u) && f.regs[0x1b] == 30);
+	assert(ln8000_limit_input(&dev, 3000u) && f.regs[0x1b] == 30);
 	assert(dev.enabled);
 	assert((f.regs[LN8000_REG_SYS_CTRL] & (LN8000_SYS_STANDBY_EN | LN8000_SYS_EN_1TO1)) == 0);
 
@@ -668,8 +716,20 @@ test_ln8000_driver_and_policy(void)
 
 	f.force_chg_clear = true;
 	assert(!bq25970_set_charge_enable(&dev, true));
-	assert(!dev.enabled);
+	assert(dev.enabled);
 	f.force_chg_clear = false;
+	assert(bq25970_set_charge_enable(&dev, false));
+	assert(bq25970_set_charge_enable(&dev, true));
+	f.fail_write = true;
+	assert(!bq25970_set_charge_enable(&dev, false) && dev.enabled);
+	f.fail_write = false;
+	f.stuck_switching = true;
+	assert(!bq25970_set_charge_enable(&dev, false) && dev.enabled);
+	assert(f.regs[0x26] == 0x80);
+	f.stuck_switching = false;
+	assert(bq25970_set_charge_enable(&dev, false) && !dev.enabled);
+	assert(f.regs[0x26] == 0);
+	assert(bq25970_set_charge_enable(&dev, true));
 
 	unsigned raw_iin = 500u;
 	unsigned raw_vin = 505u;
@@ -723,6 +783,27 @@ test_ln8000_driver_and_policy(void)
 	f.regs[LN8000_REG_FAULT1_STS] = LN8000_FAULT1_WDT;
 	assert(bq25970_read_telemetry(&dev, &tel));
 	assert((tel.flt_stat & BQ25970_FLT_CRITICAL_MASK) != 0);
+	f.regs[0x05] = 0;
+	for (unsigned bit = 0; bit < 7; bit++) {
+		f.regs[0x05] = 1u << bit;
+		assert(bq25970_read_telemetry(&dev, &in.tel) && in.tel.voltage_fault);
+		assert(bq25970_policy_step(BQ_PHASE_ACTIVE, &in).action == BQ_ACT_ABORT_FAULT);
+	}
+	f.regs[0x05] = 0;
+	f.regs[0x06] = 0x20;
+	assert(bq25970_read_telemetry(&dev, &in.tel) && in.tel.voltage_fault);
+	f.regs[0x06] = 0;
+	f.regs[0x04] = 4;
+	assert(bq25970_read_telemetry(&dev, &in.tel) && in.tel.flt_stat);
+	f.regs[0x04] = 0;
+	f.fail_reg = 0x0f;
+	assert(!bq25970_read_telemetry(&dev, &tel));
+	assert(f.regs[0x26] == 0x80);
+	f.fail_reg = 0;
+	f.regs[0x26] |= 2;
+	assert(!bq25970_read_telemetry(&dev, &tel));
+	f.fail_write = true;
+	assert(!bq25970_init_safe(&dev, false) && !dev.initialized && dev.enabled);
 }
 
 static bool
@@ -741,6 +822,9 @@ test_otg_interlock(void)
 {
 	struct bq25970_inputs in = make_safe_inputs();
 	in.otg_active = true;
+	assert(bq25970_policy_step(BQ_PHASE_IDLE, &in).action == BQ_ACT_ABORT_FAULT);
+	in.tel.switching = false;
+	in.tel.vbus_mv = 5000u;
 
 	struct bq25970_decision d = bq25970_policy_step(BQ_PHASE_IDLE, &in);
 	assert(d.action == BQ_ACT_IDLE && !d.enable_cp);
@@ -791,10 +875,59 @@ test_otg_interlock(void)
 	assert(res.desired && res.enabled && res.changed && res.ok && otg_cmd == DCDC_OTG_ENABLE);
 }
 
+static void
+test_voltage_interlocks(void)
+{
+	for (unsigned bus = 4000; bus <= 11000; bus++) {
+		struct bq25970_inputs in = make_safe_inputs();
+		in.tel.switching = false;
+		in.tel.vbus_mv = bus;
+		struct bq25970_decision d = bq25970_policy_step(BQ_PHASE_PPS_REQUESTED, &in);
+		assert(d.enable_cp == (bus >= 8150 && bus <= 8400));
+		in.qc3_available = true;
+		in.pps_available = false;
+		d = bq25970_policy_step(BQ_PHASE_QC3_RAMPING, &in);
+		assert(d.enable_cp == (bus >= 8050 && bus <= 8200));
+	}
+	struct bq25970_inputs in = make_safe_inputs();
+	in.tel.switching = false;
+	assert(bq25970_policy_step(BQ_PHASE_ACTIVE, &in).action == BQ_ACT_ABORT_FAULT);
+	in.negotiated_ma = 0;
+	assert(!bq25970_policy_step(BQ_PHASE_PPS_REQUESTED, &in).enable_cp);
+	assert(bq25970_policy_step(BQ_PHASE_IDLE, &in).action == BQ_ACT_ABORT_FAULT);
+	in.negotiated_ma = 3000;
+	in.tel.voltage_fault = true;
+	assert(!bq25970_policy_step(BQ_PHASE_PPS_REQUESTED, &in).enable_cp);
+	in.tel.voltage_fault = false;
+	in.temp_c = 43;
+	assert(!bq25970_policy_step(BQ_PHASE_PPS_REQUESTED, &in).enable_cp);
+	in = make_safe_inputs();
+	in.tel.vbat_mv = 0;
+	assert(!bq25970_policy_step(BQ_PHASE_ACTIVE, &in).enable_cp);
+	in = make_safe_inputs();
+	in.tel.ibus_ma = 3001;
+	assert(!bq25970_policy_step(BQ_PHASE_ACTIVE, &in).enable_cp);
+	in = make_safe_inputs();
+	in.active_source = BQ_SRC_QC3;
+	in.qc3_available = true;
+	in.tel.vbus_mv = 8099;
+	assert(!bq25970_policy_step(BQ_PHASE_ACTIVE, &in).enable_cp);
+	assert(SMB5_TEMP_HARD_MASK == 0x0cu);
+	assert(smb5_pump_ready(0x10, 0, 1, 0, 0, 0x1b));
+	for (unsigned bit = 0; bit < 6; bit++) {
+		assert(!smb5_pump_ready(0x10, 0, 1, 0, 1u << bit, 0x1b));
+		assert(!smb5_pump_ready(0x10 ^ (1u << bit), 0, 1, 0, 0, 0x1b));
+	}
+	assert(!smb5_pump_ready(0x10, 2, 1, 0, 0, 0x1b));
+	assert(!smb5_pump_ready(0x10, 0, 0, 0, 0, 0x1b));
+	assert(!smb5_pump_ready(0x10, 0, 1, 1, 0, 0x1b));
+}
+
 int
 main(void)
 {
 	test_encodings();
+	test_voltage_interlocks();
 	test_probe_init_and_telemetry();
 	test_policy_lifecycle_and_safety();
 	test_qc3_policy_and_regulation();
