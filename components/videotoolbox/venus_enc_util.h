@@ -13,6 +13,7 @@ struct venus_annexb_scan {
 	size_t pps_len;
 	size_t avcc_bytes;
 	bool has_idr;
+	bool has_vcl;
 };
 
 static inline size_t
@@ -48,6 +49,9 @@ venus_annexb_scan_nals(const uint8_t *annexb, size_t len, struct venus_annexb_sc
 		size_t next_sc = 0;
 		size_t next_pos = venus_find_annexb_start_code(annexb, len, nal_start, &next_sc);
 		size_t nal_len = next_pos - nal_start;
+		while (nal_len > 0 && annexb[nal_start + nal_len - 1] == 0) {
+			nal_len--;
+		}
 		if (nal_len > 0) {
 			uint8_t nal_type = annexb[nal_start] & 0x1fu;
 			if (nal_type == 7) {
@@ -57,6 +61,9 @@ venus_annexb_scan_nals(const uint8_t *annexb, size_t len, struct venus_annexb_sc
 				out->pps = annexb + nal_start;
 				out->pps_len = nal_len;
 			} else {
+				if (nal_type >= 1 && nal_type <= 5) {
+					out->has_vcl = true;
+				}
 				if (nal_type == 5) {
 					out->has_idr = true;
 				}
@@ -85,6 +92,9 @@ venus_annexb_to_avcc(const uint8_t *annexb, size_t len, uint8_t *dst, size_t dst
 		size_t next_sc = 0;
 		size_t next_pos = venus_find_annexb_start_code(annexb, len, nal_start, &next_sc);
 		size_t nal_len = next_pos - nal_start;
+		while (nal_len > 0 && annexb[nal_start + nal_len - 1] == 0) {
+			nal_len--;
+		}
 		if (nal_len > 0) {
 			uint8_t nal_type = annexb[nal_start] & 0x1fu;
 			if (nal_type != 7 && nal_type != 8) {

@@ -590,7 +590,7 @@ test_encode_annexb_and_nv12_pack(void)
 	venus_annexb_scan_nals(venus_probe_idr, sizeof(venus_probe_idr), &scan);
 	assert(scan.sps != NULL && scan.sps_len == 22 && (scan.sps[0] & 0x1fu) == 7);
 	assert(scan.pps != NULL && scan.pps_len == 4 && (scan.pps[0] & 0x1fu) == 8);
-	assert(scan.has_idr);
+	assert(scan.has_idr && scan.has_vcl);
 	assert(scan.avcc_bytes == 4 + (sizeof(venus_probe_idr) - 37));
 
 	uint8_t avcc[256];
@@ -605,15 +605,23 @@ test_encode_annexb_and_nv12_pack(void)
 	assert(memcmp(avcc + 4, venus_probe_idr + 37, nal_len) == 0);
 
 	const uint8_t config_only[] = {
-		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f,
-		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8,
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f, 0x00,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00,
 	};
 	venus_annexb_scan_nals(config_only, sizeof(config_only), &scan);
-	assert(scan.sps_len == 4 && scan.pps_len == 4 && scan.avcc_bytes == 0 && !scan.has_idr);
+	assert(scan.sps_len == 4 && scan.pps_len == 4 && scan.avcc_bytes == 0 && !scan.has_idr && !scan.has_vcl);
 
-	const uint8_t p_slice[] = { 0x00, 0x00, 0x01, 0x41, 0x9a, 0x01, 0x02 };
+	const uint8_t config_and_sei[] = {
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8,
+		0x00, 0x00, 0x00, 0x01, 0x06, 0x05, 0x01, 0x80,
+	};
+	venus_annexb_scan_nals(config_and_sei, sizeof(config_and_sei), &scan);
+	assert(scan.sps_len == 4 && scan.pps_len == 4 && scan.avcc_bytes == 8 && !scan.has_idr && !scan.has_vcl);
+
+	const uint8_t p_slice[] = { 0x00, 0x00, 0x01, 0x41, 0x9a, 0x01, 0x02, 0x00 };
 	venus_annexb_scan_nals(p_slice, sizeof(p_slice), &scan);
-	assert(!scan.sps && !scan.pps && !scan.has_idr && scan.avcc_bytes == 8);
+	assert(!scan.sps && !scan.pps && !scan.has_idr && scan.has_vcl && scan.avcc_bytes == 8);
 	assert(venus_annexb_to_avcc(p_slice, sizeof(p_slice), avcc, sizeof(avcc), &written));
 	assert(written == 8 && avcc[3] == 4 && avcc[4] == 0x41 && avcc[7] == 0x02);
 

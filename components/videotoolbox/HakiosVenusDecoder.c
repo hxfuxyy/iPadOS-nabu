@@ -1397,6 +1397,7 @@ struct HakiosVenusEncPending {
 	uint64_t cookie;
 	CMTime pts;
 	CMTime duration;
+	void *frame_ref;
 };
 
 struct HakiosVenusEncoder {
@@ -1410,6 +1411,9 @@ struct HakiosVenusEncoder {
 	uint64_t next_cookie;
 	bool draining;
 	bool eos_seen;
+	bool emitted_idr;
+	bool has_last_pts;
+	CMTime last_pts;
 	uint8_t *in_buf;
 	size_t in_cap;
 	uint8_t *out_buf;
@@ -1425,10 +1429,13 @@ struct HakiosVenusEncoder {
 	size_t pending_count;
 };
 
-static void
-venus_enc_pending_push(struct HakiosVenusEncoder *enc, uint64_t cookie, CMTime pts, CMTime duration)
+static void *
+venus_enc_pending_push(struct HakiosVenusEncoder *enc, uint64_t cookie, CMTime pts,
+    CMTime duration, void *frame_ref)
 {
+	void *evicted = NULL;
 	if (enc->pending_count >= VENUS_MAX_PENDING_FRAMES) {
+		evicted = enc->pending[0].frame_ref;
 		memmove(&enc->pending[0], &enc->pending[1],
 		    (enc->pending_count - 1) * sizeof(enc->pending[0]));
 		enc->pending_count--;
@@ -1437,7 +1444,27 @@ venus_enc_pending_push(struct HakiosVenusEncoder *enc, uint64_t cookie, CMTime p
 		.cookie = cookie,
 		.pts = pts,
 		.duration = duration,
+		.frame_ref = frame_ref,
 	};
+	return evicted;
+}
+
+static size_t
+venus_enc_take_pending(struct HakiosVenusEncoder *enc, void **refs_out, size_t refs_cap)
+{
+	if (!enc) {
+		return 0;
+	}
+	pthread_mutex_lock(&enc->lock);
+	size_t n = 0;
+	for (size_t i = 0; i < enc->pending_count; i++) {
+		if (enc->pending[i].frame_ref && refs_out && n < refs_cap) {
+			refs_out[n++] = enc->pending[i].frame_ref;
+		}
+	}
+	enc->pending_count = 0;
+	pthread_mutex_unlock(&enc->lock);
+	return n;
 }
 
 static bool
@@ -1550,7 +1577,7 @@ copy_pixel_buffer_to_nv12(CVPixelBufferRef pixel_buffer, uint32_t width, uint32_
 
 static OSStatus
 venus_enc_annexb_to_sample(struct HakiosVenusEncoder *enc, const uint8_t *annexb, size_t len,
-    const struct venus_annexb_scan *scan, CMTime pts, CMTime duration, bool keyframe,
+    const struct venus_annexb_scan *scan, CMTime pts, CMTime duration,
     CMSampleBufferRef *sample_out)
 {
 	if (!enc->format || !scan->avcc_bytes) {
@@ -1592,7 +1619,7 @@ venus_enc_annexb_to_sample(struct HakiosVenusEncoder *enc, const uint8_t *annexb
 	if (status != noErr || !sample) {
 		return status != noErr ? status : kVTAllocationFailedErr;
 	}
-	bool is_sync = keyframe || scan->has_idr;
+	bool is_sync = scan->has_idr;
 	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
 	if (attachments && CFArrayGetCount(attachments) > 0) {
 		CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
@@ -1608,12 +1635,31 @@ venus_enc_annexb_to_sample(struct HakiosVenusEncoder *enc, const uint8_t *annexb
 	return noErr;
 }
 
+static void
+venus_enc_record_drop(void *frame_ref, void **dropped_refs, size_t dropped_cap, size_t *dropped_count)
+{
+	if (frame_ref && dropped_refs && dropped_count && *dropped_count < dropped_cap) {
+		dropped_refs[(*dropped_count)++] = frame_ref;
+	}
+}
+
+static CMTime
+venus_enc_next_monotonic_pts(CMTime last_pts)
+{
+	CMTimeScale scale = last_pts.timescale > 0 ? last_pts.timescale : 1000000;
+	return CMTimeAdd(last_pts, CMTimeMake(1, scale));
+}
+
 static OSStatus
 venus_enc_dequeue_sample(struct HakiosVenusEncoder *enc, uint32_t timeout_ms,
-    CMTime fallback_pts, CMTime fallback_duration, bool *got_eos, CMSampleBufferRef *sample_out)
+    CMTime fallback_pts, CMTime fallback_duration, bool *got_eos, CMSampleBufferRef *sample_out,
+    void **frame_ref_out, void **dropped_refs, size_t dropped_cap, size_t *dropped_count)
 {
 	if (got_eos) {
 		*got_eos = false;
+	}
+	if (frame_ref_out) {
+		*frame_ref_out = NULL;
 	}
 	for (unsigned step = 0; step < 8; step++) {
 		struct venus_enc_dequeue_req dq;
@@ -1648,8 +1694,9 @@ venus_enc_dequeue_sample(struct HakiosVenusEncoder *enc, uint32_t timeout_ms,
 			}
 		}
 		if (dq.flags & VENUS_FRAME_FLAG_DROP) {
-			if (dq.pts) {
-				(void)venus_enc_pending_pop(enc, (uint64_t)dq.pts, true, NULL);
+			struct HakiosVenusEncPending pf;
+			if (dq.pts && venus_enc_pending_pop(enc, (uint64_t)dq.pts, true, &pf)) {
+				venus_enc_record_drop(pf.frame_ref, dropped_refs, dropped_cap, dropped_count);
 			}
 			if (dq.flags & VENUS_FRAME_FLAG_EOS) {
 				return noErr;
@@ -1665,7 +1712,7 @@ venus_enc_dequeue_sample(struct HakiosVenusEncoder *enc, uint32_t timeout_ms,
 		if (status != noErr) {
 			return status;
 		}
-		if (!scan.avcc_bytes) {
+		if (!scan.avcc_bytes || !scan.has_vcl) {
 			if (dq.flags & VENUS_FRAME_FLAG_EOS) {
 				return noErr;
 			}
@@ -1673,13 +1720,51 @@ venus_enc_dequeue_sample(struct HakiosVenusEncoder *enc, uint32_t timeout_ms,
 		}
 		CMTime sample_pts = fallback_pts;
 		CMTime sample_dur = fallback_duration;
+		void *emit_ref = NULL;
 		struct HakiosVenusEncPending pf;
 		if (venus_enc_pending_pop(enc, (uint64_t)dq.pts, false, &pf)) {
 			sample_pts = pf.pts;
 			sample_dur = pf.duration;
+			emit_ref = pf.frame_ref;
 		}
-		return venus_enc_annexb_to_sample(enc, enc->out_buf, dq.output_bytes, &scan,
-		    sample_pts, sample_dur, (dq.flags & VENUS_FRAME_FLAG_KEYFRAME) != 0, sample_out);
+		if (!enc->format || (!enc->emitted_idr && !scan.has_idr)) {
+			venus_enc_record_drop(emit_ref, dropped_refs, dropped_cap, dropped_count);
+			if (dq.flags & VENUS_FRAME_FLAG_EOS) {
+				return noErr;
+			}
+			continue;
+		}
+		if (!CMTIME_IS_VALID(sample_pts)) {
+			if (!enc->has_last_pts) {
+				venus_enc_record_drop(emit_ref, dropped_refs, dropped_cap, dropped_count);
+				if (dq.flags & VENUS_FRAME_FLAG_EOS) {
+					return noErr;
+				}
+				continue;
+			}
+			sample_pts = venus_enc_next_monotonic_pts(enc->last_pts);
+		} else if (enc->has_last_pts && CMTimeCompare(sample_pts, enc->last_pts) <= 0) {
+			sample_pts = venus_enc_next_monotonic_pts(enc->last_pts);
+		}
+		status = venus_enc_annexb_to_sample(enc, enc->out_buf, dq.output_bytes, &scan,
+		    sample_pts, sample_dur, sample_out);
+		if (status != noErr) {
+			venus_enc_record_drop(emit_ref, dropped_refs, dropped_cap, dropped_count);
+			return status;
+		}
+		if (*sample_out) {
+			if (scan.has_idr) {
+				enc->emitted_idr = true;
+			}
+			enc->last_pts = sample_pts;
+			enc->has_last_pts = true;
+			if (frame_ref_out) {
+				*frame_ref_out = emit_ref;
+			}
+		} else {
+			venus_enc_record_drop(emit_ref, dropped_refs, dropped_cap, dropped_count);
+		}
+		return noErr;
 	}
 	return noErr;
 }
@@ -1746,15 +1831,22 @@ HakiosVenusEncoderCreate(uint32_t width, uint32_t height, uint32_t fps,
 	return noErr;
 }
 
-OSStatus
-HakiosVenusEncoderEncodePixelBuffer(struct HakiosVenusEncoder *enc,
+static OSStatus
+venus_enc_encode_pixel_buffer(struct HakiosVenusEncoder *enc,
     CVPixelBufferRef pixel_buffer, CMTime pts, CMTime duration, bool force_keyframe,
-    CMSampleBufferRef *sample_out)
+    void *frame_ref, bool *submitted_out, CMSampleBufferRef *sample_out, void **frame_ref_out,
+    void **dropped_refs, size_t dropped_cap, size_t *dropped_count)
 {
+	if (submitted_out) {
+		*submitted_out = false;
+	}
 	if (!enc || !pixel_buffer || !sample_out) {
 		return kVTParameterErr;
 	}
 	*sample_out = NULL;
+	if (frame_ref_out) {
+		*frame_ref_out = NULL;
+	}
 	pthread_mutex_lock(&enc->lock);
 	if (enc->fd < 0) {
 		pthread_mutex_unlock(&enc->lock);
@@ -1775,28 +1867,68 @@ HakiosVenusEncoderEncodePixelBuffer(struct HakiosVenusEncoder *enc,
 	req.input_addr = (uint64_t)(uintptr_t)enc->in_buf;
 	req.input_bytes = enc->input_bytes;
 	req.pts = (int64_t)cookie;
-	if (force_keyframe) {
+	if (force_keyframe || !enc->emitted_idr) {
 		req.flags |= VENUS_FRAME_FLAG_KEYFRAME;
 	}
 	if (venus_ioctl(enc->fd, VENUS_IOC_ENC_ENCODE, &req) < 0) {
 		pthread_mutex_unlock(&enc->lock);
 		return errno == EAGAIN ? kVTVideoEncoderNotAvailableNowErr : kVTVideoEncoderMalfunctionErr;
 	}
+	if (submitted_out) {
+		*submitted_out = true;
+	}
 	enc->draining = false;
 	enc->eos_seen = false;
-	venus_enc_pending_push(enc, cookie, pts, duration);
-	status = venus_enc_dequeue_sample(enc, 200, pts, duration, NULL, sample_out);
+	void *evicted = venus_enc_pending_push(enc, cookie, pts, duration, frame_ref);
+	venus_enc_record_drop(evicted, dropped_refs, dropped_cap, dropped_count);
+	status = venus_enc_dequeue_sample(enc, 200, pts, duration, NULL, sample_out,
+	    frame_ref_out, dropped_refs, dropped_cap, dropped_count);
 	pthread_mutex_unlock(&enc->lock);
 	return status;
 }
 
-OSStatus
-HakiosVenusEncoderDrain(struct HakiosVenusEncoder *enc, CMSampleBufferRef *sample_out)
+static OSStatus
+venus_enc_dequeue_ready(struct HakiosVenusEncoder *enc, CMSampleBufferRef *sample_out,
+    void **frame_ref_out, void **dropped_refs, size_t dropped_cap, size_t *dropped_count)
 {
 	if (!enc || !sample_out) {
 		return kVTParameterErr;
 	}
 	*sample_out = NULL;
+	if (frame_ref_out) {
+		*frame_ref_out = NULL;
+	}
+	pthread_mutex_lock(&enc->lock);
+	if (enc->fd < 0) {
+		pthread_mutex_unlock(&enc->lock);
+		return kVTInvalidSessionErr;
+	}
+	OSStatus status = venus_enc_dequeue_sample(enc, 0, kCMTimeInvalid, kCMTimeInvalid, NULL,
+	    sample_out, frame_ref_out, dropped_refs, dropped_cap, dropped_count);
+	pthread_mutex_unlock(&enc->lock);
+	return status;
+}
+
+OSStatus
+HakiosVenusEncoderEncodePixelBuffer(struct HakiosVenusEncoder *enc,
+    CVPixelBufferRef pixel_buffer, CMTime pts, CMTime duration, bool force_keyframe,
+    CMSampleBufferRef *sample_out)
+{
+	return venus_enc_encode_pixel_buffer(enc, pixel_buffer, pts, duration, force_keyframe,
+	    NULL, NULL, sample_out, NULL, NULL, 0, NULL);
+}
+
+static OSStatus
+venus_enc_drain(struct HakiosVenusEncoder *enc, CMSampleBufferRef *sample_out,
+    void **frame_ref_out, void **dropped_refs, size_t dropped_cap, size_t *dropped_count)
+{
+	if (!enc || !sample_out) {
+		return kVTParameterErr;
+	}
+	*sample_out = NULL;
+	if (frame_ref_out) {
+		*frame_ref_out = NULL;
+	}
 	pthread_mutex_lock(&enc->lock);
 	if (enc->fd < 0) {
 		pthread_mutex_unlock(&enc->lock);
@@ -1817,9 +1949,15 @@ HakiosVenusEncoderDrain(struct HakiosVenusEncoder *enc, CMSampleBufferRef *sampl
 		return noErr;
 	}
 	OSStatus status = venus_enc_dequeue_sample(enc, 500, kCMTimeInvalid, kCMTimeInvalid,
-	    NULL, sample_out);
+	    NULL, sample_out, frame_ref_out, dropped_refs, dropped_cap, dropped_count);
 	pthread_mutex_unlock(&enc->lock);
 	return status;
+}
+
+OSStatus
+HakiosVenusEncoderDrain(struct HakiosVenusEncoder *enc, CMSampleBufferRef *sample_out)
+{
+	return venus_enc_drain(enc, sample_out, NULL, NULL, 0, NULL);
 }
 
 OSStatus
@@ -1836,6 +1974,8 @@ HakiosVenusEncoderFlush(struct HakiosVenusEncoder *enc)
 		enc->pending_count = 0;
 		enc->draining = false;
 		enc->eos_seen = false;
+		enc->emitted_idr = false;
+		enc->has_last_pts = false;
 	}
 	pthread_mutex_unlock(&enc->lock);
 	return status;
@@ -1895,8 +2035,6 @@ struct HakiosVenusVTEncoder {
 	uint32_t keyframe_interval;
 	bool real_time;
 	CFStringRef profile_level;
-	void *pending_refs[VENUS_MAX_PENDING_FRAMES];
-	size_t pending_count;
 	uint32_t submitted;
 	uint32_t encoded;
 	uint32_t reported_errors;
@@ -1926,72 +2064,34 @@ venus_vt_enc_storage_from_encoder(void *encoder)
 	return venus_vt_enc_storage_from_cm(vt_video_encoder_get_cm_base_object(encoder));
 }
 
-static void *
-venus_vt_enc_pending_push(struct HakiosVenusVTEncoder *enc, void *frame_ref)
-{
-	if (!enc || !frame_ref) {
-		return NULL;
-	}
-	void *evicted = NULL;
-	if (enc->pending_count >= VENUS_MAX_PENDING_FRAMES) {
-		evicted = enc->pending_refs[0];
-		memmove(&enc->pending_refs[0], &enc->pending_refs[1],
-		    (enc->pending_count - 1) * sizeof(enc->pending_refs[0]));
-		enc->pending_count--;
-	}
-	enc->pending_refs[enc->pending_count++] = frame_ref;
-	return evicted;
-}
-
-static void *
-venus_vt_enc_pending_pop_head(struct HakiosVenusVTEncoder *enc)
-{
-	if (!enc || !enc->pending_count) {
-		return NULL;
-	}
-	void *ref = enc->pending_refs[0];
-	if (enc->pending_count > 1) {
-		memmove(&enc->pending_refs[0], &enc->pending_refs[1],
-		    (enc->pending_count - 1) * sizeof(enc->pending_refs[0]));
-	}
-	enc->pending_count--;
-	return ref;
-}
-
-static void *
-venus_vt_enc_pending_pop_tail(struct HakiosVenusVTEncoder *enc)
-{
-	if (!enc || !enc->pending_count) {
-		return NULL;
-	}
-	return enc->pending_refs[--enc->pending_count];
-}
-
 static void
-venus_vt_enc_pending_drain(struct HakiosVenusVTEncoder *enc, OSStatus status, VTEncodeInfoFlags flags)
+venus_vt_enc_emit_refs(void *session, void *const *refs, size_t count,
+    OSStatus status, VTEncodeInfoFlags flags)
 {
-	if (!enc || !enc->pending_count) {
-		return;
-	}
-	void *refs[VENUS_MAX_PENDING_FRAMES];
-	size_t count = enc->pending_count;
-	if (count > VENUS_MAX_PENDING_FRAMES) {
-		count = VENUS_MAX_PENDING_FRAMES;
-	}
-	for (size_t i = 0; i < count; i++) {
-		refs[i] = enc->pending_refs[i];
-	}
-	enc->pending_count = 0;
-	void *session = enc->session;
 	if (!session || !vt_encoder_session_emit_encoded_frame) {
 		return;
 	}
-	pthread_mutex_unlock(&enc->lock);
 	for (size_t i = 0; i < count; i++) {
 		if (refs[i]) {
 			vt_encoder_session_emit_encoded_frame(session, refs[i], status, flags, NULL);
 		}
 	}
+}
+
+static void
+venus_vt_enc_pending_drain(struct HakiosVenusVTEncoder *enc, OSStatus status, VTEncodeInfoFlags flags)
+{
+	if (!enc || !enc->hw) {
+		return;
+	}
+	void *refs[VENUS_MAX_PENDING_FRAMES];
+	size_t count = venus_enc_take_pending(enc->hw, refs, VENUS_MAX_PENDING_FRAMES);
+	if (!count) {
+		return;
+	}
+	void *session = enc->session;
+	pthread_mutex_unlock(&enc->lock);
+	venus_vt_enc_emit_refs(session, refs, count, status, flags);
 	pthread_mutex_lock(&enc->lock);
 }
 
@@ -2411,50 +2511,71 @@ venus_vt_enc_encode_frame(void *encoder, void *frameRef, CVPixelBufferRef imageB
 			force_keyframe = true;
 		}
 	}
-	void *evicted = venus_vt_enc_pending_push(enc, frameRef);
-	if (evicted && enc->session && vt_encoder_session_emit_encoded_frame) {
-		void *session = enc->session;
-		pthread_mutex_unlock(&enc->lock);
-		vt_encoder_session_emit_encoded_frame(session, evicted, noErr,
-		    kVTEncodeInfo_FrameDropped, NULL);
-		pthread_mutex_lock(&enc->lock);
-		if (enc->invalidated || !enc->hw) {
-			pthread_mutex_unlock(&enc->lock);
-			return noErr;
-		}
-	}
+	bool submitted = false;
 	CMSampleBufferRef sample = NULL;
-	OSStatus status = HakiosVenusEncoderEncodePixelBuffer(enc->hw, imageBuffer,
-	    presentationTimeStamp, duration, force_keyframe, &sample);
+	void *emit_ref = NULL;
+	void *dropped[VENUS_MAX_PENDING_FRAMES];
+	size_t dropped_count = 0;
+	OSStatus status = venus_enc_encode_pixel_buffer(enc->hw, imageBuffer,
+	    presentationTimeStamp, duration, force_keyframe, frameRef, &submitted,
+	    &sample, &emit_ref, dropped, VENUS_MAX_PENDING_FRAMES, &dropped_count);
+	if (submitted) {
+		enc->submitted++;
+	}
 	if (status != noErr) {
 		if (enc->reported_errors++ < 4) {
 			venus_vt_say("H.264 encoder %ux%u: encode failed (%d)\n",
 			    enc->width, enc->height, (int)status);
 		}
-		void *err_ref = venus_vt_enc_pending_pop_tail(enc);
 		void *session = enc->session;
 		pthread_mutex_unlock(&enc->lock);
-		if (session && vt_encoder_session_emit_encoded_frame && err_ref) {
-			vt_encoder_session_emit_encoded_frame(session, err_ref, status, 0, NULL);
+		venus_vt_enc_emit_refs(session, dropped, dropped_count, noErr, kVTEncodeInfo_FrameDropped);
+		if (!submitted && session && vt_encoder_session_emit_encoded_frame && frameRef) {
+			vt_encoder_session_emit_encoded_frame(session, frameRef, status, 0, NULL);
 			return noErr;
 		}
-		return status;
+		return submitted ? noErr : status;
 	}
-	enc->submitted++;
+	if (sample && enc->encoded++ == 0) {
+		venus_vt_say("H.264 encoder %ux%u: first sample out\n", enc->width, enc->height);
+	}
+	void *session = enc->session;
+	pthread_mutex_unlock(&enc->lock);
+	venus_vt_enc_emit_refs(session, dropped, dropped_count, noErr, kVTEncodeInfo_FrameDropped);
 	if (sample) {
-		if (enc->encoded++ == 0) {
-			venus_vt_say("H.264 encoder %ux%u: first sample out\n", enc->width, enc->height);
-		}
-		void *emit_ref = venus_vt_enc_pending_pop_head(enc);
-		void *session = enc->session;
-		pthread_mutex_unlock(&enc->lock);
 		if (session && vt_encoder_session_emit_encoded_frame && emit_ref) {
 			vt_encoder_session_emit_encoded_frame(session, emit_ref, noErr, 0, sample);
 		}
 		CFRelease(sample);
-		return noErr;
+		for (unsigned i = 0; i < 8; i++) {
+			pthread_mutex_lock(&enc->lock);
+			if (enc->invalidated || !enc->hw) {
+				pthread_mutex_unlock(&enc->lock);
+				break;
+			}
+			CMSampleBufferRef extra = NULL;
+			void *extra_ref = NULL;
+			size_t extra_drops = 0;
+			OSStatus dq_st = venus_enc_dequeue_ready(enc->hw, &extra, &extra_ref,
+			    dropped, VENUS_MAX_PENDING_FRAMES, &extra_drops);
+			if (extra) {
+				enc->encoded++;
+			}
+			session = enc->session;
+			pthread_mutex_unlock(&enc->lock);
+			venus_vt_enc_emit_refs(session, dropped, extra_drops, noErr,
+			    kVTEncodeInfo_FrameDropped);
+			if (extra) {
+				if (session && vt_encoder_session_emit_encoded_frame && extra_ref) {
+					vt_encoder_session_emit_encoded_frame(session, extra_ref, noErr, 0, extra);
+				}
+				CFRelease(extra);
+			}
+			if (dq_st != noErr || !extra) {
+				break;
+			}
+		}
 	}
-	pthread_mutex_unlock(&enc->lock);
 	return noErr;
 }
 
@@ -2473,19 +2594,27 @@ venus_vt_enc_complete_frames(void *encoder, CMTime completeUntilPresentationTime
 	}
 	for (unsigned i = 0; i < 64 && enc->hw && !enc->invalidated; i++) {
 		CMSampleBufferRef sample = NULL;
-		OSStatus status = HakiosVenusEncoderDrain(enc->hw, &sample);
+		void *emit_ref = NULL;
+		void *dropped[VENUS_MAX_PENDING_FRAMES];
+		size_t dropped_count = 0;
+		OSStatus status = venus_enc_drain(enc->hw, &sample, &emit_ref,
+		    dropped, VENUS_MAX_PENDING_FRAMES, &dropped_count);
+		if (sample) {
+			enc->encoded++;
+		}
+		void *session = enc->session;
+		pthread_mutex_unlock(&enc->lock);
+		venus_vt_enc_emit_refs(session, dropped, dropped_count, noErr, kVTEncodeInfo_FrameDropped);
+		if (sample) {
+			if (session && vt_encoder_session_emit_encoded_frame && emit_ref) {
+				vt_encoder_session_emit_encoded_frame(session, emit_ref, noErr, 0, sample);
+			}
+			CFRelease(sample);
+		}
+		pthread_mutex_lock(&enc->lock);
 		if (status != noErr || !sample) {
 			break;
 		}
-		enc->encoded++;
-		void *emit_ref = venus_vt_enc_pending_pop_head(enc);
-		void *session = enc->session;
-		pthread_mutex_unlock(&enc->lock);
-		if (session && vt_encoder_session_emit_encoded_frame && emit_ref) {
-			vt_encoder_session_emit_encoded_frame(session, emit_ref, noErr, 0, sample);
-		}
-		CFRelease(sample);
-		pthread_mutex_lock(&enc->lock);
 	}
 	venus_vt_enc_pending_drain(enc, noErr, kVTEncodeInfo_FrameDropped);
 	if (enc->hw && !enc->invalidated) {
