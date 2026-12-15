@@ -228,13 +228,16 @@ test_mount_path_logic(void)
 	assert(!usb_mount_format_dir("relative/path", 0u, buf, sizeof(buf)));
 
 	assert(usb_mount_format_dev(0u, false, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/usb_disk0") == 0);
+	assert(strcmp(buf, "/dev/usb0") == 0);
 	assert(usb_mount_format_dev(0u, true, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/rusb_disk0") == 0);
+	assert(strcmp(buf, "/dev/rusb0") == 0);
 	assert(usb_mount_format_dev(1u, false, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/usb_disk0s1") == 0);
+	assert(strcmp(buf, "/dev/usb0s1") == 0);
 	assert(usb_mount_format_dev(USB_PART_MAX, true, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/rusb_disk0s8") == 0);
+	assert(strcmp(buf, "/dev/rusb0s8") == 0);
+	assert(usb_mount_format_disk_dev(2u, 1u, false, buf, sizeof(buf)));
+	assert(strcmp(buf, "/dev/usb2s1") == 0);
+	assert(!usb_mount_format_disk_dev(USB_MOUNT_MAX_DISKS, 0u, false, buf, sizeof(buf)));
 	assert(!usb_mount_format_dev(USB_PART_MAX + 1u, false, buf, sizeof(buf)));
 
 	enum usb_fs_kind order[4];

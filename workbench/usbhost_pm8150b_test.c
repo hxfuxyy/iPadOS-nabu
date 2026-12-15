@@ -70,10 +70,16 @@ test_typec(void)
 	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0) == TYPEC_PARTNER_SOURCE);
 	assert(typec_attachment(source, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
 	assert(typec_attachment(source | TYPEC_CC2, TYPEC_SRC_RD_RA | (1u << 5)) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(source | TYPEC_CC2 | TYPEC_WATER, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(source | TYPEC_CC2 | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_RA) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(connected | TYPEC_CC2 | TYPEC_VBUS_PRESENT | TYPEC_WATER, 0) == TYPEC_PARTNER_SOURCE);
+	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT | TYPEC_VBUS_ERROR, 0) == TYPEC_PARTNER_SOURCE);
+	assert(typec_attachment(connected | TYPEC_VBUS_ERROR, 0) == TYPEC_FAULT);
 	assert(typec_attachment(source, 1) == TYPEC_ACCESSORY);
 	assert(typec_attachment(source, 0x10) == TYPEC_ACCESSORY);
-	assert(typec_attachment(source | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_OPEN) == TYPEC_FAULT);
 	assert(typec_attachment(TYPEC_WATER, 0) == TYPEC_FAULT);
+	assert(typec_sink_vbus(typec_attachment(connected | TYPEC_VBUS_PRESENT | TYPEC_WATER, 0),
+	    connected | TYPEC_VBUS_PRESENT | TYPEC_WATER, TYPEC_SNK_RP_STD));
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_STD) == 500u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_1P5) == 1500u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_3P0) == 3000u);
@@ -141,6 +147,14 @@ test_source_vbus(void)
 	ctx.typec_sm = TYPEC_VSAFE5V;
 	assert(!usbhost_otg_desired(&ctx));
 	ctx.typec_sm = TYPEC_VSAFE0V;
+	ctx.dcdc_rt_sts = DCDC_OTG_OC;
+	assert(usbhost_otg_fault(ctx.dcdc_rt_sts));
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = DCDC_OTG_FAIL;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = DCDC_OTG_OC_DIS_SW;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = 0;
 	ctx.attachment = TYPEC_PARTNER_SOURCE;
 	assert(!usbhost_otg_desired(&ctx));
 	ctx.attachment = TYPEC_DETACHED;
@@ -599,6 +613,17 @@ test_otg_vbus_apply(void)
 	ctx.boost_active = true;
 	ctx.attachment = TYPEC_FAULT;
 	ctx.typec_misc = dfp_misc | TYPEC_VBUS_ERROR;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.otg_cmd == 0);
+
+	m.count = 0;
+	m.otg_cmd = DCDC_OTG_ENABLE;
+	ctx.otg_cmd = m.otg_cmd;
+	ctx.boost_active = true;
+	ctx.attachment = TYPEC_PARTNER_SINK;
+	ctx.typec_misc = dfp_misc;
+	ctx.typec_sm = TYPEC_VSAFE5V;
+	ctx.dcdc_rt_sts = DCDC_OTG_OC;
 	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
 	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.otg_cmd == 0);
 }

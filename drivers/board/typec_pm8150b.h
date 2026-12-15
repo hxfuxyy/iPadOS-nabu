@@ -60,16 +60,16 @@ enum typec_attachment {
 static inline enum typec_attachment
 typec_attachment(uint8_t misc, uint8_t source)
 {
-	if (misc & (TYPEC_WATER | TYPEC_VBUS_ERROR)) {
-		return TYPEC_FAULT;
-	}
 	if (!(misc & TYPEC_ATTACHED)) {
-		return TYPEC_DETACHED;
+		return (misc & TYPEC_WATER) ? TYPEC_FAULT : TYPEC_DETACHED;
 	}
 	if (!(misc & TYPEC_DEBOUNCED)) {
 		return TYPEC_UNSTABLE;
 	}
 	if (!(misc & TYPEC_LOCAL_SOURCE)) {
+		if ((misc & TYPEC_VBUS_ERROR) && !(misc & TYPEC_VBUS_PRESENT)) {
+			return TYPEC_FAULT;
+		}
 		return TYPEC_PARTNER_SOURCE;
 	}
 	source &= TYPEC_SRC_MASK;

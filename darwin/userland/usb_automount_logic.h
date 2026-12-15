@@ -58,17 +58,27 @@ usb_mount_format_dir(const char *local_root, unsigned int mount_index,
 	return n > 0 && (size_t)n < out_size;
 }
 
+#define USB_MOUNT_MAX_DISKS    4u
+
+static inline bool
+usb_mount_format_disk_dev(unsigned int disk_idx, unsigned int slice_num, bool raw,
+    char *out, size_t out_size)
+{
+	if (out == NULL || out_size == 0u || disk_idx >= USB_MOUNT_MAX_DISKS ||
+	    slice_num > USB_PART_MAX) {
+		return false;
+	}
+	const char *pfx = raw ? "/dev/rusb" : "/dev/usb";
+	int n = slice_num == 0u ?
+	    snprintf(out, out_size, "%s%u", pfx, disk_idx) :
+	    snprintf(out, out_size, "%s%us%u", pfx, disk_idx, slice_num);
+	return n > 0 && (size_t)n < out_size;
+}
+
 static inline bool
 usb_mount_format_dev(unsigned int slice_num, bool raw, char *out, size_t out_size)
 {
-	if (out == NULL || out_size == 0u || slice_num > USB_PART_MAX) {
-		return false;
-	}
-	const char *pfx = raw ? "/dev/rusb_disk0" : "/dev/usb_disk0";
-	int n = slice_num == 0u ?
-	    snprintf(out, out_size, "%s", pfx) :
-	    snprintf(out, out_size, "%ss%u", pfx, slice_num);
-	return n > 0 && (size_t)n < out_size;
+	return usb_mount_format_disk_dev(0u, slice_num, raw, out, out_size);
 }
 
 static inline size_t

@@ -43,6 +43,7 @@ struct hakios_msdos_mount_args {
 };
 
 struct active_mount {
+	unsigned int disk_idx;
 	char dev[64];
 	char dir[1024];
 	char fs[16];
@@ -50,7 +51,7 @@ struct active_mount {
 };
 
 static volatile sig_atomic_t stop_requested;
-static struct active_mount active_mounts[USB_PART_MAX];
+static struct active_mount active_mounts[USB_MOUNT_MAX_DISKS * USB_PART_MAX];
 static unsigned int active_mount_count;
 static bool link_created;
 
@@ -229,14 +230,19 @@ try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool 
 }
 
 static void
-unmount_all(void)
+unmount_disk(unsigned int disk_idx)
 {
-	if (link_created) {
-		(void)unlink(USB_MOUNT_LINK_PATH);
-		link_created = false;
-	}
+	bool any_left = false;
+	const char *first_dir = NULL;
 	for (unsigned int i = 0; i < active_mount_count; i++) {
 		if (!active_mounts[i].mounted) {
+			continue;
+		}
+		if (active_mounts[i].disk_idx != disk_idx) {
+			any_left = true;
+			if (first_dir == NULL) {
+				first_dir = active_mounts[i].dir;
+			}
 			continue;
 		}
 		int rc = unmount(active_mounts[i].dir, 0);
@@ -251,15 +257,35 @@ unmount_all(void)
 		(void)rmdir(active_mounts[i].dir);
 		active_mounts[i].mounted = false;
 	}
-	active_mount_count = 0u;
+	if (!any_left) {
+		if (link_created) {
+			(void)unlink(USB_MOUNT_LINK_PATH);
+			link_created = false;
+		}
+		active_mount_count = 0u;
+	} else if (first_dir != NULL && link_created) {
+		(void)unlink(USB_MOUNT_LINK_PATH);
+		link_created = symlink(first_dir, USB_MOUNT_LINK_PATH) == 0;
+	}
+}
+
+static void
+unmount_all(void)
+{
+	for (unsigned int d = 0; d < USB_MOUNT_MAX_DISKS; d++) {
+		unmount_disk(d);
+	}
 }
 
 static bool
-mount_candidate(unsigned int slice_num, const char *local_root)
+mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local_root)
 {
 	char dev[64], raw[64], dir[1024];
-	if (!usb_mount_format_dev(slice_num, false, dev, sizeof(dev)) ||
-	    !usb_mount_format_dev(slice_num, true, raw, sizeof(raw))) {
+	if (active_mount_count >= USB_MOUNT_MAX_DISKS * USB_PART_MAX) {
+		return false;
+	}
+	if (!usb_mount_format_disk_dev(disk_idx, slice_num, false, dev, sizeof(dev)) ||
+	    !usb_mount_format_disk_dev(disk_idx, slice_num, true, raw, sizeof(raw))) {
 		return false;
 	}
 	struct stat st;
@@ -284,6 +310,7 @@ mount_candidate(unsigned int slice_num, const char *local_root)
 		last_err = try_mount_one(order[i], dev, dir, &ro);
 		if (last_err == 0) {
 			struct active_mount *m = &active_mounts[active_mount_count++];
+			m->disk_idx = disk_idx;
 			snprintf(m->dev, sizeof(m->dev), "%s", dev);
 			snprintf(m->dir, sizeof(m->dir), "%s", dir);
 			snprintf(m->fs, sizeof(m->fs), "%s", usb_fs_kind_name(order[i]));
@@ -309,7 +336,7 @@ mount_candidate(unsigned int slice_num, const char *local_root)
 }
 
 static void
-handle_attach(void)
+handle_attach(unsigned int disk_idx)
 {
 	char appgroup_fp[1024];
 	char local_root[1024];
@@ -326,17 +353,21 @@ handle_attach(void)
 	}
 
 	bool any_slice = false;
-	for (unsigned int s = 1u; s <= USB_PART_MAX && active_mount_count < USB_PART_MAX; s++) {
+	bool mounted_any = false;
+	for (unsigned int s = 1u; s <= USB_PART_MAX; s++) {
 		char dev[64];
 		struct stat st;
-		if (!usb_mount_format_dev(s, false, dev, sizeof(dev)) || stat(dev, &st) != 0) {
+		if (!usb_mount_format_disk_dev(disk_idx, s, false, dev, sizeof(dev)) ||
+		    stat(dev, &st) != 0) {
 			continue;
 		}
 		any_slice = true;
-		(void)mount_candidate(s, local_root);
+		if (mount_candidate(disk_idx, s, local_root)) {
+			mounted_any = true;
+		}
 	}
-	if (!any_slice && active_mount_count == 0u) {
-		(void)mount_candidate(0u, local_root);
+	if (!any_slice && !mounted_any) {
+		(void)mount_candidate(disk_idx, 0u, local_root);
 	}
 }
 
@@ -347,16 +378,20 @@ main(void)
 	signal(SIGINT, on_signal);
 	signal(SIGPIPE, SIG_IGN);
 
-	bool attached = false;
+	bool attached[USB_MOUNT_MAX_DISKS] = { false };
 	while (!stop_requested) {
-		struct stat st;
-		bool present = stat("/dev/usb_disk0", &st) == 0;
-		if (present && !attached) {
-			attached = true;
-			handle_attach();
-		} else if (!present && attached) {
-			unmount_all();
-			attached = false;
+		for (unsigned int d = 0; d < USB_MOUNT_MAX_DISKS; d++) {
+			char dev[64];
+			struct stat st;
+			bool present = usb_mount_format_disk_dev(d, 0u, false, dev, sizeof(dev)) &&
+			    stat(dev, &st) == 0;
+			if (present && !attached[d]) {
+				attached[d] = true;
+				handle_attach(d);
+			} else if (!present && attached[d]) {
+				unmount_disk(d);
+				attached[d] = false;
+			}
 		}
 		usleep(USB_POLL_USEC);
 	}

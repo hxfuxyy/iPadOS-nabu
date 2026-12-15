@@ -11,6 +11,11 @@
 #define TYPEC_ROLE_SINK         (1u << 1)
 #define TYPEC_ROLE_DISABLED     (1u << 0)
 
+#define DCDC_INT_RT_STS         0x10
+#define DCDC_OTG_FAIL           (1u << 0)
+#define DCDC_OTG_OC             (1u << 1)
+#define DCDC_OTG_OC_DIS_SW      (1u << 2)
+#define DCDC_OTG_FAULT_MASK     (DCDC_OTG_FAIL | DCDC_OTG_OC | DCDC_OTG_OC_DIS_SW)
 #define DCDC_OTG_COMMAND        0x40
 #define DCDC_OTG_ENABLE         (1u << 0)
 #define DCDC_OTG_LIMIT          0x52
@@ -295,6 +300,7 @@ struct smb5_otg_context {
 	uint8_t typec_sm;
 	uint8_t otg_cmd;
 	uint8_t otg_cfg;
+	uint8_t dcdc_rt_sts;
 	bool host_requested;
 	bool usbnet_active;
 	bool boost_active;
@@ -320,12 +326,21 @@ usbhost_otg_writable(const struct smb5_spmi_owners *owners)
 }
 
 static inline bool
+usbhost_otg_fault(uint8_t dcdc_rt_sts)
+{
+	return (dcdc_rt_sts & DCDC_OTG_FAULT_MASK) != 0;
+}
+
+static inline bool
 usbhost_otg_desired(const struct smb5_otg_context *ctx)
 {
 	if (ctx == NULL || !ctx->host_requested || ctx->usbnet_active) {
 		return false;
 	}
 	if (ctx->attachment != TYPEC_PARTNER_SINK) {
+		return false;
+	}
+	if (usbhost_otg_fault(ctx->dcdc_rt_sts)) {
 		return false;
 	}
 	if ((ctx->otg_cfg & DCDC_OTG_HW_ENABLE) != 0) {

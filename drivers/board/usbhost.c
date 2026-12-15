@@ -311,6 +311,8 @@ static struct hk_usbhost_handoff *usb_handoff;
 static bool monitor_host, monitor_pd, usbnet_active;
 static bool usb0_owned_by_kernel;
 static volatile bool usb_otg_boost_live;
+static volatile bool usb_otg_hw_overridden;
+static uint8_t usb_otg_saved_cfg;
 
 /* Saved UEFI DWC3 peripheral registers for clean restore on detach. */
 static bool dwc3_saved_valid;
@@ -3491,6 +3493,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool fastcharge_active = false, logged_sdp = false;
 	bool otg_boost_active = false, host_engaged = false;
 	bool handoff_failed = false, otg_fail_logged = false;
+	bool otg_fault_latched = false;
 	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
 	int last_state = -1;
@@ -3539,21 +3542,25 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			goto sleep;
 		}
 		typec_failed = false;
+		uint8_t sink = status[0];
+		uint8_t src = status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS];
+		uint8_t raw_sm = status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS];
 		uint8_t misc = status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
-		uint8_t sm = status[TYPEC_SM_STATUS - TYPEC_SINK_STATUS] & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
-		enum typec_attachment attachment = typec_attachment(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS]);
+		uint8_t sm = raw_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
+		enum typec_attachment attachment = typec_attachment(misc, src);
 
 		if (monitor_host) {
-			/*
-			 * Dynamic OTG ownership: when the loader provides the USB0 handoff page,
-			 * usbnet=1 only owns USB0 while no Rd sink is attached. Without handoff,
-			 * usbnet=1 keeps inhibiting OTG for safety.
-			 */
 			bool otg_inhibited = !usbhost_can_claim_usb0();
 
-			/* Tear down xHCI cleanly BEFORE dropping OTG VBUS on detach/fault. */
+			uint8_t command = 0, otg_cfg = 0, dcdc_rt = 0;
+			bool have_cmd = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
+			bool have_cfg = read_registers(dcdc_observer, DCDC_OTG_CONFIG, &otg_cfg, 1);
+			bool have_rt = read_registers(dcdc_observer, DCDC_INT_RT_STS, &dcdc_rt, 1);
+			bool otg_oc_fault = have_rt && usbhost_otg_fault(dcdc_rt);
+
 			if (attachment != TYPEC_PARTNER_SINK) {
 				handoff_failed = false;
+				otg_fault_latched = false;
 				if (!otg_boost_active) {
 					otg_fail_logged = false;
 				}
@@ -3561,19 +3568,25 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					usbhost_stop_session();
 					host_engaged = false;
 				}
+			} else if (otg_oc_fault && !otg_fault_latched) {
+				otg_fault_latched = true;
+				hakios_say("smb5: OTG overcurrent/fault (rt=0x%02x); stopping host\n",
+				    (unsigned)dcdc_rt);
+				if (host_engaged) {
+					usbhost_stop_session();
+					host_engaged = false;
+				}
 			}
 
-			uint8_t command = 0, otg_cfg = 0;
-			bool have_cmd = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
-			bool have_cfg = read_registers(dcdc_observer, DCDC_OTG_CONFIG, &otg_cfg, 1);
 			int boost = have_cmd ? !!(command & DCDC_OTG_ENABLE) : -1;
 			if (have_cmd && have_cfg) {
 				struct smb5_otg_context otg_ctx = {
-					.attachment = attachment,
+					.attachment = otg_fault_latched ? TYPEC_FAULT : attachment,
 					.typec_misc = misc,
 					.typec_sm = sm,
 					.otg_cmd = command,
 					.otg_cfg = otg_cfg,
+					.dcdc_rt_sts = have_rt ? dcdc_rt : 0u,
 					.host_requested = monitor_host,
 					.usbnet_active = otg_inhibited,
 					.boost_active = otg_boost_active,
@@ -3593,28 +3606,63 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					otg_fail_logged = !otg_res.ok;
 				}
 			}
+			if (!otg_boost_active && usb_otg_hw_overridden &&
+			    (attachment != TYPEC_PARTNER_SINK || otg_fault_latched) &&
+			    usbhost_otg_writable(&smb5_owners)) {
+				if (write_register(dcdc_ch.write, DCDC_OTG_CONFIG, usb_otg_saved_cfg)) {
+					usb_otg_hw_overridden = false;
+					otg_cfg = usb_otg_saved_cfg;
+				}
+			}
 
-			if (!host_engaged && usb0_owned_by_kernel && attachment != TYPEC_PARTNER_SINK) {
+			if (!host_engaged && usb0_owned_by_kernel &&
+			    (attachment != TYPEC_PARTNER_SINK || otg_fault_latched)) {
 				usbhost_release_usb0();
 			}
 
-			if (!otg_inhibited && attachment == TYPEC_PARTNER_SINK && !host_engaged && !handoff_failed) {
-				/* Wait briefly for VBUS 5 V stabilization before starting xHCI. */
-				bool vbus_up = false;
-				for (unsigned w = 0; w < 220u; w += 20u) {
-					uint8_t cur_sm = 0, cur_misc = 0;
-					if (read_registers(typec_observer, TYPEC_SM_STATUS, &cur_sm, 1) &&
-					    read_registers(typec_observer, TYPEC_MISC_STATUS, &cur_misc, 1)) {
-						sm = cur_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
-						misc = cur_misc;
+			if (!otg_inhibited && !otg_fault_latched && attachment == TYPEC_PARTNER_SINK &&
+			    !host_engaged && !handoff_failed) {
+				bool vbus_up = (sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0;
+				bool still_sink = true;
+				for (unsigned w = 0; !vbus_up && w < 220u; w += 20u) {
+					uint8_t cur_st[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
+					uint8_t cur_rt = 0;
+					if (read_registers(typec_observer, TYPEC_SINK_STATUS, cur_st, sizeof(cur_st))) {
+						sink = cur_st[0];
+						src = cur_st[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS];
+						raw_sm = cur_st[TYPEC_SM_STATUS - TYPEC_SINK_STATUS];
+						misc = cur_st[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
+						sm = raw_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
+						attachment = typec_attachment(misc, src);
+						if (attachment != TYPEC_PARTNER_SINK) {
+							still_sink = false;
+							break;
+						}
 						if ((sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0) {
 							vbus_up = true;
 							break;
 						}
 					}
-					/* Fallback: if hardware OTG source failed to raise 5 V after 100 ms, assert CMD_OTG. */
-					if (w == 100u && !vbus_up && have_cmd && usbhost_otg_writable(&smb5_owners) &&
+					if (read_registers(dcdc_observer, DCDC_INT_RT_STS, &cur_rt, 1) &&
+					    usbhost_otg_fault(cur_rt)) {
+						otg_fault_latched = true;
+						still_sink = false;
+						hakios_say("smb5: OTG overcurrent/fault during ramp (rt=0x%02x)\n",
+						    (unsigned)cur_rt);
+						break;
+					}
+					if (w == 100u && !vbus_up && have_cmd && have_cfg &&
+					    usbhost_otg_writable(&smb5_owners) &&
+					    (misc & TYPEC_VBUS_PRESENT) == 0 && (sm & TYPEC_VSAFE5V) == 0 &&
 					    (command & DCDC_OTG_ENABLE) == 0) {
+						if ((otg_cfg & DCDC_OTG_HW_ENABLE) != 0) {
+							usb_otg_saved_cfg = otg_cfg;
+							if (write_register(dcdc_ch.write, DCDC_OTG_CONFIG,
+							    (uint8_t)(otg_cfg & ~DCDC_OTG_HW_ENABLE))) {
+								otg_cfg &= (uint8_t)~DCDC_OTG_HW_ENABLE;
+								usb_otg_hw_overridden = true;
+							}
+						}
 						if (write_register(dcdc_ch.write, DCDC_OTG_COMMAND,
 						    (uint8_t)(command | DCDC_OTG_ENABLE))) {
 							command |= DCDC_OTG_ENABLE;
@@ -3626,11 +3674,13 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					}
 					delay_for_interval(20u, NSEC_PER_MSEC);
 				}
-				if (usbhost_acquire_usb0()) {
-					host_engaged = true;
-					usbhost_start_session();
-				} else {
-					handoff_failed = true;
+				if (still_sink && !otg_fault_latched) {
+					if (usbhost_acquire_usb0()) {
+						host_engaged = true;
+						usbhost_start_session();
+					} else {
+						handoff_failed = true;
+					}
 				}
 			}
 
@@ -3641,19 +3691,25 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 			if (attachment != TYPEC_UNSTABLE &&
 			    (attachment != TYPEC_FAULT || fault_ticks >= 2u)) {
-				uint32_t sig = usbhost_log_signature(attachment, misc, sm, boost);
-				if (!have_last_sig && attachment == TYPEC_DETACHED && boost <= 0) {
+				int log_boost = boost;
+				if (log_boost == 0 && have_cfg && (otg_cfg & DCDC_OTG_HW_ENABLE) != 0 &&
+				    attachment == TYPEC_PARTNER_SINK && (sm & TYPEC_VSAFE5V) != 0) {
+					log_boost = 2;
+				}
+				uint32_t sig = usbhost_log_signature(attachment, misc, sm, log_boost);
+				if (!have_last_sig && attachment == TYPEC_DETACHED && log_boost <= 0) {
 					last_sig = sig;
 					have_last_sig = true;
 				} else if (!have_last_sig || sig != last_sig) {
-					hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost=%s; %s\n",
+					hakios_say("usbhost: %s; CC2=%u VBUS=%u vSafe0V=%u vSafe5V=%u boost=%s; %s (sink=0x%02x src=0x%02x misc=0x%02x sm=0x%02x)\n",
 					    attachment_name(attachment),
 					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(misc & TYPEC_CC2),
 					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(misc & TYPEC_VBUS_PRESENT),
 					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(sm & TYPEC_VSAFE0V),
 					    attachment == TYPEC_DETACHED ? 0u : (unsigned)!!(sm & TYPEC_VSAFE5V),
-					    boost < 0 ? "unavailable" : boost ? "on" : "off",
-					    vbus_name(usbhost_vbus_state(attachment, misc, sm)));
+					    log_boost < 0 ? "unavailable" : log_boost == 2 ? "hw" : log_boost ? "on" : "off",
+					    vbus_name(usbhost_vbus_state(attachment, misc, sm)),
+					    (unsigned)sink, (unsigned)src, (unsigned)misc, (unsigned)raw_sm);
 					last_sig = sig;
 					have_last_sig = true;
 				}
@@ -3759,6 +3815,10 @@ hakios_usbhost_quiesce(void)
 	if (usb_otg_boost_live && dcdc_ch.write != 0) {
 		(void)hakios_spmi_write(dcdc_ch.write, DCDC_OTG_COMMAND, 0u);
 		usb_otg_boost_live = false;
+	}
+	if (usb_otg_hw_overridden && dcdc_ch.write != 0) {
+		(void)hakios_spmi_write(dcdc_ch.write, DCDC_OTG_CONFIG, usb_otg_saved_cfg);
+		usb_otg_hw_overridden = false;
 	}
 	if (usb0_owned_by_kernel && usb0_base != 0) {
 		struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
