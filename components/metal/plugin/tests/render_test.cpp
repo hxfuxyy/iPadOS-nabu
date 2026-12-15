@@ -3793,12 +3793,12 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
     CHECK(t3 != nullptr && t3->buffer().get() == kept && t3->bytesPerRow() == 256u);
     CHECK_EQ(r.fake->liveBuffers(), withSurface);
     t3.reset();
-    for (uint32_t k = 0; k < 4; k++) {
+    for (uint32_t k = 0; k < 8; k++) {
         r.fake->addSurface(20 + k, 64, 64, 256, kBGRA);
         auto o = Texture::wrapSurface(*r.gpu, 20 + k, d, &why);
         CHECK(o != nullptr);
     }
-    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 4);
+    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 8);
     px = r.fake->surfaceBytes(7);
     CHECK(px.size() >= 4 && memcmp(px.data(), want, 4) == 0);
     r.fake->addSurface(8, 48, 20, 320, kRGBA, 128);
@@ -7211,4 +7211,77 @@ TEST(runtime_profile_opaque_quad_skips_overwritten_clear_and_gmem_load) {
         CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
         CHECK_EQ(after.faults, before.faults);
     }
+}
+
+TEST(runtime_profile_a640_blended_two_draw_fullscreen_uses_gmem) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    const Program opaque = flatProgram();
+    Program blended = opaque;
+    blended.blend.enabled = true;
+    const auto draw = wholeDraw(3, 1600, 2560);
+
+    {
+        RenderPass pass;
+        pass.color0 = screen.get();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, 0u);
+    }
+    {
+        RenderPass pass;
+        pass.color0 = screen.get();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        CHECK(cb->draw(blended, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+}
+
+TEST(runtime_profile_a640_splits_moderate_draw_pass_with_aux_access) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const auto draw = wholeDraw(3, 1600, 2560);
+    a640SplitAux.store(true);
+    fillCoords(*screen);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    cb->setProfile(true);
+    cb->setGmemCost(false, true);
+    cb->setGmemBinning(true);
+    for (uint32_t i = 0; i < 45; i++) {
+        CHECK(cb->draw(i < 12 ? fetch1 : fetch0, pass, draw, {}, {}));
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    const auto after = r.fake->stats();
+    CHECK_EQ(after.faults, before.faults);
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(after.binningPasses - before.binningPasses, 2u);
+    CHECK_EQ(after.tiles - before.tiles, 68u);
+    CHECK_EQ(coordsWrong(*screen), 0u);
+    a640SplitAux.store(false);
 }

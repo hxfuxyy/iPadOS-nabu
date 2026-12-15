@@ -201,7 +201,7 @@ struct SurfaceEntry {
     SurfaceInfo info;
 };
 std::map<std::pair<const Gpu*, uint32_t>, SurfaceEntry> gSurfaceIds;
-constexpr size_t kRecentSurfaces = 4;
+constexpr size_t kRecentSurfaces = 8;
 std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;
 
 void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<std::shared_ptr<Buffer>>* dropped) {

@@ -349,3 +349,34 @@ TEST(a_submission_names_each_buffer_once_with_every_use_it_had) {
     CHECK_EQ(rec->bos[3].handle, c->handle());
     CHECK_EQ(rec->bos[3].flags, uint32_t(kSubmitBoWrite));
 }
+
+TEST(recent_surface_buffers_stay_cached_across_eight_surfaces) {
+    struct Counting : Transport {
+        explicit Counting(std::unique_ptr<FakeGpu> f) : fake(std::move(f)) {}
+        int call(uint32_t request, void* data, size_t size) override {
+            if (request == kHakiosSurface) surfaceCalls++;
+            return fake->call(request, data, size);
+        }
+        void* map(uint32_t handle, uint64_t size) override { return fake->map(handle, size); }
+        void unmap(uint32_t handle, void* address) override { fake->unmap(handle, address); }
+        int64_t nowNs() override { return fake->nowNs(); }
+        std::unique_ptr<FakeGpu> fake;
+        uint32_t surfaceCalls = 0;
+    };
+    auto fake = std::make_unique<FakeGpu>();
+    for (uint32_t i = 0; i < 8; i++) {
+        fake->addSurface(100 + i, 64, 16, 256, 0x42475241u);
+    }
+    auto t = std::make_unique<Counting>(std::move(fake));
+    Counting* counting = t.get();
+    Gpu gpu(std::move(t));
+    SurfaceInfo info{};
+    std::string why;
+    for (uint32_t pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < 8; i++) {
+            auto buf = surfaceBuffer(gpu, 100 + i, &info, &why);
+            CHECK(buf != nullptr);
+        }
+    }
+    CHECK_EQ(counting->surfaceCalls, 8u);
+}

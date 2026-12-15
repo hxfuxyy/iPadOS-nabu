@@ -502,6 +502,9 @@ static bool park_wanted;
  */
 #define GOV_HEADROOM_PCT        130
 #define GOV_UP_BUSY             75
+#define GOV_UI_UP_BUSY          55
+#define GOV_UI_FLOOR_NUM        4
+#define GOV_UI_FLOOR_DEN        5
 #define GOV_DOWN_LOOKS          12
 #define GOV_ROWS                40
 #define GOV_STILL_MS            2000
@@ -676,10 +679,10 @@ gov_look(const uint32_t *busy)
 		need = (uint32_t)((uint64_t)g->khz[g->row] * most * GOV_HEADROOM_PCT / 10000);
 		for (want = 0; want < cap && g->khz[want] < need; want++) {
 		}
-		if (most >= GOV_UP_BUSY) {
+		if (most >= (ui_active ? GOV_UI_UP_BUSY : GOV_UP_BUSY)) {
 			want = cap;
-		} else if (ui_active && most >= 10) {
-			uint32_t ui_floor = MIN(cap, (g->top * 3) / 5);
+		} else if (ui_active && most >= 5) {
+			uint32_t ui_floor = MIN(cap, (g->top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN);
 			if (want < ui_floor) {
 				want = ui_floor;
 			}

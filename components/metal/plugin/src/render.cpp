@@ -3485,7 +3485,7 @@ void CommandBuffer::closePass() {
     }
     const bool fullscreenFits = a640 && open_->missed == 0 && open_->gmem &&
                                 uint64_t(W) * H >= 1920u * 1080u && plan.tiles() <= 24 &&
-                                (open_->draws > 2 || open_->blends >= 2);
+                                (open_->draws > 2 || (open_->draws >= 2 && open_->blends >= 1));
     if (open_->kind != 0 && a640)
         queue_.noteRecording(open_->kind, open_->ordinal, gmemMinDraws_, open_->draws, weight, discards || fullscreenFits, open_->read != 0);
     if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
@@ -3609,7 +3609,7 @@ void CommandBuffer::closePass() {
         }
         drawSplitOk = drawSplitOk && render::gmemPlan(open_->pass, &prefix, nullptr, 1) && prefix.tiles() < plan.tiles();
         const auto worth = [&](uint32_t draws) {
-            return draws >= 32 && open_->draws >= 48 &&
+            return draws >= 16 && open_->draws >= 24 &&
                    uint64_t(draws) * (plan.tiles() - prefix.tiles()) * 4 >= uint64_t(open_->draws) * plan.tiles();
         };
         const bool head = drawSplitOk && open_->prefixWords != 0 && worth(open_->prefixDraws);
