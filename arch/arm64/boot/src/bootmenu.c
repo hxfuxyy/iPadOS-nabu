@@ -1,9 +1,28 @@
-/* Part of the loader (included by loader.c, not compiled alone): the menu shown when HakiOS starts. Volume down moves, volume up chooses. */
+/* Part of the loader (included by loader.c, not compiled alone): the menu shown when HakiOS starts. Volume moves, power chooses. */
 /* ------------------------------------------------------------------------ */
 
-#define BOOT_MENU_WAIT_S    3
-#define BOOT_MENU_SCAN_DOWN 0x02
-#define BOOT_MENU_RED       0x00e8170f
+#define BOOT_MENU_WAIT_S        3
+#define BOOT_MENU_SCAN_DOWN     0x02
+#define BOOT_MENU_SCAN_POWER    0x0102
+#define BOOT_MENU_RED           0x00e8170f
+#define BOOT_MENU_PM_PON        0x008u
+#define BOOT_MENU_PON_TYPE_REG  0x04
+#define BOOT_MENU_PON_RT_STS    0x10
+#define BOOT_MENU_PON_TYPE      0x01
+#define BOOT_MENU_PON_GEN2      0x04
+#define BOOT_MENU_PON_GEN2_PWR  0x01
+#define BOOT_MENU_PON_HLOS      0x09
+#define BOOT_MENU_PON_HLOS_PWR  0x80
+
+enum {
+	BOOT_MENU_ACT_NONE, BOOT_MENU_ACT_UP, BOOT_MENU_ACT_DOWN, BOOT_MENU_ACT_SELECT
+};
+
+struct boot_menu_pwr {
+	struct smb5_chan pon;
+	uint8_t mask;
+	int ready, live, last, down;
+};
 
 enum boot_menu_choice {
 	BOOT_MENU_HAKIOS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF,
@@ -157,22 +176,79 @@ boot_menu_draw(int selected, int seconds)
 		offmode_text(boot_menu_items[i], cx - w / 2, y, scale, color);
 	}
 	y += line;
-	boot_menu_center("VOL- MOVE   VOL+ SELECT", y, scale, grey);
+	boot_menu_center("VOL+/VOL- MOVE   POWER SELECT", y, scale, grey);
 	if (seconds > 0) {
 		count[0] = (char)('0' + seconds % 10);
 		boot_menu_center(count, y + line, scale, grey);
 	}
 }
 
+static void
+boot_menu_pwr_init(struct boot_menu_pwr *p)
+{
+	uint8_t id[2];
+
+	memset(p, 0, sizeof(*p));
+	p->last = -1;
+	if (PLAT->spmi.core == 0 || PLAT->spmi.cnfg == 0 || PLAT->spmi.observer == 0) return;
+	uint32_t n_ch = smb5_rd(PLAT->spmi.core + SMB5_ARB_FEATURES) & 0x7ffu;
+	if (n_ch == 0 || n_ch > SMB5_ARB_MAX) n_ch = SMB5_ARB_MAX;
+	for (uint32_t n = 0; n < n_ch; n++) {
+		uint32_t ppid = (smb5_rd(PLAT->spmi.core + SMB5_ARB_CHANNEL(n)) >> 8) & 0xfffu;
+		if (ppid != BOOT_MENU_PM_PON) continue;
+		uint32_t owner = smb5_rd(PLAT->spmi.cnfg + SMB5_ARB_OWNER(n)) & 7u;
+		if (!p->pon.found || owner == PLAT->spmi.ee) {
+			p->pon.found = 1;
+			p->pon.owner = owner;
+			p->pon.observer = PLAT->spmi.observer + SMB5_OBS_SYSTEM * PLAT->spmi.ee + SMB5_OBS_CHANNEL * n;
+		}
+	}
+	if (!p->pon.found || !smb5_read(&p->pon, BOOT_MENU_PON_TYPE_REG, id, 2) || id[0] != BOOT_MENU_PON_TYPE) return;
+	if (id[1] == BOOT_MENU_PON_GEN2) p->mask = BOOT_MENU_PON_GEN2_PWR;
+	else if (id[1] == BOOT_MENU_PON_HLOS) p->mask = BOOT_MENU_PON_HLOS_PWR;
+	else return;
+	p->ready = 1;
+}
+
 static int
-boot_menu_key(efi_simple_input *keys, int with_usb)
+boot_menu_pwr_poll(struct boot_menu_pwr *p)
+{
+	uint8_t status;
+
+	if (!p->ready || !smb5_read(&p->pon, BOOT_MENU_PON_RT_STS, &status, 1)) return 0;
+	int pressed = (status & p->mask) != 0;
+	int steady = pressed == p->last;
+	p->last = pressed;
+	if (!steady) return 0;
+	if (!p->live) {
+		if (!pressed) p->live = 1;
+		return 0;
+	}
+	if (pressed == p->down) return 0;
+	p->down = pressed;
+	return pressed;
+}
+
+static int
+boot_menu_poll(efi_simple_input *keys, struct boot_menu_pwr *pwr)
 {
 	efi_input_key key;
 
+	if (boot_menu_pwr_poll(pwr)) return BOOT_MENU_ACT_SELECT;
+	if (!EFI_ERROR(keys->read_key_stroke(keys, &key))) {
+		if (key.scan_code == OFFMODE_SCAN_UP) return BOOT_MENU_ACT_UP;
+		if (key.scan_code == BOOT_MENU_SCAN_DOWN) return BOOT_MENU_ACT_DOWN;
+		if (key.scan_code == BOOT_MENU_SCAN_POWER) return BOOT_MENU_ACT_SELECT;
+	}
+	return BOOT_MENU_ACT_NONE;
+}
+
+static int
+boot_menu_key(efi_simple_input *keys, struct boot_menu_pwr *pwr, int with_usb)
+{
 	for (;;) {
-		if (!EFI_ERROR(keys->read_key_stroke(keys, &key))) {
-			if (key.scan_code == OFFMODE_SCAN_UP || key.scan_code == BOOT_MENU_SCAN_DOWN) return key.scan_code;
-		}
+		int act = boot_menu_poll(keys, pwr);
+		if (act != BOOT_MENU_ACT_NONE) return act;
 		if (with_usb) usb_poll_command();
 		if (wdt_armed) wdt_pet();
 		BS->stall(20000);
@@ -180,15 +256,15 @@ boot_menu_key(efi_simple_input *keys, int with_usb)
 }
 
 static int
-boot_menu_confirm_reset(efi_simple_input *keys, int with_usb)
+boot_menu_confirm_reset(efi_simple_input *keys, struct boot_menu_pwr *pwr, int with_usb)
 {
 	uint32_t scale = boot_menu_scale(), line = 12 * scale;
 	uint32_t y = boot_menu_header();
 
 	boot_menu_center("ERASE ALL DATA?", y, scale, BOOT_MENU_RED);
 	boot_menu_center("APPS, SETTINGS AND FILES WILL BE GONE", y + line, scale, 0x00ffffff);
-	boot_menu_center("VOL+ ERASE   VOL- BACK", y + 3 * line, scale, 0x00808080);
-	return boot_menu_key(keys, with_usb) == OFFMODE_SCAN_UP;
+	boot_menu_center("POWER ERASE   VOL BACK", y + 3 * line, scale, 0x00808080);
+	return boot_menu_key(keys, pwr, with_usb) == BOOT_MENU_ACT_SELECT;
 }
 
 static enum boot_menu_choice
@@ -196,6 +272,7 @@ boot_menu(int with_usb)
 {
 	efi_simple_input *keys = ST->con_in;
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), start = READ_SYSREG(CNTVCT_EL0);
+	struct boot_menu_pwr pwr;
 	int selected = BOOT_MENU_HAKIOS, waiting = 1, shown = -1;
 
 	if (SCREEN.base == 0 || keys == NULL) return BOOT_MENU_HAKIOS;
@@ -203,18 +280,22 @@ boot_menu(int with_usb)
 	boot_menu_count = boot_android >= 0 ? BOOT_MENU_COUNT : BOOT_MENU_COUNT - 1;
 	print("bootmenu: Android %s\n", boot_android == BOOT_ANDROID_REBOOT ? "after a reboot (dual boot)" :
 	    boot_android == 0 ? "in slot _a" : boot_android == 1 ? "in slot _b" : "not found");
+	boot_menu_pwr_init(&pwr);
 	screen_quiet = 1;
 	for (;;) {
-		efi_input_key key;
 		uint64_t now = READ_SYSREG(CNTVCT_EL0);
 		int left = waiting ? BOOT_MENU_WAIT_S - (int)((now - start) / freq) : 0;
+		int act;
 
 		if (waiting && left <= 0) break;
-		if (!EFI_ERROR(keys->read_key_stroke(keys, &key))) {
+		act = boot_menu_poll(keys, &pwr);
+		if (act != BOOT_MENU_ACT_NONE) {
 			waiting = 0;
-			if (key.scan_code == OFFMODE_SCAN_UP) {
-				if (selected != BOOT_MENU_RESET || boot_menu_confirm_reset(keys, with_usb)) break;
-			} else if (key.scan_code == BOOT_MENU_SCAN_DOWN) {
+			if (act == BOOT_MENU_ACT_SELECT) {
+				if (selected != BOOT_MENU_RESET || boot_menu_confirm_reset(keys, &pwr, with_usb)) break;
+			} else if (act == BOOT_MENU_ACT_UP) {
+				selected = (selected + boot_menu_count - 1) % boot_menu_count;
+			} else if (act == BOOT_MENU_ACT_DOWN) {
 				selected = (selected + 1) % boot_menu_count;
 			}
 			shown = -1;
