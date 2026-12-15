@@ -60,6 +60,8 @@ enum {
 	WCN3990_MLME_IDLE = 0,
 	WCN3990_MLME_AUTH,
 	WCN3990_MLME_ASSOC,
+	WCN3990_MGMT_TX_NO_ACK = 3,
+	WCN3990_MLME_RETRY_MS = 10,
 };
 
 static struct {
@@ -1398,15 +1400,24 @@ wcn3990_mlme_exchange(const struct hakios_sta_bss *bss, unsigned exchange)
 	return wcn3990_auth.reply_status == 0 ? 0 : EACCES;
 }
 
-/* Match Redwood's bounded retry when the AP is silent after successful TX. */
+/* Match Redwood's bounded retry when the AP is silent after TX or does not acknowledge the frame. */
 static int
 wcn3990_mlme_exchange_retry(const struct hakios_sta_bss *bss, unsigned exchange)
 {
 	int error;
 	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		if (attempt != 0) {
+			sleep_ms(WCN3990_MLME_RETRY_MS);
+		}
 		error = wcn3990_mlme_exchange(bss, exchange);
-		if (error != ETIMEDOUT || wcn3990_auth.pending || wcn3990_auth.tx_status != 0) {
+		bool silent = error == ETIMEDOUT && !wcn3990_auth.pending && wcn3990_auth.tx_status == 0;
+		bool unacked = error == EIO && !wcn3990_auth.pending && wcn3990_auth.tx_status == WCN3990_MGMT_TX_NO_ACK;
+		if (!silent && !unacked) {
 			break;
+		}
+		if (unacked) {
+			tell("WCN3990: %s not acknowledged by the access point, attempt %u of 3\n",
+			    exchange == WCN3990_MLME_ASSOC ? "ASSOC" : "AUTH", attempt + 1);
 		}
 	}
 	return error;

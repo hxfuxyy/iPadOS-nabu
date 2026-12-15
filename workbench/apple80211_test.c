@@ -109,6 +109,8 @@ static uint32_t event_codes[32];
 static unsigned event_code_count;
 static uint8_t link_payload[32];
 static unsigned link_payload_len;
+static uint8_t rssi_payload[0x250];
+static unsigned rssi_payload_len, rssi_events;
 
 static int
 test_post(struct kev_msg *message)
@@ -118,6 +120,13 @@ test_post(struct kev_msg *message)
 	}
 	if (message->dv[1].data_length == sizeof(event_payload)) {
 		memcpy(event_payload, message->dv[1].data_ptr, sizeof(event_payload));
+	}
+	if (message->event_code == 39) {
+		rssi_events++;
+		rssi_payload_len = (unsigned)message->dv[1].data_length;
+		if (rssi_payload_len == sizeof(rssi_payload)) {
+			memcpy(rssi_payload, message->dv[1].data_ptr, sizeof(rssi_payload));
+		}
 	}
 	if (message->event_code == 4 && message->dv[1].data_length <= sizeof(link_payload)) {
 		link_payload_len = (unsigned)message->dv[1].data_length;
@@ -718,8 +727,23 @@ link_status_and_metrics(void)
 	    event_codes[2] == EVENT_BSSID_CHANGED &&
 	    event_codes[3] == EVENT_RSN_HANDSHAKE_DONE &&
 	    event_codes[4] == EVENT_LINK_CHANGED &&
-	    event_codes[5] == EVENT_LINK_QUALITY,
+	    event_codes[5] == EVENT_RSSI_CHANGED,
 	    "WPA2-PSK join events: count=%u", event_code_count);
+	CHECK(rssi_payload_len == 0x250, "RSSI event payload size: %u", rssi_payload_len);
+	struct apple80211_rssi_changed signal;
+	memcpy(&signal, rssi_payload, sizeof(signal));
+	CHECK(rssi_payload[0] == 1 && rssi_payload[0xb] == 1 && rssi_payload[0xe] == 1 && rssi_payload[8] == 0 &&
+	    rssi_payload[0x12] == 0 && rssi_payload[0x22c] == 0 && rssi_payload[0x1a0] == 0 && rssi_payload[0x18c] == 0 &&
+	    rssi_payload[0x1a4] == 0, "RSSI event validity bytes");
+	CHECK(signal.rssi == -55 && signal.snr == 40 && signal.noise == DEFAULT_NOISE_DBM && signal.channel == 36 &&
+	    (signal.channel_flags & CHANNEL_5GHZ) != 0, "RSSI event: rssi=%d snr=%d noise=%d channel=%u flags=%#x",
+	    signal.rssi, signal.snr, signal.noise, signal.channel, signal.channel_flags);
+
+	rssi_events = 0;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
+	CHECK(rssi_events == 1 && event_code_count == 1 && event_codes[0] == EVENT_RSSI_CHANGED,
+	    "periodic signal while joined: %u events", event_code_count);
 	CHECK(link_payload_len == sizeof(link), "link payload size: %u", link_payload_len);
 	memcpy(&link, link_payload, sizeof(link));
 	CHECK(link.down == 0 && link.rssi == -55 && link.noise == DEFAULT_NOISE_DBM && link.snr == 40,
@@ -771,14 +795,14 @@ link_status_and_metrics(void)
 	    event_codes[0] == EVENT_SSID_CHANGED &&
 	    event_codes[1] == EVENT_BSSID_CHANGED &&
 	    event_codes[2] == EVENT_LINK_CHANGED &&
-	    event_codes[3] == EVENT_LINK_QUALITY,
+	    event_codes[3] == EVENT_RSSI_CHANGED,
 	    "802.1X link defers RSN_HANDSHAKE_DONE until port event: %u", event_code_count);
 
 	state.security = HAKIOS_STA_OPEN;
 	event_code_count = 0;
 	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
 	CHECK(event_code_count == 4 && event_codes[2] == EVENT_LINK_CHANGED &&
-	    event_codes[3] == EVENT_LINK_QUALITY, "open link omits RSN_HANDSHAKE_DONE");
+	    event_codes[3] == EVENT_RSSI_CHANGED, "open link omits RSN_HANDSHAKE_DONE");
 
 	state.phase = HAKIOS_STA_IDLE;
 	event_code_count = 0;
@@ -786,6 +810,9 @@ link_status_and_metrics(void)
 	memcpy(&link, link_payload, sizeof(link));
 	CHECK(event_code_count == 3 && link.down == 1 && link.rssi == 0 && link.noise == 0 && link.snr == 0,
 	    "link down clears metrics");
+	rssi_events = 0;
+	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
+	CHECK(rssi_events == 0, "no RSSI event when not joined");
 }
 
 int

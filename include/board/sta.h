@@ -94,6 +94,7 @@ enum hakios_sta_event {
 	HAKIOS_STA_JOIN_DONE,
 	HAKIOS_STA_LINK,
 	HAKIOS_STA_PORT,
+	HAKIOS_STA_SIGNAL,
 };
 
 #ifdef KERNEL

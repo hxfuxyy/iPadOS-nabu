@@ -36,6 +36,8 @@
 
 #define HEARD_MOST      128
 #define CHANNELS_MOST   96
+#define SIGNAL_FIRST_MS 3000
+#define SIGNAL_EVERY_MS 15000
 
 static LCK_GRP_DECLARE(sta_lock_group, "hakios-sta");
 static LCK_MTX_DECLARE(sta_lock, &sta_lock_group);
@@ -56,6 +58,7 @@ static bool save_join, restore_join;
 static uint64_t rejoin_at;
 static unsigned rejoin_tries;
 static bool rejoining;
+static uint64_t signal_at;
 
 static struct hakios_sta_bss *heard;
 static unsigned heard_count;
@@ -89,6 +92,21 @@ rejoin_later(void)
 	rejoin_at = deadline;
 }
 
+static void
+signal_later(uint32_t ms)
+{
+	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &signal_at);
+}
+
+static uint64_t
+next_deadline(void)
+{
+	if (rejoin_at == 0 || (signal_at != 0 && signal_at < rejoin_at)) {
+		return signal_at;
+	}
+	return rejoin_at;
+}
+
 static bool
 heard_standing(void)
 {
@@ -115,11 +133,16 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 	for (;;) {
 		const struct hakios_sta_ops *ops;
 		bool power = false, power_on = false, leave = false, do_join = false, do_rejoin = false, do_scan = false;
-		bool do_pmk = false, save = false, restore = false;
+		bool do_pmk = false, save = false, restore = false, do_signal = false;
 		int error = 0;
 
 		lck_mtx_lock(&sta_lock);
-		while (sta_ops == NULL || !(asked_power || asked_leave || asked_pmk || asked_join || asked_scan)) {
+		while (sta_ops == NULL || !(asked_power || asked_leave || asked_pmk || asked_join || asked_scan || do_signal)) {
+			if (signal_at != 0 && sta_ops != NULL && mach_absolute_time() >= signal_at) {
+				signal_at = 0;
+				do_signal = sta_on;
+				continue;
+			}
 			if (rejoin_at != 0 && sta_ops != NULL && mach_absolute_time() >= rejoin_at) {
 				rejoin_at = 0;
 				if (standing.ssid_length != 0 && sta_on) {
@@ -129,8 +152,8 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 				}
 				continue;
 			}
-			if (rejoin_at != 0) {
-				lck_mtx_sleep_deadline(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_ops, THREAD_UNINT, rejoin_at);
+			if (next_deadline() != 0) {
+				lck_mtx_sleep_deadline(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_ops, THREAD_UNINT, next_deadline());
 			} else {
 				lck_mtx_sleep(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_ops, THREAD_UNINT);
 			}
@@ -158,10 +181,16 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			join = asked_join_what;
 			bzero(&asked_join_what, sizeof(asked_join_what));
 			asked_join = false;
-		} else {
+		} else if (asked_scan) {
 			do_scan = true;
 			scan = asked_scan_what;
 			asked_scan = false;
+		}
+		if (do_signal && (power || leave || do_pmk || do_join || do_scan)) {
+			if (do_pmk || do_scan) {
+				signal_later(SIGNAL_FIRST_MS);
+			}
+			do_signal = false;
 		}
 		sta_calls = true;
 		lck_mtx_unlock(&sta_lock);
@@ -180,6 +209,9 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 				hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 			}
 			lck_mtx_lock(&sta_lock);
+			if (!power_on) {
+				signal_at = 0;
+			}
 			if (!asked_power && error != 0) {
 				sta_on = !power_on;
 			}
@@ -192,6 +224,9 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			hakios_apple80211_event(HAKIOS_STA_POWER, error == 0 ? power_on : !power_on);
 		} else if (leave) {
 			ops->leave();
+			lck_mtx_lock(&sta_lock);
+			signal_at = 0;
+			lck_mtx_unlock(&sta_lock);
 			hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 		} else if (do_pmk) {
 			hakios_wifi_tell("sta: 802.1X PMK handshake start\n");
@@ -213,6 +248,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 
 			lck_mtx_lock(&sta_lock);
 			if (error == 0) {
+				signal_later(SIGNAL_FIRST_MS);
 				if (save) {
 					standing = join;
 				} else if (restore) {
@@ -253,6 +289,23 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 				}
 				lck_mtx_unlock(&sta_lock);
 			}
+		} else if (do_signal) {
+			struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
+			bool joined = false;
+
+			if (state != NULL) {
+				ops->state(state);
+				joined = state->phase == HAKIOS_STA_JOINED;
+				kfree_data(state, sizeof(*state));
+			}
+			if (joined) {
+				hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
+			}
+			lck_mtx_lock(&sta_lock);
+			if (joined && signal_at == 0 && sta_on) {
+				signal_later(SIGNAL_EVERY_MS);
+			}
+			lck_mtx_unlock(&sta_lock);
 		}
 
 		lck_mtx_lock(&sta_lock);
@@ -278,6 +331,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 		rejoin_at = 0;
 		rejoin_tries = 0;
 		rejoining = false;
+		signal_at = 0;
 		while (sta_calls || sta_reads != 0) {
 			lck_mtx_sleep(&sta_lock, LCK_SLEEP_DEFAULT, (event_t)&sta_calls, THREAD_UNINT);
 		}

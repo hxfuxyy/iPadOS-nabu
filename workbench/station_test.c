@@ -353,6 +353,32 @@ off_while_joined(void)
 	CHECK(!called("off off "), "duplicate off requests reached the driver");
 }
 
+/* joined: the signal is said a moment after the join and again while joined; never once the link is left */
+static void
+signal_while_joined(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join(&home) == 0, "asked");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(!had(HAKIOS_STA_SIGNAL, 0), "no signal at once");
+	WAIT_FOR(had(HAKIOS_STA_SIGNAL, 0), SIGNAL_FIRST_MS + 2000);
+	CHECK(had(HAKIOS_STA_SIGNAL, 0), "signal after the join");
+	CHECK(signal_at != 0, "signal again later");
+	CHECK(hakios_sta_ask_leave() == 0, "leave");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 0), 3000);
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(signal_at == 0, "no signal once left");
+	events_n = 0;
+	phase = HAKIOS_STA_IDLE;
+	join_error = EIO;
+	CHECK(hakios_sta_ask_join(&home) == 0, "asked again");
+	WAIT_FOR(had(HAKIOS_STA_JOIN_DONE, EIO), 3000);
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(signal_at == 0, "no signal after a failed join");
+}
+
 /* the radio's driver refuses to switch: the power is said as it stays */
 static void
 power_refused(void)
@@ -592,6 +618,7 @@ main(int argc, char **argv)
 		{ "standing_lost_scan_rejoin", standing_lost_scan_rejoin }, { "failed_first_standing", failed_first_standing },
 		{ "leave_keeps_standing", leave_keeps_standing }, { "enterprise_clears_standing", enterprise_clears_standing },
 		{ "standing_rejoin_state_and_events", standing_rejoin_state_and_events },
+		{ "signal_while_joined", signal_while_joined },
 	};
 
 	if (argc < 2) {

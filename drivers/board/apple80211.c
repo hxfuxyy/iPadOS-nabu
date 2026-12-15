@@ -201,6 +201,21 @@ struct apple80211_link_changed {
 	uint8_t unused_3[4];
 };
 
+struct apple80211_rssi_changed {
+	uint8_t rssi_known, unused_0[3];
+	int32_t rssi;
+	uint8_t chains_known, chain_rssi[2], snr_known;
+	int16_t snr;
+	uint8_t noise_known, unused_1;
+	int16_t noise;
+	uint8_t unused_2[0x244 - 0x12];
+	uint32_t channel, channel_flags;
+	uint8_t unused_3[4];
+};
+
+_Static_assert(sizeof(struct apple80211_rssi_changed) == 0x250 && offsetof(struct apple80211_rssi_changed, rssi) == 4 &&
+    offsetof(struct apple80211_rssi_changed, snr) == 0xc && offsetof(struct apple80211_rssi_changed, noise) == 0x10 &&
+    offsetof(struct apple80211_rssi_changed, channel) == 0x244, "the RSSI event as IO80211 of iPadOS 27 reads it");
 _Static_assert(sizeof(struct apple80211_assoc) == 592 && offsetof(struct apple80211_assoc, key) == 0x48,
     "the association request as Darwin 16.5 has it");
 _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct apple80211_link_changed, reason) == 0x14,
@@ -217,7 +232,7 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
 
 /* Apple80211's events (APPLE80211_M_...) */
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10, EVENT_LINK_QUALITY = 17, EVENT_RSN_HANDSHAKE_DONE = 20 };
+       EVENT_SCAN_DONE = 10, EVENT_RSN_HANDSHAKE_DONE = 20, EVENT_RSSI_CHANGED = 39 };
 
 static const char interface_name[16] = "en0";
 
@@ -965,10 +980,36 @@ post(uint32_t code, const void *data, uint32_t length)
 	}
 	int error = kev_post_msg(&message);
 
-	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_LINK_QUALITY ||
-	    code == EVENT_RSN_HANDSHAKE_DONE) {
+	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_RSN_HANDSHAKE_DONE) {
 		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
 	}
+}
+
+static void
+post_rssi(const struct hakios_sta_state *state)
+{
+	static unsigned said;
+	struct apple80211_rssi_changed *signal = kalloc_data(sizeof(*signal), Z_WAITOK | Z_ZERO);
+	struct apple80211_channel channel;
+
+	if (signal == NULL) {
+		return;
+	}
+	channel_fill(&channel, state->bss.frequency, bss_channel_flags(state->bss.frequency));
+	signal->rssi_known = 1;
+	signal->rssi = state->bss.rssi;
+	signal->snr_known = 1;
+	signal->snr = bss_snr(state->bss.rssi);
+	signal->noise_known = 1;
+	signal->noise = DEFAULT_NOISE_DBM;
+	signal->channel = channel.channel;
+	signal->channel_flags = channel.flags;
+	post(EVENT_RSSI_CHANGED, signal, sizeof(*signal));
+	if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8) {
+		hakios_wifi_tell("apple80211: event %u (RSSI %d dBm, channel %u), payload %zu bytes\n", EVENT_RSSI_CHANGED,
+		    signal->rssi, signal->channel, sizeof(*signal));
+	}
+	kfree_data(signal, sizeof(*signal));
 }
 
 /* What the station side says has happened (drivers/wifi/hakios_sta.c calls this, on its thread or the station's). */
@@ -979,9 +1020,11 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 
 	if (said < 2000) {
 		said++;
-		hakios_wifi_tell("apple80211: the station says: %s, %d\n", event == HAKIOS_STA_POWER ? "power" :
-		    event == HAKIOS_STA_SCAN_DONE ? "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" :
-		    event == HAKIOS_STA_PORT ? "the 802.1X port" : "the link", status);
+		if (event != HAKIOS_STA_SIGNAL) {
+			hakios_wifi_tell("apple80211: the station says: %s, %d\n", event == HAKIOS_STA_POWER ? "power" :
+			    event == HAKIOS_STA_SCAN_DONE ? "a scan is over" : event == HAKIOS_STA_JOIN_DONE ? "a join is over" :
+			    event == HAKIOS_STA_PORT ? "the 802.1X port" : "the link", status);
+		}
 	}
 	switch (event) {
 	case HAKIOS_STA_POWER:
@@ -1011,17 +1054,17 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
 			                                .reason = status != 1 && status != 0 ? 4 : 0 };
 		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
-		bool psk_done = false;
+		bool psk_done = false, joined = false;
 
 		if (state != NULL) {
 			hakios_sta_state(state);
-			if (status == 1 && state->phase == HAKIOS_STA_JOINED) {
+			joined = status == 1 && state->phase == HAKIOS_STA_JOINED;
+			if (joined) {
 				link.rssi = state->bss.rssi;
 				link.noise = DEFAULT_NOISE_DBM;
 				link.snr = (uint16_t)bss_snr(state->bss.rssi);
 				psk_done = state->security == HAKIOS_STA_WPA2_PSK;
 			}
-			kfree_data(state, sizeof(*state));
 		}
 		post(EVENT_SSID_CHANGED, NULL, 0);
 		post(EVENT_BSSID_CHANGED, NULL, 0);
@@ -1029,8 +1072,23 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
 		}
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
-		if (status == 1 && !link.down) {
-			post(EVENT_LINK_QUALITY, NULL, 0);
+		if (joined) {
+			post_rssi(state);
+		}
+		if (state != NULL) {
+			kfree_data(state, sizeof(*state));
+		}
+		break;
+	}
+	case HAKIOS_STA_SIGNAL: {
+		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
+
+		if (state != NULL) {
+			hakios_sta_state(state);
+			if (state->phase == HAKIOS_STA_JOINED) {
+				post_rssi(state);
+			}
+			kfree_data(state, sizeof(*state));
 		}
 		break;
 	}

@@ -32,6 +32,19 @@ done
 "$cc_bin" "${flags[@]}" -Idrivers workbench/sleep_core_test.c -o "$scratch/sleep_core_test"
 "$scratch/sleep_core_test"
 
+python3 tools/boards.py --devices workbench/devices gen --out "$scratch/boards" > /dev/null
+tools/kernel-view.sh "$scratch/kernel"
+fake_flags=(-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas -O1 -g -pthread -Iworkbench
+    -Iworkbench/fakekernel -I"$scratch/kernel/bsd/dev" -I"$scratch/kernel/bsd" -I"$scratch/boards")
+for test in apple80211_test station_test; do
+    "$cc_bin" "${fake_flags[@]}" workbench/fakekernel/fakekernel.c "workbench/$test.c" -o "$scratch/$test"
+    scenarios=$("$scratch/$test")
+    while IFS= read -r scenario; do
+        "$scratch/$test" "$scenario"
+    done <<< "$scenarios"
+    echo "$test: $(wc -l <<< "$scenarios") scenarios passed"
+done
+
 arch/arm64/boot/build.sh
 bash arch/arm64/boot/refind/build.sh "$scratch/hakios.efi"
 "$cc_bin" "${flags[@]}" workbench/refind_test.c -o "$scratch/refind_test"
