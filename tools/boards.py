@@ -112,6 +112,9 @@ BOARD_SCHEMA = {
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False),
                   'i2c': (int, False), 'address': (int, False), 'sda': (int, False), 'scl': (int, False)},
+    'charge_pump': {'type': (('bq25970', 'ln8000'), True), 'i2c': (int, True), 'address': (int, True),
+                    'slave_address': (int, False), 'alt_address': (int, False),
+                    'sda': (int, True), 'scl': (int, True), 'interrupt': (int, False)},
     'thermal': {'floor_mhz': ([int], False), 'trip_tenths': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
@@ -593,6 +596,23 @@ def load(problems=None):
                 problems.add(f'{rel} [backlight]', 'sda and scl must be different TLMM pins, 0 to 255')
             if not 1 <= light.get('min', 0) < light.get('max', 0) <= 2047:
                 problems.add(f'{rel} [backlight]', 'ktz8866 needs 1 <= min < max <= 2047 (never black)')
+        cp = data.get('charge_pump')
+        if cp is not None:
+            if not soc.get('pins', {}).get('tlmm'):
+                problems.add(rel, 'charge-pump needs pins { tlmm } in soc.dtsi')
+            if not 0 < cp['i2c'] <= 0xffffffff or cp['i2c'] % 0x1000:
+                problems.add(f'{rel} [charge-pump]', 'i2c must be a page-aligned serial engine address')
+            if not 0x08 <= cp['address'] <= 0x77:
+                problems.add(f'{rel} [charge-pump]', 'address must be a non-reserved 7-bit I2C address')
+            if 'slave_address' in cp and (not 0x08 <= cp['slave_address'] <= 0x77 or cp['slave_address'] == cp['address']):
+                problems.add(f'{rel} [charge-pump]', 'slave-address must be a distinct non-reserved 7-bit I2C address')
+            if 'alt_address' in cp and (not 0x08 <= cp['alt_address'] <= 0x77 or cp['alt_address'] == cp['address'] or
+                                        cp['alt_address'] == cp.get('slave_address')):
+                problems.add(f'{rel} [charge-pump]', 'alt-address must be a distinct non-reserved 7-bit I2C address')
+            if not (0 <= cp['sda'] <= 255 and 0 <= cp['scl'] <= 255 and cp['sda'] != cp['scl']):
+                problems.add(f'{rel} [charge-pump]', 'sda and scl must be different TLMM pins, 0 to 255')
+            if 'interrupt' in cp and (not 0 <= cp['interrupt'] <= 255 or cp['interrupt'] in (cp['sda'], cp['scl'])):
+                problems.add(f'{rel} [charge-pump]', 'interrupt must be a distinct TLMM pin, 0 to 255')
         motor = data.get('haptic')
         if motor is not None:
             wires = [motor[key] for key in ('sda', 'scl', 'reset', 'interrupt')]
@@ -901,6 +921,17 @@ def table_text(socs, boards):
             ]
         else:
             out.append(f'\t\t.backlight = {{ .type = {kind} }},')
+        cp = board.get('charge_pump')
+        if cp:
+            cp_kind = {'bq25970': 'HAKIOS_CHARGE_PUMP_BQ25970',
+                       'ln8000': 'HAKIOS_CHARGE_PUMP_LN8000'}[cp['type']]
+            out += [
+                '\t\t.charge_pump = {',
+                f'\t\t\t.type = {cp_kind}, .i2c = {cp["i2c"]:#010x}, .address = {cp["address"]:#x},',
+                f'\t\t\t.slave_address = {cp.get("slave_address", 0):#x}, .alt_address = {cp.get("alt_address", 0):#x},',
+                f'\t\t\t.sda = {cp["sda"]}, .scl = {cp["scl"]}, .interrupt = {cp.get("interrupt", 0)},',
+                '\t\t},',
+            ]
         virtio = soc.get('virtio')
         if virtio:
             out.append(f'\t\t.virtio = {{ .mmio = {virtio["mmio"]:#010x}, .transports = {virtio["transports"]} }},')

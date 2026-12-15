@@ -570,6 +570,38 @@ test_smb5_cp_handoff(void)
 	assert(s.icl == SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA);
 }
 
+static void
+test_board_wiring_and_ln8000_detect(void)
+{
+	assert(bq25970_bus_config_valid(0x00890000u, 0x66u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0u, 0x66u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0x00890004u, 0x66u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0x00890000u, 0x00u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0x00890000u, 0x07u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0x00890000u, 0x78u, 51u, 52u));
+	assert(!bq25970_bus_config_valid(0x00890000u, 0x66u, 51u, 51u));
+
+	struct fake_bq f = { 0 };
+	struct bq25970_i2c_ops ops = {
+		.read_byte = fake_bq_read,
+		.write_byte = fake_bq_write,
+		.ctx = &f,
+	};
+	uint8_t id = 0;
+
+	f.regs[LN8000_REG_DEVICE_ID] = LN8000_DEVICE_ID;
+	assert(bq25970_probe_ln8000_id(&ops, LN8000_ADDR_DEFAULT, &id));
+	assert(id == LN8000_DEVICE_ID);
+	assert(f.writes == 0);
+
+	assert(!bq25970_probe_ln8000_id(&ops, 0x00u, &id));
+	f.regs[LN8000_REG_DEVICE_ID] = 0xffu;
+	assert(!bq25970_probe_ln8000_id(&ops, LN8000_ADDR_DEFAULT, &id));
+	f.fail_read = true;
+	assert(!bq25970_probe_ln8000_id(&ops, LN8000_ADDR_DEFAULT, &id));
+	assert(f.writes == 0);
+}
+
 int
 main(void)
 {
@@ -580,6 +612,7 @@ main(void)
 	test_qc3_pulse_tracker();
 	test_pd_pps_and_phy();
 	test_smb5_cp_handoff();
+	test_board_wiring_and_ln8000_detect();
 	printf("bq25970_test: ok\n");
 	return 0;
 }

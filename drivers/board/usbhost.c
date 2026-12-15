@@ -3335,20 +3335,23 @@ bq_i2c_write(void *ctx, uint8_t addr, uint8_t reg, uint8_t val)
 static void
 bq_probe_bus(void)
 {
-	static const struct {
-		unsigned sda;
-		unsigned scl;
-	} candidates[] = {
-		{ 31u, 32u },
-		{ 4u, 5u },
-		{ 47u, 48u },
-		{ 114u, 115u },
-		{ 83u, 84u },
-		{ 87u, 88u },
-	};
 	const struct hakios_board *board = hakios_board();
 
-	if (board == NULL || board->pins.tlmm == 0) {
+	if (board == NULL || board->pins.tlmm == 0 ||
+	    board->charge_pump.type == HAKIOS_CHARGE_PUMP_NONE) {
+		return;
+	}
+	if (!bq25970_bus_config_valid(board->charge_pump.i2c, board->charge_pump.address,
+	    board->charge_pump.sda, board->charge_pump.scl)) {
+		hakios_say("bq25970: %s: incomplete charge-pump profile; nothing done\n", board->name);
+		return;
+	}
+	if (board->charge_pump.type == HAKIOS_CHARGE_PUMP_LN8000) {
+		hakios_say("bq25970: %s: LN8000 charge pump not driven; using PM8150B 5 V charging\n",
+		    board->name);
+		return;
+	}
+	if (board->charge_pump.type != HAKIOS_CHARGE_PUMP_BQ25970) {
 		return;
 	}
 	bq_tlmm = ml_io_map(board->pins.tlmm, TLMM_SIZE);
@@ -3360,22 +3363,19 @@ bq_probe_bus(void)
 		.write_byte = bq_i2c_write,
 		.ctx = &bq_bus,
 	};
-	for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-		bq_bus = (struct i2c_gpio){
-			.claim_egpio = true,
-			.sda = candidates[i].sda,
-			.scl = candidates[i].scl,
-		};
-		bq_master = (struct bq25970_dev){ .ops = ops, .addr = BQ25970_ADDR_MASTER };
-		bq_slave = (struct bq25970_dev){ .ops = ops, .addr = BQ25970_ADDR_SLAVE };
-		bq_dual = false;
-		if (bq25970_probe(&bq_master)) {
+	bq_bus = (struct i2c_gpio){
+		.claim_egpio = true,
+		.sda = board->charge_pump.sda,
+		.scl = board->charge_pump.scl,
+	};
+	bq_master = (struct bq25970_dev){ .ops = ops, .addr = board->charge_pump.address };
+	bq_slave = (struct bq25970_dev){ .ops = ops, .addr = board->charge_pump.slave_address };
+	bq_dual = false;
+	if (bq25970_probe(&bq_master)) {
+		if (board->charge_pump.slave_address >= 0x08u &&
+		    board->charge_pump.slave_address <= 0x77u &&
+		    board->charge_pump.slave_address != board->charge_pump.address) {
 			bq_dual = bq25970_probe(&bq_slave);
-		} else {
-			bq_master.addr = BQ25970_ADDR_SLAVE;
-			if (!bq25970_probe(&bq_master)) {
-				continue;
-			}
 		}
 		bool ok = bq25970_init_safe(&bq_master, bq_dual);
 		if (ok && bq_dual && !bq25970_init_safe(&bq_slave, true)) {
@@ -3383,12 +3383,23 @@ bq_probe_bus(void)
 			bq_slave.present = false;
 			ok = bq25970_init_safe(&bq_master, false);
 		}
-		hakios_say("bq25970: found master=0x%02x part=0x%02x slave=%u on GPIO %u/%u (init=%s)\n",
+		hakios_say("bq25970: found master=0x%02x part=0x%02x slave=%u on SE %#x GPIO %u/%u (init=%s)\n",
 		    (unsigned)bq_master.addr, (unsigned)bq_master.part_info, (unsigned)bq_dual,
-		    bq_bus.sda, bq_bus.scl, ok ? "ok" : "failed");
+		    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl, ok ? "ok" : "failed");
 		return;
 	}
-	hakios_say("bq25970: not detected; using PM8150B 5 V charging\n");
+	uint8_t ln_id = 0;
+	if (board->charge_pump.alt_address >= 0x08u &&
+	    board->charge_pump.alt_address <= 0x77u &&
+	    bq25970_probe_ln8000_id(&ops, board->charge_pump.alt_address, &ln_id)) {
+		hakios_say("bq25970: detected LN8000 at 0x%02x (id=0x%02x) on SE %#x GPIO %u/%u; "
+		    "not driven, using PM8150B 5 V charging\n",
+		    (unsigned)board->charge_pump.alt_address, (unsigned)ln_id,
+		    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl);
+		return;
+	}
+	hakios_say("bq25970: not detected on SE %#x GPIO %u/%u addr 0x%02x; using PM8150B 5 V charging\n",
+	    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl, (unsigned)board->charge_pump.address);
 }
 
 static bool

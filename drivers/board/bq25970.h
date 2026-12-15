@@ -11,6 +11,10 @@
 #define BQ25970_PART_NUM_BQ25970        0x00u
 #define BQ25970_PART_NUM_SC8551         0x03u
 
+#define LN8000_ADDR_DEFAULT             0x51u
+#define LN8000_REG_DEVICE_ID            0x00u
+#define LN8000_DEVICE_ID                0x42u
+
 #define BQ25970_REG_BAT_OVP             0x00u
 #define BQ25970_REG_BAT_OVP_ALM         0x01u
 #define BQ25970_REG_BAT_OCP             0x02u
@@ -322,6 +326,38 @@ bq25970_probe(struct bq25970_dev *dev)
 	dev->part_info = part;
 	dev->present = true;
 	return true;
+}
+
+static inline bool
+bq25970_bus_config_valid(uint32_t i2c, uint8_t address, uint8_t sda, uint8_t scl)
+{
+	if (i2c == 0 || (i2c & 0xfffu) != 0) {
+		return false;
+	}
+	if (address < 0x08u || address > 0x77u) {
+		return false;
+	}
+	if (sda == scl) {
+		return false;
+	}
+	return true;
+}
+
+static inline bool
+bq25970_probe_ln8000_id(const struct bq25970_i2c_ops *ops, uint8_t addr, uint8_t *id_out)
+{
+	uint8_t id = 0;
+
+	if (ops == NULL || ops->read_byte == NULL || addr < 0x08u || addr > 0x77u) {
+		return false;
+	}
+	if (!ops->read_byte(ops->ctx, addr, LN8000_REG_DEVICE_ID, &id)) {
+		return false;
+	}
+	if (id_out != NULL) {
+		*id_out = id;
+	}
+	return id == LN8000_DEVICE_ID;
 }
 
 static inline bool

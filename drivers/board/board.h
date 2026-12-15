@@ -60,6 +60,12 @@ enum {
 	HAKIOS_BACKLIGHT_SOFT = 2,
 };
 
+enum {
+	HAKIOS_CHARGE_PUMP_NONE    = 0,
+	HAKIOS_CHARGE_PUMP_BQ25970 = 1,
+	HAKIOS_CHARGE_PUMP_LN8000  = 2,
+};
+
 /* how a camera sensor's supply is switched (board: sensor@N { } vana, vdig, vio) */
 enum {
 	HAKIOS_SUPPLY_NONE = 0,
@@ -112,6 +118,13 @@ struct hakios_board {
 		uint32_t i2c;
 		uint8_t address, sda, scl;
 	} backlight;
+
+	struct {
+		uint8_t type;
+		uint32_t i2c;
+		uint8_t address, slave_address, alt_address;
+		uint8_t sda, scl, interrupt;
+	} charge_pump;
 
 	/* the Adreno's blocks (soc: adreno { }); what differs from one phone to the next is gpu { } below */
 	struct {

@@ -67,6 +67,16 @@
 		max = <2047>;
 	};
 
+	charge-pump {
+		type = "bq25970";
+		i2c = <0x00890000>;
+		address = <0x66>;
+		alt-address = <0x51>;
+		sda = <51>;
+		scl = <52>;
+		interrupt = <36>;
+	};
+
 	buttons {
 		pon = <0x008>;
 		pon-name = "the PM8150's power-on block";
