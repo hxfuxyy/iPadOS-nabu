@@ -103,6 +103,7 @@
 #include "hakios-metal/boot_args.h"
 #include "hakios-metal/hakios_metal.h"
 #include "ca_paths.h"
+#include "ycbcr_gpu.h"
 #include "../../../wallpaper/poster_mode.h"
 
 /* --- printing ----------------------------------------------------------------------------------------------- */
@@ -547,8 +548,12 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 	char _targetName[96];
 	id _architecture;
 	NSString *_name;
+	hakios_metal_program *_ycbcrProgram;
+	BOOL _ycbcrTried;
+	pthread_mutex_t _ycbcrLock;
 }
 - (hakios_metal_device *)hakiosDevice;
+- (hakios_metal_program *)hakiosYCbCrProgram;
 @end
 
 @interface HakiosMetalBuffer : _MTLResource {
@@ -601,6 +606,9 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 	int _ycbcr;
 	BOOL _ycbcrFull;
 	MTLPixelFormat _ycbcrFormat;
+	hakios_metal_texture *_ycbcrLuma;
+	hakios_metal_texture *_ycbcrChroma;
+	hakios_metal_buffer *_ycbcrParams;
 	void *_deallocBytes;
 	NSUInteger _deallocLength;
 }
@@ -630,7 +638,10 @@ static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled ren
 static BOOL hm_binning_on(void);                      /* metal_gmem_binning=1: the hardware's binning in GMEM passes */
 static unsigned hm_gmem_off(void);                    /* metal_gmem_off=N: GMEM's refinements off, by bit */
 - (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format;
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format luma:(hakios_metal_texture *)luma
+		   chroma:(hakios_metal_texture *)chroma params:(hakios_metal_buffer *)params;
 - (void)hakiosRefreshShadow;
+- (void)hakiosRefreshShadowOn:(hakios_metal_cb *)cb;
 - (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;
 - (unsigned)hakiosStorageKind;   /* metal_fps=timeline: 0 a surface's, else 1 + its storage mode */
 - (BOOL)hakiosMemoryless;
@@ -2875,6 +2886,7 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 	if (self == nil) {
 		return nil;
 	}
+	pthread_mutex_init(&_ycbcrLock, NULL);
 	_acceleratorService = port;
 	if (port != IO_OBJECT_NULL) {
 		IOObjectRetain(port);
@@ -2908,6 +2920,10 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 
 - (void)dealloc
 {
+	if (_ycbcrProgram != NULL) {
+		hakios_metal_program_free(_ycbcrProgram);
+	}
+	pthread_mutex_destroy(&_ycbcrLock);
 	if (_gpu != NULL) {
 		hakios_metal_close(_gpu);
 	}
@@ -2920,6 +2936,24 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 }
 
 - (hakios_metal_device *)hakiosDevice { return _gpu; }
+
+- (hakios_metal_program *)hakiosYCbCrProgram
+{
+	pthread_mutex_lock(&_ycbcrLock);
+	if (!_ycbcrTried) {
+		_ycbcrTried = YES;
+		if (hakios_metal_has_compiler()) {
+			_ycbcrProgram = hakios_metal_program_new_bitcode(hm_ycbcr_vs_bc, sizeof(hm_ycbcr_vs_bc),
+									 hm_ycbcr_fs_bc, sizeof(hm_ycbcr_fs_bc), 70);
+			if (_ycbcrProgram == NULL) {
+				hm_print("YCbCr: GPU shader unavailable (%s), falling back to CPU\n", hakios_metal_error());
+			}
+		}
+	}
+	hakios_metal_program *p = _ycbcrProgram;
+	pthread_mutex_unlock(&_ycbcrLock);
+	return p;
+}
 
 /* The profile is what -[_MTLDevice initLimits] switches on: measured on the phone, 0, 1 and 4 to 9 fill the limits
  * table and 2, 3 and 10 to 12 abort inside Apple on _limits.maxColorAttachments > 0. 0 claims only Apple1 and Common1
@@ -4586,6 +4620,49 @@ hm_camera_plane_shadow(hakios_metal_texture *texture, IOSurfaceRef surface, NSUI
 	}
 	if (([descriptor pixelFormat] == 500 || [descriptor pixelFormat] == 540) && IOSurfaceGetPlaneCount(surface) == 2 && plane == 0) {
 		hakios_metal_texture *copy = NULL;
+		hakios_metal_program *yprog = [self hakiosYCbCrProgram];
+		if (yprog != NULL) {
+			const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(surface);
+			const uint8_t *lumaBase = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(surface, 0);
+			const uint8_t *chromaBase = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(surface, 1);
+			const unsigned cw = (unsigned)IOSurfaceGetWidthOfPlane(surface, 1);
+			const unsigned ch = (unsigned)IOSurfaceGetHeightOfPlane(surface, 1);
+			if (base != NULL && lumaBase != NULL && chromaBase != NULL && lumaBase >= base && chromaBase >= base && cw > 0 && ch > 0) {
+				const uint64_t lumaAt = (uint64_t)(lumaBase - base);
+				const uint64_t chromaAt = (uint64_t)(chromaBase - base);
+				const unsigned lumaRow = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, 0);
+				const unsigned chromaRow = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, 1);
+				hakios_metal_texture *lumaTex = hakios_metal_texture_new_iosurface_plane(
+				    _gpu, IOSurfaceGetID(surface), 0, 10, (unsigned)[descriptor width], (unsigned)[descriptor height],
+				    (unsigned)MTLTextureUsageShaderRead, lumaAt, lumaRow);
+				hakios_metal_texture *chromaTex = lumaTex != NULL ? hakios_metal_texture_new_iosurface_plane(
+				    _gpu, IOSurfaceGetID(surface), 1, 30, cw, ch,
+				    (unsigned)MTLTextureUsageShaderRead, chromaAt, chromaRow) : NULL;
+				hakios_metal_buffer *paramsBuf = chromaTex != NULL ? hakios_metal_buffer_new(_gpu, sizeof(struct hm_ycbcr_params)) : NULL;
+				const unsigned gpuUsage = (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+				if (paramsBuf != NULL) {
+					if (hm_compress_ok() && [descriptor width] * [descriptor height] >= 65536) {
+						copy = hakios_metal_texture_new_compressed(_gpu, 70, (unsigned)[descriptor width],
+											   (unsigned)[descriptor height], gpuUsage);
+					}
+					if (copy == NULL) {
+						copy = hakios_metal_texture_new_levels(_gpu, 2, 70, (unsigned)[descriptor width],
+										       (unsigned)[descriptor height], 1, gpuUsage);
+					}
+				}
+				if (copy != NULL) {
+					HM_ONCE("a two-plane YCbCr surface sampled as format %lu is converted to RGBA8 on the GPU from its R8 + RG8 planes\n",
+						(unsigned long)[descriptor pixelFormat]);
+					t = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:copy descriptor:descriptor
+											       usage:MTLTextureUsageShaderRead];
+					[t hakiosShadowYCbCr:surface format:[descriptor pixelFormat] luma:lumaTex chroma:chromaTex params:paramsBuf];
+					return t;
+				}
+				if (paramsBuf != NULL) hakios_metal_buffer_free(paramsBuf);
+				if (chromaTex != NULL) hakios_metal_texture_free(chromaTex);
+				if (lumaTex != NULL) hakios_metal_texture_free(lumaTex);
+			}
+		}
 		if (hm_compress_ok() && [descriptor width] * [descriptor height] >= 65536) {
 			copy = hakios_metal_texture_new_compressed(_gpu, 70, (unsigned)[descriptor width], (unsigned)[descriptor height],
 								   (unsigned)MTLTextureUsageShaderRead);
@@ -5082,6 +5159,15 @@ HM_REFUSES_OUT_LOUD
 	if (_turnedSurface != NULL) {
 		hakios_metal_texture_free(_turnedSurface);
 	}
+	if (_ycbcrLuma != NULL) {
+		hakios_metal_texture_free(_ycbcrLuma);
+	}
+	if (_ycbcrChroma != NULL) {
+		hakios_metal_texture_free(_ycbcrChroma);
+	}
+	if (_ycbcrParams != NULL) {
+		hakios_metal_buffer_free(_ycbcrParams);
+	}
 	[_parent release];
 	if (_deallocator != nil) {
 		_deallocator(_deallocBytes, _deallocLength);
@@ -5309,7 +5395,8 @@ HM_REFUSES_OUT_LOUD
  * here, from the surface's matrix (its IOSurfaceYCbCrMatrix attachment: BT.709 when it says so, BT.601 otherwise,
  * which is what the wallpaper's own HEIC declares) and range, made again when the surface's seed moves as the other
  * copies are. Each 2x2 block of luma takes its one chroma sample (the 4:2:0 siting). */
-- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format luma:(hakios_metal_texture *)luma
+		   chroma:(hakios_metal_texture *)chroma params:(hakios_metal_buffer *)params
 {
 	CFTypeRef matrix = IOSurfaceCopyValue(surface, CFSTR("IOSurfaceYCbCrMatrix"));
 
@@ -5322,7 +5409,25 @@ HM_REFUSES_OUT_LOUD
 		CFRelease(matrix);
 	}
 	_ycbcrFull = IOSurfaceGetPixelFormat(surface) != 0x34323076;
+	_ycbcrLuma = luma;
+	_ycbcrChroma = chroma;
+	_ycbcrParams = params;
+	if (_ycbcrParams != NULL) {
+		struct hm_ycbcr_params *p = (struct hm_ycbcr_params *)hakios_metal_buffer_contents(_ycbcrParams);
+		hm_ycbcr_fill_params(p, _ycbcr, _ycbcrFull ? 1 : 0, (unsigned)_ycbcrFormat,
+				     (unsigned)IOSurfaceGetWidthOfPlane(surface, 1),
+				     (unsigned)IOSurfaceGetHeightOfPlane(surface, 1));
+		[self hakiosSetIOSurface:surface plane:0];
+		_shadow = YES;
+		_shadowSeed = IOSurfaceGetSeed(surface) + 1;
+		return;
+	}
 	[self hakiosShadow:surface];
+}
+
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format
+{
+	[self hakiosShadowYCbCr:surface format:format luma:NULL chroma:NULL params:NULL];
 }
 
 static inline uint8_t hm_fixed8(int32_t v) { v >>= 16; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
@@ -5348,11 +5453,11 @@ hm_ycbcr_row(uint8_t *restrict out, const uint8_t *restrict yl, const uint8_t *r
 }
 
 static void
-hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
+hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, BOOL gpu, double seconds)
 {
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	static double since, total, most;
-	static unsigned count, inPlaceCount;
+	static unsigned count, inPlaceCount, gpuCount;
 	const double now = hm_now();
 
 	pthread_mutex_lock(&lock);
@@ -5361,14 +5466,15 @@ hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
 	}
 	count++;
 	inPlaceCount += inPlace;
+	gpuCount += gpu;
 	total += seconds;
 	most = MAX(most, seconds);
 	if (now - since >= 5.0) {
-		hm_print("YCbCr: %u surfaces turned into RGBA8 in %.1f s (the last %zux%zu), %.2f ms each on the CPU, %.2f at most; %u into the "
-			 "texture's own rows\n", count, now - since, w, h, total * 1e3 / count, most * 1e3, inPlaceCount);
+		hm_print("YCbCr: %u surfaces turned into RGBA8 in %.1f s (the last %zux%zu), %u GPU / %u CPU, %.2f ms each, %.2f at most; %u into the "
+			 "texture's own rows\n", count, now - since, w, h, gpuCount, count - gpuCount, total * 1e3 / count, most * 1e3, inPlaceCount);
 		since = now;
 		total = most = 0;
-		count = inPlaceCount = 0;
+		count = inPlaceCount = gpuCount = 0;
 	}
 	pthread_mutex_unlock(&lock);
 }
@@ -5433,19 +5539,35 @@ hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
 	} else {
 		hakios_metal_texture_rows_written(_texture);
 	}
-	hm_ycbcr_note(w, h, scratch == NULL, hm_now() - began);
+	hm_ycbcr_note(w, h, scratch == NULL, NO, hm_now() - began);
 }
 
 - (void)hakiosRefreshShadow
 {
+	[self hakiosRefreshShadowOn:NULL];
+}
+
+- (void)hakiosRefreshShadowOn:(hakios_metal_cb *)cb
+{
 	if (_parent != nil) {
-		[_parent hakiosRefreshShadow];
+		[_parent hakiosRefreshShadowOn:cb];
 		return;
 	}
 	uint32_t seed;
 
 	if (!_shadow || _iosurface == NULL || (seed = IOSurfaceGetSeed(_iosurface)) == _shadowSeed) {
 		return;
+	}
+	if (_ycbcr != 0 && _ycbcrLuma != NULL && _ycbcrChroma != NULL && _ycbcrParams != NULL) {
+		if (cb == NULL) {
+			return;
+		}
+		const double began = hm_now();
+		if (hm_ycbcr_gpu_draw(cb, [_device hakiosYCbCrProgram], _texture, _ycbcrLuma, _ycbcrChroma, _ycbcrParams) == 0) {
+			_shadowSeed = seed;
+			hm_ycbcr_note(hakios_metal_texture_width(_texture), hakios_metal_texture_height(_texture), NO, YES, hm_now() - began);
+			return;
+		}
 	}
 	if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) {
 		return;
@@ -6591,7 +6713,7 @@ hm_shadow_targets(MTLRenderPassDescriptor *d, id<MTLCommandBuffer> cb)
 		if (t == nil || ![t isKindOfClass:[HakiosMetalTexture class]] || ![(HakiosMetalTexture *)t hakiosIsShadow]) {
 			continue;
 		}
-		[(HakiosMetalTexture *)t hakiosRefreshShadow];
+		[(HakiosMetalTexture *)t hakiosRefreshShadowOn:[(HakiosMetalCommandBuffer *)cb hakiosCommandBuffer]];
 		{
 			HakiosMetalTexture *drawn = [(HakiosMetalTexture *)t retain];
 
@@ -8515,7 +8637,7 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
 	[texture retain];
 	[_textures[index] release];
 	_textures[index] = texture;
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
+	[(HakiosMetalTexture *)texture hakiosRefreshShadowOn:[_commandBuffer hakiosCommandBuffer]];
 	if ([(HakiosMetalTexture *)texture hakiosIsShadow] && ([(HakiosMetalTexture *)texture usage] & MTLTextureUsageShaderWrite) != 0) {
 		HakiosMetalTexture *written = [(HakiosMetalTexture *)texture retain];
 		[_commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
@@ -9703,7 +9825,7 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	[texture retain];
 	[table[index] release];
 	table[index] = texture;
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
+	[(HakiosMetalTexture *)texture hakiosRefreshShadowOn:_sub != NULL ? _sub : [_commandBuffer hakiosCommandBuffer]];
 	if (texture != nil && index + 1 > *highest) {
 		*highest = (unsigned)index + 1;
 	}

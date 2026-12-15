@@ -788,10 +788,17 @@ struct gpu_kept {
 	uint32_t                        flags;
 };
 #define GPU_KEPT                2048
-#define GPU_KEPT_BYTES          (320ull << 20)
-#define GPU_KEPT_BG_BYTES       (32ull << 20)
-#define GPU_KEPT_BG_ALL_BYTES   (64ull << 20)
-#define GPU_KEPT_SECONDS        90
+#define GPU_KEPT_BYTES          (160ull << 20)
+#define GPU_KEPT_SOFT_BYTES     (64ull << 20)
+#define GPU_KEPT_FLOOR_BYTES    (32ull << 20)
+#define GPU_KEPT_SOFT_FLOOR     (16ull << 20)
+#define GPU_KEPT_BG_BYTES       (16ull << 20)
+#define GPU_KEPT_BG_ALL_BYTES   (32ull << 20)
+#define GPU_KEPT_SECONDS        30
+#define GPU_KEPT_SOFT_SECONDS   10
+#define GPU_PRESSURE_SOFT_MB    512ull
+#define GPU_PRESSURE_IDLE_MB    384ull
+#define GPU_PRESSURE_CRIT_MB    128ull
 #define GPU_KEEP_FROM           (4u << 10)
 #define GPU_KEEP_MAX            (64ull << 20)
 #define GPU_STOCK_FROM          (64u << 10)
@@ -846,7 +853,9 @@ class HakiosGPUUserClient : public IOUserClient
 public:
 	bool wantsStock(uint64_t size, uint32_t flags);
 	bool stockKeep(IOMemoryDescriptor * memory, uint64_t size, uint32_t flags);
-	uint32_t trimKept(bool all, uint64_t now, uint64_t old, IOMemoryDescriptor ** out, uint32_t room);
+	uint64_t keptCap(uint32_t pressure) const;
+	uint64_t keptFloor(uint32_t pressure) const;
+	uint32_t trimKept(bool all, uint64_t now, uint64_t old, uint32_t pressure, IOMemoryDescriptor ** out, uint32_t room);
 	uint64_t keptBytes(void) const { return fKeptBytes; }
 	uint64_t bufferBytes(void) const { return fBufferBytes; }
 	uint32_t tag(void) const { return fTag; }
@@ -863,6 +872,37 @@ public:
 OSDefineMetaClassAndStructors(HakiosGPUUserClient, IOUserClient);
 
 extern "C" bool hakios_memory_tight(void);
+extern "C" unsigned int memorystatus_available_pages;
+extern "C" uint32_t memorystatus_get_idle_exit_page_shortage_threshold(void);
+extern "C" uint32_t memorystatus_get_critical_page_shortage_threshold(void);
+extern "C" uint32_t memorystatus_get_reaper_page_shortage_threshold(void);
+extern "C" boolean_t memstat_reaper_enabled;
+
+static uint32_t
+gpuMemoryPressure(void)
+{
+	if (hakios_memory_tight()) {
+		return 2;
+	}
+	const uint32_t avail = memorystatus_available_pages;
+	const uint32_t crit = memorystatus_get_critical_page_shortage_threshold();
+
+	if (crit != 0 && avail < crit + (uint32_t)((GPU_PRESSURE_CRIT_MB << 20) / PAGE_SIZE)) {
+		return 2;
+	}
+	const uint32_t idle = memorystatus_get_idle_exit_page_shortage_threshold();
+	uint32_t soft = idle + (uint32_t)((GPU_PRESSURE_IDLE_MB << 20) / PAGE_SIZE);
+
+	if (memstat_reaper_enabled) {
+		const uint32_t reaper = memorystatus_get_reaper_page_shortage_threshold() +
+		    (uint32_t)((GPU_PRESSURE_SOFT_MB << 20) / PAGE_SIZE);
+
+		if (reaper > soft) {
+			soft = reaper;
+		}
+	}
+	return idle != 0 && avail < soft ? 1 : 0;
+}
 static HakiosGPUUserClient * gGPUClients[GPU_CLIENTS];
 static uint64_t gGPUKeptBg;
 static uint32_t gGPUSerial;
@@ -1227,16 +1267,63 @@ HakiosGPUUserClient::dropKept(struct gpu_kept * k)
 	}
 }
 
+uint64_t
+HakiosGPUUserClient::keptCap(uint32_t pressure) const
+{
+	if (pressure >= 2) {
+		return 0;
+	}
+	if (fYields) {
+		return pressure != 0 ? 0 : GPU_KEPT_BG_BYTES;
+	}
+	return pressure != 0 ? GPU_KEPT_SOFT_BYTES : GPU_KEPT_BYTES;
+}
+
+uint64_t
+HakiosGPUUserClient::keptFloor(uint32_t pressure) const
+{
+	if (fYields || pressure >= 2) {
+		return 0;
+	}
+	return pressure != 0 ? GPU_KEPT_SOFT_FLOOR : GPU_KEPT_FLOOR_BYTES;
+}
+
 uint32_t
-HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old, IOMemoryDescriptor ** out, uint32_t room)
+HakiosGPUUserClient::trimKept(bool all, uint64_t now, uint64_t old, uint32_t pressure, IOMemoryDescriptor ** out, uint32_t room)
 {
 	uint32_t n = 0;
-	const uint64_t floor = fYields ? 0 : (64ull << 20);
 
-	for (uint32_t i = 0; fKept != NULL && i < GPU_KEPT && fKeptBytes > floor && n < room; i++) {
-		if (fKept[i].memory != NULL && (all || now - fKept[i].since > old)) {
+	if (fKept == NULL) {
+		return 0;
+	}
+	if (all || pressure >= 2) {
+		for (uint32_t i = 0; i < GPU_KEPT && n < room; i++) {
+			if (fKept[i].memory != NULL) {
+				out[n++] = takeKept(&fKept[i]);
+			}
+		}
+		return n;
+	}
+	const uint64_t cap = keptCap(pressure);
+	const uint64_t floor = keptFloor(pressure);
+
+	for (uint32_t i = 0; i < GPU_KEPT && fKeptBytes > floor && n < room; i++) {
+		if (fKept[i].memory != NULL && now - fKept[i].since > old) {
 			out[n++] = takeKept(&fKept[i]);
 		}
+	}
+	while (fKeptBytes > cap && n < room) {
+		struct gpu_kept * oldest = NULL;
+
+		for (uint32_t i = 0; i < GPU_KEPT; i++) {
+			if (fKept[i].memory != NULL && (oldest == NULL || fKept[i].since < oldest->since)) {
+				oldest = &fKept[i];
+			}
+		}
+		if (oldest == NULL) {
+			break;
+		}
+		out[n++] = takeKept(oldest);
 	}
 	return n;
 }
@@ -1265,13 +1352,14 @@ HakiosGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_
 		return false;
 	}
 	struct gpu_kept * place = NULL;
-	const uint64_t cap = fYields ? GPU_KEPT_BG_BYTES : GPU_KEPT_BYTES;
+	const uint32_t pressure = gpuMemoryPressure();
+	const uint64_t cap = keptCap(pressure);
 
-	if (gGPUKeep == 0 || fKept == NULL || size < GPU_KEEP_FROM || size > MIN(cap, GPU_KEEP_MAX) || memory == NULL ||
+	if (gGPUKeep == 0 || fKept == NULL || cap == 0 || size < GPU_KEEP_FROM || size > MIN(cap, GPU_KEEP_MAX) || memory == NULL ||
 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
 		return false;
 	}
-	if ((fYields && gGPUKeptBg - fKeptBytes + size > GPU_KEPT_BG_ALL_BYTES) || hakios_memory_tight()) {
+	if (fYields && gGPUKeptBg - fKeptBytes + size > GPU_KEPT_BG_ALL_BYTES) {
 		return false;
 	}
 	for (;;) {
@@ -1336,14 +1424,16 @@ gpuMemory(uint64_t size)
 bool
 HakiosGPUUserClient::wantsStock(uint64_t size, uint32_t flags)
 {
-	return !fYields && gGPUKeep != 0 && fKept != NULL && size >= GPU_STOCK_FROM && size <= GPU_KEEP_MAX &&
-	       !(flags & GPU_BUFFER_HOST) && fKeptBytes + size <= GPU_KEPT_BYTES && keptFor(size, flags) == NULL;
+	const uint32_t pressure = gpuMemoryPressure();
+
+	return !fYields && pressure == 0 && gGPUKeep != 0 && fKept != NULL && size >= GPU_STOCK_FROM && size <= GPU_KEEP_MAX &&
+	       !(flags & GPU_BUFFER_HOST) && fKeptBytes + size <= keptCap(pressure) && keptFor(size, flags) == NULL;
 }
 
 void
 HakiosGPUUserClient::askStock(uint64_t size, uint32_t flags)
 {
-	if (gGPUStockCall == NULL || fSerial == 0 || !wantsStock(size, flags) || hakios_memory_tight()) {
+	if (gGPUStockCall == NULL || fSerial == 0 || !wantsStock(size, flags)) {
 		return;
 	}
 	for (uint32_t i = 0; i < gGPUStock.count; i++) {
@@ -1434,7 +1524,7 @@ gpuStock(thread_call_param_t, thread_call_param_t)
 		HakiosGPUUserClient * client = gpuClient(serial);
 		const bool want = client != NULL && client->wantsStock(size, flags) && hakios_gpu_ready() && !gGPUReported;
 		IOLockUnlock(gGPULock);
-		if (!want || hakios_memory_tight()) {
+		if (!want || gpuMemoryPressure() != 0) {
 			continue;
 		}
 		IOBufferMemoryDescriptor * memory = gpuMemory(size);
@@ -1456,11 +1546,12 @@ extern "C" void
 hakios_gpu_trim_kept(bool all)
 {
 	uint64_t now = mach_absolute_time(), old;
+	const uint32_t pressure = all ? 2 : gpuMemoryPressure();
 
 	if (gGPULock == NULL) {
 		return;
 	}
-	nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
+	nanoseconds_to_absolutetime((pressure != 0 ? GPU_KEPT_SOFT_SECONDS : GPU_KEPT_SECONDS) * NSEC_PER_SEC, &old);
 	for (uint32_t i = 0; i < GPU_CLIENTS; i++) {
 		IOMemoryDescriptor * out[GPU_TRIM_BATCH];
 		uint32_t n;
@@ -1469,7 +1560,7 @@ hakios_gpu_trim_kept(bool all)
 			n = 0;
 			IOLockLock(gGPULock);
 			if (gGPUClients[i] != NULL) {
-				n = gGPUClients[i]->trimKept(all, now, old, out, GPU_TRIM_BATCH);
+				n = gGPUClients[i]->trimKept(all, now, old, pressure, out, GPU_TRIM_BATCH);
 			}
 			IOLockUnlock(gGPULock);
 			for (uint32_t j = 0; j < n; j++) {
@@ -1541,18 +1632,13 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 	uint32_t expiredCount = 0;
 	uint64_t old, expireInterval;
 
-	nanoseconds_to_absolutetime(5 * NSEC_PER_SEC, &expireInterval);
+	const uint32_t pressure = gpuMemoryPressure();
+
+	nanoseconds_to_absolutetime((pressure != 0 ? 1 : 5) * NSEC_PER_SEC, &expireInterval);
 	if (fKept != NULL && began - fLastExpire >= expireInterval) {
 		fLastExpire = began;
-		nanoseconds_to_absolutetime(GPU_KEPT_SECONDS * NSEC_PER_SEC, &old);
-		const uint64_t floor = fYields ? 0 : (64ull << 20);
-		for (uint32_t i = 0; i < GPU_KEPT && fKeptBytes > floor && expiredCount < GPU_TRIM_BATCH; i++) {
-			struct gpu_kept * k = &fKept[i];
-
-			if (k->memory != NULL && began - k->since > old) {
-				expired[expiredCount++] = takeKept(k);
-			}
-		}
+		nanoseconds_to_absolutetime((pressure != 0 ? GPU_KEPT_SOFT_SECONDS : GPU_KEPT_SECONDS) * NSEC_PER_SEC, &old);
+		expiredCount = trimKept(pressure >= 2, began, old, pressure, expired, GPU_TRIM_BATCH);
 	}
 	found = keptFor(size, request->flags);
 	for (uint32_t n = 0; found != NULL && n < GPU_BUFFERS; n++) {

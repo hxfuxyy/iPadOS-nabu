@@ -34,7 +34,7 @@ TESTS     = $(wildcard tests/*_test.cpp) tests/main.cpp
 
 .PHONY: test tsan asan check ios darwin clean sweep
 
-$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h ../../../drivers/iokit/AdrenoPresent.h \
+$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h plugin/ycbcr_gpu.h ../../../drivers/iokit/AdrenoPresent.h \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
