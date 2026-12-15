@@ -49,6 +49,15 @@ venus_vt_say(const char *format, ...)
 }
 
 static int
+venus_slot_path(unsigned slot, char *path, size_t path_size)
+{
+	if (slot == 0) {
+		return snprintf(path, path_size, "%s", HAKIOS_VENUS_DEVICE);
+	}
+	return snprintf(path, path_size, HAKIOS_VENUS_DEVICE_FMT, slot);
+}
+
+static int
 venus_ioctl(int fd, unsigned long req, void *arg)
 {
 	int r;
@@ -895,25 +904,64 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 		pthread_mutex_unlock(&dec->lock);
 		return kVTParameterErr;
 	}
-
-	int fd = open(HAKIOS_VENUS_DEVICE, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		venus_vt_say("opening %s failed (errno %d)\n", HAKIOS_VENUS_DEVICE, errno);
+	if (!venus_dims_supported((uint32_t)dims.width, (uint32_t)dims.height)) {
+		venus_vt_say("%s %dx%d: size not supported\n",
+		    codec == VENUS_CODEC_H264 ? "H.264" : "HEVC", dims.width, dims.height);
 		pthread_mutex_unlock(&dec->lock);
-		return kVTVideoDecoderNotAvailableNowErr;
+		return kVTVideoDecoderUnsupportedDataFormatErr;
 	}
+
+	int fd = -1;
+	int last_err = ENODEV;
 	struct venus_session_params params;
 	memset(&params, 0, sizeof(params));
-	params.codec = codec;
-	params.width = (uint32_t)dims.width;
-	params.height = (uint32_t)dims.height;
-	if (venus_ioctl(fd, VENUS_IOC_CREATE_SESSION, &params) < 0) {
-		int err = errno;
+	for (unsigned retry = 0; retry < 4 && fd < 0; retry++) {
+		if (retry > 0) {
+			usleep(15000);
+		}
+		bool saw_busy = false;
+		for (unsigned slot = 0; slot < HAKIOS_VENUS_MAX_SESSIONS; slot++) {
+			char path[64];
+			venus_slot_path(slot, path, sizeof(path));
+			int cand = open(path, O_RDWR | O_CLOEXEC);
+			if (cand < 0) {
+				if (slot == 0) {
+					last_err = errno;
+				}
+				continue;
+			}
+			memset(&params, 0, sizeof(params));
+			params.codec = codec;
+			params.width = (uint32_t)dims.width;
+			params.height = (uint32_t)dims.height;
+			if (venus_ioctl(cand, VENUS_IOC_CREATE_SESSION, &params) == 0) {
+				fd = cand;
+				break;
+			}
+			int err = errno;
+			close(cand);
+			last_err = err;
+			if (err == EBUSY) {
+				saw_busy = true;
+				continue;
+			}
+			break;
+		}
+		if (!saw_busy) {
+			break;
+		}
+	}
+	if (fd < 0) {
 		venus_vt_say("%s %dx%d: session not created (errno %d)\n",
-		    codec == VENUS_CODEC_H264 ? "H.264" : "HEVC", dims.width, dims.height, err);
-		close(fd);
+		    codec == VENUS_CODEC_H264 ? "H.264" : "HEVC", dims.width, dims.height, last_err);
 		pthread_mutex_unlock(&dec->lock);
-		return err == EBUSY ? kVTVideoDecoderNotAvailableNowErr : kVTVideoDecoderMalfunctionErr;
+		if (last_err == ENOTSUP || last_err == ERANGE) {
+			return kVTVideoDecoderUnsupportedDataFormatErr;
+		}
+		if (last_err == EBUSY || last_err == ENOENT || last_err == ENODEV) {
+			return kVTVideoDecoderNotAvailableNowErr;
+		}
+		return kVTVideoDecoderMalfunctionErr;
 	}
 
 	size_t in_cap = params.min_input_bytes ? params.min_input_bytes : (1024 * 1024);
@@ -1389,8 +1437,12 @@ __attribute__((constructor))
 static void
 hakios_venus_vt_constructor(void)
 {
+	const char *prog = getprogname();
+	if (prog && strcmp(prog, "cameracaptured") == 0) {
+		HakiosVTRegisterVenusEncoder();
+		return;
+	}
 	HakiosVTRegisterVenusDecoder();
-	HakiosVTRegisterVenusEncoder();
 }
 
 struct HakiosVenusEncPending {
@@ -1778,23 +1830,59 @@ HakiosVenusEncoderCreate(uint32_t width, uint32_t height, uint32_t fps,
 		return kVTParameterErr;
 	}
 	*encoder_out = NULL;
-	int fd = open(HAKIOS_VENUS_DEVICE, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
+	if (!venus_dims_supported(width, height)) {
 		return kVTVideoEncoderNotAvailableNowErr;
 	}
+	int fd = -1;
+	int last_err = ENODEV;
 	struct venus_enc_params params;
 	memset(&params, 0, sizeof(params));
-	params.codec = VENUS_CODEC_H264;
-	params.width = width;
-	params.height = height;
-	params.fps = fps;
-	params.bitrate = bitrate;
-	params.profile = profile;
-	params.keyframe_interval = keyframe_interval;
-	if (venus_ioctl(fd, VENUS_IOC_ENC_CREATE, &params) < 0) {
-		int err = errno;
-		close(fd);
-		return err == EBUSY ? kVTVideoEncoderNotAvailableNowErr : kVTVideoEncoderMalfunctionErr;
+	for (unsigned retry = 0; retry < 4 && fd < 0; retry++) {
+		if (retry > 0) {
+			usleep(15000);
+		}
+		bool saw_busy = false;
+		for (unsigned slot = 0; slot < HAKIOS_VENUS_MAX_SESSIONS; slot++) {
+			char path[64];
+			venus_slot_path(slot, path, sizeof(path));
+			int cand = open(path, O_RDWR | O_CLOEXEC);
+			if (cand < 0) {
+				if (slot == 0) {
+					last_err = errno;
+				}
+				continue;
+			}
+			memset(&params, 0, sizeof(params));
+			params.codec = VENUS_CODEC_H264;
+			params.width = width;
+			params.height = height;
+			params.fps = fps;
+			params.bitrate = bitrate;
+			params.profile = profile;
+			params.keyframe_interval = keyframe_interval;
+			if (venus_ioctl(cand, VENUS_IOC_ENC_CREATE, &params) == 0) {
+				fd = cand;
+				break;
+			}
+			int err = errno;
+			close(cand);
+			last_err = err;
+			if (err == EBUSY) {
+				saw_busy = true;
+				continue;
+			}
+			break;
+		}
+		if (!saw_busy) {
+			break;
+		}
+	}
+	if (fd < 0) {
+		if (last_err == EBUSY || last_err == ENOTSUP || last_err == ERANGE ||
+		    last_err == ENOENT || last_err == ENODEV) {
+			return kVTVideoEncoderNotAvailableNowErr;
+		}
+		return kVTVideoEncoderMalfunctionErr;
 	}
 	struct HakiosVenusEncoder *enc = calloc(1, sizeof(*enc));
 	if (!enc) {
@@ -2020,7 +2108,10 @@ struct HakiosVTVideoEncoderClass {
 	OSStatus (*copySerializableProperties)(void *encoder, CFDictionaryRef *propsOut);
 };
 
+#define VENUS_VT_ENC_MAGIC 0x56454e45u
+
 struct HakiosVenusVTEncoder {
+	uint32_t magic;
 	void *session;
 	struct HakiosVenusEncoder *hw;
 	pthread_mutex_t lock;
@@ -2052,7 +2143,12 @@ venus_vt_enc_storage_from_cm(void *cm_obj)
 	if (!cm_obj || !cm_base_object_get_derived_storage) {
 		return NULL;
 	}
-	return (struct HakiosVenusVTEncoder *)cm_base_object_get_derived_storage(cm_obj);
+	struct HakiosVenusVTEncoder *enc =
+	    (struct HakiosVenusVTEncoder *)cm_base_object_get_derived_storage(cm_obj);
+	if (!enc || enc->magic != VENUS_VT_ENC_MAGIC || !enc->lock_init) {
+		return NULL;
+	}
+	return enc;
 }
 
 static struct HakiosVenusVTEncoder *
@@ -2154,7 +2250,7 @@ static OSStatus
 venus_vt_enc_copy_property(void *cm_obj, CFStringRef key, CFAllocatorRef allocator, void *valueOut)
 {
 	struct HakiosVenusVTEncoder *enc = venus_vt_enc_storage_from_cm(cm_obj);
-	if (!enc || !key || !valueOut) {
+	if (!enc || !key || !valueOut || CFGetTypeID(key) != CFStringGetTypeID()) {
 		return kVTParameterErr;
 	}
 	CFAllocatorRef alloc = allocator ? allocator : kCFAllocatorDefault;
@@ -2202,7 +2298,7 @@ static OSStatus
 venus_vt_enc_set_property(void *cm_obj, CFStringRef key, CFTypeRef value)
 {
 	struct HakiosVenusVTEncoder *enc = venus_vt_enc_storage_from_cm(cm_obj);
-	if (!enc || !key || !value) {
+	if (!enc || !key || !value || CFGetTypeID(key) != CFStringGetTypeID()) {
 		return kVTParameterErr;
 	}
 	pthread_mutex_lock(&enc->lock);
@@ -2359,11 +2455,12 @@ venus_vt_enc_copy_supported_property_dictionary(void *encoder, CFDictionaryRef *
 static OSStatus
 venus_vt_enc_set_properties(void *encoder, CFDictionaryRef props)
 {
-	if (!encoder || !props || !vt_video_encoder_get_cm_base_object) {
+	if (!encoder || !props || CFGetTypeID(props) != CFDictionaryGetTypeID() ||
+	    !vt_video_encoder_get_cm_base_object) {
 		return kVTParameterErr;
 	}
 	void *cm_obj = vt_video_encoder_get_cm_base_object(encoder);
-	if (!cm_obj) {
+	if (!cm_obj || !venus_vt_enc_storage_from_cm(cm_obj)) {
 		return kVTParameterErr;
 	}
 	CFIndex count = CFDictionaryGetCount(props);
@@ -2380,6 +2477,9 @@ venus_vt_enc_set_properties(void *encoder, CFDictionaryRef props)
 	CFDictionaryGetKeysAndValues(props, keys, vals);
 	OSStatus first_err = noErr;
 	for (CFIndex i = 0; i < count; i++) {
+		if (!keys[i] || !vals[i] || CFGetTypeID(keys[i]) != CFStringGetTypeID()) {
+			continue;
+		}
 		OSStatus st = venus_vt_enc_set_property(cm_obj, (CFStringRef)keys[i], vals[i]);
 		if (st != noErr && first_err == noErr) {
 			first_err = st;
@@ -2398,7 +2498,7 @@ venus_vt_enc_copy_serializable_properties(void *encoder, CFDictionaryRef *propsO
 	}
 	*propsOut = NULL;
 	void *cm_obj = vt_video_encoder_get_cm_base_object(encoder);
-	if (!cm_obj) {
+	if (!cm_obj || !venus_vt_enc_storage_from_cm(cm_obj)) {
 		return kVTParameterErr;
 	}
 	CFMutableDictionaryRef dict = CFDictionaryCreateMutable(kCFAllocatorDefault, 6,
@@ -2441,6 +2541,9 @@ venus_vt_enc_start_session(void *encoder, void *session, int32_t width, int32_t 
 	    enc->codec_type != kCMVideoCodecType_H264) {
 		return kVTParameterErr;
 	}
+	if (!venus_dims_supported((uint32_t)width, (uint32_t)height)) {
+		return kVTVideoEncoderNotAvailableNowErr;
+	}
 	if (access(HAKIOS_VENUS_DEVICE, R_OK | W_OK) != 0) {
 		return kVTVideoEncoderNotAvailableNowErr;
 	}
@@ -2475,7 +2578,7 @@ venus_vt_enc_encode_frame(void *encoder, void *frameRef, CVPixelBufferRef imageB
 	if (infoFlagsOut) {
 		*infoFlagsOut = 0;
 	}
-	if (!enc || !imageBuffer) {
+	if (!enc || !imageBuffer || CFGetTypeID(imageBuffer) != CVPixelBufferGetTypeID()) {
 		return kVTParameterErr;
 	}
 	pthread_mutex_lock(&enc->lock);
@@ -2505,7 +2608,7 @@ venus_vt_enc_encode_frame(void *encoder, void *frameRef, CVPixelBufferRef imageB
 		}
 	}
 	bool force_keyframe = false;
-	if (frameProperties) {
+	if (frameProperties && CFGetTypeID(frameProperties) == CFDictionaryGetTypeID()) {
 		CFTypeRef fk = CFDictionaryGetValue(frameProperties, kVTEncodeFrameOptionKey_ForceKeyFrame);
 		if (fk == kCFBooleanTrue) {
 			force_keyframe = true;
@@ -2662,6 +2765,7 @@ venus_vt_enc_finalize(void *cm_obj)
 		pthread_mutex_destroy(&enc->lock);
 		enc->lock_init = false;
 	}
+	enc->magic = 0;
 }
 
 static CFStringRef
@@ -2720,7 +2824,8 @@ HakiosVenusEncoder_CreateInstance(CMVideoCodecType codecType, CFAllocatorRef all
 	if (status != noErr || !obj) {
 		return status != noErr ? status : kVTAllocationFailedErr;
 	}
-	struct HakiosVenusVTEncoder *enc = venus_vt_enc_storage_from_cm(obj);
+	struct HakiosVenusVTEncoder *enc =
+	    (struct HakiosVenusVTEncoder *)cm_base_object_get_derived_storage(obj);
 	if (!enc) {
 		CFRelease(obj);
 		return kVTAllocationFailedErr;
@@ -2739,6 +2844,7 @@ HakiosVenusEncoder_CreateInstance(CMVideoCodecType codecType, CFAllocatorRef all
 		return kVTAllocationFailedErr;
 	}
 	enc->lock_init = true;
+	enc->magic = VENUS_VT_ENC_MAGIC;
 	*videoEncoderOut = obj;
 	return noErr;
 }
@@ -2746,6 +2852,10 @@ HakiosVenusEncoder_CreateInstance(CMVideoCodecType codecType, CFAllocatorRef all
 void
 HakiosVTRegisterVenusEncoder(void)
 {
+	const char *prog = getprogname();
+	if (!prog || strcmp(prog, "cameracaptured") != 0) {
+		return;
+	}
 	if (access(HAKIOS_VENUS_DEVICE, R_OK | W_OK) != 0) {
 		venus_vt_say("%s not accessible (errno %d); encoder not registered\n", HAKIOS_VENUS_DEVICE, errno);
 		return;

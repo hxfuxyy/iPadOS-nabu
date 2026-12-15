@@ -5,11 +5,13 @@
 #include "venus_dma.h"
 
 enum {
+	VENUS_MAX_SESSIONS = HAKIOS_VENUS_MAX_SESSIONS,
 	VENUS_PAYLOAD_OFFSET = 2 * VENUS_SMMU_BLOCK,
 	VENUS_PAYLOAD_IOVA = VENUS_IOVA + VENUS_PAYLOAD_OFFSET,
 	VENUS_PAYLOAD_LIMIT = 192 * 1024 * 1024,
 	VENUS_PAYLOAD_LEAVES = VENUS_PAYLOAD_LIMIT / VENUS_SMMU_BLOCK,
-	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES + VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
+	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES +
+	    VENUS_MAX_SESSIONS * VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
 	VENUS_MAX_DECODE_BUFFERS = 80,
 	VENUS_PROBE_INPUT_TAG = 1,
 	VENUS_EMPTY_OUTPUT_PENDING = 0x1001001,
@@ -17,10 +19,18 @@ enum {
 	VENUS_PROBE_UBWC_BYTES = HAKIOS_VENUS_PROBE_BYTES + 6 * VENUS_SMMU_PAGE,
 };
 
-_Static_assert((VENUS_IOVA >> 30) == ((VENUS_PAYLOAD_IOVA + VENUS_PAYLOAD_LIMIT - 1) >> 30),
-    "Venus payload shares the HFI middle table");
-_Static_assert(((VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1)) + VENUS_PAYLOAD_LEAVES <= VENUS_SMMU_ENTRIES,
+_Static_assert((VENUS_IOVA >> 30) ==
+    ((VENUS_PAYLOAD_IOVA + (uint64_t)VENUS_MAX_SESSIONS * VENUS_PAYLOAD_LIMIT - 1) >> 30),
+    "Venus payloads share the HFI middle table");
+_Static_assert(((VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1)) +
+    VENUS_MAX_SESSIONS * VENUS_PAYLOAD_LEAVES <= VENUS_SMMU_ENTRIES,
     "Venus payload leaves fit in the HFI middle table");
+
+static inline uint32_t
+venus_slot_iova(unsigned slot)
+{
+	return VENUS_PAYLOAD_IOVA + slot * VENUS_PAYLOAD_LIMIT;
+}
 
 struct venus_decode_buffer {
 	uint32_t type, size, iova, extra_size, extra_iova;
@@ -227,11 +237,25 @@ struct venus_seq_change {
 	bool has_bit_depth;
 };
 
+static inline void
+venus_plan_rebase(struct venus_decode_plan *plan, uint32_t iova_base)
+{
+	if (!plan || iova_base == VENUS_PAYLOAD_IOVA) {
+		return;
+	}
+	uint32_t delta = iova_base - VENUS_PAYLOAD_IOVA;
+	for (unsigned i = 0; i < plan->count; i++) {
+		plan->buffer[i].iova += delta;
+		if (plan->buffer[i].extra_iova) {
+			plan->buffer[i].extra_iova += delta;
+		}
+	}
+}
+
 static inline bool
 venus_dims_valid(uint32_t width, uint32_t height)
 {
-	return width >= 16 && width <= 4096 && height >= 16 && height <= 4096 &&
-	    (uint64_t)width * height <= 4096ULL * 2304ULL;
+	return venus_dims_supported(width, height);
 }
 
 static inline void

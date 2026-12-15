@@ -378,11 +378,17 @@ test_v4_buffer_config(void)
 static void
 test_seq_change_and_flags(void)
 {
+	assert(venus_dims_valid(96, 96));
+	assert(venus_dims_valid(854, 480));
 	assert(venus_dims_valid(1920, 1080));
 	assert(venus_dims_valid(3840, 2160));
 	assert(venus_dims_valid(2160, 3840));
 	assert(venus_dims_valid(4096, 2304));
+	assert(!venus_dims_valid(2, 2));
 	assert(!venus_dims_valid(15, 1080));
+	assert(!venus_dims_valid(64, 64));
+	assert(!venus_dims_valid(95, 96));
+	assert(!venus_dims_valid(5120, 1160));
 	assert(!venus_dims_valid(4096, 4096));
 	assert(!venus_dims_valid(8192, 1080));
 
@@ -658,6 +664,60 @@ test_encode_annexb_and_nv12_pack(void)
 	assert(venus_h264_profile_from_level_name(NULL) == 0);
 }
 
+static void
+test_multi_session_slots(void)
+{
+	assert(VENUS_MAX_SESSIONS == 2);
+	assert(venus_slot_iova(0) == VENUS_PAYLOAD_IOVA);
+	assert(venus_slot_iova(1) == VENUS_PAYLOAD_IOVA + VENUS_PAYLOAD_LIMIT);
+	assert((venus_slot_iova(1) & (VENUS_SMMU_BLOCK - 1)) == 0);
+	assert(venus_slot_iova(0) + VENUS_PAYLOAD_LIMIT == venus_slot_iova(1));
+	assert(venus_slot_iova(1) + VENUS_PAYLOAD_LIMIT <= 0x40000000u);
+
+	uint32_t reply_s0[] = {
+		180, 0x221009, 10, 1, 0x202001,
+		0x1000005, 8192, 0, 0, 0, 1, 1, 256,
+		2, 49152, 0, 2, 1, 1, 1, 4096,
+		1, 32768, 0, 1, 1, 1, 1, 256,
+		3, 36864, 0, 2, 1, 1, 1, 65536,
+		0xb, 1024, 0, 0, 0, 1, 1, 4096,
+	};
+	uint32_t reply_s1[] = {
+		180, 0x221009, 11, 1, 0x202001,
+		0x1000005, 8192, 0, 0, 0, 1, 1, 256,
+		2, 49152, 0, 2, 1, 1, 1, 4096,
+		1, 32768, 0, 1, 1, 1, 1, 256,
+		3, 36864, 0, 2, 1, 1, 1, 65536,
+		0xb, 1024, 0, 0, 0, 1, 1, 4096,
+	};
+	const unsigned words = sizeof(reply_s0) / sizeof(reply_s0[0]);
+	struct venus_decode_plan p0, p1;
+	assert(venus_plan_decode_ex(&p0, reply_s0, words, 10, 16384, 0, 854, 480));
+	assert(venus_plan_decode_ex(&p1, reply_s1, words, 11, 16384, 0, 1920, 1080));
+	venus_plan_rebase(&p0, venus_slot_iova(0));
+	venus_plan_rebase(&p1, venus_slot_iova(1));
+
+	assert(p0.buffer[0].iova == venus_slot_iova(0));
+	assert(p1.buffer[0].iova == venus_slot_iova(1));
+	for (unsigned i = 0; i < p0.count; i++) {
+		assert(p0.buffer[i].iova >= venus_slot_iova(0));
+		assert(p0.buffer[i].iova + p0.buffer[i].size <= venus_slot_iova(1));
+	}
+	for (unsigned i = 0; i < p1.count; i++) {
+		assert(p1.buffer[i].iova >= venus_slot_iova(1));
+		assert(p1.buffer[i].iova + p1.buffer[i].size <= venus_slot_iova(1) + VENUS_PAYLOAD_LIMIT);
+		if (p1.buffer[i].alignment) {
+			assert((p1.buffer[i].iova & (p1.buffer[i].alignment - 1)) == 0);
+		}
+		if (p1.buffer[i].extra_size) {
+			assert(p1.buffer[i].extra_iova >= venus_slot_iova(1));
+			assert((p1.buffer[i].extra_iova & (p1.buffer[i].extra_alignment - 1)) == 0);
+		}
+	}
+	assert(venus_decode_plan_fits(&p1, &p0));
+	assert(!venus_decode_plan_fits(&p0, &p1));
+}
+
 int
 main(void)
 {
@@ -679,6 +739,7 @@ main(void)
 	test_seq_change_and_flags();
 	test_h264_encode_hfi_and_buffers();
 	test_encode_annexb_and_nv12_pack();
+	test_multi_session_slots();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

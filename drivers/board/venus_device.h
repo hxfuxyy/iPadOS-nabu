@@ -1,10 +1,30 @@
 #ifndef HAKIOS_VENUS_DEVICE_H
 #define HAKIOS_VENUS_DEVICE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 
 #define HAKIOS_VENUS_DEVICE "/dev/hakios-venus"
+#define HAKIOS_VENUS_DEVICE_FMT "/dev/hakios-venus%u"
+#define HAKIOS_VENUS_MAX_SESSIONS 2u
+
+enum {
+	VENUS_MIN_WIDTH = 96,
+	VENUS_MIN_HEIGHT = 96,
+	VENUS_MAX_WIDTH = 4096,
+	VENUS_MAX_HEIGHT = 4096,
+};
+
+#define VENUS_MAX_PIXELS (4096ULL * 2304ULL)
+
+static inline bool
+venus_dims_supported(uint32_t width, uint32_t height)
+{
+	return width >= VENUS_MIN_WIDTH && width <= VENUS_MAX_WIDTH &&
+	    height >= VENUS_MIN_HEIGHT && height <= VENUS_MAX_HEIGHT &&
+	    (uint64_t)width * height <= VENUS_MAX_PIXELS;
+}
 
 enum {
 	HAKIOS_VENUS_PROBE_WIDTH = 128,
