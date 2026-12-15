@@ -718,6 +718,67 @@ test_multi_session_slots(void)
 	assert(!venus_decode_plan_fits(&p0, &p1));
 }
 
+static void
+test_requeue_and_eviction_policy(void)
+{
+	assert(venus_fbd_should_requeue(false, false, false));
+	assert(!venus_fbd_should_requeue(true, false, false));
+	assert(!venus_fbd_should_requeue(false, true, false));
+	assert(!venus_fbd_should_requeue(false, false, true));
+	assert(!venus_fbd_should_requeue(true, true, false));
+	assert(!venus_fbd_should_requeue(true, false, true));
+	assert(!venus_fbd_should_requeue(false, true, true));
+	assert(!venus_fbd_should_requeue(true, true, true));
+
+	assert(venus_is_tiny_thumbnail(128, 128));
+	assert(venus_is_tiny_thumbnail(256, 256));
+	assert(venus_is_tiny_thumbnail(320, 240));
+	assert(!venus_is_tiny_thumbnail(640, 360));
+	assert(!venus_is_tiny_thumbnail(854, 480));
+	assert(!venus_is_tiny_thumbnail(1280, 720));
+	assert(!venus_is_tiny_thumbnail(1920, 1080));
+
+	const uint64_t p480 = 854ULL * 480ULL;
+	const uint64_t p720 = 1280ULL * 720ULL;
+	const uint64_t p1080 = 1920ULL * 1080ULL;
+
+	struct venus_evict_candidate paused_preview[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = VENUS_IDLE_EVICT_NS, .submitted = 1 },
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 10000000ULL, .submitted = 120 },
+	};
+	assert(venus_pick_eviction_victim(paused_preview, 2, p1080, false, VENUS_IDLE_EVICT_NS) == 0);
+
+	struct venus_evict_candidate both_active[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 10000000ULL, .submitted = 30 },
+		{ .eligible = true, .is_encoder = false, .pixels = p720, .idle_ns = 20000000ULL, .submitted = 40 },
+	};
+	assert(venus_pick_eviction_victim(both_active, 2, p1080, false, VENUS_IDLE_EVICT_NS) == -1);
+
+	struct venus_evict_candidate one_frame_preview[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 5000000ULL, .submitted = 50 },
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = 50000000ULL, .submitted = 1 },
+	};
+	assert(venus_pick_eviction_victim(one_frame_preview, 2, p1080, false, VENUS_IDLE_EVICT_NS) == 1);
+
+	struct venus_evict_candidate encoder_protected[] = {
+		{ .eligible = true, .is_encoder = true, .pixels = p1080, .idle_ns = 10000000000ULL, .submitted = 0 },
+		{ .eligible = false, .is_encoder = false, .pixels = p480, .idle_ns = 10000000000ULL, .submitted = 1 },
+	};
+	assert(venus_pick_eviction_victim(encoder_protected, 2, p1080, false, VENUS_IDLE_EVICT_NS) == -1);
+
+	struct venus_evict_candidate tie_break[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 800000000ULL, .submitted = 10 },
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = 800000000ULL, .submitted = 10 },
+	};
+	assert(venus_pick_eviction_victim(tie_break, 2, p720, false, VENUS_IDLE_EVICT_NS) == 1);
+
+	struct venus_evict_candidate idle_vs_active_for_enc[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = VENUS_PREVIEW_EVICT_NS, .submitted = 1 },
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = VENUS_KERNEL_IDLE_EVICT_NS, .submitted = 100 },
+	};
+	assert(venus_pick_eviction_victim(idle_vs_active_for_enc, 2, p1080, true, VENUS_KERNEL_IDLE_EVICT_NS) == 1);
+}
+
 int
 main(void)
 {
@@ -740,6 +801,7 @@ main(void)
 	test_h264_encode_hfi_and_buffers();
 	test_encode_annexb_and_nv12_pack();
 	test_multi_session_slots();
+	test_requeue_and_eviction_policy();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

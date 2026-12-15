@@ -258,6 +258,12 @@ venus_dims_valid(uint32_t width, uint32_t height)
 	return venus_dims_supported(width, height);
 }
 
+static inline bool
+venus_fbd_should_requeue(bool seq_change_pending, bool reconfiguring, bool flushing)
+{
+	return !seq_change_pending && !reconfiguring && !flushing;
+}
+
 static inline void
 venus_parse_seq_changed(const uint32_t *p, unsigned words, struct venus_seq_change *out)
 {

@@ -17,6 +17,12 @@ enum {
 };
 
 #define VENUS_MAX_PIXELS (4096ULL * 2304ULL)
+#define VENUS_TINY_THUMB_MAX_PIXELS (320ULL * 240ULL)
+#define VENUS_PREVIEW_MAX_PIXELS (854ULL * 480ULL)
+#define VENUS_IDLE_EVICT_NS (500ULL * 1000000ULL)
+#define VENUS_PREVIEW_EVICT_NS (150ULL * 1000000ULL)
+#define VENUS_KERNEL_IDLE_EVICT_NS (2000ULL * 1000000ULL)
+#define VENUS_WARM_CACHE_TTL_NS (2000ULL * 1000000ULL)
 
 static inline bool
 venus_dims_supported(uint32_t width, uint32_t height)
@@ -24,6 +30,55 @@ venus_dims_supported(uint32_t width, uint32_t height)
 	return width >= VENUS_MIN_WIDTH && width <= VENUS_MAX_WIDTH &&
 	    height >= VENUS_MIN_HEIGHT && height <= VENUS_MAX_HEIGHT &&
 	    (uint64_t)width * height <= VENUS_MAX_PIXELS;
+}
+
+static inline bool
+venus_is_tiny_thumbnail(uint32_t width, uint32_t height)
+{
+	return (uint64_t)width * height <= VENUS_TINY_THUMB_MAX_PIXELS;
+}
+
+struct venus_evict_candidate {
+	bool eligible;
+	bool is_encoder;
+	uint64_t pixels;
+	uint64_t idle_ns;
+	uint32_t submitted;
+};
+
+static inline int
+venus_pick_eviction_victim(const struct venus_evict_candidate *cands, unsigned count,
+    uint64_t req_pixels, bool req_is_encoder, uint64_t min_idle_ns)
+{
+	int best = -1;
+	uint64_t best_idle = 0;
+	uint64_t best_pixels = UINT64_MAX;
+	bool best_is_idle_tier = false;
+
+	for (unsigned i = 0; i < count; i++) {
+		const struct venus_evict_candidate *c = &cands[i];
+		if (!c->eligible || c->is_encoder) {
+			continue;
+		}
+		bool idle_tier = c->idle_ns >= min_idle_ns;
+		bool preview_tier = !req_is_encoder &&
+		    req_pixels > c->pixels &&
+		    c->pixels <= VENUS_PREVIEW_MAX_PIXELS &&
+		    (c->idle_ns >= VENUS_PREVIEW_EVICT_NS || c->submitted <= 1);
+		if (!idle_tier && !preview_tier) {
+			continue;
+		}
+		if (best < 0 ||
+		    (idle_tier && !best_is_idle_tier) ||
+		    (idle_tier == best_is_idle_tier &&
+		    (c->idle_ns > best_idle || (c->idle_ns == best_idle && c->pixels < best_pixels)))) {
+			best = (int)i;
+			best_idle = c->idle_ns;
+			best_pixels = c->pixels;
+			best_is_idle_tier = idle_tier;
+		}
+	}
+	return best;
 }
 
 enum {
