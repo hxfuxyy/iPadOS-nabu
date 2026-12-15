@@ -1189,8 +1189,10 @@ mount_writable(void)
 	printf("\n-- writable filesystem --\n");
 	int ok = mount_var(seed_var);
 	if (ok < 0) {
-		reboot(RB_HALT);
-		_exit(1);
+		printf("init: staying up without a data volume so the loader can still read this log\n");
+		for (;;) {
+			usleep(1000000);
+		}
 	}
 	check(ok, "prepare the data volume");
 	reset_var_paths();
