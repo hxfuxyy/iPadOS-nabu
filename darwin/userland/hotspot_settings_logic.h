@@ -25,15 +25,28 @@ hotspot_mg_on_is_simulator(struct hotspot_mg_gate *g)
 
 static inline bool
 hotspot_mg_allow_cellular_for_hotspot(const struct hotspot_mg_gate *g,
-    bool in_swift_keypath, bool hotspot_available)
+    bool hotspot_available)
 {
-	if (!hotspot_available || !in_swift_keypath) {
+	if (!hotspot_available) {
 		return false;
 	}
 	if (g->saw_is_sim && g->dev_seq == g->last_is_sim_seq + 1u) {
 		return false;
 	}
 	return true;
+}
+
+#define HOTSPOT_NETRB_STATE_UNAVAILABLE 1020u
+#define HOTSPOT_NETRB_STATE_OFF 1022u
+#define HOTSPOT_NETRB_STATE_ON 1023u
+
+static inline uint32_t
+hotspot_netrb_service_state(bool hotspot_available, bool active)
+{
+	if (!hotspot_available) {
+		return HOTSPOT_NETRB_STATE_UNAVAILABLE;
+	}
+	return active ? HOTSPOT_NETRB_STATE_ON : HOTSPOT_NETRB_STATE_OFF;
 }
 
 struct hotspot_conf_stamp {

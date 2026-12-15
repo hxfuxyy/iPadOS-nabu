@@ -147,18 +147,21 @@ test_settings_mg_gate_and_conf_stamp(void)
 	memset(&g, 0, sizeof(g));
 
 	hotspot_mg_on_current_device(&g);
-	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, false, true));
-	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, true, false));
-	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, false));
+	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true));
 
 	hotspot_mg_on_current_device(&g);
 	hotspot_mg_on_is_simulator(&g);
 	hotspot_mg_on_current_device(&g);
-	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
+	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, true));
 
 	hotspot_mg_on_current_device(&g);
-	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true, true));
-	assert(!hotspot_mg_allow_cellular_for_hotspot(&g, false, true));
+	assert(hotspot_mg_allow_cellular_for_hotspot(&g, true));
+
+	assert(hotspot_netrb_service_state(false, false) == HOTSPOT_NETRB_STATE_UNAVAILABLE);
+	assert(hotspot_netrb_service_state(false, true) == HOTSPOT_NETRB_STATE_UNAVAILABLE);
+	assert(hotspot_netrb_service_state(true, false) == HOTSPOT_NETRB_STATE_OFF);
+	assert(hotspot_netrb_service_state(true, true) == HOTSPOT_NETRB_STATE_ON);
 
 	struct hotspot_conf_stamp st;
 	memset(&st, 0, sizeof(st));

@@ -2,15 +2,10 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <execinfo.h>
 #include <fcntl.h>
-#include <mach-o/dyld.h>
-#include <mach-o/loader.h>
-#include <mach/mach.h>
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
-#include <ptrauth.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -208,11 +203,13 @@ hotspot_set_enabled(id self, SEL _cmd, id value, id spec)
 	hotspot_ui_load_conf(&cfg);
 	cfg.enabled = [value boolValue];
 	hotspot_ui_save_conf(&cfg);
+	[[NSNotificationCenter defaultCenter] postNotificationName:@"PSNETRBChangedNotification" object:nil];
 	if ([self respondsToSelector:sel_registerName("reloadSpecifiers")]) {
 		((void (*)(id, SEL))objc_msgSend)(self, sel_registerName("reloadSpecifiers"));
 		id retained = [self retain];
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
 		    dispatch_get_main_queue(), ^{
+			[[NSNotificationCenter defaultCenter] postNotificationName:@"PSNETRBChangedNotification" object:nil];
 			if ([retained respondsToSelector:sel_registerName("reloadSpecifiers")]) {
 				((void (*)(id, SEL))objc_msgSend)(retained, sel_registerName("reloadSpecifiers"));
 			}
@@ -512,173 +509,196 @@ hook_wireless_modem_controller(Class list_cls)
 	hotspot_log("hakios-wifi-settings: hooked WirelessModemController\n");
 }
 
-static id (*orig_mg_current_device)(void);
-static bool (*orig_mg_is_simulator)(id);
-static bool (*orig_mg_cellular_data)(id);
-static bool (*orig_mg_personal_hotspot)(id);
+typedef struct {
+	int32_t domain;
+	int32_t error;
+} hakios_ct_error_t;
+
+extern id MobileGestalt_get_current_device(void) __attribute__((weak_import));
+extern bool MobileGestalt_get_isSimulator(id) __attribute__((weak_import));
+extern bool MobileGestalt_get_cellularDataCapability(id) __attribute__((weak_import));
+extern bool MobileGestalt_get_personalHotspotCapability(id) __attribute__((weak_import));
+extern hakios_ct_error_t _CTServerConnectionGetCellularDataSettings(const void *, bool *, bool *, bool *) __attribute__((weak_import));
+extern hakios_ct_error_t _CTServerConnectionGetRadioModuleIsDead(const void *, bool *) __attribute__((weak_import));
+extern hakios_ct_error_t _CTServerConnectionIsUserIdentityModuleRequired(const void *, bool *) __attribute__((weak_import));
+extern void *_NETRBClientCreate(dispatch_queue_t, void (^)(void *), void *) __attribute__((weak_import));
+extern bool _NETRBClientGetGlobalServiceState(void *, uint32_t *, uint32_t *) __attribute__((weak_import));
+extern bool _NETRBClientDestroy(void *) __attribute__((weak_import));
+
 static __thread struct hotspot_mg_gate mg_gate;
+static uint8_t hakios_netrb_sentinel;
+static bool logged_mg_ph;
+static bool logged_mg_cell;
+static bool logged_ct_data;
+static bool logged_netrb;
 
 static bool
-caller_in_swift_keypath(void)
+is_preferences_proc(void)
 {
-	void *frames[6];
-	int n = backtrace(frames, 6);
-	for (int i = 1; i < n && i < 5; i++) {
-		Dl_info info;
-		if (dladdr(frames[i], &info) && info.dli_fname != NULL &&
-		    strstr(info.dli_fname, "libswiftCore") != NULL) {
-			return true;
-		}
+	const char *prog = getprogname();
+	return prog != NULL && strcmp(prog, "Preferences") == 0;
+}
+
+static void
+log_hook_once(bool *flag, const char *msg)
+{
+	if (!__atomic_exchange_n(flag, true, __ATOMIC_RELAXED)) {
+		hotspot_log("%s", msg);
 	}
-	return false;
 }
 
 static id
 hook_mg_current_device(void)
 {
-	hotspot_mg_on_current_device(&mg_gate);
-	return orig_mg_current_device ? orig_mg_current_device() : nil;
+	if (is_preferences_proc()) {
+		hotspot_mg_on_current_device(&mg_gate);
+	}
+	return MobileGestalt_get_current_device != NULL ? MobileGestalt_get_current_device() : nil;
 }
 
 static bool
 hook_mg_is_simulator(id dev)
 {
-	hotspot_mg_on_is_simulator(&mg_gate);
-	return orig_mg_is_simulator ? orig_mg_is_simulator(dev) : false;
+	if (is_preferences_proc()) {
+		hotspot_mg_on_is_simulator(&mg_gate);
+	}
+	return MobileGestalt_get_isSimulator != NULL ? MobileGestalt_get_isSimulator(dev) : false;
 }
 
 static bool
 hook_mg_personal_hotspot(id dev)
 {
 	struct hakios_ap_status st;
-	if (hotspot_sysctl_available(&st)) {
+	if (is_preferences_proc() && hotspot_sysctl_available(&st)) {
+		log_hook_once(&logged_mg_ph, "hakios-wifi-settings: interposed personalHotspotCapability -> true\n");
 		return true;
 	}
-	return orig_mg_personal_hotspot ? orig_mg_personal_hotspot(dev) : false;
+	return MobileGestalt_get_personalHotspotCapability != NULL ?
+	    MobileGestalt_get_personalHotspotCapability(dev) : false;
 }
 
 static bool
 hook_mg_cellular_data(id dev)
 {
 	struct hakios_ap_status st;
-	bool avail = hotspot_sysctl_available(&st);
-	if (hotspot_mg_allow_cellular_for_hotspot(&mg_gate, caller_in_swift_keypath(), avail)) {
+	if (is_preferences_proc() &&
+	    hotspot_mg_allow_cellular_for_hotspot(&mg_gate, hotspot_sysctl_available(&st))) {
+		log_hook_once(&logged_mg_cell, "hakios-wifi-settings: interposed cellularDataCapability -> true\n");
 		return true;
 	}
-	return orig_mg_cellular_data ? orig_mg_cellular_data(dev) : false;
+	return MobileGestalt_get_cellularDataCapability != NULL ?
+	    MobileGestalt_get_cellularDataCapability(dev) : false;
 }
 
-struct got_hook {
-	const char *name;
-	void **orig;
-	void *replacement;
-	uintptr_t addr;
-	unsigned patched;
-};
+static hakios_ct_error_t
+hook_ct_cellular_data_settings(const void *conn, bool *enabled, bool *active, bool *disabled)
+{
+	struct hakios_ap_status st;
+	if (is_preferences_proc() && hotspot_sysctl_available(&st)) {
+		if (enabled != NULL) {
+			*enabled = true;
+		}
+		if (active != NULL) {
+			*active = true;
+		}
+		if (disabled != NULL) {
+			*disabled = false;
+		}
+		log_hook_once(&logged_ct_data, "hakios-wifi-settings: interposed CTServerConnectionGetCellularDataSettings\n");
+		return (hakios_ct_error_t){ 0, 0 };
+	}
+	if (_CTServerConnectionGetCellularDataSettings != NULL) {
+		return _CTServerConnectionGetCellularDataSettings(conn, enabled, active, disabled);
+	}
+	return (hakios_ct_error_t){ 1, ENXIO };
+}
+
+static hakios_ct_error_t
+hook_ct_radio_dead(const void *conn, bool *dead)
+{
+	struct hakios_ap_status st;
+	if (is_preferences_proc() && hotspot_sysctl_available(&st)) {
+		if (dead != NULL) {
+			*dead = false;
+		}
+		return (hakios_ct_error_t){ 0, 0 };
+	}
+	if (_CTServerConnectionGetRadioModuleIsDead != NULL) {
+		return _CTServerConnectionGetRadioModuleIsDead(conn, dead);
+	}
+	return (hakios_ct_error_t){ 1, ENXIO };
+}
+
+static hakios_ct_error_t
+hook_ct_sim_required(const void *conn, bool *required)
+{
+	struct hakios_ap_status st;
+	if (is_preferences_proc() && hotspot_sysctl_available(&st)) {
+		if (required != NULL) {
+			*required = false;
+		}
+		return (hakios_ct_error_t){ 0, 0 };
+	}
+	if (_CTServerConnectionIsUserIdentityModuleRequired != NULL) {
+		return _CTServerConnectionIsUserIdentityModuleRequired(conn, required);
+	}
+	return (hakios_ct_error_t){ 1, ENXIO };
+}
+
+static void *
+hook_netrb_create(dispatch_queue_t queue, void (^handler)(void *), void *arg)
+{
+	struct hakios_ap_status st;
+	if (is_preferences_proc() && hotspot_sysctl_available(&st)) {
+		log_hook_once(&logged_netrb, "hakios-wifi-settings: interposed NETRBClient state\n");
+		return (void *)&hakios_netrb_sentinel;
+	}
+	return _NETRBClientCreate != NULL ? _NETRBClientCreate(queue, handler, arg) : NULL;
+}
 
 static bool
-got_writable(uintptr_t at)
+hook_netrb_get_state(void *client, uint32_t *state, uint32_t *reason)
 {
-	vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
-	return vm_protect(mach_task_self(), page, vm_page_size, FALSE,
-	    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) == KERN_SUCCESS;
+	if (client == (void *)&hakios_netrb_sentinel) {
+		struct hakios_ap_status st;
+		bool avail = hotspot_sysctl_available(&st);
+		if (state != NULL) {
+			*state = hotspot_netrb_service_state(avail, avail && st.active);
+		}
+		if (reason != NULL) {
+			*reason = 0;
+		}
+		return true;
+	}
+	return _NETRBClientGetGlobalServiceState != NULL ?
+	    _NETRBClientGetGlobalServiceState(client, state, reason) : false;
 }
 
-static void
-got_readonly(uintptr_t at)
+static bool
+hook_netrb_destroy(void *client)
 {
-	vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
-	(void)vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+	if (client == (void *)&hakios_netrb_sentinel) {
+		return true;
+	}
+	return _NETRBClientDestroy != NULL ? _NETRBClientDestroy(client) : false;
 }
 
-static void
-patch_preferences_gestalt_got(void)
-{
-	struct got_hook hooks[] = {
-		{ "MobileGestalt_get_current_device", (void **)&orig_mg_current_device,
-		  (void *)hook_mg_current_device, 0, 0 },
-		{ "MobileGestalt_get_isSimulator", (void **)&orig_mg_is_simulator,
-		  (void *)hook_mg_is_simulator, 0, 0 },
-		{ "MobileGestalt_get_cellularDataCapability", (void **)&orig_mg_cellular_data,
-		  (void *)hook_mg_cellular_data, 0, 0 },
-		{ "MobileGestalt_get_personalHotspotCapability", (void **)&orig_mg_personal_hotspot,
-		  (void *)hook_mg_personal_hotspot, 0, 0 },
-	};
-	size_t nhooks = sizeof(hooks) / sizeof(hooks[0]);
-	unsigned resolved = 0;
-	for (size_t i = 0; i < nhooks; i++) {
-		void *sym = dlsym(RTLD_DEFAULT, hooks[i].name);
-		if (sym != NULL) {
-			*hooks[i].orig = sym;
-			hooks[i].addr = (uintptr_t)ptrauth_strip(sym, ptrauth_key_function_pointer);
-			resolved++;
-		}
-	}
-	if (resolved == 0) {
-		return;
-	}
-
-	const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
-	if (mh == NULL || mh->magic != MH_MAGIC_64) {
-		return;
-	}
-	intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-	const struct load_command *lc = (const struct load_command *)(mh + 1);
-	unsigned total = 0;
-	for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize)) {
-		if (lc->cmd != LC_SEGMENT_64) {
-			continue;
-		}
-		const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
-		bool is_const = strcmp(seg->segname, "__DATA_CONST") == 0 || strcmp(seg->segname, "__AUTH_CONST") == 0;
-		if (!is_const && strcmp(seg->segname, "__DATA") != 0 && strcmp(seg->segname, "__AUTH") != 0) {
-			continue;
-		}
-		const struct section_64 *s = (const struct section_64 *)(seg + 1);
-		for (uint32_t j = 0; j < seg->nsects; j++, s++) {
-			uint32_t type = s->flags & SECTION_TYPE;
-			if (type != S_NON_LAZY_SYMBOL_POINTERS && type != S_LAZY_SYMBOL_POINTERS &&
-			    strcmp(s->sectname, "__auth_got") != 0 && strcmp(s->sectname, "__got") != 0 &&
-			    strcmp(s->sectname, "__auth_ptr") != 0) {
-				continue;
-			}
-			uintptr_t *slot = (uintptr_t *)(s->addr + (uintptr_t)slide);
-			size_t count = s->size / sizeof(uintptr_t);
-			for (size_t k = 0; k < count; k++) {
-				uintptr_t raw = slot[k];
-				uintptr_t plain = (uintptr_t)ptrauth_strip((void *)raw, ptrauth_key_asia);
-				for (size_t h = 0; h < nhooks; h++) {
-					if (hooks[h].addr == 0 || plain != hooks[h].addr) {
-						continue;
-					}
-					uintptr_t repl = (uintptr_t)ptrauth_strip(hooks[h].replacement,
-					    ptrauth_key_function_pointer);
-					if (raw != plain) {
-						uintptr_t exp = (uintptr_t)ptrauth_sign_unauthenticated(
-						    (void *)plain, ptrauth_key_asia, &slot[k]);
-						if (exp != raw) {
-							break;
-						}
-						repl = (uintptr_t)ptrauth_sign_unauthenticated(
-						    (void *)repl, ptrauth_key_asia, &slot[k]);
-					}
-					if (is_const && !got_writable((uintptr_t)&slot[k])) {
-						break;
-					}
-					slot[k] = repl;
-					if (is_const) {
-						got_readonly((uintptr_t)&slot[k]);
-					}
-					hooks[h].patched++;
-					total++;
-					break;
-				}
-			}
-		}
-	}
-	hotspot_log("hakios-wifi-settings: patched %u Preferences MobileGestalt GOT slots (ph=%u cell=%u sim=%u dev=%u)\n",
-	    total, hooks[3].patched, hooks[2].patched, hooks[1].patched, hooks[0].patched);
-}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct {
+	const void *replacement;
+	const void *original;
+} hotspot_interposers[] = {
+	{ (const void *)hook_mg_current_device, (const void *)MobileGestalt_get_current_device },
+	{ (const void *)hook_mg_is_simulator, (const void *)MobileGestalt_get_isSimulator },
+	{ (const void *)hook_mg_cellular_data, (const void *)MobileGestalt_get_cellularDataCapability },
+	{ (const void *)hook_mg_personal_hotspot, (const void *)MobileGestalt_get_personalHotspotCapability },
+	{ (const void *)hook_ct_cellular_data_settings, (const void *)_CTServerConnectionGetCellularDataSettings },
+	{ (const void *)hook_ct_radio_dead, (const void *)_CTServerConnectionGetRadioModuleIsDead },
+	{ (const void *)hook_ct_sim_required, (const void *)_CTServerConnectionIsUserIdentityModuleRequired },
+	{ (const void *)hook_netrb_create, (const void *)_NETRBClientCreate },
+	{ (const void *)hook_netrb_get_state, (const void *)_NETRBClientGetGlobalServiceState },
+	{ (const void *)hook_netrb_destroy, (const void *)_NETRBClientDestroy },
+};
 
 static id
 root_hotspot_status(id self, SEL _cmd, id spec)
@@ -750,7 +770,10 @@ hotspot_settings_init(void)
 		hotspot_log("hakios-wifi-settings: PSListController unavailable\n");
 		return;
 	}
-	patch_preferences_gestalt_got();
+	struct hakios_ap_status st;
+	bool avail = hotspot_sysctl_available(&st);
+	hotspot_log("hakios-wifi-settings: hotspot interpose active (sysctl=%u active=%u)\n",
+	    avail ? 1u : 0u, (avail && st.active) ? 1u : 0u);
 	hook_wireless_modem_controller(list_cls);
 
 	Class root_cls = objc_getClass("PSUIPrefsListController");
