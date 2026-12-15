@@ -3346,12 +3346,8 @@ bq_probe_bus(void)
 		hakios_say("bq25970: %s: incomplete charge-pump profile; nothing done\n", board->name);
 		return;
 	}
-	if (board->charge_pump.type == HAKIOS_CHARGE_PUMP_LN8000) {
-		hakios_say("bq25970: %s: LN8000 charge pump not driven; using PM8150B 5 V charging\n",
-		    board->name);
-		return;
-	}
-	if (board->charge_pump.type != HAKIOS_CHARGE_PUMP_BQ25970) {
+	if (board->charge_pump.type != HAKIOS_CHARGE_PUMP_BQ25970 &&
+	    board->charge_pump.type != HAKIOS_CHARGE_PUMP_LN8000) {
 		return;
 	}
 	bq_tlmm = ml_io_map(board->pins.tlmm, TLMM_SIZE);
@@ -3371,6 +3367,20 @@ bq_probe_bus(void)
 	bq_master = (struct bq25970_dev){ .ops = ops, .addr = board->charge_pump.address };
 	bq_slave = (struct bq25970_dev){ .ops = ops, .addr = board->charge_pump.slave_address };
 	bq_dual = false;
+	if (board->charge_pump.type == HAKIOS_CHARGE_PUMP_LN8000) {
+		if (ln8000_probe(&bq_master)) {
+			bool ok = bq25970_init_safe(&bq_master, false);
+			hakios_say("%s: found master=0x%02x part=0x%02x slave=0 on SE %#x GPIO %u/%u (init=%s)\n",
+			    bq25970_chip_name(bq_master.chip), (unsigned)bq_master.addr,
+			    (unsigned)bq_master.part_info, board->charge_pump.i2c,
+			    bq_bus.sda, bq_bus.scl, ok ? "ok" : "failed");
+			return;
+		}
+		hakios_say("charge-pump: not detected on SE %#x GPIO %u/%u (addr 0x%02x / alt 0x%02x); using PM8150B 5 V charging\n",
+		    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl,
+		    (unsigned)board->charge_pump.address, (unsigned)board->charge_pump.alt_address);
+		return;
+	}
 	if (bq25970_probe(&bq_master)) {
 		if (board->charge_pump.slave_address >= 0x08u &&
 		    board->charge_pump.slave_address <= 0x77u &&
@@ -3383,23 +3393,27 @@ bq_probe_bus(void)
 			bq_slave.present = false;
 			ok = bq25970_init_safe(&bq_master, false);
 		}
-		hakios_say("bq25970: found master=0x%02x part=0x%02x slave=%u on SE %#x GPIO %u/%u (init=%s)\n",
-		    (unsigned)bq_master.addr, (unsigned)bq_master.part_info, (unsigned)bq_dual,
+		hakios_say("%s: found master=0x%02x part=0x%02x slave=%u on SE %#x GPIO %u/%u (init=%s)\n",
+		    bq25970_chip_name(bq_master.chip), (unsigned)bq_master.addr,
+		    (unsigned)bq_master.part_info, (unsigned)bq_dual,
 		    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl, ok ? "ok" : "failed");
 		return;
 	}
-	uint8_t ln_id = 0;
 	if (board->charge_pump.alt_address >= 0x08u &&
-	    board->charge_pump.alt_address <= 0x77u &&
-	    bq25970_probe_ln8000_id(&ops, board->charge_pump.alt_address, &ln_id)) {
-		hakios_say("bq25970: detected LN8000 at 0x%02x (id=0x%02x) on SE %#x GPIO %u/%u; "
-		    "not driven, using PM8150B 5 V charging\n",
-		    (unsigned)board->charge_pump.alt_address, (unsigned)ln_id,
-		    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl);
-		return;
+	    board->charge_pump.alt_address <= 0x77u) {
+		bq_master = (struct bq25970_dev){ .ops = ops, .addr = board->charge_pump.alt_address };
+		if (ln8000_probe(&bq_master)) {
+			bool ok = bq25970_init_safe(&bq_master, false);
+			hakios_say("%s: found master=0x%02x part=0x%02x slave=0 on SE %#x GPIO %u/%u (init=%s)\n",
+			    bq25970_chip_name(bq_master.chip), (unsigned)bq_master.addr,
+			    (unsigned)bq_master.part_info, board->charge_pump.i2c,
+			    bq_bus.sda, bq_bus.scl, ok ? "ok" : "failed");
+			return;
+		}
 	}
-	hakios_say("bq25970: not detected on SE %#x GPIO %u/%u addr 0x%02x; using PM8150B 5 V charging\n",
-	    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl, (unsigned)board->charge_pump.address);
+	hakios_say("charge-pump: not detected on SE %#x GPIO %u/%u (addr 0x%02x / alt 0x%02x); using PM8150B 5 V charging\n",
+	    board->charge_pump.i2c, bq_bus.sda, bq_bus.scl,
+	    (unsigned)board->charge_pump.address, (unsigned)board->charge_pump.alt_address);
 }
 
 static bool
@@ -3551,13 +3565,21 @@ pd_fallback_5v(struct pd_source_state *ps)
 	ps->negotiated_ma = 0u;
 }
 
+static bool
+bq_cp_in_flight(void)
+{
+	return bq_phase == BQ_PHASE_PPS_REQUESTED ||
+	    bq_phase == BQ_PHASE_QC3_RAMPING ||
+	    bq_phase == BQ_PHASE_ACTIVE;
+}
+
 static void
 bq_disable_all(void)
 {
-	if (bq_master.present && bq_master.enabled) {
+	if (bq_master.present && (bq_master.enabled || bq_cp_in_flight())) {
 		(void)bq25970_set_charge_enable(&bq_master, false);
 	}
-	if (bq_dual && bq_slave.present && bq_slave.enabled) {
+	if (bq_dual && bq_slave.present && (bq_slave.enabled || bq_cp_in_flight())) {
 		(void)bq25970_set_charge_enable(&bq_slave, false);
 	}
 	hakios_battery_set_fastcharge(false, 0u, 0u, 0u);
@@ -3567,14 +3589,6 @@ struct smb5_status {
 	uint8_t apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS + 1];
 	uint8_t allow, allow_override, options, icl, aicl, fcc, fv, temp, jeita;
 };
-
-static bool
-bq_cp_in_flight(void)
-{
-	return bq_phase == BQ_PHASE_PPS_REQUESTED ||
-	    bq_phase == BQ_PHASE_QC3_RAMPING ||
-	    bq_phase == BQ_PHASE_ACTIVE;
-}
 
 static bool write_smb5_reg(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
 
@@ -3607,7 +3621,8 @@ bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
 	} else {
 		bq_phase = BQ_PHASE_IDLE;
 	}
-	hakios_say("bq25970: stopped (%s); fallback to %s\n", reason,
+	hakios_say("%s: stopped (%s); fallback to %s\n",
+	    bq25970_chip_name(bq_master.chip), reason,
 	    fell_back_9v ? "QC2 9 V normal charging" : "PM8150B 5 V charging");
 }
 
@@ -3676,8 +3691,8 @@ bq_qc3_step_verified(int dir, unsigned max_pulses, unsigned target_vbus_mv, unsi
 		}
 		if (active_cp && bq_qc3_tracker.at_ceiling) {
 			bq_qc3_ceiling_vbat_mv = vbat_mv;
-			hakios_say("bq25970: QC3 ceiling reached at VBUS=%u mV IBUS=%u mA\n",
-			    tel->vbus_mv, tel->ibus_ma);
+			hakios_say("%s: QC3 ceiling reached at VBUS=%u mV IBUS=%u mA\n",
+			    bq25970_chip_name(bq_master.chip), tel->vbus_mv, tel->ibus_ma);
 			break;
 		}
 		if (!active_cp) {
@@ -3700,12 +3715,14 @@ bq_qc3_step_verified(int dir, unsigned max_pulses, unsigned target_vbus_mv, unsi
 }
 
 static void
-bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge, bool sink_vbus)
+bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge,
+    bool sink_vbus, bool otg_active)
 {
 	if (!bq_master.present || !bq_master.initialized ||
 	    (!pd_active_capable() && !smb5_fastcharge_writable(&smb5_owners))) {
 		return;
 	}
+	const char *chip_name = bq25970_chip_name(bq_master.chip);
 	uint64_t now = now_us();
 	if (bq_phase == BQ_PHASE_COOLDOWN && now >= bq_cooldown_until_us) {
 		bq_phase = BQ_PHASE_IDLE;
@@ -3738,6 +3755,7 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 	struct bq25970_inputs in = {
 		.battery_present = hakios_battery_present(),
 		.vbus_present = sink_vbus,
+		.otg_active = otg_active,
 		.jeita_ok = ((charge->jeita & SMB5_JEITA_REQUIRED) == SMB5_JEITA_REQUIRED) &&
 		    ((charge->temp & SMB5_TEMP_HARD_MASK) == 0),
 		.pps_available = pps_max_ma >= BQ25970_MIN_IBUS_MA,
@@ -3784,8 +3802,8 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 			qc2_9v_active = false;
 			bq_active_source = BQ_SRC_PPS;
 			bq_phase = BQ_PHASE_PPS_REQUESTED;
-			hakios_say("bq25970: PPS negotiated %u mV / %u mA (VBAT=%u mV)\n",
-			    ps->negotiated_mv, ps->negotiated_ma, vbat_mv);
+			hakios_say("%s: PPS negotiated %u mV / %u mA (VBAT=%u mV)\n",
+			    chip_name, ps->negotiated_mv, ps->negotiated_ma, vbat_mv);
 		} else if (bq_phase == BQ_PHASE_ACTIVE) {
 			if (!bq25970_pet_watchdog(&bq_master) ||
 			    (bq_dual && !bq25970_pet_watchdog(&bq_slave))) {
@@ -3809,8 +3827,8 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 			qc2_9v_active = false;
 			bq_active_source = BQ_SRC_QC3;
 			bq_phase = BQ_PHASE_QC3_RAMPING;
-			hakios_say("bq25970: QC3 detected, ramping VBUS to %u mV (VBAT=%u mV)\n",
-			    dec.target_vbus_mv, vbat_mv);
+			hakios_say("%s: QC3 detected, ramping VBUS to %u mV (VBAT=%u mV)\n",
+			    chip_name, dec.target_vbus_mv, vbat_mv);
 		}
 		if (bq_phase == BQ_PHASE_ACTIVE) {
 			if (!bq25970_pet_watchdog(&bq_master) ||
@@ -3844,8 +3862,8 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		bq_phase = BQ_PHASE_ACTIVE;
 		bq_last_log_us = now;
 		hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
-		hakios_say("bq25970: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
-		    src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
+		hakios_say("%s: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
+		    chip_name, src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
 		break;
 	case BQ_ACT_RUN_CP:
 		if (!bq25970_pet_watchdog(&bq_master) ||
@@ -3862,8 +3880,8 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		hakios_battery_set_fastcharge(true, tel.vbus_mv, tel.ibus_ma, tel.ibat_ma);
 		if (now - bq_last_log_us >= 15000000ULL) {
 			bq_last_log_us = now;
-			hakios_say("bq25970: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
-			    src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
+			hakios_say("%s: active (%s) VBUS=%u mV IBUS=%u mA VBAT=%u mV IBAT=%u mA Tdie=%d C\n",
+			    chip_name, src_name, tel.vbus_mv, tel.ibus_ma, tel.vbat_mv, tel.ibat_ma, tel.tdie_c);
 		}
 		break;
 	}
@@ -4193,6 +4211,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		uint8_t misc = status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
 		uint8_t sm = raw_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
 		enum typec_attachment attachment = typec_attachment(misc, src);
+		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
+
+		if ((!sink_vbus || attachment == TYPEC_PARTNER_SINK) &&
+		    (bq_cp_in_flight() || bq_master.enabled || (bq_dual && bq_slave.enabled) ||
+		    pd_state.pps_contract || qc2_9v_active)) {
+			bq_abort_to_normal(&pd_state, &last_charge, false, false,
+			    attachment == TYPEC_PARTNER_SINK ? "otg sink attached" : "sink vbus detached");
+		}
 
 		if (monitor_host) {
 			bool otg_inhibited = !usbhost_can_claim_usb0();
@@ -4224,6 +4250,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 
 			int boost = have_cmd ? !!(command & DCDC_OTG_ENABLE) : -1;
+			bool cp_busy = bq_cp_in_flight() || bq_master.enabled ||
+			    (bq_dual && bq_slave.enabled) || pd_state.pps_contract || qc2_9v_active;
 			if (have_cmd && have_cfg) {
 				struct smb5_otg_context otg_ctx = {
 					.attachment = otg_fault_latched ? TYPEC_FAULT : attachment,
@@ -4235,6 +4263,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					.host_requested = monitor_host,
 					.usbnet_active = otg_inhibited,
 					.boost_active = otg_boost_active,
+					.cp_active = cp_busy,
 				};
 				struct smb5_otg_result otg_res = smb5_apply_otg_vbus(&smb5_owners,
 				    &otg_ctx, write_smb5_reg, NULL);
@@ -4297,7 +4326,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 						break;
 					}
 					if (w == 100u && !vbus_up && have_cmd && have_cfg &&
-					    usbhost_otg_writable(&smb5_owners) &&
+					    !cp_busy && usbhost_otg_writable(&smb5_owners) &&
 					    (misc & TYPEC_VBUS_PRESENT) == 0 && (sm & TYPEC_VSAFE5V) == 0 &&
 					    (command & DCDC_OTG_ENABLE) == 0) {
 						if ((otg_cfg & DCDC_OTG_HW_ENABLE) != 0) {
@@ -4361,7 +4390,6 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 		}
 
-		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
 		if (!monitor_host && (last_state != (int)attachment || last_misc != misc || last_sm != sm)) {
 			hakios_say("smb5: port %s; sink=0x%02x source=0x%02x misc=0x%02x sm=0x%02x\n",
 			    attachment_name(attachment), (unsigned)status[0],
@@ -4427,7 +4455,9 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 						goto sleep;
 					}
 				}
-				bq_charge_pump_step(&pd_state, &charge, sink_vbus);
+				bool otg_active = otg_boost_active || usb_otg_boost_live ||
+				    host_engaged || attachment == TYPEC_PARTNER_SINK;
+				bq_charge_pump_step(&pd_state, &charge, sink_vbus, otg_active);
 				bool cp_owning = bq_cp_in_flight();
 				if (!cp_owning) {
 					if (qc2_9v_active) {

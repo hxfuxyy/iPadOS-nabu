@@ -398,6 +398,7 @@ struct smb5_otg_context {
 	bool host_requested;
 	bool usbnet_active;
 	bool boost_active;
+	bool cp_active;
 };
 
 struct smb5_otg_result {
@@ -428,7 +429,7 @@ usbhost_otg_fault(uint8_t dcdc_rt_sts)
 static inline bool
 usbhost_otg_desired(const struct smb5_otg_context *ctx)
 {
-	if (ctx == NULL || !ctx->host_requested || ctx->usbnet_active) {
+	if (ctx == NULL || !ctx->host_requested || ctx->usbnet_active || ctx->cp_active) {
 		return false;
 	}
 	if (ctx->attachment != TYPEC_PARTNER_SINK) {

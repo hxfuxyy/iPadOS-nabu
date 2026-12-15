@@ -13,7 +13,87 @@
 
 #define LN8000_ADDR_DEFAULT             0x51u
 #define LN8000_REG_DEVICE_ID            0x00u
+#define LN8000_REG_INT1                 0x01u
+#define LN8000_REG_INT1_MSK             0x02u
+#define LN8000_REG_SYS_STS              0x03u
+#define LN8000_REG_SAFETY_STS           0x04u
+#define LN8000_REG_FAULT1_STS           0x05u
+#define LN8000_REG_FAULT2_STS           0x06u
+#define LN8000_REG_ADC01_STS            0x09u
+#define LN8000_REG_ADC02_STS            0x0au
+#define LN8000_REG_ADC03_STS            0x0bu
+#define LN8000_REG_ADC04_STS            0x0cu
+#define LN8000_REG_ADC06_STS            0x0eu
+#define LN8000_REG_ADC07_STS            0x0fu
+#define LN8000_REG_ADC08_STS            0x10u
+#define LN8000_REG_IIN_CTRL             0x1bu
+#define LN8000_REG_REGULATION_CTRL      0x1cu
+#define LN8000_REG_SYS_CTRL             0x1eu
+#define LN8000_REG_GLITCH_CTRL          0x20u
+#define LN8000_REG_FAULT_CTRL           0x21u
+#define LN8000_REG_ADC_CTRL             0x23u
+#define LN8000_REG_ADC_CFG              0x24u
+#define LN8000_REG_RECOVERY_CTRL        0x25u
+#define LN8000_REG_TIMER_CTRL           0x26u
+#define LN8000_REG_THRESHOLD_CTRL       0x27u
+#define LN8000_REG_V_FLOAT_CTRL         0x28u
+#define LN8000_REG_CHARGE_CTRL          0x29u
 #define LN8000_DEVICE_ID                0x42u
+
+#define LN8000_SYS_STS_SWITCHING        (1u << 2)
+#define LN8000_SYS_STS_STANDBY          (1u << 1)
+#define LN8000_SYS_STS_SHUTDOWN         (1u << 0)
+
+#define LN8000_SAFETY_TEMP_MAX          (1u << 6)
+#define LN8000_SAFETY_NTC_SHUTDOWN      (1u << 3)
+#define LN8000_SAFETY_REV_IIN           (1u << 2)
+
+#define LN8000_FAULT1_WDT               (1u << 7)
+#define LN8000_FAULT1_VBAT_OV           (1u << 6)
+#define LN8000_FAULT1_VAC_OV            (1u << 3)
+#define LN8000_FAULT1_VIN_OV            (1u << 1)
+
+#define LN8000_FAULT2_IIN_OC            (1u << 7)
+#define LN8000_FAULT2_VOLT_FAULT        (1u << 5)
+
+#define LN8000_REG_DISABLE_VFLOAT_LOOP  (1u << 5)
+#define LN8000_REG_DISABLE_IIN_LOOP     (1u << 4)
+#define LN8000_REG_TEMP_MAX_EN          (1u << 2)
+#define LN8000_REG_TEMP_REG_EN          (1u << 1)
+
+#define LN8000_SYS_STANDBY_EN           (1u << 3)
+#define LN8000_SYS_REV_IIN_DET          (1u << 2)
+#define LN8000_SYS_EN_1TO1              (1u << 0)
+
+#define LN8000_FAULT_DISABLE_IIN_OCP    (1u << 6)
+#define LN8000_FAULT_DISABLE_VBAT_OV    (1u << 5)
+#define LN8000_FAULT_DISABLE_VAC_OV     (1u << 4)
+#define LN8000_FAULT_DISABLE_VIN_OV     (1u << 2)
+
+#define LN8000_VAC_OVP_6P5V             0x00u
+#define LN8000_VAC_OVP_11V              0x01u
+#define LN8000_VAC_OVP_12V              0x02u
+#define LN8000_VAC_OVP_13V              0x03u
+
+#define LN8000_ADC_MODE_SHUTDOWN        (0x02u << 5)
+#define LN8000_ADC_MODE_NORMAL          (0x06u << 5)
+#define LN8000_ADC_HIB_4S               (0x03u << 3)
+#define LN8000_ADC_CFG_ALL              0x3eu
+
+#define LN8000_TIMER_WDT_EN             (1u << 7)
+#define LN8000_TIMER_WDT_5S             (0x00u << 5)
+#define LN8000_TIMER_CLR_VOLT_FLT       (1u << 2)
+#define LN8000_TIMER_PAUSE_ADC          (1u << 1)
+
+#define LN8000_CHG_CTRL_SW_INIT         (1u << 7)
+#define LN8000_THRESHOLD_DEFAULT        0x0eu
+#define LN8000_VBAT_FLOAT_MIN_MV        3725u
+#define LN8000_VBAT_FLOAT_MAX_MV        5000u
+#define LN8000_VBAT_FLOAT_STEP_MV       5u
+#define LN8000_IIN_CFG_MIN_MA           500u
+#define LN8000_IIN_CFG_MAX_MA           6350u
+#define LN8000_IIN_CFG_STEP_MA          50u
+#define LN8000_IIN_OCP_OFFSET_MA        700u
 
 #define BQ25970_REG_BAT_OVP             0x00u
 #define BQ25970_REG_BAT_OVP_ALM         0x01u
@@ -140,10 +220,18 @@ struct bq25970_i2c_ops {
 	void *ctx;
 };
 
+enum bq25970_chip {
+	BQ_CHIP_NONE = 0,
+	BQ_CHIP_BQ25970,
+	BQ_CHIP_SC8551,
+	BQ_CHIP_LN8000,
+};
+
 struct bq25970_dev {
 	struct bq25970_i2c_ops ops;
 	uint8_t addr;
 	uint8_t part_info;
+	enum bq25970_chip chip;
 	bool present;
 	bool initialized;
 	bool enabled;
@@ -196,6 +284,7 @@ struct bq25970_qc3_tracker {
 struct bq25970_inputs {
 	bool battery_present;
 	bool vbus_present;
+	bool otg_active;
 	bool jeita_ok;
 	bool pps_available;
 	bool qc3_available;
@@ -285,6 +374,109 @@ bq25970_encode_ac_ovp(unsigned mv)
 	return (uint8_t)((mv - 11000u) / 1000u);
 }
 
+static inline const char *
+bq25970_chip_name(enum bq25970_chip chip)
+{
+	switch (chip) {
+	case BQ_CHIP_BQ25970: return "bq25970";
+	case BQ_CHIP_SC8551:  return "sc8551";
+	case BQ_CHIP_LN8000:  return "ln8000";
+	default:              return "none";
+	}
+}
+
+static inline uint8_t
+ln8000_encode_vbat_float(unsigned mv)
+{
+	if (mv < LN8000_VBAT_FLOAT_MIN_MV) {
+		mv = LN8000_VBAT_FLOAT_MIN_MV;
+	}
+	if (mv > LN8000_VBAT_FLOAT_MAX_MV) {
+		mv = LN8000_VBAT_FLOAT_MAX_MV;
+	}
+	return (uint8_t)((mv - LN8000_VBAT_FLOAT_MIN_MV) / LN8000_VBAT_FLOAT_STEP_MV);
+}
+
+static inline uint8_t
+ln8000_encode_iin_limit(unsigned ocp_ma)
+{
+	unsigned cfg_ma = ocp_ma > LN8000_IIN_OCP_OFFSET_MA ? ocp_ma - LN8000_IIN_OCP_OFFSET_MA : LN8000_IIN_CFG_MIN_MA;
+
+	if (cfg_ma < LN8000_IIN_CFG_MIN_MA) {
+		cfg_ma = LN8000_IIN_CFG_MIN_MA;
+	}
+	if (cfg_ma > LN8000_IIN_CFG_MAX_MA) {
+		cfg_ma = LN8000_IIN_CFG_MAX_MA;
+	}
+	return (uint8_t)((cfg_ma / LN8000_IIN_CFG_STEP_MA) & 0x7fu);
+}
+
+static inline uint8_t
+ln8000_encode_vac_ovp(unsigned mv)
+{
+	if (mv <= 6500u) {
+		return LN8000_VAC_OVP_6P5V;
+	}
+	if (mv <= 11000u) {
+		return LN8000_VAC_OVP_11V;
+	}
+	if (mv <= 12000u) {
+		return LN8000_VAC_OVP_12V;
+	}
+	return LN8000_VAC_OVP_13V;
+}
+
+static inline unsigned
+ln8000_decode_adc_iin_ma(uint8_t lo, uint8_t hi)
+{
+	unsigned raw = (((unsigned)(hi & 0x03u) << 8) | lo);
+	return (raw * 4890u) / 1000u;
+}
+
+static inline unsigned
+ln8000_decode_adc_vin_mv(uint8_t lo, uint8_t hi)
+{
+	unsigned raw = (((unsigned)(hi & 0x3fu) << 4) | ((unsigned)(lo & 0xf0u) >> 4));
+	return raw * 16u;
+}
+
+static inline unsigned
+ln8000_decode_adc_vbat_mv(uint8_t lo, uint8_t hi)
+{
+	unsigned raw = (((unsigned)(hi & 0x03u) << 8) | lo);
+	return raw * 5u;
+}
+
+static inline int
+ln8000_decode_adc_tdie_c(uint8_t lo, uint8_t hi)
+{
+	int raw = (int)(((unsigned)(hi & 0x0fu) << 6) | ((unsigned)(lo & 0xfcu) >> 2));
+	int dc = ((935 - raw) * 4350) / 1000;
+
+	if (dc < -250) {
+		dc = -250;
+	}
+	if (dc > 1600) {
+		dc = 1600;
+	}
+	return dc / 10;
+}
+
+static inline bool
+bq25970_update_bits(const struct bq25970_dev *dev, uint8_t reg, uint8_t mask, uint8_t val)
+{
+	uint8_t cur = 0;
+
+	if (dev == NULL || dev->ops.read_byte == NULL || dev->ops.write_byte == NULL) {
+		return false;
+	}
+	if (!dev->ops.read_byte(dev->ops.ctx, dev->addr, reg, &cur)) {
+		return false;
+	}
+	uint8_t next = (uint8_t)((cur & ~mask) | (val & mask));
+	return dev->ops.write_byte(dev->ops.ctx, dev->addr, reg, next);
+}
+
 static inline bool
 bq25970_read_u16_be(const struct bq25970_dev *dev, uint8_t reg, uint16_t *out)
 {
@@ -309,6 +501,7 @@ bq25970_probe(struct bq25970_dev *dev)
 	if (dev == NULL || dev->ops.read_byte == NULL || dev->ops.write_byte == NULL) {
 		return false;
 	}
+	dev->chip = BQ_CHIP_NONE;
 	dev->present = false;
 	dev->initialized = false;
 	dev->enabled = false;
@@ -324,6 +517,7 @@ bq25970_probe(struct bq25970_dev *dev)
 		return false;
 	}
 	dev->part_info = part;
+	dev->chip = part_num == BQ25970_PART_NUM_SC8551 ? BQ_CHIP_SC8551 : BQ_CHIP_BQ25970;
 	dev->present = true;
 	return true;
 }
@@ -361,12 +555,209 @@ bq25970_probe_ln8000_id(const struct bq25970_i2c_ops *ops, uint8_t addr, uint8_t
 }
 
 static inline bool
+ln8000_probe(struct bq25970_dev *dev)
+{
+	uint8_t id = 0;
+
+	if (dev == NULL || dev->ops.read_byte == NULL || dev->ops.write_byte == NULL) {
+		return false;
+	}
+	dev->chip = BQ_CHIP_NONE;
+	dev->present = false;
+	dev->initialized = false;
+	dev->enabled = false;
+	if (!bq25970_probe_ln8000_id(&dev->ops, dev->addr, &id)) {
+		return false;
+	}
+	dev->part_info = id;
+	dev->chip = BQ_CHIP_LN8000;
+	dev->present = true;
+	return true;
+}
+
+static inline bool
+ln8000_init_safe(struct bq25970_dev *dev, bool dual_mode)
+{
+	uint8_t dummy = 0;
+
+	if (dev == NULL || !dev->present || dev->chip != BQ_CHIP_LN8000 ||
+	    dev->ops.write_byte == NULL || dev->ops.read_byte == NULL) {
+		return false;
+	}
+	unsigned bus_ocp_ma = dual_mode ? BQ25970_SAFE_BUS_OCP_DUAL_MA : BQ25970_SAFE_BUS_OCP_SINGLE_MA;
+	unsigned vbat_float_mv = (BQ25970_SAFE_BAT_OVP_MV * 100u) / 102u;
+
+	if (!bq25970_update_bits(dev, LN8000_REG_SYS_CTRL,
+	    LN8000_SYS_STANDBY_EN | LN8000_SYS_REV_IIN_DET | LN8000_SYS_EN_1TO1,
+	    LN8000_SYS_STANDBY_EN)) {
+		return false;
+	}
+	dev->enabled = false;
+
+	bool ok = true;
+	ok = ok && dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_V_FLOAT_CTRL,
+	    ln8000_encode_vbat_float(vbat_float_mv));
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_GLITCH_CTRL, 0x0cu,
+	    (uint8_t)(ln8000_encode_vac_ovp(BQ25970_SAFE_BUS_OVP_MV) << 2));
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_IIN_CTRL, 0x7fu,
+	    ln8000_encode_iin_limit(bus_ocp_ma));
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_RECOVERY_CTRL, 0xf3u, 0x00u);
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_FAULT_CTRL,
+	    LN8000_FAULT_DISABLE_IIN_OCP | LN8000_FAULT_DISABLE_VBAT_OV |
+	    LN8000_FAULT_DISABLE_VAC_OV | LN8000_FAULT_DISABLE_VIN_OV, 0x00u);
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_REGULATION_CTRL,
+	    LN8000_REG_DISABLE_VFLOAT_LOOP | LN8000_REG_DISABLE_IIN_LOOP |
+	    LN8000_REG_TEMP_MAX_EN | LN8000_REG_TEMP_REG_EN,
+	    LN8000_REG_DISABLE_VFLOAT_LOOP | LN8000_REG_DISABLE_IIN_LOOP | LN8000_REG_TEMP_MAX_EN);
+	ok = ok && dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_TIMER_CTRL,
+	    LN8000_TIMER_WDT_EN | LN8000_TIMER_WDT_5S);
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_ADC_CTRL, 0xf8u,
+	    LN8000_ADC_MODE_SHUTDOWN | LN8000_ADC_HIB_4S);
+	ok = ok && dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC_CFG,
+	    LN8000_ADC_CFG_ALL);
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_ADC_CTRL, 0xe0u, LN8000_ADC_MODE_NORMAL);
+	ok = ok && bq25970_update_bits(dev, LN8000_REG_CHARGE_CTRL,
+	    LN8000_CHG_CTRL_SW_INIT, LN8000_CHG_CTRL_SW_INIT);
+	ok = ok && dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_THRESHOLD_CTRL,
+	    LN8000_THRESHOLD_DEFAULT);
+	ok = ok && dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_INT1, &dummy);
+	dev->initialized = ok;
+	return ok;
+}
+
+static inline bool
+ln8000_pet_watchdog(const struct bq25970_dev *dev)
+{
+	if (dev == NULL || !dev->present || dev->chip != BQ_CHIP_LN8000 ||
+	    dev->ops.write_byte == NULL) {
+		return false;
+	}
+	return dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_TIMER_CTRL,
+	    LN8000_TIMER_WDT_EN | LN8000_TIMER_WDT_5S);
+}
+
+static inline bool
+ln8000_set_charge_enable(struct bq25970_dev *dev, bool enable)
+{
+	uint8_t cur = 0, readback = 0;
+
+	if (dev == NULL || !dev->present || dev->chip != BQ_CHIP_LN8000 ||
+	    dev->ops.write_byte == NULL || dev->ops.read_byte == NULL) {
+		return false;
+	}
+	if (enable && !dev->initialized) {
+		return false;
+	}
+	if (!dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_SYS_CTRL, &cur)) {
+		cur = 0u;
+		if (enable) {
+			return false;
+		}
+	}
+	uint8_t mask = LN8000_SYS_STANDBY_EN | LN8000_SYS_REV_IIN_DET | LN8000_SYS_EN_1TO1;
+	uint8_t want = (uint8_t)((cur & ~mask) | (enable ? 0u : LN8000_SYS_STANDBY_EN));
+	if (!dev->ops.write_byte(dev->ops.ctx, dev->addr, LN8000_REG_SYS_CTRL, want)) {
+		if (!enable) {
+			dev->enabled = false;
+		}
+		return false;
+	}
+	if (!dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_SYS_CTRL, &readback)) {
+		dev->enabled = false;
+		return false;
+	}
+	bool actual = (readback & (LN8000_SYS_STANDBY_EN | LN8000_SYS_EN_1TO1)) == 0;
+	dev->enabled = actual;
+	return actual == enable;
+}
+
+static inline bool
+ln8000_read_telemetry(const struct bq25970_dev *dev, struct bq25970_telemetry *out)
+{
+	uint8_t adc_iin[2] = { 0 }, adc_vin[2] = { 0 }, adc_vbat[2] = { 0 }, adc_tdie[2] = { 0 };
+	uint8_t sys_sts = 0, safety = 0, fault1 = 0, fault2 = 0;
+
+	if (dev == NULL || !dev->present || dev->chip != BQ_CHIP_LN8000 || out == NULL ||
+	    dev->ops.read_byte == NULL || dev->ops.write_byte == NULL) {
+		return false;
+	}
+	if (!bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL,
+	    LN8000_TIMER_PAUSE_ADC, LN8000_TIMER_PAUSE_ADC)) {
+		return false;
+	}
+	bool adc_ok =
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC01_STS, &adc_iin[0]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC02_STS, &adc_iin[1]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC03_STS, &adc_vin[0]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC04_STS, &adc_vin[1]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC06_STS, &adc_vbat[0]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC07_STS, &adc_vbat[1]) &&
+	    dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_ADC08_STS, &adc_tdie[1]);
+	adc_tdie[0] = adc_vbat[1];
+	bool resume_ok = bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL,
+	    LN8000_TIMER_PAUSE_ADC, 0u);
+	if (!adc_ok || !resume_ok) {
+		return false;
+	}
+	if (!dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_SYS_STS, &sys_sts) ||
+	    !dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_SAFETY_STS, &safety) ||
+	    !dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_FAULT1_STS, &fault1) ||
+	    !dev->ops.read_byte(dev->ops.ctx, dev->addr, LN8000_REG_FAULT2_STS, &fault2)) {
+		return false;
+	}
+
+	uint8_t flt_stat = 0u, temp_flt = 0u;
+	if (fault1 & LN8000_FAULT1_VBAT_OV) {
+		flt_stat |= BQ25970_FLT_BAT_OVP;
+	}
+	if (fault1 & (LN8000_FAULT1_VIN_OV | LN8000_FAULT1_VAC_OV)) {
+		flt_stat |= BQ25970_FLT_BUS_OVP;
+	}
+	if (fault2 & LN8000_FAULT2_IIN_OC) {
+		flt_stat |= BQ25970_FLT_BUS_OCP;
+	}
+	if (fault1 & LN8000_FAULT1_WDT) {
+		flt_stat |= BQ25970_FLT_CONV_OCP;
+	}
+	if (safety & LN8000_SAFETY_TEMP_MAX) {
+		flt_stat |= BQ25970_FLT_TSHUT;
+		temp_flt |= BQ25970_TEMP_TDIE_FLT;
+	}
+	if (safety & LN8000_SAFETY_NTC_SHUTDOWN) {
+		temp_flt |= BQ25970_TEMP_TSBAT_FLT;
+	}
+	if (dev->enabled && (fault2 & LN8000_FAULT2_VOLT_FAULT) != 0) {
+		(void)bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL,
+		    LN8000_TIMER_CLR_VOLT_FLT, LN8000_TIMER_CLR_VOLT_FLT);
+		(void)bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL,
+		    LN8000_TIMER_CLR_VOLT_FLT, 0u);
+		flt_stat |= BQ25970_FLT_BUS_OVP;
+	}
+
+	out->ibus_ma = ln8000_decode_adc_iin_ma(adc_iin[0], adc_iin[1]);
+	out->vbus_mv = ln8000_decode_adc_vin_mv(adc_vin[0], adc_vin[1]);
+	out->vbat_mv = ln8000_decode_adc_vbat_mv(adc_vbat[0], adc_vbat[1]);
+	out->ibat_ma = out->ibus_ma * 2u;
+	out->tdie_c = ln8000_decode_adc_tdie_c(adc_tdie[0], adc_tdie[1]);
+	out->flt_stat = flt_stat;
+	out->flt_flag = 0u;
+	out->temp_flt = temp_flt;
+	out->switching = (sys_sts & LN8000_SYS_STS_SWITCHING) != 0;
+	out->conv_state = (uint8_t)((out->switching ? BQ25970_CONV_SWITCHING : 0u) |
+	    ((safety & LN8000_SAFETY_TEMP_MAX) ? BQ25970_CONV_TSHUT_FLT : 0u));
+	return true;
+}
+
+static inline bool
 bq25970_init_safe(struct bq25970_dev *dev, bool dual_mode)
 {
 	uint8_t dummy = 0;
 
 	if (dev == NULL || !dev->present || dev->ops.write_byte == NULL || dev->ops.read_byte == NULL) {
 		return false;
+	}
+	if (dev->chip == BQ_CHIP_LN8000) {
+		return ln8000_init_safe(dev, dual_mode);
 	}
 	unsigned bat_ocp_ma = dual_mode ? BQ25970_SAFE_BAT_OCP_DUAL_MA : BQ25970_SAFE_BAT_OCP_SINGLE_MA;
 	unsigned bus_ocp_ma = dual_mode ? BQ25970_SAFE_BUS_OCP_DUAL_MA : BQ25970_SAFE_BUS_OCP_SINGLE_MA;
@@ -417,6 +808,9 @@ bq25970_pet_watchdog(const struct bq25970_dev *dev)
 	if (dev == NULL || !dev->present || dev->ops.write_byte == NULL) {
 		return false;
 	}
+	if (dev->chip == BQ_CHIP_LN8000) {
+		return ln8000_pet_watchdog(dev);
+	}
 	return dev->ops.write_byte(dev->ops.ctx, dev->addr, BQ25970_REG_CTRL_1,
 	    BQ25970_CTRL1_FSW_500KHZ | BQ25970_CTRL1_WD_5S);
 }
@@ -428,6 +822,9 @@ bq25970_set_charge_enable(struct bq25970_dev *dev, bool enable)
 
 	if (dev == NULL || !dev->present || dev->ops.write_byte == NULL || dev->ops.read_byte == NULL) {
 		return false;
+	}
+	if (dev->chip == BQ_CHIP_LN8000) {
+		return ln8000_set_charge_enable(dev, enable);
 	}
 	if (enable && !dev->initialized) {
 		return false;
@@ -462,6 +859,9 @@ bq25970_read_telemetry(const struct bq25970_dev *dev, struct bq25970_telemetry *
 
 	if (dev == NULL || !dev->present || out == NULL || dev->ops.read_byte == NULL) {
 		return false;
+	}
+	if (dev->chip == BQ_CHIP_LN8000) {
+		return ln8000_read_telemetry(dev, out);
 	}
 	if (!bq25970_read_u16_be(dev, BQ25970_REG_IBUS_ADC1, &raw_ibus) ||
 	    !bq25970_read_u16_be(dev, BQ25970_REG_VBUS_ADC1, &raw_vbus) ||
@@ -610,7 +1010,12 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 	bool in_flight = phase == BQ_PHASE_ACTIVE || phase == BQ_PHASE_PPS_REQUESTED ||
 	    phase == BQ_PHASE_QC3_RAMPING;
 
-	if (in == NULL || !in->vbus_present || !in->battery_present) {
+	if (in == NULL || in->otg_active) {
+		d.action = in_flight ? BQ_ACT_ABORT_FAULT : BQ_ACT_IDLE;
+		d.reason = in == NULL ? "no vbus or battery" : "otg active";
+		return d;
+	}
+	if (!in->vbus_present || !in->battery_present) {
 		d.action = in_flight ? BQ_ACT_ABORT_FAULT : BQ_ACT_IDLE;
 		d.reason = "no vbus or battery";
 		return d;
@@ -649,7 +1054,7 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 	    (in->tel.temp_flt & BQ25970_TEMP_CRITICAL_MASK) != 0 ||
 	    (in->tel.conv_state & BQ25970_CONV_TSHUT_FLT) != 0) {
 		d.action = BQ_ACT_ABORT_FAULT;
-		d.reason = "bq25970 hardware fault";
+		d.reason = "charge pump hardware fault";
 		return d;
 	}
 	if (in->tel.tdie_c >= BQ25970_TDIE_MAX_C) {
