@@ -5,19 +5,38 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define PDPHY_INT_RT_STS     0x10
+#define PDPHY_INT_LATCHED_CLR 0x14
+#define PDPHY_INT_LATCHED_STS 0x18
+#define PDPHY_INT_MSG_TX     (1u << 2)
+#define PDPHY_INT_MSG_RX     (1u << 3)
+#define PDPHY_INT_MSG_TX_FAIL (1u << 4)
+#define PDPHY_INT_MSG_TX_DISCARD (1u << 5)
+
+#define PDPHY_MSG_CONFIG     0x40
+#define PDPHY_TX_SIZE        0x42
+#define PDPHY_TX_CONTROL     0x44
 #define PDPHY_ENABLE         0x46
+#define PDPHY_CLEAR_TX       0x47
 #define PDPHY_RX_SIZE        0x48
 #define PDPHY_RX_STATUS      0x4a
 #define PDPHY_RX_ACK         0x4b
 #define PDPHY_FRAME_FILTER   0x4c
+#define PDPHY_TX_BUFFER      0x60
 #define PDPHY_RX_BUFFER      0x80
+
+#define PDPHY_TX_CTRL_SEND    (1u << 0)
+#define PDPHY_TX_CTRL_RETRY_3 (3u << 1)
 
 #define PD_MAX_OBJECTS       7
 #define PD_MAX_FRAME         (2 + 4 * PD_MAX_OBJECTS)
 
 #define PD_CTRL_GOODCRC      0x01u
 #define PD_CTRL_ACCEPT       0x03u
+#define PD_CTRL_REJECT       0x04u
 #define PD_CTRL_PS_RDY       0x06u
+#define PD_CTRL_GET_SRC_CAP  0x07u
+#define PD_CTRL_WAIT         0x0cu
 #define PD_DATA_SOURCE_CAPS  0x01u
 #define PD_DATA_REQUEST      0x02u
 
@@ -26,12 +45,23 @@
 
 #define PD_SINK_MAX_MV       9000u
 #define PD_SINK_MAX_MA       3000u
+#define PD_PPS_HARD_MIN_MV   3300u
+#define PD_PPS_HARD_MAX_MV   9800u
+#define PD_PPS_HARD_MAX_MA   3000u
 #define PD_RDO_NO_SUSPEND    (1u << 24)
 
 struct pd_fixed_pdo {
 	uint8_t object_pos;
 	unsigned voltage_mv;
 	unsigned current_ma;
+};
+
+struct pd_pps_apdo {
+	uint8_t object_pos;
+	unsigned min_mv;
+	unsigned max_mv;
+	unsigned max_ma;
+	bool power_limited;
 };
 
 struct pd_frame {
@@ -46,6 +76,7 @@ enum pd_capture {
 };
 
 typedef bool (*pd_read_fn)(void *context, uint8_t reg, uint8_t *bytes, uint32_t count);
+typedef bool (*pd_write_fn)(void *context, uint8_t reg, uint8_t value);
 
 static inline uint16_t
 pd_header(const struct pd_frame *frame)
@@ -69,6 +100,13 @@ static inline uint8_t
 pd_spec_rev(uint16_t header)
 {
 	return (uint8_t)((header >> 6) & 3u);
+}
+
+static inline bool
+pd_is_ctrl_msg(uint16_t header, uint8_t msg_type)
+{
+	return (header & 0x8000u) == 0 && pd_object_count(header) == 0 &&
+	    (header & 0x1fu) == (msg_type & 0x1fu);
 }
 
 static inline bool
@@ -172,14 +210,201 @@ pd_build_request(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev,
 	return true;
 }
 
+static inline bool
+pd_pps_apdo(const struct pd_frame *frame, unsigned index, struct pd_pps_apdo *out)
+{
+	uint16_t header = pd_header(frame);
+	unsigned count = pd_object_count(header);
+	if (!pd_source_caps(header) || frame->length != 2 + 4 * count || index >= count || out == NULL) {
+		return false;
+	}
+	const uint8_t *p = frame->bytes + 2 + index * 4;
+	uint32_t pdo = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+	if ((pdo >> 30) != 3u || ((pdo >> 28) & 3u) != 0u) {
+		return false;
+	}
+	unsigned max_mv = ((pdo >> 17) & 0xffu) * 100u;
+	unsigned min_mv = ((pdo >> 8) & 0xffu) * 100u;
+	unsigned max_ma = (pdo & 0x7fu) * 50u;
+	if (min_mv == 0 || max_mv < min_mv || max_ma == 0) {
+		return false;
+	}
+	out->object_pos = (uint8_t)(index + 1u);
+	out->min_mv = min_mv;
+	out->max_mv = max_mv;
+	out->max_ma = max_ma;
+	out->power_limited = ((pdo >> 27) & 1u) != 0;
+	return true;
+}
+
+static inline unsigned
+pd_parse_pps_apdos(const struct pd_frame *frame, struct pd_pps_apdo *out, unsigned max_out)
+{
+	uint16_t header = pd_header(frame);
+	unsigned count = pd_object_count(header);
+	if (!pd_source_caps(header) || frame->length != 2 + 4 * count || out == NULL) {
+		return 0;
+	}
+	unsigned found = 0;
+	for (unsigned i = 0; i < count && found < max_out; i++) {
+		if (pd_pps_apdo(frame, i, &out[found])) {
+			found++;
+		}
+	}
+	return found;
+}
+
+static inline bool
+pd_select_best_pps_apdo(const struct pd_pps_apdo *apdos, unsigned count,
+    unsigned want_mv, unsigned max_ma, struct pd_pps_apdo *best)
+{
+	bool have = false;
+	unsigned best_ma = 0;
+
+	if (apdos == NULL || best == NULL || want_mv < PD_PPS_HARD_MIN_MV ||
+	    want_mv > PD_PPS_HARD_MAX_MV || max_ma == 0) {
+		return false;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		if (apdos[i].object_pos == 0 || apdos[i].object_pos > PD_MAX_OBJECTS ||
+		    apdos[i].min_mv > want_mv || apdos[i].max_mv < want_mv ||
+		    apdos[i].max_ma == 0) {
+			continue;
+		}
+		unsigned ma = apdos[i].max_ma > max_ma ? max_ma : apdos[i].max_ma;
+		if (!have || ma > best_ma) {
+			*best = apdos[i];
+			best->max_ma = ma;
+			best_ma = ma;
+			have = true;
+		}
+	}
+	return have;
+}
+
+static inline bool
+pd_build_pps_request(struct pd_frame *frame, uint8_t msg_id, uint8_t object_pos,
+    unsigned target_mv, unsigned target_ma)
+{
+	if (frame == NULL || object_pos == 0 || object_pos > PD_MAX_OBJECTS ||
+	    target_mv < PD_PPS_HARD_MIN_MV || target_mv > PD_PPS_HARD_MAX_MV ||
+	    target_ma < 500u || target_ma > PD_PPS_HARD_MAX_MA) {
+		if (frame != NULL) {
+			frame->length = 0;
+		}
+		return false;
+	}
+	unsigned v_units = target_mv / 20u;
+	unsigned i_units = target_ma / 50u;
+	if (v_units == 0 || v_units > 0x7ffu || i_units == 0 || i_units > 0x7fu) {
+		frame->length = 0;
+		return false;
+	}
+	uint16_t header = (uint16_t)((1u << 12) | ((msg_id & 7u) << 9) |
+	    (PD_REV_3_0 << 6) | PD_DATA_REQUEST);
+	uint32_t rdo = ((uint32_t)(object_pos & 7u) << 28) | PD_RDO_NO_SUSPEND |
+	    ((v_units & 0x7ffu) << 9) | (i_units & 0x7fu);
+
+	frame->bytes[0] = (uint8_t)header;
+	frame->bytes[1] = (uint8_t)(header >> 8);
+	frame->bytes[2] = (uint8_t)rdo;
+	frame->bytes[3] = (uint8_t)(rdo >> 8);
+	frame->bytes[4] = (uint8_t)(rdo >> 16);
+	frame->bytes[5] = (uint8_t)(rdo >> 24);
+	frame->length = 6;
+	return true;
+}
+
 static inline void
-pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
+pd_build_ctrl_msg(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev, uint8_t msg_type)
 {
 	uint16_t header = (uint16_t)(((msg_id & 7u) << 9) | ((spec_rev & 3u) << 6) |
-	    PD_CTRL_GOODCRC);
+	    (msg_type & 0x1fu));
 	frame->bytes[0] = (uint8_t)header;
 	frame->bytes[1] = (uint8_t)(header >> 8);
 	frame->length = 2;
+}
+
+static inline void
+pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
+{
+	pd_build_ctrl_msg(frame, msg_id, spec_rev, PD_CTRL_GOODCRC);
+}
+
+static inline bool
+pd_phy_enable_rx(pd_write_fn write, void *context)
+{
+	if (write == NULL) {
+		return false;
+	}
+	return write(context, PDPHY_MSG_CONFIG, PD_REV_3_0) &&
+	    write(context, PDPHY_FRAME_FILTER, 0x01u) &&
+	    write(context, PDPHY_ENABLE, 0x01u);
+}
+
+static inline bool
+pd_phy_send_frame(pd_write_fn write, void *context, const struct pd_frame *frame)
+{
+	if (write == NULL || frame == NULL || frame->length < 2 || frame->length > PD_MAX_FRAME) {
+		return false;
+	}
+	if (!write(context, PDPHY_INT_LATCHED_CLR,
+	    PDPHY_INT_MSG_TX | PDPHY_INT_MSG_TX_FAIL | PDPHY_INT_MSG_TX_DISCARD)) {
+		return false;
+	}
+	for (unsigned i = 0; i < frame->length; i++) {
+		if (!write(context, (uint8_t)(PDPHY_TX_BUFFER + i), frame->bytes[i])) {
+			return false;
+		}
+	}
+	if (!write(context, PDPHY_TX_SIZE, (uint8_t)(frame->length - 1u))) {
+		return false;
+	}
+	return write(context, PDPHY_TX_CONTROL, PDPHY_TX_CTRL_SEND | PDPHY_TX_CTRL_RETRY_3);
+}
+
+static inline bool
+pd_phy_tx_status(pd_read_fn read, void *context, uint8_t *latched_out)
+{
+	if (read == NULL || latched_out == NULL) {
+		return false;
+	}
+	return read(context, PDPHY_INT_LATCHED_STS, latched_out, 1);
+}
+
+static inline enum pd_capture
+pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame *frame)
+{
+	uint8_t meta[5], enabled;
+
+	frame->length = 0;
+	if (!read(context, PDPHY_ENABLE, &enabled, 1) ||
+	    !read(context, PDPHY_RX_SIZE, meta, sizeof(meta))) {
+		return PD_READ_ERROR;
+	}
+	if (!(enabled & 1u) || !(meta[4] & 1u) || !(meta[3] & 1u) || (meta[2] & 7u) ||
+	    meta[0] < 1 || meta[0] >= PD_MAX_FRAME) {
+		return PD_NO_FRAME;
+	}
+	unsigned length = meta[0] + 1u;
+	for (unsigned at = 0; at < length; at += 8u) {
+		unsigned chunk = length - at;
+		if (chunk > 8u) {
+			chunk = 8u;
+		}
+		if (!read(context, (uint8_t)(PDPHY_RX_BUFFER + at), frame->bytes + at, chunk)) {
+			return PD_READ_ERROR;
+		}
+	}
+	if (write != NULL) {
+		(void)write(context, PDPHY_RX_ACK, 0x01u);
+		(void)write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX);
+	}
+	if (length != 2u + 4u * pd_object_count(pd_header(frame))) {
+		return PD_NO_FRAME;
+	}
+	frame->length = (uint8_t)length;
+	return PD_FRAME;
 }
 
 /*

@@ -46,6 +46,7 @@ static volatile struct loader_battery *shared_battery;
 static int battery_soc_percent = -1, battery_voltage_mv = -1, battery_current_ma;
 static int battery_temperature_c = -273, battery_present, battery_charger_present;
 static int battery_charging, battery_soc_estimated, battery_charger_action = -1;
+static int fastcharge_cp_active, fastcharge_vbus_mv, fastcharge_ibus_ma, fastcharge_ibat_ma;
 static uint64_t battery_updates, battery_failures;
 
 /* for others in the kernel (the flashlight's thermal guard): -273 while it is not known */
@@ -53,6 +54,33 @@ int
 hakios_battery_temperature(void)
 {
 	return battery_temperature_c;
+}
+
+int
+hakios_battery_voltage_mv(void)
+{
+	return battery_voltage_mv;
+}
+
+int
+hakios_battery_soc(void)
+{
+	return battery_soc_percent;
+}
+
+bool
+hakios_battery_present(void)
+{
+	return battery_present != 0;
+}
+
+void
+hakios_battery_set_fastcharge(bool active, unsigned vbus_mv, unsigned ibus_ma, unsigned ibat_ma)
+{
+	fastcharge_cp_active = active ? 1 : 0;
+	fastcharge_vbus_mv = active ? (int)vbus_mv : 0;
+	fastcharge_ibus_ma = active ? (int)ibus_ma : 0;
+	fastcharge_ibat_ma = active ? (int)ibat_ma : 0;
 }
 
 SYSCTL_NODE(_kern, OID_AUTO, hakios, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "the values HakiOS' drivers keep");
@@ -74,6 +102,14 @@ SYSCTL_INT(_kern_hakios, OID_AUTO, battery_soc_estimated, CTLFLAG_RD | CTLFLAG_L
     &battery_soc_estimated, 0, "1 only when SOC had to be estimated from voltage");
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_charger_action, CTLFLAG_RD | CTLFLAG_LOCKED,
     &battery_charger_action, 0, "last Qualcomm charger action, for diagnostics");
+SYSCTL_INT(_kern_hakios, OID_AUTO, fastcharge_active, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &fastcharge_cp_active, 0, "1 while BQ25970 charge pump is actively fast charging");
+SYSCTL_INT(_kern_hakios, OID_AUTO, fastcharge_vbus_mv, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &fastcharge_vbus_mv, 0, "BQ25970 VBUS voltage in millivolts");
+SYSCTL_INT(_kern_hakios, OID_AUTO, fastcharge_ibus_ma, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &fastcharge_ibus_ma, 0, "BQ25970 input bus current in milliamps");
+SYSCTL_INT(_kern_hakios, OID_AUTO, fastcharge_ibat_ma, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &fastcharge_ibat_ma, 0, "BQ25970 battery charge current in milliamps");
 
 /* what was loaded so far is loaded before what follows (the loader writes the cache on another core) */
 static inline void
@@ -153,6 +189,15 @@ battery_tell_ios(const struct loader_battery *sample)
 	state.external = external;
 
 	state.status = !external ? 2 : gaining ? 1 : battery_shown_tenths >= 1000 ? 4 : 3;
+	if (external && fastcharge_cp_active) {
+		state.usb_type = 8;
+		state.usb_voltage_uv = fastcharge_vbus_mv * 1000;
+		state.usb_current_ua = fastcharge_ibus_ma * 1000;
+		if (fastcharge_ibat_ma > 0 && state.current_ua <= 0) {
+			state.current_ua = fastcharge_ibat_ma * 1000;
+			state.status = 1;
+		}
+	}
 	if (battery_uefi_design_uah > 0 && state.present) {
 		state.design_uah = battery_uefi_design_uah;
 		state.charge_uah = (int32_t)((int64_t)state.design_uah * battery_shown_tenths / 1000);
@@ -219,29 +264,39 @@ SYSCTL_INT(_kern_hakios, OID_AUTO, battery_from_dsp, CTLFLAG_RD | CTLFLAG_LOCKED
 void
 hakios_battery_report(const struct hakios_battery_state *b)
 {
-	int percent = (b->percent_hundredths + 50) / 100;
+	struct hakios_battery_state state = *b;
+	int percent = (state.percent_hundredths + 50) / 100;
 
+	if (state.external && fastcharge_cp_active) {
+		state.usb_type = 8;
+		state.usb_voltage_uv = fastcharge_vbus_mv * 1000;
+		state.usb_current_ua = fastcharge_ibus_ma * 1000;
+		if (fastcharge_ibat_ma > 0 && state.current_ua < fastcharge_ibat_ma * 1000) {
+			state.current_ua = fastcharge_ibat_ma * 1000;
+			state.status = 1;
+		}
+	}
 	battery_soc_percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-	battery_voltage_mv = b->voltage_uv / 1000;
-	battery_current_ma = b->current_ua / 1000;
-	battery_temperature_c = (b->temperature_hundredths + 50) / 100;
-	battery_present = b->present != 0;
-	battery_charger_present = b->external != 0;
-	battery_charging = b->status == 1;
+	battery_voltage_mv = state.voltage_uv / 1000;
+	battery_current_ma = state.current_ua / 1000;
+	battery_temperature_c = (state.temperature_hundredths + 50) / 100;
+	battery_present = state.present != 0;
+	battery_charger_present = state.external != 0;
+	battery_charging = state.status == 1;
 	battery_soc_estimated = 0;
-	battery_charger_action = b->status;
-	if (b->full_uah > 0) {
-		battery_full_uah = b->full_uah;
+	battery_charger_action = state.status;
+	if (state.full_uah > 0) {
+		battery_full_uah = state.full_uah;
 	}
-	if (b->design_uah > 0) {
-		battery_design_uah = b->design_uah;
+	if (state.design_uah > 0) {
+		battery_design_uah = state.design_uah;
 	}
-	if (b->cycles > 0) {
-		battery_cycles = b->cycles;
+	if (state.cycles > 0) {
+		battery_cycles = state.cycles;
 	}
 	battery_source_dsp = 1;
 	battery_updates++;
-	HakiosBatteryReport(b, sizeof(*b));
+	HakiosBatteryReport(&state, sizeof(state));
 }
 
 #define BATTERY_POLL_LIT_MS             5000

@@ -268,6 +268,23 @@ smb5_reset_fastcharge(const struct smb5_spmi_owners *owners, uint8_t last_option
 	return ok;
 }
 
+static inline bool
+smb5_prepare_charge_pump(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    unsigned cp_icl_ma, smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL || cp_icl_ma < SMB5_CURRENT_STEP_MA) {
+		return false;
+	}
+	uint8_t safe_options = (uint8_t)(last_options & ~SMB5_USBIN_HVDCP_ENABLE);
+	uint8_t icl_reg = (uint8_t)(cp_icl_ma / SMB5_CURRENT_STEP_MA);
+	bool ok = true;
+
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, icl_reg) && ok;
+	return ok;
+}
+
 enum usbhost_vbus_state {
 	USBHOST_VBUS_INACTIVE,
 	USBHOST_VBUS_WAITING,
