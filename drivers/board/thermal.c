@@ -283,10 +283,10 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 	for (;;) {
 		unsigned which = 0;
 		int32_t t = read_hottest(&which);
-		uint32_t next;
+		uint32_t next = 0;
+		bool step_changed = false;
 
 		hottest = t;
-		tell_look(t, which);
 		if (mode >= 2) {
 			uint32_t current = hakios_thermal_step(NULL);
 
@@ -294,6 +294,7 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 			if (next != current) {
 				__atomic_store_n(&step, next, __ATOMIC_RELAXED);
 				apply(next);
+				step_changed = true;
 			}
 			if (next != said_step) {
 				char rows[48];
@@ -303,10 +304,14 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 				said_step = next;
 			}
 		}
-		if (looks++ % 10 == 0) {
+		if (step_changed || looks % 10 == 0) {
+			tell_look(t, which);
+		}
+		if (looks % 60 == 0) {
 			say("thermal: hottest sensor %d.%d C%s\n", t / 10, t % 10 < 0 ? -(t % 10) : t % 10,
 			    mode >= 2 ? "" : " (thermal=1: looking only)");
 		}
+		looks++;
 		hakios_display_sleep_ms(thermal_poll_interval_ms(t));
 	}
 }

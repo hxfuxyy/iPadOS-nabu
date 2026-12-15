@@ -1814,7 +1814,7 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
 	if (ret != kIOReturnSuccess || right == NULL || right->surface == NULL) {
 		static unsigned said;
 
-		if (said++ < 48) {
+		if (args->scalarInput[0] != 0 && said++ < 48) {
 			char procname[32] = "?";
 
 			proc_selfname(procname, sizeof(procname));

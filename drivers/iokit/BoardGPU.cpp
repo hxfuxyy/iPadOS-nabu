@@ -2240,7 +2240,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		gGPUStat.since = began;
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - gGPUStat.since, &nanos);
-	if (nanos >= 5 * NSEC_PER_SEC) {
+	if (nanos >= 30 * NSEC_PER_SEC) {
 		uint64_t flushing, waiting, taking, worked;
 		uint32_t timed, by[7];
 

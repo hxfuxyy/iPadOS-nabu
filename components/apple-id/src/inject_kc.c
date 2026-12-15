@@ -27,6 +27,7 @@
 #include <netinet/in.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -316,6 +317,15 @@ static void
 report_auth_error(id domain, long code, id info)
 {
 	char dt[80] = "";
+	static pthread_mutex_t seen_lock = PTHREAD_MUTEX_INITIALIZER;
+	static struct {
+		char domain[80];
+		long code;
+		unsigned count;
+	} seen[16];
+	static unsigned seen_n;
+	unsigned i;
+	bool emit = false;
 
 	if (domain == NULL) {
 		return;
@@ -329,35 +339,71 @@ report_auth_error(id domain, long code, id info)
 	    && strstr(dt, "Commerce") == NULL && strstr(dt, "URLError") == NULL) {
 		return;
 	}
-	{
-		char head[160];
-
-		snprintf(head, sizeof(head), "hakios: kc: auth-error %s code %ld info: ", dt, code);
-		say_long(head);
-	}
-	if (info != NULL) {
-		CFStringRef d = CFCopyDescription((CFTypeRef)info);
-
-		if (d != NULL) {
-			CFIndex len = CFStringGetLength(d);
-			CFIndex max = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
-			char *buf = (char *)malloc((size_t)max);
-
-			if (buf != NULL) {
-				if (CFStringGetCString(d, buf, max, kCFStringEncodingUTF8)) {
-					for (CFIndex i = 0; buf[i] != '\0'; i++) {
-						if (buf[i] == '\n' || buf[i] == '\r') {
-							buf[i] = ' ';
-						}
-					}
-					say_long(buf);
-				}
-				free(buf);
+	pthread_mutex_lock(&seen_lock);
+	for (i = 0; i < seen_n; i++) {
+		if (seen[i].code == code && strcmp(seen[i].domain, dt) == 0) {
+			if (seen[i].count < 2) {
+				seen[i].count++;
+				emit = true;
 			}
-			CFRelease(d);
+			break;
 		}
 	}
-	say_long("\n");
+	if (i == seen_n && seen_n < 16) {
+		strlcpy(seen[seen_n].domain, dt, sizeof(seen[seen_n].domain));
+		seen[seen_n].code = code;
+		seen[seen_n].count = 1;
+		seen_n++;
+		emit = true;
+	}
+	pthread_mutex_unlock(&seen_lock);
+	if (!emit) {
+		return;
+	}
+	{
+		char head[160];
+		int hlen = snprintf(head, sizeof(head), "hakios: kc: auth-error %s code %ld info: ", dt, code);
+
+		if (hlen < 0) {
+			return;
+		}
+		if ((size_t)hlen >= sizeof(head)) {
+			hlen = (int)sizeof(head) - 1;
+		}
+		if (info != NULL) {
+			CFStringRef d = CFCopyDescription((CFTypeRef)info);
+
+			if (d != NULL) {
+				CFIndex len = CFStringGetLength(d);
+				CFIndex max = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
+				char *buf = (char *)malloc((size_t)hlen + (size_t)max + 2);
+
+				if (buf != NULL) {
+					memcpy(buf, head, (size_t)hlen);
+					if (CFStringGetCString(d, buf + hlen, max, kCFStringEncodingUTF8)) {
+						for (char *p = buf + hlen; *p != '\0'; p++) {
+							if (*p == '\n' || *p == '\r') {
+								*p = ' ';
+							}
+						}
+						size_t total = strlen(buf);
+						buf[total] = '\n';
+						buf[total + 1] = '\0';
+						say_long(buf);
+					}
+					free(buf);
+					CFRelease(d);
+					return;
+				}
+				CFRelease(d);
+			}
+		}
+		if ((size_t)hlen + 1 < sizeof(head)) {
+			head[hlen] = '\n';
+			head[hlen + 1] = '\0';
+		}
+		say_long(head);
+	}
 }
 
 static id (*orig_nserr_with)(id, SEL, id, long, id);

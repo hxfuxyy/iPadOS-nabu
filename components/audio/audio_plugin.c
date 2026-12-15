@@ -558,6 +558,10 @@ db_to_scalar(Float32 db)
 	return scalar < 0 ? 0 : scalar > 1 ? 1 : scalar;
 }
 
+static bool last_volume_sent;
+static uint32_t last_volume_below;
+static uint32_t last_volume_muted;
+
 /* The volume, to the kernel. With the lock held. */
 static void
 volume_to_kernel(void)
@@ -565,13 +569,20 @@ volume_to_kernel(void)
 	struct hakios_audio_volume v = { (uint32_t)lround(-scalar_to_db(volume) * 8), muted || volume <= 0 };
 
 	if (sink < 0) {
+		last_volume_sent = false;
 		say("hakios: audio: Speaker volume %.3f queued until %s opens\n", volume, HAKIOS_AUDIO_DEVICE);
+		return;
+	}
+	if (last_volume_sent && v.below == last_volume_below && v.muted == last_volume_muted) {
 		return;
 	}
 	if (ioctl(sink, HAKIOS_AUDIO_SET_VOLUME, &v) < 0) {
 		say("hakios: audio: the volume %.3f could not be given to the kernel (%s)\n", volume, strerror(errno));
 		return;
 	}
+	last_volume_sent = true;
+	last_volume_below = v.below;
+	last_volume_muted = v.muted;
 	say("hakios: audio: the volume is %.3f: %s%.1f dB under the loudest\n", volume, v.muted ? "silence, " : "",
 	    v.below / 8.0);
 }
@@ -1583,6 +1594,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 #endif
 		reopened = sink >= 0;
 		if (reopened) {
+			last_volume_sent = false;
 			volume_to_kernel();
 		}
 	}

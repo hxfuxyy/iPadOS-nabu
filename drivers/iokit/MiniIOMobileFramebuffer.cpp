@@ -2289,7 +2289,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fStatFlipLatched = flipLatched;
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - fStatSince, &nanos);
-	if (nanos >= 5 * NSEC_PER_SEC) {
+	if (nanos >= 30 * NSEC_PER_SEC) {
 		uint64_t drawing, waiting, beat;
 		unsigned different;
 

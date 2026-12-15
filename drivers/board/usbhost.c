@@ -3193,10 +3193,15 @@ read_registers(vm_offset_t observer, uint8_t reg, uint8_t *bytes, uint32_t count
 	if (observer == 0) {
 		return false;
 	}
-	hakios_spmi_lock();
-	const char *problem = hakios_spmi_read(observer, reg, bytes, count);
-	hakios_spmi_unlock();
-	return problem == NULL;
+	for (unsigned attempt = 0; attempt < 3; attempt++) {
+		hakios_spmi_lock();
+		const char *problem = hakios_spmi_read(observer, reg, bytes, count);
+		hakios_spmi_unlock();
+		if (problem == NULL) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool

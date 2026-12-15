@@ -159,11 +159,20 @@ battery_tell_ios(const struct loader_battery *sample)
 	}
 	HakiosBatteryReport(&state, sizeof(state));
 	{
+		static uint64_t last_tl_ns;
+		static int last_tl_shown = -1;
+		static bool last_tl_external;
 		uint64_t now_ns;
 
 		absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
-		hakios_tl("tl: b at %llu shown %d mv %d ma %d c %d external %d\n", now_ns / 1000, battery_shown_tenths, mv,
-		    -sample->current_ma, sample->temperature_c, external);
+		if (last_tl_shown < 0 || battery_shown_tenths != last_tl_shown || external != last_tl_external ||
+		    now_ns - last_tl_ns >= 60ULL * NSEC_PER_SEC) {
+			last_tl_ns = now_ns;
+			last_tl_shown = battery_shown_tenths;
+			last_tl_external = external;
+			hakios_tl("tl: b at %llu shown %d mv %d ma %d c %d external %d\n", now_ns / 1000, battery_shown_tenths, mv,
+			    -sample->current_ma, sample->temperature_c, external);
+		}
 	}
 }
 

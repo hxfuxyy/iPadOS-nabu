@@ -1560,6 +1560,9 @@ watch(void)
 
 		if (hakios_audio_volume(&extra_now, &muted_now, &generation_now) && generation_now != generation) {
 			generation = generation_now;
+			if (changes > 0 && extra_now == extra && muted_now == muted) {
+				goto volume_unchanged;
+			}
 			extra = extra_now;
 			muted = muted_now;
 			changes++;
@@ -1585,6 +1588,7 @@ watch(void)
 				guard_level(below + extra);
 			}
 		}
+volume_unchanged:;
 		if (!on && !given_up && !muted && sounded != 0 && now - sounded < 100000 && now >= retry_after) {
 			say_when("Darwin plays: the amplifiers are started");
 			starts++;
