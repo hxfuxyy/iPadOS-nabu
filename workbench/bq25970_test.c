@@ -383,13 +383,17 @@ test_pd_pps_and_phy(void)
 	struct pd_frame popped;
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_FRAME);
 	assert(pd_is_ctrl_msg(pd_header(&popped), PD_CTRL_ACCEPT));
-	assert(phy.regs[0x4b] == 0);
+	assert(phy.regs[PDPHY_RX_ACK] == 0x00u);
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
 	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
 	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
 	assert(phy.regs[0x44] == 0x61u);
 	caps.bytes[0] = (uint8_t)((PD_REV_2_0 << 6) | 1u);
 	assert(pd_parse_pps_apdos(&caps, apdos, PD_MAX_OBJECTS) == 0);
+	assert(pd_phy_set_spec_rev(fake_pd_write, &phy, PD_REV_2_0));
+	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_2_0);
+	assert(pd_phy_set_spec_rev(fake_pd_write, &phy, 3u));
+	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_3_0);
 }
 
 struct fake_smb5 {

@@ -64,6 +64,7 @@
 #define SMB5_HVDCP_FORCE_5V          (1u << 3)
 #define SMB5_HVDCP_FORCE_9V          (1u << 4)
 #define SMB5_QC2_9V_ICL_MA           2000u
+#define SMB5_PD_9V_ICL_MAX_MA        2200u
 
 #define SMB5_FAST_ICL_MAX_MA    3000u
 #define SMB5_TYPEC_3A_ICL_MA    3000u
@@ -218,13 +219,76 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 	return plan;
 }
 
+static inline struct usbhost_fastcharge_plan
+smb5_pd_fixed_plan(unsigned pd_mv, unsigned pd_ma, uint8_t temp_status, uint8_t jeita_cfg,
+    int battery_temp_c)
+{
+	struct usbhost_fastcharge_plan plan = {
+		.permit_write = false,
+		.hvdcp_enable = false,
+		.adapter_allow = SMB5_ADAPTER_ALLOW_5V,
+		.voltage_mv = 5000u,
+		.icl_ma = SMB5_SAFE_ICL_MA,
+		.fcc_ma = SMB5_SAFE_FCC_MA,
+	};
+
+	if ((jeita_cfg & SMB5_JEITA_REQUIRED) != SMB5_JEITA_REQUIRED ||
+	    battery_temp_c <= -100 || pd_mv < 5000u || pd_ma < SMB5_SAFE_ICL_MA) {
+		return plan;
+	}
+
+	plan.permit_write = true;
+	if ((temp_status & ~SMB5_TEMP_SOFT_MASK) != 0 || battery_temp_c > 45 || battery_temp_c < 5) {
+		return plan;
+	}
+	if ((temp_status & SMB5_TEMP_SOFT_MASK) != 0) {
+		unsigned soft_ma = pd_ma < SMB5_SOFT_LIMIT_MA ? pd_ma : SMB5_SOFT_LIMIT_MA;
+		soft_ma -= soft_ma % SMB5_CURRENT_STEP_MA;
+		if (soft_ma < SMB5_SAFE_ICL_MA) {
+			soft_ma = SMB5_SAFE_ICL_MA;
+		}
+		plan.icl_ma = soft_ma;
+		plan.fcc_ma = soft_ma;
+		return plan;
+	}
+
+	if (pd_mv >= 9000u && battery_temp_c >= 10 && battery_temp_c <= 40) {
+		unsigned icl = pd_ma > SMB5_PD_9V_ICL_MAX_MA ? SMB5_PD_9V_ICL_MAX_MA : pd_ma;
+		icl -= icl % SMB5_CURRENT_STEP_MA;
+		if (icl < SMB5_SAFE_ICL_MA) {
+			icl = SMB5_SAFE_ICL_MA;
+		}
+		plan.adapter_allow = SMB5_ADAPTER_ALLOW_5V_9V;
+		plan.voltage_mv = 9000u;
+		plan.icl_ma = icl;
+		plan.fcc_ma = SMB5_FAST_FCC_MAX_MA;
+		return plan;
+	}
+
+	unsigned base_ma = pd_ma > SMB5_FAST_ICL_MAX_MA ? SMB5_FAST_ICL_MAX_MA : pd_ma;
+	base_ma -= base_ma % SMB5_CURRENT_STEP_MA;
+	if (base_ma < SMB5_SAFE_ICL_MA) {
+		base_ma = SMB5_SAFE_ICL_MA;
+	}
+	if (battery_temp_c > 43 || battery_temp_c < 10) {
+		plan.icl_ma = base_ma < 1500u ? base_ma : 1500u;
+		plan.fcc_ma = base_ma < 1500u ? base_ma : 1500u;
+	} else if (battery_temp_c > 40) {
+		plan.icl_ma = base_ma < 2000u ? base_ma : 2000u;
+		plan.fcc_ma = base_ma < 2000u ? base_ma : 2000u;
+	} else {
+		plan.icl_ma = base_ma;
+		plan.fcc_ma = base_ma < SMB5_FAST_FCC_MAX_MA ? base_ma : SMB5_FAST_FCC_MAX_MA;
+	}
+	return plan;
+}
+
 static inline struct smb5_apply_result
-smb5_apply_fastcharge(const struct smb5_spmi_owners *owners, const struct smb5_regs *regs,
-    int battery_temp_c, smb5_write_fn write, void *context)
+smb5_apply_plan(const struct smb5_spmi_owners *owners, const struct smb5_regs *regs,
+    struct usbhost_fastcharge_plan plan, smb5_write_fn write, void *context)
 {
 	struct smb5_apply_result res = {
-		.plan = usbhost_fastcharge_plan(regs->apsd_status, regs->apsd_result,
-		    regs->typec_sink, regs->temp_status, regs->jeita_cfg, battery_temp_c),
+		.plan = plan,
 		.writable = smb5_fastcharge_writable(owners),
 		.changed = false,
 		.ok = true,
@@ -267,6 +331,40 @@ smb5_apply_fastcharge(const struct smb5_spmi_owners *owners, const struct smb5_r
 		res.writes++;
 	}
 	return res;
+}
+
+static inline struct smb5_apply_result
+smb5_apply_fastcharge(const struct smb5_spmi_owners *owners, const struct smb5_regs *regs,
+    int battery_temp_c, smb5_write_fn write, void *context)
+{
+	struct usbhost_fastcharge_plan plan = usbhost_fastcharge_plan(regs->apsd_status,
+	    regs->apsd_result, regs->typec_sink, regs->temp_status, regs->jeita_cfg,
+	    battery_temp_c);
+	return smb5_apply_plan(owners, regs, plan, write, context);
+}
+
+static inline struct smb5_apply_result
+smb5_apply_pd_fastcharge(const struct smb5_spmi_owners *owners, const struct smb5_regs *regs,
+    unsigned pd_mv, unsigned pd_ma, int battery_temp_c, smb5_write_fn write, void *context)
+{
+	struct usbhost_fastcharge_plan plan = smb5_pd_fixed_plan(pd_mv, pd_ma,
+	    regs->temp_status, regs->jeita_cfg, battery_temp_c);
+	return smb5_apply_plan(owners, regs, plan, write, context);
+}
+
+static inline bool
+smb5_prepare_pd_9v(const struct smb5_spmi_owners *owners, uint8_t last_options,
+    smb5_write_fn write, void *context)
+{
+	if (!smb5_fastcharge_writable(owners) || write == NULL) {
+		return false;
+	}
+	uint8_t safe_options = (uint8_t)(last_options & ~SMB5_USBIN_HVDCP_ENABLE);
+	bool ok = true;
+
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) && ok;
+	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V) && ok;
+	return ok;
 }
 
 static inline bool

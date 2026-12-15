@@ -3288,6 +3288,10 @@ struct pd_source_state {
 	bool caps_queried;
 	bool have_caps;
 	bool pps_contract;
+	bool fixed_contract;
+	bool fixed_9v_failed;
+	uint8_t caps_gen;
+	uint8_t fixed_attempts;
 	uint8_t spec_rev;
 	uint8_t tx_msg_id;
 	unsigned fixed_count;
@@ -3449,29 +3453,78 @@ pd_active_capable(void)
 	return pd_ch.observer != 0 && pd_ch.write != 0;
 }
 
-static void
+static bool
 pd_parse_caps_frame(struct pd_source_state *ps, const struct pd_frame *frame)
 {
 	uint16_t header = pd_header(frame);
 	if (!pd_source_caps(header)) {
-		return;
+		return false;
 	}
-	ps->spec_rev = pd_spec_rev(header);
-	ps->fixed_count = pd_parse_source_caps(frame, ps->fixed, PD_MAX_OBJECTS);
-	ps->apdo_count = pd_parse_pps_apdos(frame, ps->apdos, PD_MAX_OBJECTS);
-	ps->have_caps = true;
+	struct pd_fixed_pdo fixed_tmp[PD_MAX_OBJECTS] = { 0 };
+	struct pd_pps_apdo apdos_tmp[PD_MAX_OBJECTS] = { 0 };
+	unsigned fixed_count = pd_parse_source_caps(frame, fixed_tmp, PD_MAX_OBJECTS);
+	unsigned apdo_count = pd_parse_pps_apdos(frame, apdos_tmp, PD_MAX_OBJECTS);
+	uint8_t rev = pd_spec_rev(header);
+	bool changed = !ps->have_caps || ps->fixed_count != fixed_count ||
+	    ps->apdo_count != apdo_count ||
+	    (fixed_count > 0 && memcmp(ps->fixed, fixed_tmp, fixed_count * sizeof(fixed_tmp[0])) != 0) ||
+	    (apdo_count > 0 && memcmp(ps->apdos, apdos_tmp, apdo_count * sizeof(apdos_tmp[0])) != 0);
+
+	ps->spec_rev = rev;
+	ps->fixed_count = fixed_count;
+	if (fixed_count > 0) {
+		memcpy(ps->fixed, fixed_tmp, fixed_count * sizeof(fixed_tmp[0]));
+	}
+	ps->apdo_count = apdo_count;
+	if (apdo_count > 0) {
+		memcpy(ps->apdos, apdos_tmp, apdo_count * sizeof(apdos_tmp[0]));
+	}
+	ps->have_caps = ps->fixed_count > 0 || ps->apdo_count > 0;
 	if (!ps->fixed_count || ps->fixed[0].object_pos != 1 || ps->fixed[0].voltage_mv != 5000u) {
 		ps->apdo_count = 0;
 	}
-	for (unsigned i = 0; i < ps->fixed_count; i++) {
-		hakios_say("usbpd: fixed PDO %u: %u mV, %u mA\n",
-		    (unsigned)ps->fixed[i].object_pos, ps->fixed[i].voltage_mv, ps->fixed[i].current_ma);
+	if (pd_active_capable() && rev >= PD_REV_2_0) {
+		struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
+		(void)pd_phy_set_spec_rev(pd_io_write, &io, rev);
 	}
-	for (unsigned i = 0; i < ps->apdo_count; i++) {
-		hakios_say("usbpd: PPS APDO %u: %u-%u mV, %u mA\n",
-		    (unsigned)ps->apdos[i].object_pos, ps->apdos[i].min_mv,
-		    ps->apdos[i].max_mv, ps->apdos[i].max_ma);
+	if (changed) {
+		ps->caps_gen++;
+		ps->fixed_attempts = 0;
+		ps->fixed_contract = false;
+		ps->fixed_9v_failed = false;
+		for (unsigned i = 0; i < ps->fixed_count; i++) {
+			hakios_say("usbpd: fixed PDO %u: %u mV, %u mA\n",
+			    (unsigned)ps->fixed[i].object_pos, ps->fixed[i].voltage_mv, ps->fixed[i].current_ma);
+		}
+		for (unsigned i = 0; i < ps->apdo_count; i++) {
+			hakios_say("usbpd: PPS APDO %u: %u-%u mV, %u mA\n",
+			    (unsigned)ps->apdos[i].object_pos, ps->apdos[i].min_mv,
+			    ps->apdos[i].max_mv, ps->apdos[i].max_ma);
+		}
 	}
+	return true;
+}
+
+static bool
+pd_drain_rx(struct pd_source_state *ps)
+{
+	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
+	struct pd_frame frame;
+	bool saw_caps = false;
+
+	if (!pd_active_capable() || !ps->rx_enabled) {
+		return false;
+	}
+	for (unsigned i = 0; i < 4u; i++) {
+		if (pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &frame) != PD_FRAME) {
+			break;
+		}
+		if (pd_parse_caps_frame(ps, &frame)) {
+			ps->fixed_contract = false;
+			saw_caps = true;
+		}
+	}
+	return saw_caps;
 }
 
 static bool
@@ -3490,12 +3543,7 @@ pd_request_caps(struct pd_source_state *ps)
 		ps->rx_enabled = true;
 	}
 	ps->caps_queried = true;
-	for (unsigned i = 0; i < 4u; i++) {
-		if (pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &frame) != PD_FRAME) {
-			break;
-		}
-		pd_parse_caps_frame(ps, &frame);
-	}
+	(void)pd_drain_rx(ps);
 	if (ps->have_caps) {
 		return true;
 	}
@@ -3505,11 +3553,10 @@ pd_request_caps(struct pd_source_state *ps)
 	if (!pd_phy_send_frame(pd_io_write, &io, &get_cap)) {
 		return false;
 	}
-	for (unsigned w = 0; w < 30u; w++) {
-		delay_for_interval(10u, NSEC_PER_MSEC);
+	for (unsigned w = 0; w < 60u; w++) {
+		delay_for_interval(5u, NSEC_PER_MSEC);
 		if (pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &frame) == PD_FRAME) {
-			pd_parse_caps_frame(ps, &frame);
-			if (ps->have_caps) {
+			if (pd_parse_caps_frame(ps, &frame) && ps->have_caps) {
 				return true;
 			}
 		}
@@ -3523,45 +3570,75 @@ static bool
 pd_send_rdo_and_wait(struct pd_source_state *ps, const struct pd_frame *req)
 {
 	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
+	struct pd_frame tx = *req;
 	struct pd_frame rx;
-	bool accepted = false;
 
-	if (!pd_active_capable() || !pd_phy_send_frame(pd_io_write, &io, req)) {
+	if (!pd_active_capable() || req == NULL || req->length < 2u) {
 		return false;
 	}
-	ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
-	for (unsigned w = 0; w < 60u; w++) {
-		delay_for_interval(10u, NSEC_PER_MSEC);
-		uint8_t tx_sts = 0;
-		if (!bq_sink_ready() || !pd_phy_tx_status(pd_io_read, &io, &tx_sts) ||
-		    (tx_sts & (PDPHY_INT_SIG_RX | PDPHY_INT_MSG_TX_FAIL | PDPHY_INT_MSG_TX_DISCARD)) != 0) {
+	for (unsigned attempt = 0; attempt < 2u; attempt++) {
+		bool accepted = false;
+		bool resend = false;
+		uint8_t caps_gen = ps->caps_gen;
+		if (attempt > 0) {
+			uint16_t hdr = pd_header(&tx);
+			hdr = (uint16_t)((hdr & ~(7u << 9)) | ((uint16_t)(ps->tx_msg_id & 7u) << 9));
+			tx.bytes[0] = (uint8_t)hdr;
+			tx.bytes[1] = (uint8_t)(hdr >> 8);
+		}
+		if (!bq_sink_ready() || !pd_phy_send_frame(pd_io_write, &io, &tx)) {
 			return false;
 		}
-		for (unsigned n = 0; n < 4; n++) {
-			enum pd_capture result = pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &rx);
-			if (result == PD_READ_ERROR) {
+		ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
+		for (unsigned w = 0; w < 200u; w++) {
+			delay_for_interval(5u, NSEC_PER_MSEC);
+			uint8_t tx_sts = 0;
+			if (!bq_sink_ready() || !pd_phy_tx_status(pd_io_read, &io, &tx_sts) ||
+			    (tx_sts & (PDPHY_INT_SIG_RX | PDPHY_INT_MSG_TX_FAIL)) != 0) {
 				return false;
 			}
-			if (result == PD_NO_FRAME) {
+			for (unsigned n = 0; n < 4; n++) {
+				enum pd_capture result = pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &rx);
+				if (result == PD_READ_ERROR) {
+					return false;
+				}
+				if (result == PD_NO_FRAME) {
+					break;
+				}
+				uint16_t hdr = pd_header(&rx);
+				if (!(hdr & 0x100u)) {
+					return false;
+				}
+				if (pd_source_caps(hdr)) {
+					(void)pd_parse_caps_frame(ps, &rx);
+					if (accepted || ps->caps_gen != caps_gen) {
+						return false;
+					}
+					resend = true;
+				} else if (pd_is_ctrl_msg(hdr, PD_CTRL_ACCEPT)) {
+					accepted = true;
+				} else if (pd_is_ctrl_msg(hdr, PD_CTRL_PS_RDY)) {
+					if (accepted && (tx_sts & PDPHY_INT_MSG_TX)) {
+						return true;
+					}
+				} else if (pd_is_ctrl_msg(hdr, PD_CTRL_REJECT) ||
+				    pd_is_ctrl_msg(hdr, PD_CTRL_WAIT)) {
+					return false;
+				}
+			}
+			if (resend) {
 				break;
 			}
-			uint16_t hdr = pd_header(&rx);
-			if (!(hdr & 0x100u)) {
-				return false;
-			}
-			if (pd_source_caps(hdr)) {
-				pd_parse_caps_frame(ps, &rx);
-				return false;
-			} else if (pd_is_ctrl_msg(hdr, PD_CTRL_ACCEPT)) {
-				accepted = true;
-			} else if (pd_is_ctrl_msg(hdr, PD_CTRL_PS_RDY)) {
-				if (accepted && (tx_sts & PDPHY_INT_MSG_TX)) {
-					return true;
+			if ((tx_sts & PDPHY_INT_MSG_TX_DISCARD) != 0) {
+				if (accepted) {
+					return false;
 				}
-			} else if (pd_is_ctrl_msg(hdr, PD_CTRL_REJECT) ||
-			    pd_is_ctrl_msg(hdr, PD_CTRL_WAIT)) {
-				return false;
+				resend = true;
+				break;
 			}
+		}
+		if (!resend) {
+			return false;
 		}
 	}
 	return false;
@@ -3580,6 +3657,7 @@ pd_negotiate_pps(struct pd_source_state *ps, unsigned target_mv, unsigned target
 		return false;
 	}
 	ps->pps_contract = true;
+	ps->fixed_contract = false;
 	if (!pd_send_rdo_and_wait(ps, &req)) {
 		return false;
 	}
@@ -3595,18 +3673,21 @@ pd_fallback_5v(struct pd_source_state *ps)
 	struct pd_fixed_pdo pdo;
 	struct pd_frame req;
 
-	if (!ps->pps_contract) {
+	if (!ps->pps_contract && !(ps->fixed_contract && ps->negotiated_mv > 5000u)) {
 		return true;
 	}
 	if (!pd_select_best_fixed_pdo(ps->fixed, ps->fixed_count, 5000u, PD_SINK_MAX_MA, &pdo) ||
 	    pdo.voltage_mv != 5000u || pdo.object_pos != 1 ||
-	    !pd_build_request(&req, ps->tx_msg_id, ps->spec_rev, pdo.object_pos, pdo.current_ma, pdo.current_ma) ||
+	    !pd_build_request(&req, ps->tx_msg_id, ps->spec_rev ? ps->spec_rev : PD_REV_3_0,
+	    pdo.object_pos, pdo.current_ma, pdo.current_ma) ||
 	    !pd_send_rdo_and_wait(ps, &req)) {
 		return false;
 	}
+	bool was_pps = ps->pps_contract;
 	ps->pps_contract = false;
+	ps->fixed_contract = true;
 	ps->negotiated_mv = 5000u;
-	ps->negotiated_ma = 0u;
+	ps->negotiated_ma = was_pps ? 0u : pdo.current_ma;
 	return true;
 }
 
@@ -3681,7 +3762,7 @@ bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
     bool enter_cooldown, const char *reason)
 {
 	bool stopped = bq_disable_all();
-	bool pps = ps->pps_contract;
+	bool pps = ps->pps_contract || (ps->fixed_contract && ps->negotiated_mv > 5000u);
 	bool normal = !pps || (bq_sink_ready() && pd_fallback_5v(ps));
 	bool reset = pps ? smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL) :
 	    smb5_force_5v_and_reset(&smb5_owners, charge->options, write_smb5_reg, NULL);
@@ -4120,8 +4201,128 @@ qc_authenticate(const struct smb5_status *status)
 	return true;
 }
 
+#define PD_FIXED_MAX_ATTEMPTS 3u
+
+static bool
+pd_negotiate_fixed_step(struct pd_source_state *ps, struct smb5_status *charge,
+    bool *fastcharge_active)
+{
+	if (!pd_active_capable() || !ps->have_caps || ps->fixed_count == 0 || ps->apdo_count != 0 ||
+	    ps->pps_contract) {
+		return false;
+	}
+	int temp_c = hakios_battery_temperature();
+	bool allow_9v = smb5_fastcharge_writable(&smb5_owners) && !ps->fixed_9v_failed &&
+	    smb5_pd_fixed_plan(PD_SINK_MAX_MV, SMB5_PD_9V_ICL_MAX_MA,
+	    charge->temp, charge->jeita, temp_c).voltage_mv >= 9000u;
+
+	struct pd_fixed_pdo pdo;
+	if (!pd_select_best_fixed_pdo(ps->fixed, ps->fixed_count,
+	    allow_9v ? PD_SINK_MAX_MV : 5000u, PD_SINK_MAX_MA, &pdo)) {
+		return false;
+	}
+	unsigned req_ma = pdo.current_ma;
+	if (pdo.voltage_mv >= 9000u && req_ma > SMB5_PD_9V_ICL_MAX_MA) {
+		req_ma = SMB5_PD_9V_ICL_MAX_MA;
+	}
+
+	bool hv_contract = ps->fixed_contract && ps->negotiated_mv > 5000u;
+	bool need_negotiate = !ps->fixed_contract ||
+	    (hv_contract && pdo.voltage_mv < 9000u) ||
+	    (!hv_contract && pdo.voltage_mv >= 9000u);
+	if (need_negotiate && (hv_contract || ps->fixed_attempts < PD_FIXED_MAX_ATTEMPTS)) {
+		uint8_t rev = ps->spec_rev ? ps->spec_rev : PD_REV_3_0;
+		if (!hv_contract) {
+			ps->fixed_attempts++;
+		}
+		struct pd_frame req;
+		if (hv_contract) {
+			if (!pd_fallback_5v(ps)) {
+				bq_abort_to_normal(ps, charge, true, "fixed PDO 5 V request failed");
+				return true;
+			}
+			hakios_say("usbpd: fixed PDO 1 negotiated 5000 mV / %u mA\n", ps->negotiated_ma);
+		} else if (pdo.voltage_mv >= 9000u) {
+			if (!smb5_prepare_pd_9v(&smb5_owners, charge->options, write_smb5_reg, NULL)) {
+				ps->fixed_9v_failed = true;
+				if (!smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL)) {
+					bq_reset_pending = true;
+				}
+			} else if (pd_build_request(&req, ps->tx_msg_id, rev,
+			    pdo.object_pos, req_ma, req_ma) && pd_send_rdo_and_wait(ps, &req)) {
+				ps->fixed_contract = true;
+				ps->negotiated_mv = pdo.voltage_mv;
+				ps->negotiated_ma = req_ma;
+				hakios_say("usbpd: fixed PDO %u negotiated %u mV / %u mA\n",
+				    (unsigned)pdo.object_pos, pdo.voltage_mv, req_ma);
+			} else {
+				ps->fixed_9v_failed = true;
+				if (!smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL)) {
+					bq_reset_pending = true;
+				}
+				hakios_say("usbpd: %u mV fixed PDO rejected; falling back to 5000 mV\n",
+				    pdo.voltage_mv);
+				if (pd_select_best_fixed_pdo(ps->fixed, ps->fixed_count,
+				    5000u, PD_SINK_MAX_MA, &pdo) &&
+				    pdo.voltage_mv == 5000u && pdo.object_pos == 1 &&
+				    pd_build_request(&req, ps->tx_msg_id, rev,
+				    pdo.object_pos, pdo.current_ma, pdo.current_ma) &&
+				    pd_send_rdo_and_wait(ps, &req)) {
+					ps->fixed_contract = true;
+					ps->negotiated_mv = pdo.voltage_mv;
+					ps->negotiated_ma = pdo.current_ma;
+					hakios_say("usbpd: fixed PDO %u negotiated %u mV / %u mA\n",
+					    (unsigned)pdo.object_pos, pdo.voltage_mv, pdo.current_ma);
+				}
+			}
+		} else if (pdo.voltage_mv == 5000u && pdo.object_pos == 1 &&
+		    pd_build_request(&req, ps->tx_msg_id, rev,
+		    pdo.object_pos, req_ma, req_ma) && pd_send_rdo_and_wait(ps, &req)) {
+			ps->fixed_contract = true;
+			ps->negotiated_mv = pdo.voltage_mv;
+			ps->negotiated_ma = req_ma;
+			hakios_say("usbpd: fixed PDO %u negotiated %u mV / %u mA\n",
+			    (unsigned)pdo.object_pos, pdo.voltage_mv, req_ma);
+		}
+		if (ps->fixed_contract) {
+			ps->fixed_attempts = 0;
+		}
+		if (ps->fixed_contract && !read_smb5_status(charge)) {
+			bq_abort_to_normal(ps, charge, true, "charger status lost");
+			return true;
+		}
+	}
+
+	if (!ps->fixed_contract || !smb5_fastcharge_writable(&smb5_owners)) {
+		return false;
+	}
+	struct smb5_regs regs = {
+		.apsd_status = charge->apsd[0],
+		.apsd_result = charge->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
+		.typec_sink = 0u,
+		.allow = charge->allow,
+		.options = charge->options,
+		.icl = charge->icl,
+		.fcc = charge->fcc,
+		.temp_status = charge->temp,
+		.jeita_cfg = charge->jeita,
+	};
+	struct smb5_apply_result res = smb5_apply_pd_fastcharge(&smb5_owners, &regs,
+	    ps->negotiated_mv, ps->negotiated_ma, temp_c, write_smb5_reg, NULL);
+	if (res.plan.permit_write) {
+		*fastcharge_active = true;
+	}
+	if (res.changed) {
+		hakios_say("smb5: fastcharge %s target=%u mV HVDCP=%u ICL=%u mA FCC=%u mA T=%d C temp_status=0x%02x\n",
+		    res.ok ? "applied" : "write failed", res.plan.voltage_mv,
+		    (unsigned)res.plan.hvdcp_enable, res.plan.icl_ma, res.plan.fcc_ma,
+		    temp_c, (unsigned)charge->temp);
+	}
+	return true;
+}
+
 static void
-keep_charging(const struct smb5_status *status)
+keep_charging(const struct smb5_status *status, bool high_voltage_active)
 {
 	if (!bq_charger_ready(status)) {
 		return;
@@ -4129,7 +4330,7 @@ keep_charging(const struct smb5_status *status)
 	if (usbin_ch.write == 0) {
 		return;
 	}
-	if (!forced_5v &&
+	if (!high_voltage_active && !forced_5v &&
 	    (status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS] & USBIN_QC_ABOVE_5V)) {
 		forced_5v = true;
 		hakios_say("smb5: charger above 5 V, back to 5 V: %s\n",
@@ -4243,7 +4444,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				usbhost_release_usb0();
 				host_engaged = false;
 			}
-			if (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract) {
+			if (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract ||
+			    (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u)) {
 				bq_abort_to_normal(&pd_state, &last_charge, true, "typec read failed");
 			}
 			if (otg_boost_active) {
@@ -4508,51 +4710,64 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			forced_5v = qc_tried = false;
 			qc_untyped_polls = 0;
 			charge_wait_ms = 0;
-		} else if (usbin_observer && charge_wait_ms == 0) {
-			struct smb5_status charge;
-			if (read_smb5_status(&charge)) {
-				if (!have_charge || memcmp(&charge, &last_charge, sizeof(charge)) != 0) {
-					report_smb5(&charge);
-					last_charge = charge;
-				}
-				if (smb5_fastcharge_writable(&smb5_owners) && !bq_cp_in_flight() && !bq_stop_pending() && bq_sink_ready() &&
-				    bq_charger_ready(&charge) && bq_phase != BQ_PHASE_COOLDOWN &&
-				    !otg_boost_active && !usb_otg_boost_live && !host_engaged) {
-					if (pd_active_capable() && !pd_state.have_caps && !pd_state.caps_queried) {
-						(void)pd_request_caps(&pd_state);
-					}
-					if (!pd_state.have_caps && bq_sink_ready()) {
-						(void)qc_authenticate(&charge);
-					}
-					if (!read_smb5_status(&charge)) {
-						bq_abort_to_normal(&pd_state, &last_charge, true, "charger status lost");
-						charge_wait_ms = SMB5_POLL_MS;
-						goto sleep;
-					}
-				}
-				bool otg_active = otg_boost_active || usb_otg_boost_live ||
-				    host_engaged || attachment == TYPEC_PARTNER_SINK;
-				bq_charge_pump_step(&pd_state, &charge, sink_vbus, otg_active);
-				if (!bq_cp_in_flight() && !bq_stop_pending() && !otg_active && !(charge.error & 2u) &&
-				    (charge.usbin & 0x3eu) == 0x10u &&
-				    bq_phase != BQ_PHASE_COOLDOWN && bq_sink_ready()) {
-					apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
-					keep_charging(&charge);
-				}
-				have_charge = true;
-				charge_failed = false;
-			} else {
-				if (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract) {
-					bq_abort_to_normal(&pd_state, &last_charge, true, "smb5 read failed");
-				}
-				if (!charge_failed) {
-					hakios_say("smb5: charger status read failed\n");
-				}
-				have_charge = false;
-				charge_failed = true;
+		} else {
+			if (pd_active_capable() && pd_state.rx_enabled && !bq_cp_in_flight() &&
+			    !bq_stop_pending() && pd_drain_rx(&pd_state)) {
+				charge_wait_ms = 0;
 			}
-			charge_wait_ms = bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
-			    (bq_cp_in_flight() || bq_stop_pending()) ? BQ_ACTIVE_POLL_MS : SMB5_POLL_MS;
+			if (usbin_observer && charge_wait_ms == 0) {
+				struct smb5_status charge;
+				if (read_smb5_status(&charge)) {
+					if (!have_charge || memcmp(&charge, &last_charge, sizeof(charge)) != 0) {
+						report_smb5(&charge);
+						last_charge = charge;
+					}
+					if (smb5_fastcharge_writable(&smb5_owners) && !bq_cp_in_flight() && !bq_stop_pending() && bq_sink_ready() &&
+					    bq_charger_ready(&charge) && bq_phase != BQ_PHASE_COOLDOWN &&
+					    !otg_boost_active && !usb_otg_boost_live && !host_engaged) {
+						if (pd_active_capable() && !pd_state.have_caps && !pd_state.caps_queried) {
+							(void)pd_request_caps(&pd_state);
+						}
+						if (!pd_state.have_caps && bq_sink_ready()) {
+							(void)qc_authenticate(&charge);
+						}
+						if (!read_smb5_status(&charge)) {
+							bq_abort_to_normal(&pd_state, &last_charge, true, "charger status lost");
+							charge_wait_ms = SMB5_POLL_MS;
+							goto sleep;
+						}
+					}
+					bool otg_active = otg_boost_active || usb_otg_boost_live ||
+					    host_engaged || attachment == TYPEC_PARTNER_SINK;
+					bq_charge_pump_step(&pd_state, &charge, sink_vbus, otg_active);
+					if (!bq_cp_in_flight() && !bq_stop_pending() && !otg_active && !(charge.error & 2u) &&
+					    (charge.usbin & 0x3eu) == 0x10u &&
+					    bq_phase != BQ_PHASE_COOLDOWN && bq_sink_ready()) {
+						if (!pd_negotiate_fixed_step(&pd_state, &charge, &fastcharge_active)) {
+							apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
+						}
+						keep_charging(&charge,
+						    pd_state.fixed_contract && pd_state.negotiated_mv > 5000u);
+					} else if (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u &&
+					    !bq_cp_in_flight() && !bq_stop_pending()) {
+						bq_abort_to_normal(&pd_state, &charge, true, "fixed PDO conditions lost");
+					}
+					have_charge = true;
+					charge_failed = false;
+				} else {
+					if (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract ||
+					    (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u)) {
+						bq_abort_to_normal(&pd_state, &last_charge, true, "smb5 read failed");
+					}
+					if (!charge_failed) {
+						hakios_say("smb5: charger status read failed\n");
+					}
+					have_charge = false;
+					charge_failed = true;
+				}
+				charge_wait_ms = bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
+				    (bq_cp_in_flight() || bq_stop_pending()) ? BQ_ACTIVE_POLL_MS : SMB5_POLL_MS;
+			}
 		}
 sleep:
 		{

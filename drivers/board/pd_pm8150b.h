@@ -334,6 +334,16 @@ pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
 }
 
 static inline bool
+pd_phy_set_spec_rev(pd_write_fn write, void *context, uint8_t spec_rev)
+{
+	if (write == NULL) {
+		return false;
+	}
+	uint8_t rev = spec_rev > PD_REV_3_0 ? PD_REV_3_0 : spec_rev;
+	return write(context, PDPHY_MSG_CONFIG, rev);
+}
+
+static inline bool
 pd_phy_enable_rx(pd_write_fn write, void *context)
 {
 	if (write == NULL) {

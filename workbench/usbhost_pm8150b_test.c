@@ -538,6 +538,93 @@ test_pd_negotiation(void)
 	assert(pd_object_count(pd_header(&crc)) == 0);
 	assert(pd_msg_id(pd_header(&crc)) == 3);
 	assert(pd_spec_rev(pd_header(&crc)) == PD_REV_3_0);
+
+	struct pd_model nabu_pd = pending_frame(0x41a1);
+	put_pdo(&nabu_pd, 0, (100u << 10) | 300u);
+	put_pdo(&nabu_pd, 1, (180u << 10) | 300u);
+	put_pdo(&nabu_pd, 2, (300u << 10) | 300u);
+	put_pdo(&nabu_pd, 3, (400u << 10) | 325u);
+	assert(pd_peek(model_read, &nabu_pd, &frame) == PD_FRAME);
+	assert(pd_parse_source_caps(&frame, pdos, PD_MAX_OBJECTS) == 4u);
+	struct pd_pps_apdo apdos[PD_MAX_OBJECTS];
+	assert(pd_parse_pps_apdos(&frame, apdos, PD_MAX_OBJECTS) == 0u);
+	assert(pd_select_best_fixed_pdo(pdos, 4u, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+	assert(best.object_pos == 2u && best.voltage_mv == 9000u && best.current_ma == 3000u);
+	unsigned req_ma = best.current_ma > SMB5_PD_9V_ICL_MAX_MA ? SMB5_PD_9V_ICL_MAX_MA : best.current_ma;
+	assert(pd_build_request(&req, 0, PD_REV_3_0, best.object_pos, req_ma, req_ma));
+	rdo = req.bytes[2] | ((uint32_t)req.bytes[3] << 8) |
+	    ((uint32_t)req.bytes[4] << 16) | ((uint32_t)req.bytes[5] << 24);
+	assert(((rdo >> 28) & 7u) == 2u && ((rdo >> 10) & 0x3ffu) == 220u && (rdo & 0x3ffu) == 220u);
+
+	const uint8_t jeita_on = 0x1bu;
+	struct usbhost_fastcharge_plan p = smb5_pd_fixed_plan(9000u, 3000u, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V_9V &&
+	    p.voltage_mv == 9000u && p.icl_ma == 2200u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2000u, 0, jeita_on, 25);
+	assert(p.permit_write && p.voltage_mv == 9000u && p.icl_ma == 2000u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 1670u, 0, jeita_on, 25);
+	assert(p.permit_write && p.voltage_mv == 9000u && p.icl_ma == 1650u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 41);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 2000u && p.fcc_ma == 2000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 44);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 46);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, SMB5_TEMP_SOFT_HOT, jeita_on, 35);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1000u && p.fcc_ma == 1000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, 0, 25);
+	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, SMB5_TEMP_UNKNOWN);
+	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u);
+
+	p = smb5_pd_fixed_plan(5000u, 3000u, 0, jeita_on, 25);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 3000u && p.fcc_ma == 3000u);
+
+	const struct smb5_spmi_owners ee0 = {
+		.system_ee = 0,
+		.chgr_found = true,
+		.dcdc_found = true,
+		.usbin_found = true,
+		.chgr_owner = 0,
+		.dcdc_owner = 0,
+		.usbin_owner = 0,
+		.chgr_writable = true,
+		.usbin_writable = true,
+	};
+	struct smb5_mock m = {
+		.regs = {
+			.allow = 0x00u,
+			.options = 0x1cu,
+			.icl = 10u,
+			.fcc = 30u,
+			.temp_status = 0x00u,
+			.jeita_cfg = jeita_on,
+		},
+	};
+	assert(smb5_prepare_pd_9v(&ee0, m.regs.options, mock_smb5_write, &m));
+	assert(m.count == 2u && m.regs.allow == SMB5_ADAPTER_ALLOW_5V_9V &&
+	    (m.regs.options & SMB5_USBIN_HVDCP_ENABLE) == 0);
+	m.count = 0;
+	struct smb5_apply_result r = smb5_apply_pd_fastcharge(&ee0, &m.regs, 9000u, 2200u, 25,
+	    mock_smb5_write, &m);
+	assert(r.writable && r.plan.permit_write && r.changed && r.ok && r.writes == 2u);
+	assert(m.regs.allow == SMB5_ADAPTER_ALLOW_5V_9V && m.regs.icl == 44u && m.regs.fcc == 60u);
+	m.count = 0;
+	r = smb5_apply_pd_fastcharge(&ee0, &m.regs, 9000u, 2200u, 25, mock_smb5_write, &m);
+	assert(!r.changed && r.writes == 0u && m.count == 0u);
 }
 
 static void
