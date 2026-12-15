@@ -248,6 +248,32 @@ test_mount_path_logic(void)
 	assert(order[1] == USB_FS_APFS);
 	assert(order[2] == USB_FS_MSDOS);
 	assert(order[3] == USB_FS_EXFAT);
+
+	const uint8_t plist[] = "bplist00...group.com.apple.FileProvider.LocalStorage...";
+	assert(usb_mount_buf_contains(plist, sizeof(plist) - 1u, USB_MOUNT_LOCAL_FP_ID));
+	assert(!usb_mount_buf_contains(plist, sizeof(plist) - 1u, "group.other.app"));
+
+	char lbl[48];
+	assert(usb_mount_sanitize_label("  MY/DRIVE:1  ", lbl, sizeof(lbl)) > 0u);
+	assert(strcmp(lbl, "MYDRIVE1") == 0);
+	assert(usb_mount_sanitize_label("NO NAME    ", lbl, sizeof(lbl)) == 0u);
+
+	uint8_t fat32_bs[512];
+	memset(fat32_bs, 0, sizeof(fat32_bs));
+	fat32_bs[66] = 0x29u;
+	memcpy(fat32_bs + 71u, "FLASH32    ", 11u);
+	memcpy(fat32_bs + 82u, "FAT32   ", 8u);
+	fat32_bs[510] = 0x55u;
+	fat32_bs[511] = 0xaau;
+	assert(usb_mount_extract_bpb_label(fat32_bs, sizeof(fat32_bs), lbl, sizeof(lbl)) == 7u);
+	assert(strcmp(lbl, "FLASH32") == 0);
+
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "FLASH32", 0u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/FLASH32") == 0);
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "NO NAME", 0u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/USB") == 0);
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "FLASH32", 1u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/FLASH32 2") == 0);
 }
 
 int

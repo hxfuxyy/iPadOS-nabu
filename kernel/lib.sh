@@ -6,6 +6,7 @@ OVERLAY_PLACES=(
 	"arch/arm64/kernel:osfmk/arm64"
 	"crypto:osfmk/minicrypto"
 	"fs/apfs:bsd/miscfs/apfs"
+	"fs/fat:bsd/miscfs/fat"
 	"components/hfs/core:bsd/hfs/core"
 	"components/hfs/port:bsd/hfs/port"
 	"components/hfs/hfs_encodings:bsd/hfs/hfs_encodings"

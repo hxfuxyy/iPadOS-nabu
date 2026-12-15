@@ -406,13 +406,15 @@ diff --git a/bsd/vfs/vfs_conf.c b/bsd/vfs/vfs_conf.c
 diff --git a/bsd/vfs/vfs_init.c b/bsd/vfs/vfs_init.c
 --- a/bsd/vfs/vfs_init.c
 +++ b/bsd/vfs/vfs_init.c
-@@ -426,6 +426,9 @@ vfsinit(void)
+@@ -426,6 +426,11 @@ vfsinit(void)
  #if CONFIG_EXCLAVES
  	vfs_exclave_fs_start();
  #endif
 +	/* HakiOS: gated built-in registration after VFS/decmpfs init. */
 +	extern void hakios_hfs_init(void);
 +	hakios_hfs_init();
++	extern void hakios_fat_init(void);
++	hakios_fat_init();
  }
  
  void

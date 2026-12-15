@@ -130,7 +130,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +196,51 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +196,53 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -141,6 +141,8 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 +bsd/miscfs/apfs/apfs_store.c		optional apfs
 +bsd/miscfs/apfs/apfs_vfsops.c		optional apfs
 +bsd/miscfs/apfs/apfs_vnops.c		optional apfs
++bsd/miscfs/fat/fat_core.c		standard
++bsd/miscfs/fat/fat_vfs.c		standard
 +bsd/hfs/core/BTree.c		standard
 +bsd/hfs/core/BTreeAllocate.c		standard
 +bsd/hfs/core/BTreeMiscOps.c		standard

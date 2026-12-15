@@ -92,6 +92,28 @@ is_var_ramfs(void)
 }
 
 static bool
+appgroup_is_local_storage(const char *group_dir)
+{
+	char meta_path[1024];
+	int n = snprintf(meta_path, sizeof(meta_path),
+	    "%s/.com.apple.mobile_container_manager.metadata.plist", group_dir);
+	if (n <= 0 || (size_t)n >= sizeof(meta_path)) {
+		return false;
+	}
+	int fd = open(meta_path, O_RDONLY);
+	if (fd < 0) {
+		return false;
+	}
+	uint8_t buf[4096];
+	ssize_t got = read(fd, buf, sizeof(buf));
+	close(fd);
+	if (got <= 0) {
+		return false;
+	}
+	return usb_mount_buf_contains(buf, (size_t)got, USB_MOUNT_LOCAL_FP_ID);
+}
+
+static bool
 find_appgroup_fp_storage(char *out, size_t out_size)
 {
 	DIR *d = opendir(USB_MOUNT_APPGROUP_DIR);
@@ -104,10 +126,17 @@ find_appgroup_fp_storage(char *out, size_t out_size)
 		if (ent->d_name[0] == '.') {
 			continue;
 		}
+		char group_dir[1024];
+		int gn = snprintf(group_dir, sizeof(group_dir), "%s/%s",
+		    USB_MOUNT_APPGROUP_DIR, ent->d_name);
+		if (gn <= 0 || (size_t)gn >= sizeof(group_dir) ||
+		    !appgroup_is_local_storage(group_dir)) {
+			continue;
+		}
 		char candidate[1024];
 		struct stat st;
-		int n = snprintf(candidate, sizeof(candidate), "%s/%s/File Provider Storage",
-		    USB_MOUNT_APPGROUP_DIR, ent->d_name);
+		int n = snprintf(candidate, sizeof(candidate), "%s/File Provider Storage",
+		    group_dir);
 		if (n > 0 && (size_t)n < sizeof(candidate) &&
 		    lstat(candidate, &st) == 0 && S_ISDIR(st.st_mode)) {
 			if ((size_t)n < out_size) {
@@ -136,8 +165,11 @@ ensure_dir(const char *path, mode_t mode, uid_t uid, gid_t gid)
 }
 
 static enum usb_fs_kind
-probe_dev_fs(const char *raw_dev)
+probe_dev_fs(const char *raw_dev, char *label_out, size_t label_size)
 {
+	if (label_out != NULL && label_size > 0u) {
+		label_out[0] = '\0';
+	}
 	int fd = open(raw_dev, O_RDONLY);
 	if (fd < 0) {
 		return USB_FS_UNKNOWN;
@@ -147,6 +179,9 @@ probe_dev_fs(const char *raw_dev)
 	close(fd);
 	if (got <= 0) {
 		return USB_FS_UNKNOWN;
+	}
+	if (label_out != NULL && label_size > 0u) {
+		(void)usb_mount_extract_bpb_label(buf, (size_t)got, label_out, label_size);
 	}
 	return usb_part_detect_fs(buf, (size_t)got);
 }
@@ -292,10 +327,11 @@ mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local
 	if (stat(dev, &st) != 0) {
 		return false;
 	}
-	if (!usb_mount_format_dir(local_root, active_mount_count, dir, sizeof(dir))) {
+	char label[48];
+	enum usb_fs_kind detected = probe_dev_fs(raw, label, sizeof(label));
+	if (!usb_mount_format_labeled_dir(local_root, label, active_mount_count, dir, sizeof(dir))) {
 		return false;
 	}
-	enum usb_fs_kind detected = probe_dev_fs(raw);
 	enum usb_fs_kind order[4];
 	size_t n_order = usb_mount_plan_fs_order(detected, order);
 
