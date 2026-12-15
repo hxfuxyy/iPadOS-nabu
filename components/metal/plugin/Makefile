@@ -1,6 +1,6 @@
 CXX       ?= c++
 CXXFLAGS  ?= -O2 -g
-override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude
+override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude -Iout/gen
 SAN       ?=
 ifneq ($(SAN),)
 override CXXFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
@@ -34,7 +34,7 @@ TESTS     = $(wildcard tests/*_test.cpp) tests/main.cpp
 
 .PHONY: test tsan asan check ios darwin clean sweep
 
-$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h plugin/ycbcr_gpu.h ../../../drivers/iokit/AdrenoPresent.h \
+$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h plugin/ycbcr_gpu.h out/gen/ycbcr_bc.h ../../../drivers/iokit/AdrenoPresent.h \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
@@ -66,7 +66,7 @@ check: test
 	plugin/tests/metal-plugin-test.sh
 	GPU=1 plugin/tests/metal-plugin-test.sh
 
-ios: out/ios/libhakios-metal.a out/ios/hakios-metal-probe
+ios: out/ios/libhakios-metal.a out/ios/hakios-metal-probe out/gen/ycbcr_bc.h
 
 darwin: ios
 
@@ -96,6 +96,10 @@ out/ios/hakios-metal-probe: tools/probe.cpp out/ios/libhakios-metal.a $(wildcard
 out/ios/hakios-metal-tests: tests/main.cpp tests/render_test.cpp tests/test.hpp out/ios/libhakios-metal.a $(wildcard tests/fixtures/*.hpp)
 	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -Itests -o $@ tests/main.cpp tests/render_test.cpp out/ios/libhakios-metal.a $(IOS_LIBS) \
 		-framework IOKit -framework CoreFoundation -framework IOSurface
+
+out/gen/ycbcr_bc.h: out/host/kernels/ycbcr_vs.bc out/host/kernels/ycbcr_fs.bc tools/bc-c-array.py
+	@mkdir -p $(dir $@)
+	python3 -I tools/bc-c-array.py hm_ycbcr_vs_bc=out/host/kernels/ycbcr_vs.bc hm_ycbcr_fs_bc=out/host/kernels/ycbcr_fs.bc > $@
 
 tests/fixtures/%_bc.hpp: out/host/kernels/%.bc tools/bc-header.py
 	python3 -I tools/bc-header.py $< $* > $@
