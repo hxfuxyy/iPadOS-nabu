@@ -40,7 +40,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ## 📋 Feature Matrix
 
-**77 features: 55 ✅ works · 11 ⚠️ partial · 11 ❌ not working**
+**77 features: 54 ✅ works · 13 ⚠️ partial · 10 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
@@ -48,11 +48,11 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
 | [Touch & Controls](#-touch--controls) | 5 | 1 | 1 |
-| [Audio & Video](#-audio--video) | 5 | 2 | 1 |
+| [Audio & Video](#-audio--video) | 4 | 3 | 1 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
-| [Networking](#-networking) | 6 | 3 | 2 |
+| [Networking](#-networking) | 7 | 3 | 1 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
-| [System & Apps](#-system--apps) | 9 | 1 | 3 |
+| [System & Apps](#-system--apps) | 8 | 2 | 3 |
 
 ### 💾 Boot & Storage
 | Feature | | Notes |
@@ -63,7 +63,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
 | Unplugged boot | ✅ | Boots on battery |
-| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair |
+| Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
 | Persistent boot logs | ⚠️ | `fastboot oem lastlog` and `HakiOS Logs` over MTP |
 | Start from rEFInd | ⚠️ | `hakios.xnup` and `loader.efi` build; the program that loads them is not written |
 | Clean shutdown back to Android | ✅ | |
@@ -89,7 +89,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | Heavy frames miss 120 Hz; GMEM full-screen passes, UBWC intermediates (awaiting live test) |
+| Smooth Liquid Glass | ⚠️ | Noticeably smoother (GPU DCVS, GMEM, UBWC), still short of a steady 120 Hz |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -112,9 +112,9 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Quad speakers (`4× CS35L41`) | ✅ | Rotation-aware stereo |
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
-| Venus HW decode (H.264 / HEVC) | ✅ | |
+| Venus HW decode (H.264 / HEVC) | ⚠️ | Regression: firmware faults on the first frame in the two-session build and decoding falls back to software; YouTube loads slowly or not at all |
 | Bluetooth A2DP | ✅ | |
-| Venus HW encode | ⚠️ | H.264 encoder registered with VideoToolbox, awaiting live test |
+| Venus HW encode | ⚠️ | Recorded video plays without artifacts; recorded audio is distorted for ~3 s and then silent |
 | USB-C audio (UAC1/UAC2) | ⚠️ | Isochronous OUT over xHCI, hot-swap; awaiting live test |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
@@ -132,12 +132,12 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ⚠️ | `wifid` PMKSA keys accepted, last join kept and rejoined; awaiting live test |
+| Wi-Fi auto-join | ⚠️ | Connects, but does not rejoin by itself after a reboot; status-bar icon stays grey although Wi-Fi works |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
 | USB host / OTG | ⚠️ | Drives, mass storage automount in Files, hubs, HID; awaiting live test |
-| WPA3-SAE | ❌ | |
+| WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
 | Hotspot / AirDrop / AWDL | ❌ | |
 
@@ -155,7 +155,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 |---|:-:|---|
 | SpringBoard, Dock, Control Center, widgets | ✅ | |
 | Multitasking | ✅ | Split View, Slide Over |
-| Safari | ✅ | Metal, local downloads |
+| Safari | ⚠️ | Metal, local downloads; lags, especially YouTube |
 | Files | ✅ | Folders, file picker, Save to Files |
 | Photos | ✅ | |
 | Stock apps | ✅ | |
@@ -167,7 +167,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Push notifications (APNs) | ❌ | Needs SEP / FairPlay |
 | Siri / Dictation / Screen Time | ❌ | |
 
-<sub>Hardware the tablet doesn't have (Face ID, Touch ID, GPS, cellular, wireless charging, DisplayPort, 4K / Slow-Mo) is not listed.</sub>
+<sub>Hardware the tablet doesn't have (Face ID, Touch ID, GPS, cellular, wireless charging, DisplayPort, 4K / Slow-Mo / ProRAW) is not listed.</sub>
 
 ---
 
