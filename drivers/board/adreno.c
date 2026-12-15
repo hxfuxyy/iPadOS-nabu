@@ -4228,6 +4228,21 @@ hakios_gpu_dcvs_idle(void)
 	return 0;
 }
 
+void hakios_gpu_dcvs_park_dark(void);
+void
+hakios_gpu_dcvs_park_dark(void)
+{
+	if (!gpu_kept || !gpu_dcvs || gpu_dcvs_boost_needed) {
+		return;
+	}
+	if (!hakios_gpu_done(gpu_fence) || (rd(gpu.base + RBBM_STATUS) & ~1u)) {
+		return;
+	}
+	gpu_dcvs_boost_needed = true;
+	gpu_dcvs_level = 1;
+	gpu_dcvs_vote(1);
+}
+
 uint64_t
 hakios_gpu_dcvs_deadline(void)
 {

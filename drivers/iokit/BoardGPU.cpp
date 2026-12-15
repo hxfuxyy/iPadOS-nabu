@@ -37,6 +37,7 @@ uint32_t hakios_gpu_submit_as(const uint64_t * addresses, const uint32_t * words
 void hakios_gpu_worked_by(uint32_t tag, uint64_t * microseconds, uint32_t * submissions, uint64_t * queued_us, uint32_t * queued_most_us);
 uint64_t hakios_gpu_dcvs_deadline(void);
 uint64_t hakios_gpu_dcvs_idle(void);
+void hakios_gpu_dcvs_park_dark(void);
 extern uint32_t gpu_log;
 bool hakios_gpu_done(uint32_t fence);
 uint32_t hakios_gpu_last(void);
@@ -228,6 +229,17 @@ gpuIdle(thread_call_param_t, thread_call_param_t)
 {
 	IOLockLock(gGPULock);
 	HakiosGPUArmIdle(hakios_gpu_dcvs_idle());
+	IOLockUnlock(gGPULock);
+}
+
+extern "C" void
+hakios_gpu_park_for_sleep(void)
+{
+	if (gGPULock == NULL) {
+		return;
+	}
+	IOLockLock(gGPULock);
+	hakios_gpu_dcvs_park_dark();
 	IOLockUnlock(gGPULock);
 }
 

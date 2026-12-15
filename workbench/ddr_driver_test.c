@@ -19,17 +19,58 @@ extern char log_text[];
 
 static bool show_other_sets;
 static unsigned sets_read;
+static vm_offset_t rsc_base;
+static uint32_t tcs_enabled[9], tcs_msg[9][COMMANDS], tcs_addr[9][COMMANDS], tcs_data[9][COMMANDS];
 uint32_t hakios_test_rd(vm_offset_t address)
 {
-	unsigned offset = (unsigned)(address - rsc.base), set = offset / 0x2a0;
+	if (rsc_base != 0 && address == rsc_base) {
+		return 2u << 16;
+	}
+	if (rsc.base != 0 && address >= rsc.base) {
+		unsigned offset = (unsigned)(address - rsc.base), set = offset / 0x2a0, reg = offset % 0x2a0;
 
-	sets_read = MAX(sets_read, set + 1);
-	if (show_other_sets && (set == 1 || set == 3) && offset % 0x2a0 == 0x34) {
-		return 0x50004;
+		sets_read = MAX(sets_read, set + 1);
+		if (show_other_sets && (set == 1 || set == 3) && reg == 0x34) {
+			return 0x50004;
+		}
+		if (set >= 1 && set < 9) {
+			if (reg == 0x1c) {
+				return tcs_enabled[set];
+			}
+			if (reg >= 0x30 && (reg - 0x30) / 20 < COMMANDS) {
+				unsigned c = (reg - 0x30) / 20, field = (reg - 0x30) % 20;
+
+				return field == 0 ? tcs_msg[set][c] : field == 4 ? tcs_addr[set][c] : field == 8 ? tcs_data[set][c] : 0;
+			}
+			return 0;
+		}
 	}
 	return rsc_model_rd(address);
 }
-void hakios_test_wr(vm_offset_t address, uint32_t value) { rsc_model_wr(address, value); }
+void hakios_test_wr(vm_offset_t address, uint32_t value)
+{
+	if (rsc.base != 0 && address >= rsc.base) {
+		unsigned offset = (unsigned)(address - rsc.base), set = offset / 0x2a0, reg = offset % 0x2a0;
+
+		if (set >= 1 && set < 9) {
+			if (reg == 0x1c) {
+				tcs_enabled[set] = value;
+			} else if (reg >= 0x30 && (reg - 0x30) / 20 < COMMANDS) {
+				unsigned c = (reg - 0x30) / 20, field = (reg - 0x30) % 20;
+
+				if (field == 0) {
+					tcs_msg[set][c] = value;
+				} else if (field == 4) {
+					tcs_addr[set][c] = value;
+				} else if (field == 8) {
+					tcs_data[set][c] = value;
+				}
+			}
+			return;
+		}
+	}
+	rsc_model_wr(address, value);
+}
 
 /* ---- the kernel around the driver ---------------------------------------------------------------- */
 
@@ -102,10 +143,15 @@ phone(const char *name, bool with_sh0)
 	}
 	b = hakios_board();
 	if (b != NULL) {
+		rsc_base = b->rpmh.rsc;
 		rsc.base = b->rpmh.rsc + b->rpmh.tcs_offset;
 		database_at = b->rpmh.cmd_db;
 		database_size = b->rpmh.cmd_db_size;
 	}
+	memset(tcs_enabled, 0, sizeof(tcs_enabled));
+	memset(tcs_msg, 0, sizeof(tcs_msg));
+	memset(tcs_addr, 0, sizeof(tcs_addr));
+	memset(tcs_data, 0, sizeof(tcs_data));
 	rsc.irq_enable = 0x6;
 	rsc.control = 0;
 }
@@ -392,11 +438,34 @@ not_listed_not_asked(void)
 	CHECK(rsc.writes == 0 && rsc.elsewhere == 0 && database_maps == 0, "nothing mapped, read or written");
 }
 
+static void
+sleep_floor_and_tcs(void)
+{
+	phone("nabu", true);
+	boot_args = "";
+	hakios_ddr_init(true);
+	CHECK(hakios_ddr_sleep_tcs_active(), "sleep/wake TCS armed");
+	CHECK(tcs_enabled[2] == 0x7u && tcs_enabled[5] == 0x7u, "sleep TCS 2 and wake TCS 5 enabled: %#x %#x",
+	    tcs_enabled[2], tcs_enabled[5]);
+	CHECK(tcs_data[2][0] == BCM_COMMIT && tcs_data[2][1] == BCM_COMMIT && tcs_data[2][2] == BCM_COMMIT,
+	    "sleep TCS drops MC0/SH0/ACV");
+	CHECK(tcs_data[5][0] == VOTE(1024) && tcs_data[5][1] == VOTE(1024) && tcs_data[5][2] == KEEP_ON,
+	    "wake TCS restores MC0/SH0/ACV");
+	hakios_ddr_set_screen_off(true);
+	CHECK(hakios_ddr_sleep_floor_active(), "DDR floor active while dark");
+	CHECK(rsc.sent[3].data == BCM_COMMIT && rsc.sent[4].data == BCM_COMMIT, "screen-off drops MC0/SH0 to floor");
+	hakios_ddr_set_screen_off(false);
+	CHECK(!hakios_ddr_sleep_floor_active(), "DDR floor cleared on wake");
+	CHECK(rsc.sent[5].data == VOTE(0x3fff) && rsc.sent[6].data == VOTE(0x3fff), "wake restores active DDR vote");
+	as_found();
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "nabu_look", nabu_look }, { "nabu_vote", nabu_vote }, { "soc_vote_data", soc_vote_data },
+		{ "sleep_floor_and_tcs", sleep_floor_and_tcs },
 		{ "not_listed_not_asked", not_listed_not_asked }, { "the_most", the_most }, { "given_back", given_back }, { "other_votes", other_votes }, { "rest_too_much", rest_too_much }, { "too_much", too_much },
 		{ "not_asked", not_asked }, { "look_only", look_only }, { "no_answer", no_answer }, { "slots_busy", slots_busy },
 		{ "one_missing", one_missing }, { "no_database", no_database }, { "another_soc", another_soc }, { "not_listed", not_listed },

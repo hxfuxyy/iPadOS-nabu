@@ -2466,9 +2466,12 @@ wcn3990_station_idle_poll(void)
 		wcn3990_link_error = lost;
 		lck_spin_unlock(&wcn3990_link_lock);
 	}
-	unsigned activity = (wcn3990_sta.received_frames - before) +
-	    (wcn3990_dma.data_tx_completed - before_tx);
+	unsigned received = wcn3990_sta.received_frames - before;
+	unsigned activity = received + (wcn3990_dma.data_tx_completed - before_tx);
 	lck_mtx_unlock(&dsp_lock);
+	if (received != 0 && hakios_display_dark()) {
+		hakios_sleep_note_wake(HAKIOS_WAKE_WIFI);
+	}
 	if (lost != 0) {
 		hakios_sta_lost(lost);
 	}

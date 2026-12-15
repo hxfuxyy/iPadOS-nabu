@@ -107,6 +107,13 @@ static bool     psci_smp_boot_busy;
 static bool     psci_smp_stopping;
 static bool     psci_cpu_suspend_supported;
 static uint32_t psci_cpu_suspend_features;
+static uint32_t psci_standby_attempt;
+static bool     psci_idle_disabled;
+static uint64_t psci_idle_ok_count;
+static uint64_t psci_idle_fail_count;
+static uint64_t psci_idle_wfi_count;
+
+extern bool hakios_display_dark(void);
 
 static int64_t
 psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
@@ -450,6 +457,82 @@ hakios_psci_cpu_suspend(uint32_t power_state)
 	return (int)(int32_t)psci_call(PSCI_CPU_SUSPEND, power_state, 0, 0);
 }
 
+static bool
+psci_select_standby(uint32_t attempt, uint32_t *state_out)
+{
+	const bool ext = (psci_cpu_suspend_features & (1u << 1)) != 0;
+	const uint32_t powerdown_bit = ext ? (1u << 30) : (1u << 16);
+	uint32_t state;
+
+	if (ext) {
+		if (attempt == 0) {
+			state = 0x00000001u;
+		} else if (attempt == 1) {
+			state = 0x00000000u;
+		} else {
+			return false;
+		}
+	} else {
+		if (attempt == 0) {
+			state = 0x00000000u;
+		} else {
+			return false;
+		}
+	}
+	if ((state & powerdown_bit) != 0) {
+		return false;
+	}
+	*state_out = state;
+	return true;
+}
+
+void
+hakios_psci_cpu_idle(void)
+{
+	bool dark = hakios_display_dark();
+	uint32_t attempt, state = 0;
+
+	if (!dark || !psci_cpu_suspend_supported || os_atomic_load(&psci_idle_disabled, acquire)) {
+		if (dark) {
+			os_atomic_inc(&psci_idle_wfi_count, relaxed);
+		}
+		__builtin_arm_wfi();
+		return;
+	}
+	attempt = os_atomic_load(&psci_standby_attempt, acquire);
+	if (!psci_select_standby(attempt, &state)) {
+		os_atomic_store(&psci_idle_disabled, true, release);
+		os_atomic_inc(&psci_idle_wfi_count, relaxed);
+		__builtin_arm_wfi();
+		return;
+	}
+	if (hakios_psci_cpu_suspend(state) == 0) {
+		os_atomic_inc(&psci_idle_ok_count, relaxed);
+		return;
+	}
+	os_atomic_inc(&psci_idle_fail_count, relaxed);
+	(void)os_atomic_cmpxchg(&psci_standby_attempt, attempt, attempt + 1, acq_rel);
+	if (!psci_select_standby(attempt + 1, &state)) {
+		os_atomic_store(&psci_idle_disabled, true, release);
+	}
+	os_atomic_inc(&psci_idle_wfi_count, relaxed);
+	__builtin_arm_wfi();
+}
+
+void
+hakios_psci_idle_counts(uint64_t *ok, uint64_t *fail, uint64_t *wfi)
+{
+	if (ok != NULL) {
+		*ok = os_atomic_load(&psci_idle_ok_count, acquire);
+	}
+	if (fail != NULL) {
+		*fail = os_atomic_load(&psci_idle_fail_count, acquire);
+	}
+	if (wfi != NULL) {
+		*wfi = os_atomic_load(&psci_idle_wfi_count, acquire);
+	}
+}
+
 void
 psci_smp_system_halt(boolean_t reboot)
 {
@@ -466,6 +549,26 @@ int
 hakios_psci_cpu_suspend(uint32_t power_state __unused)
 {
 	return -1;
+}
+
+void
+hakios_psci_cpu_idle(void)
+{
+	__builtin_arm_wfi();
+}
+
+void
+hakios_psci_idle_counts(uint64_t *ok, uint64_t *fail, uint64_t *wfi)
+{
+	if (ok != NULL) {
+		*ok = 0;
+	}
+	if (fail != NULL) {
+		*fail = 0;
+	}
+	if (wfi != NULL) {
+		*wfi = 0;
+	}
 }
 
 #endif

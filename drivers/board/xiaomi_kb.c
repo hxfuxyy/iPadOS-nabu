@@ -28,6 +28,7 @@
 #include <vm/vm_kern_xnu.h>
 
 #include "board.h"
+#include "display_power.h"
 #include "dwc3_sm8150.h"
 #include "kernel.h"
 #include "log.h"
@@ -1188,7 +1189,11 @@ kb_run_connected_session(uint8_t port_idx)
 			applied_leds = want_leds;
 		}
 
-		delay_for_interval(KB_POLL_ACTIVE_MS, NSEC_PER_MSEC);
+		if (hakios_display_dark()) {
+			hakios_display_sleep_ms(50u);
+		} else {
+			delay_for_interval(KB_POLL_ACTIVE_MS, NSEC_PER_MSEC);
+		}
 	}
 
 disconnected:
@@ -1248,7 +1253,11 @@ kb_thread(void *arg __unused, wait_result_t result __unused)
 					    (unsigned)gpio_get(KB_GPIO_IN_IRQ));
 				}
 			}
-			delay_for_interval(KB_POLL_IDLE_MS, NSEC_PER_MSEC);
+			if (hakios_display_dark()) {
+				hakios_display_sleep_ms(1000u);
+			} else {
+				delay_for_interval(KB_POLL_IDLE_MS, NSEC_PER_MSEC);
+			}
 		}
 	}
 }

@@ -1488,7 +1488,7 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 		was_on = guard_on;
 		if (hakios_display_dark() && !cs35_on && !guard_on && ring_head == ring_tail &&
 		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
-			hakios_display_sleep_ms(50);
+			hakios_display_sleep_ms(250);
 			continue;
 		}
 		if (back != 0) {
@@ -1635,7 +1635,7 @@ volume_unchanged:;
 		}
 		if (!on && hakios_display_dark() &&
 		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
-			hakios_display_sleep_ms(100);
+			hakios_display_sleep_ms(500);
 		} else {
 			sleep_ms(5);
 		}

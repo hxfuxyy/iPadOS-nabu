@@ -16,9 +16,8 @@
 #include <sys/uio.h>
 #include <pexpert/pexpert.h>
 
+#include "display_power.h"
 #include "kernel.h"
-
-extern bool hakios_display_dark(void);
 
 SYSCTL_DECL(_kern_hakios);
 static int orientation = -1;
@@ -285,6 +284,15 @@ uint64_t hakios_touch_last;
 void
 hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 {
+	if (hakios_display_dark()) {
+		if (type == HAKIOS_BUTTON_DOWN && finger == HAKIOS_BUTTON_LOCK) {
+			hakios_sleep_note_wake(HAKIOS_WAKE_POWER_KEY);
+		} else if (type == HAKIOS_COVER_STATE && finger == 0) {
+			hakios_sleep_note_wake(HAKIOS_WAKE_COVER);
+		} else if (type == HAKIOS_KEY_DOWN) {
+			hakios_sleep_note_wake(HAKIOS_WAKE_KEYBOARD);
+		}
+	}
 	hakios_touch_last = mach_absolute_time();
 	touch_post(type, finger, x, y, true);
 }

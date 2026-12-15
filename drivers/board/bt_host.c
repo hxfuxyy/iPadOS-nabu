@@ -1036,7 +1036,7 @@ carry(__unused void *parameter, __unused wait_result_t result)
 			carry_tx(false);
 		}
 		for (unsigned k = 0; k < 8; k++) {
-			unsigned timeout_ms = (k == 0 && idle && hakios_display_dark()) ? 50 : 1;
+			unsigned timeout_ms = (k == 0 && idle && hakios_display_dark()) ? 200 : 1;
 
 			if ((length = controller->receive(from_controller, sizeof(from_controller), timeout_ms)) <= 0) {
 				break;

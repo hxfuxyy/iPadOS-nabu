@@ -85,14 +85,20 @@ void hakios_display_set_callback(bool (*changed)(void)) { display_changed = chan
 bool hakios_sleep_key_enabled(void);
 void hakios_display_set_power(uint32_t state);
 extern void hakios_ddr_set_screen_off(bool off);
+__attribute__((weak)) extern void hakios_gpu_park_for_sleep(void);
+__attribute__((weak)) extern void hakios_psci_idle_counts(uint64_t *ok, uint64_t *fail, uint64_t *wfi);
+__attribute__((weak)) extern bool hakios_ddr_sleep_floor_active(void);
+__attribute__((weak)) extern bool hakios_ddr_sleep_tcs_active(void);
 
 int hakios_display_wake_event;
 static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
 static LCK_MTX_DECLARE(display_power_lock, &display_power_group);
+static bool display_dark_flag;
 static bool display_scanout_suspended;
 static bool display_worker_running;
 static uint32_t display_sleep_generation;
 static int display_scanout_event;
+static struct hakios_sleep_stats sleep_stats;
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
@@ -681,6 +687,9 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 				dark = true;
 			}
 			if (scanout_drained && hakios_display_dark()) {
+				if (hakios_gpu_park_for_sleep != NULL) {
+					hakios_gpu_park_for_sleep();
+				}
 				hakios_ddr_set_screen_off(true);
 			}
 			assert_wait(&poke, THREAD_UNINT);
@@ -755,10 +764,41 @@ hakios_sleep_key_enabled(void)
 	return PE_parse_boot_argn("sleep_key", &enabled, sizeof(enabled)) && enabled == 1;
 }
 
+static uint64_t
+sleep_now_ns(void)
+{
+	uint64_t ns = 0;
+
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns;
+}
+
+static void
+sleep_read_psci(uint64_t *ok, uint64_t *fail, uint64_t *wfi)
+{
+	*ok = 0;
+	*fail = 0;
+	*wfi = 0;
+	if (hakios_psci_idle_counts != NULL) {
+		hakios_psci_idle_counts(ok, fail, wfi);
+	}
+}
+
+void
+hakios_sleep_note_wake(uint32_t reason)
+{
+	if (!hakios_display_dark()) {
+		return;
+	}
+	lck_mtx_lock(&display_power_lock);
+	hakios_sleep_state_note_wake(&sleep_stats, reason, sleep_now_ns());
+	lck_mtx_unlock(&display_power_lock);
+}
+
 bool
 hakios_display_dark(void)
 {
-	return power == 0 && hakios_sleep_key_enabled();
+	return __atomic_load_n(&display_dark_flag, __ATOMIC_ACQUIRE);
 }
 
 bool
@@ -795,15 +835,43 @@ hakios_display_set_power(uint32_t state)
 	lck_mtx_lock(&display_power_lock);
 	if (power != state) {
 		bool waking = power == 0;
+		struct hakios_sleep_summary summary;
+		bool emit_summary = false;
 
 		if (state == 0) {
+			uint64_t psci_ok, psci_fail, wfi;
+
+			sleep_read_psci(&psci_ok, &psci_fail, &wfi);
+			hakios_sleep_state_enter(&sleep_stats, sleep_now_ns(), psci_ok, psci_fail, wfi);
+			__atomic_store_n(&display_dark_flag, true, __ATOMIC_RELEASE);
 			__atomic_store_n(&display_scanout_suspended, true, __ATOMIC_RELEASE);
 			__atomic_add_fetch(&display_sleep_generation, 1, __ATOMIC_RELEASE);
-		} else if (!display_worker_running) {
-			__atomic_store_n(&display_scanout_suspended, false, __ATOMIC_RELEASE);
+		} else {
+			__atomic_store_n(&display_dark_flag, false, __ATOMIC_RELEASE);
+			if (!display_worker_running) {
+				__atomic_store_n(&display_scanout_suspended, false, __ATOMIC_RELEASE);
+			}
+			if (waking) {
+				uint64_t psci_ok, psci_fail, wfi;
+				bool ddr_floor = hakios_ddr_sleep_floor_active != NULL && hakios_ddr_sleep_floor_active();
+				bool tcs_ok = hakios_ddr_sleep_tcs_active != NULL && hakios_ddr_sleep_tcs_active();
+
+				sleep_read_psci(&psci_ok, &psci_fail, &wfi);
+				emit_summary = hakios_sleep_state_exit(&sleep_stats, sleep_now_ns(),
+				    psci_ok, psci_fail, wfi, ddr_floor, tcs_ok, &summary);
+			}
 		}
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",
 		    power == 0 ? "off" : "lit", state == 0 ? "off" : "lit", user_level);
+		if (emit_summary) {
+			say("sleep_key: sleep #%u woke after %llu ms (reason=%s count=%u, psci=%llu fail=%llu wfi=%llu, ddr=%s tcs=%s)\n",
+			    summary.seq, (unsigned long long)summary.asleep_ms,
+			    hakios_wake_reason_name(summary.reason), summary.reason_count,
+			    (unsigned long long)summary.psci_ok, (unsigned long long)summary.psci_fail,
+			    (unsigned long long)summary.wfi,
+			    summary.ddr_floor ? "floor" : "active",
+			    summary.tcs_ok ? "armed" : "off");
+		}
 		power = state;
 		thread_wakeup(&display_scanout_event);
 		bl_poke();

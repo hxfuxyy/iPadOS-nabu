@@ -143,6 +143,8 @@ static uint32_t ddr_mc0, ddr_sh0, ddr_acv;
 static bool ddr_voted;
 static uint32_t ddr_active_vote;
 static bool ddr_restore_pending;
+static bool ddr_sleep_floor;
+static bool ddr_sleep_tcs_ok;
 
 /* (bsd/dev/board/input.c: the RPMh command slots are the touch driver's and the Wi-Fi's too) */
 extern void hakios_rpmh_lock(void);
@@ -180,9 +182,37 @@ ddr_vote(uint32_t vote)
 }
 
 static void
+ddr_program_sleep_wake_tcs(uint32_t wake_vote)
+{
+	const struct hakios_board *board = hakios_board();
+	const uint8_t *counts = board->rpmh.tcs_counts;
+	uint32_t address[3] = { ddr_mc0, ddr_sh0, ddr_acv };
+	uint32_t sleep_data[3] = { BCM_COMMIT, BCM_COMMIT, BCM_COMMIT };
+	uint32_t wake_data[3] = {
+		wake_vote != 0 ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
+		wake_vote != 0 ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
+		BCM_VOTE(0, board->rpmh.bcm_acv_mask)
+	};
+	unsigned sleep_tcs, wake_tcs;
+	const char *err_sleep, *err_wake;
+
+	if (counts[1] == 0 || counts[2] == 0) {
+		return;
+	}
+	sleep_tcs = counts[0];
+	wake_tcs = counts[0] + counts[1];
+	err_sleep = hakios_rpmh_program_tcs_rsc(ddr_rsc, board->rpmh.tcs_offset, sleep_tcs, address, sleep_data, 3);
+	err_wake = hakios_rpmh_program_tcs_rsc(ddr_rsc, board->rpmh.tcs_offset, wake_tcs, address, wake_data, 3);
+	ddr_sleep_tcs_ok = err_sleep == NULL && err_wake == NULL;
+	tell("ddr: RPMh sleep TCS %u / wake TCS %u (MC0/SH0/ACV): %s\n", sleep_tcs, wake_tcs,
+	    ddr_sleep_tcs_ok ? "armed" : (err_sleep != NULL ? err_sleep : err_wake));
+}
+
+static void
 ddr_raise(void)
 {
 	uint32_t vote = 0x3fff;
+	uint32_t wake_vote = hakios_board()->rpmh.ddr_rest;
 
 	PE_parse_boot_argn("ddr_vote", &vote, sizeof(vote));
 	ddr_mc0 = cmd_db_address("MC0");
@@ -196,8 +226,25 @@ ddr_raise(void)
 	hakios_rpmh_lock();
 	ddr_active_vote = vote;
 	ddr_voted = ddr_vote(vote);
+	if (ddr_voted) {
+		ddr_program_sleep_wake_tcs(wake_vote != 0 ? wake_vote : vote);
+	}
 	hakios_rpmh_unlock();
 	tell("ddr: memory bandwidth vote %u on MC0 (%#x) and SH0 (%#x)%s\n", vote, ddr_mc0, ddr_sh0, ddr_voted ? "" : ": FAILED");
+}
+
+bool hakios_ddr_sleep_floor_active(void);
+bool
+hakios_ddr_sleep_floor_active(void)
+{
+	return __atomic_load_n(&ddr_sleep_floor, __ATOMIC_ACQUIRE);
+}
+
+bool hakios_ddr_sleep_tcs_active(void);
+bool
+hakios_ddr_sleep_tcs_active(void)
+{
+	return __atomic_load_n(&ddr_sleep_tcs_ok, __ATOMIC_ACQUIRE);
 }
 
 void hakios_ddr_set_screen_off(bool off);
@@ -210,15 +257,17 @@ hakios_ddr_set_screen_off(bool off)
 		return;
 	}
 	hakios_rpmh_lock();
-	uint32_t rest = board->rpmh.ddr_rest;
-	if (ddr_voted && rest != 0 && rest < ddr_active_vote && off != ddr_restore_pending) {
-		uint32_t vote = off ? rest : ddr_active_vote;
+	if (ddr_voted && ddr_active_vote != 0 && off != ddr_restore_pending) {
 		uint32_t address[] = { ddr_mc0, ddr_sh0 };
-		uint32_t data[] = { BCM_VOTE(vote, vote), BCM_VOTE(vote, vote) };
+		uint32_t data[] = {
+			off ? BCM_COMMIT : BCM_VOTE(ddr_active_vote, ddr_active_vote),
+			off ? BCM_COMMIT : BCM_VOTE(ddr_active_vote, ddr_active_vote)
+		};
 		bool done = ddr_rpmh_write(address, data, 2);
 
 		ddr_restore_pending = off || !done;
-		tell("sleep_key: DDR vote %u: %s\n", vote, done ? "done" : "FAILED");
+		__atomic_store_n(&ddr_sleep_floor, off && done, __ATOMIC_RELEASE);
+		tell("sleep_key: DDR vote %u: %s\n", off ? 0u : ddr_active_vote, done ? "done" : "FAILED");
 	}
 	hakios_rpmh_unlock();
 }

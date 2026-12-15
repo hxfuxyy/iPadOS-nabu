@@ -911,7 +911,7 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 		if (hakios_display_dark() &&
 		    smem_read(link.descriptor + GLINK_THEIR_TAIL) == rx_tail &&
 		    smem_read(link.descriptor + GLINK_OUR_HEAD) == tx_head) {
-			hakios_display_sleep_ms(50);
+			hakios_display_sleep_ms(500);
 		} else {
 			sleep_ms(5);
 		}

@@ -27,6 +27,8 @@ for test in usbhost_pm8150b_test xiaomi_kb_test usb_uac_test usb_automount_test 
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"
 done
+"$cc_bin" "${flags[@]}" -Idrivers workbench/sleep_core_test.c -o "$scratch/sleep_core_test"
+"$scratch/sleep_core_test"
 
 arch/arm64/boot/build.sh
 bash arch/arm64/boot/refind/build.sh "$scratch/hakios.efi"
