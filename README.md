@@ -40,7 +40,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ## 📋 Feature Matrix
 
-**77 features: 55 ✅ works · 12 ⚠️ partial · 10 ❌ not working**
+**77 features: 54 ✅ works · 9 ⚠️ partial · 14 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
@@ -48,9 +48,9 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
-| [Audio & Video](#-audio--video) | 4 | 3 | 1 |
-| [Cameras](#-cameras) | 4 | 0 | 0 |
-| [Networking](#-networking) | 7 | 3 | 1 |
+| [Audio & Video](#-audio--video) | 4 | 1 | 3 |
+| [Cameras](#-cameras) | 3 | 0 | 1 |
+| [Networking](#-networking) | 7 | 2 | 2 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
 | [System & Apps](#-system--apps) | 8 | 2 | 3 |
 
@@ -64,8 +64,8 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
 | Unplugged boot | ✅ | Boots on battery |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
-| Persistent boot logs | ⚠️ | Kept in reserved RAM across warm reboots (`fastboot oem lastlog`, `oem lastpanic`) and saved to `/private/var/log/hakios`; recovery of the previous boot awaiting verification |
-| Start from rEFInd | ⚠️ | `hakios.efi` loads `hakios.xnup` from the ESP and starts `loader.efi`; awaiting a test on a rEFInd install |
+| Persistent boot logs | ⚠️ | Kept in reserved RAM across warm reboots (`fastboot oem lastlog`, `oem lastpanic`) and saved to `/private/var/log/hakios`; awaiting a direct warm-reboot test |
+| Start from rEFInd | ⚠️ | `hakios.efi` builds; not tested |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |
 | APFS encryption / SEP | ❌ | No Apple SEP |
@@ -79,9 +79,9 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Thermal management | ✅ | TSENS, 83/76/92 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
 | QC / DCP / CDP charging + JEITA | ✅ | 5 V up to 3 A |
-| 33 W fast charge (`BQ25970`) | ❌ | Needs a charge-pump driver |
+| 33 W fast charge (`BQ25970`) | ❌ | LN8000 charge pump detected and initialised; USB-PD negotiation does not start, charging stays at 500 mA |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
-| Deep S3 suspend | ⚠️ | PSCI standby, DDR at its floor and slower polling while the screen is off; wakes on the power key; overnight drain not measured yet |
+| Deep S3 suspend | ⚠️ | PSCI standby, DDR floor, paused sensors and Wi-Fi power save while dark; overnight drain not measured yet |
 
 ### 🖥️ Display & GPU
 | Feature | | Notes |
@@ -89,7 +89,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | Smoother (GPU DCVS, GMEM/sysmem choice, SMMU lookups, no 69 °C throttling); about 1 s passes between tapping an icon and the app-open animation |
+| Smooth Liquid Glass | ⚠️ | Smoother than before, still short of a steady 120 Hz; about 1 s between tapping an icon and the app-open animation |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -112,10 +112,10 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Quad speakers (`4× CS35L41`) | ✅ | Rotation-aware stereo |
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
-| Venus HW decode (H.264 / HEVC) | ⚠️ | One hardware session at a time again, YouTube plays; a paused preview can hold the session so another video decodes in software |
+| Venus HW decode (H.264 / HEVC) | ❌ | Decoding stops after the stream changes format, so YouTube videos do not load |
 | Bluetooth A2DP | ✅ | |
-| Venus HW encode | ⚠️ | The first ~2 s of a recording show artifacts and recorded audio goes silent after ~5 s |
-| USB-C audio (UAC1/UAC2) | ⚠️ | UAC1 adapters and wireless headset dongles play, with noise; composite USB headsets and devices behind hubs stay silent |
+| Venus HW encode | ❌ | Video recording hangs at 00:00 |
+| USB-C audio (UAC1/UAC2) | ⚠️ | Composite headsets, devices behind hubs and a USB output in iPadOS are implemented; awaiting test |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -123,7 +123,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 |---|:-:|---|
 | Rear 13 MP (`OV13B10`) | ✅ | Preview, tap-to-focus, photos |
 | Front 8 MP (`OV8856`) | ✅ | |
-| 1080p H.264 video | ✅ | Both cameras |
+| 1080p H.264 video | ❌ | Recording hangs at 00:00 |
 | LED flash / flashlight | ✅ | Control Center toggle |
 
 ### 📶 Networking
@@ -132,14 +132,14 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ⚠️ | WPA2 and open networks join; rejoining after a reboot is unreliable and the status-bar icon stays grey |
+| Wi-Fi auto-join | ❌ | WPA2 networks join manually; open networks do not join, no rejoin after a reboot, status-bar icon grey |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | VBUS and host mode on attach; hubs, keyboards, USB audio and flash drives enumerate; FAT/exFAT drives do not mount yet |
+| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives are detected but mounting fails, the folder in Files stays empty |
 | WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
-| Hotspot / AirDrop / AWDL | ❌ | SoftAP, DHCP and NAT daemon are in the image but Settings shows no Personal Hotspot entry yet; AirDrop/AWDL not started |
+| Hotspot / AirDrop / AWDL | ❌ | Personal Hotspot shows in Settings and the access point starts, but devices cannot connect; no AirDrop/AWDL |
 
 ### 🧭 Sensors
 | Feature | | Notes |
@@ -155,7 +155,7 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 |---|:-:|---|
 | SpringBoard, Dock, Control Center, widgets | ✅ | |
 | Multitasking | ✅ | Split View, Slide Over |
-| Safari | ⚠️ | Metal, local downloads; smoother scrolling, YouTube still lags at times |
+| Safari | ⚠️ | Metal, local downloads; smoother scrolling; YouTube videos do not load |
 | Files | ✅ | Folders, file picker, Save to Files |
 | Photos | ✅ | |
 | Stock apps | ✅ | |
