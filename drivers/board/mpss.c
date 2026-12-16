@@ -2963,7 +2963,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 	dsp_words(&last);
 	while (link_wanted) {
 		if (!active && hakios_display_dark()) {
-			hakios_display_sleep_ms(250);
+			hakios_display_sleep_ms(1000);
 		} else {
 			sleep_us(1000);
 		}

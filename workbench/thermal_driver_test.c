@@ -334,6 +334,7 @@ osm_dark_sleep(void)
 	hakios_thermal_init();
 	WAIT_FOR(get("hottest") == 500, 1000);
 
+	CHECK(thermal_poll_interval_ms(400) == DARK_COLD_PERIOD_MS, "cold dark: %u", thermal_poll_interval_ms(400));
 	CHECK(thermal_poll_interval_ms(500) == DARK_PERIOD_MS, "cool dark: %u", thermal_poll_interval_ms(500));
 	CHECK(thermal_poll_interval_ms(660) == PERIOD_MS * 2, "warm dark: %u", thermal_poll_interval_ms(660));
 	CHECK(thermal_poll_interval_ms(770) == PERIOD_MS, "hot dark: %u", thermal_poll_interval_ms(770));

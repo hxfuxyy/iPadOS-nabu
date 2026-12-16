@@ -1320,7 +1320,7 @@ listen(bool for_darwin)
 	}
 }
 
-#define MIC_IDLE_DARK_MS 1000
+#define MIC_IDLE_DARK_MS 5000
 
 static void
 mic_wait_open(void)

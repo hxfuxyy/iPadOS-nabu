@@ -7,7 +7,9 @@ enum {
 	WCN3990_WMI_VDEV_UP = 0x5005,
 	WCN3990_WMI_VDEV_STOP = 0x5006,
 	WCN3990_WMI_VDEV_DOWN = 0x5007,
+	WCN3990_WMI_STA_VDEV_SET_PARAM = 0x5008,
 	WCN3990_WMI_STA_POWER_SAVE = 0x9001,
+	WCN3990_WMI_STA_PS_PARAM = 0x9002,
 	WCN3990_WMI_VDEV_START_RESPONSE = 0x5001,
 	WCN3990_WMI_VDEV_STOPPED = 0x5002,
 	WMI_TAG_VDEV_START_RESPONSE = 40,
@@ -16,8 +18,15 @@ enum {
 	WMI_TAG_VDEV_UP = 92,
 	WMI_TAG_VDEV_STOP = 93,
 	WMI_TAG_VDEV_DOWN = 94,
+	WMI_TAG_STA_VDEV_SET_PARAM = 95,
 	WMI_TAG_STA_POWER_SAVE = 108,
+	WMI_TAG_STA_PS_PARAM = 109,
 	WMI_TAG_VDEV_TXRX_STREAMS = 411,
+	WCN3990_VDEV_PARAM_LISTEN_INTERVAL = 5,
+	WCN3990_STA_PS_PARAM_INACTIVITY_TIME = 3,
+	WCN3990_STA_LISTEN_INTERVAL_LIT = 1,
+	WCN3990_STA_LISTEN_INTERVAL_DARK = 5,
+	WCN3990_STA_PS_INACTIVITY_DARK_MS = 100,
 	WCN3990_VDEV_CREATE_LEGACY = 24,
 	WCN3990_VDEV_CREATE_FIXED = 36,
 	WCN3990_VDEV_CREATE_SIZE = 4 + WCN3990_VDEV_CREATE_FIXED + 4 + 2 * 16,
@@ -28,7 +37,9 @@ enum {
 	WCN3990_VDEV_UP_SIZE = 40,
 	WCN3990_VDEV_STOP_SIZE = 8,
 	WCN3990_VDEV_DOWN_SIZE = 8,
+	WCN3990_STA_VDEV_SET_PARAM_SIZE = 16,
 	WCN3990_STA_POWER_SAVE_SIZE = 12,
+	WCN3990_STA_PS_PARAM_SIZE = 16,
 };
 
 static inline void
@@ -202,6 +213,24 @@ wcn3990_sta_power_save(uint8_t out[WCN3990_STA_POWER_SAVE_SIZE], bool enabled)
 	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_STA_POWER_SAVE, 8);
 	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
 	wcn3990_wmi_put32(p + 4, enabled);
+}
+
+static inline void
+wcn3990_sta_vdev_set_param(uint8_t out[WCN3990_STA_VDEV_SET_PARAM_SIZE], uint32_t param_id, uint32_t value)
+{
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_STA_VDEV_SET_PARAM, 12);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+	wcn3990_wmi_put32(p + 4, param_id);
+	wcn3990_wmi_put32(p + 8, value);
+}
+
+static inline void
+wcn3990_sta_ps_param(uint8_t out[WCN3990_STA_PS_PARAM_SIZE], uint32_t param_id, uint32_t value)
+{
+	uint8_t *p = wcn3990_put_tlv(out, WMI_TAG_STA_PS_PARAM, 12);
+	wcn3990_wmi_put32(p, WCN3990_SCAN_VDEV);
+	wcn3990_wmi_put32(p + 4, param_id);
+	wcn3990_wmi_put32(p + 8, value);
 }
 
 struct wcn3990_vdev_radio {

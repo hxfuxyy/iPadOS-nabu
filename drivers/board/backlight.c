@@ -70,6 +70,11 @@
 #include <pexpert/pexpert.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
+#ifndef HAKIOS_MMIO_TEST
+#include <sys/fcntl.h>
+#include <sys/vnode.h>
+#include <sys/vnode_internal.h>
+#endif
 
 #include "kernel.h"
 #include "backlight_core.h"
@@ -89,6 +94,8 @@ __attribute__((weak)) extern void hakios_gpu_park_for_sleep(void);
 __attribute__((weak)) extern void hakios_psci_idle_counts(uint64_t *ok, uint64_t *fail, uint64_t *wfi);
 __attribute__((weak)) extern bool hakios_ddr_sleep_floor_active(void);
 __attribute__((weak)) extern bool hakios_ddr_sleep_tcs_active(void);
+__attribute__((weak)) extern bool hakios_battery_sleep_snapshot(struct hakios_sleep_battery *out);
+__attribute__((weak)) extern bool hakios_battery_sleep_avg_ma(int32_t *avg_ma_out, uint32_t *samples_out);
 
 int hakios_display_wake_event;
 static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
@@ -99,6 +106,8 @@ static bool display_worker_running;
 static uint32_t display_sleep_generation;
 static int display_scanout_event;
 static struct hakios_sleep_stats sleep_stats;
+static char sleep_log_pending_line[384];
+static bool sleep_log_pending;
 
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
@@ -664,6 +673,37 @@ wanted_level(void)
 #define TICK_MS         50
 
 static void
+sleep_log_flush(void)
+{
+#ifndef HAKIOS_MMIO_TEST
+	char line[sizeof(sleep_log_pending_line)];
+	size_t len = 0;
+
+	lck_mtx_lock(&display_power_lock);
+	if (sleep_log_pending) {
+		len = strlcpy(line, sleep_log_pending_line, sizeof(line));
+		sleep_log_pending = false;
+	}
+	lck_mtx_unlock(&display_power_lock);
+	if (len == 0 || rootvnode == NULLVP) {
+		return;
+	}
+	if (len >= sizeof(line)) {
+		len = sizeof(line) - 1;
+	}
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	if (vnode_open("/private/var/log/hakios/sleep.log", FWRITE | O_CREAT | O_APPEND, 0644, 0, &vp, ctx) == 0 &&
+	    vp != NULLVP) {
+		int residual = 0;
+		(void)vn_rdwr(UIO_WRITE, vp, (caddr_t)line, (int)len, 0, UIO_SYSSPACE, IO_APPEND | IO_UNIT,
+		    vfs_context_ucred(ctx), &residual, vfs_context_proc(ctx));
+		(void)vnode_close(vp, FWRITE, ctx);
+	}
+#endif
+}
+
+static void
 bl_thread(__unused void *argument, __unused wait_result_t result)
 {
 	uint32_t now = (profile.backend == BL_KTZ8866 ? shown_level : user_level) << 10;
@@ -724,6 +764,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 				say("sleep_key: backlight wake raw %u level %u\n", shown_raw, shown_level);
 			}
 		}
+		sleep_log_flush();
 
 		if (!automatic) {
 			target = want;
@@ -840,9 +881,13 @@ hakios_display_set_power(uint32_t state)
 
 		if (state == 0) {
 			uint64_t psci_ok, psci_fail, wfi;
+			struct hakios_sleep_battery bat = { .valid = false };
 
 			sleep_read_psci(&psci_ok, &psci_fail, &wfi);
-			hakios_sleep_state_enter(&sleep_stats, sleep_now_ns(), psci_ok, psci_fail, wfi);
+			if (hakios_battery_sleep_snapshot != NULL) {
+				(void)hakios_battery_sleep_snapshot(&bat);
+			}
+			hakios_sleep_state_enter_bat(&sleep_stats, sleep_now_ns(), psci_ok, psci_fail, wfi, &bat);
 			__atomic_store_n(&display_dark_flag, true, __ATOMIC_RELEASE);
 			__atomic_store_n(&display_scanout_suspended, true, __ATOMIC_RELEASE);
 			__atomic_add_fetch(&display_sleep_generation, 1, __ATOMIC_RELEASE);
@@ -855,22 +900,32 @@ hakios_display_set_power(uint32_t state)
 				uint64_t psci_ok, psci_fail, wfi;
 				bool ddr_floor = hakios_ddr_sleep_floor_active != NULL && hakios_ddr_sleep_floor_active();
 				bool tcs_ok = hakios_ddr_sleep_tcs_active != NULL && hakios_ddr_sleep_tcs_active();
+				struct hakios_sleep_battery bat = { .valid = false };
+				int32_t avg_ma = 0;
+				uint32_t avg_samples = 0;
+				bool have_avg = false;
 
 				sleep_read_psci(&psci_ok, &psci_fail, &wfi);
-				emit_summary = hakios_sleep_state_exit(&sleep_stats, sleep_now_ns(),
-				    psci_ok, psci_fail, wfi, ddr_floor, tcs_ok, &summary);
+				if (hakios_battery_sleep_snapshot != NULL) {
+					(void)hakios_battery_sleep_snapshot(&bat);
+				}
+				if (hakios_battery_sleep_avg_ma != NULL) {
+					have_avg = hakios_battery_sleep_avg_ma(&avg_ma, &avg_samples);
+				}
+				emit_summary = hakios_sleep_state_exit_bat(&sleep_stats, sleep_now_ns(),
+				    psci_ok, psci_fail, wfi, ddr_floor, tcs_ok, &bat,
+				    have_avg, avg_ma, avg_samples, &summary);
 			}
 		}
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",
 		    power == 0 ? "off" : "lit", state == 0 ? "off" : "lit", user_level);
 		if (emit_summary) {
-			say("sleep_key: sleep #%u woke after %llu ms (reason=%s count=%u, psci=%llu fail=%llu wfi=%llu, ddr=%s tcs=%s)\n",
-			    summary.seq, (unsigned long long)summary.asleep_ms,
-			    hakios_wake_reason_name(summary.reason), summary.reason_count,
-			    (unsigned long long)summary.psci_ok, (unsigned long long)summary.psci_fail,
-			    (unsigned long long)summary.wfi,
-			    summary.ddr_floor ? "floor" : "active",
-			    summary.tcs_ok ? "armed" : "off");
+			char line[sizeof(sleep_log_pending_line)];
+
+			hakios_sleep_format_summary(&summary, line, sizeof(line));
+			say("%s", line);
+			strlcpy(sleep_log_pending_line, line, sizeof(sleep_log_pending_line));
+			sleep_log_pending = true;
 		}
 		power = state;
 		thread_wakeup(&display_scanout_event);

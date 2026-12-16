@@ -2438,19 +2438,34 @@ wcn3990_station_update_power_save(void)
 	bool enabled = hakios_display_dark();
 	uint64_t now;
 	uint8_t command[WCN3990_STA_POWER_SAVE_SIZE];
+	uint8_t vparam[WCN3990_STA_VDEV_SET_PARAM_SIZE];
+	uint8_t psparam[WCN3990_STA_PS_PARAM_SIZE];
+	unsigned need = enabled ? 3u : 2u;
 
-	if (wcn3990_ps_mode == (int)enabled || wcn3990_switch.frequency != 0 || wcn3990_dma.wmi_credits == 0) {
+	if (wcn3990_ps_mode == (int)enabled || wcn3990_switch.frequency != 0 || wcn3990_dma.wmi_credits < need) {
 		return;
 	}
 	now = now_us();
 	if (now < wcn3990_ps_retry_at) {
 		return;
 	}
+	if (enabled) {
+		wcn3990_sta_vdev_set_param(vparam, WCN3990_VDEV_PARAM_LISTEN_INTERVAL, WCN3990_STA_LISTEN_INTERVAL_DARK);
+		(void)wcn3990_wmi_command(WCN3990_WMI_STA_VDEV_SET_PARAM, vparam, sizeof(vparam));
+		wcn3990_sta_ps_param(psparam, WCN3990_STA_PS_PARAM_INACTIVITY_TIME, WCN3990_STA_PS_INACTIVITY_DARK_MS);
+		(void)wcn3990_wmi_command(WCN3990_WMI_STA_PS_PARAM, psparam, sizeof(psparam));
+	}
 	wcn3990_sta_power_save(command, enabled);
 	if (wcn3990_wmi_command(WCN3990_WMI_STA_POWER_SAVE, command, sizeof(command))) {
+		if (!enabled) {
+			wcn3990_sta_vdev_set_param(vparam, WCN3990_VDEV_PARAM_LISTEN_INTERVAL, WCN3990_STA_LISTEN_INTERVAL_LIT);
+			(void)wcn3990_wmi_command(WCN3990_WMI_STA_VDEV_SET_PARAM, vparam, sizeof(vparam));
+		}
 		wcn3990_ps_mode = enabled;
 		wcn3990_ps_retry_at = 0;
-		tell("WCN3990: station power save %s requested\n", enabled ? "on" : "off");
+		tell("WCN3990: station power save %s requested (listen=%u%s)\n", enabled ? "on" : "off",
+		    enabled ? WCN3990_STA_LISTEN_INTERVAL_DARK : WCN3990_STA_LISTEN_INTERVAL_LIT,
+		    enabled ? ", inactivity=100ms" : "");
 	} else {
 		wcn3990_ps_retry_at = now + 1000000;
 	}

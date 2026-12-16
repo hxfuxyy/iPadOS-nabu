@@ -253,18 +253,24 @@ apply(uint32_t s)
 	hakios_backlight_set_cap(th_backlight_cap(s, most, 600));
 }
 
-#define PERIOD_MS       1000
-#define DARK_PERIOD_MS  5000
-#define DARK_COOL_TENTHS 650
+#define PERIOD_MS            1000
+#define DARK_PERIOD_MS       5000
+#define DARK_COLD_PERIOD_MS  15000
+#define DARK_COLD_TENTHS     500
+#define DARK_COOL_TENTHS     650
 static uint32_t period_ms = PERIOD_MS;
 
 static uint32_t
 thermal_poll_interval_ms(int32_t t)
 {
 	int32_t cool = policy.clear < DARK_COOL_TENTHS ? policy.clear : DARK_COOL_TENTHS;
+	int32_t cold = cool < DARK_COLD_TENTHS ? cool : DARK_COLD_TENTHS;
 
 	if (period_ms != PERIOD_MS || t <= 0 || hakios_thermal_step(NULL) != 0 || !hakios_display_dark()) {
 		return period_ms;
+	}
+	if (t < cold) {
+		return DARK_COLD_PERIOD_MS;
 	}
 	if (t < cool) {
 		return DARK_PERIOD_MS;

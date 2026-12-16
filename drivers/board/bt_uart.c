@@ -52,8 +52,8 @@ enum {
 	HCI_IBS_WAKE_ACK = 0xfc,
 	HCI_IBS_WAKE_IND = 0xfd,
 	HCI_IBS_SLEEP_IND = 0xfe,
-	BT_DARK_POLL_US = 5000,
-	BT_DARK_IBS_POLL_US = 50000,
+	BT_DARK_POLL_US = 25000,
+	BT_DARK_IBS_POLL_US = 250000,
 };
 
 #include "display_power.h"

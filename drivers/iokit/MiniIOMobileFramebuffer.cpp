@@ -2557,7 +2557,7 @@ IOMobileFramebufferUserClient::armVSync(void)
 	uint64_t period, now = mach_absolute_time();
 
 	if (hakios_display_scanout_suspended()) {
-		nanoseconds_to_absolutetime(500ULL * NSEC_PER_MSEC, &period);
+		nanoseconds_to_absolutetime(2000ULL * NSEC_PER_MSEC, &period);
 		fVSyncTime = now + period;
 		thread_call_enter_delayed(fVSyncCall, fVSyncTime);
 		return;
@@ -2621,7 +2621,7 @@ IOMobileFramebufferUserClient::vsync(void)
 	} else {
 		const bool suspended = hakios_display_scanout_suspended();
 		if (suspended && !fVSyncPaused) {
-			hakios_tl("sleep_key: IOMFB VSync using software timing (500 ms)\n");
+			hakios_tl("sleep_key: IOMFB VSync using software timing (2000 ms)\n");
 		}
 		if (rate120 && !suspended && fVSyncPaused) {
 			fVSyncLinked = false;

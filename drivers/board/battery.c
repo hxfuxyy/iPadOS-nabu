@@ -188,6 +188,9 @@ battery_snapshot(struct loader_battery *out)
 
 static int battery_source_dsp;
 static int battery_shown_tenths = -1;
+static int battery_charge_uah = -1;
+static int64_t dark_ma_sum;
+static uint32_t dark_ma_samples;
 /*
  * Boot-arg battery_shown=N (a test): iOS is shown N percent whatever the cell says, the rest (voltage, current, the
  * charger, the temperature) as it is -- for iOS's own low-battery alert at 19, an alert to look at on purpose
@@ -240,6 +243,7 @@ battery_tell_ios(const struct loader_battery *sample)
 	if (battery_uefi_design_uah > 0 && state.present) {
 		state.design_uah = battery_uefi_design_uah;
 		state.charge_uah = (int32_t)((int64_t)state.design_uah * battery_shown_tenths / 1000);
+		__atomic_store_n(&battery_charge_uah, state.charge_uah, __ATOMIC_RELEASE);
 	}
 	HakiosBatteryReport(&state, sizeof(state));
 	{
@@ -339,6 +343,15 @@ hakios_battery_report(const struct hakios_battery_state *b)
 	if (state.design_uah > 0) {
 		battery_design_uah = state.design_uah;
 	}
+	if (state.charge_uah > 0) {
+		__atomic_store_n(&battery_charge_uah, state.charge_uah, __ATOMIC_RELEASE);
+	} else if (battery_design_uah > 0 && state.percent_hundredths >= 0) {
+		__atomic_store_n(&battery_charge_uah,
+		    (int)((int64_t)battery_design_uah * state.percent_hundredths / 10000), __ATOMIC_RELEASE);
+	}
+	if (state.percent_hundredths >= 0 && state.percent_hundredths <= 10000) {
+		battery_shown_tenths = (state.percent_hundredths + 5) / 10;
+	}
 	if (state.cycles > 0) {
 		battery_cycles = state.cycles;
 	}
@@ -365,6 +378,51 @@ battery_poll_interval_ms(void)
 	return BATTERY_POLL_DARK_IDLE_MS;
 }
 
+bool
+hakios_battery_sleep_snapshot(struct hakios_sleep_battery *out)
+{
+	int soc_tenths, charge_uah, mv, ma, ext;
+
+	if (out == NULL) {
+		return false;
+	}
+	if (!battery_present || (battery_soc_percent < 0 && battery_shown_tenths < 0 && battery_voltage_mv <= 0)) {
+		out->valid = false;
+		return false;
+	}
+	soc_tenths = battery_shown_tenths >= 0 ? battery_shown_tenths : battery_soc_percent * 10;
+	charge_uah = __atomic_load_n(&battery_charge_uah, __ATOMIC_ACQUIRE);
+	mv = battery_voltage_mv;
+	ma = battery_source_dsp ? battery_current_ma : -battery_current_ma;
+	ext = battery_charger_present != 0;
+
+	out->valid = true;
+	out->soc_tenths = soc_tenths;
+	out->charge_mah = charge_uah >= 0 ? charge_uah / 1000 : -1;
+	out->voltage_mv = mv;
+	out->current_ma = ma;
+	out->external = ext != 0;
+	return true;
+}
+
+bool
+hakios_battery_sleep_avg_ma(int32_t *avg_ma_out, uint32_t *samples_out)
+{
+	uint32_t samples = __atomic_load_n(&dark_ma_samples, __ATOMIC_ACQUIRE);
+	int64_t sum = __atomic_load_n(&dark_ma_sum, __ATOMIC_ACQUIRE);
+
+	if (samples_out != NULL) {
+		*samples_out = samples;
+	}
+	if (samples == 0) {
+		return false;
+	}
+	if (avg_ma_out != NULL) {
+		*avg_ma_out = (int32_t)(sum / (int64_t)samples);
+	}
+	return true;
+}
+
 static void
 battery_dark_note(bool dark, bool fresh)
 {
@@ -379,15 +437,19 @@ battery_dark_note(bool dark, bool fresh)
 		since = now;
 		sum = 0;
 		samples = 0;
+		__atomic_store_n(&dark_ma_sum, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&dark_ma_samples, 0, __ATOMIC_RELEASE);
 		mv_first = mv_last = battery_voltage_mv;
 	}
 	if (dark && fresh) {
-		int ma = -battery_current_ma;
+		int ma = battery_source_dsp ? battery_current_ma : -battery_current_ma;
 
 		least = samples == 0 || ma < least ? ma : least;
 		most = samples == 0 || ma > most ? ma : most;
 		sum += ma;
 		samples++;
+		__atomic_store_n(&dark_ma_sum, sum, __ATOMIC_RELEASE);
+		__atomic_store_n(&dark_ma_samples, samples, __ATOMIC_RELEASE);
 		mv_last = battery_voltage_mv;
 	}
 	if (!dark && was_dark) {

@@ -88,7 +88,7 @@ static vm_offset_t bq_tlmm;
 #define USBIN_HVDCP_ENABLE    (1u << 2)
 #define USBIN_ICL_CFG         0x70
 #define USB_POLL_MS           250u
-#define USB_POLL_DARK_MS      500u
+#define USB_POLL_DARK_MS      2000u
 #define SMB5_POLL_MS          5000u
 #define CHGR_STATUS_2         0x07
 #define CHGR_ENABLE_CMD       0x42

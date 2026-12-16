@@ -207,10 +207,27 @@ rotation(void)
 	assert(sensor_rotation_sample(&state, t += 5000000, portrait) == -1);
 }
 
+static void
+disable_wire(void)
+{
+	uint8_t packet[SEE_PACKET_MAX];
+	struct see_suid uid = { 0x1122334455667788ULL, 0x99aabbccddeeff00ULL };
+	size_t n = see_disable(packet, 42, uid);
+
+	assert(n > 12 && n <= SEE_PACKET_MAX);
+	assert(packet[0] == 0);
+	assert(packet[1] == 42 && packet[2] == 0);
+	assert(packet[3] == 0x20 && packet[4] == 0);
+	assert(packet[12 + 20] == 0x15);
+	assert(packet[12 + 21] == SEE_DISABLE_REQUEST);
+	assert(packet[12 + 22] == 0 && packet[12 + 23] == 0 && packet[12 + 24] == 0);
+}
+
 int
 main(void)
 {
 	protocol();
+	disable_wire();
 	rotation();
 	rotation_hysteresis();
 	puts("SLPI SEE wire simulation and rotation checks passed");

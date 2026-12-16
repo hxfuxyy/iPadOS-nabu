@@ -1190,7 +1190,7 @@ kb_run_connected_session(uint8_t port_idx)
 		}
 
 		if (hakios_display_dark()) {
-			hakios_display_sleep_ms(50u);
+			hakios_display_sleep_ms(150u);
 		} else {
 			delay_for_interval(KB_POLL_ACTIVE_MS, NSEC_PER_MSEC);
 		}
@@ -1254,7 +1254,7 @@ kb_thread(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			if (hakios_display_dark()) {
-				hakios_display_sleep_ms(1000u);
+				hakios_display_sleep_ms(2000u);
 			} else {
 				delay_for_interval(KB_POLL_IDLE_MS, NSEC_PER_MSEC);
 			}

@@ -544,6 +544,14 @@ dark_sleep_summary(void)
 	thread_wakeup(&hakios_display_wake_event);
 	WAIT_FOR(logged("sleep_key: battery: dark"), 1000);
 	CHECK(logged("readings, ma avg -60 range -60..-60, mv 3870 -> 3870, external 0"), "the dark summary: %s", log_text);
+
+	struct hakios_sleep_battery snap;
+	int32_t avg = 0;
+	uint32_t samples = 0;
+	CHECK(hakios_battery_sleep_snapshot(&snap) && snap.valid, "sleep snapshot valid");
+	CHECK(snap.charge_mah > 0 && snap.voltage_mv == 3880, "snap charge=%d mv=%d", snap.charge_mah, snap.voltage_mv);
+	CHECK(hakios_battery_sleep_avg_ma(&avg, &samples) && avg == -60 && samples >= 1,
+	    "avg=%d samples=%u", avg, samples);
 }
 
 static void

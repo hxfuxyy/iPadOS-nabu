@@ -364,3 +364,29 @@ see_start_consumers(void)
 		}
 	}
 }
+
+static bool
+see_set_streams_paused(bool paused)
+{
+	const unsigned stream_ids[] = { SENSOR_ACCEL, SENSOR_GYRO, SENSOR_MAG, SENSOR_ALS };
+	unsigned changed = 0;
+
+	for (unsigned i = 0; i < sizeof(stream_ids) / sizeof(stream_ids[0]); i++) {
+		unsigned id = stream_ids[i];
+		struct sensor_stream *sensor = &sensors[id];
+		if (!sensor->configured || !have_suid(sensor->uid)) {
+			continue;
+		}
+		uint8_t packet[SEE_PACKET_MAX];
+		size_t length = paused ? see_disable(packet, ++see_txn, sensor->uid) :
+		    see_config(packet, ++see_txn, sensor->uid, id == SENSOR_ALS);
+		if (see_exchange(paused ? 6 : 7, sensor->name, packet, length)) {
+			changed++;
+		}
+		if (link.broken || see_departed) {
+			return false;
+		}
+	}
+	hakios_say("sleep_key: SLPI %s %u sensor streams\n", paused ? "paused" : "resumed", changed);
+	return true;
+}

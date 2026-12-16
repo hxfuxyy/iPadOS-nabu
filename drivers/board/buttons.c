@@ -77,9 +77,9 @@ static vm_offset_t hall_tlmm;
 
 #define HALL_GPIO 9
 #define HALL_POLL_MS 20
-#define HALL_POLL_DARK_MS 50
+#define HALL_POLL_DARK_MS 250
 
-static void
+static bool
 hall_poll(void)
 {
 	static int last = -1, stable = -1;
@@ -87,10 +87,10 @@ hall_poll(void)
 
 	if (closed != last) {
 		last = closed;
-		return;
+		return true;
 	}
 	if (closed == stable) {
-		return;
+		return false;
 	}
 	if (stable < 0) {
 		printf("hall: GPIO9 baseline %s\n", closed ? "closed" : "open");
@@ -99,14 +99,15 @@ hall_poll(void)
 		hakios_touch_post(HAKIOS_COVER_STATE, closed, 0, 0);
 	}
 	stable = closed;
+	return false;
 }
 
 static void
 hall_thread(__unused void *arg, __unused wait_result_t result)
 {
 	for (;;) {
-		hall_poll();
-		if (hakios_display_dark()) {
+		bool busy = hall_poll();
+		if (!busy && hakios_display_dark()) {
 			hakios_display_sleep_ms(HALL_POLL_DARK_MS);
 		} else {
 			delay_for_interval(HALL_POLL_MS, NSEC_PER_MSEC);
@@ -282,7 +283,7 @@ static uint8_t pon_kpdpwr, pon_resin;
 #define GPIO_REG_ENABLE         0x46
 
 #define POLL_MS                 16
-#define POLL_DARK_MS            50
+#define POLL_DARK_MS            100
 #define MINUTE_TICKS            (60 * 1000 / POLL_MS)
 #define ROTATE_HOLD_MS          500
 

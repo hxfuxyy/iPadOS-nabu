@@ -598,13 +598,13 @@ net_thread(void *parameter, __unused wait_result_t result)
 		if (n->link->poll_fast_us) {
 			if (quiet) {
 				if (quiet >= 100 && hakios_display_dark()) {
-					hakios_display_sleep_ms(250);
+					hakios_display_sleep_ms(500);
 				} else {
 					delay_for_interval(quiet < 100 ? n->link->poll_fast_us : 2000, NSEC_PER_USEC);
 				}
 			}
 		} else if (quiet >= 100 && hakios_display_dark()) {
-			hakios_display_sleep_ms(250);
+			hakios_display_sleep_ms(500);
 		} else {
 			delay_for_interval(quiet == 0 ? 200 : quiet < 100 ? 2000 : 10000, NSEC_PER_USEC);
 		}

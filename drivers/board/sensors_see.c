@@ -96,6 +96,12 @@ see_config(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid, bool
 	    rate, on_change ? 0 : sizeof(rate));
 }
 
+size_t
+see_disable(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid)
+{
+	return request(out, txn, suid, SEE_DISABLE_REQUEST, NULL, 0);
+}
+
 bool
 see_parse_qmi(struct see_bytes packet, struct see_qmi *qmi)
 {

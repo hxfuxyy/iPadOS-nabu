@@ -8,6 +8,7 @@
 
 #define SEE_SERVICE 400
 #define SEE_PACKET_MAX 128
+#define SEE_DISABLE_REQUEST 10
 #define SEE_SUID_REQUEST 512
 #define SEE_SUID_EVENT 768
 #define SEE_STREAM_CONFIG 513
@@ -36,6 +37,7 @@ typedef bool (*see_event_fn)(void *, struct see_suid, uint32_t, uint64_t, struct
 
 size_t see_lookup(uint8_t out[SEE_PACKET_MAX], uint16_t txn, const char *name);
 size_t see_config(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid, bool on_change);
+size_t see_disable(uint8_t out[SEE_PACKET_MAX], uint16_t txn, struct see_suid suid);
 bool see_parse_qmi(struct see_bytes packet, struct see_qmi *qmi);
 bool see_events(struct see_bytes report, see_event_fn callback, void *context);
 bool see_parse_lookup(struct see_bytes payload, struct see_bytes *name, struct see_suid *suid);

@@ -1050,6 +1050,22 @@ configure_file_indexer(void)
 	}
 }
 
+static void
+prepare_hakios_log_dir(void)
+{
+	static const char *const dirs[] = {
+		VAR_MOUNT "/log",
+		VAR_MOUNT "/log/hakios",
+	};
+
+	if (var_hfs_diagnostics) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)mkdir(dirs[i], 0755);
+	}
+}
+
 /* The Files shim can use this directory when the local provider has no root. */
 static void
 prepare_local_documents(void)
@@ -1758,6 +1774,7 @@ main(int argc, char **argv, char **envp)
 	prepare_jb();
 	prepare_local_documents();
 	configure_file_indexer();
+	prepare_hakios_log_dir();
 	configure_glass();
 	test_files();
 	test_writable();
