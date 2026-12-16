@@ -92,8 +92,12 @@ static efi_status dsu_data_request(efi_block_io *bio, uint32_t op, uint64_t lba,
 				   uint64_t capacity, int writable)
 {
 	const struct dsu_map *m = &dsu_maps.data;
-	if (op == 2 && !lba && !count && writable)
-		return bio->flush_blocks != NULL ? bio->flush_blocks(bio) : 0;
+	if (op == 2 && !lba && !count && writable) {
+		if (bio->flush_blocks == NULL)
+			return 0;
+		efi_status fs = bio->flush_blocks(bio);
+		return fs == 0x8000000000000003ULL ? 0 : fs;
+	}
 	if (!count || count > capacity / 4096 || lba >= m->bytes / 4096 || count > m->bytes / 4096 - lba) {
 		print("dsudata: request outside userdata_gsi REFUSED\n");
 		return 0x8000000000000002ULL;
