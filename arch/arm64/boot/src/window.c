@@ -64,6 +64,17 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL
 static uint64_t low_dma;
 
+static void
+consider_window_candidate(uint64_t lo, uint64_t hi, uint64_t *best_base, uint64_t *best_size)
+{
+	lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
+	hi &= ~(BASE_ALIGN - 1);
+	if (hi > lo && hi - lo > *best_size) {
+		*best_base = lo;
+		*best_size = hi - lo;
+	}
+}
+
 static int
 find_window_range(uint64_t *base_out, uint64_t *size_out)
 {
@@ -72,30 +83,52 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 	uint32_t desc_ver;
 	uint64_t best_base = 0, best_size = 0;
 	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
+	struct { uint64_t lo, hi; } runs[128];
+	uint32_t nruns = 0;
 
 	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
 		print("GetMemoryMap failed\n");
 		return -1;
 	}
+	/* Collect EfiConventionalMemory descriptors sorted by address and merge adjacent ones. */
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
 		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
-		if (d->type != EfiConventionalMemory) {
+		if (d->type != EfiConventionalMemory || d->pages == 0) {
 			continue;
 		}
 		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
-
-		if (lo < pay_hi && hi > pay_lo) {
-			if (pay_lo - lo > hi - pay_hi && pay_lo > lo) {
-				hi = pay_lo;
-			} else {
-				lo = pay_hi;
-			}
+		if (hi <= lo || nruns >= (uint32_t)(sizeof(runs) / sizeof(runs[0]))) {
+			continue;
 		}
-		lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
-		hi &= ~(BASE_ALIGN - 1);
-		if (hi > lo && hi - lo > best_size) {
-			best_base = lo;
-			best_size = hi - lo;
+		uint32_t pos = nruns++;
+		while (pos > 0 && runs[pos - 1].lo > lo) {
+			runs[pos] = runs[pos - 1];
+			pos--;
+		}
+		runs[pos].lo = lo;
+		runs[pos].hi = hi;
+	}
+	uint32_t merged = 0;
+	for (uint32_t i = 0; i < nruns; i++) {
+		if (merged > 0 && runs[i].lo <= runs[merged - 1].hi) {
+			if (runs[i].hi > runs[merged - 1].hi) {
+				runs[merged - 1].hi = runs[i].hi;
+			}
+		} else {
+			runs[merged++] = runs[i];
+		}
+	}
+	for (uint32_t i = 0; i < merged; i++) {
+		uint64_t lo = runs[i].lo, hi = runs[i].hi;
+		if (lo < pay_hi && hi > pay_lo) {
+			if (pay_lo > lo) {
+				consider_window_candidate(lo, pay_lo, &best_base, &best_size);
+			}
+			if (hi > pay_hi) {
+				consider_window_candidate(pay_hi, hi, &best_base, &best_size);
+			}
+		} else {
+			consider_window_candidate(lo, hi, &best_base, &best_size);
 		}
 	}
 	if (best_size > MAX_MEM_SIZE) {
@@ -129,6 +162,23 @@ choose_window(const struct payload_info *pi)
 	if (best_size == 0) {
 		print("no free range of 32 MB in the firmware's memory map: the kernel has nowhere to run (\"oem memmap\" shows the map)\n");
 		return 0;
+	}
+
+	/*
+	 * If the chosen window starts below 4 GiB, carve low_dma (128 MiB, < 4 GiB) from its
+	 * bottom first so claiming the full contiguous window never starves 32-bit DMA buffers
+	 * (audio DSP) and AllocateMaxAddress never splits the middle of RAM at 0xF8000000.
+	 */
+	if (low_dma == 0 && pi->forced_base == 0 &&
+	    best_base + LOW_DMA_SIZE <= 0x100000000ULL &&
+	    best_size >= LOW_DMA_SIZE + BASE_ALIGN) {
+		uint64_t at = best_base;
+		if (!EFI_ERROR(BS->allocate_pages(AllocateAddress, EfiLoaderData, LOW_DMA_SIZE >> 12, &at))) {
+			low_dma = at;
+			best_base += LOW_DMA_SIZE;
+			best_size -= LOW_DMA_SIZE;
+			print("low DMA memory %x\n", low_dma);
+		}
 	}
 
 	uint64_t claim = best_base;
