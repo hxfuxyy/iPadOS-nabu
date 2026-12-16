@@ -337,11 +337,12 @@ public:
 
 private:
     friend class CommandBuffer;
-    CommandQueue(Gpu& gpu, uint32_t id) : gpu_(gpu), id_(id) {}
+    CommandQueue(Gpu& gpu, uint32_t id) : hold_(gpu), gpu_(gpu), id_(id) {}
     void submit(std::shared_ptr<CommandBuffer> cb);
     void waiter();
     std::unique_ptr<Bo> takeCommandBo(size_t bytes, int* error);
 
+    Gpu::QueueHold hold_;
     Gpu& gpu_;
     std::shared_ptr<Texture> null_;
     std::shared_ptr<Buffer> vsc_;

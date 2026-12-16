@@ -345,6 +345,7 @@ hakios_metal_device* hakios_metal_open(void) {
         a6xx::drawStateGroups.store(strstr(args, "metal_draw_state=1") != nullptr);
         a6xx::dropCovered.store(true);
     }
+    d->gpu->setPoolEnabled(strstr(hakios_metal_boot_args(), "metal_bo_pool=0") == nullptr);
     std::string metalArgs;
     for (const char* at = strstr(hakios_metal_boot_args(), "metal_"); at != nullptr; at = strstr(at + 1, "metal_")) {
         if (at != hakios_metal_boot_args() && at[-1] != ' ') continue;

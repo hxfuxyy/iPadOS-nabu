@@ -2963,11 +2963,67 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
  * Apple1, Apple2 and Common1 (measured: the line at the first queue), the least that MPS takes; the render test passes
  * as with 0, and SpringBoard then finishes its startup and stays up (logs/203759-run.log). What Apple2 promises beyond
  * Apple1 that is not served -- ASTC, say -- is refused where it is asked for, by name, as everything else is. */
-- (NSUInteger)featureProfile { return 1; }
+- (NSUInteger)featureProfile
+{
+	/*
+	 * Boot-arg metal_profile=NAME:N gives the process NAME profile N instead (or *:N for all processes):
+	 * ported from ArcturusEngineCA.m so apps/games can be tested on higher Apple GPU profiles without
+	 * risking SpringBoard stability (default stays 1: Apple1, Apple2, Common1).
+	 */
+	static long asked = -2;
 
-/* Not measured: nothing has asked the kernel what one allocation may be. It only has to be non-zero for initLimits
- * to accept it; a buffer longer than the kernel gives is refused at -newBufferWithLength:options:, with the reason. */
-- (uint64_t)maxBufferLength { return 256ULL << 20; }
+	if (asked == -2) {
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+		const char *name = getprogname(), *at;
+
+		asked = -1;
+		if (name != NULL && sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 &&
+		    (at = strstr(args, "metal_profile=")) != NULL) {
+			size_t length = strlen(name);
+
+			at += strlen("metal_profile=");
+			if (at[0] == '*' && at[1] == ':') {
+				asked = strtol(at + 2, NULL, 10);
+				HM_ONCE("%s is given feature profile %ld (metal_profile=*)\n", name, asked);
+			} else if (strncmp(at, name, length) == 0 && at[length] == ':') {
+				asked = strtol(at + length + 1, NULL, 10);
+				HM_ONCE("%s is given feature profile %ld (metal_profile=)\n", name, asked);
+			}
+		}
+	}
+	return asked >= 0 ? (NSUInteger)asked : 1;
+}
+
+/* Ported from ArcturusEngineCA.m: boot-arg metal_argbuf=NAME (or *) answers Tier2 to that process. */
+- (MTLArgumentBuffersTier)argumentBuffersSupport
+{
+	static int tier2 = -1;
+
+	if (tier2 < 0) {
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+		const char *name = getprogname(), *at;
+
+		tier2 = 0;
+		if (name != NULL && sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 &&
+		    (at = strstr(args, "metal_argbuf=")) != NULL) {
+			size_t length = strlen(name);
+
+			at += strlen("metal_argbuf=");
+			if ((at[0] == '*' && (at[1] == ' ' || at[1] == ',' || at[1] == 0)) ||
+			    (strncmp(at, name, length) == 0 &&
+			     (at[length] == ' ' || at[length] == ',' || at[length] == 0))) {
+				tier2 = 1;
+				HM_ONCE("%s is told argument buffers Tier2 (metal_argbuf=)\n", name);
+			}
+		}
+	}
+	return tier2 ? MTLArgumentBuffersTier2 : MTLArgumentBuffersTier1;
+}
+
+/* Raised to 512 MiB for 6 GB RAM Adreno 640 devices (large Unity/game allocations). */
+- (uint64_t)maxBufferLength { return 512ULL << 20; }
 
 /* profile 0's own maxVertexAmplificationCount is 1 */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count <= 1; }
@@ -3167,6 +3223,14 @@ hm_print_callers(const char *what)
 /* 1024 is the A6xx threadgroup limit and the NDRANGE fields' width (hakios-metal's compute::kMaxLocalThreads); each
  * dimension alone may be that large, the product may not, and the dispatch refuses one that is, by name */
 - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 1024); }
+/* Adreno 640 hardware local memory is 32 KiB per workgroup */
+- (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
+/* Adreno 640 supports 32-bit float texture filtering, texture LOD queries, and shader-write textures */
+- (BOOL)supports32BitFloatFiltering { return YES; }
+- (BOOL)supportsQueryTextureLOD { return YES; }
+- (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTier1; }
+/* Ported from ArcturusEngineCA.m: wide-gamut / extended-range CAMetalLayer formats */
+- (BOOL)supportsExtendedXR { return YES; }
 - (BOOL)supportsExtendedXR10Formats { return YES; }
 
 /* --- command queues --- */
@@ -8153,6 +8217,37 @@ hm_buffer_of(id self, id object, const char *what)
  * caches before a dispatch and flushes them after it, so what a blit wrote is what the next dispatch reads. */
 - (void)updateFence:(id)fence  { (void)fence; }
 - (void)waitForFence:(id)fence { (void)fence; }
+
+/* Unified shared linear memory on Adreno 640: GPU/CPU layout optimization and resource sync hints are no-ops.
+ * Unity (e.g. Terraria) and modern games call optimizeContentsForGPUAccess: after uploading textures. */
+- (void)optimizeContentsForGPUAccess:(id)texture
+{
+	(void)texture;
+	HM_ONCE("optimizeContentsForGPUAccess: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForGPUAccess:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+	HM_ONCE("optimizeContentsForGPUAccess:slice:level: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForCPUAccess:(id)texture
+{
+	(void)texture;
+	HM_ONCE("optimizeContentsForCPUAccess: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForCPUAccess:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+	HM_ONCE("optimizeContentsForCPUAccess:slice:level: accepted as no-op (unified shared memory)\n");
+}
+- (void)synchronizeResource:(id)resource
+{
+	(void)resource;
+}
+- (void)synchronizeTexture:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+}
 
 /* a texture of this device, or a refusal by name (the command buffer ends in error) */
 static hakios_metal_texture *
