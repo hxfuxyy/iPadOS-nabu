@@ -1505,6 +1505,61 @@ test_usb_msc_and_partitions(void)
 	    usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_DEBOUNCED | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1));
 }
 
+static void
+test_usb_msc_recovery(void)
+{
+	struct usb_msc_sense_info si;
+	uint8_t fixed_ua[18] = { 0x70, 0, SCSI_SK_UNIT_ATTENTION, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x29, 0x00 };
+	assert(scsi_parse_sense(fixed_ua, sizeof(fixed_ua), &si));
+	assert(si.response_code == 0x70u && si.sense_key == SCSI_SK_UNIT_ATTENTION &&
+	    si.asc == 0x29u && si.ascq == 0x00u);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_IMMEDIATE);
+
+	uint8_t fixed_nomed[18] = { 0xf0, 0, SCSI_SK_NOT_READY, 0, 0, 0, 0, 10, 0, 0, 0, 0, SCSI_ASC_NO_MEDIUM, 0x00 };
+	assert(scsi_parse_sense(fixed_nomed, sizeof(fixed_nomed), &si));
+	assert(si.sense_key == SCSI_SK_NOT_READY && si.asc == SCSI_ASC_NO_MEDIUM);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_NO_MEDIA);
+
+	uint8_t fixed_becoming[18] = { 0x70, 0, SCSI_SK_NOT_READY, 0, 0, 0, 0, 10, 0, 0, 0, 0, SCSI_ASC_NOT_READY, 0x01 };
+	assert(scsi_parse_sense(fixed_becoming, sizeof(fixed_becoming), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_DELAY);
+
+	uint8_t desc_aborted[8] = { 0x72, SCSI_SK_ABORTED_CMD, 0x47, 0x00 };
+	assert(scsi_parse_sense(desc_aborted, sizeof(desc_aborted), &si));
+	assert(si.sense_key == SCSI_SK_ABORTED_CMD && si.asc == 0x47u);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_IMMEDIATE);
+
+	uint8_t fixed_illegal[18] = { 0x70, 0, SCSI_SK_ILLEGAL_REQ, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x20, 0x00 };
+	assert(scsi_parse_sense(fixed_illegal, sizeof(fixed_illegal), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_FATAL);
+
+	uint8_t fixed_recov[18] = { 0x70, 0, SCSI_SK_RECOVERED_ERR, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x00, 0x00 };
+	assert(scsi_parse_sense(fixed_recov, sizeof(fixed_recov), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_OK);
+
+	uint8_t bad_sense[18] = { 0x10 };
+	assert(!scsi_parse_sense(bad_sense, sizeof(bad_sense), &si));
+	assert(!scsi_parse_sense(fixed_ua, 4u, &si));
+
+	uint8_t ctx[33 * 64];
+	struct xhci_dev_route route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_HIGH,
+		.route_str = 0x11u,
+	};
+	struct xhci_ep_cfg eps[2] = {
+		{ .ep_addr = 0x81u, .ep_type = XHCI_EP_TYPE_BULK_IN, .max_packet_size = 512u, .ring_phys = 0x80001000ull },
+		{ .ep_addr = 0x02u, .ep_type = XHCI_EP_TYPE_BULK_OUT, .max_packet_size = 512u, .ring_phys = 0x80002000ull },
+	};
+	assert(xhci_build_reconfigure_eps_ctx(ctx, true, &route, eps, 2u, 7u));
+	uint32_t *icc = (uint32_t *)(void *)ctx;
+	uint32_t *slot = (uint32_t *)(void *)(ctx + 64u);
+	uint32_t expected_eps = (1u << xhci_ep_dci(0x81u)) | (1u << xhci_ep_dci(0x02u));
+	assert(icc[0] == expected_eps);
+	assert(icc[1] == (expected_eps | 1u));
+	assert(((slot[0] >> 27) & 0x1fu) == 7u);
+}
+
 int
 main(void)
 {
@@ -1523,6 +1578,7 @@ main(void)
 	test_prim_gcc_phy0_and_device_mode();
 	test_xhci_hub_routing_and_composite();
 	test_usb_msc_and_partitions();
+	test_usb_msc_recovery();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

@@ -244,6 +244,18 @@ xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *r
 	return xhci_build_configure_eps_ctx_dci(buf, csz, route, eps, ep_count, 1u);
 }
 
+static inline bool
+xhci_build_reconfigure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *route,
+    const struct xhci_ep_cfg *eps, size_t ep_count, uint8_t min_dci)
+{
+	if (!xhci_build_configure_eps_ctx_dci(buf, csz, route, eps, ep_count, min_dci)) {
+		return false;
+	}
+	uint32_t *icc = (uint32_t *)buf;
+	icc[0] = icc[1] & ~1u;
+	return true;
+}
+
 /* Standard / Hub control Setup Stage TRBs. */
 static inline struct xhci_trb
 xhci_trb_clear_ep_halt(uint8_t ep_addr)

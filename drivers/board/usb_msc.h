@@ -37,6 +37,19 @@
 #define SCSI_OP_SERVICE_ACT16   0x9eu
 #define SCSI_SA_READ_CAP16      0x10u
 
+#define SCSI_SK_NO_SENSE        0x00u
+#define SCSI_SK_RECOVERED_ERR   0x01u
+#define SCSI_SK_NOT_READY       0x02u
+#define SCSI_SK_MEDIUM_ERR      0x03u
+#define SCSI_SK_HARDWARE_ERR    0x04u
+#define SCSI_SK_ILLEGAL_REQ     0x05u
+#define SCSI_SK_UNIT_ATTENTION  0x06u
+#define SCSI_SK_DATA_PROTECT    0x07u
+#define SCSI_SK_ABORTED_CMD     0x0bu
+
+#define SCSI_ASC_NOT_READY      0x04u
+#define SCSI_ASC_NO_MEDIUM      0x3au
+
 #define USB_MSC_MAX_PARTS       8u
 
 struct __attribute__((packed)) usb_msc_cbw {
@@ -63,6 +76,21 @@ struct usb_msc_inquiry_info {
 	bool removable;
 	char vendor[9];
 	char product[17];
+};
+
+struct usb_msc_sense_info {
+	uint8_t response_code;
+	uint8_t sense_key;
+	uint8_t asc;
+	uint8_t ascq;
+};
+
+enum usb_msc_sense_action {
+	USB_MSC_SENSE_OK = 0,
+	USB_MSC_SENSE_RETRY_IMMEDIATE,
+	USB_MSC_SENSE_RETRY_DELAY,
+	USB_MSC_SENSE_NO_MEDIA,
+	USB_MSC_SENSE_FATAL,
 };
 
 struct usb_msc_partition {
@@ -269,6 +297,61 @@ scsi_parse_inquiry(const uint8_t *buf, size_t len, struct usb_msc_inquiry_info *
 	scsi_trim_ascii(buf + 8, 8u, out->vendor);
 	scsi_trim_ascii(buf + 16, 16u, out->product);
 	return true;
+}
+
+static inline bool
+scsi_parse_sense(const uint8_t *buf, size_t len, struct usb_msc_sense_info *out)
+{
+	if (buf == NULL || out == NULL || len < 8u) {
+		return false;
+	}
+	uint8_t code = buf[0] & 0x7fu;
+	memset(out, 0, sizeof(*out));
+	out->response_code = code;
+	if (code == 0x70u || code == 0x71u) {
+		out->sense_key = buf[2] & 0x0fu;
+		if (len >= 13u && buf[7] >= 5u) {
+			out->asc = buf[12];
+		}
+		if (len >= 14u && buf[7] >= 6u) {
+			out->ascq = buf[13];
+		}
+		return true;
+	}
+	if (code == 0x72u || code == 0x73u) {
+		out->sense_key = buf[1] & 0x0fu;
+		out->asc = buf[2];
+		out->ascq = buf[3];
+		return true;
+	}
+	return false;
+}
+
+static inline enum usb_msc_sense_action
+scsi_classify_sense(const struct usb_msc_sense_info *s)
+{
+	if (s == NULL) {
+		return USB_MSC_SENSE_FATAL;
+	}
+	switch (s->sense_key) {
+	case SCSI_SK_NO_SENSE:
+	case SCSI_SK_RECOVERED_ERR:
+		return USB_MSC_SENSE_OK;
+	case SCSI_SK_UNIT_ATTENTION:
+	case SCSI_SK_ABORTED_CMD:
+		return USB_MSC_SENSE_RETRY_IMMEDIATE;
+	case SCSI_SK_NOT_READY:
+		if (s->asc == SCSI_ASC_NO_MEDIUM) {
+			return USB_MSC_SENSE_NO_MEDIA;
+		}
+		return USB_MSC_SENSE_RETRY_DELAY;
+	case SCSI_SK_ILLEGAL_REQ:
+	case SCSI_SK_DATA_PROTECT:
+	case SCSI_SK_MEDIUM_ERR:
+	case SCSI_SK_HARDWARE_ERR:
+	default:
+		return USB_MSC_SENSE_FATAL;
+	}
 }
 
 /*
