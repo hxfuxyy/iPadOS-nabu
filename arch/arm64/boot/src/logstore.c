@@ -174,6 +174,10 @@ static char lastpanic_buf[LASTPANIC_SIZE] __attribute__((aligned(4096)));
 static uint64_t lastpanic_len;
 static uint32_t last_boot_seq;
 static uint64_t ramlog_active_pa;
+static uint64_t ramlog_probe_pa;
+static uint32_t ramlog_loader_len;
+
+_Static_assert(RAMLOG_RESERVE == HK_RAMLOG_SIZE, "ramlog reservation");
 
 static int find_window_range(uint64_t *base_out, uint64_t *size_out);
 
@@ -193,7 +197,7 @@ log_partition(void)
 static void
 extract_panic_from_text(const char *buf, uint64_t len)
 {
-	static const char *const markers[] = { "\n== PANIC ==\n", "\n--- panic buffer ---\n" };
+	static const char *const markers[] = { "\n== PANIC ==\n", "\n--- panic buffer ---\n", "\n== EARLY PANIC: ", "\n== PANIC: " };
 
 	if (lastpanic_len != 0 || buf == NULL || len == 0) {
 		return;
@@ -228,9 +232,10 @@ static void
 ramlog_prepare_boot(uint64_t pa, uint64_t epoch)
 {
 	ramlog_active_pa = pa;
-	hk_ramlog_init((void *)(uintptr_t)pa, last_boot_seq + 1, epoch);
+	hk_ramlog_init((void *)(uintptr_t)pa, hk_ramlog_next_seq(last_boot_seq), epoch);
 	hk_ramlog_append_bytes((void *)(uintptr_t)pa, log_buf, log_len);
-	clean_dcache(pa, pa + HK_RAMLOG_SIZE);
+	ramlog_loader_len = ((struct hakios_ramlog_header *)(uintptr_t)pa)->head_len;
+	flush_dcache(pa, pa + HK_RAMLOG_SIZE);
 }
 
 static void
@@ -244,7 +249,7 @@ ramlog_finish_from_loader(const char *klog, uint64_t klog_len, int is_fault)
 	if (!hk_ramlog_valid(h)) {
 		return;
 	}
-	if (klog != NULL && klog_len != 0 && h->ring_len == 0 && h->head_len <= log_len + 64) {
+	if (klog != NULL && klog_len != 0 && h->ring_len == 0 && h->head_len == ramlog_loader_len) {
 		static const char sep[] = "\n== KERNEL LOG ==\n";
 		hk_ramlog_append_bytes((void *)(uintptr_t)ramlog_active_pa, sep, sizeof(sep) - 1);
 		hk_ramlog_append_bytes((void *)(uintptr_t)ramlog_active_pa, klog, klog_len);
@@ -260,18 +265,17 @@ ramlog_finish_from_loader(const char *klog, uint64_t klog_len, int is_fault)
 }
 
 static void
-lastlog_load(void)
+lastlog_load_range(uint64_t probe_base, uint64_t probe_size)
 {
-	uint64_t probe_base = 0, probe_size = 0;
-
 	lastlog_len = 0;
 	lastpanic_len = 0;
 	last_boot_seq = 0;
-	if (find_window_range(&probe_base, &probe_size) > 0 && probe_size > TAIL_RESERVE) {
+	if (probe_size > TAIL_RESERVE && probe_base <= ~0ULL - probe_size) {
 		uint64_t ramlog_pa = probe_base + probe_size - TAIL_RESERVE;
 		uint64_t pram_pa = probe_base + probe_size - PANIC_LOG_RESERVE;
 		const struct hakios_ramlog_header *h = (const struct hakios_ramlog_header *)(uintptr_t)ramlog_pa;
 
+		ramlog_probe_pa = ramlog_pa;
 		flush_dcache(ramlog_pa, ramlog_pa + HK_RAMLOG_SIZE);
 		if (hk_ramlog_valid(h)) {
 			last_boot_seq = h->boot_seq;
@@ -294,7 +298,7 @@ lastlog_load(void)
 			}
 		}
 	}
-	if (lastlog_len == 0) {
+	if (lastlog_len == 0 && !ramlog_active_pa) {
 		efi_block_io *bio = log_partition();
 		if (bio != NULL && bio->media->block_size != 0) {
 			uint64_t size = (bio->media->last_block + 1) * bio->media->block_size;
@@ -315,4 +319,12 @@ lastlog_load(void)
 	if (lastpanic_len != 0) {
 		clean_dcache((uint64_t)(uintptr_t)lastpanic_buf, (uint64_t)(uintptr_t)lastpanic_buf + lastpanic_len + 1);
 	}
+}
+
+static void
+lastlog_load(void)
+{
+	uint64_t base = 0, size = 0;
+	find_window_range(&base, &size);
+	lastlog_load_range(base, size);
 }

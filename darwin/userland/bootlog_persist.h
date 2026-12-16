@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -56,12 +57,12 @@ static inline int
 hk_write_atomic(const char *path, const void *buf, size_t len)
 {
 	char pending[544];
-	int written_path = snprintf(pending, sizeof(pending), "%s.pending", path);
+	int written_path = snprintf(pending, sizeof(pending), "%s.XXXXXX", path);
 
 	if (written_path <= 0 || (size_t)written_path >= sizeof(pending)) {
 		return -1;
 	}
-	int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int fd = mkstemp(pending);
 	if (fd < 0) {
 		return -1;
 	}
@@ -136,37 +137,43 @@ hk_hash_save(const char *marker_path, uint64_t hash, size_t len)
 static inline int
 hk_rotate_and_save(const char *dir, const char *prefix, const char *marker_name, const void *buf, size_t len, int keep)
 {
-	char marker[512], src[512], dst[512];
+	char marker[512], src[512], dst[512], latest[512], staged[512];
 
 	if (buf == NULL || len == 0 || keep < 1) {
 		return 0;
 	}
-	if (hk_ensure_dir(dir) < 0) {
+	int fn = snprintf(latest, sizeof(latest), "%s/%s-1.log", dir, prefix);
+	int pn = snprintf(staged, sizeof(staged), "%s/%s.pending", dir, prefix);
+	if (fn <= 0 || (size_t)fn >= sizeof(latest) || pn <= 0 || (size_t)pn >= sizeof(staged) ||
+	    hk_ensure_dir(dir) < 0) {
 		return -1;
 	}
 	uint64_t hash = hk_fnv1a64(buf, len);
 	if (marker_name != NULL) {
 		int mn = snprintf(marker, sizeof(marker), "%s/%s", dir, marker_name);
-		if (mn > 0 && (size_t)mn < sizeof(marker) && hk_hash_matches(marker, hash, len)) {
+		if (mn <= 0 || (size_t)mn >= sizeof(marker)) {
+			return -1;
+		}
+		struct stat st;
+		if (hk_hash_matches(marker, hash, len) && !lstat(latest, &st) && S_ISREG(st.st_mode) &&
+		    (uint64_t)st.st_size == len) {
 			return 0;
 		}
+	}
+	if (hk_write_atomic(staged, buf, len) < 0) {
+		return -1;
 	}
 	for (int i = keep; i >= 2; i--) {
 		int sn = snprintf(src, sizeof(src), "%s/%s-%d.log", dir, prefix, i - 1);
 		int dn = snprintf(dst, sizeof(dst), "%s/%s-%d.log", dir, prefix, i);
-		if (sn <= 0 || (size_t)sn >= sizeof(src) || dn <= 0 || (size_t)dn >= sizeof(dst)) {
-			continue;
+		if (sn <= 0 || (size_t)sn >= sizeof(src) || dn <= 0 || (size_t)dn >= sizeof(dst) ||
+		    (rename(src, dst) < 0 && errno != ENOENT)) {
+			unlink(staged);
+			return -1;
 		}
-		if (i == keep) {
-			unlink(dst);
-		}
-		rename(src, dst);
 	}
-	int fn = snprintf(dst, sizeof(dst), "%s/%s-1.log", dir, prefix);
-	if (fn <= 0 || (size_t)fn >= sizeof(dst)) {
-		return -1;
-	}
-	if (hk_write_atomic(dst, buf, len) < 0) {
+	if (rename(staged, latest) < 0) {
+		unlink(staged);
 		return -1;
 	}
 	if (marker_name != NULL) {

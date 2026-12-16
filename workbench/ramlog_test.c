@@ -10,6 +10,129 @@
 #include "../arch/arm64/boot/src/ramlog.h"
 #include "../darwin/userland/bootlog_persist.h"
 
+#include "../arch/arm64/boot/efi.h"
+#include "../arch/arm64/boot/src/conventions.h"
+
+static efi_boot_services *BS;
+static char log_buf[32768];
+static uint32_t log_len;
+static uint64_t test_base;
+static void print(const char *fmt, ...) { (void)fmt; }
+static void put_char(char c) { (void)c; }
+static void flush_dcache(uint64_t start, uint64_t end) { assert(start < end); }
+static void clean_dcache(uint64_t start, uint64_t end) { assert(start < end); }
+static int hc_list_is_uefis(void) { return 0; }
+static void hc_print_state(const char *when) { (void)when; }
+static void hc_take_back(const char *when) { (void)when; }
+static int find_window_range(uint64_t *base, uint64_t *size)
+{
+	*base = test_base;
+	*size = TAIL_RESERVE + 4096;
+	return 1;
+}
+
+#include "../arch/arm64/boot/src/logstore.c"
+
+static void read_file_text(const char *path, char *buf, size_t cap);
+
+static void
+test_boot_cycle(void)
+{
+	uint8_t *window = calloc(1, TAIL_RESERVE + 4096);
+	assert(window);
+	test_base = (uintptr_t)window;
+	struct hakios_ramlog_header *h = (void *)(window + 4096);
+	logs_ram_only = 1;
+	hc_take_back("test");
+	strcpy(log_buf, "loader\n");
+	log_len = strlen(log_buf);
+	flush_log();
+	ramlog_prepare_boot((uintptr_t)h, 101);
+	assert(h->boot_seq == 1);
+	hk_ramlog_append_bytes(h, "first\n", 6);
+	h->flags |= HK_RAMLOG_FLAG_CLEAN;
+	ramlog_finish_from_loader("first\n", 6, 0);
+	ramlog_active_pa = 0;
+	lastlog_load();
+	assert(last_boot_seq == 1 && lastpanic_len == 0);
+	assert(strstr(lastlog_buf, "status=clean") && strstr(lastlog_buf, "loader\nfirst\n"));
+	assert(!strstr(lastlog_buf, "KERNEL LOG"));
+	ramlog_prepare_boot((uintptr_t)h, 102);
+	assert(h->boot_seq == 2);
+	assert(strstr(lastlog_buf, "first\n"));
+	ramlog_finish_from_loader("fault\n", 6, 1);
+	lastlog_load_range(test_base, TAIL_RESERVE + 4096);
+	assert(last_boot_seq == 2 && lastpanic_len == 6);
+	assert(!memcmp(lastpanic_buf, "fault\n", 6));
+	assert(strstr(lastlog_buf, "seq=2 epoch=102 status=panic"));
+	assert(!strstr(lastlog_buf, "first\n"));
+	char dir[] = "/tmp/hakios-recovery-XXXXXX", path[128], copy[256];
+	assert(mkdtemp(dir));
+	assert(hk_rotate_and_save(dir, "boot", ".boot", lastlog_buf, lastlog_len, 10) == 1);
+	assert(hk_rotate_and_save(dir, "panic", ".panic", lastpanic_buf, lastpanic_len, 10) == 1);
+	snprintf(path, sizeof(path), "%s/boot-1.log", dir);
+	read_file_text(path, copy, sizeof(copy));
+	assert(!strcmp(copy, lastlog_buf));
+	assert(!unlink(path));
+	snprintf(path, sizeof(path), "%s/panic-1.log", dir);
+	read_file_text(path, copy, sizeof(copy));
+	assert(!strcmp(copy, "fault\n"));
+	assert(!unlink(path));
+	snprintf(path, sizeof(path), "%s/.boot", dir);
+	assert(!unlink(path));
+	snprintf(path, sizeof(path), "%s/.panic", dir);
+	assert(!unlink(path));
+	assert(!rmdir(dir));
+	ramlog_prepare_boot((uintptr_t)h, 103);
+	assert(h->boot_seq == 3 && h->panic_len == 0);
+	h->boot_epoch++;
+	lastlog_load_range(test_base, TAIL_RESERVE + 4096);
+	assert(!last_boot_seq && !lastlog_len && !lastpanic_len);
+	assert(hk_ramlog_next_seq(UINT32_MAX) == 1);
+	ramlog_active_pa = 0;
+	free(window);
+}
+
+static void
+test_ramlog_bounds(void)
+{
+	uint64_t base = 0xc0000000ULL, total = 0x140000000ULL, managed = total - TAIL_RESERVE;
+	uint64_t pa = 0x1ffd00000ULL;
+	assert(hk_ramlog_range_valid(base, managed, total, pa, HK_RAMLOG_SIZE));
+	assert(!hk_ramlog_range_valid(base, managed, total, pa - 4096, HK_RAMLOG_SIZE));
+	assert(!hk_ramlog_range_valid(base, managed, total, pa, HK_RAMLOG_SIZE + 1));
+	assert(!hk_ramlog_range_valid(base, total, total, pa, HK_RAMLOG_SIZE));
+	assert(!hk_ramlog_range_valid(UINT64_MAX - managed, managed, total, UINT64_MAX, HK_RAMLOG_SIZE));
+	assert(hk_ramlog_crc32("123456789", 9) == 0xcbf43926u);
+	uint8_t *region = calloc(1, HK_RAMLOG_SIZE + 1);
+	assert(region);
+	struct hakios_ramlog_header *h = (void *)region;
+	hk_ramlog_init(h, 1, 42);
+	assert(hk_ramlog_header_valid(h));
+	hk_ramlog_putc(h, 'x');
+	h->boot_seq++;
+	assert(!hk_ramlog_valid(h));
+	h->boot_seq--;
+	h->flags |= HK_RAMLOG_FLAG_WRAPPED;
+	assert(!hk_ramlog_valid(h));
+	h->flags = HK_RAMLOG_FLAG_ACTIVE;
+	h->head_len = HK_RAMLOG_HEAD_SIZE;
+	h->ring_pos = UINT32_MAX;
+	hk_ramlog_putc(h, 'y');
+	assert(!hk_ramlog_valid(h));
+	h->ring_pos = 0;
+	h->panic_len = HK_RAMLOG_PANIC_SIZE + 1;
+	assert(!hk_ramlog_valid(h));
+	memset(region + HK_RAMLOG_HEADER_SIZE, 'P', HK_RAMLOG_PANIC_SIZE);
+	hk_ramlog_record_panic(h, (char *)region + HK_RAMLOG_HEADER_SIZE, UINT64_MAX);
+	assert(hk_ramlog_valid(h) && h->panic_len == HK_RAMLOG_PANIC_SIZE);
+	assert(region[HK_RAMLOG_SIZE - 1] == 'P' && !region[HK_RAMLOG_SIZE]);
+	char buf[3] = { 'a', 'b', 'c' };
+	assert(!hk_ramlog_extract_log(h, buf, 0) && buf[0] == 'a');
+	assert(hk_ramlog_extract_panic(h, buf, 2) == 1 && !memcmp(buf, "P\0c", 3));
+	free(region);
+}
+
 static void
 write_le32(uint8_t *p, uint32_t v)
 {
@@ -183,6 +306,16 @@ test_persist_rotation(void)
 	struct stat st;
 	assert(stat(path, &st) != 0);
 
+	snprintf(path, sizeof(path), "%s/boot.pending", dir);
+	assert(!mkdir(path, 0700));
+	assert(hk_rotate_and_save(dir, "boot", ".last-boot-hash", "boot-E", 6, 3) < 0);
+	assert(!rmdir(path));
+	snprintf(path, sizeof(path), "%s/boot-1.log", dir);
+	read_file_text(path, buf, sizeof(buf));
+	assert(!strcmp(buf, "boot-D"));
+	assert(!unlink(path));
+	assert(hk_rotate_and_save(dir, "boot", ".last-boot-hash", "boot-D", 6, 3) == 1);
+
 	assert(hk_save_current_log(dir, "current-boot.log", "live-1", 6) == 0);
 	assert(hk_save_current_log(dir, "current-boot.log", "live-2", 6) == 0);
 	snprintf(path, sizeof(path), "%s/current-boot.log", dir);
@@ -212,6 +345,8 @@ test_persist_rotation(void)
 int
 main(void)
 {
+	test_boot_cycle();
+	test_ramlog_bounds();
 	test_ramlog_basic_and_panic();
 	test_ramlog_wrap();
 	test_pram_extract();

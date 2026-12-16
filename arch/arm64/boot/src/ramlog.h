@@ -2,83 +2,12 @@
 #ifndef HAKIOS_BOOT_RAMLOG_H
 #define HAKIOS_BOOT_RAMLOG_H
 
-#define HK_RAMLOG_MAGIC         0x474f4c524b48414bULL
-#define HK_RAMLOG_MAGIC_END     0x444e454c4b48414bULL
-#define HK_RAMLOG_VERSION       1u
-#define HK_RAMLOG_SIZE          0x200000u
-#define HK_RAMLOG_HEADER_SIZE   0x1000u
-#define HK_RAMLOG_HEAD_SIZE     (256u * 1024u)
-#define HK_RAMLOG_PANIC_SIZE    (64u * 1024u)
-#define HK_RAMLOG_RING_SIZE     (HK_RAMLOG_SIZE - HK_RAMLOG_HEADER_SIZE - HK_RAMLOG_HEAD_SIZE - HK_RAMLOG_PANIC_SIZE)
-
-#define HK_RAMLOG_FLAG_WRAPPED  (1u << 0)
-#define HK_RAMLOG_FLAG_PANIC    (1u << 1)
-#define HK_RAMLOG_FLAG_CLEAN    (1u << 2)
-#define HK_RAMLOG_FLAG_ACTIVE   (1u << 3)
-
-#define HK_EMBEDDED_PANIC_MAGIC 0x46554e4bu
-
-struct hakios_ramlog_header {
-	uint64_t magic;
-	uint32_t version;
-	uint32_t flags;
-	uint32_t boot_seq;
-	uint32_t head_len;
-	uint32_t ring_pos;
-	uint32_t ring_len;
-	uint32_t panic_len;
-	uint32_t header_crc;
-	uint64_t boot_epoch;
-	uint64_t magic_end;
-};
+#include "../../kernel/ramlog_layout.h"
 
 static inline uint32_t
-hk_ramlog_crc32(const void *data, uint64_t len)
+hk_ramlog_next_seq(uint32_t previous)
 {
-	const uint8_t *p = (const uint8_t *)data;
-	uint32_t c = 0xffffffffu;
-
-	for (uint64_t i = 0; i < len; i++) {
-		c ^= p[i];
-		for (int b = 0; b < 8; b++) {
-			c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-		}
-	}
-	return ~c;
-}
-
-static inline uint32_t
-hk_ramlog_header_crc(const struct hakios_ramlog_header *h)
-{
-	uint64_t fixed[4] = {
-		h->magic,
-		((uint64_t)h->boot_seq << 32) | (uint64_t)h->version,
-		h->boot_epoch,
-		h->magic_end,
-	};
-	return hk_ramlog_crc32(fixed, sizeof(fixed));
-}
-
-static inline int
-hk_ramlog_valid(const struct hakios_ramlog_header *h)
-{
-	if (h == NULL) {
-		return 0;
-	}
-	if (h->magic != HK_RAMLOG_MAGIC || h->magic_end != HK_RAMLOG_MAGIC_END || h->version != HK_RAMLOG_VERSION) {
-		return 0;
-	}
-	if (h->header_crc != hk_ramlog_header_crc(h)) {
-		return 0;
-	}
-	if (h->head_len > HK_RAMLOG_HEAD_SIZE || h->ring_pos >= HK_RAMLOG_RING_SIZE ||
-	    h->ring_len > HK_RAMLOG_RING_SIZE || h->panic_len > HK_RAMLOG_PANIC_SIZE) {
-		return 0;
-	}
-	if (h->head_len == 0 && h->ring_len == 0 && h->panic_len == 0) {
-		return 0;
-	}
-	return 1;
+	return previous == 0xffffffffu ? 1 : previous + 1;
 }
 
 static inline void
@@ -104,51 +33,11 @@ hk_ramlog_init(void *region, uint32_t boot_seq, uint64_t boot_epoch)
 }
 
 static inline void
-hk_ramlog_putc(void *region, char c)
-{
-	struct hakios_ramlog_header *h = (struct hakios_ramlog_header *)region;
-	char *head = (char *)region + HK_RAMLOG_HEADER_SIZE;
-	char *ring = head + HK_RAMLOG_HEAD_SIZE;
-
-	if (c == '\r') {
-		return;
-	}
-	if (h->head_len < HK_RAMLOG_HEAD_SIZE) {
-		head[h->head_len++] = c;
-		return;
-	}
-	ring[h->ring_pos++] = c;
-	if (h->ring_pos == HK_RAMLOG_RING_SIZE) {
-		h->ring_pos = 0;
-		h->flags |= HK_RAMLOG_FLAG_WRAPPED;
-	}
-	if (h->flags & HK_RAMLOG_FLAG_WRAPPED) {
-		h->ring_len = HK_RAMLOG_RING_SIZE;
-	} else {
-		h->ring_len = h->ring_pos;
-	}
-}
-
-static inline void
 hk_ramlog_append_bytes(void *region, const char *data, uint64_t len)
 {
 	for (uint64_t i = 0; i < len; i++) {
 		hk_ramlog_putc(region, data[i]);
 	}
-}
-
-static inline void
-hk_ramlog_record_panic(void *region, const char *data, uint64_t len)
-{
-	struct hakios_ramlog_header *h = (struct hakios_ramlog_header *)region;
-	char *panic_buf = (char *)region + HK_RAMLOG_HEADER_SIZE + HK_RAMLOG_HEAD_SIZE + HK_RAMLOG_RING_SIZE;
-	uint32_t take = len > HK_RAMLOG_PANIC_SIZE ? HK_RAMLOG_PANIC_SIZE : (uint32_t)len;
-
-	for (uint32_t i = 0; i < take; i++) {
-		panic_buf[i] = data[i];
-	}
-	h->panic_len = take;
-	h->flags |= HK_RAMLOG_FLAG_PANIC;
 }
 
 static inline uint64_t

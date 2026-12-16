@@ -349,41 +349,31 @@ seconds_since(uint64_t then)
 	return (READ_SYSREG(CNTVCT_EL0) - then) / READ_SYSREG(CNTFRQ_EL0);
 }
 
-/* Reverse a stretch of memory in place. */
-static void
-reverse(char *p, uint64_t n)
-{
-	for (uint64_t i = 0; i < n / 2; i++) {
-		char c = p[i];
-
-		p[i] = p[n - 1 - i];
-		p[n - 1 - i] = c;
-	}
-}
-
-/*
- * The log of a kernel that did not come back to hand it over: put its two parts in order
- * (the ring's oldest character first) and say where it is and how long.
- */
 static void
 log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 {
-	char *log = (char *)(live->log + slide);
-	uint32_t len, ring_at;
+	static char snapshot[1280 * 1024];
+	const char *log = (const char *)(live->log + slide);
+	uint64_t head = live->log_head, ring = live->log_ring;
 
 	loader_ctx[CTX_LOG_PA] = loader_ctx[CTX_LOG_LEN] = 0;
-	len = *(volatile uint32_t *)(live->log_len + slide);
-	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
-		reverse(log + live->log_head, ring_at);
-		reverse(log + live->log_head + ring_at, live->log_ring - ring_at);
-		reverse(log + live->log_head, live->log_ring);
-		len = (uint32_t)(live->log_head + live->log_ring);
+	if (head > sizeof(snapshot) || ring > sizeof(snapshot) - head) {
+		return;
 	}
-	if (len <= live->log_head + live->log_ring) {
-		loader_ctx[CTX_LOG_PA] = (uint64_t)(uintptr_t)log;
-		loader_ctx[CTX_LOG_LEN] = len;
+	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
+	uint32_t at = *(volatile uint32_t *)(live->log_ring_at + slide);
+	if (*(volatile uint8_t *)(live->log_wrapped + slide) && at < ring) {
+		memcpy(snapshot, log, head);
+		memcpy(snapshot + head, log + head + at, ring - at);
+		memcpy(snapshot + head + ring - at, log + head, at);
+		len = (uint32_t)(head + ring);
+	} else if (len <= head + ring) {
+		memcpy(snapshot, log, len);
+	} else {
+		return;
 	}
+	loader_ctx[CTX_LOG_PA] = (uint64_t)(uintptr_t)snapshot;
+	loader_ctx[CTX_LOG_LEN] = len;
 }
 
 /*

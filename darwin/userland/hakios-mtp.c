@@ -1187,26 +1187,36 @@ save_mtp_log_buf(const char *file, const void *buf, size_t len)
 	}
 }
 
+static int
+persist_previous_log(const char *name, const char *file, const char *prefix, const char *marker)
+{
+	size_t len = 0;
+	errno = 0;
+	char *buf = read_sysctl_alloc(name, &len);
+	if (!buf) {
+		return errno == ENOENT;
+	}
+	int result = hk_rotate_and_save(HK_VAR_LOG_DIR, prefix, marker, buf, len, HK_LOG_ROTATE_KEEP);
+	if (result > 0) {
+		fprintf(stderr, "hakios-mtp: persisted previous %s log (%zu bytes) to %s/%s-1.log\n",
+		    prefix, len, HK_VAR_LOG_DIR, prefix);
+	} else if (result < 0) {
+		fprintf(stderr, "hakios-mtp: failed to persist %s, will retry\n", name);
+	}
+	save_mtp_log_buf(file, buf, len);
+	free(buf);
+	return result >= 0;
+}
+
 static void
 persist_previous_logs(void)
 {
-	size_t len = 0;
-	char *buf = read_sysctl_alloc("kern.hakios.lastlog", &len);
-
-	if (buf) {
-		save_mtp_log_buf("previous-boot.log", buf, len);
-		if (hk_rotate_and_save(HK_VAR_LOG_DIR, "boot", ".last-boot-hash", buf, len, HK_LOG_ROTATE_KEEP) > 0) {
-			fprintf(stderr, "hakios-mtp: persisted previous boot log (%zu bytes) to %s/boot-1.log\n", len, HK_VAR_LOG_DIR);
-		}
-		free(buf);
+	static int boot_done, panic_done;
+	if (!boot_done) {
+		boot_done = persist_previous_log("kern.hakios.lastlog", "previous-boot.log", "boot", ".last-boot-hash");
 	}
-	buf = read_sysctl_alloc("kern.hakios.lastpanic", &len);
-	if (buf) {
-		save_mtp_log_buf("previous-panic.log", buf, len);
-		if (hk_rotate_and_save(HK_VAR_LOG_DIR, "panic", ".last-panic-hash", buf, len, HK_LOG_ROTATE_KEEP) > 0) {
-			fprintf(stderr, "hakios-mtp: persisted previous panic log (%zu bytes) to %s/panic-1.log\n", len, HK_VAR_LOG_DIR);
-		}
-		free(buf);
+	if (!panic_done) {
+		panic_done = persist_previous_log("kern.hakios.lastpanic", "previous-panic.log", "panic", ".last-panic-hash");
 	}
 }
 #endif
@@ -1264,6 +1274,7 @@ save_logs(int force)
 
 	if (stdio_mode || (!force && now - saved < LOG_EVERY_S)) return;
 	saved = now;
+	persist_previous_logs();
 	sync_metal_args();
 	{
 		size_t len = 0;
@@ -1291,9 +1302,6 @@ main(int argc, char **argv)
 		fprintf(stderr, "usage: hakios-mtp --daemon | --stdio ROOT\n");
 		return 2;
 	}
-#ifdef __APPLE__
-	persist_previous_logs();
-#endif
 	save_logs(1);
 	for (;;) {
 		if (transport_attach()) {

@@ -3,6 +3,7 @@
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/boot.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
@@ -207,9 +208,12 @@ dt_phys_sysctl(struct sysctl_req *req, const char *pa_prop, const char *size_pro
 		return ENOENT;
 	memcpy(&len, value, sizeof(len));
 	if (!pa || !len || len > max_len || (pa & 0xfffu)) return ENOENT;
-	if (!req->oldptr) return SYSCTL_OUT(req, NULL, len);
 	uint64_t off = pa & (PAGE_SIZE - 1);
 	vm_size_t map = round_page(off + len);
+	const boot_args *args = PE_state.bootArgs;
+	if (!args || pa - off > UINT64_MAX - map || args->physBase > UINT64_MAX - args->memSize ||
+	    (pa - off < args->physBase + args->memSize && pa - off + map > args->physBase)) return EINVAL;
+	if (!req->oldptr) return SYSCTL_OUT(req, NULL, len);
 	const volatile uint8_t *src = (const volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)(pa - off), map, VM_WIMG_WCOMB);
 	if (!src) return ENOMEM;
 	uint8_t *buffer = kalloc_data(len, Z_WAITOK);

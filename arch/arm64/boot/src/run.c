@@ -117,7 +117,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	uint64_t ba_pa = dt_pa + dt_max;
 	uint64_t top = ba_pa + PAGE_SIZE_MAX;
 
-	if (win_size < top - phys_base + 0x4000000ULL) {
+	if (win_size <= TAIL_RESERVE + 0x4000000ULL || phys_base > ~0ULL - win_size ||
+	    top < phys_base || top > RAMLOG_BASE - 0x4000000ULL) {
 		print("not enough contiguous RAM\n");
 		return 0;
 	}
@@ -451,6 +452,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "#address-cells", 2);
 	dt_prop_u32(&w, "#size-cells", 2);
 
+	if (ramlog_active_pa || ramlog_probe_pa != RAMLOG_BASE) {
+		lastlog_load_range(win_base, win_size);
+	}
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
 	if (usbhost_handoff != NULL) dt_prop_u64(&w, "usbhost-handoff-pa", (uint64_t)(uintptr_t)usbhost_handoff);
@@ -594,6 +598,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	uint64_t pram_reg[2] = { PANIC_LOG_BASE, PANIC_LOG_SIZE };
 	memset((void *)PANIC_LOG_BASE, 0, PANIC_LOG_SIZE);
+	flush_dcache(PANIC_LOG_BASE, PANIC_LOG_BASE + PANIC_LOG_SIZE);
 	dt_begin(&w, "pram");
 	dt_prop(&w, "reg", pram_reg, sizeof(pram_reg));
 	dt_end(&w);
@@ -817,6 +822,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	const char *klog = (const char *)loader_ctx[CTX_LOG_PA];
 	uint64_t klog_len = loader_ctx[CTX_LOG_LEN];
 	uint64_t reason = loader_ctx[CTX_REASON];
+	uint64_t log_pa = (uint64_t)(uintptr_t)klog;
+	if (log_pa < kern_lo || log_pa >= kern_hi || klog_len > kern_hi - log_pa || klog_len > sizeof(out_buf)) {
+		klog = NULL;
+		klog_len = 0;
+	}
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		print("return-path self test passed\n");
 		set_result("selftest-ok", 0, 0);
