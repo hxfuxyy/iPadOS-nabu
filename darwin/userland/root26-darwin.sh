@@ -15,6 +15,9 @@ JOBS=${JOBS-"
 "}
 [ -f "$OBJ/libhakios.dylib" ] || { echo "root26-darwin.sh: no libraries in $OBJ: darwin/userland/inj26.sh first" >&2; exit 1; }
 [ -s "$IOS/var.skel" ] || { echo "root26-darwin.sh: no $IOS/var.skel: darwin/tools/unpack.sh makes it" >&2; exit 1; }
+if [ "$BOARD" = nabu ]; then
+	[ -f "$OBJ/libhakios-autojoin.dylib" ] || { echo "rebuild libhakios-autojoin with inj26.sh" >&2; exit 1; }
+fi
 if [ "$BOARD" = nabu ] && [ -z "${SETTINGS_NUDE:-}" ] &&
     { [ ! -f "$OBJ/libhakios-identity.dylib" ] || [ ! -f "$OBJ/libhakios-wifi-settings.dylib" ]; }; then
 	echo "root26-darwin.sh: rebuild the Nabu Settings libraries with darwin/userland/inj26.sh" >&2
@@ -139,6 +142,7 @@ cat >> "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios-app.dylib Sileo
 CONF
 if [ "$BOARD" = nabu ]; then
+	echo "/hakios/lib/libhakios-autojoin.dylib SpringBoard" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
@@ -317,6 +321,9 @@ done
 rm -f "$ENT"
 if [ -x "$OBJ/trollinstall" ]; then
     install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
+fi
+if [ "$BOARD" = nabu ]; then
+	export OSLOG="${OSLOG:-} com.apple.wifid com.apple.SpringBoard com.apple.symptomsd"
 fi
 (cd "$US" && ALLOW="audio bluetooth BTServer duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then

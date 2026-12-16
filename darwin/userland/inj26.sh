@@ -81,6 +81,8 @@ $DYN -F"$SDK/System/Library/PrivateFrameworks" -fblocks -fobjc-arc -dynamiclib \
 	-install_name /hakios/lib/libhakios-identity.dylib -framework Foundation -framework IOKit \
 	-framework Preferences -lMobileGestalt -o "$O/libhakios-identity.dylib" \
 	"$US/src/inject_identity.m" "$RN/userland/storage.m"
+$DYN -fblocks -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-autojoin.dylib -framework Foundation -lobjc \
+	-o "$O/libhakios-autojoin.dylib" "$RN/userland/wifi_autojoin.m"
 $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-wifi-settings.dylib -framework Foundation -lobjc -Wl,-undefined,dynamic_lookup \
 	-o "$O/libhakios-wifi-settings.dylib" "$RN/userland/wifi_settings.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-tweaks.dylib -framework CoreFoundation -lobjc -o "$O/libhakios-tweaks.dylib" "$RN/../components/tweaks/inject_tweaks.c"

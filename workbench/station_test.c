@@ -221,10 +221,15 @@ scan(void)
 	CHECK(!hakios_sta_present() && hakios_sta_ask_scan(&what) != 0, "no radio yet: refused");
 	hakios_sta_attach(&radio);
 	CHECK(hakios_sta_present() && had(HAKIOS_STA_POWER, 1), "the radio is there, and on");
+	CHECK(hakios_sta_heard(2, &bss) && !hakios_sta_heard(3, &bss), "boot scan available on attach");
+	networks = 2;
 	CHECK(hakios_sta_ask_scan(&what) == 0, "a scan asked for");
 	WAIT_FOR(had(HAKIOS_STA_SCAN_DONE, 0), 3000);
 	CHECK(had(HAKIOS_STA_SCAN_DONE, 0) && called("scan "), "done: %s", calls);
-	CHECK(hakios_sta_heard(2, &bss) && memcmp(bss.ssid, "net2", 4) == 0 && !hakios_sta_heard(3, &bss), "three networks, by index");
+	CHECK(hakios_sta_heard(1, &bss) && memcmp(bss.ssid, "net1", 4) == 0 && !hakios_sta_heard(2, &bss), "new scan replaces boot scan");
+	CHECK(hakios_sta_ask_power(false) == 0, "power off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	CHECK(!hakios_sta_heard(0, &bss), "no stale results after power off");
 }
 
 /* a radio that hears more than the list has room for: the list keeps what fits */

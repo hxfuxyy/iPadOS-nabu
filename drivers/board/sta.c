@@ -212,6 +212,9 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			if (!power_on) {
 				signal_at = 0;
 			}
+			if (!power_on && error == 0) {
+				heard_count = 0;
+			}
 			if (!asked_power && error != 0) {
 				sta_on = !power_on;
 			}
@@ -355,6 +358,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 		thread_deallocate(thread);
 		sta_thread_made = true;
 	}
+	ops->heard(heard_one, NULL);
 	channel_count = ops->channels(channels, CHANNELS_MOST);
 	if (channel_count > CHANNELS_MOST) {
 		channel_count = CHANNELS_MOST;
