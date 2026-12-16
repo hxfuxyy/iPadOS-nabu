@@ -64,14 +64,34 @@ print_memory_map(void)
 #define LOW_DMA_SIZE        0x8000000ULL
 static uint64_t low_dma;
 
+#define LOW32_LIMIT         0x100000000ULL
+#define MIN_LOW32_DMA_ROOM  0x18000000ULL /* 128 MiB low_dma + >= 256 MiB XNU <4 GiB DMA */
+#define MIN_LOW32_WIN_SIZE  0x40000000ULL /* prefer <4 GiB window if at least 1 GiB total */
+
+struct window_choice {
+	uint64_t low_base, low_size;
+	uint64_t any_base, any_size;
+};
+
 static void
-consider_window_candidate(uint64_t lo, uint64_t hi, uint64_t *best_base, uint64_t *best_size)
+consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 {
 	lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
 	hi &= ~(BASE_ALIGN - 1);
-	if (hi > lo && hi - lo > *best_size) {
-		*best_base = lo;
-		*best_size = hi - lo;
+	if (hi <= lo) {
+		return;
+	}
+	uint64_t sz = hi - lo;
+	if (sz > ch->any_size) {
+		ch->any_base = lo;
+		ch->any_size = sz;
+	}
+	if (lo < LOW32_LIMIT) {
+		uint64_t low_end = hi < LOW32_LIMIT ? hi : LOW32_LIMIT;
+		if (low_end - lo >= MIN_LOW32_DMA_ROOM && sz >= MIN_LOW32_WIN_SIZE && sz > ch->low_size) {
+			ch->low_base = lo;
+			ch->low_size = sz;
+		}
 	}
 }
 
@@ -81,6 +101,7 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 	static uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
 	uint32_t desc_ver;
+	struct window_choice ch = {0, 0, 0, 0};
 	uint64_t best_base = 0, best_size = 0;
 	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
 	struct { uint64_t lo, hi; } runs[128];
@@ -122,14 +143,25 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 		uint64_t lo = runs[i].lo, hi = runs[i].hi;
 		if (lo < pay_hi && hi > pay_lo) {
 			if (pay_lo > lo) {
-				consider_window_candidate(lo, pay_lo, &best_base, &best_size);
+				consider_window_candidate(lo, pay_lo, &ch);
 			}
 			if (hi > pay_hi) {
-				consider_window_candidate(pay_hi, hi, &best_base, &best_size);
+				consider_window_candidate(pay_hi, hi, &ch);
 			}
 		} else {
-			consider_window_candidate(lo, hi, &best_base, &best_size);
+			consider_window_candidate(lo, hi, &ch);
 		}
+	}
+	/*
+	 * Prefer a window that starts below 4 GiB so XNU's 32-bit DMA allocators
+	 * (mpss/Wi-Fi, fastrpc/SLPI sensors, xiaomi_kb, camera, fb_flip) have pages < 4 GiB.
+	 */
+	if (ch.low_size != 0) {
+		best_base = ch.low_base;
+		best_size = ch.low_size;
+	} else {
+		best_base = ch.any_base;
+		best_size = ch.any_size;
 	}
 	if (best_size > MAX_MEM_SIZE) {
 		best_size = MAX_MEM_SIZE;
@@ -147,6 +179,7 @@ choose_window(const struct payload_info *pi)
 	if (win_size != 0) {
 		return 1;
 	}
+	print_memory_map();
 	int found = find_window_range(&best_base, &best_size);
 	if (found < 0) {
 		return 0;
