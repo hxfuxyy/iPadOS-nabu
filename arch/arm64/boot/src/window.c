@@ -51,9 +51,13 @@ print_memory_map(void)
 		if (d->type < 16) {
 			totals[d->type] += d->pages << 12;
 		}
+		uint64_t start = d->phys_start, end = start + (d->pages << 12);
 		if (d->pages >= 256) {
-			print("  %x - %x  type %d  %d MB\n", d->phys_start, d->phys_start + (d->pages << 12), (uint64_t)d->type,
+			print("  %x - %x  type %d  %d MB\n", start, end, (uint64_t)d->type,
 			    d->pages >> 8);
+		} else if (start < 0x140100000ULL && end > 0x13FF00000ULL) {
+			print("  %x - %x  type %d  %d KB (gap)\n", start, end, (uint64_t)d->type,
+			    d->pages << 2);
 		}
 	}
 	for (int t = 0; t < 16; t++) {

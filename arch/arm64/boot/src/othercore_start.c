@@ -159,7 +159,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			}
 		}
 		if (arrived && live != NULL &&
-		    seconds_since(last_snapshot) >= (seconds_since(started) < 120 ? 10u : 30u)) {
+		    seconds_since(started) >= 90u &&
+		    seconds_since(last_snapshot) >= 60u &&
+		    (!block_enabled || block_shared.ask.request == block_shared.answer.answered)) {
 			log_snapshot(live, slide);
 			last_snapshot = READ_SYSREG(CNTVCT_EL0);
 		}

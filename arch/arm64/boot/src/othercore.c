@@ -441,7 +441,5 @@ log_snapshot(const struct kernel_live *live, uint64_t slide)
 	}
 	if (!len) return;
 	clean_dcache((uint64_t)(uintptr_t)logdump_buf, (uint64_t)(uintptr_t)logdump_buf + len);
-	if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, 0, len, logdump_buf)) && bio->flush_blocks != NULL) {
-		bio->flush_blocks(bio);
-	}
+	(void)bio->write_blocks(bio, bio->media->media_id, 0, len, logdump_buf);
 }
