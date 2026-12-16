@@ -23,6 +23,7 @@ lld-link \
 	/subsystem:efi_application \
 	/entry:efi_main \
 	/nodefaultlib \
+	/base:0xA1000000 \
 	/Brepro \
 	"/out:$OUT" \
 	"$OBJ"
