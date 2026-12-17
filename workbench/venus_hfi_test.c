@@ -779,6 +779,41 @@ test_requeue_and_eviction_policy(void)
 	assert(venus_pick_eviction_victim(idle_vs_active_for_enc, 2, p1080, true, VENUS_KERNEL_IDLE_EVICT_NS) == 1);
 }
 
+static void
+test_seq_change_resume_and_output_order(void)
+{
+	const struct venus_hfi_output_order order = venus_output_order(9, VENUS_OUTPUT_ORDER_DECODE);
+	const uint32_t expected[] = { 24, VENUS_SESSION_SET_PROPERTY, 9, 1, 0x1203005, 0x1000002 };
+	assert(memcmp(order.words, expected, sizeof(expected)) == 0);
+	assert(order.words[0] == sizeof(order.words));
+	assert(VENUS_OUTPUT_ORDER_DECODE != VENUS_OUTPUT_ORDER_DISPLAY);
+
+	uint32_t live_pkt[] = {
+		64, VENUS_EVENT_NOTIFY, 7, VENUS_EVENT_SEQUENCE_CHANGED, 16777217, 3,
+		VENUS_FRAME_SIZE, VENUS_BUFFER_OUTPUT, 1088, 1088,
+		VENUS_VDEC_PIXEL_BITDEPTH, VENUS_BUFFER_OUTPUT, VENUS_BITDEPTH_8,
+		VENUS_VDEC_PIC_STRUCT, 1,
+	};
+	struct venus_seq_change seq;
+	venus_parse_seq_changed(live_pkt, sizeof(live_pkt) / sizeof(live_pkt[0]), &seq);
+	assert(seq.has_size && seq.width == 1088 && seq.height == 1088);
+	assert(live_pkt[4] == VENUS_SEQUENCE_SUFFICIENT);
+	assert(venus_seq_change_step(live_pkt[4], &seq) == VENUS_SEQ_RESUME);
+	assert(venus_seq_change_step(VENUS_SEQUENCE_INSUFFICIENT, &seq) == VENUS_SEQ_REALLOC);
+	assert(venus_seq_change_step(0, &seq) == VENUS_SEQ_REJECT);
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT + 7, &seq) == VENUS_SEQ_REJECT);
+
+	struct venus_seq_change ten_bit = seq;
+	ten_bit.bit_depth = 2;
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &ten_bit) == VENUS_SEQ_REJECT);
+	struct venus_seq_change tiny = seq;
+	tiny.width = 16;
+	tiny.height = 16;
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &tiny) == VENUS_SEQ_REJECT);
+	struct venus_seq_change no_size = { 0 };
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &no_size) == VENUS_SEQ_RESUME);
+}
+
 int
 main(void)
 {
@@ -802,6 +837,7 @@ main(void)
 	test_encode_annexb_and_nv12_pack();
 	test_multi_session_slots();
 	test_requeue_and_eviction_policy();
+	test_seq_change_resume_and_output_order();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

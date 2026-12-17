@@ -1390,6 +1390,7 @@ struct venus_stream_session {
 	uint64_t saved_idr_pts;
 	uint64_t saved_idr_seq;
 	bool saved_idr_decoded;
+	unsigned seq_changes;
 	bool seq_change_pending;
 	bool reconfiguring;
 	bool flushing;
@@ -1712,8 +1713,9 @@ venus_stream_handle_fbd(struct venus_stream_session *s, const uint32_t *pkt, uns
 	struct venus_frame_info info;
 	int r = venus_fill_done_ex(pkt, words, &s->plan, s->width, s->height, &info);
 	if (s->fill_done++ == 0) {
-		hakios_say("venus: stream first FILL_BUFFER_DONE (result %d, output2 %d, flags %#x, %ux%u)\n", r,
-		    r < 0 ? -1 : (int)info.is_output2, r < 0 ? 0 : info.flags, s->width, s->height);
+		hakios_say("venus: stream first FILL_BUFFER_DONE (result %d, output2 %d, flags %#x, %ux%u, after %llu inputs)\n", r,
+		    r < 0 ? -1 : (int)info.is_output2, r < 0 ? 0 : info.flags, s->width, s->height,
+		    (unsigned long long)s->input_seq);
 	}
 	if (r < 0) {
 		if (s->fill_bad++ < 4) {
@@ -2121,6 +2123,40 @@ venus_stream_reconfigure(struct venus_slot *slot, uint32_t mode)
 	return true;
 }
 
+static bool
+venus_stream_apply_seq_change(struct venus_slot *slot)
+{
+	struct venus_stream_session *s = &slot->dec;
+	if (!s->seq_change_pending) {
+		return true;
+	}
+	struct venus_seq_change seq = s->seq_change;
+	uint32_t mode = s->seq_change_mode;
+	s->seq_change_pending = false;
+	enum venus_seq_step step = venus_seq_change_step(mode, &seq);
+	bool say = s->seq_changes++ < 4;
+	if (say) {
+		hakios_say("venus: stream slot %u sequence changed (mode %#x, size %d %ux%u, depth %d %u, step %d)\n",
+		    slot->slot_index, mode, seq.has_size, seq.width, seq.height, seq.has_bit_depth, seq.bit_depth,
+		    (int)step);
+	}
+	if (step == VENUS_SEQ_REJECT) {
+		return false;
+	}
+	if (seq.has_size) {
+		s->width = seq.width;
+		s->height = seq.height;
+	}
+	if (!venus_stream_reconfigure(slot, mode)) {
+		return false;
+	}
+	if (say) {
+		hakios_say("venus: stream slot %u resumed after sequence change (%u inputs, %u outputs filled)\n",
+		    slot->slot_index, s->empty_done, s->fill_done);
+	}
+	return true;
+}
+
 static int
 venus_stream_pump(struct venus_slot *slot)
 {
@@ -2128,28 +2164,9 @@ venus_stream_pump(struct venus_slot *slot)
 	if (venus_pump_messages() < 0 || s->faulted) {
 		return -1;
 	}
-	if (s->seq_change_pending) {
-		struct venus_seq_change seq = s->seq_change;
-		uint32_t mode = s->seq_change_mode;
-		s->seq_change_pending = false;
-		hakios_say("venus: stream sequence changed (mode %u, size %d %ux%u, depth %d %u)\n",
-		    mode, seq.has_size, seq.width, seq.height, seq.has_bit_depth, seq.bit_depth);
-		if (seq.has_bit_depth && seq.bit_depth != VENUS_BITDEPTH_8) {
-			s->faulted = true;
-			return -1;
-		}
-		if (seq.has_size) {
-			if (!venus_dims_valid(seq.width, seq.height)) {
-				s->faulted = true;
-				return -1;
-			}
-			s->width = seq.width;
-			s->height = seq.height;
-		}
-		if (!venus_stream_reconfigure(slot, mode)) {
-			s->faulted = true;
-			return -1;
-		}
+	if (s->seq_change_pending && !venus_stream_apply_seq_change(slot)) {
+		s->faulted = true;
+		return -1;
 	}
 	if (venus_fbd_should_requeue(s->seq_change_pending, s->reconfiguring, s->flushing)) {
 		(void)venus_queue_output_buffers(s);
@@ -2285,8 +2302,10 @@ venus_stream_create(struct venus_slot *slot, struct venus_session_params *params
 
 	const struct venus_h264_nv12 config = venus_nv12_config(s->session_id, hfi_codec, s->width, s->height, 128, 32);
 	const uint32_t work_mode[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_WORK_MODE, 1 };
+	const struct venus_hfi_output_order order = venus_output_order(s->session_id, VENUS_OUTPUT_ORDER_DECODE);
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, s->session_id, 1, VENUS_BUFFER_REQUIREMENTS };
-	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, config.input_size) &&
+	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, order.words) &&
+	    venus_send(&venus_hw, config.input_size) &&
 	    venus_send(&venus_hw, config.output_size) && venus_send(&venus_hw, config.dpb_format) &&
 	    venus_send(&venus_hw, config.output_format) && venus_send(&venus_hw, config.output_planes) &&
 	    venus_send(&venus_hw, config.primary) && venus_send(&venus_hw, config.secondary) &&
@@ -2339,7 +2358,7 @@ venus_stream_create(struct venus_slot *slot, struct venus_session_params *params
 	params->min_output_bytes = venus_nv12_frame_bytes(s->width, s->height);
 	s->active = true;
 	slot->last_activity_ns = venus_now_ns();
-	hakios_say("venus: stream ready (slot %u, %ux%u, %u bytes)\n",
+	hakios_say("venus: stream ready (slot %u, %ux%u, %u bytes, decode order)\n",
 	    slot->slot_index, s->width, s->height, s->plan.bytes);
 	return 0;
 }
@@ -2483,6 +2502,7 @@ venus_stream_dequeue(struct venus_slot *slot, struct venus_dequeue_req *req)
 		return EIO;
 	}
 	unsigned timeout_ms = req->timeout_ms > 5000 ? 5000 : req->timeout_ms;
+	uint32_t session_id = s->session_id;
 	for (unsigned elapsed = 0; elapsed <= timeout_ms; elapsed++) {
 		if (venus_stream_pump(slot) < 0) {
 			return EIO;
@@ -2491,7 +2511,15 @@ venus_stream_dequeue(struct venus_slot *slot, struct venus_dequeue_req *req)
 			break;
 		}
 		if (elapsed < timeout_ms) {
+			lck_mtx_unlock(&venus_lock);
 			sleep_us(1000);
+			lck_mtx_lock(&venus_lock);
+			if (slot->kind != VENUS_SLOT_DECODE || !s->active || !s->started || s->session_id != session_id) {
+				return ESTALE;
+			}
+			if (s->faulted || !slot->payload) {
+				return EIO;
+			}
 		}
 	}
 	if (s->ready_count == 0) {
@@ -2606,7 +2634,6 @@ venus_stream_flush(struct venus_slot *slot)
 		s->faulted = true;
 		return EIO;
 	}
-	s->seq_change_pending = false;
 	s->reconfiguring = false;
 	memset(s->input_busy, 0, sizeof(s->input_busy));
 	memset(s->input_rec, 0, sizeof(s->input_rec));
@@ -2617,7 +2644,13 @@ venus_stream_flush(struct venus_slot *slot)
 	s->ready_head = s->ready_tail = s->ready_count = 0;
 	s->draining = false;
 	s->eos_seen = false;
-	if (!venus_queue_output_buffers(s)) {
+	if (s->seq_change_pending) {
+		hakios_say("venus: stream slot %u flush finishing a pending sequence change\n", slot->slot_index);
+		if (!venus_stream_apply_seq_change(slot)) {
+			s->faulted = true;
+			return EIO;
+		}
+	} else if (!venus_queue_output_buffers(s)) {
 		s->faulted = true;
 		return EIO;
 	}

@@ -57,6 +57,9 @@ enum {
 	VENUS_VDEC_PIC_STRUCT = 0x1003009,
 	VENUS_VDEC_COLOUR_SPACE = 0x100300a,
 	VENUS_VDEC_ENTROPY = 0x1004004,
+	VENUS_VDEC_OUTPUT_ORDER = 0x1203005,
+	VENUS_OUTPUT_ORDER_DISPLAY = 0x1000001,
+	VENUS_OUTPUT_ORDER_DECODE = 0x1000002,
 	VENUS_VENC_H264_ENTROPY_CONTROL = 0x2005002,
 	VENUS_VENC_RATE_CONTROL = 0x2005004,
 	VENUS_VENC_TARGET_BITRATE = 0x2006001,
@@ -145,6 +148,10 @@ struct venus_hfi_flush {
 	uint32_t words[4];
 };
 
+struct venus_hfi_output_order {
+	uint32_t words[6];
+};
+
 struct venus_h264_enc_config {
 	uint32_t input_size[8], output_size[8];
 	uint32_t input_format[7], input_planes[15];
@@ -177,6 +184,13 @@ venus_nv12_frame_bytes(uint32_t width, uint32_t height)
 	uint32_t y_lines = venus_nv12_scanlines(height);
 	uint32_t uv_lines = (((height + 1u) / 2u) + 15u) & ~15u;
 	return stride * (y_lines + uv_lines);
+}
+
+static inline struct venus_hfi_output_order
+venus_output_order(uint32_t session, uint32_t order)
+{
+	return (struct venus_hfi_output_order) { { 24, VENUS_SESSION_SET_PROPERTY, session, 1,
+	    VENUS_VDEC_OUTPUT_ORDER, order } };
 }
 
 static inline struct venus_hfi_flush

@@ -264,6 +264,30 @@ venus_fbd_should_requeue(bool seq_change_pending, bool reconfiguring, bool flush
 	return !seq_change_pending && !reconfiguring && !flushing;
 }
 
+enum venus_seq_step {
+	VENUS_SEQ_REJECT = 0,
+	VENUS_SEQ_RESUME = 1,
+	VENUS_SEQ_REALLOC = 2,
+};
+
+static inline enum venus_seq_step
+venus_seq_change_step(uint32_t mode, const struct venus_seq_change *seq)
+{
+	if (seq->has_bit_depth && seq->bit_depth != VENUS_BITDEPTH_8) {
+		return VENUS_SEQ_REJECT;
+	}
+	if (seq->has_size && !venus_dims_valid(seq->width, seq->height)) {
+		return VENUS_SEQ_REJECT;
+	}
+	if (mode == VENUS_SEQUENCE_SUFFICIENT) {
+		return VENUS_SEQ_RESUME;
+	}
+	if (mode == VENUS_SEQUENCE_INSUFFICIENT) {
+		return VENUS_SEQ_REALLOC;
+	}
+	return VENUS_SEQ_REJECT;
+}
+
 static inline void
 venus_parse_seq_changed(const uint32_t *p, unsigned words, struct venus_seq_change *out)
 {

@@ -372,7 +372,7 @@ struct HakiosVenusDecoder {
 	uint32_t pool_height;
 	struct HakiosVenusPendingFrame pending[VENUS_MAX_PENDING_FRAMES];
 	size_t pending_count;
-	uint32_t submitted, decoded, emit_errors, reported_errors;
+	uint32_t submitted, decoded, emit_errors, reported_errors, handover_drops;
 };
 
 struct HakiosCMBaseClass {
@@ -617,7 +617,7 @@ venus_vt_registry_update(struct HakiosVenusDecoder *dec, bool has_hw, uint64_t p
 }
 
 static void
-venus_vt_release_sw_session(struct HakiosVenusDecoder *dec)
+venus_vt_release_sw_session(struct HakiosVenusDecoder *dec, bool wait_frames)
 {
 	VTDecompressionSessionRef sw = dec->sw_session;
 	dec->sw_session = NULL;
@@ -625,6 +625,9 @@ venus_vt_release_sw_session(struct HakiosVenusDecoder *dec)
 		return;
 	}
 	pthread_mutex_unlock(&dec->lock);
+	if (wait_frames && vt_decomp_session_wait_async) {
+		(void)vt_decomp_session_wait_async(sw);
+	}
 	if (vt_decomp_session_invalidate) {
 		vt_decomp_session_invalidate(sw);
 	}
@@ -1359,6 +1362,30 @@ venus_vt_decode_sw(struct HakiosVenusDecoder *dec, void *frameRef, CMSampleBuffe
 }
 
 static OSStatus
+venus_vt_decode_evicted(struct HakiosVenusDecoder *dec, void *frameRef, CMSampleBufferRef sample, bool sync,
+    VTDecodeFrameFlags decodeFlags, VTDecodeInfoFlags *infoFlagsOut)
+{
+	if (sync || dec->sw_session) {
+		dec->handover_drops = 0;
+		return venus_vt_decode_sw(dec, frameRef, sample, decodeFlags, infoFlagsOut);
+	}
+	if (dec->handover_drops++ == 0) {
+		venus_vt_say("%ux%u: dropping frames until the next sync frame after losing the hw slot\n",
+		    dec->width, dec->height);
+	}
+	void *session = dec->session;
+	if (infoFlagsOut) {
+		*infoFlagsOut |= kVTDecodeInfo_FrameDropped;
+	}
+	if (session && vt_decoder_session_emit_decoded_frame && frameRef) {
+		pthread_mutex_unlock(&dec->lock);
+		vt_decoder_session_emit_decoded_frame(session, frameRef, noErr, kVTDecodeInfo_FrameDropped, NULL);
+		pthread_mutex_lock(&dec->lock);
+	}
+	return noErr;
+}
+
+static OSStatus
 venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef format)
 {
 	struct HakiosVenusDecoder *dec = venus_vt_storage_from_decoder(decoder);
@@ -1372,9 +1399,10 @@ venus_vt_begin_session(void *decoder, void *session, CMVideoFormatDescriptionRef
 	}
 	venus_vt_stop_thread(dec);
 	venus_vt_pending_drain(dec, noErr, kVTDecodeInfo_FrameDropped);
-	venus_vt_release_sw_session(dec);
+	venus_vt_release_sw_session(dec, false);
 	venus_vt_close_fd(dec);
 	dec->evicted = false;
+	dec->handover_drops = 0;
 
 	FourCharCode subtype = CMFormatDescriptionGetMediaSubType(format);
 	uint32_t codec = 0;
@@ -1529,6 +1557,9 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 				out_buf = NULL;
 			}
 			pthread_mutex_lock(&dec->lock);
+			if (fd >= 0 && !dec->invalidated && dec->fd < 0) {
+				venus_vt_release_sw_session(dec, true);
+			}
 			if (dec->invalidated) {
 				pthread_mutex_unlock(&dec->lock);
 				free(in_buf);
@@ -1537,7 +1568,6 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 				return kVTInvalidSessionErr;
 			}
 			if (fd >= 0 && dec->fd < 0) {
-				venus_vt_release_sw_session(dec);
 				dec->fd = fd;
 				dec->in_buf = in_buf;
 				dec->in_cap = in_cap;
@@ -1552,7 +1582,9 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 					dec->dq_started = true;
 				}
 				venus_vt_registry_update(dec, true, (uint64_t)width * (uint64_t)height, venus_vt_now_ns(), dec->submitted);
-				venus_vt_say("%ux%u: re-acquired hw slot\n", width, height);
+				venus_vt_say("%ux%u: re-acquired hw slot after %u dropped frames\n", width, height,
+				    dec->handover_drops);
+				dec->handover_drops = 0;
 			} else if (fd >= 0) {
 				free(in_buf);
 				free(out_buf);
@@ -1560,7 +1592,7 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 			}
 		}
 		if (dec->fd < 0) {
-			OSStatus sw_status = venus_vt_decode_sw(dec, frameRef, sample, decodeFlags, infoFlagsOut);
+			OSStatus sw_status = venus_vt_decode_evicted(dec, frameRef, sample, sync, decodeFlags, infoFlagsOut);
 			pthread_mutex_unlock(&dec->lock);
 			return sw_status;
 		}
@@ -1675,7 +1707,7 @@ venus_vt_decode_frame(void *decoder, void *frameRef, CMSampleBufferRef sample,
 			struct HakiosVenusPendingFrame pf;
 			(void)venus_vt_pending_pop(dec, cookie, true, &pf);
 			venus_vt_pending_drain(dec, noErr, kVTDecodeInfo_FrameDropped);
-			OSStatus sw_status = venus_vt_decode_sw(dec, frameRef, sample, decodeFlags, infoFlagsOut);
+			OSStatus sw_status = venus_vt_decode_evicted(dec, frameRef, sample, sync, decodeFlags, infoFlagsOut);
 			pthread_mutex_unlock(&dec->lock);
 			return sw_status;
 		}
@@ -1830,7 +1862,7 @@ venus_vt_invalidate(void *cm_obj)
 		venus_vt_registry_remove(dec, false);
 		venus_vt_stop_thread(dec);
 		venus_vt_pending_drain(dec, kVTInvalidSessionErr, 0);
-		venus_vt_release_sw_session(dec);
+		venus_vt_release_sw_session(dec, false);
 		venus_vt_close_fd_ex(dec, true, true);
 		dec->session = NULL;
 	}
