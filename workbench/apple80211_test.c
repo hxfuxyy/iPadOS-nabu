@@ -343,7 +343,15 @@ join(void)
 	assoc.ssid_length = 33;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL, "a name of 33 bytes");
 	assoc.ssid_length = 0;
+	event_code_count = 0;
+	memset(event_payload, 0, sizeof(event_payload));
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL, "no name");
+	struct apple80211_assoc_done refused;
+	memcpy(&refused, event_payload, sizeof(refused));
+	CHECK(event_code_count == 1 && event_codes[0] == EVENT_ASSOC_DONE && refused.result == 2 &&
+	    refused.result_available == 1, "a refused join is answered with a failed association: %u events, result %u",
+	    event_code_count, refused.result);
+	CHECK(request(false, 21, NULL, 0, &answered) == 0 && answered.req_val == 2, "and the join result says so");
 	assoc.ssid_length = 4;
 	CHECK(request(true, 20, &assoc, offsetof(struct apple80211_assoc, rest) - 1, NULL) == EINVAL, "a request cut short");
 	assoc.key_cipher = CIPHER_PMK;

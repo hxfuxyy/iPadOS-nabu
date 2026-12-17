@@ -93,6 +93,15 @@ rejoin_later(void)
 }
 
 static void
+join_dropped(bool dropped, const char *why)
+{
+	if (dropped) {
+		hakios_wifi_tell("sta: queued join dropped: %s\n", why);
+		hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, ECANCELED);
+	}
+}
+
+static void
 signal_later(uint32_t ms)
 {
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &signal_at);
@@ -326,7 +335,10 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 	thread_t thread;
 
 	if (ops == NULL) {
+		bool dropped;
+
 		lck_mtx_lock(&sta_lock);
+		dropped = asked_join && !rejoining;
 		__atomic_store_n(&sta_ops, NULL, __ATOMIC_RELEASE);
 		asked_power = asked_scan = asked_join = asked_leave = asked_pmk = false;
 		bzero(&asked_join_what, sizeof(asked_join_what));
@@ -340,6 +352,7 @@ hakios_sta_attach(const struct hakios_sta_ops *ops)
 		}
 		heard_count = channel_count = 0;
 		lck_mtx_unlock(&sta_lock);
+		join_dropped(dropped, "the station went away");
 		return;
 	}
 	if (heard == NULL) {
@@ -431,6 +444,8 @@ hakios_sta_ask_power(bool on)
 		lck_mtx_unlock(&sta_lock);
 		return 0;
 	}
+	bool dropped = !on && asked_join && !rejoining;
+
 	sta_on = on;
 	asked_power = true;
 	asked_power_on = on;
@@ -444,6 +459,7 @@ hakios_sta_ask_power(bool on)
 	}
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
+	join_dropped(dropped, "the radio is turned off");
 	return 0;
 }
 
@@ -505,6 +521,8 @@ hakios_sta_ask_leave(void)
 		lck_mtx_unlock(&sta_lock);
 		return ENXIO;
 	}
+	bool dropped = asked_join && !rejoining;
+
 	asked_leave = true;
 	asked_join = asked_pmk = false;
 	rejoin_at = 0;
@@ -515,6 +533,7 @@ hakios_sta_ask_leave(void)
 	lck_mtx_unlock(&sta_lock);
 	hakios_wifi_tell("sta: leave queued\n");
 	thread_wakeup((event_t)&sta_ops);
+	join_dropped(dropped, "a leave was asked for");
 	return 0;
 }
 

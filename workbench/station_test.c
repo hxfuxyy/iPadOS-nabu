@@ -611,6 +611,51 @@ standing_rejoin_state_and_events(void)
 	    "standing rejoin state: phase=%d sec=%d rssi=%d", st.phase, st.security, st.bss.rssi);
 }
 
+/* a join still waiting when a leave, power off or detach comes is answered, so wifid does not wait for it */
+static void
+queued_join_dropped(void)
+{
+	struct hakios_sta_join home = network("home");
+	struct hakios_sta_scan what = { 0 };
+
+	hakios_sta_attach(&radio);
+	scan_takes_ms = 300;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "a long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0 && hakios_sta_ask_leave() == 0, "a join, then a leave");
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "the dropped join is over");
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(!called("join:"), "never reached the radio: %s", calls);
+
+	events_n = 0;
+	calls[0] = 0;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "another long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0 && hakios_sta_ask_power(false) == 0, "a join, then off");
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "dropped by power off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 1), 3000);
+
+	events_n = 0;
+	calls[0] = 0;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "a third long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0, "a join");
+	hakios_sta_attach(NULL);
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "dropped when the station goes");
+
+	events_n = 0;
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join(&home) == 0, "a join that runs");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(!had(HAKIOS_STA_JOIN_DONE, ECANCELED) && had(HAKIOS_STA_JOIN_DONE, 0), "not dropped once begun");
+	CHECK(hakios_sta_ask_leave() == 0, "leave once joined");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 0), 3000);
+	CHECK(!had(HAKIOS_STA_JOIN_DONE, ECANCELED), "a leave after the join drops nothing");
+	scan_takes_ms = 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -623,7 +668,7 @@ main(int argc, char **argv)
 		{ "standing_lost_scan_rejoin", standing_lost_scan_rejoin }, { "failed_first_standing", failed_first_standing },
 		{ "leave_keeps_standing", leave_keeps_standing }, { "enterprise_clears_standing", enterprise_clears_standing },
 		{ "standing_rejoin_state_and_events", standing_rejoin_state_and_events },
-		{ "signal_while_joined", signal_while_joined },
+		{ "signal_while_joined", signal_while_joined }, { "queued_join_dropped", queued_join_dropped },
 	};
 
 	if (argc < 2) {

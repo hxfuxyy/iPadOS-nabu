@@ -894,12 +894,20 @@ set_key(const struct apple80211req *request, char *said, size_t said_size)
 	return error;
 }
 
+static void join_refused(int error);
+
 static int
 set(const struct apple80211req *request, char *said, size_t said_size)
 {
 	switch (request->req_type) {
-	case 20:
-		return set_join(request, said, said_size);
+	case 20: {
+		int error = set_join(request, said, said_size);
+
+		if (error != 0) {
+			join_refused(error);
+		}
+		return error;
+	}
 	case 3:
 		return set_key(request, said, said_size);
 	case 22:
@@ -983,6 +991,21 @@ post(uint32_t code, const void *data, uint32_t length)
 	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_RSN_HANDSHAKE_DONE) {
 		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
 	}
+}
+
+static void
+join_refused(int error)
+{
+	static unsigned said;
+	struct apple80211_assoc_done done = { .result = error == ETIMEDOUT ? 9 : 2, .result_available = 1 };
+
+	lck_mtx_lock(&apple80211_lock);
+	join_result = done.result;
+	lck_mtx_unlock(&apple80211_lock);
+	if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16) {
+		hakios_wifi_tell("apple80211: ASSOCIATE refused (%d), association failure %u posted\n", error, done.result);
+	}
+	post(EVENT_ASSOC_DONE, &done, sizeof(done));
 }
 
 static void
@@ -1189,13 +1212,25 @@ hakios_apple80211_ioctl(u_long command, void *data)
 		}
 	}
 
-	static unsigned idle_current_said;
+	static unsigned idle_current_said, routine_said, mlme_said;
 	bool skip_idle_current = !is_set && request->req_type == 103 && error == ENXIO &&
 	    __atomic_fetch_add(&idle_current_said, 1, __ATOMIC_RELAXED) >= 4;
+	bool routine = is_set && error == EOPNOTSUPP;
+	bool mlme = is_set && (request->req_type == 20 || request->req_type == 22 || request->req_type == 19);
+	bool tell_it;
 
-	if (!skip_idle_current && said < 400 && (trace || is_set || request->req_type == 21 ||
-	    (error != 0 && error != EOPNOTSUPP) || said < 200)) {
-		said++;
+	if (routine) {
+		tell_it = __atomic_fetch_add(&routine_said, 1, __ATOMIC_RELAXED) < 24;
+	} else if (mlme) {
+		tell_it = __atomic_fetch_add(&mlme_said, 1, __ATOMIC_RELAXED) < 200;
+	} else {
+		tell_it = !skip_idle_current && said < 400 && (trace || is_set || request->req_type == 21 ||
+		    (error != 0 && error != EOPNOTSUPP) || said < 200);
+		if (tell_it) {
+			said++;
+		}
+	}
+	if (tell_it) {
 		if (error == 0 || error == EOPNOTSUPP) {
 			hakios_wifi_tell("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s\n", who,
 			    is_set ? "sets" : "gets", request->req_type, type_name(request->req_type),

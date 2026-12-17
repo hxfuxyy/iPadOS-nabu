@@ -323,7 +323,7 @@ if [ -x "$OBJ/trollinstall" ]; then
     install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
 fi
 if [ "$BOARD" = nabu ]; then
-	export OSLOG="${OSLOG:-} com.apple.wifid com.apple.SpringBoard com.apple.symptomsd"
+	export OSLOG="${OSLOG:-} com.apple.wifid"
 fi
 (cd "$US" && ALLOW="audio bluetooth BTServer duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then
