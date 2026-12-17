@@ -238,6 +238,27 @@ xhci_build_configure_eps_ctx_dci(void *buf, bool csz, const struct xhci_dev_rout
 }
 
 static inline bool
+xhci_quiesce_endpoint(uint8_t slot, uint8_t dci, const struct xhci_ring *ring,
+    bool (*send)(struct xhci_trb, struct xhci_trb *))
+{
+	return send(xhci_trb_stop_ep(slot, dci), NULL) ||
+	    send(xhci_trb_reset_ep(slot, dci, false), NULL) ||
+	    send(xhci_trb_set_tr_deq(slot, dci, xhci_ring_enqueue_phys(ring), ring->cycle), NULL);
+}
+
+static inline bool
+xhci_build_drop_audio_ctx(void *buf, bool csz, const struct xhci_dev_route *route,
+    uint8_t remaining, uint8_t out, uint8_t feedback, uint8_t in)
+{
+	if (out < 2 || out > 31 || feedback == 1 || feedback > 31 || in == 1 || in > 31 ||
+	    !xhci_build_configure_eps_ctx_dci(buf, csz, route, NULL, 0, remaining))
+		return false;
+	uint32_t *icc = (uint32_t *)buf;
+	icc[0] = (1u << out) | (feedback ? 1u << feedback : 0) | (in ? 1u << in : 0);
+	return true;
+}
+
+static inline bool
 xhci_build_configure_eps_ctx(void *buf, bool csz, const struct xhci_dev_route *route,
     const struct xhci_ep_cfg *eps, size_t ep_count)
 {

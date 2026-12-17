@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../drivers/board/usb_dma_layout.h"
 #include "../drivers/board/usb_uac.h"
 #include "../drivers/board/xhci_usb.h"
 
@@ -533,6 +534,12 @@ test_hub_tt_isoch_contexts(void)
 	uint32_t *ep4 = (uint32_t *)(void *)(ctx + (1u + 4u) * 64u);
 	assert(((ep4[1] >> 8) & 0xffu) == 1u);
 	assert((ep4[4] >> 16) == 1024u);
+	assert(xhci_build_drop_audio_ctx(ctx, true, &mtt_route, 9, 2, 3, 5));
+	assert(icc[0] == ((1u << 2) | (1u << 3) | (1u << 5)));
+	assert(icc[1] == 1 && (slot[0] >> 27) == 9);
+	assert(xhci_build_drop_audio_ctx(ctx, false, &stt_route, 1, 30, 0, 0));
+	assert(icc[0] == (1u << 30) && icc[1] == 1);
+	assert(!xhci_build_drop_audio_ctx(ctx, false, &stt_route, 1, 1, 0, 0));
 }
 
 static void
@@ -599,9 +606,57 @@ test_feedback_and_24bit(void)
 	assert(memcmp(out24, exp_edge, sizeof(exp_edge)) == 0);
 }
 
+static unsigned commands, succeed_at;
+
+static bool
+send_endpoint_cmd(struct xhci_trb cmd, struct xhci_trb *out)
+{
+	static const unsigned types[] = {
+		XHCI_TRB_TYPE_STOP_EP, XHCI_TRB_TYPE_RESET_EP, XHCI_TRB_TYPE_SET_TR_DEQ
+	};
+	assert(commands < 3 && xhci_trb_type(&cmd) == types[commands]);
+	assert(xhci_trb_slot_id(&cmd) == 3 && xhci_trb_ep_id(&cmd) == 5);
+	assert(!out);
+	if (commands == 2) assert(cmd.param == 0x8021);
+	return ++commands == succeed_at;
+}
+
+static void
+test_endpoint_recovery(void)
+{
+	struct xhci_ring ring = { .phys_base = 0x8000, .index = 2, .cycle = 1 };
+	for (succeed_at = 1; succeed_at <= 4; succeed_at++) {
+		commands = 0;
+		assert(xhci_quiesce_endpoint(3, 5, &ring, send_endpoint_cmd) == (succeed_at <= 3));
+		assert(commands == (succeed_at <= 3 ? succeed_at : 3));
+	}
+}
+
+static void
+test_composite_dma(void)
+{
+	assert(USB_SLOT_RING_OFF(USB_MAX_SLOTS, 0) <= USB_DMA_HID_BUF_BASE);
+	assert(USB_SLOT_HID_BUF_OFF(USB_MAX_SLOTS, 0) <= USB_DMA_MSC_CBW_OFF);
+	assert(USB_DMA_MSC_CSW_OFF + 64u <= USB_MSC_RING_OFF(0, 0));
+	for (unsigned i = 0; i < USB_MAX_SLOTS; i++) {
+		assert(USB_MSC_RING_OFF(i, 0) + USB_RING_TRBS * sizeof(struct xhci_trb) <= USB_MSC_RING_OFF(i, 1));
+		assert(USB_MSC_RING_OFF(i, 1) + USB_RING_TRBS * sizeof(struct xhci_trb) <= USB_MSC_RING_OFF(i + 1, 0));
+	}
+	for (unsigned base = 0; base < 65536; base += 4096) {
+		unsigned off = usb_msc_data_offset(base);
+		assert(off >= USB_MSC_RING_OFF(USB_MAX_SLOTS, 0));
+		assert(!((base + off) & 0xffffu));
+		assert(off + USB_MSC_IO_BUF_SIZE <= USB_DMA_UAC_RING_OFF);
+	}
+	assert(USB_UAC_PKT_OFF(USB_UAC_PKT_SLOTS) <= USB_DMA_UAC_IN_RING_OFF);
+	assert(USB_UAC_IN_PKT_OFF(USB_UAC_IN_PKT_SLOTS) <= USB_DMA_TOTAL_SIZE);
+}
+
 int
 main(void)
 {
+	test_endpoint_recovery();
+	test_composite_dma();
 	test_uac1_parse();
 	test_uac1_continuous_rate();
 	test_uac2_parse();
