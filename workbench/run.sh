@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for test in mkboot_test hakios_img_test identity_test darwin_tools_test bootargs_test wcn3990_services_test mtp_test; do
+for test in repack_xnup_test mkboot_test hakios_img_test identity_test darwin_tools_test bootargs_test wcn3990_services_test mtp_test; do
     python3 "workbench/$test.py"
 done
 workbench/apfs_image_test.sh
@@ -12,6 +12,12 @@ scratch=$(mktemp -d)
 trap 'rm -r "$scratch"' EXIT
 cc_bin=${CC:-clang}
 flags=(-std=c11 -Wall -Wextra -Werror -O2)
+"$cc_bin" -std=gnu11 -O2 -Iarch/arm64/boot workbench/loader_dsu_test.c -o "$scratch/dsu"
+"$scratch/dsu" data_confinement
+"$cc_bin" "${flags[@]}" -Iarch/arm64/boot workbench/loader_window_test.c -o "$scratch/window"
+for scenario in $("$scratch/window"); do
+    "$scratch/window" "$scenario"
+done
 "$cc_bin" "${flags[@]}" -Idrivers workbench/bt_queue_test.c -o "$scratch/bt_queue"
 scenarios=$("$scratch/bt_queue")
 while IFS= read -r scenario; do
@@ -36,7 +42,7 @@ python3 tools/boards.py --devices workbench/devices gen --out "$scratch/boards" 
 tools/kernel-view.sh "$scratch/kernel"
 fake_flags=(-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas -O1 -g -pthread -Iworkbench
     -Iworkbench/fakekernel -I"$scratch/kernel/bsd/dev" -I"$scratch/kernel/bsd" -I"$scratch/boards")
-for test in apple80211_test station_test; do
+for test in apple80211_test station_test ufs_driver_test; do
     "$cc_bin" "${fake_flags[@]}" workbench/fakekernel/fakekernel.c "workbench/$test.c" -o "$scratch/$test"
     scenarios=$("$scratch/$test")
     while IFS= read -r scenario; do
