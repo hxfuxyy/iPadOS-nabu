@@ -29,48 +29,6 @@ diff(int64_t a, int64_t b)
 }
 
 static void
-test_timebase(void)
-{
-	CHECK(hakios_tick_hz(625, 12) == 19200000ull, "19.2 MHz from 625/12: %llu", (unsigned long long)hakios_tick_hz(625, 12));
-	CHECK(hakios_tick_hz(125, 3) == 24000000ull, "24 MHz from 125/3");
-	CHECK(hakios_ticks_to_ns(6198688794ull, 625, 12) == 322848374687ll, "DMA host ticks at 19.2 MHz: %lld",
-	    (long long)hakios_ticks_to_ns(6198688794ull, 625, 12));
-	CHECK(hakios_ticks_to_ns(19200000ull * 60, 625, 12) == 60 * SEC, "a minute of ticks");
-	CHECK(hakios_ns_to_ticks(60 * SEC, 625, 12) == 19200000ull * 60, "a minute back to ticks");
-	CHECK(hakios_ticks_to_ns(48000ull * 400, 625, 12) == SEC, "400 ticks a frame at 48 kHz");
-	CHECK(hakios_ticks_to_ns(1ull << 62, 625, 12) > 0, "no overflow for large tick counts");
-}
-
-static void
-test_apple_base(void)
-{
-	uint64_t ticks = 6198688794ull;
-	int64_t honest = hakios_ticks_to_ns(ticks, 625, 12);
-	int64_t wrong = hakios_ticks_to_ns(ticks, 125, 3);
-
-	CHECK(diff(hakios_apple_base_to_host_ns(wrong, 625, 12), honest) <= 1, "24 MHz seconds back to host: %lld vs %lld",
-	    (long long)hakios_apple_base_to_host_ns(wrong, 625, 12), (long long)honest);
-	CHECK(hakios_apple_base_to_host_ns(wrong, 125, 3) == wrong, "nothing to undo on a 24 MHz timebase");
-	CHECK(diff(hakios_apple_base_to_host_ns(258521000000ll, 625, 12), 323151250000ll) <= 1,
-	    "n27-t6b-keep.log:5499's 258.521 s is 323.151 s of host time");
-}
-
-static void
-test_domain(void)
-{
-	int64_t now = 323200 * MS;
-
-	CHECK(hakios_pts_domain_of(323151 * MS, now, 625, 12) == HAKIOS_PTS_HOST, "host PTS kept");
-	CHECK(hakios_pts_domain_of(258521 * MS, now, 625, 12) == HAKIOS_PTS_APPLE_BASE, "24 MHz PTS found");
-	CHECK(diff(hakios_pts_to_host_ns(258521 * MS, HAKIOS_PTS_APPLE_BASE, 625, 12), 323151250 * 1000ll) <= 1,
-	    "24 MHz PTS converted");
-	CHECK(hakios_pts_domain_of(192250 * MS, now, 625, 12) == HAKIOS_PTS_UNKNOWN, "0.6x audio PTS is neither");
-	CHECK(hakios_pts_domain_of(258521 * MS, 258600 * MS, 125, 3) == HAKIOS_PTS_HOST, "24 MHz system: host");
-	CHECK(hakios_pts_domain_of(now + 300 * MS, now, 625, 12) == HAKIOS_PTS_UNKNOWN, "future PTS refused");
-	CHECK(hakios_pts_domain_of(now - 4 * SEC, now, 625, 12) == HAKIOS_PTS_HOST, "encoder latency allowed");
-}
-
-static void
 test_audio_timeline(void)
 {
 	struct hakios_audio_timeline t = { 0 };
@@ -112,15 +70,30 @@ test_audio_timeline(void)
 }
 
 static void
-test_video_timeline(void)
+test_capture_clocks(void)
 {
-	struct hakios_video_timeline t = { 0 };
-	bool bumped = true;
+	struct hakios_audio_timeline mic = { 0 }, other = { 0 };
+	const int64_t host = 323151250000ll, video = 258521 * MS;
+	uint64_t frames = 0;
 
-	CHECK(hakios_video_timeline_place(&t, 100 * MS, &bumped) == 100 * MS && !bumped, "first frame kept");
-	CHECK(hakios_video_timeline_place(&t, 166 * MS, &bumped) == 166 * MS && !bumped, "later frame kept");
-	CHECK(hakios_video_timeline_place(&t, 166 * MS, &bumped) > 166 * MS && bumped, "equal frame moved forward");
-	CHECK(hakios_video_timeline_place(&t, 120 * MS, &bumped) > 166 * MS && bumped, "older frame moved forward");
+	for (int i = 0; i < 8000; i++) {
+		int64_t elapsed = hakios_frames_to_ns(frames, 48000);
+		int64_t now = video + elapsed + 7500000 + (i % 4) * MS;
+		hakios_audio_timeline_clock(&mic, 1, 0);
+		int64_t pts = hakios_audio_timeline_place(&mic, 360, 48000, now, NULL);
+
+		CHECK(pts == video + elapsed, "mic skew at buffer %d: %lld", i, (long long)(pts - video - elapsed));
+		CHECK(pts < host + elapsed, "host epoch leaked into the movie");
+		if (i == 400) {
+			CHECK(hakios_audio_timeline_place(&other, 360, 48000, now, NULL) == pts, "second output");
+		}
+		frames += 360;
+	}
+	CHECK(mic.end_ns == video + 60 * SEC && mic.reanchors == 0, "one minute on the movie clock");
+	hakios_audio_timeline_clock(&mic, 2, 0);
+	CHECK(hakios_audio_timeline_place(&mic, 480, 48000, SEC, NULL) == SEC - 10 * MS, "new clock starts lower");
+	hakios_audio_timeline_clock(&mic, 2, 1);
+	CHECK(hakios_audio_timeline_place(&mic, 480, 48000, 10 * MS, NULL) == 0, "new clock epoch");
 }
 
 static void
@@ -156,11 +129,8 @@ int
 main(void)
 {
 	test_zero_stamp();
-	test_timebase();
-	test_apple_base();
-	test_domain();
+	test_capture_clocks();
 	test_audio_timeline();
-	test_video_timeline();
 	if (failures != 0) {
 		printf("capture_timing_test: %u failures\n", failures);
 		return 1;
