@@ -667,7 +667,10 @@ static int ufs_data_flush(uint32_t part)
 		return EROFS;
 	lck_mtx_lock(&ufs_lock);
 	error = ufshc_list_in() ? EIO : ufs_request(BLOCK_OP_FLUSH, part, 0, 0, NULL, NULL);
-	ufs_data_io_error = error;
+	if (!error) {
+		error = ufs_data_io_error;
+		ufs_data_io_error = 0;
+	}
 	lck_mtx_unlock(&ufs_lock);
 	return error;
 }

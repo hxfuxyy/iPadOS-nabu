@@ -37,7 +37,6 @@ said(const char *format, ...)
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #define printf said
-#include "board/board.c"
 #include "board/ufs.c"
 #undef printf
 #pragma GCC diagnostic pop
@@ -55,10 +54,18 @@ static int failures;
 
 /* the partitions, as the loader's table has them */
 enum { BOOT, UNIT0, DARWIN, SUPER, PARTS };
-/* the board's storage { } (workbench/devices/phone-video): darwin's place on its unit and where writing begins */
 #define DARWIN_FIRST    25374720ull
 #define DARWIN_BLOCKS   5242875ull
 #define WRITE_FIRST     2042368ull
+
+const struct hakios_board *
+hakios_board(void)
+{
+	static const struct hakios_board phone = {
+		.storage = { .first_lba = DARWIN_FIRST, .blocks = DARWIN_BLOCKS, .write_first = WRITE_FIRST }
+	};
+	return board && !strcmp(board, "phone-video") ? &phone : NULL;
+}
 
 static _Alignas(16384) uint8_t page_memory[2 * MAP_PAGE + sizeof(struct loader_block)];
 static struct loader_block *const page = (struct loader_block *)(void *)(page_memory + (PAGE_PA & (MAP_PAGE - 1)));
@@ -505,7 +512,6 @@ loader_fails(void)
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0 && done == 4096, "and the next request is asked as any other");
 }
 
-/* a loader that stops answering is given up on once, and asked nothing more */
 static void
 loader_goes_silent(void)
 {
@@ -518,11 +524,14 @@ loader_goes_silent(void)
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0, "(a read while it answers)");
 	silent = true;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(1), &done) == EIO && done == 0, "no answer: an error in the end");
-	CHECK(logged("ufs: no answer from the loader to request 42 in 20 s: the storage is off from now on"), "said: %s", log_text);
+	CHECK(logged("ufs: no answer from the loader to request 42 in 20 s (will retry when loader catches up)"), "said: %s", log_text);
 	before = page->ask.request;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(2), &done) == EIO && fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EIO,
-	    "after that every request is an error at once");
+	    "reject requests while the old request is pending");
 	CHECK(page->ask.request == before, "and nothing more is put into the page: %u, %u", page->ask.request, before);
+	silent = false;
+	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(2), &done) == 0 && done == 4096 &&
+	    is_disk(SUPER, AT(2), data, 4096), "resume after outstanding reply");
 }
 
 /* while this kernel's own transfer list is in the controller, UEFI's driver must not be asked to ring: neither read nor write */
@@ -717,7 +726,10 @@ static void dsudata_devices(void)
 	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "flush error propagated");
 	CHECK(fake_disk_write("ufs_dsudata", 0, data, 4096, &resid) == EIO && resid == 4096,
 	      "failed I/O completes with full residual");
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "failed flush retains write error");
 	answer_status = 0;
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "report delayed write error");
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == 0, "write error consumed once");
 	CHECK(fake_disk_read("ufs_dsudata", 32 * 8, back, 4096, &resid) == 0 && resid == 4096, "read EOF");
 	CHECK(fake_disk_write("ufs_dsudata", UINT64_MAX, data, 4096, &resid) == EINVAL && resid == 4096,
 	      "block overflow");

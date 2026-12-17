@@ -16,11 +16,18 @@ static int dsu_verify(efi_block_io *data, uint64_t lba, uint64_t n, const uint8_
 	return !memcmp(dsu_check, src, n);
 }
 
+static efi_status
+dsu_flush(efi_block_io *bio)
+{
+	efi_status status = bio->flush_blocks ? bio->flush_blocks(bio) : (EFI_ERROR_BIT | 3);
+	return status == (EFI_ERROR_BIT | 3) && !bio->media->write_caching ? 0 : status;
+}
+
 static int dsu_map_write(efi_block_io *data, const struct dsu_map *map, uint64_t offset, const uint8_t *src, uint64_t n)
 {
 	uint64_t bs = data->media->block_size, image_at = 0;
 
-	if (bs < 512 || bs > 4096 || (bs & (bs - 1)) || map->n > DSU_MAX_EXTENTS ||
+	if ((data->media->write_caching && !data->flush_blocks) || bs < 512 || bs > 4096 || (bs & (bs - 1)) || map->n > DSU_MAX_EXTENTS ||
 	    data->media->last_block >= ~0ULL / bs || offset % bs || n % bs || offset > map->bytes ||
 	    n > map->bytes - offset) {
 		print("dsu: patch at %x of %d bytes: not whole blocks inside the image\n", offset, n);
@@ -58,7 +65,7 @@ static int dsu_map_write(efi_block_io *data, const struct dsu_map *map, uint64_t
 			clean_dcache((uint64_t)(uintptr_t)src, (uint64_t)(uintptr_t)src + piece);
 			if (at % bs ||
 			    EFI_ERROR(data->write_blocks(data, data->media->media_id, at / bs, piece, (void *)src)) ||
-			    (data->flush_blocks != NULL && EFI_ERROR(data->flush_blocks(data))) ||
+			    EFI_ERROR(dsu_flush(data)) ||
 			    !dsu_verify(data, at / bs, piece, src)) {
 				print("dsu: patch: writing %d bytes at sector %x failed or did not read back\n", piece,
 				      at / 512);
@@ -92,12 +99,8 @@ static efi_status dsu_data_request(efi_block_io *bio, uint32_t op, uint64_t lba,
 				   uint64_t capacity, int writable)
 {
 	const struct dsu_map *m = &dsu_maps.data;
-	if (op == 2 && !lba && !count && writable) {
-		if (bio->flush_blocks == NULL)
-			return 0;
-		efi_status fs = bio->flush_blocks(bio);
-		return fs == 0x8000000000000003ULL ? 0 : fs;
-	}
+	if (op == 2 && !lba && !count && writable)
+		return dsu_flush(bio);
 	if (!count || count > capacity / 4096 || lba >= m->bytes / 4096 || count > m->bytes / 4096 - lba) {
 		print("dsudata: request outside userdata_gsi REFUSED\n");
 		return 0x8000000000000002ULL;

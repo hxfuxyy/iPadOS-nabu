@@ -62,6 +62,7 @@ partition_named(const char *want)
 #ifdef DSU_HEAD_REFERENCE
 #include "dsu_head_reference.h"
 #endif
+static void clean_dcache(uint64_t a, uint64_t b);
 static void flush_dcache(uint64_t a, uint64_t b)
 {
 	(void)a;
@@ -875,6 +876,17 @@ static void data_confinement(void)
 	CHECK(EFI_ERROR(dsu_data_request(&userdata_io, 1, 0, 2, patch, 4096, 1)), "buffer bound");
 	CHECK(write_count == before, "rejected requests issue no writes");
 	CHECK(!dsu_data_request(&userdata_io, 2, 0, 0, patch, sizeof(patch), 1), "explicit flush");
+	flush_status = EFI_ERROR_BIT | 3;
+	CHECK(!dsu_data_request(&userdata_io, 2, 0, 0, patch, sizeof(patch), 1), "uncached unsupported flush");
+	CHECK(!dsu_data_request(&userdata_io, 1, 0, 1, patch, sizeof(patch), 1), "uncached verified write");
+	userdata_media.write_caching = 1;
+	CHECK(EFI_ERROR(dsu_flush(&userdata_io)), "cached unsupported flush");
+	userdata_io.flush_blocks = NULL;
+	before = write_count;
+	CHECK(EFI_ERROR(dsu_data_request(&userdata_io, 1, 0, 1, patch, sizeof(patch), 1)) &&
+	    before == write_count, "no cached write without flush");
+	userdata_io.flush_blocks = userdata_flush;
+	userdata_media.write_caching = 0;
 	flush_status = EFI_ERROR_BIT | 7;
 	CHECK(EFI_ERROR(dsu_data_request(&userdata_io, 2, 0, 0, patch, sizeof(patch), 1)), "flush failure");
 	CHECK(EFI_ERROR(dsu_data_request(&userdata_io, 1, 0, 1, patch, sizeof(patch), 1)), "write flush failure");

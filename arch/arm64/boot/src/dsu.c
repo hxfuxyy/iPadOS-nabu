@@ -64,6 +64,7 @@ dsu_command(char *cmd)
 	want = parse_number(cmd + 13, 16);
 	parse_payload(&pi, 0);
 	if (want == 0 || want > dsu_bytes || !choose_window(&pi) ||
+	    win_size <= RESIDENT_RD_OFFSET + RESIDENT_RD_RESERVE ||
 	    want > win_size - RESIDENT_RD_OFFSET - RESIDENT_RD_RESERVE) {
 		fb_reply("FAIL", "bad size or no memory window");
 		return;
