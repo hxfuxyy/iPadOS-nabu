@@ -49,6 +49,9 @@ struct active_mount {
 	char dir[1024];
 	char root[1024];
 	char fs[16];
+	dev_t device;
+	fsid_t fsid;
+	bool have_fsid;
 	bool mounted;
 };
 
@@ -305,17 +308,22 @@ unmount_disk(unsigned int disk_idx, bool detached)
 			continue;
 		}
 		if (active_mounts[i].disk_idx != disk_idx) continue;
+		struct active_mount *m = &active_mounts[i];
 		struct statfs sfs;
-		if (statfs(active_mounts[i].dir, &sfs) == 0 &&
-		    (strcmp(sfs.f_mntonname, active_mounts[i].dir) ||
-		    strcmp(sfs.f_mntfromname, active_mounts[i].dev))) {
-			active_mounts[i].mounted = false;
+		if (statfs(m->dir, &sfs) != 0) {
+			complete = false;
 			continue;
 		}
-		int rc = unmount(active_mounts[i].dir, 0);
-		if (rc != 0 && detached) {
-			rc = unmount(active_mounts[i].dir, MNT_FORCE);
+		if (strcmp(sfs.f_mntonname, m->dir) || strcmp(sfs.f_mntfromname, m->dev) ||
+		    (m->have_fsid && memcmp(&m->fsid, &sfs.f_fsid, sizeof(m->fsid)))) {
+			m->mounted = false;
+			continue;
 		}
+		struct stat st = {0};
+		bool found = stat(m->dev, &st) == 0;
+		bool missing = !found && (errno == ENOENT || errno == ENXIO);
+		bool force = usb_mount_force_detach(detached, m->have_fsid, missing, found, m->device, st.st_rdev);
+		int rc = unmount(m->dir, force ? MNT_FORCE : 0);
 		if (rc == 0) {
 			log_msg("usbmount: unmounted %s (%s)\n", active_mounts[i].dir, active_mounts[i].dev);
 		} else {
@@ -323,9 +331,7 @@ unmount_disk(unsigned int disk_idx, bool detached)
 			complete = false;
 			continue;
 		}
-		if (rc == 0) {
-			(void)rmdir(active_mounts[i].dir);
-		}
+		(void)rmdir(m->dir);
 		notify_folder_changed(active_mounts[i].root);
 		active_mounts[i].mounted = false;
 	}
@@ -382,6 +388,11 @@ mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local
 		if (last_err == 0) {
 			struct active_mount *m = &active_mounts[active_mount_count++];
 			m->disk_idx = disk_idx;
+			m->device = st.st_rdev;
+			struct statfs mounted;
+			m->have_fsid = statfs(dir, &mounted) == 0 && !strcmp(mounted.f_mntonname, dir) &&
+			    !strcmp(mounted.f_mntfromname, dev);
+			if (m->have_fsid) m->fsid = mounted.f_fsid;
 			snprintf(m->dev, sizeof(m->dev), "%s", dev);
 			snprintf(m->dir, sizeof(m->dir), "%s", dir);
 			snprintf(m->root, sizeof(m->root), "%s", local_root);

@@ -385,6 +385,12 @@ test_root_dir_label(void)
 int
 main(void)
 {
+	assert(usb_mount_force_detach(true, true, true, false, 257, 0));
+	assert(usb_mount_force_detach(true, true, false, true, 257, 513));
+	assert(!usb_mount_force_detach(false, true, true, false, 257, 0));
+	assert(!usb_mount_force_detach(true, false, true, false, 257, 0));
+	assert(!usb_mount_force_detach(true, true, false, true, 257, 257));
+	assert(!usb_mount_force_detach(true, true, false, false, 257, 0));
 	test_mbr_parsing();
 	test_superfloppy_not_mbr();
 	test_gpt_scan_block_size(512u);

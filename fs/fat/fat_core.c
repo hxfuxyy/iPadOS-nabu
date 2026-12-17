@@ -1969,6 +1969,13 @@ fat_unmount(struct fat_vol *vol)
 {
 	if (vol == NULL) return EINVAL;
 	int error = vol->dirty ? fat_sync(vol) : vol->io_error;
+	fat_discard(vol);
+	return error;
+}
+
+void
+fat_discard(struct fat_vol *vol)
+{
 	if (vol->upcase) vol->io.free(vol->upcase, UPCASE_BYTES);
 	vol->upcase = NULL;
 	if (vol->bitmap != NULL && vol->io.free != NULL) {
@@ -1976,7 +1983,6 @@ fat_unmount(struct fat_vol *vol)
 	}
 	vol->bitmap = NULL;
 	vol->bitmap_alloc_len = 0u;
-	return error;
 }
 
 void

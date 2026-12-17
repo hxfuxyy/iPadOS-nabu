@@ -103,6 +103,7 @@ typedef int (*fat_readdir_cb)(void *ctx, const char *name, size_t name_len,
 
 int fat_mount(struct fat_vol *vol, const struct fat_io *io,
     enum fat_kind expected_kind, bool read_only);
+void fat_discard(struct fat_vol *vol);
 int fat_unmount(struct fat_vol *vol);
 void fat_root_info(const struct fat_vol *vol, struct fat_node_info *out);
 int fat_lookup(struct fat_vol *vol, const struct fat_node_info *dir,

@@ -405,20 +405,21 @@ static int
 fat_vfs_unmount(mount_t mp, int mntflags, __unused vfs_context_t ctx)
 {
 	struct fat_mount *fm = fat_mp(mp);
-	int error = fat_flush(mp);
-	if (error && !(mntflags & MNT_FORCE)) return error;
-	error = vflush(mp, NULLVP, (mntflags & MNT_FORCE) ? FORCECLOSE : 0);
+	bool force = (mntflags & MNT_FORCE) != 0;
+	int error = force ? 0 : fat_flush(mp);
+	if (error) return error;
+	error = vflush(mp, NULLVP, force ? FORCECLOSE : 0);
 	if (error != 0) {
 		return error;
 	}
 	if (fm != NULL) {
 		lck_mtx_lock(&fm->fm_lock);
-		if (!fm->fm_vol.read_only) error = fat_sync(&fm->fm_vol);
-		if (error && !(mntflags & MNT_FORCE)) {
+		if (!force && !fm->fm_vol.read_only) error = fat_sync(&fm->fm_vol);
+		if (error) {
 			lck_mtx_unlock(&fm->fm_lock);
 			return error;
 		}
-		fat_unmount(&fm->fm_vol);
+		fat_discard(&fm->fm_vol);
 		lck_mtx_unlock(&fm->fm_lock);
 		vfs_setfsprivate(mp, NULL);
 		lck_mtx_destroy(&fm->fm_namespace, &fat_lck_grp);

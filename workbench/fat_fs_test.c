@@ -620,6 +620,26 @@ test_fixed_root(bool fat12)
 }
 
 static void
+test_forced_detach(void)
+{
+	struct mem_vol m = { .sector_size = 512 };
+	m.data = make_exfat_image(&m.size);
+	struct fat_io io = mem_io(&m);
+	struct fat_vol v;
+	struct fat_node_info root, x;
+	assert(!fat_mount(&v, &io, 0, false));
+	fat_root_info(&v, &root);
+	assert(!fat_create(&v, &root, "data", 4, false, 0, &x));
+	assert(v.dirty && v.bitmap && v.upcase);
+	v.io.read = NULL;
+	v.io.write = NULL;
+	v.io.sync = NULL;
+	fat_discard(&v);
+	assert(!v.bitmap && !v.upcase && (m.data[106] & 2));
+	free(m.data);
+}
+
+static void
 test_write_fault(void)
 {
 	struct mem_vol m = { .sector_size = 512 };
@@ -690,6 +710,7 @@ main(void)
 	test_invalid_images();
 	test_fixed_root(true);
 	test_fixed_root(false);
+	test_forced_detach();
 	test_write_fault();
 	test_corruption();
 	test_random(false);

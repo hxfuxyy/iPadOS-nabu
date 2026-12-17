@@ -17,6 +17,13 @@
 #define USB_MOUNT_MOBILE_GID   501u
 
 static inline bool
+usb_mount_force_detach(bool detached, bool same_mount, bool node_missing,
+    bool node_found, uint64_t mounted_device, uint64_t current_device)
+{
+	return detached && same_mount && (node_missing || (node_found && mounted_device != current_device));
+}
+
+static inline bool
 usb_mount_buf_contains(const uint8_t *buf, size_t len, const char *needle)
 {
 	if (buf == NULL || needle == NULL) {
