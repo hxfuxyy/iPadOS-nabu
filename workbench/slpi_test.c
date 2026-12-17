@@ -226,6 +226,19 @@ disable_wire(void)
 int
 main(void)
 {
+	struct see_stream_power power = {0};
+	assert(!see_power_due(&power, false, 0));
+	assert(see_power_due(&power, true, 1));
+	see_power_result(&power, true, false, 2);
+	assert(!see_power_due(&power, true, 3));
+	assert(see_power_due(&power, false, 3));
+	assert(see_power_due(&power, true, 2000002));
+	see_power_result(&power, true, true, 2000003);
+	assert(!see_power_due(&power, true, 5000000));
+	see_power_result(&power, false, false, 5000001);
+	assert(see_power_due(&power, false, 7000001));
+	see_power_result(&power, false, true, 7000002);
+	assert(!see_power_due(&power, false, 9999999));
 	protocol();
 	disable_wire();
 	rotation();

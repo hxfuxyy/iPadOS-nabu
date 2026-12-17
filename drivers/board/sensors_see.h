@@ -15,6 +15,24 @@
 #define SEE_ON_CHANGE_CONFIG 514
 #define SEE_SAMPLE_EVENT 1025
 
+struct see_stream_power {
+	bool target_paused;
+	uint64_t retry_at;
+};
+
+static inline bool
+see_power_due(const struct see_stream_power *power, bool paused, uint64_t now)
+{
+	return power->target_paused != paused || (power->retry_at && now >= power->retry_at);
+}
+
+static inline void
+see_power_result(struct see_stream_power *power, bool paused, bool acknowledged, uint64_t now)
+{
+	power->target_paused = paused;
+	power->retry_at = acknowledged ? 0 : now + 2000000;
+}
+
 struct see_bytes {
 	const uint8_t *data;
 	size_t size;

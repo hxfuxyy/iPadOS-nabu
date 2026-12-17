@@ -901,20 +901,10 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 	stage = 5;
 	see_start_consumers();
 
-	bool dark_paused = false;
 	for (;;) {
 		bool dark = hakios_display_dark();
-		if (dark && !dark_paused) {
-			if (!see_set_streams_paused(true)) {
-				break;
-			}
-			dark_paused = true;
-		} else if (!dark && dark_paused) {
-			if (!see_set_streams_paused(false)) {
-				break;
-			}
-			dark_paused = false;
-		}
+		if (!see_set_streams_paused(dark)) break;
+		if (dark != hakios_display_dark()) continue;
 
 		uint32_t rx_tail = smem_read(link.descriptor + GLINK_THEIR_TAIL);
 		uint32_t tx_head = smem_read(link.descriptor + GLINK_OUR_HEAD);

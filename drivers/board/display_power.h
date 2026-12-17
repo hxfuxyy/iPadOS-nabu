@@ -13,6 +13,7 @@ bool hakios_display_dark(void);
 bool hakios_display_scanout_suspended(void);
 uint32_t hakios_display_sleep_generation(void);
 void hakios_display_wait_scanout(void);
+void hakios_sleep_note_current(int32_t ma);
 void hakios_sleep_note_wake(uint32_t reason);
 
 static inline void

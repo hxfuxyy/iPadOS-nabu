@@ -120,9 +120,13 @@ test_sleep_battery_drain_summary(void)
 
 	memset(&st, 0, sizeof(st));
 	hakios_sleep_state_enter_bat(&st, 0ULL, 100, 0, 0, &start);
+	for (unsigned i = 0; i < 60; i++) {
+		hakios_sleep_state_sample(&st, -100);
+		hakios_sleep_state_sample(&st, 36);
+	}
 	hakios_sleep_state_note_wake(&st, HAKIOS_WAKE_WIFI, 3599000000000ULL);
 	assert(hakios_sleep_state_exit_bat(&st, 3600000000000ULL, 10100, 0, 0, true, true,
-	    &end, true, -32, 120, &out));
+	    &end, &out));
 	assert(out.bat_valid);
 	assert(out.soc_start_tenths == 940 && out.soc_end_tenths == 915);
 	assert(out.charge_start_mah == 8196 && out.charge_end_mah == 7978);
@@ -137,10 +141,12 @@ test_sleep_battery_drain_summary(void)
 	assert(strstr(line, "mv=4250->4210 ext=0") != NULL);
 	assert(strstr(line, "wakes=1 top=wifi:1") != NULL);
 
+	hakios_sleep_state_sample(&st, 999);
+	assert(st.current_samples == 120);
 	hakios_sleep_state_enter_bat(&st, 4000000000000ULL, 10100, 0, 0, &start);
 	hakios_sleep_state_note_wake(&st, HAKIOS_WAKE_POWER_KEY, 4001000000000ULL);
 	assert(hakios_sleep_state_exit_bat(&st, 7600000000000ULL, 10200, 0, 0, true, true,
-	    &end, false, 0, 0, &out));
+	    &end, &out));
 	assert(out.avg_ma == -218 && out.avg_ma_samples == 0);
 	assert(out.total_wakes == 2);
 	assert(hakios_sleep_format_summary(&out, line, sizeof(line)) > 0);

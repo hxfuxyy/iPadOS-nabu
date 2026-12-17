@@ -7,6 +7,7 @@ struct sensor_stream {
 	uint64_t timestamp;
 	int32_t latest[3];
 	bool requested, configured, sample, other_event;
+	struct see_stream_power power;
 };
 
 static struct sensor_stream sensors[SENSOR_COUNT] = {
@@ -370,23 +371,27 @@ see_set_streams_paused(bool paused)
 {
 	const unsigned stream_ids[] = { SENSOR_ACCEL, SENSOR_GYRO, SENSOR_MAG, SENSOR_ALS };
 	unsigned changed = 0;
+	uint64_t now = now_us();
 
 	for (unsigned i = 0; i < sizeof(stream_ids) / sizeof(stream_ids[0]); i++) {
 		unsigned id = stream_ids[i];
 		struct sensor_stream *sensor = &sensors[id];
-		if (!sensor->configured || !have_suid(sensor->uid)) {
+		if (hakios_display_dark() != paused) break;
+		if (!sensor->configured || !have_suid(sensor->uid) || !see_power_due(&sensor->power, paused, now)) {
 			continue;
 		}
 		uint8_t packet[SEE_PACKET_MAX];
 		size_t length = paused ? see_disable(packet, ++see_txn, sensor->uid) :
 		    see_config(packet, ++see_txn, sensor->uid, id == SENSOR_ALS);
-		if (see_exchange(paused ? 6 : 7, sensor->name, packet, length)) {
+		bool ok = see_exchange(paused ? 6 : 7, sensor->name, packet, length);
+		see_power_result(&sensor->power, paused, ok, now_us());
+		if (ok) {
 			changed++;
 		}
 		if (link.broken || see_departed) {
 			return false;
 		}
 	}
-	hakios_say("sleep_key: SLPI %s %u sensor streams\n", paused ? "paused" : "resumed", changed);
+	if (changed) hakios_say("sleep_key: SLPI %s %u sensor streams\n", paused ? "paused" : "resumed", changed);
 	return true;
 }

@@ -95,7 +95,6 @@ __attribute__((weak)) extern void hakios_psci_idle_counts(uint64_t *ok, uint64_t
 __attribute__((weak)) extern bool hakios_ddr_sleep_floor_active(void);
 __attribute__((weak)) extern bool hakios_ddr_sleep_tcs_active(void);
 __attribute__((weak)) extern bool hakios_battery_sleep_snapshot(struct hakios_sleep_battery *out);
-__attribute__((weak)) extern bool hakios_battery_sleep_avg_ma(int32_t *avg_ma_out, uint32_t *samples_out);
 
 int hakios_display_wake_event;
 static LCK_GRP_DECLARE(display_power_group, "hakios-display-power");
@@ -826,6 +825,17 @@ sleep_read_psci(uint64_t *ok, uint64_t *fail, uint64_t *wfi)
 }
 
 void
+hakios_sleep_note_current(int32_t ma)
+{
+	uint32_t generation = hakios_display_sleep_generation();
+	if (!hakios_display_dark()) return;
+	lck_mtx_lock(&display_power_lock);
+	if (generation == hakios_display_sleep_generation())
+		hakios_sleep_state_sample(&sleep_stats, ma);
+	lck_mtx_unlock(&display_power_lock);
+}
+
+void
 hakios_sleep_note_wake(uint32_t reason)
 {
 	if (!hakios_display_dark()) {
@@ -901,20 +911,14 @@ hakios_display_set_power(uint32_t state)
 				bool ddr_floor = hakios_ddr_sleep_floor_active != NULL && hakios_ddr_sleep_floor_active();
 				bool tcs_ok = hakios_ddr_sleep_tcs_active != NULL && hakios_ddr_sleep_tcs_active();
 				struct hakios_sleep_battery bat = { .valid = false };
-				int32_t avg_ma = 0;
-				uint32_t avg_samples = 0;
-				bool have_avg = false;
 
 				sleep_read_psci(&psci_ok, &psci_fail, &wfi);
 				if (hakios_battery_sleep_snapshot != NULL) {
 					(void)hakios_battery_sleep_snapshot(&bat);
 				}
-				if (hakios_battery_sleep_avg_ma != NULL) {
-					have_avg = hakios_battery_sleep_avg_ma(&avg_ma, &avg_samples);
-				}
 				emit_summary = hakios_sleep_state_exit_bat(&sleep_stats, sleep_now_ns(),
 				    psci_ok, psci_fail, wfi, ddr_floor, tcs_ok, &bat,
-				    have_avg, avg_ma, avg_samples, &summary);
+				    &summary);
 			}
 		}
 		say("sleep_key: display %s -> %s (brightness %u retained)\n",

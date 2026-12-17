@@ -37,6 +37,8 @@ struct hakios_sleep_stats {
 	uint64_t psci_fail_start;
 	uint64_t wfi_start;
 	struct hakios_sleep_battery bat_start;
+	int64_t current_sum;
+	uint32_t current_samples;
 	uint32_t pending_reason;
 	uint64_t pending_reason_ns;
 	uint32_t reason_counts[HAKIOS_WAKE_REASON_COUNT];
@@ -125,6 +127,8 @@ hakios_sleep_state_enter_bat(struct hakios_sleep_stats *st, uint64_t now_ns,
 		return;
 	}
 	st->active = true;
+	st->current_sum = 0;
+	st->current_samples = 0;
 	st->enter_ns = now_ns;
 	st->psci_ok_start = psci_ok;
 	st->psci_fail_start = psci_fail;
@@ -187,12 +191,19 @@ hakios_sleep_top_reasons(const uint32_t counts[HAKIOS_WAKE_REASON_COUNT],
 	}
 }
 
+static inline void
+hakios_sleep_state_sample(struct hakios_sleep_stats *st, int32_t ma)
+{
+	if (!st->active || st->current_samples == UINT32_MAX) return;
+	st->current_sum += ma;
+	st->current_samples++;
+}
+
 static inline bool
 hakios_sleep_state_exit_bat(struct hakios_sleep_stats *st, uint64_t now_ns,
     uint64_t psci_ok, uint64_t psci_fail, uint64_t wfi,
     bool ddr_floor, bool tcs_ok,
     const struct hakios_sleep_battery *bat_end,
-    bool have_avg_ma, int32_t avg_ma, uint32_t avg_ma_samples,
     struct hakios_sleep_summary *out)
 {
 	uint32_t reason;
@@ -237,9 +248,9 @@ hakios_sleep_state_exit_bat(struct hakios_sleep_stats *st, uint64_t now_ns,
 		out->mv_start = st->bat_start.voltage_mv;
 		out->mv_end = bat_end->voltage_mv;
 		out->external = st->bat_start.external || bat_end->external;
-		if (have_avg_ma && avg_ma_samples > 0) {
-			out->avg_ma = avg_ma;
-			out->avg_ma_samples = avg_ma_samples;
+		if (st->current_samples) {
+			out->avg_ma = (int32_t)(st->current_sum / st->current_samples);
+			out->avg_ma_samples = st->current_samples;
 		} else if (out->asleep_ms >= 60000ULL && st->bat_start.charge_mah >= 0 && bat_end->charge_mah >= 0) {
 			out->avg_ma = (int32_t)(-((int64_t)out->mah_drop * 3600000LL) / (int64_t)out->asleep_ms);
 			out->avg_ma_samples = 0;
@@ -269,7 +280,7 @@ hakios_sleep_state_exit(struct hakios_sleep_stats *st, uint64_t now_ns,
     bool ddr_floor, bool tcs_ok, struct hakios_sleep_summary *out)
 {
 	return hakios_sleep_state_exit_bat(st, now_ns, psci_ok, psci_fail, wfi,
-	    ddr_floor, tcs_ok, NULL, false, 0, 0, out);
+	    ddr_floor, tcs_ok, NULL, out);
 }
 
 static inline int
