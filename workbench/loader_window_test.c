@@ -31,6 +31,12 @@ print(const char *format, ...)
 #include "src/conventions.h"
 #include "src/base.c"
 #include "src/payload.c"
+static uint64_t cleaned;
+static void
+clean_dcache(uint64_t start, uint64_t end)
+{
+	cleaned += end - start;
+}
 #include "src/window.c"
 
 #undef memset
@@ -46,7 +52,7 @@ static int failures;
 
 /* ---- a firmware -------------------------------------------------------------------------------- */
 
-static struct { uint32_t type; uint64_t from, to; } ranges[16];
+static struct { uint32_t type; uint64_t from, to; } ranges[256];
 static unsigned range_count, descriptor_size = sizeof(efi_memory_descriptor);
 static unsigned maps_asked;
 static efi_status map_status, claim_status, low_status;
@@ -127,7 +133,8 @@ sound(void)
 		inside |= ranges[i].type == EfiConventionalMemory && win_base >= ranges[i].from && win_base + win_size <= ranges[i].to;
 	}
 	CHECK(inside || payload.forced_base != 0, "the window lies in one range the firmware calls free");
-	CHECK(claims[0].how == AllocateAddress && claims[0].kind == EfiLoaderData && claims[0].at == win_base && claims[0].pages == win_size >> 12,
+	uint64_t prefix = low_dma && low_dma + LOW_DMA_SIZE == win_base ? LOW_DMA_SIZE : 0;
+	CHECK(claims[0].how == AllocateAddress && claims[0].kind == EfiLoaderData && claims[0].at == win_base - prefix && claims[0].pages == (win_size + prefix) >> 12,
 	    "the firmware was asked for exactly the window: %#llx, %llu pages", (unsigned long long)claims[0].at, (unsigned long long)claims[0].pages);
 }
 
@@ -142,13 +149,15 @@ phone_8gb(void)
 	range(EfiConventionalMemory, 0xc0000000ULL, 0x27fe00000ULL);
 	range(4, 0x27fe00000ULL, 0x280000000ULL);
 	CHECK(choose() == 1, "a window is found");
-	CHECK(win_base == 0xf4000000ULL && win_size == 0x27e000000ULL - 0xf4000000ULL, "from the payload's end to the last whole 32 MB: %#llx + %#llx",
+	CHECK(win_base == 0xfc000000ULL && win_size == 0x27e000000ULL - 0xfc000000ULL, "from the payload's end to the last whole 32 MB: %#llx + %#llx",
 	    (unsigned long long)win_base, (unsigned long long)win_size);
 	sound();
-	CHECK(claim_count == 2 && claims[1].how == AllocateMaxAddress && claims[1].at == 0xffffffffULL && claims[1].pages == LOW_DMA_SIZE >> 12,
-	    "memory under 4 GB is asked for as well, once");
-	CHECK(low_dma == 0x90000000ULL, "and kept: %#llx", (unsigned long long)low_dma);
-	CHECK(choose() == 1 && maps_asked == 1 && claim_count == 2, "the window is chosen once");
+	clean_outside_window(low_dma, win_base + win_size);
+	CHECK(cleaned == LOW_DMA_SIZE, "merged descriptor excludes kernel memory");
+	clean_outside_window(win_base, win_base + win_size + MB);
+	CHECK(cleaned == LOW_DMA_SIZE + MB, "trailing firmware pages cleaned");
+	CHECK(claim_count == 1 && low_dma == 0xf4000000ULL, "DMA and window claimed together");
+	CHECK(choose() == 1 && maps_asked == 2 && claim_count == 1, "the window is chosen once");
 }
 
 /* The board moves the payload into its smaller free block, leaving all 5 GB for the kernel. */
@@ -158,7 +167,7 @@ nabu_payload_moved(void)
 	payload_at = 0xa4000000ULL;
 	range(EfiConventionalMemory, 0xa3c00000ULL, 0xbcc00000ULL);
 	range(EfiConventionalMemory, 0xc0000000ULL, 0x200000000ULL);
-	CHECK(choose() == 1 && win_base == 0xc0000000ULL && win_size == 5 * GB, "the whole big block: %#llx + %#llx",
+	CHECK(choose() == 1 && win_base == 0xc8000000ULL && win_size == 5 * GB - LOW_DMA_SIZE, "the whole big block: %#llx + %#llx",
 	    (unsigned long long)win_base, (unsigned long long)win_size);
 	sound();
 }
@@ -168,7 +177,7 @@ static void
 payload_near_the_end(void)
 {
 	range(EfiConventionalMemory, 0x80000000ULL, 0xf8000000ULL);
-	CHECK(choose() == 1 && win_base == 0x80000000ULL && win_size == 0x70000000ULL, "up to the payload: %#llx + %#llx", (unsigned long long)win_base,
+	CHECK(choose() == 1 && win_base == 0x88000000ULL && win_size == 0x68000000ULL, "up to the payload: %#llx + %#llx", (unsigned long long)win_base,
 	    (unsigned long long)win_size);
 	sound();
 }
@@ -267,10 +276,35 @@ forced_base(void)
 	sound();
 }
 
+static void
+fragmented_map(void)
+{
+	for (unsigned i = 0; i < 130; ++i)
+		range(EfiConventionalMemory, GB + i * MB, GB + i * MB + 4096);
+	range(EfiConventionalMemory, 3 * GB, 4 * GB);
+	range(EfiConventionalMemory, 2 * GB, 3 * GB);
+	range(EfiConventionalMemory, 5 * GB, 8 * GB);
+	payload_at = 9 * GB;
+	claim_status = EFI_ERROR_BIT | 14;
+	CHECK(!choose() && !low_dma && !win_size, "failed claim leaves no DMA reservation");
+	claim_status = 0;
+	CHECK(choose() && low_dma == 2 * GB && win_base == 2 * GB + LOW_DMA_SIZE &&
+	    win_size == 2 * GB - LOW_DMA_SIZE, "prefer merged low range beyond descriptor 128");
+}
+
+static void
+small_window(void)
+{
+	range(EfiConventionalMemory, 2 * GB, 3 * GB);
+	range(EfiConventionalMemory, 5 * GB, 8 * GB);
+	CHECK(choose() && win_base == 5 * GB && win_size == 3 * GB, "keep room for resident image");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "fragmented_map", fragmented_map }, { "small_window", small_window },
 		{ "phone_8gb", phone_8gb }, { "nabu_payload_moved", nabu_payload_moved }, { "payload_near_the_end", payload_near_the_end }, { "ends_are_cut", ends_are_cut },
 		{ "more_than_the_kernel_takes", more_than_the_kernel_takes }, { "largest_free_range", largest_free_range },
 		{ "longer_descriptors", longer_descriptors }, { "nothing_free", nothing_free }, { "firmware_says_no", firmware_says_no },

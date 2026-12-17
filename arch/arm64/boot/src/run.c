@@ -732,11 +732,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			for (uint64_t off = 0; off < map_size; off += desc_size) {
 				efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
 
-				if (d->phys_start >= win_base && d->phys_start < win_base + win_size) {
-					continue;
-				}
 				if ((d->type >= 1 && d->type <= 6) || d->type == 9 || d->type == 10) {
-					clean_dcache(d->phys_start, d->phys_start + (d->pages << 12));
+					clean_outside_window(d->phys_start, d->phys_start + (d->pages << 12));
 				}
 			}
 		}

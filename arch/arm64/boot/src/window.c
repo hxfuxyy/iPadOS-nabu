@@ -33,11 +33,13 @@ set_result(const char *what, uint64_t a, uint64_t b)
 static void
 print_memory_map(void)
 {
-	static uint8_t map_buf[65536];
+	static _Alignas(efi_memory_descriptor) uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size, totals[16];
 	uint32_t desc_ver;
 
-	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver)) ||
+	    desc_size < sizeof(efi_memory_descriptor) || desc_size % _Alignof(efi_memory_descriptor) ||
+	    map_size > sizeof(map_buf) || map_size % desc_size) {
 		print("GetMemoryMap failed\n");
 		return;
 	}
@@ -86,9 +88,9 @@ consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 		ch->any_base = lo;
 		ch->any_size = sz;
 	}
-	if (lo < LOW32_LIMIT) {
+	if (lo && lo < LOW32_LIMIT) {
 		uint64_t low_end = hi < LOW32_LIMIT ? hi : LOW32_LIMIT;
-		if (low_end - lo >= MIN_LOW32_DMA_ROOM && sz >= MIN_LOW32_WIN_SIZE && sz > ch->low_size) {
+		if (low_end - lo >= MIN_LOW32_DMA_ROOM && sz >= MIN_LOW32_WIN_SIZE + LOW_DMA_SIZE && sz > ch->low_size) {
 			ch->low_base = lo;
 			ch->low_size = sz;
 		}
@@ -98,16 +100,18 @@ consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 static int
 find_window_range(uint64_t *base_out, uint64_t *size_out)
 {
-	static uint8_t map_buf[65536];
+	static _Alignas(efi_memory_descriptor) uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
 	uint32_t desc_ver;
 	struct window_choice ch = {0, 0, 0, 0};
 	uint64_t best_base = 0, best_size = 0;
 	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
-	struct { uint64_t lo, hi; } runs[128];
+	static struct { uint64_t lo, hi; } runs[sizeof(map_buf) / sizeof(efi_memory_descriptor)];
 	uint32_t nruns = 0;
 
-	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver)) ||
+	    desc_size < sizeof(efi_memory_descriptor) || desc_size % _Alignof(efi_memory_descriptor) ||
+	    map_size > sizeof(map_buf) || map_size % desc_size) {
 		print("GetMemoryMap failed\n");
 		return -1;
 	}
@@ -118,7 +122,7 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 			continue;
 		}
 		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
-		if (hi <= lo || nruns >= (uint32_t)(sizeof(runs) / sizeof(runs[0]))) {
+		if (hi <= lo || d->pages > (~0ULL - lo) >> 12) {
 			continue;
 		}
 		uint32_t pos = nruns++;
@@ -171,6 +175,14 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 	return best_size != 0 ? 1 : 0;
 }
 
+static void
+clean_outside_window(uint64_t start, uint64_t end)
+{
+	uint64_t limit = win_base + win_size;
+	if (start < win_base) clean_dcache(start, end < win_base ? end : win_base);
+	if (end > limit) clean_dcache(start > limit ? start : limit, end);
+}
+
 static int
 choose_window(const struct payload_info *pi)
 {
@@ -197,36 +209,22 @@ choose_window(const struct payload_info *pi)
 		return 0;
 	}
 
-	/*
-	 * If the chosen window starts below 4 GiB, carve low_dma (128 MiB, < 4 GiB) from its
-	 * bottom first so claiming the full contiguous window never starves 32-bit DMA buffers
-	 * (audio DSP) and AllocateMaxAddress never splits the middle of RAM at 0xF8000000.
-	 */
-	if (low_dma == 0 && pi->forced_base == 0 &&
-	    best_base + LOW_DMA_SIZE <= 0x100000000ULL &&
-	    best_size >= LOW_DMA_SIZE + BASE_ALIGN) {
-		uint64_t at = best_base;
-		if (!EFI_ERROR(BS->allocate_pages(AllocateAddress, EfiLoaderData, LOW_DMA_SIZE >> 12, &at))) {
-			low_dma = at;
-			best_base += LOW_DMA_SIZE;
-			best_size -= LOW_DMA_SIZE;
-			print("low DMA memory %x\n", low_dma);
-		}
-	}
-
 	uint64_t claim = best_base;
 	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, best_size >> 12, &claim);
-	print("phys window %x size %x, claim status %x\n", best_base, best_size, s);
 	if (EFI_ERROR(s)) {
+		print("phys window %x size %x, claim status %x\n", best_base, best_size, s);
 		return 0;
 	}
 	win_base = best_base;
 	win_size = best_size;
-	/*
-	 * Memory below 4 GB for devices that take only 32-bit addresses (the audio DSP's buffers): every
-	 * page of the kernel's window is above. Once, kept for the kernel (UEFI stays alive), and handed to
-	 * it as boot-arg lowdma=<address> (LOW_DMA_SIZE bytes).
-	 */
+	if (!pi->forced_base && best_base && best_base <= LOW32_LIMIT - LOW_DMA_SIZE &&
+	    best_size >= LOW_DMA_SIZE + MIN_LOW32_WIN_SIZE) {
+		low_dma = best_base;
+		win_base += LOW_DMA_SIZE;
+		win_size -= LOW_DMA_SIZE;
+		print("low DMA memory %x\n", low_dma);
+	}
+	print("phys window %x size %x, claim status %x\n", win_base, win_size, s);
 	if (low_dma == 0) {
 		uint64_t at = 0xFFFFFFFFULL;
 		if (EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData, LOW_DMA_SIZE >> 12, &at))) {
