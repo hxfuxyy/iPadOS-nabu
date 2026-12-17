@@ -22,12 +22,12 @@ Examples:
 import argparse
 import json
 import os
-import stat
+import ntpath
 import struct
 import subprocess
 import sys
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # Windows Python lacks os.pread and defaults os.open() to text mode (EOF on 0x1A),
 # both of which tools/apfs/apfs.py needs in binary mode.
@@ -71,6 +71,24 @@ ENTRY_FILENAMES = {
 }
 
 
+def image_path(root: Path, relative: str) -> Path:
+    parts = relative.split('/')
+    if any(part in ('', '.', '..') or part.endswith((' ', '.')) or
+           (ntpath.isreserved(part) if hasattr(ntpath, 'isreserved') else PureWindowsPath(part).is_reserved()) or any(c in part for c in '\\:\t\r\n\0')
+           for part in parts):
+        raise ValueError(f'invalid image path: {relative!r}')
+    path = root.joinpath(*parts)
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f'path outside image tree: {relative!r}')
+    return path
+
+
+def entry_file(name):
+    if not name or len(name) > 15 or not name.isascii() or any(c in name for c in '/\\:\0\r\n\t'):
+        raise ValueError(f'invalid XNUP entry: {name!r}')
+    return ENTRY_FILENAMES.get(name, f'entry_{name}.bin')
+
+
 def parse_xnup(data: bytes):
     if len(data) < 8:
         raise ValueError('file too small to be XNUP')
@@ -81,14 +99,19 @@ def parse_xnup(data: bytes):
     if limit > len(data):
         raise ValueError(f'truncated XNUP: header says {body_size} bytes, file has {len(data) - 8}')
     entries = []
+    seen = set()
     pos = 8
     while pos + 24 <= limit:
         raw_name, size, reserved = struct.unpack_from('<16sII', data, pos)
         pos += 24
-        name = raw_name.split(b'\0', 1)[0].decode('ascii', 'replace')
+        name = raw_name.split(b'\0', 1)[0].decode('ascii')
         if not name:
             break
-        if pos + size > limit:
+        key = entry_file(name).casefold()
+        if key in seen:
+            raise ValueError(f'duplicate XNUP file: {name!r}')
+        seen.add(key)
+        if pos + size + (-size % 16) > limit:
             raise ValueError(f'entry {name!r} extends past XNUP body')
         payload = data[pos:pos + size]
         pos += size + (-size % 16)
@@ -99,9 +122,8 @@ def parse_xnup(data: bytes):
 def build_xnup(entries) -> bytes:
     body = bytearray()
     for name, payload, reserved in entries:
+        entry_file(name)
         name_b = name.encode('ascii')
-        if len(name_b) > 15:
-            raise ValueError(f'entry name too long: {name!r}')
         body += struct.pack('<16sII', name_b, len(payload), reserved)
         body += payload
         body += b'\0' * (-len(payload) % 16)
@@ -118,7 +140,9 @@ def unpack_apfs_image(apfs_path: Path, out_dir: Path):
     c = apfs_mod.Container(str(apfs_path))
     try:
         v = apfs_mod.pick_volume(c, None)
-        vol_name = getattr(v, 'name', None) or 'hakios'
+        if len(c.volumes()) != 1:
+            raise ValueError('repacking requires a single APFS volume')
+        vol_name = v.volname
         vol_path.write_text(str(vol_name) + '\n', encoding='utf-8')
         root_id = v.lookup('/')[0]
         manifest_lines = []
@@ -130,19 +154,20 @@ def unpack_apfs_image(apfs_path: Path, out_dir: Path):
                 continue
             ino = v.inode(fid)
             mode = ino.mode
-            uid = getattr(ino, 'uid', 0)
-            gid = getattr(ino, 'gid', 0)
+            uid, gid = ino.owner, ino.group
+            dst = image_path(tree_dir, rel_clean)
 
             if dt == 4:  # DT_DIR
-                (tree_dir / rel_clean).mkdir(parents=True, exist_ok=True)
+                dst.mkdir(parents=True, exist_ok=True)
                 manifest_lines.append(f'{mode:o}\t{uid}\t{gid}\t{rel_clean}')
                 n_dirs += 1
             elif dt == 10:  # DT_LNK
                 target = ino.contents().decode('utf-8', 'surrogateescape')
+                if any(c in target for c in '\r\n\t'):
+                    raise ValueError(f'unrepresentable symlink target: {rel_clean!r}')
                 manifest_lines.append(f'{mode:o}\t{uid}\t{gid}\t{rel_clean}\t{target}')
                 n_links += 1
             elif dt == 8:  # DT_REG
-                dst = tree_dir / rel_clean
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(ino.contents())
                 manifest_lines.append(f'{mode:o}\t{uid}\t{gid}\t{rel_clean}')
@@ -196,16 +221,17 @@ def cmd_unpack_xnup(args):
     entries = parse_xnup(src.read_bytes())
     meta = {'entries': []}
     for name, payload, reserved in entries:
-        fname = ENTRY_FILENAMES.get(name, f'entry_{name}.bin')
+        fname = entry_file(name)
+        dst = image_path(out_dir, fname)
         if name == 'cmdline':
             text = payload.rstrip(b'\0').decode('utf-8', 'replace')
-            (out_dir / fname).write_text(text + '\n', encoding='utf-8')
+            dst.write_text(text + '\n', encoding='utf-8')
         else:
-            (out_dir / fname).write_bytes(payload)
+            dst.write_bytes(payload)
         meta['entries'].append({'name': name, 'file': fname, 'reserved': reserved, 'size': len(payload)})
         print(f'  extracted {name:14s} -> {fname} ({len(payload)} bytes)')
 
-    (out_dir / 'xnup_meta.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
+    image_path(out_dir, 'xnup_meta.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
     print(f'Unpacked XNUP -> {out_dir}')
 
     if args.unpack_apfs:
@@ -241,7 +267,7 @@ def cmd_pack_xnup(args):
     entries = []
     for spec in entry_specs:
         name = spec['name']
-        fpath = in_dir / spec['file']
+        fpath = image_path(in_dir, spec['file'])
         reserved = int(spec.get('reserved', 0))
 
         if name == 'cmdline':
