@@ -646,10 +646,21 @@ get(struct apple80211req *request)
 	}
 	hakios_sta_state(state);
 	switch (request->req_type) {
-	case 13:
-		request->req_val = state->phase == HAKIOS_STA_JOINED ? 4 : state->phase == HAKIOS_STA_JOINING ? 2 :
-		    state->phase == HAKIOS_STA_SCANNING ? 1 : 0;
+	case 13: {
+		struct {
+			uint32_t version, state;
+		} answer = { .version = 1,
+			     .state = state->phase == HAKIOS_STA_JOINED ? 4 : state->phase == HAKIOS_STA_JOINING ? 2 :
+			     state->phase == HAKIOS_STA_SCANNING ? 1 : 0 };
+
+		request->req_val = (int32_t)answer.state;
+		error = give(request, &answer, sizeof(answer));
+		static unsigned logged;
+		if (request->req_len >= sizeof(answer) && __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 4) {
+			hakios_wifi_tell("apple80211: versioned STATE version=%u phase=%u error=%d\n", answer.version, answer.state, error);
+		}
 		break;
+	}
 	case 1:
 		if (state->phase != HAKIOS_STA_JOINED) {
 			error = ENXIO;

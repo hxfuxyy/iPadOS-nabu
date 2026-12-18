@@ -516,7 +516,8 @@ power_and_state(void)
 {
 	struct { uint32_t version, radios, state[4]; } power = { 1, 1, { 1 } };
 	static const struct { enum hakios_sta_phase phase; int32_t state; } states[] = {
-		{ HAKIOS_STA_IDLE, 0 }, { HAKIOS_STA_SCANNING, 1 }, { HAKIOS_STA_JOINING, 2 }, { HAKIOS_STA_JOINED, 4 },
+		{ HAKIOS_STA_OFF, 0 }, { HAKIOS_STA_IDLE, 0 }, { HAKIOS_STA_SCANNING, 1 },
+		{ HAKIOS_STA_JOINING, 2 }, { HAKIOS_STA_JOINED, 4 },
 	};
 	struct apple80211req answered;
 	uint8_t address[6];
@@ -526,10 +527,15 @@ power_and_state(void)
 	CHECK(request(true, 19, &power, sizeof(power), NULL) == 0 && power_asked == 0, "off");
 	power_asked = -1;
 	CHECK(request(true, 19, &power, sizeof(power) - 1, NULL) == EINVAL && power_asked == -1, "a request cut short");
-	for (unsigned i = 0; i < 4; i++) {
+	for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
 		state.phase = states[i].phase;
 		CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == states[i].state, "phase %u: %d", i,
 		    answered.req_val);
+		uint32_t state_data[2] = { FILL, FILL };
+
+		CHECK(request(false, 13, state_data, sizeof(state_data), &answered) == 0 &&
+		    state_data[0] == 1 && state_data[1] == (uint32_t)states[i].state &&
+		    answered.req_val == states[i].state, "versioned phase %u: %u/%u", i, state_data[0], state_data[1]);
 	}
 	memcpy(state.bss.bssid, "\x02\x11\x22\x33\x44\x55", 6);
 	CHECK(request(false, 9, address, sizeof(address), NULL) == 0 && memcmp(address, state.bss.bssid, 6) == 0, "the address");

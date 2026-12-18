@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <notify.h>
+#include <net/if.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,8 +32,8 @@
 - (BOOL)isVPNActive;
 @end
 
-enum { ApplicationState = 31, PowerChanged = 1, Attempts = 5 };
-static const unsigned retry_seconds[Attempts - 1] = { 4, 10, 30, 90 };
+enum { ApplicationState = 31, PowerChanged = 1, Attempts = 6, ReadyChecks = 60 };
+static const unsigned retry_seconds[Attempts - 1] = { 2, 4, 10, 30, 90 };
 static dispatch_queue_t queue, worker;
 static dispatch_source_t events;
 static unsigned generation;
@@ -44,7 +45,8 @@ station_present(void)
 {
 	int present = 0;
 	size_t size = sizeof(present);
-	return sysctlbyname("kern.hakios.wifi_present", &present, &size, NULL, 0) == 0 && present;
+	return sysctlbyname("kern.hakios.wifi_present", &present, &size, NULL, 0) == 0 && present &&
+	       if_nametoindex("en0") != 0;
 }
 
 static void
@@ -66,7 +68,7 @@ static bool
 perform_join(unsigned attempt, const char *why)
 {
 	if (!station_present()) {
-		return false;
+		return true;
 	}
 	Class interface = NSClassFromString(@"CWFInterface");
 	Class parameters = NSClassFromString(@"CWFAutoJoinParameters");
@@ -78,7 +80,7 @@ perform_join(unsigned attempt, const char *why)
 	    ![interface instancesRespondToSelector:@selector(userAutoJoinDisabled)] ||
 	    ![parameters instancesRespondToSelector:@selector(setTrigger:)]) {
 		fprintf(stderr, "hakios-autojoin: CoreWiFi unavailable\n");
-		return false;
+		return true;
 	}
 	id<AutoJoinInterface> wifi = [[interface alloc] init];
 	bool again = false;
@@ -86,6 +88,7 @@ perform_join(unsigned attempt, const char *why)
 		[wifi activate];
 		if (![wifi powerOn]) {
 			fprintf(stderr, "hakios-autojoin: %s attempt=%u radio off\n", why, attempt);
+			again = attempt < 3;
 		} else if ([wifi userAutoJoinDisabled]) {
 			fprintf(stderr, "hakios-autojoin: %s attempt=%u auto-join disabled by the user\n", why, attempt);
 		} else if ([wifi BSSID]) {
@@ -97,6 +100,8 @@ perform_join(unsigned attempt, const char *why)
 			id<AutoJoinParameters> params = [[parameters alloc] init];
 			[params setTrigger:ApplicationState];
 			NSError *error = nil;
+			fprintf(stderr, "hakios-autojoin: %s attempt=%u requesting auto-join first_unlock=%d\n", why, attempt,
+			    unlocked ? (int)unlocked(NULL) : -1);
 			BOOL ok = [wifi performAutoJoinWithParameters:params error:&error];
 			bool joined = [wifi BSSID] != nil;
 			fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d\n", why, attempt, ok,
@@ -148,11 +153,31 @@ request_join(unsigned attempt, unsigned ticket, const char *why)
 }
 
 static void
+wait_for_station(unsigned ticket, const char *why, unsigned checks)
+{
+	if (ticket != generation) {
+		return;
+	}
+	if (station_present()) {
+		fprintf(stderr, "hakios-autojoin: %s station ready after %u checks\n", why, checks);
+		request_join(1, ticket, why);
+		return;
+	}
+	if (checks >= ReadyChecks) {
+		fprintf(stderr, "hakios-autojoin: %s station unavailable\n", why);
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
+		wait_for_station(ticket, why, checks + 1);
+	});
+}
+
+static void
 schedule_join(const char *why)
 {
 	unsigned ticket = ++generation;
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
-		request_join(1, ticket, why);
+		wait_for_station(ticket, why, 1);
 	});
 }
 

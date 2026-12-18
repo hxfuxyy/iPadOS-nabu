@@ -2742,6 +2742,10 @@ wcn3990_station_publish(void)
 		lck_mtx_unlock(&dsp_lock);
 		return false;
 	}
+	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
+		hakios_apple80211_event(HAKIOS_STA_LINK, 0);
+	}
+	hakios_apple80211_event(HAKIOS_STA_POWER, hakios_sta_powered());
 	tell("WCN3990: en0 scan station attached\n");
 	hakios_ap_attach(&wcn3990_ap_ops);
 	char ssid[33] = { 0 }, pass[65] = { 0 };

@@ -206,15 +206,15 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 
 		if (power) {
 			struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
-			bool was_joined = false;
+			bool was_joined = false, phase_known = state != NULL;
 
-			if (state != NULL) {
+			if (phase_known) {
 				ops->state(state);
 				was_joined = state->phase == HAKIOS_STA_JOINED;
 				kfree_data(state, sizeof(*state));
 			}
 			error = ops->power(power_on);
-			if (!power_on && was_joined) {
+			if ((!power_on && (was_joined || error == 0)) || (power_on && phase_known && !was_joined && error == 0)) {
 				hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 			}
 			lck_mtx_lock(&sta_lock);
