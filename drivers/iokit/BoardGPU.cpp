@@ -288,6 +288,7 @@ static struct {
 	uint32_t shownWaits;
 	uint32_t olderPending[3];
 	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3], posterSubmits, posterHeld;
+	uint32_t bgAdmissionHeld, bgAdmissionTimeout;
 	uint64_t bgHolding, posterHolding;
 } gGPUStat;
 
@@ -337,6 +338,32 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 		gGPUReported = !hakios_gpu_recover();
 	}
 	return false;
+}
+
+static bool
+gpuBackgroundAdmission(void)
+{
+	uint64_t deadline = 0, budget;
+	uint32_t previous = 0;
+	bool held = false;
+
+	nanoseconds_to_absolutetime(NSEC_PER_SEC, &budget);
+	while (gGPUBgLast != 0 && !hakios_gpu_done(gGPUBgLast)) {
+		if (previous != gGPUBgLast) {
+			previous = gGPUBgLast;
+			deadline = mach_absolute_time() + budget;
+		}
+		if (gGPUReported || mach_absolute_time() >= deadline) {
+			gGPUStat.bgAdmissionTimeout++;
+			return false;
+		}
+		if (!held) {
+			gGPUStat.bgAdmissionHeld++;
+			held = true;
+		}
+		(void)gpuWait(gGPUBgLast, gGPUFairMs);
+	}
+	return !gGPUReported;
 }
 
 /* gpu_present=1: Nabu's full-panel linear copy. One outstanding scanout writer;
@@ -2189,7 +2216,12 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 
-	for (uint32_t waited = 0; waited < GPU_SHOWN_WAIT_MS * 10; waited++) {
+	for (uint32_t waited = 0;; waited++) {
+		if (gGPUFairMs != 0 && fYields && !gpuBackgroundAdmission()) {
+			IOLockUnlock(gGPULock);
+			ret = kIOReturnTimeout;
+			goto out;
+		}
 		presentRetire();
 		flipAdvance();
 		bool reading = false;
@@ -2206,6 +2238,9 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			break;
 		}
 		scanoutBusy = true;
+		if (waited >= GPU_SHOWN_WAIT_MS * 10) {
+			break;
+		}
 		if (waited == 0) {
 			gGPUStat.shownWaits++;
 		}
@@ -2334,10 +2369,8 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		}
 	}
 	if (request->fence != 0 && fYields) {
-		if (!fIcon) {
-			gGPUBgLast = request->fence;
-			gGPUBgSinceUi++;
-		}
+		gGPUBgLast = request->fence;
+		gGPUBgSinceUi++;
 		gGPUStat.bgSubmits++;
 		if (fPoster) {
 			gGPUPosterLast = mach_absolute_time();
@@ -2431,6 +2464,10 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			    gGPUStat.uiSubmits, gGPUStat.uiOlder[0], gGPUStat.uiOlder[1], gGPUStat.uiOlder[2], gGPUStat.uiBehindBg,
 			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, kGPUBgBurst,
 			    gGPUStat.bgHeld ? held / NSEC_PER_USEC / gGPUStat.bgHeld : 0);
+			if (gGPUStat.bgAdmissionHeld || gGPUStat.bgAdmissionTimeout) {
+				hakios_tl("HakiosGPU: background admission: %u held for prior fence, %u timed out\n",
+				    gGPUStat.bgAdmissionHeld, gGPUStat.bgAdmissionTimeout);
+			}
 			if (gGPUStat.posterSubmits != 0 || gGPUStat.posterHeld != 0) {
 				absolutetime_to_nanoseconds(gGPUStat.posterHolding, &held);
 				hakios_tl("HakiosGPU: wallpaper: %u submissions, %u held to one per %u ms while the window server draws, "

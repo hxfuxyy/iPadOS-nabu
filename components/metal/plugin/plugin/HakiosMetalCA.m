@@ -2815,23 +2815,27 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 		char cacheDir[PATH_MAX];
 		const char *chosen = NULL;
 
-		if (access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
-			chosen = HM_CACHE_DIR;
-		} else {
-			const char *process = getprogname();
-			if (geteuid() == 501 && process != NULL &&
-			    (strcmp(process, "backboardd") == 0 || strcmp(process, "SpringBoard") == 0)) {
-				const char *mobileCache = "/private/var/mobile/Library/Caches/hakios-metal-cache";
-				struct stat info;
+		const char *process = getprogname();
 
-				mkdir("/private/var/mobile/Library/Caches", 0755);
-				mkdir(mobileCache, 0700);
-				if (lstat(mobileCache, &info) == 0 && S_ISDIR(info.st_mode) &&
-				    info.st_uid == geteuid() && (info.st_mode & 0022) == 0 &&
-				    access(mobileCache, W_OK | X_OK) == 0) {
-					chosen = mobileCache;
-				}
+		if (geteuid() == 501 && process != NULL &&
+		    (strcmp(process, "backboardd") == 0 || strcmp(process, "SpringBoard") == 0 ||
+		    strcmp(process, "iconservicesagent") == 0 || strcmp(process, "AegirPoster") == 0 ||
+		    strcmp(process, "WidgetRenderer_Default") == 0)) {
+			const char *mobileCache = "/private/var/mobile/Library/Caches/hakios-metal-cache";
+			struct stat info;
+
+			mkdir("/private/var/mobile/Library/Caches", 0755);
+			mkdir(mobileCache, 0700);
+			if (lstat(mobileCache, &info) == 0 && S_ISDIR(info.st_mode) &&
+			    info.st_uid == geteuid() && (info.st_mode & 0022) == 0 &&
+			    access(mobileCache, W_OK | X_OK) == 0) {
+				chosen = mobileCache;
 			}
+		}
+		if (chosen == NULL && access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
+			chosen = HM_CACHE_DIR;
+		}
+		if (chosen == NULL) {
 			const char *home = getenv("HOME");
 			if (chosen == NULL && home != NULL && home[0] != '\0') {
 				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches", home);
@@ -2859,7 +2863,8 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 			}
 		}
 		setenv("HAKIOS_METAL_CACHE", chosen, 0);
-		if (hm_fps_on()) {
+		static bool saidCache;
+		if (!__atomic_exchange_n(&saidCache, true, __ATOMIC_RELAXED)) {
 			hm_print("shader stage cache (uid %u): %s\n", (unsigned)geteuid(), getenv("HAKIOS_METAL_CACHE"));
 		}
 	}
@@ -7788,9 +7793,9 @@ hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallba
 	}
 	uint64_t hits, misses, missUs;
 	hakios_metal_stage_stats(&hits, &misses, &missUs);
-	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total; done %.3f s\n",
+	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total; shared cache fills reused %llu; done %.3f s\n",
 		 beforeCommit * 1e3, toCallback * 1e3, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6,
-		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3, callbackAt);
+		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3, (unsigned long long)hakios_metal_stage_shared_cache_hits(), callbackAt);
 	if (total < 8000 && largeSysmem == 0) {
 		return;
 	}

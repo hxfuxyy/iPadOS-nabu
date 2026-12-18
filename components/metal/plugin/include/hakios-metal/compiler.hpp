@@ -77,6 +77,7 @@ struct CompiledProgram {
 bool hasCompiler();
 void stageStats(uint64_t* hits, uint64_t* misses, uint64_t* missUs);
 void stageMemoryHit();
+uint64_t stageSharedCacheHits();
 
 struct FunctionConstant {
     uint32_t index;

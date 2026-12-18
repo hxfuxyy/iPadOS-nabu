@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for test in repack_xnup_test mkboot_test hakios_img_test identity_test darwin_tools_test bootargs_test wcn3990_services_test mtp_test; do
+for test in repack_xnup_test mkboot_test hakios_img_test identity_test darwin_tools_test bootargs_test wcn3990_services_test mtp_test gpu_admission_test; do
     python3 "workbench/$test.py"
 done
 workbench/apfs_image_test.sh

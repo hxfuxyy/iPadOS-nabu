@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #ifdef HAKIOS_METAL_MESA
+#include "cache_compile_lock.hpp"
 #include "nir.h"
 #include "nir_air.h"
 #include "ir3/ir3_compiler.h"
@@ -33,8 +34,10 @@ namespace hakios::metal {
 
 namespace {
 thread_local std::vector<LinkedFunction> tLinked;
-std::atomic<uint64_t> stageHits{0}, stageMisses{0}, stageMissUs{0};
+std::atomic<uint64_t> stageHits{0}, stageMisses{0}, stageMissUs{0}, stageSharedHits{0};
 }
+
+uint64_t stageSharedCacheHits() { return stageSharedHits.load(std::memory_order_relaxed); }
 
 void stageMemoryHit() { stageHits.fetch_add(1, std::memory_order_relaxed); }
 
@@ -1765,6 +1768,12 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
             stageHits.fetch_add(1, std::memory_order_relaxed);
             return hit;
         }
+    }
+    CacheCompileLock lock(cacheWritableDir(), name);
+    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) {
+        stageSharedHits.fetch_add(1, std::memory_order_relaxed);
+        stageHits.fetch_add(1, std::memory_order_relaxed);
+        return s;
     }
     const auto start = std::chrono::steady_clock::now();
     bool glassOccupancy = false;

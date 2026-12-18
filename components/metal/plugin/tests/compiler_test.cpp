@@ -1,6 +1,9 @@
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
@@ -8,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../src/cache_compile_lock.hpp"
 #include "hakios-metal/compiler.hpp"
 #include "hakios-metal/command.hpp"
 #include "hakios-metal/fake_gpu.hpp"
@@ -1269,14 +1273,15 @@ struct CacheDirs {
     CacheDirs() {
         char b[] = "/tmp/hakios-metal-spec-cache-XXXXXX";
         base = mkdtemp(b) != nullptr ? b : "";
+        if (base.empty()) return;
         writable = base + "/w", seed = base + "/seed", other = base + "/o";
         for (const std::string& d : {writable, seed, other}) mkdir(d.c_str(), 0755);
     }
-    static std::vector<std::string> files(const std::string& d) {
+    static std::vector<std::string> files(const std::string& d, bool includeLocks = false) {
         std::vector<std::string> out;
         if (DIR* dir = opendir(d.c_str())) {
             while (dirent* e = readdir(dir)) {
-                if (e->d_name[0] != '.') out.push_back(e->d_name);
+                if (e->d_name[0] != '.' || (includeLocks && strncmp(e->d_name, ".compile-", 9) == 0)) out.push_back(e->d_name);
             }
             closedir(dir);
         }
@@ -1287,8 +1292,9 @@ struct CacheDirs {
         unsetenv("HAKIOS_METAL_CACHE");
         unsetenv("HAKIOS_METAL_CACHE_SEED");
         stageCacheBuildOverride(nullptr);
+        if (base.empty()) return;
         for (const std::string& d : {writable, seed, other}) {
-            for (const std::string& n : files(d)) remove((d + "/" + n).c_str());
+            for (const std::string& n : files(d, true)) remove((d + "/" + n).c_str());
             rmdir(d.c_str());
         }
         rmdir(base.c_str());
@@ -1419,6 +1425,69 @@ TEST(a_specialisation_and_its_index_survive_a_restart_and_travel_in_the_seed) {
     CHECK(specialisationIndexSave(bc.data(), bc.size(), {}, 0, 0, 32, other));
     CHECK(specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 32, &merged));
     CHECK_EQ(merged.keys.size(), size_t(2));
+}
+
+TEST(cache_compile_lock_waits_for_a_writer_and_releases_on_scope_exit) {
+    CacheDirs dirs;
+    CHECK(!dirs.base.empty());
+    const std::string name = "/0123456789.stage";
+    const std::string path = dirs.writable + "/.compile-012";
+    int fd = open(path.c_str(), O_CREAT | O_RDONLY, 0644);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(flock(fd, LOCK_EX) == 0);
+    std::atomic<bool> started{false}, acquired{false}, release{false};
+    std::thread waiter([&] {
+        started = true;
+        CacheCompileLock lock(dirs.writable, name);
+        acquired = true;
+        while (!release) std::this_thread::yield();
+    });
+    while (!started) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!acquired);
+    CHECK(flock(fd, LOCK_UN) == 0);
+    while (!acquired) std::this_thread::yield();
+    CHECK(flock(fd, LOCK_EX | LOCK_NB) != 0);
+    release = true;
+    waiter.join();
+    CHECK(flock(fd, LOCK_EX | LOCK_NB) == 0);
+    close(fd);
+}
+
+TEST(a_stage_completed_by_another_writer_is_reused_after_the_cache_lock) {
+    if (!hasCompiler()) return;
+    CacheDirs dirs;
+    CHECK(!dirs.base.empty());
+    const auto bc = bitcodeOf("tri_flat_vs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    setenv("HAKIOS_METAL_CACHE", dirs.seed.c_str(), 1);
+    unsetenv("HAKIOS_METAL_CACHE_SEED");
+    std::string why;
+    auto compiled = compileStage(bc.data(), bc.size(), &why);
+    CHECK(compiled != nullptr);
+    if (compiled == nullptr) return;
+    const std::string name = stageCacheFileName(bc.data(), bc.size(), {}, 0, nullptr);
+    CHECK(name.size() > 4);
+    if (name.size() <= 4) return;
+    setenv("HAKIOS_METAL_CACHE", dirs.writable.c_str(), 1);
+    int fd = open((dirs.writable + "/.compile-" + name.substr(1, 3)).c_str(), O_CREAT | O_RDONLY, 0644);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(flock(fd, LOCK_EX) == 0);
+    const uint64_t before = stageSharedCacheHits();
+    std::unique_ptr<CompiledStage> result;
+    std::thread reader([&] {
+        std::string reason;
+        result = compileStage(bc.data(), bc.size(), &reason);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(rename((dirs.seed + name).c_str(), (dirs.writable + name).c_str()) == 0);
+    close(fd);
+    reader.join();
+    CHECK(result != nullptr && result->words == compiled->words);
+    CHECK_EQ(stageSharedCacheHits(), before + 1);
 }
 
 TEST(a_corrupt_or_foreign_cache_file_is_ignored_and_written_again) {
@@ -1637,11 +1706,11 @@ TEST(a_compiled_stage_comes_back_from_the_cache_and_from_a_seed) {
     CHECK(mkdtemp(base) != nullptr);
     const std::string writable = std::string(base) + "/w", seed = std::string(base) + "/seed", other = std::string(base) + "/o";
     for (const std::string& d : {writable, seed, other}) CHECK(mkdir(d.c_str(), 0755) == 0);
-    auto files = [](const std::string& d) {
+    auto files = [](const std::string& d, bool includeLocks = false) {
         std::vector<std::string> out;
         if (DIR* dir = opendir(d.c_str())) {
             while (dirent* e = readdir(dir)) {
-                if (e->d_name[0] != '.') out.push_back(e->d_name);
+                if (e->d_name[0] != '.' || (includeLocks && strncmp(e->d_name, ".compile-", 9) == 0)) out.push_back(e->d_name);
             }
             closedir(dir);
         }
@@ -1691,7 +1760,7 @@ TEST(a_compiled_stage_comes_back_from_the_cache_and_from_a_seed) {
     unsetenv("HAKIOS_METAL_CACHE");
     unsetenv("HAKIOS_METAL_CACHE_SEED");
     for (const std::string& d : {writable, seed, other}) {
-        for (const std::string& n : files(d)) remove((d + "/" + n).c_str());
+        for (const std::string& n : files(d, true)) remove((d + "/" + n).c_str());
         rmdir(d.c_str());
     }
     rmdir(base);
