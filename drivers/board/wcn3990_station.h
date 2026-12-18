@@ -63,6 +63,9 @@ enum {
 	WCN3990_MLME_ASSOC,
 	WCN3990_MGMT_TX_NO_ACK = 3,
 	WCN3990_MLME_RETRY_MS = 10,
+	WCN3990_MLME_SILENT_TRIES = 3,
+	WCN3990_MLME_NO_ACK_TRIES = 6,
+	WCN3990_JOIN_TX_DRAIN_MS = 500,
 };
 
 static struct {
@@ -1406,19 +1409,23 @@ static int
 wcn3990_mlme_exchange_retry(const struct hakios_sta_bss *bss, unsigned exchange)
 {
 	int error;
-	for (unsigned attempt = 0; attempt < 3; attempt++) {
-		if (attempt != 0) {
-			sleep_ms(WCN3990_MLME_RETRY_MS);
-		}
+	unsigned silent_tries = 0, gap_ms = WCN3990_MLME_RETRY_MS;
+	for (unsigned attempt = 0; attempt < WCN3990_MLME_NO_ACK_TRIES; attempt++) {
 		error = wcn3990_mlme_exchange(bss, exchange);
 		bool silent = error == ETIMEDOUT && !wcn3990_auth.pending && wcn3990_auth.tx_status == 0;
 		bool unacked = error == EIO && !wcn3990_auth.pending && wcn3990_auth.tx_status == WCN3990_MGMT_TX_NO_ACK;
-		if (!silent && !unacked) {
+		if ((!silent && !unacked) || (silent && ++silent_tries >= WCN3990_MLME_SILENT_TRIES) ||
+		    attempt + 1 == WCN3990_MLME_NO_ACK_TRIES) {
 			break;
 		}
 		if (unacked) {
-			tell("WCN3990: %s not acknowledged by the access point, attempt %u of 3\n",
-			    exchange == WCN3990_MLME_ASSOC ? "ASSOC" : "AUTH", attempt + 1);
+			tell("WCN3990: %s not acknowledged by the access point at %u MHz, attempt %u of %u, next in %u ms\n",
+			    exchange == WCN3990_MLME_ASSOC ? "ASSOC" : "AUTH", bss->frequency, attempt + 1,
+			    WCN3990_MLME_NO_ACK_TRIES, gap_ms);
+			sleep_ms(gap_ms);
+			gap_ms *= 2;
+		} else {
+			sleep_ms(WCN3990_MLME_RETRY_MS);
 		}
 	}
 	return error;
@@ -2125,6 +2132,10 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 		if (wcn3990_ap_stop_locked() != 0) {
 			lck_mtx_unlock(&dsp_lock);
 			return EIO;
+		}
+		uint64_t drain_until = now_us() + WCN3990_JOIN_TX_DRAIN_MS * 1000u;
+		while (auth && wcn3990_dma.data_tx_busy != 0 && now_us() < drain_until && wcn3990_station_poll()) {
+			sleep_ms(2);
 		}
 		if (auth && (!wcn3990_dma.mgmt_by_ref || wcn3990_auth.pending ||
 		    !wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault || wcn3990_dma.data_tx_busy != 0)) {

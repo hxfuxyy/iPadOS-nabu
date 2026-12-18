@@ -309,6 +309,60 @@ bss_elements_length(const struct hakios_sta_bss *bss)
 	return bss->elements_length <= sizeof(bss->elements) ? bss->elements_length : sizeof(bss->elements);
 }
 
+static bool
+element_owe_transition(const uint8_t *element)
+{
+	return element[0] == 221 && element[1] >= 4 && element[2] == 0x50 && element[3] == 0x6f && element[4] == 0x9a &&
+	       element[5] == 0x1c;
+}
+
+static unsigned
+bss_given_elements(const struct hakios_sta_bss *bss, uint8_t *out)
+{
+	unsigned elements = bss_elements_length(bss), length = 0, at = 0;
+
+	for (; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements; at += 2 + bss->elements[at + 1]) {
+		if (!element_owe_transition(bss->elements + at)) {
+			memcpy(out + length, bss->elements + at, 2 + bss->elements[at + 1]);
+			length += 2 + bss->elements[at + 1];
+		}
+	}
+	memcpy(out + length, bss->elements + at, elements - at);
+	return length + elements - at;
+}
+
+static bool
+bss_owe_only(const struct hakios_sta_bss *bss)
+{
+	unsigned elements = bss_elements_length(bss);
+
+	for (unsigned at = 0; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements;
+	    at += 2 + bss->elements[at + 1]) {
+		const uint8_t *rsn = bss->elements + at;
+		unsigned end = 2u + rsn[1], next = 8, akms;
+
+		if (rsn[0] != 48 || next + 2 > end) {
+			continue;
+		}
+		next += 2 + 4u * (rsn[next] | (unsigned)rsn[next + 1] << 8);
+		if (next + 2 > end) {
+			return false;
+		}
+		akms = rsn[next] | (unsigned)rsn[next + 1] << 8;
+		next += 2;
+		if (akms == 0 || next + 4u * akms > end) {
+			return false;
+		}
+		for (unsigned i = 0; i < akms; i++, next += 4) {
+			if (rsn[next] != 0x00 || rsn[next + 1] != 0x0f || rsn[next + 2] != 0xac || rsn[next + 3] != 18) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
 static int16_t
 bss_snr(int16_t rssi)
 {
@@ -391,12 +445,20 @@ static int
 give_network(const struct apple80211req *request, const struct hakios_sta_bss *bss)
 {
 	struct apple80211_scan_result *result = kalloc_data(sizeof(*result), Z_WAITOK | Z_ZERO);
-	unsigned room = sizeof(result->elements), elements = bss_elements_length(bss);
+	unsigned room = sizeof(result->elements), elements = bss_elements_length(bss), given;
+	uint8_t *kept = kalloc_data(HAKIOS_STA_ELEMENTS_MOST, Z_WAITOK);
 	int error;
 
-	if (result == NULL) {
+	if (result == NULL || kept == NULL) {
+		if (result != NULL) {
+			kfree_data(result, sizeof(*result));
+		}
+		if (kept != NULL) {
+			kfree_data(kept, HAKIOS_STA_ELEMENTS_MOST);
+		}
 		return ENOMEM;
 	}
+	given = bss_given_elements(bss, kept);
 	if (request->req_len >= sizeof(*result) && copyin(request->req_data, result, offsetof(struct apple80211_scan_result,
 	    elements)) == 0 && result->elements_length < room) {
 		room = result->elements_length;
@@ -414,8 +476,9 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 	result->ssid_length = (uint8_t)bss_ssid_length(bss);
 	memcpy(result->ssid, bss->ssid, result->ssid_length);
 	result->age_ms = bss->age_ms;
-	result->elements_length = (uint16_t)(elements <= room ? elements : 0);
-	memcpy(result->elements, bss->elements, result->elements_length);
+	result->elements_length = (uint16_t)(given <= room ? given : 0);
+	memcpy(result->elements, kept, result->elements_length);
+	kfree_data(kept, HAKIOS_STA_ELEMENTS_MOST);
 
 	for (unsigned at = 0; at + 2 <= elements && at + 2 + bss->elements[at + 1] <= elements;
 	    at += 2 + bss->elements[at + 1]) {
@@ -564,10 +627,12 @@ get(struct apple80211req *request)
 		if (bss == NULL) {
 			return ENOMEM;
 		}
-		lck_mtx_lock(&apple80211_lock);
-		index = result_next++;
-		lck_mtx_unlock(&apple80211_lock);
-		there = hakios_sta_heard(index, bss);
+		do {
+			lck_mtx_lock(&apple80211_lock);
+			index = result_next++;
+			lck_mtx_unlock(&apple80211_lock);
+			there = hakios_sta_heard(index, bss);
+		} while (there && bss_owe_only(bss));
 		error = there ? give_network(request, bss) : EIO;
 		kfree_data(bss, sizeof(*bss));
 		return error;

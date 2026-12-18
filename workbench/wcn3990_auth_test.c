@@ -284,8 +284,19 @@ main(void)
 	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 8 && wcn3990_auth.aid == 0x123);
 	reset();
 	suppressed_replies = unacked_frames = 3;
-	assert(wcn3990_join_probe(&ap, true, 0x52) == EIO && commands == 8 && wcn3990_auth.aid == 0);
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 9 && wcn3990_auth.aid == 0x123);
+	assert(time_us >= 25000 + 7u * WCN3990_MLME_RETRY_MS * 1000u);
+	reset();
+	suppressed_replies = unacked_frames = WCN3990_MLME_NO_ACK_TRIES;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == EIO && commands == 5 + WCN3990_MLME_NO_ACK_TRIES &&
+	    wcn3990_auth.aid == 0);
+	assert(time_us >= 25000 + 31u * WCN3990_MLME_RETRY_MS * 1000u);
 	assert(!wcn3990_auth.pending && wcn3990_auth.exchange == WCN3990_MLME_IDLE && !wcn3990_sta.scan_blocked);
+	reset();
+	suppressed_replies = 2;
+	unacked_frames = 1;
+	rx_first = true;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 8 && wcn3990_auth.aid == 0x123);
 	reset();
 	give_completion = false;
 	assert(wcn3990_join_probe(&ap, true, 0x52) == ETIMEDOUT && commands == 6 && wcn3990_auth.pending);

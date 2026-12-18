@@ -24,6 +24,13 @@
 - (void)setTrigger:(long long)trigger;
 @end
 
+@protocol SystemPath <NSObject>
++ (id)sharedSystemPathMonitor;
+- (BOOL)isWiFiPrimary;
+- (BOOL)isEthernetPrimary;
+- (BOOL)isVPNActive;
+@end
+
 enum { ApplicationState = 31, PowerChanged = 1, Attempts = 5 };
 static const unsigned retry_seconds[Attempts - 1] = { 4, 10, 30, 90 };
 static dispatch_queue_t queue, worker;
@@ -38,6 +45,21 @@ station_present(void)
 	int present = 0;
 	size_t size = sizeof(present);
 	return sysctlbyname("kern.hakios.wifi_present", &present, &size, NULL, 0) == 0 && present;
+}
+
+static void
+report_path(const char *why, unsigned attempt)
+{
+	Class monitor = NSClassFromString(@"NWSystemPathMonitor");
+	if (![monitor respondsToSelector:@selector(sharedSystemPathMonitor)]) {
+		return;
+	}
+	id<SystemPath> path = [(Class<SystemPath>)monitor sharedSystemPathMonitor];
+	if ([path respondsToSelector:@selector(isWiFiPrimary)] && [path respondsToSelector:@selector(isEthernetPrimary)] &&
+	    [path respondsToSelector:@selector(isVPNActive)]) {
+		fprintf(stderr, "hakios-autojoin: %s attempt=%u default path wifi=%d ethernet=%d vpn=%d\n", why, attempt,
+		    [path isWiFiPrimary], [path isEthernetPrimary], [path isVPNActive]);
+	}
 }
 
 static bool
@@ -70,6 +92,7 @@ perform_join(unsigned attempt, const char *why)
 			if (attempt != 1) {
 				fprintf(stderr, "hakios-autojoin: %s attempt=%u associated\n", why, attempt);
 			}
+			report_path(why, attempt);
 		} else {
 			id<AutoJoinParameters> params = [[parameters alloc] init];
 			[params setTrigger:ApplicationState];
@@ -79,6 +102,9 @@ perform_join(unsigned attempt, const char *why)
 			fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d\n", why, attempt, ok,
 			    (long)error.code, joined);
 			again = !joined;
+			if (joined) {
+				report_path(why, attempt);
+			}
 		}
 	} @catch (NSException *exception) {
 		fprintf(stderr, "hakios-autojoin: %s\n", exception.name.UTF8String);

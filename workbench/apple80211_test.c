@@ -823,6 +823,55 @@ link_status_and_metrics(void)
 	CHECK(rssi_events == 0, "no RSSI event when not joined");
 }
 
+/* an open network that offers OWE transition: given as plain open, and its OWE-only hidden twin not given */
+static void
+owe_transition(void)
+{
+	static const uint8_t open_elements[] = { 1, 2, 0x82, 0x84, 221, 11, 0x50, 0x6f, 0x9a, 0x1c, 2, 4, 6, 8, 10, 13, 0,
+		                                 221, 7, 0x00, 0x50, 0xf2, 2, 1, 1, 0 };
+	static const uint8_t owe_elements[] = { 1, 1, 0x8c, 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0,
+		                                0x00, 0x0f, 0xac, 18, 0xc0, 0x00, 221, 5, 0x50, 0x6f, 0x9a, 0x1c, 0 };
+	static const uint8_t sae_elements[] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0,
+		                                0x00, 0x0f, 0xac, 8, 0xc0, 0x00 };
+	struct apple80211_scan_result result;
+	struct hakios_sta_bss bss;
+
+	bss = network("cafe", false);
+	memcpy(bss.elements, open_elements, sizeof(open_elements));
+	bss.elements_length = sizeof(open_elements);
+	heard[heard_n++] = bss;
+	bss = network("", false);
+	bss.capability = 0x10;
+	memcpy(bss.elements, owe_elements, sizeof(owe_elements));
+	bss.elements_length = sizeof(owe_elements);
+	heard[heard_n++] = bss;
+	bss = network("sae", false);
+	memcpy(bss.elements, sae_elements, sizeof(sae_elements));
+	bss.elements_length = sizeof(sae_elements);
+	heard[heard_n++] = bss;
+
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == 0 && memcmp(result.ssid, "cafe", 4) == 0, "the open one");
+	CHECK(result.elements_length == sizeof(open_elements) - 13 && result.elements[4] == 221 && result.elements[6] == 0x00 &&
+	    result.elements[7] == 0x50 && result.elements[8] == 0xf2, "its OWE transition element left out: %u",
+	    result.elements_length);
+	CHECK(result.rate_count == 2, "its rates: %u", result.rate_count);
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == 0 && memcmp(result.ssid, "sae", 3) == 0,
+	    "the OWE-only network skipped, the SAE one given");
+	CHECK(result.elements_length == sizeof(sae_elements), "SAE elements kept: %u", result.elements_length);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == EIO, "that was all");
+
+	state.phase = HAKIOS_STA_JOINED;
+	state.bss = heard[0];
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 103, &result, sizeof(result), NULL) == 0 && result.elements_length == sizeof(open_elements) - 13,
+	    "the current network without it too: %u", result.elements_length);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -832,7 +881,7 @@ main(int argc, char **argv)
 		{ "ipados27_scan_buffers", ipados27_scan_buffers }, { "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "no_station", no_station }, { "channels_marked", channels_marked },
 		{ "port_events", port_events }, { "enterprise", enterprise },
-		{ "link_status_and_metrics", link_status_and_metrics },
+		{ "link_status_and_metrics", link_status_and_metrics }, { "owe_transition", owe_transition },
 	};
 
 	if (argc < 2) {
