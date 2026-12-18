@@ -44,19 +44,19 @@ Download every file from one release on the [Releases page](https://github.com/h
 
 ## 📋 Feature Matrix
 
-**77 features: 55 ✅ works · 8 ⚠️ partial · 14 ❌ not working**
+**76 features: 55 ✅ works · 11 ⚠️ partial · 10 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
 | [Boot & Storage](#-boot--storage) | 9 | 1 | 2 |
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
-| [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
-| [Audio & Video](#-audio--video) | 4 | 1 | 3 |
-| [Cameras](#-cameras) | 3 | 0 | 1 |
-| [Networking](#-networking) | 7 | 2 | 2 |
+| [Touch & Controls](#-touch--controls) | 5 | 0 | 2 |
+| [Audio & Video](#-audio--video) | 5 | 2 | 1 |
+| [Cameras](#-cameras) | 3 | 1 | 0 |
+| [Networking](#-networking) | 7 | 4 | 0 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
-| [System & Apps](#-system--apps) | 8 | 2 | 3 |
+| [System & Apps](#-system--apps) | 9 | 1 | 3 |
 
 ### 💾 Boot & Storage
 | Feature | | Notes |
@@ -82,7 +82,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Thermal management | ✅ | TSENS, 83/76/92 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
 | QC / DCP / CDP charging + JEITA | ✅ | 5 V up to 3 A |
-| 33 W fast charge (`BQ25970`) | ❌ | LN8000 charge pump detected and initialised; USB-PD negotiation does not start, charging stays at 500 mA |
+| 33 W fast charge (`BQ25970`) | ❌ | LN8000 charge pump detected and initialised; USB-PD is blocked by a Type-C fault flag, charging stays slow |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
 | Deep S3 suspend | ⚠️ | PSCI standby, DDR floor, paused sensors and Wi-Fi power save while dark; overnight drain not measured yet |
 
@@ -92,7 +92,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | Smoother than before, still short of a steady 120 Hz; about 1 s between tapping an icon and the app-open animation |
+| Smooth Liquid Glass | ⚠️ | App-open animation starts right away; small stutters remain, not yet a steady 120 Hz |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -104,7 +104,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | 10-point touch (`NT36523`) | ✅ | |
 | Power & volume buttons | ✅ | |
 | Smart Cover (Hall sensor) | ✅ | |
-| On-screen keyboard | ✅ | |
+| On-screen keyboard | ❌ | Hidden: the pogo pins report a keyboard that is not attached |
 | Pogo-pin keyboard cover | ✅ | `xiaomi_kb`; Caps Lock LED awaiting verification |
 | External BT / USB keyboards & mice | ✅ | USB keyboards through hubs, consumer keys, re-plug recovery; mice untested |
 | Smart Pen / Apple Pencil | ❌ | |
@@ -115,10 +115,10 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Quad speakers (`4× CS35L41`) | ✅ | Rotation-aware stereo |
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
-| Venus HW decode (H.264 / HEVC) | ❌ | Decoding stops after the stream changes format, so YouTube videos do not load |
+| Venus HW decode (H.264 / HEVC) | ✅ | Two hardware sessions, frames in decode order; YouTube plays |
 | Bluetooth A2DP | ✅ | |
-| Venus HW encode | ❌ | Video recording hangs at 00:00 |
-| USB-C audio (UAC1/UAC2) | ⚠️ | Composite headsets, devices behind hubs and a USB output in iPadOS are implemented; awaiting test |
+| Venus HW encode | ⚠️ | Recording works with sound; artifacts appear in the picture |
+| USB-C audio (UAC1/UAC2) | ⚠️ | Headsets, adapters and wireless dongles are detected and published, but iPadOS does not route audio to them |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -126,7 +126,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 |---|:-:|---|
 | Rear 13 MP (`OV13B10`) | ✅ | Preview, tap-to-focus, photos |
 | Front 8 MP (`OV8856`) | ✅ | |
-| 1080p H.264 video | ❌ | Recording hangs at 00:00 |
+| 1080p H.264 video | ⚠️ | Recording works with sound; artifacts appear in the picture |
 | LED flash / flashlight | ✅ | Control Center toggle |
 
 ### 📶 Networking
@@ -135,14 +135,14 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ❌ | WPA2 networks join manually; open networks do not join, no rejoin after a reboot, status-bar icon grey |
+| Wi-Fi auto-join | ⚠️ | WPA2 networks join; open networks, rejoin after a reboot and the status-bar icon await testing |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives are detected but mounting fails, the folder in Files stays empty |
+| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives mount, then drop after a USB transfer error |
 | WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
-| Hotspot / AirDrop / AWDL | ❌ | Personal Hotspot shows in Settings and the access point starts, but devices cannot connect; no AirDrop/AWDL |
+| Hotspot / AirDrop / AWDL | ⚠️ | Personal Hotspot works (about 30 Mbps on a phone); no AirDrop/AWDL |
 
 ### 🧭 Sensors
 | Feature | | Notes |
@@ -158,7 +158,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 |---|:-:|---|
 | SpringBoard, Dock, Control Center, widgets | ✅ | |
 | Multitasking | ✅ | Split View, Slide Over |
-| Safari | ⚠️ | Metal, local downloads; smoother scrolling; YouTube videos do not load |
+| Safari | ✅ | Metal, local downloads, YouTube plays |
 | Files | ✅ | Folders, file picker, Save to Files |
 | Photos | ✅ | |
 | Stock apps | ✅ | |
