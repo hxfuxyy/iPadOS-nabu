@@ -745,6 +745,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_TYPE_RESET_EP      14u
 #define XHCI_TRB_TYPE_STOP_EP       15u
 #define XHCI_TRB_TYPE_SET_TR_DEQ    16u
+#define XHCI_TRB_TYPE_RESET_DEVICE  17u
 #define XHCI_TRB_TYPE_NOOP_CMD      23u
 #define XHCI_TRB_TYPE_TRANSFER_EVENT 32u
 #define XHCI_TRB_TYPE_CMD_COMPLETION 33u

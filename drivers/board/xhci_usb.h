@@ -53,6 +53,19 @@
 #define USB_HUB_CHG_OVER_CURRENT      (1u << 3)
 #define USB_HUB_CHG_RESET             (1u << 4)
 
+static inline bool
+xhci_port_connected_unchanged(uint32_t portsc)
+{
+	return (portsc & (XHCI_PORTSC_CCS | XHCI_PORTSC_CSC | XHCI_PORTSC_OCA)) == XHCI_PORTSC_CCS;
+}
+
+static inline bool
+usb_hub_port_connected_unchanged(uint16_t status, uint16_t change)
+{
+	return (status & (USB_HUB_STAT_CONNECTION | USB_HUB_STAT_OVER_CURRENT)) ==
+	    USB_HUB_STAT_CONNECTION && !(change & (USB_HUB_CHG_CONNECTION | USB_HUB_CHG_OVER_CURRENT));
+}
+
 struct xhci_dev_route {
 	uint8_t root_port;    /* 1-based root hub port */
 	uint8_t speed;        /* XHCI_SPEED_* */
@@ -237,13 +250,60 @@ xhci_build_configure_eps_ctx_dci(void *buf, bool csz, const struct xhci_dev_rout
 	return true;
 }
 
+enum xhci_ep_state {
+	XHCI_EP_RUNNING = 1,
+	XHCI_EP_HALTED = 2,
+	XHCI_EP_STOPPED = 3,
+	XHCI_EP_ERROR = 4,
+};
+
 static inline bool
-xhci_quiesce_endpoint(uint8_t slot, uint8_t dci, const struct xhci_ring *ring,
+xhci_quiesce_endpoint(uint8_t slot, uint8_t dci, enum xhci_ep_state state,
+    const struct xhci_ring *ring, bool (*send)(struct xhci_trb, struct xhci_trb *))
+{
+	switch (state) {
+	case XHCI_EP_RUNNING:
+		if (!send(xhci_trb_stop_ep(slot, dci), NULL)) return false;
+		break;
+	case XHCI_EP_HALTED:
+		if (!send(xhci_trb_reset_ep(slot, dci, false), NULL)) return false;
+		break;
+	case XHCI_EP_STOPPED:
+	case XHCI_EP_ERROR:
+		break;
+	default:
+		return false;
+	}
+	return send(xhci_trb_set_tr_deq(slot, dci, xhci_ring_enqueue_phys(ring), ring->cycle), NULL);
+}
+
+static inline bool
+xhci_retry_bulk_td(uint8_t slot, uint8_t dci, uint64_t td, uint8_t cycle,
     bool (*send)(struct xhci_trb, struct xhci_trb *))
 {
-	return send(xhci_trb_stop_ep(slot, dci), NULL) ||
-	    send(xhci_trb_reset_ep(slot, dci, false), NULL) ||
-	    send(xhci_trb_set_tr_deq(slot, dci, xhci_ring_enqueue_phys(ring), ring->cycle), NULL);
+	return send(xhci_trb_reset_ep(slot, dci, true), NULL) &&
+	    send(xhci_trb_set_tr_deq(slot, dci, td, cycle), NULL);
+}
+
+static inline bool
+xhci_bulk_single_trb_fits(uint64_t addr, uint32_t len)
+{
+	return len != 0 && len <= 0x10000u - (uint32_t)(addr & 0xffffu);
+}
+
+static inline bool
+xhci_bulk_can_retry(uint32_t len, uint32_t residual, uint8_t tt_slot)
+{
+	return len != 0 && residual == len && tt_slot == 0;
+}
+
+static inline struct xhci_trb
+xhci_trb_reset_device(uint8_t slot)
+{
+	return (struct xhci_trb){
+		.control = (XHCI_TRB_TYPE_RESET_DEVICE << XHCI_TRB_TYPE_SHIFT) |
+		    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT),
+	};
 }
 
 static inline bool

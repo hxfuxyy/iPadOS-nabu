@@ -606,30 +606,82 @@ test_feedback_and_24bit(void)
 	assert(memcmp(out24, exp_edge, sizeof(exp_edge)) == 0);
 }
 
-static unsigned commands, succeed_at;
+static struct xhci_trb endpoint_commands[2];
+static unsigned commands, fail_at;
 
 static bool
 send_endpoint_cmd(struct xhci_trb cmd, struct xhci_trb *out)
 {
-	static const unsigned types[] = {
-		XHCI_TRB_TYPE_STOP_EP, XHCI_TRB_TYPE_RESET_EP, XHCI_TRB_TYPE_SET_TR_DEQ
-	};
-	assert(commands < 3 && xhci_trb_type(&cmd) == types[commands]);
+	assert(commands < 2 && out == NULL);
 	assert(xhci_trb_slot_id(&cmd) == 3 && xhci_trb_ep_id(&cmd) == 5);
-	assert(!out);
-	if (commands == 2) assert(cmd.param == 0x8021);
-	return ++commands == succeed_at;
+	endpoint_commands[commands++] = cmd;
+	return commands != fail_at;
 }
 
 static void
 test_endpoint_recovery(void)
 {
-	struct xhci_ring ring = { .phys_base = 0x8000, .index = 2, .cycle = 1 };
-	for (succeed_at = 1; succeed_at <= 4; succeed_at++) {
+	struct xhci_trb trbs[4];
+	struct xhci_ring ring;
+	assert(xhci_ring_init(&ring, trbs, 0x8000, 4));
+	assert(xhci_ring_push(&ring, xhci_trb_normal(0x10000, 31, true)));
+	assert(xhci_ring_push(&ring, xhci_trb_normal(0x10000, 31, true)));
+	uint64_t td = xhci_ring_enqueue_phys(&ring);
+	uint8_t cycle = ring.cycle;
+	assert(xhci_ring_push(&ring, xhci_trb_normal(0x10000, 65536, true)));
+	assert(ring.index == 0 && ring.cycle == 0);
+
+	for (fail_at = 0; fail_at <= 2; fail_at++) {
 		commands = 0;
-		assert(xhci_quiesce_endpoint(3, 5, &ring, send_endpoint_cmd) == (succeed_at <= 3));
-		assert(commands == (succeed_at <= 3 ? succeed_at : 3));
+		assert(xhci_retry_bulk_td(3, 5, td, cycle, send_endpoint_cmd) == (fail_at == 0));
+		assert(commands == (fail_at == 1 ? 1u : 2u));
+		assert(xhci_trb_type(&endpoint_commands[0]) == XHCI_TRB_TYPE_RESET_EP);
+		assert(endpoint_commands[0].control & (1u << 9));
+		if (commands == 2) {
+			assert(xhci_trb_type(&endpoint_commands[1]) == XHCI_TRB_TYPE_SET_TR_DEQ);
+			assert(endpoint_commands[1].param == 0x8021);
+		}
+
+		for (enum xhci_ep_state state = XHCI_EP_RUNNING; state <= XHCI_EP_ERROR; state++) {
+			commands = 0;
+			bool first_cmd = state == XHCI_EP_RUNNING || state == XHCI_EP_HALTED;
+			unsigned expected = first_cmd && fail_at != 1 ? 2u : 1u;
+			assert(xhci_quiesce_endpoint(3, 5, state, &ring, send_endpoint_cmd) ==
+			    (fail_at == 0 || fail_at > expected));
+			assert(commands == expected);
+			if (state == XHCI_EP_RUNNING) {
+				assert(xhci_trb_type(&endpoint_commands[0]) == XHCI_TRB_TYPE_STOP_EP);
+			} else if (state == XHCI_EP_HALTED) {
+				assert(xhci_trb_type(&endpoint_commands[0]) == XHCI_TRB_TYPE_RESET_EP);
+				assert(!(endpoint_commands[0].control & (1u << 9)));
+			}
+			if (!first_cmd || commands == 2) {
+				assert(xhci_trb_type(&endpoint_commands[commands - 1]) == XHCI_TRB_TYPE_SET_TR_DEQ);
+				assert(endpoint_commands[commands - 1].param == 0x8000);
+			}
+		}
 	}
+
+	struct xhci_trb reset = xhci_trb_reset_device(3);
+	assert(xhci_trb_type(&reset) == XHCI_TRB_TYPE_RESET_DEVICE);
+	assert(xhci_trb_slot_id(&reset) == 3 && xhci_trb_ep_id(&reset) == 0);
+	assert(xhci_bulk_can_retry(512, 512, 0));
+	assert(!xhci_bulk_can_retry(512, 511, 0));
+	assert(!xhci_bulk_can_retry(512, 0, 0));
+	assert(!xhci_bulk_can_retry(512, 512, 2));
+}
+
+static void
+test_storage_port_connection(void)
+{
+	assert(xhci_port_connected_unchanged(0x00000e03u));
+	assert(!xhci_port_connected_unchanged(0x000202a0u));
+	assert(!xhci_port_connected_unchanged(0x00000e03u | XHCI_PORTSC_CSC));
+	assert(!xhci_port_connected_unchanged(0x00000e03u | XHCI_PORTSC_OCA));
+	assert(usb_hub_port_connected_unchanged(0x0503, USB_HUB_CHG_RESET));
+	assert(!usb_hub_port_connected_unchanged(0x0100, USB_HUB_CHG_CONNECTION));
+	assert(!usb_hub_port_connected_unchanged(0x0503, USB_HUB_CHG_CONNECTION));
+	assert(!usb_hub_port_connected_unchanged(0x0503, USB_HUB_CHG_OVER_CURRENT));
 }
 
 static void
@@ -647,6 +699,12 @@ test_composite_dma(void)
 		assert(off >= USB_MSC_RING_OFF(USB_MAX_SLOTS, 0));
 		assert(!((base + off) & 0xffffu));
 		assert(off + USB_MSC_IO_BUF_SIZE <= USB_DMA_UAC_RING_OFF);
+		assert(xhci_bulk_single_trb_fits(base + off, USB_MSC_IO_BUF_SIZE));
+		assert(xhci_bulk_single_trb_fits(base + USB_DMA_MSC_CBW_OFF, 31));
+		assert(xhci_bulk_single_trb_fits(base + USB_DMA_MSC_CSW_OFF, 13));
+		assert(!xhci_bulk_single_trb_fits(base + off + 1, USB_MSC_IO_BUF_SIZE));
+		assert(!xhci_bulk_single_trb_fits(base + off, USB_MSC_IO_BUF_SIZE + 1));
+		assert(!xhci_bulk_single_trb_fits(base + off, 0));
 	}
 	assert(USB_UAC_PKT_OFF(USB_UAC_PKT_SLOTS) <= USB_DMA_UAC_IN_RING_OFF);
 	assert(USB_UAC_IN_PKT_OFF(USB_UAC_IN_PKT_SLOTS) <= USB_DMA_TOTAL_SIZE);
@@ -657,6 +715,7 @@ main(void)
 {
 	test_endpoint_recovery();
 	test_composite_dma();
+	test_storage_port_connection();
 	test_uac1_parse();
 	test_uac1_continuous_rate();
 	test_uac2_parse();

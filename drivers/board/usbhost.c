@@ -163,6 +163,10 @@ struct usb_slot_dev {
 	uint16_t vid;
 	uint16_t pid;
 	uint8_t dev_class;
+	uint8_t device_desc[18];
+	uint8_t config_value;
+	uint8_t num_interfaces;
+	uint16_t ep0_mps;
 	char product[48];
 
 	struct xhci_ring ep0_ring;
@@ -283,6 +287,14 @@ struct usb_uac_dev {
 	char sink_name[64];
 };
 
+enum {
+	USB_MSC_LOG_EP_RETRY = 1u << 0,
+	USB_MSC_LOG_XACT = 1u << 1,
+	USB_MSC_LOG_BOT_OK = 1u << 2,
+	USB_MSC_LOG_BOT_FAIL = 1u << 3,
+	USB_MSC_LOG_CMD_RETRY = 1u << 4,
+};
+
 struct usb_msc_disk {
 	uint32_t generation;
 	bool online;
@@ -299,7 +311,10 @@ struct usb_msc_disk {
 	uint8_t last_cc;
 	uint8_t last_csw_status;
 	bool last_sense_valid;
-	bool recovery_logged;
+	bool bot_reset_needed;
+	bool port_reset_attempted;
+	bool transport_lost;
+	uint8_t recovery_logged;
 	struct usb_msc_sense_info last_sense;
 	uint32_t block_size;
 	uint32_t logical_bsize[USB_MSC_MINORS_PER_DISK];
@@ -361,6 +376,7 @@ static bool usb_cmd_ev_ready;
 static uint64_t usb_cmd_expected;
 static struct xhci_trb usb_cmd_ev;
 static uint8_t usb_sync_slot, usb_sync_dci;
+static uint64_t usb_sync_trb;
 static bool usb_sync_ev_ready;
 static struct xhci_trb usb_sync_ev;
 
@@ -609,7 +625,8 @@ usb_pump_events_locked(void)
 			uint8_t slot = xhci_trb_slot_id(&ev);
 			uint8_t dci = xhci_trb_ep_id(&ev);
 			uint8_t cc = xhci_trb_comp_code(&ev);
-			if (usb_sync_slot != 0 && slot == usb_sync_slot && dci == usb_sync_dci) {
+			if (usb_sync_slot != 0 && slot == usb_sync_slot && dci == usb_sync_dci &&
+			    (usb_sync_trb == 0 || ev.param == usb_sync_trb)) {
 				usb_sync_ev = ev;
 				usb_sync_ev_ready = true;
 			} else {
@@ -827,8 +844,8 @@ usb_wait_sync_xfer_locked(unsigned timeout_ms, struct xhci_trb *ev_out)
 	return false;
 }
 
-static bool
-usb_stop_ep_locked(uint8_t slot_id, uint8_t dci, struct xhci_ring *ring);
+static void
+usb_abort_timed_out_td_locked(uint8_t slot, uint8_t dci, const struct xhci_ring *ring);
 
 static bool
 usb_reset_halted_ep_locked(uint8_t slot_id, uint8_t dci, struct xhci_ring *ring, uint8_t ep_addr,
@@ -851,6 +868,7 @@ usb_ctrl_xfer_locked(uint8_t slot_id, struct xhci_ring *ep0, struct xhci_trb set
 	usb_sync_ev_ready = false;
 	usb_sync_slot = slot_id;
 	usb_sync_dci = 1u;
+	usb_sync_trb = 0;
 
 	if (!xhci_ring_push(ep0, setup)) {
 		usb_sync_slot = 0;
@@ -885,11 +903,12 @@ usb_ctrl_xfer_locked(uint8_t slot_id, struct xhci_ring *ep0, struct xhci_trb set
 
 	struct xhci_trb ev;
 	if (!usb_wait_sync_xfer_locked(USB_CTRL_TIMEOUT_MS, &ev)) {
-		(void)usb_stop_ep_locked(slot_id, 1u, ep0);
+		usb_abort_timed_out_td_locked(slot_id, 1u, ep0);
 		return false;
 	}
 	uint8_t cc = xhci_trb_comp_code(&ev);
-	if (cc == XHCI_TRB_COMP_STALL_ERR) {
+	if (cc == XHCI_TRB_COMP_STALL_ERR || cc == XHCI_TRB_COMP_USB_XACT_ERR ||
+	    cc == XHCI_TRB_COMP_BABBLE_ERR) {
 		(void)usb_reset_halted_ep_locked(slot_id, 1u, ep0, 0u, false);
 		return false;
 	}
@@ -905,18 +924,6 @@ usb_ctrl_xfer_locked(uint8_t slot_id, struct xhci_ring *ep0, struct xhci_trb set
 		*actual_out = resid <= data_len ? (size_t)(data_len - resid) : 0u;
 	}
 	return true;
-}
-
-static bool
-usb_stop_ep_locked(uint8_t slot_id, uint8_t dci, struct xhci_ring *ring)
-{
-	if (!usb_xhci_running || usb_xhci_failed || slot_id == 0 || slot_id > USB_MAX_SLOTS || ring == NULL) {
-		return false;
-	}
-	(void)usb_send_cmd_locked(xhci_trb_stop_ep(slot_id, dci), NULL);
-	usb_pump_events_locked();
-	uint64_t deq = xhci_ring_enqueue_phys(ring);
-	return usb_send_cmd_locked(xhci_trb_set_tr_deq(slot_id, dci, deq, ring->cycle), NULL);
 }
 
 static bool
@@ -939,63 +946,114 @@ usb_reset_halted_ep_locked(uint8_t slot_id, uint8_t dci, struct xhci_ring *ring,
 	return usb_send_cmd_locked(xhci_trb_set_tr_deq(slot_id, dci, deq, ring->cycle), NULL);
 }
 
-static bool
-usb_bulk_xfer_locked(uint8_t slot_id, uint8_t dci, struct xhci_ring *ring, uint32_t ring_off,
-    uint32_t dma_off, uint32_t len, bool dir_in, uint8_t *cc_out, uint32_t *actual_out)
+static uint32_t
+usb_root_portsc_locked(uint8_t port)
 {
-	if (!usb_xhci_running || usb_xhci_failed || slot_id == 0 || slot_id > USB_MAX_SLOTS || ring == NULL || len == 0) {
+	return rd(usb0_base + usb_xhci.caplength + XHCI_OP_PORTSC(port - 1u));
+}
+
+static bool
+usb_hub_port_status_locked(struct usb_slot_dev *hub, uint8_t port,
+    uint16_t *status, uint16_t *change)
+{
+	uint8_t buf[4] = {0};
+	if (!usb_ctrl_xfer_locked(hub->slot_id, &hub->ep0_ring,
+	    xhci_trb_hub_get_port_status(port), buf, sizeof(buf), true, NULL)) {
 		return false;
 	}
-	usb_dma_sync(dma_off, len);
+	*status = usb_msc_le16(buf);
+	*change = usb_msc_le16(buf + 2);
+	return true;
+}
 
-	usb_pump_events_locked();
-	usb_sync_ev_ready = false;
-	usb_sync_slot = slot_id;
-	usb_sync_dci = dci;
-
-	/* Split into <= 64 KiB Normal TRBs (single TRB supports up to 64 KiB cleanly). */
-	uint32_t rem = len;
-	uint32_t cur_off = dma_off;
-	while (rem > 0) {
-		uint32_t chunk = rem > 65536u ? 65536u : rem;
-		bool last = (chunk == rem);
-		struct xhci_trb trb = xhci_trb_normal(usb_dma_pa + cur_off, chunk, last);
-		if (!last) {
-			trb.control |= (1u << 4); /* Chain bit */
-		}
-		if (!xhci_ring_push(ring, trb)) {
-			usb_sync_slot = 0;
+static bool
+usb_msc_path_ready_locked(const struct usb_slot_dev *dev)
+{
+	if (!usb_session_wanted || usb_xhci_failed || dev == NULL) return false;
+	uint32_t portsc = usb_root_portsc_locked(dev->route.root_port);
+	if (!xhci_port_connected_unchanged(portsc) || !(portsc & XHCI_PORTSC_PED)) {
+		return false;
+	}
+	for (unsigned depth = 0; dev->parent_slot != 0 && depth < USB_HUB_MAX_DEPTH; depth++) {
+		struct usb_slot_dev *hub = usb_find_slot_locked(dev->parent_slot);
+		uint16_t status, change;
+		if (hub == NULL || !usb_hub_port_status_locked(hub, dev->parent_port, &status, &change) ||
+		    !usb_hub_port_connected_unchanged(status, change) ||
+		    (status & (USB_HUB_STAT_ENABLE | USB_HUB_STAT_RESET)) != USB_HUB_STAT_ENABLE) {
 			return false;
 		}
-		cur_off += chunk;
-		rem -= chunk;
+		dev = hub;
 	}
+	return dev->parent_slot == 0 && usb_session_wanted;
+}
 
+static bool
+usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, bool dir_in,
+    const char *phase, uint32_t *actual_out)
+{
+	uint64_t addr = usb_dma_pa + dma_off;
+	if (!usb_xhci_running || usb_xhci_failed || !usb_session_wanted ||
+	    !xhci_bulk_single_trb_fits(addr, len)) {
+		return false;
+	}
+	uint8_t slot_id = disk->slot_id;
+	uint8_t dci = dir_in ? disk->bulk_in_dci : disk->bulk_out_dci;
+	struct xhci_ring *ring = dir_in ? &disk->bulk_in_ring : &disk->bulk_out_ring;
+	uint32_t ring_off = USB_MSC_RING_OFF(slot_id - 1u, dir_in ? 0u : 1u);
+	uint64_t td = xhci_ring_enqueue_phys(ring);
+	uint8_t cycle = ring->cycle;
+
+	usb_dma_sync(dma_off, len);
+	if (!xhci_ring_push(ring, xhci_trb_normal(addr, len, true))) {
+		return false;
+	}
 	usb_dma_sync(ring_off, USB_RING_TRBS * sizeof(struct xhci_trb));
-	usb_ring_doorbell(slot_id, dci);
 
-	struct xhci_trb ev;
-	if (!usb_wait_sync_xfer_locked(USB_BULK_TIMEOUT_MS, &ev)) {
-		if (cc_out != NULL) {
-			*cc_out = 0xffu;
+	for (unsigned attempt = 0; attempt < 2u; attempt++) {
+		usb_pump_events_locked();
+		usb_sync_ev_ready = false;
+		usb_sync_slot = slot_id;
+		usb_sync_dci = dci;
+		usb_sync_trb = td;
+		usb_ring_doorbell(slot_id, dci);
+
+		struct xhci_trb ev;
+		if (!usb_wait_sync_xfer_locked(USB_BULK_TIMEOUT_MS, &ev)) {
+			disk->last_cc = 0xffu;
+			usb_abort_timed_out_td_locked(slot_id, dci, ring);
+			return false;
 		}
-		return false;
-	}
-	uint8_t cc = xhci_trb_comp_code(&ev);
-	if (cc_out != NULL) {
-		*cc_out = cc;
-	}
-	if (cc != XHCI_TRB_COMP_SUCCESS && cc != XHCI_TRB_COMP_SHORT_PACKET) {
-		return false;
-	}
-	if (dir_in) {
-		usb_dma_sync(dma_off, len);
-	}
-	if (actual_out != NULL) {
+		uint8_t cc = xhci_trb_comp_code(&ev);
 		uint32_t resid = xhci_trb_xfer_len(&ev);
-		*actual_out = resid <= len ? (len - resid) : 0u;
+		disk->last_cc = cc;
+		if (cc == XHCI_TRB_COMP_SUCCESS || cc == XHCI_TRB_COMP_SHORT_PACKET) {
+			if (resid > len) return false;
+			if (dir_in) usb_dma_sync(dma_off, len);
+			*actual_out = len - resid;
+			if (attempt != 0 && !(disk->recovery_logged & USB_MSC_LOG_EP_RETRY)) {
+				disk->recovery_logged |= USB_MSC_LOG_EP_RETRY;
+				hakios_say("usbhost: MSC endpoint retry ok slot=%u gen=%u phase=%s dci=%u cc=%u\n",
+				    slot_id, disk->generation, phase, dci, cc);
+			}
+			return true;
+		}
+		if (cc != XHCI_TRB_COMP_USB_XACT_ERR || attempt != 0) {
+			return false;
+		}
+		struct usb_slot_dev *dev = usb_find_slot_locked(slot_id);
+		bool retry = dev != NULL && xhci_bulk_can_retry(len, resid, dev->route.tt_hub_slot) &&
+		    usb_msc_path_ready_locked(dev) &&
+		    xhci_retry_bulk_td(slot_id, dci, td, cycle, usb_send_cmd_locked);
+		if (!(disk->recovery_logged & USB_MSC_LOG_XACT)) {
+			disk->recovery_logged |= USB_MSC_LOG_XACT;
+			hakios_say("usbhost: MSC transaction error slot=%u gen=%u phase=%s dci=%u residual=%u/%u portsc=%08x session=%u retry=%u\n",
+			    slot_id, disk->generation, phase, dci, resid, len,
+			    dev != NULL ? usb_root_portsc_locked(dev->route.root_port) : 0u,
+			    (unsigned)usb_session_wanted, (unsigned)retry);
+		}
+		if (!retry || !usb_session_wanted) return false;
 	}
-	return true;
+	return false;
 }
 
 /* ---- USB Mass Storage BOT / SCSI Engine + BSD Block/Raw Disk (/dev/usbN) ---------------------- */
@@ -1017,36 +1075,42 @@ usb_slot_max_dci_locked(const struct usb_slot_dev *d, const struct usb_msc_disk 
 	return max_dci;
 }
 
-static void
-usb_msc_bot_reset_locked(struct usb_msc_disk *disk)
+static enum xhci_ep_state
+usb_ep_state_locked(uint8_t slot, uint8_t dci)
 {
-	if (!usb_session_wanted) return;
-	struct usb_slot_dev *d = usb_find_slot_locked(disk->slot_id);
-	if (d == NULL || !usb_xhci_running || usb_xhci_failed) {
-		return;
-	}
-	if (!disk->recovery_logged) {
-		disk->recovery_logged = true;
-		hakios_say("usbhost: MSC BOT recovery slot=%u gen=%u cc=%u csw=%u\n",
-		    disk->slot_id, disk->generation, disk->last_cc, disk->last_csw_status);
-	}
-	if (!xhci_quiesce_endpoint(disk->slot_id, disk->bulk_in_dci, &disk->bulk_in_ring, usb_send_cmd_locked) ||
-	    !xhci_quiesce_endpoint(disk->slot_id, disk->bulk_out_dci, &disk->bulk_out_ring, usb_send_cmd_locked)) {
+	uint32_t stride = (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) ? 64u : 32u;
+	uint32_t off = USB_SLOT_DEV_CTX_OFF(slot - 1u) + dci * stride;
+	usb_dma_sync(off, stride);
+	return (enum xhci_ep_state)(*(volatile uint32_t *)(usb_dma_va + off) & 7u);
+}
+
+static void
+usb_abort_timed_out_td_locked(uint8_t slot, uint8_t dci, const struct xhci_ring *ring)
+{
+	if (usb_xhci_running && !usb_xhci_failed &&
+	    !xhci_quiesce_endpoint(slot, dci, usb_ep_state_locked(slot, dci), ring, usb_send_cmd_locked) &&
+	    usb_ep_state_locked(slot, dci) == XHCI_EP_RUNNING) {
 		usb_xhci_failed = true;
-		return;
 	}
-	usb_pump_events_locked();
+}
 
-	(void)usb_ctrl_xfer_locked(disk->slot_id, &d->ep0_ring,
-	    xhci_trb_msc_bom_reset(disk->iface_num), NULL, 0u, false, NULL);
-	delay_for_interval(50u, NSEC_PER_MSEC);
+static bool
+usb_msc_clear_stall_locked(struct usb_msc_disk *disk, bool dir_in)
+{
+	struct usb_slot_dev *dev = usb_find_slot_locked(disk->slot_id);
+	uint8_t dci = dir_in ? disk->bulk_in_dci : disk->bulk_out_dci;
+	uint8_t ep = dir_in ? disk->bulk_in_ep : disk->bulk_out_ep;
+	const struct xhci_ring *ring = dir_in ? &disk->bulk_in_ring : &disk->bulk_out_ring;
+	return usb_msc_path_ready_locked(dev) &&
+	    xhci_quiesce_endpoint(disk->slot_id, dci, XHCI_EP_HALTED, ring, usb_send_cmd_locked) &&
+	    usb_ctrl_xfer_locked(disk->slot_id, &dev->ep0_ring,
+	    xhci_trb_clear_ep_halt(ep), NULL, 0u, false, NULL);
+}
 
-	(void)usb_ctrl_xfer_locked(disk->slot_id, &d->ep0_ring,
-	    xhci_trb_clear_ep_halt(disk->bulk_in_ep), NULL, 0u, false, NULL);
-	(void)usb_ctrl_xfer_locked(disk->slot_id, &d->ep0_ring,
-	    xhci_trb_clear_ep_halt(disk->bulk_out_ep), NULL, 0u, false, NULL);
-
-	uint32_t sidx = (uint32_t)(disk->slot_id - 1u);
+static bool
+usb_msc_configure_bulk_locked(struct usb_slot_dev *dev, struct usb_msc_disk *disk, bool replace)
+{
+	uint32_t sidx = disk->slot_id - 1u;
 	uint32_t in_off = USB_MSC_RING_OFF(sidx, 0u);
 	uint32_t out_off = USB_MSC_RING_OFF(sidx, 1u);
 	xhci_ring_init(&disk->bulk_in_ring, (struct xhci_trb *)(usb_dma_va + in_off),
@@ -1056,41 +1120,190 @@ usb_msc_bot_reset_locked(struct usb_msc_disk *disk)
 	usb_dma_sync(in_off, USB_RING_TRBS * sizeof(struct xhci_trb));
 	usb_dma_sync(out_off, USB_RING_TRBS * sizeof(struct xhci_trb));
 
-	struct xhci_ep_cfg ep_cfgs[2] = {
+	struct xhci_ep_cfg eps[2] = {
 		{
 			.ep_addr = disk->bulk_in_ep,
 			.ep_type = XHCI_EP_TYPE_BULK_IN,
 			.max_packet_size = disk->bulk_in_mps,
-			.bInterval = 0u,
 			.ring_phys = usb_dma_pa + in_off,
 		},
 		{
 			.ep_addr = disk->bulk_out_ep,
 			.ep_type = XHCI_EP_TYPE_BULK_OUT,
 			.max_packet_size = disk->bulk_out_mps,
-			.bInterval = 0u,
 			.ring_phys = usb_dma_pa + out_off,
 		},
 	};
+	void *ctx = (void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF);
 	bool csz = (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) != 0;
-	uint8_t min_dci = usb_slot_max_dci_locked(d, disk, true);
-	bool reconf_ok = false;
-	if (disk->bulk_in_mps != 0 && disk->bulk_out_mps != 0 &&
-	    xhci_build_reconfigure_eps_ctx((void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF), csz,
-	    &d->route, ep_cfgs, 2u, min_dci)) {
+	uint8_t max_dci = usb_slot_max_dci_locked(dev, disk, true);
+	bool built = replace ? xhci_build_reconfigure_eps_ctx(ctx, csz, &dev->route, eps, 2u, max_dci) :
+	    xhci_build_configure_eps_ctx_dci(ctx, csz, &dev->route, eps, 2u, max_dci);
+	if (!built) return false;
+	usb_dma_sync(USB_DMA_INPUT_CTX_OFF, 4096u);
+	return usb_send_cmd_locked(xhci_trb_configure_ep(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, disk->slot_id), NULL);
+}
+
+static bool
+usb_msc_bot_reset_locked(struct usb_msc_disk *disk)
+{
+	struct usb_slot_dev *dev = usb_find_slot_locked(disk->slot_id);
+	uint8_t slot = disk->slot_id;
+	disk->bot_reset_needed = true;
+	if (!usb_msc_path_ready_locked(dev)) return false;
+
+	bool ok = xhci_quiesce_endpoint(slot, disk->bulk_in_dci,
+	    usb_ep_state_locked(slot, disk->bulk_in_dci), &disk->bulk_in_ring, usb_send_cmd_locked) &&
+	    xhci_quiesce_endpoint(slot, disk->bulk_out_dci,
+	    usb_ep_state_locked(slot, disk->bulk_out_dci), &disk->bulk_out_ring, usb_send_cmd_locked) &&
+	    usb_ctrl_xfer_locked(slot, &dev->ep0_ring, xhci_trb_msc_bom_reset(disk->iface_num),
+	    NULL, 0u, false, NULL);
+	if (ok) {
+		delay_for_interval(50u, NSEC_PER_MSEC);
+		ok = usb_ctrl_xfer_locked(slot, &dev->ep0_ring, xhci_trb_clear_ep_halt(disk->bulk_in_ep),
+		    NULL, 0u, false, NULL) &&
+		    usb_ctrl_xfer_locked(slot, &dev->ep0_ring, xhci_trb_clear_ep_halt(disk->bulk_out_ep),
+		    NULL, 0u, false, NULL) &&
+		    usb_msc_configure_bulk_locked(dev, disk, true) && usb_msc_path_ready_locked(dev);
+	}
+	uint8_t log_flag = ok ? USB_MSC_LOG_BOT_OK : USB_MSC_LOG_BOT_FAIL;
+	if (!(disk->recovery_logged & log_flag)) {
+		disk->recovery_logged |= log_flag;
+		hakios_say("usbhost: MSC BOT reset slot=%u gen=%u cc=%u csw=%u ok=%u\n",
+		    slot, disk->generation, disk->last_cc, disk->last_csw_status, (unsigned)ok);
+	}
+	disk->bot_reset_needed = !ok;
+	return ok;
+}
+
+static bool
+usb_reset_root_port_locked(uint8_t port_idx, uint8_t *speed_out, bool preserve_connection);
+
+static bool
+usb_msc_reset_port_locked(struct usb_slot_dev *dev)
+{
+	uint8_t port = dev->parent_port;
+	uint8_t speed;
+	if (dev->parent_slot == 0) {
+		return usb_reset_root_port_locked(port - 1u, &speed, true) &&
+		    speed == dev->route.speed;
+	}
+	struct usb_slot_dev *hub = usb_find_slot_locked(dev->parent_slot);
+	if (hub == NULL || !usb_ctrl_xfer_locked(hub->slot_id, &hub->ep0_ring,
+	    xhci_trb_hub_set_port_feature(port, USB_HUB_FEAT_PORT_RESET), NULL, 0u, false, NULL)) {
+		return false;
+	}
+	for (unsigned ms = 0; ms < 300u && usb_session_wanted; ms += 10u) {
+		delay_for_interval(10u, NSEC_PER_MSEC);
+		uint16_t status, change;
+		if (!usb_hub_port_status_locked(hub, port, &status, &change) ||
+		    !usb_hub_port_connected_unchanged(status, change)) {
+			return false;
+		}
+		if (!(status & USB_HUB_STAT_RESET) && (status & USB_HUB_STAT_ENABLE) &&
+		    (change & USB_HUB_CHG_RESET)) {
+			return usb_hub_port_speed(status) == dev->route.speed &&
+			    usb_ctrl_xfer_locked(hub->slot_id, &hub->ep0_ring,
+			    xhci_trb_hub_clear_port_feature(port, USB_HUB_FEAT_C_PORT_RESET),
+			    NULL, 0u, false, NULL);
+		}
+	}
+	return false;
+}
+
+static bool
+usb_msc_port_recover_locked(struct usb_msc_disk *disk)
+{
+	struct usb_slot_dev *dev = usb_find_slot_locked(disk->slot_id);
+	if (disk->port_reset_attempted || dev == NULL || dev->num_interfaces != 1 ||
+	    dev->route.speed > XHCI_SPEED_HIGH || disk->max_lun != 0 ||
+	    (disk->removable && (dev->vid != 0x090cu || dev->pid != 0x1000u)) ||
+	    disk->bdev_nodes[0] == NULL || !usb_msc_path_ready_locked(dev)) {
+		return false;
+	}
+	disk->port_reset_attempted = true;
+	disk->transport_lost = true;
+	uint8_t slot = disk->slot_id;
+	bool ok = usb_msc_reset_port_locked(dev);
+	if (ok) {
+		delay_for_interval(25u, NSEC_PER_MSEC);
+		ok = usb_msc_path_ready_locked(dev) &&
+		    usb_send_cmd_locked(xhci_trb_reset_device(slot), NULL);
+	}
+	if (ok) {
+		bool csz = (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) != 0;
+		void *ctx = (void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF);
+		xhci_build_address_input_ctx_route(ctx, csz, &dev->route, dev->ep0_mps,
+		    xhci_ring_enqueue_phys(&dev->ep0_ring));
+		uint32_t *ep0 = (uint32_t *)((uint8_t *)ctx + 2u * (csz ? 64u : 32u));
+		ep0[2] = (ep0[2] & ~1u) | dev->ep0_ring.cycle;
 		usb_dma_sync(USB_DMA_INPUT_CTX_OFF, 4096u);
-		reconf_ok = usb_send_cmd_locked(
-		    xhci_trb_configure_ep(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, disk->slot_id), NULL);
+
+		uint8_t desc[sizeof(dev->device_desc)] = {0};
+		ok = usb_send_cmd_locked(
+		    xhci_trb_address_device(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, slot, false), NULL) &&
+		    usb_ctrl_xfer_locked(slot, &dev->ep0_ring,
+		    xhci_trb_get_descriptor(USB_DESC_DEVICE, 0u, 0u, sizeof(desc)),
+		    desc, sizeof(desc), true, NULL) &&
+		    memcmp(desc, dev->device_desc, sizeof(desc)) == 0 &&
+		    usb_ctrl_xfer_locked(slot, &dev->ep0_ring, xhci_trb_set_configuration(dev->config_value),
+		    NULL, 0u, false, NULL) &&
+		    usb_msc_configure_bulk_locked(dev, disk, false) && usb_msc_path_ready_locked(dev);
 	}
-	if (!reconf_ok) {
-		if (!usb_send_cmd_locked(xhci_trb_set_tr_deq(disk->slot_id, disk->bulk_in_dci,
-		    xhci_ring_enqueue_phys(&disk->bulk_in_ring), disk->bulk_in_ring.cycle), NULL) ||
-		    !usb_send_cmd_locked(xhci_trb_set_tr_deq(disk->slot_id, disk->bulk_out_dci,
-		    xhci_ring_enqueue_phys(&disk->bulk_out_ring), disk->bulk_out_ring.cycle), NULL))
-			usb_xhci_failed = true;
+	disk->transport_lost = !ok;
+	disk->bot_reset_needed = !ok;
+	hakios_say("usbhost: MSC port reset slot=%u gen=%u root=%u parent=%u port=%u ok=%u\n",
+	    slot, disk->generation, dev->route.root_port, dev->parent_slot, dev->parent_port, (unsigned)ok);
+	return ok;
+}
+
+static bool
+usb_msc_bot_command_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *cdb,
+    uint8_t cdb_len, void *data_buf, uint32_t data_len, bool dir_in, struct usb_msc_csw *csw,
+    uint32_t *actual)
+{
+	uint32_t tag = ++disk->next_tag;
+	struct usb_msc_cbw cbw;
+	usb_msc_build_cbw(&cbw, tag, data_len, dir_in, lun, cdb, cdb_len);
+	memcpy((void *)(usb_dma_va + USB_DMA_MSC_CBW_OFF), &cbw, sizeof(cbw));
+	uint32_t got = 0;
+	disk->last_cc = 0;
+	disk->last_csw_status = 0xffu;
+	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CBW_OFF, sizeof(cbw), false, "cbw", &got) ||
+	    got != sizeof(cbw)) {
+		return false;
 	}
-	usb_pump_events_locked();
-	delay_for_interval(20u, NSEC_PER_MSEC);
+
+	uint32_t data_off = usb_msc_data_offset(usb_dma_pa);
+	*actual = 0;
+	if (data_len > 0) {
+		if (!dir_in) memcpy((void *)(usb_dma_va + data_off), data_buf, data_len);
+		if (!usb_bulk_xfer_locked(disk, data_off, data_len, dir_in, "data", actual)) {
+			if (disk->last_cc != XHCI_TRB_COMP_STALL_ERR ||
+			    !usb_msc_clear_stall_locked(disk, dir_in)) {
+				return false;
+			}
+		}
+	}
+
+	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", &got)) {
+		if (disk->last_cc != XHCI_TRB_COMP_STALL_ERR ||
+		    !usb_msc_clear_stall_locked(disk, true) ||
+		    !usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", &got)) {
+			return false;
+		}
+	}
+	if (got != sizeof(*csw)) return false;
+	memcpy(csw, (const void *)(usb_dma_va + USB_DMA_MSC_CSW_OFF), sizeof(*csw));
+	disk->last_csw_status = csw->status;
+	if (!usb_msc_csw_valid(csw, tag, data_len) || csw->status == USB_MSC_CSW_PHASE_ERR) {
+		return false;
+	}
+	if (dir_in && data_len != 0) {
+		memcpy(data_buf, (const void *)(usb_dma_va + data_off), *actual);
+		if (*actual < data_len) memset((uint8_t *)data_buf + *actual, 0, data_len - *actual);
+	}
+	return true;
 }
 
 static int
@@ -1099,98 +1312,37 @@ usb_msc_bot_xfer_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
     uint32_t *actual_out, uint32_t *residue_out)
 {
 	if (!disk->online || !usb_xhci_running || usb_xhci_failed || !usb_session_wanted ||
-	    data_len > USB_MSC_IO_BUF_SIZE) {
+	    data_len > USB_MSC_IO_BUF_SIZE || (data_len != 0 && data_buf == NULL)) {
 		return ENXIO;
 	}
-	uint32_t sidx = (uint32_t)(disk->slot_id - 1u);
-	uint32_t in_ring_off = USB_MSC_RING_OFF(sidx, 0u);
-	uint32_t out_ring_off = USB_MSC_RING_OFF(sidx, 1u);
-
-	for (unsigned attempt = 0; attempt < 3u && !usb_xhci_failed && usb_session_wanted; attempt++) {
-		uint32_t tag = ++disk->next_tag;
-		struct usb_msc_cbw cbw;
-		usb_msc_build_cbw(&cbw, tag, data_len, dir_in, lun, cdb, cdb_len);
-		memcpy((void *)(usb_dma_va + USB_DMA_MSC_CBW_OFF), &cbw, sizeof(cbw));
-
-		uint8_t cc = 0;
-		if (!usb_bulk_xfer_locked(disk->slot_id, disk->bulk_out_dci, &disk->bulk_out_ring,
-		    out_ring_off, USB_DMA_MSC_CBW_OFF, sizeof(cbw), false, &cc, NULL)) {
-			disk->last_cc = cc;
-			usb_msc_bot_reset_locked(disk);
-			continue;
-		}
-
-		uint32_t actual = 0;
-		if (data_len > 0 && data_buf != NULL) {
-			if (!dir_in) {
-				memcpy((void *)(usb_dma_va + usb_msc_data_offset(usb_dma_pa)), data_buf, data_len);
+	if (disk->transport_lost) return EIO;
+	bool can_port_reset = cdb[0] != SCSI_OP_REQUEST_SENSE;
+	if (disk->bot_reset_needed && !usb_msc_bot_reset_locked(disk) &&
+	    !(can_port_reset && usb_msc_port_recover_locked(disk))) {
+		return usb_session_wanted ? EIO : ENXIO;
+	}
+	for (unsigned attempt = 0; attempt < 3u && usb_session_wanted && !usb_xhci_failed; attempt++) {
+		struct usb_msc_csw csw;
+		uint32_t actual;
+		if (usb_msc_bot_command_locked(disk, lun, cdb, cdb_len, data_buf, data_len, dir_in,
+		    &csw, &actual)) {
+			if (csw_status_out != NULL) *csw_status_out = csw.status;
+			if (actual_out != NULL) *actual_out = actual;
+			if (residue_out != NULL) *residue_out = csw.data_residue;
+			if (attempt != 0 && csw.status == USB_MSC_CSW_OK &&
+			    actual == data_len && csw.data_residue == 0 &&
+			    !(disk->recovery_logged & USB_MSC_LOG_CMD_RETRY)) {
+				disk->recovery_logged |= USB_MSC_LOG_CMD_RETRY;
+				hakios_say("usbhost: MSC command retry ok slot=%u gen=%u op=0x%02x attempt=%u\n",
+				    disk->slot_id, disk->generation, cdb[0], attempt + 1u);
 			}
-			bool ok;
-			if (dir_in) {
-				ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_in_dci,
-				    &disk->bulk_in_ring, in_ring_off, usb_msc_data_offset(usb_dma_pa),
-				    data_len, true, &cc, &actual);
-			} else {
-				ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_out_dci,
-				    &disk->bulk_out_ring, out_ring_off, usb_msc_data_offset(usb_dma_pa),
-				    data_len, false, &cc, &actual);
-			}
-			if (!ok) {
-				disk->last_cc = cc;
-				if (cc == XHCI_TRB_COMP_STALL_ERR) {
-					if (dir_in) {
-						(void)usb_reset_halted_ep_locked(disk->slot_id,
-						    disk->bulk_in_dci, &disk->bulk_in_ring,
-						    disk->bulk_in_ep, true);
-					} else {
-						(void)usb_reset_halted_ep_locked(disk->slot_id,
-						    disk->bulk_out_dci, &disk->bulk_out_ring,
-						    disk->bulk_out_ep, true);
-					}
-				} else {
-					usb_msc_bot_reset_locked(disk);
-					continue;
-				}
-			} else if (dir_in) {
-				memcpy(data_buf, (const void *)(usb_dma_va + usb_msc_data_offset(usb_dma_pa)), actual);
-				if (actual < data_len) memset((uint8_t *)data_buf + actual, 0, data_len - actual);
-			}
+			return 0;
 		}
-
-		struct usb_msc_csw csw = {0};
-		uint32_t csw_got = 0;
-		bool csw_ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_in_dci,
-		    &disk->bulk_in_ring, in_ring_off, USB_DMA_MSC_CSW_OFF,
-		    sizeof(csw), true, &cc, &csw_got);
-		if (!csw_ok && cc == XHCI_TRB_COMP_STALL_ERR) {
-			(void)usb_reset_halted_ep_locked(disk->slot_id, disk->bulk_in_dci,
-			    &disk->bulk_in_ring, disk->bulk_in_ep, true);
-			csw_ok = usb_bulk_xfer_locked(disk->slot_id, disk->bulk_in_dci,
-			    &disk->bulk_in_ring, in_ring_off, USB_DMA_MSC_CSW_OFF,
-			    sizeof(csw), true, &cc, &csw_got);
+		bool ready = usb_msc_bot_reset_locked(disk);
+		if (can_port_reset && attempt < 2u && (!ready || attempt != 0)) {
+			ready = usb_msc_port_recover_locked(disk) || (ready && !disk->transport_lost);
 		}
-		if (!csw_ok || csw_got < sizeof(csw)) {
-			disk->last_cc = cc;
-			usb_msc_bot_reset_locked(disk);
-			continue;
-		}
-		memcpy(&csw, (const void *)(usb_dma_va + USB_DMA_MSC_CSW_OFF), sizeof(csw));
-		disk->last_csw_status = csw.status;
-		if (!usb_msc_csw_valid(&csw, tag, data_len) || csw.status == USB_MSC_CSW_PHASE_ERR) {
-			usb_msc_bot_reset_locked(disk);
-			continue;
-		}
-		disk->last_cc = cc;
-		if (csw_status_out != NULL) {
-			*csw_status_out = csw.status;
-		}
-		if (actual_out != NULL) {
-			*actual_out = actual;
-		}
-		if (residue_out != NULL) {
-			*residue_out = csw.data_residue;
-		}
-		return 0;
+		if (!ready) break;
 	}
 	return usb_session_wanted ? EIO : ENXIO;
 }
@@ -1236,10 +1388,10 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 		uint8_t sbuf[18] = {0};
 		uint8_t scsw = 0xffu;
 		uint32_t sactual = 0;
-		if (usb_msc_bot_xfer_locked(disk, lun, scdb, scdb_len, sbuf, sizeof(sbuf),
-		    true, &scsw, &sactual, NULL) != 0 || scsw != USB_MSC_CSW_OK) {
-			usb_msc_bot_reset_locked(disk);
-			continue;
+		int sense_err = usb_msc_bot_xfer_locked(disk, lun, scdb, scdb_len, sbuf, sizeof(sbuf),
+		    true, &scsw, &sactual, NULL);
+		if (sense_err != 0 || scsw != USB_MSC_CSW_OK) {
+			return sense_err != 0 ? sense_err : EIO;
 		}
 		struct usb_msc_sense_info si;
 		if (!scsi_parse_sense(sbuf, sactual, &si)) {
@@ -1250,7 +1402,8 @@ usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 
 		enum usb_msc_sense_action act = scsi_classify_sense(&si);
 		if (act == USB_MSC_SENSE_OK) {
-			if (data_len == 0 || (actual == data_len && residue == 0)) {
+			if (si.sense_key == SCSI_SK_RECOVERED_ERR &&
+			    (data_len == 0 || (actual == data_len && residue == 0))) {
 				return 0;
 			}
 			continue;
@@ -1717,41 +1870,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	disk->bulk_out_dci = xhci_ep_dci(ep->bulk_out_ep);
 	disk->bulk_out_mps = ep->bulk_out_mps;
 
-	uint32_t sidx = (uint32_t)(dev->slot_id - 1u);
-	uint32_t in_off = USB_MSC_RING_OFF(sidx, 0u);
-	uint32_t out_off = USB_MSC_RING_OFF(sidx, 1u);
-	xhci_ring_init(&disk->bulk_in_ring, (struct xhci_trb *)(usb_dma_va + in_off),
-	    usb_dma_pa + in_off, USB_RING_TRBS);
-	xhci_ring_init(&disk->bulk_out_ring, (struct xhci_trb *)(usb_dma_va + out_off),
-	    usb_dma_pa + out_off, USB_RING_TRBS);
-
-	struct xhci_ep_cfg ep_cfgs[2] = {
-		{
-			.ep_addr = ep->bulk_in_ep,
-			.ep_type = XHCI_EP_TYPE_BULK_IN,
-			.max_packet_size = ep->bulk_in_mps,
-			.bInterval = 0u,
-			.ring_phys = usb_dma_pa + in_off,
-		},
-		{
-			.ep_addr = ep->bulk_out_ep,
-			.ep_type = XHCI_EP_TYPE_BULK_OUT,
-			.max_packet_size = ep->bulk_out_mps,
-			.bInterval = 0u,
-			.ring_phys = usb_dma_pa + out_off,
-		},
-	};
-	bool csz = (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) != 0;
-	if (!xhci_build_configure_eps_ctx((void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF), csz,
-	    &dev->route, ep_cfgs, 2u)) {
-		disk->online = false;
-		return -1;
-	}
-	usb_dma_sync(USB_DMA_INPUT_CTX_OFF, 4096u);
-	usb_dma_sync(in_off, USB_RING_TRBS * sizeof(struct xhci_trb));
-	usb_dma_sync(out_off, USB_RING_TRBS * sizeof(struct xhci_trb));
-
-	if (!usb_send_cmd_locked(xhci_trb_configure_ep(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, dev->slot_id), NULL)) {
+	if (!usb_msc_configure_bulk_locked(dev, disk, false)) {
 		hakios_say("usbhost: MSC CONFIGURE_ENDPOINT failed (slot=%u)\n", dev->slot_id);
 		disk->online = false;
 		return -1;
@@ -2686,19 +2805,22 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 			uint8_t real_mps = dev8[7];
 			if ((real_mps == 8u || real_mps == 16u || real_mps == 32u || real_mps == 64u) &&
 			    real_mps != ep0_mps) {
-				ep0_mps = real_mps;
-				xhci_build_eval_ep0_mps_ctx((void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF), csz, ep0_mps);
+				xhci_build_eval_ep0_mps_ctx((void *)(usb_dma_va + USB_DMA_INPUT_CTX_OFF), csz, real_mps);
 				usb_dma_sync(USB_DMA_INPUT_CTX_OFF, 4096u);
-				(void)usb_send_cmd_locked(
-				    xhci_trb_evaluate_ctx(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, slot_id), NULL);
+				if (usb_send_cmd_locked(
+				    xhci_trb_evaluate_ctx(usb_dma_pa + USB_DMA_INPUT_CTX_OFF, slot_id), NULL)) {
+					ep0_mps = real_mps;
+				}
 			}
 		}
 	}
 
 	/* GET_DESCRIPTOR (Device, 18 bytes). */
-	uint8_t dev_desc[18] = {0};
+	uint8_t *dev_desc = dev->device_desc;
+	dev->ep0_mps = (uint16_t)ep0_mps;
 	if (!usb_ctrl_xfer_locked(slot_id, &dev->ep0_ring,
-	    xhci_trb_get_descriptor(USB_DESC_DEVICE, 0u, 0u, 18u), dev_desc, sizeof(dev_desc), true, NULL)) {
+	    xhci_trb_get_descriptor(USB_DESC_DEVICE, 0u, 0u, sizeof(dev->device_desc)),
+	    dev_desc, sizeof(dev->device_desc), true, NULL)) {
 		hakios_say("usbhost: GET_DESCRIPTOR(Device) failed (slot=%u)\n", slot_id);
 		usb_detach_slot_locked(slot_id);
 		return 0;
@@ -2751,6 +2873,8 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 		dev->dev_class = parsed.primary_class;
 	}
 	uint8_t cfg_val = parsed.config_value != 0 ? parsed.config_value : 1u;
+	dev->config_value = cfg_val;
+	dev->num_interfaces = cfg_hdr[4];
 	if (!usb_ctrl_xfer_locked(slot_id, &dev->ep0_ring,
 	    xhci_trb_set_configuration(cfg_val), NULL, 0u, false, NULL)) {
 		hakios_say("usbhost: SET_CONFIGURATION(%u) failed (slot=%u)\n", cfg_val, slot_id);
@@ -3069,19 +3193,24 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 /* ---- Root Hub & External Hub Port Polling ----------------------------------------------------- */
 
 static bool
-usb_reset_root_port_locked(uint8_t port_idx, uint8_t *speed_out)
+usb_reset_root_port_locked(uint8_t port_idx, uint8_t *speed_out, bool preserve_connection)
 {
 	uint32_t op = usb_xhci.caplength;
 	uint32_t reg = op + XHCI_OP_PORTSC(port_idx);
 	uint32_t portsc = rd(usb0_base + reg);
+	if (preserve_connection && !xhci_port_connected_unchanged(portsc)) return false;
 
 	wr(usb0_base + reg, xhci_portsc_neutral(portsc) | XHCI_PORTSC_PR);
 	for (unsigned elapsed = 0; elapsed < 500u; elapsed += 5u) {
 		delay_for_interval(5u, NSEC_PER_MSEC);
 		portsc = rd(usb0_base + reg);
-		if ((portsc & XHCI_PORTSC_PR) == 0 && (portsc & XHCI_PORTSC_PED) != 0) {
+		if (preserve_connection && (!usb_session_wanted || !xhci_port_connected_unchanged(portsc))) {
+			return false;
+		}
+		if ((portsc & XHCI_PORTSC_PR) == 0 && (portsc & XHCI_PORTSC_PED) != 0 &&
+		    (!preserve_connection || (portsc & XHCI_PORTSC_PRC))) {
 			wr(usb0_base + reg, xhci_portsc_neutral(portsc) |
-			    XHCI_PORTSC_CSC | XHCI_PORTSC_PRC);
+			    (preserve_connection ? 0u : XHCI_PORTSC_CSC) | XHCI_PORTSC_PRC);
 			uint32_t after = rd(usb0_base + reg);
 			struct xhci_port_status st = xhci_decode_portsc(after);
 			hakios_say("usbhost: root port %u reset ok PORTSC=0x%08x (CCS=%u PED=%u SPD=%u)\n",
@@ -3782,7 +3911,7 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 							}
 							if (cur_slot == 0 && usb_root_port_fail[p] < 4u) {
 								uint8_t speed = 0;
-								if (usb_reset_root_port_locked(p, &speed)) {
+								if (usb_reset_root_port_locked(p, &speed, false)) {
 									delay_for_interval(25u, NSEC_PER_MSEC);
 									struct xhci_dev_route route = {
 										.root_port = (uint8_t)(p + 1u),
