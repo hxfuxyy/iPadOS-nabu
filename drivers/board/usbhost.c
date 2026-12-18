@@ -3952,7 +3952,7 @@ pd_io_write(void *context, uint8_t reg, uint8_t value)
 
 struct pd_source_state {
 	bool rx_enabled;
-	bool caps_queried;
+	uint8_t caps_attempts;
 	bool have_caps;
 	bool pps_contract;
 	bool fixed_contract;
@@ -4132,6 +4132,14 @@ pd_parse_caps_frame(struct pd_source_state *ps, const struct pd_frame *frame)
 	unsigned fixed_count = pd_parse_source_caps(frame, fixed_tmp, PD_MAX_OBJECTS);
 	unsigned apdo_count = pd_parse_pps_apdos(frame, apdos_tmp, PD_MAX_OBJECTS);
 	uint8_t rev = pd_spec_rev(header);
+	if (rev < PD_REV_2_0 || rev > PD_REV_3_0 || !fixed_count ||
+	    fixed_tmp[0].object_pos != 1 || fixed_tmp[0].voltage_mv != 5000u) {
+		return false;
+	}
+	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
+	if (!pd_phy_set_spec_rev(pd_io_write, &io, rev)) {
+		return false;
+	}
 	bool changed = !ps->have_caps || ps->fixed_count != fixed_count ||
 	    ps->apdo_count != apdo_count ||
 	    (fixed_count > 0 && memcmp(ps->fixed, fixed_tmp, fixed_count * sizeof(fixed_tmp[0])) != 0) ||
@@ -4146,14 +4154,7 @@ pd_parse_caps_frame(struct pd_source_state *ps, const struct pd_frame *frame)
 	if (apdo_count > 0) {
 		memcpy(ps->apdos, apdos_tmp, apdo_count * sizeof(apdos_tmp[0]));
 	}
-	ps->have_caps = ps->fixed_count > 0 || ps->apdo_count > 0;
-	if (!ps->fixed_count || ps->fixed[0].object_pos != 1 || ps->fixed[0].voltage_mv != 5000u) {
-		ps->apdo_count = 0;
-	}
-	if (pd_active_capable() && rev >= PD_REV_2_0) {
-		struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
-		(void)pd_phy_set_spec_rev(pd_io_write, &io, rev);
-	}
+	ps->have_caps = true;
 	if (changed) {
 		ps->caps_gen++;
 		ps->fixed_attempts = 0;
@@ -4194,57 +4195,82 @@ pd_drain_rx(struct pd_source_state *ps)
 	return saw_caps;
 }
 
+static bool bq_sink_ready(void);
+
 static bool
 pd_request_caps(struct pd_source_state *ps)
 {
 	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
 	struct pd_frame frame;
 
-	if (!pd_active_capable()) {
+	if (!pd_active_capable() || !bq_sink_ready()) {
 		return false;
 	}
+	ps->caps_attempts++;
+	uint8_t phy_status;
+	if (!pd_phy_tx_status(pd_io_read, &io, &phy_status)) {
+		return false;
+	}
+	if (phy_status & PDPHY_INT_SIG_RX) {
+		ps->rx_enabled = false;
+		ps->tx_msg_id = 0;
+	}
 	if (!ps->rx_enabled) {
+		struct pd_frame pending;
+		bool have_pending = !(phy_status & PDPHY_INT_SIG_RX) && pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &pending) == PD_FRAME;
 		if (!pd_phy_enable_rx(pd_io_write, &io)) {
+			hakios_say("usbpd: PHY enable failed attempt=%u\n", ps->caps_attempts);
 			return false;
 		}
 		ps->rx_enabled = true;
+		hakios_say("usbpd: PHY RX enabled\n");
+		if (have_pending) {
+			(void)pd_parse_caps_frame(ps, &pending);
+		}
 	}
-	ps->caps_queried = true;
 	(void)pd_drain_rx(ps);
 	if (ps->have_caps) {
 		return true;
 	}
 	struct pd_frame get_cap;
-	pd_build_ctrl_msg(&get_cap, ps->tx_msg_id, PD_REV_3_0, PD_CTRL_GET_SRC_CAP);
-	ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
-	if (!pd_phy_send_frame(pd_io_write, &io, &get_cap)) {
+	pd_build_ctrl_msg(&get_cap, ps->tx_msg_id, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
+	if (!bq_sink_ready() || !pd_phy_send_frame(pd_io_write, &io, &get_cap)) {
 		return false;
 	}
+	bool transmitted = false;
 	for (unsigned w = 0; w < 60u; w++) {
 		delay_for_interval(5u, NSEC_PER_MSEC);
+		if (!bq_sink_ready() || !pd_phy_tx_status(pd_io_read, &io, &phy_status) ||
+		    (phy_status & PDPHY_INT_SIG_RX)) {
+			return false;
+		}
+		if (!transmitted && (phy_status & PDPHY_INT_MSG_TX)) {
+			ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
+			transmitted = true;
+		}
 		if (pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &frame) == PD_FRAME) {
 			if (pd_parse_caps_frame(ps, &frame) && ps->have_caps) {
 				return true;
 			}
 		}
 	}
+	hakios_say("usbpd: no source capabilities attempt=%u\n", ps->caps_attempts);
 	return ps->have_caps;
 }
-
-static bool bq_sink_ready(void);
 
 static bool
 pd_send_rdo_and_wait(struct pd_source_state *ps, const struct pd_frame *req)
 {
 	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
-	struct pd_frame tx = *req;
 	struct pd_frame rx;
 
 	if (!pd_active_capable() || req == NULL || req->length < 2u) {
 		return false;
 	}
+	struct pd_frame tx = *req;
 	for (unsigned attempt = 0; attempt < 2u; attempt++) {
 		bool accepted = false;
+		bool transmitted = false;
 		bool resend = false;
 		uint8_t caps_gen = ps->caps_gen;
 		if (attempt > 0) {
@@ -4256,13 +4282,16 @@ pd_send_rdo_and_wait(struct pd_source_state *ps, const struct pd_frame *req)
 		if (!bq_sink_ready() || !pd_phy_send_frame(pd_io_write, &io, &tx)) {
 			return false;
 		}
-		ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
 		for (unsigned w = 0; w < 200u; w++) {
 			delay_for_interval(5u, NSEC_PER_MSEC);
 			uint8_t tx_sts = 0;
 			if (!bq_sink_ready() || !pd_phy_tx_status(pd_io_read, &io, &tx_sts) ||
 			    (tx_sts & (PDPHY_INT_SIG_RX | PDPHY_INT_MSG_TX_FAIL)) != 0) {
 				return false;
+			}
+			if (!transmitted && (tx_sts & PDPHY_INT_MSG_TX)) {
+				ps->tx_msg_id = (uint8_t)((ps->tx_msg_id + 1u) & 7u);
+				transmitted = true;
 			}
 			for (unsigned n = 0; n < 4; n++) {
 				enum pd_capture result = pd_phy_rx_pop(pd_io_read, pd_io_write, &io, &rx);
@@ -4277,8 +4306,7 @@ pd_send_rdo_and_wait(struct pd_source_state *ps, const struct pd_frame *req)
 					return false;
 				}
 				if (pd_source_caps(hdr)) {
-					(void)pd_parse_caps_frame(ps, &rx);
-					if (accepted || ps->caps_gen != caps_gen) {
+					if (!pd_parse_caps_frame(ps, &rx) || accepted || ps->caps_gen != caps_gen) {
 						return false;
 					}
 					resend = true;
@@ -4350,11 +4378,10 @@ pd_fallback_5v(struct pd_source_state *ps)
 	    !pd_send_rdo_and_wait(ps, &req)) {
 		return false;
 	}
-	bool was_pps = ps->pps_contract;
 	ps->pps_contract = false;
 	ps->fixed_contract = true;
 	ps->negotiated_mv = 5000u;
-	ps->negotiated_ma = was_pps ? 0u : pdo.current_ma;
+	ps->negotiated_ma = pdo.current_ma;
 	return true;
 }
 
@@ -4419,9 +4446,7 @@ bq_sink_ready(void)
 		return false;
 	}
 	uint8_t misc = status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
-	return !(command & DCDC_OTG_ENABLE) && !(misc & (TYPEC_WATER | TYPEC_VBUS_ERROR)) &&
-	    (misc & TYPEC_VBUS_PRESENT) &&
-	    typec_attachment(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS]) == TYPEC_PARTNER_SOURCE;
+	return smb5_sink_ready(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS], command);
 }
 
 static void
@@ -4430,10 +4455,16 @@ bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
 {
 	bool stopped = bq_disable_all();
 	bool pps = ps->pps_contract || (ps->fixed_contract && ps->negotiated_mv > 5000u);
-	bool normal = !pps || (bq_sink_ready() && pd_fallback_5v(ps));
+	uint8_t phy_status = 0;
+	bool hard_reset = pps && pd_phy_tx_status(read_pd, &pd_ch.observer, &phy_status) &&
+	    (phy_status & PDPHY_INT_SIG_RX);
+	bool normal = !pps || hard_reset || (bq_sink_ready() && pd_fallback_5v(ps));
 	bool reset = pps ? smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL) :
 	    smb5_force_5v_and_reset(&smb5_owners, charge->options, write_smb5_reg, NULL);
 	bq_reset_pending = !stopped || !normal || !reset;
+	if (hard_reset && !bq_reset_pending) {
+		memset(ps, 0, sizeof(*ps));
+	}
 	bq_active_source = BQ_SRC_NONE;
 	bq_phase = enter_cooldown || bq_reset_pending ? BQ_PHASE_COOLDOWN : BQ_PHASE_IDLE;
 	bq_cooldown_until_us = now_us() + (uint64_t)BQ25970_FAULT_COOLDOWN_MS * 1000ULL;
@@ -4561,6 +4592,7 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 	uint8_t apsd_sts = charge->apsd[0];
 	uint8_t apsd_res = charge->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS];
 	bool qc3_available = !ps->have_caps && !ps->pps_contract &&
+	    !pd_caps_pending(pd_active_capable(), ps->have_caps, ps->caps_attempts) &&
 	    (apsd_sts & USBIN_QC_AUTH_DONE) && !(apsd_res & (SMB5_APSD_SDP | SMB5_APSD_CDP)) &&
 	    !bq_qc3_tracker.unresponsive &&
 	    (apsd_sts & SMB5_APSD_DONE) != 0 &&
@@ -4719,7 +4751,7 @@ report_smb5(const struct smb5_status *status)
 {
 	hakios_say("smb5: APSD=0x%02x result=0x%02x QC=0x%02x auth_done=%u HVDCP=%u "
 	    "allow=0x%02x override=0x%02x options=0x%02x "
-	    "ICL_cfg=%u mA AICL=%u mA FCC_cfg=%u mA FV_cfg=%u mV temp_status=0x%02x JEITA_cfg=0x%02x\n",
+	    "ICL_cfg=%u mA AICL=%u mA FCC_cfg=%u mA FV_cfg=%u mV temp_status=0x%02x JEITA_cfg=0x%02x rt=0x%02x err=0x%02x cmd=0x%02x pause=0x%02x\n",
 	    (unsigned)status->apsd[0], (unsigned)status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
 	    (unsigned)status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS],
 	    (unsigned)!!(status->apsd[0] & USBIN_QC_AUTH_DONE),
@@ -4727,7 +4759,8 @@ report_smb5(const struct smb5_status *status)
 	    (unsigned)status->allow_override, (unsigned)status->options,
 	    status->icl * SMB5_CURRENT_STEP_MA, status->aicl * SMB5_CURRENT_STEP_MA,
 	    status->fcc * SMB5_CURRENT_STEP_MA, 3600u + status->fv * 10u,
-	    (unsigned)status->temp, (unsigned)status->jeita);
+	    (unsigned)status->temp, (unsigned)status->jeita, (unsigned)status->usbin,
+	    (unsigned)status->error, (unsigned)status->command, (unsigned)status->pause);
 }
 
 static bool
@@ -4874,12 +4907,15 @@ static bool
 pd_negotiate_fixed_step(struct pd_source_state *ps, struct smb5_status *charge,
     bool *fastcharge_active)
 {
-	if (!pd_active_capable() || !ps->have_caps || ps->fixed_count == 0 || ps->apdo_count != 0 ||
+	if (!pd_active_capable() || !smb5_fastcharge_writable(&smb5_owners) ||
+	    !ps->have_caps || ps->fixed_count == 0 ||
 	    ps->pps_contract) {
 		return false;
 	}
-	int temp_c = hakios_battery_temperature();
-	bool allow_9v = smb5_fastcharge_writable(&smb5_owners) && !ps->fixed_9v_failed &&
+	int vbat_mv, soc, temp_c = SMB5_TEMP_UNKNOWN;
+	bool fresh_battery = hakios_battery_charge_sample(&vbat_mv, &soc, &temp_c);
+	bool allow_9v = fresh_battery && smb5_fastcharge_writable(&smb5_owners) && bq_charger_ready(charge) &&
+	    bq_battery_ready() && ps->apdo_count == 0 && !ps->fixed_9v_failed &&
 	    smb5_pd_fixed_plan(PD_SINK_MAX_MV, SMB5_PD_9V_ICL_MAX_MA,
 	    charge->temp, charge->jeita, temp_c).voltage_mv >= 9000u;
 
@@ -4904,7 +4940,8 @@ pd_negotiate_fixed_step(struct pd_source_state *ps, struct smb5_status *charge,
 		}
 		struct pd_frame req;
 		if (hv_contract) {
-			if (!pd_fallback_5v(ps)) {
+			if (!pd_fallback_5v(ps) ||
+			    !smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL)) {
 				bq_abort_to_normal(ps, charge, true, "fixed PDO 5 V request failed");
 				return true;
 			}
@@ -5091,15 +5128,18 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool otg_boost_active = false, host_engaged = false;
 	bool handoff_failed = false, otg_fail_logged = false;
 	bool otg_fault_latched = false;
-	const unsigned poll_ms = monitor_host || monitor_pd ? USB_POLL_MS : SMB5_POLL_MS;
+	const unsigned poll_ms = monitor_host || monitor_pd || pd_active_capable() ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
 	int last_state = -1;
 	uint8_t last_misc = 0, last_sm = 0;
 	bool dark_said = false, have_last_sig = false;
+	bool port_detached = false, prior_sink_ready = false;
+	uint64_t next_sink_block_log_us = 0;
 	uint32_t last_sig = 0;
 
 	thread_set_thread_name(current_thread(), "nabu USB port monitor");
 	for (;;) {
+		port_detached = false;
 		uint8_t status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
 		if (!read_registers(typec_observer, TYPEC_SINK_STATUS, status, sizeof(status))) {
 			if (!typec_failed) {
@@ -5150,12 +5190,15 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		uint8_t sm = raw_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
 		enum typec_attachment attachment = typec_attachment(misc, src);
 		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
+		port_detached = attachment == TYPEC_DETACHED;
 
 		if (!sink_vbus) {
 			pd_state.pps_contract = false;
+			pd_state.fixed_contract = false;
 		}
 		if ((!sink_vbus || attachment != TYPEC_PARTNER_SOURCE || (misc & (TYPEC_WATER | TYPEC_VBUS_ERROR))) &&
-		    (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract)) {
+		    (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract ||
+		    (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u))) {
 			bq_abort_to_normal(&pd_state, &last_charge, false,
 			    attachment == TYPEC_PARTNER_SINK ? "otg sink attached" : "sink vbus detached");
 		}
@@ -5338,13 +5381,17 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			last_misc = misc;
 			last_sm = sm;
 		}
-		if (pd_state.pps_contract && bq_cp_in_flight() &&
+		if (bq_active_source == BQ_SRC_QC3 && bq_cp_in_flight() && pd_state.rx_enabled &&
+		    bq_sink_ready() && pd_drain_rx(&pd_state)) {
+			bq_abort_to_normal(&pd_state, &last_charge, true, "PD source detected during QC3");
+		}
+		if ((pd_state.pps_contract || (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u)) &&
 		    !pd_phy_contract_quiet(read_pd, &pd_ch.observer)) {
 			bq_abort_to_normal(&pd_state, &last_charge, true, "PD contract interrupted");
 		}
-		if (monitor_pd && sink_vbus) {
+		if ((monitor_pd || pd_active_capable()) && sink_vbus && !pd_state.rx_enabled) {
 			struct pd_frame frame;
-			enum pd_capture capture = pd_peek(read_pd, &pd_observer, &frame);
+			enum pd_capture capture = pd_peek(read_pd, &pd_ch.observer, &frame);
 			if (capture == PD_READ_ERROR && !pd_failed) {
 				hakios_say("usbpd: PM8150B PD PHY read failed\n");
 			}
@@ -5376,11 +5423,37 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			aicl_reruns = aicl_low_polls = 0;
 			forced_5v = qc_tried = false;
 			qc_untyped_polls = 0;
+			next_sink_block_log_us = 0;
+			prior_sink_ready = false;
 			charge_wait_ms = 0;
 		} else {
-			if (pd_active_capable() && pd_state.rx_enabled && !bq_cp_in_flight() &&
-			    !bq_stop_pending() && pd_drain_rx(&pd_state)) {
+			bool discover = pd_active_capable() && !bq_cp_in_flight() && !bq_stop_pending() &&
+			    !otg_boost_active && !usb_otg_boost_live && !host_engaged;
+			bool sink_ready = bq_sink_ready();
+			if (sink_ready && !prior_sink_ready) {
 				charge_wait_ms = 0;
+			}
+			prior_sink_ready = sink_ready;
+			if (discover && sink_ready) {
+				uint8_t phy_status;
+				if (pd_state.rx_enabled && pd_phy_tx_status(read_pd, &pd_ch.observer, &phy_status) &&
+				    (phy_status & PDPHY_INT_SIG_RX)) {
+					uint8_t attempts = pd_state.caps_attempts;
+					memset(&pd_state, 0, sizeof(pd_state));
+					pd_state.caps_attempts = attempts;
+				}
+				if (pd_state.rx_enabled && pd_drain_rx(&pd_state)) {
+					charge_wait_ms = 0;
+				}
+				if (!qc_tried && pd_caps_pending(true, pd_state.have_caps, pd_state.caps_attempts)) {
+					(void)pd_request_caps(&pd_state);
+					charge_wait_ms = 0;
+				}
+			} else if (!sink_ready && now_us() >= next_sink_block_log_us) {
+				uint8_t command = 0xff;
+				(void)read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
+				hakios_say("usbpd: sink blocked misc=0x%02x sink=0x%02x otg=0x%02x\n", misc, sink, command);
+				next_sink_block_log_us = now_us() + 15000000ULL;
 			}
 			if (usbin_observer && charge_wait_ms == 0) {
 				struct smb5_status charge;
@@ -5392,11 +5465,11 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					if (smb5_fastcharge_writable(&smb5_owners) && !bq_cp_in_flight() && !bq_stop_pending() && bq_sink_ready() &&
 					    bq_charger_ready(&charge) && bq_phase != BQ_PHASE_COOLDOWN &&
 					    !otg_boost_active && !usb_otg_boost_live && !host_engaged) {
-						if (pd_active_capable() && !pd_state.have_caps && !pd_state.caps_queried) {
-							(void)pd_request_caps(&pd_state);
-						}
-						if (!pd_state.have_caps && bq_sink_ready()) {
+						if (!pd_state.have_caps && !pd_caps_pending(pd_active_capable(), pd_state.have_caps, pd_state.caps_attempts) && bq_sink_ready()) {
 							(void)qc_authenticate(&charge);
+							if (pd_state.rx_enabled && !bq_stop_pending() && bq_sink_ready()) {
+								(void)pd_drain_rx(&pd_state);
+							}
 						}
 						if (!read_smb5_status(&charge)) {
 							bq_abort_to_normal(&pd_state, &last_charge, true, "charger status lost");
@@ -5410,11 +5483,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					if (!bq_cp_in_flight() && !bq_stop_pending() && !otg_active && !(charge.error & 2u) &&
 					    (charge.usbin & 0x3eu) == 0x10u &&
 					    bq_phase != BQ_PHASE_COOLDOWN && bq_sink_ready()) {
-						if (!pd_negotiate_fixed_step(&pd_state, &charge, &fastcharge_active)) {
+						if (!pd_negotiate_fixed_step(&pd_state, &charge, &fastcharge_active) &&
+						    !pd_state.have_caps && !pd_caps_pending(pd_active_capable(), pd_state.have_caps, pd_state.caps_attempts)) {
 							apply_fastcharge_plan(&charge, status[0], &fastcharge_active, &logged_sdp);
 						}
-						keep_charging(&charge,
-						    pd_state.fixed_contract && pd_state.negotiated_mv > 5000u);
+						if (!pd_caps_pending(pd_active_capable(), pd_state.have_caps, pd_state.caps_attempts)) {
+							keep_charging(&charge,
+							    pd_state.fixed_contract && pd_state.negotiated_mv > 5000u);
+						}
 					} else if (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u &&
 					    !bq_cp_in_flight() && !bq_stop_pending()) {
 						bq_abort_to_normal(&pd_state, &charge, true, "fixed PDO conditions lost");
@@ -5443,7 +5519,7 @@ sleep:
 			    cp_active ? BQ_ACTIVE_POLL_MS : poll_ms;
 			unsigned step_ms = target_step < poll_ms ? target_step : poll_ms;
 			if (monitor_host && !monitor_pd && !usb_xhci_running && !host_engaged &&
-			    !cp_active && hakios_display_dark()) {
+			    !cp_active && port_detached && hakios_display_dark()) {
 				if (!dark_said) {
 					dark_said = true;
 					hakios_say("sleep_key: usb port monitor every %u ms while dark and idle (lit: %u ms)\n",

@@ -66,6 +66,7 @@
 #define SMB5_QC2_9V_ICL_MA           2000u
 #define SMB5_PD_9V_ICL_MAX_MA        2200u
 
+#define SMB5_DCP_ICL_MAX_MA     2000u
 #define SMB5_FAST_ICL_MAX_MA    3000u
 #define SMB5_TYPEC_3A_ICL_MA    3000u
 #define SMB5_FLOAT_MA           1000u
@@ -141,6 +142,14 @@ smb5_fastcharge_writable(const struct smb5_spmi_owners *owners)
 }
 
 static inline bool
+smb5_sink_ready(uint8_t misc, uint8_t source, uint8_t command)
+{
+	return !(command & DCDC_OTG_ENABLE) && !(misc & (TYPEC_WATER | TYPEC_VBUS_ERROR)) &&
+	    (misc & TYPEC_VBUS_PRESENT) &&
+	    typec_attachment(misc, source) == TYPEC_PARTNER_SOURCE;
+}
+
+static inline bool
 smb5_pump_ready(uint8_t usbin, uint8_t error, uint8_t command, uint8_t pause, uint8_t temp, uint8_t jeita)
 {
 	return (usbin & 0x3fu) == 0x10u && !(error & 2u) && (command & 1u) && !(pause & 1u) &&
@@ -185,11 +194,12 @@ usbhost_fastcharge_plan(uint8_t apsd_status, uint8_t apsd_result, uint8_t typec_
 		return plan;
 	}
 
-	unsigned base_icl = is_dcp_hvdcp ? SMB5_FAST_ICL_MAX_MA :
-	    rp_ma >= 3000u ? SMB5_TYPEC_3A_ICL_MA :
-	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
-	unsigned base_fcc = (is_dcp_hvdcp || rp_ma >= 3000u) ? SMB5_FAST_FCC_MAX_MA :
-	    (is_cdp || is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
+	unsigned base_icl = is_dcp_hvdcp ? SMB5_DCP_ICL_MAX_MA :
+	    is_cdp ? 1500u : rp_ma >= 3000u ? SMB5_TYPEC_3A_ICL_MA :
+	    (is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
+	unsigned base_fcc = is_dcp_hvdcp ? SMB5_DCP_ICL_MAX_MA :
+	    is_cdp ? 1500u : rp_ma >= 3000u ? SMB5_FAST_FCC_MAX_MA :
+	    (is_typec_high || is_ocp) ? 1500u : SMB5_FLOAT_MA;
 
 	if (!apsd_done) {
 		base_icl = base_icl < SMB5_UNTYPED_MA ? base_icl : SMB5_UNTYPED_MA;
@@ -360,11 +370,11 @@ smb5_prepare_pd_9v(const struct smb5_spmi_owners *owners, uint8_t last_options,
 		return false;
 	}
 	uint8_t safe_options = (uint8_t)(last_options & ~SMB5_USBIN_HVDCP_ENABLE);
-	bool ok = true;
+	uint8_t safe_icl = (uint8_t)(SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA);
 
-	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) && ok;
-	ok = write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V) && ok;
-	return ok;
+	return write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) &&
+	    write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, safe_icl) &&
+	    write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V);
 }
 
 static inline bool

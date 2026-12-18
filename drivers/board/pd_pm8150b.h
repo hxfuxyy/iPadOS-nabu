@@ -333,6 +333,14 @@ pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
 	pd_build_ctrl_msg(frame, msg_id, spec_rev, PD_CTRL_GOODCRC);
 }
 
+#define PD_CAPS_MAX_ATTEMPTS 3u
+
+static inline bool
+pd_caps_pending(bool capable, bool have_caps, unsigned attempts)
+{
+	return capable && !have_caps && attempts < PD_CAPS_MAX_ATTEMPTS;
+}
+
 static inline bool
 pd_phy_set_spec_rev(pd_write_fn write, void *context, uint8_t spec_rev)
 {
@@ -349,10 +357,12 @@ pd_phy_enable_rx(pd_write_fn write, void *context)
 	if (write == NULL) {
 		return false;
 	}
-	return write(context, PDPHY_MSG_CONFIG, PD_REV_3_0) &&
+	return write(context, PDPHY_MSG_CONFIG, PD_REV_2_0) &&
+	    write(context, PDPHY_ENABLE, 0) &&
+	    write(context, PDPHY_ENABLE, 0x01u) &&
 	    write(context, PDPHY_FRAME_FILTER, 0x21u) &&
-	    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_SIG_RX) &&
-	    write(context, PDPHY_ENABLE, 0x01u);
+	    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_SIG_RX | PDPHY_INT_MSG_RX) &&
+	    write(context, PDPHY_RX_ACK, 0);
 }
 
 static inline bool
@@ -407,9 +417,12 @@ pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame
 	    !read(context, PDPHY_RX_SIZE, meta, sizeof(meta))) {
 		return PD_READ_ERROR;
 	}
-	if (!(enabled & 1u) || !(meta[4] & 1u) || !(meta[3] & 1u) || (meta[2] & 7u) ||
-	    meta[0] < 1 || meta[0] >= PD_MAX_FRAME) {
+	if (!(enabled & 1u) || !(meta[3] & 1u)) {
 		return PD_NO_FRAME;
+	}
+	if (!(meta[4] & 1u) || (meta[2] & 7u) || meta[0] < 1 || meta[0] >= PD_MAX_FRAME) {
+		return write && write(context, PDPHY_RX_ACK, 0) &&
+		    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX) ? PD_NO_FRAME : PD_READ_ERROR;
 	}
 	unsigned length = meta[0] + 1u;
 	for (unsigned at = 0; at < length; at += 8u) {

@@ -361,9 +361,17 @@ test_pd_pps_and_phy(void)
 	assert(pd_is_ctrl_msg(pd_header(&ctrl), PD_CTRL_ACCEPT));
 	assert(!pd_is_ctrl_msg(pd_header(&ctrl), PD_CTRL_PS_RDY));
 
+	assert(pd_caps_pending(true, false, 0));
+	assert(pd_caps_pending(true, false, 2));
+	assert(!pd_caps_pending(true, false, 3));
+	assert(!pd_caps_pending(true, true, 0));
+	assert(!pd_caps_pending(false, false, 0));
 	struct fake_pd_phy phy = { 0 };
+	phy.regs[PDPHY_RX_ACK] = 1;
 	assert(pd_phy_enable_rx(fake_pd_write, &phy));
 	assert(phy.regs[PDPHY_ENABLE] == 0x01u);
+	assert(phy.regs[PDPHY_RX_ACK] == 0);
+	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_2_0);
 	assert(phy.regs[0x4c] == 0x21);
 	assert(pd_phy_contract_quiet(fake_pd_read, &phy));
 	phy.regs[0x18] = 2;
@@ -385,6 +393,15 @@ test_pd_pps_and_phy(void)
 	assert(pd_is_ctrl_msg(pd_header(&popped), PD_CTRL_ACCEPT));
 	assert(phy.regs[PDPHY_RX_ACK] == 0x00u);
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
+	phy.regs[PDPHY_RX_ACK] = 1;
+	phy.regs[PDPHY_RX_SIZE] = 0;
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
+	assert(phy.regs[PDPHY_RX_ACK] == 0);
+	phy.regs[PDPHY_RX_ACK] = 1;
+	phy.regs[PDPHY_RX_SIZE] = 1;
+	phy.regs[PDPHY_RX_STATUS] = 1;
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
+	assert(phy.regs[PDPHY_RX_ACK] == 0);
 	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
 	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
 	assert(phy.regs[0x44] == 0x61u);
