@@ -1376,6 +1376,19 @@ TEST(a_specialisation_and_its_index_survive_a_restart_and_travel_in_the_seed) {
     CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 1, 32, &read));
     CHECK(!specialisationIndexLoad(bc.data(), bc.size(), {}, 0, 0, 16, &read));
     CHECK_EQ(CacheDirs::files(dirs.writable).size(), size_t(2));
+    const FunctionConstants ordered = {{97, 1}, {98, 2}};
+    const FunctionConstants reversed = {ordered[1], ordered[0]};
+    SpecialisationIndex firstIndex{known.fold, {known.bytes}}, secondIndex{known.fold, {path.bytes}};
+    bool saved[2] = {};
+    std::thread firstWriter([&] { saved[0] = specialisationIndexSave(bc.data(), bc.size(), ordered, 0, 0, 32, firstIndex); });
+    std::thread secondWriter([&] { saved[1] = specialisationIndexSave(bc.data(), bc.size(), reversed, 0, 0, 32, secondIndex); });
+    firstWriter.join();
+    secondWriter.join();
+    CHECK(saved[0] && saved[1]);
+    CHECK(specialisationIndexLoad(bc.data(), bc.size(), reversed, 0, 0, 32, &read));
+    CHECK_EQ(read.keys.size(), size_t(2));
+    CHECK(std::find(read.keys.begin(), read.keys.end(), known.bytes) != read.keys.end());
+    CHECK(std::find(read.keys.begin(), read.keys.end(), path.bytes) != read.keys.end());
 
     for (const std::string& n : CacheDirs::files(dirs.writable)) {
         CHECK(rename((dirs.writable + "/" + n).c_str(), (dirs.seed + "/" + n).c_str()) == 0);
@@ -1643,6 +1656,15 @@ TEST(a_compiled_stage_comes_back_from_the_cache_and_from_a_seed) {
     CHECK_EQ(filed.size(), size_t(1));
     auto again = compileStage(bc.data(), bc.size(), &why);
     CHECK(again != nullptr && first != nullptr && again->words == first->words && again->stage.k.numWords == first->stage.k.numWords);
+    const FunctionConstants ordered = {{97, 0x123456}, {98, 0xabcdef}};
+    const FunctionConstants reversed = {ordered[1], ordered[0]};
+    CHECK(stageCacheFileName(bc.data(), bc.size(), ordered, 0, nullptr) == stageCacheFileName(bc.data(), bc.size(), reversed, 0, nullptr));
+    const FunctionConstants duplicates = {{97, 1}, {97, 2}};
+    const FunctionConstants swapped = {duplicates[1], duplicates[0]};
+    CHECK(stageCacheFileName(bc.data(), bc.size(), duplicates, 0, nullptr) != stageCacheFileName(bc.data(), bc.size(), swapped, 0, nullptr));
+    auto orderedStage = compileStage(bc.data(), bc.size(), &why, ordered);
+    auto reversedStage = stageCacheLookup(bc.data(), bc.size(), reversed, 0, nullptr);
+    CHECK(orderedStage != nullptr && reversedStage != nullptr && orderedStage->words == reversedStage->words);
     if (filed.size() == 1) {
         CHECK(rename((writable + "/" + filed[0]).c_str(), (seed + "/" + filed[0]).c_str()) == 0);
         setenv("HAKIOS_METAL_CACHE", other.c_str(), 1);

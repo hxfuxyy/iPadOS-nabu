@@ -631,7 +631,7 @@ static void hm_fps_drew(double seconds, unsigned cpu);
 static void hm_fps_core(double seconds);
 static BOOL hm_fps_on(void);
 static BOOL hm_frame_sample_take(BOOL *draws);
-static void hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback);
+static void hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt);
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"
 #define HM_CACHE_SEED "/hakios/share/hakios-metal-cache"
 static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled rendering where a pass allows it */
@@ -3885,8 +3885,11 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 	return n;
 }
 
+static char hm_render_compile_key;
+
 - (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error
 {
+	const double began = hm_now();
 	SEL bitcode = sel_getUid("bitcodeData");
 	NSString *why = [self hakiosRenderPipelineWhy:descriptor];
 	id vs, fs;
@@ -3940,6 +3943,18 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 			program = hakios_metal_program_new_bitcode_constants([vsAir bytes], [vsAir length], vsConstants, vsCount,
 									     fsAir != nil ? [fsAir bytes] : NULL, fsAir != nil ? [fsAir length] : 0,
 									     fsConstants, fsCount, format);
+		}
+		const double elapsed = hm_now() - began;
+		if (elapsed >= 0.050) {
+			static uint64_t last;
+			const uint64_t now = (uint64_t)(hm_now() * 1000);
+			uint64_t previous = __atomic_load_n(&last, __ATOMIC_RELAXED);
+
+			if (now >= previous + 1000 && __atomic_compare_exchange_n(&last, &previous, now, NO, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+				hm_print("slow render pipeline: %s + %s %.1f ms, %s on %s thread, %s at %.3f s\n", [[vs name] UTF8String],
+					 fs != nil ? [[fs name] UTF8String] : "none", elapsed * 1000,
+					 dispatch_get_specific(&hm_render_compile_key) != NULL ? "async" : "sync", [NSThread isMainThread] ? "main" : "worker", program != NULL ? "ready" : "failed", now / 1000.0);
+			}
 		}
 		if (program != NULL) {
 			hm_dump_function("vs", vs, "metal_dump=fn", vsConstants, vsCount);
@@ -4059,32 +4074,62 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 	return [self newRenderPipelineStateWithDescriptor:descriptor error:error];
 }
 
-/* The handler forms are answered synchronously, inside the call: Metal promises only that the handler runs, not when,
- * and the earlier plug-in measured the alternative -- a form left to the base class sends to a nil compiler, returns,
- * and the handler never runs; a client building its pipelines asynchronously then waits for ever, the one failure no
- * log shows. The state is released after the handler, which has retained it if it wants it. */
+static dispatch_queue_t
+hm_render_compile_queue(void)
+{
+	static dispatch_queue_t queues[2];
+	static dispatch_once_t once;
+	static unsigned turn;
+
+	dispatch_once(&once, ^{
+		for (unsigned i = 0; i < 2; i++) {
+			queues[i] = dispatch_queue_create("hakios.metal.pipeline", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+			dispatch_queue_set_specific(queues[i], &hm_render_compile_key, &hm_render_compile_key, NULL);
+		}
+	});
+	return queues[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % 2];
+}
+
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
 			   completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler
 {
-	NSError *error = nil;
-	id state = [self newRenderPipelineStateWithDescriptor:descriptor error:&error];
-
-	if (handler != NULL) {
-		handler(state, error);
-	}
-	[state release];
+	[self newRenderPipelineStateWithDescriptor:descriptor options:0
+				completionHandler:^(id<MTLRenderPipelineState> state, MTLRenderPipelineReflection *reflection, NSError *error) {
+		(void)reflection;
+		if (handler != NULL) handler(state, error);
+	}];
 }
 
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
 			   completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler
 {
-	NSError *error = nil;
-	id state = [self newRenderPipelineStateWithDescriptor:descriptor options:options reflection:NULL error:&error];
+	MTLRenderPipelineDescriptor *snapshot = [descriptor copy];
+	const double queued = hm_now();
 
-	if (handler != NULL) {
-		handler(state, nil, error);
-	}
-	[state release];
+	dispatch_async(hm_render_compile_queue(), ^{
+		@autoreleasepool {
+			const double began = hm_now();
+			if (began - queued >= 0.050) {
+				static uint64_t last;
+				const uint64_t now = (uint64_t)(began * 1000);
+				uint64_t previous = __atomic_load_n(&last, __ATOMIC_RELAXED);
+
+				if (now >= previous + 1000 && __atomic_compare_exchange_n(&last, &previous, now, NO, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+					hm_print("render pipeline queued: %.1f ms at %.3f s\n", (began - queued) * 1000, began);
+				}
+			}
+			NSError *error = nil;
+			id state = [self newRenderPipelineStateWithDescriptor:snapshot options:options reflection:NULL error:&error];
+
+			if (handler != NULL) {
+				dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+					@autoreleasepool { handler(state, nil, error); }
+				});
+			}
+			[state release];
+		}
+	});
+	[snapshot release];
 }
 
 /* The mesh and tile forms are _MTLDevice's own, and the mesh ones RE-ENTER the plain forms above on self with a render
@@ -7710,7 +7755,7 @@ hm_frame_sample_take(BOOL *draws)
 }
 
 static void
-hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback)
+hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt)
 {
 	static const char *const kinds[] = {"draw", "copy", "clear", "dispatch"};
 	struct { unsigned kind, width, height, draws, index; int tiles; double us; } top[6];
@@ -7747,9 +7792,9 @@ hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallba
 	}
 	uint64_t hits, misses, missUs;
 	hakios_metal_stage_stats(&hits, &misses, &missUs);
-	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total\n",
+	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total; done %.3f s\n",
 		 beforeCommit * 1e3, toCallback * 1e3, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6,
-		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3);
+		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3, callbackAt);
 	if (total < 8000) {
 		return;
 	}
@@ -7822,7 +7867,7 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	hm_fps_note(NO, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9, hm_now() - [self GPUStartTime], cb);
 	if ([self hakiosSampled]) {
-		hm_frame_sample_report(cb, [self GPUStartTime] - [self hakiosCreatedAt], callbackAt - [self GPUStartTime]);
+		hm_frame_sample_report(cb, [self GPUStartTime] - [self hakiosCreatedAt], callbackAt - [self GPUStartTime], callbackAt);
 	}
 	@autoreleasepool {
 		[self hakiosCompletedNow];
@@ -9290,6 +9335,16 @@ hm_spec_fold_make_key(hakios_metal_program *program, NSData *fsAir, const hakios
 	k.length = length;
 	k.constCount = constCount < 64 ? constCount : 64;
 	if (k.constCount > 0) memcpy(k.constants, constants, k.constCount * sizeof(*constants));
+	for (unsigned i = 1; i < k.constCount; i++) {
+		hakios_metal_constant value = k.constants[i];
+		unsigned j = i;
+
+		while (j > 0 && k.constants[j - 1].index > value.index) {
+			k.constants[j] = k.constants[j - 1];
+			j--;
+		}
+		k.constants[j] = value;
+	}
 	uint64_t vs = 0xcbf29ce484222325ull;
 	const unsigned nres = hakios_metal_program_resource_count(program, 0);
 	vs = hm_fnv64(vs, &nres, sizeof(nres));

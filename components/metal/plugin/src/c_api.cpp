@@ -1,4 +1,5 @@
 #include "hakios-metal/device_profile.hpp"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -246,11 +247,28 @@ public:
         entries_.emplace(key, value);
         order_.push_back(key);
     }
+    std::shared_ptr<std::mutex> compileLock(const MemCacheKey& key) {
+        std::lock_guard<std::mutex> hold(lock_);
+        if (compiling_.size() >= kCap) {
+            for (auto it = compiling_.begin(); it != compiling_.end();) {
+                if (it->second.expired()) it = compiling_.erase(it);
+                else ++it;
+            }
+        }
+        auto& slot = compiling_[key];
+        auto active = slot.lock();
+        if (active == nullptr) {
+            active = std::make_shared<std::mutex>();
+            slot = active;
+        }
+        return active;
+    }
 
 private:
     std::mutex lock_;
     std::unordered_map<MemCacheKey, std::shared_ptr<T>, MemCacheKeyHash> entries_;
     std::deque<MemCacheKey> order_;
+    std::unordered_map<MemCacheKey, std::weak_ptr<std::mutex>, MemCacheKeyHash> compiling_;
 };
 
 MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
@@ -265,7 +283,11 @@ MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstant
     };
     const uint32_t chipId = a6xx::deviceProfile().chipId;
     if (bitcode != nullptr && size != 0) mix(bitcode, size);
-    for (const FunctionConstant& k : constants) {
+    FunctionConstants ordered = constants;
+    const size_t constantCount = ordered.size();
+    mix(&constantCount, sizeof(constantCount));
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    for (const FunctionConstant& k : ordered) {
         mix(&k.index, sizeof(k.index));
         mix(&k.bits, sizeof(k.bits));
     }
@@ -274,6 +296,8 @@ MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstant
         mix(&count, sizeof(count));
         for (const LinkedFunction& l : *linked) {
             mix(l.name.data(), l.name.size() + 1);
+            const size_t linkedSize = l.bitcode.size();
+            mix(&linkedSize, sizeof(linkedSize));
             if (!l.bitcode.empty()) mix(l.bitcode.data(), l.bitcode.size());
         }
     }
@@ -299,6 +323,7 @@ MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstant
 }
 
 MemCache<CompiledStage, 256> gStageMemCache;
+MemCache<CompiledStage, 256> gSpecializedStageMemCache;
 MemCache<CompiledKernel, 64> gKernelMemCache;
 }
 
@@ -1277,6 +1302,33 @@ hakios_metal_program* hakios_metal_program_new_bitcode(const void* vsBitcode, si
     return hakios_metal_program_new_bitcode_constants(vsBitcode, vsSize, nullptr, 0, fsBitcode, fsSize, nullptr, 0, colorPixelFormat);
 }
 
+static std::shared_ptr<CompiledStage> cachedRenderStage(const void* bitcode, size_t size, std::string* why,
+                                                        const FunctionConstants& constants, uint32_t iboBase,
+                                                        const std::vector<LinkedFunction>& linked, const KnownBuffer* known = nullptr,
+                                                        bool cachedOnly = false) {
+    if (bitcode == nullptr || size == 0) return compileStage(bitcode, size, why, constants, iboBase, known);
+    const MemCacheKey key = memCacheKey(bitcode, size, constants, iboBase, &linked, known);
+    auto& cache = known != nullptr ? gSpecializedStageMemCache : gStageMemCache;
+    if (auto hit = cache.find(key)) {
+        stageMemoryHit();
+        return hit;
+    }
+    if (cachedOnly) {
+        std::shared_ptr<CompiledStage> stage = stageCacheLookup(bitcode, size, constants, iboBase, known);
+        if (stage != nullptr) cache.put(key, stage);
+        return stage;
+    }
+    const auto compileLock = cache.compileLock(key);
+    std::lock_guard<std::mutex> hold(*compileLock);
+    if (auto hit = cache.find(key)) {
+        stageMemoryHit();
+        return hit;
+    }
+    std::shared_ptr<CompiledStage> stage = compileStage(bitcode, size, why, constants, iboBase, known);
+    if (stage != nullptr) cache.put(key, stage);
+    return stage;
+}
+
 hakios_metal_program* hakios_metal_program_new_bitcode_linked(const void* vsBitcode, size_t vsSize, const hakios_metal_constant* vsConstants, unsigned vsCount,
                                                               const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
                                                               const hakios_metal_linked* linked, unsigned count, unsigned colorPixelFormat) {
@@ -1286,16 +1338,9 @@ hakios_metal_program* hakios_metal_program_new_bitcode_linked(const void* vsBitc
         const uint8_t* b = static_cast<const uint8_t*>(linked[i].bitcode);
         functions.push_back(LinkedFunction{linked[i].name, std::vector<uint8_t>(b, b + linked[i].size)});
     }
-    LinkedScope scope(std::move(functions));
-    return hakios_metal_program_new_bitcode_constants(vsBitcode, vsSize, vsConstants, vsCount, fsBitcode, fsSize, fsConstants, fsCount,
-                                                      colorPixelFormat);
-}
-
-hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsBitcode, size_t vsSize, const hakios_metal_constant* vsConstants, unsigned vsCount,
-                                                                 const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
-                                                                 unsigned colorPixelFormat) {
+    LinkedScope scope(functions);
     std::string why;
-    std::unique_ptr<CompiledStage> vs = compileStage(vsBitcode, vsSize, &why, constantsOf(vsConstants, vsCount));
+    auto vs = cachedRenderStage(vsBitcode, vsSize, &why, constantsOf(vsConstants, vsCount), 0, functions);
     if (vs == nullptr) {
         failed(why);
         return nullptr;
@@ -1306,12 +1351,19 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
         fsConstants = nullptr;
         fsCount = 0;
     }
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numSsbos);
+    auto fs = cachedRenderStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numSsbos, functions);
     if (fs == nullptr) {
         failed(why);
         return nullptr;
     }
     return programOf(std::move(vs), std::move(fs), colorPixelFormat);
+}
+
+hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsBitcode, size_t vsSize, const hakios_metal_constant* vsConstants, unsigned vsCount,
+                                                                 const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
+                                                                 unsigned colorPixelFormat) {
+    return hakios_metal_program_new_bitcode_linked(vsBitcode, vsSize, vsConstants, vsCount, fsBitcode, fsSize, fsConstants, fsCount,
+                                                    nullptr, 0, colorPixelFormat);
 }
 
 hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
@@ -1347,9 +1399,7 @@ static hakios_metal_program* specializeWith(hakios_metal_program* base, const vo
     known.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + length);
     if (fold != nullptr) known.fold.assign(fold, fold + length);
     const Program& was = base->program->program;
-    std::unique_ptr<CompiledStage> fs =
-        cachedOnly ? stageCacheLookup(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), was.fsIboBase, &known)
-                   : compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known);
+    auto fs = cachedRenderStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, {}, &known, cachedOnly);
     if (fs == nullptr) {
         failed(cachedOnly ? std::string("not in the stage cache") : why);
         return nullptr;

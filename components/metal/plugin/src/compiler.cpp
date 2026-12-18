@@ -36,6 +36,8 @@ thread_local std::vector<LinkedFunction> tLinked;
 std::atomic<uint64_t> stageHits{0}, stageMisses{0}, stageMissUs{0};
 }
 
+void stageMemoryHit() { stageHits.fetch_add(1, std::memory_order_relaxed); }
+
 void stageStats(uint64_t* hits, uint64_t* misses, uint64_t* missUs) {
     *hits = stageHits.load(std::memory_order_relaxed);
     *misses = stageMisses.load(std::memory_order_relaxed);
@@ -1197,6 +1199,7 @@ const char* const kCacheBuildDefault = HAKIOS_METAL_CACHE_BUILD;
 const char* const kCacheBuildDefault = __DATE__ " " __TIME__;
 #endif
 std::mutex gCacheLock;
+std::mutex gIndexSaveLock;
 std::string gCacheBuildOverride;
 std::map<std::string, uint64_t> gCacheUsed;
 
@@ -1335,7 +1338,7 @@ bool cacheConfigured() {
     return (dir != nullptr && dir[0] != 0) || (seed != nullptr && seed[0] != 0);
 }
 
-CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase) {
+CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, bool canonical = false) {
     CacheHash c;
     const std::string build = cacheBuild();
     const uint32_t layout[3] = {uint32_t(sizeof(Stage)), uint32_t(sizeof(Kernel)), iboBase};
@@ -1348,16 +1351,18 @@ CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants&
         c.mix(l.name.data(), l.name.size() + 1);
         c.mix(l.bitcode.data(), l.bitcode.size());
     }
-    for (const FunctionConstant& k : constants) {
+    FunctionConstants ordered = constants;
+    if (canonical) std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    for (const FunctionConstant& k : ordered) {
         c.mix(&k.index, sizeof(k.index));
         c.mix(&k.bits, sizeof(k.bits));
     }
     return c;
 }
 
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, bool canonical = true) {
     if (!cacheConfigured()) return {};
-    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase, canonical);
     if (known != nullptr) {
         c.mix(&known->binding, sizeof(known->binding));
         if (known->fold.empty()) {
@@ -1375,9 +1380,9 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
     return c.name(".stage");
 }
 
-std::string specialisationIndexName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length) {
+std::string specialisationIndexName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length, bool canonical = true) {
     if (!cacheConfigured()) return {};
-    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase, canonical);
     static const char tag[] = "keys";
     const uint32_t shape[2] = {binding, uint32_t(length)};
     c.mix(tag, sizeof(tag));
@@ -1625,7 +1630,10 @@ void stageCacheBuildOverride(const char* build) {
 
 std::unique_ptr<CompiledStage> stageCacheLookup(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
                                                 const KnownBuffer* known) {
-    return stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known));
+    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
+    if (auto hit = stageCacheFind(name)) return hit;
+    if (std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })) return nullptr;
+    return stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known, false));
 }
 
 bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
@@ -1633,10 +1641,15 @@ bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionCon
     if (out == nullptr || length == 0 || length > kMaxSpecialisationBytes) return false;
     const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
     if (name.empty()) return false;
+    const std::string legacy = std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })
+                                   ? name : specialisationIndexName(bitcode, size, constants, iboBase, binding, length, false);
     const std::string dir = cacheWritableDir();
-    if (!dir.empty() && specialisationIndexRead(dir + name, binding, length, out)) return true;
-    for (const std::string& seed : cacheSeedDirs()) {
-        if (specialisationIndexRead(seed + name, binding, length, out)) return true;
+    for (const auto& key : {name, legacy}) {
+        if (!dir.empty() && specialisationIndexRead(dir + key, binding, length, out)) return true;
+        for (const std::string& seed : cacheSeedDirs()) {
+            if (specialisationIndexRead(seed + key, binding, length, out)) return true;
+        }
+        if (legacy == name) break;
     }
     return false;
 }
@@ -1647,6 +1660,7 @@ bool specialisationIndexSave(const void* bitcode, size_t size, const FunctionCon
     const std::string dir = cacheWritableDir();
     const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
     if (dir.empty() || name.empty()) return false;
+    std::lock_guard<std::mutex> hold(gIndexSaveLock);
     CacheWriter w;
     w.u32(kIndexMagic);
     w.str(cacheBuild());
@@ -1744,6 +1758,13 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
     if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) {
         stageHits.fetch_add(1, std::memory_order_relaxed);
         return s;
+    }
+    if (!std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })) {
+        if (auto hit = stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known, false))) {
+            stageCacheSave(name, *hit);
+            stageHits.fetch_add(1, std::memory_order_relaxed);
+            return hit;
+        }
     }
     const auto start = std::chrono::steady_clock::now();
     bool glassOccupancy = false;

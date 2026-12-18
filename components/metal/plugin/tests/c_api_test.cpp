@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "hakios-metal/hakios_metal.h"
@@ -365,6 +366,32 @@ TEST(c_api_program_and_draw) {
         hakios_metal_close(d);
         return;
     }
+    uint64_t hits, misses, missUs, laterHits, laterMisses, laterMissUs;
+    hakios_metal_stage_stats(&hits, &misses, &missUs);
+    hakios_metal_program* reused = hakios_metal_program_new_bitcode(vsBc.data(), vsBc.size(), fsBc.data(), fsBc.size(), 70);
+    CHECK(reused != nullptr);
+    hakios_metal_stage_stats(&laterHits, &laterMisses, &laterMissUs);
+    CHECK_EQ(laterHits, hits + 2);
+    CHECK_EQ(laterMisses, misses);
+    CHECK_EQ(laterMissUs, missUs);
+    hakios_metal_program_free(reused);
+    const hakios_metal_constant ordered[] = {{97, 0x12345678}, {98, 0xabcdef}};
+    const hakios_metal_constant reversed[] = {ordered[1], ordered[0]};
+    hakios_metal_stage_stats(&hits, &misses, &missUs);
+    hakios_metal_program* concurrent[2] = {};
+    std::thread first([&] {
+        concurrent[0] = hakios_metal_program_new_bitcode_constants(vsBc.data(), vsBc.size(), ordered, 2, fsBc.data(), fsBc.size(), ordered, 2, 70);
+    });
+    std::thread second([&] {
+        concurrent[1] = hakios_metal_program_new_bitcode_constants(vsBc.data(), vsBc.size(), reversed, 2, fsBc.data(), fsBc.size(), reversed, 2, 70);
+    });
+    first.join();
+    second.join();
+    hakios_metal_stage_stats(&laterHits, &laterMisses, &laterMissUs);
+    CHECK(concurrent[0] != nullptr && concurrent[1] != nullptr);
+    CHECK(laterMisses - misses <= 2);
+    CHECK(laterHits - hits >= 2);
+    for (auto* program : concurrent) hakios_metal_program_free(program);
     CHECK(strcmp(hakios_metal_program_name(p), "tri_flat_vs+tri_flat_fs") == 0);
     CHECK_EQ(hakios_metal_program_resource_count(p, 0), 0u);
     CHECK_EQ(hakios_metal_program_resource_count(p, 1), 0u);
@@ -474,6 +501,18 @@ TEST(c_api_program_and_draw) {
     CHECK(cp != nullptr);
     if (cp == nullptr) std::printf("       %s\n", hakios_metal_error());
     if (cp != nullptr) {
+        const float values[] = {0.125f, 0.375f, 0.625f, 1.0f};
+        auto* specialized = hakios_metal_program_specialize(cp, cfsBc.data(), cfsBc.size(), nullptr, 0, 0, values, sizeof(values));
+        CHECK(specialized != nullptr);
+        hakios_metal_stage_stats(&hits, &misses, &missUs);
+        auto* cached = hakios_metal_program_specialize_cached(cp, cfsBc.data(), cfsBc.size(), nullptr, 0, 0, values, nullptr, sizeof(values));
+        CHECK(cached != nullptr);
+        hakios_metal_stage_stats(&laterHits, &laterMisses, &laterMissUs);
+        CHECK_EQ(laterHits, hits + 1);
+        CHECK_EQ(laterMisses, misses);
+        CHECK_EQ(laterMissUs, missUs);
+        hakios_metal_program_free(cached);
+        hakios_metal_program_free(specialized);
         cb = hakios_metal_cb_new(q);
         CHECK_EQ(hakios_metal_cb_draw(cb, cp, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), -1);
         CHECK(strstr(hakios_metal_error(), ": no buffer bound at index 0 (its constant buffer)") != nullptr);
