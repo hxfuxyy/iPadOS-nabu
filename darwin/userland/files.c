@@ -12,6 +12,8 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include "usb_storage_root.h"
+
 /* Darwin's C++ ABI returns TNodePtr through x8. The Swift indirect-result
  * convention gives the same register and leaves ownership with the caller. */
 typedef void __attribute__((swiftcall)) copy_boot_node_fn(
@@ -74,14 +76,16 @@ prepare_local_url(void *context)
 		return;
 	}
 
-	static const char path[] = "/private/var/mobile/Documents";
+	char appgroup[1024], path[1024];
+	bool have_fp = find_appgroup_fp_storage(appgroup, sizeof(appgroup));
+	if (!usb_mount_choose_root(false, have_fp ? appgroup : NULL, path, sizeof(path))) return;
 	struct stat st;
 	struct statfs volume;
 	if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 501 ||
 	    statfs(path, &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0) {
 		return;
 	}
-	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, sizeof(path) - 1, true);
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), true);
 	if (url == NULL) {
 		return;
 	}
@@ -97,7 +101,7 @@ prepare_local_url(void *context)
 	if (url != NULL) {
 		CFRelease(url);
 	} else {
-		fprintf(stderr, "hakios-files: using local Documents folder\n");
+		fprintf(stderr, "hakios-files: using local storage %s\n", path);
 	}
 }
 

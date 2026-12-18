@@ -13,14 +13,16 @@
 
 #define DCDC_INT_RT_STS         0x10
 #define DCDC_OTG_FAIL           (1u << 0)
-#define DCDC_OTG_OC             (1u << 1)
-#define DCDC_OTG_OC_DIS_SW      (1u << 2)
+#define DCDC_INT_LATCHED_STS    0x18
+#define DCDC_OTG_OC_DIS_SW      (1u << 1)
+#define DCDC_OTG_OC             (1u << 2)
 #define DCDC_OTG_FAULT_MASK     (DCDC_OTG_FAIL | DCDC_OTG_OC | DCDC_OTG_OC_DIS_SW)
 #define DCDC_OTG_COMMAND        0x40
 #define DCDC_OTG_ENABLE         (1u << 0)
 #define DCDC_OTG_LIMIT          0x52
 #define DCDC_OTG_CONFIG         0x53
 #define DCDC_OTG_LIMIT_MASK     0x07u
+#define DCDC_OTG_LIMIT_NABU     5u
 #define DCDC_OTG_HW_ENABLE      (1u << 1)
 
 #define SMB5_CURRENT_STEP_MA    50u
@@ -605,8 +607,22 @@ smb5_apply_otg_vbus(const struct smb5_spmi_owners *owners, const struct smb5_otg
 static inline unsigned
 usbhost_otg_limit_ma(uint8_t otg_limit_reg)
 {
-	/* PM8150B DCDC_OTG_LIMIT [2:0]: 250 mA steps (0 -> 250 mA .. 7 -> 2000 mA). */
-	return ((unsigned)(otg_limit_reg & DCDC_OTG_LIMIT_MASK) + 1u) * 250u;
+	unsigned code = otg_limit_reg & DCDC_OTG_LIMIT_MASK;
+	return code <= DCDC_OTG_LIMIT_NABU ? (code + 1u) * 500u : 0u;
+}
+
+static inline uint8_t
+usbhost_otg_limit_config(uint8_t reg)
+{
+	return (uint8_t)((reg & ~DCDC_OTG_LIMIT_MASK) | DCDC_OTG_LIMIT_NABU);
+}
+
+static inline bool
+usbhost_otg_ramp_ready(enum typec_attachment attachment, uint8_t misc, uint8_t sm,
+    bool have_rt, uint8_t rt)
+{
+	return attachment == TYPEC_PARTNER_SINK && have_rt && !usbhost_otg_fault(rt) &&
+	    ((sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0);
 }
 
 static inline bool

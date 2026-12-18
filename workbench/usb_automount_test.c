@@ -391,6 +391,10 @@ main(void)
 	assert(!usb_mount_same_slice(256, 1, 513));
 	assert(!usb_mount_same_slice(256, 1, 266));
 	assert(usb_mount_same_slice(265, 8, 273));
+	assert(!usb_mount_refresh_due(0, 100));
+	assert(!usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS - 1));
+	assert(usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS));
+	assert(usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS + 1));
 	assert(usb_mount_force_detach(true, true, true, false, 257, 0));
 	assert(usb_mount_force_detach(true, true, false, true, 257, 513));
 	assert(!usb_mount_force_detach(false, true, true, false, 257, 0));

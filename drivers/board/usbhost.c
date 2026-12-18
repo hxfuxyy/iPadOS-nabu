@@ -337,6 +337,7 @@ static struct hakios_spmi arb;
 static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch, batif_ch;
 static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
+static void usbhost_log_power(const char *reason);
 static vm_offset_t chgr_observer, usbin_observer;
 
 /* MMIO & loader handoff state. */
@@ -3887,6 +3888,7 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 {
 	thread_set_thread_name(current_thread(), "nabu USB host xHCI");
 	unsigned hub_tick = 0;
+	uint64_t next_power_log_us = 0;
 
 	for (;;) {
 		lck_mtx_lock(&usb_state_lock);
@@ -3932,6 +3934,11 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 						uint8_t cur_slot = usb_root_port_slot[p];
 						if (cur_slot != 0 && (!ccs || !ped || csc)) {
 							hakios_say("usbhost: root detach port=%u slot=%u PORTSC=%08x\n", p + 1u, cur_slot, portsc);
+							uint64_t now = now_us();
+							if (now >= next_power_log_us) {
+								usbhost_log_power("root detach");
+								next_power_log_us = now + 1000000u;
+							}
 						}
 						if (!ccs) {
 							usb_root_port_fail[p] = 0;
@@ -4095,6 +4102,20 @@ read_registers(vm_offset_t observer, uint8_t reg, uint8_t *bytes, uint32_t count
 		}
 	}
 	return false;
+}
+
+static void
+usbhost_log_power(const char *reason)
+{
+	uint8_t rt = 0xff, latched = 0xff, cmd = 0xff, cfg[2] = {0xff, 0xff};
+	uint8_t typec[TYPEC_MISC_STATUS - TYPEC_SM_STATUS + 1] = {0xff, 0xff};
+	(void)read_registers(dcdc_observer, DCDC_INT_RT_STS, &rt, 1);
+	(void)read_registers(dcdc_observer, DCDC_INT_LATCHED_STS, &latched, 1);
+	(void)read_registers(dcdc_observer, DCDC_OTG_COMMAND, &cmd, 1);
+	(void)read_registers(dcdc_observer, DCDC_OTG_LIMIT, cfg, sizeof(cfg));
+	(void)read_registers(typec_observer, TYPEC_SM_STATUS, typec, sizeof(typec));
+	hakios_say("usbhost: power %s rt=%02x latched=%02x cmd=%02x limit=%02x cfg=%02x sm=%02x misc=%02x\n",
+	    reason, rt, latched, cmd, cfg[0], cfg[1], typec[0], typec[1]);
 }
 
 static bool
@@ -5408,6 +5429,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			bool otg_oc_fault = have_rt && usbhost_otg_fault(dcdc_rt);
 
 			if (attachment != TYPEC_PARTNER_SINK) {
+				if (host_engaged) usbhost_log_power("Type-C detach");
 				handoff_failed = false;
 				otg_fault_latched = false;
 				if (!otg_boost_active) {
@@ -5473,7 +5495,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 
 			if (!cp_busy && have_cmd && have_cfg && have_rt && !otg_inhibited && !otg_fault_latched && attachment == TYPEC_PARTNER_SINK &&
 			    !host_engaged && !handoff_failed) {
-				bool vbus_up = (sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0;
+				bool vbus_up = usbhost_otg_ramp_ready(attachment, misc, sm, have_rt, dcdc_rt);
 				bool still_sink = true;
 				for (unsigned w = 0; !vbus_up && w < 220u; w += 20u) {
 					uint8_t cur_st[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS + 1];
@@ -5489,19 +5511,23 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 							still_sink = false;
 							break;
 						}
-						if ((sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0) {
-							vbus_up = true;
-							break;
-						}
+					} else {
+						still_sink = false;
+						break;
 					}
-					if (read_registers(dcdc_observer, DCDC_INT_RT_STS, &cur_rt, 1) &&
-					    usbhost_otg_fault(cur_rt)) {
+					if (!read_registers(dcdc_observer, DCDC_INT_RT_STS, &cur_rt, 1)) {
+						still_sink = false;
+						break;
+					}
+					if (usbhost_otg_fault(cur_rt)) {
 						otg_fault_latched = true;
 						still_sink = false;
 						hakios_say("smb5: OTG overcurrent/fault during ramp (rt=0x%02x)\n",
 						    (unsigned)cur_rt);
 						break;
 					}
+					vbus_up = usbhost_otg_ramp_ready(attachment, misc, sm, true, cur_rt);
+					if (vbus_up) break;
 					if (w == 100u && !vbus_up && have_cmd && have_cfg &&
 					    !cp_busy && usbhost_otg_writable(&smb5_owners) &&
 					    (misc & TYPEC_VBUS_PRESENT) == 0 && (sm & TYPEC_VSAFE5V) == 0 &&
@@ -5514,7 +5540,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 								usb_otg_hw_overridden = true;
 							}
 						}
-						if (write_register(dcdc_ch.write, DCDC_OTG_COMMAND,
+						if ((otg_cfg & DCDC_OTG_HW_ENABLE) == 0 &&
+						    write_register(dcdc_ch.write, DCDC_OTG_COMMAND,
 						    (uint8_t)(command | DCDC_OTG_ENABLE))) {
 							command |= DCDC_OTG_ENABLE;
 							otg_boost_active = true;
@@ -5525,7 +5552,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					}
 					delay_for_interval(20u, NSEC_PER_MSEC);
 				}
-				if (still_sink && !otg_fault_latched) {
+				if (still_sink && vbus_up && !otg_fault_latched) {
 					if (usbhost_acquire_usb0()) {
 						host_engaged = true;
 						usbhost_start_session();
@@ -5868,6 +5895,24 @@ hakios_usbhost_init(void)
 
 		uint8_t mode = 0;
 		uint8_t otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT + 1] = {0};
+		if (read_registers(dcdc_observer, DCDC_OTG_LIMIT, otg, sizeof(otg))) {
+			unsigned limit_ma = usbhost_otg_limit_ma(otg[0]);
+			hakios_say("usbhost: initial PM8150B OTG enable=%s limit=%u mA writable=%u\n",
+			    otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT] & DCDC_OTG_HW_ENABLE ? "hardware" : "software",
+			    limit_ma, (unsigned)usbhost_otg_writable(&smb5_owners));
+			if (usbhost_otg_writable(&smb5_owners)) {
+				uint8_t next_lim = usbhost_otg_limit_config(otg[0]);
+				uint8_t actual = otg[0];
+				bool ok = next_lim == actual ||
+				    (write_register(dcdc_ch.write, DCDC_OTG_LIMIT, next_lim) &&
+				    read_registers(dcdc_observer, DCDC_OTG_LIMIT, &actual, 1) && actual == next_lim);
+				hakios_say("usbhost: PM8150B OTG current limit %s raw=0x%02x (%u mA)\n",
+				    ok ? "configured" : "unverified", actual, usbhost_otg_limit_ma(actual));
+			}
+		} else {
+			hakios_say("usbhost: initial PM8150B OTG configuration unavailable\n");
+		}
+
 		if (read_registers(typec_observer, TYPEC_MODE_CFG, &mode, 1)) {
 			hakios_say("usbhost: initial PM8150B Type-C policy %s (0x%02x)\n",
 			    typec_mode_name(mode), (unsigned)mode);
@@ -5880,20 +5925,6 @@ hakios_usbhost_init(void)
 			}
 		} else {
 			hakios_say("usbhost: initial PM8150B Type-C policy unavailable\n");
-		}
-		if (read_registers(dcdc_observer, DCDC_OTG_LIMIT, otg, sizeof(otg))) {
-			unsigned limit_ma = usbhost_otg_limit_ma(otg[0]);
-			hakios_say("usbhost: initial PM8150B OTG enable=%s limit=%u mA writable=%u\n",
-			    otg[DCDC_OTG_CONFIG - DCDC_OTG_LIMIT] & DCDC_OTG_HW_ENABLE ? "hardware" : "software",
-			    limit_ma, (unsigned)usbhost_otg_writable(&smb5_owners));
-			if (limit_ma < 1000u && usbhost_otg_writable(&smb5_owners)) {
-				uint8_t next_lim = (uint8_t)((otg[0] & ~DCDC_OTG_LIMIT_MASK) | 3u);
-				if (write_register(dcdc_ch.write, DCDC_OTG_LIMIT, next_lim)) {
-					hakios_say("usbhost: raised PM8150B OTG current limit to 1000 mA\n");
-				}
-			}
-		} else {
-			hakios_say("usbhost: initial PM8150B OTG configuration unavailable\n");
 		}
 
 		if (!usbhost_handoff_available() && usbnet_active) {

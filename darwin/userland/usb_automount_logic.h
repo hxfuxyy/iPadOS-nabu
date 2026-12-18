@@ -16,11 +16,18 @@
 #define USB_MOUNT_MOBILE_UID   501u
 #define USB_MOUNT_MOBILE_GID   501u
 #define USB_MOUNT_RETRY_NS     5000000000ull
+#define USB_MOUNT_REFRESH_NS   1000000000ull
 
 static inline uint64_t
 usb_mount_retry_deadline(bool complete, uint64_t now)
 {
 	return complete ? UINT64_MAX : now + USB_MOUNT_RETRY_NS;
+}
+
+static inline bool
+usb_mount_refresh_due(uint64_t deadline, uint64_t now)
+{
+	return deadline != 0 && now >= deadline;
 }
 
 static inline bool

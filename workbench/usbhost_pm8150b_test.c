@@ -1140,10 +1140,22 @@ test_xhci_trbs_and_rings(void)
 static void
 test_typec_drp_and_otg_limit(void)
 {
-	assert(usbhost_otg_limit_ma(0u) == 250u);
-	assert(usbhost_otg_limit_ma(1u) == 500u);
-	assert(usbhost_otg_limit_ma(3u) == 1000u);
-	assert(usbhost_otg_limit_ma(0xf7u) == 2000u);
+	assert(usbhost_otg_limit_ma(0u) == 500u);
+	assert(usbhost_otg_limit_ma(1u) == 1000u);
+	assert(usbhost_otg_limit_ma(3u) == 2000u);
+	assert(usbhost_otg_limit_ma(0xf5u) == 3000u);
+	assert(usbhost_otg_limit_ma(0xf7u) == 0u);
+	for (unsigned reg = 0; reg <= 255u; reg++) {
+		uint8_t next = usbhost_otg_limit_config((uint8_t)reg);
+		assert((next & ~DCDC_OTG_LIMIT_MASK) == (reg & ~DCDC_OTG_LIMIT_MASK));
+		assert(usbhost_otg_limit_ma(next) == 3000u);
+	}
+	assert(DCDC_OTG_OC_DIS_SW == 2u && DCDC_OTG_OC == 4u);
+	assert(usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, 0, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, false, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, true, DCDC_OTG_FAIL));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SOURCE, TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0));
 
 	assert(!usbhost_typec_needs_drp(0x00u));
 	assert(!usbhost_typec_needs_drp(0x80u));
