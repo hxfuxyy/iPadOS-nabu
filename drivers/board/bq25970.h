@@ -188,6 +188,7 @@
 #define BQ25970_VBUS_MIN_MV             7200u
 #define BQ25970_VBUS_MAX_MV             9600u
 #define BQ25970_VBUS_ABORT_MV           10200u
+#define BQ25970_FIXED_9V_MAX_MV         9450u
 #define BQ25970_MAX_IBUS_MA             3000u
 #define BQ25970_DERATE_IBUS_MA          2000u
 #define BQ25970_MIN_IBUS_MA             1000u
@@ -282,6 +283,7 @@ struct bq25970_inputs {
 	bool vbus_present;
 	bool otg_active;
 	bool jeita_ok;
+	bool fixed_pd_9v;
 	bool pps_available;
 	bool qc3_available;
 	bool qc3_at_ceiling;
@@ -1077,7 +1079,8 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 	    phase == BQ_PHASE_QC3_RAMPING;
 
 	if (in && phase != BQ_PHASE_ACTIVE && (in->tel.switching ||
-	    (phase == BQ_PHASE_IDLE && in->tel.vbus_mv > 5500u))) {
+	    (phase == BQ_PHASE_IDLE && in->tel.vbus_mv > 5500u &&
+	    (!in->fixed_pd_9v || in->tel.vbus_mv > BQ25970_FIXED_9V_MAX_MV)))) {
 		d.action = BQ_ACT_ABORT_FAULT;
 		d.reason = "unexpected switching or high VBUS";
 		return d;
@@ -1085,6 +1088,9 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 	if (in == NULL || in->otg_active) {
 		d.action = in_flight ? BQ_ACT_ABORT_FAULT : BQ_ACT_IDLE;
 		d.reason = in == NULL ? "no vbus or battery" : "otg active";
+		return d;
+	}
+	if (phase == BQ_PHASE_IDLE && in->fixed_pd_9v) {
 		return d;
 	}
 	if (!in->vbus_present || !in->battery_present) {
@@ -1323,10 +1329,12 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 			d.action = BQ_ACT_ENABLE_CP;
 			d.enable_cp = true;
 			d.reason = "vbus ready, enable charge pump";
+		} else if (in->negotiated_mv == want_mv && in->negotiated_ma == want_ma) {
+			d.action = BQ_ACT_IDLE;
+			d.reason = "waiting for pps vbus";
 		} else {
 			d.action = BQ_ACT_NEGOTIATE_PPS;
-			d.enable_cp = false;
-			d.reason = "waiting for pps vbus";
+			d.reason = "adjust pps startup setpoint";
 		}
 		return d;
 	}

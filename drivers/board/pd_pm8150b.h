@@ -3,9 +3,13 @@
 #define HAKIOS_PD_PM8150B_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define PDPHY_INT_RT_STS     0x10
+#define PDPHY_INT_SET_TYPE   0x11
+#define PDPHY_INT_POL_HIGH   0x12
+#define PDPHY_INT_POL_LOW    0x13
 #define PDPHY_INT_LATCHED_CLR 0x14
 #define PDPHY_INT_LATCHED_STS 0x18
 #define PDPHY_INT_SIG_RX     (1u << 1)
@@ -13,6 +17,9 @@
 #define PDPHY_INT_MSG_RX     (1u << 3)
 #define PDPHY_INT_MSG_TX_FAIL (1u << 4)
 #define PDPHY_INT_MSG_TX_DISCARD (1u << 5)
+
+#define PDPHY_POLL_IRQS      (PDPHY_INT_SIG_RX | PDPHY_INT_MSG_TX | PDPHY_INT_MSG_RX | \
+    PDPHY_INT_MSG_TX_FAIL | PDPHY_INT_MSG_TX_DISCARD)
 
 #define PDPHY_MSG_CONFIG     0x40
 #define PDPHY_TX_SIZE        0x42
@@ -23,6 +30,8 @@
 #define PDPHY_RX_STATUS      0x4a
 #define PDPHY_RX_ACK         0x4b
 #define PDPHY_FRAME_FILTER   0x4c
+#define PDPHY_BIST_MODE      0x4e
+#define PDPHY_FILTER_SOP_RESET 0x21u
 #define PDPHY_TX_BUFFER      0x60
 #define PDPHY_RX_BUFFER      0x80
 
@@ -109,6 +118,31 @@ pd_is_ctrl_msg(uint16_t header, uint8_t msg_type)
 {
 	return (header & 0x8000u) == 0 && pd_object_count(header) == 0 &&
 	    (header & 0x1fu) == (msg_type & 0x1fu);
+}
+
+enum pd_request_reply {
+	PD_REPLY_OTHER,
+	PD_REPLY_ACCEPT,
+	PD_REPLY_READY,
+	PD_REPLY_FAILED,
+};
+
+static inline enum pd_request_reply
+pd_request_reply(uint16_t header, uint8_t rev, bool sent, bool accepted)
+{
+	if (!(header & 0x100u) || pd_spec_rev(header) != rev) {
+		return PD_REPLY_FAILED;
+	}
+	if (pd_is_ctrl_msg(header, PD_CTRL_ACCEPT)) {
+		return sent ? PD_REPLY_ACCEPT : PD_REPLY_FAILED;
+	}
+	if (pd_is_ctrl_msg(header, PD_CTRL_PS_RDY)) {
+		return sent && accepted ? PD_REPLY_READY : PD_REPLY_FAILED;
+	}
+	if (pd_is_ctrl_msg(header, PD_CTRL_REJECT) || pd_is_ctrl_msg(header, PD_CTRL_WAIT)) {
+		return PD_REPLY_FAILED;
+	}
+	return PD_REPLY_OTHER;
 }
 
 static inline bool
@@ -334,6 +368,8 @@ pd_build_goodcrc(struct pd_frame *frame, uint8_t msg_id, uint8_t spec_rev)
 }
 
 #define PD_CAPS_MAX_ATTEMPTS 3u
+#define PDPHY_SUPPLY_MV      3072u
+#define PDPHY_SUPPLY_LPM     4u
 
 static inline bool
 pd_caps_pending(bool capable, bool have_caps, unsigned attempts)
@@ -352,17 +388,43 @@ pd_phy_set_spec_rev(pd_write_fn write, void *context, uint8_t spec_rev)
 }
 
 static inline bool
-pd_phy_enable_rx(pd_write_fn write, void *context)
+pd_phy_supply_ready(unsigned mv, uint8_t status, uint8_t enable)
 {
-	if (write == NULL) {
+	return mv == PDPHY_SUPPLY_MV && (status & enable & 0x80u) != 0;
+}
+
+static inline bool
+pd_phy_enable_rx(pd_read_fn read, pd_write_fn write, void *context, bool reset)
+{
+	uint8_t enabled, config, filter, bist, irq[3];
+	if (!read || !write || !read(context, PDPHY_ENABLE, &enabled, 1) ||
+	    !read(context, PDPHY_INT_SET_TYPE, irq, sizeof(irq))) {
 		return false;
 	}
-	return write(context, PDPHY_MSG_CONFIG, PD_REV_2_0) &&
-	    write(context, PDPHY_ENABLE, 0) &&
-	    write(context, PDPHY_ENABLE, 0x01u) &&
-	    write(context, PDPHY_FRAME_FILTER, 0x21u) &&
-	    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_SIG_RX | PDPHY_INT_MSG_RX) &&
-	    write(context, PDPHY_RX_ACK, 0);
+
+	bool cold = reset || !(enabled & 1u);
+	if (cold && (!write(context, PDPHY_FRAME_FILTER, 0) ||
+	    !write(context, PDPHY_ENABLE, 0))) {
+		return false;
+	}
+	if (!write(context, PDPHY_INT_SET_TYPE, irq[0] | PDPHY_POLL_IRQS) ||
+	    !write(context, PDPHY_INT_POL_HIGH, irq[1] | PDPHY_POLL_IRQS) ||
+	    !write(context, PDPHY_INT_POL_LOW, irq[2] & ~PDPHY_POLL_IRQS) ||
+	    !pd_phy_set_spec_rev(write, context, PD_REV_3_0) ||
+	    !write(context, PDPHY_BIST_MODE, 0)) {
+		return false;
+	}
+	if (cold && (!write(context, PDPHY_TX_CONTROL, 0) ||
+	    !write(context, PDPHY_INT_LATCHED_CLR, PDPHY_POLL_IRQS) ||
+	    !write(context, PDPHY_RX_ACK, 0) ||
+	    !write(context, PDPHY_ENABLE, 1))) {
+		return false;
+	}
+	return write(context, PDPHY_FRAME_FILTER, PDPHY_FILTER_SOP_RESET) &&
+	    read(context, PDPHY_ENABLE, &enabled, 1) && (enabled & 1u) &&
+	    read(context, PDPHY_MSG_CONFIG, &config, 1) && (config & 0xfu) == PD_REV_3_0 &&
+	    read(context, PDPHY_FRAME_FILTER, &filter, 1) && filter == PDPHY_FILTER_SOP_RESET &&
+	    read(context, PDPHY_BIST_MODE, &bist, 1) && !(bist & 0x80u);
 }
 
 static inline bool
@@ -413,7 +475,7 @@ pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame
 	uint8_t meta[5], enabled;
 
 	frame->length = 0;
-	if (!read(context, PDPHY_ENABLE, &enabled, 1) ||
+	if (!read || !write || !read(context, PDPHY_ENABLE, &enabled, 1) ||
 	    !read(context, PDPHY_RX_SIZE, meta, sizeof(meta))) {
 		return PD_READ_ERROR;
 	}
@@ -421,8 +483,8 @@ pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame
 		return PD_NO_FRAME;
 	}
 	if (!(meta[4] & 1u) || (meta[2] & 7u) || meta[0] < 1 || meta[0] >= PD_MAX_FRAME) {
-		return write && write(context, PDPHY_RX_ACK, 0) &&
-		    write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX) ? PD_NO_FRAME : PD_READ_ERROR;
+		return write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX) &&
+		    write(context, PDPHY_RX_ACK, 0) ? PD_NO_FRAME : PD_READ_ERROR;
 	}
 	unsigned length = meta[0] + 1u;
 	for (unsigned at = 0; at < length; at += 8u) {
@@ -434,8 +496,8 @@ pd_phy_rx_pop(pd_read_fn read, pd_write_fn write, void *context, struct pd_frame
 			return PD_READ_ERROR;
 		}
 	}
-	if (write != NULL && (!write(context, PDPHY_RX_ACK, 0) ||
-	    !write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX))) {
+	if (!write(context, PDPHY_INT_LATCHED_CLR, PDPHY_INT_MSG_RX) ||
+	    !write(context, PDPHY_RX_ACK, 0)) {
 		return PD_READ_ERROR;
 	}
 	if (length != 2u + 4u * pd_object_count(pd_header(frame))) {
