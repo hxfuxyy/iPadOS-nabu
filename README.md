@@ -44,7 +44,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 
 ## 📋 Feature Matrix
 
-**76 features: 58 ✅ works · 8 ⚠️ partial · 10 ❌ not working**
+**69 features: 51 ✅ works · 8 ⚠️ partial · 10 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
@@ -52,11 +52,11 @@ Download every file from one release on the [Releases page](https://github.com/h
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
-| [Audio & Video](#-audio--video) | 6 | 0 | 2 |
+| [Audio & Video](#-audio--video) | 4 | 0 | 2 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
 | [Networking](#-networking) | 7 | 4 | 0 |
-| [Sensors](#-sensors) | 5 | 0 | 0 |
-| [System & Apps](#-system--apps) | 9 | 1 | 3 |
+| [Sensors](#-sensors) | 4 | 0 | 0 |
+| [System & Apps](#-system--apps) | 5 | 1 | 3 |
 
 ### 💾 Boot & Storage
 | Feature | | Notes |
@@ -116,8 +116,6 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
 | Venus HW decode (H.264 / HEVC) | ✅ | Two hardware sessions, frames in decode order; YouTube plays |
-| Bluetooth A2DP | ✅ | |
-| Venus HW encode | ✅ | Camera recording with sound and a clean picture |
 | USB-C audio (UAC1/UAC2) | ❌ | Headsets are detected, but plugging one in restarts SpringBoard and no audio is routed |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
@@ -135,7 +133,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ⚠️ | WPA2 networks join; open networks, rejoin after a reboot and the status-bar icon await testing |
+| Wi-Fi auto-join | ⚠️ | WPA2 and open networks join; no rejoin after a reboot yet |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
@@ -151,20 +149,15 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Gyroscope | ✅ | |
 | Magnetometer | ✅ | |
 | Ambient light | ✅ | |
-| Hall sensor | ✅ | |
 
 ### 📱 System & Apps
 | Feature | | Notes |
 |---|:-:|---|
 | SpringBoard, Dock, Control Center, widgets | ✅ | |
 | Multitasking | ✅ | Split View, Slide Over |
-| Safari | ✅ | Metal, local downloads, YouTube plays |
-| Files | ✅ | Folders, file picker, Save to Files |
-| Photos | ✅ | |
 | Stock apps | ✅ | |
 | Sileo + ElleKit | ✅ | |
 | TrollStore | ✅ | Permanent IPA sideloading |
-| 3rd-party `.ipa` apps & games | ✅ | DRM / App Store receipts may fail |
 | iPhone-only & old iPad apps full screen | ⚠️ | Awaiting verification across apps |
 | Apple Account / iCloud / App Store / iMessage / FaceTime | ❌ | Needs SEP / FairPlay |
 | Push notifications (APNs) | ❌ | Needs SEP / FairPlay |
