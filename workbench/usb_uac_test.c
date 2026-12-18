@@ -710,6 +710,21 @@ test_composite_dma(void)
 	assert(USB_UAC_IN_PKT_OFF(USB_UAC_IN_PKT_SLOTS) <= USB_DMA_TOTAL_SIZE);
 }
 
+static void
+test_get_interface_request(void)
+{
+	struct usb_uac_setup_req req = usb_uac_build_get_interface(7);
+	assert(req.bm_request_type == 0x81);
+	assert(req.b_request == 0x0a);
+	assert(req.w_value == 0);
+	assert(req.w_index == 7);
+	assert(req.w_length == 1);
+
+	struct xhci_trb get = xhci_trb_setup_stage(req.bm_request_type, req.b_request,
+	    req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_IN_DATA);
+	assert(get.param == UINT64_C(0x0001000700000a81));
+}
+
 int
 main(void)
 {
@@ -721,6 +736,7 @@ main(void)
 	test_uac2_parse();
 	test_malformed_configs();
 	test_set_rate_requests();
+	test_get_interface_request();
 	test_pcm_conversion();
 	test_mute_and_packet_sizing();
 	test_xhci_isoch_primitives();

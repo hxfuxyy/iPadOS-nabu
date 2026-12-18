@@ -99,6 +99,17 @@ struct usb_uac_setup_req {
 	uint8_t data[4];
 };
 
+static inline struct usb_uac_setup_req
+usb_uac_build_get_interface(uint8_t iface)
+{
+	return (struct usb_uac_setup_req){
+		.bm_request_type = 0x81u,
+		.b_request = 0x0au,
+		.w_index = iface,
+		.w_length = 1u,
+	};
+}
+
 static inline uint16_t
 usb_uac_le16(const uint8_t *p)
 {
