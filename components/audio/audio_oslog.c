@@ -495,7 +495,18 @@ tap_say(void *dso, os_log_t log, os_log_type_t type, const char *format, const u
 	unsigned long dropped;
 	const char *level, *text;
 
-	if (format == NULL || oslog_busy || !rate_allows(format, &dropped)) {
+	if (format == NULL || oslog_busy) {
+		return;
+	}
+	if (oslog_level == 0 &&
+	    strstr(format, "creating a USB") == NULL &&
+	    strstr(format, "USB Device- tearing down") == NULL &&
+	    strstr(format, "Could not add PhysicalDevice") == NULL &&
+	    strstr(format, "Unhandled transport type") == NULL &&
+	    strstr(format, "Disallow USB Host Audio Output") == NULL) {
+		return;
+	}
+	if (!rate_allows(format, &dropped)) {
 		return;
 	}
 	oslog_busy = 1;
@@ -613,6 +624,16 @@ static struct tap_target {
 static const struct mach_header_64 *own_image;
 
 static bool
+trace_usb_routes(void)
+{
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	return true;
+#else
+	return false;
+#endif
+}
+
+static bool
 writable_page(uintptr_t at)
 {
 	vm_address_t page = (vm_address_t)at & ~(vm_address_t)(vm_page_size - 1);
@@ -643,8 +664,11 @@ tap_section(const struct section_64 *s, intptr_t slide, bool constant, bool virt
 
 		for (unsigned t = 0; t < TARGETS; t++) {
 			uintptr_t replacement, expected;
+			bool usb_log = oslog_level == 0 && virtual_audio && trace_usb_routes() &&
+			    (targets[t].replacement == (void *)tap_impl || targets[t].replacement == (void *)tap_error_impl);
 
-			if (targets[t].address == 0 || plain != targets[t].address || oslog_level < targets[t].minimum_level ||
+			if (targets[t].address == 0 || plain != targets[t].address ||
+			    (oslog_level < targets[t].minimum_level && !usb_log) ||
 			    (targets[t].virtual_audio_only && !virtual_audio)) {
 				continue;
 			}
@@ -758,7 +782,7 @@ oslog_tap_start(void)
 #elif defined(HAKIOS_AUDIO_IPAD9)
 	disable_haptics_route = boot_arg_number("audio_no_haptics", 0) == 1;
 #endif
-	if (oslog_level <= 0 && !disable_haptics_route)
+	if (oslog_level <= 0 && !disable_haptics_route && !trace_usb_routes())
 		return;
 	if (dladdr((const void *)ptrauth_strip((void *)&oslog_tap_start, ptrauth_key_function_pointer), &me)) {
 		own_image = me.dli_fbase;
@@ -776,7 +800,7 @@ oslog_tap_start(void)
 		say("hakios: oslog: _os_log_impl not found; audiomxd's os_log stays off the console\n");
 		return;
 	}
-	say("hakios: oslog: level %d (audiolog=N: 0 off, 1 default/error/fault, 2 +info, 3 +debug), "
+	say("hakios: oslog: level %d (audiolog=N: 0 full mirror off, 1 default/error/fault, 2 +info, 3 +debug), "
 	    "%d lines/s after a burst of %d, %d per format in %d s\n", oslog_level, LOG_PER_SECOND, LOG_BURST,
 	    LOG_PER_FORMAT, LOG_FORMAT_WINDOW);
 	_dyld_register_func_for_add_image(tap_image);

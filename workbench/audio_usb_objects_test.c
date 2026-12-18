@@ -3,6 +3,55 @@
 
 #include "../components/audio/audio_usb_objects.h"
 
+static void
+test_notifications(void)
+{
+	struct usb_device_notice notice = {
+		.generation = 1,
+		.object = USB_OBJECT_FIRST,
+		.attempts_left = USB_NOTIFY_ATTEMPTS,
+	};
+	assert(usb_notice_begin(&notice, 0, 20));
+	notice.delivered = true;
+	assert(!usb_notice_complete(&notice));
+	assert(!usb_notice_begin(&notice, 19, 20));
+	assert(usb_notice_begin(&notice, 20, 20));
+	assert(usb_notice_observe(&notice, 1, USB_OBJECT_FIRST, false));
+	assert(!usb_notice_observe(&notice, 1, USB_OBJECT_FIRST, false));
+	assert(!usb_notice_complete(&notice));
+	assert(usb_notice_observe(&notice, 1, USB_OBJECT_FIRST, true));
+	assert(usb_notice_complete(&notice));
+	assert(!usb_notice_begin(&notice, 40, 20));
+
+	uint32_t replacement = usb_object_next(USB_OBJECT_FIRST);
+	notice = (struct usb_device_notice){
+		.generation = 2,
+		.object = replacement,
+		.attempts_left = USB_NOTIFY_ATTEMPTS,
+	};
+	assert(!usb_notice_observe(&notice, 1, USB_OBJECT_FIRST, true));
+	assert(!usb_notice_observe(&notice, 2, USB_OBJECT_FIRST, false));
+	assert(usb_notice_begin(&notice, 40, 20));
+	assert(usb_notice_observe(&notice, 2, replacement, false));
+	assert(usb_notice_observe(&notice, 2, replacement, true));
+	assert(!usb_notice_complete(&notice));
+	assert(usb_notice_begin(&notice, 60, 20));
+	assert(usb_notice_begin(&notice, 80, 20));
+	assert(!usb_notice_begin(&notice, 100, 20));
+
+	notice = (struct usb_device_notice){
+		.generation = 3,
+		.attempts_left = USB_NOTIFY_ATTEMPTS,
+	};
+	assert(usb_notice_begin(&notice, 100, 20));
+	notice.delivered = true;
+	assert(!usb_notice_observe(&notice, 2, replacement, false));
+	assert(!usb_notice_observe(&notice, 3, 0, true));
+	assert(usb_notice_observe(&notice, 3, 0, false));
+	assert(usb_notice_complete(&notice));
+	assert(!usb_notice_begin(&notice, 120, 20));
+}
+
 int
 main(void)
 {
@@ -26,6 +75,7 @@ main(void)
 		assert(usb_object_local(dongle + i, dongle, first_local) == first_local + i);
 		assert(usb_object_local(dongle + i, 0, first_local) == 0);
 	}
+	test_notifications();
 	puts("audio_usb_objects_test: all tests passed");
 	return 0;
 }

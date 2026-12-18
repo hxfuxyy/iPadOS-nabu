@@ -181,6 +181,7 @@ enum {
 #define VOLUME_RANGE_DB         48.0
 #define SPEAKER_SOURCE          'ispk'
 #define STREAM_IS_TAP           'taps'
+#define DEVICE_SUPPORTS_ISOLATED_IO 'siso'
 
 struct device {
 	AudioObjectID object;
@@ -268,7 +269,6 @@ static unsigned published_devices = DEVICES;
 
 #define TRANSPORT_BUILT_IN      'bltn'
 #define kAudioDeviceTransportTypeUSB 'usb '
-#define USB_CLOCK_DOMAIN        'husb'
 /*
  * VirtualAudio needs kAudioDevicePropertyDataSources on the codec's input and keeps only ids it
  * knows ('imic', 'smic', 'fmic', 'lmic', 'tmic', 'umic', 'imi1' to 'imi4'). The one microphone here
@@ -295,8 +295,10 @@ _Static_assert((unsigned)OBJECT_LAST < USB_OBJECT_FIRST, "USB object range");
 static bool usb_connected;
 static uint32_t usb_object_base;
 static uint32_t usb_generation;
+static struct usb_device_notice usb_notice;
 static CFStringRef usb_name_cf;
 static CFStringRef usb_uid_cf;
+static CFStringRef usb_model_uid_cf;
 static Float32 usb_volume = 1.0f;
 static bool usb_muted;
 static bool usb_last_volume_sent;
@@ -826,6 +828,8 @@ configuration_change(__unused AudioServerPlugInDriverRef driver, __unused AudioO
 /* A property's value: `size` bytes of it, or a list with nothing in it, or (neither) no such property. */
 struct value {
 	UInt32 size;
+	UInt32 usb_generation;
+	AudioObjectID usb_device_id;
 	bool empty;
 	bool string;
 	union {
@@ -1131,7 +1135,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			break;
 		case kAudioDevicePropertyModelUID:
-			STRING(d->uid);
+			STRING(d == &usb_device && usb_model_uid_cf != NULL ? usb_model_uid_cf : d->uid);
 			break;
 		case kAudioDevicePropertyTransportType:
 			WORD(object == OBJECT_USB_AUDIO ? kAudioDeviceTransportTypeUSB : TRANSPORT_BUILT_IN);
@@ -1152,8 +1156,11 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(d == &usb_device ? published_usb_object(OBJECT_USB_AUDIO) : d->object);
 			break;
 		case kAudioDevicePropertyClockDomain:
-			WORD(object == OBJECT_SPEAKER ? SPEAKER_CLOCK_DOMAIN :
-			    object == OBJECT_USB_AUDIO ? USB_CLOCK_DOMAIN : 0);
+			WORD(object == OBJECT_SPEAKER ? SPEAKER_CLOCK_DOMAIN : 0);
+			break;
+		case DEVICE_SUPPORTS_ISOLATED_IO:
+			if (object == OBJECT_USB_AUDIO && scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0)
+				WORD(0);
 			break;
 		case kAudioDevicePropertyLatency:
 		case kAudioDevicePropertySafetyOffset:
@@ -1307,13 +1314,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			WORD(object == d->input ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeSpeaker);
 			break;
-#ifdef HAKIOS_AUDIO_IPAD9
 		case STREAM_IS_TAP:
-			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal) {
+			if (object == OBJECT_USB_INPUT && scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0)
+				WORD(0);
+#ifdef HAKIOS_AUDIO_IPAD9
+			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal)
 				WORD(1);
-			}
-			break;
 #endif
+			break;
 		case kAudioStreamPropertyStartingChannel:
 			WORD(1);
 			break;
@@ -1389,6 +1397,8 @@ query_property(const char *operation, AudioObjectID object, pid_t client,
 	const struct device *d = device_of(local);
 	const char *name = d == NULL ? NULL : CFStringGetCStringPtr(d->uid, kCFStringEncodingUTF8);
 	v = property(local, address, qualifier_size, qualifier);
+	v.usb_generation = usb_notice.generation;
+	v.usb_device_id = usb_notice.object;
 	if (local_out != NULL)
 		*local_out = local;
 	if (retain_string && v.string && v.u.string != NULL) {
@@ -1518,7 +1528,8 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		v.size = sizeof(UInt32);
 	}
 #endif
-	if (v.size > room) {
+	bool complete = v.size <= room;
+	if (!complete) {
 		if (address->mSelector != kAudioObjectPropertyOwnedObjects && address->mSelector != kAudioDevicePropertyStreams &&
 		    address->mSelector != kAudioPlugInPropertyDeviceList && address->mSelector != kAudioObjectPropertyControlList) {
 			if (v.string && v.u.string != NULL) {
@@ -1538,6 +1549,16 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		memcpy(data, &v.u, v.size);
 	}
 	*size = v.size;
+	bool device_list = local == OBJECT_PLUGIN && address->mSelector == kAudioPlugInPropertyDeviceList;
+	bool usb_uid = local == OBJECT_USB_AUDIO && address->mSelector == kAudioDevicePropertyDeviceUID;
+	if (complete && (device_list || usb_uid) && v.usb_generation != 0) {
+		lock_take(__func__);
+		bool first = usb_notice_observe(&usb_notice, v.usb_generation, v.usb_device_id, usb_uid);
+		lock_give();
+		if (first)
+			say("hakios: audio: USB HAL %s gen=%u object=%u\n", usb_uid ? "uid" : "dev#",
+			    (unsigned)v.usb_generation, (unsigned)v.usb_device_id);
+	}
 	switch (address->mSelector) {
 	case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 	case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
@@ -2366,8 +2387,6 @@ static void
 watch_usb(bool notify)
 {
 	struct hakios_usb_audio_info info;
-	static bool notify_pending;
-	static uint64_t retry_at;
 	static const AudioObjectPropertyAddress devlist_changed[2] = {
 		{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0 },
 		{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 0 },
@@ -2388,13 +2407,11 @@ watch_usb(bool notify)
 
 	bool was_connected = usb_connected;
 	bool now_connected = info.connected != 0 && info.has_output != 0;
-	if (info.generation == usb_generation && now_connected == usb_connected) {
-		lock_give();
-		if (!notify_pending || mach_absolute_time() < retry_at)
-			return;
+	if (info.generation == usb_generation && now_connected == usb_connected)
 		goto deliver;
-	}
 	usb_generation = info.generation;
+	if (!was_connected && !now_connected)
+		goto deliver;
 	usb_connected = now_connected;
 	usb_device = (struct device){
 		.object = OBJECT_USB_AUDIO,
@@ -2413,15 +2430,21 @@ watch_usb(bool notify)
 		CFRelease(usb_uid_cf);
 		usb_uid_cf = NULL;
 	}
+	if (usb_model_uid_cf != NULL) {
+		CFRelease(usb_model_uid_cf);
+		usb_model_uid_cf = NULL;
+	}
 	if (now_connected) {
 		usb_object_base = usb_object_next(usb_object_base);
-		char uid_buf[64];
+		char uid_buf[64], model_buf[48];
 		const char *label = info.name[0] != '\0' ? info.name : "USB Audio";
 
 		usb_name_cf = CFStringCreateWithCString(NULL, label, kCFStringEncodingUTF8);
 		snprintf(uid_buf, sizeof(uid_buf), "HakiosUSBAudio-%08x-%u",
 		    (unsigned)info.vid_pid, (unsigned)info.generation);
+		snprintf(model_buf, sizeof(model_buf), "HakiosUSBAudio-%08x", (unsigned)info.vid_pid);
 		usb_uid_cf = CFStringCreateWithCString(NULL, uid_buf, kCFStringEncodingUTF8);
+		usb_model_uid_cf = CFStringCreateWithCString(NULL, model_buf, kCFStringEncodingUTF8);
 		usb_last_volume_sent = false;
 		usb_volume_to_kernel();
 		say("hakios: audio: USB audio published: \"%s\" (uid %s, out=%u in=%u)\n",
@@ -2429,24 +2452,31 @@ watch_usb(bool notify)
 	} else if (was_connected) {
 		say("hakios: audio: USB audio removed (gen=%u)\n", (unsigned)info.generation);
 	}
-	lock_give();
-
-	notify_pending = notify && (was_connected || now_connected || notify_pending);
-	retry_at = 0;
+	usb_notice = (struct usb_device_notice){
+		.generation = usb_generation,
+		.object = now_connected ? usb_object_base : 0,
+		.attempts_left = notify ? USB_NOTIFY_ATTEMPTS : 0,
+	};
 
 deliver:
-	if (notify_pending && host != NULL) {
-		if (retry_at == 0)
-			say("hakios: audio: USB notify begin gen=%u object=%u\n",
-			    (unsigned)info.generation, now_connected ? (unsigned)usb_object_base : 0u);
-		OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
-
-		if (retry_at == 0 || status == 0)
-			say("hakios: audio: USB dev# / ownd gen=%u object=%u port='usb ' status=%d\n",
-		    (unsigned)info.generation, now_connected ? (unsigned)usb_object_base : 0u, (int)status);
-		notify_pending = status != 0;
-		retry_at = mach_absolute_time() + ms_to_ticks(2000);
+	if (host == NULL || !usb_notice_begin(&usb_notice, mach_absolute_time(), ms_to_ticks(2000))) {
+		lock_give();
+		return;
 	}
+	unsigned attempt = USB_NOTIFY_ATTEMPTS - usb_notice.attempts_left;
+	lock_give();
+
+	OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
+
+	lock_take(__func__);
+	usb_notice.delivered = status == 0;
+	bool list_read = usb_notice.list_read;
+	bool uid_read = usb_notice.uid_read;
+	unsigned generation = usb_notice.generation;
+	AudioObjectID usb_id = usb_notice.object;
+	lock_give();
+	say("hakios: audio: USB dev# / ownd gen=%u object=%u attempt=%u status=%d list=%u uid=%u\n",
+	    generation, (unsigned)usb_id, attempt, (int)status, (unsigned)list_read, (unsigned)uid_read);
 }
 
 static void *
