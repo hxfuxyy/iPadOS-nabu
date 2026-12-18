@@ -385,6 +385,12 @@ test_root_dir_label(void)
 int
 main(void)
 {
+	assert(usb_mount_retry_deadline(false, 100) == 5000000100ull);
+	assert(usb_mount_retry_deadline(true, 100) == UINT64_MAX);
+	assert(usb_mount_same_slice(256, 1, 257));
+	assert(!usb_mount_same_slice(256, 1, 513));
+	assert(!usb_mount_same_slice(256, 1, 266));
+	assert(usb_mount_same_slice(265, 8, 273));
 	assert(usb_mount_force_detach(true, true, true, false, 257, 0));
 	assert(usb_mount_force_detach(true, true, false, true, 257, 513));
 	assert(!usb_mount_force_detach(false, true, true, false, 257, 0));

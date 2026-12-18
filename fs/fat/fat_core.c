@@ -449,6 +449,29 @@ fat_is_eof(const struct fat_vol *vol, uint32_t val)
 	}
 }
 
+#define FAT_SCAN_READ_SIZE 65536u
+
+static int
+read_fat_entry(struct fat_vol *vol, uint64_t off, void *raw, size_t len)
+{
+	if (!vol->scan_fat || off < vol->fat_offset ||
+	    off - vol->fat_offset > vol->fat_size || len > vol->fat_size - (off - vol->fat_offset))
+		return vol_read_bytes(vol, off, raw, len);
+	uint64_t pos = off - vol->fat_offset;
+	uint64_t base = pos / FAT_SCAN_READ_SIZE * FAT_SCAN_READ_SIZE;
+	if (len > FAT_SCAN_READ_SIZE - (pos - base))
+		return vol_read_bytes(vol, off, raw, len);
+	if (vol->scan_fat_off != base) {
+		size_t n = vol->fat_size - base < FAT_SCAN_READ_SIZE ?
+		    (size_t)(vol->fat_size - base) : FAT_SCAN_READ_SIZE;
+		int err = vol_read_bytes(vol, vol->fat_offset + base, vol->scan_fat, n);
+		if (err) return err;
+		vol->scan_fat_off = base;
+	}
+	memcpy(raw, vol->scan_fat + (pos - base), len);
+	return 0;
+}
+
 static int
 fat_get_entry(struct fat_vol *vol, uint32_t cluster, uint32_t *out)
 {
@@ -460,7 +483,7 @@ fat_get_entry(struct fat_vol *vol, uint32_t cluster, uint32_t *out)
 	switch (vol->kind) {
 	case FAT_KIND_FAT12: {
 		uint64_t off = vol->fat_offset + (uint64_t)cluster + (uint64_t)(cluster / 2u);
-		err = vol_read_bytes(vol, off, raw, 2u);
+		err = read_fat_entry(vol, off, raw, 2u);
 		if (err != 0) return err;
 		uint16_t v = le16(raw);
 		*out = (cluster & 1u) ? (uint32_t)(v >> 4) : (uint32_t)(v & 0x0fffu);
@@ -468,21 +491,21 @@ fat_get_entry(struct fat_vol *vol, uint32_t cluster, uint32_t *out)
 	}
 	case FAT_KIND_FAT16: {
 		uint64_t off = vol->fat_offset + (uint64_t)cluster * 2u;
-		err = vol_read_bytes(vol, off, raw, 2u);
+		err = read_fat_entry(vol, off, raw, 2u);
 		if (err != 0) return err;
 		*out = le16(raw);
 		return 0;
 	}
 	case FAT_KIND_FAT32: {
 		uint64_t off = vol->fat_offset + (uint64_t)cluster * 4u;
-		err = vol_read_bytes(vol, off, raw, 4u);
+		err = read_fat_entry(vol, off, raw, 4u);
 		if (err != 0) return err;
 		*out = le32(raw) & 0x0fffffffu;
 		return 0;
 	}
 	case FAT_KIND_EXFAT: {
 		uint64_t off = vol->fat_offset + (uint64_t)cluster * 4u;
-		err = vol_read_bytes(vol, off, raw, 4u);
+		err = read_fat_entry(vol, off, raw, 4u);
 		if (err != 0) return err;
 		*out = le32(raw);
 		return 0;
@@ -1742,7 +1765,15 @@ finish_mount(struct fat_vol *vol)
 	fat_root_info(vol, &root);
 	vol->scanning = true;
 	vol->cache_off = (uint64_t)-1;
+	if (vol->io.alloc && vol->io.free) {
+		vol->scan_fat = vol->io.alloc(FAT_SCAN_READ_SIZE);
+		vol->scan_fat_off = UINT64_MAX;
+	}
 	int err = check_tree(vol, &root, 0);
+	if (vol->scan_fat) {
+		vol->io.free(vol->scan_fat, FAT_SCAN_READ_SIZE);
+		vol->scan_fat = NULL;
+	}
 	if (!err) err = count_free_clusters(vol);
 	vol->scanning = false;
 	vol->cursor_first = 0;

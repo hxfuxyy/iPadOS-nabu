@@ -15,6 +15,7 @@ struct mem_vol {
 	uint32_t sector_size;
 	bool unplugged;
 	uint64_t fail_at;
+	size_t reads;
 };
 
 static int
@@ -22,6 +23,7 @@ mem_read(void *ctx, uint64_t off, void *buf, size_t len)
 {
 	struct mem_vol *m = (struct mem_vol *)ctx;
 	if (m->unplugged) return ENXIO;
+	m->reads++;
 	assert((off % m->sector_size) == 0u);
 	assert((len % m->sector_size) == 0u);
 	if (off > m->size || len > m->size - (size_t)off) return EIO;
@@ -231,6 +233,39 @@ make_exfat_image(size_t *out_size)
 
 	*out_size = sz;
 	return img;
+}
+
+static void
+test_populated_mount_reads(bool exfat)
+{
+	size_t size;
+	uint8_t *img = exfat ? make_exfat_image(&size) : make_fat32_image(&size);
+	struct mem_vol mv = { .data = img, .size = size, .sector_size = 512u };
+	struct fat_io io = {
+		.ctx = &mv, .read = mem_read, .write = mem_write, .sync = mem_sync,
+		.alloc = host_alloc, .free = host_free,
+	};
+	struct fat_vol vol;
+	struct fat_node_info root, file;
+	assert(fat_mount(&vol, &io, FAT_KIND_ANY, false) == 0);
+	fat_root_info(&vol, &root);
+	for (unsigned i = 0; i < 80; i++) {
+		char name[16];
+		int len = snprintf(name, sizeof(name), "F%03u.TXT", i);
+		assert(fat_create(&vol, &root, name, (size_t)len, false, 1700000000, &file) == 0);
+		size_t written;
+		assert(fat_write_file(&vol, &file, 0, "x", 1, &written, 1700000000) == 0);
+		assert(written == 1);
+	}
+	assert(fat_unmount(&vol) == 0);
+	mv.reads = 0;
+	assert(fat_mount(&vol, &io, FAT_KIND_ANY, false) == 0);
+	assert(mv.reads < 80);
+	fat_root_info(&vol, &root);
+	assert(fat_lookup(&vol, &root, "F079.TXT", 8, &file) == 0);
+	assert(file.size == 1);
+	assert(fat_unmount(&vol) == 0);
+	free(img);
 }
 
 static void
@@ -715,6 +750,8 @@ main(void)
 	test_corruption();
 	test_random(false);
 	test_random(true);
+	test_populated_mount_reads(false);
+	test_populated_mount_reads(true);
 	test_fat32_roundtrip();
 	test_exfat_roundtrip();
 	test_nfc_compose();

@@ -52,6 +52,12 @@
 
 #define USB_MSC_MAX_PARTS       8u
 
+static inline unsigned
+usb_msc_publish_slice(unsigned index, unsigned part_count)
+{
+	return index == part_count ? 0u : index + 1u;
+}
+
 struct __attribute__((packed)) usb_msc_cbw {
 	uint32_t signature;
 	uint32_t tag;

@@ -15,6 +15,19 @@
 #define USB_MOUNT_LINK_PATH    "/private/var/mnt/USB"
 #define USB_MOUNT_MOBILE_UID   501u
 #define USB_MOUNT_MOBILE_GID   501u
+#define USB_MOUNT_RETRY_NS     5000000000ull
+
+static inline uint64_t
+usb_mount_retry_deadline(bool complete, uint64_t now)
+{
+	return complete ? UINT64_MAX : now + USB_MOUNT_RETRY_NS;
+}
+
+static inline bool
+usb_mount_same_slice(uint32_t whole_minor, unsigned slice, uint32_t slice_minor)
+{
+	return slice <= USB_PART_MAX && whole_minor + slice == slice_minor;
+}
 
 static inline bool
 usb_mount_force_detach(bool detached, bool same_mount, bool node_missing,

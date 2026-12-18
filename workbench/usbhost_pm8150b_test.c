@@ -1534,6 +1534,12 @@ test_usb_msc_and_partitions(void)
 static void
 test_usb_msc_recovery(void)
 {
+	for (unsigned count = 0; count <= USB_MSC_MAX_PARTS; count++) {
+		for (unsigned i = 0; i < count; i++)
+			assert(usb_msc_publish_slice(i, count) == i + 1u);
+		assert(usb_msc_publish_slice(count, count) == 0u);
+	}
+
 	struct usb_msc_sense_info si;
 	uint8_t fixed_ua[18] = { 0x70, 0, SCSI_SK_UNIT_ATTENTION, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x29, 0x00 };
 	assert(scsi_parse_sense(fixed_ua, sizeof(fixed_ua), &si));

@@ -68,6 +68,8 @@ struct fat_vol {
 	bool scanning;
 	bool dirty;
 	uint64_t cache_off;
+	uint64_t scan_fat_off;
+	uint8_t *scan_fat;
 	uint8_t sector[4096];
 	uint32_t cursor_first;
 	uint32_t cursor_index;

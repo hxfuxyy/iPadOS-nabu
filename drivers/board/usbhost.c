@@ -299,6 +299,7 @@ struct usb_msc_disk {
 	uint8_t last_cc;
 	uint8_t last_csw_status;
 	bool last_sense_valid;
+	bool recovery_logged;
 	struct usb_msc_sense_info last_sense;
 	uint32_t block_size;
 	uint32_t logical_bsize[USB_MSC_MINORS_PER_DISK];
@@ -1019,9 +1020,15 @@ usb_slot_max_dci_locked(const struct usb_slot_dev *d, const struct usb_msc_disk 
 static void
 usb_msc_bot_reset_locked(struct usb_msc_disk *disk)
 {
+	if (!usb_session_wanted) return;
 	struct usb_slot_dev *d = usb_find_slot_locked(disk->slot_id);
 	if (d == NULL || !usb_xhci_running || usb_xhci_failed) {
 		return;
+	}
+	if (!disk->recovery_logged) {
+		disk->recovery_logged = true;
+		hakios_say("usbhost: MSC BOT recovery slot=%u gen=%u cc=%u csw=%u\n",
+		    disk->slot_id, disk->generation, disk->last_cc, disk->last_csw_status);
 	}
 	if (!xhci_quiesce_endpoint(disk->slot_id, disk->bulk_in_dci, &disk->bulk_in_ring, usb_send_cmd_locked) ||
 	    !xhci_quiesce_endpoint(disk->slot_id, disk->bulk_out_dci, &disk->bulk_out_ring, usb_send_cmd_locked)) {
@@ -1091,14 +1098,15 @@ usb_msc_bot_xfer_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
     void *data_buf, uint32_t data_len, bool dir_in, uint8_t *csw_status_out,
     uint32_t *actual_out, uint32_t *residue_out)
 {
-	if (!disk->online || !usb_xhci_running || usb_xhci_failed || data_len > USB_MSC_IO_BUF_SIZE) {
+	if (!disk->online || !usb_xhci_running || usb_xhci_failed || !usb_session_wanted ||
+	    data_len > USB_MSC_IO_BUF_SIZE) {
 		return ENXIO;
 	}
 	uint32_t sidx = (uint32_t)(disk->slot_id - 1u);
 	uint32_t in_ring_off = USB_MSC_RING_OFF(sidx, 0u);
 	uint32_t out_ring_off = USB_MSC_RING_OFF(sidx, 1u);
 
-	for (unsigned attempt = 0; attempt < 3u && !usb_xhci_failed; attempt++) {
+	for (unsigned attempt = 0; attempt < 3u && !usb_xhci_failed && usb_session_wanted; attempt++) {
 		uint32_t tag = ++disk->next_tag;
 		struct usb_msc_cbw cbw;
 		usb_msc_build_cbw(&cbw, tag, data_len, dir_in, lun, cdb, cdb_len);
@@ -1184,14 +1192,15 @@ usb_msc_bot_xfer_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *c
 		}
 		return 0;
 	}
-	return EIO;
+	return usb_session_wanted ? EIO : ENXIO;
 }
 
 static int
 usb_msc_scsi_cmd_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t *cdb, uint8_t cdb_len,
     void *data_buf, uint32_t data_len, bool dir_in, uint8_t *csw_status_out)
 {
-	if (!disk->online || !usb_xhci_running || usb_xhci_failed || data_len > USB_MSC_IO_BUF_SIZE) {
+	if (!disk->online || !usb_xhci_running || usb_xhci_failed || !usb_session_wanted ||
+	    data_len > USB_MSC_IO_BUF_SIZE) {
 		return ENXIO;
 	}
 	disk->last_sense_valid = false;
@@ -1665,7 +1674,9 @@ usb_msc_detach_locked(int disk_idx)
 	memcpy(cn, disk->cdev_nodes, sizeof(cn));
 	memset(disk->bdev_nodes, 0, sizeof(disk->bdev_nodes));
 	memset(disk->cdev_nodes, 0, sizeof(disk->cdev_nodes));
-	hakios_say("usbhost: detached /dev/usb%d (%s %s)\n", disk_idx, disk->vendor, disk->product);
+	hakios_say("usbhost: detached /dev/usb%d (%s %s) gen=%u session=%u failed=%u\n",
+	    disk_idx, disk->vendor, disk->product, disk->generation,
+	    (unsigned)usb_session_wanted, (unsigned)usb_xhci_failed);
 	lck_mtx_unlock(&usb_xhci_lock);
 	for (unsigned s = 0; s < USB_MSC_MINORS_PER_DISK; s++) {
 		if (bn[s] != NULL) devfs_remove(bn[s]);
@@ -1758,7 +1769,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	uint8_t inq_buf[36] = {0};
 	uint8_t cdb_len = scsi_cdb_inquiry(cdb, sizeof(inq_buf));
 	bool inq_ok = false;
-	for (unsigned inq_try = 0; inq_try < 2u; inq_try++) {
+	for (unsigned inq_try = 0; inq_try < 2u && usb_session_wanted; inq_try++) {
 		if (usb_msc_scsi_cmd_locked(disk, 0u, cdb, cdb_len, inq_buf, sizeof(inq_buf),
 		    true, NULL) == 0) {
 			inq_ok = true;
@@ -1785,7 +1796,7 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	bool unit_ready = false;
 	bool no_media = false;
 	unsigned no_media_tries = 0;
-	for (unsigned tries = 0; tries < 20u && !usb_xhci_failed; tries++) {
+	for (unsigned tries = 0; tries < 20u && !usb_xhci_failed && usb_session_wanted; tries++) {
 		cdb_len = scsi_cdb_test_unit_ready(cdb);
 		if (usb_msc_scsi_cmd_locked(disk, 0u, cdb, cdb_len, NULL, 0u, false, NULL) == 0) {
 			unit_ready = true;
@@ -1898,7 +1909,8 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 	void *bn[USB_MSC_MINORS_PER_DISK] = {0};
 	void *cn[USB_MSC_MINORS_PER_DISK] = {0};
 	lck_mtx_unlock(&usb_xhci_lock);
-	for (unsigned s = 0; s <= pcnt; s++) {
+	for (unsigned i = 0; i <= pcnt; i++) {
+		unsigned s = usb_msc_publish_slice(i, (unsigned)pcnt);
 		uint32_t m = (generation << 8) | ((uint32_t)disk_idx * USB_MSC_MINORS_PER_DISK + s);
 		char bname[24], cname[24];
 		if (s == 0) {
@@ -1908,13 +1920,15 @@ usb_msc_attach_locked(struct usb_slot_dev *dev, const struct usb_msc_endpoint *e
 			snprintf(bname, sizeof(bname), "usb%ds%u", disk_idx, s);
 			snprintf(cname, sizeof(cname), "rusb%ds%u", disk_idx, s);
 		}
-		bn[s] = devfs_make_node(makedev(usb_msc_bmajor, m),
-		    DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0660, "%s", bname);
 		cn[s] = devfs_make_node(makedev(usb_msc_cmajor, m),
 		    DEVFS_CHAR, UID_ROOT, GID_OPERATOR, 0660, "%s", cname);
+		if (cn[s] != NULL) bn[s] = devfs_make_node(makedev(usb_msc_bmajor, m),
+		    DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0660, "%s", bname);
+		if (bn[s] == NULL) break;
 	}
 	lck_mtx_lock(&usb_xhci_lock);
-	if (!disk->online || disk->generation != generation) {
+	if (!disk->online || disk->generation != generation || !bn[0] || !usb_session_wanted) {
+		if (disk->generation == generation) disk->online = false;
 		lck_mtx_unlock(&usb_xhci_lock);
 		for (unsigned s = 0; s <= pcnt; s++) {
 			if (bn[s] != NULL) devfs_remove(bn[s]);
@@ -3115,6 +3129,10 @@ usb_poll_hub_ports_locked(struct usb_slot_dev *hub)
 
 		bool connected = (pstat & USB_HUB_STAT_CONNECTION) != 0;
 		bool enabled = (pstat & USB_HUB_STAT_ENABLE) != 0;
+		if (child_slot != 0 && (!connected || !enabled || (pchg & USB_HUB_CHG_CONNECTION))) {
+			hakios_say("usbhost: hub detach slot=%u port=%u child=%u status=%04x change=%04x\n",
+			    hub->slot_id, p, child_slot, pstat, pchg);
+		}
 		if (!connected) {
 			hub->hub_port_fail[p - 1u] = 0;
 			if (child_slot != 0) {
@@ -3743,6 +3761,9 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 						bool ped = (portsc & XHCI_PORTSC_PED) != 0;
 						bool csc = (portsc & XHCI_PORTSC_CSC) != 0;
 						uint8_t cur_slot = usb_root_port_slot[p];
+						if (cur_slot != 0 && (!ccs || !ped || csc)) {
+							hakios_say("usbhost: root detach port=%u slot=%u PORTSC=%08x\n", p + 1u, cur_slot, portsc);
+						}
 						if (!ccs) {
 							usb_root_port_fail[p] = 0;
 							if (cur_slot != 0) {
