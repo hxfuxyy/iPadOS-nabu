@@ -1,4 +1,4 @@
-[`⬅️ На главную`](README.md) &nbsp; [`🚀 Установка`](install.md) &nbsp; [`🔄 Обновление`](update.md) &nbsp; [`🗑️ Удаление`](uninstall.md)
+[`⬅️ На главную`](../../README.md) &nbsp; [`🚀 Установка`](install.md) &nbsp; [`🔄 Обновление`](update.md) &nbsp; [`🗑️ Удаление`](uninstall.md)
 
 # Решение проблем и FAQ
 

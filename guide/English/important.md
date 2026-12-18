@@ -1,6 +1,6 @@
 # 📖 IMPORTANT: Read First
 
-[⬅️ Back to README](../../README.md) · [📊 Project Status](status.md) · [📥 Installation](install.md)
+[⬅️ Back to README](../../README.md) · [📊 Project Status](../../README.md#feature-matrix) · [📥 Installation](install.md)
 
 Read this page before downloading or flashing anything. It takes two minutes and prevents the most common mistakes.
 
@@ -77,5 +77,5 @@ HakiOS supports two storage layouts. Pick the one that fits how you want to use 
 
 Check what works on your hardware, then head straight to installation:
 
-- [**`📊 Check Project Status & Hardware`**](status.md)
+- [**`📊 Check Project Status & Hardware`**](../../README.md#feature-matrix)
 - [**`📥 Proceed to Installation`**](install.md)

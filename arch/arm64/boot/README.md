@@ -15,7 +15,6 @@ the loader takes commands over USB (the fastboot protocol) for the next run.
 | `mkpayload.py` | Packs the "XNUP" payload: kernel + images + boot arguments. |
 | `mkboot.py` | Packs a phone's UEFI and a payload into the Android boot image `fastboot boot` takes. The board's `[uefi]` section says where the UEFI runs; its build (`SILICIUM_UEFI.fd`, `BootShim.bin`, `device-tree.dtb`) is in `firmware/NAME/uefi/`, which is never published. |
 | `build.sh` | Makes `platforms.h`, then builds `loader.efi` with clang and lld. No EDK2. The build is reproducible. |
-| `refind/` | Standalone rEFInd UEFI chainloader (`hakios.c`, `hakios_core.h`, `build.sh`, `refind.conf.example`): finds `hakios.xnup` on the ESP, stages it in RAM, patches and starts the embedded `loader.efi`. |
 
 ## The parts
 
