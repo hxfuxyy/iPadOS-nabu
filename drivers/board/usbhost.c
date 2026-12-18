@@ -342,6 +342,7 @@ static vm_offset_t chgr_observer, usbin_observer;
 
 /* MMIO & loader handoff state. */
 static vm_offset_t gcc_base, phy0_base, usb0_base;
+static uint32_t phy0_rcal = UINT32_MAX;
 static struct hk_usbhost_handoff *usb_handoff;
 static bool monitor_host, monitor_pd, usbnet_active;
 static bool usb0_owned_by_kernel;
@@ -352,6 +353,8 @@ static uint8_t usb_otg_saved_cfg;
 /* Saved UEFI DWC3 peripheral registers for clean restore on detach. */
 static bool dwc3_saved_valid;
 static uint32_t dwc3_saved_qscratch, dwc3_saved_gctl, dwc3_saved_phycfg, dwc3_saved_gfladj;
+static bool dwc3_host_configured;
+static uint32_t dwc3_saved_guctl1;
 
 /* xHCI controller & DMA arena state. */
 static LCK_GRP_DECLARE(usbhost_lck_grp, "hakios-usbhost");
@@ -3612,6 +3615,12 @@ usb_arm_and_dispatch_hid_locked(void)
 /* ---- USB30_PRIM + SNPS Femto V1 PHY0 + xHCI Start & Teardown ---------------------------------- */
 
 static void
+usbhost_phy_delay_ms(unsigned ms)
+{
+	delay_for_interval(ms, NSEC_PER_MSEC);
+}
+
+static void
 usbhost_init_phy0(void)
 {
 	/* Reset primary SNPS Femto V1 HS USB2 PHY0 via GCC_QUSB2PHY_PRIM_BCR, then init with nabu DT overrides. */
@@ -3620,35 +3629,9 @@ usbhost_init_phy0(void)
 	wr(gcc_base + GCC_QUSB2PHY_PRIM_BCR, 0);
 	delay_for_interval(1u, NSEC_PER_MSEC);
 
-	wr(phy0_base + SNPS_HSPHY_CFG0, SNPS_HSPHY_CMN_CTRL_OVRD_EN);
-	uint32_t u5 = rd(phy0_base + SNPS_HSPHY_UTMI_CTRL5);
-	wr(phy0_base + SNPS_HSPHY_UTMI_CTRL5, u5 | SNPS_HSPHY_POR);
-	delay_for_interval(1u, NSEC_PER_MSEC);
-
-	uint32_t c0 = rd(phy0_base + SNPS_HSPHY_CTRL_COMMON0);
-	c0 = (c0 & ~(SNPS_HSPHY_FSEL_MASK | SNPS_HSPHY_SIDDQ)) |
-	    SNPS_HSPHY_FSEL_19P2MHZ | SNPS_HSPHY_RETENABLEN;
-	wr(phy0_base + SNPS_HSPHY_CTRL_COMMON0, c0);
-	wr(phy0_base + SNPS_HSPHY_CTRL_COMMON1,
-	    rd(phy0_base + SNPS_HSPHY_CTRL_COMMON1) | SNPS_HSPHY_PLLBTUNE | SNPS_HSPHY_VBUSVLDEXTSEL0);
-	wr(phy0_base + SNPS_HSPHY_REFCLK_CTRL,
-	    (rd(phy0_base + SNPS_HSPHY_REFCLK_CTRL) & ~SNPS_HSPHY_REFCLK_MASK) | SNPS_HSPHY_CLKCORE);
-	wr(phy0_base + SNPS_HSPHY_CTRL1, rd(phy0_base + SNPS_HSPHY_CTRL1) | SNPS_HSPHY_VBUSVLDEXT0);
-	wr(phy0_base + SNPS_HSPHY_PARAM_OVRD1, NABU_PHY0_OVRD1);
-	wr(phy0_base + SNPS_HSPHY_PARAM_OVRD2, NABU_PHY0_OVRD2);
-	wr(phy0_base + 0xb4u, rd(phy0_base + 0xb4u) | 1u);
-	wr(phy0_base + SNPS_HSPHY_CTRL_COMMON2, rd(phy0_base + SNPS_HSPHY_CTRL_COMMON2) | SNPS_HSPHY_VREGBYPASS);
-	uint32_t h2 = rd(phy0_base + SNPS_HSPHY_CTRL2);
-	wr(phy0_base + SNPS_HSPHY_CTRL2, h2 | SNPS_HSPHY_USB2_SUSPEND_N | SNPS_HSPHY_USB2_SUSPEND_N_SEL);
-	wr(phy0_base + SNPS_HSPHY_UTMI_CTRL0, rd(phy0_base + SNPS_HSPHY_UTMI_CTRL0) | SNPS_HSPHY_SLEEPM);
-	delay_for_interval(1u, NSEC_PER_MSEC);
-
-	wr(phy0_base + SNPS_HSPHY_UTMI_CTRL5, u5 & ~SNPS_HSPHY_POR);
-	delay_for_interval(1u, NSEC_PER_MSEC);
-	wr(phy0_base + SNPS_HSPHY_CTRL2,
-	    (h2 | SNPS_HSPHY_USB2_SUSPEND_N) & ~SNPS_HSPHY_USB2_SUSPEND_N_SEL);
-	wr(phy0_base + SNPS_HSPHY_CFG0, 0);
-	delay_for_interval(2u, NSEC_PER_MSEC);
+	struct dwc3_mmio phy_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &phy0_base };
+	(void)snps_femto_hsphy_init_ovrd(&phy_io, NABU_PHY0_OVRD1, NABU_PHY0_OVRD2,
+	    phy0_rcal, usbhost_phy_delay_ms);
 }
 
 static bool
@@ -3677,6 +3660,8 @@ usbhost_start_controller(void)
 		return false;
 	}
 
+	dwc3_saved_guctl1 = rd(usb0_base + DWC3_GUCTL1);
+	dwc3_host_configured = true;
 	usbhost_init_phy0();
 
 	/* Route UTMI clock to PIPE3 so HS-only OTG host works cleanly without SS QMP PHY. */
@@ -3707,6 +3692,15 @@ usbhost_start_controller(void)
 	    DWC3_GUSB2PHYCFG_PHYIF | DWC3_GUSB2PHYCFG_USBTRDTIM_MASK);
 	phycfg |= (9u << DWC3_GUSB2PHYCFG_USBTRDTIM_SHIFT);
 	wr(usb0_base + DWC3_GUSB2PHYCFG0, phycfg);
+	uint32_t revision = 0;
+	if ((snpsid & DWC3_GSNPSID_MASK) == DWC3_GSNPSID_DWC31) {
+		revision = rd(usb0_base + DWC3_VER_NUMBER);
+		uint32_t guctl1 = rd(usb0_base + DWC3_GUCTL1);
+		uint32_t host_guctl1 = dwc31_hs_host_guctl1(guctl1, revision);
+		if (host_guctl1 != guctl1) {
+			wr(usb0_base + DWC3_GUCTL1, host_guctl1);
+		}
+	}
 	delay_for_interval(1u, NSEC_PER_MSEC);
 
 	if (!xhci_reset_and_probe(&usb0_io, false, 10000u, &usb_xhci)) {
@@ -3789,6 +3783,7 @@ usbhost_start_controller(void)
 		delay_for_interval(1u, NSEC_PER_MSEC);
 	}
 	if ((rd(usb0_base + op + XHCI_OP_USBSTS) & XHCI_STS_HCH) != 0) {
+		wr(usb0_base + op + XHCI_OP_USBCMD, 0u);
 		hakios_say("usbhost: xHCI failed to leave halted state\n");
 		return false;
 	}
@@ -3816,11 +3811,51 @@ usbhost_start_controller(void)
 	sysctl_usbhost_active = 1u;
 	usb_refresh_sysctl_counts_locked();
 
+	static uint64_t next_hs_setup_log_us;
+	uint64_t now = now_us();
+	if (now >= next_hs_setup_log_us) {
+		hakios_say("usbhost: HS setup rcal=%08x rtune=%08x tune=%02x/%02x rev=%08x guctl1=%08x phycfg=%08x\n",
+		    phy0_rcal == UINT32_MAX ? UINT32_MAX : phy0_rcal & SM8150_USB0_PHY_RCAL_MASK,
+		    rd(phy0_base + SNPS_HSPHY_RTUNE_SEL), rd(phy0_base + SNPS_HSPHY_PARAM_OVRD1),
+		    rd(phy0_base + SNPS_HSPHY_PARAM_OVRD2), revision, rd(usb0_base + DWC3_GUCTL1),
+		    rd(usb0_base + DWC3_GUSB2PHYCFG0));
+		next_hs_setup_log_us = now + 1000000u;
+	}
 	hakios_say("usbhost: USB30_PRIM xHCI active (GSNPSID=0x%08x v%x.%02x slots=%u ports=%u csz=%u sp=%u)\n",
 	    snpsid, usb_xhci.hciversion >> 8, usb_xhci.hciversion & 0xffu, max_slots,
 	    usb_xhci.max_ports, (usb_xhci.hccparams1 & XHCI_HCCPARAMS1_CSZ) ? 64u : 32u,
 	    usb_scratch_pages);
 	return true;
+}
+
+static void
+usbhost_restore_dwc3(bool reset_phy)
+{
+	if (!dwc3_host_configured) {
+		return;
+	}
+	if (reset_phy) {
+		usbhost_init_phy0();
+	}
+	if (dwc3_saved_valid) {
+		wr(usb0_base + QSCRATCH_GENERAL_CFG, dwc3_saved_qscratch);
+	}
+	if (reset_phy) {
+		wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) | DWC3_GCTL_CORESOFTRESET);
+		delay_for_interval(2u, NSEC_PER_MSEC);
+		wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) & ~DWC3_GCTL_CORESOFTRESET);
+		delay_for_interval(2u, NSEC_PER_MSEC);
+	}
+	wr(usb0_base + DWC3_GUCTL1, dwc3_saved_guctl1);
+	if (dwc3_saved_valid) {
+		wr(usb0_base + DWC3_GUSB2PHYCFG0, dwc3_saved_phycfg);
+		wr(usb0_base + DWC3_GFLADJ, dwc3_saved_gfladj);
+		wr(usb0_base + DWC3_GCTL, dwc3_saved_gctl);
+	} else {
+		struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
+		(void)dwc3_set_device_mode(&usb0_io);
+	}
+	dwc3_host_configured = false;
 }
 
 static void
@@ -3862,26 +3897,7 @@ usbhost_stop_controller_locked(void)
 	usb_refresh_sysctl_counts_locked();
 
 	/* Restore DWC3 peripheral mode + clean PHY0 so UEFI UsbDeviceDxe (usbnet/fastboot) can resume. */
-	if (usb0_base != 0 && phy0_base != 0 && gcc_base != 0) {
-		struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
-
-		usbhost_init_phy0();
-
-		if (dwc3_saved_valid) {
-			wr(usb0_base + QSCRATCH_GENERAL_CFG, dwc3_saved_qscratch);
-		}
-		wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) | DWC3_GCTL_CORESOFTRESET);
-		delay_for_interval(2u, NSEC_PER_MSEC);
-		wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) & ~DWC3_GCTL_CORESOFTRESET);
-		delay_for_interval(2u, NSEC_PER_MSEC);
-		if (dwc3_saved_valid) {
-			wr(usb0_base + DWC3_GCTL, dwc3_saved_gctl);
-			wr(usb0_base + DWC3_GUSB2PHYCFG0, dwc3_saved_phycfg);
-			wr(usb0_base + DWC3_GFLADJ, dwc3_saved_gfladj);
-		} else {
-			(void)dwc3_set_device_mode(&usb0_io);
-		}
-	}
+	usbhost_restore_dwc3(true);
 }
 
 /* ---- USB Host Worker Thread (Hot-Plug + Hubs + HID Polling) ----------------------------------- */
@@ -4025,11 +4041,10 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 
 				delay_for_interval(any_uac ? 2u : (any_hid ? 8u : 40u), NSEC_PER_MSEC);
 			}
-
-			lck_mtx_lock(&usb_xhci_lock);
-			usbhost_stop_controller_locked();
-			lck_mtx_unlock(&usb_xhci_lock);
 		}
+		lck_mtx_lock(&usb_xhci_lock);
+		usbhost_stop_controller_locked();
+		lck_mtx_unlock(&usb_xhci_lock);
 		while (usb_session_wanted) {
 			delay_for_interval(50u, NSEC_PER_MSEC);
 		}
@@ -5792,15 +5807,7 @@ hakios_usbhost_quiesce(void)
 		usb_otg_hw_overridden = false;
 	}
 	if (usb0_owned_by_kernel && usb0_base != 0) {
-		struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
-		if (dwc3_saved_valid) {
-			wr(usb0_base + QSCRATCH_GENERAL_CFG, dwc3_saved_qscratch);
-			wr(usb0_base + DWC3_GCTL, dwc3_saved_gctl);
-			wr(usb0_base + DWC3_GUSB2PHYCFG0, dwc3_saved_phycfg);
-			wr(usb0_base + DWC3_GFLADJ, dwc3_saved_gfladj);
-		} else {
-			(void)dwc3_set_device_mode(&usb0_io);
-		}
+		usbhost_restore_dwc3(false);
 		if (usb_handoff != NULL) {
 			usb_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
 			__asm__ volatile("dsb sy" ::: "memory");
@@ -5936,6 +5943,12 @@ hakios_usbhost_init(void)
 			gcc_base = ml_io_map(SM8150_GCC_BASE, SM8150_GCC_SIZE);
 			phy0_base = ml_io_map(SM8150_QUSB2_PHY_BASE, SM8150_QUSB2_PHY_SIZE);
 			usb0_base = ml_io_map(SM8150_USB0_BASE, SM8150_USB0_SIZE);
+			if (phy0_base != 0) {
+				vm_offset_t rcal = ml_io_map(SM8150_USB0_PHY_RCAL, sizeof(uint32_t));
+				if (rcal != 0) {
+					phy0_rcal = rd(rcal);
+				}
+			}
 			if (gcc_base != 0) {
 				struct dwc3_mmio gcc_io = { .read32 = mmio_read32, .write32 = NULL, .ctx = &gcc_base };
 				uint32_t gdscr = 0, master = 0;

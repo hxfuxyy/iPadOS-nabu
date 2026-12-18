@@ -13,6 +13,8 @@
 #define SM8150_USB0_QSCRATCH_BASE   0x0a6f8800UL
 #define SM8150_QUSB2_PHY_BASE       0x088e2000UL
 #define SM8150_QUSB2_PHY_SIZE       0x00001000UL
+#define SM8150_USB0_PHY_RCAL        0x007801f8UL
+#define SM8150_USB0_PHY_RCAL_MASK   0x01e00000u
 
 /* Secondary USB3 controller (USB30_SEC) — dedicated to nabu magnetic pogo-pin keyboard. */
 #define SM8150_USB1_BASE            0x0a800000UL
@@ -80,6 +82,8 @@
 #define SNPS_HSPHY_PARAM_OVRD2      0x74u
 #define SNPS_HSPHY_CFG0             0x94u
 #define SNPS_HSPHY_REFCLK_CTRL      0xa0u
+#define SNPS_HSPHY_RTUNE_SEL        0xb4u
+#define SNPS_HSPHY_RTUNE_EXTERNAL   (1u << 0)
 
 #define SNPS_HSPHY_SLEEPM           (1u << 0)
 #define SNPS_HSPHY_POR              (1u << 1)
@@ -107,7 +111,9 @@
 #define DWC3_GSBUSCFG1              0xc104u
 #define DWC3_GCTL                   0xc110u
 #define DWC3_GSTS                   0xc118u
+#define DWC3_GUCTL1                 0xc11cu
 #define DWC3_GSNPSID                0xc120u
+#define DWC3_VER_NUMBER             0xc1a0u
 #define DWC3_GUSB2PHYCFG0           0xc200u
 #define DWC3_GUSB3PIPECTL0          0xc2c0u
 #define DWC3_GFLADJ                 0xc630u
@@ -130,6 +136,8 @@
 #define DWC3_GSNPSID_DWC3           0x55330000u
 #define DWC3_GSNPSID_DWC31          0x33310000u
 #define DWC3_GSNPSID_DWC32          0x33320000u
+#define DWC31_REVISION_170A         0x3137302au
+#define DWC31_GUCTL1_IP_GAP_ADD_ON  (1u << 21)
 
 #define DWC3_GUSB2PHYCFG_PHYIF      (1u << 3)
 #define DWC3_GUSB2PHYCFG_SUSPHY     (1u << 6)
@@ -217,6 +225,25 @@ struct dwc3_mmio {
 	dwc3_write32_fn write32;
 	void *ctx;
 };
+
+static inline uint32_t
+sm8150_usb0_phy_rtune(uint32_t rtune, uint32_t rcal)
+{
+	if (rcal == UINT32_MAX) {
+		return rtune;
+	}
+	return (rtune & ~SNPS_HSPHY_RTUNE_EXTERNAL) |
+	    ((rcal & SM8150_USB0_PHY_RCAL_MASK) == 0 ? SNPS_HSPHY_RTUNE_EXTERNAL : 0u);
+}
+
+static inline uint32_t
+dwc31_hs_host_guctl1(uint32_t guctl1, uint32_t revision)
+{
+	if (revision >= DWC31_REVISION_170A && revision != UINT32_MAX) {
+		guctl1 |= DWC31_GUCTL1_IP_GAP_ADD_ON;
+	}
+	return guctl1;
+}
 
 struct xhci_probe_info {
 	uint8_t caplength;
@@ -615,14 +642,16 @@ snps_femto_hsphy_init(const struct dwc3_mmio *phy_io)
  * (e.g. nabu primary usb2_phy0: param-override-seq = <0x04 0x70 0x2c 0x74>).
  */
 static inline bool
-snps_femto_hsphy_init_ovrd(const struct dwc3_mmio *phy_io, uint32_t ovrd1, uint32_t ovrd2)
+snps_femto_hsphy_init_ovrd(const struct dwc3_mmio *phy_io, uint32_t ovrd1, uint32_t ovrd2,
+    uint32_t rcal, void (*delay_ms)(unsigned))
 {
-	if (phy_io == NULL || phy_io->read32 == NULL || phy_io->write32 == NULL) {
+	if (phy_io == NULL || phy_io->read32 == NULL || phy_io->write32 == NULL || delay_ms == NULL) {
 		return false;
 	}
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CFG0, SNPS_HSPHY_CMN_CTRL_OVRD_EN);
 	uint32_t u5 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_UTMI_CTRL5);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_UTMI_CTRL5, u5 | SNPS_HSPHY_POR);
+	delay_ms(1u);
 
 	uint32_t c0 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON0);
 	c0 = (c0 & ~(SNPS_HSPHY_FSEL_MASK | SNPS_HSPHY_SIDDQ)) |
@@ -631,13 +660,22 @@ snps_femto_hsphy_init_ovrd(const struct dwc3_mmio *phy_io, uint32_t ovrd1, uint3
 
 	uint32_t c1 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON1);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON1,
-	    c1 | SNPS_HSPHY_VBUSVLDEXTSEL0 | SNPS_HSPHY_PLLBTUNE);
+	    c1 | SNPS_HSPHY_PLLBTUNE | SNPS_HSPHY_VBUSVLDEXTSEL0);
 
-	uint32_t c2 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON2);
-	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON2, c2 | SNPS_HSPHY_VREGBYPASS);
+	uint32_t rc = phy_io->read32(phy_io->ctx, SNPS_HSPHY_REFCLK_CTRL);
+	phy_io->write32(phy_io->ctx, SNPS_HSPHY_REFCLK_CTRL,
+	    (rc & ~SNPS_HSPHY_REFCLK_MASK) | SNPS_HSPHY_CLKCORE);
 
 	uint32_t h1 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL1);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL1, h1 | SNPS_HSPHY_VBUSVLDEXT0);
+
+	phy_io->write32(phy_io->ctx, SNPS_HSPHY_PARAM_OVRD1, ovrd1);
+	phy_io->write32(phy_io->ctx, SNPS_HSPHY_PARAM_OVRD2, ovrd2);
+	uint32_t rtune = phy_io->read32(phy_io->ctx, SNPS_HSPHY_RTUNE_SEL);
+	phy_io->write32(phy_io->ctx, SNPS_HSPHY_RTUNE_SEL, sm8150_usb0_phy_rtune(rtune, rcal));
+
+	uint32_t c2 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON2);
+	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL_COMMON2, c2 | SNPS_HSPHY_VREGBYPASS);
 
 	uint32_t h2 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_CTRL2);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL2,
@@ -645,23 +683,14 @@ snps_femto_hsphy_init_ovrd(const struct dwc3_mmio *phy_io, uint32_t ovrd1, uint3
 
 	uint32_t u0 = phy_io->read32(phy_io->ctx, SNPS_HSPHY_UTMI_CTRL0);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_UTMI_CTRL0, u0 | SNPS_HSPHY_SLEEPM);
-
-	uint32_t rc = phy_io->read32(phy_io->ctx, SNPS_HSPHY_REFCLK_CTRL);
-	phy_io->write32(phy_io->ctx, SNPS_HSPHY_REFCLK_CTRL,
-	    (rc & ~SNPS_HSPHY_REFCLK_MASK) | SNPS_HSPHY_CLKCORE);
-
-	if (ovrd1 != 0) {
-		phy_io->write32(phy_io->ctx, SNPS_HSPHY_PARAM_OVRD1, ovrd1);
-	}
-	if (ovrd2 != 0) {
-		phy_io->write32(phy_io->ctx, SNPS_HSPHY_PARAM_OVRD2, ovrd2);
-	}
-	phy_io->write32(phy_io->ctx, 0xb4u, phy_io->read32(phy_io->ctx, 0xb4u) | 1u);
+	delay_ms(1u);
 
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_UTMI_CTRL5, u5 & ~SNPS_HSPHY_POR);
+	delay_ms(1u);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CTRL2,
 	    (h2 | SNPS_HSPHY_USB2_SUSPEND_N) & ~SNPS_HSPHY_USB2_SUSPEND_N_SEL);
 	phy_io->write32(phy_io->ctx, SNPS_HSPHY_CFG0, 0);
+	delay_ms(2u);
 	return true;
 }
 

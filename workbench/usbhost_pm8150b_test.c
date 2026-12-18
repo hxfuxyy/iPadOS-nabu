@@ -1257,7 +1257,17 @@ mock_femto_write(void *ctx, uint32_t off, uint32_t val)
 		if ((val & SNPS_HSPHY_POR) != 0) p->saw_por_hi = true;
 		else if (p->saw_por_hi) p->saw_por_lo = true;
 	}
+	if (off == SNPS_HSPHY_PARAM_OVRD1 || off == SNPS_HSPHY_PARAM_OVRD2 ||
+	    off == SNPS_HSPHY_RTUNE_SEL) {
+		assert((p->regs[SNPS_HSPHY_UTMI_CTRL5 / 4u] & SNPS_HSPHY_POR) != 0);
+	}
 	p->regs[off / 4u] = val;
+}
+
+static void
+mock_femto_delay(unsigned ms)
+{
+	assert(ms == 1u || ms == 2u);
 }
 
 static void
@@ -1275,21 +1285,44 @@ test_prim_gcc_phy0_and_device_mode(void)
 	assert(gm.bcr == 0 && gm.cfg_rcgr == GCC_USB30_PRIM_MASTER_CFG_200MHZ);
 	assert(gcc_usb30_prim_powered(&gcc_io, NULL, NULL));
 
-	struct femto_phy_mock pm = {0};
-	pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] = SNPS_HSPHY_SIDDQ;
-	struct dwc3_mmio phy_io = { .read32 = mock_femto_read, .write32 = mock_femto_write, .ctx = &pm };
-	assert(snps_femto_hsphy_init_ovrd(&phy_io, 0x04u, 0x2cu));
-	assert(pm.saw_por_hi && pm.saw_por_lo);
-	assert(pm.regs[SNPS_HSPHY_PARAM_OVRD1 / 4u] == 0x04u);
-	assert(pm.regs[SNPS_HSPHY_PARAM_OVRD2 / 4u] == 0x2cu);
-	assert((pm.regs[0xb4u / 4u] & 1u) == 1u);
-	assert((pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_SIDDQ) == 0);
-	assert((pm.regs[SNPS_HSPHY_REFCLK_CTRL / 4u] & SNPS_HSPHY_REFCLK_MASK) == SNPS_HSPHY_CLKCORE);
+	const struct {
+		uint32_t fuse, initial_rtune, expected_rtune;
+	} calibration_cases[] = {
+		{ 0x00010000u, 0x80u, 0x81u },
+		{ 0x00200000u, 0x81u, 0x80u },
+		{ 0x01000000u, 0x81u, 0x80u },
+		{ UINT32_MAX, 0x80u, 0x80u },
+		{ UINT32_MAX, 0x81u, 0x81u },
+	};
+	for (size_t i = 0; i < sizeof(calibration_cases) / sizeof(calibration_cases[0]); i++) {
+		struct femto_phy_mock pm = {0};
+		pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] = SNPS_HSPHY_SIDDQ;
+		pm.regs[SNPS_HSPHY_RTUNE_SEL / 4u] = calibration_cases[i].initial_rtune;
+		struct dwc3_mmio phy_io = { .read32 = mock_femto_read, .write32 = mock_femto_write, .ctx = &pm };
+		assert(snps_femto_hsphy_init_ovrd(&phy_io, 0x04u, 0x2cu, calibration_cases[i].fuse,
+		    mock_femto_delay));
+		assert(pm.saw_por_hi && pm.saw_por_lo);
+		assert(pm.regs[SNPS_HSPHY_PARAM_OVRD1 / 4u] == 0x04u);
+		assert(pm.regs[SNPS_HSPHY_PARAM_OVRD2 / 4u] == 0x2cu);
+		assert(pm.regs[SNPS_HSPHY_RTUNE_SEL / 4u] == calibration_cases[i].expected_rtune);
+		assert((pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_SIDDQ) == 0);
+		assert((pm.regs[SNPS_HSPHY_REFCLK_CTRL / 4u] & SNPS_HSPHY_REFCLK_MASK) == SNPS_HSPHY_CLKCORE);
+		assert((pm.regs[SNPS_HSPHY_CTRL2 / 4u] & SNPS_HSPHY_USB2_SUSPEND_N_SEL) == 0u);
+		assert(pm.regs[SNPS_HSPHY_CFG0 / 4u] == 0u);
+	}
 
 	struct dwc3_mock dm = { .gctl = (DWC3_GCTL_PRTCAP_HOST << DWC3_GCTL_PRTCAPDIR_SHIFT) };
 	struct dwc3_mmio dwc_io = { .read32 = mock_dwc3_read, .write32 = mock_dwc3_write, .ctx = &dm };
 	assert(dwc3_set_device_mode(&dwc_io));
 	assert(dwc3_gctl_prtcap(dm.gctl) == DWC3_GCTL_PRTCAP_DEVICE);
+
+	uint32_t guctl1 = 0x01010000u;
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3136302au) == guctl1);
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3137302au) == 0x01210000u);
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3139302au) == 0x01210000u);
+	assert(dwc31_hs_host_guctl1(guctl1, 0u) == guctl1);
+	assert(dwc31_hs_host_guctl1(guctl1, UINT32_MAX) == guctl1);
+	assert(dwc31_hs_host_guctl1(0x01210000u, 0x3139302au) == 0x01210000u);
 }
 
 static void
