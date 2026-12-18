@@ -6,7 +6,7 @@
 
 > [!IMPORTANT]
 > **Всегда используйте парные файлы из одного релиза!**
-> Новый `system.img` и новый `boot.img` (или `hakios-nabu-twrp.zip`) должны быть скачаны из одного и того же релиза **[`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest)**. Перед обновлением проверьте хэши (`sha256sum -c SHA256SUMS.txt`) и распакуйте `system.img.zst` в `system.img` (см. [Шаг 0 в инструкции по установке](install.md#шаг-0-скачивание-проверка-хэшей-и-распаковка)).
+> Новый `system.img` и новый `boot.img` (или `hakios-nabu-twrp.zip`) должны быть скачаны из одного и того же релиза **[`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest)**. Перед обновлением проверьте хэши (`sha256sum --ignore-missing -c SHA256SUMS.txt`) и распакуйте `system.img.zst` в `system.img` (см. [Шаг 0 в инструкции по установке](install.md#шаг-0-скачивание-проверка-хэшей-и-распаковка)).
 
 ---
 

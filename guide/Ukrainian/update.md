@@ -15,7 +15,7 @@
 Завантажте оновлені файли з релізу, перевірте SHA-256 і розпакуйте `system.img.zst`:
 
 ```sh
-sha256sum -c SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
 
 # Якщо один файл:
 zstd -d system.img.zst -o system.img
@@ -45,7 +45,7 @@ cat system.img.zst.part* | zstd -d -o system.img
 Якщо ви оновлюєте DSU з комп’ютера, передайте прапорець `--update`, щоб оновити `system_gsi` на місці без очищення `userdata_gsi`:
 
 ```sh
-bash scripts/install-dsu.sh --update ./release-files
+bash scripts/install-dsu.sh --update system.img
 bash scripts/boot.sh boot.img
 ```
 

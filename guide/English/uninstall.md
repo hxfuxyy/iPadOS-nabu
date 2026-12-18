@@ -13,6 +13,7 @@ If you launched HakiOS via **HakiOS Installer APK** (one-shot A/B) or PC **`fast
 - **From iPadOS:** Shut down normally from the iPadOS UI. HakiOS syncs storage and powers off cleanly in ~15 seconds; the next power-on boots straight into Android.
 - **Over USB (PC):** Run `bash scripts/logs.sh --reboot` to sync storage and reboot cleanly to Android.
 - **Emergency reset:** Hold **Power for ~10 seconds** — because early UEFI already restored your Android boot slot, the tablet boots straight back into Android.
+- **Boot menu:** the loader's **ANDROID** item (Vol- moves, Vol+ chooses) switches to the other boot slot when that slot holds an Android boot image and `super` still holds Android.
 
 ---
 
@@ -23,6 +24,13 @@ If you launched HakiOS via **HakiOS Installer APK** (one-shot A/B) or PC **`fast
 3. Tap **Remove iPadOS**.
    - This deletes the DSU `system_gsi` and `userdata_gsi` partitions and frees all space back to Android.
 4. Uninstall **HakiOS Installer** if you no longer need it.
+
+From a PC, the same removal is:
+
+```sh
+adb shell su -c 'gsi_tool wipe'
+adb shell su -c 'gsi_tool status'
+```
 
 ---
 

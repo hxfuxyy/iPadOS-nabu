@@ -10,7 +10,7 @@ You can upgrade to a newer HakiOS `27.2` release **without losing your iPadOS ap
 First, verify and decompress the new release files:
 
 ```sh
-sha256sum -c SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
 zstd -d system.img.zst -o system.img
 # Or if split into parts:
 cat system.img.zst.part* | zstd -d -o system.img
@@ -26,6 +26,17 @@ cat system.img.zst.part* | zstd -d -o system.img
 4. Open **HakiOS Installer** and tap **Update system (keep data)**.
    - Select the new `system.img` — this replaces `system_gsi` in place while keeping your HFS+ `userdata_gsi` partition untouched.
 5. Select the new `boot.img` and tap **Boot HakiOS**.
+
+### From a PC
+
+With the tablet in rooted Android and the new `system.img` (or `system.img.zst`) on the PC:
+
+```sh
+bash scripts/install-dsu.sh --update system.img
+fastboot boot boot.img     # after adb reboot bootloader, or use the APK's Boot HakiOS
+```
+
+`--update` writes the new image into the existing `system_gsi` extents and keeps `userdata_gsi`. Both `--update` and **Update system (keep data)** need the new image to be no larger than the current `system_gsi`; otherwise a full reinstall (which erases iPadOS data) is required.
 
 > [!TIP]
 > If you boot Dual-Boot permanently via TWRP instead of the APK's one-shot boot, flash the new `hakios-nabu-twrp.zip` in TWRP and press **`Vol+`** (Dual-Boot) after updating `system.img`. Your original Android boot backup is automatically preserved and never overwritten.

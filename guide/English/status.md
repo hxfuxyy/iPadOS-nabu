@@ -12,7 +12,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 
 | Category | ✅ Works | ⚠️ Partial / WIP | ❌ Not Working | Highlights |
 |---|:-:|:-:|:-:|---|
-| [🔁 Boot & Storage](#1-boot--storage) | 9 | 2 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, persistent HFS+ repaired after an unclean reset, clean shutdown; persistent boot logs and rEFInd start WIP; no SEP/APFS or Apple OTA |
+| [🔁 Boot & Storage](#1-boot--storage) | 9 | 1 | 2 | UEFI, boot menu, offline charging, Dual-Boot DSU & Standalone, persistent HFS+ repaired after an unclean reset, clean shutdown; persistent boot logs WIP; no SEP/APFS or Apple OTA |
 | [⚡ CPU, Thermal & Power](#2-cpu-thermal--power) | 6 | 1 | 1 | 8-core SD860, `cpufreq`, TSENS (83/76/92°C), QC/DCP/CDP charging at 5 V / 3 A, 95 ms wake (-64% idle wakeups); S3 deep suspend WIP; no 33 W yet |
 | [🎆 Display & GPU](#3-display--gpu) | 7 | 1 | 1 | 1600×2560 @ 120 Hz direct scanout, Adreno 640 Metal, `tcs3701` auto-brightness, hardware Night Shift (DPU PCC) & rotation; Liquid Glass smoother, still short of 120 Hz; no AirPlay / Sidecar |
 | [👆 Touch, Stylus & Controls](#4-touch-stylus--controls) | 5 | 1 | 1 | 10-point touch, buttons, Smart Cover, on-screen and pogo-pin keyboards; BT/USB HID wired/WIP; no stylus |
@@ -21,7 +21,7 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | [🌐 Networking & Connectivity](#7-networking--connectivity) | 7 | 3 | 1 | 2.4/5 GHz Wi-Fi (~400 Mbps, incl. DFS/CSA & WPA3-SAE), USB Ethernet, MTP file transfer, Bluetooth (pairing & A2DP); Wi-Fi auto-join partial (no rejoin after reboot), 802.1X Enterprise & USB OTG awaiting live test; no AirDrop/AWDL |
 | [🧭 Sensors](#8-sensors) | 5 | 0 | 0 | Accelerometer, gyroscope, magnetometer, `tcs3701` ambient light, Smart Cover Hall sensor |
 | [📱 iPadOS System, Apps & Services](#9-ipados-system-apps--services) | 8 | 2 | 3 | SpringBoard, Multitasking, Files, Photos, Sileo, TrollStore, 3rd-party `.ipa` apps; Safari (lags, esp. YouTube) & full-screen iPhone apps partial; no Apple ID/iCloud/App Store/APNs |
-| **Total (78 features)** | **55** | **13** | **10** | |
+| **Total (77 features)** | **55** | **12** | **10** | |
 
 <sub>*Note: Features absent from Xiaomi Pad 5 (`nabu`) hardware — Face ID / Touch ID, GPS, Cellular / SIM, wireless charging, USB-C DisplayPort, and 4K / Slow-Mo / ProRAW camera modes — are omitted.*</sub>
 
@@ -39,7 +39,6 @@ Complete feature-by-feature hardware and software compatibility matrix for **Hak
 | **Unplugged Boot** | ✅ | Boots cleanly on battery without a USB cable attached (`fastboot boot` PC fallback also supported) |
 | **Persistent HFS+ `/private/var`** | ✅ | User data, apps, and settings persist across reboots (`userdata_gsi` in Dual-Boot or full `userdata` in Standalone). After an unclean reset fsck-lite repairs the volume before the mount: blocks shared by two files are copied, a sound volume's inconsistency mark is cleared, and the loader rebuilds a lost primary header from the alternate. Repeated hard power-offs have corrupted a volume beyond that, which took a data reset: shut down from the menu. A blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
 | **Persistent Boot Logs** | ⚠️ | The loader writes the running log to `logdump` every 10 s (first 2 min) then every 30 s; the previous run is staged by `fastboot oem lastlog` and written to `HakiOS Logs/previous-boot.log` over MTP, the current one to `current-boot.log` every minute (awaiting on-device verification) |
-| **Start from rEFInd** | ⚠️ | `hakios.efi` (`arch/arm64/boot/refind/`) finds `hakios.xnup` on the ESP, loads it into RAM, applies optional `cmdline.txt`, patches and starts the embedded `loader.efi` (which also supports direct ESP fallback); built and host-tested, awaiting live test on device |
 | **Clean UI Shutdown Back to Android** | ✅ | Shutting down from the iPadOS UI cleanly restores Android on the next boot in Dual-Boot mode |
 | **Non-Destructive System Updates** | ✅ | Upgrade `system.img` and `boot.img` without wiping installed apps or personal files |
 | **APFS Encryption / Data Protection (SEP)** | ❌ | Requires Apple Secure Enclave Processor (SEP); HakiOS uses unencrypted HFS+ |

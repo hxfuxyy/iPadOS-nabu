@@ -25,26 +25,30 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ---
 
-## 🚀 Get Started
+## 🚀 Install
 
-| | Guide | What's inside |
-|:-:|---|---|
-| 1 | [**Read First**](guide/English/important.md) | Device check, requirements, Dual-Boot vs. Standalone |
-| 2 | [**Installation**](guide/English/install.md) | No-PC APK, TWRP / OrangeFox ZIP, or PC `adb` / `fastboot` |
-| 3 | [**Updating**](guide/English/update.md) | New `system.img` / `boot.img` without losing data |
-| 4 | [**Uninstall**](guide/English/uninstall.md) | Back to Android from any mode |
+Download every file from one release on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases), verify it with `SHA256SUMS.txt`, then pick a method:
 
-[TWRP / OrangeFox flasher](Documentation/twrp-flashing.md) · [Troubleshooting & FAQ](guide/English/troubleshooting.md) · [Building from source](guide/English/building.md) · [Technical docs](Documentation/README.md) · [Status & roadmap](guide/English/status.md)
+| Method | Keeps Android | PC | Guide |
+|---|:-:|:-:|---|
+| Dual-Boot with HakiOS Installer APK *(recommended)* | ✅ | – | [A](guide/English/install.md#a-dual-boot-with-hakios-installer-apk-no-pc) |
+| Dual-Boot, RAM boot with `fastboot boot` | ✅ | ✅ | [B](guide/English/install.md#b-dual-boot-from-a-pc-fastboot-boot) |
+| Dual-Boot with TWRP / OrangeFox ZIP (`Vol+`) | ✅ | – | [C](guide/English/install.md#c-dual-boot-with-the-twrp--orangefox-zip-vol) |
+| Standalone with TWRP / OrangeFox ZIP (`Vol-`), erases Android | ❌ | – | [D](guide/English/install.md#d-standalone-with-the-twrp--orangefox-zip-vol-) |
+
+[Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [TWRP details](Documentation/twrp-flashing.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md) · [Status](guide/English/status.md)
+
+Інструкція українською: [встановлення](guide/Ukrainian/install.md) · Инструкция на русском: [установка](guide/Russian/install.md)
 
 ---
 
 ## 📋 Feature Matrix
 
-**77 features: 54 ✅ works · 9 ⚠️ partial · 14 ❌ not working**
+**77 features: 55 ✅ works · 8 ⚠️ partial · 14 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
-| [Boot & Storage](#-boot--storage) | 9 | 2 | 2 |
+| [Boot & Storage](#-boot--storage) | 9 | 1 | 2 |
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
@@ -65,7 +69,6 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 | Unplugged boot | ✅ | Boots on battery |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
 | Persistent boot logs | ⚠️ | Kept in reserved RAM across warm reboots (`fastboot oem lastlog`, `oem lastpanic`) and saved to `/private/var/log/hakios`; awaiting a direct warm-reboot test |
-| Start from rEFInd | ⚠️ | `hakios.efi` builds; not tested |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |
 | APFS encryption / SEP | ❌ | No Apple SEP |
