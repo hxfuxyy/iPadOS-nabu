@@ -444,6 +444,8 @@ main(int argc, char **argv)
 	memset(&active_nat, 0, sizeof(active_nat));
 
 	int bpf_fd = -1;
+	unsigned dhcp_diagnostics = 0u;
+	int last_start_error = 0;
 	unsigned bpf_blen = 0u;
 	uint8_t *bpf_buf = NULL;
 	int dns_fd = -1;
@@ -475,7 +477,12 @@ main(int argc, char **argv)
 			    (int64_t)sb.st_size, changed != 0)) {
 				load_conf(&conf);
 			}
-			bool need_restart = conf.enabled && (!running ||
+			struct hakios_ap_status st;
+			size_t st_len = sizeof(st);
+			bool ap_lost = running &&
+			    sysctlbyname("kern.hakios.hotspot_state", &st, &st_len, NULL, 0) == 0 &&
+			    st_len == sizeof(st) && !st.active;
+			bool need_restart = conf.enabled && (!running || ap_lost ||
 			    strcmp(conf.ssid, active_conf.ssid) != 0 ||
 			    strcmp(conf.password, active_conf.password) != 0 ||
 			    conf.channel != active_conf.channel);
@@ -505,6 +512,8 @@ main(int argc, char **argv)
 			} else if (need_restart) {
 				int err = set_ap_config(&conf, true);
 				if (err == 0) {
+					last_start_error = 0;
+					dhcp_diagnostics = 0u;
 					uint8_t ap_mac[6];
 					bool if_ok = configure_ap_if(ap_mac);
 					hotspot_dhcp_init(&dhcp, ap_mac, HOTSPOT_AP_IP, HOTSPOT_AP_MASK);
@@ -526,7 +535,8 @@ main(int argc, char **argv)
 					fprintf(stderr, "hakios-hotspotd: hotspot active SSID=\"%s\" (en2=172.20.10.1/28 if=%d bpf=%d dns=%d)\n",
 					    conf.ssid, if_ok ? 1 : 0, bpf_fd >= 0 ? 1 : 0, dns_fd >= 0 ? 1 : 0);
 					fflush(stderr);
-				} else {
+				} else if (err != last_start_error) {
+					last_start_error = err;
 					fprintf(stderr, "hakios-hotspotd: SoftAP start failed (%d)\n", err);
 					fflush(stderr);
 				}
@@ -608,7 +618,13 @@ main(int argc, char **argv)
 					unsigned rlen = hotspot_dhcp_handle_frame(&dhcp,
 					    p + bh->bh_hdrlen, bh->bh_caplen, mono_sec(), reply);
 					if (rlen != 0u) {
-						(void)write(bpf_fd, reply, rlen);
+						ssize_t written = write(bpf_fd, reply, rlen);
+						if (dhcp_diagnostics < 16u) {
+							dhcp_diagnostics++;
+							fprintf(stderr, "hakios-hotspotd: DHCP reply type=%u bytes=%u written=%zd\n",
+							    reply[14u + 20u + 8u + 242u], rlen, written);
+							fflush(stderr);
+						}
 					}
 					p += BPF_WORDALIGN(bh->bh_hdrlen + bh->bh_caplen);
 				}

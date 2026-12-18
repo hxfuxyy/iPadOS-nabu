@@ -35,10 +35,17 @@ test_ap_mac_and_wmi(void)
 
 	uint8_t vs[WCN3990_VDEV_START_SIZE];
 	const uint8_t ssid[] = "Xiaomi Pad 5";
-	wcn3990_ap_vdev_start(vs, ssid, sizeof(ssid) - 1u, 2437u, 0x3au, 2u);
+	wcn3990_ap_vdev_start(vs, ssid, sizeof(ssid) - 1u, 2437u, 2437u, WCN3990_MODE_11NG_HT20, 0x52u, 2u);
 	assert(wcn3990_le32(vs + 4) == WCN3990_AP_VDEV);
 	assert(wcn3990_le32(vs + 24) == sizeof(ssid) - 1u);
 	assert(memcmp(vs + 28, ssid, sizeof(ssid) - 1u) == 0);
+	wcn3990_ap_vdev_start(vs, ssid, sizeof(ssid) - 1u, 5180u, 5210u, WCN3990_MODE_11AC_VHT80, 0x52u, 2u);
+	assert(wcn3990_le32(vs + 92) == 0x52u);
+	const uint8_t *chan = vs + 8u + WCN3990_VDEV_START_FIXED;
+	assert(wcn3990_le32(chan) == 5180u);
+	assert(wcn3990_le32(chan + 4) == 5210u);
+	assert((wcn3990_le32(chan + 12) & 0x3fu) == WCN3990_MODE_11AC_VHT80);
+	assert(!(wcn3990_le32(chan + 12) & WCN3990_CHAN_PASSIVE));
 
 	uint8_t bcn[WCN3990_AP_BEACON_MAX];
 	uint32_t tim_off = 0u;
@@ -82,6 +89,32 @@ test_ap_mac_and_wmi(void)
 }
 
 static void
+test_ap_rx_queue(void)
+{
+	struct wcn3990_ap_rx_queue queue = { 0 };
+	struct wcn3990_ap_rx_entry entry;
+	uint8_t frame[WCN3990_AP_RX_MAX] = { 0 };
+	assert(!wcn3990_ap_rx_dequeue(&queue, &entry));
+	for (unsigned i = 0; i < WCN3990_AP_RX_QUEUE; i++) {
+		frame[0] = (uint8_t)i;
+		assert(wcn3990_ap_rx_enqueue(&queue, frame, sizeof(frame), false));
+	}
+	assert(!wcn3990_ap_rx_enqueue(&queue, frame, 24u, false));
+	for (unsigned i = 0; i < WCN3990_AP_RX_QUEUE; i++) {
+		assert(wcn3990_ap_rx_dequeue(&queue, &entry));
+		assert(!entry.eapol && entry.length == sizeof(frame) && entry.frame[0] == i);
+		frame[0] = (uint8_t)(i + 32u);
+		assert(wcn3990_ap_rx_enqueue(&queue, frame, 113u, true));
+	}
+	for (unsigned i = 0; i < WCN3990_AP_RX_QUEUE; i++) {
+		assert(wcn3990_ap_rx_dequeue(&queue, &entry));
+		assert(entry.eapol && entry.length == 113u && entry.frame[0] == i + 32u);
+	}
+	assert(!wcn3990_ap_rx_enqueue(&queue, frame, WCN3990_EAPOL_MAX + 1u, true));
+	assert(!wcn3990_ap_rx_dequeue(&queue, &entry));
+}
+
+static void
 test_ap_mlme_flow(void)
 {
 	const uint8_t ap_mac[6] = { 0x36, 0x12, 0x78, 0x56, 0x9a, 0xbc };
@@ -99,6 +132,11 @@ test_ap_mlme_flow(void)
 	probe[25] = (uint8_t)ssid_len;
 	memcpy(probe + 26, ssid, ssid_len);
 	uint8_t src[6];
+	assert(wcn3990_ap_mgmt_for_bss(probe, 26u + ssid_len, ap_mac));
+	assert(!wcn3990_ap_mgmt_for_bss(probe, 23u, ap_mac));
+	memcpy(probe + 4, sta_mac, 6);
+	assert(!wcn3990_ap_mgmt_for_bss(probe, 26u + ssid_len, ap_mac));
+	memset(probe + 4, 0xffu, 6);
 	assert(wcn3990_ap_parse_probe_req(probe, 26u + ssid_len, ssid, ssid_len, src));
 	assert(memcmp(src, sta_mac, 6) == 0);
 
@@ -111,6 +149,27 @@ test_ap_mlme_flow(void)
 	wcn3990_mlme_put16(auth + 24, 0u);
 	wcn3990_mlme_put16(auth + 26, 1u);
 	uint16_t alg = 99u, seq = 0u;
+	assert(wcn3990_ap_mgmt_for_bss(auth, sizeof(auth), ap_mac));
+	uint8_t event[4u + 40u + 4u + 32u] = { 0 };
+	uint8_t *header = wcn3990_put_tlv(event, WMI_TAG_MGMT_RX, 40u);
+	wcn3990_wmi_put32(header, 36u);
+	wcn3990_wmi_put32(header + 16u, sizeof(auth));
+	uint8_t *body = wcn3990_put_tlv(header + 40u, WMI_ARRAY_BYTE, 32u);
+	memcpy(body, auth, sizeof(auth));
+	unsigned rx_length = 0u;
+	assert(wcn3990_ap_mgmt_rx(event, sizeof(event), 5180u, ap_mac, &rx_length) == body);
+	assert(rx_length == sizeof(auth));
+	assert(!wcn3990_ap_mgmt_rx(event, sizeof(event), 2437u, ap_mac, &rx_length));
+	wcn3990_wmi_put32(header, 6u);
+	assert(wcn3990_ap_mgmt_rx(event, sizeof(event), 2437u, ap_mac, &rx_length) == body);
+	body[16] ^= 2u;
+	assert(!wcn3990_ap_mgmt_rx(event, sizeof(event), 2437u, ap_mac, &rx_length));
+	body[16] ^= 2u;
+	wcn3990_wmi_put32(header + 20, 1u);
+	assert(!wcn3990_ap_mgmt_rx(event, sizeof(event), 2437u, ap_mac, &rx_length));
+	auth[16] ^= 2u;
+	assert(!wcn3990_ap_mgmt_for_bss(auth, sizeof(auth), ap_mac));
+	auth[16] ^= 2u;
 	assert(wcn3990_ap_parse_auth_req(auth, sizeof(auth), ap_mac, src, &alg, &seq));
 	assert(alg == 0u && seq == 1u && memcmp(src, sta_mac, 6) == 0);
 
@@ -134,6 +193,7 @@ test_ap_mlme_flow(void)
 	off += WCN3990_RSN_IE_LENGTH;
 
 	struct wcn3990_ap_assoc_req req;
+	assert(wcn3990_ap_mgmt_for_bss(assoc, off, ap_mac));
 	assert(wcn3990_ap_parse_assoc_req(assoc, off, ap_mac, ssid, ssid_len, &req));
 	assert(req.has_rsn && req.rate_count == 2u && memcmp(req.sta_mac, sta_mac, 6) == 0);
 
@@ -244,6 +304,7 @@ int
 main(void)
 {
 	test_ap_mac_and_wmi();
+	test_ap_rx_queue();
 	test_ap_mlme_flow();
 	test_wpa2_4way_ap_sta_roundtrip();
 	test_ap_htt_rx_decap();

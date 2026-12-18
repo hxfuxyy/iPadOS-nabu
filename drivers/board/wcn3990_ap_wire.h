@@ -8,6 +8,10 @@ enum {
 	WCN3990_WMI_VDEV_SET_PARAM = 0x5008u,
 	WCN3990_WMI_BCN_TMPL = 0x7003u,
 	WCN3990_WMI_PRB_TMPL = 0x7007u,
+	WCN3990_WMI_BCN_TX_STATUS = 0x7004u,
+	WCN3990_WMI_PEER_KICKOUT = 0x6001u,
+	WMI_TAG_BCN_TX_STATUS = 222u,
+	WMI_TAG_PEER_KICKOUT = 43u,
 	WMI_TAG_VDEV_DELETE = 87u,
 	WMI_TAG_VDEV_SET_PARAM = 95u,
 	WMI_TAG_BCN_TMPL = 103u,
@@ -24,6 +28,51 @@ enum {
 	WCN3990_AP_EAPOL_M1_LENGTH = 14u + 4u + 95u,
 	WCN3990_AP_EAPOL_M3_MAX = 14u + 4u + 95u + 96u,
 };
+
+enum {
+	WCN3990_AP_RX_QUEUE = 16u,
+	WCN3990_AP_RX_MAX = 2048u,
+};
+
+struct wcn3990_ap_rx_entry {
+	unsigned length;
+	bool eapol;
+	uint8_t frame[WCN3990_AP_RX_MAX];
+};
+
+struct wcn3990_ap_rx_queue {
+	unsigned head, count;
+	struct wcn3990_ap_rx_entry entries[WCN3990_AP_RX_QUEUE];
+};
+
+static inline bool
+wcn3990_ap_rx_enqueue(struct wcn3990_ap_rx_queue *q, const uint8_t *frame, unsigned length, bool eapol)
+{
+	if (length > (eapol ? WCN3990_EAPOL_MAX : WCN3990_AP_RX_MAX) || q->count == WCN3990_AP_RX_QUEUE) {
+		return false;
+	}
+	unsigned tail = (q->head + q->count) % WCN3990_AP_RX_QUEUE;
+	q->entries[tail].length = length;
+	q->entries[tail].eapol = eapol;
+	memcpy(q->entries[tail].frame, frame, length);
+	q->count++;
+	return true;
+}
+
+static inline bool
+wcn3990_ap_rx_dequeue(struct wcn3990_ap_rx_queue *q, struct wcn3990_ap_rx_entry *entry)
+{
+	if (q->count == 0u) {
+		return false;
+	}
+	const struct wcn3990_ap_rx_entry *src = &q->entries[q->head];
+	entry->length = src->length;
+	entry->eapol = src->eapol;
+	memcpy(entry->frame, src->frame, src->length);
+	q->head = (q->head + 1u) % WCN3990_AP_RX_QUEUE;
+	q->count--;
+	return true;
+}
 
 struct wcn3990_ap_assoc_req {
 	uint8_t sta_mac[6];
@@ -112,7 +161,7 @@ wcn3990_ap_vdev_set_param(uint8_t out[WCN3990_VDEV_SET_PARAM_SIZE], uint32_t par
 
 static inline void
 wcn3990_ap_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const uint8_t *ssid, unsigned ssid_len,
-    uint16_t frequency, uint32_t domain, unsigned streams)
+    uint16_t frequency, uint16_t center, uint32_t phymode, uint32_t domain, unsigned streams)
 {
 	if (streams < 1u) {
 		streams = 1u;
@@ -136,8 +185,7 @@ wcn3990_ap_vdev_start(uint8_t out[WCN3990_VDEV_START_SIZE], const uint8_t *ssid,
 	wcn3990_wmi_put32(p + 72, streams);
 	wcn3990_wmi_put32(p + 76, streams);
 	wcn3990_wmi_put32(p + 88, domain);
-	uint32_t phymode = frequency < 3000u ? WCN3990_MODE_11NG_HT20 : WCN3990_MODE_11NA_HT20;
-	p = wcn3990_channel_phy(p + WCN3990_VDEV_START_FIXED, frequency, frequency, phymode, true, false, false);
+	p = wcn3990_channel_phy(p + WCN3990_VDEV_START_FIXED, frequency, center, phymode, true, false, false);
 	wcn3990_put_tlv(p, WMI_ARRAY_STRUCT, 0u);
 }
 
@@ -509,6 +557,31 @@ wcn3990_ap_build_probe_resp(uint8_t out[WCN3990_AP_BEACON_MAX], const uint8_t ds
     const uint8_t ap_mac[6], const uint8_t *ssid, unsigned ssid_len, uint16_t frequency, uint16_t seq)
 {
 	return wcn3990_ap_build_bcn_or_prb(out, false, dst_mac, ap_mac, ssid, ssid_len, frequency, seq, NULL);
+}
+
+static inline bool
+wcn3990_ap_mgmt_for_bss(const uint8_t *frame, unsigned len, const uint8_t ap_mac[6])
+{
+	static const uint8_t broadcast[6] = { 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu };
+	if (len < WCN3990_MGMT_HDR || !wcn3990_unicast(frame + 10) ||
+	    memcmp(frame + 10, ap_mac, 6) == 0) {
+		return false;
+	}
+	if (frame[0] == 0x40u) {
+		return (memcmp(frame + 4, ap_mac, 6) == 0 || memcmp(frame + 4, broadcast, 6) == 0) &&
+		       (memcmp(frame + 16, ap_mac, 6) == 0 || memcmp(frame + 16, broadcast, 6) == 0);
+	}
+	return (frame[0] == 0xb0u || frame[0] == 0x00u || frame[0] == 0x20u ||
+	       frame[0] == 0xa0u || frame[0] == 0xc0u) &&
+	       memcmp(frame + 4, ap_mac, 6) == 0 && memcmp(frame + 16, ap_mac, 6) == 0;
+}
+
+static inline const uint8_t *
+wcn3990_ap_mgmt_rx(const uint8_t *p, unsigned size, uint16_t frequency,
+    const uint8_t ap_mac[6], unsigned *length)
+{
+	const uint8_t *frame = wcn3990_mlme_rx(p, size, frequency, length);
+	return frame != NULL && wcn3990_ap_mgmt_for_bss(frame, *length, ap_mac) ? frame : NULL;
 }
 
 static inline bool

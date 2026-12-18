@@ -13,6 +13,7 @@ static bool wcn3990_ap_wmi_event(uint32_t id, const uint8_t *p, unsigned size);
 static void wcn3990_ap_data_rx(const uint8_t *buffer, unsigned length);
 static void wcn3990_ap_tick_locked(void);
 static int wcn3990_ap_stop_locked(void);
+static void wcn3990_ap_reset_transport(void);
 static bool wcn3990_ap_is_active(void);
 static uint32_t wcn3990_ap_rx_count(void);
 
@@ -1819,6 +1820,9 @@ wcn3990_join_auth_channel(const struct hakios_sta_bss *bss)
 		}
 		uint32_t domain = wcn3990_reg.dfs ? wcn3990_reg.sta_domain : country ? wcn3990_reg.domain : wcn3990_le32(reg + 8);
 		error = wcn3990_join_probe(bss, true, domain);
+		if (error == 0) {
+			wcn3990_reg.sta_domain = domain;
+		}
 		if (txlog) {
 			bool stopped = wcn3990_request_txlog(false);
 			tell("WCN3990: CE11 TX log disable sent=%u frames=%u records=%u\n",
@@ -2118,6 +2122,10 @@ wcn3990_station_join(const struct hakios_sta_join *request)
 	}
 	if (wcn3990_transport_live() && !wcn3990_sta.scan_blocked &&
 	    os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
+		if (wcn3990_ap_stop_locked() != 0) {
+			lck_mtx_unlock(&dsp_lock);
+			return EIO;
+		}
 		if (auth && (!wcn3990_dma.mgmt_by_ref || wcn3990_auth.pending ||
 		    !wcn3990_dma.htt_rx_ready || wcn3990_dma.htt_rx_fault || wcn3990_dma.data_tx_busy != 0)) {
 			tell("WCN3990: join unavailable (WMI DMA busy=%u, HTT RX ready=%u fault=%u, HTT TX busy=%#x)\n",
@@ -2228,6 +2236,9 @@ wcn3990_leave_locked(void)
 	if (os_atomic_load(&wcn3990_sta.phase, acquire) != HAKIOS_STA_JOINED) {
 		return 0;
 	}
+	if (wcn3990_ap_stop_locked() != 0) {
+		return EIO;
+	}
 	bool vdev_up = !wcn3990_switch.down;
 	memset(&wcn3990_switch, 0, sizeof(wcn3990_switch));
 	os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
@@ -2289,6 +2300,9 @@ wcn3990_switch_channel(void)
 	}
 	bool due = now_us() >= wcn3990_switch.deadline;
 	if ((due || wcn3990_switch.quiet) && !wcn3990_switch.down) {
+		if (wcn3990_ap_stop_locked() != 0) {
+			return EIO;
+		}
 		uint8_t down[WCN3990_VDEV_DOWN_SIZE];
 		wcn3990_vdev_down(down);
 		if (!wcn3990_wmi_command(WCN3990_WMI_VDEV_DOWN, down, sizeof(down))) {
@@ -2479,6 +2493,7 @@ static void
 wcn3990_station_reset_locked(void)
 {
 	wcn3990_ap_stop_locked();
+	wcn3990_ap_reset_transport();
 	bzero(&wcn3990_auth, sizeof(wcn3990_auth));
 	bzero(&wcn3990_reg, sizeof(wcn3990_reg));
 	bzero(&wcn3990_switch, sizeof(wcn3990_switch));
