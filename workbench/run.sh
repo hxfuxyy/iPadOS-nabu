@@ -35,6 +35,8 @@ for test in usbhost_pm8150b_test bq25970_test xiaomi_kb_test usb_uac_test usb_au
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"
 done
+"$cc_bin" "${flags[@]}" workbench/camera_nv12_test.c components/camera/src/camera_isp.c -lm -o "$scratch/camera_nv12_test"
+"$scratch/camera_nv12_test"
 "$cc_bin" "${flags[@]}" -Idrivers workbench/sleep_core_test.c -o "$scratch/sleep_core_test"
 "$scratch/sleep_core_test"
 

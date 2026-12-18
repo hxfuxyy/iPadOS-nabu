@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "capture_timing.h"
+#include "recording_rate.h"
 
 static int torch = -1;                  /* /dev/hakios-torch */
 static Class device_class, stream_class;
@@ -869,6 +870,18 @@ static id_getter original_movie_video_settings;
 typedef void (*bool_setter)(id, SEL, BOOL);
 static bool_setter original_set_speed;
 
+static double
+video_setting_number(CFDictionaryRef settings, CFStringRef key)
+{
+	CFTypeRef entry = settings != NULL ? CFDictionaryGetValue(settings, key) : NULL;
+	double value = 0;
+
+	if (entry != NULL && CFGetTypeID(entry) == CFNumberGetTypeID()) {
+		CFNumberGetValue((CFNumberRef)entry, kCFNumberDoubleType, &value);
+	}
+	return value;
+}
+
 static id
 movie_video_settings(id self, SEL selector)
 {
@@ -882,27 +895,12 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef props_val = CFDictionaryGetValue(dict, CFSTR("AVVideoCompressionPropertiesKey"));
 	CFDictionaryRef props = (props_val != NULL && CFGetTypeID(props_val) == CFDictionaryGetTypeID()) ?
 	    (CFDictionaryRef)props_val : NULL;
-	int64_t width = 0, height = 0, cur_bitrate = 0, cur_keyint = 0;
-	CFTypeRef w_val = CFDictionaryGetValue(dict, CFSTR("AVVideoWidthKey"));
-	CFTypeRef h_val = CFDictionaryGetValue(dict, CFSTR("AVVideoHeightKey"));
-	if (w_val != NULL && CFGetTypeID(w_val) == CFNumberGetTypeID()) {
-		CFNumberGetValue((CFNumberRef)w_val, kCFNumberSInt64Type, &width);
-	}
-	if (h_val != NULL && CFGetTypeID(h_val) == CFNumberGetTypeID()) {
-		CFNumberGetValue((CFNumberRef)h_val, kCFNumberSInt64Type, &height);
-	}
-	int64_t min_bitrate = (width * height >= 1920 * 1080) ? 12000000 :
-	    (width * height >= 1280 * 720) ? 8000000 : 4000000;
-	if (props != NULL) {
-		CFTypeRef br_val = CFDictionaryGetValue(props, CFSTR("AverageBitRate"));
-		CFTypeRef ki_val = CFDictionaryGetValue(props, CFSTR("MaxKeyFrameInterval"));
-		if (br_val != NULL && CFGetTypeID(br_val) == CFNumberGetTypeID()) {
-			CFNumberGetValue((CFNumberRef)br_val, kCFNumberSInt64Type, &cur_bitrate);
-		}
-		if (ki_val != NULL && CFGetTypeID(ki_val) == CFNumberGetTypeID()) {
-			CFNumberGetValue((CFNumberRef)ki_val, kCFNumberSInt64Type, &cur_keyint);
-		}
-	}
+	double area = video_setting_number(dict, CFSTR("AVVideoWidthKey")) * video_setting_number(dict, CFSTR("AVVideoHeightKey"));
+	double min_bitrate = area >= 1920 * 1080 ? 12000000 : area >= 1280 * 720 ? 8000000 : 4000000;
+	double cur_bitrate = video_setting_number(props, CFSTR("AverageBitRate"));
+	double keyint = video_setting_number(props, CFSTR("MaxKeyFrameInterval"));
+	double keydur = video_setting_number(props, CFSTR("MaxKeyFrameIntervalDuration"));
+	double fps = video_setting_number(props, CFSTR("ExpectedFrameRate"));
 	bool codec_ok = codec != NULL && CFGetTypeID(codec) == CFStringGetTypeID() &&
 	    CFEqual(codec, CFSTR("avc1"));
 	bool reorder_ok = props != NULL &&
@@ -910,62 +908,80 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef profile = props != NULL ? CFDictionaryGetValue(props, CFSTR("ProfileLevel")) : NULL;
 	bool profile_ok = profile != NULL && CFGetTypeID(profile) == CFStringGetTypeID() &&
 	    CFEqual(profile, CFSTR("H264_Baseline_AutoLevel"));
-	bool bitrate_ok = cur_bitrate >= min_bitrate &&
-	    (props == NULL || CFDictionaryGetValue(props, CFSTR("DataRateLimits")) == NULL);
-	bool keyint_ok = cur_keyint > 0 && cur_keyint <= 10;
+	bool bitrate_ok = cur_bitrate >= min_bitrate && cur_bitrate < 0x1p63;
+	bool caps_ok = props != NULL && CFDictionaryGetValue(props, CFSTR("DataRateLimits")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("H264EntropyMode")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("BaseLayerFrameRate")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("BaseLayerBitRateFraction")) == NULL;
+	bool cadence_ok = fps == CAMERA_RECORDING_FPS && keyint >= 1 && keyint <= CAMERA_RECORDING_FPS && keydur > 0 && keydur <= 1;
 
-	if (codec_ok && reorder_ok && profile_ok && bitrate_ok && keyint_ok) {
+	if (codec_ok && reorder_ok && profile_ok && bitrate_ok && caps_ok && cadence_ok) {
 		return raw;
 	}
 	CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, dict);
 	if (fixed == NULL) {
 		return raw;
 	}
-	CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
 	CFMutableDictionaryRef new_props = props != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, props) :
 	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	int64_t final_bitrate = cur_bitrate >= min_bitrate ? cur_bitrate : min_bitrate;
-	if (new_props != NULL) {
+	if (new_props == NULL) {
+		CFRelease(fixed);
+		return raw;
+	}
+	int64_t final_bitrate = (int64_t)(bitrate_ok ? cur_bitrate : min_bitrate);
+	int32_t rate = CAMERA_RECORDING_FPS;
+	double duration = 1.0;
+	CFNumberRef br_num = CFNumberCreate(NULL, kCFNumberSInt64Type, &final_bitrate);
+	CFNumberRef rate_num = CFNumberCreate(NULL, kCFNumberSInt32Type, &rate);
+	CFNumberRef kd_num = CFNumberCreate(NULL, kCFNumberFloat64Type, &duration);
+	bool ready = br_num != NULL && rate_num != NULL && kd_num != NULL;
+
+	if (ready) {
 		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Baseline_AutoLevel"));
 		CFDictionarySetValue(new_props, CFSTR("AllowFrameReordering"), kCFBooleanFalse);
-		CFNumberRef br_num = CFNumberCreate(NULL, kCFNumberSInt64Type, &final_bitrate);
-		int32_t keyint = 10;
-		CFNumberRef ki_num = CFNumberCreate(NULL, kCFNumberSInt32Type, &keyint);
-		double keydur = 1.0;
-		CFNumberRef kd_num = CFNumberCreate(NULL, kCFNumberFloat64Type, &keydur);
-		if (br_num != NULL) {
-			CFDictionarySetValue(new_props, CFSTR("AverageBitRate"), br_num);
-			CFRelease(br_num);
-		}
-		if (ki_num != NULL) {
-			CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameInterval"), ki_num);
-			CFRelease(ki_num);
-		}
-		if (kd_num != NULL) {
-			CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameIntervalDuration"), kd_num);
-			CFRelease(kd_num);
-		}
+		CFDictionarySetValue(new_props, CFSTR("AverageBitRate"), br_num);
+		CFDictionarySetValue(new_props, CFSTR("ExpectedFrameRate"), rate_num);
+		CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameInterval"), rate_num);
+		CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameIntervalDuration"), kd_num);
 		CFDictionaryRemoveValue(new_props, CFSTR("DataRateLimits"));
 		CFDictionaryRemoveValue(new_props, CFSTR("H264EntropyMode"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerFrameRate"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerBitRateFraction"));
+		CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
 		CFDictionarySetValue(fixed, CFSTR("AVVideoCompressionPropertiesKey"), new_props);
-		CFRelease(new_props);
+		((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setVideoSettings:"), (id)fixed);
 	}
-	((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setVideoSettings:"), (id)fixed);
+	if (br_num != NULL) {
+		CFRelease(br_num);
+	}
+	if (rate_num != NULL) {
+		CFRelease(rate_num);
+	}
+	if (kd_num != NULL) {
+		CFRelease(kd_num);
+	}
+	CFRelease(new_props);
 	CFRelease(fixed);
+	if (!ready) {
+		return raw;
+	}
 	static bool said;
 	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
-		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames, %lld bps, keyint 10)\n",
-		    (long long)final_bitrate);
+		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames, %lld bps, %d fps, keyint %d/1 s)\n",
+		    (long long)final_bitrate, CAMERA_RECORDING_FPS, CAMERA_RECORDING_FPS);
 	}
 	return original_movie_video_settings(self, selector);
 }
 
 static void
-force_speed_over_quality(id self, SEL selector, __unused BOOL value)
+prefer_encoding_quality(id self, SEL selector, __unused BOOL value)
 {
-	original_set_speed(self, selector, YES);
+	static bool said;
+
+	original_set_speed(self, selector, NO);
+	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+		say("hakios: cameracaptured: video compressor prefers quality\n");
+	}
 }
 
 /*
@@ -1097,9 +1113,9 @@ camera_init(void)
 	if (replace("FigCaptureMovieFileRecordingSettings", "videoSettings", "@@:", (IMP)movie_video_settings, &was)) {
 		original_movie_video_settings = (id_getter)was;
 	}
-	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)is_available, NULL);
+	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)no_feature, NULL);
 	if (replace("BWVideoCompressorNode", "setPrioritizeEncodingSpeedOverQuality:", "v@:B",
-	    (IMP)force_speed_over_quality, &was)) {
+	    (IMP)prefer_encoding_quality, &was)) {
 		original_set_speed = (bool_setter)was;
 	}
 	preview_path();

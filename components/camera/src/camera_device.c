@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "camera_isp.h"
+#include "recording_rate.h"
 
 void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 extern void hakios_camera_transfer_reset(void);
@@ -450,7 +451,7 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
-#define MOVING_POOL_LIMIT 16
+#define MOVING_POOL_LIMIT 20
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
@@ -472,6 +473,8 @@ struct output {
 	unsigned        surface_count;
 	uint64_t        surface_reuses;
 	bool            pool_said;
+	bool            nv12_layout_said;
+	uint64_t        nv12_fill_failures;
 };
 
 static void release_pool(struct output *out);
@@ -1084,12 +1087,8 @@ render_piece(void *context, size_t i)
 	struct render_job *j = context;
 	/* Each worker owns whole chroma rows and the corresponding pair of luma rows. */
 	uint32_t rows = j->preview ? 4 : 2;
-	uint32_t groups = (j->height + rows - 1) / rows;
-	uint32_t first = rows * (groups * i / j->pieces);
-	uint32_t end = rows * (groups * (i + 1) / j->pieces);
-	if (end > j->height) {
-		end = j->height;
-	}
+	uint32_t first = isp_render_boundary(j->height, rows, i, j->pieces);
+	uint32_t end = isp_render_boundary(j->height, rows, i + 1, j->pieces);
 	if (j->format == PF_BGRA) {
 		isp_render_bgra(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddress(j->pb), CVPixelBufferGetBytesPerRow(j->pb), j->width,
 		    j->height, first, end);
@@ -1223,15 +1222,9 @@ output_buffer(struct stream *s, struct output *out, bool still)
 		out->pool = (CVPixelBufferPoolRef)value;
 	}
 	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
-	if (status == kCVReturnWouldExceedAllocationThreshold && !still && out->held[out->held_next] != NULL) {
-		CVPixelBufferRelease(out->held[out->held_next]);
-		out->held[out->held_next] = NULL;
-		out->held_next = (out->held_next + 1) % HELD;
-		status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
-	}
 	if (status != kCVReturnSuccess) {
 		uint64_t n = out->refused++;
-		if (n % 120 == 0 || (status != -6689 && n % 15 == 0)) {
+		if (n % 120 == 0 || (status != kCVReturnWouldExceedAllocationThreshold && n % 15 == 0)) {
 			say("%s %s: pool acquisition %d (limit=%d, refused=%llu)", s->camera->name, out->name,
 			    status, limit, (unsigned long long)(n + 1));
 		}
@@ -1254,8 +1247,12 @@ output_buffer(struct stream *s, struct output *out, bool still)
 		    CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
 			uint8_t *y_base = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
 			uint8_t *uv_base = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
-			size_t y_bytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 0) * CVPixelBufferGetHeightOfPlane(pb, 0);
-			size_t uv_bytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 1) * CVPixelBufferGetHeightOfPlane(pb, 1);
+			size_t left, right, top, bottom;
+			CVPixelBufferGetExtendedPixels(pb, &left, &right, &top, &bottom);
+			size_t y_bytes = left == 0 ? CVPixelBufferGetBytesPerRowOfPlane(pb, 0) *
+			    CVPixelBufferGetHeightOfPlane(pb, 0) : 0;
+			size_t uv_bytes = left == 0 ? CVPixelBufferGetBytesPerRowOfPlane(pb, 1) *
+			    CVPixelBufferGetHeightOfPlane(pb, 1) : 0;
 			if (y_base != NULL && y_bytes > 0) {
 				memset(y_base, init_pf == PF_420V ? 16 : 0, y_bytes);
 			}
@@ -1309,6 +1306,8 @@ release_pool(struct output *out)
 		out->pool_aux = NULL;
 	}
 	out->pool_said = false;
+	out->nv12_layout_said = false;
+	out->nv12_fill_failures = 0;
 	out->surface_count = 0;
 	out->surface_reuses = 0;
 	out->refused = 0;
@@ -1439,6 +1438,25 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	uint64_t rendered = mach_absolute_time();
 	if (!job.preview) {
 		finish(&job, scratch);
+	}
+	if (video_mode && !still && pf != PF_BGRA) {
+		size_t left, right, top, bottom;
+
+		CVPixelBufferGetExtendedPixels(pb, &left, &right, &top, &bottom);
+		CVReturn extended = (left | right | top | bottom) != 0 ? CVPixelBufferFillExtendedPixels(pb) : kCVReturnSuccess;
+
+		if (!out->nv12_layout_said || (extended != kCVReturnSuccess && out->nv12_fill_failures % 120 == 0)) {
+			say("%s %s: NV12 %ux%u strides=%zu/%zu extended=%zu/%zu/%zu/%zu fill=%d",
+			    s->camera->name, out->name, width, height, CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
+			    CVPixelBufferGetBytesPerRowOfPlane(pb, 1), left, right, top, bottom, extended);
+			out->nv12_layout_said = true;
+		}
+		if (extended != kCVReturnSuccess) {
+			out->nv12_fill_failures++;
+			CVPixelBufferUnlockBaseAddress(pb, 0);
+			CVPixelBufferRelease(pb);
+			return false;
+		}
 	}
 	if (job.still || !out->said_shape || (!still && out->rate_frames == 30)) {
 		mach_timebase_info_data_t tb;
@@ -2029,7 +2047,8 @@ worker(void *context)
 #endif
 		bool skip_moving = false;
 		if (recording) {
-			if (CMTIME_IS_VALID(last_rec_pts) && CMTimeGetSeconds(CMTimeSubtract(pts, last_rec_pts)) < 0.060) {
+			if (CMTIME_IS_VALID(last_rec_pts) &&
+			    CMTimeCompare(CMTimeSubtract(pts, last_rec_pts), CMTimeMake(1, CAMERA_RECORDING_FPS)) < 0) {
 				skip_moving = true;
 			}
 		} else {
