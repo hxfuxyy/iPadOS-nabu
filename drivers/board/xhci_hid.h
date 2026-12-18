@@ -436,15 +436,11 @@ xhci_build_configure_int_in_out_ctx(void *buf, bool csz, uint8_t root_port_1base
 	return true;
 }
 
-/*
- * Add an additional Interrupt IN endpoint to an Input Context already initialized by
- * xhci_build_configure_int_in_out_ctx().  Updates Add Context Flags and Slot Context Entries.
- */
 static inline bool
-xhci_add_int_in_ep_to_ctx(void *buf, bool csz, uint8_t speed, uint8_t ep_addr,
+xhci_add_int_ep_to_ctx(void *buf, bool csz, uint8_t speed, uint8_t ep_addr,
     uint16_t mps, uint8_t interval, uint64_t ring_phys)
 {
-	if (buf == NULL || ep_addr == 0 || (ep_addr & 0x80u) == 0 || mps == 0 || ring_phys == 0) {
+	if (buf == NULL || ep_addr == 0 || mps == 0 || ring_phys == 0) {
 		return false;
 	}
 	uint8_t dci = xhci_ep_dci(ep_addr);
@@ -466,7 +462,8 @@ xhci_add_int_in_ep_to_ctx(void *buf, bool csz, uint8_t speed, uint8_t ep_addr,
 	uint32_t *ep = (uint32_t *)(void *)(base + (size_t)(1u + dci) * stride);
 	uint8_t iv = xhci_int_ep_interval(speed, interval);
 	ep[0] = ((uint32_t)iv << 16);
-	ep[1] = (3u << 1) | (XHCI_EP_TYPE_INT_IN << 3) | ((uint32_t)mps << 16);
+	uint32_t type = (ep_addr & 0x80u) != 0 ? XHCI_EP_TYPE_INT_IN : XHCI_EP_TYPE_INT_OUT;
+	ep[1] = (3u << 1) | (type << 3) | ((uint32_t)mps << 16);
 	ep[2] = (uint32_t)(ring_phys & 0xfffffff0ull) | 1u;
 	ep[3] = (uint32_t)(ring_phys >> 32);
 	ep[4] = (uint32_t)mps | ((uint32_t)mps << 16);

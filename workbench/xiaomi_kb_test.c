@@ -14,6 +14,7 @@
 
 #include "../drivers/board/dwc3_sm8150.h"
 #include "../drivers/board/xhci_hid.h"
+#include "../drivers/board/xiaomi_kb_pogo.h"
 #include "../include/board/input.h"
 
 struct mock_gcc {
@@ -536,6 +537,88 @@ test_hid_led_output_reports(void)
 	assert(((out_ep[1] >> 3) & 0x7u) == XHCI_EP_TYPE_INT_OUT);
 }
 
+static void
+pogo_checksum(uint8_t *report)
+{
+	report[19] = 0;
+	for (size_t i = 0; i < 19u; i++) {
+		report[19] += report[i];
+	}
+}
+
+static void
+test_pogo_handshake(void)
+{
+	uint8_t report[KB_POGO_FRAME_SIZE] = {0x24, 0x31, 0x38, 0x80, 0xa2, 13, 1, 0, 0, 0x01};
+	pogo_checksum(report);
+	struct kb_pogo_gate gate = {0};
+	assert(kb_pogo_parse(NULL, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_INVALID);
+	assert(kb_pogo_parse(report, 10, KB_POGO_REPLY_ID) == KB_POGO_INVALID);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_NOTIFY_ID) == KB_POGO_INVALID);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_FAULT);
+	for (uint64_t t = 0; t < 2000u; t += KB_POGO_DEBOUNCE_MS) {
+		report[9] = (t / KB_POGO_DEBOUNCE_MS) % 2u;
+		pogo_checksum(report);
+		enum kb_pogo_status status = kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID);
+		assert(status == (report[9] == 0 ? KB_POGO_ABSENT : KB_POGO_FAULT));
+		assert(!kb_pogo_confirm(&gate, status, t) && !gate.attached);
+	}
+
+	report[9] = 0x23;
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_INVALID);
+	pogo_checksum(report);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_READY);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_READY, 2000) && !gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_READY, 2099) && !gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_FAULT, 2100) && !gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_READY, 2200) && !gate.attached);
+	assert(kb_pogo_confirm(&gate, KB_POGO_READY, 2300) && gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_ABSENT, 2400) && gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_READY, 2500) && gate.attached);
+	assert(!kb_pogo_confirm(&gate, KB_POGO_INVALID, 2600) && gate.attached);
+	assert(kb_pogo_confirm(&gate, KB_POGO_ABSENT, 2700) && !gate.attached);
+
+	report[18] = 1;
+	pogo_checksum(report);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_FAULT);
+	report[18] = 0;
+	report[9] = 0x43;
+	pogo_checksum(report);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_FAULT);
+	report[0] = KB_POGO_NOTIFY_ID;
+	report[9] = 0x23;
+	pogo_checksum(report);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_REPLY_ID) == KB_POGO_INVALID);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_NOTIFY_ID) == KB_POGO_READY);
+	report[3] = 0x38;
+	pogo_checksum(report);
+	assert(kb_pogo_parse(report, sizeof(report), KB_POGO_NOTIFY_ID) == KB_POGO_INVALID);
+}
+
+static void
+test_pogo_query_context(void)
+{
+	for (size_t stride = 32; stride <= 64; stride *= 2) {
+		uint32_t ctx[33 * 64 / sizeof(uint32_t)];
+		bool csz = stride == 64;
+		assert(xhci_build_configure_int_in_out_ctx(ctx, csz, 1u, XHCI_SPEED_FULL,
+		    0x82, 16, 10, 0x80004400, 0, 0, 0, 0));
+		assert(xhci_add_int_ep_to_ctx(ctx, csz, XHCI_SPEED_FULL, 0x84, 64, 10, 0x80006400));
+		assert(xhci_add_int_ep_to_ctx(ctx, csz, XHCI_SPEED_FULL, 0x04, 32, 10, 0x80004c00));
+		assert(!xhci_add_int_ep_to_ctx(ctx, csz, XHCI_SPEED_FULL, 0x04, 32, 10, 0x80004800));
+		assert(ctx[1] == ((1u << 0) | (1u << 5) | (1u << 8) | (1u << 9)));
+		assert((ctx[stride / 4] >> 27) == 9u);
+		assert((ctx[9 * stride / 4 + 1] >> 3 & 7u) == XHCI_EP_TYPE_INT_OUT);
+		assert(ctx[9 * stride / 4 + 2] == 0x80004c01u);
+		assert((ctx[10 * stride / 4 + 1] >> 3 & 7u) == XHCI_EP_TYPE_INT_IN);
+	}
+	uint8_t checksum = 0;
+	for (size_t i = 0; i < 7; i++) {
+		checksum += kb_pogo_query[i];
+	}
+	assert(sizeof(kb_pogo_query) == 32 && kb_pogo_query[7] == checksum);
+}
+
 int
 main(void)
 {
@@ -550,6 +633,8 @@ main(void)
 	test_hid_report_diffing();
 	test_hid_kbd_layout_and_consumer();
 	test_hid_led_output_reports();
+	test_pogo_handshake();
+	test_pogo_query_context();
 
 	printf("xiaomi_kb_test: all tests passed\n");
 	return 0;
