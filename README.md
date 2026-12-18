@@ -44,16 +44,16 @@ Download every file from one release on the [Releases page](https://github.com/h
 
 ## 📋 Feature Matrix
 
-**76 features: 55 ✅ works · 11 ⚠️ partial · 10 ❌ not working**
+**76 features: 58 ✅ works · 8 ⚠️ partial · 10 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
 | [Boot & Storage](#-boot--storage) | 9 | 1 | 2 |
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 1 | 1 |
-| [Touch & Controls](#-touch--controls) | 5 | 0 | 2 |
-| [Audio & Video](#-audio--video) | 5 | 2 | 1 |
-| [Cameras](#-cameras) | 3 | 1 | 0 |
+| [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
+| [Audio & Video](#-audio--video) | 6 | 0 | 2 |
+| [Cameras](#-cameras) | 4 | 0 | 0 |
 | [Networking](#-networking) | 7 | 4 | 0 |
 | [Sensors](#-sensors) | 5 | 0 | 0 |
 | [System & Apps](#-system--apps) | 9 | 1 | 3 |
@@ -92,7 +92,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | App-open animation starts right away; small stutters remain, not yet a steady 120 Hz |
+| Smooth Liquid Glass | ⚠️ | App-open animation starts right away; short freezes remain, not yet a steady 120 Hz |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -104,7 +104,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | 10-point touch (`NT36523`) | ✅ | |
 | Power & volume buttons | ✅ | |
 | Smart Cover (Hall sensor) | ✅ | |
-| On-screen keyboard | ❌ | Hidden: the pogo pins report a keyboard that is not attached |
+| On-screen keyboard | ✅ | Shows whenever no keyboard cover is attached |
 | Pogo-pin keyboard cover | ✅ | `xiaomi_kb`; Caps Lock LED awaiting verification |
 | External BT / USB keyboards & mice | ✅ | USB keyboards through hubs, consumer keys, re-plug recovery; mice untested |
 | Smart Pen / Apple Pencil | ❌ | |
@@ -117,8 +117,8 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Media playback & volume | ✅ | |
 | Venus HW decode (H.264 / HEVC) | ✅ | Two hardware sessions, frames in decode order; YouTube plays |
 | Bluetooth A2DP | ✅ | |
-| Venus HW encode | ⚠️ | Recording works with sound; artifacts appear in the picture |
-| USB-C audio (UAC1/UAC2) | ⚠️ | Headsets, adapters and wireless dongles are detected and published, but iPadOS does not route audio to them |
+| Venus HW encode | ✅ | Camera recording with sound and a clean picture |
+| USB-C audio (UAC1/UAC2) | ❌ | Headsets are detected, but plugging one in restarts SpringBoard and no audio is routed |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -126,7 +126,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 |---|:-:|---|
 | Rear 13 MP (`OV13B10`) | ✅ | Preview, tap-to-focus, photos |
 | Front 8 MP (`OV8856`) | ✅ | |
-| 1080p H.264 video | ⚠️ | Recording works with sound; artifacts appear in the picture |
+| 1080p H.264 video | ✅ | Both cameras, recorded with sound |
 | LED flash / flashlight | ✅ | Control Center toggle |
 
 ### 📶 Networking
@@ -139,7 +139,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives mount, then drop after a USB transfer error |
+| USB host / OTG | ⚠️ | Hubs, keyboards work; flash drives mount but show no files, and unplugging one restarts SpringBoard |
 | WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
 | Hotspot / AirDrop / AWDL | ⚠️ | Personal Hotspot works (about 30 Mbps on a phone); no AirDrop/AWDL |
