@@ -1,15 +1,8 @@
 /*
- * Stand-in for the AppleMobileFileIntegrity kext interface.
- *
- * The kernel reaches AMFI through a table of function pointers that the kext
- * registers at load time. That kext is closed, so this file registers a table
- * of its own. No trust cache contains anything, and there is no signature
- * policy behind it; a process holds the entitlements that the signature of
- * its program lists (miniamfi_entitlements.cpp), and a program without a
- * signature holds none.
- *
- * The CoreEntitlements part of the table is left empty; only the PPL build of
- * the pmap reaches into it.
+ * Stand-in for the closed AppleMobileFileIntegrity kext: registers the AMFI function table. No
+ * trust cache and no signature policy. A process holds the entitlements in its program's signature
+ * (miniamfi_entitlements.cpp); an unsigned program holds none. The CoreEntitlements part is empty;
+ * only the PPL pmap uses it.
  */
 
 #include <kern/startup.h>

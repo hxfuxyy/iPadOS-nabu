@@ -1,24 +1,12 @@
 /*
- * Stand-ins for the two closed security policies user space cannot do
- * without: AMFI and the Sandbox. On a device they are kexts that register
- * MAC policies of those names; system software talks to them through
- * __mac_syscall() and relies on what they decide.
+ * Stand-ins for the closed AMFI and Sandbox MAC policies that user space needs. Neither is a
+ * security mechanism.
  *
- * Neither stand-in is a security mechanism. This kernel runs whatever it is
- * given (see libkern/amfi/miniamfi.c); these only give the answers the Darwin
- * user space needs in order to run at all:
+ * AMFI: every ad hoc signed binary is taken for a platform binary (there is no trust cache, and
+ * launchd panics if a system daemon is not one). Unsigned programs are not.
  *
- *   AMFI     The binaries of the operating system carry ad hoc signatures
- *            (no certificate chain); on a device AMFI finds their hashes
- *            in the trust cache and flags them as platform binaries.
- *            launchd panics if a system daemon is not one. There is no
- *            trust cache here, so every ad hoc signed binary is taken for
- *            a platform binary. Unsigned programs (our own) are not.
- *
- *   Sandbox  Every query (may this process look up that service?) is
- *            answered "allowed", and every request to apply a profile
- *            succeeds without applying anything. The one question with
- *            an answer of its own is which container a process is in.
+ * Sandbox: every query is allowed and every profile apply succeeds without doing anything. Only the
+ * container lookup gives a real answer.
  */
 
 #include <sys/param.h>
@@ -61,16 +49,14 @@ miniamfi_vnode_check_signature(__unused struct vnode *vp, __unused struct label 
 }
 
 /*
- * dyld asks AMFI what it may do for the process it is starting (request 0x5a, "check dyld
- * policy"): the argument is { flags in, pointer to flags out }. Everything is allowed --
- * @paths, the DYLD_* variables, inserted libraries and interposing -- which is what lets
- * our own library be loaded into stock daemons (DYLD_INSERT_LIBRARIES).
+ * dyld policy, request 0x5a: argument { flags in, pointer to flags out }. Everything is allowed
+ * (@paths, DYLD_* variables, inserted libraries, interposing), so DYLD_INSERT_LIBRARIES works on
+ * stock daemons.
  */
 #define AMFI_SYSCALL_CHECK_DYLD_POLICY  0x5a
 /*
- * (Bit 8 since Darwin 17 or so: the development variables. libsystem_trace honours OS_ACTIVITY_DT_MODE,
- * ACTIVITY_LOG_STDERR and the like -- os_log on standard error -- only when it is set:
- * _os_trace_allow_development_env_vars.)
+ * Bit 8: development environment variables (OS_ACTIVITY_DT_MODE and the like), checked by
+ * libsystem_trace's _os_trace_allow_development_env_vars.
  */
 #define AMFI_DYLD_OUTPUT_ALLOW_ALL      0x1ffULL
 
@@ -90,12 +76,10 @@ miniamfi_vnode_check_signature(__unused struct vnode *vp, __unused struct label 
 #define AMFI_SYSCALL_QUERY_BOOTARG_STATE 0x60
 
 /*
- * Request 0x66, "does this process meet this constraint" (amfi_launch_constraint_matches_process()
- * in libamfi; libxpc asks it for every peer requirement, e.g. "has this entitlement"): the argument
- * is { audit token (32 bytes), constraint, its size, result, the result's size } and the result a
- * 32-bit code, 0 for a match, then text. Nothing is enforced here, so every constraint is met.
- * Unanswered, libamfi said "no match" while the result it left behind said 0, and libxpc asserts
- * that the two agree: backboardd died of it at its first peer requirement (LaunchServices').
+ * Request 0x66, launch constraint match (libamfi's amfi_launch_constraint_matches_process(), asked
+ * by libxpc for every peer requirement). Argument: { audit token (32 bytes), constraint, its size,
+ * result, result size }; the result is a 32-bit code (0 = match), then text. Always a match. libxpc
+ * asserts that code and text agree; left unanswered, backboardd died at its first peer requirement.
  */
 #define AMFI_SYSCALL_CONSTRAINT_MATCH   0x66
 #define AMFI_BOOTARG_STATE_NOT_ENFORCING 0x86ULL
@@ -233,24 +217,13 @@ SECURITY_READ_ONLY_LATE(static struct mac_policy_conf) miniamfi_conf = {
 SECURITY_READ_ONLY_LATE(static mac_policy_handle_t) miniamfi_handle;
 
 /*
- * Request 4, "container path of a process": sandbox_container_path_for_pid() and
- * sandbox_container_path_for_audit_token() of libsystem_sandbox. The argument is
- * { pid, version of the pid, buffer, its size, whether the version is to be compared }.
+ * Request 4, container path of a process (sandbox_container_path_for_pid() and _for_audit_token()).
+ * Argument: { pid, pid version, buffer, its size, compare version }.
  *
- * On a device the Sandbox learns the container when the program is executed (it asks
- * containermanagerd) and confines the process to it. Nothing is confined here, but the question
- * is still asked and the answer matters: an application extension hosted by PlugInKit does not
- * run without a container. It gives the buffer a "?" to start with and wants a longer string
- * back, else "plugin has invalid sandbox or container" (-[PKService checkEnvironment:]) -- the
- * end of every Intents extension while this request "succeeded" without writing anything.
- *
- * Whoever starts a program that lives in a container -- RunningBoard an application, pkd an
- * extension -- has had the path from containermanagerd and passes it in the environment as
- * CFFIXED_USER_HOME, which is where Foundation takes the home directory from. So that is the
- * answer: it is looked up among the strings exec left at the top of the stack of the process.
- * Report a missing container as ENOENT. SafariCore checks the return value before
- * converting the buffer to a file URL. A false success can make the bookmarks
- * agent read an uninitialized path instead of looking up Safari's data container.
+ * PlugInKit extensions fail without a container ("plugin has invalid sandbox or container"). The
+ * launcher passes the container path as CFFIXED_USER_HOME, so it is read from the strings exec left
+ * on the process's stack. A missing container is ENOENT: a false success makes SafariCore read an
+ * uninitialized path.
  */
 #define SANDBOX_SYSCALL_CONTAINER_PATH  4
 #define SANDBOX_CONTAINER_VARIABLE      "CFFIXED_USER_HOME="

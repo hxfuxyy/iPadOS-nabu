@@ -434,13 +434,11 @@ apfs_iobuf_put(struct apfs_mount *am, uint8_t *buf)
 }
 
 /*
- * read(2) through the page cache, as decmpfs reads a compressed HFS file
- * (decmpfs_read_compressed): what the cache has is copied from it; for the rest the file's
- * pages are taken in a UPL, the ones not valid yet read into it by apfs_read_file -- what
- * pagein does -- and the UPL committed, so that the pages stay: the next read(2) of them
- * finds them, and so does a mapping of the file, which is the same pages.  At least
- * APFS_FILL_ALIGN at a time, aligned to it: a compressed file is kept in 64 KB pieces, and a
- * piece decompressed for a small read would be decompressed again for the next one.
+ * read(2) through the page cache, as decmpfs_read_compressed does for HFS: cached pages are copied;
+ * the rest are taken in a UPL, the invalid ones filled by apfs_read_file (as pagein does), and the
+ * UPL committed so the pages stay for the next read and for mappings. At least APFS_FILL_ALIGN at a
+ * time, aligned, because a 64 KB compressed piece decompressed for a small read would otherwise be
+ * decompressed again for the next.
  */
 #define APFS_FILL_ALIGN         (64 * 1024)
 #define APFS_FILL_MAX           (1024 * 1024)
@@ -1097,16 +1095,9 @@ apfs_vnop_mnomap(__unused struct vnop_mnomap_args *ap)
 }
 
 /*
- * The last reference to this file has gone.  Give back what was worked out about how its
- * contents are stored -- the table of compressed pieces and, above all, the 64 KB of the
- * piece last decompressed.
- *
- * It used to be kept until the vnode was reclaimed, which is later: VFS holds on to
- * vnodes it may want again, up to desiredvnodes of them (1024 here), so up to 64 MB of
- * pieces nobody was reading.  Here each file gives it back as soon as it is closed, and
- * the cache still covers what it is for: the reads of one file, one after another.
- * (This was first suspected of resetting the phone on long walks; it was not -- memory
- * stayed flat throughout -- see board/apfs_check.c for what was.)
+ * The last reference to this file is gone: free the compressed piece table and the 64 KB of the
+ * last decompressed piece. Keeping them until reclaim held up to 64 MB for vnodes VFS caches
+ * (desiredvnodes, 1024 here); the cache still covers its purpose, consecutive reads of one file.
  */
 static int
 apfs_vnop_inactive(struct vnop_inactive_args *ap)

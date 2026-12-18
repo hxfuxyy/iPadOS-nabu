@@ -1,32 +1,19 @@
 /*
- * libhakios-poster.dylib: inside PosterBoard, a first wallpaper that can be drawn here.
+ * libhakios-poster.dylib: makes PosterBoard choose a first wallpaper that can be drawn without
+ * Metal.
  *
- * A new device gets the "hero" poster as its first lock screen and home screen wallpaper. PosterBoard
- * picks it in _defaultLockScreenWallpaperExtensionIdentifier(): on two product types the WallpaperKit
- * collections poster (com.apple.WallpaperKit.CollectionsPoster) showing the device's default wallpaper
- * ([[PBFWallpaperKitBridge defaultBridge] defaultWallpaperIdentifier], which the image builder makes
- * Stripe, drawn by CoreAnimation: darwin/tools/mkimage26.py default_wallpaper()); on every other one
- * com.apple.MercuryPoster, whose 3D scene is drawn with Metal, which this phone has not got: black.
- * (Without the hero poster PosterBoard makes a legacy poster from the wallpaper of an older Darwin, and on a
- * new device there is none: black as well.)
+ * A new device gets the "hero" poster. On most product types that is com.apple.MercuryPoster, a
+ * Metal scene that renders black here. The choice is made in plain C inside the shared cache, so
+ * the hooks act later, in +[PBFInitialPosterHelper
+ * initialPosterConfigurationsWithModelCoordinatorProvider:role:], and replace Mercury with the
+ * WallpaperKit collections poster showing the default wallpaper (Stripe,
+ * darwin/tools/mkimage26.py).
  *
- * That function is plain C, called from inside the shared cache, and cannot be replaced from here. What
- * it chose goes on through ObjC, inside +[PBFInitialPosterHelper initialPosterConfigurationsWithModelCoordinatorProvider:role:]:
- * the extension's store coordinator (-[PBFPosterExtensionDataStore pbf_posterExtensionStoreCoordinatorForProviderIdentifier:error:]),
- * then the descriptor's (-[PBFPosterExtensionStoreCoordinator staticDescriptorStoreCoordinatorForIdentifier:],
- * dynamic..., createDynamic...:role:error:) for the poster's template, then the descriptor identifier in
- * the userInfo of +[PBFInitialPosterHelper incomingPosterConfigurationForRole:templatePath:userInfo:].
- * During that setup, and only then, where Mercury was asked for the collections poster with the default
- * wallpaper is, as on those two product types. (The provider is an object, not a block: 24B119's
- * method makes a block of its own that asks it.)
+ * WALLPAPER=os puts /Library/Wallpaper/.hakios-os-poster in the image; with it the hooks select
+ * Mercury / celosia.timeOfDay instead.
  *
- * WALLPAPER=os puts /Library/Wallpaper/.hakios-os-poster in the system image. With that marker,
- * the same hooks select Mercury / celosia.timeOfDay, 24B119's current OS hero, including on product
- * types assigned the old collection. Mercury renders its own animation and supplies the home pairing;
- * no image is flattened and no transient /var preference is needed. Other modes keep the old behavior.
- *
- * Methods are found by name and checked by their type encoding; a build where they differ is left
- * alone and says so.
+ * Methods are found by name and checked by type encoding; a build where they differ is left alone
+ * and logged.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
@@ -388,12 +375,9 @@ watchdogs_off(void)
 }
 
 /*
- * The snapshots PosterBoard asks of a poster extension -- the lock screen's own among them -- are
- * given a capture time and a request time (-initWithMaximumConcurrentSnapshotters:captureTimeoutInterval:
- * requestTimeoutInterval:), and the extension is ended when they run out ("timeout hit"). With Metal on
- * the processor under the emulator the collections poster draws a frame in minutes, so every snapshot
- * timed out, the extension was ended and started again, and backboardd composited a lock screen with no
- * wallpaper in it: all black. Under rwa_software=1 both times are made SNAPSHOT_STRETCH times longer.
+ * PosterBoard ends a poster extension when a snapshot runs past its capture or request timeout.
+ * Under the CPU Metal emulator a frame takes minutes, so the lock screen came up black. With
+ * rwa_software=1 both timeouts are SNAPSHOT_STRETCH times longer.
  */
 #define SNAPSHOT_STRETCH 60.0
 
@@ -462,12 +446,10 @@ snapshot_timeouts_longer(void)
 }
 
 /*
- * The throttle policy above is made once, before this library can reach it, and the time that runs out
- * is not only its own: PosterUIFoundation asks its render sessions for -pui_renderSessionTimeoutInterval,
- * and its snapshot classes carry more. Every getter of a time-out (a selector with "TimeoutInterval" in
- * or "imeout" in it, returning a double) of a PUI, PBF or PR class, and pui_renderSessionTimeoutInterval wherever it
- * is, answers SNAPSHOT_STRETCH times what it would have. Each replaced method keeps its own original:
- * the table is looked up by class and selector.
+ * The throttle policy is built before this library loads, and PosterUIFoundation has timeouts of
+ * its own. Every double-returning getter with "imeout" in its selector on PUI, PBF and PR classes,
+ * and pui_renderSessionTimeoutInterval everywhere, returns SNAPSHOT_STRETCH times the original.
+ * Originals are kept per class and selector.
  */
 #define STRETCHED_MAX 48
 
@@ -540,11 +522,9 @@ stretch_in(Class cls, bool meta)
 }
 
 /*
- * The time a snapshot request runs out after is also handed to it whole -- -[PUIPosterSnapshotRequest
+ * Timeouts passed as arguments are stretched too: -[PUIPosterSnapshotRequest
  * initWithPath:sceneSettingsApplicator:priority:snapshotDescriptor:retryCount:timeout:] and
- * -[PUIPosterSnapshotHostConfigurationDescriptor copyWithCaptureTimeoutInterval:] -- and kept where a
- * getter of ours does not see it read (-[PUIPosterSceneSnapshotter _activateTimeoutTimer]): those
- * arguments are stretched too.
+ * -[PUIPosterSnapshotHostConfigurationDescriptor copyWithCaptureTimeoutInterval:].
  */
 typedef id (*request_init_fn)(id, SEL, id, id, long, id, unsigned long, double);
 typedef id (*copy_with_time_fn)(id, SEL, double);

@@ -1,13 +1,10 @@
 /*
- * The storage's driver itself (drivers/board/ufs.c), run as a host program: the one
- * place of the kernel from which a write can reach a phone's flash. It asks the loader, which stays on
- * core 0 with UEFI's driver, through a page of memory and a buffer. So the model here is that loader: a
- * thread that answers what the page asks, over a made-up disk, and that notes every request -- above all
- * every write, with whether it is one the port may make: into its own partition, past what the build
- * puts there. The loader on a phone refuses the others of its own accord (arch/arm64/boot/src/own_partition.c,
- * workbench/loader_own_partition_test.c); this test is that the kernel never asks for one.
+ * Host test of drivers/board/ufs.c, the only kernel path that can write to flash. The model is the
+ * loader on core 0: a thread that answers the request page over a fake disk and records every write
+ * and whether the port may make it (own partition, past the build's data). The loader refuses other
+ * writes itself (own_partition.c); this test checks the kernel never asks.
  *
- *   ufs_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * ufs_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <unistd.h>
 

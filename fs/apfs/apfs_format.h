@@ -1,20 +1,16 @@
 /*
  * APFS on-disk layout, read side.
  *
- * Written from Apple's "Apple File System Reference" (2020-06-22), which is the only
- * description of the format there is.  Names and field order follow that document, so
- * that a reader can hold the two side by side; what the document calls out but we never
- * read on the way to a file's bytes (the space manager, the reaper, fusion, encryption
- * rolling, snapshots) is left out rather than copied in unused.
+ * From Apple's "Apple File System Reference" (2020-06-22); names and field order follow it. Parts
+ * never read on the way to a file's bytes (space manager, reaper, fusion, encryption rolling,
+ * snapshots) are left out.
  *
- * Everything here is little-endian on disk and is read straight out of a block, so the
- * structures must match the disk byte for byte.  tools/apfs/fmt_check.c prints every
- * size and field offset in this file and tools/apfs/apfs.py checks its own idea of the
- * layout against that output -- run tools/apfs/run-tests.sh after touching this file.
+ * Little-endian on disk and read straight out of blocks, so structures must match byte for byte.
+ * tools/apfs/fmt_check.c prints every size and offset here and tools/apfs/apfs.py checks against
+ * it: run tools/apfs/run-tests.sh after touching this file.
  *
- * Decompression of file contents (the com.apple.decmpfs attribute) is not part of APFS
- * and is not in the reference; it is at the end of this file, from bsd/sys/decmpfs.h and
- * from what the Darwin 16.5 root file system actually contains.
+ * decmpfs (com.apple.decmpfs) is not APFS; its part at the end comes from bsd/sys/decmpfs.h and the
+ * Darwin 16.5 root file system.
  */
 
 #ifndef _MISCFS_APFS_APFS_FORMAT_H_
@@ -717,19 +713,14 @@ struct apfs_x_field {
 /*
  * Compressed file contents
  *
- * Not part of APFS and not in Apple's reference.  A compressed file carries the attribute
- * com.apple.decmpfs, whose value starts with this header; where the compressed bytes
- * themselves are depends on the type.  The header is little-endian.
+ * Not part of APFS. A compressed file has the com.apple.decmpfs attribute, whose value starts with
+ * this little-endian header; where the compressed bytes are depends on the type. XNU
+ * (bsd/sys/decmpfs.h) names only type 1; the rest are in Apple's closed AppleFSCompression. The
+ * types below are those the Darwin 16.5 root file system uses (counted by tools/apfs/apfs.py).
  *
- * XNU (bsd/sys/decmpfs.h) names only type 1; the rest live in Apple's closed
- * AppleFSCompression.  The types below are the ones the Darwin 16.5 root file system
- * actually uses -- see tools/apfs/apfs.py, which counts them over the whole volume.
- *
- * In the attribute (types 3 and 4 the common pair): the bytes after the header are a
- * single zlib stream, except that a first byte of 0xff means the rest is the uncompressed
- * contents as they are.  In the resource fork (the com.apple.ResourceFork attribute): the
- * contents are cut into 64 KB pieces, each its own zlib stream, with a table of their
- * offsets at the front.
+ * In the attribute (types 3 and 4): one zlib stream after the header, or, with a first byte of
+ * 0xff, the uncompressed contents. In the resource fork (com.apple.ResourceFork): 64 KB pieces,
+ * each its own zlib stream, with an offset table at the front.
  */
 #define APFS_DECMPFS_XATTR_NAME  "com.apple.decmpfs"
 #define APFS_DECMPFS_MAGIC       0x636d7066

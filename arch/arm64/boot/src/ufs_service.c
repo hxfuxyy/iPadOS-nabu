@@ -198,16 +198,13 @@ block_start(void)
 }
 
 /*
- * Whether the storage could have more than one request in flight (ufs_probe=1): Block I/O 2
- * on the partitions, and whether its reads come back before they are done.  Eight 4 KB
- * reads at places 64 MB apart in "darwin", one after another through Block I/O and then all
- * eight at once through Block I/O 2, each into its own part of the buffer.  Before the kernel
- * runs (the UEFI timer still ticks), and only to say what there is.
+ * Probe whether the storage can have several requests in flight (ufs_probe=1): eight 4 KB reads 64
+ * MB apart in "darwin", first one by one through Block I/O, then all at once through Block I/O 2.
+ * Runs before the kernel, report only.
  *
- * What it says on this phone: Block I/O 2 is there and the calls come back at once (eight in
- * 160 us, none done), but the eight are done only after 61.5 ms, against 1.0 ms one at a time
- * through Block I/O -- Qualcomm's driver finishes them from the UEFI timer, which besides does
- * not tick on core 0 while the kernel runs.  So one request at a time, synchronously.
+ * On this phone Block I/O 2 calls return at once (eight in 160 us) but complete only after 61.5 ms,
+ * against 1.0 ms one at a time: Qualcomm's driver completes them from the UEFI timer, which does
+ * not tick on core 0 while the kernel runs. So: one synchronous request at a time.
  */
 static void
 block_io2_probe(efi_handle h, efi_block_io *bio)

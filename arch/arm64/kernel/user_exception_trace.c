@@ -282,9 +282,8 @@ ustacks_task(task_t task, struct proc *proc)
 }
 
 /*
- * ustacks_now("top"): the processes that have had the processor since this was last asked (the
- * first time: since boot), each with its share of that time. A system that feels slow is either
- * busy -- this says with what -- or waiting for something, and the two look the same on the screen.
+ * ustacks_now("top"): the processes that ran since the last call (first time: since boot), each
+ * with its share of CPU time.
  */
 #define USTACKS_TOP_TASKS 512
 #define USTACKS_TOP_LINES 12

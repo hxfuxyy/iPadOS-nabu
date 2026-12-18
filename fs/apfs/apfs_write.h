@@ -27,13 +27,12 @@ struct apfs_write_report {
 int apfs_write_volume_ok(struct apfs_vol *vol, const char **why);
 
 /*
- * Replace `len` bytes at offset `off` of the file `obj_id` with `buf`, leaving its length,
- * its extents and every other structure of the container exactly as they were.  Refuses
- * (EROFS, with the reason in rep->why) anything it cannot do that way -- see apfs_write.c.
+ * Replace `len` bytes at offset `off` of file `obj_id` with `buf`, leaving its length, extents and
+ * every other container structure unchanged. Refuses with EROFS (reason in rep->why) anything it
+ * cannot do that way; see apfs_write.c.
  *
- * The blocks go out in ascending order of offset and each is read back and compared before
- * the next, so a caller that puts its own checksum in the last bytes of what it writes can
- * tell afterwards whether a write that was cut short got there.
+ * Blocks go out in ascending offset order, each read back before the next, so a caller that puts
+ * its own checksum in the last bytes can tell whether an interrupted write completed.
  */
 int apfs_write_in_place(struct apfs_vol *vol, uint64_t obj_id, uint64_t off,
     const void *buf, size_t len, struct apfs_write_report *rep);

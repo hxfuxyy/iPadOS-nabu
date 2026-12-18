@@ -1,28 +1,25 @@
 /*
  * Minimal GICv3 support for generic (non-Apple) ARMv8 boards.
  *
- * Open-source XNU has no interrupt controller driver: on Apple hardware that
- * is a kext (AppleInterruptController), and the timer arrives as FIQ. Here
- * everything is a Group 1 IRQ, which is what an EL1 guest gets from a stock
- * hypervisor:
+ * Open-source XNU has no interrupt controller driver (on Apple hardware it is the
+ * AppleInterruptController kext, and the timer is an FIQ). Here everything is a Group 1 IRQ:
  *
- *   - the CPU interface is driven through the ICC_*_EL1 system registers
- *   - the EL1 virtual timer PPI is routed to the kernel's rtclock
- *   - with more than one processor (psci_smp.c), two software-generated
- *     interrupts carry the kernel's signals between them: cpu_signal() and
- *     the order to stop when the system goes back to the boot loader
- *   - a shared peripheral interrupt (SPI, numbers 32 to 1019) is a driver's once it
- *     is attached (gic_v3_spi_attach()): configured, routed to the processor that
- *     attaches it, enabled, and its handler called in interrupt context for each
- *     one that arrives, before it is ended
- *   - any other interrupt that fires is masked and counted, until a real
- *     driver registers a handler for it
+ * - the CPU interface is driven through the ICC_*_EL1 system registers;
  *
- * Every processor has its own CPU interface, redistributor frame and timer,
- * and sets them up for itself (gic_v3_irq_cpu_init(), from PE_init_cpu()).
+ * - the EL1 virtual timer PPI goes to the kernel's rtclock;
  *
- * Registers come from the device tree node /arm-io/gic:
- *   reg = <distributor offset, size, redistributor offset, size>
+ * - with several CPUs (psci_smp.c) two SGIs carry cpu_signal() and the stop order for the return to
+ * the loader;
+ *
+ * - an SPI (32 to 1019) belongs to a driver once attached (gic_v3_spi_attach()): configured, routed
+ * to the attaching CPU, enabled, and its handler called in interrupt context before EOI;
+ *
+ * - any other interrupt that fires is masked and counted.
+ *
+ * Each CPU sets up its own CPU interface, redistributor frame and timer (gic_v3_irq_cpu_init(),
+ * from PE_init_cpu()).
+ *
+ * Registers come from /arm-io/gic: reg = <distributor offset, size, redistributor offset, size>
  */
 #include <mach/mach_types.h>
 #include <kern/debug.h>
@@ -84,11 +81,9 @@ static vm_size_t   gicr_size;
 static vm_offset_t gicr_cpu_base[MAX_CPUS];
 
 /*
- * Acknowledged, not yet EOI'd; 0: none. The signal between processors is interrupt 0 and reads
- * as 0 from ICC_IAR1_EL1, hence the mark: without it a core switched off in the middle of that
- * signal (which is where every core but one is during a panic) kept it active, and with the
- * active priority still set in its CPU interface the next kernel on that core saw no interrupt
- * at all.
+ * Acknowledged, not yet EOI'd; 0: none. The inter-processor signal is interrupt 0 and reads as 0
+ * from ICC_IAR1_EL1, hence the mark: a core switched off mid-signal (every core but one during a
+ * panic) otherwise kept it active, and the next kernel on that core saw no interrupts.
  */
 #define GIC_IAR_TAKEN           (1ULL << 63)
 static uint64_t gic_active_iar[MAX_CPUS];
@@ -360,13 +355,11 @@ gic_v3_irq_quiesce(void)
 }
 
 /*
- * This processor is leaving for good: the firmware is about to be asked to switch it off
- * (psci_smp_cpu_off(), and the boot processor in the loader's stub when the kernel has a core of
- * its own). Nothing may be left that could interrupt it. The redistributor outlives the core, and
- * so does what is pending in it: the "stop" signal that reached a core whose interrupts were off
- * (every core is in that state while another one panics), or its timer. A core asked to go with
- * an interrupt pending and the CPU interface still passing it on does not go cleanly, and the
- * next kernel that is started on it hangs.
+ * This CPU is leaving for good (psci_smp_cpu_off(), or the boot CPU in the loader's stub). Nothing
+ * may be left that could interrupt it: the redistributor outlives the core and keeps pending
+ * interrupts (a "stop" signal that arrived with interrupts off, or the timer). A core switched off
+ * with an interrupt pending and the CPU interface still forwarding hangs the next kernel started on
+ * it.
  */
 void
 gic_v3_irq_cpu_shutdown(void)

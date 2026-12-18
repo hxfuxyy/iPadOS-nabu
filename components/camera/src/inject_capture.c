@@ -184,10 +184,9 @@ create_device_and_stream(id self, SEL selector)
 	device = class_createInstance(device_class, 0);
 	stream = class_createInstance(stream_class, 0);
 	/*
-	 * Retained there as Apple's own would be: object_setIvar() stores without retaining where the runtime
-	 * does not know the ivar to be strong -- it did not here -- and the release below then freed our stream
-	 * under FigFlashlightLocal: cameracaptured died in objc_msgSend at its first message to it (far 0x10, the
-	 * freed object's class zeroed).
+	 * Retained as Apple's would be: object_setIvar() does not retain when the runtime does not know
+	 * the ivar is strong, and the release below then freed our stream under FigFlashlightLocal
+	 * (cameracaptured crashed in objc_msgSend).
 	 */
 	object_setIvarWithStrongDefault(self, device_ivar, device);
 	object_setIvarWithStrongDefault(self, stream_ivar, stream);
@@ -353,13 +352,11 @@ quality_prioritization(id self, SEL selector)
 }
 
 /*
- * A photograph's noise reduction and fusion scheme, 2 at the most: N104's plist says 4 (unified bracketing), and
- * the graph had FigCaptureStillImageUnifiedBracketingSinkPipeline make its BWUBNode, whose processor coordinator
- * is NRF's: NRF's DenoiseFusePipeline needs kernels with imageblock inputs (adjustEvmPyramidColor), which a GPU
- * without tile shaders has no way to run, so the coordinator failed when the graph went live, and every
- * photograph with it (-16808, "Processor coordinator setup previously failed"; logs/235342-run.log in
- * hakios-sm7325). Scheme 2 is what iOS 16.5 had for this phone (D22's plist): FigCaptureStillImageSinkPipeline,
- * whose noise reduction is BWGNRNode -- passed by below, as it was there.
+ * Still noise reduction and fusion scheme 2 at most. N104's plist says 4 (unified bracketing),
+ * whose NRF DenoiseFusePipeline needs imageblock kernels (adjustEvmPyramidColor) that a GPU without
+ * tile shaders cannot run, so every photo failed (-16808, "Processor coordinator setup previously
+ * failed"). Scheme 2 is what iOS 16.5 had for this phone (D22): FigCaptureStillImageSinkPipeline
+ * with BWGNRNode, passed by below.
  */
 static int_getter original_scheme;
 
@@ -378,9 +375,9 @@ fusion_scheme(id self, SEL selector)
 }
 
 /*
- * N104's formats give their photographs as packed 10-bit buffers ('pf20', "UsesPacked10BitFirmwareStillImage
- * OutputPixelFormat"), which the camera's ISP here does not write (camera_device.c: 420f, 420v, BGRA): the
- * photograph's buffer stayed empty ("StillImage: 4224x2376 pf20 buffers are not for this ISP"). 8-bit stills.
+ * N104's formats deliver stills as packed 10-bit 'pf20'
+ * ("UsesPacked10BitFirmwareStillImageOutputPixelFormat"), which this ISP does not write
+ * (camera_device.c: 420f, 420v, BGRA); the still buffer stayed empty. Use 8-bit stills.
  */
 static BOOL
 no_packed_stills(__unused id self, __unused SEL selector)
@@ -395,12 +392,11 @@ no_packed_stills(__unused id self, __unused SEL selector)
 }
 
 /*
- * No HDR photographs: with scheme 2 the still image pipeline put a BWHDRNode before the noise reduction wherever
- * the format says HDR (N104's do), and the node's sample buffer processor is the iPhone's, which is not here:
- * -[BWHDRNode _setupSampleBufferProcessor] read through NULL when the graph went live, and cameracaptured died of
- * it at every start of the camera (SIGSEGV, far 8; logs/092322-run.log in hakios-sm7325). A bracket of exposures
- * has nothing to fuse it here anyway. (The pipeline's configuration takes it with a direct setter, -setHdrSupported:,
- * which the runtime does not see: the format's answer is where it comes from.)
+ * No HDR stills: with scheme 2 the pipeline puts a BWHDRNode before noise reduction wherever the
+ * format says HDR (N104's do), and its sample buffer processor is the iPhone's, missing here:
+ * -[BWHDRNode _setupSampleBufferProcessor] read through NULL and cameracaptured crashed at every
+ * camera start. The pipeline takes it through a direct setter (-setHdrSupported:) the runtime does
+ * not see, so the format's answer is changed instead.
  */
 static BOOL
 no_hdr(__unused id self, __unused SEL selector)
@@ -1092,11 +1088,10 @@ camera_init(void)
 	}
 	passed_by("BWVideoDefringingNode");
 	/*
-	 * The preview stitcher joins the wide camera's preview with the ultra wide's (the frame's outside); there is
-	 * one camera here, and its Core Image kernels (BWPreviewStitcherNodeCoreImageArchive's, compiled anew by
-	 * our Metal compiler) gave pictures of zeros: the preview's frames were displayed (BWImageQueueSinkNode, about
-	 * 8 a second) and every one of them was black, green where the zoom button's glass took its colour. The wide
-	 * camera's buffer is passed on as it is; the Preview Scaler after it makes it the preview's size.
+	 * The preview stitcher joins the wide preview with the ultra wide one. There is one camera here,
+	 * and its Core Image kernels (compiled by our Metal compiler) output zeros: every preview frame
+	 * was black. The wide camera's buffer is passed on as it is; the Preview Scaler after it scales it
+	 * to the preview size.
 	 */
 	replace("BWPreviewStitcherNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
 	audio_source_class = objc_getClass("BWAudioSourceNode");
@@ -1125,10 +1120,9 @@ camera_init(void)
 }
 
 /*
- * The Preview Scaler (a BWPixelTransferNode of the preview sink, crop mode 1) crops each buffer to the rect in its
- * metadata ("FinalCropRect"), which the preview stitcher wrote NaN (its camera information has no base zoom factor
- * here): the transfer from a NaN rect is -21774 and the preview stays dark. In crop mode 0 the node takes the whole
- * buffer: the preview is the camera's picture as it is, its overscan included, but a picture.
+ * The Preview Scaler (BWPixelTransferNode, crop mode 1) crops to the "FinalCropRect" metadata,
+ * which the stitcher wrote as NaN (no base zoom factor here); the transfer then fails with -21774
+ * and the preview stays dark. Crop mode 0 takes the whole buffer, overscan included.
  */
 typedef void (*crop_mode_fn)(id, SEL, int);
 static crop_mode_fn original_set_crop_mode;
@@ -1239,11 +1233,9 @@ pixel_transfer_render(id self, SEL sel, CMSampleBufferRef sample, id input)
 }
 
 /*
- * The stitcher, passed by (below), also turned the camera's landscape buffer (4032x3024) into the preview's
- * portrait (828x1792), by the rotation the graph gives it (setRotationDegrees:). Passed by, the Preview Scaler
- * scaled the landscape buffer into the portrait one and wrote only bands of it: the rest of each frame stayed the
- * YCbCr black of an unwritten buffer (logs/054046-run.log, fb_yuv's profile). The rotation is handed to the
- * Preview Scaler instead.
+ * The stitcher also rotated the landscape camera buffer (4032x3024) into the portrait preview
+ * (828x1792) by setRotationDegrees:. Without it the Preview Scaler wrote only bands of the portrait
+ * buffer and the rest stayed black. The rotation is handed to the Preview Scaler instead.
  */
 typedef void (*rotation_fn)(id, SEL, int);
 static rotation_fn original_stitcher_rotation;

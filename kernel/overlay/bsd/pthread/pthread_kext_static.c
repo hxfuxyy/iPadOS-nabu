@@ -1,12 +1,6 @@
 /*
- * Starts the pthread kernel extension when it is linked statically into the
- * kernel image.
- *
- * com.apple.kec.pthread (open source, libpthread/kern) normally arrives as a
- * prelinked kext whose start routine registers its function table with
- * pthread_shims.c. This configuration has no kext loading at all, so the kext
- * is built as libpthread_kext.a, linked in, and started from here before
- * bsd_init() needs it.
+ * Starts the statically linked pthread kext (com.apple.kec.pthread, built as libpthread_kext.a)
+ * before bsd_init() needs it, since this kernel loads no kexts.
  */
 #include <mach/kmod.h>
 #include <kern/startup.h>

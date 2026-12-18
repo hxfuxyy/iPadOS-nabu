@@ -441,11 +441,11 @@ tx_put_locked(const uint8_t *bytes, size_t length)
 }
 
 /*
- * What bluetoothd put into the channel's TX ring: into the line, its slots given back -- as far as the line has room. A
- * packet it has no room for yet is left in its slot, and those after it, in their order: the channel is told once the
- * line has drained (carry), and bluetoothd's next sync takes them. (One longer than the whole line could never go: it is
- * dropped.) A command or an ACL packet thrown away instead would leave bluetoothd waiting for an answer, or for the
- * credit of a packet, that never comes.
+ * Move what bluetoothd put in the channel's TX ring into the line, returning its slots, as far as
+ * the line has room. A packet that does not fit yet stays in its slot with those after it, in
+ * order; the channel is told once the line drains (carry) and bluetoothd's next sync takes them. A
+ * packet longer than the whole line is dropped. Dropping commands or ACL packets otherwise would
+ * leave bluetoothd waiting for a reply or a credit forever.
  */
 static errno_t
 pipe_sync_tx(__unused kern_nexus_provider_t p, __unused kern_nexus_t n, kern_channel_ring_t ring, __unused uint32_t flags)
@@ -1062,10 +1062,11 @@ carry(__unused void *parameter, __unused wait_result_t result)
 }
 
 /*
- * The Darwin side, made in the order bluetoothd comes to it backwards -- the nodes, the pipe, the kernel control, and
- * the service it looks for last -- and, should a step fail, what the steps before it made taken away again: the
- * controller's driver powers the controller down then, and bluetoothd is not to find a service with nothing behind it.
- * (A second start, or one after a failed start, is refused or tried afresh.)
+ * The Darwin side, built in reverse of the order bluetoothd looks for it (nodes, pipe, kernel
+ * control, then the service it looks for last). If a step fails, what the earlier steps made is
+ * removed again and the controller's driver powers the controller down, so bluetoothd never finds a
+ * service with nothing behind it. A second start, or one after a failure, is refused or retried
+ * from scratch.
  */
 int
 board_bt_start(const struct board_bt_controller *given)

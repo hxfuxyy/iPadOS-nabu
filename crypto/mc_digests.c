@@ -1,12 +1,6 @@
 /*
- * minicrypto: message digests that the kernel's crypto interface needs but
- * that are not part of the SHA-256-only "built-in corecrypto" shipped in the
- * XNU sources: MD5, SHA-1, SHA-384 and SHA-512.
- *
- * Written from the public algorithm specifications (RFC 1321, FIPS 180-4).
- * The constant tables were generated from their mathematical definitions.
- * Plain portable C, no assembly; correctness is checked at boot against
- * reference vectors (see mc_digest_selftest).
+ * minicrypto: MD5, SHA-1, SHA-384 and SHA-512, which the XNU sources' built-in corecrypto (SHA-256
+ * only) lacks. Written from RFC 1321 and FIPS 180-4; checked at boot by mc_digest_selftest.
  */
 #include <corecrypto/ccdigest.h>
 #include <corecrypto/ccdigest_priv.h>

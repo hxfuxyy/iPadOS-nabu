@@ -683,25 +683,23 @@ hakios_buttons_init(void)
 }
 
 /*
- * What interrupts would take, instead of looking 60 times a second:
+ * What interrupts would need instead of polling 60 times a second:
  *
- *   - The arbiter has one interrupt line for all the PMICs' peripherals ("periph_irq": through the
- *     power domain controller's pin 1 to the interrupt controller's SPI 481). This kernel has no
- *     driver that takes a hardware interrupt other than the timer's so far; that is the first
- *     thing to add (a handler registered for one more interrupt of the GICv3 the kernel already
- *     drives, and that line unmasked and set to level, high).
- *   - Per channel, the arbiter has an enable bit ("ACC_ENABLE"), a status and a clear register
- *     (in the "chnls" region: 0x100, 0x104, 0x108 of 0x10000 per channel), and per system a
- *     summary of which channels have something. Those are writes to the arbiter, not to a PMIC.
- *   - But the peripheral must be told to raise them as well: for each key a bit in "interrupt
- *     type" (edge), "polarity high" and "polarity low" (both edges), and "enable set". Those are
- *     WRITES TO THE PMIC -- to the power-on block for power and volume down, to the GPIO for
- *     volume up -- unless the firmware has left them set; step 4 prints what it finds there.
- *     After an interrupt the peripheral's latched status is cleared by another write to it.
- *   - Only the system that owns a peripheral's channel gets its interrupts (step 2 prints the
- *     owners).
- * Looking costs two reads of some tens of microseconds each, 60 times a second (the minute's
- * summary line says what they really take), so the reason to want interrupts would not be
- * processor time; it would be a system that sleeps and is to be woken by a key, and this one
- * does not sleep.
+ * - The arbiter has one interrupt line for all PMIC peripherals ("periph_irq": PDC pin 1 to GIC SPI
+ * 481). The kernel needs a handler for it in the GICv3 driver, the line unmasked and set to level
+ * high.
+ *
+ * - Per channel the arbiter has an enable bit ("ACC_ENABLE"), status and clear registers (in
+ * "chnls": 0x100, 0x104, 0x108 of each 0x10000), and per system a summary of channels with pending
+ * interrupts. These are arbiter writes.
+ *
+ * - The peripheral must also be set to raise them: per key a bit in interrupt type (edge), polarity
+ * high and low (both edges) and enable set. These are PMIC writes (the power-on block for power and
+ * volume down, the GPIO for volume up) unless the firmware left them set; step 4 prints what it
+ * finds. After an interrupt the latched status is cleared by another PMIC write.
+ *
+ * - Only the system owning a channel gets its interrupts (step 2 prints the owners).
+ *
+ * Polling costs two reads of some tens of microseconds, 60 times a second, so the reason for
+ * interrupts would be waking a sleeping system by a key, and this one does not sleep.
  */

@@ -1,17 +1,15 @@
 /*
- * The arithmetic of the backlight (bsd/dev/board/backlight.c), apart from any hardware: what a level of
- * the brightness slider is on a panel, what the light around the phone asks for, how the light follows,
- * and the command that tells a DSI panel its brightness. Integers only (the kernel has no floating
- * point), no state, nothing of the kernel's: the same file is compiled by the host tests
- * (workbench/backlight_test.c), so what is tested there is what runs here.
+ * Backlight arithmetic (bsd/dev/board/backlight.c) without hardware: slider level to panel value,
+ * ambient light target, smoothing, and the DSI brightness command. Integers only, no state; also
+ * compiled by workbench/backlight_test.c.
  *
- * Units, everywhere below:
- *   level      0 to 1000, the slider's position (Darwin's DisplayBrightness, 0.0 to 1.0, times 1000). The
- *              slider is perceptual: equal steps look like equal steps, which on a panel whose light
- *              grows in proportion to the number it is given means a power of about 2.2 between the two
- *   raw        the number the panel is given (a DSI panel's DBV, for example 1 to 2047)
- *   millilux   the ambient light, in thousandths of a lux (0 to 100,000 lux and some)
- *   dim        0 to 256: how much of every pixel is kept when the light is made in software
+ * Units:
+ *
+ *   level     0 to 1000, the slider position (Darwin's DisplayBrightness 0.0-1.0 times 1000);
+ *             perceptual, so about a 2.2 power from raw on a linear panel
+ *   raw       the number the panel gets (a DSI panel's DBV, for example 1 to 2047)
+ *   millilux  ambient light in thousandths of a lux (0 to 100,000 lux and some)
+ *   dim       0 to 256: how much of every pixel is kept when the light is made in software
  */
 #ifndef _HAKIOS_BACKLIGHT_CORE_H
 #define _HAKIOS_BACKLIGHT_CORE_H

@@ -3,15 +3,13 @@
 /* UFS survey (ufs=1): what the phone's storage holds, read only            */
 
 /*
- * The phone's storage as Qualcomm's own UFS driver in this UEFI sees it (UFSDxe): every raw
- * logical unit, every GPT partition with its name, place and size, and for the partitions there
- * are reference images of -- firmware-update/ in the ROM's fw.zip -- an FNV-1a hash of exactly
- * as many bytes as the image has, which tools/ufs-survey.py computes from the images on the host.
- * Where the two agree, reading through this driver gives the bytes that are on the flash, and that
- * is the ground a block device for the kernel is to stand on.
+ * The phone's storage as Qualcomm's UFSDxe sees it: every raw logical unit, every GPT partition
+ * (name, place, size), and for partitions with reference images (firmware-update/ in the ROM's
+ * fw.zip) an FNV-1a hash of exactly the image's length, which tools/ufs-survey.py computes on the
+ * host. Matching hashes show this driver returns the bytes on flash.
  *
- * Only read_blocks is ever called here: nothing is written, flushed or reset. It runs before the
- * kernel is started, with UEFI's boot services whole and interrupts on.
+ * Only read_blocks is called: nothing is written, flushed or reset. Runs before the kernel, with
+ * boot services and interrupts on.
  */
 static const struct {
 	const char *name;
@@ -189,10 +187,9 @@ ufs_dump(const char *what, const uint8_t *p, uint64_t n)
 }
 
 /*
- * The start of userdata: where an f2fs (or ext4) of Android's would have its superblock, at 1024
- * and, for f2fs, its copy at 4096 + 1024. Plain text there says the filesystem itself lies on the
- * flash as it is; anything else says it lies under an encryption of the whole partition
- * (Android's metadata encryption, dm-default-key), and only Android can see into it.
+ * The start of userdata: where an f2fs (or ext4) superblock would be, at 1024 and for f2fs also
+ * 4096 + 1024. Plain text there means the filesystem is unencrypted on flash; anything else means
+ * whole-partition metadata encryption (dm-default-key), readable only by Android.
  */
 static void
 ufs_dump_userdata(efi_block_io *bio)
@@ -208,12 +205,10 @@ ufs_dump_userdata(efi_block_io *bio)
 }
 
 /*
- * Android's own system (system, vendor, product, ...) is not in GPT partitions but in logical ones
- * inside "super", which liblp's metadata at its start describes: a geometry at 4096 (and its copy
- * at 8192), then its metadata slots from 12288 on -- each a header and its tables of partitions,
- * extents, groups and block devices. Printed raw for tools/ufs-super.py, which checks their SHA-256 sums and
- * says where in super nothing lies: a place a volume of this port's own could have without
- * anything of Android's being moved.
+ * Android's own partitions (system, vendor, product, ...) are logical ones inside "super",
+ * described by liblp metadata at its start: a geometry at 4096 (copy at 8192), then metadata slots
+ * from 12288 (header, partitions, extents, groups, block devices). Printed raw for
+ * tools/ufs-super.py, which checks their SHA-256 and reports unused space in super.
  */
 static void
 ufs_dump_super(efi_block_io *bio)

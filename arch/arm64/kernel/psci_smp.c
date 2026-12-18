@@ -1,32 +1,22 @@
 /*
- * More than one processor on generic (non-Apple) ARMv8 boards.
+ * Multiple processors on generic (non-Apple) ARMv8 boards.
  *
- * On Apple hardware the other cores are powered up by closed drivers. Here
- * the firmware does it, through the standard power interface of ARM systems
- * (PSCI): CPU_ON starts a core at an address of the caller's choice, CPU_OFF
- * stops the calling core for good. The address we give is the kernel's own
- * reset vector (LowResetVectorBase in start.s), so that a new core takes the
- * path Apple's cores take: it finds its cpu data by its MPIDR, turns the MMU
- * on and comes out in arm_init_cpu(). The calls are made with SMC or, under
- * a hypervisor that implements them itself, with HVC; the boot loader says
- * which (/chosen/psci-method).
+ * The firmware powers cores through PSCI: CPU_ON starts a core at a given address, CPU_OFF stops
+ * the calling core. The address is the kernel's reset vector (LowResetVectorBase in start.s), so a
+ * new core takes Apple's path: finds its cpu data by MPIDR, turns the MMU on and arrives in
+ * arm_init_cpu(). Calls use SMC, or HVC under a hypervisor that implements them
+ * (/chosen/psci-method).
  *
- * The platform expert (iokit/Kernel/GenericARMPE.cpp) registers the cores of
- * the device tree and starts them here, one after the other. Signals between
- * processors are interrupts of the GIC (gic_v3_irq.c).
+ * GenericARMPE.cpp registers the cores from the device tree and starts them here one by one.
+ * Inter-processor signals are GIC interrupts (gic_v3_irq.c).
  *
- * A new core begins with its MMU and caches off, and what it reads then it
- * reads from memory. On real hardware that is not the same as what the
- * running processors see: under Qualcomm's hypervisor on the tablet a line
- * that is dirty in another core's cache is simply not there yet. So before CPU_ON
- * everything that core will read before its MMU is on is written back to
- * memory (psci_smp_start_cpu()), and what it writes in that state is read
- * only after throwing away the reader's cached copy.
+ * A new core starts with MMU and caches off and reads memory directly. Under Qualcomm's hypervisor
+ * a line dirty in another core's cache is not visible yet, so before CPU_ON everything the core
+ * reads with its MMU off is cleaned to memory (psci_smp_start_cpu()), and what it writes then is
+ * read only after invalidating the reader's copy.
  *
- * The other half is the way out. The kernel ends by returning to the boot
- * loader (loader_return.c), and the loader gets back only what it started:
- * one core, the boot processor's. psci_smp_stop_others() makes every other
- * core switch itself off first, wherever it is.
+ * On the way out the kernel returns to the loader (loader_return.c), which gets back only the boot
+ * core: psci_smp_stop_others() makes every other core switch itself off first.
  */
 #include <mach/mach_types.h>
 #include <kern/clock.h>
@@ -81,10 +71,10 @@ extern unsigned long gVirtBase, gPhysBase;
 uint32_t psci_smp_hvc;
 
 /*
- * hakios: where the loader wants the other cores started (/chosen/hakios,secondary-entry), 0 if
- * nowhere in particular. Its code puts the pointer-authentication keys in place first -- under
- * Qualcomm's hypervisor the kernel's own writes to those registers do not take -- and goes on to the
- * address given as the CPU_ON context, the kernel's reset vector.
+ * Where the loader wants the other cores started (/chosen/hakios,secondary-entry), 0 if anywhere.
+ * Its code sets the pointer-authentication keys first (the kernel's own writes to those registers
+ * do not take under Qualcomm's hypervisor), then jumps to the CPU_ON context address, the kernel's
+ * reset vector.
  */
 static uint64_t psci_smp_loader_entry;
 
@@ -351,10 +341,9 @@ psci_smp_stop_rest(void)
 }
 
 /*
- * The system is going back to the boot loader (loader_return()). Returns on the boot processor
- * only, once the other cores are off -- or have been given up on. On any other processor it
- * does not return: that one hands the job to the boot processor, which the loader's side of
- * the return belongs to, and switches itself off like the rest.
+ * The system is going back to the boot loader (loader_return()). Returns on the boot CPU only, once
+ * the other cores are off or given up on. On any other CPU it hands the job to the boot CPU and
+ * switches itself off.
  */
 void
 psci_smp_stop_others(void)

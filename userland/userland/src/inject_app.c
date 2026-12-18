@@ -1,12 +1,10 @@
 /*
- * libhakios-app.dylib: code of ours inside an application, to find out why it dies (see inject.c
- * for how it gets there; build.sh's INJECT names the programs).
+ * libhakios-app.dylib: our code inside an application, to see why it dies (inject.c explains how it
+ * gets there; build.sh's INJECT names the programs).
  *
- * An application that is launched and gone again in a third of a second leaves nothing behind here:
- * there is no crash reporter in this system, and what it writes on its standard error goes nowhere.
- * This gives it a standard error -- the console -- so that the Swift runtime's last words are read,
- * and says the frames of the stack when a signal kills it, under the dyld shared cache's slide,
- * which `ipsw dyld a2s <cache> <address>` turns back into names.
+ * There is no crash reporter here and an app's stderr goes nowhere. This points stderr at the
+ * console, so the Swift runtime's last words are visible, and logs the stack when a signal kills
+ * the app, unslid by the shared cache slide for `ipsw dyld a2s <cache> <address>`.
  */
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -262,10 +260,9 @@ killed(int number, siginfo_t *info, void *context)
 }
 
 /*
- * Two things an application does on its way to a download, said out loud. Sileo queues a package and
- * nothing happens: no connection is made and no error is shown, so the question is how far it gets --
- * does it ask UIKit for a background task (a round trip to another daemon, which can wait for ever if
- * that daemon does not answer), and does it ever start a URL session task, for what address.
+ * Two steps on an app's way to a download, logged: Sileo queues a package and nothing happens, no
+ * connection, no error. Does it ask UIKit for a background task (a round trip that can block
+ * forever), and does it start a URL session task, for which address.
  */
 static unsigned long (*begin_task)(id, SEL, id);
 static void (*resume_task)(id, SEL);
@@ -308,14 +305,12 @@ watched_resume_task(id self, SEL cmd)
 }
 
 /*
- * One setting of Sileo's, set for it at every start: "Show Packages From Canister" (ShowProvisional,
- * on by default). Canister is the search service Sileo asks about packages, and where its servers
- * cannot be reached the asking never stops -- 3810 session tasks in two minutes in one run here,
- * and the download of a package never gets its turn among them. With the setting off Sileo keeps to
- * the repositories themselves, which work. The prefix lives in memory and is new at every boot, so
- * there is nowhere to keep this but here. It is done on the main queue, not here in the library's
- * own initializer: at that point Foundation is loaded but has not run its own initializers yet, and
- * asking it for the defaults then kills the application before it says a word.
+ * Turn off Sileo's "Show Packages From Canister" (ShowProvisional, on by default) at every start.
+ * Canister is Sileo's package search service; when its servers are unreachable Sileo retries
+ * without end (3810 session tasks in two minutes) and downloads never get a turn. The prefix is in
+ * memory and new each boot, so this must be set every time. It runs on the main queue: in the
+ * library initializer Foundation is loaded but not initialized, and reading defaults there kills
+ * the app.
  */
 static void
 keep_to_the_repositories(void)
@@ -432,9 +427,8 @@ spawn_sileo_helper(pid_t *pid, const char *path, const posix_spawn_file_actions_
 }
 
 /*
- * Every program the application starts, with its arguments. Sileo does everything to the system by
- * spawning its set-user-ID helper, which execs apt or dpkg; the arguments are the whole question
- * when apt's answer to Sileo differs from apt's answer on the command line.
+ * Log every program the app starts, with arguments. Sileo does all system changes by spawning its
+ * set-uid helper, which execs apt or dpkg.
  */
 static int
 watched_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
@@ -487,9 +481,8 @@ watched_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *ac
 }
 
 /*
- * A file the application moves or copies itself (NSFileManager, under Swift's FileManager), when it
- * fails: from where, to where, and what the error says. Sileo moves each download into place this
- * way, and says only "The operation couldn't be completed. No such file or directory".
+ * Log failing NSFileManager moves and copies: from, to and the error. Sileo moves each download
+ * into place this way and only reports "No such file or directory".
  */
 static const char *
 text_of(id object)

@@ -1,47 +1,38 @@
 /*
- * The speakers' guard: what the samples go through on their way to the phone's two amplifiers
- * (bsd/dev/board/sound.c's feeder), in place of the protection Android has in the audio DSP.
+ * The speakers' guard: what samples pass through on their way to the two amplifiers
+ * (bsd/dev/board/sound.c's feeder), in place of the speaker protection Android runs in the audio
+ * DSP.
  *
- * Under Android the DSP runs Awinic's algorithm (SKTune, "aw882xx_rx_switch") with each
- * speaker's calibration: it keeps the cone's excursion and the voice coil's temperature in
- * bounds, measuring both through the amplifiers' current and voltage feedback. None of that runs
- * here, and nothing here knows the speakers' parameters (Android's files that can be read have
- * none: the amplifiers' register profile, the battery tables of its "monitor", and in the device
- * tree a range of 4 to 9 ohms for the calibrated resistance). So the guard holds what reaches the
- * speakers to levels that are safe for small phone speakers whatever they are exactly, measured
- * the only way there is without feedback -- from the samples and the amplifiers' level -- and
- * kept well under what the speakers can take at Android's level:
+ * Under Android the DSP runs Awinic's algorithm (SKTune, "aw882xx_rx_switch") with per-speaker
+ * calibration and current/voltage feedback. None of that runs here and the speakers' parameters are
+ * unknown (the readable Android files have none; the device tree gives 4 to 9 ohms of calibrated
+ * resistance). So the guard holds levels to what is safe for small phone speakers in general,
+ * measured from the samples and the amplifiers' level, well under Android's maximum:
  *
- *   high-pass  a second-order Butterworth filter at 200 Hz: a phone's speaker gives out next to
- *              nothing below its resonance (several hundred Hz), and what it is given there only
- *              moves the cone further and heats the coil
- *   power      the power that would reach a speaker, averaged three ways -- over 0.2 s (the
- *              cone and coil at once), 3 s (the voice coil's warming) and 60 s (the magnet and
- *              the frame) -- and the level turned down so that none of the three averages goes
- *              over its limit: 3, 6 and 9 dB under the power of a full-scale sine at Android's
- *              level. Sound of ordinary loudness never comes near them; a sustained full-scale
- *              tone is turned down at once to the first, after seconds to the second and over a
- *              minute to the third, and the level comes back up as the averages fall, as a
- *              speaker cools. The averages go on falling while the amplifiers are off.
- *   peaks      no sample above 3 dB under full scale at Android's level: a limiter that turns
- *              the level down at the sample that would go over (so none does) and lets it come
- *              back with a time constant of 43 ms
- *   monitor    a further reduction that the amplifiers' watch asks for (board/speaker.c:
- *              Android's table for a cold amplifier, and a low battery)
+ *   high-pass  second-order Butterworth at 200 Hz: below resonance (several hundred Hz) a phone
+ *              speaker gives almost nothing, and the signal there only moves the cone and heats the coil
+ *   power      power at the speaker averaged over 0.2 s (cone and coil), 3 s (voice coil heating) and
+ *              60 s (magnet and frame); the level is turned down so none exceeds its limit: 3, 6 and
+ *              9 dB under a full-scale sine at Android's level. Ordinary loudness never gets near; a
+ *              sustained full-scale tone is cut to the first at once, the second after seconds, the
+ *              third over a minute, and recovers as the averages fall. They keep falling while the
+ *              amplifiers are off.
+ *   peaks      no sample above 3 dB under full scale at Android's level: a limiter that acts at the
+ *              sample that would exceed it and releases with a 43 ms time constant
+ *   monitor    further reduction requested by the amplifiers' watch (board/speaker.c: Android's
+ *              table for a cold amplifier, and a low battery)
  *
- * Before all that, a gain (sound_gain, at most 12 dB): Darwin's own processing for the iPhone X's
- * speaker keeps even a full-scale tone at its top volume 12.6 to 14.3 dB under full scale, so
- * without it Darwin at the top would stay that much under Android at the top. What it lifts over
- * full scale is held to full scale by the peak limiter (or to its lower limit), never clipped.
+ * First a gain (sound_gain, at most 12 dB): Darwin's processing for the iPhone X speaker keeps a
+ * full-scale tone 12.6 to 14.3 dB under full scale at top volume, so without it Darwin would stay
+ * that much under Android. What it pushes over full scale is held by the peak limiter, never
+ * clipped.
  *
- * All the limits are in terms of the speakers: a signal at full scale with the amplifiers at
- * Android's level (the loudest they are ever set to) is 0 dB. With the amplifiers turned down
- * (sound_below) the same samples are that much quieter at the speakers, and the guard holds them
- * back only that much later. Everything is integer arithmetic (the kernel's threads do no
- * floating point); fractions are in Q30 unless said otherwise.
+ * Limits are relative to the speakers: full scale at Android's level (the loudest ever set) is 0
+ * dB. With the amplifiers turned down (sound_below) the guard acts correspondingly later. Integer
+ * arithmetic only (kernel threads do no floating point); fractions are Q30 unless stated.
  *
- * One caller at a time (the feeder); hakios_guard_attenuation() and hakios_guard_monitor() may
- * be called from another thread.
+ * One caller at a time (the feeder); hakios_guard_attenuation() and hakios_guard_monitor() may be
+ * called from another thread.
  */
 #include <stdbool.h>
 #include <stdint.h>

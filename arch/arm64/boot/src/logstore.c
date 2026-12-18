@@ -53,10 +53,9 @@ static uint8_t block_buffer[BLOCK_BUFFER_SIZE] __attribute__((aligned(0x2000)));
 static const char *staged_data = out_buf;
 static uint64_t staged_len;
 /*
- * Where the last run's kernel log is in out_buf, from its separator to its end marker. It stays after the
- * loader's own log until the next run begins: a log composed again ("oem log", a write of the partition)
- * used to be the loader's alone, and a host that asked for the log just after the kernel came back got
- * that and not what the kernel said.
+ * Where the last run's kernel log is in out_buf, from its separator to its end marker. It stays
+ * after the loader's own log until the next run begins, so a log composed again ("oem log", a
+ * partition write) still includes the kernel's part.
  */
 static uint64_t kernel_part_at, kernel_part_len;
 

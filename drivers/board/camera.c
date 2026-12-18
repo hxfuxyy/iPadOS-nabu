@@ -138,11 +138,10 @@ bus_give_back(struct bus *b)
 }
 
 /*
- * The bus taken for a transaction. A sensor stopped in the middle of a byte -- the camera switched
- * away from it between frames, its digital rail left on because the driver found it on -- goes on
- * holding the data line down: it is clocked out of that byte (board/i2c_gpio.h). This is what kept
- * the wide camera's bus (CCI 0 master 1) for the rest of a session once Camera.app had switched to
- * the front camera and back.
+ * Take the bus for a transaction. A sensor stopped mid-byte (the camera switched away between
+ * frames with its digital rail left on) keeps holding SDA low; it is clocked out of that byte
+ * (board/i2c_gpio.h). This used to hold the wide camera's bus (CCI 0 master 1) for the rest of a
+ * session after Camera.app switched to the front camera and back.
  */
 static bool
 bus_take(struct bus *b)
@@ -323,11 +322,10 @@ pgpio_read_all(uint8_t *regs)
 /* ---- the PM8008i ----------------------------------------------------------------------------------- */
 
 /*
- * The PM8008i's I2C is bit-banged, on a bus whose lines the phone's own firmware holds as well, and
- * a transfer now and then goes unanswered -- more often the longer the run, and most often right
- * after the camera has been switched off and on again. Taken for a fault the first time, the camera
- * was gone for the rest of the run (give_up: nothing more is written); asked again, the chip
- * answers. The number of goes that were needed is said at the end of the run.
+ * The PM8008i's I2C is bit-banged on lines the phone's firmware also drives, and transfers
+ * sometimes go unanswered, more often later in a run and right after the camera is power-cycled.
+ * Treated as fatal, the camera was gone for the run; retried, the chip answers. The number of
+ * attempts needed is logged at the end of the run.
  */
 
 /*
@@ -664,29 +662,31 @@ static vm_offset_t smmu;
 /* ---- the camera subsystem (Titan 165): rails, PLL0, clocks ------------------------------------------- */
 
 /*
- * cam=3: the path a picture takes, tried first with the CSID's own test pattern generator, so that
- * nothing outside the SoC is involved: CSID-lite 0 (0xacc8000, "csid-lite165": the register layout
- * of Android's cam_ife_csid_lite17x.h) makes RAW10 frames of a colour bar and sends them down its
- * RDI 0 path to IFE-lite 0 (0xacc4000, "vfe-lite165": cam_vfe_lite16x.h, the bus of
- * cam_vfe_bus_ver2.c), whose write master 0 writes each frame as it comes (Android's RDI frame mode)
- * to memory through the SMMU, as stream 0x800 with the mask 0x4e0 (dt: msm_cam_smmu_ife), into a
- * context of ours. The memory is one physically contiguous piece that the loader hands to the host
- * after the run ("the first generation's xl camera"; components/camera/tools/camraw.py makes pictures of it).
+ * cam=3: the picture path, tried first with the CSID's own test pattern so nothing outside the SoC
+ * is involved. CSID-lite 0 (0xacc8000, "csid-lite165", register layout of Android's
+ * cam_ife_csid_lite17x.h) makes RAW10 colour bar frames and sends them down RDI 0 to IFE-lite 0
+ * (0xacc4000, "vfe-lite165": cam_vfe_lite16x.h, bus of cam_vfe_bus_ver2.c), whose write master 0
+ * writes each frame (Android's RDI frame mode) through the SMMU as stream 0x800 mask 0x4e0 (dt:
+ * msm_cam_smmu_ife) into one of our contexts. The memory is one contiguous piece the loader hands
+ * to the host after the run (components/camera/tools/camraw.py makes pictures of it).
  *
- * What it takes, in Android's order and with Android's numbers (camcc-yupik.c, gcc-yupik.c, the
- * device tree's clock rates at the "svs" level of csid-lite 0, the sensor's csiphy and cpas):
- *   RPMh   CX at SVS (128) for camcc's clocks at 400 MHz, MX at SVS_L1 (192) for PLL0's 1.2 GHz --
- *          asked through DRV 2's second TCS for requests made at once, as camcc's vdd_cx and vdd_mx
- *          votes are, and given back (position 0) at the end: DRV 2 holds no other vote on them
- *          (cam=1 looks: none of its TCSs has a command for either)
- *   GCC    camera_hf_axi, camera_sf_axi (where each is: the SoC file's camera { }, as all the clocks below)
- *   camcc  PLL0 (Lucid, as the SoC file's pll0-config: 1200 MHz on an SM7325), then the RCGs
- *          slow_ahb 80 MHz, camnoc_axi 150, cphy_rx 400, csiNphytimer 300, ife_lite_0_csid 400,
- *          ife_lite_0 400 (all from PLL0's even (600) or odd (400) output) and the branches
- *          cpas_ahb, camnoc_axi, csiphyN, csiNphytimer, ife_lite_0_csid, ife_lite_0_cphy_rx,
- *          ife_lite_0 (the clocks the device tree gives cpas, the csiphy and csid-lite 0; N is the
- *          sensor's CSIPHY: 2 for the macro one and for the test pattern, 1 for the wide one)
- * Everything is taken back in the reverse order at the end, and on any fault.
+ * In Android's order and with its numbers (camcc-yupik.c, gcc-yupik.c, the device tree's "svs"
+ * rates for csid-lite 0, the sensor's csiphy and cpas):
+ *
+ * - RPMh CX at SVS (128) for camcc at 400 MHz and MX at SVS_L1 (192) for PLL0's 1.2 GHz, via DRV
+ * 2's second active TCS like camcc's vdd_cx/vdd_mx votes, released (position 0) at the end; DRV 2
+ * holds no other vote on them (cam=1 checks);
+ *
+ * - GCC camera_hf_axi, camera_sf_axi (locations from the SoC file's camera { }, as for all clocks
+ * below);
+ *
+ * - camcc PLL0 (Lucid, pll0-config: 1200 MHz on SM7325), then RCGs slow_ahb 80 MHz, camnoc_axi 150,
+ * cphy_rx 400, csiNphytimer 300, ife_lite_0_csid 400, ife_lite_0 400 (from PLL0's even 600 or odd
+ * 400 output), and branches cpas_ahb, camnoc_axi, csiphyN, csiNphytimer, ife_lite_0_csid,
+ * ife_lite_0_cphy_rx, ife_lite_0. N is the sensor's CSIPHY: 2 for the macro and the test pattern, 1
+ * for the wide.
+ *
+ * Everything is undone in reverse order at the end and on any fault.
  */
 #define RSC_IRQ_STATUS          (RSC_TCS_BASE + 0x04)
 #define RSC_IRQ_CLEAR           (RSC_TCS_BASE + 0x08)
@@ -1171,16 +1171,14 @@ ife_config(uint64_t address, uint32_t frame_bytes, uint32_t frame_inc)
  */
 
 /*
- * The wide camera's lens: a voice-coil motor driven by a Dongwoon DW9800 on the sensor's own I2C at
- * 0x0c (the module file's actuatorDriver, "<phone>_sunny_s5khm2sd_dw9800_wide"), powered by the
- * PM8350C's L9 (the device tree's actuator0: cam_vaf at 2.8 V, a regulator the SD card's slot has as
- * its vdd too; RPMh's "ldoc9"). The module file's initialisation, as it is: 0x02 = 0x01 (power down),
- * 0x02 = 0x00 and 1 ms, 0x02 = 0x02 (ring control), 0x06 = 0x40 (SAC3), 0x07 = 0x07 (its timing), the
- * position 0x190 and 20 ms, then 0x12c. The position is ten bits, 0x03 (the high two) and 0x04 written
- * together (its registerParam). Those registers only are written. A sensor without focus-motor has a
- * fixed lens. When the motor does not answer, its supply (the sensor node's focus-supply) is switched
- * on (and back off at the end) and it is asked again; at the end the lens is let down to 0 and the chip
- * powered down.
+ * The wide camera's lens: a voice-coil motor driven by a Dongwoon DW9800 on the sensor's I2C at
+ * 0x0c (actuatorDriver "<phone>_sunny_s5khm2sd_dw9800_wide"), powered by PM8350C L9 (dt actuator0:
+ * cam_vaf at 2.8 V, shared with the SD slot's vdd; RPMh "ldoc9"). Init, from the module file: 0x02
+ * = 0x01 (power down), 0x02 = 0x00 and 1 ms, 0x02 = 0x02 (ring control), 0x06 = 0x40 (SAC3), 0x07 =
+ * 0x07 (timing), position 0x190 and 20 ms, then 0x12c. The position is ten bits, 0x03 (high two)
+ * and 0x04 written together. Only those registers are written. A sensor without focus-motor has a
+ * fixed lens. If the motor does not answer, its supply (focus-supply) is switched on (and off at
+ * the end) and it is asked again. At the end the lens is lowered to 0 and the chip powered down.
  */
 #define VRM_VOLTAGE             0x0             /* an RPMh VRM resource's registers (rpmh-regulator.c) */
 #define VRM_ENABLE              0x4
@@ -1189,23 +1187,20 @@ ife_config(uint64_t address, uint32_t frame_bytes, uint32_t frame_inc)
 /* ---- cam=5: the wide camera for Darwin (/dev/hakios-camera) ------------------------------------------- */
 
 /*
- * The sensor's frames for a program (Darwin's camera stack in mediaserverd, libhakios-media.dylib), for
- * as long as it holds /dev/hakios-camera open (sys/board/camera.h): the sensor powered up and
- * streaming at the first read after the open, everything down again at the last close, after
- * IDLE_MS without a read, and on any fault (and then for the rest of the run). The sequence is
- * cam=4's. The frames go into three places in turn (kernel memory, mapped page by page through the
- * SMMU): one the IFE writes, one a read may be copying, one ready.
+ * Sensor frames for a program (mediaserverd's libhakios-media.dylib) while it holds
+ * /dev/hakios-camera open (sys/board/camera.h): powered and streaming at the first read after open,
+ * down again at the last close, after IDLE_MS without a read, and on any fault (then for the rest
+ * of the run). Sequence as cam=4. Frames rotate through three buffers (kernel memory mapped page by
+ * page through the SMMU): one the IFE writes, one a read may copy, one ready.
  *
- * Which place the IFE writes: at each start of frame (RDI 0's SOF, polled every millisecond) the
- * address of the place for the frame after it goes to the write master, which takes it at the next
- * SOF (the register update is latched there): a whole frame's time to give it in, not the blanking
- * between two frames. Should no address be waiting at an SOF (the write master's frame increment is
- * 0 here: it then writes the frame where the last one went, not past it), that frame is counted as
- * written over. The exposure the program asks for is written between two frames, after
- * the address, in the sensor's group hold; it counts from the second frame after.
+ * At each start of frame (RDI 0 SOF, polled every millisecond) the next buffer's address goes to
+ * the write master, which latches it at the following SOF, so there is a whole frame to provide it.
+ * With no address waiting (frame increment is 0 here) the frame overwrites the previous one and is
+ * counted as lost. Requested exposure is written between frames, after the address, under the
+ * sensor's group hold, and takes effect two frames later.
  *
- * A picture for the host (HAKIOS_CAMERA_KEEP: what the program made of a frame) goes into one
- * piece of memory the loader hands over after the run, as cam=3 and cam=4's frames do (the first generation's xl camera).
+ * A picture for the host (HAKIOS_CAMERA_KEEP) goes into a memory piece the loader hands over after
+ * the run, as with cam=3 and cam=4.
  */
 #define RING                    3
 #define IDLE_MS                 3000
@@ -1259,13 +1254,11 @@ darwin_ms(void)
 }
 
 /*
- * cam_fake=1 (with cam=5): synthetic /dev/hakios-camera colour-chart frames without hardware camera access.
- * Sensors, modes and frame headers match cam=5 without touching physical camera hardware:
- * frames are a colour chart made here -- eight bars (white, beige, red, yellow, green,
- * cyan, blue, 18 % grey) over a grey ramp -- in RAW10 in the sensor's own Bayer order, as bright as the
- * exposure asked for makes them, so that everything above the kernel (the ISP of camera_test and of
- * the media library, the capture graph, Camera.app) has a known test chart.
- * cam_fake_fps: frames per second (default 5).
+ * cam_fake=1 (with cam=5): synthetic /dev/hakios-camera frames without touching camera hardware.
+ * Sensors, modes and headers match cam=5; frames are a colour chart (eight bars: white, beige, red,
+ * yellow, green, cyan, blue, 18 % grey, over a grey ramp) in RAW10 in the sensor's Bayer order,
+ * scaled by the requested exposure, so the ISPs, the capture graph and Camera.app see a known
+ * chart. cam_fake_fps: frames per second (default 5).
  */
 
 /* the bars' linear reflectance, R, G, B in thousandths */

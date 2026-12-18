@@ -1,16 +1,13 @@
 /*
- * en0: a network interface that is Ethernet as far as the rest of the kernel and Darwin can tell.
+ * en0: a network interface that is Ethernet to the rest of the kernel and to Darwin.
  *
- * Darwin expects its interfaces from IONetworkingFamily, which this kernel does not have; the BSD
- * half of the kernel does not need it. The interface is made with the kernel's own interface
- * KPI, the way bsd/net/if_fake.c makes its "feth": family Ethernet, the stock Ethernet framing
- * and demultiplexing, one function that is given a frame to send and one call to hand a frame
- * that has arrived to the stack. What Darwin's user space makes of an interface that has no
- * IOKit object behind it is another matter: see userland/src/net_test.m.
+ * There is no IONetworkingFamily here; the interface is made with the kernel's interface KPI, as
+ * bsd/net/if_fake.c makes "feth": Ethernet family, stock framing and demux, one function to send a
+ * frame and one call to pass a received frame to the stack. How Darwin's user space treats an
+ * interface without an IOKit object: see userland/src/net_test.m.
  *
- * What carries the frames is a link driver's business; sys/board/net.h is all that the two
- * know of each other. Interfaces include en0 for Wi-Fi / USB networking and en1 for
- * packet links, each with its link, its state and its thread.
+ * The frames are carried by a link driver; sys/board/net.h is all the two share. Interfaces: en0
+ * for Wi-Fi / USB networking and en1 for packet links, each with its link, state and thread.
  */
 #include <kern/clock.h>
 #include <kern/kalloc.h>

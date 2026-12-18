@@ -1,26 +1,18 @@
 /*
- * A driver's access to memory-mapped registers: rd(address) and wr(address, value), 32 bits each,
- * on what ml_io_map() returned. One place for what every driver had a copy of, and for the three
- * ways an access is made. A driver says which it needs before it includes this file:
+ * Register access for drivers: rd(address) and wr(address, value), 32 bits, on what ml_io_map()
+ * returned. A driver picks one of three modes before including this file:
  *
- *   (nothing)                  a volatile load or store, as the compiler writes it. For registers
- *                              that are the hardware's own.
- *   #define HAKIOS_MMIO_SYNC   the same, and each write is followed by "dsb sy": the write has
- *                              reached the device before the next line runs. For sequences where
- *                              the order of a write and what follows it (a delay, a read of
- *                              another block) matters.
- *   #define HAKIOS_MMIO_EXACT  one access is one plain "ldr" or "str" of a general register, in a
- *                              function of its own. Some of what a phone's kernel touches (the
- *                              SMMU at least) is not the hardware but the hypervisor's imitation
- *                              of it: the access traps and is carried out on our behalf, which
- *                              works for the simplest instruction forms only, and the vendor's SMMU
- *                              driver warns that this imitation "goes horribly wrong" for a store
- *                              of the zero register. So the compiler does not get to choose the
- *                              instruction.
+ *   (nothing)             volatile load or store, as the compiler writes it; for real hardware
+ *   HAKIOS_MMIO_SYNC      the same, with "dsb sy" after each write, for sequences where a write must
+ *                         reach the device before what follows (a delay, another block's read)
+ *   HAKIOS_MMIO_EXACT     each access is one plain "ldr" or "str" of a general register in its own
+ *                         function. Some devices (at least the SMMU) are the hypervisor's emulation:
+ *                         the access traps and is replayed, which works only for the simplest forms,
+ *                         and the vendor's SMMU driver warns it "goes horribly wrong" for a store of
+ *                         the zero register.
  *
- * A test of a driver on a host builds it with HAKIOS_MMIO_TEST defined and provides
- * hakios_test_rd() and hakios_test_wr(), behind which it puts a model of the registers
- * (workbench/README.md); the driver's code is the same either way.
+ * A host test builds the driver with HAKIOS_MMIO_TEST and provides hakios_test_rd() and
+ * hakios_test_wr() over a register model (workbench/README.md); the driver code is the same.
  */
 #ifndef HAKIOS_MMIO_H
 #define HAKIOS_MMIO_H

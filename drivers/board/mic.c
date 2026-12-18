@@ -1011,12 +1011,11 @@ dsp_off(uint16_t port)
 /* ---- mic=9: the microphone for Darwin ------------------------------------------------------------------- */
 
 /*
- * What the microphone hears goes into a ring, and /dev/hakios-mic gives it to Darwin's audio server
- * (HakiosAudio.driver's device "Codec", components/audio/audio_plugin.c): 16-bit samples, one channel,
- * 48 kHz. The path is up only while the device is open (the audio server opens it when its input
- * starts and closes it when it stops), and a read never waits: it gives what has come, keeping the
- * reader about 40 ms behind the DSP (it comes in 20 ms periods), and nothing until that much is
- * there; the audio server makes up the rest with silence.
+ * Microphone samples go into a ring, and /dev/hakios-mic gives them to Darwin's audio server
+ * (HakiosAudio.driver's device "Codec", components/audio/audio_plugin.c): 16-bit mono at 48 kHz.
+ * The path is up only while the device is open (input start to stop). Reads never wait: they return
+ * what has arrived, keeping the reader about 40 ms behind the DSP (which delivers 20 ms periods);
+ * the audio server fills the rest with silence.
  */
 #define RING_FRAMES             65536
 #define RING_KEEP               2880

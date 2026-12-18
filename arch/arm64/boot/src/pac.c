@@ -2,17 +2,14 @@
 /*
  * Pointer authentication of the kernel image.
  *
- * An -arch arm64e kernel has pointers in it that carry a __ptrauth qualifier -- C++ vtables, the
- * syscall table, and the fields XNU declares with XNU_PTRAUTH_SIGNED_PTR -- and the linker writes
- * those as chained "auth" fixups: what is in the file has to be signed, before the kernel runs,
- * with the key of the field it lives in.  Only the loader can do that here: dyld does it for user
- * processes, Apple's kernelcache generator for device kernels, and both have the keys.
+ * An arm64e kernel has __ptrauth pointers (C++ vtables, the syscall table, XNU_PTRAUTH_SIGNED_PTR
+ * fields) written by the linker as chained auth fixups, which must be signed with the field's key
+ * before the kernel runs. Here only the loader can do that.
  *
- * So the loader makes the five keys (pac_std_keys, the kernel's own section, filled in here),
- * programs them into the CPU, and signs the chains with them.  The kernel loads the same keys from
- * that section when it starts (PAC_INIT_KEY_STATE, osfmk/arm64/pac_std_asm.h) and signs and
- * authenticates with them from then on.  Keys are random per boot; the section is 80 bytes of the
- * kernel's __DATA, in a section of its own so that no symbols are needed to find it.
+ * The loader makes the five keys (random per boot), programs them into the CPU, signs the chains,
+ * and stores the keys in the kernel's pac_std_keys section (80 bytes of __DATA, in a section of its
+ * own so no symbols are needed). The kernel loads the same keys at start (PAC_INIT_KEY_STATE,
+ * osfmk/arm64/pac_std_asm.h).
  */
 
 static uint64_t
@@ -65,10 +62,9 @@ pac_program_keys(const uint64_t *k)
 }
 
 /*
- * SCTLR_EL1.EnIA/EnIB/EnDA/EnDB: without them the signing instructions execute as NOPs.  The bit
- * positions are architectural (ARM DDI 0487, SCTLR_EL1): EnIA 31, EnIB 30, EnDA 27, EnDB 13 -- not
- * 29/28, which are LSMAOE/nTLSMD (RES1).  The kernel enables the same four bits (proc_reg.h,
- * HAS_STD_PAC); the two have to agree or the loader signs with a key the kernel does not use.
+ * SCTLR_EL1.EnIA/EnIB/EnDA/EnDB: without them the signing instructions are NOPs. Bit positions per
+ * ARM DDI 0487: EnIA 31, EnIB 30, EnDA 27, EnDB 13 (not 29/28, which are LSMAOE/nTLSMD, RES1). The
+ * kernel enables the same four bits (proc_reg.h, HAS_STD_PAC); they must agree.
  */
 static void
 pac_enable(void)
@@ -81,28 +77,18 @@ pac_enable(void)
 }
 
 /*
- * The signature of a pointer depends on the translation regime it names: for a TTBR1 (high) address
- * like every pointer in the kernel image, on TCR_EL1.T1SZ (the size of the high half, which fixes
- * where the PAC bits sit) and on TBI1/TBID1 (whether the top byte is the PAC or is ignored).  The
- * loader runs under the firmware's TCR, whose T1SZ and TBI differ from the kernel's, so a pointer
- * signed here would not authenticate once the kernel installs its own TCR -- the first such
- * authentication faults (FPAC) before the kernel prints a line.  Match the kernel's TTBR1 fields
- * before signing.  The values here are not guesses: they are read straight out of the TCR_EL1 that
- * the kernel's common_start loads (disassembled from this build's mach.*: movk-assembled
- * 0x0008_0022_a51a_251a), so T1SZ=26, TBI1=0, TBID1=0.
+ * A pointer's signature depends on its translation regime: for TTBR1 (kernel) addresses, on
+ * TCR_EL1.T1SZ (where the PAC bits sit) and TBI1/TBID1 (whether the top byte is PAC or ignored).
+ * The firmware's TCR differs from the kernel's, so pointers signed under it fault (FPAC) once the
+ * kernel installs its own. Match the kernel's TTBR1 fields before signing. Values are read from the
+ * TCR_EL1 the kernel's common_start loads (0x0008_0022_a51a_251a): T1SZ=26, TBI1=0, TBID1=0.
  *
- * TBI1/TBID1 fix the placement of the PAC field in a TTBR1 (kernel) pointer.  With TBI1=1 the top
- * byte is ignored and the IA PAC sits only in [54:T1SZ]; with TBI1=0 the top byte is part of the
- * address, so the PAC extends into [63:56] as well.  This bcm2837 build does NOT define
- * CONFIG_KERNEL_TBI, so the kernel runs TBI1=0 and its blraa authenticates an IA pointer with the PAC
- * spread across the top byte too.  If the loader signs under TBI1=1 it writes the PAC only in the low
- * field and leaves the top byte 0xff, so the kernel's autia -- which also checks the top byte -- sees
- * a wrong PAC there and faults.  Data (DA) pointers never exposed this because XNU_PTRAUTH_DATA_PTRS_
- * PLAIN leaves them unsigned, so static_if_init's blraa is the first real auth.  A CPU without
- * FEAT_FPAC (QEMU cortex-a710) does not model TBI-dependent PAC placement and tolerated the mismatch;
- * a real FPAC core (Oryon) faults.  TBID1 is likewise 0 (TCR_TBID1_ENABLE is non-zero only for
- * HAS_APPLE_PAC).  The loader itself only ever reads and writes low (TTBR0) addresses, so leaving the
- * TTBR0 fields alone keeps its own accesses working.  Returns the TCR as it was.
+ * With TBI1=0 the IA PAC extends into bits [63:56]; signing under TBI1=1 leaves the top byte 0xff
+ * and the kernel's autia faults. This build does not define CONFIG_KERNEL_TBI. DA pointers stay
+ * unsigned (XNU_PTRAUTH_DATA_PTRS_PLAIN), so static_if_init's blraa is the first real auth. QEMU's
+ * cortex-a710 (no FEAT_FPAC) tolerates the mismatch; a real FPAC core (Oryon) faults. TBID1 is 0
+ * too (TCR_TBID1_ENABLE is set only for HAS_APPLE_PAC). The loader only touches TTBR0 addresses, so
+ * its TTBR0 fields stay. Returns the old TCR.
  */
 static uint64_t
 pac_match_kernel_tcr(void)

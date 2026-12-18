@@ -596,8 +596,8 @@ copy_file(const char *from, const char *to, int mode, int uid, int gid)
 }
 
 /*
- * Everything under a directory to one owner: the user's corner of the prefix belongs to mobile, and
- * what an application of the prefix makes there later (caches, databases) must belong to it too.
+ * Give everything under a directory to one owner: the user's part of the prefix, and what apps
+ * create there later, belongs to mobile.
  */
 static int
 own_tree(const char *path, int uid)
@@ -639,18 +639,11 @@ own_tree(const char *path, int uid)
 }
 
 /*
- * The rootless prefix of a package manager, /var/jb: the Procursus bootstrap with Sileo in it
- * (components/tweaks/tools/mk-jb.sh) rides in the system image as /jb (or in the boot volume, /private/preboot/jb,
- * with the root on the flash), an APFS image that cannot be written to, while dpkg and apt must be
- * able to write anywhere in their own prefix.
- *
- * Copying all 124 MB of it into the memory filesystem is more than this machine has to spare (the
- * system image is already 2.8 GB of its 4.3 GB), so the prefix is grafted instead: every directory
- * is made for real, and every file and link in it becomes a symbolic link to its twin in /jb. The
- * directories are then writable -- a package that puts a file in /var/jb/usr/bin puts it in memory,
- * next to the links -- while the 114 MB of programs and libraries stay where they are, read only
- * and shared. What dpkg and apt write over rather than beside (their databases and settings) is
- * copied for real: GRAFT_COPY below.
+ * The package manager prefix /var/jb (Procursus bootstrap with Sileo,
+ * components/tweaks/tools/mk-jb.sh) ships read-only as /jb (or /private/preboot/jb), but dpkg and
+ * apt must write anywhere in it. Copying its 124 MB into the memory filesystem costs too much RAM,
+ * so the prefix is grafted: directories are real, files and links become symlinks into /jb. Files
+ * dpkg and apt overwrite in place are copied for real (GRAFT_COPY).
  */
 static int
 copy_tree(const char *from, const char *to, int *files)
@@ -779,22 +772,10 @@ graft_tree(const char *from, const char *to, int top, int *made, int *linked)
 }
 
 /*
- * A configuration file read whole into a fixed buffer, and loudly when it does not fit.
+ * Read a configuration file whole into a fixed buffer, looping on short reads, and complain if it
+ * does not fit.
  *
- * Three places here read a file of ours this way, and all three used to do it with one
- * read() and no check at all, so a file longer than its buffer simply lost its tail. What
- * that looks like is different every time and never looks like a short read: half a program
- * name handed to kern.exec_inject, which then matches nothing and the insertion quietly does
- * not happen; directories of /private/var that are merely absent, which is what cost the
- * package manager's work a long hunt for a missing /var/mobile/tmp; job lines that do not
- * run, which reads as a test that found nothing.
- *
- * The loop matters as much as the size: read() is allowed to return less than it was asked
- * for without being at the end of the file, so a single read() is not enough even when the
- * file does fit. The buffers are still fixed -- this is an init with no allocator worth the
- * name -- but a file that does not fit now says so instead of going quiet.
- *
- * The length, or -1 if there is no such file.
+ * Returns the length, or -1 if there is no such file.
  */
 static ssize_t
 read_whole(const char *path, char *buf, size_t size)
@@ -1710,11 +1691,9 @@ configure_inject(void)
 }
 
 /*
- * The kernel is configured for a very small machine (the size class "xsmall" of
- * config/MASTER.arm64.bcm2837) and so stops at 1024 vnodes, whatever the memory. A Darwin system
- * with an application open needs more: the table fills ("vnode: table is full"), opens wait and
- * idle daemons are killed to free vnodes. Give it what the kernel's own rule gives a bigger
- * configuration -- one for every 64 KB of memory, and 1024 -- up to MAX_VNODES.
+ * The kernel's "xsmall" size class (config/MASTER.arm64.bcm2837) caps vnodes at 1024, which a
+ * Darwin system with an app open exhausts ("vnode: table is full"). Use the kernel's rule for
+ * bigger configurations, one per 64 KB of memory plus 1024, up to MAX_VNODES.
  */
 #define MAX_VNODES      32768
 

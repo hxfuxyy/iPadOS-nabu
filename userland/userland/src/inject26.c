@@ -1,16 +1,14 @@
 /*
- * libhakios26.dylib: the touch screen and the buttons for Darwin 26's backboardd.
+ * libhakios26.dylib: touch screen and buttons for Darwin 26's backboardd.
  *
- * backboardd is the HID event server, and without Apple's multitouch driver it has no touch
- * screen. This library (inserted by the kernel, see kern.exec_inject and build.sh's INJECT) gives
- * it one: a "virtual" HID service that turns the samples of /dev/hakios-touch -- from the phone's
- * own touch controller, or from rwtouch -- into the events Apple's
- * driver would have sent, and a consumer-control service for the buttons.
+ * Without Apple's multitouch driver backboardd has no touch screen. This library (inserted by the
+ * kernel: kern.exec_inject, build.sh's INJECT) adds a virtual HID service that turns
+ * /dev/hakios-touch samples (from the touch controller or rwtouch) into the events Apple's driver
+ * would send, and a consumer-control service for the buttons.
  *
- * Only public-ish IOKit HID calls are used (IOHIDVirtualServiceClient*, IOHIDEvent*), no address
- * inside the shared cache: nothing here depends on a build of Darwin. (src/inject.c is the Darwin 16.5
- * library, whose window server patches are 16.5's addresses; the input code is the same.)
- * Lines go to stderr and to the console, "hakios26: ...".
+ * Only IOKit HID calls (IOHIDVirtualServiceClient*, IOHIDEvent*), no shared cache addresses, so it
+ * does not depend on a Darwin build. src/inject.c is the Darwin 16.5 version. Logs go to stderr and
+ * the console as "hakios26: ...".
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -312,13 +310,11 @@ static const struct virtual_service_callbacks service_callbacks = {
 /*
  * A HID service of ours inside the event server: built in, with one usage.
  *
- * The event server is this very program, and it is still starting. A client that reaches it at
- * the wrong moment of that (backboardd's "HID system open ... start": the connection is made
- * and then replaced, "IOHIDEventSystemServer died. Reestablishing connection.") is left with a
- * service the server cannot talk to and never opens -- and a touch screen that backboardd waits
- * for in vain ("still waiting for a main screen digitizer"). When that moment comes depends on
- * how fast the machine is and on how many processors it has, so no fixed delay avoids it:
- * the service is made again until the server has opened it.
+ * The event server is this program and is still starting. A client that connects at the wrong
+ * moment (the connection is made and replaced: "IOHIDEventSystemServer died. Reestablishing
+ * connection.") holds a service the server never opens, and backboardd waits forever for a
+ * digitizer. The timing depends on CPU speed and count, so no fixed delay avoids it: the service is
+ * recreated until the server opens it.
  */
 static IOHIDServiceClientRef
 make_service_kept(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
@@ -938,12 +934,11 @@ input_start(void)
 /* ---- big thread stacks, and CoreAnimation switches from the boot-args ------------------------------- */
 
 /*
- * No GPU: CoreAnimation draws with its software renderer, which walks the layer tree recursively
- * (CA::OGL render_layers -> LayerNode::apply -> ImagingNode::render -> ...). A deep but finite tree --
- * the app switcher's blurred snapshots of every app, a Settings push transition -- overflows the small
- * stack of the render thread and the process aborts (what looks like a "log out": SpringBoard and
- * backboardd respawn). Every thread this process makes with a stack under BIG_STACK_MIN gets BIG_STACK
- * instead, by interposing pthread_create, so the recursion has room.
+ * No GPU: CoreAnimation's software renderer walks the layer tree recursively (CA::OGL render_layers
+ * -> LayerNode::apply -> ImagingNode::render -> ...). Deep trees (the app switcher's blurred
+ * snapshots, a Settings push) overflow the render thread's small stack and abort the process, which
+ * looks like a log out. Interposing pthread_create gives every thread with a stack under
+ * BIG_STACK_MIN a BIG_STACK one.
  */
 #define BIG_STACK_MIN   (4u << 20)
 #define BIG_STACK       (24u << 20)
@@ -1128,16 +1123,16 @@ caenv_from_bootargs(void)
 /* ---- SpringBoard: the device is "activated", and the setup assistant is not needed ------------------ */
 
 /*
- * SpringBoard decides whether to show the lock/home screen or the setup assistant from two things,
- * both of which depend on daemons this port does not run:
- *   - whether the device is "activated" (-[SBLockdownManager isActivated], normally the answer of
- *     mobileactivationd): forced to YES;
- *   - whether the setup assistant is required (-[SBSetupManager _setSetupRequiredReason:], normally
- *     driven by the purplebuddy state): forced to 0, "no reason".
- * Without these, unlocking launches Setup.app, whose first screen the software renderer cannot draw --
- * backboardd runs out of stack in CoreAnimation's render tree and SpringBoard respawns with it (the
- * "log out"). Swizzled by selector name only, so nothing here depends on a build of Darwin. (src/inject_sb.c
- * does the same for Darwin 16.5, by hard-coded address.)
+ * SpringBoard shows the lock/home screen or the setup assistant based on two answers from daemons
+ * this port does not run:
+ *
+ * - -[SBLockdownManager isActivated] (mobileactivationd): forced to YES;
+ *
+ * - -[SBSetupManager _setSetupRequiredReason:] (purplebuddy state): forced to 0, no reason.
+ *
+ * Otherwise unlocking launches Setup.app, which the software renderer cannot draw (backboardd runs
+ * out of stack). Swizzled by selector name only. src/inject_sb.c does the same for Darwin 16.5 by
+ * address.
  */
 static BOOL
 sb_is_activated(__unused id self, __unused SEL sel)
@@ -1199,11 +1194,10 @@ sb_restore_wallpaper(void *context)
 }
 
 /*
- * PosterBoard is started by its clients' requests (its Mach service does not start it), and SpringBoard asks only
- * once it has a poster: so nothing starts it, and no poster is ever made (runs flip2, wp1). Asked here as a client
- * asks, through PosterBoardServices' PRSService: prewarm, which starts it and sets up its data store, the role
- * coordinators and their first posters. The reply's arguments are not looked at: what they are is not known, and
- * describing one took SpringBoard down (run wp4: a trap in snprintf inside the reply block).
+ * Nothing starts PosterBoard: its Mach service does not, and SpringBoard asks only once it has a
+ * poster. Ask as a client does, through PosterBoardServices' PRSService prewarm, which starts it
+ * and sets up its data store, role coordinators and first posters. The reply's arguments are not
+ * inspected: describing one crashed SpringBoard (a trap in snprintf inside the reply block).
  */
 static void
 sb_prewarm_done(void *context)
@@ -1254,10 +1248,9 @@ springboard_fixes(void)
 }
 
 /*
- * PosterBoard: why no poster is made. The first lock and home screen posters are made by PosterBoard's role
- * coordinators from +[PBFInitialPosterHelper initialPosterConfigurationsWithModelCoordinatorProvider:role:], out of
- * the poster extensions it knows. Each step is said here, and 30 s on what the data store has: its extensions and
- * each role's posters.
+ * PosterBoard: why no poster is made. The first posters come from the role coordinators via
+ * +[PBFInitialPosterHelper initialPosterConfigurationsWithModelCoordinatorProvider:role:]. Each
+ * step is logged, and after 30 s what the data store has: its extensions and each role's posters.
  */
 static const char *
 pb_desc(id object, char *buffer, size_t size)
@@ -1320,23 +1313,21 @@ pb_setup_coordinators(id self, SEL sel)
 static void pb_report(void *context);
 
 /*
- * ... and the first lock screen poster, asked for again once the poster extensions are known. The role coordinators
- * are set up as the data store is built, which here is before PosterBoard has found a single poster extension (/var
- * is made at every boot and the extension registry is still being filled), so +[PBFInitialPosterHelper
- * initialPosterConfigurationsWithModelCoordinatorProvider:role:] finds neither the hero poster's extension nor
- * com.apple.PaperBoard.LegacyPoster (-pbf_posterExtensionStoreCoordinatorForProviderIdentifier:error: answers nil)
- * and the role starts with none (runs glass8, glass10: "initial posters for PRPosterRoleLockScreen: 0 (nil)").
- * PosterBoard asks again only when a change to the role is finalised with no poster left
- * (-[PBFPosterRoleCoordinator finalizeChangesWithChangeHandler:outEvents:error:]). Asked here the same way, and what
- * it answers -- PRMutablePosterConfigurations -- handed in as incoming posters, which adds them to the role
- * (-processIncomingPosterConfiguration:completion: -> addPosterToRole:incomingPoster:). Once per boot.
+ * ... and the first lock screen poster is requested again once the poster extensions are known. The
+ * role coordinators are set up before PosterBoard has found any extension (/var is fresh at every
+ * boot), so the initial helper finds neither the hero poster nor com.apple.PaperBoard.LegacyPoster
+ * and the role starts empty ("initial posters for PRPosterRoleLockScreen: 0 (nil)"). PosterBoard
+ * only asks again when a role change leaves it empty (-[PBFPosterRoleCoordinator
+ * finalizeChangesWithChangeHandler:outEvents:error:]). Asked here the same way, and the returned
+ * PRMutablePosterConfigurations are fed in as incoming posters
+ * (-processIncomingPosterConfiguration:completion:). Once per boot.
  */
 static int pb_initial_tried;
 
 /*
- * What the helper finds, step by step, while it is asked again (pb_tracing) -- and every failure to find an extension's
- * store at any time. PosterBoard's own log of these steps (PBFLogPosterContents) reaches the console only in the live
- * log of a run, not in what is kept of it (run glass11).
+ * What the helper finds, step by step, while it is asked again (pb_tracing), and every failure to
+ * find an extension's store. PosterBoard's own log of these steps (PBFLogPosterContents) only shows
+ * in the live console.
  */
 static volatile int pb_tracing;
 static id (*orig_store_for_provider)(id, SEL, id, id *);
@@ -1520,10 +1511,9 @@ pb_report(void *context)
 }
 
 /*
- * Why the data store is not made: PosterBoard's own log (run glass1, 28 October) says "Beginning migration to
- * Version 59", "Failed to migrate to Version 61 from 59", then "could not initialize data store: Data store
- * could not be created for an un[known reason]" -- on a /var made fresh at every boot. The migration and the
- * build, with their arguments and the NSError they give back.
+ * Why the data store is not made: PosterBoard logs "Failed to migrate to Version 61 from 59", then
+ * "could not initialize data store", on a /var made fresh at every boot. Log the migration and the
+ * build with their arguments and NSError.
  */
 static BOOL (*orig_migrate)(Class, SEL, id, unsigned long, unsigned long, BOOL, id *);
 
@@ -1578,12 +1568,12 @@ pb_without(id dict, const char *key)
 }
 
 /*
- * The check that fails it. The migrator makes a version's directories (store, extension container, gallery
- * cache) and then asks __PBFDetermineDataStoreViabilityForVersionWithinBaseURL whether that version is viable:
- * each must exist AND -[NSURL pbf_URLIsReachableAndConformToResourceValues:error:] against
- * PFPosterPathURLResourceValues(), whose file protection class this port's /var (no keybag, no data protection)
- * never reports -- so a store made a moment ago was "not viable" and the migration gave up with no error (run
- * glass4: 59 -> 61 FAILED, every directory made). Checked again without the class when the first answer is no.
+ * The check that fails it: after making a version's directories, the migrator asks
+ * __PBFDetermineDataStoreViabilityForVersionWithinBaseURL, which requires -[NSURL
+ * pbf_URLIsReachableAndConformToResourceValues:error:] against PFPosterPathURLResourceValues().
+ * That includes a file protection class this /var never reports (no keybag, no data protection), so
+ * a fresh store was "not viable" and the migration gave up silently. If the first answer is no,
+ * check again without the class.
  */
 static BOOL (*orig_url_conform)(id, SEL, id, id *);
 
@@ -1635,12 +1625,11 @@ pb_fm_create(id self, SEL sel, id url, BOOL intermediate, id attributes, id *err
 }
 
 /*
- * ... and the files it writes with -[NSData writeToURL:options:error:]: a descriptor's identity
- * (PRBPosterExtensionDataStore/61/Extensions/<extension>/descriptors/<UUID>/com.apple.posterkit.provider.descriptor.identifier)
- * is written NSDataWritingAtomic | NSDataWritingFileProtectionNone by +[PBFPosterModelStoreCoordinator
- * createNewStoreCoordinatorWithPath:error:], and that write failed for every default poster (run glass12: "dynamic
- * descriptor space.dynamic made: NO ... errno=-1"), so no lock screen poster was ever made. Said with its error, then
- * once more without the protection class, then without the atomic rename as well.
+ * ... and files written with -[NSData writeToURL:options:error:]. A descriptor's identity file is
+ * written NSDataWritingAtomic | NSDataWritingFileProtectionNone by +[PBFPosterModelStoreCoordinator
+ * createNewStoreCoordinatorWithPath:error:], and that write failed for every default poster, so no
+ * lock screen poster was made. Log the error, then retry without the protection class, then also
+ * without the atomic rename.
  */
 static BOOL (*orig_data_write)(id, SEL, id, unsigned long, id *);
 
@@ -1671,9 +1660,9 @@ pb_data_write(id self, SEL sel, id url, unsigned long options, id *error)
 }
 
 /*
- * Who makes PosterBoard's "errno=-1" errors: the dynamic descriptor of every default poster failed with one whose
- * URL is the descriptor's identity file, after that file was written (run glass13: no write failed). Each such error
- * is said with the calls that made it, as image + offset from the image's header (dladdr names only exported symbols).
+ * Who makes PosterBoard's "errno=-1" errors (the default posters' dynamic descriptors failed with
+ * one naming the identity file even after it was written). Each such error is logged with its
+ * callers as image + offset (dladdr names only exported symbols).
  */
 static id (*orig_general_error)(id, SEL, long, id);
 
@@ -1739,14 +1728,11 @@ pb_error_with_domain(id self, SEL sel, id domain, long code, id info)
 }
 
 /*
- * THE WALLPAPER'S LAST STEP. Every store PosterBoard makes for a poster or a descriptor has its internal directories
- * marked purgeable first (-[PBFPosterModelStoreCoordinator _accessQueue_correctPermissionsForInternalDirectories:],
- * -[PBFPosterExtensionStoreCoordinator _correctPermissionsForInternalDirectories]) by -[NSURL pbf_setPurgable:error:]:
- * open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE). That is APFS's, and /var here is not APFS: its ioctl
- * answers ENOTTY to everything; the failure comes back as an error with "errno" -1 (the return value), the store is
- * not made, and so neither the hero poster (com.apple.MercuryPoster) nor the legacy one could be set up: no lock screen
- * poster, a black wallpaper (runs glass12-14: "failed to correct file purgable", "errno=-1"). Purgeable is a hint
- * for reclaiming space, which a memory filesystem has no use for: a failure is taken as done.
+ * The wallpaper's last step. PosterBoard marks each store's internal directories purgeable (-[NSURL
+ * pbf_setPurgable:error:]: open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE)). /var here is not APFS
+ * and answers ENOTTY, the error comes back as "errno" -1, the store is not made, and neither
+ * com.apple.MercuryPoster nor the legacy poster can be set up: black wallpaper. Purgeable is only a
+ * space-reclaim hint, useless on a memory filesystem, so a failure is treated as success.
  */
 static BOOL (*orig_set_purgable)(id, SEL, BOOL, id *);
 
@@ -1808,9 +1794,9 @@ pb_url_update(id self, SEL sel, id values, id *error)
 }
 
 /*
- * Where PosterBoard traps. With its data store made at last (pb_url_conform) it dies of SIGTRAP ~100 ms after
- * every launch, right after "Data store migration not needed" (run glass5), and no crash report reaches the
- * console. The trap's pc and the frame chain, each named by dladdr, then the default action.
+ * Where PosterBoard traps: with its data store made (pb_url_conform) it dies of SIGTRAP about 100
+ * ms after launch, right after "Data store migration not needed", with no crash report. Log the
+ * trap's pc and frame chain (named by dladdr), then take the default action.
  */
 static void
 pb_say_frame(const char *what, uintptr_t pc)

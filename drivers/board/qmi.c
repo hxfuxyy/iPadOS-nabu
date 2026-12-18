@@ -1,22 +1,23 @@
 /*
- * QMI: the helpers of sys/board/qmi.h -- messages coded by tables, a handle on the IPC router,
- * requests as transactions, indications to handlers.
+ * QMI: the helpers of sys/board/qmi.h (table-coded messages, an IPC router handle, request
+ * transactions, indications to handlers).
  *
- * The interface matches Linux's QMI helpers. The code is not Linux's: it is written from the
- * interface's meaning and from the public descriptions of the wire format (a 7-byte header, then
- * type-length-value triples; see below at "the coding").
+ * The interface matches Linux's QMI helpers; the code is our own, from the interface and the public
+ * wire format (a 7-byte header, then type-length-value triples; see "the coding" below).
  *
- * Where it deliberately does not behave as Linux's does, each of them for a message that is not
- * well formed (a message Linux decodes right is decoded the same here):
- *   - a TLV is taken to be as long as it says: what its element does not use is skipped, and an
- *     element that needs more than its TLV has is an error. (Linux reads on past the TLV.)
- *   - a TLV of a type the table does not have is skipped, whatever its type. (Linux refuses the
- *     message if the type is below 0x10.)
- *   - a string that would fill its C buffer to the last byte is an error: the buffer is elem_len
- *     bytes and ends with a zero. (Linux writes the zero one byte past it.)
+ * It deliberately differs from Linux only for malformed messages:
  *
- * The same file is compiled into the kernel and, for its tests, on the machine that builds it
- * (workbench/qmi): the few things it needs from an operating system are in the first section.
+ * - a TLV is as long as it says: unused bytes are skipped, and an element needing more than its TLV
+ * has is an error (Linux reads past the TLV);
+ *
+ * - a TLV type missing from the table is skipped whatever its value (Linux refuses types below
+ * 0x10);
+ *
+ * - a string filling its C buffer to the last byte is an error: the buffer is elem_len bytes
+ * including the NUL (Linux writes the NUL one byte past it).
+ *
+ * Also compiled on the build machine for its tests (workbench/qmi); its few OS dependencies are in
+ * the first section.
  */
 #include <sys/board/qmi.h>
 #include <sys/board/qrtr.h>

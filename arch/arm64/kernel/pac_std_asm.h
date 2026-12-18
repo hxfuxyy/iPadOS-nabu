@@ -76,18 +76,15 @@
 	msr	APGAKeyHi_EL1, \hi
 .endm
 
-/**
+/*
  * PAC_INIT_KEY_STATE
  *
- * Loads the five kernel keys into the key registers.  Called from common_start once the MMU is on,
- * SCTLR_EL1 has enabled the signing instructions and before the first C function, so that the first
- * signed pointer the kernel makes is signed with the kernel's keys.  Every CPU runs it: on a
- * secondary CPU this is what gives it the boot CPU's keys.
+ * Loads the five kernel keys into the key registers. Called from common_start once the MMU is on
+ * and SCTLR_EL1 enables the signing instructions, before the first C function. Every CPU runs it;
+ * secondaries get the boot CPU's keys this way.
  *
- * The keys themselves are made and written to pac_std_keys by the boot loader, which needs them
- * earlier than this: it signs the kernel image's ptrauth-carrying pointers while it loads them
- * (osfmk/arm64/../../../xnuloader/loader.c).  Until the loader has filled the section the keys are
- * zero, which is self-consistent -- PAC with an all-zero key verifies -- just not secret.
+ * The boot loader makes the keys and writes pac_std_keys, since it signs the kernel image's
+ * pointers while loading it. Until then the keys are zero, which is self-consistent but not secret.
  *
  * Clobbers x2, x0 and x1.
  */

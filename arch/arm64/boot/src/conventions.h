@@ -35,9 +35,9 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
 #define PANIC_LOG_SIZE      0x80000u
 #define NVRAM_BANK_SIZE     0x2000u
 /*
- * The panic log: the last MB of XNU's window, which the kernel is told is not its memory. (It used
- * to be the tail of the payload reservation, but under the Qualcomm hypervisor that RAM behaves as
- * Device memory -- DC ZVA and unaligned loads fault there -- while the window is ordinary DRAM.)
+ * The panic log: the last MB of XNU's window, which the kernel is told is not its memory. (Not the
+ * payload reservation's tail: under the Qualcomm hypervisor that RAM behaves as Device memory, and
+ * DC ZVA and unaligned loads fault there.)
  */
 #define PANIC_LOG_RESERVE   0x100000ULL
 #define RAMLOG_RESERVE      0x400000ULL

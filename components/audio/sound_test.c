@@ -186,8 +186,8 @@ text(id string)
 }
 
 /*
- * iOS exports the HAL getters from CoreAudio, but the iOS SDK omits AudioHardware.h.
- * Query the HAL system object (1) here, outside the plug-in's registration callbacks.
+ * The iOS SDK has no AudioHardware.h. Query the HAL system object (1) directly, outside the
+ * plug-in's registration callbacks.
  */
 struct hal_property_address {
 	UInt32 selector, scope, element;
@@ -297,10 +297,7 @@ hal_route(void)
 	dlclose(coreaudio);
 }
 
-/*
- * What the audio session of this program says of the route (AVAudioSession, as an application would
- * ask), and what the system's output context holds (AVOutputContext: what Control Center goes by).
- */
+/* The route as AVAudioSession reports it, and what AVOutputContext (Control Center) holds. */
 static void
 route(void)
 {

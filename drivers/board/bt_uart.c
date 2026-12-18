@@ -1,12 +1,11 @@
 /*
- * Qualcomm Bluetooth on a QUP GENI UART: power, the UART, H4 identification and, a level further, the controller
- * handed to Darwin (board/bt_host.c: bluetoothd's service, nodes, Skywalk channel and kernel control), H4
- * packets either way through the UART. Before it is handed over it is given the firmware bluetooth { } names, the
- * phone's own patch and configuration (board/bt_qca.h); without them it runs what its ROM has.
- * Wiring and resource names come from bluetooth { } and the SoC file. Register layouts and HCI
- * framing: Linux drivers/tty/serial/qcom_geni_serial.c, drivers/soc/qcom/qcom-geni-se.c,
- * drivers/pinctrl/qcom/pinctrl-spmi-gpio.c and drivers/bluetooth/btqca.{c,h}.
- * Inspect before powering; refuse a non-UART SE, a busy engine, or an unsupported PMIC arbiter.
+ * Qualcomm Bluetooth on a QUP GENI UART: power, the UART, H4 identification, and then the
+ * controller handed to Darwin (board/bt_host.c: bluetoothd's service, nodes, Skywalk channel and
+ * kernel control), with H4 packets both ways through the UART. Before handover it gets the firmware
+ * named in bluetooth { } (board/bt_qca.h); without it, it runs its ROM. Wiring and resources come
+ * from bluetooth { } and the SoC file. References: Linux qcom_geni_serial.c, qcom-geni-se.c,
+ * pinctrl-spmi-gpio.c, btqca.{c,h}. Inspect before powering; refuse a non-UART SE, a busy engine,
+ * or an unsupported PMIC arbiter.
  */
 #include <kern/locks.h>
 #include <kern/thread.h>
@@ -1610,10 +1609,10 @@ controller_send(const uint8_t *h4, unsigned length)
 }
 
 /*
- * Out of step with the controller: what is left of the FIFO's word and what comes until the line has been quiet for
- * 5 ms is thrown away, so that the next byte read is, as like as not, the start of a packet -- for 50 ms at most: a
- * controller that does not pause (a scan's reports back to back) would otherwise keep bluetoothd's packets waiting for
- * seconds, and the next look tries again. -1.
+ * Resynchronize with the controller: drop the rest of the FIFO word and everything until the line
+ * has been quiet for 5 ms, so the next byte is probably a packet start. At most 50 ms, since a
+ * controller that never pauses (back-to-back scan reports) would otherwise stall bluetoothd's
+ * packets for seconds; the next look tries again. -1.
  */
 static int
 out_of_step(void)

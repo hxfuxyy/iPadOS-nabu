@@ -1,24 +1,21 @@
 /*
- * HakiOS: what stands between the two sides of the station boundary
- * (sys/board/sta.h).
+ * What stands between the two sides of the station boundary (sys/board/sta.h).
  *
- * Whoever wants a network asks from wherever it happens to be: an ioctl of wifid's, the thread
- * that brings the radio up. The station side wants to be called by one thread, one call at a
- * time, and a scan or a join takes seconds. So what is asked for is noted here and done by a
- * thread of this file's; the asker returns at once and hears the outcome as an event. One
- * request of each kind can wait: a second scan asked for while the first has not begun
- * replaces it, as does a second join.
+ * Requests come from anywhere (a wifid ioctl, the thread bringing the radio up), but the station
+ * side wants one thread, one call at a time, and scans and joins take seconds. So requests are
+ * recorded here and run on this file's thread; the caller returns at once and gets the result as an
+ * event. One request of each kind can wait: a new scan replaces one not yet started, as does a new
+ * join.
  *
- * What the last scan heard is kept here, so that it can be read without entering the station
- * side, and so is the list of channels.
+ * The last scan result and the channel list are kept here, readable without entering the station
+ * side.
  *
- * The network the kernel was given in a file is a standing request: joined at the start, and
- * again whenever the radio is turned back on (Settings' switch), until somebody asks for
- * another network -- as Darwin itself rejoins the networks it knows. If that other network cannot
- * be joined (a wrong passphrase), the standing one is joined again. And when the access point sends
- * the station away (a router restarting, or dropping a station it thinks idle: deauthentication),
- * the standing network is joined again after a moment, then less and less often while that fails:
- * wifid does not, since it never joined that network itself.
+ * The network given to the kernel in a file is a standing request: joined at start and whenever the
+ * radio is switched back on, until someone asks for another network (as Darwin rejoins known
+ * networks). If the other cannot be joined (wrong passphrase), the standing one is joined again.
+ * After a deauthentication (router restart, idle drop) it is rejoined after a moment, then with
+ * growing intervals while that fails; wifid does not do it since it never joined that network
+ * itself.
  */
 #include <kern/clock.h>
 #include <kern/kalloc.h>

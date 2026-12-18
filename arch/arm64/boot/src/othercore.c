@@ -38,12 +38,11 @@ void secondary_cpu_entry(void);
 volatile uint64_t secondary_probe[8] __attribute__((aligned(64)));
 
 /*
- * Where the kernel has the firmware start its other processors (/chosen/hakios,secondary-entry):
- * under Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers
- * do not take, and a core started straight into the kernel would run with whatever keys it had
- * (and fault at the kernel's first signed pointer). So, as for the kernel's first core
- * (other_cpu_entry), the keys are put in place here, with the MMU and caches still off, before
- * going on to the kernel's reset vector. x0 (the CPU_ON context) = that vector's physical address.
+ * Where the kernel has the firmware start its other cores (/chosen/hakios,secondary-entry). Under
+ * Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers do not
+ * take, so a core started straight into the kernel would fault at the first signed pointer. As for
+ * the first core (other_cpu_entry), the keys are set here with the MMU and caches off, then this
+ * jumps to the kernel's reset vector. x0 (the CPU_ON context) = that vector's physical address.
  */
 __asm__ (
         ".text\n"
@@ -144,11 +143,9 @@ __asm__ (
         "  msr sctlr_el1, x9\n"
         "  isb\n"
         /*
-         * The pointer-authentication keys and TCR, before the kernel: under Qualcomm's hypervisor the
-         * kernel's own writes to the key registers do not take -- what a core holds is what was written
-         * to it first. So the first write is the real key, every key (an earlier probe here wrote a zero
-         * IB key first, and that core then authenticated with zero while every other core used the real
-         * one). secondary_cpu_entry does the same for the kernel's other cores.
+         * The pointer-authentication keys and TCR, before the kernel. Under Qualcomm's hypervisor
+         * only the first write to a key register takes, so the first write must be the real key,
+         * for every key. secondary_cpu_entry does the same for the kernel's other cores.
          */
         "  .arch_extension pauth\n"
         "  ldr x11, [x0, #16]\n"
@@ -324,9 +321,9 @@ static uint64_t sound_len;
 static void wdt_pet(void);
 static int wdt_armed;
 /*
- * Dead-man switch: the watchdog is only fed while the host has spoken within HOST_SILENCE_SECONDS.
- * A loader the host can no longer reach (its USB wedged, or the loader itself stuck) lets the
- * watchdog reset the phone, which then comes back up in Android on its own.
+ * Dead-man switch: the watchdog is fed only while the host has spoken within HOST_SILENCE_SECONDS.
+ * If the host can no longer reach the loader (USB wedged, loader stuck), the watchdog resets the
+ * phone and it boots back into Android.
  */
 #define HOST_SILENCE_SECONDS    180
 static uint64_t host_last_cmd;

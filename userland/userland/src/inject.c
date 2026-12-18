@@ -1,29 +1,18 @@
 /*
- * libhakios.dylib: code of ours inside stock Darwin programs.
+ * libhakios.dylib: our code inside stock Darwin 16.5 programs. launchd starts the jobs named in
+ * INJECT (build.sh / mkjobs.py) with DYLD_INSERT_LIBRARIES pointing here; dyld allows it because
+ * the AMFI stand-in says so.
  *
- * launchd starts the jobs named in INJECT (see build.sh / mkjobs.py) with
- * DYLD_INSERT_LIBRARIES pointing here; dyld honours that because the kernel's AMFI stand-in
- * says so. What is done depends on the program:
+ * backboardd: the window server. There is no GPU, so CoreAnimation's software rasterizer is used,
+ * and we log why a frame is or is not drawn (by replacing virtual table entries). backboardd is
+ * also the HID event server: a virtual HID service turns /dev/hakios-touch samples into touch
+ * events. It does not wait five seconds for an ambient light sensor.
  *
- *   backboardd   the window server (CoreAnimation in QuartzCore). There is no GPU, so the
- *                render server must use CoreAnimation's own software rasterizer, and we want to
- *                see why a frame is or is not drawn. The C++ objects are reached by replacing
- *                entries of their virtual tables.
- *                It is also where input enters the system: backboardd is the HID event server,
- *                and without Apple's multitouch driver it has no touch screen. We give it one:
- *                a "virtual" HID service that turns the samples of /dev/hakios-touch into the
- *                events that driver would have sent.
+ * containermanagerd (both): told that personas are not supported, so they stop asking the user
+ * manager twenty times a second.
  *
- *                And it does not wait five seconds for an ambient light sensor.
- *
- *   containermanagerd (both of them)
- *                They ask the user manager for the "personas" of the user, of which this
- *                system has none, twenty times a second apart before they give up -- and
- *                everything that needs a container (the window server, for one) waits with
- *                them. Told that personas are not supported, they do not ask.
- *
- * Addresses of things inside the dyld shared cache are those of Darwin 16.5 (20F66) for iPhone10,3;
- * every one is checked against what is expected to be there before it is touched.
+ * Shared cache addresses are Darwin 16.5 (20F66) for iPhone10,3; each is checked before it is
+ * touched.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -243,9 +232,9 @@ my_finish_update(void *display, void *update, unsigned flags)
 }
 
 /*
- * Every frame the server asks for its renderer, and while there is none it tries again to make a
- * Metal and then an OpenGL ES context, which costs a lot and cannot succeed here. One try is enough:
- * without a renderer the server draws with CA::WindowServer::Server::sw_renderer().
+ * While there is no renderer the server retries a Metal and then an OpenGL ES context every frame,
+ * which is expensive and cannot succeed here. One try is enough: then it draws with
+ * CA::WindowServer::Server::sw_renderer().
  */
 static void *
 my_renderer(void *server)
@@ -279,12 +268,10 @@ my_render_update(void *server, void *update, unsigned *flags)
 }
 
 /*
- * CoreAnimation draws a layer's pixels with one of ninety "functions" (a fragment shader each: an
- * image as it is, an image through a colour matrix, a blur of so many samples, ...), and asks
- * its renderer which of them it has. Its OpenGL ES renderer has not half of them (the Metal one
- * has all). Which ones are asked for and missing is worth knowing: said once each.
- * (The last of the ninety, "cst", is not asked about: the OpenGL ES renderer draws it with no
- * program at all. The lock screen's wallpaper goes that way; see plain_draw_begin() in eagl.c.)
+ * CoreAnimation draws a layer with one of ninety fragment-shader "functions" and asks the renderer
+ * which it has. The OpenGL ES renderer lacks over half (Metal has all). Missing ones are logged
+ * once each. The last, "cst", is not asked: it is drawn with no program (the lock screen wallpaper;
+ * see plain_draw_begin() in eagl.c).
  */
 #define VT_GLES_CONTEXT         0x1d5b3b540UL
 
@@ -301,21 +288,15 @@ static int (*orig_function_supported)(void *context);
  * (function_uniform below), and the picture says whether the thing was that function's.
  */
 /*
- * Saying yes to a function the renderer has no shader for is not enough and not safe. Told yes for
- * "sb3" (40) -- the four samples of a shadow's blur, which our OpenGL ES library has a stand-in for
- * (eagl.c, blur4_fragment) -- CoreAnimation takes the way of one it has a shader for, finds none,
- * and the window server dies; it came back every half a minute, with SpringBoard after it, and the
- * stand-in was never reached: a function it asks about and is told yes to is not one it draws with
- * no program. What is needed is to hand it a program where it looks for one, which is another
- * entry of the same table. Until then it is told the truth, and what needs that function is not
- * drawn -- the shadow under a card of the switcher of running applications.
+ * Answering yes for a function without a shader is not safe: told yes for "sb3" (40), CoreAnimation
+ * looks for a shader, finds none, and the window server dies every half minute. The program has to
+ * be supplied where it looks for one (another entry of the same table). Until then it is told the
+ * truth, and the switcher card shadow is not drawn.
  */
 /*
- * Where the window server died. Its crash reports never arrive here -- the kernel says "Failed to
- * send exception EXC_CORPSE_NOTIFY" and that is the end of it -- so a SIGSEGV in CoreAnimation has
- * been a silent restart every half a minute with nothing to go on. This turns one into a line: the
- * address it touched and where it was, both as they would be in the shared cache as built, which
- * "ipsw dyld a2s" turns into a name. Then the signal is let through to kill the process as before.
+ * Where the window server died. Its crash reports never arrive ("Failed to send exception
+ * EXC_CORPSE_NOTIFY"), so log the faulting address and pc as unslid shared cache addresses ("ipsw
+ * dyld a2s" names them), then let the signal kill the process as before.
  */
 static void
 say_the_fault(int signal_number, siginfo_t *info, void *context_in)
@@ -362,37 +343,20 @@ watch_for_faults(void)
 }
 
 /*
- * CoreAnimation's OpenGL ES renderer keeps the source of one fragment shader per function in a
- * table of its own -- unslid 0x1d5b54790, indexed by the function's number -- and the functions it
- * has no shader for are null entries there. That is the whole of "the renderer has no function
- * 40": GLContext::create_shader takes the source from that table, and function_supported answers
- * from the same place. Made to answer yes without the entry, create_shader hands the null to
- * strdup and the window server dies in strlen, which is what glyes=40 did for a whole afternoon.
+ * CoreAnimation's OpenGL ES renderer keeps one fragment shader source per function in a table
+ * (unslid 0x1d5b54790, indexed by function number); missing functions are NULL there.
+ * GLContext::create_shader and function_supported both read it, so forcing yes without an entry
+ * crashes in strlen (glyes=40).
  *
- * So the way to give the renderer a function is to give it a source. "sb3" (40) is the single
- * pass of a blur -- GaussianBlurFilter::render -> Context::blur_surface ->
- * BlurState::single_pass_blur -- the one that lays the shadow under a card of the switcher of
- * running applications. It is given the same four places as "ds4" (26) and has no weights of its
- * own, so this is ds4's own shader with the weights taken out, in the dialect the others are
- * written in (sampler2DRect, varying, gl_FragData -- the preamble is added by the renderer).
+ * "sb3" (40) is the single-pass blur (GaussianBlurFilter::render -> Context::blur_surface ->
+ * BlurState::single_pass_blur). It gets the same four samples as "ds4" (26) and no weights, so this
+ * is ds4's shader without the weights, in the renderer's dialect (sampler2DRect, varying,
+ * gl_FragData; the renderer adds the preamble).
  *
- * Where this stands. With the entry filled the window server no longer dies: thirty-odd crashes a
- * run become none, with glyes=40 as well, and the function really is drawn -- the renderer rewrites
- * our source into its own dialect (sampler2DRect becomes sampler2D) and compiles it, and the
- * picture changes by a level or two across the whole screen where before it did not change at all.
- *
- * What it does not do is bring back a shadow, and the reason is that none was missing. This
- * function was taken up because a note here said the shadow under a card of the switcher was not
- * drawn; that note was reasoning from "the function is refused", not an observation. Against the
- * same frame drawn by CoreAnimation's software renderer -- which draws everything correctly, only
- * slowly -- the edge of a card is the same to the level: 18, 17, 17, then the card. There is no
- * soft falloff there in either, so there is nothing of that kind to restore.
- *
- * Its effect is nil for a second reason worth writing down: the four places reach the shader as
- * varyings that a vertex shader computes from "uniform highp vec2 offset[4]", and the two groups
- * of four numbers function_uniform delivers for it are of the order of 5e-19 -- zero, for a
- * blur. CoreAnimation asks for the single-pass blur exactly when the radius is too small to need
- * the multi-pass one, so the four samples coincide and the pass copies what it was given.
+ * With the entry filled the window server no longer crashes (about thirty crashes a run before) and
+ * the function is drawn. It restores no visible shadow: compared with the software renderer the
+ * card edges match. The offsets function_uniform delivers are about 5e-19, since CoreAnimation uses
+ * this pass only for radii too small for the multi-pass blur, so the pass is effectively a copy.
  */
 #define CA_SHADER_TABLE         0x1d5b54790UL
 
@@ -462,14 +426,10 @@ functions_said_yes(const char *arguments)
 }
 
 /*
- * CA::OGL::Context::compile_shader(const char *) -- slot 0x060 of the same table. The OpenGL ES
- * renderer does not carry its shaders ready-made: it assembles the text of each from a preamble
- * (GLESContext::shader_preamble, slot 0x400) and pieces chosen by what the draw needs, and
- * compiles it here. That makes this the place where it looks for a program, and therefore the
- * place where one can be handed to it for a function it has no pieces for ("sb3", 40: the four
- * samples of a shadow's blur, missing under the cards of the switcher). This writes down what it
- * is asked to compile, so that a run with glyes=40 says whether a source is assembled at all
- * before the window server dies, and what it looks like if so.
+ * CA::OGL::Context::compile_shader(const char *), slot 0x060 of the same table. The OpenGL ES
+ * renderer assembles each shader from a preamble (GLESContext::shader_preamble, slot 0x400) and
+ * pieces chosen per draw and compiles it here. This logs what it compiles, so a run with glyes=40
+ * shows whether a source for "sb3" is ever assembled.
  */
 static uintptr_t (*orig_compile_shader)(void *context, const char *source);
 
@@ -520,12 +480,10 @@ my_function_supported(void *context)
 }
 
 /*
- * A function that takes numbers besides its textures (a colour matrix, say) is given them through
- * GLContext::function_uniform(), which hands them to the function's shader. The functions the
- * OpenGL ES renderer has no shader for are drawn all the same, with no program, and their numbers
- * go nowhere. Our OpenGL ES library draws some of those with programs of its own (eagl.c,
- * plain_draw_begin()): it is told the numbers here, and with them the context, in which it
- * finds which function a draw is.
+ * Functions that take numbers besides textures (a colour matrix, say) get them through
+ * GLContext::function_uniform(). Functions without a shader are drawn with no program and their
+ * numbers go nowhere; our OpenGL ES library draws some of them with its own programs (eagl.c,
+ * plain_draw_begin()) and is handed the numbers and the context here.
  */
 static void (*orig_function_uniform)(void *context, unsigned index, size_t components, size_t count, const float *values);
 static void (*gl_function_values)(void *context, unsigned function, unsigned index, size_t components, size_t count,
@@ -537,12 +495,9 @@ my_function_uniform(void *context, unsigned index, size_t components, size_t cou
 	uint8_t function = *(*(uint8_t **)((char *)context + 0x10) + 0x10);
 
 	/*
-	 * Who is calling. Told yes for a function it has no shader for (glyes=40), CoreAnimation gets
-	 * this far -- it hands the function its numbers -- and then dies in whatever comes next, which
-	 * is where it takes the program for the function out of a table of its own. These addresses,
-	 * unslid, name that caller for "ipsw dyld a2s", and it is the only thread to pull: nothing is
-	 * ever compiled for the function (no shader arrives at our library), and the compiler is not
-	 * reached through the renderer's table either.
+	 * Who is calling. Told yes for a function without a shader (glyes=40), CoreAnimation gets as far
+	 * as this call and then dies where it takes the program from its own table. These unslid addresses
+	 * name that caller for "ipsw dyld a2s".
 	 */
 	if (say_yes[function < 90 ? function : 0]) {
 		static uint8_t told[90];
@@ -729,14 +684,11 @@ window_server_fixes(void)
 /* ---- backboardd: no ambient light sensor ------------------------------------------------------------ */
 
 /*
- * CoreBrightness (-[BLControl waitForALSArrival], called while the window server starts) waits
- * five seconds for the ambient light sensor to turn up among the HID services. There is none
- * and none will come: do not wait for that.
+ * CoreBrightness (-[BLControl waitForALSArrival], during window server start) waits five seconds
+ * for an ambient light sensor that never comes; skip that wait.
  *
- * Wait for something else instead, at this convenient point: our own touch screen service.
- * backboardd takes for its touch screen a service that is there when its touch processing
- * starts, a moment later; one that turns up afterwards it does not notice. (For as long as
- * the five seconds were waited here, ours was always in time by accident.)
+ * Wait instead for our touch screen service: backboardd only takes a touch screen that exists when
+ * its touch processing starts, and one that appears later is ignored.
  */
 static dispatch_semaphore_t input_services_made;
 static dispatch_semaphore_t hid_system_started;
@@ -1030,13 +982,11 @@ static const struct virtual_service_callbacks service_callbacks = {
 /*
  * A HID service of ours inside the event server: built in, with one usage.
  *
- * The event server is this very program, and it is still starting. A client that reaches it at
- * the wrong moment of that (backboardd's "HID system open ... start": the connection is made
- * and then replaced, "IOHIDEventSystemServer died. Reestablishing connection.") is left with a
- * service the server cannot talk to and never opens -- and a touch screen that backboardd waits
- * for in vain ("still waiting for a main screen digitizer"). When that moment comes depends on
- * how fast the machine is and on how many processors it has, so no fixed delay avoids it:
- * the service is made again until the server has opened it.
+ * The event server is this program and is still starting. A client that connects at the wrong
+ * moment (the connection is made and replaced: "IOHIDEventSystemServer died. Reestablishing
+ * connection.") holds a service the server never opens, and backboardd waits forever for a
+ * digitizer. The timing depends on CPU speed and count, so no fixed delay avoids it: the service is
+ * recreated until the server opens it.
  */
 static IOHIDServiceClientRef
 make_service_kept(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
@@ -1804,11 +1754,10 @@ dc_report(void *unused)
 }
 
 /*
- * The same question from the other end, because calls from the shared cache's own images to those four are not
- * interposed (the first boot with dyldcount=1 counted only the Metal plug-in's few): every millisecond each other
- * thread of the process is stopped, and when it stands inside dyld its frame chain is walked to the first return
- * address outside dyld and libdyld -- the code that asked. The walk reads through vm_read_overwrite, which a
- * frame pointer gone wrong cannot fault.
+ * The same question from the other side, since calls between shared cache images are not interposed
+ * (dyldcount=1 counted only the Metal plug-in's): every millisecond each other thread is stopped,
+ * and if it is inside dyld its frame chain is walked to the first return address outside dyld and
+ * libdyld. The walk uses vm_read_overwrite, so a bad frame pointer cannot fault.
  */
 #include <mach-o/dyld_images.h>
 #include <os/log.h>

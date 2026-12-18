@@ -1,15 +1,13 @@
 /*
- * A file of one of this port's RAM disks, by path, for the drivers that want one before there is
- * a root or without asking it: the GPU's firmware (board/adreno.c), the Wi-Fi DSP's
- * (board/wifi.c), the audio DSP's (board/adsp.c) -- "fw/NAME" of the image that travels with
- * the kernel (md1; md0 when there is nothing else) or of the resident one (md0).
+ * A file from one of the port's RAM disks, by path, for drivers that need it before there is a
+ * root: the GPU's firmware (board/adreno.c), the Wi-Fi DSP's (board/wifi.c), the audio DSP's
+ * (board/adsp.c). "fw/NAME" in the image that travels with the kernel (md1; md0 when there is
+ * nothing else) or in the resident one (md0).
  *
- * The image is an APFS container (tools/apfs/mkapfs.py: what userland/build.sh makes).  A file
- * stored as it is in one piece is used where it lies in the RAM disk's memory, as the drivers
- * always did (build.sh has mkapfs.py store fw/ that way: --plain fw).
- * Any other APFS file is read out once by apfs_lib -- the same code as the volume's when
- * mounted, compressed or not -- into memory of its own, and kept: firmware is asked for once
- * or twice a session and its driver keeps it while the phone runs, so nothing gives it back.
+ * The image is an APFS container (tools/apfs/mkapfs.py, run by userland/build.sh). A file stored
+ * uncompressed in one piece (build.sh stores fw/ with --plain fw) is used in place in the RAM
+ * disk's memory. Any other file is read once by apfs_lib into memory of its own and kept for the
+ * session.
  */
 #include <kern/kalloc.h>
 #include <kern/locks.h>

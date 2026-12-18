@@ -335,10 +335,10 @@ fb_command(char *cmd)
 }
 
 /*
- * A kernel is running on another core and this one watches it: see whether the host has said
- * something meanwhile, without waiting for it to. This is how a run can be asked to end, and
- * the screen and the log be had while it lasts.
- * Return true while USB Ethernet owns the bulk endpoints so the watcher polls without its usual pause.
+ * The kernel runs on another core and this one watches it: check whether the host has sent a
+ * command, without waiting. This is how a run is asked to end and how the screen and log are
+ * fetched during it. Returns true while USB Ethernet owns the bulk endpoints, so the watcher polls
+ * without its usual pause.
  */
 static int
 usb_poll_command(void)

@@ -118,21 +118,19 @@ public:
 	mach_vm_address_t               clientAddress;
 	uint8_t *                       kpixels;
 	/*
-	 * ... and for a surface made around its maker's memory, a copy of the pixels as they were when it was made (or
-	 * last written under a lock: snapshotSeed), which is what the GPU draws from (BoardGPU.cpp). Its maker may draw
-	 * the next picture into the same memory as soon as the surface is handed over -- iconservicesagent does, and the
-	 * icons on the home screen showed the labels of other icons -- and what was handed over is what was there then.
+	 * ... and for a surface made around its maker's memory, a copy of the pixels as of creation (or
+	 * the last write under a lock: snapshotSeed), which the GPU draws from (BoardGPU.cpp). The maker
+	 * may reuse the memory right after handing the surface over (iconservicesagent does; icons showed
+	 * other icons' labels).
 	 */
 	IOBufferMemoryDescriptor *      snapshot;
 	uint32_t                        snapshotSeed;
 	uint32_t                        drawnSeed;
 	uint32_t                        drawn;
 	/*
-	 * The display's driver is copying the pixels to the panel (MiniIOMobileFramebuffer show()): a submission that has the
-	 * GPU draw into them waits until it is done (BoardGPU.cpp submit). The window server draws its next frame into the
-	 * page of its display it swapped two frames before; while it waited for the GPU between frames that page's copy was
-	 * long over, and once it drew a frame while the GPU had the one before, the GPU wrote the page under the copy -- rows
-	 * of two frames in one picture.
+	 * The display driver is copying the pixels to the panel (MiniIOMobileFramebuffer show()); a GPU
+	 * submission that draws into them waits until it is done (BoardGPU.cpp submit). Otherwise the GPU
+	 * could draw the next frame under the copy and tear it.
 	 */
 	volatile uint32_t               shownReading;
 	volatile uint32_t               scanoutReading;

@@ -1,11 +1,9 @@
 /*
- * The backlight driver itself (drivers/board/backlight.c),
- * run as a host program: the kernel's interfaces are workbench/fakekernel, the registers a model of the
- * hardware's (a Qualcomm DSI controller 2.5 and the display's clocks, as Linux's SDE driver and the phones'
- * device trees describe them). workbench/run.sh builds it for the host and for aarch64, the second run
- * under qemu-aarch64 (so the driver's arm64 code runs, its barriers included).
+ * Host test of drivers/board/backlight.c on workbench/fakekernel, with a model of the Qualcomm DSI
+ * 2.5 controller and display clocks (per Linux's SDE driver). Built for the host and for aarch64
+ * under qemu-aarch64.
  *
- *   backlight_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * backlight_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <pthread.h>
 #include <time.h>

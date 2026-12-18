@@ -1,54 +1,33 @@
 /*
- * A store of a few fixed-length files of an APFS volume, overwritten where they lie.
+ * A store of a few fixed-length files of an APFS volume, overwritten in place.
  *
- * What this is instead of
- * -----------------------
- * The data of Darwin survives a boot today by being packed into an archive and written into the
- * phone's flash at a number in a comment: two slots of two gigabytes each at byte 8589934592 of
- * the partition darwin, straight onto a character device (userland/src/var_store.c,
- * bsd/dev/board/ufs.c).  It works, and its weakness is not the writing but the addressing --
- * nothing on the medium says those bytes are a store, how long a slot is, or that something else
- * may not have them.  Only the constant does, in two places that have to agree.
+ * It replaces the raw store of userland/src/var_store.c and bsd/dev/board/ufs.c (two 2 GB slots at
+ * byte 8589934592 of the darwin partition), whose location exists only as a constant in two places.
+ * Here the slots are two files in the volume root, a slot's length is its inode's length, and every
+ * write goes through apfs_write_in_place(), which only touches blocks that the file's extents and
+ * the extent-reference tree both assign to that file. No volume record is ever rewritten, so no
+ * transaction is needed.
  *
- * Here the same bytes live in named files of an APFS volume, and where they are comes from the
- * volume's own records: the slots are two files of the volume's root, a slot's length is its
- * inode's length, and every write goes through apfs_write_in_place(), which will not touch a
- * block unless the file's extents and the extent-reference tree both say it is that file's.
+ * The volume is made on the build machine by tools/apfs/mkstore.py (which is tools/apfs/mkapfs.py)
+ * and written once into the free space of darwin past the blocks the loader and kernel refuse to
+ * write; its structure never changes after that (tools/apfs/txn-probe.py shows why a writable APFS
+ * is a separate job).
  *
- * Nothing here needs the transaction machinery.  A slot file is made once, of a fixed length,
- * and from then on only the bytes inside it ever change: no record of the volume is ever
- * rewritten, so there is nothing to order and no window in which the volume is inconsistent.
+ * Choosing the newest good slot, as in var_store.c:
  *
- * Who makes the volume
- * --------------------
- * Not this code, and not the kernel: a writable APFS would be needed for that and it is a piece
- * of work of its own (tools/apfs/txn-probe.py measures why).  The volume is built on the build
- * machine by tools/apfs/mkstore.py -- which is tools/apfs/mkapfs.py, the same program that makes
- * every other image this port uses -- and put on the flash once, in the free space of darwin past
- * the blocks the loader and the kernel refuse to write before.  After that its structure never
- * changes again.  That is the whole escape from needing a writable APFS, and it costs one
- * preparation step on a computer.
+ * - a save goes into the slot that does not hold the newest good header;
  *
- * Finding the newest good slot, without a transaction
- * ---------------------------------------------------
- * Unchanged from var_store.c, because it never depended on the medium:
+ * - that slot's header block is zeroed first, so until the commit a reader takes the other slot;
  *
- *   - a save goes into the slot that does not hold the newest good header;
- *   - that slot's header block is zeroed first, so from then until the commit the slot holds
- *     nothing good and a reader takes the other one;
- *   - the payload next, from the front;
- *   - the header last, in one block of its own, carrying the generation, the payload's length
- *     and a sum of it, and a sum of itself.
+ * - then the payload, from the front;
  *
- * So the worst a save that does not finish can do is lose itself.  A reader takes the slot with
- * the highest generation whose header sums right and whose payload sums to what the header says;
- * a torn one fails one of those and the slot before it, which a save never touches, is still
- * whole.  The header is one block and the payload starts at the next, so no write ever touches
- * both.
+ * - the header last, in its own block: generation, payload length and sum, and its own sum.
  *
- * Sums are FNV-1a over 64 bits, which is what this port uses everywhere else it wants to know
- * whether a lot of bytes are the bytes it meant (tools/apfs/fnvsum.c, the census lines, the
- * walks); it is here to catch a torn or half-written slot, not an adversary.
+ * An unfinished save can only lose itself. A reader takes the highest generation whose header and
+ * payload sums check. Header and payload never share a block.
+ *
+ * Sums are 64-bit FNV-1a, as elsewhere in the port (tools/apfs/fnvsum.c); they catch torn writes,
+ * not an adversary.
  */
 
 #include "apfs_store.h"

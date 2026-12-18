@@ -1,12 +1,6 @@
 /*
- * Entitlement queries for the AMFI stand-in (see miniamfi.c).
- *
- * The kernel asks AMFI whether a process holds an entitlement: a key in the
- * property list that is part of the program's code signature. The real kext
- * answers from its own validated copy. Here the list embedded in the
- * signature of the running program is read directly; nothing vouches for it,
- * in keeping with a kernel that checks no signatures at all. A program
- * without a signature has no entitlements.
+ * Entitlement queries for the AMFI stand-in: the entitlements plist embedded in the running
+ * program's code signature is read directly, unvalidated. A program without a signature has none.
  */
 
 #include <libkern/c++/OSArray.h>

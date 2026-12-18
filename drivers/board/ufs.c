@@ -844,11 +844,10 @@ ufs_psize(dev_t dev)
 }
 
 /*
- * A read of /dev/rufs_NAME: a bufferful at a time into memory of this kernel's and out to the
- * reader with uiomove. Not physio, which hands the driver the reader's own address to copy to --
- * and this kernel may not touch user memory itself (PAN): the copy has to go through uiomove.
- * Nothing of this driver is held while it does, for a fault in the reader's memory can come back
- * here as a read of the storage.
+ * A read of /dev/rufs_NAME: a bufferful at a time into kernel memory and out with uiomove. Not
+ * physio, which gives the driver the reader's address: this kernel may not touch user memory
+ * directly (PAN). Nothing of this driver is held during the copy, since a fault in the reader's
+ * memory can come back here as a storage read.
  */
 static int
 ufs_cread(dev_t dev, struct uio *uio, __unused int ioflag)
@@ -1756,10 +1755,10 @@ hakios_ufs_init(void)
 }
 
 /*
- * The run is ending (loader_return, before the other processors are stopped): nothing more is asked
- * of the loader, and a request it has not answered yet is waited for (2 s at most), so that the loader
- * is never in the middle of a read of the storage while this kernel takes the processors and the
- * interrupt controller away -- which, with the system volume read from the storage (DSU=2), it was.
+ * The run is ending (loader_return, before the other CPUs stop): ask the loader for nothing more
+ * and wait (2 s at most) for an unanswered request, so the loader is never mid-read when this
+ * kernel takes away the CPUs and the interrupt controller (which happened with the system volume on
+ * storage, DSU=2).
  */
 void
 hakios_ufs_close(void)

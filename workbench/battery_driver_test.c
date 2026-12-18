@@ -1,10 +1,8 @@
 /*
- * The battery's driver itself (drivers/board/battery.c), run as a host program. The
- * loader keeps the firmware's charger drivers and publishes what they say in a page of memory, written
- * while the kernel runs; the kernel only reads it. So the model here is that page, as a loader would
- * write it: whole, in the middle of an update, with values that cannot be, or not there at all.
+ * Host test of drivers/board/battery.c. The loader publishes the charger state in a memory page the
+ * kernel only reads; the model is that page: whole, mid-update, with impossible values, or missing.
  *
- *   battery_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * battery_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <time.h>
 #include <unistd.h>

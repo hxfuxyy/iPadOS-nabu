@@ -1,15 +1,13 @@
 /*
  * Return-to-loader debug channel.
  *
- * On hardware without a serial port there is no way to get the kernel log
- * out. The XNU loader therefore leaves UEFI intact (no ExitBootServices) and
- * publishes the physical address of a return stub in /chosen/loader-return.
- * When the kernel has nothing more to do (panic, halt, timer) it collects its
- * message buffer, the panic buffer and any kprintf output, maps the stub 1:1
- * through TTBR0 and jumps to it with that log. The loader then restores the UEFI environment and writes
- * the log to storage.
+ * Without a serial port there is no other way to get the kernel log out. The loader keeps UEFI
+ * intact (no ExitBootServices) and publishes a return stub's physical address in
+ * /chosen/loader-return. When the kernel is done (panic, halt, timer) it collects the message
+ * buffer, panic buffer and kprintf output, maps the stub 1:1 through TTBR0 and jumps to it. The
+ * loader restores UEFI and writes the log to storage.
  *
- * Only valid while the kernel does not drive hardware that UEFI also uses.
+ * Only valid while the kernel does not drive hardware UEFI also uses.
  */
 #include <mach/mach_types.h>
 #include <machine/atomic.h>
@@ -391,12 +389,10 @@ loader_log_linearize(void)
 extern uint64_t loader_stub_slot[4];
 
 /*
- * For a loader that watches from another processor core while the kernel runs (it starts the
- * kernel on a core of its choice and stays on the first one): a sign of life, and where the log
- * is, so that the log of a kernel that hangs -- or dies before it has said a word through any
- * other channel -- is not lost with it. The loader finds this by its first word in the kernel
- * it has loaded. The addresses are the kernel's virtual ones, filled in by the linker and so
- * valid from the first instruction; the loader knows the distance to the physical ones.
+ * For a loader that watches from another core while the kernel runs: a sign of life and the log's
+ * location, so the log of a kernel that hangs or dies early is not lost. The loader finds this by
+ * its first word. Addresses are the kernel's virtual ones, filled in by the linker; the loader
+ * knows the physical offset.
  */
 struct loader_live {
 	uint64_t magic;
@@ -1052,10 +1048,10 @@ extern void hakios_gpu_kept_line(char *buf, size_t len);
 extern void hakios_gpu_trim_kept(bool all);
 
 /*
- * Where the memory is, in megabytes: for reading a session's log afterwards. "available" is what
- * the kernel's own count says (free and file-backed): below the first threshold it kills every
- * daemon and app idle for minutes in one sweep, below the second idle daemons, and once none is
- * left and it is below the third, whatever is next in line -- the window server included.
+ * Memory in megabytes, for reading a session's log later. "available" is the kernel's own count
+ * (free plus file-backed): below the first threshold it kills every daemon and app idle for
+ * minutes, below the second idle daemons, and below the third whatever is next, the window server
+ * included.
  */
 void hakios_memory_line(char *buf, size_t len);
 

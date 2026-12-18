@@ -76,12 +76,10 @@ dt_prop_padded(struct dt_writer *w, const char *name, const char *value, uint32_
 }
 
 /*
- * Properties copied from the iPhone's device tree (identity.h), but one: the iPhone X's display is a
- * wide-gamut one ("artwork-display-gamut" P3), and with it Darwin takes the screen for one that shows
- * extended colour (MobileGestalt's HasExtendedColorDisplay): WebKit then draws a page's tiles into
- * surfaces of ten bits a colour ('w30r', 'b3a8'), which neither the kernel's surfaces nor the window
- * server's renderer here do (eight bits, BGRA), and every page comes out black. Here the screen is
- * what the framebuffer is: sRGB.
+ * Properties copied from the iPhone's device tree (identity.h), except one: the iPhone X display is
+ * wide gamut ("artwork-display-gamut" P3), which makes WebKit draw tiles into 10-bit surfaces
+ * ('w30r', 'b3a8') that neither the kernel's surfaces nor this window server support, and every
+ * page came out black. Here the screen is sRGB, as the framebuffer is.
  */
 static int gamut_p3;    /* boot-arg gamut=p3 (a test): the iPhone's own "P3" left in place */
 

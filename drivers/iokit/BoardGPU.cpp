@@ -159,22 +159,11 @@ struct hakios_show {
 	uint32_t width, height, rowBytes, pad;
 };
 /*
- * kHakiosGPUWorked: the GPU's own side of a measurement a program makes with its own clock.
- *
- * A program timing this driver (components/metal/src/metal_drv_test.m --time) can measure only wall
- * time: the whole of a draw, which is its own work, this ioctl, the submission, the core's
- * execution and the wait. Nothing it can reach says how much of that was the core -- and the
- * kernel has known all along, because bsd/dev/board/adreno.c times every submission off
- * CP_ALWAYS_ON_COUNTER (19.2 ticks a microsecond) and until now only ever printed it. This
- * request hands the same three numbers to the program, so the subtraction happens where the
- * two halves are both in hand instead of in whoever reads the log afterwards.
- *
- * It RESETS what it reports, which is hakios_gpu_worked()'s own contract ("since this was
- * last asked") and is what makes it useful: a caller reads once to zero the counters, does the
- * work it wants to price, and reads again. Two consequences, and they are the whole of the
- * sharp edge: two programs asking at once each get a part of the truth, and the kernel's own
- * five-second report in submit() below shares the same counters -- so a boot that reads this
- * will see gaps in those lines, and that is expected rather than a fault.
+ * kHakiosGPUWorked: the GPU-side time of a measurement. bsd/dev/board/adreno.c times every
+ * submission off CP_ALWAYS_ON_COUNTER (19.2 ticks a microsecond). Reading resets the counters
+ * (hakios_gpu_worked(): "since this was last asked"): read once to zero them, do the work, read
+ * again. Two readers at once each get part of it, and the kernel's five-second report in submit()
+ * shares the same counters, so its lines show gaps while this is used.
  */
 struct hakios_worked {
 	uint64_t microseconds;
@@ -805,11 +794,8 @@ struct gpu_buffer {
 };
 
 /*
- * A buffer given back while the GPU is still at it: its memory and its place in the GPU's
- * address space are kept until the submission is done, and nobody waits for that. (A window
- * server that makes a surface for every frame gives the last frame's back while the GPU draws
- * this one: waiting there, for all the GPU had been given, cost it some five milliseconds a
- * frame.)
+ * A buffer freed while the GPU still uses it: its memory and GPU mapping are kept until the
+ * submission completes, without waiting. (Waiting here cost the window server about 5 ms a frame.)
  */
 struct gpu_left {
 	IOMemoryDescriptor *            memory;
@@ -822,16 +808,12 @@ struct gpu_left {
 #define GPU_LEFT                512
 
 /*
- * A buffer of the program's own given back, and done with: kept, memory and place in the GPU's
- * address space, for the next one of the same size and kind. CoreAnimation makes a new texture to
- * draw a blur into for every frame of an animation with one (Search: 1082 x 1226, 6 MB with Mesa's
- * rounding), and gives them back only later, a score at a time; Mesa keeps what is given back for
- * a second and then lets it go. Each made afresh here took 2 to 3.5 ms of the window server's frame
- * (memory got, cleared, made write-combined, and entered page by page into the GPU's address
- * space). A buffer kept is given again as it is, not cleared: it was the same program's (Mesa's own
- * cache gives buffers back the same way). At most GPU_KEPT_BYTES are kept (the one kept longest
- * makes way), none for longer than GPU_KEPT_SECONDS. rc.jobs.fps, Search: 8 such textures made
- * slowly instead of 77, the window server's frames drawn in 6.8 ms instead of 9.3-10 (median).
+ * A freed client buffer is kept, memory and GPU mapping, for the next one of the same size and
+ * kind. CoreAnimation makes a new blur texture every frame (6 MB for Search) and frees them later
+ * in batches; making each afresh took 2 to 3.5 ms of the window server's frame. A kept buffer is
+ * reused uncleared (it was the same program's, as with Mesa's own cache). At most GPU_KEPT_BYTES
+ * are kept, oldest evicted first, none longer than GPU_KEPT_SECONDS. Search: window server frames
+ * in 6.8 ms instead of 9.3-10 (median).
  */
 struct gpu_kept {
 	IOMemoryDescriptor *            memory;
@@ -1896,13 +1878,11 @@ HakiosGPUUserClient::surfaceBuffer(struct hakios_surface * request)
 }
 
 /*
- * A surface made around memory of a program's own (IOSurfaceAddress): its pages are held in place
- * already (MiniIOSurface's prepare()), so they are entered into the GPU's address space as they
- * are. The memory need not start on a page of the GPU's: the buffer starts on the page its first
- * byte is in, and the pixels at that byte's place in it, which goes back to the program as more of
- * the offset. The rows are the program's and the GPU may not take them; that is for the program's
- * side to see in the description (rowBytes). iconservicesagent and SpringBoard hand the window
- * server every icon this way; refused, the home screen's draws had no textures and it stayed black.
+ * A surface made around a program's own memory (IOSurfaceAddress): its pages are already wired
+ * (MiniIOSurface's prepare()), so they are mapped as they are. The buffer starts on the page of the
+ * first byte, and the extra offset goes back to the program. The row pitch is the program's
+ * (rowBytes in the description). iconservicesagent and SpringBoard pass every icon this way;
+ * refused, the home screen stayed black.
  */
 IOReturn
 HakiosGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct hakios_surface * request, uint64_t began)

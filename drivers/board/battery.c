@@ -1,10 +1,10 @@
 /*
  * The battery, as the phone's resident UEFI reports it (feature battery-uefi).
  *
- * On a phone whose charger is behind the audio DSP (qcom,battery-charger over PMIC GLINK) rather
- * than a fuel gauge of its own, the resident UEFI carries Qualcomm's charger drivers.  xnuloader owns that firmware context on core 0,
- * polls it, and publishes a read-only cache; XNU only consumes that cache.
- * Charger limits and JEITA protection therefore remain firmware-owned.
+ * When the charger sits behind the audio DSP (qcom,battery-charger over PMIC GLINK), the resident
+ * UEFI carries Qualcomm's charger drivers. xnuloader owns that firmware on core 0, polls it, and
+ * publishes a read-only cache that XNU only reads. Charger limits and JEITA protection stay with
+ * the firmware.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -205,11 +205,11 @@ extern void HakiosBatteryReport(const void *state, unsigned size);
 extern void hakios_tl(const char *format, ...) __printflike(1, 2);
 
 /*
- * The firmware's reading as iOS's power source wants it (iokit/Kernel/BoardBattery.cpp): the charge judged by
- * hakios_battery_core.h, the current the other way round (iOS's is more than 0 while the battery takes charge), and
- * charging only while charge goes in -- on a computer's port the phone can draw more than the port gives, and is
- * then on a charger and not charging, as iOS says of a battery on hold. Not while the audio DSP's battery manager
- * reports (hakios_battery_report): it knows better.
+ * The firmware's reading as iOS's power source wants it (iokit/Kernel/BoardBattery.cpp): charge as
+ * judged by hakios_battery_core.h, current with the opposite sign (iOS: positive while charging),
+ * and "charging" only while charge actually goes in (on a weak computer port the phone is on a
+ * charger but not charging). Not used while the audio DSP's battery manager reports
+ * (hakios_battery_report).
  */
 static void
 battery_tell_ios(const struct loader_battery *sample)

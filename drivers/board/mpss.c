@@ -818,19 +818,15 @@ out:
 /* ---- RPMh: the DSP's two rails, asked for while it boots ------------------------------------------------ */
 
 /*
- * The modem's logic and memories run from LPASS's own rails, LCX and LMX (dt: vdd_cx and
- * vdd_mx of qcom,lpass@3700000 are PM7325 L5 and L4 "level" regulators, RPMh resources cx.lvl and
- * mss.lvl), which the boot loader leaves at retention (16). Linux and Android ask for level 384
- * while the DSP boots, until it says it has asked for its own (bit 2, "proxy-unvote"); without it
- * the DSP rang once and left "SFR Init: wdog or kernel error suspected." in its last words.
+ * The modem's rails (RPMh cx.lvl and mss.lvl), which the boot loader leaves at retention (16), are
+ * voted to level 384 while it boots, until it reports its own vote (bit 2, "proxy-unvote"), as for
+ * the audio DSP.
  *
- * A request goes to RPMh through the application processor's sequencer (dt: rsc@18200000, DRV 2,
- * qcom,tcs-offset 0xd00, qcom,tcs-config: TCSs 0 and 1 are for requests made at once), as Linux's
- * rpmh-rsc.c writes one: the command's message id, address and value into a TCS that is idle, the
- * command enabled and marked to be waited for, the TCS put in "active" mode and triggered, and its
- * bit in the status of completions looked for. A rail asked for by level is asked by position in
- * the list of its levels that the boot loader's command database keeps (cmd-db.c), the first
- * position at or above the level wanted.
+ * Requests go to RPMh through the application processor's sequencer (dt: rsc@18200000, DRV 2,
+ * qcom,tcs-offset 0xd00; TCSs 0 and 1 are for active requests), as Linux's rpmh-rsc.c writes them:
+ * message id, address and value into an idle TCS, enabled and marked wait-for-completion, TCS set
+ * active and triggered, completion bit polled. A level rail is asked by position in the command
+ * database's level list (cmd-db.c): the first at or above the wanted level.
  */
 #define CMD_DB_PHYS_DEFAULT     0x80860000u
 static uint32_t cmd_db_phys = CMD_DB_PHYS_DEFAULT;
@@ -1767,10 +1763,10 @@ step_our_item(void)
 		smem_poke(our_item + SMP2P_AT_NAME(0) + 4 * word, name[word]);
 	}
 	/*
-	 * A second entry, "ipa" (dt: qcom,smp2p-ipa-1-out of qcom,smp2p-modem): the IPA driver's answer to the
-	 * modem's question whether the IPA's clock is on, as Linux's ipa_smp2p.c gives it: bit 0 "the answer
-	 * is valid", bit 1 "the clock is on". The modem, told so, keeps away from the IPA (there is no IPA
-	 * driver here). Off unless modem_ipa=1 (valid, off) or 3 (on): with the entry the run of 23 October hung.
+	 * A second entry, "ipa" (dt: qcom,smp2p-ipa-1-out of qcom,smp2p-modem): the IPA driver's answer to
+	 * whether the IPA clock is on, as Linux's ipa_smp2p.c gives it (bit 0 answer valid, bit 1 clock
+	 * on). Told so, the modem keeps away from the IPA (there is no IPA driver here). Off unless
+	 * modem_ipa=1 (valid, off) or 3 (on); with the entry the run of 23 October hung.
 	 */
 	{
 		uint32_t ipa = 3;
@@ -1828,20 +1824,18 @@ step_our_item(void)
 /* ---- the IPA's firmware, loaded before the modem (Android's pil "ipa_fws") -------------------------- */
 
 /*
- * The IPA (the SoC's packet engine, the modem's path for data) has a small firmware of its own,
- * which Android's IPA driver has TrustZone load before the modem starts (dt: qcom,ipa_fws, image
- * 15, yupik_ipa_fws.mdt + .b*, into reserved-memory ipa_fw@8b700000 and ipa_gsi@8b710000). A modem
- * that goes online without it dies in its LTE downlink task (23 October: "EX:kernel:0x0:enl2_dl",
- * a null pointer, twice of two). Nothing else of the IPA is done here yet: no clock, no tables.
+ * The IPA (the SoC's packet engine, the modem's data path) has its own firmware, which Android has
+ * TrustZone load before the modem starts (dt: qcom,ipa_fws, image 15, yupik_ipa_fws.mdt + .b*,
+ * reserved memory ipa_fw@8b700000 and ipa_gsi@8b710000). A modem online without it dies in its LTE
+ * downlink task ("EX:kernel:0x0:enl2_dl", a NULL pointer). Nothing else of the IPA is set up yet.
  * modem_ipa_fw=0 leaves it out.
  */
 /*
- * Where the image goes. Android's pil (its dmesg: "yupik_ipa_fws: loading from 0x8b710000 to 0x8b717000")
- * puts it at the ipa_gsi reservation (0x8b710000, 0xa000; gpu_micro_code follows at 0x8b71a000), not at
- * ipa_fw@8b700000 as the reservations' names suggest; loaded at 0x8b700000 (runs up to 23 of 24 October)
- * TrustZone started it and GSI came up, but the microcontroller never wrote "booted" and the modem,
- * which starts it, never answered INIT_DRIVER. Should the microcontroller fetch its code from DDR at
- * the address Android uses, this is why. modem_ipa_fw_at=ADDRESS chooses (0x8b700000 allows 0x1a000).
+ * Where the image goes. Android's pil loads it at the ipa_gsi reservation (dmesg: "yupik_ipa_fws:
+ * loading from 0x8b710000 to 0x8b717000"; 0x8b710000, 0xa000, with gpu_micro_code at 0x8b71a000),
+ * not at ipa_fw@8b700000 as the names suggest. Loaded at 0x8b700000, TrustZone started it and GSI
+ * came up, but the microcontroller never reported "booted" and the modem never answered
+ * INIT_DRIVER. modem_ipa_fw_at=ADDRESS chooses (0x8b700000 allows 0x1a000).
  */
 
 /*
@@ -1852,34 +1846,29 @@ step_our_item(void)
  */
 
 /*
- * What Android's IPA driver programs into the IPA after its firmware starts and before the modem
- * boots (techpack/dataipa, ipa3_post_init(): ipa3_init_hw(), ipa3_set_resorce_groups_min_max_limits(),
- * ipa3_cfg_route()), as read from its source for IPA 4.11 and from the live registers of the phone's
- * Android (debugfs gen_reg): the QSB masters' outstanding reads and writes, the Qtime timers, the
- * GSI's in-order bits of COMP_CFG, the idle indication for clock division, the resource groups'
- * limits (without them nothing can be processed: the modem's own commands to the IPA would never
- * complete, and its answer to INIT_DRIVER never come), and the default route. Nothing of the
- * application processor's own pipes: there is no data path on this side yet.
+ * What Android's IPA driver programs after the IPA firmware starts and before the modem boots
+ * (techpack/dataipa ipa3_post_init(): ipa3_init_hw(), ipa3_set_resorce_groups_min_max_limits(),
+ * ipa3_cfg_route()), from its IPA 4.11 source and the phone's live registers (debugfs gen_reg): QSB
+ * master outstanding reads and writes, Qtime timers, GSI in-order bits of COMP_CFG, idle indication
+ * for clock division, resource group limits (without them nothing is processed and the modem never
+ * answers INIT_DRIVER), and the default route. No application processor pipes: there is no data
+ * path on this side yet.
  */
 #define IPA_SRC_RSRC_GRP_23(n)  (0x404 + 0x20 * (n))
 
 /*
- * The IPA reaches memory through the application processors' SMMU (dt of Linux: iommus 0x480 and
- * 0x482 of apps_smmu), where a stream nobody matches faults, and the hypervisor grants no bypass
- * (tried on 24 October: the S2CR stayed "fault"). So, as the Wi-Fi's radio has (hakios_wifi.c,
- * radio_space_on(), where the formats and the order of programming are explained): a translation
- * context of our own, with the first free match register and the lowest free context, and page
- * tables of ours. The IPA, though, is shown memory as it is: one table of 2 MB blocks maps the
- * gigabyte of DDR from 0x80000000 (the shared memory, the modem's memory, our buffers) onto
- * itself, uncached, and one block the SoC's internal memory at 0x146a8000 (Linux's ipa_mem_data:
- * imem), as a device. Put back when the IPA is stopped (modem_ipa_smmu_off=1: not done at all).
+ * The IPA reaches memory through the apps SMMU (Linux dt: iommus 0x480 and 0x482 of apps_smmu),
+ * where an unmatched stream faults, and the hypervisor grants no bypass (the S2CR stayed "fault").
+ * So, as for the Wi-Fi radio (hakios_wifi.c radio_space_on(), which explains formats and
+ * programming order), it gets its own context: the first free match register, the lowest free
+ * context, our page tables. One table of 2 MB blocks maps the gigabyte of DDR from 0x80000000 onto
+ * itself, uncached, and one block maps the SoC's internal memory at 0x146a8000 (Linux ipa_mem_data:
+ * imem) as device memory. Undone when the IPA stops (modem_ipa_smmu_off=1: not set up at all).
  *
- * The hypervisor checks what is written to a match register against the masters it knows (the
- * device tree's "iommus" entries, stream and mask): on 24 October one register with stream 0x480
- * and the mask 0x2 (both streams at once) was refused -- the S2CR took, the SMR read back 0 --
- * while the Wi-Fi's register, whose mask 1 is the device tree's, was granted. The device tree
- * gives the IPA's streams the mask 0, so each takes a match register of its own, with the mask 0,
- * both sending to the one context.
+ * The hypervisor checks match register writes against the device tree's "iommus" stream and mask:
+ * stream 0x480 with mask 0x2 (both streams) was refused (SMR read back 0), while the Wi-Fi's mask 1
+ * matches its device tree and was granted. The IPA's streams have mask 0, so each gets its own
+ * match register with mask 0, both pointing at one context.
  */
 static struct block apps_smmu = { "apps smmu", 0x15000000, 0x2000 };
 #define SMMU_SCR0               0x000
@@ -2567,12 +2556,11 @@ glink_send(struct glink_channel *channel, const void *data, uint32_t length)
 /* ---- QRTR: the router's datagrams, and ports of ours (hakios_wifi.c) ------------------------------ */
 
 /*
- * What goes over the channel: datagrams of Qualcomm's IPC router, each with a header that says
- * who sends it (a node, a port) and to whom, and of which kind. The control port hears of the
- * services the modem offers ("new server": a service, an instance, a node, a port), and later
- * their going. We are node 1 (Linux's default, and what this phone's Android is); the modem says
- * who it is in what it sends. The interface for the rest of the kernel is sys/board/qrtr.h:
- * the four calls at the end of this section, which the QMI helpers (hakios_qmi.c) take.
+ * The channel carries Qualcomm IPC router datagrams, each with a header naming sender (node, port),
+ * receiver and kind. The control port announces the modem's services ("new server": service,
+ * instance, node, port) and their removal. We are node 1 (Linux's default, and this phone's
+ * Android); the modem names itself in what it sends. The kernel interface is sys/board/qrtr.h: the
+ * four calls at the end of this section, used by the QMI helpers (hakios_qmi.c).
  */
 #define HAKIOS_QRTR_MAX        8192
 #define QRTR_FIRST_PORT         0x4000u

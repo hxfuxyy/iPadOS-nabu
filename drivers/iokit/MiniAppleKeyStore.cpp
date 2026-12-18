@@ -1,19 +1,13 @@
 /*
- * MiniAppleKeyStore: a stand-in for Apple's AppleKeyStore (the kernel side of the keybag,
- * which on real hardware talks to the Secure Enclave), as seen by MobileKeyBag.framework
- * and libaks.
+ * MiniAppleKeyStore: a stand-in for AppleKeyStore (the kernel side of the keybag, backed by the
+ * Secure Enclave on real hardware) for MobileKeyBag.framework and libaks.
  *
- * It describes one fixed situation: a device that has no passcode -- never locked, unlocked
- * since boot. No keys exist here. The keychain (securityd) gives every item a key of its own and
- * has it wrapped by the key of the item's protection class (kAKSWrapKey) before it stores it, and
- * unwrapped (kAKSUnwrapKey) to read the item: that is answered, so that the keychain works -- but
- * with nothing secret to wrap with, the "wrapping" is a reversible transformation and protects
- * nothing (and the keychain lives in /private/var, in memory, and is gone at the next start).
- * Requests that would need real keys or bags otherwise (creating or loading bags, keys kept in the
- * key store) are refused, logged once.
+ * It models a device with no passcode: never locked, unlocked since boot. kAKSWrapKey and
+ * kAKSUnwrapKey are answered so the keychain works, but the wrapping is a reversible transform that
+ * protects nothing. Requests that need real keys or bags are refused and logged once.
  *
- * The protocol was worked out from the user-space side of Darwin 16.5: selectors, and the
- * DER-encoded answers ("SET of SEQUENCE { UTF8String key, INTEGER value }").
+ * The protocol (selectors, DER answers: SET of SEQUENCE { UTF8String key, INTEGER value }) was
+ * worked out from the Darwin 16.5 user space.
  */
 
 #include <IOKit/IOLib.h>

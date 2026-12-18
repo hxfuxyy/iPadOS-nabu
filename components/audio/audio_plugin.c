@@ -148,10 +148,7 @@ enum {
 
 /* ---- the devices ---------------------------------------------------------------------------------- */
 
-/*
- * Object numbers are ours to choose. A device's streams follow it: its output (if it has one),
- * then its input.
- */
+/* Object numbers are ours to choose. A device's streams follow it: output first, then input. */
 enum {
 	OBJECT_PLUGIN = 1,
 	OBJECT_SPEAKER, OBJECT_SPEAKER_OUTPUT,
@@ -206,14 +203,11 @@ struct device {
 };
 
 /*
- * iOS 26/27 (HAKIOS_IOS27; the identity an iPhone 11, N104): VirtualAudio takes the device "Codec" for the built-in
- * microphone and makes its port of the product's four microphones (bottom, back, front, the second bottom one:
- * 'imic', 'smic', 'fmic', 'lmic', from its transducer database, not from us), whose chains take four channels
- * (Library/Audio/Tunings/N104/VAD: busChannelCounts 4, an AUChannelSelector). A route with more microphones than the
- * codec says it has input channels is refused ("could not get input device"), and the codec says so only through the
- * custom property 'MCCs' (MaxInputChannelCount; 2 when not said). So here the codec has four input channels, each the
- * same samples of the phone's one microphone, declares 'MCCs' with 4, and its data source control has the four and
- * takes any of them as the current ones (VirtualAudio sets all four at once: 16 bytes).
+ * iOS 26/27 (N104 identity): VirtualAudio routes the built-in microphone through four ports
+ * ('imic', 'smic', 'fmic', 'lmic') with four-channel chains, and refuses a route with more
+ * microphones than the codec's 'MCCs' (MaxInputChannelCount, 2 when absent). So the codec has four
+ * input channels carrying the same samples, declares 'MCCs' = 4, and its data source control takes
+ * all four at once (16 bytes).
  */
 #if defined(HAKIOS_AUDIO_IPAD9)
 #define SPEAKER_CHANNELS        4
@@ -276,11 +270,9 @@ static unsigned published_devices = DEVICES;
 #define kAudioDeviceTransportTypeUSB 'usb '
 #define USB_CLOCK_DOMAIN        'husb'
 /*
- * The codec's input has data sources, one for each microphone, and the virtual audio device will not
- * take a codec without them (VirtualAudio asks for kAudioDevicePropertyDataSources on its input, and
- * keeps those it knows: 'imic', 'smic', 'fmic', 'lmic', 'tmic', 'umic', 'imi1' to 'imi4'). A plug-in
- * has them as a data source control on the input, which the HAL answers those properties from. There
- * is one microphone here, at the bottom: 'imic', the iPhone's internal (bottom) one.
+ * VirtualAudio needs kAudioDevicePropertyDataSources on the codec's input and keeps only ids it
+ * knows ('imic', 'smic', 'fmic', 'lmic', 'tmic', 'umic', 'imi1' to 'imi4'). The one microphone here
+ * is 'imic', the bottom one.
  */
 #define MANUFACTURER            CFSTR("HakiOS")
 #define SOFTWARE_TIMESTAMP_PERIOD 16384
@@ -1769,9 +1761,8 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 }
 
 /*
- * The microphone (the device "Codec"): /dev/hakios-mic is open while the input runs, and the kernel
- * listens only while it is open. A read gives what has come and never waits; what it does not
- * give is silence. Said when it starts and stops, with how much came.
+ * The microphone (device "Codec"): /dev/hakios-mic is open while input runs, and the kernel listens
+ * only while it is open. Reads never wait; missing data is silence.
  */
 static int mic = -1;
 static UInt64 mic_frames, mic_heard, mic_short;
@@ -2207,12 +2198,9 @@ speaker_write(const int16_t *samples, UInt32 frames)
 }
 
 /*
- * What Darwin plays on the actuator -- the haptics: the system's feedbacks and the ringer's vibration,
- * CoreHaptics' patterns, UIKit's feedbacks, as waveforms of one channel -- goes to the kernel's motor
- * driver (/dev/hakios-haptic, bsd/dev/board/haptic.c, haptic=5), which plays Android's own
- * waveforms on the phone's motor by it. (Darwin plays on this device at all only because the device
- * tree says the phone's haptics are "closed-loop": see mkidentity.py.) Said the first times, with
- * how loud.
+ * Haptics (one-channel waveforms) go to /dev/hakios-haptic (bsd/dev/board/haptic.c, haptic=5).
+ * Darwin uses this device only because the device tree marks the haptics closed-loop
+ * (mkidentity.py).
  */
 static int haptic = -1;
 static unsigned haptic_said;

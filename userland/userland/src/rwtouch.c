@@ -83,9 +83,8 @@ sleep_until(uint64_t start, uint64_t at)
 }
 
 /*
- * A sample every SAMPLE_MS on the way, each where the finger would be by then. (Once one sleep of a
- * frame after another: those came out at 21 ms apart, 48 samples a second, fewer than the display's
- * 60 frames, and an application that is moved by the samples drew no more frames than that.)
+ * A sample every SAMPLE_MS, each where the finger would be by then. (Sleeping a frame per sample
+ * gave 21 ms spacing, 48 samples a second, below the display's 60.)
  */
 static void
 drag(double x0, double y0, double x1, double y1, int ms, int hold, int grab)

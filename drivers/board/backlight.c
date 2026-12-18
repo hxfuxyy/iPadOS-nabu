@@ -479,11 +479,11 @@ static vm_offset_t bl_tlmm;
 #include "tlmm.h"
 #include "i2c_gpio.h"
 
-/* Register layout and LSB-before-MSB order: Linux drivers/video/backlight/ktz8866.c.
- * https://github.com/torvalds/linux/blob/master/drivers/video/backlight/ktz8866.c
- * BL_EN bit 6 enables the LEDs, bits 5:0 select the current sinks. BL_CFG2 (0x03)
- * is the current ramp, BL_DIMMING (0x14) the enable ramp. Neither is ours to change.
- * In particular, do not run Linux's cold-start/bias initialization over a live panel.
+/*
+ * Register layout and LSB-before-MSB order: Linux drivers/video/backlight/ktz8866.c. BL_EN bit 6
+ * enables the LEDs, bits 5:0 select the current sinks. BL_CFG2 (0x03) is the current ramp,
+ * BL_DIMMING (0x14) the enable ramp; neither is changed here. Do not run Linux's cold-start bias
+ * initialization over a live panel.
  */
 #define KTZ_DEVICE_ID  0x01
 #define KTZ_BL_CFG1    0x02

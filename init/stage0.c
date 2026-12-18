@@ -1,12 +1,9 @@
 /*
  * /sbin/launchd of the big system image: the first program the kernel runs.
  *
- * The system image (the Darwin files and the dyld shared cache) takes a minute
- * and a half to upload to the phone, so nothing that changes often lives in
- * it. All of that - the real init, its tests, the list of launchd jobs - is
- * in the small image that travels with the kernel (the second RAM disk,
- * /dev/md1), an APFS container (tools/apfs/mkapfs.py). This program
- * mounts it on /hakios and hands over.
+ * The system image takes a minute and a half to upload, so the real init, its tests and the launchd
+ * job list live in the small image that travels with the kernel (/dev/md1, an APFS container from
+ * tools/apfs/mkapfs.py). This program mounts it on /hakios and hands over.
  */
 #include "mini.h"
 

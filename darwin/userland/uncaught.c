@@ -1,13 +1,8 @@
 /*
- * An exception nothing catches, named on the console before the application aborts (linked into
- * libhakios-statusbar.dylib, which etc/inject.conf gives every application): an application's log does not reach
- * ours, and the kernel's backtrace of the abort shows only where the exception was rethrown. Camera and Photos
- * aborted so after photographs were taken (logs/093853-run.log, logs/095629-run.log in hakios-sm7325), both
- * where NSXPC rethrows (-[_NSXPCConnectionRequestedReplies endTransactionForSequence:completionHandler:]) from a
- * reply of -[LNClientConnection fetchAppShortcutParametersForMangledName:withCompletionHandler:].
- *
- * The addresses are where it was thrown; the kernel's "crash" line gives the shared cache's slide.
- * CoreFoundation's own handler (its "Terminating app" line) is called after.
+ * Logs an uncaught exception to the console before the app aborts (linked into
+ * libhakios-statusbar.dylib, which etc/inject.conf injects into every app). The addresses are where
+ * it was thrown; the kernel's crash line gives the shared cache slide. CoreFoundation's handler
+ * runs after this.
  */
 #include <fcntl.h>
 #include <objc/message.h>
@@ -72,13 +67,10 @@ uncaught(id exception)
 }
 
 /*
- * A file URL from a nil path throws NSInvalidArgumentException, which nothing catches: Camera and Photos
- * aborted after photographs, in the reply of -[LNClientConnection fetchAppShortcutParametersForMangledName:
- * withCompletionHandler:] -- App Intents builds a URL from a provider's support path, which is nil for a
- * provider this minimal image has no file for (fileproviderd and BackgroundShortcutRunner abort the same
- * way). A nil path is given a nil URL instead of a thrown exception: the one shortcut is skipped, not the app.
- * NSURL's documented answer to a nil path is to throw, so no correct caller reaches this -- it only changes
- * the crashing case. (The two-argument init is what +fileURLWithPath: and the one-argument init reach.)
+ * A file URL from a nil path throws NSInvalidArgumentException. App Intents does that for providers
+ * with no support path, which aborted Camera, Photos, fileproviderd and BackgroundShortcutRunner.
+ * Return nil instead; correct callers never pass nil. (+fileURLWithPath: and the one-argument init
+ * reach the two-argument one.)
  */
 static id (*original_file_url)(id, SEL, id, BOOL);
 

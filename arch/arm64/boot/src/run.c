@@ -505,10 +505,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop_u64(&w, "boot-epoch", epoch);
 	}
 	/*
-	 * More of what iBoot reports about the phone. MobileGestalt builds the device identifier
-	 * (UDID) from the serial number, the chip ID and the two addresses; when one is missing it
-	 * asks its helper for the factory data, is refused and waits forever (and lsd with it).
-	 * This unit's own (unit.c): from the seed of identity=, or a random one.
+	 * More of what iBoot reports. MobileGestalt builds the UDID from the serial number, chip ID and
+	 * the two addresses; with one missing it asks its helper for factory data, is refused and waits
+	 * forever (and lsd with it). Values come from unit.c: the seed of identity=, or a random one.
 	 */
 	static const uint8_t no_behavior[16];
 	dt_prop_u64(&w, "unique-chip-id", unit.ecid);
@@ -604,13 +603,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_end(&w);
 
 	/*
-	 * The processors. The first is the one the kernel starts on. With "cpus=N" in its
-	 * arguments the kernel takes that one and the next N-1 of this list and starts them
-	 * itself (PSCI CPU_ON); "cpumask=M" picks by position, bit 0 being the first. So the
-	 * order matters: after the boot core come those whose numbers are nearest to its own
-	 * (on the phone, where the kernel boots on the biggest core, 7: the other big ones
-	 * 6, 5, 4, then the small ones 3, 2, 1). Only cores that are off are listed: the one
-	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
+	 * The processors, boot core first. With "cpus=N" the kernel starts the next N-1 of this list
+	 * itself (PSCI CPU_ON); "cpumask=M" picks by position, bit 0 being the first. Order matters: after
+	 * the boot core come the nearest numbers (on the phone the kernel boots on core 7: then 6, 5, 4,
+	 * then 3, 2, 1). Only cores that are off are listed, not the loader's watching core or any the
+	 * firmware runs.
 	 */
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
 	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);

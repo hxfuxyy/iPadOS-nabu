@@ -1,22 +1,23 @@
 /*
- * en0, and what stands behind it.
+ * en0 and what stands behind it.
  *
- * The network interface Darwin uses here is made in bsd/dev/board/net.c with the kernel's own
- * interface KPI: Ethernet as far as the rest of the kernel and user space can tell. What carries
- * What carries the frames is a link driver's business; sys/board/net.h is all that the two
- * know of each other (the tablet's radio or frames carried over USB).
- * This is all the two know of each other.
+ * The network interface Darwin uses is made in bsd/dev/board/net.c with the kernel's interface KPI:
+ * Ethernet to the rest of the kernel and user space. The frames are carried by a link driver (the
+ * radio, or USB); sys/board/net.h is all the two know of each other.
  *
- * A link driver
- *   - fills in a struct hakios_net_link and calls hakios_net_attach() once, when it is ready
- *     to carry frames (for a radio: when its firmware is up, not when it has joined a network);
- *   - hands every frame that arrives to hakios_net_input(): from its own thread, or from
- *     the poll function the interface's thread calls for it. Not from interrupt context;
- *   - says with hakios_net_link_state() when frames can pass and when they no longer can
- *     (the cable, or for a radio: associated and the keys set). configd starts DHCP on that.
- * A frame is what goes over an Ethernet cable without the checksum at its end: destination,
- * source, type, payload; at most HAKIOS_NET_FRAME_MAX bytes. A radio whose frames are 802.11
- * converts in its driver (or has its firmware do it: "Ethernet decap/encap").
+ * A link driver:
+ *
+ * - fills in a struct hakios_net_link and calls hakios_net_attach() once, when it can carry frames
+ * (for a radio: firmware up, not yet joined);
+ *
+ * - passes every received frame to hakios_net_input(), from its own thread or from the poll
+ * function, never from interrupt context;
+ *
+ * - reports with hakios_net_link_state() when frames can pass (cable, or for a radio: associated
+ * with keys set). configd starts DHCP on that.
+ *
+ * A frame is an Ethernet frame without the FCS: destination, source, type, payload, at most
+ * HAKIOS_NET_FRAME_MAX bytes. A radio with 802.11 frames converts in its driver or firmware.
  */
 #ifndef _SYS_HAKIOS_NET_H_
 #define _SYS_HAKIOS_NET_H_

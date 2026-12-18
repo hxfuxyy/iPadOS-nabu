@@ -30,10 +30,9 @@
 #include "rpmh.h"
 
 /*
- * The loader's log as well: this runs early, and the kernel's own log of a run keeps only its end. With
- * interrupts off -- on the way back to the loader (hakios_ddr_quiesce()) -- the loader's log only: the
- * kernel's console may not be written there, and printf was a panic ("Console I/O from interrupt-disabled
- * context") at the end of every run once the memory vote was taken away on the way back.
+ * Also to the loader's log: this runs early, and the kernel's log keeps only its end. With
+ * interrupts off (on the way back to the loader, hakios_ddr_quiesce()) only the loader's log:
+ * printf there panics ("Console I/O from interrupt-disabled context").
  */
 #define tell hakios_say
 

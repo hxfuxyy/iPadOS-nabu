@@ -52,13 +52,12 @@ psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
 }
 
 /*
- * Run the kernel on the core with that MPIDR and wait until it is back. Returns 0 when it has
- * been and gone (the caller goes on as after loader_return_stub), a negative number if the
- * firmware refused to start the core, OTHER_CPU_NOT_STARTED, or OTHER_CPU_HUNG: then the kernel
- * is still sitting on that core, but what it logged is there to be read (loader_ctx, as after a
- * return). `live` is where the kernel shows its signs of life, if it has such a place;
- * `budget` is how many seconds it has said it will run. With `stop_at_budget`,
- * give the kernel an orderly stop request before the watchdog grace period.
+ * Run the kernel on the core with that MPIDR and wait until it returns. Returns 0 when it has come
+ * back (the caller continues as after loader_return_stub), a negative number if the firmware
+ * refused to start the core, OTHER_CPU_NOT_STARTED, or OTHER_CPU_HUNG (the kernel still holds the
+ * core, but its log can be read from loader_ctx). `live` is where the kernel shows signs of life,
+ * if anywhere; `budget` is how many seconds it said it will run. With `stop_at_budget`, send the
+ * kernel an orderly stop request before the watchdog grace period.
  */
 static int64_t
 run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const struct kernel_live *live, uint64_t slide,

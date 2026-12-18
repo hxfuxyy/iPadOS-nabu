@@ -74,10 +74,8 @@ fnv1a(const uint8_t *p, size_t n, uint64_t h)
 #define FNV_INIT 0xcbf29ce484222325ULL
 
 /*
- * APFS_TOOL_THREADS=N: nx->parallel on threads of this program, so that what the kernel
- * does on several processors -- whole pieces of one request read and decompressed at once
- * -- runs here the same way (and can be run under ThreadSanitizer).  A thread per worker
- * per call: slow, and only for checking.
+ * APFS_TOOL_THREADS=N: run nx->parallel on N threads, as the kernel does on several CPUs (also
+ * usable under ThreadSanitizer). Slow; for checking only.
  */
 struct host_par {
 	int (*fn)(void *arg, uint32_t item, uint32_t worker);
@@ -505,11 +503,9 @@ cmd_cat(const char *path, const char *where)
 /*
  * ---- several threads on the library at once, as in the kernel ----
  *
- * The kernel holds one lock round apfs_lib for each operation and lets apfs_lib let go of it
- * in the middle (reading file contents, and a block of metadata not in the cache); a block
- * leaving the cache keeps its memory until no operation that began before can be reading it
- * (apfs_nx_reclaim). The same here, with a pthread mutex, so that it can be run under
- * ThreadSanitizer: op_begin/op_end are the kernel's apfs_lock/apfs_unlock.
+ * One mutex around each apfs_lib operation, released mid-operation as the kernel's
+ * apfs_lock/apfs_unlock are (op_begin/op_end). An evicted block is freed only when no earlier
+ * operation can still read it (apfs_nx_reclaim).
  */
 static pthread_mutex_t host_lock;
 static struct apfs_nx *host_nx;

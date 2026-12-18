@@ -473,12 +473,11 @@ starts_with(const char *s, const char *prefix)
 }
 
 /*
- * Dynamic USB0 (0x0a600000) handoff between Core 0 UEFI UsbDeviceDxe and XNU USB Host (OTG).
- * When XNU requests ownership (kernel_req = HK_USB0_OWNER_KERNEL) upon Type-C Rd sink attach,
- * Core 0 cancels usbnet/fastboot transfers, calls USB->stop(), and acknowledges via loader_ack
- * so Core 0 never touches USB0 MMIO while XNU runs xHCI. On detach (or when the kernel exits),
- * Core 0 reclaims USB0 and restarts UsbDeviceDxe via USB->start_ex() so PC fastboot/usbnet
- * resumes seamlessly.
+ * USB0 (0x0a600000) handoff between core 0's UEFI UsbDeviceDxe and XNU's USB host (OTG). When XNU
+ * asks for it (kernel_req = HK_USB0_OWNER_KERNEL) on a Type-C Rd sink attach, core 0 cancels
+ * usbnet/fastboot transfers, calls USB->stop() and acknowledges through loader_ack, and then does
+ * not touch USB0 MMIO while XNU runs xHCI. On detach, or when the kernel exits, core 0 takes USB0
+ * back and restarts UsbDeviceDxe with USB->start_ex() so fastboot and usbnet resume.
  */
 static uint8_t usbhost_storage[HK_USBHOST_MAP_SIZE + HK_USBHOST_PAGE - 1];
 static struct hk_usbhost_handoff *usbhost_handoff;

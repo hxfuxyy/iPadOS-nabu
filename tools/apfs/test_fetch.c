@@ -1,11 +1,8 @@
 /*
- * stream_fetch() -- the part of reading a file's contents that runs without the volume's
- * lock -- against made-up runs, since the Darwin 16.5 root volume has no sparse file and so
- * never gives it a hole: holes at the front, between runs and at the end, runs that start
- * and end inside a block, a run inside one block, no runs at all.  apfs_lib.c is included
- * whole, so that its static functions can be called.  The device is 64 blocks of memory,
- * block n holding bytes that depend on n and on the place in the block, so a byte from
- * the wrong block or the wrong place shows.  Built and run by run-tests.sh.
+ * stream_fetch() (the part of reading contents that runs without the volume lock) against made-up
+ * runs: holes at the front, between runs and at the end, partial blocks, no runs. The Darwin root
+ * volume has no sparse file to test this. apfs_lib.c is included whole to reach its statics. The
+ * device is 64 blocks whose bytes depend on block and offset. Built and run by run-tests.sh.
  */
 #include "apfs_lib.c"
 
