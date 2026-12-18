@@ -1821,30 +1821,36 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         out->iboBase = iboBase;
     }
     phase("walks before lowering");
+    Translation bounded;
+    Translation* compiled = &t;
     if (glassOccupancy != nullptr && usesGlassPrecision(t)) {
+        bounded.mem = ralloc_context(nullptr);
+        bounded.nir = nir_shader_clone(bounded.mem, t.nir);
+        bounded.info = t.info;
         std::string boundedError;
-        if (!compileVariant(t, PassOrder::kGraphics, &boundedError, kGlassMergedRegLimit) ||
-            t.v->info.max_waves < kGlassMinWaves || t.v->pvtmem_size > 512) {
-            return compileStageOnce(bitcode, size, why, constants, iboBase, known);
+        if (compileVariant(bounded, PassOrder::kGraphics, &boundedError, kGlassMergedRegLimit) &&
+            bounded.v->info.max_waves >= kGlassMinWaves && bounded.v->pvtmem_size <= 512) {
+            compiled = &bounded;
+            *glassOccupancy = true;
         }
-        *glassOccupancy = true;
-    } else if (!compileVariant(t, PassOrder::kGraphics, why)) {
+    }
+    if (compiled == &t && !compileVariant(t, PassOrder::kGraphics, why)) {
         return nullptr;
     }
     phase("compileVariant (NIR, ir3)");
     KernelHome home{out->stage.k, out->words, out->immediates, out->resources, out->name, out->listing};
-    if (!fillKernel(t, home, highestSampler, why)) return nullptr;
-    if (!fillStage(t, classes, out->stage, why)) return nullptr;
+    if (!fillKernel(*compiled, home, highestSampler, why)) return nullptr;
+    if (!fillStage(*compiled, classes, out->stage, why)) return nullptr;
     phase("fillKernel, fillStage");
     for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
-        if (t.fbTargets[i] == 0) continue;
+        if (compiled->fbTargets[i] == 0) continue;
         KernelTexture& kt = out->stage.k.textures[i];
         kt = KernelTexture{};
         kt.kind = kTexSampled;
         kt.dim = kTexDim2D;
         kt.element = kElemFloat;
         kt.read = 1;
-        kt.fbTarget = t.fbTargets[i];
+        kt.fbTarget = compiled->fbTargets[i];
         out->stage.k.numTextureSlots = std::max(out->stage.k.numTextureSlots, i + 1);
         out->stage.fbRead = 1;
     }

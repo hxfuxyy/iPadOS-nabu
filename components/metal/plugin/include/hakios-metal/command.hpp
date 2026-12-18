@@ -237,6 +237,7 @@ private:
         bool goesOn = false;
         bool dual = false;
         bool canSwitchFetchToSysmem = false;
+        bool compareLargeColorPass = false;
         pm4::Stream sysStream, headGmem;
         uint32_t clears = 0;
         uint32_t clearWords[kMaxColorOutputs][4] = {};

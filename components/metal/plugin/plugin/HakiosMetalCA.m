@@ -630,7 +630,7 @@ static void hm_fps_waited(double seconds);
 static void hm_fps_drew(double seconds, unsigned cpu);
 static void hm_fps_core(double seconds);
 static BOOL hm_fps_on(void);
-static BOOL hm_frame_sample_take(BOOL *draws);
+static BOOL hm_frame_sample_take(void);
 static void hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt);
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"
 #define HM_CACHE_SEED "/hakios/share/hakios-metal-cache"
@@ -6449,9 +6449,7 @@ HM_REFUSES_OUT_LOUD
 	_createdAt = hm_now();
 	if (_cb != NULL) {
 		hakios_metal_cb_skip_refused(_cb, !hm_strict());
-		BOOL sampledDraws = NO;
-
-		_sampled = !hm_fps_on() && hm_frame_sample_take(&sampledDraws);
+		_sampled = !hm_fps_on() && hm_frame_sample_take();
 		hakios_metal_cb_set_profile(_cb, hm_fps_on() || _sampled);
 		hakios_metal_cb_set_gmem(_cb, hm_gmem_on() || hm_gmem_draws() != 0);
 		hakios_metal_cb_set_gmem_min_draws(_cb, hm_gmem_draws());
@@ -6466,7 +6464,7 @@ HM_REFUSES_OUT_LOUD
 		hakios_metal_cb_set_null_fs_textures(_cb, (hm_gmem_off() & 32) != 0);
 		hakios_metal_cb_set_gmem_off(_cb, hm_gmem_off());
 		hakios_metal_cb_set_gmem_tuned(_cb, (hm_gmem_off() & 8) == 0);
-		hakios_metal_cb_set_profile_draws(_cb, hm_fps_draws() || (_sampled && sampledDraws));
+		hakios_metal_cb_set_profile_draws(_cb, hm_fps_draws());
 	}
 	_owesSlot = YES;
 	return self;
@@ -7735,10 +7733,9 @@ hm_timeline(double created, double committed, double completed, double gpu)
 
 static pthread_mutex_t hm_frame_sample_lock = PTHREAD_MUTEX_INITIALIZER;
 static double hm_frame_sample_next;
-static BOOL hm_frame_sample_want_draws;
 
 static BOOL
-hm_frame_sample_take(BOOL *draws)
+hm_frame_sample_take(void)
 {
 	const double now = hm_now();
 	BOOL due = NO;
@@ -7747,8 +7744,6 @@ hm_frame_sample_take(BOOL *draws)
 	if (now >= hm_frame_sample_next) {
 		hm_frame_sample_next = now + 5.0;
 		due = YES;
-		*draws = hm_frame_sample_want_draws;
-		hm_frame_sample_want_draws = NO;
 	}
 	pthread_mutex_unlock(&hm_frame_sample_lock);
 	return due;
@@ -7758,9 +7753,9 @@ static void
 hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt)
 {
 	static const char *const kinds[] = {"draw", "copy", "clear", "dispatch"};
-	struct { unsigned kind, width, height, draws, index; int tiles; double us; } top[6];
+	struct { unsigned kind, width, height, draws; int tiles; double us; } top[6];
 	const int n = hakios_metal_cb_pass_time(cb, 0, NULL, NULL, NULL, NULL, NULL);
-	unsigned passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, large = 0;
+	unsigned passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, large = 0, largeSysmem = 0;
 	double total = 0, largeUs = 0;
 	char line[960];
 	size_t at;
@@ -7772,6 +7767,8 @@ hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallba
 
 		hakios_metal_cb_pass_time(cb, (unsigned)i, &kind, &width, &height, &count, &us);
 		total += us;
+		const char *why = hakios_metal_cb_pass_sysmem_why(cb, (unsigned)i);
+		largeSysmem += why != NULL && strncmp(why, "A640 large pass auto:", sizeof("A640 large pass auto:") - 1) == 0;
 		if ((uint64_t)width * height >= 2000000) {
 			large++;
 			largeUs += us;
@@ -7783,7 +7780,6 @@ hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallba
 				top[k].width = width;
 				top[k].height = height;
 				top[k].draws = count;
-				top[k].index = (unsigned)i;
 				top[k].tiles = hakios_metal_cb_pass_tiles(cb, (unsigned)i);
 				top[k].us = us;
 				break;
@@ -7795,52 +7791,20 @@ hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallba
 	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total; done %.3f s\n",
 		 beforeCommit * 1e3, toCallback * 1e3, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6,
 		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3, callbackAt);
-	if (total < 8000) {
+	if (total < 8000 && largeSysmem == 0) {
 		return;
-	}
-	const BOOL drawsTimed = hakios_metal_cb_draw_time(cb, 0, NULL, NULL) > 0;
-	if (!drawsTimed) {
-		pthread_mutex_lock(&hm_frame_sample_lock);
-		hm_frame_sample_want_draws = YES;
-		pthread_mutex_unlock(&hm_frame_sample_lock);
 	}
 
 	hakios_metal_cb_counts(cb, &passes, &draws, &dispatches, &copies, &clears);
-	at = (size_t)snprintf(line, sizeof(line), "frame sampled%s: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
-			      "%u clears, %u dispatches; %u passes of 2 MP or more, %.1f ms; slowest:", drawsTimed ? " (each draw timed alone)" : "",
+	at = (size_t)snprintf(line, sizeof(line), "frame sampled: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
+			      "%u clears, %u dispatches; %u passes of 2 MP or more, %.1f ms; %u large passes chose sysmem; slowest:",
 			      n, total / 1e3,
-			      (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6, draws, copies, clears, dispatches, large, largeUs / 1e3);
+			      (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6, draws, copies, clears, dispatches, large, largeUs / 1e3, largeSysmem);
 	for (int k = 0; k < 6 && top[k].us > 0 && at < sizeof(line) - 1; k++) {
 		at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %ux%u d%u%s %.2f ms", k ? ";" : "", kinds[top[k].kind & 3],
-				       top[k].width, top[k].height, top[k].draws, top[k].tiles > 0 ? " gmem" : "", top[k].us / 1e3);
+			       top[k].width, top[k].height, top[k].draws, top[k].kind != 0 ? "" : top[k].tiles > 0 ? " gmem" : " sysmem", top[k].us / 1e3);
 	}
 	hm_print("%s\n", line);
-	for (int k = 0; k < 4 && top[k].us >= 1000; k++) {
-		at = (size_t)snprintf(line, sizeof(line), "frame sampled: pass %u %s %ux%u d%u %.2f ms", top[k].index, kinds[top[k].kind & 3],
-				      top[k].width, top[k].height, top[k].draws, top[k].us / 1e3);
-		if (top[k].kind == 0 && top[k].tiles > 0) {
-			at += (size_t)snprintf(line + at, sizeof(line) - at, " in GMEM");
-		} else if (top[k].kind == 0) {
-			at += (size_t)snprintf(line + at, sizeof(line) - at, " in sysmem (%.80s)", hakios_metal_cb_pass_sysmem_why(cb, top[k].index));
-		}
-		at += (size_t)snprintf(line + at, sizeof(line) - at, ":");
-		for (unsigned i = 0, listed = 0; drawsTimed && listed < 6 && at < sizeof(line) - 1; i++) {
-			const char *name = NULL;
-			unsigned pass, area[4];
-			double dus = 0;
-
-			if (hakios_metal_cb_draw_place(cb, i, &pass, area) <= (int)i || hakios_metal_cb_draw_time(cb, i, &name, &dus) <= (int)i) {
-				break;
-			}
-			if (pass != top[k].index) {
-				continue;
-			}
-			listed++;
-			at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %.110s %.0f us %ux%u", listed > 1 ? ";" : "", name != NULL ? name : "?",
-					       dus, area[2] - area[0] + 1, area[3] - area[1] + 1);
-		}
-		hm_print("%s\n", line);
-	}
 }
 
 static void

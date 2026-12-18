@@ -6714,6 +6714,48 @@ TEST(runtime_profile_a640_predicts_fullscreen_fetch_without_retile) {
     fullscreenFetchRoutes(false);
 }
 
+TEST(runtime_profile_a640_compares_large_color_only_routes_without_draw_profiling) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    fillCoords(*screen);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.load = LoadAction::kLoad;
+    const Program fetch{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch"};
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    uint64_t key = 0;
+    for (unsigned run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemBinning(true);
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(coordsWrong(*screen), 0u);
+        const auto* timing = cb->passInfo(0);
+        CHECK(timing != nullptr);
+        if (!timing) continue;
+        CHECK(timing->tuneKey != 0);
+        if (run == 0) {
+            key = timing->tuneKey;
+            CHECK(timing->tiles >= 12 && timing->tiles < 32);
+        } else {
+            CHECK_EQ(timing->tuneKey, key);
+            CHECK_EQ(timing->tiles, 0u);
+            CHECK(timing->sysmemWhy.find("A640 large pass auto:") == 0);
+        }
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
 TEST(runtime_profile_a640_fullscreen_fetch_trials_shared_across_nearby_draw_counts) {
     using namespace a6xx;
     if (deviceProfile().chipId != kA640Profile.chipId) return;

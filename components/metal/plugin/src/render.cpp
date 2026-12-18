@@ -2849,7 +2849,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         closePass();
     }
     render::GmemPlan plan;
-    bool gmem = false, dual = false, canSwitchFetchToSysmem = false;
+    bool gmem = false, dual = false, canSwitchFetchToSysmem = false, compareLargeColorPass = false;
     uint64_t tuneKey = 0, kind = 0;
     uint32_t ordinal = 0;
     if (joins) {
@@ -2868,10 +2868,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             for (uint32_t i = 0; i < kMaxColorOutputs - 1; i++) {
                 if (pass.more[i].texture != nullptr) hasExtraColor = true;
             }
-            if ((a6xx::a640FetchSysmem.load() || measureFetch) &&
-                uint64_t(width) * height >= 1920u * 1080u &&
-                pass.color0 != nullptr && (pass.color0->info().bytesPerPixel == 4 || pass.color0->info().bytesPerPixel == 8) &&
-                hasExtraColor) {
+            const bool largeColor = uint64_t(width) * height >= 1920u * 1080u && pass.color0 != nullptr &&
+                                    (pass.color0->info().bytesPerPixel == 4 || pass.color0->info().bytesPerPixel == 8);
+            compareLargeColorPass = measureFetch && largeColor && !pass.depth && !pass.stencil && plan.tiles() >= 12;
+            if ((a6xx::a640FetchSysmem.load() || measureFetch) && largeColor && hasExtraColor) {
                 const bool wideAux = pass.more[0].texture != nullptr &&
                                      (pass.more[0].texture->format() == PixelFormat::kRGBA16Float ||
                                       pass.more[0].texture->format() == PixelFormat::kR32Float);
@@ -2879,7 +2879,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             }
             const bool forceDual = (gmemOff_ & kGmemAlwaysDual) ||
                 (canSwitchFetchToSysmem && (!measureFetch || a6xx::a640FetchSysmem.load()));
-            const int mode = forceDual ? -1 : queue_.recordingMode(kind, ordinal, gmemMinDraws_, canSwitchFetchToSysmem);
+            const int mode = forceDual ? -1 : queue_.recordingMode(kind, ordinal, gmemMinDraws_, canSwitchFetchToSysmem || compareLargeColorPass);
             dual = mode < 0;
             gmem = mode != 0;
             if (!gmem) gmemWhy_ = "its like has a stable sysmem draw-count class";
@@ -2914,7 +2914,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
             render::GmemPlan narrow;
             std::string unused;
             if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
-            if (canSwitchFetchToSysmem && plan.unplanned) dual = true;
+            if ((canSwitchFetchToSysmem || compareLargeColorPass) && plan.unplanned) dual = true;
         }
     }
     auto aliasesColor0 = [&]() {
@@ -3032,7 +3032,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         {
             const Texture* first = pass.color0 != nullptr ? pass.color0 : pass.depth;
             stampStart(kPassDraw, first ? first->width() : 0, first ? first->height() : 0,
-                       canSwitchFetchToSysmem && a6xx::a640FetchAuto.load() && !a6xx::a640FetchSysmem.load());
+                       compareLargeColorPass || (canSwitchFetchToSysmem && a6xx::a640FetchAuto.load() && !a6xx::a640FetchSysmem.load()));
             if (auto* timing = activePassTime()) {
                 timing->tuneKey = tuneKey;
                 if (!gmem) {
@@ -3066,6 +3066,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         open_->sysDrawsAt = open_->sysStream.size();
         open_->dual = dual;
         open_->canSwitchFetchToSysmem = canSwitchFetchToSysmem;
+        open_->compareLargeColorPass = compareLargeColorPass;
         open_->gmem = gmem;
         open_->plan = plan;
         for (auto& area : open_->attachmentArea) area[0] = area[1] = ~0u;
@@ -3508,8 +3509,10 @@ void CommandBuffer::closePass() {
     }
     const uint64_t areaPixels = uint64_t(plan.area[2] + 1 - plan.area[0]) * (plan.area[3] + 1 - plan.area[1]);
     const bool fullArea = areaPixels * 4 >= uint64_t(W) * H * 3 && areaPixels >= 1920u * 1080u;
+    const bool largeColorTrial = open_->compareLargeColorPass && fullArea && plan.tiles() >= 12 && gmemWorth &&
+        ((open_->read | open_->written | open_->clears) & ~1u) == 0;
     bool sysmemFetch = false, measuredFetch = false;
-    if (open_->dual || (open_->gmem && open_->canSwitchFetchToSysmem)) {
+    if (open_->dual || (open_->gmem && (open_->canSwitchFetchToSysmem || open_->compareLargeColorPass))) {
         const bool fetchCandidate = enoughDraws && open_->canSwitchFetchToSysmem && (open_->read & ~1u) != 0 &&
             fullArea &&
             plan.tiles() >= 32 && (plan.tiles() >= 60 || uint64_t(open_->draws) * plan.tiles() >= 1500);
@@ -3519,7 +3522,8 @@ void CommandBuffer::closePass() {
             ((plan.tiles() >= 60 && (enoughDraws || discards)) ||
              (enoughDraws && (open_->read & ~1u) != 0 && plan.tiles() >= 48));
         sysmemFetch = fetchCandidate && a6xx::a640FetchSysmem.load();
-        if ((fetchCandidate || discardTrial || manyBinsTrial) && !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
+        if ((fetchCandidate || discardTrial || manyBinsTrial || largeColorTrial) &&
+            !sysmemFetch && timing != nullptr && a6xx::a640FetchAuto.load()) {
             uint64_t key = open_->kind ^ 0x4136343046455443ull;
             const auto mix = [&key](uint32_t value) { key = (key ^ value) * 0x100000001b3ull; };
             mix(open_->ordinal);
@@ -3555,7 +3559,8 @@ void CommandBuffer::closePass() {
             open_->gmem = false;
             if (timing != nullptr) {
                 if (sysmemFetch) {
-                    timing->sysmemWhy = (measuredFetch ? "A640 fullscreen fetch auto: " : "A640 fullscreen fetch: ") +
+                    timing->sysmemWhy = (largeColorTrial ? "A640 large pass auto: " :
+                                        measuredFetch ? "A640 fullscreen fetch auto: " : "A640 fullscreen fetch: ") +
                                        std::to_string(open_->draws) +
                                        " draws x " + std::to_string(plan.tiles()) + " GMEM bins";
                 } else {
