@@ -4,7 +4,7 @@
 #include <miscfs/devfs/devfs.h>
 #include <sys/conf.h>
 #include <sys/uio.h>
-#include <arm64/ramlog_layout.h>
+#include "../../../osfmk/arm64/ramlog_layout.h"
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
