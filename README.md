@@ -36,19 +36,19 @@ Other guides: [Update](guide/English/update.md) · [Uninstall](guide/English/uni
 
 ## Feature matrix
 
-69 features: 51 ✅ work, 8 ⚠️ partial, 10 ❌ not working.
+64 features: 50 ✅ work, 5 ⚠️ partial, 9 ❌ not working.
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
-| [Boot & Storage](#boot--storage) | 9 | 1 | 2 |
+| [Boot & Storage](#boot--storage) | 8 | 0 | 1 |
 | [CPU, Thermal & Power](#cpu-thermal--power) | 6 | 1 | 1 |
-| [Display & GPU](#display--gpu) | 6 | 1 | 1 |
+| [Display & GPU](#display--gpu) | 6 | 0 | 1 |
 | [Touch & Controls](#touch--controls) | 6 | 0 | 1 |
 | [Audio & Video](#audio--video) | 4 | 0 | 2 |
 | [Cameras](#cameras) | 4 | 0 | 0 |
 | [Networking](#networking) | 7 | 4 | 0 |
 | [Sensors](#sensors) | 4 | 0 | 0 |
-| [System & Apps](#system--apps) | 5 | 1 | 3 |
+| [System & Apps](#system--apps) | 5 | 0 | 3 |
 
 ### Boot & Storage
 | Feature | | Notes |
@@ -58,13 +58,10 @@ Other guides: [Update](guide/English/update.md) · [Uninstall](guide/English/uni
 | Offline charging screen | ✅ | Level, charger type, currents; light off after 5 s, any key wakes it |
 | Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
-| Unplugged boot | ✅ | Boots on battery |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
-| Persistent boot logs | ⚠️ | Kept in reserved RAM across warm reboots (`fastboot oem lastlog`, `oem lastpanic`) and saved to `/private/var/log/hakios`; awaiting a direct warm-reboot test |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |
 | APFS encryption / SEP | ❌ | No Apple SEP |
-| Apple OTA updates | ❌ | Updates come as HakiOS releases |
 
 ### CPU, Thermal & Power
 | Feature | | Notes |
@@ -84,7 +81,6 @@ Other guides: [Update](guide/English/update.md) · [Uninstall](guide/English/uni
 | 1600×2560 @ 120 Hz scanout | ✅ | Direct DPU scanout |
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
-| Smooth Liquid Glass | ⚠️ | App-open animation starts right away; short freezes remain, not yet a steady 120 Hz |
 | Screenshots | ✅ | Saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
@@ -150,12 +146,10 @@ Other guides: [Update](guide/English/update.md) · [Uninstall](guide/English/uni
 | Stock apps | ✅ | |
 | Sileo + ElleKit | ✅ | |
 | TrollStore | ✅ | Permanent IPA sideloading |
-| iPhone-only & old iPad apps full screen | ⚠️ | Awaiting verification across apps |
 | Apple Account / iCloud / App Store / iMessage / FaceTime | ❌ | Needs SEP / FairPlay |
 | Push notifications (APNs) | ❌ | Needs SEP / FairPlay |
 | Siri / Dictation / Screen Time | ❌ | |
 
-Hardware the tablet does not have (Face ID, Touch ID, GPS, cellular, wireless charging, DisplayPort, 4K / Slow-Mo / ProRAW) is not listed.
 
 ## Known limitations
 
