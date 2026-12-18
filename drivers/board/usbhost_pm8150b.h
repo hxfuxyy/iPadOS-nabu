@@ -142,9 +142,9 @@ smb5_fastcharge_writable(const struct smb5_spmi_owners *owners)
 }
 
 static inline bool
-smb5_sink_ready(uint8_t misc, uint8_t source, uint8_t command)
+smb5_sink_ready(uint8_t misc, uint8_t sink, uint8_t source, uint8_t command)
 {
-	return !(command & DCDC_OTG_ENABLE) && !(misc & (TYPEC_WATER | TYPEC_VBUS_ERROR)) &&
+	return !(command & DCDC_OTG_ENABLE) && !typec_sink_fault(misc, sink) &&
 	    (misc & TYPEC_VBUS_PRESENT) &&
 	    typec_attachment(misc, source) == TYPEC_PARTNER_SOURCE;
 }

@@ -224,13 +224,33 @@ test_capture(void)
 static void
 test_sink_ready(void)
 {
-	assert(smb5_sink_ready(0x2b, 0, 0));
-	assert(smb5_sink_ready(0x29, 0, 0));
-	assert(!smb5_sink_ready(0xab, 0, 0));
-	assert(!smb5_sink_ready(0x3b, 0, 0));
-	assert(!smb5_sink_ready(0x2b, 0, DCDC_OTG_ENABLE));
-	assert(!smb5_sink_ready(0x6b, TYPEC_SRC_RD_OPEN, 0));
-	assert(!smb5_sink_ready(0x23, 0, 0));
+	const uint8_t sink = 0x02;
+
+	assert(smb5_sink_ready(0x29, sink, 0, 0));
+	assert(smb5_sink_ready(0x2b, sink, 0, 0));
+	assert(smb5_sink_ready(0xa9, sink, 0, 0));
+	assert(smb5_sink_ready(0xab, sink, 0, 0));
+	assert(!typec_sink_fault(0xa9, sink));
+	assert(!typec_sink_fault(0xab, sink));
+	assert(typec_sink_fault(0x3b, sink));
+	assert(typec_sink_fault(0xbb, sink));
+	assert(!smb5_sink_ready(0x3b, sink, 0, 0));
+	assert(!smb5_sink_ready(0xbb, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa9, sink, 0, DCDC_OTG_ENABLE));
+	assert(!smb5_sink_ready(0x6b, sink, TYPEC_SRC_RD_OPEN, 0));
+	assert(!smb5_sink_ready(0xeb, sink, TYPEC_SRC_RD_OPEN, 0));
+	assert(!smb5_sink_ready(0x23, sink, 0, 0));
+	assert(typec_sink_fault(0xa1, sink));
+	assert(typec_sink_fault(0xa8, sink));
+	assert(typec_sink_fault(0x89, sink));
+	assert(typec_sink_fault(0x80, 0));
+	assert(!smb5_sink_ready(0xa1, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa8, sink, 0, 0));
+	assert(!smb5_sink_ready(0x89, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa9, 0, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_RP_SHORT, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_DAM_3000, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_DAM_3000 | sink, 0, 0));
 }
 
 static void

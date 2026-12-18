@@ -78,6 +78,17 @@ typec_attachment(uint8_t misc, uint8_t source)
 }
 
 static inline bool
+typec_sink_fault(uint8_t misc, uint8_t sink)
+{
+	const uint8_t attached_sink = TYPEC_VBUS_PRESENT | TYPEC_DEBOUNCED | TYPEC_ATTACHED;
+
+	return (misc & TYPEC_VBUS_ERROR) ||
+	    ((misc & TYPEC_WATER) &&
+	    ((misc & (attached_sink | TYPEC_LOCAL_SOURCE)) != attached_sink ||
+	    (sink & TYPEC_SNK_DAM_MASK) || typec_sink_rp_ma(sink) == 0));
+}
+
+static inline bool
 typec_sink_vbus(enum typec_attachment attachment, uint8_t misc, uint8_t sink)
 {
 	if (!(misc & TYPEC_VBUS_PRESENT) || (misc & TYPEC_LOCAL_SOURCE)) {

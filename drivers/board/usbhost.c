@@ -4348,7 +4348,7 @@ pd_drain_rx(struct pd_source_state *ps)
 static bool bq_sink_ready(void);
 
 static bool
-pd_request_caps(struct pd_source_state *ps)
+pd_request_caps(struct pd_source_state *ps, uint8_t misc, uint8_t sink)
 {
 	struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
 	struct pd_frame frame;
@@ -4373,7 +4373,8 @@ pd_request_caps(struct pd_source_state *ps)
 			return false;
 		}
 		ps->rx_enabled = true;
-		hakios_say("usbpd: PHY RX enabled\n");
+		hakios_say("usbpd: PHY RX enabled CC%u misc=0x%02x sink=0x%02x\n",
+		    misc & TYPEC_CC2 ? 2u : 1u, (unsigned)misc, (unsigned)sink);
 		if (have_pending) {
 			(void)pd_parse_caps_frame(ps, &pending);
 		}
@@ -4404,7 +4405,8 @@ pd_request_caps(struct pd_source_state *ps)
 			}
 		}
 	}
-	hakios_say("usbpd: no source capabilities attempt=%u\n", ps->caps_attempts);
+	hakios_say("usbpd: no source capabilities attempt=%u phy=0x%02x\n",
+	    ps->caps_attempts, (unsigned)phy_status);
 	return ps->have_caps;
 }
 
@@ -4596,7 +4598,7 @@ bq_sink_ready(void)
 		return false;
 	}
 	uint8_t misc = status[TYPEC_MISC_STATUS - TYPEC_SINK_STATUS];
-	return smb5_sink_ready(misc, status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS], command);
+	return smb5_sink_ready(misc, status[0], status[TYPEC_SOURCE_STATUS - TYPEC_SINK_STATUS], command);
 }
 
 static void
@@ -5340,17 +5342,19 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		uint8_t sm = raw_sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V);
 		enum typec_attachment attachment = typec_attachment(misc, src);
 		const bool sink_vbus = typec_sink_vbus(attachment, misc, status[0]);
+		const bool sink_fault = typec_sink_fault(misc, sink);
 		port_detached = attachment == TYPEC_DETACHED;
 
 		if (!sink_vbus) {
 			pd_state.pps_contract = false;
 			pd_state.fixed_contract = false;
 		}
-		if ((!sink_vbus || attachment != TYPEC_PARTNER_SOURCE || (misc & (TYPEC_WATER | TYPEC_VBUS_ERROR))) &&
+		if ((!sink_vbus || attachment != TYPEC_PARTNER_SOURCE || sink_fault) &&
 		    (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract ||
 		    (pd_state.fixed_contract && pd_state.negotiated_mv > 5000u))) {
 			bq_abort_to_normal(&pd_state, &last_charge, false,
-			    attachment == TYPEC_PARTNER_SINK ? "otg sink attached" : "sink vbus detached");
+			    attachment == TYPEC_PARTNER_SINK ? "otg sink attached" :
+			    sink_fault ? "Type-C sink fault" : "sink vbus detached");
 		}
 
 		if (monitor_host) {
@@ -5596,13 +5600,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					charge_wait_ms = 0;
 				}
 				if (!qc_tried && pd_caps_pending(true, pd_state.have_caps, pd_state.caps_attempts)) {
-					(void)pd_request_caps(&pd_state);
+					(void)pd_request_caps(&pd_state, misc, sink);
 					charge_wait_ms = 0;
 				}
 			} else if (!sink_ready && now_us() >= next_sink_block_log_us) {
 				uint8_t command = 0xff;
 				(void)read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
-				hakios_say("usbpd: sink blocked misc=0x%02x sink=0x%02x otg=0x%02x\n", misc, sink, command);
+				hakios_say("usbpd: sink blocked misc=0x%02x sink=0x%02x otg=0x%02x fault=%u\n",
+				    (unsigned)misc, (unsigned)sink, (unsigned)command, (unsigned)sink_fault);
 				next_sink_block_log_us = now_us() + 15000000ULL;
 			}
 			if (usbin_observer && charge_wait_ms == 0) {
