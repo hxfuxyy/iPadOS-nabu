@@ -67,6 +67,7 @@ if '--root-volume' in args:
 args = [a for a in args if a != '--rest']
 src_root, dest, labels = args[0], args[1], args[2:]
 oslog = os.environ.get('OSLOG', '').split()
+archive = os.environ.get('HAKIOS_OSLOG', '').split()
 src = f'{src_root}/System/Library/LaunchDaemons'
 CRYPTEXES = {'/System/Cryptexes/OS/': 'cryptex', '/System/Cryptexes/App/': 'cryptex-app'}
 
@@ -89,6 +90,16 @@ def present(program):
 STDERR_LOG = {'OS_ACTIVITY_DT_MODE': 'YES', 'ACTIVITY_LOG_STDERR': '1', 'CFLOG_FORCE_STDERR': '1'}
 if os.environ.get('OSLOG_LEVEL'):
     STDERR_LOG['OS_ACTIVITY_MODE'] = os.environ['OSLOG_LEVEL']
+
+def configure_logging(label, job, all_jobs=False):
+    job['StandardErrorPath'] = '/dev/hakios-oslog' if label in archive else '/dev/console'
+    job['StandardOutPath'] = '/dev/console'
+    if label in archive or label in oslog or (all_jobs and 'all' in oslog):
+        job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
+    elif archive and label in ('com.apple.SpringBoard', 'com.apple.symptomsd'):
+        for key in ('OS_ACTIVITY_DT_MODE', 'ACTIVITY_LOG_STDERR', 'CFLOG_FORCE_STDERR'):
+            job.get('EnvironmentVariables', {}).pop(key, None)
+
 
 SLOW_RESTART_JOBS = {
     'com.apple.replicatord',
@@ -114,15 +125,12 @@ os.makedirs(dest, exist_ok=True)
 for label in labels:
     with open(f'{src}/{label}.plist', 'rb') as f:
         job = plistlib.load(f)
-    job['StandardErrorPath'] = '/dev/console'
-    job['StandardOutPath'] = '/dev/console'
+    configure_logging(label, job, all_jobs=True)
     for name in ('RWA_PACKED16',):
         if os.environ.get(name):
             job.setdefault('EnvironmentVariables', {})[name] = os.environ[name]
     if label in ('com.apple.backboardd', 'com.apple.SpringBoard'):
         job.setdefault('EnvironmentVariables', {})['CA_DISABLE_SECURE_INDICATOR'] = '1'
-    if 'all' in oslog or label in oslog:
-        job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
     configure_launch_policy(label, job)
     with open(f'{dest}/{label}.plist', 'wb') as f:
         plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
@@ -145,13 +153,10 @@ if rest:
         program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
         if not job.get('MachServices') or not present(program):
             continue
-        job['StandardErrorPath'] = '/dev/console'
-        job['StandardOutPath'] = '/dev/console'
+        configure_logging(label, job)
         for var in ('RWA_PACKED16',):
             if os.environ.get(var):
                 job.setdefault('EnvironmentVariables', {})[var] = os.environ[var]
-        if label in oslog:
-            job.setdefault('EnvironmentVariables', {}).update(STDERR_LOG)
         configure_launch_policy(label, job, on_demand=True)
         with open(f'{dest}/{name}', 'wb') as f:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)

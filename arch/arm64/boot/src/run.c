@@ -839,7 +839,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			    loader_ctx[CTX_FAR], loader_ctx[CTX_LR], loader_ctx[CTX_KSP]);
 			print("  (pa-va slide %x: subtract it from physical addresses to symbolicate)\n", slide);
 			set_result("early-exception", 0, loader_ctx[CTX_ELR]);
-			klog_len = klog_len > (1u << 20) ? 0 : klog_len;
+			klog_len = klog_len > HK_LIVE_LOG_SIZE ? 0 : klog_len;
 		} else {
 			if (loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2) {
 				print("the kernel ended with a Darwin %s\n", loader_ctx[CTX_ESR] == 2 ? "restart" : "shutdown");

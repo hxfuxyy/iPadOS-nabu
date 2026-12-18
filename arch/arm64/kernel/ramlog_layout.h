@@ -3,11 +3,14 @@
 
 #define HK_RAMLOG_MAGIC         0x474f4c524b48414bULL
 #define HK_RAMLOG_MAGIC_END     0x444e454c4b48414bULL
-#define HK_RAMLOG_VERSION       1u
-#define HK_RAMLOG_SIZE          0x200000u
+#define HK_RAMLOG_VERSION       2u
+#define HK_RAMLOG_SIZE          0x400000u
+#define HK_RAMLOG_V1_SIZE       0x200000u
 #define HK_RAMLOG_HEADER_SIZE   0x1000u
 #define HK_RAMLOG_HEAD_SIZE     (256u * 1024u)
 #define HK_RAMLOG_PANIC_SIZE    (64u * 1024u)
+#define HK_LIVE_RING_SIZE       (3u << 20)
+#define HK_LIVE_LOG_SIZE        (HK_RAMLOG_HEAD_SIZE + HK_LIVE_RING_SIZE + (256u << 10))
 #define HK_RAMLOG_RING_SIZE     (HK_RAMLOG_SIZE - HK_RAMLOG_HEADER_SIZE - HK_RAMLOG_HEAD_SIZE - HK_RAMLOG_PANIC_SIZE)
 
 #define HK_RAMLOG_FLAG_WRAPPED  (1u << 0)
@@ -16,6 +19,27 @@
 #define HK_RAMLOG_FLAG_ACTIVE   (1u << 3)
 
 #define HK_EMBEDDED_PANIC_MAGIC 0x46554e4bu
+
+static inline uint64_t
+hk_live_read(const char *log, uint64_t end, char *dst, uint64_t cap, uint64_t *cursor)
+{
+	uint64_t copied = 0;
+	while (*cursor < end && copied < cap) {
+		uint64_t at = *cursor, limit = HK_RAMLOG_HEAD_SIZE;
+		if (at >= HK_RAMLOG_HEAD_SIZE) {
+			if (end - at > HK_LIVE_RING_SIZE) *cursor = end - HK_LIVE_RING_SIZE;
+			at = HK_RAMLOG_HEAD_SIZE + (*cursor - HK_RAMLOG_HEAD_SIZE) % HK_LIVE_RING_SIZE;
+			limit += HK_LIVE_RING_SIZE;
+		}
+		uint64_t n = end - *cursor;
+		if (n > limit - at) n = limit - at;
+		if (n > cap - copied) n = cap - copied;
+		__builtin_memcpy(dst + copied, log + at, n);
+		*cursor += n;
+		copied += n;
+	}
+	return copied;
+}
 
 struct hakios_ramlog_header {
 	uint64_t magic;
@@ -36,8 +60,8 @@ struct hakios_ramlog_header {
 	uint64_t magic_end;
 };
 
-_Static_assert(sizeof(struct hakios_ramlog_header) == 56, "ramlog v1 header");
-_Static_assert(__builtin_offsetof(struct hakios_ramlog_header, ring_state) == 24, "ramlog v1 cursor");
+_Static_assert(sizeof(struct hakios_ramlog_header) == 56, "ramlog v2 header");
+_Static_assert(__builtin_offsetof(struct hakios_ramlog_header, ring_state) == 24, "ramlog v2 cursor");
 
 static inline uint32_t
 hk_ramlog_crc32(const void *data, uint64_t len)
@@ -67,19 +91,19 @@ hk_ramlog_header_crc(const volatile struct hakios_ramlog_header *h)
 }
 
 static inline int
-hk_ramlog_header_valid(const volatile struct hakios_ramlog_header *h)
+hk_ramlog_header_valid_for(const volatile struct hakios_ramlog_header *h, uint32_t version, uint32_t ring_size)
 {
 	if (h == NULL) {
 		return 0;
 	}
-	if (h->magic != HK_RAMLOG_MAGIC || h->magic_end != HK_RAMLOG_MAGIC_END || h->version != HK_RAMLOG_VERSION) {
+	if (h->magic != HK_RAMLOG_MAGIC || h->magic_end != HK_RAMLOG_MAGIC_END || h->version != version) {
 		return 0;
 	}
 	if (h->header_crc != hk_ramlog_header_crc(h)) {
 		return 0;
 	}
-	if (h->head_len > HK_RAMLOG_HEAD_SIZE || h->ring_pos >= HK_RAMLOG_RING_SIZE ||
-	    h->ring_len > HK_RAMLOG_RING_SIZE || h->panic_len > HK_RAMLOG_PANIC_SIZE) {
+	if (h->head_len > HK_RAMLOG_HEAD_SIZE || h->ring_pos >= ring_size ||
+	    h->ring_len > ring_size || h->panic_len > HK_RAMLOG_PANIC_SIZE) {
 		return 0;
 	}
 	if (!h->boot_seq || !(h->flags & HK_RAMLOG_FLAG_ACTIVE) ||
@@ -88,7 +112,13 @@ hk_ramlog_header_valid(const volatile struct hakios_ramlog_header *h)
 	    (h->panic_len && !(h->flags & HK_RAMLOG_FLAG_PANIC))) {
 		return 0;
 	}
-	return h->ring_len == ((h->flags & HK_RAMLOG_FLAG_WRAPPED) ? HK_RAMLOG_RING_SIZE : h->ring_pos);
+	return h->ring_len == ((h->flags & HK_RAMLOG_FLAG_WRAPPED) ? ring_size : h->ring_pos);
+}
+
+static inline int
+hk_ramlog_header_valid(const volatile struct hakios_ramlog_header *h)
+{
+	return hk_ramlog_header_valid_for(h, HK_RAMLOG_VERSION, HK_RAMLOG_RING_SIZE);
 }
 
 static inline int

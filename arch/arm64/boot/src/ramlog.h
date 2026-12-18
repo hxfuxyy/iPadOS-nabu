@@ -83,12 +83,13 @@ static inline uint64_t
 hk_ramlog_extract_log(const void *region, char *dst, uint64_t cap)
 {
 	const struct hakios_ramlog_header *h = (const struct hakios_ramlog_header *)region;
+	uint32_t ring_size = h->version == 1 ? HK_RAMLOG_RING_SIZE - (HK_RAMLOG_SIZE - HK_RAMLOG_V1_SIZE) : HK_RAMLOG_RING_SIZE;
 	const char *head = (const char *)region + HK_RAMLOG_HEADER_SIZE;
 	const char *ring = head + HK_RAMLOG_HEAD_SIZE;
-	const char *panic_buf = ring + HK_RAMLOG_RING_SIZE;
+	const char *panic_buf = ring + ring_size;
 	uint64_t n = 0;
 
-	if (!hk_ramlog_valid(h) || cap < 2) {
+	if (!hk_ramlog_header_valid_for(h, h->version == 1 ? 1 : HK_RAMLOG_VERSION, ring_size) || cap < 2) {
 		if (cap > 0) {
 			dst[0] = 0;
 		}
@@ -110,7 +111,7 @@ hk_ramlog_extract_log(const void *region, char *dst, uint64_t cap)
 	n = hk_ramlog_copy_bytes(dst, n, cap, head, h->head_len);
 	if (h->flags & HK_RAMLOG_FLAG_WRAPPED) {
 		n = hk_ramlog_put_str(dst, n, cap, "\n[... ramlog ring wrapped ...]\n");
-		n = hk_ramlog_copy_bytes(dst, n, cap, ring + h->ring_pos, HK_RAMLOG_RING_SIZE - h->ring_pos);
+		n = hk_ramlog_copy_bytes(dst, n, cap, ring + h->ring_pos, ring_size - h->ring_pos);
 		n = hk_ramlog_copy_bytes(dst, n, cap, ring, h->ring_pos);
 	} else if (h->ring_len > 0) {
 		n = hk_ramlog_copy_bytes(dst, n, cap, ring, h->ring_len);
@@ -127,10 +128,11 @@ static inline uint64_t
 hk_ramlog_extract_panic(const void *region, char *dst, uint64_t cap)
 {
 	const struct hakios_ramlog_header *h = (const struct hakios_ramlog_header *)region;
-	const char *panic_buf = (const char *)region + HK_RAMLOG_HEADER_SIZE + HK_RAMLOG_HEAD_SIZE + HK_RAMLOG_RING_SIZE;
+	uint32_t ring_size = h->version == 1 ? HK_RAMLOG_RING_SIZE - (HK_RAMLOG_SIZE - HK_RAMLOG_V1_SIZE) : HK_RAMLOG_RING_SIZE;
+	const char *panic_buf = (const char *)region + HK_RAMLOG_HEADER_SIZE + HK_RAMLOG_HEAD_SIZE + ring_size;
 	uint64_t n = 0;
 
-	if (!hk_ramlog_valid(h) || h->panic_len == 0 || cap < 2) {
+	if (!hk_ramlog_header_valid_for(h, h->version == 1 ? 1 : HK_RAMLOG_VERSION, ring_size) || h->panic_len == 0 || cap < 2) {
 		if (cap > 0) {
 			dst[0] = 0;
 		}

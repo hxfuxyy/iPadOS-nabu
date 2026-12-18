@@ -19,6 +19,8 @@
 #endif
 #include "../../include/board/mtp.h"
 
+#include "oslog.h"
+
 #define MEDIA_ROOT "/private/var/mobile/Media"
 #define MOBILE_UID 501
 #define STORAGE_ID 0x00010001u
@@ -625,12 +627,18 @@ discard_data(uint64_t length)
 }
 
 static int
+private_log(const char *path)
+{
+	return !strncmp(path, HK_VAR_LOG_DIR "/", sizeof(HK_VAR_LOG_DIR));
+}
+
+static int
 child_path(char *out, size_t size, uint32_t parent, const char *name)
 {
 	const char *dir = root_path;
 	if (parent && parent != 0xffffffffu) {
 		struct object *p = object_get(parent);
-		if (!p) return -1;
+		if (!p || private_log(p->path)) return -1;
 		dir = p->path;
 	}
 	return (size_t)snprintf(out, size, "%s/%s", dir, name) < size ? 0 : -1;
@@ -707,7 +715,7 @@ list_children(uint32_t parent, uint32_t format, struct blob *handles, uint32_t *
 	uint32_t parent_handle = 0;
 	if (parent && parent != 0xffffffffu) {
 		struct object *p = object_get(parent);
-		if (!p) return RC_INVALID_OBJECT_HANDLE;
+		if (!p || private_log(p->path)) return RC_INVALID_OBJECT_HANDLE;
 		dir = p->path;
 		parent_handle = parent;
 	}
@@ -727,6 +735,22 @@ list_children(uint32_t parent, uint32_t format, struct blob *handles, uint32_t *
 		(*count)++;
 	}
 	closedir(d);
+	size_t root_len = strlen(root_path);
+	if (!strncmp(dir, root_path, root_len) && !strcmp(dir + root_len, "/HakiOS Logs")) {
+		static const char *const prefixes[] = { "oslog", "console", "boot", "panic" };
+		for (unsigned i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+			int keep = i < 2 ? HK_OSLOG_KEEP : HK_LOG_ROTATE_KEEP;
+			for (int j = 1; j <= keep; j++) {
+				struct stat st;
+				snprintf(path, sizeof(path), HK_VAR_LOG_DIR "/%s-%d.log", prefixes[i], j);
+				if (lstat(path, &st) || !S_ISREG(st.st_mode) || (format && format != format_of(path, 0))) continue;
+				uint32_t h = object_add(path, parent_handle);
+				if (!h) continue;
+				blob32(handles, h);
+				(*count)++;
+			}
+		}
+	}
 	return RC_OK;
 }
 
@@ -792,7 +816,7 @@ op_get_object(uint32_t handle, int partial, uint32_t offset, uint32_t max)
 	struct object *o = object_get(handle);
 	struct stat st;
 	if (!o) return send_response(RC_INVALID_OBJECT_HANDLE, NULL, 0);
-	int fd = open(o->path, O_RDONLY);
+	int fd = open(o->path, O_RDONLY | O_NOFOLLOW);
 	if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode)) {
 		if (fd >= 0) close(fd);
 		return send_response(RC_INVALID_OBJECT_HANDLE, NULL, 0);
@@ -833,6 +857,7 @@ op_delete(uint32_t handle)
 {
 	struct object *o = object_get(handle);
 	if (!o) return send_response(handle == 0xffffffffu ? RC_ACCESS_DENIED : RC_INVALID_OBJECT_HANDLE, NULL, 0);
+	if (private_log(o->path)) return send_response(RC_ACCESS_DENIED, NULL, 0);
 	int error = remove_tree(o->path);
 	char *path = strdup(o->path);
 	if (path) {
@@ -914,7 +939,7 @@ op_send_object(void)
 	uint64_t remaining = length - 12;
 	if (length == 0xffffffffu) remaining = pending_valid ? pending_size : 0;
 	struct object *o = pending_valid ? object_get(pending_handle) : NULL;
-	if (!o) {
+	if (!o || private_log(o->path)) {
 		if (discard_data(remaining)) return -1;
 		return send_response(RC_NO_VALID_OBJECT_INFO, NULL, 0);
 	}
@@ -941,6 +966,7 @@ op_move(uint32_t handle, uint32_t storage, uint32_t parent)
 {
 	struct object *o = object_get(handle);
 	if (!o) return send_response(RC_INVALID_OBJECT_HANDLE, NULL, 0);
+	if (private_log(o->path)) return send_response(RC_ACCESS_DENIED, NULL, 0);
 	if (storage != STORAGE_ID) return send_response(RC_INVALID_STORAGE_ID, NULL, 0);
 	char to[4096], from[4096];
 	snprintf(from, sizeof(from), "%s", o->path);
@@ -1051,7 +1077,7 @@ op_set_prop_value(uint32_t handle, uint32_t prop)
 		free(b.data);
 		return send_response(RC_INVALID_OBJECT_HANDLE, NULL, 0);
 	}
-	if (got || prop != PROP_FILE_NAME) {
+	if (got || private_log(o->path) || prop != PROP_FILE_NAME) {
 		free(b.data);
 		return send_response(got ? RC_INVALID_PARAMETER : RC_ACCESS_DENIED, NULL, 0);
 	}
@@ -1143,7 +1169,6 @@ reset_session(void)
 	link_lost = 0;
 }
 
-#include "bootlog_persist.h"
 
 #define LOG_DIR MEDIA_ROOT "/HakiOS Logs"
 #define LOG_EVERY_S 60

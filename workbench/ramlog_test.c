@@ -97,7 +97,7 @@ static void
 test_ramlog_bounds(void)
 {
 	uint64_t base = 0xc0000000ULL, total = 0x140000000ULL, managed = total - TAIL_RESERVE;
-	uint64_t pa = 0x1ffd00000ULL;
+	uint64_t pa = 0x1ffb00000ULL;
 	assert(hk_ramlog_range_valid(base, managed, total, pa, HK_RAMLOG_SIZE));
 	assert(!hk_ramlog_range_valid(base, managed, total, pa - 4096, HK_RAMLOG_SIZE));
 	assert(!hk_ramlog_range_valid(base, managed, total, pa, HK_RAMLOG_SIZE + 1));
@@ -346,6 +346,31 @@ int
 main(void)
 {
 	test_boot_cycle();
+	uint8_t *old_window = calloc(1, TAIL_RESERVE + 4096);
+	assert(old_window);
+	struct hakios_ramlog_header *old = (void *)(old_window + 4096 + HK_RAMLOG_SIZE - HK_RAMLOG_V1_SIZE);
+	hk_ramlog_init(old, 41, 101);
+	old->version = 1;
+	old->header_crc = hk_ramlog_header_crc(old);
+	old->head_len = 4;
+	memcpy((char *)old + HK_RAMLOG_HEADER_SIZE, "old\n", 4);
+	lastlog_load_range((uintptr_t)old_window, TAIL_RESERVE + 4096);
+	assert(last_boot_seq == 41 && strstr(lastlog_buf, "old\n"));
+	free(old_window);
+	memset(lastlog_buf, 'x', HK_LIVE_LOG_SIZE);
+	lastlog_buf[3] = 0;
+	compose_logs(lastlog_buf, HK_LIVE_LOG_SIZE);
+	assert(staged_len > HK_LIVE_LOG_SIZE);
+	assert(!logdump_prepare(0, 100));
+	assert(logdump_prepare(4096, 511) == 2u * 1024 * 1024);
+	assert(logdump_length(logdump_buf, 2u * 1024 * 1024, 4096) == 2u * 1024 * 1024 - 25);
+	assert(strstr(logdump_buf + HK_RAMLOG_HEAD_SIZE, "logdump partition capacity exceeded"));
+	uint64_t bytes = logdump_prepare(4096, 1023);
+	assert(bytes >= staged_len + 25 && bytes <= sizeof(out_buf));
+	assert(logdump_length(logdump_buf, sizeof(logdump_buf), 4096) == staged_len);
+	logdump_buf[0] ^= 1;
+	assert(logdump_length(logdump_buf, sizeof(logdump_buf), 4096) < staged_len);
+	assert(logdump_length("old\0log", 8, 512) == 3);
 	test_ramlog_bounds();
 	test_ramlog_basic_and_panic();
 	test_ramlog_wrap();

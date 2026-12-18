@@ -40,7 +40,7 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
  * Device memory -- DC ZVA and unaligned loads fault there -- while the window is ordinary DRAM.)
  */
 #define PANIC_LOG_RESERVE   0x100000ULL
-#define RAMLOG_RESERVE      0x200000ULL
+#define RAMLOG_RESERVE      0x400000ULL
 #define TAIL_RESERVE        (PANIC_LOG_RESERVE + RAMLOG_RESERVE)
 #define PANIC_LOG_BASE      (win_base + win_size - PANIC_LOG_RESERVE)
 #define RAMLOG_BASE         (win_base + win_size - TAIL_RESERVE)

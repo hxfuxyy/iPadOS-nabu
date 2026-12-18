@@ -1,5 +1,10 @@
 /* Root-only sysctl that lets the MTP daemon move the loader's MTP bulk streams. */
 #include <kern/kalloc.h>
+#include <kern/locks.h>
+#include <miscfs/devfs/devfs.h>
+#include <sys/conf.h>
+#include <sys/uio.h>
+#include <arm64/ramlog_layout.h>
 #include <libkern/libkern.h>
 #include <pexpert/device_tree.h>
 #include <pexpert/pexpert.h>
@@ -188,7 +193,7 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, mtp, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_L
 
 extern size_t hakios_log_copy(char *dst, size_t max);
 
-#define HK_LOG_MAX (2u << 20)
+#define HK_LOG_MAX HK_RAMLOG_SIZE
 #define HK_PANIC_MAX (512u << 10)
 
 static int
@@ -275,4 +280,87 @@ hakios_mtp_host_present(void)
 	}
 	__sync_lock_release(&mtp_lock);
 	return present;
+}
+
+#include "oslog_queue.h"
+
+static LCK_GRP_DECLARE(oslog_group, "hakios-oslog");
+static LCK_MTX_DECLARE(oslog_lock, &oslog_group);
+static struct hk_oslog_queue oslog_queue;
+static uint64_t console_cursor, console_dropped;
+extern size_t hakios_log_read(char *dst, size_t cap, uint64_t *cursor);
+
+static int
+oslog_open_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+oslog_write(dev_t dev, struct uio *uio, __unused int flags)
+{
+	char buf[1024];
+	if (minor(dev)) return EPERM;
+	while (uio_resid(uio) > 0) {
+		unsigned n = uio_resid(uio) > (user_ssize_t)sizeof(buf) ? sizeof(buf) : (unsigned)uio_resid(uio);
+		int error = uiomove(buf, n, uio);
+		if (error) return error;
+		lck_mtx_lock(&oslog_lock);
+		hk_oslog_push(&oslog_queue, buf, n);
+		lck_mtx_unlock(&oslog_lock);
+	}
+	return 0;
+}
+
+static int
+oslog_read(dev_t dev, struct uio *uio, __unused int flags)
+{
+	char buf[1024];
+	if (suser(kauth_cred_get(), NULL)) return EPERM;
+	while (uio_resid(uio) > 0) {
+		unsigned n = uio_resid(uio) > (user_ssize_t)sizeof(buf) ? sizeof(buf) : (unsigned)uio_resid(uio);
+		lck_mtx_lock(&oslog_lock);
+		if (minor(dev)) {
+			uint64_t before = console_cursor;
+			n = (unsigned)hakios_log_read(buf, n, &console_cursor);
+			console_dropped += console_cursor - before - n;
+		} else {
+			n = hk_oslog_pop(&oslog_queue, buf, n);
+		}
+		lck_mtx_unlock(&oslog_lock);
+		if (!n) break;
+		int error = uiomove(buf, n, uio);
+		if (error) return error;
+	}
+	return 0;
+}
+
+static int
+oslog_loss(__unused struct sysctl_oid *oidp, __unused void *arg1, int arg2, struct sysctl_req *req)
+{
+	lck_mtx_lock(&oslog_lock);
+	uint64_t dropped = arg2 ? console_dropped : oslog_queue.dropped;
+	lck_mtx_unlock(&oslog_lock);
+	return SYSCTL_OUT(req, &dropped, sizeof(dropped));
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, oslog_dropped, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, oslog_loss, "Q", "stderr queue overflow in bytes");
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, console_dropped, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 1, oslog_loss, "Q", "console ring overflow in bytes");
+
+static const struct cdevsw oslog_cdevsw = {
+	.d_open = oslog_open_close, .d_close = oslog_open_close, .d_read = oslog_read, .d_write = oslog_write,
+	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
+	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
+};
+
+void hakios_oslog_init(void);
+void
+hakios_oslog_init(void)
+{
+	int major = cdevsw_add(-1, &oslog_cdevsw);
+	if (major < 0 || !devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "hakios-oslog") ||
+	    !devfs_make_node(makedev(major, 1), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0400, "hakios-console"))
+		printf("hakios-oslog: device unavailable\n");
 }

@@ -48,8 +48,11 @@ $DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
 "$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
 "$LDID" -Cadhoc -S "$OBJ/hakios-pull"
 $DYN -Wall -Wextra -o "$OBJ/hakios-mtp" "$RN/userland/hakios-mtp.c"
+$DYN -Wall -Wextra -o "$OBJ/hakios-logd" "$RN/userland/hakios-logd.c"
 "$PACSTRIP" macho "$OBJ/hakios-mtp" "$OBJ/hakios-mtp.strip" > /dev/null && mv "$OBJ/hakios-mtp.strip" "$OBJ/hakios-mtp"
+"$PACSTRIP" macho "$OBJ/hakios-logd" "$OBJ/hakios-logd.strip" > /dev/null && mv "$OBJ/hakios-logd.strip" "$OBJ/hakios-logd"
 "$LDID" -Cadhoc -S "$OBJ/hakios-mtp"
+"$LDID" -Cadhoc -S "$OBJ/hakios-logd"
 
 $DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
 "$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
@@ -64,6 +67,7 @@ mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
 cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
 cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
+cp "$OBJ/hakios-logd" "$T/bin/hakios-logd"
 cp "$OBJ/hakios-usbmount" "$T/bin/hakios-usbmount"
 cp "$OBJ/hakios-hotspotd" "$T/bin/hakios-hotspotd"
 cp "$OBJ/child" "$T/bin/child"
@@ -323,7 +327,18 @@ if [ -x "$OBJ/trollinstall" ]; then
     install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
 fi
 if [ "$BOARD" = nabu ]; then
-	export OSLOG="${OSLOG:-} com.apple.wifid"
+	export HAKIOS_OSLOG="com.apple.wifid"
+	cat > "$J/com.hakios.logd.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.logd</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-logd</string></array>
+<key>UserName</key><string>root</string>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>30</integer>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+EOF
 fi
 (cd "$US" && ALLOW="audio bluetooth BTServer duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then

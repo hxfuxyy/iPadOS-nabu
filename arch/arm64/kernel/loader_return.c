@@ -37,9 +37,9 @@
  * recent part (a ring); room is left for what is appended on the way out (the kernel message
  * buffer, a panic's text). loader_log_linearize() puts the pieces in order before returning.
  */
-#define LOADER_LOG_SIZE (1536 * 1024)
-#define LOADER_LOG_HEAD (256 * 1024)
-#define LOADER_LOG_RING (1024 * 1024)
+#define LOADER_LOG_SIZE HK_LIVE_LOG_SIZE
+#define LOADER_LOG_HEAD HK_RAMLOG_HEAD_SIZE
+#define LOADER_LOG_RING HK_LIVE_RING_SIZE
 
 #if defined(GENERIC_GIC_V3_IRQ)
 extern void gic_v3_irq_quiesce(void);
@@ -77,6 +77,7 @@ static uint64_t loader_l1[512] __attribute__((aligned(4096)));
 static uint64_t loader_l2[512] __attribute__((aligned(4096)));
 
 static uint32_t loader_log_ring_at;
+static uint64_t loader_log_total;
 static bool     loader_log_wrapped;
 static bool     loader_log_linear;
 static char     loader_log_scratch[LOADER_LOG_RING];
@@ -318,6 +319,23 @@ loader_log_put_locked(char c)
 			loader_log_len = LOADER_LOG_HEAD + at;
 		}
 	}
+	if (!loader_log_linear) loader_log_total++;
+}
+
+size_t hakios_log_read(char *dst, size_t cap, uint64_t *cursor);
+
+size_t
+hakios_log_read(char *dst, size_t cap, uint64_t *cursor)
+{
+	uint64_t daif = __builtin_arm_rsr64("DAIF");
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	size_t n = 0;
+	if (os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire)) {
+		if (!loader_log_linear) n = hk_live_read(loader_log, loader_log_total, dst, cap, cursor);
+		os_atomic_store(&loader_log_lock, 0, release);
+	}
+	__builtin_arm_wsr64("DAIF", daif);
+	return n;
 }
 
 size_t hakios_log_copy(char *dst, size_t max);
@@ -349,7 +367,7 @@ hakios_log_copy(char *dst, size_t max)
 static void
 loader_log_linearize(void)
 {
-	static const char note[] = "\n\n[... the log between the first 256 KB and the last 1 MB was dropped ...]\n\n";
+	static const char note[] = "\n\n[... the log between the first 256 KB and the last 3 MB was dropped ...]\n\n";
 	uint32_t at = os_atomic_load(&loader_log_ring_at, relaxed), n = LOADER_LOG_HEAD;
 	uint32_t older = LOADER_LOG_RING - at;
 

@@ -89,8 +89,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="hakios-mtp-") as work:
         work = Path(work)
         binary = work / "hakios-mtp"
+        logs = work / "logs"
+        logs.mkdir()
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-                        str(ROOT / "darwin/userland/hakios-mtp.c"), "-o", str(binary)], check=True)
+                        f'-DHK_VAR_LOG_DIR="{logs}"', str(ROOT / "darwin/userland/hakios-mtp.c"), "-o", str(binary)], check=True)
         media = work / "Media"
         (media / "DCIM").mkdir(parents=True)
         big = bytes((i * 7) & 0xff for i in range(300000))
@@ -157,6 +159,20 @@ def main():
         assert mtp.command(0x100B, names["DCIM"], 0)[0] == 0x2001
         assert not (media / "DCIM").exists()
         assert mtp.command(0x1008, photo, expect_data=False)[0] == 0x2009
+        (media / "HakiOS Logs").mkdir()
+        (logs / "oslog-1.log").write_bytes(big)
+        (logs / "console-4.log").write_bytes(edge)
+        (logs / "secret").write_bytes(big)
+        (logs / "boot-1.log").symlink_to(logs / "secret")
+        root = handles(mtp.command(0x1007, 0x00010001, 0, 0xffffffff, expect_data=True)[2])
+        folder = next(h for h in root if info_name(mtp.command(0x1008, h, expect_data=True)[2]) == "HakiOS Logs")
+        children = handles(mtp.command(0x1007, 0x00010001, 0, folder, expect_data=True)[2])
+        assert len(children) == 2
+        for h, content in zip(children, (big, edge)):
+            assert mtp.command(0x1009, h, expect_data=True)[2] == content
+            assert mtp.command(0x100B, h, 0)[0] == 0x200F
+            assert mtp.command(0x1019, h, 0x00010001, 0xffffffff)[0] == 0x200F
+            assert mtp.command(0x9804, h, 0xDC07, data=utf16("oops"))[0] == 0x200F
         assert mtp.command(0x9999)[0] == 0x2005
         assert mtp.command(0x1003)[0] == 0x2001
         mtp.close()

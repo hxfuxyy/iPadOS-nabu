@@ -78,6 +78,17 @@ fastboot get_staged previous-boot.log
 
 The same log is written to `HakiOS Logs/previous-boot.log` in the internal storage, and the running system's log to `HakiOS Logs/current-boot.log` every minute.
 
+On nabu, HakiOS Logs also offers read-only downloads of the console and the full forwarded stderr stream of wifid. Each stream keeps four 8 MiB files under `/private/var/log/hakios`. File 1 is active. Read from the highest number down and concatenate the bytes before splitting lines. These files may contain private diagnostic data.
+
+With the existing `pull=1` USB exporter enabled, fetch individual files while iPadOS runs. Use a fresh destination for each capture.
+
+```sh
+scripts/logs.sh --archive oslog-1.log logs/capture
+scripts/logs.sh --archive console-1.log logs/capture
+```
+
+`scripts/logs.sh --lastlog` retrieves the previous console from the loader. It works independently of the file exporter.
+
 ## Returning to Android
 
 - **From iPadOS UI:** Use the standard iPadOS power-off slider/button. HakiOS unmounts cleanly, powers off in ~15 seconds, and the next power-on boots directly into Android.

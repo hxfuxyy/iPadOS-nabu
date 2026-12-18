@@ -12,7 +12,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef HK_VAR_LOG_DIR
 #define HK_VAR_LOG_DIR     "/private/var/log/hakios"
+#endif
 #define HK_LOG_ROTATE_KEEP 10
 
 static inline uint64_t

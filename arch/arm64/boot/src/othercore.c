@@ -352,7 +352,7 @@ seconds_since(uint64_t then)
 static void
 log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
 {
-	static char snapshot[1280 * 1024];
+	static char snapshot[HK_RAMLOG_HEAD_SIZE + HK_LIVE_RING_SIZE];
 	const char *log = (const char *)(live->log + slide);
 	uint64_t head = live->log_head, ring = live->log_ring;
 
@@ -434,12 +434,17 @@ log_snapshot(const struct kernel_live *live, uint64_t slide)
 	efi_block_io *bio = log_partition();
 
 	if (bio == NULL || !hc_list_is_uefis()) return;
+	const char *previous = staged_data;
+	uint64_t previous_len = staged_len;
 	compose_live_log(live, slide);
-	uint64_t bs = bio->media->block_size;
-	out_buf[staged_len] = 0;
-	uint64_t len = (staged_len + 1 + bs - 1) / bs * bs;
-	if (len > sizeof(out_buf)) return;
-	if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, 0, len, out_buf)) && bio->flush_blocks != NULL) {
+	uint64_t len = logdump_prepare(bio->media->block_size, bio->media->last_block);
+	if (previous != out_buf) {
+		staged_data = previous;
+		staged_len = previous_len;
+	}
+	if (!len) return;
+	clean_dcache((uint64_t)(uintptr_t)logdump_buf, (uint64_t)(uintptr_t)logdump_buf + len);
+	if (!EFI_ERROR(bio->write_blocks(bio, bio->media->media_id, 0, len, logdump_buf)) && bio->flush_blocks != NULL) {
 		bio->flush_blocks(bio);
 	}
 }
