@@ -451,6 +451,50 @@ test_hid_kbd_layout_and_consumer(void)
 	const uint8_t ca_up[3] = { 0x04, 0x00, 0x00 };
 	usb_hid_consumer_process_report(&csta, &cla, ca_up, sizeof(ca_up), record_key, &cloga);
 	assert(cloga.count == 2u && cloga.events[1].usage == 0xe2 && !cloga.events[1].down);
+
+	const uint8_t ca_invalid[3] = { 0x04, 0xe9, 0xff };
+	usb_hid_consumer_process_report(&csta, &cla, ca_invalid, sizeof(ca_invalid), record_key, &cloga);
+	assert(cloga.count == 2u);
+
+	static const uint8_t cons_list_rdesc[] = {
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x85, 0x05,
+		0x15, 0x02, 0x25, 0x03,
+		0x09, 0xe9, 0x09, 0xea,
+		0x75, 0x08, 0x95, 0x01,
+		0x81, 0x00,
+		0xc0,
+	};
+	struct usb_hid_consumer_layout list = usb_hid_parse_consumer_layout(cons_list_rdesc, sizeof(cons_list_rdesc));
+	struct usb_hid_consumer_state lst = {0};
+	struct key_log llog = {0};
+	const uint8_t list_up[] = { 0x05, 0x02 };
+	const uint8_t list_down[] = { 0x05, 0x03 };
+	const uint8_t list_wrong_report[] = { 0x06, 0x02 };
+	const uint8_t list_invalid[] = { 0x05, 0x04 };
+	assert(list.found);
+	usb_hid_consumer_process_report(&lst, &list, list_up, sizeof(list_up), record_key, &llog);
+	assert(llog.count == 1u && llog.events[0].usage == 0xe9 && llog.events[0].down);
+	usb_hid_consumer_process_report(&lst, &list, list_wrong_report, sizeof(list_wrong_report), record_key, &llog);
+	assert(llog.count == 1u);
+	usb_hid_consumer_process_report(&lst, &list, list_down, sizeof(list_down), record_key, &llog);
+	assert(llog.count == 3u && !llog.events[1].down && llog.events[2].usage == 0xea && llog.events[2].down);
+	usb_hid_consumer_process_report(&lst, &list, list_invalid, sizeof(list_invalid), record_key, &llog);
+	assert(llog.count == 4u && !llog.events[3].down);
+
+	static const uint8_t cons_relative_rdesc[] = {
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x09, 0xe0, 0x15, 0xff, 0x25, 0x01, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+		0xc0,
+	};
+	assert(!usb_hid_parse_consumer_layout(cons_relative_rdesc, sizeof(cons_relative_rdesc)).found);
+	static const uint8_t cons_foreign_rdesc[] = {
+		0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
+		0x0b, 0xe9, 0x00, 0x00, 0xff, 0x15, 0x00, 0x25, 0x01,
+		0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+		0xc0,
+	};
+	assert(!usb_hid_parse_consumer_layout(cons_foreign_rdesc, sizeof(cons_foreign_rdesc)).found);
 }
 
 static void

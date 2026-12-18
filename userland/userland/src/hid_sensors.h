@@ -167,7 +167,7 @@ sensor_worker_thread(void *arg)
 		free(cfg);
 		return NULL;
 	}
-	service = make_service_kept(cfg->client, cfg->product, HID_PAGE_APPLE_VENDOR, cfg->usage, false, &kept);
+	service = make_service_kept(cfg->client, cfg->product, HID_PAGE_APPLE_VENDOR, cfg->usage, false, &kept, false);
 	say("hakios: %s: service %p (page %#x, usage %#x)\n", cfg->name, (void *)service,
 	    HID_PAGE_APPLE_VENDOR, cfg->usage);
 	if (service == NULL || kept == NULL) {

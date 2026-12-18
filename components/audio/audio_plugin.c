@@ -802,7 +802,11 @@ add_device_client(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	AudioObjectID local = local_object(object);
 	const struct device *d = device_of(local);
 
-	if (d != NULL && local == d->object && client != NULL) {
+	if (d == NULL || local != d->object) {
+		lock_give();
+		return kAudioHardwareBadObjectError;
+	}
+	if (client != NULL) {
 		const char *uid = CFStringGetCStringPtr(d == &usb_device && usb_uid_cf != NULL ? usb_uid_cf : d->uid,
 		    kCFStringEncodingUTF8);
 
@@ -1106,8 +1110,8 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 				}
 			}
 			if (usb_connected && qualifier_size == sizeof(CFStringRef) && qualifier != NULL &&
-			    *(const CFStringRef *)qualifier != NULL && usb_uid_cf != NULL &&
-			    CFEqual(*(const CFStringRef *)qualifier, usb_uid_cf)) {
+			    *(const CFStringRef *)qualifier != NULL &&
+			    CFEqual(*(const CFStringRef *)qualifier, usb_uid_cf != NULL ? usb_uid_cf : usb_device.uid)) {
 				WORD(published_usb_object(OBJECT_USB_AUDIO));
 			}
 			break;
@@ -1743,7 +1747,7 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		AudioStreamBasicDescription format = format_of(object, address->mSelector == kAudioStreamPropertyVirtualFormat);
 		lock_give();
 
-		if (object != OBJECT_SPEAKER_OUTPUT && object != OBJECT_USB_OUTPUT) {
+		if (object != OBJECT_SPEAKER_OUTPUT && object != OBJECT_USB_OUTPUT && object != OBJECT_USB_INPUT) {
 			return wanted->mSampleRate == format.mSampleRate && wanted->mFormatID == format.mFormatID &&
 			       wanted->mChannelsPerFrame == format.mChannelsPerFrame && wanted->mBitsPerChannel == format.mBitsPerChannel &&
 			       (wanted->mFormatFlags & kAudioFormatFlagIsSignedInteger) ? 0 : kAudioDeviceUnsupportedFormatError;
@@ -1755,7 +1759,8 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		    (wanted->mFormatFlags & ~kAudioFormatFlagIsNonMixable) == format.mFormatFlags) {
 			return 0;
 		}
-		say("hakios: audio: Speaker rejected %s format (%.0f Hz, %u ch, %u bits, flags %#x)\n",
+		say("hakios: audio: %s rejected %s format (%.0f Hz, %u ch, %u bits, flags %#x)\n",
+		    object == OBJECT_SPEAKER_OUTPUT ? "Speaker" : "USB Audio",
 		    address->mSelector == kAudioStreamPropertyVirtualFormat ? "virtual" : "physical",
 		    wanted->mSampleRate, (unsigned)wanted->mChannelsPerFrame, (unsigned)wanted->mBitsPerChannel,
 		    (unsigned)wanted->mFormatFlags);
@@ -2427,6 +2432,9 @@ watch_usb(bool notify)
 
 deliver:
 	if (notify_pending && host != NULL) {
+		if (retry_at == 0)
+			say("hakios: audio: USB notify begin gen=%u object=%u\n",
+			    (unsigned)info.generation, now_connected ? (unsigned)usb_object_base : 0u);
 		OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
 
 		if (retry_at == 0 || status == 0)

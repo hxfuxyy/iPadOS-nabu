@@ -322,7 +322,7 @@ static const struct virtual_service_callbacks service_callbacks = {
  */
 static IOHIDServiceClientRef
 make_service_kept(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
-    struct service **kept)
+    struct service **kept, bool external_consumer)
 {
 	struct service *made = calloc(1, sizeof(*made));
 	IOHIDServiceClientRef service = NULL;
@@ -342,7 +342,7 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
-	if (sleep_key && !display && page == HID_PAGE_CONSUMER) {
+	if (sleep_key && !display && page == HID_PAGE_CONSUMER && !external_consumer) {
 		CFMutableDictionaryRef phone = CFDictionaryCreateMutable(NULL, 0,
 		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 		CFNumberRef phone_page = number(0x0b), phone_usage = number(1);
@@ -382,6 +382,11 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 		CFRelease(vid);
 		CFRelease(pid);
 		CFRelease(ptr_res);
+	} else if (external_consumer) {
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
 	} else {
 		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
 		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
@@ -427,7 +432,7 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 static IOHIDServiceClientRef
 make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
 {
-	return make_service_kept(client, product, page, usage, display, NULL);
+	return make_service_kept(client, product, page, usage, display, NULL, false);
 }
 
 #include "hid_sensors.h"
@@ -531,7 +536,7 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 static void
 send_key(IOHIDServiceClientRef keyboard, const struct hakios_touch *t)
 {
-	static unsigned logged_keys;
+	static unsigned logged_keys, logged_consumer;
 	if (keyboard == NULL || t->finger == 0 || t->x == 0) {
 		return;
 	}
@@ -539,9 +544,11 @@ send_key(IOHIDServiceClientRef keyboard, const struct hakios_touch *t)
 	    t->finger, t->x, t->type == HAKIOS_KEY_DOWN, 0);
 	if (event != NULL) {
 		Boolean sent = IOHIDVirtualServiceClientDispatchEvent(keyboard, event);
-		if (logged_keys < 16u) {
-			logged_keys++;
-			say("hakios: input: key %s page=0x%x usage=0x%x sent=%d\n",
+		unsigned *logged = t->finger == HID_PAGE_CONSUMER ? &logged_consumer : &logged_keys;
+		if (*logged < 16u) {
+			(*logged)++;
+			say("hakios: input: %s %s page=0x%x usage=0x%x sent=%d\n",
+			    t->finger == HID_PAGE_CONSUMER ? "consumer" : "key",
 			    t->type == HAKIOS_KEY_DOWN ? "down" : "up", t->finger, t->x, (int)sent);
 		}
 		CFRelease(event);
@@ -646,7 +653,7 @@ sync_hid_keyboard(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
 	if (present && *keyboard == NULL) {
 		const char *label = have_xiaomi ? "Xiaomi Pad Keyboard" : "HakiOS USB Keyboard";
 		*keyboard = make_service_kept(client, label,
-		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false, keyboard_svc);
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false, keyboard_svc, false);
 		say("hakios: input: keyboard attached (\"%s\") -> service %p\n", label, (void *)*keyboard);
 	} else if (!present && *keyboard != NULL) {
 		IOHIDServiceClientRef old = *keyboard;
@@ -676,7 +683,7 @@ sync_hid_mouse(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
 
 	if (present && *mouse == NULL) {
 		*mouse = make_service_kept(client, "HakiOS USB Mouse",
-		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false, mouse_svc);
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false, mouse_svc, false);
 		say("hakios: input: mouse attached -> service %p\n", (void *)*mouse);
 	} else if (!present && *mouse != NULL) {
 		IOHIDServiceClientRef old = *mouse;
@@ -698,7 +705,7 @@ input_thread(__unused void *arg)
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
 	dispatch_queue_t hid_queue = NULL;
-	IOHIDServiceClientRef screen = NULL, buttons = NULL, keyboard = NULL, mouse = NULL;
+	IOHIDServiceClientRef screen = NULL, buttons = NULL, keyboard = NULL, mouse = NULL, consumer = NULL;
 	struct service *keyboard_svc = NULL, *mouse_svc = NULL;
 	struct hakios_touch t;
 	unsigned count = 0, waking = 0;
@@ -746,6 +753,9 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		consumer = make_service_kept(client, "HakiOS external media controls",
+		    HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false, NULL, true);
+		say("hakios: input: external consumer service %p\n", (void *)consumer);
 		sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, false);
 		sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, false);
 		sensors_hid_start(client);
@@ -770,10 +780,14 @@ input_thread(__unused void *arg)
 				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, t.x != 0);
 			}
 		} else if (t.type == HAKIOS_KEY_DOWN || t.type == HAKIOS_KEY_UP) {
-			if (keyboard == NULL) {
-				sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, true);
+			if (t.finger == HID_PAGE_CONSUMER) {
+				send_key(consumer, &t);
+			} else {
+				if (keyboard == NULL) {
+					sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, true);
+				}
+				send_key(keyboard, &t);
 			}
-			send_key(keyboard, &t);
 		} else if (t.type == HAKIOS_MOUSE_MOVE || t.type == HAKIOS_MOUSE_SCROLL) {
 			if (mouse == NULL) {
 				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, true);

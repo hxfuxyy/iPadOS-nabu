@@ -3175,6 +3175,9 @@ usb_enumerate_device_locked(const struct xhci_dev_route *in_route, uint8_t paren
 				}
 				if (dev->consumer_dci != 0) {
 					dev->has_consumer = true;
+					hakios_say("usbhost: HID consumer slot=%u ep=0x%02x rptid=0x%02x shared=%u\n",
+					    slot_id, dev->consumer_ep_addr, dev->consumer_layout.report_id,
+					    (unsigned)dev->consumer_shared_ep);
 				}
 			}
 		}
