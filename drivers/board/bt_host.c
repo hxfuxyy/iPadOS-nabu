@@ -994,6 +994,10 @@ carry_tx(bool wait)
 			bool queued = deliver(answer, length);
 			trace_h4(BT_TRACE_LOCAL_RX, answer, length, queued ? "queued" : "dropped", queued ? 0 : ENOBUFS);
 		} else {
+			if (to_controller[0] == BT_H4_ACL || to_controller[0] == BT_H4_SCO ||
+			    to_controller[0] == BT_H4_ISO) {
+				hakios_audio_activity();
+			}
 			int error = controller->send(to_controller, (unsigned)n);
 
 			trace_h4(BT_TRACE_UART_TX, to_controller, (unsigned)n, error == 0 ? "sent" : "send failed", error);
@@ -1036,7 +1040,7 @@ carry(__unused void *parameter, __unused wait_result_t result)
 			carry_tx(false);
 		}
 		for (unsigned k = 0; k < 8; k++) {
-			unsigned timeout_ms = (k == 0 && idle && hakios_display_dark()) ? 500 : 1;
+			unsigned timeout_ms = (k == 0 && idle && hakios_audio_idle_dark()) ? 500 : 1;
 
 			if ((length = controller->receive(from_controller, sizeof(from_controller), timeout_ms)) <= 0) {
 				break;

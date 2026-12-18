@@ -895,8 +895,11 @@ receive_byte_poll(uint8_t *byte, uint64_t deadline, unsigned poll_us)
 		if (now_us() >= deadline) {
 			return false;
 		}
-		if (poll_us >= 1000 && hakios_display_dark()) {
-			hakios_display_sleep_ms(poll_us / 1000);
+		if (poll_us >= 1000 && hakios_audio_busy()) {
+			poll_us = 200;
+		}
+		if (poll_us >= 1000 && hakios_audio_idle_dark()) {
+			hakios_audio_idle_sleep_ms(poll_us / 1000);
 		} else {
 			sleep_us(poll_us);
 		}
@@ -1635,7 +1638,7 @@ controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 	uint64_t deadline = now_us() + wait_ms * 1000ull;
 	unsigned have = 0, length = 0, header, poll_us = uart_baud == CHEROKEE_OPER_BAUD ? 200 : 100;
 
-	if (poll_us == 200 && wait_ms > 1 && hakios_display_dark()) {
+	if (poll_us == 200 && wait_ms > 1 && hakios_audio_idle_dark()) {
 		poll_us = __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE) ? BT_DARK_IBS_POLL_US : BT_DARK_POLL_US;
 		if (!dark_said) {
 			dark_said = true;

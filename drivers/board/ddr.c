@@ -24,6 +24,7 @@
 #include "kernel.h"
 #include "board.h"
 #include "cmd_db.h"
+#include "display_power.h"
 #include "log.h"
 #include "mmio.h"
 #include "rpmh.h"
@@ -145,6 +146,7 @@ static uint32_t ddr_active_vote;
 static bool ddr_restore_pending;
 static bool ddr_sleep_floor;
 static bool ddr_sleep_tcs_ok;
+static bool ddr_audio_tcs;
 
 /* (bsd/dev/board/input.c: the RPMh command slots are the touch driver's and the Wi-Fi's too) */
 extern void hakios_rpmh_lock(void);
@@ -182,12 +184,16 @@ ddr_vote(uint32_t vote)
 }
 
 static void
-ddr_program_sleep_wake_tcs(uint32_t wake_vote)
+ddr_program_sleep_wake_tcs(uint32_t wake_vote, bool audio)
 {
 	const struct hakios_board *board = hakios_board();
 	const uint8_t *counts = board->rpmh.tcs_counts;
 	uint32_t address[3] = { ddr_mc0, ddr_sh0, ddr_acv };
-	uint32_t sleep_data[3] = { BCM_COMMIT, BCM_COMMIT, BCM_COMMIT };
+	uint32_t sleep_data[3] = {
+		audio ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
+		audio ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
+		audio ? BCM_VOTE(0, board->rpmh.bcm_acv_mask) : BCM_COMMIT
+	};
 	uint32_t wake_data[3] = {
 		wake_vote != 0 ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
 		wake_vote != 0 ? BCM_VOTE(wake_vote, wake_vote) : BCM_COMMIT,
@@ -204,6 +210,7 @@ ddr_program_sleep_wake_tcs(uint32_t wake_vote)
 	err_sleep = hakios_rpmh_program_tcs_rsc(ddr_rsc, board->rpmh.tcs_offset, sleep_tcs, address, sleep_data, 3);
 	err_wake = hakios_rpmh_program_tcs_rsc(ddr_rsc, board->rpmh.tcs_offset, wake_tcs, address, wake_data, 3);
 	ddr_sleep_tcs_ok = err_sleep == NULL && err_wake == NULL;
+	ddr_audio_tcs = audio;
 	tell("ddr: RPMh sleep TCS %u / wake TCS %u (MC0/SH0/ACV): %s\n", sleep_tcs, wake_tcs,
 	    ddr_sleep_tcs_ok ? "armed" : (err_sleep != NULL ? err_sleep : err_wake));
 }
@@ -227,7 +234,7 @@ ddr_raise(void)
 	ddr_active_vote = vote;
 	ddr_voted = ddr_vote(vote);
 	if (ddr_voted) {
-		ddr_program_sleep_wake_tcs(wake_vote != 0 ? wake_vote : vote);
+		ddr_program_sleep_wake_tcs(wake_vote != 0 ? wake_vote : vote, false);
 	}
 	hakios_rpmh_unlock();
 	tell("ddr: memory bandwidth vote %u on MC0 (%#x) and SH0 (%#x)%s\n", vote, ddr_mc0, ddr_sh0, ddr_voted ? "" : ": FAILED");
@@ -257,6 +264,15 @@ hakios_ddr_set_screen_off(bool off)
 		return;
 	}
 	hakios_rpmh_lock();
+	bool audio = hakios_display_dark() && hakios_audio_busy();
+	off = off && !hakios_audio_busy();
+	if (ddr_voted && audio != ddr_audio_tcs) {
+		uint32_t wake = audio || board->rpmh.ddr_rest == 0 ? ddr_active_vote : board->rpmh.ddr_rest;
+
+		ddr_program_sleep_wake_tcs(wake, audio);
+		tell("sleep_key: DDR audio %s sleep/wake votes %s\n", audio ? "active" : "idle",
+		    ddr_sleep_tcs_ok ? "armed" : "FAILED");
+	}
 	if (ddr_voted && ddr_active_vote != 0 && off != ddr_restore_pending) {
 		uint32_t address[] = { ddr_mc0, ddr_sh0 };
 		uint32_t data[] = {

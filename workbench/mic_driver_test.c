@@ -226,6 +226,14 @@ hakios_test_wr(vm_offset_t address, uint32_t value)
 #include "board/mic.c"
 #undef printf
 
+static bool mic_power_active;
+static unsigned mic_activity;
+void hakios_audio_session(unsigned route, bool running)
+{
+	if (route == 2) mic_power_active = running;
+}
+void hakios_audio_activity(void) { mic_activity++; }
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -255,6 +263,7 @@ ring_and_clock(void)
 	CHECK(fake_dev_ioctl(NODE, 0x1234, &clock) == ENOTTY, "unknown ioctl rejected");
 
 	CHECK(fake_dev_open(NODE, 0) == 0, "open succeeds");
+	CHECK(mic_power_active && mic_activity == 1, "capture holds audio power");
 	capture_session = mic_current_session();
 	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && !clock.attached, "detached until first period");
 	gen0 = clock.generation;
@@ -292,6 +301,7 @@ ring_and_clock(void)
 	CHECK(ring_skipped > 0, "overrun beyond RING_MOST skips stale frames");
 
 	CHECK(fake_dev_close(NODE) == 0, "close succeeds");
+	CHECK(!mic_power_active, "last close releases capture power");
 	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && !clock.attached &&
 	    clock.frames == 0 && clock.generation != gen0, "close detaches clock and bumps generation");
 }

@@ -1155,9 +1155,11 @@ mic_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused
 		ring_skipped = ring_dry = 0;
 		mic_clock_detach_locked();
 		__atomic_store_n(&mic_session, session + 1, __ATOMIC_RELEASE);
+		hakios_audio_session(2, true);
 		thread_wakeup(&mic_session);
 	}
 	lck_mtx_unlock(&ring_lock);
+	hakios_audio_activity();
 	return 0;
 }
 
@@ -1171,6 +1173,7 @@ mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unuse
 	if (session & 1) {
 		mic_clock_detach_locked();
 		__atomic_store_n(&mic_session, session + 1, __ATOMIC_RELEASE);
+		hakios_audio_session(2, false);
 	}
 	lck_mtx_unlock(&ring_lock);
 	return 0;

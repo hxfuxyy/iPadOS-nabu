@@ -656,6 +656,25 @@ soft_power(void)
 	CHECK(m.accesses == 0, "no hardware");
 }
 
+static void
+audio_sessions_overlap(void)
+{
+	CHECK(!hakios_audio_busy(), "initially idle");
+	hakios_audio_session(0, true);
+	hakios_audio_session(1, true);
+	hakios_audio_session(2, true);
+	hakios_audio_session(0, false);
+	CHECK(hakios_audio_busy(), "USB remains active after speaker stop");
+	hakios_audio_session(1, false);
+	CHECK(hakios_audio_busy(), "microphone remains active after both outputs stop");
+	hakios_audio_session(2, false);
+	CHECK(!hakios_audio_busy(), "all sessions stopped");
+	hakios_audio_activity();
+	CHECK(hakios_audio_busy(), "PCM or Bluetooth activity holds sleep off");
+	__atomic_store_n(&audio_until, mach_absolute_time(), __ATOMIC_RELEASE);
+	CHECK(!hakios_audio_busy(), "expired activity releases sleep hold");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -665,7 +684,7 @@ main(int argc, char **argv)
 		{ "controller_off", controller_off }, { "panel_of_the_other_mode", panel_of_the_other_mode }, { "video_panel", video_panel }, { "look_only", look_only },
 		{ "off_by_default", off_by_default }, { "display_unpowered", display_unpowered },
 		{ "deaf_controller", deaf_controller }, { "soft_unknown_board", soft_unknown_board }, { "asked_just_before_it_sleeps", asked_just_before_it_sleeps }, { "automatic", automatic_brightness },
-		{ "display_power", display_power }, { "soft_power", soft_power },
+		{ "audio_sessions_overlap", audio_sessions_overlap }, { "display_power", display_power }, { "soft_power", soft_power },
 		{ "backend_from_boot_arg", backend_from_boot_arg }, { "incomplete_profile", incomplete_profile }, { "no_range", no_range },
 		{ "least_significant_first", least_significant_first },
 	};

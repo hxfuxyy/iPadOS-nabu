@@ -39,6 +39,14 @@ void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
 #include "board/audio.c"
 #undef printf
 
+static unsigned sessions, activities;
+void hakios_audio_session(unsigned route, bool running)
+{
+	if (running) sessions |= 1u << route;
+	else sessions &= ~(1u << route);
+}
+void hakios_audio_activity(void) { activities++; }
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -373,11 +381,35 @@ sink_hot_swap(void)
 	    clock.generation == gen2, "base clock resumes after pop");
 }
 
+static void
+io_power_sessions(void)
+{
+	struct hakios_audio_io io = { 1, 0 };
+	struct hakios_usb_audio_info info;
+
+	hakios_audio_init();
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 1 && activities == 1,
+	    "speaker StartIO holds sleep");
+	hakios_usb_audio_attach("USB", 1, 48000, 2, usb_sink, 0, NULL);
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_GET_USB_INFO, &info) == 0, "USB info");
+	io.generation = info.generation;
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 3,
+	    "USB StartIO overlaps speaker");
+	io.running = 0;
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 2, "speaker StopIO leaves USB");
+	hakios_usb_audio_detach(usb_sink);
+	CHECK(sessions == 0, "detach releases USB");
+	io.running = 1;
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_SET_IO, &io) == ENXIO && sessions == 0,
+	    "stale USB StartIO rejected");
+	CHECK(play(16, 0) == 0 && activities == 3, "silent PCM refreshes activity");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
+		{ "io_power_sessions", io_power_sessions }, { "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
 		{ "recording", recording }, { "many_small_writes", many_small_writes }, { "volume", volume }, { "rate_said", rate_said }, { "silence_ends_at_8", silence_ends_at_8 },
 		{ "rec_sound_zero", rec_sound_zero }, { "full_takes_no_more", full_takes_no_more },
 		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording }, { "playback_clock", playback_clock }, { "sink_hot_swap", sink_hot_swap },

@@ -114,6 +114,7 @@ static uint64_t psci_idle_fail_count;
 static uint64_t psci_idle_wfi_count;
 
 extern bool hakios_display_dark(void);
+extern bool hakios_audio_busy(void);
 
 static int64_t
 psci_call(uint64_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3)
@@ -492,7 +493,7 @@ hakios_psci_cpu_idle(void)
 	bool dark = hakios_display_dark();
 	uint32_t attempt, state = 0;
 
-	if (!dark || !psci_cpu_suspend_supported || os_atomic_load(&psci_idle_disabled, acquire)) {
+	if (!dark || hakios_audio_busy() || !psci_cpu_suspend_supported || os_atomic_load(&psci_idle_disabled, acquire)) {
 		if (dark) {
 			os_atomic_inc(&psci_idle_wfi_count, relaxed);
 		}

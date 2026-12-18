@@ -2690,8 +2690,8 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 	bzero(&last, sizeof(last));
 	dsp_words(&last);
 	while (link_wanted) {
-		if (!active && hakios_display_dark()) {
-			hakios_display_sleep_ms(1000);
+		if (!active && hakios_audio_idle_dark()) {
+			hakios_audio_idle_sleep_ms(1000);
 		} else {
 			sleep_us(1000);
 		}

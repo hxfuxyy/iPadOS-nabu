@@ -241,6 +241,44 @@ bl_poke(void)
 	thread_wakeup(&poke);
 }
 
+static uint64_t audio_until;
+static uint32_t audio_sessions;
+
+bool
+hakios_audio_busy(void)
+{
+	return __atomic_load_n(&audio_sessions, __ATOMIC_ACQUIRE) != 0 ||
+	    mach_absolute_time() < __atomic_load_n(&audio_until, __ATOMIC_ACQUIRE);
+}
+
+void
+hakios_audio_session(unsigned route, bool running)
+{
+	if (running) {
+		__atomic_fetch_or(&audio_sessions, 1u << route, __ATOMIC_RELEASE);
+	} else {
+		__atomic_fetch_and(&audio_sessions, ~(1u << route), __ATOMIC_RELEASE);
+	}
+}
+
+void
+hakios_audio_activity(void)
+{
+	uint64_t duration, now = mach_absolute_time();
+	uint64_t previous = __atomic_load_n(&audio_until, __ATOMIC_ACQUIRE);
+
+	nanoseconds_to_absolutetime(4000ull * NSEC_PER_MSEC, &duration);
+	while (previous < now + duration &&
+	    !__atomic_compare_exchange_n(&audio_until, &previous, now + duration, false,
+	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+	if (hakios_display_dark() && (previous <= now ||
+	    (hakios_ddr_sleep_floor_active != NULL && hakios_ddr_sleep_floor_active()))) {
+		hakios_ddr_set_screen_off(false);
+		thread_wakeup(&hakios_display_wake_event);
+		bl_poke();
+	}
+}
+
 /* ---- backend dcs: a Qualcomm DSI controller (dsi_ctrl_reg.h, dsi_ctrl_hw_cmn.c of Linux's SDE driver) --- */
 
 #define DSI_HW_VERSION                  0x000
@@ -708,7 +746,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 	uint32_t now = (profile.backend == BL_KTZ8866 ? shown_level : user_level) << 10;
 	uint32_t reference_mlx = ambient_mlx, target = wanted_level();
 
-	bool dark = false, scanout_drained = false;
+	bool dark = false, scanout_drained = false, gpu_parked = false;
 	uint32_t resume_raw = shown_raw;
 
 	if (profile.backend != BL_KTZ8866) {
@@ -725,13 +763,21 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 				apply_dark();
 				dark = true;
 			}
+			bool audio = hakios_audio_busy();
 			if (scanout_drained && hakios_display_dark()) {
-				if (hakios_gpu_park_for_sleep != NULL) {
+				if (!gpu_parked && hakios_gpu_park_for_sleep != NULL) {
 					hakios_gpu_park_for_sleep();
+					gpu_parked = true;
 				}
-				hakios_ddr_set_screen_off(true);
+				hakios_ddr_set_screen_off(!audio);
+			} else if (hakios_display_dark()) {
+				hakios_ddr_set_screen_off(false);
 			}
-			assert_wait(&poke, THREAD_UNINT);
+			if (audio) {
+				assert_wait_timeout(&poke, THREAD_UNINT, 250, NSEC_PER_MSEC);
+			} else {
+				assert_wait(&poke, THREAD_UNINT);
+			}
 			if (__atomic_load_n(&pokes, __ATOMIC_ACQUIRE) != seen) {
 				clear_wait(current_thread(), THREAD_AWAKENED);
 				continue;
@@ -753,6 +799,7 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
 		}
 		if (dark) {
 			dark = false;
+			gpu_parked = false;
 			if (profile.backend == BL_KTZ8866 && hakios_sleep_key_enabled() && resume_raw != 0 && ktz_send(resume_raw)) {
 				shown_raw = resume_raw;
 				shown_level = (now + 512) >> 10;

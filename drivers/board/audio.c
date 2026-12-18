@@ -40,6 +40,7 @@
 #include <vm/vm_kern_xnu.h>
 
 #include "kernel.h"
+#include "display_power.h"
 
 #define CHUNK_FRAMES    1024
 #define QUIET_MS        500
@@ -383,6 +384,7 @@ hakios_usb_audio_attach(const char *name, uint32_t vid_pid, uint32_t rate,
 	const char *label = (name != NULL && name[0] != '\0') ? name : "USB Audio";
 
 	lck_mtx_lock(&audio_lock);
+	hakios_audio_session(1, false);
 	usb_audio_sink = out_sink;
 	usb_audio_source = in_source;
 	usb_audio_clock.frames = 0;
@@ -413,6 +415,7 @@ hakios_usb_audio_detach(hakios_audio_sink_t out_sink)
 	if (usb_audio_info.connected && (out_sink == NULL || usb_audio_sink == out_sink)) {
 		usb_audio_sink = NULL;
 		usb_audio_source = NULL;
+		hakios_audio_session(1, false);
 		usb_audio_clock.frames = 0;
 		usb_audio_clock.host_time = 0;
 		usb_audio_clock.generation++;
@@ -481,8 +484,11 @@ audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unuse
 }
 
 static int
-audio_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+audio_close(dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
+	lck_mtx_lock(&audio_lock);
+	hakios_audio_session(minor(dev) == 1, false);
+	lck_mtx_unlock(&audio_lock);
 	return 0;
 }
 
@@ -492,6 +498,7 @@ audio_read(dev_t dev, struct uio *uio, __unused int ioflag)
 	if (minor(dev) != 1) {
 		return ENODEV;
 	}
+	if (uio_resid(uio) >= (user_ssize_t)sizeof(int16_t)) hakios_audio_activity();
 	int16_t samples[CHUNK_FRAMES];
 	int error = 0;
 
@@ -525,6 +532,7 @@ audio_write(dev_t dev, struct uio *uio, __unused int ioflag)
 	int16_t frames[CHUNK_FRAMES * HAKIOS_AUDIO_CHANNELS];
 	int error = 0;
 
+	if (uio_resid(uio) >= HAKIOS_AUDIO_FRAME) hakios_audio_activity();
 	if (minor(dev) == 1) {
 		while (uio_resid(uio) >= HAKIOS_AUDIO_FRAME) {
 			user_ssize_t bytes = uio_resid(uio);
@@ -577,6 +585,21 @@ audio_ioctl(dev_t dev, u_long command, caddr_t data, __unused int flags, __unuse
 	const struct hakios_audio_volume *volume = (const struct hakios_audio_volume *)data;
 	bool is_usb = minor(dev) == 1;
 
+	if (command == HAKIOS_AUDIO_SET_IO) {
+		const struct hakios_audio_io *io = (const struct hakios_audio_io *)data;
+
+		lck_mtx_lock(&audio_lock);
+		if (is_usb && (!usb_audio_info.connected || io->generation != usb_audio_info.generation)) {
+			lck_mtx_unlock(&audio_lock);
+			return ENXIO;
+		}
+		hakios_audio_session(is_usb, io->running != 0);
+		lck_mtx_unlock(&audio_lock);
+		if (io->running) {
+			hakios_audio_activity();
+		}
+		return 0;
+	}
 	if (command == HAKIOS_AUDIO_GET_USB_INFO) {
 		lck_mtx_lock(&audio_lock);
 		*(struct hakios_usb_audio_info *)data = usb_audio_info;

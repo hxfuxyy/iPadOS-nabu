@@ -1486,9 +1486,9 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			guard_periods = 0;
 		}
 		was_on = guard_on;
-		if (hakios_display_dark() && !cs35_on && !guard_on && ring_head == ring_tail &&
+		if (hakios_audio_idle_dark() && !cs35_on && !guard_on && ring_head == ring_tail &&
 		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
-			hakios_display_sleep_ms(1000);
+			hakios_audio_idle_sleep_ms(1000);
 			continue;
 		}
 		if (back != 0) {
@@ -1633,9 +1633,9 @@ volume_unchanged:;
 				}
 			}
 		}
-		if (!on && hakios_display_dark() &&
+		if (!on && hakios_audio_idle_dark() &&
 		    (sounded == 0 || (now >= sounded && now - sounded > QUIET_BEFORE_OFF_US))) {
-			hakios_display_sleep_ms(1000);
+			hakios_audio_idle_sleep_ms(1000);
 		} else {
 			sleep_ms(5);
 		}

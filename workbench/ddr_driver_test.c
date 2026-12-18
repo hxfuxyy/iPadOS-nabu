@@ -438,6 +438,33 @@ not_listed_not_asked(void)
 	CHECK(rsc.writes == 0 && rsc.elsewhere == 0 && database_maps == 0, "nothing mapped, read or written");
 }
 
+static bool audio_busy;
+bool hakios_audio_busy(void) { return audio_busy; }
+extern bool fake_display_dark;
+
+static void
+audio_sleep_votes(void)
+{
+	phone("nabu", true);
+	boot_args = "";
+	hakios_ddr_init(true);
+	fake_display_dark = true;
+	audio_busy = true;
+	hakios_ddr_set_screen_off(true);
+	CHECK(!hakios_ddr_sleep_floor_active(), "active audio prevents floor");
+	CHECK(tcs_data[2][0] == VOTE(0x3fff) && tcs_data[5][0] == VOTE(0x3fff),
+	    "active audio keeps sleep and wake bandwidth");
+	audio_busy = false;
+	hakios_ddr_set_screen_off(true);
+	CHECK(hakios_ddr_sleep_floor_active(), "idle audio allows floor");
+	CHECK(tcs_data[2][0] == BCM_COMMIT, "idle restores sleep floor");
+	audio_busy = true;
+	hakios_ddr_set_screen_off(false);
+	CHECK(!hakios_ddr_sleep_floor_active(), "audio starting dark restores bandwidth");
+	CHECK(tcs_data[2][0] == VOTE(0x3fff), "audio starting dark restores sleep vote");
+	as_found();
+}
+
 static void
 sleep_floor_and_tcs(void)
 {
@@ -466,6 +493,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "nabu_look", nabu_look }, { "nabu_vote", nabu_vote }, { "soc_vote_data", soc_vote_data },
 		{ "sleep_floor_and_tcs", sleep_floor_and_tcs },
+		{ "audio_sleep_votes", audio_sleep_votes },
 		{ "not_listed_not_asked", not_listed_not_asked }, { "the_most", the_most }, { "given_back", given_back }, { "other_votes", other_votes }, { "rest_too_much", rest_too_much }, { "too_much", too_much },
 		{ "not_asked", not_asked }, { "look_only", look_only }, { "no_answer", no_answer }, { "slots_busy", slots_busy },
 		{ "one_missing", one_missing }, { "no_database", no_database }, { "another_soc", another_soc }, { "not_listed", not_listed },

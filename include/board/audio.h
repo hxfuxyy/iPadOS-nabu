@@ -52,6 +52,12 @@ struct hakios_usb_audio_info {
 _Static_assert(sizeof(struct hakios_usb_audio_info) == 96, "usb audio info ioctl layout");
 #define HAKIOS_AUDIO_GET_USB_INFO _IOR('r', 3, struct hakios_usb_audio_info)
 
+struct hakios_audio_io {
+	uint32_t running;
+	uint32_t generation;
+};
+#define HAKIOS_AUDIO_SET_IO _IOW('r', 4, struct hakios_audio_io)
+
 #ifdef KERNEL
 #include <stdbool.h>
 

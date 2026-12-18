@@ -1913,6 +1913,14 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 	}
 	first = d->running++ == 0;
 	if (first) {
+		if (object == OBJECT_SPEAKER || object == OBJECT_USB_AUDIO) {
+			bool usb = object == OBJECT_USB_AUDIO;
+			struct hakios_audio_io io = { 1, usb ? usb_generation : 0 };
+			int fd = usb ? usb_sink : sink;
+
+			if (fd >= 0 && ioctl(fd, HAKIOS_AUDIO_SET_IO, &io) != 0)
+				say("hakios: audio: StartIO power vote failed (%s)\n", strerror(errno));
+		}
 		d->timestamp = d->anchor = mach_absolute_time();
 		d->periods = 0;
 		d->seed++;
@@ -1957,6 +1965,14 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32
 	}
 	last = d->running != 0 && --d->running == 0;
 	if (last) {
+		if (object == OBJECT_SPEAKER || object == OBJECT_USB_AUDIO) {
+			bool usb = object == OBJECT_USB_AUDIO;
+			struct hakios_audio_io io = { 0, usb ? usb_generation : 0 };
+			int fd = usb ? usb_sink : sink;
+
+			if (fd >= 0 && ioctl(fd, HAKIOS_AUDIO_SET_IO, &io) != 0)
+				say("hakios: audio: StopIO power vote failed (%s)\n", strerror(errno));
+		}
 		if (object == OBJECT_CODEC) {
 			codec_close();
 		} else if (object == OBJECT_SPEAKER) {

@@ -53,6 +53,13 @@ for test in apple80211_test station_test ufs_driver_test; do
     echo "$test: $(wc -l <<< "$scenarios") scenarios passed"
 done
 
+python3 tools/boards.py gen --out "$scratch/boards" > /dev/null
+for spec in ddr_driver_test:audio_sleep_votes backlight_driver_test:audio_sessions_overlap audio_device_test:io_power_sessions sound_driver_test:nabu_quad_pcm guard_test:gain_is_limited_not_clipped mic_driver_test:ring_and_clock; do
+    name=${spec%:*}
+    "$cc_bin" "${fake_flags[@]}" workbench/fakekernel/fakekernel.c "workbench/$name.c" -o "$scratch/$name"
+    "$scratch/$name" "${spec#*:}"
+done
+
 arch/arm64/boot/build.sh
 bash arch/arm64/boot/refind/build.sh "$scratch/hakios.efi"
 "$cc_bin" "${flags[@]}" workbench/refind_test.c -o "$scratch/refind_test"

@@ -617,7 +617,7 @@ gov_look(const uint32_t *busy)
 {
 	static bool sleeping;
 	static uint64_t ui_window, still_window;
-	bool dark = hakios_display_dark();
+	bool dark = hakios_audio_idle_dark();
 	bool ui_active, still;
 #ifdef HAKIOS_MMIO_TEST
 	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(NULL) : 0;
@@ -750,14 +750,21 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		uint64_t now, least = 100;
 		uint32_t busy_of[32] = { 0 };
 
-		if (hakios_display_dark()) {
+		if (hakios_audio_idle_dark()) {
 			if (gov_on) {
 				gov_look(busy_of);
 			}
 			if (small != 0) {
 				sched_perfcontrol_update_recommended_cores(small);
 			}
-			hakios_display_wait_wake();
+			while (hakios_audio_idle_dark()) {
+				assert_wait(&hakios_display_wake_event, THREAD_UNINT);
+				if (!hakios_audio_idle_dark()) {
+					clear_wait(current_thread(), THREAD_AWAKENED);
+					break;
+				}
+				thread_block(THREAD_CONTINUE_NULL);
+			}
 			if (small != 0) {
 				sched_perfcontrol_update_recommended_cores(parked ? big : all);
 			}
