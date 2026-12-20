@@ -502,6 +502,9 @@ tap_say(void *dso, os_log_t log, os_log_type_t type, const char *format, const u
 	    strstr(format, "creating a USB") == NULL &&
 	    strstr(format, "USB Device- tearing down") == NULL &&
 	    strstr(format, "Could not add PhysicalDevice") == NULL &&
+	    strstr(format, "Could not create PhysicalDevice") == NULL &&
+	    strstr(format, "PhysicalDevice to add could not be created") == NULL &&
+	    strstr(format, "USB audio device has no streams") == NULL &&
 	    strstr(format, "Unhandled transport type") == NULL &&
 	    strstr(format, "Disallow USB Host Audio Output") == NULL) {
 		return;

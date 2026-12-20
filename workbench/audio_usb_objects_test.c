@@ -87,6 +87,20 @@ test_route_refresh(void)
 	assert(usb_route_snapshot_ready(&snapshot, false));
 }
 
+static void
+test_location_id(void)
+{
+	uint32_t first = usb_object_next(0);
+	uint32_t replacement = usb_object_next(first);
+
+	assert(usb_location_id(0, false) == 0);
+	assert(usb_location_id(0, true) == 0);
+	assert(usb_location_id(first, true) == first);
+	assert(usb_location_id(first, false) == 0);
+	assert(usb_location_id(replacement, true) == replacement);
+	assert(usb_location_id(UINT32_MAX, true) == INT64_C(4294967295));
+}
+
 int
 main(void)
 {
@@ -112,6 +126,7 @@ main(void)
 	}
 	test_notifications();
 	test_route_refresh();
+	test_location_id();
 	puts("audio_usb_objects_test: all tests passed");
 	return 0;
 }

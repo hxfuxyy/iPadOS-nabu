@@ -86,6 +86,12 @@ usb_object_next(uint32_t base)
 	return base == 0 ? USB_OBJECT_FIRST : base + USB_OBJECT_COUNT;
 }
 
+static inline int64_t
+usb_location_id(uint32_t base, bool connected)
+{
+	return connected && base >= USB_OBJECT_FIRST ? base : 0;
+}
+
 static inline uint32_t
 usb_object_local(uint32_t object, uint32_t base, uint32_t first)
 {

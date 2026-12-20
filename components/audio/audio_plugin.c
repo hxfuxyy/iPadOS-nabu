@@ -245,6 +245,7 @@ static UInt32 mic_selected_count = 1;
 #endif
 #define CUSTOM_MAX_INPUT_CHANNELS 'MCCs'
 #define CUSTOM_TYPE_PROPERTY_LIST 'plst'
+#define USB_LOCATION_ID 'lcID'
 
 static struct device devices[] = {
 	/* (iPad 9: the input is the tap stream; initialize() takes it away again with audio_tap=0) */
@@ -302,6 +303,9 @@ static struct usb_route_notice usb_route;
 static CFStringRef usb_name_cf;
 static CFStringRef usb_uid_cf;
 static CFStringRef usb_model_uid_cf;
+#ifdef HAKIOS_IOS27
+static CFNumberRef usb_location_cf;
+#endif
 static Float32 usb_volume = 1.0f;
 static bool usb_muted;
 static bool usb_last_volume_sent;
@@ -834,12 +838,12 @@ struct value {
 	UInt32 usb_generation;
 	AudioObjectID usb_device_id;
 	bool empty;
-	bool string;
+	bool cf_object;
 	union {
 		UInt32 words[8];
 		Float64 number;
 		Float32 decimal;
-		CFStringRef string;
+		CFTypeRef cf;
 		AudioValueRange range;
 		AudioStreamBasicDescription format;
 		AudioStreamRangedDescription ranged;
@@ -862,16 +866,15 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 	memset(&v, 0, sizeof(v));
 #define WORD(x)         (v.u.words[0] = (x), v.size = sizeof(UInt32))
 #define LIST(x)         (v.u.words[v.size / sizeof(UInt32)] = (x), v.size += sizeof(UInt32))
-#define STRING(x)       (v.u.string = (x), v.string = true, v.size = sizeof(CFStringRef))
+#define CF_VALUE(x)     (v.u.cf = (x), v.cf_object = true, v.size = sizeof(CFTypeRef))
 #define FLOAT(x)        (v.u.decimal = (x), v.size = sizeof(Float32))
 #ifdef HAKIOS_IOS27
 	if (selector == kAudioObjectPropertyCustomPropertyInfoList && scope == kAudioObjectPropertyScopeGlobal &&
 	    address->mElement == 0 && object >= OBJECT_PLUGIN && object <= OBJECT_LAST) {
-		if (object == OBJECT_CODEC) {
-			v.u.words[0] = CUSTOM_MAX_INPUT_CHANNELS;
-			v.u.words[1] = CUSTOM_TYPE_PROPERTY_LIST;
-			v.u.words[2] = 0;
-			v.size = 3 * sizeof(UInt32);
+		if (object == OBJECT_CODEC || (object == OBJECT_USB_AUDIO && usb_connected)) {
+			LIST(object == OBJECT_CODEC ? CUSTOM_MAX_INPUT_CHANNELS : USB_LOCATION_ID);
+			LIST(CUSTOM_TYPE_PROPERTY_LIST);
+			LIST(0);
 		} else {
 			v.empty = true;
 		}
@@ -1040,13 +1043,13 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			if (usb_source) {
 				if (qualifier_size == 0 || (qualifier_size == sizeof(UInt32) && qualifier != NULL &&
 				    *(const UInt32 *)qualifier == kAudioDeviceTransportTypeUSB))
-					STRING(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
+					CF_VALUE(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
 				break;
 			}
-			STRING(CFSTR(""));
+			CF_VALUE(CFSTR(""));
 			if (speaker_source) {
 				if (qualifier_size == sizeof(UInt32) && qualifier != NULL && *(const UInt32 *)qualifier == SPEAKER_SOURCE) {
-					STRING(CFSTR("Built-In Speaker"));
+					CF_VALUE(CFSTR("Built-In Speaker"));
 				}
 				break;
 			}
@@ -1057,7 +1060,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					if (names[i] == NULL) {
 						names[i] = CFStringCreateWithCString(NULL, mic_names[i], kCFStringEncodingUTF8);
 					}
-					STRING(names[i]);
+					CF_VALUE(names[i]);
 				}
 			}
 			break;
@@ -1082,7 +1085,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 	if (object == OBJECT_PLUGIN) {
 		switch (selector) {
 		case kAudioObjectPropertyManufacturer:
-			STRING(MANUFACTURER);
+			CF_VALUE(MANUFACTURER);
 			break;
 		case kAudioObjectPropertyOwnedObjects:
 		case kAudioPlugInPropertyDeviceList:
@@ -1115,35 +1118,47 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			break;
 		case kAudioPlugInPropertyResourceBundle:
-			STRING(CFSTR(""));
+			CF_VALUE(CFSTR(""));
 			break;
 		}
 	} else if (object == d->object) {
 		switch (selector) {
 		case kAudioObjectPropertyManufacturer:
-			STRING(MANUFACTURER);
+			CF_VALUE(MANUFACTURER);
 			break;
 		case kAudioObjectPropertyName:
 			if (object == OBJECT_USB_AUDIO) {
-				STRING(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
+				CF_VALUE(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
 			} else {
-				STRING(d->uid);
+				CF_VALUE(d->uid);
 			}
 			break;
 		case kAudioDevicePropertyDeviceUID:
 			if (object == OBJECT_USB_AUDIO) {
-				STRING(usb_uid_cf != NULL ? usb_uid_cf : d->uid);
+				CF_VALUE(usb_uid_cf != NULL ? usb_uid_cf : d->uid);
 			} else {
-				STRING(d->uid);
+				CF_VALUE(d->uid);
 			}
 			break;
 		case kAudioDevicePropertyModelUID:
-			STRING(d == &usb_device && usb_model_uid_cf != NULL ? usb_model_uid_cf : d->uid);
+			CF_VALUE(d == &usb_device && usb_model_uid_cf != NULL ? usb_model_uid_cf : d->uid);
 			break;
 		case kAudioDevicePropertyTransportType:
 			WORD(object == OBJECT_USB_AUDIO ? kAudioDeviceTransportTypeUSB : TRANSPORT_BUILT_IN);
 			break;
 #ifdef HAKIOS_IOS27
+		case USB_LOCATION_ID:
+			if (object == OBJECT_USB_AUDIO && usb_connected &&
+			    scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
+				if (usb_location_cf == NULL) {
+					int64_t location = usb_location_id(usb_object_base, usb_connected);
+
+					usb_location_cf = CFNumberCreate(NULL, kCFNumberSInt64Type, &location);
+				}
+				if (usb_location_cf != NULL)
+					CF_VALUE(usb_location_cf);
+			}
+			break;
 		case kAudioDevicePropertyAllowsAutoRoute:
 			if (scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
 				WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC || object == OBJECT_USB_AUDIO);
@@ -1265,7 +1280,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					    &kCFTypeDictionaryValueCallBacks);
 					CFRelease(count);
 				}
-				STRING((CFStringRef)channels);
+				CF_VALUE(channels);
 			}
 			break;
 #endif
@@ -1346,7 +1361,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 	}
 #undef WORD
 #undef LIST
-#undef STRING
+#undef CF_VALUE
 #undef FLOAT
 	return v;
 }
@@ -1387,7 +1402,7 @@ query_first_seen(const char *operation, AudioObjectID object, const AudioObjectP
 
 static struct value
 query_property(const char *operation, AudioObjectID object, pid_t client,
-    const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, bool retain_string, AudioObjectID *local_out)
+    const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, bool retain_cf, AudioObjectID *local_out)
 {
 	struct value v = { 0 };
 
@@ -1404,8 +1419,8 @@ query_property(const char *operation, AudioObjectID object, pid_t client,
 	v.usb_device_id = usb_notice.object;
 	if (local_out != NULL)
 		*local_out = local;
-	if (retain_string && v.string && v.u.string != NULL) {
-		CFRetain(v.u.string);
+	if (retain_cf && v.cf_object && v.u.cf != NULL) {
+		CFRetain(v.u.cf);
 	}
 	bool first = query_first_seen(operation, local, address, property_exists(&v));
 	lock_give();
@@ -1507,8 +1522,8 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	struct value v = query_property("GetPropertyData", object, client, address, qualifier_size, qualifier, true, &local);
 
 	if (size == NULL || !property_exists(&v)) {
-		if (v.string && v.u.string != NULL) {
-			CFRelease(v.u.string);
+		if (v.cf_object && v.u.cf != NULL) {
+			CFRelease(v.u.cf);
 		}
 		return local < OBJECT_PLUGIN || local > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
 	}
@@ -1535,8 +1550,8 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	if (!complete) {
 		if (address->mSelector != kAudioObjectPropertyOwnedObjects && address->mSelector != kAudioDevicePropertyStreams &&
 		    address->mSelector != kAudioPlugInPropertyDeviceList && address->mSelector != kAudioObjectPropertyControlList) {
-			if (v.string && v.u.string != NULL) {
-				CFRelease(v.u.string);
+			if (v.cf_object && v.u.cf != NULL) {
+				CFRelease(v.u.cf);
 			}
 			return kAudioHardwareBadPropertySizeError;
 		}
@@ -1544,8 +1559,8 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	}
 	if (v.size != 0) {
 		if (data == NULL) {
-			if (v.string && v.u.string != NULL) {
-				CFRelease(v.u.string);
+			if (v.cf_object && v.u.cf != NULL) {
+				CFRelease(v.u.cf);
 			}
 			return kAudioHardwareBadPropertySizeError;
 		}
@@ -1562,6 +1577,16 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 			say("hakios: audio: USB HAL %s gen=%u object=%u\n", usb_uid ? "uid" : "dev#",
 			    (unsigned)v.usb_generation, (unsigned)v.usb_device_id);
 	}
+#ifdef HAKIOS_IOS27
+	if (local == OBJECT_USB_AUDIO && address->mSelector == USB_LOCATION_ID) {
+		lock_take(__func__);
+		bool first = query_first_seen("USB location", object, address, true);
+		lock_give();
+		if (first)
+			say("hakios: audio: USB HAL lcID gen=%u object=%u location=0x%x\n",
+			    (unsigned)v.usb_generation, (unsigned)object, (unsigned)v.usb_device_id);
+	}
+#endif
 	switch (address->mSelector) {
 	case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 	case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
@@ -2438,6 +2463,12 @@ watch_usb(bool notify)
 		CFRelease(usb_model_uid_cf);
 		usb_model_uid_cf = NULL;
 	}
+#ifdef HAKIOS_IOS27
+	if (usb_location_cf != NULL) {
+		CFRelease(usb_location_cf);
+		usb_location_cf = NULL;
+	}
+#endif
 	if (now_connected) {
 		usb_object_base = usb_object_next(usb_object_base);
 		char uid_buf[64], model_buf[48];
