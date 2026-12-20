@@ -198,7 +198,7 @@ usbnet_poll_session(void)
 		if (data.transfer.status != UsbDeviceTransferStatusCompleteOK) {
 			net_phase = NET_IDLE;
 		} else if (net_phase == NET_OUT) {
-			host_last_cmd = READ_SYSREG(CNTVCT_EL0);
+			__atomic_store_n(&host_last_cmd, READ_SYSREG(CNTVCT_EL0), __ATOMIC_RELAXED);
 			usbnet_reply(data.transfer.bytes_completed);
 		} else if (net_phase == NET_IN && data.transfer.bytes_completed == net_reply_size) {
 			if (net_sent_slots) {

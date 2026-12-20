@@ -10,8 +10,12 @@ put_char(char c)
 {
 	char16 w[3] = { 0, 0, 0 };
 
-	if (log_len < sizeof(log_buf) - 1) {
-		log_buf[log_len++] = c;
+	uint32_t at = __atomic_load_n(&log_len, __ATOMIC_RELAXED);
+	while (at < sizeof(log_buf) - 1) {
+		if (__atomic_compare_exchange_n(&log_len, &at, at + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+			log_buf[at] = c;
+			break;
+		}
 	}
 	if (ST->con_out != NULL && !screen_quiet) {
 		if (c == '\n') {

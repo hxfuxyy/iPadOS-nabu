@@ -108,7 +108,7 @@ logdump_hash(const char *buf, uint64_t len)
 }
 
 static uint64_t
-logdump_prepare(uint64_t bs, uint64_t last_block)
+logdump_prepare_data(const char *data, uint64_t data_len, uint64_t bs, uint64_t last_block)
 {
 	static const char truncated[] = "\n[... logdump partition capacity exceeded ...]\n";
 	if (bs < 24 || bs > sizeof(logdump_buf)) return 0;
@@ -116,17 +116,17 @@ logdump_prepare(uint64_t bs, uint64_t last_block)
 	if (last_block < capacity - 1) capacity = last_block + 1;
 	capacity *= bs;
 	if (capacity <= 25 + 2 * sizeof(truncated)) return 0;
-	uint64_t n = staged_len;
+	uint64_t n = data_len;
 	if (n > capacity - 25) {
 		n = capacity - 25;
 		uint64_t head = n / 2;
 		if (head > HK_RAMLOG_HEAD_SIZE) head = HK_RAMLOG_HEAD_SIZE;
 		uint64_t tail = n - head - (sizeof(truncated) - 1);
-		memcpy(logdump_buf, out_buf, head);
+		memcpy(logdump_buf, data, head);
 		memcpy(logdump_buf + head, truncated, sizeof(truncated) - 1);
-		memcpy(logdump_buf + n - tail, out_buf + staged_len - tail, tail);
+		memcpy(logdump_buf + n - tail, data + data_len - tail, tail);
 	} else {
-		memcpy(logdump_buf, out_buf, n);
+		memcpy(logdump_buf, data, n);
 	}
 	uint64_t len = (n + 25 + bs - 1) / bs * bs;
 	memset(logdump_buf + n, 0, len - n);
@@ -135,6 +135,12 @@ logdump_prepare(uint64_t bs, uint64_t last_block)
 	memcpy(logdump_buf + len - 16, &hash, 8);
 	memcpy(logdump_buf + len - 8, &n, 8);
 	return len;
+}
+
+static uint64_t
+logdump_prepare(uint64_t bs, uint64_t last_block)
+{
+	return logdump_prepare_data(out_buf, staged_len, bs, last_block);
 }
 
 static uint64_t

@@ -96,7 +96,7 @@ scripts/logs.sh --archive console-1.log logs/capture
 
 ## How the boot chain works
 
-Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot or from RAM via `fastboot boot`). The image carries BootShim, the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware, and the `XNUPLOAD` payload (`loader.efi`, XNU kernel, `root26-dsu.apfs`, and boot arguments). BootShim places the payload in RAM, Mu-Silicium starts `loader.efi`, `ab_slot` restores the Android boot slot if one-shot, and the [loader](../arch/arm64/boot/README.md) starts XNU on core 7 while keeping UEFI storage/USB services on core 0. XNU mounts the iPadOS system from `system_gsi` and persistent user data from `userdata_gsi` (see [DSU data volume](dsudata.md)).
+Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot or from RAM via `fastboot boot`). The image carries BootShim, the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware, and the `XNUPLOAD` payload (`loader.efi`, XNU kernel, `root26-dsu.apfs`, and boot arguments). BootShim places the payload in RAM, Mu-Silicium starts `loader.efi`, `ab_slot` restores the Android boot slot if one-shot, and the [loader](../arch/arm64/boot/README.md) starts XNU on core 7 while keeping UEFI storage on core 0 and the USB gadget on a reserved separate core. XNU mounts the iPadOS system from `system_gsi` and persistent user data from `userdata_gsi` (see [DSU data volume](dsudata.md)).
 
 ### Stock Nabu partition layout
 

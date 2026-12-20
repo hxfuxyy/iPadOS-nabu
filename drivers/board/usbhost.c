@@ -4,7 +4,7 @@
  *
  * Boot arguments:
  *   usbhost=1  enable active Type-C OTG host mode on USB30_PRIM (0x0a600000): hardware DRP,
- *              PM8150B 5 V VBUS boost, dynamic Core 0 loader handoff, SNPS Femto V1 HS PHY0,
+ *              PM8150B 5 V VBUS boost, isolated loader USB0 handoff, SNPS Femto V1 HS PHY0,
  *              xHCI multi-device enumeration, USB 2.0 hubs, HID keyboards & mice, and USB Mass
  *              Storage exposed as /dev/usbN, /dev/rusbN and MBR/GPT slices /dev/usbNsP.
  *   usbpd=1    monitor pending PM8150B PD PHY RX messages (Source_Capabilities / Accept / PS_RDY).
@@ -352,6 +352,8 @@ static uint32_t phy0_rcal = UINT32_MAX;
 static struct hk_usbhost_handoff *usb_handoff;
 static bool monitor_host, monitor_pd, usbnet_active;
 static bool usb0_owned_by_kernel;
+static bool usb_handoff_present;
+static bool usb_handoff_timeout_logged;
 static volatile bool usb_otg_boost_live;
 static volatile bool usb_otg_hw_overridden;
 static uint8_t usb_otg_saved_cfg;
@@ -559,7 +561,7 @@ usbhost_can_claim_usb0(void)
 	if (usbhost_handoff_available()) {
 		return true;
 	}
-	return !usbnet_active;
+	return !usb_handoff_present && !usbnet_active;
 }
 
 static bool
@@ -571,21 +573,21 @@ usbhost_acquire_usb0(void)
 	if (!usbhost_can_claim_usb0()) {
 		return false;
 	}
-	if (usb_handoff != NULL) {
+	if (usb_handoff != NULL && usb_handoff->loader_usb.value != 0) {
+		if (usb_handoff->kernel_req.value == HK_USB0_OWNER_LOADER &&
+		    usb_handoff->loader_ack.value != HK_USB0_OWNER_LOADER) return false;
 		usb_handoff->kernel_req.value = HK_USB0_OWNER_KERNEL;
 		__asm__ volatile("dsb sy" ::: "memory");
-		for (unsigned ms = 0; ms < 500u; ms += 2u) {
-			__asm__ volatile("dsb sy" ::: "memory");
-			if (usb_handoff->loader_ack.value == HK_USB0_OWNER_KERNEL) {
-				usb0_owned_by_kernel = true;
-				hakios_say("usbhost: acquired USB0 from loader (%u ms)\n", ms);
-				return true;
-			}
-			delay_for_interval(2u, NSEC_PER_MSEC);
+		if (usb_handoff->loader_ack.value == HK_USB0_OWNER_KERNEL) {
+			usb0_owned_by_kernel = true;
+			usb_handoff_timeout_logged = false;
+			hakios_say("usbhost: acquired USB0 from isolated gadget\n");
+			return true;
 		}
-		usb_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
-		__asm__ volatile("dsb sy" ::: "memory");
-		hakios_say("usbhost: loader USB0 handoff timed out\n");
+		if (!usb_handoff_timeout_logged) {
+			usb_handoff_timeout_logged = true;
+			hakios_say("usbhost: isolated gadget handoff pending\n");
+		}
 		return false;
 	}
 	usb0_owned_by_kernel = true;
@@ -595,10 +597,12 @@ usbhost_acquire_usb0(void)
 static void
 usbhost_release_usb0(void)
 {
-	if (!usb0_owned_by_kernel) {
+	if (!usb0_owned_by_kernel && (usb_handoff == NULL ||
+	    usb_handoff->kernel_req.value != HK_USB0_OWNER_KERNEL ||
+	    usb_handoff->loader_ack.value != HK_USB0_OWNER_KERNEL)) {
 		return;
 	}
-	if (usb_handoff != NULL) {
+	if (usb_handoff != NULL && usb_handoff->loader_usb.value != 0) {
 		usb_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
 		__asm__ volatile("dsb sy" ::: "memory");
 		for (unsigned ms = 0; ms < 500u; ms += 2u) {
@@ -3943,21 +3947,26 @@ usbhost_stop_controller_locked(void)
 	memset(usb_root_port_fail, 0, sizeof(usb_root_port_fail));
 	memset(usb_root_port_stable_since, 0, sizeof(usb_root_port_stable_since));
 
-	if (usb_xhci_running && usb0_base != 0) {
-		uint32_t op = usb_xhci.caplength;
-		wr(usb0_base + op + XHCI_OP_USBCMD, 0u);
-		for (unsigned i = 0; i < 200u; i++) {
-			if ((rd(usb0_base + op + XHCI_OP_USBSTS) & XHCI_STS_HCH) != 0) {
-				break;
+	bool stopped = !dwc3_host_configured;
+	if (dwc3_host_configured && usb0_base != 0) {
+		uint32_t op = rd(usb0_base) & 0xffu;
+		if (op >= 0x20u && op != 0xffu) {
+			wr(usb0_base + op + XHCI_OP_USBCMD, 0u);
+			for (unsigned i = 0; i < 200u; i++) {
+				uint32_t status = rd(usb0_base + op + XHCI_OP_USBSTS);
+				if (status != UINT32_MAX && (status & XHCI_STS_HCH) != 0) {
+					wr(usb0_base + op + XHCI_OP_USBCMD, XHCI_CMD_HCRST);
+					for (unsigned j = 0; j < 200u; j++) {
+						if ((rd(usb0_base + op + XHCI_OP_USBCMD) & XHCI_CMD_HCRST) == 0) {
+							stopped = true;
+							break;
+						}
+						delay_for_interval(1u, NSEC_PER_MSEC);
+					}
+					break;
+				}
+				delay_for_interval(1u, NSEC_PER_MSEC);
 			}
-			delay_for_interval(1u, NSEC_PER_MSEC);
-		}
-		wr(usb0_base + op + XHCI_OP_USBCMD, XHCI_CMD_HCRST);
-		for (unsigned i = 0; i < 200u; i++) {
-			if ((rd(usb0_base + op + XHCI_OP_USBCMD) & XHCI_CMD_HCRST) == 0) {
-				break;
-			}
-			delay_for_interval(1u, NSEC_PER_MSEC);
 		}
 	}
 	usb_xhci_running = false;
@@ -3965,7 +3974,8 @@ usbhost_stop_controller_locked(void)
 	usb_refresh_sysctl_counts_locked();
 
 	/* Restore DWC3 peripheral mode + clean PHY0 so UEFI UsbDeviceDxe (usbnet/fastboot) can resume. */
-	usbhost_restore_dwc3(true);
+	if (stopped) usbhost_restore_dwc3(true);
+	else hakios_say("usbhost: xHCI stop failed; retaining USB0\n");
 }
 
 /* ---- USB Host Worker Thread (Hot-Plug + Hubs + HID Polling) ----------------------------------- */
@@ -5607,7 +5617,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool have_charge = false, charge_failed = false;
 	bool fastcharge_active = false, logged_sdp = false;
 	bool otg_boost_active = false, host_engaged = false;
-	bool handoff_failed = false, otg_fail_logged = false;
+	bool otg_fail_logged = false;
+	unsigned source_ready_polls = 0;
 	bool otg_fault_latched = false;
 	const unsigned poll_ms = monitor_host || monitor_pd || pd_active_capable() ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
@@ -5632,7 +5643,6 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 			if (host_engaged) {
 				usbhost_stop_session();
-				usbhost_release_usb0();
 				host_engaged = false;
 			}
 			if (bq_cp_in_flight() || bq_stop_pending() || pd_state.pps_contract ||
@@ -5657,7 +5667,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 			typec_failed = true;
-			handoff_failed = false;
+			source_ready_polls = 0;
 			otg_fail_logged = false;
 			fault_ticks = 0;
 			have_last_sig = false;
@@ -5696,7 +5706,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		}
 
 		if (monitor_host) {
-			bool otg_inhibited = !usbhost_can_claim_usb0();
+			bool otg_inhibited = !usbhost_can_claim_usb0() ||
+			    (attachment == TYPEC_PARTNER_SINK && !usbhost_acquire_usb0());
 
 			uint8_t command = 0, otg_cfg = 0, dcdc_rt = 0;
 			bool have_cmd = read_registers(dcdc_observer, DCDC_OTG_COMMAND, &command, 1);
@@ -5706,7 +5717,6 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 
 			if (attachment != TYPEC_PARTNER_SINK) {
 				if (host_engaged) usbhost_log_power("Type-C detach");
-				handoff_failed = false;
 				otg_fault_latched = false;
 				if (!otg_boost_active) {
 					otg_fail_logged = false;
@@ -5764,18 +5774,19 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 
-			if (!host_engaged && usb0_owned_by_kernel) {
-				if (usbhost_return_to_loader(attachment, otg_fault_latched)) {
-					usbhost_release_usb0();
-				} else if (attachment == TYPEC_DETACHED && usbhost_handoff_available() &&
-				    !detached_hold_logged) {
-					detached_hold_logged = true;
-					hakios_say("usbhost: holding USB0 after detach\n");
-				}
+			bool gadget_safe = !host_engaged && !otg_fault_latched && sink_vbus && !sink_fault &&
+			    have_cmd && have_cfg && boost == 0 && !otg_boost_active && have_rt && !otg_oc_fault &&
+			    !usb_otg_hw_overridden && !dwc3_host_configured;
+			if (usbhost_return_to_loader(attachment, gadget_safe, &source_ready_polls)) {
+				usbhost_release_usb0();
+				detached_hold_logged = false;
+			} else if (!host_engaged && usb0_owned_by_kernel && !detached_hold_logged) {
+				detached_hold_logged = true;
+				hakios_say("usbhost: holding USB0 after detach or fault\n");
 			}
 
 			if (!cp_busy && have_cmd && have_cfg && have_rt && !otg_inhibited && !otg_fault_latched && attachment == TYPEC_PARTNER_SINK &&
-			    !host_engaged && !handoff_failed) {
+			    !host_engaged && !dwc3_host_configured) {
 				bool vbus_up = usbhost_otg_ramp_ready(attachment, misc, sm, have_rt, dcdc_rt);
 				bool still_sink = true;
 				for (unsigned w = 0; !vbus_up && w < 220u; w += 20u) {
@@ -5837,8 +5848,6 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					if (usbhost_acquire_usb0()) {
 						host_engaged = true;
 						usbhost_start_session();
-					} else {
-						handoff_failed = true;
 					}
 				}
 			}
@@ -6053,7 +6062,7 @@ sleep:
 /*
  * Called from arch/arm64/kernel/loader_return.c on shutdown/reboot/panic (interrupts off,
  * secondary cores stopped). Halts xHCI, drops OTG 5 V VBUS boost, restores DWC3 Device mode,
- * and signals Core 0 loader to reclaim USB0.
+ * and signals the loader to reclaim USB0.
  */
 void
 hakios_usbhost_quiesce(void)
@@ -6065,9 +6074,20 @@ hakios_usbhost_quiesce(void)
 	if ((bq_active_source == BQ_SRC_QC3 || bq_reset_pending) && usbin_ch.write != 0) {
 		(void)hakios_spmi_write(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V);
 	}
-	if (usb_xhci_running && usb0_base != 0) {
-		uint32_t op = usb_xhci.caplength;
-		wr(usb0_base + op + XHCI_OP_USBCMD, 0u);
+	bool halted = !dwc3_host_configured;
+	if (dwc3_host_configured && usb0_base != 0) {
+		uint32_t op = rd(usb0_base) & 0xffu;
+		if (op >= 0x20u && op != 0xffu) {
+			wr(usb0_base + op + XHCI_OP_USBCMD, 0u);
+			for (unsigned us = 0; us < 20000u; us += 10u) {
+				uint32_t status = rd(usb0_base + op + XHCI_OP_USBSTS);
+				if (status != UINT32_MAX && (status & XHCI_STS_HCH) != 0) {
+					halted = true;
+					break;
+				}
+				delay(10);
+			}
+		}
 		usb_xhci_running = false;
 		sysctl_usbhost_active = 0u;
 	}
@@ -6079,13 +6099,15 @@ hakios_usbhost_quiesce(void)
 		(void)hakios_spmi_write(dcdc_ch.write, DCDC_OTG_CONFIG, usb_otg_saved_cfg);
 		usb_otg_hw_overridden = false;
 	}
-	if (usb0_owned_by_kernel && usb0_base != 0) {
-		usbhost_restore_dwc3(false);
+	if (halted) {
+		if (usb0_owned_by_kernel && usb0_base != 0) usbhost_restore_dwc3(false);
 		if (usb_handoff != NULL) {
 			usb_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
 			__asm__ volatile("dsb sy" ::: "memory");
 		}
 		usb0_owned_by_kernel = false;
+	} else {
+		hakios_say("usbhost: xHCI halt failed; USB0 release withheld\n");
 	}
 }
 
@@ -6098,8 +6120,11 @@ usbhost_map_loader_handoff(void)
 	uint64_t pa = 0;
 
 	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
-	    SecureDTGetProperty(chosen, "usbhost-handoff-pa", &value, &size) != kSuccess ||
-	    size != sizeof(pa)) {
+	    SecureDTGetProperty(chosen, "usbhost-handoff-pa", &value, &size) != kSuccess) {
+		return;
+	}
+	usb_handoff_present = true;
+	if (size != sizeof(pa)) {
 		return;
 	}
 	memcpy(&pa, value, sizeof(pa));

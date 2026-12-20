@@ -39,7 +39,8 @@ wdt_pet(void)
 {
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0);
 
-	if (wdt_armed && READ_SYSREG(CNTVCT_EL0) - host_last_cmd < HOST_SILENCE_SECONDS * freq) {
+	if (wdt_armed && (running_live != NULL ||
+	    READ_SYSREG(CNTVCT_EL0) - __atomic_load_n(&host_last_cmd, __ATOMIC_RELAXED) < HOST_SILENCE_SECONDS * freq)) {
 		smc_call(VIRT_WDT_PET, 0, 0, NULL, NULL);
 	}
 }
@@ -69,5 +70,5 @@ wdt_arm(void)
 	print("watchdog: status ret=%x ctl=%x since_pet=%x; set_time=%x enable=%x pet=%x\n", st, ctl, since, r_time,
 	    r_ctl, r_pet);
 	wdt_armed = (r_pet == 0);
-	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
+	__atomic_store_n(&host_last_cmd, READ_SYSREG(CNTVCT_EL0), __ATOMIC_RELAXED);
 }

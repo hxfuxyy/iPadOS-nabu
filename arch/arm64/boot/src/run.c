@@ -38,6 +38,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	uint32_t desc_ver;
 	struct payload_info pi;
 
+	if (usbhost_kernel_owns) {
+		return 0;
+	}
 	if (!parse_payload(&pi, 1) || pi.kernel == NULL) {
 		print("no kernel in payload\n");
 		return 0;
@@ -204,6 +207,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
 	}
+	if (ufs_requested >= 2 && kernel_mpidr == this_mpidr && checkpoint != CHECKPOINT_SELFTEST) {
+		print("ufs: resident block service needs a separate kernel core\n");
+		return 0;
+	}
 	uint64_t dma_base = low_dma, dma_size = LOW_DMA_SIZE;
 	if (ufs_requested >= 2) {
 		uint64_t at;
@@ -236,6 +243,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (ufs_requested == 1) {
 		ufs_survey();           /* (ufs=1 only: with the block service its 30 KB would fill the log before the run) */
 	}
+	block_enabled = 0;
 	if (ufs_requested >= 2) {
 		block_start();
 	}
@@ -642,6 +650,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 * then 3, 2, 1). Only cores that are off are listed, not the loader's watching core or any the
 	 * firmware runs.
 	 */
+	usb_worker_mpidr = UINT64_MAX;
+	if (USB != NULL && kernel_mpidr != this_mpidr && kernel_live != NULL) {
+		for (int core = 0; core < plat->cores; core++) {
+			uint64_t candidate = (uint64_t)core << plat->core_shift;
+			if (candidate != this_mpidr && candidate != kernel_mpidr &&
+			    psci_call(PSCI_AFFINITY_INFO, candidate, 0, 0) == 1) {
+				usb_worker_mpidr = candidate;
+				break;
+			}
+		}
+		if (usb_worker_mpidr == UINT64_MAX) {
+			print("usb: no isolated gadget core available\n");
+			return 0;
+		}
+	}
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
 	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);
 
@@ -652,7 +675,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 				uint64_t mpidr = (uint64_t)core << plat->core_shift;
 				int64_t state;
 
-				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
+				if (core < 0 || core >= plat->cores || mpidr == this_mpidr || mpidr == usb_worker_mpidr) {
 					continue;
 				}
 				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
@@ -753,6 +776,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
 	ramlog_prepare_boot(RAMLOG_BASE, epoch);
+	if (usb_worker_mpidr != UINT64_MAX) (void)log_partition();
 
 	wdt_set_ms(60000);
 
@@ -778,22 +802,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 			wdt_set_ms(WDT_BITE_MS);
 			if (status != 0) {
-				hc_take_back(status == OTHER_CPU_HUNG ? "the kernel hung" : "the kernel did not start");
-			}
-			if (status == OTHER_CPU_HUNG) {
-				print("THE KERNEL HUNG on core %x: no sign of life for %d seconds; its log follows\n", kernel_mpidr,
-				    (uint64_t)SILENCE_SECONDS);
-				set_result("hung", loader_ctx[CTX_LOG_LEN], 0);
-				ramlog_finish_from_loader((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN], 1);
-				write_logs((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN]);
-				return 1;
-			} else if (status != 0) {
-				if (status == OTHER_CPU_NOT_STARTED) {
-					print("core %x was started but never arrived\n", kernel_mpidr);
-				} else {
-					print("core %x did not start: PSCI error %d\n", kernel_mpidr, (uint64_t)-status);
-				}
-				set_result("no-such-core", (uint64_t)(status < 0 ? -status : status), 0);
+				hc_take_back("the kernel did not start");
+				print("core %x did not start: PSCI error %d\n", kernel_mpidr, (uint64_t)-status);
+				set_result("no-such-core", (uint64_t)-status, 0);
 				write_logs(NULL, 0);
 				return 1;
 			}
@@ -815,10 +826,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		    block_write_bytes, block_writes_refused);
 	}
 
+	int secondary_running = 0;
 	for (int i = 1; i < cpu_count; i++) {
 		int64_t state = psci_call(PSCI_AFFINITY_INFO, cpu_mpidr[i], 0, 0);
 
 		if (state != 1 && state != PSCI_NOT_SUPPORTED) {
+			secondary_running = 1;
 			print("THE KERNEL LEFT CORE %x RUNNING (the firmware says %d): restart before running another\n", cpu_mpidr[i],
 			    (uint64_t)state);
 		}
@@ -884,6 +897,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		int shutdown = !reboot_after_return && end == 1;
 		reboot_after_return = 0;
 		ST->rt->reset_system(shutdown ? 2 : 0, 0, 0, NULL);
+	}
+	if (usbhost_handoff != NULL) {
+		uintptr_t req = (uintptr_t)&usbhost_handoff->kernel_req;
+		flush_dcache(req, req + sizeof(usbhost_handoff->kernel_req));
+		if (!secondary_running && usbhost_handoff->kernel_req.value == HK_USB0_OWNER_LOADER) {
+			usbhost_handoff_reclaim();
+		}
 	}
 	return 1;
 }

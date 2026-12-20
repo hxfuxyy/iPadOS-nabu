@@ -484,10 +484,14 @@ enum usbhost_vbus_state {
 };
 
 static inline bool
-usbhost_return_to_loader(enum typec_attachment attachment, bool fault)
+usbhost_return_to_loader(enum typec_attachment attachment, bool safe, unsigned *ready_polls)
 {
-	return fault || (attachment != TYPEC_PARTNER_SINK && attachment != TYPEC_DETACHED &&
-	    attachment != TYPEC_UNSTABLE);
+	if (!safe || attachment != TYPEC_PARTNER_SOURCE) {
+		*ready_polls = 0;
+		return false;
+	}
+	if (*ready_polls < 3u) (*ready_polls)++;
+	return *ready_polls == 3u;
 }
 
 static inline enum usbhost_vbus_state

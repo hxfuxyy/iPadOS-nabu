@@ -4,7 +4,7 @@ fb_command(char *cmd)
 {
 	int busy = running_live != NULL;
 
-	host_last_cmd = READ_SYSREG(CNTVCT_EL0);
+	__atomic_store_n(&host_last_cmd, READ_SYSREG(CNTVCT_EL0), __ATOMIC_RELAXED);
 	if (!starts_with(cmd, "download:") && !starts_with(cmd, "getvar:"))
 		dsu_hfs_pending = 0;
 
@@ -16,6 +16,7 @@ fb_command(char *cmd)
 		} else if (starts_with(cmd, "oem stop")) {
 			if (busy) {
 				((struct kernel_live *)(uintptr_t)running_live)->stop = 1;
+				clean_dcache((uintptr_t)&running_live->stop, (uintptr_t)&running_live->stop + sizeof(running_live->stop));
 			}
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "getvar:")) {
@@ -194,7 +195,7 @@ fb_command(char *cmd)
 			}
 			while (got < total) {
 				uint64_t want = total - got > USB_CHUNK ? USB_CHUNK : total - got;
-				int64_t r = usb_rx(usb_rx_buf, want);
+				int64_t r = usb_rx(usb_rx_buf, want, 1);
 				if (r <= 0) {
 					break;
 				}
@@ -231,19 +232,7 @@ fb_command(char *cmd)
 			} else {
 				fb_reply("FAIL", "short download");
 			}
-		} else if (starts_with(cmd, "upload")) {
-			uint64_t sent = 0;
-			if (fb_reply_data(staged_len) < 0) {
-				return;
-			}
-			while (sent < staged_len) {
-				uint64_t chunk = staged_len - sent > USB_CHUNK ? USB_CHUNK : staged_len - sent;
-				if (usb_tx((const uint8_t *)staged_data + sent, chunk) < 0) {
-					return;
-				}
-				sent += chunk;
-			}
-			fb_reply("OKAY", "");
+		} else if (fb_log_command(cmd, busy)) {
 		} else if (str_eq(cmd, "oem pull") || starts_with(cmd, "oem pull ")) {
 			pull_command(cmd, busy);
 		} else if (starts_with(cmd, "oem net-")) {
@@ -311,17 +300,11 @@ fb_command(char *cmd)
 		} else if (starts_with(cmd, "oem memmap")) {
 			print_memory_map();
 			fb_reply("OKAY", "");
-		} else if (starts_with(cmd, "oem log")) {
-			if (busy) {
-				compose_live_log(running_live, running_slide);
-			} else {
-				compose_logs(NULL, 0);
-			}
-			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "reboot") || starts_with(cmd, "oem reboot")) {
 			if (busy) {
 				reboot_after_return = 1;
 				((struct kernel_live *)(uintptr_t)running_live)->stop = 1;
+				clean_dcache((uintptr_t)&running_live->stop, (uintptr_t)&running_live->stop + sizeof(running_live->stop));
 				fb_reply("OKAY", "reboot queued until the kernel returns");
 			} else {
 				fb_reply("OKAY", "");
@@ -334,102 +317,21 @@ fb_command(char *cmd)
 	}
 }
 
-/*
- * The kernel runs on another core and this one watches it: check whether the host has sent a
- * command, without waiting. This is how a run is asked to end and how the screen and log are
- * fetched during it. Returns true while USB Ethernet owns the bulk endpoints, so the watcher polls
- * without its usual pause.
- */
-static int
-usb_poll_command(void)
-{
-	uint64_t n;
-	char cmd[128];
-
-	if (USB == NULL) {
-		return 0;
-	}
-	mtp_poll();
-	if (net_phase != NET_IDLE) {
-		usbnet_poll_session();
-		return net_phase != NET_IDLE || mtp_busy();
-	}
-	usb_hw_check();
-	for (unsigned i = 0; i < 32; i++) {
-		uint32_t msg = UsbDeviceEventNoEvent;
-		uint64_t size = 0;
-		usb_device_event_data data;
-
-		USB->handle_event(&msg, &size, &data);
-		if (msg == UsbDeviceEventNoEvent) {
-			break;
-		}
-		if (msg == UsbDeviceEventDeviceStateChange) {
-			usb_state_changed(&data);
-			continue;
-		}
-		if (msg == UsbDeviceEventOemEvent) {
-			print("usb: oem event raw0=%x\n", data.raw[0]);
-			continue;
-		}
-		if (mtp_event(msg, &data)) {
-			continue;
-		}
-		if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
-			continue;
-		}
-		if (data.transfer.status == UsbDeviceTransferStatusActive) {
-			continue;
-		}
-		usb_rx_queued = 0;
-		if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0) {
-			if (data.transfer.status != UsbDeviceTransferStatusCancelled) {
-				print("usb: ep_out xfer status=%d bytes=%d\n",
-				    (uint64_t)data.transfer.status, data.transfer.bytes_completed);
-			}
-			continue;
-		}
-		n = data.transfer.bytes_completed < sizeof(cmd) - 1 ? data.transfer.bytes_completed : sizeof(cmd) - 1;
-		memcpy(cmd, usb_rx_buf, (size_t)n);
-		cmd[n] = 0;
-		fb_command(cmd);
-		if (net_phase != NET_IDLE) {
-			return 1;
-		}
-	}
-	if (!usb_rx_queued && usb_connected && net_phase == NET_IDLE) {
-		efi_status s = USB->send(USB_EP_OUT, USB_CMD_RX_LEN, usb_rx_buf);
-		if (!EFI_ERROR(s)) {
-			usb_rx_queued = 1;
-			usb_rx_err_at = 0;
-		} else {
-			uint64_t now = READ_SYSREG(CNTVCT_EL0), freq = READ_SYSREG(CNTFRQ_EL0);
-			if (usb_rx_err_at == 0 || now - usb_rx_err_at >= freq) {
-				uint32_t dcfg = 0, dsts = 0, dalepena = 0;
-				usb_hw_read(&dcfg, &dsts, &dalepena);
-				print("usb: ep_out arm failed %x (dcfg=%x dsts=%x dalepena=%x)\n",
-				    (uint64_t)s, (uint64_t)dcfg, (uint64_t)dsts, (uint64_t)dalepena);
-				usb_rx_err_at = now;
-				USB->abort_xfer(USB_EP_OUT);
-			}
-		}
-	}
-	return net_phase != NET_IDLE || mtp_busy();
-}
+#include "usb_poll_command.c"
 
 static void
 usb_command_loop(void)
 {
 	screen_quiet = 1;
-	for (;;) {
+	while (USB != NULL && !usbhost_kernel_owns) {
 		char cmd[128];
 		int64_t n;
 
 		if (!usb_connected) {
-			usb_wait(0xff);
+			usb_wait(0xff, 0);
 			continue;
 		}
-		n = usb_rx(usb_rx_buf, USB_CMD_RX_LEN);
+		n = usb_rx(usb_rx_buf, USB_CMD_RX_LEN, 0);
 		if (n <= 0) {
 			continue;
 		}

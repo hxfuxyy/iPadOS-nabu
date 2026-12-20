@@ -49,6 +49,7 @@
 #include "src/dsu_hfs_format.c"
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
 #include "src/charger_start.c"
+#include "src/usb_worker.c"
 #include "src/othercore_start.c"
 #include "src/watchdog.c"
 #include "src/exception.c"
@@ -61,6 +62,7 @@
 #include "src/pac.c"
 #include "src/pull.c"             /* pull=1: resident USB export mailbox and buffer */
 #include "src/usb.c"
+#include "src/usbhost_handoff.c"
 #include "src/mtp.c"              /* the MTP interface's bulk streams, served by XNU's MTP daemon */
 #include "src/usbnet.c"           /* usbnet=1: resident Ethernet rings and USB commands */
 #include "src/run.c"
@@ -68,6 +70,7 @@
 #include "src/dsu.c"
 #include "src/download.c"
 #include "src/pull_command.c"
+#include "src/log_command.c"
 #include "src/commands.c"
 #include "src/smb5.c"             /* the charger's currents while the system is off */
 #include "src/panel_light.c"      /* the LCD's light while the system is off */

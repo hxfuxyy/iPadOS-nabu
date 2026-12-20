@@ -230,6 +230,30 @@ __asm__ (
 static uint64_t smc_call(uint64_t id, uint64_t a1, uint64_t a2, uint64_t *r1, uint64_t *r2);
 static uint64_t smc_x3;
 static const struct platform *PLAT;
+
+/* A call of the firmware's power interface, the way this platform makes them. */
+static int64_t
+psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+	int64_t status;
+
+	if (PLAT->psci_hvc) {
+		register uint64_t x0 __asm__("x0") = function;
+		register uint64_t x1 __asm__("x1") = a1;
+		register uint64_t x2 __asm__("x2") = a2;
+		register uint64_t x3 __asm__("x3") = a3;
+
+		__asm__ volatile ("hvc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3)
+                        : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
+		status = (int64_t)x0;
+	} else {
+		smc_x3 = a3;
+		status = (int64_t)smc_call(function, a1, a2, NULL, NULL);
+		smc_x3 = 0;
+	}
+	return status;
+}
+
 static void clean_dcache(uint64_t start, uint64_t end);
 static void flush_dcache(uint64_t start, uint64_t end);
 
@@ -312,19 +336,12 @@ static const char *sound_data;
 static uint64_t sound_len;
 #define KERNEL_LIVE_MAGIC2      0x324556494c554e58ULL
 #define KERNEL_LIVE_MAGIC       0x214556494c554e58ULL
-#define OTHER_CPU_NOT_STARTED   1000
-#define OTHER_CPU_HUNG          1001
 #define START_SECONDS           5
 #define SILENCE_SECONDS         50
 #define NOTE_SECONDS            24
 
 static void wdt_pet(void);
 static int wdt_armed;
-/*
- * Dead-man switch: the watchdog is fed only while the host has spoken within HOST_SILENCE_SECONDS.
- * If the host can no longer reach the loader (USB wedged, loader stuck), the watchdog resets the
- * phone and it boots back into Android.
- */
 #define HOST_SILENCE_SECONDS    180
 static uint64_t host_last_cmd;
 
@@ -337,8 +354,6 @@ static int reboot_after_return;
 static uint64_t running_slide;
 static int usb_poll_command(void);
 static void usbnet_cancel(void);
-static int usbhost_handoff_poll(void);
-static void usbhost_handoff_reclaim(void);
 
 static uint64_t
 seconds_since(uint64_t then)
@@ -346,84 +361,12 @@ seconds_since(uint64_t then)
 	return (READ_SYSREG(CNTVCT_EL0) - then) / READ_SYSREG(CNTFRQ_EL0);
 }
 
-static void
-log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
-{
-	static char snapshot[HK_RAMLOG_HEAD_SIZE + HK_LIVE_RING_SIZE];
-	const char *log = (const char *)(live->log + slide);
-	uint64_t head = live->log_head, ring = live->log_ring;
-
-	loader_ctx[CTX_LOG_PA] = loader_ctx[CTX_LOG_LEN] = 0;
-	if (head > sizeof(snapshot) || ring > sizeof(snapshot) - head) {
-		return;
-	}
-	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
-	uint32_t at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	if (*(volatile uint8_t *)(live->log_wrapped + slide) && at < ring) {
-		memcpy(snapshot, log, head);
-		memcpy(snapshot + head, log + head + at, ring - at);
-		memcpy(snapshot + head + ring - at, log + head, at);
-		len = (uint32_t)(head + ring);
-	} else if (len <= head + ring) {
-		memcpy(snapshot, log, len);
-	} else {
-		return;
-	}
-	loader_ctx[CTX_LOG_PA] = (uint64_t)(uintptr_t)snapshot;
-	loader_ctx[CTX_LOG_LEN] = len;
-}
-
 /*
  * The log of a kernel that is alive and is merely being asked how it is doing ("oem log" during
  * a run): a copy in the right order after the loader's own log, with nothing moved under the
  * kernel's feet.
  */
-static void
-compose_live_log(const struct kernel_live *live, uint64_t slide)
-{
-	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
-	const char *log = (const char *)(live->log + slide);
-	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
-	flush_dcache(live->log_ring_at + slide, live->log_ring_at + slide + 4);
-	flush_dcache(live->log_wrapped + slide, live->log_wrapped + slide + 1);
-	flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
-	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
-	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
-	uint64_t n, room = sizeof(out_buf) - 8192;
-
-	{
-		static int secondary_probe_said;
-
-		flush_dcache((uint64_t)(uintptr_t)secondary_probe, (uint64_t)(uintptr_t)secondary_probe + sizeof(secondary_probe));
-		if (!secondary_probe_said && secondary_probe[7] == 0x5ec0) {
-			secondary_probe_said = 1;
-			print("secondary probe: pacib %x ib %x cpacr %x | after fp: cpacr %x pacib %x ib %x | rewritten: pacib %x\n",
-			    secondary_probe[0], secondary_probe[1], secondary_probe[2], secondary_probe[3], secondary_probe[4],
-			    secondary_probe[5], secondary_probe[6]);
-		}
-	}
-	compose_logs(NULL, 0);
-	n = staged_len;
-#define PUT(from, size) do { \
-	uint64_t take = (size); \
-	if (n + take > room) { \
-	        take = room - n; \
-	} \
-	memcpy(out_buf + n, (from), take); \
-	n += take; \
-} while (0)
-	PUT(sep, sizeof(sep) - 1);
-	if (!wrapped || ring_at >= live->log_ring) {
-		PUT(log, len <= live->log_head + live->log_ring ? len : live->log_head + live->log_ring);
-	} else {
-		PUT(log, live->log_head);
-		PUT(log + live->log_head + ring_at, live->log_ring - ring_at);
-		PUT(log + live->log_head, ring_at);
-	}
-#undef PUT
-	staged_len = n;
-}
+#include "live_log.c"
 
 static void
 log_snapshot(const struct kernel_live *live, uint64_t slide)
@@ -431,14 +374,9 @@ log_snapshot(const struct kernel_live *live, uint64_t slide)
 	efi_block_io *bio = log_partition();
 
 	if (bio == NULL || !hc_list_is_uefis()) return;
-	const char *previous = staged_data;
-	uint64_t previous_len = staged_len;
-	compose_live_log(live, slide);
-	uint64_t len = logdump_prepare(bio->media->block_size, bio->media->last_block);
-	if (previous != out_buf) {
-		staged_data = previous;
-		staged_len = previous_len;
-	}
+	static char snapshot[HK_RAMLOG_SIZE];
+	uint64_t size = compose_live_log_into(live, slide, snapshot, sizeof(snapshot));
+	uint64_t len = logdump_prepare_data(snapshot, size, bio->media->block_size, bio->media->last_block);
 	if (!len) return;
 	clean_dcache((uint64_t)(uintptr_t)logdump_buf, (uint64_t)(uintptr_t)logdump_buf + len);
 	(void)bio->write_blocks(bio, bio->media->media_id, 0, len, logdump_buf);

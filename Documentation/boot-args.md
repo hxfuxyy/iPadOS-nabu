@@ -414,7 +414,7 @@ exact repeated token only once.
 
 | Argument | What the source says |
 | --- | --- |
-| `usbhost` | usbhost=1 enable active Type-C OTG host mode on USB30_PRIM (0x0a600000): hardware DRP, PM8150B 5 V VBUS boost, dynamic Core 0 loader handoff, SNPS Femto V1 HS PHY0, xHCI multi-device enumeration, USB 2.0 hubs, HID keyboards & mice, and USB Mass Storage exposed as /dev/usbN, /dev/rusbN and MBR/GPT sl… |
+| `usbhost` | usbhost=1 enable active Type-C OTG host mode on USB30_PRIM (0x0a600000): hardware DRP, PM8150B 5 V VBUS boost, isolated loader USB0 handoff, SNPS Femto V1 HS PHY0, xHCI multi-device enumeration, USB 2.0 hubs, HID keyboards & mice, and USB Mass Storage exposed as /dev/usbN, /dev/rusbN and MBR/GPT sli… |
 | `usbnet` | usbnet=1 loader USB Ethernet gadget; coexists dynamically with usbhost=1 whenever the loader publishes /chosen/usbhost-handoff-pa, or inhibits OTG under older loaders. |
 | `usbpd` | usbpd=1 monitor pending PM8150B PD PHY RX messages (Source_Capabilities / Accept / PS_RDY). |
 

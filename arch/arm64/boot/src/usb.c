@@ -10,7 +10,6 @@
 /*   fastboot oem hang             stop petting the watchdog (test)         */
 /*   fastboot reboot               cold reset                               */
 
-#include "../../../../include/board/usbhost_handoff.h"
 #include "../../../../include/board/mtp.h"
 
 #define USB_EP_OUT     0x01
@@ -39,6 +38,7 @@ static int usbhost_kernel_owns;
 static uint8_t *mtp_rx_buf, *mtp_tx_buf;
 static void mtp_link_changed(void);
 static int mtp_event(uint32_t msg, const usb_device_event_data *data);
+static int usb_worker_yield_requested(void);
 
 static int
 usb_hw_read(uint32_t *dcfg, uint32_t *dsts, uint32_t *dalepena)
@@ -336,7 +336,7 @@ usb_drain_aborted(uint8_t endpoint)
  * state changed. Keeps the watchdog fed while idle.
  */
 static int64_t
-usb_wait(uint8_t endpoint)
+usb_wait(uint8_t endpoint, int timed)
 {
 	static uint64_t last_pet;
 	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), began = READ_SYSREG(CNTVCT_EL0);
@@ -346,6 +346,13 @@ usb_wait(uint8_t endpoint)
 		uint64_t size = 0;
 		usb_device_event_data data;
 
+		if (timed && running_live != NULL &&
+		    (usb_worker_yield_requested() || READ_SYSREG(CNTVCT_EL0) - began >= 3 * freq)) {
+			efi_status s = USB->abort_xfer(endpoint);
+			print("usb: ep %x wait timeout, abort=%x\n", (uint64_t)endpoint, (uint64_t)s);
+			usb_drain_aborted(endpoint);
+			return -1;
+		}
 		USB->handle_event(&msg, &size, &data);
 		if (msg == UsbDeviceEventDeviceStateChange) {
 			usb_state_changed(&data);
@@ -378,23 +385,15 @@ usb_wait(uint8_t endpoint)
 		if (usb_hw_check() && endpoint == 0xff && usb_connected) {
 			return -1;
 		}
-		if (running_live != NULL && READ_SYSREG(CNTVCT_EL0) - began > 3 * freq) {
-			if (endpoint != 0xff) {
-				efi_status s = USB->abort_xfer(endpoint);
-				print("usb: ep %x wait timeout, abort=%x\n", (uint64_t)endpoint, (uint64_t)s);
-				usb_drain_aborted(endpoint);
-			}
-			return -1;
-		}
 		if (READ_SYSREG(CNTVCT_EL0) - last_pet > freq) {
 			last_pet = READ_SYSREG(CNTVCT_EL0);
-			wdt_pet();
+			if (running_live == NULL) wdt_pet();
 		}
 	}
 }
 
 static int64_t
-usb_rx(uint8_t *buf, uint64_t len)
+usb_rx(uint8_t *buf, uint64_t len, int timed)
 {
 	if (usb_rx_queued) {
 		usb_rx_queued = 0;
@@ -411,7 +410,7 @@ usb_rx(uint8_t *buf, uint64_t len)
 			}
 		}
 	}
-	return usb_wait(USB_EP_OUT);
+	return usb_wait(USB_EP_OUT, timed);
 }
 
 static int64_t
@@ -433,7 +432,7 @@ usb_tx(const uint8_t *data, uint64_t len)
 		}
 	}
 	usb_tx_busy = 1;
-	int64_t r = usb_wait(USB_EP_IN);
+	int64_t r = usb_wait(USB_EP_IN, 1);
 	usb_tx_busy = 0;
 	return r;
 }
@@ -471,103 +470,3 @@ starts_with(const char *s, const char *prefix)
 	}
 	return 1;
 }
-
-/*
- * USB0 (0x0a600000) handoff between core 0's UEFI UsbDeviceDxe and XNU's USB host (OTG). When XNU
- * asks for it (kernel_req = HK_USB0_OWNER_KERNEL) on a Type-C Rd sink attach, core 0 cancels
- * usbnet/fastboot transfers, calls USB->stop() and acknowledges through loader_ack, and then does
- * not touch USB0 MMIO while XNU runs xHCI. On detach, or when the kernel exits, core 0 takes USB0
- * back and restarts UsbDeviceDxe with USB->start_ex() so fastboot and usbnet resume.
- */
-static uint8_t usbhost_storage[HK_USBHOST_MAP_SIZE + HK_USBHOST_PAGE - 1];
-static struct hk_usbhost_handoff *usbhost_handoff;
-
-static void
-usbhost_handoff_prepare(int enabled)
-{
-	usbhost_kernel_owns = 0;
-	if (!enabled) {
-		usbhost_handoff = NULL;
-		return;
-	}
-	uintptr_t pa = ((uintptr_t)usbhost_storage + HK_USBHOST_PAGE - 1) & ~(uintptr_t)(HK_USBHOST_PAGE - 1);
-	usbhost_handoff = (struct hk_usbhost_handoff *)pa;
-	memset(usbhost_handoff, 0, sizeof(*usbhost_handoff));
-	usbhost_handoff->magic = HK_USBHOST_MAGIC;
-	usbhost_handoff->version = HK_USBHOST_VERSION;
-	usbhost_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
-	usbhost_handoff->loader_ack.value = HK_USB0_OWNER_LOADER;
-	usbhost_handoff->loader_usb.value = (USB != NULL) ? 1u : 0u;
-	flush_dcache((uint64_t)(uintptr_t)usbhost_handoff,
-	    (uint64_t)(uintptr_t)usbhost_handoff + sizeof(*usbhost_handoff));
-}
-
-static void
-usbhost_handoff_reclaim(void)
-{
-	if (!usbhost_kernel_owns) {
-		return;
-	}
-	efi_status s = 0;
-	if (USB != NULL && usb_set.device_descriptor != NULL) {
-		s = USB->start_ex(&usb_set);
-	}
-	usb_rx_queued = 0;
-	usb_tx_busy = 0;
-	usb_connected = 0;
-	usb_rx_err_at = 0;
-	usb_hw_init = 0;
-	usb_hw_reset_seen = 0;
-	usb_hw_cfg_since = 0;
-	usb_hw_ep1_missing_since = 0;
-	usbhost_kernel_owns = 0;
-	mtp_link_changed();
-	print("usb: reclaimed from kernel: %x\n", (uint64_t)s);
-	if (usbhost_handoff != NULL) {
-		usbhost_handoff->loader_ack.value = HK_USB0_OWNER_LOADER;
-		clean_dcache((uint64_t)(uintptr_t)&usbhost_handoff->loader_ack,
-		    (uint64_t)(uintptr_t)&usbhost_handoff->loader_ack + sizeof(usbhost_handoff->loader_ack));
-	}
-}
-
-static int
-usbhost_handoff_poll(void)
-{
-	if (usbhost_handoff == NULL) {
-		return 0;
-	}
-	flush_dcache((uint64_t)(uintptr_t)&usbhost_handoff->kernel_req,
-	    (uint64_t)(uintptr_t)&usbhost_handoff->kernel_req + sizeof(usbhost_handoff->kernel_req));
-	uint32_t req = usbhost_handoff->kernel_req.value;
-	if (req == HK_USB0_OWNER_KERNEL && !usbhost_kernel_owns) {
-		print("usb: handoff to kernel\n");
-		usbnet_cancel();
-		if (USB != NULL) {
-			if (usb_rx_queued) {
-				USB->abort_xfer(USB_EP_OUT);
-				usb_rx_queued = 0;
-			}
-			if (usb_tx_busy) {
-				USB->abort_xfer(USB_EP_IN);
-				usb_tx_busy = 0;
-			}
-			if (USB->stop != NULL) {
-				(void)USB->stop();
-			}
-		}
-		usb_connected = 0;
-		mtp_link_changed();
-		usbhost_kernel_owns = 1;
-		usbhost_handoff->loader_ack.value = HK_USB0_OWNER_KERNEL;
-		clean_dcache((uint64_t)(uintptr_t)&usbhost_handoff->loader_ack,
-		    (uint64_t)(uintptr_t)&usbhost_handoff->loader_ack + sizeof(usbhost_handoff->loader_ack));
-	} else if (req == HK_USB0_OWNER_LOADER && usbhost_kernel_owns) {
-		usbhost_handoff_reclaim();
-	}
-	return usbhost_kernel_owns;
-}
-
-/*
- * One command from the host. While a kernel runs on another core (running_live) only what does
- * not disturb it: questions, the screen, the log so far, and "oem stop".
- */

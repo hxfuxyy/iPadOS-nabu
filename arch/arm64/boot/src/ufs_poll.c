@@ -115,4 +115,7 @@ block_poll(void)
 	block_shared.answer.answered = request;
 	clean_dcache((uint64_t)(uintptr_t)&block_shared.answer,
 	    (uint64_t)(uintptr_t)&block_shared.answer + sizeof(block_shared.answer));
+	if (!EFI_ERROR(s) && block_shared.answer.served == 1) {
+		print("ufs: resident service online (request %d)\n", (uint64_t)request);
+	}
 }
