@@ -2,6 +2,8 @@
 /* ------------------------------------------------------------------------ */
 /* Running the kernel                                                       */
 
+#include "../../../../include/board/nabu_ram.h"
+
 static efi_gop *GOP;
 /* The display handed to the kernel: the firmware's, or one we set up ourselves. base 0 = none. */
 static struct {
@@ -9,6 +11,10 @@ static struct {
 	uint32_t width, height, stride;
 } SCREEN;
 static uint64_t win_base, win_size;
+static int window_forced;
+static struct hk_ram_range extra_ram[HK_NABU_RAM_MAX];
+static unsigned int extra_ram_count;
+static int extra_ram_claimed;
 static uint64_t resident_rd_size;
 static uint64_t download_ramdisk_patch;
 #define RAMDISK_CRC_CHUNK (256ULL << 20)
@@ -82,8 +88,11 @@ struct window_choice {
 static void
 consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 {
-	lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
 	hi &= ~(BASE_ALIGN - 1);
+	if (hi <= lo) {
+		return;
+	}
+	lo = (lo + BASE_ALIGN - 1) & ~(BASE_ALIGN - 1);
 	if (hi <= lo) {
 		return;
 	}
@@ -101,17 +110,15 @@ consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 	}
 }
 
+static struct hk_ram_range free_runs[65536 / sizeof(efi_memory_descriptor)];
+
 static int
-find_window_range(uint64_t *base_out, uint64_t *size_out)
+read_free_runs(void)
 {
 	static _Alignas(efi_memory_descriptor) uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
 	uint32_t desc_ver;
-	struct window_choice ch = {0, 0, 0, 0};
-	uint64_t best_base = 0, best_size = 0;
-	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
-	static struct { uint64_t lo, hi; } runs[sizeof(map_buf) / sizeof(efi_memory_descriptor)];
-	uint32_t nruns = 0;
+	unsigned int nruns = 0;
 
 	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver)) ||
 	    desc_size < sizeof(efi_memory_descriptor) || desc_size % _Alignof(efi_memory_descriptor) ||
@@ -122,7 +129,8 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 	/* Collect EfiConventionalMemory descriptors sorted by address and merge adjacent ones. */
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
 		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
-		if (d->type != EfiConventionalMemory || d->pages == 0) {
+		if (d->type != EfiConventionalMemory || d->pages == 0 || (d->attribute >> 63) != 0 ||
+		    d->pages > (UINT64_MAX - d->phys_start) >> 12) {
 			continue;
 		}
 		uint64_t lo = d->phys_start, hi = d->phys_start + (d->pages << 12);
@@ -130,25 +138,39 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 			continue;
 		}
 		uint32_t pos = nruns++;
-		while (pos > 0 && runs[pos - 1].lo > lo) {
-			runs[pos] = runs[pos - 1];
+		while (pos > 0 && free_runs[pos - 1].start > lo) {
+			free_runs[pos] = free_runs[pos - 1];
 			pos--;
 		}
-		runs[pos].lo = lo;
-		runs[pos].hi = hi;
+		free_runs[pos].start = lo;
+		free_runs[pos].end = hi;
 	}
-	uint32_t merged = 0;
-	for (uint32_t i = 0; i < nruns; i++) {
-		if (merged > 0 && runs[i].lo <= runs[merged - 1].hi) {
-			if (runs[i].hi > runs[merged - 1].hi) {
-				runs[merged - 1].hi = runs[i].hi;
+	unsigned int merged = 0;
+	for (unsigned int i = 0; i < nruns; i++) {
+		if (merged > 0 && free_runs[i].start <= free_runs[merged - 1].end) {
+			if (free_runs[i].end > free_runs[merged - 1].end) {
+				free_runs[merged - 1].end = free_runs[i].end;
 			}
 		} else {
-			runs[merged++] = runs[i];
+			free_runs[merged++] = free_runs[i];
 		}
 	}
-	for (uint32_t i = 0; i < merged; i++) {
-		uint64_t lo = runs[i].lo, hi = runs[i].hi;
+	return (int)merged;
+}
+
+static int
+find_window_range(uint64_t *base_out, uint64_t *size_out)
+{
+	struct window_choice ch = {0, 0, 0, 0};
+	uint64_t best_base, best_size;
+	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
+	int nruns = read_free_runs();
+
+	if (nruns < 0) {
+		return -1;
+	}
+	for (int i = 0; i < nruns; i++) {
+		uint64_t lo = free_runs[i].start, hi = free_runs[i].end;
 		if (lo < pay_hi && hi > pay_lo) {
 			if (pay_lo > lo) {
 				consider_window_candidate(lo, pay_lo, &ch);
@@ -180,11 +202,29 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 }
 
 static void
-clean_outside_window(uint64_t start, uint64_t end)
+clean_outside_primary(uint64_t start, uint64_t end)
 {
 	uint64_t limit = win_base + win_size;
 	if (start < win_base) clean_dcache(start, end < win_base ? end : win_base);
 	if (end > limit) clean_dcache(start > limit ? start : limit, end);
+}
+
+static void
+clean_outside_window(uint64_t start, uint64_t end)
+{
+	for (unsigned int i = 0; i < extra_ram_count && start < end; i++) {
+		struct hk_ram_range range = extra_ram[i];
+		if (range.end <= start || range.start >= end) {
+			continue;
+		}
+		if (start < range.start) {
+			clean_outside_primary(start, range.start);
+		}
+		start = range.end;
+	}
+	if (start < end) {
+		clean_outside_primary(start, end);
+	}
 }
 
 static int
@@ -219,6 +259,7 @@ choose_window(const struct payload_info *pi)
 		print("phys window %x size %x, claim status %x\n", best_base, best_size, s);
 		return 0;
 	}
+	window_forced = pi->forced_base != 0;
 	win_base = best_base;
 	win_size = best_size;
 	if (!pi->forced_base && best_base && best_base <= LOW32_LIMIT - LOW_DMA_SIZE &&
@@ -238,4 +279,102 @@ choose_window(const struct payload_info *pi)
 		print("low DMA memory %x\n", low_dma);
 	}
 	return 1;
+}
+
+static void
+remember_extra_range(struct hk_ram_range *largest, uint64_t start, uint64_t end)
+{
+	if (start >= end) {
+		return;
+	}
+	start = (start + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+	end &= ~(PAGE_SIZE_MAX - 1);
+	if (start >= end) {
+		return;
+	}
+	for (unsigned int i = 0; i < HK_NABU_RAM_MAX; i++) {
+		if (end - start > largest[i].end - largest[i].start) {
+			struct hk_ram_range displaced = largest[i];
+			largest[i] = (struct hk_ram_range){start, end};
+			start = displaced.start;
+			end = displaced.end;
+		}
+	}
+}
+
+static void
+claim_extra_ram(void)
+{
+	if (extra_ram_claimed || window_forced) {
+		return;
+	}
+	int nruns = read_free_runs();
+	if (nruns < 0) {
+		return;
+	}
+	extra_ram_claimed = 1;
+
+	const struct hk_ram_range banks[] = {
+		{ HK_NABU_LOW_START, HK_NABU_LOW_END },
+		{ HK_NABU_HIGH_START, HK_NABU_HIGH_END },
+	};
+	struct hk_ram_range protected[] = {
+		{ payload_at, payload_at + PAYLOAD_MAX_SIZE },
+		{ win_base, win_base + win_size },
+		{ low_dma, low_dma ? low_dma + LOW_DMA_SIZE : 0 },
+	};
+	for (unsigned int i = 1; i < sizeof(protected) / sizeof(protected[0]); i++) {
+		struct hk_ram_range range = protected[i];
+		unsigned int pos = i;
+		while (pos > 0 && protected[pos - 1].start > range.start) {
+			protected[pos] = protected[pos - 1];
+			pos--;
+		}
+		protected[pos] = range;
+	}
+
+	struct hk_ram_range largest[HK_NABU_RAM_MAX] = {0};
+	for (unsigned int bank = 0; bank < sizeof(banks) / sizeof(banks[0]); bank++) {
+		for (int i = 0; i < nruns; i++) {
+			uint64_t start = free_runs[i].start > banks[bank].start ? free_runs[i].start : banks[bank].start;
+			uint64_t end = free_runs[i].end < banks[bank].end ? free_runs[i].end : banks[bank].end;
+			for (unsigned int j = 0; j < sizeof(protected) / sizeof(protected[0]) && start < end; j++) {
+				if (protected[j].end <= start || protected[j].start >= end) {
+					continue;
+				}
+				remember_extra_range(largest, start, protected[j].start);
+				start = protected[j].end;
+			}
+			remember_extra_range(largest, start, end);
+		}
+	}
+
+	uint64_t refused = 0;
+	for (unsigned int i = 0; i < HK_NABU_RAM_MAX && largest[i].end != 0; i++) {
+		uint64_t at = largest[i].start;
+		uint64_t size = largest[i].end - at;
+		if (EFI_ERROR(BS->allocate_pages(AllocateAddress, EfiLoaderData, size >> 12, &at))) {
+			refused++;
+			continue;
+		}
+		unsigned int pos = extra_ram_count++;
+		while (pos > 0 && extra_ram[pos - 1].start > largest[i].start) {
+			extra_ram[pos] = extra_ram[pos - 1];
+			pos--;
+		}
+		extra_ram[pos] = largest[i];
+	}
+	if (refused != 0) {
+		print("ram: EFI refused %d additional ranges\n", refused);
+	}
+}
+
+static uint64_t
+extra_ram_size(void)
+{
+	uint64_t size = 0;
+	for (unsigned int i = 0; i < extra_ram_count; i++) {
+		size += extra_ram[i].end - extra_ram[i].start;
+	}
+	return size;
 }

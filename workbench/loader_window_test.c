@@ -52,11 +52,12 @@ static int failures;
 
 /* ---- a firmware -------------------------------------------------------------------------------- */
 
-static struct { uint32_t type; uint64_t from, to; } ranges[256];
+static struct { uint32_t type; uint64_t from, to, attribute; } ranges[256];
 static unsigned range_count, descriptor_size = sizeof(efi_memory_descriptor);
 static unsigned maps_asked;
 static efi_status map_status, claim_status, low_status;
-static struct { int how, kind; uint64_t pages, at; } claims[4];
+static uint64_t extra_refused, low_alloc_at = 0x90000000ULL;
+static struct { int how, kind; uint64_t pages, at; } claims[HK_NABU_RAM_MAX + 2];
 static unsigned claim_count;
 
 static void
@@ -79,7 +80,7 @@ get_memory_map(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size, ui
 	}
 	memset(map, 0xff, range_count * descriptor_size);
 	for (unsigned i = 0; i < range_count; i++) {
-		efi_memory_descriptor d = { .type = ranges[i].type, .phys_start = ranges[i].from, .pages = (ranges[i].to - ranges[i].from) >> 12 };
+		efi_memory_descriptor d = { .type = ranges[i].type, .phys_start = ranges[i].from, .pages = (ranges[i].to - ranges[i].from) >> 12, .attribute = ranges[i].attribute };
 
 		memcpy((uint8_t *)map + i * descriptor_size, &d, sizeof(d));
 	}
@@ -93,7 +94,7 @@ get_memory_map(uint64_t *size, void *map, uint64_t *key, uint64_t *desc_size, ui
 static efi_status EFIAPI
 allocate_pages(int how, int kind, uint64_t pages, uint64_t *at)
 {
-	if (claim_count < 4) {
+	if (claim_count < sizeof(claims) / sizeof(claims[0])) {
 		claims[claim_count].how = how;
 		claims[claim_count].kind = kind;
 		claims[claim_count].pages = pages;
@@ -102,11 +103,11 @@ allocate_pages(int how, int kind, uint64_t pages, uint64_t *at)
 	claim_count++;
 	if (how == AllocateMaxAddress) {
 		if (!EFI_ERROR(low_status)) {
-			*at = 0x90000000ULL;
+			*at = low_alloc_at;
 		}
 		return low_status;
 	}
-	return claim_status;
+	return *at == extra_refused ? EFI_ERROR_BIT | 14 : claim_status;
 }
 
 static efi_boot_services services = { .get_memory_map = get_memory_map, .allocate_pages = allocate_pages };
@@ -274,6 +275,8 @@ forced_base(void)
 	CHECK(choose() == 1 && win_base == 0x200000000ULL && win_size == MAX_MEM_SIZE, "%#llx + %#llx", (unsigned long long)win_base,
 	    (unsigned long long)win_size);
 	sound();
+	claim_extra_ram();
+	CHECK(extra_ram_count == 0 && claim_count == 2, "forced windows use the original handoff");
 }
 
 static void
@@ -300,10 +303,109 @@ small_window(void)
 	CHECK(choose() && win_base == 5 * GB && win_size == 3 * GB, "keep room for resident image");
 }
 
+static void
+nabu_extra_latest(void)
+{
+	payload_at = 0xa4000000ULL;
+	range(0, 0x8be00000ULL, 0x8e000000ULL);
+	range(4, 0xa0000000ULL, 0xa3c00000ULL);
+	range(EfiConventionalMemory, 0xa3c00000ULL, 0xbcc00000ULL);
+	range(EfiConventionalMemory, 0xc0000000ULL, 0x1fdeb8000ULL);
+	range(1, 0x1fdeb8000ULL, HK_NABU_HIGH_END);
+	CHECK(choose() && low_dma == 0xc0000000ULL && win_base == 0xc8000000ULL &&
+	    win_size == 0x134000000ULL, "primary claim matches t14e");
+	sound();
+	claim_extra_ram();
+	CHECK(extra_ram_count == 2 && claim_count == 3, "two extra claims");
+	CHECK(extra_ram[0].start == 0xa8000000ULL && extra_ram[0].end == 0xbcc00000ULL,
+	    "whole lower bank outside the payload");
+	CHECK(extra_ram[1].start == 0x1fc000000ULL && extra_ram[1].end == 0x1fdeb8000ULL,
+	    "unaligned 32 MiB tail stops at the firmware image");
+	CHECK(extra_ram_size() == 0x16ab8000ULL, "total additional bytes");
+	CHECK(claims[1].at == extra_ram[0].start && claims[1].pages == (332 * MB >> 12) &&
+	    claims[2].at == extra_ram[1].start && claims[2].pages == (0x1eb8000ULL >> 12), "exact EFI page claims");
+	CHECK(hk_ram_range_at(extra_ram, extra_ram_count, 0xbcc00000ULL) == NULL &&
+	    hk_ram_range_at(extra_ram, extra_ram_count, 0xc0000000ULL) == NULL &&
+	    hk_ram_range_at(extra_ram, extra_ram_count, win_base + win_size - TAIL_RESERVE) == NULL &&
+	    hk_ram_range_at(extra_ram, extra_ram_count, 0x1fdeb8000ULL) == NULL &&
+	    hk_ram_range_at(extra_ram, extra_ram_count, 0x1fdeb4000ULL) == &extra_ram[1],
+	    "half-open lookup excludes firmware, DMA and log tail");
+	CHECK(hk_ram_range_valid(extra_ram[1], extra_ram[0].end, win_base, win_base + win_size, 0x3fff),
+	    "kernel accepts aligned and ordered handoff");
+	CHECK(!hk_ram_range_valid(extra_ram[0], extra_ram[1].end, win_base, win_base + win_size, 0x3fff) &&
+	    !hk_ram_range_valid((struct hk_ram_range){0xa8001000ULL, 0xa8010000ULL}, 0,
+	    win_base, win_base + win_size, 0x3fff) &&
+	    !hk_ram_range_valid((struct hk_ram_range){win_base + win_size - TAIL_RESERVE, win_base + win_size}, 0,
+	    win_base, win_base + win_size, 0x3fff), "kernel rejects overlap, disorder and wrong alignment");
+	clean_outside_window(low_dma, 0x1fdeb8000ULL + MB);
+	CHECK(cleaned == LOW_DMA_SIZE + MB, "firmware cache maintenance skips primary and extra RAM");
+	claim_extra_ram();
+	CHECK(claim_count == 3, "claims survive kernel return");
+}
+
+static void
+nabu_extra_split(void)
+{
+	payload_at = 0xa4000000ULL;
+	range(EfiConventionalMemory, 0x140008000ULL, 0x1fdebb000ULL);
+	range(1, 0x140000000ULL, 0x140008000ULL);
+	range(EfiConventionalMemory, 0xc0000000ULL, 0x140000000ULL);
+	range(EfiConventionalMemory, 0xa8000000ULL, 0xbcc00000ULL);
+	CHECK(choose() && low_dma == 0xc0000000ULL && win_base == 0xc8000000ULL &&
+	    win_size == 0x78000000ULL, "low primary remains bootable with a split bank");
+	map_status = EFI_ERROR_BIT | 2;
+	claim_extra_ram();
+	CHECK(extra_ram_count == 0 && claim_count == 1, "no handoff without a fresh map");
+	map_status = 0;
+	extra_refused = 0xa8000000ULL;
+	claim_extra_ram();
+	CHECK(extra_ram_count == 1 && claim_count == 3 && extra_ram[0].start == 0x140008000ULL &&
+	    extra_ram[0].end == 0x1fdeb8000ULL, "publish only successful claims and round down to a whole page");
+	CHECK(hk_ram_range_at(extra_ram, extra_ram_count, 0x140000000ULL) == NULL,
+	    "do not publish the split or use it to round a claim outward");
+}
+
+static void
+nabu_extra_payload_overlap(void)
+{
+	payload_at = 0xb0000000ULL;
+	range(EfiConventionalMemory, 0xa8000000ULL, 0xbcc00000ULL);
+	range(EfiConventionalMemory, 0xc0000000ULL, 0x1fc000000ULL);
+	range(EfiConventionalMemory, 0xffffffffffffe000ULL, 0xfffffffffffff000ULL);
+	CHECK(choose() && win_base == 0xc8000000ULL, "primary outside the relocated payload and high outlier");
+	claim_extra_ram();
+	CHECK(extra_ram_count == 2 && extra_ram[0].end == payload_at &&
+	    extra_ram[1].start == payload_at + PAYLOAD_MAX_SIZE, "subtract a payload even if marked free");
+}
+
+static void
+nabu_extra_separate_dma(void)
+{
+	payload_at = 0xa4000000ULL;
+	low_alloc_at = 0xac000000ULL;
+	range(EfiConventionalMemory, 0xa8000000ULL, 0xbcc00000ULL);
+	range(EfiConventionalMemory, 0xc0000000ULL, 0x100000000ULL);
+	ranges[range_count - 1].attribute = 1ULL << 63;
+	range(EfiConventionalMemory, 0x140000000ULL, 0x1fdeb8000ULL);
+	CHECK(choose() && win_base == 0x140000000ULL && low_dma == low_alloc_at,
+	    "separately allocated low DMA and high primary");
+	sound();
+	claim_extra_ram();
+	CHECK(extra_ram_count == 3 && claim_count == 5, "three claims around the DMA and primary");
+	CHECK(extra_ram[0].start == 0xa8000000ULL && extra_ram[0].end == low_dma &&
+	    extra_ram[1].start == low_dma + LOW_DMA_SIZE && extra_ram[1].end == 0xbcc00000ULL,
+	    "subtract the separate DMA allocation even from a stale conventional descriptor");
+	CHECK(extra_ram[2].start == 0x1fc000000ULL && extra_ram[2].end == 0x1fdeb8000ULL &&
+	    hk_ram_range_at(extra_ram, extra_ram_count, 0xc0000000ULL) == NULL,
+	    "skip runtime descriptors and retain the high tail");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "nabu_extra_latest", nabu_extra_latest }, { "nabu_extra_split", nabu_extra_split },
+		{ "nabu_extra_payload_overlap", nabu_extra_payload_overlap }, { "nabu_extra_separate_dma", nabu_extra_separate_dma },
 		{ "fragmented_map", fragmented_map }, { "small_window", small_window },
 		{ "phone_8gb", phone_8gb }, { "nabu_payload_moved", nabu_payload_moved }, { "payload_near_the_end", payload_near_the_end }, { "ends_are_cut", ends_are_cut },
 		{ "more_than_the_kernel_takes", more_than_the_kernel_takes }, { "largest_free_range", largest_free_range },

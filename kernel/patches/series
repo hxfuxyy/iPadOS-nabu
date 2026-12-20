@@ -3,7 +3,7 @@
 0001-build.patch                libkern/os/base.h libkern/libkern/c++/OSData.h osfmk/kern/kalloc.h
 0001-build.patch                iokit/IOKit/IOCircularDataQueueImplementation.h
 
-0002-platform-arm64.patch       pexpert/ osfmk/arm/ osfmk/arm64/ osfmk/console/ osfmk/prng/ bsd/dev/arm/km.c
+0002-platform-arm64.patch       pexpert/ osfmk/arm/ osfmk/arm64/ osfmk/mach/arm/vm_param.h osfmk/console/ osfmk/prng/ bsd/dev/arm/km.c
 
 0003-iokit.patch                iokit/
 

@@ -495,6 +495,16 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
+	if (str_eq(plat->name, "nabu") && !pi.forced_base) {
+		claim_extra_ram();
+	}
+	if (str_eq(plat->name, "nabu") && !pi.forced_base && extra_ram_count != 0) {
+		dt_prop(&w, HK_NABU_RAM_PROPERTY, extra_ram, extra_ram_count * sizeof(extra_ram[0]));
+	}
+	if (str_eq(plat->name, "nabu")) {
+		uint64_t extra = pi.forced_base ? 0 : extra_ram_size();
+		print("ram: XNU handoff %x bytes (%x additional)\n", ba->memSize + extra, extra);
+	}
 	dt_prop_u32(&w, "debug-enabled", 1);
 
 	dt_prop_u32(&w, "display-scale", IDENTITY_SCREEN_SCALE);
