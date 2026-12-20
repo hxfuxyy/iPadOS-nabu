@@ -16,6 +16,7 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <net/bpf.h>
+#include <net/dlil.h>
 #include <net/ethernet.h>
 #include <net/if.h>
 #include <net/if_ether.h>
@@ -527,25 +528,6 @@ net_ioctl(ifnet_t ifp, u_long command, void *data)
 	return error;
 }
 
-/* Tell whoever listens for kernel events (configd does) that the link is up, or down. */
-static void
-net_link_event(ifnet_t ifp, uint32_t code)
-{
-	_Alignas(struct kern_event_msg) char message[sizeof(struct kern_event_msg) + sizeof(struct net_event_data)] = { 0 };
-	struct kern_event_msg *header = (struct kern_event_msg *)message;
-	struct net_event_data *about = (struct net_event_data *)(header + 1);
-
-	header->total_size = sizeof(message);
-	header->vendor_code = KEV_VENDOR_APPLE;
-	header->kev_class = KEV_NETWORK_CLASS;
-	header->kev_subclass = KEV_DL_SUBCLASS;
-	header->event_code = code;
-	about->if_family = ifnet_family(ifp);
-	about->if_unit = ifnet_unit(ifp);
-	strlcpy(about->if_name, ifnet_name(ifp), IFNAMSIZ);
-	ifnet_event(ifp, header);
-}
-
 void
 hakios_net_link_state_unit(unsigned unit, bool up)
 {
@@ -555,9 +537,12 @@ hakios_net_link_state_unit(unsigned unit, bool up)
 		return;
 	}
 	n->up = up;
-	printf("net: en%u's link (%s) is %s\n", n->unit, n->link->name, up ? "up" : "down");
 	ifnet_set_link_quality(n->ifp, up ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
-	net_link_event(n->ifp, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
+	int error = dlil_post_msg(n->ifp, KEV_DL_SUBCLASS, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF, NULL, 0, FALSE);
+	static unsigned logged;
+	if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 16) {
+		printf("net: en%u link %s, DL event error=%d\n", n->unit, up ? "up" : "down", error);
+	}
 }
 
 void
@@ -684,7 +669,7 @@ hakios_net_attach(const struct hakios_net_link *link)
 		ifnet_set_link_quality(ifp, n->up ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
 	}
 	if (n->up) {
-		net_link_event(ifp, KEV_DL_LINK_ON);
+		dlil_post_msg(ifp, KEV_DL_SUBCLASS, KEV_DL_LINK_ON, NULL, 0, FALSE);
 	}
 	if (link->wireless) {
 		printf("net: en%u attached on %s (a radio), link %s, LQM %d\n", unit, link->name, n->up ? "up" : "down",

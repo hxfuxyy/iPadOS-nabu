@@ -34,7 +34,7 @@ done <<< "$scenarios"
 "$scratch/bt_hid"
 "$cc_bin" "${flags[@]}" workbench/fat_fs_test.c fs/fat/fat_core.c -o "$scratch/fat_fs"
 "$scratch/fat_fs"
-for test in usbhost_pm8150b_test bq25970_test xiaomi_kb_test usb_uac_test usb_automount_test venus_hfi_test nabu_torch_test oslog_test ramlog_test wcn3990_ap_test hotspot_nat_dhcp_test capture_timing_test audio_usb_objects_test; do
+for test in usbhost_pm8150b_test bq25970_test xiaomi_kb_test usb_uac_test usb_automount_test venus_hfi_test nabu_torch_test oslog_test ramlog_test wcn3990_ap_test wifi_autojoin_test hotspot_nat_dhcp_test capture_timing_test audio_usb_objects_test; do
     "$cc_bin" "${flags[@]}" "workbench/$test.c" -o "$scratch/$test"
     "$scratch/$test"
 done

@@ -293,25 +293,36 @@ wcn3990_schedule_switch(const struct wcn3990_csa *csa)
 }
 
 static void
-wcn3990_station_csa_rx(uint32_t id, const uint8_t *p, unsigned size)
+wcn3990_station_mgmt_rx(uint32_t id, const uint8_t *p, unsigned size)
 {
-	const struct hakios_sta_bss *bss = &wcn3990_link_bss;
-	if ((!wcn3990_reg.dfs && !wcn3990_dfs_channel(bss->frequency)) ||
-	    wcn3990_switch.switching || bss->frequency < 3000 ||
+	if ((id != WCN3990_WMI_MGMT_RX && id != WCN3990_WMI_CSA) ||
 	    os_atomic_load(&wcn3990_sta.phase, acquire) != HAKIOS_STA_JOINED) {
 		return;
 	}
+	struct hakios_sta_bss *bss = &wcn3990_link_bss;
+	bool watch_csa = !wcn3990_switch.switching && bss->frequency >= 3000 &&
+	    (wcn3990_reg.dfs || wcn3990_dfs_channel(bss->frequency));
 	struct wcn3990_csa csa;
 	if (id == WCN3990_WMI_CSA) {
-		if (wcn3990_csa_event(p, size, wcn3990_net.address, bss->bssid, &csa)) {
+		if (watch_csa && wcn3990_csa_event(p, size, wcn3990_net.address, bss->bssid, &csa)) {
 			wcn3990_schedule_switch(&csa);
 		}
-	} else if (id == WCN3990_WMI_MGMT_RX) {
-		unsigned length;
-		const uint8_t *frame = wcn3990_mlme_rx(p, size, bss->frequency, &length);
-		if (frame != NULL && wcn3990_csa_frame(frame, length, wcn3990_net.address, bss->bssid, &csa)) {
-			wcn3990_schedule_switch(&csa);
-		}
+		return;
+	}
+	unsigned length;
+	uint32_t snr;
+	const uint8_t *frame = wcn3990_mlme_rx_snr(p, size, bss->frequency, &length, &snr);
+	if (frame == NULL) {
+		return;
+	}
+	int16_t rssi;
+	if (wcn3990_beacon_rssi(frame, length, bss->bssid, snr, &rssi) && rssi != bss->rssi) {
+		lck_spin_lock(&wcn3990_link_lock);
+		bss->rssi = rssi;
+		lck_spin_unlock(&wcn3990_link_lock);
+	}
+	if (watch_csa && wcn3990_csa_frame(frame, length, wcn3990_net.address, bss->bssid, &csa)) {
+		wcn3990_schedule_switch(&csa);
 	}
 }
 
@@ -527,7 +538,7 @@ wcn3990_station_rx(const uint8_t *frame, unsigned length)
 	if (wcn3990_ap_wmi_event(id, p, size)) {
 		return;
 	}
-	wcn3990_station_csa_rx(id, p, size);
+	wcn3990_station_mgmt_rx(id, p, size);
 	bool pending = wcn3990_auth.pending;
 	wcn3990_auth_wmi_event(id, p, size);
 	if (wcn3990_auth.tracing && id == WCN3990_WMI_MGMT_TX_COMPLETE && pending && !wcn3990_auth.pending) {

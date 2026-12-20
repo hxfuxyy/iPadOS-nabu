@@ -1052,7 +1052,7 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 
 /* ---- events -------------------------------------------------------------------------------------------- */
 
-static void
+static int
 post(uint32_t code, const void *data, uint32_t length)
 {
 	struct kev_msg message = { .vendor_code = KEV_VENDOR_APPLE, .kev_class = KEV_IEEE80211_CLASS, .kev_subclass = 1,
@@ -1071,6 +1071,7 @@ post(uint32_t code, const void *data, uint32_t length)
 	if (code == EVENT_ASSOC_DONE || code == EVENT_LINK_CHANGED || code == EVENT_RSN_HANDSHAKE_DONE) {
 		hakios_wifi_tell("apple80211: event %u, payload %u bytes, post error %d\n", code, length, error);
 	}
+	return error;
 }
 
 static void
@@ -1089,9 +1090,9 @@ join_refused(int error)
 }
 
 static void
-post_rssi(const struct hakios_sta_state *state)
+post_rssi(const struct hakios_sta_state *state, bool link_up)
 {
-	static unsigned said;
+	static unsigned link_reports, periodic_reports;
 	struct apple80211_rssi_changed *signal = kalloc_data(sizeof(*signal), Z_WAITOK | Z_ZERO);
 	struct apple80211_channel channel;
 
@@ -1107,10 +1108,10 @@ post_rssi(const struct hakios_sta_state *state)
 	signal->noise = DEFAULT_NOISE_DBM;
 	signal->channel = channel.channel;
 	signal->channel_flags = channel.flags;
-	post(EVENT_RSSI_CHANGED, signal, sizeof(*signal));
-	if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8) {
-		hakios_wifi_tell("apple80211: event %u (RSSI %d dBm, channel %u), payload %zu bytes\n", EVENT_RSSI_CHANGED,
-		    signal->rssi, signal->channel, sizeof(*signal));
+	int error = post(EVENT_RSSI_CHANGED, signal, sizeof(*signal));
+	if (__atomic_fetch_add(link_up ? &link_reports : &periodic_reports, 1, __ATOMIC_RELAXED) < (link_up ? 12u : 4u)) {
+		hakios_wifi_tell("apple80211: event %u (RSSI %d dBm, channel %u), payload %zu bytes, post error %d\n",
+		    EVENT_RSSI_CHANGED, signal->rssi, signal->channel, sizeof(*signal), error);
 	}
 	kfree_data(signal, sizeof(*signal));
 }
@@ -1186,7 +1187,7 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 			hakios_wifi_tell("apple80211: LINK_CHANGED down=0 ssid_len=%u\n", bss_ssid_length(&state->bss));
 		}
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
-		post_rssi(state);
+		post_rssi(state, true);
 		kfree_data(state, sizeof(*state));
 		break;
 	}
@@ -1196,7 +1197,7 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		if (state != NULL) {
 			hakios_sta_state(state);
 			if (state->phase == HAKIOS_STA_JOINED) {
-				post_rssi(state);
+				post_rssi(state, false);
 			}
 			kfree_data(state, sizeof(*state));
 		}

@@ -766,9 +766,13 @@ link_status_and_metrics(void)
 
 	rssi_events = 0;
 	event_code_count = 0;
+	state.bss.rssi = -74;
 	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
 	CHECK(rssi_events == 1 && event_code_count == 1 && event_codes[0] == EVENT_RSSI_CHANGED,
 	    "periodic signal while joined: %u events", event_code_count);
+	memcpy(&signal, rssi_payload, sizeof(signal));
+	CHECK(signal.rssi == -74 && signal.snr == 21 && signal.channel == 36, "updated signal in event 39");
+	state.bss.rssi = -55;
 	CHECK(link_payload_len == sizeof(link), "link payload size: %u", link_payload_len);
 	memcpy(&link, link_payload, sizeof(link));
 	CHECK(link.down == 0 && link.rssi == -55 && link.noise == DEFAULT_NOISE_DBM && link.snr == 40,

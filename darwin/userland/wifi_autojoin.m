@@ -2,27 +2,36 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <notify.h>
 #include <net/if.h>
+#include <notify.h>
+#include <objc/runtime.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sockio.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+#include "wifi_autojoin_policy.h"
 
 @protocol AutoJoinInterface
 - (void)activate;
 - (void)invalidate;
 - (BOOL)powerOn;
 - (BOOL)userAutoJoinDisabled;
-- (id)BSSID;
-- (BOOL)performAutoJoinWithParameters:(id)parameters error:(NSError **)error;
+- (void)performAutoJoinWithParameters:(id)parameters reply:(void (^)(NSError *))reply;
 @end
 
 @protocol AutoJoinParameters
 - (void)setTrigger:(long long)trigger;
+@end
+
+@protocol AutoJoinNetwork
+- (NSString *)BSSID;
+- (NSData *)SSID;
 @end
 
 @protocol SystemPath <NSObject>
@@ -32,13 +41,48 @@
 - (BOOL)isVPNActive;
 @end
 
-enum { ApplicationState = 31, PowerChanged = 1, Attempts = 6, ReadyChecks = 60 };
-static const unsigned retry_seconds[Attempts - 1] = { 2, 4, 10, 30, 90 };
+enum { ApplicationState = 31, PowerChanged = 1, ReadyChecks = 60, ReplySeconds = 15, MediaValid = 1, MediaActive = 2 };
 static dispatch_queue_t queue, worker;
 static dispatch_source_t events;
-static unsigned generation;
-static bool busy;
+static unsigned generation, request_id;
+static bool checking;
+static id<AutoJoinInterface> active_wifi;
 static bool (*unlocked)(void *);
+static void (*set_associated_network)(id, SEL, id);
+static Class scan_result_class;
+
+static void
+update_associated_network(id manager, SEL selector, id network)
+{
+	if ([network isKindOfClass:scan_result_class]) {
+		id<AutoJoinNetwork> result = network;
+		if (wifi_autojoin_empty_identity([result BSSID].UTF8String, [result SSID].length)) {
+			static unsigned logged;
+			if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 8) {
+				fprintf(stderr, "hakios-autojoin: wifid cleared empty associated network\n");
+			}
+			network = nil;
+		}
+	}
+	set_associated_network(manager, selector, network);
+}
+
+static void
+watch_association(void)
+{
+	Class manager = NSClassFromString(@"CWFAutoJoinManager");
+	scan_result_class = NSClassFromString(@"CWFScanResult");
+	SEL selector = @selector(setAssociatedNetwork:);
+	Method method = class_getInstanceMethod(manager, selector);
+	if (method == NULL || ![scan_result_class instancesRespondToSelector:@selector(BSSID)] ||
+	    ![scan_result_class instancesRespondToSelector:@selector(SSID)]) {
+		fprintf(stderr, "hakios-autojoin: wifid association filter unavailable\n");
+		return;
+	}
+	set_associated_network = (void (*)(id, SEL, id))method_getImplementation(method);
+	method_setImplementation(method, (IMP)update_associated_network);
+	fprintf(stderr, "hakios-autojoin: wifid association filter installed\n");
+}
 
 static bool
 station_present(void)
@@ -49,105 +93,171 @@ station_present(void)
 	       if_nametoindex("en0") != 0;
 }
 
-static void
-report_path(const char *why, unsigned attempt)
+static bool
+station_joined(void)
 {
-	Class monitor = NSClassFromString(@"NWSystemPathMonitor");
-	if (![monitor respondsToSelector:@selector(sharedSystemPathMonitor)]) {
+	struct ifmediareq media = { .ifm_name = "en0" };
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) {
+		return false;
+	}
+	bool joined = ioctl(fd, SIOCGIFMEDIA, &media) == 0 &&
+	    (media.ifm_status & (MediaValid | MediaActive)) == (MediaValid | MediaActive);
+	close(fd);
+	return joined;
+}
+
+static void
+report_path(unsigned ticket, unsigned follow_up)
+{
+	if (ticket != generation || !station_joined()) {
 		return;
 	}
-	id<SystemPath> path = [(Class<SystemPath>)monitor sharedSystemPathMonitor];
+	Class<SystemPath> monitor = (Class<SystemPath>)NSClassFromString(@"NWSystemPathMonitor");
+	id<SystemPath> path = [monitor respondsToSelector:@selector(sharedSystemPathMonitor)] ? [monitor sharedSystemPathMonitor] : nil;
 	if ([path respondsToSelector:@selector(isWiFiPrimary)] && [path respondsToSelector:@selector(isEthernetPrimary)] &&
 	    [path respondsToSelector:@selector(isVPNActive)]) {
-		fprintf(stderr, "hakios-autojoin: %s attempt=%u default path wifi=%d ethernet=%d vpn=%d\n", why, attempt,
-		    [path isWiFiPrimary], [path isEthernetPrimary], [path isVPNActive]);
+		bool wifi = [path isWiFiPrimary];
+		fprintf(stderr, "hakios-autojoin: default path wifi=%d ethernet=%d vpn=%d\n", wifi,
+		    [path isEthernetPrimary], [path isVPNActive]);
+		if (!wifi && follow_up < 2) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (8LL << follow_up) * NSEC_PER_SEC), queue, ^{
+				report_path(ticket, follow_up + 1);
+			});
+		}
 	}
 }
 
-static bool
-perform_join(unsigned attempt, const char *why)
+static void request_join(unsigned attempt, unsigned ticket, const char *why);
+
+static void
+invalidate_wifi(id<AutoJoinInterface> wifi)
 {
-	if (!station_present()) {
-		return true;
+	@try {
+		[wifi invalidate];
+	} @catch (NSException *exception) {
+		fprintf(stderr, "hakios-autojoin: CoreWiFi invalidate exception=%s\n", exception.name.UTF8String);
+	}
+}
+
+static void
+retry_join(unsigned attempt, unsigned ticket, const char *why)
+{
+	unsigned delay = wifi_autojoin_retry_delay(attempt);
+	if (delay == 0) {
+		fprintf(stderr, "hakios-autojoin: %s gave up after %u attempts\n", why, attempt);
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay * NSEC_PER_SEC), queue, ^{
+		request_join(attempt + 1, ticket, why);
+	});
+}
+
+static void
+retire_request(void)
+{
+	++request_id;
+	id<AutoJoinInterface> wifi = active_wifi;
+	active_wifi = nil;
+	if (wifi != nil) {
+		dispatch_async(worker, ^{ invalidate_wifi(wifi); });
+	}
+}
+
+static void
+finish_join(unsigned serial, unsigned attempt, unsigned ticket, const char *why, NSInteger error, bool timed_out)
+{
+	if (ticket != generation || serial != request_id || active_wifi == nil) {
+		return;
+	}
+	retire_request();
+	bool joined = station_joined();
+	fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d\n", why, attempt,
+	    !timed_out && error == 0, (long)error, joined);
+	if (joined) {
+		report_path(ticket, 0);
+	} else {
+		retry_join(attempt, ticket, why);
+	}
+}
+
+static void
+request_join(unsigned attempt, unsigned ticket, const char *why)
+{
+	if (ticket != generation || !station_present()) {
+		return;
+	}
+	if (station_joined()) {
+		fprintf(stderr, "hakios-autojoin: %s attempt=%u joined=1\n", why, attempt);
+		report_path(ticket, 0);
+		return;
+	}
+	if (checking) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
+			request_join(attempt, ticket, why);
+		});
+		return;
 	}
 	Class interface = NSClassFromString(@"CWFInterface");
 	Class parameters = NSClassFromString(@"CWFAutoJoinParameters");
 	if (![interface instancesRespondToSelector:@selector(activate)] ||
 	    ![interface instancesRespondToSelector:@selector(invalidate)] ||
 	    ![interface instancesRespondToSelector:@selector(powerOn)] ||
-	    ![interface instancesRespondToSelector:@selector(BSSID)] ||
-	    ![interface instancesRespondToSelector:@selector(performAutoJoinWithParameters:error:)] ||
 	    ![interface instancesRespondToSelector:@selector(userAutoJoinDisabled)] ||
+	    ![interface instancesRespondToSelector:@selector(performAutoJoinWithParameters:reply:)] ||
 	    ![parameters instancesRespondToSelector:@selector(setTrigger:)]) {
 		fprintf(stderr, "hakios-autojoin: CoreWiFi unavailable\n");
-		return true;
-	}
-	id<AutoJoinInterface> wifi = [[interface alloc] init];
-	bool again = false;
-	@try {
-		[wifi activate];
-		if (![wifi powerOn]) {
-			fprintf(stderr, "hakios-autojoin: %s attempt=%u radio off\n", why, attempt);
-			again = attempt < 3;
-		} else if ([wifi userAutoJoinDisabled]) {
-			fprintf(stderr, "hakios-autojoin: %s attempt=%u auto-join disabled by the user\n", why, attempt);
-		} else if ([wifi BSSID]) {
-			if (attempt != 1) {
-				fprintf(stderr, "hakios-autojoin: %s attempt=%u associated\n", why, attempt);
-			}
-			report_path(why, attempt);
-		} else {
-			id<AutoJoinParameters> params = [[parameters alloc] init];
-			[params setTrigger:ApplicationState];
-			NSError *error = nil;
-			fprintf(stderr, "hakios-autojoin: %s attempt=%u requesting auto-join first_unlock=%d\n", why, attempt,
-			    unlocked ? (int)unlocked(NULL) : -1);
-			BOOL ok = [wifi performAutoJoinWithParameters:params error:&error];
-			bool joined = [wifi BSSID] != nil;
-			fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d\n", why, attempt, ok,
-			    (long)error.code, joined);
-			again = !joined;
-			if (joined) {
-				report_path(why, attempt);
-			}
-		}
-	} @catch (NSException *exception) {
-		fprintf(stderr, "hakios-autojoin: %s\n", exception.name.UTF8String);
-		again = true;
-	} @finally {
-		[wifi invalidate];
-	}
-	return again;
-}
-
-static void
-request_join(unsigned attempt, unsigned ticket, const char *why)
-{
-	if (ticket != generation) {
 		return;
 	}
-	if (busy) {
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), queue, ^{
-			request_join(attempt, ticket, why);
-		});
-		return;
-	}
-	busy = true;
+	checking = true;
 	dispatch_async(worker, ^{
-		bool again;
-		@autoreleasepool { again = perform_join(attempt, why); }
+		id<AutoJoinInterface> wifi = nil;
+		BOOL powered = NO, disabled = NO;
+		bool preflight_failed = false;
+		@try {
+			wifi = [[interface alloc] init];
+			[wifi activate];
+			powered = [wifi powerOn];
+			disabled = powered && [wifi userAutoJoinDisabled];
+		} @catch (NSException *exception) {
+			fprintf(stderr, "hakios-autojoin: CoreWiFi preflight exception=%s\n", exception.name.UTF8String);
+			powered = NO;
+			preflight_failed = true;
+		}
 		dispatch_async(queue, ^{
-			busy = false;
-			if (!again || ticket != generation) {
+			checking = false;
+			bool joined = ticket == generation && station_joined();
+			if (ticket != generation || !powered || disabled || joined) {
+				dispatch_async(worker, ^{ invalidate_wifi(wifi); });
+				if (ticket == generation) {
+					fprintf(stderr, "hakios-autojoin: %s attempt=%u power=%d disabled=%d joined=%d\n",
+					    why, attempt, powered, disabled, joined);
+					if (joined) {
+						report_path(ticket, 0);
+					} else if (!disabled && (preflight_failed || attempt < 3)) {
+						retry_join(attempt, ticket, why);
+					}
+				}
 				return;
 			}
-			if (attempt >= Attempts) {
-				fprintf(stderr, "hakios-autojoin: %s gave up after %u attempts\n", why, attempt);
-				return;
-			}
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)retry_seconds[attempt - 1] * NSEC_PER_SEC), queue, ^{
-				request_join(attempt + 1, ticket, why);
+			active_wifi = wifi;
+			unsigned serial = ++request_id;
+			fprintf(stderr, "hakios-autojoin: %s attempt=%u requesting auto-join\n", why, attempt);
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ReplySeconds * NSEC_PER_SEC), queue, ^{
+				finish_join(serial, attempt, ticket, why, ETIMEDOUT, true);
 			});
+			@try {
+				id<AutoJoinParameters> params = [[parameters alloc] init];
+				[params setTrigger:ApplicationState];
+				[wifi performAutoJoinWithParameters:params reply:^(NSError *error) {
+					dispatch_async(queue, ^{
+						finish_join(serial, attempt, ticket, why, error.code, false);
+					});
+				}];
+			} @catch (NSException *exception) {
+				fprintf(stderr, "hakios-autojoin: CoreWiFi request exception=%s\n", exception.name.UTF8String);
+				finish_join(serial, attempt, ticket, why, EIO, false);
+			}
 		});
 	});
 }
@@ -159,8 +269,9 @@ wait_for_station(unsigned ticket, const char *why, unsigned checks)
 		return;
 	}
 	if (station_present()) {
-		fprintf(stderr, "hakios-autojoin: %s station ready after %u checks\n", why, checks);
-		request_join(1, ticket, why);
+		if (!unlocked || unlocked(NULL)) {
+			request_join(1, ticket, why);
+		}
 		return;
 	}
 	if (checks >= ReadyChecks) {
@@ -176,6 +287,7 @@ static void
 schedule_join(const char *why)
 {
 	unsigned ticket = ++generation;
+	retire_request();
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
 		wait_for_station(ticket, why, 1);
 	});
@@ -215,6 +327,14 @@ watch_power(void)
 __attribute__((constructor)) static void
 autojoin_init(void)
 {
+	const char *program = getprogname();
+	if (strcmp(program, "wifid") == 0) {
+		watch_association();
+		return;
+	}
+	if (strcmp(program, "SpringBoard") != 0) {
+		return;
+	}
 	queue = dispatch_queue_create("com.hakios.wifi.autojoin", DISPATCH_QUEUE_SERIAL);
 	worker = dispatch_queue_create("com.hakios.wifi.autojoin.request", DISPATCH_QUEUE_SERIAL);
 	dispatch_async(queue, ^{
@@ -222,16 +342,24 @@ autojoin_init(void)
 		void *keybag = dlopen("/System/Library/PrivateFrameworks/MobileKeyBag.framework/MobileKeyBag", RTLD_LAZY | RTLD_LOCAL);
 		unlocked = keybag ? dlsym(keybag, "MKBUserUnlockedSinceBoot") : NULL;
 		int token;
-		notify_register_dispatch("com.apple.wifi.manager.available", &token, queue, ^(int t) {
+		int manager_status = notify_register_dispatch("com.apple.wifi.manager.available", &token, queue, ^(int t) {
+			(void)t;
 			schedule_join("manager");
 		});
+		if (manager_status != NOTIFY_STATUS_OK) {
+			fprintf(stderr, "hakios-autojoin: manager monitor error=%d\n", manager_status);
+		}
 		if (unlocked && !unlocked(NULL)) {
-			notify_register_dispatch("com.apple.mobile.keybagd.lock_status", &token, queue, ^(int t) {
+			int status = notify_register_dispatch("com.apple.mobile.keybagd.lock_status", &token, queue, ^(int t) {
 				if (unlocked(NULL)) {
 					notify_cancel(t);
 					schedule_join("unlock");
 				}
 			});
+			if (status != NOTIFY_STATUS_OK) {
+				fprintf(stderr, "hakios-autojoin: unlock monitor error=%d\n", status);
+				unlocked = NULL;
+			}
 		}
 		watch_power();
 		fprintf(stderr, "hakios-autojoin: loaded, station %s\n", station_present() ? "present" : "absent");
