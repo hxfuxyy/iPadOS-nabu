@@ -211,7 +211,7 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 				kfree_data(state, sizeof(*state));
 			}
 			error = ops->power(power_on);
-			if ((!power_on && (was_joined || error == 0)) || (power_on && phase_known && !was_joined && error == 0)) {
+			if (!power_on && error == 0 && (was_joined || !phase_known)) {
 				hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 			}
 			lck_mtx_lock(&sta_lock);

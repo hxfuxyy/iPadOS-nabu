@@ -349,7 +349,7 @@ off_while_joined(void)
 	events_n = 0;
 	CHECK(hakios_sta_ask_power(false) == 0, "and off, not joined");
 	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
-	CHECK(had(HAKIOS_STA_LINK, 0), "idle link state confirmed");
+	CHECK(!had(HAKIOS_STA_LINK, 0), "no idle link notification");
 	for (unsigned i = 0; i < 32; i++) {
 		CHECK(hakios_sta_ask_power(false) == 0, "repeat off");
 	}
@@ -598,11 +598,10 @@ standing_rejoin_state_and_events(void)
 	CHECK(hakios_sta_ask_power(true) == 0, "on");
 	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
 	pthread_mutex_lock(&events_lock);
-	CHECK(events_n == 4 &&
-	    events[0].event == HAKIOS_STA_LINK && events[0].status == 0 &&
-	    events[1].event == HAKIOS_STA_POWER && events[1].status == 1 &&
-	    events[2].event == HAKIOS_STA_JOIN_DONE && events[2].status == 0 &&
-	    events[3].event == HAKIOS_STA_LINK && events[3].status == 1,
+	CHECK(events_n == 3 &&
+	    events[0].event == HAKIOS_STA_POWER && events[0].status == 1 &&
+	    events[1].event == HAKIOS_STA_JOIN_DONE && events[1].status == 0 &&
+	    events[2].event == HAKIOS_STA_LINK && events[2].status == 1,
 	    "power-on standing rejoin events: n=%u", events_n);
 	pthread_mutex_unlock(&events_lock);
 	hakios_sta_state(&st);

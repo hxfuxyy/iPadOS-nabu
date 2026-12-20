@@ -531,6 +531,19 @@ power_and_state(void)
 		state.phase = states[i].phase;
 		CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == states[i].state, "phase %u: %d", i,
 		    answered.req_val);
+		CHECK(request(false, 50, NULL, 0, &answered) ==
+		    (states[i].phase == HAKIOS_STA_JOINED ? 0 : ENXIO), "association status phase %u", i);
+		if (states[i].phase == HAKIOS_STA_JOINED) {
+			CHECK(answered.req_val == 0, "associated scalar status");
+		} else {
+			uint8_t idle[sizeof(struct apple80211_scan_result)];
+			static const int getters[] = { 1, 2, 4, 8, 9, 16, 17, 32, 57, 66, 103 };
+			for (unsigned j = 0; j < sizeof(getters) / sizeof(getters[0]); j++) {
+				memset(idle, FILL, sizeof(idle));
+				CHECK(request(false, getters[j], idle, sizeof(idle), NULL) == ENXIO &&
+				    untouched(idle, 0, sizeof(idle)), "idle getter %d phase %u", getters[j], i);
+			}
+		}
 		uint32_t state_data[2] = { FILL, FILL };
 
 		CHECK(request(false, 13, state_data, sizeof(state_data), &answered) == 0 &&
@@ -690,7 +703,6 @@ link_status_and_metrics(void)
 	struct { uint32_t version, radios, unit; int32_t each[4], all, each_ext[4], all_ext; } rssi_noise;
 	struct { uint32_t version, radios; uint32_t rate[4]; } rate;
 	struct { uint32_t version, phy_mode, active_phy_mode; } phy;
-	struct { uint32_t version, status; } assoc_status;
 	struct { uint32_t version, unit; int32_t power; } txpower;
 	struct { uint32_t version, index; } mcs;
 	struct { uint32_t version; uint8_t map[16]; } mcs_set;
@@ -715,8 +727,7 @@ link_status_and_metrics(void)
 	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 0, "idle state");
 	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
 	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == 0, "idle phy mode");
-	CHECK(request(false, 50, &assoc_status, sizeof(assoc_status), NULL) == 0 &&
-	    assoc_status.status == 1, "idle assoc status");
+	CHECK(request(false, 50, NULL, 0, &answered) == ENXIO, "idle assoc status");
 	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle rssi");
 	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle noise");
 	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == ENXIO, "idle rate");
@@ -764,8 +775,8 @@ link_status_and_metrics(void)
 	    "link metrics: down=%u rssi=%d noise=%d snr=%u", link.down, link.rssi, link.noise, link.snr);
 
 	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 4, "joined state RUN");
-	CHECK(request(false, 50, &assoc_status, sizeof(assoc_status), NULL) == 0 &&
-	    assoc_status.version == 1 && assoc_status.status == 0, "joined assoc status");
+	CHECK(request(false, 50, NULL, 0, &answered) == 0 &&
+	    answered.req_val == 0, "joined assoc status");
 	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
 	    rssi_noise.all == -55 && rssi_noise.unit == 0, "joined rssi");
 	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
@@ -822,8 +833,11 @@ link_status_and_metrics(void)
 	event_code_count = 0;
 	hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 	memcpy(&link, link_payload, sizeof(link));
-	CHECK(event_code_count == 3 && link.down == 1 && link.rssi == 0 && link.noise == 0 && link.snr == 0,
+	CHECK(event_code_count == 1 && event_codes[0] == EVENT_LINK_CHANGED && link.down == 1 && link.rssi == 0 && link.noise == 0 && link.snr == 0,
 	    "link down clears metrics");
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 0, "stale link-up event suppressed");
 	rssi_events = 0;
 	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
 	CHECK(rssi_events == 0, "no RSSI event when not joined");

@@ -680,12 +680,15 @@ hakios_net_attach(const struct hakios_net_link *link)
 	ifnet_set_lladdr(ifp, address, ETHER_ADDR_LEN);
 	bpfattach(ifp, DLT_EN10MB, ETHER_HDR_LEN);
 	n->ifp = ifp;
+	if (link->wireless || n->up) {
+		ifnet_set_link_quality(ifp, n->up ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
+	}
 	if (n->up) {
-		ifnet_set_link_quality(ifp, IFNET_LQM_THRESH_GOOD);
 		net_link_event(ifp, KEV_DL_LINK_ON);
 	}
 	if (link->wireless) {
-		printf("net: en%u attached on %s (a radio), link %s\n", unit, link->name, n->up ? "up" : "down");
+		printf("net: en%u attached on %s (a radio), link %s, LQM %d\n", unit, link->name, n->up ? "up" : "down",
+		    n->up ? IFNET_LQM_THRESH_GOOD : IFNET_LQM_THRESH_OFF);
 		HakiosWLANStart(uniqueid + 7, address);
 	} else {
 		printf("net: en%u attached on %s, address %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", unit, link->name, address[0],

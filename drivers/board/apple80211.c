@@ -775,11 +775,15 @@ get(struct apple80211req *request)
 		break;
 	}
 	case 50: {
-		struct {
-			uint32_t version, status;
-		} answer = { .version = 1, .status = state->phase == HAKIOS_STA_JOINED ? 0 : 1 };
+		static unsigned logged;
 
-		error = give(request, &answer, sizeof(answer));
+		error = state->phase == HAKIOS_STA_JOINED ? 0 : ENXIO;
+		if (error == 0) {
+			request->req_val = 0;
+		}
+		if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 8) {
+			hakios_wifi_tell("apple80211: ASSOCIATION_STATUS joined=%u error=%d\n", error == 0, error);
+		}
 		break;
 	}
 	case 103:
@@ -1150,33 +1154,40 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		break;
 	}
 	case HAKIOS_STA_LINK: {
+		static unsigned logged;
 		struct apple80211_link_changed link = { .down = status != 1, .involuntary = status != 1 && status != 0,
 			                                .reason = status != 1 && status != 0 ? 4 : 0 };
-		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
-		bool psk_done = false, joined = false;
 
-		if (state != NULL) {
-			hakios_sta_state(state);
-			joined = status == 1 && state->phase == HAKIOS_STA_JOINED;
-			if (joined) {
-				link.rssi = state->bss.rssi;
-				link.noise = DEFAULT_NOISE_DBM;
-				link.snr = (uint16_t)bss_snr(state->bss.rssi);
-				psk_done = state->security == HAKIOS_STA_WPA2_PSK;
+		if (link.down) {
+			if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 12) {
+				hakios_wifi_tell("apple80211: LINK_CHANGED down=1 reason=%u\n", link.reason);
 			}
+			post(EVENT_LINK_CHANGED, &link, sizeof(link));
+			break;
 		}
+		struct hakios_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
+		if (state == NULL) {
+			break;
+		}
+		hakios_sta_state(state);
+		if (state->phase != HAKIOS_STA_JOINED) {
+			kfree_data(state, sizeof(*state));
+			break;
+		}
+		link.rssi = state->bss.rssi;
+		link.noise = DEFAULT_NOISE_DBM;
+		link.snr = (uint16_t)bss_snr(state->bss.rssi);
 		post(EVENT_SSID_CHANGED, NULL, 0);
 		post(EVENT_BSSID_CHANGED, NULL, 0);
-		if (psk_done) {
+		if (state->security == HAKIOS_STA_WPA2_PSK) {
 			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
 		}
+		if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 12) {
+			hakios_wifi_tell("apple80211: LINK_CHANGED down=0 ssid_len=%u\n", bss_ssid_length(&state->bss));
+		}
 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
-		if (joined) {
-			post_rssi(state);
-		}
-		if (state != NULL) {
-			kfree_data(state, sizeof(*state));
-		}
+		post_rssi(state);
+		kfree_data(state, sizeof(*state));
 		break;
 	}
 	case HAKIOS_STA_SIGNAL: {

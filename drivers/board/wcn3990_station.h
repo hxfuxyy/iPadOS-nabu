@@ -1269,12 +1269,18 @@ static int wcn3990_leave_locked(void);
 static int
 wcn3990_station_power(bool on)
 {
+	static int last_result = -1;
+
 	lck_mtx_lock(&dsp_lock);
 	bool joined = os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED;
 	int error = 0;
 	if (!on) {
 		if (joined) {
-			wcn3990_leave_locked();
+			error = wcn3990_leave_locked();
+			if (error != 0 && os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_JOINED) {
+				goto out;
+			}
+			error = 0;
 		}
 		wcn3990_sta.last_scan_us = 0;
 		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_OFF, release);
@@ -1283,7 +1289,7 @@ wcn3990_station_power(bool on)
 	} else if (!joined) {
 		os_atomic_store(&wcn3990_sta.phase, HAKIOS_STA_IDLE, release);
 	}
-	static int last_result = -1;
+out:
 	if (error == 0 || error != last_result) {
 		tell("WCN3990: station power %s result=%d (live=%u pub=%u blk=%u dsp=%u link=%u gone=%u pdlost=%u)\n",
 		    on ? "on" : "off", error, wcn3990_transport_live(), wcn3990_sta.published,
@@ -2741,9 +2747,6 @@ wcn3990_station_publish(void)
 		wcn3990_sta.published = false;
 		lck_mtx_unlock(&dsp_lock);
 		return false;
-	}
-	if (os_atomic_load(&wcn3990_sta.phase, acquire) == HAKIOS_STA_IDLE) {
-		hakios_apple80211_event(HAKIOS_STA_LINK, 0);
 	}
 	hakios_apple80211_event(HAKIOS_STA_POWER, hakios_sta_powered());
 	tell("WCN3990: en0 scan station attached\n");
