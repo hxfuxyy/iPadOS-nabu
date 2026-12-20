@@ -12,6 +12,8 @@ scratch=$(mktemp -d)
 trap 'rm -r "$scratch"' EXIT
 cc_bin=${CC:-clang}
 flags=(-std=c11 -Wall -Wextra -Werror -O2)
+"$cc_bin" "${flags[@]}" -pthread workbench/fault_trace_test.c -o "$scratch/fault_trace"
+"$scratch/fault_trace"
 "$cc_bin" -std=gnu11 -O2 -Iarch/arm64/boot workbench/loader_dsu_test.c -o "$scratch/dsu"
 "$scratch/dsu" data_confinement
 "$scratch/dsu" mailbox_confinement

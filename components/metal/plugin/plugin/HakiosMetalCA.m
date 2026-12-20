@@ -103,6 +103,7 @@
 #include "hakios-metal/boot_args.h"
 #include "hakios-metal/hakios_metal.h"
 #include "ca_paths.h"
+#include "command_buffer_handlers.h"
 #include "ycbcr_gpu.h"
 #include "../../../wallpaper/poster_mode.h"
 
@@ -1378,7 +1379,7 @@ HM_REFUSES_OUT_LOUD
 @interface HakiosMetalCommandBuffer : _MTLCommandBuffer {
 	HakiosMetalCommandQueue *_queue;
 	hakios_metal_cb *_cb;
-	NSMutableArray *_scheduled, *_completed;
+	CFMutableArrayRef _scheduled, _completed;
 	NSError *_error;
 	BOOL _committed;
 	BOOL _owesSlot;
@@ -6511,8 +6512,8 @@ HM_REFUSES_OUT_LOUD
 	}
 	if (!_committed && _arenas != nil) hm_arenas_give(_arenas);
 	[_arenas release];
-	[_scheduled release];
-	[_completed release];
+	if (_scheduled != NULL) CFRelease(_scheduled);
+	if (_completed != NULL) CFRelease(_completed);
 	[_signals release];
 	[_turned release];
 	[_waits release];
@@ -7938,34 +7939,43 @@ hm_completed(hakios_metal_cb *cb, void *context)
 /* --- handlers --- */
 
 /* where a handler runs: on the completion queue the daemon named, else the queue's serial completion queue */
-- (void)hakiosDeliver:(MTLCommandBufferHandler)handler
+- (void)hakiosDeliver:(MTLCommandBufferHandler)handler completed:(BOOL)completed
 {
+	static bool reported_completion;
 	dispatch_queue_t queue = [_queue hakiosDeliveryQueue];
+	void (^invoke)(void) = ^{
+		handler((id<MTLCommandBuffer>)self);
+		if (completed && !__atomic_exchange_n(&reported_completion, true, __ATOMIC_RELAXED)) {
+			hm_print("command-buffer completion handler delivered via Blocks runtime\n");
+		}
+	};
 
 	if (queue != nil) {
-		dispatch_async(queue, ^{ handler((id<MTLCommandBuffer>)self); });
+		dispatch_async(queue, invoke);
 		return;
 	}
-	handler((id<MTLCommandBuffer>)self);
+	invoke();
 }
 
 - (void)hakiosDeliverScheduled
 {
-	NSArray *scheduled;
+	CFArrayRef scheduled;
 
 	@synchronized (self) {
 		scheduled = _scheduled;
-		_scheduled = nil;
+		_scheduled = NULL;
 	}
-	for (id handler in scheduled) {
-		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
+	if (scheduled != NULL) {
+		for (CFIndex i = 0, n = CFArrayGetCount(scheduled); i < n; i++) {
+			[self hakiosDeliver:(MTLCommandBufferHandler)CFArrayGetValueAtIndex(scheduled, i) completed:NO];
+		}
+		CFRelease(scheduled);
 	}
-	[scheduled release];
 }
 
 - (void)hakiosCompletedNow
 {
-	NSArray *completed;
+	CFArrayRef completed;
 	NSArray *arenas;
 
 	[self error];
@@ -7974,17 +7984,19 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	@synchronized (self) {
 		completed = _completed;
-		_completed = nil;
+		_completed = NULL;
 		arenas = _arenas;
 		_arenas = nil;
 	}
 	if (arenas != nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_COMPLETED) hm_arenas_give(arenas);
 	[arenas release];
 	[self hakiosPaySlot];
-	for (id handler in completed) {
-		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
+	if (completed != NULL) {
+		for (CFIndex i = 0, n = CFArrayGetCount(completed); i < n; i++) {
+			[self hakiosDeliver:(MTLCommandBufferHandler)CFArrayGetValueAtIndex(completed, i) completed:YES];
+		}
+		CFRelease(completed);
 	}
-	[completed release];
 }
 
 /*
@@ -8068,14 +8080,11 @@ hm_note_handler(const char *kind, id handler)
 	hm_note_handler("scheduled", handler);
 	@synchronized (self) {
 		if (!_committed) {
-			if (_scheduled == nil) {
-				_scheduled = [[NSMutableArray alloc] init];
-			}
-			[_scheduled addObject:[[handler copy] autorelease]];
+			hm_append_command_buffer_handler(&_scheduled, handler);
 			return;
 		}
 	}
-	[self hakiosDeliver:handler];
+	[self hakiosDeliver:handler completed:NO];
 }
 
 - (void)addCompletedHandler:(MTLCommandBufferHandler)handler
@@ -8086,14 +8095,11 @@ hm_note_handler(const char *kind, id handler)
 	hm_note_handler("completed", handler);
 	@synchronized (self) {
 		if (hakios_metal_cb_status(_cb) < HAKIOS_METAL_COMPLETED) {
-			if (_completed == nil) {
-				_completed = [[NSMutableArray alloc] init];
-			}
-			[_completed addObject:[[handler copy] autorelease]];
+			hm_append_command_buffer_handler(&_completed, handler);
 			return;
 		}
 	}
-	[self hakiosDeliver:handler];
+	[self hakiosDeliver:handler completed:YES];
 }
 
 /* --- presenting --- */

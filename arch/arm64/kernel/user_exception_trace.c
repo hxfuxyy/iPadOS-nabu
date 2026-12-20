@@ -23,8 +23,10 @@
 #include <vm/vm_map_xnu.h>
 #include <vm/vm_shared_region.h>
 #include <vm/vm_shared_region_xnu.h>
+#include "fault_trace.h"
 
 extern char *proc_name_address(struct proc *p);
+extern void loader_log_line(const char *line);
 
 void user_exception_trace(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t count, thread_t thread);
 
@@ -47,11 +49,7 @@ user_exception_trace(exception_type_t exception, mach_exception_data_t code, mac
 	task_t task;
 	struct proc *proc;
 
-	if (!user_exception_trace_enabled || thread != current_thread()) {
-		return;
-	}
-	if (exception != EXC_BAD_ACCESS && exception != EXC_BAD_INSTRUCTION && exception != EXC_ARITHMETIC &&
-	    exception != EXC_BREAKPOINT) {
+	if (thread != current_thread()) {
 		return;
 	}
 	task = get_threadtask(thread);
@@ -59,13 +57,35 @@ user_exception_trace(exception_type_t exception, mach_exception_data_t code, mac
 	if (task == kernel_task || state == NULL || !is_saved_state64(state)) {
 		return;
 	}
+	proc = get_bsdtask_info(task);
+	const char *name = proc ? proc_name_address(proc) : NULL;
+	static unsigned osu_faults, other_faults;
+	bool near_null = exception == EXC_BAD_ACCESS && count > 1 && (uint64_t)code[1] < 0x4000;
+
+	if (hk_fault_trace_wanted(name, near_null, &osu_faults, &other_faults)) {
+		char line[352];
+
+		snprintf(line, sizeof(line), "hakios: crash exception %s[%d] tid %llx type %d code %llx/%llx pc %llx lr %llx esr %llx far %llx x0 %llx x1 %llx x14 %llx x16 %llx slide %llx\n",
+		    name ? name : "?", proc ? proc_pid(proc) : -1, (unsigned long long)thread_tid(thread),
+		    exception, count > 0 ? (unsigned long long)code[0] : 0,
+		    count > 1 ? (unsigned long long)code[1] : 0,
+		    get_saved_state_pc(state), get_saved_state_lr(state),
+		    (unsigned long long)get_saved_state_esr(state), get_saved_state_far(state),
+		    get_saved_state_reg(state, 0), get_saved_state_reg(state, 1),
+		    get_saved_state_reg(state, 14), get_saved_state_reg(state, 16),
+		    (unsigned long long)task->task_shared_region_slide);
+		loader_log_line(line);
+	}
+	if (!user_exception_trace_enabled ||
+	    (exception != EXC_BAD_ACCESS && exception != EXC_BAD_INSTRUCTION &&
+	    exception != EXC_ARITHMETIC && exception != EXC_BREAKPOINT)) {
+		return;
+	}
 	region = vm_shared_region_get(task);
 	if (region != NULL) {
 		slide = region->sr_slide;
 		vm_shared_region_deallocate(region);
 	}
-	proc = get_bsdtask_info(task);
-
 	printf("usertrap: %s[%d] exception %d code 0x%llx 0x%llx: pc 0x%llx lr 0x%llx sp 0x%llx, shared cache slide 0x%x\n",
 	    proc ? proc_name_address(proc) : "?", proc ? proc_pid(proc) : -1, exception,
 	    count > 0 ? (unsigned long long)code[0] : 0, count > 1 ? (unsigned long long)code[1] : 0,
@@ -180,7 +200,6 @@ static uint32_t ustacks_count;          /* boot-arg ustacks_count=N: so many tim
 static thread_call_t ustacks_call;
 
 extern void bsd_getthreadname(void *uth, char *buffer);
-extern void loader_log_line(const char *line);
 
 static void
 ustacks_say(const char *line)

@@ -1187,6 +1187,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hv_wdt_pet_init);
 #include <kern/task.h>
 #include <arm/thread.h>
 #include <libkern/copyio.h>
+#include "fault_trace.h"
 
 #define HK_USER_ADDR(a) ((a) & 0x0000007fffffffffULL)
 
@@ -1198,7 +1199,7 @@ hk_crash_report(const char *name, int pid, int sig)
 	thread_t thread = current_thread();
 	task_t task = current_task();
 	struct arm_saved_state *ss = find_user_regs(thread);
-	char line[200];
+	char line[256];
 	uint64_t fp, frame[2];
 
 	if (ss == NULL || !is_saved_state64(ss)) {
@@ -1209,9 +1210,10 @@ hk_crash_report(const char *name, int pid, int sig)
 	    get_saved_state_sp(ss), get_saved_state_far(ss), (unsigned long long)get_saved_state_esr(ss),
 	    (unsigned long long)task->task_shared_region_slide);
 	loader_log_line(line);
-	snprintf(line, sizeof(line), "hakios:   x0 %llx x1 %llx x2 %llx x3 %llx x8 %llx x16 %llx\n",
+	snprintf(line, sizeof(line), "hakios:   x0 %llx x1 %llx x2 %llx x3 %llx x8 %llx x16 %llx x14 %llx tid %llx\n",
 	    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2),
-	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16));
+	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16),
+	    get_saved_state_reg(ss, 14), (unsigned long long)thread_tid(thread));
 	loader_log_line(line);
 	fp = get_saved_state_fp(ss);
 	for (int i = 0; i < 24 && fp != 0 && (fp & 7) == 0; i++) {
@@ -1229,6 +1231,12 @@ hk_crash_report(const char *name, int pid, int sig)
 	if (task->all_image_info_addr != 0) {
 		uint32_t head[2];
 		uint64_t array = 0;
+		uint64_t lr = HK_USER_ADDR(get_saved_state_lr(ss));
+		uint64_t caller_base = 0;
+		uint64_t caller_path_addr = 0;
+		static unsigned caller_reports;
+		bool trace_caller = strcmp(name, "osu.iOS") == 0 &&
+		    hk_fault_trace_claim(&caller_reports);
 
 		if (copyin((user_addr_t)task->all_image_info_addr, head, sizeof(head)) == 0 &&
 		    copyin((user_addr_t)task->all_image_info_addr + 8, &array, sizeof(array)) == 0) {
@@ -1238,6 +1246,10 @@ hk_crash_report(const char *name, int pid, int sig)
 
 				if (copyin((user_addr_t)(array + 24 * i), info, sizeof(info)) != 0) {
 					break;
+				}
+				if (trace_caller && info[0] <= lr && info[0] > caller_base) {
+					caller_base = info[0];
+					caller_path_addr = info[1];
 				}
 				if (info[0] >= 0x180000000ull && info[0] < 0x300000000ull) {
 					continue;
@@ -1250,6 +1262,23 @@ hk_crash_report(const char *name, int pid, int sig)
 					continue;
 				}
 				snprintf(line, sizeof(line), "hakios:   frame image %llx %s\n", info[0], path);
+				loader_log_line(line);
+			}
+			if (caller_base != 0) {
+				char caller_path[140];
+				const char *path = "?";
+				size_t got;
+
+				if (copyinstr((user_addr_t)caller_path_addr, caller_path, sizeof(caller_path), &got) == 0) {
+					for (char *c = caller_path; *c != '\0'; c++) {
+						if ((unsigned char)*c < ' ' || *c == 0x7f) {
+							*c = '?';
+						}
+					}
+					path = caller_path;
+				}
+				snprintf(line, sizeof(line), "hakios:   frame caller candidate [%d] tid %llx %llx+%llx %s\n",
+				    pid, (unsigned long long)thread_tid(thread), caller_base, lr - caller_base, path);
 				loader_log_line(line);
 			}
 		}
