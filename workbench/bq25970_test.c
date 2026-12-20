@@ -312,10 +312,15 @@ struct fake_pd_phy {
 	struct pd_frame on_open;
 	struct pd_frame on_release;
 	struct pd_frame on_send;
+	struct pd_frame before_send;
 	unsigned writes;
 	unsigned resets;
+	unsigned tx_bytes;
+	unsigned sends;
 	bool reset_settled;
 	bool ignore_irq_enable;
+	bool tx_clear_read;
+	bool keep_tx_busy;
 };
 
 static void
@@ -339,6 +344,9 @@ fake_pd_read(void *ctx, uint8_t reg, uint8_t *bytes, uint32_t count)
 		return false;
 	}
 	memcpy(bytes, p->regs + reg, count);
+	if (reg == PDPHY_TX_CONTROL && bytes[0] == 0) {
+		p->tx_clear_read = true;
+	}
 	return true;
 }
 
@@ -355,7 +363,7 @@ fake_pd_write(void *ctx, uint8_t reg, uint8_t value)
 		}
 	} else if (reg == PDPHY_INT_EN_CLR) {
 		p->regs[PDPHY_INT_EN_SET] &= (uint8_t)~value;
-	} else {
+	} else if (!(p->keep_tx_busy && reg == PDPHY_TX_CONTROL && value == 0)) {
 		p->regs[reg] = value;
 	}
 	p->writes++;
@@ -370,18 +378,45 @@ fake_pd_write(void *ctx, uint8_t reg, uint8_t value)
 	}
 	if (reg == PDPHY_INT_LATCHED_CLR) {
 		p->regs[PDPHY_INT_LATCHED_STS] &= (uint8_t)~value;
-	} else if (reg == PDPHY_FRAME_FILTER && (value & 1u) && p->on_open.length) {
-		fake_pd_arrive(p, &p->on_open);
-		p->on_open.length = 0;
-	} else if (reg == PDPHY_RX_ACK && !value && p->on_release.length) {
-		fake_pd_arrive(p, &p->on_release);
-		p->on_release.length = 0;
-	} else if (reg == PDPHY_TX_CONTROL && (value & PDPHY_TX_CTRL_SEND) && p->on_send.length) {
-		assert(p->reset_settled && !p->regs[PDPHY_RX_ACK]);
-		p->regs[PDPHY_INT_LATCHED_STS] |= p->regs[PDPHY_INT_EN_SET] & PDPHY_INT_MSG_TX;
-		fake_pd_arrive(p, &p->on_send);
-		p->on_send.length = 0;
+	} else if (reg == PDPHY_FRAME_FILTER && (value & 1u)) {
+		assert(p->regs[PDPHY_RX_ACK] == 1);
+	} else if (reg == PDPHY_RX_ACK && !value) {
+		struct pd_frame *arrival = p->on_open.length ? &p->on_open : &p->on_release;
+		if (arrival->length) {
+			fake_pd_arrive(p, arrival);
+			arrival->length = 0;
+		}
+	} else if (reg == PDPHY_TX_CONTROL) {
+		if (value & PDPHY_TX_CTRL_SEND) {
+			assert(p->reset_settled && !p->regs[PDPHY_RX_ACK] && p->tx_clear_read);
+			assert(p->regs[PDPHY_TX_SIZE] + 1u == p->tx_bytes);
+			p->sends++;
+			p->tx_bytes = 0;
+			p->regs[PDPHY_INT_LATCHED_STS] |= p->regs[PDPHY_INT_EN_SET] & PDPHY_INT_MSG_TX;
+			if (p->on_send.length) {
+				fake_pd_arrive(p, &p->on_send);
+				p->on_send.length = 0;
+			}
+		}
+		p->tx_clear_read = false;
 	}
+	return true;
+}
+
+static bool
+fake_pd_write_bytes(void *ctx, uint8_t reg, const uint8_t *bytes, uint32_t count)
+{
+	struct fake_pd_phy *p = ctx;
+	assert(p->tx_clear_read && !p->regs[PDPHY_TX_CONTROL]);
+	if (reg == PDPHY_TX_BUFFER) {
+		assert(count == 2u);
+		p->tx_bytes = 0;
+	} else {
+		assert(reg == PDPHY_TX_BUFFER + p->tx_bytes);
+		assert(count == 4u || count == 8u);
+	}
+	memcpy(p->regs + reg, bytes, count);
+	p->tx_bytes += count;
 	return true;
 }
 
@@ -389,10 +424,36 @@ static void
 fake_pd_delay(void *ctx, unsigned us)
 {
 	struct fake_pd_phy *p = ctx;
+	if (p->regs[PDPHY_ENABLE] & PDPHY_CONTROL_ENABLE) {
+		assert(us >= 2u && p->tx_clear_read);
+		if (p->before_send.length) {
+			fake_pd_arrive(p, &p->before_send);
+			p->before_send.length = 0;
+		}
+		return;
+	}
 	assert(!(p->regs[PDPHY_ENABLE] & 1u));
 	assert(p->regs[PDPHY_FRAME_FILTER] == 0);
 	assert(us >= 400u);
 	p->reset_settled = true;
+}
+
+static void
+fake_pd_contract(struct fake_pd_phy *phy, const struct pd_frame *req)
+{
+	struct pd_frame out;
+	uint8_t rev = pd_spec_rev(pd_header(req));
+	pd_build_ctrl_msg(&phy->on_send, 1u, rev, PD_CTRL_ACCEPT);
+	phy->on_send.bytes[1] |= 1u;
+	pd_build_ctrl_msg(&phy->on_release, 2u, rev, PD_CTRL_PS_RDY);
+	phy->on_release.bytes[1] |= 1u;
+	assert(pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, phy, req));
+	assert(phy->regs[PDPHY_INT_LATCHED_STS] & PDPHY_INT_MSG_TX);
+	assert(memcmp(phy->regs + PDPHY_TX_BUFFER, req->bytes, req->length) == 0);
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, phy, &out) == PD_FRAME);
+	assert(pd_request_reply(pd_header(&out), rev, true, false) == PD_REPLY_ACCEPT);
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, phy, &out) == PD_FRAME);
+	assert(pd_request_reply(pd_header(&out), rev, true, true) == PD_REPLY_READY);
 }
 
 static void
@@ -407,7 +468,7 @@ test_pd_rx_handoff(void)
 	struct fake_pd_phy phy = { .on_open = accept, .on_release = {0} };
 	phy.regs[PDPHY_INT_POL_LOW] = 0xff;
 	phy.regs[PDPHY_INT_EN_SET] = 0x80;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_2_0));
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy));
 	assert(phy.regs[PDPHY_INT_EN_SET] == (0x80u | PDPHY_POLL_IRQS));
 	assert(phy.regs[PDPHY_INT_POL_LOW] == (uint8_t)~PDPHY_POLL_IRQS);
 	assert(phy.regs[PDPHY_INT_LATCHED_STS] == PDPHY_INT_MSG_RX);
@@ -427,11 +488,17 @@ test_pd_rx_handoff(void)
 	fake_pd_arrive(&phy, &accept);
 	phy.regs[PDPHY_INT_LATCHED_STS] |= PDPHY_INT_SIG_RX;
 	phy.on_open = ready;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_3_0));
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy));
 	assert(phy.resets == 2);
 	assert(phy.regs[PDPHY_INT_LATCHED_STS] == PDPHY_INT_MSG_RX);
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &out) == PD_FRAME);
 	assert(pd_header(&out) == pd_header(&ready));
+
+	fake_pd_arrive(&phy, &accept);
+	assert(pd_phy_poll_irqs(fake_pd_read, fake_pd_write, &phy));
+	assert(phy.resets == 2);
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &out) == PD_FRAME);
+	assert(pd_header(&out) == pd_header(&accept));
 
 	assert(pd_request_reply(pd_header(&accept), PD_REV_3_0, true, false) == PD_REPLY_ACCEPT);
 	assert(pd_request_reply(pd_header(&accept), PD_REV_3_0, false, false) == PD_REPLY_FAILED);
@@ -442,7 +509,7 @@ test_pd_rx_handoff(void)
 
 	phy.ignore_irq_enable = true;
 	phy.on_open = accept;
-	assert(!pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_3_0));
+	assert(!pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy));
 	assert(phy.on_open.length == accept.length);
 	assert(phy.regs[PDPHY_INT_EN_SET] == 0x80u);
 	assert(phy.regs[PDPHY_FRAME_FILTER] == 0);
@@ -505,7 +572,7 @@ test_pd_pps_and_phy(void)
 	struct fake_pd_phy phy = { 0 };
 	phy.regs[PDPHY_ENABLE] = 1;
 	phy.regs[PDPHY_RX_ACK] = 1;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_2_0));
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy));
 	assert(phy.regs[PDPHY_ENABLE] == 0x01u);
 	assert(phy.regs[PDPHY_RX_ACK] == 0);
 	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_2_0);
@@ -514,7 +581,7 @@ test_pd_pps_and_phy(void)
 	assert((phy.regs[PDPHY_INT_EN_SET] & PDPHY_POLL_IRQS) == PDPHY_POLL_IRQS);
 	phy.on_send = caps;
 	pd_build_ctrl_msg(&ctrl, 0u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
-	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
+	assert(pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &ctrl));
 	uint8_t tx_status;
 	assert(pd_phy_tx_status(fake_pd_read, &phy, &tx_status));
 	assert(tx_status & PDPHY_INT_MSG_TX);
@@ -524,6 +591,14 @@ test_pd_pps_and_phy(void)
 	struct pd_fixed_pdo fixed[PD_MAX_OBJECTS];
 	assert(pd_parse_source_caps(&received, fixed, PD_MAX_OBJECTS) == 2);
 	assert(fixed[1].voltage_mv == 9000u);
+	struct pd_frame fixed_req;
+	assert(pd_build_request(&fixed_req, 1u, PD_REV_3_0, fixed[0].object_pos,
+	    SMB5_SAFE_ICL_MA, SMB5_SAFE_ICL_MA));
+	fake_pd_contract(&phy, &fixed_req);
+	assert(pd_build_request(&fixed_req, 2u, PD_REV_3_0, fixed[1].object_pos,
+	    SMB5_PD_9V_ICL_MAX_MA, SMB5_PD_9V_ICL_MAX_MA));
+	fake_pd_contract(&phy, &fixed_req);
+	fake_pd_contract(&phy, &req);
 	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_3_0, PD_CTRL_ACCEPT);
 	assert(pd_phy_supply_ready(3072, 0x80, 0x80));
 	assert(!pd_phy_supply_ready(3072, 0, 0x80));
@@ -533,7 +608,7 @@ test_pd_pps_and_phy(void)
 	phy.regs[0x18] = 2;
 	assert(!pd_phy_contract_quiet(fake_pd_read, &phy));
 	phy.regs[0x18] = 0;
-	assert(pd_phy_send_frame(fake_pd_write, &phy, &req));
+	assert(pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &req));
 	assert(phy.regs[PDPHY_TX_SIZE] == 5u);
 	assert(phy.regs[0x44] == 0x41u);
 	assert(memcmp(phy.regs + PDPHY_TX_BUFFER, req.bytes, 6u) == 0);
@@ -559,14 +634,31 @@ test_pd_pps_and_phy(void)
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_NO_FRAME);
 	assert(phy.regs[PDPHY_RX_ACK] == 0);
 	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
-	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
+	assert(pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &ctrl));
 	assert(phy.regs[0x44] == 0x61u);
 	caps.bytes[0] = (uint8_t)((PD_REV_2_0 << 6) | 1u);
 	assert(pd_parse_pps_apdos(&caps, apdos, PD_MAX_OBJECTS) == 0);
-	assert(pd_phy_set_spec_rev(fake_pd_write, &phy, PD_REV_2_0));
+	assert(pd_phy_configure_sink(fake_pd_read, fake_pd_write, &phy, PD_REV_2_0));
 	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_2_0);
-	assert(pd_phy_set_spec_rev(fake_pd_write, &phy, 3u));
-	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_3_0);
+	assert(!pd_phy_configure_sink(fake_pd_read, fake_pd_write, &phy, 3u));
+	phy.regs[PDPHY_MSG_CONFIG] = 0x80u | PDPHY_ROLE_MASK | PD_REV_2_0;
+	assert(pd_phy_configure_sink(fake_pd_read, fake_pd_write, &phy, PD_REV_3_0));
+	assert(phy.regs[PDPHY_MSG_CONFIG] == (0x80u | PD_REV_3_0));
+
+	unsigned sends = phy.sends;
+	phy.keep_tx_busy = true;
+	assert(!pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &ctrl));
+	assert(phy.sends == sends && phy.regs[PDPHY_TX_CONTROL] == 0x61u);
+	phy.keep_tx_busy = false;
+	phy.before_send = caps;
+	assert(!pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &req));
+	assert(phy.sends == sends && phy.regs[PDPHY_TX_CONTROL] == 0);
+	assert(!pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &req));
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &popped) == PD_FRAME);
+	assert(pd_source_caps(pd_header(&popped)));
+	phy.regs[PDPHY_INT_LATCHED_STS] = PDPHY_INT_SIG_RX;
+	assert(!pd_phy_send_frame(fake_pd_read, fake_pd_write, fake_pd_write_bytes, fake_pd_delay, &phy, &req));
+	assert(phy.sends == sends);
 }
 
 struct fake_smb5 {

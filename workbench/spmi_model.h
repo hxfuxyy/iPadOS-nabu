@@ -46,7 +46,7 @@ static struct spmi_model {
 	uint32_t map[SPMI_CHANNELS], owner[SPMI_CHANNELS];
 	struct spmi_peripheral *peripheral[SPMI_PERIPHERALS];
 	uint32_t status[SPMI_CHANNELS], data0[SPMI_CHANNELS], data1[SPMI_CHANNELS];
-	uint32_t wstatus[SPMI_CHANNELS], wdata0[SPMI_CHANNELS];
+	uint32_t wstatus[SPMI_CHANNELS], wdata0[SPMI_CHANNELS], wdata1[SPMI_CHANNELS];
 	uint32_t irq_access[SPMI_CHANNELS], irq_pending[SPMI_CHANNELS];
 	unsigned transfers, writes, denied;
 	unsigned elsewhere;
@@ -237,7 +237,9 @@ spmi_model_wr(uintptr_t address, uint32_t value)
 			spmi.irq_pending[channel] &= ~value;
 		} else if (reg == 0x10) {
 			spmi.wdata0[channel] = value;
-		} else if (reg == 0x00 && !(value & 1u << 27) && (value & 7) == 0) {
+		} else if (reg == 0x14) {
+			spmi.wdata1[channel] = value;
+		} else if (reg == 0x00 && !(value & 1u << 27)) {
 			spmi.transfers++;
 			if (spmi.deaf) {
 				spmi.wstatus[channel] = 0;
@@ -250,20 +252,25 @@ spmi_model_wr(uintptr_t address, uint32_t value)
 				spmi.drop_writes--;
 				spmi.wstatus[channel] = SPMI_DONE | SPMI_DROPPED;
 			} else {
-				uint8_t which = (uint8_t)(value >> 4 & 0xff), byte = (uint8_t)spmi.wdata0[channel];
+				uint32_t start = value >> 4 & 0xff, count = (value & 7) + 1;
+				uint32_t data[] = { spmi.wdata0[channel], spmi.wdata1[channel] };
 
 				spmi.writes++;
 				p->writes++;
-				if (p->written != NULL) {
-					p->written(p, which, byte);
-				} else {
-					p->reg[which] = byte;
+				for (uint32_t i = 0; i < count; i++) {
+					uint8_t which = (uint8_t)(start + i);
+					uint8_t byte = (uint8_t)(data[i / 4] >> (8 * (i % 4)));
+					if (p->written != NULL) {
+						p->written(p, which, byte);
+					} else {
+						p->reg[which] = byte;
+					}
 				}
 				spmi.wstatus[channel] = SPMI_DONE;
 			}
 		} else {
 			spmi.elsewhere++;
-			fprintf(stderr, "MODEL: a write of %#x at +%#x of channel %u: not a one-byte write\n", value, reg, channel);
+			fprintf(stderr, "MODEL: unexpected write of %#x at +%#x of channel %u\n", value, reg, channel);
 		}
 	} else {
 		spmi.elsewhere++;

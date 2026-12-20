@@ -57,6 +57,7 @@
 #define CHANNEL_COMMAND         0x00
 #define CHANNEL_STATUS          0x08
 #define CHANNEL_WDATA0          0x10
+#define CHANNEL_WDATA1          0x14
 #define OBSERVER_DATA0          0x18
 #define OBSERVER_DATA1          0x1c
 #define STATUS_DONE             0x1
@@ -237,13 +238,30 @@ hakios_spmi_read(vm_offset_t channel, uint8_t reg, uint8_t *bytes, uint32_t coun
 	return problem;
 }
 
+static inline const char *
+hakios_spmi_write_bytes(vm_offset_t channel, uint8_t reg, const uint8_t *bytes, uint32_t count)
+{
+	uint32_t data[2] = { 0, 0 };
+
+	if (!count || count > sizeof(data) || count > 0x100u - reg) {
+		return SPMI_SAYS_FAILED;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		data[i / 4] |= (uint32_t)bytes[i] << (8 * (i % 4));
+	}
+	wr(channel + CHANNEL_WDATA0, data[0]);
+	if (count > 4) {
+		wr(channel + CHANNEL_WDATA1, data[1]);
+	}
+	wr(channel + CHANNEL_COMMAND, COMMAND_WRITE | (uint32_t)reg << 4 | (count - 1));
+	return hakios_spmi_problem(hakios_spmi_wait(channel));
+}
+
 /* One write of one register, through a channel mapped for writing. The caller holds the bus. */
 static inline const char *
 hakios_spmi_write(vm_offset_t channel, uint8_t reg, uint8_t value)
 {
-	wr(channel + CHANNEL_WDATA0, value);
-	wr(channel + CHANNEL_COMMAND, COMMAND_WRITE | (uint32_t)reg << 4);
-	return hakios_spmi_problem(hakios_spmi_wait(channel));
+	return hakios_spmi_write_bytes(channel, reg, &value, 1);
 }
 
 #endif

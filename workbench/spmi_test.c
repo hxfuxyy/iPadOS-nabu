@@ -152,6 +152,22 @@ poll_irq(void)
 	spmi_channel(11, &chip, spmi.ee + 1);
 	spmi.map[11] |= ARB_CHANNEL_INTERRUPTS;
 	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid) && apid == 11, "highest foreign IRQ owner");
+	vm_offset_t writer = hakios_spmi_map_write(9);
+	const uint8_t frame[] = { 0x87, 0x02, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc };
+	uint8_t bytes[sizeof(frame)];
+	CHECK(hakios_spmi_write_bytes(writer, 0x60, frame, 2) == NULL && chip.writes == 1,
+	    "two header bytes in one command");
+	CHECK(spmi_get(&chip, 0x60) == frame[0] && spmi_get(&chip, 0x61) == frame[1] &&
+	    spmi_get(&chip, 0x62) == (0x62 ^ 0xa5), "header command length");
+	CHECK(hakios_spmi_write_bytes(writer, 0x62, frame, sizeof(frame)) == NULL && chip.writes == 2,
+	    "eight bytes in one command");
+	CHECK(hakios_spmi_read(hakios_spmi_observer(&arb, 9), 0x62, bytes, sizeof(bytes)) == NULL &&
+	    !memcmp(bytes, frame, sizeof(bytes)), "payload byte order across both data registers");
+	spmi.drop_writes = 1;
+	const char *problem = hakios_spmi_write_bytes(writer, 0x62, frame, 4);
+	CHECK(SAME(problem, SPMI_SAYS_DROPPED) && chip.writes == 2, "dropped burst propagates failure");
+	problem = hakios_spmi_write_bytes(writer, 0xff, frame, 2);
+	CHECK(SAME(problem, SPMI_SAYS_FAILED) && chip.writes == 2, "burst cannot wrap the peripheral");
 	CHECK(spmi.elsewhere == 0, "only valid accesses");
 }
 
