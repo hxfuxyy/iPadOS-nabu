@@ -49,6 +49,9 @@
 #define ARB_V8_TABLE_SIZE       0x8000UL
 #define ARB_V8_OBSERVER_CHANNEL 0x20UL
 #define ARB_V8_WRITE_CHANNEL    0x200UL
+#define ARB_V5_IRQ_ACCESS       0x100u
+#define ARB_V5_IRQ_CLEAR        0x108u
+#define ARB_IRQ_ACCESS_ENABLE   1u
 
 /* a channel's registers, in the observer block (reads) and in the channels block (writes) alike */
 #define CHANNEL_COMMAND         0x00
@@ -158,6 +161,36 @@ hakios_spmi_map_write(uint32_t n)
 		return ml_io_map(board->spmi.channels + ARB_V8_WRITE_CHANNEL * n, ARB_V8_WRITE_CHANNEL);
 	}
 	return ml_io_map(board->spmi.channels + ARB_WRITE_CHANNEL * n, ARB_WRITE_SIZE);
+}
+
+static inline bool
+hakios_spmi_irq_apid(const struct hakios_spmi *arb, uint32_t peripheral, uint32_t *apid)
+{
+	if (arb->version < ARB_VERSION_5 || arb->version >= ARB_VERSION_7 || arb->map) {
+		return false;
+	}
+	for (uint32_t n = arb->channels; n > 0; n--) {
+		uint32_t map = hakios_spmi_channel_map(arb, n - 1u);
+		if (SPMI_ID_OF(map) == peripheral && (map & ARB_CHANNEL_INTERRUPTS)) {
+			*apid = n - 1u;
+			return hakios_spmi_channel_owner(arb, *apid) == arb->system;
+		}
+	}
+	return false;
+}
+
+static inline bool
+hakios_spmi_mask_irq_delivery(vm_offset_t channel, uint8_t irqs)
+{
+	if (!channel) {
+		return false;
+	}
+	wr(channel + ARB_V5_IRQ_ACCESS, 0);
+	if (rd(channel + ARB_V5_IRQ_ACCESS) & ARB_IRQ_ACCESS_ENABLE) {
+		return false;
+	}
+	wr(channel + ARB_V5_IRQ_CLEAR, irqs);
+	return true;
 }
 
 /* what a transfer's status says went wrong, or NULL */

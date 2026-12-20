@@ -311,7 +311,11 @@ struct fake_pd_phy {
 	uint8_t regs[0xc0];
 	struct pd_frame on_open;
 	struct pd_frame on_release;
+	struct pd_frame on_send;
 	unsigned writes;
+	unsigned resets;
+	bool reset_settled;
+	bool ignore_irq_enable;
 };
 
 static void
@@ -323,7 +327,7 @@ fake_pd_arrive(struct fake_pd_phy *phy, const struct pd_frame *frame)
 	phy->regs[PDPHY_RX_SIZE] = (uint8_t)(frame->length - 1u);
 	phy->regs[PDPHY_RX_STATUS] = 0;
 	phy->regs[PDPHY_RX_ACK] = 1;
-	phy->regs[PDPHY_INT_LATCHED_STS] |= PDPHY_INT_MSG_RX;
+	phy->regs[PDPHY_INT_LATCHED_STS] |= phy->regs[PDPHY_INT_EN_SET] & PDPHY_INT_MSG_RX;
 	memcpy(&phy->regs[PDPHY_RX_BUFFER], frame->bytes, frame->length);
 }
 
@@ -345,8 +349,25 @@ fake_pd_write(void *ctx, uint8_t reg, uint8_t value)
 	if (reg >= sizeof(p->regs)) {
 		return false;
 	}
-	p->regs[reg] = value;
+	if (reg == PDPHY_INT_EN_SET) {
+		if (!p->ignore_irq_enable) {
+			p->regs[PDPHY_INT_EN_SET] |= value;
+		}
+	} else if (reg == PDPHY_INT_EN_CLR) {
+		p->regs[PDPHY_INT_EN_SET] &= (uint8_t)~value;
+	} else {
+		p->regs[reg] = value;
+	}
 	p->writes++;
+	if (reg == PDPHY_ENABLE && !value) {
+		p->reset_settled = false;
+		p->resets++;
+	} else if (reg == PDPHY_ENABLE && value) {
+		assert(p->reset_settled);
+		p->regs[PDPHY_RX_ACK] = 1;
+	} else if (reg == PDPHY_RX_ACK && !value) {
+		assert(p->regs[PDPHY_ENABLE] & 1u);
+	}
 	if (reg == PDPHY_INT_LATCHED_CLR) {
 		p->regs[PDPHY_INT_LATCHED_STS] &= (uint8_t)~value;
 	} else if (reg == PDPHY_FRAME_FILTER && (value & 1u) && p->on_open.length) {
@@ -355,8 +376,23 @@ fake_pd_write(void *ctx, uint8_t reg, uint8_t value)
 	} else if (reg == PDPHY_RX_ACK && !value && p->on_release.length) {
 		fake_pd_arrive(p, &p->on_release);
 		p->on_release.length = 0;
+	} else if (reg == PDPHY_TX_CONTROL && (value & PDPHY_TX_CTRL_SEND) && p->on_send.length) {
+		assert(p->reset_settled && !p->regs[PDPHY_RX_ACK]);
+		p->regs[PDPHY_INT_LATCHED_STS] |= p->regs[PDPHY_INT_EN_SET] & PDPHY_INT_MSG_TX;
+		fake_pd_arrive(p, &p->on_send);
+		p->on_send.length = 0;
 	}
 	return true;
+}
+
+static void
+fake_pd_delay(void *ctx, unsigned us)
+{
+	struct fake_pd_phy *p = ctx;
+	assert(!(p->regs[PDPHY_ENABLE] & 1u));
+	assert(p->regs[PDPHY_FRAME_FILTER] == 0);
+	assert(us >= 400u);
+	p->reset_settled = true;
 }
 
 static void
@@ -370,10 +406,12 @@ test_pd_rx_handoff(void)
 
 	struct fake_pd_phy phy = { .on_open = accept, .on_release = {0} };
 	phy.regs[PDPHY_INT_POL_LOW] = 0xff;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, &phy, false));
+	phy.regs[PDPHY_INT_EN_SET] = 0x80;
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_2_0));
+	assert(phy.regs[PDPHY_INT_EN_SET] == (0x80u | PDPHY_POLL_IRQS));
 	assert(phy.regs[PDPHY_INT_POL_LOW] == (uint8_t)~PDPHY_POLL_IRQS);
 	assert(phy.regs[PDPHY_INT_LATCHED_STS] == PDPHY_INT_MSG_RX);
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, &phy, false));
+	assert(phy.resets == 1);
 	assert(phy.regs[PDPHY_RX_ACK] == 1);
 	assert(phy.regs[PDPHY_INT_LATCHED_STS] == PDPHY_INT_MSG_RX);
 
@@ -389,7 +427,8 @@ test_pd_rx_handoff(void)
 	fake_pd_arrive(&phy, &accept);
 	phy.regs[PDPHY_INT_LATCHED_STS] |= PDPHY_INT_SIG_RX;
 	phy.on_open = ready;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, &phy, true));
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_3_0));
+	assert(phy.resets == 2);
 	assert(phy.regs[PDPHY_INT_LATCHED_STS] == PDPHY_INT_MSG_RX);
 	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &out) == PD_FRAME);
 	assert(pd_header(&out) == pd_header(&ready));
@@ -400,6 +439,14 @@ test_pd_rx_handoff(void)
 	assert(pd_request_reply(pd_header(&ready), PD_REV_3_0, true, false) == PD_REPLY_FAILED);
 	assert(pd_request_reply(pd_header(&ready), PD_REV_2_0, true, true) == PD_REPLY_FAILED);
 	assert(pd_request_reply(pd_header(&ready) & ~0x100u, PD_REV_3_0, true, true) == PD_REPLY_FAILED);
+
+	phy.ignore_irq_enable = true;
+	phy.on_open = accept;
+	assert(!pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_3_0));
+	assert(phy.on_open.length == accept.length);
+	assert(phy.regs[PDPHY_INT_EN_SET] == 0x80u);
+	assert(phy.regs[PDPHY_FRAME_FILTER] == 0);
+	assert(phy.regs[PDPHY_ENABLE] == 0);
 }
 
 static void
@@ -456,12 +503,28 @@ test_pd_pps_and_phy(void)
 	assert(!pd_caps_pending(true, true, 0));
 	assert(!pd_caps_pending(false, false, 0));
 	struct fake_pd_phy phy = { 0 };
+	phy.regs[PDPHY_ENABLE] = 1;
 	phy.regs[PDPHY_RX_ACK] = 1;
-	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, &phy, false));
+	assert(pd_phy_enable_rx(fake_pd_read, fake_pd_write, fake_pd_delay, &phy, PD_REV_2_0));
 	assert(phy.regs[PDPHY_ENABLE] == 0x01u);
 	assert(phy.regs[PDPHY_RX_ACK] == 0);
-	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_3_0);
+	assert(phy.regs[PDPHY_MSG_CONFIG] == PD_REV_2_0);
 	assert(phy.regs[PDPHY_FRAME_FILTER] == PDPHY_FILTER_SOP_RESET);
+	assert(phy.resets == 1);
+	assert((phy.regs[PDPHY_INT_EN_SET] & PDPHY_POLL_IRQS) == PDPHY_POLL_IRQS);
+	phy.on_send = caps;
+	pd_build_ctrl_msg(&ctrl, 0u, PD_REV_2_0, PD_CTRL_GET_SRC_CAP);
+	assert(pd_phy_send_frame(fake_pd_write, &phy, &ctrl));
+	uint8_t tx_status;
+	assert(pd_phy_tx_status(fake_pd_read, &phy, &tx_status));
+	assert(tx_status & PDPHY_INT_MSG_TX);
+	struct pd_frame received;
+	assert(pd_phy_rx_pop(fake_pd_read, fake_pd_write, &phy, &received) == PD_FRAME);
+	assert(pd_parse_pps_apdos(&received, apdos, PD_MAX_OBJECTS) == 1);
+	struct pd_fixed_pdo fixed[PD_MAX_OBJECTS];
+	assert(pd_parse_source_caps(&received, fixed, PD_MAX_OBJECTS) == 2);
+	assert(fixed[1].voltage_mv == 9000u);
+	pd_build_ctrl_msg(&ctrl, 1u, PD_REV_3_0, PD_CTRL_ACCEPT);
 	assert(pd_phy_supply_ready(3072, 0x80, 0x80));
 	assert(!pd_phy_supply_ready(3072, 0, 0x80));
 	assert(!pd_phy_supply_ready(3072, 0x80, 0));

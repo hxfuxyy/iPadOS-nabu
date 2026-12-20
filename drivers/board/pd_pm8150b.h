@@ -11,6 +11,8 @@
 #define PDPHY_INT_POL_HIGH   0x12
 #define PDPHY_INT_POL_LOW    0x13
 #define PDPHY_INT_LATCHED_CLR 0x14
+#define PDPHY_INT_EN_SET     0x15
+#define PDPHY_INT_EN_CLR     0x16
 #define PDPHY_INT_LATCHED_STS 0x18
 #define PDPHY_INT_SIG_RX     (1u << 1)
 #define PDPHY_INT_MSG_TX     (1u << 2)
@@ -88,6 +90,7 @@ enum pd_capture {
 
 typedef bool (*pd_read_fn)(void *context, uint8_t reg, uint8_t *bytes, uint32_t count);
 typedef bool (*pd_write_fn)(void *context, uint8_t reg, uint8_t value);
+typedef void (*pd_delay_fn)(void *context, unsigned us);
 
 static inline uint16_t
 pd_header(const struct pd_frame *frame)
@@ -394,37 +397,46 @@ pd_phy_supply_ready(unsigned mv, uint8_t status, uint8_t enable)
 }
 
 static inline bool
-pd_phy_enable_rx(pd_read_fn read, pd_write_fn write, void *context, bool reset)
+pd_phy_enable_rx(pd_read_fn read, pd_write_fn write, pd_delay_fn delay,
+    void *context, uint8_t rev)
 {
 	uint8_t enabled, config, filter, bist, irq[3];
-	if (!read || !write || !read(context, PDPHY_ENABLE, &enabled, 1) ||
+	if (!read || !write || !delay || (rev != PD_REV_2_0 && rev != PD_REV_3_0) ||
 	    !read(context, PDPHY_INT_SET_TYPE, irq, sizeof(irq))) {
 		return false;
 	}
-
-	bool cold = reset || !(enabled & 1u);
-	if (cold && (!write(context, PDPHY_FRAME_FILTER, 0) ||
-	    !write(context, PDPHY_ENABLE, 0))) {
-		return false;
+	if (!write(context, PDPHY_INT_EN_CLR, PDPHY_POLL_IRQS) ||
+	    !write(context, PDPHY_FRAME_FILTER, 0) ||
+	    !write(context, PDPHY_TX_CONTROL, 0) ||
+	    !write(context, PDPHY_BIST_MODE, 0) ||
+	    !write(context, PDPHY_ENABLE, 0) ||
+	    !read(context, PDPHY_ENABLE, &enabled, 1) || (enabled & 1u)) {
+		goto failed;
 	}
+	delay(context, 500u);
 	if (!write(context, PDPHY_INT_SET_TYPE, irq[0] | PDPHY_POLL_IRQS) ||
 	    !write(context, PDPHY_INT_POL_HIGH, irq[1] | PDPHY_POLL_IRQS) ||
 	    !write(context, PDPHY_INT_POL_LOW, irq[2] & ~PDPHY_POLL_IRQS) ||
-	    !pd_phy_set_spec_rev(write, context, PD_REV_3_0) ||
-	    !write(context, PDPHY_BIST_MODE, 0)) {
-		return false;
-	}
-	if (cold && (!write(context, PDPHY_TX_CONTROL, 0) ||
+	    !pd_phy_set_spec_rev(write, context, rev) ||
+	    !write(context, PDPHY_ENABLE, 1) ||
 	    !write(context, PDPHY_INT_LATCHED_CLR, PDPHY_POLL_IRQS) ||
 	    !write(context, PDPHY_RX_ACK, 0) ||
-	    !write(context, PDPHY_ENABLE, 1))) {
-		return false;
+	    !write(context, PDPHY_INT_EN_SET, PDPHY_POLL_IRQS) ||
+	    !read(context, PDPHY_INT_EN_SET, &enabled, 1) ||
+	    (enabled & PDPHY_POLL_IRQS) != PDPHY_POLL_IRQS ||
+	    !write(context, PDPHY_FRAME_FILTER, PDPHY_FILTER_SOP_RESET) ||
+	    !read(context, PDPHY_ENABLE, &enabled, 1) || !(enabled & 1u) ||
+	    !read(context, PDPHY_MSG_CONFIG, &config, 1) || (config & 0xfu) != rev ||
+	    !read(context, PDPHY_FRAME_FILTER, &filter, 1) || filter != PDPHY_FILTER_SOP_RESET ||
+	    !read(context, PDPHY_BIST_MODE, &bist, 1) || (bist & 0x80u)) {
+		goto failed;
 	}
-	return write(context, PDPHY_FRAME_FILTER, PDPHY_FILTER_SOP_RESET) &&
-	    read(context, PDPHY_ENABLE, &enabled, 1) && (enabled & 1u) &&
-	    read(context, PDPHY_MSG_CONFIG, &config, 1) && (config & 0xfu) == PD_REV_3_0 &&
-	    read(context, PDPHY_FRAME_FILTER, &filter, 1) && filter == PDPHY_FILTER_SOP_RESET &&
-	    read(context, PDPHY_BIST_MODE, &bist, 1) && !(bist & 0x80u);
+	return true;
+failed:
+	(void)write(context, PDPHY_INT_EN_CLR, PDPHY_POLL_IRQS);
+	(void)write(context, PDPHY_FRAME_FILTER, 0);
+	(void)write(context, PDPHY_ENABLE, 0);
+	return false;
 }
 
 static inline bool

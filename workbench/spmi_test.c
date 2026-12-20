@@ -131,6 +131,30 @@ mapped(void)
 	CHECK(spmi.elsewhere == 0, "%u accesses where nothing of the arbiter is", spmi.elsewhere);
 }
 
+static void
+poll_irq(void)
+{
+	uint32_t apid = 0;
+	phone("nabu");
+	CHECK(hakios_spmi_map(&arb), "mapped");
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid), "no IRQ owner");
+	spmi.map[5] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid), "other EE owns IRQ");
+	spmi.map[9] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(hakios_spmi_irq_apid(&arb, chip.id, &apid) && apid == 9, "highest APID owns IRQ");
+	spmi.irq_access[9] = 1;
+	spmi.irq_pending[9] = 0x3f;
+	spmi.irq_access[10] = 1;
+	spmi.irq_pending[10] = 1;
+	CHECK(hakios_spmi_mask_irq_delivery(hakios_spmi_map_write(apid), 0x3e), "mask delivery");
+	CHECK(spmi.irq_access[9] == 0 && spmi.irq_pending[9] == 1, "only polled IRQs cleared");
+	CHECK(spmi.irq_access[10] == 1 && spmi.irq_pending[10] == 1, "other peripheral unchanged");
+	spmi_channel(11, &chip, spmi.ee + 1);
+	spmi.map[11] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid) && apid == 11, "highest foreign IRQ owner");
+	CHECK(spmi.elsewhere == 0, "only valid accesses");
+}
+
 /* an arbiter that says nothing sensible of its number of channels: the most there can be are looked through */
 static void
 channels_not_said(void)
@@ -269,7 +293,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "mapped", mapped }, { "channels_not_said", channels_not_said }, { "another_soc", another_soc }, { "no_arbiter", no_arbiter }, { "another_version", another_version },
+		{ "mapped", mapped }, { "poll_irq", poll_irq }, { "channels_not_said", channels_not_said }, { "another_soc", another_soc }, { "no_arbiter", no_arbiter }, { "another_version", another_version },
 		{ "reads", reads }, { "writes", writes }, { "no_answer", no_answer }, { "statuses", statuses },
 		{ "v8_mapped", v8_mapped }, { "v8_reads_and_writes", v8_reads_and_writes }, { "v8_not_taken", v8_not_taken },
 	};

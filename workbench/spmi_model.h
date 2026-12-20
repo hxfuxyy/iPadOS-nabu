@@ -47,6 +47,7 @@ static struct spmi_model {
 	struct spmi_peripheral *peripheral[SPMI_PERIPHERALS];
 	uint32_t status[SPMI_CHANNELS], data0[SPMI_CHANNELS], data1[SPMI_CHANNELS];
 	uint32_t wstatus[SPMI_CHANNELS], wdata0[SPMI_CHANNELS];
+	uint32_t irq_access[SPMI_CHANNELS], irq_pending[SPMI_CHANNELS];
 	unsigned transfers, writes, denied;
 	unsigned elsewhere;
 	unsigned past_the_table;
@@ -182,7 +183,8 @@ spmi_model_rd(uintptr_t address)
 	} else if (spmi.channels != 0 && address >= spmi.channels && address < spmi.channels + 0x10000ull * SPMI_CHANNELS) {
 		uint32_t channel = (uint32_t)((address - spmi.channels) / 0x10000), reg = (uint32_t)((address - spmi.channels) % 0x10000);
 
-		value = reg == 0x08 ? spmi.wstatus[channel] : 0;
+		value = reg == 0x08 ? spmi.wstatus[channel] :
+		    reg == 0x100 ? spmi.irq_access[channel] : 0;
 	} else {
 		spmi.elsewhere++;
 		fprintf(stderr, "MODEL: a read at %#lx, where nothing of the arbiter is\n", (unsigned long)address);
@@ -229,7 +231,11 @@ spmi_model_wr(uintptr_t address, uint32_t value)
 		uint32_t channel = (uint32_t)((address - spmi.channels) / write_channel), reg = (uint32_t)((address - spmi.channels) % write_channel);
 		struct spmi_peripheral *p = spmi_peripheral_of(channel);
 
-		if (reg == 0x10) {
+		if (!spmi.channel_map && reg == 0x100 && spmi.owner[channel] == spmi.ee) {
+			spmi.irq_access[channel] = value;
+		} else if (!spmi.channel_map && reg == 0x108 && spmi.owner[channel] == spmi.ee) {
+			spmi.irq_pending[channel] &= ~value;
+		} else if (reg == 0x10) {
 			spmi.wdata0[channel] = value;
 		} else if (reg == 0x00 && !(value & 1u << 27) && (value & 7) == 0) {
 			spmi.transfers++;

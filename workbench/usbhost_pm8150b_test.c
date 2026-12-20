@@ -238,6 +238,8 @@ test_sink_ready(void)
 	assert(smb5_sink_ready(0xab, sink, 0, 0));
 	assert(!typec_sink_fault(0xa9, sink));
 	assert(!typec_sink_fault(0xab, sink));
+	assert(typec_sink_fault(0x39, sink));
+	assert(!smb5_sink_ready(0x39, sink, 0, 0));
 	assert(typec_sink_fault(0x3b, sink));
 	assert(typec_sink_fault(0xbb, sink));
 	assert(!smb5_sink_ready(0x3b, sink, 0, 0));
