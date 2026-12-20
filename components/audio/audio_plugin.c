@@ -296,6 +296,9 @@ static bool usb_connected;
 static uint32_t usb_object_base;
 static uint32_t usb_generation;
 static struct usb_device_notice usb_notice;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+static struct usb_route_notice usb_route;
+#endif
 static CFStringRef usb_name_cf;
 static CFStringRef usb_uid_cf;
 static CFStringRef usb_model_uid_cf;
@@ -2387,6 +2390,7 @@ static void
 watch_usb(bool notify)
 {
 	struct hakios_usb_audio_info info;
+	uint64_t now, retry_delay;
 	static const AudioObjectPropertyAddress devlist_changed[2] = {
 		{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0 },
 		{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 0 },
@@ -2457,26 +2461,59 @@ watch_usb(bool notify)
 		.object = now_connected ? usb_object_base : 0,
 		.attempts_left = notify ? USB_NOTIFY_ATTEMPTS : 0,
 	};
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	usb_route = (struct usb_route_notice){ .attempts_left = USB_NOTIFY_ATTEMPTS };
+#endif
 
 deliver:
-	if (host == NULL || !usb_notice_begin(&usb_notice, mach_absolute_time(), ms_to_ticks(2000))) {
+	now = mach_absolute_time();
+	retry_delay = ms_to_ticks(2000);
+	bool notify_host = host != NULL && usb_notice_begin(&usb_notice, now, retry_delay);
+	unsigned attempt = USB_NOTIFY_ATTEMPTS - usb_notice.attempts_left;
+	unsigned generation = usb_notice.generation;
+	AudioObjectID usb_id = usb_notice.object;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	bool route_pending = notify && usb_route.attempts_left != 0 && now >= usb_route.retry_at;
+#endif
+	lock_give();
+
+	if (notify_host) {
+		OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
+
+		lock_take(__func__);
+		bool current = usb_notice.generation == generation && usb_notice.object == usb_id;
+		if (current)
+			usb_notice.delivered = status == 0;
+		bool list_read = current && usb_notice.list_read;
+		bool uid_read = current && usb_notice.uid_read;
+		lock_give();
+		say("hakios: audio: USB dev# / ownd gen=%u object=%u attempt=%u status=%d list=%u uid=%u\n",
+		    generation, (unsigned)usb_id, attempt, (int)status, (unsigned)list_read, (unsigned)uid_read);
+	}
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	if (!route_pending)
+		return;
+
+	bool listener_ready = usb_route_listener_ready();
+	CFStringRef expected = NULL;
+	lock_take(__func__);
+	if (usb_notice.generation != generation || usb_notice.object != usb_id ||
+	    !usb_route_notice_begin(&usb_route, listener_ready, mach_absolute_time(), retry_delay)) {
 		lock_give();
 		return;
 	}
-	unsigned attempt = USB_NOTIFY_ATTEMPTS - usb_notice.attempts_left;
+	if (usb_id != 0)
+		expected = CFRetain(usb_uid_cf != NULL ? usb_uid_cf : usb_device.uid);
 	lock_give();
-
-	OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
-
-	lock_take(__func__);
-	usb_notice.delivered = status == 0;
-	bool list_read = usb_notice.list_read;
-	bool uid_read = usb_notice.uid_read;
-	unsigned generation = usb_notice.generation;
-	AudioObjectID usb_id = usb_notice.object;
-	lock_give();
-	say("hakios: audio: USB dev# / ownd gen=%u object=%u attempt=%u status=%d list=%u uid=%u\n",
-	    generation, (unsigned)usb_id, attempt, (int)status, (unsigned)list_read, (unsigned)uid_read);
+	if (refresh_usb_route(generation, expected)) {
+		lock_take(__func__);
+		if (usb_notice.generation == generation && usb_notice.object == usb_id)
+			usb_route.attempts_left = 0;
+		lock_give();
+	}
+	if (expected != NULL)
+		CFRelease(expected);
+#endif
 }
 
 static void *

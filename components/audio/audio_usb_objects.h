@@ -23,7 +23,21 @@ struct usb_device_notice {
 static inline bool
 usb_notice_complete(const struct usb_device_notice *notice)
 {
-	return notice->delivered && notice->list_read && (notice->object == 0 || notice->uid_read);
+	return notice->delivered && notice->list_read &&
+	       (notice->object == 0 || notice->uid_read);
+}
+
+struct usb_route_snapshot {
+	uint32_t matching_id;
+	unsigned usb_count;
+	bool complete;
+};
+
+static inline bool
+usb_route_snapshot_ready(const struct usb_route_snapshot *snapshot, bool connected)
+{
+	return snapshot->complete && (connected ? snapshot->usb_count == 1 && snapshot->matching_id != 0 :
+	    snapshot->usb_count == 0);
 }
 
 static inline bool
@@ -40,13 +54,30 @@ usb_notice_observe(struct usb_device_notice *notice, uint32_t generation, uint32
 }
 
 static inline bool
+usb_retry_begin(unsigned *attempts_left, uint64_t *retry_at, uint64_t now, uint64_t delay)
+{
+	if (*attempts_left == 0 || now < *retry_at)
+		return false;
+	(*attempts_left)--;
+	*retry_at = now + delay;
+	return true;
+}
+
+static inline bool
 usb_notice_begin(struct usb_device_notice *notice, uint64_t now, uint64_t delay)
 {
-	if (notice->attempts_left == 0 || now < notice->retry_at || usb_notice_complete(notice))
-		return false;
-	notice->attempts_left--;
-	notice->retry_at = now + delay;
-	return true;
+	return !usb_notice_complete(notice) && usb_retry_begin(&notice->attempts_left, &notice->retry_at, now, delay);
+}
+
+struct usb_route_notice {
+	unsigned attempts_left;
+	uint64_t retry_at;
+};
+
+static inline bool
+usb_route_notice_begin(struct usb_route_notice *notice, bool listener_ready, uint64_t now, uint64_t delay)
+{
+	return listener_ready && usb_retry_begin(&notice->attempts_left, &notice->retry_at, now, delay);
 }
 
 static inline uint32_t

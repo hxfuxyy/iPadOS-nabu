@@ -52,6 +52,41 @@ test_notifications(void)
 	assert(!usb_notice_begin(&notice, 120, 20));
 }
 
+static void
+test_route_refresh(void)
+{
+	struct usb_route_notice notice = { .attempts_left = USB_NOTIFY_ATTEMPTS };
+	struct usb_route_snapshot snapshot = { 0 };
+
+	assert(!usb_route_notice_begin(&notice, false, 100, 20));
+	assert(notice.attempts_left == USB_NOTIFY_ATTEMPTS);
+	assert(usb_route_notice_begin(&notice, true, 100, 20));
+	assert(!usb_route_snapshot_ready(&snapshot, false));
+	assert(!usb_route_snapshot_ready(&snapshot, true));
+	snapshot.complete = true;
+	assert(!usb_route_snapshot_ready(&snapshot, true));
+	assert(usb_route_snapshot_ready(&snapshot, false));
+
+	snapshot.usb_count = 1;
+	assert(!usb_route_snapshot_ready(&snapshot, true));
+	assert(!usb_route_snapshot_ready(&snapshot, false));
+	snapshot.matching_id = 47;
+	snapshot.usb_count = 2;
+	assert(!usb_route_snapshot_ready(&snapshot, true));
+	assert(!usb_route_notice_begin(&notice, true, 119, 20));
+	assert(usb_route_notice_begin(&notice, true, 120, 20));
+	snapshot.usb_count = 1;
+	assert(usb_route_snapshot_ready(&snapshot, true));
+	assert(!usb_route_snapshot_ready(&snapshot, false));
+
+	assert(usb_route_notice_begin(&notice, true, 140, 20));
+	assert(!usb_route_notice_begin(&notice, true, 160, 20));
+	notice = (struct usb_route_notice){ .attempts_left = USB_NOTIFY_ATTEMPTS };
+	assert(usb_route_notice_begin(&notice, true, 160, 20));
+	snapshot = (struct usb_route_snapshot){ .complete = true };
+	assert(usb_route_snapshot_ready(&snapshot, false));
+}
+
 int
 main(void)
 {
@@ -76,6 +111,7 @@ main(void)
 		assert(usb_object_local(dongle + i, 0, first_local) == 0);
 	}
 	test_notifications();
+	test_route_refresh();
 	puts("audio_usb_objects_test: all tests passed");
 	return 0;
 }

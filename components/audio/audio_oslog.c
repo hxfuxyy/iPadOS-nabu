@@ -582,6 +582,143 @@ tap_type_enabled(os_log_t log, os_log_type_t type)
 	return original_type_enabled(log, type);
 }
 
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+typedef OSStatus (*hal_listener_t)(AudioObjectID, UInt32, const AudioObjectPropertyAddress *, void *);
+typedef OSStatus (*hal_listener_change_t)(AudioObjectID, const AudioObjectPropertyAddress *, hal_listener_t, void *);
+typedef OSStatus (*hal_get_data_t)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+typedef OSStatus (*hal_get_size_t)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *);
+
+static const AudioObjectPropertyAddress physical_devices = { 'rdv#', kAudioObjectPropertyScopeGlobal, 0 };
+static hal_listener_change_t original_add_listener, original_remove_listener;
+static hal_get_data_t hal_get_data;
+static hal_get_size_t hal_get_size;
+static pthread_mutex_t route_listener_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+	hal_listener_t callback;
+	void *context;
+} route_listeners[8];
+static unsigned route_listener_count;
+static bool route_listener_hooks;
+
+static bool
+is_physical_devices_address(AudioObjectID object, const AudioObjectPropertyAddress *address)
+{
+	return object == 1 && address != NULL && address->mSelector == physical_devices.mSelector &&
+	       address->mScope == physical_devices.mScope && address->mElement == physical_devices.mElement;
+}
+
+static bool
+usb_route_listener_ready(void)
+{
+	pthread_mutex_lock(&route_listener_lock);
+	bool ready = route_listener_hooks && route_listener_count != 0;
+	pthread_mutex_unlock(&route_listener_lock);
+	return ready;
+}
+
+static OSStatus
+virtual_audio_add_listener(AudioObjectID object, const AudioObjectPropertyAddress *address, hal_listener_t callback, void *context)
+{
+	OSStatus status = original_add_listener(object, address, callback, context);
+	if (callback == NULL || !is_physical_devices_address(object, address))
+		return status;
+	if (status != 0) {
+		say("hakios: audio: VirtualAudio rdv# listener status=%d\n", (int)status);
+		return status;
+	}
+
+	pthread_mutex_lock(&route_listener_lock);
+	unsigned slot = sizeof(route_listeners) / sizeof(route_listeners[0]);
+	for (unsigned i = 0; i < sizeof(route_listeners) / sizeof(route_listeners[0]); i++) {
+		if (route_listeners[i].callback == callback && route_listeners[i].context == context) {
+			slot = i;
+			break;
+		}
+		if (route_listeners[i].callback == NULL && slot == sizeof(route_listeners) / sizeof(route_listeners[0]))
+			slot = i;
+	}
+	bool added = slot < sizeof(route_listeners) / sizeof(route_listeners[0]) && route_listeners[slot].callback == NULL;
+	if (added) {
+		route_listeners[slot].callback = callback;
+		route_listeners[slot].context = context;
+		route_listener_count++;
+	}
+	pthread_mutex_unlock(&route_listener_lock);
+	if (added)
+		say("hakios: audio: VirtualAudio rdv# listener registered\n");
+	return status;
+}
+
+static OSStatus
+virtual_audio_remove_listener(AudioObjectID object, const AudioObjectPropertyAddress *address, hal_listener_t callback, void *context)
+{
+	if (callback != NULL && is_physical_devices_address(object, address)) {
+		pthread_mutex_lock(&route_listener_lock);
+		for (unsigned i = 0; i < sizeof(route_listeners) / sizeof(route_listeners[0]); i++) {
+			if (route_listeners[i].callback == callback && route_listeners[i].context == context) {
+				route_listeners[i].callback = NULL;
+				route_listeners[i].context = NULL;
+				route_listener_count--;
+				break;
+			}
+		}
+		pthread_mutex_unlock(&route_listener_lock);
+	}
+	return original_remove_listener(object, address, callback, context);
+}
+
+static bool
+refresh_usb_route(uint32_t generation, CFStringRef expected)
+{
+	const AudioObjectPropertyAddress uid_address = { kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, 0 };
+	AudioObjectID ids[256];
+	UInt32 bytes = 0;
+	struct usb_route_snapshot snapshot = { 0 };
+	OSStatus status = kAudioHardwareUnsupportedOperationError;
+	unsigned refreshed = 0;
+
+	if (hal_get_size != NULL && hal_get_data != NULL) {
+		status = hal_get_size(1, &physical_devices, 0, NULL, &bytes);
+		if (status == 0 && bytes < sizeof(ids) && bytes % sizeof(ids[0]) == 0) {
+			bytes = sizeof(ids);
+			status = hal_get_data(1, &physical_devices, 0, NULL, &bytes, ids);
+			if (status == 0 && bytes < sizeof(ids) && bytes % sizeof(ids[0]) == 0) {
+				snapshot.complete = true;
+				for (unsigned i = 0; i < bytes / sizeof(ids[0]); i++) {
+					CFStringRef uid = NULL;
+					UInt32 size = sizeof(uid);
+					OSStatus uid_status = hal_get_data(ids[i], &uid_address, 0, NULL, &size, &uid);
+					if (uid_status != 0 || size != sizeof(uid) || uid == NULL) {
+						snapshot.complete = false;
+						continue;
+					}
+					if (CFEqual(uid, CFSTR("HakiosUSBAudio")) || CFStringHasPrefix(uid, CFSTR("HakiosUSBAudio-"))) {
+						snapshot.usb_count++;
+						if (expected != NULL && CFEqual(uid, expected))
+							snapshot.matching_id = ids[i];
+					}
+					CFRelease(uid);
+				}
+			}
+		}
+	}
+	if (usb_route_snapshot_ready(&snapshot, expected != NULL)) {
+		pthread_mutex_lock(&route_listener_lock);
+		if (route_listener_hooks) {
+			for (unsigned i = 0; i < sizeof(route_listeners) / sizeof(route_listeners[0]); i++) {
+				if (route_listeners[i].callback != NULL &&
+				    route_listeners[i].callback(1, 1, &physical_devices, route_listeners[i].context) == 0)
+					refreshed++;
+			}
+		}
+		pthread_mutex_unlock(&route_listener_lock);
+	}
+	say("hakios: audio: USB physical rdv# gen=%u status=%d complete=%u usb=%u id=%u refresh=%u\n",
+	    generation, (int)status, (unsigned)snapshot.complete, snapshot.usb_count, snapshot.matching_id, refreshed);
+	return refreshed != 0;
+}
+#endif
+
 #if defined(HAKIOS_AUDIO_NABU) || defined(HAKIOS_AUDIO_IPAD9)
 static bool (*original_gestalt_bool)(CFStringRef);
 
@@ -608,15 +745,20 @@ static struct tap_target {
 	uintptr_t address;
 	unsigned slots;
 	bool virtual_audio_only;
+	bool usb_route_only;
 } targets[] = {
-	{ "_os_log_impl", (void **)&original_impl, (void *)tap_impl, 1, 0, 0, false },
-	{ "_os_log_error_impl", (void **)&original_error_impl, (void *)tap_error_impl, 1, 0, 0, false },
-	{ "_os_log_fault_impl", (void **)&original_fault_impl, (void *)tap_fault_impl, 1, 0, 0, false },
-	{ "_os_log_debug_impl", (void **)&original_debug_impl, (void *)tap_debug_impl, 1, 0, 0, false },
-	{ "os_log_create", (void **)&original_create, (void *)tap_create, 1, 0, 0, false },
-	{ "os_log_type_enabled", (void **)&original_type_enabled, (void *)tap_type_enabled, 2, 0, 0, false },
+	{ "_os_log_impl", (void **)&original_impl, (void *)tap_impl, 1, 0, 0, false, false },
+	{ "_os_log_error_impl", (void **)&original_error_impl, (void *)tap_error_impl, 1, 0, 0, false, false },
+	{ "_os_log_fault_impl", (void **)&original_fault_impl, (void *)tap_fault_impl, 1, 0, 0, false, false },
+	{ "_os_log_debug_impl", (void **)&original_debug_impl, (void *)tap_debug_impl, 1, 0, 0, false, false },
+	{ "os_log_create", (void **)&original_create, (void *)tap_create, 1, 0, 0, false, false },
+	{ "os_log_type_enabled", (void **)&original_type_enabled, (void *)tap_type_enabled, 2, 0, 0, false, false },
 #if defined(HAKIOS_AUDIO_NABU) || defined(HAKIOS_AUDIO_IPAD9)
-	{ "MGGetBoolAnswer", (void **)&original_gestalt_bool, (void *)virtual_audio_gestalt_bool, 0, 0, 0, true },
+	{ "MGGetBoolAnswer", (void **)&original_gestalt_bool, (void *)virtual_audio_gestalt_bool, 0, 0, 0, true, false },
+#endif
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	{ "AudioObjectAddPropertyListener", (void **)&original_add_listener, (void *)virtual_audio_add_listener, 0, 0, 0, true, true },
+	{ "AudioObjectRemovePropertyListener", (void **)&original_remove_listener, (void *)virtual_audio_remove_listener, 0, 0, 0, true, true },
 #endif
 };
 #define TARGETS                 (sizeof(targets) / sizeof(targets[0]))
@@ -738,6 +880,19 @@ tap_image(const struct mach_header *header, intptr_t slide)
 	if (done != 0) {
 		say("hakios: oslog: wrapped %u imports in %s\n", done, *path ? path : "an image");
 	}
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	if (virtual_audio) {
+		unsigned hooks = 0;
+		for (unsigned t = 0; t < TARGETS; t++) {
+			if (targets[t].usb_route_only && targets[t].slots != 0)
+				hooks++;
+		}
+		pthread_mutex_lock(&route_listener_lock);
+		route_listener_hooks = hooks == 2;
+		pthread_mutex_unlock(&route_listener_lock);
+		say("hakios: audio: VirtualAudio rdv# hooks=%u/2\n", hooks);
+	}
+#endif
 }
 
 /* Boot-arg NAME=N (kern.bootargs), or `fallback` when it is not there (also used by audio_plugin.c). */
@@ -787,8 +942,12 @@ oslog_tap_start(void)
 	if (dladdr((const void *)ptrauth_strip((void *)&oslog_tap_start, ptrauth_key_function_pointer), &me)) {
 		own_image = me.dli_fbase;
 	}
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	hal_get_data = dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData");
+	hal_get_size = dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyDataSize");
+#endif
 	for (unsigned t = 0; t < TARGETS; t++) {
-		if (targets[t].virtual_audio_only && !disable_haptics_route)
+		if (targets[t].usb_route_only ? !trace_usb_routes() : targets[t].virtual_audio_only && !disable_haptics_route)
 			continue;
 		void *original = dlsym(RTLD_DEFAULT, targets[t].symbol);
 
@@ -796,7 +955,7 @@ oslog_tap_start(void)
 		targets[t].address = original == NULL ? 0 :
 		    (uintptr_t)ptrauth_strip(original, ptrauth_key_function_pointer);
 	}
-	if (original_impl == NULL && !disable_haptics_route) {
+	if (original_impl == NULL && !disable_haptics_route && !trace_usb_routes()) {
 		say("hakios: oslog: _os_log_impl not found; audiomxd's os_log stays off the console\n");
 		return;
 	}
