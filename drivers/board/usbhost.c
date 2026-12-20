@@ -358,6 +358,9 @@ static bool dwc3_saved_valid;
 static uint32_t dwc3_saved_qscratch, dwc3_saved_gctl, dwc3_saved_phycfg, dwc3_saved_gfladj;
 static bool dwc3_host_configured;
 static uint32_t dwc3_saved_guctl1;
+static uint32_t dwc3_saved_hs_phy_ctrl, dwc3_saved_ss_phy_ctrl;
+static uint32_t dwc3_saved_guctl3;
+static bool dwc3_saved_guctl3_valid;
 
 /* xHCI controller & DMA arena state. */
 static LCK_GRP_DECLARE(usbhost_lck_grp, "hakios-usbhost");
@@ -373,6 +376,9 @@ static uint32_t usb_scratch_pages;
 static struct xhci_probe_info usb_xhci;
 static struct xhci_ring usb_cmd_ring;
 static struct xhci_event_ring usb_evt_ring;
+static unsigned usb_event_batch_max;
+static unsigned usb_event_ring_full;
+static unsigned usb_host_event_cc;
 static bool usb_xhci_running;
 static bool usb_xhci_failed;
 static volatile bool usb_session_wanted;
@@ -392,6 +398,7 @@ static struct xhci_trb usb_sync_ev;
 static struct usb_slot_dev usb_devs[USB_MAX_SLOTS];
 static uint8_t usb_root_port_slot[8];
 static uint8_t usb_root_port_fail[8];
+static uint64_t usb_root_port_stable_since[8];
 static struct usb_msc_disk usb_disks[USB_MSC_MAX_DISKS];
 static int usb_msc_bmajor = -1;
 static int usb_msc_cmajor = -1;
@@ -623,10 +630,19 @@ usb_pump_events_locked(void)
 	}
 	usb_dma_sync(USB_DMA_EVT_RING_OFF, USB_EVT_RING_TRBS * sizeof(struct xhci_trb));
 	struct xhci_trb ev;
-	bool popped = false;
-	while (xhci_event_pop(&usb_evt_ring, &ev)) {
-		popped = true;
+	unsigned popped = 0;
+	while (popped < USB_EVT_RING_TRBS && xhci_event_pop(&usb_evt_ring, &ev)) {
+		popped++;
+		if (popped % 32u == 0) {
+			usb_update_erdp();
+		}
 		uint32_t type = xhci_trb_type(&ev);
+		if (type == XHCI_TRB_TYPE_HOST_EVENT) {
+			usb_host_event_cc = xhci_trb_comp_code(&ev);
+			if (usb_host_event_cc == XHCI_TRB_COMP_EVENT_RING_FULL) {
+				usb_event_ring_full++;
+			}
+		}
 		if (type == XHCI_TRB_TYPE_CMD_COMPLETION) {
 			if (ev.param != usb_cmd_expected) continue;
 			usb_cmd_ev = ev;
@@ -792,7 +808,10 @@ usb_pump_events_locked(void)
 			}
 		}
 	}
-	if (popped) {
+	if (popped > usb_event_batch_max) {
+		usb_event_batch_max = popped;
+	}
+	if (popped % 32u != 0) {
 		usb_update_erdp();
 	}
 }
@@ -999,7 +1018,7 @@ usb_msc_path_ready_locked(const struct usb_slot_dev *dev)
 
 static bool
 usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, bool dir_in,
-    const char *phase, uint32_t *actual_out)
+    const char *phase, uint8_t opcode, uint32_t *actual_out)
 {
 	uint64_t addr = usb_dma_pa + dma_off;
 	if (!usb_xhci_running || usb_xhci_failed || !usb_session_wanted ||
@@ -1051,15 +1070,15 @@ usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, 
 			return false;
 		}
 		struct usb_slot_dev *dev = usb_find_slot_locked(slot_id);
+		uint32_t failed_portsc = dev != NULL ? usb_root_portsc_locked(dev->route.root_port) : 0u;
 		bool retry = dev != NULL && xhci_bulk_can_retry(len, resid, dev->route.tt_hub_slot) &&
 		    usb_msc_path_ready_locked(dev) &&
 		    xhci_retry_bulk_td(slot_id, dci, td, cycle, usb_send_cmd_locked);
 		if (!(disk->recovery_logged & USB_MSC_LOG_XACT)) {
 			disk->recovery_logged |= USB_MSC_LOG_XACT;
-			hakios_say("usbhost: MSC transaction error slot=%u gen=%u phase=%s dci=%u residual=%u/%u portsc=%08x session=%u retry=%u\n",
+			hakios_say("usbhost: MSC transaction error slot=%u gen=%u phase=%s dci=%u residual=%u/%u portsc=%08x session=%u retry=%u op=%02x\n",
 			    slot_id, disk->generation, phase, dci, resid, len,
-			    dev != NULL ? usb_root_portsc_locked(dev->route.root_port) : 0u,
-			    (unsigned)usb_session_wanted, (unsigned)retry);
+			    failed_portsc, (unsigned)usb_session_wanted, (unsigned)retry, opcode);
 		}
 		if (!retry || !usb_session_wanted) return false;
 	}
@@ -1279,7 +1298,7 @@ usb_msc_bot_command_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t
 	uint32_t got = 0;
 	disk->last_cc = 0;
 	disk->last_csw_status = 0xffu;
-	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CBW_OFF, sizeof(cbw), false, "cbw", &got) ||
+	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CBW_OFF, sizeof(cbw), false, "cbw", cdb[0], &got) ||
 	    got != sizeof(cbw)) {
 		return false;
 	}
@@ -1288,7 +1307,7 @@ usb_msc_bot_command_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t
 	*actual = 0;
 	if (data_len > 0) {
 		if (!dir_in) memcpy((void *)(usb_dma_va + data_off), data_buf, data_len);
-		if (!usb_bulk_xfer_locked(disk, data_off, data_len, dir_in, "data", actual)) {
+		if (!usb_bulk_xfer_locked(disk, data_off, data_len, dir_in, "data", cdb[0], actual)) {
 			if (disk->last_cc != XHCI_TRB_COMP_STALL_ERR ||
 			    !usb_msc_clear_stall_locked(disk, dir_in)) {
 				return false;
@@ -1296,10 +1315,10 @@ usb_msc_bot_command_locked(struct usb_msc_disk *disk, uint8_t lun, const uint8_t
 		}
 	}
 
-	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", &got)) {
+	if (!usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", cdb[0], &got)) {
 		if (disk->last_cc != XHCI_TRB_COMP_STALL_ERR ||
 		    !usb_msc_clear_stall_locked(disk, true) ||
-		    !usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", &got)) {
+		    !usb_bulk_xfer_locked(disk, USB_DMA_MSC_CSW_OFF, sizeof(*csw), true, "csw", cdb[0], &got)) {
 			return false;
 		}
 	}
@@ -3246,20 +3265,22 @@ usb_reset_root_port_locked(uint8_t port_idx, uint8_t *speed_out, bool preserve_c
 	uint32_t op = usb_xhci.caplength;
 	uint32_t reg = op + XHCI_OP_PORTSC(port_idx);
 	uint32_t portsc = rd(usb0_base + reg);
-	if (preserve_connection && !xhci_port_connected_unchanged(portsc)) return false;
+	if (!usb_session_wanted || !xhci_port_connected_unchanged(portsc)) return false;
 
 	wr(usb0_base + reg, xhci_portsc_neutral(portsc) | XHCI_PORTSC_PR);
 	for (unsigned elapsed = 0; elapsed < 500u; elapsed += 5u) {
 		delay_for_interval(5u, NSEC_PER_MSEC);
 		portsc = rd(usb0_base + reg);
-		if (preserve_connection && (!usb_session_wanted || !xhci_port_connected_unchanged(portsc))) {
+		if (!usb_session_wanted || !xhci_port_connected_unchanged(portsc)) {
 			return false;
 		}
 		if ((portsc & XHCI_PORTSC_PR) == 0 && (portsc & XHCI_PORTSC_PED) != 0 &&
 		    (!preserve_connection || (portsc & XHCI_PORTSC_PRC))) {
-			wr(usb0_base + reg, xhci_portsc_neutral(portsc) |
-			    (preserve_connection ? 0u : XHCI_PORTSC_CSC) | XHCI_PORTSC_PRC);
+			wr(usb0_base + reg, xhci_portsc_neutral(portsc) | XHCI_PORTSC_PRC);
 			uint32_t after = rd(usb0_base + reg);
+			if (!xhci_port_connected_unchanged(after)) {
+				return false;
+			}
 			struct xhci_port_status st = xhci_decode_portsc(after);
 			hakios_say("usbhost: root port %u reset ok PORTSC=0x%08x (CCS=%u PED=%u SPD=%u)\n",
 			    port_idx + 1u, after, (unsigned)st.connected, (unsigned)st.enabled, st.speed);
@@ -3664,11 +3685,24 @@ usbhost_start_controller(void)
 	}
 
 	dwc3_saved_guctl1 = rd(usb0_base + DWC3_GUCTL1);
+	dwc3_saved_hs_phy_ctrl = rd(usb0_base + QSCRATCH_HS_PHY_CTRL);
+	dwc3_saved_ss_phy_ctrl = rd(usb0_base + QSCRATCH_SS_PHY_CTRL);
+	uint32_t initial_id = rd(usb0_base + DWC3_GSNPSID);
+	uint32_t version_type = 0;
+	dwc3_saved_guctl3_valid = false;
+	if ((initial_id & DWC3_GSNPSID_MASK) == DWC3_GSNPSID_DWC31) {
+		version_type = rd(usb0_base + DWC3_VER_TYPE);
+		dwc3_saved_guctl3_valid = dwc31_usb20_retry_quirk(initial_id,
+		    rd(usb0_base + DWC3_VER_NUMBER), version_type);
+		if (dwc3_saved_guctl3_valid) {
+			dwc3_saved_guctl3 = rd(usb0_base + DWC3_GUCTL3);
+		}
+	}
 	dwc3_host_configured = true;
 	usbhost_init_phy0();
 
 	/* Route UTMI clock to PIPE3 so HS-only OTG host works cleanly without SS QMP PHY. */
-	dwc3_qcom_select_utmi_clk(&usb0_io);
+	dwc3_qcom_select_utmi_clk(&usb0_io, usbhost_phy_delay_ms);
 	delay_for_interval(1u, NSEC_PER_MSEC);
 
 	/* DWC3 core soft reset after PHY init (Linux dwc3_core_soft_reset). */
@@ -3682,12 +3716,18 @@ usbhost_start_controller(void)
 	wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) & ~DWC3_GCTL_CORESOFTRESET);
 	delay_for_interval(2u, NSEC_PER_MSEC);
 
+	wr(usb0_base + QSCRATCH_HS_PHY_CTRL,
+	    rd(usb0_base + QSCRATCH_HS_PHY_CTRL) & ~QSCRATCH_HS_VBUS_OVERRIDE);
+	wr(usb0_base + QSCRATCH_SS_PHY_CTRL,
+	    rd(usb0_base + QSCRATCH_SS_PHY_CTRL) & ~QSCRATCH_SS_PWR_PRESENT);
+	(void)rd(usb0_base + QSCRATCH_SS_PHY_CTRL);
 	uint32_t snpsid = 0;
 	if (!dwc3_set_host_mode(&usb0_io, false, &snpsid)) {
 		hakios_say("usbhost: DWC3 host mode switch failed (GSNPSID=0x%08x)\n", snpsid);
 		return false;
 	}
-	wr(usb0_base + DWC3_GCTL, rd(usb0_base + DWC3_GCTL) | DWC3_GCTL_DSBLCLKGTNG);
+	wr(usb0_base + DWC3_GCTL,
+	    (rd(usb0_base + DWC3_GCTL) & ~DWC3_GCTL_SCALEDOWN_MASK) | DWC3_GCTL_DSBLCLKGTNG);
 	wr(usb0_base + DWC3_GFLADJ,
 	    (dwc3_saved_valid && dwc3_saved_gfladj != 0) ? dwc3_saved_gfladj : DWC3_GFLADJ_SM8150_DEFAULT);
 	uint32_t phycfg = rd(usb0_base + DWC3_GUSB2PHYCFG0);
@@ -3709,6 +3749,10 @@ usbhost_start_controller(void)
 	if (!xhci_reset_and_probe(&usb0_io, false, 10000u, &usb_xhci)) {
 		hakios_say("usbhost: xHCI reset/probe failed on USB30_PRIM\n");
 		return false;
+	}
+	if (dwc3_saved_guctl3_valid) {
+		wr(usb0_base + DWC3_GUCTL3,
+		    rd(usb0_base + DWC3_GUCTL3) | DWC31_GUCTL3_USB20_RETRY_DISABLE);
 	}
 
 	/* Lazily allocate 160 KiB contiguous DMA arena (< 4 GiB) on first OTG session. */
@@ -3776,6 +3820,7 @@ usbhost_start_controller(void)
 	uint64_t erstba = usb_dma_pa + USB_DMA_ERST_OFF;
 	wr(usb0_base + rt + XHCI_IR0_ERSTBA_LO, (uint32_t)erstba);
 	wr(usb0_base + rt + XHCI_IR0_ERSTBA_HI, (uint32_t)(erstba >> 32));
+	wr(usb0_base + rt + XHCI_IR0_IMOD, 0u);
 	wr(usb0_base + rt + XHCI_IR0_IMAN, XHCI_IMAN_IP | XHCI_IMAN_IE);
 
 	wr(usb0_base + op + XHCI_OP_USBCMD, XHCI_CMD_RUN | XHCI_CMD_INTE);
@@ -3799,6 +3844,7 @@ usbhost_start_controller(void)
 		}
 		usb_root_port_slot[p] = 0;
 		usb_root_port_fail[p] = 0;
+		usb_root_port_stable_since[p] = 0;
 	}
 
 	memset(usb_devs, 0, sizeof(usb_devs));
@@ -3807,6 +3853,9 @@ usbhost_start_controller(void)
 	usb_sync_slot = 0;
 	usb_sync_dci = 0;
 	usb_xhci_failed = false;
+	usb_event_batch_max = 0;
+	usb_event_ring_full = 0;
+	usb_host_event_cc = 0;
 	usb_uac_blocked = false;
 	usb_uac_fallback_pending = false;
 	usb_uac_order = 0;
@@ -3822,6 +3871,12 @@ usbhost_start_controller(void)
 		    rd(phy0_base + SNPS_HSPHY_RTUNE_SEL), rd(phy0_base + SNPS_HSPHY_PARAM_OVRD1),
 		    rd(phy0_base + SNPS_HSPHY_PARAM_OVRD2), revision, rd(usb0_base + DWC3_GUCTL1),
 		    rd(usb0_base + DWC3_GUSB2PHYCFG0));
+		hakios_say("usbhost: HS retry type=%08x quirk=%u guctl3=%08x imod=%08x gctl=%08x scratch=%08x/%08x->%08x/%08x\n",
+		    version_type, (unsigned)dwc3_saved_guctl3_valid,
+		    dwc3_saved_guctl3_valid ? rd(usb0_base + DWC3_GUCTL3) : 0u,
+		    rd(usb0_base + rt + XHCI_IR0_IMOD), rd(usb0_base + DWC3_GCTL),
+		    dwc3_saved_hs_phy_ctrl, dwc3_saved_ss_phy_ctrl,
+		    rd(usb0_base + QSCRATCH_HS_PHY_CTRL), rd(usb0_base + QSCRATCH_SS_PHY_CTRL));
 		next_hs_setup_log_us = now + 1000000u;
 	}
 	hakios_say("usbhost: USB30_PRIM xHCI active (GSNPSID=0x%08x v%x.%02x slots=%u ports=%u csz=%u sp=%u)\n",
@@ -3850,6 +3905,12 @@ usbhost_restore_dwc3(bool reset_phy)
 		delay_for_interval(2u, NSEC_PER_MSEC);
 	}
 	wr(usb0_base + DWC3_GUCTL1, dwc3_saved_guctl1);
+	wr(usb0_base + QSCRATCH_HS_PHY_CTRL, dwc3_saved_hs_phy_ctrl);
+	wr(usb0_base + QSCRATCH_SS_PHY_CTRL, dwc3_saved_ss_phy_ctrl);
+	if (dwc3_saved_guctl3_valid) {
+		wr(usb0_base + DWC3_GUCTL3, dwc3_saved_guctl3);
+		dwc3_saved_guctl3_valid = false;
+	}
 	if (dwc3_saved_valid) {
 		wr(usb0_base + DWC3_GUSB2PHYCFG0, dwc3_saved_phycfg);
 		wr(usb0_base + DWC3_GFLADJ, dwc3_saved_gfladj);
@@ -3877,6 +3938,7 @@ usbhost_stop_controller_locked(void)
 	}
 	memset(usb_root_port_slot, 0, sizeof(usb_root_port_slot));
 	memset(usb_root_port_fail, 0, sizeof(usb_root_port_fail));
+	memset(usb_root_port_stable_since, 0, sizeof(usb_root_port_stable_since));
 
 	if (usb_xhci_running && usb0_base != 0) {
 		uint32_t op = usb_xhci.caplength;
@@ -3947,6 +4009,7 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 					break;
 				}
 				if (usb_xhci_running) {
+					usb_pump_events_locked();
 					uint32_t op = usb_xhci.caplength;
 					for (uint8_t p = 0; p < usb_xhci.max_ports && p < 8u; p++) {
 						uint32_t portsc = rd(usb0_base + op + XHCI_OP_PORTSC(p));
@@ -3959,26 +4022,37 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 							uint64_t now = now_us();
 							if (now >= next_power_log_us) {
 								usbhost_log_power("root detach");
+								hakios_say("usbhost: root link sts=%08x pmsc=%08x phycfg=%08x events=%u full=%u hostcc=%u audio=%u/%u/%u\n",
+								    rd(usb0_base + op + XHCI_OP_USBSTS),
+								    rd(usb0_base + op + XHCI_OP_PORTPMSC(p)),
+								    rd(usb0_base + DWC3_GUSB2PHYCFG0),
+								    usb_event_batch_max, usb_event_ring_full, usb_host_event_cc,
+								    (unsigned)usb_uac.active, usb_uac.inflight, usb_uac.in_inflight);
 								next_power_log_us = now + 1000000u;
 							}
 						}
 						if (!ccs) {
 							usb_root_port_fail[p] = 0;
+							usb_root_port_stable_since[p] = 0;
 							if (cur_slot != 0) {
 								usb_root_port_slot[p] = 0;
 								usb_detach_slot_locked(cur_slot);
 							}
 						} else {
 							if (cur_slot != 0 && (!ped || csc)) {
-								if (csc) {
-									wr(usb0_base + op + XHCI_OP_PORTSC(p),
-									    xhci_portsc_neutral(portsc) | XHCI_PORTSC_CSC);
-								}
 								usb_root_port_slot[p] = 0;
+								usb_root_port_stable_since[p] = 0;
 								usb_detach_slot_locked(cur_slot);
 								cur_slot = 0;
 							}
-							if (cur_slot == 0 && usb_root_port_fail[p] < 4u) {
+							if (cur_slot == 0 && csc) {
+								wr(usb0_base + op + XHCI_OP_PORTSC(p),
+								    xhci_portsc_neutral(portsc) | XHCI_PORTSC_CSC);
+								usb_root_port_fail[p] = 0;
+							}
+							if (cur_slot == 0 && usb_root_port_fail[p] < 4u &&
+							    xhci_root_port_debounced(portsc, now_us(), &usb_root_port_stable_since[p])) {
+								usb_root_port_stable_since[p] = 0;
 								uint8_t speed = 0;
 								if (usb_reset_root_port_locked(p, &speed, false)) {
 									delay_for_interval(25u, NSEC_PER_MSEC);

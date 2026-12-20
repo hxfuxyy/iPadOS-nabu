@@ -1270,9 +1270,47 @@ mock_femto_delay(unsigned ms)
 	assert(ms == 1u || ms == 2u);
 }
 
+static unsigned clock_steps;
+static uint32_t clock_cfg;
+
+static uint32_t
+mock_clock_read(void *ctx, uint32_t off)
+{
+	(void)ctx;
+	assert(off == QSCRATCH_GENERAL_CFG);
+	return clock_cfg;
+}
+
+static void
+mock_clock_write(void *ctx, uint32_t off, uint32_t value)
+{
+	(void)ctx;
+	assert(off == QSCRATCH_GENERAL_CFG);
+	assert(clock_steps == 0u || clock_steps == 2u || clock_steps == 4u);
+	uint32_t expected = 0x80000000u;
+	if (clock_steps != 4u) expected |= QSCRATCH_PIPE_UTMI_CLK_DIS;
+	if (clock_steps != 0u) expected |= QSCRATCH_PIPE_UTMI_CLK_SEL | QSCRATCH_PIPE3_PHYSTATUS_SW;
+	assert(value == expected);
+	clock_cfg = value;
+	clock_steps++;
+}
+
+static void
+mock_clock_delay(unsigned ms)
+{
+	assert(ms == 1u && (clock_steps == 1u || clock_steps == 3u));
+	clock_steps++;
+}
+
 static void
 test_prim_gcc_phy0_and_device_mode(void)
 {
+	clock_steps = 0;
+	clock_cfg = 0x80000000u;
+	struct dwc3_mmio clock_io = { .read32 = mock_clock_read, .write32 = mock_clock_write };
+	dwc3_qcom_select_utmi_clk(&clock_io, mock_clock_delay);
+	assert(clock_steps == 5u && clock_cfg == 0x80000009u);
+
 	struct prim_gcc_mock gm = {
 		.bcr = GCC_BCR_BLK_ARES,
 		.gdscr = GCC_GDSCR_SW_COLLAPSE,
@@ -1323,6 +1361,24 @@ test_prim_gcc_phy0_and_device_mode(void)
 	assert(dwc31_hs_host_guctl1(guctl1, 0u) == guctl1);
 	assert(dwc31_hs_host_guctl1(guctl1, UINT32_MAX) == guctl1);
 	assert(dwc31_hs_host_guctl1(0x01210000u, 0x3139302au) == 0x01210000u);
+	assert(dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x55333130u, DWC31_REVISION_170A, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, 0x3139302au, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, 0x65613036u));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, UINT32_MAX));
+	assert(DWC31_GUCTL3_USB20_RETRY_DISABLE == 0x10000u);
+
+	uint64_t since = 0;
+	uint32_t connected = XHCI_PORTSC_CCS | XHCI_PORTSC_PP;
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_CSC, 1000u, &since));
+	assert(!xhci_root_port_debounced(connected, 2000u, &since));
+	assert(!xhci_root_port_debounced(connected, 101999u, &since));
+	assert(xhci_root_port_debounced(connected, 102000u, &since));
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_CSC, 102001u, &since));
+	assert(!xhci_root_port_debounced(connected, 103000u, &since));
+	assert(!xhci_root_port_debounced(XHCI_PORTSC_PP, 203000u, &since));
+	assert(!xhci_root_port_debounced(connected, 204000u, &since));
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_OCA, 304000u, &since));
 }
 
 static void

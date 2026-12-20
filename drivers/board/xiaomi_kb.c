@@ -337,6 +337,12 @@ kb_power_on_gpios(void)
 	    (unsigned)gpio_get(KB_GPIO_IN_IRQ), (unsigned)gpio_get(KB_GPIO_PM_ACTIVE));
 }
 
+static void
+kb_phy_delay_ms(unsigned ms)
+{
+	delay_for_interval(ms, NSEC_PER_MSEC);
+}
+
 static bool
 kb_init_controller(void)
 {
@@ -404,7 +410,7 @@ kb_init_controller(void)
 	(void)phy_io;
 
 	/* Route UTMI clock to DWC3 PIPE3 so HS-only host mode works without QMP SS PHY. */
-	dwc3_qcom_select_utmi_clk(&usb_io);
+	dwc3_qcom_select_utmi_clk(&usb_io, kb_phy_delay_ms);
 	delay_for_interval(1u, NSEC_PER_MSEC);
 
 	/* Proper DWC3 core soft reset (Linux dwc3_core_soft_reset) after PHY init. */

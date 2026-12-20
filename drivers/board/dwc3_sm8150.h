@@ -63,6 +63,10 @@
 
 /* Qualcomm DWC3 QSCRATCH wrapper (0x0a6f8800 / 0x0a8f8800, offset 0xf8800 inside USBx). */
 #define QSCRATCH_GENERAL_CFG        0xf8808u
+#define QSCRATCH_HS_PHY_CTRL        0xf8810u
+#define QSCRATCH_SS_PHY_CTRL        0xf8830u
+#define QSCRATCH_HS_VBUS_OVERRIDE   ((1u << 20) | (1u << 28))
+#define QSCRATCH_SS_PWR_PRESENT     (1u << 24)
 #define QSCRATCH_PIPE_UTMI_CLK_SEL  (1u << 0)
 #define QSCRATCH_PIPE3_PHYSTATUS_SW (1u << 3)
 #define QSCRATCH_PIPE_UTMI_CLK_DIS  (1u << 8)
@@ -114,9 +118,11 @@
 #define DWC3_GUCTL1                 0xc11cu
 #define DWC3_GSNPSID                0xc120u
 #define DWC3_VER_NUMBER             0xc1a0u
+#define DWC3_VER_TYPE               0xc1a4u
 #define DWC3_GUSB2PHYCFG0           0xc200u
 #define DWC3_GUSB3PIPECTL0          0xc2c0u
 #define DWC3_GFLADJ                 0xc630u
+#define DWC3_GUCTL3                 0xc60cu
 #define DWC3_GFLADJ_SM8150_DEFAULT  0x8c80c8a0u
 
 #define DWC3_GCTL_DSBLCLKGTNG       (1u << 0)
@@ -137,7 +143,9 @@
 #define DWC3_GSNPSID_DWC31          0x33310000u
 #define DWC3_GSNPSID_DWC32          0x33320000u
 #define DWC31_REVISION_170A         0x3137302au
+#define DWC31_VER_TYPE_GA           0x67612a2au
 #define DWC31_GUCTL1_IP_GAP_ADD_ON  (1u << 21)
+#define DWC31_GUCTL3_USB20_RETRY_DISABLE (1u << 16)
 
 #define DWC3_GUSB2PHYCFG_PHYIF      (1u << 3)
 #define DWC3_GUSB2PHYCFG_SUSPHY     (1u << 6)
@@ -188,6 +196,7 @@
 #define XHCI_OP_DCBAAP_HI           0x34u
 #define XHCI_OP_CONFIG              0x38u
 #define XHCI_OP_PORTSC(port)        (0x400u + 0x10u * (port))
+#define XHCI_OP_PORTPMSC(port)      (XHCI_OP_PORTSC(port) + 4u)
 
 #define XHCI_CMD_RUN                (1u << 0)
 #define XHCI_CMD_HCRST              (1u << 1)
@@ -243,6 +252,13 @@ dwc31_hs_host_guctl1(uint32_t guctl1, uint32_t revision)
 		guctl1 |= DWC31_GUCTL1_IP_GAP_ADD_ON;
 	}
 	return guctl1;
+}
+
+static inline bool
+dwc31_usb20_retry_quirk(uint32_t snpsid, uint32_t revision, uint32_t version_type)
+{
+	return (snpsid & DWC3_GSNPSID_MASK) == DWC3_GSNPSID_DWC31 &&
+	    revision == DWC31_REVISION_170A && version_type == DWC31_VER_TYPE_GA;
 }
 
 struct xhci_probe_info {
@@ -579,18 +595,23 @@ gcc_usb30_sec_enable(const struct dwc3_mmio *gcc_io, unsigned max_polls)
 }
 
 static inline void
-dwc3_qcom_select_utmi_clk(const struct dwc3_mmio *usb_io)
+dwc3_qcom_select_utmi_clk(const struct dwc3_mmio *usb_io, void (*delay_ms)(unsigned))
 {
-	if (usb_io == NULL || usb_io->read32 == NULL || usb_io->write32 == NULL) {
+	if (usb_io == NULL || usb_io->read32 == NULL || usb_io->write32 == NULL || delay_ms == NULL) {
 		return;
 	}
 	uint32_t v = usb_io->read32(usb_io->ctx, QSCRATCH_GENERAL_CFG);
 	v |= QSCRATCH_PIPE_UTMI_CLK_DIS;
 	usb_io->write32(usb_io->ctx, QSCRATCH_GENERAL_CFG, v);
+	(void)usb_io->read32(usb_io->ctx, QSCRATCH_GENERAL_CFG);
+	delay_ms(1u);
 	v |= QSCRATCH_PIPE_UTMI_CLK_SEL | QSCRATCH_PIPE3_PHYSTATUS_SW;
 	usb_io->write32(usb_io->ctx, QSCRATCH_GENERAL_CFG, v);
+	(void)usb_io->read32(usb_io->ctx, QSCRATCH_GENERAL_CFG);
+	delay_ms(1u);
 	v &= ~QSCRATCH_PIPE_UTMI_CLK_DIS;
 	usb_io->write32(usb_io->ctx, QSCRATCH_GENERAL_CFG, v);
+	(void)usb_io->read32(usb_io->ctx, QSCRATCH_GENERAL_CFG);
 }
 
 static inline bool
@@ -779,6 +800,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_TYPE_TRANSFER_EVENT 32u
 #define XHCI_TRB_TYPE_CMD_COMPLETION 33u
 #define XHCI_TRB_TYPE_PORT_STATUS_CHG 34u
+#define XHCI_TRB_TYPE_HOST_EVENT    37u
 
 #define XHCI_TRB_COMP_SUCCESS       1u
 #define XHCI_TRB_COMP_DATA_BUF_ERR  2u
@@ -789,6 +811,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_COMP_SHORT_PACKET  13u
 #define XHCI_TRB_COMP_RING_UNDERRUN 14u
 #define XHCI_TRB_COMP_RING_OVERRUN  15u
+#define XHCI_TRB_COMP_EVENT_RING_FULL 21u
 #define XHCI_TRB_COMP_MISSED_SERVICE 23u
 
 #define XHCI_HCCPARAMS1_CSZ         (1u << 2)

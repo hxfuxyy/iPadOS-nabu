@@ -60,6 +60,20 @@ xhci_port_connected_unchanged(uint32_t portsc)
 }
 
 static inline bool
+xhci_root_port_debounced(uint32_t portsc, uint64_t now, uint64_t *stable_since)
+{
+	if (!xhci_port_connected_unchanged(portsc)) {
+		*stable_since = 0;
+		return false;
+	}
+	if (*stable_since == 0) {
+		*stable_since = now;
+		return false;
+	}
+	return now - *stable_since >= 100000u;
+}
+
+static inline bool
 usb_hub_port_connected_unchanged(uint16_t status, uint16_t change)
 {
 	return (status & (USB_HUB_STAT_CONNECTION | USB_HUB_STAT_OVER_CURRENT)) ==
