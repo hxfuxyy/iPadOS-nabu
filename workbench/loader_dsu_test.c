@@ -726,6 +726,8 @@ static efi_block_io *block_bios[BLOCK_MAX_PARTS];
 static int block_dsu_part = 0, block_data_part = 1, block_write_part = -1, block_data_writable;
 static uint64_t hc_refused_reads, block_writes_refused, block_writes, block_write_bytes;
 static uint8_t block_buffer[BLOCK_BUFFER_SIZE];
+static uint8_t service_buffer[BLOCK_BUFFER_SIZE];
+static uint8_t *block_dma_buffer = service_buffer;
 #define READ_SYSREG(r) 0ULL
 
 static void clean_dcache(uint64_t a, uint64_t b)
@@ -763,7 +765,8 @@ static void mailbox_confinement(void)
 		block_shared.part[i].block_size = 4096;
 	}
 	block_shared.parts = 4;
-	memcpy(block_buffer, patch, 20480);
+	memset(block_buffer, 0xa5, sizeof(block_buffer));
+	memcpy(block_dma_buffer, patch, 20480);
 	block_data_writable = 1;
 	ask_data(1, BLOCK_OP_WRITE, 1, 4);
 	CHECK(!block_shared.answer.status && write_count == 2 && !written_outside,
@@ -786,6 +789,14 @@ static void mailbox_confinement(void)
 	CHECK(write_count == before, "no forbidden physical writes");
 	ask_data(1, BLOCK_OP_READ, 0, 1);
 	CHECK(!block_shared.answer.status, "read without write capability");
+	memset(block_dma_buffer, 0x5a, BLOCK_BUFFER_SIZE);
+	unsigned reads_before = read_count;
+	ask_data(0, BLOCK_OP_READ, 1, 4);
+	CHECK(!block_shared.answer.status && read_count == reads_before + 2 &&
+	      !memcmp(block_dma_buffer, patch, 4 * 4096) && block_dma_buffer[4 * 4096] == 0x5a,
+	      "system page-in reads the two extents into the service buffer");
+	CHECK(block_buffer[0] == 0xa5 && block_buffer[sizeof(block_buffer) - 1] == 0xa5,
+	      "mailbox never uses the static log readback buffer");
 	block_data_writable = 1;
 	flush_status = EFI_ERROR_BIT | 7;
 	ask_data(1, BLOCK_OP_FLUSH, 0, 0);

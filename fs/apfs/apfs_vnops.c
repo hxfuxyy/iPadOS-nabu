@@ -26,6 +26,7 @@
 
 /* How much is read out of a file at a time when copying into a uio. */
 
+extern void loader_log_line(const char *line);
 extern integer_t thread_kern_get_pri(thread_t thr);
 extern void thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run);
 
@@ -688,6 +689,20 @@ apfs_vnop_read(struct vnop_read_args *ap)
 	return error;
 }
 
+static void
+apfs_pagein_log(uint64_t id, off_t offset, size_t size, int error, unsigned retries)
+{
+	static unsigned reports;
+	unsigned n = os_atomic_inc_orig(&reports, relaxed);
+	char line[160];
+
+	if (n >= 8 && (n & (n - 1)) != 0)
+		return;
+	snprintf(line, sizeof(line), "apfs: pagein inode %llu offset %lld bytes %zu error %d retries %u\n",
+	    (unsigned long long)id, (long long)offset, size, error, retries);
+	loader_log_line(line);
+}
+
 /*
  * Page in.  Everything goes through apfs_read_file rather than the cluster layer: a
  * compressed file has no block mapping at all, and a plain one is read out of the extents
@@ -723,6 +738,7 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 		}
 	}
 	if (error) {
+		apfs_pagein_log(APFS_VP(vp)->an_ino.obj_id, offset, ap->a_size, error, 0);
 		if (!(ap->a_flags & UPL_NOCOMMIT)) {
 			ubc_upl_abort_range(upl, upl_offset, (upl_size_t)ap->a_size,
 			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
@@ -756,17 +772,23 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 			lp->pagein_calls++;
 			lp->pagein_bytes += ap->a_size;
 		}
-		error = apfs_read_file(&am->am_vol, &ino, &APFS_VP(vp)->an_cf, (uint64_t)at,
-		    dst, want, &got);
-		apfs_unlock(am);
+		unsigned retries = 0;
+		for (;;) {
+			error = apfs_read_file(&am->am_vol, &ino, &APFS_VP(vp)->an_cf, (uint64_t)at,
+			    dst, want, &got);
+			apfs_unlock(am);
+			if ((error != EIO && error != ENOMEM) || retries == 2)
+				break;
+			retries++;
+			apfs_lock(am);
+		}
 		os_atomic_dec(&am->am_nx.requests, relaxed);
-		if (error) {
+		if (!error && got == 0)
+			error = EIO;
+		if (error || retries)
+			apfs_pagein_log(ino.obj_id, at, want, error, retries);
+		if (error)
 			break;
-		}
-		if (got == 0) {
-			bzero(dst, (size_t)(end - at));
-			break;
-		}
 		at += got;
 
 		if ((uint64_t)at >= size && at < end) {

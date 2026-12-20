@@ -23,14 +23,14 @@ block_poll(void)
 			uint64_t sync_bytes = (op != BLOCK_OP_FLUSH && count <= BLOCK_BUFFER_SIZE / 4096)
 			    ? count * 4096 : 0;
 			if (sync_bytes != 0) {
-				flush_dcache((uint64_t)(uintptr_t)block_buffer,
-				    (uint64_t)(uintptr_t)block_buffer + sync_bytes);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + sync_bytes);
 			}
-			s = dsu_data_request(block_bios[part], op, lba, count, block_buffer, BLOCK_BUFFER_SIZE,
+			s = dsu_data_request(block_bios[part], op, lba, count, block_dma_buffer, BLOCK_BUFFER_SIZE,
 			    block_data_writable);
 			if (sync_bytes != 0 && op == BLOCK_OP_READ) {
-				flush_dcache((uint64_t)(uintptr_t)block_buffer,
-				    (uint64_t)(uintptr_t)block_buffer + sync_bytes);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + sync_bytes);
 			}
 			if (!EFI_ERROR(s) && op != BLOCK_OP_FLUSH) {
 				bytes = count * 4096;
@@ -53,8 +53,9 @@ block_poll(void)
 				s = 0x800000000000000FULL;
 				bytes = 0;
 			} else {
-				s = dsu_read(bio, lba * 4096, bytes, block_buffer);
-				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+				s = dsu_read(bio, lba * 4096, bytes, block_dma_buffer);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
 			if (block_write_part < 0 || part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
@@ -67,18 +68,18 @@ block_poll(void)
 			} else {
 				uint32_t want;
 
-				flush_dcache((uint64_t)(uintptr_t)block_buffer,
-				    (uint64_t)(uintptr_t)block_buffer + bytes);
-				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+				want = ufs_crc32(block_dma_buffer, bytes);
+				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
 				if (!EFI_ERROR(s)) {
 					if (bio->flush_blocks != NULL) {
 						s = bio->flush_blocks(bio);
 					}
-					if (!EFI_ERROR(s)) s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
-					flush_dcache((uint64_t)(uintptr_t)block_buffer,
-					    (uint64_t)(uintptr_t)block_buffer + bytes);
-					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
+					if (!EFI_ERROR(s)) s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
+					flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+					    (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+					if (!EFI_ERROR(s) && ufs_crc32(block_dma_buffer, bytes) != want) {
 						print("ufs: %d blocks from %d of darwin read back DIFFERENT\n",
 						    count, lba);
 						s = 0x800000000000000AULL;
@@ -90,9 +91,10 @@ block_poll(void)
 				}
 			}
 		} else if (op == BLOCK_OP_READ) {
-			s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+			flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+			s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
 
-			flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
+			flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
 		} else {
 			bytes = 0;
 		}

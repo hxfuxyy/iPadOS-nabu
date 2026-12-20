@@ -3861,7 +3861,8 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
     uint8_t *buf, size_t len, size_t *out)
 {
 	struct apfs_run runs[APFS_MAX_RUNS];
-	struct apfs_scratch *sc;
+	uint32_t bs = vol->nx->block_size;
+	uint8_t *bounce = NULL;
 	size_t done = 0;
 	int error = 0;
 
@@ -3871,10 +3872,6 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 	}
 	if (len > stream_size - off) {
 		len = (size_t)(stream_size - off);
-	}
-	sc = scratch_get(vol->nx);
-	if (sc == NULL) {
-		return ENOMEM;
 	}
 	while (done < len) {
 		uint32_t nruns = 0;
@@ -3889,9 +3886,16 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 			error = EIO;
 			break;
 		}
+		for (uint32_t i = 0; bounce == NULL && i < nruns; i++) {
+			if (runs[i].skew != 0 || runs[i].len % bs != 0) {
+				bounce = apfs_alloc(bs);
+				if (bounce == NULL)
+					return ENOMEM;
+			}
+		}
 		t0 = apfs_ticks();
 		nx_unlock(vol->nx);
-		error = stream_fetch(vol->nx, runs, nruns, covered, buf + done, sc->raw, &calls,
+		error = stream_fetch(vol->nx, runs, nruns, covered, buf + done, bounce, &calls,
 		    &bytes);
 		nx_relock(vol->nx);
 		vol->nx->data_calls += calls;
@@ -3902,7 +3906,8 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 		}
 		done += (size_t)covered;
 	}
-	scratch_put(vol->nx, sc);
+	if (bounce != NULL)
+		apfs_free(bounce, bs);
 	if (error == 0) {
 		*out = done;
 	}

@@ -27,21 +27,22 @@ struct fcase {
 	uint32_t         nruns;
 	struct apfs_run  runs[APFS_MAX_RUNS];
 	uint64_t         covered;
+	bool             no_bounce;
 };
 
 static const struct fcase cases[] = {
-	{ "whole blocks", 1, { { 0, 3, 0, 3 * BS } }, 3 * BS },
-	{ "starts and ends inside blocks", 1, { { 0, 5, 100, 2 * BS + 50 } }, 2 * BS + 50 },
-	{ "inside one block", 1, { { 0, 7, 10, 20 } }, 20 },
-	{ "ends where a block does", 1, { { 0, 10, 4000, 96 + BS } }, 96 + BS },
-	{ "a hole at the front", 1, { { 1000, 2, 0, 5000 } }, 6000 },
-	{ "a hole between two runs", 2, { { 0, 1, 0, BS }, { 2 * BS, 9, 0, BS } }, 3 * BS },
-	{ "a hole at the end", 1, { { 0, 4, 0, 100 } }, 2 * BS },
-	{ "no runs: all hole", 0, { { 0 } }, 5000 },
+	{ "whole blocks", 1, { { 0, 3, 0, 3 * BS } }, 3 * BS, true },
+	{ "starts and ends inside blocks", 1, { { 0, 5, 100, 2 * BS + 50 } }, 2 * BS + 50, false },
+	{ "inside one block", 1, { { 0, 7, 10, 20 } }, 20, false },
+	{ "ends where a block does", 1, { { 0, 10, 4000, 96 + BS } }, 96 + BS, false },
+	{ "a hole at the front", 1, { { 1000, 2, 0, 5000 } }, 6000, false },
+	{ "a hole between two runs", 2, { { 0, 1, 0, BS }, { 2 * BS, 9, 0, BS } }, 3 * BS, true },
+	{ "a hole at the end", 1, { { 0, 4, 0, 100 } }, 2 * BS, false },
+	{ "no runs: all hole", 0, { { 0 } }, 5000, true },
 	{ "eight runs, every one unaligned", 8, {
 		  { 0, 20, 1, 10 }, { 10, 21, 4095, 2 }, { 100, 22, 0, BS + 1 },
 		  { 2 * BS, 30, 2048, 2048 }, { 3 * BS, 31, 0, 1 }, { 3 * BS + 5, 40, 7, 3 * BS },
-		  { 7 * BS, 50, 4000, 200 }, { 8 * BS, 60, 0, 4 * BS } }, 12 * BS },
+		  { 7 * BS, 50, 4000, 200 }, { 8 * BS, 60, 0, 4 * BS } }, 12 * BS, false },
 };
 
 int
@@ -73,7 +74,7 @@ main(void)
 			memcpy(want + run->at, disk + run->addr * BS + run->skew, run->len);
 		}
 		memset(dst, 0xAA, sizeof(dst));
-		error = stream_fetch(&nx, fc->runs, fc->nruns, fc->covered, dst, bounce, &calls,
+		error = stream_fetch(&nx, fc->runs, fc->nruns, fc->covered, dst, fc->no_bounce ? NULL : bounce, &calls,
 		    &bytes);
 		if (error != 0 || memcmp(dst, want, fc->covered) != 0 || dst[fc->covered] != 0xAA) {
 			printf("  FAIL  %s (error %d)\n", fc->what, error);

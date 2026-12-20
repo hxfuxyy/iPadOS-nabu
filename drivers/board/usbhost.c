@@ -5528,6 +5528,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	int last_state = -1;
 	uint8_t last_misc = 0, last_sm = 0;
 	bool dark_said = false, have_last_sig = false;
+	bool detached_hold_logged = false;
 	bool port_detached = false, prior_sink_ready = false;
 	uint64_t next_sink_block_log_us = 0;
 	uint32_t last_sig = 0;
@@ -5669,9 +5670,14 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 
-			if (!host_engaged && usb0_owned_by_kernel &&
-			    (attachment != TYPEC_PARTNER_SINK || otg_fault_latched)) {
-				usbhost_release_usb0();
+			if (!host_engaged && usb0_owned_by_kernel) {
+				if (usbhost_return_to_loader(attachment, otg_fault_latched)) {
+					usbhost_release_usb0();
+				} else if (attachment == TYPEC_DETACHED && usbhost_handoff_available() &&
+				    !detached_hold_logged) {
+					detached_hold_logged = true;
+					hakios_say("usbhost: holding USB0 after detach\n");
+				}
 			}
 
 			if (!cp_busy && have_cmd && have_cfg && have_rt && !otg_inhibited && !otg_fault_latched && attachment == TYPEC_PARTNER_SINK &&

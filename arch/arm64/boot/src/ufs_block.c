@@ -1,6 +1,6 @@
 /* Part of the loader (included by loader.c, not compiled alone): ufs=2: the kernel reads the phone's storage through the loader: the page's place, the controller, the firmware's tables. */
-/* (8 KB is as far as this target aligns; the kernel maps whole 16 KB pages around both) */
 static struct loader_block block_shared __attribute__((aligned(0x2000)));
+static uint8_t *block_dma_buffer;
 static void block_io2_probe(efi_handle h, efi_block_io *bio);
 static int block_probe_requested;       /* ufs_probe=1: block_io2_probe() at block_start() */
 static efi_block_io *block_bios[BLOCK_MAX_PARTS];

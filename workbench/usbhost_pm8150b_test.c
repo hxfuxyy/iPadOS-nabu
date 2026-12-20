@@ -66,6 +66,12 @@ test_typec(void)
 	uint8_t connected = TYPEC_ATTACHED | TYPEC_DEBOUNCED;
 	uint8_t source = connected | TYPEC_LOCAL_SOURCE;
 	assert(typec_attachment(0, TYPEC_SRC_RD_OPEN) == TYPEC_DETACHED);
+	assert(!usbhost_return_to_loader(TYPEC_DETACHED, false));
+	assert(!usbhost_return_to_loader(TYPEC_UNSTABLE, false));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SINK, false));
+	assert(usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, false));
+	assert(usbhost_return_to_loader(TYPEC_FAULT, false));
+	assert(usbhost_return_to_loader(TYPEC_PARTNER_SINK, true));
 	assert(typec_attachment(TYPEC_ATTACHED | TYPEC_LOCAL_SOURCE, TYPEC_SRC_RD_OPEN) == TYPEC_UNSTABLE);
 	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0) == TYPEC_PARTNER_SOURCE);
 	assert(typec_attachment(source, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);

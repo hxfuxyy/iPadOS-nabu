@@ -56,6 +56,7 @@
 #include <libkern/crc.h>
 #include <vm/memory_types.h>
 #include "kernel.h"
+#include "log.h"
 #include "ufshc.h"
 
 #include "board.h"
@@ -66,6 +67,7 @@
 #define BLOCK_MAX_PARTS    160
 #define BLOCK_MAX_UNITS    16
 #define BLOCK_PART_UNIT    1u
+#define BLOCK_PART_DSU     2u
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
@@ -267,7 +269,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	if (ufs_pending_seq != 0) {
 		ufs_barrier();
 		if (ufs_page->answer.answered == ufs_pending_seq) {
-			printf("ufs: loader caught up on request %u: storage recovered\n", ufs_pending_seq);
+			hakios_say("ufs: loader caught up on request %u: storage recovered\n", ufs_pending_seq);
 			ufs_pending_seq = 0;
 		} else {
 			uint64_t drain_ms = 0;
@@ -279,7 +281,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 					return EIO;
 				}
 			}
-			printf("ufs: loader caught up on request %u after %llu ms: storage recovered\n",
+			hakios_say("ufs: loader caught up on request %u after %llu ms: storage recovered\n",
 			    ufs_pending_seq, drain_ms);
 			ufs_pending_seq = 0;
 		}
@@ -321,7 +323,7 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 				break;
 			}
 			if (ufs_timeouts++ < 8) {
-				printf("ufs: no answer from the loader to request %u in %u s (will retry when loader catches up)\n",
+				hakios_say("ufs: no answer from the loader to request %u in %u s (will retry when loader catches up)\n",
 				    seq, UFS_TIMEOUT_MS / 1000);
 			}
 			ufs_pending_seq = seq;
@@ -338,12 +340,12 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	}
 	status = ufs_page->answer.status;
 	if (status != 0) {
-		printf("ufs: %s: blocks %llu..%llu: the loader's %s failed (status %llx)\n", ufs_page->part[part].name,
-		       lba, lba + (count ? count - 1 : 0),
-		       op == BLOCK_OP_WRITE   ? "write"
-		       : op == BLOCK_OP_FLUSH ? "flush"
-					      : "read",
-		       (uint64_t)status);
+		if (ufs_errors < 8) {
+			hakios_say("ufs: %s: blocks %llu..%llu: the loader's %s failed (status %llx)\n",
+			    ufs_page->part[part].name, lba, lba + (count ? count - 1 : 0),
+			    op == BLOCK_OP_WRITE ? "write" : op == BLOCK_OP_FLUSH ? "flush" : "read",
+			    (uint64_t)status);
+		}
 		ufs_errors++;
 		return EIO;
 	}
@@ -357,7 +359,8 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	started = mach_absolute_time();
 
 	FlushPoC_DcacheRegion((vm_offset_t)ufs_buffer, (size_t)bytes);
-	memcpy(dst, ufs_buffer, (size_t)bytes);
+	if (dst != NULL)
+		memcpy(dst, ufs_buffer, (size_t)bytes);
 	{
 		uint64_t ns;
 
@@ -424,17 +427,9 @@ static int
 ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 {
 	uint64_t nbs = ufs_page->part[part].block_size, per = ufs_buffer_size / nbs;
-	static uint8_t *bounce;
 	int error = 0;
 
 	lck_mtx_lock(&ufs_lock);
-	if (bounce == NULL) {
-		bounce = kalloc_data(ufs_buffer_size, Z_WAITOK);
-		if (bounce == NULL) {
-			lck_mtx_unlock(&ufs_lock);
-			return ENOMEM;
-		}
-	}
 	if (ufshc_list_in()) {
 		if (ufs_mailbox_refused++ < 4) {
 			printf("ufs: %s: not asked of the loader while this kernel's own transfer list is in\n",
@@ -454,13 +449,21 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		if (take > len) {
 			take = len;
 		}
-		if (skip == 0 && take == count * nbs) {
-			error = ufs_request(BLOCK_OP_READ, part, first, count, dst, NULL);
-		} else {
-			error = ufs_request(BLOCK_OP_READ, part, first, count, bounce, NULL);
-			if (error == 0) {
-				memcpy(dst, bounce + skip, (size_t)take);
-			}
+		bool whole = skip == 0 && take == count * nbs;
+		unsigned retries = 0;
+		for (;;) {
+			error = ufs_request(BLOCK_OP_READ, part, first, count, whole ? dst : NULL, NULL);
+			if (error == 0 || ufs_pending_seq != 0 || ufs_closing || ufs_dead ||
+			    ufs_page->part[part].flags != BLOCK_PART_DSU || retries == 2)
+				break;
+			retries++;
+		}
+		if (error == 0 && !whole)
+			memcpy(dst, ufs_buffer + skip, (size_t)take);
+		if (error == 0 && retries != 0) {
+			static unsigned recovered;
+			if (recovered++ < 8)
+				hakios_say("ufs: dsu read recovered at block %llu after %u retries\n", first, retries);
 		}
 		offset += take;
 		dst += take;

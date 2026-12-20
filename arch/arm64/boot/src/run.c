@@ -204,6 +204,29 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
 	}
+	uint64_t dma_base = low_dma, dma_size = LOW_DMA_SIZE;
+	if (ufs_requested >= 2) {
+		uint64_t at;
+
+		if (low_dma != 0) {
+			at = (low_dma + LOW_DMA_SIZE - BLOCK_BUFFER_SIZE) & ~(PAGE_SIZE_MAX - 1);
+		} else if (block_dma_buffer != NULL) {
+			at = (uint64_t)(uintptr_t)block_dma_buffer;
+		} else {
+			at = LOW32_LIMIT - 1;
+			if (EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData,
+			    (BLOCK_BUFFER_SIZE + PAGE_SIZE_MAX - 4096) >> 12, &at))) {
+				print("ufs: cannot reserve a block service buffer below 4 GiB\n");
+				return 0;
+			}
+			at = (at + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+		}
+		block_dma_buffer = (uint8_t *)(uintptr_t)at;
+		if (low_dma == 0) {
+			dma_base = at;
+			dma_size = BLOCK_BUFFER_SIZE;
+		}
+	}
 	if (battery_requested) {
 		charger_start();
 	}
@@ -306,21 +329,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	for (const char *c = base_cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 		ba->commandLine[n++] = *c;
 	}
-	if (low_dma != 0) {
+	if (dma_base != 0) {
 		char text[48] = "lowdma=0x";
 		int k = 9;
 		for (int shift = 28; shift >= 0; shift -= 4) {
-			text[k++] = "0123456789abcdef"[(low_dma >> shift) & 0xF];
+			text[k++] = "0123456789abcdef"[(dma_base >> shift) & 0xF];
 		}
 
 		for (const char *m = " lowdma_mb="; *m; m++) {
 			text[k++] = *m;
 		}
-		if ((LOW_DMA_SIZE >> 20) >= 100) {
-			text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) / 100);
+		if ((dma_size >> 20) >= 100) {
+			text[k++] = (char)('0' + (dma_size >> 20) / 100);
 		}
-		text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) / 10 % 10);
-		text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) % 10);
+		text[k++] = (char)('0' + (dma_size >> 20) / 10 % 10);
+		text[k++] = (char)('0' + (dma_size >> 20) % 10);
 		text[k++] = ' ';
 		text[k] = 0;
 		for (const char *c = text; *c && n < BOOT_LINE_LENGTH - 1; c++) {

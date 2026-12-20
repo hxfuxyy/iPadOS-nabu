@@ -189,7 +189,7 @@ block_start(void)
 	block_shared.version = block_data_requested ? BLOCK_VERSION_DATA : BLOCK_VERSION;
 	block_shared.size = sizeof(block_shared);
 	block_shared.buffer_size = BLOCK_BUFFER_SIZE;
-	block_shared.buffer_pa = (uint64_t)(uintptr_t)block_buffer;
+	block_shared.buffer_pa = (uint64_t)(uintptr_t)block_dma_buffer;
 	clean_dcache((uint64_t)(uintptr_t)&block_shared, (uint64_t)(uintptr_t)&block_shared + sizeof(block_shared));
 	block_enabled = 1;
 	print("ufs: block service: %d partitions and %d units, page %x, buffer %x of %d KB\n",

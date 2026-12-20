@@ -33,7 +33,7 @@ said(const char *format, ...)
 #pragma GCC diagnostic ignored "-Wformat"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#define printf said
+#define printf(...) said(__VA_ARGS__)
 #include "board/ufs.c"
 #undef printf
 #pragma GCC diagnostic pop
@@ -111,6 +111,7 @@ static struct { uint32_t op, part; uint64_t lba, count; } asked[ASKED];
 static volatile unsigned asked_n;
 static volatile unsigned writes_asked, wrong_writes, too_long;
 static volatile int64_t answer_status;
+static volatile bool fail_once;
 static volatile bool silent;
 static volatile bool list_in;
 static unsigned flushes;
@@ -157,6 +158,10 @@ serve(void)
 	}
 	if (answer_status != 0) {
 		page->answer.status = answer_status;
+		if (fail_once) {
+			answer_status = 0;
+			fail_once = false;
+		}
 		return;
 	}
 	for (uint64_t i = 0; i < count; i++) {
@@ -340,6 +345,7 @@ reads_any_alignment(void)
 	hakios_ufs_init();
 	CHECK(fake_dev_pread("rufs_darwin", data, 5000, AT(7) + 100, &done) == 0 && done == 5000 && is_disk(DARWIN, 7 * 4096 + 100, data, 5000),
 	    "5000 bytes from the middle of block 7");
+	CHECK((uintptr_t)data > UINT32_MAX, "host destination above 4 GiB");
 	CHECK(asked_n == 1 && asked[0].lba == 7 && asked[0].count == 2, "the two blocks that hold them: %llu, %llu",
 	    (unsigned long long)asked[0].lba, (unsigned long long)asked[0].count);
 	asked_n = 0;
@@ -358,7 +364,11 @@ reads_any_alignment(void)
 	CHECK(fake_disk_read("ufs_super", 32, data, 4096, &resid) == 0 && resid == 4096, "at the end: nothing, and no error");
 	CHECK(fake_disk_read("ufs_super", 33, data, 4096, &resid) == EINVAL, "past it: refused");
 	CHECK(asked_n == 1, "and only the first of those three reached the loader: %u", asked_n);
-	CHECK(n("ufs_errors") == 0 && n("ufs_requests") == 6, "counted: %llu requests", (unsigned long long)n("ufs_requests"));
+	memset(data, 0xa5, sizeof(data));
+	CHECK(ufs_read_mailbox(DARWIN, AT(7) + 100, data + 1, 5000) == 0 &&
+	    is_disk(DARWIN, AT(7) + 100, data + 1, 5000) && data[0] == 0xa5 && data[5001] == 0xa5,
+	    "unaligned high destination copies only requested bytes");
+	CHECK(n("ufs_errors") == 0 && n("ufs_requests") == 7, "counted: %llu requests", (unsigned long long)n("ufs_requests"));
 }
 
 /* without ufs_write=1 nothing of the storage takes a write, whoever asks and wherever */
@@ -507,6 +517,28 @@ loader_fails(void)
 	    (unsigned long long)n("ufs_errors"), (unsigned long long)n("ufs_write_errors"));
 	answer_status = 0;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0 && done == 4096, "and the next request is asked as any other");
+}
+
+static void
+dsu_read_retry(void)
+{
+	static uint8_t data[8192];
+	size_t resid;
+
+	loader("");
+	partition(SUPER, "dsu", 4096, 32, 0, BLOCK_PART_DSU);
+	hakios_ufs_init();
+	answer_status = (int64_t)0x8000000000000007ULL;
+	fail_once = true;
+	CHECK(fake_disk_read("ufs_dsu", 1, data, sizeof(data), &resid) == 0 && resid == 0 &&
+	    is_disk(SUPER, 4096, data, sizeof(data)), "retry a failed page-in read");
+	CHECK(asked_n == 2 && asked[0].lba == asked[1].lba && asked[0].count == asked[1].count &&
+	    logged("ufs: dsu read recovered at block 1 after 1 retries"), "same request retried");
+	answer_status = (int64_t)0x8000000000000007ULL;
+	memset(data, 0xa5, sizeof(data));
+	CHECK(fake_disk_read("ufs_dsu", 1, data, sizeof(data), &resid) == EIO && resid == sizeof(data) &&
+	    data[0] == 0xa5 && data[sizeof(data) - 1] == 0xa5, "persistent error cannot publish bytes");
+	CHECK(asked_n == 5 && writes_asked == 0, "bounded retries are reads only");
 }
 
 static void
@@ -748,6 +780,7 @@ main(int argc, char **argv)
 	    {"partition_must_be_the_ports", partition_must_be_the_ports, 10},
 	    {"loader_fails", loader_fails, 1},
 	    {"loader_goes_silent", loader_goes_silent, 1},
+	    {"dsu_read_retry", dsu_read_retry, 1},
 	    {"not_while_the_list_is_in", not_while_the_list_is_in, 1},
 	    {"page_not_usable", page_not_usable, 12},
 	    {"closing", closing, 1},

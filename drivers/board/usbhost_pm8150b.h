@@ -483,6 +483,13 @@ enum usbhost_vbus_state {
 	USBHOST_VBUS_UNEXPECTED,
 };
 
+static inline bool
+usbhost_return_to_loader(enum typec_attachment attachment, bool fault)
+{
+	return fault || (attachment != TYPEC_PARTNER_SINK && attachment != TYPEC_DETACHED &&
+	    attachment != TYPEC_UNSTABLE);
+}
+
 static inline enum usbhost_vbus_state
 usbhost_vbus_state(enum typec_attachment attachment, uint8_t misc, uint8_t sm)
 {
