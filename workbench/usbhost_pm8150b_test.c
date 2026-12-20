@@ -161,6 +161,11 @@ test_source_vbus(void)
 	ctx.typec_misc = misc;
 	ctx.typec_sm = TYPEC_VSAFE5V;
 	assert(!usbhost_otg_desired(&ctx));
+	ctx.boost_active = true;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.boost_active = false;
+	ctx.typec_sm = 0;
+	assert(!usbhost_otg_desired(&ctx));
 	ctx.typec_sm = TYPEC_VSAFE0V;
 	ctx.dcdc_rt_sts = DCDC_OTG_OC;
 	assert(usbhost_otg_fault(ctx.dcdc_rt_sts));
@@ -234,6 +239,84 @@ test_capture(void)
 	model.replace_payload = false;
 	model.clear_token = true;
 	assert(pd_peek(model_read, &model, &frame) == PD_NO_FRAME && frame.length == 0);
+}
+
+static void
+test_typec_link_debounce(void)
+{
+	struct typec_sample host = { .source = 0x28, .fsm = 0x20, .sm = 0xb9, .misc = 0xcb };
+	struct typec_sample dip = host;
+	dip.sm = 0x99;
+	dip.misc &= (uint8_t)~TYPEC_DEBOUNCED;
+	struct typec_sample lost = { .sm = 0xd9, .misc = 0xc2 };
+	struct typec_sample sink = { .sink = 0x08, .fsm = 0x20, .sm = 0x19, .misc = 0x2b };
+	struct typec_sample cc_wait = sink;
+	cc_wait.misc &= (uint8_t)~TYPEC_DEBOUNCED;
+	struct typec_link link = {0};
+
+	assert(typec_port_attachment(host) == TYPEC_PARTNER_SINK);
+	assert(typec_port_attachment(lost) == TYPEC_FAULT);
+	assert(typec_source_hold_safe(dip));
+	assert(!typec_source_hold_safe(lost));
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 0) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 1000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 11000) == TYPEC_LINK_RECOVERED);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 12000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 22000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 32000) == TYPEC_LINK_LOST);
+
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 40000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, lost, TYPEC_DETACHED, false, 41000) == TYPEC_LINK_LOST);
+	host.fsm = 0;
+	assert(typec_port_attachment(host) == TYPEC_UNSTABLE);
+	host.misc |= TYPEC_VBUS_ERROR;
+	assert(typec_port_attachment(host) == TYPEC_FAULT);
+	assert(!typec_source_hold_safe(host));
+	host.misc = 0x42;
+	assert(typec_source_hold_safe(host));
+	host.misc |= TYPEC_WATER;
+	assert(!typec_source_hold_safe(host));
+	host.misc = 0x42 | TYPEC_VBUS_PRESENT;
+	assert(!typec_source_hold_safe(host));
+
+	assert(typec_port_attachment(sink) == TYPEC_PARTNER_SOURCE);
+	assert(typec_port_attachment(cc_wait) == TYPEC_UNSTABLE);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 50000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 51000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 71000) == TYPEC_LINK_RECOVERED);
+	sink.sink = 0x02;
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 72000) == TYPEC_LINK_STABLE);
+	sink.misc &= (uint8_t)~TYPEC_CC2;
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, true, 73000) == TYPEC_LINK_LOST);
+
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 80000) == TYPEC_LINK_STABLE);
+	cc_wait.misc &= (uint8_t)~TYPEC_CC2;
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 81000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 101001) == TYPEC_LINK_LOST);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 110000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 111000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, false, 112000) == TYPEC_LINK_LOST);
+
+	sink.misc = 0x39;
+	assert(typec_sink_rp_ma(sink.sink) == 3000u);
+	assert(typec_sink_fault(sink.misc, sink.sink));
+}
+
+static void
+test_typec_software_cc_debounce(void)
+{
+	struct typec_link candidate = {0};
+	const uint8_t cc1 = TYPEC_DEBOUNCED | TYPEC_ATTACHED;
+	const uint8_t cc2 = cc1 | TYPEC_CC2;
+
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 1000));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 100999));
+	assert(typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 101000));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc2, 101001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 201001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_UNSTABLE, cc2, 301001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 301002));
+	assert(typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 401002));
 }
 
 static void
@@ -1172,6 +1255,8 @@ test_typec_drp_and_otg_limit(void)
 	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, 0, true, 0));
 	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, false, 0));
 	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, true, DCDC_OTG_FAIL));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, TYPEC_VBUS_PRESENT, TYPEC_VSAFE0V, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, TYPEC_VBUS_ERROR, TYPEC_VSAFE5V, true, 0));
 	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SOURCE, TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0));
 
 	assert(!usbhost_typec_needs_drp(0x00u));
@@ -1734,6 +1819,8 @@ int
 main(void)
 {
 	test_typec();
+	test_typec_link_debounce();
+	test_typec_software_cc_debounce();
 	test_source_vbus();
 	test_source_caps();
 	test_capture();

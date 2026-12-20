@@ -556,7 +556,7 @@ usbhost_otg_desired(const struct smb5_otg_context *ctx)
 	if (ctx == NULL || !ctx->host_requested || ctx->usbnet_active || ctx->cp_active) {
 		return false;
 	}
-	if (ctx->attachment != TYPEC_PARTNER_SINK) {
+	if (ctx->attachment != TYPEC_PARTNER_SINK || (ctx->typec_misc & TYPEC_VBUS_ERROR)) {
 		return false;
 	}
 	if (usbhost_otg_fault(ctx->dcdc_rt_sts)) {
@@ -565,16 +565,9 @@ usbhost_otg_desired(const struct smb5_otg_context *ctx)
 	if ((ctx->otg_cfg & DCDC_OTG_HW_ENABLE) != 0) {
 		return false;
 	}
-	if (usbhost_vbus_state(ctx->attachment, ctx->typec_misc, ctx->typec_sm) ==
-	    USBHOST_VBUS_UNEXPECTED) {
-		return false;
-	}
-	bool boost_on = ctx->boost_active || (ctx->otg_cmd & DCDC_OTG_ENABLE) != 0;
-	if (!boost_on && ((ctx->typec_misc & TYPEC_VBUS_PRESENT) != 0 ||
-	    (ctx->typec_sm & TYPEC_VSAFE5V) != 0)) {
-		return false;
-	}
-	return true;
+	enum usbhost_vbus_state vbus = usbhost_vbus_state(ctx->attachment, ctx->typec_misc, ctx->typec_sm);
+	return (ctx->otg_cmd & DCDC_OTG_ENABLE) ? vbus != USBHOST_VBUS_UNEXPECTED :
+	    vbus == USBHOST_VBUS_SAFE0;
 }
 
 static inline struct smb5_otg_result
@@ -633,7 +626,8 @@ usbhost_otg_ramp_ready(enum typec_attachment attachment, uint8_t misc, uint8_t s
     bool have_rt, uint8_t rt)
 {
 	return attachment == TYPEC_PARTNER_SINK && have_rt && !usbhost_otg_fault(rt) &&
-	    ((sm & TYPEC_VSAFE5V) != 0 || (misc & TYPEC_VBUS_PRESENT) != 0);
+	    !(misc & TYPEC_VBUS_ERROR) &&
+	    (sm & (TYPEC_VSAFE0V | TYPEC_VSAFE5V)) == TYPEC_VSAFE5V;
 }
 
 static inline bool
