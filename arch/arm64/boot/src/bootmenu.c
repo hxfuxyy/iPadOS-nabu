@@ -1,7 +1,8 @@
 /* Part of the loader (included by loader.c, not compiled alone): the menu shown when HakiOS starts. Volume moves, power chooses. */
 /* ------------------------------------------------------------------------ */
 
-#define BOOT_MENU_WAIT_S        3
+#define BOOT_MENU_WINDOW_MS     400
+#define BOOT_MENU_PM_VOL_UP     0x0c5u
 #define BOOT_MENU_SCAN_DOWN     0x02
 #define BOOT_MENU_SCAN_POWER    0x0102
 #define BOOT_MENU_RED           0x00e8170f
@@ -162,12 +163,11 @@ boot_menu_header(void)
 }
 
 static void
-boot_menu_draw(int selected, int seconds)
+boot_menu_draw(int selected)
 {
 	const uint32_t white = 0x00ffffff, grey = 0x00808080, green = 0x0034c759;
 	uint32_t scale = boot_menu_scale(), line = 12 * scale, cx = SCREEN.width / 2;
 	uint32_t y = boot_menu_header();
-	char count[2] = { 0, 0 };
 
 	for (int i = 0; i < boot_menu_count; i++, y += line) {
 		uint32_t w = boot_menu_text_width(boot_menu_items[i], scale);
@@ -177,10 +177,65 @@ boot_menu_draw(int selected, int seconds)
 	}
 	y += line;
 	boot_menu_center("VOL+/VOL- MOVE   POWER SELECT", y, scale, grey);
-	if (seconds > 0) {
-		count[0] = (char)('0' + seconds % 10);
-		boot_menu_center(count, y + line, scale, grey);
+}
+
+static struct smb5_chan
+boot_menu_channel(uint32_t id)
+{
+	struct smb5_chan channel = { 0 };
+
+	if (PLAT->spmi.core == 0 || PLAT->spmi.cnfg == 0 || PLAT->spmi.observer == 0) return channel;
+	uint32_t n_ch = smb5_rd(PLAT->spmi.core + SMB5_ARB_FEATURES) & 0x7ffu;
+	if (n_ch == 0 || n_ch > SMB5_ARB_MAX) n_ch = SMB5_ARB_MAX;
+	for (uint32_t n = 0; n < n_ch; n++) {
+		uint32_t ppid = (smb5_rd(PLAT->spmi.core + SMB5_ARB_CHANNEL(n)) >> 8) & 0xfffu;
+		if (ppid != id) continue;
+		uint32_t owner = smb5_rd(PLAT->spmi.cnfg + SMB5_ARB_OWNER(n)) & 7u;
+		if (!channel.found || owner == PLAT->spmi.ee) {
+			channel.found = 1;
+			channel.owner = owner;
+			channel.observer = PLAT->spmi.observer + SMB5_OBS_SYSTEM * PLAT->spmi.ee + SMB5_OBS_CHANNEL * n;
+		}
 	}
+	return channel;
+}
+
+static struct smb5_chan boot_menu_vol_up;
+
+static int
+boot_menu_vol_up_held(void)
+{
+	uint8_t status;
+
+	return smb5_read(&boot_menu_vol_up, 0x10, &status, 1) && !(status & 1u);
+}
+
+static int
+boot_menu_requested(void)
+{
+	efi_simple_input *keys = ST->con_in;
+	uint8_t id[2], config[7];
+	int held = 0;
+	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), start = READ_SYSREG(CNTVCT_EL0);
+
+	if (keys == NULL) return 0;
+	boot_menu_vol_up = boot_menu_channel(BOOT_MENU_PM_VOL_UP);
+	if (!smb5_read(&boot_menu_vol_up, 0x04, id, 2) || id[0] != 0x10 ||
+	    (id[1] < 0x10 || id[1] > 0x13) || !smb5_read(&boot_menu_vol_up, 0x40, config, 7) ||
+	    (config[0] & 3u) != 0 || (config[2] & 7u) >= 4 || !(config[6] & 0x80u)) {
+		boot_menu_vol_up.found = 0;
+	}
+	do {
+		efi_input_key key;
+		if (!EFI_ERROR(keys->read_key_stroke(keys, &key)) && key.scan_code == OFFMODE_SCAN_UP) return 1;
+		if (boot_menu_vol_up_held()) {
+			if (++held == 2) return 1;
+		} else {
+			held = 0;
+		}
+		BS->stall(10000);
+	} while (READ_SYSREG(CNTVCT_EL0) - start < freq * BOOT_MENU_WINDOW_MS / 1000);
+	return 0;
 }
 
 static void
@@ -190,19 +245,7 @@ boot_menu_pwr_init(struct boot_menu_pwr *p)
 
 	memset(p, 0, sizeof(*p));
 	p->last = -1;
-	if (PLAT->spmi.core == 0 || PLAT->spmi.cnfg == 0 || PLAT->spmi.observer == 0) return;
-	uint32_t n_ch = smb5_rd(PLAT->spmi.core + SMB5_ARB_FEATURES) & 0x7ffu;
-	if (n_ch == 0 || n_ch > SMB5_ARB_MAX) n_ch = SMB5_ARB_MAX;
-	for (uint32_t n = 0; n < n_ch; n++) {
-		uint32_t ppid = (smb5_rd(PLAT->spmi.core + SMB5_ARB_CHANNEL(n)) >> 8) & 0xfffu;
-		if (ppid != BOOT_MENU_PM_PON) continue;
-		uint32_t owner = smb5_rd(PLAT->spmi.cnfg + SMB5_ARB_OWNER(n)) & 7u;
-		if (!p->pon.found || owner == PLAT->spmi.ee) {
-			p->pon.found = 1;
-			p->pon.owner = owner;
-			p->pon.observer = PLAT->spmi.observer + SMB5_OBS_SYSTEM * PLAT->spmi.ee + SMB5_OBS_CHANNEL * n;
-		}
-	}
+	p->pon = boot_menu_channel(BOOT_MENU_PM_PON);
 	if (!p->pon.found || !smb5_read(&p->pon, BOOT_MENU_PON_TYPE_REG, id, 2) || id[0] != BOOT_MENU_PON_TYPE) return;
 	if (id[1] == BOOT_MENU_PON_GEN2) p->mask = BOOT_MENU_PON_GEN2_PWR;
 	else if (id[1] == BOOT_MENU_PON_HLOS) p->mask = BOOT_MENU_PON_HLOS_PWR;
@@ -271,9 +314,8 @@ static enum boot_menu_choice
 boot_menu(int with_usb)
 {
 	efi_simple_input *keys = ST->con_in;
-	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), start = READ_SYSREG(CNTVCT_EL0);
 	struct boot_menu_pwr pwr;
-	int selected = BOOT_MENU_HAKIOS, waiting = 1, shown = -1;
+	int selected = BOOT_MENU_HAKIOS, shown = -1, opening = 1;
 
 	if (SCREEN.base == 0 || keys == NULL) return BOOT_MENU_HAKIOS;
 	boot_android = boot_android_find();
@@ -283,14 +325,13 @@ boot_menu(int with_usb)
 	boot_menu_pwr_init(&pwr);
 	screen_quiet = 1;
 	for (;;) {
-		uint64_t now = READ_SYSREG(CNTVCT_EL0);
-		int left = waiting ? BOOT_MENU_WAIT_S - (int)((now - start) / freq) : 0;
-		int act;
+		int act = boot_menu_poll(keys, &pwr);
 
-		if (waiting && left <= 0) break;
-		act = boot_menu_poll(keys, &pwr);
+		if (opening) {
+			if (act == BOOT_MENU_ACT_UP) act = BOOT_MENU_ACT_NONE;
+			else if (!boot_menu_vol_up_held()) opening = 0;
+		}
 		if (act != BOOT_MENU_ACT_NONE) {
-			waiting = 0;
 			if (act == BOOT_MENU_ACT_SELECT) {
 				if (selected != BOOT_MENU_RESET || boot_menu_confirm_reset(keys, &pwr, with_usb)) break;
 			} else if (act == BOOT_MENU_ACT_UP) {
@@ -300,9 +341,9 @@ boot_menu(int with_usb)
 			}
 			shown = -1;
 		}
-		if (shown != selected * 10 + left) {
-			boot_menu_draw(selected, left);
-			shown = selected * 10 + left;
+		if (shown != selected) {
+			boot_menu_draw(selected);
+			shown = selected;
 		}
 		if (with_usb) usb_poll_command();
 		if (wdt_armed) wdt_pet();

@@ -62,8 +62,8 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Feature | | Notes |
 |---|:-:|---|
 | UEFI loader | ✅ | Project Silicium chainloader |
-| Boot menu | ✅ | HakiOS, data reset, charging, fastboot, power off, Android |
-| Offline charging screen | ✅ | Level, charger type, currents; light off after 5 s, any key wakes it |
+| Boot menu | ✅ | Hold or press Vol+ at the UEFI logo to open: HakiOS, data reset, charging, fastboot, power off, Android |
+| Offline charging screen | ✅ | Select CHARGING from the boot menu. Level, charger type, currents; light off after 5 s, any key wakes it |
 | Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
 | Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |

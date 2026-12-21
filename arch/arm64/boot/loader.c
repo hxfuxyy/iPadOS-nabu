@@ -74,7 +74,7 @@
 #include "src/commands.c"
 #include "src/smb5.c"             /* the charger's currents while the system is off */
 #include "src/panel_light.c"      /* the LCD's light while the system is off */
-#include "src/offmode.c"          /* the charger switched the tablet on: charge with the system off */
+#include "src/offmode.c"
 #include "src/bootmenu.c"          /* the menu when HakiOS starts */
 #include "src/start.c"
 
@@ -89,6 +89,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	ST = st;
 	BS = st->bs;
 	IMAGE = image;
+	screen_quiet = 1;
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	print("== XNULOADER v3 ==\n");
@@ -111,6 +112,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	PLAT = NULL;
 	if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP)) || GOP == NULL ||
 	    GOP->mode == NULL || GOP->mode->info == NULL || GOP->mode->fb_base == 0) {
+		screen_quiet = 0;
 		print("Nabu display is unavailable\n");
 		return EFI_ERROR_BIT | 3;
 	}
@@ -125,9 +127,12 @@ efi_main(efi_handle image, efi_system_table *st)
 		}
 	}
 	if (PLAT == NULL || !str_eq(PLAT->name, "nabu")) {
+		screen_quiet = 0;
 		print("Unsupported framebuffer at %x\n", SCREEN.base);
 		return EFI_ERROR_BIT | 3;
 	}
+	int menu_requested = boot_menu_requested();
+	screen_quiet = 0;
 	print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	print("platform %s\n", PLAT->name);
 	if (str_eq(PLAT->name, "nabu")) {
@@ -168,7 +173,7 @@ efi_main(efi_handle image, efi_system_table *st)
 		have_payload = parse_payload(&pi, 0);
 	}
 	if (have_payload) {
-		start_payload(&pi);
+		start_payload(&pi, menu_requested);
 	}
 	reboot();
 	return 0;

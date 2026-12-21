@@ -1,4 +1,3 @@
-/* Part of the loader (included by loader.c, not compiled alone): off-mode charging, when the charger, not the power key, switched the tablet on. */
 #include "../../../../drivers/board/battery_core.h"
 
 static int offmode_shown_tenths = -1;
@@ -30,7 +29,6 @@ typedef struct efi_simple_input {
 } efi_simple_input;
 
 #define OFFMODE_SCAN_UP     0x01
-#define OFFMODE_LOW_PERCENT 15
 #define OFFMODE_CAPACITY_MAH 8720u
 #define OFFMODE_AWAKE_S     5
 #define OFFMODE_UNPLUGGED_S 3
@@ -280,22 +278,6 @@ offmode_prepare_charging(void)
 	if (!PLAT->uefi_charger) return;
 	charger_start();
 	smb5_charge_enable();
-}
-
-static int
-offmode_wanted(void)
-{
-	uint8_t offmode = 0, present = 0;
-
-	if (!PLAT->uefi_charger) return 0;
-	charger_start();
-	if (CHARGER_EX == NULL || EFI_ERROR(CHARGER_EX->is_offmode_charging(&offmode))) return 0;
-	if (EFI_ERROR(CHARGER_EX->get_charger_presence(&present))) present = 0;
-	charger_poll();
-	int low = (charger_shared.flags & LOADER_BATTERY_VALID) && charger_shared.soc_percent < OFFMODE_LOW_PERCENT;
-	print("offmode: charger boot %d, charger present %d, battery %d%%\n", (uint64_t)offmode, (uint64_t)present,
-	    (uint64_t)(int64_t)charger_shared.soc_percent);
-	return present && (offmode || low);
 }
 
 static void

@@ -18,6 +18,8 @@ flags=(-std=c11 -Wall -Wextra -Werror -O2)
 "$scratch/dsu" data_confinement
 "$scratch/dsu" mailbox_confinement
 "$cc_bin" "${flags[@]}" -pthread workbench/loader_usb_isolation_test.c -o "$scratch/loader_usb_isolation"
+"$cc_bin" "${flags[@]}" workbench/loader_start_test.c -o "$scratch/loader_start"
+"$scratch/loader_start" startup
 "$scratch/loader_usb_isolation"
 "$cc_bin" "${flags[@]}" -Iarch/arm64/boot workbench/loader_window_test.c -o "$scratch/window"
 for scenario in $("$scratch/window"); do

@@ -50,12 +50,12 @@ The script replaces any existing DSU and creates a 2 GiB data partition; use the
 
 ## Boot menu
 
-On every start the loader shows the HakiOS mark and a menu for 3 seconds. **Vol-** moves, **Vol+** chooses; without a key HakiOS starts.
+HakiOS starts directly by default. Hold or press **Vol+** while the UEFI logo is shown to open the boot menu. **Vol+/Vol-** move between items and **Power** selects.
 
 | Item | What it does |
 | --- | --- |
 | HAKIOS | The normal start, with `/private/var` on the HFS+ data volume. |
-| RESET DATA | After a confirmation (**Vol+** erases, **Vol-** goes back), formats the data volume empty, then starts. |
+| RESET DATA | After a confirmation (**Power** erases, either volume key goes back), formats the data volume empty, then starts. |
 | CHARGING | The charging screen. |
 | FASTBOOT | Stays in the loader's fastboot (`xnuloader`). |
 | POWER OFF | Switches the tablet off. |
@@ -63,7 +63,7 @@ On every start the loader shows the HakiOS mark and a menu for 3 seconds. **Vol-
 
 ## Charging screen
 
-When the charger switches the tablet on, or the battery is under 15 %, the loader stays on a charging screen instead of starting the system. It shows the battery level, a speed indicator (green and fast while fast charging, amber otherwise), the charger type, voltage, input and battery currents, and the estimated charge in mAh. The loader switches charging on and detects the charger itself, at 5 V up to 3 A. **Vol+** starts HakiOS (Power does not); unplugging the charger switches the tablet off.
+Select **CHARGING** in the boot menu to open the charging screen. Power-on, reboot and RAM boot start HakiOS directly even with a charger connected or a firmware charger-boot indication. It shows the battery level, a speed indicator (green and fast while fast charging, amber otherwise), the charger type, voltage, input and battery currents, and the estimated charge in mAh. The loader switches charging on and detects the charger itself, at 5 V up to 3 A. **Vol+** starts HakiOS (Power does not); unplugging the charger switches the tablet off.
 
 ## Logs and files over USB
 

@@ -1,6 +1,6 @@
 /* Startup policy, shared by the real entry point and the host test. */
 static void
-start_payload(const struct payload_info *pi)
+start_payload(const struct payload_info *pi, int menu_requested)
 {
 	int usb_ready, stay = 0;
 
@@ -8,9 +8,7 @@ start_payload(const struct payload_info *pi)
 	lastlog_load();
 	usb_ready = pi->usb_mode && usb_start();
 	offmode_prepare_charging();
-	if (pi->autoboot && offmode_wanted()) {
-		offmode_charge(usb_ready);
-	} else if (pi->autoboot) {
+	if (pi->autoboot && menu_requested) {
 		switch (boot_menu(usb_ready)) {
 		case BOOT_MENU_CHARGE:
 			offmode_charge(usb_ready);
@@ -26,7 +24,7 @@ start_payload(const struct payload_info *pi)
 		}
 	}
 	if (pi->autoboot) {
-		smb5_apsd_kick(usb_ready && usb_connected);
+		smb5_apsd_kick(usb_ready);
 	}
 
 	if (!stay && (!usb_ready || pi->autoboot)) {
