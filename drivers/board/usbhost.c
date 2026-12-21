@@ -857,11 +857,14 @@ usb_send_cmd_locked(struct xhci_trb cmd, struct xhci_trb *comp_out)
 	return false;
 }
 
+static uint32_t usb_root_portsc_locked(uint8_t port);
+
 static bool
-usb_wait_sync_xfer_locked(unsigned timeout_ms, struct xhci_trb *ev_out)
+usb_wait_sync_xfer_locked(unsigned timeout_ms, uint8_t root_port, struct xhci_trb *ev_out)
 {
 	for (unsigned elapsed = 0; elapsed < timeout_ms; elapsed++) {
-		if (!usb_xhci_running) {
+		if (!usb_xhci_running || (root_port != 0 &&
+		    (!usb_session_wanted || !(usb_root_portsc_locked(root_port) & XHCI_PORTSC_CCS)))) {
 			usb_sync_slot = 0;
 			usb_sync_dci = 0;
 			return false;
@@ -941,7 +944,7 @@ usb_ctrl_xfer_locked(uint8_t slot_id, struct xhci_ring *ep0, struct xhci_trb set
 	usb_ring_doorbell(slot_id, 1u);
 
 	struct xhci_trb ev;
-	if (!usb_wait_sync_xfer_locked(USB_CTRL_TIMEOUT_MS, &ev)) {
+	if (!usb_wait_sync_xfer_locked(USB_CTRL_TIMEOUT_MS, 0u, &ev)) {
 		usb_abort_timed_out_td_locked(slot_id, 1u, ep0);
 		return false;
 	}
@@ -1036,6 +1039,9 @@ usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, 
 		return false;
 	}
 	uint8_t slot_id = disk->slot_id;
+	struct usb_slot_dev *dev = usb_find_slot_locked(slot_id);
+	if (dev == NULL || !(usb_root_portsc_locked(dev->route.root_port) & XHCI_PORTSC_CCS))
+		return false;
 	uint8_t dci = dir_in ? disk->bulk_in_dci : disk->bulk_out_dci;
 	struct xhci_ring *ring = dir_in ? &disk->bulk_in_ring : &disk->bulk_out_ring;
 	uint32_t ring_off = USB_MSC_RING_OFF(slot_id - 1u, dir_in ? 0u : 1u);
@@ -1057,7 +1063,7 @@ usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, 
 		usb_ring_doorbell(slot_id, dci);
 
 		struct xhci_trb ev;
-		if (!usb_wait_sync_xfer_locked(USB_BULK_TIMEOUT_MS, &ev)) {
+		if (!usb_wait_sync_xfer_locked(USB_BULK_TIMEOUT_MS, dev->route.root_port, &ev)) {
 			disk->last_cc = 0xffu;
 			usb_abort_timed_out_td_locked(slot_id, dci, ring);
 			return false;
@@ -1079,7 +1085,6 @@ usb_bulk_xfer_locked(struct usb_msc_disk *disk, uint32_t dma_off, uint32_t len, 
 		if (cc != XHCI_TRB_COMP_USB_XACT_ERR || attempt != 0) {
 			return false;
 		}
-		struct usb_slot_dev *dev = usb_find_slot_locked(slot_id);
 		uint32_t failed_portsc = dev != NULL ? usb_root_portsc_locked(dev->route.root_port) : 0u;
 		bool retry = dev != NULL && xhci_bulk_can_retry(len, resid, dev->route.tt_hub_slot) &&
 		    usb_msc_path_ready_locked(dev) &&
