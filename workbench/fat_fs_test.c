@@ -235,6 +235,27 @@ make_exfat_image(size_t *out_size)
 	return img;
 }
 
+struct directory_page {
+	uint32_t next;
+	unsigned count;
+	unsigned total;
+};
+
+static int
+collect_directory_page(void *ctx, const char *name, size_t len,
+    const struct fat_node_info *info)
+{
+	struct directory_page *page = ctx;
+	if (page->count == 7) return EEXIST;
+	char expected[16];
+	int n = snprintf(expected, sizeof(expected), "F%03u.TXT", page->total);
+	assert(n > 0 && len == (size_t)n && memcmp(name, expected, len) == 0);
+	page->next = info->lfn_start_index + info->entry_count;
+	page->count++;
+	page->total++;
+	return 0;
+}
+
 static void
 test_populated_mount_reads(bool exfat)
 {
@@ -262,8 +283,19 @@ test_populated_mount_reads(bool exfat)
 	assert(fat_mount(&vol, &io, FAT_KIND_ANY, false) == 0);
 	assert(mv.reads < 80);
 	fat_root_info(&vol, &root);
+	mv.reads = 0;
 	assert(fat_lookup(&vol, &root, "F079.TXT", 8, &file) == 0);
 	assert(file.size == 1);
+	assert(mv.reads < 40);
+	mv.reads = 0;
+	struct directory_page page = {0};
+	int error;
+	do {
+		page.count = 0;
+		error = fat_readdir_from(&vol, &root, page.next, collect_directory_page, &page);
+	} while (error == EEXIST);
+	assert(error == 0 && page.total == 80);
+	assert(mv.reads < 80);
 	assert(fat_unmount(&vol) == 0);
 	free(img);
 }

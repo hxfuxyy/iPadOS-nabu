@@ -276,6 +276,7 @@ static int
 device_io(struct fat_vol *vol, bool write, uint64_t off, void *buf, size_t len)
 {
 	if (vol->io_error) return vol->io_error;
+	vol->cache_off = UINT64_MAX;
 	if (write) {
 		if (off >= vol->fat_offset && off < vol->fat_offset + vol->fat_size * vol->num_fats)
 			vol->cursor_first = 0;
@@ -308,7 +309,7 @@ vol_read_bytes(struct fat_vol *vol, uint64_t off, void *buf, size_t len)
 		if (take > len) {
 			take = len;
 		}
-		if (!vol->scanning || vol->cache_off != s_off) {
+		if (!vol->scanning || vol->io_error || vol->cache_off != s_off) {
 			int err = device_io(vol, false, s_off, sec, bps);
 			if (err != 0) return err;
 			vol->cache_off = s_off;
@@ -1129,7 +1130,7 @@ static int
 msdos_scan_dir(struct fat_vol *vol, const struct fat_node_info *dir,
     const uint16_t *target_u16, size_t target_len,
     struct fat_node_info *found_out, fat_readdir_cb cb, void *cb_ctx,
-    const uint8_t *check_sfn, bool *sfn_exists)
+    const uint8_t *check_sfn, bool *sfn_exists, uint32_t start)
 {
 	uint16_t lfn_buf[FAT_MAX_NAME_UTF16 + 13u];
 	bool lfn_active = false;
@@ -1138,7 +1139,7 @@ msdos_scan_dir(struct fat_vol *vol, const struct fat_node_info *dir,
 	uint32_t lfn_start = 0u;
 	uint32_t lfn_entries = 0u;
 
-	for (uint32_t idx = 0u; idx < FAT_MAX_DIR_ENTRIES; idx++) {
+	for (uint32_t idx = start; idx < FAT_MAX_DIR_ENTRIES; idx++) {
 		uint8_t ent[FAT_DIRENT_SIZE];
 		int err = dir_read_entry(vol, dir, idx, ent);
 		if (err == ENOENT) {
@@ -1292,9 +1293,9 @@ exfat_name_hash(const struct fat_vol *vol, const uint16_t *name, size_t len)
 static int
 exfat_scan_dir(struct fat_vol *vol, const struct fat_node_info *dir,
     const uint16_t *target_u16, size_t target_len,
-    struct fat_node_info *found_out, fat_readdir_cb cb, void *cb_ctx)
+    struct fat_node_info *found_out, fat_readdir_cb cb, void *cb_ctx, uint32_t start)
 {
-	for (uint32_t idx = 0u; idx < EXFAT_MAX_DIR_ENTRIES; ) {
+	for (uint32_t idx = start; idx < EXFAT_MAX_DIR_ENTRIES; ) {
 		uint8_t ent[FAT_DIRENT_SIZE];
 		int err = dir_read_entry(vol, dir, idx, ent);
 		if (err == ENOENT) {
@@ -1764,7 +1765,7 @@ finish_mount(struct fat_vol *vol)
 	struct fat_node_info root;
 	fat_root_info(vol, &root);
 	vol->scanning = true;
-	vol->cache_off = (uint64_t)-1;
+	vol->cache_off = UINT64_MAX;
 	if (vol->io.alloc && vol->io.free) {
 		vol->scan_fat = vol->io.alloc(FAT_SCAN_READ_SIZE);
 		vol->scan_fat_off = UINT64_MAX;
@@ -1794,6 +1795,7 @@ fat_mount(struct fat_vol *vol, const struct fat_io *io,
 	vol->bytes_per_sector = 512u;
 	vol->total_sectors = 16u;
 	vol->next_free = 2u;
+	vol->cache_off = UINT64_MAX;
 
 	uint8_t bs[512];
 	uint32_t block = io->block_size ? io->block_size : 512u;
@@ -1847,7 +1849,7 @@ fat_mount(struct fat_vol *vol, const struct fat_io *io,
 		err = check_boot(vol);
 		if (err) return err;
 		vol->scanning = true;
-		vol->cache_off = (uint64_t)-1;
+		vol->cache_off = UINT64_MAX;
 		struct fat_node_info root;
 		fat_root_info(vol, &root);
 		uint32_t root_count;
@@ -1855,7 +1857,7 @@ fat_mount(struct fat_vol *vol, const struct fat_io *io,
 		if (err) return err;
 		if ((uint64_t)root_count * vol->cluster_size > (uint64_t)EXFAT_MAX_DIR_ENTRIES * FAT_DIRENT_SIZE)
 			return EFBIG;
-		err = exfat_scan_dir(vol, &root, NULL, 0u, NULL, NULL, NULL);
+		err = exfat_scan_dir(vol, &root, NULL, 0u, NULL, NULL, NULL, 0u);
 		if (err != 0) {
 			return err;
 		}
@@ -2047,23 +2049,38 @@ fat_lookup(struct fat_vol *vol, const struct fat_node_info *dir,
 	if (u16_len == 0u) {
 		return EINVAL;
 	}
-	if (vol->kind == FAT_KIND_EXFAT) {
-		return exfat_scan_dir(vol, dir, u16, u16_len, out, NULL, NULL);
-	}
-	return msdos_scan_dir(vol, dir, u16, u16_len, out, NULL, NULL, NULL, NULL);
+	bool scanning = vol->scanning;
+	if (!scanning) vol->cache_off = UINT64_MAX;
+	vol->scanning = true;
+	int error = vol->kind == FAT_KIND_EXFAT ?
+	    exfat_scan_dir(vol, dir, u16, u16_len, out, NULL, NULL, 0u) :
+	    msdos_scan_dir(vol, dir, u16, u16_len, out, NULL, NULL, NULL, NULL, 0u);
+	vol->scanning = scanning;
+	return error;
 }
 
 int
 fat_readdir(struct fat_vol *vol, const struct fat_node_info *dir,
     fat_readdir_cb cb, void *ctx)
 {
+	return fat_readdir_from(vol, dir, 0u, cb, ctx);
+}
+
+int
+fat_readdir_from(struct fat_vol *vol, const struct fat_node_info *dir,
+    uint32_t start, fat_readdir_cb cb, void *ctx)
+{
 	if (vol == NULL || dir == NULL || !dir->is_dir || cb == NULL) {
 		return EINVAL;
 	}
-	if (vol->kind == FAT_KIND_EXFAT) {
-		return exfat_scan_dir(vol, dir, NULL, 0u, NULL, cb, ctx);
-	}
-	return msdos_scan_dir(vol, dir, NULL, 0u, NULL, cb, ctx, NULL, NULL);
+	bool scanning = vol->scanning;
+	if (!scanning) vol->cache_off = UINT64_MAX;
+	vol->scanning = true;
+	int error = vol->kind == FAT_KIND_EXFAT ?
+	    exfat_scan_dir(vol, dir, NULL, 0u, NULL, cb, ctx, start) :
+	    msdos_scan_dir(vol, dir, NULL, 0u, NULL, cb, ctx, NULL, NULL, start);
+	vol->scanning = scanning;
+	return error;
 }
 
 int
@@ -2405,7 +2422,7 @@ fat_create(struct fat_vol *vol, struct fat_node_info *dir,
 		for (uint32_t seq = 1u; seq <= 999999u; seq++) {
 			msdos_make_sfn_candidate(u16, u16_len, seq, sfn);
 			bool exists = false;
-			int err = msdos_scan_dir(vol, dir, NULL, 0u, NULL, NULL, NULL, sfn, &exists);
+			int err = msdos_scan_dir(vol, dir, NULL, 0u, NULL, NULL, NULL, sfn, &exists, 0u);
 			if (err != 0) return err;
 			if (!exists) {
 				unique = true;

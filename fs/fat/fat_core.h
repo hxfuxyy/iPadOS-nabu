@@ -112,6 +112,8 @@ int fat_lookup(struct fat_vol *vol, const struct fat_node_info *dir,
     const char *name, size_t name_len, struct fat_node_info *out);
 int fat_readdir(struct fat_vol *vol, const struct fat_node_info *dir,
     fat_readdir_cb cb, void *ctx);
+int fat_readdir_from(struct fat_vol *vol, const struct fat_node_info *dir,
+    uint32_t start, fat_readdir_cb cb, void *ctx);
 int fat_read_file(struct fat_vol *vol, const struct fat_node_info *node,
     uint64_t off, void *buf, size_t len, size_t *got);
 int fat_write_file(struct fat_vol *vol, struct fat_node_info *node,

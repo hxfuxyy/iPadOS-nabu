@@ -27,8 +27,6 @@
 #define FAT_HASH_BUCKETS    128u
 #define FAT_IO_CHUNK_MAX    (64u * 1024u)
 #define FAT_NFC_NAME_MAX    (MAXNAMLEN + 1)
-#define FAT_DIRSIZ(namlen) \
-	((sizeof(struct dirent) - (MAXNAMLEN + 1)) + (((namlen) + 1 + 3) & ~3))
 
 struct hakios_msdos_mount_args {
 	user_addr_t fspec;
@@ -646,7 +644,9 @@ fat_vnop_getattr(struct vnop_getattr_args *ap)
 	VATTR_RETURN(vap, va_fileid, info.ino);
 	VATTR_RETURN(vap, va_linkid, info.ino);
 	VATTR_RETURN(vap, va_parentid, parent_ino);
-	VATTR_RETURN(vap, va_fsid, vfs_statfs(fm->fm_mp)->f_fsid.val[0]);
+	fsid_t fsid = vfs_statfs(fm->fm_mp)->f_fsid;
+	VATTR_RETURN(vap, va_fsid, fsid.val[0]);
+	VATTR_RETURN(vap, va_fsid64, fsid);
 	VATTR_RETURN(vap, va_flags, (info.attr & FAT_ATTR_HIDDEN) ? UF_HIDDEN : 0u);
 	VATTR_RETURN(vap, va_gen, 1u);
 	VATTR_RETURN(vap, va_filerev, 1u);
@@ -1072,37 +1072,53 @@ struct fat_rd_ctx {
 	uint8_t *data;
 	size_t capacity;
 	size_t used;
-	off_t rd_start;
 	off_t rd_pos;
 	int rd_count;
 	bool rd_full;
+	bool extended;
 };
 
 static int
 fat_readdir_emit(struct fat_rd_ctx *rc, const char *name, size_t name_len,
-    uint64_t ino, uint8_t d_type)
+    uint64_t ino, uint8_t d_type, off_t next)
 {
-	struct dirent de;
-	if (name_len > MAXNAMLEN) {
-		return 0;
-	}
-	bzero(&de, sizeof(de));
-	de.d_fileno = (ino_t)ino;
-	de.d_type = d_type;
-	de.d_namlen = (uint8_t)name_len;
-	de.d_reclen = (uint16_t)FAT_DIRSIZ(name_len);
-
-	if (rc->rd_pos >= rc->rd_start) {
-		if (de.d_reclen > rc->capacity - rc->used) {
-			rc->rd_full = true;
-			return EEXIST;
+	size_t reclen;
+	if (rc->extended) {
+		if (name_len >= sizeof(((struct direntry *)0)->d_name)) return EINVAL;
+		reclen = (offsetof(struct direntry, d_name) + name_len + 1u + 7u) & ~7u;
+	} else {
+		if (name_len > MAXNAMLEN) {
+			rc->rd_pos = next;
+			return 0;
 		}
-		memcpy(de.d_name, name, name_len);
-		memcpy(rc->data + rc->used, &de, de.d_reclen);
-		rc->used += de.d_reclen;
-		rc->rd_count++;
+		reclen = (offsetof(struct dirent, d_name) + name_len + 1u + 3u) & ~3u;
 	}
-	rc->rd_pos += de.d_reclen;
+	if (reclen > rc->capacity - rc->used) {
+		rc->rd_full = true;
+		return EEXIST;
+	}
+
+	if (rc->extended) {
+		struct direntry de = {0};
+		de.d_ino = ino;
+		de.d_seekoff = next;
+		de.d_type = d_type;
+		de.d_namlen = (uint16_t)name_len;
+		de.d_reclen = (uint16_t)reclen;
+		memcpy(de.d_name, name, name_len);
+		memcpy(rc->data + rc->used, &de, reclen);
+	} else {
+		struct dirent de = {0};
+		de.d_fileno = (ino_t)ino;
+		de.d_type = d_type;
+		de.d_namlen = (uint8_t)name_len;
+		de.d_reclen = (uint16_t)reclen;
+		memcpy(de.d_name, name, name_len);
+		memcpy(rc->data + rc->used, &de, reclen);
+	}
+	rc->used += reclen;
+	rc->rd_count++;
+	rc->rd_pos = next;
 	return 0;
 }
 
@@ -1111,7 +1127,8 @@ fat_readdir_cb_impl(void *ctx, const char *name, size_t name_len,
     const struct fat_node_info *info)
 {
 	return fat_readdir_emit((struct fat_rd_ctx *)ctx, name, name_len,
-	    info->ino, info->is_dir ? DT_DIR : DT_REG);
+	    info->ino, info->is_dir ? DT_DIR : DT_REG,
+	    (off_t)info->lfn_start_index + info->entry_count + 2);
 }
 
 static int
@@ -1121,30 +1138,27 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 	struct fat_node *fn = fat_vn(vp);
 	struct fat_mount *fm = fn->fn_mount;
 
-	if (ap->a_flags & (VNODE_READDIR_EXTENDED | VNODE_READDIR_REQSEEKOFF)) {
-		return EINVAL;
-	}
-	if (!vnode_isdir(vp)) {
-		return ENOTDIR;
-	}
+	if (!vnode_isdir(vp)) return ENOTDIR;
 
-	struct fat_rd_ctx rc;
-	bzero(&rc, sizeof(rc));
-	rc.rd_start = uio_offset(ap->a_uio);
-	if (rc.rd_start < 0 || uio_resid(ap->a_uio) <= 0) return EINVAL;
+	struct fat_rd_ctx rc = {0};
+	rc.extended = (ap->a_flags & VNODE_READDIR_EXTENDED) != 0;
+	rc.rd_pos = uio_offset(ap->a_uio);
+	if (rc.rd_pos < 0 || rc.rd_pos > UINT32_MAX || uio_resid(ap->a_uio) <= 0)
+		return EINVAL;
 	rc.capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
 	rc.data = kalloc_data(rc.capacity, Z_WAITOK);
 	if (!rc.data) return ENOMEM;
 	lck_mtx_lock(&fm->fm_lock);
 
-	int error = fat_readdir_emit(&rc, ".", 1u, fn->fn_info.ino, DT_DIR);
-	if (error == 0) {
-		error = fat_readdir_emit(&rc, "..", 2u, fn->fn_parent_ino, DT_DIR);
-	}
-	if (error == 0) {
-		error = !fn->fn_attached ? ESTALE :
-		    fat_readdir(&fm->fm_vol, &fn->fn_info, fat_readdir_cb_impl, &rc);
-	}
+	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
+	if (!error && rc.rd_pos == 0)
+		error = fat_readdir_emit(&rc, ".", 1u, fn->fn_info.ino, DT_DIR, 1);
+	if (!error && rc.rd_pos == 1)
+		error = fat_readdir_emit(&rc, "..", 2u, fn->fn_parent_ino, DT_DIR, 2);
+	if (!error)
+		error = fat_readdir_from(&fm->fm_vol, &fn->fn_info,
+		    (uint32_t)(rc.rd_pos - 2), fat_readdir_cb_impl, &rc);
+
 	lck_mtx_unlock(&fm->fm_lock);
 	if (error == EEXIST) error = rc.used ? 0 : EINVAL;
 	if (!error && rc.used) error = uiomove((caddr_t)rc.data, (int)rc.used, ap->a_uio);
@@ -1312,7 +1326,7 @@ hakios_fat_init(void)
 		(struct vnodeopv_desc *)&fat_vnodeop_opv_desc,
 	};
 	uint64_t flags = VFS_TBLNOTYPENUM | VFS_TBLLOCALVOL |
-	    VFS_TBL64BITREADY | VFS_TBLTHREADSAFE;
+	    VFS_TBL64BITREADY | VFS_TBLTHREADSAFE | VFS_TBLREADDIR_EXTENDED;
 
 	struct vfs_fsentry msdos_entry = {
 		.vfe_vfsops = &msdos_vfsops,
