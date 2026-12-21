@@ -45,6 +45,7 @@
 #define USB_UAC_SYNC_SYNC               0x03u
 
 #define USB_UAC1_REQ_SET_CUR            0x01u
+#define USB_UAC1_REQ_GET_CUR            0x81u
 #define USB_UAC1_REQ_GET_MIN            0x82u
 #define USB_UAC1_REQ_GET_MAX            0x83u
 #define USB_UAC2_REQ_CUR                0x01u
@@ -75,6 +76,7 @@ struct usb_uac_stream {
 	uint8_t bit_res;
 	uint32_t rate;
 	uint8_t sync_type;
+	uint8_t synch_addr;
 	bool ep_sample_rate_ctrl;
 	bool is_input;
 	bool fu_has_mute;
@@ -350,6 +352,7 @@ usb_uac_commit_candidate(const struct usb_uac_ac_state *ac, const struct usb_uac
 		.bit_res = c->bit_res,
 		.rate = c->rate,
 		.sync_type = c->sync_type,
+		.synch_addr = c->synch_addr,
 		.ep_sample_rate_ctrl = c->ep_sample_rate_ctrl,
 		.is_input = c->is_input,
 		.fu_has_mute = fu_idx >= 0 ? ac->fu_has_mute[fu_idx] : false,
@@ -861,6 +864,29 @@ usb_uac_parse_feedback_q16(const uint8_t *buf, size_t len, bool is_high_speed,
 		return false;
 	}
 	*out_frames_q16 = cand;
+	return true;
+}
+
+static inline bool
+usb_uac_implicit_feedback_q16(const struct usb_uac_stream *out, const struct usb_uac_stream *in,
+    size_t in_bytes, uint8_t out_interval, uint8_t in_interval, uint32_t *rate_q16)
+{
+	if (out->sync_type != USB_UAC_SYNC_ASYNC || out->synch_addr == 0u ||
+	    out->synch_addr != in->ep_addr || out->rate != in->rate ||
+	    in->channels == 0u || in->subslot_bytes == 0u ||
+	    out_interval > 10u || in_interval > 10u) {
+		return false;
+	}
+	uint32_t frame_bytes = (uint32_t)in->channels * in->subslot_bytes;
+	if (in_bytes == 0u || in_bytes % frame_bytes != 0u) {
+		return false;
+	}
+	uint64_t measured = ((uint64_t)(in_bytes / frame_bytes) << (16u + out_interval)) >> in_interval;
+	uint32_t nominal = usb_uac_nominal_frames_q16(out->rate, out_interval);
+	if (measured < nominal - nominal / 10u || measured > nominal + nominal / 10u) {
+		return false;
+	}
+	*rate_q16 = (uint32_t)(((uint64_t)*rate_q16 * 7u + measured) / 8u);
 	return true;
 }
 

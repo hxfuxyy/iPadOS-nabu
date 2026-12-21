@@ -413,6 +413,7 @@ test_composite_cmedia_uac1_hid(void)
 	assert(ds.out.alt_setting == 1u);
 	assert(ds.out.ep_addr == 0x01u);
 	assert(ds.out.fb_ep_addr == 0x81u);
+	assert(ds.out.synch_addr == 0x81u);
 	assert(ds.out.fb_max_packet == 3u);
 	assert(ds.out.fu_id == 9u);
 	assert(ds.out.fu_has_mute && ds.out.fu_mute_ch_mask == 0x01u);
@@ -622,6 +623,44 @@ test_feedback_and_24bit(void)
 		0x00u, 0xffu, 0x7fu,
 	};
 	assert(memcmp(out24, exp_edge, sizeof(exp_edge)) == 0);
+
+	const struct usb_uac_stream fs24 = {
+		.rate = 48000u, .channels = 2u, .subslot_bytes = 3u,
+		.bit_res = 24u, .max_packet = 294u, .interval = 1u,
+	};
+	uint8_t interval = xhci_iso_ep_interval(XHCI_SPEED_FULL, fs24.interval);
+	uint32_t frames = usb_uac_packet_frames(&fs24, interval);
+	assert(interval == 3u && frames == 48u);
+	int16_t stereo[96];
+	for (size_t i = 0; i < 96u; i++) {
+		stereo[i] = edge_pcm[i % 4u];
+	}
+	uint8_t packet[294];
+	memset(packet, 0xa5, sizeof(packet));
+	assert(usb_uac_convert_pcm(stereo, frames, 2u, 3u, USB_UAC_Q15_UNITY,
+	    packet, sizeof(packet)) == 288u);
+	for (size_t i = 0; i < 288u; i += sizeof(exp_edge)) {
+		assert(memcmp(packet + i, exp_edge, sizeof(exp_edge)) == 0);
+	}
+	for (size_t i = 288u; i < sizeof(packet); i++) {
+		assert(packet[i] == 0xa5u);
+	}
+	assert(usb_uac_convert_pcm(stereo, frames, 2u, 3u, USB_UAC_Q15_UNITY,
+	    packet, 287u) == 0u);
+
+	struct usb_uac_stream async_out = fs24;
+	async_out.sync_type = USB_UAC_SYNC_ASYNC;
+	async_out.synch_addr = 0x81u;
+	struct usb_uac_stream input = {
+		.ep_addr = 0x81u, .rate = 48000u, .channels = 1u, .subslot_bytes = 3u,
+	};
+	q16 = 48u << 16;
+	assert(usb_uac_implicit_feedback_q16(&async_out, &input, 147u, 3u, 3u, &q16));
+	assert(q16 == (48u << 16) + 8192u);
+	assert(!usb_uac_implicit_feedback_q16(&async_out, &input, 146u, 3u, 3u, &q16));
+	assert(!usb_uac_implicit_feedback_q16(&async_out, &input, 0u, 3u, 3u, &q16));
+	async_out.synch_addr = 0u;
+	assert(!usb_uac_implicit_feedback_q16(&async_out, &input, 147u, 3u, 3u, &q16));
 }
 
 static struct xhci_trb endpoint_commands[2];

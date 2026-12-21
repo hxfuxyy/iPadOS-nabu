@@ -269,6 +269,8 @@ struct usb_uac_dev {
 	uint32_t comp_cursor;
 	uint16_t pkt_frames[USB_UAC_PKT_SLOTS];
 	uint32_t completed_frames;
+	bool payload_logged;
+	bool tx_error_logged;
 	bool primed;
 	uint8_t prime_wait_ticks;
 	struct usb_uac_stream stream;
@@ -755,6 +757,10 @@ usb_pump_events_locked(void)
 									uint32_t done_f = usb_uac.pkt_frames[pslot];
 									usb_uac.completed_frames += done_f != 0u ?
 									    done_f : usb_uac.frames_per_pkt;
+								} else if (!usb_uac.tx_error_logged) {
+									usb_uac.tx_error_logged = true;
+									hakios_say("usbhost: UAC OUT slot=%u cc=%u residual=%u\n",
+									    slot, cc, xhci_trb_xfer_len(&ev));
 								}
 							}
 						} else if (usb_uac.has_fb && dci == usb_uac.fb_dci) {
@@ -791,6 +797,11 @@ usb_pump_events_locked(void)
 									size_t got = resid <= usb_uac.in_pkt_bytes ?
 									    (size_t)(usb_uac.in_pkt_bytes - resid) : 0u;
 									uint32_t pkt_off = USB_UAC_IN_PKT_OFF(pslot);
+									if (!usb_uac.has_fb) {
+										(void)usb_uac_implicit_feedback_q16(&usb_uac.stream,
+										    &usb_uac.in_stream, got, usb_uac.xhci_interval,
+										    usb_uac.in_xhci_interval, &usb_uac.fb_frames_q16);
+									}
 									if (got > 0u) {
 										int16_t mono_tmp[USB_UAC_MAX_PKT_FRAMES];
 										usb_dma_sync(pkt_off, got);
@@ -2203,6 +2214,17 @@ usb_uac_apply_fu_mute_locked(struct usb_slot_dev *dev, const struct usb_uac_stre
 	}
 }
 
+static bool
+usb_uac_get_control_locked(struct usb_slot_dev *dev, const struct usb_uac_setup_req *req,
+    uint8_t request, uint8_t *data)
+{
+	struct xhci_trb get = xhci_trb_setup_stage(req->bm_request_type | 0x80u, request,
+	    req->w_value, req->w_index, req->w_length, XHCI_TRB_TRT_IN_DATA);
+	size_t actual = 0u;
+	return usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, get,
+	    data, req->w_length, true, &actual) && actual == req->w_length;
+}
+
 static void
 usb_uac_set_rate_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
 {
@@ -2221,37 +2243,62 @@ usb_uac_set_rate_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *s
 			    stream->uac_ver, stream->rate, dev->slot_id, stream->ep_addr,
 			    ok ? "ok" : "failed");
 		}
+		if (usb_uac_is_cmedia_headset(dev, stream)) {
+			uint8_t current[3];
+			bool readback = usb_uac_get_control_locked(dev, &req, USB_UAC1_REQ_GET_CUR, current);
+			hakios_say("usbhost: UAC rate slot=%u ep=0x%02x read=%u current=%u Hz\n",
+			    dev->slot_id, stream->ep_addr, (unsigned)readback,
+			    readback ? usb_uac_le24(current) : 0u);
+		}
 	}
 }
 
 static void
-usb_uac_init_cmedia_volume_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
+usb_uac_init_cmedia_controls_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
 {
 	for (uint8_t ch = 0u; ch <= stream->channels; ch++) {
-		if ((stream->fu_vol_ch_mask & (1u << ch)) == 0u) {
-			continue;
-		}
 		struct usb_uac_setup_req req;
+		uint8_t data[2];
 		if (!usb_uac_build_set_volume(stream, ch, 0, &req)) {
 			continue;
 		}
-		struct xhci_trb get = xhci_trb_setup_stage(0xa1u, USB_UAC1_REQ_GET_MAX,
-		    req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_IN_DATA);
-		uint8_t max_data[2];
-		size_t actual = 0u;
-		bool got_max = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, get,
-		    max_data, sizeof(max_data), true, &actual) && actual == sizeof(max_data) &&
-		    usb_uac_le16(max_data) != 0x8000u;
+		bool advertised = (stream->fu_vol_ch_mask & (1u << ch)) != 0u;
+		bool got_max = usb_uac_get_control_locked(dev, &req, USB_UAC1_REQ_GET_MAX, data) &&
+		    usb_uac_le16(data) != 0x8000u;
+		if (!advertised && !got_max) {
+			continue;
+		}
 		if (got_max) {
-			memcpy(req.data, max_data, sizeof(max_data));
+			memcpy(req.data, data, sizeof(data));
 		}
 		struct xhci_trb set = xhci_trb_setup_stage(req.bm_request_type,
 		    req.b_request, req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_OUT_DATA);
 		bool ok = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, set,
 		    req.data, req.w_length, false, NULL);
-		hakios_say("usbhost: UAC volume slot=%u fu=%u ch=%u max=%d%s set=%s\n",
+		bool readback = usb_uac_get_control_locked(dev, &req, USB_UAC1_REQ_GET_CUR, data);
+		hakios_say("usbhost: UAC volume slot=%u fu=%u ch=%u target=%d set=%u read=%u current=%d\n",
 		    dev->slot_id, stream->fu_id, ch, (int16_t)usb_uac_le16(req.data),
-		    got_max ? "" : " (fallback)", ok ? "ok" : "failed");
+		    (unsigned)ok, (unsigned)readback, readback ? (int16_t)usb_uac_le16(data) : 0);
+	}
+	for (uint8_t ch = 0u; ch <= stream->channels; ch++) {
+		struct usb_uac_setup_req req;
+		uint8_t current = 0u;
+		if (!usb_uac_build_set_mute_ch(stream, ch, false, &req)) {
+			continue;
+		}
+		bool advertised = (stream->fu_mute_ch_mask & (1u << ch)) != 0u ||
+		    (!stream->fu_has_mute && ch == 0u);
+		if (!usb_uac_get_control_locked(dev, &req, USB_UAC1_REQ_GET_CUR, &current) &&
+		    !advertised) {
+			continue;
+		}
+		struct xhci_trb set = xhci_trb_setup_stage(req.bm_request_type,
+		    req.b_request, req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_OUT_DATA);
+		bool ok = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, set,
+		    req.data, req.w_length, false, NULL);
+		bool readback = usb_uac_get_control_locked(dev, &req, USB_UAC1_REQ_GET_CUR, &current);
+		hakios_say("usbhost: UAC mute slot=%u fu=%u ch=%u set=%u read=%u current=%u\n",
+		    dev->slot_id, stream->fu_id, ch, (unsigned)ok, (unsigned)readback, current);
 	}
 }
 
@@ -2379,6 +2426,17 @@ usb_uac_fill_locked(uint16_t gain_q15)
 		}
 		if (take > 0u) {
 			__atomic_store_n(&usb_uac_pcm_tail, tail + take, __ATOMIC_RELEASE);
+		}
+		if (!usb_uac.payload_logged && take > 0u && gain_q15 != 0u) {
+			const uint8_t *payload = (const uint8_t *)(usb_dma_va + pkt_off);
+			for (size_t i = 0; i < pkt_bytes; i++) {
+				if (payload[i] != 0u) {
+					usb_uac.payload_logged = true;
+					hakios_say("usbhost: UAC nonzero OUT slot=%u frames=%u bytes=%zu gain=%u\n",
+					    usb_uac.slot_id, want, pkt_bytes, gain_q15);
+					break;
+				}
+			}
 		}
 		usb_uac.fb_accum_q16 = next_accum;
 		usb_uac.pkt_frames[pslot] = (uint16_t)want;
@@ -2666,6 +2724,8 @@ ep_configured:
 	usb_uac.comp_cursor = 0u;
 	memset(usb_uac.pkt_frames, 0, sizeof(usb_uac.pkt_frames));
 	usb_uac.completed_frames = 0u;
+	usb_uac.payload_logged = false;
+	usb_uac.tx_error_logged = false;
 	usb_uac.primed = false;
 	usb_uac.prime_wait_ticks = 0u;
 	usb_uac.stream = *stream;
@@ -2688,8 +2748,8 @@ ep_configured:
 	usb_uac.applied_vol_gen = 0u;
 	usb_uac.applied_muted = false;
 	if (usb_uac_is_cmedia_headset(dev, stream)) {
-		usb_uac_init_cmedia_volume_locked(dev, stream);
-		usb_uac_apply_fu_mute_locked(dev, stream, false);
+		usb_uac_set_rate_locked(dev, stream);
+		usb_uac_init_cmedia_controls_locked(dev, stream);
 		usb_uac.hw_vol_ok = false;
 	} else {
 		usb_uac_apply_fu_mute_locked(dev, stream, false);
@@ -2704,10 +2764,11 @@ ep_configured:
 	dev->uac_in_dci = in_dci;
 
 	usb_uac_fill_locked(0u);
-	hakios_say("usbhost: UAC%u audio slot=%u ep=0x%02x alt=%u %uHz %uch %ubit(%uB) pkt=%uF fb=0x%02x in=0x%02x(%uch) \"%s\"\n",
+	hakios_say("usbhost: UAC%u audio slot=%u ep=0x%02x alt=%u %uHz %uch %ubit(%uB) pkt=%uF mps=%u sync=%u synch=0x%02x interval=%u tt=%u:%u fb=0x%02x in=0x%02x(%uch) \"%s\"\n",
 	    stream->uac_ver, dev->slot_id, stream->ep_addr, stream->alt_setting,
 	    stream->rate, stream->channels, stream->bit_res, stream->subslot_bytes,
-	    frames_per_pkt, has_fb ? stream->fb_ep_addr : 0u,
+	    frames_per_pkt, stream->max_packet, stream->sync_type, stream->synch_addr, xhci_interval,
+	    dev->route.tt_hub_slot, dev->route.tt_port, has_fb ? stream->fb_ep_addr : 0u,
 	    has_in ? streams->in.ep_addr : 0u, has_in ? streams->in.channels : 0u,
 	    usb_uac.sink_name);
 	return true;
