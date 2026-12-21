@@ -1,7 +1,7 @@
 #ifndef HAKIOS_ARM64_RAM_H
 #define HAKIOS_ARM64_RAM_H
 
-#include <sys/board/nabu_ram.h>
+#include "../../bsd/sys/board/nabu_ram.h"
 
 extern struct hk_ram_range hakios_ram_ranges[HK_NABU_RAM_MAX];
 extern unsigned int hakios_ram_count;
