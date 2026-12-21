@@ -41,7 +41,7 @@
 - (BOOL)isVPNActive;
 @end
 
-enum { ApplicationState = 31, PowerChanged = 1, ReadyChecks = 60, ReplySeconds = 15, MediaValid = 1, MediaActive = 2 };
+enum { ApplicationState = 31, PowerChanged = 1, ReadyChecks = 60, ReplySeconds = 60, MediaValid = 1, MediaActive = 2 };
 static dispatch_queue_t queue, worker;
 static dispatch_source_t events;
 static unsigned generation, request_id;
@@ -50,38 +50,126 @@ static id<AutoJoinInterface> active_wifi;
 static bool (*unlocked)(void *);
 static void (*set_associated_network)(id, SEL, id);
 static Class scan_result_class;
+static enum wifi_link_state station_link_state(void);
+
+static id
+associated_network(id network)
+{
+	if (network == nil) {
+		return nil;
+	}
+	if (station_link_state() == WifiLinkDown) {
+		return nil;
+	}
+	if ([network isKindOfClass:scan_result_class]) {
+		id<AutoJoinNetwork> result = network;
+		if (wifi_autojoin_empty_identity([result BSSID].UTF8String, [result SSID].length)) {
+			return nil;
+		}
+	}
+	return network;
+}
+
+static void
+report_filtered(Class cls, SEL selector, unsigned *logged)
+{
+	if (__atomic_fetch_add(logged, 1, __ATOMIC_RELAXED) < 2) {
+		fprintf(stderr, "hakios-autojoin: wifid cleared false association in %s.%s\n",
+		    class_getName(cls), sel_getName(selector));
+	}
+}
 
 static void
 update_associated_network(id manager, SEL selector, id network)
 {
-	if ([network isKindOfClass:scan_result_class]) {
-		id<AutoJoinNetwork> result = network;
-		if (wifi_autojoin_empty_identity([result BSSID].UTF8String, [result SSID].length)) {
-			static unsigned logged;
-			if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 8) {
-				fprintf(stderr, "hakios-autojoin: wifid cleared empty associated network\n");
-			}
-			network = nil;
-		}
+	id filtered = associated_network(network);
+	if (network != nil && filtered == nil) {
+		static unsigned logged;
+		report_filtered([manager class], selector, &logged);
 	}
-	set_associated_network(manager, selector, network);
+	set_associated_network(manager, selector, filtered);
+}
+
+static void
+watch_network_getter(Class cls, SEL selector)
+{
+	Method method = class_getInstanceMethod(cls, selector);
+	char type[8];
+	if (method == NULL || method_getNumberOfArguments(method) != 2) {
+		return;
+	}
+	method_getReturnType(method, type, sizeof(type));
+	if (type[0] != '@') {
+		return;
+	}
+	id (*original)(id, SEL) = (void *)method_getImplementation(method);
+	__block unsigned logged = 0;
+	IMP replacement = imp_implementationWithBlock(^id(id object) {
+		id network = original(object, selector);
+		id filtered = associated_network(network);
+		if (network != nil && filtered == nil) {
+			report_filtered(cls, selector, &logged);
+		}
+		return filtered;
+	});
+	class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+	fprintf(stderr, "hakios-autojoin: wifid watching %s.%s\n", class_getName(cls), sel_getName(selector));
+}
+
+static void
+watch_associated_flag(Class cls, SEL selector)
+{
+	Method method = class_getInstanceMethod(cls, selector);
+	char type[8];
+	if (method == NULL || method_getNumberOfArguments(method) != 2) {
+		return;
+	}
+	method_getReturnType(method, type, sizeof(type));
+	if (type[0] != @encode(BOOL)[0]) {
+		return;
+	}
+	BOOL (*original)(id, SEL) = (void *)method_getImplementation(method);
+	__block unsigned logged = 0;
+	IMP replacement = imp_implementationWithBlock(^BOOL(id object) {
+		BOOL associated = original(object, selector);
+		if (associated && station_link_state() == WifiLinkDown) {
+			report_filtered(cls, selector, &logged);
+			return NO;
+		}
+		return associated;
+	});
+	class_replaceMethod(cls, selector, replacement, method_getTypeEncoding(method));
+	fprintf(stderr, "hakios-autojoin: wifid watching %s.%s\n", class_getName(cls), sel_getName(selector));
 }
 
 static void
 watch_association(void)
 {
 	Class manager = NSClassFromString(@"CWFAutoJoinManager");
+	Class interface = NSClassFromString(@"CWFInterface");
 	scan_result_class = NSClassFromString(@"CWFScanResult");
+	if (![scan_result_class instancesRespondToSelector:@selector(BSSID)] ||
+	    ![scan_result_class instancesRespondToSelector:@selector(SSID)]) {
+		scan_result_class = Nil;
+	}
 	SEL selector = @selector(setAssociatedNetwork:);
 	Method method = class_getInstanceMethod(manager, selector);
-	if (method == NULL || ![scan_result_class instancesRespondToSelector:@selector(BSSID)] ||
-	    ![scan_result_class instancesRespondToSelector:@selector(SSID)]) {
-		fprintf(stderr, "hakios-autojoin: wifid association filter unavailable\n");
-		return;
+	if (method != NULL) {
+		set_associated_network = (void (*)(id, SEL, id))method_getImplementation(method);
+		class_replaceMethod(manager, selector, (IMP)update_associated_network, method_getTypeEncoding(method));
+		fprintf(stderr, "hakios-autojoin: wifid association filter installed\n");
+	} else {
+		fprintf(stderr, "hakios-autojoin: wifid association setter unavailable\n");
 	}
-	set_associated_network = (void (*)(id, SEL, id))method_getImplementation(method);
-	method_setImplementation(method, (IMP)update_associated_network);
-	fprintf(stderr, "hakios-autojoin: wifid association filter installed\n");
+	watch_network_getter(manager, @selector(associatedNetwork));
+	watch_associated_flag(manager, @selector(isAssociated));
+	watch_associated_flag(manager, @selector(associated));
+	watch_network_getter(interface, @selector(currentNetwork));
+	watch_network_getter(interface, @selector(associatedNetwork));
+	watch_network_getter(interface, @selector(SSID));
+	watch_network_getter(interface, @selector(BSSID));
+	watch_associated_flag(interface, @selector(isAssociated));
+	watch_associated_flag(interface, @selector(associated));
 }
 
 static bool
@@ -93,18 +181,23 @@ station_present(void)
 	       if_nametoindex("en0") != 0;
 }
 
-static bool
-station_joined(void)
+static enum wifi_link_state
+station_link_state(void)
 {
 	struct ifmediareq media = { .ifm_name = "en0" };
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0) {
-		return false;
+		return WifiLinkUnknown;
 	}
-	bool joined = ioctl(fd, SIOCGIFMEDIA, &media) == 0 &&
-	    (media.ifm_status & (MediaValid | MediaActive)) == (MediaValid | MediaActive);
+	bool valid = ioctl(fd, SIOCGIFMEDIA, &media) == 0 && (media.ifm_status & MediaValid) != 0;
 	close(fd);
-	return joined;
+	return wifi_autojoin_link_state(valid, (media.ifm_status & MediaActive) != 0);
+}
+
+static bool
+station_joined(void)
+{
+	return station_link_state() == WifiLinkUp;
 }
 
 static void
@@ -172,8 +265,8 @@ finish_join(unsigned serial, unsigned attempt, unsigned ticket, const char *why,
 	}
 	retire_request();
 	bool joined = station_joined();
-	fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d\n", why, attempt,
-	    !timed_out && error == 0, (long)error, joined);
+	fprintf(stderr, "hakios-autojoin: %s attempt=%u accepted=%d error=%ld joined=%d timeout=%d\n", why, attempt,
+	    !timed_out && error == 0, (long)error, joined, timed_out);
 	if (joined) {
 		report_path(ticket, 0);
 	} else {

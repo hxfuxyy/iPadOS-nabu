@@ -7,6 +7,11 @@
 int
 main(void)
 {
+	assert(wifi_autojoin_link_state(false, false) == WifiLinkUnknown);
+	assert(wifi_autojoin_link_state(false, true) == WifiLinkUnknown);
+	assert(wifi_autojoin_link_state(true, false) == WifiLinkDown);
+	assert(wifi_autojoin_link_state(true, true) == WifiLinkUp);
+
 	assert(wifi_autojoin_empty_identity(NULL, 0));
 	assert(wifi_autojoin_empty_identity("", 0));
 	assert(wifi_autojoin_empty_identity("00:00:00:00:00:00", 0));

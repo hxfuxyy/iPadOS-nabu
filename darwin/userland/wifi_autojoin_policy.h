@@ -4,6 +4,14 @@
 #include <stddef.h>
 #include <string.h>
 
+enum wifi_link_state { WifiLinkUnknown, WifiLinkDown, WifiLinkUp };
+
+static inline enum wifi_link_state
+wifi_autojoin_link_state(bool valid, bool active)
+{
+	return !valid ? WifiLinkUnknown : active ? WifiLinkUp : WifiLinkDown;
+}
+
 static inline bool
 wifi_autojoin_empty_identity(const char *bssid, size_t ssid_length)
 {
