@@ -2167,6 +2167,12 @@ usb_uac_audio_source(int16_t *frames, uint32_t max_frames)
 	return taken;
 }
 
+static bool
+usb_uac_is_cmedia_headset(const struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
+{
+	return dev->vid == 0x0d8cu && dev->pid == 0x0343u && stream->uac_ver == 1u;
+}
+
 static void
 usb_uac_apply_fu_mute_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream, bool muted)
 {
@@ -2174,23 +2180,78 @@ usb_uac_apply_fu_mute_locked(struct usb_slot_dev *dev, const struct usb_uac_stre
 		return;
 	}
 	struct usb_uac_setup_req req;
-	uint8_t ch = stream->fu_has_mute ? stream->fu_mute_ch : 0u;
-	if (usb_uac_build_set_mute_ch(stream, ch, muted, &req)) {
-		struct xhci_trb setup = xhci_trb_setup_stage(req.bm_request_type,
-		    req.b_request, req.w_value, req.w_index, req.w_length,
-		    XHCI_TRB_TRT_OUT_DATA);
-		if (!usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, setup,
-		    req.data, req.w_length, false, NULL) && ch == 0u) {
-			for (uint8_t c = 1u; c <= stream->channels && c <= 2u; c++) {
-				if (usb_uac_build_set_mute_ch(stream, c, muted, &req)) {
-					setup = xhci_trb_setup_stage(req.bm_request_type,
-					    req.b_request, req.w_value, req.w_index,
-					    req.w_length, XHCI_TRB_TRT_OUT_DATA);
-					(void)usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring,
-					    setup, req.data, req.w_length, false, NULL);
-				}
+	uint8_t mask = stream->fu_has_mute ? stream->fu_mute_ch_mask : 1u;
+	for (uint8_t ch = 0u; ch <= stream->channels; ch++) {
+		if ((mask & (1u << ch)) == 0u) {
+			continue;
+		}
+		if (usb_uac_build_set_mute_ch(stream, ch, muted, &req)) {
+			struct xhci_trb setup = xhci_trb_setup_stage(req.bm_request_type,
+			    req.b_request, req.w_value, req.w_index, req.w_length,
+			    XHCI_TRB_TRT_OUT_DATA);
+			bool ok = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, setup,
+			    req.data, req.w_length, false, NULL);
+			if (!ok || usb_uac_is_cmedia_headset(dev, stream)) {
+				hakios_say("usbhost: UAC mute slot=%u fu=%u ch=%u value=%u %s\n",
+				    dev->slot_id, stream->fu_id, ch, (unsigned)muted,
+				    ok ? "ok" : "failed");
+			}
+			if (!ok && ch == 0u) {
+				mask |= 0x06u;
 			}
 		}
+	}
+}
+
+static void
+usb_uac_set_rate_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
+{
+	if (stream->uac_ver != 2u && !stream->ep_sample_rate_ctrl &&
+	    !usb_uac_is_cmedia_headset(dev, stream)) {
+		return;
+	}
+	struct usb_uac_setup_req req;
+	if (usb_uac_build_set_rate(stream, stream->rate, &req)) {
+		struct xhci_trb setup = xhci_trb_setup_stage(req.bm_request_type,
+		    req.b_request, req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_OUT_DATA);
+		bool ok = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, setup,
+		    req.data, req.w_length, false, NULL);
+		if (!ok || usb_uac_is_cmedia_headset(dev, stream)) {
+			hakios_say("usbhost: UAC%u set rate %u Hz slot=%u ep=0x%02x %s\n",
+			    stream->uac_ver, stream->rate, dev->slot_id, stream->ep_addr,
+			    ok ? "ok" : "failed");
+		}
+	}
+}
+
+static void
+usb_uac_init_cmedia_volume_locked(struct usb_slot_dev *dev, const struct usb_uac_stream *stream)
+{
+	for (uint8_t ch = 0u; ch <= stream->channels; ch++) {
+		if ((stream->fu_vol_ch_mask & (1u << ch)) == 0u) {
+			continue;
+		}
+		struct usb_uac_setup_req req;
+		if (!usb_uac_build_set_volume(stream, ch, 0, &req)) {
+			continue;
+		}
+		struct xhci_trb get = xhci_trb_setup_stage(0xa1u, USB_UAC1_REQ_GET_MAX,
+		    req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_IN_DATA);
+		uint8_t max_data[2];
+		size_t actual = 0u;
+		bool got_max = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, get,
+		    max_data, sizeof(max_data), true, &actual) && actual == sizeof(max_data) &&
+		    usb_uac_le16(max_data) != 0x8000u;
+		if (got_max) {
+			memcpy(req.data, max_data, sizeof(max_data));
+		}
+		struct xhci_trb set = xhci_trb_setup_stage(req.bm_request_type,
+		    req.b_request, req.w_value, req.w_index, req.w_length, XHCI_TRB_TRT_OUT_DATA);
+		bool ok = usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, set,
+		    req.data, req.w_length, false, NULL);
+		hakios_say("usbhost: UAC volume slot=%u fu=%u ch=%u max=%d%s set=%s\n",
+		    dev->slot_id, stream->fu_id, ch, (int16_t)usb_uac_le16(req.data),
+		    got_max ? "" : " (fallback)", ok ? "ok" : "failed");
 	}
 }
 
@@ -2448,21 +2509,7 @@ usb_uac_attach_locked(struct usb_slot_dev *dev, const struct usb_uac_device_stre
 	if (!usb_uac_set_interface_locked(dev, stream->as_iface, stream->alt_setting))
 		return false;
 
-	if (stream->uac_ver == 2u || stream->ep_sample_rate_ctrl) {
-		struct usb_uac_setup_req req;
-		if (usb_uac_build_set_rate(stream, stream->rate, &req)) {
-			struct xhci_trb setup = xhci_trb_setup_stage(req.bm_request_type,
-			    req.b_request, req.w_value, req.w_index, req.w_length,
-			    XHCI_TRB_TRT_OUT_DATA);
-			if (!usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring, setup,
-			    req.data, req.w_length, false, NULL)) {
-				hakios_say("usbhost: UAC%u set rate %u Hz failed (slot=%u), continuing\n",
-				    stream->uac_ver, stream->rate, dev->slot_id);
-			}
-		}
-	}
-
-	usb_uac_apply_fu_mute_locked(dev, stream, false);
+	usb_uac_set_rate_locked(dev, stream);
 
 	xhci_ring_init(&usb_uac.ring, (struct xhci_trb *)(usb_dma_va + USB_DMA_UAC_RING_OFF),
 	    usb_dma_pa + USB_DMA_UAC_RING_OFF, USB_UAC_RING_TRBS);
@@ -2517,16 +2564,7 @@ usb_uac_attach_locked(struct usb_slot_dev *dev, const struct usb_uac_device_stre
 		    cand_in_dci != fb_dci && cand_mps > 0u &&
 		    ins->as_iface != stream->as_iface &&
 		    usb_uac_set_interface_locked(dev, ins->as_iface, ins->alt_setting)) {
-			if (ins->uac_ver == 2u || ins->ep_sample_rate_ctrl) {
-				struct usb_uac_setup_req req;
-				if (usb_uac_build_set_rate(ins, ins->rate, &req)) {
-					struct xhci_trb setup = xhci_trb_setup_stage(
-					    req.bm_request_type, req.b_request, req.w_value,
-					    req.w_index, req.w_length, XHCI_TRB_TRT_OUT_DATA);
-					(void)usb_ctrl_xfer_locked(dev->slot_id, &dev->ep0_ring,
-					    setup, req.data, req.w_length, false, NULL);
-				}
-			}
+			usb_uac_set_rate_locked(dev, ins);
 			usb_uac_apply_fu_mute_locked(dev, ins, false);
 			xhci_ring_init(&usb_uac.in_ring,
 			    (struct xhci_trb *)(usb_dma_va + USB_DMA_UAC_IN_RING_OFF),
@@ -2649,7 +2687,14 @@ ep_configured:
 	}
 	usb_uac.applied_vol_gen = 0u;
 	usb_uac.applied_muted = false;
-	usb_uac.hw_vol_ok = usb_uac_apply_fu_volume_locked(dev, stream, 0u, false);
+	if (usb_uac_is_cmedia_headset(dev, stream)) {
+		usb_uac_init_cmedia_volume_locked(dev, stream);
+		usb_uac_apply_fu_mute_locked(dev, stream, false);
+		usb_uac.hw_vol_ok = false;
+	} else {
+		usb_uac_apply_fu_mute_locked(dev, stream, false);
+		usb_uac.hw_vol_ok = usb_uac_apply_fu_volume_locked(dev, stream, 0u, false);
+	}
 	usb_uac.vid_pid = ((uint32_t)dev->vid << 16) | (uint32_t)dev->pid;
 	snprintf(usb_uac.sink_name, sizeof(usb_uac.sink_name), "%s",
 	    dev->product[0] ? dev->product : "USB Audio");
@@ -4113,11 +4158,12 @@ usbhost_worker(void *arg __unused, wait_result_t result __unused)
 						if (uac_vol_gen != 0u && uac_vol_gen != usb_uac.applied_vol_gen) {
 							struct usb_slot_dev *udev = usb_find_slot_locked(usb_uac.slot_id);
 							usb_uac.applied_vol_gen = uac_vol_gen;
-							if (uac_muted != usb_uac.applied_muted) {
+							bool hw_controls = udev != NULL && !usb_uac_is_cmedia_headset(udev, &usb_uac.stream);
+							if (hw_controls && uac_muted != usb_uac.applied_muted) {
 								usb_uac.applied_muted = uac_muted;
 								usb_uac_apply_fu_mute_locked(udev, &usb_uac.stream, uac_muted);
 							}
-							if (usb_uac.stream.fu_has_volume) {
+							if (hw_controls && usb_uac.stream.fu_has_volume) {
 								usb_uac.hw_vol_ok = usb_uac_apply_fu_volume_locked(
 								    udev, &usb_uac.stream, uac_vol_below, uac_muted);
 							}

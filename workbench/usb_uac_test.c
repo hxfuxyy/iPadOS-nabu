@@ -415,7 +415,7 @@ test_composite_cmedia_uac1_hid(void)
 	assert(ds.out.fb_ep_addr == 0x81u);
 	assert(ds.out.fb_max_packet == 3u);
 	assert(ds.out.fu_id == 9u);
-	assert(ds.out.fu_has_mute && ds.out.fu_mute_ch == 0u);
+	assert(ds.out.fu_has_mute && ds.out.fu_mute_ch_mask == 0x01u);
 	assert(ds.out.fu_has_volume && ds.out.fu_vol_ch_mask == 0x06u);
 	assert(ds.out.channels == 2u && ds.out.rate == 48000u);
 	assert(ds.out.ep_sample_rate_ctrl);
@@ -447,6 +447,24 @@ test_composite_cmedia_uac1_hid(void)
 	int16_t mono[2] = { 0, 0 };
 	assert(usb_uac_convert_pcm_in(in_s16, sizeof(in_s16), 1u, 2u, mono, 2u) == 2u);
 	assert(mono[0] == 0x1234 && mono[1] == -32768);
+}
+
+static void
+test_feature_unit_channel_mutes(void)
+{
+	const uint8_t uac1[] = { 10, 0x24, 0x06, 9, 1, 1, 0x01, 0x03, 0x03, 0 };
+	const uint8_t uac2[] = { 18, 0x24, 0x06, 9, 1,
+	    0x01, 0, 0, 0, 0x0f, 0, 0, 0, 0x0f, 0, 0, 0, 0 };
+	bool has_mute, has_volume;
+	uint8_t mute_mask, vol_mask;
+	usb_uac_parse_fu_controls(uac1, sizeof(uac1), 1u,
+	    &has_mute, &has_volume, &mute_mask, &vol_mask);
+	assert(has_mute && mute_mask == 0x07u);
+	assert(has_volume && vol_mask == 0x06u);
+	usb_uac_parse_fu_controls(uac2, sizeof(uac2), 2u,
+	    &has_mute, &has_volume, &mute_mask, &vol_mask);
+	assert(has_mute && mute_mask == 0x06u);
+	assert(has_volume && vol_mask == 0x06u);
 }
 
 static void
@@ -741,6 +759,7 @@ main(void)
 	test_mute_and_packet_sizing();
 	test_xhci_isoch_primitives();
 	test_composite_cmedia_uac1_hid();
+	test_feature_unit_channel_mutes();
 	test_hub_tt_isoch_contexts();
 	test_feedback_and_24bit();
 	printf("usb_uac_test: all tests passed\n");

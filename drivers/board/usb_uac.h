@@ -79,7 +79,7 @@ struct usb_uac_stream {
 	bool is_input;
 	bool fu_has_mute;
 	bool fu_has_volume;
-	uint8_t fu_mute_ch;
+	uint8_t fu_mute_ch_mask;
 	uint8_t fu_vol_ch_mask;
 };
 
@@ -147,7 +147,7 @@ struct usb_uac_ac_state {
 	uint8_t fu_src[USB_UAC_MAX_ENTITIES];
 	bool fu_has_mute[USB_UAC_MAX_ENTITIES];
 	bool fu_has_volume[USB_UAC_MAX_ENTITIES];
-	uint8_t fu_mute_ch[USB_UAC_MAX_ENTITIES];
+	uint8_t fu_mute_ch_mask[USB_UAC_MAX_ENTITIES];
 	uint8_t fu_vol_ch_mask[USB_UAC_MAX_ENTITIES];
 	uint8_t cs_count;
 	uint8_t cs_id[USB_UAC_MAX_ENTITIES];
@@ -354,18 +354,18 @@ usb_uac_commit_candidate(const struct usb_uac_ac_state *ac, const struct usb_uac
 		.is_input = c->is_input,
 		.fu_has_mute = fu_idx >= 0 ? ac->fu_has_mute[fu_idx] : false,
 		.fu_has_volume = fu_idx >= 0 ? ac->fu_has_volume[fu_idx] : false,
-		.fu_mute_ch = fu_idx >= 0 ? ac->fu_mute_ch[fu_idx] : 0u,
+		.fu_mute_ch_mask = fu_idx >= 0 ? ac->fu_mute_ch_mask[fu_idx] : 0u,
 		.fu_vol_ch_mask = fu_idx >= 0 ? ac->fu_vol_ch_mask[fu_idx] : 0u,
 	};
 }
 
 static inline void
 usb_uac_parse_fu_controls(const uint8_t *desc, uint8_t dlen, uint8_t ver,
-    bool *has_mute, bool *has_vol, uint8_t *mute_ch, uint8_t *vol_mask)
+    bool *has_mute, bool *has_vol, uint8_t *mute_mask, uint8_t *vol_mask)
 {
 	*has_mute = false;
 	*has_vol = false;
-	*mute_ch = 0u;
+	*mute_mask = 0u;
 	*vol_mask = 0u;
 
 	if (ver == 1u) {
@@ -389,9 +389,9 @@ usb_uac_parse_fu_controls(const uint8_t *desc, uint8_t dlen, uint8_t ver,
 			for (uint8_t b = 0; b < bcs; b++) {
 				bits |= (uint32_t)desc[6u + ch * bcs + b] << (8u * b);
 			}
-			if ((bits & 0x01u) != 0u && !*has_mute) {
+			if ((bits & 0x01u) != 0u) {
 				*has_mute = true;
-				*mute_ch = (uint8_t)ch;
+				*mute_mask |= (uint8_t)(1u << ch);
 			}
 			if ((bits & 0x02u) != 0u) {
 				*has_vol = true;
@@ -408,9 +408,9 @@ usb_uac_parse_fu_controls(const uint8_t *desc, uint8_t dlen, uint8_t ver,
 		}
 		for (size_t ch = 0; ch < nch && 5u + (ch + 1u) * 4u <= dlen; ch++) {
 			uint32_t bits = usb_uac_le32(desc + 5u + ch * 4u);
-			if ((bits & 0x03u) == 0x03u && !*has_mute) {
+			if ((bits & 0x03u) == 0x03u) {
 				*has_mute = true;
-				*mute_ch = (uint8_t)ch;
+				*mute_mask |= (uint8_t)(1u << ch);
 			}
 			if (((bits >> 2) & 0x03u) == 0x03u) {
 				*has_vol = true;
@@ -537,7 +537,7 @@ usb_uac_parse_config_full(const uint8_t *buf, size_t len, uint32_t target_rate,
 					ac.fu_src[idx] = buf[off + 4u];
 					usb_uac_parse_fu_controls(buf + off, dlen, ac.ver,
 					    &ac.fu_has_mute[idx], &ac.fu_has_volume[idx],
-					    &ac.fu_mute_ch[idx], &ac.fu_vol_ch_mask[idx]);
+					    &ac.fu_mute_ch_mask[idx], &ac.fu_vol_ch_mask[idx]);
 				} else if (ac.ver == 2u && subtype == USB_UAC_AC_CLOCK_SOURCE &&
 				    dlen >= 8u && ac.cs_count < USB_UAC_MAX_ENTITIES) {
 					ac.cs_id[ac.cs_count++] = buf[off + 3u];
