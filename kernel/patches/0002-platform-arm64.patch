@@ -2411,7 +2411,7 @@ index 8d11b54..3acfdd3 100644
 +__END_DECLS
 +
 +static inline int
-+isphysmem(vm_address_t pa)
++isphysmem(uint64_t pa)
 +{
 +	return (pa - gPhysBase < gPhysSize) || hakios_ram_contains(pa);
 +}
