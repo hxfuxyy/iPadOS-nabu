@@ -57,6 +57,12 @@
 #define SMB5_REG_USBIN_ADAPTER_ALLOW 0x60u
 #define SMB5_REG_USBIN_OPTIONS_1     0x62u
 #define SMB5_REG_USBIN_ICL_CFG       0x70u
+#define SMB5_REG_USBIN_ICL_CMD       0x42u
+#define SMB5_REG_USBIN_LOAD_CFG      0x65u
+#define SMB5_REG_USBIN_ICL_OPTIONS   0x66u
+#define SMB5_ICL_OVERRIDE           (1u << 0)
+#define SMB5_ICL_AFTER_APSD         (1u << 4)
+#define SMB5_ICL_MODE_CHG           (1u << 0)
 #define SMB5_USBIN_HVDCP_ENABLE      (1u << 2)
 #define SMB5_USBIN_HVDCP_AUTONOMOUS  (1u << 5)
 #define SMB5_USBIN_HVDCP_AUTH_ALG    (1u << 6)
@@ -270,10 +276,10 @@ smb5_pd_fixed_plan(unsigned pd_mv, unsigned pd_ma, uint8_t temp_status, uint8_t 
 		if (icl < SMB5_SAFE_ICL_MA) {
 			icl = SMB5_SAFE_ICL_MA;
 		}
-		plan.adapter_allow = SMB5_ADAPTER_ALLOW_5V_9V;
+		plan.adapter_allow = SMB5_ADAPTER_ALLOW_5V_TO_9V;
 		plan.voltage_mv = 9000u;
 		plan.icl_ma = icl;
-		plan.fcc_ma = SMB5_FAST_FCC_MAX_MA;
+		plan.fcc_ma = icl * 2u < SMB5_FAST_FCC_MAX_MA ? icl * 2u : SMB5_FAST_FCC_MAX_MA;
 		return plan;
 	}
 
@@ -376,7 +382,7 @@ smb5_prepare_pd_9v(const struct smb5_spmi_owners *owners, uint8_t last_options,
 
 	return write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_OPTIONS_1, safe_options) &&
 	    write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ICL_CFG, safe_icl) &&
-	    write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_9V);
+	    write(context, SMB5_TARGET_USBIN, SMB5_REG_USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_TO_9V);
 }
 
 static inline bool

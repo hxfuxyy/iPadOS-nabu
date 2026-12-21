@@ -133,6 +133,14 @@ typec_port_attachment(struct typec_sample sample)
 	return attachment;
 }
 
+static inline bool
+typec_sink_sample_ready(struct typec_sample sample)
+{
+	return typec_port_attachment(sample) == TYPEC_PARTNER_SOURCE &&
+	    (sample.misc & TYPEC_VBUS_PRESENT) && !(sample.sm & TYPEC_VSAFE0V) &&
+	    !typec_sink_fault(sample.misc, sample.sink);
+}
+
 struct typec_link {
 	enum typec_attachment partner;
 	bool cc2;
