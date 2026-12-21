@@ -13,6 +13,12 @@ wifi_autojoin_link_state(bool valid, bool active)
 }
 
 static inline bool
+wifi_autojoin_false_association(enum wifi_link_state link, long long error, unsigned long long reason)
+{
+	return link == WifiLinkDown && error == 37 && reason == 11;
+}
+
+static inline bool
 wifi_autojoin_empty_identity(const char *bssid, size_t ssid_length)
 {
 	return ssid_length == 0 && (bssid == NULL || bssid[0] == '\0' || strcmp(bssid, "00:00:00:00:00:00") == 0);

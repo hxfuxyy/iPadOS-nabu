@@ -213,6 +213,21 @@ net_if_unit(unsigned unit)
 	return unit < HAKIOS_NET_UNITS && net_ifs[unit].ifp != NULL ? &net_ifs[unit] : NULL;
 }
 
+static int
+wifi_link_up_sysctl SYSCTL_HANDLER_ARGS
+{
+	struct net_if *n = net_if_unit(0);
+
+	if (n == NULL || !n->link->wireless) {
+		return ENXIO;
+	}
+	int up = n->up;
+	return SYSCTL_OUT(req, &up, sizeof(up));
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, wifi_link_up, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, wifi_link_up_sysctl, "I", "Wi-Fi station link is active");
+
 /*
  * Boot-arg net_trace=N: a line in the log for each of the first N frames, either way.
  * Boot-arg net_names=1: a line for every name asked of a DNS server and for every TCP connection

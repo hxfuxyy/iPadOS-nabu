@@ -12,6 +12,12 @@ main(void)
 	assert(wifi_autojoin_link_state(true, false) == WifiLinkDown);
 	assert(wifi_autojoin_link_state(true, true) == WifiLinkUp);
 
+	assert(wifi_autojoin_false_association(WifiLinkDown, 37, 11));
+	assert(!wifi_autojoin_false_association(WifiLinkUp, 37, 11));
+	assert(!wifi_autojoin_false_association(WifiLinkUnknown, 37, 11));
+	assert(!wifi_autojoin_false_association(WifiLinkDown, 37, 17));
+	assert(!wifi_autojoin_false_association(WifiLinkDown, 1, 11));
+
 	assert(wifi_autojoin_empty_identity(NULL, 0));
 	assert(wifi_autojoin_empty_identity("", 0));
 	assert(wifi_autojoin_empty_identity("00:00:00:00:00:00", 0));
