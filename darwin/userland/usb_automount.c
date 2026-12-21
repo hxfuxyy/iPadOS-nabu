@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -172,6 +173,64 @@ notify_folder_changed(const char *folder)
 	} else {
 		log_msg("usbmount: local storage refresh failed: %s\n", strerror(errno));
 	}
+}
+
+static void
+probe_mounted_directory(const char *dir)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		log_msg("usbmount: mobile enumeration fork failed: %s\n", strerror(errno));
+		return;
+	}
+	if (pid != 0) return;
+	alarm(15);
+	int console = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (console >= 0) {
+		(void)dup2(console, STDERR_FILENO);
+		if (console != STDERR_FILENO) close(console);
+	}
+	if (setgid(USB_MOUNT_MOBILE_GID) != 0 || setuid(USB_MOUNT_MOBILE_UID) != 0) {
+		log_msg("usbmount: mobile enumeration credentials: %s\n", strerror(errno));
+		_exit(1);
+	}
+	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	int fd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		log_msg("usbmount: mobile directory open failed: %s\n", strerror(errno));
+		_exit(1);
+	}
+	struct statfs volume;
+	if (fstatfs(fd, &volume) != 0) {
+		log_msg("usbmount: mobile directory statfs failed: %s\n", strerror(errno));
+		close(fd);
+		_exit(1);
+	}
+	if (strcmp(volume.f_mntonname, dir) != 0) {
+		log_msg("usbmount: mobile directory did not reach mount (%s)\n", volume.f_fstypename);
+		close(fd);
+		_exit(1);
+	}
+	struct attrlist attrs = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE |
+		    ATTR_CMN_FILEID | ATTR_CMN_OBJID | ATTR_CMN_PARENTID | ATTR_CMN_ERROR,
+	};
+	uint8_t buf[4096];
+	log_msg("usbmount: mobile bulk enumeration started (%s)\n", volume.f_fstypename);
+	int count = getattrlistbulk(fd, &attrs, buf, sizeof(buf), 0);
+	int error = count < 0 ? errno : 0;
+	attribute_set_t returned = {0};
+	uint32_t entry_error = 0;
+	if (count > 0) {
+		memcpy(&returned, buf + sizeof(uint32_t), sizeof(returned));
+		if (returned.commonattr & ATTR_CMN_ERROR)
+			memcpy(&entry_error, buf + sizeof(uint32_t) + sizeof(returned), sizeof(entry_error));
+	}
+	log_msg("usbmount: mobile bulk enumeration %d entries error=%d first_error=%u attrs=%#x in %llu ms\n",
+	    count, error, entry_error, returned.commonattr, (unsigned long long)((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1000000u));
+	close(fd);
+	_exit(error != 0);
 }
 
 static bool
@@ -413,6 +472,7 @@ mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local
 			log_msg("usbmount: mounted %s (%s%s) in %llu ms on %s\n",
 			    dev, m->fs, ro ? ", ro" : ", rw",
 			    (unsigned long long)((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - started) / 1000000u), dir);
+			if (order[i] == USB_FS_MSDOS || order[i] == USB_FS_EXFAT) probe_mounted_directory(dir);
 			return true;
 		}
 	}
@@ -465,6 +525,7 @@ main(void)
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, SIG_IGN);
 
 	bool attached[USB_MOUNT_MAX_DISKS] = { false };
 	dev_t devices[USB_MOUNT_MAX_DISKS] = {0};

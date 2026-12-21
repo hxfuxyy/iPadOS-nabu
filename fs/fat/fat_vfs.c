@@ -462,6 +462,7 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		bzero(cap, sizeof(*cap));
 		cap->capabilities[VOL_CAPABILITIES_FORMAT] =
 		    VOL_CAP_FMT_CASE_PRESERVING |
+		    VOL_CAP_FMT_64BIT_OBJECT_IDS |
 		    VOL_CAP_FMT_FAST_STATFS |
 		    VOL_CAP_FMT_NO_ROOT_TIMES |
 		    VOL_CAP_FMT_HIDDEN_FILES |
@@ -477,6 +478,7 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		    VOL_CAP_FMT_ZERO_RUNS |
 		    VOL_CAP_FMT_CASE_SENSITIVE |
 		    VOL_CAP_FMT_CASE_PRESERVING |
+		    VOL_CAP_FMT_64BIT_OBJECT_IDS |
 		    VOL_CAP_FMT_FAST_STATFS |
 		    VOL_CAP_FMT_2TB_FILESIZE |
 		    VOL_CAP_FMT_HIDDEN_FILES |
@@ -605,58 +607,62 @@ fat_vnop_close(__unused struct vnop_close_args *ap)
 	return 0;
 }
 
-static int
-fat_vnop_getattr(struct vnop_getattr_args *ap)
+static void
+fat_fill_attr(struct fat_mount *fm, const struct fat_node_info *info,
+    uint64_t parent_ino, struct vnode_attr *vap)
 {
-	vnode_t vp = ap->a_vp;
-	struct fat_node *fn = fat_vn(vp);
-	struct fat_mount *fm = fn->fn_mount;
-	struct vnode_attr *vap = ap->a_vap;
-
-	lck_mtx_lock(&fm->fm_lock);
-	struct fat_node_info info = fn->fn_info;
-	uint64_t parent_ino = fn->fn_parent_ino;
 	uint32_t csize = fm->fm_vol.cluster_size;
-	lck_mtx_unlock(&fm->fm_lock);
-
 	mode_t mode = fm->fm_mask;
-	if (!info.is_dir) {
+	if (!info->is_dir) {
 		mode &= (mode_t)~0111;
 	}
-	if ((info.attr & FAT_ATTR_READ_ONLY) != 0u || fm->fm_vol.read_only) {
+	if ((info->attr & FAT_ATTR_READ_ONLY) != 0u || fm->fm_vol.read_only) {
 		mode &= (mode_t)~0222;
 	}
 
-	uint64_t alloc = info.size == 0u ? 0u :
-	    ((info.size + csize - 1u) / csize) * csize;
+	uint64_t alloc = info->size == 0u ? 0u :
+	    ((info->size + csize - 1u) / csize) * csize;
 
-	VATTR_RETURN(vap, va_type, info.is_dir ? VDIR : VREG);
+	vap->va_vaflags |= VA_64BITOBJIDS;
+	VATTR_RETURN(vap, va_type, info->is_dir ? VDIR : VREG);
 	VATTR_RETURN(vap, va_mode, mode);
-	VATTR_RETURN(vap, va_nlink, info.is_dir ? 2u : 1u);
+	VATTR_RETURN(vap, va_nlink, info->is_dir ? 2u : 1u);
 	VATTR_RETURN(vap, va_uid, fm->fm_uid);
 	VATTR_RETURN(vap, va_gid, fm->fm_gid);
-	VATTR_RETURN(vap, va_data_size, info.size);
-	VATTR_RETURN(vap, va_total_size, info.size);
+	VATTR_RETURN(vap, va_data_size, info->size);
+	VATTR_RETURN(vap, va_total_size, info->size);
 	VATTR_RETURN(vap, va_data_alloc, alloc);
 	VATTR_RETURN(vap, va_total_alloc, alloc);
 	VATTR_RETURN(vap, va_iosize, csize);
-	VATTR_RETURN(vap, va_fileid, info.ino);
-	VATTR_RETURN(vap, va_linkid, info.ino);
+	VATTR_RETURN(vap, va_fileid, info->ino);
+	VATTR_RETURN(vap, va_linkid, info->ino);
 	VATTR_RETURN(vap, va_parentid, parent_ino);
 	fsid_t fsid = vfs_statfs(fm->fm_mp)->f_fsid;
 	VATTR_RETURN(vap, va_fsid, fsid.val[0]);
 	VATTR_RETURN(vap, va_fsid64, fsid);
-	VATTR_RETURN(vap, va_flags, (info.attr & FAT_ATTR_HIDDEN) ? UF_HIDDEN : 0u);
+	VATTR_RETURN(vap, va_flags, (info->attr & FAT_ATTR_HIDDEN) ? UF_HIDDEN : 0u);
 	VATTR_RETURN(vap, va_gen, 1u);
 	VATTR_RETURN(vap, va_filerev, 1u);
 
-	struct timespec ts_c = { .tv_sec = (time_t)info.ctime_sec, .tv_nsec = 0 };
-	struct timespec ts_m = { .tv_sec = (time_t)info.mtime_sec, .tv_nsec = 0 };
-	struct timespec ts_a = { .tv_sec = (time_t)info.atime_sec, .tv_nsec = 0 };
+	struct timespec ts_c = { .tv_sec = (time_t)info->ctime_sec, .tv_nsec = 0 };
+	struct timespec ts_m = { .tv_sec = (time_t)info->mtime_sec, .tv_nsec = 0 };
+	struct timespec ts_a = { .tv_sec = (time_t)info->atime_sec, .tv_nsec = 0 };
 	VATTR_RETURN(vap, va_create_time, ts_c);
 	VATTR_RETURN(vap, va_modify_time, ts_m);
 	VATTR_RETURN(vap, va_change_time, ts_m);
 	VATTR_RETURN(vap, va_access_time, ts_a);
+}
+
+static int
+fat_vnop_getattr(struct vnop_getattr_args *ap)
+{
+	struct fat_node *fn = fat_vn(ap->a_vp);
+	struct fat_mount *fm = fn->fn_mount;
+	lck_mtx_lock(&fm->fm_lock);
+	struct fat_node_info info = fn->fn_info;
+	uint64_t parent_ino = fn->fn_parent_ino;
+	lck_mtx_unlock(&fm->fm_lock);
+	fat_fill_attr(fm, &info, parent_ino, ap->a_vap);
 	return 0;
 }
 
@@ -1170,6 +1176,95 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 	return 0;
 }
 
+struct fat_bulk_ctx {
+	struct vnop_getattrlistbulk_args *ap;
+	struct fat_node *dir;
+	uint8_t *data;
+	size_t capacity;
+	size_t used;
+	off_t pos;
+	int count;
+	bool full;
+};
+
+static int
+fat_bulk_emit(void *ctx, const char *name, size_t len,
+    const struct fat_node_info *info)
+{
+	struct fat_bulk_ctx *bc = ctx;
+	struct vnop_getattrlistbulk_args *ap = bc->ap;
+	struct vnode_attr attrs = {0};
+	struct vnode_attr *vap = &attrs;
+	vap->va_name = ap->a_vap->va_name;
+	struct fat_mount *fm = bc->dir->fn_mount;
+	size_t remaining = bc->capacity - bc->used;
+	if (remaining < sizeof(uint32_t)) {
+		bc->full = true;
+		return EEXIST;
+	}
+	if (len >= MAXPATHLEN) return ENAMETOOLONG;
+	fat_fill_attr(fm, info, bc->dir->fn_info.ino, vap);
+	memcpy(vap->va_name, name, len);
+	vap->va_name[len] = '\0';
+	VATTR_SET_SUPPORTED(vap, va_name);
+	VATTR_RETURN(vap, va_objtype, info->is_dir ? VDIR : VREG);
+	vap->va_mode |= info->is_dir ? S_IFDIR : S_IFREG;
+	VATTR_RETURN(vap, va_objtag, VT_OTHER);
+	VATTR_RETURN(vap, va_devid, vfs_statfs(fm->fm_mp)->f_fsid.val[0]);
+	VATTR_RETURN(vap, va_rsrc_length, 0);
+	VATTR_RETURN(vap, va_rsrc_alloc, 0);
+
+	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+	if (!uio) return ENOMEM;
+	uio_addiov(uio, CAST_USER_ADDR_T(bc->data + bc->used), remaining);
+	int error = vfs_attr_pack_ext(fm->fm_mp, NULLVP, uio, ap->a_alist,
+	    ap->a_options, vap, NULL, ap->a_context);
+	size_t packed = remaining - (size_t)uio_resid(uio);
+	uio_free(uio);
+	if (error) return error;
+	if (!packed) {
+		bc->full = true;
+		return EEXIST;
+	}
+	bc->used += packed;
+	bc->count++;
+	bc->pos = (off_t)info->lfn_start_index + info->entry_count + 2;
+	return 0;
+}
+
+static int
+fat_vnop_getattrlistbulk(struct vnop_getattrlistbulk_args *ap)
+{
+	struct attrlist *al = ap->a_alist;
+	if ((al->commonattr & (ATTR_CMN_USERACCESS | ATTR_CMN_FULLPATH |
+	    ATTR_CMN_EXTENDED_SECURITY | ATTR_CMN_UUID | ATTR_CMN_GRPUUID)) ||
+	    (al->dirattr & ATTR_DIR_MOUNTSTATUS) ||
+	    (al->forkattr & (ATTR_CMNEXT_RELPATH | ATTR_CMNEXT_NOFIRMLINKPATH))) {
+		return ENOTSUP;
+	}
+	struct fat_node *fn = fat_vn(ap->a_vp);
+	struct fat_mount *fm = fn->fn_mount;
+	struct fat_bulk_ctx bc = { .ap = ap, .dir = fn };
+	bc.pos = uio_offset(ap->a_uio);
+	if (bc.pos < 0 || bc.pos > UINT32_MAX || uio_resid(ap->a_uio) <= 0)
+		return EINVAL;
+	bc.capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
+	bc.data = kalloc_data(bc.capacity, Z_WAITOK | Z_ZERO);
+	lck_mtx_lock(&fm->fm_lock);
+	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
+	if (!error) error = fat_readdir_from(&fm->fm_vol, &fn->fn_info,
+	    (uint32_t)(bc.pos > 2 ? bc.pos - 2 : 0), fat_bulk_emit, &bc);
+	lck_mtx_unlock(&fm->fm_lock);
+	if (error == EEXIST && bc.full) error = 0;
+	if (!error && bc.used) error = uiomove((caddr_t)bc.data, (int)bc.used, ap->a_uio);
+	kfree_data(bc.data, bc.capacity);
+	if (error) return error;
+	uio_setoffset(ap->a_uio, bc.pos);
+	*ap->a_actualcount = bc.count;
+	*ap->a_eofflag = !bc.full;
+	return 0;
+}
+
 static int
 fat_vnop_fsync(struct vnop_fsync_args *ap)
 {
@@ -1277,6 +1372,7 @@ static const struct vnodeopv_entry_desc fat_vnodeop_entries[] = {
 	{ .opve_op = &vnop_remove_desc,    .opve_impl = (VOPFUNC)fat_vnop_remove },
 	{ .opve_op = &vnop_rmdir_desc,     .opve_impl = (VOPFUNC)fat_vnop_rmdir },
 	{ .opve_op = &vnop_rename_desc,    .opve_impl = (VOPFUNC)fat_vnop_rename },
+	{ .opve_op = &vnop_getattrlistbulk_desc, .opve_impl = (VOPFUNC)fat_vnop_getattrlistbulk },
 	{ .opve_op = &vnop_readdir_desc,   .opve_impl = (VOPFUNC)fat_vnop_readdir },
 	{ .opve_op = &vnop_fsync_desc,     .opve_impl = (VOPFUNC)fat_vnop_fsync },
 	{ .opve_op = &vnop_getxattr_desc,  .opve_impl = (VOPFUNC)fat_vnop_getxattr },
