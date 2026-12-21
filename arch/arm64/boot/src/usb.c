@@ -304,6 +304,16 @@ usb_start(void)
 	return 1;
 }
 
+static efi_status
+usb_submit(uint8_t endpoint, uint64_t len, uint8_t *buf)
+{
+	uintptr_t at = (uintptr_t)buf;
+
+	if (endpoint & 0x80) clean_dcache(at, at + len);
+	else flush_dcache(at, at + len);
+	return USB->send(endpoint, len, buf);
+}
+
 static void
 usb_drain_aborted(uint8_t endpoint)
 {
@@ -323,9 +333,9 @@ usb_drain_aborted(uint8_t endpoint)
 		if (mtp_event(msg, &data)) {
 			continue;
 		}
-		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint &&
-		    data.transfer.status != UsbDeviceTransferStatusActive) {
-			break;
+		if (msg == UsbDeviceEventTransferNotification && data.transfer.status != UsbDeviceTransferStatusActive) {
+			if (data.transfer.endpoint_index == USB_EP_OUT) usb_rx_queued = 0;
+			if (data.transfer.endpoint_index == endpoint) break;
 		}
 	}
 }
@@ -379,6 +389,8 @@ usb_wait(uint8_t endpoint, int timed)
 					    (uint64_t)endpoint, (uint64_t)data.transfer.status);
 					return -1;
 				}
+				if (running_live != NULL && usb_worker_mpidr != UINT64_MAX)
+					__atomic_add_fetch(&usb_worker_progress, 1, __ATOMIC_RELAXED);
 				return (int64_t)data.transfer.bytes_completed;
 			}
 		}
@@ -398,19 +410,25 @@ usb_rx(uint8_t *buf, uint64_t len, int timed)
 	if (usb_rx_queued) {
 		usb_rx_queued = 0;
 	} else {
-		efi_status s = USB->send(USB_EP_OUT, len, buf);
+		efi_status s = usb_submit(USB_EP_OUT, len, buf);
 		if (EFI_ERROR(s)) {
 			print("usb: ep_out send len=%d failed %x, aborting\n", len, (uint64_t)s);
 			USB->abort_xfer(USB_EP_OUT);
 			usb_drain_aborted(USB_EP_OUT);
-			s = USB->send(USB_EP_OUT, len, buf);
+			s = usb_submit(USB_EP_OUT, len, buf);
 			if (EFI_ERROR(s)) {
 				print("usb: ep_out send retry failed %x\n", (uint64_t)s);
 				return -1;
 			}
 		}
 	}
-	return usb_wait(USB_EP_OUT, timed);
+	int64_t received = usb_wait(USB_EP_OUT, timed);
+	if (received > 0 && (uint64_t)received <= len) {
+		invalidate_dcache((uintptr_t)buf, (uintptr_t)buf + received);
+	} else if (received > 0) {
+		return -1;
+	}
+	return received;
 }
 
 static int64_t
@@ -419,13 +437,13 @@ usb_tx(const uint8_t *data, uint64_t len)
 	if (data != usb_tx_buf) {
 		memcpy(usb_tx_buf, data, len);
 	}
-	efi_status s = USB->send(USB_EP_IN, len, usb_tx_buf);
+	efi_status s = usb_submit(USB_EP_IN, len, usb_tx_buf);
 	if (EFI_ERROR(s)) {
 		print("usb: ep_in send len=%d failed %x, aborting\n", len, (uint64_t)s);
 		USB->abort_xfer(USB_EP_IN);
 		usb_drain_aborted(USB_EP_IN);
 		usb_tx_busy = 0;
-		s = USB->send(USB_EP_IN, len, usb_tx_buf);
+		s = usb_submit(USB_EP_IN, len, usb_tx_buf);
 		if (EFI_ERROR(s)) {
 			print("usb: ep_in send retry failed %x\n", (uint64_t)s);
 			return -1;

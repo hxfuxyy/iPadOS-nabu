@@ -47,15 +47,16 @@ static uint64_t usb_worker_progress, usb_worker_fault[4];
 static unsigned usb_worker_stop;
 static uint8_t command_rx[128];
 static uint8_t *usb_rx_buf = command_rx;
-static unsigned usb_events, uploads_started;
+static unsigned usb_events, uploads_started, log_uploads, short_upload;
+static char dma_command[128], received[128];
 static char log_buf[32768] = "loader log\n";
 static uint32_t log_len = 11;
 static char out_buf[65536];
-static char kernel_log[] = "live kernel log";
-static uint32_t kernel_log_len = sizeof(kernel_log) - 1;
+static char kernel_log[64] = "live kernel log";
+static uint32_t kernel_log_len = sizeof("live kernel log") - 1;
 static uint32_t kernel_ring_at;
 static uint8_t kernel_wrapped;
-static char expected_log[] = "loader log\n\n== KERNEL LOG (the kernel is still running) ==\nlive kernel log";
+static char expected_log[128] = "loader log\n\n== KERNEL LOG (the kernel is still running) ==\nlive kernel log";
 static int screen_quiet;
 static pthread_t worker;
 static atomic_int worker_stalled, worker_release;
@@ -68,7 +69,8 @@ static int usb_hw_init, usb_hw_reset_seen;
 static uint64_t usb_hw_cfg_since, usb_hw_ep1_missing_since, usb_rx_err_at;
 
 #define CNTVCT_EL0 0
-#define READ_SYSREG(r) ticks
+#define CNTFRQ_EL0 1
+#define READ_SYSREG(r) ((r) == CNTFRQ_EL0 ? 4ULL : ticks)
 static void print(const char *fmt, ...)
 {
 	if (strstr(fmt, "kernel heartbeat silent")) silence_reports++;
@@ -85,6 +87,15 @@ static int hc_list_is_uefis(void) { return 1; }
 static uint64_t seconds_since(uint64_t then) { return ticks - then; }
 static void clean_dcache(uint64_t a, uint64_t b) { (void)a; (void)b; }
 static void flush_dcache(uint64_t begin, uint64_t end);
+static void invalidate_dcache(uint64_t begin, uint64_t end)
+{
+	assert(begin == (uintptr_t)command_rx);
+	memcpy(command_rx, dma_command, end - begin);
+}
+static efi_status usb_submit(uint8_t endpoint, uint64_t len, uint8_t *buf)
+{
+	return USB->send(endpoint, len, buf);
+}
 
 static void
 log_snapshot(const struct kernel_live *live, uint64_t slide)
@@ -97,9 +108,21 @@ static efi_status
 stalled_event(uint32_t *event, uint64_t *size, usb_device_event_data *data)
 {
 	assert(stalled_transfer);
-	if (usb_events < 3) {
-		const char *command = usb_events++ == 0 ? "oem log" : "upload";
-		memcpy(command_rx, command, strlen(command));
+	if (usb_events < 8) {
+		if (!usb_rx_queued) {
+			*event = UsbDeviceEventNoEvent;
+			return 0;
+		}
+		static const char *const commands[] = { "oem log", "upload", "oem log", "upload", "upload", "oem stop", "oem reboot", "upload" };
+		if (usb_events == 2) {
+			assert(!strcmp(received, expected_log));
+			strcat(kernel_log, " advanced");
+			kernel_log_len = strlen(kernel_log);
+			strcat(expected_log, " advanced");
+			log_uploads = 0;
+		}
+		const char *command = commands[usb_events++];
+		memcpy(dma_command, command, strlen(command));
 		*event = UsbDeviceEventTransferNotification;
 		*size = sizeof(*data);
 		data->transfer.endpoint_index = 1;
@@ -130,21 +153,29 @@ start_gadget(usb_device_descriptor_set *descriptors)
 	return start_fails ? EFI_ERROR_BIT | 7 : 0;
 }
 
+static efi_status
+send_gadget(uint8_t endpoint, uint64_t size, void *buffer)
+{
+	assert(endpoint == 1 && size == sizeof(command_rx) && buffer == command_rx);
+	return 0;
+}
+
 static usb_device_protocol gadget = {
+	.send = send_gadget,
 	.handle_event = stalled_event,
 	.stop = stop_gadget,
 	.start_ex = start_gadget,
 };
 
 static void usbnet_cancel(void) {}
+static void usb_drain_aborted(uint8_t endpoint) { (void)endpoint; }
 static void mtp_link_changed(void) {}
 #define USB_EP_IN 0x81
 #define USB_EP_OUT 0x01
 #define USB_CHUNK 4
 static const char *staged_data;
 static uint64_t staged_len;
-static unsigned log_replies, log_uploads;
-static char received[128];
+static unsigned log_replies;
 static int starts_with(const char *s, const char *prefix) { return !strncmp(s, prefix, strlen(prefix)); }
 #include "../arch/arm64/boot/src/live_log.c"
 static void compose_logs(const char *s, uint64_t n) { (void)s; (void)n; assert(0); }
@@ -158,11 +189,16 @@ static int fb_reply_data(uint64_t n)
 {
 	assert(n == strlen(expected_log));
 	uploads_started++;
-	return 0;
+	return 12;
 }
 static int64_t usb_tx(const uint8_t *data, uint64_t n)
 {
-	if (uploads_started == 2) {
+	if (uploads_started == 2 && !short_upload) {
+		short_upload = 1;
+		return 0;
+	}
+	if (uploads_started == 3 && !log_uploads) n--;
+	if (uploads_started == 4) {
 		uint32_t event = UsbDeviceEventNoEvent;
 		uint64_t size = 0;
 		usb_device_event_data transfer;
@@ -176,7 +212,6 @@ static int64_t usb_tx(const uint8_t *data, uint64_t n)
 #include "../arch/arm64/boot/src/log_command.c"
 #include "../arch/arm64/boot/src/usbhost_handoff.c"
 #define USB_CMD_RX_LEN 128
-#define CNTFRQ_EL0 1
 enum { NET_IDLE };
 static int net_phase;
 static int mtp_busy(void) { return 0; }
@@ -192,10 +227,13 @@ static int mtp_event(uint32_t msg, const usb_device_event_data *data)
 {
 	(void)msg; (void)data; return 0;
 }
+static void queue_kernel_stop(int reboot);
 static void fb_command(char *cmd)
 {
 	assert(running_live != NULL && atomic_load(&cpu_active));
-	assert(fb_log_command(cmd, 1));
+	if (!strcmp(cmd, "oem stop")) queue_kernel_stop(0);
+	else if (!strcmp(cmd, "oem reboot")) queue_kernel_stop(1);
+	else assert(fb_log_command(cmd, 1));
 }
 #include "../arch/arm64/boot/src/usb_poll_command.c"
 #include "../arch/arm64/boot/src/usb_worker_poll.c"
@@ -203,7 +241,7 @@ static void *worker_thread(void *arg)
 {
 	(void)arg;
 	while (!atomic_load(&cpu_active)) sched_yield();
-	usb_worker_poll();
+	while (!atomic_load(&worker_release)) usb_worker_poll();
 	return NULL;
 }
 static int usb_worker_start(void)
@@ -306,14 +344,14 @@ main(void)
 	live.log_len = (uintptr_t)&kernel_log_len;
 	live.log_ring_at = (uintptr_t)&kernel_ring_at;
 	live.log_wrapped = (uintptr_t)&kernel_wrapped;
-	live.log_head = sizeof(kernel_log) - 1;
+	live.log_head = sizeof(kernel_log);
 	static efi_block_media media;
 	static efi_block_io bio = { .media = &media, .read_blocks = read_blocks };
 
 	alarm(5);
 	USB = &gadget;
 	usb_set.device_descriptor = (void *)&gadget;
-	stalled_transfer = usb_rx_queued = 1;
+	stalled_transfer = usb_rx_queued = usb_connected = 1;
 	block_shared.parts = 2;
 	for (unsigned i = 0; i < block_shared.parts; i++) {
 		block_bios[i] = &bio;
@@ -325,8 +363,19 @@ main(void)
 	assert(run_on_other_cpu(0x700, 0, 0, &live, 0, 0, 0) == 0);
 	assert(reads == 2 && silence_reports == 1 && usb_starts == 0);
 	assert(stall_reports == 1 && served_reports == 1);
-	assert(log_replies == 2 && uploads_started == 2 && !strcmp(received, expected_log));
-	assert(!block_writes && !block_write_bytes && running_live == NULL && !running_slide && !reboot_after_return);
+	assert(log_replies == 4 && uploads_started == 4 && !strcmp(received, expected_log));
+	assert(!block_writes && !block_write_bytes && running_live == NULL && !running_slide && reboot_after_return);
+	assert(live.stop == 1 && kernel_stop_at == 0);
+	char snapshot[65536];
+	strcpy(kernel_log, "headCDAB");
+	live.log_head = 4;
+	live.log_ring = 4;
+	kernel_ring_at = 2;
+	kernel_wrapped = 1;
+	kernel_log_len = 8;
+	uint64_t snapshot_len = compose_live_log_into(&live, 0, snapshot, sizeof(snapshot));
+	assert(snapshot_len >= 8 && !memcmp(snapshot + snapshot_len - 8, "headABCD", 8));
+	assert(staged_len == strlen(expected_log) && !memcmp(staged_data, expected_log, staged_len));
 	usb_rx_queued = 0;
 	stop_fails = 1;
 	assert(usbhost_handoff_poll());

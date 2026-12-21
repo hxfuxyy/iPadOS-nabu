@@ -14,10 +14,7 @@ fb_command(char *cmd)
 		    starts_with(cmd, "oem sound") || starts_with(cmd, "oem clearscreen") || starts_with(cmd, "oem memmap"))) {
 			fb_reply("FAIL", "a kernel is running (oem stop ends it)");
 		} else if (starts_with(cmd, "oem stop")) {
-			if (busy) {
-				((struct kernel_live *)(uintptr_t)running_live)->stop = 1;
-				clean_dcache((uintptr_t)&running_live->stop, (uintptr_t)&running_live->stop + sizeof(running_live->stop));
-			}
+			if (busy) queue_kernel_stop(0);
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "getvar:")) {
 			const char *var = cmd + 7;
@@ -302,9 +299,7 @@ fb_command(char *cmd)
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "reboot") || starts_with(cmd, "oem reboot")) {
 			if (busy) {
-				reboot_after_return = 1;
-				((struct kernel_live *)(uintptr_t)running_live)->stop = 1;
-				clean_dcache((uintptr_t)&running_live->stop, (uintptr_t)&running_live->stop + sizeof(running_live->stop));
+				queue_kernel_stop(1);
 				fb_reply("OKAY", "reboot queued until the kernel returns");
 			} else {
 				fb_reply("OKAY", "");

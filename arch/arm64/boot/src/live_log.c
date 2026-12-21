@@ -6,11 +6,14 @@ compose_live_log_into(const struct kernel_live *live, uint64_t slide, char *buff
 	flush_dcache(live->log_len + slide, live->log_len + slide + 4);
 	flush_dcache(live->log_ring_at + slide, live->log_ring_at + slide + 4);
 	flush_dcache(live->log_wrapped + slide, live->log_wrapped + slide + 1);
-	flush_dcache((uint64_t)(uintptr_t)log, (uint64_t)(uintptr_t)log + live->log_head + live->log_ring);
 	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
 	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
 	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
 	uint64_t n, room = capacity - 8192;
+	uint64_t extent = live->log_head + live->log_ring;
+	if (len > extent) len = extent;
+	uint64_t bytes = wrapped && ring_at < live->log_ring ? extent : len;
+	flush_dcache((uintptr_t)log, (uintptr_t)log + bytes);
 
 	{
 		static int secondary_probe_said;
@@ -34,7 +37,7 @@ compose_live_log_into(const struct kernel_live *live, uint64_t slide, char *buff
 } while (0)
 	PUT(sep, sizeof(sep) - 1);
 	if (!wrapped || ring_at >= live->log_ring) {
-		PUT(log, len <= live->log_head + live->log_ring ? len : live->log_head + live->log_ring);
+		PUT(log, len);
 	} else {
 		PUT(log, live->log_head);
 		PUT(log + live->log_head + ring_at, live->log_ring - ring_at);

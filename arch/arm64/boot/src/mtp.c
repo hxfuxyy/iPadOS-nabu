@@ -62,6 +62,7 @@ mtp_event(uint32_t msg, const usb_device_event_data *data)
 		uint64_t bytes = data->transfer.bytes_completed;
 		if (data->transfer.status != UsbDeviceTransferStatusCompleteOK || bytes == 0 || bytes > HK_MTP_XFER)
 			return 1;
+		invalidate_dcache((uintptr_t)mtp_rx_buf, (uintptr_t)mtp_rx_buf + bytes);
 		uint32_t head = mtp_shared->out_head.value;
 		uint32_t at = head % HK_MTP_OUT_RING, first = HK_MTP_OUT_RING - at;
 		if (first > bytes) first = (uint32_t)bytes;
@@ -83,7 +84,7 @@ mtp_event(uint32_t msg, const usb_device_event_data *data)
 		mtp_tx_busy = 0;
 		mtp_last_data = READ_SYSREG(CNTVCT_EL0);
 		if (mtp_tx_zlp && data->transfer.status == UsbDeviceTransferStatusCompleteOK &&
-		    !EFI_ERROR(USB->send(HK_MTP_EP_IN, 0, mtp_tx_buf))) {
+		    !EFI_ERROR(usb_submit(HK_MTP_EP_IN, 0, mtp_tx_buf))) {
 			mtp_tx_zlp = 0;
 			mtp_tx_busy = 1;
 			return 1;
@@ -116,7 +117,7 @@ mtp_poll(void)
 		MTP_CACHE(flush_dcache, mtp_shared->out_tail);
 		uint32_t used = mtp_shared->out_head.value - mtp_shared->out_tail.value;
 		if (used <= HK_MTP_OUT_RING - HK_MTP_XFER &&
-		    !EFI_ERROR(USB->send(HK_MTP_EP_OUT, HK_MTP_XFER, mtp_rx_buf)))
+		    !EFI_ERROR(usb_submit(HK_MTP_EP_OUT, HK_MTP_XFER, mtp_rx_buf)))
 			mtp_rx_busy = 1;
 	}
 	if (mtp_tx_busy) return;
@@ -145,7 +146,7 @@ mtp_poll(void)
 		if (flags & HK_MTP_END) break;
 	}
 	if (end == tail) return;
-	if (EFI_ERROR(USB->send(HK_MTP_EP_IN, length, mtp_tx_buf))) return;
+	if (EFI_ERROR(usb_submit(HK_MTP_EP_IN, length, mtp_tx_buf))) return;
 	mtp_tx_busy = 1;
 	mtp_tx_slot_end = end;
 	mtp_tx_zlp = (flags & HK_MTP_END) && length % mtp_max_packet() == 0;

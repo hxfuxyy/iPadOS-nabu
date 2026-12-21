@@ -37,11 +37,12 @@ usb_poll_command(void)
 		if (msg != UsbDeviceEventTransferNotification || data.transfer.endpoint_index != USB_EP_OUT) {
 			continue;
 		}
-		if (data.transfer.status == UsbDeviceTransferStatusActive) {
+		if (!usb_rx_queued || data.transfer.status == UsbDeviceTransferStatusActive) {
 			continue;
 		}
 		usb_rx_queued = 0;
-		if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0) {
+		if (data.transfer.status != UsbDeviceTransferStatusCompleteOK || data.transfer.bytes_completed == 0 ||
+		    data.transfer.bytes_completed > USB_CMD_RX_LEN) {
 			if (data.transfer.status != UsbDeviceTransferStatusCancelled) {
 				print("usb: ep_out xfer status=%d bytes=%d\n",
 				    (uint64_t)data.transfer.status, data.transfer.bytes_completed);
@@ -49,6 +50,7 @@ usb_poll_command(void)
 			continue;
 		}
 		n = data.transfer.bytes_completed < sizeof(cmd) - 1 ? data.transfer.bytes_completed : sizeof(cmd) - 1;
+		invalidate_dcache((uintptr_t)usb_rx_buf, (uintptr_t)usb_rx_buf + data.transfer.bytes_completed);
 		memcpy(cmd, usb_rx_buf, (size_t)n);
 		cmd[n] = 0;
 		fb_command(cmd);
@@ -60,7 +62,7 @@ usb_poll_command(void)
 		}
 	}
 	if (!usb_rx_queued && usb_connected && net_phase == NET_IDLE) {
-		efi_status s = USB->send(USB_EP_OUT, USB_CMD_RX_LEN, usb_rx_buf);
+		efi_status s = usb_submit(USB_EP_OUT, USB_CMD_RX_LEN, usb_rx_buf);
 		if (!EFI_ERROR(s)) {
 			usb_rx_queued = 1;
 			usb_rx_err_at = 0;
@@ -73,6 +75,7 @@ usb_poll_command(void)
 				    (uint64_t)s, (uint64_t)dcfg, (uint64_t)dsts, (uint64_t)dalepena);
 				usb_rx_err_at = now;
 				USB->abort_xfer(USB_EP_OUT);
+				usb_drain_aborted(USB_EP_OUT);
 			}
 		}
 	}

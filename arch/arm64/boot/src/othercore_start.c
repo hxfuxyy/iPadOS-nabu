@@ -1,4 +1,24 @@
 /* Part of the loader (included by loader.c, not compiled alone): the kernel on another core: started through the firmware's power interface, watched. */
+static uint64_t kernel_stop_at;
+
+static void
+queue_kernel_stop(int reboot)
+{
+	if (reboot) __atomic_store_n(&reboot_after_return, 1, __ATOMIC_RELEASE);
+	uint64_t deadline = READ_SYSREG(CNTVCT_EL0) + READ_SYSREG(CNTFRQ_EL0) / 4;
+	uint64_t idle = 0;
+	__atomic_compare_exchange_n(&kernel_stop_at, &idle, deadline, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+static void
+request_kernel_stop(const struct kernel_live *live)
+{
+	uint64_t *stop = (uint64_t *)(uintptr_t)&live->stop;
+	flush_dcache((uintptr_t)stop, (uintptr_t)stop + sizeof(*stop));
+	__atomic_store_n(stop, 1, __ATOMIC_RELEASE);
+	clean_dcache((uintptr_t)stop, (uintptr_t)stop + sizeof(*stop));
+}
+
 /* For the record: how much the kernel on the other core has logged so far, and the end of it. */
 static void
 note_kernel_progress(const struct kernel_live *live, uint64_t slide, uint64_t seconds)
@@ -45,6 +65,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 	int arrived = 0, watching_only = 0, start_noted = 0, silence_noted = 0;
 
 	reboot_after_return = 0;
+	kernel_stop_at = 0;
 	running_live = live;
 	running_slide = slide;
 	other_cpu_start.entry = entry;
@@ -108,6 +129,11 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			flush_dcache((uint64_t)(uintptr_t)&loader_ctx[CTX_LOG_PA], (uint64_t)(uintptr_t)&loader_ctx[CTX_KSP + 1]);
 			break;
 		}
+		uint64_t stop_at = __atomic_load_n(&kernel_stop_at, __ATOMIC_ACQUIRE);
+		if (live != NULL && stop_at != 0 && READ_SYSREG(CNTVCT_EL0) >= stop_at) {
+			request_kernel_stop(live);
+			__atomic_store_n(&kernel_stop_at, 0, __ATOMIC_RELEASE);
+		}
 		if (block_enabled) {
 			block_poll();
 		}
@@ -148,10 +174,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			}
 		}
 		if (arrived && stop_at_budget && budget != 0 && live != NULL && seconds_since(started) >= budget) {
-			struct kernel_live *mailbox = (struct kernel_live *)(uintptr_t)live;
-
-			mailbox->stop = 1;
-			clean_dcache((uint64_t)(uintptr_t)&mailbox->stop, (uint64_t)(uintptr_t)&mailbox->stop + sizeof(mailbox->stop));
+			request_kernel_stop(live);
 			stop_at_budget = 0;
 		}
 

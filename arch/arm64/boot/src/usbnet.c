@@ -142,7 +142,7 @@ static void
 usbnet_submit(uint8_t endpoint, unsigned size, uint8_t *buffer, enum usbnet_phase phase)
 {
 	net_phase = NET_IDLE;
-	if (!EFI_ERROR(USB->send(endpoint, size, buffer))) {
+	if (!EFI_ERROR(usb_submit(endpoint, size, buffer))) {
 		net_phase = phase;
 		net_deadline = READ_SYSREG(CNTVCT_EL0) + READ_SYSREG(CNTFRQ_EL0) / 2;
 	}
@@ -199,7 +199,12 @@ usbnet_poll_session(void)
 			net_phase = NET_IDLE;
 		} else if (net_phase == NET_OUT) {
 			__atomic_store_n(&host_last_cmd, READ_SYSREG(CNTVCT_EL0), __ATOMIC_RELAXED);
-			usbnet_reply(data.transfer.bytes_completed);
+			if (data.transfer.bytes_completed <= HK_NET_USB_BUFFER) {
+				invalidate_dcache((uintptr_t)usb_rx_buf, (uintptr_t)usb_rx_buf + data.transfer.bytes_completed);
+				usbnet_reply(data.transfer.bytes_completed);
+			} else {
+				net_phase = NET_IDLE;
+			}
 		} else if (net_phase == NET_IN && data.transfer.bytes_completed == net_reply_size) {
 			if (net_sent_slots) {
 				struct hk_net_ring *ring = &net_shared->to_host;

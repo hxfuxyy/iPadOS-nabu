@@ -8,12 +8,14 @@ fb_log_command(const char *cmd, int busy)
 		return 1;
 	}
 	if (!starts_with(cmd, "upload")) return 0;
-	uint64_t sent = 0;
-	if (fb_reply_data(staged_len) < 0) return 1;
-	while (sent < staged_len) {
-		uint64_t chunk = staged_len - sent > USB_CHUNK ? USB_CHUNK : staged_len - sent;
-		if (usb_tx((const uint8_t *)staged_data + sent, chunk) < 0) return 1;
-		sent += chunk;
+	const char *data = staged_data;
+	uint64_t len = staged_len, sent = 0;
+	if (fb_reply_data(len) != 12) return 1;
+	while (sent < len) {
+		uint64_t chunk = len - sent > USB_CHUNK ? USB_CHUNK : len - sent;
+		int64_t written = usb_tx((const uint8_t *)data + sent, chunk);
+		if (written <= 0 || (uint64_t)written > chunk) return 1;
+		sent += (uint64_t)written;
 	}
 	fb_reply("OKAY", "");
 	return 1;

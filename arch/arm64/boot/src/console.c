@@ -90,3 +90,14 @@ clean_dcache(uint64_t start, uint64_t end)
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
+
+
+static void
+invalidate_dcache(uint64_t start, uint64_t end)
+{
+	uint64_t line = 4ULL << ((READ_SYSREG(CTR_EL0) >> 16) & 0xF);
+	for (uint64_t p = start & ~(line - 1); p < end; p += line) {
+		__asm__ volatile ("dc ivac, %0" : : "r" (p) : "memory");
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
