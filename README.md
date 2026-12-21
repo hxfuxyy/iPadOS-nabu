@@ -52,7 +52,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 0 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
-| [Audio & Video](#-audio--video) | 4 | 0 | 2 |
+| [Audio & Video](#-audio--video) | 4 | 1 | 1 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
 | [Networking](#-networking) | 7 | 4 | 0 |
 | [Sensors](#-sensors) | 4 | 0 | 0 |
@@ -79,7 +79,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Thermal management | ✅ | TSENS, 83/76/92 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
 | QC / DCP / CDP charging + JEITA | ✅ | 5 V up to 3 A |
-| 33 W fast charge (`BQ25970`) | ❌ | LN8000 charge pump detected and initialised; USB-PD is blocked by a Type-C fault flag, charging stays slow |
+| 33 W fast charge (`BQ25970`) | ❌ | USB-PD negotiates 9 V / 2.2 A, but the input limit stays at 500 mA, so charging stays slow |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
 | Deep S3 suspend | ⚠️ | PSCI standby, DDR floor, paused sensors and Wi-Fi power save while dark; overnight drain not measured yet |
 
@@ -112,7 +112,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
 | Venus HW decode (H.264 / HEVC) | ✅ | Two hardware sessions, frames in decode order; YouTube plays |
-| USB-C audio (UAC1/UAC2) | ❌ | Headsets are detected, but plugging one in restarts SpringBoard and no audio is routed |
+| USB-C audio (UAC1/UAC2) | ⚠️ | USB dongles play; wired USB-C headsets give no sound |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -133,7 +133,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | Hubs, keyboards work; flash drives mount but show no files, and unplugging one restarts SpringBoard |
+| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives mount but show no files and stall the UI until unplugged |
 | WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
 | Hotspot / AirDrop / AWDL | ⚠️ | Personal Hotspot works (about 30 Mbps on a phone); no AirDrop/AWDL |
