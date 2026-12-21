@@ -59,6 +59,7 @@ struct fat_mount {
 	uid_t fm_uid;
 	gid_t fm_gid;
 	mode_t fm_mask;
+	char fm_label[128];
 	struct fat_node *fm_hash[FAT_HASH_BUCKETS];
 };
 
@@ -347,6 +348,8 @@ fat_mount_common(mount_t mp, vnode_t devvp, user_addr_t data,
 		return error;
 	}
 
+	strlcpy(fm->fm_label, fm->fm_vol.volume_label[0] ? fm->fm_vol.volume_label : "USB",
+	    sizeof(fm->fm_label));
 	vfs_setfsprivate(mp, fm);
 	vfs_getnewfsid(mp);
 	vfs_setlocklocal(mp);
@@ -440,14 +443,10 @@ static int
 fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 {
 	struct fat_mount *fm = fat_mp(mp);
-	lck_mtx_lock(&fm->fm_lock);
 	uint32_t bsize = fm->fm_vol.cluster_size;
 	uint64_t blocks = fm->fm_vol.cluster_count;
 	uint64_t bfree = fm->fm_vol.free_clusters;
-	char label[128];
-	strlcpy(label, fm->fm_vol.volume_label[0] ? fm->fm_vol.volume_label : "USB", sizeof(label));
 	uint32_t serial = fm->fm_vol.volume_serial;
-	lck_mtx_unlock(&fm->fm_lock);
 
 	VFSATTR_RETURN(fsap, f_bsize, bsize);
 	VFSATTR_RETURN(fsap, f_iosize, bsize);
@@ -509,7 +508,7 @@ fat_vfs_getattr(mount_t mp, struct vfs_attr *fsap, __unused vfs_context_t ctx)
 		VFSATTR_SET_SUPPORTED(fsap, f_uuid);
 	}
 	if (VFSATTR_IS_ACTIVE(fsap, f_vol_name)) {
-		strlcpy(fsap->f_vol_name, label, MAXPATHLEN);
+		strlcpy(fsap->f_vol_name, fm->fm_label, MAXPATHLEN);
 		VFSATTR_SET_SUPPORTED(fsap, f_vol_name);
 	}
 	return 0;

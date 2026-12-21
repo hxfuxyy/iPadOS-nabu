@@ -56,7 +56,7 @@ struct fat_vol {
 	uint32_t root_dir_bytes;
 	uint32_t root_cluster;
 	uint32_t fsinfo_sector;
-	uint32_t free_clusters;
+	_Atomic(uint32_t) free_clusters;
 	uint32_t next_free;
 	uint32_t bitmap_cluster;
 	uint64_t bitmap_len;
