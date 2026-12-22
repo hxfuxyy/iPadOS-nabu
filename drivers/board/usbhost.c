@@ -77,7 +77,6 @@ static vm_offset_t bq_tlmm;
 #define PM8150B_TYPEC         0x215u
 #define PM8150B_MISC          0x216u
 #define PM8150B_ADC           0x231u
-#define PM8150B_ADC_CAL       0x237u
 #define PM8150B_PDPHY         0x217u
 #define TYPEC_CCOUT_CONTROL   0x48u
 #define PM8150_LDO2           0x141u
@@ -122,6 +121,8 @@ static vm_offset_t bq_tlmm;
 #define USBIN_AICL_CONT       0x84
 #define SMB5_AICL_CONT_4500   5u
 #define SMB5_AICL_CONT_8000   28u
+#define SMB5_FSW_600_KHZ     15u
+#define SMB5_FSW_800_KHZ     11u
 #define SMB5_FSW_1050_KHZ    8u
 #define USBIN_AICL_SUSPEND    (1u << 7)
 #define USBIN_AICL_PERIODIC   (1u << 4)
@@ -133,7 +134,9 @@ static vm_offset_t bq_tlmm;
 #define ADC_ENABLE            0x46
 #define ADC_REQUEST           0x47
 #define ADC_DATA              0x50
-#define ADC_CAL_DELAY         0x44
+#define ADC_USBIN_DIV16       0x08u
+#define ADC_ABSOLUTE_CALIB    0x28u
+#define ADC_DIG_PARAM_MASK    0x7cu
 #define SMB5_AICL_STUCK_MA    500u
 #define SMB5_AICL_RERUNS      5
 
@@ -369,7 +372,7 @@ struct usb_msc_disk {
 
 /* PM8150B / SPMI globals. */
 static struct hakios_spmi arb;
-static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch, batif_ch, misc_ch, adc_ch, adc_cal_ch;
+static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch, batif_ch, misc_ch, adc_ch;
 static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static void usbhost_log_power(const char *reason);
@@ -604,9 +607,6 @@ usbhost_acquire_usb0(void)
 {
 	if (usb0_owned_by_kernel) {
 		return true;
-	}
-	if (!usbhost_can_claim_usb0()) {
-		return false;
 	}
 	if (usb_handoff != NULL && usb_handoff->loader_usb.value != 0) {
 		if (usb_handoff->kernel_req.value == HK_USB0_OWNER_LOADER &&
@@ -5253,6 +5253,8 @@ struct smb5_status {
 };
 
 static bool write_smb5_reg(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
+static bool read_smb5_status(struct smb5_status *status);
+static bool qc_authenticate(struct smb5_status *status);
 
 static bool
 bq_charger_ready(const struct smb5_status *charge)
@@ -5590,9 +5592,11 @@ bq_charge_pump_step(struct pd_source_state *ps, const struct smb5_status *charge
 		break;
 	case BQ_ACT_STEP_QC3:
 		if (bq_phase == BQ_PHASE_IDLE) {
+			struct smb5_status auth = *charge;
 			bq_active_source = BQ_SRC_QC3;
 			if (!smb5_prepare_qc3_charge_pump(&smb5_owners, charge->options, dec.smb5_icl_ma,
-			    write_smb5_reg, NULL) || !smb5_icl_mode(true)) {
+			    write_smb5_reg, NULL) || !smb5_icl_mode(true) || !qc_authenticate(&auth) ||
+			    !(auth.apsd[1] & SMB5_APSD_QC3) || !bq_read_combined_telemetry(&in.tel)) {
 				bq_abort_to_normal(ps, charge, true, "smb5 qc3 prepare failed");
 				break;
 			}
@@ -5820,27 +5824,21 @@ adc_wait_complete(void)
 static unsigned
 qc_usbin_adc_mv(void)
 {
-	uint8_t saved[5], cal, data[2], status;
-	if (!adc_ch.write || !adc_cal_ch.write ||
+	uint8_t saved[5], data[2], status;
+	if (!adc_ch.write ||
 	    !read_registers(adc_ch.observer, ADC_STATUS, &status, 1) || (status & 2u) ||
-	    !read_registers(adc_ch.observer, ADC_DIG_PARAM, saved, sizeof(saved)) ||
-	    !read_registers(adc_cal_ch.observer, ADC_CAL_DELAY, &cal, 1)) {
+	    !read_registers(adc_ch.observer, ADC_DIG_PARAM, saved, sizeof(saved))) {
 		return 0;
 	}
-	bool ok = write_register(adc_cal_ch.write, ADC_CAL_DELAY, 0x73u);
-	delay_for_interval(20u, NSEC_PER_MSEC);
-	ok = ok && write_register(adc_ch.write, ADC_CHANNEL, 0u) &&
-	    write_register(adc_ch.write, ADC_ENABLE, 0x80u) &&
-	    write_register(adc_ch.write, ADC_REQUEST, 0x80u) &&
-	    adc_wait_complete() &&
-	    write_register(adc_ch.write, ADC_DIG_PARAM, 0x28u) &&
-	    write_register(adc_ch.write, ADC_CHANNEL, 0x08u) &&
+	bool ok = write_register(adc_ch.write, ADC_DIG_PARAM,
+	    (saved[0] & ~ADC_DIG_PARAM_MASK) | ADC_ABSOLUTE_CALIB) &&
+	    write_register(adc_ch.write, ADC_CHANNEL, ADC_USBIN_DIV16) &&
+	    write_register(adc_ch.write, ADC_ENABLE, saved[4] | 0x80u) &&
 	    write_register(adc_ch.write, ADC_REQUEST, 0x80u) &&
 	    adc_wait_complete() && read_registers(adc_ch.observer, ADC_DATA, data, sizeof(data));
-	for (unsigned i = 0; i < sizeof(saved); i++) {
-		ok = write_register(adc_ch.write, ADC_DIG_PARAM + i, saved[i]) && ok;
-	}
-	ok = write_register(adc_cal_ch.write, ADC_CAL_DELAY, cal) && ok;
+	ok = write_register(adc_ch.write, ADC_ENABLE, saved[4]) && ok;
+	ok = write_register(adc_ch.write, ADC_CHANNEL, saved[2]) && ok;
+	ok = write_register(adc_ch.write, ADC_DIG_PARAM, saved[0]) && ok;
 	if (!ok) {
 		return 0;
 	}
@@ -5849,15 +5847,128 @@ qc_usbin_adc_mv(void)
 }
 
 static unsigned
-qc_measured_vbus(void)
+qc_measured_vbus(unsigned *adc_mv)
 {
 	unsigned mv = qc_usbin_adc_mv();
+	if (adc_mv != NULL) {
+		*adc_mv = mv;
+	}
 	if (mv != 0u) {
 		return mv;
 	}
 	struct bq25970_telemetry tel;
 	return bq_master.present && bq_master.initialized &&
 	    bq25970_read_telemetry(&bq_master, &tel) ? tel.vbus_mv : 0u;
+}
+
+static unsigned
+qc_read_vbus(const char *step, const struct smb5_status *status)
+{
+	unsigned adc_mv;
+	unsigned mv = qc_measured_vbus(&adc_mv);
+	hakios_say("smb5: QC %s USBIN ADC=%u mV VBUS=%u mV APSD=0x%02x result=0x%02x mode=0x%02x AICL=%u mA\n",
+	    step, adc_mv, mv, (unsigned)status->apsd[0], (unsigned)status->apsd[1],
+	    (unsigned)status->apsd[2], status->aicl * SMB5_CURRENT_STEP_MA);
+	return mv;
+}
+
+static bool
+qc_authenticate(struct smb5_status *status)
+{
+	const uint8_t mask = USBIN_HVDCP_AUTH_ALG | USBIN_HVDCP_ENABLE | USBIN_HVDCP_AUTONOMOUS;
+	const uint8_t enable = USBIN_HVDCP_AUTH_ALG | USBIN_HVDCP_ENABLE;
+	uint8_t options = (status->options & ~mask) | enable;
+	if (!bq_sink_ready() || !write_register(usbin_ch.write, USBIN_OPTIONS_1, options) ||
+	    !read_smb5_status(status) || (status->options & mask) != enable) {
+		hakios_say("smb5: QC HVDCP enable failed\n");
+		return false;
+	}
+	(void)qc_read_vbus("HVDCP enabled", status);
+	if (!write_register(usbin_ch.write, USBIN_CMD_APSD, USBIN_APSD_RERUN)) {
+		hakios_say("smb5: QC APSD rerun failed\n");
+		return false;
+	}
+	const uint8_t done = SMB5_APSD_DONE | SMB5_APSD_QC_AUTH_DONE;
+	bool restarted = false;
+	for (unsigned i = 0; i < 60; i++) {
+		if (!bq_sink_ready() || !read_smb5_status(status)) {
+			return false;
+		}
+		if (!(status->apsd[0] & SMB5_APSD_QC_AUTH_DONE)) {
+			restarted = true;
+		} else if (restarted && (status->apsd[0] & done) == done) {
+			(void)qc_read_vbus("authentication complete", status);
+			return smb5_qc_eligible(status->apsd[0], status->apsd[1]) &&
+			    (status->apsd[1] & (SMB5_APSD_QC2 | SMB5_APSD_QC3)) &&
+			    smb5_qc_ready(status->usbin, status->error, status->command, status->pause,
+			    status->temp, status->jeita);
+		}
+		if ((status->apsd[0] & SMB5_APSD_DONE) &&
+		    (status->apsd[1] & (SMB5_APSD_SDP | SMB5_APSD_CDP))) {
+			return false;
+		}
+		delay_for_interval(100u, NSEC_PER_MSEC);
+	}
+	(void)qc_read_vbus("authentication timed out", status);
+	return false;
+}
+
+static bool
+qc_raise_voltage(struct smb5_status *status)
+{
+	unsigned mv = qc_read_vbus("before voltage request", status);
+	if (mv < 4500u || mv > 5500u) {
+		return false;
+	}
+	if (status->apsd[1] & SMB5_APSD_QC3) {
+		for (unsigned pulse = 1; pulse <= 20; pulse++) {
+			uint8_t fsw = pulse < 5 ? SMB5_FSW_600_KHZ :
+			    pulse < 20 ? SMB5_FSW_800_KHZ : SMB5_FSW_1050_KHZ;
+			if (!bq_sink_ready() || !bq_battery_ready() ||
+			    !write_register(dcdc_ch.write, DCDC_FSW_SELECT, fsw) ||
+			    !smb5_qc3_pulse(&smb5_owners, true, write_smb5_reg, NULL)) {
+				return false;
+			}
+			delay_for_interval(100u, NSEC_PER_MSEC);
+			if (!bq_sink_ready() || !read_smb5_status(status)) {
+				return false;
+			}
+			unsigned next = qc_read_vbus("SINGLE_INCREMENT", status);
+			if (!bq25970_qc3_verify_pulse(1, mv, next)) {
+				if (pulse == 1 && next >= 4500u && next <= 5500u) {
+					break;
+				}
+				return false;
+			}
+			mv = next;
+			if (mv > 9500u || (status->apsd[2] & SMB5_QC_STATUS_12V)) {
+				return false;
+			}
+			if (pulse == 20 || mv >= 9000u) {
+				return smb5_qc_voltage_confirmed(status->apsd[2], mv);
+			}
+		}
+	}
+	if (!bq_sink_ready() || !bq_battery_ready() ||
+	    !write_register(dcdc_ch.write, DCDC_FSW_SELECT, SMB5_FSW_1050_KHZ) ||
+	    !write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_9V)) {
+		hakios_say("smb5: QC FORCE_9V write failed\n");
+		return false;
+	}
+	for (unsigned i = 0; i < 15; i++) {
+		delay_for_interval(100u, NSEC_PER_MSEC);
+		if (!bq_sink_ready() || !read_smb5_status(status)) {
+			return false;
+		}
+		mv = qc_read_vbus("FORCE_9V", status);
+		if (mv > 9500u || (status->apsd[2] & SMB5_QC_STATUS_12V)) {
+			return false;
+		}
+		if (smb5_qc_voltage_confirmed(status->apsd[2], mv)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool
@@ -5876,6 +5987,10 @@ qc_return_5v(struct smb5_status *status)
 		struct typec_sample sample;
 		if ((qc & 0x0fu) == SMB5_QC_STATUS_5V ||
 		    (!(qc & 0x0fu) && bq_read_ready_sink(&sample) && (sample.sm & TYPEC_VSAFE5V))) {
+			unsigned mv = qc_read_vbus("FORCE_5V", status);
+			if (mv > 5500u) {
+				continue;
+			}
 			qc_high = false;
 			aicl_reruns = aicl_low_polls = 0;
 			return qc_restore_config() &&
@@ -5896,7 +6011,7 @@ qc_negotiate(struct smb5_status *status)
 	    bq_battery_ready() && temp >= 15 && temp <= 40;
 	uint8_t qc = status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS];
 	if (qc_high) {
-		unsigned mv = qc_measured_vbus();
+		unsigned mv = qc_measured_vbus(NULL);
 		if (eligible && (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE) &&
 		    smb5_qc_voltage_confirmed(qc, mv)) {
 			bool collapsed = (status->usbin & SMB5_USBIN_COLLAPSE) ||
@@ -5922,59 +6037,14 @@ qc_negotiate(struct smb5_status *status)
 		return true;
 	}
 	qc_tried = true;
-	uint8_t options = (uint8_t)((status->options & ~USBIN_HVDCP_AUTONOMOUS) |
-	    USBIN_HVDCP_AUTH_ALG | USBIN_HVDCP_ENABLE);
 	bool ok = write_register(usbin_ch.write, USBIN_ICL_CFG,
 	    SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA) &&
 	    smb5_icl_mode(true) && qc_prepare_config(status) &&
-	    write_register(usbin_ch.write, USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_TO_9V) &&
-	    write_register(usbin_ch.write, USBIN_OPTIONS_1, options);
-	if (ok && !(status->apsd[0] & SMB5_APSD_QC_AUTH_DONE)) {
-		ok = write_register(usbin_ch.write, USBIN_CMD_APSD, USBIN_APSD_RERUN);
-		for (unsigned i = 0; ok && i < 60; i++) {
-			delay_for_interval(100u, NSEC_PER_MSEC);
-			ok = bq_sink_ready() && read_smb5_status(status);
-			if (ok && (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE)) {
-				break;
-			}
-		}
+	    write_register(usbin_ch.write, USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_TO_9V);
+	if (!ok) {
+		hakios_say("smb5: QC input preparation failed\n");
 	}
-	ok = ok && bq_sink_ready() && read_smb5_status(status) &&
-	    smb5_qc_eligible(status->apsd[0], status->apsd[1]) &&
-	    (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE);
-	if (ok && (status->apsd[1] & (SMB5_APSD_QC2 | SMB5_APSD_QC3))) {
-		ok = write_register(dcdc_ch.write, DCDC_FSW_SELECT, SMB5_FSW_1050_KHZ) &&
-		    write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_9V);
-		for (unsigned i = 0; ok && i < 15; i++) {
-			delay_for_interval(100u, NSEC_PER_MSEC);
-			ok = bq_sink_ready() && read_smb5_status(status);
-			qc = status->apsd[2];
-			if (ok && smb5_qc_voltage_confirmed(qc,
-			    qc_measured_vbus())) {
-				qc_high = true;
-				break;
-			}
-		}
-		if (ok && !qc_high && (status->apsd[1] & SMB5_APSD_QC3)) {
-			unsigned mv = qc_measured_vbus();
-			for (unsigned i = 0; i < 22 && mv >= 4500u && mv < 8800u; i++) {
-				if (!bq_sink_ready() || !bq_battery_ready() ||
-				    !smb5_qc3_pulse(&smb5_owners, true, write_smb5_reg, NULL)) {
-					break;
-				}
-				delay_for_interval(100u, NSEC_PER_MSEC);
-				unsigned next = qc_measured_vbus();
-				if (!bq25970_qc3_verify_pulse(1, mv, next) || next > 9400u) {
-					break;
-				}
-				mv = next;
-				if (read_smb5_status(status) && smb5_qc_voltage_confirmed(status->apsd[2], mv)) {
-					qc_high = true;
-					break;
-				}
-			}
-		}
-	}
+	qc_high = ok && qc_authenticate(status) && smb5_icl_mode(true) && qc_raise_voltage(status);
 	if (qc_high) {
 		qc_high = smb5_icl_mode(true) && write_register(usbin_ch.write, USBIN_AICL_CONT, SMB5_AICL_CONT_8000) &&
 		    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
@@ -5985,11 +6055,11 @@ qc_negotiate(struct smb5_status *status)
 			qc_high = qc_high && bq_sink_ready() && read_smb5_status(status) &&
 			    smb5_qc_ready(status->usbin, status->error, status->command, status->pause,
 			    status->temp, status->jeita) &&
-			    smb5_qc_voltage_confirmed(status->apsd[2], qc_measured_vbus());
+			    smb5_qc_voltage_confirmed(status->apsd[2], qc_read_vbus("after ICL step", status));
 		}
 	}
 	hakios_say("smb5: QC negotiation %s VBUS=%u mV AICL=%u mA\n",
-	    qc_high ? "confirmed 9 V" : "falling back to 5 V", qc_measured_vbus(),
+	    qc_high ? "confirmed 9 V" : "falling back to 5 V", qc_measured_vbus(NULL),
 	    status->aicl * SMB5_CURRENT_STEP_MA);
 	return qc_high || qc_return_5v(status);
 }
@@ -6243,7 +6313,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool otg_boost_active = false, host_engaged = false;
 	bool handoff_failed = false, otg_fail_logged = false;
 	unsigned source_ready_polls = 0;
-	bool data_attach_sent = false;
+	bool data_attach_sent = false, qc_holds_usb0 = false;
 	bool otg_fault_latched = false;
 	const unsigned poll_ms = monitor_host || monitor_pd || pd_active_capable() ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
@@ -6368,6 +6438,12 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			struct pd_phy_io io = { .observer = pd_ch.observer, .write = pd_ch.write };
 			pd_phy_disable(pd_io_write, &io);
 		}
+		if (!sink_vbus || (pd_state.have_caps && !qc_high && bq_active_source != BQ_SRC_QC3)) {
+			if (qc_holds_usb0 && !monitor_host) {
+				usbhost_release_usb0();
+			}
+			qc_holds_usb0 = false;
+		}
 
 		if (monitor_host) {
 			if (link_result == TYPEC_LINK_LOST || attachment == TYPEC_DETACHED ||
@@ -6474,7 +6550,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				}
 			}
 
-			bool gadget_safe = typec_ok && !host_engaged && !otg_fault_latched && sink_vbus && !sink_fault &&
+			bool gadget_safe = typec_ok && !host_engaged && !qc_holds_usb0 &&
+			    !otg_fault_latched && sink_vbus && !sink_fault &&
 			    have_cmd && have_cfg && boost == 0 && !otg_boost_active && have_rt && !otg_oc_fault &&
 			    (!usb_otg_hw_overridden || usb_otg_software_policy) && !dwc3_host_configured;
 			if (usbhost_return_to_loader(attachment, gadget_safe, &source_ready_polls)) {
@@ -6491,7 +6568,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 						hakios_say("usbhost: requested gadget reconnect for data attach\n");
 					}
 				}
-			} else if (!host_engaged && usb0_owned_by_kernel && !detached_hold_logged) {
+			} else if (!host_engaged && !qc_holds_usb0 && usb0_owned_by_kernel && !detached_hold_logged) {
 				detached_hold_logged = true;
 				hakios_say("usbhost: holding USB0 after detach or fault\n");
 			}
@@ -6647,11 +6724,31 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					    host_engaged || attachment == TYPEC_PARTNER_SINK;
 					bool proprietary = !pd_state.have_caps &&
 					    !pd_caps_pending(pd_active_capable(), pd_state.have_caps, pd_state.caps_attempts);
+					bool qc_source = smb5_qc_eligible(charge.apsd[0], charge.apsd[1]);
+					if (qc_holds_usb0 && !qc_high && !bq_cp_in_flight() &&
+					    (charge.apsd[0] & SMB5_APSD_DONE) && !qc_source) {
+						qc_holds_usb0 = false;
+						if (!monitor_host) {
+							usbhost_release_usb0();
+						}
+					}
+					bool qc_lines_ready = (qc_holds_usb0 && usb0_owned_by_kernel) ||
+					    (!usbnet_active && !usb_handoff_present);
+					if (proprietary && qc_source && !qc_lines_ready && !otg_active && sink_ready &&
+					    smb5_fastcharge_writable(&smb5_owners) &&
+					    usb_handoff != NULL) {
+						if (usb_handoff->loader_usb.value != 0) {
+							qc_holds_usb0 = true;
+							qc_lines_ready = usbhost_acquire_usb0();
+						} else {
+							qc_lines_ready = true;
+						}
+					}
 					if (!proprietary && qc_high && !qc_return_5v(&charge)) {
 						bq_reset_pending = true;
 					}
 					if ((pd_state.apdo_count && !pd_state.pps_failed) || bq_cp_in_flight() || bq_stop_pending() ||
-					    (proprietary && !qc_tried && !qc_high &&
+					    (proprietary && qc_lines_ready && !qc_tried && !qc_high &&
 					    (charge.apsd[0] & USBIN_QC_AUTH_DONE) &&
 					    (charge.apsd[1] & SMB5_APSD_QC3))) {
 						bq_charge_pump_step(&pd_state, &charge, sink_vbus, otg_active);
@@ -6659,7 +6756,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					if (bq_phase == BQ_PHASE_COOLDOWN && !bq_stop_pending() && now >= bq_cooldown_until_us) {
 						bq_phase = BQ_PHASE_IDLE;
 					}
-					if (proprietary && !bq_cp_in_flight() && !bq_stop_pending()) {
+					if (proprietary && qc_lines_ready && !bq_cp_in_flight() && !bq_stop_pending()) {
 						if (!otg_active && bq_sink_ready() && smb5_fastcharge_writable(&smb5_owners) &&
 						    bq_phase != BQ_PHASE_COOLDOWN && !qc_negotiate(&charge)) {
 							bq_reset_pending = true;
@@ -6698,7 +6795,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					have_charge = false;
 					charge_failed = true;
 				}
-				charge_wait_ms = bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
+				charge_wait_ms = (qc_holds_usb0 && !usb0_owned_by_kernel) ? USB_POLL_MS :
+				    bq_phase == BQ_PHASE_QC3_RAMPING ? BQ_QC3_RAMP_POLL_MS :
 				    (bq_cp_in_flight() || bq_stop_pending()) ? BQ_ACTIVE_POLL_MS : SMB5_POLL_MS;
 			}
 		}
@@ -6856,7 +6954,6 @@ hakios_usbhost_init(void)
 	find_channel(&batif_ch, PM8150B_BATIF);
 	find_channel(&misc_ch, PM8150B_MISC);
 	find_channel(&adc_ch, PM8150B_ADC);
-	find_channel(&adc_cal_ch, PM8150B_ADC_CAL);
 	find_channel(&usbin_ch, PM8150B_USBIN);
 	find_channel(&pd_ch, PM8150B_PDPHY);
 	uint32_t pd_apid = UINT32_MAX;
@@ -6897,7 +6994,7 @@ hakios_usbhost_init(void)
 		.dcdc_writable = dcdc_ch.write != 0,
 		.usbin_writable = usbin_ch.write != 0,
 	};
-	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d MISC=%d ADC=%d ADC_CAL=%d\n",
+	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d MISC=%d ADC=%d\n",
 	    arb.system,
 	    chgr_ch.found ? (int)chgr_ch.owner : -1,
 	    dcdc_ch.found ? (int)dcdc_ch.owner : -1,
@@ -6905,8 +7002,7 @@ hakios_usbhost_init(void)
 	    typec_ch.found ? (int)typec_ch.owner : -1,
 	    pd_ch.found ? (int)pd_ch.owner : -1,
 	    misc_ch.found ? (int)misc_ch.owner : -1,
-	    adc_ch.found ? (int)adc_ch.owner : -1,
-	    adc_cal_ch.found ? (int)adc_cal_ch.owner : -1);
+	    adc_ch.found ? (int)adc_ch.owner : -1);
 	hakios_say("smb5: fastcharge %s\n",
 	    smb5_fastcharge_writable(&smb5_owners) ? "enabled" : "read-only");
 	if (!dcdc_observer || !chgr_observer || !usbin_observer) {
