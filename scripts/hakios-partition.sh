@@ -148,18 +148,22 @@ hp_boot_recovery() {
 
 hp_unmount() {
 	hp_shell '
-		for path in /sdcard /data /metadata /cache; do
-			if awk -v path="$path" '"'"'$5 == path { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; then
-				umount "$path" || exit 1
-			fi
+		for path in /sdcard /data/media /data /metadata /cache; do
+			while awk -v path="$path" '"'"'$5 == path { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; do
+				umount "$path" 2>/dev/null || umount -l "$path" || exit 1
+			done
 		done
-		for dev in /sys/class/block/sda /sys/class/block/sda[0-9]*; do
-			[ -e "$dev/dev" ] || continue
+		if command -v dmctl >/dev/null && dmctl list devices 2>/dev/null | grep -q "^userdata "; then
+			dmctl delete userdata >/dev/null || exit 1
+		fi
+		for dev in /sys/class/block/sda[0-9]*; do
+			[ -e "$dev/partition" ] || continue
+			[ "$(cat "$dev/partition")" -ge 31 ] || continue
 			if awk -v dev="$(cat "$dev/dev")" '"'"'$3 == dev { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; then
 				exit 1
 			fi
 			for holder in "$dev"/holders/*; do [ ! -e "$holder" ] || exit 1; done
-		done' || die "LUN0 is in use. Unmount its filesystems and deactivate its mapped devices in recovery"
+		done' || die "the partitions from userdata on are in use. Unmount them and remove their mapped devices in recovery"
 }
 
 hp_save_original() {
