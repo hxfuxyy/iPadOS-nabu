@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "dwc3_sm8150.h"
+#include "xhci_usb.h"
 
 #define USB_MSC_CBW_SIGNATURE   0x43425355u /* "USBC" */
 #define USB_MSC_CSW_SIGNATURE   0x53425355u /* "USBS" */
@@ -35,6 +35,48 @@
 #define SCSI_OP_READ16          0x88u
 #define SCSI_OP_WRITE16         0x8au
 #define SCSI_OP_SERVICE_ACT16   0x9eu
+
+#define USB_MSC_BOT_ATTEMPTS 3u
+#define USB_MSC_PROBE_TIMEOUT_MS 16000u
+#define USB_MSC_IO_TIMEOUT_MS 10000u
+#define USB_MSC_PROBE_PHASE_MS 6000u
+#define USB_MSC_IO_PHASE_MS 5000u
+
+struct usb_msc_timeout {
+	uint64_t deadline;
+	unsigned phase_ms;
+};
+
+static inline struct usb_msc_timeout
+usb_msc_timeout_start(uint64_t now, uint8_t opcode)
+{
+	bool probe = opcode == SCSI_OP_INQUIRY || opcode == SCSI_OP_TEST_UNIT_READY ||
+	    opcode == SCSI_OP_READ_CAP10 || opcode == SCSI_OP_SERVICE_ACT16;
+	return (struct usb_msc_timeout){
+		.deadline = now + (probe ? USB_MSC_PROBE_TIMEOUT_MS : USB_MSC_IO_TIMEOUT_MS) * 1000ULL,
+		.phase_ms = probe ? USB_MSC_PROBE_PHASE_MS : USB_MSC_IO_PHASE_MS,
+	};
+}
+
+static inline uint64_t
+usb_msc_phase_deadline(uint64_t now, uint64_t deadline, unsigned limit_ms)
+{
+	uint64_t limit = now + limit_ms * 1000ULL;
+	return limit < deadline ? limit : deadline;
+}
+
+enum usb_msc_bot_action {
+	USB_MSC_BOT_DONE,
+	USB_MSC_BOT_RESET,
+	USB_MSC_BOT_COMMAND,
+};
+
+static inline enum usb_msc_bot_action
+usb_msc_bot_next(unsigned round, bool connected, bool reset_needed, uint64_t now, uint64_t deadline)
+{
+	if (round >= USB_MSC_BOT_ATTEMPTS || !connected || now >= deadline) return USB_MSC_BOT_DONE;
+	return reset_needed ? USB_MSC_BOT_RESET : USB_MSC_BOT_COMMAND;
+}
 #define SCSI_SA_READ_CAP16      0x10u
 
 #define SCSI_SK_NO_SENSE        0x00u
@@ -149,6 +191,16 @@ xhci_trb_msc_get_max_lun(uint8_t iface)
 {
 	return xhci_trb_setup_stage(0xa1u, USB_MSC_REQ_GET_MAX_LUN, 0u, iface, 1u,
 	    XHCI_TRB_TRT_IN_DATA);
+}
+
+static inline bool
+usb_msc_reset_requests(uint8_t iface, uint8_t bulk_in, uint8_t bulk_out, uint64_t deadline,
+    bool (*request)(void *, struct xhci_trb, uint64_t), void (*settle)(void), void *ctx)
+{
+	if (!request(ctx, xhci_trb_msc_bom_reset(iface), deadline)) return false;
+	settle();
+	return request(ctx, xhci_trb_clear_ep_halt(bulk_in), deadline) &&
+	    request(ctx, xhci_trb_clear_ep_halt(bulk_out), deadline);
 }
 
 static inline void

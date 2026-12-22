@@ -765,6 +765,7 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_CYCLE              (1u << 0)
 #define XHCI_TRB_LINK_TC            (1u << 1)
 #define XHCI_TRB_ISP                (1u << 2)
+#define XHCI_TRB_EVENT_DATA         (1u << 2)
 #define XHCI_TRB_IOC                (1u << 5)
 #define XHCI_TRB_IDT                (1u << 6)
 #define XHCI_TRB_BSR                (1u << 9)
@@ -813,6 +814,8 @@ qusb2_sm8150_init(const struct dwc3_mmio *phy_io, bool usbnet_active, unsigned m
 #define XHCI_TRB_COMP_RING_OVERRUN  15u
 #define XHCI_TRB_COMP_EVENT_RING_FULL 21u
 #define XHCI_TRB_COMP_MISSED_SERVICE 23u
+#define XHCI_TRB_COMP_STOPPED       26u
+#define XHCI_TRB_COMP_STOPPED_SHORT_PACKET 28u
 
 #define XHCI_HCCPARAMS1_CSZ         (1u << 2)
 #define XHCI_PORTSC_W1C_MASK        (0x00fe0000u)

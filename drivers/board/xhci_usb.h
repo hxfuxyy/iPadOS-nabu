@@ -305,6 +305,38 @@ xhci_bulk_single_trb_fits(uint64_t addr, uint32_t len)
 	return len != 0 && len <= 0x10000u - (uint32_t)(addr & 0xffffu);
 }
 
+static inline struct xhci_trb
+xhci_trb_bulk(uint64_t addr, uint32_t len, bool dir_in)
+{
+	struct xhci_trb trb = xhci_trb_normal(addr, len, true);
+	if (!dir_in) trb.control &= ~XHCI_TRB_ISP;
+	return trb;
+}
+
+static inline bool
+xhci_sync_event_matches(const struct xhci_trb *event, uint64_t last, uint64_t setup, uint64_t data)
+{
+	uint8_t cc = xhci_trb_comp_code(event);
+	if ((event->control & XHCI_TRB_EVENT_DATA) ||
+	    (cc >= XHCI_TRB_COMP_STOPPED && cc <= XHCI_TRB_COMP_STOPPED_SHORT_PACKET)) {
+		return false;
+	}
+	return event->param != 0 &&
+	    (event->param == last || event->param == setup || event->param == data);
+}
+
+static inline bool
+xhci_bulk_result(uint8_t cc, uint32_t len, uint32_t residual, bool dir_in, uint32_t *actual)
+{
+	if (residual > len ||
+	    (cc == XHCI_TRB_COMP_SUCCESS && residual != 0) ||
+	    (cc != XHCI_TRB_COMP_SUCCESS && !(dir_in && cc == XHCI_TRB_COMP_SHORT_PACKET))) {
+		return false;
+	}
+	*actual = len - residual;
+	return true;
+}
+
 static inline bool
 xhci_bulk_can_retry(uint32_t len, uint32_t residual, uint8_t tt_slot)
 {
