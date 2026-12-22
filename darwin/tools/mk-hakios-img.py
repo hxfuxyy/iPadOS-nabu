@@ -69,6 +69,8 @@ def main(argv=None):
     p.add_argument('--uefi', type=Path, default=REPO / 'firmware/nabu/uefi', help='directory with mkboot.py UEFI inputs')
     p.add_argument('--board-file', type=Path, default=REPO / 'devices/nabu/board.dts')
     p.add_argument('--identity', required=True, help='16-digit per-device seed; keep it stable across builds')
+    p.add_argument('--device-identity', type=Path,
+                   help="identity entry made by arch/arm64/boot/mkidentity.py --blob from the IPSW's device tree")
     p.add_argument('--return-after', type=int, default=2592000, help='loader watchdog runtime budget in seconds (maximum and default 30 days)')
     p.add_argument('--reset-on-return', action='store_true',
                    help='cold-reset after the embedded kernel returns instead of staying in USB diagnostics')
@@ -91,7 +93,7 @@ def main(argv=None):
                 f.seek(offset)
                 if f.read(len(magic)) != magic:
                     raise ValueError(f'{path}: not the expected Mach-O kernel, APFS root or PE loader')
-        input_size = payload_size(o.kernel, o.root, o.loader)
+        input_size = payload_size(o.kernel, o.root, o.loader, *filter(None, [o.device_identity]))
         if input_size + len(command.encode()) + 1 + 2 + 8 + 24 + 5 * (24 + 15) > mkboot.NABU_FDT_OFFSET:
             raise ValueError('embedded payload exceeds the 62 MiB nabu limit; use the small DSU root image')
         if o.max_boot_size <= 0:
@@ -103,6 +105,7 @@ def main(argv=None):
             startup = [] if o.reset_on_return else ['--usb-autoboot']
             subprocess.run([sys.executable, str(BOOT / 'mkpayload.py'), '-o', str(payload),
                             f'loader.efi={o.loader}', f'kernel={o.kernel}', f'ramdisk={o.root}',
+                            *([f'identity={o.device_identity}'] if o.device_identity else []),
                             *startup, '--cmdline', command], check=True)
             data = payload.read_bytes()
             if o.output is not None:
