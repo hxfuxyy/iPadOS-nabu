@@ -21,6 +21,7 @@ block_start(void)
 
 	memset(&block_shared, 0, sizeof(block_shared));
 	block_tables();
+	block_lun0_unit = 0xffff;
 
 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
 		for (uint64_t i = 0; i < count && nunits < BLOCK_MAX_UNITS; i++) {
@@ -36,6 +37,9 @@ block_start(void)
 			units[nunits].path = dp;
 			units[nunits].path_bytes = device_path_bytes(dp);
 			units[nunits].lun = device_path_print(nunits, dp);
+			if (block_path_is_lun0((const uint8_t *)dp, units[nunits].path_bytes)) {
+				block_lun0_unit = (uint16_t)nunits;
+			}
 			nunits++;
 		}
 	}

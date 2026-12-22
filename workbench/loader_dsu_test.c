@@ -1318,6 +1318,31 @@ storage_hakios(void)
 }
 
 static void
+storage_qcom_lun0(void)
+{
+	static const uint8_t lun0[] = { 1, 4, 20, 0, 0xc1, 0x45, 0x08, 0x86, 0x09, 0xbe, 0x55, 0x43, 0x8b, 0xc1, 0x30,
+		0xd6, 0x4f, 0xf8, 0xe6, 0x3a };
+	static const uint8_t lun1[] = { 1, 4, 20, 0, 0x77, 0xd4, 0x90, 0x8d, 0xa3, 0x39, 0x38, 0x4a, 0xab, 0x9e, 0x58,
+		0x6f, 0xf6, 0x9e, 0xd0, 0x51 };
+	CHECK(block_path_is_lun0(lun0, sizeof(lun0)) && !block_path_is_lun0(lun1, sizeof(lun1)) &&
+	    !block_path_is_lun0(lun0, sizeof(lun0) - 1), "LUN0 is known by its Qualcomm GUID");
+	storage_fixture();
+	storage_table();
+	for (unsigned i = 0; i < block_shared.parts; i++)
+		block_shared.part[i].lun = 0xff;
+	block_lun0_unit = 0;
+	block_publish_storage(storage_ends);
+	CHECK(block_shared.storage_backend == BLOCK_STORAGE_HAKIOS && block_shared.data_writable && !written_outside,
+	    "GPT pair is found when firmware gives no LUN number: %s", said);
+	storage_table();
+	for (unsigned i = 0; i < block_shared.parts; i++)
+		block_shared.part[i].lun = 0xff;
+	block_lun0_unit = 3;
+	block_publish_storage(storage_ends);
+	CHECK(!block_shared.storage_backend, "GPT pair on another LUN is not used");
+}
+
+static void
 storage_expect_dsu(const char *reason)
 {
 	block_publish_storage(storage_ends);
@@ -1387,6 +1412,7 @@ main(int argc, char **argv)
 	static const struct { const char *name; void (*run)(void);
 	} scenarios[] = {
 	    {"storage_hakios", storage_hakios},
+	    {"storage_qcom_lun0", storage_qcom_lun0},
 	    {"storage_incomplete", storage_incomplete},
 	    {"storage_wrong_sizes", storage_wrong_sizes},
 	    {"standalone_detection", standalone_detection},

@@ -1,3 +1,21 @@
+/* Qualcomm's UEFI names UFS LUN0 by this vendor GUID (860845C1-BE09-4355-8BC1-30D64FF8E63A), without a LUN number. */
+static const uint8_t qcom_lun0_guid[16] = { 0xc1, 0x45, 0x08, 0x86, 0x09, 0xbe, 0x55, 0x43,
+	0x8b, 0xc1, 0x30, 0xd6, 0x4f, 0xf8, 0xe6, 0x3a };
+static uint16_t block_lun0_unit = 0xffff;
+
+static int
+block_path_is_lun0(const uint8_t *path, uint64_t bytes)
+{
+	return bytes >= 20 && path[0] == 1 && path[1] == 4 && path[2] == 20 && path[3] == 0 &&
+	    memcmp(path + 4, qcom_lun0_guid, sizeof(qcom_lun0_guid)) == 0;
+}
+
+static int
+block_on_lun0(const struct loader_block_part *p)
+{
+	return p->unit != 0xffff && (p->lun == 0 || (p->lun == 0xff && p->unit == block_lun0_unit));
+}
+
 static int
 block_gpt_range_valid(unsigned i, const uint64_t *gpt_ends)
 {
@@ -16,7 +34,7 @@ block_gpt_range_valid(unsigned i, const uint64_t *gpt_ends)
 		if (other->unit != p->unit || j == i)
 			continue;
 		if (other->flags == BLOCK_PART_UNIT) {
-			parent_ok = other->lun == 0 && other->block_size == 4096 &&
+			parent_ok = block_on_lun0(other) && other->block_size == 4096 &&
 			    other->blocks && end < other->blocks - 1;
 		} else if (p->start_lba <= gpt_ends[j] && other->start_lba <= end) {
 			return 0;
@@ -32,7 +50,7 @@ block_find_hakios(const uint64_t *gpt_ends, efi_block_io **system_out, efi_block
 
 	for (unsigned i = 0; i < block_shared.parts; i++) {
 		const struct loader_block_part *p = &block_shared.part[i];
-		if (p->lun != 0 || p->flags || p->unit == 0xffff)
+		if (p->flags || !block_on_lun0(p))
 			continue;
 		int *index = str_eq(p->name, "hakios_system") ? &sys :
 		    str_eq(p->name, "hakios_data") ? &data : NULL;

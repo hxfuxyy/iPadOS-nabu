@@ -17,7 +17,7 @@ flags=(-std=c11 -Wall -Wextra -Werror -O2)
 "$cc_bin" -std=gnu11 -O2 -Iarch/arm64/boot workbench/loader_dsu_test.c -o "$scratch/dsu"
 "$scratch/dsu" data_confinement
 "$scratch/dsu" mailbox_confinement
-for scenario in storage_hakios storage_incomplete storage_wrong_sizes standalone_detection; do
+for scenario in storage_hakios storage_qcom_lun0 storage_incomplete storage_wrong_sizes standalone_detection; do
     "$scratch/dsu" "$scenario"
 done
 "$cc_bin" "${flags[@]}" -pthread workbench/loader_usb_isolation_test.c -o "$scratch/loader_usb_isolation"
