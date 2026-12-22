@@ -142,7 +142,7 @@ hp_check_recovery() {
 hp_boot_recovery() {
 	hp_check_bootloader
 	hp_run "${hp_fastboot[@]}" boot "$recovery"
-	hp_run timeout 120 "${hp_adb[@]}" wait-for-device
+	hp_run timeout 180 "${hp_adb[@]}" wait-for-recovery
 	hp_check_recovery
 }
 
@@ -244,7 +244,7 @@ hp_wipe_head() {
 hp_format_userdata() {
 	local node=$1
 	hp_confirm "Format Android userdata as F2FS on $node. All Android data will be lost."
-	hp_shell "mkfs.f2fs -f -O encrypt,quota,verity $node"
+	hp_shell "f2fs=\$(command -v mkfs.f2fs || command -v make_f2fs) && \$f2fs -f -O encrypt,quota,verity $node"
 }
 
 hp_finish_boot() {
@@ -445,7 +445,7 @@ hp_prepare_install() {
 	hp_layout=$layout
 	hp_shell 'command -v head >/dev/null && command -v dd >/dev/null && command -v blockdev >/dev/null'
 	if [[ $method == dual && ( $layout == stock || ! -f $hp_backup/prepared-dual ) ]]; then
-		hp_shell 'command -v mkfs.f2fs >/dev/null' || die "this recovery needs mkfs.f2fs"
+		hp_shell 'command -v mkfs.f2fs >/dev/null || command -v make_f2fs >/dev/null' || die "this recovery needs mkfs.f2fs or make_f2fs"
 	fi
 	if [[ $boot_mode == flash && ! -f $hp_backup/flashed-slot ]]; then
 		slot=$(<"$hp_backup/slot")

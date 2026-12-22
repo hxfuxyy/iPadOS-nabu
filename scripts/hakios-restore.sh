@@ -85,7 +85,7 @@ fi
 if ((from_recovery)); then hp_check_recovery; else hp_boot_recovery; fi
 hp_check_geometry "$hp_sectors"
 hp_dump_gpt "$hp_work"
-hp_shell 'command -v mkfs.f2fs >/dev/null && command -v blockdev >/dev/null' || die "this recovery needs mkfs.f2fs and blockdev"
+hp_shell '{ command -v mkfs.f2fs >/dev/null || command -v make_f2fs >/dev/null; } && command -v blockdev >/dev/null' || die "this recovery needs mkfs.f2fs (or make_f2fs) and blockdev"
 hp_unmount
 
 live_check=(python3 "$hp_tool" recover "$hp_backup/primary.gpt" --backup "$hp_backup/backup.gpt"
