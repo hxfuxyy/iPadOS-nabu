@@ -154,10 +154,12 @@ ui_run() {
 			expect=${progress#lines:}
 			((expect > 0)) && pct=$(( $(wc -l < "$log") * 100 / expect ))
 			((pct > 99)) && pct=99
+			((pct < 1)) && pct=-1
 		elif [[ -n $progress ]]; then
 			pct=$("$progress" "$log" 2>/dev/null || echo -1)
 		fi
-		tail_line=$(tail -n 1 "$log" 2>/dev/null | tr -d '\r' | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-$((cols - width - 40)))
+		tail_line=$(tail -c 2048 "$log" 2>/dev/null | tr '\r\b' '\n\n' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 1)
+		tail_line=$(ui_pad "$tail_line" $((cols - width - 42 > 10 ? cols - width - 42 : 10)))
 		printf '\r\e[2K  %s%s%s %-18.18s ' "$c_g2" "${frames[frame % 10]}" "$c_reset" "$title"
 		ui_bar "$pct" "$width"
 		if ((pct >= 0)); then printf ' %3d%%' "$pct"; else printf '     '; fi
