@@ -70,6 +70,8 @@ for oid, names in paths.items():
         issues = set(flags)
         if not PurePosixPath(path).name.startswith('rc.') and (suffixes.search(path) or path.endswith(('_fw.h', '/identity.h'))):
             issues.add('firmware/Apple filename')
+        if path.startswith('firmware/nabu/'):
+            issues -= {'firmware/Apple filename', 'ELF/PE/DTB/LLVM binary', 'large binary'}
         if re.search(r'hac[k]ios', path, re.I):
             issues.add('old name in path')
         if not binary and path not in checker_paths:

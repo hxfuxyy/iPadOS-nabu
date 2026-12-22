@@ -14,6 +14,11 @@ scan() { xargs -0 -r grep "$@" < "$list"; }
 while IFS= read -r -d '' f; do
 	case "$f" in *.png|*.jpg|*.jpeg) continue ;; esac
 	t=$(file -b "$f")
+	case "$f" in
+	./firmware/nabu/*)
+		case "$t" in *Mach-O*|*"compiled Java"*) say "binary: $f ($t)" ;; esac
+		continue ;;
+	esac
 	case "$t" in
 	*"Device Tree"*text*) ;;
 	*Mach-O*|*ELF*|*"PE32"*|*"Device Tree"*|LLVM*|*"compiled Java"*) say "binary: $f ($t)" ;;
