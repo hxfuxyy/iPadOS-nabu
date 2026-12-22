@@ -8,6 +8,7 @@ start_payload(const struct payload_info *pi, int menu_requested)
 	lastlog_load();
 	usb_ready = pi->usb_mode && usb_start();
 	offmode_prepare_charging();
+	if (!boot_ab_restored) boot_slot_keep();
 	if (pi->autoboot && menu_requested) {
 		switch (boot_menu(usb_ready)) {
 		case BOOT_MENU_CHARGE:

@@ -1,4 +1,6 @@
 /* Part of the loader (included by loader.c, not compiled alone): the commands taken over USB. */
+static int boot_fastboot_next(void);
+
 static void
 fb_command(char *cmd)
 {
@@ -298,6 +300,10 @@ fb_command(char *cmd)
 			print_memory_map();
 			fb_reply("OKAY", "");
 		} else if (starts_with(cmd, "reboot") || starts_with(cmd, "oem reboot")) {
+			if (starts_with(cmd, "reboot-bootloader") && !boot_fastboot_next()) {
+				fb_reply("FAIL", "the restart reason was not written");
+				return;
+			}
 			if (busy) {
 				queue_kernel_stop(1);
 				fb_reply("OKAY", "reboot queued until the kernel returns");

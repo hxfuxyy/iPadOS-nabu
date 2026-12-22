@@ -16,6 +16,8 @@ static void flush_log(void) { note('F'); }
 static void usb_command_loop(void) { note('L'); }
 static void offmode_prepare_charging(void) { }
 static void lastlog_load(void) { }
+static int boot_ab_restored, slots_kept;
+static void boot_slot_keep(void) { slots_kept++; }
 static void offmode_power_off(void) { note('O'); }
 static void smb5_apsd_kick(int host) { assert(host == usb_ok); }
 enum boot_menu_choice { BOOT_MENU_HAKIOS, BOOT_MENU_RESET, BOOT_MENU_CHARGE, BOOT_MENU_FASTBOOT, BOOT_MENU_OFF };
@@ -53,6 +55,10 @@ int main(int argc, char **argv)
     check(1, 1, 1, 1, "UMWRKFL");
     menu_choice = BOOT_MENU_OFF;
     check(1, 1, 1, 1, "UMORKFL");
+    assert(slots_kept == 11);
+    boot_ab_restored = 1;
+    check(1, 1, 1, 1, "UMORKFL");
+    assert(slots_kept == 11);
     puts("loader_start_test: ok");
     return 0;
 }

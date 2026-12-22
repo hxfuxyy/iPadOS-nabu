@@ -14,6 +14,9 @@
 #define BOOT_MENU_PON_GEN2_PWR  0x01
 #define BOOT_MENU_PON_HLOS      0x09
 #define BOOT_MENU_PON_HLOS_PWR  0x80
+#define BOOT_PON_RESTART_REASON 0x8f
+#define BOOT_PON_REASON_MASK    0xfeu
+#define BOOT_PON_REASON_FASTBOOT (2u << 1)
 
 enum {
 	BOOT_MENU_ACT_NONE, BOOT_MENU_ACT_UP, BOOT_MENU_ACT_DOWN, BOOT_MENU_ACT_SELECT
@@ -56,6 +59,20 @@ boot_android_read(efi_block_io *bio, uint64_t offset)
 
 	if (bs == 0 || bs > sizeof(boot_android_buf) || offset % bs) return 0;
 	return !EFI_ERROR(bio->read_blocks(bio, bio->media->media_id, offset / bs, bs, boot_android_buf));
+}
+
+static void
+boot_slot_keep(void)
+{
+	struct ab_slot_result res;
+	int active = ab_slot_active(BS);
+	efi_block_io *boot = active < 0 ? NULL : partition_named(active ? "boot_b" : "boot_a");
+
+	if (boot == NULL || !boot_android_read(boot, 0) || memcmp(boot_android_buf, "ANDROID!", 8)) return;
+	uint32_t version = boot_le32(boot_android_buf + 40);
+	if (boot_le32(boot_android_buf + (version >= 3 ? 12 : 16)) >= BOOT_ANDROID_MIN_RAMDISK) return;
+	enum ab_slot_status st = ab_slot_keep(BS, active, &res);
+	if (st != AB_SLOT_NOOP) print("bootmenu: HakiOS stays in slot %s: %d\n", active ? "_b" : "_a", (uint64_t)(int64_t)st);
 }
 
 static int
@@ -195,9 +212,23 @@ boot_menu_channel(uint32_t id)
 			channel.found = 1;
 			channel.owner = owner;
 			channel.observer = PLAT->spmi.observer + SMB5_OBS_SYSTEM * PLAT->spmi.ee + SMB5_OBS_CHANNEL * n;
+			channel.write = owner == PLAT->spmi.ee ? PLAT->spmi.channels + SMB5_WR_CHANNEL * n : 0;
 		}
 	}
 	return channel;
+}
+
+static int
+boot_fastboot_next(void)
+{
+	struct smb5_chan pon = boot_menu_channel(BOOT_MENU_PM_PON);
+	uint8_t reason, now;
+
+	if (pon.write == 0 || !smb5_read(&pon, BOOT_PON_RESTART_REASON, &reason, 1)) return 0;
+	smb5_wr(pon.write + 0x10, (reason & ~BOOT_PON_REASON_MASK) | BOOT_PON_REASON_FASTBOOT);
+	smb5_wr(pon.write, (uint32_t)BOOT_PON_RESTART_REASON << 4);
+	if (!smb5_wait(pon.write) || !smb5_read(&pon, BOOT_PON_RESTART_REASON, &now, 1)) return 0;
+	return (now & BOOT_PON_REASON_MASK) == BOOT_PON_REASON_FASTBOOT;
 }
 
 static struct smb5_chan boot_menu_vol_up;

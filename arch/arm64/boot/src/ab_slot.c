@@ -6,6 +6,7 @@
 static uint8_t ab_pri_hdr_buf[AB_GPT_MAX_BLOCK_SIZE] __attribute__((aligned(4096)));
 static uint8_t ab_bak_hdr_buf[AB_GPT_MAX_BLOCK_SIZE] __attribute__((aligned(4096)));
 static uint8_t ab_entries_buf[AB_GPT_MAX_TABLE_BYTES] __attribute__((aligned(4096)));
+static uint8_t ab_bak_entries_buf[AB_GPT_MAX_TABLE_BYTES] __attribute__((aligned(4096)));
 
 struct ab_gpt_hdr {
 	uint32_t header_size;
@@ -137,12 +138,33 @@ ab_entry_name_eq(const uint8_t *entry, const char *ascii)
 }
 
 static int
+ab_same_layout(const uint8_t *a, const uint8_t *b, uint32_t count, uint32_t size)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		for (uint32_t at = 0; at < size; at++) {
+			uint32_t byte = i * size + at;
+
+			if ((at < 48u || at > 55u) && a[byte] != b[byte]) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+static int
 ab_is_oneshot(uint64_t attr)
 {
 	return ab_attr_active(attr) == 1u &&
 	    ab_attr_successful(attr) == 0u &&
 	    ab_attr_unbootable(attr) == 0u &&
 	    ab_attr_tries(attr) <= 1u;
+}
+
+static int
+ab_is_unconfirmed(uint64_t attr)
+{
+	return ab_attr_active(attr) == 1u && ab_attr_successful(attr) == 0u && ab_attr_unbootable(attr) == 0u;
 }
 
 static int
@@ -202,16 +224,15 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 	    bak.alternate_lba != 1u ||
 	    bak.entry_count != pri.entry_count ||
 	    bak.entry_size != pri.entry_size ||
-	    bak.entries_crc32 != pri.entries_crc32 ||
 	    bak.entries_lba < 2u || bak.entries_lba > io->last_block ||
 	    table_blocks > io->last_block - bak.entries_lba + 1u) {
 		return AB_SLOT_ERR_BACKUP_GPT;
 	}
 
-	if (io->read_blocks(io->ctx, bak.entries_lba, table_io_bytes, ab_entries_buf) != 0) {
+	if (io->read_blocks(io->ctx, bak.entries_lba, table_io_bytes, ab_bak_entries_buf) != 0) {
 		return AB_SLOT_ERR_IO;
 	}
-	if (ab_slot_crc32(ab_entries_buf, (size_t)table_bytes) != bak.entries_crc32) {
+	if (ab_slot_crc32(ab_bak_entries_buf, (size_t)table_bytes) != bak.entries_crc32) {
 		return AB_SLOT_ERR_BACKUP_GPT;
 	}
 
@@ -220,6 +241,10 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 	}
 	if (ab_slot_crc32(ab_entries_buf, (size_t)table_bytes) != pri.entries_crc32) {
 		return AB_SLOT_ERR_GPT;
+	}
+
+	if (!ab_same_layout(ab_entries_buf, ab_bak_entries_buf, pri.entry_count, pri.entry_size)) {
+		return AB_SLOT_ERR_BACKUP_GPT;
 	}
 
 	for (uint32_t i = 0; i < pri.entry_count; i++) {
@@ -252,6 +277,11 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 		new_a = ab_attr_pack(attr_a, AB_PRIORITY_FALLBACK, 0u, ab_attr_tries(attr_a), ab_attr_successful(attr_a), 0u);
 		restored = 1;
 		deactivated = 0;
+	} else if (switch_to >= AB_SLOT_KEEP && ab_is_unconfirmed(switch_to == AB_SLOT_KEEP ? attr_a : attr_b)) {
+		uint64_t *kept = switch_to == AB_SLOT_KEEP ? &new_a : &new_b;
+
+		*kept = ab_attr_pack(*kept, AB_PRIORITY_MAX, 1u, AB_TRIES_MAX, 1u, 0u);
+		restored = switch_to - AB_SLOT_KEEP;
 	} else if (switch_to >= 0) {
 		if (out != NULL) {
 			out->restored_slot = -1;
@@ -326,6 +356,12 @@ enum ab_slot_status
 ab_slot_switch_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out)
 {
 	return slot == 0 || slot == 1 ? ab_slot_apply(io, slot, out) : AB_SLOT_ERR_IO;
+}
+
+enum ab_slot_status
+ab_slot_keep_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out)
+{
+	return slot == 0 || slot == 1 ? ab_slot_apply(io, AB_SLOT_KEEP + slot, out) : AB_SLOT_ERR_IO;
 }
 
 static uint32_t
@@ -465,6 +501,12 @@ enum ab_slot_status
 ab_slot_switch(efi_boot_services *bs, int slot, struct ab_slot_result *out)
 {
 	return slot == 0 || slot == 1 ? ab_slot_on_storage(bs, slot, out) : AB_SLOT_ERR_IO;
+}
+
+enum ab_slot_status
+ab_slot_keep(efi_boot_services *bs, int slot, struct ab_slot_result *out)
+{
+	return slot == 0 || slot == 1 ? ab_slot_on_storage(bs, AB_SLOT_KEEP + slot, out) : AB_SLOT_ERR_IO;
 }
 
 int
