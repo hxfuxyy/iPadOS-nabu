@@ -457,6 +457,40 @@ hp_prepare_install() {
 	fi
 }
 
+hp_split_bar() {
+	local total=$1 android=$2 system=$3 data=$4 width=48 a s d
+	a=$((android * width / total)); s=$((system * width / total)); ((s < 1)) && s=1
+	d=$((width - a - s))
+	printf '    %s%s%s%s%s%s%s\n' "$c_g4" "$(ui_repeat "$a" "$b_full")" "$c_yellow" "$(ui_repeat "$s" "$b_full")" "$c_g2" "$(ui_repeat "$d" "$b_full")" "$c_reset" >/dev/tty
+	printf '    %s%s%s Android %s   %s%s%s iPadOS system %s   %s%s%s iPadOS data %s\n' \
+		"$c_g4" "$b_full" "$c_reset" "$(ui_bytes "$android")" "$c_yellow" "$b_full" "$c_reset" "$(ui_bytes "$system")" \
+		"$c_g2" "$b_full" "$c_reset" "$(ui_bytes "$data")" >/dev/tty
+}
+
+hp_choose_split() {
+	local total system max_data gib data android default
+	read -r total system max_data <<< "$(hp_gpt space "$hp_original" --system-bytes "$hp_system_bytes")"
+	[[ $max_data =~ ^[0-9]+$ ]] && ((max_data >= 4)) || die "not enough room on LUN0 for dual boot"
+	if [[ -z $userdata_gib ]] && ((!yes)) && ui_can_ask; then
+		default=$((max_data / 2))
+		((default < 4)) && default=4
+		printf '\n  %sShare the %s of storage between Android and iPadOS%s\n' "$c_bold" "$(ui_bytes "$total")" "$c_reset" >/dev/tty
+		while :; do
+			ui_ask_number "iPadOS data in GiB (Android gets the rest, at least 4 GiB)" "$default" 4 "$max_data"
+			gib=$ui_number
+			data=$((gib * 1024 * 1024 * 1024))
+			android=$((total - system - data))
+			hp_split_bar "$total" "$android" "$system" "$data"
+			ui_ask_yes "Use this split?" && break
+			default=$gib
+		done
+		userdata_gib=$gib
+	fi
+	userdata_gib=${userdata_gib:-$((max_data / 2))}
+	((userdata_gib >= 4 && userdata_gib <= max_data)) || die "iPadOS data must be between 4 and $max_data GiB on this tablet"
+	ui_check ok "Partitions" "Android $(ui_bytes $((total - system - userdata_gib * 1073741824))), iPadOS system $(ui_bytes "$system"), iPadOS data ${userdata_gib} GiB"
+}
+
 install_partition() (
 	local hp_tool=${hp_tool_path:-$directory/tools/nabu-gpt.py} hp_work hp_backup hp_original hp_lock hp_layout
 	local hp_sectors hp_slot hp_environment hp_system_bytes=${system_bytes:-}
@@ -465,10 +499,6 @@ install_partition() (
 	local plan node data_node capacity number start
 	hp_ask_recovery
 	hp_ask_boot
-	if [[ $method == dual && -z $userdata_gib ]] && ((!yes && !dry)) && ui_can_ask; then
-		ui_ask_number "HakiOS data size in GiB" 24 4 256
-		userdata_gib=$ui_number
-	fi
 	if ((!dry)); then
 		hp_check_images
 	elif [[ -z $hp_system_bytes && -f $hp_system ]]; then
@@ -484,6 +514,10 @@ install_partition() (
 		exit
 	fi
 	hp_prepare_install
+	if [[ $method == dual && $hp_layout == stock ]]; then
+		hp_choose_split
+		hp_plan_opts=(--mode "$method" --system-bytes "$hp_system_bytes" --data-gib "$userdata_gib")
+	fi
 	if [[ $hp_layout == stock ]]; then
 		hp_shell 'command -v sgdisk >/dev/null' || die "this recovery needs sgdisk"
 		plan=$(hp_gpt plan "$hp_original" "${hp_plan_opts[@]}")

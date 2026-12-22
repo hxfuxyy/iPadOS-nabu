@@ -203,17 +203,28 @@ def input_args(parser):
     parser.add_argument("--backup", type=Path)
 
 
+def space(table, system_bytes):
+    require(table.layout() == "stock", "sizes are planned from the original stock layout")
+    system_sectors = ((system_bytes + (1 << 20) - 1) // (1 << 20) + 512) * ALIGN
+    total = table.last_usable + 1 - USER_START
+    android_min = 4 * (1 << 30) // SECTOR
+    max_data = (total - system_sectors - android_min - ALIGN) * SECTOR // (1 << 30)
+    return total * SECTOR, system_sectors * SECTOR, max_data
+
+
 def main():
     parser = argparse.ArgumentParser(description="Inspect and plan a Xiaomi Pad 5 LUN0 GPT")
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("print", "check", "compare", "plan", "match", "partition", "recover"):
+    for action in ("print", "check", "compare", "plan", "match", "partition", "recover", "space"):
         item = sub.add_parser(action)
         input_args(item)
-        if action in ("print", "plan", "check"):
+        if action in ("print", "plan", "check", "space"):
             item.add_argument("--primary-only", action="store_true")
         if action in ("compare", "match", "recover"):
             item.add_argument("current", type=Path)
             item.add_argument("--current-backup", type=Path)
+        if action == "space":
+            item.add_argument("--system-bytes", type=int, required=True)
         if action in ("plan", "match"):
             item.add_argument("--mode", choices=("dual", "replace"), required=True)
             item.add_argument("--system-bytes", type=int, required=True)
@@ -229,7 +240,9 @@ def main():
     args = parser.parse_args()
     try:
         table = load(args.primary, args.backup, getattr(args, "primary_only", False))
-        if args.action == "print":
+        if args.action == "space":
+            print(*space(table, args.system_bytes))
+        elif args.action == "print":
             print_rows((p.number, p.name, p.start, p.end) for p in table.partitions())
         elif args.action == "check":
             print(table.layout(), table.last + 1)
