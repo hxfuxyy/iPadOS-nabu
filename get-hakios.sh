@@ -87,12 +87,14 @@ args=()
 [[ -z $serial ]] || args+=(--serial "$serial")
 if ((container)); then
 	engine=$(command -v podman || command -v docker) || die "install Podman or Docker"
+	user_namespace=()
+	[[ ${engine##*/} != podman ]] || user_namespace+=(--userns=keep-id)
 	source scripts/hakios-firmware.sh
 	prepare_firmware
 	mkdir -p .hakios-home
 	firmware=$directory/firmware/nabu
 	"$engine" build -t hakios-local - < Containerfile
-	"$engine" run --rm -it --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
+	"$engine" run --rm "${user_namespace[@]}" --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
 		-v "$directory:/workspace:Z" -w /workspace hakios-local \
 		bash get-hakios.sh --dir /workspace --ref "$ref" --firmware-dir /workspace/firmware/nabu "${args[@]}"
 	if ((install)); then
