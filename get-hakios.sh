@@ -143,10 +143,10 @@ parent=$directory
 while [[ ! -d $parent ]]; do parent=$(dirname "$parent"); done
 space=$(df -Pk "$parent" | awk 'NR==2 {print $4}')
 space_g=$((space / 1024 / 1024))
-if ((space_g >= 40)); then
-	ui_check ok "Free disk space" "$space_g GiB on $(df -P "$parent" | awk 'NR==2 {print $6}') (40 GiB needed)"
+if ((space_g >= 50)); then
+	ui_check ok "Free disk space" "$space_g GiB on $(df -P "$parent" | awk 'NR==2 {print $6}') (50 GiB needed)"
 elif ((space_g >= 30)); then
-	ui_check warn "Free disk space" "$space_g GiB: tight, 40 GiB recommended"
+	ui_check warn "Free disk space" "$space_g GiB: a first build needs about 50 GiB"
 else
 	ui_check fail "Free disk space" "$space_g GiB: at least 30 GiB needed"
 	((dry)) || die "not enough free disk space in $parent"
