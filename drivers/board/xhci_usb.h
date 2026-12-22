@@ -405,6 +405,25 @@ xhci_trb_isoch(uint64_t data_phys, uint32_t length, bool ioc)
 	};
 }
 
+static inline uint32_t
+xhci_isoch_completed_tds(const struct xhci_ring *ring, uint32_t inflight, uint64_t event_ptr)
+{
+	if (ring == NULL || inflight == 0u || ring->count < 2u || inflight >= ring->count ||
+	    event_ptr < ring->phys_base) {
+		return 0u;
+	}
+	uint64_t offset = event_ptr - ring->phys_base;
+	uint32_t slots = ring->count - 1u;
+	if (offset % sizeof(struct xhci_trb) != 0u ||
+	    offset / sizeof(struct xhci_trb) >= slots) {
+		return 0u;
+	}
+	uint32_t oldest = (ring->index + slots - inflight) % slots;
+	uint32_t event_index = (uint32_t)(offset / sizeof(struct xhci_trb));
+	uint32_t completed = (event_index + slots - oldest) % slots + 1u;
+	return completed <= inflight ? completed : 0u;
+}
+
 static inline struct xhci_trb
 xhci_trb_hub_get_descriptor(uint16_t length)
 {

@@ -415,6 +415,27 @@ test_xhci_isoch_primitives(void)
 }
 
 static void
+test_isoch_completion_cursor(void)
+{
+	struct xhci_trb trbs[8];
+	struct xhci_ring ring;
+	const uint64_t base = 0x80028000ull;
+	assert(xhci_ring_init(&ring, trbs, base, 8u));
+	for (unsigned i = 0; i < 9u; i++) {
+		assert(xhci_ring_push(&ring, xhci_trb_isoch(0x80029000ull, 288u, true)));
+	}
+	assert(ring.index == 2u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, 0u) == 0u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, base + 7u * 16u) == 0u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, base + 4u * 16u) == 0u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, base + 5u * 16u) == 1u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, base + 6u * 16u) == 2u);
+	assert(xhci_isoch_completed_tds(&ring, 4u, base) == 3u);
+	assert(xhci_isoch_completed_tds(&ring, 1u, base + 16u) == 1u);
+	assert(xhci_isoch_completed_tds(&ring, 0u, base + 16u) == 0u);
+}
+
+static void
 test_composite_cmedia_uac1_hid(void)
 {
 	static const uint8_t cfg[] = {
@@ -500,6 +521,64 @@ test_composite_cmedia_uac1_hid(void)
 	int16_t mono[2] = { 0, 0 };
 	assert(usb_uac_convert_pcm_in(in_s16, sizeof(in_s16), 1u, 2u, mono, 2u) == 2u);
 	assert(mono[0] == 0x1234 && mono[1] == -32768);
+}
+
+static void
+test_mchose_adaptive_headset(void)
+{
+	static const uint8_t cfg[] = {
+		9, 2, 213, 0, 4, 1, 0, 0x80, 50,
+		9, 4, 0, 0, 1, 3, 0, 0, 0,
+		9, 0x21, 0x11, 1, 0, 1, 0x22, 42, 0,
+		7, 5, 0x82, 3, 8, 0, 10,
+		9, 4, 1, 0, 0, 1, 1, 0, 0,
+		10, 0x24, 1, 0, 1, 0x46, 0, 2, 2, 3,
+		12, 0x24, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0,
+		9, 0x24, 3, 3, 1, 3, 0, 9, 0,
+		12, 0x24, 2, 2, 1, 2, 0, 1, 0, 0, 0, 0,
+		9, 0x24, 3, 4, 1, 1, 0, 5, 0,
+		10, 0x24, 6, 9, 1, 1, 3, 0, 0, 0,
+		8, 0x24, 6, 5, 2, 1, 3, 0,
+		9, 4, 2, 0, 0, 1, 2, 0, 0,
+		9, 4, 2, 1, 1, 1, 2, 0, 0,
+		7, 0x24, 1, 1, 1, 1, 0,
+		11, 0x24, 2, 1, 2, 3, 24, 1, 0x80, 0xbb, 0,
+		7, 5, 1, 9, 0x20, 1, 1,
+		7, 0x25, 1, 1, 1, 1, 0,
+		9, 4, 3, 0, 0, 1, 2, 0, 0,
+		9, 4, 3, 1, 1, 1, 2, 0, 0,
+		7, 0x24, 1, 4, 1, 1, 0,
+		11, 0x24, 2, 1, 1, 3, 24, 1, 0x80, 0xbb, 0,
+		7, 5, 0x81, 5, 0x90, 0, 1,
+		7, 0x25, 1, 1, 1, 1, 0,
+	};
+	assert(sizeof(cfg) == 213u);
+	struct usb_uac_device_streams ds;
+	assert(usb_uac_parse_config_full(cfg, sizeof(cfg), 48000u, &ds));
+	assert(ds.has_out && ds.has_in);
+	assert(ds.out.ac_iface == 1u && ds.out.as_iface == 2u && ds.in.as_iface == 3u);
+	assert(ds.out.fu_id == 9u && ds.in.fu_id == 5u);
+	assert(ds.out.fu_mute_ch_mask == 1u && ds.out.fu_vol_ch_mask == 1u);
+	assert(ds.out.sync_type == USB_UAC_SYNC_ADAPTIVE && ds.out.synch_addr == 0u);
+	assert(ds.out.max_packet == 288u && ds.in.max_packet == 144u);
+	assert(ds.out.subslot_bytes == 3u && ds.out.bit_res == 24u);
+	assert(usb_uac_packet_frames(&ds.out, 3u) == 48u);
+	struct usb_uac_setup_req req;
+	assert(usb_uac_build_set_rate(&ds.out, 48000u, &req));
+	assert(req.bm_request_type == 0x22u && req.w_index == 1u);
+	assert(usb_uac_build_set_rate(&ds.in, 48000u, &req));
+	assert(req.bm_request_type == 0x22u && req.w_index == 0x81u);
+	assert(usb_uac_build_set_mute(&ds.out, false, &req));
+	assert(req.bm_request_type == 0x21u && req.w_index == 0x0901u);
+	assert(usb_uac_build_set_volume(&ds.out, 0u, -16, &req));
+	assert(req.w_index == 0x0901u && req.w_value == 0x0200u);
+	uint32_t q16 = 48u << 16;
+	assert(!usb_uac_implicit_feedback_q16(&ds.out, &ds.in, 144u, 3u, 3u, &q16));
+	assert(q16 == (48u << 16));
+	struct xhci_trb zero = xhci_trb_set_interface(ds.out.as_iface, 0u);
+	struct xhci_trb alt = xhci_trb_set_interface(ds.out.as_iface, ds.out.alt_setting);
+	assert(zero.param == UINT64_C(0x0000000200000b01));
+	assert(alt.param == UINT64_C(0x0000000200010b01));
 }
 
 static void
@@ -875,8 +954,10 @@ main(void)
 	test_pcm_conversion();
 	test_mute_and_packet_sizing();
 	test_xhci_isoch_primitives();
+	test_isoch_completion_cursor();
 	test_composite_cmedia_uac1_hid();
 	test_feature_unit_channel_mutes();
+	test_mchose_adaptive_headset();
 	test_hub_tt_isoch_contexts();
 	test_feedback_and_24bit();
 	printf("usb_uac_test: all tests passed\n");
