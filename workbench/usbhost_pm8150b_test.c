@@ -634,9 +634,15 @@ test_qc_fixed_plan(void)
 		.jeita_cfg = SMB5_JEITA_REQUIRED,
 	};
 	assert(smb5_qc_eligible(regs.apsd_status, regs.apsd_result));
+	assert(smb5_qc_ready(0x10, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(smb5_qc_ready(0x11, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(!smb5_qc_ready(0x15, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(!smb5_qc_ready(0x11, 0x0a, 1, 0, 0, SMB5_JEITA_REQUIRED));
 	assert(!smb5_qc_eligible(regs.apsd_status, SMB5_APSD_SDP | SMB5_APSD_QC3));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_5V, 0));
-	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 0));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 0));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 5000));
+	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 9000));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_12V, 9000));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 5000));
 	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 9000));

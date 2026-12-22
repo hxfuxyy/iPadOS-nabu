@@ -26,6 +26,7 @@
 #define DCDC_OTG_HW_ENABLE      (1u << 1)
 
 #define SMB5_CURRENT_STEP_MA    50u
+#define SMB5_USBIN_COLLAPSE     (1u << 0)
 #define SMB5_APSD_DONE          (1u << 0)
 #define SMB5_APSD_QC_AUTH_DONE  (1u << 2)
 #define SMB5_QC_STATUS_5V       (1u << 0)
@@ -167,6 +168,12 @@ smb5_pump_ready(uint8_t usbin, uint8_t error, uint8_t command, uint8_t pause, ui
 {
 	return (usbin & 0x3fu) == 0x10u && !(error & 2u) && (command & 1u) && !(pause & 1u) &&
 	    temp == 0 && (jeita & SMB5_JEITA_REQUIRED) == SMB5_JEITA_REQUIRED;
+}
+
+static inline bool
+smb5_qc_ready(uint8_t usbin, uint8_t error, uint8_t command, uint8_t pause, uint8_t temp, uint8_t jeita)
+{
+	return smb5_pump_ready(usbin & ~SMB5_USBIN_COLLAPSE, error, command, pause, temp, jeita);
 }
 
 static inline struct usbhost_fastcharge_plan
@@ -316,7 +323,7 @@ smb5_qc_eligible(uint8_t status, uint8_t result)
 static inline bool
 smb5_qc_voltage_confirmed(uint8_t qc_status, unsigned measured_mv)
 {
-	if (qc_status & SMB5_QC_STATUS_12V) {
+	if (measured_mv < 8500u || measured_mv > 9500u || (qc_status & SMB5_QC_STATUS_12V)) {
 		return false;
 	}
 	if (qc_status & SMB5_QC_STATUS_CONT) {

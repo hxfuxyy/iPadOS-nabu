@@ -75,6 +75,9 @@ static vm_offset_t bq_tlmm;
 #define PM8150B_BATIF         0x212u
 #define PM8150B_USBIN         0x213u
 #define PM8150B_TYPEC         0x215u
+#define PM8150B_MISC          0x216u
+#define PM8150B_ADC           0x231u
+#define PM8150B_ADC_CAL       0x237u
 #define PM8150B_PDPHY         0x217u
 #define TYPEC_CCOUT_CONTROL   0x48u
 #define PM8150_LDO2           0x141u
@@ -110,8 +113,26 @@ static vm_offset_t bq_tlmm;
 #define USBIN_APSD_RERUN      (1u << 0)
 #define USBIN_HVDCP_AUTH_ALG  (1u << 6)
 #define USBIN_HVDCP_AUTONOMOUS (1u << 5)
-#define USBIN_AICL_CMD        0x50
-#define USBIN_RERUN_AICL      (1u << 0)
+#define MISC_AICL_CMD         0x44
+#define MISC_RERUN_AICL       (1u << 0)
+#define MISC_RESTART_AICL     (1u << 1)
+#define USBIN_AICL_OPTIONS    0x80
+#define USBIN_AICL_5V         0x81
+#define USBIN_AICL_CONT       0x84
+#define SMB5_AICL_CONT_4500   5u
+#define SMB5_AICL_CONT_8000   28u
+#define SMB5_FSW_1050_KHZ    8u
+#define USBIN_AICL_SUSPEND    (1u << 7)
+#define USBIN_AICL_PERIODIC   (1u << 4)
+#define USBIN_AICL_ENABLE     (1u << 2)
+#define DCDC_FSW_SELECT       0x50
+#define ADC_STATUS            0x08
+#define ADC_DIG_PARAM         0x42
+#define ADC_CHANNEL           0x44
+#define ADC_ENABLE            0x46
+#define ADC_REQUEST           0x47
+#define ADC_DATA              0x50
+#define ADC_CAL_DELAY         0x44
 #define SMB5_AICL_STUCK_MA    500u
 #define SMB5_AICL_RERUNS      5
 
@@ -354,7 +375,7 @@ struct usb_msc_disk {
 
 /* PM8150B / SPMI globals. */
 static struct hakios_spmi arb;
-static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch, batif_ch;
+static struct pm8150b_chan chgr_ch, dcdc_ch, usbin_ch, typec_ch, pd_ch, batif_ch, misc_ch, adc_ch, adc_cal_ch;
 static struct smb5_spmi_owners smb5_owners;
 static vm_offset_t typec_observer, dcdc_observer, pd_observer;
 static void usbhost_log_power(const char *reason);
@@ -5329,6 +5350,7 @@ struct smb5_status {
 	uint8_t apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS + 1];
 	uint8_t allow, allow_override, options, icl, aicl, fcc, fv, temp, jeita;
 	uint8_t usbin, error, command, pause;
+	uint8_t aicl_options, aicl_5v, aicl_cont, load, icl_options, icl_override;
 };
 
 static bool write_smb5_reg(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t value);
@@ -5395,6 +5417,36 @@ smb5_icl_mode(bool override)
 	return true;
 }
 
+static bool qc_config_saved;
+static uint8_t qc_saved_aicl, qc_saved_threshold, qc_saved_fsw;
+
+static bool
+qc_restore_config(void)
+{
+	if (!qc_config_saved) {
+		return true;
+	}
+	bool ok = write_register(usbin_ch.write, USBIN_AICL_OPTIONS, qc_saved_aicl);
+	ok = write_register(usbin_ch.write, USBIN_AICL_CONT, qc_saved_threshold) && ok;
+	ok = write_register(dcdc_ch.write, DCDC_FSW_SELECT, qc_saved_fsw) && ok;
+	qc_config_saved = !ok;
+	return ok;
+}
+
+static bool
+qc_prepare_config(const struct smb5_status *status)
+{
+	if (!misc_ch.write || !dcdc_ch.write || !read_registers(dcdc_observer, DCDC_FSW_SELECT, &qc_saved_fsw, 1)) {
+		return false;
+	}
+	qc_saved_aicl = status->aicl_options;
+	qc_saved_threshold = status->aicl_cont;
+	qc_config_saved = true;
+	return write_register(usbin_ch.write, USBIN_AICL_OPTIONS,
+	    (status->aicl_options & ~USBIN_AICL_SUSPEND) | USBIN_AICL_PERIODIC | USBIN_AICL_ENABLE) &&
+	    write_register(usbin_ch.write, USBIN_AICL_CONT, SMB5_AICL_CONT_4500);
+}
+
 static void
 bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
     bool enter_cooldown, const char *reason)
@@ -5411,6 +5463,7 @@ bq_abort_to_normal(struct pd_source_state *ps, const struct smb5_status *charge,
 	bool reset = (pps || ps->fixed_contract) ? smb5_reset_fastcharge(&smb5_owners, charge->options, write_smb5_reg, NULL) :
 	    smb5_force_5v_and_reset(&smb5_owners, charge->options, write_smb5_reg, NULL);
 	bool mode_reset = reset && smb5_icl_mode(false);
+	mode_reset = qc_restore_config() && mode_reset;
 	bq_reset_pending = !stopped || !normal || !reset || !mode_reset;
 	if (hard_reset && !bq_reset_pending) {
 		memset(ps, 0, sizeof(*ps));
@@ -5692,6 +5745,12 @@ read_smb5_status(struct smb5_status *status)
 	    read_registers(usbin_observer, USBIN_ALLOW_OVERRIDE, &status->allow_override, 1) &&
 	    read_registers(usbin_observer, USBIN_OPTIONS_1, &status->options, 1) &&
 	    read_registers(usbin_observer, USBIN_ICL_CFG, &status->icl, 1) &&
+	    read_registers(usbin_observer, USBIN_AICL_OPTIONS, &status->aicl_options, 1) &&
+	    read_registers(usbin_observer, USBIN_AICL_5V, &status->aicl_5v, 1) &&
+	    read_registers(usbin_observer, USBIN_AICL_CONT, &status->aicl_cont, 1) &&
+	    read_registers(usbin_observer, SMB5_REG_USBIN_LOAD_CFG, &status->load, 1) &&
+	    read_registers(usbin_observer, SMB5_REG_USBIN_ICL_OPTIONS, &status->icl_options, 1) &&
+	    read_registers(usbin_observer, SMB5_REG_USBIN_ICL_CMD, &status->icl_override, 1) &&
 	    read_registers(dcdc_observer, DCDC_AICL_ICL_STATUS, &status->aicl, 1) &&
 	    read_registers(chgr_observer, CHGR_FCC_CFG, &status->fcc, 1) &&
 	    read_registers(chgr_observer, CHGR_FV_CFG, &status->fv, 1) &&
@@ -5703,13 +5762,15 @@ static void
 report_smb5(const struct smb5_status *status)
 {
 	hakios_say("smb5: APSD=0x%02x result=0x%02x QC=0x%02x auth_done=%u HVDCP=%u "
-	    "allow=0x%02x override=0x%02x options=0x%02x "
+	    "allow=0x%02x override=0x%02x options=0x%02x aicl_opts=0x%02x threshold5=0x%02x threshold_cont=0x%02x load=0x%02x icl_opts=0x%02x icl_override=0x%02x "
 	    "ICL_cfg=%u mA AICL=%u mA FCC_cfg=%u mA FV_cfg=%u mV temp_status=0x%02x JEITA_cfg=0x%02x rt=0x%02x err=0x%02x cmd=0x%02x pause=0x%02x\n",
 	    (unsigned)status->apsd[0], (unsigned)status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS],
 	    (unsigned)status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS],
 	    (unsigned)!!(status->apsd[0] & USBIN_QC_AUTH_DONE),
 	    (unsigned)!!(status->options & USBIN_HVDCP_ENABLE), (unsigned)status->allow,
 	    (unsigned)status->allow_override, (unsigned)status->options,
+	    (unsigned)status->aicl_options, (unsigned)status->aicl_5v, (unsigned)status->aicl_cont,
+	    (unsigned)status->load, (unsigned)status->icl_options, (unsigned)status->icl_override,
 	    status->icl * SMB5_CURRENT_STEP_MA, status->aicl * SMB5_CURRENT_STEP_MA,
 	    status->fcc * SMB5_CURRENT_STEP_MA, 3600u + status->fv * 10u,
 	    (unsigned)status->temp, (unsigned)status->jeita, (unsigned)status->usbin,
@@ -5802,7 +5863,7 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 	if (res.plan.permit_write && smb5_qc_eligible(regs.apsd_status, regs.apsd_result)) {
 		res.ok = smb5_icl_mode(true) && res.ok;
 		if (res.changed && res.ok) {
-			(void)write_register(usbin_ch.write, USBIN_AICL_CMD, USBIN_RERUN_AICL);
+			(void)write_register(misc_ch.write, MISC_AICL_CMD, MISC_RERUN_AICL);
 		}
 	}
 	if (res.plan.permit_write) {
@@ -5819,12 +5880,63 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 static int aicl_reruns, aicl_low_polls;
 static bool forced_5v;
 
+static bool
+adc_wait_complete(void)
+{
+	for (unsigned i = 0; i < 10; i++) {
+		uint8_t status;
+		delay_for_interval(10u, NSEC_PER_MSEC);
+		if (!read_registers(adc_ch.observer, ADC_STATUS, &status, 1)) {
+			return false;
+		}
+		if ((status & 3u) == 1u) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static unsigned
+qc_usbin_adc_mv(void)
+{
+	uint8_t saved[5], cal, data[2], status;
+	if (!adc_ch.write || !adc_cal_ch.write ||
+	    !read_registers(adc_ch.observer, ADC_STATUS, &status, 1) || (status & 2u) ||
+	    !read_registers(adc_ch.observer, ADC_DIG_PARAM, saved, sizeof(saved)) ||
+	    !read_registers(adc_cal_ch.observer, ADC_CAL_DELAY, &cal, 1)) {
+		return 0;
+	}
+	bool ok = write_register(adc_cal_ch.write, ADC_CAL_DELAY, 0x73u);
+	delay_for_interval(20u, NSEC_PER_MSEC);
+	ok = ok && write_register(adc_ch.write, ADC_CHANNEL, 0u) &&
+	    write_register(adc_ch.write, ADC_ENABLE, 0x80u) &&
+	    write_register(adc_ch.write, ADC_REQUEST, 0x80u) &&
+	    adc_wait_complete() &&
+	    write_register(adc_ch.write, ADC_DIG_PARAM, 0x28u) &&
+	    write_register(adc_ch.write, ADC_CHANNEL, 0x08u) &&
+	    write_register(adc_ch.write, ADC_REQUEST, 0x80u) &&
+	    adc_wait_complete() && read_registers(adc_ch.observer, ADC_DATA, data, sizeof(data));
+	for (unsigned i = 0; i < sizeof(saved); i++) {
+		ok = write_register(adc_ch.write, ADC_DIG_PARAM + i, saved[i]) && ok;
+	}
+	ok = write_register(adc_cal_ch.write, ADC_CAL_DELAY, cal) && ok;
+	if (!ok) {
+		return 0;
+	}
+	unsigned raw = data[0] | ((unsigned)data[1] << 8);
+	return raw <= 0x7fffu ? raw * 30000u / 0x70e4u : 0u;
+}
+
 static unsigned
 qc_measured_vbus(void)
 {
+	unsigned mv = qc_usbin_adc_mv();
+	if (mv != 0u) {
+		return mv;
+	}
 	struct bq25970_telemetry tel;
 	return bq_master.present && bq_master.initialized &&
-	    bq_read_combined_telemetry(&tel) ? tel.vbus_mv : 0u;
+	    bq25970_read_telemetry(&bq_master, &tel) ? tel.vbus_mv : 0u;
 }
 
 static bool
@@ -5844,7 +5956,9 @@ qc_return_5v(struct smb5_status *status)
 		if ((qc & 0x0fu) == SMB5_QC_STATUS_5V ||
 		    (!(qc & 0x0fu) && bq_read_ready_sink(&sample) && (sample.sm & TYPEC_VSAFE5V))) {
 			qc_high = false;
-			return true;
+			aicl_reruns = aicl_low_polls = 0;
+			return qc_restore_config() &&
+			    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
 		}
 	}
 	return false;
@@ -5856,16 +5970,34 @@ qc_negotiate(struct smb5_status *status)
 	uint8_t result = status->apsd[USBIN_APSD_RESULT - USBIN_APSD_STATUS];
 	int temp = hakios_battery_temperature();
 	bool eligible = smb5_qc_eligible(status->apsd[0], result) &&
-	    bq_charger_ready(status) && bq_battery_ready() && temp >= 15 && temp <= 40;
+	    smb5_qc_ready(status->usbin, status->error, status->command, status->pause,
+	    status->temp, status->jeita) && !(status->allow_override & 7u) &&
+	    bq_battery_ready() && temp >= 15 && temp <= 40;
 	uint8_t qc = status->apsd[USBIN_QC_STATUS - USBIN_APSD_STATUS];
 	if (qc_high) {
+		unsigned mv = qc_measured_vbus();
 		if (eligible && (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE) &&
-		    smb5_qc_voltage_confirmed(qc, qc & SMB5_QC_STATUS_CONT ? qc_measured_vbus() : 0u)) {
-			return true;
+		    smb5_qc_voltage_confirmed(qc, mv)) {
+			bool collapsed = (status->usbin & SMB5_USBIN_COLLAPSE) ||
+			    status->aicl * SMB5_CURRENT_STEP_MA <= SMB5_AICL_STUCK_MA;
+			if (!collapsed) {
+				aicl_reruns = aicl_low_polls = 0;
+				return true;
+			}
+			if (aicl_reruns < SMB5_AICL_RERUNS) {
+				aicl_reruns++;
+				hakios_say("smb5: QC AICL recovery %d, VBUS=%u mV limit=%u mA\n", aicl_reruns,
+				    mv, status->aicl * SMB5_CURRENT_STEP_MA);
+				if (write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL)) {
+					return true;
+				}
+			}
 		}
+		hakios_say("smb5: QC falling back to 5 V, VBUS=%u mV rt=0x%02x AICL=%u mA\n",
+		    mv, (unsigned)status->usbin, status->aicl * SMB5_CURRENT_STEP_MA);
 		return qc_return_5v(status);
 	}
-	if (qc_tried || !eligible) {
+	if (qc_tried || !eligible || (status->usbin & SMB5_USBIN_COLLAPSE) || !misc_ch.write) {
 		return true;
 	}
 	qc_tried = true;
@@ -5873,7 +6005,7 @@ qc_negotiate(struct smb5_status *status)
 	    USBIN_HVDCP_AUTH_ALG | USBIN_HVDCP_ENABLE);
 	bool ok = write_register(usbin_ch.write, USBIN_ICL_CFG,
 	    SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA) &&
-	    smb5_icl_mode(true) &&
+	    smb5_icl_mode(true) && qc_prepare_config(status) &&
 	    write_register(usbin_ch.write, USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V_TO_9V) &&
 	    write_register(usbin_ch.write, USBIN_OPTIONS_1, options);
 	if (ok && !(status->apsd[0] & SMB5_APSD_QC_AUTH_DONE)) {
@@ -5890,13 +6022,14 @@ qc_negotiate(struct smb5_status *status)
 	    smb5_qc_eligible(status->apsd[0], status->apsd[1]) &&
 	    (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE);
 	if (ok && (status->apsd[1] & (SMB5_APSD_QC2 | SMB5_APSD_QC3))) {
-		ok = write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_9V);
+		ok = write_register(dcdc_ch.write, DCDC_FSW_SELECT, SMB5_FSW_1050_KHZ) &&
+		    write_register(usbin_ch.write, USBIN_CMD_HVDCP_2, SMB5_HVDCP_FORCE_9V);
 		for (unsigned i = 0; ok && i < 15; i++) {
 			delay_for_interval(100u, NSEC_PER_MSEC);
 			ok = bq_sink_ready() && read_smb5_status(status);
 			qc = status->apsd[2];
 			if (ok && smb5_qc_voltage_confirmed(qc,
-			    qc & SMB5_QC_STATUS_CONT ? qc_measured_vbus() : 0u)) {
+			    qc_measured_vbus())) {
 				qc_high = true;
 				break;
 			}
@@ -5921,7 +6054,22 @@ qc_negotiate(struct smb5_status *status)
 			}
 		}
 	}
-	hakios_say("smb5: QC negotiation %s\n", qc_high ? "confirmed 9 V" : "falling back to 5 V");
+	if (qc_high) {
+		qc_high = smb5_icl_mode(true) && write_register(usbin_ch.write, USBIN_AICL_CONT, SMB5_AICL_CONT_8000) &&
+		    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
+		for (unsigned ma = 1000u; qc_high && ma <= SMB5_QC2_9V_ICL_MA; ma += 500u) {
+			qc_high = write_register(usbin_ch.write, USBIN_ICL_CFG, ma / SMB5_CURRENT_STEP_MA) &&
+			    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
+			delay_for_interval(300u, NSEC_PER_MSEC);
+			qc_high = qc_high && bq_sink_ready() && read_smb5_status(status) &&
+			    smb5_qc_ready(status->usbin, status->error, status->command, status->pause,
+			    status->temp, status->jeita) &&
+			    smb5_qc_voltage_confirmed(status->apsd[2], qc_measured_vbus());
+		}
+	}
+	hakios_say("smb5: QC negotiation %s VBUS=%u mV AICL=%u mA\n",
+	    qc_high ? "confirmed 9 V" : "falling back to 5 V", qc_measured_vbus(),
+	    status->aicl * SMB5_CURRENT_STEP_MA);
 	return qc_high || qc_return_5v(status);
 }
 
@@ -6042,7 +6190,7 @@ pd_negotiate_fixed_step(struct pd_source_state *ps, struct smb5_status *charge,
 	}
 	*fastcharge_active = true;
 	if (res.changed) {
-		(void)write_register(usbin_ch.write, USBIN_AICL_CMD, USBIN_RERUN_AICL);
+		(void)write_register(misc_ch.write, MISC_AICL_CMD, MISC_RERUN_AICL);
 		hakios_say("smb5: fastcharge %s target=%u mV HVDCP=%u ICL=%u mA FCC=%u mA T=%d C temp_status=0x%02x\n",
 		    res.ok ? "applied" : "write failed", res.plan.voltage_mv,
 		    (unsigned)res.plan.hvdcp_enable, res.plan.icl_ma, res.plan.fcc_ma,
@@ -6054,7 +6202,7 @@ pd_negotiate_fixed_step(struct pd_source_state *ps, struct smb5_status *charge,
 static void
 keep_charging(const struct smb5_status *status, bool high_voltage_active)
 {
-	if (!bq_charger_ready(status)) {
+	if (qc_high || !bq_charger_ready(status)) {
 		return;
 	}
 	if (usbin_ch.write == 0) {
@@ -6073,7 +6221,7 @@ keep_charging(const struct smb5_status *status, bool high_voltage_active)
 			aicl_reruns++;
 			hakios_say("smb5: input stuck at %u mA of %u, running AICL again (%d): %s\n",
 			    status->aicl * SMB5_CURRENT_STEP_MA, status->icl * SMB5_CURRENT_STEP_MA, aicl_reruns,
-			    write_register(usbin_ch.write, USBIN_AICL_CMD, USBIN_RERUN_AICL) ? "ok" : "failed");
+			    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RERUN_AICL) ? "ok" : "failed");
 		}
 	} else {
 		aicl_low_polls = 0;
@@ -6490,10 +6638,11 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			memset(&bq_qc3_tracker, 0, sizeof(bq_qc3_tracker));
 			bq_qc3_ceiling_vbat_mv = 0u;
 			bq_active_source = BQ_SRC_NONE;
-			if (fastcharge_active) {
+			if (fastcharge_active || qc_config_saved) {
 				bool ok = smb5_force_5v_and_reset(&smb5_owners, last_charge.options,
 				    write_smb5_reg, NULL);
 				ok = smb5_icl_mode(false) && ok;
+				ok = qc_restore_config() && ok;
 				hakios_say("smb5: sink VBUS unavailable; fastcharge reset %s (5000 mV ICL=%u mA)\n",
 				    ok ? "ok" : "failed", SMB5_SAFE_ICL_MA);
 				fastcharge_active = !ok;
@@ -6658,11 +6807,17 @@ void
 hakios_usbhost_quiesce(void)
 {
 	bq_disable_all();
-	if ((qc_high || bq_cp_in_flight() || bq_reset_pending) && usbin_ch.write != 0) {
+	if ((qc_high || qc_config_saved || bq_cp_in_flight() || bq_reset_pending) && usbin_ch.write != 0) {
 		(void)hakios_spmi_write(usbin_ch.write, USBIN_ADAPTER_ALLOW, SMB5_ADAPTER_ALLOW_5V);
 	}
-	if ((qc_high || bq_active_source == BQ_SRC_QC3 || bq_reset_pending) && usbin_ch.write != 0) {
+	if ((qc_high || qc_config_saved || bq_active_source == BQ_SRC_QC3 || bq_reset_pending) && usbin_ch.write != 0) {
 		(void)hakios_spmi_write(usbin_ch.write, USBIN_CMD_HVDCP_2, USBIN_FORCE_5V);
+	}
+	if (qc_config_saved) {
+		(void)hakios_spmi_write(usbin_ch.write, USBIN_ICL_CFG, SMB5_SAFE_ICL_MA / SMB5_CURRENT_STEP_MA);
+		(void)hakios_spmi_write(usbin_ch.write, USBIN_AICL_OPTIONS, qc_saved_aicl);
+		(void)hakios_spmi_write(usbin_ch.write, USBIN_AICL_CONT, qc_saved_threshold);
+		(void)hakios_spmi_write(dcdc_ch.write, DCDC_FSW_SELECT, qc_saved_fsw);
 	}
 	bool halted = !dwc3_host_configured;
 	if (dwc3_host_configured && usb0_base != 0) {
@@ -6757,6 +6912,9 @@ hakios_usbhost_init(void)
 	find_channel(&dcdc_ch, PM8150B_DCDC);
 	find_channel(&chgr_ch, PM8150B_CHGR);
 	find_channel(&batif_ch, PM8150B_BATIF);
+	find_channel(&misc_ch, PM8150B_MISC);
+	find_channel(&adc_ch, PM8150B_ADC);
+	find_channel(&adc_cal_ch, PM8150B_ADC_CAL);
 	find_channel(&usbin_ch, PM8150B_USBIN);
 	find_channel(&pd_ch, PM8150B_PDPHY);
 	uint32_t pd_apid = UINT32_MAX;
@@ -6797,13 +6955,16 @@ hakios_usbhost_init(void)
 		.dcdc_writable = dcdc_ch.write != 0,
 		.usbin_writable = usbin_ch.write != 0,
 	};
-	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d\n",
+	hakios_say("smb5: SPMI owners (EE=%u): CHGR=%d DCDC=%d USBIN=%d TYPEC=%d PDPHY=%d MISC=%d ADC=%d ADC_CAL=%d\n",
 	    arb.system,
 	    chgr_ch.found ? (int)chgr_ch.owner : -1,
 	    dcdc_ch.found ? (int)dcdc_ch.owner : -1,
 	    usbin_ch.found ? (int)usbin_ch.owner : -1,
 	    typec_ch.found ? (int)typec_ch.owner : -1,
-	    pd_ch.found ? (int)pd_ch.owner : -1);
+	    pd_ch.found ? (int)pd_ch.owner : -1,
+	    misc_ch.found ? (int)misc_ch.owner : -1,
+	    adc_ch.found ? (int)adc_ch.owner : -1,
+	    adc_cal_ch.found ? (int)adc_cal_ch.owner : -1);
 	hakios_say("smb5: fastcharge %s\n",
 	    smb5_fastcharge_writable(&smb5_owners) ? "enabled" : "read-only");
 	if (!dcdc_observer || !chgr_observer || !usbin_observer) {
