@@ -742,7 +742,7 @@ test_endpoint_recovery(void)
 
 	for (fail_at = 0; fail_at <= 2; fail_at++) {
 		commands = 0;
-		assert(xhci_retry_bulk_td(3, 5, td, cycle, send_endpoint_cmd) == (fail_at == 0));
+		assert(xhci_retry_bulk_td(3, 5, XHCI_EP_HALTED, td, cycle, send_endpoint_cmd) == (fail_at == 0));
 		assert(commands == (fail_at == 1 ? 1u : 2u));
 		assert(xhci_trb_type(&endpoint_commands[0]) == XHCI_TRB_TYPE_RESET_EP);
 		assert(endpoint_commands[0].control & (1u << 9));
@@ -770,6 +770,31 @@ test_endpoint_recovery(void)
 			}
 		}
 	}
+
+	fail_at = 0;
+	for (enum xhci_ep_state state = XHCI_EP_STOPPED; state <= XHCI_EP_ERROR; state++) {
+		commands = 0;
+		assert(xhci_retry_bulk_td(3, 5, state, td, cycle, send_endpoint_cmd));
+		assert(commands == 1);
+		assert(xhci_trb_type(&endpoint_commands[0]) == XHCI_TRB_TYPE_SET_TR_DEQ);
+		assert(endpoint_commands[0].param == 0x8021);
+	}
+	commands = 0;
+	assert(!xhci_retry_bulk_td(3, 5, XHCI_EP_RUNNING, td, cycle, send_endpoint_cmd));
+	assert(commands == 0);
+
+	struct xhci_trb in = xhci_trb_bulk(0x10000, 512, true);
+	struct xhci_trb out = xhci_trb_bulk(0x10000, 31, false);
+	assert(in.status == 512 && out.status == 31);
+	assert((in.control & (XHCI_TRB_IOC | XHCI_TRB_ISP)) == (XHCI_TRB_IOC | XHCI_TRB_ISP));
+	assert((out.control & (XHCI_TRB_IOC | XHCI_TRB_ISP)) == XHCI_TRB_IOC);
+	uint32_t actual = 0;
+	assert(xhci_bulk_result(XHCI_TRB_COMP_SUCCESS, 512, 0, true, &actual) && actual == 512);
+	assert(xhci_bulk_result(XHCI_TRB_COMP_SHORT_PACKET, 512, 499, true, &actual) && actual == 13);
+	assert(!xhci_bulk_result(XHCI_TRB_COMP_SHORT_PACKET, 31, 1, false, &actual));
+	assert(!xhci_bulk_result(XHCI_TRB_COMP_SHORT_PACKET, 512, 513, true, &actual));
+	assert(!xhci_bulk_result(XHCI_TRB_COMP_SUCCESS, 512, 512, true, &actual));
+	assert(!xhci_bulk_result(XHCI_TRB_COMP_USB_XACT_ERR, 512, 512, true, &actual));
 
 	struct xhci_trb reset = xhci_trb_reset_device(3);
 	assert(xhci_trb_type(&reset) == XHCI_TRB_TYPE_RESET_DEVICE);

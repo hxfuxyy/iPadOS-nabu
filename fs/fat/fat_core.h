@@ -39,6 +39,9 @@ struct fat_io {
 	uint64_t device_bytes;
 };
 
+#define FAT_DIRENT_SIZE         32u
+#define FAT_ROOT_CACHE_SIZE     65536u
+
 struct fat_vol {
 	struct fat_io io;
 	enum fat_kind kind;

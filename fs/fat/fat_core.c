@@ -8,8 +8,6 @@
 
 #include "fat_core.h"
 
-#define FAT_DIRENT_SIZE         32u
-#define FAT_ROOT_CACHE_SIZE     65536u
 #define FAT_MAX_CLUSTER_SIZE    (32u * 1024u * 1024u)
 #define FAT_MAX_DIR_ENTRIES     65536u
 #define EXFAT_MAX_DIR_ENTRIES   (1u << 23)

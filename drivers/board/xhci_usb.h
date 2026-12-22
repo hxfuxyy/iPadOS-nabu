@@ -292,11 +292,38 @@ xhci_quiesce_endpoint(uint8_t slot, uint8_t dci, enum xhci_ep_state state,
 }
 
 static inline bool
-xhci_retry_bulk_td(uint8_t slot, uint8_t dci, uint64_t td, uint8_t cycle,
+xhci_retry_bulk_td(uint8_t slot, uint8_t dci, enum xhci_ep_state state, uint64_t td, uint8_t cycle,
     bool (*send)(struct xhci_trb, struct xhci_trb *))
 {
-	return send(xhci_trb_reset_ep(slot, dci, true), NULL) &&
-	    send(xhci_trb_set_tr_deq(slot, dci, td, cycle), NULL);
+	if (state == XHCI_EP_HALTED) {
+		if (!send(xhci_trb_reset_ep(slot, dci, true), NULL)) return false;
+	} else if (state != XHCI_EP_STOPPED && state != XHCI_EP_ERROR) {
+		return false;
+	}
+	return send(xhci_trb_set_tr_deq(slot, dci, td, cycle), NULL);
+}
+
+static inline struct xhci_trb
+xhci_trb_bulk(uint64_t addr, uint32_t len, bool dir_in)
+{
+	return (struct xhci_trb){
+		.param = addr,
+		.status = len & 0x1ffffu,
+		.control = (XHCI_TRB_TYPE_NORMAL << XHCI_TRB_TYPE_SHIFT) |
+		    XHCI_TRB_IOC | (dir_in ? XHCI_TRB_ISP : 0u),
+	};
+}
+
+static inline bool
+xhci_bulk_result(uint8_t cc, uint32_t len, uint32_t residual, bool dir_in, uint32_t *actual)
+{
+	if (residual > len ||
+	    (cc != XHCI_TRB_COMP_SUCCESS && !(dir_in && cc == XHCI_TRB_COMP_SHORT_PACKET)) ||
+	    (cc == XHCI_TRB_COMP_SUCCESS && residual != 0)) {
+		return false;
+	}
+	*actual = len - residual;
+	return true;
 }
 
 static inline bool
