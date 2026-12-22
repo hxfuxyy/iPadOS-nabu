@@ -2,6 +2,7 @@
 """Take the identity of an iPhone from its real device tree, for the loader to hand to XNU.
 
 usage: mkidentity.py DeviceTree.<board>.im4p|.bin > identity.h
+       mkidentity.py --blob DeviceTree.<board>.im4p|.bin OUT   (the same data for the boot image's identity entry)
        mkidentity.py --placeholder > identity.h     (no IPSW: no Apple data in it; the open kernel boots, Darwin does not)
 
 The input is Firmware/all_flash/DeviceTree.<board>.im4p of the IPSW as it is (darwin/tools/aea.py get IPSW
@@ -45,8 +46,11 @@ def parse(data, pos=0):
 def name_of(node):
     return dict(node[0]).get('name', b'').split(b'\0')[0].decode()
 
+def kept_props(props, skip):
+    return [(n, v) for n, v in props if n not in skip and not v.startswith((b'syscfg/', b'macaddr/', b'zeroes/'))]
+
 def emit(label, props, skip):
-    kept = [(n, v) for n, v in props if n not in skip and not v.startswith((b'syscfg/', b'macaddr/', b'zeroes/'))]
+    kept = kept_props(props, skip)
     blob = bytearray()
     print(f'/* {len(kept)} properties */')
     print(f'static const struct identity_prop {label}[] = {{')
@@ -145,9 +149,41 @@ def platform_name(children):
             return value[len(b'arm-io,'):].decode()
     raise SystemExit('mkidentity.py: no "arm-io,..." in /arm-io compatible: not an iPhone\'s device tree?')
 
+ROOT_SKIP = ('name', '#address-cells', '#size-cells', 'AAPL,phandle', 'clock-frequency', 'platform-name', 'time-stamp',
+             'secure-root-prefix')
+NODE_SKIP = ('name', 'AAPL,phandle')
+BLOB_MAGIC = b'HKID'
+BLOB_VERSION = 1
+
+def section(props):
+    names, data, table = bytearray(), bytearray(), bytearray()
+    for name, value in props:
+        table += struct.pack('<III', len(names), len(data), len(value))
+        names += name.encode() + b'\0'
+        data += value
+    return struct.pack('<III', len(props), len(names), len(data)) + table + names + data
+
+def blob(children, root):
+    width, height, scale = screen(children['product'][0])
+    product = {name_of(c): c for c in children['product'][1]}
+    acoustic = dict(product['audio'][0]).get('acoustic-id', b'') if 'audio' in product else b''
+    acoustic_id = int.from_bytes(acoustic, 'little') if len(acoustic) == 4 else 0xffffffff
+    out = BLOB_MAGIC + struct.pack('<I16sIIII', BLOB_VERSION, platform_name(children).encode(), width, height, scale,
+                                   acoustic_id)
+    out += section(kept_props(root[0], ROOT_SKIP))
+    out += section(kept_props(children['product'][0], NODE_SKIP))
+    for node in ('haptics', 'camera'):
+        out += section(kept_props(product[node][0], NODE_SKIP) if node in product else [])
+    return out
+
 def main():
     if sys.argv[1:] == ['--placeholder']:
         placeholder()
+        return
+    if sys.argv[1:2] == ['--blob'] and len(sys.argv) == 4:
+        root, _ = parse(unwrap(open(sys.argv[2], 'rb').read()))
+        data = blob({name_of(c): c for c in root[1]}, root)
+        open(sys.argv[3], 'wb').write(data)
         return
     raw = unwrap(open(sys.argv[1], 'rb').read())
     root, _ = parse(raw)
@@ -161,12 +197,11 @@ def main():
         acoustic_id = dict(product['audio'][0]).get('acoustic-id', b'')
         if len(acoustic_id) == 4:
             print(f'#define IDENTITY_ACOUSTIC_ID {int.from_bytes(acoustic_id, "little")}u\n')
-    emit('identity_root', root[0], ('name', '#address-cells', '#size-cells', 'AAPL,phandle', 'clock-frequency',
-                                    'platform-name', 'time-stamp', 'secure-root-prefix'))
-    emit('identity_product', children['product'][0], ('name', 'AAPL,phandle'))
+    emit('identity_root', root[0], ROOT_SKIP)
+    emit('identity_product', children['product'][0], NODE_SKIP)
     for label, node in (('identity_haptics', 'haptics'), ('identity_camera', 'camera')):
         if node in product:
-            emit(label, product[node][0], ('name', 'AAPL,phandle'))
+            emit(label, product[node][0], NODE_SKIP)
         else:
             emit_empty(label)
 
