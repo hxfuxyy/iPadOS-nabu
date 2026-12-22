@@ -195,11 +195,13 @@ probe_mounted_directory(const char *dir)
 		_exit(1);
 	}
 	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	log_msg("usbmount: mobile directory open started\n");
 	int fd = open(dir, O_RDONLY | O_DIRECTORY);
 	if (fd < 0) {
 		log_msg("usbmount: mobile directory open failed: %s\n", strerror(errno));
 		_exit(1);
 	}
+	log_msg("usbmount: mobile directory statfs started\n");
 	struct statfs volume;
 	if (fstatfs(fd, &volume) != 0) {
 		log_msg("usbmount: mobile directory statfs failed: %s\n", strerror(errno));

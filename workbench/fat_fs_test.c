@@ -14,6 +14,7 @@ struct mem_vol {
 	size_t size;
 	uint32_t sector_size;
 	bool unplugged;
+	bool read_timeout;
 	uint64_t fail_at;
 	size_t reads;
 };
@@ -24,6 +25,7 @@ mem_read(void *ctx, uint64_t off, void *buf, size_t len)
 	struct mem_vol *m = (struct mem_vol *)ctx;
 	if (m->unplugged) return ENXIO;
 	m->reads++;
+	if (m->read_timeout) return ETIMEDOUT;
 	assert((off % m->sector_size) == 0u);
 	assert((len % m->sector_size) == 0u);
 	if (off > m->size || len > m->size - (size_t)off) return EIO;
@@ -250,7 +252,7 @@ collect_directory_page(void *ctx, const char *name, size_t len,
 	char expected[16];
 	int n = snprintf(expected, sizeof(expected), "F%03u.TXT", page->total);
 	assert(n > 0 && len == (size_t)n && memcmp(name, expected, len) == 0);
-	page->next = info->lfn_start_index + info->entry_count;
+	page->next = info->lfn_start_index + info->entry_count + 2u;
 	page->count++;
 	page->total++;
 	return 0;
@@ -270,7 +272,8 @@ test_populated_mount_reads(bool exfat)
 	struct fat_node_info root, file;
 	assert(fat_mount(&vol, &io, FAT_KIND_ANY, false) == 0);
 	fat_root_info(&vol, &root);
-	for (unsigned i = 0; i < 80; i++) {
+	unsigned total = exfat ? 81u : 80u;
+	for (unsigned i = 0; i < total; i++) {
 		char name[16];
 		int len = snprintf(name, sizeof(name), "F%03u.TXT", i);
 		assert(fat_create(&vol, &root, name, (size_t)len, false, 1700000000, &file) == 0);
@@ -286,16 +289,21 @@ test_populated_mount_reads(bool exfat)
 	mv.reads = 0;
 	assert(fat_lookup(&vol, &root, "F079.TXT", 8, &file) == 0);
 	assert(file.size == 1);
-	assert(mv.reads < 40);
+	assert(mv.reads == 0);
 	mv.reads = 0;
 	struct directory_page page = {0};
 	int error;
 	do {
 		page.count = 0;
-		error = fat_readdir_from(&vol, &root, page.next, collect_directory_page, &page);
+		uint32_t start = page.next;
+		error = fat_readdir_from(&vol, &root, start > 2 ? start - 2 : 0,
+		    collect_directory_page, &page);
+		assert(page.count && page.next > start && page.total <= total);
 	} while (error == EEXIST);
-	assert(error == 0 && page.total == 80);
-	assert(mv.reads < 80);
+	assert(error == 0 && page.total == total);
+	assert(mv.reads == 0);
+	assert(fat_unlink(&vol, &root, "F079.TXT", 8, false) == 0);
+	assert(fat_lookup(&vol, &root, "F079.TXT", 8, &file) == ENOENT);
 	assert(fat_unmount(&vol) == 0);
 	free(img);
 }
@@ -771,9 +779,56 @@ test_nfc_compose(void)
 	}
 }
 
-int
-main(void)
+static void
+test_formatted_volume(const char *path)
 {
+	FILE *fp = fopen(path, "rb");
+	assert(fp);
+	assert(fseek(fp, 0, SEEK_END) == 0);
+	long size = ftell(fp);
+	assert(size > 0 && fseek(fp, 0, SEEK_SET) == 0);
+	struct mem_vol mv = { .size = (size_t)size, .sector_size = 512u };
+	mv.data = malloc(mv.size);
+	assert(mv.data && fread(mv.data, 1, mv.size, fp) == mv.size);
+	assert(fclose(fp) == 0);
+	struct fat_io io = mem_io(&mv);
+	struct fat_vol vol;
+	struct fat_node_info root;
+	assert(fat_mount(&vol, &io, FAT_KIND_FAT32, true) == 0);
+	fat_root_info(&vol, &root);
+	assert(vol.cluster_size == 512u);
+	for (unsigned pass = 0; pass < 2; pass++) {
+		mv.reads = 0;
+		mv.read_timeout = pass != 0;
+		struct directory_page page = {0};
+		int error;
+		unsigned calls = 0;
+		do {
+			page.count = 0;
+			uint32_t start = page.next;
+			error = fat_readdir_from(&vol, &root, start > 2 ? start - 2 : 0,
+			    collect_directory_page, &page);
+			assert(page.count && page.next > start);
+			assert(++calls <= 12);
+		} while (error == EEXIST);
+		printf("formatted FAT32%s: %u entries, %u pages, %zu device reads\n",
+		    mv.read_timeout ? " (read timeout injected)" : "",
+		    page.total, calls, mv.reads);
+		assert(error == 0 && page.total == 81 && mv.reads == 0);
+	}
+	assert(fat_unmount(&vol) == 0);
+	free(mv.data);
+}
+
+int
+main(int argc, char **argv)
+{
+	if (argc == 2) {
+		test_formatted_volume(argv[1]);
+		puts("fat_fs_test: formatted FAT32 bulk enumeration ok");
+		return 0;
+	}
+	assert(argc == 1);
 	test_invalid_images();
 	test_fixed_root(true);
 	test_fixed_root(false);

@@ -9,6 +9,7 @@
 #include "fat_core.h"
 
 #define FAT_DIRENT_SIZE         32u
+#define FAT_ROOT_CACHE_SIZE     65536u
 #define FAT_MAX_CLUSTER_SIZE    (32u * 1024u * 1024u)
 #define FAT_MAX_DIR_ENTRIES     65536u
 #define EXFAT_MAX_DIR_ENTRIES   (1u << 23)
@@ -278,6 +279,8 @@ device_io(struct fat_vol *vol, bool write, uint64_t off, void *buf, size_t len)
 	if (vol->io_error) return vol->io_error;
 	vol->cache_off = UINT64_MAX;
 	if (write) {
+		vol->root_cache_entries = 0;
+		vol->root_cache_eof = false;
 		if (off >= vol->fat_offset && off < vol->fat_offset + vol->fat_size * vol->num_fats)
 			vol->cursor_first = 0;
 	}
@@ -898,10 +901,26 @@ static int
 dir_read_entry(struct fat_vol *vol, const struct fat_node_info *dir,
     uint32_t entry_index, uint8_t out[FAT_DIRENT_SIZE])
 {
+	if (vol->io_error) return vol->io_error;
+	bool cache = dir->is_root && vol->root_cache;
+	if (cache && vol->root_cache_eof && entry_index >= vol->root_cache_entries)
+		return ENOENT;
+	if (cache && entry_index < vol->root_cache_entries) {
+		memcpy(out, vol->root_cache + entry_index * FAT_DIRENT_SIZE, FAT_DIRENT_SIZE);
+		return 0;
+	}
 	uint64_t off = 0u;
 	int err = dir_entry_offset(vol, dir, entry_index, &off);
+	if (err == ENOENT && cache && entry_index == vol->root_cache_entries)
+		vol->root_cache_eof = true;
 	if (err != 0) return err;
-	return vol_read_bytes(vol, off, out, FAT_DIRENT_SIZE);
+	err = vol_read_bytes(vol, off, out, FAT_DIRENT_SIZE);
+	if (!err && cache && entry_index == vol->root_cache_entries &&
+	    entry_index < FAT_ROOT_CACHE_SIZE / FAT_DIRENT_SIZE) {
+		memcpy(vol->root_cache + entry_index * FAT_DIRENT_SIZE, out, FAT_DIRENT_SIZE);
+		vol->root_cache_entries++;
+	}
+	return err;
 }
 
 static int
@@ -1767,6 +1786,7 @@ finish_mount(struct fat_vol *vol)
 	vol->scanning = true;
 	vol->cache_off = UINT64_MAX;
 	if (vol->io.alloc && vol->io.free) {
+		vol->root_cache = vol->io.alloc(FAT_ROOT_CACHE_SIZE);
 		vol->scan_fat = vol->io.alloc(FAT_SCAN_READ_SIZE);
 		vol->scan_fat_off = UINT64_MAX;
 	}
@@ -2009,6 +2029,10 @@ fat_unmount(struct fat_vol *vol)
 void
 fat_discard(struct fat_vol *vol)
 {
+	if (vol->root_cache) vol->io.free(vol->root_cache, FAT_ROOT_CACHE_SIZE);
+	vol->root_cache = NULL;
+	vol->root_cache_entries = 0;
+	vol->root_cache_eof = false;
 	if (vol->upcase) vol->io.free(vol->upcase, UPCASE_BYTES);
 	vol->upcase = NULL;
 	if (vol->bitmap != NULL && vol->io.free != NULL) {

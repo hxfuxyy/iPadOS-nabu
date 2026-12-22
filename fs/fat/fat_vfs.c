@@ -397,7 +397,7 @@ fat_flush(mount_t mp)
 	int err = vnode_iterate(mp, VNODE_WAIT, fat_push, &error);
 	if (err || error) return err ? err : error;
 	lck_mtx_lock(&fm->fm_lock);
-	error = fat_sync(&fm->fm_vol);
+	error = fm->fm_vol.dirty ? fat_sync(&fm->fm_vol) : fm->fm_vol.io_error;
 	lck_mtx_unlock(&fm->fm_lock);
 	return error;
 }
@@ -1176,36 +1176,44 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 	return 0;
 }
 
-struct fat_bulk_ctx {
-	struct vnop_getattrlistbulk_args *ap;
-	struct fat_node *dir;
-	uint8_t *data;
-	size_t capacity;
-	size_t used;
-	off_t pos;
-	int count;
-	bool full;
+#define FAT_BULK_PAGE_ENTRIES 32u
+
+struct fat_bulk_entry {
+	struct fat_node_info info;
+	char name[FAT_MAX_NAME_UTF8];
+};
+
+struct fat_bulk_page {
+	struct fat_bulk_entry entries[FAT_BULK_PAGE_ENTRIES];
+	unsigned count;
 };
 
 static int
-fat_bulk_emit(void *ctx, const char *name, size_t len,
+fat_bulk_collect(void *ctx, const char *name, size_t len,
     const struct fat_node_info *info)
 {
-	struct fat_bulk_ctx *bc = ctx;
-	struct vnop_getattrlistbulk_args *ap = bc->ap;
+	struct fat_bulk_page *page = ctx;
+	if (page->count == FAT_BULK_PAGE_ENTRIES) return EEXIST;
+	if (len >= sizeof(page->entries[0].name)) return ENAMETOOLONG;
+	struct fat_bulk_entry *entry = &page->entries[page->count++];
+	entry->info = *info;
+	memcpy(entry->name, name, len);
+	entry->name[len] = '\0';
+	return 0;
+}
+
+static int
+fat_bulk_pack(struct vnop_getattrlistbulk_args *ap, struct fat_mount *fm,
+    uint64_t parent_ino, const struct fat_bulk_entry *entry, uint8_t *data,
+    size_t remaining, size_t *packed)
+{
 	struct vnode_attr attrs = {0};
 	struct vnode_attr *vap = &attrs;
+	const struct fat_node_info *info = &entry->info;
+	if (remaining < sizeof(uint32_t)) return 0;
 	vap->va_name = ap->a_vap->va_name;
-	struct fat_mount *fm = bc->dir->fn_mount;
-	size_t remaining = bc->capacity - bc->used;
-	if (remaining < sizeof(uint32_t)) {
-		bc->full = true;
-		return EEXIST;
-	}
-	if (len >= MAXPATHLEN) return ENAMETOOLONG;
-	fat_fill_attr(fm, info, bc->dir->fn_info.ino, vap);
-	memcpy(vap->va_name, name, len);
-	vap->va_name[len] = '\0';
+	fat_fill_attr(fm, info, parent_ino, vap);
+	strlcpy(vap->va_name, entry->name, MAXPATHLEN);
 	VATTR_SET_SUPPORTED(vap, va_name);
 	VATTR_RETURN(vap, va_objtype, info->is_dir ? VDIR : VREG);
 	vap->va_mode |= info->is_dir ? S_IFDIR : S_IFREG;
@@ -1216,20 +1224,14 @@ fat_bulk_emit(void *ctx, const char *name, size_t len,
 
 	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
 	if (!uio) return ENOMEM;
-	uio_addiov(uio, CAST_USER_ADDR_T(bc->data + bc->used), remaining);
-	int error = vfs_attr_pack_ext(fm->fm_mp, NULLVP, uio, ap->a_alist,
-	    ap->a_options, vap, NULL, ap->a_context);
-	size_t packed = remaining - (size_t)uio_resid(uio);
-	uio_free(uio);
-	if (error) return error;
-	if (!packed) {
-		bc->full = true;
-		return EEXIST;
+	int error = uio_addiov(uio, CAST_USER_ADDR_T(data), remaining);
+	if (!error) {
+		error = vfs_attr_pack_ext(fm->fm_mp, NULLVP, uio, ap->a_alist,
+		    ap->a_options, vap, NULL, ap->a_context);
+		*packed = remaining - (size_t)uio_resid(uio);
 	}
-	bc->used += packed;
-	bc->count++;
-	bc->pos = (off_t)info->lfn_start_index + info->entry_count + 2;
-	return 0;
+	uio_free(uio);
+	return error;
 }
 
 static int
@@ -1244,24 +1246,45 @@ fat_vnop_getattrlistbulk(struct vnop_getattrlistbulk_args *ap)
 	}
 	struct fat_node *fn = fat_vn(ap->a_vp);
 	struct fat_mount *fm = fn->fn_mount;
-	struct fat_bulk_ctx bc = { .ap = ap, .dir = fn };
-	bc.pos = uio_offset(ap->a_uio);
-	if (bc.pos < 0 || bc.pos > UINT32_MAX || uio_resid(ap->a_uio) <= 0)
+	off_t pos = uio_offset(ap->a_uio);
+	if (pos < 0 || pos > UINT32_MAX || uio_resid(ap->a_uio) <= 0)
 		return EINVAL;
-	bc.capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
-	bc.data = kalloc_data(bc.capacity, Z_WAITOK | Z_ZERO);
+	size_t capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
+	uint8_t *data = kalloc_data(capacity, Z_WAITOK | Z_ZERO);
+	struct fat_bulk_page *page = kalloc_data(sizeof(*page), Z_WAITOK | Z_ZERO);
+	if (!data || !page) {
+		if (data) kfree_data(data, capacity);
+		if (page) kfree_data(page, sizeof(*page));
+		return ENOMEM;
+	}
 	lck_mtx_lock(&fm->fm_lock);
+	uint64_t parent_ino = fn->fn_info.ino;
 	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
 	if (!error) error = fat_readdir_from(&fm->fm_vol, &fn->fn_info,
-	    (uint32_t)(bc.pos > 2 ? bc.pos - 2 : 0), fat_bulk_emit, &bc);
+	    (uint32_t)(pos > 2 ? pos - 2 : 0), fat_bulk_collect, page);
 	lck_mtx_unlock(&fm->fm_lock);
-	if (error == EEXIST && bc.full) error = 0;
-	if (!error && bc.used) error = uiomove((caddr_t)bc.data, (int)bc.used, ap->a_uio);
-	kfree_data(bc.data, bc.capacity);
+	bool eof = error == 0;
+	if (error == EEXIST) error = 0;
+	size_t used = 0;
+	unsigned count = 0;
+	while (!error && count < page->count) {
+		const struct fat_bulk_entry *entry = &page->entries[count];
+		size_t packed = 0;
+		error = fat_bulk_pack(ap, fm, parent_ino, entry, data + used,
+		    capacity - used, &packed);
+		if (error || !packed) break;
+		used += packed;
+		pos = (off_t)entry->info.lfn_start_index + entry->info.entry_count + 2;
+		count++;
+	}
+	if (!error && used) error = uiomove((caddr_t)data, (int)used, ap->a_uio);
+	if (count != page->count) eof = false;
+	kfree_data(page, sizeof(*page));
+	kfree_data(data, capacity);
 	if (error) return error;
-	uio_setoffset(ap->a_uio, bc.pos);
-	*ap->a_actualcount = bc.count;
-	*ap->a_eofflag = !bc.full;
+	uio_setoffset(ap->a_uio, pos);
+	*ap->a_actualcount = (int)count;
+	*ap->a_eofflag = eof;
 	return 0;
 }
 
