@@ -84,6 +84,13 @@ else
 fi
 die() { ui_die "$*"; }
 log() { ui_info "$*"; }
+next_boots() {
+	if compgen -G "$directory/.hakios/partition-backups/*/flashed-slot" >/dev/null; then
+		printf 'Next boots:   turn the tablet on: HakiOS starts by itself'
+	else
+		printf 'Next boots:   fastboot boot %s/out/hakios.img' "$directory"
+	fi
+}
 same_repo() {
 	local url
 	url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
@@ -275,7 +282,7 @@ if ((install_only)); then
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
 	install_on_tablet
-	ui_summary "HakiOS is starting on the tablet" "Next boots:   fastboot boot $directory/out/hakios.img" "Logs          $logs"
+	ui_summary "HakiOS is starting on the tablet" "$(next_boots)" "Logs          $logs"
 	exit 0
 fi
 mkdir -p out .hakios/stages "$IOS"
@@ -385,7 +392,7 @@ for f in out/*.img out/*.apfs out/*.xnup out/*.apk; do
 done
 lines+=("" "Total time    $(ui_time $((SECONDS - ui_started)))    warnings: $ui_warnings" "Logs          $logs")
 if ((installed)); then
-	lines+=("" "The tablet is starting HakiOS for the first time." "Next boots:   fastboot boot $directory/out/hakios.img")
+	lines+=("" "The tablet is starting HakiOS for the first time." "$(next_boots)")
 else
 	lines+=("" "Install:      run bash $directory/get-hakios.sh again: the build is reused")
 fi

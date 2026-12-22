@@ -61,6 +61,7 @@ hp_ask_recovery() {
 }
 
 hp_ask_boot() {
+	if [[ -z $boot_mode ]] && ((!dry)) && hp_flashed_backup >/dev/null; then boot_mode=flash; fi
 	if [[ -z $boot_mode ]] && ((!yes && !dry)) && ui_can_ask; then
 		ui_choose "How should HakiOS boot?" 1 \
 			"RAM-boot HakiOS once" \
@@ -139,35 +140,67 @@ hp_check_recovery() {
 		die "expected a root nabu recovery shell"
 }
 
-hp_boot_recovery() {
-	hp_check_bootloader
-	hp_run "${hp_fastboot[@]}" boot "$recovery"
+hp_wait_recovery() {
+	local ready='[ -n "$(getprop twrp.action_complete)" ] || [ "$(cut -d. -f1 /proc/uptime)" -ge 40 ]'
+	local tries=0 steady=0
 	hp_run timeout 180 "${hp_adb[@]}" wait-for-recovery
+	((!dry)) || return 0
+	while ((steady < 3)); do
+		if timeout 10 "${hp_adb[@]}" shell -T "$ready" >/dev/null 2>&1; then
+			steady=$((steady + 1))
+		else
+			steady=0
+		fi
+		tries=$((tries + 1))
+		((tries < 90)) || die "recovery did not finish starting"
+		sleep 1
+	done
+}
+
+hp_flashed_backup() {
+	local dir=${hp_backup:-${partition_backup:-$directory/.hakios/partition-backups/$serial}}
+	[[ -f $dir/flashed-slot && -f $dir/slot ]] && printf '%s' "$dir"
+}
+
+hp_boot_recovery() {
+	local dir slot
+	hp_check_bootloader
+	if ((!dry)) && dir=$(hp_flashed_backup); then
+		slot=$(<"$dir/slot")
+		[[ $slot == a || $slot == b ]] || die "invalid saved Android slot"
+		hp_run "${hp_fastboot[@]}" set_active "$slot"
+	fi
+	hp_run "${hp_fastboot[@]}" boot "$recovery"
+	hp_wait_recovery
 	hp_check_recovery
 }
 
 hp_unmount() {
 	hp_shell '
-		for path in /sdcard /data/media /data /metadata /cache; do
-			while awk -v path="$path" '"'"'$5 == path { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; do
-				umount "$path" 2>/dev/null || umount -l "$path" || exit 1
+		release() {
+			for path in /sdcard /data/media/0 /data/media /data /metadata /cache; do
+				while awk -v path="$path" '"'"'$5 == path { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; do
+					umount "$path" 2>/dev/null || umount -l "$path" || return 1
+				done
 			done
-		done
-		if command -v dmctl >/dev/null && dmctl list devices 2>/dev/null | grep -q "^userdata "; then
-			tries=0
-			until dmctl delete userdata >/dev/null 2>&1; do
-				tries=$((tries + 1))
-				[ "$tries" -lt 15 ] || exit 1
-				sleep 1
-			done
-		fi
-		for dev in /sys/class/block/sda[0-9]*; do
-			[ -e "$dev/partition" ] || continue
-			[ "$(cat "$dev/partition")" -ge 31 ] || continue
-			if awk -v dev="$(cat "$dev/dev")" '"'"'$3 == dev { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; then
-				exit 1
+			if command -v dmctl >/dev/null && dmctl list devices 2>/dev/null | grep -q "^userdata "; then
+				dmctl delete userdata >/dev/null 2>&1 || return 1
 			fi
-			for holder in "$dev"/holders/*; do [ ! -e "$holder" ] || exit 1; done
+			for dev in /sys/class/block/sda[0-9]*; do
+				[ -e "$dev/partition" ] || continue
+				[ "$(cat "$dev/partition")" -ge 31 ] || continue
+				if awk -v dev="$(cat "$dev/dev")" '"'"'$3 == dev { found=1 } END { exit !found }'"'"' /proc/self/mountinfo; then
+					return 1
+				fi
+				for holder in "$dev"/holders/*; do [ ! -e "$holder" ] || return 1; done
+			done
+		}
+		free=0 tries=0
+		while [ "$free" -lt 3 ]; do
+			if release; then free=$((free + 1)); else free=0; fi
+			tries=$((tries + 1))
+			[ "$tries" -lt 40 ] || exit 1
+			sleep 1
 		done' || die "the partitions from userdata on are in use. Unmount them and remove their mapped devices in recovery"
 }
 

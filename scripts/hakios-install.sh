@@ -137,11 +137,14 @@ install_on_tablet() {
 		android*) ui_check ok "Tablet" "connected in Android" ;;
 		unauthorized*) ui_check warn "Tablet" "allow USB debugging on the tablet's screen" ;;
 		hakios*) ui_check warn "Tablet" "running HakiOS: hold Power + Volume Down until it restarts, then let Android start" ;;
-		fastboot*) ui_check warn "Tablet" "in fastboot: choose Start on the tablet or hold Power to boot Android" ;;
+		fastboot*)
+			saved_partition_method "${state#* }" >/dev/null ||
+				ui_check warn "Tablet" "in fastboot: choose Start on the tablet or hold Power to boot Android"
+			;;
 		recovery*) ui_check warn "Tablet" "in recovery: reboot it to Android" ;;
 		*) ui_check info "Tablet" "connect it with USB in Android, with USB debugging on" ;;
 	esac
-	if compgen -G "$directory/.hakios/partition-backups/*/prepared-*" >/dev/null; then
+	if [[ $state != fastboot* ]] && compgen -G "$directory/.hakios/partition-backups/*/prepared-*" >/dev/null; then
 		ui_check info "Own partitions" "to update them, put the tablet in fastboot (Power + Volume Down)"
 	fi
 	if [[ $state != android* ]]; then
