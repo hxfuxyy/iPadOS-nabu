@@ -2,7 +2,7 @@
 
 [⬅️ Back to README](../../README.md) · [📚 Technical Documentation](../../Documentation/README.md)
 
-HakiOS builds locally on Linux. Apple software and device firmware are acquired by the user and remain local.
+HakiOS builds locally on Linux. Device firmware for `nabu` ships in `firmware/nabu/`; Apple software is downloaded from Apple's CDN during the build and stays on your machine.
 
 ## One-command build
 
@@ -16,25 +16,22 @@ Use `bash -s -- --dry-run` at the end of the pipeline to preview the build. The 
 |---|---|
 | `--dir PATH` | Checkout and work directory |
 | `--ref BRANCH_OR_TAG` | Select a source revision |
-| `--firmware-dir PATH` | Use your prepared local device inputs |
-| `--rom FILE` | Unpack your official Xiaomi fastboot ROM |
 | `--serial SERIAL` | Select the connected tablet |
-| `--container` | Build with Podman or Docker; acquire firmware on the host |
+| `--container` | Build with Podman or Docker |
 | `--clean` | Re-run build stages |
 | `--no-jb` | Skip the jailbreak bootstrap |
 | `--install` | Install and RAM-boot the DSU (see [install](install.md)) |
 
 ## Device inputs
 
-The builder reads firmware from rooted stock Android using ADB. It can also accept a prepared directory with the following layout.
+`firmware/nabu/` holds everything the tablet needs besides Apple's software:
 
-- `novatek_nt36523_k82_fw01.bin` (196608 bytes)
-- `fw/` containing GPU, Bluetooth and DSP firmware (see [Darwin README](../../darwin/README.md))
-- `modem/image/` containing the stock firmware mount's image directory
-- `sensors/` containing the tablet's sensor registry when available
-- `uefi/device-tree.dtb` and either `uefi-overlay/` or the locally built UEFI and BootShim binaries (see [UEFI inputs](../../arch/arm64/boot/uefi/README.md))
+- `novatek_nt36523_k82_fw01.bin`: touch firmware
+- `fw/`: GPU, Bluetooth, Wi-Fi and DSP firmware, checked against `fw/SHA256SUMS`
+- `sensors/`: the sensor configuration and registry
+- `uefi/`: `SILICIUM_UEFI.fd`, `BootShim.bin` and the stock `device-tree.dtb` (see [UEFI inputs](../../arch/arm64/boot/uefi/README.md))
 
-Follow the UEFI instructions to prepare the stock drivers and matching DTB before building. Fastboot ROM archives can contain sparse partition images. Extract the vendor and modem files locally (using Android's sparse image and logical partition tools when necessary) and put them in the layout above. Keep device-specific calibration data private.
+The builder verifies these files and stops if any is missing or changed.
 
 The tool installs system packages with permission, fetches Theos, the Linux cctools and iPhoneOS16.5 SDK at runtime, and downloads the verified iPad12,1 24B119 IPSW from Apple's CDN. On arm64 supply native Linux cctools via `THEOS`. The optional installer APK is built when Android SDK platform 35 and build-tools 36.0.0 are available.
 

@@ -13,7 +13,7 @@ Connect the tablet in Android with USB debugging authorized. Build and install f
 curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash -s -- --install
 ```
 
-For prepared firmware add `--firmware-dir PATH`. See [Building](building.md) for local prerequisites and UEFI inputs.
+See [Building](building.md) for local prerequisites.
 
 The tool pushes the local APFS system image to Android, installs it as a DSU with 24 GiB of userdata and disables Android DSU boot. It checks the selected DSU metadata and builds two boot images with its identity. The first boot uses `out/hakios-wipe.img` to initialize HFS+ userdata and runs via `fastboot boot`.
 
