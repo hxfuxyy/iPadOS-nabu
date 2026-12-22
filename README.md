@@ -6,7 +6,7 @@
 
 **Native iPadOS on `nabu`** · Snapdragon 860 · Adreno 640 · 120 Hz
 
-[![Release 27.2](https://img.shields.io/badge/Release-iPadOS%2027.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest)
+[![Source 27.2](https://img.shields.io/badge/Source-iPadOS%2027.2-24292f?style=flat-square)](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)
 [![CI Check](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml/badge.svg?branch=27.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/check.yml)
 [![Android Installer](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml/badge.svg?branch=27.2)](https://github.com/hxfuxyy/iPadOS-nabu/actions/workflows/build-apk.yml)
 [![Telegram](https://img.shields.io/badge/Telegram-Community-229ED9?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ipadosnabu)
@@ -18,7 +18,7 @@
 
 </div>
 
-iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel through a custom UEFI loader. Install it as a **Dual-Boot** next to Android (DSU, no PC needed) or as **Standalone** iPadOS on the full internal storage.
+iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel through a custom UEFI loader. Install it as a **Dual-Boot** next to Android (DSU) or as **Standalone** iPadOS on the full internal storage.
 
 > [!WARNING]
 > **Xiaomi Pad 5 (`nabu`) only.** The Pad 5 Pro (`elish`) and other tablets will fail or brick. Back up your data first, and follow this guide rather than video tutorials, which are usually outdated.
@@ -27,14 +27,19 @@ iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel t
 
 ## 🚀 Install
 
-Download every file from one release on the [Releases page](https://github.com/hxfuxyy/iPadOS-nabu/releases), verify it with `SHA256SUMS.txt`, then pick a method:
+Build locally on Linux with a rooted, unlocked Xiaomi Pad 5 connected over USB.
 
-| Method | Keeps Android | PC | Guide |
-|---|:-:|:-:|---|
-| Dual-Boot with HakiOS Installer APK *(recommended)* | ✅ | – | [A](guide/English/install.md#a-dual-boot-with-hakios-installer-apk-no-pc) |
-| Dual-Boot, RAM boot with `fastboot boot` | ✅ | ✅ | [B](guide/English/install.md#b-dual-boot-from-a-pc-fastboot-boot) |
-| Dual-Boot with TWRP / OrangeFox ZIP (`Vol+`) | ✅ | – | [C](guide/English/install.md#c-dual-boot-with-the-twrp--orangefox-zip-vol) |
-| Standalone with TWRP / OrangeFox ZIP (`Vol-`), erases Android | ❌ | – | [D](guide/English/install.md#d-standalone-with-the-twrp--orangefox-zip-vol-) |
+```sh
+curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+```
+
+| Method | Keeps Android | Guide |
+|---|:-:|---|
+| Local build | ✅ | [Building](guide/English/building.md) |
+| Build and install DSU, RAM boot | ✅ | [Install](guide/English/install.md) |
+| Update an existing DSU | ✅ | [Update](guide/English/update.md) |
+
+All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 
 [Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [TWRP details](Documentation/twrp-flashing.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md)
 
@@ -172,7 +177,7 @@ Download every file from one release on the [Releases page](https://github.com/h
 | **Heat** | Runs cooler | Warmer under load |
 | **Apps & tweaks** | Widest TrollStore / ElleKit support | Newer SDK apps |
 | **Pick it for** | Everyday use and battery life | The newest look |
-| **Release** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Source** | [`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2) | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) |
 
 ---
 

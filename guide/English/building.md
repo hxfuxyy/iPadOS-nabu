@@ -2,65 +2,57 @@
 
 [⬅️ Back to README](../../README.md) · [📚 Technical Documentation](../../Documentation/README.md)
 
-HakiOS distributes no Apple software or proprietary device firmware. Everything can be built locally on Linux from this repository.
+HakiOS builds locally on Linux. Apple software and device firmware are acquired by the user and remain local.
 
----
-
-## Prerequisites
-
-- **OS:** Linux (`x86_64` or `arm64`)
-- **Toolchain:** Python 3.11+, standard C build tools, `clang` 19+, GNU `awk`, Theos with Linux `cctools` and the iPhoneOS 16.5 SDK, `ldid`, OpenSSL dev headers, Meson, Ninja, 7-Zip 23+, and `ipsw`.
-- **Device Firmware (extracted from your own `nabu`):**
-  - Touch firmware: `novatek_nt36523_k82_fw01.bin` (passed via `TOUCH_FW`)
-  - UEFI inputs under `firmware/nabu/uefi/` (see [UEFI Inputs](../../arch/arm64/boot/uefi/README.md))
-  - GPU & DSP firmware under `firmware/nabu/fw/` (see [Darwin README](../../darwin/README.md))
-- **IPSW:** Automatically downloaded from Apple's CDN (`iPad12,1`, build `24B119` on branch `27.2`).
-
----
-
-## 1. Full Local Build (`scripts/build-all.sh`)
-
-Run from the repository root:
+## One-command build
 
 ```sh
-export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
-bash scripts/build-all.sh --all
+curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
 ```
 
-Use `bash scripts/build-all.sh --help` to list individual build stages (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` (Procursus + Sileo + TrollStore), and supported environment variables.
+Use `bash -s -- --dry-run` at the end of the pipeline to preview the build. The default checkout is `~/hakios`, with outputs under `out/`. Allow approximately 40 GiB of free disk space and at least 4 GiB RAM.
 
----
+| Option | Purpose |
+|---|---|
+| `--dir PATH` | Checkout and work directory |
+| `--ref BRANCH_OR_TAG` | Select a source revision |
+| `--firmware-dir PATH` | Use your prepared local device inputs |
+| `--rom FILE` | Unpack your official Xiaomi fastboot ROM |
+| `--serial SERIAL` | Select the connected tablet |
+| `--container` | Build with Podman or Docker using a prepared firmware directory |
+| `--clean` | Re-run build stages |
+| `--no-jb` | Skip the jailbreak bootstrap |
+| `--install` | Install and RAM-boot the DSU (see [install](install.md)) |
 
-## 2. Building the 2-in-1 TWRP / OrangeFox ZIP (`tools/mk-twrp-zip.sh`)
+## Device inputs
 
-Pack any locally built HakiOS boot image into a brick-safe 2-in-1 TWRP / OrangeFox flashable ZIP (or build the 1-tap Android restore ZIP) on Linux or macOS:
+The builder reads firmware from rooted stock Android using ADB. It can also accept a prepared directory with the following layout.
 
-```sh
-# Pack a 2-in-1 flashable HakiOS TWRP ZIP
-bash tools/mk-twrp-zip.sh build/boot.img build/hakios-nabu-twrp.zip
+- `novatek_nt36523_k82_fw01.bin` (196608 bytes)
+- `fw/` containing GPU, Bluetooth and DSP firmware (see [Darwin README](../../darwin/README.md))
+- `modem/image/` containing the stock firmware mount's image directory
+- `sensors/` containing the tablet's sensor registry when available
+- `uefi/device-tree.dtb` and either `uefi-overlay/` or the locally built UEFI and BootShim binaries (see [UEFI inputs](../../arch/arm64/boot/uefi/README.md))
 
-# Generate the 1-tap Android boot restore ZIP (for Dual-Boot)
-bash tools/mk-twrp-zip.sh --restore build/hakios-restore-android-twrp.zip
-```
+Follow the UEFI instructions to prepare the stock drivers and matching DTB before building. Fastboot ROM archives can contain sparse partition images. Extract the vendor and modem files locally (using Android's sparse image and logical partition tools when necessary) and put them in the layout above. Keep device-specific calibration data private.
 
-See [Flashing via TWRP / OrangeFox](../../Documentation/twrp-flashing.md) for how the generated `update-binary` works.
+The tool installs system packages with permission, fetches Theos, the Linux cctools and iPhoneOS16.5 SDK at runtime, and downloads the verified iPad12,1 24B119 IPSW from Apple's CDN. On arm64 supply native Linux cctools via `THEOS`. The optional installer APK is built when Android SDK platform 35 and build-tools 36.0.0 are available.
 
----
+## Outputs
 
-## 3. Running Host Tests (No Tablet Required)
+| File | Purpose |
+|---|---|
+| `out/system27-ipad.apfs` | DSU system image |
+| `out/root26-dsu.apfs` | Small RAM disk |
+| `out/hakios.img` | RAM boot image |
+| `out/hakios.xnup` | Embedded payload |
+| `out/SHA256SUMS.txt` | Local verification |
 
-Verify the repository, kernel/loader unit tests, and Adreno 640 Metal driver tests on your host machine:
+Stages use local checksums to resume. For manual stages see [Detailed Build Guide](../../Documentation/building.md) and `scripts/build-all.sh --help`.
+
+## Host tests
 
 ```sh
 make check
 make -C components/metal/plugin test
 ```
-
----
-
-## Further Reading
-
-- [Detailed Build Guide](../../Documentation/building.md) — step-by-step manual kernel, userland, APFS, and boot image build commands
-- [Build Workflows](../../Documentation/build-workflows.md) — GitHub Actions CI/CD and release asset pipeline
-- [Host Tests](../../workbench/README.md) — workbench test suite overview
-- [Writing a Driver](../../Documentation/writing-a-driver.md) & [Drivers Reference](../../Documentation/drivers.md)
