@@ -455,7 +455,7 @@ smb5_prepare_charge_pump(const struct smb5_spmi_owners *owners, uint8_t last_opt
     unsigned cp_icl_ma, smb5_write_fn write, void *context)
 {
 	if (!smb5_fastcharge_writable(owners) || write == NULL || cp_icl_ma < SMB5_CURRENT_STEP_MA ||
-	    cp_icl_ma > 100u || cp_icl_ma % SMB5_CURRENT_STEP_MA) {
+	    cp_icl_ma > SMB5_SAFE_ICL_MA || cp_icl_ma % SMB5_CURRENT_STEP_MA) {
 		return false;
 	}
 	uint8_t safe_options = (uint8_t)(last_options & ~SMB5_USBIN_HVDCP_ENABLE);
@@ -470,7 +470,7 @@ smb5_prepare_qc3_charge_pump(const struct smb5_spmi_owners *owners, uint8_t last
     unsigned cp_icl_ma, smb5_write_fn write, void *context)
 {
 	if (!smb5_fastcharge_writable(owners) || write == NULL || cp_icl_ma < SMB5_CURRENT_STEP_MA ||
-	    cp_icl_ma > 100u || cp_icl_ma % SMB5_CURRENT_STEP_MA) {
+	    cp_icl_ma > SMB5_SAFE_ICL_MA || cp_icl_ma % SMB5_CURRENT_STEP_MA) {
 		return false;
 	}
 	uint8_t qc3_options = (uint8_t)((last_options & ~SMB5_USBIN_HVDCP_AUTONOMOUS) |

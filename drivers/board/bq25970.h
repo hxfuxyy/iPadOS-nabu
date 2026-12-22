@@ -193,7 +193,9 @@
 #define BQ25970_DERATE_IBUS_MA          2000u
 #define BQ25970_MIN_IBUS_MA             1000u
 #define BQ25970_SMB5_CP_ICL_MA          100u
+#define BQ25970_SMB5_RAMP_ICL_MA        500u
 #define BQ25970_FAULT_COOLDOWN_MS       30000u
+#define BQ25970_PPS_STEP_MV             40u
 #define BQ25970_QC3_STEP_MV             200u
 #define BQ25970_QC3_MAX_IBUS_MA         1800u
 #define BQ25970_QC3_DERATE_IBUS_MA      1500u
@@ -617,6 +619,8 @@ ln8000_set_charge_enable(struct bq25970_dev *dev, bool enable)
 	    !bq25970_reg_matches(dev, LN8000_REG_SYS_CTRL, mask, LN8000_SYS_STANDBY_EN) ||
 	    !bq25970_reg_matches(dev, LN8000_REG_SYS_STS, 0x0fu, LN8000_SYS_STS_STANDBY) ||
 	    !bq25970_reg_matches(dev, LN8000_REG_FAULT1_STS, 0xffu, 0) ||
+	    !bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL, LN8000_TIMER_CLR_VOLT_FLT, LN8000_TIMER_CLR_VOLT_FLT) ||
+	    !bq25970_update_bits(dev, LN8000_REG_TIMER_CTRL, LN8000_TIMER_CLR_VOLT_FLT, 0) ||
 	    !bq25970_reg_matches(dev, LN8000_REG_FAULT2_STS, 0xa0u, 0) ||
 	    !bq25970_reg_matches(dev, LN8000_REG_SAFETY_STS, 0x7cu, 0) ||
 	    !ln8000_watchdog(dev, true))) {
@@ -764,7 +768,8 @@ ln8000_read_telemetry(const struct bq25970_dev *dev, struct bq25970_telemetry *o
 	if ((safety & (LN8000_SAFETY_REV_IIN | 0x30u)) || (fault1 & 0x10u) || (sys_sts & 0x08u)) {
 		flt_stat |= BQ25970_FLT_CONV_OCP;
 	}
-	out->voltage_fault = (fault1 & 0x7fu) || (fault2 & LN8000_FAULT2_VOLT_FAULT);
+	out->voltage_fault = (fault1 & 0x7fu) ||
+	    (dev->enabled && (fault2 & LN8000_FAULT2_VOLT_FAULT));
 	out->ibus_ma = ln8000_decode_adc_iin_ma(adc_iin[0], adc_iin[1]);
 	out->vbus_mv = ln8000_decode_adc_vin_mv(adc_vin[0], adc_vin[1]);
 	out->vbat_mv = ln8000_decode_adc_vbat_mv(adc_vbat[0], adc_vbat[1]);
@@ -992,7 +997,7 @@ ln8000_arm_reverse_protection(struct bq25970_dev *dev, const struct bq25970_tele
 {
 	return dev && tel && dev->chip == BQ_CHIP_LN8000 && dev->initialized && dev->enabled &&
 	    tel->switching && !tel->voltage_fault && !tel->flt_stat && !tel->temp_flt &&
-	    tel->ibus_ma > 200u && tel->vbus_mv > tel->vbat_mv * 2u + 300u &&
+	    tel->ibus_ma > 200u && tel->vbus_mv >= tel->vbat_mv * 2u + 250u &&
 	    bq25970_vbus_in_window(tel->vbus_mv, tel->vbat_mv) &&
 	    bq25970_update_bits(dev, LN8000_REG_SYS_CTRL, LN8000_SYS_REV_IIN_DET, LN8000_SYS_REV_IIN_DET) &&
 	    bq25970_reg_matches(dev, LN8000_REG_SYS_CTRL, 0x0du, LN8000_SYS_REV_IIN_DET);
@@ -1225,7 +1230,7 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 		d.target_vbus_mv = want_mv;
 		d.target_ibus_ma = want_ma;
 		d.smb5_allow_9v = true;
-		d.smb5_icl_ma = BQ25970_SMB5_CP_ICL_MA;
+		d.smb5_icl_ma = phase == BQ_PHASE_ACTIVE ? BQ25970_SMB5_CP_ICL_MA : BQ25970_SMB5_RAMP_ICL_MA;
 
 		if (phase == BQ_PHASE_IDLE) {
 			d.action = BQ_ACT_STEP_QC3;
@@ -1312,7 +1317,7 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 	d.target_vbus_mv = want_mv;
 	d.target_ibus_ma = want_ma;
 	d.smb5_allow_9v = true;
-	d.smb5_icl_ma = BQ25970_SMB5_CP_ICL_MA;
+	d.smb5_icl_ma = phase == BQ_PHASE_ACTIVE ? BQ25970_SMB5_CP_ICL_MA : BQ25970_SMB5_RAMP_ICL_MA;
 
 	if (phase == BQ_PHASE_IDLE) {
 		d.action = BQ_ACT_NEGOTIATE_PPS;
@@ -1351,8 +1356,32 @@ bq25970_policy_step(enum bq25970_phase phase, const struct bq25970_inputs *in)
 		return d;
 	}
 
-	unsigned mv_diff = want_mv > in->negotiated_mv ? want_mv - in->negotiated_mv : in->negotiated_mv - want_mv;
-	if (mv_diff >= 100u || want_ma != in->negotiated_ma) {
+	unsigned lower_mv = vbat * 2u + 100u;
+	unsigned smaller_vbat = in->tel.vbat_mv < in->vbat_mv ? in->tel.vbat_mv : in->vbat_mv;
+	unsigned upper_mv = smaller_vbat * 2u + 600u;
+	if (lower_mv < in->pps_min_mv) {
+		lower_mv = in->pps_min_mv;
+	}
+	if (upper_mv > in->pps_max_mv) {
+		upper_mv = in->pps_max_mv;
+	}
+	if (upper_mv > BQ25970_VBUS_MAX_MV) {
+		upper_mv = BQ25970_VBUS_MAX_MV;
+	}
+	d.target_vbus_mv = in->negotiated_mv;
+	if (in->tel.ibus_ma > want_ma || in->tel.ibat_ma > want_ma * 2u) {
+		if (in->negotiated_mv < lower_mv + BQ25970_PPS_STEP_MV) {
+			d.action = BQ_ACT_ABORT_FAULT;
+			d.reason = "pps current high at minimum voltage";
+			return d;
+		}
+		d.target_vbus_mv -= BQ25970_PPS_STEP_MV;
+	} else if (in->tel.ibus_ma + 150u < want_ma && in->tel.ibat_ma + 300u < want_ma * 2u &&
+	    in->tel.tdie_c < BQ25970_TDIE_MAX_C - 10 &&
+	    in->negotiated_mv + BQ25970_PPS_STEP_MV <= upper_mv) {
+		d.target_vbus_mv += BQ25970_PPS_STEP_MV;
+	}
+	if (d.target_vbus_mv != in->negotiated_mv || want_ma != in->negotiated_ma) {
 		d.action = BQ_ACT_NEGOTIATE_PPS;
 		d.enable_cp = true;
 		d.reason = "adjust pps setpoint";
