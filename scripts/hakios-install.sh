@@ -97,18 +97,41 @@ tablet_state() {
 	if [[ -n $id ]]; then printf 'fastboot %s' "$id"; return; fi
 	printf 'none'
 }
-wait_for_android() {
+saved_partition_method() {
+	local backup=$directory/.hakios/partition-backups/$1
+	[[ -f $backup/primary.gpt ]] || return 1
+	if [[ -f $backup/prepared-dual ]]; then
+		printf dual
+	elif [[ -f $backup/prepared-replace ]]; then
+		printf replace
+	else
+		return 1
+	fi
+}
+update_partitions() {
+	local id=$1
+	[[ -z $serial || $serial == "$id" ]] || die "the tablet in fastboot is $id, not $serial"
+	serial=$id
+	ui_check ok "Tablet" "HakiOS has its own partitions here: updating the system, data is kept"
+	hp_ask_recovery
+	hp_bind
+	hp_boot_recovery
+	from_recovery=1
+	install_partition
+}
+wait_for_tablet() {
 	local state
 	while :; do
 		state=$(tablet_state)
 		case $state in
 			android*) return 0 ;;
+			fastboot*) ! saved_partition_method "${state#* }" >/dev/null || return 0 ;;
 		esac
 		sleep 2
 	done
 }
 install_on_tablet() {
-	local state
+	local state found
 	state=$(tablet_state)
 	case $state in
 		android*) ui_check ok "Tablet" "connected in Android" ;;
@@ -118,8 +141,19 @@ install_on_tablet() {
 		recovery*) ui_check warn "Tablet" "in recovery: reboot it to Android" ;;
 		*) ui_check info "Tablet" "connect it with USB in Android, with USB debugging on" ;;
 	esac
+	if compgen -G "$directory/.hakios/partition-backups/*/prepared-*" >/dev/null; then
+		ui_check info "Own partitions" "to update them, put the tablet in fastboot (Power + Volume Down)"
+	fi
 	if [[ $state != android* ]]; then
-		ui_run "Waiting for the tablet" "$logs/wait-tablet.log" "" wait_for_android
+		ui_run "Waiting for the tablet" "$logs/wait-tablet.log" "" wait_for_tablet
+		state=$(tablet_state)
+	fi
+	if [[ $state == fastboot* ]]; then
+		found=$(saved_partition_method "${state#* }") || die "the tablet left Android; start it again and rerun"
+		[[ -z $method || $method == "$found" ]] || die "this tablet uses the $found layout; restore it before changing the method"
+		method=$found
+		update_partitions "${state#* }"
+		return
 	fi
 	[[ -n $serial ]] || serial=$(tablet_state | awk '{print $2}')
 	if [[ -z $method ]]; then
