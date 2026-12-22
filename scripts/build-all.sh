@@ -175,6 +175,7 @@ PY_TOUCH
 		--identity "$(cat "$REPO/build/nabu-identity")" \
 		--kernel "$KERNEL_BIN" \
 		--root "$IOS/root26-dsu.apfs" \
+		--boot-arg venus=2 \
 		--xnup "$REPO/build/hakios.xnup" \
 		-o "$REPO/build/hakios.img"
 fi
