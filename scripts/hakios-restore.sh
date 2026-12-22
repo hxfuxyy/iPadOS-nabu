@@ -114,7 +114,7 @@ fi
 restore_range() {
 	local file=$1 skip=$2 count=$3 seek=$4
 	local read=(dd "if=$file" bs=4096 "skip=$skip" "count=$count")
-	local write=("${hp_adb[@]}" shell -T "dd of=$hp_disk bs=4096 seek=$seek conv=notrunc,fsync")
+	local write=("${hp_adb[@]}" exec-in "dd of=$hp_disk bs=4096 seek=$seek conv=notrunc,fsync")
 	if ((dry)); then
 		printf '%q ' "${read[@]}" >&2
 		printf '| ' >&2
@@ -160,12 +160,12 @@ restore_boot() {
 			die "Android boot image exceeds boot_$target"
 		expected=$(sha256sum < "$file")
 	fi
-	hp_input "$file" "${hp_adb[@]}" shell -T "dd of=$hp_byname/boot_$target bs=4096 conv=fsync"
+	hp_input "$file" "${hp_adb[@]}" exec-in "dd of=$hp_byname/boot_$target bs=4096 conv=fsync"
 	if ((dry)); then
-		hp_print "${hp_adb[@]}" shell -T "head -c $bytes $hp_byname/boot_$target"
-		hp_print sha256sum
+		hp_print "${hp_adb[@]}" shell -T "head -c $bytes $hp_byname/boot_$target | sha256sum"
 	else
-		actual=$(hp_shell "head -c $bytes $hp_byname/boot_$target" | sha256sum)
+		actual=$(hp_shell "head -c $bytes $hp_byname/boot_$target | sha256sum" | tr -d '\r')
+		actual=${actual%% *} expected=${expected%% *}
 		[[ $actual == "$expected" ]] || die "boot_$target SHA-256 mismatch; stay in recovery"
 	fi
 }

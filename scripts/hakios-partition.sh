@@ -232,14 +232,14 @@ hp_partition_node() {
 hp_write_system() {
 	local node=$1 expected actual
 	hp_confirm "Write $hp_system to $node (hakios_system) and verify its SHA-256."
-	hp_input "$hp_system" "${hp_adb[@]}" shell -T "dd of=$node bs=4M conv=fsync"
+	hp_input "$hp_system" "${hp_adb[@]}" exec-in "dd of=$node bs=4M conv=fsync"
 	if ((dry)); then
 		hp_print sha256sum "$hp_system"
-		hp_print "${hp_adb[@]}" shell -T "head -c $hp_system_bytes $node"
-		hp_print sha256sum
+		hp_print "${hp_adb[@]}" shell -T "head -c $hp_system_bytes $node | sha256sum"
 	else
 		expected=$(sha256sum < "$hp_system")
-		actual=$(hp_shell "head -c $hp_system_bytes $node" | sha256sum)
+		actual=$(hp_shell "head -c $hp_system_bytes $node | sha256sum" | tr -d '\r')
+		actual=${actual%% *} expected=${expected%% *}
 		[[ $actual == "$expected" ]] || die "system image SHA-256 mismatch; stay in recovery"
 	fi
 }
