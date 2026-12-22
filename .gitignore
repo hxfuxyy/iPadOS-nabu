@@ -52,3 +52,5 @@ darwin/userland/obj27/
 /tools/android/hakios-installer/build/
 /tools/android/hakios-installer/out/
 /.agent-notes.md.new
+
+!/firmware/nabu/**
