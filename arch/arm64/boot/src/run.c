@@ -247,7 +247,6 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (ufs_requested >= 2) {
 		block_start();
 	}
-	logs_no_disk = block_enabled && block_shared.storage_backend == BLOCK_STORAGE_HAKIOS;
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;
 	}
