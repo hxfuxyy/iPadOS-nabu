@@ -19,7 +19,7 @@ Use `bash -s -- --dry-run` at the end of the pipeline to preview the build. The 
 | `--firmware-dir PATH` | Use your prepared local device inputs |
 | `--rom FILE` | Unpack your official Xiaomi fastboot ROM |
 | `--serial SERIAL` | Select the connected tablet |
-| `--container` | Build with Podman or Docker using a prepared firmware directory |
+| `--container` | Build with Podman or Docker; acquire firmware on the host |
 | `--clean` | Re-run build stages |
 | `--no-jb` | Skip the jailbreak bootstrap |
 | `--install` | Install and RAM-boot the DSU (see [install](install.md)) |

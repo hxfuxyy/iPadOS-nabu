@@ -67,23 +67,31 @@ command -v git >/dev/null || die "git is required"
 if [[ ! -d $directory/.git && ! -f $directory/.git ]]; then
 	git clone --branch "$ref" --single-branch "$repo" "$directory"
 elif [[ ${HAKIOS_CONTAINER:-0} != 1 ]]; then
+	[[ $(git -C "$directory" remote get-url origin) == "$repo" ]] || die "checkout origin must be $repo"
 	git -C "$directory" fetch origin "$ref"
 	git -C "$directory" checkout --detach FETCH_HEAD
 fi
 cd "$directory"
-args=(--dir "$directory" --ref "$ref")
+args=()
 ((jb)) || args+=(--no-jb)
 ((clean)) && args+=(--clean)
-((install)) && args+=(--install)
 [[ -z $serial ]] || args+=(--serial "$serial")
 if ((container)); then
 	engine=$(command -v podman || command -v docker) || die "install Podman or Docker"
-	[[ -n $firmware ]] || die "container mode needs --firmware-dir (prepare device inputs on the host)"
-	(( ! install )) || die "run --install on the host after the container build"
-	"$engine" build -t hakios-local -f Containerfile .
+	source scripts/hakios-firmware.sh
+	prepare_firmware
+	mkdir -p .hakios-home
+	firmware=$directory/firmware/nabu
+	"$engine" build -t hakios-local - < Containerfile
 	"$engine" run --rm -it --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
-		-v "$directory:/workspace:Z" -v "$firmware:/inputs:ro,Z" -w /workspace hakios-local \
-		bash get-hakios.sh --dir /workspace --ref "$ref" --firmware-dir /inputs "${args[@]:4}" 
+		-v "$directory:/workspace:Z" -w /workspace hakios-local \
+		bash get-hakios.sh --dir /workspace --ref "$ref" --firmware-dir /workspace/firmware/nabu "${args[@]}"
+	if ((install)); then
+		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
+		source scripts/hakios-install.sh
+		install_dsu
+		(cd out && sha256sum ./*.apfs ./*.img ./*.xnup > SHA256SUMS.txt)
+	fi
 	exit
 fi
 source scripts/hakios-prerequisites.sh
@@ -120,6 +128,8 @@ stage() {
 if [[ ! -s firmware/nabu/uefi/SILICIUM_UEFI.fd || ! -s firmware/nabu/uefi/BootShim.bin || -d $UEFI_INPUTS ]]; then
 	[[ -d $UEFI_INPUTS ]] || die "prepare UEFI inputs using arch/arm64/boot/uefi/README.md"
 	stage uefi --uefi firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}
+else
+	key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
 fi
 log "IPSW"
 IPSW_PATH=$(bash darwin/tools/fetch-ipsw.sh "$IOS" | tail -n1)
@@ -131,6 +141,7 @@ if ((jb)) && [[ ! -s components/tweaks/jb/trollstore/TrollStore.tar ]]; then
 	mkdir -p components/tweaks/jb/trollstore
 	curl -fL --retry 3 https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar -o components/tweaks/jb/trollstore/TrollStore.tar
 fi
+key=$( { printf '%s\n' "$key"; sha256sum "$IPSW_PATH"; } | sha256sum)
 stage kernel --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837"
 stage apfs --apfs "$IOS/root26-dsu.apfs" build/system27-ipad.apfs
 stage boot --boot-img build/hakios.img build/hakios.xnup arch/arm64/boot/loader.efi

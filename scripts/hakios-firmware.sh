@@ -28,6 +28,9 @@ prepare_firmware() {
 		source=$directory/.hakios/rom
 		mkdir -p "$source"
 		tar -xf "$rom" -C "$source" --no-same-owner --no-same-permissions
+		while IFS= read -r -d '' file; do
+			7z x -y "-o$source/extracted/$(basename "$file")" "$file" >/dev/null || true
+		done < <(find "$source" -type f \( -name vendor.img -o -name modem.img -o -name NON-HLOS.bin -o -name dsp.img -o -name bluetooth.img \) -print0)
 		collect_files "$source" "$dest/fw"
 		while IFS= read -r -d '' file; do
 			cp "$file" "$dest/"
@@ -42,6 +45,7 @@ prepare_firmware() {
 		collect_files "$source/vendor" "$dest/fw"
 		if [[ -d $source/vendor/firmware_mnt/image ]]; then
 			cp -a "$source/vendor/firmware_mnt/image" "$dest/modem/"
+			find "$source/vendor/firmware" -type f -name 'yupik_ipa_fws.*' -exec cp {} "$dest/modem/image/" \;
 		fi
 		while IFS= read -r -d '' file; do cp "$file" "$dest/"; done < <(find "$source/vendor" -name novatek_nt36523_k82_fw01.bin -print0)
 		for part in modem dsp bluetooth; do

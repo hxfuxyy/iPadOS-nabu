@@ -1,10 +1,10 @@
 #!/bin/bash
 setup_prerequisites() {
-	local packages=() manager=() llvm_dir tool version sdk
+	local packages=() manager=() llvm_dir tool version sdk answer
 	case "$distro" in
 		arch)
 			manager=(pacman -S --needed --noconfirm)
-			packages=(base-devel clang llvm lld python python-pip meson ninja 7zip android-tools openssl git curl unzip zip zstd nasm acpica dtc cmake cpio libplist ldid)
+			packages=(base-devel clang llvm lld python python-pip meson ninja 7zip android-tools openssl git curl unzip zip zstd nasm acpica dtc cmake cpio libplist)
 			;;
 		debian)
 			manager=(apt-get install -y)
@@ -38,6 +38,9 @@ setup_prerequisites() {
 		local asset=ipsw_3.1.752_linux_$arch.tar.gz
 		[[ $arch != aarch64 ]] || asset=ipsw_3.1.752_linux_arm64.tar.gz
 		curl -fL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v3.1.752/$asset" -o .hakios/ipsw.tar.gz
+		if [[ $arch == x86_64 ]]; then
+			printf '%s  %s\n' aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de .hakios/ipsw.tar.gz | sha256sum -c
+		fi
 		tar -xzf .hakios/ipsw.tar.gz -C .hakios/bin ipsw
 	fi
 	export THEOS=${THEOS:-$directory/.hakios/theos}
