@@ -6,7 +6,7 @@ raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
 directory=${HAKIOS_DIR:-}
 ref=27.2
 serial=${ANDROID_SERIAL:-}
-container=0 install=0 clean=0 dry=0 jb=1 yes=0
+container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0
 usage() {
 	cat <<'HELP'
 Usage: get-hakios.sh [options]
@@ -15,6 +15,7 @@ Usage: get-hakios.sh [options]
   --ref REF          branch or tag to build (default 27.2)
   --serial SERIAL    tablet to install to (adb/fastboot serial)
   --install          install the DSU on the tablet and RAM-boot the first-boot image
+  --install-only     install what out/ already holds, without building
   --container        build inside Podman or Docker
   --clean            rebuild every stage
   --no-jb            leave out the jailbreak bootstrap
@@ -29,6 +30,7 @@ while (($#)); do
 		--serial) serial=${2:?}; shift ;;
 		--container) container=1 ;;
 		--install) install=1 ;;
+		--install-only) install=1 install_only=1 ;;
 		--clean) clean=1 ;;
 		--dry-run) dry=1 ;;
 		--no-jb) jb=0 ;;
@@ -221,6 +223,16 @@ ui_run "ipsw, Theos, SDK" "$logs/toolchain.log" ui_log_percent prereq_fetch_tool
 ui_check ok "Theos" "$THEOS"
 
 export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
+if ((install_only)); then
+	for f in out/system27-ipad.apfs "$IOS/root26-dsu.apfs" build/nabu-identity "$XNU_SRC/BUILD/obj/mach.development.bcm2837"; do
+		[[ -e $f ]] || die "nothing built yet ($f missing): run without --install-only first"
+	done
+	ui_step_no=$((ui_step_total - 1))
+	ui_step "Installing on the tablet"
+	install_dsu
+	ui_summary "HakiOS is starting on the tablet" "Next boots:   fastboot boot $directory/out/hakios.img" "Logs          $logs"
+	exit 0
+fi
 export JB=$jb HAKIOS_LOCAL_BUILD=1
 mkdir -p out .hakios/stages "$IOS"
 ((clean)) && rm -rf -- .hakios/stages && mkdir -p .hakios/stages
@@ -232,7 +244,10 @@ export TOUCH_FW=$directory/firmware/nabu/novatek_nt36523_k82_fw01.bin
 export UEFI_INPUTS=$directory/firmware/nabu/uefi-overlay
 export TOOLCHAIN=cctools
 if [[ -f firmware/nabu/modem/image/modem.mdt ]]; then export NABU_MODEM_FW=1; fi
-key=$( { git rev-parse HEAD; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
+source_tree() {
+	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware)\.sh|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
+}
+key=$( { source_tree; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
 
 stage_lines() {
