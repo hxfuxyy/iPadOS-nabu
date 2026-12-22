@@ -60,7 +60,7 @@ for oid, names in paths.items():
         flags.add('Mach-O/fat or compiled Java')
     if data.startswith((b'\x7fELF', b'MZ', b'\xd0\x0d\xfe\xed', b'BC\xc0\xde', b'\xde\xc0\x17\x0b')):
         flags.add('ELF/PE/DTB/LLVM binary')
-    if data[32:36] == b'NXSB' or data[1024:1026] in (b'H+', b'HX', b'BD') or data[-512:-508] == b'koly':
+    if data[32:36] == b'NXSB' or (binary and data[1024:1026] in (b'H+', b'HX', b'BD')) or data[-512:-508] == b'koly':
         flags.add('APFS/HFS/DMG image')
     if re.search(rb'\x16\x04(?:IMG4|IM4P)', data[:128]):
         flags.add('IMG4/IM4P')
@@ -68,7 +68,7 @@ for oid, names in paths.items():
         flags.add('large binary')
     for path in sorted(names):
         issues = set(flags)
-        if suffixes.search(path) or path.endswith(('_fw.h', '/identity.h')):
+        if not PurePosixPath(path).name.startswith('rc.') and (suffixes.search(path) or path.endswith(('_fw.h', '/identity.h'))):
             issues.add('firmware/Apple filename')
         if re.search(r'hac[k]ios', path, re.I):
             issues.add('old name in path')
@@ -80,7 +80,7 @@ for oid, names in paths.items():
                 if any(label != 'email' or match.group() != email for match in matches):
                     issues.add(label)
             if not (path.startswith('components/metal/plugin/tests/fixtures/') and path.endswith('_bc.hpp')):
-                if len(re.findall(rb'0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x', data)) > 64:
+                if sum(bool(re.search(rb'0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x[0-9a-f]{2}, 0x', line)) for line in data.splitlines()) > 64:
                     issues.add('byte array')
         if issues:
             bad += 1

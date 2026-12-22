@@ -20,7 +20,7 @@ while IFS= read -r -d '' f; do
 	esac
 	case "$f" in
 	*/rc.jobs.*|*/rc.*) ;;
-	*.bin|*.mbn|*.elf|*.efi|*.fd|*.dtb|*.metallib|*.bc|*.air|*.ipsw|*.img|*.apfs|*.apk|*.raw|*_fw.h|*/identity.h) say "firmware/Apple file name: $f" ;;
+	*.bin|*.mbn|*.mdt|*.b[0-9][0-9]|*.fw|*.im4p|*.img4|*.dmg|*.hfs|*.elf|*.efi|*.fd|*.dtb|*.metallib|*.bc|*.air|*.ipsw|*.img|*.apfs|*.apk|*.raw|*_fw.h|*/identity.h) say "firmware/Apple file name: $f" ;;
 	esac
 done < "$list"
 scan -lI -e "/Users/[a-z]" -e "/home/[a-z]" -e "/private/tmp/[a-z]*-[0-9]*/" | grep -vE "^./tools/check-(publishable.sh|history.py)$" | grep -v "^\./components/metal/" | while read -r f; do echo "home path: $f"; done | grep . && bad=1
