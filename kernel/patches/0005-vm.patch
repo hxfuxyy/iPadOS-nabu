@@ -140,6 +140,78 @@ diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
  	case DYLD_CHAINED_PTR_64:
  		fixupPage64(userVA, contents, link_info, segInfo, pageIndex, false);
  		break;
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -83,6 +83,9 @@
+ #include <vm/vm_init_xnu.h>
+ #include <vm/vm_map_internal.h>
+ #include <vm/vm_page_internal.h>
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <arm64/hakios_ram.h>
++#endif
+ #include <vm/vm_pageout_internal.h>
+ #include <vm/vm_kern_xnu.h>                 /* kmem_alloc() */
+ #include <vm/vm_compressor_pager_internal.h>
+@@ -2957,12 +2960,23 @@ vm_page_radix_slot(vm_page_radix_node_t node, uint32_t level, uint32_t index)
+ 	return node->vmpr_array + vm_page_radix_key(level, index);
+ }
+ 
++static ppnum_t
++vm_pages_radix_end(void)
++{
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		return MAX(vm_pages_first_pnum, (ppnum_t)atop(hakios_ram_end));
++	}
++#endif
++	return vm_pages_first_pnum;
++}
++
+ __startup_func
+ __attribute__((noinline))
+ static vm_page_radix_node_t
+ vm_pages_radix_init_root(uint32_t *levelp)
+ {
+-	uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum - 1;
++	uint32_t max_index = vm_pages_radix_end() - pmap_first_pnum - 1;
+ 	vm_page_radix_node_t root;
+ 	uint32_t level;
+ 	vm_size_t size;
+@@ -3015,7 +3029,7 @@ vm_pages_radix_load_root(uint32_t *level)
+ vm_page_t
+ vm_pages_radix_next(uint32_t *cursor, ppnum_t *pnum)
+ {
+-	const uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum;
++	const uint32_t max_index = vm_pages_radix_end() - pmap_first_pnum;
+ 	vm_page_radix_node_t node;
+ 	uint32_t level, index;
+ 
+@@ -3141,16 +3155,14 @@ vm_page_find_canonical(ppnum_t pnum)
+ 		vm_page_for_ppnum_panic(pnum);
+ 	}
+ 
+-	if (pnum >= vm_pages_first_pnum + vm_pages_count) {
+-		/*
+-		 * We could receive requests for pages which are beyond the xnu's managed space. (eg: ECC errors)
+-		 * These need to be handled gracefully, so we return VM_PAGE_NULL here.
+-		 */
+-		return VM_PAGE_NULL;
+-	}
+-
+-	if (__probable(pnum >= vm_pages_first_pnum)) {
+-		return vm_page_get(pnum - vm_pages_first_pnum);
++	if (pnum >= vm_pages_first_pnum) {
++		uint32_t index_in_array = pnum - vm_pages_first_pnum;
++		if (__probable(index_in_array < vm_pages_count)) {
++			return vm_page_get(index_in_array);
++		}
++		if (pnum >= vm_pages_radix_end()) {
++			return VM_PAGE_NULL;
++		}
+ 	}
+ 
+ 	index = pnum - pmap_first_pnum;
 diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
 --- a/osfmk/vm/vm_shared_region.c
 +++ b/osfmk/vm/vm_shared_region.c
@@ -181,76 +253,3 @@ diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
  #endif /* __has_feature(ptrauth_calls) */
  		} else {
  			// the value already has the correct low bits, so just add in the high8 if it exists
-
-diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c
-+++ b/osfmk/vm/vm_resident.c
-@@ -83,6 +83,9 @@
- #include <vm/vm_init_xnu.h>
- #include <vm/vm_map_internal.h>
- #include <vm/vm_page_internal.h>
-+#if defined(ARM64_BOARD_CONFIG_BCM2837)
-+#include <arm64/hakios_ram.h>
-+#endif
- #include <vm/vm_pageout_internal.h>
- #include <vm/vm_kern_xnu.h>                 /* kmem_alloc() */
- #include <vm/vm_compressor_pager_internal.h>
-@@ -2957,12 +2960,23 @@
- 	return node->vmpr_array + vm_page_radix_key(level, index);
- }
- 
-+static ppnum_t
-+vm_pages_radix_end(void)
-+{
-+#if defined(ARM64_BOARD_CONFIG_BCM2837)
-+	if (hakios_ram_count != 0) {
-+		return MAX(vm_pages_first_pnum, (ppnum_t)atop(hakios_ram_end));
-+	}
-+#endif
-+	return vm_pages_first_pnum;
-+}
-+
- __startup_func
- __attribute__((noinline))
- static vm_page_radix_node_t
- vm_pages_radix_init_root(uint32_t *levelp)
- {
--	uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum - 1;
-+	uint32_t max_index = vm_pages_radix_end() - pmap_first_pnum - 1;
- 	vm_page_radix_node_t root;
- 	uint32_t level;
- 	vm_size_t size;
-@@ -3015,7 +3029,7 @@
- vm_page_t
- vm_pages_radix_next(uint32_t *cursor, ppnum_t *pnum)
- {
--	const uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum;
-+	const uint32_t max_index = vm_pages_radix_end() - pmap_first_pnum;
- 	vm_page_radix_node_t node;
- 	uint32_t level, index;
- 
-@@ -3141,16 +3155,14 @@
- 		vm_page_for_ppnum_panic(pnum);
- 	}
- 
--	if (pnum >= vm_pages_first_pnum + vm_pages_count) {
--		/*
--		 * We could receive requests for pages which are beyond the xnu's managed space. (eg: ECC errors)
--		 * These need to be handled gracefully, so we return VM_PAGE_NULL here.
--		 */
--		return VM_PAGE_NULL;
--	}
--
--	if (__probable(pnum >= vm_pages_first_pnum)) {
--		return vm_page_get(pnum - vm_pages_first_pnum);
-+	if (pnum >= vm_pages_first_pnum) {
-+		uint32_t index_in_array = pnum - vm_pages_first_pnum;
-+		if (__probable(index_in_array < vm_pages_count)) {
-+			return vm_page_get(index_in_array);
-+		}
-+		if (pnum >= vm_pages_radix_end()) {
-+			return VM_PAGE_NULL;
-+		}
- 	}
- 
- 	index = pnum - pmap_first_pnum;
