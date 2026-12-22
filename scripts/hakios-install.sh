@@ -84,3 +84,49 @@ install_dsu() {
 	ui_run "Starting HakiOS" "$logs/dsu-boot.log" "" fastboot -s "$serial" boot out/hakios-wipe.img
 	ui_check ok "First boot" "started from out/hakios-wipe.img"
 }
+tablet_state() {
+	local id
+	id=$(adb devices 2>/dev/null | awk '$2 == "device" {print $1}' | head -n1)
+	if [[ -n $id ]]; then printf 'android %s' "$id"; return; fi
+	id=$(adb devices 2>/dev/null | awk '$2 == "recovery" {print $1}' | head -n1)
+	if [[ -n $id ]]; then printf 'recovery %s' "$id"; return; fi
+	id=$(adb devices 2>/dev/null | awk '$2 == "unauthorized" {print $1}' | head -n1)
+	if [[ -n $id ]]; then printf 'unauthorized %s' "$id"; return; fi
+	id=$(fastboot devices 2>/dev/null | awk '{print $1}' | head -n1)
+	if [[ $id == xnuloader ]]; then printf 'hakios %s' "$id"; return; fi
+	if [[ -n $id ]]; then printf 'fastboot %s' "$id"; return; fi
+	printf 'none'
+}
+wait_for_android() {
+	local state
+	while :; do
+		state=$(tablet_state)
+		case $state in
+			android*) return 0 ;;
+		esac
+		sleep 2
+	done
+}
+install_on_tablet() {
+	local state
+	state=$(tablet_state)
+	case $state in
+		android*) ui_check ok "Tablet" "connected in Android" ;;
+		unauthorized*) ui_check warn "Tablet" "allow USB debugging on the tablet's screen" ;;
+		hakios*) ui_check warn "Tablet" "running HakiOS: hold Power + Volume Down until it restarts, then let Android start" ;;
+		fastboot*) ui_check warn "Tablet" "in fastboot: choose Start on the tablet or hold Power to boot Android" ;;
+		recovery*) ui_check warn "Tablet" "in recovery: reboot it to Android" ;;
+		*) ui_check info "Tablet" "connect it with USB in Android, with USB debugging on" ;;
+	esac
+	if [[ $state != android* ]]; then
+		ui_run "Waiting for the tablet" "$logs/wait-tablet.log" "" wait_for_android
+	fi
+	[[ -n $serial ]] || serial=$(tablet_state | awk '{print $2}')
+	if ui_can_ask && ((!yes)); then
+		ui_choose "How should HakiOS be installed?" 1 \
+			"Next to Android (DSU): Android and its data stay, a normal reboot returns to Android" \
+			"-Dual boot on its own partitions: coming soon" \
+			"-Instead of Android: coming soon"
+	fi
+	install_dsu
+}

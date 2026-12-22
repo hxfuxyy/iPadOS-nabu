@@ -16,7 +16,8 @@ Usage: get-hakios.sh [options]
   --dir PATH         checkout and work directory (default ~/hakios)
   --ref REF          branch or tag to build (default 27.2)
   --serial SERIAL    tablet to install to (adb/fastboot serial)
-  --install          install the DSU on the tablet and RAM-boot the first-boot image
+  --install          install on the tablet without asking
+  --no-install       only build, do not offer to install
   --install-only     install what out/ already holds, without building
   --userdata GIB     HakiOS data size on the tablet (asked when not given; default 24)
   --apk              also build the Android installer app
@@ -34,6 +35,7 @@ while (($#)); do
 		--serial) serial=${2:?}; shift ;;
 		--container) container=1 ;;
 		--install) install=1 chose=1 ;;
+		--no-install) install=-1 chose=1 ;;
 		--install-only) install=1 install_only=1 chose=1 ;;
 		--userdata) userdata_gib=${2:?}; chose=1; shift ;;
 		--apk) apk=1 chose=1 ;;
@@ -88,36 +90,7 @@ arch=$(uname -m)
 logs=$directory/.hakios/logs
 
 ui_banner
-if ((!chose)) && ui_can_ask; then
-	built=0
-	[[ -s $directory/out/system27-ipad.apfs && -s $directory/build/nabu-identity ]] && built=1
-	install_label="Install the build that is already here"
-	((built)) || install_label="-Install the build that is already here (nothing built yet)"
-	ui_choose "What would you like to do?" 1 \
-		"Build iPadOS 27 and install it on the tablet" \
-		"Only build on this computer" \
-		"$install_label" \
-		"Check this computer and quit"
-	case $ui_choice in
-		1) install=1 ;;
-		2) install=0 ;;
-		3) install=1 install_only=1 ;;
-		4) dry=1 ;;
-	esac
-	if ((install)); then
-		ui_choose "How should HakiOS be installed?" 1 \
-			"Next to Android (DSU): Android stays, a normal reboot returns to it" \
-			"-Instead of Android: not available yet"
-		ui_ask_number "HakiOS data size in GiB" 24 4 256
-		userdata_gib=$ui_number
-	fi
-	if ((!install_only && !dry)); then
-		if ui_ask_yes "Include the jailbreak (Sileo, TrollStore)?"; then jb=1; else jb=0; fi
-	fi
-	printf '\n' >/dev/tty
-fi
-ui_step_total=8
-((install)) && ui_step_total=$((ui_step_total + 1))
+ui_step_total=9
 
 ui_step "Checking this computer"
 case "$arch" in x86_64|aarch64) ui_check ok "Architecture" "$arch" ;; *) ui_check fail "Architecture" "$arch"; die "unsupported architecture $arch" ;; esac
@@ -158,10 +131,10 @@ net_check "IPSW metadata" https://api.ipsw.me/v4/devices
 net_check "Apple CDN" https://updates.cdn-apple.com
 ((net_failed == 0 || dry)) || die "the build needs internet access to GitHub and Apple's CDN"
 if command -v sudo >/dev/null; then ui_check ok "sudo" "available for package installation"; else ui_check warn "sudo" "not found: install packages yourself"; fi
-if ((install)); then
+if ((install >= 0)); then
 	if command -v adb >/dev/null && command -v fastboot >/dev/null; then
 		devices=$(adb devices 2>/dev/null | awk '$2 == "device" {print $1}' | wc -l)
-		if ((devices > 0)); then ui_check ok "Tablet (adb)" "$devices device(s) connected"; else ui_check warn "Tablet (adb)" "none yet; connect it in Android before the install step"; fi
+		if ((devices > 0)); then ui_check ok "Tablet (adb)" "$devices device(s) connected"; else ui_check info "Tablet (adb)" "not connected yet: it is only needed at the end"; fi
 	else
 		ui_check warn "adb/fastboot" "will be installed with the packages"
 	fi
@@ -170,7 +143,7 @@ fi
 if ((dry)); then
 	ui_summary "Dry run: nothing was changed" \
 		"Checkout      $directory ($ref)" \
-		"Steps         source, packages, toolchain, firmware, IPSW, kernel, system image, boot image$( ((install)) && printf ', install')" \
+		"Steps         source, packages, toolchain, firmware, IPSW, kernel, system image, boot image, tablet" \
 		"Container     $( ((container)) && echo yes || echo no )    jailbreak: $( ((jb)) && echo yes || echo no )    clean: $( ((clean)) && echo yes || echo no )" \
 		"Output        $directory/out"
 	exit 0
@@ -222,7 +195,7 @@ if ((container)); then
 	if ((install)); then
 		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
 		ui_step "Installing on the tablet"
-		install_dsu
+		install_on_tablet
 	fi
 	exit
 fi
@@ -263,12 +236,18 @@ if ((install_only)); then
 	done
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
-	install_dsu
+	install_on_tablet
 	ui_summary "HakiOS is starting on the tablet" "Next boots:   fastboot boot $directory/out/hakios.img" "Logs          $logs"
 	exit 0
 fi
-export JB=$jb HAKIOS_LOCAL_BUILD=1
 mkdir -p out .hakios/stages "$IOS"
+if [[ -s .hakios/jb ]] && ((!chose)); then
+	jb=$(cat .hakios/jb)
+elif ((!chose)) && ui_can_ask; then
+	if ui_ask_yes "Include the jailbreak (Sileo, TrollStore)?"; then jb=1; else jb=0; fi
+fi
+printf '%s\n' "$jb" > .hakios/jb
+export JB=$jb HAKIOS_LOCAL_BUILD=1
 ((clean)) && rm -rf -- .hakios/stages && mkdir -p .hakios/stages
 
 ui_step "Checking the device firmware"
@@ -279,7 +258,7 @@ export UEFI_INPUTS=$directory/firmware/nabu/uefi-overlay
 export TOOLCHAIN=cctools
 if [[ -f firmware/nabu/modem/image/modem.mdt ]]; then export NABU_MODEM_FW=1; fi
 source_tree() {
-	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware)\.sh|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
+	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware|partition|restore)\.sh|darwin/tools/fetch-ipsw\.sh|tools/nabu-gpt\.py|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
 }
 key=$( { source_tree; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
@@ -347,9 +326,18 @@ if ((apk)); then
 	cp tools/android/hakios-installer/out/hakios-installer.apk out/
 fi
 
-if ((install)); then
-	ui_step "Installing on the tablet"
-	install_dsu
+ui_step "Installing on the tablet"
+installed=0
+if ((install > 0)); then
+	install_on_tablet && installed=1
+elif ((install == 0)) && ui_can_ask && ((!yes)); then
+	if ui_ask_yes "Install HakiOS on the tablet now?"; then
+		install_on_tablet && installed=1
+	else
+		ui_check info "Install" "skipped; run this script again to install"
+	fi
+else
+	ui_check info "Install" "skipped"
 fi
 (cd out && shopt -s nullglob; sha256sum ./*.apfs ./*.img ./*.xnup ./*.apk > SHA256SUMS.txt)
 
@@ -358,9 +346,9 @@ for f in out/*.img out/*.apfs out/*.xnup out/*.apk; do
 	[[ -f $f ]] && lines+=("$(printf '%-28s %10s' "$(basename "$f")" "$(ui_bytes "$(stat -c %s "$f")")")")
 done
 lines+=("" "Total time    $(ui_time $((SECONDS - ui_started)))    warnings: $ui_warnings" "Logs          $logs")
-if ((install)); then
+if ((installed)); then
 	lines+=("" "The tablet is starting HakiOS for the first time." "Next boots:   fastboot boot $directory/out/hakios.img")
 else
-	lines+=("" "Install:      bash get-hakios.sh --dir $directory --install")
+	lines+=("" "Install:      run bash $directory/get-hakios.sh again: the build is reused")
 fi
 ui_summary "iPadOS 27 for Xiaomi Pad 5 is ready" "${lines[@]}"
