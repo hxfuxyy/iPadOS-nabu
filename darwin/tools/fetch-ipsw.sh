@@ -73,7 +73,9 @@ if [ -f "$TARGET" ]; then
 fi
 
 echo "fetch-ipsw.sh: downloading $FILENAME ($DEVICE $BUILD) from Apple CDN..." >&2
+printf '%s\n' "$FILESIZE" > "$TARGET.part.size"
 curl -L --fail --retry 3 --retry-delay 5 -C - -o "$TARGET.part" "$DL_URL"
+rm -f "$TARGET.part.size"
 echo "fetch-ipsw.sh: verifying SHA-1 ($SHA1)..." >&2
 if ! printf '%s  %s\n' "$SHA1" "$TARGET.part" | sha1sum -c --status; then
 	echo "fetch-ipsw.sh: SHA-1 checksum mismatch for $TARGET.part" >&2
