@@ -1,19 +1,60 @@
 #!/bin/bash
 dsu_remote=/data/local/tmp/hakios-dsu.apfs
+dsu_reserve_gib=5
 dsu_push_progress() {
 	local have
 	have=$("${adb_cmd[@]}" shell stat -c %s "$dsu_remote" 2>/dev/null | tr -d '\r')
 	[[ $have =~ ^[0-9]+$ && $dsu_size -gt 0 ]] && printf '%d' $((have * 100 / dsu_size)) || printf -- '-1'
 }
 dsu_install_image() {
-	if ! root_read "cat $dsu_remote | gsi_tool install --no-reboot --gsi-size $dsu_size --userdata-size 25769803776"; then
+	local status
+	root_read 'gsi_tool wipe' || true
+	if ! root_read "cat $dsu_remote | gsi_tool install --no-reboot --gsi-size $dsu_size --userdata-size $dsu_userdata_bytes"; then
 		root_read "rm -f $dsu_remote" || true
 		echo "gsi_tool install failed" >&2
 		return 1
 	fi
 	root_read "rm -f $dsu_remote"
 	root_read 'gsi_tool disable'
-	root_read 'gsi_tool status' | tee /dev/stderr | grep -q '^installed'
+	status=$(root_read 'gsi_tool status')
+	printf '%s\n' "$status"
+	[[ $status == installed* ]]
+}
+dsu_free_bytes() {
+	local kib
+	kib=$(root_read 'df -k /data' | awk 'NR==2 {print $4}' | tr -d '\r')
+	[[ $kib =~ ^[0-9]+$ ]] || return 1
+	printf '%s' $((kib * 1024))
+}
+dsu_old_bytes() {
+	local bytes=0 size
+	while read -r size; do
+		[[ $size =~ ^[0-9]+$ ]] && bytes=$((bytes + size))
+	done < <(root_read 'for f in /data/gsi/dsu/*.img; do [ -f "$f" ] && stat -c %s "$f"; done' 2>/dev/null | tr -d '\r')
+	printf '%s' "$bytes"
+}
+dsu_choose_userdata() {
+	local free old room max_gib answer gib=$1
+	free=$(dsu_free_bytes) || die "cannot read free space on the tablet"
+	old=$(dsu_old_bytes)
+	room=$((free + old - dsu_size - dsu_reserve_gib * 1024 * 1024 * 1024))
+	max_gib=$((room / 1024 / 1024 / 1024))
+	ui_check ok "Tablet storage" "$(ui_bytes "$free") free$( ((old)) && printf ', %s from the old DSU' "$(ui_bytes "$old")"), $dsu_reserve_gib GiB kept for Android"
+	((max_gib >= 4)) || die "not enough space on the tablet: free at least $((4 - max_gib)) GiB more in Android"
+	if [[ -z $gib ]]; then
+		gib=24
+		((gib > max_gib)) && gib=$max_gib
+		if [[ -t 0 || -e /dev/tty ]] && ((!yes)); then
+			printf '  %s?%s HakiOS data size in GiB (4-%d) [%d]: ' "$c_cyan" "$c_reset" "$max_gib" "$gib" >/dev/tty
+			read -r answer </dev/tty || answer=
+			[[ -z $answer ]] || gib=$answer
+		fi
+	fi
+	[[ $gib =~ ^[0-9]+$ ]] || die "the data size must be a whole number of GiB"
+	((gib >= 4)) || die "the data size must be at least 4 GiB"
+	((gib <= max_gib)) || die "$gib GiB does not fit: at most $max_gib GiB on this tablet"
+	dsu_userdata_bytes=$((gib * 1024 * 1024 * 1024))
+	ui_check ok "HakiOS data" "$gib GiB"
 }
 install_dsu() {
 	local image=$directory/out/system27-ipad.apfs active metadata id
@@ -21,6 +62,7 @@ install_dsu() {
 	ui_check ok "Tablet" "$serial ($("${adb_cmd[@]}" shell getprop ro.product.model | tr -d '\r'), rooted)"
 	dsu_size=$(stat -c %s "$image")
 	((dsu_size > 0 && dsu_size % 4096 == 0)) || die "invalid system image size"
+	dsu_choose_userdata "${userdata_gib:-}"
 	ui_run "Copying to tablet" "$logs/dsu-push.log" dsu_push_progress "${adb_cmd[@]}" push "$image" "$dsu_remote"
 	ui_run "Installing DSU" "$logs/dsu-install.log" "" dsu_install_image
 	active=$(root_read 'cat /metadata/gsi/dsu/active' | tr -d '\r\n')
@@ -30,7 +72,7 @@ install_dsu() {
 	id=$(python3 tools/dsudata-lp-id.py "$metadata")
 	id=${id%%$'\n'*}
 	[[ $id =~ ^dsudata_id=[0-9a-f]{64}$ ]] || die "invalid DSU identity"
-	ui_check ok "DSU" "system $(ui_bytes "$dsu_size"), 24 GiB userdata, ${id:11:12}…"
+	ui_check ok "DSU" "system $(ui_bytes "$dsu_size"), data $(ui_bytes "$dsu_userdata_bytes"), ${id:11:12}…"
 	local pack=(python3 darwin/tools/mk-hakios-img.py --identity "$(cat build/nabu-identity)" --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" --root "$IOS/root26-dsu.apfs" --boot-arg dsudata=1 --boot-arg "$id" --boot-arg venus=2)
 	ui_run "Boot images" "$logs/dsu-images.log" "" bash -c '"$@" -o out/hakios.img && "$@" --boot-arg hfs_wipe_damaged=1 -o out/hakios-wipe.img' _ "${pack[@]}"
 	"${adb_cmd[@]}" reboot bootloader

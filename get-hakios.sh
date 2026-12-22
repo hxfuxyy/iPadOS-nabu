@@ -6,7 +6,8 @@ raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
 directory=${HAKIOS_DIR:-}
 ref=27.2
 serial=${ANDROID_SERIAL:-}
-container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0
+container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0
+userdata_gib=
 usage() {
 	cat <<'HELP'
 Usage: get-hakios.sh [options]
@@ -16,6 +17,8 @@ Usage: get-hakios.sh [options]
   --serial SERIAL    tablet to install to (adb/fastboot serial)
   --install          install the DSU on the tablet and RAM-boot the first-boot image
   --install-only     install what out/ already holds, without building
+  --userdata GIB     HakiOS data size on the tablet (asked when not given; default 24)
+  --apk              also build the Android installer app
   --container        build inside Podman or Docker
   --clean            rebuild every stage
   --no-jb            leave out the jailbreak bootstrap
@@ -31,6 +34,8 @@ while (($#)); do
 		--container) container=1 ;;
 		--install) install=1 ;;
 		--install-only) install=1 install_only=1 ;;
+		--userdata) userdata_gib=${2:?}; shift ;;
+		--apk) apk=1 ;;
 		--clean) clean=1 ;;
 		--dry-run) dry=1 ;;
 		--no-jb) jb=0 ;;
@@ -307,7 +312,8 @@ ui_step "Building the boot image"
 stage boot "Boot image" 60 --boot-img build/hakios.img build/hakios.xnup arch/arm64/boot/loader.efi
 rm -f out/hakios-wipe.img
 cp --reflink=auto build/hakios.img build/hakios.xnup build/system27-ipad.apfs "$IOS/root26-dsu.apfs" out/
-if [[ -x ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/36.0.0/aapt2 ]]; then
+if ((apk)); then
+	[[ -x ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/36.0.0/aapt2 ]] || die "--apk needs Android SDK build-tools 36.0.0 (ANDROID_HOME)"
 	stage apk "Installer APK" 40 --apk tools/android/hakios-installer/out/hakios-installer.apk
 	cp tools/android/hakios-installer/out/hakios-installer.apk out/
 fi
