@@ -63,7 +63,16 @@ if ((dry)); then
 	exit 0
 fi
 
-command -v git >/dev/null || die "git is required"
+if ! command -v git >/dev/null; then
+	printf 'Install Git with sudo? [y/N] ' >/dev/tty
+	read -r answer </dev/tty
+	[[ $answer == [yY] ]] || die "Git is required"
+	case "$distro" in
+		arch) sudo pacman -S --needed git ;;
+		debian) sudo apt-get update; sudo apt-get install -y git ;;
+		fedora) sudo dnf install -y git ;;
+	esac
+fi
 if [[ ! -d $directory/.git && ! -f $directory/.git ]]; then
 	git clone --branch "$ref" --single-branch "$repo" "$directory"
 elif [[ ${HAKIOS_CONTAINER:-0} != 1 ]]; then
@@ -145,6 +154,7 @@ key=$( { printf '%s\n' "$key"; sha256sum "$IPSW_PATH"; } | sha256sum)
 stage kernel --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837"
 stage apfs --apfs "$IOS/root26-dsu.apfs" build/system27-ipad.apfs
 stage boot --boot-img build/hakios.img build/hakios.xnup arch/arm64/boot/loader.efi
+rm -f out/hakios-wipe.img
 cp --reflink=auto build/hakios.img build/hakios.xnup build/system27-ipad.apfs "$IOS/root26-dsu.apfs" out/
 if [[ -x ${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/36.0.0/aapt2 ]]; then
 	stage apk --apk tools/android/hakios-installer/out/hakios-installer.apk

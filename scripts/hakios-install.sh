@@ -7,9 +7,13 @@ install_dsu() {
 	remote=/data/local/tmp/hakios-dsu.apfs
 	log "Installing DSU on $serial (24 GiB userdata)"
 	"${adb_cmd[@]}" push "$image" "$remote"
-	root_read "cat $remote | gsi_tool install --no-reboot --gsi-size $size --userdata-size 25769803776"
+	if ! root_read "cat $remote | gsi_tool install --no-reboot --gsi-size $size --userdata-size 25769803776"; then
+		root_read "rm -f $remote" || true
+		die "DSU installation failed"
+	fi
 	root_read "rm -f $remote"
 	root_read 'gsi_tool disable'
+	root_read 'gsi_tool status' | grep -q '^installed' || die "DSU installation was not reported as installed"
 	active=$(root_read 'cat /metadata/gsi/dsu/active' | tr -d '\r\n')
 	[[ $active =~ ^[a-zA-Z0-9._-]+$ && $active != . && $active != .. ]] || die "invalid DSU active slot"
 	metadata=.hakios/lp_metadata
