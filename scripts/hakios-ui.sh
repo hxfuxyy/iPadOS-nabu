@@ -179,6 +179,60 @@ ui_run() {
 	printf ' %s%s%s\n' "$c_dim" "$(ui_time $((SECONDS - start)))" "$c_reset"
 }
 
+ui_can_ask() {
+	[[ -r /dev/tty && -w /dev/tty ]] && { : < /dev/tty; } 2>/dev/null
+}
+
+ui_choose() {
+	local question=$1 default=$2 answer i
+	shift 2
+	printf '\n  %s%s%s\n' "$c_bold" "$question" "$c_reset" >/dev/tty
+	i=1
+	for option in "$@"; do
+		if [[ $option == '-'* ]]; then
+			printf '    %s%d) %s%s\n' "$c_dim" "$i" "${option#-}" "$c_reset" >/dev/tty
+		else
+			printf '    %s%d)%s %s\n' "$c_g2" "$i" "$c_reset" "$option" >/dev/tty
+		fi
+		i=$((i + 1))
+	done
+	while :; do
+		printf '  %s?%s Choose [%d]: ' "$c_cyan" "$c_reset" "$default" >/dev/tty
+		read -r answer </dev/tty || answer=
+		[[ -z $answer ]] && answer=$default
+		if [[ $answer =~ ^[0-9]+$ ]] && ((answer >= 1 && answer <= $#)); then
+			if [[ ${!answer} == '-'* ]]; then
+				printf '    %sthat option is not available%s\n' "$c_yellow" "$c_reset" >/dev/tty
+				continue
+			fi
+			ui_choice=$answer
+			return 0
+		fi
+		printf '    %stype a number from 1 to %d%s\n' "$c_yellow" "$#" "$c_reset" >/dev/tty
+	done
+}
+
+ui_ask_number() {
+	local question=$1 default=$2 low=$3 high=$4 answer
+	while :; do
+		printf '  %s?%s %s (%d-%d) [%d]: ' "$c_cyan" "$c_reset" "$question" "$low" "$high" "$default" >/dev/tty
+		read -r answer </dev/tty || answer=
+		[[ -z $answer ]] && answer=$default
+		if [[ $answer =~ ^[0-9]+$ ]] && ((answer >= low && answer <= high)); then
+			ui_number=$answer
+			return 0
+		fi
+		printf '    %stype a whole number from %d to %d%s\n' "$c_yellow" "$low" "$high" "$c_reset" >/dev/tty
+	done
+}
+
+ui_ask_yes() {
+	local answer
+	printf '  %s?%s %s [Y/n]: ' "$c_cyan" "$c_reset" "$1" >/dev/tty
+	read -r answer </dev/tty || answer=
+	[[ -z $answer || $answer == [yYтТ]* ]]
+}
+
 ui_log_percent() {
 	local value
 	value=$(tail -c 4096 "$1" 2>/dev/null | tr '\r' '\n' | grep -oE '[0-9]{1,3}(\.[0-9])?%' | tail -n 1 | cut -d. -f1 | tr -d '%')

@@ -8,6 +8,7 @@ ref=27.2
 serial=${ANDROID_SERIAL:-}
 container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0
 userdata_gib=
+chose=0
 usage() {
 	cat <<'HELP'
 Usage: get-hakios.sh [options]
@@ -32,13 +33,13 @@ while (($#)); do
 		--ref) ref=${2:?}; shift ;;
 		--serial) serial=${2:?}; shift ;;
 		--container) container=1 ;;
-		--install) install=1 ;;
-		--install-only) install=1 install_only=1 ;;
-		--userdata) userdata_gib=${2:?}; shift ;;
-		--apk) apk=1 ;;
+		--install) install=1 chose=1 ;;
+		--install-only) install=1 install_only=1 chose=1 ;;
+		--userdata) userdata_gib=${2:?}; chose=1; shift ;;
+		--apk) apk=1 chose=1 ;;
 		--clean) clean=1 ;;
-		--dry-run) dry=1 ;;
-		--no-jb) jb=0 ;;
+		--dry-run) dry=1 chose=1 ;;
+		--no-jb) jb=0 chose=1 ;;
 		--yes) yes=1 ;;
 		-h|--help) usage; exit 0 ;;
 		*) printf 'unknown option %s\n' "$1" >&2; usage >&2; exit 1 ;;
@@ -87,6 +88,34 @@ arch=$(uname -m)
 logs=$directory/.hakios/logs
 
 ui_banner
+if ((!chose)) && ui_can_ask; then
+	built=0
+	[[ -s $directory/out/system27-ipad.apfs && -s $directory/build/nabu-identity ]] && built=1
+	install_label="Install the build that is already here"
+	((built)) || install_label="-Install the build that is already here (nothing built yet)"
+	ui_choose "What would you like to do?" 1 \
+		"Build iPadOS 27 and install it on the tablet" \
+		"Only build on this computer" \
+		"$install_label" \
+		"Check this computer and quit"
+	case $ui_choice in
+		1) install=1 ;;
+		2) install=0 ;;
+		3) install=1 install_only=1 ;;
+		4) dry=1 ;;
+	esac
+	if ((install)); then
+		ui_choose "How should HakiOS be installed?" 1 \
+			"Next to Android (DSU): Android stays, a normal reboot returns to it" \
+			"-Instead of Android: not available yet"
+		ui_ask_number "HakiOS data size in GiB" 24 4 256
+		userdata_gib=$ui_number
+	fi
+	if ((!install_only && !dry)); then
+		if ui_ask_yes "Include the jailbreak (Sileo, TrollStore)?"; then jb=1; else jb=0; fi
+	fi
+	printf '\n' >/dev/tty
+fi
 ui_step_total=8
 ((install)) && ui_step_total=$((ui_step_total + 1))
 

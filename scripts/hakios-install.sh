@@ -44,15 +44,19 @@ dsu_choose_userdata() {
 	if [[ -z $gib ]]; then
 		gib=24
 		((gib > max_gib)) && gib=$max_gib
-		if [[ -t 0 || -e /dev/tty ]] && ((!yes)); then
-			printf '  %s?%s HakiOS data size in GiB (4-%d) [%d]: ' "$c_cyan" "$c_reset" "$max_gib" "$gib" >/dev/tty
-			read -r answer </dev/tty || answer=
-			[[ -z $answer ]] || gib=$answer
+		if ui_can_ask && ((!yes)); then
+			ui_ask_number "HakiOS data size in GiB" "$gib" 4 "$max_gib"
+			gib=$ui_number
 		fi
 	fi
 	[[ $gib =~ ^[0-9]+$ ]] || die "the data size must be a whole number of GiB"
 	((gib >= 4)) || die "the data size must be at least 4 GiB"
-	((gib <= max_gib)) || die "$gib GiB does not fit: at most $max_gib GiB on this tablet"
+	if ((gib > max_gib)); then
+		ui_can_ask && ((!yes)) || die "$gib GiB does not fit: at most $max_gib GiB on this tablet"
+		ui_warn "$gib GiB does not fit on this tablet"
+		ui_ask_number "HakiOS data size in GiB" "$max_gib" 4 "$max_gib"
+		gib=$ui_number
+	fi
 	dsu_userdata_bytes=$((gib * 1024 * 1024 * 1024))
 	ui_check ok "HakiOS data" "$gib GiB"
 }
