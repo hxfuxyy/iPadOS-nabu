@@ -16,9 +16,30 @@ prereq_packages_list() {
 	esac
 }
 
+prereq_absent_packages() {
+	local pkg
+	case "$distro" in
+		arch) pacman -T "${pkg_list[@]}" 2>/dev/null || true ;;
+		debian) for pkg in "${pkg_list[@]}"; do dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed' || printf '%s\n' "$pkg"; done ;;
+		fedora) for pkg in "${pkg_list[@]}"; do rpm -q "$pkg" >/dev/null 2>&1 || printf '%s\n' "$pkg"; done ;;
+	esac
+}
+
 prereq_install_packages() {
+	local status=0
+	((${#pkg_absent[@]})) || return 0
 	[[ $distro != debian ]] || sudo apt-get update
-	sudo "${pkg_manager[@]}" "${pkg_list[@]}"
+	sudo "${pkg_manager[@]}" "${pkg_absent[@]}" || status=$?
+	if ((status)); then
+		echo
+		echo "Package installation failed. If the errors mention invalid PGP signatures, refresh the keyrings and update the system first:"
+		case "$distro" in
+			arch) echo "  sudo pacman -Sy archlinux-keyring && sudo pacman -Syu    (CachyOS: also cachyos-keyring)" ;;
+			debian) echo "  sudo apt-get update && sudo apt-get upgrade" ;;
+			fedora) echo "  sudo dnf upgrade --refresh" ;;
+		esac
+	fi
+	return "$status"
 }
 
 prereq_missing_tools() {

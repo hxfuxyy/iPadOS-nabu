@@ -198,9 +198,12 @@ prereq_packages_list
 mapfile -t missing < <(prereq_missing_tools)
 if ((${#missing[@]})) && [[ ${HAKIOS_CONTAINER:-0} != 1 ]]; then
 	ui_check warn "Missing tools" "${missing[*]}"
+	mapfile -t pkg_absent < <(prereq_absent_packages)
+	((${#pkg_absent[@]})) || die "packages are installed but these tools are not on PATH: ${missing[*]}"
+	ui_check info "Packages to install" "${pkg_absent[*]}"
 	answer=n
 	if ((yes)); then answer=y; else
-		printf '  %s?%s Install %d %s packages with sudo? [Y/n] ' "$c_cyan" "$c_reset" "${#pkg_list[@]}" "$distro" >/dev/tty
+		printf '  %s?%s Install %d %s package(s) with sudo? [Y/n] ' "$c_cyan" "$c_reset" "${#pkg_absent[@]}" "$distro" >/dev/tty
 		read -r answer </dev/tty || answer=n
 		[[ -z $answer ]] && answer=y
 	fi
