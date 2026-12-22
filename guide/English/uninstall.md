@@ -1,85 +1,118 @@
-# Uninstalling HakiOS
+# 🗑️ Uninstall
 
-[README](../../README.md) · [Install](install.md) · [Update](update.md)
+[⬅️ Home](../../README.md)
 
-How to go back to Android or remove HakiOS, depending on how you installed it.
+## Back to Android for now
 
-## 1. Back to Android for now (APK one-shot boot or `fastboot boot`)
+Turn iPadOS off with its slider and turn the tablet on again: Android starts. If iPadOS hangs, hold **Power** for about 10 seconds. If you replaced Android, only the restore below brings it back.
 
-If you started HakiOS with the HakiOS Installer APK (one-shot A/B boot) or with `fastboot boot` from a PC:
-
-- From iPadOS: shut down normally. HakiOS syncs storage and powers off in about 15 seconds. The next power-on starts Android.
-- Over USB from a PC: `bash scripts/logs.sh --reboot` syncs storage and reboots to Android.
-- If it hangs: hold Power for about 10 seconds. The loader already restored the Android boot slot at start, so the tablet comes back in Android.
-- From the boot menu: the loader's ANDROID item (`Vol-` moves, `Vol+` chooses) switches to the other boot slot when that slot holds an Android boot image and `super` still holds Android.
-
-## 2. Remove Dual-Boot HakiOS and free the space
+## Installed next to Android (DSU)
 
 > [!WARNING]
 > This deletes all iPadOS data.
 
-1. Boot into Android.
-2. Open HakiOS Installer.
-3. Tap **Remove iPadOS**. This deletes the DSU `system_gsi` and `userdata_gsi` partitions and gives the space back to Android.
-4. Uninstall HakiOS Installer if you no longer need it.
-
-The same from a PC:
+In Android:
 
 ```sh
-adb shell su -c 'gsi_tool wipe'
-adb shell su -c 'gsi_tool status'
+adb shell "su -c 'gsi_tool wipe'"
 ```
 
-## 3. Remove dual boot or "instead of Android" (own partitions)
+## Installed on own partitions or instead of Android
+
+> [!CAUTION]
+> This deletes all iPadOS data and all data in Android.
+
+> [!NOTE]
+> The restore has not been tested on a tablet yet.
+
+The commands are for `bash`, one block after another in the same terminal. Start it first:
+
+```sh
+bash
+```
+
+You need the backup from the installation. Hold **Power + Volume Down** until fastboot appears, connect the tablet and run:
+
+```sh
+cd ~/hakios
+SERIAL=$(fastboot devices | cut -f1)
+B=.hakios/partition-backups/$SERIAL
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
+```
+
+Then the script does the rest:
+
+```sh
+bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
+```
+
+<details>
+<summary><b>By hand, command by command</b></summary>
+
+```sh
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Release the data partition:
+
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+If a command says that something is not mounted or not found, go on.
+
+Write the original partition table back:
+
+```sh
+SECTORS=$(( $(adb shell blockdev --getsize64 /dev/block/sda) / 4096 ))
+dd if=$B/backup.gpt of=/tmp/gpt-end bs=4096 skip=3 count=3
+dd if=$B/primary.gpt of=/tmp/gpt-start bs=4096 count=4
+adb push /tmp/gpt-end /tmp/gpt-start /tmp/
+adb shell "dd if=/tmp/gpt-end of=/dev/block/sda bs=4096 seek=$((SECTORS-3)) conv=notrunc,fsync"
+adb shell "dd if=/tmp/gpt-start of=/dev/block/sda bs=4096 seek=0 conv=notrunc,fsync"
+```
+
+Check. It has to say `OK`:
+
+```sh
+mkdir -p .hakios/check
+adb exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > .hakios/check/primary.gpt
+adb exec-out "dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null" > .hakios/check/backup.gpt
+python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/check/primary.gpt --current-backup .hakios/check/backup.gpt --exact && echo OK
+```
 
 > [!WARNING]
-> This deletes all iPadOS data and formats Android's `userdata`.
+> If it does not say `OK`, do not restart the tablet. Ask in [Telegram](https://t.me/ipadosnabu).
 
-The install saved the original partition table and boot partitions to the PC (`.hakios/partition-backups/SERIAL`). Put the tablet in the bootloader (Volume Down + Power) and run from the HakiOS folder:
-
-```sh
-bash scripts/hakios-restore.sh --serial SERIAL --backup .hakios/partition-backups/SERIAL --recovery /path/to/nabu-recovery.img
-```
-
-It RAM-boots the recovery, writes the original partition table back and checks it against the backup, formats `userdata`, restores any boot slot the install changed and returns to the original Android slot. Android then starts with its first-run setup; install Magisk again if you need root. The restore has not been tested on a tablet yet.
-
-## 4. Restore Android after the TWRP Dual-Boot ZIP (`Vol+`)
-
-If you flashed `hakios-nabu-twrp.zip` in Dual-Boot mode (`Vol+`), your Android boot image was saved to `/data/media/0/hakios-android-boot<slot>-backup.img`.
-
-### Option A: restore in TWRP / OrangeFox (no PC)
-
-1. Reboot to TWRP / OrangeFox (hold Volume Up + Power) and decrypt `/data` if asked.
-2. **Install** → `hakios-restore-android-twrp.zip` → swipe. The script checks that the device is `nabu`, checks the backup's SHA-256, flashes it back to `boot<slot>` and verifies the written bytes.
-3. Tap **Reboot System** to start Android.
-4. Optional: open HakiOS Installer in Android and tap **Remove iPadOS** to free the DSU space.
-
-### Option B: restore with `fastboot` from a PC
-
-Reboot to fastboot (Volume Down + Power) and flash your stock or Magisk-patched Android `boot.img`:
+Start the recovery again, release the data partition and format it for Android:
 
 ```sh
-fastboot getvar current-slot
-fastboot flash boot_a android-boot.img   # boot_b if current-slot is b
-fastboot reboot
+adb reboot bootloader
+fastboot boot $REC
+adb wait-for-recovery
 ```
 
-## 5. Restore Android after Standalone (`Vol-`)
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
 
-Standalone overwrote `super` with `system.img` and formatted `userdata` as HFS+. To get Android back you have to flash an Android ROM.
+```sh
+adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
+rm -f $B/prepared-*
+adb reboot
+```
 
-> [!WARNING]
-> Flashing a ROM erases HakiOS and all iPadOS data.
+Android starts with its first-run setup.
 
-- Stock MIUI / HyperOS:
-  1. Boot to fastboot (Volume Down + Power).
-  2. Flash an official Xiaomi Pad 5 (`nabu`) fastboot ROM with MiFlash or the ROM's `flash_all.sh` / `flash_all.bat`.
-- Custom Android ROM (LineageOS and others):
-  1. Boot to TWRP / OrangeFox (Volume Up + Power).
-  2. Format Data (`ext4`/`f2fs`).
-  3. Flash your Android ROM ZIP and Android `boot.img`, then reboot.
+</details>
 
-## See also
+## Installed earlier from a TWRP ZIP?
 
-- [Troubleshooting](troubleshooting.md)
-- [TWRP / OrangeFox flashing](../../Documentation/twrp-flashing.md)
+See [TWRP / OrangeFox flashing](../../Documentation/twrp-flashing.md#restoring-android-cleanly).

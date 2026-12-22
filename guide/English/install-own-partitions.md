@@ -3,80 +3,219 @@
 [⬅️ Choose another method](install.md)
 
 > [!CAUTION]
-> This erases all data in Android once.
+> This erases all data in Android once. Android then starts with its first-run setup, without Magisk.
+
+> [!TIP]
+> **Prefer not to type?** This script does every step below for you and asks what it needs:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+> ```
 
 ## What you need
 
-- An unlocked bootloader
-- Android with Magisk root and USB debugging turned on
-- A Linux PC (Arch, Debian, Ubuntu or Fedora) with about 40 GB free
-- A USB cable
-- The recovery image [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win), downloaded to the PC
+- The tablet: unlocked bootloader, Magisk root, USB debugging on
+- A Linux PC with `adb`, `fastboot` and about 50 GB free
+- The recovery image [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) in `~/Downloads`
 
-## 1. Run the script
+## 1. Build the files
 
-Turn the tablet on in Android, connect it to the PC and run this in a terminal:
+Follow [**`🛠️ Building`**](building.md). At the end you have two files in `~/hakios/out`:
+
+- `system27-ipad.apfs`: iPadOS itself
+- `hakios.img`: what starts it
+
+## 2. Prepare the terminal
+
+The commands are for `bash`, one block after another in the same terminal. Start it first:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+bash
 ```
 
-> [!NOTE]
-> The script downloads iPadOS from Apple and builds everything. The first time takes from 25 minutes to an hour or more. Nothing is written to the tablet until you answer its questions.
+Turn the tablet on in Android, connect it and run:
 
-## 2. Answer the questions
-
-1. Agree to install HakiOS on the tablet.
-2. Choose **Dual boot on its own partitions**.
-3. Enter the path to the recovery image. It only starts from memory and is never flashed.
-4. Choose whether to start HakiOS once from memory. Take the first option: the second one is not tested yet.
-
-## 3. Keep the backup
-
-Before changing anything, the script saves the original partitions to the PC, in this folder:
-
-```text
-~/hakios/.hakios/partition-backups
+```sh
+cd ~/hakios
+SERIAL=$(adb get-serialno)
+B=.hakios/partition-backups/$SERIAL
+SIZE=$(stat -c %s out/system27-ipad.apfs)
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
 ```
+
+Check the tablet:
+
+```sh
+adb shell getprop ro.product.device
+adb shell "su -c id"
+```
+
+The first answer has to be `nabu`, the second has to start with `uid=0(root)`. If Magisk asks, allow root.
+
+## 3. Back up the partitions
+
+Do not skip this. It is the only way back to the original layout.
+
+```sh
+mkdir -p $B
+SECTORS=$(( $(adb shell "su -c 'blockdev --getsize64 /dev/block/sda'") / 4096 ))
+adb exec-out "su -c 'dd if=/dev/block/sda bs=4096 count=6 2>/dev/null'" > $B/primary.gpt
+adb exec-out "su -c 'dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null'" > $B/backup.gpt
+for p in devinfo frp misc metadata boot_a boot_b; do
+  adb exec-out "su -c 'cat /dev/block/by-name/$p'" > $B/$p.bin
+done
+adb shell getprop ro.boot.slot_suffix | tr -d '_\r' > $B/slot
+(cd $B && sha256sum primary.gpt backup.gpt *.bin slot > SHA256SUMS)
+```
+
+Check the backup:
+
+```sh
+python3 tools/nabu-gpt.py check $B/primary.gpt --backup $B/backup.gpt
+```
+
+It has to answer `stock` and a number. If it does not, stop here: the partitions on your tablet are not the ones this guide was made for.
 
 > [!IMPORTANT]
-> **Copy this folder somewhere safe.** You need it to go back to the original layout.
+> **Copy the folder `~/hakios/.hakios/partition-backups` somewhere safe.**
 
-## 4. Share the storage
+## 4. Start the recovery
 
-Enter how many GB of data iPadOS gets. You see the result before anything changes:
-
-```text
-? iPadOS data in GiB (Android gets the rest, at least 4 GiB) (4-98) [49]: 24
-  ████████████████████████████████████████████████
-  █ Android 78.2 GiB   █ iPadOS system 4.6 GiB   █ iPadOS data 24.0 GiB
-? Use this split? [Y/n]:
-```
-
-Type `yes` before each step. Only the Android data partition gets smaller; the script checks that the other 30 stay exactly the same.
-
-## 5. Done
-
-The script writes the system, checks it and starts iPadOS. Android starts later with its first-run setup, without Magisk.
-
-<details>
-<summary><b>The script stopped half way?</b></summary>
-
-Nothing is lost. Hold **Power + Volume Down** until fastboot appears, then start the recovery again and continue. `SERIAL` is the number that `fastboot devices` shows.
+It runs from memory and is not flashed:
 
 ```sh
-fastboot boot V4-MODDED-TWRP-WINDOWS.img
-bash ~/hakios/get-hakios.sh --install-only --method dual --from-recovery --serial SERIAL
+adb reboot bootloader
+fastboot boot $REC
+adb wait-for-recovery
 ```
 
-</details>
+Release the data partition:
+
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+If a command says that something is not mounted or not found, go on.
+
+## 5. Change the partitions
+
+Here iPadOS gets 24 GB for data and Android keeps the rest. Change `24` to what you want:
+
+```sh
+PLAN=$(python3 tools/nabu-gpt.py plan $B/primary.gpt --backup $B/backup.gpt --mode dual --system-bytes $SIZE --data-gib 24)
+```
+
+The command only makes a plan and prints it. Look at the sizes:
+
+```text
+   31  userdata              2654272   23163135    78.24
+   32  hakios_system        23163136   24379135     4.64
+   33  hakios_data          24379136   30670591    24.00
+```
+
+If they are right, apply the plan. **From here on, the data in Android is gone:**
+
+```sh
+adb shell "$PLAN"
+```
+
+Check that the other 30 partitions have not changed. It has to say `OK`:
+
+```sh
+mkdir -p .hakios/check
+adb exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > .hakios/check/primary.gpt
+adb exec-out "dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null" > .hakios/check/backup.gpt
+python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/check/primary.gpt --current-backup .hakios/check/backup.gpt && echo OK
+```
+
+> [!WARNING]
+> If it does not say `OK`, do not restart the tablet. Ask in [Telegram](https://t.me/ipadosnabu).
+
+## 6. Start the recovery again
+
+The tablet sees the new partitions only after a restart:
+
+```sh
+adb reboot bootloader
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Release the data partition:
+
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Check the names before you write anything:
+
+```sh
+adb shell "grep -H PARTNAME /sys/class/block/sda3[1-3]/uevent"
+```
+
+`sda31` has to be `userdata`, `sda32` `hakios_system` and `sda33` `hakios_data`.
+
+## 7. Write iPadOS
+
+The image goes over in 1 GB parts:
+
+```sh
+split -b 1G -d out/system27-ipad.apfs out/part-
+i=0
+for part in out/part-*; do
+  adb push $part /tmp/part
+  adb shell "dd if=/tmp/part of=/dev/block/sda32 bs=1M seek=$((i*1024)) conv=notrunc,fsync"
+  i=$((i+1))
+done
+adb shell rm /tmp/part
+rm out/part-*
+```
+
+Compare. Both lines have to start with the same long number:
+
+```sh
+adb shell "head -c $SIZE /dev/block/sda32 | sha256sum"
+sha256sum out/system27-ipad.apfs
+```
+
+## 8. Prepare the data
+
+Empty the start of the iPadOS data partition:
+
+```sh
+adb shell "dd if=/dev/zero of=/dev/block/sda33 bs=4096 count=4096 conv=fsync"
+```
+
+Format the Android data partition:
+
+```sh
+adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
+```
+
+## 9. Start iPadOS
+
+```sh
+adb reboot bootloader
+fastboot boot out/hakios.img
+```
+
+The first start takes longer than usual.
+
+So that the script can later update this installation, add a mark:
+
+```sh
+touch $B/prepared-dual
+```
 
 ## Starting iPadOS next time
 
-A normal restart opens Android. To start iPadOS:
-
-1. Turn the tablet off and hold **Power + Volume Down** until fastboot appears.
-2. Connect it to the PC and run:
+A normal restart opens Android. To start iPadOS, turn the tablet off, hold **Power + Volume Down** until fastboot appears, and run:
 
 ```sh
 fastboot boot ~/hakios/out/hakios.img

@@ -1,95 +1,133 @@
-[`⬅️ На главную`](README.md) &nbsp; [`📚 Техническая документация`](../../Documentation/README.md) &nbsp; [`📦 Гайд по TWRP`](../../Documentation/twrp-flashing.md)
+# 🛠️ Сборка iPadOS для Xiaomi Pad 5
 
-# Сборка из исходников, TWRP ZIP и тесты
+[⬅️ Установка](install.md)
 
-Репозиторий не содержит проприетарных файлов Apple или прошивок Xiaomi: все необходимые компоненты Apple загружаются автоматически с CDN Apple при сборке, а прошивки устройства извлекаются с вашего собственного **Xiaomi Pad 5 (`nabu`)**.
+> [!TIP]
+> **Не хотите вводить всё руками?** Этот скрипт сам всё соберёт и может сразу установить:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+> ```
 
----
+Нужен ПК x86_64 с Linux, около 50 ГБ свободного места и от 8 ГБ оперативной памяти. Сборка занимает от 25 минут до часа и дольше.
 
-## Требования к окружению (Linux)
-
-- **ОС:** Linux (x86_64)
-- **Инструменты сборки:** Python 3.11+, стандартный набор C-компиляторов, `clang` 19+, GNU `awk`, Theos с Linux `cctools` и SDK `iPhoneOS 16.5`
-- **Сборка образов:** `ldid`, заголовочные файлы OpenSSL (`libssl-dev`), `meson`, `ninja`, `7z` (7-Zip 23+), `ipsw`, `zstd`
-- **Сборка APK (опционально):** JDK 11+, `zip`, Android SDK (`build-tools` 36.0.0 и `android-35`)
-
-### Подготовка прошивок `nabu`
-
-Выполняйте все команды из корня репозитория:
-
-1. Подготовьте входные файлы UEFI в `firmware/nabu/uefi/` (см. [`arch/arm64/boot/uefi/README.md`](../../arch/arm64/boot/uefi/README.md)).
-2. Поместите прошивки GPU и DSP с вашего `nabu` в `firmware/nabu/fw/` (см. [`darwin/README.md`](../../darwin/README.md)).
-3. Укажите путь к прошивке тачскрина (`novatek_nt36523_k82_fw01.bin`) в переменной `TOUCH_FW`.
-
----
-
-## Единая сборка (`scripts/build-all.sh`)
-
-Скрипт `scripts/build-all.sh` автоматически скачивает официальный IPSW `iPad12,1` (`24B119` для ветки `27.2`) и собирает ядро XNU, системный образ APFS и загрузочный `boot.img`:
+Команды рассчитаны на `bash`. Выполняйте блоки по очереди в одном терминале. Сначала запустите его:
 
 ```sh
-export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
-bash scripts/build-all.sh --all
+bash
 ```
 
-Полезные флаги:
+## 1. Установите программы
 
-- `bash scripts/build-all.sh --help` — полный список шагов и переменных окружения (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`).
-- `--with-jb` — включить Procursus, Sileo (ElleKit) и TrollStore в системный образ.
+Выполните строку для своей системы:
 
-Подробные пошаговые команды для ручной сборки ядра, `dyld_shared_cache` и образов описаны в [`Documentation/building.md`](../../Documentation/building.md), а устройство GitHub Actions CI/CD — в [`Documentation/build-workflows.md`](../../Documentation/build-workflows.md).
-
----
-
-## Сборка 2-в-1 TWRP / OrangeFox ZIP (`tools/mk-twrp-zip.sh`)
-
-С помощью скрипта [`tools/mk-twrp-zip.sh`](../../tools/mk-twrp-zip.sh) можно упаковать любой локально собранный `boot.img` в 2-в-1 архив для TWRP / OrangeFox (работает на Linux и macOS):
+**Arch, CachyOS**
 
 ```sh
-# Собрать 2-в-1 прошиваемый архив HakiOS из локального boot.img
-bash tools/mk-twrp-zip.sh build/boot.img build/hakios-nabu-twrp.zip
-
-# Сгенерировать архив для 1-tap восстановления Android boot (для Dual-Boot)
-bash tools/mk-twrp-zip.sh --restore build/hakios-restore-android-twrp.zip
+sudo pacman -S --needed base-devel clang llvm lld python python-pip meson ninja 7zip android-tools openssl git curl unzip zip zstd nasm acpica dtc cmake cpio libplist
 ```
 
-Скрипт проверяет заголовок `ANDROID!` у `boot.img`, встраивает `boot.img.sha256` и генерирует POSIX-совместимый `META-INF/com/google/android/update-binary`, который работает в TWRP и OrangeFox без зависимости от `bash`.
-
----
-
-## Сборка HakiOS Installer APK
-
-Приложение собирается без Gradle и сторонних зависимостей:
+**Debian, Ubuntu**
 
 ```sh
-ANDROID_HOME="$HOME/Android/Sdk" tools/android/hakios-installer/build.sh
+sudo apt update
+sudo apt install build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio
 ```
 
-Готовый подписанный (debug) APK появится в `out/hakios-installer.apk`.
-
----
-
-## Запуск тестов на хосте
-
-Для проверки кода планшет не требуется — хостовые тесты запускаются напрямую на Linux:
+**Fedora**
 
 ```sh
-# Основные юнит-тесты и проверки репозитория
-make check
-
-# Тесты плагина Metal для Adreno 640
-make -C components/metal/plugin test
+sudo dnf install gcc gcc-c++ make clang llvm lld python3 python3-pip meson ninja-build 7zip android-tools openssl-devel git curl unzip zip zstd nasm acpica-tools dtc cmake flex bison gawk autoconf automake texinfo libuuid-devel zlib-devel cpio
 ```
 
----
+## 2. Скачайте HakiOS
 
-## Вспомогательные скрипты
+```sh
+git clone -b 27.2 https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
+cd ~/hakios
+mkdir -p .hakios/bin .hakios/ios out
+```
 
-| Скрипт | Описание |
-|---|---|
-| `scripts/build-all.sh` | Полная или пошаговая локальная сборка из исходников |
-| `scripts/install-dsu.sh` | Проверка хэшей, распаковка и установка `system.img` по ADB |
-| `scripts/boot.sh` | Перевод планшета в fastboot и запуск `boot.img` в RAM |
-| `scripts/logs.sh` | Снятие логов (`--log`), скриншотов (`--screenshot`) и безопасная перезагрузка (`--reboot`) |
-| `scripts/usb-internet.sh` | Раздача интернета с Linux-хоста на планшет по USB (`sudo`) |
-| `tools/mk-twrp-zip.sh` | Упаковка `hakios-nabu-twrp.zip` и `hakios-restore-android-twrp.zip` |
+## 3. Скачайте инструменты
+
+Сначала `ipsw`, который распаковывает iPadOS:
+
+```sh
+curl -fL https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o .hakios/ipsw.tar.gz
+tar -xzf .hakios/ipsw.tar.gz -C .hakios/bin ipsw
+```
+
+Затем Theos с iPhone SDK:
+
+```sh
+git clone --recursive https://github.com/theos/theos.git .hakios/theos
+curl -fL https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz -o .hakios/cctools.tar.xz
+mkdir -p .hakios/theos/toolchain .hakios/theos/sdks
+tar -xJf .hakios/cctools.tar.xz -C .hakios/theos/toolchain
+curl -fL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o .hakios/sdks.tar.gz
+tar -xzf .hakios/sdks.tar.gz -C .hakios/theos/sdks --strip-components=1 sdks-master/iPhoneOS16.5.sdk
+```
+
+## 4. Настройте терминал
+
+Повторяйте это в каждом новом терминале:
+
+```sh
+cd ~/hakios
+export THEOS=$PWD/.hakios/theos
+export IOS=$PWD/.hakios/ios
+export XNU_SRC=$PWD/.hakios/xnu
+export TOUCH_FW=$PWD/firmware/nabu/novatek_nt36523_k82_fw01.bin
+export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-19/bin 2>/dev/null || dirname "$(command -v clang)")
+export PATH=$PWD/.hakios/bin:$XNU_CLANG_DIR:$PATH
+export TOOLCHAIN=cctools HAKIOS_LOCAL_BUILD=1 JB=1
+```
+
+## 5. Скачайте iPadOS
+
+Около 10 ГБ, прямо с серверов Apple. После загрузки файл проверяется:
+
+```sh
+bash scripts/build-all.sh --fetch-ipsw
+```
+
+## 6. Добавьте Sileo и TrollStore
+
+```sh
+bash components/tweaks/tools/mk-jb.sh
+mkdir -p components/tweaks/jb/trollstore
+curl -fL https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar -o components/tweaks/jb/trollstore/TrollStore.tar
+```
+
+Если они не нужны, пропустите этот шаг, а в шаге 4 вместо `JB=1` напишите `JB=0`.
+
+## 7. Соберите ядро
+
+```sh
+bash scripts/build-all.sh --kernel
+```
+
+## 8. Соберите систему
+
+Самый долгий шаг. Пока распаковывается iPadOS, на экране 10 минут и дольше может ничего не появляться. Это нормально.
+
+```sh
+bash scripts/build-all.sh --apfs
+```
+
+## 9. Соберите boot-образ
+
+```sh
+bash scripts/build-all.sh --boot-img
+```
+
+Сложите готовые файлы вместе:
+
+```sh
+cp build/hakios.img build/system27-ipad.apfs out/
+ls -lh out
+```
+
+Теперь вернитесь к [**`📥 Установке`**](install.md).
+
+Тесты и внутреннее устройство сборки описаны в [технической документации](../../Documentation/building.md) (на английском).

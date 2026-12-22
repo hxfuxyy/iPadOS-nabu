@@ -3,71 +3,212 @@
 [⬅️ Вибрати інший спосіб](install.md)
 
 > [!CAUTION]
-> Усі дані буде стерто, а Android більше не запуститься. На планшеті цей спосіб ще ніхто не пробував, тож беріть його, лише якщо готові розбиратися з проблемами.
+> Усі дані буде стерто, а Android більше не запуститься. На планшеті цей спосіб ще ніхто не пробував.
+
+> [!TIP]
+> **Не хочете вводити все руками?** Цей скрипт сам зробить усі кроки нижче й спитає, що потрібно:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+> ```
 
 ## Що потрібно
 
-- Розблокований бутлоадер
-- Android з root через Magisk та увімкненим налагодженням USB
-- ПК з Linux (Arch, Debian, Ubuntu або Fedora), приблизно 40 ГБ вільного місця
-- USB-кабель
-- Образ recovery [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win), завантажений на ПК
+- Планшет: розблокований бутлоадер, root через Magisk, увімкнене налагодження USB
+- ПК з Linux, `adb` і `fastboot`, приблизно 50 ГБ вільного місця
+- Образ recovery [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) у теці `~/Downloads`
 
-## 1. Запустіть скрипт
+## 1. Зберіть файли
 
-Увімкніть планшет в Android, підключіть до ПК і виконайте в терміналі:
+Пройдіть інструкцію [**`🛠️ Збірка`**](building.md). Наприкінці в `~/hakios/out` будуть два файли:
+
+- `system27-ipad.apfs` — сама iPadOS
+- `hakios.img` — те, що її запускає
+
+## 2. Підготуйте термінал
+
+Команди призначені для `bash`. Виконуйте блоки по черзі в одному терміналі. Спершу запустіть його:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
+bash
 ```
 
-> [!NOTE]
-> Скрипт завантажить iPadOS з серверів Apple і все збере. Перший раз це триває від 25 хвилин до години й довше. Доки ви не відповісте на запитання, на планшет нічого не записується.
+Увімкніть планшет в Android, підключіть і виконайте:
 
-## 2. Дайте відповіді на запитання
+```sh
+cd ~/hakios
+SERIAL=$(adb get-serialno)
+B=.hakios/partition-backups/$SERIAL
+SIZE=$(stat -c %s out/system27-ipad.apfs)
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
+```
 
-1. Погодьтеся встановити HakiOS на планшет.
-2. Виберіть **Instead of Android**.
-3. Вкажіть шлях до образу recovery. Воно лише запускається з пам'яті й нікуди не прошивається.
-4. Скрипт спитає, як запускати HakiOS. Беріть перший варіант, з пам'яті: другий ще не перевірено.
+Перевірте планшет:
+
+```sh
+adb shell getprop ro.product.device
+adb shell "su -c id"
+```
+
+Перша відповідь має бути `nabu`, друга має починатися з `uid=0(root)`. Якщо Magisk спитає, дозвольте root.
 
 ## 3. Збережіть копію розділів
 
-Перш ніж щось змінювати, скрипт збереже початкові розділи на ПК, у цій теці:
-
-```text
-~/hakios/.hakios/partition-backups
-```
-
-> [!IMPORTANT]
-> **Скопіюйте цю теку в надійне місце.** Без неї не повернути початкову розмітку.
-
-## 4. Підтвердьте зміни
-
-Перед кожним кроком введіть `yes`. iPadOS забирає весь розділ даних Android; скрипт перевіряє, що решта 30 розділів не змінилися.
-
-## 5. Готово
-
-Скрипт запише систему, перевірить її та запустить iPadOS.
-
-<details>
-<summary><b>Скрипт зупинився посередині?</b></summary>
-
-Нічого не втрачено. Тримайте **живлення + гучність вниз**, доки не з'явиться fastboot, знову запустіть recovery і продовжіть. `SERIAL` — це номер, який показує `fastboot devices`.
+Не пропускайте цей крок. Інакше не повернути початкову розмітку.
 
 ```sh
-fastboot boot V4-MODDED-TWRP-WINDOWS.img
-bash ~/hakios/get-hakios.sh --install-only --method replace --from-recovery --serial SERIAL
+mkdir -p $B
+SECTORS=$(( $(adb shell "su -c 'blockdev --getsize64 /dev/block/sda'") / 4096 ))
+adb exec-out "su -c 'dd if=/dev/block/sda bs=4096 count=6 2>/dev/null'" > $B/primary.gpt
+adb exec-out "su -c 'dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null'" > $B/backup.gpt
+for p in devinfo frp misc metadata boot_a boot_b; do
+  adb exec-out "su -c 'cat /dev/block/by-name/$p'" > $B/$p.bin
+done
+adb shell getprop ro.boot.slot_suffix | tr -d '_\r' > $B/slot
+(cd $B && sha256sum primary.gpt backup.gpt *.bin slot > SHA256SUMS)
 ```
 
-</details>
+Перевірте копію:
+
+```sh
+python3 tools/nabu-gpt.py check $B/primary.gpt --backup $B/backup.gpt
+```
+
+Відповідь має бути `stock` і число. Якщо ні, зупиніться: розділи на вашому планшеті не такі, для яких писалась ця інструкція.
+
+> [!IMPORTANT]
+> **Скопіюйте теку `~/hakios/.hakios/partition-backups` у надійне місце.**
+
+## 4. Запустіть recovery
+
+Воно працює з пам'яті й нікуди не прошивається:
+
+```sh
+adb reboot bootloader
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Звільніть розділ даних:
+
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Якщо команда каже, що чогось не змонтовано або не знайдено, продовжуйте.
+
+## 5. Змініть розділи
+
+iPadOS отримує все місце:
+
+```sh
+PLAN=$(python3 tools/nabu-gpt.py plan $B/primary.gpt --backup $B/backup.gpt --mode replace --system-bytes $SIZE)
+```
+
+Ця команда лише складає план і показує його. Перегляньте розміри:
+
+```text
+   31  hakios_system         2654272    3870271     4.64
+   32  hakios_data           3870272   30670844   102.24
+```
+
+Якщо все правильно, застосуйте план. **Із цього моменту даних в Android уже не буде:**
+
+```sh
+adb shell "$PLAN"
+```
+
+Перевірте, що решта 30 розділів не змінилися. Має з'явитися `OK`:
+
+```sh
+mkdir -p .hakios/check
+adb exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > .hakios/check/primary.gpt
+adb exec-out "dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null" > .hakios/check/backup.gpt
+python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/check/primary.gpt --current-backup .hakios/check/backup.gpt && echo OK
+```
+
+> [!WARNING]
+> Якщо `OK` не з'явилося, не перезавантажуйте планшет. Запитайте в [Telegram](https://t.me/ipadosnabu).
+
+## 6. Запустіть recovery ще раз
+
+Планшет побачить нові розділи лише після перезапуску:
+
+```sh
+adb reboot bootloader
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Звільніть розділ даних:
+
+```sh
+adb shell umount /sdcard
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Перш ніж щось записувати, перевірте назви:
+
+```sh
+adb shell "grep -H PARTNAME /sys/class/block/sda3[1-3]/uevent"
+```
+
+`sda31` має бути `hakios_system`, а `sda32` — `hakios_data`.
+
+## 7. Запишіть iPadOS
+
+Образ передається частинами по 1 ГБ:
+
+```sh
+split -b 1G -d out/system27-ipad.apfs out/part-
+i=0
+for part in out/part-*; do
+  adb push $part /tmp/part
+  adb shell "dd if=/tmp/part of=/dev/block/sda31 bs=1M seek=$((i*1024)) conv=notrunc,fsync"
+  i=$((i+1))
+done
+adb shell rm /tmp/part
+rm out/part-*
+```
+
+Порівняйте. Обидва рядки мають починатися з однакового довгого числа:
+
+```sh
+adb shell "head -c $SIZE /dev/block/sda31 | sha256sum"
+sha256sum out/system27-ipad.apfs
+```
+
+## 8. Підготуйте дані
+
+Очистьте початок розділу даних iPadOS:
+
+```sh
+adb shell "dd if=/dev/zero of=/dev/block/sda32 bs=4096 count=4096 conv=fsync"
+```
+
+## 9. Запустіть iPadOS
+
+```sh
+adb reboot bootloader
+fastboot boot out/hakios.img
+```
+
+Перший запуск триває довше, ніж звичайно.
+
+Щоб скрипт потім міг оновити це встановлення, поставте позначку:
+
+```sh
+touch $B/prepared-replace
+```
 
 ## Як запускати iPadOS надалі
 
-Щоб запустити iPadOS:
-
-1. Вимкніть планшет і тримайте **живлення + гучність вниз**, доки не з'явиться fastboot.
-2. Підключіть до ПК і виконайте:
+Вимкніть планшет, тримайте **живлення + гучність вниз**, доки не з'явиться fastboot, і виконайте:
 
 ```sh
 fastboot boot ~/hakios/out/hakios.img
