@@ -34,14 +34,15 @@ SERIAL=$(fastboot devices | cut -f1)
 B=.hakios/partition-backups/$SERIAL
 REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
 SIZE=$(stat -c %s out/system27-ipad.apfs)
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Release the data partition:
+Wait until the recovery menu appears on the tablet, then release the data partition:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -86,8 +87,15 @@ adb reboot bootloader
 fastboot boot out/hakios.img
 ```
 
-> [!NOTE]
-> This way of updating own partitions has not been tested on a tablet yet.
+If you wrote the boot image to a slot, run this instead of the last block:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER out/hakios.img
+fastboot set_active $OTHER
+fastboot reboot
+```
 
 ## 3. Next to Android (DSU)
 

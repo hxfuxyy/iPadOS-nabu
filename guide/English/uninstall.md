@@ -22,9 +22,6 @@ adb shell "su -c 'gsi_tool wipe'"
 > [!CAUTION]
 > This deletes all iPadOS data and all data in Android.
 
-> [!NOTE]
-> The restore has not been tested on a tablet yet.
-
 The commands are for `bash`, one block after another in the same terminal. Start it first:
 
 ```sh
@@ -50,14 +47,15 @@ bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
 <summary><b>By hand, command by command</b></summary>
 
 ```sh
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Release the data partition:
+Wait until the recovery menu appears on the tablet, then release the data partition:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -92,12 +90,15 @@ Start the recovery again, release the data partition and format it for Android:
 
 ```sh
 adb reboot bootloader
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
+Wait until the recovery menu appears on the tablet, then release the data partition:
+
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -106,6 +107,22 @@ adb shell dmctl delete userdata
 ```sh
 adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
 rm -f $B/prepared-*
+```
+
+If you wrote the iPadOS boot image to a slot, put the original one back:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER $B/boot_$OTHER.bin
+fastboot set_active $(cat $B/slot)
+rm $B/flashed-slot
+fastboot reboot
+```
+
+Otherwise, just restart the tablet:
+
+```sh
 adb reboot
 ```
 

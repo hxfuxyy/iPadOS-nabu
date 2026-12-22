@@ -34,14 +34,15 @@ SERIAL=$(fastboot devices | cut -f1)
 B=.hakios/partition-backups/$SERIAL
 REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
 SIZE=$(stat -c %s out/system27-ipad.apfs)
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Звільніть розділ даних:
+Дочекайтеся меню recovery на екрані планшета, потім звільніть розділ даних:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -86,8 +87,15 @@ adb reboot bootloader
 fastboot boot out/hakios.img
 ```
 
-> [!NOTE]
-> На планшеті цей спосіб оновлення власних розділів ще не перевірено.
+Якщо ви записували boot-образ у слот, замість останнього блоку виконайте:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER out/hakios.img
+fastboot set_active $OTHER
+fastboot reboot
+```
 
 ## 3. Поруч з Android (DSU)
 

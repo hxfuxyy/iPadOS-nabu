@@ -89,10 +89,10 @@ fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Освободите раздел данных:
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -144,10 +144,10 @@ fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Освободите раздел данных:
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -223,6 +223,23 @@ fastboot boot ~/hakios/out/hakios.img
 
 > [!NOTE]
 > Выключайте iPadOS только её собственным ползунком. Частые принудительные выключения могут повредить данные.
+
+## Запуск без ПК
+
+Если хотите, чтобы iPadOS сама стартовала при включении планшета, зажмите **Питание + Громкость вниз**, пока не появится fastboot, и запишите boot-образ в свободный слот:
+
+```sh
+cd ~/hakios
+SERIAL=$(fastboot devices | cut -f1)
+B=.hakios/partition-backups/$SERIAL
+OTHER=$([ "$(cat $B/slot)" = a ] && echo b || echo a)
+fastboot flash boot_$OTHER out/hakios.img
+echo $OTHER > $B/flashed-slot
+fastboot set_active $OTHER
+fastboot reboot
+```
+
+Чтобы открыть Android, при запуске удерживайте **Громкость вверх** и выберите в меню **ANDROID**.
 
 ## Дальше
 

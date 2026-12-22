@@ -22,9 +22,6 @@ adb shell "su -c 'gsi_tool wipe'"
 > [!CAUTION]
 > Это удаляет все данные iPadOS и все данные в Android.
 
-> [!NOTE]
-> На планшете восстановление ещё не проверено.
-
 Команды рассчитаны на `bash`. Выполняйте блоки по очереди в одном терминале. Сначала запустите его:
 
 ```sh
@@ -50,14 +47,15 @@ bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
 <summary><b>Руками, команда за командой</b></summary>
 
 ```sh
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
-Освободите раздел данных:
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
 
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -92,12 +90,15 @@ python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/
 
 ```sh
 adb reboot bootloader
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
 fastboot boot $REC
 adb wait-for-recovery
 ```
 
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
+
 ```sh
-adb shell umount /sdcard
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
 adb shell umount /data
 sleep 3
 adb shell dmctl delete userdata
@@ -106,6 +107,22 @@ adb shell dmctl delete userdata
 ```sh
 adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
 rm -f $B/prepared-*
+```
+
+Если вы записывали boot-образ iPadOS в слот, верните туда исходный:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER $B/boot_$OTHER.bin
+fastboot set_active $(cat $B/slot)
+rm $B/flashed-slot
+fastboot reboot
+```
+
+Иначе просто перезагрузите планшет:
+
+```sh
 adb reboot
 ```
 

@@ -19,7 +19,7 @@
 | Easiest | Best for everyday use | The whole tablet for iPadOS |
 | Android and its data stay | Android stays, its data is wiped once | Android is removed |
 | No recovery needed | Needs a recovery image | Needs a recovery image |
-| ✅ Tested | ✅ Tested | 🧪 Not tested on a tablet yet |
+| ✅ Tested | ✅ Tested | ✅ Tested |
 | [**`Open the guide`**](install-next-to-android.md) | [**`Open the guide`**](install-own-partitions.md) | [**`Open the guide`**](install-instead-of-android.md) |
 
 > [!NOTE]

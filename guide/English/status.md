@@ -4,7 +4,7 @@
 
 iPadOS 27.2 (`24B119`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part · ❌ does not work.
 
-**64 features: 50 ✅ works · 5 ⚠️ partial · 9 ❌ not working**
+**64 features: 51 ✅ works · 4 ⚠️ partial · 9 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
@@ -14,7 +14,7 @@ iPadOS 27.2 (`24B119`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part ·
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
 | [Audio & Video](#-audio--video) | 4 | 1 | 1 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
-| [Networking](#-networking) | 7 | 4 | 0 |
+| [Networking](#-networking) | 8 | 3 | 0 |
 | [Sensors](#-sensors) | 4 | 0 | 0 |
 | [System & Apps](#-system--apps) | 5 | 0 | 3 |
 
@@ -89,7 +89,7 @@ iPadOS 27.2 (`24B119`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part ·
 | Wi-Fi 2.4 GHz (`WCN3990`) | ✅ | |
 | Wi-Fi 5 GHz | ✅ | VHT80 2×2, ~400 Mbps |
 | 5 GHz DFS & CSA | ✅ | |
-| Wi-Fi auto-join | ⚠️ | WPA2 and open networks join; no rejoin after a reboot yet |
+| Wi-Fi auto-join | ✅ | Known networks join by themselves after a restart |
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |

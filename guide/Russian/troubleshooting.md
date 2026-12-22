@@ -1,76 +1,91 @@
-[`⬅️ На главную`](README.md) &nbsp; [`🚀 Установка`](install.md) &nbsp; [`🔄 Обновление`](update.md) &nbsp; [`🗑️ Удаление`](uninstall.md)
+# 🔧 Решение проблем
 
-# Решение проблем и FAQ
+[⬅️ На главную](README.md)
 
-Ответы на самые частые вопросы, способы исправления ошибок и инструкция по снятию логов для баг-репортов.
+> [!NOTE]
+> Не помогло? Спросите в [Telegram](https://t.me/ipadosnabu) и приложите лог, как его снять — [ниже](#логи).
 
----
+## Установка
 
-## Частые вопросы (FAQ)
+### Компьютер не видит планшет
 
-<details>
-<summary><b>Стирает ли Dual-Boot (HakiOS Installer) мои данные Android?</b></summary>
-<p>Нет. В режиме Dual-Boot HakiOS устанавливается внутрь контейнера <b>Android DSU</b> и использует одноразовое переключение слота A/B (<code>tries=1</code>). Ранний загрузчик UEFI сам возвращает слот Android при каждом старте, поэтому выключение или перезагрузка всегда безопасно возвращают планшет в Android.</p>
-</details>
+В Android включите отладку по USB и разрешите её на экране планшета, затем проверьте `adb devices`. В fastboot проверьте `fastboot devices`. Попробуйте другой кабель и USB-порт на самом ПК. Для Windows смотрите [**`🪟 Windows 10 и 11`**](windows.md).
 
-<details>
-<summary><b>Поддерживается ли Xiaomi Pad 5 Pro (<code>elish</code>)?</b></summary>
-<p>Нет. Поддерживается исключительно <b>Xiaomi Pad 5 (<code>nabu</code>, Snapdragon 860 / SM8150)</b>. Проверить модель можно командой <code>adb shell getprop ro.product.device</code>.</p>
-</details>
+### `no permissions` в `adb devices` или `fastboot devices`
 
-<details>
-<summary><b>Можно ли загружаться сразу в iPadOS без Android и без ПК?</b></summary>
-<p>Да. Прошейте <code>hakios-nabu-twrp.zip</code> через TWRP / OrangeFox — выберите <b>Vol+</b> для постоянного Dual-Boot (с 1-tap возвратом через <code>hakios-restore-android-twrp.zip</code>) или <b>Vol-</b> для режима Standalone (вся память под iPadOS). Также можно прошить <code>fastboot flash boot_a boot.img</code> с ПК.</p>
-</details>
+В Debian и Ubuntu выполните `sudo apt install android-sdk-platform-tools-common` и переподключите планшет.
 
-<details>
-<summary><b>Почему <code>system.img.zst</code> иногда разделён на <code>.part00</code> / <code>.part01</code>?</b></summary>
-<p>GitHub Releases ограничивает размер одного файла до 2.00 ГБ. CI сжимает образ с помощью <code>zstd --ultra -22 --long=27</code> и делит его на части по 1950 МиБ, только если архив превышает 2 ГБ. Склейте и распакуйте части одной командой:</p>
-<pre><code>cat system.img.zst.part* | zstd -d -o system.img</code></pre>
-</details>
+### На планшете не хватает места
 
-<details>
-<summary><b>Почему не работают вход в Apple Account, App Store и iCloud?</b></summary>
-<p>Облачные сервисы и DRM Apple требуют аппаратной криптографической аттестации Apple Silicon (SEP / FairPlay), которой нет на Snapdragon 860. Для установки приложений и твиков используйте предустановленные <b>TrollStore</b> (IPA) и <b>Sileo</b> (Procursus + ElleKit).</p>
-</details>
+Рядом с Android: выберите меньший размер для данных iPadOS. Для Android должно остаться не меньше 5 ГБ.
 
----
+### Сборка останавливается с ошибкой
 
-## Частые проблемы и их решение
+Проверьте, что свободно около 50 ГБ, и запустите ту же команду ещё раз: готовые шаги не повторяются. Скрипт хранит логи в `~/hakios/.hakios/logs`.
 
-| Проблема / симптом | Как исправить |
-|---|---|
-| **HakiOS Installer не открывает образ системы** | Передайте распакованный сырой файл `system.img` (из `zstd -d system.img.zst -o system.img`), а не сжатый `.zst` или `.part00`. Поддерживаемые форматы описаны в [документации установщика](../../tools/android/hakios-installer/README.md). |
-| **Ошибка нехватки свободного места (Insufficient storage)** | Уменьшите размер раздела данных iPadOS в ползунке установщика так, чтобы для Android оставалось минимум **5 ГБ** свободного места. |
-| **Планшет не загружается или завис на тексте загрузки** | Удерживайте кнопку **Питание ~10 секунд** для принудительной перезагрузки — одноразовый A/B автоматически вернёт вас в Android. Чтобы выяснить причину, подключите USB-кабель к ПК и снимите лог командой `bash scripts/logs.sh --log`. |
-| **ПК не видит планшет в `adb` или `fastboot`** | Проверьте `adb devices` (в Android) или `fastboot devices` (в загрузчике). Убедитесь, что включена отладка по USB, установлен драйвер (на Windows) и используется кабель с поддержкой передачи данных (попробуйте другой порт USB). |
-| **TWRP ZIP не находит `system.img` в режиме Standalone** | Убедитесь, что вы распаковали `.zst` в `system.img` и положили его в `/sdcard/Download/system.img`, `/data/media/0/Download/system.img` или `/usb_otg/system.img`, а раздел `/data` расшифрован в TWRP. |
-| **TWRP ZIP предупреждает, что DSU не найден (Dual-Boot)** | Сначала установите `system.img` в DSU из Android через **HakiOS Installer** или `scripts/install-dsu.sh`. Если вы уже перезагрузились без DSU, войдите в TWRP (**Громкость вверх + Питание**), прошейте `hakios-restore-android-twrp.zip` и вернитесь в Android. |
-| **Кнопки громкости не срабатывают в TWRP ZIP** | Если `getevent` недоступен в вашей сборке рекавери, скрипт безопасно выберет Dual-Boot по умолчанию. Чтобы явно задать режим, переименуйте ZIP так, чтобы имя содержало `dualboot` или `standalone`. |
-| **Не получается войти в Apple ID / App Store** | Облачные сервисы Apple не поддерживаются. Используйте **TrollStore** и **Sileo**. |
+### Recovery пишет, что раздел данных занят
 
----
+Дождитесь меню recovery на экране и повторите шаг, который освобождает раздел данных.
 
-## Снятие диагностических логов
+## Запуск
 
-Если вы столкнулись с багом, зависанием или паникой ядра, снимите логи во время работы или загрузки iPadOS, подключив планшет к ПК по USB:
+### Планшет завис или показывает только текст
+
+Удерживайте **Питание** около 10 секунд. После `fastboot boot` следующий запуск снова откроет Android. Затем запустите iPadOS ещё раз. Если так каждый раз, снимите лог.
+
+### Вместо iPadOS открывается Android
+
+Это нормально, если вы не настроили [запуск без ПК](install-own-partitions.md#запуск-без-пк). Запустите iPadOS командой `fastboot boot ~/hakios/out/hakios.img`.
+
+### Открывается iPadOS, а нужен Android
+
+При запуске удерживайте **Громкость вверх** и выберите **ANDROID**.
+
+### iPadOS снова просит начальную настройку или теряет данные
+
+Данные повредило внезапное выключение. Выключайте iPadOS её собственным ползунком.
+
+## Использование
+
+### Не работают Apple Account, App Store и iCloud
+
+Им нужны чипы, которые есть только в устройствах Apple. Приложения ставьте через **TrollStore** и **Sileo**, они уже установлены.
+
+### Не подключается Wi-Fi
+
+Работают сети WPA2 и открытые. Если на роутере только WPA3, включите режим WPA2/WPA3.
+
+### Не работает что-то другое
+
+Посмотрите [**`📊 Что работает`**](../English/status.md) (на английском): возможно, это ещё не поддерживается.
+
+## Вопросы
+
+### Сотрётся ли Android?
+
+Рядом с Android: нет. На своих разделах: один раз сотрутся данные, сам Android останется. Вместо Android: сотрётся всё.
+
+### Работает ли на Pad 5 Pro?
+
+Нет, только на Xiaomi Pad 5 (`nabu`). Проверить можно командой `adb shell getprop ro.product.device`.
+
+### Как дать планшету интернет через USB?
+
+Пока работает iPadOS, выполните на ПК в `~/hakios` команду `sudo bash scripts/usb-internet.sh`.
+
+## Логи
+
+Пока работает iPadOS, подключите планшет к ПК и выполните:
 
 ```sh
-# Снять полный лог загрузчика UEFI и ядра XNU
+cd ~/hakios
 bash scripts/logs.sh --log
-
-# Сделать скриншот экрана по USB
-bash scripts/logs.sh --screenshot
-
-# Безопасно синхронизировать диск и перезагрузить планшет в Android
-bash scripts/logs.sh --reboot
 ```
 
-### Как правильно оформить баг-репорт
+Если iPadOS упала, запустите её снова и снимите лог предыдущего запуска:
 
-Перед созданием тикета на **[GitHub Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose)** или отправкой сообщения в **[Telegram-чат](https://t.me/ipadosnabu)** приложите:
+```sh
+bash scripts/logs.sh --lastlog
+```
 
-1. Ветку и тег релиза (например, `27.2` / `latest`).
-2. Режим установки (Dual-Boot APK, TWRP `Vol+`, TWRP Standalone `Vol-`, или `fastboot boot`) и вашу прошивку Android.
-3. Пошаговое описание того, как воспроизвести проблему.
-4. Выдержку из лога `bash scripts/logs.sh --log` *(удалите личные данные и идентификаторы устройства; не прикладывайте проприетарные файлы)*.
+Файлы сохраняются в `~/hakios/logs`. Перед отправкой уберите названия Wi-Fi и другие личные данные. Можно также [создать issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose).
