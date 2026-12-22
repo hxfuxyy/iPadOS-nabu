@@ -1,34 +1,30 @@
 # Build iPadOS for Nabu
 
-Build on Linux with Python 3.11+, standard C build tools, clang 19 or newer, GNU awk, Theos with Linux cctools and the iPhoneOS 16.5 SDK. The image build also uses `ldid`, OpenSSL development headers, Meson, Ninja, 7-Zip 23 or newer and `ipsw`.
+The [building guide](../guide/English/building.md) covers the whole build command by command, and `get-hakios.sh` runs it for you. This page is for people who change the code.
 
-Work from the repository root. Prepare the [UEFI inputs](../arch/arm64/boot/uefi/README.md) under `firmware/nabu/uefi/` and put your [GPU and DSP firmware](../darwin/README.md) in `firmware/nabu/fw/`.
+## Rebuilding one part
 
-## Unified build
+Set up the terminal as in [step 4 of the guide](../guide/English/building.md#4-set-up-the-terminal), then rebuild only what you changed:
 
-No Apple files are stored in this repository. `scripts/build-all.sh` downloads the official `iPad12,1` (24B119) IPSW from Apple's CDN and builds everything locally:
+| Changed | Command | Result |
+| --- | --- | --- |
+| `kernel/`, `drivers/`, `arch/arm64/kernel/`, `fs/` | `bash scripts/build-all.sh --kernel --boot-img` | `build/hakios.img` |
+| `arch/arm64/boot/` | `bash scripts/build-all.sh --boot-img` | `build/hakios.img` |
+| `darwin/`, `userland/`, `components/` | `bash scripts/build-all.sh --apfs --boot-img` | `build/system27-ipad.apfs`, `build/hakios.img` |
+| `tools/android/hakios-installer/` | `bash scripts/build-all.sh --apk` | `hakios-installer.apk` in the installer's `out/` |
 
-```bash
-export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
-bash scripts/build-all.sh --all
-```
-
-`bash scripts/build-all.sh --help` lists the individual steps (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` to include Procursus, Sileo and TrollStore, and the environment variables it reads. The outputs are `build/system27-ipad.apfs` and `build/hakios.img`. To download only the IPSW:
-
-```bash
-bash darwin/tools/fetch-ipsw.sh ../ios27
-```
+`bash scripts/build-all.sh --help` lists every step and the environment variables it reads. A kernel or loader change needs only a new boot image: start it with `fastboot boot build/hakios.img`, the installed system stays as it is.
 
 ## Step-by-step build
 
 ### Kernel
 
-Set `TOUCH_FW` to the tablet's own `novatek_nt36523_k82_fw01.bin`. Generate the header before compiling XNU.
+Generate the touch firmware header before compiling XNU.
 
 ```bash
 export XNU_SRC="$PWD/../xnu-nabu"
 export TOOLCHAIN=cctools
-export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
+export TOUCH_FW=$PWD/firmware/nabu/novatek_nt36523_k82_fw01.bin
 kernel/assemble.sh "$XNU_SRC"
 python3 tools/mk-nt36523-fw.py "$TOUCH_FW" "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
 kernel/build.sh

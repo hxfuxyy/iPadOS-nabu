@@ -1,52 +1,22 @@
 # Booting HakiOS on Nabu
 
-HakiOS is installed as an Android Dynamic System Update (DSU) and can be booted either **directly on the tablet without a PC** (via one-shot A/B slot handoff in HakiOS Installer) or from a computer via `fastboot boot`. Android remains intact and every normal shutdown or reboot returns safely to Android.
+How to install, update and remove HakiOS is in the [installation guide](../guide/English/install.md). This page describes what happens underneath.
 
-## Requirements
+## Where HakiOS lives
 
-- Xiaomi Pad 5 (`nabu`) with an unlocked bootloader and rooted Android 11 or newer (Magisk) with DSU support.
-- `system27-ipad.apfs`, matching `hakios.img`, and `hakios-installer.apk` from the same release or a [local build](building.md).
-- Optional: a computer with `adb` and `fastboot` (Android SDK Platform-Tools) for USB booting or log capture.
+| Method | System | Data |
+| --- | --- | --- |
+| Next to Android | `system_gsi` in Android's Dynamic System Update (DSU) container | `userdata_gsi` in the same container |
+| Own partitions | `hakios_system` (`sda32`) | `hakios_data` (`sda33`) |
+| Instead of Android | `hakios_system` (`sda31`) | `hakios_data` (`sda32`) |
 
-## Install or update the system image
+The loader looks for the partitions first, then for a standalone `super`, then for a DSU.
 
-**On the tablet, with HakiOS Installer (`hakios-installer.apk`):**
+## How it is started
 
-1. Install the app and grant root. It refuses devices other than `nabu`.
-2. Tap **Install iPadOS**, select `system27-ipad.apfs` (a raw image or a ZIP described in the [installer README](../tools/android/hakios-installer/README.md)), and choose the iPadOS data size (16 GiB default; at least 5 GiB stays free for Android).
-3. To upgrade `system27-ipad.apfs` later without wiping iPadOS apps, photos, or settings, use **Update system (keep data)** in the app.
-
-**From a computer**, with the tablet in Android and root available over `adb`:
-
-```sh
-bash scripts/install-dsu.sh system27-ipad.apfs
-```
-
-The script replaces any existing DSU and creates a 2 GiB data partition; use the Android installer to choose a larger data size or perform a non-destructive system update.
-
-## Boot HakiOS
-
-### Tablet-only boot (No PC)
-
-1. Open **HakiOS Installer** in Android.
-2. Select `hakios.img` and tap **Boot HakiOS**.
-3. The installer performs a brick-proof one-shot handoff:
-   - Flashes `hakios.img` to the **inactive** Android boot slot (`boot_b` when running Android on `_a`).
-   - Marks the inactive slot one-shot (`tries=1, successful=0`) in GPT (resyncing any stale backup GPT from Qualcomm `abl` automatically) and switches UFS `bBootLunEn` via the static `libhakios_bootlun.so` helper.
-   - Reboots straight into `hakios.img`.
-4. Immediately on UEFI entry, `ab_slot_restore_if_oneshot()` in `loader.efi` restores both the active Android GPT slot (`_a`) and UFS `bBootLunEn` before XNU starts.
-5. As a result, a clean UI shutdown, reboot, crash, or forced 10-second Power reset always returns directly to Android without needing a computer.
-
-### Computer boot (`fastboot boot`)
-
-1. Reboot to fastboot (`adb reboot bootloader` or **Reboot to fastboot** in the installer).
-2. Boot `hakios.img` into RAM:
-
-   ```sh
-   fastboot boot hakios.img
-   ```
-
-   `bash scripts/boot.sh [hakios.img]` automates both steps.
+- **From RAM:** `fastboot boot hakios.img`. Nothing is written, the next start is Android's.
+- **From the free boot slot:** the image is in the slot Android does not use and that slot is active. The loader marks it as successful, so Qualcomm's ABL does not give up on it after seven starts. **ANDROID** in the boot menu switches back.
+- **Once, from [HakiOS Installer](../tools/android/hakios-installer/README.md):** the app writes the image to the free slot for a single start, and the loader makes Android's slot active again right away.
 
 ## Boot menu
 
@@ -69,6 +39,8 @@ Select **CHARGING** in the boot menu to open the charging screen. Power-on, rebo
 
 The loader is a fastboot device (`xnuloader`) from the start. After the boot sound, once the system's MTP daemon runs, the same USB device also offers MTP: the PC sees the tablet's internal storage (`/private/var/mobile/Media`).
 
+`fastboot -s xnuloader reboot` restarts the tablet cleanly, and `fastboot -s xnuloader reboot bootloader` takes it to fastboot.
+
 While the system runs, the loader writes its log and the kernel's to the `logdump` partition every 10 s for two minutes and every 30 s after, so a hang or a reset leaves the log behind. At the next start:
 
 ```sh
@@ -89,14 +61,9 @@ scripts/logs.sh --archive console-1.log logs/capture
 
 `scripts/logs.sh --lastlog` retrieves the previous console from the loader. It works independently of the file exporter.
 
-## Returning to Android
-
-- **From iPadOS UI:** Use the standard iPadOS power-off slider/button. HakiOS unmounts cleanly, powers off in ~15 seconds, and the next power-on boots directly into Android.
-- **From a computer:** `bash scripts/logs.sh --reboot` syncs storage and reboots cleanly; `bash scripts/logs.sh --log` captures the full kernel and loader log.
-
 ## How the boot chain works
 
-Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot or from RAM via `fastboot boot`). The image carries BootShim, the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware, and the `XNUPLOAD` payload (`loader.efi`, XNU kernel, `root26-dsu.apfs`, and boot arguments). BootShim places the payload in RAM, Mu-Silicium starts `loader.efi`, `ab_slot` restores the Android boot slot if one-shot, and the [loader](../arch/arm64/boot/README.md) starts XNU on core 7 while keeping UEFI storage on core 0 and the USB gadget on a reserved separate core. XNU mounts the iPadOS system from `system_gsi` and persistent user data from `userdata_gsi` (see [DSU data volume](dsudata.md)).
+Qualcomm's ABL loads `hakios.img` (either from the one-shot inactive boot slot or from RAM via `fastboot boot`). The image carries BootShim, the [Mu-Silicium](../arch/arm64/boot/uefi/README.md) UEFI firmware, and the `XNUP` payload (`loader.efi`, XNU kernel, `root26-dsu.apfs`, and boot arguments). BootShim places the payload in RAM, Mu-Silicium starts `loader.efi`, `ab_slot` restores the Android boot slot if one-shot, and the [loader](../arch/arm64/boot/README.md) starts XNU on core 7 while keeping UEFI storage on core 0 and the USB gadget on a reserved separate core. XNU then mounts the system and the data volume found above (see also [DSU data volume](dsudata.md)).
 
 ### Stock Nabu partition layout
 

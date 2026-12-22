@@ -40,16 +40,8 @@ repository's licences.
 ## Excluded from this repository
 
 Apple's software is never repository content: no IPSW, Darwin files, shaders, SDKs or images built from them.
-`tools/check-publishable.sh` and `tools/check-history.sh` look for them. The build downloads the IPSW from
-Apple's CDN on your machine.
+`tools/check-publishable.sh` looks for them. The build downloads the IPSW from Apple's CDN on your machine. Keep the
+IPSW and the images built from it private.
 
 The Nabu source snapshot is based on HakiOS xnu-kernel-qcom revision `e468db28`.
 Upstream copyright and license notices remain in the sources.
-
-## Local build inputs
-
-This repository distributes open-source project code. Apple software (including
-IPSW contents, system images, SDKs and Apple binaries) and proprietary device
-firmware are not distributed. Users obtain firmware from their own device or
-official Xiaomi ROM and download the IPSW from Apple's public CDN for local
-builds. Keep the inputs and derived images private.

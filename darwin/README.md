@@ -8,4 +8,4 @@ See the [Nabu build guide](../Documentation/building.md) for the iPad12,1 IPSW a
 - `tools/mkimage26.py` builds the system APFS image from the unpacked IPSW.
 - `tools/mk-hakios-img.py` packages the loader, kernel and small RAM disk for fastboot.
 
-The RAM disk builder copies firmware from `firmware/nabu/fw/`. Use the tablet's GPU firmware (`a630_sqe.fw`, `a640_gmu.bin`, `a640_zap.*`) and DSP firmware (`adsp.mdt`, `adsp.bNN` when using file-based DSP loading). The Novatek firmware is compiled into the kernel separately. Keep these files and the IPSW local.
+The RAM disk builder copies firmware from `firmware/nabu/fw/`. It uses the tablet's GPU firmware (`a630_sqe.fw`, `a640_gmu.bin`, `a640_zap.*`) and DSP firmware (`adsp.mdt`, `adsp.bNN` when using file-based DSP loading). The Novatek firmware is compiled into the kernel separately. Keep the IPSW local.

@@ -5,7 +5,7 @@
 ## Target branch
 
 - [ ] `27.2` (iPadOS 27.2 / `24B119`)
-- [ ] `18.6.2` (iPadOS 18.6.2 / `22G100`)
+- [ ] `18.6.2-wip` (iPadOS 18.6.2 / `22G100`)
 
 ## How it was verified
 
@@ -18,5 +18,5 @@
 ## Checklist
 
 - [ ] One logical fix per commit
-- [ ] No Apple files, vendor firmware, device trees, or build outputs committed
+- [ ] Nothing from [What must never be committed](https://github.com/hxfuxyy/iPadOS-nabu/blob/27.2/CONTRIBUTING.md#what-must-never-be-committed)
 - [ ] Generated docs are up to date (`tools/bootargs.py --check`)

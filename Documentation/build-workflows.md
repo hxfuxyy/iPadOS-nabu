@@ -1,5 +1,8 @@
 # Build workflows
 
-GitHub Actions runs the source checks and host tests in `check.yml`. The Android installer workflow builds the open-source APK and retains it as a workflow artifact for three days.
+GitHub Actions runs two workflows:
 
-Build the kernel, APFS images, and UEFI locally using the [one-command build](../guide/English/building.md). Apple software and proprietary device inputs are acquired locally by the user, and generated images remain local.
+- `check.yml`: the source checks and host tests, on every push and pull request.
+- `build-apk.yml`: builds the Android installer when its sources change and keeps the APK for three days.
+
+Neither builds iPadOS. The kernel and the system images are built only on your own computer: see [Building](../guide/English/building.md).

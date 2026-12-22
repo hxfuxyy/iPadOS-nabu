@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not attach Apple's files, Xiaomi/Qualcomm vendor firmware or device trees: the repository must never receive them. A value read from one (an address, a range) is a fact and is fine.
+        First look at [Troubleshooting](https://github.com/hxfuxyy/iPadOS-nabu/blob/27.2/guide/English/troubleshooting.md). Do not attach Apple's files or a full backup of your tablet, and remove Wi-Fi names and serial numbers from logs.
   - type: textarea
     id: what-happened
     attributes:
@@ -26,7 +26,7 @@ body:
     attributes:
       label: iPadOS version / branch
       options:
-        - "iPadOS 18.6.2 (22G100) — branch 18.6.2"
+        - "iPadOS 18.6.2 (22G100) — branch 18.6.2-wip"
         - "iPadOS 27.2 (24B119) — branch 27.2"
         - "Host tools / CI only"
     validations:
@@ -34,9 +34,9 @@ body:
   - type: input
     id: versions
     attributes:
-      label: Release tag or git commit
-      description: "The release tag or commit SHA the image was built from."
-      placeholder: "ipados-18.6.2, commit 26b893b"
+      label: Git commit
+      description: "The commit the image was built from (`git log -1 --format=%h` in `~/hakios`)."
+      placeholder: "ab78aeb"
   - type: textarea
     id: boot-args
     attributes:
@@ -57,5 +57,5 @@ body:
       label: Nothing that must not be published
       description: "See \"What must never be committed\" in `CONTRIBUTING.md`; `tools/check-publishable.sh` looks for the same things in the repository."
       options:
-        - label: The log and attachments contain no Apple files, vendor firmware or device trees
+        - label: The log and attachments contain no Apple files, serial numbers or Wi-Fi names
           required: true
