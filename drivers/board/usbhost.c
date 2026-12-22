@@ -97,6 +97,7 @@ static vm_offset_t bq_tlmm;
 #define USBIN_ICL_CFG         0x70
 #define USB_POLL_MS           250u
 #define PD_ATTACH_POLL_MS     25u
+#define PD_ATTACH_DARK_MS     100u
 #define USB_POLL_DARK_MS      2000u
 #define SMB5_POLL_MS          5000u
 #define CHGR_STATUS_2         0x07
@@ -6293,10 +6294,11 @@ report_pd(const struct pd_frame *frame)
 static void
 usb_wait_typec_attach(uint8_t misc, unsigned interval_ms, bool dark)
 {
-	for (unsigned elapsed = 0; elapsed < interval_ms; elapsed += PD_ATTACH_POLL_MS) {
+	unsigned poll_ms = dark ? PD_ATTACH_DARK_MS : PD_ATTACH_POLL_MS;
+	for (unsigned elapsed = 0; elapsed < interval_ms; elapsed += poll_ms) {
 		uint8_t current;
 		if (dark) {
-			hakios_display_sleep_ms(PD_ATTACH_POLL_MS);
+			hakios_display_sleep_ms(poll_ms);
 			if (!hakios_display_dark()) {
 				break;
 			}
@@ -6774,26 +6776,29 @@ sleep:
 			    otg_boost_active || otg_fault_latched) {
 				step_ms = TYPEC_ACTIVE_POLL_MS;
 			}
-			bool dark = monitor_host && !monitor_pd && !usb_xhci_running && !host_engaged &&
-			    !cp_active && !otg_boost_active && !otg_fault_latched &&
+			bool dark = !usb_xhci_running && !host_engaged && !candidate.pending && !link.pending &&
+			    !cp_active && !pd_state.rx_enabled && !otg_boost_active && !otg_fault_latched &&
 			    link.partner == TYPEC_DETACHED && port_detached && hakios_display_dark();
-			if (poll_attach && !cp_active && step_ms >= PD_ATTACH_POLL_MS) {
-				usb_wait_typec_attach(attach_misc, dark ? USB_POLL_DARK_MS : step_ms, dark);
-				continue;
-			}
 			if (dark) {
 				if (!dark_said) {
 					dark_said = true;
-					hakios_say("sleep_key: usb port monitor every %u ms while dark and idle (lit: %u ms)\n",
-					    USB_POLL_DARK_MS, USB_POLL_MS);
+					hakios_say("sleep_key: usb port monitor every %u ms while dark and idle (attach check %u ms)\n",
+					    USB_POLL_DARK_MS, PD_ATTACH_DARK_MS);
 				}
-				hakios_display_sleep_ms(USB_POLL_DARK_MS);
-				charge_wait_ms = charge_wait_ms > USB_POLL_DARK_MS ? charge_wait_ms - USB_POLL_DARK_MS : 0;
-				continue;
+				step_ms = USB_POLL_DARK_MS;
+			} else {
+				dark_said = false;
 			}
-			dark_said = false;
-			delay_for_interval(step_ms, NSEC_PER_MSEC);
-			charge_wait_ms = charge_wait_ms > step_ms ? charge_wait_ms - step_ms : 0;
+			uint64_t wait_start = now_us();
+			if (poll_attach && !cp_active && step_ms >= PD_ATTACH_POLL_MS) {
+				usb_wait_typec_attach(attach_misc, step_ms, dark);
+			} else if (dark) {
+				hakios_display_sleep_ms(step_ms);
+			} else {
+				delay_for_interval(step_ms, NSEC_PER_MSEC);
+			}
+			uint64_t elapsed_ms = (now_us() - wait_start) / 1000;
+			charge_wait_ms = charge_wait_ms > elapsed_ms ? charge_wait_ms - (unsigned)elapsed_ms : 0;
 		}
 	}
 }
