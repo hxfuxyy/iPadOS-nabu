@@ -408,23 +408,30 @@ hakios_battery_sleep_snapshot(struct hakios_sleep_battery *out)
 	return true;
 }
 
-static void
+static uint32_t
 battery_dark_note(bool dark, bool fresh)
 {
 	static bool was_dark;
-	static uint64_t since;
+	static uint64_t since, report_since;
+	static uint32_t generation, drain_samples, external_samples;
+	static int64_t drain_sum;
 	static int64_t sum;
 	static uint32_t samples;
 	static int least, most, mv_first, mv_last;
 	uint64_t now = mach_absolute_time(), ns;
+	uint32_t report_wait_ms = 60000;
 
-	if (dark && !was_dark) {
-		since = now;
+	uint32_t current_generation = hakios_display_sleep_generation();
+	if (dark && (!was_dark || generation != current_generation)) {
+		generation = current_generation;
+		since = report_since = now;
+		drain_sum = 0;
+		drain_samples = external_samples = 0;
 		sum = 0;
 		samples = 0;
 		mv_first = mv_last = battery_voltage_mv;
 	}
-	if (dark && fresh) {
+	if (dark && fresh && battery_present) {
 		int ma = battery_source_dsp ? battery_current_ma : -battery_current_ma;
 
 		least = samples == 0 || ma < least ? ma : least;
@@ -432,6 +439,29 @@ battery_dark_note(bool dark, bool fresh)
 		sum += ma;
 		samples++;
 		mv_last = battery_voltage_mv;
+		if (battery_charger_present) {
+			external_samples++;
+		} else {
+			drain_sum -= ma;
+			drain_samples++;
+		}
+	}
+	if (dark) {
+		absolutetime_to_nanoseconds(now - report_since, &ns);
+		if (ns >= 60ULL * NSEC_PER_SEC) {
+			if (drain_samples != 0) {
+				printf("battery: dark drain %llu s avg=%lld mA (positive=discharge), samples=%u external=%u\n",
+				    ns / NSEC_PER_SEC, (long long)(drain_sum / drain_samples), drain_samples, external_samples);
+			} else {
+				printf("battery: dark drain %llu s avg=unavailable, samples=0 external=%u\n",
+				    ns / NSEC_PER_SEC, external_samples);
+			}
+			report_since = now;
+			drain_sum = 0;
+			drain_samples = external_samples = 0;
+		} else {
+			report_wait_ms = (uint32_t)((60ULL * NSEC_PER_SEC - ns + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC);
+		}
 	}
 	if (!dark && was_dark) {
 		absolutetime_to_nanoseconds(now - since, &ns);
@@ -443,6 +473,7 @@ battery_dark_note(bool dark, bool fresh)
 		}
 	}
 	was_dark = dark;
+	return report_wait_ms;
 }
 
 static void
@@ -453,7 +484,7 @@ battery_thread(__unused void *parameter, __unused wait_result_t result)
 
 		battery_poll();
 		uint64_t updates = __atomic_load_n(&battery_updates, __ATOMIC_ACQUIRE);
-		battery_dark_note(hakios_display_dark(), updates != previous);
+		uint32_t report_wait_ms = battery_dark_note(hakios_display_dark(), updates != previous);
 		previous = updates;
 		if (tick % 12 == 0) {
 			printf("battery: SOC=%d%%%s, V=%d mV, I=%d mA, T=%d C, battery=%d charger=%d charging=%d "
@@ -462,7 +493,8 @@ battery_thread(__unused void *parameter, __unused wait_result_t result)
 			    battery_current_ma, battery_temperature_c, battery_present, battery_charger_present,
 			    battery_charging, battery_charger_action, updates, battery_failures);
 		}
-		hakios_display_sleep_ms(battery_poll_interval_ms());
+		uint32_t poll_ms = battery_poll_interval_ms();
+		hakios_display_sleep_ms(poll_ms < report_wait_ms ? poll_ms : report_wait_ms);
 	}
 }
 
