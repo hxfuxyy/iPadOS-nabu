@@ -61,7 +61,7 @@ static int screen_quiet;
 static pthread_t worker;
 static atomic_int worker_stalled, worker_release;
 static atomic_int cpu_active;
-static int stalled_transfer, stop_fails, start_fails;
+static int stalled_transfer, stop_fails, start_fails, gadget_configured;
 static usb_device_protocol *USB;
 static usb_device_descriptor_set usb_set;
 static int usbhost_kernel_owns, usb_rx_queued, usb_tx_busy, usb_connected;
@@ -220,7 +220,10 @@ static void usbnet_poll_session(void) {}
 static int usb_hw_check(void) { return 0; }
 static int usb_hw_read(uint32_t *a, uint32_t *b, uint32_t *c)
 {
-	(void)a; (void)b; (void)c; return 0;
+	*a = gadget_configured ? 7u << 3 : 0;
+	*b = 0;
+	*c = gadget_configured ? 0xf : 3;
+	return 1;
 }
 static void usb_state_changed(const usb_device_event_data *data) { (void)data; assert(0); }
 static int mtp_event(uint32_t msg, const usb_device_event_data *data)
@@ -394,6 +397,30 @@ main(void)
 	assert(!usbhost_kernel_owns && usbhost_handoff->loader_ack.value == HK_USB0_OWNER_LOADER);
 	assert(screen_quiet && !usb_connected && !usb_hw_init && !usb_hw_reset_seen &&
 	    !usb_hw_cfg_since && !usb_hw_ep1_missing_since && !usb_rx_err_at);
+	unsigned starts = usb_starts, stops = usb_stops;
+	assert(!usbhost_handoff_poll());
+	assert(usb_starts == starts && usb_stops == stops);
+	usbhost_handoff->data_attach.value++;
+	assert(!usbhost_handoff_poll());
+	assert(usb_starts == ++starts && usb_stops == ++stops);
+	assert(!usbhost_handoff_poll());
+	assert(usb_starts == starts && usb_stops == stops);
+	gadget_configured = 1;
+	usbhost_handoff->data_attach.value++;
+	assert(!usbhost_handoff_poll());
+	assert(usb_starts == starts && usb_stops == stops);
+	gadget_configured = 0;
+	usbhost_handoff->data_attach.value++;
+	start_fails = 1;
+	assert(usbhost_handoff_poll());
+	assert(usb_starts == ++starts && usb_stops == ++stops);
+	assert(usbhost_handoff_poll());
+	assert(usb_starts == starts && usb_stops == stops);
+	start_fails = 0;
+	ticks++;
+	assert(!usbhost_handoff_poll());
+	assert(usb_starts == ++starts && usb_stops == stops);
+	assert(usbhost_handoff->loader_ack.value == HK_USB0_OWNER_LOADER);
 	puts("loader USB isolation: live fastboot log, blocked gadget, UFS reads and ownership passed");
 	return 0;
 }

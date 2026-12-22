@@ -548,6 +548,15 @@ usbhost_return_to_loader(enum typec_attachment attachment, bool safe, unsigned *
 	return *ready_polls == 3u;
 }
 
+static inline bool
+usbhost_data_attach_ready(bool *sent, uint8_t apsd_status, uint8_t apsd_result)
+{
+	if (*sent || !(apsd_status & SMB5_APSD_DONE) ||
+	    !(apsd_result & (SMB5_APSD_SDP | SMB5_APSD_CDP))) return false;
+	*sent = true;
+	return true;
+}
+
 static inline enum usbhost_vbus_state
 usbhost_vbus_state(enum typec_attachment attachment, uint8_t misc, uint8_t sm)
 {

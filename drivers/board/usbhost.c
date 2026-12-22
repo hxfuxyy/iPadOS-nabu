@@ -402,6 +402,8 @@ static uint32_t dwc3_saved_qscratch, dwc3_saved_gctl, dwc3_saved_phycfg, dwc3_sa
 static bool dwc3_host_configured;
 static uint32_t dwc3_saved_guctl1;
 static uint32_t dwc3_saved_hs_phy_ctrl, dwc3_saved_ss_phy_ctrl;
+static uint32_t phy0_saved_common1, phy0_saved_ctrl1;
+static bool phy0_saved_vbus_valid;
 static uint32_t dwc3_saved_guctl3;
 static bool dwc3_saved_guctl3_valid;
 
@@ -670,8 +672,7 @@ static void
 usbhost_release_usb0(void)
 {
 	if (!usb0_owned_by_kernel && (usb_handoff == NULL ||
-	    usb_handoff->kernel_req.value != HK_USB0_OWNER_KERNEL ||
-	    usb_handoff->loader_ack.value != HK_USB0_OWNER_KERNEL)) {
+	    usb_handoff->kernel_req.value != HK_USB0_OWNER_KERNEL)) {
 		return;
 	}
 	if (usb_handoff != NULL && usb_handoff->loader_usb.value != 0) {
@@ -4045,6 +4046,11 @@ usbhost_start_controller(void)
 			dwc3_saved_guctl3 = rd(usb0_base + DWC3_GUCTL3);
 		}
 	}
+	phy0_saved_vbus_valid = dwc3_saved_valid;
+	if (phy0_saved_vbus_valid) {
+		phy0_saved_common1 = rd(phy0_base + SNPS_HSPHY_CTRL_COMMON1);
+		phy0_saved_ctrl1 = rd(phy0_base + SNPS_HSPHY_CTRL1);
+	}
 	dwc3_host_configured = true;
 	usbhost_init_phy0();
 
@@ -4242,6 +4248,17 @@ usbhost_restore_dwc3(bool reset_phy)
 	if (reset_phy) {
 		usbhost_init_phy0();
 	}
+	if (phy0_saved_vbus_valid) {
+		uint32_t cfg = rd(phy0_base + SNPS_HSPHY_CFG0);
+		wr(phy0_base + SNPS_HSPHY_CFG0, cfg | SNPS_HSPHY_CMN_CTRL_OVRD_EN);
+		wr(phy0_base + SNPS_HSPHY_CTRL_COMMON1,
+		    (rd(phy0_base + SNPS_HSPHY_CTRL_COMMON1) & ~SNPS_HSPHY_VBUSVLDEXTSEL0) |
+		    (phy0_saved_common1 & SNPS_HSPHY_VBUSVLDEXTSEL0));
+		wr(phy0_base + SNPS_HSPHY_CTRL1,
+		    (rd(phy0_base + SNPS_HSPHY_CTRL1) & ~SNPS_HSPHY_VBUSVLDEXT0) |
+		    (phy0_saved_ctrl1 & SNPS_HSPHY_VBUSVLDEXT0));
+		wr(phy0_base + SNPS_HSPHY_CFG0, cfg);
+	}
 	if (dwc3_saved_valid) {
 		wr(usb0_base + QSCRATCH_GENERAL_CFG, dwc3_saved_qscratch);
 	}
@@ -4262,9 +4279,11 @@ usbhost_restore_dwc3(bool reset_phy)
 		wr(usb0_base + DWC3_GUSB2PHYCFG0, dwc3_saved_phycfg);
 		wr(usb0_base + DWC3_GFLADJ, dwc3_saved_gfladj);
 		wr(usb0_base + DWC3_GCTL, dwc3_saved_gctl);
-	} else {
-		struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
-		(void)dwc3_set_device_mode(&usb0_io);
+	}
+	struct dwc3_mmio usb0_io = { .read32 = mmio_read32, .write32 = mmio_write32, .ctx = &usb0_base };
+	if (!dwc3_set_device_mode(&usb0_io)) {
+		hakios_say("usbhost: DWC3 device mode restore failed\n");
+		return;
 	}
 	dwc3_host_configured = false;
 }
@@ -6323,6 +6342,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool otg_boost_active = false, host_engaged = false;
 	bool handoff_failed = false, otg_fail_logged = false;
 	unsigned source_ready_polls = 0;
+	bool data_attach_sent = false;
 	bool otg_fault_latched = false;
 	const unsigned poll_ms = monitor_host || monitor_pd || pd_active_capable() ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
@@ -6449,6 +6469,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 		}
 
 		if (monitor_host) {
+			if (link_result == TYPEC_LINK_LOST || attachment == TYPEC_DETACHED ||
+			    attachment == TYPEC_PARTNER_SINK) data_attach_sent = false;
 			otg_inhibited = otg_inhibited ||
 			    (typec_ok && attachment == TYPEC_PARTNER_SINK && !usbhost_acquire_usb0());
 			if (otg_oc_fault && !otg_fault_latched &&
@@ -6458,7 +6480,8 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 				hakios_say("smb5: OTG overcurrent/fault (rt=0x%02x); stopping host\n",
 				    (unsigned)dcdc_rt);
 			}
-			if (port_detached && !otg_oc_fault) {
+			if ((port_detached || (attachment == TYPEC_PARTNER_SOURCE && sink_vbus && !sink_fault)) &&
+			    have_rt && !otg_oc_fault) {
 				otg_fault_latched = false;
 			}
 			if (attachment != TYPEC_PARTNER_SINK) {
@@ -6556,6 +6579,17 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			if (usbhost_return_to_loader(attachment, gadget_safe, &source_ready_polls)) {
 				usbhost_release_usb0();
 				detached_hold_logged = false;
+				if (!data_attach_sent && usb_handoff != NULL &&
+				    usb_handoff->version == HK_USBHOST_VERSION && usb_handoff->loader_usb.value != 0 &&
+				    usb_handoff->loader_ack.value == HK_USB0_OWNER_LOADER) {
+					uint8_t apsd[2];
+					if (read_registers(usbin_observer, USBIN_APSD_STATUS, apsd, sizeof(apsd)) &&
+					    usbhost_data_attach_ready(&data_attach_sent, apsd[0], apsd[1])) {
+						usb_handoff->data_attach.value++;
+						__asm__ volatile("dsb sy" ::: "memory");
+						hakios_say("usbhost: requested gadget reconnect for data attach\n");
+					}
+				}
 			} else if (!host_engaged && usb0_owned_by_kernel && !detached_hold_logged) {
 				detached_hold_logged = true;
 				hakios_say("usbhost: holding USB0 after detach or fault\n");
@@ -6851,6 +6885,7 @@ hakios_usbhost_quiesce(void)
 	}
 	if (halted) {
 		if (usb0_owned_by_kernel && usb0_base != 0) usbhost_restore_dwc3(false);
+		if (dwc3_host_configured) return;
 		if (usb_handoff != NULL) {
 			usb_handoff->kernel_req.value = HK_USB0_OWNER_LOADER;
 			__asm__ volatile("dsb sy" ::: "memory");
@@ -6883,7 +6918,7 @@ usbhost_map_loader_handoff(void)
 	}
 	struct hk_usbhost_handoff *h = (struct hk_usbhost_handoff *)ml_io_map_unmappable(
 	    (vm_offset_t)pa, HK_USBHOST_MAP_SIZE, VM_WIMG_WCOMB);
-	if (h == NULL || h->magic != HK_USBHOST_MAGIC || h->version != HK_USBHOST_VERSION) {
+	if (h == NULL || h->magic != HK_USBHOST_MAGIC || (h->version != HK_USBHOST_VERSION && h->version != 2u)) {
 		if (h != NULL) {
 			ml_io_unmap((vm_offset_t)h, HK_USBHOST_MAP_SIZE);
 		}

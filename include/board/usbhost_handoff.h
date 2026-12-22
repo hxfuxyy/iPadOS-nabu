@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define HK_USBHOST_MAGIC      0x31485548u /* "HUH1" */
-#define HK_USBHOST_VERSION    2u
+#define HK_USBHOST_VERSION    3u
 #define HK_USBHOST_PAGE       16384u
 
 /* USB0 (0x0a600000) controller ownership states. */
@@ -23,6 +23,7 @@ struct hk_usbhost_handoff {
 	struct hk_usbhost_line kernel_req; /* Written only by XNU (0 = loader, 1 = kernel). */
 	struct hk_usbhost_line loader_ack; /* Written only by gadget core (0 = loader, 1 = kernel). */
 	struct hk_usbhost_line loader_usb; /* Written once before boot: 1 if UEFI USB gadget active. */
+	struct hk_usbhost_line data_attach;
 };
 
 #define HK_USBHOST_MAP_SIZE \

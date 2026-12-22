@@ -81,6 +81,13 @@ test_typec(void)
 	assert(usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
 	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, false, &ready_polls));
 	assert(ready_polls == 0);
+	bool data_sent = false;
+	assert(!usbhost_data_attach_ready(&data_sent, 0, SMB5_APSD_SDP));
+	assert(!usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_DCP));
+	assert(usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_SDP));
+	assert(!usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_SDP));
+	data_sent = false;
+	assert(usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_CDP));
 	assert(typec_attachment(TYPEC_ATTACHED | TYPEC_LOCAL_SOURCE, TYPEC_SRC_RD_OPEN) == TYPEC_UNSTABLE);
 	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0) == TYPEC_PARTNER_SOURCE);
 	assert(typec_attachment(source, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
