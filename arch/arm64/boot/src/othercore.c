@@ -371,7 +371,7 @@ seconds_since(uint64_t then)
 static void
 log_snapshot(const struct kernel_live *live, uint64_t slide)
 {
-	efi_block_io *bio = log_partition();
+	efi_block_io *bio = logs_no_disk ? NULL : log_partition();
 
 	if (bio == NULL || !hc_list_is_uefis()) return;
 	static char snapshot[HK_RAMLOG_SIZE];

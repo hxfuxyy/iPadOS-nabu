@@ -691,8 +691,11 @@ static void dsudata_devices(void)
 	const char *v = getenv("UFS_CASE");
 	if (v)
 		which = (unsigned)atoi(v);
-	loader(which == 1 ? "dsudata=1" : which == 2 ? "ufs_write=1" : "dsudata=1 ufs_write=1 ufs_native=1");
+	loader(which == 1 ? "dsudata=1" : which == 2 || which >= 5 ? "ufs_write=1 ufs_native=1" :
+	    "dsudata=1 ufs_write=1 ufs_native=1");
 	page->version = which == 3 ? BLOCK_VERSION : BLOCK_VERSION_DATA;
+	if (which >= 5)
+		page->storage_backend = which == 5 ? BLOCK_STORAGE_HAKIOS : BLOCK_STORAGE_STANDALONE;
 	partition(SUPER, "dsudata", 4096, 32, 0, BLOCK_PART_DSUDATA);
 	page->part[SUPER].unit = 0xffff;
 	page->data_part_plus_one = SUPER + 1;
@@ -715,6 +718,8 @@ static void dsudata_devices(void)
 		return;
 	}
 	CHECK(writable && !ufs_native_on && !ufs_native_mapped, "writable, native off");
+	if (which >= 5)
+		CHECK(ufs_write_part == -1, "physical data backend rejects even a legacy darwin write offer");
 	CHECK(fake_disk_open("ufs_dsudata", FWRITE) == 0 && fake_dev_open("rufs_dsudata", FWRITE) >= 0,
 	      "block and raw writable without archive claim");
 	CHECK(fake_disk_write("ufs_dsudata", 31, data, 4096, &resid) == 0 && !resid, "last block write");
@@ -771,7 +776,7 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); unsigned cases;
 	} scenarios[] = {
-	    {"dsudata_devices", dsudata_devices, 5},
+	    {"dsudata_devices", dsudata_devices, 7},
 	    {"partitions_listed", partitions_listed, 1},
 	    {"reads_any_alignment", reads_any_alignment, 1},
 	    {"read_only_by_default", read_only_by_default, 1},

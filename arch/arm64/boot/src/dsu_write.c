@@ -102,7 +102,7 @@ static efi_status dsu_data_request(efi_block_io *bio, uint32_t op, uint64_t lba,
 	if (op == 2 && !lba && !count && writable)
 		return dsu_flush(bio);
 	if (!count || count > capacity / 4096 || lba >= m->bytes / 4096 || count > m->bytes / 4096 - lba) {
-		print("dsudata: request outside userdata_gsi REFUSED\n");
+		print("dsudata: request outside data volume REFUSED\n");
 		return 0x8000000000000002ULL;
 	}
 	if (op == 0)

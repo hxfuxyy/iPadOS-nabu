@@ -743,6 +743,10 @@ static uint32_t ufs_crc32(const uint8_t *p, uint64_t n)
 		v = v * 33 + *p++;
 	return v;
 }
+static int block_data_requested, block_data_auto, block_hfs_requested, block_write_requested;
+static char block_data_identity[65];
+#define str_eq(a, b) (!strcmp(a, b))
+#include "src/ufs_storage.c"
 #include "src/ufs_poll.c"
 static void ask_data(unsigned part, unsigned op, uint64_t lba, uint64_t count)
 {
@@ -1182,11 +1186,209 @@ standalone_detection(void)
 	userdata_media.last_block = USERDATA_SECTORS / 8 - 1;
 }
 
+enum { STORAGE_BS = 4096, SYSTEM_START = 8, DATA_START = 32, DATA_BLOCKS = 2048,
+       LUN_BLOCKS = DATA_START + DATA_BLOCKS + 8 };
+static uint8_t storage_lun[LUN_BLOCKS][STORAGE_BS];
+static uint64_t storage_ends[BLOCK_MAX_PARTS];
+static efi_block_media storage_media[2];
+static efi_block_io storage_io[2];
+
+static efi_status EFIAPI
+storage_read(efi_block_io *self, uint32_t id, uint64_t lba, uint64_t size, void *buf)
+{
+	if (lba >= LUN_BLOCKS - id || size / STORAGE_BS > LUN_BLOCKS - id - lba || size % STORAGE_BS)
+		return EFI_ERROR_BIT | 2;
+	memcpy(buf, storage_lun[id + lba], size);
+	return 0;
+}
+
+static efi_status EFIAPI
+storage_write(efi_block_io *self, uint32_t id, uint64_t lba, uint64_t size, void *buf)
+{
+	write_count++;
+	if (id != DATA_START || lba >= DATA_BLOCKS || size / STORAGE_BS > DATA_BLOCKS - lba || size % STORAGE_BS) {
+		written_outside++;
+		return EFI_ERROR_BIT | 2;
+	}
+	memcpy(storage_lun[id + lba], buf, size);
+	return 0;
+}
+
+static void
+storage_entry(unsigned i, const char *name, uint64_t start, uint64_t end)
+{
+	uint8_t *entry = storage_lun[2] + 128 * i;
+	entry[0] = 1;
+	entry[16] = i + 1;
+	put64(entry + 32, start);
+	put64(entry + 40, end);
+	for (unsigned j = 0; name[j]; j++)
+		entry[56 + 2 * j] = name[j];
+}
+
+static void
+storage_table(void)
+{
+	memset(&block_shared, 0, sizeof(block_shared));
+	block_write_part = 0;
+	said[0] = 0;
+	const uint8_t *header = storage_lun[1];
+	const uint64_t entries = dsu_u64(header + 72);
+	const uint32_t count = dsu_u32(header + 80), size = dsu_u32(header + 84);
+	for (unsigned i = 0; i < count; i++) {
+		const unsigned offset = size * i;
+		const uint8_t *entry = storage_lun[entries + offset / STORAGE_BS] + offset % STORAGE_BS;
+		if (!entry[0])
+			continue;
+
+		unsigned idx = block_shared.parts++;
+		struct loader_block_part *part = &block_shared.part[idx];
+		for (unsigned j = 0; j < 35; j++)
+			part->name[j] = entry[56 + 2 * j];
+		part->start_lba = dsu_u64(entry + 32);
+		storage_ends[idx] = dsu_u64(entry + 40);
+		part->blocks = storage_ends[idx] - part->start_lba + 1;
+		part->block_size = STORAGE_BS;
+		storage_media[i] = (efi_block_media){.media_id = (uint32_t)part->start_lba, .logical = 1,
+		    .block_size = STORAGE_BS, .last_block = part->blocks - 1};
+		storage_io[i] = (efi_block_io){.media = &storage_media[i], .read_blocks = storage_read,
+		    .write_blocks = storage_write, .flush_blocks = userdata_flush};
+		block_bios[idx] = &storage_io[i];
+	}
+	block_shared.part[block_shared.parts++] = (struct loader_block_part){
+	    .name = "unit0", .flags = BLOCK_PART_UNIT, .block_size = STORAGE_BS, .blocks = LUN_BLOCKS};
+}
+
+static void
+storage_fixture(void)
+{
+	phone();
+	metadata(metadata_bytes + 0x3000, "system_gsi", two, 2);
+	memcpy(storage_lun[1], "EFI PART", 8);
+	put64(storage_lun[1] + 72, 2);
+	put32(storage_lun[1] + 80, 64);
+	put32(storage_lun[1] + 84, 128);
+	storage_entry(0, "hakios_system", SYSTEM_START, DATA_START - 1);
+	storage_entry(1, "hakios_data", DATA_START, DATA_START + DATA_BLOCKS - 1);
+	memcpy(storage_lun[SYSTEM_START] + 32, "NXSB", 4);
+	put32(storage_lun[SYSTEM_START] + 36, STORAGE_BS);
+	put64(storage_lun[SYSTEM_START] + 40, 16);
+	storage_lun[SYSTEM_START + 1][0] = 0xab;
+	block_write_requested = block_hfs_requested = 1;
+}
+
+static void
+storage_hakios(void)
+{
+	storage_fixture();
+	super_partition = &super_io;
+	memcpy(super_bytes + 32, "NXSB", 4);
+	storage_table();
+	block_publish_storage(storage_ends);
+	CHECK(block_shared.storage_backend == BLOCK_STORAGE_HAKIOS && block_dsu_part == 3 && block_data_part == 4 &&
+	    block_bios[3] == &storage_io[0] && block_bios[4] == &storage_io[1],
+	    "GPT pair wins over standalone and DSU");
+	CHECK(strstr(said, "storage: hakios partitions system") && block_shared.data_writable && block_write_part == -1,
+	    "GPT data is the sole write offer without dsudata args");
+	CHECK(write_count && !written_outside && !memcmp(storage_lun[DATA_START] + 1024, "HX", 2),
+	    "first boot provisions HFS+ in GPT data");
+	ask_data(3, BLOCK_OP_READ, 1, 1);
+	CHECK(!block_shared.answer.status && block_dma_buffer[0] == 0xab && block_shared.part[3].blocks == 16,
+	    "system alias reads the raw APFS container");
+	ask_data(4, BLOCK_OP_WRITE, DATA_BLOCKS - 1, 1);
+	CHECK(!block_shared.answer.status && !written_outside, "last data block is writable");
+	unsigned before = write_count;
+	ask_data(4, BLOCK_OP_WRITE, DATA_BLOCKS - 1, 2);
+	CHECK(block_shared.answer.status, "cross-end data write failed");
+	ask_data(4, BLOCK_OP_WRITE, UINT64_MAX, 1);
+	CHECK(block_shared.answer.status, "overflowing data write failed");
+	for (unsigned i = 0; i < 4; i++) {
+		ask_data(i, BLOCK_OP_WRITE, 0, 1);
+		CHECK(block_shared.answer.status, "raw partition, LUN and system alias writes refused");
+	}
+	CHECK(write_count == before && !written_outside, "forbidden writes never reach Block I/O");
+	storage_table();
+	block_publish_storage(storage_ends);
+	CHECK(write_count == before && block_shared.data_writable, "subsequent boot preserves HFS+");
+	block_write_requested = 0;
+	storage_table();
+	block_publish_storage(storage_ends);
+	CHECK(block_data_part >= 0 && !block_shared.data_writable && write_count == before,
+	    "read-only boot exposes data without provisioning");
+}
+
+static void
+storage_expect_dsu(const char *reason)
+{
+	block_publish_storage(storage_ends);
+	CHECK(!block_shared.storage_backend && block_dsu_part >= 0 && block_bios[block_dsu_part] == &userdata_io,
+	    "unusable GPT pair falls back to DSU");
+	CHECK(strstr(said, reason) && strstr(said, "storage: DSU system") && !write_count,
+	    "DSU fallback reason and selection logged: %s", said);
+}
+
+static void
+storage_incomplete(void)
+{
+	storage_fixture();
+	storage_lun[2][128] = 0;
+	storage_table();
+	storage_expect_dsu("missing hakios_data on LUN0");
+	storage_lun[2][128] = 1;
+	storage_lun[2][0] = 0;
+	storage_table();
+	storage_expect_dsu("missing hakios_system on LUN0");
+	storage_lun[2][0] = 1;
+	storage_table();
+	block_shared.part[1].lun = 1;
+	storage_expect_dsu("missing hakios_data on LUN0");
+	storage_entry(1, "hakios_data_a", DATA_START, DATA_START + DATA_BLOCKS - 1);
+	storage_table();
+	storage_expect_dsu("missing hakios_data on LUN0");
+
+	super_partition = &super_io;
+	memcpy(super_bytes + 32, "NXSB", 4);
+	block_write_requested = 0;
+	storage_table();
+	block_publish_storage(storage_ends);
+	CHECK(block_shared.storage_backend == BLOCK_STORAGE_STANDALONE && block_bios[block_dsu_part] == &super_io &&
+	    block_data_part >= 0 && block_bios[block_data_part] == &userdata_io && !write_count,
+	    "standalone precedes DSU when the GPT pair is unavailable");
+}
+
+static void
+storage_wrong_sizes(void)
+{
+	storage_fixture();
+	storage_entry(1, "hakios_data", DATA_START, DATA_START + DATA_BLOCKS - 2);
+	storage_table();
+	storage_expect_dsu("invalid GPT geometry or data size");
+	storage_entry(1, "hakios_data", DATA_START, LUN_BLOCKS - 1);
+	storage_table();
+	storage_expect_dsu("invalid GPT geometry or data size");
+	storage_entry(1, "hakios_data", DATA_START - 1, DATA_START + DATA_BLOCKS - 1);
+	storage_table();
+	storage_expect_dsu("invalid GPT geometry or data size");
+	storage_entry(1, "hakios_data", DATA_START, DATA_START + DATA_BLOCKS - 1);
+	storage_table();
+	storage_media[1].last_block++;
+	storage_expect_dsu("invalid GPT geometry or data size");
+	storage_table();
+	storage_media[1].block_size = block_shared.part[1].block_size = 512;
+	storage_expect_dsu("invalid GPT geometry or data size");
+	storage_table();
+	put64(storage_lun[SYSTEM_START] + 40, DATA_START - SYSTEM_START + 1);
+	storage_expect_dsu("APFS container size invalid");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void);
 	} scenarios[] = {
+	    {"storage_hakios", storage_hakios},
+	    {"storage_incomplete", storage_incomplete},
+	    {"storage_wrong_sizes", storage_wrong_sizes},
 	    {"standalone_detection", standalone_detection},
 	    {"damaged_candidates", damaged_candidates},
 #ifdef DSU_HEAD_REFERENCE

@@ -34,6 +34,8 @@
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
+#define BLOCK_STORAGE_STANDALONE 1u
+#define BLOCK_STORAGE_HAKIOS 2u
 #define BLOCK_OP_FLUSH     2u
 #define BLOCK_OP_WRITE     1u
 
@@ -78,7 +80,7 @@ struct loader_block {
 	 * kernel leaves ask.op zero (a read), an older loader leaves these zero (no write).
 	 */
 	uint32_t write_part_plus_one;
-	uint32_t write_reserved;
+	uint32_t storage_backend;
 	uint64_t write_first;
 	uint32_t data_part_plus_one, data_writable;
 	/* written by the kernel: what it wants, then request is advanced */

@@ -71,6 +71,8 @@
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
+#define BLOCK_STORAGE_STANDALONE 1u
+#define BLOCK_STORAGE_HAKIOS 2u
 #define BLOCK_OP_FLUSH 2u
 #define BLOCK_OP_WRITE     1u
 
@@ -111,7 +113,7 @@ struct loader_block {
 	 * which is a read.
 	 */
 	uint32_t write_part_plus_one;
-	uint32_t write_reserved;
+	uint32_t storage_backend;
 	uint64_t write_first;
 	uint32_t data_part_plus_one, data_writable;
 	struct {
@@ -1577,11 +1579,11 @@ hakios_ufs_init(void)
 		printf("ufs: the loader's page at %llx is not used: %s\n", pa, ufs_page_wrong());
 		return;
 	}
-	/* dsudata=1 exposes the validated userdata_gsi as block/raw devices; default off.
-	 * ufs_write=1 and the loader's validated DSU capability enable writes.
-	 * All I/O stays through the loader; native UFS cannot be enabled during this run. */
+	/* dsudata=1 exposes the validated userdata_gsi as block/raw devices; default off. */
+	uint32_t storage = ufs_page->version == BLOCK_VERSION_DATA ? ufs_page->storage_backend : 0;
+	bool physical = storage == BLOCK_STORAGE_HAKIOS || storage == BLOCK_STORAGE_STANDALONE;
 	check = 0;
-	ufs_data_mode = PE_parse_boot_argn("dsudata", &check, sizeof(check)) && check == 1;
+	ufs_data_mode = physical || (PE_parse_boot_argn("dsudata", &check, sizeof(check)) && check == 1);
 	if (ufs_data_mode && ufs_page->version == BLOCK_VERSION_DATA && ufs_page->data_part_plus_one &&
 	    ufs_page->data_part_plus_one <= ufs_page->parts) {
 		uint32_t i = ufs_page->data_part_plus_one - 1;
@@ -1592,8 +1594,10 @@ hakios_ufs_init(void)
 			check = 0;
 			ufs_data_writable = PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1 &&
 					    ufs_page->data_writable == 1;
-			printf("ufs: dsudata: %llu bytes writable=%u; native UFS disabled\n", e->blocks * 4096,
-			       (unsigned)ufs_data_writable);
+			printf("ufs: %s: %llu bytes writable=%u; native UFS disabled\n",
+			    storage == BLOCK_STORAGE_HAKIOS ? "hakios_data" :
+			    storage == BLOCK_STORAGE_STANDALONE ? "standalone userdata" : "dsudata",
+			    e->blocks * 4096, (unsigned)ufs_data_writable);
 		}
 	}
 	ufs_parts = ufs_page->parts;
@@ -1637,7 +1641,7 @@ hakios_ufs_init(void)
 	 * it; the loader looks at its GUIDs besides, and refuses the same bounds of its own accord.
 	 */
 	check = 0;
-	if (PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
+	if (!physical && PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
 		uint32_t offered = ufs_page->write_part_plus_one;
 
 		if (!UFS_OWN) {

@@ -3,7 +3,7 @@
 /* Log persistence: raw write to a GPT partition (phone only)               */
 
 /* Standalone RAM boots keep diagnostics in RAM, even if logdump exists. */
-static int logs_ram_only;
+static int logs_ram_only, logs_no_disk;
 
 static efi_block_io *
 find_log_partition(void)
@@ -163,7 +163,7 @@ logdump_length(const char *buf, uint64_t size, uint64_t bs)
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
-	efi_block_io *bio = (logs_ram_only && klog == NULL) ? NULL : find_log_partition();
+	efi_block_io *bio = logs_no_disk || (logs_ram_only && klog == NULL) ? NULL : find_log_partition();
 
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {

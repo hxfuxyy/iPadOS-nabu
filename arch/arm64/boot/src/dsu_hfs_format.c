@@ -1,3 +1,6 @@
+#define DSU_HFS_MIN_BYTES (8ULL << 20)
+#define DSU_HFS_MAX_BYTES (1ULL << 40)
+
 /* Empty HFSX, matching workbench/hfs_image.py. Included after dsu_write.c. */
 enum {
 	DSU_HFS_BLOCK = 4096,
@@ -258,7 +261,7 @@ dsu_hfs_prepare(efi_block_io *data)
 	uint8_t *buf = dsu_hfs_buffer;
 	uint8_t vh[512] = {0};
 
-	if (size < 8u * 1024 * 1024 || size > (1ULL << 40) || size % block)
+	if (size < DSU_HFS_MIN_BYTES || size > DSU_HFS_MAX_BYTES || size % block)
 		return 0;
 	const uint32_t total = (uint32_t)(size / block);
 	const struct dsu_hfs_layout layout = dsu_hfs_layout(total);
@@ -354,7 +357,7 @@ dsu_hfs_install(const uint8_t *src, uint64_t bytes)
 		return 0;
 	blocks = dsu_hfs_be32(vh + 44);
 	size = (uint64_t)blocks * block;
-	if (size < 8u * 1024 * 1024 || size > (1ULL << 40) || prefix > size - block)
+	if (size < DSU_HFS_MIN_BYTES || size > DSU_HFS_MAX_BYTES || prefix > size - block)
 		return 0;
 	const struct dsu_hfs_layout layout = dsu_hfs_layout(blocks);
 	if (compact) {

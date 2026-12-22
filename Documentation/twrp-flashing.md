@@ -70,7 +70,7 @@ In Dual-Boot mode, HakiOS stores its APFS system image and data inside Android's
 ## Mode 2: Standalone iPadOS (`Vol-`) — Full Storage, No DSU
 
 > [!WARNING]
-> **Standalone mode replaces Android completely.** The full APFS system image is streamed directly to the `super` partition and Android's `userdata` partition is cleared (first 16 MiB zeroed) so XNU `init` can provision a full-size HFS+ iPadOS data volume on first boot. **Back up all Android files first.**
+> **Standalone mode replaces Android completely.** The full APFS system image is streamed directly to the `super` partition and Android's `userdata` partition is cleared (first 16 MiB zeroed) so the loader can provision a full-size HFS+ iPadOS data volume on first boot. **Back up all Android files first.**
 
 ### Flashing Standalone iPadOS (No PC Needed)
 
@@ -86,10 +86,14 @@ In Dual-Boot mode, HakiOS stores its APFS system image and data inside Android's
    - Inspects `/dev/block/by-name/userdata` for an existing HFS+ signature (`H+` / `HX` at offset 1024):
      - **Existing Standalone install (HFS+ detected):** prompts you to choose:
        - **`Vol+` — Keep existing iPadOS apps & data** (recommended for updates)
-       - **`Vol-` — Clean wipe `userdata`** (zeros the first 16 MiB so XNU `init` creates a fresh full-size HFS+ volume on first boot)
+       - **`Vol-` — Clean wipe `userdata`** (zeros the first 16 MiB so the loader creates a fresh full-size HFS+ volume on first boot)
      - **Fresh install (Android ext4/f2fs detected):** prompts **`Vol-`** to confirm zeroing the first 16 MiB of `userdata` for a fresh full-size HFS+ volume.
    - Flashes `boot.img` to active `boot<slot>` and verifies the written bytes with SHA-256 readback.
-7. **Tap Reboot System.** On a fresh Standalone install, XNU `init` automatically provisions your full-size HFS+ data volume on first boot.
+7. **Tap Reboot System.** The loader sees the APFS header on `super` and selects standalone storage.
+   On a fresh install it formats `userdata` as HFS+, and XNU init mounts it on `/private/var`.
+
+A valid LUN0 pair named `hakios_system` and `hakios_data` takes precedence over standalone storage.
+See [System and data storage](dsudata.md) for the full detection order.
 
 ---
 

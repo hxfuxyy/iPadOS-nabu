@@ -87,19 +87,19 @@ The loader matches the UEFI framebuffer to Nabu's board entry. It gives the name
 
 ## What it writes to the phone's storage
 
-On a phone as it comes: nothing. The loader has three places where it writes, and each exists only
-if you made it:
+The loader writes to the following locations under the conditions shown.
 
 | Where | When | The code |
 | --- | --- | --- |
-| A partition named `logdump` | While the kernel runs, its log and the loader's, every 10 s for two minutes and every 30 s after; and after a run. A run that ends in a hang or a reset leaves its log, which the next start keeps for `fastboot oem lastlog` and the system. A phone without such a partition keeps the log in RAM only. | `src/logstore.c`, `src/othercore.c` |
+| A partition named `logdump` | While the kernel runs, its log and the loader's, every 10 s for two minutes and every 30 s after; and after a run. A run that ends in a hang or a reset leaves its log, which the next start keeps for `fastboot oem lastlog` and the system. The dedicated HakiOS GPT backend and devices without this partition keep logs in RAM. | `src/logstore.c`, `src/othercore.c` |
 | The data volume's primary HFS+ header | Only when it is lost or damaged and the alternate header is sane: the alternate is copied over it, marked dirty so that fsck-lite checks the volume before the mount. | `src/dsu_hfs_format.c` |
-| The whole data volume's metadata | Only after **RESET DATA** is chosen and confirmed in the boot menu: a fresh empty HFS+ volume. | `src/dsu_hfs_format.c` |
+| The whole data volume's metadata | On first-boot provisioning of an unformatted volume or after **RESET DATA** is confirmed in the boot menu. | `src/dsu_hfs_format.c` |
 | The A/B slot attributes in the GPT | Only after **ANDROID** is chosen in the boot menu: the slot holding Android becomes active. | `src/ab_slot.c` |
 | The Darwin system image stored as an Android DSU image (`system_gsi`) | Only on `fastboot oem dsu patch OFFSET` followed by a download: into the image's own extents, read back. | `src/dsu_write.c` |
+| The selected HFS+ data volume | With `ufs_write=1` and a validated data offer, inside the volume bounds. | `src/ufs_poll.c`, `src/dsu_write.c` |
 | The port's own partition `darwin` | Only for a kernel started with `ufs_write=1`, only past what the build wrote there, and only if the partition's GPT entry is in every field the one the board file's `storage { }` gives. A board without `storage { }` has no such partition. | `src/ufs_poll.c`, `src/own_partition.c` |
 
-The boot image uses the Android DSU and its own data volume on Nabu. The quick start leaves the partition table alone.
+On Nabu the loader checks the [dedicated GPT pair, standalone storage, and Android DSU](../../../Documentation/dsudata.md) in that order.
 
 ## Embedded boot with USB diagnostics
 

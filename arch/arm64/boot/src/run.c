@@ -247,6 +247,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (ufs_requested >= 2) {
 		block_start();
 	}
+	logs_no_disk = block_enabled && block_shared.storage_backend == BLOCK_STORAGE_HAKIOS;
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;
 	}
@@ -391,6 +392,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			ba->commandLine[n++] = hex[(address >> shift) & 0xf];
 		}
 		if (n < BOOT_LINE_LENGTH - 1) ba->commandLine[n++] = ' ';
+		if (block_shared.storage_backend && n + sizeof("dsudata=1 ") <= BOOT_LINE_LENGTH) {
+			memcpy(ba->commandLine + n, "dsudata=1 ", sizeof("dsudata=1 ") - 1);
+			n += sizeof("dsudata=1 ") - 1;
+		}
 	}
 	if (pull_enabled) {
 		static const char prefix[] = "pull_shared_pa=0x";
@@ -427,6 +432,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		const char *arg = c;
 		int skip = len == 0 || starts_with(c, "dsudata_id=") || starts_with(c, "loader_return_after=");
 		if (starts_with(c, "dsudata=")) {
+			skip |= block_enabled && block_shared.storage_backend;
 			arg = block_data_requested ? "dsudata=1" : "dsudata=0";
 			len = 9;
 		}
