@@ -22,7 +22,7 @@ HFS_ARGS = ['dsudata=1', 'ufs_write=1', 'hfs=1', 'dsudata_id=' + 'a' * 64]
 
 class Image(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.d = Path(self.tmp.name)
         self.board = {'boot': {'cpus': 8, 'bootargs': ['ufs=2', 'thermal=1', 'touchscreen=1']}}
