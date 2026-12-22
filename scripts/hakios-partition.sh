@@ -169,6 +169,9 @@ hp_boot_recovery() {
 		slot=$(<"$dir/slot")
 		[[ $slot == a || $slot == b ]] || die "invalid saved Android slot"
 		hp_run "${hp_fastboot[@]}" set_active "$slot"
+		hp_run "${hp_fastboot[@]}" reboot bootloader
+		sleep 5
+		hp_check_bootloader
 	fi
 	hp_run "${hp_fastboot[@]}" boot "$recovery"
 	hp_wait_recovery
@@ -564,7 +567,7 @@ hp_choose_split() {
 install_partition() (
 	local hp_tool=${hp_tool_path:-$directory/tools/nabu-gpt.py} hp_work hp_backup hp_original hp_lock hp_layout
 	local hp_sectors hp_slot hp_environment hp_system_bytes=${system_bytes:-}
-	local hp_system=$directory/out/system18-ipad.apfs hp_boot=$directory/out/hakios.img
+	local hp_system=$directory/out/system27-ipad.apfs hp_boot=$directory/out/hakios.img
 	local -a hp_adb hp_fastboot hp_fixture hp_plan_opts
 	local plan node data_node capacity number start
 	hp_ask_recovery
