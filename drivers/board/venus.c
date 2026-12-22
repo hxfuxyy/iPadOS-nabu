@@ -16,6 +16,7 @@
 #include "board.h"
 #include "cache.h"
 #include "cmd_db.h"
+#include "display_power.h"
 #include "kernel.h"
 #include "log.h"
 #include "mdt.h"
@@ -1456,6 +1457,7 @@ static struct venus venus_hw;
 static uint32_t *venus_hw_packet;
 static uint32_t venus_last_session_id = 2;
 static bool venus_needs_recovery;
+static bool venus_idle_enabled;
 static unsigned venus_recovery_failures;
 static const char *venus_fw_slot;
 static struct venus_slot venus_slots[VENUS_MAX_SESSIONS];
@@ -1525,6 +1527,25 @@ venus_any_slot_active(void)
 		}
 	}
 	return false;
+}
+
+void hakios_venus_park_dark(void);
+
+void
+hakios_venus_park_dark(void)
+{
+	if (!hakios_display_dark() || !lck_mtx_try_lock(&venus_lock)) {
+		return;
+	}
+	if (venus_idle_enabled && venus_streaming_ready && !venus_any_slot_active() && hakios_display_dark()) {
+		venus_streaming_ready = false;
+		venus_needs_recovery = true;
+		if (venus_stop(&venus_hw)) {
+			memset(&venus_hw, 0, sizeof(venus_hw));
+			hakios_say("venus: idle hardware stopped while dark\n");
+		}
+	}
+	lck_mtx_unlock(&venus_lock);
 }
 
 static bool
@@ -3393,4 +3414,7 @@ hakios_venus_init(void)
 		kfree_data(packet, VENUS_PACKET_WORDS * 4);
 	}
 	venus_firmware_free(&fw);
+	lck_mtx_lock(&venus_lock);
+	venus_idle_enabled = published;
+	lck_mtx_unlock(&venus_lock);
 }

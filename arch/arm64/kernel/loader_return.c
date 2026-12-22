@@ -50,6 +50,7 @@ extern void hakios_adreno_quiesce(void);
 extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
 extern bool hakios_display_dark(void);
+extern void hakios_venus_park_dark(void);
 extern void hakios_adsp_stop(void);
 extern void hakios_adsp_quiesce(void);
 extern void hakios_mpss_stop(void);
@@ -1121,6 +1122,7 @@ memory_trim(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	bool tight = hakios_memory_tight();
 	uint64_t now = mach_absolute_time(), gap;
 
+	hakios_venus_park_dark();
 	hakios_gpu_trim_kept(tight);
 	if (tight) {
 		MiniIOSurfaceTrim();
