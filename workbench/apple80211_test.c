@@ -424,6 +424,16 @@ ipados27_scan_buffers(void)
 		uint8_t tail[2280 - sizeof(struct apple80211_scan_result)];
 	} response;
 
+	{
+		struct {
+			uint32_t version;
+			int32_t min, max, threshold;
+		} bounds = { 0 };
+
+		CHECK(request(false, 106, &bounds, sizeof(bounds), NULL) == 0, "RSSI bounds returned");
+		CHECK(bounds.min == -100 && bounds.max == 0 && bounds.threshold == -80,
+		    "a network of -80 dBm or better may be joined: %d", bounds.threshold);
+	}
 	scan.request.scan_type = 2;
 	scan.request.channel_count = 2;
 	scan.request.channels[0] = (struct apple80211_channel){ 1, 1, CHANNEL_2GHZ };

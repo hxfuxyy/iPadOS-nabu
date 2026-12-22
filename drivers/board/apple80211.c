@@ -446,7 +446,7 @@ give(const struct apple80211req *request, const void *data, size_t length)
  * iPadOS 27's 2280-byte record goes on past the elements: when the network was last heard, in nanoseconds of the
  * continuous clock. CoreWiFi takes a result's age from it (not from age_ms), and auto-join drops what is over 10 s old.
  */
-enum { SCAN_RESULT_HEARD_AT = 0x8d0 };
+enum { SCAN_RESULT_HEARD_AT = 0x8d0, JOIN_RSSI_THRESHOLD = -80 };
 
 static int
 give_heard_at(const struct apple80211req *request, uint32_t age_ms)
@@ -589,9 +589,8 @@ get(struct apple80211req *request)
 	case 106: {
 		struct {
 			uint32_t version;
-			int32_t min, max;
-			uint32_t unit;
-		} answer = { .version = 1, .min = -100, .max = 0, .unit = 0 };
+			int32_t min, max, threshold;
+		} answer = { .version = 1, .min = -100, .max = 0, .threshold = JOIN_RSSI_THRESHOLD };
 
 		return give(request, &answer, sizeof(answer));
 	}
