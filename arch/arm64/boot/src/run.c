@@ -471,10 +471,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	dt_begin(&w, "device-tree");
 
-	dt_identity(&w, identity_root, sizeof(identity_root) / sizeof(identity_root[0]), identity_root_data);
-	dt_prop_str(&w, "platform-name", IDENTITY_PLATFORM_NAME);
+	dt_identity(&w, id_root.props, id_root.count, id_root.data);
+	dt_prop_str(&w, "platform-name", id_platform);
 
-	int is_t8030 = str_eq(IDENTITY_PLATFORM_NAME, "t8030");
+	int is_t8030 = str_eq(id_platform, "t8030");
 	dt_prop_padded(&w, "serial-number", unit.serial, 32);
 	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
 	dt_prop_padded(&w, "model-number", is_t8030 ? "MK2K3" : "MQAC2", 32);
@@ -515,9 +515,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	dt_prop_u32(&w, "debug-enabled", 1);
 
-	dt_prop_u32(&w, "display-scale", IDENTITY_SCREEN_SCALE);
+	dt_prop_u32(&w, "display-scale", id_screen_scale);
 	{
-		uint32_t size[2] = { IDENTITY_SCREEN_WIDTH, IDENTITY_SCREEN_HEIGHT };
+		uint32_t size[2] = { id_screen_width, id_screen_height };
 
 		if (plat->screen_width != 0 && plat->screen_height != 0) {
 			size[0] = plat->screen_width;
@@ -600,18 +600,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_end(&w);
 
 	dt_begin(&w, "product");
-	dt_identity(&w, identity_product, sizeof(identity_product) / sizeof(identity_product[0]), identity_product_data);
-#ifdef IDENTITY_ACOUSTIC_ID
+	dt_identity(&w, id_product.props, id_product.count, id_product.data);
+	if (id_acoustic != 0xffffffffu) {
+		dt_begin(&w, "audio");
+		dt_prop_u32(&w, "acoustic-id", id_acoustic);
+		dt_end(&w);
+		print("identity: /product/audio acoustic-id %d\n", (uint64_t)id_acoustic);
+	}
 
-	dt_begin(&w, "audio");
-	dt_prop_u32(&w, "acoustic-id", IDENTITY_ACOUSTIC_ID);
-	dt_end(&w);
-	print("identity: /product/audio acoustic-id %d\n", (uint64_t)IDENTITY_ACOUSTIC_ID);
-#endif
-
-	if (!str_eq(identity_haptics[0].name, "hakios-placeholder")) {
+	if (!str_eq(id_haptics.props[0].name, "hakios-placeholder")) {
 		dt_begin(&w, "haptics");
-		dt_identity(&w, identity_haptics, sizeof(identity_haptics) / sizeof(identity_haptics[0]), identity_haptics_data);
+		dt_identity(&w, id_haptics.props, id_haptics.count, id_haptics.data);
 		dt_end(&w);
 	}
 	/*

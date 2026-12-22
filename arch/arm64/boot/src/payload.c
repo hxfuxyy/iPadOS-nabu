@@ -67,6 +67,13 @@ parse_payload(struct payload_info *pi, int verbose)
 			pi->checkpoint = parse_number(text, 10);
 		} else if (str_eq(e->name, "usb")) {
 			pi->usb_mode = 1;
+		} else if (str_eq(e->name, "identity")) {
+			if (!identity_load(p + sizeof(*e), e->size)) {
+				print("payload: the identity entry (%x bytes) is not valid; the built-in identity stays\n", (uint64_t)e->size);
+			} else if (verbose) {
+				print("identity: %s from the boot image, screen %dx%d\n", id_platform, (uint64_t)id_screen_width,
+				    (uint64_t)id_screen_height);
+			}
 		} else if (str_eq(e->name, "usb-autoboot")) {
 			pi->usb_mode = pi->autoboot = 1;
 		}

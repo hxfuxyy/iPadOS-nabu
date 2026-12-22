@@ -30,6 +30,8 @@ print(const char *format, ...)
 
 #include "src/conventions.h"
 #include "src/base.c"
+#include "identity_placeholder.h"
+#include "src/identity.c"
 #include "src/payload.c"
 static uint64_t cleaned;
 static void

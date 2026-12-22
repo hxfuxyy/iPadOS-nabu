@@ -29,6 +29,7 @@
 #include "src/console.c"
 #include "src/ramlog.h"
 #include "src/logstore.c"
+#include "src/identity.c"
 #include "src/devicetree.c"
 #include "src/platform.h"
 #include "src/return.c"
