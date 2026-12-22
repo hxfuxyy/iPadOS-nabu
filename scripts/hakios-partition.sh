@@ -169,6 +169,9 @@ hp_boot_recovery() {
 		slot=$(<"$dir/slot")
 		[[ $slot == a || $slot == b ]] || die "invalid saved Android slot"
 		hp_run "${hp_fastboot[@]}" set_active "$slot"
+		hp_run "${hp_fastboot[@]}" reboot bootloader
+		sleep 5
+		hp_check_bootloader
 	fi
 	hp_run "${hp_fastboot[@]}" boot "$recovery"
 	hp_wait_recovery

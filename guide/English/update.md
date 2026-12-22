@@ -34,7 +34,7 @@ SERIAL=$(fastboot devices | cut -f1)
 B=.hakios/partition-backups/$SERIAL
 REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
 SIZE=$(stat -c %s out/system27-ipad.apfs)
-[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+[ ! -f $B/flashed-slot ] || { fastboot set_active $(cat $B/slot); fastboot reboot bootloader; sleep 5; }
 fastboot boot $REC
 adb wait-for-recovery
 ```

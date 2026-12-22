@@ -47,7 +47,7 @@ bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
 <summary><b>Руками, команда за командою</b></summary>
 
 ```sh
-[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+[ ! -f $B/flashed-slot ] || { fastboot set_active $(cat $B/slot); fastboot reboot bootloader; sleep 5; }
 fastboot boot $REC
 adb wait-for-recovery
 ```
@@ -90,7 +90,7 @@ python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/
 
 ```sh
 adb reboot bootloader
-[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+[ ! -f $B/flashed-slot ] || { fastboot set_active $(cat $B/slot); fastboot reboot bootloader; sleep 5; }
 fastboot boot $REC
 adb wait-for-recovery
 ```
