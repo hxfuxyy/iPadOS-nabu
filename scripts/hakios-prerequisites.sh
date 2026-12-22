@@ -27,6 +27,7 @@ setup_prerequisites() {
 		command -v "$tool" >/dev/null || die "missing prerequisite: $tool"
 	done
 	python3 -c 'import sys; assert sys.version_info >= (3,11), "Python 3.11+ required"'
+	printf '#include <openssl/ssl.h>\n' | cc -E -x c - >/dev/null || die "OpenSSL development headers are required"
 	llvm_dir=$(dirname "$(command -v clang-19 || command -v clang)")
 	if [[ -x /usr/lib/llvm-19/bin/clang ]]; then llvm_dir=/usr/lib/llvm-19/bin; fi
 	version=$("$llvm_dir/clang" --version | sed -n '1s/.*version \([0-9]*\).*/\1/p')

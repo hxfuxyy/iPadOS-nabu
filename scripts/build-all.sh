@@ -72,6 +72,8 @@ if [ "$DO_UEFI" -eq 1 ]; then
 	: "${UEFI_INPUTS:?Set UEFI_INPUTS to your local Mu-Silicium driver overlay directory}"
 	if [ ! -d "$REPO/arch/arm64/boot/Mu-Silicium" ]; then
 		bash "$REPO/arch/arm64/boot/uefi/apply.sh" "$UEFI_INPUTS"
+	else
+		cp -a "$UEFI_INPUTS/." "$REPO/arch/arm64/boot/Mu-Silicium/"
 	fi
 	(
 		cd "$REPO/arch/arm64/boot/Mu-Silicium"

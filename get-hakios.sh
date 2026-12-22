@@ -99,7 +99,7 @@ if ((container)); then
 		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
 		source scripts/hakios-install.sh
 		install_dsu
-		(cd out && sha256sum ./*.apfs ./*.img ./*.xnup > SHA256SUMS.txt)
+		(cd out && shopt -s nullglob; sha256sum ./*.apfs ./*.img ./*.xnup ./*.apk > SHA256SUMS.txt)
 	fi
 	exit
 fi
@@ -164,7 +164,7 @@ if ((install)); then
 	source scripts/hakios-install.sh
 	install_dsu
 fi
-(cd out && sha256sum ./*.apfs ./*.img ./*.xnup > SHA256SUMS.txt)
+(cd out && shopt -s nullglob; sha256sum ./*.apfs ./*.img ./*.xnup ./*.apk > SHA256SUMS.txt)
 log "Local outputs"
 ls -lh out
 printf 'See guide/English/install.md for installation and keep all generated images private.\n'

@@ -18,7 +18,7 @@ collect_files() {
 	done < <(find -L "$source" -type f \( -name 'a630_sqe.fw' -o -name 'a640_gmu.bin' -o -name 'a640_zap.*' -o -name 'crbtfw*.tlv' -o -name 'crnv*.bin' -o -name 'adsp.*' -o -name 'slpi.*' -o -name 'slpi_nb.*' \) -print0)
 }
 prepare_firmware() {
-	local dest=$directory/firmware/nabu source file part
+	local dest=$directory/firmware/nabu source file part super raw modem_dir
 	mkdir -p "$dest"/{fw,uefi,modem}
 	if [[ -n $firmware ]]; then
 		[[ -d $firmware ]] || die "firmware directory missing"
@@ -28,10 +28,26 @@ prepare_firmware() {
 		source=$directory/.hakios/rom
 		mkdir -p "$source"
 		tar -xf "$rom" -C "$source" --no-same-owner --no-same-permissions
+		super=$(find "$source" -type f -name super.img -print -quit)
+		if [[ -n $super ]] && command -v lpunpack >/dev/null; then
+			raw=$super
+			if [[ $(od -An -tx1 -N4 "$super" | tr -d ' \n') == 3aff26ed ]]; then
+				command -v simg2img >/dev/null || die "simg2img is required for the sparse super image"
+				raw=$source/super.raw
+				simg2img "$super" "$raw"
+			fi
+			mkdir -p "$source/partitions"
+			lpunpack "$raw" "$source/partitions"
+		fi
 		while IFS= read -r -d '' file; do
 			7z x -y "-o$source/extracted/$(basename "$file")" "$file" >/dev/null || true
-		done < <(find "$source" -type f \( -name vendor.img -o -name modem.img -o -name NON-HLOS.bin -o -name dsp.img -o -name bluetooth.img \) -print0)
+		done < <(find "$source" -type f \( -name vendor.img -o -name vendor_a.img -o -name vendor_b.img -o -name modem.img -o -name NON-HLOS.bin -o -name dsp.img -o -name bluetooth.img \) -print0)
 		collect_files "$source" "$dest/fw"
+		modem_dir=$(find "$source" -type f -name modem.mdt -printf '%h\n' -quit)
+		if [[ -n $modem_dir ]]; then
+			mkdir -p "$dest/modem/image"
+			cp -a "$modem_dir/." "$dest/modem/image/"
+		fi
 		while IFS= read -r -d '' file; do
 			cp "$file" "$dest/"
 		done < <(find "$source" -name novatek_nt36523_k82_fw01.bin -print0)
