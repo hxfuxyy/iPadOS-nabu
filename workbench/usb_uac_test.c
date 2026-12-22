@@ -59,6 +59,58 @@ test_uac1_parse(void)
 }
 
 static void
+test_uac1_speaker_path(void)
+{
+	static const uint8_t cfg[] = {
+		9, 0x02, 0, 0, 3, 1, 0, 0x80, 50,
+		9, 0x04, 0, 0, 0, 1, 1, 0, 0,
+		10, 0x24, 1, 0, 1, 0, 0, 2, 1, 2,
+		12, 0x24, 2, 1, 1, 1, 0, 2, 3, 0, 0, 0,
+		12, 0x24, 2, 2, 1, 2, 0, 1, 0, 0, 0, 0,
+		10, 0x24, 6, 9, 2, 1, 3, 3, 3, 0,
+		9, 0x24, 3, 3, 1, 1, 0, 9, 0,
+		8, 0x24, 5, 4, 2, 2, 1, 0,
+		10, 0x24, 6, 5, 4, 1, 1, 2, 2, 0,
+		12, 0x24, 4, 6, 1, 5, 2, 3, 0, 0, 0, 0,
+		10, 0x24, 6, 7, 6, 1, 3, 0, 0, 0,
+		9, 0x24, 3, 8, 2, 4, 0, 7, 0,
+		9, 0x04, 1, 1, 1, 1, 2, 0, 0,
+		7, 0x24, 1, 1, 1, 1, 0,
+		11, 0x24, 2, 1, 2, 3, 24, 1, 0x80, 0xbb, 0,
+		9, 0x05, 1, 9, 0x20, 1, 1, 0, 0,
+		9, 0x04, 2, 1, 1, 1, 2, 0, 0,
+		7, 0x24, 1, 3, 1, 1, 0,
+		11, 0x24, 2, 1, 1, 3, 24, 1, 0x80, 0xbb, 0,
+		9, 0x05, 0x81, 5, 144, 0, 1, 0, 0,
+	};
+	struct usb_uac_device_streams ds;
+	assert(usb_uac_parse_config_full(cfg, sizeof(cfg), 48000, &ds));
+	assert(ds.has_out && ds.has_in);
+	assert(ds.out.terminal_link == 1 && ds.out.output_terminal == 8);
+	assert(ds.out.fu_id == 7 && ds.in.fu_id == 9);
+	assert(ds.out.path_fu_count == 2);
+	assert(ds.out.path_fu[0].id == 5);
+	assert(ds.out.path_fu[0].mute_mask == 1 && ds.out.path_fu[0].vol_mask == 6);
+	assert(ds.out.path_fu[1].id == 7);
+	assert(ds.out.selector_count == 1);
+	assert(ds.out.selectors[0].id == 4 && ds.out.selectors[0].pin == 2);
+	struct usb_uac_setup_req req = usb_uac_build_set_selector(&ds.out, &ds.out.selectors[0]);
+	assert(req.bm_request_type == 0x21 && req.b_request == 1);
+	assert(req.w_value == 0 && req.w_index == 0x0400 && req.w_length == 1 && req.data[0] == 2);
+
+	uint8_t disconnected[sizeof(cfg)];
+	memcpy(disconnected, cfg, sizeof(cfg));
+	for (size_t off = 0; off < sizeof(cfg); off += disconnected[off]) {
+		uint8_t *d = disconnected + off;
+		if (d[1] == 0x24 && d[2] == 5 && d[3] == 4)
+			d[6] = 4;
+	}
+	assert(usb_uac_parse_config_full(disconnected, sizeof(disconnected), 48000, &ds));
+	assert(ds.out.fu_id == 0 && ds.out.path_fu_count == 0 && ds.out.selector_count == 0);
+	assert(ds.in.fu_id == 9);
+}
+
+static void
 test_uac1_continuous_rate(void)
 {
 	static const uint8_t cfg[] = {
@@ -789,6 +841,7 @@ main(void)
 	test_composite_dma();
 	test_storage_port_connection();
 	test_uac1_parse();
+	test_uac1_speaker_path();
 	test_uac1_continuous_rate();
 	test_uac2_parse();
 	test_malformed_configs();
