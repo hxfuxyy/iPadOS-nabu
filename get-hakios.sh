@@ -4,14 +4,12 @@ set -euo pipefail
 repo=https://github.com/hxfuxyy/iPadOS-nabu.git
 directory=${HAKIOS_DIR:-$HOME/hakios}
 ref=27.2
-firmware=
-rom=
 serial=${ANDROID_SERIAL:-}
 container=0 install=0 clean=0 dry=0 jb=1
 usage() {
 	cat <<'HELP'
 Usage: get-hakios.sh [--dir PATH] [--ref BRANCH_OR_TAG]
-       [--firmware-dir PATH | --rom FILE] [--serial SERIAL]
+       [--serial SERIAL]
        [--container] [--install] [--clean] [--dry-run] [--no-jb]
 Downloads and builds locally. --install replaces the DSU and RAM-boots
 the initial data-volume setup image. Back up any existing DSU first.
@@ -23,8 +21,6 @@ while (($#)); do
 	case "$1" in
 		--dir) directory=${2:?}; shift ;;
 		--ref) ref=${2:?}; shift ;;
-		--firmware-dir) firmware=$(realpath "${2:?}"); shift ;;
-		--rom) rom=$(realpath "${2:?}"); shift ;;
 		--serial) serial=${2:?}; shift ;;
 		--container) container=1 ;;
 		--install) install=1 ;;
@@ -36,7 +32,6 @@ while (($#)); do
 	esac
 	shift
 done
-[[ -z $firmware || -z $rom ]] || die "choose one firmware source"
 directory=$(realpath -m "$directory")
 [[ $directory != / && $directory != "$HOME" ]] || die "choose a dedicated checkout directory"
 [[ $ref != -* ]] || die "invalid branch or tag"
@@ -58,7 +53,7 @@ log "Host: $distro/$arch, $((space/1024/1024)) GiB free, $((ram/1024/1024)) GiB 
 ((ram >= 4*1024*1024)) || printf 'Warning: 4 GiB RAM or more is recommended.\n' >&2
 log "Checkout: $directory ($ref)"
 if ((dry)); then
-	printf 'Plan: verify/install prerequisites; acquire local firmware; fetch verified IPSW; build UEFI, kernel, APFS, loader, boot image; APK if SDK available; output in %s/out.\n' "$directory"
+	printf 'Plan: verify/install prerequisites; check the repository firmware; fetch verified IPSW; build UEFI, kernel, APFS, loader, boot image; APK if SDK available; output in %s/out.\n' "$directory"
 	printf 'Container=%s clean=%s jailbreak=%s install=%s\n' "$container" "$clean" "$jb" "$install"
 	exit 0
 fi
@@ -92,11 +87,10 @@ if ((container)); then
 	source scripts/hakios-firmware.sh
 	prepare_firmware
 	mkdir -p .hakios-home
-	firmware=$directory/firmware/nabu
 	"$engine" build -t hakios-local - < Containerfile
 	"$engine" run --rm "${user_namespace[@]}" --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
 		-v "$directory:/workspace:Z" -w /workspace hakios-local \
-		bash get-hakios.sh --dir /workspace --ref "$ref" --firmware-dir /workspace/firmware/nabu "${args[@]}"
+		bash get-hakios.sh --dir /workspace --ref "$ref" "${args[@]}"
 	if ((install)); then
 		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
 		source scripts/hakios-install.sh
