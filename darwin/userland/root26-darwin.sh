@@ -14,7 +14,7 @@ JOBS=${JOBS-"
 	com.apple.wifid
 "}
 [ -f "$OBJ/libhakios.dylib" ] || { echo "root26-darwin.sh: no libraries in $OBJ: darwin/userland/inj26.sh first" >&2; exit 1; }
-[ -s "$IOS/var.skel" ] || { echo "root26-darwin.sh: no $IOS/var.skel: darwin/tools/unpack.sh makes it" >&2; exit 1; }
+[ "$HAKIOS_STAGE" = compile ] || [ -s "$IOS/var.skel" ] || { echo "root26-darwin.sh: no $IOS/var.skel: darwin/tools/unpack.sh makes it" >&2; exit 1; }
 if [ "$BOARD" = nabu ]; then
 	[ -f "$OBJ/libhakios-autojoin.dylib" ] || { echo "rebuild libhakios-autojoin with inj26.sh" >&2; exit 1; }
 fi
@@ -29,38 +29,41 @@ if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f
 	exit 1
 fi
 
-CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
-LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
-$CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
-$CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
-for prog in init stage0 stage0dsu child; do
-	$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
-done
-$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
-"$PACSTRIP" macho "$OBJ/net_test" "$OBJ/net_test.strip" > /dev/null && mv "$OBJ/net_test.strip" "$OBJ/net_test"
-$DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
-"$PACSTRIP" macho "$OBJ/rwtouch" "$OBJ/rwtouch.strip" > /dev/null && mv "$OBJ/rwtouch.strip" "$OBJ/rwtouch"
-$DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc -o "$OBJ/record_test" "$RN/../components/audio/record_test.c"
-"$PACSTRIP" macho "$OBJ/record_test" "$OBJ/record_test.strip" > /dev/null && mv "$OBJ/record_test.strip" "$OBJ/record_test"
-"$LDID" -S"$RN/../components/audio/record_test.entitlements" "$OBJ/record_test"
+if [ "$HAKIOS_STAGE" != assemble ]; then
+	CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
+	LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+	$CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
+	$CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
+	for prog in init stage0 stage0dsu child; do
+		$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
+	done
+	$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
+	"$PACSTRIP" macho "$OBJ/net_test" "$OBJ/net_test.strip" > /dev/null && mv "$OBJ/net_test.strip" "$OBJ/net_test"
+	$DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
+	"$PACSTRIP" macho "$OBJ/rwtouch" "$OBJ/rwtouch.strip" > /dev/null && mv "$OBJ/rwtouch.strip" "$OBJ/rwtouch"
+	$DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc -o "$OBJ/record_test" "$RN/../components/audio/record_test.c"
+	"$PACSTRIP" macho "$OBJ/record_test" "$OBJ/record_test.strip" > /dev/null && mv "$OBJ/record_test.strip" "$OBJ/record_test"
+	"$LDID" -S"$RN/../components/audio/record_test.entitlements" "$OBJ/record_test"
 
-$DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
-"$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
-"$LDID" -Cadhoc -S "$OBJ/hakios-pull"
-$DYN -Wall -Wextra -o "$OBJ/hakios-mtp" "$RN/userland/hakios-mtp.c"
-$DYN -Wall -Wextra -o "$OBJ/hakios-logd" "$RN/userland/hakios-logd.c"
-"$PACSTRIP" macho "$OBJ/hakios-mtp" "$OBJ/hakios-mtp.strip" > /dev/null && mv "$OBJ/hakios-mtp.strip" "$OBJ/hakios-mtp"
-"$PACSTRIP" macho "$OBJ/hakios-logd" "$OBJ/hakios-logd.strip" > /dev/null && mv "$OBJ/hakios-logd.strip" "$OBJ/hakios-logd"
-"$LDID" -Cadhoc -S "$OBJ/hakios-mtp"
-"$LDID" -Cadhoc -S "$OBJ/hakios-logd"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
+	"$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-pull"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-mtp" "$RN/userland/hakios-mtp.c"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-logd" "$RN/userland/hakios-logd.c"
+	"$PACSTRIP" macho "$OBJ/hakios-mtp" "$OBJ/hakios-mtp.strip" > /dev/null && mv "$OBJ/hakios-mtp.strip" "$OBJ/hakios-mtp"
+	"$PACSTRIP" macho "$OBJ/hakios-logd" "$OBJ/hakios-logd.strip" > /dev/null && mv "$OBJ/hakios-logd.strip" "$OBJ/hakios-logd"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-mtp"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-logd"
 
-$DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
-"$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
-"$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
+	"$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
 
-$DYN -Wall -Wextra -o "$OBJ/hakios-hotspotd" "$RN/userland/hakios-hotspotd.c"
-"$PACSTRIP" macho "$OBJ/hakios-hotspotd" "$OBJ/hakios-hotspotd.strip" > /dev/null && mv "$OBJ/hakios-hotspotd.strip" "$OBJ/hakios-hotspotd"
-"$LDID" -Cadhoc -S "$OBJ/hakios-hotspotd"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-hotspotd" "$RN/userland/hakios-hotspotd.c"
+	"$PACSTRIP" macho "$OBJ/hakios-hotspotd" "$OBJ/hakios-hotspotd.strip" > /dev/null && mv "$OBJ/hakios-hotspotd.strip" "$OBJ/hakios-hotspotd"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-hotspotd"
+fi
+[ "$HAKIOS_STAGE" != compile ] || exit 0
 
 rm -rf "$T"
 mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
