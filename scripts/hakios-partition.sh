@@ -229,10 +229,38 @@ hp_partition_node() {
 	hp_linux_node "$number" "$start" "$sectors"
 }
 
+hp_stream_image() {
+	local file=$1 node=$2 chunk=$((256 * 1024 * 1024)) size count index want got tries length
+	if [[ -f $file ]]; then size=$(stat -c %s "$file"); else size=${hp_system_bytes:?}; fi
+	count=$(( (size + chunk - 1) / chunk ))
+	for ((index = 0; index < count; index++)); do
+		length=$chunk
+		((index == count - 1)) && length=$((size - index * chunk))
+		if ((dry)); then
+			hp_print "dd if=$file bs=4M skip=$((index * 64)) count=64 | ${hp_adb[*]} exec-in 'cat > /tmp/hakios.chunk'"
+			hp_print "${hp_adb[@]}" shell -T "dd if=/tmp/hakios.chunk of=$node bs=4M seek=$((index * 64)) conv=notrunc,fsync"
+			continue
+		fi
+		want=$(dd if="$file" bs=4M skip=$((index * 64)) count=64 2>/dev/null | sha256sum)
+		want=${want%% *}
+		tries=0
+		while :; do
+			dd if="$file" bs=4M skip=$((index * 64)) count=64 2>/dev/null | "${hp_adb[@]}" exec-in 'cat > /tmp/hakios.chunk'
+			got=$(hp_shell "for i in \$(seq 120); do [ \"\$(stat -c %s /tmp/hakios.chunk 2>/dev/null)\" = $length ] && break; sleep 0.5; done; sleep 1; test \"\$(stat -c %s /tmp/hakios.chunk)\" = $length && sha256sum /tmp/hakios.chunk" | tr -d '\r')
+			[[ ${got%% *} == "$want" ]] && break
+			tries=$((tries + 1))
+			((tries < 4)) || die "the tablet kept receiving a damaged part $((index + 1)) of the system image"
+		done
+		hp_shell "dd if=/tmp/hakios.chunk of=$node bs=4M seek=$((index * 64)) conv=notrunc,fsync 2>/dev/null && rm -f /tmp/hakios.chunk" ||
+			die "writing part $((index + 1)) of the system image failed"
+		printf '  system image %d/%d written\n' "$((index + 1))" "$count" >&2
+	done
+}
+
 hp_write_system() {
 	local node=$1 expected actual
 	hp_confirm "Write $hp_system to $node (hakios_system) and verify its SHA-256."
-	hp_input "$hp_system" "${hp_adb[@]}" exec-in "dd of=$node bs=4M conv=fsync"
+	hp_stream_image "$hp_system" "$node"
 	if ((dry)); then
 		hp_print sha256sum "$hp_system"
 		hp_print "${hp_adb[@]}" shell -T "head -c $hp_system_bytes $node | sha256sum"

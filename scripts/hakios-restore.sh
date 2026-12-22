@@ -120,7 +120,13 @@ restore_range() {
 		printf '| ' >&2
 		hp_print "${write[@]}"
 	else
-		"${read[@]}" | "${write[@]}"
+		local part
+		part=$(mktemp)
+		"${read[@]}" of="$part" 2>/dev/null
+		"${hp_adb[@]}" push "$part" /tmp/hakios.range >/dev/null || { rm -f "$part"; die "cannot copy the GPT backup to the tablet"; }
+		rm -f "$part"
+		hp_shell "dd if=/tmp/hakios.range of=$hp_disk bs=4096 seek=$seek conv=notrunc,fsync 2>/dev/null && rm -f /tmp/hakios.range" ||
+			die "writing the GPT backup failed"
 	fi
 }
 restore_range "$hp_backup/backup.gpt" 3 3 "$((hp_sectors - 3))"
@@ -160,7 +166,14 @@ restore_boot() {
 			die "Android boot image exceeds boot_$target"
 		expected=$(sha256sum < "$file")
 	fi
-	hp_input "$file" "${hp_adb[@]}" exec-in "dd of=$hp_byname/boot_$target bs=4096 conv=fsync"
+	if ((dry)); then
+		hp_print "${hp_adb[@]}" push "$file" /tmp/hakios.boot
+		hp_print "${hp_adb[@]}" shell -T "dd if=/tmp/hakios.boot of=$hp_byname/boot_$target bs=4096 conv=fsync"
+	else
+		"${hp_adb[@]}" push "$file" /tmp/hakios.boot >/dev/null || die "cannot copy boot_$target to the tablet"
+		hp_shell "dd if=/tmp/hakios.boot of=$hp_byname/boot_$target bs=4096 conv=fsync 2>/dev/null && rm -f /tmp/hakios.boot" ||
+			die "writing boot_$target failed"
+	fi
 	if ((dry)); then
 		hp_print "${hp_adb[@]}" shell -T "head -c $bytes $hp_byname/boot_$target | sha256sum"
 	else
