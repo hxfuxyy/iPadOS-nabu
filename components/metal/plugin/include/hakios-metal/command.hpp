@@ -11,6 +11,7 @@
 #include <thread>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "hakios-metal/compute.hpp"
@@ -74,8 +75,8 @@ private:
 public:
     bool generateMipmaps(const Texture& texture, const render::Options& options = render::Options{});
     void refuse(const std::string& why) { fail(why); }
-    void keep(std::shared_ptr<const Buffer> b) { kept_.push_back(std::move(b)); }
-    void keepAlive(std::shared_ptr<const void> p) { keptAny_.push_back(std::move(p)); }
+    void keep(const std::shared_ptr<const Buffer>& b) { kept_.insert(b); }
+    void keepAlive(const std::shared_ptr<const void>& p) { keptAny_.insert(p); }
     bool append(CommandBuffer& other);
     void setSkipRefused(bool on) { skipRefused_ = on; }
     uint32_t skipped() const { return skipped_; }
@@ -291,8 +292,8 @@ private:
     pm4::Stream drawBody_, drawBodySys_;
     std::vector<uint8_t> drawStaticKey_;
     std::vector<BoUse> uses_;
-    std::vector<std::shared_ptr<const Buffer>> kept_;
-    std::vector<std::shared_ptr<const void>> keptAny_;
+    std::unordered_set<std::shared_ptr<const Buffer>> kept_;
+    std::unordered_set<std::shared_ptr<const void>> keptAny_;
     std::vector<std::function<void(CommandBuffer&)>> handlers_;
     std::mutex lock_;
     std::condition_variable done_;

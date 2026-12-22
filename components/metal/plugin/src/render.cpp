@@ -3367,8 +3367,8 @@ bool CommandBuffer::append(CommandBuffer& other) {
     appendStream(stream_, other.stream_);
     other.stream_ = pm4::Stream{};
     uses_.insert(uses_.end(), other.uses_.begin(), other.uses_.end());
-    kept_.insert(kept_.end(), other.kept_.begin(), other.kept_.end());
-    keptAny_.insert(keptAny_.end(), other.keptAny_.begin(), other.keptAny_.end());
+    kept_.merge(other.kept_);
+    keptAny_.merge(other.keptAny_);
     other.uses_.clear();
     other.kept_.clear();
     other.keptAny_.clear();
