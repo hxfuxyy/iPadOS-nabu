@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo=https://github.com/hxfuxyy/iPadOS-nabu.git
 raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
-directory=${HAKIOS_DIR:-$HOME/hakios}
+directory=${HAKIOS_DIR:-}
 ref=27.2
 serial=${ANDROID_SERIAL:-}
 container=0 install=0 clean=0 dry=0 jb=1 yes=0
@@ -56,7 +56,24 @@ else
 fi
 die() { ui_die "$*"; }
 log() { ui_info "$*"; }
+same_repo() {
+	local url
+	url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
+	url=${url%.git}
+	url=${url%/}
+	case "$url" in
+		https://github.com/hxfuxyy/iPadOS-nabu | git@github.com:hxfuxyy/iPadOS-nabu | ssh://git@github.com/hxfuxyy/iPadOS-nabu) return 0 ;;
+	esac
+	return 1
+}
 
+if [[ -z $directory ]]; then
+	if [[ -n $here && -e $here/.git ]] && same_repo "$here"; then
+		directory=$here
+	else
+		directory=$HOME/hakios
+	fi
+fi
 directory=$(realpath -m "$directory")
 [[ $directory != / && $directory != "$HOME" ]] || die "choose a dedicated checkout directory with --dir"
 arch=$(uname -m)
@@ -134,8 +151,10 @@ fi
 mkdir -p "$(dirname "$directory")"
 if [[ ! -d $directory/.git && ! -f $directory/.git ]]; then
 	ui_run "Cloning" "/tmp/hakios-clone-$$.log" ui_log_percent git clone --progress --branch "$ref" --single-branch "$repo" "$directory"
+elif [[ $directory == "$here" ]]; then
+	:
 elif [[ ${HAKIOS_CONTAINER:-0} != 1 ]]; then
-	[[ $(git -C "$directory" remote get-url origin) == "$repo" ]] || die "the checkout's origin must be $repo"
+	same_repo "$directory" || die "$directory is another repository; pass --dir with an empty or HakiOS directory"
 	ui_run "Updating" "$logs/fetch.log" ui_log_percent git -C "$directory" fetch --progress origin "$ref"
 	git -C "$directory" checkout -q --detach FETCH_HEAD
 fi
