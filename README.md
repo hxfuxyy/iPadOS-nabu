@@ -63,21 +63,6 @@ Run the same command again to update: only what changed is rebuilt. Everything i
 
 [Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md)
 
-### Install onto dedicated partitions from a PC
-
-Both partition methods erase Android data on first install. Start in rooted Android on an unlocked Xiaomi Pad 5 (`nabu`). Use a local nabu TWRP or OrangeFox image with `sgdisk`, root ADB and, for Android userdata formatting, `mkfs.f2fs`. The installer RAM-boots recovery and saves the original GPT and Android boot partitions to the PC before repartitioning.
-
-```sh
-bash get-hakios.sh --dir "$PWD" --install-only --method dual --userdata 24 --recovery /path/to/nabu-recovery.img
-bash get-hakios.sh --dir "$PWD" --install-only --method replace --recovery /path/to/nabu-recovery.img
-```
-
-Choose one command. `dual` keeps a smaller Android userdata partition and allocates the requested GiB to HakiOS. `replace` assigns the whole former userdata area to HakiOS system and data. Both use `hakios_system` and `hakios_data` and require a HakiOS build whose loader recognizes those names. The system allocation rounds up to a MiB and adds 512 MiB. HakiOS provisions the data filesystem on first boot. The default is to RAM-boot HakiOS once. `--boot flash` overwrites the inactive slot's boot partition and makes that slot active.
-
-Keep the original backup in `.hakios/partition-backups/SERIAL` or the location passed to `--backup`. To resume from a RAM-booted recovery, rerun the install with `--from-recovery --serial SERIAL` and the same backup. From bootloader fastboot, restore Android with `scripts/hakios-restore.sh --backup DIR --serial SERIAL --recovery /path/to/nabu-recovery.img`. Restore removes the dedicated HakiOS partitions and formats Android userdata. From rooted Android, `scripts/hakios-restore.sh --dsu` removes a DSU install.
-
-For an offline installation preview, pass `--dry-run --method dual` or `--dry-run --method replace` with `--gpt-primary PATH --system-bytes N`, and include `--gpt-backup PATH` when a backup region is available.
-
 Інструкція українською: [встановлення](guide/Ukrainian/install.md) · Инструкция на русском: [установка](guide/Russian/install.md)
 
 ---

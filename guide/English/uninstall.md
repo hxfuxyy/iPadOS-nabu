@@ -30,7 +30,20 @@ adb shell su -c 'gsi_tool wipe'
 adb shell su -c 'gsi_tool status'
 ```
 
-## 3. Restore Android after the TWRP Dual-Boot ZIP (`Vol+`)
+## 3. Remove dual boot or "instead of Android" (own partitions)
+
+> [!WARNING]
+> This deletes all iPadOS data and formats Android's `userdata`.
+
+The install saved the original partition table and boot partitions to the PC (`.hakios/partition-backups/SERIAL`). Put the tablet in the bootloader (Volume Down + Power) and run from the HakiOS folder:
+
+```sh
+bash scripts/hakios-restore.sh --serial SERIAL --backup .hakios/partition-backups/SERIAL --recovery /path/to/nabu-recovery.img
+```
+
+It RAM-boots the recovery, writes the original partition table back and checks it against the backup, formats `userdata`, restores any boot slot the install changed and returns to the original Android slot. Android then starts with its first-run setup; install Magisk again if you need root.
+
+## 4. Restore Android after the TWRP Dual-Boot ZIP (`Vol+`)
 
 If you flashed `hakios-nabu-twrp.zip` in Dual-Boot mode (`Vol+`), your Android boot image was saved to `/data/media/0/hakios-android-boot<slot>-backup.img`.
 
@@ -51,7 +64,7 @@ fastboot flash boot_a android-boot.img   # boot_b if current-slot is b
 fastboot reboot
 ```
 
-## 4. Restore Android after Standalone (`Vol-`)
+## 5. Restore Android after Standalone (`Vol-`)
 
 Standalone overwrote `super` with `system.img` and formatted `userdata` as HFS+. To get Android back you have to flash an Android ROM.
 
