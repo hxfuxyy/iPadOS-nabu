@@ -626,6 +626,35 @@ test_fastcharge_apply(void)
 }
 
 static void
+test_qc_fixed_plan(void)
+{
+	struct smb5_regs regs = {
+		.apsd_status = SMB5_APSD_DONE | SMB5_APSD_QC_AUTH_DONE,
+		.apsd_result = SMB5_APSD_DCP | SMB5_APSD_QC3,
+		.jeita_cfg = SMB5_JEITA_REQUIRED,
+	};
+	assert(smb5_qc_eligible(regs.apsd_status, regs.apsd_result));
+	assert(!smb5_qc_eligible(regs.apsd_status, SMB5_APSD_SDP | SMB5_APSD_QC3));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_5V, 0));
+	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 0));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_12V, 9000));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 5000));
+	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 9000));
+
+	struct usbhost_fastcharge_plan plan = smb5_qc_fixed_plan(&regs, 25, true);
+	assert(plan.permit_write && plan.hvdcp_enable && plan.voltage_mv == 9000u &&
+	    plan.icl_ma == 2000u && plan.fcc_ma == 3000u);
+	plan = smb5_qc_fixed_plan(&regs, 25, false);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u &&
+	    plan.icl_ma == 2000u && plan.fcc_ma == 2000u);
+	plan = smb5_qc_fixed_plan(&regs, 42, true);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u);
+	regs.apsd_status = SMB5_APSD_DONE;
+	plan = smb5_qc_fixed_plan(&regs, 25, true);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u);
+}
+
+static void
 test_pd_negotiation(void)
 {
 	struct pd_model model = pending_frame(0x4781);
@@ -1840,6 +1869,7 @@ main(void)
 	test_sink_ready();
 	test_fastcharge_plan();
 	test_fastcharge_apply();
+	test_qc_fixed_plan();
 	test_pd_negotiation();
 	test_otg_vbus_apply();
 	test_dwc3_xhci();

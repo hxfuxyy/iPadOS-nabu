@@ -27,6 +27,11 @@
 
 #define SMB5_CURRENT_STEP_MA    50u
 #define SMB5_APSD_DONE          (1u << 0)
+#define SMB5_APSD_QC_AUTH_DONE  (1u << 2)
+#define SMB5_QC_STATUS_5V       (1u << 0)
+#define SMB5_QC_STATUS_9V       (1u << 1)
+#define SMB5_QC_STATUS_12V      (1u << 2)
+#define SMB5_QC_STATUS_CONT     (1u << 3)
 #define SMB5_APSD_SDP           (1u << 0)
 #define SMB5_APSD_OCP           (1u << 1)
 #define SMB5_APSD_CDP           (1u << 2)
@@ -297,6 +302,42 @@ smb5_pd_fixed_plan(unsigned pd_mv, unsigned pd_ma, uint8_t temp_status, uint8_t 
 	} else {
 		plan.icl_ma = base_ma;
 		plan.fcc_ma = base_ma < SMB5_FAST_FCC_MAX_MA ? base_ma : SMB5_FAST_FCC_MAX_MA;
+	}
+	return plan;
+}
+
+static inline bool
+smb5_qc_eligible(uint8_t status, uint8_t result)
+{
+	return (status & SMB5_APSD_DONE) && (result & SMB5_APSD_FAST_MASK) &&
+	    !(result & (SMB5_APSD_SDP | SMB5_APSD_CDP));
+}
+
+static inline bool
+smb5_qc_voltage_confirmed(uint8_t qc_status, unsigned measured_mv)
+{
+	if (qc_status & SMB5_QC_STATUS_12V) {
+		return false;
+	}
+	if (qc_status & SMB5_QC_STATUS_CONT) {
+		return measured_mv >= 8800u && measured_mv <= 9400u;
+	}
+	return (qc_status & (SMB5_QC_STATUS_5V | SMB5_QC_STATUS_9V)) == SMB5_QC_STATUS_9V;
+}
+
+static inline struct usbhost_fastcharge_plan
+smb5_qc_fixed_plan(const struct smb5_regs *regs, int temp_c, bool confirmed)
+{
+	struct usbhost_fastcharge_plan plan = usbhost_fastcharge_plan(regs->apsd_status,
+	    regs->apsd_result, regs->typec_sink, regs->temp_status, regs->jeita_cfg, temp_c);
+	if (confirmed && smb5_qc_eligible(regs->apsd_status, regs->apsd_result) &&
+	    (regs->apsd_status & SMB5_APSD_QC_AUTH_DONE) && plan.permit_write &&
+	    regs->temp_status == 0 && temp_c >= 15 && temp_c <= 40) {
+		plan.hvdcp_enable = true;
+		plan.adapter_allow = SMB5_ADAPTER_ALLOW_5V_TO_9V;
+		plan.voltage_mv = 9000u;
+		plan.icl_ma = SMB5_QC2_9V_ICL_MA;
+		plan.fcc_ma = SMB5_FAST_FCC_MAX_MA;
 	}
 	return plan;
 }
