@@ -41,7 +41,7 @@ The install saved the original partition table and boot partitions to the PC (`.
 bash scripts/hakios-restore.sh --serial SERIAL --backup .hakios/partition-backups/SERIAL --recovery /path/to/nabu-recovery.img
 ```
 
-It RAM-boots the recovery, writes the original partition table back and checks it against the backup, formats `userdata`, restores any boot slot the install changed and returns to the original Android slot. Android then starts with its first-run setup; install Magisk again if you need root.
+It RAM-boots the recovery, writes the original partition table back and checks it against the backup, formats `userdata`, restores any boot slot the install changed and returns to the original Android slot. Android then starts with its first-run setup; install Magisk again if you need root. The restore has not been tested on a tablet yet.
 
 ## 4. Restore Android after the TWRP Dual-Boot ZIP (`Vol+`)
 

@@ -30,7 +30,20 @@ adb shell su -c 'gsi_tool wipe'
 adb shell su -c 'gsi_tool status'
 ```
 
-## 3. Повернути Android після TWRP ZIP у режимі Dual-Boot (`Vol+`)
+## 3. Прибрати власні розділи
+
+> [!WARNING]
+> Це видаляє всі дані iPadOS і форматує `userdata` Android.
+
+Під час встановлення скрипт зберіг на ПК початкову таблицю розділів. Переведіть планшет у fastboot (живлення + гучність вниз) і виконайте з теки HakiOS:
+
+```sh
+bash scripts/hakios-restore.sh --serial SERIAL --backup .hakios/partition-backups/SERIAL --recovery /path/to/recovery.img
+```
+
+Скрипт запустить recovery з пам'яті, поверне початкову таблицю розділів, звірить її з копією і відформатує `userdata`. Після цього Android запуститься з початковим налаштуванням. На планшеті відновлення ще не перевірено.
+
+## 4. Повернути Android після TWRP ZIP у режимі Dual-Boot (`Vol+`)
 
 Якщо ви прошили `hakios-nabu-twrp.zip` у режимі Dual-Boot (`Vol+`), образ boot Android збережено в `/data/media/0/hakios-android-boot<slot>-backup.img`.
 
@@ -51,7 +64,7 @@ fastboot flash boot_a android-boot.img   # boot_b, якщо current-slot — b
 fastboot reboot
 ```
 
-## 4. Повернути Android після Standalone (`Vol-`)
+## 5. Повернути Android після Standalone (`Vol-`)
 
 Standalone перезаписав `super` образом `system.img` і відформатував `userdata` як HFS+. Щоб повернути Android, треба прошити Android ROM.
 

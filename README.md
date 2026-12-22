@@ -55,10 +55,10 @@ Run the same command again to update: only what changed is rebuilt. Everything i
 | Android data kept | ✅ | ❌ wiped once | ❌ |
 | Space for iPadOS | up to Android's free space | your choice | whole storage |
 | Needs a recovery image | no | OrangeFox / TWRP (booted, not flashed) | OrangeFox / TWRP (booted, not flashed) |
-| Status | ✅ tested | 🧪 in testing | 🧪 in testing |
+| Status | ✅ tested | ✅ tested | 🧪 not tested yet |
 
 - **Next to Android (DSU).** HakiOS lives in Android's Dynamic System Update slot. A normal reboot returns to Android; boot HakiOS again with `fastboot boot out/hakios.img`.
-- **Dual boot on its own partitions.** Like the Windows-on-Pad-5 setup: `userdata` is shrunk and `hakios_system` + `hakios_data` are added after it. The partition table is backed up to your PC first, and only the last entry changes.
+- **Dual boot on its own partitions.** Like the Windows-on-Pad-5 setup: `userdata` is shrunk and `hakios_system` + `hakios_data` are added after it. You choose how the storage is shared, the partition table is backed up to your PC first, and the other 30 partitions stay untouched. iPadOS no longer depends on Android's DSU.
 - **Instead of Android.** The whole of `userdata` goes to iPadOS. The same backup lets you put Android back.
 
 [Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md)
@@ -69,11 +69,11 @@ Run the same command again to update: only what changed is rebuilt. Everything i
 
 ## 📋 Feature Matrix
 
-**64 features: 49 ✅ works · 6 ⚠️ partial · 9 ❌ not working**
+**64 features: 50 ✅ works · 5 ⚠️ partial · 9 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
-| [Boot & Storage](#-boot--storage) | 7 | 1 | 1 |
+| [Boot & Storage](#-boot--storage) | 8 | 0 | 1 |
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 0 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
@@ -90,7 +90,7 @@ Run the same command again to update: only what changed is rebuilt. Everything i
 | Boot menu | ✅ | Starts HakiOS straight away; hold Vol+ at the UEFI logo for HakiOS, data reset, charging, fastboot, power off, Android |
 | Offline charging screen | ✅ | Select CHARGING from the boot menu. Level, charger type, currents; light off after 5 s, any key wakes it |
 | Next to Android (DSU) | ✅ | Installed and started by `get-hakios.sh` |
-| Own partitions / instead of Android | ⚠️ | In testing; see [Install methods](#-install-methods) |
+| Own partitions next to Android | ✅ | iPadOS data survives a restart, Android still starts; [Install methods](#-install-methods) |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |

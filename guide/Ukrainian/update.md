@@ -1,62 +1,33 @@
-# Оновлення HakiOS
+# 🔄 Оновлення HakiOS
 
-[README](../../README.md) · [Встановлення](install.md) · [Видалення](uninstall.md)
+[⬅️ README](../../README.md) · [Встановлення](install.md) · [Видалення](uninstall.md)
 
-Новіший реліз HakiOS `27.2` можна встановити поверх старого. Програми, фото, твіки й налаштування iPadOS лишаються.
-
-> [!IMPORTANT]
-Зберіть оновлення локально за [новою інструкцією](../English/update.md).
-
-Спершу перевірте й розпакуйте нові файли:
+Виконайте ту саму команду, що й для встановлення. Перезбереться лише те, що змінилось.
 
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS.txt
-zstd -d system.img.zst -o system.img
-# або, якщо образ поділено на частини:
-cat system.img.zst.part* | zstd -d -o system.img
+curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
 ```
 
-## Спосіб 1: Dual-Boot (HakiOS Installer APK)
+## Власні розділи
 
-1. Вимкніть iPadOS (або перезавантажте), щоб повернутися в Android.
-2. Скопіюйте новий розпакований `system.img` і відповідний `boot.img` на планшет, наприклад у `/sdcard/Download/`.
-3. Якщо в релізі є новіший `hakios-installer.apk`, встановіть його поверх старого застосунку.
-4. Відкрийте HakiOS Installer, натисніть **Update system (keep data)** і виберіть новий `system.img`. Це замінює `system_gsi` на місці й не чіпає розділ HFS+ `userdata_gsi`.
-5. Виберіть новий `boot.img` і натисніть **Boot HakiOS**.
+Програми й дані iPadOS лишаються.
+
+1. Переведіть планшет у fastboot (живлення + гучність вниз) і підключіть до того ПК, з якого встановлювали HakiOS.
+2. Запустіть команду й погодьтеся на встановлення. Скрипт упізнає планшет за копією, яку зробив раніше.
+3. Вкажіть той самий образ recovery. Скрипт замінить `hakios_system`, не чіпаючи `hakios_data`, і запустить HakiOS. Android і root для цього не потрібні.
+
+На планшеті цей шлях ще не перевірено. Спершу збережіть важливі файли з iPadOS.
+
+## Поруч з Android (DSU)
 
 > [!WARNING]
-> Не натискайте **Install iPadOS** для оновлення. Ця кнопка видаляє наявний DSU разом із даними iPadOS.
+> Повторне встановлення DSU стирає дані iPadOS.
 
-### З ПК
-
-Планшет у Android з root, новий `system.img` (або `system.img.zst`) на ПК:
+Щоб зберегти дані, запустіть Android з root і замініть лише систему:
 
 ```sh
-bash scripts/install-dsu.sh --update system.img
-fastboot boot boot.img     # після adb reboot bootloader, або Boot HakiOS у застосунку
+cd ~/hakios
+bash scripts/install-dsu.sh --update out/system27-ipad.apfs
 ```
 
-`--update` записує новий образ у наявні екстенти `system_gsi` і зберігає `userdata_gsi`. І `--update`, і **Update system (keep data)** вимагають, щоб новий образ був не більшим за поточний `system_gsi`. Якщо він більший, доведеться перевстановлювати, а перевстановлення стирає дані iPadOS.
-
-Якщо ви запускаєте Dual-Boot при кожному увімкненні через TWRP ZIP, а не одноразовим запуском із застосунку: після оновлення `system.img` прошийте новий `hakios-nabu-twrp.zip` у TWRP і натисніть `Vol+` (Dual-Boot). Наявна резервна копія boot Android зберігається й ніколи не перезаписується.
-
-## Спосіб 2: Standalone (TWRP / OrangeFox)
-
-На наявному Standalone (`super` плюс HFS+ `userdata`) `hakios-nabu-twrp.zip` знаходить розділ даних HFS+ і питає, чи зберегти його.
-
-1. Скопіюйте новий `hakios-nabu-twrp.zip` і розпакований `system.img` у `/sdcard/Download/` (або на USB-накопичувач чи SD-карту).
-2. Перезавантажтеся в TWRP / OrangeFox (Гучність вгору + Живлення).
-3. **Install** → `hakios-nabu-twrp.zip` → свайп.
-4. Натисніть `Vol-` для Standalone, потім ще раз `Vol-`, щоб підтвердити запис у `super`.
-5. Коли інсталятор знайде наявний HFS+ `userdata` і спитає:
-   - натисніть `Vol+`, щоб зберегти програми й дані iPadOS (для оновлення саме так);
-   - натискайте `Vol-`, лише якщо хочете стерти `userdata`.
-
-   > [!WARNING]
-   > `Vol-` на цьому кроці стирає всі дані iPadOS.
-6. Дочекайтеся перевірки SHA-256 записаного `boot.img` і натисніть **Reboot System**.
-
-## Див. також
-
-- [Проблеми](troubleshooting.md)
-- [Видалення і повернення Android](uninstall.md)
+Новий образ не може бути більшим за встановлений. Потім запустіть `out/hakios.img` через `fastboot boot`.
