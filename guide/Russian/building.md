@@ -1,4 +1,4 @@
-[`⬅️ На главную`](../../README.md) &nbsp; [`📚 Техническая документация`](../../Documentation/README.md) &nbsp; [`📦 Гайд по TWRP`](../../Documentation/twrp-flashing.md)
+[`⬅️ На главную`](README.md) &nbsp; [`📚 Техническая документация`](../../Documentation/README.md) &nbsp; [`📦 Гайд по TWRP`](../../Documentation/twrp-flashing.md)
 
 # Сборка из исходников, TWRP ZIP и тесты
 

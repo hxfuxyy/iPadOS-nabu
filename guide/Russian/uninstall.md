@@ -1,6 +1,6 @@
 # Удаление HakiOS
 
-[README](../../README.md) · [Установка](install.md) · [Обновление](update.md)
+[README](README.md) · [Установка](install.md) · [Обновление](update.md)
 
 Как вернуться в Android или удалить HakiOS в зависимости от способа установки.
 

@@ -3,7 +3,7 @@
 Snapdragon 860 (SM8150), Adreno 640 and a 1600 × 2560 display. The tested system is iPadOS 27.2 (24B119) from the iPad 9.
 
 - [Install and start](#how-it-starts)
-- [Verified features and open issues](../../README.md#status)
+- [Verified features and open issues](../../guide/English/status.md)
 - [Build from source](../../Documentation/building.md)
 - [Boot settings](../../Documentation/boot-args.md)
 
