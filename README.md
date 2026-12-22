@@ -14,34 +14,54 @@
 
 **English** · [Українська](guide/Ukrainian/install.md) · [Русский](guide/Russian/install.md)
 
-**`27.2`** *(this branch, default, `24B119`)* · [`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2) *(`22G100`, smoother and lighter on battery)*
+**`27.2`** *(this branch, default, `24B119`)* · [`18.6.2-wip`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip) *(`22G100`, work in progress)*
 
 </div>
 
-iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel through a custom UEFI loader. Install it as a **Dual-Boot** next to Android (DSU) or as **Standalone** iPadOS on the full internal storage.
+iPadOS 27.2 (iPad 9 `iPad12,1` IPSW) running on Apple's open-source XNU kernel through a custom UEFI loader. You build it yourself on a Linux PC from this repository and Apple's own servers, then install it next to Android or in place of it.
 
 > [!WARNING]
 > **Xiaomi Pad 5 (`nabu`) only.** The Pad 5 Pro (`elish`) and other tablets will fail or brick. Back up your data first, and follow this guide rather than video tutorials, which are usually outdated.
 
 ---
 
-## 🚀 Install
+## ⚡ Quick start
 
-Build locally on Linux with a rooted, unlocked Xiaomi Pad 5 connected over USB.
+**You need:** a Xiaomi Pad 5 with an unlocked bootloader and Magisk root, a USB cable, and a Linux PC (Arch/CachyOS, Debian/Ubuntu or Fedora) with about **40 GB free**.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
 ```
 
-| Method | Keeps Android | Guide |
-|---|:-:|---|
-| Local build | ✅ | [Building](guide/English/building.md) |
-| Build and install DSU, RAM boot | ✅ | [Install](guide/English/install.md) |
-| Update an existing DSU | ✅ | [Update](guide/English/update.md) |
+That one command does everything and only asks what it has to:
 
-All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
+| Step | What happens |
+|---|---|
+| 🔍 Check | CPU, memory, disk space, internet, missing packages (installed only with your OK) |
+| 📦 Prepare | Toolchain, Theos and the iOS SDK, the tablet firmware from [`firmware/nabu`](firmware/nabu) checked by SHA-256 |
+| 🍎 Download | iPadOS 27.2 `24B119` straight from Apple's CDN, verified and kept for the next run |
+| 🛠️ Build | XNU kernel, the iPadOS system image and the boot image, with live progress; finished steps are reused |
+| 📲 Install | Finds the tablet, checks its free space, asks how much room HakiOS gets, installs and starts it |
 
-[Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [TWRP details](Documentation/twrp-flashing.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md)
+Run the same command again to update: only what changed is rebuilt. Everything it makes stays on your PC under `out/`.
+
+---
+
+## 🧭 Install methods
+
+| | Next to Android (DSU) | Dual boot on its own partitions | Instead of Android |
+|---|:-:|:-:|:-:|
+| Android keeps working | ✅ | ✅ | ❌ |
+| Android data kept | ✅ | ❌ wiped once | ❌ |
+| Space for iPadOS | up to Android's free space | your choice | whole storage |
+| Needs a recovery image | no | OrangeFox / TWRP (booted, not flashed) | OrangeFox / TWRP (booted, not flashed) |
+| Status | ✅ tested | 🧪 in testing | 🧪 in testing |
+
+- **Next to Android (DSU).** HakiOS lives in Android's Dynamic System Update slot. A normal reboot returns to Android; boot HakiOS again with `fastboot boot out/hakios.img`.
+- **Dual boot on its own partitions.** Like the Windows-on-Pad-5 setup: `userdata` is shrunk and `hakios_system` + `hakios_data` are added after it. The partition table is backed up to your PC first, and only the last entry changes.
+- **Instead of Android.** The whole of `userdata` goes to iPadOS. The same backup lets you put Android back.
+
+[Read first](guide/English/important.md) · [Install](guide/English/install.md) · [Update](guide/English/update.md) · [Uninstall](guide/English/uninstall.md) · [Troubleshooting](guide/English/troubleshooting.md) · [Building](guide/English/building.md) · [Technical docs](Documentation/README.md)
 
 Інструкція українською: [встановлення](guide/Ukrainian/install.md) · Инструкция на русском: [установка](guide/Russian/install.md)
 
@@ -49,11 +69,11 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 
 ## 📋 Feature Matrix
 
-**64 features: 50 ✅ works · 5 ⚠️ partial · 9 ❌ not working**
+**64 features: 49 ✅ works · 6 ⚠️ partial · 9 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
-| [Boot & Storage](#-boot--storage) | 8 | 0 | 1 |
+| [Boot & Storage](#-boot--storage) | 7 | 1 | 1 |
 | [CPU, Thermal & Power](#-cpu-thermal--power) | 6 | 1 | 1 |
 | [Display & GPU](#-display--gpu) | 6 | 0 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
@@ -67,10 +87,10 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 | Feature | | Notes |
 |---|:-:|---|
 | UEFI loader | ✅ | Project Silicium chainloader |
-| Boot menu | ✅ | Hold or press Vol+ at the UEFI logo to open: HakiOS, data reset, charging, fastboot, power off, Android |
+| Boot menu | ✅ | Starts HakiOS straight away; hold Vol+ at the UEFI logo for HakiOS, data reset, charging, fastboot, power off, Android |
 | Offline charging screen | ✅ | Select CHARGING from the boot menu. Level, charger type, currents; light off after 5 s, any key wakes it |
-| Dual-Boot DSU (APK / TWRP) | ✅ | One-shot launch next to Android |
-| Standalone (`super` + full `userdata`) | ✅ | TWRP / OrangeFox ZIP |
+| Next to Android (DSU) | ✅ | Installed and started by `get-hakios.sh` |
+| Own partitions / instead of Android | ⚠️ | In testing; see [Install methods](#-install-methods) |
 | Persistent HFS+ `/private/var` | ✅ | `userdata_gsi` or full `userdata`; repaired after an unclean reset, but repeated hard power-offs have corrupted it beyond repair; a blank DSU data volume is formatted on first boot with `hfs_wipe_damaged=1` |
 | Clean shutdown back to Android | ✅ | |
 | Non-destructive updates | ✅ | Keeps apps and files |
@@ -83,8 +103,8 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 | `cpufreq` & UI core pinning | ✅ | Compositor on Prime/Gold |
 | Thermal management | ✅ | TSENS, 83/76/92 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
-| QC / DCP / CDP charging + JEITA | ✅ | 5 V up to 3 A |
-| 33 W fast charge (`BQ25970`) | ❌ | USB-PD negotiates 9 V / 2.2 A, but the input limit stays at 500 mA, so charging stays slow |
+| USB-PD charging | ✅ | 9 V / 2.2 A from PD chargers |
+| QC and 33 W direct charging (`LN8000`) | ❌ | QC chargers stay at 5 V / 2 A; direct charging needs a PPS charger and is untested |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
 | Deep S3 suspend | ⚠️ | PSCI standby, DDR floor, paused sensors and Wi-Fi power save while dark; overnight drain not measured yet |
 
@@ -117,7 +137,7 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 | Microphones | ✅ | |
 | Media playback & volume | ✅ | |
 | Venus HW decode (H.264 / HEVC) | ✅ | Two hardware sessions, frames in decode order; YouTube plays |
-| USB-C audio (UAC1/UAC2) | ⚠️ | USB dongles play; wired USB-C headsets give no sound |
+| USB-C audio (UAC1/UAC2) | ⚠️ | USB dongles play; wired USB-C headsets are silent and sound also plays on the speakers |
 | Dolby Atmos / Spatial Audio | ❌ | |
 
 ### 📷 Cameras
@@ -138,7 +158,7 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 | USB Ethernet (`usbnet`) | ✅ | |
 | MTP file transfer | ✅ | Internal storage next to fastboot |
 | Bluetooth | ✅ | Pairing, A2DP |
-| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; flash drives mount but show no files and stall the UI until unplugged |
+| USB host / OTG | ⚠️ | Hubs, keyboards and USB audio work; the PC sees the tablet again after OTG; flash drives do not show files yet |
 | WPA3-SAE | ✅ | |
 | WPA2/WPA3-Enterprise 802.1X | ⚠️ | Implemented, awaiting live test (no PMF-required WPA3-Enterprise, Suite-B, 802.11r) |
 | Hotspot / AirDrop / AWDL | ⚠️ | Personal Hotspot works (about 30 Mbps on a phone); no AirDrop/AWDL |
@@ -168,7 +188,7 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 
 ## 🔀 `18.6.2` vs `27.2`
 
-| | **[`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2)** | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** |
+| | **[`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip)** | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** |
 |---|---|---|
 | **Build** | iPadOS 18.6.2 `22G100` | iPadOS 27.2 `24B119` |
 | **Interface** | Classic iPadOS 18 | Liquid Glass |
@@ -177,7 +197,7 @@ All images stay on your machine. See [NOTICE](NOTICE.md) for distribution terms.
 | **Heat** | Runs cooler | Warmer under load |
 | **Apps & tweaks** | Widest TrollStore / ElleKit support | Newer SDK apps |
 | **Pick it for** | Everyday use and battery life | The newest look |
-| **Source** | [`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2) | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) |
+| **Source** | [`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip) | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) |
 
 ---
 
@@ -187,4 +207,4 @@ Built on Apple's open-source **XNU** and **HFS+**, [**Project Silicium**](https:
 
 💬 [Telegram](https://t.me/ipadosnabu) · 🐞 [Issues](https://github.com/hxfuxyy/iPadOS-nabu/issues) · 📜 Kernel, loader & userland: [APSL-2.0](LICENSES/other/APSL-2.0) · tools, tests & docs: [MIT](LICENSES/preferred/MIT) · [NOTICE.md](NOTICE.md)
 
-<sub>HakiOS is an independent project and distributes no Apple software or proprietary firmware. Apple, iPad, iPadOS and Metal are trademarks of Apple Inc. Xiaomi is a trademark of Xiaomi Inc.</sub>
+<sub>HakiOS is an independent project and distributes no Apple software: iPadOS is downloaded from Apple by your own PC. The Xiaomi Pad 5 firmware in `firmware/nabu` belongs to its vendors. Apple, iPad, iPadOS and Metal are trademarks of Apple Inc. Xiaomi is a trademark of Xiaomi Inc.</sub>
