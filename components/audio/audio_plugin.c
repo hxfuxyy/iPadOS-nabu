@@ -317,6 +317,16 @@ static Float32 volume = 1.0f;
 static bool muted;
 static bool trace_io;
 
+static bool
+speaker_output_selected(void)
+{
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	return !__atomic_load_n(&usb_connected, __ATOMIC_ACQUIRE);
+#else
+	return true;
+#endif
+}
+
 #define FOURCC_FORMAT "'%c%c%c%c'"
 #define FOURCC(x) (int)((x) >> 24 & 0xff), (int)((x) >> 16 & 0xff), \
 	(int)((x) >> 8 & 0xff), (int)((x) & 0xff)
@@ -1161,7 +1171,8 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 		case kAudioDevicePropertyAllowsAutoRoute:
 			if (scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
-				WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC || object == OBJECT_USB_AUDIO);
+				WORD((object == OBJECT_SPEAKER && speaker_output_selected()) ||
+				    object == OBJECT_CODEC || object == OBJECT_USB_AUDIO);
 			}
 			break;
 		case DEVICE_ROUTE_OVERRIDE:
@@ -1196,7 +1207,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 				WORD(usb_connected && usb_sink >= 0);
 			} else {
 #ifdef HAKIOS_IOS27
-				WORD(object != OBJECT_SPEAKER || sink >= 0);
+				WORD(object != OBJECT_SPEAKER || (sink >= 0 && speaker_output_selected()));
 #else
 				WORD(1);
 #endif
@@ -1206,12 +1217,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			if (object == OBJECT_USB_AUDIO) {
 				WORD(scope == kAudioObjectPropertyScopeInput ? d->input != 0 : d->output != 0);
 			} else {
-				WORD(scope == kAudioObjectPropertyScopeInput ? object == OBJECT_CODEC : object == OBJECT_SPEAKER);
+				WORD(scope == kAudioObjectPropertyScopeInput ? object == OBJECT_CODEC :
+				    object == OBJECT_SPEAKER && speaker_output_selected());
 			}
 			break;
 		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
 			WORD(scope != kAudioObjectPropertyScopeInput &&
-			    (object == OBJECT_SPEAKER || (object == OBJECT_USB_AUDIO && d->output != 0)));
+			    ((object == OBJECT_SPEAKER && speaker_output_selected()) ||
+			    (object == OBJECT_USB_AUDIO && d->output != 0)));
 			break;
 		case kAudioDevicePropertyDeviceIsRunning:
 			WORD(d->running != 0);
@@ -2326,9 +2339,10 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 		}
 		__atomic_fetch_add(&d->refused, frames - sent, __ATOMIC_RELAXED);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_SPEAKER_OUTPUT) {
-		UInt32 sent = speaker_write(buffer, frames);
-
 		__atomic_store_n(&speaker_last_mix, mach_absolute_time(), __ATOMIC_RELAXED);
+		if (!speaker_output_selected())
+			return 0;
+		UInt32 sent = speaker_write(buffer, frames);
 
 		if (sent != 0 && __atomic_fetch_add(&d->written, sent, __ATOMIC_RELAXED) == 0) {
 			say("hakios: audio: Speaker WriteMix submitted %u frames (%u HAL channels to 48 kHz stereo S16)\n",
@@ -2416,6 +2430,15 @@ watch_usb(bool notify)
 {
 	struct hakios_usb_audio_info info;
 	uint64_t now, retry_delay;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	bool speaker_route_changed = false;
+	static const AudioObjectPropertyAddress speaker_changed[] = {
+		{ kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, 0 },
+		{ kAudioDevicePropertyAllowsAutoRoute, kAudioObjectPropertyScopeGlobal, 0 },
+		{ kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput, 0 },
+		{ kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, kAudioObjectPropertyScopeOutput, 0 },
+	};
+#endif
 	static const AudioObjectPropertyAddress devlist_changed[2] = {
 		{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0 },
 		{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 0 },
@@ -2441,7 +2464,10 @@ watch_usb(bool notify)
 	usb_generation = info.generation;
 	if (!was_connected && !now_connected)
 		goto deliver;
-	usb_connected = now_connected;
+	__atomic_store_n(&usb_connected, now_connected, __ATOMIC_RELEASE);
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	speaker_route_changed = notify && was_connected != now_connected;
+#endif
 	usb_device = (struct device){
 		.object = OBJECT_USB_AUDIO,
 		.uid = CFSTR("HakiosUSBAudio"),
@@ -2522,6 +2548,12 @@ deliver:
 		    generation, (unsigned)usb_id, attempt, (int)status, (unsigned)list_read, (unsigned)uid_read);
 	}
 #if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	if (speaker_route_changed && host != NULL) {
+		OSStatus status = host->PropertiesChanged(host, OBJECT_SPEAKER,
+		    sizeof(speaker_changed) / sizeof(speaker_changed[0]), speaker_changed);
+		say("hakios: audio: speaker output %s (USB gen=%u, status=%d)\n",
+		    now_connected ? "unavailable" : "available", generation, (int)status);
+	}
 	if (!route_pending)
 		return;
 
