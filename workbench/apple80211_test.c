@@ -441,7 +441,24 @@ ipados27_scan_buffers(void)
 	CHECK(response.result.ssid_length == 6 && memcmp(response.result.ssid, "round9", 6) == 0 &&
 	    response.result.channel.channel == 36 && response.result.rssi == -55 && response.result.elements_length == 6,
 	    "SSID, channel, RSSI and IEs in the common result prefix");
-	CHECK(untouched(response.tail, 0, sizeof(response.tail)), "bytes beyond the returned prefix preserved");
+	{
+		const unsigned at = 0x8d0 - sizeof(struct apple80211_scan_result);
+		uint64_t heard_at, now = mach_continuous_time();
+
+		memcpy(&heard_at, response.tail + at, sizeof(heard_at));
+		CHECK(heard_at <= now && now - heard_at < NSEC_PER_SEC, "a network just heard is dated now: %llu of %llu",
+		    (unsigned long long)heard_at, (unsigned long long)now);
+		CHECK(untouched(response.tail, 0, at) && untouched(response.tail, at + sizeof(heard_at), sizeof(response.tail)),
+		    "bytes around the time preserved");
+
+		heard[0].age_ms = 3000;
+		hakios_apple80211_event(HAKIOS_STA_SCAN_DONE, 0);
+		response.result.elements_length = 2048;
+		CHECK(request(false, 11, &response, sizeof(response), NULL) == 0, "a network from the cache returned");
+		memcpy(&heard_at, response.tail + at, sizeof(heard_at));
+		now = mach_continuous_time();
+		CHECK(now - heard_at >= 3 * NSEC_PER_SEC && now - heard_at < 4 * NSEC_PER_SEC, "a cached network keeps its age");
+	}
 	CHECK(request(false, 11, &response, sizeof(response), NULL) == EIO, "iPadOS 27 end of results");
 }
 

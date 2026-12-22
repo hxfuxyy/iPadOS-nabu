@@ -1,6 +1,8 @@
+#include <kern/clock.h>
 #include <kern/kalloc.h>
 #include <kern/locks.h>
 #include <libkern/libkern.h>
+#include <mach/mach_time.h>
 #include <sys/errno.h>
 #include <sys/kern_event.h>
 #include <sys/kernel.h>
@@ -440,6 +442,25 @@ give(const struct apple80211req *request, const void *data, size_t length)
 	       request->req_len);
 }
 
+/*
+ * iPadOS 27's 2280-byte record goes on past the elements: when the network was last heard, in nanoseconds of the
+ * continuous clock. CoreWiFi takes a result's age from it (not from age_ms), and auto-join drops what is over 10 s old.
+ */
+enum { SCAN_RESULT_HEARD_AT = 0x8d0 };
+
+static int
+give_heard_at(const struct apple80211req *request, uint32_t age_ms)
+{
+	uint64_t now, age = (uint64_t)age_ms * NSEC_PER_MSEC;
+
+	if (request->req_data == USER_ADDR_NULL || request->req_len < SCAN_RESULT_HEARD_AT + sizeof(now)) {
+		return 0;
+	}
+	absolutetime_to_nanoseconds(mach_continuous_time(), &now);
+	now = now > age ? now - age : 1;
+	return copyout(&now, request->req_data + SCAN_RESULT_HEARD_AT, sizeof(now));
+}
+
 /* An access point in the form a scan's result has; the caller has said how much room for elements there is. */
 static int
 give_network(const struct apple80211req *request, const struct hakios_sta_bss *bss)
@@ -491,6 +512,9 @@ give_network(const struct apple80211req *request, const struct hakios_sta_bss *b
 		}
 	}
 	error = give(request, result, sizeof(*result));
+	if (error == 0) {
+		error = give_heard_at(request, bss->age_ms);
+	}
 	if (request->req_type == 103) {
 		bool trace;
 

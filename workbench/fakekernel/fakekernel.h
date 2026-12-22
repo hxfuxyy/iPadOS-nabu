@@ -42,6 +42,7 @@ typedef void (*thread_continue_t)(void *, wait_result_t);
 #define NSEC_PER_SEC            1000000000ull
 
 uint64_t mach_absolute_time(void);
+uint64_t mach_continuous_time(void);
 void absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 void nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 void clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline);

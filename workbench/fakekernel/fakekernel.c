@@ -41,6 +41,12 @@ mach_absolute_time(void)
 	return (uint64_t)t.tv_sec * NSEC_PER_SEC + (uint64_t)t.tv_nsec;
 }
 
+uint64_t
+mach_continuous_time(void)
+{
+	return mach_absolute_time();
+}
+
 /* (absolute time is nanoseconds here) */
 void
 clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline)
