@@ -120,6 +120,7 @@ adreno_a640_zap_layout(const uint8_t *file, uint64_t size, uint64_t metadata_lim
 }
 
 #define ADRENO_DCVS_WINDOW_NS       100000000ull
+#define ADRENO_DCVS_UP_WINDOW_NS    16000000ull
 #define ADRENO_DCVS_TARGET_PERCENT  60u
 #define ADRENO_DCVS_FRAME_NS        4500000ull
 #define ADRENO_DCVS_DOWN_WINDOWS    3u
@@ -135,17 +136,18 @@ adreno_dcvs_next_level(uint32_t current, uint32_t ceiling, const uint32_t *speed
 		return ceiling;
 	}
 	if (elapsed_ns < ADRENO_DCVS_WINDOW_NS) {
-		if (current >= ceiling || peak_ns <= ADRENO_DCVS_FRAME_NS) {
-			*reset_window = false;
-			return current;
-		}
+		const uint64_t work = (busy_ticks * 625 / 12) * speeds_khz[current];
 		const uint64_t frame = peak_ns * speeds_khz[current];
-		uint32_t level = current + 1;
-		while (level < ceiling && frame > ADRENO_DCVS_FRAME_NS * speeds_khz[level]) {
+		uint32_t level = current;
+		while (level < ceiling && (frame > ADRENO_DCVS_FRAME_NS * speeds_khz[level] ||
+		    (elapsed_ns >= ADRENO_DCVS_UP_WINDOW_NS &&
+		    work * 100 > ADRENO_DCVS_TARGET_PERCENT * elapsed_ns * speeds_khz[level]))) {
 			level++;
 		}
-		*down_windows = 0;
-		*reset_window = true;
+		*reset_window = level != current;
+		if (*reset_window) {
+			*down_windows = 0;
+		}
 		return level;
 	}
 	const uint64_t work = (busy_ticks * 625 / 12) * speeds_khz[current];

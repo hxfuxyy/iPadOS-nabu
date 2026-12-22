@@ -186,6 +186,8 @@ dcvs_policy(void)
 
 	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_6ms, ticks_6ms, &down, &reset) == 6 && reset && down == 0);
 	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 4 && !reset);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms * 7, ticks_2ms, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 8000000ull, ticks_2ms * 3, ticks_2ms, &down, &reset) == 4 && !reset);
 	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 1);
 	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 2);
 	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 5 && reset && down == 0);
