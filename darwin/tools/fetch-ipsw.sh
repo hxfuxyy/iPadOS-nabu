@@ -64,7 +64,14 @@ TARGET="$OUT_DIR/$FILENAME"
 if [ -f "$TARGET" ]; then
 	ACTUAL_SIZE=$(stat -c %s "$TARGET")
 	if [ "$FILESIZE" -gt 0 ] && [ "$ACTUAL_SIZE" -eq "$FILESIZE" ]; then
+		STAMP="$SHA1 $ACTUAL_SIZE $(stat -c %Y "$TARGET")"
+		if [ -f "$TARGET.verified" ] && [ "$(cat "$TARGET.verified")" = "$STAMP" ]; then
+			echo "fetch-ipsw.sh: $TARGET already verified"
+			printf '%s\n' "$TARGET"
+			exit 0
+		fi
 		if printf '%s  %s\n' "$SHA1" "$TARGET" | sha1sum -c --status; then
+			printf '%s\n' "$STAMP" > "$TARGET.verified"
 			echo "fetch-ipsw.sh: verified existing $TARGET"
 			printf '%s\n' "$TARGET"
 			exit 0
@@ -82,5 +89,6 @@ if ! printf '%s  %s\n' "$SHA1" "$TARGET.part" | sha1sum -c --status; then
 	exit 1
 fi
 mv -f "$TARGET.part" "$TARGET"
+printf '%s %s %s\n' "$SHA1" "$(stat -c %s "$TARGET")" "$(stat -c %Y "$TARGET")" > "$TARGET.verified"
 echo "fetch-ipsw.sh: saved $TARGET" >&2
 printf '%s\n' "$TARGET"
