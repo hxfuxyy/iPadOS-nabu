@@ -12,7 +12,6 @@
 #include <string.h>
 
 #include "dwc3_sm8150.h"
-#include "xhci_usb.h"
 
 #define USB_MSC_CBW_SIGNATURE   0x43425355u /* "USBC" */
 #define USB_MSC_CSW_SIGNATURE   0x53425355u /* "USBS" */
@@ -143,16 +142,6 @@ xhci_trb_msc_bom_reset(uint8_t iface)
 {
 	return xhci_trb_setup_stage(0x21u, USB_MSC_REQ_BOM_RESET, 0u, iface, 0u,
 	    XHCI_TRB_TRT_NO_DATA);
-}
-
-static inline bool
-usb_msc_reset_requests(uint8_t iface, uint8_t in_ep, uint8_t out_ep,
-    bool (*send)(void *, struct xhci_trb), void (*settle)(void), void *ctx)
-{
-	if (!send(ctx, xhci_trb_msc_bom_reset(iface))) return false;
-	settle();
-	return send(ctx, xhci_trb_clear_ep_halt(in_ep)) &&
-	    send(ctx, xhci_trb_clear_ep_halt(out_ep));
 }
 
 static inline struct xhci_trb

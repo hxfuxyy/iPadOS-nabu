@@ -55,7 +55,6 @@ struct fat_mount {
 	uint32_t fm_devblock;
 	lck_mtx_t fm_lock;
 	lck_mtx_t fm_namespace;
-	uint64_t fm_write_epoch;
 	struct fat_vol fm_vol;
 	uid_t fm_uid;
 	gid_t fm_gid;
@@ -154,9 +153,7 @@ fat_io_read(void *ctx, uint64_t off, void *buf, size_t len)
 static int
 fat_io_write(void *ctx, uint64_t off, const void *buf, size_t len)
 {
-	struct fat_mount *fm = ctx;
-	fm->fm_write_epoch++;
-	return fat_dev_rw(fm, true, off, (void *)(uintptr_t)buf, len);
+	return fat_dev_rw((struct fat_mount *)ctx, true, off, (void *)(uintptr_t)buf, len);
 }
 
 static int
@@ -531,75 +528,6 @@ fat_vfs_init(__unused struct vfsconf *vfsc)
 	return 0;
 }
 
-struct fat_dir_scan {
-	struct fat_vol vol;
-	struct fat_node_info info;
-	uint64_t parent_ino;
-	uint64_t write_epoch;
-	uint8_t *root_cache;
-};
-
-static int
-fat_dir_scan_begin(struct fat_node *fn, struct fat_dir_scan **out)
-{
-	struct fat_mount *fm = fn->fn_mount;
-	struct fat_dir_scan *scan = kalloc_data(sizeof(*scan), Z_WAITOK | Z_ZERO);
-	if (!scan) return ENOMEM;
-	if (vnode_isvroot(fn->fn_vp)) {
-		scan->root_cache = kalloc_data(FAT_ROOT_CACHE_SIZE, Z_WAITOK);
-	}
-	lck_mtx_lock(&fm->fm_lock);
-	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
-	if (!error) {
-		scan->vol = fm->fm_vol;
-		scan->info = fn->fn_info;
-		scan->parent_ino = fn->fn_parent_ino;
-		scan->write_epoch = fm->fm_write_epoch;
-		scan->vol.scan_fat = NULL;
-		scan->vol.root_cache = NULL;
-		if (scan->info.is_root && scan->root_cache && fm->fm_vol.root_cache) {
-			memcpy(scan->root_cache, fm->fm_vol.root_cache,
-			    fm->fm_vol.root_cache_entries * FAT_DIRENT_SIZE);
-			scan->vol.root_cache = scan->root_cache;
-		}
-	}
-	lck_mtx_unlock(&fm->fm_lock);
-	if (error) {
-		if (scan->root_cache) kfree_data(scan->root_cache, FAT_ROOT_CACHE_SIZE);
-		kfree_data(scan, sizeof(*scan));
-		return error;
-	}
-	*out = scan;
-	return 0;
-}
-
-static int
-fat_dir_scan_end(struct fat_node *fn, struct fat_dir_scan *scan, int error)
-{
-	struct fat_mount *fm = fn->fn_mount;
-	lck_mtx_lock(&fm->fm_lock);
-	if (!fn->fn_attached) {
-		error = ESTALE;
-	} else if (scan->write_epoch != fm->fm_write_epoch) {
-		error = EAGAIN;
-	} else if (fm->fm_vol.io_error) {
-		error = fm->fm_vol.io_error;
-	} else if (scan->vol.io_error) {
-		fm->fm_vol.io_error = scan->vol.io_error;
-		error = scan->vol.io_error;
-	} else if (scan->vol.root_cache && fm->fm_vol.root_cache &&
-	    scan->vol.root_cache_entries >= fm->fm_vol.root_cache_entries) {
-		memcpy(fm->fm_vol.root_cache, scan->root_cache,
-		    scan->vol.root_cache_entries * FAT_DIRENT_SIZE);
-		fm->fm_vol.root_cache_entries = scan->vol.root_cache_entries;
-		fm->fm_vol.root_cache_eof |= scan->vol.root_cache_eof;
-	}
-	lck_mtx_unlock(&fm->fm_lock);
-	if (scan->root_cache) kfree_data(scan->root_cache, FAT_ROOT_CACHE_SIZE);
-	kfree_data(scan, sizeof(*scan));
-	return error;
-}
-
 static int
 fat_vnop_lookup(struct vnop_lookup_args *ap)
 {
@@ -634,18 +562,16 @@ fat_vnop_lookup(struct vnop_lookup_args *ap)
 	struct fat_node_info found;
 	char nfc[FAT_NFC_NAME_MAX];
 	size_t nfc_len = 0u;
-	struct fat_dir_scan *scan;
-	int error = fat_dir_scan_begin(dn, &scan);
-	if (error) return error;
-	error = fat_lookup(&scan->vol, &scan->info, cnp->cn_nameptr,
+	lck_mtx_lock(&fm->fm_namespace);
+	lck_mtx_lock(&fm->fm_lock);
+	int error = !dn->fn_attached ? ESTALE : fat_lookup(&fm->fm_vol, &dn->fn_info, cnp->cn_nameptr,
 	    (size_t)cnp->cn_namelen, &found);
 	if (error == ENOENT && fat_nfc_name(cnp, nfc, sizeof(nfc), &nfc_len)) {
-		error = fat_lookup(&scan->vol, &scan->info, nfc, nfc_len, &found);
+		error = fat_lookup(&fm->fm_vol, &dn->fn_info, nfc, nfc_len, &found);
 	}
-	uint64_t parent_ino = scan->info.ino;
-	lck_mtx_lock(&fm->fm_namespace);
-	error = fat_dir_scan_end(dn, scan, error);
-	if (!error) error = fat_get_vnode(fm, &found, parent_ino, dvp, cnp, ap->a_vpp);
+	lck_mtx_unlock(&fm->fm_lock);
+
+	if (!error) error = fat_get_vnode(fm, &found, dn->fn_info.ino, dvp, cnp, ap->a_vpp);
 	lck_mtx_unlock(&fm->fm_namespace);
 	if (error == ENOENT) {
 		if ((cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
@@ -1215,6 +1141,8 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 {
 	vnode_t vp = ap->a_vp;
 	struct fat_node *fn = fat_vn(vp);
+	struct fat_mount *fm = fn->fn_mount;
+
 	if (!vnode_isdir(vp)) return ENOTDIR;
 
 	struct fat_rd_ctx rc = {0};
@@ -1225,18 +1153,18 @@ fat_vnop_readdir(struct vnop_readdir_args *ap)
 	rc.capacity = MIN((size_t)uio_resid(ap->a_uio), FAT_IO_CHUNK_MAX);
 	rc.data = kalloc_data(rc.capacity, Z_WAITOK);
 	if (!rc.data) return ENOMEM;
-	struct fat_dir_scan *scan;
-	int error = fat_dir_scan_begin(fn, &scan);
-	if (!error) {
-		if (rc.rd_pos == 0)
-			error = fat_readdir_emit(&rc, ".", 1u, scan->info.ino, DT_DIR, 1);
-		if (!error && rc.rd_pos == 1)
-			error = fat_readdir_emit(&rc, "..", 2u, scan->parent_ino, DT_DIR, 2);
-		if (!error)
-			error = fat_readdir_from(&scan->vol, &scan->info,
-			    (uint32_t)(rc.rd_pos - 2), fat_readdir_cb_impl, &rc);
-		error = fat_dir_scan_end(fn, scan, error);
-	}
+	lck_mtx_lock(&fm->fm_lock);
+
+	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
+	if (!error && rc.rd_pos == 0)
+		error = fat_readdir_emit(&rc, ".", 1u, fn->fn_info.ino, DT_DIR, 1);
+	if (!error && rc.rd_pos == 1)
+		error = fat_readdir_emit(&rc, "..", 2u, fn->fn_parent_ino, DT_DIR, 2);
+	if (!error)
+		error = fat_readdir_from(&fm->fm_vol, &fn->fn_info,
+		    (uint32_t)(rc.rd_pos - 2), fat_readdir_cb_impl, &rc);
+
+	lck_mtx_unlock(&fm->fm_lock);
 	if (error == EEXIST) error = rc.used ? 0 : EINVAL;
 	if (!error && rc.used) error = uiomove((caddr_t)rc.data, (int)rc.used, ap->a_uio);
 	kfree_data(rc.data, rc.capacity);
@@ -1329,15 +1257,12 @@ fat_vnop_getattrlistbulk(struct vnop_getattrlistbulk_args *ap)
 		if (page) kfree_data(page, sizeof(*page));
 		return ENOMEM;
 	}
-	struct fat_dir_scan *scan;
-	uint64_t parent_ino = 0;
-	int error = fat_dir_scan_begin(fn, &scan);
-	if (!error) {
-		parent_ino = scan->info.ino;
-		error = fat_readdir_from(&scan->vol, &scan->info,
-		    (uint32_t)(pos > 2 ? pos - 2 : 0), fat_bulk_collect, page);
-		error = fat_dir_scan_end(fn, scan, error);
-	}
+	lck_mtx_lock(&fm->fm_lock);
+	uint64_t parent_ino = fn->fn_info.ino;
+	int error = !fn->fn_attached ? ESTALE : fm->fm_vol.io_error;
+	if (!error) error = fat_readdir_from(&fm->fm_vol, &fn->fn_info,
+	    (uint32_t)(pos > 2 ? pos - 2 : 0), fat_bulk_collect, page);
+	lck_mtx_unlock(&fm->fm_lock);
 	bool eof = error == 0;
 	if (error == EEXIST) error = 0;
 	size_t used = 0;

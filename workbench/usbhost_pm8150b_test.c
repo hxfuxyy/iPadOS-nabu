@@ -1809,43 +1809,9 @@ test_usb_msc_and_partitions(void)
 	    usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_DEBOUNCED | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1));
 }
 
-struct bot_reset_test {
-	unsigned count;
-	unsigned fail_at;
-	struct xhci_trb requests[3];
-};
-static unsigned bot_settles;
-
-static bool
-bot_reset_send(void *ctx, struct xhci_trb setup)
-{
-	struct bot_reset_test *test = ctx;
-	assert(test->count < 3);
-	test->requests[test->count++] = setup;
-	return test->count != test->fail_at;
-}
-
-static void
-bot_reset_settle(void)
-{
-	bot_settles++;
-}
-
 static void
 test_usb_msc_recovery(void)
 {
-	for (unsigned fail = 0; fail <= 3; fail++) {
-		struct bot_reset_test test = {.fail_at = fail};
-		bot_settles = 0;
-		assert(usb_msc_reset_requests(2, 0x81, 0x02, bot_reset_send,
-		    bot_reset_settle, &test) == (fail == 0));
-		assert(test.count == (fail ? fail : 3));
-		assert(bot_settles == (fail != 1));
-		assert(test.requests[0].param == xhci_trb_msc_bom_reset(2).param);
-		if (test.count >= 2) assert(test.requests[1].param == xhci_trb_clear_ep_halt(0x81).param);
-		if (test.count >= 3) assert(test.requests[2].param == xhci_trb_clear_ep_halt(0x02).param);
-	}
-
 	for (unsigned count = 0; count <= USB_MSC_MAX_PARTS; count++) {
 		for (unsigned i = 0; i < count; i++)
 			assert(usb_msc_publish_slice(i, count) == i + 1u);
