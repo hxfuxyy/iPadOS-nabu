@@ -25,7 +25,8 @@ darwin/userland/obj27/
 
 /components/tweaks/jb/
 
-/firmware/
+/firmware/*
+!/firmware/nabu/
 
 /logs/
 /resident.img
