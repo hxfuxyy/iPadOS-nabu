@@ -30,7 +30,7 @@ dsu_old_bytes() {
 	local bytes=0 size
 	while read -r size; do
 		[[ $size =~ ^[0-9]+$ ]] && bytes=$((bytes + size))
-	done < <(root_read 'for f in /data/gsi/dsu/*.img; do [ -f "$f" ] && stat -c %s "$f"; done' 2>/dev/null | tr -d '\r')
+	done < <(root_read 'find /data/gsi -type f -name "*.img" -exec stat -c %s {} \\;' 2>/dev/null | tr -d '\r')
 	printf '%s' "$bytes"
 }
 dsu_choose_userdata() {
