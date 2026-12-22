@@ -154,7 +154,12 @@ hp_unmount() {
 			done
 		done
 		if command -v dmctl >/dev/null && dmctl list devices 2>/dev/null | grep -q "^userdata "; then
-			dmctl delete userdata >/dev/null || exit 1
+			tries=0
+			until dmctl delete userdata >/dev/null 2>&1; do
+				tries=$((tries + 1))
+				[ "$tries" -lt 15 ] || exit 1
+				sleep 1
+			done
 		fi
 		for dev in /sys/class/block/sda[0-9]*; do
 			[ -e "$dev/partition" ] || continue
