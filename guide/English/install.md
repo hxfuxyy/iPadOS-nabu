@@ -22,5 +22,8 @@
 | ✅ Tested | ✅ Tested | 🧪 Not tested on a tablet yet |
 | [**`Open the guide`**](install-next-to-android.md) | [**`Open the guide`**](install-own-partitions.md) | [**`Open the guide`**](install-instead-of-android.md) |
 
+> [!NOTE]
+> The commands are for Linux. On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
+
 > [!TIP]
 > Not sure? Start with the first one. It leaves Android as it is and is easy to remove.

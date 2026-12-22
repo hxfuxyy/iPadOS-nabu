@@ -15,7 +15,7 @@
 ## Что нужно
 
 - Планшет: разблокированный загрузчик, root через Magisk, включённая отладка по USB
-- ПК с Linux, `adb` и `fastboot`, около 50 ГБ свободного места
+- ПК с Linux, `adb` и `fastboot`, около 50 ГБ свободного места, или [Windows 10/11](windows.md)
 - Образ recovery [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) в папке `~/Downloads`
 
 ## 1. Соберите файлы
