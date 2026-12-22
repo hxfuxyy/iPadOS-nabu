@@ -47,7 +47,7 @@ prereq_missing_tools() {
 	for tool in git curl python3 meson ninja 7z adb fastboot openssl make cc cmake nasm; do
 		command -v "$tool" >/dev/null || missing+=("$tool")
 	done
-	printf '%s\n' "${missing[@]}"
+	((${#missing[@]} == 0)) || printf '%s\n' "${missing[@]}"
 }
 
 prereq_environment() {
