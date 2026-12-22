@@ -21,7 +21,7 @@ During flashing, you choose between two modes using the tablet's **Volume button
 
 - **Device:** Xiaomi Pad 5 (`nabu`) only. Xiaomi Pad 5 Pro (`elish`) and other devices are unsupported and automatically blocked by the ZIP installer.
 - **Recovery:** TWRP or OrangeFox Recovery for `nabu`.
-- **Files from the [GitHub Release](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) (or a local All-in-One build):**
+- **Files from your [local build](../guide/English/building.md):**
   - `hakios-nabu-twrp.zip` (bundles `boot.img` and, when built with `--zstd`, a static `aarch64` `bin/zstd` for streaming `.zst` / `.zst.part*` in any recovery)
   - System image (unless already embedded inside an All-in-One ZIP built with `--system`):
     - **GitHub Releases (no decompression needed!):** `system.img.zst.part00` + `system.img.zst.part01` (or single `system.img.zst`) placed in the same folder as `hakios-nabu-twrp.zip` (e.g. `Download`)

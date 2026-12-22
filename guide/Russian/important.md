@@ -54,7 +54,7 @@ nabu
 | **Интерфейс** | Классический дизайн iPadOS 18 | Новый дизайн Liquid Glass |
 | **Нагрузка на GPU и нагрев** | Ниже нагрузка на композитор, стабильнее и прохладнее при 120 Гц | Выше нагрузка на шейдеры, плавные 120 Гц Metal |
 | **Совместимость ПО** | Лучшая совместимость с приложениями iOS 18, TrollStore и твиками ElleKit | Поддержка новых API и свежего SDK |
-| **Тег релиза** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
+| **Ветка исходного кода** | [`18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2) | [`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2) |
 
 ---
 
