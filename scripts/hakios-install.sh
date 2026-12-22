@@ -122,11 +122,26 @@ install_on_tablet() {
 		ui_run "Waiting for the tablet" "$logs/wait-tablet.log" "" wait_for_android
 	fi
 	[[ -n $serial ]] || serial=$(tablet_state | awk '{print $2}')
-	if ui_can_ask && ((!yes)); then
-		ui_choose "How should HakiOS be installed?" 1 \
-			"Next to Android (DSU): Android and its data stay, a normal reboot returns to Android" \
-			"-Dual boot on its own partitions: coming soon" \
-			"-Instead of Android: coming soon"
+	if [[ -z $method ]]; then
+		method=dsu
+		if ui_can_ask && ((!yes)); then
+			ui_choose "How should HakiOS be installed?" 1 \
+				"Next to Android (DSU): Android and its data stay, a normal reboot returns to Android" \
+				"Dual boot on its own partitions: Android stays, its data is wiped once, needs TWRP/OrangeFox" \
+				"Instead of Android: all storage for iPadOS, Android is removed, needs TWRP/OrangeFox"
+			case $ui_choice in
+				2) method=dual ;;
+				3) method=replace ;;
+			esac
+		fi
 	fi
-	install_dsu
+	if [[ $method == dsu ]]; then
+		install_dsu
+	else
+		local required
+		for required in adb fastboot flock python3 sha256sum timeout; do
+			command -v "$required" >/dev/null || die "install $required before a partition install"
+		done
+		install_partition
+	fi
 }

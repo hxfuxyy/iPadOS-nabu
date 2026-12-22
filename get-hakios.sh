@@ -8,6 +8,8 @@ ref=27.2
 serial=${ANDROID_SERIAL:-}
 container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0
 userdata_gib=
+method='' recovery='' boot_mode='' partition_backup='' gpt_primary='' gpt_backup='' system_bytes=''
+from_recovery=0
 chose=0
 usage() {
 	cat <<'HELP'
@@ -19,6 +21,14 @@ Usage: get-hakios.sh [options]
   --install          install on the tablet without asking
   --no-install       only build, do not offer to install
   --install-only     install what out/ already holds, without building
+  --method METHOD    dsu (next to Android), dual (own partitions) or replace (instead of Android)
+  --recovery PATH    TWRP/OrangeFox image for nabu, RAM-booted for dual/replace
+  --boot MODE        ram (default) or flash (put HakiOS on the inactive boot slot)
+  --backup DIR       where the original partition backup is kept for dual/replace
+  --from-recovery    resume a dual/replace install from a running recovery
+  --gpt-primary PATH saved primary GPT region for a partition dry run
+  --gpt-backup PATH  saved secondary GPT region for a partition dry run
+  --system-bytes N   system image size for a partition dry run
   --userdata GIB     HakiOS data size on the tablet (asked when not given; default 24)
   --apk              also build the Android installer app
   --container        build inside Podman or Docker
@@ -37,6 +47,14 @@ while (($#)); do
 		--install) install=1 chose=1 ;;
 		--no-install) install=-1 chose=1 ;;
 		--install-only) install=1 install_only=1 chose=1 ;;
+		--method) method=${2:?}; install=1 chose=1; shift ;;
+		--recovery) recovery=${2:?}; shift ;;
+		--boot) boot_mode=${2:?}; shift ;;
+		--backup) partition_backup=${2:?}; shift ;;
+		--from-recovery) from_recovery=1 ;;
+		--gpt-primary) gpt_primary=${2:?}; shift ;;
+		--gpt-backup) gpt_backup=${2:?}; shift ;;
+		--system-bytes) system_bytes=${2:?}; shift ;;
 		--userdata) userdata_gib=${2:?}; chose=1; shift ;;
 		--apk) apk=1 chose=1 ;;
 		--clean) clean=1 ;;
@@ -89,7 +107,25 @@ directory=$(realpath -m "$directory")
 arch=$(uname -m)
 logs=$directory/.hakios/logs
 
+case $method in ''|dsu|dual|replace) ;; *) die "choose --method dsu, dual, or replace" ;; esac
+case $boot_mode in ''|ram|flash) ;; *) die "choose --boot ram or flash" ;; esac
+for option in recovery partition_backup gpt_primary gpt_backup; do
+	if [[ -n ${!option} ]]; then printf -v "$option" '%s' "$(realpath -m -- "${!option}")"; fi
+done
+((!from_recovery || install_only)) || die "--from-recovery requires --install-only"
+[[ $method != dsu ]] || ((!from_recovery)) || die "--from-recovery requires --method dual or replace"
+
 ui_banner
+if [[ $method == dual || $method == replace ]] && ((dry || from_recovery)); then
+	installer_dir=${here:-$directory}
+	# shellcheck source=scripts/hakios-firmware.sh
+	source "$installer_dir/scripts/hakios-firmware.sh"
+	# shellcheck source=scripts/hakios-partition.sh
+	source "$installer_dir/scripts/hakios-partition.sh"
+	((dry)) && hp_tool_path=$installer_dir/tools/nabu-gpt.py
+	install_partition
+	exit
+fi
 ui_step_total=9
 
 ui_step "Checking this computer"
@@ -179,6 +215,8 @@ args=()
 source scripts/hakios-firmware.sh
 # shellcheck source=scripts/hakios-install.sh
 source scripts/hakios-install.sh
+# shellcheck source=scripts/hakios-partition.sh
+source scripts/hakios-partition.sh
 if ((container)); then
 	ui_step "Building inside a container"
 	engine=$(command -v podman || command -v docker) || die "install Podman or Docker"
