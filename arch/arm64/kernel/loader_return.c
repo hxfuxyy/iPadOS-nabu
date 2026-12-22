@@ -49,6 +49,7 @@ void loader_return(void);
 extern void hakios_adreno_quiesce(void);
 extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
+extern bool hakios_display_dark(void);
 extern void hakios_adsp_stop(void);
 extern void hakios_adsp_quiesce(void);
 extern void hakios_mpss_stop(void);
@@ -1150,7 +1151,8 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : :
 		    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
 	}
-	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
+	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0 &&
+	    (!hakios_display_dark() || hakios_memory_tight())) {
 		memory_report();
 	}
 	if (memory_trim_call != NULL) {
