@@ -1,0 +1,59 @@
+#!/bin/bash
+select_device() {
+	if [[ -z $serial ]]; then
+		mapfile -t devices < <(adb devices | awk '$2 == "device" {print $1}')
+		[[ ${#devices[@]} == 1 ]] || die "connect exactly one authorized tablet or pass --serial"
+		serial=${devices[0]}
+	fi
+	adb_cmd=(adb -s "$serial")
+	[[ $("${adb_cmd[@]}" shell getprop ro.product.device | tr -d '\r') == nabu ]] || die "expected a nabu tablet"
+	[[ $("${adb_cmd[@]}" shell su -c id | tr -d '\r') == uid=0* ]] || die "Android root is required"
+}
+root_read() { "${adb_cmd[@]}" exec-out "su -c '$1'"; }
+collect_files() {
+	local source=$1 destination=$2 file
+	mkdir -p "$destination"
+	while IFS= read -r -d '' file; do
+		cp -L -- "$file" "$destination/"
+	done < <(find "$source" -type f \( -name 'a630_sqe.fw' -o -name 'a640_gmu.bin' -o -name 'a640_zap.*' -o -name 'crbtfw*.tlv' -o -name 'crnv*.bin' -o -name 'adsp.*' -o -name 'slpi.*' -o -name 'slpi_nb.*' \) -print0)
+}
+prepare_firmware() {
+	local dest=$directory/firmware/nabu source file part
+	mkdir -p "$dest"/{fw,uefi,modem}
+	if [[ -n $firmware ]]; then
+		[[ -d $firmware ]] || die "firmware directory missing"
+		if [[ $(realpath "$firmware") != "$dest" ]]; then cp -a "$firmware/." "$dest/"; fi
+	elif [[ -n $rom ]]; then
+		[[ -f $rom ]] || die "ROM archive missing"
+		source=$directory/.hakios/rom
+		mkdir -p "$source"
+		tar -xf "$rom" -C "$source" --no-same-owner --no-same-permissions
+		collect_files "$source" "$dest/fw"
+		while IFS= read -r -d '' file; do
+			cp "$file" "$dest/"
+		done < <(find "$source" -name novatek_nt36523_k82_fw01.bin -print0)
+		printf 'ROM unpacked locally. Sparse vendor/super images may require extraction with simg2img/lpunpack; see build guide.\n'
+	elif [[ ! -s $dest/novatek_nt36523_k82_fw01.bin ]]; then
+		select_device
+		source=$directory/.hakios/device
+		mkdir -p "$source"
+		root_read 'tar -C / -cf - vendor/firmware vendor/firmware_mnt' > "$source/firmware.tar"
+		tar -xf "$source/firmware.tar" -C "$source" --no-same-owner --no-same-permissions
+		collect_files "$source/vendor" "$dest/fw"
+		if [[ -d $source/vendor/firmware_mnt/image ]]; then
+			cp -a "$source/vendor/firmware_mnt/image" "$dest/modem/"
+		fi
+		while IFS= read -r -d '' file; do cp "$file" "$dest/"; done < <(find "$source/vendor" -name novatek_nt36523_k82_fw01.bin -print0)
+		for part in modem dsp bluetooth; do
+			root_read "p=/dev/block/by-name/$part; if [ ! -b \"\$p\" ]; then p=\$p\$(getprop ro.boot.slot_suffix); fi; if [ -b \"\$p\" ]; then cat \"\$p\"; fi" > "$source/$part.partition"
+		done
+		root_read 'if [ -d /persist/sensors ]; then tar -C /persist -cf - sensors; elif [ -d /mnt/vendor/persist/sensors ]; then tar -C /mnt/vendor/persist -cf - sensors; fi' > "$source/sensors.tar"
+		if [[ -s $source/sensors.tar ]]; then tar -xf "$source/sensors.tar" -C "$dest" --no-same-owner --no-same-permissions; fi
+	fi
+	[[ -f $dest/novatek_nt36523_k82_fw01.bin ]] || die "missing touch firmware; see guide/English/building.md"
+	[[ $(stat -c %s "$dest/novatek_nt36523_k82_fw01.bin") == 196608 ]] || die "incorrect touch firmware size"
+	for file in a630_sqe.fw a640_gmu.bin a640_zap.mdt; do
+		[[ -s $dest/fw/$file ]] || die "missing GPU firmware: $file"
+	done
+	[[ -s $dest/uefi/device-tree.dtb ]] || die "provide stock device-tree.dtb in firmware/nabu/uefi (see UEFI README)"
+}

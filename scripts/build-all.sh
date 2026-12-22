@@ -70,7 +70,9 @@ mkdir -p "$REPO/build" "$IOS"
 
 if [ "$DO_UEFI" -eq 1 ]; then
 	: "${UEFI_INPUTS:?Set UEFI_INPUTS to your local Mu-Silicium driver overlay directory}"
-	bash "$REPO/arch/arm64/boot/uefi/apply.sh" "$UEFI_INPUTS"
+	if [ ! -d "$REPO/arch/arm64/boot/Mu-Silicium" ]; then
+		bash "$REPO/arch/arm64/boot/uefi/apply.sh" "$UEFI_INPUTS"
+	fi
 	(
 		cd "$REPO/arch/arm64/boot/Mu-Silicium"
 		[ -d .venv ] || python3 -m venv .venv
@@ -159,7 +161,9 @@ PY_TOUCH
 	fi
 	[ -f "$IOS/root26-dsu.apfs" ] || { echo "build-all.sh: missing $IOS/root26-dsu.apfs (run --apfs first)" >&2; exit 1; }
 	IDENTITY="$IOS/DeviceTree.bin" "$REPO/arch/arm64/boot/build.sh"
-	bash "$REPO/arch/arm64/boot/refind/build.sh" "$REPO/build/hakios.efi"
+	if [ "${HAKIOS_LOCAL_BUILD:-0}" != 1 ]; then
+		bash "$REPO/arch/arm64/boot/refind/build.sh" "$REPO/build/hakios.efi"
+	fi
 	if [ -n "${IDENTITY_SEED:-}" ]; then
 		printf '%s\n' "$IDENTITY_SEED" > "$REPO/build/nabu-identity"
 	elif [ ! -s "$REPO/build/nabu-identity" ]; then

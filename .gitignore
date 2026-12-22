@@ -42,3 +42,11 @@ darwin/userland/obj27/
 *.part
 /arch/arm64/boot/Mu-Silicium/
 /build-work
+/.hakios/
+/.hakios-home/
+/out/
+/.task.md
+/.agent-report.md
+/.agent-notes.md
+/tools/android/hakios-installer/build/
+/tools/android/hakios-installer/out/
