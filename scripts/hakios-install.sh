@@ -31,7 +31,7 @@ install_dsu() {
 	id=${id%%$'\n'*}
 	[[ $id =~ ^dsudata_id=[0-9a-f]{64}$ ]] || die "invalid DSU identity"
 	ui_check ok "DSU" "system $(ui_bytes "$dsu_size"), 24 GiB userdata, ${id:11:12}…"
-	local pack=(python3 darwin/tools/mk-hakios-img.py --identity "$(cat build/nabu-identity)" --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" --root "$IOS/root26-dsu.apfs" --boot-arg dsudata=1 --boot-arg "$id")
+	local pack=(python3 darwin/tools/mk-hakios-img.py --identity "$(cat build/nabu-identity)" --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" --root "$IOS/root26-dsu.apfs" --boot-arg dsudata=1 --boot-arg "$id" --boot-arg venus=2)
 	ui_run "Boot images" "$logs/dsu-images.log" "" bash -c '"$@" -o out/hakios.img && "$@" --boot-arg hfs_wipe_damaged=1 -o out/hakios-wipe.img' _ "${pack[@]}"
 	"${adb_cmd[@]}" reboot bootloader
 	ui_run "Waiting for fastboot" "$logs/dsu-fastboot.log" "" bash -c 'for _ in $(seq 60); do fastboot devices | grep -q "$1" && exit 0; sleep 2; done; exit 1' _ "$serial"
