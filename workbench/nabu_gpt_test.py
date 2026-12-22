@@ -83,6 +83,23 @@ class GPTTest(unittest.TestCase):
             disk.flush()
             self.assertEqual(gpt.load(Path(f"/proc/self/fd/{disk.fileno()}")), table)
 
+    def test_backup_patched_by_a_slot_switch(self):
+        good = self.backup.read_bytes()
+
+        def switched(at):
+            region = bytearray(good)
+            region[SECTOR:SECTOR + 16] = b"x" * 16
+            region[3 * SECTOR + at] ^= 1
+            sealed = header(self.table.last, self.table.guid, bytes(region[SECTOR:3 * SECTOR]), backup=True)
+            return bytes(region[:5 * SECTOR]) + sealed
+
+        self.backup.write_bytes(switched(23 * 128 + 48))
+        self.assertEqual(gpt.load(self.disk, self.backup), self.table)
+        for at in (23 * 128 + 32, 30 * 128 + 40, 22 * 128):
+            self.backup.write_bytes(switched(at))
+            with self.assertRaisesRegex(ValueError, "CRC"):
+                gpt.load(self.disk, self.backup)
+
     def test_checksums_in_each_copy(self):
         for path, offsets in ((self.disk, (SECTOR + 16, 2 * SECTOR)), (self.backup, (5 * SECTOR + 16, 3 * SECTOR))):
             good = path.read_bytes()
@@ -129,7 +146,7 @@ class GPTTest(unittest.TestCase):
                     self.assertEqual((rows[-1][3] - rows[-1][2] + 1) * SECTOR, 24 << 30)
                     self.assertIn(f"--partition-guid=31:{self.table.partitions()[30].guid}", gpt.command(self.table, rows))
                 else:
-                    self.assertEqual(rows[-1][3], self.table.last_usable)
+                    self.assertGreaterEqual(self.table.last_usable - rows[-1][3], 2)
                 entries = self.updated(rows)
                 self.disk.write_bytes(self.primary[:SECTOR] + header(self.table.last, self.table.guid, entries)
                                       + entries + bytes(2 * SECTOR))

@@ -17,6 +17,7 @@ ENTRY = struct.Struct("<16s16sQQQ72s")
 EMPTY = bytes(ENTRY.size)
 COUNT = 64
 TABLE_SIZE = COUNT * ENTRY.size
+SLOT_ENTRIES = (23, 24)
 ALIGN = (1 << 20) // SECTOR
 USER_START = 2654272
 USER_TYPE = UUID("0fc63daf-8483-4772-8e79-3d69d8477de4")
@@ -72,7 +73,7 @@ class GPT:
         for index in range(30):
             pos = index * ENTRY.size
             base[pos + 16:pos + 32] = bytes(16)
-            if index in (23, 24):
+            if index in SLOT_ENTRIES:
                 base[pos + 48:pos + 56] = bytes(8)
         require(sha256(base).hexdigest() == PROTECTED, "entries 1–30 differ from the stock nabu layout")
         tail = self.partitions()[30:]
@@ -80,7 +81,7 @@ class GPT:
         stock = [(31, "userdata")]
         dual = stock + [(32, "hakios_system"), (33, "hakios_data")]
         replace = [(31, "hakios_system"), (32, "hakios_data")]
-        require(tail and tail[0].start == USER_START and 0 <= self.last_usable - tail[-1].end < (ALIGN if pattern == dual else 1)
+        require(tail and tail[0].start == USER_START and 0 <= self.last_usable - tail[-1].end < (1 if pattern == stock else ALIGN)
                 and all(p.attrs == 0 for p in tail)
                 and (pattern != dual or all(p.start % ALIGN == 0 for p in tail[1:]))
                 and all(p.kind == USER_TYPE for p in tail)
@@ -92,7 +93,18 @@ class GPT:
         raise ValueError("unexpected partitions after entry 30")
 
 
-def read_copy(region, last=None):
+def switched_slot(region, entries, array_crc, primary):
+    if crc32(region[SECTOR:SECTOR + TABLE_SIZE]) != array_crc:
+        return False
+    expected = bytearray(primary.entries)
+    for index in SLOT_ENTRIES:
+        pos = index * ENTRY.size
+        for part in (slice(pos, pos + 16), slice(pos + 48, pos + 56)):
+            expected[part] = entries[part]
+    return bytes(expected) == entries
+
+
+def read_copy(region, last=None, primary=None):
     require(len(region) == WINDOW, "expected a six-sector GPT region")
     backup = last is not None
     offset = 5 * SECTOR if backup else SECTOR
@@ -110,6 +122,8 @@ def read_copy(region, last=None):
             "invalid GPT header or entry array location")
     offset = (3 if backup else 2) * SECTOR
     entries = region[offset:offset + TABLE_SIZE]
+    if primary is not None and switched_slot(region, entries, array_crc, primary):
+        return primary
     require(crc32(entries) == array_crc, "GPT entry array CRC mismatch")
     table = GPT(last, usable, guid, entries)
     table.partitions()
@@ -138,7 +152,7 @@ def load(path, backup=None, primary_only=False):
             secondary = stream.read(WINDOW)
         else:
             secondary = backup.read_bytes()
-    require(read_copy(secondary, table.last) == table, "primary and backup GPT copies disagree")
+    require(read_copy(secondary, table.last, table) == table, "primary and backup GPT copies disagree")
     return table
 
 
@@ -165,6 +179,7 @@ def plan(table, mode, system_bytes, data_gib):
                 (32, "hakios_system", system_start, data_start - 1),
                 (33, "hakios_data", data_start, end)]
     data_start = USER_START + system_sectors
+    end = (end + 1) // ALIGN * ALIGN - 1
     require(end + 1 - data_start >= 4 * (1 << 30) // SECTOR, "the plan must leave at least 4 GiB for HakiOS data")
     return [(31, "hakios_system", USER_START, data_start - 1),
             (32, "hakios_data", data_start, end)]
